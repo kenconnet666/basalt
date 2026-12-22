@@ -2,8 +2,14 @@
 import std.io; // #error(S102): 'std.io' is imported but never used
 import ._modules.lib.{Point, twice}; // #error(S102): 'twice' is imported but never used
 import ._modules.lib as l;
+import ._modules.lib.{Mark}; // 只用在属性上，那个泛型函数又没人调：也算用到
 
 pub fn main() void {
     const p = Point{ .x = l.limit };
     _ = p;
+}
+
+@Mark
+fn unused_generic(x: $T) T {
+    return x;
 }

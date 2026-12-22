@@ -10,3 +10,5 @@ pub const limit: i32 = 10;
 pub fn twice(x: i32) i32 { return x * 2; }
 
 fn secret() i32 { return 42; }
+
+pub const Mark = struct { on: bool = true };

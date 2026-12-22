@@ -330,7 +330,7 @@ const Cx = struct {
             .unary => |x| return self.uses_var(x.operand),
             .call => |c| {
                 if (self.uses_var(c.callee)) return true;
-                if (self.is_win_call(c)) return true; // win.count(win.over()) 这种不带列的也翻成 SQL
+                if (self.window_spec(c) != null) return true; // win.count(win.over()) 这种不带列的也翻成 SQL
                 if (self.is_sql_fn(c.callee)) return true; // 参数里没有列也交给库里算：库里才有的函数，内存里的体只是占位，跑它会静默地错
                 for a in c.args {
                     if (self.uses_var(a)) return true;
@@ -410,13 +410,19 @@ const Cx = struct {
         var recv: ?*ast.Node = null;
         var func: ?*hir.Function = null;
         const d = self.sql_fn_decl(c.callee, &recv, &func) ?? return null;
-        const attr = sql_fn_attr(d) ?? return null;
+        if (fn_attr(d, "SqlCall")) |a| return self.sql_call(c, d, a);
+        const attr = fn_attr(d, "SqlFn") ?? return null;
         code_index.index_callee(self.b, c.callee);
+        const over = self.window_spec(c); // 最后一个参数是窗口：函数(…) OVER (…)
         var args = RawList(*ast.Node){};
         defer args.deinit(self.al());
         if (recv) |r| args.push(self.al(), r);
-        args.append_slice(self.al(), c.args);
-        if (!self.sql_fn_args(c, d, func, args.items, recv != null)) return 0;
+        args.append_slice(self.al(), if (over != null) c.args[0..^1] else c.args);
+        if (over == null and !self.sql_fn_args(c, d, func, args.items, recv != null)) return 0;
+        if (over != null and args.items.len + 1 != d.params.len) {
+            self.bad(c.callee.span, "wrong number of arguments for this window function");
+            return 0;
+        }
         var used: u32 = 0; // 模板用到第几个参数（从 1 数）的位图
         var sqls = RawList(ast.InitItem){};
         const items: []const ast.InitItem = if (attr.args.len == 1 and attr.args[0].data == .anon_init) attr.args[0].data.anon_init else &.{};
@@ -435,14 +441,68 @@ const Cx = struct {
         for x, i in args.items, [0..) { // 模板没用到的参数（分配器）不翻
             ids.push(self.al(), self.item("", self.int(if (i < 9 and (used >> ((i + 1) as u5)) & 1 == 1) self.ser(x) + 1 else 0)));
         }
-        return self.push_node("native", &.{ self.item("sql", self.anon(sqls.to_owned_slice(self.al()))), self.item("args", self.addr(self.anon(ids.to_owned_slice(self.al())))) });
+        const sql = self.item("sql", self.anon(sqls.to_owned_slice(self.al())));
+        const list = self.item("args", self.addr(self.anon(ids.to_owned_slice(self.al()))));
+        return if (over) |o| self.window(o, sql, list) else self.push_node("native", &.{ sql, list });
+    }
+
+    // 带 @SqlCall(.{ .func = "ts_trunc_$2" }) 的函数：计划里有的函数（plan.Func），每个方言自己知道怎么写。
+    // 名字里的 $n 换成第 n 个参数（枚举字面量）的名字，别的参数（至多两个）是它的实参
+    fn sql_call(self: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
+        code_index.index_callee(self.b, c.callee);
+        const spec = attr_text(attr, "func") ?? {
+            self.bad(c.callee.span, "@SqlCall needs .func, a string literal");
+            return 0;
+        };
+        if (c.args.len != d.params.len) {
+            self.bad(c.callee.span, "wrong number of arguments");
+            return 0;
+        }
+        var name = RawList(u8){};
+        defer name.deinit(self.al());
+        var used: u32 = 0;
+        var i: usize = 0;
+        while (i < spec.len) : (i += 1) {
+            if (spec[i] != '$' or i + 1 >= spec.len or spec[i + 1] < '1' or spec[i + 1] > '9') {
+                name.push(self.al(), spec[i]);
+                continue;
+            }
+            i += 1;
+            const at = (spec[i] - '1') as usize;
+            if (at >= c.args.len or c.args[at].data != .enum_lit) {
+                self.bad(if (at < c.args.len) c.args[at].span else c.callee.span, "this argument is a literal here, like .month (it picks the SQL at compile time)");
+                return 0;
+            }
+            used |= (1 as u32) << (at as u5);
+            name.append_slice(self.al(), c.args[at].data.enum_lit);
+        }
+        var ids = [_]u32{ 0, 0 };
+        var n: usize = 0;
+        for x, k in c.args, [0..) {
+            if ((used >> (k as u5)) & 1 == 1) continue;
+            if (n == ids.len) {
+                self.bad(c.callee.span, "@SqlCall functions take at most two values");
+                return 0;
+            }
+            ids[n] = self.ser(x);
+            n += 1;
+        }
+        return self.call_node(mem.dupe(self.al(), u8, name.items), ids[0], if (n == 2) ids[1] else ids[0]);
+    }
+
+    // 键外面套的函数带 @SqlGroup：分组的方式（plan.GroupMode 的成员名）
+    fn group_mode_of(self: *Cx, callee: *ast.Node) ?[]const u8 {
+        var recv: ?*ast.Node = null;
+        var func: ?*hir.Function = null;
+        const d = self.sql_fn_decl(callee, &recv, &func) ?? return null;
+        return attr_text(fn_attr(d, "SqlGroup") ?? return null, "mode");
     }
 
     fn is_sql_fn(self: *Cx, callee: *ast.Node) bool {
         var recv: ?*ast.Node = null;
         var func: ?*hir.Function = null;
         const d = self.sql_fn_decl(callee, &recv, &func) ?? return false;
-        return sql_fn_attr(d) != null;
+        return fn_attr(d, "SqlFn") != null or fn_attr(d, "SqlCall") != null;
     }
 
     // where 里的 lambda 不当普通函数查：个数、类型在这里照声明查（不然到数据库才报）。不带范围变量的实参当普通表达式查一遍
@@ -687,75 +747,47 @@ const Cx = struct {
         return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "i64" }) } });
     }
 
-    // n 是不是 basalt-query 的 query.win 模块（import query.win; 绑的 win）
-    fn is_win_module(self: *Cx, n: *ast.Node) bool {
-        return self.is_module(n, "query.win");
-    }
-
-    // n 是不是单元前缀为 prefix 的模块（import 绑的名字）
-    fn is_module(self: *Cx, n: *ast.Node, prefix: []const u8) bool {
-        const name = switch (n.data) {
-            .ident => |x| x,
-            else => return false,
-        };
-        if (self.var_index(name) != null) return false;
-        const s = lookup(self.b.x.c, name, self.b.at(n.span)) ?? return false;
-        if (s.kind != .module or s.unit == no_unit) return false;
-        return self.b.x.c.w.prog.units.items[s.unit].prefix == prefix;
-    }
-
-    fn is_win_call(self: *Cx, c: ast.Call) bool {
-        return c.callee.data == .field and is_win_func(c.callee.data.field.name) and self.is_win_module(c.callee.data.field.base);
-    }
-
-    // win.row_number(win.over().partition_by(…).order_by(…)) 这些：Tree.windows 里记一项，表达式里放 window 节点
-    fn win_call(self: *Cx, c: ast.Call) u32 {
-        const f = c.callee.data.field;
-        code_index.index_callee(self.b, c.callee);
-        const takes_value = !(f.name == "row_number" or f.name == "rank" or f.name == "dense_rank" or f.name == "count");
-        const nth = f.name == "nth_value"; // win.nth_value(p.title, 2, win.over()…)：第几行是整数字面量
-        if (c.args.len != (if (nth) 3 else if (takes_value) 2 else 1) or (nth and c.args[1].data != .int_lit)) {
-            self.bad(c.callee.span, if (nth) "nth_value takes a value, a row number (a literal, from 1) and a window: win.nth_value(p.title, 2, win.over()…)" else if (takes_value) "this window function takes a value and a window: win.sum(p.amount, win.over()…)" else "this window function takes a window: win.row_number(win.over()…)");
-            return 0;
+    // 最后一个参数是不是窗口（类型上带 @SqlWindow，basalt-query 的 win.Over）：给出那个参数
+    fn window_spec(self: *Cx, c: ast.Call) ?*ast.Node {
+        if (c.args.len == 0) return null;
+        var o = c.args[^1];
+        while (o.data == .call and o.data.call.callee.data == .field and o.data.call.callee.data.field.base.data == .call) o = o.data.call.callee.data.field.base; // 链的开头：win.over()
+        if (o.data != .call or o.data.call.args.len != 0 or self.uses_var(o)) return null;
+        const nd = check(self.b, o, null).ty.named() ?? return null;
+        for x in nd.attrs {
+            if (x.name == "SqlWindow" or x.name.ends_with(".SqlWindow")) return c.args[^1];
         }
+        return null;
+    }
+
+    // 函数(…) OVER (…)：Tree.windows 里记一项（函数的模板、参数、分区、排序、框），表达式里放 window 节点
+    fn window(self: *Cx, spec: *ast.Node, sql: ast.InitItem, args: ast.InitItem) u32 {
         var parts = RawList(u32){};
         var orders = RawList(ast.InitItem){};
         var frame: ?*ast.Node = null; // .rows(…) / .range(…)：最后写的那个（从外往里走，先看到的就是）
-        var o = c.args[c.args.len - 1];
-        while (true) { // 从外往里走：最后写的在最外面
-            const ok = o.data == .call and o.data.call.callee.data == .field;
-            if (!ok) {
-                self.bad(o.span, "a window is written win.over().partition_by(…).order_by(…)");
-                return 0;
-            }
+        var o = spec;
+        while (o.data.call.callee.data == .field and o.data.call.callee.data.field.base.data == .call) { // 从外往里走：最后写的在最外面，到开头的 win.over() 为止
             const of = o.data.call.callee.data.field;
-            if (of.name == "over" and o.data.call.args.len == 0 and self.is_win_module(of.base)) break;
-            if ((of.name == "rows" or of.name == "range") and o.data.call.args.len == 2) {
-                const lo = self.frame_bound(o.data.call.args[0]) ?? return 0;
-                const hi = self.frame_bound(o.data.call.args[1]) ?? return 0;
+            const given = o.data.call.args;
+            if ((of.name == "rows" or of.name == "range") and given.len == 2) {
+                const lo = self.frame_bound(given[0]) ?? return 0;
+                const hi = self.frame_bound(given[1]) ?? return 0;
                 if (frame == null) frame = self.anon(&.{ self.item("kind", self.enum_of(of.name)), self.item("from", lo), self.item("to", hi) });
-                o = of.base;
-                continue;
-            }
-            if (o.data.call.args.len != 1 or !(of.name == "partition_by" or of.name == "order_by" or of.name == "order_by_desc")) {
-                self.bad(o.span, "a window takes partition_by(…), order_by(…) and order_by_desc(…)");
-                return 0;
-            }
-            const key = self.ser(o.data.call.args[0]);
-            if (of.name == "partition_by") {
-                parts.push(self.al(), key);
+            } else if (of.name == "partition_by" and given.len == 1) {
+                parts.push(self.al(), self.ser(given[0]));
+            } else if ((of.name == "order_by" or of.name == "order_by_desc") and given.len == 1) {
+                orders.push(self.al(), self.item("", self.anon(&.{ self.item("node", self.int(self.ser(given[0]))), self.item("desc", self.mk(.{ .bool_lit = of.name == "order_by_desc" })) })));
             } else {
-                orders.push(self.al(), self.item("", self.anon(&.{ self.item("node", self.int(key)), self.item("desc", self.mk(.{ .bool_lit = of.name == "order_by_desc" })) })));
+                self.bad(o.span, "a window takes partition_by(…), order_by(…), order_by_desc(…), rows(…) and range(…)");
+                return 0;
             }
             o = of.base;
         }
         parts.items.reverse(); // 按写的先后
         orders.items.reverse();
-        const value: u32 = if (takes_value) self.ser(c.args[0]) + 1 else 0;
         self.windows.push(self.al(), self.item("", self.anon(&.{
-            self.item("func", self.enum_of(f.name)),
-            self.item("value", self.int(value)),
-            self.item("nth", if (nth) self.mk(.{ .int_lit = c.args[1].data.int_lit }) else self.int(0)),
+            sql,
+            args,
             self.item("partition", index_list(self, parts.to_owned_slice(self.al()))),
             self.item("orders", self.addr(self.anon(orders.to_owned_slice(self.al())))),
             self.item("frame", frame ?? self.anon(&.{})),
@@ -1135,8 +1167,7 @@ const Cx = struct {
     // 调用：标量子查询、窗口函数、@SqlFn、认识的模块函数、分组和关系上的聚合、方法，最后是展开用户的函数；都不是时是 null
     fn call_expr(self: *Cx, n: *ast.Node, c: ast.Call) ?u32 {
         if (scalar_query(c)) |qn| return self.scalar_sub(qn, c); // u.posts.select(|p| => 值).first() / .at(i)
-        if (self.is_win_call(c)) return self.win_call(c); // query.win 的窗口函数
-        if (self.sql_fn_call(c)) |nn| return nn; // 带 @SqlFn 的函数、Methods 里有的字符串方法
+        if (self.sql_fn_call(c)) |nn| return nn; // 带 @SqlFn / @SqlCall 的函数（窗口函数也是）、Methods 里有的字符串方法
         if (self.module_call(c)) |r| return r;
         if (self.group_name) |g| {
             if (c.callee.data == .field and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == g) return self.group_agg(n, c);
@@ -1155,27 +1186,8 @@ const Cx = struct {
         return null;
     }
 
-    // query.nulls / query.dates / std.core.fmt 里认识的函数
+    // std.core.fmt 里认识的函数
     fn module_call(self: *Cx, c: ast.Call) ?u32 {
-        // query.nulls 的 same(a, b)：空值也能比的相等
-        if (c.callee.data == .field and c.args.len == 2 and c.callee.data.field.name == "same" and self.is_module(c.callee.data.field.base, "query.nulls")) {
-            code_index.index_callee(self.b, c.callee);
-            return self.call_node("same", self.ser(c.args[0]), self.ser(c.args[1]));
-        }
-        // query.dates 的 trunc(d, .month) / trunc_date(d, .week)：日期截断（单位是字面量）
-        if (c.callee.data == .field and c.args.len == 2 and (c.callee.data.field.name == "trunc" or c.callee.data.field.name == "trunc_date") and self.is_module(c.callee.data.field.base, "query.dates")) {
-            code_index.index_callee(self.b, c.callee);
-            const unit = switch (c.args[1].data) {
-                .enum_lit => |u| u,
-                else => {
-                    self.bad(c.args[1].span, "the unit is a literal: .year, .quarter, .month, .week, .day (or .hour for a DateTime)");
-                    return 0;
-                },
-            };
-            const date_only = c.callee.data.field.name == "trunc_date";
-            const a = self.ser(c.args[0]);
-            return self.call_node(fmt.alloc_print(self.al(), $"{if (date_only) "trunc_" else "ts_trunc_"}{unit}"), a, a);
-        }
         // fmt.alloc_print(a, $"{p.name}#{p.id}")：拼接（SQLite / PG 的 ||，MySQL 的 CONCAT）；插值里不能带格式（{x:02} 这些）
         if (c.callee.data == .field and c.callee.data.field.name == "alloc_print" and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == "fmt" and c.args.len == 2 and c.args[1].data == .istring) {
             return self.concat_parts(c.args[1].data.istring, false);
@@ -1318,10 +1330,19 @@ const Cx = struct {
     }
 };
 
-// 函数上的 @SqlFn
-fn sql_fn_attr(d: *const ast.FnDecl) ?ast.Attr {
+// 函数上名叫 name 的属性（@SqlFn、@query.SqlFn 都算）：编译器按属性认库里的函数，不认模块、函数的名字
+fn fn_attr(d: *const ast.FnDecl, name: []const u8) ?ast.Attr {
     for x in d.attrs {
-        if (x.name == "SqlFn" or x.name.ends_with(".SqlFn")) return x;
+        if (x.name == name or (x.name.ends_with(name) and x.name.len > name.len and x.name[x.name.len - name.len - 1] == '.')) return x;
+    }
+    return null;
+}
+
+// 属性里 .key = "…" 的文字：@SqlCall(.{ .func = "same" })
+fn attr_text(x: ast.Attr, key: []const u8) ?[]const u8 {
+    if (x.args.len != 1 or x.args[0].data != .anon_init) return null;
+    for it in x.args[0].data.anon_init {
+        if (it.name == key and it.value.data == .string_lit) return it.value.data.string_lit;
     }
     return null;
 }
@@ -1788,14 +1809,6 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: 
     return cx.call(cx.field(my_src, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
-fn is_win_func(name: []const u8) bool {
-    const names = [_][]const u8{ "row_number", "rank", "dense_rank", "count", "sum", "avg", "min", "max", "lag", "lead", "first_value", "last_value", "nth_value" };
-    for x in names {
-        if (x == name) return true;
-    }
-    return false;
-}
-
 // take(n) 的 n：字面量直接用，别的当 i64 参数（字面量的算式推不出类型）
 fn as_limit(cx: *Cx, n: *ast.Node) *ast.Node {
     if (n.data == .int_lit) return n;
@@ -1862,22 +1875,18 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     continue;
                 }
                 group_key = c.key_l.!;
-                // grouping.rollup(.{ … }) / cube(.{ … })：小计、总计（GROUP BY ROLLUP / CUBE）；键是 .{ … } 时一列一列分组
+                // 带 @SqlGroup(.{ .mode = "rollup" }) 的函数（grouping.rollup / cube）：小计、总计（GROUP BY ROLLUP / CUBE）；键是 .{ … } 时一列一列分组
                 var kx = c.key_l.!;
-                if (kx.data == .call and kx.data.call.args.len == 1 and kx.data.call.callee.data == .field and cx.is_module(kx.data.call.callee.data.field.base, "query.grouping")) {
-                    const how = kx.data.call.callee.data.field.name;
-                    if (how != "rollup" and how != "cube") {
-                        rep(b, "S002", kx.span, $"query.grouping has rollup(.{{ … }}) and cube(.{{ … }})");
-                        cx.failed = true;
-                        continue;
-                    }
-                    group_mode = how;
-                    code_index.index_callee(b, kx.data.call.callee);
-                    kx = kx.data.call.args[0];
-                    if (kx.data != .anon_init) {
-                        rep(b, "S002", kx.span, $"rollup / cube take the key columns as .{{ .a = …, .b = … }}");
-                        cx.failed = true;
-                        continue;
+                if (kx.data == .call and kx.data.call.args.len == 1) {
+                    if (cx.group_mode_of(kx.data.call.callee)) |how| {
+                        group_mode = how;
+                        code_index.index_callee(b, kx.data.call.callee);
+                        kx = kx.data.call.args[0];
+                        if (kx.data != .anon_init) {
+                            rep(b, "S002", kx.span, $"this grouping takes the key columns as .{{ .a = …, .b = … }}");
+                            cx.failed = true;
+                            continue;
+                        }
                     }
                 }
                 if (kx.data == .anon_init) {

@@ -37,8 +37,19 @@ pub fn warn_imports(c: *Checker) void {
     for d in c.src().module.decls {
         if (d.data != .import_decl) ast.walk(c.al(), d, &nodes);
     }
+    const attrs: Fn([]const ast.Attr) void = |xs| => { // 属性的名字不是名字节点：@SqlFn、@query.SqlFn（写在没用到的泛型函数上时没人查过它）
+        for x in xs { _ = named.put(c.al(), x.name[0 .. x.name.index_of_byte('.') ?? x.name.len]); }
+    };
     for n in nodes.items {
-        if (n.data == .ident) _ = named.put(c.al(), n.data.ident);
+        switch (n.data) {
+            .ident => |x| _ = named.put(c.al(), x),
+            .fn_decl => |f| attrs(f.attrs),
+            .var_decl => |v| attrs(v.attrs),
+            .container_type => |t| {
+                for f in t.fields { attrs(f.attrs); }
+            },
+            else => {},
+        }
     }
     for *s in c.symbols.items {
         if (!s.is_import or s.used) continue;
