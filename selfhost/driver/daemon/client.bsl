@@ -1,20 +1,21 @@
 //*
 basalt 命令（小客户端；docs/daemon.md 第 1.3 节）：build / run / test / check / bench / fmt / fix / doc / explain / env / clean
 交给常驻的编译器（旁边的 basalt-core，没在跑就起一个），把参数、当前目录、环境变量发过去，输出原样打出来；编好的程序在这边跑。
-别的命令（lsp、debug、fuzz、run --hot、test-cases……）、BASALT_DAEMON=0、CI 环境（CI 这个环境变量有值、没写 BASALT_DAEMON=1）：
-直接起 basalt-core 跑。连不上、常驻进程半路没了：在这边起 basalt-core 把这条命令跑一遍。mcp 是一直连着的：夹在中间转（mcp_relay.bsl）。
+别的命令（debug、fuzz、run --hot、test-cases……）、BASALT_DAEMON=0、CI 环境（CI 这个环境变量有值、没写 BASALT_DAEMON=1）：
+直接起 basalt-core 跑。连不上、常驻进程半路没了：在这边起 basalt-core 把这条命令跑一遍。mcp、lsp 是一直连着的：夹在中间转（relay.bsl）。
 只用 std 的几样、不碰编译器的模块：exe 越小起得越快（Windows 上约 22 ms/MB，2026-12-13 量的）。
 *//
 
 import std.core.mem;
 import std.core.fmt;
 import std.io;
+import std.io.fs;
 import std.io.process;
 import std.thread;
 import std.core.time;
 import std.core.collections.{List};
 import .protocol;
-import .mcp_relay;
+import .relay;
 
 pub fn main() void {
     process.exit(run());
@@ -29,7 +30,10 @@ fn run() u8 {
         return 1;
     };
     defer mem.free(a, core);
-    if (args.list.len == 2 and args.list[1] == "mcp") return mcp_relay.run(a, core); // 编译器重编了、崩了，客户端不用重连
+    if (args.list.len == 2) { // 一直连着的：夹在中间转，编译器重编了自己换新的
+        if (args.list[1] == "mcp") return relay.run(a, core, .mcp);
+        if (args.list[1] == "lsp") return relay.run(a, core, .lsp);
+    }
     if (!use_daemon(a, args.list)) return local(a, core, args.list);
     const path = protocol.socket_path(a, core) ?? return local(a, core, args.list);
     defer mem.free(a, path);
@@ -89,6 +93,12 @@ fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
 fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream {
     var blk = io.blocking();
     if (io.LocalStream.connect(blk, path)) |s| return s else |_| {}
+    // 刚试过、起了也连不上（沙箱里套接字文件不能用）：十分钟里不再等，直接在这边跑
+    const off = fmt.alloc_print(a, $"{path}.off");
+    defer mem.free(a, off);
+    if (blk.stat(off)) |st| {
+        if (time.DateTime.now_utc().to_unix() - st.modified_ns / 1_000_000_000 < 600) return null;
+    } else |_| {}
     const flag = fmt.alloc_print(a, $"--socket={path}");
     defer mem.free(a, flag);
     process.spawn_detached(.{
@@ -97,11 +107,12 @@ fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream
         .stdout = .ignore,
         .stderr = .ignore
     }) catch return null;
-    var waited: u32 = 0;
-    while (waited < 3_000) : (waited += 10) { // 平常零点几秒；连不上的环境（沙箱里套接字文件不能用）别每条命令都等很久，在这边编就是了
+    const start = time.Instant.now();
+    while (start.elapsed().ms() < 3_000) { // 平常零点几秒。按钟算：Windows 上睡 10 毫秒实际是 15 毫秒多
         thread.sleep(time.Duration.from_ms(10));
         if (io.LocalStream.connect(blk, path)) |s| { return s; } else |_| {}
     }
+    fs.write_file(blk, off, "") catch {};
     return null;
 }
 

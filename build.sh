@@ -82,8 +82,8 @@ if [ "$test" = 1 ]; then
         step "check the workspace"
         python3 tools/check/components.py "./build/$preset/basalt-core" || fail "check isolated components" $?
         step "check isolated components"
-        python3 tools/check/mcp_relay.py "./build/$preset/basalt" "./build/$preset/basalt-core" || fail "mcp relay" $?
-        step "mcp relay"
+        python3 tools/check/relay.py "./build/$preset/basalt" "./build/$preset/basalt-core" || fail "relay" $?
+        step "relay"
         python3 tests/codegen/check.py "./build/$preset/basalt" || fail "codegen tests" $?
         step "codegen tests"
         if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then

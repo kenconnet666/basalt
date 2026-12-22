@@ -6,6 +6,7 @@
 # - 映射表（decomp / decomp1 / kdecomp / lower / upper / fold / bracket / mirror）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
 # - 组合表（comp）：每条 12 字节，u32 第一个、u32 第二个、u32 合成的；按（第一个，第二个）排好。
 # - 名字表（script_names）：文字的名字（Scripts.txt 里的长名字，同 RE2 的 \p{Greek}），一行一个，第 k 行是 script.bin 里的值 k + 1。
+# - 代码表（script_codes）：同样的次序，每个文字四个字母的代码（ISO 15924：Latn、Hani；OpenType、BCP 47 用的就是它），一个接一个。
 # 谚文音节（AC00..D7A3）的分解、组合按算法做，不在表里。
 import os, struct, sys, urllib.request
 
@@ -27,6 +28,7 @@ FILES = {
     'NormalizationTest.txt': 'NormalizationTest.txt',
     'emoji-data.txt': 'emoji/emoji-data.txt',
     'Scripts.txt': 'Scripts.txt',
+    'PropertyValueAliases.txt': 'PropertyValueAliases.txt',
     'BidiMirroring.txt': 'BidiMirroring.txt',
     'DerivedBidiClass.txt': 'extracted/DerivedBidiClass.txt',
     'BidiBrackets.txt': 'BidiBrackets.txt',
@@ -306,6 +308,9 @@ def main():
             script[c] = names.index(f[1]) + 1
     with open(os.path.join(OUT, 'script_names.bin'), 'wb') as f:
         f.write(''.join(name + chr(10) for name in names).encode())
+    short = {f[2]: f[1] for f in lines('PropertyValueAliases.txt') if f[0] == 'sc'}
+    with open(os.path.join(OUT, 'script_codes.bin'), 'wb') as f:
+        f.write(''.join(short[name] for name in names).encode())
 
     # 表情（UTS #51）：1 是默认就按表情显示的（Emoji_Presentation），2 是能画成图的（Extended_Pictographic），可以都有
     emoji = {}

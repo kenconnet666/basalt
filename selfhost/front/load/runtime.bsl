@@ -220,6 +220,22 @@ pub fn std_dir_for(a: mem.Allocator, entry: []const u8) []const u8 {
     return std_above(a, io.path.parent(exe)) ?? "";
 }
 
+// path 在哪一份 basalt 仓库的检出里（有 std/core 和 selfhost 的那层）；不在是 null。从 a 分配
+pub fn checkout_of(a: mem.Allocator, path: []const u8) ?[]u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var d: []const u8 = io.path.absolute(al, path) catch return null;
+    while (d.len > 0) {
+        if (is_file(io.path.join(al, d, "std/core/index.bsl")) and is_file(io.path.join(al, d, "selfhost/main.bsl")))
+            return mem.dupe(a, u8, d);
+        const up = io.path.parent(d);
+        if (up == d) return null;
+        d = up;
+    }
+    return null;
+}
+
 // 从 dir 往上找第一层有 std/core/index.bsl 的，给它的 std/core
 fn std_above(a: mem.Allocator, dir: []const u8) ?[]const u8 {
     var d = dir;

@@ -40,6 +40,7 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
         io.eprintln($"basalt daemon: can't listen on {path} ({err})");
         return 1;
     };
+    sweep(a, path);
     // LLVM 载上留着：之后每个构建打开它只加引用计数（载 libLLVM、libclang-cpp 的那一下只付一次）
     const _llvm_lib = emit.Llvm.open(a) catch null; // 不放：和进程一样长
     // 源文件的内容按大小和修改时间缓存：没变的不再开文件（和进程一样长）
@@ -73,6 +74,21 @@ fn watch(st: *State) void {
         if (time.Instant.now().ns - #atomic_load(&st.last_ns, .acquire) < st.idle_ns) continue;
         io.blocking().delete(st.path) catch {};
         process.exit(0);
+    }
+}
+
+// 同一个文件夹里没人听的套接字文件（崩了、被杀的常驻进程留下的；编译器每重编一次换一个名字）删掉
+fn sweep(a: mem.Allocator, mine: []const u8) void {
+    var blk = io.blocking();
+    const dir = io.path.parent(mine);
+    const all = blk.read_dir(a, dir) catch return;
+    defer io.fs.free_dir(a, all);
+    for *e in all {
+        if (!e.name.ends_with(".sock")) continue;
+        const path = fmt.alloc_print(a, $"{dir}/{e.name}");
+        defer mem.free(a, path);
+        if (io.path.file_name(path) == io.path.file_name(mine)) continue;
+        if (io.LocalStream.connect(blk, path)) |s| s.close(blk) else |_| blk.delete(path) catch {};
     }
 }
 

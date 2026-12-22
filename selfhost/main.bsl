@@ -4,6 +4,7 @@
 // lsp / mcp（标准输入输出上的语言服务器、MCP），daemon（常驻的编译器），dump tokens|ast|check|c-import|index|llvm（查编译器自己用）；
 // 不带命令时打用法。用户调的 basalt 是小客户端（driver/daemon/client.bsl）：一次性的命令交给常驻的这个程序、别的直接起它
 import std.io;
+import std.io.fs;
 import std.io.process;
 import std.core.mem;
 import std.core.fmt;
@@ -19,6 +20,7 @@ import basalt.syntax.lexer;
 import basalt.syntax.ast;
 import basalt.syntax.parser;
 import basalt.front.cases;
+import basalt.front.load;
 import basalt.driver.build;
 import basalt.driver.build.live;
 import basalt.driver.explain;
@@ -42,10 +44,31 @@ pub fn main() void {
     args.deinit(a);
 }
 
+// 要处理的文件在一份 basalt 的检出（工作树）里：std、运行时用那一份的，不用编译器旁边的——主目录编出来的命令、MCP 处理工作树里的文件时，
+// 两份 std 会按“同一个前缀的两个包”报错。写明了 BASALT_HOME、BASALT_STD 的照写的
+fn use_own_checkout(a: mem.Allocator, rest: []const []const u8) void {
+    for name in ([_][]const u8{ "BASALT_HOME", "BASALT_STD" }) {
+        const v = (process.env_var(a, name) catch null) ?? continue;
+        defer mem.free(a, v);
+        if (v.len != 0) return;
+    }
+    var at: []const u8 = ".";
+    for x in rest {
+        if (x == "--") break;
+        if (x.starts_with("-") or !fs.exists(io.blocking(), x)) continue;
+        at = x;
+        break;
+    }
+    const root = load.checkout_of(a, at) ?? return;
+    defer mem.free(a, root);
+    process.set_env("BASALT_HOME", root) catch {};
+}
+
 // 跑一条命令（argv[0] 是程序名），给退出码（资源都在这里收尾）：命令行里直接跑、常驻进程收到的请求（driver/daemon/server.bsl）都走这里
 fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (argv.len < 2) return usage(argv[0]);
     const what: []const u8 = argv[1];
+    use_own_checkout(a, argv[2..]);
     // 转储：记号、语法树、诊断、C 头文件翻成的源码、LSP 的索引、LLVM IR
     if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release")
         return dump_llvm(a, argv[3], true);
@@ -107,6 +130,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
         .version = toolchain.version
     });
     defer srv.deinit();
+    srv.tools_change = true; // 编译器重编了，夹在中间的 basalt 换上新的、通知客户端（driver/daemon/relay.bsl）
     srv.instructions = mcp_server.instructions; // 读代码、改代码各按什么顺序用哪些工具（同 gopls 的 MCP）
     srv.run(&tools as mcp.Handler) catch return 1;
     return 0;
