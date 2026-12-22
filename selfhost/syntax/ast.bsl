@@ -231,6 +231,21 @@ pub const FnDecl = struct {
     is_variadic: bool = false,
 };
 
+// 类型 type_name（显示的名字，Outer.Inner、List(i32) 这种只看最里面那一段）里的函数能不能写成 x.f(…)：
+// 第一个参数叫 self，或者类型是这个类型、指着它的指针（c: *Cx）。只看写法，和检查时按类型认的一致
+pub fn receives(d: *const FnDecl, type_name: []const u8) bool {
+    if (d.params.len == 0) return false;
+    if (d.params[0].name == "self") return true;
+    var t = d.params[0].ty ?? return false;
+    while (t.data == .ptr_type and !t.data.ptr_type.many) t = t.data.ptr_type.elem;
+    if (t.data == .call) t = t.data.call.callee;
+    const name = switch (t.data) { .ident => |n| n, .field => |f| f.name, else => return false };
+    var own = type_name;
+    if (own.index_of("(")) |i| own = own[0..i];
+    if (own.last_index_of(".")) |i| own = own[i + 1 ..];
+    return name == "Self" or name == own;
+}
+
 pub const TestDecl = struct {
     attrs: []Attr = &.{},
     name: []const u8, // 解过转义的

@@ -369,6 +369,34 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     try #expect(labels(a, complete(&s, a, path, text, at("// ad", 5))).len == 0);
 }
 
+test "LSP 的补全：方法按第一个参数的类型认（不一定叫 self）；泛型容器的；字符串、切片、数的内建方法" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-methods");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "import std.core.collections.{List};\nconst Cx = struct {\n    n: i32,\n    pub fn wake(c: *Cx) void {\n        c.n = 1;\n    }\n    pub fn el(c: *const Cx, x: $T) T {\n        _ = c;\n        return x;\n    }\n    pub fn of(n: i32) Cx {\n        return .{ .n };\n    }\n};\nfn use(c: *Cx, s: []const u8, xs: []i32, l: *List(i32), k: i32) void {\n    c.aa;\n    s.bb;\n    xs.cc;\n    l.dd;\n    k.ee;\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8) u32 = |needle| => text.index_of(needle).! as u32 + 1;
+    const own = labels(a, complete(&s, a, path, text, at(".aa")));
+    try #expect(own.contains("n ") and own.contains("wake ") and own.contains("el ") and !own.contains("of "));
+    const str = labels(a, complete(&s, a, path, text, at(".bb")));
+    try #expect(str.contains("len ")
+        and str.contains("trim ")
+        and str.contains("starts_with ")
+        and str.contains("contains "));
+    const slice = labels(a, complete(&s, a, path, text, at(".cc")));
+    try #expect(slice.contains("sort_by ") and !slice.contains("trim "));
+    const list = labels(a, complete(&s, a, path, text, at(".dd")));
+    try #expect(list.contains("push ") and list.contains("items ") and !list.contains(" init "));
+    const num = labels(a, complete(&s, a, path, text, at(".ee")));
+    try #expect(num.contains("clamp ") and !num.contains("len "));
+}
+
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();

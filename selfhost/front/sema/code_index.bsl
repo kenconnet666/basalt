@@ -13,6 +13,7 @@ import .hir;
 import .types;
 import .types.{Type};
 import .checker.{Span, Checker};
+import .ifaces;
 import .query_chain;
 import .body.{Body};
 
@@ -1168,6 +1169,29 @@ pub fn probe_module(c: *Checker, m: *Symbol, types_only: bool) void {
     probe_table(c, mc, &mc.syms, true, false);
 }
 
+// 内建类型的方法（calls.bsl 的 builtin_method 同样的来处）：字节的切片是 std.core.text.str 和 std.core.collections.slice 的，
+// 别的切片、数组只有后者，数是 std.core.math.num 的；要是 pub 的函数，第一个参数是接收者
+fn probe_builtin_methods(c: *Checker, t: *Type) void {
+    const num = t.data == .int or t.data == .float;
+    const elem = switch (t.data) { .slice => |s| s.elem, .array => |x| x.elem, else => if (num) t else return };
+    const bytes = !num and elem.data == .int and elem.data.int.bits == 8 and !elem.data.int.is_signed;
+    const names = [_][]const u8{ "std.core.math.num", "std.core.text.str", "std.core.collections.slice" };
+    for name, k in names, [0..) {
+        if (num != (k == 0) or (k == 1 and !bytes)) continue;
+        const m = ifaces.std_module(c.w, name) ?? continue;
+        var it = m.syms.iter();
+        while (it.next()) |e| {
+            const s = &m.symbols.items[e.value];
+            if (s.kind != .fn_ or !s.is_pub or s.is_import) continue;
+            const d = (s.decl ?? continue).data.fn_decl;
+            if (d.params.len == 0) continue;
+            const p = d.params[0].ty ?? continue;
+            if (num != (p.data != .slice_type)) continue;
+            probe_add(c, e.key, .method, if (s.func) |f| (if (f.ty) |ft| tname(c, ft) else "") else "", s.span);
+        }
+    }
+}
+
 // x.探针（on_type 为假：值的字段、变体、方法）、T.探针 / .探针（on_type：枚举的成员、没有载荷的变体、类型里的常量、所有方法）
 pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     const p = c.w.opts.probe.!;
@@ -1217,16 +1241,17 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
         .array => if (!on_type) probe_add(c, "len", .field, "usize", .{}),
         else => {},
     }
+    if (!on_type) probe_builtin_methods(c, t);
     const nd = t.named() ?? return;
     var it = nd.methods.iter();
     while (it.next()) |e| {
         const f = e.value;
-        if (on_type or (f.decl.params.len != 0 and f.decl.params[0].name == "self"))
+        if (on_type or ast.receives(f.decl, nd.display))
             probe_add(c, e.key, .method, if (f.ty) |ft| tname(c, ft) else "", c.at_unit(f.unit, f.decl.name_span));
     }
     var gi = nd.generic_fns.iter();
     while (gi.next()) |e| {
-        if (on_type or (e.value.params.len != 0 and e.value.params[0].name == "self"))
+        if (on_type or ast.receives(e.value, nd.display))
             probe_add(c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span));
     }
     if (on_type) {
@@ -1623,4 +1648,3 @@ fn default_made(m: *Checker, decl: *ast.FnDecl) bool {
 
 import .calls;
 import .module;
-import .ifaces;

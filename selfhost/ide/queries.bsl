@@ -16,6 +16,7 @@ import basalt.syntax.doc;
 import basalt.syntax.lexer;
 import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
 import basalt.front.code_index.{Ref, Decl, SymbolKind, detail_text};
+import basalt.front.load;
 import basalt.front.types;
 import .analysis.{Analysis, diagnostic};
 import .lang_docs;
@@ -81,21 +82,38 @@ pub fn kind_word(k: SymbolKind) []const u8 {
 // ---------------------------------------------------------------- 函数的声明、文档
 
 // 模块里的函数声明（顶层的、结构体 / 枚举 / 联合里的方法、接口里的方法）：fn_decl 的节点（节点的 span 是整个声明）
-fn fn_nodes(an: *const Analysis, a: mem.Allocator, unit: u32) []*ast.Node {
-    var out: RawList(*ast.Node) = .{};
-    collect_fns(a, an.prog.units.items[unit].module.decls, &out);
+fn fn_nodes(an: *const Analysis, a: mem.Allocator, unit: u32) []FnIn {
+    var out: RawList(FnIn) = .{};
+    collect_fns(a, an.prog.units.items[unit].module.decls, "", &out);
     return out.to_owned_slice(a);
 }
 
-fn collect_fns(a: mem.Allocator, decls: []*ast.Node, out: *RawList(*ast.Node)) void {
+const FnIn = struct { node: *ast.Node, owner: []const u8 }; // owner：在哪个类型里，模块里的是空的
+
+fn collect_fns(a: mem.Allocator, decls: []*ast.Node, owner: []const u8, out: *RawList(FnIn)) void {
     for n in decls {
         switch (n.data) {
-            .fn_decl => out.push(a, n),
+            .fn_decl => |f| {
+                out.push(a, .{ .node = n, .owner });
+                // 类型函数（fn List(T: type) type { return struct { … }; }）：它给的类型里的方法也算
+                const body = f.body ?? continue;
+                const ret = f.ret ?? continue;
+                if (body.data != .block or ret.data != .ident or ret.data.ident != "type") continue;
+                for st in body.data.block.stmts {
+                    if (st.data == .var_decl) {
+                        const one = [_]*ast.Node{st};
+                        collect_fns(a, mem.dupe(a, *ast.Node, one[0..]), "", out);
+                    } else if (st.data == .return_expr) {
+                        const v = st.data.return_expr ?? continue;
+                        if (v.data == .container_type) collect_fns(a, v.data.container_type.decls, f.name, out);
+                    }
+                }
+            },
             .var_decl => |v| {
                 const val = v.value ?? continue;
                 switch (val.data) {
-                    .container_type => |c| collect_fns(a, c.decls, out),
-                    .interface_type => |i| collect_fns(a, i.methods, out),
+                    .container_type => |c| collect_fns(a, c.decls, v.name, out),
+                    .interface_type => |i| collect_fns(a, i.methods, v.name, out),
                     else => {},
                 }
             },
@@ -106,57 +124,43 @@ fn collect_fns(a: mem.Allocator, decls: []*ast.Node, out: *RawList(*ast.Node)) v
 
 // 名字在 decl 的那个函数
 pub fn fn_named_at(an: *const Analysis, a: mem.Allocator, decl: Span) ?*ast.Node {
+    return (fn_in_at(an, a, decl) ?? return null).node;
+}
+
+fn fn_in_at(an: *const Analysis, a: mem.Allocator, decl: Span) ?FnIn {
     if (!an.known(decl)) return null;
     for n in fn_nodes(an, a, decl.unit) {
-        if (n.data.fn_decl.name_span.begin == decl.begin) return n;
+        if (n.node.data.fn_decl.name_span.begin == decl.begin) return n;
     }
     return null;
+}
+
+// 这个函数能不能写成 x.f(…)：类型里的看第一个参数，内建类型的方法（s.trim()、xs.contains(x)）看是哪个模块的
+fn receives(an: *const Analysis, unit: u32, f: FnIn) bool {
+    const d = f.node.data.fn_decl;
+    if (f.owner.len != 0) return ast.receives(d, f.owner);
+    const of = an.prog.units.items[unit].prefix;
+    for m in ([_][]const u8{ "std.core.text.str", "std.core.collections.slice", "std.core.math.num" }) {
+        if (of == m or load.std_named(of, m)) return d.params.len != 0;
+    }
+    return false;
 }
 
 // 参数 decl 所在的函数（参数的文档在函数的 @param 里）
 fn fn_of_param(an: *const Analysis, a: mem.Allocator, decl: Span) ?*ast.Node {
     for n in fn_nodes(an, a, decl.unit) {
-        for p in n.data.fn_decl.params {
-            if (p.span.begin <= decl.begin and decl.begin < p.span.end) return n;
+        for p in n.node.data.fn_decl.params {
+            if (p.span.begin <= decl.begin and decl.begin < p.span.end) return n.node;
         }
     }
     return null;
 }
 
-fn fn_named(an: *const Analysis, a: mem.Allocator, unit: u32, name: []const u8) ?*ast.Node {
+fn fn_named(an: *const Analysis, a: mem.Allocator, unit: u32, name: []const u8) ?FnIn {
     for n in fn_nodes(an, a, unit) {
-        if (n.data.fn_decl.name == name) return n;
+        if (n.node.data.fn_decl.name == name) return n;
     }
     return null;
-}
-
-// 函数节点在哪个模块（fn_nodes 给的节点都在 decl 的模块里：调的人知道；这里按名字的位置找回来）
-fn unit_of_node(an: *const Analysis, n: *ast.Node) u32 {
-    for u, i in an.prog.units.items, [0..) {
-        const t = u.text;
-        const fd = n.data.fn_decl;
-        if (fd.name_span.end <= t.len
-                and t[fd.name_span.begin..fd.name_span.end] == fd.name
-                and owns(u.module.decls, n))
-            return i as u32;
-    }
-    return 0;
-}
-
-fn owns(decls: []*ast.Node, n: *ast.Node) bool {
-    for d in decls {
-        if (d == n) return true;
-        if (d.data == .var_decl) {
-            if (d.data.var_decl.value) |val| {
-                switch (val.data) {
-                    .container_type => |c| if (owns(c.decls, n)) return true,
-                    .interface_type => |i| if (owns(i.methods, n)) return true,
-                    else => {},
-                }
-            }
-        }
-    }
-    return false;
 }
 
 // 声明的文档：参数的在函数的 @param 里，模块的是文件开头的 //* … *//，局部变量不带
@@ -683,18 +687,28 @@ pub fn signature_help(
     if (b == e) return null;
     const name = cur[b..e];
     // 被调的函数：最近一次分析里这个位置的引用；编辑着位置变了的话按名字找（先找这个文件里的）
-    var node: ?*ast.Node = null;
+    var node: ?FnIn = null;
+    var unit: u32 = 0; // node 在哪个模块
     if (analyzed != null) {
         if (an.text_of(analyzed).bytes == cur) {
-            if (ref_at(an, analyzed, b)) |r| node = fn_named_at(an, a, r.decl);
+            if (ref_at(an, analyzed, b)) |r| {
+                node = fn_in_at(an, a, r.decl);
+                unit = r.decl.unit;
+            }
         }
-        if (node == null) node = fn_named(an, a, analyzed, name);
+        if (node == null) {
+            node = fn_named(an, a, analyzed, name);
+            unit = analyzed;
+        }
     }
     var k: u32 = 0;
-    while (node == null and k < an.unit_count()) : (k += 1) node = fn_named(an, a, k, name);
-    const n = node ?? return null;
+    while (node == null and k < an.unit_count()) : (k += 1) {
+        node = fn_named(an, a, k, name);
+        unit = k;
+    }
+    const f = node ?? return null;
+    const n = f.node;
     const fd = n.data.fn_decl;
-    const unit = unit_of_node(an, n);
     var ranges: RawList([2]u32) = .{};
     defer ranges.deinit(a);
     const label = doc.fn_signature(a, an.text_of(unit).bytes, fd, &ranges);
@@ -712,7 +726,7 @@ pub fn signature_help(
         params.push(info);
     }
     var active = commas;
-    if (b > 0 and cur[b - 1] == '.' and fd.params.len != 0 and fd.params[0].name == "self") active += 1; // x.f(…)：self 已经给了
+    if (b > 0 and cur[b - 1] == '.' and receives(an, unit, f)) active += 1; // x.f(…)：self 已经给了
     var sig = protocol.SignatureInformation{ .label, .parameters = params.to_owned_slice() };
     if (d != null) {
         var md = List(u8).init(a);
@@ -1104,7 +1118,7 @@ fn param_hints(
     for *r in an.index.refs.items {
         if (r.use.unit == unit and !refs.contains(r.use.begin)) refs.put(a, r.use.begin, r);
     }
-    var fns: HashMap(u64, *ast.Node) = .{}; // 声明的位置 → 函数（同一个函数调很多次只找一次）
+    var fns: HashMap(u64, FnIn) = .{}; // 声明的位置 → 函数（同一个函数调很多次只找一次）
     var nodes: RawList(*ast.Node) = .{};
     for d in an.prog.units.items[unit].module.decls { ast.walk(a, d, &nodes); }
     for n in nodes.items {
@@ -1124,17 +1138,14 @@ fn param_hints(
         const r = refs.get((name ?? continue).begin) ?? continue;
         if (!an.known(r.decl) or (r.kind != .function and r.kind != .method)) continue;
         const k = key(r.decl);
-        var fnode: *ast.Node = undefined;
+        var fnode: FnIn = undefined;
         if (fns.get(k)) |existing| fnode = existing else {
-            const f = fn_named_at(an, a, r.decl) ?? continue;
+            const f = fn_in_at(an, a, r.decl) ?? continue;
             fns.put(a, k, f);
             fnode = f;
         }
-        const fd = fnode.data.fn_decl;
-        const skip: usize = if (base != null
-            and fd.params.len != 0
-            and fd.params[0].name == "self"
-            and !names_type(&refs, base)) 1
+        const fd = fnode.node.data.fn_decl;
+        const skip: usize = if (base != null and !names_type(&refs, base) and receives(an, r.decl.unit, fnode)) 1
             else 0; // x.f(…)：self 已经给了
         const one = fd.params.len - skip == 1;
         var i: usize = 0;
@@ -1357,7 +1368,7 @@ fn line_indent(text: []const u8, at: u32) ?LineIndent {
 fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, out: *RawList(Change)) void {
     var found: ?*ast.Node = null;
     for n in fn_nodes(an, a, unit) {
-        if (n.span.begin <= begin and begin <= n.data.fn_decl.name_span.end) found = n;
+        if (n.node.span.begin <= begin and begin <= n.node.data.fn_decl.name_span.end) found = n.node;
     }
     const n = found ?? return;
     const fd = n.data.fn_decl;
@@ -1832,7 +1843,8 @@ pub fn inline_values(
 // 包着 use 的最里层的函数
 fn enclosing_fn(an: *const Analysis, a: mem.Allocator, use: Span) ?*ast.Node {
     var best: ?*ast.Node = null;
-    for n in fn_nodes(an, a, use.unit) {
+    for x in fn_nodes(an, a, use.unit) {
+        const n = x.node;
         if (n.span.begin <= use.begin and use.end <= n.span.end) {
             if (best == null or n.span.end - n.span.begin < best.span.end - best.span.begin) best = n;
         }
@@ -1843,12 +1855,13 @@ fn enclosing_fn(an: *const Analysis, a: mem.Allocator, use: Span) ?*ast.Node {
 // 名字在 decl 的函数 / 方法当调用层次的一项（不是函数的给 null）
 fn call_item(an: *const Analysis, a: mem.Allocator, decl: Span, enc: Encoding) ?protocol.CallHierarchyItem {
     if (!an.known(decl)) return null;
-    const n = fn_named_at(an, a, decl) ?? return null;
+    const x = fn_in_at(an, a, decl) ?? return null;
+    const n = x.node;
     const f = n.data.fn_decl;
     const whole = Span{ .unit = decl.unit, .begin = n.span.begin, .end = n.span.end };
     return .{
         .name = f.name,
-        .kind = if (f.params.len > 0 and f.params[0].name == "self") .method else .function,
+        .kind = if (receives(an, decl.unit, x)) .method else .function,
         .detail = an.prog.units.items[decl.unit].prefix,
         .uri = lsp.path_to_uri(a, an.path_of(decl.unit)).!,
         .range = an.range(whole, enc),
@@ -2147,6 +2160,30 @@ test "LSP：类型函数照着别的结构体造的字段（#fields → #Struct�
     };
     for x in at { try #expect(to_json(a, definition(f.an, a, u, f.pos(u, x[0]), .utf16)).index_of(x[1]) != null); }
     try #expect(references(f.an, a, u, f.pos(u, "color: u32"), true, .utf16).len == 3);
+}
+
+test "LSP 的查询：参数提示按类型认接收者（c: *Cx），泛型容器和字符串的方法也不错位，说明也有" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "const Cx = struct {\n    n: i32,\n    fn put(c: *Cx, first: i32, second: i32) void {\n        c.n = first + second;\n    }\n};\n\nfn Box(T: type) type {\n    return struct {\n        v: T,\n\n        // 换掉里面的\n        fn swap(b: *Box(T), next: T, twice: bool) void {\n            _ = twice;\n            b.v = next;\n        }\n    };\n}\n\npub fn main() void {\n    var c = Cx{ .n = 0 };\n    c.put(1, 2);\n    Cx.put(&c, 3, 4);\n    var b = Box(i32){ .v = 1 };\n    b.swap(5, true);\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "receivers", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const text = f.an.text_of(u).bytes;
+    var out = List(u8).init(a);
+    defer out.deinit();
+    for h in inlay_hints(f.an, a, u, 0, text.len as u32, .utf8) {
+        if (h.label is .string s) { if (s.ends_with(":")) { out.append_slice(s); out.push(' '); } }
+    }
+    try #expect(out.as_slice() == "first: second: first: second: T: next: twice: ");
+    const sig = signature_help(f.an, a, u, text, f.pos(u, "1, 2);"), .utf8).!;
+    try #expect(sig.active_parameter.! == 1);
+    try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "swap(5"), .utf8)).contains("换掉里面的"));
 }
 
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {

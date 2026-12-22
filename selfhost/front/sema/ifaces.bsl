@@ -340,14 +340,19 @@ pub fn find_interp(pf: *Paste, name: []const u8) ?*InterpArg {
 
 // std 里的一个声明（格式化要 std.core.fmt 的 write_* 和 Spec、std.core.io 的 Writer）
 pub fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
+    const m = std_module(w, module) ?? return null;
+    const s = hide_symbol(m, name) ?? return null;
+    resolve(m, s);
+    return s;
+}
+
+// 程序里读进来的 std 模块；没 import 到的是 null
+pub fn std_module(w: *World, module: []const u8) ?*Checker {
     // 先找名字一模一样的模块，再找 std 整理文件夹以后挪了位置的（load.std_named：同一个 std 包、最后一段一样）
     for pass in [0..2) {
         for *m, i in w.mods, [0..) {
             const prefix = w.prog.units.items[i].prefix;
-            if (if (pass == 0) prefix != module else !load.std_named(prefix, module)) continue;
-            const s = hide_symbol(m, name) ?? return null;
-            resolve(m, s);
-            return s;
+            if (if (pass == 0) prefix == module else load.std_named(prefix, module)) return m;
         }
     }
     return null;
