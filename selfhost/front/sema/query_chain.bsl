@@ -172,15 +172,21 @@ fn is_query_value(b: *Body, n: *ast.Node) bool {
     return type_member(b.x.c.w, t, "Row") != null;
 }
 
-// 写法上像数据源：局部变量（和它的字段）、db.from(E)、源或查询上返回同类的方法（.take(2)、.skipping(…)）、另一条链（派生表）
+// 写法上像数据源：局部变量（和它的字段）、它们上面的方法调用（db.from(E)、.skipping(…)）、另一条链（派生表）。
+// 方法的参数里有 lambda、又不是子句方法的不算：是内存里的链（xs.map(|x| => …).where(…)），查类型会白查一遍 lambda 的体
 fn root_shape(b: *Body, n: *ast.Node) bool {
     return switch (n.data) {
         .ident => |nm| b.find_local(nm) != null,
         .field => |f| root_shape(b, f.base),
-        .call => |c| c.callee.data == .field and (is_clause_method(c.callee.data.field.name) or is_source_method(c.callee.data.field.name)) and root_shape(b, c.callee.data.field.base),
-        .query => true,
+        .call => |c| c.callee.data == .field and (is_clause_method(c.callee.data.field.name) or !has_lambda(c.args)) and root_shape(b, c.callee.data.field.base),
+        .query, .typed_init => true,
         else => false,
     };
+}
+
+fn has_lambda(args: []*ast.Node) bool {
+    for a in args { if (a.data == .lambda) return true; }
+    return false;
 }
 
 // 把链改写成查询（at 是整条链的位置；出过错的给 error_node）；outer 是外层查询的范围变量（嵌套的链：u.posts.where(…) 的根是外层的变量上的关系，不查类型）

@@ -6,20 +6,13 @@
 import basalt.syntax.ast;
 import .hir;
 
-// 数据源的写法：名字、字段，或者 源.skipping("…")（这张表上关掉拦截器，可以连着写）
+// 数据源的写法：名字、字段，和它们上面的方法调用（db.from(User).as_table(…)、users.skipping(…)、一条查询.take(2)）；是不是真的 SQL 源再由类型定
 pub fn is_source_expr(e: *ast.Node) bool {
     return switch (e.data) {
-        .ident, .field => true,
-        // users.skipping(…)、posts.select(…).take(2) / .skip(n) / .distinct_rows()……：SQL 源、查询上返回同类的方法（类型再由调用处查）
-        .call => |c| c.callee.data == .field and is_source_method(c.callee.data.field.name) and (c.callee.data.field.base.data == .query or is_source_expr(c.callee.data.field.base)),
+        .ident, .field, .typed_init => true, // 最后一个是 query.Source(User){}
+        .call => |c| c.callee.data == .field and (c.callee.data.field.base.data == .query or is_source_expr(c.callee.data.field.base)),
         else => false,
     };
-}
-
-// basalt-query 的 Src / Query 上返回同类源的方法（当 from 的源时认）
-pub fn is_source_method(name: []const u8) bool {
-    const names = [_][]const u8{ "from", "skipping", "take", "skip", "distinct_rows", "with_deleted", "no_interceptor", "use_interceptor", "with_interceptors", "union_all", "union_distinct" };
-    return names[0..].contains(name);
 }
 
 // e 是不是一条 SQL 源上的查询（它自己的 from 是 SQL 源）：外层查询的数据源（派生表）

@@ -3,6 +3,7 @@
 // #output: nodes=15 params=2 wheres=1 orders=1 select=2 | 21 ada | nodes=6 exists=1 | float params=0 lits=2.5 -3.5
 // #output: native md5($1) used=1 | native $1 || $3 used=101 | native replace($1, $3, $4) used=1011 params=1
 // #output: native md5($1) used=1 params=1
+// #output: wheres=1 params=1
 import std.io;
 import std.core.mem;
 
@@ -43,12 +44,17 @@ fn Stub(E: type) type {
     return struct {
         pub const Entity = E;
         pub const Methods = StrMethods;
-        pub fn param(self: *const Stub(E), v: $T) i64 {
+        // 源自己的方法：叫什么都行，返回的还是源就能接着写链
+        pub fn renamed(self: *const Stub(E), name: []const u8) Stub(E) {
+            _ = name;
+            return self.*;
+        }
+        pub fn param(self: Stub(E), v: $T) i64 {
             _ = self;
             if (comptime T == []const u8) return v.len as i64;
             return v as i64;
         }
-        pub fn run_query(self: *const Stub(E), tree: Tree, params: []const i64, f: Fn(E) $R) Report(R) {
+        pub fn run_query(self: Stub(E), tree: Tree, params: []const i64, f: Fn(E) $R) Report(R) {
             _ = self;
             _ = f;
             return .{ .tree = tree, .params = params };
@@ -101,6 +107,8 @@ pub fn main() void {
     const q5 = people.where(|p| => p.name == md5(word)).select(|p| => p);
     show(q5.tree);
     io.println($" params={q5.params.len}");
+    const q6 = people.renamed("t2").where(|p| => p.id < limit).select(|p| => p);
+    io.println($"wheres={q6.tree.wheres.len} params={q6.params.len}");
 }
 
 fn show(t: Tree) void {
