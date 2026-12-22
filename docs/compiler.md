@@ -101,6 +101,12 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 - **basalt 的代码**（`selfhost/`、`std/`、`engine/`）：照 syntax.md 的写法；命名约定由检查器查（类型 `PascalCase`，函数、变量、常量、文件 `snake_case`）；
   格式由 `basalt fmt` 定（CI 查 `fmt --check`）；工作区 `check --deny-warnings` 不许有警告；注释、测试名、文档用中文，标识符、文件名、运行时的报错和日志用英文（AGENTS.md）。
   编译器里大块的、按模块的数据放 arena（文件改了整块扔：LSP、热重载、增量编译都按这个粒度）；用户代码的错误走诊断（build.md 第 4.5 节：编号、片段、改法、JSON）。
+- **解析出来的语法树只读**：语言服务的几份分析、常驻进程的几次请求共用同一棵（`load.SharedParses`，按文件和内容认、引用计数），泛型函数的几个实例也查同一份体。
+  检查器要改写的（链式查询拼成查询）先 `ast.clone`、改自己那份，原节点改成了什么记在最外层的 `Body.rewrites`（2026-12-21 以前是原地改的：新节点在这次分析的 arena 里，
+  分析放掉以后别的分析读到放掉的内存；第二个实例的类型不是数据源也照查询查）。
+- **实例的名字定长**：符号名里实参那一段最多 256 字节，再长的留开头 96 字节、接整段的 128 位哈希（`types.bounded`）；给人看的名字截到 512（`types.shown`）。方法、lambda、别的实例的名字里又带着它，
+  不设上限会一层层放大（basalt-query 的一个测试文件：最长的符号名 27 万字节；定长以后检查 4.8 → 2.2 s，目标文件 579 → 36 MB，exe 205 → 15 MB，PDB 502 → 18 MB）。
+  泛型实例化自己没完的按层数发现（64 层，S028），不靠名字变长。
 - **C++ 的薄层**（`native/`）：C++23、clang 23，`-fno-rtti -fno-exceptions`（和 LLVM 一致）、`-Wall -Wextra -Werror`；只放 llvm-c 没有、basalt 够不着的东西，
   能用 llvm-c 的不往这里加；入口都是 `native/basalt.h` 里的 C 函数（返回的字符串用 `bs_free` 放）。
 - **生成的 IR 先过 `verifyModule`**：生成器的 bug 变成一条报错，不带进后端里崩（daemon.md 第 2.2 节）。

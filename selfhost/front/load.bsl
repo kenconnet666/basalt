@@ -468,55 +468,11 @@ fn read_dir(a: mem.Allocator, dir: []const u8) []const io.DirEntry {
     return io.blocking().read_dir(a, dir) catch &.{};
 }
 
-// 常驻进程设上：按文件缓存解析的结果——文字没变（file_cache 对没变的文件给回同一块内存）就用上次的语法树和解析时的诊断。
-// 没改的小程序读包的大头是解析 std 的几十个模块（Linux 上也要 54 ms，2026-12-13 量的）。语法树解析完不再改（检查器另外生成 HIR），
-// 所以能跨请求共用。只在常驻进程处理请求的那个线程上用；换下来的旧结果留到 sweep（请求做完）才放
-pub var parse_cache: ?*ParseCache = null;
+// 常驻进程设上：几次请求共用解析的结果（下面的 SharedParses）。没改的小程序读包的大头是解析 std 的几十个模块（Linux 上也要 54 ms，2026-12-13 量的）
+pub var parse_cache: ?*SharedParses = null;
 
-pub const ParseCache = struct {
-    a: mem.Allocator,
-    entries: HashMap([]const u8, *Parsed) = .{},
-    retired: RawList(*Parsed) = .{},
-
-    // 一个文件的解析结果：语法树和诊断从自己的 Arena 分配（语法树里的名字指着 text，text 归 file_cache）
-    const Parsed = struct { arena: mem.Arena, text: []const u8, module: ast.Module, diags: Diags };
-
-    pub fn init(a: mem.Allocator) ParseCache {
-        return .{ .a };
-    }
-
-    // key 这个文件、文字是 text 的解析结果：同一块文字解析过就给上次的
-    fn get(self: *ParseCache, key: []const u8, text: []const u8) *Parsed {
-        const slot = self.entries.get_ptr(key);
-        if (slot != null) {
-            if (slot.*.text.ptr == text.ptr and slot.*.text.len == text.len) return slot.*;
-        }
-        const p = mem.create(self.a, Parsed);
-        p.* = .{ .arena = mem.Arena.init(self.a), .text, .module = undefined, .diags = undefined };
-        const al = p.arena.allocator();
-        p.diags = Diags{ .a = al };
-        p.module = parser.parse(al, text, &p.diags);
-        if (slot != null) {
-            self.retired.push(self.a, slot.*);
-            slot.* = p;
-        } else {
-            self.entries.put(self.a, mem.dupe(self.a, u8, key), p);
-        }
-        return p;
-    }
-
-    // 放掉文件变了以后换下来的旧结果
-    pub fn sweep(self: *ParseCache) void {
-        for p in self.retired.items {
-            p.arena.deinit();
-            mem.destroy(self.a, p);
-        }
-        self.retired.clear();
-    }
-};
-
-// LSP：几份分析（各自一个 Program）共用的解析结果（同 typescript-go 的 ParseCache：按文件和内容认，引用计数）。
-// 每份分析原来把整个 std 各解析一遍；语法树解析完不再改（检查器另外生成 HIR），几个线程同时读没事。
+// 几个 Program（LSP 的几份分析、常驻进程的几次请求）共用的解析结果（同 typescript-go 的 ParseCache：按文件和内容认，引用计数）。
+// 不共用的话每份都把整个 std 各解析一遍；语法树解析完是只读的（检查器另外生成 HIR，要改写的先 ast.clone），几个线程同时读没事。
 // 查表、换条目拿锁，解析在锁外（几份分析同时查时不排队）；条目的文字是自己拷的一份（语法树里的名字指着它）。
 // 文件改了换上新的条目，旧的等借着它的分析都放掉（refs 到 0）才放；没人借的现行条目留着给下一份分析
 pub const SharedParses = struct {
@@ -624,7 +580,7 @@ pub const Program = struct {
     c_headers: ?CHeaders = null, // 读 C 头文件模块；没有时 import 它报 C001
     fetcher: ?Fetch = null, // 下载外部包；没有时缺的依赖报 B002
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
-    shared: ?*SharedParses = null, // LSP：解析结果借共用的（几份分析各解析一遍 std 太费）；借的在 deinit 时还
+    shared: ?*SharedParses = null, // 解析结果借共用的（LSP 的会话给；没给时用 parse_cache）；借的在 deinit 时还
     borrowed: RawList(*SharedParses.Entry) = .{},
     c_wraps: RawList(CWrap) = .{},
     c_units: RawList(u32) = .{}, // C 头文件翻出来的模块
@@ -1448,16 +1404,13 @@ pub const Program = struct {
         const shown = io.path.display(a, file);
         var m: ast.Module = undefined;
         var unit_text = text;
+        if (self.shared == null) self.shared = parse_cache;
         if (self.shared) |sp| { // 语法树指着条目自己的那份文字：单元的文字也用它
             const e = sp.acquire(key, text);
             self.borrowed.push(a, e);
             self.parse_diags(shown, &e.diags);
             m = e.module;
             unit_text = e.text;
-        } else if (parse_cache != null and unsaved == null) {
-            const p = parse_cache.!.get(key, text);
-            self.parse_diags(shown, &p.diags);
-            m = p.module;
         } else {
             var diags = Diags{ .a };
             m = parser.parse(a, text, &diags);

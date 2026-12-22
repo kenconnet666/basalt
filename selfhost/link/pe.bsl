@@ -20,13 +20,17 @@ import std.core.hash;
 import .archive;
 import .pdb;
 
+/// 主线程的栈保留多少：8 MB，同 std.thread 的线程、Linux 的主线程（Windows 的惯例是 1 MB，编译器套十几层泛型就爆了）；
+/// 只是保留地址空间，用到哪才提交到哪。lld 那条路也传它（driver/build.bsl 的 link）
+pub const main_stack: u64 = 8 << 20;
+
 pub const Options = struct {
     entry: []const u8 = "mainCRTStartup",
     base: u64 = 0x140000000, // 同 lld 的 x64 可执行文件
     libs: []const []const u8 = &.{}, // 库（导入库 libkernel32.a、静态库 libmingwex.a 这些）的路径，按先后找
     dlls: []const []const u8 = &.{}, // 导入库里没有的再到这些 DLL 的导出表里找（System32 的 kernel32.dll 这些），按先后、用到才读
     subsystem: u16 = 3, // 3 控制台、2 图形界面
-    stack_reserve: u64 = 0x100000,
+    stack_reserve: u64 = main_stack,
     stack_commit: u64 = 0x1000,
     pdb: []const u8 = "", // 写 PDB 的路径；空的不写调试信息
     mingw: bool = false, // 链 mingw 的 C 运行时（crt2.o、libmingw32.a 这些；入口是 crt2.o 的 mainCRTStartup）

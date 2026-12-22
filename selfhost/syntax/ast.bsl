@@ -328,6 +328,49 @@ pub const Module = struct {
 
 // ---------------------------------------------------------------- 遍历
 
+/// 整棵子树拷一份（名字、字面量的文字共用原来的）。解析出来的树是只读的：LSP 的几份分析、常驻进程的几次请求、
+/// 泛型函数的几个实例共用同一棵，要改写的先拷，不在原来的节点上改
+pub fn clone(a: mem.Allocator, n: *const Node) *Node {
+    const p = mem.create(a, Node);
+    p.* = copied(Node, a, n.*);
+    return p;
+}
+
+fn copied(T: type, a: mem.Allocator, v: T) T {
+    if (#type_kind(T) == .pointer) {
+        const p = mem.create(a, #elem(T));
+        p.* = copied(#elem(T), a, v.*);
+        return p;
+    } else if (#type_kind(T) == .slice) {
+        if (#elem(T) == u8) {
+            return v;
+        } else {
+            const xs = mem.alloc(a, #elem(T), v.len);
+            for x, i in v, [0..) { xs[i] = copied(#elem(T), a, x); }
+            return xs;
+        }
+    } else if (#type_kind(T) == .optional) {
+        return if (v) |x| copied(#elem(T), a, x) else null;
+    } else if (#type_kind(T) == .struct_) {
+        var out = v;
+        for f in #fields(T) { #field(out, f.name) = copied(f.type, a, #field(v, f.name)); }
+        return out;
+    } else if (#type_kind(T) == .union_) {
+        for f in #fields(T) {
+            if (#tag_name(v) == f.name) {
+                if (comptime f.type == void) {
+                    return v;
+                } else {
+                    return #union_init(T, f.name, copied(f.type, a, #field(v, f.name)));
+                }
+            }
+        }
+        return v;
+    } else {
+        return v;
+    }
+}
+
 // 一个节点的直接子节点按写的先后放进 out（捕获、名字不算节点；表测试的体是表的 for 的体）
 pub fn children(a: mem.Allocator, n: *const Node, out: *RawList(*Node)) void {
     switch (n.data) {

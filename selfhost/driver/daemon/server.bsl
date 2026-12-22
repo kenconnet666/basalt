@@ -46,8 +46,8 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
     files.* = io.FileCache.init(a);
     load.file_cache = files;
     // 解析的结果按文件缓存：文字没变就用上次的语法树
-    const parsed = mem.create(a, load.ParseCache);
-    parsed.* = load.ParseCache.init(a);
+    const parsed = mem.create(a, load.SharedParses);
+    parsed.* = load.SharedParses.init(a);
     load.parse_cache = parsed;
     var st = State{ .path, .idle_ns = idle_s as u64 * 1_000_000_000, .last_ns = time.Instant.now().ns };
     var dog = thread.spawn(a, .{ .name = "daemon idle" }, watch, .{&st}) catch null;
@@ -56,8 +56,7 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
         const s = listener.accept(blk) catch continue;
         #atomic_store(&st.busy, true, .release);
         handle(a, s, command);
-        parsed.sweep(); // 这次请求里换下来的旧语法树、旧内容没人引用了
-        files.sweep();
+        files.sweep(); // 这次请求里换下来的旧内容没人引用了
         s.close(blk);
         #atomic_store(&st.last_ns, time.Instant.now().ns, .release);
         #atomic_store(&st.busy, false, .release);

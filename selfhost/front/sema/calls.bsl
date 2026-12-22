@@ -27,14 +27,14 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // 修饰写在子句中间（db.from(User).where_key(1).select(…)）也收进来；出口直接写在数据源上（db.from(User).count()）时数据源当整行的查询
     if (c.callee.data == .field) {
         const nm = c.callee.data.field.name;
-        if ((is_clause_method(nm) or is_runtime_modifier(nm)) and chain_to_query(b, n)) {
-            return switch (n.data) {
-                .query => |q| query_value(b, n, q),
-                .call => |cc| call(b, n, cc, expected),
+        const made = if (is_clause_method(nm) or is_runtime_modifier(nm)) chain_to_query(b, n) else if (is_exit_method(nm)) bare_source_to_query(b, n) else null;
+        if (made) |m| {
+            return switch (m.data) {
+                .query => |q| query_value(b, m, q),
+                .call => |cc| call(b, m, cc, expected),
                 else => error_expr(b, n.span),
             };
         }
-        if (is_exit_method(nm)) bare_source_to_query(b, c.callee.data.field.base);
     }
     // 写在值的位置上的 RawList(u8)、schema.Object(F, T)：类型构造器造出的类型当值；RawList(u8){}：空的字面量
     if (ctor_symbol(b.ctx(), c.callee)) |cs| {
@@ -925,7 +925,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         if (k == .ty and types.has_error(k.ty)) return null; // 实参里带着报过错的类型：不造实例（错报过了）
     }
     const shown = args_text(a, key_args.items, false);
-    const key_text = args_text(a, key_args.items, true);
+    const key_text = types.bounded(a, args_text(a, key_args.items, true));
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
     const key = fmt.alloc_print(a, $"{fp}/{op}{key_text}");

@@ -97,6 +97,7 @@ pub const Body = struct {
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
+    rewrites: HashMap(*ast.Node, *ast.Node) = .{}, // 链式查询改写成的节点（键是原来的；query_chain.bsl，记在最外层的 Body 上）
     chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
     paste: ?*Paste = null, // 插值或泛型回调的调用处展开帧
@@ -611,7 +612,7 @@ fn declare_var(b: *Body, v: *ast.VarDecl, ty: *Type) *hir.Local {
 // 在 LSP 给没人用的泛型造的占位实例里（code_index.bsl 的 placeholder_fn）：类型参数是猜的
 pub fn in_placeholder(b: *const Body) bool {
     const f = b.func ?? return false;
-    return f.symbol.index_of("<placeholder ") != null;
+    return f.symbol.index_of(types.placeholder_mark) != null;
 }
 
 pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: bool) *hir.Local {

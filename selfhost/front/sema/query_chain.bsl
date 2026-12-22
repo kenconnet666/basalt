@@ -13,10 +13,12 @@ lambda 的参数就是范围变量：里面是真的实体类型、原生的运�
 接在拼好的查询值上：修饰（take、skip、where_key、with_deleted、no_interceptor……）写在子句中间也行（同 easy-query：whereKey 写在哪都行），
 编译器收起来、按写的先后接在拼好的查询后面；数据源上直接写出口或修饰（db.from(User).count()、db.from(User).where_key(1).first()）是整行的查询。lambda 里写在关系上的链（u.posts.where(…).select(…)：嵌套投影）、另一个数据源上的链
 （x in db.from(E)….select(…)：子查询）也一样拼。
+语法树是只读的（几份分析、泛型的几个实例共用）：拼出来的是新节点，子句的 lambda 体先拷一份、在拷的上面改写里面的链；
+原来的节点改写成了什么记在最外层的 Body 上（rewrites），同一处查几遍用同一份。
 *//
 
 import std.core.mem;
-import std.core.collections.{RawList};
+import std.core.collections.{RawList, HashMap};
 import basalt.syntax.ast;
 
 pub fn is_clause_method(name: []const u8) bool {
@@ -41,37 +43,66 @@ pub fn is_exit_method(name: []const u8) bool {
 // 链上的一个子句方法的调用
 const Link = struct { name: []const u8, name_span: ast.Span, args: []*ast.Node, span: ast.Span };
 
-// n 是链最外面的子句方法调用：整条链的根是 SQL 数据源时改写成查询（n.data 换成 .query）、给 true；不是给 false（照普通的方法调用查）
-pub fn chain_to_query(b: *Body, n: *ast.Node) bool {
+// 这个函数体（连同它的 lambda）的改写表
+fn rewrites(b: *Body) *HashMap(*ast.Node, *ast.Node) {
+    var top = b;
+    while (top.parent) |p| top = p;
+    return &top.rewrites;
+}
+
+// n 换成改写过的样子：它自己、或者它接着的那条链（(….select(…)).union_all(…) 的括号里）是链时
+fn settled(b: *Body, n: *ast.Node) *ast.Node {
+    if (rewrites(b).get(n)) |r| return r;
+    if (n.data != .call or n.data.call.callee.data != .field) return n;
+    const base = settled(b, n.data.call.callee.data.field.base);
+    return if (base == n.data.call.callee.data.field.base) n else with_base(b, n, base);
+}
+
+// 方法调用 n 的接收者换成 base 的一份
+fn with_base(b: *Body, n: *ast.Node, base: *ast.Node) *ast.Node {
+    const c = n.data.call;
+    const callee = mem.create(b.al(), ast.Node);
+    callee.* = c.callee.*;
+    callee.data.field.base = base;
+    return mk_node(b, n.span, .{ .call = .{ .callee, .args = c.args } });
+}
+
+fn mk_node(b: *Body, span: ast.Span, data: ast.Data) *ast.Node {
+    const x = mem.create(b.al(), ast.Node);
+    x.* = .{ .span, .data };
+    return x;
+}
+
+// n 是链最外面的子句方法调用：整条链的根是 SQL 数据源时给改写成的查询（修饰接在外面的是方法调用；出过错的是 error_node）；
+// 不是的给 null（照普通的方法调用查）
+pub fn chain_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
+    if (rewrites(b).get(n)) |r| return r;
     var links = RawList(Link){};
     defer links.deinit(b.al());
     var mods = RawList(Link){};
     defer mods.deinit(b.al());
     const root = collect(b, n, &links, &mods);
-    if (links.items.len == 0 and mods.items.len == 0) return false;
-    if (links.items.len == 0 and root.data == .query) return false; // 拼好的查询上只有修饰：普通的方法调用（不然接回去的修饰又进来，一层层套派生表）
-    if (!is_sql_root(b, root)) return false;
-    if (links.items.len == 0 and is_query_value(b, root)) return false; // 查询值（Query / Bound：带 Row）上的修饰是它自己的方法
-    rewrite(b, n, root, links.items, &.{});
-    if (n.data != .query) return true; // 出过错
-    var cur = n.data;
-    for m in mods.items { // 修饰按写的先后接在查询值后面：(查询).take(2).where_key(k)
-        const inner = mem.create(b.al(), ast.Node);
-        inner.* = .{ .span = n.span, .data = cur };
-        const callee = mem.create(b.al(), ast.Node);
-        callee.* = .{ .span = .{ .begin = n.span.begin, .end = m.name_span.end }, .data = .{ .field = .{ .base = inner, .name = m.name, .name_span = m.name_span } } };
-        cur = .{ .call = .{ .callee = callee, .args = m.args } };
-    }
-    n.data = cur;
-    return true;
+    if (links.items.len == 0 and mods.items.len == 0) return null;
+    if (links.items.len == 0 and root.data == .query) return null; // 拼好的查询上只有修饰：普通的方法调用（不然接回去的修饰又进来，一层层套派生表）
+    if (!is_sql_root(b, root)) return null;
+    if (links.items.len == 0 and is_query_value(b, root)) return null; // 查询值（Query / Bound：带 Row）上的修饰是它自己的方法
+    var cur = rewrite(b, n.span, settled(b, root), links.items, &.{});
+    if (cur.data == .query) for m in mods.items { // 修饰按写的先后接在查询值后面：(查询).take(2).where_key(k)
+        const callee = mk_node(b, .{ .begin = n.span.begin, .end = m.name_span.end }, .{ .field = .{ .base = cur, .name = m.name, .name_span = m.name_span } });
+        cur = mk_node(b, n.span, .{ .call = .{ .callee, .args = m.args } });
+    };
+    rewrites(b).put(b.al(), n, cur);
+    return cur;
 }
 
-/// 出口直接写在数据源上（db.from(User).count()）：数据源换成整行的查询（base 原地改写），不是数据源不动
-pub fn bare_source_to_query(b: *Body, base: *ast.Node) void {
-    if (base.data == .query or !is_sql_root(b, base) or is_query_value(b, base)) return;
-    const root = mem.create(b.al(), ast.Node);
-    root.* = base.*;
-    rewrite(b, base, root, &.{}, &.{});
+/// 出口直接写在数据源上（db.from(User).count()）：给接收者换成整行的查询的那次调用；接收者不是数据源的给 null
+pub fn bare_source_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
+    if (rewrites(b).get(n)) |r| return r;
+    const base = n.data.call.callee.data.field.base;
+    if (base.data == .query or !is_sql_root(b, base) or is_query_value(b, base)) return null;
+    const made = with_base(b, n, rewrite(b, base.span, settled(b, base), &.{}, &.{}));
+    rewrites(b).put(b.al(), n, made);
+    return made;
 }
 
 // 从外往里收集子句方法的调用（links 按写的先后：里面的在前），给链的根
@@ -136,8 +167,8 @@ fn root_shape(b: *Body, n: *ast.Node) bool {
     };
 }
 
-// 把链改写成查询放进 n；outer 是外层查询的范围变量（嵌套的链：u.posts.where(…) 的根是外层的变量上的关系，不查类型）
-fn rewrite(b: *Body, n: *ast.Node, root: *ast.Node, links: []const Link, outer: []const []const u8) void {
+// 把链改写成查询（at 是整条链的位置；出过错的给 error_node）；outer 是外层查询的范围变量（嵌套的链：u.posts.where(…) 的根是外层的变量上的关系，不查类型）
+fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: []const []const u8) *ast.Node {
     var clauses = RawList(ast.QueryClause){};
     clauses.push(b.al(), .{ .kind = .from, .expr = root, .span = root.span });
     var names = RawList([]const u8){}; // 现在的范围变量（第一个 lambda 定下；join 以后多一个；group_by 以后是分组 g）
@@ -147,7 +178,7 @@ fn rewrite(b: *Body, n: *ast.Node, root: *ast.Node, links: []const Link, outer: 
     var order_at: ?usize = null;
     var group_at: ?usize = null; // group_by 的子句：分组变量的名字等下一个 lambda 定
     var sel: ?*ast.Node = null;
-    var sel_span = n.span;
+    var sel_span = at;
     var failed = false;
     var cross_at: ?usize = null; // cross_join 的子句：变量的名字等下一个 lambda 的最后一个参数定
     for l in links {
@@ -170,10 +201,10 @@ fn rewrite(b: *Body, n: *ast.Node, root: *ast.Node, links: []const Link, outer: 
             break;
         }
         const lam = l.args[want_args - 1].data.lambda;
-        const body = lam.body ?? {
+        const body = ast.clone(b.al(), lam.body ?? {
             failed = true;
             break;
-        };
+        });
         // lambda 的参数：第一个 lambda 定下范围变量的名字；group_by 后面第一个定分组的名字；join 多出最后一个
         const extra: usize = if (is_join or cross_at != null) 1 else 0;
         if (lam.params.len != names.items.len + extra and named) {
@@ -271,28 +302,23 @@ fn rewrite(b: *Body, n: *ast.Node, root: *ast.Node, links: []const Link, outer: 
         if (!named and !failed) {
             const gname = "__group";
             clauses.items[gi].name = gname;
-            clauses.items[gi].name_span = n.span;
+            clauses.items[gi].name_span = at;
             names.push(b.al(), gname);
-            const key = mem.create(b.al(), ast.Node);
-            key.* = .{ .span = n.span, .data = .{ .field = .{ .base = mk_ident(b, gname, n.span), .name = "key", .name_span = n.span } } };
-            sel = key;
+            sel = mk_node(b, at, .{ .field = .{ .base = mk_ident(b, gname, at), .name = "key", .name_span = at } });
         }
     }
-    if (failed) {
-        n.data = .error_node;
-        return;
-    }
+    if (failed) return mk_node(b, at, .error_node);
     // 没写 select：选整个范围变量
-    const s = sel ?? mk_ident(b, if (names.items.len != 0) names.items[0] else "it", n.span);
+    const s = sel ?? mk_ident(b, if (names.items.len != 0) names.items[0] else "it", at);
     if (names.items.len == 0) {
         clauses.items[0].name = "it";
     }
     const q = mem.create(b.al(), ast.Query);
     q.* = .{ .clauses = clauses.to_owned_slice(b.al()), .select = s, .select_span = sel_span };
-    n.data = .{ .query = q };
+    return mk_node(b, at, .{ .query = q });
 }
 
-// lambda 体里的链：外层范围变量上的关系（u.posts.where(…).select(…)：嵌套投影）、另一个 SQL 数据源（子查询）上的，改写成查询
+// n（子句的 lambda 体，拷过的，能改）里的链：外层范围变量上的关系（u.posts.where(…).select(…)：嵌套投影）、另一个 SQL 数据源（子查询）上的，改写成查询
 fn nest_chains(b: *Body, n: *ast.Node, scope: []const []const u8) void {
     if (n.data == .call and n.data.call.callee.data == .field and is_clause_method(n.data.call.callee.data.field.name)) {
         var links = RawList(Link){};
@@ -301,7 +327,7 @@ fn nest_chains(b: *Body, n: *ast.Node, scope: []const []const u8) void {
         defer mods.deinit(b.al());
         const root = collect(b, n, &links, &mods);
         if (mods.items.len == 0 and (rooted_in(root, scope) or (!mentions(b, root, scope) and is_sql_root(b, root)))) {
-            rewrite(b, n, root, links.items, scope);
+            n.* = rewrite(b, n.span, settled(b, root), links.items, scope).*;
             return;
         }
     }
@@ -348,7 +374,5 @@ fn mentions(b: *Body, n: *ast.Node, scope: []const []const u8) bool {
 }
 
 fn mk_ident(b: *Body, name: []const u8, at: ast.Span) *ast.Node {
-    const x = mem.create(b.al(), ast.Node);
-    x.* = .{ .span = .{ .begin = at.begin, .end = at.begin }, .data = .{ .ident = name } };
-    return x;
+    return mk_node(b, .{ .begin = at.begin, .end = at.begin }, .{ .ident = name });
 }

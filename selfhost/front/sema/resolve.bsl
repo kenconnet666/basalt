@@ -420,6 +420,7 @@ pub fn local_type(x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u
             const nd = t.named().!;
             nd.name = symbol;
             nd.env = x.env;
+            if (x.env) |e| nd.depth = env_depth(e);
             nd.outer = outer;
             resolve_named(x.c, t);
             return t;
@@ -1331,8 +1332,42 @@ fn type_int(x: Ctx, n: *ast.Node, want: *Type) ConstInt {
     return if (x.scope) |sb| const_int_in(sb, n, want) else const_int_of(x, n, want);
 }
 
-// 实参写出来最长多少（超了是泛型拿越来越大的实参实例化自己，S028）
+// 泛型拿越来越大的实参实例化自己（S028）：最多套几层（实参里套着的、正在一层层解析的；仓库和 basalt-query 里最多 6 层，
+// 2026-12-21 量的）、实参写出来最长多少（越来越长的常量）
 const max_instance_key = 16384;
+const max_instance_depth = 64;
+
+// 一个实参里最多套着几层泛型实例（编译期常量里放着的类型也算）
+fn value_depth(v: hir.Value) u32 {
+    return switch (v) {
+        .ty => |t| types.instance_depth(t),
+        .expr => |e| const_depth(e),
+        else => 0,
+    };
+}
+
+fn const_depth(e: *const hir.Expr) u32 {
+    var d = types.instance_depth(e.ty);
+    switch (e.data) {
+        .type_value => |t| d = #max(d, types.instance_depth(t)),
+        .opt_wrap, .const_slice => |x| d = #max(d, const_depth(x)),
+        .struct_init, .array_init => |xs| {
+            for x in xs { d = #max(d, const_depth(x)); }
+        },
+        .union_init => |u| {
+            if (u.payload) |x| d = #max(d, const_depth(x));
+        },
+        else => {},
+    }
+    return d;
+}
+
+fn env_depth(env: *const hir.Env) u32 {
+    var d: u32 = 0;
+    var it = env.iter();
+    while (it.next()) |kv| d = #max(d, value_depth(kv.value));
+    return d + 1;
+}
 
 // 按实参造（或者找到造过的）类型的实例：少了的参数用默认值（能用前面的参数）
 pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), at: Span) *Type {
@@ -1373,11 +1408,18 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
     for b in given.items {
         if (b == .ty and types.has_error(b.ty)) return tt.error_t;
     }
-    const key_args = args_text(m.al(), given.items, true);
-    if (key_args.len > max_instance_key) {
-        m.err("S028", at, fmt.alloc_print(m.al(), $"the arguments of '{v.name}' keep growing ({key_args.len} characters): a generic that instantiates itself without end?"));
+    const full = args_text(m.al(), given.items, true);
+    var depth: u32 = 1;
+    for b in given.items {
+        depth = #max(depth, value_depth(b) + 1);
+    }
+    const deep = #max(depth, m.w.instancing + 1);
+    if (deep > max_instance_depth or full.len > max_instance_key) {
+        const how = if (deep > max_instance_depth) fmt.alloc_print(m.al(), $"{deep} generics deep") else fmt.alloc_print(m.al(), $"{full.len} characters");
+        m.err("S028", at, fmt.alloc_print(m.al(), $"the arguments of '{v.name}' keep growing ({how}): a generic that instantiates itself without end?"));
         return tt.error_t;
     }
+    const key_args = types.bounded(m.al(), full);
     const addr: u64 = #int_from_ptr(v);
     const key = fmt.alloc_print(m.al(), $"{addr}{key_args}");
     if (m.instances.get(key)) |t| return t;
@@ -1386,10 +1428,13 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
     const nd = t.named().!;
     nd.name = fmt.alloc_print(m.al(), $"{prefixed(m, v.name)}{key_args}");
     nd.env = env;
+    nd.depth = depth;
     nd.site = at;
     nd.ctor = v;
     nd.attrs = v.attrs;
     m.instances.put(m.al(), key, t);
+    m.w.instancing += 1;
+    defer m.w.instancing -= 1;
     resolve_named(m, t);
     return t;
 }
@@ -1408,7 +1453,7 @@ pub fn args_text(a: mem.Allocator, args: []const hir.Value, key: bool) []const u
 
 fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
     const s: []const u8 = switch (b) {
-        .ty => |t| return if (key) types.type_key(a, t) else types.type_name(a, t),
+        .ty => |t| return if (key) types.type_key(a, t) else types.shown(a, types.type_name(a, t)),
         .str => |sv| {
             const str = sv.text;
             return if (key or str.len <= 24) fmt.alloc_print(a, $"\"{str}\"") else fmt.alloc_print(a, $"\"{str[0..21]}…\"");
@@ -2409,7 +2454,7 @@ pub fn bind_interface(x: Ctx, base: *Type, args: []*ast.Node, at: ast.Span) *Typ
     if (it.bound.get(k)) |t| return t;
     const t = x.tt().new_interface();
     const bi = t.data.interface_;
-    bi.name = fmt.alloc_print(x.al(), $"{it.name}({k})");
+    bi.name = fmt.alloc_print(x.al(), $"{it.name}({types.bounded(x.al(), k)})");
     bi.display = fmt.alloc_print(x.al(), $"{it.display}({label})");
     bi.span = it.span;
     bi.env = env;

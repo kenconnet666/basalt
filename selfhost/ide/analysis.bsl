@@ -23,6 +23,9 @@ import basalt.front.types;
 import basalt.front.checker.{World, Span, Diag, check_world};
 import basalt.front.code_index.{CodeIndex, Probe};
 import basalt.driver.build;
+import basalt.syntax.ast;
+import basalt.syntax.parser;
+import basalt.syntax.lexer.{Diags};
 import basalt.platform.target as platform;
 
 import std.lsp.protocol;
@@ -408,11 +411,18 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");
-    for d in an.prog.diags.items { io.println($"! {d.file}: {d.code} {d.message}"); }
+    var out: RawList(u8) = .{}; // 攒好一次写出：一行写一次的话几万行比分析本身还慢
+    defer out.deinit(al);
+    defer { io.stdout().write(out.items) catch {}; }
+    const line: Fn([]const u8) void = |text| => {
+        out.append_slice(al, text);
+        out.push(al, '\n');
+    };
+    line(fmt.alloc_print(al, $"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs"));
+    for d in an.prog.diags.items { line(fmt.alloc_print(al, $"! {d.file}: {d.code} {d.message}")); }
     const unit = an.unit_of(al, path);
     if (unit == null) {
-        io.println($"{path} isn't a module of the analysis");
+        line(fmt.alloc_print(al, $"{path} isn't a module of the analysis"));
         return 1;
     }
     const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}");
@@ -420,13 +430,13 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
         if (r.use.unit != unit) continue;
         const b = an.position(unit, r.use.begin, .utf8);
         const e = an.position(unit, r.use.end, .utf8);
-        io.println($"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {r.detail} -> {where(r.decl)}");
+        line(fmt.alloc_print(al, $"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {r.detail} -> {where(r.decl)}"));
     }
     for d in an.index.decls.items {
-        if (d.name.unit == unit) io.println($"decl {where(d.name)} {#tag_name(d.kind)}");
+        if (d.name.unit == unit) line(fmt.alloc_print(al, $"decl {where(d.name)} {#tag_name(d.kind)}"));
     }
     for h in an.index.hints.items {
-        if (h.at.unit == unit) io.println($"hint {where(h.at)} {h.label}");
+        if (h.at.unit == unit) line(fmt.alloc_print(al, $"hint {where(h.at)} {h.label}"));
     }
     return 0;
 }
@@ -460,4 +470,34 @@ test "共用解析结果：同一个会话的两份分析借同一份语法树�
     const c = job.run();
     defer c.release();
     try #expect(c.cancelled);
+}
+
+test "共用的语法树查完一个字不变：链式查询改写在自己拷的那份上，上一份分析放掉以后下一份照样查" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-shared-tree-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = #embed_file("../../tests/cases/run/query_sql_source.bsl");
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    s.share_parses();
+    defer s.deinit();
+    var diags = Diags{ .a };
+    defer diags.deinit();
+    const fresh = parser.parse(a, text, &diags);
+    var want: RawList(u8) = .{};
+    defer want.deinit(a);
+    ast.dump(a, &want, &fresh);
+    for _ in [0..2) {
+        const an = s.analyze(path);
+        defer an.release();
+        try #expect(an.w.errors == 0);
+        var got: RawList(u8) = .{};
+        defer got.deinit(a);
+        ast.dump(a, &got, &an.prog.units.items[an.unit_of(a, path).!].module);
+        try #expect(got.items == want.items);
+    }
 }

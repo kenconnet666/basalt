@@ -2115,7 +2115,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         argv.push("-fuse-ld=lld");
         if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(&.{ "-isysroot", sdk });
     } else if (t.is_windows()) {
-        argv.push(fmt.alloc_print(al, $"-Wl,--pdb={stand_in}.pdb"));
+        argv.push(fmt.alloc_print(al, $"-Wl,--pdb={stand_in}.pdb,--stack,{pe_link.main_stack}"));
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；WaitOnAddress、Winsock、根证书
         argv.append_slice(&.{ "-Wl,--strip-debug", "-lsynchronization", "-lws2_32", "-lcrypt32" });
     } else if (t.is_bare()) { // 裸机：不要 C 库、启动文件（std 的嵌入式包代替），链接脚本在 extra 里（driver/bare.bsl）

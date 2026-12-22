@@ -14,6 +14,7 @@ import std.core.num;
 import std.core.math;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
+import std.core.hash;
 import basalt.syntax.ast;
 import basalt.platform.target as platform;
 import .hir;
@@ -72,6 +73,7 @@ pub const Named = struct {
     udas: []*hir.Expr = &.{}, // 声明上库定义的属性的值（编译期常量，#attr / #attrs 读）
     env: ?*hir.Env = null, // 泛型类型的实例：实参的绑定
     site: Span = .{}, // 泛型类型的实例：在哪里造的（它的方法里报的错，附注指到这里）
+    depth: u32 = 0, // 泛型类型的实例：实参里最多套着几层实例，加一（自己套自己没完的按它发现）；元组这些是元素里最深的
     ctor: ?*ast.VarDecl = null, // 泛型类型的实例：哪个构造器（RawList($T) 按它的参数推）
     outer: ?*Type = null, // 套在类型里的类型（Mutex.Guard）：外面那个，直接写的名字也查它
     members: RawList(Symbol) = .{}, // 类型里的 const / var / 套的类型（用到才解析）
@@ -966,22 +968,23 @@ pub const TypeTable = struct {
         u.tag = tag;
         var key = List(u8).init(self.al());
         defer key.deinit();
-        var shown = List(u8).init(self.al());
-        defer shown.deinit();
+        var text = List(u8).init(self.al());
+        defer text.deinit();
         var i: usize = 0;
         while (i < count) : (i += 1) {
             const absent = i == elems.len;
             const ty = if (absent) self.void_t else elems[i];
             const name = if (absent) "null" else type_name(self.al(), ty);
             const id = if (absent) "null" else type_key(self.al(), ty);
-            if (i > 0) shown.append_slice(" | ");
-            shown.append_slice(name);
+            if (i > 0) text.append_slice(" | ");
+            text.append_slice(name);
             key.append_slice(fmt.alloc_print(self.al(), $"{id.len}:{id}"));
             u.variants.push(self.al(), .{ .name, .payload = ty });
             et.members.push(self.al(), .{ .name, .value = i as i128 });
         }
-        u.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"choice({key.items})"), .display = shown.to_owned_slice() };
+        u.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"choice({bounded(self.al(), key.items)})"), .display = shown(self.al(), text.items) };
         et.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"{u.named.name}.Tag"), .display = fmt.alloc_print(self.al(), $"{u.named.display}.Tag") };
+        u.named.depth = deepest(elems);
         self.choices.put(self.al(), k, t);
         return t;
     }
@@ -996,20 +999,21 @@ pub const TypeTable = struct {
         s.named.state = .resolved;
         var key = List(u8).init(self.al());
         defer key.deinit();
-        var shown = List(u8).init(self.al());
-        defer shown.deinit();
+        var text = List(u8).init(self.al());
+        defer text.deinit();
         for e, i in elems, [0..) {
             const name = fmt.alloc_print(self.al(), $"{i}");
             s.fields.push(self.al(), .{ .name, .ty = e });
             if (i > 0) {
                 key.push(',');
-                shown.append_slice(", ");
+                text.append_slice(", ");
             }
             key.append_slice(type_key(self.al(), e));
-            shown.append_slice(type_name(self.al(), e));
+            text.append_slice(type_name(self.al(), e));
         }
-        s.named.name = fmt.alloc_print(self.al(), $"tuple({key.items})");
-        s.named.display = if (elems.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}");
+        s.named.name = fmt.alloc_print(self.al(), $"tuple({bounded(self.al(), key.items)})");
+        s.named.depth = deepest(elems);
+        s.named.display = if (elems.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown(self.al(), text.items)} }}");
         self.tuples.put(self.al(), k, t);
         return t;
     }
@@ -1030,25 +1034,26 @@ pub const TypeTable = struct {
         s.named.state = .resolved;
         var key = List(u8).init(self.al());
         defer key.deinit();
-        var shown = List(u8).init(self.al());
-        defer shown.deinit();
+        var text = List(u8).init(self.al());
+        defer text.deinit();
         for n, i in names, [0..) {
             s.fields.push(self.al(), .{ .name = self.dup(n), .ty = types[i] });
             if (i > 0) {
                 key.push(',');
-                shown.append_slice(", .");
+                text.append_slice(", .");
             } else {
-                shown.push('.');
+                text.push('.');
             }
             key.append_slice(n);
             key.push(':');
             key.append_slice(type_key(self.al(), types[i]));
-            shown.append_slice(n);
-            shown.append_slice(": ");
-            shown.append_slice(type_name(self.al(), types[i]));
+            text.append_slice(n);
+            text.append_slice(": ");
+            text.append_slice(type_name(self.al(), types[i]));
         }
-        s.named.name = fmt.alloc_print(self.al(), $"struct({key.items})");
-        s.named.display = if (names.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown.items} }}");
+        s.named.name = fmt.alloc_print(self.al(), $"struct({bounded(self.al(), key.items)})");
+        s.named.depth = deepest(types);
+        s.named.display = if (names.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown(self.al(), text.items)} }}");
         self.anon_structs.put(self.al(), k, t);
         return t;
     }
@@ -1130,6 +1135,56 @@ pub fn type_key(a: mem.Allocator, t: *const Type) []u8 {
     var out: RawList(u8) = .{};
     write_name(a, &out, t, true);
     return out.to_owned_slice(a);
+}
+
+// 符号名里实参那一段（泛型实例的实参、元组的元素）最多这么长。方法、lambda、别的实例的名字里又带着它，不设上限会一层层放大：
+// basalt-query 的一个测试文件里最长的符号名 27 万字节，一个目标文件 515 MB 里符号名占 194 MB（2026-12-21 量的）
+const max_args_text = 256;
+const max_shown_text = 512;
+
+/// LSP 的占位实例的符号名里带着的记号（code_index.placeholder_fn 写，body.in_placeholder 认）：名字截短了也留着
+pub const placeholder_mark = "<placeholder";
+
+/// 符号名里的一段：太长的留开头（看得出是什么），后面接整段的 128 位哈希（内容一样名字就一样，不同的不会撞）
+pub fn bounded(a: mem.Allocator, text: []const u8) []const u8 {
+    if (text.len <= max_args_text) return text;
+    var cut: usize = 96;
+    while (text[cut] & 0xC0 == 0x80) cut -= 1; // 不切开一个码点
+    const mark: []const u8 = if (text.index_of(placeholder_mark) != null) placeholder_mark ++ ">" else "";
+    return fmt.alloc_print(a, $"{text[0..cut]}~{hash.rapidhash(text, 0):016x}{hash.rapidhash(text, 0x9e37_79b9_7f4a_7c15):016x}{mark}");
+}
+
+/// 报错、悬停里给人看的一段实参：太长的截短（同 bounded：外面的名字又带着它，不截会一层层放大）；只给人看，不用来认类型
+pub fn shown(a: mem.Allocator, text: []const u8) []const u8 {
+    if (text.len <= max_shown_text) return text;
+    var cut: usize = max_shown_text - 8;
+    while (text[cut] & 0xC0 == 0x80) cut -= 1;
+    return fmt.alloc_print(a, $"{text[0..cut]}…");
+}
+
+/// 类型里最多套着几层泛型实例
+pub fn instance_depth(t: *const Type) u32 {
+    return switch (t.data) {
+        .pointer => |p| instance_depth(p.elem),
+        .slice => |s| instance_depth(s.elem),
+        .array => |x| instance_depth(x.elem),
+        .optional => |e| instance_depth(e),
+        .error_union => |u| instance_depth(u.payload),
+        .closure => |sig| instance_depth(sig),
+        .function => |f| {
+            return #max(deepest(f.params), instance_depth(f.ret));
+        },
+        .struct_ => |s| s.named.depth,
+        .union_ => |u| u.named.depth,
+        .enum_ => |e| e.named.depth,
+        else => 0,
+    };
+}
+
+fn deepest(ts: []const *Type) u32 {
+    var d: u32 = 0;
+    for t in ts { d = #max(d, instance_depth(t)); }
+    return d;
 }
 
 fn put(a: mem.Allocator, out: *RawList(u8), s: []const u8) void {

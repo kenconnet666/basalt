@@ -1091,7 +1091,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
     }
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
-    const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder {#tag_name(shape)}>");
+    const key = fmt.alloc_print(a, $"{fp}/{op}{types.placeholder_mark} {#tag_name(shape)}>");
     if (m.fn_instances.contains(key)) return;
     if (shape == .struct_) { // where C: Conn 的两边：只为登记（着色、跳转），报的错丢掉
         const mark = m.w.mark();
@@ -1102,7 +1102,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
         m.w.rewind(mark);
     }
     const func = resolve.new_function(x, f, owner, true);
-    func.symbol = fmt.alloc_print(a, $"{func.symbol}<placeholder {#tag_name(shape)}>");
+    func.symbol = fmt.alloc_print(a, $"{func.symbol}{types.placeholder_mark} {#tag_name(shape)}>");
     m.fn_instances.put(a, key, func);
     resolve.resolve_signature(m.w, func);
 }
