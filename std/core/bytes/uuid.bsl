@@ -12,6 +12,7 @@ import std.core.fmt;
 import std.core.mem;
 import .hex;
 
+@derive(.eq)
 pub const Uuid = struct {
     bytes: [16]u8,
 

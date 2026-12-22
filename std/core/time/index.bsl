@@ -300,6 +300,7 @@ fn push_two(out: *List(u8), n: u32) void {
 }
 
 // 只有日期（没有时分秒和时区）：数据库的 date 列、生日、账期。format 写成 2024-05-06；parse 只认 YYYY-MM-DD
+@derive(.eq)
 pub const Date = struct {
     year: i32,
     month: u8,
