@@ -42,18 +42,13 @@ fn clause_doc(name: []const u8) []const u8 {
     return "group_by(|x| => key): group the rows by a key (GROUP BY); later lambdas take the group: g.key, g.count(), g.sum(|x| => …)";
 }
 
-/// 查询值上的运行时修饰（Bound / Query 上返回同类的方法）：链里写在子句中间的收起来接到最后
+/// 查询值上的运行时修饰里能挪到最后的：写在子句中间也行，收起来接到最后（take 在 where 前面写，也是先筛再取）。
+/// 只能按名字定：union_all 这样的前后的子句意思不一样，不能挪，从类型上看不出来。直接接在数据源、查询后面的不用在这里（照普通的方法查）
 pub fn is_runtime_modifier(name: []const u8) bool {
     return name == "take" or name == "skip" or name == "where_key" or name == "where_keys" or name == "distinct_rows" or name == "with_deleted" or
         name == "no_interceptor" or name == "use_interceptor" or name == "with_interceptors" or name == "for_update" or name == "for_share" or
-        name == "for_update_nowait" or name == "for_update_skip_locked" or name == "expect_rows" or name == "with_version" or name == "descendants_of" or name == "ancestors_of";
-}
-
-/// 查询值的出口（读、按条件写）：直接写在数据源上（db.from(User).count()）时数据源先当整行的查询
-pub fn is_exit_method(name: []const u8) bool {
-    return name == "to_list" or name == "stream" or name == "first" or name == "first_or_error" or name == "single" or name == "count" or
-        name == "any" or name == "page" or name == "to_map" or name == "explain" or name == "to_sql" or name == "delete" or name == "hard_delete" or
-        name == "update" or name == "set" or name == "update_json" or name == "all" or name == "to_tree" or name == "fill_many" or name == "fill_one" or name == "table";
+        name == "for_update_nowait" or name == "for_update_skip_locked" or name == "expect_rows" or name == "with_version" or name == "descendants_of" or name == "ancestors_of" or
+        name == "distinct_on" or name == "optimizer_hint" or name == "for_no_key_update" or name == "for_key_share" or name == "ignore_version";
 }
 
 // 链上的一个子句方法的调用
@@ -111,7 +106,7 @@ pub fn chain_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
     return cur;
 }
 
-/// 出口直接写在数据源上（db.from(User).count()）：给接收者换成整行的查询的那次调用；接收者不是数据源的给 null
+/// 数据源上没有的方法（出口、修饰：db.from(User).count()）是整行的查询上的：给接收者换成那条查询的调用；接收者不是数据源的给 null
 pub fn bare_source_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
     if (rewrites(b).get(n)) |r| return r;
     const base = n.data.call.callee.data.field.base;

@@ -24,10 +24,10 @@ fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
 
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // SQL 数据源上的子句链（db.from(User).where(|u| => …).select(…)）：拼成查询，照查询翻译（query_chain.bsl）
-    // 修饰写在子句中间（db.from(User).where_key(1).select(…)）也收进来；出口直接写在数据源上（db.from(User).count()）时数据源当整行的查询
+    // 修饰写在子句中间（db.from(User).where_key(1).select(…)）也收进来
     if (c.callee.data == .field) {
         const nm = c.callee.data.field.name;
-        const made = if (is_clause_method(nm) or is_runtime_modifier(nm)) chain_to_query(b, n) else if (is_exit_method(nm)) bare_source_to_query(b, n) else null;
+        const made = if (is_clause_method(nm) or is_runtime_modifier(nm)) chain_to_query(b, n) else null;
         if (made) |m| {
             return switch (m.data) {
                 .query => |q| query_value(b, m, q),
@@ -155,6 +155,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             const func = found;
             if (func == null) {
                 if (t.data == .struct_ and t.data.struct_.field_index(f.name) != null) return call_value(b, n, field(b, c.callee, f, null), c.args); // 字段是 Fn / *fn
+                if (is_sql_source(b, t)) { // 出口、修饰直接写在数据源上（db.from(User).count()）：数据源当整行的查询
+                    if (bare_source_to_query(b, n)) |m| return call(b, m, m.data.call, expected);
+                }
                 // 切片上的方法来自 std（std.core.text.str、std.core.collections.slice）：程序一个 std.core 的模块都没 import 时它们不在
                 const no_std = (base.ty.data == .slice and std_decl(b.x.c.w, "std.core.collections.slice", "contains") == null) or
                     ((base.ty.data == .int or base.ty.data == .float) and !base.ty.is_untyped() and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
