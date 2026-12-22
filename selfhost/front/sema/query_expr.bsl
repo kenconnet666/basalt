@@ -982,7 +982,7 @@ pub const Cx = struct {
         const joins = m == "join_text" and c.args.len == 2 and c.args[0].data == .lambda and c.args[1].data == .string_lit;
         // g.count(|x| => 条件)：满足条件的有几行（COUNT(CASE WHEN 条件 THEN 1 END)，n = 1 标出有条件）；g.count_distinct(|x| => 值)
         const counts_if = m == "count" and c.args.len == 1 and c.args[0].data == .lambda;
-        if (((m == "sum" or m == "min" or m == "max" or m == "avg" or m == "count_distinct") and c.args.len == 1 and c.args[0].data == .lambda) or joins or counts_if) {
+        if ((one_value_agg(m) and c.args.len == 1 and c.args[0].data == .lambda) or joins or counts_if) {
             const lam = c.args[0].data.lambda;
             if (lam.params.len == self.group_vars and lam.body != null) {
                 self.note_rows(n, c);
@@ -997,7 +997,7 @@ pub const Cx = struct {
                 return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
             }
         }
-        self.bad(n.span, "after group_by the aggregates are g.count(), g.count(|x| => condition), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…), g.count_distinct(…)");
+        self.bad(n.span, "after group_by the aggregates are g.count(), g.count(|x| => condition), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…), g.count_distinct(…), g.sum_distinct(…), g.avg_distinct(…)");
         return 0;
     }
 

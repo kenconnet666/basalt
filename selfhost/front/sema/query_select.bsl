@@ -166,7 +166,13 @@ pub fn is_rel_agg(c: ast.Call) bool {
     const nm = c.callee.data.field.name;
     if (nm == "join_text") return c.args.len == 2 and c.args[1].data == .string_lit; // u.posts.join_text(|p| => p.title, "、")
     if (c.args.len != 1) return false;
-    return nm == "sum" or nm == "min" or nm == "max" or nm == "avg" or nm == "count_distinct";
+    return one_value_agg(nm);
+}
+
+// 收一个 lambda、给一个值的聚合：分组的、关系上的都认这几个
+pub fn one_value_agg(name: []const u8) bool {
+    for x in ([_][]const u8{ "sum", "min", "max", "avg", "count_distinct", "sum_distinct", "avg_distinct" }) { if (x == name) return true; }
+    return false;
 }
 
 // select 的体（lambda 里，只为推结果的类型）：关系上的 count() / any(…) / sum(…)…… 在内存里没有对应的东西，换成同类型的替身——
