@@ -154,10 +154,10 @@ pub const Switch = struct {
 | | 做法 | 现状 |
 |---|---|---|
 | 着色器 | 只写一份 `.bsl`，编译器出各家的格式 | SPIR-V、WGSL 已经能出图形着色器，在真 WebGPU 里画过；**MSL 没有**，照 WGSL 那份（约 740 行）写一个 |
-| Vulkan | Windows、Linux、安卓 | C++ 版有完整实现可移植 |
+| Vulkan | Windows、Linux、安卓 | 要写；参考 zed 的 gpui、vello、wgpu（用户 2026-12-22 定：basalt-cpp 的窗口、画布、Vulkan 不够好，不从它移植） |
 | WebGPU | 浏览器：basalt 编成 wasm，经一层很薄的 JS 调浏览器 | 目标有了，JS 那层没有 |
 | Metal | macOS、iOS，经 Objective-C 运行时调 | 没有；靠 GitHub 的 macOS 机器验证 |
-| 软件光栅 | 没有显卡的机器、测试的标准图 | 要写；字形可以用 HarfBuzz 自带的光栅 |
+| 软件光栅 | 没有显卡的机器、测试的标准图 | ✅ `basalt-ui` 的 `paint/`：每个像素按准确的面积算，参考 font-rs、stb_truetype（2026-12-22） |
 
 **为什么不只写 WebGPU 一套、桌面用 Dawn / wgpu 转**：那样只写一个后端，但要带一个很大的 C++ / Rust 依赖、启动时翻译着色器，也没法和引擎共用一个 Vulkan 设备。界面只要六七条管线，估计一个后端一两千行，自己写更合算（自己定的）。接口照 WebGPU 的样子设计，以后想换也接得上。
 
@@ -167,11 +167,11 @@ pub const Switch = struct {
 
 | 环节 | 用什么 | 理由 |
 |---|---|---|
-| 整形（字形选择、连字、定位） | **HarfBuzz**，直接调 C | Chrome、Android 都用；C++ 版已验证，它自带的 6394 条用例全过 |
-| 画字形 | HarfBuzz 的 GPU 字形（`hb-gpu`） | 任意缩放清晰、有彩色字形；**自带 WGSL、MSL、GLSL、HLSL 四种着色器**，正好盖住三个后端 |
+| 整形（字形选择、连字、定位） | ✅ 自己的 `shape/`（用户 2026-12-22 定，从 harfrust、HarfBuzz 用语法树转过来再改） | 去掉一个 C++ 依赖；拿 HarfBuzz 自带的用例和本机 512 个字体逐条对过，HarfBuzz 只留在核对测试里 |
+| 画字形 | `hb-gpu` 的格式，编码是自己的 `font/`（从 HarfBuzz 转来） | 任意缩放清晰、有彩色字形；**自带 WGSL、MSL、GLSL、HLSL 四种着色器**，正好盖住三个后端 |
 | 字素、词、断行 | `std.core.text` | 已经有了（UAX #29、#14，含中文断行规则） |
-| 双向文字、文字方向 | 自己写（UAX #9） | std 还没有；C++ 版用的系统 ICU，别的平台没有 |
-| 段落、行盒 | 自己写，照 CSS 的规则 | 移植 C++ 版 |
+| 双向文字、文字方向 | ✅ `std.core.text.bidi`（UAX #9） | 不靠系统的 ICU |
+| 段落、行盒 | 自己写，照 CSS 的规则 | ✅ `text/paragraph.bsl` |
 | 找字体、缺字回退 | 系统的：DirectWrite、CoreText、fontconfig | 不打包字体 |
 
 **浏览器里拿不到系统字体**，这是网页版最大的麻烦。两条路：自带字体（中文几 MB，按字分片下载，和桌面一致）；或者让浏览器的 2D canvas 把字画进贴图再给 GPU 用（不用下载字体，但排版细节和桌面会有出入）。建议先做自带字体加分片（自己定的），第二条留着。
@@ -263,16 +263,16 @@ Chrome 正在试用“把真 HTML 画进 canvas”的接口，能省掉那棵隐
 
 ## 13. 还没定的（先照建议做，用户另有指示再改）
 
-1. **先做哪个平台**：建议 Windows + Vulkan 先打通，再浏览器，最后 Metal。Windows 上读屏、输入法、字体都有现成的 C++ 版可移植，最快能看到真组件。
+1. **先做哪个平台**：建议 Windows + Vulkan 先打通，再浏览器，最后 Metal。这台电脑上能直接看、直接验。
 2. **网页版的定位**：建议当“同一个程序也能在浏览器里开”，不取代 `vue-tsx-pro`。画在 canvas 上就没有页内查找、浏览器翻译、搜索引擎收录，首次要下载 wasm 和字体；纯网页产品继续用原来的更好。
-3. **第三方库**：HarfBuzz（所有平台）和 AccessKit（macOS、Linux、手机）直接调。AccessKit 是 Rust 写的，要用编好的库；不想带的话 macOS、Linux 各自写一份。
+3. **第三方库**：AccessKit（macOS、Linux、手机）直接调。它是 Rust 写的，要用编好的库；不想带的话 macOS、Linux 各自写一份。
 
 ## 14. 顺序
 
 每一步都能单独验证，过了再往下：
 
 1. **骨架**：元素树、事件、焦点、状态、无窗口测试；Button、Switch、TextField 三个组件只过第 1 层。目的是把写法定死。
-2. **排版和文字**：移植 C++ 版，和 Chrome 比盒子；软件光栅出第一张图。
+2. **排版和文字**：和 Chrome 比盒子；软件光栅出第一张图。
 3. **Windows 能用**：窗口、Vulkan、输入法、读屏；一个真的窗口程序。
 4. **转换器 + 第一批组件**：约 30 个（按钮、输入、选择、浮层、对话框、列表），742 个例子里对应的那些两边对照。
 5. **其余组件**，按目录分批。
