@@ -320,7 +320,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
     c.w.resolve_depth += 1;
     defer {
         c.w.resolve_depth -= 1;
-        if (c.w.resolve_depth == 0) settle_pending(c.w);
+        settle_idle(c.w);
     }
     const x = Ctx{ .c }; // 模块里的声明不带谁的泛型绑定
     if (s.state == .resolving) {
@@ -428,7 +428,15 @@ fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
 
 // 解析排着的类型（解析的时候可能又排上新的）
 pub fn settle_pending(w: *World) void {
+    if (w.settling_named) return; // 正在外面那层的循环里：它会接着拿
+    w.settling_named = true;
+    defer w.settling_named = false;
     while (w.pending_named.pop()) |t| named_ready(w, t);
+}
+
+// 没有声明、类型正解析到一半才解析排着的：不然它要用的类型可能还没有 @derive 出来的 ==、哈希
+fn settle_idle(w: *World) void {
+    if (w.resolve_depth == 0 and w.resolving_types == 0) settle_pending(w);
 }
 
 // 函数体里声明的类型（const Local = struct { … };）、类型函数里造的（return struct { … };）：同模块级的 type_decl。
@@ -1411,7 +1419,7 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
         }
     }
     const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
-    if (x.c.w.resolve_depth == 0) settle_pending(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
+    settle_idle(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
     return inst;
 }
 
@@ -1700,10 +1708,12 @@ fn resolve_named(c: *Checker, t: *Type) void {
     }
     resolve_type_decls(x, t);
     nd.state = .resolved;
-    c.w.resolving_types -= 1;
-    if (c.w.resolving_types == 0) run_late_defaults(c.w);
     delegates(x, t); // 自己写了的方法都登记了：它们不生成
     apply_type_attrs(x, t);
+    // 排着的默认值最后算：算的时候会查别的函数、解析别的类型，那里可能要用这个类型 @derive 出来的 ==、哈希
+    c.w.resolving_types -= 1;
+    if (c.w.resolving_types == 0) run_late_defaults(c.w);
+    settle_idle(c.w);
     if (nd.decl) |d| { // 类型里的 comptime { … }：排上，函数体都查完以后跑（run_type_blocks）
         if (d.data == .container_type) {
             var k: usize = 0;

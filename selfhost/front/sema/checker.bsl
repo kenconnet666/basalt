@@ -478,6 +478,7 @@ pub const World = struct {
     borrowed: Set(u64) = .{}, // 体被调的地方读过的函数（声明的地址）：贴进去的、内联的、翻成 SQL 的——改了它，调的地方也要重查
     instancing: u32 = 0, // 正在解析第几层套着的泛型实例（type_instance；太深是泛型实例化自己没完）
     shallow_args: u32 = 0, // 正在解析只要类型对象的（resolve.pointee；大于 0 时 type_decl 只建对象）
+    settling_named: bool = false, // 正在解析 pending_named 里的
     resolve_depth: u32 = 0, // resolve_symbol 套了几层（回到 0 时解析排着的）
     consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
 
