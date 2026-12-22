@@ -1110,7 +1110,7 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
         if (r.use.unit == unit and r.use.end <= src.len and !(r.use.begin > 0 and src[r.use.begin - 1] == '@')) toks.push(.{ .begin = r.use.begin, .end = r.use.end, .ty = token_type(r.kind), .mods, .seq = toks.items.len as u32 });
         if (r.decl.unit == unit and r.decl.end > r.decl.begin) toks.push(.{ .begin = r.decl.begin, .end = r.decl.end, .ty = token_type(r.kind), .mods = mods | m_declaration, .seq = toks.items.len as u32 });
     }
-    // 当关键字用的上下文关键字（解析器记下的；test、where、from … select）：TextMate 的语法分不清它们和同名的变量
+    // 当关键字用的上下文关键字（解析器记下的；test、where 这些）：TextMate 的语法分不清它们和同名的变量
     for k in an.prog.units.items[unit].module.keywords { toks.push(.{ .begin = k.begin, .end = k.end, .ty = t_keyword, .mods = 0, .seq = toks.items.len as u32 }); }
     for k in an.prog.units.items[unit].module.attr_args { toks.push(.{ .begin = k.begin, .end = k.end, .ty = t_enum_member, .mods = 0, .seq = toks.items.len as u32 }); } // @inline(.always) 的 always
     toks.items.sort_by(tk_less);

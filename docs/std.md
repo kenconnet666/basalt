@@ -91,7 +91,7 @@
 | `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
 | `std.core.decimal` | 内建十进制 `d64` … `d512` 的运算、转换、写法（检查器把运算符换成调它；第 4 节） | 自己写（规矩照 C# 的 decimal） | — |
 | `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap`、按字段分开放的 `SoA(T)`（第十五批：每个字段一列，`ps.items("x")` 拿一列，同 Zig 的 `MultiArrayList`）；切片、数组的方法在 `std.core.slice`（`xs.sort()` 原地不稳定排序；`sort` / `is_sorted` / `binary_search` / `min` / `max` 按自然的先后：数按大小，字符串按字节的字典序） | 自己写（泛型留在 basalt） | — |
-| `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
+| `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（seq 的 `order_by` 用它） | 自己写 | — |
 | `std.core.seq` | 内存里的数据处理（2026-12-21 去掉查询写法以后唯一的写法）：`seq.items(xs).filter(…).map(…).collect(a)`；不分配的一节、要分配的一节（order_by / then_by、group_by、unique、join / left_join，分配器写在调用处）、出口（to_list / to_set / to_map / partition / join_text / avg / min_by / single ……；syntax.md 第 14.1 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Java Stream、Kotlin Sequence、Rust 的 `Iterator`、C# 的方法语法） | — |
 | `std.core.fsm` | 有限状态机（含层次的）：`fsm.Machine(State, Event, &.{ .{ .closed, .open, .opened }, … }, &.{ .{ 子, 父 } })`，转移表编译期查好、`fire` 查一次表（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 Boost.SML、QP 的状态层次） | — |
 | `std.core.ecs` | 实体组件系统：`ecs.World(.{ Position, Velocity })`，每种组件一个稀疏集合、实体是下标加代数，`for .{ p, v } in (w.query(.{ *Position, Velocity }))` 编译期展开（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 EnTT 的稀疏集合、Bevy 的查询写法） | — |

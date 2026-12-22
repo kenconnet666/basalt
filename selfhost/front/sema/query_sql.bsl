@@ -1,10 +1,10 @@
 //*
-查询写法在 SQL 数据源上（docs/query.md 第 8 节，用户 2026-12-20 定的方案 A）：数据源类型带 `Entity`、`Tree`、`param` 和 `run_query`
-时，from … where … orderby … select 不展开成循环，而是把 where / orderby / select 的表达式翻成一棵平铺的节点树（Tree 的字面量，常量），
+SQL 数据源上的查询（docs/query.md 第 8 节，用户 2026-12-20 定的方案 A）：数据源类型带 `Entity`、`Tree`、`param` 和 `run_query`。
+链式的写法先由 query_chain.bsl 拼成一个查询（ast.Query），这里把 where / order_by / select 的表达式翻成一棵平铺的节点树（Tree 的字面量，常量），
 范围变量以外的子表达式（参数）按普通表达式检查，交给 `源.run_query(树, &参数们, |u| => 选的值)`。
 翻不了的写法（调自己的函数、switch、闭包……）直接是编译错误。树的约定在 basalt-query 的 query/translate.bsl。
 
-    from u in users where u.age >= min_age and u.name.starts_with("a") orderby u.name select u.name
+    users.where(|u| => u.age >= min_age and u.name.starts_with("a")).order_by(|u| => u.name).select(|u| => u.name)
     ⇒ users.run_query(.{ .nodes = … }, &.{ users.param(min_age) }, |u| => u.name)
 *//
 
@@ -45,19 +45,19 @@ const Cx = struct {
     join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
     group_vars: usize = 1,
     inline_depth: u32 = 0, // 内联用户函数套了几层 // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
-    group_name: ?[]const u8 = null, // group … into g 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
+    group_name: ?[]const u8 = null, // group_by 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
     group_fields: RawList([]const u8) = .{}, // 多列的键（group p by .{ .a = …, .b = … }）：各列的名字（g.key.a 按它找第几列）
-    group_decl: ast.Span = .{}, // into g 里 g 写在哪（g 的用处登记给 LSP 时指过去）
+    group_decl: ast.Span = .{}, // 分组的 lambda 参数 g 写在哪（g 的用处登记给 LSP 时指过去）
     extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
     lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
     nodes: RawList(*ast.Node) = .{},
     windows: RawList(ast.InitItem) = .{}, // win.row_number(…) 这些窗口函数（Tree.windows）
-    scalars: RawList(ast.InitItem) = .{}, // (from p in u.posts … select 值).first() / .at(i) 这些标量子查询（Tree.scalars）
+    scalars: RawList(ast.InitItem) = .{}, // u.posts.select(|p| => 值).first() / .at(i) 这些标量子查询（Tree.scalars）
     subs: RawList(*ast.Node) = .{}, // x in 子查询：子查询的表达式（run_query 多给一个参数 &.{ q.as_sub(), … }，in_sub 节点按下标指过来）
     params: RawList(*ast.Node) = .{},
     failed: bool = false,
-    in_nested: bool = false, // 正在序列化嵌套投影的 where / orderby / select：外层的范围变量不在那条子查询里
+    in_nested: bool = false, // 正在序列化嵌套投影的 where / order_by / select：外层的范围变量不在那条子查询里
     nested_self: []const u8 = "", // 那条嵌套投影自己的范围变量
     nested_outer: usize = 0, // vars 里这个下标以前的是外层的（后面的是条件里 any 的 lambda 参数）
     clauses: []const ast.QueryClause = &.{}, // 范围变量的声明处（from p / join o 里的名字）：用处登记给 LSP 时指过去
@@ -135,7 +135,7 @@ const Cx = struct {
         self.failed = true;
     }
 
-    // 范围变量的用处（where / orderby / select 里的 p）：SQL 路径里它不是真的局部变量，直接按位置登记“用处 → from p 里的 p”，
+    // 范围变量的用处（where / order_by / select 里的 p）：SQL 路径里它不是真的局部变量，直接按位置登记“用处 → from p 里的 p”，
     // LSP 才有它的着色、悬停、跳转和引用（内存路径里它是真的局部变量，自己登记）
     fn note_var_use(self: *Cx, n: *ast.Node, name: []const u8) void {
         if (self.b.x.c.w.opts.index == null) return;
@@ -150,7 +150,7 @@ const Cx = struct {
         index_local_at(self.b, n.span, decl, text);
     }
 
-    // g.key / g.count() / g.sum(…)：g 登记成指向 `into g` 的变量，成员名登记成内置的（组的键 / 组上的聚合：悬停有说明、不跳转）
+    // g.key / g.count() / g.sum(…)：g 登记成指向 lambda 参数的变量，成员名登记成内置的（组的键 / 组上的聚合：悬停有说明、不跳转）
     fn note_group_use(self: *Cx, base: *ast.Node, member: []const u8, member_span: ast.Span) void {
         if (self.b.x.c.w.opts.index == null) return;
         if (self.group_decl.end > self.group_decl.begin) index_local_at(self.b, base.span, self.group_decl, "g: the groups of the query");
@@ -611,11 +611,11 @@ const Cx = struct {
         const nq = qn.data.query;
         const c0 = &nq.clauses[0];
         const src = c0.expr ?? {
-            self.bad(qn.span, "(from p in u.posts … select value).first() reads a relation of a range variable");
+            self.bad(qn.span, "a subquery used as a value reads a relation of a range variable: u.posts.select(|p| => …).first()");
             return 0;
         };
-        if (c0.kind != .from or src.data != .field or !self.uses_var(src.data.field.base) or nq.into != .none or nq.group_key != null) {
-            self.bad(qn.span, "(from p in u.posts … select value).first() reads a relation of a range variable");
+        if (c0.kind != .from or src.data != .field or !self.uses_var(src.data.field.base)) {
+            self.bad(qn.span, "a subquery used as a value reads a relation of a range variable: u.posts.select(|p| => …).first()");
             return 0;
         }
         const rel = src.data.field;
@@ -648,14 +648,14 @@ const Cx = struct {
                         orders.push(self.al(), self.item("", self.anon(&.{ self.item("node", self.int(self.ser(key.expr))), self.item("desc", self.mk(.{ .bool_lit = key.desc })) })));
                     }
                 },
-                else => self.bad(cl.span, "a scalar subquery supports where and orderby (and select)"),
+                else => self.bad(cl.span, "a subquery used as a value supports where, order_by and select"),
             }
         }
         var value: u32 = 0;
         if (nq.select) |sel| {
             if (sel.data == .anon_init) self.bad(sel.span, "a scalar subquery selects one value") else value = self.ser(sel);
         } else {
-            self.bad(qn.span, "a scalar subquery needs 'select'");
+            self.bad(qn.span, "a subquery used as a value needs a select(|p| => …)");
         }
         _ = self.lambda_vars.pop();
         self.vars.items = self.vars.items[0..vi];
@@ -1051,7 +1051,7 @@ const Cx = struct {
                     }
                     return self.push_node("group_key", &.{});
                 }
-                self.bad(n.span, "after 'group … into g' take g.key or an aggregate: g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
+                self.bad(n.span, "after group_by take g.key or an aggregate: g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
                 return 0;
             }
         }
@@ -1092,7 +1092,7 @@ const Cx = struct {
             cond = parts ?? self.push_node("boolean", &.{self.item("n", self.int(1))});
         } else if (self.is_subquery(x.set)) { // x in 子查询（另一条 SQL 源上的查询；不能用外层的范围变量）
             if (!self.one_column_query(x.set)) {
-                rep(self.b, "S002", x.set.span, $"the subquery after 'in' selects exactly one value (select p.id), not a row or several columns");
+                rep(self.b, "S002", x.set.span, $"the subquery after 'in' selects exactly one value (.select(|p| => p.id)), not a row or several columns");
                 self.failed = true;
                 return 0;
             }
@@ -1134,7 +1134,7 @@ const Cx = struct {
 
     // 调用：标量子查询、窗口函数、@SqlFn、认识的模块函数、分组和关系上的聚合、方法，最后是展开用户的函数；都不是时是 null
     fn call_expr(self: *Cx, n: *ast.Node, c: ast.Call) ?u32 {
-        if (scalar_query(c)) |qn| return self.scalar_sub(qn, c); // (from p in u.posts … select 值).first() / .at(i)
+        if (scalar_query(c)) |qn| return self.scalar_sub(qn, c); // u.posts.select(|p| => 值).first() / .at(i)
         if (self.is_win_call(c)) return self.win_call(c); // query.win 的窗口函数
         if (self.sql_fn_call(c)) |nn| return nn; // 带 @SqlFn 的函数、Methods 里有的字符串方法
         if (self.module_call(c)) |r| return r;
@@ -1183,7 +1183,7 @@ const Cx = struct {
         return null;
     }
 
-    // g.count() / g.sum(|x| => e) / min / max / avg：group … into g 以后的聚合（x 是分组前的范围变量，也就是第 0 个）
+    // g.count() / g.sum(|x| => e) / min / max / avg：group_by 以后的聚合（x 是分组前的范围变量，也就是第 0 个）
     fn group_agg(self: *Cx, n: *ast.Node, c: ast.Call) u32 {
         const m = c.callee.data.field.name;
         self.note_group_use(c.callee.data.field.base, m, c.callee.data.field.name_span);
@@ -1206,7 +1206,7 @@ const Cx = struct {
                 return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
             }
         }
-        self.bad(n.span, "after 'group … into g' the aggregates are g.count(), g.count(|x| => condition), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…), g.count_distinct(…)");
+        self.bad(n.span, "after group_by the aggregates are g.count(), g.count(|x| => condition), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…), g.count_distinct(…)");
         return 0;
     }
 
@@ -1367,9 +1367,8 @@ fn mark_opt(n: *ast.Node, v: []const u8) void {
     }
 }
 
-// select 里的一项是子查询（.posts = from p in u.posts [where …] [orderby …] select …）：序列化进 Tree.nested（terms），
+// select 里的一项是子查询（.posts = u.posts.where(…).order_by(…).select(|p| => …)）：序列化进 Tree.nested（terms），
 // 返回它在 lambda 里的替身 `源.rel("posts").nest(|p| => 子查询的 select)`（类型是 Nested(子行的类型)）；不合规矩报错、给 null
-// select 里的一项是不是嵌套投影：from … select …，或者 (from … select …).take(n)（每个父行最多 n 条）
 // 范围变量 name 的源（lambda 里替身的源）：from 的、join 的、嵌套投影的变量；别的（any 的 lambda 参数）给 null
 fn src_of(cx: *Cx, name: []const u8) ?*ast.Node {
     for e in cx.extra.items {
@@ -1402,7 +1401,7 @@ fn cast_kind(t: *ast.Node) ?[]const u8 {
     }
 }
 
-// (from p in u.posts … select 值).first() / .at(i)：标量子查询（取关系里第一行 / 第 i 行的一个值）
+// u.posts.select(|p| => 值).first() / .at(i)：标量子查询（取关系里第一行 / 第 i 行的一个值）
 fn scalar_query(c: ast.Call) ?*ast.Node {
     if (c.callee.data != .field) return null;
     const f = c.callee.data.field;
@@ -1419,7 +1418,7 @@ fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
     if (src.data != .field or src.data.field.base.data != .ident) return null;
     const bn = src.data.field.base.data.ident;
     const os = src_of(cx, bn) ?? {
-        rep(cx.b, "S002", qn.span, $"a scalar subquery in select reads a relation of the selected entity: (from p in {cx.vars.items[0]}.posts … select …).first()");
+        rep(cx.b, "S002", qn.span, $"a scalar subquery in select reads a relation of the selected entity: {cx.vars.items[0]}.posts.select(|p| => …).first()");
         cx.failed = true;
         return null;
     };
@@ -1675,7 +1674,7 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: 
     const c0 = &nq.clauses[0];
     const src = c0.expr ?? return null;
     const root_name = cx.vars.items[0];
-    // 关系的基：select 的那个实体，或者外一层嵌套投影的范围变量（两层：.comments = from c in p.comments select …）
+    // 关系的基：select 的那个实体，或者外一层嵌套投影的范围变量（两层：.comments = p.comments.select(…)）
     var owner_src: ?*ast.Node = null;
     if (c0.kind == .from and src.data == .field and src.data.field.base.data == .ident) {
         const bn = src.data.field.base.data.ident;
@@ -1685,12 +1684,7 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: 
         }
     }
     if (owner_src == null) {
-        rep(b, "S002", qn.span, $"a nested projection reads a relation of the selected entity (or of the outer nested projection's row): from p in {root_name}.posts select …");
-        cx.failed = true;
-        return null;
-    }
-    if (nq.into != .none or nq.group_key != null) {
-        rep(b, "S002", qn.span, $"a nested projection can't end with collect / group");
+        rep(b, "S002", qn.span, $"a nested projection reads a relation of the selected entity (or of the outer nested projection's row): {root_name}.posts.select(|p| => …)");
         cx.failed = true;
         return null;
     }
@@ -1741,13 +1735,13 @@ fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: 
                 }
             },
             else => {
-                rep(b, "S002", c.span, $"a nested projection supports where and orderby (and select)");
+                rep(b, "S002", c.span, $"a nested projection supports where, order_by and select");
                 cx.failed = true;
             },
         }
     }
     const nsel = nq.select ?? {
-        rep(b, "S002", nq.select_span, $"a nested projection needs 'select'");
+        rep(b, "S002", nq.select_span, $"a nested projection needs a select(|p| => …)");
         cx.failed = true;
         return null;
     };
@@ -1835,24 +1829,6 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     if (type_member(b.x.c.w, root_t, "Entity")) |m| cx.entity = m.ty;
     if (type_member(b.x.c.w, root_t, "Methods")) |m| cx.methods = m.ty;
     if (type_member(b.x.c.w, root_t, "Schema")) |m| cx.schema = m.ty; // query.NoSchema 没有 graph：照旧读实体上的 relations
-    // collect count / sum / min / max / avg / first：Query 上的同名方法（聚合只剩一行一列、first 是 LIMIT 1）；别的收集器（list、map、set、last、any、all）和 group 在 SQL 源上还没有
-    const agg: ?[]const u8 = switch (q.into) {
-        .none => null,
-        .count => "count",
-        .sum => "sum",
-        .min => "min",
-        .max => "max",
-        .avg => "avg",
-        .first => "first",
-        else => {
-            rep(b, "S002", q.into_span, $"this collector isn't supported on a SQL source: use count, sum, min, max, avg or first (a query without 'collect' is run with the adapter, e.g. 'sqlite.fetch(…)')");
-            return error_expr(b, n.span);
-        },
-    };
-    if (q.group_key != null) {
-        rep(b, "S002", q.into_span, $"end a grouped query on a SQL source with 'group … into g' and a 'select' (the older 'group … collect map(a)' form isn't supported)");
-        return error_expr(b, n.span);
-    }
     var wheres = RawList(u32){};
     var orders = RawList(ast.InitItem){};
     var joins = RawList(ast.InitItem){}; // Tree.joins 的元素
@@ -1871,17 +1847,17 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             .where => {
                 if (cx.group_name != null) havings.push(cx.al(), cx.ser(c.expr.!)) else wheres.push(cx.al(), cx.ser(c.expr.!));
             },
-            .group => { // group 值 by 键 into g：GROUP BY 键；以后的 where 是 HAVING、orderby / select 里用 g.key 和 g.count() / g.sum(|x| => …) 这些
+            .group => { // group_by(|o| => 键)：GROUP BY 键；以后的 where 是 HAVING，order_by / select 里用 g.key 和 g.count() / g.sum(|x| => …) 这些
                 const gv = c.expr.!;
                 const gv_ok = gv.data == .ident and cx.var_index(gv.data.ident) != null;
                 if (gv_ok) cx.note_var_use(gv, gv.data.ident); // group o by …：o 的用处登记给 LSP
                 if (cx.group_name != null or !gv_ok) {
-                    rep(b, "S002", c.span, $"'group {n_text(b, gv.span)} by …': a query on a SQL source groups one of its range variables, once (group {cx.vars.items[0]} by … into g)");
+                    rep(b, "S002", c.span, $"a query on a SQL source is grouped once: use a subquery to group again");
                     cx.failed = true;
                     continue;
                 }
                 if (orders.items.len != 0) {
-                    rep(b, "S002", c.span, $"'orderby' before 'group' means nothing in SQL: put it after 'group … into g' (order by g.key or an aggregate)");
+                    rep(b, "S002", c.span, $"order_by before group_by means nothing in SQL: put it after group_by (order by g.key or an aggregate)");
                     cx.failed = true;
                     continue;
                 }
@@ -1926,7 +1902,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 const src = c.expr.!;
                 const ok = is_source_expr(src) and is_sql_source(b, check(b, src, null).ty);
                 if (!ok) {
-                    rep(b, "S002", src.span, $"a second 'from' on a SQL source takes another SQL source (a name or a field)");
+                    rep(b, "S002", src.span, $"the second source must be a SQL source too (a name or a field)");
                     cx.failed = true;
                     continue;
                 }
@@ -1968,13 +1944,13 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 }
             },
             else => {
-                rep(b, "S002", c.span, $"this clause isn't supported on a SQL source yet (from, where, orderby, select)");
+                rep(b, "S002", c.span, $"this step isn't supported on a SQL source here");
                 cx.failed = true;
             },
         }
     }
     const sel = q.select ?? {
-        rep(b, "S002", q.select_span, $"a query on a SQL source needs 'select'");
+        rep(b, "S002", q.select_span, $"a query on a SQL source needs a select(…)");
         return error_expr(b, n.span);
     };
     var select_ids = RawList(u32){};
@@ -2097,7 +2073,6 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         call_args.push(cx.al(), cx.addr(cx.anon(subs.to_owned_slice(cx.al()))));
     }
     var call_n = cx.call(cx.field(main_src, method), call_args.to_owned_slice(cx.al()));
-    if (agg) |name| call_n = cx.call(cx.field(call_n, name), &.{});
     return check(b, call_n, null);
 }
 

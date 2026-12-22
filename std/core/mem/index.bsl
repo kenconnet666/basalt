@@ -244,7 +244,7 @@ pub fn copy_backwards(dest: []$T, src: []const T) void {
     }
 }
 
-// 按字节比（字典序）：a 排在 b 前面（查询写法的 orderby 比字符串用它）
+// 按字节比（字典序）：a 排在 b 前面（seq 的 order_by 比字符串用它）
 pub fn less(a: []const u8, b: []const u8) bool {
     const n = if (a.len < b.len) a.len else b.len;
     for i in [0..n) {

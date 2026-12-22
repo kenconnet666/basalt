@@ -3,7 +3,7 @@
 SQL 数据源上的子句方法拼成一个查询（ast.Query），照旧交给 query_sql 翻成节点树：
 
     db.from(User).where(|u| => u.age > n).order_by(|u| => u.name).select(|u| => .{ .id = u.id }).to_list()
-    ⇒ (from u in db.from(User) where u.age > n orderby u.name select .{ .id = u.id }).to_list()
+    ⇒ 一个查询（源 db.from(User)、where、orderby 两步、select）的值上调 .to_list()
 
 子句方法：where（group_by 以后是 HAVING）、order_by / order_by_desc（开始排序）、then_by / then_by_desc（再加一个键）、
 join / left_join / right_join(另一个源, |u, p| => u.x == p.y)、cross_join(另一个源)（每一对；条件写在后面的 where，下一个 lambda 多一个参数）、group_by(|u| => 键)（后面的 lambda 的参数是分组 g）、select。

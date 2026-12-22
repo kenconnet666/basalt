@@ -1,7 +1,7 @@
 //*
-查询的分组（syntax.md 第 14 节、query.md 第 2 节）：`from u in users group u by u.city into g where g.count() > 1 select … collect list(a)`
-里，`group … into g` 以后的子句是在“一组一组”上跑的：编译器把 group 前面的子句收进一个 Grouping(K, V)（键按第一次出现的先后），
-再一组组交给后面的子句，`g` 就是一个 Group(K, V)。
+内存里的分组（std.core.seq 的 group_by 用）：一个 Grouping(K, V) 按键收成员，键按第一次出现的先后；一组是一个 Group(K, V)：
+
+    users.group_by(a, |u| => u.city).filter(|g| => g.count() > 1).map(|g| => .{ g.key, g.sum(|u| => u.age) })
 
 Group 的聚合方法收 lambda（`g.sum(|x| => x.age)`）；`min` / `max` / `avg` / `first` 没有成员时是 null。
 *//

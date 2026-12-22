@@ -173,7 +173,7 @@ object BasaltSemanticTokens : LspSemanticTokensSupport() {
             "property" -> BasaltColors.FIELD
             "enumMember" -> BasaltColors.ENUM_LITERAL // .red、Color.red、enum { red } 里的 red：和词法层猜的 .名字 一个颜色
             "label" -> BasaltColors.LABEL // outer: while、break :outer
-            "keyword" -> BasaltColors.KEYWORD // 当关键字用的上下文关键字：from … select、where、test、scope、take
+            "keyword" -> BasaltColors.KEYWORD // 当关键字用的上下文关键字：where、test
             else -> super.getTextAttributesKey(tokenType, modifiers)
         }
     }

@@ -1,4 +1,4 @@
-// 查询在“SQL 数据源”上（类型带 Entity 和 run_query）：不展开成循环，where / orderby / select 翻成节点树字面量、外面的变量按参数交给 run_query；
+// 查询在“SQL 数据源”上（类型带 Entity 和 run_query）：不展开成循环，where / order_by / select 翻成节点树字面量、外面的变量按参数交给 run_query；
 // 结果类型从 select 推（这里是匿名结构体）。数据源在这里是个桩：只数节点、记参数，真正的翻译在 basalt-query
 // #output: nodes=15 params=2 wheres=1 orders=1 select=2 | 21 ada | nodes=6 exists=1 | float params=0 lits=2.5 -3.5
 // #output: native md5($1) used=1 | native $1 || $3 used=101 | native replace($1, $3, $4) used=1011 params=1

@@ -80,7 +80,8 @@ pub const OrderKey = struct {
     desc: bool = false,
 };
 
-pub const ClauseKind = enum { from, let, where, join, left_join, right_join, orderby, into, group }; // group：group 值 by 键 into g（继续查询的分组：expr 是值、key_l 是键、name 是 g）
+// 查询的一步（链式的写法拼出来的，front/sema/query_chain.bsl）：expr 是源、条件、分组的值，join 的两边的键在 key_l / key_r，group 的键在 key_l
+pub const ClauseKind = enum { from, where, join, left_join, right_join, orderby, group };
 
 pub const QueryClause = struct {
     kind: ClauseKind = .from,
@@ -93,16 +94,10 @@ pub const QueryClause = struct {
     span: Span = .{},
 };
 
-pub const Into = enum { none, list, map, set, count, sum, min, max, first, last, any, all, avg };
-
 pub const Query = struct {
     clauses: []QueryClause,
     select: ?*Node = null,
-    group_key: ?*Node = null,
-    into: Into = .none,
-    alloc: ?*Node = null,
     select_span: Span = .{},
-    into_span: Span = .{},
 };
 
 // 结构体的字段、枚举的成员、联合的变体、接口的关联类型
@@ -484,8 +479,6 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *RawList(*Node)) void {
                 for k in c.keys { (out.push(a, k.expr)); }
             }
             add(a, out, q.select);
-            add(a, out, q.group_key);
-            add(a, out, q.alloc);
         },
         .if_expr => |x| {
             out.push(a, x.cond);
@@ -917,11 +910,7 @@ const Dumper = struct {
             },
             .query => |x| {
                 self.put(" ");
-                self.put(#tag_name(x.into));
-                self.put(" ");
                 self.span(x.select_span);
-                self.put(" ");
-                self.span(x.into_span);
                 self.end();
                 for qc in x.clauses {
                     self.begin(c, "clause ");
@@ -939,8 +928,6 @@ const Dumper = struct {
                     }
                 }
                 self.opt(c, "select", x.select);
-                self.opt(c, "group_key", x.group_key);
-                self.opt(c, "alloc", x.alloc);
             },
             .if_expr => |x| {
                 self.end();

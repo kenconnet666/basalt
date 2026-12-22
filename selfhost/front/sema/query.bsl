@@ -10,7 +10,7 @@ import .hir;
 pub fn is_source_expr(e: *ast.Node) bool {
     return switch (e.data) {
         .ident, .field => true,
-        // users.skipping(…)、(from p in posts … select …).take(2) / .skip(n) / .distinct_rows()……：SQL 源、查询上返回同类的方法（类型再由调用处查）
+        // users.skipping(…)、posts.select(…).take(2) / .skip(n) / .distinct_rows()……：SQL 源、查询上返回同类的方法（类型再由调用处查）
         .call => |c| c.callee.data == .field and is_source_method(c.callee.data.field.name) and (c.callee.data.field.base.data == .query or is_source_expr(c.callee.data.field.base)),
         else => false,
     };
@@ -37,7 +37,7 @@ fn is_sql_query(b: *Body, e: *ast.Node) bool {
 pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     if (q.clauses.len != 0 and q.clauses[0].kind == .from) { // 数据源是 SQL 的（带 Entity 和 run_query）：不展开成循环，翻成节点树（query_sql.bsl）
         if (q.clauses[0].expr) |e| {
-            // from t in (from p in posts select …)：内层查询的值（basalt-query 的 Query）也带 Entity 和 run_query，当派生表
+            // posts.select(…).where(…)：内层查询的值（basalt-query 的 Query）也带 Entity 和 run_query，当派生表
             if (is_source_expr(e) or (e.data == .query and is_sql_query(b, e))) {
                 const t = check(b, e, null).ty;
                 if (!is_err(t) and is_sql_source(b, t)) return query_sql(b, n, q);
