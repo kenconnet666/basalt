@@ -2464,6 +2464,10 @@ pub fn ct_eval(b: *Body, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
 
 // 编译期调到的函数：还没查函数体的先查（在它所在的模块里；正在查的不再查）
 pub fn ensure_body(w: *World, f: *hir.Function) bool {
+    // 从“只要类型对象”的地方（?*const Patch(…)）绕进来查的函数体：里面要的类型照常解析全，不然类型函数里的 #fields 是空的
+    const shallow = w.shallow_args;
+    w.shallow_args = 0;
+    defer w.shallow_args = shallow;
     if (f.body != null) return true;
     if (f.decl.body == null or f.is_extern or f.checking or f.ty == null) return false;
     check_body(&w.mods[f.unit], f);

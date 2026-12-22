@@ -78,6 +78,14 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
         const n = items.items.len;
         return mk(b, tt.array(ef, n), s, .{ .array_init = items.to_owned_slice() });
     }
+    named_ready(b.x.c.w, t);
+    if (t.named()) |nd| if (nd.partial) { // 给残缺的会悄悄错下去
+        rep(
+            b, "S015", arg,
+            $"the fields of '{nd.display}' are still being worked out here: it is used, directly or not, by one of its own fields"
+        );
+        return error_expr(b, s);
+    };
     const sf = tt.struct_field_t();
     switch (t.data) {
         .struct_ => |si| { // 写出来的结构体：字段前面的文档注释（元组、编译器造的没有）

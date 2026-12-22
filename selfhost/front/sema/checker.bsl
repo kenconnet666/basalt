@@ -49,6 +49,8 @@ pub const Fix = struct {
     edits: []const Edit,
 };
 
+const Repeated = struct { first: usize, more: u32 };
+
 pub const Diag = struct {
     severity: Severity,
     code: []const u8,
@@ -467,6 +469,7 @@ pub const World = struct {
     resolving_types: u32 = 0, // 正在解析几层类型
     late_defaults: RawList(LateDefault) = .{}, // 等最外层的类型解析完再查的字段默认值（resolve.bsl 的 run_late_defaults）
     late_defaults_run: usize = 0, // 前面这么多个查过了
+    late_signatures: RawList(*hir.Function) = .{}, // 同样等着的方法签名（用到时当场定）
     settling: bool = false, // 正在算排队的默认值
     type_blocks: RawList(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
     type_blocks_run: usize = 0, // 前面这么多个跑过了
@@ -548,6 +551,8 @@ pub const World = struct {
     // 查完：警告按它所在的包调——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
     pub fn adjust_warnings(self: *World) void {
         var kept: RawList(Diag) = .{};
+        var seen: HashMap([]const u8, Repeated) = .{}; // 一处写错、泛型的每个实例都报一遍的：只留第一条，注明还有几个
+        defer seen.deinit(self.a);
         for d in self.diags.items {
             var x = d;
             if (d.severity == .warning or d.severity == .hint) {
@@ -563,7 +568,23 @@ pub const World = struct {
                     }
                 }
             }
+            if (d.notes.items.len != 0) {
+                const key = fmt.alloc_print(self.a, $"{d.span.unit}:{d.span.begin}:{d.span.end}:{d.code}:{d.message}");
+                if (seen.get_ptr(key)) |r| {
+                    r.more += 1;
+                    continue;
+                }
+                seen.put(self.a, key, .{ .first = kept.items.len, .more = 0 });
+            }
             kept.push(self.a, x);
+        }
+        for e in seen {
+            if (e.value.more == 0) continue;
+            const d = &kept.items[e.value.first];
+            d.notes.push(self.a, .{
+                .span = d.span,
+                .message = fmt.alloc_print(self.a, $"the same in {e.value.more} more instances")
+            });
         }
         self.diags = kept;
     }

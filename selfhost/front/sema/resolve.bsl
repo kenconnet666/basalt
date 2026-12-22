@@ -788,12 +788,16 @@ pub fn method_of(w: *World, t: *Type, name: []const u8) ?*hir.Function {
     const nd = t.named() ?? return null;
     named_ready(w, t); // 当泛型实参只建了对象的类型：方法这时才登记（settle_pending 之前就有人要）
     const func = nd.methods.get(name) ?? return null;
-    if (func.sig_pending) {
-        func.sig_pending = false;
-        resolve_signature(w, func);
-        w.functions.push(w.a, func);
-    }
+    settle_signature(w, func);
     return func;
+}
+
+// 等着的签名定下来
+fn settle_signature(w: *World, func: *hir.Function) void {
+    if (!func.sig_pending) return;
+    func.sig_pending = false;
+    resolve_signature(w, func);
+    w.functions.push(w.a, func);
 }
 
 // ---------------------------------------------------------------- 类型表达式
@@ -1706,6 +1710,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
     nd.state = .resolving;
     c.w.resolving_types += 1;
     const x = Ctx.in_type(c.w, t);
+    nd.partial = true;
     // 类型里的 const / var / 套的类型先登记（用到才解析）：字段的类型里能直接写后面声明的里层类型；枚举先定成员（登记时查重名）
     switch (t.data) {
         .struct_ => |st| {
@@ -1722,13 +1727,17 @@ fn resolve_named(c: *Checker, t: *Type) void {
         },
         else => {},
     }
+    nd.partial = false;
     resolve_type_decls(x, t);
     nd.state = .resolved;
     delegates(x, t); // 自己写了的方法都登记了：它们不生成
     apply_type_attrs(x, t);
     // 排着的默认值最后算：算的时候会查别的函数、解析别的类型，那里可能要用这个类型 @derive 出来的 ==、哈希
     c.w.resolving_types -= 1;
-    if (c.w.resolving_types == 0) run_late_defaults(c.w);
+    if (c.w.resolving_types == 0) {
+        run_late_signatures(c.w);
+        run_late_defaults(c.w);
+    }
     settle_idle(c.w);
     if (nd.decl) |d| { // 类型里的 comptime { … }：排上，函数体都查完以后跑（run_type_blocks）
         if (d.data == .container_type) {
@@ -1991,6 +2000,12 @@ fn run_late_defaults(w: *World) void {
         w.late_defaults_run += 1;
         settle_default(w, w.late_defaults_run - 1);
     }
+}
+
+fn run_late_signatures(w: *World) void {
+    var i: usize = 0;
+    while (i < w.late_signatures.items.len) : (i += 1) settle_signature(w, w.late_signatures.items[i]); // 定的时候可能又排上新的
+    w.late_signatures.clear();
 }
 
 fn settle_default(w: *World, at: usize) void {
@@ -2476,9 +2491,12 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                 }
                 // 泛型类型实例的方法用到才定签名（同 C++ 类模板的成员函数）：签名里会造新的实例，一造实例就定全部签名会一直造下去
                 const lazy = x.env != null;
-                const func = new_function(x, f, t, !lazy);
+                const waits = x.c.w.resolving_types > 1; // 外面还有类型解析到一半：签名里的类型函数可能要看它的字段，等它完了再定
+                const func = new_function(x, f, t, !lazy and !waits);
                 nd.methods.put(x.al(), f.name, func);
-                if (lazy) func.sig_pending = true else resolve_signature(x.c.w, func);
+                func.sig_pending = lazy or waits;
+                if (waits and !lazy) x.c.w.late_signatures.push(x.c.w.a, func)
+                else if (!lazy) resolve_signature(x.c.w, func);
             },
             .var_decl, .comptime_expr => {}, // comptime { … } 在类型解析完时排上（resolve_named）
             .use_decl => report(

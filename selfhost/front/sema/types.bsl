@@ -67,6 +67,7 @@ pub const Named = struct {
     span: ast.Span = .{},
     name_span: ast.Span = .{},
     state: NamedState = .unresolved,
+    partial: bool = false, // 字段、变体正定到一半
     // 解析时填的（selfhost/front/sema/resolve.bsl）。
     // 这里跟着类型走（自己定的：查的时候不用再按类型找一遍）
     unit: u32 = 0, // 在哪个模块里声明（它的成员、方法在那个模块的检查器里解析）
