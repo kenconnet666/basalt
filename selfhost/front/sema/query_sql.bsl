@@ -335,6 +335,12 @@ const Cx = struct {
                 return false;
             },
             .as_expr => |x| return self.uses_var(x.value),
+            .builtin_call => |x| { // #sqrt(m.x) 这些：参数用到范围变量就整个翻成 SQL
+                for a in x.args {
+                    if (self.uses_var(a)) return true;
+                }
+                return false;
+            },
             .index => |x| return self.uses_var(x.base) or self.uses_var(x.index),
             .in_expr => |x| return self.uses_var(x.value) or self.uses_var(x.set),
             .slice => |x| return self.uses_var(x.base) or self.uses_var(x.lo) or (if (x.hi) |h| self.uses_var(h) else false),
@@ -983,6 +989,12 @@ const Cx = struct {
                     }
                 }
             },
+            .builtin_call => |bc| { // 数学的内建：#sqrt(x) / #floor / #pow(x, y) / #atan2(y, x) …（同名的 SQL 函数；内存里是 llvm 的同名内建）
+                if (math_func(bc.name, bc.args.len)) |func| {
+                    const x = self.ser(bc.args[0]);
+                    return self.call_node(func, x, if (bc.args.len == 2) self.ser(bc.args[1]) else x);
+                }
+            },
             .call => |c| {
                 if (scalar_query(c)) |qn| return self.scalar_sub(qn, c); // (from p in u.posts … select 值).first() / .at(i)
                 if (self.is_win_call(c)) return self.win_call(c); // query.win 的窗口函数
@@ -1284,6 +1296,19 @@ fn entity_of(cx: *Cx, v: *ast.Node) ?*Type {
         },
         else => return null,
     }
+}
+
+// 查询里能用的数学内建 → ORM 的函数名（Func 的成员）；#trunc(T, x) 两个参数的是整数截断，不认
+fn math_func(name: []const u8, n: usize) ?[]const u8 {
+    if (n == 2) return if (name == "pow") "power" else if (name == "atan2") "atan2" else null;
+    if (n != 1) return null;
+    if (name == "log") return "ln";
+    if (name == "trunc") return "trunc_num";
+    const ones = [_][]const u8{ "sqrt", "floor", "ceil", "round", "exp", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan" };
+    for o in ones {
+        if (o == name) return o;
+    }
+    return null;
 }
 
 // u.posts.sum(|p| => …) / min / max / avg / count_distinct：关系上的聚合（参数是 lambda；x.min(y) 那种两个值的不是）
