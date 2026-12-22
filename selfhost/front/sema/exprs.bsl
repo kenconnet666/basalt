@@ -579,6 +579,41 @@ fn null_lifted(b: *Body, c: hir.CmpOp, x: **hir.Expr, y: **hir.Expr, span: ast.S
     return with_pre(b, pre, mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = has, .rhs = cmp } }), span);
 }
 
+fn plain_optional(t: *const Type) bool {
+    return t.data == .optional and !t.is_optional_pointer();
+}
+
+// 能直接用 == 比的：数、布尔、枚举、指针、错误、字符串
+fn directly_equal(t: *const Type) bool {
+    return t.is_numeric() or t.data == .bool_ or t.data == .pointer or t.data == .enum_ or t.data == .error_set
+        or types.is_string(t);
+}
+
+// ?T == T：没有值就不等于任何值（同 Zig），!= 正好反过来；两边各算一次、先左后右。两边都是 ?T、载荷不能直接比的给 null，照常报
+fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
+    const xo = plain_optional(x.ty);
+    if (xo == plain_optional(y.ty)) return null;
+    const payload = if (xo) x.ty.data.optional else y.ty.data.optional;
+    const plain = if (xo) y else x;
+    if (!directly_equal(payload) or (plain.ty != payload and !plain.ty.is_untyped())) return null;
+    const tt = b.tt();
+    const pre = new_block(b, span);
+    const lhs = hoist(b, if (xo) x else coerce(b, x, payload), pre, "__left");
+    const rhs = hoist(b, if (xo) coerce(b, y, payload) else y, pre, "__right");
+    const opt = if (xo) lhs else rhs;
+    const has = mk(b, tt.bool_t, span, .{ .opt_has = opt });
+    const value = mk(b, payload, span, .{ .opt_value = .{ .opt, .checked = false } });
+    const same = mk(b, tt.bool_t, span, .{ .compare = .{ .op = .eq, .lhs = value, .rhs = if (xo) rhs else lhs } });
+    const both = mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = has, .rhs = same } });
+    const false_ = mk(b, tt.bool_t, span, .{ .bool_ = false });
+    return with_pre(
+        b,
+        pre,
+        if (c == .eq) both else mk(b, tt.bool_t, span, .{ .compare = .{ .op = .eq, .lhs = both, .rhs = false_ } }),
+        span
+    );
+}
+
 fn cmp_op(k: Tok) ?hir.CmpOp {
     return switch (k) {
         .eq_eq => .eq,
@@ -1161,7 +1196,9 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const derive_from: []const u8 = if (eq_ne) "operator==" else "operator<";
     if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null)
         return op_compare(b, bin.op, x, second, n.span, bin.op_span); // 重载的比较（写了的，或者从 == / < 推出来的）
-    var y = check(b, second, if (x.ty.is_untyped()) null else x.ty);
+    // ?T 和 .名字、字面量比：照 T 查
+    const like = if (eq_ne and plain_optional(x.ty)) x.ty.data.optional else x.ty;
+    var y = check(b, second, if (x.ty.is_untyped()) null else like);
     if (!swapped and op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span);
     if (swapped) {
         const z = x;
@@ -1184,8 +1221,12 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     }
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);
-    if (b.query_cmp != 0) { // 查询的 where：一边是 ?T、另一边是 T（或没定类型的常量）：没有值就不成立，有值按 T 比
+    // 一边是 ?T、另一边是 T（或没定类型的常量）。平常只能比相等：没有值就不等于任何值（同 Zig），!= 正好反过来；
+    // 查询的 where 照 SQL：没有值的哪种比较都不成立
+    if (b.query_cmp != 0) {
         if (null_lifted(b, c, &x, &y, n.span)) |r| return r;
+    } else if (eq_ne) {
+        if (optional_equal(b, c, x, y, n.span)) |r| return r;
     }
     if (!unify(b, &x, &y, bin.op_span)) return false_;
     const t = x.ty;
