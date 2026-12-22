@@ -1940,7 +1940,8 @@ _ = try db.from(User).where(|u| => u.age < 18).set(.{ .status = "minor" });
 - 子句：`where`（`group_by` 以后是 HAVING）、`order_by` / `order_by_desc`、`then_by` / `then_by_desc`、`join` / `left_join` / `right_join(源, |a, b| => a.x == b.y)`、
   `cross_join(源)`（条件写在后面的 `where`）、`group_by(|u| => 键)`（后面的 lambda 的参数是分组 `g`：`g.key`、`g.count()`、`g.sum(|x| => …)`）、`select`。
 - lambda 的参数就是范围变量：同一条查询里名字要一样（自己定的：翻译按名字认范围变量）；join 以后多一个参数（`|u, p|`）。
-- lambda 里写在关系上的链（`u.posts.where(…).select(…)`）是嵌套投影；别的数据源上的链（`x in db.from(E).where(…).select(…)`）是子查询；
+- lambda 里写在关系上的链（`u.posts.where(…).select(…)`）是嵌套投影；别的数据源上的链（`x in db.from(E).where(…).select(…)`）是子查询，
+  条件和 select 里也能直接写 `posts.any(|p| => p.author == u.name)`、`posts.count(…)`（`posts` 是任意的数据源，不要求声明关系）；
   `(….select(…)).where(…)` 是派生表（在投影的结果上再查）。
 - 链里子句以外的（`take`、`skip`、`where_key`、`distinct_rows`、`with_deleted`、`no_interceptor`、`for_update`、出口 `to_list` / `first` / `count` / `set` / `delete` ……）
   是运行时的方法，接在拼好的查询值上。修饰写在子句中间也行（`db.from(User).where_key(1).select(…)`：编译器收起来、按写的先后接在后面，同 easy-query 的 whereKey

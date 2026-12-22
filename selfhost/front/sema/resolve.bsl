@@ -597,6 +597,8 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
             if (member_type_fn(x, call.callee)) return type_fn_type(x, n);
             return null;
         },
+        // #TypeOf(x).meta、#elem(T).Row：给类型的内建函数上接着取成员
+        .builtin_call => |c| return if (c.name == "TypeOf" or c.name == "elem") type_fn_type(x, n) else null,
         .self_type => return x.owner,
         else => return null,
     }

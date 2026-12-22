@@ -174,7 +174,7 @@ fn is_query_value(b: *Body, n: *ast.Node) bool {
 
 // 写法上像数据源：局部变量（和它的字段）、它们上面的方法调用（db.from(E)、.skipping(…)）、另一条链（派生表）。
 // 方法的参数里有 lambda、又不是子句方法的不算：是内存里的链（xs.map(|x| => …).where(…)），查类型会白查一遍 lambda 的体
-fn root_shape(b: *Body, n: *ast.Node) bool {
+pub fn root_shape(b: *Body, n: *ast.Node) bool {
     return switch (n.data) {
         .ident => |nm| b.find_local(nm) != null,
         .field => |f| root_shape(b, f.base),

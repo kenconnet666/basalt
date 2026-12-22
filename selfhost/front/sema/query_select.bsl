@@ -79,24 +79,28 @@ pub fn scalar_query(c: ast.Call) ?*ast.Node {
     return null;
 }
 
+// u.posts 在 lambda 里的替身：源.rel("posts")；认 select 的实体、嵌套投影的变量
+fn rel_stand_in(cx: *Cx, src: *ast.Node, at: ast.Span) ?*ast.Node {
+    if (src.data != .field or src.data.field.base.data != .ident) return null;
+    const os = src_of(cx, src.data.field.base.data.ident) ?? {
+        rep(cx.b, "S002", at, $"a scalar subquery in select reads a relation of the selected entity: {cx.vars.items[0]}.posts.select(|p| => …).first()");
+        cx.failed = true;
+        return null;
+    };
+    return cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(src.data.field.name)}));
+}
+
 // 标量子查询在 lambda 里的替身：源.rel("posts").nav_of(|p| => 值)（?值：没有行时是 null）；认 select 的实体、嵌套投影的变量的关系
 pub fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
     const nq = qn.data.query;
     const c0 = nq.clauses[0];
     const src = c0.expr ?? return null;
-    if (src.data != .field or src.data.field.base.data != .ident) return null;
-    const bn = src.data.field.base.data.ident;
-    const os = src_of(cx, bn) ?? {
-        rep(cx.b, "S002", qn.span, $"a scalar subquery in select reads a relation of the selected entity: {cx.vars.items[0]}.posts.select(|p| => …).first()");
-        cx.failed = true;
-        return null;
-    };
     const sel = nq.select ?? return null;
-    const rel_call = cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(src.data.field.name)}));
+    const from = if (cx.free_source(src) != null) src else rel_stand_in(cx, src, qn.span) ?? return null;
     const cap = mem.create(cx.al(), ast.Capture);
     cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
     const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = select_stand_in(cx, sel) } });
-    return cx.call(cx.field(rel_call, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+    return cx.call(cx.field(from, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
 // select 里的一项是不是整个实体：范围变量 / 嵌套投影的变量本身，或者最后一步是关系的链（u.company）；给实体的类型。
@@ -208,6 +212,11 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             if (c.callee.data != .field) return v;
             const f = c.callee.data.field;
             const fb = group_join_of(f.base) ?? f.base; // u.posts.group_join().count()：换法同 u.posts.count()
+            if (free_agg(cx, c)) { // posts.count(|p| => p.user_id == u.id)：别的源上的子查询，聚合的类型从那个源推
+                if (f.name == "count" or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
+                if (f.name == "any" or f.name == "all") return cx.mk(.{ .bool_lit = false });
+                return cx.call(cx.field(f.base, fmt.alloc_print(cx.al(), $"{f.name}_of")), mem.dupe(cx.al(), *ast.Node, &.{c.args[0]}));
+            }
             if (fb.data != .field) return v;
             const rel = fb.data.field;
             const bt = cx.chain_type(rel.base) ?? return v;

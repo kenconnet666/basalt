@@ -166,6 +166,14 @@ const Plan = struct {
         for name, xs in names, lists {
             if (xs.len != 0) items.push(al, cx.item(name, cx.addr(cx.anon(xs))));
         }
+        if (cx.frees.items.len != 0) { // 子查询直接读的源：元数据和关掉的拦截器从它的类型来
+            const xs = mem.alloc(al, ast.InitItem, cx.frees.items.len);
+            for x, i in cx.frees.items, [0..) {
+                const t = cx.mk(.{ .builtin_call = .{ .name = "TypeOf", .args = mem.dupe(al, *ast.Node, &.{x}) } });
+                xs[i] = cx.item("", cx.anon(&.{ cx.item("meta", cx.field(t, "meta")), cx.item("skip", cx.field(t, "skips")) }));
+            }
+            items.push(al, cx.item("frees", cx.addr(cx.anon(xs))));
+        }
         if (self.group) |g| {
             items.push(al, cx.item("group", cx.int(g.node)));
             if (g.keys.len != 0) items.push(al, cx.item("group_keys", index_list(cx, g.keys)));
@@ -216,6 +224,7 @@ const Plan = struct {
         if (self.group) |g| {
             if (srcs.len > 1) self.bad(cx.span, $"a grouped query on a SQL source takes at most one join");
             if (cx.subs.items.len != 0) self.bad(cx.span, $"'in' a subquery isn't supported in a grouped query on a SQL source yet");
+            if (cx.frees.items.len != 0) self.bad(cx.span, $"a subquery over another source isn't supported in a grouped query on a SQL source yet");
             if (cx.failed) return null;
             const key = self.lambda(g.vars, g.key);
             recv = if (srcs.len == 0) cx.call(cx.field(recv, "grouped_by"), mem.dupe(al, *ast.Node, &.{key})) else cx.call(cx.field(recv, "group_join"), mem.dupe(al, *ast.Node, &.{ joined[0], key }));
@@ -224,10 +233,15 @@ const Plan = struct {
             args.append_slice(al, joined);
         }
         args.push(al, self.lambda(cx.vars.items, body));
-        if (cx.subs.items.len != 0) { // x in 子查询：子查询的计划当最后一个参数（as_sub：编译期的计划和它自己的参数）
+        if (cx.subs.items.len != 0 or cx.frees.items.len != 0) { // x in 子查询：子查询的计划当最后一个参数（as_sub：编译期的计划和它自己的参数）
             const subs = mem.alloc(al, ast.InitItem, cx.subs.items.len);
             for x, i in cx.subs.items, [0..) { subs[i] = cx.item("", cx.call(cx.field(x, "as_sub"), &.{})); }
             args.push(al, cx.addr(cx.anon(subs)));
+        }
+        if (cx.frees.items.len != 0) { // 子查询直接读的源换成了哪张表（运行时的）
+            const at = mem.alloc(al, ast.InitItem, cx.frees.items.len);
+            for x, i in cx.frees.items, [0..) { at[i] = cx.item("", cx.call(cx.field(x, "own_table"), &.{})); }
+            args.push(al, cx.addr(cx.anon(at)));
         }
         return cx.call(cx.field(recv, method), args.to_owned_slice(al));
     }

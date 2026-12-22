@@ -49,7 +49,8 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
 }
 
 // 带 @SqlCall(.{ .func = "ts_trunc_$2" }) 的函数：计划里有的函数（plan.Func），每个方言自己知道怎么写。
-// 名字里的 $n 换成第 n 个参数（枚举字面量）的名字，别的参数（至多两个）是它的实参
+// 名字里的 $n 换成第 n 个参数（枚举字面量）的名字；实参是 .args 里写的那几个（"$2 $3"，至多两个），没写时是剩下的参数。
+// 编译期的参数（comptime pattern）要写成字面量：渲染的时候拿它拼 SQL
 pub fn sql_call(cx: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
     code_index.index_callee(cx.b, c.callee);
     const spec = attr_text(attr, "func") ?? {
@@ -78,10 +79,18 @@ pub fn sql_call(cx: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
         used |= (1 as u32) << (at as u5);
         name.append_slice(cx.al(), c.args[at].data.enum_lit);
     }
+    const picked = attr_text(attr, "args");
     var ids = [_]u32{ 0, 0 };
     var n: usize = 0;
     for x, k in c.args, [0..) {
         if ((used >> (k as u5)) & 1 == 1) continue;
+        if (picked) |names| {
+            if (!names.contains(&.{ '$', '1' + #trunc(u8, k) })) continue;
+        }
+        if (d.params[k].is_comptime and x.data != .string_lit) {
+            cx.bad(x.span, "this argument is a string literal here (it picks the SQL at compile time)");
+            return 0;
+        }
         if (n == ids.len) {
             cx.bad(c.callee.span, "@SqlCall functions take at most two values");
             return 0;
