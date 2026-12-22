@@ -9,6 +9,7 @@ C 头文件翻出来的模块不看；根包自己带 C 头文件的不能跟（
 *//
 
 import std.core.mem;
+import std.core.hash;
 import std.core.collections.{RawList};
 import std.io;
 
@@ -24,7 +25,21 @@ const Stamp = struct {
     }
 };
 
-const Place = struct { path: []const u8, stamp: Stamp };
+// 列过的文件夹、包的配置。文件夹的修改时间变了不等于多了少了文件：编辑器存盘多是先写临时文件再改名（JetBrains 默认就是），
+// 时间每次都变——再比一遍里面的名字（2026-12-22 以前只看时间，CLion 里存盘以后增量编译一直走不通）
+const Place = struct { path: []const u8, stamp: Stamp, names: ?u64 = null };
+
+// 文件夹里会影响装模块的名字：子文件夹、.bsl、包的配置、C 的头文件和源码；别的（编辑器的临时文件）不算。次序不影响结果
+fn names_in(tmp: mem.Allocator, dir: []const u8) ?u64 {
+    const entries = io.blocking().read_dir(tmp, dir) catch return null;
+    var sum: u64 = 0;
+    for e in entries {
+        const ext = io.path.extension(e.name);
+        if (!e.is_dir and ext != ".bsl" and ext != ".jsonc" and ext != ".h" and ext != ".hpp" and ext != ".c" and ext != ".cpp") continue;
+        sum +%= hash.rapidhash(e.name, if (e.is_dir) 1 else 0);
+    }
+    return sum;
+}
 
 pub const Stamps = struct {
     units: []Stamp = &.{},
@@ -37,7 +52,9 @@ pub const Stamps = struct {
         var out: RawList(Place) = .{};
         defer out.deinit(a);
         var it = prog.dirs.iter();
-        while (it.next()) |e| out.push(a, .{ .path = e.key, .stamp = Stamp.of(e.key) });
+        var tmp = mem.Arena.init(a);
+        defer tmp.deinit();
+        while (it.next()) |e| out.push(a, .{ .path = e.key, .stamp = Stamp.of(e.key), .names = names_in(tmp.allocator(), e.key) });
         for p in prog.packages.items {
             const config = io.path.join(a, p.dir, "package.jsonc");
             out.push(a, .{ .path = config, .stamp = Stamp.of(config) });
@@ -48,8 +65,12 @@ pub const Stamps = struct {
     // 文字变了的模块一个个交给 edit（第几个模块、新的文字，从 tmp 分配）；它给 false 就停。给 false 是跟不上了
     pub fn follow(self: *Stamps, tmp: mem.Allocator, prog: *const Program, edit: Fn(u32, []const u8) bool) bool {
         if (prog.packages.items[0].c_modules.items.len != 0) return false;
-        for d in self.places {
-            if (!(Stamp.of(d.path) == d.stamp)) return false;
+        for *d in self.places {
+            const now = Stamp.of(d.path);
+            if (now == d.stamp) continue;
+            const names = d.names ?? return false;
+            if ((names_in(tmp, d.path) ?? return false) != names) return false;
+            d.stamp = now;
         }
         for *s, i in self.units, [0..) {
             if (prog.units.items[i].is_c) continue;
@@ -63,3 +84,23 @@ pub const Stamps = struct {
         return true;
     }
 };
+
+import std.core.testing;
+
+test "文件夹变没变看里面有哪些源码：先写临时文件再改名的存盘不算，多了少了 .bsl 才算" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var dir = try io.TempDir.create(a, "basalt-stamps-test");
+    defer dir.deinit();
+    const main = dir.file(al, "main.bsl");
+    try io.write_file(io.blocking(), main, "one");
+    const was = names_in(al, dir.path).!;
+    try io.write_file(io.blocking(), dir.file(al, "main.bsl~"), "two");
+    try #expect(names_in(al, dir.path).! == was); // 临时文件
+    try io.blocking().rename(dir.file(al, "main.bsl~"), main);
+    try #expect(names_in(al, dir.path).! == was);
+    try io.write_file(io.blocking(), dir.file(al, "more.bsl"), "");
+    try #expect(names_in(al, dir.path).! != was);
+}

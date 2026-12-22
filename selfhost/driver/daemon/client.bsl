@@ -80,7 +80,7 @@ fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream
     defer mem.free(a, flag);
     process.spawn_detached(.{ .argv = &.{ core, "daemon", flag }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return null;
     var waited: u32 = 0;
-    while (waited < 10_000) : (waited += 10) {
+    while (waited < 3_000) : (waited += 10) { // 平常零点几秒；连不上的环境（沙箱里套接字文件不能用）别每条命令都等很久，在这边编就是了
         thread.sleep(time.Duration.from_ms(10));
         if (io.LocalStream.connect(blk, path)) |s| { return s; } else |_| {}
     }

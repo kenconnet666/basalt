@@ -89,7 +89,7 @@
 | | 按需检查 | ✅ | 用户 2026-12-11 定（照建议）：根包全查，依赖包只查走得到的；`--gc-sections`。用户定每个项目一份 `basalt-out/cache/`，不做全机器的缓存；std 照旧一个包往下不拆细（自己定的） |
 | | `basalt test` / `bench`、警告和 `--deny-warnings` | ✅ | `test` / `bench` 块、表测试、`#expect` / `#expect_error`；警告 S101～S107 和 `package.jsonc` 的 `"warnings"` |
 | 常驻进程 | 进程内编 C、预编译开头、崩溃恢复 | ⏸ | 常驻进程就是 `basalt lsp`（daemon.md 第 1.3 节），崩了由编辑器重起；预编译开头推迟（自己定的：std 不读 C 头文件） |
-| | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | ⏸ | LSP 里的诊断、格式化、快速修复、优化备注都在它里面；命令行连常驻进程推迟（2026-12-10 自己定：热构建的大头是链接，靠磁盘上的按内容缓存）；增量检查还没做 |
+| | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | ⏸ | LSP 里的诊断、格式化、快速修复、优化备注都在它里面；命令行也连常驻进程了（下面“构建提速”）；增量检查（daemon.md 第 1.4 节）、增量编译（build.md 第 4.3 节）、增量链接 2026-12-21、22 做了，只动函数体时走得通，动声明的整个重来 |
 | C / C++ 互通 | C 的调用约定 | ✅ | basalt 自己算（`abi/cconv.bsl`，自主工具链的 ②）；export 的函数是按 C 约定的转接函数（体叫 `名字.impl`），`*fn` 一律按 C 的约定；变参；C 里没有的类型报 S030 |
 | | 读 C 头文件、`strip_prefix`、回调、包里的 C / C++ 源文件 | ✅ | syntax.md 第 17.2 节、build.md 第 4.3 节：`import 模块名;` 时 libclang 读头文件翻成模块（`basalt dump c-import` 看），结果按内容缓存；不做函数式的宏和预编译头（自己定的） |
 | | 导出给 C：`export` / `@export`、生成 C 头文件 | ✅ | `basalt build` 生成 `basalt-out/include/包名.h` |
@@ -102,7 +102,7 @@
 | | `text`、`json`、`regex`、`time`、`log`、`c` | ✅ | std.md 第 1 节：`json` 按编译期反射直接解析；`text` 的 Unicode 边界官方测试全过；`regex` 是 RE2 那样的线性时间、可编译期编译；`time` 的时区（Linux 读 TZif、Windows 经 ICU）；不做立陶宛语的大小写（自己定的） |
 | | `thread`、`sync`、`atomic`、`tasks`、`simd`、`math`、阻塞版 `Io` | ✅ | std.md 第 2、4 节：锁建在 WaitOnAddress / futex 上，各种特殊锁、无锁结构；工作窃取的任务池；`heap.Gpa` 照 mimalloc v3 |
 | | `co`、事件版 `Io`（网络、计时器、文件监视、`select`、取消、超时） | ✅ | std.md 第 3.3 节：一个线程的循环 + 有栈协程（IOCP、io_uring）；阻塞版和事件版是同一个 `Io` 接口；阻塞版的取消不做（自己定的） |
-| 热重载 | 按函数打补丁、`on_reload` | ✅ | 补丁进程内装载，保留 TLS、能还原；`tools/check/hot.py` 查错误恢复和原子替换；改一个函数到运行中读到新值约 0.4 s。还没做：函数级的前端复用 |
+| 热重载 | 按函数打补丁、`on_reload` | ✅ | 补丁进程内装载，保留 TLS、能还原；`tools/check/hot.py` 查错误恢复和原子替换；改一个函数到运行中读到新值中位 0.28 s（2026-12-22）；接着上次查好的程序做，只重查变了的函数 |
 | 工具 | LSP、VS Code 和 JetBrains 插件 | ✅ | `basalt lsp`（daemon.md 第 1.3 节）的各项；文档注释的 `@param` / `@return` / `@error` / `@see`（用户 2026-12-10 要的）；用户 2026-12-11 要求系统地查，`tools/check/lsp_coverage.py` 量着色、悬停、跳转（一个 basalt lsp 里 `--jobs` 个文件同时量；配 `tools/dev/fast.ps1 -Release` 编的扫描用编译器）；2026-12-21 用户要求推到 100%：没人用的泛型造两份占位实例（结构体样子、数样子）、推不出类型的登记成暂定的、lambda 抓的外层变量、没展开的回调、类型函数造的类型和套着的类型的泛型方法都登记了，std 大多数文件 100%；打开内容没变的文件共用同一代的分析（不再每个文件从头查整个程序）；文件都关了也留最近几份分析（`keepAnalyses`），`parallelAnalyses` 大于 1 时打开文件的分析放到别的线程、几份同时查（扫描工具用；编辑器默认 1）。剩下的在 lsp_coverage 的扫描结果里逐个修。2026-12-21 看 rust-analyzer、typescript-go、gopls 学的（用户同意按推荐做）：解析结果几份分析共用（`load.SharedParses`，按文件和内容认、引用计数，同 typescript-go 的 ParseCache；LSP 服务端打开）；同一个文档又改了、关了就取消正在查的分析（`Options.cancel`，同 rust-analyzer 的取消）。`tools/check/lsp_bench.py` 照编辑器的顺序量（release 版背靠背、两遍中位数）：别的包打开 240 → 202 ms、悬停 p95 39 → 30 ms、改一次到拿到新结果 1.9～4.7 → 1.5 s、250 ms 一次连改 5 次后 2.63 → 2.03 s、开 8 个文件 2.96 → 2.73 GB；冷打开不变（约 0.8 s）。分析本来就按包（测试构建把根包的 .bsl 都读进来），缺的是跨包：依赖包是懒加载的，在 std 里找引用找不到 selfhost 里的用处——以后要做（方案待用户定）：找引用 / 改名时合并开着的其他分析里的结果，要全的时候把依赖这个包的工作区包都查一遍；批量统计在进程里直接调查询（rust-analyzer 的 `analysis-stats`）；派生的索引写到磁盘缓存（gopls 的 filecache）；增量检查（只重查改了的模块和依赖它的）。VS Code 插件（测试面板、调试、覆盖率）；JetBrains 插件照 intellij-rust（用户 2026-12-11 定），配色照用户的 Rider Melon 主题。tree-sitter 不做（自己定的） |
 | | 嵌入式（裸机）：先 Cortex-M，再 rv32imac、AVR、MSP430 | ✅ | Cortex-M 做完（2026-12-14），别的 ⏸。用户 2026-12-14 定写法：`*volatile T`、`#asm`、启动和中断由 std 给、测试在 qemu 里经 semihosting 跑（syntax.md 第 19.3 节）；四档 Cortex-M 进了 CI |
 | | 插件对照成熟的语言插件补齐 | ✅ | 用户 2026-12-14 要的（不参考 ZigBrains）：对照 intellij-rust、rust-analyzer、gopls、Dart-Code 等，语言服务为主、插件只做词法层（自己定的）；补了折叠、调用层次、inlineValue、彩虹括号（用户要的）等。⏸：看生成的 IR / 汇编、相关测试、更多代理工具 |
