@@ -1,5 +1,6 @@
 // 限时的收（TcpStream.read_within）：对面不发时到点报 timed_out，连接照常能用、后来发的收得到；先来了的马上返回、不等到点；
 // 对面关了读到 0。阻塞版（poll）、事件版（到点撤掉那次收）一样
+// #not: wasm32（沙盒里没有能监听的套接字）
 // #output: blocking: timed_out | hello | closed
 // #output: evented: timed_out | hello | closed | 200 reads
 import std.io;
