@@ -1,8 +1,8 @@
 //*
 basalt 命令（小客户端；docs/daemon.md 第 1.3 节）：build / run / test / check / bench / fmt / fix / doc / explain / env / clean
 交给常驻的编译器（旁边的 basalt-core，没在跑就起一个），把参数、当前目录、环境变量发过去，输出原样打出来；编好的程序在这边跑。
-别的命令（lsp、mcp、debug、fuzz、run --hot、test-cases……）、BASALT_DAEMON=0、CI 环境（CI 这个环境变量有值、没写 BASALT_DAEMON=1）：
-直接起 basalt-core 跑。连不上、常驻进程半路没了：在这边起 basalt-core 把这条命令跑一遍。
+别的命令（lsp、debug、fuzz、run --hot、test-cases……）、BASALT_DAEMON=0、CI 环境（CI 这个环境变量有值、没写 BASALT_DAEMON=1）：
+直接起 basalt-core 跑。连不上、常驻进程半路没了：在这边起 basalt-core 把这条命令跑一遍。mcp 是一直连着的：夹在中间转（mcp_relay.bsl）。
 只用 std 的几样、不碰编译器的模块：exe 越小起得越快（Windows 上约 22 ms/MB，2026-12-13 量的）。
 *//
 
@@ -14,6 +14,7 @@ import std.thread;
 import std.core.time;
 import std.core.collections.{List};
 import .protocol;
+import .mcp_relay;
 
 pub fn main() void {
     process.exit(run());
@@ -28,6 +29,7 @@ fn run() u8 {
         return 1;
     };
     defer mem.free(a, core);
+    if (args.list.len == 2 and args.list[1] == "mcp") return mcp_relay.run(a, core); // 编译器重编了、崩了，客户端不用重连
     if (!use_daemon(a, args.list)) return local(a, core, args.list);
     const path = protocol.socket_path(a, core) ?? return local(a, core, args.list);
     defer mem.free(a, path);

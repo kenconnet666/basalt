@@ -134,6 +134,9 @@ if ($Test) {
         python (Join-Path $PSScriptRoot 'tools\check\components.py') $Core
         if ($LASTEXITCODE) { $Failed += 'check isolated components' }
         Step 'check isolated components'
+        python (Join-Path $PSScriptRoot 'tools\check\mcp_relay.py') $Exe $Core
+        if ($LASTEXITCODE) { $Failed += 'mcp relay' }
+        Step 'mcp relay'
         python (Join-Path $PSScriptRoot 'tests\codegen\check.py') $Exe
         if ($LASTEXITCODE) { $Failed += 'codegen tests' }
         Step 'codegen tests'
