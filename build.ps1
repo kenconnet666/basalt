@@ -51,7 +51,7 @@ function Step([string]$Name) {
 $Cxx = (Join-Path $Toolchain 'bin\clang++.exe') -replace '\\', '/'
 $Fresh = @()
 $Cache = Join-Path $PSScriptRoot "build\$Preset\CMakeCache.txt"
-if ((Test-Path $Cache) -and -not (Select-String -Path $Cache -SimpleMatch "CMAKE_CXX_COMPILER:FILEPATH=$Cxx" -Quiet)) { $Fresh = @('--fresh') }
+if ((Test-Path $Cache) -and -not (Select-String -Path $Cache -Pattern ("^CMAKE_CXX_COMPILER:\w+=" + [regex]::Escape($Cxx) + "$") -Quiet)) { $Fresh = @('--fresh') }
 cmake --preset $Preset @Fresh "-DCMAKE_CXX_COMPILER=$Cxx" "-DBASALT_LLVM_SDK=$($Toolchain -replace '\\', '/')" | Out-Null
 if ($LASTEXITCODE) { throw "cmake 配置失败" }
 cmake --build --preset $Preset
