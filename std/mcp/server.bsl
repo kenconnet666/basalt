@@ -111,6 +111,7 @@ pub const Server = struct {
     info: protocol.Implementation,
     instructions: ?[]const u8 = null,
     h: ?Handler = null,
+    tools_change: bool = false, // 工具的列表会变（外面有人替它发 notifications/tools/list_changed）
     legacy: u32 = 0, // 走过旧版的 initialize：之后的请求不用带 _meta
 
     pub fn init(
@@ -135,7 +136,7 @@ pub const Server = struct {
     // 有什么就报什么能力
     fn capabilities(self: *Server) protocol.ServerCapabilities {
         const h = self.h.!;
-        var c = protocol.ServerCapabilities{ .tools = .{ .list_changed = false } };
+        var c = protocol.ServerCapabilities{ .tools = .{ .list_changed = self.tools_change } };
         if (h.resources().len > 0) c.resources = .{ .subscribe = false, .list_changed = false };
         if (h.prompts().len > 0) c.prompts = .{ .list_changed = false };
         return c;

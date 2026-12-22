@@ -14,6 +14,7 @@ import std.io;
 import std.io.process;
 import std.core.hash;
 import std.thread.sync;
+import builtin;
 
 pub const version = "1"; // 协议改了就加一：套接字的名字里带着它，两头不会对错版本
 
@@ -27,8 +28,8 @@ pub const run: u8 = 'R';
 pub const exit: u8 = 'X';
 
 // 常驻进程的套接字：按编译器本体（basalt-core）的路径、大小、修改时间和协议的版本起名——编译器重编了就连另一个常驻进程（旧的闲了自己退）。
-// 放用户的运行时目录（io.path.app_dir 的 .runtime）下的 daemon：Windows 是 %LOCALAPPDATA%\basalt\daemon，别的系统 $XDG_RUNTIME_DIR/basalt/daemon，
-// 没有时 ~/.cache/basalt/daemon（都是只有自己进得去的目录）。
+// 放只有自己进得去的目录：$XDG_RUNTIME_DIR/basalt/daemon，没有时 ~/.cache/basalt/daemon；Windows 是主目录的 .basalt\daemon——有的机器上 AppData 下面
+// 能监听、一连就报 WSAEINVAL（2026-12-22 实测 Local、Roaming、Temp 都是，主目录和别处正常），每条命令白等几秒。
 // core 不在、找不到目录、路径太长（AF_UNIX 的路径限 104 / 108 字节）时是 null。从 a 分配
 pub fn socket_path(a: mem.Allocator, core: []const u8) ?[]u8 {
     var blk = io.blocking();
@@ -42,6 +43,11 @@ pub fn socket_path(a: mem.Allocator, core: []const u8) ?[]u8 {
 }
 
 fn daemon_dir(a: mem.Allocator) ?[]u8 {
+    if (builtin.os == .windows) {
+        const home = (process.env_var(a, "USERPROFILE") catch null) ?? return null;
+        defer mem.free(a, home);
+        return fmt.alloc_print(a, $"{home}/.basalt/daemon");
+    }
     const base = (io.path.app_dir(a, .runtime, "basalt")) ?? return null;
     return fmt.alloc_print(a, $"{base}/daemon");
 }

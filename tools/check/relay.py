@@ -1,0 +1,148 @@
+"""basalt mcp、basalt lsp 的转接（selfhost/driver/daemon/relay.bsl）：编译器中途换了新的（mcp 还有自己崩了的），客户端不重连照用。
+
+用法：python tools/check/relay.py <basalt 小客户端> <basalt-core>（只在临时目录里换、只结束自己起的进程）
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def children(pid):
+    """basalt-core 的进程号：转接层的子进程"""
+    if os.name == "nt":
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              f"(Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid} and Name like \"basalt-core%\"').ProcessId"],
+                             capture_output=True, text=True).stdout
+    else:
+        out = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout
+    return [int(x) for x in out.split()]
+
+
+def swap(inner, core, pid, first):
+    """同 build.ps1：在跑的改名，放上新的；等转接层自己换过去"""
+    inner.rename(inner.with_suffix(f".old{time.time_ns()}"))
+    shutil.copy2(core, inner)
+    os.utime(inner)
+    for _ in range(150):
+        time.sleep(0.2)
+        now = children(pid)
+        if len(now) == 1 and now != first:
+            return now
+    raise RuntimeError(f"still the old compiler: {first}")
+
+
+def place(root, client, core):
+    suffix = ".exe" if os.name == "nt" else ""
+    shutil.copy2(client, root / f"basalt{suffix}")
+    inner = root / f"basalt-core{suffix}"
+    shutil.copy2(core, inner)
+    for x in Path(core).parent.glob("mimalloc*.dll"):
+        shutil.copy2(x, root / x.name)
+    return root / f"basalt{suffix}", inner
+
+
+def mcp(client, core):
+    with tempfile.TemporaryDirectory(prefix="basalt-relay-", ignore_cleanup_errors=True) as root:
+        exe, inner = place(Path(root), client, core)
+        p = subprocess.Popen([exe, "mcp"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+
+        def send(x):
+            p.stdin.write(json.dumps(x) + "\n")
+            p.stdin.flush()
+
+        def ask(id, method, params=None):
+            send({"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}})
+            answer = json.loads(p.stdout.readline())
+            assert answer.get("id") == id, answer
+            return answer
+
+        hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "1"}}
+        assert ask(1, "initialize", hello)["result"]["capabilities"]["tools"]["listChanged"] is True
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        assert len(ask(2, "tools/list")["result"]["tools"]) > 10
+        first = children(p.pid)
+        assert len(first) == 1, first
+        second = swap(inner, core, p.pid, first)
+        assert json.loads(p.stdout.readline())["method"] == "notifications/tools/list_changed"
+        assert len(ask("five", "tools/list")["result"]["tools"]) > 10
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/f", "/pid", str(second[0])], capture_output=True)
+        else:
+            os.kill(second[0], 9)
+        for id in (6, 7):  # 刚好撞上的回错误，下一次就是新起的
+            send({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}})
+            answer = {}
+            while answer.get("id") != id:
+                answer = json.loads(p.stdout.readline())
+            if "result" in answer:
+                break
+        assert "result" in answer, answer
+        p.stdin.close()
+        assert p.wait(30) == 0
+
+
+def lsp(client, core):
+    with tempfile.TemporaryDirectory(prefix="basalt-relay-", ignore_cleanup_errors=True) as root:
+        exe, inner = place(Path(root), client, core)
+        env = {**os.environ, "BASALT_HOME": str(Path(__file__).resolve().parents[2])}
+        p = subprocess.Popen([exe, "lsp"], cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+        def send(x):
+            text = json.dumps({"jsonrpc": "2.0", **x}).encode()
+            p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(text) + text)
+            p.stdin.flush()
+
+        def receive():
+            size = 0
+            while line := p.stdout.readline().strip():
+                if line.lower().startswith(b"content-length:"):
+                    size = int(line.split(b":")[1])
+            x = json.loads(p.stdout.read(size))
+            if "id" in x and "method" in x:  # 服务器问我们的：都答应
+                asked.append(x["method"])
+                send({"id": x["id"], "result": None})
+            return x
+
+        def until(ok):
+            while not ok(x := receive()):
+                pass
+            return x
+
+        asked = []
+        file = Path(root) / "a.bsl"
+        file.write_text("pub fn on_disk() void {}\n", encoding="utf-8")
+        uri = file.as_uri()
+        watch = {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}}}
+        send({"id": 1, "method": "initialize", "params": {"processId": None, "rootUri": None, "capabilities": watch}})
+        until(lambda x: x.get("id") == 1 and "result" in x)
+        send({"method": "initialized", "params": {}})
+        # 编辑器里的和磁盘上的不一样：换了以后要还是编辑器里的
+        text = "pub fn 没存盘() void {}\npub fn typed() void {}\n"
+        send({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "basalt", "version": 3, "text": text}}})
+
+        def names(id):
+            send({"id": id, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": uri}}})
+            return [s["name"] for s in until(lambda x: x.get("id") == id and "method" not in x)["result"]]
+
+        before = names(2)
+        assert "typed" in before, before
+        first = children(p.pid)
+        swap(inner, core, p.pid, first)
+        until(lambda x: x.get("method") == "workspace/semanticTokens/refresh")
+        assert names(3) == before, "the new compiler lost the unsaved text"
+        assert asked.count("client/registerCapability") == 1, asked
+        send({"id": 4, "method": "shutdown"})
+        until(lambda x: x.get("id") == 4 and "method" not in x)
+        send({"method": "exit"})
+        assert p.wait(30) == 0
+
+
+mcp(sys.argv[1], sys.argv[2])
+print("mcp relay: swapped a rebuilt compiler, restarted a crashed one")
+lsp(sys.argv[1], sys.argv[2])
+print("lsp relay: swapped a rebuilt compiler, kept the unsaved text")

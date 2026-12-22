@@ -82,9 +82,11 @@
   常量单独一个颜色，const 的局部变量和别的局部变量一个颜色。
   崩了重起：编辑器的 LSP 客户端自己重起崩掉的服务（vscode-languageclient 默认 3 分钟内重起 5 次，JetBrains 的平台 LSP 同样），状态都在编辑器那边，重起不丢东西。
 - `basalt mcp`（`selfhost/ide/servers/mcp.bsl`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
-  2026-12-22（用户要的：优先用它、有问题就修；做法自己定的）：客户端整个会话只起一次服务器，编译器重编以后连着的还是旧的、新语法全报错。
-  现在小客户端夹在中间一行一行地转（`driver/daemon/mcp_relay.bsl`）：来请求时看 `basalt-core` 的改动时间，换了就在手上没活、没开调试会话时起新的、
-  重放 `initialize`；它崩了就给没答完的回错误、下一个请求再起。工具列表客户端只问一次：新加的工具要重连才看得到。`tools/check/mcp_relay.py` 核对。
+  2026-12-22（用户：“以后你应该自己想办法更新而不是我去点”；做法自己定的）：客户端整个会话只起一次服务器，编译器重编以后连着的还是旧的、新语法全误报。
+  现在小客户端夹在中间一条一条地转，`mcp` 和 `lsp` 都是（`driver/daemon/relay.bsl`）：每两秒看一次 `basalt-core` 的改动时间，换了就在手上没活、没开调试会话时
+  起新的、重放 `initialize`。mcp 换好发 `notifications/tools/list_changed`；lsp 换以前用 `basalt/openDocuments` 要开着的文档（没存盘的也在），在新的里打开，
+  再请编辑器刷新着色、诊断、行内提示。mcp 的崩了给没答完的回错误、下一个请求再起；lsp 的崩了照旧退出，编辑器会重起。`tools/check/relay.py` 核对。
+  命令行、MCP 的 build / run / test 处理一份 basalt 检出（工作树）里的文件时，std 和运行时用那一份的（`main.bsl` 的 `use_own_checkout`）；写明了 `BASALT_HOME` 的照写的。
   工具：check（一行一个诊断，带提示和机器改法）、types（一段行里每个名字的类型、没写类型的变量推出来的）、definition / references（**按名字和行**，代理不用数列）、
   symbols、rename（直接改文件，或者只列出）、actions（一段上的快速修复和重构，同编辑器的灯泡：加文档、抽成常量、诊断带的改法、允许这条警告；
   列出每处改动，给编号就套上写回）、complete（光标处的补全）、build / run / test（输出和退出码，120 秒超时）、explain、format、fix；
@@ -115,7 +117,9 @@
     约 22 ms/MB；Defender 和智能应用控制都关着，应该是火绒的启动扫描，信任区不管这一步；2026-12-13 量的）——5.6 MB 的编译器光起进程就要 ~0.18 s。
   - 协议（`selfhost/driver/daemon/protocol.bsl`）：本地套接字（AF_UNIX，`io.LocalStream`）上一帧帧传，客户端发当前目录、全部环境变量、参数，
     常驻进程回输出和退出码；套接字按 `basalt-core` 的路径、大小、修改时间和协议版本起名（编译器重编了就是另一个常驻进程），
-    放在只有自己进得去的目录（`%LOCALAPPDATA%\basalt\daemon`、`$XDG_RUNTIME_DIR/basalt`、`~/.cache/basalt/daemon`）。
+    放在只有自己进得去的目录（Windows 是主目录的 `.basalt\daemon`、`$XDG_RUNTIME_DIR/basalt`、`~/.cache/basalt/daemon`）。
+    Windows 上不放 AppData：这台机器上 Local、Roaming、Temp 里的套接字都能监听、一连就报 WSAEINVAL，每条命令白等约 6 秒（2026-12-22 量的，换到主目录 0.4 秒；原因没查清）。
+    起了也连不上的十分钟里不再等，直接在客户端这边跑；常驻进程起来时清掉同一个文件夹里没人听的套接字文件。
   - 常驻进程（`selfhost/driver/daemon/server.bsl`）一次处理一个请求：换到客户端的当前目录和环境变量，输出经运行时的钩子（`io.redirect_output`）转给客户端，
     跑和命令行里一样的 `run_command`；run / test / bench 编好的程序请客户端跑（`protocol.run_program`，终端、标准输入、Ctrl+C 都在客户端那边）。
     LLVM 载一次留着。常驻进程半路没了，客户端在本地起 `basalt-core` 把这条命令跑一遍（程序已经跑过的不再跑）。

@@ -274,6 +274,21 @@ pub const Server = struct {
         const m = req.method();
         const a = req.arena.allocator();
         const enc = srv.docs.encoding;
+        if (m == "basalt/openDocuments") { // 编译器重编了，夹在中间的 basalt 要换上新的：没存盘的也在这里（driver/daemon/relay.bsl）
+            var all = RawList(lsp.protocol.TextDocumentItem){};
+            defer all.deinit(a);
+            for u in srv.docs.uris(a) {
+                const d = srv.docs.get(a, u) ?? continue;
+                all.push(a, .{
+                    .uri = d.uri,
+                    .language_id = d.language_id,
+                    .version = d.version,
+                    .text = d.text.bytes
+                });
+            }
+            req.reply(all.items) catch {};
+            return;
+        }
         if (m == "textDocument/completion") { // 按文档现在的文字，当场再查
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             const path = lsp.uri_to_path(a, p.text_document.uri);
