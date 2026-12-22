@@ -13,15 +13,7 @@ jobs:
         run: choco install ninja -y --no-progress
       - name: 下载工具链包（x64：种子要它的 DLL、build.ps1 总装；aarch64：薄层和原生的编译器用）
         shell: pwsh
-        run: |
-          $dir = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\downloads'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          foreach ($pkg in 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-x86_64', 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-aarch64') {
-            if (-not (Test-Path "$dir\$pkg.zip")) {
-              Invoke-WebRequest "https://github.com/kenconnet666/llvm-project/releases/download/basalt-23.1.7-2/$pkg.zip" -OutFile "$dir\$pkg.zip"
-            }
-          }
-          Get-ChildItem $dir | Select-Object Name, Length
+        run: .\tools\ci\fetch_toolchain.ps1 -Arch x64, aarch64
       - name: 装 aarch64 的工具链包
         shell: pwsh
         run: .\tools\toolchain\toolchain.ps1 -Arch aarch64

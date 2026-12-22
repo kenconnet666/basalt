@@ -26,13 +26,7 @@ jobs:
           key: toolchain-windows-x64-${{ hashFiles('tools/toolchain/toolchain.ps1') }}
       - name: 下载工具链包（toolchain.ps1 只认本地的包；缓存里没有时从 fork 的 release 取）
         shell: pwsh
-        run: |
-          $pkg = [regex]::Match((Get-Content tools/toolchain/toolchain.ps1 -Raw), '[$]Package = ''([^'']+)''').Groups[1].Value
-          $dir = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\downloads'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          if (-not (Test-Path "$dir\$pkg.zip")) {
-            Invoke-WebRequest "https://github.com/kenconnet666/llvm-project/releases/download/basalt-23.1.7-2/$pkg.zip" -OutFile "$dir\$pkg.zip"
-          }
+        run: .\tools\ci\fetch_toolchain.ps1
       - name: 构建编译器（x64）
         shell: pwsh
         run: .\build.ps1

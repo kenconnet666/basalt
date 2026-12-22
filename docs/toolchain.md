@@ -48,7 +48,10 @@ HIR 直接出 LLVM IR；对上游（LLVM、clang、lld、compiler-rt、运行时
 | 安卓 | 编、链用自己的 clang、lld；安卓的 compiler-rt builtins | 先用 NDK 的 sysroot，以后自己生成最小的 bionic 桩（basalt 程序只用 libc、libm、libdl、liblog 的符号，同 macOS 读 `.tbd`）去掉 NDK | bionic 是系统接口，桩只为链接 |
 
 **工具链怎么编**（用户 2026-12-19 定：编一次、用很久，只有改上游时才重编）：包名是 `basalt-llvm-<版本>-<fork 的提交号>-<系统>-<架构>`，发在 fork 的 releases 上（标签 `basalt-<版本>-<序号>`），
-`toolchain.sh` / `.ps1` 按 SHA-256 下载。本机 WSL 里只编 x86_64 的 v3（Linux、Windows）；macOS、Windows ARM64、x86_64 的 v4 都由 GitHub 编（用户 2026-12-21 定，`.github/workflows/toolchain.yml`；ccache 只编改到的文件）。
+`toolchain.sh` / `.ps1` 按 SHA-256 下载。全部宿主的包都由 GitHub 编、由 GitHub 发布（用户 2026-12-22 定，取代 12-21 的“v3 在本机编”；`.github/workflows/toolchain.yml`），本机编的只用来试。
+下一版起发在 basalt 自己的 releases 上（标签 `toolchain-<LLVM 版本>-<序号>`，自己定的：GITHUB_TOKEN 只写得了自己的仓库，这样不用另放密钥）：
+PR 编出制品，再 `gh workflow run toolchain.yml -f tag=… -f from_run=…` 核对校验值、发布；发布过的包不改，要改就换序号。没编完的把 ccache 存进制品，重跑失败的任务接着编。
+换版本：发布以后改 `toolchain.sh` / `.ps1` 的名字、SHA-256 和 `selfhost/platform/toolchain.bsl` 的目录名；种子不用先换（构建脚本给旧种子一个它认的名字的链接）。
 
 | 宿主 | 怎么编 | 要点 |
 |---|---|---|

@@ -26,8 +26,9 @@ os=$(uname -s)
 cc=${CC:-clang}; cxx=${CXX:-clang++}
 jobs=${BASALT_LLVM_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 link_jobs=${BASALT_LLVM_LINK_JOBS:-$(( jobs / 6 > 2 ? jobs / 6 : 2 ))} # 内存少的机器（GitHub 的 macos-15 只有 7 GB）设成 1
+# （写明 -fuse-ld=lld：CMake 一开始试编译器时还没有 LLVM_USE_LINKER，系统的 GNU ld 不认这个选项）
 # lld 的 ThinLTO 每次链接默认开满所有核：同时链几个时线程数翻几倍，机器别的什么都干不了（2026-12-22 本机 6 个 × 36 线程）
-if [ "$os" != Darwin ]; then thin=$(( jobs / link_jobs > 1 ? jobs / link_jobs : 1 )); lto_jobs=(-DCMAKE_EXE_LINKER_FLAGS="-Wl,--thinlto-jobs=$thin" -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--thinlto-jobs=$thin"); else lto_jobs=(); fi
+if [ "$os" != Darwin ]; then thin=$(( jobs / link_jobs > 1 ? jobs / link_jobs : 1 )); lto_jobs=(-DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -Wl,--thinlto-jobs=$thin" -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=lld -Wl,--thinlto-jobs=$thin"); else lto_jobs=(); fi
 if [ "$(uname -m)" = x86_64 ]; then cpu=${BASALT_LLVM_CPU:-x86-64-v3}; else cpu=${BASALT_LLVM_CPU:-}; fi
 march=""; runtimes="compiler-rt;libunwind;libcxxabi;libcxx"; host=(-DLLVM_USE_LINKER=lld)
 lto=Thin # macOS 不开（用户 2026-12-20 定）：ThinLTO 的 bitcode 库在苹果的 ld 里读不了，换 ld64.lld 链又在 LTO 代码生成里撞 "Unsupported stack probing method"
