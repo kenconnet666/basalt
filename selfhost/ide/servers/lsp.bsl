@@ -97,7 +97,14 @@ pub const Server = struct {
     unverified: RawList([]u8) = .{}, // 增量改过、停手以后要整个查一遍的
     verify_ms: u64 = 1500,
     in_place: u32 = 0, // 走了几次增量
+    // 收优化备注的线程：要按 release 档编整个程序（大文件一分钟），所以不和重新检查排在一起——那样一打字，检查就排在它后面，跳转、补全、
+    // 着色都落空（2026-12-22 用户的 CLion 里碰到的）。停手 remarks_ms 以后、检查都做完了才开始；又改了就停
     remarks_due: RawList([]u8) = .{},
+    remarks_ms: u64 = 3000,
+    remark_wake: sync.Event = .{ .auto_reset = true },
+    remark_busy: u32 = 0,
+    remark_cancel: bool = false,
+    remarker: ?thread.Thread(void) = null,
     last_change: u64 = 0, // 最后一次改动的时刻（单调时钟的纳秒）
     wake: sync.Event = .{ .auto_reset = true },
     stopping: bool = false,
@@ -177,6 +184,12 @@ pub const Server = struct {
             self.wake.set();
             w.join();
             self.worker = null;
+        }
+        if (self.remarker) |*r| { // 编着的那个模块编完就停
+            #atomic_store(&self.remark_cancel, true, .release);
+            self.remark_wake.set();
+            r.join();
+            self.remarker = null;
         }
     }
 
@@ -415,14 +428,44 @@ pub const Server = struct {
         self.enqueue(&self.dirty, uri, true);
     }
 
-    // 收这个文档的优化备注（打开、存盘时）：排在后台的查之后；当场查的模式下当场收
+    // 收这个文档的优化备注（打开、存盘时）：由自己的线程收；当场查的模式下当场收
     fn want_remarks(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
         if (!self.remarks) return;
         if (self.debounce_ms == 0 or !self.ensure_worker(srv)) {
             self.collect_remarks(srv, a, uri);
             return;
         }
+        if (self.remarker == null) {
+            self.remarker = thread.spawn(self.a, .{ .name = "lsp-remarks" }, Server.remark_work, .{self}) catch return; // 起不了：没有备注，别的照常
+        }
         self.enqueue(&self.remarks_due, uri, false);
+        self.remark_wake.set();
+    }
+
+    fn remark_work(self: *Server) void {
+        while (true) {
+            self.remark_wake.wait();
+            while (!#atomic_load(&self.stopping, .acquire)) {
+                if (self.take_remark()) |uri| {
+                    var arena = mem.Arena.init(self.a);
+                    self.collect_remarks(self.srv.!, arena.allocator(), uri);
+                    arena.deinit();
+                    mem.free(self.a, uri);
+                    #atomic_store(&self.remark_busy, 0, .release);
+                } else if (self.has_remarks()) {
+                    thread.sleep(.from_ms(20)); // 还没停手，或者检查还没做完
+                } else {
+                    break;
+                }
+            }
+            if (#atomic_load(&self.stopping, .acquire)) return;
+        }
+    }
+
+    fn has_remarks(self: *Server) bool {
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        return self.remarks_due.items.len != 0;
     }
 
     // 记进队列（同一个只记一次）；touch：算一次改动（等安静从现在算起）
@@ -436,7 +479,10 @@ pub const Server = struct {
             const copy = mem.dupe(self.a, u8, uri);
             q.push(self.a, copy);
         }
-        if (touch) #atomic_store(&self.last_change, time.Instant.now().ns, .release);
+        if (touch) {
+            #atomic_store(&self.last_change, time.Instant.now().ns, .release);
+            #atomic_store(&self.remark_cancel, true, .release); // 正在收的备注是旧文字的
+        }
         g.deinit();
         self.wake.set();
     }
@@ -452,7 +498,7 @@ pub const Server = struct {
         return true;
     }
 
-    // 后台的线程：先把改了的查完（等安静了一起查），再一个一个收备注（中间来了改动先查改动）
+    // 后台的线程：先把改了的查完（等安静了一起查），再把增量改过的整个查一遍
     fn work(self: *Server) void {
         while (true) {
             if (self.idle_ms == 0) self.wake.wait() else if (!self.wake.wait_timeout(.from_ms(self.idle_ms / 4 + 1))) self.drop_idle();
@@ -471,12 +517,6 @@ pub const Server = struct {
                 } else if (self.take_unverified()) |uri| { // 停手了：增量改过的整个查一遍
                     var arena = mem.Arena.init(self.a);
                     self.reanalyze(self.srv.!, arena.allocator(), uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
-                    arena.deinit();
-                    mem.free(self.a, uri);
-                    #atomic_store(&self.busy, 0, .release);
-                } else if (self.take_remark()) |uri| {
-                    var arena = mem.Arena.init(self.a);
-                    self.collect_remarks(self.srv.!, arena.allocator(), uri);
                     arena.deinit();
                     mem.free(self.a, uri);
                     #atomic_store(&self.busy, 0, .release);
@@ -530,12 +570,16 @@ pub const Server = struct {
         return null;
     }
 
-    // 拿走排在最前的一个要收备注的（busy 设上）
+    // 停手了、检查都做完了：拿走排在最前的一个要收备注的（remark_busy 设上）
     fn take_remark(self: *Server) ?[]u8 {
         var g = self.queue_lock.lock(self.fs);
         defer g.deinit();
         if (self.remarks_due.items.len == 0) return null;
-        #atomic_store(&self.busy, 1, .release);
+        if (self.dirty.items.len != 0 or self.unverified.items.len != 0 or self.opening.items.len != 0 or #atomic_load(&self.busy, .acquire) != 0) return null;
+        const since = time.Instant.now().ns -| #atomic_load(&self.last_change, .acquire);
+        if (since < self.remarks_ms * 1000000) return null;
+        #atomic_store(&self.remark_cancel, false, .release);
+        #atomic_store(&self.remark_busy, 1, .release);
         return self.remarks_due.remove(0);
     }
 
@@ -543,7 +587,7 @@ pub const Server = struct {
     pub fn settle(self: *Server) void {
         while (true) {
             var g = self.queue_lock.lock(self.fs);
-            if (self.dirty.items.len == 0 and self.unverified.items.len == 0 and self.remarks_due.items.len == 0 and #atomic_load(&self.busy, .acquire) == 0) { g.deinit(); return; };
+            if (self.dirty.items.len == 0 and self.unverified.items.len == 0 and self.remarks_due.items.len == 0 and #atomic_load(&self.busy, .acquire) == 0 and #atomic_load(&self.remark_busy, .acquire) == 0) { g.deinit(); return; };
             g.deinit();
             thread.sleep(time.Duration.from_ms(2));
         }
@@ -833,7 +877,8 @@ pub const Server = struct {
     // 收一个文档的优化备注（磁盘上的，按 release 档编一遍：慢），换掉它上次的
     fn collect_remarks(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
         const path = lsp.uri_to_path(a, uri);
-        const found = analysis.remark_diagnostics(a, path, srv.docs.encoding);
+        const found = analysis.remark_diagnostics(a, path, srv.docs.encoding, &self.remark_cancel);
+        if (#atomic_load(&self.remark_cancel, .acquire)) return; // 又改了：上次的先留着，存盘时再收
         if (!srv.docs.contains(uri)) return; // 收的时候关掉了
         self.diags.remarked(srv, a, path, found) catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
     }
@@ -1205,6 +1250,24 @@ const Seen = struct {
     params: ?json.Raw = null,
     error_: ?json.Raw = null,
 };
+
+test "优化备注：有没查完的改动、刚改过的时候不开始收，收的时候不算在忙（请求不等它），又改了就叫停" {
+    const a = testing.allocator();
+    var server = Server.init(io.blocking(), a);
+    defer server.deinit();
+    server.enqueue(&server.dirty, "file:///a.bsl", true);
+    server.enqueue(&server.remarks_due, "file:///a.bsl", false);
+    try #expect(server.take_remark() == null); // 改动还没查
+    mem.free(a, server.dirty.remove(0));
+    try #expect(server.take_remark() == null); // 刚改过
+    server.remarks_ms = 0;
+    const uri = server.take_remark() ?? return error.no_remark;
+    defer mem.free(a, uri);
+    try #expect(server.remark_busy == 1 and server.busy == 0 and !server.remark_cancel);
+    server.enqueue(&server.dirty, "file:///a.bsl", true);
+    try #expect(server.remark_cancel);
+    server.remark_busy = 0;
+}
 
 test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、跳转、大纲、着色、参数提示、改名、代码动作、格式化" {
     const a = testing.allocator();

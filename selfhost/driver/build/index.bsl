@@ -72,6 +72,7 @@ pub const Options = struct {
     on_module: ?ModuleHook = null, // 每个模块优化完交给它（热重载记指纹、改成补丁）；返回 false 是这个模块不出目标文件。设了时不用缓存
     fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
     remarks: bool = false, // 收优化备注（--release --remarks、LSP）：Result.remarks；收的时候不用缓存、不做 ThinLTO（备注在模块的管线里出）
+    cancel: ?*const bool = null, // 别的线程（原子地）置上：没开始生成的模块不再生成、构建失败（LSP 收备注时文档又改了、要退出）
     compile_only: bool = false, // 出完目标文件就停，不链接（LSP 收备注）
     // --objects=<目录>：出完目标文件就停，把这次的目标文件（在按内容的缓存里）拷到这个目录、不链接——macOS 的种子在 Linux 上交叉编出、
     // 到 macOS 上用系统的 SDK 和运行时一起链（GitHub CI 的 mac-seed 任务）

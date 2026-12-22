@@ -265,6 +265,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     if (type_member(w, root, "Methods")) |m| cx.methods = m.ty;
     if (type_member(w, root, "Schema")) |m| cx.schema = m.ty; // query.NoSchema 没有 graph：照旧读实体上的 relations
     for *c in q.clauses[1..] { p.clause(c); }
+    cx.note_params(q); // 各个源的实体都知道了
     const sel = q.select ?? {
         rep(b, "S002", q.select_span, $"a query on a SQL source needs a select(…)");
         return error_expr(b, n.span);

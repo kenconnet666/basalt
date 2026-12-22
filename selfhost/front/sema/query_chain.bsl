@@ -20,7 +20,7 @@ lambda 的参数就是范围变量：里面是真的实体类型、原生的运�
 import std.core.mem;
 import std.core.collections.{RawList, HashMap};
 import basalt.syntax.ast;
-import .code_index.{index_builtin, index_decl, index_local_at};
+import .code_index.{index_builtin, index_decl};
 
 pub fn is_clause_method(name: []const u8) bool {
     return name == "where" or name == "order_by" or name == "order_by_desc" or name == "then_by" or name == "then_by_desc" or
@@ -191,6 +191,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
     var names = RawList([]const u8){}; // 现在的范围变量（第一个 lambda 定下；join 以后多一个；group_by 以后是分组 g）
     defer names.deinit(b.al());
     var named = false;
+    var again = RawList(ast.ParamAgain){};
     var params: HashMap([]const u8, ast.Span) = .{}; // LSP：范围变量第一次写在哪
     defer params.deinit(b.al());
     var keys = RawList(ast.OrderKey){}; // 正在攒的排序键（order_by 开始、then_by 接着）
@@ -274,7 +275,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         for p in lam.params { // 后面的 lambda 里同名的指着第一个：改名要一起改
             const here = p.pattern.span;
             if (params.get(p.pattern.name)) |first| {
-                index_local_at(b, here, first, p.pattern.name);
+                again.push(b.al(), .{ .name = p.pattern.name, .at = here, .first });
             } else {
                 params.put(b.al(), p.pattern.name, here);
                 index_decl(b.x.c, b.at(here), p.pattern.name, .param, false);
@@ -344,7 +345,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         clauses.items[0].name = "it";
     }
     const q = mem.create(b.al(), ast.Query);
-    q.* = .{ .clauses = clauses.to_owned_slice(b.al()), .select = s, .select_span = sel_span };
+    q.* = .{ .clauses = clauses.to_owned_slice(b.al()), .select = s, .select_span = sel_span, .again = again.to_owned_slice(b.al()) };
     return mk_node(b, at, .{ .query = q });
 }
 

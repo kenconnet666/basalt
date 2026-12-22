@@ -185,6 +185,9 @@ fn work_loop(work: *Work) void {
         return;
     };
     while (true) {
+        if (work.opts.cancel) |stop| {
+            if (#atomic_load(stop, .acquire)) #atomic_store(&work.failed, true, .release);
+        }
         const i = #atomic_rmw(&work.next, .add, 1, .relaxed);
         if (i >= work.order.len or #atomic_load(&work.failed, .acquire)) break;
         const k = work.order[i];

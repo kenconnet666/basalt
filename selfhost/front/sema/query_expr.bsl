@@ -134,14 +134,31 @@ pub const Cx = struct {
     pub fn note_var_use(self: *Cx, n: *ast.Node, name: []const u8) void {
         if (self.b.x.c.w.opts.index == null) return;
         if (self.lambda_var(name)) |lv| {
-            const shown = if (lv.ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
-            index_local_at(self.b, n.span, lv.span, shown);
+            index_local_at(self.b, n.span, lv.span, self.var_text(name));
             return;
         }
         const decl = self.decl_span(name) ?? return;
-        const ty = if ((self.var_index(name) ?? 1) == 0) self.entity else null;
-        const text = if (ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
-        index_local_at(self.b, n.span, decl, text);
+        index_local_at(self.b, n.span, decl, self.var_text(name));
+    }
+
+    // 链上各个 lambda 的参数：第一次写的是声明，后面同名的指着它；悬停都带着类型
+    pub fn note_params(self: *Cx, q: *const ast.Query) void {
+        if (self.b.x.c.w.opts.index == null) return;
+        for c in q.clauses {
+            if (c.name.len != 0 and c.name_span.end > c.name_span.begin) index_local_at(self.b, c.name_span, c.name_span, self.var_text(c.name));
+        }
+        for x in q.again { index_local_at(self.b, x.at, x.first, self.var_text(x.name)); }
+    }
+
+    // 范围变量的写法：u: User（连进来的、嵌套的 lambda 的也是）；分组这种没有实体的只写名字
+    fn var_text(self: *Cx, name: []const u8) []const u8 {
+        var ty: ?*Type = null;
+        if (self.lambda_var(name)) |lv| {
+            ty = lv.ty;
+        } else if (self.var_index(name)) |i| {
+            ty = if (i == 0) self.entity else if (i <= self.join_entities.items.len) self.join_entities.items[i - 1] else null;
+        }
+        return if (ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
     }
 
     // g.key / g.count() / g.sum(…)：g 登记成指向 lambda 参数的变量，成员名登记成内置的（组的键 / 组上的聚合：悬停有说明、不跳转）
@@ -481,9 +498,7 @@ pub const Cx = struct {
         const vi = self.vars.items.len;
         self.vars.push(self.al(), c0.name);
         self.lambda_vars.push(self.al(), .{ .name = c0.name, .span = c0.name_span, .ty = target });
-        if (self.b.x.c.w.opts.index != null and c0.name_span.end > c0.name_span.begin) {
-            index_local_at(self.b, c0.name_span, c0.name_span, if (target) |t| fmt.alloc_print(self.al(), $"{c0.name}: {tname(self.b, t)}") else c0.name);
-        }
+        self.note_params(nq);
         var wheres = RawList(u32){};
         var orders = RawList(ast.InitItem){};
         for *cl, i in nq.clauses, [0..) {

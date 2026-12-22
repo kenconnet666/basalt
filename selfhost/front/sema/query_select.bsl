@@ -395,9 +395,7 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
     }
     cx.lambda_vars.push(cx.al(), .{ .name = c0.name, .span = c0.name_span, .ty = target });
     defer _ = cx.lambda_vars.pop();
-    if (b.x.c.w.opts.index != null and c0.name_span.end > c0.name_span.begin) {
-        index_local_at(b, c0.name_span, c0.name_span, if (target) |t| fmt.alloc_print(cx.al(), $"{c0.name}: {tname(b, t)}") else c0.name);
-    }
+    cx.note_params(nq);
     const owner = cx.ser(src.data.field.base);
     const was_in = cx.in_nested; // 两层时外一层的要恢复
     const was_self = cx.nested_self;

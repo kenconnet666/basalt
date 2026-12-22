@@ -100,7 +100,10 @@ pub const Query = struct {
     clauses: []QueryClause,
     select: ?*Node = null,
     select_span: Span = .{},
+    again: []ParamAgain = &.{}, // 链上后面的 lambda 里同名的参数（登记给 LSP：指着第一个，改名一起改）
 };
+
+pub const ParamAgain = struct { name: []const u8, at: Span, first: Span };
 
 // 结构体的字段、枚举的成员、联合的变体、接口的关联类型
 pub const FieldDecl = struct {

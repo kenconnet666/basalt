@@ -423,11 +423,12 @@ fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
 // ---------------------------------------------------------------- 优化备注
 
 // path 的程序按 release 档、测试构建编一遍（只出目标文件、不链接；产物放在临时目录，不碰项目的 basalt-out），
-// 用户自己的包里的优化备注（做了的、没做的内联、向量化、展开）按文件分好，位置在 .bsl
-pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []FileDiagnostics {
+// 用户自己的包里的优化备注（做了的、没做的内联、向量化、展开）按文件分好，位置在 .bsl。只用一个线程生成：它在后台跑，别抢编辑器和
+// 重新检查的核；cancel 置上就停（结果是空的）
+pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding, cancel: *const bool) []FileDiagnostics {
     const tmp = process.temp_dir(a) catch "/tmp";
     const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
-    const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = io.path.join(a, tmp, "basalt-lsp") });
+    const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .jobs = 1, .cancel, .out_dir = io.path.join(a, tmp, "basalt-lsp") });
     defer build.free_result(gpa, r);
     if (!r.ok) return &.{};
     var files: RawList(FileDiagnostics) = .{};
@@ -503,6 +504,8 @@ test "共用的语法树查完一个字不变：链式查询改写在自己拷�
     const path = tmp.file(a, "app.bsl");
     const text = #embed_file("../../tests/cases/run/query_sql_source.bsl");
     try io.write_file(io.blocking(), path, text);
+    try io.blocking().make_path(tmp.file(a, "_modules")); // 它 import 旁边的文件
+    try io.write_file(io.blocking(), tmp.file(a, "_modules/sql_fns.bsl"), #embed_file("../../tests/cases/run/_modules/sql_fns.bsl"));
     var s = Session.init(ga);
     s.share_parses();
     defer s.deinit();
