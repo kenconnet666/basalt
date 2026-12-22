@@ -860,12 +860,11 @@ fn lambda_types(b: *Body, n: *ast.Node) ?[]const *Type {
     return out;
 }
 
-// 外面没给函数类型、参数的类型都知道的 lambda：结果的类型从体来（只对表达式体的，同 Fn(T) $R）
+// 外面没给函数类型、参数的类型都知道的 lambda：表达式体的结果类型从体来（同 Fn(T) $R），语句体的当 void（要返回值的写函数类型）
 fn own_lambda_type(b: *Body, n: *ast.Node, lam: ast.Lambda) ?*Type {
     const body = lam.body ?? return null;
-    if (body.data == .block) return null;
     const ps = lambda_types(b, n) ?? return null;
-    const ret = lambda_body_type(b, lam, ps) ?? return null;
+    const ret = if (body.data == .block) b.tt().void_t else lambda_body_type(b, lam, ps) ?? return null;
     return b.tt().closure(b.tt().function(ps, ret));
 }
 

@@ -3,6 +3,7 @@
 // #output: add: 6 11
 // #output: swap: b 1
 // #output: chain: 9
+// #output: block: 7 2
 // #output: tags: 57 57 made: 4 names: 1 0
 import std.io;
 
@@ -49,6 +50,16 @@ pub fn main() void {
     const twice = |x: i32| => x * 2;
     const kept: Fn(i32) i32 = twice;
     io.println($"chain: {kept(k) + k}");
+
+    var sum: i32 = 0;
+    var times: i32 = 0;
+    const note = |x: i32| => { // 语句体：结果是 void，能改外面的变量
+        sum += x;
+        times += 1;
+    };
+    note(3);
+    note(4);
+    io.println($"block: {sum} {times}");
 
     const Both = struct { a: A, b: B };
     const folded = comptime tags(Both);
