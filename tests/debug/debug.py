@@ -480,10 +480,11 @@ def main():
     check('call stack: hello.add <- hello.main (hello.bsl:12) <- main', t, r'frame #0: [^\n]*`hello\.add\(a=0, b=1\) at hello\.bsl:5.*frame #1: [^\n]*`hello\.main(\(\))? at hello\.bsl:12.*frame #2: [^\n]*`main')
 
     # div_zero.bsl：panic 时在 bs_panic 上停住，调用栈回到 .bsl 里出事的那一行
+    # （bs_panic 是转接函数，带调试信息：Linux 的 lldb 在名字前面标 [thunk]）
     dz = build(basalt, 'tests/cases/run/div_zero.bsl')
     t = lldb(tool, dz, 'div_zero', ['b bs_panic', 'run', 'bt', 'kill'])
     check('panic stack: bs_panic <- div (div_zero.bsl:9) <- main (div_zero.bsl:13)', t,
-          r'frame #0: [^\n]*`bs_panic\b.*frame #1: [^\n]*`div_zero\.div\(a=7, b=0\) at div_zero\.bsl:9.*frame #2: [^\n]*`div_zero\.main(\(\))? at div_zero\.bsl:13')
+          r'frame #0: [^\n]*`(?:\[thunk\] )?bs_panic\b.*frame #1: [^\n]*`div_zero\.div\(a=7, b=0\) at div_zero\.bsl:9.*frame #2: [^\n]*`div_zero\.main(\(\))? at div_zero\.bsl:13')
 
     # lambdas.bsl：71 行在交给 each 的 lambda 里；抓到的 sum、big 按原名看（经上下文指到 main 里的变量）
     lam = build(basalt, 'tests/cases/run/lambdas.bsl')
