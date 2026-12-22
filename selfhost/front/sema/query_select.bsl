@@ -4,6 +4,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
+import basalt.syntax.lexer.{Tok};
 
 // select 里以 left join 的变量 v 为根的字段访问：v.x 当 v?.x 走（v 在 lambda 里是 ?实体；查询里取可空变量的字段遇到 null 整个是 null）
 pub fn mark_opt(n: *ast.Node, v: []const u8) void {
@@ -175,6 +176,25 @@ pub fn one_value_agg(name: []const u8) bool {
     return false;
 }
 
+fn is_comparison(op: Tok) bool {
+    return switch (op) { .eq_eq, .bang_eq, .lt, .lt_eq, .gt, .gt_eq => true, else => false };
+}
+
+// 列可空，或者它所在的那行可能没配上（left join 的右边）
+fn may_be_null(cx: *Cx, n: *ast.Node) bool {
+    if (n.data is .field f) { // 直接看字段的声明：chain_type 给的是去掉可空的
+        const bt = cx.chain_type(f.base);
+        if (bt != null and bt.data == .struct_) {
+            if (bt.data.struct_.field_index(f.name)) |i| { if (bt.data.struct_.fields.items[i].ty.data == .optional) return true; }
+        }
+    }
+    var at = n;
+    while (at.data == .field) at = at.data.field.base;
+    if (at.data != .ident or at == n) return false;
+    const i = cx.var_index(at.data.ident) ?? return false;
+    return i < cx.nullable.len and cx.nullable[i];
+}
+
 // select 的体（lambda 里，只为推结果的类型）：关系上的 count() / any(…) / sum(…)…… 在内存里没有对应的东西，换成同类型的替身——
 // count 是 i64、any 是 bool，聚合是 源.rel("posts").max_of(|p| => p.title)（?R；avg 是 ?f64）；聚合只认 select 的那个实体的关系
 pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
@@ -193,7 +213,25 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
         },
         .field => return nav_stand_in(cx, v) ?? v,
         .istring => return cx.str(""), // 文字模板：SQL 里拼出来的是文本（内存里的 $"…" 是插值、不是 []const u8）
+        .if_expr => |x| { // if (t.title == "a") … else if …：条件、两支各自换
+            if (x.capture != null or x.else_capture != null) return v;
+            const p = mem.create(cx.al(), ast.Node);
+            p.* = v.*;
+            p.data = .{ .if_expr = .{ .cond = select_stand_in(cx, x.cond), .then = select_stand_in(cx, x.then), .otherwise = if (x.otherwise) |o| select_stand_in(cx, o) else null, .capture = null, .else_capture = null } };
+            return p;
+        },
+        .unary => |x| {
+            const o = select_stand_in(cx, x.operand);
+            if (o == x.operand) return v;
+            const p = mem.create(cx.al(), ast.Node);
+            p.* = v.*;
+            p.data = .{ .unary = .{ .op = x.op, .operand = o } };
+            return p;
+        },
         .binary => |x| { // u.company.name ?? "-"：两边各自换
+            if (is_comparison(x.op) and x.lhs.data != .null_lit and x.rhs.data != .null_lit and (may_be_null(cx, x.lhs) or may_be_null(cx, x.rhs))) {
+                return cx.mk(.{ .builtin_call = .{ .name = "black_box", .args = mem.dupe(cx.al(), *ast.Node, &.{cx.mk(.{ .bool_lit = false })}) } }); // 可空的列和值比：SQL 里照写，语言里 ?T 和 T 比不了，这里只要它是 bool
+            }
             const l = select_stand_in(cx, x.lhs);
             const r = select_stand_in(cx, x.rhs);
             if (l == x.lhs and r == x.rhs) return v;

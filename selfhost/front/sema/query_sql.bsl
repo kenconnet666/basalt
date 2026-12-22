@@ -122,12 +122,14 @@ const Plan = struct {
         cx.group_decl = c.name_span;
         cx.group_vars = cx.vars.items.len;
         cx.group_rows = self.row_types();
+        cx.nullable = self.nullable.items;
         cx.vars.items = cx.vars.items[0..1];
         cx.vars.items[0] = c.name; // 从这里起范围变量叫 g（也是 select 的 lambda 的参数名）
     }
 
     fn select_as(self: *Plan, sel: *ast.Node) void {
         const cx = &self.cx;
+        cx.nullable = self.nullable.items;
         const al = cx.al();
         self.body = sel;
         switch (sel.data) {
@@ -221,7 +223,7 @@ const Plan = struct {
         const al = cx.al();
         const body = self.body.!;
         for name, i in cx.vars.items, [0..) {
-            if (self.nullable.items[i]) mark_opt(body, name);
+            if (self.group == null and self.nullable.items[i]) mark_opt(body, name); // 分组以后只有 g，它不可空
         }
         const srcs = cx.join_srcs.items;
         if (srcs.len > max_joins) {

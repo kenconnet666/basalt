@@ -34,6 +34,7 @@ pub const Cx = struct {
     filter_next: usize = filter_var_base, // 下一个关系条件的变量号
     join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
     join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
+    nullable: []const bool = &.{}, // 各个范围变量在 lambda 里是不是 ?实体（同 query_sql.bsl 的 Plan.nullable）
     group_vars: usize = 1,
     group_rows: []const *Type = &.{}, // 分组前各个范围变量在 lambda 里的类型（可空的源是 ?实体）
     inline_depth: u32 = 0, // 内联用户函数套了几层 // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
@@ -992,6 +993,7 @@ pub const Cx = struct {
                 }
                 const body = self.ser(lam.body.!);
                 self.extra.items = self.extra.items[0..mark];
+                for p, pi in lam.params, [0..) { if (pi < self.nullable.len and self.nullable[pi]) mark_opt(lam.body.!, p.pattern.name); } // 没配上的那行：b.star 是 b?.star
                 if (joins) return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)), self.item("s2", self.str(c.args[1].data.string_lit)) });
                 if (counts_if) return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)), self.item("n", self.int(1)) });
                 return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
