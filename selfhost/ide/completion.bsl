@@ -16,7 +16,7 @@ import basalt.syntax.lexer;
 import basalt.syntax.lexer.{Diags};
 import basalt.syntax.parser;
 import basalt.front.checker.{warning_kinds, attribute_names};
-import basalt.front.builtins.{builtin_names};
+import basalt.front.builtins.{builtins};
 import basalt.front.code_index.{SymbolKind, Probe};
 import .analysis.{Session, Analysis};
 import .queries.{doc_of};
@@ -225,7 +225,7 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
         .none => {},
         .attr => for n in attribute_names { out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}"), ""); },
         .allow_kind => for n in warning_kinds { out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}"), ""); },
-        .builtin => for n in builtin_names { out.add(n, .function, "builtin", fmt.alloc_print(a, $"1{n}"), ""); },
+        .builtin => for x in builtins { out.add(x.name, .function, "builtin", fmt.alloc_print(a, $"1{x.name}"), ""); },
         .member, .names => {
             // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };

@@ -234,8 +234,10 @@ fn lane_index(b: *Body, node: *ast.Node, limit: u32, what: []const u8, vt: *Type
 // 就是 v = #select(m, 新的, v)；套着的 #where 和外层的掩码与起来
 pub const Mask = struct { local: *hir.Local, ty: *Type };
 
-fn where_mask(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
-    const s = n.span;
+pub fn where_mask(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
     if (args.len < 2 or args.len > 3 or args[1].data != .block or (args.len == 3 and args[2].data != .block)) {
         rep(b, "S002", s, $"'#where' takes a mask and a block: '#where (x < 0) {{ y = -x; }} else {{ y = x; }}'");
         return error_expr(b, s);
@@ -294,116 +296,138 @@ pub fn masked_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr) ?*hi
     return st(b, n.span, .{ .assign = .{ .lhs, .rhs = sel } });
 }
 
-// 向量的内建（syntax.md 第 6.2、6.3 节的表）；不是向量的内建给 null
-pub fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.Expr {
-    const s = n.span;
+// #bitmask(m)：bool 向量的每个分量一位，第 i 个分量是第 i 位
+pub fn on_bitmask(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
     const tt = b.tt();
-    if (name == "bitmask") { // #bitmask(m)：bool 向量的每个分量一位，第 i 个分量是第 i 位
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const m = vec_arg(b, name, args[0], 0) ?? return error_expr(b, s);
-        const mv = m.ty.data.vector;
-        if (mv.elem.data != .bool_) {
-            rep(b, "S002", args[0].span, $"'#bitmask' takes a bool vector (a comparison of vectors), found {tname(b, m.ty)}");
+    const m = vec_arg(b, name, args[0], 0) ?? return error_expr(b, s);
+    const mv = m.ty.data.vector;
+    if (mv.elem.data != .bool_) {
+        rep(b, "S002", args[0].span, $"'#bitmask' takes a bool vector (a comparison of vectors), found {tname(b, m.ty)}");
+        return error_expr(b, s);
+    }
+    return intrinsic(b, tt.int_t(mv.len, false, false), s, .bitmask, &.{m});
+}
+
+// #splat(V, x)：x 落到分量的类型上
+pub fn on_splat(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const vt = vec_type(b, name, args[0], -1) ?? return error_expr(b, s);
+    const x = expr(b, args[1], vt.data.vector.elem);
+    if (is_err(x.ty)) return error_expr(b, s);
+    return splat_value(b, x, vt, s);
+}
+
+// #load(V, xs[i..])、#load(M, xs, .{ .stride = n })
+pub fn on_vec_load(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
+    const vt = vec_type(b, name, args[0], -1) ?? return error_expr(b, s);
+    const src = memory(b, args[1], vt.data.vector.elem, false) ?? return error_expr(b, s);
+    var xs: RawList(*hir.Expr) = .{};
+    xs.push(b.al(), src);
+    xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = if (name == "load_aligned") 1 else 0 }));
+    if (args.len == 3 and !stride(b, args[2], vt, &xs)) return error_expr(b, s);
+    return intrinsic(b, vt, s, .vec_load, xs.to_owned_slice(b.al()));
+}
+
+// #store(ys[i..], v)、#store(ys, v, .{ .nontemporal = true })、#store(ys, m, .{ .stride = n })
+pub fn on_vec_store(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
+    const v = vec_arg(b, name, args[1], -1) ?? return error_expr(b, s);
+    const vt = v.ty;
+    const dst = memory(b, args[0], vt.data.vector.elem, true) ?? return error_expr(b, s);
+    // 向量的 .{ .nontemporal = true }：非时序存储，标志放在 aligned 那个常量的第 1 位
+    var flags: i512 = if (name == "store_aligned") 1 else 0;
+    if (args.len == 3 and !is_matrix(vt)) {
+        const o = args[2];
+        const ok = o.data == .anon_init and o.data.anon_init.len == 1 and o.data.anon_init[0].name == "nontemporal" and o.data.anon_init[0].value.data == .bool_lit;
+        if (!ok) {
+            rep(b, "S010", o.span, $"a vector's '#store' option is '.{{ .nontemporal = true }}' (a matrix takes '.{{ .stride = n }}')");
             return error_expr(b, s);
         }
-        return intrinsic(b, tt.int_t(mv.len, false, false), s, .bitmask, &.{m});
+        if (o.data.anon_init[0].value.data.bool_lit) flags |= 2;
     }
-    if (name == "splat") { // #splat(V, x)：x 落到分量的类型上
-        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-        const vt = vec_type(b, name, args[0], -1) ?? return error_expr(b, s);
-        const x = expr(b, args[1], vt.data.vector.elem);
-        if (is_err(x.ty)) return error_expr(b, s);
-        return splat_value(b, x, vt, s);
+    var xs: RawList(*hir.Expr) = .{};
+    xs.push(b.al(), dst);
+    xs.push(b.al(), v);
+    xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = flags }));
+    if (args.len == 3 and is_matrix(vt) and !stride(b, args[2], vt, &xs)) return error_expr(b, s);
+    return intrinsic(b, tt.void_t, s, .vec_store, xs.to_owned_slice(b.al()));
+}
+
+// #transpose(m)：R × C → C × R
+pub fn on_transpose(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    const m = vec_arg(b, name, args[0], 1) ?? return error_expr(b, s);
+    const mv = m.ty.data.vector;
+    return intrinsic(b, tt.vector(mv.elem, mv.len, cols_of(mv)), s, .transpose, &.{m});
+}
+
+// #identity(M)：方阵的单位矩阵（常量）
+pub fn on_identity(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const mt = vec_type(b, name, args[0], 1) ?? return error_expr(b, s);
+    const mv = mt.data.vector;
+    if (mv.rows != cols_of(mv)) {
+        rep(b, "S002", args[0].span, $"'#identity' takes a square matrix, found {tname(b, mt)}");
+        return error_expr(b, s);
     }
-    if (name == "load" or name == "load_aligned") { // #load(V, xs[i..])、#load(M, xs, .{ .stride = n })
-        if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
-        const vt = vec_type(b, name, args[0], -1) ?? return error_expr(b, s);
-        const src = memory(b, args[1], vt.data.vector.elem, false) ?? return error_expr(b, s);
-        var xs: RawList(*hir.Expr) = .{};
-        xs.push(b.al(), src);
-        xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = if (name == "load_aligned") 1 else 0 }));
-        if (args.len == 3 and !stride(b, args[2], vt, &xs)) return error_expr(b, s);
-        return intrinsic(b, vt, s, .vec_load, xs.to_owned_slice(b.al()));
-    }
-    if (name == "store" or name == "store_aligned") { // #store(ys[i..], v)、#store(ys, v, .{ .nontemporal = true })、#store(ys, m, .{ .stride = n })
-        if (args.len < 2 or args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
-        const v = vec_arg(b, name, args[1], -1) ?? return error_expr(b, s);
-        const vt = v.ty;
-        const dst = memory(b, args[0], vt.data.vector.elem, true) ?? return error_expr(b, s);
-        // 向量的 .{ .nontemporal = true }：非时序存储，标志放在 aligned 那个常量的第 1 位
-        var flags: i512 = if (name == "store_aligned") 1 else 0;
-        if (args.len == 3 and !is_matrix(vt)) {
-            const o = args[2];
-            const ok = o.data == .anon_init and o.data.anon_init.len == 1 and o.data.anon_init[0].name == "nontemporal" and o.data.anon_init[0].value.data == .bool_lit;
-            if (!ok) {
-                rep(b, "S010", o.span, $"a vector's '#store' option is '.{{ .nontemporal = true }}' (a matrix takes '.{{ .stride = n }}')");
-                return error_expr(b, s);
-            }
-            if (o.data.anon_init[0].value.data.bool_lit) flags |= 2;
+    const es = mem.alloc(b.al(), *hir.Expr, mv.len);
+    for c in [0..cols_of(mv)) {
+        for r in [0..mv.rows) {
+            const one = r == c;
+            es[c * mv.rows + r] = if (mv.elem.is_int()) mk(b, mv.elem, s, .{ .int = if (one) 1 else 0 }) else mk(b, mv.elem, s, .{ .float = if (one) 1.0 else 0.0 });
         }
-        var xs: RawList(*hir.Expr) = .{};
-        xs.push(b.al(), dst);
-        xs.push(b.al(), v);
-        xs.push(b.al(), mk(b, tt.u8_t(), s, .{ .int = flags }));
-        if (args.len == 3 and is_matrix(vt) and !stride(b, args[2], vt, &xs)) return error_expr(b, s);
-        return intrinsic(b, tt.void_t, s, .vec_store, xs.to_owned_slice(b.al()));
     }
-    if (name == "masked_load" or name == "masked_store" or name == "gather" or name == "scatter") return masked_memory(b, n, name, args);
-    if (name == "shuffle") return shuffle(b, n, args);
-    if (name == "where") return where_mask(b, n, args);
-    if (name == "select") return select(b, n, args);
-    if (reduce_op(name)) |op| { // 所有分量合成一个：add / mul / min / max（数），and / or / xor（整数、bool：全部、任一）
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const v = vec_arg(b, name, args[0], -1) ?? return error_expr(b, s);
-        const e = v.ty.data.vector.elem;
-        const bits = op == .reduce_and or op == .reduce_or or op == .reduce_xor;
-        if (if (bits) !(e.is_int() or e.data == .bool_) else !e.is_numeric()) {
-            const what = if (bits) "integer or bool" else "number";
-            rep(b, "S002", args[0].span, $"'#{name}' takes {what} elements, found {tname(b, v.ty)}");
-            return error_expr(b, s);
-        }
-        return intrinsic(b, e, s, op, &.{v});
+    return mk(b, mt, s, .{ .array_init = es });
+}
+
+// 所有分量合成一个：add / mul / min / max（数），and / or / xor（整数、bool：全部、任一）
+pub fn on_reduce(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const op = site.op.!;
+    const v = vec_arg(b, name, args[0], -1) ?? return error_expr(b, s);
+    const e = v.ty.data.vector.elem;
+    const bits = op == .reduce_and or op == .reduce_or or op == .reduce_xor;
+    if (if (bits) !(e.is_int() or e.data == .bool_) else !e.is_numeric()) {
+        const what = if (bits) "integer or bool" else "number";
+        rep(b, "S002", args[0].span, $"'#{name}' takes {what} elements, found {tname(b, v.ty)}");
+        return error_expr(b, s);
     }
-    if (name == "transpose") { // #transpose(m)：R × C → C × R
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const m = vec_arg(b, name, args[0], 1) ?? return error_expr(b, s);
-        const mv = m.ty.data.vector;
-        return intrinsic(b, tt.vector(mv.elem, mv.len, cols_of(mv)), s, .transpose, &.{m});
-    }
-    if (name == "identity") { // #identity(M)：方阵的单位矩阵（常量）
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const mt = vec_type(b, name, args[0], 1) ?? return error_expr(b, s);
-        const mv = mt.data.vector;
-        if (mv.rows != cols_of(mv)) {
-            rep(b, "S002", args[0].span, $"'#identity' takes a square matrix, found {tname(b, mt)}");
-            return error_expr(b, s);
-        }
-        const es = mem.alloc(b.al(), *hir.Expr, mv.len);
-        for c in [0..cols_of(mv)) {
-            for r in [0..mv.rows) {
-                const one = r == c;
-                es[c * mv.rows + r] = if (mv.elem.is_int()) mk(b, mv.elem, s, .{ .int = if (one) 1 else 0 }) else mk(b, mv.elem, s, .{ .float = if (one) 1.0 else 0.0 });
-            }
-        }
-        return mk(b, mt, s, .{ .array_init = es });
-    }
-    return null;
+    return intrinsic(b, e, s, op, &.{v});
 }
 
 pub fn wrong_count(b: *Body, n: *ast.Node, name: []const u8, got: usize, want: []const u8) *hir.Expr {
     rep(b, "S010", n.span, $"'#{name}' takes {want} arguments, got {got}");
     return error_expr(b, n.span);
-}
-
-fn reduce_op(name: []const u8) ?hir.Intr {
-    if (name == "reduce_add") return .reduce_add;
-    if (name == "reduce_mul") return .reduce_mul;
-    if (name == "reduce_min") return .reduce_min;
-    if (name == "reduce_max") return .reduce_max;
-    if (name == "reduce_and") return .reduce_and;
-    if (name == "reduce_or") return .reduce_or;
-    if (name == "reduce_xor") return .reduce_xor;
-    return null;
 }
 
 // 类型实参：#Vector / #Matrix（matrix：-1 都行、0 只要向量、1 只要矩阵）
@@ -461,8 +485,12 @@ fn stride(b: *Body, opt: *ast.Node, vt: *Type, out: *RawList(*hir.Expr)) bool {
 }
 
 // 带 mask 的读写、按下标散着读写：mask 是 #Vector(N, bool)，是的分量才碰内存；读的时候不是的分量取补的值（不写是 0）
-fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir.Expr {
-    const s = n.span;
+pub fn masked_memory(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
     const tt = b.tt();
     const load = name == "masked_load" or name == "gather";
     const scattered = name == "gather" or name == "scatter";
@@ -511,8 +539,11 @@ fn masked_memory(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
 }
 
 // #shuffle(a, .{ 3, 2, 1, 0 }) / #shuffle(a, b, mask)：b 的分量接在 a 后面编号（同 LLVM 的 shufflevector）
-fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
-    const s = n.span;
+pub fn shuffle(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const args = site.args;
+    const s = site.n.span;
     const tt = b.tt();
     if (args.len < 2 or args.len > 3) return wrong_count(b, n, "shuffle", args.len, "2 or 3");
     const a = vec_arg(b, "shuffle", args[0], 0) ?? return error_expr(b, s);
@@ -563,10 +594,11 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
 }
 
 // #select(mask, a, b)：mask 为 true 的分量取 a 的，别的取 b 的（标量广播）
-fn select(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
-    const s = n.span;
+pub fn select(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
     const tt = b.tt();
-    if (!takes(b, n, "select", args.len, 3)) return error_expr(b, s);
     const m = vec_arg(b, "select", args[0], 0) ?? return error_expr(b, s);
     const mv = m.ty.data.vector;
     if (mv.elem.data != .bool_) {

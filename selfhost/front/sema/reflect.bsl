@@ -1,4 +1,4 @@
-// 反射：#attrs / #attr（库定义的属性）、#fields、#decls、#params、#doc（syntax.md 第 16 节；从 builtins.bsl 拆出来）
+// 反射和类型自省的内建（syntax.md 第 16 节；总表在 builtins.bsl）：#attrs / #attr、#fields、#decls、#params、#doc、#type_kind……，编译期造类型的 #Struct / #Union / #Enum
 
 import std.core.mem;
 import std.core.text.{LineIndex};
@@ -7,6 +7,7 @@ import std.core.collections.{List};
 import basalt.syntax.ast;
 import basalt.syntax.doc;
 import .hir;
+import .types;
 
 // #attr / #attrs 的 x：类型（声明上的）、函数、#fields 给的记录（#StructField / #EnumField 的 .attrs）；别的报错、是 null
 pub fn udas_of(b: *Body, n: *ast.Node) ?[]*hir.Expr {
@@ -257,4 +258,454 @@ pub fn doc_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
     }
     if (!is_err(e.ty)) rep(b, "S002", at, $"#doc takes a type, a function, or an item of #fields / #decls / #params, found {tname(b, e.ty)}");
     return error_expr(b, s);
+}
+
+// 类型自省的内建的那个参数；报过错是 null
+pub fn type_arg(site: *const Site) ?*Type {
+    const t = resolve_type(site.b.ctx(), site.args[0]);
+    return if (is_err(t)) null else t;
+}
+
+pub fn on_type_kind(site: *const Site) *hir.Expr {
+    const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
+    const b = site.b;
+    const s = site.n.span;
+    const tt = b.tt();
+    const k: []const u8 = switch (t.data) {
+        .void_ => "void",
+        .noreturn => "noreturn",
+        .bool_ => "bool",
+        .int => "int",
+        .float => "float",
+        .pointer => "pointer",
+        .slice => "slice",
+        .array => "array",
+        .struct_ => "struct_",
+        .enum_ => "enum_",
+        .union_ => "union_",
+        .optional => "optional",
+        .error_set => "error_set",
+        .error_union => "error_union",
+        .function => "function",
+        .interface_ => "interface_",
+        .closure => "closure",
+        else => "type",
+    };
+    return enum_member(b, tt.type_kind_t(), k, s);
+}
+
+pub fn on_elem(site: *const Site) *hir.Expr {
+    const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
+    const b = site.b;
+    const s = site.n.span;
+    const e: ?*Type = switch (t.data) {
+        .pointer => |p| p.elem,
+        .slice => |x| x.elem,
+        .array => |x| x.elem,
+        .optional => |x| x,
+        .error_union => |x| x.payload,
+        .vector => |x| x.elem, // 向量、矩阵的分量
+        .gpu_tex => |g| g.elem, // 纹理的分量类型（采样器没有）
+        else => null,
+    };
+    if (e == null) {
+        rep(b, "S002", s, $"#elem takes a pointer, slice, array, vector, matrix, optional or error union, found {tname(b, t)}");
+        return error_expr(b, s);
+    }
+    return type_value(b, e, s);
+}
+
+// #return_type(F)：函数类型（Fn(…) R、*fn (…) R）的 R
+pub fn on_return_type(site: *const Site) *hir.Expr {
+    const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
+    const b = site.b;
+    const s = site.n.span;
+    var sig: ?*Type = null;
+    if (t.data == .function) sig = t;
+    if (t.data == .closure) sig = t.data.closure;
+    if (t.data == .pointer and t.data.pointer.elem.data == .function) sig = t.data.pointer.elem;
+    const f = sig;
+    if (f == null) {
+        rep(b, "S002", s, $"#return_type takes a function type ('Fn(…) R' or '*fn (…) R'), found {tname(b, t)}");
+        return error_expr(b, s);
+    }
+    return type_value(b, f.data.function.ret, s);
+}
+
+pub fn on_bits(site: *const Site) *hir.Expr {
+    const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
+    const b = site.b;
+    const s = site.n.span;
+    const tt = b.tt();
+    var bits: u32 = 0;
+    if (types.int_repr(t)) |it| {
+        bits = it.data.int.bits;
+    } else if (t.is_float()) {
+        bits = t.data.float.bits();
+    } else if (t.is_decimal()) {
+        bits = t.data.decimal.bits();
+    } else if (t.is_fixed()) {
+        bits = t.data.fixed.int.data.int.bits;
+    } else if (t.data == .bool_) {
+        bits = 1;
+    } else {
+        rep(b, "S002", s, $"#bits takes an integer, float, bool or enum, found {tname(b, t)}");
+        return error_expr(b, s);
+    }
+    return mk(b, tt.untyped_int_t, s, .{ .int = bits });
+}
+
+// #is_anon(T)：编译器造的结构体（没写类型的结构体字面量、元组）；别的类型都是 false
+pub fn on_is_anon(site: *const Site) *hir.Expr {
+    const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
+    const b = site.b;
+    const s = site.n.span;
+    const tt = b.tt();
+    return mk(b, tt.bool_t, s, .{ .bool_ = t.data == .struct_ and t.data.struct_.shape != .declared });
+}
+
+pub fn on_is_signed(site: *const Site) *hir.Expr {
+    const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
+    const b = site.b;
+    const s = site.n.span;
+    const tt = b.tt();
+    const it = types.int_repr(t);
+    if (it == null) {
+        rep(b, "S002", s, $"#is_signed takes an integer, found {tname(b, t)}");
+        return error_expr(b, s);
+    }
+    return mk(b, tt.bool_t, s, .{ .bool_ = it.data.int.is_signed });
+}
+
+// const F8 = #Vector(8, f32);、const U = #Int(.unsigned, 2 * #bits(T));
+pub fn on_type(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const s = site.n.span;
+    return type_value(b, resolve_type(b.ctx(), n), s);
+}
+
+// #attr_set(.{ 属性的值, … })：一组库定义的属性（编译期跑的代码里造），给编号——#StructField 的 .attrs、#Struct 的第二个参数收它；
+// 第二个参数（可选）是已有的一组的编号：在它后面接着加（按条件一个个加属性）。
+// 类型函数按构建链造实体时用（basalt-query 的 query.Entity：col.i64().pk() → Pk 属性）
+pub fn on_attr_set(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    if (args.len != 2 and !takes(b, n, name, args.len, 1)) return error_expr(b, s);
+    if (!in_type_fn(b) and b.ct_block_depth == 0) {
+        rep(b, "S019", s, $"#attr_set only works in code run while compiling (type functions, comptime {{ … }})");
+        return error_expr(b, s);
+    }
+    const v = check(b, args[0], null);
+    if (is_err(v.ty)) return error_expr(b, s);
+    if (v.ty.data != .struct_) {
+        rep(b, "S002", args[0].span, $"#attr_set takes the attribute values as .{{ a, b, … }}");
+        return error_expr(b, s);
+    }
+    const base = if (args.len == 2) coerce(b, check(b, args[1], tt.int_t(32, false, false)), tt.int_t(32, false, false)) else mk(b, tt.int_t(32, false, false), s, .{ .int = 0 });
+    if (is_err(base.ty)) return error_expr(b, s);
+    const xs = mem.dupe(b.al(), *hir.Expr, &.{ v, base });
+    return mk(b, tt.int_t(32, false, false), s, .{ .intrinsic = .{ .op = .attr_set, .args = xs } });
+}
+
+// #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），解释器跑到时造。
+// #Struct 的第二个参数（可选）是类型上的属性（#attr_set 给的编号）
+pub fn on_make_type(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    if (!(name == "Struct" and args.len == 2) and !takes(b, n, name, args.len, 1)) return error_expr(b, s);
+    if (!in_type_fn(b)) {
+        rep(b, "S019", s, $"#{name} only works in type functions (functions that return 'type'): the type is named after the function's instance");
+        return error_expr(b, s);
+    }
+    const list = check(b, args[0], null);
+    if (is_err(list.ty)) return error_expr(b, s);
+    const want = if (name == "Enum") tt.enum_field_t() else tt.struct_field_t();
+    var elem: ?*Type = null;
+    if (list.ty.data == .slice) elem = list.ty.data.slice.elem;
+    if (list.ty.data == .pointer and !list.ty.data.pointer.many and list.ty.data.pointer.elem.data == .array) elem = list.ty.data.pointer.elem.data.array.elem;
+    if (elem != want) {
+        rep(b, "S002", args[0].span, $"#{name} takes a slice of {tname(b, want)} (or a pointer to an array of them), found {tname(b, list.ty)}");
+        return error_expr(b, s);
+    }
+    const mt = mem.create(b.al(), hir.MakeType);
+    const f = b.func.!;
+    mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display, .name_span = f.decl.name_span };
+    if (args.len == 2) {
+        const at = coerce(b, check(b, args[1], tt.int_t(32, false, false)), tt.int_t(32, false, false));
+        if (is_err(at.ty)) return error_expr(b, s);
+        mt.attrs = at;
+    }
+    return mk(b, tt.meta_t, s, .{ .make_type = mt });
+}
+
+// #Item(x)：序列 / 迭代器 / 容器 / 查询值 / 计划的元素类型；x 是值或者类型（同 std.core.collections.seq.Item）
+pub fn on_item(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    const e = check(b, args[0], null);
+    if (is_err(e.ty)) return error_expr(b, s);
+    const t = if (e.data == .type_value) e.data.type_value else e.ty;
+    const item = item_type(b, t, 0) ?? {
+        rep(b, "S002", args[0].span, $"#Item takes a slice, an array, an iterator (next()), a container (iter(), or an 'items' slice) or a type with 'pub const Item', found {tname(b, t)}");
+        return error_expr(b, s);
+    };
+    return type_value(b, item, s);
+}
+
+// #TypeOf(e)：e 的类型（不求值）；没有自己类型的字面量是错
+pub fn on_type_of(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    if (args.len != 1) {
+        rep(b, "S010", s, $"'#TypeOf' takes one expression");
+        return error_expr(b, s);
+    }
+    const e = check(b, args[0], null);
+    if (is_err(e.ty)) return error_expr(b, s);
+    if (e.ty.is_untyped()) {
+        rep(b, "S006", args[0].span, $"this literal has no type of its own; write one, e.g. '1 as i32'");
+        return error_expr(b, s);
+    }
+    return type_value(b, e.ty, s);
+}
+
+// #attr(x, T)：x 上第一个 T 类型的库定义属性（?T）；#attrs(x, T)：全部（[N]T）
+pub fn on_attr(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const name = site.name;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    const want = resolve_type(b.ctx(), args[1]);
+    if (is_err(want)) return error_expr(b, s);
+    const list = udas_of(b, args[0]) ?? return error_expr(b, s);
+    var hits = List(*hir.Expr).init(b.al());
+    for v in list {
+        if (v.ty == want) hits.push(v);
+    }
+    if (name == "attr") {
+        const ot = tt.optional(want);
+        if (hits.items.len == 0) return mk(b, ot, s, .opt_none);
+        return coerce(b, hits.items[0], ot);
+    }
+    const k = hits.items.len;
+    return mk(b, tt.array(want, k), s, .{ .array_init = hits.to_owned_slice() });
+}
+
+// #fields(T)：字段 / 变体 / 成员的列表（编译期常量，反射循环 走它）
+pub fn on_fields(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    return fields_of(b, resolve_type(b.ctx(), args[0]), s, args[0].span);
+}
+
+// #type_name(T)：报错里的那个名字（Point、Partial(Style)、?u32）
+pub fn on_type_name(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    const t = resolve_type(b.ctx(), args[0]);
+    return if (is_err(t)) error_expr(b, s) else mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = tname(b, t) });
+}
+
+// #has_default(T, 名字)：结构体的这个字段写了默认值没有（编译期常量）
+pub fn on_has_default(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    const t = resolve_type(b.ctx(), args[0]);
+    const nm = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
+    if (is_err(t)) return error_expr(b, s);
+    const i = if (t.data == .struct_) t.data.struct_.field_index(nm) else null;
+    const k = i;
+    if (k == null) {
+        rep(b, "S012", args[1].span, $"{tname(b, t)} has no field '{nm}'");
+        return error_expr(b, s);
+    }
+    return mk(b, tt.bool_t, s, .{ .bool_ = t.data.struct_.fields.items[k].default != null });
+}
+
+// #field(v, 名字)：v.名字，能读能写；v 是类型、模块时是 T.名字（里面的常量、函数、类型……，#decls 给的名字用它取）
+pub fn on_field(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    if (module_named(b.ctx(), args[0])) |m| {
+        const mn = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
+        return module_member_value(b, m, args[0], mn, s, args[1].span, null);
+    }
+    const base = check(b, args[0], null);
+    const nm = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
+    if (base.data == .type_value) return type_member_value(b, base.data.type_value, nm, s, args[1].span, null);
+    return member_of(b, base, nm, s, args[1].span);
+}
+
+// #decls(T) / #decls(模块)：类型里、模块里的声明（编译期常量，反射循环 走它；值用 #field(T, d.name) 取）
+pub fn on_decls(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    return decls_of(b, args[0], s);
+}
+
+// #params(f)：函数的参数（名字、类型、默认值、文档注释里 @param 那条）
+pub fn on_params(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    return params_of(b, check(b, args[0], null), s, args[0].span);
+}
+
+// #doc(x)：类型、函数的文档注释（#fields / #decls / #params 给的项带 .doc）
+pub fn on_doc(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    return doc_of(b, check(b, args[0], null), s, args[0].span);
+}
+
+// #has_field(T, 名字)：结构体的字段、联合的变体
+pub fn on_has_field(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    const t = resolve_type(b.ctx(), args[0]);
+    const nm = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
+    if (is_err(t)) return error_expr(b, s);
+    var has = false;
+    switch (t.data) {
+        .struct_ => |si| has = si.field_index(nm) != null,
+        .union_ => |ut| has = ut.variant_index(nm) != null,
+        else => rep(b, "S002", args[0].span, $"#has_field takes a struct or a tagged union type, found {tname(b, t)}"),
+    }
+    return mk(b, tt.bool_t, s, .{ .bool_ = has });
+}
+
+// #has_decl(T, 名字)：类型里有没有这个常量 / 类型声明（pub const 名字 = …）；不是具名类型就是 false。ORM 按它看实体写没写 relations
+pub fn on_has_decl(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    const t = resolve_type(b.ctx(), args[0]);
+    const nm = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
+    if (is_err(t)) return error_expr(b, s);
+    return mk(b, tt.bool_t, s, .{ .bool_ = t.named() != null and type_member(b.x.c.w, t, nm) != null });
+}
+
+// #has_method(T, 名字)：类型上有没有这个函数（泛型的也算）；不是具名类型就是 false
+pub fn on_has_method(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    const t = resolve_type(b.ctx(), args[0]);
+    const nm = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
+    if (is_err(t)) return error_expr(b, s);
+    var has = false;
+    if (t.named()) |nd| {
+        has = method_of(b.x.c.w, t, nm) != null or nd.generic_fns.contains(nm);
+    }
+    return mk(b, tt.bool_t, s, .{ .bool_ = has });
+}
+
+// #union_init(T, 名字, 载荷)：按编译期的名字造联合的一个变体（没有载荷的不写第三个）
+pub fn on_union_init(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    if (args.len != 2 and args.len != 3) {
+        rep(b, "S010", s, $"#union_init takes (T, \"variant\", payload), or (T, \"variant\") for a variant without one");
+        return error_expr(b, s);
+    }
+    const t = resolve_type(b.ctx(), args[0]);
+    const nm = ct_string(b, args[1], "the variant's name") ?? return error_expr(b, s);
+    if (is_err(t)) return error_expr(b, s);
+    if (t.data != .union_ or t.data.union_.tag == null) {
+        rep(b, "S002", args[0].span, $"#union_init takes a tagged union type, found {tname(b, t)}");
+        return error_expr(b, s);
+    }
+    const ut = t.data.union_;
+    const vi = ut.variant_index(nm);
+    if (vi == null) {
+        rep(b, "S012", args[1].span, $"{tname(b, t)} has no variant '{nm}'");
+        return error_expr(b, s);
+    }
+    const pt = ut.variants.items[vi].payload;
+    const empty = pt.data == .void_;
+    if (empty != (args.len == 2)) {
+        if (empty) {
+            rep(b, "S010", s, $"variant '{nm}' has no payload: write #union_init(T, \"{nm}\")");
+        } else {
+            rep(b, "S010", s, $"variant '{nm}' needs a payload ({tname(b, pt)})");
+        }
+        return error_expr(b, s);
+    }
+    const payload = if (empty) null else expr(b, args[2], pt);
+    return mk(b, t, s, .{ .union_init = .{ .variant = vi as u32, .payload } });
+}
+
+// #offset_of(T, "字段")：C 的 offsetof（照生成时的布局算）
+pub fn on_offset_of(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
+    const tt = b.tt();
+    const t = resolve_type(b.ctx(), args[0]);
+    const nm = ct_string(b, args[1], "the field name") ?? return error_expr(b, s);
+    if (is_err(t)) return error_expr(b, s);
+    const i = if (t.data == .struct_ and t.data.struct_.backing == null) t.data.struct_.field_index(nm) else null;
+    const k = i;
+    if (k == null) {
+        rep(b, "S012", s, $"#offset_of takes a struct type and the name of one of its fields ({tname(b, t)} has no field '{nm}')");
+        return error_expr(b, s);
+    }
+    return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(&b.tt().layout, t.data.struct_, k) as i512 });
+}
+
+// 类型自省（第五批）：都是检查时就知道的常量
+// 序列、迭代器、容器的元素类型（#Item）：切片、数组取元素；指针先解引用；类型自己声明了 `pub const Item` 的（co.Generator、Plan、查询值）用它；
+// 带 next() 的取它返回的 ?T 里的 T；带 iter() 的容器先取迭代器；List / RawList 取 items 的元素。认不出给 null
+fn item_type(b: *Body, t: *Type, depth: u32) ?*Type {
+    if (depth > 8) return null;
+    switch (t.data) {
+        .slice => |x| return x.elem,
+        .array => |x| return x.elem,
+        .pointer => |p| return item_type(b, p.elem, depth + 1),
+        else => {},
+    }
+    if (t.named() == null) return null;
+    const w = b.x.c.w;
+    if (type_member(w, t, "Item")) |m| {
+        if (m.kind == .type) return m.ty;
+    }
+    if (method_of(w, t, "next")) |f| {
+        const sig = f.ty ?? return null;
+        if (sig.data == .function and sig.data.function.ret.data == .optional) return sig.data.function.ret.data.optional;
+        return null;
+    }
+    if (method_of(w, t, "iter")) |f| {
+        const sig = f.ty ?? return null;
+        if (sig.data == .function) return item_type(b, sig.data.function.ret, depth + 1);
+        return null;
+    }
+    if (t.data == .struct_) {
+        if (t.data.struct_.field_index("items")) |i| return item_type(b, t.data.struct_.fields.items[i].ty, depth + 1);
+    }
+    return null;
 }

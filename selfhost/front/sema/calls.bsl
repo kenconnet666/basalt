@@ -1195,8 +1195,12 @@ fn any_local(b: *Body, name: []const u8) ?*hir.Local {
 // #fn_box(a, [x, y] |e| => …)：要活得比这一帧长的 lambda。列出来的值按值拷进 a 分配的上下文，上下文前面 16 个字节的头
 // 记大小和对齐（#fn_free 只拿到 Fn 也知道还多少）；lambda 里只能用列出来的外层变量；结果是 Fn(…)
 // （要知道是哪种：变量的类型、参数），分配失败停下（同 mem.create）
-pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
-    const s = n.span;
+pub fn fn_box(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const bc = site.bc;
+    const expected = site.expected;
+    const s = site.n.span;
+    const tt = b.tt();
     if (bc.args.len != 2 or !bc.has_keep or bc.args[1].data != .lambda) {
         rep(b, "S010", s, $"#fn_box takes an allocator and a lambda with the values it keeps: '#fn_box(a, [x, y] |e| => …)'");
         return error_expr(b, s);
@@ -1207,7 +1211,6 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
         if (expected.data == .error_union and expected.data.error_union.payload.data == .closure) ct = expected.data.error_union.payload;
     }
     const w = b.x.c.w;
-    const tt = b.tt();
     const ai = mem_allocator(w);
     const a = check(b, bc.args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
@@ -1272,14 +1275,16 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
 }
 
 // #fn_free(a, f)：还回 #fn_box 分配的上下文（头里记着大小和对齐）
-pub fn fn_free(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
-    const s = n.span;
+pub fn fn_free(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const bc = site.bc;
+    const s = site.n.span;
+    const tt = b.tt();
     if (bc.args.len != 2) {
         rep(b, "S010", s, $"#fn_free takes the allocator and the Fn from #fn_box: '#fn_free(a, f)'");
         return error_expr(b, s);
     }
     const w = b.x.c.w;
-    const tt = b.tt();
     const ai = mem_allocator(w);
     const a = check(b, bc.args[0], null);
     const f = check(b, bc.args[1], null);

@@ -10,7 +10,7 @@ import std.core.mem;
 import basalt.front.hir;
 import basalt.front.checker.{Span};
 import basalt.front.types;
-import basalt.front.builtins.{cpu_feature_bit, arm_feature_index};
+import basalt.platform.cpu_features.{cpu_feature_bit, arm_feature_index};
 import .llvm;
 import .emit.{Emitter, Val};
 import .ops;

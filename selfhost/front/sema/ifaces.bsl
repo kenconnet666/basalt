@@ -692,7 +692,10 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
 }
 
 // #write(w, s)：s 是这个 fn 的 fmt.Interp 参数；展开成一串写入，洞在写它之前才在调用处算
-pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+pub fn write_interp(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const bc = site.bc;
     if (bc.args.len != 2) {
         rep(b, "S010", n.span, $"#write takes the writer and this function's fmt.Interp parameter: '#write(w, s)'");
         return error_expr(b, n.span);
@@ -769,7 +772,10 @@ fn interp_parts(b: *Body, ia: *InterpArg) RawList(InterpPart) {
 
 // #parts(s)：编译期的段（#Part 的数组，反射循环 走它）——富文本插值（syntax.md 第 15 节）：$"按 {Kbd("Ctrl K")} 搜索" 交给
 // 收 fmt.Interp 的 fn，库按段排成行内元素（文字一段、组件一段），洞的值用 #hole(s, i) 取。不加语法（用户 2026-12-12 定）
-pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+pub fn parts_interp(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const bc = site.bc;
     const tt = b.tt();
     const pt = tt.part_t();
     if (bc.args.len != 1) {
@@ -795,7 +801,10 @@ pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
 
 // #hole(s, i)：第 i 段（#parts(s) 的下标，编译期就知道）那个洞的值，在写插值字符串的那一处算——每写一次算一次（同 #write 每展开一次），
 // 要用几次先存进 const。不在贴入里时是一个没有值的占位（类型是 anyval，只查不生成）
-pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
+pub fn hole_interp(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const n = site.n;
+    const bc = site.bc;
     if (bc.args.len != 2) {
         rep(b, "S010", n.span, $"#hole takes this function's fmt.Interp parameter and a part's index: '#hole(s, i)'");
         return error_expr(b, n.span);

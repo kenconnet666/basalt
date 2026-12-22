@@ -127,10 +127,11 @@ fn hoist_side(b: *Body, side: *hir.Expr, pre: *hir.Block) *hir.Expr {
 }
 
 // #expect_snapshot(v)：v 写成文字和存着的快照比（运行器的 expect_snapshot；只在测试构建里有）
-pub fn expect_snapshot(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
-    const s = n.span;
+pub fn expect_snapshot(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
     const tt = b.tt();
-    if (!takes(b, n, "expect_snapshot", args.len, 1)) return error_expr(b, s);
     if (std_decl(b.x.c.w, "std.diag.runner", "expect_snapshot") == null) {
         b.x.c.err("S004", b.at(s), "#expect_snapshot only works in tests (basalt test)");
         return error_expr(b, s);
@@ -152,8 +153,10 @@ pub fn expect_snapshot(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
 }
 
 // #expect_error(error.x, e)：e 要是错误 x（没出错、是别的错误都算失败，打出拿到的）
-pub fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
-    const s = n.span;
+pub fn expect_error(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const args = site.args;
+    const s = site.n.span;
     const tt = b.tt();
     if (args.len != 2) {
         rep(b, "S010", s, $"#expect_error takes the expected error and an error union: '#expect_error(error.x, f())'");

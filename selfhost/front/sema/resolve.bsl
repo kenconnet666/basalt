@@ -20,6 +20,7 @@ import .hir;
 import .types;
 import .code_index;
 import basalt.platform.target as platform;
+import basalt.platform.cpu_features.{cpu_feature_known, llvm_feature};
 
 // 解析时在哪
 pub const Ctx = struct {
