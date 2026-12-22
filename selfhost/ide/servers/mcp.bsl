@@ -590,7 +590,7 @@ pub const Tools = struct {
     // 装模块时报的：文件是显示的路径（是模块的按它的文字算行列，不是的从磁盘读）
     fn where_file(self: *const Tools, a: mem.Allocator, an: *const analysis.Analysis, file: []const u8, begin: u32) []const u8 {
         for u, i in an.prog.units.items, [0..) {
-            if (u.path == file) return self.where (a, an, .{ .unit = i as u32, .begin, .end = begin });
+            if (u.path == file) return self.where(a, an, .{ .unit = i as u32, .begin, .end = begin });
         }
         const text = io.read_file(self.fs, a, file) catch "";
         const ix = LineIndex.init(a, text);

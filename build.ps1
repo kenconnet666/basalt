@@ -108,42 +108,46 @@ if ($LASTEXITCODE) { throw "第一级编客户端失败" }
 Step 'build basalt (stage 2, by itself)'
 
 if ($Test) {
-    $Failed = 0
+    $Failed = @()
     if ($Filter) { & $Exe test-cases $Filter | Where-Object { $_ -notmatch '^ok ' } } else { & $Exe test-cases | Where-Object { $_ -notmatch '^ok ' } } # 通过的不打
-    if ($LASTEXITCODE) { $Failed = 1 }
+    if ($LASTEXITCODE) { $Failed += 'test-cases' }
     Step 'test-cases'
     if (-not $Filter) {
         Push-Location $PSScriptRoot # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         & $Exe check --deny-warnings
-        if ($LASTEXITCODE) { $Failed = 1 }
+        if ($LASTEXITCODE) { $Failed += 'check the workspace' }
         Step 'check the workspace'
         python (Join-Path $PSScriptRoot 'tools\check\components.py') $Core
-        if ($LASTEXITCODE) { $Failed = 1 }
+        if ($LASTEXITCODE) { $Failed += 'check isolated components' }
         Step 'check isolated components'
         python (Join-Path $PSScriptRoot 'tests\codegen\check.py') $Exe
-        if ($LASTEXITCODE) { $Failed = 1 }
+        if ($LASTEXITCODE) { $Failed += 'codegen tests' }
         Step 'codegen tests'
         if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'X64') {
             python (Join-Path $PSScriptRoot 'tools\check\hot.py') $Exe
-            if ($LASTEXITCODE) { $Failed = 1 }
+            if ($LASTEXITCODE) { $Failed += 'hot reload tests' }
             Step 'hot reload tests'
         }
         & $Exe fmt --check # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
-        if ($LASTEXITCODE) { $Failed = 1 }
+        if ($LASTEXITCODE) { $Failed += 'fmt --check' }
         Step 'fmt --check'
         & $Exe test | Where-Object { $_ -notmatch '^ok ' }
-        if ($LASTEXITCODE) { $Failed = 1 }
+        if ($LASTEXITCODE) { $Failed += 'test the workspace' }
         Step 'test the workspace'
         Pop-Location
         if ($Slow) {
             & $Exe test-cases --o2-again | Where-Object { $_ -notmatch '^ok ' } # “再过一遍 O2”的自查（llvm.md 第 7 节）；没过的、跳过的和汇总都留着
-            if ($LASTEXITCODE) { $Failed = 1 }
+            if ($LASTEXITCODE) { $Failed += 'test-cases --o2-again' }
             Step 'test-cases --o2-again'
         }
         $Lldb = Join-Path (& (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print -Arch x64) 'bin\lldb.exe'
         python (Join-Path $PSScriptRoot 'tests\debug\debug.py') $Exe $Lldb | Where-Object { $_ -notmatch '^ok ' }
-        if ($LASTEXITCODE) { $Failed = 1 }
+        if ($LASTEXITCODE) { $Failed += 'debug info tests' }
         Step 'debug info tests'
     }
-    exit $Failed
+    if ($Failed) { # 哪几步没过写在最后：只退出 1 的话要翻整份日志（同 build.sh 的 fail）
+        Write-Output "failed: $($Failed -join ', ')"
+        exit 1
+    }
+    exit 0
 }
