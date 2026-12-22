@@ -783,6 +783,34 @@ pub const Dwarf = struct {
         return null;
     }
 
+    // 具体那份（内联进来的、拷出来的函数）没列、只在抽象定义里有的变量：优化掉了。out 里已有同名的跳过
+    fn add_lost(self: *const Dwarf, a: mem.Allocator, out: *List(Var), origin: usize) void {
+        const u = self.unit_of(origin) ?? return;
+        var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = origin };
+        const def = self.read_die(u, &cur);
+        if (cur.bad or !def.children) return;
+        var depth: u32 = 1;
+        while (cur.at < u.end and !cur.bad) {
+            const d = self.read_die(u, &cur);
+            if (cur.bad) return;
+            if (d.tag == 0) {
+                depth -= 1;
+                if (depth == 0) return;
+                continue;
+            }
+            // 只看函数自己这一层的：套在块里的此刻不一定在作用域里
+            if (depth == 1 and (d.tag == tag_formal_parameter or d.tag == tag_variable)) {
+                const name = self.name_of(u, d, 0);
+                var known = name.len == 0;
+                for v in out.items { known = known or v.name == name; }
+                if (!known) {
+                    if (self.variable_type(d)) |t| out.push(.{ .name = mem.dupe(a, u8, name), .type_ref = t as u32, .is_param = d.tag == tag_formal_parameter, .lost = true });
+                }
+            }
+            if (d.children) depth += 1;
+        }
+    }
+
     // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（帧相对、寄存器相对或寄存器内的值）
     pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64, site: usize = 0) ![]Var {
         var vars = List(Var).init(out);
@@ -795,6 +823,7 @@ pub const Dwarf = struct {
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
             var depth: u32 = 0;
             var skip_depth: ?u32 = null;
+            var origin: ?usize = null; // site 那一层的抽象定义
             var first = true;
             while (cur.at < u.end and !cur.bad) {
                 const d = self.read_die(u, &cur);
@@ -827,6 +856,7 @@ pub const Dwarf = struct {
                     }
                     const base = if (d.tag == tag_subprogram or scopes.items.len == 0) d.frame_base else scopes.items[^1].base;
                     const owner = if (d.tag == tag_inlined_subroutine) d.off else if (d.tag == tag_subprogram or scopes.items.len == 0) 0 else scopes.items[^1].site;
+                    if (d.tag != tag_lexical_block and owner == site) origin = d.origin;
                     if (d.children) {
                         scopes.push(.{ .depth, .base, .site = owner });
                         depth += 1;
@@ -851,6 +881,7 @@ pub const Dwarf = struct {
                     depth += 1;
                 }
             }
+            if (origin) |at| self.add_lost(out, &vars, at);
             return vars.to_owned_slice();
         }
         return vars.to_owned_slice();
