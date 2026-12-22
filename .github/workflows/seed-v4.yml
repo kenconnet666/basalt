@@ -56,11 +56,7 @@ jobs:
         run: choco install ninja -y --no-progress
       - name: 下载工具链包
         shell: pwsh
-        run: |
-          $pkg = [regex]::Match((Get-Content tools/toolchain/toolchain.ps1 -Raw), '[$]Package = ''([^'']+)''').Groups[1].Value
-          $dir = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\downloads'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Invoke-WebRequest "https://github.com/kenconnet666/llvm-project/releases/download/basalt-23.1.7-2/$pkg.zip" -OutFile "$dir\$pkg.zip"
+        run: .\tools\ci\fetch_toolchain.ps1
       - name: 编译器按 x86-64-v4 编、跑测试
         shell: pwsh
         run: .\build.ps1 -Cpu x86-64-v4 -Test

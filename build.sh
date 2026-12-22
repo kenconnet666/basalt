@@ -42,7 +42,15 @@ if [ ! -x "$seed" ] || { [ -z "${BASALT_SEED:-}" ] && ! bash tools/toolchain/see
 fi
 # 种子和第一级的运行时、std 照仓库的（BASALT_STD 是给还不认 BASALT_HOME 找 std 的旧种子的）
 export BASALT_HOME="$PWD" BASALT_STD="$PWD/std/core"
-"$seed" build selfhost/main.bsl --release -o "build/$preset/basalt-stage1"
+# 种子按它编的时候的目录名找工具链（selfhost/platform/toolchain.bsl）：换了工具链的版本、种子还是旧的时，给它一个那个名字的链接
+wants=$(grep -aoE 'basalt-llvm-[0-9.]+-[0-9]+' "$seed" | head -1 || true)
+seed_env=()
+if [ -n "$wants" ] && [ "$wants" != "$(basename "$llvm")" ]; then
+    mkdir -p "build/$preset/seed-toolchain"
+    ln -sfn "$llvm" "build/$preset/seed-toolchain/$wants"
+    seed_env=("BASALT_TOOLCHAIN_DIR=$PWD/build/$preset/seed-toolchain")
+fi
+env ${seed_env[@]+"${seed_env[@]}"} "$seed" build selfhost/main.bsl --release -o "build/$preset/basalt-stage1"
 step "build basalt (stage 1, by the seed)"
 # 编译器本体 basalt-core 和小客户端 basalt（一次性的命令交给常驻的 basalt-core，docs/daemon.md 第 1.3 节）
 use_pgo=()

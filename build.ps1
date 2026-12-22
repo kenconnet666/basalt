@@ -36,6 +36,7 @@ if ($Linux) {
 }
 
 $Toolchain = & (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print -Arch x64 # 工具链（开发用的头文件、导入库都在里面）；BASALT_TOOLCHAIN_DIR 能改它装在哪
+$SeedToolchain = $Toolchain # 种子是 x64 的，用 x64 的这份
 $Preset = "win-$Config"
 if ($Arm64) { # ARM64 原生：薄层用 aarch64 的包编（x64 的包也装着：种子要它的 DLL）
     $Toolchain = & (Join-Path $PSScriptRoot 'tools\toolchain\toolchain.ps1') -Print -Arch aarch64
@@ -75,8 +76,21 @@ $Core = Join-Path $PSScriptRoot "build\$Preset\basalt-core.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
 # 编辑器开着 basalt lsp、常驻进程在跑时 exe 被占着：先改个名再写（tools/toolchain/unlock_exe.cmake）
 foreach ($f in $Core, $Exe) { cmake "-DEXE=$f" -P (Join-Path $PSScriptRoot 'tools\toolchain\unlock_exe.cmake') }
+# 种子按它编的时候的目录名找工具链（selfhost/platform/toolchain.bsl）：换了工具链的版本、种子还是旧的时，给它一个那个名字的链接
+$ToolchainDir = $env:BASALT_TOOLCHAIN_DIR
+$Wants = [regex]::Match([Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Seed)), 'basalt-llvm-[0-9.]+-[0-9]+').Value
+if ($Wants -and $Wants -ne (Split-Path -Leaf $SeedToolchain)) {
+    $Links = Join-Path $PSScriptRoot "build\$Preset\seed-toolchain"
+    New-Item -ItemType Directory -Force $Links | Out-Null
+    $Link = Join-Path $Links $Wants
+    if (Test-Path $Link) { [IO.Directory]::Delete($Link) } # 只删链接，不进它指的目录
+    New-Item -ItemType Junction -Path $Link -Target $SeedToolchain | Out-Null
+    $env:BASALT_TOOLCHAIN_DIR = $Links
+}
 & $Seed build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release @Stage1Target -o $Stage1
-if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
+$SeedExit = $LASTEXITCODE
+$env:BASALT_TOOLCHAIN_DIR = $ToolchainDir
+if ($SeedExit) { throw "种子编 basalt 失败" }
 Step 'build basalt (stage 1, by the seed)'
 # basalt-core.exe 链上 mimalloc（导入表的第一个，进程一起来就换掉 ucrt 的 malloc；CMakeLists.txt 编好放在这个目录）。种子还不认 --preload：第一级不加
 $Preload = Join-Path $PSScriptRoot "build\$Preset\libmimalloc.dll.a"
