@@ -7,6 +7,7 @@
     // 用完后调用 c.close(fs)，提前返回也要释放。
     const n = try c.read(fs, &buf);                                      // 0：对方关了
     try c.write_all(fs, buf[0..n]);
+    const m = c.read_within(fs, &buf, .from_secs(5));                    // 最多等 5 秒：error.timed_out
 
 边界：TCP_NODELAY 默认开；Linux 写给已经关了的对方不发 SIGPIPE（MSG_NOSIGNAL），返回 error.connection_reset；监听的套接字
 开 SO_REUSEADDR（Linux；Windows 的这个选项意思不一样，不开）；Windows 第一次用时 WSAStartup（不 WSACleanup，进程结束时收）。
@@ -18,6 +19,8 @@ UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo 
 
 import std.core.mem;
 import std.core.text.ascii;
+import std.core.time;
+import std.sys;
 import std.core.collections.{RawList};
 import ..fs.{Io};
 import ..fs.{delete_path, run_blocking};
@@ -364,6 +367,11 @@ pub const TcpStream = struct {
         return io.sock_recv(self.sock, buf);
     }
 
+    // 同 read，最多等 d：到了还没有来的报 timed_out，连接照常能用（请求要不要接着等、要不要放弃由调用的人定）
+    pub fn read_within(self: TcpStream, io: Io, buf: []u8, d: time.Duration) !usize {
+        return io.sock_recv_within(self.sock, buf, d);
+    }
+
     // 发一些，返回发了几个
     pub fn write(self: TcpStream, io: Io, data: []const u8) !usize {
         return io.sock_send(self.sock, data);
@@ -533,6 +541,14 @@ pub fn recv_sync(s: Socket, buf: []u8) !usize {
         if (r >= 0) return r as usize;
         if (!sock_interrupted()) return last_error();
     }
+}
+
+// 等到有东西收（或者对方关了、出错了：收的时候就知道），最多 d
+pub fn recv_within_sync(s: Socket, buf: []u8, d: time.Duration) !usize {
+    const ready = sys.wait_readable(s.handle, #min((d.ns +| 999999) / 1000000, 0x7FFFFFFF) as i32);
+    if (ready < 0) return last_error();
+    if (ready == 0) return error.timed_out;
+    return recv_sync(s, buf);
 }
 
 pub fn send_sync(s: Socket, data: []const u8) !usize {

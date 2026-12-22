@@ -4,8 +4,10 @@
 // #output: native md5($1) used=1 | native $1 || $3 used=101 | native replace($1, $3, $4) used=1011 params=1
 // #output: native md5($1) used=1 params=1
 // #output: wheres=1 params=1
+// #output: native sha($1) used=1 params=1 here
 import std.io;
 import std.core.mem;
+import ._modules.sql_fns;
 
 const Kind = enum { var_, field, int, float_lit, text, boolean, null_, param, bin, not, is_null, is_not_null, contains, starts_with, ends_with, exists, count, native };
 const Op = enum { eq, ne, lt, le, gt, ge, and_, or_, add, sub, mul, div };
@@ -109,6 +111,14 @@ pub fn main() void {
     io.println($" params={q5.params.len}");
     const q6 = people.renamed("t2").where(|p| => p.id < limit).select(|p| => p);
     io.println($"wheres={q6.tree.wheres.len} params={q6.params.len}");
+    // 贴进来的函数体里调的函数在它自己的文件里查：这里同名的 digest 是另一个
+    const q7 = people.where(|p| => sql_fns.has_digest(p, word)).select(|p| => p);
+    show(q7.tree);
+    io.println($" params={q7.params.len} {digest("here")}");
+}
+
+fn digest(s: []const u8) []const u8 {
+    return s;
 }
 
 fn show(t: Tree) void {

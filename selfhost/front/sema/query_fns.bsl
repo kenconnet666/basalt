@@ -14,7 +14,7 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
     const d = sql_fn_decl(cx, c.callee, &recv, &func) ?? return null;
     if (fn_attr(d, "SqlCall")) |a| return sql_call(cx, c, d, a);
     const attr = fn_attr(d, "SqlFn") ?? return null;
-    code_index.index_callee(cx.b, c.callee);
+    index_call(cx, c.callee);
     const over = window_spec(cx, c); // 最后一个参数是窗口：函数(…) OVER (…)
     var args = RawList(*ast.Node){};
     defer args.deinit(cx.al());
@@ -52,7 +52,7 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
 // 名字里的 $n 换成第 n 个参数（枚举字面量）的名字；实参是 .args 里写的那几个（"$2 $3"，至多两个），没写时是剩下的参数。
 // 编译期的参数（comptime pattern）要写成字面量：渲染的时候拿它拼 SQL
 pub fn sql_call(cx: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
-    code_index.index_callee(cx.b, c.callee);
+    index_call(cx, c.callee);
     const spec = attr_text(attr, "func") ?? {
         cx.bad(c.callee.span, "@SqlCall needs .func, a string literal");
         return 0;
@@ -147,25 +147,17 @@ pub fn sql_fn_args(cx: *Cx, c: ast.Call, d: *ast.FnDecl, func: ?*hir.Function, a
 
 pub fn sql_fn_decl(cx: *Cx, callee: *ast.Node, recv: *?*ast.Node, func: *?*hir.Function) ?*ast.FnDecl {
     const w = cx.b.x.c.w;
-    var s: ?*Symbol = null;
-    switch (callee.data) {
-        .ident => |name| if (cx.var_index(name) == null) s = lookup(cx.b.x.c, name, cx.b.at(callee.span)),
-        .field => |f| {
-            if (cx.uses_var(f.base)) {
-                const nd = (cx.methods ?? return null).named() ?? return null;
-                recv.* = f.base;
-                if (method_of(w, cx.methods.!, f.name)) |m| {
-                    func.* = m;
-                    return m.decl;
-                }
-                return nd.generic_fns.get(f.name);
-            }
-            const m = module_named(cx.b.ctx(), f.base) ?? return null;
-            s = module_member(cx.b.ctx(), m, f.base, f.name, f.name_span, true);
-        },
-        else => {},
+    if (callee.data == .field and homed(cx, callee) == null and cx.uses_var(callee.data.field.base)) {
+        const f = callee.data.field;
+        const nd = (cx.methods ?? return null).named() ?? return null;
+        recv.* = f.base;
+        if (method_of(w, cx.methods.!, f.name)) |m| {
+            func.* = m;
+            return m.decl;
+        }
+        return nd.generic_fns.get(f.name);
     }
-    const sym = s ?? return null;
+    const sym = callee_symbol(cx, callee) ?? return null;
     const d = sym.decl ?? return null;
     if (d.data != .fn_decl) return null;
     if (!sym.generic) {
@@ -175,16 +167,35 @@ pub fn sql_fn_decl(cx: *Cx, callee: *ast.Node, recv: *?*ast.Node, func: *?*hir.F
     return d.data.fn_decl;
 }
 
+// callee 指的函数：f、模块.f；贴进来的函数体里的按它自己的模块查好的那个
+pub fn callee_symbol(cx: *Cx, callee: *ast.Node) ?*Symbol {
+    if (homed(cx, callee)) |s| return s;
+    switch (callee.data) {
+        .ident => |name| return if (cx.var_index(name) == null) lookup(cx.b.x.c, name, cx.b.at(callee.span)) else null,
+        .field => |f| {
+            if (cx.uses_var(f.base)) return null;
+            const m = module_named(cx.b.ctx(), f.base) ?? return null;
+            return module_member(cx.b.ctx(), m, f.base, f.name, f.name_span, true);
+        },
+        else => return null,
+    }
+}
+
+fn homed(cx: *Cx, callee: *ast.Node) ?*Symbol {
+    for h in cx.homes.items { if (h.node == callee) return h.sym; }
+    return null;
+}
+
+// LSP：函数名着色、跳到函数（贴进来的体里的不登记：它在自己的文件里登记过）
+fn index_call(cx: *Cx, callee: *ast.Node) void {
+    if (homed(cx, callee) == null) code_index.index_callee(cx.b, callee);
+}
+
 // 查询里调用户的函数：体是一句 return（前面可以有 comptime { … } 的检查）、参数个数对得上时，复制返回的表达式、参数换成实参。
-// 体里只认参数、字面量、字段、运算、方法调用（别的名字在调用处不一定找得到：不内联，照旧报“翻不了”）。
+// 体里只认参数、字面量、字段、运算、方法调用、别的函数的调用（在函数自己的模块里查；别的名字不内联，照旧报“翻不了”）。
 // 复制出的节点用零长度的位置（函数体在别的文件：原位置拿到这里会登记错地方），换进去的实参是调用处的节点、位置照旧
 pub fn inline_call(cx: *Cx, c: ast.Call) ?*ast.Node {
-    const name = switch (c.callee.data) {
-        .ident => |x| x,
-        else => return null,
-    };
-    if (cx.var_index(name) != null) return null;
-    const s = lookup(cx.b.x.c, name, cx.b.at(c.callee.span)) ?? return null;
+    const s = callee_symbol(cx, c.callee) ?? return null;
     if (s.kind != .fn_) return null;
     const d = s.decl ?? return null;
     if (d.data != .fn_decl) return null;
@@ -204,67 +215,100 @@ pub fn inline_call(cx: *Cx, c: ast.Call) ?*ast.Node {
             else => return null,
         }
     }
-    const e = subst(cx, ret ?? return null, f.params, c.args) ?? return null;
-    code_index.index_callee(cx.b, c.callee); // LSP：函数名着色、跳到函数
+    const e = subst(cx, &cx.b.x.c.w.mods[s.owner], ret ?? return null, f.params, c.args) ?? return null;
+    index_call(cx, c.callee); // LSP：函数名着色、跳到函数
     return e;
 }
 
-pub fn subst(cx: *Cx, n: *ast.Node, params: []const ast.Param, args: []*ast.Node) ?*ast.Node {
+// home：n 写在哪个模块里（它调的函数在那里查）
+pub fn subst(cx: *Cx, home: *Checker, n: *ast.Node, params: []const ast.Param, args: []*ast.Node) ?*ast.Node {
     switch (n.data) {
         .ident => |x| {
             for p, i in params, [0..) {
-                if (p.name == x) return args[i];
+                if (p.name != x) continue;
+                cx.param_uses += 1;
+                return args[i];
             }
             return null;
         },
         .int_lit, .float_lit, .string_lit, .bool_lit, .null_lit, .enum_lit, .char_lit => return cx.mk(n.data),
         .field => |f| {
-            const base = subst(cx, f.base, params, args) ?? return null;
+            const base = subst(cx, home, f.base, params, args) ?? return null;
             return cx.mk(.{ .field = .{ .base, .name = f.name, .name_span = cx.synth(), .opt = f.opt } });
         },
         .binary => |x| {
-            const l = subst(cx, x.lhs, params, args) ?? return null;
-            const r = subst(cx, x.rhs, params, args) ?? return null;
+            const l = subst(cx, home, x.lhs, params, args) ?? return null;
+            const r = subst(cx, home, x.rhs, params, args) ?? return null;
             return cx.mk(.{ .binary = .{ .op = x.op, .op_span = cx.synth(), .lhs = l, .rhs = r } });
         },
         .unary => |x| {
-            const o = subst(cx, x.operand, params, args) ?? return null;
+            const o = subst(cx, home, x.operand, params, args) ?? return null;
             return cx.mk(.{ .unary = .{ .op = x.op, .operand = o } });
         },
         .call => |cc| {
-            // x.starts_with("…")：方法；f(…)：别的用户函数，名字照抄（翻的时候再内联它，在调用处找不到的报“翻不了”）
-            const callee = if (cc.callee.data == .ident) cx.ident(cc.callee.data.ident) else (subst(cx, cc.callee, params, args) ?? return null);
+            // x.starts_with("…")：方法；f(…)、模块.f(…)：别的函数，在 home 里查好、记在节点上（翻的时候按模板翻或再内联它）
+            const own = home_symbol(cx, home, cc.callee, params);
+            const callee = if (own) |s| keep_callee(cx, cc.callee, s) else (subst(cx, home, cc.callee, params, args) ?? return null);
+            const used = cx.param_uses;
             const out = mem.alloc(cx.al(), *ast.Node, cc.args.len);
-            for x, i in cc.args, [0..) { out[i] = subst(cx, x, params, args) ?? return null; }
+            for x, i in cc.args, [0..) { out[i] = subst(cx, home, x, params, args) ?? return null; }
+            if (own) |s| { // 没有用到参数的当普通表达式在调用处查：名字在那里得是同一个函数
+                if (cx.param_uses == used and !same_here(cx, cc.callee, s)) return null;
+            }
             return cx.mk(.{ .call = .{ .callee, .args = out } });
         },
         .if_expr => |x| { // if (c) a else b：CASE（带捕获的、没有 else 的不内联）
             if (x.capture != null or x.else_capture != null) return null;
             const other = x.otherwise ?? return null;
             var y = x;
-            y.cond = subst(cx, x.cond, params, args) ?? return null;
-            y.then = subst(cx, x.then, params, args) ?? return null;
-            y.otherwise = subst(cx, other, params, args) ?? return null;
+            y.cond = subst(cx, home, x.cond, params, args) ?? return null;
+            y.then = subst(cx, home, x.then, params, args) ?? return null;
+            y.otherwise = subst(cx, home, other, params, args) ?? return null;
             return cx.mk(.{ .if_expr = y });
         },
         .builtin_call => |x| { // #sqrt(x) 这些
             var y = x;
             const out = mem.alloc(cx.al(), *ast.Node, x.args.len);
-            for a, i in x.args, [0..) { out[i] = subst(cx, a, params, args) ?? return null; }
+            for a, i in x.args, [0..) { out[i] = subst(cx, home, a, params, args) ?? return null; }
             y.args = out;
             return cx.mk(.{ .builtin_call = y });
         },
-        .as_expr => |x| return cx.mk(.{ .as_expr = .{ .value = subst(cx, x.value, params, args) ?? return null, .ty = x.ty } }), // 类型照抄
+        .as_expr => |x| return cx.mk(.{ .as_expr = .{ .value = subst(cx, home, x.value, params, args) ?? return null, .ty = x.ty } }), // 类型照抄
         .anon_init => |its| { // 视图的体 .{ .title = p.title, … }：每一项换掉参数
             const out = mem.alloc(cx.al(), ast.InitItem, its.len);
             for x, i in its, [0..) {
                 if (x.spread) return null;
-                out[i] = .{ .name = x.name, .name_span = cx.synth(), .value = subst(cx, x.value, params, args) ?? return null };
+                out[i] = .{ .name = x.name, .name_span = cx.synth(), .value = subst(cx, home, x.value, params, args) ?? return null };
             }
             return cx.mk(.{ .anon_init = out });
         },
         else => return null,
     }
+}
+
+// callee 是 home 里的函数（f、模块.f）时给出它；参数上的方法（x.starts_with）给 null
+fn home_symbol(cx: *Cx, home: *Checker, callee: *ast.Node, params: []const ast.Param) ?*Symbol {
+    var root = callee;
+    while (root.data == .field) root = root.data.field.base;
+    if (root.data != .ident) return null;
+    for p in params { if (p.name == root.data.ident) return null; }
+    if (callee.data == .ident) return lookup(home, callee.data.ident, home.at(callee.span));
+    var x = cx.b.x;
+    x.c = home;
+    const f = callee.data.field;
+    const m = module_named(x, f.base) ?? return null;
+    return module_member(x, m, f.base, f.name, f.name_span, true);
+}
+
+fn keep_callee(cx: *Cx, callee: *ast.Node, s: *Symbol) *ast.Node {
+    const n = cx.mk(callee.data);
+    cx.homes.push(cx.al(), .{ .node = n, .sym = s });
+    return n;
+}
+
+fn same_here(cx: *Cx, callee: *ast.Node, s: *Symbol) bool {
+    if (callee.data != .ident) return false;
+    return lookup(cx.b.x.c, callee.data.ident, cx.b.at(cx.synth())) == s;
 }
 
 // 最后一个参数是不是窗口（类型上带 @SqlWindow，basalt-query 的 win.Over）：给出那个参数

@@ -25,7 +25,7 @@ import std.sys;
 import ..process;
 import ..process.{Child, Command};
 import ..net.{Address, Datagram, Socket};
-import ..net.{close_sock, local_accept_sync, local_connect_sync, local_listen_sync, recv_from_sync, recv_sync, send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, tcp_listen_sync, udp_bind_sync};
+import ..net.{close_sock, local_accept_sync, local_connect_sync, local_listen_sync, recv_from_sync, recv_sync, recv_within_sync, send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, tcp_listen_sync, udp_bind_sync};
 import ..process.{kill_child, spawn_child, wait_blocking};
 
 // 起不了新的并发单元（线程 / 协程）
@@ -248,6 +248,11 @@ pub const Io = interface {
         return self.perform(.{ .recv = .{ .s, .buf } }).sent;
     }
 
+    // 同 sock_recv，最多等 d：到了还没有来的报 timed_out（没有收走什么，可以接着收）
+    pub fn sock_recv_within(self: *Self, s: Socket, buf: []u8, d: time.Duration) !usize {
+        return self.perform(.{ .recv = .{ .s, .buf, .within = d } }).sent;
+    }
+
     // 发一些，返回发了几个
     pub fn sock_send(self: *Self, s: Socket, data: []const u8) !usize {
         return self.perform(.{ .send = .{ .s, .data } }).sent;
@@ -321,7 +326,7 @@ pub const Req = union(enum) {
 pub const FutexReq = struct { addr: *const u32, expect: u32 };
 pub const ReadReq = struct { f: File, buf: []u8, offset: u64 };
 pub const WriteReq = struct { f: File, data: []const u8, offset: u64 };
-pub const RecvReq = struct { s: Socket, buf: []u8 };
+pub const RecvReq = struct { s: Socket, buf: []u8, within: ?time.Duration = null }; // within：最多等多久（TCP 的收）
 pub const SendReq = struct { s: Socket, data: []const u8 };
 pub const SendToReq = struct { s: Socket, data: []const u8, to: Address };
 pub const WatchReq = struct { h: i64, buf: []u8, recursive: bool };
@@ -362,7 +367,7 @@ pub fn do_blocking(req: Req) Res {
         .write => |w| return .{ .n = if (w.offset == no_offset) write_sync(w.f, w.data) else write_at_sync(w.f, w.data, w.offset) },
         .accept => |l| return .{ .sock = tcp_accept_sync(l) },
         .connect => |a| return .{ .sock = tcp_connect_sync(a) },
-        .recv => |r| return .{ .sent = recv_sync(r.s, r.buf) },
+        .recv => |r| return .{ .sent = if (r.within) |d| recv_within_sync(r.s, r.buf, d) else recv_sync(r.s, r.buf) },
         .send => |s| return .{ .sent = send_sync(s.s, s.data) },
         .local_accept => |l| return .{ .sock = local_accept_sync(l) },
         .local_connect => |p| return .{ .sock = local_connect_sync(p) },

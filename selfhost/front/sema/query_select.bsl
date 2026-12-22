@@ -141,7 +141,7 @@ pub fn math_func(name: []const u8, n: usize) ?[]const u8 {
 
 // callee 是有 $T 参数的用户函数
 pub fn generic_fn(cx: *Cx, callee: *ast.Node) bool {
-    const s = lookup(cx.b.x.c, callee.data.ident, cx.b.at(callee.span)) ?? return false;
+    const s = callee_symbol(cx, callee) ?? return false;
     if (s.kind != .fn_) return false;
     const d = s.decl ?? return false;
     if (d.data != .fn_decl) return false;

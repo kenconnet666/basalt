@@ -34,6 +34,11 @@ pub fn poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
     return os_poll_one(fd, events, timeout_ms);
 }
 
+// 等一个套接字 / fd 可读（对方关了、出错也算：读的时候就知道），同 poll_one
+pub fn wait_readable(fd: i64, timeout_ms: i32) i32 {
+    return os_poll_one(fd, os_poll_in, timeout_ms);
+}
+
 const Stderr = struct {
     pub fn write(self: *Stderr, bytes: []const u8) !void {
         _ = self;

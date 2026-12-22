@@ -12,6 +12,8 @@ pub fn os_random(buf: [*]u8, n: usize) isize {
     return posix.random(buf, n);
 }
 
+pub const os_poll_in: i16 = 1; // POLLIN
+
 pub fn os_poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
     var p = PollFd{ .fd = fd as i32, .events, .revents = 0 };
     while (true) {

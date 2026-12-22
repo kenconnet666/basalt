@@ -457,7 +457,8 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 - 取消和超时（用例 `run/cancel`）：`Io.spawn` 返回句柄（事件版是协程、阻塞版是空），`Io.cancel(unit)`；事件版取消时在睡的作废计时器、马上叫醒，
   在等系统的撤掉操作（Windows `CancelIoEx`、Linux `IORING_OP_ASYNC_CANCEL`），等的操作返回 `error.canceled`（`FsError` / `NetError` 加了它，`sleep` 返回 `Canceled!void`），
   已经做完的照常返回；取消以后再等的操作直接返回 `error.canceled`；等 futex（`Group.wait`）不算。`Group.cancel()`、`io.with_timeout(io, a, d, f, args)`（超时取消、返回 `error.timed_out`，
-  先做完的马上返回）。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
+  先做完的马上返回）。单独一次收限时用 `TcpStream.read_within(io, buf, d)`（用例 `run/read_within`）：到了报 `error.timed_out`、什么都没收走、连接照常能用；阻塞版用 poll，
+  事件版到点撤掉那次收，两版一样能停。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
   Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。

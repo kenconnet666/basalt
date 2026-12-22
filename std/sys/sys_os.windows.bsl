@@ -14,6 +14,8 @@ pub fn os_random(buf: [*]u8, n: usize) isize {
     return if (RtlGenRandom(buf, n as u32) == 0) -1 else n as isize;
 }
 
+pub const os_poll_in: i16 = 0x0300; // POLLIN：POLLRDNORM | POLLRDBAND
+
 pub fn os_poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
     var p = WinPollFd{ .fd = fd as u64, .events, .revents = 0 };
     const r = WSAPoll(&p, 1, timeout_ms);

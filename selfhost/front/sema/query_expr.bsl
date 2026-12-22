@@ -19,6 +19,8 @@ pub const SubOwner = struct { node: u32, rel: []const u8, target: ?*Type };
 // 第一个关系上固定的条件的范围变量号（再往后一个一个加）：编译期的校验不查这些号的字段（条件函数在声明时查过了）
 pub const filter_var_base: usize = 32;
 
+pub const Homed = struct { node: *ast.Node, sym: *Symbol };
+
 pub const Cx = struct {
     b: *Body,
     span: ast.Span,
@@ -46,6 +48,8 @@ pub const Cx = struct {
     subs: RawList(*ast.Node) = .{}, // x in 子查询：子查询的表达式（run_query 多给一个参数 &.{ q.as_sub(), … }，in_sub 节点按下标指过来）
     frees: RawList(*ast.Node) = .{}, // 子查询直接读的源（posts.any(|p| => p.user_id == u.id)：不靠关系）：Tree.frees 里按先后，换的表名另交给 run_query
     params: RawList(*ast.Node) = .{},
+    homes: RawList(Homed) = .{}, // 贴进来的函数体里调的函数：在它自己的模块里查好的（这里不一定找得到这个名字，找到的也可能是另一个）
+    param_uses: usize = 0, // subst 换进去过几个参数（贴进来的一次调用里没有参数的，留给这里的普通表达式查，名字得在这里也是同一个）
     failed: bool = false,
     in_nested: bool = false, // 正在序列化嵌套投影的 where / order_by / select：外层的范围变量不在那条子查询里
     nested_self: []const u8 = "", // 那条嵌套投影自己的范围变量
@@ -257,7 +261,7 @@ pub const Cx = struct {
         const oname = fmt.alloc_print(self.al(), $"__rel_o{self.filter_next}");
         const targ = self.mk(.{ .ident = tvar_name });
         const args = if (on) mem.dupe(self.al(), *ast.Node, &.{ self.mk(.{ .ident = oname }), targ }) else mem.dupe(self.al(), *ast.Node, &.{targ});
-        const cond = subst(self, r, f.params, args) ?? {
+        const cond = subst(self, &self.b.x.c.w.mods[s.owner], r, f.params, args) ?? {
             self.bad(fspan, "a relation's condition function may only use its parameters and literals");
             return;
         };

@@ -54,6 +54,8 @@ pub const EvOp = struct {
     kind: WaitKind,
     pooled: bool, // 交给了常驻线程：做完时结果已经在 op.res 里
     seq: u64, // 计时器的序号
+    limited: bool, // 限时的收：计时器和系统的操作谁先到算谁的
+    expired: bool, // 到时间了，操作已经叫系统撤
     aux: usize, // 各操作自己的：accept / connect 新建的套接字、pidfd、线程池的等待句柄
     ev: ?*Evented, // 交给常驻线程的：做完时叫醒哪个循环
     scratch: [32]u64, // 后端各操作的缓冲：AcceptEx 的两个地址、connect 的地址、UDP 的 msghdr / iovec / 对方地址……
@@ -210,6 +212,11 @@ pub const Evented = struct {
                 if (t.deadline > now) break;
                 _ = self.timers.pop();
                 if (self.dead_timers.remove(t.seq) != null) continue; // 被取消时已经叫醒了（可能都做完了）
+                if (t.op.kind == .os) { // 限时的收到时间了：撤掉，系统交回来时报 timed_out
+                    t.op.expired = true;
+                    ev_cancel(&self.os, t.op);
+                    continue;
+                }
                 self.complete(t.op);
             }
         }
@@ -354,6 +361,8 @@ pub const Evented = struct {
         e.op = op;
         e.fiber = null;
         e.pooled = false;
+        e.limited = false;
+        e.expired = false;
         if (sched.park(EvOp, e, self.me(), |x| => self.start(x))) return;
         const h: i64 = switch (op.req) {
             .read => |r| r.f.handle,
@@ -364,8 +373,25 @@ pub const Evented = struct {
         op.res = do_blocking(op.req);
     }
 
+    fn limit(self: *Evented, e: *EvOp, d: time.Duration) void {
+        self.seq += 1;
+        e.seq = self.seq;
+        e.limited = true;
+        self.timers.push(self.a, .{ .deadline = time.Instant.now().ns +| d.ns, .seq = e.seq, .op = e });
+    }
+
+    // 限时的收先做完了：它的计时器作废。堆顶作废了的顺手拿掉（一次次限时地收时不攒着）
+    fn drop_limit(self: *Evented, e: *EvOp) void {
+        self.dead_timers.put(self.a, e.seq, true);
+        while (self.timers.peek()) |t| {
+            if (self.dead_timers.remove(t.seq) == null) break;
+            _ = self.timers.pop();
+        }
+    }
+
     // 一个操作做完了（在循环的线程上）：翻成 op.res，叫醒等它的
     fn complete(self: *Evented, e: *EvOp) void {
+        if (e.limited and !e.expired) self.drop_limit(e);
         if (e.pooled) ev_after_pool(&self.os, e) else self.finish(e);
         self.wake(e);
     }
@@ -406,6 +432,9 @@ pub const Evented = struct {
             .pending => {
                 self.in_flight += 1;
                 e.kind = .os;
+                if (op.req is .recv r) {
+                    if (r.within) |d| self.limit(e, d);
+                }
                 return true;
             },
             .uncancelable => {
@@ -457,7 +486,13 @@ pub const Evented = struct {
             .local_accept => |l| op.res = .{ .sock = ev_finish_accept(b, e, l, true, c) },
             .connect => op.res = .{ .sock = ev_finish_connect(b, e, true, c) },
             .local_connect => op.res = .{ .sock = ev_finish_connect(b, e, false, c) },
-            .recv => |r| op.res = .{ .sent = ev_finish_sock(b, e, r.s, c) },
+            .recv => |r| {
+                const got = ev_finish_sock(b, e, r.s, c or e.expired);
+                op.res = .{ .sent = got };
+                if (got) |_| {} else |err| {
+                    if (err == error.canceled and e.expired and !c) op.res = .{ .sent = error.timed_out };
+                }
+            },
             .send => |x| op.res = .{ .sent = ev_finish_sock(b, e, x.s, c) },
             .send_to => |x| op.res = .{ .sent = ev_finish_sock(b, e, x.s, c) },
             .recv_from => |r| op.res = .{ .dgram = ev_finish_recv_from(b, e, r.s, c) },
