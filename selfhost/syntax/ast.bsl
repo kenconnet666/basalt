@@ -151,13 +151,33 @@ pub const Lambda = struct { params: []LambdaParam = &.{}, body: ?*Node = null };
 pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool };
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };
 pub const Block = struct { stmts: []*Node };
-pub const While = struct { attrs: []Attr = &.{}, label: []const u8, cond: *Node, capture: ?*Capture, cont: ?*Node, body: *Node };
-pub const For = struct { attrs: []Attr = &.{}, label: []const u8, captures: []Capture, comptime_source: bool = false, operands: []*Node, body: *Node };
+pub const While = struct {
+    attrs: []Attr = &.{},
+    label: []const u8,
+    cond: *Node,
+    capture: ?*Capture,
+    cont: ?*Node,
+    body: *Node
+};
+pub const For = struct {
+    attrs: []Attr = &.{},
+    label: []const u8,
+    captures: []Capture,
+    comptime_source: bool = false,
+    operands: []*Node,
+    body: *Node
+};
 // 老式裸区间的左端一律包含。数学区间由左右括号分别决定，省略端点只允许开括号。
 pub const Range = struct { lo: ?*Node, hi: ?*Node, inclusive: bool, open_left: bool = false };
 pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 = "" }; // 带标签的：分支里 continue :sw 值 再分派一次
 pub const Continue = struct { label: []const u8, value: ?*Node = null }; // continue :sw 值（带标签的 switch）
-pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false, is_volatile: bool = false }; // *volatile T：syntax.md 第 19.3 节
+pub const PtrType = struct {
+    elem: *Node,
+    is_const: bool,
+    many: bool,
+    zero_end: bool = false,
+    is_volatile: bool = false
+}; // *volatile T：syntax.md 第 19.3 节
 pub const SliceType = struct { elem: *Node, is_const: bool, zero_end: bool = false };
 pub const ArrayType = struct { len: *Node, elem: *Node };
 pub const Assign = struct { op: Tok, lhs: *Node, rhs: *Node };

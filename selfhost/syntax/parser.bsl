@@ -104,7 +104,11 @@ fn decode_char(a: mem.Allocator, raw: []const u8) u32 {
     const s = unescape(a, raw[1..^1], false);
     if (s.len == 0) return 0;
     const c = s[0];
-    const n: usize = if (c < 0x80) 1 else if (c & 0xe0 == 0xc0) 2 else if (c & 0xf0 == 0xe0) 3 else if (c & 0xf8 == 0xf0) 4 else 0;
+    const n: usize = if (c < 0x80) 1
+        else if (c & 0xe0 == 0xc0) 2
+        else if (c & 0xf0 == 0xe0) 3
+        else if (c & 0xf8 == 0xf0) 4
+        else 0;
     if (n == 0 or n > s.len) return 0xfffd;
     if (n == 1) return c;
     var cp: u32 = (c as u32) & (0xff >> ((n + 1) as u5));
@@ -125,7 +129,8 @@ fn bracket_delta(k: Tok) i32 {
 
 fn is_assign_op(k: Tok) bool {
     return switch (k) {
-        .eq, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq, .plus_percent_eq, .minus_percent_eq, .star_percent_eq,
+        .eq, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq, .plus_percent_eq, .minus_percent_eq,
+        .star_percent_eq,
         .plus_pipe_eq, .minus_pipe_eq, .star_pipe_eq, .shl_eq, .shr_eq, .shl_pipe_eq, .amp_eq, .pipe_eq, .caret_eq => true,
         else => false,
     };
@@ -148,11 +153,14 @@ fn binary_prec(k: Tok) i32 {
         .pipe_gt, .lt_pipe => prec_pipe,
         .kw_or => prec_or,
         .kw_and => prec_and,
-        .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq, .u_approx, .u_equiv, .u_in, .u_notin, .u_subset, .u_subseteq, .u_supset, .u_supseteq => prec_cmp,
+        .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq, .u_approx, .u_equiv, .u_in, .u_notin, .u_subset, .u_subseteq,
+        .u_supset, .u_supseteq => prec_cmp,
         .amp, .caret, .pipe, .question2, .kw_catch, .lt_pipe_gt, .tilde_gt => prec_bit,
         .shl, .shr, .shl_pipe => prec_shift,
-        .plus, .minus, .plus_percent, .minus_percent, .plus_pipe, .minus_pipe, .plus_plus, .lt_gt, .lt_plus_gt, .u_oplus, .u_cup => prec_add,
-        .star, .slash, .percent, .star_percent, .star_pipe, .lt_star_gt, .u_otimes, .u_odot, .u_times, .u_cdot, .u_cap => prec_mul,
+        .plus, .minus, .plus_percent, .minus_percent, .plus_pipe, .minus_pipe, .plus_plus, .lt_gt, .lt_plus_gt,
+        .u_oplus, .u_cup => prec_add,
+        .star, .slash, .percent, .star_percent, .star_pipe, .lt_star_gt, .u_otimes, .u_odot, .u_times, .u_cdot,
+        .u_cap => prec_mul,
         .star_star => prec_pow,
         .u_compose => prec_compose,
         else => 0,
@@ -253,7 +261,10 @@ const Parser = struct {
 
     // 从记号 start 到刚吃掉的那个记号
     fn since(self: *const Parser, start: usize) Span {
-        return .{ .begin = self.t[start].begin, .end = if (self.pos > start) self.t[self.pos - 1].end else self.t[start].end };
+        return .{
+            .begin = self.t[start].begin,
+            .end = if (self.pos > start) self.t[self.pos - 1].end else self.t[start].end
+        };
     }
 
     fn newline_before(self: *const Parser) bool {
@@ -287,9 +298,16 @@ const Parser = struct {
         const d = self.error_expected(expected);
         // 缺的是语句末尾的 ';'（下一个记号另起一行、是块的 '}' 或文件完了）：改法是补在上一个记号后面
         if (d != null) {
-            if (k == .semicolon and self.pos > 0 and (self.newline_before() or self.cur() == .r_brace or self.cur() == .eof)) {
+            if (k == .semicolon
+                    and self.pos > 0
+                    and (self.newline_before() or self.cur() == .r_brace or self.cur() == .eof)) {
                 const at = self.t[self.pos - 1].end;
-                self.diags.list.items[d].fix = Fix{ .title = "add the missing ';'", .begin = at, .end = at, .text = ";" };
+                self.diags.list.items[d].fix = Fix{
+                    .title = "add the missing ';'",
+                    .begin = at,
+                    .end = at,
+                    .text = ";"
+                };
             }
         }
         return false;
@@ -377,7 +395,10 @@ const Parser = struct {
         var depth: i32 = 0;
         while (self.cur() != .eof) {
             const k = self.cur();
-            if (depth == 0 and (k == .kw_const or k == .kw_var or k == .kw_fn or k == .kw_pub or k == .kw_import) and self.newline_before()) break;
+            if (depth == 0
+                    and (k == .kw_const or k == .kw_var or k == .kw_fn or k == .kw_pub or k == .kw_import)
+                    and self.newline_before())
+                break;
             depth += bracket_delta(k);
             if (depth < 0) depth = 0;
             _ = self.advance();
@@ -391,7 +412,14 @@ const Parser = struct {
         var depth: i32 = 0;
         while (self.cur() != .eof) {
             const k = self.cur();
-            if (depth == 0 and (k == .semicolon or k == .comma or k == .r_paren or k == .r_bracket or k == .r_brace or k == .hole_end)) break;
+            if (depth == 0
+                    and (k == .semicolon
+                        or k == .comma
+                        or k == .r_paren
+                        or k == .r_bracket
+                        or k == .r_brace
+                        or k == .hole_end))
+                break;
             depth += bracket_delta(k);
             _ = self.advance();
             if (depth == 0 and k == .r_brace) break; // 块形式的写法：合上的 } 就是结尾
@@ -407,7 +435,9 @@ const Parser = struct {
             const start = self.pos;
             _ = self.advance();
             // @ui.Range：库定义的属性（一个结构体类型）的名字可以带路径——紧跟着的 .名字 接进名字里
-            while (self.cur() == .dot and self.peek(1) == .identifier and self.t[self.pos].begin == self.t[self.pos - 1].end) {
+            while (self.cur() == .dot
+                    and self.peek(1) == .identifier
+                    and self.t[self.pos].begin == self.t[self.pos - 1].end) {
                 _ = self.advance();
                 _ = self.advance();
             }
@@ -427,7 +457,8 @@ const Parser = struct {
     // test const / test var / test fn：只在测试构建里有的声明
     fn test_only_ahead(self: *const Parser) bool {
         const k = self.peek(1);
-        return self.is_ident("test") and (k == .kw_const or k == .kw_var or k == .kw_threadlocal or k == .kw_fn or k == .kw_pub);
+        return self.is_ident("test")
+            and (k == .kw_const or k == .kw_var or k == .kw_threadlocal or k == .kw_fn or k == .kw_pub);
     }
 
     fn top_decl(self: *Parser) ?*Node {
@@ -438,10 +469,13 @@ const Parser = struct {
             defer self.test_context = false;
             _ = self.advance(); // test
             if (self.cur() == .kw_pub) {
-                self.error_at(self.cur_span(), "a 'test' declaration is only for the tests in this file: it can't be 'pub'");
+                self.error_at(
+                    self.cur_span(), "a 'test' declaration is only for the tests in this file: it can't be 'pub'"
+                );
                 _ = self.advance();
             }
-            const d = if (self.cur() == .kw_fn) self.fn_decl(start, false, at) else self.var_decl(start, false, at, true);
+            const d = if (self.cur() == .kw_fn) self.fn_decl(start, false, at)
+                else self.var_decl(start, false, at, true);
             if (d != null) {
                 switch (d.data) {
                     .var_decl => |v| v.is_test = true,
@@ -455,7 +489,10 @@ const Parser = struct {
         const is_pub = self.accept(.kw_pub);
         var n: ?*Node = null;
         if (self.is_ident("inline") and self.peek(1) == .kw_fn) {
-            self.error_at(self.cur_span(), "'inline fn' isn't part of basalt: declare 'fn' (LLVM inlines small functions; '@inline(.always)' forces it)");
+            self.error_at(
+                self.cur_span(),
+                "'inline fn' isn't part of basalt: declare 'fn' (LLVM inlines small functions; '@inline(.always)' forces it)"
+            );
             _ = self.advance();
         }
         switch (self.cur()) {
@@ -488,7 +525,9 @@ const Parser = struct {
                 n = self.make(self.since(start), .{ .comptime_expr = b });
             },
             else => {
-                if (self.cur() == .identifier and (self.is_ident("test") or self.is_ident("bench") or self.is_ident("fuzz")) and self.peek(1) == .string_lit) {
+                if (self.cur() == .identifier
+                        and (self.is_ident("test") or self.is_ident("bench") or self.is_ident("fuzz"))
+                        and self.peek(1) == .string_lit) {
                     n = self.test_decl(start);
                 } else if (self.cur() == .identifier and self.is_ident("auto") and self.peek(1) == .kw_import) { // auto import …;
                     self.keyword();
@@ -506,7 +545,8 @@ const Parser = struct {
                 .import_decl => |imp| imp.attrs = at,
                 .test_decl => |t| t.attrs = at,
                 .comptime_expr => {
-                    if (at.len > 0) self.error_at(at[0].span, "attributes go on declarations and loops, not on a 'comptime' block");
+                    if (at.len > 0)
+                        self.error_at(at[0].span, "attributes go on declarations and loops, not on a 'comptime' block");
                 },
                 else => {},
             }
@@ -559,7 +599,8 @@ const Parser = struct {
         } else if (self.cur() == .l_brace) {
             t.body = self.block();
         } else {
-            _ = self.error_expected(if (is_bench) "'{' after the bench's name" else "'{' or 'for' after the test's name");
+            _ = self.error_expected(if (is_bench) "'{' after the bench's name"
+                else "'{' or 'for' after the test's name");
             self.recover_top();
             self.test_context = false;
             return null;
@@ -614,7 +655,8 @@ const Parser = struct {
         d.path_span = self.since(path_start);
         if (self.accept(.kw_as)) { // import std.core.fmt as f;
             d.alias = self.expect_ident(&d.alias_span);
-            if (d.glob or d.items.len > 0) self.error_at(d.alias_span, "'as' renames one module or name; it doesn't go after '.*' or '.{ … }'");
+            if (d.glob or d.items.len > 0)
+                self.error_at(d.alias_span, "'as' renames one module or name; it doesn't go after '.*' or '.{ … }'");
         }
         _ = self.expect(.semicolon);
         return self.make(self.since(start), .{ .import_decl = d });
@@ -698,7 +740,8 @@ const Parser = struct {
         var name_span = self.cur_span();
         var name: []const u8 = "";
         // operator+、operator==、operator[]、operator+=；operator() 认出来交给检查报
-        if (self.is_ident("operator") and (self.peek(1) != .l_paren or (self.peek(2) == .r_paren and self.peek(3) == .l_paren))) {
+        if (self.is_ident("operator")
+                and (self.peek(1) != .l_paren or (self.peek(2) == .r_paren and self.peek(3) == .l_paren))) {
             const s = self.pos;
             _ = self.advance();
             var op = self.cur_text();
@@ -723,7 +766,9 @@ const Parser = struct {
         if (variadic and is_extern) {
             f.is_variadic = true; // 变参只用来调 C（printf）
         } else if (variadic) {
-            f.body = self.unsupported(start, "only an 'extern fn' (a C function) takes '...'; a basalt function takes a slice or a tuple");
+            f.body = self.unsupported(
+                start, "only an 'extern fn' (a C function) takes '...'; a basalt function takes a slice or a tuple"
+            );
         }
         // 返回类型不能省（没有值写 void）：报一条，体照常解析
         if (self.cur() == .l_brace or self.cur() == .semicolon or self.cur() == .fat_arrow) {
@@ -753,12 +798,19 @@ const Parser = struct {
             _ = self.expr(0);
             const end = self.cur_span();
             if (self.expect(.semicolon) and !self.silenced) {
-                self.report(arrow, mem.dupe(self.diags.a, u8, "a named function needs a body; use '{ return value; }'"));
+                self.report(
+                    arrow, mem.dupe(self.diags.a, u8, "a named function needs a body; use '{ return value; }'")
+                );
                 if (f.ret) |ret| {
                     const body = self.src[arrow.end..end.end];
                     const prefix = if (ret.data == .ident and ret.data.ident == "void") "{ " else "{ return ";
                     const text = fmt.alloc_print(self.diags.a, $"{prefix}{body.trim_start()} }}");
-                    self.diags.list.items[^1].fix = Fix{ .title = "write the function body explicitly", .begin = arrow.begin, .end = end.end, .text };
+                    self.diags.list.items[^1].fix = Fix{
+                        .title = "write the function body explicitly",
+                        .begin = arrow.begin,
+                        .end = end.end,
+                        .text
+                    };
                 }
             }
         } else if (self.cur() == .l_brace) {
@@ -872,7 +924,11 @@ const Parser = struct {
 
     // not 只在同一行的 not in 里当关键字。查询的 from … in 仍由 query 处理。
     fn at_membership(self: *const Parser) bool {
-        return self.is_ident("in") or (self.is_ident("not") and !self.newline_before() and self.is_ident_at(1, "in") and !self.t[self.pos + 1].newline_before);
+        return self.is_ident("in")
+            or (self.is_ident("not")
+                and !self.newline_before()
+                and self.is_ident_at(1, "in")
+                and !self.t[self.pos + 1].newline_before);
     }
 
     fn reject_chained_comparison(self: *Parser) void {
@@ -934,11 +990,16 @@ const Parser = struct {
             }
             const op_span = self.cur_span();
             // -x ** 2：数学上是 -(x²)，这里前缀先结合会成 (-x)²，两种都可能是想要的，要写括号（同 JavaScript）
-            if (k == .star_star and lhs.data == .unary and (self.t[start].kind == .minus or self.t[start].kind == .minus_percent)) {
-                self.error_at(lhs.span, "write '(-x) ** n' or '-(x ** n)': a minus sign right before '**' is ambiguous");
+            if (k == .star_star
+                    and lhs.data == .unary
+                    and (self.t[start].kind == .minus or self.t[start].kind == .minus_percent)) {
+                self.error_at(
+                    lhs.span, "write '(-x) ** n' or '-(x ** n)': a minus sign right before '**' is ambiguous"
+                );
             }
             _ = self.advance();
-            const rhs = if (k == .question2 and self.cur() == .l_brace) self.block() else self.binary(if (right_assoc(k)) prec else prec + 1, flags);
+            const rhs = if (k == .question2 and self.cur() == .l_brace) self.block()
+                else self.binary(if (right_assoc(k)) prec else prec + 1, flags);
             lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs } });
             if (prec == prec_cmp) self.reject_chained_comparison();
         }
@@ -1049,7 +1110,12 @@ const Parser = struct {
             const at = self.t[self.pos - 1].end;
             self.report(self.cur_span(), mem.dupe(self.diags.a, u8, "expected '=>' after lambda parameters"));
             const text = if (at == self.cur_span().begin) " => " else " =>";
-            self.diags.list.items[^1].fix = Fix{ .title = "add '=>' after lambda parameters", .begin = at, .end = at, .text };
+            self.diags.list.items[^1].fix = Fix{
+                .title = "add '=>' after lambda parameters",
+                .begin = at,
+                .end = at,
+                .text
+            };
         }
         const body = if (self.cur() == .l_brace) self.block() else self.expr(0);
         return self.make(self.since(start), .{ .lambda = .{ .params = lparams, .body } });
@@ -1081,7 +1147,12 @@ const Parser = struct {
                 const is_const = self.accept(.kw_const);
                 const is_volatile = self.accept(.kw_volatile); // *const volatile T：照 Zig 的顺序
                 const elem = self.type_expr();
-                return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = false, .is_volatile } });
+                return self.make(self.since(start), .{ .ptr_type = .{
+                    .elem,
+                    .is_const,
+                    .many = false,
+                    .is_volatile
+                } });
             },
             .star_star => { // **T：词法按幂切成一个记号，在类型里是两层指针 *(*T)
                 const sp = self.cur_span();
@@ -1089,12 +1160,24 @@ const Parser = struct {
                 const is_const = self.accept(.kw_const);
                 const is_volatile = self.accept(.kw_volatile);
                 const elem = self.type_expr();
-                const inner = self.make(.{ .begin = sp.begin + 1, .end = self.since(start).end }, .{ .ptr_type = .{ .elem, .is_const, .many = false, .is_volatile } });
-                return self.make(self.since(start), .{ .ptr_type = .{ .elem = inner, .is_const = false, .many = false } });
+                const inner = self.make(.{ .begin = sp.begin + 1, .end = self.since(start).end }, .{ .ptr_type = .{
+                    .elem,
+                    .is_const,
+                    .many = false,
+                    .is_volatile
+                } });
+                return self.make(self.since(start), .{ .ptr_type = .{
+                    .elem = inner,
+                    .is_const = false,
+                    .many = false
+                } });
             },
             .question => {
                 _ = self.advance();
-                if (self.cur() == .bang) self.error_at(self.since(start), "write '!?T' (it may fail; on success there may be no value), not '?!T'");
+                if (self.cur() == .bang)
+                    self.error_at(
+                        self.since(start), "write '!?T' (it may fail; on success there may be no value), not '?!T'"
+                    );
                 const elem = self.type_expr();
                 return self.make(self.since(start), .{ .optional_type = elem });
             },
@@ -1118,7 +1201,13 @@ const Parser = struct {
                     const is_const = self.accept(.kw_const);
                     const is_volatile = self.accept(.kw_volatile);
                     const elem = self.type_expr();
-                    return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = true, .zero_end, .is_volatile } });
+                    return self.make(self.since(start), .{ .ptr_type = .{
+                        .elem,
+                        .is_const,
+                        .many = true,
+                        .zero_end,
+                        .is_volatile
+                    } });
                 }
                 if (self.cur() == .colon or self.cur() == .r_bracket) { // []T、[:0]T
                     const zero_end = self.zero_terminator();
@@ -1159,7 +1248,12 @@ const Parser = struct {
         _ = self.expect(.r_paren);
         const arg_list = call_args.to_owned_slice();
         const keep_list = keep.to_owned_slice();
-        return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = arg_list, .keep = keep_list, .has_keep } });
+        return self.make(self.since(start), .{ .builtin_call = .{
+            .name,
+            .args = arg_list,
+            .keep = keep_list,
+            .has_keep
+        } });
     }
 
     fn args(self: *Parser) []*Node {
@@ -1198,7 +1292,9 @@ const Parser = struct {
 
     // { .名字 = …、{ .名字,、{ .名字 }（同名字段的简写）或者 {}：结构体字面量（块不会这样开头）
     fn init_brace_ahead(self: *const Parser) bool {
-        const named = self.peek(1) == .dot and self.peek(2) == .identifier and (self.peek(3) == .eq or self.peek(3) == .comma or self.peek(3) == .r_brace);
+        const named = self.peek(1) == .dot
+            and self.peek(2) == .identifier
+            and (self.peek(3) == .eq or self.peek(3) == .comma or self.peek(3) == .r_brace);
         return self.cur() == .l_brace and (named or self.peek(1) == .r_brace);
     }
 
@@ -1243,34 +1339,57 @@ const Parser = struct {
                     _ = self.advance();
                     const idx = self.expr(0);
                     if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
-                        if (self.cur() == .dot2_eq) self.error_at(self.cur_span(), "slices take lo..hi (hi excluded): write lo..hi + 1 to take hi");
+                        if (self.cur() == .dot2_eq)
+                            self.error_at(
+                                self.cur_span(), "slices take lo..hi (hi excluded): write lo..hi + 1 to take hi"
+                            );
                         _ = self.advance();
                         const hi: ?*Node = if (self.cur() != .r_bracket) self.expr(0) else null;
                         _ = self.expect(.r_bracket);
-                        e = self.make(from.to(self.span_of(self.pos - 1)), .{ .slice = .{ .base = e, .lo = idx, .hi } });
+                        e = self.make(from.to(self.span_of(self.pos - 1)), .{ .slice = .{
+                            .base = e,
+                            .lo = idx,
+                            .hi
+                        } });
                     } else {
                         var more = List(*Node).init(self.a); // g[x, y]：多个下标（只给 operator[]）
                         while (self.accept(.comma) and self.cur() != .r_bracket) more.push(self.expr(0));
                         _ = self.expect(.r_bracket);
                         const m = more.to_owned_slice();
-                        e = self.make(from.to(self.span_of(self.pos - 1)), .{ .index = .{ .base = e, .index = idx, .more = m } });
+                        e = self.make(from.to(self.span_of(self.pos - 1)), .{ .index = .{
+                            .base = e,
+                            .index = idx,
+                            .more = m
+                        } });
                     }
                 },
                 .l_paren => {
                     if (self.newline_before()) return e;
                     const call_list = self.args();
-                    e = self.make(from.to(self.span_of(self.pos - 1)), .{ .call = .{ .callee = e, .args = call_list } });
+                    e = self.make(from.to(self.span_of(self.pos - 1)), .{ .call = .{
+                        .callee = e,
+                        .args = call_list
+                    } });
                     if (flags & no_init == 0 and !self.newline_before() and
-                        (self.is_ident("do") or (self.cur() == .l_brace and !self.init_brace_ahead()))) {
-                            self.error_at(self.cur_span(), "pass the callback inside parentheses, e.g. 'f(|x| => { ... })'; a lambda returns to its caller");
-                        }
+                            (self.is_ident("do") or (self.cur() == .l_brace and !self.init_brace_ahead()))) {
+                        self.error_at(
+                            self.cur_span(),
+                            "pass the callback inside parentheses, e.g. 'f(|x| => { ... })'; a lambda returns to its caller"
+                        );
+                    }
                 },
                 .l_brace => {
                     // T{ … }：只接在名字、Self、成员路径、数组类型、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
                     if (flags & no_init != 0 or self.newline_before()) return e;
                     const is_call = e.data == .call;
-                    if (!(e.data == .ident or e.data == .self_type or e.data == .field or e.data == .array_type) and !is_vector_type(e) and !(is_call and self.init_brace_ahead())) return e;
-                    if (!is_call and !self.init_brace_ahead() and !(self.peek(1) != .r_brace and self.looks_like_positional_init())) return e;
+                    if (!(e.data == .ident or e.data == .self_type or e.data == .field or e.data == .array_type)
+                            and !is_vector_type(e)
+                            and !(is_call and self.init_brace_ahead()))
+                        return e;
+                    if (!is_call
+                            and !self.init_brace_ahead()
+                            and !(self.peek(1) != .r_brace and self.looks_like_positional_init()))
+                        return e;
                     _ = self.advance();
                     const its = self.init_items();
                     e = self.make(from.to(self.span_of(self.pos - 1)), .{ .typed_init = .{ .ty = e, .items = its } });
@@ -1309,7 +1428,12 @@ const Parser = struct {
             const span = self.since(start);
             self.report(span, mem.dupe(self.diags.a, u8, "enclose the condition in parentheses"));
             const text = fmt.alloc_print(self.diags.a, $"({self.src[span.begin..span.end]})");
-            self.diags.list.items[^1].fix = Fix{ .title = "add parentheses around the condition", .begin = span.begin, .end = span.end, .text };
+            self.diags.list.items[^1].fix = Fix{
+                .title = "add parentheses around the condition",
+                .begin = span.begin,
+                .end = span.end,
+                .text
+            };
         }
         return cond;
     }
@@ -1345,7 +1469,13 @@ const Parser = struct {
             if (self.starts_capture()) else_cap = self.capture();
             otherwise = if (self.cur() == .kw_if) self.if_expr() else self.branch();
         }
-        return self.make(self.since(start), .{ .if_expr = .{ .cond, .then, .otherwise, .capture = cap, .else_capture = else_cap } });
+        return self.make(self.since(start), .{ .if_expr = .{
+            .cond,
+            .then,
+            .otherwise,
+            .capture = cap,
+            .else_capture = else_cap
+        } });
     }
 
     fn while_loop(self: *Parser, start: usize, label: []const u8) *Node {
@@ -1360,7 +1490,9 @@ const Parser = struct {
         }
         const body = self.branch();
         if (self.cur() == .kw_else) {
-            return self.unsupported(start, "'while … else' isn't part of basalt: use a function and return the result after the loop");
+            return self.unsupported(
+                start, "'while … else' isn't part of basalt: use a function and return the result after the loop"
+            );
         }
         const w = mem.create(self.a, While);
         w.* = .{ .cond, .cont, .body, .label, .capture = cap };
@@ -1441,7 +1573,8 @@ const Parser = struct {
         const right = self.accept(.r_bracket);
         if (!right) _ = self.expect(.r_paren);
         if (lo == null and hi == null) self.error_at(self.since(start), "an interval needs at least one endpoint");
-        if ((lo == null and !left) or (hi == null and right)) self.error_at(self.since(start), "an unbounded endpoint must be open");
+        if ((lo == null and !left) or (hi == null and right))
+            self.error_at(self.since(start), "an unbounded endpoint must be open");
         const range = ast.Range{ .lo, .hi, .open_left = left, .inclusive = right };
         return self.make(self.since(start), if (pattern) .{ .switch_range = range } else .{ .range = range });
     }
@@ -1457,7 +1590,10 @@ const Parser = struct {
         if (self.interval_ahead()) return self.interval(false);
         const lo = self.expr(flags);
         if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
-            self.error_at(self.cur_span(), "write the range with brackets: '[lo..hi)' leaves hi out, '[lo..hi]' takes it, '[lo..)' has no end");
+            self.error_at(
+                self.cur_span(),
+                "write the range with brackets: '[lo..hi)' leaves hi out, '[lo..hi]' takes it, '[lo..)' has no end"
+            );
             _ = self.advance();
             if (self.cur() != .comma and self.cur() != .l_brace and self.cur() != .r_paren) _ = self.expr(flags);
         }
@@ -1469,7 +1605,9 @@ const Parser = struct {
         if (self.is_ident("in") or self.cur() == .u_in) {
             if (self.cur() == .u_in) _ = self.advance() else self.keyword();
             if (self.interval_ahead()) return self.interval(true);
-            self.error_at(self.cur_span(), "'in' in a switch prong takes an interval: 'in [lo..hi]', 'in [lo..hi)', 'in (..hi)'");
+            self.error_at(
+                self.cur_span(), "'in' in a switch prong takes an interval: 'in [lo..hi]', 'in [lo..hi)', 'in (..hi)'"
+            );
         } else if (self.interval_ahead()) {
             self.error_at(self.cur_span(), "write 'in' before an interval in a switch prong: 'in [lo..hi] =>'");
             return self.interval(true);
@@ -1515,10 +1653,18 @@ const Parser = struct {
         }
         const body = self.block();
         if (self.cur() == .kw_else) {
-            return self.unsupported(start, "'for … else' isn't part of basalt: use a function and return the result after the loop");
+            return self.unsupported(
+                start, "'for … else' isn't part of basalt: use a function and return the result after the loop"
+            );
         }
         const f = mem.create(self.a, For);
-        f.* = .{ .operands = operands.to_owned_slice(), .captures = caps.to_owned_slice(), .body, .label, .comptime_source };
+        f.* = .{
+            .operands = operands.to_owned_slice(),
+            .captures = caps.to_owned_slice(),
+            .body,
+            .label,
+            .comptime_source
+        };
         return self.make(self.since(start), .{ .for_loop = f });
     }
 
@@ -1554,12 +1700,17 @@ const Parser = struct {
         const s = self.cur_span();
         switch (self.cur()) {
             .identifier => {
-                if (self.is_ident("inline") and self.peek(1) == .kw_while) return self.unsupported(start, "'inline while' isn't part of basalt: use 'while'");
-                if (self.is_ident("inline") and self.peek(1) == .kw_for) return self.unsupported(start, "'inline for' isn't part of basalt: iterate over the reflection result directly");
+                if (self.is_ident("inline") and self.peek(1) == .kw_while)
+                    return self.unsupported(start, "'inline while' isn't part of basalt: use 'while'");
+                if (self.is_ident("inline") and self.peek(1) == .kw_for)
+                    return self.unsupported(
+                        start, "'inline for' isn't part of basalt: iterate over the reflection result directly"
+                    );
                 if (self.is_ident("f16")) self.needs.half_float = true;
                 // 标签只用于循环和 switch。
                 const k2 = self.peek(2);
-                if (self.peek(1) == .colon and (k2 == .l_brace or k2 == .kw_while or k2 == .kw_for or k2 == .kw_switch)) {
+                if (self.peek(1) == .colon
+                        and (k2 == .l_brace or k2 == .kw_while or k2 == .kw_for or k2 == .kw_switch)) {
                     const label = self.cur_text();
                     _ = self.advance();
                     _ = self.advance();
@@ -1670,7 +1821,10 @@ const Parser = struct {
             .kw_enum => return self.container_type(.enum_, false),
             .kw_union => return self.container_type(.union_, false),
             .kw_interface => return self.interface_type(),
-            .kw_opaque => return self.unsupported(start, "'opaque' types aren't part of basalt: a C handle is '*anyopaque' (or the type C headers bring in); your own type is a struct"),
+            .kw_opaque => return self.unsupported(
+                start,
+                "'opaque' types aren't part of basalt: a C handle is '*anyopaque' (or the type C headers bring in); your own type is a struct"
+            ),
             .kw_error => {
                 _ = self.advance();
                 if (self.accept(.dot)) { // error.name
@@ -1679,7 +1833,9 @@ const Parser = struct {
                     return self.make(self.since(start), .{ .error_lit = name });
                 }
                 // error { a, b }：错误集删了，错误随写随有
-                return self.unsupported(start, "error sets are gone: just 'return error.name;' and write the return type as '!T'");
+                return self.unsupported(
+                    start, "error sets are gone: just 'return error.name;' and write the return type as '!T'"
+                );
             },
             .kw_distinct => {
                 _ = self.advance();
@@ -1697,7 +1853,9 @@ const Parser = struct {
             .kw_if => return self.if_expr(),
             .kw_while => return self.while_loop(start, ""),
             .kw_for => return self.for_loop(start, ""),
-            .l_brace => return self.reject_block(start, "standalone blocks are not supported; move the statements into the enclosing body or a function"),
+            .l_brace => return self.reject_block(
+                start, "standalone blocks are not supported; move the statements into the enclosing body or a function"
+            ),
             .kw_return => {
                 _ = self.advance();
                 const v: ?*Node = if (self.can_start_expr()) self.expr(flags) else null;
@@ -1708,7 +1866,10 @@ const Parser = struct {
                 var label: []const u8 = "";
                 if (self.accept(.colon)) label = self.expect_ident(null);
                 if (self.can_start_expr()) {
-                    self.error_at(self.cur_span(), "'break' cannot carry a value; assign before leaving the loop or use 'return' in a function");
+                    self.error_at(
+                        self.cur_span(),
+                        "'break' cannot carry a value; assign before leaving the loop or use 'return' in a function"
+                    );
                     _ = self.expr(flags);
                 }
                 return self.make(self.since(start), .{ .break_expr = label });
@@ -1780,9 +1941,11 @@ const Parser = struct {
         _ = self.advance(); // struct / enum / union
         var tag: ?*Node = null;
         var tag_enum = false;
-        if (packed and self.cur() != .l_paren) self.error_at(self.cur_span(), "a packed struct names its backing integer: 'packed struct(u8)'");
+        if (packed and self.cur() != .l_paren)
+            self.error_at(self.cur_span(), "a packed struct names its backing integer: 'packed struct(u8)'");
         if (self.cur() == .l_paren) {
-            if (kind == .struct_ and !packed) self.error_at(self.cur_span(), "only a 'packed struct(u8)' takes a backing integer");
+            if (kind == .struct_ and !packed)
+                self.error_at(self.cur_span(), "only a 'packed struct(u8)' takes a backing integer");
             _ = self.advance();
             if (kind == .union_ and self.accept(.kw_enum)) {
                 tag_enum = true;
@@ -1808,7 +1971,8 @@ const Parser = struct {
             } else if (k == .kw_const or k == .kw_var) {
                 if (self.var_decl(s, is_pub, at, true)) |d| decls.push(d);
             } else if (k == .kw_comptime and self.peek(1) == .l_brace) { // comptime { … }：类型（泛型的每个实例）解析完以后编译期跑一次
-                if (at.len > 0) self.error_at(at[0].span, "attributes go on declarations and loops, not on a 'comptime' block");
+                if (at.len > 0)
+                    self.error_at(at[0].span, "attributes go on declarations and loops, not on a 'comptime' block");
                 if (is_pub) self.error_at(self.cur_span(), "a 'comptime' block isn't a declaration: it takes no 'pub'");
                 _ = self.advance();
                 const b = self.block();
@@ -1831,7 +1995,8 @@ const Parser = struct {
                 fields.push(f);
                 if (!self.accept(.comma) and self.cur() != .r_brace) _ = self.expect(.comma);
             } else {
-                _ = self.error_expected(if (kind == .struct_) "a field, method or constant" else "a member, method or constant");
+                _ = self.error_expected(if (kind == .struct_) "a field, method or constant"
+                    else "a member, method or constant");
             }
             if (self.silenced) self.recover_stmt();
             if (self.pos == s) _ = self.advance(); // 一个记号都没吃：跳过它
@@ -1839,7 +2004,14 @@ const Parser = struct {
         _ = self.expect(.r_brace);
         const fs = fields.to_owned_slice();
         const ds = decls.to_owned_slice();
-        return self.make(self.since(start), .{ .container_type = .{ .kind, .tag, .tag_enum, .fields = fs, .decls = ds, .packed } });
+        return self.make(self.since(start), .{ .container_type = .{
+            .kind,
+            .tag,
+            .tag_enum,
+            .fields = fs,
+            .decls = ds,
+            .packed
+        } });
     }
 
     // switch (x) { 值, in [a..b] => |捕获| where (守卫) 体, else => 体 }
@@ -1896,7 +2068,11 @@ const Parser = struct {
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_brace);
-        return self.make(self.since(start), .{ .switch_expr = .{ .operand, .prongs = prongs.to_owned_slice(), .label } });
+        return self.make(self.since(start), .{ .switch_expr = .{
+            .operand,
+            .prongs = prongs.to_owned_slice(),
+            .label
+        } });
     }
 };
 

@@ -15,6 +15,8 @@ import os
 import re
 import sys
 
+import bsl_fmt
+
 HEADERS = ["Types.h", "Core.h", "Comdat.h", "DebugInfo.h", "Target.h", "TargetMachine.h", "Analysis.h", "BitWriter.h", "BitReader.h", "Linker.h",
            "Error.h", "Support.h", "Transforms/PassBuilder.h", "Orc.h", "LLJIT.h"]  # Orc / LLJIT：测试里直接跑生成的函数
 KEYWORDS = set("and as break catch comptime const continue distinct else enum error export extern "
@@ -338,7 +340,8 @@ def main():
     dst = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "selfhost", "llvm", "llvm.bsl")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w", encoding="utf-8", newline="\n") as f:
-        f.write(re.sub(r"\n{3,}", "\n\n", "\n".join(out)) + "\n")  # 段之间只空一行（同 basalt fmt）
+        f.write("\n".join(out) + "\n")
+    bsl_fmt.fmt(dst)
     # Linux 上 libbasalt.so 静态链 LLVM：绑定用到的这些要整个链进来、露出去（CMakeLists.txt 读它，每个加 --undefined；版本脚本露出 LLVM*）
     syms = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "native", "llvm_c_symbols.txt")
     with open(syms, "w", encoding="utf-8", newline="\n") as f:

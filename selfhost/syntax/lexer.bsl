@@ -261,7 +261,9 @@ test "关键字表按字节排好（keyword_kind 按首字节分段找），每�
         if (i > 0) try #expect(mem.less(keywords[i - 1].text, k.text));
         try #expect(keyword_kind(k.text) == k.kind);
     }
-    try #expect(keyword_kind("iff") == .identifier and keyword_kind("a") == .identifier and keyword_kind("zzz") == .identifier);
+    try #expect(keyword_kind("iff") == .identifier
+        and keyword_kind("a") == .identifier
+        and keyword_kind("zzz") == .identifier);
 }
 
 const Mode = enum(u8) {
@@ -320,14 +322,16 @@ const Lexer = struct {
         while (self.pos < len) {
             const before = self.pos;
             const mode = self.top().mode;
-            if (mode == .istring or mode == .istring_ml) (self.istring_text(mode == .istring_ml)) else self.code_token();
+            if (mode == .istring or mode == .istring_ml) (self.istring_text(mode == .istring_ml))
+            else self.code_token();
             if (self.pos == before and self.top().mode == mode and self.pos < len) {
                 self.error_text("L001", self.pos, self.pos + 1, "lexer made no progress"); // 词法器的 bug：保底前进
                 self.pos += 1;
             }
         }
         if (self.modes.items.len > 1) {
-            if (self.top().mode == .istring_ml) (self.emit(.istring_end, self.pos, self.pos)) else self.error_text("L004", self.pos, self.pos, "unterminated interpolated string at end of file");
+            if (self.top().mode == .istring_ml) (self.emit(.istring_end, self.pos, self.pos))
+            else self.error_text("L004", self.pos, self.pos, "unterminated interpolated string at end of file");
         }
         self.newline_before = true;
         self.emit(.eof, self.pos, self.pos);
@@ -363,7 +367,10 @@ const Lexer = struct {
     }
 
     fn push_mode(self: *Lexer, m: Mode) void {
-        if (self.modes.items.len >= 64) { self.error_text("L010", self.pos, self.pos + 1, "interpolated strings nested too deeply"); return; }
+        if (self.modes.items.len >= 64) {
+            self.error_text("L010", self.pos, self.pos + 1, "interpolated strings nested too deeply");
+            return;
+        }
         self.modes.push(self.a, .{ .mode = m });
     }
 
@@ -410,7 +417,10 @@ const Lexer = struct {
                 }
                 const closed: u32 = if (self.peek(i) == '}') 1 else 0;
                 if (closed == 0 or digits == 0 or digits > 6 or cp > 0x10FFFF or (cp >= 0xD800 and cp < 0xE000)) {
-                    self.error_text("L005", start, self.pos + i + closed, "invalid \\u{...} escape: 1-6 hex digits, a valid code point");
+                    self.error_text(
+                        "L005", start, self.pos + i + closed,
+                        "invalid \\u{...} escape: 1-6 hex digits, a valid code point"
+                    );
                     self.pos += i + closed;
                     return false;
                 }
@@ -420,7 +430,9 @@ const Lexer = struct {
             else => {
                 const shown: u8 = if (c != 0) c else ' ';
                 const one = [_]u8{shown};
-                self.error_at("L005", start, start + 2, fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'"));
+                self.error_at(
+                    "L005", start, start + 2, fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'")
+                );
                 self.pos += if (c != 0) 2 else 1;
                 return false;
             },
@@ -487,12 +499,17 @@ const Lexer = struct {
         if (self.pos < n and is_ident_char(s[self.pos])) {
             const bad = self.pos;
             while (self.pos < n and is_ident_char(s[self.pos])) self.pos += 1;
-            self.error_text("L003", bad, self.pos, "invalid character in number literal (no unit suffixes like 16px; write 16 or .em(1))");
+            self.error_text(
+                "L003", bad, self.pos,
+                "invalid character in number literal (no unit suffixes like 16px; write 16 or .em(1))"
+            );
             self.emit(.invalid, start, self.pos);
             return;
         }
         if (!ok) {
-            self.error_text("L003", start, self.pos, "malformed number literal ('_' only between digits, digits after the prefix)");
+            self.error_text(
+                "L003", start, self.pos, "malformed number literal ('_' only between digits, digits after the prefix)"
+            );
             self.emit(.invalid, start, self.pos);
             return;
         }
@@ -520,7 +537,9 @@ const Lexer = struct {
         }
         self.pos += 1;
         if (count != 1) {
-            self.error_text("L004", start, self.pos, "a character literal holds exactly one code point; use \"...\" for strings");
+            self.error_text(
+                "L004", start, self.pos, "a character literal holds exactly one code point; use \"...\" for strings"
+            );
             self.emit(.invalid, start, self.pos);
             return;
         }
@@ -539,7 +558,9 @@ const Lexer = struct {
             }
         }
         if (self.peek(0) != '"') {
-            self.error_text("L004", start, self.pos, "unterminated string literal (strings cannot span lines; use \\\\ lines)");
+            self.error_text(
+                "L004", start, self.pos, "unterminated string literal (strings cannot span lines; use \\\\ lines)"
+            );
             self.emit(.invalid, start, self.pos);
             return;
         }
@@ -576,7 +597,10 @@ const Lexer = struct {
                     continue;
                 }
                 if (c == '}') {
-                    self.error_text("L006", self.pos, self.pos + 1, "unmatched '}' in interpolated string; write '}}' for a literal brace");
+                    self.error_text(
+                        "L006", self.pos, self.pos + 1,
+                        "unmatched '}' in interpolated string; write '}}' for a literal brace"
+                    );
                     self.pos += 1;
                     continue;
                 }
@@ -604,7 +628,10 @@ const Lexer = struct {
         self.pos += 1;
         if (!is_ident_start(self.peek(0))) {
             const p = [_]u8{prefix};
-            self.error_at("L002", start, start + 1, fmt.alloc_print(self.diags.a, $"'{p[0..]}' must be followed directly by a name"));
+            self.error_at(
+                "L002", start, start + 1,
+                fmt.alloc_print(self.diags.a, $"'{p[0..]}' must be followed directly by a name")
+            );
             self.emit(.invalid, start, self.pos);
             return;
         }
@@ -620,7 +647,9 @@ const Lexer = struct {
                 self.pos += 1;
             } else if (c == '\n' or (c == '\r' and self.peek(1) == '\n')) {
                 if (in_hole) {
-                    self.error_text("L006", self.pos, self.pos, "unterminated '{' in interpolated string (holes cannot span lines)");
+                    self.error_text(
+                        "L006", self.pos, self.pos, "unterminated '{' in interpolated string (holes cannot span lines)"
+                    );
                     self.reset_to_code();
                     return;
                 }
@@ -630,7 +659,9 @@ const Lexer = struct {
                 self.error_text("L001", self.pos, self.pos + 1, "lone carriage return; use LF or CRLF line endings");
                 self.pos += 1;
             } else if (c == '\t') {
-                self.error_text("L001", self.pos, self.pos + 1, "tab characters are only allowed in comments and strings");
+                self.error_text(
+                    "L001", self.pos, self.pos + 1, "tab characters are only allowed in comments and strings"
+                );
                 self.pos += 1;
             } else if (c == '/' and self.peek(1) == '/') {
                 // 注释不出记号。单独一行的 //* 开一个块注释，到配对的单独一行的 *// 为止（能嵌套）；别的 // 到行尾
@@ -639,10 +670,17 @@ const Lexer = struct {
                 while (bol > 0 and self.s[bol - 1] != '\n') bol -= 1;
                 if (block_mark(self.s, bol) == .open) {
                     const end = block_comment_end(self.s, bol);
-                    if (end == null) (self.error_text("L011", start, start + 3, "unterminated block comment: '//*' without a matching '*//' line (block comments nest)"));
+                    if (end == null)
+                        (self.error_text(
+                            "L011", start, start + 3,
+                            "unterminated block comment: '//*' without a matching '*//' line (block comments nest)"
+                        ));
                     self.pos = end ?? self.len();
                     if (in_hole) {
-                        self.error_text("L006", start, start + 3, "unterminated '{' in interpolated string (holes cannot span lines)");
+                        self.error_text(
+                            "L006", start, start + 3,
+                            "unterminated '{' in interpolated string (holes cannot span lines)"
+                        );
                         self.reset_to_code();
                         return;
                     }
@@ -672,19 +710,45 @@ const Lexer = struct {
             ';' => Op.of(1, .semicolon),
             ':' => Op.of(1, .colon),
             '~' => if (c1 == '>') Op.of(2, .tilde_gt) else Op.of(1, .tilde),
-            '.' => if (c1 == '.' and c2 == '.') Op.of(3, .dot3) else if (c1 == '.' and c2 == '=') Op.of(3, .dot2_eq) else if (c1 == '.') Op.of(2, .dot2) else if (c1 == '*') Op.of(2, .dot_star) else if (c1 == '!') Op.of(2, .dot_bang) else if (c1 == '{') Op.of(2, .dot_brace) else Op.of(1, .dot),
-            '?' => if (c1 == '.' and c2 != '.') Op.of(2, .question_dot) else if (c1 == '?') Op.of(2, .question2) else Op.of(1, .question), // ??：没有值时（表达式里）、两层可空（类型里）
+            '.' => if (c1 == '.' and c2 == '.') Op.of(3, .dot3)
+                else if (c1 == '.' and c2 == '=') Op.of(3, .dot2_eq)
+                else if (c1 == '.') Op.of(2, .dot2)
+                else if (c1 == '*') Op.of(2, .dot_star)
+                else if (c1 == '!') Op.of(2, .dot_bang)
+                else if (c1 == '{') Op.of(2, .dot_brace)
+                else Op.of(1, .dot),
+            '?' => if (c1 == '.' and c2 != '.') Op.of(2, .question_dot)
+                else if (c1 == '?') Op.of(2, .question2)
+                else Op.of(1, .question), // ??：没有值时（表达式里）、两层可空（类型里）
             '=' => if (c1 == '=') Op.of(2, .eq_eq) else if (c1 == '>') Op.of(2, .fat_arrow) else Op.of(1, .eq),
             '!' => if (c1 == '=') Op.of(2, .bang_eq) else Op.of(1, .bang),
-            '<' => if (c1 == '<' and c2 == '|' and c3 == '=') Op.of(4, .shl_pipe_eq) else if (c1 == '<' and c2 == '|') Op.of(3, .shl_pipe) else if (c1 == '<' and c2 == '=') Op.of(3, .shl_eq) else if (c1 == '<') Op.of(2, .shl) else if (c1 == '=') Op.of(2, .lt_eq) else if (c1 == '|' and c2 == '>') Op.of(3, .lt_pipe_gt) else if (c1 == '|') Op.of(2, .lt_pipe) else if (c1 == '>') Op.of(2, .lt_gt) else if (c1 == '+' and c2 == '>') Op.of(3, .lt_plus_gt) else if (c1 == '*' and c2 == '>') Op.of(3, .lt_star_gt) else Op.of(1, .lt),
-            '>' => if (c1 == '>' and c2 == '=') Op.of(3, .shr_eq) else if (c1 == '>') Op.of(2, .shr) else if (c1 == '=') Op.of(2, .gt_eq) else Op.of(1, .gt),
-            '+' => if (c1 == '+') Op.of(2, .plus_plus) else arith(c1, c2, .plus, .plus_percent, .plus_pipe, .plus_eq, .plus_percent_eq, .plus_pipe_eq),
+            '<' => if (c1 == '<' and c2 == '|' and c3 == '=') Op.of(4, .shl_pipe_eq)
+                else if (c1 == '<' and c2 == '|') Op.of(3, .shl_pipe)
+                else if (c1 == '<' and c2 == '=') Op.of(3, .shl_eq)
+                else if (c1 == '<') Op.of(2, .shl)
+                else if (c1 == '=') Op.of(2, .lt_eq)
+                else if (c1 == '|' and c2 == '>') Op.of(3, .lt_pipe_gt)
+                else if (c1 == '|') Op.of(2, .lt_pipe)
+                else if (c1 == '>') Op.of(2, .lt_gt)
+                else if (c1 == '+' and c2 == '>') Op.of(3, .lt_plus_gt)
+                else if (c1 == '*' and c2 == '>') Op.of(3, .lt_star_gt)
+                else Op.of(1, .lt),
+            '>' => if (c1 == '>' and c2 == '=') Op.of(3, .shr_eq)
+                else if (c1 == '>') Op.of(2, .shr)
+                else if (c1 == '=') Op.of(2, .gt_eq)
+                else Op.of(1, .gt),
+            '+' => if (c1 == '+') Op.of(2, .plus_plus)
+                else arith(c1, c2, .plus, .plus_percent, .plus_pipe, .plus_eq, .plus_percent_eq, .plus_pipe_eq),
             '-' => arith(c1, c2, .minus, .minus_percent, .minus_pipe, .minus_eq, .minus_percent_eq, .minus_pipe_eq),
-            '*' => if (c1 == '*') Op.of(2, .star_star) else arith(c1, c2, .star, .star_percent, .star_pipe, .star_eq, .star_percent_eq, .star_pipe_eq), // **：幂；类型里的 **T 解析时拆成两层
+            '*' => if (c1 == '*') Op.of(2, .star_star)
+                else arith(c1, c2, .star, .star_percent, .star_pipe, .star_eq, .star_percent_eq, .star_pipe_eq), // **：幂；类型里的 **T 解析时拆成两层
             '/' => if (c1 == '=') Op.of(2, .slash_eq) else Op.of(1, .slash),
             '%' => if (c1 == '=') Op.of(2, .percent_eq) else Op.of(1, .percent),
             '&' => if (c1 == '=') Op.of(2, .amp_eq) else Op.of(1, .amp),
-            '|' => if (c1 == '=' and c2 != '>') Op.of(2, .pipe_eq) else if (c1 == '|') Op.of(2, .pipe2) else if (c1 == '>') Op.of(2, .pipe_gt) else Op.of(1, .pipe),
+            '|' => if (c1 == '=' and c2 != '>') Op.of(2, .pipe_eq)
+                else if (c1 == '|') Op.of(2, .pipe2)
+                else if (c1 == '>') Op.of(2, .pipe_gt)
+                else Op.of(1, .pipe),
             '^' => if (c1 == '=') Op.of(2, .caret_eq) else Op.of(1, .caret),
             else => self.unicode_op(),
         };
@@ -801,7 +865,13 @@ const Lexer = struct {
                 if (m == 0) break;
                 end += m;
             }
-            self.error_at("L001", start, end, fmt.alloc_print(self.diags.a, $"unexpected character U+{first:04X} '{self.s[start..end]}' (identifiers are ASCII; Chinese goes in comments and strings)"));
+            self.error_at(
+                "L001", start, end,
+                fmt.alloc_print(
+                    self.diags.a,
+                    $"unexpected character U+{first:04X} '{self.s[start..end]}' (identifiers are ASCII; Chinese goes in comments and strings)"
+                )
+            );
             self.pos = end;
             self.emit(.invalid, start, end);
             return;

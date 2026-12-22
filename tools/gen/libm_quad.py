@@ -7,6 +7,8 @@ from pathlib import Path
 
 import mpmath
 
+import bsl_fmt
+
 OUT = Path(__file__).resolve().parents[2] / "std" / "crt" / "libm" / "quad_tables.bsl"
 mpmath.mp.prec = 600
 
@@ -167,6 +169,7 @@ def main():
     out.append("};")
     out.append("")
     OUT.write_text("\n".join(out), encoding="utf-8", newline="\n")
+    bsl_fmt.fmt(OUT)
     print(f"{OUT}: {len(out)} lines")
 
 

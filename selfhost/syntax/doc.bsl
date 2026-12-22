@@ -83,7 +83,10 @@ pub const DocComment = struct {
         return out.to_owned_slice(a);
     }
 
-    fn list(self: *const DocComment, a: mem.Allocator, out: *RawList(u8), tag: []const u8, title: []const u8, prefix: []const u8) void {
+    fn list(
+        self: *const DocComment, a: mem.Allocator, out: *RawList(u8), tag: []const u8, title: []const u8,
+        prefix: []const u8
+    ) void {
         var s: RawList(u8) = .{};
         for t in self.tags {
             if (!(t.tag == tag)) continue;
@@ -429,7 +432,8 @@ pub fn module_doc(a: mem.Allocator, f: *const LineIndex) ?DocComment {
     }
     if (last != 0 and l <= n and l == last + 1) { // 最后一段紧贴着代码：不是 import 就是那个声明的
         const code = f.line_text(l).trim();
-        if (!code.starts_with("import ") and !code.starts_with("pub import ") and !code.starts_with("auto import ")) last = before;
+        if (!code.starts_with("import ") and !code.starts_with("pub import ") and !code.starts_with("auto import "))
+            last = before;
     }
     if (last == 0) return null;
     return group_above(a, f, last + 1);
@@ -498,7 +502,8 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     try #expect(d.first("see").!.name == "Rect.area");
     try #expect(f.line_of(d.param("w").!.span.begin) == 17);
     const md = d.markdown(a);
-    try #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null and md.index_of("- `error.overflow` — 太大了") != null);
+    try #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null
+        and md.index_of("- `error.overflow` — 太大了") != null);
     const p = doc_before(a, &f, find(text, "fn perimeter")) ?? unreachable;
     try #expect(p.summary == "算周长。" and p.param("w").!.text.starts_with("宽"));
     try #expect(text[p.span.begin..p.span.end].trim().starts_with("//*"));
@@ -525,8 +530,12 @@ test "文档注释：行首的 @词 只有认识的和像拼错了的算标签�
     try #expect(d.tags.len == 3 and d.tags[1].tag == "parm" and d.tags[2].tag == "Throws");
     try #expect(d.param("path").!.text.index_of("@derive") != null);
     try #expect(text[d.span.begin..d.span.end].starts_with("//*\n读文件"));
-    try #expect(suggest_doc_tag("parm") == "param" and suggest_doc_tag("Throws") == "error" and suggest_doc_tag("retrun") == "return");
-    try #expect(suggest_doc_tag("derive").len == 0 and suggest_doc_tag("todo").len == 0 and suggest_doc_tag("param").len == 0);
+    try #expect(suggest_doc_tag("parm") == "param"
+        and suggest_doc_tag("Throws") == "error"
+        and suggest_doc_tag("retrun") == "return");
+    try #expect(suggest_doc_tag("derive").len == 0
+        and suggest_doc_tag("todo").len == 0
+        and suggest_doc_tag("param").len == 0);
     const m = module_doc(a, &f) ?? unreachable;
     try #expect(m.summary == "版权\n模块说明");
 }

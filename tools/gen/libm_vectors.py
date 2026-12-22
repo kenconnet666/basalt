@@ -10,6 +10,8 @@ from pathlib import Path
 
 import mpmath
 
+import bsl_fmt
+
 OUT = Path(__file__).resolve().parents[2] / "std" / "crt" / "libm" / "vectors.bsl"
 
 
@@ -419,6 +421,7 @@ def main():
             out.append("")
     f128_vectors(rng, out)  # 接在后面：前面的随机数序列不变，f64 / f32 的向量照旧
     OUT.write_text("\n".join(out), encoding="utf-8", newline="\n")
+    bsl_fmt.fmt(OUT)
     print(f"{OUT}: {sum(1 for l in out if l.startswith('    .'))} vectors")
 
 

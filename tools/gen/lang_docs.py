@@ -12,6 +12,8 @@ import pathlib
 import re
 import sys
 
+import bsl_fmt
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DOC = ROOT / 'docs' / 'syntax.md'
 OUT = ROOT / 'selfhost' / 'ide' / 'lang_docs.bsl'
@@ -91,11 +93,12 @@ def main():
     text, missing = generate()
     if '--check' in sys.argv:
         old = OUT.read_text(encoding='utf-8') if OUT.exists() else ''
-        if old != text:
+        if ''.join(old.split()) != ''.join(text.split()):  # 换行、空格归 basalt fmt 管，只比内容
             print('selfhost/ide/lang_docs.bsl is out of date: run python tools/gen/lang_docs.py')
             sys.exit(1)
         return
     OUT.write_bytes(text.encode('utf-8'))
+    bsl_fmt.fmt(OUT)
     print(f'wrote {OUT.relative_to(ROOT)}; not in the docs: {len(missing)}', ' '.join(missing[:40]))
 
 

@@ -18,6 +18,8 @@ import os
 import re
 import sys
 
+import bsl_fmt
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, 'std', 'lsp', 'protocol.bsl')
 # 和 LSP 覆盖检查读取同一份关键字表，避免退回旧 C++ 词法器的保留字。
@@ -359,12 +361,10 @@ def main():
     model = json.load(open(path, encoding='utf-8'))
     g = Gen(model)
     text = g.emit()
-    # 跳过的项（只有文档注释、没生成声明）会留下连着的空行：收成一个，和 basalt fmt 的输出一样
-    while '\n\n\n' in text:
-        text = text.replace('\n\n\n', '\n\n')
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
         f.write(text)
+    bsl_fmt.fmt(OUT)
     print('wrote %s: %d lines, %d structures, %d enums, %d aliases, %d generated types' %
           (os.path.relpath(OUT, ROOT), text.count('\n'), len(model['structures']), len(model['enumerations']), len(model['typeAliases']), len(g.extra)))
     if g.bad_keys:

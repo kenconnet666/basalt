@@ -8,7 +8,7 @@
   方法链（两个以上的调用）             头和第一个调用留在原行，后面每个 .方法(…) 一行
   if (…) a else b                      else 前面换行（语句的 else 和 if 对齐）
   if / while / for (…) 一句            那一句换到下一行
-  and / or、两边都长的比较             在它前面换行
+  and / or、两边都长的比较和 catch     在它前面换行
   参数、字段、元素的列表               一项一行；没有字段名、lambda、{ … } 的排满再换行；最后一项是块或 .{ … } 时括号贴着走，不多缩一层
 短的行不合并：写的人特意分开的照旧。拆不动的（长字符串）随它。
 
@@ -33,6 +33,7 @@ const Role = enum(u8) {
     capture_open, // |x| 的第一个 |
     capture_close, // |x| 的第二个 |
     capture_comma, // |a, b| 里的逗号
+    pattern_comma, // switch 分支 .a, .b => 里的逗号
     type_close, // []T、[N]T、[*]T 的 ]：后面紧贴元素类型
     index, // 下标、切片的 [：前面不留空格
     cond_open, // if / while 条件的 (
@@ -248,11 +249,12 @@ const Formatter = struct {
         if (self.out.items.len == 1) self.out.clear(); // 空文件还是空的
     }
 
-    // if (…) { 的条件：里面换行时多缩一层
+    // if (…) 的条件里换行时，后面是 { 或者后半句另起一行的，多缩一层：和语句块、后半句分得开
     fn cond_pad(self: *const Formatter, open: usize) u32 {
         if (self.role[open] != .cond_open) return 0;
         const next = self.after_head(open);
-        return if (next < self.t.len and self.kind(next) == .l_brace) 4 else 0;
+        if (next >= self.t.len) return 0;
+        return if (self.kind(next) == .l_brace or self.brk[next] or self.t[next].newline_before) 4 else 0;
     }
 
     // if / while 的条件（开括号在 open）和后面的捕获、: (…) 都过去以后的第一个记号
@@ -346,21 +348,16 @@ const Formatter = struct {
         // 已经拆开的列表里的一行：一项一行
         if (home != none32 and !self.is_block[home]) {
             if (self.break_items(lo, last, home, false)) return true;
+            if (self.break_patterns(lo, last, home)) return true;
         }
         if (self.break_level(lo, last, home)) return true;
         if (self.open_widest(lo, last, home)) return true;
-        // 到行尾还没关的括号：里面的几项各占一行
-        i = lo;
-        while (i <= last) : (i = self.after(i)) {
-            if (self.outer[i] == home
-                    and is_open(self.kind(i))
-                    and !self.is_block[i]
-                    and self.pair[i] != none32
-                    and i < last) {
-                if (self.split(i + 1, last)) {
-                    if (self.brk[i + 1]) _ = self.break_at(self.pair[i]);
-                    return true;
-                }
+        // 到行尾还没关的括号（写的人在里面换过行）：先拆最里面的
+        i = last;
+        while (i > lo) {
+            i -= 1;
+            if (is_open(self.kind(i)) and !self.is_block[i] and self.pair[i] != none32 and self.pair[i] > last as u32) {
+                if (self.split(i + 1, last)) return true;
             }
         }
         return self.break_operators(lo, last, home);
@@ -389,7 +386,7 @@ const Formatter = struct {
         }
         if (self.break_level(open + 1, close - 1, open as u32)) return true;
         if (self.open_widest(open + 1, close - 1, open as u32)
-            or self.break_operators(open + 1, close - 1, open as u32))
+                or self.break_operators(open + 1, close - 1, open as u32))
             return true;
         if (self.kind(open) == .l_paren or self.stop[close] - self.pos[open] < 40) return false;
         _ = self.break_at(open + 1); // T{ .x = 长的 }：里面拆不动，另起一行
@@ -405,9 +402,9 @@ const Formatter = struct {
             var i = first;
             while (i <= last) : (i = self.after(i)) {
                 if (self.outer[i] != home
-                    or !is_open(self.kind(i))
-                    or self.pair[i] > last as u32
-                    or self.role[i] == .index)
+                        or !is_open(self.kind(i))
+                        or self.pair[i] > last as u32
+                        or self.role[i] == .index)
                     continue;
                 const w = self.stop[self.pair[i]] - self.pos[i];
                 if (w <= width or w >= limit) continue;
@@ -446,9 +443,12 @@ const Formatter = struct {
         return n;
     }
 
-    // 这一层分隔几项的逗号（|a, b| 里的不算）
+    // 这一层分隔几项的逗号（|a, b| 里的、switch 分支并列的模式之间的不算）
     fn comma_at(self: *const Formatter, i: usize, home: u32) bool {
-        return self.outer[i] == home and self.kind(i) == .comma and self.role[i] != .capture_comma;
+        return self.outer[i] == home
+            and self.kind(i) == .comma
+            and self.role[i] != .capture_comma
+            and self.role[i] != .pattern_comma;
     }
 
     // 一项一行；都是简单的（没有字段名、lambda、{ … }）时排满再换行。fresh：刚拆开的括号，第一项也另起一行
@@ -485,13 +485,35 @@ const Formatter = struct {
         return hit;
     }
 
+    // switch 的一个分支：并列的模式排满再换行
+    fn break_patterns(self: *Formatter, first: usize, last: usize, home: u32) bool {
+        var hit = false;
+        var bol = self.pos[first] as usize;
+        while (bol > 0 and self.out.items[bol - 1] != '\n') bol -= 1;
+        const start = self.indent_of(bol);
+        var from = bol + start; // 现在这行的内容从哪开始
+        var item = first; // 现在这个模式
+        var i = first;
+        while (i <= last) : (i = self.after(i)) {
+            const ends = self.outer[i] == home and (self.role[i] == .pattern_comma or self.kind(i) == .fat_arrow);
+            if (!ends) continue;
+            if (item != first and start + columns(self.out.items[from..self.stop[i]]) > max_width) {
+                hit = self.break_at(item) or hit;
+                from = self.pos[item];
+            }
+            if (self.kind(i) == .fat_arrow) break;
+            item = self.after(i);
+        }
+        return hit;
+    }
+
     fn indent_of(self: *const Formatter, bol: usize) usize {
         var n: usize = 0;
         while (self.out.items[bol + n] == ' ') n += 1;
         return n;
     }
 
-    // 这一层的表达式：if … else 的 else → or / and → 两边都长的比较 → 方法链
+    // 这一层的表达式：if … else 的 else → or / and → 两边都长的比较、catch、?? → 方法链
     fn break_level(self: *Formatter, first: usize, last: usize, home: u32) bool {
         return self.break_else(first, last, home, false)
             or self.break_logic(first, last, home)
@@ -506,22 +528,27 @@ const Formatter = struct {
         while (i <= last) : (i = self.after(i)) {
             if (i == first or self.kind(i) != .kw_else or self.outer[i] != home or (self.role[i] == .stmt_else) != stmt)
                 continue;
-            if (self.kind(i - 1) == .comma
-                or self.kind(i + 1) == .fat_arrow
-                or (self.kind(i - 1) == .r_brace and self.is_block[self.pair[i - 1]]))
-                continue;
+            if (self.kind(i - 1) == .comma or self.kind(i + 1) == .fat_arrow or self.closes_then(i - 1)) continue;
             hit = self.break_at(i) or hit;
         }
         return hit;
     }
 
-    // a == b：两边都不短时在比较的前面换行（一边是短的值时拆长的那边）
+    // if (…) { … } 的 }
+    fn closes_then(self: *const Formatter, i: usize) bool {
+        if (self.kind(i) != .r_brace or self.pair[i] == none32 or self.pair[i] == 0 or !self.is_block[self.pair[i]])
+            return false;
+        const before = self.role[self.pair[i] - 1];
+        return before == .cond_close or before == .capture_close;
+    }
+
+    // a == b、a catch b、a ?? b：两边都不短时在中间换行（一边是短的值时拆长的那边）
     fn break_compare(self: *Formatter, first: usize, last: usize, home: u32) bool {
         var i = first + 1;
         while (i < last) : (i = self.after(i)) {
             if (self.outer[i] != home) continue;
             switch (self.kind(i)) {
-                .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq => {
+                .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq, .kw_catch, .question2 => {
                     if (self.pos[i] - self.pos[first] > 40 and self.stop[last] - self.pos[i] > 40)
                         return self.break_at(i);
                 },
@@ -579,10 +606,10 @@ const Formatter = struct {
             var hit = false;
             while (i <= last) : (i = self.after(i)) {
                 if (i > first
-                    and self.kind(i) == k
-                    and self.outer[i] == home
-                    and self.role[i] == .none
-                    and !self.is_prefix(i))
+                        and self.kind(i) == k
+                        and self.outer[i] == home
+                        and self.role[i] == .none
+                        and !self.is_prefix(i))
                     hit = self.break_at(i) or hit;
             }
             if (hit) return true;
@@ -685,6 +712,30 @@ const Formatter = struct {
         }
     }
 
+    // switch 的 { … } 里并列的模式之间的逗号；close 是条件的 )
+    fn mark_patterns(self: *Formatter, close: usize) void {
+        if (close == npos) return;
+        var open = close + 1;
+        while (open < self.t.len and self.kind(open) != .l_brace) open += 1;
+        if (open >= self.t.len or self.pair[open] == none32) return;
+        var pattern = true;
+        var i = open + 1;
+        while (i < self.pair[open] as usize) : (i = self.after(i)) {
+            const k = self.kind(i);
+            if (k == .r_brace
+                    and self.pair[i] != none32
+                    and self.outer[self.pair[i]] == open as u32
+                    and self.kind(self.pair[i] - 1) == .fat_arrow)
+                pattern = self.kind(i + 1) != .comma; // .a => { … } 后面可以没有逗号
+            if (self.outer[i] != open as u32) continue;
+            if (k == .fat_arrow) {
+                pattern = false;
+            } else if (k == .comma) {
+                if (pattern) self.role[i] = .pattern_comma else pattern = true;
+            }
+        }
+    }
+
     fn mark_body(self: *Formatter, i: usize) void {
         if (i < self.t.len and self.kind(i) != .l_brace) self.body[i] = true;
     }
@@ -731,8 +782,8 @@ const Formatter = struct {
                 for s in x.stmts { // 语句的位置可能不含前面的属性、标签：退到上一条语句后面
                     var i = self.lower_bound(s.span.begin);
                     while (i > open + 1
-                        and self.kind(i - 1) != .semicolon
-                        and !(self.kind(i - 1) == .r_brace and self.outer[i - 1] == open as u32))
+                            and self.kind(i - 1) != .semicolon
+                            and !(self.kind(i - 1) == .r_brace and self.outer[i - 1] == open as u32))
                         i -= 1;
                     if (i < self.t.len) self.starts[i] = true;
                 }
@@ -768,6 +819,7 @@ const Formatter = struct {
             .switch_expr => |x| {
                 const k = self.first_from(b, .kw_switch);
                 if (k != npos) _ = self.mark_cond(k + 1);
+                self.mark_patterns(if (k == npos) npos else self.next_is(x.operand.span.end, .r_paren));
                 for p in x.prongs {
                     if (p.captures.len > 0) self.mark_capture(&p.captures[0]);
                 }
@@ -850,8 +902,8 @@ const Formatter = struct {
         var k: usize = 1;
         while (k + 2 < self.t.len) : (k += 1) {
             if (self.kind(k - 1) != .kw_fn
-                or self.kind(k) != .identifier
-                or !(self.text[self.t[k].begin..self.t[k].end] == "operator"))
+                    or self.kind(k) != .identifier
+                    or !(self.text[self.t[k].begin..self.t[k].end] == "operator"))
                 continue;
             var last = k + 1; // 名字的最后一个记号
             if (self.kind(k + 1) == .l_bracket) {
@@ -923,17 +975,17 @@ const Formatter = struct {
             return if (self.operand_end(i - 1)) 0 else 1; // a.b；= .red
         if (k == .l_paren) {
             if (p == .identifier
-                and self.text[self.t[i - 1].begin..self.t[i - 1].end] == "where"
-                and !(i >= 2 and (self.t[i - 2].kind == .kw_fn or self.t[i - 2].kind == .dot)))
+                    and self.text[self.t[i - 1].begin..self.t[i - 1].end] == "where"
+                    and !(i >= 2 and (self.t[i - 2].kind == .kw_fn or self.t[i - 2].kind == .dot)))
                 return 1; // switch 分支的守卫 where (…)；fn where(…) 是函数名、x.where(…) 是方法（链式查询）
             if (r == .call_paren
-                or p == .identifier
-                or p == .builtin
-                or p == .annotation
-                or p == .kw_union
-                or p == .kw_enum
-                or p == .kw_struct
-                or p == .kw_pub)
+                    or p == .identifier
+                    or p == .builtin
+                    or p == .annotation
+                    or p == .kw_union
+                    or p == .kw_enum
+                    or p == .kw_struct
+                    or p == .kw_pub)
                 return 0;
             return 1; // if (、fn (、) (
         }
@@ -1308,6 +1360,21 @@ test "格式化：超过 120 列的行从外往里拆，拆完的再排一遍不
             \\    const made = if (is_clause_method(name) or is_runtime_modifier(name)) chain_to_query(body, node)
             \\        else if (name == "count") rewrites(body)
             \\        else null;
+            \\}
+            \\
+        },
+        .{ // switch：一个分支一行，并列的模式排满
+            \\fn f(role: Role) bool {
+            \\    return switch (role) { .textbox, .searchbox, .combobox, .listbox, .slider, .spinbutton, .progressbar, .scrollbar, .meter, .button, .link => true, else => false };
+            \\}
+            \\
+            ,
+            \\fn f(role: Role) bool {
+            \\    return switch (role) {
+            \\        .textbox, .searchbox, .combobox, .listbox, .slider, .spinbutton, .progressbar, .scrollbar, .meter, .button,
+            \\        .link => true,
+            \\        else => false
+            \\    };
             \\}
             \\
         },
