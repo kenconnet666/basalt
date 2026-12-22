@@ -610,7 +610,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 vals.push(gone);
                 continue;
             }
-            const ri = known.!;
+            const ri = known;
             if (regs == null) regs = try os_regs(d);
             const bits = regs.!.r[ri];
             if (ref and bits == 0) {
