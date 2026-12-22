@@ -1,0 +1,464 @@
+// SQL 查询的 select：选的每一列翻成节点（flat_select），lambda 里换成类型对得上的替身（select_stand_in），嵌套投影（u.posts.select(…).to_list()）
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{RawList};
+import basalt.syntax.ast;
+
+// select 里以 left join 的变量 v 为根的字段访问：v.x 当 v?.x 走（v 在 lambda 里是 ?实体；查询里取可空变量的字段遇到 null 整个是 null）
+pub fn mark_opt(n: *ast.Node, v: []const u8) void {
+    switch (n.data) {
+        .field => |f| {
+            if (f.base.data == .ident and f.base.data.ident == v) {
+                n.data.field.opt = true;
+            } else {
+                mark_opt(f.base, v);
+            }
+        },
+        .binary => |x| {
+            mark_opt(x.lhs, v);
+            mark_opt(x.rhs, v);
+        },
+        .unary => |x| mark_opt(x.operand, v),
+        .as_expr => |x| mark_opt(x.value, v),
+        .call => |c| {
+            mark_opt(c.callee, v);
+            for a in c.args {
+                mark_opt(a, v);
+            }
+        },
+        .anon_init => |items| {
+            for it in items {
+                mark_opt(it.value, v);
+            }
+        },
+        else => {},
+    }
+}
+
+// select 里的一项是子查询（.posts = u.posts.where(…).order_by(…).select(|p| => …)）：序列化进 Tree.nested（terms），
+// 返回它在 lambda 里的替身 `源.rel("posts").nest(|p| => 子查询的 select)`（类型是 Nested(子行的类型)）；不合规矩报错、给 null
+// 范围变量 name 的源（lambda 里替身的源）：from 的、join 的、嵌套投影的变量；别的（any 的 lambda 参数）给 null
+pub fn src_of(cx: *Cx, name: []const u8) ?*ast.Node {
+    for e in cx.extra.items {
+        if (e.name == name) return e.src;
+    }
+    for v, i in cx.vars.items, [0..) {
+        if (v != name) continue;
+        if (i == 0) return cx.src;
+        if (i - 1 < cx.join_srcs.items.len) return cx.join_srcs.items[i - 1];
+        return null;
+    }
+    return null;
+}
+
+// 查询里 x as T 的 T：整数 → cast_int、浮点 → cast_float、十进制 → cast_decimal、[]const u8 → cast_text；别的给 null
+pub fn cast_kind(t: *ast.Node) ?[]const u8 {
+    switch (t.data) {
+        .ident => |nm| {
+            if (nm == "f64" or nm == "f32") return "cast_float";
+            if (nm == "d64" or nm == "d128" or nm == "d256" or nm == "d512") return "cast_decimal";
+            const ints = [_][]const u8{ "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize" };
+            if (ints[0..].contains(nm)) return "cast_int";
+            return null;
+        },
+        .slice_type => |sl| {
+            if (sl.elem.data == .ident and sl.elem.data.ident == "u8") return "cast_text";
+            return null;
+        },
+        else => return null,
+    }
+}
+
+// u.posts.select(|p| => 值).first() / .at(i)：标量子查询（取关系里第一行 / 第 i 行的一个值）
+pub fn scalar_query(c: ast.Call) ?*ast.Node {
+    if (c.callee.data != .field) return null;
+    const f = c.callee.data.field;
+    if (f.base.data != .query) return null;
+    if ((f.name == "first" and c.args.len == 0) or (f.name == "at" and c.args.len == 1)) return f.base;
+    return null;
+}
+
+// 标量子查询在 lambda 里的替身：源.rel("posts").nav_of(|p| => 值)（?值：没有行时是 null）；认 select 的实体、嵌套投影的变量的关系
+pub fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
+    const nq = qn.data.query;
+    const c0 = nq.clauses[0];
+    const src = c0.expr ?? return null;
+    if (src.data != .field or src.data.field.base.data != .ident) return null;
+    const bn = src.data.field.base.data.ident;
+    const os = src_of(cx, bn) ?? {
+        rep(cx.b, "S002", qn.span, $"a scalar subquery in select reads a relation of the selected entity: {cx.vars.items[0]}.posts.select(|p| => …).first()");
+        cx.failed = true;
+        return null;
+    };
+    const sel = nq.select ?? return null;
+    const rel_call = cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(src.data.field.name)}));
+    const cap = mem.create(cx.al(), ast.Capture);
+    cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
+    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = select_stand_in(cx, sel) } });
+    return cx.call(cx.field(rel_call, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+}
+
+// select 里的一项是不是整个实体：范围变量 / 嵌套投影的变量本身，或者最后一步是关系的链（u.company）；给实体的类型。
+// JSON 列（p.settings：最后一步是结构体的字段，不是关系）不算——照旧是一列
+pub fn entity_of(cx: *Cx, v: *ast.Node) ?*Type {
+    if (cx.group_name != null) return null; // 分组以后 select 的是 g.key、聚合，不会是整个实体
+    switch (v.data) {
+        .ident => |nm| {
+            _ = src_of(cx, nm) ?? return null;
+            const t = cx.chain_type(v) ?? return null;
+            return if (t.data == .struct_ and t.data.struct_.shape == .declared) t else null;
+        },
+        .field => |f| {
+            var root = f.base; // 链的头是范围变量 / 嵌套投影的变量才看（g.key.u 这种分组以后的不算）
+            while (root.data == .field) root = root.data.field.base;
+            if (root.data != .ident or src_of(cx, root.data.ident) == null) return null;
+            const bt = cx.chain_type(f.base) ?? return null;
+            const r = cx.relation_of(bt, f.name) ?? return null;
+            const t = r.target ?? return null;
+            return if (t.data == .struct_) t else null;
+        },
+        else => return null,
+    }
+}
+
+// 查询里能用的数学内建 → ORM 的函数名（Func 的成员）；#trunc(T, x) 两个参数的是整数截断，不认
+pub fn math_func(name: []const u8, n: usize) ?[]const u8 {
+    if (n == 2) return if (name == "pow") "power" else if (name == "atan2") "atan2" else null;
+    if (n != 1) return null;
+    if (name == "log") return "ln";
+    if (name == "trunc") return "trunc_num";
+    const ones = [_][]const u8{ "sqrt", "floor", "ceil", "round", "exp", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan" };
+    for o in ones {
+        if (o == name) return o;
+    }
+    return null;
+}
+
+// callee 是有 $T 参数的用户函数
+pub fn generic_fn(cx: *Cx, callee: *ast.Node) bool {
+    const s = lookup(cx.b.x.c, callee.data.ident, cx.b.at(callee.span)) ?? return false;
+    if (s.kind != .fn_) return false;
+    const d = s.decl ?? return false;
+    if (d.data != .fn_decl) return false;
+    for p in d.data.fn_decl.params {
+        if (p.ty) |t| {
+            if (t.data == .infer_type) return true;
+        }
+    }
+    return false;
+}
+
+// x.group_join()（没有参数）：给 x；不是给 null
+pub fn group_join_of(n: *ast.Node) ?*ast.Node {
+    if (n.data != .call or n.data.call.args.len != 0 or n.data.call.callee.data != .field) return null;
+    const f = n.data.call.callee.data.field;
+    return if (f.name == "group_join") f.base else null;
+}
+
+// u.posts.sum(|p| => …) / min / max / avg / count_distinct：关系上的聚合（参数是 lambda；x.min(y) 那种两个值的不是）
+pub fn is_rel_agg(c: ast.Call) bool {
+    if (c.callee.data != .field or c.args.len == 0 or c.args[0].data != .lambda) return false;
+    const nm = c.callee.data.field.name;
+    if (nm == "join_text") return c.args.len == 2 and c.args[1].data == .string_lit; // u.posts.join_text(|p| => p.title, "、")
+    if (c.args.len != 1) return false;
+    return nm == "sum" or nm == "min" or nm == "max" or nm == "avg" or nm == "count_distinct";
+}
+
+// select 的体（lambda 里，只为推结果的类型）：关系上的 count() / any(…) / sum(…)…… 在内存里没有对应的东西，换成同类型的替身——
+// count 是 i64、any 是 bool，聚合是 源.rel("posts").max_of(|p| => p.title)（?R；avg 是 ?f64）；聚合只认 select 的那个实体的关系
+pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
+    switch (v.data) {
+        .anon_init => |its| {
+            const out = mem.alloc(cx.al(), ast.InitItem, its.len);
+            for x, i in its, [0..) {
+                out[i] = x;
+                if (nested_query(x.value) == null) out[i].value = select_stand_in(cx, x.value);
+            }
+            var nv = v.*;
+            nv.data = .{ .anon_init = out };
+            const p = mem.create(cx.al(), ast.Node);
+            p.* = nv;
+            return p;
+        },
+        .field => return nav_stand_in(cx, v) ?? v,
+        .istring => return cx.str(""), // 文字模板：SQL 里拼出来的是文本（内存里的 $"…" 是插值、不是 []const u8）
+        .binary => |x| { // u.company.name ?? "-"：两边各自换
+            const l = select_stand_in(cx, x.lhs);
+            const r = select_stand_in(cx, x.rhs);
+            if (l == x.lhs and r == x.rhs) return v;
+            var nx = x;
+            nx.lhs = l;
+            nx.rhs = r;
+            const p = mem.create(cx.al(), ast.Node);
+            p.* = v.*;
+            p.data = .{ .binary = nx };
+            return p;
+        },
+        .call => |c| {
+            if (scalar_query(c)) |qn| return scalar_stand_in(cx, qn) ?? v;
+            // 参数是 $U 的用户函数（计算属性：体里用到关系）：先内联再换（按实体实例化时实体上没有关系的字段）
+            if (c.callee.data == .ident and generic_fn(cx, c.callee) and cx.inline_depth < 16) {
+                if (inline_call(cx, c)) |body| {
+                    cx.inline_depth += 1;
+                    defer cx.inline_depth -= 1;
+                    return select_stand_in(cx, body);
+                }
+            }
+            if (c.callee.data != .field) return v;
+            const f = c.callee.data.field;
+            const fb = group_join_of(f.base) ?? f.base; // u.posts.group_join().count()：换法同 u.posts.count()
+            if (fb.data != .field) return v;
+            const rel = fb.data.field;
+            const bt = cx.chain_type(rel.base) ?? return v;
+            if (cx.relation_of(bt, rel.name) == null) { // 不是关系：JSON 列里的数组（o.body.items.count() / any(…)）也换
+                const at = cx.chain_type(fb) ?? return v;
+                const arr = if (at.data == .optional) at.data.optional else at;
+                if (arr.data != .slice) return v;
+                if (f.name == "count" and c.args.len == 0) return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
+                if (f.name == "any" and c.args.len <= 1) return cx.mk(.{ .bool_lit = false });
+                return v;
+            }
+            if ((f.name == "count" and c.args.len <= 1) or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
+            if ((f.name == "any" and c.args.len <= 1) or f.name == "all") return cx.mk(.{ .bool_lit = false });
+            if (!is_rel_agg(c)) return v;
+            const os = (if (rel.base.data == .ident) src_of(cx, rel.base.data.ident) else null) ?? {
+                rep(cx.b, "S002", v.span, $"an aggregate over a relation in select works on a range variable's relations ({cx.vars.items[0]}.{rel.name}.{f.name}(…))");
+                cx.failed = true;
+                return v;
+            };
+            const rel_call = cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel.name)}));
+            return cx.call(cx.field(rel_call, fmt.alloc_print(cx.al(), $"{f.name}_of")), mem.dupe(cx.al(), *ast.Node, &.{c.args[0]}));
+        },
+        else => return v,
+    }
+}
+
+// 经过关系的字段链（u.company.name、u.company.owner.name、整个 u.company）：多对一的导航，SQL 里是 LEFT JOIN 出来的列；
+// lambda 里换成 源.rel("company").rel("owner").nav_of(|t| => t.name)（?R：没有关联的行时是 null）。认 select 的那个实体、嵌套投影的变量起头的链
+pub fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
+    var segs = RawList([]const u8){};
+    defer segs.deinit(cx.al());
+    var at = v;
+    while (at.data == .field) {
+        segs.push(cx.al(), at.data.field.name);
+        at = at.data.field.base;
+    }
+    if (at.data != .ident) return null;
+    var src = src_of(cx, at.data.ident) ?? return null; // 范围变量（from、join 的）、嵌套投影的变量：从它的源接着 .rel
+    var lo: usize = 0; // 收的是从外往里：倒过来成 company、name 的次序
+    var hi = segs.items.len;
+    while (lo + 1 < hi) {
+        hi -= 1;
+        const tmp = segs.items[lo];
+        segs.items[lo] = segs.items[hi];
+        segs.items[hi] = tmp;
+        lo += 1;
+    }
+    var t = cx.chain_type(at) ?? return null;
+    var i: usize = 0;
+    var all_required = true; // 一路都是 required 的关系：点出来的不可空（nav_req_of）
+    while (i < segs.items.len) {
+        const r = cx.relation_of(t, segs.items[i]) ?? break;
+        if (!r.required) all_required = false;
+        t = r.target ?? return null;
+        src = cx.call(cx.field(src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(segs.items[i])}));
+        i += 1;
+    }
+    if (i == 0) return null;
+    const nm = "nav_row__";
+    var body = cx.mk(.{ .ident = nm });
+    for sg in segs.items[i..] {
+        body = cx.field(body, sg);
+    }
+    const cap = mem.create(cx.al(), ast.Capture);
+    cap.* = .{ .name = nm, .span = v.span, .quiet = true };
+    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = body } });
+    return cx.call(cx.field(src, if (all_required) "nav_req_of" else "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+}
+
+// 实体的字段带着叫 Embed 的属性（basalt-query 的值对象）、类型是结构体（或它的可空）：给那个结构体
+pub fn embedded_struct(sf: StructField) ?*Type {
+    var embed = false;
+    for u in sf.udas {
+        if (u.ty.data == .struct_ and u.ty.data.struct_.named.display == "Embed") embed = true;
+    }
+    if (!embed) return null;
+    const t = if (sf.ty.data == .optional) sf.ty.data.optional else sf.ty;
+    return if (t.data == .struct_) t else null;
+}
+
+// select 的一项：套着的对象（.stats = .{ .posts = u.posts.count(), … }）按叶子拆成一列一列（次序同字段，解码时按 #is_anon 拼回），别的是一列
+pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
+    if (entity_of(cx, v)) |et| { // 整个实体（.user = u、.company = u.company、嵌套投影的 select p）：展开成它的每一列（解码时按字段接着读回实体）
+        for sf in et.data.struct_.fields.items {
+            const item = cx.field(v, sf.name);
+            if (embedded_struct(sf)) |vt| { // 值对象（basalt-query 的 @Embed）：它的每个字段一列（u.home.city …）
+                for leaf in vt.data.struct_.fields.items {
+                    ids.push(cx.al(), cx.ser(cx.field(item, leaf.name)));
+                }
+                continue;
+            }
+            ids.push(cx.al(), cx.ser(item));
+        }
+        return;
+    }
+    if (v.data == .call and cx.inline_depth < 16) { // 视图：post_card(p) 的体是 .{ … }——内联、展开成各列（basalt-query 按 @View 的字段读回）
+        if (inline_call(cx, v.data.call)) |body| {
+            if (body.data == .anon_init) {
+                cx.inline_depth += 1;
+                defer cx.inline_depth -= 1;
+                flat_select(cx, body, ids);
+                return;
+            }
+        }
+    }
+    if (v.data != .anon_init) {
+        ids.push(cx.al(), cx.ser(v));
+        return;
+    }
+    for x in v.data.anon_init {
+        if (nested_query(x.value) != null) {
+            rep(cx.b, "S002", x.value.span, $"a nested projection goes at the top level of select, not inside another object");
+            cx.failed = true;
+            continue;
+        }
+        flat_select(cx, x.value, ids);
+    }
+}
+
+pub fn nested_query(v: *ast.Node) ?*ast.Node {
+    if (v.data == .query) return v;
+    if (v.data == .call and v.data.call.args.len == 1 and v.data.call.callee.data == .field) {
+        const f = v.data.call.callee.data.field;
+        if (f.name == "take" and f.base.data == .query) return f.base;
+    }
+    return null;
+}
+
+pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: *usize) ?*ast.Node {
+    const b = cx.b;
+    const qn = nested_query(it.value).!;
+    const nq = qn.data.query;
+    const c0 = &nq.clauses[0];
+    const src = c0.expr ?? return null;
+    const root_name = cx.vars.items[0];
+    // 关系的基：select 的那个实体，或者外一层嵌套投影的范围变量（两层：.comments = p.comments.select(…)）
+    var owner_src: ?*ast.Node = null;
+    if (c0.kind == .from and src.data == .field and src.data.field.base.data == .ident) {
+        const bn = src.data.field.base.data.ident;
+        if (bn == root_name) owner_src = cx.src;
+        for e in cx.extra.items {
+            if (e.name == bn) owner_src = e.src;
+        }
+    }
+    if (owner_src == null) {
+        rep(b, "S002", qn.span, $"a nested projection reads a relation of the selected entity (or of the outer nested projection's row): {root_name}.posts.select(|p| => …)");
+        cx.failed = true;
+        return null;
+    }
+    const rel = src.data.field.name;
+    if (count.* >= 4) { // 范围变量号 4..7 留给嵌套投影（ORM 的 check_tree 按 8 个算）
+        rep(b, "S002", qn.span, $"a query has at most 4 nested projections");
+        cx.failed = true;
+        return null;
+    }
+    const vi = 4 + count.*;
+    count.* += 1;
+    const my_src = cx.call(cx.field(owner_src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel)}));
+    cx.extra.push(cx.al(), .{ .name = c0.name, .idx = vi, .src = my_src });
+    // LSP：关系名指到实体的 relations 那一项，内层的范围变量（p）有声明、类型是关系的目标实体（p.title 的字段也能查）
+    var target: ?*Type = null;
+    if (cx.chain_type(src.data.field.base)) |bt| {
+        if (cx.relation_of(bt, rel)) |r| {
+            cx.note_relation(src.data.field.name_span, rel, r);
+            target = r.target;
+        }
+    }
+    cx.lambda_vars.push(cx.al(), .{ .name = c0.name, .span = c0.name_span, .ty = target });
+    defer _ = cx.lambda_vars.pop();
+    if (b.x.c.w.opts.index != null and c0.name_span.end > c0.name_span.begin) {
+        index_local_at(b, c0.name_span, c0.name_span, if (target) |t| fmt.alloc_print(cx.al(), $"{c0.name}: {tname(b, t)}") else c0.name);
+    }
+    const owner = cx.ser(src.data.field.base);
+    const was_in = cx.in_nested; // 两层时外一层的要恢复
+    const was_self = cx.nested_self;
+    const was_outer = cx.nested_outer;
+    cx.in_nested = true;
+    cx.nested_self = c0.name;
+    cx.nested_outer = cx.vars.items.len;
+    defer {
+        cx.in_nested = was_in;
+        cx.nested_self = was_self;
+        cx.nested_outer = was_outer;
+    }
+    var wheres = RawList(u32){};
+    var orders = RawList(ast.InitItem){};
+    for *c, i in nq.clauses, [0..) {
+        if (i == 0) continue;
+        switch (c.kind) {
+            .where => wheres.push(cx.al(), cx.ser(c.expr.!)),
+            .orderby => {
+                for key in c.keys {
+                    orders.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("node", cx.int(cx.ser(key.expr))), cx.item("desc", cx.mk(.{ .bool_lit = key.desc })) })));
+                }
+            },
+            else => {
+                rep(b, "S002", c.span, $"a nested projection supports where, order_by and select");
+                cx.failed = true;
+            },
+        }
+    }
+    const nsel = nq.select ?? {
+        rep(b, "S002", nq.select_span, $"a nested projection needs a select(|p| => …)");
+        cx.failed = true;
+        return null;
+    };
+    var ids = RawList(u32){};
+    var body = nsel; // lambda 里的体：再一层的嵌套投影、关系上的聚合换成替身
+    switch (nsel.data) {
+        .anon_init => |its| {
+            var new_items = RawList(ast.InitItem){};
+            for x in its {
+                var changed = x;
+                if (nested_query(x.value) != null) { // 两层：子行里再有一对多的列表
+                    changed.value = nested_item(cx, x, terms, count) ?? continue;
+                } else {
+                    flat_select(cx, x.value, &ids);
+                    changed.value = select_stand_in(cx, x.value);
+                }
+                new_items.push(cx.al(), changed);
+            }
+            const nb = mem.create(cx.al(), ast.Node);
+            nb.* = nsel.*;
+            nb.data = .{ .anon_init = new_items.to_owned_slice(cx.al()) };
+            body = nb;
+        },
+        else => {
+            flat_select(cx, nsel, &ids); // select p：整个实体展开成列
+            body = select_stand_in(cx, nsel);
+        },
+    }
+    cx.extra.items = cx.extra.items[0 .. cx.extra.items.len - 1];
+    terms.push(cx.al(), cx.item("", cx.anon(&.{
+        cx.item("field", cx.str(it.name)),
+        cx.item("owner", cx.int(owner)),
+        cx.item("rel", cx.str(rel)),
+        cx.item("var_", cx.int(vi)),
+        cx.item("select", index_list(cx, ids.to_owned_slice(cx.al()))),
+        cx.item("wheres", index_list(cx, wheres.to_owned_slice(cx.al()))),
+        cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))),
+        cx.item("limit", cx.int(if (qn != it.value) cx.ser(as_limit(cx, it.value.data.call.args[0])) + 1 else 0)),
+    })));
+    // 替身：源.rel("posts").nest(|p| => nsel)
+    const cap = mem.create(cx.al(), ast.Capture);
+    cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
+    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = body } });
+    return cx.call(cx.field(my_src, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+}
+
+// take(n) 的 n：字面量直接用，别的当 i64 参数（字面量的算式推不出类型）
+pub fn as_limit(cx: *Cx, n: *ast.Node) *ast.Node {
+    if (n.data == .int_lit) return n;
+    return cx.as_i64(n);
+}

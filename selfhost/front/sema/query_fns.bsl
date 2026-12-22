@@ -1,0 +1,341 @@
+// SQL 查询里调的函数：带 @SqlFn、@SqlCall、@SqlGroup、@SqlWindow 的库函数（basalt-query 的 model/attrs.bsl），一句 return 的用户函数（体贴进来）
+
+import std.core.mem;
+import std.core.collections.{RawList};
+import basalt.syntax.ast;
+import .hir;
+import .code_index;
+
+// 带 @SqlFn(.{ .sqlite = "…", .postgres = "…", .mysql = "…" })（basalt-query 的 model/attrs.bsl）的函数：不看体，按方言的模板翻（渲染时才知道方言）。
+// f(…)、模块.f(…)；x.replace(a, …) 这样的方法在数据源的 Methods 里找同名的函数（$1 是 x）
+pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
+    var recv: ?*ast.Node = null;
+    var func: ?*hir.Function = null;
+    const d = sql_fn_decl(cx, c.callee, &recv, &func) ?? return null;
+    if (fn_attr(d, "SqlCall")) |a| return sql_call(cx, c, d, a);
+    const attr = fn_attr(d, "SqlFn") ?? return null;
+    code_index.index_callee(cx.b, c.callee);
+    const over = window_spec(cx, c); // 最后一个参数是窗口：函数(…) OVER (…)
+    var args = RawList(*ast.Node){};
+    defer args.deinit(cx.al());
+    if (recv) |r| args.push(cx.al(), r);
+    args.append_slice(cx.al(), if (over != null) c.args[0..^1] else c.args);
+    if (over == null and !sql_fn_args(cx, c, d, func, args.items, recv != null)) return 0;
+    if (over != null and args.items.len + 1 != d.params.len) {
+        cx.bad(c.callee.span, "wrong number of arguments for this window function");
+        return 0;
+    }
+    var used: u32 = 0; // 模板用到第几个参数（从 1 数）的位图
+    var sqls = RawList(ast.InitItem){};
+    const items: []const ast.InitItem = if (attr.args.len == 1 and attr.args[0].data == .anon_init) attr.args[0].data.anon_init else &.{};
+    for it in items {
+        if (it.value.data != .string_lit) {
+            cx.bad(c.callee.span, "the SQL of an @SqlFn function must be a string literal");
+            return 0;
+        }
+        const text = it.value.data.string_lit;
+        for ch, i in text, [0..) {
+            if (ch == '$' and i + 1 < text.len and text[i + 1] >= '1' and text[i + 1] <= '9') used |= (1 as u32) << ((text[i + 1] - '0') as u5);
+        }
+        sqls.push(cx.al(), cx.item(it.name, cx.str(text)));
+    }
+    var ids = RawList(ast.InitItem){};
+    for x, i in args.items, [0..) { // 模板没用到的参数（分配器）不翻
+        ids.push(cx.al(), cx.item("", cx.int(if (i < 9 and (used >> ((i + 1) as u5)) & 1 == 1) cx.ser(x) + 1 else 0)));
+    }
+    const sql = cx.item("sql", cx.anon(sqls.to_owned_slice(cx.al())));
+    const list = cx.item("args", cx.addr(cx.anon(ids.to_owned_slice(cx.al()))));
+    return if (over) |o| window(cx, o, sql, list) else cx.push_node("native", &.{ sql, list });
+}
+
+// 带 @SqlCall(.{ .func = "ts_trunc_$2" }) 的函数：计划里有的函数（plan.Func），每个方言自己知道怎么写。
+// 名字里的 $n 换成第 n 个参数（枚举字面量）的名字，别的参数（至多两个）是它的实参
+pub fn sql_call(cx: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
+    code_index.index_callee(cx.b, c.callee);
+    const spec = attr_text(attr, "func") ?? {
+        cx.bad(c.callee.span, "@SqlCall needs .func, a string literal");
+        return 0;
+    };
+    if (c.args.len != d.params.len) {
+        cx.bad(c.callee.span, "wrong number of arguments");
+        return 0;
+    }
+    var name = RawList(u8){};
+    defer name.deinit(cx.al());
+    var used: u32 = 0;
+    var i: usize = 0;
+    while (i < spec.len) : (i += 1) {
+        if (spec[i] != '$' or i + 1 >= spec.len or spec[i + 1] < '1' or spec[i + 1] > '9') {
+            name.push(cx.al(), spec[i]);
+            continue;
+        }
+        i += 1;
+        const at = (spec[i] - '1') as usize;
+        if (at >= c.args.len or c.args[at].data != .enum_lit) {
+            cx.bad(if (at < c.args.len) c.args[at].span else c.callee.span, "this argument is a literal here, like .month (it picks the SQL at compile time)");
+            return 0;
+        }
+        used |= (1 as u32) << (at as u5);
+        name.append_slice(cx.al(), c.args[at].data.enum_lit);
+    }
+    var ids = [_]u32{ 0, 0 };
+    var n: usize = 0;
+    for x, k in c.args, [0..) {
+        if ((used >> (k as u5)) & 1 == 1) continue;
+        if (n == ids.len) {
+            cx.bad(c.callee.span, "@SqlCall functions take at most two values");
+            return 0;
+        }
+        ids[n] = cx.ser(x);
+        n += 1;
+    }
+    return cx.call_node(mem.dupe(cx.al(), u8, name.items), ids[0], if (n == 2) ids[1] else ids[0]);
+}
+
+// 键外面套的函数带 @SqlGroup：分组的方式（plan.GroupMode 的成员名）
+pub fn group_mode_of(cx: *Cx, callee: *ast.Node) ?[]const u8 {
+    var recv: ?*ast.Node = null;
+    var func: ?*hir.Function = null;
+    const d = sql_fn_decl(cx, callee, &recv, &func) ?? return null;
+    return attr_text(fn_attr(d, "SqlGroup") ?? return null, "mode");
+}
+
+pub fn is_sql_fn(cx: *Cx, callee: *ast.Node) bool {
+    var recv: ?*ast.Node = null;
+    var func: ?*hir.Function = null;
+    const d = sql_fn_decl(cx, callee, &recv, &func) ?? return false;
+    return fn_attr(d, "SqlFn") != null or fn_attr(d, "SqlCall") != null;
+}
+
+// where 里的 lambda 不当普通函数查：个数、类型在这里照声明查（不然到数据库才报）。不带范围变量的实参当普通表达式查一遍
+// （模板没用到的分配器也算用过了），字段比类型（可空的不管：NULL 在 SQL 里传下去；数之间不分宽度）
+pub fn sql_fn_args(cx: *Cx, c: ast.Call, d: *ast.FnDecl, func: ?*hir.Function, args: []*ast.Node, method: bool) bool {
+    const first: usize = if (method) 1 else 0;
+    if (args.len != d.params.len) {
+        const want = d.params.len -| first;
+        const plural = if (want == 1) "" else "s";
+        if (!cx.failed) rep(cx.b, "S010", c.callee.span, $"'{d.name}' takes {want} argument{plural}, got {c.args.len}");
+        cx.failed = true;
+        return false;
+    }
+    const sig = if (func) |f| f.ty else null;
+    const errors = cx.b.x.c.w.errors;
+    for x, i in args, [0..) {
+        const want = if (sig) |t| t.data.function.params[i] else null;
+        if (!cx.uses_var(x)) {
+            _ = expr(cx.b, x, want);
+            if (cx.b.x.c.w.errors != errors) cx.failed = true;
+        } else if (want) |w| {
+            const have = cx.chain_type(x) ?? continue;
+            const to = if (w.data == .optional) w.data.optional else w;
+            if (have == to or (have.is_numeric() and to.is_numeric())) continue;
+            if (!cx.failed) rep(cx.b, "S002", x.span, $"expected {tname(cx.b, to)}, found {tname(cx.b, have)}");
+            cx.failed = true;
+        }
+    }
+    return !cx.failed;
+}
+
+pub fn sql_fn_decl(cx: *Cx, callee: *ast.Node, recv: *?*ast.Node, func: *?*hir.Function) ?*ast.FnDecl {
+    const w = cx.b.x.c.w;
+    var s: ?*Symbol = null;
+    switch (callee.data) {
+        .ident => |name| if (cx.var_index(name) == null) s = lookup(cx.b.x.c, name, cx.b.at(callee.span)),
+        .field => |f| {
+            if (cx.uses_var(f.base)) {
+                const nd = (cx.methods ?? return null).named() ?? return null;
+                recv.* = f.base;
+                if (method_of(w, cx.methods.!, f.name)) |m| {
+                    func.* = m;
+                    return m.decl;
+                }
+                return nd.generic_fns.get(f.name);
+            }
+            const m = module_named(cx.b.ctx(), f.base) ?? return null;
+            s = module_member(cx.b.ctx(), m, f.base, f.name, f.name_span, true);
+        },
+        else => {},
+    }
+    const sym = s ?? return null;
+    const d = sym.decl ?? return null;
+    if (d.data != .fn_decl) return null;
+    if (!sym.generic) {
+        resolve(&w.mods[sym.owner], sym);
+        func.* = sym.func;
+    }
+    return d.data.fn_decl;
+}
+
+// 查询里调用户的函数：体是一句 return（前面可以有 comptime { … } 的检查）、参数个数对得上时，复制返回的表达式、参数换成实参。
+// 体里只认参数、字面量、字段、运算、方法调用（别的名字在调用处不一定找得到：不内联，照旧报“翻不了”）。
+// 复制出的节点用零长度的位置（函数体在别的文件：原位置拿到这里会登记错地方），换进去的实参是调用处的节点、位置照旧
+pub fn inline_call(cx: *Cx, c: ast.Call) ?*ast.Node {
+    const name = switch (c.callee.data) {
+        .ident => |x| x,
+        else => return null,
+    };
+    if (cx.var_index(name) != null) return null;
+    const s = lookup(cx.b.x.c, name, cx.b.at(c.callee.span)) ?? return null;
+    if (s.kind != .fn_) return null;
+    const d = s.decl ?? return null;
+    if (d.data != .fn_decl) return null;
+    const f = d.data.fn_decl;
+    if (f.params.len != c.args.len) return null;
+    const body = f.body ?? return null;
+    cx.b.x.c.w.borrow(f);
+    if (body.data != .block) return null;
+    var ret: ?*ast.Node = null;
+    for st in body.data.block.stmts {
+        switch (st.data) {
+            .comptime_expr => {},
+            .return_expr => |v| {
+                if (ret != null) return null;
+                ret = v ?? return null;
+            },
+            else => return null,
+        }
+    }
+    const e = subst(cx, ret ?? return null, f.params, c.args) ?? return null;
+    code_index.index_callee(cx.b, c.callee); // LSP：函数名着色、跳到函数
+    return e;
+}
+
+pub fn subst(cx: *Cx, n: *ast.Node, params: []const ast.Param, args: []*ast.Node) ?*ast.Node {
+    switch (n.data) {
+        .ident => |x| {
+            for p, i in params, [0..) {
+                if (p.name == x) return args[i];
+            }
+            return null;
+        },
+        .int_lit, .float_lit, .string_lit, .bool_lit, .null_lit, .enum_lit, .char_lit => return cx.mk(n.data),
+        .field => |f| {
+            const base = subst(cx, f.base, params, args) ?? return null;
+            return cx.mk(.{ .field = .{ .base, .name = f.name, .name_span = cx.synth(), .opt = f.opt } });
+        },
+        .binary => |x| {
+            const l = subst(cx, x.lhs, params, args) ?? return null;
+            const r = subst(cx, x.rhs, params, args) ?? return null;
+            return cx.mk(.{ .binary = .{ .op = x.op, .op_span = cx.synth(), .lhs = l, .rhs = r } });
+        },
+        .unary => |x| {
+            const o = subst(cx, x.operand, params, args) ?? return null;
+            return cx.mk(.{ .unary = .{ .op = x.op, .operand = o } });
+        },
+        .call => |cc| {
+            // x.starts_with("…")：方法；f(…)：别的用户函数，名字照抄（翻的时候再内联它，在调用处找不到的报“翻不了”）
+            const callee = if (cc.callee.data == .ident) cx.ident(cc.callee.data.ident) else (subst(cx, cc.callee, params, args) ?? return null);
+            const out = mem.alloc(cx.al(), *ast.Node, cc.args.len);
+            for x, i in cc.args, [0..) { out[i] = subst(cx, x, params, args) ?? return null; }
+            return cx.mk(.{ .call = .{ .callee, .args = out } });
+        },
+        .if_expr => |x| { // if (c) a else b：CASE（带捕获的、没有 else 的不内联）
+            if (x.capture != null or x.else_capture != null) return null;
+            const other = x.otherwise ?? return null;
+            var y = x;
+            y.cond = subst(cx, x.cond, params, args) ?? return null;
+            y.then = subst(cx, x.then, params, args) ?? return null;
+            y.otherwise = subst(cx, other, params, args) ?? return null;
+            return cx.mk(.{ .if_expr = y });
+        },
+        .builtin_call => |x| { // #sqrt(x) 这些
+            var y = x;
+            const out = mem.alloc(cx.al(), *ast.Node, x.args.len);
+            for a, i in x.args, [0..) { out[i] = subst(cx, a, params, args) ?? return null; }
+            y.args = out;
+            return cx.mk(.{ .builtin_call = y });
+        },
+        .as_expr => |x| return cx.mk(.{ .as_expr = .{ .value = subst(cx, x.value, params, args) ?? return null, .ty = x.ty } }), // 类型照抄
+        .anon_init => |its| { // 视图的体 .{ .title = p.title, … }：每一项换掉参数
+            const out = mem.alloc(cx.al(), ast.InitItem, its.len);
+            for x, i in its, [0..) {
+                if (x.spread) return null;
+                out[i] = .{ .name = x.name, .name_span = cx.synth(), .value = subst(cx, x.value, params, args) ?? return null };
+            }
+            return cx.mk(.{ .anon_init = out });
+        },
+        else => return null,
+    }
+}
+
+// 最后一个参数是不是窗口（类型上带 @SqlWindow，basalt-query 的 win.Over）：给出那个参数
+pub fn window_spec(cx: *Cx, c: ast.Call) ?*ast.Node {
+    if (c.args.len == 0) return null;
+    var o = c.args[^1];
+    while (o.data == .call and o.data.call.callee.data == .field and o.data.call.callee.data.field.base.data == .call) o = o.data.call.callee.data.field.base; // 链的开头：win.over()
+    if (o.data != .call or o.data.call.args.len != 0 or cx.uses_var(o)) return null;
+    const nd = check(cx.b, o, null).ty.named() ?? return null;
+    for x in nd.attrs {
+        if (x.name == "SqlWindow" or x.name.ends_with(".SqlWindow")) return c.args[^1];
+    }
+    return null;
+}
+
+// 函数(…) OVER (…)：Tree.windows 里记一项（函数的模板、参数、分区、排序、框），表达式里放 window 节点
+pub fn window(cx: *Cx, spec: *ast.Node, sql: ast.InitItem, args: ast.InitItem) u32 {
+    var parts = RawList(u32){};
+    var orders = RawList(ast.InitItem){};
+    var frame: ?*ast.Node = null; // .rows(…) / .range(…)：最后写的那个（从外往里走，先看到的就是）
+    var o = spec;
+    while (o.data.call.callee.data == .field and o.data.call.callee.data.field.base.data == .call) { // 从外往里走：最后写的在最外面，到开头的 win.over() 为止
+        const of = o.data.call.callee.data.field;
+        const given = o.data.call.args;
+        if ((of.name == "rows" or of.name == "range") and given.len == 2) {
+            const lo = frame_bound(cx, given[0]) ?? return 0;
+            const hi = frame_bound(cx, given[1]) ?? return 0;
+            if (frame == null) frame = cx.anon(&.{ cx.item("kind", cx.enum_of(of.name)), cx.item("from", lo), cx.item("to", hi) });
+        } else if (of.name == "partition_by" and given.len == 1) {
+            parts.push(cx.al(), cx.ser(given[0]));
+        } else if ((of.name == "order_by" or of.name == "order_by_desc") and given.len == 1) {
+            orders.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("node", cx.int(cx.ser(given[0]))), cx.item("desc", cx.mk(.{ .bool_lit = of.name == "order_by_desc" })) })));
+        } else {
+            cx.bad(o.span, "a window takes partition_by(…), order_by(…), order_by_desc(…), rows(…) and range(…)");
+            return 0;
+        }
+        o = of.base;
+    }
+    parts.items.reverse(); // 按写的先后
+    orders.items.reverse();
+    cx.windows.push(cx.al(), cx.item("", cx.anon(&.{
+        sql,
+        args,
+        cx.item("partition", index_list(cx, parts.to_owned_slice(cx.al()))),
+        cx.item("orders", cx.addr(cx.anon(orders.to_owned_slice(cx.al())))),
+        cx.item("frame", frame ?? cx.anon(&.{})),
+    })));
+    return cx.push_node("window", &.{cx.item("n", cx.int(cx.windows.items.len - 1))});
+}
+
+// 框的一个边界：.unbounded_preceding / .current_row / .unbounded_following，或者 .{ .preceding = 2 } / .{ .following = 2 }（n 是字面量）
+pub fn frame_bound(cx: *Cx, n: *ast.Node) ?*ast.Node {
+    switch (n.data) {
+        .enum_lit => |name| {
+            if (name == "unbounded_preceding" or name == "current_row" or name == "unbounded_following") return cx.anon(&.{cx.item("kind", cx.enum_of(name))});
+        },
+        .anon_init => |its| {
+            if (its.len == 1 and (its[0].name == "preceding" or its[0].name == "following") and its[0].value.data == .int_lit) {
+                return cx.anon(&.{ cx.item("kind", cx.enum_of(its[0].name)), cx.item("n", cx.mk(.{ .int_lit = its[0].value.data.int_lit })) });
+            }
+        },
+        else => {},
+    }
+    cx.bad(n.span, "a window frame bound is .unbounded_preceding, .current_row, .unbounded_following, .{ .preceding = n } or .{ .following = n } (n a literal)");
+    return null;
+}
+
+// 函数上名叫 name 的属性（@SqlFn、@query.SqlFn 都算）：编译器按属性认库里的函数，不认模块、函数的名字
+pub fn fn_attr(d: *const ast.FnDecl, name: []const u8) ?ast.Attr {
+    for x in d.attrs {
+        if (x.name == name or (x.name.ends_with(name) and x.name.len > name.len and x.name[x.name.len - name.len - 1] == '.')) return x;
+    }
+    return null;
+}
+
+// 属性里 .key = "…" 的文字：@SqlCall(.{ .func = "same" })
+pub fn attr_text(x: ast.Attr, key: []const u8) ?[]const u8 {
+    if (x.args.len != 1 or x.args[0].data != .anon_init) return null;
+    for it in x.args[0].data.anon_init {
+        if (it.name == key and it.value.data == .string_lit) return it.value.data.string_lit;
+    }
+    return null;
+}

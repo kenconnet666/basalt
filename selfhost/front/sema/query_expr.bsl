@@ -1,0 +1,1058 @@
+// SQL 查询的表达式 → 节点树（query_sql.bsl 调；树的约定在 basalt-query 的 query/translate.bsl）：范围变量的列、关系、聚合、子查询，
+// 参数收进 Cx.params。带属性的库函数和窗口在 query_fns.bsl，select 的替身和嵌套投影在 query_select.bsl
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{RawList};
+import basalt.syntax.ast;
+import .hir;
+
+pub const ExtraVar = struct { name: []const u8, idx: usize, src: ?*ast.Node = null }; // src：lambda 里它的替身的源（源.rel("posts")，两层的再 .rel("comments")）
+// any / count 的 lambda 参数（LSP：声明在哪、是哪个实体）
+pub const LambdaVar = struct { name: []const u8, span: ast.Span, ty: ?*Type };
+// 实体的 relations 里的一项：声明（实体所在模块里的位置）、目标实体、写法（has_many(Post)）
+pub const Relation = struct { decl: Span, target: ?*Type, shown: []const u8, required: bool = false }; // required：一定有目标（INNER JOIN，点出来的列不可空）
+
+// 第一个关系上固定的条件的范围变量号（再往后一个一个加）：编译期的校验不查这些号的字段（条件函数在声明时查过了）
+pub const filter_var_base: usize = 32;
+
+pub const Cx = struct {
+    b: *Body,
+    span: ast.Span,
+    src: *ast.Node, // 数据源表达式
+    entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
+    methods: ?*Type = null, // 数据源的 Methods：标准库的字符串方法在各方言里怎么写（同名的函数带着 @SqlFn）
+    schema: ?*Type = null, // 数据源的 Schema（query.Schema(实体, 关系图)）：关系按它找；没有时读实体上的 relations
+    filters: RawList(ast.InitItem) = .{}, // 用到的关系上固定的条件（Tree.rel_filters）：实体名、关系名、范围变量号、条件的节点
+    filter_keys: RawList([]const u8) = .{}, // 记过的（实体名.关系名）
+    remaps: RawList([2]usize) = .{}, // 序列化关系的条件时：范围变量号 [0] 写成 [1]（条件的变量用 32 起的号）
+    filter_next: usize = filter_var_base, // 下一个关系条件的变量号
+    join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
+    join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
+    group_vars: usize = 1,
+    inline_depth: u32 = 0, // 内联用户函数套了几层 // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
+    group_name: ?[]const u8 = null, // group_by 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
+    group_fields: RawList([]const u8) = .{}, // 多列的键（group p by .{ .a = …, .b = … }）：各列的名字（g.key.a 按它找第几列）
+    group_decl: ast.Span = .{}, // 分组的 lambda 参数 g 写在哪（g 的用处登记给 LSP 时指过去）
+    extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
+    vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
+    lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
+    nodes: RawList(*ast.Node) = .{},
+    windows: RawList(ast.InitItem) = .{}, // win.row_number(…) 这些窗口函数（Tree.windows）
+    scalars: RawList(ast.InitItem) = .{}, // u.posts.select(|p| => 值).first() / .at(i) 这些标量子查询（Tree.scalars）
+    subs: RawList(*ast.Node) = .{}, // x in 子查询：子查询的表达式（run_query 多给一个参数 &.{ q.as_sub(), … }，in_sub 节点按下标指过来）
+    params: RawList(*ast.Node) = .{},
+    failed: bool = false,
+    in_nested: bool = false, // 正在序列化嵌套投影的 where / order_by / select：外层的范围变量不在那条子查询里
+    nested_self: []const u8 = "", // 那条嵌套投影自己的范围变量
+    nested_outer: usize = 0, // vars 里这个下标以前的是外层的（后面的是条件里 any 的 lambda 参数）
+    clauses: []const ast.QueryClause = &.{}, // 范围变量的声明处（from p / join o 里的名字）：用处登记给 LSP 时指过去
+
+    pub fn al(self: *Cx) mem.Allocator {
+        return self.b.al();
+    }
+
+    // 合成出来的节点（字段、枚举字面量、字面量的字段名）的位置：查询开头的零长度位置。用整条查询的位置的话，LSP 的索引会把它们
+    // 登记在查询开头（from 的位置被标成字段），盖掉真正的 from 关键字、select 后面的名字被标成枚举成员
+    pub fn synth(self: *Cx) ast.Span {
+        return .{ .begin = self.span.begin, .end = self.span.begin };
+    }
+
+    pub fn mk(self: *Cx, d: ast.Data) *ast.Node {
+        const n = mem.create(self.al(), ast.Node);
+        n.* = .{ .span = self.synth(), .data = d };
+        return n;
+    }
+
+    pub fn ident(self: *Cx, name: []const u8) *ast.Node {
+        return self.mk(.{ .ident = name });
+    }
+
+    pub fn field(self: *Cx, base: *ast.Node, name: []const u8) *ast.Node {
+        return self.mk(.{ .field = .{ .base = base, .name = name, .name_span = self.synth() } });
+    }
+
+    pub fn enum_of(self: *Cx, name: []const u8) *ast.Node {
+        return self.mk(.{ .enum_lit = name });
+    }
+
+    pub fn str(self: *Cx, s: []const u8) *ast.Node {
+        return self.mk(.{ .string_lit = s });
+    }
+
+    pub fn int(self: *Cx, v: usize) *ast.Node {
+        return self.mk(.{ .int_lit = fmt.alloc_print(self.al(), $"{v}") });
+    }
+
+    pub fn call(self: *Cx, callee: *ast.Node, args: []*ast.Node) *ast.Node {
+        return self.mk(.{ .call = .{ .callee = callee, .args } });
+    }
+
+    pub fn addr(self: *Cx, x: *ast.Node) *ast.Node {
+        return self.mk(.{ .unary = .{ .op = .amp, .operand = x } });
+    }
+
+    pub fn item(self: *Cx, name: []const u8, value: *ast.Node) ast.InitItem {
+        return .{ .name, .name_span = self.synth(), .value };
+    }
+
+    pub fn anon(self: *Cx, items: []const ast.InitItem) *ast.Node {
+        return self.mk(.{ .anon_init = mem.dupe(self.al(), ast.InitItem, items) });
+    }
+
+    // 一个节点：.{ .kind = .xxx, … }，返回它在数组里的序号
+    pub fn push_node(self: *Cx, kind: []const u8, extra: []const ast.InitItem) u32 {
+        var items = RawList(ast.InitItem){};
+        items.push(self.al(), self.item("kind", self.enum_of(kind)));
+        for e in extra {
+            items.push(self.al(), e);
+        }
+        self.nodes.push(self.al(), self.anon(items.to_owned_slice(self.al())));
+        return (self.nodes.items.len - 1) as u32;
+    }
+
+    pub fn bad(self: *Cx, at: ast.Span, what: []const u8) void {
+        if (!self.failed) rep(self.b, "S002", at, $"this can't be translated to SQL: {what}");
+        self.failed = true;
+    }
+
+    pub fn fail(self: *Cx, at: ast.Span, what: fmt.Interp) void {
+        if (!self.failed) rep(self.b, "S012", at, what);
+        self.failed = true;
+    }
+
+    // 范围变量的用处（where / order_by / select 里的 p）：SQL 路径里它不是真的局部变量，直接按位置登记“用处 → from p 里的 p”，
+    // LSP 才有它的着色、悬停、跳转和引用（内存路径里它是真的局部变量，自己登记）
+    pub fn note_var_use(self: *Cx, n: *ast.Node, name: []const u8) void {
+        if (self.b.x.c.w.opts.index == null) return;
+        if (self.lambda_var(name)) |lv| {
+            const shown = if (lv.ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
+            index_local_at(self.b, n.span, lv.span, shown);
+            return;
+        }
+        const decl = self.decl_span(name) ?? return;
+        const ty = if ((self.var_index(name) ?? 1) == 0) self.entity else null;
+        const text = if (ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
+        index_local_at(self.b, n.span, decl, text);
+    }
+
+    // g.key / g.count() / g.sum(…)：g 登记成指向 lambda 参数的变量，成员名登记成内置的（组的键 / 组上的聚合：悬停有说明、不跳转）
+    pub fn note_group_use(self: *Cx, base: *ast.Node, member: []const u8, member_span: ast.Span) void {
+        if (self.b.x.c.w.opts.index == null) return;
+        if (self.group_decl.end > self.group_decl.begin) index_local_at(self.b, base.span, self.group_decl, "g: the groups of the query");
+        const is_key = member == "key";
+        index_builtin(self.b.x.c, self.b.at(member_span), if (is_key) "g.key: the group's key" else fmt.alloc_print(self.al(), $"g.{member}(…): {member} over the group"), if (is_key) .field else .method, self.b.at(member_span));
+    }
+
+    pub fn lambda_var(self: *Cx, name: []const u8) ?LambdaVar {
+        var i = self.lambda_vars.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.lambda_vars.items[i].name == name) return self.lambda_vars.items[i];
+        }
+        return null;
+    }
+
+    // 实体类型 t 叫 name 的关系：数据源带着 Schema 时是 Schema.graph.<实体名>.<name>（query.many(Post, …) 落成的 Relation 常量），
+    // 不然是实体上 relations 里的那一项（pub const relations = comptime .{ .posts = has_many(Post, …) }）；不是关系给 null
+    pub fn relation_of(self: *Cx, t: *Type, name: []const u8) ?Relation {
+        if (self.schema) |g| {
+            if (self.schema_relation(g, t, name)) |r| return r;
+        }
+        const s = type_member(self.b.x.c.w, t, "relations") ?? return null;
+        const d = s.decl ?? return null;
+        if (d.data != .var_decl) return null;
+        var v = d.data.var_decl.value ?? return null;
+        if (v.data == .comptime_expr) v = v.data.comptime_expr;
+        if (v.data != .anon_init) return null;
+        const unit = s.span.unit;
+        for it in v.data.anon_init {
+            if (it.name != name) continue;
+            var target: ?*Type = null;
+            if (it.value.data == .call and it.value.data.call.args.len != 0) { // has_many(Post, …) 的 Post：在实体所在的模块里解析
+                const m = &self.b.x.c.w.mods[unit];
+                const mark = m.w.mark();
+                const rt = resolve_type(.{ .c = m }, it.value.data.call.args[0]);
+                m.w.rewind(mark);
+                if (rt.data == .struct_) target = rt;
+            }
+            const vs = it.value.span;
+            const shown = self.b.x.c.span_text(.{ .unit = unit, .begin = vs.begin, .end = vs.end });
+            return .{ .decl = .{ .unit = unit, .begin = it.name_span.begin, .end = it.name_span.end }, .target, .shown = if (shown.len > 60) shown[0..60] else shown };
+        }
+        return null;
+    }
+
+    // Schema 的关系图里 t 的 name：图是编译期的常量（放着类型），取出来就是折好的 struct_init，按字段名一层层找
+    pub fn schema_relation(self: *Cx, g: *Type, t: *Type, name: []const u8) ?Relation {
+        const owner_name = (t.named() ?? return null).display;
+        const graph = type_member_value(self.b, g, "graph", self.span, .{}, null);
+        const owner = const_field(graph, owner_name) ?? return null;
+        const r = const_field(owner, name) ?? return null;
+        const te = const_field(r, "target") ?? return null;
+        const target: ?*Type = if (te.data == .type_value and te.data.type_value.data == .struct_) te.data.type_value else null;
+        const tn = if (target) |x| tname(self.b, x) else "?";
+        const entry = schema_item(self.al(), g, owner_name, name);
+        if (entry) |en| self.note_filter(owner_name, name, en, t, target);
+        const decl: Span = if (entry) |en| .{ .unit = en.unit, .begin = en.item.name_span.begin, .end = en.item.name_span.end } else r.span;
+        const req = if (const_field(r, "required")) |q| q.data == .bool_ and q.data.bool_ else false;
+        return .{ .decl = decl, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}"), .required = req };
+    }
+
+    // 关系上固定的条件（query.many(Post, .{ .to = .user_id, .where = big_post })：条件是一个体只有一句 return 的函数）：
+    // 第一次用到这个关系时把函数内联、参数换成一个专用的范围变量，序列化成节点，记进 Tree.rel_filters（运行时连这个关系时并进 ON / 子查询的条件）
+    pub fn note_filter(self: *Cx, owner: []const u8, name: []const u8, en: SchemaItem, owner_t: *Type, target_t: ?*Type) void {
+        const call = en.item.value;
+        if (call.data != .call or call.data.call.args.len < 2) return;
+        const callee = call.data.call.callee;
+        const cname = if (callee.data == .field) callee.data.field.name else if (callee.data == .ident) callee.data.ident else "";
+        const on = cname == "many_on" or cname == "one_on"; // 任意条件的关系：第二个实参就是条件函数（我, 它）
+        var fname: []const u8 = "";
+        var fspan: ast.Span = .{};
+        if (on) {
+            if (call.data.call.args[1].data == .ident) {
+                fname = call.data.call.args[1].data.ident;
+                fspan = call.data.call.args[1].span;
+            }
+        } else if (call.data.call.args[1].data == .anon_init) {
+            for it in call.data.call.args[1].data.anon_init {
+                if (it.name == "where" and it.value.data == .ident) {
+                    fname = it.value.data.ident;
+                    fspan = it.value.span;
+                }
+            }
+        }
+        if (fname.len == 0) return;
+        const key = fmt.alloc_print(self.al(), $"{owner}.{name}");
+        for k in self.filter_keys.items {
+            if (k == key) return;
+        }
+        self.filter_keys.push(self.al(), key);
+        const m = &self.b.x.c.w.mods[en.unit];
+        const s = lookup(m, fname, m.at(fspan)) ?? {
+            self.bad(fspan, "the relation's 'where' names a function that isn't there");
+            return;
+        };
+        const d = s.decl ?? return;
+        if (s.kind != .fn_ or d.data != .fn_decl or d.data.fn_decl.params.len != (if (on) 2 else 1)) {
+            self.bad(fspan, if (on) "many_on / one_on take a function of both rows: fn under(d: Dept, c: Dept) bool { return c.path.starts_with(d.path); }" else "a relation's 'where' is a function of the target row: fn big(p: Post) bool { return p.amount > 100; }");
+            return;
+        }
+        const f = d.data.fn_decl;
+        self.b.x.c.w.borrow(f);
+        var ret: ?*ast.Node = null;
+        if (f.body) |body| {
+            if (body.data == .block and body.data.block.stmts.len == 1 and body.data.block.stmts[0].data == .return_expr) ret = body.data.block.stmts[0].data.return_expr;
+        }
+        const r = ret ?? {
+            self.bad(fspan, "a relation's 'where' function is one 'return' of a condition (it's turned into SQL)");
+            return;
+        };
+        // 参数换成专用的范围变量（目标行；many_on / one_on 还有主人那一行），序列化时号写成 32 起的
+        const tvar_name = fmt.alloc_print(self.al(), $"__rel_t{self.filter_next}");
+        const oname = fmt.alloc_print(self.al(), $"__rel_o{self.filter_next}");
+        const targ = self.mk(.{ .ident = tvar_name });
+        const args = if (on) mem.dupe(self.al(), *ast.Node, &.{ self.mk(.{ .ident = oname }), targ }) else mem.dupe(self.al(), *ast.Node, &.{targ});
+        const cond = subst(self, r, f.params, args) ?? {
+            self.bad(fspan, "a relation's condition function may only use its parameters and literals");
+            return;
+        };
+        const vi = self.filter_next;
+        const ovi: usize = if (on) vi + 1 else 0;
+        self.filter_next += if (on) 2 else 1;
+        const mark = self.vars.items.len;
+        const rmark = self.remaps.items.len;
+        self.vars.push(self.al(), tvar_name);
+        self.remaps.push(self.al(), .{ mark, vi });
+        if (on) {
+            self.vars.push(self.al(), oname);
+            self.remaps.push(self.al(), .{ mark + 1, ovi });
+        }
+        // 两个变量带上类型（p.path.len 这种要看类型才翻得出来）
+        const lmark = self.lambda_vars.items.len;
+        self.lambda_vars.push(self.al(), .{ .name = tvar_name, .span = .{}, .ty = target_t });
+        if (on) self.lambda_vars.push(self.al(), .{ .name = oname, .span = .{}, .ty = owner_t });
+        const node = self.ser(cond);
+        self.lambda_vars.items = self.lambda_vars.items[0..lmark];
+        self.remaps.items = self.remaps.items[0..rmark];
+        self.vars.items = self.vars.items[0..mark];
+        self.filters.push(self.al(), self.item("", self.anon(&.{ self.item("owner", self.str(owner)), self.item("rel", self.str(name)), self.item("var_", self.int(vi)), self.item("owner_var", self.int(ovi)), self.item("cond", self.int(node)) })));
+    }
+
+    // LSP：关系名（u.posts 的 posts）登记成指到实体 relations 里那一项
+    pub fn note_relation(self: *Cx, span: ast.Span, name: []const u8, r: Relation) void {
+        if (self.b.x.c.w.opts.index == null or span.end <= span.begin) return;
+        index_builtin(self.b.x.c, self.b.at(span), fmt.alloc_print(self.al(), $"relation {name} = {r.shown}"), .field, r.decl);
+    }
+
+    // 范围变量在 from / join 子句里写名字的位置（lambda 的参数、LSP 的跳转都指它）
+    pub fn decl_span(self: *Cx, name: []const u8) ?ast.Span {
+        for c in self.clauses {
+            if (c.name == name and c.name_span.end > c.name_span.begin) return c.name_span;
+        }
+        return null;
+    }
+
+    pub fn var_index(self: *Cx, name: []const u8) ?usize {
+        var j = self.extra.items.len;
+        while (j > 0) {
+            j -= 1;
+            if (self.extra.items[j].name == name) return self.extra.items[j].idx;
+        }
+        var i = self.vars.items.len;
+        while (i > 0) { // 内层的先找（同名时盖住外层）
+            i -= 1;
+            if (self.vars.items[i] == name) return i;
+        }
+        return null;
+    }
+
+    // 子树里有没有用到范围变量
+    pub fn uses_var(self: *Cx, n: *ast.Node) bool {
+        switch (n.data) {
+            .ident => |name| return self.var_index(name) != null,
+            .field => |f| return self.uses_var(f.base),
+            .binary => |x| return self.uses_var(x.lhs) or self.uses_var(x.rhs),
+            .unary => |x| return self.uses_var(x.operand),
+            .call => |c| {
+                if (self.uses_var(c.callee)) return true;
+                if (window_spec(self, c) != null) return true; // win.count(win.over()) 这种不带列的也翻成 SQL
+                if (is_sql_fn(self, c.callee)) return true; // 参数里没有列也交给库里算：库里才有的函数，内存里的体只是占位，跑它会静默地错
+                for a in c.args {
+                    if (self.uses_var(a)) return true;
+                }
+                return false;
+            },
+            .as_expr => |x| return self.uses_var(x.value),
+            .builtin_call => |x| { // #sqrt(m.x) 这些：参数用到范围变量就整个翻成 SQL
+                for a in x.args {
+                    if (self.uses_var(a)) return true;
+                }
+                return false;
+            },
+            .index => |x| return self.uses_var(x.base) or self.uses_var(x.index),
+            .in_expr => |x| return self.uses_var(x.value) or self.uses_var(x.set),
+            .slice => |x| return self.uses_var(x.base) or self.uses_var(x.lo) or (if (x.hi) |h| self.uses_var(h) else false),
+            .istring => |parts| {
+                for part in parts {
+                    if (part.expr) |e| {
+                        if (self.uses_var(e)) return true;
+                    }
+                }
+                return false;
+            },
+            // if (c) a else b：三段都没用到范围变量就整个当参数（运行时算好）；带捕获的、没有 else 的翻不了
+            .if_expr => |x| {
+                const other = x.otherwise ?? return true;
+                if (x.capture != null or x.else_capture != null) return true;
+                return self.uses_var(x.cond) or self.uses_var(x.then) or self.uses_var(other);
+            },
+            .lambda, .switch_expr, .block, .query => return true, // 不翻：按用到范围变量处理，报“翻不了”
+            else => return false,
+        }
+    }
+
+    // 一条字段链（u.a.b）的类型，沿路对着结构体的字段查名字：写错了编译期报错。关系（实体里的 relations 常量）的目标这里不展开，往下不再查；不知道类型给 null
+    pub fn chain_type(self: *Cx, n: *ast.Node) ?*Type {
+        switch (n.data) {
+            .ident => |name| {
+                if (self.lambda_var(name)) |lv| return lv.ty; // any / count 的 lambda 参数：关系的目标实体
+                const vi = self.var_index(name) ?? return null;
+                if (vi == 0) return self.entity;
+                if (vi <= self.join_entities.items.len) return self.join_entities.items[vi - 1]; // join 进来的变量：它的源的 Entity
+                return null; // any / count 的 lambda 参数的类型要读关系，这里不查
+            },
+            .call => |c| { // d.add_days(n)：还是同一种日期，接着能取 .year 这些
+                if (c.callee.data == .field and c.callee.data.field.name == "add_days") {
+                    const bt = self.chain_type(c.callee.data.field.base) ?? return null;
+                    if (is_date_type(bt)) return bt;
+                }
+                return null;
+            },
+            .field => |f| {
+                const bt = self.chain_type(f.base) ?? return null;
+                if (bt.data == .struct_) {
+                    if (bt.data.struct_.field_index(f.name)) |i| {
+                        member_use(self.b, f.name_span, bt, f.name, false); // 用户写的 p.age：字段名登记给 LSP（着色、跳转、悬停）
+                        const ft = bt.data.struct_.fields.items[i].ty;
+                        return if (ft.data == .optional) ft.data.optional else ft;
+                    }
+                }
+                if (self.relation_of(bt, f.name)) |r| { // u.company.name：导航到关系的目标实体，往下接着查字段
+                    self.note_relation(f.name_span, f.name, r);
+                    return r.target;
+                }
+                if (self.schema == null and type_member(self.b.x.c.w, bt, "relations") != null) return null;
+                self.fail(f.name_span, $"'{tname(self.b, bt)}' has no field '{f.name}'");
+                return null;
+            },
+            else => return null,
+        }
+    }
+
+    // 参数：范围变量以外的表达式，值运行时取（走源的 param 转成 Value）。可空的 x.! 传 x 本身（null 就是 SQL 的 NULL）：
+    // 参数在跑查询之前一起取值，f.title == null or p.title.starts_with(f.title.!) 里 null 的那一截在计划时才折掉，先解开会 panic
+    pub fn param(self: *Cx, n0: *ast.Node) u32 {
+        var n = n0;
+        if (n.data == .unwrap_error and check(self.b, n.data.unwrap_error, null).ty.data == .optional) n = n.data.unwrap_error;
+        self.params.push(self.al(), self.call(self.field(self.src, "param"), mem.dupe(self.al(), *ast.Node, &.{n})));
+        return self.push_node("param", &.{self.item("n", self.int(self.params.items.len - 1))});
+    }
+
+    // 标量子查询：一对多关系里排好序的第一行（first）/ 第 i 行（at(i)，i 是整数字面量、从 0 数）的一个值，没有就是 NULL——
+    // (SELECT 值 FROM 目标 WHERE 外键 = 父键 [AND 条件] [ORDER BY …] LIMIT 1 OFFSET i)；内层的范围变量同 any 的 lambda 参数
+    pub fn scalar_sub(self: *Cx, qn: *ast.Node, c: ast.Call) u32 {
+        const nq = qn.data.query;
+        const c0 = &nq.clauses[0];
+        const src = c0.expr ?? {
+            self.bad(qn.span, "a subquery used as a value reads a relation of a range variable: u.posts.select(|p| => …).first()");
+            return 0;
+        };
+        if (c0.kind != .from or src.data != .field or !self.uses_var(src.data.field.base)) {
+            self.bad(qn.span, "a subquery used as a value reads a relation of a range variable: u.posts.select(|p| => …).first()");
+            return 0;
+        }
+        const rel = src.data.field;
+        var target: ?*Type = null;
+        if (self.chain_type(rel.base)) |bt| {
+            if (self.relation_of(bt, rel.name)) |r| {
+                self.note_relation(rel.name_span, rel.name, r);
+                target = r.target;
+            }
+        }
+        var offset = self.mk(.{ .int_lit = "0" }); // 第几行（从 0 数）：整数字面量（主查询的计划在编译期定，OFFSET 要是常量）
+        if (c.args.len == 1) {
+            if (c.args[0].data == .int_lit) offset = c.args[0] else self.bad(c.args[0].span, "at(i) takes an integer literal");
+        }
+        const owner = self.ser(rel.base);
+        const vi = self.vars.items.len;
+        self.vars.push(self.al(), c0.name);
+        self.lambda_vars.push(self.al(), .{ .name = c0.name, .span = c0.name_span, .ty = target });
+        if (self.b.x.c.w.opts.index != null and c0.name_span.end > c0.name_span.begin) {
+            index_local_at(self.b, c0.name_span, c0.name_span, if (target) |t| fmt.alloc_print(self.al(), $"{c0.name}: {tname(self.b, t)}") else c0.name);
+        }
+        var wheres = RawList(u32){};
+        var orders = RawList(ast.InitItem){};
+        for *cl, i in nq.clauses, [0..) {
+            if (i == 0) continue;
+            switch (cl.kind) {
+                .where => wheres.push(self.al(), self.ser(cl.expr.!)),
+                .orderby => {
+                    for key in cl.keys {
+                        orders.push(self.al(), self.item("", self.anon(&.{ self.item("node", self.int(self.ser(key.expr))), self.item("desc", self.mk(.{ .bool_lit = key.desc })) })));
+                    }
+                },
+                else => self.bad(cl.span, "a subquery used as a value supports where, order_by and select"),
+            }
+        }
+        var value: u32 = 0;
+        if (nq.select) |sel| {
+            if (sel.data == .anon_init) self.bad(sel.span, "a scalar subquery selects one value") else value = self.ser(sel);
+        } else {
+            self.bad(qn.span, "a subquery used as a value needs a select(|p| => …)");
+        }
+        _ = self.lambda_vars.pop();
+        self.vars.items = self.vars.items[0..vi];
+        self.scalars.push(self.al(), self.item("", self.anon(&.{
+            self.item("owner", self.int(owner)),
+            self.item("rel", self.str(rel.name)),
+            self.item("var_", self.int(vi)),
+            self.item("value", self.int(value)),
+            self.item("wheres", index_list(self, wheres.to_owned_slice(self.al()))),
+            self.item("orders", self.addr(self.anon(orders.to_owned_slice(self.al())))),
+            self.item("offset", offset),
+        })));
+        return self.push_node("scalar_sub", &.{self.item("n", self.int(self.scalars.items.len - 1))});
+    }
+
+    // 嵌套投影的子查询里：name 是不是外层的范围变量（select 的实体、外一层嵌套投影的变量）
+    pub fn outer_name(self: *Cx, name: []const u8) bool {
+        for v, i in self.vars.items, [0..) {
+            if (v == name) return i < self.nested_outer;
+        }
+        for e in self.extra.items {
+            if (e.name == name) return name != self.nested_self;
+        }
+        return false;
+    }
+
+    // x as i64（合成的算式当参数时要有类型：字面量的算式推不出来）
+    pub fn as_i64(self: *Cx, x: *ast.Node) *ast.Node {
+        return self.mk(.{ .as_expr = .{ .value = x, .ty = self.mk(.{ .ident = "i64" }) } });
+    }
+
+    // 整数字面量的节点
+    pub fn int_node(self: *Cx, v: usize) u32 {
+        return self.push_node("int", &.{self.item("n", self.int(v))});
+    }
+
+    // 拼接：acc 后面接上 x（第一段就是 x 自己）
+    pub fn concat_with(self: *Cx, acc: ?u32, x: u32) u32 {
+        const a = acc ?? return x;
+        return self.call_node("concat", a, x);
+    }
+
+    // 是不是一条查询的值（basalt-query 的 Query：有 as_sub）：一条查询，或者存着查询的变量
+    pub fn is_subquery(self: *Cx, n: *ast.Node) bool {
+        if (n.data == .query) return true;
+        if (n.data != .ident and n.data != .field) return false;
+        if (n.data == .ident and self.var_index(n.data.ident) != null) return false;
+        if (self.uses_var(n)) return false;
+        const t = check(self.b, n, null).ty;
+        return !is_err(t) and method_of(self.b.x.c.w, t, "as_sub") != null;
+    }
+
+    // x in 子查询：子查询只选一个值（不是整行、不是几列）——写在这里的看 select，存在变量里的看结果行的类型
+    pub fn one_column_query(self: *Cx, n: *ast.Node) bool {
+        if (n.data == .query) {
+            const q = n.data.query;
+            const sel = q.select ?? return true;
+            if (sel.data == .anon_init) return false;
+            if (sel.data == .ident and q.clauses.len != 0 and sel.data.ident == q.clauses[0].name) return false;
+            return true;
+        }
+        const t = check(self.b, n, null).ty;
+        if (is_err(t)) return true;
+        const m = type_member(self.b.x.c.w, t, "Row") ?? return true;
+        const rt = m.ty ?? return true;
+        return rt.data != .struct_;
+    }
+
+    // 两个节点号的二元运算
+    pub fn bin_ids(self: *Cx, op: []const u8, a: u32, bb: u32) u32 {
+        return self.push_node("bin", &.{ self.item("op", self.enum_of(op)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
+    }
+
+    // 白名单里的函数：一个参数时 b = a
+    pub fn call_node(self: *Cx, func: []const u8, a: u32, bb: u32) u32 {
+        return self.push_node("call", &.{ self.item("func", self.enum_of(func)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
+    }
+
+    // x 是 Date / DateTime 时给它的类型：字段链（e.at）、或者日期的加减接着加减（e.at.add_hours(2).add_minutes(30)：类型同它的基）
+    pub fn date_type_of(self: *Cx, x: *ast.Node) ?*Type {
+        if (self.chain_type(x)) |t| return if (is_date_type(t)) t else null;
+        if (x.data != .call or x.data.call.callee.data != .field) return null;
+        const f = x.data.call.callee.data.field;
+        if (!f.name.starts_with("add_")) return null;
+        return self.date_type_of(f.base);
+    }
+
+    // 日期的方法翻成节点：时分秒的加减都换成加秒（ts_add_seconds，n 乘好）、年换成 12 个月；Date 的差是 to_days 相减；不认识的给 null
+    pub fn date_call(self: *Cx, f: ast.FieldExpr, c: ast.Call, ts: bool) ?u32 {
+        const nm = f.name;
+        if (c.args.len == 0) {
+            if (nm == "to_days" and !ts) {
+                const a = self.ser(f.base);
+                return self.call_node("to_days", a, a);
+            }
+            if (nm == "day_of_year" or nm == "weekday") {
+                const a = self.ser(f.base);
+                return self.call_node(nm, a, a);
+            }
+            return null;
+        }
+        if (c.args.len != 1) return null;
+        const arg = c.args[0];
+        const per: []const u8 = if (nm == "add_seconds") "1" else if (nm == "add_minutes") "60" else if (nm == "add_hours") "3600" else if (nm == "add_days" and ts) "86400" else "";
+        if (per.len != 0) {
+            if (!ts) return null;
+            const a = self.ser(f.base);
+            const n = if (per.len == 1) self.ser(arg) else self.bin("mul", arg, self.mk(.{ .int_lit = per }));
+            return self.call_node("ts_add_seconds", a, n);
+        }
+        if (nm == "add_days") {
+            const a = self.ser(f.base);
+            return self.call_node("add_days", a, self.ser(arg));
+        }
+        if (nm == "add_months" or nm == "add_years") {
+            const a = self.ser(f.base);
+            const n = if (nm == "add_years") self.bin("mul", arg, self.mk(.{ .int_lit = "12" })) else self.ser(arg);
+            return self.call_node(if (ts) "ts_add_months" else "add_months", a, n);
+        }
+        if (nm == "seconds_until" and ts) {
+            const a = self.ser(f.base);
+            return self.call_node("ts_seconds_between", a, self.ser(arg));
+        }
+        if (nm == "days_until" and !ts) {
+            const a = self.ser(f.base);
+            const from = self.call_node("to_days", a, a);
+            const o = self.ser(arg);
+            const to = self.call_node("to_days", o, o);
+            return self.push_node("bin", &.{ self.item("op", self.enum_of("sub")), self.item("a", self.int(to)), self.item("b", self.int(from)) });
+        }
+        return null;
+    }
+
+    pub fn bin(self: *Cx, op: []const u8, l: *ast.Node, r: *ast.Node) u32 {
+        const a = self.ser(l);
+        const bb = self.ser(r);
+        return self.push_node("bin", &.{ self.item("op", self.enum_of(op)), self.item("a", self.int(a)), self.item("b", self.int(bb)) });
+    }
+
+    pub fn ser(self: *Cx, n: *ast.Node) u32 {
+        if (!self.uses_var(n)) return self.constant(n);
+        switch (n.data) {
+            .ident => |name| {
+                self.note_var_use(n, name);
+                if (self.in_nested and self.outer_name(name)) {
+                    rep(self.b, "S002", n.span, $"a nested projection runs as its own query and can't read the outer row's '{name}': filter the outer query, or select the value next to the list");
+                    self.failed = true;
+                }
+                var vn = self.var_index(name).!;
+                for rm in self.remaps.items {
+                    if (rm[0] == vn) vn = rm[1];
+                }
+                return self.push_node("var_", &.{self.item("n", self.int(vn))});
+            },
+            .istring => |parts| return self.concat_parts(parts, true), // $"用户 {u.name}，{u.age} 岁"
+            .as_expr => |x| { // u.age as f64：CAST(… AS 各家的类型名)；整数 / 浮点 / 文本（[]const u8）/ 十进制
+                const kind = cast_kind(x.ty) ?? {
+                    self.bad(n.span, "'as' in a query converts to an integer, a float, a decimal or []const u8");
+                    return 0;
+                };
+                const v = self.ser(x.value);
+                return self.call_node(kind, v, v);
+            },
+            .field => |f| return self.field_expr(n, f),
+            .index => |x| { // p.settings.tags[0]：JSON 列里数组的第几个元素（下标是整数字面量，接在路径后面；没有这个元素是 NULL）
+                if (x.index.data != .int_lit) {
+                    self.bad(x.index.span, "an index into a JSON array in a query is an integer literal");
+                    return 0;
+                }
+                const base = self.ser(x.base);
+                return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(x.index.data.int_lit)), self.item("n", self.int(self.leaf_kind(n))) });
+            },
+            .if_expr => |x| { // if (c) a else b：CASE WHEN c THEN a ELSE b END（uses_var 已经挡掉带捕获的、没有 else 的）
+                if (x.otherwise) |other| {
+                    if (x.capture == null and x.else_capture == null) {
+                        const c = self.ser(x.cond);
+                        const t = self.ser(x.then);
+                        const e = self.ser(other);
+                        return self.push_node("cond", &.{ self.item("a", self.int(c)), self.item("b", self.int(t)), self.item("n", self.int(e)) });
+                    }
+                }
+            },
+            .binary => |x| {
+                const is_null_rhs = x.rhs.data == .null_lit;
+                switch (x.op) {
+                    .eq_eq => {
+                        if (is_null_rhs) return self.push_node("is_null", &.{self.item("a", self.int(self.ser(x.lhs)))});
+                        return self.bin("eq", x.lhs, x.rhs);
+                    },
+                    .bang_eq => {
+                        if (is_null_rhs) return self.push_node("is_not_null", &.{self.item("a", self.int(self.ser(x.lhs)))});
+                        return self.bin("ne", x.lhs, x.rhs);
+                    },
+                    .lt => return self.bin("lt", x.lhs, x.rhs),
+                    .lt_eq => return self.bin("le", x.lhs, x.rhs),
+                    .gt => return self.bin("gt", x.lhs, x.rhs),
+                    .gt_eq => return self.bin("ge", x.lhs, x.rhs),
+                    .kw_and => return self.bin("and_", x.lhs, x.rhs),
+                    .kw_or => return self.bin("or_", x.lhs, x.rhs),
+                    .plus => return self.bin("add", x.lhs, x.rhs),
+                    .minus => return self.bin("sub", x.lhs, x.rhs),
+                    .star => return self.bin("mul", x.lhs, x.rhs),
+                    .slash => return self.bin("div", x.lhs, x.rhs),
+                    .percent => return self.bin("mod", x.lhs, x.rhs),
+                    .question2 => return self.call_node("coalesce", self.ser(x.lhs), self.ser(x.rhs)), // a ?? b：COALESCE(a, b)
+                    else => {},
+                }
+            },
+            .in_expr => |x| return self.in_expr(x),
+            .unary => |x| {
+                if (x.op == .bang) return self.push_node("not", &.{self.item("a", self.int(self.ser(x.operand)))});
+                if (x.op == .minus) return self.push_node("bin", &.{ self.item("op", self.enum_of("sub")), self.item("a", self.int(self.int_node(0))), self.item("b", self.int(self.ser(x.operand))) });
+            },
+            .slice => |x| if (self.slice_expr(x)) |r| return r,
+            .builtin_call => |bc| { // 数学的内建：#sqrt(x) / #floor / #pow(x, y) / #atan2(y, x) …（同名的 SQL 函数；内存里是 llvm 的同名内建）
+                if (math_func(bc.name, bc.args.len)) |func| {
+                    const x = self.ser(bc.args[0]);
+                    return self.call_node(func, x, if (bc.args.len == 2) self.ser(bc.args[1]) else x);
+                }
+            },
+            .call => |c| if (self.call_expr(n, c)) |r| return r,
+            else => {},
+        }
+        if (!self.failed) rep(self.b, "S002", n.span, $"this can't be translated to SQL: {n_text(self.b, n.span)}");
+        self.failed = true;
+        return 0;
+    }
+
+    // 没用到列的：字面量直接写进 SQL，别的（外面的变量、算式）在 basalt 里算好当参数
+    pub fn constant(self: *Cx, n: *ast.Node) u32 {
+        switch (n.data) {
+            .int_lit => |t| return self.push_node("int", &.{self.item("n", self.mk(.{ .int_lit = t }))}),
+            .char_lit => |ch| return self.push_node("int", &.{self.item("n", self.int(ch as usize))}), // '*'：码点（同内存里的 u8）
+            .string_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}),
+            .bool_lit => |v| return self.push_node("boolean", &.{self.item("n", self.int(if (v) 1 else 0))}),
+            .null_lit => return self.push_node("null_", &.{}),
+            .float_lit => |t| return self.push_node("float_lit", &.{self.item("f", self.mk(.{ .float_lit = t }))}), // 1.5：字面量直接写进 SQL（GROUP BY 和 SELECT 里的同一个式子文本一样）
+            .enum_lit => |t| return self.push_node("text", &.{self.item("s", self.str(t))}), // .published：枚举列存成员名的文本（basalt-query 的 value_of），和名字比
+            .unary => |x| { // -30：负的整数字面量（当参数的话类型推不出来）；-1.5 同上
+                if (x.op == .minus and x.operand.data == .int_lit) {
+                    const lit = self.mk(.{ .int_lit = x.operand.data.int_lit });
+                    return self.push_node("int", &.{self.item("n", self.mk(.{ .unary = .{ .op = .minus, .operand = lit } }))});
+                }
+                if (x.op == .minus and x.operand.data == .float_lit) {
+                    const lit = self.mk(.{ .float_lit = x.operand.data.float_lit });
+                    return self.push_node("float_lit", &.{self.item("f", self.mk(.{ .unary = .{ .op = .minus, .operand = lit } }))});
+                }
+                return self.param(n);
+            },
+            else => return self.param(n),
+        }
+    }
+
+    // 插值字符串：文字和洞一段段拼起来（SQLite / PG 的 ||，MySQL 的 CONCAT）；as_text：洞先转成文本
+    pub fn concat_parts(self: *Cx, parts: []const ast.IStringPart, as_text: bool) u32 {
+        var acc: ?u32 = null;
+        for part in parts {
+            if (part.text.len != 0) acc = self.concat_with(acc, self.push_node("text", &.{self.item("s", self.str(part.text))}));
+            if (part.expr) |e| {
+                if (part.spec.len != 0) {
+                    self.bad(part.span, "a query can't format with a spec here: write {x} without ':…'");
+                    return 0;
+                }
+                const v = self.ser(e);
+                acc = self.concat_with(acc, if (as_text) self.call_node("cast_text", v, v) else v);
+            }
+        }
+        return acc ?? self.push_node("text", &.{self.item("s", self.str(""))});
+    }
+
+    // JSON 列里取值时叶子的类型（1 文本、2 整数、3 浮点、4 布尔，别的 0）：PostgreSQL / MySQL 要按它转类型
+    pub fn leaf_kind(self: *Cx, n: *ast.Node) usize {
+        const t = self.chain_type(n) ?? return 0;
+        if (is_string(t)) return 1;
+        return switch (t.data) {
+            .int => 2,
+            .float => 3,
+            .bool_ => 4,
+            else => 0,
+        };
+    }
+
+    // 字段：列、分组的键、日期的一部分、文字的长度、JSON 列里的路径
+    pub fn field_expr(self: *Cx, n: *ast.Node, f: ast.FieldExpr) u32 {
+        if (self.group_name) |g| {
+            // g.key.a：多列的键里的一列（n = 第几列 + 1）
+            if (f.base.data == .field and f.base.data.field.name == "key" and f.base.data.field.base.data == .ident and f.base.data.field.base.data.ident == g) {
+                for nm, i in self.group_fields.items, [0..) {
+                    if (nm == f.name) return self.push_node("group_key", &.{self.item("n", self.int(i + 1))});
+                }
+                self.bad(n.span, "the group key has no such column");
+                return 0;
+            }
+            if (f.base.data == .ident and f.base.data.ident == g) {
+                self.note_group_use(f.base, f.name, f.name_span);
+                if (f.name == "key") {
+                    if (self.group_fields.items.len != 0) {
+                        self.bad(n.span, "a key of several columns is read a column at a time: g.key.name");
+                        return 0;
+                    }
+                    return self.push_node("group_key", &.{});
+                }
+                self.bad(n.span, "after group_by take g.key or an aggregate: g.count(), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…)");
+                return 0;
+            }
+        }
+        // d.year / month / day（DateTime 还有 hour / minute / second）：取日期的一部分
+        if (is_date_part(f.name)) {
+            if (self.chain_type(f.base)) |bt| {
+                if (is_date_type(bt)) {
+                    const a = self.ser(f.base);
+                    return self.call_node(f.name, a, a);
+                }
+            }
+        }
+        // s.len：字节数（同内存里的 len）
+        if (f.name == "len") {
+            if (self.chain_type(f.base)) |bt| {
+                if (is_string(bt)) {
+                    const a = self.ser(f.base);
+                    return self.call_node("octet_length", a, a);
+                }
+            }
+        }
+        const base = self.ser(f.base);
+        return self.push_node("field", &.{ self.item("a", self.int(base)), self.item("s", self.str(f.name)), self.item("n", self.int(self.leaf_kind(n))) });
+    }
+
+    // x in [lo..hi)：区间翻成比较；x in ids（运行时的切片）：IN (…)，切片当一个参数、渲染时展开；x in 子查询
+    pub fn in_expr(self: *Cx, x: ast.InExpr) u32 {
+        const v = self.ser(x.value);
+        var cond: u32 = 0;
+        if (x.set.data == .range) {
+            const r = x.set.data.range;
+            var parts: ?u32 = null;
+            if (r.lo) |lo| parts = self.bin_ids(if (r.open_left) "gt" else "ge", v, self.ser(lo));
+            if (r.hi) |hi| {
+                const c2 = self.bin_ids(if (r.inclusive) "le" else "lt", v, self.ser(hi));
+                parts = if (parts) |p1| self.bin_ids("and_", p1, c2) else c2;
+            }
+            cond = parts ?? self.push_node("boolean", &.{self.item("n", self.int(1))});
+        } else if (self.is_subquery(x.set)) { // x in 子查询（另一条 SQL 源上的查询；不能用外层的范围变量）
+            if (!self.one_column_query(x.set)) {
+                rep(self.b, "S002", x.set.span, $"the subquery after 'in' selects exactly one value (.select(|p| => p.id)), not a row or several columns");
+                self.failed = true;
+                return 0;
+            }
+            self.subs.push(self.al(), x.set);
+            return self.push_node("in_sub", &.{ self.item("a", self.int(v)), self.item("n", self.int(self.subs.items.len - 1)), self.item("b", self.int(if (x.negated) 1 else 0)) });
+        } else {
+            if (self.uses_var(x.set)) {
+                self.bad(x.set.span, "on a SQL source 'in' takes a range or a list of values from outside the query (x in ids)");
+                return 0;
+            }
+            return self.push_node("in_many", &.{ self.item("a", self.int(v)), self.item("b", self.int(self.ser(x.set))), self.item("n", self.int(if (x.negated) 1 else 0)) });
+        }
+        return if (x.negated) self.push_node("not", &.{self.item("a", self.int(cond))}) else cond;
+    }
+
+    // s[i..j] / s[i..]：按字符的 substr(s, i + 1, j - i)（只有 ASCII 时和内存里按字节切的一样）；不是文字时是 null
+    pub fn slice_expr(self: *Cx, x: ast.SliceExpr) ?u32 {
+        if (self.chain_type(x.base)) |bt| {
+            if (is_string(bt)) {
+                // 起点、长度没用到列时在 basalt 里算好、当一个 i64 参数（SQL 里写 $1 + $2，PostgreSQL 认不出两个类型未知的参数相加）
+                const str_n = self.ser(x.base);
+                const one = self.mk(.{ .int_lit = "1" });
+                const start = if (self.uses_var(x.lo))
+                    self.push_node("bin", &.{ self.item("op", self.enum_of("add")), self.item("a", self.int(self.ser(x.lo))), self.item("b", self.int(self.int_node(1))) })
+                else
+                    self.ser(self.as_i64(self.mk(.{ .binary = .{ .op = .plus, .op_span = .{}, .lhs = x.lo, .rhs = one } })));
+                var len: u32 = 0; // 节点号 + 1，0 是到结尾
+                if (x.hi) |h| {
+                    len = 1 + if (self.uses_var(h) or self.uses_var(x.lo))
+                        self.push_node("bin", &.{ self.item("op", self.enum_of("sub")), self.item("a", self.int(self.ser(h))), self.item("b", self.int(self.ser(x.lo))) })
+                    else
+                        self.ser(self.as_i64(self.mk(.{ .binary = .{ .op = .minus, .op_span = .{}, .lhs = h, .rhs = x.lo } })));
+                }
+                return self.push_node("substr", &.{ self.item("a", self.int(str_n)), self.item("b", self.int(start)), self.item("n", self.int(len)) });
+            }
+        }
+        return null;
+    }
+
+    // 调用：标量子查询、窗口函数、@SqlFn、认识的模块函数、分组和关系上的聚合、方法，最后是展开用户的函数；都不是时是 null
+    pub fn call_expr(self: *Cx, n: *ast.Node, c: ast.Call) ?u32 {
+        if (scalar_query(c)) |qn| return self.scalar_sub(qn, c); // u.posts.select(|p| => 值).first() / .at(i)
+        if (sql_fn_call(self, c)) |nn| return nn; // 带 @SqlFn / @SqlCall 的函数（窗口函数也是）、Methods 里有的字符串方法
+        if (self.module_call(c)) |r| return r;
+        if (self.group_name) |g| {
+            if (c.callee.data == .field and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == g) return self.group_agg(n, c);
+        }
+        if (self.rel_call(c)) |r| return r;
+        if (self.method_call(c)) |r| return r;
+        // 用户的函数（fn of_tenant(row: $R, id: i64) bool { return row.tenant_id == id; }）：体只是一句 return 的，参数换成实参
+        // （复制一份表达式）再翻——设计文档 5.3 的可复用条件，@Scope 也靠它
+        if (self.inline_depth < 16) { // 体里又调用户的函数：接着内联（递归的函数到 16 层为止，报“翻不了”）
+            if (inline_call(self, c)) |e| {
+                self.inline_depth += 1;
+                defer self.inline_depth -= 1;
+                return self.ser(e);
+            }
+        }
+        return null;
+    }
+
+    // std.core.fmt 里认识的函数
+    pub fn module_call(self: *Cx, c: ast.Call) ?u32 {
+        // fmt.alloc_print(a, $"{p.name}#{p.id}")：拼接（SQLite / PG 的 ||，MySQL 的 CONCAT）；插值里不能带格式（{x:02} 这些）
+        if (c.callee.data == .field and c.callee.data.field.name == "alloc_print" and c.callee.data.field.base.data == .ident and c.callee.data.field.base.data.ident == "fmt" and c.args.len == 2 and c.args[1].data == .istring) {
+            return self.concat_parts(c.args[1].data.istring, false);
+        }
+        return null;
+    }
+
+    // g.count() / g.sum(|x| => e) / min / max / avg：group_by 以后的聚合（x 是分组前的范围变量，也就是第 0 个）
+    pub fn group_agg(self: *Cx, n: *ast.Node, c: ast.Call) u32 {
+        const m = c.callee.data.field.name;
+        self.note_group_use(c.callee.data.field.base, m, c.callee.data.field.name_span);
+        if (m == "count" and c.args.len == 0) return self.push_node("agg", &.{self.item("func", self.enum_of("count"))});
+        // g.join_text(|x| => x.title, "|")：拼成一段文字（GROUP_CONCAT / string_agg），分隔符是字符串字面量
+        const joins = m == "join_text" and c.args.len == 2 and c.args[0].data == .lambda and c.args[1].data == .string_lit;
+        // g.count(|x| => 条件)：满足条件的有几行（COUNT(CASE WHEN 条件 THEN 1 END)，n = 1 标出有条件）；g.count_distinct(|x| => 值)
+        const counts_if = m == "count" and c.args.len == 1 and c.args[0].data == .lambda;
+        if (((m == "sum" or m == "min" or m == "max" or m == "avg" or m == "count_distinct") and c.args.len == 1 and c.args[0].data == .lambda) or joins or counts_if) {
+            const lam = c.args[0].data.lambda;
+            if (lam.params.len == self.group_vars and lam.body != null) {
+                const mark = self.extra.items.len;
+                for p, pi in lam.params, [0..) {
+                    self.extra.push(self.al(), .{ .name = p.pattern.name, .idx = pi });
+                }
+                const body = self.ser(lam.body.!);
+                self.extra.items = self.extra.items[0..mark];
+                if (joins) return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)), self.item("s2", self.str(c.args[1].data.string_lit)) });
+                if (counts_if) return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)), self.item("n", self.int(1)) });
+                return self.push_node("agg", &.{ self.item("func", self.enum_of(m)), self.item("a", self.int(body)) });
+            }
+        }
+        self.bad(n.span, "after group_by the aggregates are g.count(), g.count(|x| => condition), g.sum(|x| => …), g.min(…), g.max(…), g.avg(…), g.count_distinct(…)");
+        return 0;
+    }
+
+    // u.posts.any() / u.posts.any(|p| => 条件) / u.posts.count()：一对多关系的相关子查询；lambda 的参数是内层的范围变量
+    pub fn rel_call(self: *Cx, c: ast.Call) ?u32 {
+        if (c.callee.data == .field and (c.args.len <= 1 or is_rel_agg(c))) {
+            const f = c.callee.data.field;
+            const rel_agg = is_rel_agg(c); // u.posts.sum(|p| => p.amount) / min / max / avg：关系上的聚合（标量子查询）
+            const is_all = f.name == "all" and c.args.len == 1; // u.posts.all(|p| => 条件)：NOT EXISTS (… AND NOT 条件)（没有相关的行也算满足）
+            // u.posts.group_join().count()：同 u.posts.count()，标上 g = 1（同一个关系上的几个聚合共用一个分组的 LEFT JOIN，对照 easy-query 的 groupJoin）
+            const gj = group_join_of(f.base);
+            const fbase = gj ?? f.base;
+            if ((f.name == "any" or f.name == "count" or is_all or rel_agg) and fbase.data == .field and self.uses_var(fbase)) {
+                const rel = fbase.data.field;
+                // LSP：关系名、any / count、lambda 参数和它的类型（关系的目标实体）
+                var target: ?*Type = null;
+                if (self.chain_type(rel.base)) |bt| {
+                    if (self.relation_of(bt, rel.name)) |r| {
+                        self.note_relation(rel.name_span, rel.name, r);
+                        target = r.target;
+                    } else if (bt.data == .struct_) { // 不是关系、是结构体的字段：JSON 列里的数组（o.body.items.any(|i| => …)），lambda 的参数是数组的元素
+                        if (bt.data.struct_.field_index(rel.name)) |fi| {
+                            member_use(self.b, rel.name_span, bt, rel.name, false); // 字段名登记给 LSP（跳转、悬停、着色）
+                            var ft = bt.data.struct_.fields.items[fi].ty;
+                            if (ft.data == .optional) ft = ft.data.optional;
+                            if (ft.data == .slice and ft.data.slice.elem.data == .struct_) target = ft.data.slice.elem;
+                        }
+                    }
+                }
+                if (self.b.x.c.w.opts.index != null and f.name_span.end > f.name_span.begin) {
+                    index_builtin(self.b.x.c, self.b.at(f.name_span), if (f.name == "any") "any(|x| => condition): there is a related row that matches (EXISTS)" else "count(): how many related rows (a subquery)", .method, self.b.at(f.name_span));
+                }
+                const owner = self.ser(rel.base);
+                const vi = self.vars.items.len;
+                var cond: u32 = 0; // 条件的节点号 + 1，0 是没有条件
+                if (c.args.len == 1 or rel_agg) { // join_text 的第二个参数是分隔符
+                    const lam = switch (c.args[0].data) {
+                        .lambda => |l| l,
+                        else => {
+                            self.bad(c.args[0].span, "the argument of any / count is a lambda: |p| => condition");
+                            return 0;
+                        },
+                    };
+                    if (lam.params.len != 1 or lam.body == null) {
+                        self.bad(c.args[0].span, "the lambda of any / count takes one parameter");
+                        return 0;
+                    }
+                    self.vars.push(self.al(), lam.params[0].pattern.name);
+                    const cap = lam.params[0].pattern;
+                    const lv = LambdaVar{ .name = cap.name, .span = cap.span, .ty = target };
+                    self.lambda_vars.push(self.al(), lv);
+                    if (self.b.x.c.w.opts.index != null and cap.span.end > cap.span.begin) {
+                        index_local_at(self.b, cap.span, cap.span, if (target) |t| fmt.alloc_print(self.al(), $"{cap.name}: {tname(self.b, t)}") else cap.name);
+                    }
+                    cond = self.ser(lam.body.!) + 1;
+                    if (is_all) cond = self.push_node("not", &.{self.item("a", self.int(cond - 1))}) + 1;
+                    _ = self.lambda_vars.pop();
+                } else {
+                    self.vars.push(self.al(), "");
+                }
+                self.vars.items = self.vars.items[0..vi];
+                if (rel_agg) { // b：值的节点号 + 1；join_text 的分隔符在 s2
+                    const sep = if (f.name == "join_text") c.args[1].data.string_lit else "";
+                    if (gj != null) return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)), self.item("s2", self.str(sep)), self.item("g", self.int(1)) });
+                    return self.push_node("rel_agg", &.{ self.item("func", self.enum_of(f.name)), self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)), self.item("s2", self.str(sep)) });
+                }
+                const kind = if (f.name == "count") "count" else "exists";
+                const sub = if (gj != null) self.push_node(kind, &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)), self.item("g", self.int(1)) }) // 只在写了 group_join() 时带 g（自己定义 Node 的数据源可以没有这个字段）
+                    else self.push_node(kind, &.{ self.item("n", self.int(vi)), self.item("a", self.int(owner)), self.item("s", self.str(rel.name)), self.item("b", self.int(cond)) });
+                return if (is_all) self.push_node("not", &.{self.item("a", self.int(sub))}) else sub;
+            }
+        }
+        return null;
+    }
+
+    // 列的方法：文字、数、日期的（内存里是 std 的方法，同一句两边一样）
+    pub fn method_call(self: *Cx, c: ast.Call) ?u32 {
+        // 白名单里的方法（内存里是 std 的 str / num 的方法，同一句两边一样）：s.trim() / trim_start / trim_end、x.abs()、
+        // s.to_lower_ascii(a) / to_upper_ascii(a)（分配器在 SQL 里不用）、x.min(y) / x.max(y)（两个值里小的 / 大的）
+        if (c.callee.data == .field and self.uses_var(c.callee.data.field.base)) {
+            const f = c.callee.data.field;
+            const one: ?[]const u8 = if (c.args.len == 0) (if (f.name == "trim") "trim" else if (f.name == "trim_start") "ltrim" else if (f.name == "trim_end") "rtrim" else if (f.name == "abs") "abs" else null)
+                else if (c.args.len == 1) (if (f.name == "to_lower_ascii") "lower" else if (f.name == "to_upper_ascii") "upper" else null)
+                else null;
+            if (one) |func| {
+                const a = self.ser(f.base);
+                return self.call_node(func, a, a);
+            }
+            // std.core.time 的 Date / DateTime 的方法：加减（add_days / add_hours / add_months …）、差（days_until / seconds_until）、星期、第几天
+            if (self.date_type_of(f.base)) |bt| {
+                if (self.date_call(f, c, bt.named().!.name == "std.core.time.DateTime")) |nn| return nn;
+            }
+            if (c.args.len == 1 and (f.name == "min" or f.name == "max")) {
+                return self.call_node(if (f.name == "min") "least" else "greatest", self.ser(f.base), self.ser(c.args[0]));
+            }
+        }
+        // x.contains("字面") / starts_with / ends_with：LIKE；字面的在编译期拼好模式，别的（外面的变量：f.title.!）是参数，
+        // 渲染时按它的值转义再加 %（n = 1，b 是参数的节点）
+        if (c.callee.data == .field and c.args.len == 1) {
+            const f = c.callee.data.field;
+            if (f.name == "contains" or f.name == "starts_with" or f.name == "ends_with") {
+                const a = self.ser(f.base);
+                if (c.args[0].data == .string_lit) return self.push_node(f.name, &.{ self.item("a", self.int(a)), self.item("s", self.str(c.args[0].data.string_lit)) });
+                const arg = self.ser(c.args[0]);
+                return self.push_node(f.name, &.{ self.item("a", self.int(a)), self.item("b", self.int(arg)), self.item("n", self.int(1)) });
+            }
+        }
+        return null;
+    }
+};
+
+// std.core.time 的 Date / DateTime：查询里取它们的字段、调 add_days / to_days 翻成日期函数
+pub fn is_date_type(t: *Type) bool {
+    const nd = t.named() ?? return false;
+    return nd.name == "std.core.time.Date" or nd.name == "std.core.time.DateTime";
+}
+
+pub fn is_date_part(name: []const u8) bool {
+    return name == "year" or name == "month" or name == "day" or name == "hour" or name == "minute" or name == "second";
+}
+
+// Tree.nodes 的元素们
+pub fn node_items(cx: *Cx) []const ast.InitItem {
+    var items = RawList(ast.InitItem){};
+    for nd in cx.nodes.items {
+        items.push(cx.al(), cx.item("", nd));
+    }
+    return items.to_owned_slice(cx.al());
+}
+
+// 构造 Tree 字面量里的 [n]u32 序号数组：&.{ 1, 2 }
+pub fn index_list(cx: *Cx, ids: []const u32) *ast.Node {
+    var items = RawList(ast.InitItem){};
+    for i in ids {
+        items.push(cx.al(), cx.item("", cx.int(i)));
+    }
+    return cx.addr(cx.anon(items.to_owned_slice(cx.al())));
+}
+
+// 折好的常量结构体（struct_init）里叫 name 的字段的值；不是常量结构体、没有这个字段给 null
+pub fn const_field(e: *hir.Expr, name: []const u8) ?*hir.Expr {
+    if (e.data != .struct_init or e.ty.data != .struct_) return null;
+    for f, i in e.ty.data.struct_.fields.items, [0..) {
+        if (f.name == name and i < e.data.struct_init.len) return e.data.struct_init[i];
+    }
+    return null;
+}
+
+// Schema 的实参里 .{ .Owner = .{ .name = query.many(…) } } 那一项（App 起别名时记下的右边；没记下给 null）：LSP 跳到它、关系上的条件从它读
+pub const SchemaItem = struct { item: ast.InitItem, unit: u32 };
+
+pub fn schema_item(a: mem.Allocator, g: *Type, owner: []const u8, name: []const u8) ?SchemaItem {
+    const nd = g.named() ?? return null;
+    const init = nd.alias_init ?? return null;
+    var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(a);
+    ast.walk(a, init, &nodes);
+    for n in nodes.items {
+        if (n.data != .anon_init) continue;
+        for it in n.data.anon_init {
+            if (it.name != owner or it.value.data != .anon_init) continue;
+            for r in it.value.data.anon_init {
+                if (r.name == name) return .{ .item = r, .unit = nd.alias_unit };
+            }
+        }
+    }
+    return null;
+}
