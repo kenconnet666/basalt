@@ -618,7 +618,8 @@ pub const Builder = struct {
             else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
         var link_args: RawList([]const u8) = .{};
         defer link_args.deinit(al);
-        if (!c_side(al, self.tc, &self.p, &self.w, opts, out, self.obj_dir, &self.objs, &link_args)) return .failed;
+        if (!c_side(al, self.tc, &self.p, &self.w, opts, out, self.obj_dir, self.cache_root, &self.objs, &link_args))
+            return .failed;
         self.tr.end();
         if (opts.target.is_bare() and opts.target.arch == .thumbv6m and self.p.interrupts.items.len > 32) { // ARMv6-M 的 NVIC 至多 32 个外设中断
             io.eprintln($"error: package.jsonc's \"interrupts\" has {self.p.interrupts.items.len} entries; {opts.target.name()} (ARMv6-M) has at most 32");

@@ -15,6 +15,8 @@ import basalt.llvm.llvm;
 import basalt.platform.toolchain;
 import std.core.hash;
 import std.core.time;
+import std.core.testing;
+import std.thread;
 
 // 目标文件按内容缓存：键是没优化的 IR（bitcode）+ 档、目标、编译器自己；
 // 生成 IR 很快，慢的是优化和出目标文件；按 IR 算不用管依赖关系（别的模块改了签名，这个模块的 IR 自然就变了）
@@ -61,7 +63,8 @@ pub fn prune_cache(al: mem.Allocator, dir: []const u8) void {
     defer live.deinit();
     var total: u64 = 0;
     for e in entries {
-        if (e.is_dir or !(e.name.ends_with(".o") or e.name.ends_with(".cimport"))) continue;
+        if (e.is_dir or !(e.name.ends_with(".o") or e.name.ends_with(".cimport") or e.name.ends_with(".deps")))
+            continue;
         const path = fmt.alloc_print(al, $"{dir}/{e.name}");
         const st = fs.stat(path) catch continue;
         if (now - st.modified_ns > week) {
@@ -219,4 +222,150 @@ pub fn remember_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) void
     io.write_file(
         io.blocking(), fmt.alloc_print(al, $"{exe}.link"), fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}")
     ) catch {};
+}
+
+// ---------------------------------------------------------------- 包里的 C / C++（同 ccache 的直接模式）
+
+// 编 src（argv 是 clang 和参数，不带 -c / -o）：以前拿同样的参数编过、读过的文件（clang -MD 列的，连系统的头文件）内容都没变的，
+// 直接给那时的目标文件。目标文件的名字由参数和这些内容定，几个构建同时跑、来回切分支都不会拿错。编不成是 null（已经报了）。
+// 认不出的只有一种：头文件搜索路径靠前的地方后来新放了同名的（ccache 也这样）
+pub fn c_object(
+    al: mem.Allocator, dir: []const u8, argv: []const []const u8, src: []const u8, what: []const u8
+) ?[]const u8 {
+    var h = hash.Blake3.init();
+    h.update("basalt c object 1");
+    h.update(toolchain_stamp(al));
+    for x in argv { h.update(x); h.update("\x00"); }
+    h.update(src);
+    const key = hex16(al, &h);
+    const list = fmt.alloc_print(al, $"{dir}/{key}.deps");
+    if (old_deps(al, list)) |found| {
+        const obj = fmt.alloc_print(al, $"{dir}/{key}-{found}.o");
+        if (cache_entry_ok(obj)) {
+            io.blocking().touch(obj) catch {}; // 清理时按最近用到的算
+            io.blocking().touch(list) catch {};
+            return obj;
+        }
+    }
+    io.blocking().make_path(dir) catch {};
+    const tmp = fmt.alloc_print(al, $"{dir}/{key}.{time.Instant.now().ns}-{thread.current_id()}");
+    const made = fmt.alloc_print(al, $"{tmp}.o");
+    const dep = fmt.alloc_print(al, $"{tmp}.d");
+    defer io.blocking().delete(dep) catch {};
+    var args = RawList([]const u8){};
+    defer args.deinit(al);
+    args.append_slice(al, argv);
+    args.append_slice(al, &.{ "-MD", "-MF", dep, "-c", src, "-o", made });
+    if (!run_tool(al, args.items, what)) return null;
+    const text = io.read_file(io.blocking(), al, dep) catch return made; // 没有清单（不是 clang）：用这一次的，不留给以后
+    const all = write_deps(al, list, depfile(al, text)) ?? return made;
+    const obj = fmt.alloc_print(al, $"{dir}/{key}-{all}.o");
+    io.blocking().rename(made, obj) catch return if (cache_entry_ok(obj)) obj else made; // 别的构建已经放好了一样的
+    return obj;
+}
+
+fn hex16(al: mem.Allocator, h: *hash.Blake3) []const u8 {
+    var d: [16]u8 = undefined;
+    h.final(&d);
+    var out = List(u8).init(al);
+    for b in d { out.append_slice(fmt.alloc_print(al, $"{b:02x}")); }
+    return out.to_owned_slice();
+}
+
+// 一个文件一行：“大小 修改时间 内容的哈希 路径”。大小、修改时间都没变就信记着的哈希，不然重读
+//（构建每次都重写生成的头文件，内容一样时修改时间也变）。给出全部内容合起来的哈希；有文件没了是 null
+fn old_deps(al: mem.Allocator, list: []const u8) ?[]const u8 {
+    const text = io.read_file(io.blocking(), al, list) catch return null;
+    var h = hash.Blake3.init();
+    var it = text.split("\n");
+    var any = false;
+    while (it.next()) |line| {
+        if (line.len == 0) continue;
+        var part = line.split(" ");
+        const size = fmt.parse_int(u64, part.next() ?? return null, 10) catch return null;
+        const modified = fmt.parse_int(i64, part.next() ?? return null, 10) catch return null;
+        const old = part.next() ?? return null;
+        const path = part.rest ?? return null; // 剩下的都是路径（里面可以有空格）
+        const st = io.blocking().stat(path) catch return null;
+        h.update(path);
+        h.update(if (st.size == size and st.modified_ns == modified) old else file_hash(al, path) ?? return null);
+        any = true;
+    }
+    return if (any) hex16(al, &h) else null;
+}
+
+fn write_deps(al: mem.Allocator, list: []const u8, paths: []const []const u8) ?[]const u8 {
+    var h = hash.Blake3.init();
+    var out = List(u8).init(al);
+    defer out.deinit();
+    for p in paths {
+        const st = io.blocking().stat(p) catch return null;
+        const x = file_hash(al, p) ?? return null;
+        h.update(p);
+        h.update(x);
+        out.append_slice(fmt.alloc_print(al, $"{st.size} {st.modified_ns} {x} {p}\n"));
+    }
+    if (paths.len == 0) return null;
+    io.write_atomic(io.blocking(), al, list, out.items) catch return null;
+    return hex16(al, &h);
+}
+
+fn file_hash(al: mem.Allocator, path: []const u8) ?[]const u8 {
+    const text = io.read_file(io.blocking(), al, path) catch return null;
+    return fmt.alloc_print(al, $"{hash.rapidhash(text, 0):016x}{text.len:x}");
+}
+
+// clang -MD 写的清单（make 的写法）里冒号后面的文件，各一次：行尾的反斜杠是续行，“反斜杠 空格”是名字里的空格，$$ 是 $
+fn depfile(al: mem.Allocator, text: []const u8) []const []const u8 {
+    var out = List([]const u8).init(al);
+    var name = List(u8).init(al);
+    defer name.deinit();
+    var i = (text.index_of(": ") ?? return &.{}) + 2;
+    while (i <= text.len) : (i += 1) {
+        const ch = if (i < text.len) text[i] else ' ';
+        const next = if (i + 1 < text.len) text[i + 1] else ' ';
+        if (ch == '\\' and next in .{ ' ', '#' }) {
+            name.push(next);
+            i += 1;
+        } else if (ch == '$' and next == '$') {
+            name.push('$');
+            i += 1;
+        } else if (ch in .{ ' ', '\t', '\r', '\n' } or (ch == '\\' and next in .{ '\n', '\r' })) {
+            if (name.items.len != 0 and !out.items.contains(name.items)) out.push(mem.dupe(al, u8, name.items));
+            name.clear();
+        } else name.push(ch);
+    }
+    return out.to_owned_slice();
+}
+
+test "C 的依赖清单：续行、名字里的空格、Windows 的反斜杠、重复的只算一次" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const xs = depfile(arena.allocator(), "C:/o/a.o: C:\\x\\a.c \\\r\n  C:/my\\ lib/b.h \\\n  c$$.h c$$.h\n");
+    try #expect(xs.len == 3 and xs[0] == "C:\\x\\a.c" and xs[1] == "C:/my lib/b.h" and xs[2] == "c$.h");
+}
+
+test "C 的目标文件按内容缓存：头文件重写成一样的照用上次的，改了重编，改回来又是原来那个" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    const clang = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return error.skip;
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-c-cache-test");
+    defer tmp.deinit();
+    const src = tmp.file(al, "a.c");
+    const head = tmp.file(al, "a.h");
+    try io.write_file(io.blocking(), src, "#include \"a.h\"\nint f(void) { return N; }\n");
+    try io.write_file(io.blocking(), head, "#define N 1\n");
+    const argv = [_][]const u8{ clang.path, "-O0" };
+    const store = tmp.file(al, "c");
+    const one = c_object(al, store, &argv, src, "a").!;
+    const when = (try io.blocking().stat(one)).modified_ns;
+    try io.write_file(io.blocking(), head, "#define N 1\n");
+    try #expect(c_object(al, store, &argv, src, "a").! == one and when != 0);
+    try io.write_file(io.blocking(), head, "#define N 2\n");
+    const two = c_object(al, store, &argv, src, "a").!;
+    try #expect(two != one);
+    try io.write_file(io.blocking(), head, "#define N 1\n");
+    try #expect(c_object(al, store, &argv, src, "a").! == one);
+    try #expect(c_object(al, store, &.{ clang.path, "-O1" }, src, "a").! != one);
 }

@@ -153,7 +153,7 @@ pub fn compile_into(
 // 有 C++ 的时候按 C++ 链，C++ 的运行时静态链进去（产物只依赖系统的 C 运行时）
 pub fn c_side(
     al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *World, opts: Options, out: []const u8,
-    obj_dir: []const u8, objs: *RawList([]const u8), link_args: *RawList([]const u8)
+    obj_dir: []const u8, cache_root: []const u8, objs: *RawList([]const u8), link_args: *RawList([]const u8)
 ) bool {
     const inc = fmt.alloc_print(al, $"{out}/include");
     io.blocking().make_path(inc) catch {};
@@ -197,6 +197,9 @@ pub fn c_side(
     if (san_flag(opts.sanitize)) |f| base.push(al, f); // 消毒时包里的 C 也插桩
     if (opts.profile) base.push(al, "-DBS_PROFILE=1"); // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
     const c_dir = fmt.alloc_print(al, $"{obj_dir}/c");
+    const c_cache = fmt.alloc_print(al, $"{cache_root}/c"); // 每个项目自己一份（用户 2026-12-09 定，build.md 第 4.3 节）
+    io.blocking().make_path(c_cache) catch {};
+    prune_cache(al, c_cache);
     var cxx = false;
     for pk in p.packages.items {
         if (pk.c.sources.len == 0 and pk.c.libs.len == 0 and pk.c_modules.items.len == 0) continue;
@@ -213,19 +216,15 @@ pub fn c_side(
                 or src.ends_with(".cxx")
                 or src.ends_with(".c++");
             cxx = cxx or is_cxx;
-            const obj = fmt.alloc_print(al, $"{c_dir}/{pk.prefix}.{io.path.file_name(src)}.o");
             var argv = List([]const u8).init(al);
+            defer argv.deinit();
             argv.push(tc.clang);
             argv.append_slice(flags.items);
             if (is_cxx) argv.items[2] = "-std=gnu++23";
-            argv.append_slice(&.{ "-c", src, "-o", obj });
-            if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling {src}"))) {
-                argv.deinit();
+            objs.push(al, c_object(al, c_cache, argv.items, src, fmt.alloc_print(al, $"compiling {src}")) ?? {
                 flags.deinit();
                 return false;
-            };
-            objs.push(al, obj);
-            argv.deinit();
+            });
         }
         for x in pk.c.lib_dirs { link_args.push(al, fmt.alloc_print(al, $"-L{x}")); }
         for x in pk.c.libs { link_args.push(al, fmt.alloc_print(al, $"-l{x}")); }
@@ -243,21 +242,14 @@ pub fn c_side(
             io.eprintln($"error: can't write {src}");
             return false;
         };
-        const obj = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.o");
         var argv = List([]const u8).init(al);
+        defer argv.deinit();
         argv.push(tc.clang);
         argv.append_slice(base.items);
         argv.push("-w");
         argv.append_slice(wr.flags);
-        argv.append_slice(&.{ "-c", src, "-o", obj });
-        if (!run_tool(
-            al, argv.items, fmt.alloc_print(al, $"compiling the wrappers of C module '{wr.name}' (a compiler bug)")
-        )) {
-            argv.deinit();
-            return false;
-        };
-        objs.push(al, obj);
-        argv.deinit();
+        const what = fmt.alloc_print(al, $"compiling the wrappers of C module '{wr.name}' (a compiler bug)");
+        objs.push(al, c_object(al, c_cache, argv.items, src, what) ?? return false);
     }
     return true;
 }
