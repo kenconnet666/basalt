@@ -374,7 +374,14 @@ fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, ar
         if (d == null) return error_expr(b, n.span); // 默认值报过错
         out.push(d);
     }
-    return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice() } });
+    return ct_only_result(b, mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice() } }), n.span);
+}
+
+// 返回只在编译期有的类型（type、含 type 字段的结构体、#fields 的项……）的函数不生成机器码：运行时的代码里调它，
+// 这一次调用就在编译期算（同写了 comptime f(…)），算不了报错——不然生成的代码引用一个不存在的函数
+fn ct_only_result(b: *Body, e: *hir.Expr, at: ast.Span) *hir.Expr {
+    if (!types.comptime_only(e.ty) or in_type_fn(b) or b.ct_block_depth != 0 or (b.func != null and hir.compile_time_sig(b.func.!))) return e;
+    return ct_eval(b, e, b.at(at), false) ?? error_expr(b, at);
 }
 
 // 交给 C 的 ... 的实参：照 C 的默认提升（不到 32 位的整数和 bool 变 i32 / u32、f32 变 f64、没写类型的整数是 i32、浮点是 f64；
@@ -640,7 +647,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
             return k;
         }
     }
-    return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } });
+    return ct_only_result(b, mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } }), n.span);
 }
 
 // 编译期参数的值（实参或者默认值，已经折过；调了函数的交给解释器算）：整数、bool、字符串，或者由它们组成的常量结构体、数组（按渲染出的键分实例）；
