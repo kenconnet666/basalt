@@ -115,9 +115,35 @@ const Subject = struct { subj: *hir.Expr, sty: *Type, ut: ?*types.UnionInfo, usa
 // 一个分支查出来的：body 绑捕获、判守卫；有守卫时体在 inner 里（命中守卫才跑），没有时 inner 就是 body
 const ProngBody = struct { body: *hir.Block, inner: *hir.Block, guard: ?*hir.Expr };
 
-// 一个分支：先绑捕获（守卫里能用），再判守卫，再是体；当值时（result）体的值赋给它，typed 记着 result 的类型定了没有
+// 当值的 switch 的类型：没有期望的类型时由第一个有类型的分支定；在它前面的字面量（0 => 0）先记着，定了再落上去（同 if 的两支）
+const Landing = struct {
+    const Waiting = struct { give: *hir.Stmt, span: ast.Span };
+
+    typed: bool,
+    waiting: RawList(Waiting) = .{}, // 给字面量的赋值
+
+    // 一个字面量也没等到类型的报 S006；都走不到后面的是 noreturn
+    fn settle(self: *Landing, b: *Body, res: *hir.Local) void {
+        for w in self.waiting.items {
+            const a = &w.give.data.assign;
+            if (!self.typed) {
+                rep(
+                    b, "S006", w.span,
+                    $"the switch gives a literal; it needs a type to land on: 'const x: T = switch …'"
+                );
+                res.ty = b.tt().error_t;
+                return;
+            }
+            a.lhs = local_ref(b, res, w.span);
+            a.rhs = coerce(b, a.rhs, res.ty);
+        }
+        if (!self.typed) res.ty = b.tt().noreturn_t;
+    }
+};
+
+// 一个分支：先绑捕获（守卫里能用），再判守卫，再是体；当值时（result）体的值赋给它，landing 记着 result 的类型定了没有
 fn prong_body(
-    b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_variants: []i32, result: ?*hir.Local, typed: *bool
+    b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_variants: []i32, result: ?*hir.Local, landing: *Landing
 ) ProngBody {
     const tt = b.tt();
     const body_span = if (pr.body) |x| x.span else pr.span;
@@ -138,26 +164,18 @@ fn prong_body(
     if (pr.body) |pb| {
         if (result != null and !ends_flow(pb)) {
             const res = result;
-            const v = if (typed.*) expr(b, pb, res.ty) else check(b, pb, null);
-            var val = v;
-            if (!typed.* and v.ty.data != .noreturn) {
-                if (v.ty.is_untyped()) {
-                    rep(
-                        b, "S006", pb.span,
-                        $"the switch gives a literal; it needs a type to land on: 'const x: T = switch …'"
-                    );
-                    val = error_expr(b, pb.span);
-                }
-                res.ty = val.ty;
-                typed.* = true;
-            }
+            const val = if (landing.typed) expr(b, pb, res.ty) else check(b, pb, null);
             if (val.ty.data == .noreturn) {
                 inner.stmts.push(b.al(), st(b, pb.span, .{ .expr = val }));
             } else {
-                inner.stmts.push(
-                    b.al(),
-                    st(b, pb.span, .{ .assign = .{ .lhs = local_ref(b, res, pb.span), .rhs = val } })
-                );
+                const literal = !landing.typed and val.ty.is_untyped();
+                if (!landing.typed and !literal) {
+                    res.ty = val.ty;
+                    landing.typed = true;
+                }
+                const give = st(b, pb.span, .{ .assign = .{ .lhs = local_ref(b, res, pb.span), .rhs = val } });
+                inner.stmts.push(b.al(), give);
+                if (literal) landing.waiting.push(b.al(), .{ .give, .span = pb.span });
             }
         } else if (stmt(b, pb)) |x| {
             inner.stmts.push(b.al(), x);
@@ -440,7 +458,7 @@ fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
     return s;
 }
 
-// switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result；untyped 时 result 的类型由第一个给值的分支定）。
+// switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result；untyped 时 result 的类型由第一个有类型的分支定）。
 // 有守卫、按字符串或者元组分支时按顺序展开成一串 if（每个分支的匹配条件 + 守卫，命中的跑完跳出），不然是 LLVM 的 switch
 pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, untyped: bool) ?*hir.Stmt {
     const tt = b.tt();
@@ -504,7 +522,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
     var otherwise: ?*hir.Stmt = null;
     var otherwise_hint: hir.Hint = .none;
     var has_else = false;
-    var typed = !untyped;
+    var landing = Landing{ .typed = !untyped };
     const prongs = expand_prongs(b, sw, ut);
     var group_mark: usize = 0;
     for *xp, pi in prongs, [0..) {
@@ -527,7 +545,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
         }
         const body_span = if (pr.body) |x| x.span else pr.span;
         const hint = branch_hint(b, pr.body); // 分支体第一句的 #branch_hint：整数的 switch 生成时出权重，按一串 if 比的换算到条件上
-        const pb = prong_body(b, pr, s, m.variants.items, m.tuple_variants.items, result, &typed);
+        const pb = prong_body(b, pr, s, m.variants.items, m.tuple_variants.items, result, &landing);
         if (chain) {
             pb.inner.stmts.push(b.al(), st(b, pr.span, .{ .break_ = .{ .target = once } }));
             if (pb.guard) |g|
@@ -563,9 +581,9 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
             );
         }
     }
-    const ct_then: ?*hir.Stmt = if (ct != null) ct_prong(b, prongs, ct_prongs.items, s, result, &typed) else null;
+    const ct_then: ?*hir.Stmt = if (ct != null) ct_prong(b, prongs, ct_prongs.items, s, result, &landing) else null;
     if (result) |r| {
-        if (!typed) r.ty = tt.noreturn_t; // 每个分支都走不到后面
+        landing.settle(b, r);
     }
     if (s.usable and !has_else) lo.exhaustive();
     if (s.usable and lo.is_err_set and ct == null and b.func != null)
@@ -608,7 +626,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
 // 编译期的 switch 走到的分支：第一个对上的，都没对上是 else。只查它的体（不算运行时的分支：同编译期的 if，里面能改 comptime var），
 // 别的分支的体同不查的那支（inline 展开的几个共用一个体：走到的那个体不再跳过、一个体只跳过一次）。没有对上的是 null
 fn ct_prong(
-    b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result: ?*hir.Local, typed: *bool
+    b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result: ?*hir.Local, landing: *Landing
 ) ?*hir.Stmt {
     var taken: ?usize = null;
     for cp, i in cps, [0..) {
@@ -631,7 +649,7 @@ fn ct_prong(
     const pr = &prongs[cps[t].pi].prong;
     _ = branch_hint(b, pr.body); // 认下体里的 #branch_hint（查体时不报放错了地方）
     b.runtime_depth -= 1;
-    const pb = prong_body(b, pr, facts, cps[t].variants, &.{}, result, typed);
+    const pb = prong_body(b, pr, facts, cps[t].variants, &.{}, result, landing);
     b.runtime_depth += 1;
     return st(b, if (pr.body) |x| x.span else pr.span, .{ .block = pb.body });
 }
