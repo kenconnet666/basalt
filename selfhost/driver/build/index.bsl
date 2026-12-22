@@ -659,11 +659,14 @@ pub const Builder = struct {
         // lld 认出 bitcode 自己做 ThinLTO；没改的模块不重新优化、生成，lld 自己清理（Mach-O 的 ld64.lld 照 ld64 的写法）
         // 按工具链分目录：lld 的缓存键只认 LLVM 的版本号，换了同版本的另一份工具链（自己编的包换掉 llvm-mingw）分不出来
         const lto_dir = fmt.alloc_print(al, $"{self.cache_root}/lto/{hash.rapidhash(toolchain_stamp(al), 0):x}");
+        // -dead_strip：ThinLTO 以后一个函数也不剩的模块留着空的代码段，ld64.lld 给它的 ltmp0 登记一条“没有展开信息”，地址和后一个函数
+        // 相同，排在后面时把那个函数的盖掉、调用栈断在那里（用例 run/stack_capture、run/release_trace；2026-12-22 用 llvm-objdump 看出来的）
         if (self.thin and opts.target.os == .macos) { // LTO 出的目标文件要留在盘上：调试信息在它们里面，dsymutil 按可执行文件记的路径去收；不给目录时 lld 只放在内存里
             const objs_dir = fmt.alloc_print(al, $"{self.cache_root}/lto-objects/{hash.rapidhash(exe_path, 0):x}");
             link_args.append_slice(al, &.{
                 fmt.alloc_print(al, $"-Wl,-cache_path_lto,{lto_dir}"),
-                fmt.alloc_print(al, $"-Wl,-object_path_lto,{objs_dir}")
+                fmt.alloc_print(al, $"-Wl,-object_path_lto,{objs_dir}"),
+                "-Wl,-dead_strip"
             });
         } else if (self.thin) {
             link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={lto_dir}"));
