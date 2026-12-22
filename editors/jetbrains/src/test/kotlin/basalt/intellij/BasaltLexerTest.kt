@@ -170,24 +170,36 @@ class BasaltLexerTest {
     }
 
     @Test
-    fun `查询开头的 from 名字 in 是关键字，叫 from 的名字不算`() {
+    fun `链式查询的方法是普通的调用，where 只在约束和守卫的位置是关键字`() {
         assertEquals(
             """
-            KEYWORD 'from'
-            IDENTIFIER 'u'
-            IDENTIFIER 'in'
-            IDENTIFIER 'users'
+            IDENTIFIER 'db'
+            . '.'
+            FUNCTION_CALL 'from'
+            ( '('
+            TYPE_NAME 'User'
+            ) ')'
+            . '.'
+            FUNCTION_CALL 'where'
+            ( '('
+            IDENTIFIER 'f'
+            ) ')'
+            . '.'
+            FUNCTION_CALL 'select'
+            ( '('
+            IDENTIFIER 'f'
+            ) ')'
             """.trimIndent(),
-            dump(BasaltLexer(), "from u in users"),
+            dump(BasaltLexer(), "db.from(User).where(f).select(f)"),
         )
-        assertEquals(
-            """
-            IDENTIFIER 'from'
-            OPERATOR '='
-            IDENTIFIER 'into'
-            """.trimIndent(),
-            dump(BasaltLexer(), "from = into"),
-        )
+        assertEquals("KEYWORD 'where'\nTYPE_NAME 'Text'\nOPERATOR ':'\nTYPE_NAME 'Shape'", dump(BasaltLexer(), "where Text: Shape"))
+        assertEquals("KEYWORD 'fn'\nFUNCTION_DECLARATION 'where'\n( '('\n) ')'", dump(BasaltLexer(), "fn where()"))
+    }
+
+    @Test
+    fun `in、is 夹在两个值中间是关键字，叫这些名字的变量不算`() {
+        assertEquals("KEYWORD 'for'\nIDENTIFIER 'x'\nKEYWORD 'in'\nIDENTIFIER 'xs'", dump(BasaltLexer(), "for x in xs"))
+        assertEquals("IDENTIFIER 'in'\nOPERATOR '='\nIDENTIFIER 'from'", dump(BasaltLexer(), "in = from"))
     }
 
     @Test

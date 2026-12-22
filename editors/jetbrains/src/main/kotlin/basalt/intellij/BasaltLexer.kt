@@ -68,7 +68,7 @@ object BasaltTokens {
         "unreachable", "var", "volatile", "while",
     )
 
-    /** 只在修饰的位置出现的上下文关键字（noalias 参数、asm、switch 分支的守卫 where）：同名的普通名字很少，照关键字着色 */
+    /** 只在修饰的位置出现的上下文关键字（noalias 参数、asm、泛型约束和 switch 守卫的 where）：不在 . 后面就照关键字着色 */
     val MODIFIER_WORDS: Set<String> = setOf("noalias", "asm", "where")
 
     private val PRIMITIVES = setOf(
@@ -230,14 +230,10 @@ class BasaltLexer : LexerBase() {
         val end = identEnd(i)
         val name = text(i, end)
         val type = when {
-            name in BasaltTokens.KEYWORDS || name in BasaltTokens.MODIFIER_WORDS -> BasaltTokens.KEYWORD
-            // 上下文关键字（同一行里看）：test / bench / fuzz "名字"、test const / var / fn、scope [(参数)] 名字 = / :、take 名字、
-            // 查询开头的 from 名字 in（查询里别的 12 个词要跨记号的状态，这里不认，照名字着色）
-            (name == "test" || name == "bench" || name == "fuzz") && nextNonSpace(end) == '"' -> BasaltTokens.KEYWORD
-            name == "test" && nextWord(end) in TEST_DECL_WORDS -> BasaltTokens.KEYWORD
-            name == "from" && startsQuery(end) -> BasaltTokens.KEYWORD
+            name in BasaltTokens.KEYWORDS -> BasaltTokens.KEYWORD
             BasaltTokens.isPrimitiveType(name) -> BasaltTokens.PRIMITIVE_TYPE
             prev == PREV_FN -> BasaltTokens.FUNCTION_DECLARATION
+            contextual(name, i, end) -> BasaltTokens.KEYWORD
             BasaltTokens.isTypeName(name) -> BasaltTokens.TYPE_NAME
             nextNonSpace(end) == '(' -> BasaltTokens.FUNCTION_CALL
             else -> BasaltTokens.IDENTIFIER
@@ -245,28 +241,19 @@ class BasaltLexer : LexerBase() {
         return type to end
     }
 
-    // i 往后是「[(参数)] 名字 = / :」（不是 ==）：scope x = …、scope(a) m: T = … 的开头
-    private fun bindsName(i: Int): Boolean {
-        var p = skipSpaces(i)
-        if (at(p) == '(') {
-            while (p < bufferEnd && buffer[p] != ')' && buffer[p] != '\n') p++
-            if (at(p) != ')') return false
-            p = skipSpaces(p + 1)
-        } else if (p == i) {
-            return false
+    // name 是上下文关键字、写在它当关键字的位置上（往前看一个字、往后看同一行）。前面是 . 的都是成员的名字：
+    // 链式查询的 db.from(User).where(…)、g.in(…)
+    private fun contextual(name: String, start: Int, end: Int): Boolean {
+        if (start > 0 && buffer[start - 1] == '.') return false
+        return when (name) {
+            in BasaltTokens.MODIFIER_WORDS -> true
+            "test", "bench", "fuzz" -> nextNonSpace(end) == '"' || (name == "test" && nextWord(end) in TEST_DECL_WORDS)
+            "auto" -> nextWord(end) == "import"
+            // for x in xs、a not in b、x is T name：两边都是空白、后面还有东西（赋值、标点的是普通名字）
+            "in", "is" -> start > 0 && buffer[start - 1] == ' ' && at(end) == ' ' && nextNonSpace(end) !in "=:,;)"
+            "not" -> nextWord(end) == "in"
+            else -> false
         }
-        if (!isIdentStart(at(p))) return false
-        p = skipSpaces(identEnd(p))
-        return (at(p) == '=' && at(p + 1) != '=') || at(p) == ':'
-    }
-
-    // i 往后是「名字 in」：查询 from u in users … 的开头
-    private fun startsQuery(i: Int): Boolean {
-        var p = skipSpaces(i)
-        if (p == i || !isIdentStart(at(p))) return false
-        p = identEnd(p)
-        val q = skipSpaces(p)
-        return q > p && at(q) == 'i' && at(q + 1) == 'n' && q + 2 <= bufferEnd && !isIdentPart(at(q + 2))
     }
 
     private fun skipSpaces(i: Int): Int {

@@ -127,18 +127,17 @@ const CASES = [
   ['test "name" for c in cases {}', [['test', 'keyword.other.test.basalt'], ['for', 'keyword.control.repeat.basalt']]],
   ['fuzz "parse" |data| {}', [['fuzz', 'keyword.other.test.basalt']]],
   ['pub const Shape = interface { fn area(self: Self) u32; };', [['interface', 'storage.type.basalt']]],
-  // 查询的 14 个词只在 from 名字 in 开头的表达式里是关键字（syntax.md 第 14 节）
-  ['const n = from u in users where u.age >= 18 select u into count;', [
-    ['from', 'keyword.other.query.basalt'],
-    ['in', 'keyword.other.query.basalt'],
-    ['where', 'keyword.other.query.basalt'],
-    ['select', 'keyword.other.query.basalt'],
-    ['into', 'keyword.other.query.basalt'],
+  // 链式查询的方法是普通的调用；where 只在泛型约束、switch 守卫的位置是关键字，. 后面的不是
+  ['db.from(User).where(|u| => u.age > 18).select(|u| => u.id);', [
+    ['from', 'entity.name.function.member.basalt'],
+    ['where', 'entity.name.function.member.basalt - storage.modifier.basalt'],
+    ['select', 'entity.name.function.member.basalt'],
   ]],
-  ['const by = on + group;', [
-    ['by', 'source.basalt - keyword.other.query.basalt'],
-    ['on +', 'source.basalt - keyword.other.query.basalt', 0, 2],
-    ['group', 'source.basalt - keyword.other.query.basalt'],
+  ['fn area(s: $T) f32 where T: Shape {', [['where', 'storage.modifier.basalt']]],
+  ['for x in xs { }', [['in', 'keyword.operator.word.basalt']]],
+  ['const by = in + group;', [
+    ['by', 'source.basalt - keyword.operator.word.basalt'],
+    ['group', 'source.basalt - keyword.operator.word.basalt'],
   ]],
   // 这些名字都能作为普通标识符
   ['    using(x); defer(x); errdefer(y); scope == 1; take(y);', [

@@ -158,13 +158,20 @@ fuzz "parse" |data| {}
 pub const Shape = interface { fn area(self: Self) u32; };
 //                ^^^^^^^^^ storage.type.basalt
 
-const n = users.where(|u| => u.age >= 18).count();
-//              ^^^^^ source.basalt - keyword.other.query.basalt
+db.from(User).where(|u| => u.age > 18).select(|u| => u.id);
+// ^^^^ entity.name.function.member.basalt
+//            ^^^^^ entity.name.function.member.basalt - storage.modifier.basalt
+//                                     ^^^^^^ entity.name.function.member.basalt
 
-const by = on + group;
-//    ^^ source.basalt - keyword.other.query.basalt
-//         ^^ source.basalt - keyword.other.query.basalt
-//              ^^^^^ source.basalt - keyword.other.query.basalt
+fn area(s: $T) f32 where T: Shape {
+//                 ^^^^^ storage.modifier.basalt
+
+for x in xs { }
+//    ^^ keyword.operator.word.basalt
+
+const by = in + group;
+//    ^^ source.basalt - keyword.operator.word.basalt
+//              ^^^^^ source.basalt - keyword.operator.word.basalt
 
     using(x); defer(x); errdefer(y); scope == 1; take(y);
 //            ^^^^^ keyword.control.defer.basalt
