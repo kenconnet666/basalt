@@ -10,6 +10,7 @@ import std.core.io;
 import std.core.fmt;
 import std.core.mem;
 import std.core.text.ascii;
+import std.core.collections.{List};
 
 pub const Duration = struct {
     ns: u64,
@@ -215,7 +216,88 @@ pub const DateTime = struct {
         const sign: []const u8 = if (self.offset < 0) "-" else "+";
         return w.print($"{sign}{a / 3600:02}:{a % 3600 / 60:02}");
     }
+
+    /// 按格式写成文字：`try t.to_text(a, "yyyy-MM-dd HH:mm")`、"yyyy年MM月dd日"；写的是它自己的墙上时间（不换时区）。格式见 DatePart
+    pub fn to_text(self: DateTime, a: mem.Allocator, pattern: []const u8) ![]const u8 {
+        return text_of(a, self, pattern, true);
+    }
 };
+
+/// 日期写成文字的格式（to_text）：yyyy、MM、dd、HH、mm、ss 是年、月、日、时（0–23）、分、秒，都补零；别的字原样写，
+/// 只是 ASCII 字母要放在单引号里（yyyy-MM-dd'T'HH:mm:ss；'' 是一个单引号）——写错的字母是错误，不会悄悄原样出来
+pub const DatePart = union(enum) { year, month, day, hour, minute, second, text: []const u8 };
+
+/// 一段一段拆格式（to_text 用；别处要把同一个格式翻成自己的写法也用它，比如 SQL 的日期函数）
+pub const DatePattern = struct {
+    rest: []const u8,
+
+    pub fn next(self: *DatePattern) !?DatePart {
+        const s = self.rest;
+        if (s.len == 0) return null;
+        if (s[0] == '\'') { // 引号里的原样；挨着的两个是一个单引号
+            var end: usize = 1;
+            while (end < s.len and s[end] != '\'') end += 1;
+            if (end == s.len) return error.bad_date_format;
+            self.rest = s[end + 1 ..];
+            return .{ .text = if (end == 1) s[0..1] else s[1..end] };
+        }
+        if (ascii.is_alpha(s[0])) {
+            var n: usize = 1;
+            while (n < s.len and s[n] == s[0]) n += 1;
+            self.rest = s[n..];
+            return switch (s[0..n]) {
+                "yyyy" => .year,
+                "MM" => .month,
+                "dd" => .day,
+                "HH" => .hour,
+                "mm" => .minute,
+                "ss" => .second,
+                else => error.bad_date_format,
+            };
+        }
+        var end: usize = 1;
+        while (end < s.len and s[end] != '\'' and !ascii.is_alpha(s[end])) end += 1;
+        self.rest = s[end..];
+        return .{ .text = s[0..end] };
+    }
+
+    /// 格式写得对不对（编译期也能调：comptime 里先查一遍）；has_time：给的是 DateTime，能写时分秒
+    pub fn valid(pattern: []const u8, has_time: bool) bool {
+        var it = DatePattern{ .rest = pattern };
+        while (true) {
+            const p = (it.next() catch return false) ?? return true;
+            if (!has_time and (p == .hour or p == .minute or p == .second)) return false;
+        }
+    }
+};
+
+fn text_of(a: mem.Allocator, d: DateTime, pattern: []const u8, has_time: bool) ![]const u8 {
+    if (!DatePattern.valid(pattern, has_time)) return error.bad_date_format;
+    var out = List(u8).init(a);
+    var it = DatePattern{ .rest = pattern };
+    while (try it.next()) |p| {
+        switch (p) {
+            .year => {
+                const y = #abs(d.year) as u32;
+                if (d.year < 0) out.push('-');
+                push_two(&out, y / 100);
+                push_two(&out, y % 100);
+            },
+            .month => push_two(&out, d.month),
+            .day => push_two(&out, d.day),
+            .hour => push_two(&out, d.hour),
+            .minute => push_two(&out, d.minute),
+            .second => push_two(&out, d.second),
+            .text => |t| out.append_slice(t),
+        }
+    }
+    return out.to_owned_slice();
+}
+
+fn push_two(out: *List(u8), n: u32) void {
+    out.push('0' + #trunc(u8, n / 10 % 10));
+    out.push('0' + #trunc(u8, n % 10));
+}
 
 // 只有日期（没有时分秒和时区）：数据库的 date 列、生日、账期。format 写成 2024-05-06；parse 只认 YYYY-MM-DD
 pub const Date = struct {
@@ -278,6 +360,11 @@ pub const Date = struct {
     pub fn format(self: Date, w: io.Writer, spec: fmt.Spec) !void {
         _ = spec;
         try w.print($"{self.year:04}-{self.month:02}-{self.day:02}");
+    }
+
+    /// 按格式写成文字："yyyy/MM/dd"、"yyyy-MM"；格式里有时分秒是错误。格式见 DatePart
+    pub fn to_text(self: Date, a: mem.Allocator, pattern: []const u8) ![]const u8 {
+        return text_of(a, .{ .year = self.year, .month = self.month, .day = self.day, .hour = 0, .minute = 0, .second = 0 }, pattern, false);
     }
 };
 
@@ -691,6 +778,8 @@ fn unix_now() i64 {
     return clock_unix_seconds();
 }
 
+import std.core.testing;
+
 test "模拟时间只影响 Instant，运行器仍能读取系统时钟" {
     const saved = virtual_clock;
     defer virtual_clock = saved;
@@ -746,6 +835,30 @@ test "DateTime.parse：时区偏移 ±HH:MM、±HH（±HHMM 不认）" {
     const c = try DateTime.parse("2026-12-20T10:00:00-08:00");
     try #expect(c.offset == -8 * 3600);
     try #expect(parse_fails(DateTime.parse("2026-12-20T10:00:00+8")));
+}
+
+test "日期按格式写成文字：补零、引号里的原样、写错的字母是错误" {
+    const a = testing.allocator();
+    const t = DateTime{ .year = 987, .month = 3, .day = 4, .hour = 5, .minute = 6, .second = 7 };
+    const cases = [_][2][]const u8{
+        .{ "yyyy-MM-dd HH:mm:ss", "0987-03-04 05:06:07" }, .{ "yyyyMMddHH", "0987030405" }, .{ "yyyy年MM月dd日 HH时", "0987年03月04日 05时" },
+        .{ "yyyy-MM-dd'T'HH:mm", "0987-03-04T05:06" }, .{ "''yyyy'o''clock'", "'0987oclock" }, .{ "", "" },
+    };
+    for c in cases {
+        const s = try t.to_text(a, c[0]);
+        defer mem.free(a, s);
+        try #expect(s == c[1]);
+    }
+    const d = Date{ .year = 2026, .month = 12, .day = 22 };
+    const s = try d.to_text(a, "yyyy/MM/dd");
+    defer mem.free(a, s);
+    try #expect(s == "2026/12/22");
+    const bad = [_][]const u8{ "yyyy-mM", "yy", "yyyy-MM-ddTHH", "'open" };
+    for b in bad {
+        if (t.to_text(a, b)) |_| try #expect(false) else |e| try #expect(e == error.bad_date_format);
+    }
+    if (d.to_text(a, "yyyy HH")) |_| try #expect(false) else |e| try #expect(e == error.bad_date_format);
+    try #expect(!DatePattern.valid("HH", false) and comptime DatePattern.valid("yyyy-MM", false));
 }
 
 test "日期的加减：月底取月底、跨年；差；星期；一年里第几天" {
