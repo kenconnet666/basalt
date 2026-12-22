@@ -463,6 +463,23 @@ const Cx = struct {
                 for x, i in cc.args, [0..) { out[i] = self.subst(x, params, args) ?? return null; }
                 return self.mk(.{ .call = .{ .callee, .args = out } });
             },
+            .if_expr => |x| { // if (c) a else b：CASE（带捕获的、没有 else 的不内联）
+                if (x.capture != null or x.else_capture != null) return null;
+                const other = x.otherwise ?? return null;
+                var y = x;
+                y.cond = self.subst(x.cond, params, args) ?? return null;
+                y.then = self.subst(x.then, params, args) ?? return null;
+                y.otherwise = self.subst(other, params, args) ?? return null;
+                return self.mk(.{ .if_expr = y });
+            },
+            .builtin_call => |x| { // #sqrt(x) 这些
+                var y = x;
+                const out = mem.alloc(self.al(), *ast.Node, x.args.len);
+                for a, i in x.args, [0..) { out[i] = self.subst(a, params, args) ?? return null; }
+                y.args = out;
+                return self.mk(.{ .builtin_call = y });
+            },
+            .as_expr => |x| return self.mk(.{ .as_expr = .{ .value = self.subst(x.value, params, args) ?? return null, .ty = x.ty } }), // 类型照抄
             .anon_init => |its| { // 视图的体 .{ .title = p.title, … }：每一项换掉参数
                 const out = mem.alloc(self.al(), ast.InitItem, its.len);
                 for x, i in its, [0..) {
@@ -1317,6 +1334,20 @@ fn math_func(name: []const u8, n: usize) ?[]const u8 {
     return null;
 }
 
+// callee 是有 $T 参数的用户函数
+fn generic_fn(cx: *Cx, callee: *ast.Node) bool {
+    const s = lookup(cx.b.x.c, callee.data.ident, cx.b.at(callee.span)) ?? return false;
+    if (s.kind != .fn_) return false;
+    const d = s.decl ?? return false;
+    if (d.data != .fn_decl) return false;
+    for p in d.data.fn_decl.params {
+        if (p.ty) |t| {
+            if (t.data == .infer_type) return true;
+        }
+    }
+    return false;
+}
+
 // x.group_join()（没有参数）：给 x；不是给 null
 fn group_join_of(n: *ast.Node) ?*ast.Node {
     if (n.data != .call or n.data.call.args.len != 0 or n.data.call.callee.data != .field) return null;
@@ -1365,6 +1396,14 @@ fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
         },
         .call => |c| {
             if (scalar_query(c)) |qn| return scalar_stand_in(cx, qn) ?? v;
+            // 参数是 $U 的用户函数（计算属性：体里用到关系）：先内联再换（按实体实例化时实体上没有关系的字段）
+            if (c.callee.data == .ident and generic_fn(cx, c.callee) and cx.inline_depth < 16) {
+                if (cx.inline_call(c)) |body| {
+                    cx.inline_depth += 1;
+                    defer cx.inline_depth -= 1;
+                    return select_stand_in(cx, body);
+                }
+            }
             if (c.callee.data != .field) return v;
             const f = c.callee.data.field;
             const fb = group_join_of(f.base) ?? f.base; // u.posts.group_join().count()：换法同 u.posts.count()
