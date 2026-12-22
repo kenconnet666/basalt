@@ -17,14 +17,15 @@ git -C llvm-project fetch -q --depth 1 "$FORK.git" "$FORK_BRANCH"
 git -C llvm-project checkout -q -f -B basalt FETCH_HEAD
 rev=$(git -C llvm-project rev-parse HEAD)
 
+links=${BASALT_LLVM_LINK_JOBS:-6}; cores=${CORES:-$(nproc)}; thin=$(( cores / links > 1 ? cores / links : 1 )) # 同 build_llvm.sh：几个链接合起来不超过核数
 release="-O3 -DNDEBUG${cpu:+ -march=$cpu} -gcodeview -gline-tables-only"
 flags=$work/basalt-flags.cmake # 带空格的参数经 LLVM_CMAKEFLAGS 会被脚本拆开：写成 CMake 的初始缓存
 {
     for l in C CXX; do echo "set(CMAKE_${l}_FLAGS_RELEASE \"$release\" CACHE STRING \"\")"; done
-    for l in EXE SHARED MODULE; do echo "set(CMAKE_${l}_LINKER_FLAGS \"-Wl,--pdb=\" CACHE STRING \"\")"; done # 空的：PDB 放在产物旁边、同名
+    for l in EXE SHARED MODULE; do echo "set(CMAKE_${l}_LINKER_FLAGS \"-Wl,--pdb= -Wl,--thinlto-jobs=$thin\" CACHE STRING \"\")"; done # 空的：PDB 放在产物旁边、同名
 } > "$flags"
 export LLVM_REPOSITORY=$FORK.git LLVM_VERSION=$rev
-export LLVM_CMAKEFLAGS="-C $flags -DLLVM_TARGETS_TO_BUILD=all -DPACKAGE_VENDOR=basalt -DCLANG_VENDOR=basalt -DLLD_VENDOR=basalt -DLLVM_FORCE_VC_REPOSITORY=$FORK -DLLVM_FORCE_VC_REVISION=$rev -DLLVM_PARALLEL_LINK_JOBS=${BASALT_LLVM_LINK_JOBS:-6}"
+export LLVM_CMAKEFLAGS="-C $flags -DLLVM_TARGETS_TO_BUILD=all -DPACKAGE_VENDOR=basalt -DCLANG_VENDOR=basalt -DLLD_VENDOR=basalt -DLLVM_FORCE_VC_REPOSITORY=$FORK -DLLVM_FORCE_VC_REVISION=$rev -DLLVM_PARALLEL_LINK_JOBS=$links"
 if command -v ccache >/dev/null; then
     export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CCACHE_DIR=${CCACHE_DIR:-$HOME/.cache/ccache-mingw} CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-30G}
 fi
