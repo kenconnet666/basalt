@@ -92,12 +92,12 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
         defer server.deinit();
         var srv = lsp.Server.init(io.blocking(), a, io.stdin(), io.stdout());
         defer srv.deinit();
-        srv.info = .{ .name = "basalt (selfhost)", .version = build.version };
+        srv.info = .{ .name = "basalt (selfhost)", .version = toolchain.version };
         return server.serve(&srv) catch 1;
     }
     var tools = mcp_server.Tools.init(io.blocking(), a) catch return 1;
     defer tools.deinit();
-    var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{ .name = "basalt (selfhost)", .version = build.version });
+    var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{ .name = "basalt (selfhost)", .version = toolchain.version });
     defer srv.deinit();
     srv.instructions = mcp_server.instructions; // 读代码、改代码各按什么顺序用哪些工具（同 gopls 的 MCP）
     srv.run(&tools as mcp.Handler) catch return 1;

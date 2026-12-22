@@ -185,7 +185,7 @@ pub const Analysis = struct {
         // 是在这个目标上被变体盖住的默认那份（Windows 上的 roots_system.bsl）时换一个用它的目标
         const base = load.package_target(al, path) ?? platform.host;
         const target = load.target_of_file(al, path, base);
-        self.reader = build.c_reader(target);
+        self.reader = build.c_reader(al, target, "");
         const p = &self.prog;
         p.tests = true; // test / bench / fuzz 块也查
         p.std_near_entry = true; // 查工作树里的文件用那份工作树的 std

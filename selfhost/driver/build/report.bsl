@@ -1,0 +1,155 @@
+//*
+诊断怎么打：命令行的（位置、源码片段、附注）和 --format=json 的（一条一行）。
+*//
+
+import std.core.mem;
+import std.core.text.{LineIndex};
+import std.core.fmt;
+import std.io;
+import std.core.collections.{List, RawList};
+import basalt.front.load;
+import basalt.front.checker.{Span, Severity, Diag};
+import std.core.json;
+
+// ---------------------------------------------------------------- 诊断
+
+// 每个模块的行表（按需建）
+pub const Lines = struct {
+    al: mem.Allocator,
+    p: *load.Program,
+    tables: RawList(?LineIndex) = .{},
+
+    pub fn init(al: mem.Allocator, p: *load.Program) Lines {
+        var l = Lines{ .al, .p };
+        for _ in p.units.items { l.tables.push(al, null); }
+        return l;
+    }
+
+    pub fn get(self: *Lines, unit: u32) *LineIndex {
+        if (self.tables.items[unit] == null) self.tables.items[unit] = LineIndex.init(self.al, self.p.units.items[unit].text);
+        return &self.tables.items[unit].!;
+    }
+};
+
+// 文件:行:列: error[S002]: 说明（附注缩进两格）
+pub fn print_diag(al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8, s: Span, message: []const u8) void {
+    const kind = switch (sev) {
+        .error_ => "error",
+        .warning => "warning",
+        .note => "note",
+        .hint => "hint",
+    };
+    const tag = if (code.len != 0) fmt.alloc_print(al, $"{kind}[{code}]") else kind;
+    const indent = if (sev == .note) "  " else "";
+    if (s.unit >= lines.p.units.items.len) {
+        io.eprintln($"{indent}{tag}: {message}");
+        return;
+    }
+    const ls = lines.get(s.unit);
+    const path = io.path.display(al, lines.p.units.items[s.unit].path);
+    io.eprintln($"{indent}{path}:{ls.line_of(s.begin)}:{ls.col_of(s.begin)}: {tag}: {message}");
+    snippet(al, ls, indent, s.begin, s.end);
+}
+
+// 诊断下面的那一行源码和 ^：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
+fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32) void {
+    const text = ls.text;
+    const line = ls.line_of(begin);
+    const first = ls.starts[line - 1] as usize;
+    var stop = if (line < ls.starts.len) ls.starts[line] as usize else text.len;
+    while (stop > first and (text[stop - 1] == '\n' or text[stop - 1] == '\r')) stop -= 1;
+    var pad = List(u8).init(al);
+    for ch in text[first..#min(begin as usize, stop)] {
+        if (ch & 0xC0 != 0x80) pad.push(if (ch == '\t') '\t' else ' ');
+    }
+    const last = #min(#max(end as usize, begin as usize + 1), stop);
+    var width: usize = 0;
+    if (begin as usize < last) {
+        for ch in text[begin as usize .. last] {
+            if (ch & 0xC0 != 0x80) width += 1;
+        }
+    }
+    var carets = List(u8).init(al);
+    for _ in [0..#max(width, 1)) { carets.push('^'); }
+    io.eprintln($"{indent}    {text[first..stop]}");
+    io.eprintln($"{indent}    {pad.items}{carets.items}");
+    carets.deinit();
+    pad.deinit();
+}
+
+// 装模块时报的：文件和字节位置（行列按那个文件的内容算）
+pub fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
+    const path = io.path.display(al, d.file);
+    const text = io.read_file(io.blocking(), al, d.file) catch {
+        if (json_form) {
+            io.eprintln($"{{\"severity\":\"error\",\"code\":{json.quote(al, d.code).!},\"file\":{json.quote(al, path).!},\"message\":{json.quote(al, d.message).!}}}");
+        } else {
+            io.eprintln($"{path}: error[{d.code}]: {d.message}");
+        }
+        return;
+    };
+    const ls = LineIndex.init(al, text);
+    if (json_form) {
+        var out = List(u8).init(al);
+        out.append_slice(fmt.alloc_print(al, $"{{\"severity\":\"error\",\"code\":{json.quote(al, d.code).!},{json_span(al, path, &ls, d.begin, d.end)},\"message\":{json.quote(al, d.message).!}"));
+        if (d.fix) |f| out.append_slice(fmt.alloc_print(al, $",\"fixes\":[{{\"title\":{json.quote(al, f.title).!},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json.quote(al, f.text).!}}}]}}]"));
+        out.push('}');
+        io.eprintln(out.items);
+        out.deinit();
+        return;
+    }
+    io.eprintln($"{path}:{ls.line_of(d.begin)}:{ls.col_of(d.begin)}: error[{d.code}]: {d.message}");
+    snippet(al, &ls, "", d.begin, d.end);
+}
+
+// ---------------------------------------------------------------- 一条一行的 JSON 诊断（--format=json）
+
+// "file":…,"line":…,"col":…,"end_line":…,"end_col":…（行列从 1 数，列按码点）
+fn json_span(al: mem.Allocator, path: []const u8, ls: *const LineIndex, begin: u32, end0: u32) []const u8 {
+    const end = #max(begin, end0);
+    return fmt.alloc_print(al, $"\"file\":{json.quote(al, path).!},\"line\":{ls.line_of(begin)},\"col\":{ls.col_of(begin)},\"end_line\":{ls.line_of(end)},\"end_col\":{ls.col_of(end)}");
+}
+
+fn json_where(al: mem.Allocator, lines: *Lines, s: Span) []const u8 {
+    if (s.unit >= lines.p.units.items.len) return "\"file\":null";
+    return json_span(al, io.path.display(al, lines.p.units.items[s.unit].path), lines.get(s.unit), s.begin, s.end);
+}
+
+fn severity_word(sev: Severity) []const u8 {
+    return switch (sev) {
+        .error_ => "error",
+        .warning => "warning",
+        .note => "note",
+        .hint => "hint",
+    };
+}
+
+pub fn json_diag(al: mem.Allocator, lines: *Lines, d: *const Diag) []const u8 {
+    var out = List(u8).init(al);
+    out.append_slice(fmt.alloc_print(al, $"{{\"severity\":\"{severity_word(d.severity)}\""));
+    if (d.code.len != 0) out.append_slice(fmt.alloc_print(al, $",\"code\":{json.quote(al, d.code).!}"));
+    out.append_slice(fmt.alloc_print(al, $",{json_where(al, lines, d.span)},\"message\":{json.quote(al, d.message).!}"));
+    if (d.notes.items.len != 0) {
+        out.append_slice(",\"notes\":[");
+        for n, i in d.notes.items, [0..) {
+            if (i != 0) out.push(',');
+            out.append_slice(fmt.alloc_print(al, $"{{\"severity\":\"note\",{json_where(al, lines, n.span)},\"message\":{json.quote(al, n.message).!}}}"));
+        }
+        out.push(']');
+    }
+    if (d.fixes.items.len != 0) {
+        out.append_slice(",\"fixes\":[");
+        for f, i in d.fixes.items, [0..) {
+            if (i != 0) out.push(',');
+            out.append_slice(fmt.alloc_print(al, $"{{\"title\":{json.quote(al, f.title).!},\"edits\":["));
+            for e, k in f.edits, [0..) {
+                if (k != 0) out.push(',');
+                out.append_slice(fmt.alloc_print(al, $"{{{json_where(al, lines, e.span)},\"text\":{json.quote(al, e.text).!}}}"));
+            }
+            out.append_slice("]}");
+        }
+        out.push(']');
+    }
+    out.push('}');
+    return out.to_owned_slice();
+}
