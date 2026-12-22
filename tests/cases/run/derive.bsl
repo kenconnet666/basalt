@@ -8,7 +8,11 @@
 // #output: generic: true false
 // #output: format: Named{ .name = "home", .at = Point{ .x = 1, .y = 2 }, .ok = true } Tag{ .c = .red, .n = 9 } Pair(u32){ .a = 1, .b = 2 }
 // #output: arrays: true false true
+// #output: optional: true false false true same diff
 import std.io;
+
+@derive(.eq, .hash)
+const Maybe = struct { w: ?f32 = null, name: ?[]const u8 = null, at: ?Point = null }; // 可空的字段：都没有，或者都有而且一样
 
 @derive(.eq, .hash, .order, .format)
 const Point = struct { x: i32, y: i32 };
@@ -96,4 +100,13 @@ pub fn main() void {
     yes(c1 == c2);
     yes(c1.lo.y == -200);
     io.println("");
+
+    const m = Maybe{ .w = 1, .at = .{ .x = 1, .y = 2 } };
+    io.print("optional:");
+    yes(Maybe{} == Maybe{});
+    yes(m == Maybe{});
+    yes(m == Maybe{ .w = 1, .name = "a", .at = m.at });
+    yes(m == Maybe{ .w = 1, .at = .{ .x = 1, .y = 2 } });
+    io.print(if (m.hash() == (Maybe{ .w = 1, .at = .{ .x = 1, .y = 2 } }).hash()) " same" else " diff");
+    io.println(if (m.hash() == (Maybe{}).hash()) " same" else " diff");
 }

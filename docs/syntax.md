@@ -533,6 +533,7 @@ const ui_Style hover = t1;
 pub const Point = struct { x: i32, y: i32 };
 
 const same = a == b;                 // 有了 .eq 才能写；没写 @derive 也没写 operator== 的结构体用 == 是编译错误
+                                     // 可空的字段：两边都没有值，或者都有而且一样（.hash 里没有值的是 0）
 var seen: HashMap(Point, void) = .{}; // 用 .hash
 io.print($"{p}\n");                  // 用 .format：Point{ .x = 1, .y = 2 }
 ```

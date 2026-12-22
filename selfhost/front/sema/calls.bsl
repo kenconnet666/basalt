@@ -337,10 +337,13 @@ fn has_self(d: *const ast.FnDecl) bool {
 // 参数不是 self 的形式返回空（调用处报）；取不了地址、不能改报错返回空
 pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Span, what: []const u8) ?*hir.Expr {
     if (self_t == t) return if (base.ty.data == .pointer) mk_at(b, t, base.span, .{ .deref = base }) else base;
-    if (self_t.data != .pointer) return null;
-    const sp = self_t.data.pointer;
-    if (sp.elem != t or sp.many) return null;
     const shown = if (t.named()) |nt| nt.display else tname(b, t);
+    if (self_t.data != .pointer or self_t.data.pointer.elem != t or self_t.data.pointer.many) { // 第一个参数不是自己这个类型
+        if (!is_err(self_t) and !is_err(t))
+            rep(b, "S012", at, $"'{shown}.{what}' has no self parameter; call it as '{shown}.{what}(…)'");
+        return null;
+    }
+    const sp = self_t.data.pointer;
     if (base.ty.data == .pointer) {
         if (base.ty.data.pointer.is_const and !sp.is_const) {
             rep(b, "S009", at, $"'{what}' takes *{shown} but this is a *const pointer");

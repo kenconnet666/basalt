@@ -456,7 +456,7 @@ fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
     const t = s.ty ?? return error_expr(b, at);
     if (t.data != .struct_) return error_expr(b, at);
     var fields = List(*hir.Expr).init(b.al());
-    for f in t.data.struct_.fields.items {
+    for f, i in t.data.struct_.fields.items, [0..) {
         const v: hir.ExprData = if (f.name == "width") .{ .int = ps.width as i512 }
             else if (f.name == "precision") .{ .int = if (ps.precision < 0) 0 else ps.precision as i512 }
             else if (f.name == "has_precision") .{ .bool_ = ps.precision >= 0 }
@@ -470,8 +470,9 @@ fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
             else if (f.name == "plus") .{ .bool_ = ps.plus }
             else if (f.name == "zero") .{ .bool_ = ps.zero }
             else .undef;
-        if (v == .undef and f.default != null) {
-            fields.push(f.default.!);
+        const preset = if (v == .undef) default_of(b.x.c.w, t.data.struct_, i) else null;
+        if (preset != null) {
+            fields.push(preset);
         } else {
             fields.push(mk(b, f.ty, at, v));
         }

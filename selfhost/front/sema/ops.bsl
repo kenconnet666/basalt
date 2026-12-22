@@ -525,6 +525,18 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
         }
         return all ?? mk(b, tt.bool_t, span, .{ .bool_ = true });
     }
+    if (t.data == .optional and !t.is_optional_pointer()) { // 两边都没有值，或者都有而且一样
+        const vx = mk(b, t.data.optional, span, .{ .opt_value = .{ .opt = x, .checked = false } });
+        const vy = mk(b, t.data.optional, span, .{ .opt_value = .{ .opt = y, .checked = false } });
+        const same = value_eq(b, vx, vy, span) ?? return null;
+        const hx = mk(b, tt.bool_t, span, .{ .opt_has = x });
+        const hy = mk(b, tt.bool_t, span, .{ .opt_has = y });
+        const no = mk(b, tt.bool_t, span, .{ .bool_ = false });
+        const none = mk(b, tt.bool_t, span, .{ .compare = .{ .op = .eq, .lhs = hx, .rhs = no } });
+        const value = mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = false, .lhs = none, .rhs = same } });
+        const both = mk(b, tt.bool_t, span, .{ .compare = .{ .op = .eq, .lhs = hx, .rhs = hy } });
+        return mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = both, .rhs = value } });
+    }
     if (t.named() != null) {
         named_ready(b.x.c.w, t); // 它的 @derive 先生成
         if (pick_op(b, t, "operator==", &.{ x, y })) |f| {

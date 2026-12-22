@@ -1947,41 +1947,33 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
     s.state = .done;
 }
 
-pub const LateDefault = struct { x: Ctx, st: *types.StructInfo, index: usize, node: *ast.Node, done: bool = false };
+pub const LateDefault = struct { x: Ctx, st: *types.StructInfo, index: usize, node: *ast.Node };
 
-// 排队的默认值：类型互相引用（A 的字段 → … → B，B 又按值放着 A）时，算 B 的 `a: A = .{}` 那会儿 A 的字段还没定。
-// 最外层的类型解析完了再查；它们之间也有先后（A 的默认值也在排队时 B 的等它），一轮轮来
+// 排队的默认值：最外层的类型解析完了再查。写成 .{ … }、comptime f(T) 的要用到别的类型，那会儿它们可能正解析到一半
+//（A 的字段 → … → B，B 又按值放着 A），现在查会少字段
 fn run_late_defaults(w: *World) void {
-    var progress = true;
-    while (progress) {
-        progress = false;
-        var i: usize = 0;
-        while (i < w.late_defaults.items.len) : (i += 1) { // 查的时候可能又解析出新的类型、接着排
-            const d = w.late_defaults.items[i];
-            if (d.done or is_filling(d.st.fields.items[d.index].ty)) continue;
-            w.late_defaults.items[i].done = true;
-            progress = true;
-            field_default(d.x, &d.st.fields.items[d.index], d.node);
-            d.st.late_defaults -= 1;
-            if (d.st.late_defaults == 0) d.st.filling = false;
-        }
+    if (w.settling) return; // 算一个默认值时又解析了类型：它们的排在后面，别套着算（会用到正查到一半的函数）
+    w.settling = true;
+    defer w.settling = false;
+    while (w.late_defaults_run < w.late_defaults.items.len) { // 查的时候可能又解析出新的类型、接着排
+        w.late_defaults_run += 1;
+        settle_default(w, w.late_defaults_run - 1);
     }
-    w.late_defaults.clear();
 }
 
-// 按值放在里面的类型还没定完
-fn is_filling(t: *const Type) bool {
-    return switch (t.data) {
-        .optional => |e| is_filling(e),
-        .array => |a| is_filling(a.elem),
-        .struct_ => |st| {
-            if (st.filling) return true;
-            for f in st.fields.items { if (is_filling(f.ty)) return true; }
-            return false;
-        },
-        .union_ => |u| u.named.state == .resolving,
-        else => false,
-    };
+fn settle_default(w: *World, at: usize) void {
+    const d = w.late_defaults.items[at];
+    const f = &d.st.fields.items[d.index];
+    if (f.late == 0) return;
+    f.late = 0;
+    field_default(d.x, f, d.node);
+}
+
+/// 第 i 个字段的默认值，没写是 null；还在排队的当场算出来
+pub fn default_of(w: *World, st: *types.StructInfo, i: usize) ?*hir.Expr {
+    const f = &st.fields.items[i];
+    if (f.late != 0) settle_default(w, f.late - 1);
+    return st.fields.items[i].default;
 }
 
 // 默认值里造了结构体（.{ … }、T{ … }）；数、null、.红 这些不看类型的字段
@@ -1994,7 +1986,6 @@ fn builds_value(n: *const ast.Node) bool {
 
 fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
     const nd = t.named().!;
-    st.filling = true;
     const decl = container(t);
     for a in nd.attrs { // 类型上的 @align(n)：布局算大小时就要
         if (a.name == "align") st.align = attr_align(x, a);
@@ -2029,14 +2020,13 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
     for f, i in decl.fields, [0..) { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
         const dv = f.value ?? continue;
         if (i >= st.fields.items.len) break;
-        if (builds_value(dv) and is_filling(st.fields.items[i].ty)) { // .{ … } 要用的类型正解析到一半：现在查会少字段
-            st.late_defaults += 1;
+        if (builds_value(dv)) {
             x.c.w.late_defaults.push(x.c.w.a, .{ .x, .st, .index = i, .node = dv });
+            st.fields.items[i].late = x.c.w.late_defaults.items.len as u32;
             continue;
         }
         field_default(x, &st.fields.items[i], dv);
     }
-    st.filling = st.late_defaults != 0;
     if (decl.packed) {
         var aligned = st.align != 0;
         for f in st.fields.items { aligned = aligned or f.align != 0; }

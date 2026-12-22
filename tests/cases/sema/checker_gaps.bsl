@@ -18,3 +18,17 @@ pub fn main() void {
     _ = c;
     _ = takes(&5); // #error(S016): can't take the address
 }
+
+// x.f(…) 里的 f 第一个参数不是 x 的类型：以前悄悄放过去，编出来的是坏的 IR
+const NotMethod = struct {
+    n: u32 = 0,
+
+    fn small(k: Holder2) bool {
+        return k.n < 3;
+    }
+
+    fn check(self: NotMethod, k: Holder2) bool {
+        return self.n == 0 and self.small(k); // #error(S012): 'NotMethod.small' has no self parameter
+    }
+};
+const Holder2 = struct { n: u32 = 0 };

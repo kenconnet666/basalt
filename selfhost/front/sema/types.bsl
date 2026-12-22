@@ -31,7 +31,8 @@ pub const StructField = struct {
     span: ast.Span = .{},
     deprecated: ?[]const u8 = null, // @deprecated("…")：用到时警告 S105
     align: u32 = 0, // @align(n)：至少按 n 对齐（0 是按类型自己的）
-    default: ?*hir.Expr = null, // 默认值（编译期常量）
+    default: ?*hir.Expr = null, // 默认值（编译期常量）；要用时经 resolve.default_of 读
+    late: u32 = 0, // 默认值还在排队：是 World.late_defaults 的第几个（从 1 起）
     udas: []*hir.Expr = &.{}, // 库定义的属性的值（编译期常量，#attr / #attrs 读）
 };
 
@@ -93,8 +94,6 @@ pub const StructInfo = struct {
     byte_packed: bool = false, // @layout(.packed)：按字节紧排
     gpu: u8 = 0, // @layout(.std430 / .std140 / .scalar)：1、2、3，按 GPU 缓冲的规则排（0 是不是）
     align: u32 = 0, // 类型上的 @align(n)
-    filling: bool = false, // 字段、字段的默认值还没定完（类型互相引用时解析到一半会看到）
-    late_defaults: u32 = 0, // 还有几个默认值在排队（World.late_defaults）
 
     pub fn structural(self: *const StructInfo) bool {
         return self.shape != .declared;

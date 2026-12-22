@@ -146,6 +146,7 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.
 }
 
 pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items0: []ast.InitItem) *hir.Expr {
+    named_ready(b.x.c.w, t); // 当泛型实参只建了对象的类型：字段还没登记，不补的话造出来一个字段也没有
     const nd = t.named().!;
     const items = shorthand(b, items0);
     const fields = mem.alloc(b.al(), ?*hir.Expr, si.fields.items.len);
@@ -230,11 +231,16 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             }
             continue;
         }
-        if (si.fields.items[i].default) |d| {
+        if (default_of(b.x.c.w, si, i)) |d| {
             out.push(d);
             continue;
         }
         if (i < decl_fields.len and decl_fields[i].value != null) { // 写了默认值、解析字段时报过错：不再连着报
+            if (b.x.c.w.errors == 0)
+                rep(
+                    b, "S019", n.span,
+                    $"the default of '{nd.display}.{si.fields.items[i].name}' is still being worked out here: it needs this value"
+                );
             out.push(error_expr(b, n.span));
             continue;
         }

@@ -82,9 +82,9 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     switch (t.data) {
         .struct_ => |si| { // 写出来的结构体：字段前面的文档注释（元组、编译器造的没有）
             const declared = !si.structural();
-            for fd in si.fields.items {
+            for fd, i in si.fields.items, [0..) {
                 items.push(field_item(
-                    b, sf, fd.name, fd.ty, fd.default, fd.udas,
+                    b, sf, fd.name, fd.ty, default_of(b.x.c.w, si, i), fd.udas,
                     if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s
                 ));
             }
@@ -577,7 +577,7 @@ pub fn on_has_default(site: *const Site) *hir.Expr {
         rep(b, "S012", args[1].span, $"{tname(b, t)} has no field '{nm}'");
         return error_expr(b, s);
     }
-    return mk(b, tt.bool_t, s, .{ .bool_ = t.data.struct_.fields.items[k].default != null });
+    return mk(b, tt.bool_t, s, .{ .bool_ = default_of(b.x.c.w, t.data.struct_, k) != null });
 }
 
 // #field(v, 名字)：v.名字，能读能写；v 是类型、模块时是 T.名字（里面的常量、函数、类型……，#decls 给的名字用它取）

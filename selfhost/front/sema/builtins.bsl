@@ -997,6 +997,17 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
             .a = mk_at(b, t.data.fixed.int, x.span, .{ .cast = .{ .kind = .reinterpret, .value = x } })
         } });
     if (types.is_string(t)) return mk(b, u64_t, span, .{ .hash = .{ .kind = .bytes, .a = x } });
+    if (t.data == .optional and !t.is_optional_pointer()) { // 没有值的是 0；值的哈希只在有值时算
+        const o = hoist(b, x, pre, "__hash_opt");
+        const v = mk(b, t.data.optional, span, .{ .opt_value = .{ .opt = o, .checked = false } });
+        const inner = new_block(b, span);
+        const h = hash_of(b, v, span, inner) ?? return null;
+        return mk(b, u64_t, span, .{ .if_expr = .{
+            .cond = mk(b, tt.bool_t, span, .{ .opt_has = o }),
+            .then = with_pre(b, inner, h, span),
+            .otherwise = mk(b, u64_t, span, .{ .int = 0 })
+        } });
+    }
     if (t.data == .struct_ and t.data.struct_.structural()) {
         var bad: ?usize = null;
         return fields_hash(b, t, hoist(b, x, pre, "__hash"), span, pre, &bad);

@@ -1588,6 +1588,17 @@ pub fn is_place(e: *hir.Expr) bool {
         .payload => |p| is_place(p.base),
         .opt_value => |o| o.opt.ty.data.optional.data != .pointer and is_place(o.opt),
         .index => |ix| !types.elems_inline(ix.base.ty) or is_place(ix.base),
+        .stmt_expr => |x| if (x.value) |v| through_pointer(v) else false, // f()[^1]：基底先存进隐藏变量，元素照样有地址
+        else => false,
+    };
+}
+
+// 经指针、切片够到的（不是临时值自己的一部分）
+fn through_pointer(e: *hir.Expr) bool {
+    return switch (e.data) {
+        .deref => true,
+        .index => |ix| !types.elems_inline(ix.base.ty) or through_pointer(ix.base),
+        .field => |f| f.base.ty.data == .pointer or through_pointer(f.base),
         else => false,
     };
 }
@@ -1606,6 +1617,7 @@ pub fn is_mutable(e: *hir.Expr) bool {
             .gpu_buffer => |g| g.writable, // gpu.Buffer(T) 只读、gpu.RwBuffer(T) 能写
             else => is_mutable(ix.base),
         },
+        .stmt_expr => |x| if (x.value) |v| is_mutable(v) else false,
         else => false,
     };
 }

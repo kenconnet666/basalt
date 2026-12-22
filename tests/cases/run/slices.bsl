@@ -4,7 +4,20 @@
 // #output: 0:9 1:2 2:3 3:4
 // #output: count = 3
 // #output: opt 6 none, err 9
+// #output: last 7 8
 import std.io;
+
+const Bag = struct {
+    xs: [3]i32 = .{ 1, 2, 3 },
+
+    fn all(self: *Bag) []i32 {
+        return self.xs[0..];
+    }
+};
+
+fn bump(p: *i32) void {
+    p.* += 1;
+}
 
 fn sum(xs: []const i32) i64 {
     var total: i64 = 0;
@@ -47,4 +60,9 @@ pub fn main() void {
     const none = Opts{};
     const d = defaults(false) catch &.{};
     io.println($"opt {sum(o.weights.!)} {if (none.weights == null) "none" else "some"}, err {sum(d)}");
+    var bag = Bag{}; // 调用得到的切片从末尾数：能赋值、能取地址
+    bag.all()[^1] = 7;
+    const was = bag.xs[2];
+    bump(&bag.all()[^1]);
+    io.println($"last {was} {bag.all()[^1]}");
 }
