@@ -1,4 +1,4 @@
-// SQL 查询的表达式 → 节点树（query_sql.bsl 调；树的约定在 basalt-query 的 query/translate.bsl）：范围变量的列、关系、聚合、子查询，
+// SQL 查询的表达式 → 节点树（query_sql.bsl 调；树的约定在 basalt-query 的 query/sql/translate.bsl）：范围变量的列、关系、聚合、子查询，
 // 参数收进 Cx.params。带属性的库函数和窗口在 query_fns.bsl，select 的替身和嵌套投影在 query_select.bsl
 
 import std.core.mem;

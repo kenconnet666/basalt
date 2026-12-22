@@ -168,7 +168,7 @@ pub fn perimeter(w: u32) u32 { … }
   - 调试器：十进制在两种调试信息里都是叫 `d64` 的 `{ w0, w1, … }`（64 位一段），basalt 的 lldb 格式化器写成 `12.50`。
   - 调试器：DWARF 里 `bf16` / `f80` 是指向 `__bf16` / `long double` 的 typedef（lldb 只按这两个名字认它们的格式）；PDB 里 `f80` 记 10 字节（Float80），
     `bf16` 记成 `{ bits: u16 }`（PDB 没有 bfloat）；`bf16` 的值两边都由 basalt 的 lldb 格式化器解开（lldb 只会把 `__bf16` 打成十六进制）。
-- 整数溢出是非法行为：debug 档查、release 档当成不会发生；要回绕写 `a +% b`，要查写 `#checked_add(a, b)`（`?T`），要饱和写 `a +| b`；窄整数、混符号、移位、除法的规则见第 2.2 节。
+- 整数溢出是非法行为：debug 档查、release 档当成不会发生；要回绕写 `a +% b`，要查写 `#checked_add(a, b)` / `#checked_sub` / `#checked_mul`（`?T`，溢出是 `null`），要饱和写 `a +| b`；窄整数、混符号、移位、除法的规则见第 2.2 节。
 
 `distinct` 造一个"同样的表示、不能混用"的类型（单位、编号）：
 
@@ -783,7 +783,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#select(mask, a, b)` | 向量的 `select`；mask 是同样长的 bool 向量，a、b 是标量时广播 |
 | `#where (x < z) { y = -x; } else { y = x * 2; }` | 向量掩码上的分支（用户 2026-12-11 定，同 Fortran 的 `WHERE`）：两个块都跑，块里给向量的赋值只写掩码是 true（`else` 块里是 false）的分量——就是 `y = #select(m, 新的, y)`，复合赋值一样；套着的 `#where` 和外层的掩码与起来。块里只收给向量的赋值、局部常量和套着的 `#where`（每个分量都在跑，`return` / `break` 会把一部分分量甩下，S002）。等价的 C 是一串 `select` |
 | `#bitmask(m)` | bool 向量（比较的结果）→ `uN`，第 i 个分量是第 i 位（`bitcast <N x i1>`，x86 上选成 `vpmovmskb` 这类；大端的目标上 bitcast 把第 0 个分量放在最高位，先把分量倒过来；同 Zig 把 `@Vector(N, bool)` `@bitCast` 成 `uN`；第十一批移植 rope 时加的） |
-| `#reduce_add` / `_mul` / `_min` / `_max` / `_and` / `_or` / `_xor` | `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool |
+| `#reduce_add` / `#reduce_mul` / `#reduce_min` / `#reduce_max` / `#reduce_and` / `#reduce_or` / `#reduce_xor` | `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool |
 | 整数的 `#min` / `#max` / `#abs`、`+\|` / `-\|` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组）；向量逐个分量，另一边是标量时广播。两边都是没定类型的常数时（`#max(16, #lanes(u8))`）编译期算出来、还是没定类型的常数，能当数组、向量的长度 |
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
 | `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
@@ -791,6 +791,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#cpu_supports("avx512f")` | 这台机器有没有这个特性（第十三批，同 clang 的 `__builtin_cpu_supports`）：x86 读 compiler-rt / libgcc 启动时填的 `__cpu_model` / `__cpu_features2`（位按 `X86::getCpuSupportsMask`），aarch64 问运行时（`bs_cpu_has_arm`：Linux / 安卓读 `AT_HWCAP`，macOS 问 `sysctl`；2026-12-13 加的）；名字编译期按架构查（x86 是 `X86TargetParser.def` 里的特性和 `x86-64-v4` 这些级别，aarch64 是 LLVM 函数多版本的叫法：`neon`、`dotprod`、`sve2`、`i8mm`……）；`--cpu` 的档一定有的检查时就是 `true`（判断和另一支都消掉），配 `@target` 写的那份用 |
 | `#lanes(T)` | 正在查的函数的目标上一个向量寄存器装几个 `T`（编译期常量，第十五批）：默认的 x86-64-v3（AVX2）是 256 位，特性里有 `avx512f` 的是 512 位——`#lanes(f32)` 是 8 或 16；`T` 是 8 / 16 / 32 / 64 位的整数、浮点。配 `@target(.{ … })` 写一份体、每个版本按自己的宽度：`#splat(#Vector(#lanes(f32), f32), 0)` |
 | `#read_mxcsr()` / `#write_mxcsr(v)` | x86 的 MXCSR（舍入、FTZ / DAZ，按线程）：`llvm.x86.sse.stmxcsr` / `ldmxcsr`；`std.core.simd.set_flush_denormals` 用 |
+| `#read_fpcr()` / `#write_fpcr(v)` | aarch64 的 FPCR（舍入、FZ，按线程，`u64`）：`llvm.aarch64.get.fpcr` / `set.fpcr`；别的目标上报 S033 |
 | `#wasm_memory_size()` / `#wasm_memory_grow(n)` | WebAssembly 的线性内存（64 KiB 一页）：现在几页、多要 n 页（返回原来的页数，要不到是 `usize` 的最大值）——`llvm.wasm.memory.size` / `grow`；不链 C 库时 `std/crt/wasi` 的堆用 |
 | `#black_box(x)` | 值原样给回，优化器看不见它（同 Rust 的 `std::hint::black_box`、Zig 的 `doNotOptimizeAway`）：存进一格、地址交给空的、有副作用的内联汇编（会改内存）、再读回来；基准测试、要真算一遍的地方用；编译期就是 `x` |
 
@@ -1476,12 +1477,12 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
 | `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |
 | `#Item(x)`（2026-12-20） | 序列 / 迭代器 / 容器 / 查询值 / 计划的元素类型（x 是值或者类型）：切片、数组取元素，指针先解引用，类型自己写了 `pub const Item` 的用它（`co.Generator`、`Plan`、查询值），带 `next()` 的取 `?T` 里的 T，带 `iter()` 的先取迭代器，`List` / `RawList` 取 `items` 的元素；认不出是 S002 | 同 `std.core.collections.seq.Item` |
-| `#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#type_name(T)` | 编译期的反射（第 16 节） | 不留下调用：`#field` 就是 `v.名字`，别的是常量 |
+| `#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#has_default(T, 名字)`（字段写没写默认值）/ `#type_name(T)` | 编译期的反射（第 16 节） | 不留下调用：`#field` 就是 `v.名字`，别的是常量 |
 | `#union_init(T, 名字, 载荷)` / `#union_init(T, 名字)` | 按编译期的名字造带标签的联合的一个变体（同 Zig 的 `@unionInit`；没有载荷的不写第三个；第十三批加的，json 读联合用） | 就是 `.{ .名字 = 载荷 }` |
 | `#call(f, args)` | 拿元组里的字段按顺序当实参调 `f`（`Fn` / `*fn` 的值，同 Zig 的 `@call`；`thread.spawn`、`tasks` 的“函数 + 参数元组”靠它） | 元组放进一个局部变量、各字段当实参的一次调用（第六批） |
 | `#return_type(F)` | 函数类型（`Fn(…) R`、`*fn (…) R`）的 `R` | 编译期的类型（第六批） |
 | `#zero(T)` | 全 0 的值：整数 / 浮点的 0、`false`、`null`、有 0 这个成员的枚举、它们组成的结构体 / 数组，`void` 就是它唯一的值（泛型的字段默认值用；非空的指针、切片、联合、函数报错） | 常量（第六批）；`void` 的字段不占地方（IR 里是空结构体，导出 C 时不写）：按编译档选成 `void` 的字段（`std.thread.sync` 的锁的持有者）release 档不占内存 |
-| `#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)`（和 `_weak`）/ `#fence(序)` / `#spin_hint()` | 原子操作（第 19 节） | `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause` |
+| `#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)` / `#atomic_cmpxchg_weak(…)`（可能无故失败，放在循环里用）/ `#fence(序)` / `#spin_hint()` | 原子操作（第 19 节） | `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause` |
 | `#size_of(T)` / `#align_of(T)` | C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算 | `sizeof(T)` / `alignof(T)` |
 | `#src()` | 写它的地方：`builtin.Src{ .file, .line, .func }`（类型在 `import builtin` 里，不 import 也能用） | 见上 |
 
@@ -2566,6 +2567,7 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   运行时让出自己的崩溃处理、标准输出不缓冲（消毒器报了错直接中止进程）。用例写 `// #sanitize: address`（`run/asan`、`run/tsan`）。
   还没做：有栈协程切栈时告诉 ASan（`__sanitizer_start_switch_fiber`，现在可能误报）、UBSan（basalt 自己的 debug 档检查已经盖了大半）。
 
+- `#expect_snapshot(值)`：值写成文字（`{v}`），和测试文件旁边 `__snapshots__/<文件名>/<测试名>-<第几个>.txt` 里存着的比；不一样、还没有存过都算失败，看过没问题用 `basalt test --bless` 收下（build.md 第 3 节）。
 - `#expect(比较)` 失败时打印原文和两边的值：`geo.bsl:43: dot(…) == 0 不成立：左边 0.5，右边 0`；两边各算一次。参数不是一个比较（`== != < <= > >=`）时只打印原文。
 - power assert（第十五批，自己定的做法）：测试构建里，条件中能打出来的子表达式（数、`bool`、字符串、枚举、错误、十进制、定点；常量不算）按算的先后
   存进隐藏变量，失败时在那一行前面一个个打出 `  price * qty = 37.5`（运行器的 `expect_note`，按值的类型插值）——值还是只算一次、先后不变；
@@ -2696,6 +2698,11 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
 | `@group(g) @binding(b) var x: gpu.Uniform(T) = undefined;`（模块里，图形着色器的 uniform 块，2026-12-20；`gpu.Buffer(T)` / `RwBuffer(T)` 也能这么写成模块变量，不只是计算核的参数） | 资源变量不是内存里的变量：用到的地方现造句柄（`llvm.spv.resource.handlefrombinding(g, b, 1, 0)`）。uniform 是 `target("spirv.VulkanBuffer", [1 x T], 2, 0)`，`x[0]` 取那一个 T（`llvm.spv.resource.getpointer`，addrspace(12)）；布局是 std140：成员对齐到 16、结构体大小补到 16 的倍数（所以示例里都用 `#Vector(4, f32)`）。WGSL 是 `@group(g) @binding(b) var<uniform> x: T;`，`x[0]` 就是 `x`。`tests/spirv/uniform.bsl`：SPIR-V 过 spirv-val，WGSL 在真 WebGPU 里画对 |
 | `@group(g) @binding(b) var t: gpu.Texture2D(f32) = undefined;`、`var s: gpu.Sampler() = undefined;`、`gpu.sample(t, s, uv)` / `gpu.sample_level(t, s, uv, lod)` / `gpu.load(t, coord, lod)`（纹理和采样器，图形着色器，2026-12-20；`load` 按整数坐标 `#Vector(2, i32)`（3D 和数组是 3 个分量）取一个像素、不用采样器，`OpImageFetch` / `textureLoad`，`tests/spirv/texture_load.bsl`）。纹理的分量类型：`f32`（能 `sample`）、`i32` / `u32`（整数纹理，只能 `gpu.load`，不插值；`load` 返回 `#Vector(4, 分量类型)`；SPIR-V：有符号的是 `spirv.SignedImage`，WGSL：`texture_2d<i32>` / `<u32>`；`tests/spirv/texture_int.bsl`）。1D 纹理 `gpu.Texture1D(T)`（`#GpuTexture(T, 3)`）：坐标是标量（采样 f32、`load` i32），SPIR-V 是 `Dim1D`（带 `Sampled1D` 能力）、WGSL 是 `texture_1d<T>`，`tests/spirv/texture1d.bsl`（真 WebGPU 里着色器模块编译无消息）；`gpu.TextureCube(T)`（`#GpuTexture(T, 4)`）：立方体纹理，坐标是 vec3 方向，只能采样、`gpu.load` 报错，SPIR-V `DimCube`、WGSL `texture_cube<T>`，`tests/spirv/texture_cube.bsl` | 和 uniform 同一套写法（模块变量）。结果是 `#Vector(4, f32)`；现在只认 f32 的 2D 纹理。SPIR-V：`target("spirv.Image", float, 1, 2, 0, 0, 1, 0)` 和 `target("spirv.Sampler")`，采样是 `llvm.spv.resource.sample` / `samplelevel`（过 spirv-val）；WGSL：`texture_2d<f32>` / `sampler` / `textureSample` / `textureSampleLevel`（真 WebGPU 里读回像素对）。`tests/spirv/texture.bsl` |
 | `@shared var x: T = undefined;`（模块里，只在 GPU 的模块） | addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址 |
+| `@vertex` / `@fragment` `pub fn f(…) R` | 图形着色器的入口（一个模块里各一个以上都行），宿主按函数名建管线 |
+| `@binding(b)`、`@group(g)`（不写是 0 号组） | 模块里的资源变量（上面两行）在描述符集里的位置 |
+| `#GpuBuffer(T, 可写)` / `#GpuTexture(T, 维)` / `#GpuSampler()` | `std.gpu` 的 `Buffer` / `RwBuffer` / `Uniform` / `Texture2D`…… / `Sampler` 包着的类型，程序里写 `gpu.` 的名字 |
+| `#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` | `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成 |
+| `#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` | 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的 |
 | `gpu.global_id()` / `local_id()` / `group_id()` / `num_groups()` | `#Vector(3, u32)`：`llvm.spv.thread.id` / `thread.id.in.group` / `group.id` / `num.workgroups` |
 | `gpu.barrier()` | `llvm.spv.group.memory.barrier.with.group.sync`（执行和工作组内存一起） |
 | `#sqrt`、`#sin` 这些 | LLVM 照 GLSL.std.450 出 |

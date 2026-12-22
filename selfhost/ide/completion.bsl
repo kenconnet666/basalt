@@ -20,6 +20,7 @@ import basalt.front.builtins.{builtins};
 import basalt.front.code_index.{SymbolKind, Probe};
 import .analysis.{Session, Analysis};
 import .queries.{doc_of};
+import .lang_docs;
 
 const Place = enum { none, attr, allow_kind, builtin, member, names };
 
@@ -211,6 +212,12 @@ const Items = struct {
     }
 };
 
+// 属性、内建在 docs/syntax.md 里的那一行（同悬停的）
+fn written(list: []const lang_docs.Doc, name: []const u8) []const u8 {
+    const d = lang_docs.find(list, name) ?? return "";
+    return d.text;
+}
+
 // live：path 现在的分析（别的文件没变过；写锁由调的人拿着），能在上面只重查光标所在的函数时不用整个程序再查一遍；
 // 用完它的文字是 text（改不回去时 cancelled 是真：要整个重查）
 pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32, live: ?*Analysis) protocol.CompletionList {
@@ -223,9 +230,9 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
     const place = place_of(a, text, start);
     switch (place) {
         .none => {},
-        .attr => for n in attribute_names { out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}"), ""); },
+        .attr => for n in attribute_names { out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}"), written(lang_docs.attributes[0..], n)); },
         .allow_kind => for n in warning_kinds { out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}"), ""); },
-        .builtin => for x in builtins { out.add(x.name, .function, "builtin", fmt.alloc_print(a, $"1{x.name}"), ""); },
+        .builtin => for x in builtins { out.add(x.name, .function, "builtin", fmt.alloc_print(a, $"1{x.name}"), written(lang_docs.builtins[0..], x.name)); },
         .member, .names => {
             // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };

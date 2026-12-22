@@ -2,7 +2,7 @@
 SQL 数据源上的查询（docs/query.md 第 8 节，用户 2026-12-20 定的方案 A）：数据源类型带 `Entity`、`Tree`、`param` 和 `run_query`。
 链式的写法先由 query_chain.bsl 拼成一个查询（ast.Query），这里把 where / order_by / select 的表达式翻成一棵平铺的节点树（Tree 的字面量，常量），
 范围变量以外的子表达式（参数）按普通表达式检查，交给 `源.run_query(树, &参数们, |u| => 选的值)`。
-翻不了的写法（调自己的函数、switch、闭包……）直接是编译错误。树的约定在 basalt-query 的 query/translate.bsl。
+翻不了的写法（调自己的函数、switch、闭包……）直接是编译错误。树的约定在 basalt-query 的 query/sql/translate.bsl。
 
     users.where(|u| => u.age >= min_age and u.name.starts_with("a")).order_by(|u| => u.name).select(|u| => u.name)
     ⇒ users.run_query(.{ .nodes = … }, &.{ users.param(min_age) }, |u| => u.name)

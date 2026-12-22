@@ -10,7 +10,7 @@ Java Stream、Kotlin Sequence、Rust Iterator、C# 的方法语法。写法和�
 |---|---|
 | 内存的链：`std.core.seq`（不分配的一节、要分配的一节、出口） | 本仓库（std） |
 | 数据库的链：SQL 数据源上的子句方法由编译器拼成查询（`selfhost/front/sema/query_chain.bsl`），翻成节点树（`query_sql.bsl`）交给数据源的 `run_query` | 本仓库（编译器） |
-| 数据源的协议：类型带 `Entity` 和 `run_query`（`param` / `rel` / `nav_of` / `grouped_by` / `nest` / `left` 这些翻译时调的方法）；节点树的约定在 basalt-query 的 query/translate.bsl | 两边约好 |
+| 数据源的协议：类型带 `Entity` 和 `run_query`（`param` / `rel` / `nav_of` / `grouped_by` / `nest` / `left` 这些翻译时调的方法）；节点树的约定在 basalt-query 的 query/sql/translate.bsl | 两边约好 |
 | 实体和关系、翻译成 SQL、方言、驱动、会话、写入、拦截器、迁移 | basalt-query、basalt-sql-drive |
 
 本仓库的测试用**假的数据源**（`tests/cases/run/query_sql_source.bsl`、`sema/query_sql_source.bsl`、`sema/query_chain.bsl`）验证口子：

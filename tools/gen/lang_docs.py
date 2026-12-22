@@ -1,7 +1,7 @@
 """编译器自带的属性（@inline）和内建（#Vector）的说明：从 docs/syntax.md 抽出来，生成 selfhost/ide/lang_docs.bsl（LSP 的悬停、跳转）。
 
 这些名字在源码里没有声明，文档里那一行就是它们的“声明”（同 TypeScript 的 lib.d.ts、Zig 的语言服务从 langref 生成内建的说明）：
-名字以编译器为准（selfhost/front/sema/builtins.bsl 的 builtin_names、selfhost/front/sema/checker.bsl 的 attribute_names），每个名字在 syntax.md
+名字以编译器为准（selfhost/front/sema/builtins.bsl 的 builtins 表、selfhost/front/sema/checker.bsl 的 attribute_names），每个名字在 syntax.md
 里找出处——表行（| `#名字…`）优先，再是列表项（- `#名字…`），再是正文里第一次写到它的地方（`#名字(`、`#名字`）；
 悬停显示那一行（表的几格用 —— 连起来），跳转到那一行。文档里找不到的名字列在最后（文档要补的）。
 
@@ -18,10 +18,11 @@ OUT = ROOT / 'selfhost' / 'ide' / 'lang_docs.bsl'
 
 
 def names(path, const):
-    """basalt 源码里 `pub const 名字 = [_][]const u8{ "a", "b", … };` 里的字符串"""
+    """basalt 源码里 `pub const 名字 = [_][]const u8{ "a", "b", … };` 的字符串，或者 `[_]Builtin{ .{ .name = "a", … }, … };` 的名字"""
     text = path.read_text(encoding='utf-8')
-    m = re.search(r'pub const ' + const + r' = \[_\]\[\]const u8\{(.*?)\};', text, re.S)
-    return [s for s in re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"', m.group(1))]
+    m = re.search(r'pub const ' + const + r' = \[_\](\[\]const u8|\w+)\{(.*?)\n?\};\n', text, re.S)
+    pat = r'"([A-Za-z_][A-Za-z0-9_]*)"' if m.group(1) == '[]const u8' else r'\.name = "(\w+)"'
+    return re.findall(pat, m.group(2))
 
 
 def plain(line):
@@ -62,7 +63,7 @@ def generate():
            '']
     missing = []
     for title, sigil, src, const in (('attributes', '@', ROOT / 'selfhost/front/sema/checker.bsl', 'attribute_names'),
-                                     ('builtins', '#', ROOT / 'selfhost/front/sema/builtins.bsl', 'builtin_names')):
+                                     ('builtins', '#', ROOT / 'selfhost/front/sema/builtins.bsl', 'builtins')):
         out.append(f'pub const {title} = [_]Doc{{')
         for n in sorted(set(names(src, const))):
             hit = find(lines, sigil, n)
