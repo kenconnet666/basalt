@@ -18,7 +18,7 @@ if [ -f "$inst/bin/clang.exe" ]; then windows=1; exe=.exe; fi
 ver=$(strings -n 20 "$inst/bin/clang$exe" "$inst"/bin/libLLVM*.dll 2>/dev/null | grep -oE 'https://github.com/kenconnet666/llvm-project ?[0-9a-f]{40}|^[0-9a-f]{40}$' | head -1 || true)
 sha=$(echo "$ver" | grep -oE '[0-9a-f]{40}' | cut -c1-12 || true)
 if [ ${#sha} != 12 ]; then sha=$(git -C "$src" rev-parse --short=12 HEAD); fi
-llvm_version=$(sed -nE 's/^ *set\(LLVM_VERSION_(MAJOR|MINOR|PATCH) ([0-9]+)\).*/\2/p' "$src/cmake/Modules/LLVMVersion.cmake" | paste -sd.)
+llvm_version=$(sed -nE 's/^ *set\(LLVM_VERSION_(MAJOR|MINOR|PATCH) ([0-9]+)\).*/\2/p' "$src/cmake/Modules/LLVMVersion.cmake" | paste -sd. -)
 if [ $windows = 1 ]; then os=windows; so=dll; else case "$(uname -s)" in Darwin) os=macos; so=dylib ;; *) os=linux; so=so ;; esac; fi
 case "$(uname -s)" in Darwin) hash() { shasum -a 256 "$@"; } ;; *) hash() { sha256sum "$@"; } ;; esac
 arch=${BASALT_LLVM_ARCH:-$(uname -m)}; case "$arch" in aarch64) if [ $windows = 0 ]; then arch=arm64; fi ;; esac
