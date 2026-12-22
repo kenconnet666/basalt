@@ -5,7 +5,7 @@ for 的检查和降级（syntax.md 第 11 节）：区间、切片 / 数组、�
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List, RawList};
+import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
@@ -236,22 +236,13 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     b.forget_assigned(n);
     if (f.comptime_source) return specialized_for(b, n, f);
     for src in f.operands {
-        if (src.data == .builtin_call) {
-            const name = src.data.builtin_call.name;
-            if (name == "fields" or name == "decls" or name == "parts" or name == "params") return specialized_for(b, n, f);
-        }
-        if (src.data == .anon_init) return specialized_for(b, n, f);
-        if (src.data == .ident) {
-            if (b.find_local(src.data.ident)) |l| {
-                if (types.comptime_only(l.ty) or (l.ty.data == .struct_ and l.ty.data.struct_.shape == .tuple)) return specialized_for(b, n, f);
-            }
-        }
+        if (known_when_compiling(b, src)) return specialized_for(b, n, f);
     }
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
-    const tt = b.tt();
     const outer = new_block(b, n.span);
     b.push_scope();
+    defer b.pop_scope();
     if (f.captures.len != f.operands.len and f.captures.len != 0)
         rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures");
     var open_ranges: u32 = 0;
@@ -261,167 +252,39 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
             if (open_ranges == 2) rep(b, "S005", op.span, $"a 'for' over several sequences counts with one '[0..)': the only range is one '[0..)'");
         }
     }
-    var srcs = List(ForSource).init(b.al());
-    defer srcs.deinit();
-    defer b.pop_scope();
-    var broken = false;
-    for op in f.operands {
-        var s = ForSource{};
+    const srcs = mem.alloc(b.al(), ForSource, f.operands.len);
+    var broken = false; // 有个序列不对（报过了）
+    for op, i in f.operands, [0..) {
+        var s: ?ForSource = null;
         switch (op.data) {
-            .range => |r| {
-                const start = r.lo;
-                if (start == null) {
-                    rep(b, "S002", op.span, $"a loop needs a lower endpoint");
-                    broken = true;
-                    continue;
-                }
-                if (f.operands.len > 1 and (r.open_left or r.inclusive)) {
-                    rep(b, "S002", op.span, $"a range alongside another sequence must be [lo..hi) or [lo..)");
-                    broken = true;
-                    continue;
-                }
-                s.open_left = r.open_left;
-                var lo = check(b, start, null);
-                var hi: ?*hir.Expr = if (r.hi) |h| check(b, h, null) else null;
-                s.inclusive = r.inclusive;
-                if (hi != null) {
-                    var h = hi;
-                    if (!unify(b, &lo, &h, op.span)) {
-                        lo = mk(b, tt.error_t, op.span, .undef);
-                        h = lo;
-                    }
-                    hi = h;
-                }
-                if (lo.ty.data == .untyped_int) {
-                    lo = coerce(b, lo, tt.usize_t());
-                    if (hi) |h| hi = coerce(b, h, tt.usize_t());
-                } else if (!lo.ty.is_int() and !is_err(lo.ty)) {
-                    rep(b, "S002", op.span, $"a range needs integers, found {tname(b, lo.ty)}");
-                }
-                s.lo = lo;
-                s.hi = hi;
-            },
+            .range => |r| s = range_source(b, op, r, f.operands.len > 1),
             .unsupported => |what| {
                 b.x.c.unsupported(b.at(op.span), what);
                 return null;
             },
             else => {
-                var e = check(b, op, null);
-                var t = e.ty;
-                var base = t;
-                if (base.data == .pointer and !base.data.pointer.many) base = base.data.pointer.elem;
-                if (f.operands.len == 1 and base.named() != null) { // 迭代器、有 iter() 的容器、生成器
-                    const nd = base.named().!;
-                    named_ready(b.x.c.w, base);
-                    if (nd.methods.contains("next") or nd.methods.contains("iter")) return iter_for(b, n, f, e, outer);
-                }
-                if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .array) {
-                    e = mk_at(b, t.data.pointer.elem, e.span, .{ .deref = e });
-                    t = t.data.pointer.elem;
-                }
-                if (t.data != .slice and t.data != .array) {
-                    if (!is_err(t)) rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, t)}");
-                    broken = true;
-                } else {
-                    if (!is_place(e)) { // 值（函数的结果）先存进隐藏变量，只算一次
-                        const tmp = hidden_local(b, "__seq", t, op.span);
-                        outer.stmts.push(b.al(), var_stmt(b, op.span, tmp, e));
-                        e = local_ref(b, tmp, op.span);
-                    }
-                    s.seq = e;
-                }
+                const e = check(b, op, null);
+                if (f.operands.len == 1 and is_iterator(b, e.ty)) return iter_for(b, n, f, e, outer);
+                s = seq_source(b, op, e, outer);
             },
         }
-        srcs.push(s);
+        srcs[i] = s ?? ForSource{};
+        broken = broken or s == null;
     }
     const loop = new_while(b);
     loop_attrs(b, loop, f.attrs, n.span);
-    const single_range = srcs.items.len == 1 and srcs.items[0].seq == null and srcs.items[0].hi != null;
-    var counter: *hir.Local = undefined;
-    if (single_range) {
-        const s = srcs.items[0];
-        const ct = if (s.lo.!.ty.is_int()) s.lo.!.ty else tt.usize_t();
-        counter = hidden_local(b, "__i", ct, n.span);
-        counter.is_mut = true;
-        outer.stmts.push(b.al(), var_stmt(b, n.span, counter, s.lo));
-        const hi = hidden_local(b, "__hi", ct, n.span);
-        outer.stmts.push(b.al(), var_stmt(b, n.span, hi, s.hi));
-        const one = mk(b, ct, n.span, .{ .int = 1 });
-        const step = st(b, n.span, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, counter, n.span), .rhs = one } });
-        // 开左端只在 lo < hi 时前进一步。这样即使 lo 已是最大值也不会回绕。
-        const guard = new_block(b, n.span);
-        if (s.open_left) guard.stmts.push(b.al(), step);
-        if (s.inclusive) {
-            // [lo..hi]：先看 lo <= hi，体走完再看是不是到了 hi（hi 是最大值时也不回绕）
-            const at_end = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .eq, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, hi, n.span) } });
-            const cont = new_block(b, n.span);
-            cont.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = at_end, .then = st(b, n.span, .{ .break_ = .{ .target = loop } }), .otherwise = null } }));
-            cont.stmts.push(b.al(), step);
-            loop.cont = st(b, n.span, .{ .block = cont });
-        } else {
-            loop.cond = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .lt, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, hi, n.span) } });
-            loop.cont = step;
-        }
-        const run = st(b, n.span, .{ .while_ = loop });
-        if (s.inclusive or s.open_left) {
-            guard.stmts.push(b.al(), run);
-            const cond = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = if (s.open_left) .lt else .le, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, hi, n.span) } });
-            outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond, .then = st(b, n.span, .{ .block = guard }), .otherwise = null } }));
-        } else outer.stmts.push(b.al(), run);
-    } else {
-        // 长度：每个有长度的（切片、数组、封顶的区间），第一个当循环的长度，别的在循环前查和它一样长
-        var lens = List(*hir.Expr).init(b.al());
-        defer lens.deinit();
-        for s in srcs.items {
-            if (s.seq) |seq| {
-                lens.push(mk_at(b, tt.usize_t(), seq.span, .{ .len = seq }));
-            } else if (s.hi) |hi| {
-                const lo = s.lo.!;
-                if (lo.ty != tt.usize_t() and !is_err(lo.ty)) {
-                    b.x.c.err("S002", lo.span, fmt.alloc_print(b.al(), $"a range beside other sequences counts in usize, found {tname(b, lo.ty)}"));
-                    continue;
-                }
-                lens.push(mk_at(b, tt.usize_t(), hi.span, .{ .binary = .{ .op = .sub, .lhs = hi, .rhs = lo } }));
-            }
-        }
-        if (lens.items.len == 0) {
-            if (!broken) rep(b, "S002", n.span, $"an unbounded range (lo..) needs a slice or array beside it for the length");
-            shadow_loop(b, f.body, f.captures); // LSP：序列不对（占位的类型）也试查体，里面的名字要着色、能跳
-            return null;
-        }
-        for *s in srcs.items {
-            if (s.seq == null and s.lo != null) s.lo = coerce(b, s.lo.!, tt.usize_t());
-        }
-        counter = hidden_local(b, "__i", tt.usize_t(), n.span);
-        counter.is_mut = true;
-        const len_local = hidden_local(b, "__n", tt.usize_t(), n.span);
-        outer.stmts.push(b.al(), var_stmt(b, n.span, len_local, lens.items[0]));
-        for other in lens.items[1..] {
-            outer.stmts.push(b.al(), st(b, n.span, .{ .same_len = .{ .a = local_ref(b, len_local, n.span), .b = other } }));
-        }
-        outer.stmts.push(b.al(), var_stmt(b, n.span, counter, usize_const(b, 0, n.span)));
-        loop.cond = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .lt, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, len_local, n.span) } });
-        loop.cont = st(b, n.span, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, counter, n.span), .rhs = usize_const(b, 1, n.span) } });
-        outer.stmts.push(b.al(), st(b, n.span, .{ .while_ = loop }));
-    }
+    const counted = srcs.len == 1 and srcs[0].seq == null and srcs[0].hi != null;
+    const made: ?*hir.Local = if (counted) range_loop(b, n.span, srcs[0], loop, outer) else seq_loop(b, n.span, srcs, loop, outer, broken);
+    const counter = made ?? {
+        shadow_loop(b, f.body, f.captures); // LSP：序列不对（占位的类型）也试查体，里面的名字要着色、能跳
+        return null;
+    };
     // 体：先绑上捕获
     const body = new_block(b, f.body.span);
     b.push_scope();
     for *c, k in f.captures, [0..) {
-        if (k >= srcs.items.len) break;
-        const s = srcs.items[k];
-        const idx = local_ref(b, counter, c.span);
-        var v: ?*hir.Expr = null;
-        if (s.seq) |seq| {
-            const elem = if (seq.ty.data == .slice) seq.ty.data.slice.elem else seq.ty.data.array.elem;
-            var x = mk(b, elem, c.span, .{ .index = .{ .base = seq, .index = idx, .checked = false } });
-            if (c.by_ref and !c.destructure) x = addr_of(b, x, c.span);
-            v = x;
-        } else if (s.lo != null) {
-            if (c.by_ref) rep(b, "S016", c.span, $"a range element has no address");
-            v = if (single_range) idx else mk(b, tt.usize_t(), c.span, .{ .binary = .{ .op = .add_wrap, .lhs = s.lo.!, .rhs = idx } });
-        }
-        bind_capture(b, c, v, body);
+        if (k >= srcs.len) break;
+        bind_capture(b, c, element(b, c, srcs[k], local_ref(b, counter, c.span), counted), body);
     }
     b.loops.push(b.al(), .{ .label = f.label, .w = loop });
     const inner = branch(b, f.body);
@@ -430,6 +293,165 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     b.pop_scope();
     loop.body = st(b, f.body.span, .{ .block = body });
     return st(b, n.span, .{ .block = outer });
+}
+
+// 编译期就知道有哪些项的（反射的列表、.{ … }、元组）：每一项各展开一份体
+fn known_when_compiling(b: *Body, src: *ast.Node) bool {
+    switch (src.data) {
+        .anon_init => return true,
+        .builtin_call => |c| return c.name == "fields" or c.name == "decls" or c.name == "parts" or c.name == "params",
+        .ident => |name| {
+            const l = b.find_local(name) ?? return false;
+            return types.comptime_only(l.ty) or (l.ty.data == .struct_ and l.ty.data.struct_.shape == .tuple);
+        },
+        else => return false,
+    }
+}
+
+// 迭代器、有 iter() 的容器、生成器（或者指着它们的指针）
+fn is_iterator(b: *Body, t: *Type) bool {
+    const base = if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t;
+    const nd = base.named() ?? return false;
+    named_ready(b.x.c.w, base);
+    return nd.methods.contains("next") or nd.methods.contains("iter");
+}
+
+// 区间：两端落到同一个整数类型上（字面量是 usize）；写错的报了、给 null
+fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource {
+    const tt = b.tt();
+    const start = r.lo ?? {
+        rep(b, "S002", op.span, $"a loop needs a lower endpoint");
+        return null;
+    };
+    if (beside and (r.open_left or r.inclusive)) {
+        rep(b, "S002", op.span, $"a range alongside another sequence must be [lo..hi) or [lo..)");
+        return null;
+    }
+    var s = ForSource{ .open_left = r.open_left, .inclusive = r.inclusive };
+    var lo = check(b, start, null);
+    if (r.hi) |end| {
+        var hi = check(b, end, null);
+        if (!unify(b, &lo, &hi, op.span)) {
+            lo = mk(b, tt.error_t, op.span, .undef);
+            hi = lo;
+        }
+        s.hi = hi;
+    }
+    if (lo.ty.data == .untyped_int) {
+        lo = coerce(b, lo, tt.usize_t());
+        if (s.hi) |hi| s.hi = coerce(b, hi, tt.usize_t());
+    } else if (!lo.ty.is_int() and !is_err(lo.ty)) {
+        rep(b, "S002", op.span, $"a range needs integers, found {tname(b, lo.ty)}");
+    }
+    s.lo = lo;
+    return s;
+}
+
+// 切片、数组（或者指着数组的指针）：是值（函数的结果）时先存进隐藏变量，只算一次
+fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSource {
+    var e = e0;
+    const t0 = e.ty;
+    if (t0.data == .pointer and !t0.data.pointer.many and t0.data.pointer.elem.data == .array) e = mk_at(b, t0.data.pointer.elem, e.span, .{ .deref = e });
+    if (e.ty.data != .slice and e.ty.data != .array) {
+        if (!is_err(e.ty)) rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}");
+        return null;
+    }
+    if (!is_place(e)) {
+        const tmp = hidden_local(b, "__seq", e.ty, op.span);
+        outer.stmts.push(b.al(), var_stmt(b, op.span, tmp, e));
+        e = local_ref(b, tmp, op.span);
+    }
+    return .{ .seq = e };
+}
+
+// 只有一个封顶的区间：计数的就是区间的值
+fn range_loop(b: *Body, at: ast.Span, s: ForSource, loop: *hir.While, outer: *hir.Block) *hir.Local {
+    const tt = b.tt();
+    const al = b.al();
+    const ct = if (s.lo.!.ty.is_int()) s.lo.!.ty else tt.usize_t();
+    const counter = hidden_local(b, "__i", ct, at);
+    counter.is_mut = true;
+    outer.stmts.push(al, var_stmt(b, at, counter, s.lo));
+    const hi = hidden_local(b, "__hi", ct, at);
+    outer.stmts.push(al, var_stmt(b, at, hi, s.hi));
+    const step = st(b, at, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, counter, at), .rhs = mk(b, ct, at, .{ .int = 1 }) } });
+    if (s.inclusive) { // [lo..hi]：先看 lo <= hi，体走完再看是不是到了 hi（hi 是最大值时也不回绕）
+        const cont = new_block(b, at);
+        cont.stmts.push(al, st(b, at, .{ .if_ = .{ .cond = compare_locals(b, .eq, counter, hi, at), .then = st(b, at, .{ .break_ = .{ .target = loop } }), .otherwise = null } }));
+        cont.stmts.push(al, step);
+        loop.cont = st(b, at, .{ .block = cont });
+    } else {
+        loop.cond = compare_locals(b, .lt, counter, hi, at);
+        loop.cont = step;
+    }
+    const run = st(b, at, .{ .while_ = loop });
+    if (!s.inclusive and !s.open_left) {
+        outer.stmts.push(al, run);
+        return counter;
+    }
+    // 开左端只在 lo < hi 时前进一步。这样即使 lo 已是最大值也不会回绕。
+    const guard = new_block(b, at);
+    if (s.open_left) guard.stmts.push(al, step);
+    guard.stmts.push(al, run);
+    outer.stmts.push(al, st(b, at, .{ .if_ = .{ .cond = compare_locals(b, if (s.open_left) .lt else .le, counter, hi, at), .then = st(b, at, .{ .block = guard }), .otherwise = null } }));
+    return counter;
+}
+
+fn compare_locals(b: *Body, op: hir.CmpOp, x: *hir.Local, y: *hir.Local, at: ast.Span) *hir.Expr {
+    return mk(b, b.tt().bool_t, at, .{ .compare = .{ .op, .lhs = local_ref(b, x, at), .rhs = local_ref(b, y, at) } });
+}
+
+// 几个序列并排走：下标从 0 数到长度。每个有长度的（切片、数组、封顶的区间），第一个当循环的长度，别的在循环前查和它一样长
+fn seq_loop(b: *Body, at: ast.Span, srcs: []ForSource, loop: *hir.While, outer: *hir.Block, broken: bool) ?*hir.Local {
+    const tt = b.tt();
+    const al = b.al();
+    var len: ?*hir.Local = null;
+    for *s in srcs {
+        var one: ?*hir.Expr = null;
+        if (s.seq) |seq| {
+            one = mk_at(b, tt.usize_t(), seq.span, .{ .len = seq });
+        } else if (s.lo) |lo| {
+            if (s.hi) |hi| {
+                if (lo.ty != tt.usize_t() and !is_err(lo.ty)) {
+                    b.x.c.err("S002", lo.span, fmt.alloc_print(al, $"a range beside other sequences counts in usize, found {tname(b, lo.ty)}"));
+                } else {
+                    one = mk_at(b, tt.usize_t(), hi.span, .{ .binary = .{ .op = .sub, .lhs = hi, .rhs = lo } });
+                }
+            }
+            s.lo = coerce(b, lo, tt.usize_t());
+        }
+        const x = one ?? continue;
+        if (len) |l| {
+            outer.stmts.push(al, st(b, at, .{ .same_len = .{ .a = local_ref(b, l, at), .b = x } }));
+        } else {
+            const l = hidden_local(b, "__n", tt.usize_t(), at);
+            outer.stmts.push(al, var_stmt(b, at, l, x));
+            len = l;
+        }
+    }
+    const end = len ?? {
+        if (!broken) rep(b, "S002", at, $"an unbounded range (lo..) needs a slice or array beside it for the length");
+        return null;
+    };
+    const counter = hidden_local(b, "__i", tt.usize_t(), at);
+    counter.is_mut = true;
+    outer.stmts.push(al, var_stmt(b, at, counter, usize_const(b, 0, at)));
+    loop.cond = compare_locals(b, .lt, counter, end, at);
+    loop.cont = st(b, at, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, counter, at), .rhs = usize_const(b, 1, at) } });
+    outer.stmts.push(al, st(b, at, .{ .while_ = loop }));
+    return counter;
+}
+
+// 这一轮捕获到的：序列的元素（|*x| 是它的地址）、区间的值；序列不对的是 null
+fn element(b: *Body, c: *ast.Capture, s: ForSource, idx: *hir.Expr, counted: bool) ?*hir.Expr {
+    if (s.seq) |seq| {
+        const elem = if (seq.ty.data == .slice) seq.ty.data.slice.elem else seq.ty.data.array.elem;
+        const x = mk(b, elem, c.span, .{ .index = .{ .base = seq, .index = idx, .checked = false } });
+        return if (c.by_ref and !c.destructure) addr_of(b, x, c.span) else x;
+    }
+    const lo = s.lo ?? return null;
+    if (c.by_ref) rep(b, "S016", c.span, $"a range element has no address");
+    return if (counted) idx else mk(b, b.tt().usize_t(), c.span, .{ .binary = .{ .op = .add_wrap, .lhs = lo, .rhs = idx } });
 }
 
 // for x in it body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成
