@@ -178,8 +178,6 @@ fn less_range(x: *const SeenRange, y: *const SeenRange) bool {
     return x.lo < y.lo;
 }
 
-// switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result；infer 时 result 的类型由第一个给值的分支定）。
-// 有守卫、按字符串或者元组分支时按顺序展开成一串 if（每个分支的匹配条件 + 守卫，命中的跑完跳出），不然是 LLVM 的 switch
 // 类型分支按实际类型匹配，别名等价，跨模块的同名类型不相等。
 pub fn choice_index(b: *Body, u: *types.UnionInfo, item: *ast.Node) ?usize {
     if (item.data == .null_lit) {
@@ -196,6 +194,185 @@ pub fn choice_index(b: *Body, u: *types.UnionInfo, item: *ast.Node) ?usize {
     return null;
 }
 
+// 一个分支匹配什么：LLVM 的 switch 收 values / errors / ranges，展开成一串 if 时用 cond
+const Match = struct {
+    values: RawList(i512) = .{},
+    errors: RawList([]const u8) = .{},
+    ranges: RawList(hir.Range) = .{},
+    variants: RawList(u32) = .{},
+    tuple_variants: RawList(i32) = .{}, // 元组：每个位置匹配的联合变体（没有是 -1）
+    cond: ?*hir.Expr = null,
+    hit: bool = false, // 编译期的 switch：这个分支对上了
+};
+
+// 正在降的一个 switch
+const Lowering = struct {
+    b: *Body,
+    n: *ast.Node,
+    s: Subject,
+    et: ?*types.EnumInfo,
+    is_err_set: bool, // 对接住的错误 switch
+    is_str: bool,
+    key: *hir.Expr, // 拿来比的：联合是标签，别的就是值
+    key_t: *Type,
+    ct: ?CtKey, // 被 switch 的值编译期就知道
+    seen: RawList(SeenRange) = .{}, // 已经处理的值（带守卫的分支只查有没有被前面盖住，不算处理过）
+    names: RawList([]const u8) = .{}, // 已经处理的错误名字、字符串
+    tuple_all: bool = false, // 元组：有没有全是 _ 、不带守卫的分支（算穷尽）
+
+    // 分支的一项：记进 m；写错的报了、不记
+    fn item(self: *Lowering, xp: *const Expanded, it: *ast.Node, m: *Match) void {
+        const b = self.b;
+        const al = b.al();
+        const tt = b.tt();
+        const guarded = xp.prong.guard != null;
+        const kc = self.ct ?? CtKey{};
+        if (self.s.tup) {
+            const c = tuple_match(b, it, self.s.sty, self.s.subj, &m.tuple_variants) ?? return; // 一个模式时捕获用它
+            if (c.data == .bool_ and !guarded) self.tuple_all = true;
+            m.cond = any_of(b, m.cond, c);
+        } else if (self.is_err_set) { // error.name：按名字记，编号生成时查；会不会出现等推断完核对（errsets.bsl）
+            if (it.data != .error_lit) return rep(b, "S002", it.span, $"a prong on an error names it: 'error.name'");
+            const name = it.data.error_lit;
+            const c = b.x.c;
+            c.w.note_error(name);
+            if (c.w.opts.index != null) index_builtin(c, .{ .unit = c.unit, .begin = it.span.end - name.len as u32, .end = it.span.end }, fmt.alloc_print(al, $"error.{name}"), .enum_member, .{});
+            if (!mark_name(b, &self.names, name, it.span, fmt.alloc_print(al, $"'error.{name}'"), guarded)) return;
+            m.errors.push(al, name);
+            m.hit = m.hit or kc.named(name);
+            m.cond = any_of(b, m.cond, eq_key(b, self.key, mk(b, self.s.sty, it.span, .{ .error_const = name }), it.span));
+        } else if (self.is_str) {
+            const e = expr(b, it, self.s.sty);
+            if (e.data != .str) {
+                if (!is_err(e.ty)) rep(b, "S019", it.span, $"a switch prong needs a compile-time constant (a string literal)");
+                return;
+            }
+            if (!mark_name(b, &self.names, e.data.str, it.span, fmt.alloc_print(al, $"\"{e.data.str}\""), guarded)) return;
+            m.hit = m.hit or kc.named(e.data.str);
+            m.cond = any_of(b, m.cond, eq_key(b, self.key, e, it.span));
+        } else if (it.data == .switch_range) {
+            if (!self.s.sty.is_int()) return rep(b, "S002", it.span, $"an interval ('in [a..b]') works on integers");
+            const r = switch_bounds(b, it, self.s.sty) ?? return;
+            if (!mark_seen(b, &self.seen, r.lo, r.hi, it.span, "part of this range", guarded)) return;
+            m.ranges.push(al, r);
+            m.hit = m.hit or kc.in_range(r.lo, r.hi);
+            const ge = mk(b, tt.bool_t, it.span, .{ .compare = .{ .op = .ge, .lhs = self.key, .rhs = mk(b, self.key_t, it.span, .{ .int = r.lo }) } });
+            const le = mk(b, tt.bool_t, it.span, .{ .compare = .{ .op = .le, .lhs = self.key, .rhs = mk(b, self.key_t, it.span, .{ .int = r.hi }) } });
+            m.cond = any_of(b, m.cond, mk(b, tt.bool_t, it.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = le } }));
+        } else {
+            self.value(xp, it, m, guarded);
+        }
+    }
+
+    // 一个值：联合的变体、枚举的成员、整数、bool
+    fn value(self: *Lowering, xp: *const Expanded, it: *ast.Node, m: *Match, guarded: bool) void {
+        const b = self.b;
+        const al = b.al();
+        const sty = self.s.sty;
+        const is_bool = sty.data == .bool_;
+        var v: i512 = 0;
+        var what: []const u8 = "";
+        if (self.s.ut) |ut| {
+            const found: ?usize = if (xp.variant != null) xp.variant else if (ut.choice) choice_index(b, ut, it) else self.variant(ut, it);
+            const i = found ?? return;
+            m.variants.push(al, i as u32);
+            v = ut.tag.!.data.enum_.members.items[i].value as i512;
+            const name = ut.variants.items[i].name;
+            what = if (ut.choice) name else fmt.alloc_print(al, $"'.{name}'");
+        } else {
+            v = switch_const(b, it, sty) ?? return;
+            what = if (it.data == .enum_lit) fmt.alloc_print(al, $"'.{it.data.enum_lit}'") else if (is_bool) (if (v == 0) "false" else "true") else fmt.alloc_print(al, $"{v}");
+        }
+        if (!mark_seen(b, &self.seen, v, v, it.span, what, guarded)) return;
+        m.values.push(al, v);
+        m.hit = m.hit or (self.ct ?? CtKey{}).matches(v);
+        const k = if (is_bool) mk(b, b.tt().bool_t, it.span, .{ .bool_ = v != 0 }) else mk(b, self.key_t, it.span, .{ .int = v });
+        m.cond = any_of(b, m.cond, eq_key(b, self.key, k, it.span));
+    }
+
+    fn variant(self: *Lowering, ut: *types.UnionInfo, it: *ast.Node) ?usize {
+        const b = self.b;
+        if (it.data != .enum_lit) {
+            rep(b, "S002", it.span, $"a union's prong names a variant: '.name'");
+            return null;
+        }
+        const name = it.data.enum_lit;
+        const i = ut.variant_index(name) ?? {
+            rep(b, "S012", it.span, $"'{ut.named.display}' has no variant '{name}'");
+            return null;
+        };
+        member_use(b, .{ .begin = it.span.end - name.len as u32, .end = it.span.end }, self.s.sty, name, false);
+        return i;
+    }
+
+    // 没有 else：每个值都处理到了没有（枚举、联合的每个成员；整数、bool 的每个值；字符串要有 else；错误按推断的种类，watch_errors 记一笔）
+    fn exhaustive(self: *Lowering) void {
+        const b = self.b;
+        const at = self.n.span;
+        const sty = self.s.sty;
+        if (self.s.tup) {
+            if (!self.tuple_all) rep(b, "S021", at, $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked");
+        } else if (self.is_str) {
+            rep(b, "S021", at, $"a switch on strings needs an 'else' prong");
+        } else if (self.is_err_set) { // 种类要等函数体都查完才推得出；认不出时在那时报“要 else”
+            if (b.func == null or self.ct != null) rep(b, "S021", at, $"switch on any error needs an 'else' prong");
+        } else if (self.s.ut != null or self.et != null) {
+            const members = if (self.s.ut) |ut| ut.tag.!.data.enum_.members.items else self.et.!.members.items;
+            var missing = List(u8).init(b.al());
+            defer missing.deinit();
+            for m in members {
+                var hit = false;
+                for r in self.seen.items { hit = hit or (r.lo <= m.value and m.value <= r.hi); }
+                if (hit) continue;
+                if (missing.items.len != 0) missing.append_slice(", ");
+                missing.append_slice(m.name);
+            }
+            if (missing.items.len != 0) rep(b, "S021", at, $"switch doesn't handle {missing.items} (or add an 'else' prong; guarded prongs don't count)");
+        } else if (!covers_all(b, self.seen.items, if (sty.data == .bool_) b.tt().int_t(1, false, false) else sty)) {
+            rep(b, "S021", at, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
+        }
+    }
+
+    // 对错误的 switch：处理了哪些记一笔，推断完再核对。没有 else 的给一句兜底的——核对过就走不到，万一走到了停下报错，不当成不可达
+    fn watch_errors(self: *Lowering, has_else: bool) ?*hir.Stmt {
+        const b = self.b;
+        const tt = b.tt();
+        const at = self.n.span;
+        const w = b.x.c.w;
+        w.error_switches.push(w.a, .{ .func = b.func.!, .subject = self.s.subj, .handled = mem.dupe(b.al(), []const u8, self.names.items), .has_else, .span = b.at(at) });
+        if (has_else) return null;
+        const why = mk(b, tt.slice(tt.u8_t(), true), at, .{ .str = "an error outside the inferred set reached this switch" });
+        return st(b, at, .{ .expr = intrinsic(b, tt.noreturn_t, at, .panic, &.{why}) });
+    }
+};
+
+// 被 switch 的值能不能分；不能的报了，类型换成 error
+fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
+    const sty = subj.ty;
+    const ut: ?*types.UnionInfo = if (sty.data == .union_) sty.data.union_ else null;
+    const tup = sty.data == .struct_ and sty.data.struct_.shape == .tuple; // switch (.{ a, b })：元组上逐个元素匹配
+    const at = sw.operand.span;
+    var s = Subject{ .subj, .sty, .ut, .tup, .usable = true };
+    if (sty.data == .enum_ and sty.data.enum_.flags) { // 值是成员的组合，不是一个成员
+        rep(b, "S002", at, $"can't switch on flags ({tname(b, sty)} is a set of members); test them with '.{sty.data.enum_.members.items[0].name}'");
+        s.usable = false;
+        s.sty = b.tt().error_t;
+    } else if (ut == null and !sty.is_int() and sty.data != .enum_ and sty.data != .bool_ and sty.data != .error_set and !types.is_string(sty) and !tup) {
+        if (!is_err(sty)) rep(b, "S002", at, $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them)");
+        s.usable = false;
+    }
+    if (s.usable) return s;
+    for pr in sw.prongs { // LSP 的占位实例里猜的类型参数：分支里的 .名字 照样着色（暂定）
+        for it in pr.items {
+            if (it.data != .enum_lit) continue;
+            if (name_span_at_end(b, it.span, it.data.enum_lit)) |x| index_guessed_member(b, x, s.sty, it.data.enum_lit, .enum_member);
+        }
+    }
+    return s;
+}
+
+// switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result；untyped 时 result 的类型由第一个给值的分支定）。
+// 有守卫、按字符串或者元组分支时按顺序展开成一串 if（每个分支的匹配条件 + 守卫，命中的跑完跳出），不然是 LLVM 的 switch
 pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, untyped: bool) ?*hir.Stmt {
     const tt = b.tt();
     const w = b.x.c.w;
@@ -206,37 +383,13 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
     defer b.pop_scope();
     var subj = check(b, sw.operand, null);
     if (subj.ty.data == .untyped_int) subj = coerce(b, subj, tt.int_t(64, true, false));
-    var sty = subj.ty;
-    const ut: ?*types.UnionInfo = if (sty.data == .union_) sty.data.union_ else null;
-    const et: ?*types.EnumInfo = if (sty.data == .enum_) sty.data.enum_ else null;
-    const es = sty.data == .error_set; // 对接住的错误 switch
-    const is_bool = sty.data == .bool_;
-    const is_str = types.is_string(sty);
-    const tup = sty.data == .struct_ and sty.data.struct_.shape == .tuple; // switch (.{ a, b })：元组上逐个元素匹配
-    var usable = ut != null or sty.is_int() or et != null or is_bool or es or is_str or tup;
-    if (et != null and et.flags) { // 值是成员的组合，不是一个成员
-        rep(b, "S002", sw.operand.span, $"can't switch on flags ({tname(b, sty)} is a set of members); test them with '.{et.members.items[0].name}'");
-        usable = false;
-        sty = tt.error_t;
-    } else if (!usable and !is_err(sty)) {
-        rep(b, "S002", sw.operand.span, $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them)");
-    }
-    if (!usable) { // LSP 的占位实例里猜的类型参数：分支里的 .名字 照样着色（暂定）
-        for pr in sw.prongs {
-            for it in pr.items {
-                if (it.data != .enum_lit) continue;
-                if (name_span_at_end(b, it.span, it.data.enum_lit)) |at| index_guessed_member(b, at, sty, it.data.enum_lit, .enum_member);
-            }
-        }
-    }
+    var s = switchable(b, sw, subj);
+    const ut = s.ut;
     var guarded_any = false;
     for pr in sw.prongs { guarded_any = guarded_any or pr.guard != null; }
     // 被 switch 的值编译期就知道（builtin.os、#type_kind(T)、常量）：分支的项照常查（重复、穷尽），体只查走到的那个，
     // 别的不查也不生成（同 Zig，同编译期就知道条件的 if）。带标签的（运行时再分派）、有守卫的、按元组分的照常
-    const ct: ?CtKey = if (usable and sw.label.len == 0 and !guarded_any and !tup) ct_key(b, subj, ut) else null;
-    const kc = ct ?? CtKey{};
-    var ct_prongs = List(CtProng).init(b.al());
-    defer ct_prongs.deinit();
+    const ct: ?CtKey = if (s.usable and sw.label.len == 0 and !guarded_any and !s.tup) ct_key(b, subj, ut) else null;
     // 带标签的 switch（sw: switch (x) { … continue :sw y; … }，syntax.md 第 7 节，同 Zig 0.14）：被 switch 的值放进隐藏的变量，
     // 整个包在一个循环里；continue :sw y 把 y 写进去再分派一次，分支走完跳出循环
     var dispatch_loop: ?*hir.While = null;
@@ -246,7 +399,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
                 if (c.by_ref) rep(b, "S002", c.span, $"a labeled switch dispatches on its own copy of the value: capture by value ('|x|')");
             }
         }
-        const cur = hidden_local(b, "__dispatch", sty, sw.operand.span);
+        const cur = hidden_local(b, "__dispatch", s.sty, sw.operand.span);
         cur.is_mut = true;
         outer.stmts.push(b.al(), var_stmt(b, sw.operand.span, cur, subj));
         subj = local_ref(b, cur, sw.operand.span);
@@ -254,27 +407,29 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
         b.loops.push(b.al(), .{ .label = sw.label, .w = dispatch_loop.!, .dispatch = cur });
     }
     // 只算一次：不是位置的先存进隐藏变量（联合的捕获要从它取载荷）；编译期的 switch 不分派，只有联合要
-    if (usable and !is_place(subj) and (ct == null or ut != null)) {
-        const tmp = hidden_local(b, "__subject", sty, sw.operand.span);
+    if (s.usable and !is_place(subj) and (ct == null or ut != null)) {
+        const tmp = hidden_local(b, "__subject", s.sty, sw.operand.span);
         outer.stmts.push(b.al(), var_stmt(b, sw.operand.span, tmp, subj));
         subj = local_ref(b, tmp, sw.operand.span);
     }
-    const key_t = if (ut != null) ut.tag.! else sty;
-    const key = if (ut != null) mk_at(b, key_t, subj.span, .{ .tag_of = subj }) else subj;
-    const facts = Subject{ .subj, .sty, .ut, .usable, .tup };
-    const chain = guarded_any or is_str or tup;
-    var tuple_all = false; // 元组：有没有全是 _ 、不带守卫的分支（算穷尽）
+    s.subj = subj;
+    const key_t = if (ut) |u| u.tag.! else s.sty;
+    var lo = Lowering{
+        .b, .n, .s, .ct, .key_t,
+        .et = if (s.sty.data == .enum_) s.sty.data.enum_ else null,
+        .is_err_set = s.sty.data == .error_set,
+        .is_str = types.is_string(s.sty),
+        .key = if (ut != null) mk_at(b, key_t, subj.span, .{ .tag_of = subj }) else subj,
+    };
+    const chain = guarded_any or lo.is_str or s.tup;
     const once = new_while(b); // 展开时：命中的分支跑完 break 出这个块
     once.once = true;
     const chain_body = new_block(b, n.span);
-    var else_block: ?*hir.Block = null;
-    var cases = List(hir.SwitchCase).init(b.al());
+    var ct_prongs: RawList(CtProng) = .{};
+    defer ct_prongs.deinit(b.al());
+    var cases: RawList(hir.SwitchCase) = .{};
     var otherwise: ?*hir.Stmt = null;
     var otherwise_hint: hir.Hint = .none;
-    var seen: RawList(SeenRange) = .{}; // 已经处理的值（带守卫的分支只查有没有被前面盖住，不算处理过）
-    defer seen.deinit(b.al());
-    var seen_names: RawList([]const u8) = .{}; // 错误名字、字符串
-    defer seen_names.deinit(b.al());
     var has_else = false;
     var typed = !untyped;
     const prongs = expand_prongs(b, sw, ut);
@@ -282,192 +437,52 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
     for *xp, pi in prongs, [0..) {
         const pr = &xp.prong;
         if (xp.group >= 0 and (pi == 0 or prongs[pi - 1].group != xp.group)) group_mark = w.diags.items.len;
-        const guarded = pr.guard != null;
-        var values = List(i512).init(b.al());
-        var errors = List([]const u8).init(b.al());
-        var ranges = List(hir.Range).init(b.al());
-        var variants = List(u32).init(b.al());
-        var tuple_variants: RawList(i32) = .{}; // 元组：每个位置匹配的联合变体（没有是 -1）
-        var match: ?*hir.Expr = null; // 展开时这个分支的匹配条件
-        var hit = false; // 编译期的 switch：这个分支对上了
+        // 一组（同一个体按变体展开的几个）报的同样的错只留一处
+        defer if (xp.group >= 0 and (pi + 1 == prongs.len or prongs[pi + 1].group != xp.group)) w.dedupe(group_mark);
         if (pr.is_else) {
             if (has_else) rep(b, "S003", pr.span, $"a switch has only one 'else' prong");
             if (pr.guard) |g| rep(b, "S002", g.span, $"the 'else' prong can't have a guard");
             has_else = true;
         }
-        for item in pr.items {
-            if (!usable) break;
-            if (tup) {
-                const m = tuple_match(b, item, sty, subj, &tuple_variants);
-                if (m == null) continue; // 一个模式时捕获用它
-                if (m.data == .bool_ and !guarded) tuple_all = true;
-                match = any_of(b, match, m);
-                continue;
-            }
-            if (es) { // error.name：按名字记，编号生成时查；会不会出现等推断完核对（errsets.bsl）
-                if (item.data != .error_lit) {
-                    rep(b, "S002", item.span, $"a prong on an error names it: 'error.name'");
-                    continue;
-                }
-                const name = item.data.error_lit;
-                b.x.c.w.note_error(name);
-                if (b.x.c.w.opts.index != null) index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = item.span.end - name.len as u32, .end = item.span.end }, fmt.alloc_print(b.al(), $"error.{name}"), .enum_member, b.x.c.w.error_decls.get(name) ?? .{}); // 同 error_lit
-                if (!mark_name(b, &seen_names, name, item.span, fmt.alloc_print(b.al(), $"'error.{name}'"), guarded)) continue;
-                errors.push(name);
-                hit = hit or kc.named(name);
-                match = any_of(b, match, eq_key(b, key, mk(b, sty, item.span, .{ .error_const = name }), item.span));
-                continue;
-            }
-            if (is_str) {
-                const e = expr(b, item, sty);
-                if (e.data != .str) {
-                    if (!is_err(e.ty)) rep(b, "S019", item.span, $"a switch prong needs a compile-time constant (a string literal)");
-                    continue;
-                }
-                if (mark_name(b, &seen_names, e.data.str, item.span, fmt.alloc_print(b.al(), $"\"{e.data.str}\""), guarded)) {
-                    match = any_of(b, match, eq_key(b, key, e, item.span));
-                    hit = hit or kc.named(e.data.str);
-                }
-                continue;
-            }
-            if (item.data == .switch_range) {
-                if (!sty.is_int()) {
-                    rep(b, "S002", item.span, $"an interval ('in [a..b]') works on integers");
-                    continue;
-                }
-                const bounds = switch_bounds(b, item, sty) ?? continue;
-                const lo = bounds.lo;
-                const hi = bounds.hi;
-                if (!mark_seen(b, &seen, lo, hi, item.span, "part of this range", guarded)) continue;
-                ranges.push(.{ .lo, .hi });
-                hit = hit or kc.in_range(lo, hi);
-                const ge = mk(b, tt.bool_t, item.span, .{ .compare = .{ .op = .ge, .lhs = key, .rhs = mk(b, key_t, item.span, .{ .int = lo }) } });
-                const le = mk(b, tt.bool_t, item.span, .{ .compare = .{ .op = .le, .lhs = key, .rhs = mk(b, key_t, item.span, .{ .int = hi }) } });
-                match = any_of(b, match, mk(b, tt.bool_t, item.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = le } }));
-                continue;
-            }
-            var v: i512 = 0;
-            var what: []const u8 = "";
-            if (ut != null) {
-                var i: usize = undefined;
-                if (xp.variant) |known| i = known else if (ut.choice) i = choice_index(b, ut, item) ?? continue else {
-                    if (item.data != .enum_lit) {
-                        rep(b, "S002", item.span, $"a union's prong names a variant: '.name'");
-                        continue;
-                    }
-                    const name = item.data.enum_lit;
-                    const found = ut.variant_index(name);
-                    if (found == null) {
-                        rep(b, "S012", item.span, $"'{ut.named.display}' has no variant '{name}'");
-                        continue;
-                    }
-                    member_use(b, .{ .begin = item.span.end - name.len as u32, .end = item.span.end }, sty, name, false);
-                    i = found;
-                }
-                variants.push(i as u32);
-                v = ut.tag.!.data.enum_.members.items[i].value as i512;
-                const name = ut.variants.items[i].name;
-                what = if (ut.choice) name else fmt.alloc_print(b.al(), $"'.{name}'");
-            } else {
-                v = switch_const(b, item, sty) ?? continue;
-                what = if (item.data == .enum_lit) fmt.alloc_print(b.al(), $"'.{item.data.enum_lit}'") else if (is_bool) (if (v == 0) "false" else "true") else fmt.alloc_print(b.al(), $"{v}");
-            }
-            if (!mark_seen(b, &seen, v, v, item.span, what, guarded)) continue;
-            values.push(v);
-            hit = hit or kc.matches(v);
-            const k = if (is_bool) mk(b, tt.bool_t, item.span, .{ .bool_ = v != 0 }) else mk(b, key_t, item.span, .{ .int = v });
-            match = any_of(b, match, eq_key(b, key, k, item.span));
+        var m = Match{};
+        if (s.usable) {
+            for it in pr.items { lo.item(xp, it, &m); }
         }
         if (ct != null) { // 编译期的 switch：知道走哪个以后再查体（else 要等别的都没对上）
-            ct_prongs.push(.{ .pi, .hit, .variants = mem.dupe(b.al(), u32, variants.items) });
-            if (xp.group >= 0 and (pi + 1 == prongs.len or prongs[pi + 1].group != xp.group)) w.dedupe(group_mark);
-            tuple_variants.deinit(b.al());
-            variants.deinit();
+            ct_prongs.push(b.al(), .{ .pi, .hit = m.hit, .variants = m.variants.items });
             continue;
         }
         const body_span = if (pr.body) |x| x.span else pr.span;
-        const prong_hint = branch_hint(b, pr.body); // 分支体第一句的 #branch_hint：整数的 switch 生成时出权重，按一串 if 比的换算到条件上
-        const pb = prong_body(b, pr, facts, variants.items, tuple_variants.items, result, &typed);
-        const body = pb.body;
-        const inner = pb.inner;
-        const guard = pb.guard;
+        const hint = branch_hint(b, pr.body); // 分支体第一句的 #branch_hint：整数的 switch 生成时出权重，按一串 if 比的换算到条件上
+        const pb = prong_body(b, pr, s, m.variants.items, m.tuple_variants.items, result, &typed);
         if (chain) {
-            inner.stmts.push(b.al(), st(b, pr.span, .{ .break_ = .{ .target = once } }));
-            if (guard != null) body.stmts.push(b.al(), st(b, pr.guard.!.span, .{ .if_ = .{ .cond = guard, .then = st(b, body_span, .{ .block = inner }), .otherwise = null } }));
-            if (pr.is_else) {
-                else_block = body; // else 放到最后
-            } else if (match) |m| {
-                chain_body.stmts.push(b.al(), st(b, pr.span, .{ .if_ = .{ .cond = hinted(b, m, prong_hint, .none, pr.span), .then = st(b, body_span, .{ .block = body }), .otherwise = null } }));
-            }
-        } else if (pr.is_else) {
-            otherwise = st(b, body_span, .{ .block = body });
-            otherwise_hint = prong_hint;
-        } else {
-            cases.push(.{ .values = values.to_owned_slice(), .errors = errors.to_owned_slice(), .ranges = ranges.to_owned_slice(), .body = st(b, body_span, .{ .block = body }), .hint = prong_hint });
+            pb.inner.stmts.push(b.al(), st(b, pr.span, .{ .break_ = .{ .target = once } }));
+            if (pb.guard) |g| pb.body.stmts.push(b.al(), st(b, pr.guard.!.span, .{ .if_ = .{ .cond = g, .then = st(b, body_span, .{ .block = pb.inner }), .otherwise = null } }));
         }
-        if (xp.group >= 0 and (pi + 1 == prongs.len or prongs[pi + 1].group != xp.group)) w.dedupe(group_mark);
-        tuple_variants.deinit(b.al());
-        variants.deinit();
-    }
-    const ct_then: ?*hir.Stmt = if (ct != null) ct_prong(b, prongs, ct_prongs.items, facts, result, &typed) else null;
-    if (result != null) {
-        if (!typed) result.ty = tt.noreturn_t; // 每个分支都走不到后面
-    }
-    // 穷尽（编译期查）：枚举、联合的每个成员；整数、bool 的每个值；字符串要有 else；错误按推断的种类（下面记一笔）
-    if (usable and !has_else) {
-        if (tup) {
-            if (!tuple_all) rep(b, "S021", n.span, $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked");
-        } else if (is_str) {
-            rep(b, "S021", n.span, $"a switch on strings needs an 'else' prong");
-        } else if (es) {
-            // 种类要等函数体都查完才推得出（下面记一笔）；认不出时在那时报“要 else”
-            if (b.func == null or ct != null) rep(b, "S021", n.span, $"switch on any error needs an 'else' prong");
-        } else if (ut != null or et != null) {
-            const members = if (ut != null) ut.tag.!.data.enum_.members.items else et.!.members.items;
-            var missing = List(u8).init(b.al());
-            for m in members {
-                var hit = false;
-                for r in seen.items { hit = hit or (r.lo <= m.value and m.value <= r.hi); }
-                if (hit) continue;
-                if (missing.items.len != 0) missing.append_slice(", ");
-                missing.append_slice(m.name);
-            }
-            if (missing.items.len != 0) rep(b, "S021", n.span, $"switch doesn't handle {missing.items} (or add an 'else' prong; guarded prongs don't count)");
-            missing.deinit();
-        } else if (is_bool) {
-            if (!covers_all(b, seen.items, tt.int_t(1, false, false))) rep(b, "S021", n.span, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
-        } else if (!covers_all(b, seen.items, sty)) {
-            rep(b, "S021", n.span, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
+        const body = st(b, body_span, .{ .block = pb.body });
+        if (pr.is_else) {
+            otherwise = body; // 展开时 else 放到最后
+            otherwise_hint = hint;
+        } else if (!chain) {
+            cases.push(b.al(), .{ .values = m.values.items, .errors = m.errors.items, .ranges = m.ranges.items, .body, .hint });
+        } else if (m.cond) |c| {
+            chain_body.stmts.push(b.al(), st(b, pr.span, .{ .if_ = .{ .cond = hinted(b, c, hint, .none, pr.span), .then = body, .otherwise = null } }));
         }
     }
-    if (usable and es and ct == null and b.func != null) {
-        const handled = mem.dupe(b.al(), []const u8, seen_names.items);
-        b.x.c.w.error_switches.push(b.x.c.w.a, .{ .func = b.func.!, .subject = subj, .handled, .has_else, .span = b.at(n.span) });
-        if (!has_else) { // 核对过就走不到；万一走到了停下报错，不当成不可达
-            const why = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = "an error outside the inferred set reached this switch" });
-            const stop = st(b, n.span, .{ .expr = intrinsic(b, tt.noreturn_t, n.span, .panic, &.{why}) });
-            if (chain) {
-                const blk = new_block(b, n.span);
-                blk.stmts.push(b.al(), stop);
-                else_block = blk;
-            } else {
-                otherwise = stop;
-            }
-        }
+    const ct_then: ?*hir.Stmt = if (ct != null) ct_prong(b, prongs, ct_prongs.items, s, result, &typed) else null;
+    if (result) |r| {
+        if (!typed) r.ty = tt.noreturn_t; // 每个分支都走不到后面
     }
+    if (s.usable and !has_else) lo.exhaustive();
+    if (s.usable and lo.is_err_set and ct == null and b.func != null) otherwise = lo.watch_errors(has_else) ?? otherwise;
     if (ct != null) { // 编译期的 switch：同编译期的 if，包在 if (true) 里（走到的那支走不下去时后面的不查，见 push_stmts）
         const then = ct_then ?? st(b, n.span, .unreachable_); // 没有对上的分支：不穷尽，上面报过
         outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = mk(b, tt.bool_t, n.span, .{ .bool_ = true }), .then, .otherwise = null } }));
         return st(b, n.span, .{ .block = outer });
     }
-    var dispatch = st(b, n.span, .{ .switch_ = .{ .subject = key, .cases = cases.to_owned_slice(), .otherwise, .otherwise_hint } });
-    if (chain) {
-        // 没有 else 时前面的分支盖住了全部的值（检查过）：走到这里是 bug
-        if (else_block) |eb| {
-            chain_body.stmts.push(b.al(), st(b, n.span, .{ .block = eb }));
-        } else {
-            chain_body.stmts.push(b.al(), st(b, n.span, .unreachable_));
-        }
+    var dispatch = st(b, n.span, .{ .switch_ = .{ .subject = lo.key, .cases = cases.to_owned_slice(b.al()), .otherwise, .otherwise_hint } });
+    if (chain) { // 没有 else 时前面的分支盖住了全部的值（检查过）：走到最后是 bug
+        chain_body.stmts.push(b.al(), otherwise ?? st(b, n.span, .unreachable_));
         once.body = st(b, n.span, .{ .block = chain_body });
         dispatch = st(b, n.span, .{ .while_ = once });
     }
