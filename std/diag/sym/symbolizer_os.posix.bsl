@@ -5,8 +5,26 @@ import std.sys.posix;
 import std.core.collections.{List};
 
 // dl_iterate_phdr 的记录由加载器持有。回调只核对可执行段、复制路径和版本号，不在加载器锁内读文件。
-const Phdr64 = struct { kind: u32, flags: u32, offset: u64, vaddr: u64, paddr: u64, filesz: u64, memsz: u64, alignment: u64 };
-const Phdr32 = struct { kind: u32, offset: u32, vaddr: u32, paddr: u32, filesz: u32, memsz: u32, flags: u32, alignment: u32 };
+const Phdr64 = struct {
+    kind: u32,
+    flags: u32,
+    offset: u64,
+    vaddr: u64,
+    paddr: u64,
+    filesz: u64,
+    memsz: u64,
+    alignment: u64
+};
+const Phdr32 = struct {
+    kind: u32,
+    offset: u32,
+    vaddr: u32,
+    paddr: u32,
+    filesz: u32,
+    memsz: u32,
+    flags: u32,
+    alignment: u32
+};
 const Phdr = if (#size_of(usize) == 8) Phdr64 else Phdr32;
 const DlInfo = struct { addr: usize, name: ?[*]const u8, phdr: ?[*]const Phdr, count: u16, adds: u64, subs: u64 };
 const ImageSearch = struct { pc: u64, buffer: []u8, result: ?Mapping = null };

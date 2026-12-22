@@ -240,45 +240,76 @@ const User = struct { id: i32, name: []const u8 };
 
 test "group_by / unique / unique_by / join / left_join" {
     const a = testing.allocator();
-    const orders = [_]Order{ .{ .id = 1, .user = 1, .total = 10 }, .{ .id = 2, .user = 2, .total = 5 }, .{ .id = 3, .user = 1, .total = 7 } };
+    const orders = [_]Order{
+        .{ .id = 1, .user = 1, .total = 10 },
+        .{ .id = 2, .user = 2, .total = 5 },
+        .{ .id = 3, .user = 1, .total = 7 }
+    };
     const users = [_]User{ .{ .id = 1, .name = "ada" }, .{ .id = 2, .name = "bob" }, .{ .id = 3, .name = "cy" } };
-    var sums = items(orders[0..]).group_by(a, |o| => o.user).map(|g| => .{ .user = g.key, .n = g.count(), .total = g.sum(|o| => o.total) }).collect(a);
+    var sums = items(orders[0..])
+        .group_by(a, |o| => o.user)
+        .map(|g| => .{ .user = g.key, .n = g.count(), .total = g.sum(|o| => o.total) })
+        .collect(a);
     defer sums.deinit(a);
     try #expect(sums.items.len == 2 and sums.items[0].user == 1 and sums.items[0].n == 2 and sums.items[0].total == 17);
     const xs = [_]i32{ 3, 1, 3, 2, 1 };
     try #expect(items(xs[0..]).unique(a).count() == 3);
     try #expect(items(users[0..]).unique_by(a, |u| => u.name.len).count() == 2);
-    var pairs = items(orders[0..]).join(a, users[0..], |o| => o.user, |u| => u.id).map(|p| => .{ .id = p.a.id, .name = p.b.name }).collect(a);
+    var pairs = items(orders[0..])
+        .join(a, users[0..], |o| => o.user, |u| => u.id)
+        .map(|p| => .{ .id = p.a.id, .name = p.b.name })
+        .collect(a);
     defer pairs.deinit(a);
     try #expect(pairs.items.len == 3 and pairs.items[1].name == "bob" and pairs.items[2].name == "ada");
-    const left = items(users[0..]).left_join(a, orders[0..], |u| => u.id, |o| => o.user).filter(|p| => p.b == null).map(|p| => p.a.name).first();
+    const left = items(users[0..])
+        .left_join(a, orders[0..], |u| => u.id, |o| => o.user)
+        .filter(|p| => p.b == null)
+        .map(|p| => p.a.name)
+        .first();
     try #expect(left.! == "cy");
 }
 
 test "right_join / group_join / cross_join" {
     const a = testing.allocator();
-    const orders = [_]Order{ .{ .id = 1, .user = 1, .total = 10 }, .{ .id = 2, .user = 9, .total = 5 }, .{ .id = 3, .user = 1, .total = 7 } };
+    const orders = [_]Order{
+        .{ .id = 1, .user = 1, .total = 10 },
+        .{ .id = 2, .user = 9, .total = 5 },
+        .{ .id = 3, .user = 1, .total = 7 }
+    };
     const users = [_]User{ .{ .id = 3, .name = "cy" }, .{ .id = 1, .name = "ada" }, .{ .id = 2, .name = "bob" } };
-    var right = items(orders[0..]).right_join(a, users[0..], |o| => o.user, |u| => u.id).map(|p| => .{ .order = if (p.a) |o| o.id else 0, .name = p.b.name }).collect(a);
+    var right = items(orders[0..])
+        .right_join(a, users[0..], |o| => o.user, |u| => u.id)
+        .map(|p| => .{ .order = if (p.a) |o| o.id else 0, .name = p.b.name })
+        .collect(a);
     defer right.deinit(a);
-    try #expect(right.items.len == 4 and right.items[0].order == 1 and right.items[1].order == 3 and right.items[1].name == "ada");
+    try #expect(right.items.len == 4
+        and right.items[0].order == 1
+        and right.items[1].order == 3
+        and right.items[1].name == "ada");
     try #expect(right.items[2].order == 0 and right.items[2].name == "cy" and right.items[3].name == "bob"); // 没配上的照另一边的先后
     var sums = items(users[0..]).group_join(a, orders[0..], |u| => u.id, |o| => o.user).map(|p| => p.b.len).collect(a);
     defer sums.deinit(a);
     const sums_want = [_]usize{ 0, 2, 0 };
     try #expect(items(sums.items).equals(sums_want[0..]));
-    try #expect(items(users[0..]).cross_join(a, orders[0..]).count() == 9 and items(users[0..]).cross_join(a, orders[0..0]).count() == 0);
+    try #expect(items(users[0..]).cross_join(a, orders[0..]).count() == 9
+        and items(users[0..]).cross_join(a, orders[0..0]).count() == 0);
 }
 
 test "equals：长短不一样、内容不一样都不等" {
     const xs = [_]i32{ 1, 2, 3 };
     try #expect(items(xs[0..]).equals(xs[0..]) and items(xs[0..0]).equals(xs[0..0]));
-    try #expect(!items(xs[0..]).equals(xs[0..2]) and !items(xs[0..2]).equals(xs[0..]) and !items(xs[0..2]).equals(items(xs[0..]).skip(1)));
+    try #expect(!items(xs[0..]).equals(xs[0..2])
+        and !items(xs[0..2]).equals(xs[0..])
+        and !items(xs[0..2]).equals(items(xs[0..]).skip(1)));
 }
 
 test "associate / fold_by / count_by / min_max / is_empty / reversed" {
     const a = testing.allocator();
-    const orders = [_]Order{ .{ .id = 1, .user = 1, .total = 10 }, .{ .id = 2, .user = 2, .total = 5 }, .{ .id = 3, .user = 1, .total = 7 } };
+    const orders = [_]Order{
+        .{ .id = 1, .user = 1, .total = 10 },
+        .{ .id = 2, .user = 2, .total = 5 },
+        .{ .id = 3, .user = 1, .total = 7 }
+    };
     var last = items(orders[0..]).associate(a, |o| => o.user, |o| => o.id);
     defer last.deinit(a);
     try #expect(last.len() == 2 and last.get(1).! == 3 and last.get(2).! == 2);

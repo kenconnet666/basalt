@@ -23,7 +23,10 @@ fn fe_from_bytes(b: *const [32]u8) Fe {
     const x1 = mem.int_at(u64, b, 8, .little);
     const x2 = mem.int_at(u64, b, 16, .little);
     const x3 = mem.int_at(u64, b, 24, .little);
-    return .{ x0 & mask51, (x0 >> 51 | x1 << 13) & mask51, (x1 >> 38 | x2 << 26) & mask51, (x2 >> 25 | x3 << 39) & mask51, (x3 >> 12) & mask51 };
+    return .{
+        x0 & mask51, (x0 >> 51 | x1 << 13) & mask51, (x1 >> 38 | x2 << 26) & mask51, (x2 >> 25 | x3 << 39) & mask51,
+        (x3 >> 12) & mask51
+    };
 }
 
 // 进位：每个字回到 51 位附近（最高的进位乘 19 回到最低）
@@ -84,7 +87,10 @@ fn fe_add(a: Fe, b: Fe) Fe {
 
 // a + 2p - b（各字都是正的）
 fn fe_sub(a: Fe, b: Fe) Fe {
-    return carry(.{ (a[0] + 0xfffffffffffda) - b[0], (a[1] + 0xffffffffffffe) - b[1], (a[2] + 0xffffffffffffe) - b[2], (a[3] + 0xffffffffffffe) - b[3], (a[4] + 0xffffffffffffe) - b[4] });
+    return carry(.{
+        (a[0] + 0xfffffffffffda) - b[0], (a[1] + 0xffffffffffffe) - b[1], (a[2] + 0xffffffffffffe) - b[2],
+        (a[3] + 0xffffffffffffe) - b[3], (a[4] + 0xffffffffffffe) - b[4]
+    });
 }
 
 fn fe_neg(a: Fe) Fe {
@@ -111,7 +117,10 @@ fn fe_mul(a: Fe, b: Fe) Fe {
     r3 += r2 >> 51;
     r4 += r3 >> 51;
     const c = #trunc(u64, r4 >> 51);
-    var out = Fe{ #trunc(u64, r0) & mask51, #trunc(u64, r1) & mask51, #trunc(u64, r2) & mask51, #trunc(u64, r3) & mask51, #trunc(u64, r4) & mask51 };
+    var out = Fe{
+        #trunc(u64, r0) & mask51, #trunc(u64, r1) & mask51, #trunc(u64, r2) & mask51, #trunc(u64, r3) & mask51,
+        #trunc(u64, r4) & mask51
+    };
     out[0] += c * 19;
     return carry(out);
 }
@@ -134,7 +143,9 @@ fn fe_mul_small(a: Fe, k: u64) Fe {
         r[i] &= mask51;
     }
     const c = #trunc(u64, r[4] >> 51);
-    var out = Fe{ #trunc(u64, r[0]), #trunc(u64, r[1]), #trunc(u64, r[2]), #trunc(u64, r[3]), #trunc(u64, r[4]) & mask51 };
+    var out = Fe{
+        #trunc(u64, r[0]), #trunc(u64, r[1]), #trunc(u64, r[2]), #trunc(u64, r[3]), #trunc(u64, r[4]) & mask51
+    };
     out[0] += c * 19;
     return carry(out);
 }
@@ -302,7 +313,12 @@ fn pt_neg(p: Point) Point {
 }
 
 fn pt_select(a: Point, b: Point, pick_b: u64) Point {
-    return .{ .x = fe_select(a.x, b.x, pick_b), .y = fe_select(a.y, b.y, pick_b), .z = fe_select(a.z, b.z, pick_b), .t = fe_select(a.t, b.t, pick_b) };
+    return .{
+        .x = fe_select(a.x, b.x, pick_b),
+        .y = fe_select(a.y, b.y, pick_b),
+        .z = fe_select(a.z, b.z, pick_b),
+        .t = fe_select(a.t, b.t, pick_b)
+    };
 }
 
 // [k]p，k 是 32 字节小端（常数时间：每一位都加，再按位挑）
@@ -485,12 +501,16 @@ test "Curve25519：常数（d、2d、√-1）对；X25519（RFC 7748 的 Alice �
     try #expect(bpub[0..] == unhex(&b, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"));
     const s1 = try X25519.shared(alice, bpub);
     const s2 = try X25519.shared(bob, apub);
-    try #expect(s1[0..] == unhex(&b, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742") and s1[0..] == s2[0..]);
+    try #expect(s1[0..] == unhex(&b, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+        and s1[0..] == s2[0..]);
     try #expect(if (X25519.shared(alice, #zero([32]u8))) |_| false else |_| true); // 小子群里的点
     const kp = Ed25519.KeyPair.from_seed(h32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
     try #expect(kp.public_key[0..] == unhex(&b, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"));
     var sig = kp.sign("");
-    try #expect(sig[0..] == unhex(&b, "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"));
+    try #expect(sig[0..] == unhex(
+        &b,
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    ));
     try Ed25519.verify(sig, "", kp.public_key);
     var seed2: [32]u8 = undefined;
     for i in [0..32) { seed2[i] = i as u8; }
@@ -498,7 +518,10 @@ test "Curve25519：常数（d、2d、√-1）对；X25519（RFC 7748 的 Alice �
     const msg = "basalt std.crypto ed25519 test messagebasalt std.crypto ed25519 test messagebasalt std.crypto ed25519 test message";
     const sig2 = kp2.sign(msg);
     try #expect(kp2.public_key[0..] == unhex(&b, "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"));
-    try #expect(sig2[0..] == unhex(&b, "8291f77b86d61fedc694cdd209ffb87b905c94d8f72dbdc80dd8e8870e721ecb32f9ef9c5932eaa323663b63e619c710e7b4a61078f759f9093426b250de6705"));
+    try #expect(sig2[0..] == unhex(
+        &b,
+        "8291f77b86d61fedc694cdd209ffb87b905c94d8f72dbdc80dd8e8870e721ecb32f9ef9c5932eaa323663b63e619c710e7b4a61078f759f9093426b250de6705"
+    ));
     try Ed25519.verify(sig2, msg, kp2.public_key);
     try #expect(if (Ed25519.verify(sig2, "basalt", kp2.public_key)) |_| false else |_| true);
     sig[40] ^= 1;

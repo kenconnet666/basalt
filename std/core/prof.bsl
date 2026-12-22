@@ -27,7 +27,9 @@ pub const Zone = struct {
 // 开一个区段：src 写 #src()（文件、行、函数名记进 Tracy），name 是界面上显示的名字（空的显示函数名）
 pub fn zone(src: builtin.Src, name: []const u8) Zone {
     if (builtin.profile) {
-        const loc = ___tracy_alloc_srcloc_name(src.line, src.file.ptr, src.file.len, src.func.ptr, src.func.len, name.ptr, name.len, 0);
+        const loc = ___tracy_alloc_srcloc_name(
+            src.line, src.file.ptr, src.file.len, src.func.ptr, src.func.len, name.ptr, name.len, 0
+        );
         return .{ .ctx = ___tracy_emit_zone_begin_alloc(loc, 1) };
     }
     return .{ .ctx = .{ .id = 0, .active = 0 } };
@@ -125,7 +127,9 @@ extern fn ___tracy_fiber_leave() void;
 pub fn lock_wait(addr: *anyopaque, name: []const u8, shared: bool, read: bool) void {
     if (builtin.profile) {
         const c = lockable(addr, name, shared) ?? return;
-        if (read) _ = ___tracy_before_lock_shared_shared_lockable_ctx(c) else if (shared) _ = ___tracy_before_lock_shared_lockable_ctx(c) else _ = ___tracy_before_lock_lockable_ctx(c);
+        if (read) _ = ___tracy_before_lock_shared_shared_lockable_ctx(c)
+        else if (shared) _ = ___tracy_before_lock_shared_lockable_ctx(c)
+        else _ = ___tracy_before_lock_lockable_ctx(c);
     }
 }
 
@@ -133,7 +137,9 @@ pub fn lock_wait(addr: *anyopaque, name: []const u8, shared: bool, read: bool) v
 pub fn lock_got(addr: *anyopaque, name: []const u8, shared: bool, read: bool) void {
     if (builtin.profile) {
         const c = lockable(addr, name, shared) ?? return;
-        if (read) ___tracy_after_lock_shared_shared_lockable_ctx(c) else if (shared) ___tracy_after_lock_shared_lockable_ctx(c) else ___tracy_after_lock_lockable_ctx(c);
+        if (read) ___tracy_after_lock_shared_shared_lockable_ctx(c)
+        else if (shared) ___tracy_after_lock_shared_lockable_ctx(c)
+        else ___tracy_after_lock_lockable_ctx(c);
     }
 }
 
@@ -142,7 +148,9 @@ pub fn lock_tried(addr: *anyopaque, name: []const u8, shared: bool, read: bool, 
     if (builtin.profile) {
         const c = lockable(addr, name, shared) ?? return;
         const got: i32 = if (acquired) 1 else 0;
-        if (read) ___tracy_after_try_lock_shared_shared_lockable_ctx(c, got) else if (shared) ___tracy_after_try_lock_shared_lockable_ctx(c, got) else ___tracy_after_try_lock_lockable_ctx(c, got);
+        if (read) ___tracy_after_try_lock_shared_shared_lockable_ctx(c, got)
+        else if (shared) ___tracy_after_try_lock_shared_lockable_ctx(c, got)
+        else ___tracy_after_try_lock_lockable_ctx(c, got);
     }
 }
 
@@ -150,7 +158,9 @@ pub fn lock_tried(addr: *anyopaque, name: []const u8, shared: bool, read: bool, 
 pub fn lock_release(addr: *anyopaque, name: []const u8, shared: bool, read: bool) void {
     if (builtin.profile) {
         const c = lockable(addr, name, shared) ?? return;
-        if (read) ___tracy_before_unlock_shared_shared_lockable_ctx(c) else if (shared) ___tracy_before_unlock_shared_lockable_ctx(c) else ___tracy_before_unlock_lockable_ctx(c);
+        if (read) ___tracy_before_unlock_shared_shared_lockable_ctx(c)
+        else if (shared) ___tracy_before_unlock_shared_lockable_ctx(c)
+        else ___tracy_before_unlock_lockable_ctx(c);
     }
 }
 
@@ -166,7 +176,13 @@ const SrcLoc = struct {
     color: u32,
 };
 
-var lock_src = SrcLoc{ .name = null, .function = "lock", .file = "std/core/concurrent/sync.bsl", .line = 0, .color = 0 };
+var lock_src = SrcLoc{
+    .name = null,
+    .function = "lock",
+    .file = "std/core/concurrent/sync.bsl",
+    .line = 0,
+    .color = 0
+};
 
 // 地址对应的 Tracy 锁（没有就登记）；表满了是 null
 fn lockable(addr: *anyopaque, name: []const u8, shared: bool) ?*anyopaque {
@@ -184,8 +200,10 @@ fn lockable(addr: *anyopaque, name: []const u8, shared: bool) ?*anyopaque {
         }
         if (k == 0) {
             if (#atomic_cmpxchg(&lock_keys[i], 0, key, .acq_rel, .acquire) != null) continue; // 别人先占了：再看这个槽
-            const c = if (shared) ___tracy_announce_shared_lockable_ctx(&lock_src) else ___tracy_announce_lockable_ctx(&lock_src);
-            if (shared) ___tracy_custom_name_shared_lockable_ctx(c, name.ptr, name.len) else ___tracy_custom_name_lockable_ctx(c, name.ptr, name.len);
+            const c = if (shared) ___tracy_announce_shared_lockable_ctx(&lock_src)
+                else ___tracy_announce_lockable_ctx(&lock_src);
+            if (shared) ___tracy_custom_name_shared_lockable_ctx(c, name.ptr, name.len)
+            else ___tracy_custom_name_lockable_ctx(c, name.ptr, name.len);
             #atomic_store(&lock_ctxs[i], #int_from_ptr(c), .release);
             return c;
         }
@@ -211,7 +229,10 @@ extern fn ___tracy_after_lock_shared_shared_lockable_ctx(c: *anyopaque) void;
 extern fn ___tracy_after_try_lock_shared_shared_lockable_ctx(c: *anyopaque, acquired: i32) void;
 extern fn ___tracy_before_unlock_shared_shared_lockable_ctx(c: *anyopaque) void;
 
-extern fn ___tracy_alloc_srcloc_name(line: u32, source: [*]const u8, source_len: usize, function: [*]const u8, function_len: usize, name: [*]const u8, name_len: usize, color: u32) u64;
+extern fn ___tracy_alloc_srcloc_name(
+    line: u32, source: [*]const u8, source_len: usize, function: [*]const u8, function_len: usize, name: [*]const u8,
+    name_len: usize, color: u32
+) u64;
 extern fn ___tracy_emit_zone_begin_alloc(srcloc: u64, active: i32) ZoneCtx;
 extern fn ___tracy_emit_zone_end(ctx: ZoneCtx) void;
 extern fn ___tracy_emit_frame_mark(name: ?[*:0]const u8) void;

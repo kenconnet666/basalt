@@ -72,7 +72,8 @@ pub const TriMesh = struct {
                 out[3 * i + 2] = (src[3 * i + 2] - origin.z) as f32;
             }
         };
-        if (pool != null) tasks.parallel_for(pool, n, .{ .min_range = 16384 }, each) else each(.{ .start = 0, .end = n });
+        if (pool != null) tasks.parallel_for(pool, n, .{ .min_range = 16384 }, each)
+        else each(.{ .start = 0, .end = n });
         return out;
     }
 

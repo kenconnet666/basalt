@@ -91,7 +91,14 @@ pub const DateTime = struct {
         const d = doy - (153 * mp + 2) / 5 + 1;
         const m = if (mp < 10) mp + 3 else mp - 9;
         const y = yoe + era * 400 + (if (m <= 2) 1 else 0) as i64;
-        return .{ .year = y as i32, .month = m as u8, .day = d as u8, .hour = (secs / 3600) as u8, .minute = (secs % 3600 / 60) as u8, .second = (secs % 60) as u8 };
+        return .{
+            .year = y as i32,
+            .month = m as u8,
+            .day = d as u8,
+            .hour = (secs / 3600) as u8,
+            .minute = (secs % 3600 / 60) as u8,
+            .second = (secs % 60) as u8
+        };
     }
 
     // → Unix 时间（days_from_civil，减去偏移）
@@ -104,7 +111,10 @@ pub const DateTime = struct {
         const doy = (153 * mp + 2) / 5 + (self.day as i64) - 1;
         const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         const days = era * 146097 + doe - 719468;
-        return days * 86400 + (self.hour as i64) * 3600 + (self.minute as i64) * 60 + (self.second as i64) - (self.offset as i64);
+        return days * 86400
+            + (self.hour as i64) * 3600
+            + (self.minute as i64) * 60
+            + (self.second as i64) - (self.offset as i64);
     }
 
     // 同一个时刻换成别的偏移下的写法
@@ -313,7 +323,14 @@ pub const Date = struct {
     }
 
     pub fn to_days(self: Date) i64 {
-        const t = DateTime{ .year = self.year, .month = self.month, .day = self.day, .hour = 0, .minute = 0, .second = 0 };
+        const t = DateTime{
+            .year = self.year,
+            .month = self.month,
+            .day = self.day,
+            .hour = 0,
+            .minute = 0,
+            .second = 0
+        };
         return floor_div(t.to_unix(), 86400);
     }
 
@@ -365,7 +382,12 @@ pub const Date = struct {
 
     /// 按格式写成文字："yyyy/MM/dd"、"yyyy-MM"；格式里有时分秒是错误。格式见 DatePart
     pub fn to_text(self: Date, a: mem.Allocator, pattern: []const u8) ![]const u8 {
-        return text_of(a, .{ .year = self.year, .month = self.month, .day = self.day, .hour = 0, .minute = 0, .second = 0 }, pattern, false);
+        return text_of(
+            a,
+            .{ .year = self.year, .month = self.month, .day = self.day, .hour = 0, .minute = 0, .second = 0 },
+            pattern,
+            false
+        );
     }
 };
 
@@ -805,8 +827,10 @@ test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不�
     mem.write(u32, d[116..].ptr, 4, .big); // 起点 4、长度 4
     mem.write(u32, d[120..].ptr, 4, .big);
     mem.copy(d[data .. data + 8], "TZifTZif");
-    try #expect(android_tzdata_entry(&d, "Asia/Shanghai").! == "TZif" and android_tzdata_entry(&d, "America/New_York").! == "TZif");
-    try #expect(android_tzdata_entry(&d, "Europe/Paris") == null and android_tzdata_entry("not tzdata at all, not tzdata", "UTC") == null);
+    try #expect(android_tzdata_entry(&d, "Asia/Shanghai").! == "TZif"
+        and android_tzdata_entry(&d, "America/New_York").! == "TZif");
+    try #expect(android_tzdata_entry(&d, "Europe/Paris") == null
+        and android_tzdata_entry("not tzdata at all, not tzdata", "UTC") == null);
 }
 
 fn parse_fails(r: $R) bool {
@@ -822,7 +846,9 @@ test "Date：解析、格式、天数往返、星期、加天数" {
     const next = d.add_days(1);
     try #expect(next.month == 3 and next.day == 1);
     try #expect(Date.from_days(-1).year == 1969 and Date.from_days(-1).month == 12 and Date.from_days(-1).day == 31);
-    try #expect(parse_fails(Date.parse("2023-02-29")) and parse_fails(Date.parse("2024-5-6")) and parse_fails(Date.parse("2024-05-06T01:02:03")));
+    try #expect(parse_fails(Date.parse("2023-02-29"))
+        and parse_fails(Date.parse("2024-5-6"))
+        and parse_fails(Date.parse("2024-05-06T01:02:03")));
     var buf: [16]u8 = undefined;
     try #expect((try fmt.buf_print(&buf, $"{d}")) == "2024-02-29");
 }
@@ -842,7 +868,9 @@ test "日期按格式写成文字：补零、引号里的原样、写错的字�
     const a = testing.allocator();
     const t = DateTime{ .year = 987, .month = 3, .day = 4, .hour = 5, .minute = 6, .second = 7 };
     const cases = [_][2][]const u8{
-        .{ "yyyy-MM-dd HH:mm:ss", "0987-03-04 05:06:07" }, .{ "yyyyMMddHH", "0987030405" }, .{ "yyyy年MM月dd日 HH时", "0987年03月04日 05时" },
+        .{ "yyyy-MM-dd HH:mm:ss", "0987-03-04 05:06:07" },
+        .{ "yyyyMMddHH", "0987030405" },
+        .{ "yyyy年MM月dd日 HH时", "0987年03月04日 05时" },
         .{ "yyyy-MM-dd'T'HH:mm", "0987-03-04T05:06" }, .{ "''yyyy'o''clock'", "'0987oclock" }, .{ "", "" },
     };
     for c in cases {

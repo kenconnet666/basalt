@@ -148,7 +148,13 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) !Thread(#return_t
     if (handle == null) {
         return error.system_resources;
     }
-    return .{ .handle, .block = b, .result = &b.result, .state = &b.state, .free = Block(F, A, #return_type(F)).destroy };
+    return .{
+        .handle,
+        .block = b,
+        .result = &b.result,
+        .state = &b.state,
+        .free = Block(F, A, #return_type(F)).destroy
+    };
 }
 
 // 当前线程睡一会儿

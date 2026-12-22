@@ -150,7 +150,9 @@ fn switch_out(f: *Fiber, to: State) void {
 }
 
 extern fn __sanitizer_start_switch_fiber(fake_stack_save: ?*?*anyopaque, bottom: ?[*]const u8, size: usize) void;
-extern fn __sanitizer_finish_switch_fiber(fake_stack_save: ?*anyopaque, bottom_old: ?*?[*]const u8, size_old: ?*usize) void;
+extern fn __sanitizer_finish_switch_fiber(
+    fake_stack_save: ?*anyopaque, bottom_old: ?*?[*]const u8, size_old: ?*usize
+) void;
 
 // 让出：回到 resume 它的地方，下次 resume 从这里接着跑。被取消了返回 error.canceled（取消以后再让出也是）
 pub fn yield_now() !void {
@@ -191,7 +193,8 @@ const Block(F: type, A: type, R: type) = struct {
     // 协程的入口（运行时的跳板调的，不返回）：跑完就切回去、不再回来
     fn entry(p: ?*anyopaque) void {
         const self = p.! as *Self;
-        if (builtin.sanitize == .address) __sanitizer_finish_switch_fiber(null, &self.fiber.back_lo, &self.fiber.back_size); // 第一次切进来
+        if (builtin.sanitize == .address)
+            __sanitizer_finish_switch_fiber(null, &self.fiber.back_lo, &self.fiber.back_size); // 第一次切进来
         if (R == void) {
             #call(self.f, self.args);
         } else {
@@ -257,7 +260,16 @@ pub fn spawn(opts: Options, f: $F, args: $A) !Coroutine(#return_type(F)) {
     // 交接的一块放在最上面（按 64 对齐），下面是栈
     const at = (#int_from_ptr(stack.lo) + stack.size - block_size) & ~(63 as usize);
     const b = #ptr_from_int(*Block(F, A, #return_type(F)), at);
-    b.fiber = .{ .sp = null, .back = null, .outer = null, .stack, .state = .created, .canceled = false, .sched = null, .owner = #int_from_ptr(&thread_mark) };
+    b.fiber = .{
+        .sp = null,
+        .back = null,
+        .outer = null,
+        .stack,
+        .state = .created,
+        .canceled = false,
+        .sched = null,
+        .owner = #int_from_ptr(&thread_mark)
+    };
     b.f = f;
     b.args = args;
     b.fiber.sp = context_make(&b.fiber.stack, #ptr_from_int([*]u8, at), Block(F, A, #return_type(F)).entry, b);

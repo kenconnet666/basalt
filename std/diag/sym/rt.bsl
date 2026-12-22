@@ -100,7 +100,9 @@ fn lower(c: u8) u8 {
 }
 
 // 旧的按层查询入口保留原始路径和总层数。idx 超过末尾时取最外层。
-export fn bs_sym_lookup(pc: usize, idx: u32, func: [*]u8, func_cap: usize, file: [*]u8, file_cap: usize, line: *i32) u32 {
+export fn bs_sym_lookup(
+    pc: usize, idx: u32, func: [*]u8, func_cap: usize, file: [*]u8, file_cap: usize, line: *i32
+) u32 {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     var found = lookup(arena.allocator(), pc);

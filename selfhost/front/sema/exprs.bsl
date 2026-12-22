@@ -3,7 +3,11 @@
 落地（coerce）和两边统一（unify）。结构体 / 联合 / 数组的字面量在 literals.bsl，可选和错误在 optionals.bsl，位字段和位标志在 bitfields.bsl。
 *//
 
-import .code_index.{force_type_members, index_guessed_member, is_placeholder_type, set_tentative, index_binding, index_expr, index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names, probe_module, probe_type, builtin_detail};
+import .code_index.{
+    force_type_members, index_guessed_member, is_placeholder_type, set_tentative, index_binding, index_expr,
+    index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names,
+    probe_module, probe_type, builtin_detail
+};
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -32,7 +36,10 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     if (c.w.opts.index != null) index_expr(b, n, e); // LSP 的索引：类型、名字 → 声明
     // LSP：出错的调用常是被调的或者一个实参不对就返回了、后面的没查（占位的实例、试查里最常见）：被调的名字记进索引、
     // 实参试查一遍。套着出错的调用每层都再查一遍，限三层，免得指数地多
-    if ((c.w.opts.index != null or c.w.opts.probe != null) and is_err(e.ty) and n.data == .call and c.fallback_depth < 3) {
+    if ((c.w.opts.index != null or c.w.opts.probe != null)
+            and is_err(e.ty)
+            and n.data == .call
+            and c.fallback_depth < 3) {
         c.fallback_depth += 1;
         index_callee(b, n.data.call.callee);
         for arg in n.data.call.args { shadow_expr(b, arg); }
@@ -76,14 +83,18 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .char_lit => |ch| return mk(b, tt.untyped_int_t, n.span, .{ .int = ch as i512 }),
         .string_lit => |s| return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = s }),
         .istring => |parts| { // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
-            const v = ct_istring(b, parts, "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')") ?? return error_expr(b, n.span);
+            const v = ct_istring(
+                b, parts,
+                "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')"
+            ) ?? return error_expr(b, n.span);
             return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = v });
         },
         .bool_lit => |v| return mk(b, tt.bool_t, n.span, .{ .bool_ = v }),
         .null_lit => {
             if (expected != null) {
                 if (expected.data == .union_ and expected.data.union_.choice) {
-                    if (expected.data.union_.variant_index("null")) |i| return mk(b, expected, n.span, .{ .union_init = .{ .variant = i as u32, .payload = null } });
+                    if (expected.data.union_.variant_index("null")) |i|
+                        return mk(b, expected, n.span, .{ .union_init = .{ .variant = i as u32, .payload = null } });
                     rep(b, "S002", n.span, $"'{tname(b, expected)}' does not include null");
                     return error_expr(b, n.span);
                 }
@@ -91,7 +102,9 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 if (is_err(expected)) return error_expr(b, n.span);
                 if (expected.data == .anyval) return mk(b, b.tt().optional(b.tt().anyval_t), n.span, .opt_none); // #StructField 的 .default：落到 .type 上时再定
                 if (expected.data == .error_union and expected.data.error_union.payload.data == .optional) { // !?T：没错、是 null
-                    return mk(b, expected, n.span, .{ .err_wrap_ok = mk(b, expected.data.error_union.payload, n.span, .opt_none) });
+                    return mk(b, expected, n.span, .{ .err_wrap_ok = mk(
+                        b, expected.data.error_union.payload, n.span, .opt_none
+                    ) });
                 }
                 rep(b, "S002", n.span, $"'null' needs an optional type ('?T'), but {tname(b, expected)} is expected");
             } else {
@@ -103,7 +116,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             if (expected != null) {
                 if (!is_err(expected) and !expected.is_untyped()) return mk(b, expected, n.span, .undef);
             }
-            rep(b, "S002", n.span, $"'undefined' needs a type to land on: a variable's initial value, a field, or an argument");
+            rep(
+                b, "S002", n.span,
+                $"'undefined' needs a type to land on: a variable's initial value, a field, or an argument"
+            );
             return error_expr(b, n.span);
         },
         .ident => |name| return ident(b, n, name, expected),
@@ -133,16 +149,24 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .error_node => return error_expr(b, n.span),
         .in_expr => |ie| return in_expr(b, n, ie),
         .query => |q| return query_value(b, n, q),
-        .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
+        .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return type_value(
+            b, resolve_type(b.ctx(), n), n.span
+        ), // ?f.type、[]T：类型当值（只在编译期有）
         .container_type, .distinct_type, .interface_type => { // 类型函数里造的类型（return struct { … };）：名字是实例的名字（同 #Struct）
             const f = b.func;
             if (f == null) {
                 // 模块级 if 选类型时没有函数上下文。只返回错误占位类型会让布局计算把它当成零字节。
-                rep(b, "S005", n.span, $"declare the type before using it in an expression: 'const Name = struct {{ … }};'");
+                rep(
+                    b, "S005", n.span,
+                    $"declare the type before using it in an expression: 'const Name = struct {{ … }};'"
+                );
                 return error_expr(b, n.span);
             }
             if (!in_type_fn(b)) {
-                rep(b, "S005", n.span, $"a type written in a function is declared: 'const Name = struct {{ … }};' (or returned from a type function)");
+                rep(
+                    b, "S005", n.span,
+                    $"a type written in a function is declared: 'const Name = struct {{ … }};' (or returned from a type function)"
+                );
                 return error_expr(b, n.span);
             }
             const t = local_type(b.ctx(), n, f.display, f.symbol, f.decl.name_span, f.owner); // 名字的位置是类型函数的名字（不是整个 struct { … }：LSP 里它会盖住里面所有的名字）
@@ -150,7 +174,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             return type_value(b, t, n.span);
         },
         .range, .switch_range => {
-            rep(b, "S002", n.span, $"a range 'a..b' goes in a 'for', a slice ('xs[a..b]') or a switch prong, not where a value is expected");
+            rep(
+                b, "S002", n.span,
+                $"a range 'a..b' goes in a 'for', a slice ('xs[a..b]') or a switch prong, not where a value is expected"
+            );
             return error_expr(b, n.span);
         },
         .while_loop, .for_loop => {
@@ -199,7 +226,10 @@ pub fn rat_of(b: *Body, e: *const hir.Expr) math.RatBig {
 
 // 一位数字的值（十六进制的字母不分大小写；别的字符在词法里就排除了）
 fn digit_value(ch: u8) u64 {
-    return if (ch >= '0' and ch <= '9') ch - '0' else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10 else if (ch >= 'A' and ch <= 'F') ch - 'A' + 10 else 0;
+    return if (ch >= '0' and ch <= '9') ch - '0'
+        else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10
+        else if (ch >= 'A' and ch <= 'F') ch - 'A' + 10
+        else 0;
 }
 
 fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
@@ -271,7 +301,9 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     }
     if (b.paste) |pf| {
         if (find_pasted(pf, name) != null) {
-            rep(b, "S002", n.span, $"'{name}' is the pasted block: it can only be called here (not stored or passed on)");
+            rep(
+                b, "S002", n.span, $"'{name}' is the pasted block: it can only be called here (not stored or passed on)"
+            );
             return error_expr(b, n.span);
         }
     }
@@ -284,7 +316,12 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         return switch (v.*) {
             .int => |iv| mk(b, iv.ty, n.span, .{ .int = iv.v as i512 }),
             .bool_ => |x| mk(b, b.tt().bool_t, n.span, .{ .bool_ = x }),
-            .str => |s| mk_at(b, b.tt().slice(b.tt().u8_t(), true), if (s.at.end > s.at.begin) s.at else b.at(n.span), .{ .str = s.text }), // 位置是调用处的字面量
+            .str => |s| mk_at(
+                b,
+                b.tt().slice(b.tt().u8_t(), true),
+                if (s.at.end > s.at.begin) s.at else b.at(n.span),
+                .{ .str = s.text }
+            ), // 位置是调用处的字面量
             .ty => |t| type_value(b, t, n.span),
             .expr => mk(b, v.expr.ty, n.span, v.expr.data), // 绑定的常量（结构体这些）：照它的值
         };
@@ -326,7 +363,9 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
 }
 
 // 模块里的名字当值（geo.counter、#field(geo, "counter")）：别的模块 pub 的全局变量；geo.dot 函数当值；geo.Vec2 类型当值
-pub fn module_member_value(b: *Body, m: *Symbol, base: *ast.Node, name: []const u8, span: ast.Span, name_span: ast.Span, expected: ?*Type) *hir.Expr {
+pub fn module_member_value(
+    b: *Body, m: *Symbol, base: *ast.Node, name: []const u8, span: ast.Span, name_span: ast.Span, expected: ?*Type
+) *hir.Expr {
     const s = module_member(b.x, m, base, name, name_span, false) ?? return error_expr(b, span);
     switch (s.kind) {
         .global => {
@@ -336,7 +375,10 @@ pub fn module_member_value(b: *Body, m: *Symbol, base: *ast.Node, name: []const 
         },
         .fn_ => {
             if (s.generic) {
-                rep(b, "S026", span, $"'{name}' is generic; it can't be used as a value (call it, or wrap the call in a lambda)");
+                rep(
+                    b, "S026", span,
+                    $"'{name}' is generic; it can't be used as a value (call it, or wrap the call in a lambda)"
+                );
                 return error_expr(b, span);
             }
             resolve(&b.x.c.w.mods[s.owner], s);
@@ -352,7 +394,9 @@ pub fn module_member_value(b: *Body, m: *Symbol, base: *ast.Node, name: []const 
 
 // 类型上取成员当值（T.名字、#field(T, 名字)）：Color.green、Shape.none；Pool(u8).made：类型里的常量、变量；S.Out：类型里的类型；
 // Vec2.add：类型上的函数（self 是第一个参数）
-pub fn type_member_value(b: *Body, t: *Type, name: []const u8, span: ast.Span, name_span: ast.Span, expected: ?*Type) *hir.Expr {
+pub fn type_member_value(
+    b: *Body, t: *Type, name: []const u8, span: ast.Span, name_span: ast.Span, expected: ?*Type
+) *hir.Expr {
     if (is_err(t)) return error_expr(b, span);
     if (type_member(b.x.c.w, t, name)) |m| {
         if (m.kind == .type) return type_value(b, m.ty, span);
@@ -401,7 +445,13 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
         if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支里试查的 .walk = .above 这类：暂定登记成枚举成员（着色），真查过的登记优先
             if (name_span_at_end(b, n.span, name)) |at| {
                 set_tentative(b.x.c, true);
-                index_builtin(b.x.c, b.at(at), fmt.alloc_print(b.al(), $".{name} (its type isn't known here)"), .enum_member, .{});
+                index_builtin(
+                    b.x.c,
+                    b.at(at),
+                    fmt.alloc_print(b.al(), $".{name} (its type isn't known here)"),
+                    .enum_member,
+                    .{}
+                );
                 set_tentative(b.x.c, false);
             }
         }
@@ -413,11 +463,13 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
         },
         .error_union => |eu| return coerce(b, enum_lit(b, n, name, eu.payload), t), // !T 上的 .red：落到 T 再包
         .enum_ => |et| {
-            if (et.member_index(name) == null and type_member(b.x.c.w, t, name) != null) return decl_const(b, t, n, name);
+            if (et.member_index(name) == null and type_member(b.x.c.w, t, name) != null)
+                return decl_const(b, t, n, name);
             return enum_member(b, t, name, n.span);
         },
         .union_ => |ut| {
-            if (ut.variant_index(name) == null and type_member(b.x.c.w, t, name) != null) return decl_const(b, t, n, name);
+            if (ut.variant_index(name) == null and type_member(b.x.c.w, t, name) != null)
+                return decl_const(b, t, n, name);
             return union_void(b, t, name, n.span);
         },
         .struct_ => return decl_const(b, t, n, name),
@@ -430,7 +482,12 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
 // .compact：类型里这个类型的常量
 fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
     const m = type_member(b.x.c.w, t, name);
-    if (m != null and m.kind == .global and m.global != null and m.global.!.ty == t and (m.is_pub or m.owner == b.x.c.unit)) return global_ref(b, m.global.!, n.span);
+    if (m != null
+            and m.kind == .global
+            and m.global != null
+            and m.global.!.ty == t
+            and (m.is_pub or m.owner == b.x.c.unit))
+        return global_ref(b, m.global.!, n.span);
     rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub constant '{name}' of type {tname(b, t)}");
     return error_expr(b, n.span);
 }
@@ -448,14 +505,23 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
     const t = decl_target(expected);
     if (t == null) {
         if (expected == null) {
-            rep(b, "S006", n.span, $"'.{name}(…)' needs a type to land on: write 'Type.{name}(…)' or give the variable a type");
+            rep(
+                b, "S006", n.span,
+                $"'.{name}(…)' needs a type to land on: write 'Type.{name}(…)' or give the variable a type"
+            );
         } else if (!is_err(expected)) {
-            rep(b, "S002", n.span, $"'.{name}(…)' calls a function of the expected type, and {tname(b, expected)} has none");
+            rep(
+                b, "S002", n.span,
+                $"'.{name}(…)' calls a function of the expected type, and {tname(b, expected)} has none"
+            );
         }
         return null;
     }
     const f = method_of(b.x.c.w, t, name);
-    const ok = f != null and f.ty != null and yields(f.ty.!.data.function.ret, t) and (f.unit == b.x.c.unit or f.decl.is_pub);
+    const ok = f != null
+        and f.ty != null
+        and yields(f.ty.!.data.function.ret, t)
+        and (f.unit == b.x.c.unit or f.decl.is_pub);
     if (!ok) {
         rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub function '{name}' returning {tname(b, t)}");
         return null;
@@ -543,8 +609,10 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
 // 普通和复合加减对 [*]T 都按元素计数。只允许能无损落到 usize 的无符号量。
 pub fn pointer_offset(b: *Body, node: *ast.Node) *hir.Expr {
     const amount = check(b, node, null);
-    if (amount.ty.is_untyped() or (amount.ty.is_int() and !amount.ty.data.int.is_signed)) return coerce(b, amount, b.tt().usize_t());
-    if (!is_err(amount.ty)) rep(b, "S002", node.span, $"a [*]T moves by an unsigned integer (usize), found {tname(b, amount.ty)}");
+    if (amount.ty.is_untyped() or (amount.ty.is_int() and !amount.ty.data.int.is_signed))
+        return coerce(b, amount, b.tt().usize_t());
+    if (!is_err(amount.ty))
+        rep(b, "S002", node.span, $"a [*]T moves by an unsigned integer (usize), found {tname(b, amount.ty)}");
     return error_expr(b, node.span);
 }
 
@@ -553,13 +621,20 @@ pub fn shift_amount(b: *Body, e0: *hir.Expr, lhs: *Type, saturating: bool) *hir.
     var e = e0;
     if (e.ty.data == .untyped_int) e = coerce(b, e, b.tt().int_t(32, false, false));
     if (!e.ty.is_int() or e.ty.data.int.is_signed) {
-        if (!is_err(e.ty)) b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"the shift amount must be an unsigned integer, found {tname(b, e.ty)}"));
+        if (!is_err(e.ty))
+            b.x.c.err(
+                "S002", e.span,
+                fmt.alloc_print(b.al(), $"the shift amount must be an unsigned integer, found {tname(b, e.ty)}")
+            );
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     if (lhs.is_int() and !saturating and e.data == .int) {
         const bits = lhs.data.int.bits;
         if (e.data.int >= (bits as i512)) {
-            b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"shifting {tname(b, lhs)} by {e.data.int} bits (must be less than {bits})"));
+            b.x.c.err(
+                "S007", e.span,
+                fmt.alloc_print(b.al(), $"shifting {tname(b, lhs)} by {e.data.int} bits (must be less than {bits})")
+            );
             return mk_at(b, b.tt().error_t, e.span, .undef);
         }
     }
@@ -621,7 +696,9 @@ fn symbol_binary(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         mark_used_in(b, bin.rhs);
         return error_expr(b, n.span);
     }
-    if (flags_enum(x.ty) and (bin.rhs.data == .enum_lit or bin.rhs.data == .anon_init) and (bin.op == .u_cup or bin.op == .u_cap or bin.op == .u_oplus)) {
+    if (flags_enum(x.ty)
+            and (bin.rhs.data == .enum_lit or bin.rhs.data == .anon_init)
+            and (bin.op == .u_cup or bin.op == .u_cap or bin.op == .u_oplus)) {
         const y = expr(b, bin.rhs, x.ty);
         if (is_err(y.ty)) return error_expr(b, n.span);
         return op_binary(b, name, x, null, y, n.span, bin.op_span);
@@ -633,7 +710,10 @@ fn symbol_binary(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
 fn pipe(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const call = piped(b.al(), bin.lhs, bin.rhs, n.span);
     if (call == null) {
-        rep(b, "S002", bin.rhs.span, $"'|>' puts the left side in as the first argument of a call: write 'x |> f(a)' (that's 'f(x, a)') or 'x |> f'");
+        rep(
+            b, "S002", bin.rhs.span,
+            $"'|>' puts the left side in as the first argument of a call: write 'x |> f(a)' (that's 'f(x, a)') or 'x |> f'"
+        );
         mark_used_in(b, bin.lhs);
         mark_used_in(b, bin.rhs);
         return error_expr(b, n.span);
@@ -644,9 +724,23 @@ fn pipe(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
 fn piped(a: mem.Allocator, lhs: *ast.Node, rhs: *ast.Node, span: ast.Span) ?*ast.Node {
     const node = mem.create(a, ast.Node);
     switch (rhs.data) {
-        .call => |c| node.* = .{ .span, .data = .{ .call = .{ .callee = c.callee, .args = with_first(a, lhs, c.args) } } },
-        .builtin_call => |c| node.* = .{ .span, .data = .{ .builtin_call = .{ .name = c.name, .args = with_first(a, lhs, c.args), .keep = c.keep, .has_keep = c.has_keep } } },
-        .ident, .field => node.* = .{ .span, .data = .{ .call = .{ .callee = rhs, .args = with_first(a, lhs, &.{}) } } },
+        .call => |c| node.* = .{
+            .span,
+            .data = .{ .call = .{ .callee = c.callee, .args = with_first(a, lhs, c.args) } }
+        },
+        .builtin_call => |c| node.* = .{
+            .span,
+            .data = .{ .builtin_call = .{
+                .name = c.name,
+                .args = with_first(a, lhs, c.args),
+                .keep = c.keep,
+                .has_keep = c.has_keep
+            } }
+        },
+        .ident, .field => node.* = .{
+            .span,
+            .data = .{ .call = .{ .callee = rhs, .args = with_first(a, lhs, &.{}) } }
+        },
         else => return null,
     }
     return node;
@@ -661,7 +755,11 @@ fn with_first(a: mem.Allocator, first: *ast.Node, rest: []*ast.Node) []*ast.Node
 
 // 能做内建的 ** 的：整数、浮点、没定类型的数、浮点的向量
 fn pow_operand(t: *Type) bool {
-    return t.is_int() or t.is_float() or t.data == .untyped_int or t.data == .untyped_float or (t.data == .vector and types.scalar_of(t).is_float());
+    return t.is_int()
+        or t.is_float()
+        or t.data == .untyped_int
+        or t.data == .untyped_float
+        or (t.data == .vector and types.scalar_of(t).is_float());
 }
 
 // 浮点的 ** 的整数指数：最多 32 位（llvm.powi 的指数是 i32）
@@ -674,7 +772,11 @@ fn powi_exponent(t: *Type) bool {
 fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     const name = "operator**";
-    const hint: ?*Type = if (expected != null) (if (expected.is_int() or expected.is_float() or (expected.data == .vector and types.scalar_of(expected).is_float())) expected else null) else null;
+    const hint: ?*Type = if (expected != null) (if (expected.is_int()
+        or expected.is_float()
+        or (expected.data == .vector and types.scalar_of(expected).is_float())) expected
+        else null)
+        else null;
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (is_err(x.ty)) {
         mark_used_in(b, bin.rhs);
@@ -690,7 +792,9 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         }
         if (y.ty.data == .untyped_int and y.data == .int) return rat_power(b, x, y.data.int, n.span); // 2 ** -1 是 0.5、0.1 ** 2 是 0.01（精确）
         // 底数落地：要的类型，不然跟着浮点的指数，小数的底数、指数当 f64；整数的底数配有类型的整数指数要写类型（同移位）
-        const by_y: ?*Type = if (y.ty.is_float() or y.ty.data == .vector) y.ty else if (x.ty.data == .untyped_float or y.ty.data == .untyped_float) tt.f64_t() else null;
+        const by_y: ?*Type = if (y.ty.is_float() or y.ty.data == .vector) y.ty
+            else if (x.ty.data == .untyped_float or y.ty.data == .untyped_float) tt.f64_t()
+            else null;
         const lands = hint ?? by_y;
         const t = lands;
         if (t == null) {
@@ -703,13 +807,19 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (types.scalar_of(x.ty).is_int()) {
         if (y.ty.data == .untyped_int) {
             if (y.data == .int and y.data.int < 0) {
-                rep(b, "S007", bin.rhs.span, $"a negative power of an integer isn't an integer: compute in floats ('x as f64')");
+                rep(
+                    b, "S007", bin.rhs.span,
+                    $"a negative power of an integer isn't an integer: compute in floats ('x as f64')"
+                );
                 return error_expr(b, n.span);
             }
             y = coerce(b, y, tt.int_t(32, false, false));
         } else if (!y.ty.is_int() or y.ty.data.int.is_signed) {
             if (y.ty.is_int()) {
-                rep(b, "S002", bin.rhs.span, $"the exponent of an integer power is an unsigned integer, found {tname(b, y.ty)}");
+                rep(
+                    b, "S002", bin.rhs.span,
+                    $"the exponent of an integer power is an unsigned integer, found {tname(b, y.ty)}"
+                );
             } else {
                 rep(b, "S002", bin.rhs.span, $"an integer to a float power: convert the base ('x as f64')");
             }
@@ -724,23 +834,37 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         return intrinsic(b, x.ty, n.span, .powi, &.{ x, y });
     }
     if (y.ty.is_int()) {
-        rep(b, "S002", bin.rhs.span, $"the exponent of a float power is a float or an integer of up to 32 bits: write 'n as i32' or 'n as f64'");
+        rep(
+            b, "S002", bin.rhs.span,
+            $"the exponent of a float power is a float or an integer of up to 32 bits: write 'n as i32' or 'n as f64'"
+        );
         return error_expr(b, n.span);
     }
     // f128 的 pow 调 C 库的 powf128：只有 glibc 有（同 #pow）；f80 的调 powl，long double 不是 x87 的目标上算错
     const target = b.x.c.w.opts.target;
     if (target.is_x86() and !target.x87_long_double() and types.scalar_of(x.ty).data.float == .f80) {
-        rep(b, "S002", bin.op_span, $"'**' on f80 calls the C library's powl, whose long double on {target.name()} is binary128, not x87's 80 bits; compute in f64 or f128");
+        rep(
+            b, "S002", bin.op_span,
+            $"'**' on f80 calls the C library's powl, whose long double on {target.name()} is binary128, not x87's 80 bits; compute in f64 or f128"
+        );
         return error_expr(b, n.span);
     }
     const no_libc = b.x.c.w.opts.nocrt and target.os != .windows; // 不链 C 库的构建（同 #pow，builtins.bsl）
-    if (no_libc and (types.scalar_of(x.ty).data.float == .f128 or (target.x87_long_double() and types.scalar_of(x.ty).data.float == .f80))) {
-        rep(b, "S002", bin.op_span, $"'**' on {tname(b, x.ty)} calls the C library's pow, which isn't linked (the program is built without the C library); compute in f64, use an integer exponent, or link it with \"c\": {{ \"libc\": true }} in package.jsonc");
+    if (no_libc
+            and (types.scalar_of(x.ty).data.float == .f128
+                or (target.x87_long_double() and types.scalar_of(x.ty).data.float == .f80))) {
+        rep(
+            b, "S002", bin.op_span,
+            $"'**' on {tname(b, x.ty)} calls the C library's pow, which isn't linked (the program is built without the C library); compute in f64, use an integer exponent, or link it with \"c\": {{ \"libc\": true }} in package.jsonc"
+        );
         return error_expr(b, n.span);
     }
     if (!target.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
         const instead = if (target.arch == .x86_64) "f80 or f64" else "f64";
-        rep(b, "S002", bin.op_span, $"'**' on f128 calls the C library's powf128, which {target.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}, or use an integer exponent");
+        rep(
+            b, "S002", bin.op_span,
+            $"'**' on f128 calls the C library's powf128, which {target.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}, or use an integer exponent"
+        );
         return error_expr(b, n.span);
     }
     y = if (x.ty.data == .vector) broadcast(b, y, x.ty) else coerce(b, y, x.ty);
@@ -751,7 +875,10 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
 // 没定类型的常量的整数次幂：精确的有理数（指数太大的要写类型）
 fn rat_power(b: *Body, x: *hir.Expr, e: i512, span: ast.Span) *hir.Expr {
     if (e > 4096 or e < -4096) {
-        rep(b, "S007", span, $"the exponent is too large for an exact constant: give the base a type ('(x as f64) ** n')");
+        rep(
+            b, "S007", span,
+            $"the exponent is too large for an exact constant: give the base a type ('(x as f64) ** n')"
+        );
         return error_expr(b, span);
     }
     const a = &b.x.c.w.consts;
@@ -786,11 +913,15 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const x = ct_value(b, check(b, bin.lhs, null));
     const y = ct_value(b, check(b, bin.rhs, null));
     if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, n.span);
-    if (x.data == .str and y.data == .str) return mk(b, x.ty, n.span, .{ .str = fmt.alloc_print(b.al(), $"{x.data.str}{y.data.str}") });
+    if (x.data == .str and y.data == .str)
+        return mk(b, x.ty, n.span, .{ .str = fmt.alloc_print(b.al(), $"{x.data.str}{y.data.str}") });
     if (x.data == .array_init and y.data == .array_init and is_constant(x) and is_constant(y)) {
         const ea = x.ty.data.array.elem;
         if (ea != y.ty.data.array.elem) {
-            rep(b, "S002", bin.op_span, $"'++' joins arrays of the same element type: {tname(b, x.ty)} and {tname(b, y.ty)}");
+            rep(
+                b, "S002", bin.op_span,
+                $"'++' joins arrays of the same element type: {tname(b, x.ty)} and {tname(b, y.ty)}"
+            );
             return error_expr(b, n.span);
         }
         var items = List(*hir.Expr).init(b.al());
@@ -802,7 +933,10 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         const args = mem.dupe(b.al(), *hir.Expr, &.{ x, y });
         return mk(b, b.tt().slice(b.tt().u8_t(), true), n.span, .{ .intrinsic = .{ .op = .str_concat, .args = args } });
     }
-    rep(b, "S002", bin.op_span, $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)} (at run time it allocates: use fmt.alloc_print or a List)");
+    rep(
+        b, "S002", bin.op_span,
+        $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)} (at run time it allocates: use fmt.alloc_print or a List)"
+    );
     return error_expr(b, n.span);
 }
 
@@ -837,7 +971,8 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         if (op_type(y.ty, &.{sname}) != null) return op_binary(b, sname, x, null, y, n.span, bin.op_span);
         if (x.ty.data == .vector or y.ty.data == .vector) return vector_binary(b, sop, x, y, n.span, bin.op_span);
         if (x.ty.data == .untyped_int) {
-            if (y.ty.data == .untyped_int and y.data == .int) return fold_untyped(b, sop, x.data.int, y.data.int, n.span);
+            if (y.ty.data == .untyped_int and y.data == .int)
+                return fold_untyped(b, sop, x.data.int, y.data.int, n.span);
             const t = expected;
             if (t == null) {
                 rep(b, "S006", bin.lhs.span, $"the shifted literal needs a type: write '(1 as u32) << n'");
@@ -851,14 +986,22 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
             if (is_err(x.ty)) return error_expr(b, n.span);
         }
         if (!arith_ok(b, sop, x.ty, bin.op_span)) return error_expr(b, n.span);
-        return mk(b, x.ty, n.span, .{ .binary = .{ .op = sop, .lhs = x, .rhs = shift_amount(b, y, x.ty, sop == .shl_sat) } });
+        return mk(b, x.ty, n.span, .{ .binary = .{
+            .op = sop,
+            .lhs = x,
+            .rhs = shift_amount(b, y, x.ty, sop == .shl_sat)
+        } });
     }
     if (k == .plus_plus) return concat(b, n, bin);
     if (k == .pipe_gt) return pipe(b, n, bin, expected);
     if (k == .star_star) return power(b, n, bin, expected);
     const op = arith_op(k);
     if (op == null) return symbol_binary(b, n, bin); // 比较、逻辑、移位、++、?? 上面都处理了，剩下的是算术和新符号
-    const hint: ?*Type = if (expected != null) (if (expected.is_int() or expected.is_float() or flags_enum(expected)) expected else null) else null;
+    const hint: ?*Type = if (expected != null) (if (expected.is_int()
+        or expected.is_float()
+        or flags_enum(expected)) expected
+        else null)
+        else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
@@ -925,7 +1068,9 @@ fn literal_tree(n: *ast.Node) bool {
     return switch (n.data) {
         .int_lit, .float_lit => true,
         .unary => |u| u.op == .minus and literal_tree(u.operand),
-        .binary => |x| (x.op == .plus or x.op == .minus or x.op == .star or x.op == .slash or x.op == .star_star) and literal_tree(x.lhs) and literal_tree(x.rhs),
+        .binary => |x| (x.op == .plus or x.op == .minus or x.op == .star or x.op == .slash or x.op == .star_star)
+            and literal_tree(x.lhs)
+            and literal_tree(x.rhs),
         else => false,
     };
 }
@@ -946,7 +1091,10 @@ pub fn tagged_variant(b: *Body, ty: *Type, item: *ast.Node, variant: *u32) ?*hir
 }
 
 fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hir.CmpOp) *hir.Expr {
-    if (value.ty.data == .union_ and !value.ty.data.union_.choice and value.ty.data.union_.tag != null and item.data == .enum_lit) {
+    if (value.ty.data == .union_
+            and !value.ty.data.union_.choice
+            and value.ty.data.union_.tag != null
+            and item.data == .enum_lit) {
         var at: u32 = 0;
         const v = tagged_variant(b, value.ty, item, &at) ?? return error_expr(b, n.span);
         const tag = mk_at(b, value.ty.data.union_.tag.!, value.span, .{ .tag_of = value });
@@ -971,16 +1119,19 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     if (eq_ne and (bin.lhs.data == .null_lit or bin.rhs.data == .null_lit)) { // x == null 就是“没有值”
         const other = if (bin.lhs.data == .null_lit) bin.rhs else bin.lhs;
         const o = check_optional(b, other);
-        if (o.ty.data == .union_ and o.ty.data.union_.choice) return choice_test(b, n, o, if (bin.lhs.data == .null_lit) bin.lhs else bin.rhs, c);
+        if (o.ty.data == .union_ and o.ty.data.union_.choice)
+            return choice_test(b, n, o, if (bin.lhs.data == .null_lit) bin.lhs else bin.rhs, c);
         if (o.ty.data != .optional) {
-            if (!is_err(o.ty)) rep(b, "S002", bin.op_span, $"only an optional can be compared with 'null', found {tname(b, o.ty)}");
+            if (!is_err(o.ty))
+                rep(b, "S002", bin.op_span, $"only an optional can be compared with 'null', found {tname(b, o.ty)}");
             return false_;
         }
         const has = mk(b, tt.bool_t, n.span, .{ .opt_has = o });
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = has, .rhs = false_ } });
     }
     // .名字 跟着另一边的类型：在左边时先查右边（算的先后照旧是先左后右）
-    const swapped = (bin.lhs.data == .enum_lit and bin.rhs.data != .enum_lit) or (bin.lhs.data == .error_lit and bin.rhs.data != .error_lit);
+    const swapped = (bin.lhs.data == .enum_lit and bin.rhs.data != .enum_lit)
+        or (bin.lhs.data == .error_lit and bin.rhs.data != .error_lit);
     const first = if (swapped) bin.rhs else bin.lhs;
     const second = if (swapped) bin.lhs else bin.rhs;
     var x = check(b, first, null);
@@ -1005,9 +1156,11 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = to_bits(b, x, w), .rhs = to_bits(b, y, w) } });
     }
     const opname = cmp_operator_name(c); // 按比较的种类取名，不靠源码里运算符的位置取文本（内建方法展开出来的代码里那个位置不一定在这个文件里：LSP 里会读野指针）
-    if (eq_ne and !swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural()) return struct_eq(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
+    if (eq_ne and !swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural())
+        return struct_eq(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
     const derive_from: []const u8 = if (eq_ne) "operator==" else "operator<";
-    if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null) return op_compare(b, bin.op, x, second, n.span, bin.op_span); // 重载的比较（写了的，或者从 == / < 推出来的）
+    if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null)
+        return op_compare(b, bin.op, x, second, n.span, bin.op_span); // 重载的比较（写了的，或者从 == / < 推出来的）
     var y = check(b, second, if (x.ty.is_untyped()) null else x.ty);
     if (!swapped and op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span);
     if (swapped) {
@@ -1022,7 +1175,12 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const ot = o;
         const same_x = x.ty == ot or x.ty == ot.data.optional;
         const same_y = y.ty == ot or y.ty == ot.data.optional;
-        if (same_x and same_y) return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = coerce(b, x, ot), .rhs = coerce(b, y, ot) } });
+        if (same_x and same_y)
+            return mk(b, tt.bool_t, n.span, .{ .compare = .{
+                .op = c,
+                .lhs = coerce(b, x, ot),
+                .rhs = coerce(b, y, ot)
+            } });
     }
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);
@@ -1032,10 +1190,17 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     if (!unify(b, &x, &y, bin.op_span)) return false_;
     const t = x.ty;
     if (eq_ne and t.data == .meta) { // f.type == i32：类型在编译期比
-        if (x.data == .type_value and y.data == .type_value) return mk(b, tt.bool_t, n.span, .{ .bool_ = (x.data.type_value == y.data.type_value) == (c == .eq) });
+        if (x.data == .type_value and y.data == .type_value)
+            return mk(b, tt.bool_t, n.span, .{ .bool_ = (x.data.type_value == y.data.type_value) == (c == .eq) });
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } }); // 类型函数里 type 的变量：解释器比
     }
-    const ok = t.is_numeric() or (eq_ne and (t.data == .bool_ or t.data == .pointer or t.data == .enum_ or t.data == .error_set or types.is_string(t)));
+    const ok = t.is_numeric()
+        or (eq_ne
+            and (t.data == .bool_
+                or t.data == .pointer
+                or t.data == .enum_
+                or t.data == .error_set
+                or types.is_string(t)));
     if (!ok) {
         rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{cmp_operator_text(c)}'");
         return false_;
@@ -1044,8 +1209,12 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         // （很大的整数、f64 写不出的小数）编译期精确地比（数的类型 ②）
         const to = if (t.data == .untyped_int) tt.int_t(64, true, false) else tt.f64_t();
         if (!exact_in(b, x, to) or !exact_in(b, y, to)) {
-            if (x.data == .int and y.data == .int) return mk(b, tt.bool_t, n.span, .{ .bool_ = cmp_holds(c, if (x.data.int < y.data.int) -1 else if (x.data.int > y.data.int) 1 else 0) });
-            if ((x.data == .int or x.data == .rat) and (y.data == .int or y.data == .rat)) return mk(b, tt.bool_t, n.span, .{ .bool_ = cmp_holds(c, rat_of(b, x).cmp(rat_of(b, y))) });
+            if (x.data == .int and y.data == .int)
+                return mk(b, tt.bool_t, n.span, .{ .bool_ = cmp_holds(
+                    c, if (x.data.int < y.data.int) -1 else if (x.data.int > y.data.int) 1 else 0
+                ) });
+            if ((x.data == .int or x.data == .rat) and (y.data == .int or y.data == .rat))
+                return mk(b, tt.bool_t, n.span, .{ .bool_ = cmp_holds(c, rat_of(b, x).cmp(rat_of(b, y))) });
         }
         x = coerce(b, x, to);
         y = coerce(b, y, to);
@@ -1092,7 +1261,8 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     var payload: ?*hir.Expr = null;
     var err: ?*hir.Expr = null;
     if (i.capture != null or i.else_capture != null) {
-        cond = cond_capture(b, i.cond, i.capture, i.else_capture, pre, &payload, &err) ?? mk(b, tt.bool_t, n.span, .{ .bool_ = false });
+        cond = cond_capture(b, i.cond, i.capture, i.else_capture, pre, &payload, &err)
+            ?? mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     } else {
         cond = expr(b, i.cond, tt.bool_t);
         const k = ct_value(b, cond);
@@ -1117,7 +1287,9 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
         const open = x.ty.is_untyped() or x.ty.data == .noreturn;
         if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);
-        y = if_branch(b, cond, false, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty);
+        y = if_branch(
+            b, cond, false, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty
+        );
     }
     if (expected) |t| {
         x = coerce(b, x, t);
@@ -1132,12 +1304,19 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     }
     if (tb.stmts.items.len != 0) x = stmt_expr(b, x.ty, i.then.span, tb, x);
     if (ebk.stmts.items.len != 0) y = stmt_expr(b, y.ty, other.span, ebk, y);
-    const res = mk(b, ty, n.span, .{ .if_expr = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then = x, .otherwise = y } });
+    const res = mk(b, ty, n.span, .{ .if_expr = .{
+        .cond = hinted(b, cond, then_hint, else_hint, i.cond.span),
+        .then = x,
+        .otherwise = y
+    } });
     return with_pre(b, pre, res, n.span);
 }
 
 // if 当值的一支：捕获绑在它自己的作用域里
-fn if_branch(b: *Body, cond: *hir.Expr, yes: bool, node: *ast.Node, cap: ?*ast.Capture, v: ?*hir.Expr, into: *hir.Block, want: ?*Type) *hir.Expr {
+fn if_branch(
+    b: *Body, cond: *hir.Expr, yes: bool, node: *ast.Node, cap: ?*ast.Capture, v: ?*hir.Expr, into: *hir.Block,
+    want: ?*Type
+) *hir.Expr {
     b.push_scope();
     b.assume_choice(cond, yes);
     if (cap != null) bind_capture(b, cap, v, into);
@@ -1185,8 +1364,10 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
     switch (u.op) {
         .bang => {
             const v = check(b, u.operand, if (expected != null and expected.data == .vector) expected else tt.bool_t);
-            if (v.data == .type_value) return type_value(b, error_union_of(b.ctx(), v.data.type_value, u.operand.span), n.span);
-            if (v.ty.data == .vector and v.ty.data.vector.elem.data == .bool_) return mk(b, v.ty, n.span, .{ .unary = .{ .op = .not, .operand = v } }); // 掩码取反
+            if (v.data == .type_value)
+                return type_value(b, error_union_of(b.ctx(), v.data.type_value, u.operand.span), n.span);
+            if (v.ty.data == .vector and v.ty.data.vector.elem.data == .bool_)
+                return mk(b, v.ty, n.span, .{ .unary = .{ .op = .not, .operand = v } }); // 掩码取反
             const e = coerce(b, v, tt.bool_t);
             if (e.data == .bool_) return mk(b, tt.bool_t, n.span, .{ .bool_ = !e.data.bool_ });
             return mk(b, tt.bool_t, n.span, .{ .unary = .{ .op = .not, .operand = e } });
@@ -1207,7 +1388,10 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             if (e.ty.data == .vector) { // 向量按分量取负
                 const el = e.ty.data.vector.elem;
                 if (el.is_float() or (el.is_int() and (el.data.int.is_signed or u.op == .minus_percent))) {
-                    return mk(b, e.ty, n.span, .{ .unary = .{ .op = if (u.op == .minus) .neg else .neg_wrap, .operand = e } });
+                    return mk(b, e.ty, n.span, .{ .unary = .{
+                        .op = if (u.op == .minus) .neg else .neg_wrap,
+                        .operand = e
+                    } });
                 }
                 rep(b, "S002", n.span, $"can't negate {tname(b, e.ty)}");
                 return error_expr(b, n.span);
@@ -1221,7 +1405,10 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return mk(b, e.ty, n.span, .{ .float_bits = e.data.float_bits ^ sign });
             }
             if (e.ty.is_int() and e.ty.data.int.is_signed or e.ty.is_float()) {
-                return mk(b, e.ty, n.span, .{ .unary = .{ .op = if (u.op == .minus) .neg else .neg_wrap, .operand = e } });
+                return mk(b, e.ty, n.span, .{ .unary = .{
+                    .op = if (u.op == .minus) .neg else .neg_wrap,
+                    .operand = e
+                } });
             }
             if (e.ty.is_int()) {
                 rep(b, "S002", n.span, $"can't negate an unsigned integer ({tname(b, e.ty)}); write '0 -% x' to wrap");
@@ -1242,11 +1429,16 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                     return error_expr(b, n.span);
                 }
             }
-            if (e.ty.data == .vector and e.ty.data.vector.elem.is_int()) return mk(b, e.ty, n.span, .{ .unary = .{ .op = .bnot, .operand = e } });
+            if (e.ty.data == .vector and e.ty.data.vector.elem.is_int())
+                return mk(b, e.ty, n.span, .{ .unary = .{ .op = .bnot, .operand = e } });
             if (op_type(e.ty, &.{"operator~"})) |t| return op_unary(b, "operator~", t, e, n.span);
             if (flags_enum(e.ty)) { // ~a：只留定义了的位
                 const inv = mk(b, e.ty, n.span, .{ .unary = .{ .op = .bnot, .operand = e } });
-                return mk(b, e.ty, n.span, .{ .binary = .{ .op = .band, .lhs = inv, .rhs = mk(b, e.ty, n.span, .{ .int = all_flags(e.ty) }) } });
+                return mk(b, e.ty, n.span, .{ .binary = .{
+                    .op = .band,
+                    .lhs = inv,
+                    .rhs = mk(b, e.ty, n.span, .{ .int = all_flags(e.ty) })
+                } });
             }
             if (!e.ty.is_int()) {
                 if (!is_err(e.ty)) rep(b, "S002", n.span, $"'~' needs an integer, found {tname(b, e.ty)}");
@@ -1261,15 +1453,22 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 if (want != null and want.data == .error_union) want = want.data.error_union.payload;
                 if (want != null and want.data == .optional) want = want.data.optional;
                 if (want != null and want.data == .slice) return slice_literal(b, u.operand, want, n.span);
-                if (want != null and want.data == .pointer and !want.data.pointer.many) return pointer_literal(b, u.operand, want, n.span);
-                rep(b, "S006", u.operand.span, $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'");
+                if (want != null and want.data == .pointer and !want.data.pointer.many)
+                    return pointer_literal(b, u.operand, want, n.span);
+                rep(
+                    b, "S006", u.operand.span,
+                    $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'"
+                );
                 return error_expr(b, n.span);
             }
             if (u.operand.data == .typed_init) return typed_literal_addr(b, u.operand, n.span); // &T{ … }：栈上的临时值
             const e = check(b, u.operand, null);
             if (is_err(e.ty)) return e;
             if (unaligned_place(e)) {
-                rep(b, "S016", n.span, $"can't take the address of a field of a '@layout(.packed)' struct: it may be unaligned");
+                rep(
+                    b, "S016", n.span,
+                    $"can't take the address of a field of a '@layout(.packed)' struct: it may be unaligned"
+                );
                 return error_expr(b, n.span);
             }
             if (b.bit_fields.get(e)) |bf| { // 位字段、一位没有地址
@@ -1278,14 +1477,31 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return error_expr(b, n.span);
             }
             if (!is_place(e)) {
-                rep(b, "S016", u.operand.span, $"can't take the address of this value: only of variables, fields and elements");
+                rep(
+                    b, "S016", u.operand.span,
+                    $"can't take the address of this value: only of variables, fields and elements"
+                );
                 return error_expr(b, n.span);
             }
             if (e.data == .local) e.data.local.used = true;
-            return mk(b, tt.pointer_of(.{ .elem = e.ty, .is_const = !is_mutable(e), .many = false, .zero_end = false, .is_volatile = hir.is_volatile(e) }), n.span, .{ .addr_of = e });
+            return mk(
+                b,
+                tt.pointer_of(.{
+                    .elem = e.ty,
+                    .is_const = !is_mutable(e),
+                    .many = false,
+                    .zero_end = false,
+                    .is_volatile = hir.is_volatile(e)
+                }),
+                n.span,
+                .{ .addr_of = e }
+            );
         },
         .caret => { // ^n 只在下标、切片的一头
-            rep(b, "S002", n.span, $"'^n' counts from the end: it only goes in an index or a slice bound ('xs[^1]', 'xs[1..^1]')");
+            rep(
+                b, "S002", n.span,
+                $"'^n' counts from the end: it only goes in an index or a slice bound ('xs[^1]', 'xs[1..^1]')"
+            );
             return error_expr(b, n.span);
         },
         else => unreachable, // 解析器只给上面这几种前缀运算符
@@ -1305,7 +1521,8 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
     if (fold(b, arr, lit.span)) |f| arr = f;
     if (is_constant(arr) and sl.is_const) return mk(b, slice_t, at, .{ .const_slice = arr });
     if (b.func == null) {
-        const msg = if (calls_function(arr)) "a global's '&.{ … }' needs constant elements: to run a function when compiling write 'comptime f(…)'" else "a global's '&.{ … }' needs constant elements";
+        const msg = if (calls_function(arr)) "a global's '&.{ … }' needs constant elements: to run a function when compiling write 'comptime f(…)'"
+            else "a global's '&.{ … }' needs constant elements";
         rep(b, "S016", lit.span, $"{msg}");
         return error_expr(b, at);
     }
@@ -1325,7 +1542,10 @@ fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Ex
     const v = init_value(b, lit, p.elem, lit.data.anon_init);
     if (is_err(v.ty)) return v;
     if (b.func == null) {
-        rep(b, "S016", lit.span, $"a global can't point at a temporary: declare the value ('const x: T = .{{ … }};') and use '&x'");
+        rep(
+            b, "S016", lit.span,
+            $"a global can't point at a temporary: declare the value ('const x: T = .{{ … }};') and use '&x'"
+        );
         return error_expr(b, at);
     }
     const pre = new_block(b, at);
@@ -1342,7 +1562,10 @@ fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
     const v = check(b, lit, null);
     if (is_err(v.ty)) return v;
     if (b.func == null) {
-        rep(b, "S016", lit.span, $"a global can't point at a temporary: declare the value ('const x = T{{ … }};') and use '&x'");
+        rep(
+            b, "S016", lit.span,
+            $"a global can't point at a temporary: declare the value ('const x = T{{ … }};') and use '&x'"
+        );
         return error_expr(b, at);
     }
     const pre = new_block(b, at);
@@ -1401,7 +1624,9 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
             return error_expr(b, n.span);
         }
         const w = b.tt().int_t(to.data.struct_.backing.!.data.int.bits, false, false);
-        const x = if (from == w) e else if (from.data == .untyped_int) coerce(b, e, w) else mk(b, w, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = true } });
+        const x = if (from == w) e
+            else if (from.data == .untyped_int) coerce(b, e, w)
+            else mk(b, w, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = true } });
         return mk(b, to, n.span, .{ .cast = .{ .kind = .reinterpret, .value = x } });
     }
     if (from.data == .untyped_float and to.is_int()) { // 浮点常量转整数：编译期向 0 取整（同运行时的 fptosi），装不下报 S007
@@ -1424,17 +1649,23 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
         return mk(b, to, n.span, .{ .cast = .{ .kind = .int_to_enum, .value = e, .checked = true } });
     }
     if (from.data == .enum_ and to.is_int()) {
-        return mk(b, to, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(from.data.enum_.tag.!, to) } });
+        return mk(b, to, n.span, .{ .cast = .{
+            .kind = .int_resize,
+            .value = e,
+            .checked = !int_widens(from.data.enum_.tag.!, to)
+        } });
     }
     if (from.is_untyped()) return coerce(b, e, to);
-    if (from.is_int() and to.is_int()) return mk(b, to, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(from, to) } });
+    if (from.is_int() and to.is_int())
+        return mk(b, to, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(from, to) } });
     if (from.is_int() and to.is_float()) return mk(b, to, n.span, .{ .cast = .{ .kind = .int_to_float, .value = e } });
     if (from.is_float() and to.is_int()) return mk(b, to, n.span, .{ .cast = .{ .kind = .float_to_int, .value = e } });
     if (from.is_float() and to.is_float()) {
         if (!float_resize_ok(b, from, to, b.at(n.span))) return error_expr(b, n.span);
         return mk(b, to, n.span, .{ .cast = .{ .kind = .float_resize, .value = e } });
     }
-    if (from.data == .bool_ and to.is_int()) return mk(b, to, n.span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
+    if (from.data == .bool_ and to.is_int())
+        return mk(b, to, n.span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
     if (from.data == .pointer and to.data == .pointer) {
         if (from.data.pointer.is_const and !to.data.pointer.is_const) {
             rep(b, "S002", n.span, $"'as' can't drop const from a pointer");
@@ -1449,7 +1680,8 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     if (from.data == .slice and to.data == .slice) {
         const fs = from.data.slice;
         const ts = to.data.slice;
-        if (ts.elem == fs.elem and (ts.is_const or !fs.is_const)) return mk(b, to, n.span, .{ .cast = .{ .kind = .slice_to_const, .value = e } });
+        if (ts.elem == fs.elem and (ts.is_const or !fs.is_const))
+            return mk(b, to, n.span, .{ .cast = .{ .kind = .slice_to_const, .value = e } });
     }
     const c = coerce(b, e, to);
     return if (c.ty == to) c else error_expr(b, n.span);
@@ -1519,20 +1751,34 @@ fn opt_chain(b: *Body, n: *ast.Node, link: *ast.Node) *hir.Expr {
         return r;
     }
     const tmp = hidden_local(b, "__opt", o.ty, lf.base.span);
-    b.chain_base.put(b.al(), link, mk(b, o.ty.data.optional, lf.base.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, lf.base.span), .checked = false } }));
+    b.chain_base.put(
+        b.al(),
+        link,
+        mk(b, o.ty.data.optional, lf.base.span, .{ .opt_value = .{
+            .opt = local_ref(b, tmp, lf.base.span),
+            .checked = false
+        } })
+    );
     var r = check(b, n, null);
     _ = b.chain_base.remove(link);
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, lf.base.span, tmp, o));
     const has = mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, lf.base.span) });
     if (r.ty.data == .void_ or r.ty.data == .noreturn or is_err(r.ty)) {
-        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = has, .then = st(b, n.span, .{ .expr = r }), .otherwise = null } }));
+        pre.stmts.push(
+            b.al(),
+            st(b, n.span, .{ .if_ = .{ .cond = has, .then = st(b, n.span, .{ .expr = r }), .otherwise = null } })
+        );
         return stmt_expr(b, if (is_err(r.ty)) r.ty else tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
     }
     if (r.ty.is_untyped()) r = coerce(b, r, if (r.ty.data == .untyped_int) tt.int_t(64, true, false) else tt.f64_t());
     const rt = if (r.ty.data == .optional) r.ty else tt.optional(r.ty);
     const some = if (r.ty == rt) r else mk(b, rt, n.span, .{ .opt_wrap = r });
-    const res = mk(b, rt, n.span, .{ .if_expr = .{ .cond = has, .then = some, .otherwise = mk(b, rt, n.span, .opt_none) } });
+    const res = mk(b, rt, n.span, .{ .if_expr = .{
+        .cond = has,
+        .then = some,
+        .otherwise = mk(b, rt, n.span, .opt_none)
+    } });
     return stmt_expr(b, rt, n.span, pre, res);
 }
 
@@ -1550,8 +1796,21 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         if (b.x.c.w.opts.index != null) {
             // builtin 跳到它的 import（import builtin as b 时是 b）
             const imported = if (f.base.data == .ident) lookup(b.x.c, f.base.data.ident, b.at(f.base.span)) else null;
-            index_builtin(b.x.c, b.at(f.base.span), builtin_detail, .module, if (imported != null) imported.span else .{});
-            if (!is_err(v.ty) and v.data != .type_value) index_builtin(b.x.c, b.at(f.name_span), fmt.alloc_print(b.al(), $"const builtin.{name}: {tname(b, v.ty)}"), .constant, .{});
+            index_builtin(
+                b.x.c,
+                b.at(f.base.span),
+                builtin_detail,
+                .module,
+                if (imported != null) imported.span else .{}
+            );
+            if (!is_err(v.ty) and v.data != .type_value)
+                index_builtin(
+                    b.x.c,
+                    b.at(f.name_span),
+                    fmt.alloc_print(b.al(), $"const builtin.{name}: {tname(b, v.ty)}"),
+                    .constant,
+                    .{}
+                );
         }
         return v;
     }
@@ -1657,7 +1916,8 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             }
             if (si.field_index(name)) |i| {
                 deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span));
-                if (base.data == .struct_init and is_constant(base) and i < base.data.struct_init.len) return base.data.struct_init[i]; // f.name：编译期就知道
+                if (base.data == .struct_init and is_constant(base) and i < base.data.struct_init.len)
+                    return base.data.struct_init[i]; // f.name：编译期就知道
                 return mk(b, si.fields.items[i].ty, span, .{ .field = .{ .base, .index = i as u32 } });
             }
             if (si.named.methods.contains(name) or si.named.generic_fns.contains(name)) {
@@ -1670,7 +1930,10 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         },
         .gpu_buffer => { // 缓冲没有字段（syntax.md 第 19.2 节）：长度 LLVM 23 的 SPIR-V 后端还取不到（不出 OpArrayLength），当参数传
             if (name == "len") {
-                rep(b, "S012", name_span, $"a GPU buffer's length isn't available yet (LLVM's SPIR-V backend doesn't emit OpArrayLength): pass the count as a parameter");
+                rep(
+                    b, "S012", name_span,
+                    $"a GPU buffer's length isn't available yet (LLVM's SPIR-V backend doesn't emit OpArrayLength): pass the count as a parameter"
+                );
             } else {
                 rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}'");
             }
@@ -1679,16 +1942,30 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         .slice, .array => {
             if (name == "len") {
                 index_builtin(b.x.c, b.at(name_span), "len: usize", .field, .{});
-                if (t.data == .array and static_array_base(base)) return mk(b, b.tt().usize_t(), span, .{ .int = t.data.array.len as i512 });
+                if (t.data == .array and static_array_base(base))
+                    return mk(b, b.tt().usize_t(), span, .{ .int = t.data.array.len as i512 });
                 if (base.data == .str) return mk(b, b.tt().usize_t(), span, .{ .int = base.data.str.len as i512 });
                 return mk(b, b.tt().usize_t(), span, .{ .len = base });
             }
             if (t.data == .slice and name == "ptr") { // s.ptr：[*]T（[*]const T）；[:0]T 的是 [*:0]T
                 const sl = t.data.slice;
-                if (b.x.c.w.opts.index != null) index_builtin(b.x.c, b.at(name_span), fmt.alloc_print(b.al(), $"ptr: [*]{tname(b, sl.elem)}"), .field, .{});
-                return mk(b, b.tt().pointer(sl.elem, sl.is_const, true, sl.zero_end), span, .{ .cast = .{ .kind = .slice_ptr, .value = base } });
+                if (b.x.c.w.opts.index != null)
+                    index_builtin(
+                        b.x.c,
+                        b.at(name_span),
+                        fmt.alloc_print(b.al(), $"ptr: [*]{tname(b, sl.elem)}"),
+                        .field,
+                        .{}
+                    );
+                return mk(b, b.tt().pointer(sl.elem, sl.is_const, true, sl.zero_end), span, .{ .cast = .{
+                    .kind = .slice_ptr,
+                    .value = base
+                } });
             }
-            rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}' (slices have 'len' and 'ptr', arrays have 'len')");
+            rep(
+                b, "S012", name_span,
+                $"{tname(b, t)} has no field '{name}' (slices have 'len' and 'ptr', arrays have 'len')"
+            );
             return error_expr(b, span);
         },
         .vector => |v| {
@@ -1708,9 +1985,22 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     const tt = b.tt();
     const opts = b.x.c.w.opts;
     if (name == "arch") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = opts.target.arch_name() });
-    if (name == "libc") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = if (opts.nocrt) "none" else opts.target.libc_name() });
-    if (name == "endian") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = if (opts.target.big_endian()) "big" else "little" });
-    if (name == "os") return mk(b, tt.os_t(), span, .{ .int = switch (opts.target.os) { .windows => 0, .linux => 1, .macos => 2, .android => 3, .wasi => 4, .vulkan => 5, .amdhsa => 6, .webgpu => 7, .none => 8 } });
+    if (name == "libc")
+        return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = if (opts.nocrt) "none" else opts.target.libc_name() });
+    if (name == "endian")
+        return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = if (opts.target.big_endian()) "big" else "little" });
+    if (name == "os")
+        return mk(b, tt.os_t(), span, .{ .int = switch (opts.target.os) {
+            .windows => 0,
+            .linux => 1,
+            .macos => 2,
+            .android => 3,
+            .wasi => 4,
+            .vulkan => 5,
+            .amdhsa => 6,
+            .webgpu => 7,
+            .none => 8
+        } });
     if (name == "mode") return mk(b, tt.mode_t(), span, .{ .int = if (opts.release) 1 else 0 });
     if (name == "is_test") return mk(b, tt.bool_t, span, .{ .bool_ = opts.tests });
     if (name == "sanitize") return mk(b, tt.sanitize_t(), span, .{ .int = opts.sanitize });
@@ -1721,7 +2011,10 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     if (name == "Os") return type_value(b, tt.os_t(), span);
     if (name == "Mode") return type_value(b, tt.mode_t(), span);
     if (name == "Sanitize") return type_value(b, tt.sanitize_t(), span);
-    rep(b, "S012", name_span, $"builtin has no '{name}' (it has arch, libc, endian, os, mode, is_test, sanitize, profile and the types Src, Os, Mode, Sanitize)");
+    rep(
+        b, "S012", name_span,
+        $"builtin has no '{name}' (it has arch, libc, endian, os, mode, is_test, sanitize, profile and the types Src, Os, Mode, Sanitize)"
+    );
     return error_expr(b, span);
 }
 
@@ -1772,7 +2065,8 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     }
     if (base.ty.data == .pointer and !base.ty.data.pointer.many) {
         const e = base.ty.data.pointer.elem;
-        if (e.data == .array or e.data == .vector or e.named() != null) base = mk_at(b, e, base.span, .{ .deref = base });
+        if (e.data == .array or e.data == .vector or e.named() != null)
+            base = mk_at(b, e, base.span, .{ .deref = base });
     }
     const t = base.ty;
     if (t.data == .vector) return vector_index(b, base, n, ix); // v[i]、m[r, c]
@@ -1890,7 +2184,10 @@ fn index_bound(b: *Body, n: *ast.Node, base: **hir.Expr, pre: *hir.Block) *hir.E
             len = mk(b, tt.usize_t(), n.span, .{ .len = base.* });
         },
         else => {
-            rep(b, "S002", n.span, $"'^n' counts from the end, so it needs a length: it works on arrays and slices, not {tname(b, t)}");
+            rep(
+                b, "S002", n.span,
+                $"'^n' counts from the end, so it needs a length: it works on arrays and slices, not {tname(b, t)}"
+            );
             return error_expr(b, n.span);
         },
     }
@@ -1948,7 +2245,9 @@ fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
 
 pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     const from = e.ty;
-    const hint = if (from.is_int() and to.is_int()) " (narrowing or changing the sign needs 'as')" else if (from.is_numeric() and to.is_numeric()) " (convert with 'as')" else "";
+    const hint = if (from.is_int() and to.is_int()) " (narrowing or changing the sign needs 'as')"
+        else if (from.is_numeric() and to.is_numeric()) " (convert with 'as')"
+        else "";
     const ns = tname_pair(b, to, from);
     b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{hint}"));
     return mk_at(b, b.tt().error_t, e.span, .undef);
@@ -1966,7 +2265,13 @@ fn float_resize_ok(b: *Body, from: *Type, to: *Type, at: Span) bool {
     const f = types.scalar_of(from).data.float;
     const g = types.scalar_of(to).data.float;
     if (!((f == .f80 and g == .f128) or (f == .f128 and g == .f80))) return true;
-    b.x.c.err("S002", at, fmt.alloc_print(b.al(), $"converting between f80 and f128 calls compiler-rt's __extendxftf2 / __trunctfxf2, which {t.name()} doesn't have (its long double is binary128, not x87's); convert through f64"));
+    b.x.c.err(
+        "S002", at,
+        fmt.alloc_print(
+            b.al(),
+            $"converting between f80 and f128 calls compiler-rt's __extendxftf2 / __trunctfxf2, which {t.name()} doesn't have (its long double is binary128, not x87's); convert through f64"
+        )
+    );
     return false;
 }
 
@@ -1992,9 +2297,18 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         var match: ?u32 = null;
         for v, i in to.data.union_.variants.items, [0..) {
             if (v.name == "null" or v.payload.data == .void_) continue;
-            if (v.payload != from and !(from.data == .untyped_int and v.payload.is_int()) and !(from.data == .untyped_float and v.payload.is_float())) continue;
+            if (v.payload != from
+                    and !(from.data == .untyped_int and v.payload.is_int())
+                    and !(from.data == .untyped_float and v.payload.is_float()))
+                continue;
             if (match != null) {
-                b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"multiple alternatives of {tname(b, to)} accept this literal; use 'as' to select its type"));
+                b.x.c.err(
+                    "S002", e.span,
+                    fmt.alloc_print(
+                        b.al(),
+                        $"multiple alternatives of {tname(b, to)} accept this literal; use 'as' to select its type"
+                    )
+                );
                 return mk_at(b, b.tt().error_t, e.span, .undef);
             }
             match = i as u32;
@@ -2008,7 +2322,12 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const wraps_self = wraps(to, from);
     if ((from.distinct_name != null or to.distinct_name != null) and !from.is_untyped() and !wraps_self) {
         const ns = tname_pair(b, to, from);
-        b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}: a distinct type doesn't mix with others (convert with 'as')"));
+        b.x.c.err(
+            "S002", e.span,
+            fmt.alloc_print(
+                b.al(), $"expected {ns[0]}, found {ns[1]}: a distinct type doesn't mix with others (convert with 'as')"
+            )
+        );
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     if (to.is_decimal()) { // 十进制：字面量精确落地、窄的十进制、装得下的整数（sema/decimals.bsl）
@@ -2019,13 +2338,17 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     }
     if (from.data == .enum_literal and e.data == .str) { // 枚举字面量碰到有类型的地方：照那个类型重新查 .名字
         if (to.data == .enum_literal) return e;
-        var node = ast.Node{ .span = .{ .begin = e.span.begin, .end = e.span.end }, .data = .{ .enum_lit = e.data.str } };
+        var node = ast.Node{
+            .span = .{ .begin = e.span.begin, .end = e.span.end },
+            .data = .{ .enum_lit = e.data.str }
+        };
         return enum_lit(b, &node, e.data.str, to);
     }
     switch (to.data) {
         .error_union => |tu| {
             if (from.data == .error_union) { // ![]u8 → ![]const u8：表示一样
-                if (types.can_requalify(from.data.error_union.payload, tu.payload)) return cast_to(b, e, to, .error_set);
+                if (types.can_requalify(from.data.error_union.payload, tu.payload))
+                    return cast_to(b, e, to, .error_set);
                 return mismatch(b, e, to);
             }
             if (from.data == .error_set) return mk_at(b, to, e.span, .{ .err_wrap_err = e }); // return error.x
@@ -2051,8 +2374,18 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         },
         else => {},
     }
-    if (e.data == .str and to.data == .pointer and to.data.pointer.many and to.data.pointer.is_const and to.data.pointer.elem == b.tt().u8_t()) return cast_to(b, e, to, .slice_ptr);
-    if (e.data == .str and to.data == .slice and to.data.slice.zero_end and to.data.slice.is_const and to.data.slice.elem == b.tt().u8_t()) return cast_to(b, e, to, .slice_to_const);
+    if (e.data == .str
+            and to.data == .pointer
+            and to.data.pointer.many
+            and to.data.pointer.is_const
+            and to.data.pointer.elem == b.tt().u8_t())
+        return cast_to(b, e, to, .slice_ptr);
+    if (e.data == .str
+            and to.data == .slice
+            and to.data.slice.zero_end
+            and to.data.slice.is_const
+            and to.data.slice.elem == b.tt().u8_t())
+        return cast_to(b, e, to, .slice_to_const);
     if (from.data == .untyped_int) {
         if (e.data != .int) { // 没定类型的整数总是检查时折好的常量；折不出来的是前面报过错的
             return mk_at(b, b.tt().error_t, e.span, .undef);
@@ -2077,7 +2410,10 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         if (to.is_int() and int_widens(from, to)) return cast_to(b, e, to, .int_resize);
         if (to.is_float() and int_fits_float(from, to)) return cast_to(b, e, to, .int_to_float);
     }
-    if (from.is_float() and to.is_float() and from.data.float != to.data.float and from.data.float.widens_to(to.data.float)) {
+    if (from.is_float()
+            and to.is_float()
+            and from.data.float != to.data.float
+            and from.data.float.widens_to(to.data.float)) {
         if (!float_resize_ok(b, from, to, e.span)) return mk_at(b, b.tt().error_t, e.span, .undef);
         return cast_to(b, e, to, .float_resize);
     }
@@ -2085,12 +2421,29 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         .pointer => |fp| {
             switch (to.data) {
                 .pointer => |tp| {
-                    if (tp.many and !fp.many and fp.elem.data == .array and fp.elem.data.array.elem == tp.elem and (tp.is_const or !fp.is_const) and (tp.is_volatile or !fp.is_volatile)) return cast_to(b, e, to, .ptr_cast);
+                    if (tp.many
+                            and !fp.many
+                            and fp.elem.data == .array
+                            and fp.elem.data.array.elem == tp.elem
+                            and (tp.is_const or !fp.is_const)
+                            and (tp.is_volatile or !fp.is_volatile))
+                        return cast_to(b, e, to, .ptr_cast);
                     if (types.can_requalify(from, to)) return cast_to(b, e, to, .slice_to_const);
-                    if (!tp.many and !fp.many and tp.elem == b.tt().anyopaque() and (tp.is_const or !fp.is_const) and (tp.is_volatile or !fp.is_volatile) and fp.elem.data != .function) return cast_to(b, e, to, .ptr_cast);
+                    if (!tp.many
+                            and !fp.many
+                            and tp.elem == b.tt().anyopaque()
+                            and (tp.is_const or !fp.is_const)
+                            and (tp.is_volatile or !fp.is_volatile)
+                            and fp.elem.data != .function)
+                        return cast_to(b, e, to, .ptr_cast);
                 },
                 .slice => |ts| {
-                    if (!fp.many and !fp.is_volatile and fp.elem.data == .array and fp.elem.data.array.elem == ts.elem and (ts.is_const or !fp.is_const)) return cast_to(b, e, to, .array_ptr_to_slice);
+                    if (!fp.many
+                            and !fp.is_volatile
+                            and fp.elem.data == .array
+                            and fp.elem.data.array.elem == ts.elem
+                            and (ts.is_const or !fp.is_const))
+                        return cast_to(b, e, to, .array_ptr_to_slice);
                 },
                 else => {},
             }
@@ -2116,7 +2469,10 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     if (ta == tb) return true;
     if (ta.data == .noreturn or tb.data == .noreturn) return true;
     if ((ta.distinct_name != null or tb.distinct_name != null) and !ta.is_untyped() and !tb.is_untyped()) {
-        rep(b, "S002", op_span, $"this mixes {tname(b, ta)} and {tname(b, tb)} (a distinct type doesn't mix with others; convert one with 'as')");
+        rep(
+            b, "S002", op_span,
+            $"this mixes {tname(b, ta)} and {tname(b, tb)} (a distinct type doesn't mix with others; convert one with 'as')"
+        );
         return false;
     }
     if (ta.is_untyped() and tb.is_untyped()) { // 一个整数一个小数：整数变成（精确的）小数
@@ -2149,7 +2505,10 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     }
     if (ta.is_int() and tb.is_int()) {
         if (ta.data.int.is_signed != tb.data.int.is_signed) {
-            rep(b, "S008", op_span, $"signed and unsigned integers don't mix ({tname(b, ta)} and {tname(b, tb)}); convert one side with 'as'");
+            rep(
+                b, "S008", op_span,
+                $"signed and unsigned integers don't mix ({tname(b, ta)} and {tname(b, tb)}); convert one side with 'as'"
+            );
             return false;
         }
         if (ta.data.int.bits >= tb.data.int.bits) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);
@@ -2161,7 +2520,10 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         } else if (ta.data.float.widens_to(tb.data.float)) {
             x.* = coerce(b, x.*, tb);
         } else {
-            rep(b, "S008", op_span, $"{tname(b, ta)} and {tname(b, tb)} don't mix (neither holds every value of the other); convert one side with 'as'");
+            rep(
+                b, "S008", op_span,
+                $"{tname(b, ta)} and {tname(b, tb)} don't mix (neither holds every value of the other); convert one side with 'as'"
+            );
             return false;
         }
         return true;

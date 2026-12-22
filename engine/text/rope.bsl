@@ -592,7 +592,13 @@ pub const Rope = struct {
 
     pub fn lines(self: *const Rope, first_row: u32) Lines {
         const at = self.line_start(first_row);
-        return .{ .chunks = self.chunks(at), .offset = at, .end = self.size(), .row = first_row, .done = first_row > self.summary().lines.row };
+        return .{
+            .chunks = self.chunks(at),
+            .offset = at,
+            .end = self.size(),
+            .row = first_row,
+            .done = first_row > self.summary().lines.row
+        };
     }
 
     // ------------------------------------------------------------ 编辑
@@ -703,7 +709,12 @@ pub const Rope = struct {
         while (c.valid()) : (c.next()) {
             const ch = c.item();
             const fresh = Chunk.make(ch.view());
-            if (ch.len == 0 or ch.chars != fresh.chars or ch.utf16 != fresh.utf16 or ch.newlines != fresh.newlines or ch.tabs != fresh.tabs) return false;
+            if (ch.len == 0
+                    or ch.chars != fresh.chars
+                    or ch.utf16 != fresh.utf16
+                    or ch.newlines != fresh.newlines
+                    or ch.tabs != fresh.tabs)
+                return false;
             n += 1;
             if (ch.len < min_chunk) small += 1;
         }

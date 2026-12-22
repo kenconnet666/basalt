@@ -42,7 +42,8 @@ pub const Mutex = struct {
     pub fn lock(self: *Mutex, io: Io) Guard {
         lockhooks.pre_lock(self, 0);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
-            while (#atomic_rmw(&self.state, .xchg, contended, .acquire) != unlocked) io.futex_wait(&self.state, contended);
+            while (#atomic_rmw(&self.state, .xchg, contended, .acquire) != unlocked)
+                io.futex_wait(&self.state, contended);
         }
         lockhooks.post_lock(self, 0);
         return .{ .m = self, .io };
@@ -167,7 +168,9 @@ pub const RwLock = struct {
                 }
                 continue;
             }
-            if (s & writer_waiting == 0 and #atomic_cmpxchg(&self.state, s, s | writer_waiting, .relaxed, .relaxed) != null) continue;
+            if (s & writer_waiting == 0
+                    and #atomic_cmpxchg(&self.state, s, s | writer_waiting, .relaxed, .relaxed) != null)
+                continue;
             io.futex_wait(&self.state, s | writer_waiting);
         }
     }

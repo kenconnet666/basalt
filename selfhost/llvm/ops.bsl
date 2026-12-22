@@ -175,9 +175,14 @@ pub fn iface_value(e: *Emitter, p: ?*llvm.Value, symbol: []const u8, methods: []
     return .{ .a = p, .b = table };
 }
 
-pub fn slice_value(e: *Emitter, elem: *llvm.Type, ptr: *llvm.Value, len: ?*llvm.Value, lo: *llvm.Value, hi: *llvm.Value, span: Span) Val {
+pub fn slice_value(
+    e: *Emitter, elem: *llvm.Type, ptr: *llvm.Value, len: ?*llvm.Value, lo: *llvm.Value, hi: *llvm.Value, span: Span
+) Val {
     if (e.opts.checks) {
-        const ok = if (len != null) e.api.build_and(e.b, e.api.build_i_cmp(e.b, .ule, lo, hi, ""), e.api.build_i_cmp(e.b, .ule, hi, len, ""), "") else e.api.build_i_cmp(e.b, .ule, lo, hi, "");
+        const ok = if (len != null) e.api.build_and(
+            e.b, e.api.build_i_cmp(e.b, .ule, lo, hi, ""), e.api.build_i_cmp(e.b, .ule, hi, len, ""), ""
+        )
+            else e.api.build_i_cmp(e.b, .ule, lo, hi, "");
         e.require(ok, || => {
             const u = e.usize_t();
             const f = e.runtime("bs_panic_slice", e.void_t(), &.{ u, u, u, e.ptr_t(), e.int_t(32) }, true);
@@ -198,7 +203,10 @@ pub fn iface_method(e: *Emitter, table: *llvm.Value, index: u32) *llvm.Value {
 }
 
 // 实参已排好，按 Basalt 的调用约定生成调用和返回值。
-pub fn call_ready(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, ret_type: *Type, args: []?*llvm.Value, sret: ?*llvm.Value, dst: ?*llvm.Value) Val {
+pub fn call_ready(
+    e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, ret_type: *Type, args: []?*llvm.Value, sret: ?*llvm.Value,
+    dst: ?*llvm.Value
+) Val {
     const has_sret = sret != null;
     const ci = e.api.build_call2(e.b, fty, callee, args.ptr, args.len as u32, "");
     if (has_sret) e.mark_sret(ci, ret_type); // 直接调、经接口、经值调都在这里标（直接调的再由 param_attrs 补上别的属性）
@@ -209,7 +217,10 @@ pub fn call_ready(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, ret_type: *
     }
     switch (e.abi_cat(ret_type)) {
         .scalar => return .{ .a = ci },
-        .pair => return .{ .a = e.api.build_extract_value(e.b, ci, 0, ""), .b = e.api.build_extract_value(e.b, ci, 1, "") },
+        .pair => return .{
+            .a = e.api.build_extract_value(e.b, ci, 0, ""),
+            .b = e.api.build_extract_value(e.b, ci, 1, "")
+        },
         .aggregate => {
             if (e.cat(ret_type) != .aggregate) { // 宽整数（和载荷是它的成对值）：结果在 sret 里，值照旧是标量 / 成对的
                 const v = e.load(sret.!, ret_type);
@@ -254,7 +265,8 @@ fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *ll
     e.at_end(next);
     const r2 = e.phi(at, &.{ r, r1 }, &.{ head, odd_end });
     // u1 指数只需最低位。右移一位等于它的位宽，LLVM 会生成 poison。
-    const k1 = if (api.get_int_type_width(nt) == 1) api.const_null(nt) else api.build_l_shr(e.b, k, e.const_like(nt, 1), "");
+    const k1 = if (api.get_int_type_width(nt) == 1) api.const_null(nt)
+        else api.build_l_shr(e.b, k, e.const_like(nt, 1), "");
     _ = e.cond_br(api.build_i_cmp(e.b, .ne, k1, api.const_null(nt), ""), square, done);
     e.at_end(square);
     const p1 = binop(e, .mul, vt, p, p, vt, s);
@@ -280,7 +292,8 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         return api.build_gep2(e.b, e.mem_type(vt.data.pointer.elem), a, &idx, 1, "");
     }
     if (t.data == .float) {
-        if (soft_bf16(e, a)) return narrow_bf16(e, binop(e, op, vt, widen_bf16(e, a), widen_bf16(e, c), rhs_t, s), e.api.type_of(a));
+        if (soft_bf16(e, a))
+            return narrow_bf16(e, binop(e, op, vt, widen_bf16(e, a), widen_bf16(e, c), rhs_t, s), e.api.type_of(a));
         return e.fp(switch (op) {
             .add => api.build_f_add(e.b, a, c, ""),
             .sub => api.build_f_sub(e.b, a, c, ""),
@@ -324,7 +337,8 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
             if (!sg) return if (op == .div) api.build_u_div(e.b, a, c, "") else api.build_u_rem(e.b, a, c, "");
             const m1 = api.build_i_cmp(e.b, .eq, c, api.const_all_ones(at), "");
             const safe = api.build_select(e.b, m1, e.const_like(at, 1), c, "");
-            if (op == .div) return api.build_select(e.b, m1, api.build_neg(e.b, a, ""), api.build_s_div(e.b, a, safe, ""), "");
+            if (op == .div)
+                return api.build_select(e.b, m1, api.build_neg(e.b, a, ""), api.build_s_div(e.b, a, safe, ""), "");
             return api.build_select(e.b, m1, zero, api.build_s_rem(e.b, a, safe, ""), "");
         },
         .band => return api.build_and(e.b, a, c, ""),
@@ -340,7 +354,8 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
                     e.panic("shift amount is too large", s);
                 });
             } else {
-                amount = if (bits & (bits - 1) == 0) api.build_and(e.b, amount, e.const_like(wide, bits - 1), "") else api.build_u_rem(e.b, amount, e.const_like(wide, bits), "");
+                amount = if (bits & (bits - 1) == 0) api.build_and(e.b, amount, e.const_like(wide, bits - 1), "")
+                    else api.build_u_rem(e.b, amount, e.const_like(wide, bits), "");
             }
             const n = api.build_int_cast2(e.b, amount, at, 0, "");
             if (op == .shl) return api.build_shl(e.b, a, n, "");
@@ -350,20 +365,25 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         // 饱和运算：LLVM 现成的内建（乘法是比例为 0 的定点饱和乘）
         .add_sat => return e.call_intrinsic(if (sg) "llvm.sadd.sat" else "llvm.uadd.sat", &.{at}, &.{ a, c }),
         .sub_sat => return e.call_intrinsic(if (sg) "llvm.ssub.sat" else "llvm.usub.sat", &.{at}, &.{ a, c }),
-        .mul_sat => return e.call_intrinsic(if (sg) "llvm.smul.fix.sat" else "llvm.umul.fix.sat", &.{at}, &.{ a, c, e.i32_const(0) }),
+        .mul_sat => return e.call_intrinsic(if (sg) "llvm.smul.fix.sat" else "llvm.umul.fix.sat", &.{at}, &.{
+            a, c, e.i32_const(0)
+        }),
         .shl_sat => {
             const bits = it.!.data.int.bits;
             // 饱和同样先看完整位数，传给 LLVM 的位数则必须小于左侧位宽。
             const wide = if (types.scalar_of(rhs_t).data.int.bits > bits) api.type_of(c) else at;
             const amount = api.build_int_cast2(e.b, c, wide, 0, "");
             const big = api.build_i_cmp(e.b, .uge, amount, e.const_like(wide, bits), "");
-            const safe = api.build_int_cast2(e.b, api.build_select(e.b, big, e.const_like(wide, bits - 1), amount, ""), at, 0, "");
+            const safe = api.build_int_cast2(
+                e.b, api.build_select(e.b, big, e.const_like(wide, bits - 1), amount, ""), at, 0, ""
+            );
             const r = e.call_intrinsic(if (sg) "llvm.sshl.sat" else "llvm.ushl.sat", &.{at}, &.{ a, safe });
             const zero = api.const_null(at);
             const one = e.const_like(at, 1);
             const smax = api.build_l_shr(e.b, api.const_all_ones(at), one, ""); // 0111…
             const smin = api.build_not(e.b, smax, ""); // 1000…
-            const ext = if (sg) api.build_select(e.b, api.build_i_cmp(e.b, .slt, a, zero, ""), smin, smax, "") else api.const_all_ones(at);
+            const ext = if (sg) api.build_select(e.b, api.build_i_cmp(e.b, .slt, a, zero, ""), smin, smax, "")
+                else api.const_all_ones(at);
             const sat = api.build_select(e.b, api.build_i_cmp(e.b, .eq, a, zero, ""), zero, ext, "");
             return api.build_select(e.b, big, sat, r, "");
         },
@@ -377,11 +397,14 @@ pub fn unary(e: *Emitter, op: hir.UnOp, ty: *Type, v: *llvm.Value, span: Span) *
         .neg_wrap => return api.build_neg(e.b, v, ""),
         .neg => {
             if (types.scalar_of(ty).data == .float) {
-                if (soft_bf16(e, v)) return narrow_bf16(e, api.build_f_neg(e.b, widen_bf16(e, v), ""), e.api.type_of(v));
+                if (soft_bf16(e, v))
+                    return narrow_bf16(e, api.build_f_neg(e.b, widen_bf16(e, v), ""), e.api.type_of(v));
                 return e.fp(api.build_f_neg(e.b, v, ""));
             }
             if (e.opts.checks) {
-                const r = e.call_intrinsic("llvm.ssub.with.overflow", &.{api.type_of(v)}, &.{ api.const_null(api.type_of(v)), v });
+                const r = e.call_intrinsic("llvm.ssub.with.overflow", &.{api.type_of(v)}, &.{
+                    api.const_null(api.type_of(v)), v
+                });
                 e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""), || => {
                     e.panic("integer overflow", span);
                 });
@@ -441,12 +464,16 @@ pub fn resize(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type, check
     const fi = types.int_repr(from).!.data.int;
     const ti = types.int_repr(to).!.data.int;
     const xv = v.a.!;
-    const r = if (ti.bits < fi.bits) api.build_trunc(e.b, xv, tt, "") else if (ti.bits > fi.bits) (if (fi.is_signed) api.build_s_ext(e.b, xv, tt, "") else api.build_z_ext(e.b, xv, tt, "")) else xv;
+    const r = if (ti.bits < fi.bits) api.build_trunc(e.b, xv, tt, "")
+        else if (ti.bits > fi.bits) (if (fi.is_signed) api.build_s_ext(e.b, xv, tt, "")
+            else api.build_z_ext(e.b, xv, tt, ""))
+        else xv;
     if (checked and e.opts.checks) {
         // 装不装得下：截断的看截完再扩回来是不是原值；同宽或变宽、符号变了的看是不是负数
         var ok: ?*llvm.Value = null;
         if (ti.bits < fi.bits) {
-            const back = if (ti.is_signed) api.build_s_ext(e.b, r, api.type_of(xv), "") else api.build_z_ext(e.b, r, api.type_of(xv), "");
+            const back = if (ti.is_signed) api.build_s_ext(e.b, r, api.type_of(xv), "")
+                else api.build_z_ext(e.b, r, api.type_of(xv), "");
             ok = api.build_i_cmp(e.b, .eq, back, xv, "");
         } else if (fi.is_signed and !ti.is_signed) {
             ok = api.build_i_cmp(e.b, .sge, xv, api.const_null(api.type_of(xv)), "");
@@ -472,7 +499,13 @@ fn to_f32_odd(e: *Emitter, x: *llvm.Value) *llvm.Value {
     const f = api.build_fp_trunc(e.b, x, single, "");
     const back = api.build_fp_ext(e.b, f, wt, "");
     const inexact = api.build_f_cmp(e.b, .one, x, back, "");
-    const over = api.build_f_cmp(e.b, .ogt, e.call_intrinsic("llvm.fabs", &.{wt}, &.{back}), e.call_intrinsic("llvm.fabs", &.{wt}, &.{x}), "");
+    const over = api.build_f_cmp(
+        e.b,
+        .ogt,
+        e.call_intrinsic("llvm.fabs", &.{wt}, &.{back}),
+        e.call_intrinsic("llvm.fabs", &.{wt}, &.{x}),
+        ""
+    );
     const fb = api.build_bit_cast(e.b, f, it, "");
     const toward0 = api.build_select(e.b, over, api.build_sub(e.b, fb, e.const_like(it, 1), ""), fb, "");
     const odd = api.build_select(e.b, inexact, api.build_or(e.b, toward0, e.const_like(it, 1), ""), fb, "");
@@ -499,7 +532,9 @@ pub fn widen_bf16(e: *Emitter, v: *llvm.Value) *llvm.Value {
 
 // 标量浮点变成 f64（#expect 打印、哈希这些收 f64 的运行时函数用）；比 f64 宽的舍入
 fn to_f64(e: *Emitter, v: *llvm.Value) *llvm.Value {
-    return e.api.build_fp_cast(e.b, if (soft_bf16(e, v)) widen_bf16(e, v) else v, e.api.double_type_in_context(e.ctx), "");
+    return e.api.build_fp_cast(
+        e.b, if (soft_bf16(e, v)) widen_bf16(e, v) else v, e.api.double_type_in_context(e.ctx), ""
+    );
 }
 
 // f32 → bf16（tt 是 bf16 或它的向量）：指数布局相同，先取舍入位的奇偶再加偏置，中点取偶。
@@ -526,7 +561,9 @@ fn sticky53(e: *Emitter, x: *llvm.Value, bits: u32, sg: bool) *llvm.Value {
     const t = api.type_of(x);
     const low = api.build_and(e.b, x, e.const_like(t, 0xfff), "");
     const high = api.build_sub(e.b, x, low, "");
-    const sticky = api.build_select(e.b, api.build_i_cmp(e.b, .ne, low, api.const_null(t), ""), e.const_like(t, 0x800), api.const_null(t), "");
+    const sticky = api.build_select(
+        e.b, api.build_i_cmp(e.b, .ne, low, api.const_null(t), ""), e.const_like(t, 0x800), api.const_null(t), ""
+    );
     const kept = api.build_or(e.b, high, sticky, "");
     // 有符号的装得下是 -2^52 ≤ x < 2^52：加 2^52 后当无符号数比
     const moved = if (sg) api.build_add(e.b, x, e.const_like(t, 1 << 52), "") else x;
@@ -540,17 +577,22 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
     const soft = e.opts.platform.soft_bf16();
     if (from.data == .int) {
         const sg = from.data.int.is_signed;
-        if (to.data.float != .bf16) return .{ .a = if (sg) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") };
+        if (to.data.float != .bf16)
+            return .{ .a = if (sg) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") };
         const wide = e.same_shape(tt, api.double_type_in_context(e.ctx));
         const x = sticky53(e, v.a.!, from.data.int.bits, sg);
-        const single = to_f32_odd(e, if (sg) api.build_si_to_fp(e.b, x, wide, "") else api.build_ui_to_fp(e.b, x, wide, ""));
+        const single = to_f32_odd(
+            e, if (sg) api.build_si_to_fp(e.b, x, wide, "") else api.build_ui_to_fp(e.b, x, wide, "")
+        );
         return .{ .a = if (soft) narrow_bf16(e, single, tt) else api.build_fp_trunc(e.b, single, tt, "") };
     }
     if (soft_bf16(e, v.a.!) and !(to.data == .float and to.data.float == .bf16)) { // bf16 出去：放宽到 f32 接着转
         const wide = widen_bf16(e, v.a.!);
         if (to.data == .int) return float_to_int(e, wide, to, tt);
         const tb = to.data.float.bits();
-        return .{ .a = if (tb == 32) wide else if (tb > 32) api.build_fp_ext(e.b, wide, tt, "") else api.build_fp_trunc(e.b, wide, tt, "") };
+        return .{ .a = if (tb == 32) wide
+            else if (tb > 32) api.build_fp_ext(e.b, wide, tt, "")
+            else api.build_fp_trunc(e.b, wide, tt, "") };
     }
     if (to.data == .int) return float_to_int(e, v.a.!, to, tt);
     if (to.data.float == .bf16 and from.data.float.bits() > 32) {
@@ -559,7 +601,9 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
     }
     if (soft and to.data.float == .bf16 and from.data.float != .bf16) {
         const single = e.same_shape(tt, api.float_type_in_context(e.ctx));
-        return .{ .a = narrow_bf16(e, if (from.data.float == .f16) api.build_fp_ext(e.b, v.a, single, "") else v.a.!, tt) };
+        return .{ .a = narrow_bf16(
+            e, if (from.data.float == .f16) api.build_fp_ext(e.b, v.a, single, "") else v.a.!, tt
+        ) };
     }
     if (from.data.float == to.data.float) return v; // 同一种浮点（distinct 和它底下的类型：f64 as Meters）：不用转
     const fb = from.data.float.bits();
@@ -576,7 +620,11 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
 fn float_to_int(e: *Emitter, x: *llvm.Value, to: *Type, tt: *llvm.Type) Val {
     const sg = to.data.int.is_signed;
     if (e.opts.platform.arch == .spirv) return .{ .a = saturate_float_to_int(e, x, tt, to.data.int.bits, sg) }; // SPIR-V 没有 fptosi.sat
-    return .{ .a = e.call_intrinsic(if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, e.api.type_of(x) }, &.{x}) };
+    return .{ .a = e.call_intrinsic(
+        if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat",
+        &.{ tt, e.api.type_of(x) },
+        &.{x}
+    ) };
 }
 
 // 按源整数的数学值检查。位模式相同的 i8(-1) 和 u8(255) 不能互认。
@@ -601,7 +649,10 @@ pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, chec
 // ---------------------------------------------------------------- #expect、内建
 
 // 结果是 !void 的错误编号（error.expect_failed）。布尔和 u16 按 C ABI 零扩展。
-pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.ExpectKind, comparison: hir.CmpOp, ok: *llvm.Value, lhs: Val, rhs: Val) *llvm.Value {
+pub fn emit_assertion(
+    e: *Emitter, span: Span, source: []const u8, kind: hir.ExpectKind, comparison: hir.CmpOp, ok: *llvm.Value, lhs: Val,
+    rhs: Val
+) *llvm.Value {
     const api = e.api;
     const p = e.ptr_t();
     const t1 = e.int_t(1);
@@ -689,7 +740,10 @@ fn mix64(e: *Emitter, a: *llvm.Value, k: u64) *llvm.Value {
     const i128 = e.int_t(128);
     const i64 = e.int_t(64);
     const r = api.build_mul(e.b, api.build_z_ext(e.b, a, i128, ""), api.const_int(i128, k, 0), "");
-    return api.build_xor(e.b, api.build_trunc(e.b, r, i64, ""), api.build_trunc(e.b, api.build_l_shr(e.b, r, api.const_int(i128, 64, 0), ""), i64, ""), "");
+    return api.build_xor(
+        e.b, api.build_trunc(e.b, r, i64, ""),
+        api.build_trunc(e.b, api.build_l_shr(e.b, r, api.const_int(i128, 64, 0), ""), i64, ""), ""
+    );
 }
 
 fn hash_u64(e: *Emitter, x: *llvm.Value) *llvm.Value {
@@ -723,7 +777,12 @@ pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Val
             if (bits > 64) { // u65 … u512：每 64 位一段异或起来
                 var acc = api.build_trunc(e.b, v, i64, "");
                 var k: u32 = 64;
-                while (k < bits) : (k += 64) acc = api.build_xor(e.b, acc, api.build_trunc(e.b, api.build_l_shr(e.b, v, api.const_int(api.type_of(v), k, 0), ""), i64, ""), "");
+                while (k < bits) : (k += 64)
+                    acc = api.build_xor(
+                        e.b, acc,
+                        api.build_trunc(e.b, api.build_l_shr(e.b, v, api.const_int(api.type_of(v), k, 0), ""), i64, ""),
+                        ""
+                    );
                 v = acc;
             } else if (bits < 64) {
                 v = api.build_z_ext(e.b, v, i64, "");
@@ -755,7 +814,10 @@ pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Val
 }
 
 // 实参都算好了的 #asm
-pub fn emit_asm(e: *Emitter, template: []const u8, constraints: []const u8, side_effects: bool, out: *Type, tys: []const *Type, vals: []const Val) Val {
+pub fn emit_asm(
+    e: *Emitter, template: []const u8, constraints: []const u8, side_effects: bool, out: *Type, tys: []const *Type,
+    vals: []const Val
+) Val {
     const api = e.api;
     const al = e.names.allocator();
     const ps = mem.alloc(al, ?*llvm.Type, tys.len);
@@ -766,7 +828,9 @@ pub fn emit_asm(e: *Emitter, template: []const u8, constraints: []const u8, side
     }
     const void_out = out.data == .void_;
     const fty = api.function_type(if (void_out) e.void_t() else e.value_type(out), ps.ptr, tys.len as u32, 0);
-    const ia = api.get_inline_asm(fty, template.ptr, template.len, constraints.ptr, constraints.len, if (side_effects) 1 else 0, 0, .att, 0);
+    const ia = api.get_inline_asm(
+        fty, template.ptr, template.len, constraints.ptr, constraints.len, if (side_effects) 1 else 0, 0, .att, 0
+    );
     const r = api.build_call2(e.b, fty, ia, vs.ptr, tys.len as u32, "");
     return if (void_out) .{} else .{ .a = r };
 }

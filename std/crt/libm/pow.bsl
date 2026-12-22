@@ -88,7 +88,8 @@ pub fn pow64(x: f64, y: f64) f64 {
     const iy = hy & 0x7fffffff;
     if ((iy | #bit_cast(i32, ly)) == 0) return 1.0; // x^0
     if (hx == 0x3ff00000 and lx == 0) return 1.0; // 1^y，y 是 NaN 也是
-    if (ix > 0x7ff00000 or (ix == 0x7ff00000 and lx != 0) or iy > 0x7ff00000 or (iy == 0x7ff00000 and ly != 0)) return x + y; // NaN
+    if (ix > 0x7ff00000 or (ix == 0x7ff00000 and lx != 0) or iy > 0x7ff00000 or (iy == 0x7ff00000 and ly != 0))
+        return x + y; // NaN
 
     // x < 0 时 y 是不是整数：0 不是，1 奇数，2 偶数
     var yisint: i32 = 0;
@@ -268,7 +269,9 @@ test "幂：和 mpmath 算的正确舍入的结果差不过 1 ulp" {
 }
 
 test "幂：特殊值、整数次幂" {
-    try #expect(pow64(2.0, 10.0) == 1024.0 and pow64(-2.0, 3.0) == -8.0 and pow64(-8.0, 1.0 / 3.0) != pow64(-8.0, 1.0 / 3.0));
+    try #expect(pow64(2.0, 10.0) == 1024.0
+        and pow64(-2.0, 3.0) == -8.0
+        and pow64(-8.0, 1.0 / 3.0) != pow64(-8.0, 1.0 / 3.0));
     try #expect(pow64(0.0, -1.0) == inf and pow64(-0.0, -3.0) == -inf and pow64(-1.0, inf) == 1.0);
     try #expect(pow64(2.0, -1075.0) == 0.0 and pow64(2.0, 1024.0) == inf and pow64(9.0, 0.5) == 3.0);
     try #expect(__powidf2(3.0, 4) == 81.0 and __powidf2(2.0, -2) == 0.25 and __powisf2(1.5, 2) == 2.25);

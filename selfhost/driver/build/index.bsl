@@ -93,7 +93,16 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, target_name: []const u8, a
     const self = ctx as *Builder;
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
-    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse(target_name) ?? return null, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
+    const r = build(self.a, path, .{
+        .release = opts.release,
+        .target = platform.parse(target_name) ?? return null,
+        .check_only = opts.check_only,
+        .deny_warnings = opts.deny_warnings,
+        .out_dir = opts.out_dir,
+        .cache_dir = cache,
+        .quiet = opts.quiet,
+        .json_diags = opts.json_diags
+    });
     defer free_result(self.a, r);
     if (!r.ok) return null;
     if (opts.check_only) return "";
@@ -211,7 +220,11 @@ pub const Builder = struct {
 
     // 准备、装模块、查一遍。false：装不起来（已经报了）
     pub fn start(self: *Builder) bool {
-        self.reader = c_reader(self.al(), self.opts.target, if (self.opts.cache_dir.len != 0) self.opts.cache_dir else fmt.alloc_print(self.al(), $"{self.opts.out_dir}/cache"));
+        self.reader = c_reader(
+            self.al(), self.opts.target,
+            if (self.opts.cache_dir.len != 0) self.opts.cache_dir
+                else fmt.alloc_print(self.al(), $"{self.opts.out_dir}/cache")
+        );
         return self.prepare() and self.load_and_check();
     }
 
@@ -225,7 +238,8 @@ pub const Builder = struct {
         defer live.lap(3);
         const al = self.al();
         if (self.opts.objects_to.len != 0) return .{ .ok = copy_objects(al, self.objs.items, self.opts.objects_to) };
-        if (self.opts.compile_only or self.opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, self.remarks.list.items) };
+        if (self.opts.compile_only or self.opts.dump_ir)
+            return .{ .ok = true, .remarks = sorted_remarks(a, self.remarks.list.items) };
         if (self.opts.target.is_gpu()) return self.gpu_output(a);
         if (self.opts.patch.len != 0) {
             var pr = link_patch(a, al, self.tc, self.objs.items, self.opts, self.ext());
@@ -304,7 +318,23 @@ pub const Builder = struct {
         self.tt_ok = true;
         // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查）
         if (p.tests) for u in p.units.items { self.mine.push(al, !u.lazy); }
-        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .hot = opts.hot, .counters = opts.coverage or opts.pgo_gen, .nocrt = p.nocrt, .target = opts.target, .cpu = self.cpu } };
+        self.w = World{
+            .a = al,
+            .prog = p,
+            .types = &self.tt,
+            .opts = .{
+                .tests = p.tests,
+                .release = opts.release,
+                .test_modules = self.mine.items,
+                .sanitize = opts.sanitize,
+                .profile = opts.profile,
+                .hot = opts.hot,
+                .counters = opts.coverage or opts.pgo_gen,
+                .nocrt = p.nocrt,
+                .target = opts.target,
+                .cpu = self.cpu
+            }
+        };
         // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块
         if (!opts.target.is_gpu()) self.w.opts.gpu_build = .{ .ctx = self, .f = gpu_module_hook };
         const w = &self.w;
@@ -375,7 +405,12 @@ pub const Builder = struct {
         // 热重载：入口模块的 on_reload 由运行时的热重载线程按名字找、调：没人调也要外部可见
         if (opts.hot) for f in w.functions.items {
             if (f.unit == 0 and f.display == "on_reload" and f.body != null) {
-                if (f.ty == null or f.ty.!.data.function.params.len != 0 or f.ty.!.data.function.ret.data != .void_ or f.variadic or f.naked or f.comptime_only) {
+                if (f.ty == null
+                        or f.ty.!.data.function.params.len != 0
+                        or f.ty.!.data.function.ret.data != .void_
+                        or f.variadic
+                        or f.naked
+                        or f.comptime_only) {
                     io.eprintln("error: --hot requires 'fn on_reload() void'");
                     return false;
                 }
@@ -385,14 +420,25 @@ pub const Builder = struct {
         };
         // LLVM 的 release 档交给 lld 做 ThinLTO：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
         // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
-        self.thin = opts.release and !opts.target.is_wasm() and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
+        self.thin = opts.release
+            and !opts.target.is_wasm()
+            and opts.sanitize == 0
+            and !opts.coverage
+            and !opts.hot
+            and !opts.remarks
+            and !opts.o2_again
+            and !opts.dump_ir
+            and !opts.target.is_gpu();
         // 插桩的（消毒器、覆盖率）和不插桩的分开放
         const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
         // 交叉编译的（目标不是宿主）目录名前面加目标的短名字：aarch64-linux-debug
         // 选了 --cpu 的再加上档的名字：x86-64-v4-release
         const plat_t = if (opts.target.eql(platform.host)) "" else fmt.alloc_print(al, $"{opts.target.name()}-");
         self.plat = if (opts.cpu.len == 0) plat_t else fmt.alloc_print(al, $"{plat_t}{self.cpu.name}-");
-        self.kind = fmt.alloc_print(al, $"{self.plat}{if (opts.release) "release" else "debug"}{if (opts.release and opts.checks) "_checks" else ""}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.pgo_gen) "_pgo" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}");
+        self.kind = fmt.alloc_print(
+            al,
+            $"{self.plat}{if (opts.release) "release" else "debug"}{if (opts.release and opts.checks) "_checks" else ""}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.pgo_gen) "_pgo" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}"
+        );
         self.suffix = if (opts.benches) "_bench" else if (opts.tests) "_test" else if (self.fuzzing) "_fuzz" else "";
         // --coverage：插计数的是用户自己的包里的模块（不是 std、下载的包、C 头文件翻成的）；计数写进 <out>/coverage/<名字>.profraw
         if (opts.coverage) self.cov = coverage_setup(al, p, opts.out_dir, self.suffix);
@@ -402,11 +448,26 @@ pub const Builder = struct {
         // PGO：插桩的 profraw 写在 <out>/pgo；--pgo-use 先合并成一份 .profdata，它的内容进缓存的 salt（整个程序复用的那条快路也看它；
         // 每个模块的键按用过数据的 IR 算，本来就跟着变）
         self.pgo = Pgo{
-            .raw = if (opts.pgo_gen) c.dupe_z(al, cov_path(al, fmt.alloc_print(al, $"{opts.out_dir}/pgo/{p.units.items[0].prefix}{self.suffix}-%p.profraw"))).ptr else "",
+            .raw = if (opts.pgo_gen) c.dupe_z(
+                al,
+                cov_path(
+                    al, fmt.alloc_print(al, $"{opts.out_dir}/pgo/{p.units.items[0].prefix}{self.suffix}-%p.profraw")
+                )
+            ).ptr
+                else "",
             .data = if (opts.pgo_use.len != 0) (pgo_profile(self.a, al, opts.pgo_use) ?? return false) else "",
         };
-        const pgo_salt = if (c.span(self.pgo.data).len == 0) "" else fmt.alloc_print(al, $"/pgo:{hash.rapidhash(io.read_file(io.blocking(), al, c.span(self.pgo.data)) catch "", 0)}");
-        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"), .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}/{toolchain_stamp(al)}{pgo_salt}") };
+        const pgo_salt = if (c.span(self.pgo.data).len == 0) ""
+            else fmt.alloc_print(
+                al, $"/pgo:{hash.rapidhash(io.read_file(io.blocking(), al, c.span(self.pgo.data)) catch "", 0)}"
+            );
+        self.cache = Cache{
+            .dir = fmt.alloc_print(al, $"{self.cache_root}/obj"),
+            .salt = fmt.alloc_print(
+                al,
+                $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}/{toolchain_stamp(al)}{pgo_salt}"
+            )
+        };
         io.blocking().make_path(self.cache.dir) catch {};
         // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
         self.remarks = RemarkList{ .a = al };
@@ -426,25 +487,52 @@ pub const Builder = struct {
     fn generate(self: *Builder) bool {
         const al = self.al();
         const opts = self.opts;
-        self.plain = !opts.emit_llvm and opts.on_module == null and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.coverage and
-            opts.patch.len == 0 and opts.objects_to.len == 0 and !(opts.release and self.w.vectorize_required.items.len != 0);
+        self.plain = !opts.emit_llvm
+            and opts.on_module == null
+            and !opts.remarks
+            and !opts.o2_again
+            and !opts.dump_ir
+            and !opts.coverage and
+            opts.patch.len == 0
+            and opts.objects_to.len == 0
+            and !(opts.release and self.w.vectorize_required.items.len != 0);
         self.fp_path = fmt.alloc_print(al, $"{self.obj_dir}/objects.fp");
         // 同一热会话的选项固定。启动版和补丁共用输入指纹，磁盘上的目标缓存仍按构建档隔离。
-        const salt: []const u8 = if (opts.hot and opts.on_module != null) c.span(opts.target.triple()) else self.cache.salt;
+        const salt: []const u8 = if (opts.hot and opts.on_module != null) c.span(opts.target.triple())
+            else self.cache.salt;
         self.fp = program_fingerprint(al, &self.p, &self.w, salt, self.cpu.name, opts.fuzz ?? "");
         if (opts.on_module) |hook| {
             if (hook.before_emit) |inspect| {
-                const reusable = !opts.emit_llvm and !opts.coverage and !opts.remarks and !opts.pgo_gen and opts.pgo_use.len == 0;
+                const reusable = !opts.emit_llvm
+                    and !opts.coverage
+                    and !opts.remarks
+                    and !opts.pgo_gen
+                    and opts.pgo_use.len == 0;
                 if (!inspect(hook.ctx, &self.w, if (reusable) self.fp else "")) return opts.patch.len != 0;
             }
         }
         if (self.live) live.stale_units(self);
         self.reused = self.plain and self.made.len == 0 and reuse_objects(al, self.fp_path, self.fp, &self.objs);
         if (self.reused) {
-            if (self.live and self.objs.items.len == self.p.units.items.len) live.remember(self, as_optional(al, self.objs.items));
+            if (self.live and self.objs.items.len == self.p.units.items.len)
+                live.remember(self, as_optional(al, self.objs.items));
             return true;
         }
-        var work = Work{ .a = self.a, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .made = self.made, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr };
+        var work = Work{
+            .a = self.a,
+            .w = &self.w,
+            .opts,
+            .cpu = self.cpu,
+            .thin = self.thin,
+            .fuzz_target = self.fuzz_target,
+            .cov = &self.cov,
+            .pgo = self.pgo,
+            .obj_dir = self.obj_dir,
+            .cache = self.cache,
+            .made = self.made,
+            .remarks = if (opts.remarks) &self.remarks else null,
+            .tr = self.tr
+        };
         defer {
         }
         if (!compile_all(&work, &self.objs, al, self)) return false;
@@ -477,8 +565,13 @@ pub const Builder = struct {
     fn wgsl_output(self: *Builder) Result {
         const al = self.al();
         const opts = self.opts;
-        const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
-        const path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out_dir}/bin/wgsl-webgpu-{if (opts.release) "release" else "debug"}/{self.p.units.items[0].prefix}{opts.target.exe_suffix()}");
+        const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir
+            else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
+        const path = if (opts.output.len != 0) opts.output
+            else fmt.alloc_print(
+                al,
+                $"{out_dir}/bin/wgsl-webgpu-{if (opts.release) "release" else "debug"}/{self.p.units.items[0].prefix}{opts.target.exe_suffix()}"
+            );
         io.blocking().make_path(io.path.parent(path)) catch {};
         const r = wgsl.emit(self.a, &self.w);
         if (r.errors.len != 0) {
@@ -495,8 +588,12 @@ pub const Builder = struct {
     fn gpu_output(self: *Builder, a: mem.Allocator) Result {
         const al = self.al();
         const opts = self.opts;
-        const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
-        const spv = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out_dir}/bin/{self.kind}/{self.p.units.items[0].prefix}{self.suffix}{opts.target.exe_suffix()}"); // .spv、.hsaco
+        const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir
+            else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
+        const spv = if (opts.output.len != 0) opts.output
+            else fmt.alloc_print(
+                al, $"{out_dir}/bin/{self.kind}/{self.p.units.items[0].prefix}{self.suffix}{opts.target.exe_suffix()}"
+            ); // .spv、.hsaco
         if (self.llvm_lib == null) { // 目标文件是上次的（没载 LLVM）
             self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
                 io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
@@ -517,7 +614,8 @@ pub const Builder = struct {
         self.tr.begin(al, "C sources", "");
         const name = self.p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名）
         // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
-        const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
+        const out = if (is_absolute(opts.out_dir)) opts.out_dir
+            else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
         var link_args: RawList([]const u8) = .{};
         defer link_args.deinit(al);
         if (!c_side(al, self.tc, &self.p, &self.w, opts, out, self.obj_dir, &self.objs, &link_args)) return .failed;
@@ -532,21 +630,28 @@ pub const Builder = struct {
                 return .failed;
             }
             const script = fmt.alloc_print(al, $"{self.obj_dir}/link.ld");
-            io.write_file(io.blocking(), script, bare.linker_script(al, opts.target, self.p.memory.items, self.p.interrupts.items)) catch {
+            io.write_file(
+                io.blocking(), script, bare.linker_script(al, opts.target, self.p.memory.items, self.p.interrupts.items)
+            ) catch {
                 io.eprintln($"error: can't write {script}");
                 return .failed;
             };
             bare.link_flags(al, script, self.cpu.flag, &link_args);
         }
         if (san_flag(opts.sanitize)) |f| link_args.push(al, f); // clang 驱动链上消毒器的运行时
-        if (opts.profile and !profiler_objects(al, self.tc, opts.target, self.cpu, self.tracy_dir(), &self.objs, &link_args)) return .failed; // Tracy 的客户端
+        if (opts.profile
+                and !profiler_objects(al, self.tc, opts.target, self.cpu, self.tracy_dir(), &self.objs, &link_args))
+            return .failed; // Tracy 的客户端
         if (self.fuzzing) fuzz.link_args(al, self.tc, &link_args); // ……和 libFuzzer（它带 main）
         if (opts.coverage) link_args.push(al, "-fprofile-instr-generate"); // ……和覆盖率的 profile 运行时
         if (opts.pgo_gen) link_args.push(al, "-fprofile-generate"); // PGO 的计数也是 profile 运行时写
-        const exe_path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out}/bin/{self.kind}/{name}{self.suffix}{opts.target.exe_suffix()}");
+        const exe_path = if (opts.output.len != 0) opts.output
+            else fmt.alloc_print(al, $"{out}/bin/{self.kind}/{name}{self.suffix}{opts.target.exe_suffix()}");
         if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
             if (opts.target.is_windows()) {
-                link_args.append_slice(al, &.{ "-Wl,--export-all-symbols", fmt.alloc_print(al, $"-Wl,--out-implib={exe_path}.a") });
+                link_args.append_slice(al, &.{
+                    "-Wl,--export-all-symbols", fmt.alloc_print(al, $"-Wl,--out-implib={exe_path}.a")
+                });
             } else {
                 link_args.push(al, "-rdynamic");
             }
@@ -556,7 +661,10 @@ pub const Builder = struct {
         const lto_dir = fmt.alloc_print(al, $"{self.cache_root}/lto/{hash.rapidhash(toolchain_stamp(al), 0):x}");
         if (self.thin and opts.target.os == .macos) { // LTO 出的目标文件要留在盘上：调试信息在它们里面，dsymutil 按可执行文件记的路径去收；不给目录时 lld 只放在内存里
             const objs_dir = fmt.alloc_print(al, $"{self.cache_root}/lto-objects/{hash.rapidhash(exe_path, 0):x}");
-            link_args.append_slice(al, &.{ fmt.alloc_print(al, $"-Wl,-cache_path_lto,{lto_dir}"), fmt.alloc_print(al, $"-Wl,-object_path_lto,{objs_dir}") });
+            link_args.append_slice(al, &.{
+                fmt.alloc_print(al, $"-Wl,-cache_path_lto,{lto_dir}"),
+                fmt.alloc_print(al, $"-Wl,-object_path_lto,{objs_dir}")
+            });
         } else if (self.thin) {
             link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={lto_dir}"));
         }
@@ -597,17 +705,30 @@ pub const Builder = struct {
             // 明说留着（TLS 目录在 bs_tls_directory 的汇编里）
             // 程序自己调的 C 库函数（extern fn strcmp 这些、f80 的数学函数）最后按需从 UCRT 的导入库、mingw 的 libmingwex 找：
             // 不调的程序不导入它们（std 不调）
-            if (self.p.nocrt and opts.target.is_windows()) link_args.append_slice(al, &.{ "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex", "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen", "-Wl,--undefined=wcslen" });
+            if (self.p.nocrt and opts.target.is_windows())
+                link_args.append_slice(al, &.{
+                    "-nostdlib", "-lkernel32", "-lntdll", "-ladvapi32", "-luser32", "-lucrt", "-lmingwex",
+                    "-Wl,--undefined=__main", "-Wl,--undefined=bs_tls_directory", "-Wl,--undefined=strlen",
+                    "-Wl,--undefined=wcslen"
+                });
             // Linux：静态链接，入口是 std/crt/start/start.linux.bsl 的 _start，C 库的那几样是 std/crt/linux/ 给的
-            if (self.p.nocrt and !opts.target.is_windows()) link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
+            if (self.p.nocrt and !opts.target.is_windows())
+                link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
             if (self.live and self.inputs == null) self.inputs = .{ .a = self.a };
             var scratch = mem.Arena.init(self.a); // 自己的链接器一次要几十到上百 MB：不从 al 分（常驻时它一直不放）
             defer scratch.deinit();
-            linked = switch (own_link(scratch.allocator(), self.tc, how, self.objs.items, exe, if (self.inputs) |*x| x else null)) {
+            linked = switch (own_link(
+                scratch.allocator(), self.tc, how, self.objs.items, exe, if (self.inputs) |*x| x else null
+            )) {
                 .linked => true,
                 .failed => false,
-                .fallback => if (how == .wasm) link_wasm(al, self.tc, opts.target, self.objs.items, exe, self.obj_dir, self.p.nocrt)
-                    else link(al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(), self.p.nocrt),
+                .fallback => if (how == .wasm) link_wasm(
+                    al, self.tc, opts.target, self.objs.items, exe, self.obj_dir, self.p.nocrt
+                )
+                    else link(
+                        al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(),
+                        self.p.nocrt
+                    ),
             };
             self.tr.end();
             if (linked) remember_link(al, exe, stamp);
@@ -634,7 +755,11 @@ pub const Builder = struct {
 
     // 链好的程序和要交回去的（模糊测试的块、热重载、覆盖率），从 a 分配
     fn result(self: *Builder, a: mem.Allocator) Result {
-        var r = Result{ .ok = true, .exe = mem.dupe(a, u8, self.exe), .remarks = sorted_remarks(a, self.remarks.list.items) };
+        var r = Result{
+            .ok = true,
+            .exe = mem.dupe(a, u8, self.exe),
+            .remarks = sorted_remarks(a, self.remarks.list.items)
+        };
         if (self.fuzz_target) |f| {
             const t = f.test_decl.!;
             r.fuzz_name = mem.dupe(a, u8, t.name);
@@ -720,7 +845,10 @@ fn sorted_error_names(a: mem.Allocator, w: *const World) []const u8 {
 }
 
 // 热重载的补丁：这次改了的函数（钩子留下来的模块）链成 DLL / .so；没有改了的函数时不出补丁（exe 是空的）
-fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, opts: Options, ext: ?*const emit.Ext) Result {
+fn link_patch(
+    a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, opts: Options,
+    ext: ?*const emit.Ext
+) Result {
     if (objs.len == 0) return .{ .ok = true };
     var extra = List([]const u8).init(al);
     defer extra.deinit();
@@ -758,7 +886,9 @@ pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
     defer l.api.dispose_message(name);
     const feats = l.api.get_host_cpu_features().!;
     defer l.api.dispose_message(feats);
-    const n = platform.host_cpu(opts.target, mem.dupe(heap.gpa(), u8, c.span(name)), mem.dupe(heap.gpa(), u8, c.span(feats)));
+    const n = platform.host_cpu(
+        opts.target, mem.dupe(heap.gpa(), u8, c.span(name)), mem.dupe(heap.gpa(), u8, c.span(feats))
+    );
     native_cpu = n;
     return n;
 }
@@ -812,7 +942,11 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     try #expect(r.ok);
     // 第二级：编、跑 run/concat（编译期拼字符串、数组）；它找 libLLVM 照 BASALT_LIB（basalt 跑测试前设好，子进程照样有）
     const case = io.path.join(al, root, "tests/cases/run/concat.bsl");
-    var res = try process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe });
+    var res = try process.run(io.blocking(), al, .{
+        .argv = &.{ r.exe, "run", case },
+        .stdout = .pipe,
+        .stderr = .pipe
+    });
     defer res.deinit(al);
     if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
     try #expect(res.code == 0);
@@ -829,7 +963,9 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
     defer tmp.deinit();
     const main_path = tmp.file(al, "main.bsl");
     const msg = tmp.file(al, "msg.txt");
-    try io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n");
+    try io.write_file(
+        io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n"
+    );
     const opts = Options{ .out_dir = tmp.file(al, "out"), .quiet = true };
     for text in ([_][]const u8{ "one", "two" }) {
         try io.write_file(io.blocking(), msg, text);
@@ -851,7 +987,10 @@ test "构建：LLVM 报的错（内联汇编写错了）算这个模块的错，
     var tmp = try io.TempDir.create(a, "basalt-asm-error-test");
     defer tmp.deinit();
     const main_path = tmp.file(al, "main.bsl");
-    try io.write_file(io.blocking(), main_path, "@naked\nfn bad() noreturn {\n    #asm(\"not_an_instruction\");\n}\n\npub fn main() void {\n    const f: *fn () noreturn = bad;\n    _ = f;\n}\n");
+    try io.write_file(
+        io.blocking(), main_path,
+        "@naked\nfn bad() noreturn {\n    #asm(\"not_an_instruction\");\n}\n\npub fn main() void {\n    const f: *fn () noreturn = bad;\n    _ = f;\n}\n"
+    );
     const r = build(a, main_path, .{ .out_dir = tmp.file(al, "out"), .quiet = true });
     defer free_result(a, r);
     try #expect(!r.ok);

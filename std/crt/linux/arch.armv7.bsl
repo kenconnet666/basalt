@@ -6,7 +6,15 @@
 pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
     return #asm("svc #0", .{
         .out = .{ "={r0}", isize },
-        .in = .{ .{ "{r7}", n }, .{ "{r0}", a }, .{ "{r1}", b }, .{ "{r2}", c }, .{ "{r3}", d }, .{ "{r4}", e }, .{ "{r5}", f } },
+        .in = .{
+            .{ "{r7}", n },
+            .{ "{r0}", a },
+            .{ "{r1}", b },
+            .{ "{r2}", c },
+            .{ "{r3}", d },
+            .{ "{r4}", e },
+            .{ "{r5}", f }
+        },
         .clobber = .{"memory"},
     });
 }

@@ -43,9 +43,13 @@ fn thread_teb(h: isize) u64 {
 extern fn GetSystemInfo(si: [*]u8) void;
 extern fn GetSystemTimeAsFileTime(ft: *u64) void;
 extern fn CloseHandle(h: isize) i32;
-extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
+extern fn CreateFileW(
+    name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque
+) isize;
 extern fn WriteFile(h: isize, buf: [*]const u8, n: u32, written: *u32, ov: ?*anyopaque) i32;
-extern fn CreateThread(attr: ?*anyopaque, stack: usize, start: *fn (?*anyopaque) u32, param: ?*anyopaque, flags: u32, id: ?*u32) isize;
+extern fn CreateThread(
+    attr: ?*anyopaque, stack: usize, start: *fn (?*anyopaque) u32, param: ?*anyopaque, flags: u32, id: ?*u32
+) isize;
 extern fn WaitForSingleObject(h: isize, ms: u32) u32;
 extern fn SetUnhandledExceptionFilter(f: *fn (usize) i32) ?*fn (usize) i32;
 
@@ -192,7 +196,15 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
         const np = #min(rd32(rec, 24), 15) as usize;
         const params = mem.alloc(a, u64, np);
         for k in [0..np) { params[k] = rd64(rec, 32 + 8 * k); }
-        d.exception = .{ .thread_id = fault_tid, .code = rd32(rec, 0), .flags = rd32(rec, 4), .record = rd64(rec, 8), .address = rd64(rec, 16), .params, .context = ctx };
+        d.exception = .{
+            .thread_id = fault_tid,
+            .code = rd32(rec, 0),
+            .flags = rd32(rec, 4),
+            .record = rd64(rec, 8),
+            .address = rd64(rec, 16),
+            .params,
+            .context = ctx
+        };
     }
     // 线程
     const snap = CreateToolhelp32Snapshot(0x4, 0); // TH32CS_SNAPTHREAD

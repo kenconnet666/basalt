@@ -24,7 +24,14 @@ const Type = types.Type;
 
 // 分类的上下文（不碰 LLVM）：结果放在 names 的分配器里，还没做的情形记进 Emitter.unsupported
 pub fn cx(e: *Emitter) cconv.Cx {
-    return .{ .a = e.a, .keep = e.names.allocator(), .platform = e.opts.platform, .cpu = e.opts.cpu, .ctx = e, .on_todo = on_todo };
+    return .{
+        .a = e.a,
+        .keep = e.names.allocator(),
+        .platform = e.opts.platform,
+        .cpu = e.opts.cpu,
+        .ctx = e,
+        .on_todo = on_todo
+    };
 }
 
 fn on_todo(ctx: *anyopaque, what: []const u8) void {
@@ -134,7 +141,14 @@ fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) 
     }
     const rt = if (ret.kind == .direct or ret.kind == .extend) to_llvm(e, ret.coerce.!) else e.void_t();
     _ = ft;
-    return .{ .ret, .args, .fty = e.api.function_type(rt, params.items.ptr, params.items.len as u32, if (variadic) 1 else 0), .sret, .first, .count };
+    return .{
+        .ret,
+        .args,
+        .fty = e.api.function_type(rt, params.items.ptr, params.items.len as u32, if (variadic) 1 else 0),
+        .sret,
+        .first,
+        .count
+    };
 }
 
 // 函数的声明或者调用（call）上标传法的属性：sret / byval（带类型和对齐）、signext / zeroext
@@ -170,7 +184,9 @@ fn add(e: *Emitter, f: *llvm.Value, call: bool, k: u32, at: *llvm.Attribute) voi
 // ---------------------------------------------------------------- 生成
 
 // 内存里的值（addr，类型 t）按 coerce 的样子取出来（同 clang 的 CreateCoercedLoad）：coerce 比它大时经一块临时内存；拆开的一个一个取
-fn c_load(e: *Emitter, c: Coerce, flatten: bool, padded: bool, addr0: *llvm.Value, t: *Type, out: *RawList(?*llvm.Value)) void {
+fn c_load(
+    e: *Emitter, c: Coerce, flatten: bool, padded: bool, addr0: *llvm.Value, t: *Type, out: *RawList(?*llvm.Value)
+) void {
     const api = e.api;
     const ct = to_llvm(e, c);
     var addr = addr0;
@@ -186,7 +202,13 @@ fn c_load(e: *Emitter, c: Coerce, flatten: bool, padded: bool, addr0: *llvm.Valu
     if (flatten) {
         for part, j in pieces(c), [0..) {
             if (is_padding(padded, part)) continue;
-            out.push(e.a, e.ld(part_llvm(e, part), api.build_struct_gep2(e.b, ct, addr, j as u32, ""), common_align(al, api.offset_of_element(e.dl, ct, j as u32))));
+            out.push(
+                e.a,
+                e.ld(
+                    part_llvm(e, part), api.build_struct_gep2(e.b, ct, addr, j as u32, ""),
+                    common_align(al, api.offset_of_element(e.dl, ct, j as u32))
+                )
+            );
         }
     } else {
         out.push(e.a, e.ld(ct, addr, al)); // 经 emit.ld：软 bf16 的目标上的 bf16 按 i16 读
@@ -194,7 +216,9 @@ fn c_load(e: *Emitter, c: Coerce, flatten: bool, padded: bool, addr0: *llvm.Valu
 }
 
 // 反过来：按 coerce 传进来 / 返回来的值放进内存（addr，类型 t）
-fn c_store(e: *Emitter, c: Coerce, flatten: bool, padded: bool, vals: []const ?*llvm.Value, addr: *llvm.Value, t: *Type) void {
+fn c_store(
+    e: *Emitter, c: Coerce, flatten: bool, padded: bool, vals: []const ?*llvm.Value, addr: *llvm.Value, t: *Type
+) void {
     const api = e.api;
     const ct = to_llvm(e, c);
     const size = size_of(e, t);
@@ -240,7 +264,9 @@ fn c_temp(e: *Emitter, ct: *llvm.Type) *llvm.Value {
 }
 
 // 按 C 的约定调：实参是算好的值（变参的部分按 C 的默认提升做好了，直接传）
-pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Value, input: []const Val, dst: ?*llvm.Value) Val {
+pub fn c_call(
+    e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Value, input: []const Val, dst: ?*llvm.Value
+) Val {
     const api = e.api;
     const ret_type = ft.ret;
     var args = List(?*llvm.Value).init(e.a);
@@ -312,7 +338,8 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     // 同一个模块里先按外部的声明过同名的（std 的嵌入式包导出 bs_panic，同一个模块里的检查也调它，emit.Emitter.runtime 先声明了）：
     // 原型一样就在那个声明上定义，不另加一个（LLVM 会改名成 bs_panic.1，声明的那个就链不上了）
     const old = api.get_named_function(e.m, e.z(name));
-    const cf = if (old != null and api.is_declaration(old) != 0 and api.global_get_value_type(old) == l.fty) old else api.add_function(e.m, e.z(name), l.fty);
+    const cf = if (old != null and api.is_declaration(old) != 0 and api.global_get_value_type(old) == l.fty) old
+        else api.add_function(e.m, e.z(name), l.fty);
     e.common_attrs(cf);
     // @inline(.never) 的 C 入口也要保留。跨模块优化不能消去转接帧，否则 debug 和 release 的调用栈深度不同。
     if (!internal and f.inline_never) e.fn_attr(cf, "noinline");
@@ -370,7 +397,11 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     } else {
         if (ret_slot == null) { // 结果是标量 / 成对的：先放进内存
             ret_slot = if (l.sret) api.get_param(cf, 0) else e.new_slot(rt, "ret");
-            const v: Val = if (e.cat(rt) == .pair) .{ .a = api.build_extract_value(e.b, call, 0, ""), .b = api.build_extract_value(e.b, call, 1, "") } else .{ .a = call };
+            const v: Val = if (e.cat(rt) == .pair) .{
+                .a = api.build_extract_value(e.b, call, 0, ""),
+                .b = api.build_extract_value(e.b, call, 1, "")
+            }
+                else .{ .a = call };
             e.store(ret_slot.!, rt, v);
         }
         if (l.sret) {

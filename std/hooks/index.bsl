@@ -222,7 +222,14 @@ export fn bs_io_current() io.Io {
 
 // 打开：flags 是 1 读、2 写、4 没有就建、8 打开时清空、16 写都接在末尾
 export fn bs_io_open(fs: io.Io, path: [*:0]const u8, flags: u32) i64 {
-    const f = fs.open(c.span(path), .{ .read = flags & 1 != 0, .write = flags & 2 != 0, .create = flags & 4 != 0, .truncate = flags & 8 != 0, .append = flags & 16 != 0 }) catch |e| return -(#error_code(e) as i64);
+    const f = fs.open(c.span(path), .{
+        .read = flags & 1 != 0,
+        .write = flags & 2 != 0,
+        .create = flags & 4 != 0,
+        .truncate = flags & 8 != 0,
+        .append = flags & 16 != 0
+    })
+        catch |e| return -(#error_code(e) as i64);
     return f.handle;
 }
 
@@ -301,7 +308,9 @@ export fn bs_tasks_wait(h: ?*anyopaque) void {
 }
 
 // 把 [0, n) 切成至少 grain 个一块并行跑 f(ctx, start, end)；全部做完才返回
-export fn bs_tasks_parallel_for(pool: *anyopaque, n: usize, grain: usize, f: *fn (?*anyopaque, usize, usize) void, ctx: ?*anyopaque) void {
+export fn bs_tasks_parallel_for(
+    pool: *anyopaque, n: usize, grain: usize, f: *fn (?*anyopaque, usize, usize) void, ctx: ?*anyopaque
+) void {
     tasks.parallel_for(pool as *tasks.Pool, n, .{ .min_range = #max(grain, 1) }, |r| => f(ctx, r.start, r.end));
 }
 

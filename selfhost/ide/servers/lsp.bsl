@@ -67,7 +67,8 @@ const TraceFile = struct {
             old.deinit();
         } else |_| {}
         const path = fmt.alloc_print(al, $"{dir}/{time.Instant.now().ns}.log");
-        const f = io.blocking().open(path, .{ .write = true, .read = false, .create = true, .truncate = true }) catch return .{};
+        const f = io.blocking()
+            .open(path, .{ .write = true, .read = false, .create = true, .truncate = true }) catch return .{};
         return .{ .file = f };
     }
 
@@ -211,7 +212,9 @@ pub const Server = struct {
         return .{
             .semantic_tokens_provider = .{ .semantic_tokens_options = .{ .legend, .full = .{ .boolean = true } } },
             .signature_help_provider = .{ .trigger_characters = &.{ "(", "," }, .retrigger_characters = &.{","} },
-            .code_action_provider = .{ .code_action_options = .{ .code_action_kinds = &.{ "quickfix", "refactor.extract", "refactor.rewrite", "source.organizeImports" } } },
+            .code_action_provider = .{ .code_action_options = .{ .code_action_kinds = &.{
+                "quickfix", "refactor.extract", "refactor.rewrite", "source.organizeImports"
+            } } },
             .rename_provider = .{ .rename_options = .{ .prepare_provider = true } },
             .inlay_hint_provider = .{ .boolean = true },
             .hover_provider = .{ .boolean = true },
@@ -238,7 +241,8 @@ pub const Server = struct {
             if (self.watch) srv.call_detached("client/registerCapability", watch_registration) catch {};
         } else if (m == "textDocument/didOpen") {
             const id = msg.params(UriOnly) catch return;
-            if (!self.reuse_on_open(srv, msg.a, id.text_document.uri)) self.open_fresh(srv, msg.a, id.text_document.uri);
+            if (!self.reuse_on_open(srv, msg.a, id.text_document.uri))
+                self.open_fresh(srv, msg.a, id.text_document.uri);
             self.want_remarks(srv, msg.a, id.text_document.uri);
         } else if (m == "textDocument/didChange") {
             const id = msg.params(UriOnly) catch return;
@@ -326,7 +330,8 @@ pub const Server = struct {
                 return;
             }
             const at = e.an.offset(unit, p.item.selection_range.start, enc);
-            if (m == "callHierarchy/incomingCalls") req.reply(queries.incoming_calls(e.an, a, unit, at, enc)) catch {} else req.reply(queries.outgoing_calls(e.an, a, unit, at, enc)) catch {};
+            if (m == "callHierarchy/incomingCalls") req.reply(queries.incoming_calls(e.an, a, unit, at, enc)) catch {}
+            else req.reply(queries.outgoing_calls(e.an, a, unit, at, enc)) catch {};
             self.release(e);
             return;
         }
@@ -349,7 +354,8 @@ pub const Server = struct {
         if (m == "textDocument/hover" or m == "textDocument/definition") {
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             const at = an.offset(unit, p.position, enc);
-            if (m == "textDocument/hover") req.reply(queries.hover(an, a, unit, at, enc)) catch {} else req.reply(queries.definition(an, a, unit, at, enc)) catch {};
+            if (m == "textDocument/hover") req.reply(queries.hover(an, a, unit, at, enc)) catch {}
+            else req.reply(queries.definition(an, a, unit, at, enc)) catch {};
         } else if (m == "textDocument/references") {
             const p = req.params_or_fail(lsp.protocol.ReferenceParams) ?? return;
             const at = an.offset(unit, p.position, enc);
@@ -367,7 +373,9 @@ pub const Server = struct {
             req.reply(structure.selection_ranges(an, a, unit, offs, enc)) catch {};
         } else if (m == "textDocument/documentLink") {
             req.reply(structure.document_links(an, a, unit, enc)) catch {};
-        } else if (m == "textDocument/documentHighlight" or m == "textDocument/typeDefinition" or m == "textDocument/prepareCallHierarchy") {
+        } else if (m == "textDocument/documentHighlight"
+                or m == "textDocument/typeDefinition"
+                or m == "textDocument/prepareCallHierarchy") {
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             const at = an.offset(unit, p.position, enc);
             if (m == "textDocument/documentHighlight") {
@@ -379,20 +387,29 @@ pub const Server = struct {
             }
         } else if (m == "textDocument/inlineValue") {
             const p = req.params_or_fail(lsp.protocol.InlineValueParams) ?? return;
-            req.reply(queries.inline_values(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), an.offset(unit, p.context.stopped_location.start, enc), enc)) catch {};
+            req.reply(queries.inline_values(
+                an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc),
+                an.offset(unit, p.context.stopped_location.start, enc), enc
+            )) catch {};
         } else if (m == "textDocument/semanticTokens/full") {
             req.reply(queries.semantic_tokens(an, a, unit, enc)) catch {};
         } else if (m == "textDocument/inlayHint") {
             const p = req.params_or_fail(lsp.protocol.InlayHintParams) ?? return;
-            req.reply(queries.inlay_hints(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
+            req.reply(queries.inlay_hints(
+                an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc
+            )) catch {};
         } else if (m == "textDocument/codeAction") {
             const p = req.params_or_fail(lsp.protocol.CodeActionParams) ?? return;
-            req.reply(queries.code_actions(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
+            req.reply(queries.code_actions(
+                an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc
+            )) catch {};
         } else if (m == "textDocument/signatureHelp") { // 按文档现在的文字找调用（可能比分析新）
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             const doc = srv.docs.get(a, id.text_document.uri);
             const text = if (doc) |d| d.text else an.text_of(unit);
-            req.reply(queries.signature_help(an, a, unit, text.bytes, text.offset_of(p.position, enc) as u32, enc)) catch {};
+            req.reply(queries.signature_help(
+                an, a, unit, text.bytes, text.offset_of(p.position, enc) as u32, enc
+            )) catch {};
         } else if (m == "textDocument/prepareRename") {
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             switch (queries.prepare_rename(an, a, unit, an.offset(unit, p.position, enc), enc)) {
@@ -501,14 +518,16 @@ pub const Server = struct {
     // 后台的线程：先把改了的查完（等安静了一起查），再把增量改过的整个查一遍
     fn work(self: *Server) void {
         while (true) {
-            if (self.idle_ms == 0) self.wake.wait() else if (!self.wake.wait_timeout(.from_ms(self.idle_ms / 4 + 1))) self.drop_idle();
+            if (self.idle_ms == 0) self.wake.wait()
+            else if (!self.wake.wait_timeout(.from_ms(self.idle_ms / 4 + 1))) self.drop_idle();
             while (true) {
                 if (#atomic_load(&self.stopping, .acquire)) return;
                 if (self.wait_quiet()) |todo| {
                     var list = todo;
                     for uri in list.items {
                         var arena = mem.Arena.init(self.a);
-                        self.reanalyze(self.srv.!, arena.allocator(), uri, false) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+                        self.reanalyze(self.srv.!, arena.allocator(), uri, false)
+                            catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
                         mem.free(self.a, uri);
                         arena.deinit();
                     }
@@ -516,7 +535,8 @@ pub const Server = struct {
                     #atomic_store(&self.busy, 0, .release);
                 } else if (self.take_unverified()) |uri| { // 停手了：增量改过的整个查一遍
                     var arena = mem.Arena.init(self.a);
-                    self.reanalyze(self.srv.!, arena.allocator(), uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+                    self.reanalyze(self.srv.!, arena.allocator(), uri, true)
+                        catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
                     arena.deinit();
                     mem.free(self.a, uri);
                     #atomic_store(&self.busy, 0, .release);
@@ -575,7 +595,11 @@ pub const Server = struct {
         var g = self.queue_lock.lock(self.fs);
         defer g.deinit();
         if (self.remarks_due.items.len == 0) return null;
-        if (self.dirty.items.len != 0 or self.unverified.items.len != 0 or self.opening.items.len != 0 or #atomic_load(&self.busy, .acquire) != 0) return null;
+        if (self.dirty.items.len != 0
+                or self.unverified.items.len != 0
+                or self.opening.items.len != 0
+                or #atomic_load(&self.busy, .acquire) != 0)
+            return null;
         const since = time.Instant.now().ns -| #atomic_load(&self.last_change, .acquire);
         if (since < self.remarks_ms * 1000000) return null;
         #atomic_store(&self.remark_cancel, false, .release);
@@ -587,7 +611,14 @@ pub const Server = struct {
     pub fn settle(self: *Server) void {
         while (true) {
             var g = self.queue_lock.lock(self.fs);
-            if (self.dirty.items.len == 0 and self.unverified.items.len == 0 and self.remarks_due.items.len == 0 and #atomic_load(&self.busy, .acquire) == 0 and #atomic_load(&self.remark_busy, .acquire) == 0) { g.deinit(); return; };
+            if (self.dirty.items.len == 0
+                    and self.unverified.items.len == 0
+                    and self.remarks_due.items.len == 0
+                    and #atomic_load(&self.busy, .acquire) == 0
+                    and #atomic_load(&self.remark_busy, .acquire) == 0) {
+                g.deinit();
+                return;
+            };
             g.deinit();
             thread.sleep(time.Duration.from_ms(2));
         }
@@ -617,7 +648,9 @@ pub const Server = struct {
         self.opening.push(self.a, mem.dupe(self.a, u8, uri));
         g.deinit();
         _ = #atomic_rmw(&self.openers, .add, 1, .acq_rel);
-        var t = thread.spawn(self.a, .{ .name = "lsp-open" }, Server.open_work, .{ self, srv, mem.dupe(self.a, u8, uri) }) catch {
+        var t = thread.spawn(self.a, .{ .name = "lsp-open" }, Server.open_work, .{
+            self, srv, mem.dupe(self.a, u8, uri)
+        }) catch {
             _ = #atomic_rmw(&self.openers, .sub, 1, .acq_rel);
             self.done_opening(uri);
             self.reanalyze(srv, a, uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
@@ -640,7 +673,8 @@ pub const Server = struct {
             const now = #atomic_load(&self.analyzing, .acquire);
             if (now < seen and self.reuse_on_open(srv, a, uri)) return; // 有一份查完了：装着它就用
             seen = now;
-            if (now < self.parallel_max and #atomic_cmpxchg(&self.analyzing, now, now + 1, .acq_rel, .acquire) == null) break;
+            if (now < self.parallel_max and #atomic_cmpxchg(&self.analyzing, now, now + 1, .acq_rel, .acquire) == null)
+                break;
             thread.sleep(time.Duration.from_ms(5));
         }
         defer _ = #atomic_rmw(&self.analyzing, .sub, 1, .acq_rel);
@@ -804,7 +838,10 @@ pub const Server = struct {
     }
 
     // 文档改了：能在现有的分析上只重查变了的函数时就地改、发诊断，给 true；停手以后再在后台整个查一遍（unverified）
-    fn edit_in_place(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8, text: []const u8, version: i32) bool {
+    fn edit_in_place(
+        self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8, text: []const u8,
+        version: i32
+    ) bool {
         if (self.debounce_ms == 0) return false; // 没有后台的线程兜底
         const e = self.current(path) ?? return false;
         defer self.release_only(e);
@@ -880,7 +917,8 @@ pub const Server = struct {
         const found = analysis.remark_diagnostics(a, path, srv.docs.encoding, &self.remark_cancel);
         if (#atomic_load(&self.remark_cancel, .acquire)) return; // 又改了：上次的先留着，存盘时再收
         if (!srv.docs.contains(uri)) return; // 收的时候关掉了
-        self.diags.remarked(srv, a, path, found) catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
+        self.diags.remarked(srv, a, path, found)
+            catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
     }
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
@@ -910,7 +948,10 @@ pub const Server = struct {
 
     // 找引用：再看别的活着的分析（开着的文档的、留着的）里同一个声明的用处、合进来（跨包：在 std 里问，selfhost 里的用处在
     // 以 selfhost 为根的分析里），按位置去重。各分析借着查（retain / release），查的时候不拿表的锁
-    fn merge_references(self: *Server, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, found: []lsp.protocol.Location, enc: lsp.Encoding) []lsp.protocol.Location {
+    fn merge_references(
+        self: *Server, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, found: []lsp.protocol.Location,
+        enc: lsp.Encoding
+    ) []lsp.protocol.Location {
         const others = self.other_analyses(a, an);
         var out = List(lsp.protocol.Location).init(a);
         out.append_slice(found);
@@ -920,7 +961,12 @@ pub const Server = struct {
             x.lock.unlock_read();
             for l in there {
                 var dup = false;
-                for y in out.items { dup = dup or (y.uri == l.uri and y.range.start.line == l.range.start.line and y.range.start.character == l.range.start.character); }
+                for y in out.items {
+                    dup = dup
+                        or (y.uri == l.uri
+                            and y.range.start.line == l.range.start.line
+                            and y.range.start.character == l.range.start.character);
+                }
                 if (!dup) out.push(l);
             }
             x.release();
@@ -1062,7 +1108,10 @@ fn format_document(srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8) voi
         return;
     }
     const end = doc.text.position_of(doc.text.bytes.len, srv.docs.encoding);
-    const edits = [_]lsp.protocol.TextEdit{.{ .range = .{ .start = .{ .line = 0, .character = 0 }, .end }, .new_text = out }};
+    const edits = [_]lsp.protocol.TextEdit{.{
+        .range = .{ .start = .{ .line = 0, .character = 0 }, .end },
+        .new_text = out
+    }};
     req.reply(edits[0..]) catch {};
 }
 
@@ -1075,7 +1124,11 @@ const UriOnly = struct {
 };
 
 // 注册监视磁盘上的 .bsl 和包的清单（client/registerCapability 的参数；JSON 的形状同 lsp.protocol.RegistrationParams）
-const watch_registration = Registrations{ .registrations = &.{.{ .id = "basalt-watch", .method = "workspace/didChangeWatchedFiles", .register_options = .{ .watchers = &.{ .{ .glob_pattern = "**/*.bsl" }, .{ .glob_pattern = "**/package.jsonc" } } } }} };
+const watch_registration = Registrations{ .registrations = &.{.{
+    .id = "basalt-watch",
+    .method = "workspace/didChangeWatchedFiles",
+    .register_options = .{ .watchers = &.{ .{ .glob_pattern = "**/*.bsl" }, .{ .glob_pattern = "**/package.jsonc" } } }
+}} };
 
 const Registrations = struct {
     registrations: []const Registration,
@@ -1129,7 +1182,9 @@ const Diagnostics = struct {
     }
 
     // 一次分析的结果（分析里的每个文件都有）；tmp 是临时的分配器
-    fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics) !void {
+    fn analyzed(
+        self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics
+    ) !void {
         var g = self.lock.lock(self.fs);
         defer g.deinit();
         for f in files {
@@ -1138,7 +1193,10 @@ const Diagnostics = struct {
     }
 
     // 一个文档收到的优化备注（只有带备注的文件）：换掉它上次的
-    fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, files: []const analysis.FileDiagnostics) !void {
+    fn remarked(
+        self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8,
+        files: []const analysis.FileDiagnostics
+    ) !void {
         var g = self.lock.lock(self.fs);
         defer g.deinit();
         if (self.remark_files.remove_entry(doc)) |old| { // 上次涉及、这次没有的清掉
@@ -1178,7 +1236,9 @@ const Diagnostics = struct {
     }
 
     // 换掉 path 的一种诊断（Diagnostic[] 的 JSON），合起来发；两样都没了发一次空的、不再记（拿着锁调）
-    fn set(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, path: []const u8, kind: Kind, items: []const u8) !void {
+    fn set(
+        self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, path: []const u8, kind: Kind, items: []const u8
+    ) !void {
         const empty = items.len <= 2; // "[]"
         var f: *File = undefined;
         if (self.files.get(path)) |existing| f = existing else {
@@ -1199,7 +1259,10 @@ const Diagnostics = struct {
             try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } });
             return;
         }
-        try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = merge(tmp, f.found, f.remarks) } });
+        try srv.notify("textDocument/publishDiagnostics", Publish{
+            .uri,
+            .diagnostics = .{ .text = merge(tmp, f.found, f.remarks) }
+        });
     }
 
     fn free_file(self: *Diagnostics, f: *File) void {
@@ -1289,20 +1352,62 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{text}\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/semanticTokens/full\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":9,\"character\":0}}}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/signatureHelp\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":4,\"character\":15}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/prepareRename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"reply\"}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":14,\"character\":4}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":17,\"character\":0}},\"end\":{{\"line\":20,\"character\":0}}}}}}}}"),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{text}\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/semanticTokens/full\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":9,\"character\":0}}}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/signatureHelp\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":4,\"character\":15}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/prepareRename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"reply\"}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":14,\"character\":4}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":17,\"character\":0}},\"end\":{{\"line\":20,\"character\":0}}}}}}}}"
+        ),
         "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
@@ -1336,7 +1441,9 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
         }
     }
     try #expect(diag_seen);
-    try #expect(results[1].!.contains("semanticTokensProvider") and results[1].!.contains("tokenTypes") and results[1].!.contains("prepareProvider"));
+    try #expect(results[1].!.contains("semanticTokensProvider")
+        and results[1].!.contains("tokenTypes")
+        and results[1].!.contains("prepareProvider"));
     try #expect(results[6].!.contains("\"data\":[")); // 着色
     try #expect(results[7].!.contains("[")); // 类型提示（x 的类型推不出来：可以是空的）
     try #expect(results[8].!.contains("p: u32") and results[8].!.contains("\"activeParameter\":1")); // add(x, 2) 的第二个参数
@@ -1346,7 +1453,9 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     try #expect(results[12].!.contains("["));
     try #expect(results[2].!.contains("u32")); // 悬停在 answer 上
     try #expect(results[2].!.contains("[basalt.declaration]: file:") and results[2].!.contains("#L1,7")); // 它的声明：插件的“去源码”
-    try #expect(results[14].!.contains("fn mk(p: Pair) Pair") and results[14].!.contains("[Pair]: file:") and results[14].!.contains("#L11,7")); // 签名里的类型名：插件做成链接
+    try #expect(results[14].!.contains("fn mk(p: Pair) Pair")
+        and results[14].!.contains("[Pair]: file:")
+        and results[14].!.contains("#L11,7")); // 签名里的类型名：插件做成链接
     try #expect(results[14].!.contains("[p]: file:") and results[14].!.contains("parameter declaration")); // 参数也记着种类：插件照编辑器的语义着色上色
     try #expect(results[15].!.contains("\"p:\"") and results[15].!.contains("\"q:\"")); // 没人实例化的泛型里，序列是占位类型的 for 体照样标参数名（体要试查）
     try #expect(results[3].!.contains("\"line\":0")); // 跳到第 0 行的声明
@@ -1374,8 +1483,14 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn main() void {{ _ = nope; }}\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"pub fn main() void {{}}\"}}]}}}}"),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn main() void {{ _ = nope; }}\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"pub fn main() void {{}}\"}}]}}}}"
+        ),
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
@@ -1387,7 +1502,11 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     defer in2.deinit(a);
     var w2 = io.ListWriter{ .list = &in2, .a };
     for m in msgs[4..] { (try framing.write(w2.writer(), .content_length, m)); }
-    var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .settle = &server }; // 改动后台查完再 shutdown
+    var src = Staged{
+        .first = io.BytesReader.init(in1.items),
+        .second = io.BytesReader.init(in2.items),
+        .settle = &server
+    }; // 改动后台查完再 shutdown
     var out: RawList(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
@@ -1428,12 +1547,18 @@ test "selfhost 的语言服务器：磁盘上变了，同一个包里开着的�
     var tmp = try io.TempDir.create(a, "basalt-lsp-test6");
     defer tmp.deinit();
     const names = [_][]const u8{ "main.bsl", "one.bsl", "two.bsl" };
-    const texts = [_][]const u8{ "import .one;\nimport .two;\n\npub fn main() void {\n    _ = one.a() + two.b();\n}\n", "pub fn a() i32 {\n    return 1;\n}\n", "pub fn b() i32 {\n    return 2;\n}\n" };
+    const texts = [_][]const u8{
+        "import .one;\nimport .two;\n\npub fn main() void {\n    _ = one.a() + two.b();\n}\n",
+        "pub fn a() i32 {\n    return 1;\n}\n", "pub fn b() i32 {\n    return 2;\n}\n"
+    };
     try io.write_file(io.blocking(), fmt.alloc_print(al, $"{tmp.path}/package.jsonc"), "{ \"name\": \"app\" }\n");
     var in1: RawList(u8) = .{};
     defer in1.deinit(a);
     var w1 = io.ListWriter{ .list = &in1, .a };
-    try framing.write(w1.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}");
+    try framing.write(
+        w1.writer(), .content_length,
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}"
+    );
     try framing.write(w1.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
     var first: []const u8 = "";
     for n, i in names, [0..) {
@@ -1443,15 +1568,31 @@ test "selfhost 的语言服务器：磁盘上变了，同一个包里开着的�
     for n, i in names, [0..) {
         const uri = try lsp.path_to_uri(al, fmt.alloc_print(al, $"{tmp.path}/{n}"));
         if (i == 0) first = uri;
-        try framing.write(w1.writer(), .content_length, fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{texts[i].replace(al, "\n", "\\n")}\"}}}}}}"));
+        try framing.write(
+            w1.writer(), .content_length,
+            fmt.alloc_print(
+                al,
+                $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{texts[i].replace(al, "\n", "\\n")}\"}}}}}}"
+            )
+        );
     }
-    try framing.write(w1.writer(), .content_length, fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{first}\",\"type\":2}}]}}}}"));
+    try framing.write(
+        w1.writer(), .content_length,
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{first}\",\"type\":2}}]}}}}"
+        )
+    );
     var in2: RawList(u8) = .{};
     defer in2.deinit(a);
     var w2 = io.ListWriter{ .list = &in2, .a };
     try framing.write(w2.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}");
     try framing.write(w2.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
-    var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .settle = &server };
+    var src = Staged{
+        .first = io.BytesReader.init(in1.items),
+        .second = io.BytesReader.init(in2.items),
+        .settle = &server
+    };
     var out: RawList(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
@@ -1498,10 +1639,16 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     const first = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{\"workspace\":{\"didChangeWatchedFiles\":{\"dynamicRegistration\":true}}}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{main_uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"import .dep;\\n\\npub fn main() void {{\\n    _ = dep.f();\\n}}\\n\"}}}}}}"),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{main_uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"import .dep;\\n\\npub fn main() void {{\\n    _ = dep.f();\\n}}\\n\"}}}}}}"
+        ),
     };
     const second = [_][]const u8{
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{dep_uri}\",\"type\":2}}]}}}}"),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{dep_uri}\",\"type\":2}}]}}}}"
+        ),
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
@@ -1514,7 +1661,12 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var w2 = io.ListWriter{ .list = &in2, .a };
     for m in second { (try framing.write(w2.writer(), .content_length, m)); }
     // 第一段读完（都处理完了才会再读）时把 dep.bsl 改好，再给第二段
-    var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .path = dep_path, .fixed = "pub fn f() u32 {\n    return 1;\n}\n" };
+    var src = Staged{
+        .first = io.BytesReader.init(in1.items),
+        .second = io.BytesReader.init(in2.items),
+        .path = dep_path,
+        .fixed = "pub fn f() u32 {\n    return 1;\n}\n"
+    };
     var out: RawList(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
@@ -1533,14 +1685,17 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
         const m = try json.parse(Seen, al, body, .{});
         const method = m.method ?? continue;
         if (method == "client/registerCapability") {
-            registered = m.params.!.text.contains("workspace/didChangeWatchedFiles") and m.params.!.text.contains("**/*.bsl");
+            registered = m.params.!.text.contains("workspace/didChangeWatchedFiles")
+                and m.params.!.text.contains("**/*.bsl");
         } else if (method == "textDocument/publishDiagnostics") {
             if (m.params.!.text.contains("dep.bsl")) (dep_seen.push(m.params.!.text)) else others += 1;
         }
     }
     try #expect(registered);
     try #expect(others == 0); // main.bsl 和 std 的文件没诊断、以前也没发过：不发
-    try #expect(dep_seen.items.len == 2 and dep_seen.items[0].contains("nope") and dep_seen.items[1].contains("\"diagnostics\":[]"));
+    try #expect(dep_seen.items.len == 2
+        and dep_seen.items[0].contains("nope")
+        and dep_seen.items[1].contains("\"diagnostics\":[]"));
 }
 
 test "selfhost 的语言服务器：打开时收优化备注（向量化了的循环），和分析的诊断分开存、合起来发，关掉时清掉" {
@@ -1560,13 +1715,22 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     const dir = tmp.path;
     const path = fmt.alloc_print(al, $"{dir}/vec.bsl");
     // 第 2 行的 for 会向量化（备注）；测试块里的 Two 不是 snake_case（分析的警告）：两样合在一条里发
-    try io.write_file(io.blocking(), path, "pub fn scale(xs: []f32, k: f32) void {\n    for *x in xs { x.* *= k; }\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for *b in &buf { b.* = 1; }\n    scale(&buf, Two);\n    #expect(buf[3] == 2) catch |err| return err;\n}\n");
+    try io.write_file(
+        io.blocking(), path,
+        "pub fn scale(xs: []f32, k: f32) void {\n    for *x in xs { x.* *= k; }\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for *b in &buf { b.* = 1; }\n    scale(&buf, Two);\n    #expect(buf[3] == 2) catch |err| return err;\n}\n"
+    );
     const uri = try lsp.path_to_uri(al, path);
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for *x in xs {{ x.* *= k; }}\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for *b in &buf {{ b.* = 1; }}\\n    scale(&buf, Two);\\n    #expect(buf[3] == 2) catch |err| return err;\\n}}\\n\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for *x in xs {{ x.* *= k; }}\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for *b in &buf {{ b.* = 1; }}\\n    scale(&buf, Two);\\n    #expect(buf[3] == 2) catch |err| return err;\\n}}\\n\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"
+        ),
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
@@ -1590,13 +1754,17 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     while (try r.next(a, .content_length)) |body| {
         const m = try json.parse(Seen, al, body, .{});
         if (m.method) |name| {
-            if (name == "textDocument/publishDiagnostics" and m.params.!.text.contains("vec.bsl")) (seen.push(m.params.!.text));
+            if (name == "textDocument/publishDiagnostics" and m.params.!.text.contains("vec.bsl"))
+                (seen.push(m.params.!.text));
         }
     }
     // 打开：分析的警告 → 备注到了和警告合在一条里（备注是提示级、带 pass 的名字）→ 关掉发一次空的
     try #expect(seen.items.len == 3);
     try #expect(seen.items[0].contains("snake_case") and !seen.items[0].contains("vectorized"));
-    try #expect(seen.items[1].contains("snake_case") and seen.items[1].contains("vectorized loop") and seen.items[1].contains("\"severity\":4") and seen.items[1].contains("basalt optimizer"));
+    try #expect(seen.items[1].contains("snake_case")
+        and seen.items[1].contains("vectorized loop")
+        and seen.items[1].contains("\"severity\":4")
+        and seen.items[1].contains("basalt optimizer"));
     try #expect(seen.items[2].contains("\"diagnostics\":[]"));
 }
 

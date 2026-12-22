@@ -215,12 +215,19 @@ pub fn fmod32(x: f32, y: f32) f32 {
 import .vectors; // 单独读进来（运行时的模块）时看不见同一个文件夹的名字：显式导入
 
 test "取整：正负、正中间、很大的、次正规数、0 的符号" {
-    try #expect(floor64(2.5) == 2.0 and floor64(-2.5) == -3.0 and floor64(-0.0) == 0.0 and #bit_cast(u64, floor64(-0.0)) >> 63 == 1);
+    try #expect(floor64(2.5) == 2.0
+        and floor64(-2.5) == -3.0
+        and floor64(-0.0) == 0.0
+        and #bit_cast(u64, floor64(-0.0)) >> 63 == 1);
     try #expect(ceil64(2.1) == 3.0 and ceil64(-2.9) == -2.0 and #bit_cast(u64, ceil64(-0.5)) >> 63 == 1);
     try #expect(trunc64(-7.9) == -7.0 and trunc64(1e300) == 1e300 and trunc64(5e-324) == 0.0);
-    try #expect(round64(2.5) == 3.0 and round64(-2.5) == -3.0 and round64(2.4999999999999996) == 2.0 and round64(0.49999999999999994) == 0.0);
+    try #expect(round64(2.5) == 3.0
+        and round64(-2.5) == -3.0
+        and round64(2.4999999999999996) == 2.0
+        and round64(0.49999999999999994) == 0.0);
     try #expect(floorf(-1.5) == -2.0 and ceilf(1.25) == 2.0 and truncf(-0.75) == 0.0 and roundf(0.5) == 1.0);
-    try #expect(floor64(4503599627370495.5) == 4503599627370495.0 and ceil64(-4503599627370495.5) == -4503599627370495.0);
+    try #expect(floor64(4503599627370495.5) == 4503599627370495.0
+        and ceil64(-4503599627370495.5) == -4503599627370495.0);
 }
 
 test "余数：和 mpmath 算的一样（精确），符号跟着 x" {
@@ -245,7 +252,10 @@ test "fmin / fmax：NaN 取另一边、±0 按符号、一般的按大小" {
     const nan = #bit_cast(f64, 0x7ff8000000000000 as u64);
     try #expect(fmax(nan, 1.5) == 1.5 and fmax(2.0, nan) == 2.0 and fmin(nan, -3.0) == -3.0);
     try #expect(negative64(fmin(0.0, -0.0)) and !negative64(fmax(-0.0, 0.0)));
-    try #expect(fmax(1.0, 2.0) == 2.0 and fmin(1.0, 2.0) == 1.0 and fmaxf(-1.0, -2.0) == -1.0 and fminf(-1.0, -2.0) == -2.0);
+    try #expect(fmax(1.0, 2.0) == 2.0
+        and fmin(1.0, 2.0) == 1.0
+        and fmaxf(-1.0, -2.0) == -1.0
+        and fminf(-1.0, -2.0) == -2.0);
     const nanf = #bit_cast(f32, 0x7fc00000 as u32);
     try #expect(fmaxf(nanf, 0.5) == 0.5 and fminf(0.25, nanf) == 0.25);
     try #expect(negative32(fminf(-0.0, 0.0)) and !negative32(fmaxf(0.0, -0.0)));

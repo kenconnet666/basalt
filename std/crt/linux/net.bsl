@@ -62,7 +62,16 @@ export fn recv(fd: i32, buf: [*]u8, len: usize, flags: i32) isize {
 
 // ---------------------------------------------------------------- getaddrinfo
 
-const AddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: u32, addr: ?*[28]u8, canonname: ?[*]u8, next: ?*AddrInfo };
+const AddrInfo = struct {
+    flags: i32,
+    family: i32,
+    socktype: i32,
+    protocol: i32,
+    addrlen: u32,
+    addr: ?*[28]u8,
+    canonname: ?[*]u8,
+    next: ?*AddrInfo
+};
 const af_inet: i32 = 2;
 const af_inet6: i32 = 10;
 const eai_noname: i32 = -2;

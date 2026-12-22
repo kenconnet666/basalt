@@ -65,7 +65,9 @@ pub const FrameInfo = struct {
     line: i32,
 
     pub fn resolve(self: *FrameInfo, pc: usize) void {
-        if (#offset_of(FrameInfo, "file") != 256 or #offset_of(FrameInfo, "line") != 768 or #size_of(FrameInfo) != 772) {
+        if (#offset_of(FrameInfo, "file") != 256
+                or #offset_of(FrameInfo, "line") != 768
+                or #size_of(FrameInfo) != 772) {
             #compile_error("FrameInfo must match BsFrameInfo in basalt_rt.h");
         }
         bs_symbolize(#ptr_from_int(*const anyopaque, pc), self);

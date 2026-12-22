@@ -33,7 +33,9 @@ pub const Linker = union(enum) {
     }
 };
 
-pub fn pick_linker(al: mem.Allocator, tc: toolchain.Toolchain, opts: Options, nocrt: bool, args: []const []const u8) Linker {
+pub fn pick_linker(
+    al: mem.Allocator, tc: toolchain.Toolchain, opts: Options, nocrt: bool, args: []const []const u8
+) Linker {
     const t = opts.target;
     if (t.is_wasm()) return .wasm;
     if (opts.lld_only or t.arch != .x86_64 or opts.preload.len != 0 or opts.hot) return .lld;
@@ -53,7 +55,10 @@ pub const OwnLink = enum { linked, failed, fallback }; // fallback：它链不�
 
 // 自己的链接器链一次。链 C 运行时、带 C 源码和库的是试着链：库找得不全、C 的目标文件认不了都退回 lld（真有错 lld 也会报）；
 // 不链 C 库的只有“还不会”（error.unsupported）才退回
-pub fn own_link(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []const []const u8, exe: []const u8, inputs: ?*pe_link.Inputs) OwnLink {
+pub fn own_link(
+    al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []const []const u8, exe: []const u8,
+    inputs: ?*pe_link.Inputs
+) OwnLink {
     if (!how.own()) return .fallback;
     var why: []const u8 = "";
     if (run_own(al, tc, how, objs, exe, inputs, &why)) |_| {
@@ -63,29 +68,53 @@ pub fn own_link(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: [
             io.eprintln($"error: linking failed: {why}");
             return .failed;
         }
-        if (process.env_var(al, "BASALT_LINK_VERBOSE") catch null != null) io.eprintln($"note: the self-hosted linker can't link this yet ({why}); using lld");
+        if (process.env_var(al, "BASALT_LINK_VERBOSE") catch null != null)
+            io.eprintln($"note: the self-hosted linker can't link this yet ({why}); using lld");
         return .fallback;
     }
 }
 
-fn run_own(al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []const []const u8, exe: []const u8, inputs: ?*pe_link.Inputs, why: *[]const u8) !void {
+fn run_own(
+    al: mem.Allocator, tc: toolchain.Toolchain, how: Linker, objs: []const []const u8, exe: []const u8,
+    inputs: ?*pe_link.Inputs, why: *[]const u8
+) !void {
     const pe_exe = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同 lld 那条路：-o 没带后缀的补上
     const pdb_name = fmt.alloc_print(al, $"{pe_exe[0 .. pe_exe.len - 4]}.pdb");
     const pdb = io.path.absolute(al, pdb_name) catch pdb_name; // RSDS 里写全路径（同 lld）
     switch (how) {
         .elf => return elf_link.link(al, objs, exe, .{}, why),
-        .glibc => |g| return elf_link.link(al, objs, exe, .{ .libs = g.libs, .archives = g.archives, .libc_start = true }, why),
+        .glibc => |g| return elf_link.link(
+            al,
+            objs,
+            exe,
+            .{ .libs = g.libs, .archives = g.archives, .libc_start = true },
+            why
+        ),
         .pe => {
             const dlls = system_dlls(al);
-            return pe_link.link(al, objs, pe_exe, .{ .libs = if (dlls.len == 0) windows_import_libs(al, tc) else &.{}, .dlls, .pdb, .inputs }, why);
+            return pe_link.link(
+                al,
+                objs,
+                pe_exe,
+                .{ .libs = if (dlls.len == 0) windows_import_libs(al, tc) else &.{}, .dlls, .pdb, .inputs },
+                why
+            );
         },
-        .mingw => |m| return pe_link.link(al, m.objects(al, objs), pe_exe, .{ .libs = m.libs, .pdb, .mingw = true, .inputs }, why),
+        .mingw => |m| return pe_link.link(
+            al,
+            m.objects(al, objs),
+            pe_exe,
+            .{ .libs = m.libs, .pdb, .mingw = true, .inputs },
+            why
+        ),
         .lld, .wasm => return error.unsupported,
     }
 }
 
 // 命令行里 exe 的替身换回真的路径（拼在别的参数里的也换：--pdb=、--out-implib=、-pdb:）
-fn restore(al: mem.Allocator, args: []const []const u8, stand_in: []const u8, real_stem: []const u8) []const []const u8 {
+fn restore(
+    al: mem.Allocator, args: []const []const u8, stand_in: []const u8, real_stem: []const u8
+) []const []const u8 {
     var out = List([]const u8).init(al);
     for x in args { out.push(if (x.contains(stand_in)) x.replace(al, stand_in, real_stem) else x); }
     return out.to_owned_slice();
@@ -93,7 +122,9 @@ fn restore(al: mem.Allocator, args: []const []const u8, stand_in: []const u8, re
 
 // clang 驱动会起的 lld 命令（第一个是 lld 自己）：缓存里有就用，没有就跑一次 clang -### 算出来、存下；键是驱动的命令行（目标文件是占位的）
 // 和 clang 自己（大小、修改时间）。算不出来（驱动不起 lld、输出看不懂）给 null
-fn lld_command(al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u8, placeholder: []const u8) ?[]const []const u8 {
+fn lld_command(
+    al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u8, placeholder: []const u8
+) ?[]const []const u8 {
     var blk = io.blocking();
     var h = hash.Blake3.init();
     for x in driver {
@@ -169,7 +200,10 @@ fn split_quoted(al: mem.Allocator, line: []const u8) [][]const u8 {
 
 // 起 lld：占位的换成目标文件，参数写进响应文件（大程序一百多个目标文件，Windows 的命令行最长 32767）。
 // Windows 上 lld 按 Windows 的切法读响应文件（反斜杠只在引号前算数）：路径里的 \ 一律换成 /；别的系统按 GNU 的切法，\ 和 " 前面加 \
-fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8, exe: []const u8, ext: ?*const emit.Ext) bool {
+fn run_lld(
+    al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8, exe: []const u8,
+    ext: ?*const emit.Ext
+) bool {
     if (ext != null) {
         if (lld_in_process(al, ext, cmd, placeholder, objs)) |ok| return ok;
     }
@@ -197,7 +231,9 @@ var lld_lock: sync.Mutex = .{};
 
 var lld_broken: bool = false;
 
-fn lld_in_process(al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8) ?bool {
+fn lld_in_process(
+    al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8
+) ?bool {
     const f = ext.lld_link ?? return null;
     if (process.env_var(al, "BASALT_LLD_PROCESS") catch null) |v| {
         if (v.len != 0) return null;
@@ -226,7 +262,10 @@ fn lld_in_process(al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const 
 }
 
 // --preload 的小目标文件：只引用 sym（当数据取地址，函数、变量都行），编一次放在 <缓存>/preload/
-pub fn preload_stub(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, cache_root: []const u8, sym: []const u8) ?[]const u8 {
+pub fn preload_stub(
+    al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, cache_root: []const u8,
+    sym: []const u8
+) ?[]const u8 {
     for ch in sym {
         if (!ascii.is_ident(ch)) {
             io.eprintln($"error: --preload: '{sym}' isn't a symbol name");
@@ -238,7 +277,9 @@ pub fn preload_stub(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targ
     if (cache_entry_ok(obj)) return obj;
     io.blocking().make_path(dir) catch {};
     const src = fmt.alloc_print(al, $"{dir}/{t.name()}-{sym}.c");
-    io.write_file(io.blocking(), src, fmt.alloc_print(al, $"extern char {sym};\nchar *bs_preload_{sym} = &{sym};\n")) catch {
+    io.write_file(
+        io.blocking(), src, fmt.alloc_print(al, $"extern char {sym};\nchar *bs_preload_{sym} = &{sym};\n")
+    ) catch {
         io.eprintln($"error: can't write {src}");
         return null;
     };
@@ -260,7 +301,9 @@ pub fn preload_stub(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targ
 // nocrt：不链 C 库（Linux 上不加 libm、libatomic）
 // 自己的链接器在 Windows 上找系统函数用的导入库（llvm-mingw 带的，同 lld 那条路链的那几个；mingwex 里是真的代码，自己的链接器还不链，
 // 要它的程序退回 lld）。PDB 做好以前链出来的程序没有调试信息：删掉同名的旧 PDB，免得调试器读到对不上的
-pub const lib_dirs = [_][]const u8{ "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/usr/local/lib" };
+pub const lib_dirs = [_][]const u8{
+    "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/usr/local/lib"
+};
 
 const Libs = struct { libs: []const []const u8, archives: []const []const u8 };
 
@@ -352,7 +395,10 @@ pub fn mingw_libs(al: mem.Allocator, tc: toolchain.Toolchain, args: []const []co
     if (tc.clang.len == 0) return null;
     const root = io.path.parent(io.path.parent(tc.clang));
     const lib = fmt.alloc_print(al, $"{root}/x86_64-w64-mingw32/lib");
-    const crt = [_][]const u8{ fmt.alloc_print(al, $"{lib}/crt2.o"), fmt.alloc_print(al, $"{lib}/crtbegin.o"), fmt.alloc_print(al, $"{lib}/crtend.o") };
+    const crt = [_][]const u8{
+        fmt.alloc_print(al, $"{lib}/crt2.o"), fmt.alloc_print(al, $"{lib}/crtbegin.o"),
+        fmt.alloc_print(al, $"{lib}/crtend.o")
+    };
     for x in crt {
         if (!io.exists(io.blocking(), x)) return null;
     }
@@ -368,7 +414,9 @@ pub fn mingw_libs(al: mem.Allocator, tc: toolchain.Toolchain, args: []const []co
     for a in args {
         if (a.starts_with("-L") and a.len > 2) dirs.push(a[2..]);
     }
-    dirs.append_slice(&.{ lib, fmt.alloc_print(al, $"{root}/x86_64-w64-mingw32/mingw/lib"), fmt.alloc_print(al, $"{root}/lib") });
+    dirs.append_slice(&.{
+        lib, fmt.alloc_print(al, $"{root}/x86_64-w64-mingw32/mingw/lib"), fmt.alloc_print(al, $"{root}/lib")
+    });
     var libs = List([]const u8).init(al);
     defer libs.deinit();
     var cxx = false;
@@ -385,10 +433,17 @@ pub fn mingw_libs(al: mem.Allocator, tc: toolchain.Toolchain, args: []const []co
     libs.push(mingw_lib(al, dirs.items, "mingw32", false) ?? return null);
     libs.push(builtins ?? return null);
     libs.push(mingw_lib(al, dirs.items, "unwind", cxx) ?? return null);
-    for name in ([_][]const u8{ "moldname", "mingwex", "msvcrt", "advapi32", "shell32", "user32", "kernel32", "synchronization", "ws2_32", "crypt32" }) {
+    for name in ([_][]const u8{
+        "moldname", "mingwex", "msvcrt", "advapi32", "shell32", "user32", "kernel32", "synchronization", "ws2_32",
+        "crypt32"
+    }) {
         libs.push(mingw_lib(al, dirs.items, name, false) ?? return null);
     }
-    return .{ .pre = mem.dupe(al, []const u8, crt[0..2]), .post = mem.dupe(al, []const u8, crt[2..]), .libs = mem.dupe(al, []const u8, libs.items) };
+    return .{
+        .pre = mem.dupe(al, []const u8, crt[0..2]),
+        .post = mem.dupe(al, []const u8, crt[2..]),
+        .libs = mem.dupe(al, []const u8, libs.items)
+    };
 }
 
 // -l<name> 找哪个文件：同 lld 的 MinGW（findLibMinGW）——动态的先找导入库 lib<name>.dll.a、<name>.dll.a，再找 lib<name>.a、<name>.lib；
@@ -398,7 +453,8 @@ fn mingw_lib(al: mem.Allocator, dirs: []const []const u8, name: []const u8, stat
         if (find_in(al, dirs, fmt.alloc_print(al, $"lib{name}.dll.a"))) |p| return p;
         if (find_in(al, dirs, fmt.alloc_print(al, $"{name}.dll.a"))) |p| return p;
     }
-    return find_in(al, dirs, fmt.alloc_print(al, $"lib{name}.a")) ?? find_in(al, dirs, fmt.alloc_print(al, $"{name}.lib"));
+    return find_in(al, dirs, fmt.alloc_print(al, $"lib{name}.a"))
+        ?? find_in(al, dirs, fmt.alloc_print(al, $"{name}.lib"));
 }
 
 fn find_in(al: mem.Allocator, dirs: []const []const u8, file: []const u8) ?[]const u8 {
@@ -428,14 +484,19 @@ fn glibc_libs(al: mem.Allocator) ?[]const []const u8 {
 // wasm32-wasi 不链 C 库（nocrt）时入口是 std/crt/start/start.wasi.bsl 的 _start，WASI 的导入由 @wasm_import 标明，不要 sysroot；
 // 链 C 库时链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）。wasm64 是裸的：入口是 std.wasm 的 _start，
 // 宿主给的导入（std/wasm/host.bsl 的 host_imports）列在 obj_dir 的文件里、只许它们没定义（别的没定义的照旧报错）
-pub fn link_wasm(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, exe: []const u8, obj_dir: []const u8, nocrt: bool) bool {
+pub fn link_wasm(
+    al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, exe: []const u8,
+    obj_dir: []const u8, nocrt: bool
+) bool {
     if (tc.clang.len == 0) {
         io.eprintln($"error: linking for {t.name()} needs {no_clang}");
         return false;
     }
     var argv = List([]const u8).init(al);
     defer argv.deinit();
-    argv.append_slice(&.{ fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}"), "-flavor", "wasm" });
+    argv.append_slice(&.{
+        fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}"), "-flavor", "wasm"
+    });
     argv.append_slice(objs);
     argv.append_slice(&.{ "-z", "stack-size=1048576", "-o", exe });
     if (t.os == .wasi and nocrt) {
@@ -473,7 +534,9 @@ fn wasi_sysroot(al: mem.Allocator) ?[]const u8 {
 pub fn system_dlls(al: mem.Allocator) []const []const u8 {
     if (builtin.os != .windows) return &.{};
     const root = (process.env_var(al, "SystemRoot") catch null) ?? return &.{};
-    const names = [_][]const u8{ "kernel32", "ntdll", "kernelbase", "advapi32", "user32", "ws2_32", "crypt32", "ucrtbase" };
+    const names = [_][]const u8{
+        "kernel32", "ntdll", "kernelbase", "advapi32", "user32", "ws2_32", "crypt32", "ucrtbase"
+    };
     const out = mem.alloc(al, []const u8, names.len);
     for name, i in names, [0..) { out[i] = fmt.alloc_print(al, $"{root}/System32/{name}.dll"); }
     if (!io.exists(io.blocking(), out[0])) return &.{};
@@ -483,21 +546,29 @@ pub fn system_dlls(al: mem.Allocator) []const []const u8 {
 pub fn windows_import_libs(al: mem.Allocator, tc: toolchain.Toolchain) []const []const u8 {
     if (tc.clang.len == 0) return &.{};
     const dir = fmt.alloc_print(al, $"{io.path.parent(io.path.parent(tc.clang))}/x86_64-w64-mingw32/lib");
-    const names = [_][]const u8{ "kernel32", "ntdll", "advapi32", "user32", "synchronization", "ws2_32", "crypt32", "ucrt" };
+    const names = [_][]const u8{
+        "kernel32", "ntdll", "advapi32", "user32", "synchronization", "ws2_32", "crypt32", "ucrt"
+    };
     const out = mem.alloc(al, []const u8, names.len);
     for name, i in names, [0..) { out[i] = fmt.alloc_print(al, $"{dir}/lib{name}.a"); }
     return out;
 }
 
-pub fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext, nocrt: bool) bool {
+pub fn link(
+    al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8,
+    extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext, nocrt: bool
+) bool {
     if (tc.clang.len == 0) { // 自己的链接器链不了的程序退回 lld，lld 经 clang 的驱动起
         io.eprintln($"error: linking this program needs {no_clang}");
         return false;
     }
     const shared = toolchain.cache_home(al);
-    const cmd_dir = if (shared != null) fmt.alloc_print(al, $"{shared}/link") else fmt.alloc_print(al, $"{cache_root}/link");
+    const cmd_dir = if (shared != null) fmt.alloc_print(al, $"{shared}/link")
+        else fmt.alloc_print(al, $"{cache_root}/link");
     const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o");
-    const sfx = if (exe.ends_with(t.exe_suffix())) t.exe_suffix() else if (exe.ends_with(io.path.dll_suffix)) io.path.dll_suffix else ""; // -o 给的可能不带 .exe；热重载的补丁是 .dll（不带后缀给 clang 它会补 .exe：补丁装不上，装补丁报 126）
+    const sfx = if (exe.ends_with(t.exe_suffix())) t.exe_suffix()
+        else if (exe.ends_with(io.path.dll_suffix)) io.path.dll_suffix
+        else ""; // -o 给的可能不带 .exe；热重载的补丁是 .dll（不带后缀给 clang 它会补 .exe：补丁装不上，装补丁报 126）
     const real_stem = exe[0 .. exe.len - sfx.len];
     const stand_in = fmt.alloc_print(al, $"{cmd_dir}/program"); // 去掉后缀的：PDB、热重载的导入库都按它起名
     var extra: RawList([]const u8) = .{};
@@ -505,7 +576,10 @@ pub fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs
     for x in extra_args { extra.push(al, x.replace(al, real_stem, stand_in)); }
     var argv = List([]const u8).init(al);
     defer argv.deinit();
-    argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}"), "-g", "-o", fmt.alloc_print(al, $"{stand_in}{sfx}"), placeholder });
+    argv.append_slice(&.{
+        tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}"), "-g", "-o",
+        fmt.alloc_print(al, $"{stand_in}{sfx}"), placeholder
+    });
     argv.append_slice(tc.sysroot_flags);
     argv.append_slice(extra.items);
     if (t.os == .macos) { // 我们的 ld64.lld（Xcode 的 ld 经它自己的 libLTO 读 bitcode，版本比我们的 LLVM 旧）、SDK 里的 libSystem
@@ -520,7 +594,10 @@ pub fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs
         if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
     } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
         const m = tc.musl.!;
-        argv.append_slice(&.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}"), fmt.alloc_print(al, $"-B{m.lib}") });
+        argv.append_slice(&.{
+            "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}"),
+            fmt.alloc_print(al, $"-B{m.lib}")
+        });
         if (m.unwind) |u| argv.push(u); // panic 的栈回溯（std.diag.runtime.frames 要 _Unwind_Backtrace）
         argv.push("-lc");
         if (m.builtins) |b| argv.push(b);
@@ -534,14 +611,18 @@ pub fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs
         // mips64el：glibc 的 crt 文件把栈标成可执行的（MIPS 以前做浮点模拟要它），lld 要明说才链（GNU ld 默默给出可执行的栈，结果一样）；
         // libgcc.a 里 128 位除法的 .eh_frame 用绝对地址，lld 在 PIE 里不链：链成非 PIE 的（-z notext 加文本重定位也不行：MIPS 的 glibc 加载器
         // 处理它时崩）；lld 里的 ThinLTO 默认跟着按静态模型出不走 abicalls 的代码，调按 PIC 编的 C 运行时 $t9 / $gp 对不上，明说照旧按 PIC 出
-        if (t.arch == .mips64el) argv.append_slice(&.{ "-Wl,-z,execstack", "-no-pie", "-Wl,-mllvm,-relocation-model=pic" });
+        if (t.arch == .mips64el)
+            argv.append_slice(&.{ "-Wl,-z,execstack", "-no-pie", "-Wl,-mllvm,-relocation-model=pic" });
         // 目标机器另要特性的（riscv64 的 RV64GC、loongarch64 的 LA64）：clang 只给 LTO 传 mcpu，lld 里建的目标机器不带 D 扩展、
         // 报“Hard-float 'd' ABI can't be used”，这里把特性传过去（带逗号，用 -Xlinker 不用 -Wl）
-        if (c.span(t.features()).len != 0) argv.append_slice(&.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}") });
+        if (c.span(t.features()).len != 0)
+            argv.append_slice(&.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}") });
     }
     // 替身换回真的：占位的目标文件换成各个目标文件（run_lld 里），exe 的路径（含 PDB、导入库这些拼出来的）换回去
     var ok: bool = undefined;
-    if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| ok = run_lld(al, restore(al, cmd, stand_in, real_stem), placeholder, objs, exe, ext) else {
+    if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd|
+        ok = run_lld(al, restore(al, cmd, stand_in, real_stem), placeholder, objs, exe, ext)
+    else {
         var whole = List([]const u8).init(al);
         defer whole.deinit();
         for x in restore(al, argv.items, stand_in, real_stem) {

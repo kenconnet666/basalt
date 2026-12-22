@@ -31,7 +31,8 @@ pub const Pe = struct {
     // rva → (段号从 1 数, 段内偏移)；不在任何节里的是 null
     pub fn locate(self: *const Pe, rva: u32) ?Spot {
         for s, i in self.sections, [0..) {
-            if (rva >= s.rva and rva - s.rva < #max(s.vsize, s.raw_size)) return .{ .isect = (i + 1) as u16, .off = rva - s.rva };
+            if (rva >= s.rva and rva - s.rva < #max(s.vsize, s.raw_size))
+                return .{ .isect = (i + 1) as u16, .off = rva - s.rva };
         }
         return null;
     }
@@ -52,7 +53,12 @@ fn read_int(T: type, b: []const u8, off: usize) !T {
 pub fn parse(a: mem.Allocator, data: []const u8) !Pe {
     if (data.len < 64 or data[0] != 'M' or data[1] != 'Z') return error.bad_pe;
     const pe_at = (try read_int(u32, data, 0x3c)) as usize;
-    if (pe_at + 24 > data.len or data[pe_at] != 'P' or data[pe_at + 1] != 'E' or data[pe_at + 2] != 0 or data[pe_at + 3] != 0) return error.bad_pe;
+    if (pe_at + 24 > data.len
+            or data[pe_at] != 'P'
+            or data[pe_at + 1] != 'E'
+            or data[pe_at + 2] != 0
+            or data[pe_at + 3] != 0)
+        return error.bad_pe;
     const coff = pe_at + 4;
     const machine = try read_int(u16, data, coff);
     const nsec = (try read_int(u16, data, coff + 2)) as usize;
@@ -105,7 +111,12 @@ fn read_codeview(data: []const u8, dirs: usize, out: *Pe) !void {
                 if (e + 28 > data.len) break;
                 if ((try read_int(u32, data, e + 12)) != 2) continue;
                 const raw = (try read_int(u32, data, e + 24)) as usize;
-                if (raw + 24 > data.len or data[raw] != 'R' or data[raw + 1] != 'S' or data[raw + 2] != 'D' or data[raw + 3] != 'S') continue;
+                if (raw + 24 > data.len
+                        or data[raw] != 'R'
+                        or data[raw + 1] != 'S'
+                        or data[raw + 2] != 'D'
+                        or data[raw + 3] != 'S')
+                    continue;
                 for k in [0..16) { out.guid[k] = data[raw + 4 + k]; }
                 out.age = try read_int(u32, data, raw + 20);
                 var end = raw + 24;

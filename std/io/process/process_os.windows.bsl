@@ -231,7 +231,11 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     var app_w: RawList(u16) = .{};
     defer app_w.deinit(a);
     if (cmd.program) |p| try append_wide(a, p, &app_w, true);
-    var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
+    var ends: [3]Ends = .{
+        .{ .child = null, .parent = null },
+        .{ .child = null, .parent = null },
+        .{ .child = null, .parent = null }
+    };
     defer {
         for i in [0..3) {
             if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
@@ -265,9 +269,11 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     defer mem.free(a, attrs);
     if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) return error.system_resources;
     defer DeleteProcThreadAttributeList(attrs.ptr);
-    if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+    if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0)
+        return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
     const jobs = [1]?*anyopaque{job};
-    if (!detached and UpdateProcThreadAttribute(attrs.ptr, 0, 0x2000d, &jobs, #size_of(usize), null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_JOB_LIST
+    if (!detached and UpdateProcThreadAttribute(attrs.ptr, 0, 0x2000d, &jobs, #size_of(usize), null, null) == 0)
+        return error.system_resources; // PROC_THREAD_ATTRIBUTE_JOB_LIST
     var si = #zero(StartupInfo);
     si.cb = #size_of(StartupInfo) as u32;
     si.flags = 0x100; // STARTF_USESTDHANDLES
@@ -401,9 +407,14 @@ fn append_wide(a: mem.Allocator, s: []const u8, out: *RawList(u16), zero: bool) 
     if (zero) out.push(a, 0);
 }
 
-extern fn CreateProcessW(app: ?[*]const u16, line: [*]u16, psa: ?*anyopaque, tsa: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, cwd: ?[*]const u16, si: *StartupInfo, pi: *ProcessInfo) i32;
+extern fn CreateProcessW(
+    app: ?[*]const u16, line: [*]u16, psa: ?*anyopaque, tsa: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque,
+    cwd: ?[*]const u16, si: *StartupInfo, pi: *ProcessInfo
+) i32;
 extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32, size: *usize) i32;
-extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *const anyopaque, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
+extern fn UpdateProcThreadAttribute(
+    list: [*]u8, flags: u32, attr: usize, value: *const anyopaque, size: usize, prev: ?*anyopaque, ret: ?*anyopaque
+) i32;
 extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
 extern fn CreateJobObjectW(sa: ?*anyopaque, name: ?[*]const u16) ?*anyopaque;
 extern fn TerminateJobObject(job: ?*anyopaque, code: u32) i32;
@@ -413,9 +424,18 @@ extern fn GetStdHandle(which: u32) ?*anyopaque;
 extern fn GetCurrentProcess() ?*anyopaque;
 extern fn TerminateProcess(h: ?*anyopaque, code: u32) i32;
 extern fn GetCurrentProcessId() u32;
-extern fn DuplicateHandle(src_process: ?*anyopaque, src: ?*anyopaque, dst_process: ?*anyopaque, dst: *?*anyopaque, access: u32, inherit: i32, options: u32) i32;
-extern fn CreateNamedPipeW(name: [*]const u16, open_mode: u32, pipe_mode: u32, instances: u32, out_size: u32, in_size: u32, timeout: u32, sa: ?*SecurityAttributes) ?*anyopaque;
-extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*SecurityAttributes, disposition: u32, flags: u32, template: ?*anyopaque) ?*anyopaque;
+extern fn DuplicateHandle(
+    src_process: ?*anyopaque, src: ?*anyopaque, dst_process: ?*anyopaque, dst: *?*anyopaque, access: u32, inherit: i32,
+    options: u32
+) i32;
+extern fn CreateNamedPipeW(
+    name: [*]const u16, open_mode: u32, pipe_mode: u32, instances: u32, out_size: u32, in_size: u32, timeout: u32,
+    sa: ?*SecurityAttributes
+) ?*anyopaque;
+extern fn CreateFileW(
+    name: [*]const u16, access: u32, share: u32, sa: ?*SecurityAttributes, disposition: u32, flags: u32,
+    template: ?*anyopaque
+) ?*anyopaque;
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn GetLastError() u32;
 extern fn SetLastError(code: u32) void;
@@ -424,7 +444,9 @@ extern fn GetEnvironmentStringsW() ?[*]u16;
 extern fn FreeEnvironmentStringsW(block: [*]u16) i32;
 extern fn SetEnvironmentVariableW(name: [*]const u16, value: ?[*]const u16) i32;
 extern fn GetEnvironmentVariableW(name: [*]const u16, buf: [*]u16, size: u32) u32;
-extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: ?[*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
+extern fn WideCharToMultiByte(
+    cp: u32, flags: u32, src: [*]const u16, n: i32, dst: ?[*]u8, cap: i32, def: ?*anyopaque, used: ?*i32
+) i32;
 extern fn GetCommandLineW() [*]const u16;
 extern fn GetCurrentDirectoryW(size: u32, buf: ?[*]u16) u32;
 extern fn GetTempPathW(size: u32, buf: [*]u16) u32;

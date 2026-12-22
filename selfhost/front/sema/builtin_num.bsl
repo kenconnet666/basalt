@@ -49,7 +49,9 @@ pub fn on_arith(site: *const Site) *hir.Expr {
         return error_expr(b, s);
     }
     if (floats) return intrinsic(b, a.ty, s, if (name == "min") .min else .max, &.{ a, c });
-    const op: hir.Intr = if (name == "checked_add") .checked_add else if (name == "checked_sub") .checked_sub else .checked_mul;
+    const op: hir.Intr = if (name == "checked_add") .checked_add
+        else if (name == "checked_sub") .checked_sub
+        else .checked_mul;
     return intrinsic(b, tt.optional(a.ty), s, op, &.{ a, c });
 }
 
@@ -149,7 +151,8 @@ pub fn on_cpu_supports(site: *const Site) *hir.Expr {
     const tt = b.tt();
     const a = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
     if (a.data != .str) {
-        if (!is_err(a.ty)) rep(b, "S019", args[0].span, $"'#cpu_supports' takes the feature's name as a string known at compile time");
+        if (!is_err(a.ty))
+            rep(b, "S019", args[0].span, $"'#cpu_supports' takes the feature's name as a string known at compile time");
         return error_expr(b, s);
     }
     const arch = b.x.c.w.opts.target.arch;
@@ -168,7 +171,10 @@ pub fn on_cpu_supports(site: *const Site) *hir.Expr {
             .spirv => "none: a GPU has no CPU features",
             .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "thumb2, dsp, vfp4, fp-armv8, v8m, mve …",
         };
-        rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
+        rep(
+            b, "S002", args[0].span,
+            $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})"
+        );
         return error_expr(b, s);
     }
     if (cpu_level(b).features.contains(a.data.str)) return mk(b, tt.bool_t, s, .{ .bool_ = true }); // 这一档一定有：不用问
@@ -252,7 +258,10 @@ pub fn on_aes(site: *const Site) *hir.Expr {
     const o = site.op.!;
     const target = b.x.c.w.opts.target;
     if (!target.is_x86() and target.arch != .aarch64) { // riscv64 的标量加密扩展（Zkn）不在 RV64GC 里、LoongArch 没有
-        rep(b, "S033", n.span, $"'#{name}' needs AES instructions (x86 AES-NI or the ARMv8 crypto extension), and the target is {target.name()}");
+        rep(
+            b, "S033", n.span,
+            $"'#{name}' needs AES instructions (x86 AES-NI or the ARMv8 crypto extension), and the target is {target.name()}"
+        );
         return error_expr(b, s);
     }
     const one = o == .aes_inv_mix;
@@ -293,7 +302,10 @@ pub fn on_trunc(site: *const Site) *hir.Expr {
     if (a.data == .int and a.ty.is_untyped()) return mk(b, t, s, .{ .int = wrap_int(a.data.int, t) });
     if (!a.ty.is_int() or a.ty.data.int.bits < t.data.int.bits) {
         if (a.ty.is_int()) {
-            rep(b, "S002", args[1].span, $"'#trunc' makes an integer narrower; {tname(b, a.ty)} is already narrower than {tname(b, t)} (widen with 'as')");
+            rep(
+                b, "S002", args[1].span,
+                $"'#trunc' makes an integer narrower; {tname(b, a.ty)} is already narrower than {tname(b, t)} (widen with 'as')"
+            );
         } else {
             rep(b, "S002", args[1].span, $"'#trunc' takes an integer, found {tname(b, a.ty)}");
         }
@@ -328,14 +340,20 @@ pub fn float_math(site: *const Site) *hir.Expr {
             if (types.scalar_of(x.ty).data.float == .f128) {
                 if (!quad) {
                     const instead = if (t.is_x86()) "f80 or f64" else "f64";
-                    rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}");
+                    rep(
+                        b, "S002", arg.span,
+                        $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}"
+                    );
                     return error_expr(b, s);
                 }
                 b.x.c.w.quad_needed = true;
             }
             // f80 的（x87 自己有的 sqrt 以外）调 C 库的 floorl / sinl 这类：long double 不是 x87 的目标上（安卓 x86_64）算错
             if (t.is_x86() and !t.x87_long_double() and types.scalar_of(x.ty).data.float == .f80 and name != "sqrt") {
-                rep(b, "S002", arg.span, $"'#{name}' on f80 calls the C library's {name}l, whose long double on {t.name()} is binary128, not x87's 80 bits; compute in f64 or f128");
+                rep(
+                    b, "S002", arg.span,
+                    $"'#{name}' on f80 calls the C library's {name}l, whose long double on {t.name()} is binary128, not x87's 80 bits; compute in f64 or f128"
+                );
                 return error_expr(b, s);
             }
             ft = x.ty;
@@ -378,7 +396,10 @@ pub fn arch_only(b: *Body, name: []const u8, arch: platform.Arch, at: ast.Span) 
     const t = b.x.c.w.opts.target;
     if (t.arch == arch or (arch == .x86_64 and t.is_x86())) return true; // x86 的内建 i686 上也有
     const want = (platform.Target{ .arch, .os = t.os }).arch_name();
-    rep(b, "S033", at, $"'#{name}' is {want}-only, and the target is {t.name()} (put it under 'if (builtin.arch == \"{want}\")')");
+    rep(
+        b, "S033", at,
+        $"'#{name}' is {want}-only, and the target is {t.name()} (put it under 'if (builtin.arch == \"{want}\")')"
+    );
     return false;
 }
 

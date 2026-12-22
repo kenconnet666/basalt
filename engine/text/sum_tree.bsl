@@ -99,7 +99,12 @@ pub const SumTree(T: type) = struct {
         var level = mem.alloc(a, *Node, leaves);
         if (pool != null) {
             if (leaves >= 256) {
-                tasks.parallel_for(pool, leaves, .{ .min_range = 64 }, |r| => build_leaves(a, count, level, make, r.start, r.end));
+                tasks.parallel_for(
+                    pool,
+                    leaves,
+                    .{ .min_range = 64 },
+                    |r| => build_leaves(a, count, level, make, r.start, r.end)
+                );
             } else {
                 build_leaves(a, count, level, make, 0, leaves);
             }
@@ -125,7 +130,9 @@ pub const SumTree(T: type) = struct {
         return from_root(root);
     }
 
-    fn build_leaves(a: mem.Allocator, count: usize, level: []*Node, make: Fn(usize, *T.Item) void, begin: usize, end: usize) void {
+    fn build_leaves(
+        a: mem.Allocator, count: usize, level: []*Node, make: Fn(usize, *T.Item) void, begin: usize, end: usize
+    ) void {
         for k in [begin..end) {
             const first = split_point(count, level.len, k);
             const last = split_point(count, level.len, k + 1);
@@ -308,7 +315,10 @@ pub const SumTree(T: type) = struct {
     换完叶子仍然合规（非根叶子不少于半满、不超容量）才动手，路径上共享的结点先复制
     @return 没改（plan 给 null、换完不合规）是 false，调用方走切开拼接
     *//
-    pub fn replace_in_leaf(self: *Self, a: mem.Allocator, stop: Fn(*const T.Summary) bool, plan: Fn(*const T.Summary, []const T.Item) ?LeafEdit) bool {
+    pub fn replace_in_leaf(
+        self: *Self, a: mem.Allocator, stop: Fn(*const T.Summary) bool,
+        plan: Fn(*const T.Summary, []const T.Item) ?LeafEdit
+    ) bool {
         const root = self.root ?? return false;
         var index: [max_depth]usize = undefined;
         var depth: usize = 0;
@@ -383,7 +393,10 @@ pub const SumTree(T: type) = struct {
         return eq(&s, &self.total);
     }
 
-    fn check_node(n: *Node, depth: i32, is_root: bool, leaf_depth: *i32, out: *T.Summary, eq: Fn(*const T.Summary, *const T.Summary) bool) bool {
+    fn check_node(
+        n: *Node, depth: i32, is_root: bool, leaf_depth: *i32, out: *T.Summary,
+        eq: Fn(*const T.Summary, *const T.Summary) bool
+    ) bool {
         const lo: usize = if (is_root) (if (n.height > 0) 2 else 1) else minimum(n);
         if (count_of(n) > capacity(n) or count_of(n) < lo) return false;
         if (#atomic_load(&n.refs, .relaxed) == 0) return false;

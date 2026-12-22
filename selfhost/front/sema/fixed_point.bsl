@@ -39,7 +39,8 @@ pub fn land_fixed(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
     var q = qr.q;
     const twice = qr.r.abs().shl(1);
     const c = twice.cmp(r.den);
-    if (c > 0 or (c == 0 and q.is_odd())) q = if (r.num.neg) q.sub(math.IntBig.init(a, 1 as i64)) else q.add(math.IntBig.init(a, 1 as i64));
+    if (c > 0 or (c == 0 and q.is_odd()))
+        q = if (r.num.neg) q.sub(math.IntBig.init(a, 1 as i64)) else q.add(math.IntBig.init(a, 1 as i64));
     const v = q.to(i512);
     if (v == null or !fits(v, f.int)) {
         b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit in {tname(b, to)}"));
@@ -68,7 +69,8 @@ fn pow2_in(b: *Body, t: *Type, k: u32, at: Span) ?*hir.Expr {
 fn pow2_float(b: *Body, t: *Type, k: i32, at: Span) *hir.Expr {
     const a = &b.x.c.w.consts;
     const one = math.IntBig.init(a, 1 as i64);
-    const r = if (k >= 0) math.RatBig{ .num = one.shl(k as u64), .den = one } else math.RatBig{ .num = one, .den = one.shl((-k) as u64) };
+    const r = if (k >= 0) math.RatBig{ .num = one.shl(k as u64), .den = one }
+        else math.RatBig{ .num = one, .den = one.shl((-k) as u64) };
     return coerce(b, rat_expr(b, at, r), t);
 }
 
@@ -160,7 +162,9 @@ pub fn fixed_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span: a
     const rx = raw_of(b, xy[0]);
     const ry = raw_of(b, xy[1]);
     switch (op) {
-        .add, .sub, .add_sat, .sub_sat, .add_wrap, .sub_wrap => return as_fixed(b, t, bin(b, f.int, op, rx, ry, at), at),
+        .add, .sub, .add_sat, .sub_sat, .add_wrap, .sub_wrap => return as_fixed(
+            b, t, bin(b, f.int, op, rx, ry, at), at
+        ),
         .mul, .div, .mul_sat => {
             const iop: hir.Intr = if (op == .mul) .mul_fix else if (op == .div) .div_fix else .mul_fix_sat;
             const scale = int_const(b, b.tt().int_t(32, false, false), f.frac, at);
@@ -180,14 +184,24 @@ pub fn fixed_compare(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: a
 
 pub fn fixed_negate(b: *Body, x: *hir.Expr, span: ast.Span) *hir.Expr {
     const at = b.at(span);
-    return as_fixed(b, x.ty, mk_at(b, x.ty.data.fixed.int, at, .{ .unary = .{ .op = .neg, .operand = raw_of(b, x) } }), at);
+    return as_fixed(
+        b,
+        x.ty,
+        mk_at(b, x.ty.data.fixed.int, at, .{ .unary = .{ .op = .neg, .operand = raw_of(b, x) } }),
+        at
+    );
 }
 
 // #min / #max / #abs：raw 上算（同一个定点类型）
 pub fn fixed_minmax(b: *Body, is_min: bool, x: *hir.Expr, y: *hir.Expr, span: ast.Span) *hir.Expr {
     const xy = fixed_pair(b, x, y, span) ?? return error_expr(b, span);
     const t = xy[0].ty;
-    return as_fixed(b, t, intrinsic(b, t.data.fixed.int, span, if (is_min) .min else .max, &.{ raw_of(b, xy[0]), raw_of(b, xy[1]) }), b.at(span));
+    return as_fixed(
+        b,
+        t,
+        intrinsic(b, t.data.fixed.int, span, if (is_min) .min else .max, &.{ raw_of(b, xy[0]), raw_of(b, xy[1]) }),
+        b.at(span)
+    );
 }
 
 pub fn fixed_abs(b: *Body, x: *hir.Expr, span: ast.Span) *hir.Expr {

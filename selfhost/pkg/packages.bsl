@@ -32,7 +32,9 @@ pub fn fetcher() load.Fetch {
     return .{ .ctx = undefined, .fetch = fetch_hook };
 }
 
-fn fetch_hook(ctx: *anyopaque, al: mem.Allocator, store: []const u8, url: []const u8, want: []const u8, why: *[]const u8) ?[]const u8 {
+fn fetch_hook(
+    ctx: *anyopaque, al: mem.Allocator, store: []const u8, url: []const u8, want: []const u8, why: *[]const u8
+) ?[]const u8 {
     _ = ctx;
     return fetch(al, store, url, want, why);
 }
@@ -104,7 +106,10 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     if (dirs == 1 and files == 0) root = only;
     const got = tree_hash(al, root);
     if (want.len != 0 and got != want) {
-        why.* = fmt.alloc_print(al, $"the content hash of {url} is {got}, but package.jsonc says {want} (the package changed: check it, then update the hash)");
+        why.* = fmt.alloc_print(
+            al,
+            $"the content hash of {url} is {got}, but package.jsonc says {want} (the package changed: check it, then update the hash)"
+        );
         io.blocking().delete_tree(al, tmp) catch {};
         return null;
     }
@@ -142,7 +147,8 @@ fn download(al: mem.Allocator, url0: []const u8, why: *[]const u8) ?[]const u8 {
     var headers = List(http.Header).init(al);
     defer headers.deinit();
     if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
-        if (t.len != 0 and url.index_of("github") != null) headers.push(.{ .name = "Authorization", .value = fmt.alloc_print(al, $"Bearer {t}") });
+        if (t.len != 0 and url.index_of("github") != null)
+            headers.push(.{ .name = "Authorization", .value = fmt.alloc_print(al, $"Bearer {t}") });
     }
     const client = http.Client{ .io = io.blocking(), .a = al };
     const res = client.fetch(url, .{ .headers = headers.items, .decompress = false, .max_redirects = 10 }) catch |e| {
@@ -189,7 +195,8 @@ fn unpack(al: mem.Allocator, bytes: []const u8, dir: []const u8, why: *[]const u
 
 fn read_archive(al: mem.Allocator, bytes: []const u8) ![]tar.Entry {
     if (bytes.len >= 4 and bytes[0..4] == "PK\x03\x04") return zip.read(al, bytes);
-    if (bytes.len >= 2 and bytes[0] == 0x1f and bytes[1] == 0x8b) return tar.read(al, try compress.decompress(al, bytes, .gzip));
+    if (bytes.len >= 2 and bytes[0] == 0x1f and bytes[1] == 0x8b)
+        return tar.read(al, try compress.decompress(al, bytes, .gzip));
     if (bytes.len >= 262 and bytes[257..262] == "ustar") return tar.read(al, bytes);
     return error.unknown_format;
 }
@@ -320,10 +327,15 @@ fn stored(al: mem.Allocator, store: []const u8) []Stored {
     var out = List(Stored).init(al);
     const now = time.DateTime.now_utc().to_unix();
     for e in (blk.read_dir(al, store) catch &.{}) {
-        if (!e.is_dir or e.name.len != 64 or hash_dir(al, store, fmt.alloc_print(al, $"{hash_prefix}{e.name}")).len == 0) continue;
+        if (!e.is_dir
+                or e.name.len != 64
+                or hash_dir(al, store, fmt.alloc_print(al, $"{hash_prefix}{e.name}")).len == 0)
+            continue;
         const dir = io.path.join(al, store, e.name);
         var bytes: u64 = 0;
-        for r in (io.walk(blk, al, dir, null) catch &.{}) { bytes += (blk.stat(io.path.join(al, dir, r)) catch continue).size; }
+        for r in (io.walk(blk, al, dir, null) catch &.{}) {
+            bytes += (blk.stat(io.path.join(al, dir, r)) catch continue).size;
+        }
         const marker = io.path.join(al, io.path.join(al, store, "used"), e.name);
         const st = blk.stat(marker) catch (blk.stat(dir) catch no_stat);
         var name: []const u8 = "";
@@ -332,7 +344,13 @@ fn stored(al: mem.Allocator, store: []const u8) []Stored {
                 if (j == .object) if (j.get("name")) |n| if (n == .string) name = n.string;
             }
         }
-        out.push(.{ .hex = e.name, .dir, .bytes, .idle_days = #max(0, now - (st.modified_ns as i64) / 1_000_000_000) / 86400, .name });
+        out.push(.{
+            .hex = e.name,
+            .dir,
+            .bytes,
+            .idle_days = #max(0, now - (st.modified_ns as i64) / 1_000_000_000) / 86400,
+            .name
+        });
     }
     return out.to_owned_slice();
 }
@@ -411,7 +429,9 @@ pub fn deps_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 }
 
 // 一个包和它的依赖：本地的写相对的路径，下载的写链接和哈希的前几位（还没下载的标出来），出现过的不再展开
-fn tree(al: mem.Allocator, dir0: []const u8, how: []const u8, depth: usize, store: []const u8, seen: *List([]const u8)) void {
+fn tree(
+    al: mem.Allocator, dir0: []const u8, how: []const u8, depth: usize, store: []const u8, seen: *List([]const u8)
+) void {
     const dir: []const u8 = io.path.absolute(al, dir0) catch dir0; // 同一个包从不同的路过来写法不一样（../sys、../../std/sys）：规整了再认
     var pad = List(u8).init(al);
     defer pad.deinit();
@@ -421,7 +441,8 @@ fn tree(al: mem.Allocator, dir0: []const u8, how: []const u8, depth: usize, stor
         return;
     };
     const j: json.Value = json.parse(json.Value, al, text, .{ .jsonc = true }) catch .nil;
-    const name = if (j == .object and j.get("name") != null and j.get("name").! == .string) j.get("name").!.string else io.path.file_name(dir);
+    const name = if (j == .object and j.get("name") != null and j.get("name").! == .string) j.get("name").!.string
+        else io.path.file_name(dir);
     const again = seen.items.contains(dir);
     io.println($"{pad.items}{name}{if (how.len == 0) "" else fmt.alloc_print(al, $"  {how}")}{if (again) "  (see above)" else ""}");
     if (again or !(j == .object)) return;
@@ -444,7 +465,10 @@ fn tree(al: mem.Allocator, dir0: []const u8, how: []const u8, depth: usize, stor
             io.println($"{pad.items}  {m.key}  {url} {short}  (not downloaded yet)");
             continue;
         }
-        tree(al, if (sub.len == 0) at else io.path.join(al, at, sub), fmt.alloc_print(al, $"{url} {short}"), depth + 1, store, seen);
+        tree(
+            al, if (sub.len == 0) at else io.path.join(al, at, sub), fmt.alloc_print(al, $"{url} {short}"), depth + 1,
+            store, seen
+        );
     }
 }
 
@@ -521,7 +545,10 @@ pub fn update_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         };
         // 只换这两个字符串（别的文字、注释照原样）
         text = replace_once(al, text, fmt.alloc_print(al, $"\"{url}\""), fmt.alloc_print(al, $"\"{new_url}\""));
-        if (old_hash.len != 0) text = replace_once(al, text, fmt.alloc_print(al, $"\"{old_hash}\""), fmt.alloc_print(al, $"\"{new_hash}\""));
+        if (old_hash.len != 0)
+            text = replace_once(
+                al, text, fmt.alloc_print(al, $"\"{old_hash}\""), fmt.alloc_print(al, $"\"{new_hash}\"")
+            );
         io.println($"{m.key}: {r.tag} -> {tag}");
         changed = true;
     }
@@ -553,7 +580,10 @@ fn latest_tag(al: mem.Allocator, r: ReleaseUrl) ![]const u8 {
         if (t.len != 0) headers.push(.{ .name = "Authorization", .value = fmt.alloc_print(al, $"Bearer {t}") });
     }
     const client = http.Client{ .io = io.blocking(), .a = al };
-    const res = try client.fetch(fmt.alloc_print(al, $"https://api.github.com/repos/{r.owner}/{r.repo}/releases/latest"), .{ .headers = headers.items });
+    const res = try client.fetch(
+        fmt.alloc_print(al, $"https://api.github.com/repos/{r.owner}/{r.repo}/releases/latest"),
+        .{ .headers = headers.items }
+    );
     defer res.deinit();
     if (res.head.status != 200) return error.not_found;
     const body = try res.read_all(al, 4 << 20);
@@ -647,7 +677,10 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {json.quote(al, sub).!}");
-    const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ \"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart} }}");
+    const entry = fmt.alloc_print(
+        al,
+        $"{json.quote(al, dname).!}: {{ \"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart} }}"
+    );
     // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
     var updated: []const u8 = "";
     if (top_key_object(text, "deps")) |at| {
@@ -660,7 +693,9 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         var eol = last;
         while (eol < text.len and text[eol] != '\n' and text[eol] != '\r') eol += 1;
         if (text[last..eol].index_of("}") != null) eol = last; // 同一行就是收尾的 }：接在值后面
-        updated = fmt.alloc_print(al, $"{text[0..last]}{if (comma) "," else ""}{text[last..eol]}\n    \"deps\": {{ {entry} }}{text[eol..]}");
+        updated = fmt.alloc_print(
+            al, $"{text[0..last]}{if (comma) "," else ""}{text[last..eol]}\n    \"deps\": {{ {entry} }}{text[eol..]}"
+        );
     }
     io.write_atomic(io.blocking(), al, file, updated) catch {
         io.eprintln($"error: can't write {shown}");
@@ -770,11 +805,15 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     try io.write_file(blk, io.path.join(al, src, "geo-1.0/index.bsl"), "pub fn two() i32 { return 2; }\n");
     var why: []const u8 = "";
     const archive = io.path.join(al, src, "geo.tar.gz");
-    const tarred = tar.write(al, &.{ .{ .path = "geo-1.0/package.jsonc", .data = "{ \"name\": \"geo\" }\n" }, .{ .path = "geo-1.0/index.bsl", .data = "pub fn two() i32 { return 2; }\n" } });
+    const tarred = tar.write(al, &.{
+        .{ .path = "geo-1.0/package.jsonc", .data = "{ \"name\": \"geo\" }\n" },
+        .{ .path = "geo-1.0/index.bsl", .data = "pub fn two() i32 { return 2; }\n" }
+    });
     try io.write_file(blk, archive, try compress.compress(al, tarred, .{ .container = .gzip }));
     const store = io.path.join(al, tmp, "store");
     try blk.make_path(store);
-    const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}") else fmt.alloc_print(al, $"file:///{archive}");
+    const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}")
+        else fmt.alloc_print(al, $"file:///{archive}");
     const hash = fetch(al, store, url, "", &why) ?? return error.fetch_failed;
     try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
     const dir = hash_dir(al, store, hash);
@@ -805,7 +844,10 @@ test "basalt pack：打出来的包下载回来哈希对得上（不含 basalt-o
     try io.write_file(blk, io.path.join(al, src, "kernels/package.jsonc"), "{ \"name\": \"k\" }\n");
     try io.write_file(blk, io.path.join(al, src, "kernels/k.bsl"), "");
     const files = publish_files(al, src);
-    try #expect(files.len == 3 and files[0] == "index.bsl" and files[1] == "package.jsonc" and files[2] == "src/vec.bsl");
+    try #expect(files.len == 3
+        and files[0] == "index.bsl"
+        and files[1] == "package.jsonc"
+        and files[2] == "src/vec.bsl");
     const p = try pack(al, src, "geo");
     const again = try pack(al, src, "geo");
     try #expect(p.archive == again.archive and p.files == 3);
@@ -814,7 +856,8 @@ test "basalt pack：打出来的包下载回来哈希对得上（不含 basalt-o
     const store = io.path.join(al, tmp, "store");
     try blk.make_path(store);
     var why: []const u8 = "";
-    const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}") else fmt.alloc_print(al, $"file:///{archive}");
+    const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}")
+        else fmt.alloc_print(al, $"file:///{archive}");
     const got = fetch(al, store, url, p.hash, &why) ?? return error.fetch_failed;
     try #expect(got == p.hash and io.is_file(blk, io.path.join(al, hash_dir(al, store, got), "src/vec.bsl")));
 }
@@ -842,9 +885,11 @@ test "外部包：解开 zip、tar（不压缩的）也认，按内容认格式�
     defer blk.delete_tree(al, tmp) catch {};
     var why: []const u8 = "";
     const plain = tar.write(al, &.{.{ .path = "p/a.bsl", .data = "x" }});
-    try #expect(unpack(al, plain, io.path.join(al, tmp, "t"), &why) and io.is_file(blk, io.path.join(al, tmp, "t/p/a.bsl")));
+    try #expect(unpack(al, plain, io.path.join(al, tmp, "t"), &why)
+        and io.is_file(blk, io.path.join(al, tmp, "t/p/a.bsl")));
     const zipped = #embed_file("../../std/compress/testdata/sample.zip");
-    try #expect(unpack(al, zipped, io.path.join(al, tmp, "z"), &why) and io.is_file(blk, io.path.join(al, tmp, "z/pkg/中文.txt")));
+    try #expect(unpack(al, zipped, io.path.join(al, tmp, "z"), &why)
+        and io.is_file(blk, io.path.join(al, tmp, "z/pkg/中文.txt")));
     const evil = tar.write(al, &.{.{ .path = "../escape.txt", .data = "x" }});
     try #expect(!unpack(al, evil, io.path.join(al, tmp, "e"), &why) and why.index_of("unsafe path") != null);
     try #expect(!unpack(al, "not an archive at all", io.path.join(al, tmp, "n"), &why));

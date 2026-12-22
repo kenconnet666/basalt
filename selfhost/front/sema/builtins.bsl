@@ -236,7 +236,14 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
     if ((w.opts.index != null or w.opts.probe != null) and is_err(e.ty)) {
         for x in bc.args {
             if (x.data == .enum_lit) { // .xchg、.acquire：没有期望的类型时查不出是谁的成员，照内建的名字着色
-                if (w.opts.index != null) code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }, fmt.alloc_print(b.al(), $".{x.data.enum_lit} (#{bc.name})"), .enum_member, .{});
+                if (w.opts.index != null)
+                    code_index.index_builtin(
+                        b.x.c,
+                        .{ .unit = b.x.c.unit, .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end },
+                        fmt.alloc_print(b.al(), $".{x.data.enum_lit} (#{bc.name})"),
+                        .enum_member,
+                        .{}
+                    );
             } else {
                 shadow_expr(b, x);
             }
@@ -264,7 +271,10 @@ fn on_size_of(site: *const Site) *hir.Expr {
     const args = site.args;
     const s = site.n.span;
     const tt = b.tt();
-    return mk(b, tt.usize_t(), s, .{ .size_of = .{ .of = resolve_type(b.ctx(), args[0]), .align = name == "align_of" } });
+    return mk(b, tt.usize_t(), s, .{ .size_of = .{
+        .of = resolve_type(b.ctx(), args[0]),
+        .align = name == "align_of"
+    } });
 }
 
 fn on_zero(site: *const Site) *hir.Expr {
@@ -443,7 +453,11 @@ fn on_prefetch(site: *const Site) *hir.Expr {
             }
         }
     }
-    return intrinsic(b, tt.void_t, s, .prefetch, &.{ p, mk(b, tt.u8_t(), s, .{ .int = rw }), mk(b, tt.u8_t(), s, .{ .int = locality }) });
+    return intrinsic(b, tt.void_t, s, .prefetch, &.{
+        p,
+        mk(b, tt.u8_t(), s, .{ .int = rw }),
+        mk(b, tt.u8_t(), s, .{ .int = locality })
+    });
 }
 
 // #eval_quota(n)：这次编译期求值最多走 n 步（默认 500 万，同 Zig 的 @setEvalBranchQuota）；跑的时候什么都不做
@@ -475,7 +489,10 @@ fn on_hash(site: *const Site) *hir.Expr {
     const pre = new_block(b, s);
     const h = hash_of(b, x, s, pre);
     if (h == null) {
-        rep(b, "S002", args[0].span, $"'#hash' can't hash {tname(b, x.ty)} (give it a 'hash' method or '@derive(.hash)')");
+        rep(
+            b, "S002", args[0].span,
+            $"'#hash' can't hash {tname(b, x.ty)} (give it a 'hash' method or '@derive(.hash)')"
+        );
         return error_expr(b, s);
     }
     return with_pre(b, pre, h, s);
@@ -505,8 +522,22 @@ fn on_const_cast(site: *const Site) *hir.Expr {
     const a = check(b, args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
     switch (a.ty.data) {
-        .pointer => |p| return mk(b, tt.pointer_of(.{ .elem = p.elem, .is_const = false, .many = p.many, .zero_end = p.zero_end, .is_volatile = p.is_volatile }), s, .{ .cast = .{ .kind = .const_cast, .value = a } }),
-        .slice => |sl| return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{ .kind = .const_cast, .value = a } }),
+        .pointer => |p| return mk(
+            b,
+            tt.pointer_of(.{
+                .elem = p.elem,
+                .is_const = false,
+                .many = p.many,
+                .zero_end = p.zero_end,
+                .is_volatile = p.is_volatile
+            }),
+            s,
+            .{ .cast = .{ .kind = .const_cast, .value = a } }
+        ),
+        .slice => |sl| return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{
+            .kind = .const_cast,
+            .value = a
+        } }),
         else => {
             rep(b, "S002", args[0].span, $"'#const_cast' takes a pointer or a slice, found {tname(b, a.ty)}");
             return error_expr(b, s);
@@ -530,10 +561,14 @@ fn on_black_box(site: *const Site) *hir.Expr {
     const expected = site.expected;
     const s = site.n.span;
     // 要的类型知道时字面量按它定（const n: u32 = #black_box(97)）；不知道时要自己有类型
-    const a = if (expected != null) (if (expected.is_untyped()) check(b, args[0], null) else expr(b, args[0], expected)) else check(b, args[0], null);
+    const a = if (expected != null) (if (expected.is_untyped()) check(b, args[0], null) else expr(b, args[0], expected))
+        else check(b, args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
     if (a.ty.is_untyped()) {
-        rep(b, "S026", args[0].span, $"'#black_box' needs a typed value: write '3 as i32', or give the result a type ('const n: u32 = #black_box(3)')");
+        rep(
+            b, "S026", args[0].span,
+            $"'#black_box' needs a typed value: write '3 as i32', or give the result a type ('const n: u32 = #black_box(3)')"
+        );
         return error_expr(b, s);
     }
     return intrinsic(b, a.ty, s, .black_box, &.{a});
@@ -568,8 +603,13 @@ fn on_branch_hint(site: *const Site) *hir.Expr {
     const s = site.n.span;
     const tt = b.tt();
     _ = member_name(b, args[0], name); // 着色
-    if (hint_named(args) == .none) rep(b, "S002", args[0].span, $"'#branch_hint' takes .likely, .unlikely, .cold or .unpredictable");
-    if (!b.branch_hints.items.contains(n)) rep(b, "S002", s, $"'#branch_hint' goes first in the block of an if / else, a switch prong, a 'catch' or an '??'");
+    if (hint_named(args) == .none)
+        rep(b, "S002", args[0].span, $"'#branch_hint' takes .likely, .unlikely, .cold or .unpredictable");
+    if (!b.branch_hints.items.contains(n))
+        rep(
+            b, "S002", s,
+            $"'#branch_hint' goes first in the block of an if / else, a switch prong, a 'catch' or an '??'"
+        );
     return mk(b, tt.void_t, s, .undef);
 }
 
@@ -591,7 +631,10 @@ fn on_assume_aligned(site: *const Site) *hir.Expr {
     var p = check(b, args[0], null);
     if (is_err(p.ty)) return error_expr(b, s);
     if (p.ty.data is .slice sl) {
-        p = mk_at(b, tt.pointer(sl.elem, sl.is_const, true, false), p.span, .{ .cast = .{ .kind = .slice_ptr, .value = p } });
+        p = mk_at(b, tt.pointer(sl.elem, sl.is_const, true, false), p.span, .{ .cast = .{
+            .kind = .slice_ptr,
+            .value = p
+        } });
     }
     if (p.ty.data != .pointer) {
         rep(b, "S002", args[0].span, $"'#assume_aligned' takes a pointer or a slice, found {tname(b, p.ty)}");
@@ -610,7 +653,8 @@ fn on_trap(site: *const Site) *hir.Expr {
     const name = site.name;
     const s = site.n.span;
     const tt = b.tt();
-    return if (name == "trap") intrinsic(b, tt.noreturn_t, s, .trap, &.{}) else intrinsic(b, tt.void_t, s, .breakpoint, &.{});
+    return if (name == "trap") intrinsic(b, tt.noreturn_t, s, .trap, &.{})
+        else intrinsic(b, tt.void_t, s, .breakpoint, &.{});
 }
 
 fn on_return_address(site: *const Site) *hir.Expr {
@@ -672,10 +716,12 @@ fn on_expect(site: *const Site) *hir.Expr {
         return error_expr(b, s);
     }
     const c = ct_value(b, expr(b, args[1], a.ty));
-    if (!is_constant(c) and !is_err(c.ty)) rep(b, "S019", args[1].span, $"the expected value must be known at compile time");
+    if (!is_constant(c) and !is_err(c.ty))
+        rep(b, "S019", args[1].span, $"the expected value must be known at compile time");
     if (args.len == 3) {
         const p = ct_value(b, expr(b, args[2], tt.f64_t()));
-        if (p.data != .float or p.data.float < 0 or p.data.float > 1) rep(b, "S019", args[2].span, $"the probability is a compile-time number between 0 and 1");
+        if (p.data != .float or p.data.float < 0 or p.data.float > 1)
+            rep(b, "S019", args[2].span, $"the probability is a compile-time number between 0 and 1");
         return intrinsic(b, a.ty, s, .expect, &.{ a, c, p });
     }
     return intrinsic(b, a.ty, s, .expect, &.{ a, c });
@@ -716,7 +762,10 @@ pub fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
         },
         .struct_ => |si| {
             if (si.backing != null) {
-                rep(b, "S002", s, $"#zero({tname(b, t)}): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)");
+                rep(
+                    b, "S002", s,
+                    $"#zero({tname(b, t)}): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)"
+                );
                 return error_expr(b, s);
             }
             const fs = mem.alloc(b.al(), *hir.Expr, si.fields.items.len);
@@ -740,7 +789,10 @@ pub fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
         },
         .void_ => return mk(b, b.tt().void_t, s, .undef), // void 只有一个值（按编译档选成 void 的字段：#zero(Owner)）
         else => {
-            rep(b, "S002", s, $"#zero({tname(b, t)}): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)");
+            rep(
+                b, "S002", s,
+                $"#zero({tname(b, t)}): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)"
+            );
             return error_expr(b, s);
         },
     }
@@ -768,7 +820,13 @@ pub fn src_value(b: *Body, s: ast.Span) *hir.Expr {
 pub fn member_name(b: *Body, n: *ast.Node, builtin_name: []const u8) []const u8 {
     if (n.data == .enum_lit) {
         if (b.x.c.w.opts.index != null) { // .acquire、.xchg：没有期望的类型时查不出是谁的成员，照内建的名字着色
-            code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = n.span.end - n.data.enum_lit.len as u32, .end = n.span.end }, fmt.alloc_print(b.al(), $".{n.data.enum_lit} (#{builtin_name})"), .enum_member, .{});
+            code_index.index_builtin(
+                b.x.c,
+                .{ .unit = b.x.c.unit, .begin = n.span.end - n.data.enum_lit.len as u32, .end = n.span.end },
+                fmt.alloc_print(b.al(), $".{n.data.enum_lit} (#{builtin_name})"),
+                .enum_member,
+                .{}
+            );
         }
         return n.data.enum_lit;
     }
@@ -838,7 +896,10 @@ pub fn call_builtin(site: *const Site) *hir.Expr {
     }
     const fs = sig;
     if (fs == null) {
-        rep(b, "S011", args[0].span, $"'#call' calls a function value ('Fn(…) R' or '*fn (…) R'), found {tname(b, f.ty)}");
+        rep(
+            b, "S011", args[0].span,
+            $"'#call' calls a function value ('Fn(…) R' or '*fn (…) R'), found {tname(b, f.ty)}"
+        );
         return error_expr(b, s);
     }
     const params = fs.data.function.params;
@@ -852,7 +913,10 @@ pub fn call_builtin(site: *const Site) *hir.Expr {
     pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, t));
     const xs = mem.alloc(b.al(), *hir.Expr, params.len);
     for fld, i in t.ty.data.struct_.fields.items, [0..) {
-        const field_e = mk(b, fld.ty, args[1].span, .{ .field = .{ .base = local_ref(b, tmp, args[1].span), .index = i as u32 } });
+        const field_e = mk(b, fld.ty, args[1].span, .{ .field = .{
+            .base = local_ref(b, tmp, args[1].span),
+            .index = i as u32
+        } });
         xs[i] = coerce(b, field_e, params[i]);
         if (is_err(xs[i].ty)) return error_expr(b, s);
     }
@@ -889,7 +953,10 @@ pub fn compile_error(site: *const Site) *hir.Expr {
         const off = const_int(ct_value(b, check(b, args[1], null)));
         if (lit.data != .str or off == null) {
             if (lit.data != .str) {
-                rep(b, "S019", args[0].span, $"'#compile_error_at' points into a compile-time string (a 'comptime' string parameter)");
+                rep(
+                    b, "S019", args[0].span,
+                    $"'#compile_error_at' points into a compile-time string (a 'comptime' string parameter)"
+                );
             } else {
                 rep(b, "S019", args[1].span, $"the offset must be known at compile time");
             }
@@ -916,10 +983,19 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
     const tt = b.tt();
     const u64_t = tt.int_t(64, false, false);
     const t = x.ty;
-    if (t.is_int() or t.data == .bool_ or t.data == .enum_ or t.data == .pointer or t.data == .error_set) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = x } });
+    if (t.is_int() or t.data == .bool_ or t.data == .enum_ or t.data == .pointer or t.data == .error_set)
+        return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = x } });
     if (t.is_float()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .f64_, .a = x } });
-    if (t.is_decimal()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = decimal_call(b, "normalize", &.{}, &.{x}, b.at(span)) } }); // 2.50 和 2.5 一样
-    if (t.is_fixed()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = mk_at(b, t.data.fixed.int, x.span, .{ .cast = .{ .kind = .reinterpret, .value = x } }) } });
+    if (t.is_decimal())
+        return mk(b, u64_t, span, .{ .hash = .{
+            .kind = .u64_,
+            .a = decimal_call(b, "normalize", &.{}, &.{x}, b.at(span))
+        } }); // 2.50 和 2.5 一样
+    if (t.is_fixed())
+        return mk(b, u64_t, span, .{ .hash = .{
+            .kind = .u64_,
+            .a = mk_at(b, t.data.fixed.int, x.span, .{ .cast = .{ .kind = .reinterpret, .value = x } })
+        } });
     if (types.is_string(t)) return mk(b, u64_t, span, .{ .hash = .{ .kind = .bytes, .a = x } });
     if (t.data == .struct_ and t.data.struct_.structural()) {
         var bad: ?usize = null;

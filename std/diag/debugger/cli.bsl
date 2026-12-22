@@ -64,15 +64,23 @@ pub const Cli = struct {
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   watch NAME   threads   thread TID   reg NAME");
         } else if (cmd == "breaks") {
-            for b in self.d.bps.items { if (!b.secondary) self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}")); }
-            for w in self.d.watches.items { self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes")); }
+            for b in self.d.bps.items {
+                if (!b.secondary)
+                    self.putf(fmt.alloc_print(
+                        t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}"
+                    ));
+            }
+            for w in self.d.watches.items {
+                self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes"));
+            }
             if (self.d.bps.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
         } else if (cmd == "break" or cmd == "b") {
             self.cmd_break(t, arg);
         } else if (cmd == "cond") {
             var p: usize = 0;
             const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
-            if (self.d.set_condition(id, rest(arg, p))) |_| self.putf("ok") else |_| self.putf("error: no such breakpoint or bad condition (write: cond ID name >= 5)");
+            if (self.d.set_condition(id, rest(arg, p))) |_| self.putf("ok")
+            else |_| self.putf("error: no such breakpoint or bad condition (write: cond ID name >= 5)");
         } else if (cmd == "ignore") {
             self.cmd_ignore(arg);
         } else if (cmd == "delete" or cmd == "d") {
@@ -80,10 +88,20 @@ pub const Cli = struct {
             const before = self.d.bps.items.len + self.d.watches.items.len;
             self.d.clear_break(id);
             self.d.clear_watch(id);
-            self.putf(if (before == self.d.bps.items.len + self.d.watches.items.len) "error: no such breakpoint or watchpoint" else "ok");
+            self.putf(if (before == self.d.bps.items.len
+                + self.d.watches.items.len) "error: no such breakpoint or watchpoint"
+                else "ok");
         } else if (cmd == "continue" or cmd == "c") {
             self.report(t, self.d.resume());
-        } else if ((cmd == "step" or cmd == "s" or cmd == "next" or cmd == "n" or cmd == "i" or cmd == "into" or cmd == "f" or cmd == "finish") and self.d.tid != self.d.event_tid) {
+        } else if ((cmd == "step"
+            or cmd == "s"
+            or cmd == "next"
+            or cmd == "n"
+            or cmd == "i"
+            or cmd == "into"
+            or cmd == "f"
+            or cmd == "finish")
+                and self.d.tid != self.d.event_tid) {
             self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})"));
         } else if (cmd == "step" or cmd == "s") {
             self.report(t, self.d.step());
@@ -300,13 +318,27 @@ pub const Cli = struct {
     }
 
     fn cmd_reg(self: *Cli, t: mem.Allocator, arg: []const u8) void {
-        const r: Reg = if (posix.darwin) if (arg == "pc") .rip else if (arg == "sp") .rsp else if (arg == "fp") .rbp else if (arg == "cpsr") .eflags else {
-            self.putf("error: reg pc sp fp cpsr");
-            return;
-        } else if (arg == "rax") .rax else if (arg == "rbx") .rbx else if (arg == "rcx") .rcx else if (arg == "rdx") .rdx else if (arg == "rsi") .rsi else if (arg == "rdi") .rdi else if (arg == "rbp") .rbp else if (arg == "rsp") .rsp else if (arg == "rip") .rip else if (arg == "eflags") .eflags else {
-            self.putf("error: reg rax rbx rcx rdx rsi rdi rbp rsp rip eflags");
-            return;
-        };
+        const r: Reg = if (posix.darwin) if (arg == "pc") .rip
+            else if (arg == "sp") .rsp
+            else if (arg == "fp") .rbp
+            else if (arg == "cpsr") .eflags
+            else {
+                self.putf("error: reg pc sp fp cpsr");
+                return;
+            } else if (arg == "rax") .rax
+            else if (arg == "rbx") .rbx
+            else if (arg == "rcx") .rcx
+            else if (arg == "rdx") .rdx
+            else if (arg == "rsi") .rsi
+            else if (arg == "rdi") .rdi
+            else if (arg == "rbp") .rbp
+            else if (arg == "rsp") .rsp
+            else if (arg == "rip") .rip
+            else if (arg == "eflags") .eflags
+            else {
+                self.putf("error: reg rax rbx rcx rdx rsi rdi rbp rsp rip eflags");
+                return;
+            };
         const v = self.d.reg(r) catch {
             self.putf("error: can't read the register");
             return;

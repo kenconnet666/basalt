@@ -162,7 +162,9 @@ fn body(p: ?*anyopaque) void {
 }
 
 // 跑一个测试；panic 了返回 true（错误码写进 err）
-export fn bs_test_invoke(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) bool {
+export fn bs_test_invoke(
+    t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16
+) bool {
     bs_trace_reset();
     var r = Run{ .t, .which, .data, .size };
     running_name = name;
@@ -198,7 +200,9 @@ fn test_name() ?[*:0]const u8 {
 }
 
 // 保留 BsTest 的 ABI 和两个状态位。异常跨过了测试体的清理，回收剩余块但不再报泄漏。
-export fn bs_test_call(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) u32 {
+export fn bs_test_call(
+    t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16
+) u32 {
     test_alloc.begin();
     const panicked = bs_test_invoke(t, name, which, data, size, err);
     const leaked = test_alloc.finish_test(panicked);
@@ -274,7 +278,9 @@ const Runner = struct {
         const t0 = time.monotonic_ns();
         #atomic_store(&j.started, t0, .release);
         var err: u16 = 0;
-        const status = bs_test_call(j.t, j.name.ptr, j.which, if (j.data.len > 0) j.data.ptr else null, j.data.len, &err);
+        const status = bs_test_call(
+            j.t, j.name.ptr, j.which, if (j.data.len > 0) j.data.ptr else null, j.data.len, &err
+        );
         j.ms = ((time.monotonic_ns() - t0) as f64) / 1e6;
         j.out = Captured.take();
         j.ok = status == 0 and err == 0;
@@ -327,7 +333,8 @@ const Runner = struct {
     fn watch(self: *Runner) void {
         while (!#atomic_load(&self.stop, .acquire)) {
             var naps: u32 = 0; // 每 20 ms 看一下要不要停（测试都跑完时不多等），每 500 ms 扫一遍
-            while (naps < 25 and !#atomic_load(&self.stop, .acquire)) : (naps += 1) thread.sleep(time.Duration.from_ms(20));
+            while (naps < 25 and !#atomic_load(&self.stop, .acquire)) : (naps += 1)
+                thread.sleep(time.Duration.from_ms(20));
             if (naps < 25) return;
             const now = time.monotonic_ns();
             var g = self.mu.lock();
@@ -378,14 +385,18 @@ fn load_times(a: mem.Allocator, path: []const u8) HashMap([]const u8, u64) {
 const Timed = struct { job: usize, ms: u64 };
 
 // 并行的那些按上次的用时从长到短排（没记过的当最长的、排最前，同 test-cases）；@serial 的照旧在最后。返回新分配的先后
-fn longest_first(a: mem.Allocator, jobs: []const Job, order: []const usize, parallel: usize, times_path: []const u8) []usize {
+fn longest_first(
+    a: mem.Allocator, jobs: []const Job, order: []const usize, parallel: usize, times_path: []const u8
+) []usize {
     const out = mem.dupe(a, usize, order);
     if (times_path.len == 0 or parallel < 2) return out;
     var times = load_times(a, times_path);
     defer times.deinit(a);
     const xs = mem.alloc(a, Timed, parallel);
     defer mem.free(a, xs);
-    for k, i in order[0..parallel], [0..) { xs[i] = .{ .job = k, .ms = times.get(jobs[k].name) ?? 0xffffffffffffffff }; }
+    for k, i in order[0..parallel], [0..) {
+        xs[i] = .{ .job = k, .ms = times.get(jobs[k].name) ?? 0xffffffffffffffff };
+    }
     xs.sort_stable(a, |x, y| => x.ms > y.ms);
     for x, i in xs, [0..) { out[i] = x.job; }
     return out;
@@ -424,7 +435,9 @@ fn by_name(x: *const fs.DirEntry, y: *const fs.DirEntry) bool {
 }
 
 // 模糊测试块在 basalt test 里：语料文件夹里的每个文件（不进子文件夹、不要 . 开头的，按名字排）跑一遍；还没有语料时拿空的输入跑一遍
-fn add_corpus(a: mem.Allocator, jobs: *RawList(Job), t: *const Test, name: []const u8, filters: []const []const u8, serial: bool) void {
+fn add_corpus(
+    a: mem.Allocator, jobs: *RawList(Job), t: *const Test, name: []const u8, filters: []const []const u8, serial: bool
+) void {
     const dir = if (t.corpus) |p| c.span(p) else "";
     const entries = fs.read_dir_path(a, dir) catch &.{};
     defer {
@@ -453,7 +466,9 @@ fn add_corpus(a: mem.Allocator, jobs: *RawList(Job), t: *const Test, name: []con
 }
 
 // 生成的 main 调的：tests 是测试表，error_names 是按编号排的错误名
-export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]const [*:0]const u8, error_names: [*]const [*:0]const u8) i32 {
+export fn bs_test_main(
+    tests: [*]const Test, count: u32, argc: i32, argv: [*]const [*:0]const u8, error_names: [*]const [*:0]const u8
+) i32 {
     bs_test_init();
     runtime.test_abort = test_abort; // panic 时切回运行器
     runtime.test_name = test_name; // 崩溃报告打出测试名
@@ -551,7 +566,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     var r = Runner{ .jobs = jobs.items, .order, .run_order, .parallel, .json = as_json, .error_names, .timeout_s };
     const debugging = bs_debugger_present();
     if (debugging) threads = 1; // 调试器挂着：断点、单步都在主线程上
-    var dog: ?thread.Thread(void) = if (debugging) null else (thread.spawn(a, .{ .name = "test watchdog" }, Runner.watch, .{&r}) catch null); // 停在断点上不算卡住
+    var dog: ?thread.Thread(void) = if (debugging) null
+        else (thread.spawn(a, .{ .name = "test watchdog" }, Runner.watch, .{&r}) catch null); // 停在断点上不算卡住
     if (threads == 0) threads = thread.cpu_count();
     var pool = List(thread.Thread(void)).init(a);
     defer pool.deinit();
@@ -572,7 +588,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     if (times_path.len != 0) save_times(a, times_path, jobs.items);
     const w = io.stdout();
     if (as_json) {
-        w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped}}}\n") catch {};
+        w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped}}}\n")
+            catch {};
     } else if (skipped > 0) {
         w.print($"{r.passed} passed, {r.failed} failed, {skipped} skipped ({by_tag.hint()})\n") catch {};
     } else {

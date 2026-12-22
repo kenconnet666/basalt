@@ -72,7 +72,9 @@ export fn bs_thread_init() void {
         var guarantee: u32 = 64 * 1024;
         _ = SetThreadStackGuarantee(&guarantee);
     } else if (alternate) {
-        if (#size_of(SignalStack) != 3 * stack_word or #offset_of(SignalStack, "size") != size_offset or #offset_of(SignalStack, "flags") != flags_offset) {
+        if (#size_of(SignalStack) != 3 * stack_word
+                or #offset_of(SignalStack, "size") != size_offset
+                or #offset_of(SignalStack, "flags") != flags_offset) {
             #compile_error("unexpected sigaltstack layout");
         }
         if (owned_stack.sp != null) return;
@@ -165,7 +167,9 @@ fn process_seed() u64 {
     if (s != 0) return s;
     var ft: u64 = 0;
     if (builtin.os == .windows) GetSystemTimePreciseAsFileTime(&ft);
-    const seconds = if (builtin.os == .windows) #bit_cast(i64, ft / 10000000) else if (#size_of(usize) == 4) __time64(null) else time(null);
+    const seconds = if (builtin.os == .windows) #bit_cast(i64, ft / 10000000)
+        else if (#size_of(usize) == 4) __time64(null)
+        else time(null);
     return (#bit_cast(u64, seconds) *% step) ^ (#int_from_ptr(&s) as u64);
 }
 

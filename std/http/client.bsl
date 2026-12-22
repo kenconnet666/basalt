@@ -70,7 +70,8 @@ pub fn parse_url(s: []const u8) !Url {
         }
         url.port = p as u16;
     } else {
-        url.port = if (text.ascii.eql_ignore_case(scheme, "https") or text.ascii.eql_ignore_case(scheme, "wss")) 443 else 80;
+        url.port = if (text.ascii.eql_ignore_case(scheme, "https") or text.ascii.eql_ignore_case(scheme, "wss")) 443
+            else 80;
     }
     return url;
 }
@@ -155,7 +156,13 @@ pub const Client = struct {
         }
         resp.body = BodyReader.init(&resp.input, .until_close, 0);
         const w = if (resp.tls) |*t| t.writer() else resp.conn.writer();
-        return .{ .a = self.a, .r = resp.body.reader(), .w, .client = true, .on_deinit = .{ .ctx = resp, .f = release_response } };
+        return .{
+            .a = self.a,
+            .r = resp.body.reader(),
+            .w,
+            .client = true,
+            .on_deinit = .{ .ctx = resp, .f = release_response }
+        };
     }
 
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
@@ -206,7 +213,14 @@ pub const Client = struct {
         const s = sock ?? return error.connect_failed;
         const resp = mem.create(self.a, Response);
         const buf = mem.alloc(self.a, u8, opts.max_head);
-        resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined, .https, .port = url.port };
+        resp.* = .{
+            .a = self.a,
+            .conn = io.stream(s, self.io),
+            .input = undefined,
+            .body = undefined,
+            .https,
+            .port = url.port
+        };
         resp.input = .{ .r = resp.conn.reader(), .buf };
         errdefer resp.deinit();
         mem.copy(resp.host_buf[0..url.host.len], url.host);
@@ -221,14 +235,22 @@ pub const Client = struct {
                 sys_roots = store.roots();
             }
             const roots = opts.roots ?? &sys_roots;
-            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch return error.tls_failed;
+            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{
+                .host = url.host,
+                .roots,
+                .alpn = &.{"http/1.1"},
+                .diagnostics = opts.tls_diagnostics
+            }) catch return error.tls_failed;
             resp.input.r = resp.tls.!.reader();
         }
         return resp;
     }
 
     // 在一个连接上发请求、读响应头、按分帧准备好正文。连接是从池里拿的、对面已经关了时 resp.stale 是真
-    fn exchange(self: *const Client, resp: *Response, url: Url, https: bool, method: Method, body: ?[]const u8, opts: FetchOptions) !void {
+    fn exchange(
+        self: *const Client, resp: *Response, url: Url, https: bool, method: Method, body: ?[]const u8,
+        opts: FetchOptions
+    ) !void {
         resp.stale = false;
         resp.head = .{};
         // 请求头一次写出去
@@ -242,11 +264,13 @@ pub const Client = struct {
         if (url.port != (if (https) 443 else 80)) w.print($":{url.port}") catch return error.bad_url;
         const upgrade = opts.websocket_key.len > 0;
         if (upgrade) {
-            w.print($"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {opts.websocket_key}\r\n") catch return error.bad_url;
+            w.print($"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {opts.websocket_key}\r\n")
+                catch return error.bad_url;
         } else {
             // 有池时连接留着（HTTP/1.1 默认就是），没有时说关
             w.write(if (resp.pool != null) "\r\n" else "\r\nConnection: close\r\n") catch return error.bad_url;
-            if (opts.decompress and !has(opts.headers, "accept-encoding")) w.write("Accept-Encoding: gzip, deflate, zstd\r\n") catch return error.bad_url;
+            if (opts.decompress and !has(opts.headers, "accept-encoding"))
+                w.write("Accept-Encoding: gzip, deflate, zstd\r\n") catch return error.bad_url;
         }
         if (body != null) w.print($"Content-Length: {body.len}\r\n") catch return error.bad_url;
         const cw = if (resp.tls) |*t| t.writer() else resp.conn.writer();
@@ -272,7 +296,9 @@ pub const Client = struct {
         if (opts.decompress and framing != .none) {
             switch (resp.head.encoding) {
                 .gzip, .deflate => {
-                    const d = compress.Decompressor.init(self.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib);
+                    const d = compress.Decompressor.init(
+                        self.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib
+                    );
                     resp.decomp = .{ .deflate = d };
                 },
                 .zstd => resp.decomp = .{ .zstd = compress.zstd.Decompressor.init(self.a, resp.body.reader()) },
@@ -478,7 +504,10 @@ fn test_server(l: io.TcpListener) void {
 }
 
 // "zstd body, zstd body, zstd body" 用 libzstd 3 级压的（std.compress 只有 zstd 的解压）
-const hello_zst = [_]u8{ 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x1f, 0x8d, 0x00, 0x00, 0x58, 0x7a, 0x73, 0x74, 0x64, 0x20, 0x62, 0x6f, 0x64, 0x79, 0x2c, 0x20, 0x01, 0x00, 0xa6, 0x8b, 0x17 };
+const hello_zst = [_]u8{
+    0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x1f, 0x8d, 0x00, 0x00, 0x58, 0x7a, 0x73, 0x74, 0x64, 0x20, 0x62, 0x6f, 0x64, 0x79,
+    0x2c, 0x20, 0x01, 0x00, 0xa6, 0x8b, 0x17
+};
 
 fn route(a: mem.Allocator, req: *Request) !void {
     const t = req.head.target;
@@ -538,7 +567,10 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     const unzstd = try c.get(try fmt.buf_print(&ub, $"http://localhost:{port}/zstd"), 1024);
     defer mem.free(a, unzstd);
     try #expect(unzstd == "zstd body, zstd body, zstd body");
-    const echo = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/echo"), .{ .method = .post, .body = "posted data" });
+    const echo = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/echo"), .{
+        .method = .post,
+        .body = "posted data"
+    });
     defer echo.deinit();
     try #expect(echo.head.status == 200);
     const back = try echo.read_all(a, 1024);
@@ -644,7 +676,11 @@ fn tls_server(l: io.TcpListener) void {
     while (!quit) {
         const s = l.accept(fs) catch return;
         var conn = io.stream(s, fs);
-        if (tls.Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key, .alpn = &.{"http/1.1"} })) |t| {
+        if (tls.Conn.accept(a, conn.reader(), conn.writer(), .{
+            .cert_chain = &chain,
+            .key,
+            .alpn = &.{"http/1.1"}
+        })) |t| {
             var tc = t;
             var srv = Server.init(a, tc.reader(), tc.writer(), .{});
             while (srv.next() catch null) |req| {

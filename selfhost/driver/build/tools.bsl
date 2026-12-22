@@ -26,7 +26,9 @@ import basalt.front.hir;
 // 安卓：编 C、链接用 NDK 自带的 clang（它带 Bionic 的 sysroot 和安卓版的 compiler-rt，我们的 LLVM 包里没有）。
 // NDK 照 ANDROID_NDK_HOME、ANDROID_NDK_LATEST_HOME（GitHub 的 Linux 机器上预装的那份）、ANDROID_NDK_ROOT 找
 fn android_clang(al: mem.Allocator) ?[]const u8 {
-    const host = if (builtin.os == .windows) "windows-x86_64" else if (builtin.os == .macos) "darwin-x86_64" else "linux-x86_64";
+    const host = if (builtin.os == .windows) "windows-x86_64"
+        else if (builtin.os == .macos) "darwin-x86_64"
+        else "linux-x86_64";
     for v in ([_][]const u8{ "ANDROID_NDK_HOME", "ANDROID_NDK_LATEST_HOME", "ANDROID_NDK_ROOT" }) {
         const ndk = (process.env_var(al, v) catch null) ?? continue;
         if (ndk.len == 0) continue;
@@ -52,7 +54,9 @@ pub fn cxx_link_args(t: platform.Target) []const []const u8 {
 }
 
 // clang 编 C / C++ 时按目标给的参数：三元组、指令集的基线、调试信息的格式（Windows 出 CodeView）/ 位置无关（Linux）
-pub fn target_args(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, argv: *RawList([]const u8)) void {
+pub fn target_args(
+    al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, argv: *RawList([]const u8)
+) void {
     argv.append_slice(al, &.{ fmt.alloc_print(al, $"--target={c.span(t.triple())}"), cpu.flag, t.c_flag() });
     // 展开表（.eh_frame）写明：clang 在 loongarch64 这些目标上默认不出，panic 时抓栈走到 C 的函数就断了（调用栈是空的，2026-12-14）；
     // 生成的 basalt 代码一直带 uwtable
@@ -130,7 +134,9 @@ pub fn rsp_arg(al: mem.Allocator, out: *RawList(u8), x: []const u8) void {
 }
 
 // clang -c src 编到 obj：先编进同目录的临时文件再换上去（几个构建同时编同一个时不会读到写了一半的；换不上时别的已经放好了，用它的）
-pub fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, obj: []const u8, what: []const u8) bool {
+pub fn compile_into(
+    al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, obj: []const u8, what: []const u8
+) bool {
     const tmp = fmt.alloc_print(al, $"{obj}.tmp-{time.Instant.now().ns}-{thread.current_id()}.o");
     argv.append_slice(al, &.{ "-c", src, "-o", tmp });
     if (!run_tool(al, argv.items, what)) return false;
@@ -145,7 +151,10 @@ pub fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const 
 // 包里的 C / C++（syntax.md 第 17.1 节）：export 的头文件（out/include/包名.h；"hooks" 时 basalt_std.h 和
 // std 的钩子头文件，std.md 第 9 节）先写好，再编包里的源文件、C 头文件模块的包装；"libs"、"lib_dirs"、模块的 "link" 交给链接。
 // 有 C++ 的时候按 C++ 链，C++ 的运行时静态链进去（产物只依赖系统的 C 运行时）
-pub fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *World, opts: Options, out: []const u8, obj_dir: []const u8, objs: *RawList([]const u8), link_args: *RawList([]const u8)) bool {
+pub fn c_side(
+    al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *World, opts: Options, out: []const u8,
+    obj_dir: []const u8, objs: *RawList([]const u8), link_args: *RawList([]const u8)
+) bool {
     const inc = fmt.alloc_print(al, $"{out}/include");
     io.blocking().make_path(inc) catch {};
     const std_pkg = p.std_package;
@@ -157,7 +166,8 @@ pub fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *
         // 宏（BS_C_ASSERT、BS_ERR_TRACE、BS_ZONE）在固定的 basalt_hooks.h 里：生成的 basalt_std.h 末尾 include 它。
         // 只放 std.hooks 的导出（std.md 第 9.1 节）：std 里别的 export（测试运行器的 bs_test_main、soft_f128_abi 的 __addtf3 这些）
         // 是给生成的代码、运行时用的，不进给 C 的头文件（以前都进了：aarch64-windows 的 clang 不认 __float128，2026-12-13）
-        const in_hooks: Fn(*const hir.Function) bool = |f| => in_std(f) and p.units.items[f.unit].prefix.starts_with("std.hooks");
+        const in_hooks: Fn(*const hir.Function) bool = |f| => in_std(f)
+            and p.units.items[f.unit].prefix.starts_with("std.hooks");
         var std_h = cheader.export_header(al, w, "basalt_std", in_hooks);
         if (std_h.len != 0) std_h = fmt.alloc_print(al, $"{std_h}#include \"basalt_hooks.h\"\n");
         headers.push(.{ "basalt_std.h", std_h });
@@ -198,7 +208,10 @@ pub fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *
         for x in pk.c.include { flags.push(fmt.alloc_print(al, $"-I{x}")); }
         for x in pk.c.defines { flags.push(fmt.alloc_print(al, $"-D{x}")); }
         for src in pk.c.sources {
-            const is_cxx = src.ends_with(".cpp") or src.ends_with(".cc") or src.ends_with(".cxx") or src.ends_with(".c++");
+            const is_cxx = src.ends_with(".cpp")
+                or src.ends_with(".cc")
+                or src.ends_with(".cxx")
+                or src.ends_with(".c++");
             cxx = cxx or is_cxx;
             const obj = fmt.alloc_print(al, $"{c_dir}/{pk.prefix}.{io.path.file_name(src)}.o");
             var argv = List([]const u8).init(al);
@@ -206,7 +219,11 @@ pub fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *
             argv.append_slice(flags.items);
             if (is_cxx) argv.items[2] = "-std=gnu++23";
             argv.append_slice(&.{ "-c", src, "-o", obj });
-            if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling {src}"))) { argv.deinit(); flags.deinit(); return false; };
+            if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling {src}"))) {
+                argv.deinit();
+                flags.deinit();
+                return false;
+            };
             objs.push(al, obj);
             argv.deinit();
         }
@@ -233,7 +250,12 @@ pub fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *
         argv.push("-w");
         argv.append_slice(wr.flags);
         argv.append_slice(&.{ "-c", src, "-o", obj });
-        if (!run_tool(al, argv.items, fmt.alloc_print(al, $"compiling the wrappers of C module '{wr.name}' (a compiler bug)"))) { argv.deinit(); return false; };
+        if (!run_tool(
+            al, argv.items, fmt.alloc_print(al, $"compiling the wrappers of C module '{wr.name}' (a compiler bug)")
+        )) {
+            argv.deinit();
+            return false;
+        };
         objs.push(al, obj);
         argv.deinit();
     }
@@ -261,7 +283,8 @@ pub fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) b
 pub fn add_toolchain_to_path(al: mem.Allocator) void {
     const exe = (process.exe_path(al) catch null) ?? "";
     const lib = io.path.sibling(al, exe, platform.host.basalt_lib());
-    if (io.exists(io.blocking(), lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
+    if (io.exists(io.blocking(), lib) and (process.env_var(al, "BASALT_LIB") catch null) == null)
+        process.set_env("BASALT_LIB", lib) catch {};
     const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return;
     const bin = io.path.parent(cc.path);
     const cur = (process.env_var(al, "PATH") catch null) ?? "";
@@ -279,15 +302,23 @@ pub fn add_toolchain_to_path(al: mem.Allocator) void {
 pub fn c_reader(al: mem.Allocator, t: platform.Target, project: []const u8) c_reader_mod.Reader {
     const root = toolchain.cache_home(al) ?? project;
     const dir = if (root.len != 0) fmt.alloc_print(al, $"{root}/cimport") else "";
-    return .{ .triple = c.span(t.triple()), .target = t, .configure = configure_headers, .cache_dir = dir, .stamp = compiler_stamp(al) };
+    return .{
+        .triple = c.span(t.triple()),
+        .target = t,
+        .configure = configure_headers,
+        .cache_dir = dir,
+        .stamp = compiler_stamp(al)
+    };
 }
 
 fn configure_headers(r: *c_reader_mod.Reader, al: mem.Allocator) ?[]const u8 {
-    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return "reading C headers needs the clang toolchain (set BASALT_TOOLCHAIN_DIR)";
+    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang")
+        ?? return "reading C headers needs the clang toolchain (set BASALT_TOOLCHAIN_DIR)";
     r.root = cc.root;
     r.clang_exe = cc.path;
     if (r.target.os == .android) {
-        const ndk = android_clang(al) ?? return "reading Android C headers needs the Android NDK (set ANDROID_NDK_HOME)";
+        const ndk = android_clang(al)
+            ?? return "reading Android C headers needs the Android NDK (set ANDROID_NDK_HOME)";
         const flags = mem.alloc(al, []const u8, 1);
         flags[0] = fmt.alloc_print(al, $"--sysroot={io.path.sibling(al, ndk, "../sysroot")}");
         r.flags = flags;
@@ -303,7 +334,12 @@ pub const no_clang = "the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools
 pub fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
     const dir = toolchain.install_dir(al);
     const cc = toolchain.binary(al, dir, "clang") ?? {
-        if (opts.target.is_musl() or opts.target.os == .android or opts.target.os == .macos or opts.profile or opts.fuzz != null or opts.sanitize != 0) {
+        if (opts.target.is_musl()
+                or opts.target.os == .android
+                or opts.target.os == .macos
+                or opts.profile
+                or opts.fuzz != null
+                or opts.sanitize != 0) {
             io.eprintln($"error: linking for this target needs {no_clang}");
             return null;
         }
@@ -339,7 +375,9 @@ pub fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
             io.eprintln($"error: no clang resource directory (lib/clang/<version>) in {llvm_dir}: is the Android NDK complete?");
             return null;
         };
-        tc.sysroot_flags = mem.dupe(al, []const u8, &.{ fmt.alloc_print(al, $"--sysroot={llvm_dir}/sysroot"), fmt.alloc_print(al, $"-resource-dir={resource}") });
+        tc.sysroot_flags = mem.dupe(al, []const u8, &.{
+            fmt.alloc_print(al, $"--sysroot={llvm_dir}/sysroot"), fmt.alloc_print(al, $"-resource-dir={resource}")
+        });
     }
     return tc;
 }

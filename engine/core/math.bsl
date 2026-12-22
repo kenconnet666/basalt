@@ -110,7 +110,12 @@ pub const AabbT(T: type) = struct {
     }
 
     pub fn contains(self: Self, p: Vec3T(T)) bool {
-        return p.x >= self.min.x and p.y >= self.min.y and p.z >= self.min.z and p.x <= self.max.x and p.y <= self.max.y and p.z <= self.max.z;
+        return p.x >= self.min.x
+            and p.y >= self.min.y
+            and p.z >= self.min.z
+            and p.x <= self.max.x
+            and p.y <= self.max.y
+            and p.z <= self.max.z;
     }
 
     pub fn center(self: Self) Vec3T(T) {

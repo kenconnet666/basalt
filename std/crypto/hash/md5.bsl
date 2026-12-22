@@ -69,7 +69,12 @@ const k = [64]u32{
 
 fn compress(h: *[4]u32, block: []const u8) void {
     var m: [16]u32 = undefined;
-    for i in [0..16) { m[i] = (block[4 * i] as u32) | (block[4 * i + 1] as u32) << 8 | (block[4 * i + 2] as u32) << 16 | (block[4 * i + 3] as u32) << 24; }
+    for i in [0..16) {
+        m[i] = (block[4 * i] as u32)
+            | (block[4 * i + 1] as u32) << 8
+            | (block[4 * i + 2] as u32) << 16
+            | (block[4 * i + 3] as u32) << 24;
+    }
     var a = h[0];
     var b = h[1];
     var c = h[2];

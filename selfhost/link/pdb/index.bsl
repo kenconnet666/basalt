@@ -181,13 +181,21 @@ pub const Writer = struct {
         s.append_slice(a, t.records.items);
     }
 
-    fn write_dbi(self: *Writer, a: mem.Allocator, s: *RawList(u8), mod_sn: []const u16, gsi: u16, psi: u16, sym: u16, sec: u16) void {
+    fn write_dbi(
+        self: *Writer, a: mem.Allocator, s: *RawList(u8), mod_sn: []const u16, gsi: u16, psi: u16, sym: u16, sec: u16
+    ) void {
         // 模块表
         var modi: RawList(u8) = .{};
         defer modi.deinit(a);
         for x, i in self.mods.items, [0..) {
             modi.append_int(a, u32, 0, .little);
-            write_contrib(a, &modi, x.first ?? .{ .isect = 0xffff, .off = 0, .size = 0xffffffff, .chars = 0, .module = 0xffff });
+            write_contrib(a, &modi, x.first ?? .{
+                .isect = 0xffff,
+                .off = 0,
+                .size = 0xffffffff,
+                .chars = 0,
+                .module = 0xffff
+            });
             modi.append_int(a, u16, 0, .little); // 标志
             modi.append_int(a, u16, mod_sn[i], .little);
             modi.append_int(a, u32, x.m.symbols.items.len as u32, .little);
@@ -333,8 +341,11 @@ fn write_hash(a: mem.Allocator, out: *RawList(u8), xs: []const Hashed) void {
     const Rec = struct { bucket: u32, name: []const u8, offset: u32 };
     const recs = mem.alloc(a, Rec, xs.len);
     defer mem.free(a, recs);
-    for x, i in xs, [0..) { recs[i] = .{ .bucket = strings.hash_v1(x.name) % 4096, .name = x.name, .offset = x.offset }; }
-    recs.sort_by(|x, y| => x.bucket < y.bucket or (x.bucket == y.bucket and (name_less(x.name, y.name) or (x.name == y.name and x.offset < y.offset))));
+    for x, i in xs, [0..) {
+        recs[i] = .{ .bucket = strings.hash_v1(x.name) % 4096, .name = x.name, .offset = x.offset };
+    }
+    recs.sort_by(|x, y| => x.bucket < y.bucket
+        or (x.bucket == y.bucket and (name_less(x.name, y.name) or (x.name == y.name and x.offset < y.offset))));
     const words = (buckets + 32) / 32;
     out.append_int(a, u32, 0xffffffff, .little);
     out.append_int(a, u32, 0xeffe0000 + 19990810, .little);
@@ -388,7 +399,14 @@ test "PDB：拼好的文件读回来：GUID、age、/names、模块表、节贡�
     var w = Writer.init(a, &merger);
     defer w.deinit();
     w.guid = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
-    const secs = [_]Section{.{ .name = ".text", .vsize = 0x100, .rva = 0x1000, .raw_size = 0x200, .raw_ptr = 0x400, .chars = 0x60000020 }};
+    const secs = [_]Section{.{
+        .name = ".text",
+        .vsize = 0x100,
+        .rva = 0x1000,
+        .raw_size = 0x200,
+        .raw_ptr = 0x400,
+        .chars = 0x60000020
+    }};
     w.sections = &secs;
     const m0 = w.add_module("a.o");
     w.module_of(m0).symbols.append_int(a, u32, 4, .little);

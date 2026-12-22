@@ -209,7 +209,8 @@ pub fn parse_bits(s: []const u8, f: Format) u128 {
     const eb = f.exponent_bits;
     const min_exp: i32 = 1 - (1 << ((eb - 1) as u5));
     const inf_power: i32 = (1 << (eb as u5)) - 1;
-    const inf: u128 = ((inf_power as u128) << (mb as u7)) | (if (f.explicit_leading_bit) one << ((mb - 1) as u7) else 0);
+    const inf: u128 = ((inf_power as u128) << (mb as u7)) | (if (f.explicit_leading_bit) one << ((mb - 1) as u7)
+        else 0);
     var d = Dec{ .lim = if (eb > 11) wide else narrow };
     d.parse(s);
     if (d.n == 0 or d.dp < d.lim.min_exp) return 0;

@@ -26,7 +26,10 @@ const Place = enum { none, attr, allow_kind, builtin, member, names };
 
 // 写在合适位置的上下文关键字、基本类型、类型的位置上的关键字
 const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias", "auto", "is", "in", "not" };
-const primitives = [_][]const u8{ "void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "type", "anyopaque", "anyerror", "noreturn" };
+const primitives = [_][]const u8{
+    "void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16",
+    "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "type", "anyopaque", "anyerror", "noreturn"
+};
 const type_words = [_][]const u8{ "struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct" };
 
 // 光标前打了一半的名字从 start 开始：它在什么位置
@@ -39,7 +42,11 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     var gap: u32 = 0; // 光标前最后一个记号的末尾
     for t in toks {
         if (t.kind == .eof or t.begin >= start) break;
-        const text_like = t.kind == .string_lit or t.kind == .char_lit or t.kind == .ml_string_line or t.kind == .istring_text or t.kind == .istring_begin;
+        const text_like = t.kind == .string_lit
+            or t.kind == .char_lit
+            or t.kind == .ml_string_line
+            or t.kind == .istring_text
+            or t.kind == .istring_begin;
         if (text_like and start < t.end + (if (t.kind == .ml_string_line) 1 else 0)) return .none; // 字符串行：停在行尾也算在里面
         prev = t;
         if (t.end <= start) gap = t.end;
@@ -72,7 +79,9 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     if (k > 0 and text[k - 1] == '#') return .builtin;
     if (k > 0 and text[k - 1] == '.' and !(k > 1 and text[k - 2] == '.')) {
         var j = k - 1; // @allow(.unused, .探针)：补警告的种类
-        while (j > 0 and (ascii.is_ident(text[j - 1]) or text[j - 1] == ' ' or text[j - 1] == ',' or text[j - 1] == '.')) j -= 1;
+        while (j > 0
+                and (ascii.is_ident(text[j - 1]) or text[j - 1] == ' ' or text[j - 1] == ',' or text[j - 1] == '.'))
+            j -= 1;
         if (j > 0 and text[j - 1] == '(' and text[0 .. j - 1].trim_end().ends_with("@allow")) return .allow_kind;
         return .member;
     }
@@ -105,16 +114,21 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
                 if (imp.items.len != 0) {
                     for it in imp.items { add(out, it.name, .module); }
                 } else if (!imp.glob) {
-                    add(out, if (imp.alias.len != 0) imp.alias else if (imp.path.len != 0) imp.path[^1] else "", .module);
+                    add(
+                        out, if (imp.alias.len != 0) imp.alias else if (imp.path.len != 0) imp.path[^1] else "", .module
+                    );
                 }
             },
             .var_decl => |v| {
                 const val: ?*ast.Node = v.value;
-                const k: SymbolKind = if (val != null and val.data == .container_type) switch (val.data.container_type.kind) {
+                const k: SymbolKind = if (val != null
+                    and val.data == .container_type) switch (val.data.container_type.kind) {
                     .enum_ => .enum_,
                     .union_ => .union_,
                     .struct_ => .struct_,
-                } else if (val != null and val.data == .interface_type) .interface_ else if (v.is_const) .constant else .variable;
+                } else if (val != null and val.data == .interface_type) .interface_
+                    else if (v.is_const) .constant
+                    else .variable;
                 add(out, v.name, k);
             },
             else => {},
@@ -199,7 +213,10 @@ const Items = struct {
     seen: Set([]const u8) = .{},
     list: RawList(protocol.CompletionItem) = .{},
 
-    fn add(self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, sort: []const u8, docs: []const u8) void {
+    fn add(
+        self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, sort: []const u8,
+        docs: []const u8
+    ) void {
         if (label.len < self.prefix.len or !ascii.eql_ignore_case(label[0..self.prefix.len], self.prefix)) return;
         if (self.seen.put(self.a, label)) return; // 原来就有
         self.list.push(self.a, .{
@@ -220,7 +237,9 @@ fn written(list: []const lang_docs.Doc, name: []const u8) []const u8 {
 
 // live：path 现在的分析（别的文件没变过；写锁由调的人拿着），能在上面只重查光标所在的函数时不用整个程序再查一遍；
 // 用完它的文字是 text（改不回去时 cancelled 是真：要整个重查）
-pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32, live: ?*Analysis) protocol.CompletionList {
+pub fn completion(
+    s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32, live: ?*Analysis
+) protocol.CompletionList {
     const offset = #min(offset0 as usize, text.len) as u32;
     var start = offset;
     var end = offset;
@@ -230,9 +249,17 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
     const place = place_of(a, text, start);
     switch (place) {
         .none => {},
-        .attr => for n in attribute_names { out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}"), written(lang_docs.attributes[0..], n)); },
-        .allow_kind => for n in warning_kinds { out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}"), ""); },
-        .builtin => for x in builtins { out.add(x.name, .function, "builtin", fmt.alloc_print(a, $"1{x.name}"), written(lang_docs.builtins[0..], x.name)); },
+        .attr => for n in attribute_names {
+            out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}"), written(lang_docs.attributes[0..], n));
+        },
+        .allow_kind => for n in warning_kinds {
+            out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}"), "");
+        },
+        .builtin => for x in builtins {
+            out.add(
+                x.name, .function, "builtin", fmt.alloc_print(a, $"1{x.name}"), written(lang_docs.builtins[0..], x.name)
+            );
+        },
         .member, .names => {
             // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };
@@ -265,7 +292,10 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
             for it, i in probe.items.items, [0..) {
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
-                const docs = if (probe.hit and an != null and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label) else "";
+                const docs = if (probe.hit
+                    and an != null
+                    and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label)
+                    else "";
                 out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs); // 里层的先（探针记的先后）
             }
             if (place == .names and !probe.member) {
@@ -327,7 +357,12 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     const names = labels(a, complete(&s, a, path, text, at("ad;", 2)));
     try #expect(names.index_of("add ") != null and names.index_of("and ") == null); // 前缀 ad：add，关键字 and 不是 ad 开头
     const scope = labels(a, complete(&s, a, path, text, at("ad;", 0)));
-    try #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null);
+    try #expect(scope.index_of("p ") != null
+        and scope.index_of("q ") != null
+        and scope.index_of("c ") != null
+        and scope.index_of("Point ") != null
+        and scope.index_of("return ") != null
+        and scope.index_of("u32 ") != null);
     try #expect(labels(a, complete(&s, a, path, text, at("@inl", 4))) == "inline ");
     try #expect(labels(a, complete(&s, a, path, text, at("#sq", 3))) == "sqrt ");
     try #expect(labels(a, complete(&s, a, path, text, at("\"ad\"", 3))).len == 0);

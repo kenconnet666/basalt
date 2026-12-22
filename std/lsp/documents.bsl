@@ -261,7 +261,11 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) []u8 {
     var rest = uri;
     if (rest.len >= 7 and rest[0..7] == "file://") rest = rest[7..];
     // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
-    if (io.path.drive_letters and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and rest[2..5] == "%3A"))) rest = rest[1..];
+    if (io.path.drive_letters
+            and rest.len >= 3
+            and rest[0] == '/'
+            and (rest[2] == ':' or (rest.len >= 5 and rest[2..5] == "%3A")))
+        rest = rest[1..];
     var out = List(u8).init(a);
     var i: usize = 0;
     while (i < rest.len) : (i += 1) {
@@ -278,7 +282,12 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) []u8 {
         out.push(c);
     }
     // Windows 的盘符写成大写（file:///c%3A/… 和 file:///C:/… 是同一个文件；同 io.path.normalize）
-    if (io.path.drive_letters and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
+    if (io.path.drive_letters
+            and out.items.len >= 2
+            and out.items[1] == ':'
+            and out.items[0] >= 'a'
+            and out.items[0] <= 'z')
+        out.items[0] -= 32;
     return out.to_owned_slice();
 }
 
@@ -290,7 +299,15 @@ pub fn path_to_uri(a: mem.Allocator, path: []const u8) ![]u8 {
     const digits = "0123456789ABCDEF";
     for c0 in path {
         const c = if (c0 == '\\') '/' else c0;
-        const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
+        const plain = (c >= 'a' and c <= 'z')
+            or (c >= 'A' and c <= 'Z')
+            or (c >= '0' and c <= '9')
+            or c == '/'
+            or c == '.'
+            or c == '_'
+            or c == '-'
+            or c == '~'
+            or c == ':';
         if (plain) {
             out.push(c);
         } else {
@@ -335,14 +352,28 @@ test "文档表：打开、增量改（跨行、插入、删除、整篇换）�
     const a = testing.allocator();
     var docs = Documents.init(io.blocking(), a);
     defer docs.deinit();
-    try docs.open(.{ .uri = "file:///a.bsl", .language_id = "basalt", .version = 1, .text = "fn main() {\n    x;\n}\n" });
+    try docs.open(.{
+        .uri = "file:///a.bsl",
+        .language_id = "basalt",
+        .version = 1,
+        .text = "fn main() {\n    x;\n}\n"
+    });
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const before = (docs.get(arena.allocator(), "file:///a.bsl")).!;
     const changes = [_]protocol.TextDocumentContentChangeEvent{
-        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(1, 4), .end = at(1, 5) }, .text = "y + 中" } },
-        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 11), .end = at(1, 4) }, .text = " " } }, // 跨行删
-        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 0), .end = at(0, 0) }, .text = "pub " } },
+        .{ .text_document_content_change_partial = .{
+            .range = .{ .start = at(1, 4), .end = at(1, 5) },
+            .text = "y + 中"
+        } },
+        .{ .text_document_content_change_partial = .{
+            .range = .{ .start = at(0, 11), .end = at(1, 4) },
+            .text = " "
+        } }, // 跨行删
+        .{ .text_document_content_change_partial = .{
+            .range = .{ .start = at(0, 0), .end = at(0, 0) },
+            .text = "pub "
+        } },
     };
     docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes });
     const after = (docs.get(arena.allocator(), "file:///a.bsl")).!;
@@ -350,7 +381,9 @@ test "文档表：打开、增量改（跨行、插入、删除、整篇换）�
     try #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n");
     try #expect(after.text.lines.len == 3);
     try #expect(before.text.bytes == "fn main() {\n    x;\n}\n"); // 先拿的那份没变
-    const whole = [_]protocol.TextDocumentContentChangeEvent{.{ .text_document_content_change_whole_document = .{ .text = "x" } }};
+    const whole = [_]protocol.TextDocumentContentChangeEvent{.{
+        .text_document_content_change_whole_document = .{ .text = "x" }
+    }};
     docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole });
     try #expect((docs.get(arena.allocator(), "file:///a.bsl")).!.text.bytes == "x");
     docs.close("file:///a.bsl");

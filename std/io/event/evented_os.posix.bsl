@@ -33,7 +33,16 @@ const has_uring = builtin.os == .linux;
 
 pub fn ev_init(a: mem.Allocator) !Backend {
     _ = a;
-    return .{ .ring = Uring.init(), .wake_fd = -1, .wake_wr = -1, .wake_buf = 0, .wake_armed = false, .notified = false, .cq_head = 0, .cq_tail = 0 };
+    return .{
+        .ring = Uring.init(),
+        .wake_fd = -1,
+        .wake_wr = -1,
+        .wake_buf = 0,
+        .wake_armed = false,
+        .notified = false,
+        .cq_head = 0,
+        .cq_tail = 0
+    };
 }
 
 pub fn ev_deinit(b: *Backend) void {
@@ -184,7 +193,9 @@ fn canceled_or(e: *const EvOp, canceled: bool) bool {
 // 文件的读写：io_uring 的 READ / WRITE（no_offset 就是 -1：用文件自己的位置）
 pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offset: u64, is_write: bool) Start {
     if (!ring_on(b)) return .pool;
-    b.ring.submit(#int_from_ptr(e), if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset, 0); // IORING_OP_WRITE / READ
+    b.ring.submit(
+        #int_from_ptr(e), if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset, 0
+    ); // IORING_OP_WRITE / READ
     return .pending;
 }
 
@@ -260,7 +271,10 @@ pub fn ev_finish_connect(b: *Backend, e: *EvOp, tcp: bool, canceled: bool) !Sock
 // 收发：io_uring 的 RECV / SEND（MSG_NOSIGNAL）
 pub fn ev_start_sock(b: *Backend, e: *EvOp, s: Socket, addr: usize, len: usize, is_send: bool) Start {
     if (!ring_on(b)) return .pool;
-    b.ring.submit(#int_from_ptr(e), if (is_send) 26 else 27, s.handle as i32, addr, #min(len, 0x7FFFF000) as u32, 0, if (is_send) 0x4000 else 0); // IORING_OP_SEND / RECV
+    b.ring.submit(
+        #int_from_ptr(e), if (is_send) 26 else 27, s.handle as i32, addr, #min(len, 0x7FFFF000) as u32, 0,
+        if (is_send) 0x4000 else 0
+    ); // IORING_OP_SEND / RECV
     return .pending;
 }
 
@@ -347,8 +361,28 @@ const Sqe = struct { // struct io_uring_sqe（64 字节）
     pad: u64,
 };
 const Cqe = struct { user_data: u64, res: i32, flags: u32 };
-const SqOffsets = struct { head: u32, tail: u32, ring_mask: u32, ring_entries: u32, flags: u32, dropped: u32, array: u32, resv1: u32, user_addr: u64 };
-const CqOffsets = struct { head: u32, tail: u32, ring_mask: u32, ring_entries: u32, overflow: u32, cqes: u32, flags: u32, resv1: u32, user_addr: u64 };
+const SqOffsets = struct {
+    head: u32,
+    tail: u32,
+    ring_mask: u32,
+    ring_entries: u32,
+    flags: u32,
+    dropped: u32,
+    array: u32,
+    resv1: u32,
+    user_addr: u64
+};
+const CqOffsets = struct {
+    head: u32,
+    tail: u32,
+    ring_mask: u32,
+    ring_entries: u32,
+    overflow: u32,
+    cqes: u32,
+    flags: u32,
+    resv1: u32,
+    user_addr: u64
+};
 const UringParams = struct {
     sq_entries: u32,
     cq_entries: u32,
@@ -363,7 +397,15 @@ const UringParams = struct {
 };
 const GetEventsArg = struct { sigmask: u64, sigmask_sz: u32, pad: u32, ts: u64 };
 const Iovec = struct { base: usize, len: usize };
-const MsgHdr = struct { name: usize, namelen: u32, iov: usize, iovlen: usize, control: usize, controllen: usize, flags: i32 }; // struct msghdr（56 字节）
+const MsgHdr = struct {
+    name: usize,
+    namelen: u32,
+    iov: usize,
+    iovlen: usize,
+    control: usize,
+    controllen: usize,
+    flags: i32
+}; // struct msghdr（56 字节）
 
 // 环都是共享映射：地址存成整数，用到时按偏移取（内核那边并发地读写头尾，按 acquire / release 读写）
 const Uring = struct {
@@ -443,7 +485,9 @@ const Uring = struct {
 
     // 完成队列的第 head 个（按掩码绕回）
     fn cqe(self: *const Uring, head: u32) *const Cqe {
-        return #ptr_from_int(*const Cqe, self.ring + (self.cq_off.cqes as usize) + ((head & self.cq_mask) as usize) * 16);
+        return #ptr_from_int(
+            *const Cqe, self.ring + (self.cq_off.cqes as usize) + ((head & self.cq_mask) as usize) * 16
+        );
     }
 
     // 填一个 SQE（交给内核留到下次 enter 一起）；环满了先交一次。user 是完成时认它用的（EvOp 的地址；取消请求是 0）、
@@ -508,7 +552,9 @@ import ..fs.{File, Io, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset};
 import ..net.{Address, Datagram, SockAddr, Socket, UnixAddr};
 import ..process.{Child, Command};
 import ..fs.{blocking, errno, open_file, read_file, run_blocking, sleep_thread, watch_open_path, write_file};
-import ..net.{close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr, unix_sockaddr};
+import ..net.{
+    close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr, unix_sockaddr
+};
 import ..process.{spawn_child, wait_blocking};
 
 fn add_one(x: u32) u32 {

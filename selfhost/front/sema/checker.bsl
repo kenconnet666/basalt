@@ -59,7 +59,9 @@ pub const Diag = struct {
 };
 
 // 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类
-pub const warning_kinds = [_][]const u8{ "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style" };
+pub const warning_kinds = [_][]const u8{
+    "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style"
+};
 
 const CodeKind = struct {
     code: []const u8,
@@ -67,8 +69,14 @@ const CodeKind = struct {
 };
 
 const warning_codes = [_]CodeKind{
-    .{ .code = "S101", .kind = 0 }, .{ .code = "S102", .kind = 1 }, .{ .code = "S103", .kind = 2 }, .{ .code = "S104", .kind = 3 },
-    .{ .code = "S105", .kind = 4 }, .{ .code = "S106", .kind = 5 }, .{ .code = "S107", .kind = 6 }, .{ .code = "S108", .kind = 7 },
+    .{ .code = "S101", .kind = 0 },
+    .{ .code = "S102", .kind = 1 },
+    .{ .code = "S103", .kind = 2 },
+    .{ .code = "S104", .kind = 3 },
+    .{ .code = "S105", .kind = 4 },
+    .{ .code = "S106", .kind = 5 },
+    .{ .code = "S107", .kind = 6 },
+    .{ .code = "S108", .kind = 7 },
     .{ .code = "S110", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
     .{ .code = "S114", .kind = 8 }, .{ .code = "S116", .kind = 8 }, .{ .code = "S117", .kind = 8 },
 };
@@ -87,7 +95,8 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 // 编译器认的属性
 pub const attribute_names = [_][]const u8{
     "allow",  "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
-    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "tag", "kernel", "vertex", "fragment", "group", "binding", "shared", "interrupt", "naked", "wasm_import",
+    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "tag", "kernel", "vertex",
+    "fragment", "group", "binding", "shared", "interrupt", "naked", "wasm_import",
 };
 
 // 警告的种类的名字（@allow(.unused)）→ 下标；不是种类是 null
@@ -191,7 +200,9 @@ pub fn check_world(w: *World) void {
     drain(w);
     if (w.cancelled()) return;
     for *m in w.mods { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
-        for n, i in m.ct_decls.items, [0..) { run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}"), null); }
+        for n, i in m.ct_decls.items, [0..) {
+            run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}"), null);
+        }
     }
     drain(w);
     run_type_blocks(w);
@@ -581,7 +592,12 @@ pub const World = struct {
             const d = self.diags.items[i];
             var dup = false;
             for k in self.diags.items[first..kept] {
-                if (k.severity == d.severity and k.code == d.code and k.span.unit == d.span.unit and k.span.begin == d.span.begin and k.span.end == d.span.end and k.message == d.message) {
+                if (k.severity == d.severity
+                        and k.code == d.code
+                        and k.span.unit == d.span.unit
+                        and k.span.begin == d.span.begin
+                        and k.span.end == d.span.end
+                        and k.message == d.message) {
                     dup = true;
                     break;
                 }

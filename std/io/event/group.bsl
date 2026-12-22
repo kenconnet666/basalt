@@ -44,7 +44,8 @@ pub const Group = struct {
     // 同 spawn，另外给出这个单元的票：cancel_unit 只取消它（JSON-RPC 的 $/cancelRequest 取消一个请求）。
     // 阻塞版没有能取消的句柄（线程里的阻塞调用打不断）、记不下的，票是 null
     pub fn spawn_unit(self: *Group, f: $F, args: $A) !?usize {
-        if (#return_type(F) != void) #compile_error("io.Group.spawn: the function must return void (results and errors: Future)");
+        if (#return_type(F) != void)
+            #compile_error("io.Group.spawn: the function must return void (results and errors: Future)");
         const job = mem.create(self.a, Job(F, A));
         job.f = f;
         job.args = args;
@@ -237,7 +238,8 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) usize {
     const w = mem.create(a, SelectWord);
     w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a };
     for it in items {
-        if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null) #panic("io.select: a future is already in another select");
+        if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null)
+            #panic("io.select: a future is already in another select");
     }
     var found: usize = 0;
     outer: while (true) {

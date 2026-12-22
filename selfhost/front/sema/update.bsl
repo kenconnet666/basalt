@@ -105,7 +105,9 @@ fn pair_up(a: mem.Allocator, old: []*ast.Node, new: []*ast.Node, out: *RawList(S
                 const ov = v.value ?? continue;
                 const nv = n.data.var_decl.value ?? return false;
                 if (ov.data != .container_type) continue;
-                if (nv.data != .container_type or !pair_up(a, ov.data.container_type.decls, nv.data.container_type.decls, out)) return false;
+                if (nv.data != .container_type
+                        or !pair_up(a, ov.data.container_type.decls, nv.data.container_type.decls, out))
+                    return false;
             },
             else => {},
         }
@@ -168,7 +170,12 @@ fn touched(w: *World, slots: []const Slot) ?RawList(*hir.Function) {
         const key: u64 = if (f.test_decl) |t| #int_from_ptr(t) else #int_from_ptr(f.decl);
         if (!decls.contains(key) or f.body == null) continue; // 体没查过的：用到时查的就是新的
         const type_fn = if (f.ty) |t| t.data.function.ret.data == .meta else true;
-        if (f.ct_called or f.comptime_only or type_fn or f.version_of != null or f.version_checks.len != 0 or f.checking) {
+        if (f.ct_called
+                or f.comptime_only
+                or type_fn
+                or f.version_of != null
+                or f.version_checks.len != 0
+                or f.checking) {
             out.deinit(w.a);
             return null;
         }
@@ -286,7 +293,15 @@ fn shift(T: type, s: *Shift, x: *T) void {
         shift(?*hir.Expr, s, &x.init);
     } else if (#type_kind(T) == .pointer) {
         const E = #elem(T);
-        if (E == hir.Expr or E == hir.Stmt or E == hir.Block or E == hir.While or E == hir.Expect or E == hir.MakeIface or E == hir.IfaceCall or E == hir.CallValue or E == hir.MakeType) {
+        if (E == hir.Expr
+                or E == hir.Stmt
+                or E == hir.Block
+                or E == hir.While
+                or E == hir.Expect
+                or E == hir.MakeIface
+                or E == hir.IfaceCall
+                or E == hir.CallValue
+                or E == hir.MakeType) {
             if (s.first(#int_from_ptr(x.*))) shift(E, s, x.*);
         }
     } else if (#type_kind(T) == .slice) {
@@ -384,7 +399,14 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         f.pruned = false;
         _ = w.reached.remove(f);
         for p in f.params {
-            p.* = .{ .name = p.name, .ty = p.ty, .span = p.span, .is_param = true, .param_index = p.param_index, .align = p.align };
+            p.* = .{
+                .name = p.name,
+                .ty = p.ty,
+                .span = p.span,
+                .is_param = true,
+                .param_index = p.param_index,
+                .align = p.align
+            };
         }
         if (f.test_decl) |t| f.decl.body = t.body;
         const mark = w.mark();

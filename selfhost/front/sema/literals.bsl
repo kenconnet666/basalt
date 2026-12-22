@@ -19,7 +19,14 @@ pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type
             shadow_expr(b, n);
             code_index.set_tentative(b.x.c, true); // 字段名暂定登记（着色；真查过的登记优先）
             for it in items {
-                if (it.name.len != 0 and it.name_span.end > it.name_span.begin) code_index.index_builtin(b.x.c, b.at(it.name_span), fmt.alloc_print(b.al(), $".{it.name} (its type isn't known here)"), .field, .{});
+                if (it.name.len != 0 and it.name_span.end > it.name_span.begin)
+                    code_index.index_builtin(
+                        b.x.c,
+                        b.at(it.name_span),
+                        fmt.alloc_print(b.al(), $".{it.name} (its type isn't known here)"),
+                        .field,
+                        .{}
+                    );
             }
             code_index.set_tentative(b.x.c, false);
         }
@@ -32,7 +39,9 @@ pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type
 // T{ … } / [_]T{ … }
 pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
     var t: *Type = undefined;
-    if (ti.ty.data == .array_type and ti.ty.data.array_type.len.data == .ident and ti.ty.data.array_type.len.data.ident == "_") {
+    if (ti.ty.data == .array_type
+            and ti.ty.data.array_type.len.data == .ident
+            and ti.ty.data.array_type.len.data.ident == "_") {
         const elem = resolve_type(b.ctx(), ti.ty.data.array_type.elem); // [_]T{ … }：长度是元素的个数
         t = if (is_err(elem)) elem else b.tt().array(elem, ti.items.len as u64);
     } else {
@@ -79,7 +88,10 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.
         },
         .optional => |elem| { // 期望 ?T / !T：按 T 查再包上
             if (elem.data == .pointer) {
-                rep(b, "S002", n.span, $"'.{{ … }}' is a value, and {tname(b, t)} wants a pointer: write '&.{{ … }}' (a temporary) or point at a variable");
+                rep(
+                    b, "S002", n.span,
+                    $"'.{{ … }}' is a value, and {tname(b, t)} wants a pointer: write '&.{{ … }}' (a temporary) or point at a variable"
+                );
                 return error_expr(b, n.span);
             }
             return coerce(b, init_value(b, n, elem, items), t);
@@ -149,7 +161,10 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             const v = check(b, it.value, null);
             if (is_err(v.ty)) continue;
             if (v.ty != t) {
-                rep(b, "S002", it.value.span, $"'..x' must be the same type as the literal ({tname(b, t)}), found {tname(b, v.ty)}");
+                rep(
+                    b, "S002", it.value.span,
+                    $"'..x' must be the same type as the literal ({tname(b, t)}), found {tname(b, v.ty)}"
+                );
                 continue;
             }
             const known = ct_known(v);
@@ -168,7 +183,13 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支、占位实例里猜错的类型：值照样试查，字段名暂定登记
                 shadow_expr(b, value);
                 code_index.set_tentative(b.x.c, true);
-                code_index.index_builtin(b.x.c, b.at(it.name_span), fmt.alloc_print(b.al(), $".{it.name} (its type isn't known here)"), .field, .{});
+                code_index.index_builtin(
+                    b.x.c,
+                    b.at(it.name_span),
+                    fmt.alloc_print(b.al(), $".{it.name} (its type isn't known here)"),
+                    .field,
+                    .{}
+                );
                 code_index.set_tentative(b.x.c, false);
             }
             continue;
@@ -201,7 +222,9 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         }
         if (base) |x| {
             if (si.backing != null) {
-                out.push(from_bits(b, to_bits(b, x, bits_type(b, t)), si.fields.items[i].ty, si.bit_offset.items[i], n.span));
+                out.push(from_bits(
+                    b, to_bits(b, x, bits_type(b, t)), si.fields.items[i].ty, si.bit_offset.items[i], n.span
+                ));
             } else {
                 out.push(mk(b, si.fields.items[i].ty, n.span, .{ .field = .{ .base = x, .index = i as u32 } }));
             }
@@ -279,7 +302,10 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
     var bad = false;
     for it in items {
         if (it.spread) {
-            rep(b, "S006", it.name_span, $"'..x' needs the literal's type: write 'T{{ ..x, … }}' or give the variable a type");
+            rep(
+                b, "S006", it.name_span,
+                $"'..x' needs the literal's type: write 'T{{ ..x, … }}' or give the variable a type"
+            );
             bad = true;
             continue;
         }

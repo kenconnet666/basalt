@@ -128,7 +128,8 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
             continue;
         }
         const line = line_of(text, d.begin);
-        if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+        if (!match(expects.items, line, d.code, d.message))
+            (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
     }
     for d in w.diags.items {
         if (d.code == no_libclang or (!hints and d.severity == .hint)) continue;
@@ -148,7 +149,8 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
                 continue;
             }
         }
-        if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+        if (!match(expects.items, line, d.code, d.message))
+            (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
     }
     for e in expects.items {
         r.compared += 1;
@@ -164,7 +166,8 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) CaseResult {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const text = io.read_file(io.blocking(), al, path) catch return .{ .loaded = false, .ok = false, .why = "  can't read it\n" };
+    const text = io.read_file(io.blocking(), al, path)
+        catch return .{ .loaded = false, .ok = false, .why = "  can't read it\n" };
     var expects: RawList(Expect) = .{};
     defer expects.deinit(al);
     parse_expects(al, text, &expects);
@@ -179,7 +182,8 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) CaseResult {
     defer why.deinit();
     for d in diags.list.items {
         const line = line_of(text, d.begin);
-        if (!match(expects.items, line, d.code, d.message)) (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
+        if (!match(expects.items, line, d.code, d.message))
+            (why.append_slice(fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n")));
     }
     for e in expects.items {
         if (!e.matched) (why.append_slice(fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n")));
@@ -238,7 +242,9 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
         scratch.reset();
         if (e.name[0] == '_') continue;
         const full = io.path.join(al, dir, e.name);
-        const path = if (e.is_dir) io.path.join(al, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
+        const path = if (e.is_dir) io.path.join(al, full, "main.bsl")
+            else if (e.name.ends_with(".bsl")) full
+            else continue;
         if (load.other_platform(al, path)) continue; // // #only: 别的平台
         const r = check_case(al, path, hints);
         if (!r.loaded) continue;

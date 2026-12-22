@@ -72,7 +72,10 @@ pub fn begin(e: *Emitter, unit: u32) void {
     d.* = .{ .di, .cu = undefined };
     e.dbg = d;
     const producer = "basalt";
-    d.cu = api.di_builder_create_compile_unit(di, .c11, file(e, unit), producer.ptr, producer.len, if (e.opts.optimized) 1 else 0, "", 0, 0, "", 0, .full, 0, 0, 0, "", 0, "", 0);
+    d.cu = api.di_builder_create_compile_unit(
+        di, .c11, file(e, unit), producer.ptr, producer.len, if (e.opts.optimized) 1 else 0, "", 0, 0, "", 0, .full, 0,
+        0, 0, "", 0, "", 0
+    );
     if (e.opts.platform.is_windows()) flag(e, "CodeView", 1) else flag(e, "Dwarf Version", 5);
     flag(e, "Debug Info Version", api.debug_metadata_version());
 }
@@ -147,7 +150,9 @@ pub fn at(e: *Emitter, s: Span) void {
         }
     }
     const scope = if (s.unit == layer_unit) sc else scope_for(e, sc, s.unit);
-    e.api.set_current_debug_location2(e.b, e.api.di_builder_create_debug_location(e.ctx, e.line(s), col(e, s), scope, ia));
+    e.api.set_current_debug_location2(
+        e.b, e.api.di_builder_create_debug_location(e.ctx, e.line(s), col(e, s), scope, ia)
+    );
 }
 
 // 合流后的跳转不属于刚生成的分支。第 0 行仍保留内联链，避免断点错误命中另一条路径。
@@ -176,7 +181,10 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const sty = api.di_builder_create_subroutine_type(d.di, df, sig.items.ptr, sig.items.len as u32, 0);
     const span = fn_span(e, f);
     const ln = e.line(span);
-    const sp = api.di_builder_create_function(d.di, df, f.symbol.ptr, f.symbol.len, "", 0, df, ln, sty, if (external) 0 else 1, 1, ln, flag_prototyped, if (e.opts.optimized) 1 else 0);
+    const sp = api.di_builder_create_function(
+        d.di, df, f.symbol.ptr, f.symbol.len, "", 0, df, ln, sty, if (external) 0 else 1, 1, ln, flag_prototyped,
+        if (e.opts.optimized) 1 else 0
+    );
     api.set_subprogram(e.func.!, sp);
     d.scope = sp;
     d.inlined_at = null;
@@ -194,7 +202,9 @@ pub fn wrapper(e: *Emitter, func: *llvm.Value, name: []const u8) void {
     const df = file(e, 0);
     var sig = [_]?*Md{null};
     const sty = api.di_builder_create_subroutine_type(d.di, df, &sig, 1, 0);
-    const sp = api.di_builder_create_function(d.di, df, name.ptr, name.len, "", 0, df, 0, sty, 0, 1, 0, flag_artificial, if (e.opts.optimized) 1 else 0);
+    const sp = api.di_builder_create_function(
+        d.di, df, name.ptr, name.len, "", 0, df, 0, sty, 0, 1, 0, flag_artificial, if (e.opts.optimized) 1 else 0
+    );
     api.set_subprogram(func, sp);
     d.scope = sp;
     d.inlined_at = null;
@@ -218,7 +228,9 @@ fn fn_span(e: *Emitter, f: *hir.Function) Span {
 
 pub fn lexical(e: *Emitter, parent: *Md, span: Span) *Md {
     if (span.unit >= e.w.prog.units.items.len) return parent;
-    return e.api.di_builder_create_lexical_block(e.dbg.!.di, scope_for(e, parent, span.unit), file(e, span.unit), e.line(span), col(e, span));
+    return e.api.di_builder_create_lexical_block(
+        e.dbg.!.di, scope_for(e, parent, span.unit), file(e, span.unit), e.line(span), col(e, span)
+    );
 }
 
 // dbg_declare 本身没有生效起点。初始化期间执行函数时，用初始化之后的词法范围
@@ -242,13 +254,18 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
     const ln = e.line(l.span);
     const ty = di_type(e, l.ty);
     // Windows（CodeView）上：放在栈槽里、大小不是 1 / 2 / 4 / 8 字节的参数记成普通的局部变量（照 MSVC 的约定调试器会多解一层引用）
-    const by_ref = e.opts.platform.is_windows() and arg != 0 and api.get_value_kind(slot) == .instruction and !small(e.size_of(l.ty));
+    const by_ref = e.opts.platform.is_windows()
+        and arg != 0
+        and api.get_value_kind(slot) == .instruction
+        and !small(e.size_of(l.ty));
     const v = if (arg != 0 and !by_ref)
         api.di_builder_create_parameter_variable(d.di, sc, l.name.ptr, l.name.len, arg, f, ln, ty, 1, 0)
     else
         api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, f, ln, ty, 1, 0, 0);
     const loc = api.di_builder_create_debug_location(e.ctx, ln, col(e, l.span), sc, d.inlined_at);
-    _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b));
+    _ = api.di_builder_insert_declare_record_at_end(
+        d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b)
+    );
 }
 
 // lambda 抓到的外层变量在调试器里按原名看：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，
@@ -274,11 +291,21 @@ pub fn captured_vars(e: *Emitter, f: *hir.Function) void {
         const slot = e.new_slot(cp.ty, fmt.alloc_print(e.names.allocator(), $"{l.name}.ref"));
         _ = api.build_store(e.b, addr, slot);
         const fl = file(e, l.span.unit);
-        const ty = if (e.opts.platform.is_windows()) api.di_builder_create_reference_type(d.di, 0x10, di_type(e, l.ty)) else di_type(e, l.ty); // DW_TAG_reference_type
-        const v = api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, fl, e.line(l.span), ty, 1, 0, 0);
+        const ty = if (e.opts.platform.is_windows()) api.di_builder_create_reference_type(d.di, 0x10, di_type(e, l.ty))
+            else di_type(e, l.ty); // DW_TAG_reference_type
+        const v = api.di_builder_create_auto_variable(
+            d.di, sc, l.name.ptr, l.name.len, fl, e.line(l.span), ty, 1, 0, 0
+        );
         var deref = [_]u64{0x06}; // DW_OP_deref
-        const expr = if (e.opts.platform.is_windows()) api.di_builder_create_expression(d.di, null, 0) else api.di_builder_create_expression(d.di, &deref, 1);
-        const loc = api.di_builder_create_debug_location(e.ctx, e.line(.{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }), col(e, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }), sc, d.inlined_at);
+        const expr = if (e.opts.platform.is_windows()) api.di_builder_create_expression(d.di, null, 0)
+            else api.di_builder_create_expression(d.di, &deref, 1);
+        const loc = api.di_builder_create_debug_location(
+            e.ctx,
+            e.line(.{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }),
+            col(e, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }),
+            sc,
+            d.inlined_at
+        );
         _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, expr, loc, api.get_insert_block(e.b));
     }
 }
@@ -330,7 +357,10 @@ fn inline_subprogram(e: *Emitter, f: *hir.Function) *Md {
     const df = file(e, f.unit);
     const sty = e.api.di_builder_create_subroutine_type(d.di, df, null, 0, 0);
     const ln = e.line(fn_span(e, f));
-    const sp = e.api.di_builder_create_function(d.di, df, f.display.ptr, f.display.len, "", 0, df, ln, sty, 1, 1, ln, flag_prototyped, if (e.opts.optimized) 1 else 0);
+    const sp = e.api.di_builder_create_function(
+        d.di, df, f.display.ptr, f.display.len, "", 0, df, ln, sty, 1, 1, ln, flag_prototyped,
+        if (e.opts.optimized) 1 else 0
+    );
     d.inline_sps.put(e.a, f, sp);
     return sp;
 }
@@ -339,7 +369,10 @@ pub fn global(e: *Emitter, g: *hir.Global, gv: *llvm.Value) void {
     const d = e.dbg ?? return;
     const f = file(e, g.unit);
     const span = Span{ .unit = g.unit, .begin = g.span.begin, .end = g.span.end };
-    const ge = e.api.di_builder_create_global_variable_expression(d.di, d.cu, g.symbol.ptr, g.symbol.len, g.symbol.ptr, g.symbol.len, f, e.line(span), di_type(e, g.ty.!), if (g.is_export) 0 else 1, e.api.di_builder_create_expression(d.di, null, 0), null, 0);
+    const ge = e.api.di_builder_create_global_variable_expression(
+        d.di, d.cu, g.symbol.ptr, g.symbol.len, g.symbol.ptr, g.symbol.len, f, e.line(span), di_type(e, g.ty.!),
+        if (g.is_export) 0 else 1, e.api.di_builder_create_expression(d.di, null, 0), null, 0
+    );
     e.api.global_add_debug_info(gv, ge);
 }
 
@@ -356,7 +389,9 @@ fn decimal_md(e: *Emitter, t: *Type) *Md {
     const k = t.data.decimal;
     const name = k.name();
     const bits = k.bits();
-    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.!.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, 64, 0, "", 0);
+    const fwd = e.api.di_builder_create_replaceable_composite_type(
+        e.dbg.!.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, 64, 0, "", 0
+    );
     const word = basic(e, "u64", 64, dw_ate_unsigned);
     var els: [8]?*Md = undefined;
     const n = bits / 64;
@@ -371,7 +406,9 @@ fn decimal_md(e: *Emitter, t: *Type) *Md {
 fn fixed_md(e: *Emitter, t: *Type, name: []const u8, int: *Type) *Md {
     const f = file(e, 0);
     const bits = e.size_of(t) * 8;
-    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.!.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, e.align_of(t) * 8, 0, "", 0);
+    const fwd = e.api.di_builder_create_replaceable_composite_type(
+        e.dbg.!.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, e.align_of(t) * 8, 0, "", 0
+    );
     var els = [1]?*Md{member(e, fwd, "raw", bits, e.align_of(t) * 8, 0, di_type(e, int))};
     const md = struct_md(e, name, 0, 0, t, &els);
     e.api.metadata_replace_all_uses_with(fwd, md);
@@ -380,7 +417,9 @@ fn fixed_md(e: *Emitter, t: *Type, name: []const u8, int: *Type) *Md {
 
 fn bf16_codeview(e: *Emitter, t: *Type) *Md {
     const f = file(e, 0);
-    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.!.di, dw_tag_structure_type, "bf16".ptr, 4, f, f, 0, 0, 16, 16, 0, "", 0);
+    const fwd = e.api.di_builder_create_replaceable_composite_type(
+        e.dbg.!.di, dw_tag_structure_type, "bf16".ptr, 4, f, f, 0, 0, 16, 16, 0, "", 0
+    );
     var els = [1]?*Md{member(e, fwd, "bits", 16, 16, 0, basic(e, "u16", 16, dw_ate_unsigned))};
     const md = struct_md(e, "bf16", 0, 0, t, &els);
     e.api.metadata_replace_all_uses_with(fwd, md);
@@ -394,12 +433,17 @@ fn typedef(e: *Emitter, name: []const u8, to: *Md) *Md {
 
 fn member(e: *Emitter, scope: *Md, name: []const u8, bits: u64, align: u64, off: u64, ty: *Md) ?*Md {
     const f = file(e, 0);
-    return e.api.di_builder_create_member_type(e.dbg.!.di, scope, name.ptr, name.len, f, 0, bits, align as u32, off, 0, ty);
+    return e.api.di_builder_create_member_type(
+        e.dbg.!.di, scope, name.ptr, name.len, f, 0, bits, align as u32, off, 0, ty
+    );
 }
 
 fn struct_md(e: *Emitter, name: []const u8, unit: u32, line: u32, t: *Type, els: []?*Md) *Md {
     const f = file(e, unit);
-    return e.api.di_builder_create_struct_type(e.dbg.!.di, f, name.ptr, name.len, f, line, e.size_of(t) * 8, e.align_of(t) * 8, 0, null, els.ptr, els.len as u32, 0, null, "", 0);
+    return e.api.di_builder_create_struct_type(
+        e.dbg.!.di, f, name.ptr, name.len, f, line, e.size_of(t) * 8, e.align_of(t) * 8, 0, null, els.ptr,
+        els.len as u32, 0, null, "", 0
+    );
 }
 
 fn ptr_md(e: *Emitter, to: ?*Md, name: []const u8) *Md {
@@ -415,15 +459,19 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
     var md: *Md = undefined;
     switch (t.data) {
         .bool_ => md = basic(e, "bool", 8, dw_ate_boolean),
-        .int => |it| md = basic(e, name, api.get_int_type_width(e.mem_type(t)), if (it.is_signed) dw_ate_signed else dw_ate_unsigned),
+        .int => |it| md = basic(
+            e, name, api.get_int_type_width(e.mem_type(t)), if (it.is_signed) dw_ate_signed else dw_ate_unsigned
+        ),
         .float => |k| md = switch (k) {
             // DWARF：lldb 只按名字认 bfloat 和 x87 的格式（__bf16、long double），别的按大小当 half / float / double / f128，
             // bf16、f80 写成指向它们的 typedef（调试器里显示的还是 basalt 的名字；__bf16 的值 lldb 只会打成十六进制，靠格式化器）。
             // CodeView 只按字节数分浮点（没有 bfloat）：
             // f80 记 10 个字节（Float80），bf16 记成叫 bf16 的结构体 { bits: u16 }（typedef 到简单类型的名字 lldb 读 PDB 时丢了），
             // runtime/basalt_lldb.py 按名字解开
-            .bf16 => if (e.opts.platform.is_windows()) bf16_codeview(e, t) else typedef(e, name, basic(e, "__bf16", 16, dw_ate_float)),
-            .f80 => if (e.opts.platform.is_windows()) basic(e, name, 80, dw_ate_float) else typedef(e, name, basic(e, "long double", 128, dw_ate_float)),
+            .bf16 => if (e.opts.platform.is_windows()) bf16_codeview(e, t)
+                else typedef(e, name, basic(e, "__bf16", 16, dw_ate_float)),
+            .f80 => if (e.opts.platform.is_windows()) basic(e, name, 80, dw_ate_float)
+                else typedef(e, name, basic(e, "long double", 128, dw_ate_float)),
             else => basic(e, name, k.bits(), dw_ate_float),
         },
         .decimal => md = decimal_md(e, t),
@@ -436,14 +484,25 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
                 const n = fmt.alloc_print(e.names.allocator(), $"error.{en}");
                 els.push(api.di_builder_create_enumerator(d.di, n.ptr, n.len, code as i64, 1));
             }
-            md = api.di_builder_create_enumeration_type(d.di, f0, name.ptr, name.len, f0, 0, 16, 16, els.items.ptr, els.items.len as u32, basic(e, "u16", 16, dw_ate_unsigned));
+            md = api.di_builder_create_enumeration_type(
+                d.di, f0, name.ptr, name.len, f0, 0, 16, 16, els.items.ptr, els.items.len as u32,
+                basic(e, "u16", 16, dw_ate_unsigned)
+            );
             els.deinit();
         },
         .error_union => |u| {
             if (u.payload.data == .void_) {
                 md = basic(e, name, 16, dw_ate_unsigned);
             } else {
-                var els = [_]?*Md{ member(e, f0, "value", e.size_of(u.payload) * 8, e.align_of(u.payload) * 8, 0, di_type(e, u.payload)), member(e, f0, "err", 16, 16, api.offset_of_element(e.dl, e.mem_type(t), 1) * 8, di_type(e, e.w.types.any_error())) };
+                var els = [_]?*Md{
+                    member(
+                        e, f0, "value", e.size_of(u.payload) * 8, e.align_of(u.payload) * 8, 0, di_type(e, u.payload)
+                    ),
+                    member(
+                        e, f0, "err", 16, 16, api.offset_of_element(e.dl, e.mem_type(t), 1) * 8,
+                        di_type(e, e.w.types.any_error())
+                    )
+                };
                 md = struct_md(e, name, 0, 0, t, &els);
             }
         },
@@ -451,44 +510,74 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
             if (o.data == .pointer) {
                 // 调试器按类型名认不出可以为空的指针：包一层叫 ?*T 的结构体、里面一个 ptr（同样 8 字节），格式化器按名字认
                 const pe = o.data.pointer.elem;
-                var els = [_]?*Md{member(e, f0, "ptr", 64, 64, 0, ptr_md(e, if (e.cat(pe) == .none) null else di_type(e, pe), ""))};
+                var els = [_]?*Md{member(
+                    e, f0, "ptr", 64, 64, 0, ptr_md(e, if (e.cat(pe) == .none) null else di_type(e, pe), "")
+                )};
                 md = struct_md(e, name, 0, 0, t, &els);
             } else {
-                var els = [_]?*Md{ member(e, f0, "value", e.size_of(o) * 8, e.align_of(o) * 8, 0, di_type(e, o)), member(e, f0, "has", 8, 8, api.offset_of_element(e.dl, e.mem_type(t), 1) * 8, basic(e, "bool", 8, dw_ate_boolean)) };
+                var els = [_]?*Md{
+                    member(e, f0, "value", e.size_of(o) * 8, e.align_of(o) * 8, 0, di_type(e, o)),
+                    member(
+                        e, f0, "has", 8, 8, api.offset_of_element(e.dl, e.mem_type(t), 1) * 8,
+                        basic(e, "bool", 8, dw_ate_boolean)
+                    )
+                };
                 md = struct_md(e, name, 0, 0, t, &els);
             }
         },
         .enum_ => |et| {
             var els = List(?*Md).init(e.a);
             const tag = et.tag.!.data.int;
-            for m in et.members.items { els.push(api.di_builder_create_enumerator(d.di, m.name.ptr, m.name.len, #trunc(i64, m.value), if (tag.is_signed) 0 else 1)); }
+            for m in et.members.items {
+                els.push(api.di_builder_create_enumerator(
+                    d.di, m.name.ptr, m.name.len, #trunc(i64, m.value), if (tag.is_signed) 0 else 1
+                ));
+            }
             const span = named_span(et.named);
             const f = file(e, span.unit);
-            md = api.di_builder_create_enumeration_type(d.di, f, et.named.name.ptr, et.named.name.len, f, e.line(span), e.size_of(t) * 8, e.align_of(t) * 8, els.items.ptr, els.items.len as u32, di_type(e, et.tag.!));
+            md = api.di_builder_create_enumeration_type(
+                d.di, f, et.named.name.ptr, et.named.name.len, f, e.line(span), e.size_of(t) * 8, e.align_of(t) * 8,
+                els.items.ptr, els.items.len as u32, di_type(e, et.tag.!)
+            );
             els.deinit();
         },
         .union_ => md = union_md(e, t),
         .interface_, .closure => {
             const iface = t.data == .interface_;
             const p = ptr_md(e, null, "");
-            var els = [_]?*Md{ member(e, f0, if (iface) "ctx" else "fn", 64, 64, 0, p), member(e, f0, if (iface) "vtable" else "ctx", 64, 64, 64, p) };
+            var els = [_]?*Md{
+                member(e, f0, if (iface) "ctx" else "fn", 64, 64, 0, p),
+                member(e, f0, if (iface) "vtable" else "ctx", 64, 64, 64, p)
+            };
             md = struct_md(e, name, 0, 0, t, &els);
         },
         .slice => |s| {
-            var els = [_]?*Md{ member(e, f0, "ptr", 64, 64, 0, ptr_md(e, di_type(e, s.elem), "")), member(e, f0, "len", 64, 64, 64, basic(e, "usize", 64, dw_ate_unsigned)) };
+            var els = [_]?*Md{
+                member(e, f0, "ptr", 64, 64, 0, ptr_md(e, di_type(e, s.elem), "")),
+                member(e, f0, "len", 64, 64, 64, basic(e, "usize", 64, dw_ate_unsigned))
+            };
             md = struct_md(e, name, 0, 0, t, &els);
         },
         .array => |a| {
             var sub = [_]?*Md{api.di_builder_get_or_create_subrange(d.di, 0, a.len as i64)};
-            md = api.di_builder_create_array_type(d.di, e.size_of(t) * 8, e.align_of(t) * 8, di_type(e, a.elem), &sub, 1);
+            md = api.di_builder_create_array_type(
+                d.di, e.size_of(t) * 8, e.align_of(t) * 8, di_type(e, a.elem), &sub, 1
+            );
         },
         .vector => |v| {
             if (v.rows > 0) { // 按列：调试器里是 [C][R] 的数组（m[c][r] 是第 r 行第 c 列）
-                var sub = [_]?*Md{ api.di_builder_get_or_create_subrange(d.di, 0, (v.len / v.rows) as i64), api.di_builder_get_or_create_subrange(d.di, 0, v.rows as i64) };
-                md = api.di_builder_create_array_type(d.di, e.size_of(t) * 8, e.align_of(t) * 8, di_type(e, v.elem), &sub, 2);
+                var sub = [_]?*Md{
+                    api.di_builder_get_or_create_subrange(d.di, 0, (v.len / v.rows) as i64),
+                    api.di_builder_get_or_create_subrange(d.di, 0, v.rows as i64)
+                };
+                md = api.di_builder_create_array_type(
+                    d.di, e.size_of(t) * 8, e.align_of(t) * 8, di_type(e, v.elem), &sub, 2
+                );
             } else {
                 var sub = [_]?*Md{api.di_builder_get_or_create_subrange(d.di, 0, v.len as i64)};
-                md = api.di_builder_create_vector_type(d.di, e.size_of(t) * 8, e.align_of(t) * 8, di_type(e, v.elem), &sub, 1);
+                md = api.di_builder_create_vector_type(
+                    d.di, e.size_of(t) * 8, e.align_of(t) * 8, di_type(e, v.elem), &sub, 1
+                );
             }
         },
         .struct_ => md = struct_type_md(e, t),
@@ -521,20 +610,27 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
                 else => e.size_of(fd.ty) * 8,
             };
             const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
-            els.push(api.di_builder_create_bit_field_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), n, st.bit_offset.items[i], 0, 0, di_type(e, fd.ty)));
+            els.push(api.di_builder_create_bit_field_member_type(
+                d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), n, st.bit_offset.items[i], 0, 0, di_type(e, fd.ty)
+            ));
         }
         _ = bt;
         return struct_md(e, st.named.name, span.unit, ln, t, els.items);
     }
     // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
     const name = st.named.name;
-    const fwd = api.di_builder_create_replaceable_composite_type(d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0);
+    const fwd = api.di_builder_create_replaceable_composite_type(
+        d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0
+    );
     d.types.put(e.a, t, fwd);
     const lt = e.struct_type(t);
     for fd, i in st.fields.items, [0..) {
         const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
         const off = api.offset_of_element(e.dl, lt, e.field_slot(t, i)) * 8;
-        els.push(api.di_builder_create_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), e.size_of(fd.ty) * 8, e.align_of(fd.ty) * 8, off, 0, di_type(e, fd.ty)));
+        els.push(api.di_builder_create_member_type(
+            d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), e.size_of(fd.ty) * 8, e.align_of(fd.ty) * 8, off, 0,
+            di_type(e, fd.ty)
+        ));
     }
     const md = struct_md(e, name, span.unit, ln, t, els.items);
     api.metadata_replace_all_uses_with(fwd, md);
@@ -550,7 +646,9 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     const f = file(e, span.unit);
     const ln = e.line(span);
     const name = ut.named.name;
-    const fwd = api.di_builder_create_replaceable_composite_type(d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0);
+    const fwd = api.di_builder_create_replaceable_composite_type(
+        d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0
+    );
     d.types.put(e.a, t, fwd);
     const lt = e.union_type(t);
     var vars = List(?*Md).init(e.a);
@@ -562,16 +660,25 @@ fn union_md(e: *Emitter, t: *Type) *Md {
         bits = #max(bits, e.size_of(v.payload) * 8);
         align = #max(align, e.align_of(v.payload) * 8);
         const vs = Span{ .unit = span.unit, .begin = v.span.begin, .end = v.span.end };
-        vars.push(api.di_builder_create_member_type(d.di, f, v.name.ptr, v.name.len, f, e.line(vs), e.size_of(v.payload) * 8, e.align_of(v.payload) * 8, 0, 0, di_type(e, v.payload)));
+        vars.push(api.di_builder_create_member_type(
+            d.di, f, v.name.ptr, v.name.len, f, e.line(vs), e.size_of(v.payload) * 8, e.align_of(v.payload) * 8, 0, 0,
+            di_type(e, v.payload)
+        ));
     }
     const tag = ut.tag.!;
     var els = List(?*Md).init(e.a);
     defer els.deinit();
-    els.push(api.di_builder_create_member_type(d.di, f, "tag", 3, f, ln, e.size_of(tag) * 8, e.align_of(tag) * 8, 0, 0, di_type(e, tag)));
+    els.push(api.di_builder_create_member_type(
+        d.di, f, "tag", 3, f, ln, e.size_of(tag) * 8, e.align_of(tag) * 8, 0, 0, di_type(e, tag)
+    ));
     if (vars.items.len != 0) {
         const pn = fmt.alloc_print(e.names.allocator(), $"{name}.payload");
-        const pu = api.di_builder_create_union_type(d.di, f, pn.ptr, pn.len, f, ln, bits, align as u32, 0, vars.items.ptr, vars.items.len as u32, 0, "", 0);
-        els.push(api.di_builder_create_member_type(d.di, f, "payload", 7, f, ln, bits, align as u32, api.offset_of_element(e.dl, lt, 1) * 8, 0, pu));
+        const pu = api.di_builder_create_union_type(
+            d.di, f, pn.ptr, pn.len, f, ln, bits, align as u32, 0, vars.items.ptr, vars.items.len as u32, 0, "", 0
+        );
+        els.push(api.di_builder_create_member_type(
+            d.di, f, "payload", 7, f, ln, bits, align as u32, api.offset_of_element(e.dl, lt, 1) * 8, 0, pu
+        ));
     }
     const md = struct_md(e, name, span.unit, ln, t, els.items);
     api.metadata_replace_all_uses_with(fwd, md);

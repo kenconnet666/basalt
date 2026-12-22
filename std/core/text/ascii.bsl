@@ -74,5 +74,7 @@ test "text.ascii：分类、大小写、十六进制" {
     try #expect(is_space('\t') and is_space('\r') and !is_space(0xA0));
     try #expect(to_upper('a') == 'A' and to_lower('Z') == 'z' and to_upper('1') == '1' and to_lower(0xC4) == 0xC4);
     try #expect(hex_value('b').! == 11 and hex_value('9').! == 9 and hex_value('x') == null);
-    try #expect(eql_ignore_case("Content-Length", "content-length") and !eql_ignore_case("abc", "abd") and !eql_ignore_case("a", "ab"));
+    try #expect(eql_ignore_case("Content-Length", "content-length")
+        and !eql_ignore_case("abc", "abd")
+        and !eql_ignore_case("a", "ab"));
 }

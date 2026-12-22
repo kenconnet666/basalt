@@ -10,7 +10,8 @@ import .hir;
 pub fn is_source_expr(e: *ast.Node) bool {
     return switch (e.data) {
         .ident, .field, .typed_init => true, // 最后一个是 query.Source(User){}
-        .call => |c| c.callee.data == .field and (c.callee.data.field.base.data == .query or is_source_expr(c.callee.data.field.base)),
+        .call => |c| c.callee.data == .field
+            and (c.callee.data.field.base.data == .query or is_source_expr(c.callee.data.field.base)),
         else => false,
     };
 }
@@ -37,6 +38,9 @@ pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             }
         }
     }
-    rep(b, "S002", n.span, $"a query runs on a SQL source (db.from(E), query.Source(E){{}}): in memory, chain std.core.seq (items(xs).filter(…).map(…))");
+    rep(
+        b, "S002", n.span,
+        $"a query runs on a SQL source (db.from(E), query.Source(E){{}}): in memory, chain std.core.seq (items(xs).filter(…).map(…))"
+    );
     return error_expr(b, n.span);
 }

@@ -107,8 +107,12 @@ const Protection = struct {
                 mem.copy(&k, self.key[0..16]);
                 crypto.Aes128Gcm.decrypt(out, ct, tag, ad, n, k) catch return error.decrypt_error;
             },
-            .aes256_gcm_sha384 => crypto.Aes256Gcm.decrypt(out, ct, tag, ad, n, self.key) catch return error.decrypt_error,
-            .chacha20_poly1305_sha256 => crypto.ChaCha20Poly1305.decrypt(out, ct, tag, ad, n, self.key) catch return error.decrypt_error,
+            .aes256_gcm_sha384 => crypto.Aes256Gcm.decrypt(
+                out, ct, tag, ad, n, self.key
+            ) catch return error.decrypt_error,
+            .chacha20_poly1305_sha256 => crypto.ChaCha20Poly1305.decrypt(
+                out, ct, tag, ad, n, self.key
+            ) catch return error.decrypt_error,
         }
         self.seq += 1;
     }
@@ -158,7 +162,10 @@ fn prf(H: type, out: []u8, secret: []const u8, label: []const u8, seed: []const 
 }
 
 // 1.2 的密钥块：客户端写的密钥、服务器写的密钥、客户端的 IV、服务器的 IV（AEAD 没有 MAC 的密钥；GCM 的 IV 是 4 字节的 salt）
-fn protections12(H: type, suite: Suite, master: *const [48]u8, client_random: *const [32]u8, server_random: *const [32]u8, client: *Protection, server: *Protection) void {
+fn protections12(
+    H: type, suite: Suite, master: *const [48]u8, client_random: *const [32]u8, server_random: *const [32]u8,
+    client: *Protection, server: *Protection
+) void {
     const kl = key_len(suite);
     const ivl: usize = if (suite == .chacha20_poly1305_sha256) 12 else 4;
     var seed: [64]u8 = undefined;
@@ -183,7 +190,10 @@ fn finished12(H: type, master: *const [48]u8, label: []const u8, transcript: []c
 }
 
 // 1.2 的主密钥：对面给了扩展主密钥就用到 ClientKeyExchange 为止的握手哈希（RFC 7627），不给照 RFC 5246 用两个随机数
-fn master12(H: type, out: *[48]u8, pms: []const u8, ems: bool, transcript: []const u8, client_random: *const [32]u8, server_random: *const [32]u8) void {
+fn master12(
+    H: type, out: *[48]u8, pms: []const u8, ems: bool, transcript: []const u8, client_random: *const [32]u8,
+    server_random: *const [32]u8
+) void {
     if (ems) {
         const h = H.hash(transcript);
         prf(H, out, pms, "extended master secret", &h);
@@ -223,7 +233,9 @@ fn suite12(id: u32, rsa_auth: *bool) ?Suite {
 }
 
 // ServerKeyExchange 签的内容：client_random || server_random || ECParameters || 公钥
-fn ske_content(out: *[64 + 4 + 255]u8, client_random: *const [32]u8, server_random: *const [32]u8, params: []const u8) []const u8 {
+fn ske_content(
+    out: *[64 + 4 + 255]u8, client_random: *const [32]u8, server_random: *const [32]u8, params: []const u8
+) []const u8 {
     mem.copy(out[0..32], client_random);
     mem.copy(out[32..64], server_random);
     mem.copy(out[64 .. 64 + params.len], params);
@@ -273,7 +285,10 @@ fn put_int(out: *RawList(u8), a: mem.Allocator, v: usize, n: usize) void {
 }
 
 // HelloRetryRequest 的随机数（SHA-256("HelloRetryRequest")）
-const hrr_random = [32]u8{ 0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c };
+const hrr_random = [32]u8{
+    0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11,
+    0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c
+};
 
 const group_x25519: u32 = 0x001d;
 const group_p256: u32 = 0x0017;
@@ -313,7 +328,8 @@ pub const Conn = struct {
         var hs = Handshake{ .c = &self, .opts };
         defer hs.deinit();
         hs.run() catch |e| {
-            if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
+            if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated)
+                self.send_alert(alert_for(e));
             if (opts.diagnostics) |d| d.* = .{ .cert_failure = self.cert_failure, .alert = self.alert };
             return e;
         };
@@ -631,7 +647,8 @@ const Handshake = struct {
         }
         if (info.retry) {
             // HelloRetryRequest：第一个 ClientHello 在记录里换成它的哈希（message_hash），用服务器要的组再发一次
-            if (info.group != group_x25519 and info.group != group_p256 and info.group != group_p384) return error.illegal_parameter;
+            if (info.group != group_x25519 and info.group != group_p256 and info.group != group_p384)
+                return error.illegal_parameter;
             if (info.group == group_p384) self.p384 = crypto.P384.KeyPair.generate();
             self.replace_first_hello(info.suite);
             hello.clear();
@@ -640,7 +657,8 @@ const Handshake = struct {
             try self.send_handshake(hello.items);
             sh = try self.next_message(2);
             const second = try self.server_hello(sh);
-            if (second.retry or second.suite != info.suite or second.group != info.group) return error.illegal_parameter;
+            if (second.retry or second.suite != info.suite or second.group != info.group)
+                return error.illegal_parameter;
             info = second;
         }
         if (info.suite == .aes256_gcm_sha384) {
@@ -661,7 +679,10 @@ const Handshake = struct {
         // 1.3 的三个套件；1.2 的六个（ECDHE + AEAD）；不压缩
         if (self.opts.tls12) {
             if (crypto.aes_hw) {
-                b.append_slice(a, &.{ 0, 18, 0x13, 0x01, 0x13, 0x02, 0x13, 0x03, 0xc0, 0x2b, 0xc0, 0x2f, 0xc0, 0x2c, 0xc0, 0x30, 0xcc, 0xa9, 0xcc, 0xa8, 1, 0 });
+                b.append_slice(a, &.{
+                    0, 18, 0x13, 0x01, 0x13, 0x02, 0x13, 0x03, 0xc0, 0x2b, 0xc0, 0x2f, 0xc0, 0x2c, 0xc0, 0x30, 0xcc,
+                    0xa9, 0xcc, 0xa8, 1, 0
+                });
             } else b.append_slice(a, &.{ 0, 6, 0x13, 0x03, 0xcc, 0xa9, 0xcc, 0xa8, 1, 0 }); // 没有 AES 的指令：只报 ChaCha20-Poly1305
         } else {
             if (crypto.aes_hw) {
@@ -692,7 +713,9 @@ const Handshake = struct {
         // supported_groups
         ext.append_slice(a, &.{ 0, 10, 0, 8, 0, 6, 0, 0x1d, 0, 0x17, 0, 0x18 });
         // signature_algorithms
-        const sigs = [_]u8{ 0x04, 0x03, 0x05, 0x03, 0x08, 0x07, 0x08, 0x04, 0x08, 0x05, 0x08, 0x06, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01 };
+        const sigs = [_]u8{
+            0x04, 0x03, 0x05, 0x03, 0x08, 0x07, 0x08, 0x04, 0x08, 0x05, 0x08, 0x06, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01
+        };
         put_int(&ext, a, 13, 2);
         put_int(&ext, a, sigs.len + 2, 2);
         put_int(&ext, a, sigs.len, 2);
@@ -817,7 +840,13 @@ const Handshake = struct {
         const sid = try r.vec(1);
         const suite_id = try r.int(2);
         if ((try r.int(1)) != 0) return error.illegal_parameter;
-        var h = Hello{ .retry = random == hrr_random[0..], .suite = .aes128_gcm_sha256, .group = 0, .share = "", .cookie = "" };
+        var h = Hello{
+            .retry = random == hrr_random[0..],
+            .suite = .aes128_gcm_sha256,
+            .group = 0,
+            .share = "",
+            .cookie = ""
+        };
         mem.copy(&h.server_random, random);
         var exts = Reader{ .s = if (r.s.len == 0) "" else try r.vec(2) };
         var version: u32 = 0x0303;
@@ -1006,7 +1035,9 @@ const Handshake = struct {
 
     // Certificate：解析每张证书、验到根、对主机名；叶子的公钥拷出来给 CertificateVerify / ServerKeyExchange 用。
     // 1.3 的前面有 certificate_request_context、每张证书后面带扩展；1.2 的只有证书
-    fn certificates(self: *Handshake, msg: []const u8, v13: bool, algo: *x509.KeyAlgo, key: *[600]u8, out_len: *usize) !void {
+    fn certificates(
+        self: *Handshake, msg: []const u8, v13: bool, algo: *x509.KeyAlgo, key: *[600]u8, out_len: *usize
+    ) !void {
         var r = Reader{ .s = msg[4..] };
         if (v13) _ = try r.vec(1); // certificate_request_context
         var list = Reader{ .s = try r.vec(3) };
@@ -1161,7 +1192,8 @@ fn verify_certificate_verify(msg: []const u8, hash: []const u8, algo: x509.KeyAl
         else => return error.illegal_parameter, // TLS 1.3 里 CertificateVerify 不能用 PKCS#1 v1.5
     };
     // ECDSA 的曲线要和签名算法配（P-256 配 SHA-256、P-384 配 SHA-384）
-    if ((sa == .ecdsa_sha256 and algo != .ec_p256) or (sa == .ecdsa_sha384 and algo != .ec_p384) or sa == .ecdsa_sha512) return error.illegal_parameter;
+    if ((sa == .ecdsa_sha256 and algo != .ec_p256) or (sa == .ecdsa_sha384 and algo != .ec_p384) or sa == .ecdsa_sha512)
+        return error.illegal_parameter;
     var content: [64 + 34 + 64]u8 = undefined;
     for i in [0..64) { content[i] = 0x20; }
     const label = "TLS 1.3, server CertificateVerify";
@@ -1192,7 +1224,8 @@ pub const ServerKey = union(enum) {
         const n = base64.decode(&der_buf, pem[body_start .. body_start + end]) catch return error.decode_error;
         const der = der_buf[0..n];
         if (label == "EC PRIVATE KEY") return ec_private_key(der, null);
-        if (label == "RSA PRIVATE KEY") return .{ .rsa = crypto.RsaPrivateKey.from_der(der) catch return error.decode_error };
+        if (label == "RSA PRIVATE KEY")
+            return .{ .rsa = crypto.RsaPrivateKey.from_der(der) catch return error.decode_error };
         if (!(label == "PRIVATE KEY")) return error.decode_error;
         var d = x509.Der{ .s = der };
         var seq = x509.Der{ .s = d.expect(0x30) catch return error.decode_error };
@@ -1208,7 +1241,8 @@ pub const ServerKey = union(enum) {
             mem.copy(&seed, seed_bytes);
             return .{ .ed25519 = crypto.Ed25519.KeyPair.from_seed(seed) };
         }
-        if (oid == "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01") return .{ .rsa = crypto.RsaPrivateKey.from_der(der) catch return error.decode_error };
+        if (oid == "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01")
+            return .{ .rsa = crypto.RsaPrivateKey.from_der(der) catch return error.decode_error };
         if (!(oid == "\x2a\x86\x48\xce\x3d\x02\x01")) return error.decode_error;
         const curve = alg.expect(0x06) catch return error.decode_error;
         return ec_private_key(inner, curve);
@@ -1258,7 +1292,8 @@ fn accept_conn(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: ServerOptions
     var hs = ServerHandshake{ .c = &self, .opts };
     defer hs.deinit();
     hs.run() catch |e| {
-        if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
+        if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated)
+            self.send_alert(alert_for(e));
         if (opts.diagnostics) |dg| dg.* = .{ .alert = self.alert };
         return e;
     };
@@ -1343,7 +1378,8 @@ const ServerHandshake = struct {
             },
             .rsa => |*sk| {
                 const d = crypto.Sha256.hash(signed);
-                if (scheme_id == 0x0401) return crypto.sign_pkcs1v15(crypto.Sha256, buf, &d, sk) catch return error.handshake_failure;
+                if (scheme_id == 0x0401)
+                    return crypto.sign_pkcs1v15(crypto.Sha256, buf, &d, sk) catch return error.handshake_failure;
                 return crypto.sign_pss(crypto.Sha256, buf, &d, sk) catch return error.handshake_failure;
             },
         }
@@ -1379,8 +1415,14 @@ const ServerHandshake = struct {
             have12[0] = false;
             have12[2] = false;
         }
-        h.suite = if (have[0]) .aes128_gcm_sha256 else if (have[1]) .chacha20_poly1305_sha256 else if (have[2]) .aes256_gcm_sha384 else null;
-        h.suite12 = if (have12[0]) .aes128_gcm_sha256 else if (have12[1]) .chacha20_poly1305_sha256 else if (have12[2]) .aes256_gcm_sha384 else null;
+        h.suite = if (have[0]) .aes128_gcm_sha256
+            else if (have[1]) .chacha20_poly1305_sha256
+            else if (have[2]) .aes256_gcm_sha384
+            else null;
+        h.suite12 = if (have12[0]) .aes128_gcm_sha256
+            else if (have12[1]) .chacha20_poly1305_sha256
+            else if (have12[2]) .aes256_gcm_sha384
+            else null;
         h.v12 = legacy >= 0x0303; // 没有 supported_versions 时按 legacy_version
         const comp = try r.vec(1);
         if (comp.index_of_byte(0) == null) return error.illegal_parameter;
@@ -1454,7 +1496,12 @@ const ServerHandshake = struct {
             .p384 => h.groups & 4 != 0,
             else => true,
         };
-        if (self.opts.tls12 and h.v12 and h.suite12 != null and h.groups != 0 and cert_curve_ok and self.scheme12(h.sigs) != 0) {
+        if (self.opts.tls12
+                and h.v12
+                and h.suite12 != null
+                and h.groups != 0
+                and cert_curve_ok
+                and self.scheme12(h.sigs) != 0) {
             h.use12 = true;
             return h;
         }
@@ -1478,7 +1525,10 @@ const ServerHandshake = struct {
         const suite = hello.suite.!;
         // 客户端给的密钥里没有我们认的组：HelloRetryRequest 要一个（它说支持的里面挑）
         if (hello.x25519 == null and hello.p256 == null and hello.p384 == null) {
-            const g: u32 = if (hello.groups & 1 != 0) group_x25519 else if (hello.groups & 2 != 0) group_p256 else if (hello.groups & 4 != 0) group_p384 else return error.handshake_failure;
+            const g: u32 = if (hello.groups & 1 != 0) group_x25519
+                else if (hello.groups & 2 != 0) group_p256
+                else if (hello.groups & 4 != 0) group_p384
+                else return error.handshake_failure;
             self.base.replace_first_hello(suite);
             var hrr: RawList(u8) = .{};
             defer hrr.deinit(self.c.a);
@@ -1487,7 +1537,10 @@ const ServerHandshake = struct {
             ch = try self.base.next_message(1);
             hello = try self.parse_hello(ch);
             if (hello.use12 or hello.suite.! != suite) return error.illegal_parameter;
-            if ((g == group_x25519 and hello.x25519 == null) or (g == group_p256 and hello.p256 == null) or (g == group_p384 and hello.p384 == null)) return error.illegal_parameter;
+            if ((g == group_x25519 and hello.x25519 == null)
+                    or (g == group_p256 and hello.p256 == null)
+                    or (g == group_p384 and hello.p384 == null))
+                return error.illegal_parameter;
         }
         // 挑一个组、算共享的秘密、准备好我们的公钥
         var shared: [48]u8 = undefined;
@@ -1547,7 +1600,10 @@ const ServerHandshake = struct {
         return self.rest(crypto.Sha256, suite, shared[0..shared_len]);
     }
 
-    fn server_hello(self: *ServerHandshake, out: *RawList(u8), random: *const [32]u8, sid: []const u8, suite: Suite, group: u32, share: []const u8) void {
+    fn server_hello(
+        self: *ServerHandshake, out: *RawList(u8), random: *const [32]u8, sid: []const u8, suite: Suite, group: u32,
+        share: []const u8
+    ) void {
         const a = self.c.a;
         var b: RawList(u8) = .{};
         defer b.deinit(a);
@@ -1746,7 +1802,9 @@ const ServerHandshake = struct {
         cert.append_slice(a, list.items);
         try self.base.send_handshake(cert.items);
         // ServerKeyExchange：挑一个组（x25519、P-256、P-384）、我们的公钥、签名
-        const group: u32 = if (hello.groups & 1 != 0) group_x25519 else if (hello.groups & 2 != 0) group_p256 else group_p384;
+        const group: u32 = if (hello.groups & 1 != 0) group_x25519
+            else if (hello.groups & 2 != 0) group_p256
+            else group_p384;
         var x_secret: [32]u8 = undefined;
         var p256: crypto.P256.KeyPair = undefined;
         var p384: crypto.P384.KeyPair = undefined;
@@ -1847,7 +1905,10 @@ test "TLS 1.3 的 HKDF-Expand-Label 和 cryptography 算的一样；记录保护
     }
     var out: [32]u8 = undefined;
     expand_label(crypto.Sha256, &out, &secret, "c hs traffic", &ctx);
-    const want = [_]u8{ 0x01, 0x46, 0xee, 0x68, 0x3f, 0xcc, 0xde, 0xd1, 0xbc, 0xf8, 0xf3, 0x5a, 0x3f, 0x8a, 0x55, 0x35, 0xc5, 0xa0, 0xc1, 0x10, 0xac, 0x25, 0x96, 0xc1, 0xa3, 0x8e, 0x8c, 0xb6, 0x62, 0xc7, 0x8b, 0xec };
+    const want = [_]u8{
+        0x01, 0x46, 0xee, 0x68, 0x3f, 0xcc, 0xde, 0xd1, 0xbc, 0xf8, 0xf3, 0x5a, 0x3f, 0x8a, 0x55, 0x35, 0xc5, 0xa0,
+        0xc1, 0x10, 0xac, 0x25, 0x96, 0xc1, 0xa3, 0x8e, 0x8c, 0xb6, 0x62, 0xc7, 0x8b, 0xec
+    };
     try #expect(out[0..] == want[0..]);
     for suite in ([_]Suite{ .aes128_gcm_sha256, .aes256_gcm_sha384, .chacha20_poly1305_sha256 }) {
         if (!crypto.aes_hw and suite != .chacha20_poly1305_sha256) continue;
@@ -1872,10 +1933,24 @@ test "TLS 1.2 的 PRF 和 Python 的 hmac 算的一样（SHA-256、SHA-384，输
     for i in [0..32) { seed[i] = (100 + i) as u8; }
     var out: [100]u8 = undefined;
     prf(crypto.Sha256, &out, &secret, "test label", &seed);
-    const want256 = [_]u8{ 0xe7, 0x04, 0x2c, 0x81, 0x0b, 0x49, 0xf2, 0x07, 0x3d, 0xaf, 0xe4, 0xc8, 0xf1, 0x8c, 0x63, 0x0d, 0x5e, 0xe8, 0x49, 0x3d, 0xb1, 0xc8, 0x90, 0xdb, 0xf3, 0x30, 0xec, 0x1c, 0x92, 0x5f, 0xf2, 0x77, 0x4a, 0x63, 0x87, 0x29, 0xd9, 0x02, 0x0f, 0x36, 0x96, 0x6b, 0x3e, 0x47, 0xcd, 0x2b, 0x97, 0x65, 0xbf, 0x12, 0x99, 0xc2, 0x3f, 0x1f, 0x88, 0x92, 0x4b, 0x51, 0x87, 0x11, 0xaf, 0xd6, 0x68, 0x45, 0xcd, 0xf3, 0x4a, 0x28, 0xba, 0x12, 0x4e, 0x9e, 0x24, 0x23, 0x41, 0x7f, 0xdd, 0xfe, 0x5c, 0x04, 0x3c, 0x01, 0xa8, 0xd4, 0xfe, 0x42, 0x94, 0xe9, 0xc0, 0x2e, 0xd0, 0x4c, 0xe0, 0x31, 0x19, 0xac, 0x70, 0x36, 0x7a, 0x1d };
+    const want256 = [_]u8{
+        0xe7, 0x04, 0x2c, 0x81, 0x0b, 0x49, 0xf2, 0x07, 0x3d, 0xaf, 0xe4, 0xc8, 0xf1, 0x8c, 0x63, 0x0d, 0x5e, 0xe8,
+        0x49, 0x3d, 0xb1, 0xc8, 0x90, 0xdb, 0xf3, 0x30, 0xec, 0x1c, 0x92, 0x5f, 0xf2, 0x77, 0x4a, 0x63, 0x87, 0x29,
+        0xd9, 0x02, 0x0f, 0x36, 0x96, 0x6b, 0x3e, 0x47, 0xcd, 0x2b, 0x97, 0x65, 0xbf, 0x12, 0x99, 0xc2, 0x3f, 0x1f,
+        0x88, 0x92, 0x4b, 0x51, 0x87, 0x11, 0xaf, 0xd6, 0x68, 0x45, 0xcd, 0xf3, 0x4a, 0x28, 0xba, 0x12, 0x4e, 0x9e,
+        0x24, 0x23, 0x41, 0x7f, 0xdd, 0xfe, 0x5c, 0x04, 0x3c, 0x01, 0xa8, 0xd4, 0xfe, 0x42, 0x94, 0xe9, 0xc0, 0x2e,
+        0xd0, 0x4c, 0xe0, 0x31, 0x19, 0xac, 0x70, 0x36, 0x7a, 0x1d
+    };
     try #expect(out[0..] == want256[0..]);
     prf(crypto.Sha384, &out, &secret, "test label", &seed);
-    const want384 = [_]u8{ 0x81, 0x79, 0xbc, 0x9d, 0x28, 0xc2, 0xeb, 0xca, 0x46, 0xa0, 0x86, 0x8b, 0x70, 0xab, 0xfa, 0xbb, 0xa2, 0x56, 0xf5, 0x16, 0x93, 0x17, 0x8c, 0xaa, 0xc6, 0xed, 0x78, 0xff, 0x52, 0xc0, 0x67, 0xf9, 0x08, 0xe7, 0x6c, 0x77, 0xb5, 0x8e, 0x9b, 0xbc, 0x12, 0x17, 0xb0, 0x2f, 0x15, 0x72, 0x43, 0xe6, 0xd7, 0x3e, 0xe3, 0x46, 0x5f, 0x57, 0x1e, 0xf9, 0x55, 0x48, 0x41, 0x80, 0x1d, 0x3d, 0x9b, 0x12, 0x78, 0x6a, 0xfe, 0x38, 0xd2, 0x0c, 0xc0, 0xd0, 0x34, 0x9f, 0x17, 0xf1, 0x67, 0xf2, 0x77, 0x16, 0x2f, 0x3e, 0x0b, 0xe7, 0xac, 0xae, 0xad, 0x45, 0x2c, 0xd3, 0x56, 0xeb, 0x4d, 0xb7, 0xba, 0x25, 0xea, 0xac, 0xa4, 0x0a };
+    const want384 = [_]u8{
+        0x81, 0x79, 0xbc, 0x9d, 0x28, 0xc2, 0xeb, 0xca, 0x46, 0xa0, 0x86, 0x8b, 0x70, 0xab, 0xfa, 0xbb, 0xa2, 0x56,
+        0xf5, 0x16, 0x93, 0x17, 0x8c, 0xaa, 0xc6, 0xed, 0x78, 0xff, 0x52, 0xc0, 0x67, 0xf9, 0x08, 0xe7, 0x6c, 0x77,
+        0xb5, 0x8e, 0x9b, 0xbc, 0x12, 0x17, 0xb0, 0x2f, 0x15, 0x72, 0x43, 0xe6, 0xd7, 0x3e, 0xe3, 0x46, 0x5f, 0x57,
+        0x1e, 0xf9, 0x55, 0x48, 0x41, 0x80, 0x1d, 0x3d, 0x9b, 0x12, 0x78, 0x6a, 0xfe, 0x38, 0xd2, 0x0c, 0xc0, 0xd0,
+        0x34, 0x9f, 0x17, 0xf1, 0x67, 0xf2, 0x77, 0x16, 0x2f, 0x3e, 0x0b, 0xe7, 0xac, 0xae, 0xad, 0x45, 0x2c, 0xd3,
+        0x56, 0xeb, 0x4d, 0xb7, 0xba, 0x25, 0xea, 0xac, 0xa4, 0x0a
+    };
     try #expect(out[0..] == want384[0..]);
 }
 
@@ -1915,7 +1990,12 @@ fn echo_server(l: io.TcpListener, cert: []const u8, key_pem: []const u8, tls13: 
     var conn = io.stream(s, fs);
     const key = ServerKey.from_pem(key_pem) catch return;
     const chain = [1][]const u8{cert};
-    var t = Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key, .alpn = &.{"http/1.1"}, .tls13 }) catch return;
+    var t = Conn.accept(a, conn.reader(), conn.writer(), .{
+        .cert_chain = &chain,
+        .key,
+        .alpn = &.{"http/1.1"},
+        .tls13
+    }) catch return;
     defer t.deinit();
     var buf: [256]u8 = undefined;
     const n = t.read(&buf) catch return;
@@ -1940,7 +2020,11 @@ fn round_trip(cert: []const u8, key_pem: []const u8, tls13: bool) !void {
     const s = try io.TcpStream.connect(fs, io.Address.localhost(port));
     defer s.close(fs);
     var conn = io.stream(s, fs);
-    var t = try Conn.connect(a, conn.reader(), conn.writer(), .{ .host = "localhost", .roots = &roots, .alpn = &.{ "h2", "http/1.1" } });
+    var t = try Conn.connect(a, conn.reader(), conn.writer(), .{
+        .host = "localhost",
+        .roots = &roots,
+        .alpn = &.{ "h2", "http/1.1" }
+    });
     defer t.deinit();
     try #expect(t.alpn() == "http/1.1");
     try #expect(t.version() == (if (tls13) 0x0304 else 0x0303));

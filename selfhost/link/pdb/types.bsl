@@ -103,7 +103,12 @@ pub const Merger = struct {
 
 // IPI 里的种类：函数的 ID、字符串、构建信息、子串表、结构体在哪定义的
 fn is_id(kind: u16) bool {
-    return kind == lf_func_id or kind == lf_mfunc_id or kind == lf_string_id or kind == lf_buildinfo or kind == lf_substr_list or kind == lf_udt_src_line;
+    return kind == lf_func_id
+        or kind == lf_mfunc_id
+        or kind == lf_string_id
+        or kind == lf_buildinfo
+        or kind == lf_substr_list
+        or kind == lf_udt_src_line;
 }
 
 const lf_modifier: u16 = 0x1001;
@@ -156,7 +161,10 @@ pub fn remap_record(rec: []u8, map: []const u32) bool {
     switch (kind) {
         lf_modifier, lf_pointer, lf_bitfield => return fix(rec, b, map),
         lf_procedure => return fix(rec, b, map) and fix(rec, b + 8, map),
-        lf_mfunction => return fix(rec, b, map) and fix(rec, b + 4, map) and fix(rec, b + 8, map) and fix(rec, b + 16, map),
+        lf_mfunction => return fix(rec, b, map)
+            and fix(rec, b + 4, map)
+            and fix(rec, b + 8, map)
+            and fix(rec, b + 16, map),
         lf_arglist, lf_substr_list => {
             if (rec.len < b + 4) return false;
             const n = mem.int_at(u32, rec, b, .little) as usize;
@@ -306,7 +314,11 @@ pub fn hash_record(rec: []const u8) u32 {
 
 fn is_anonymous(name: []const u8) bool {
     for x in ([_][]const u8{ "<unnamed-tag>", "__unnamed", "<anonymous-tag>" }) {
-        if (name == x or (name.ends_with(x) and name.len > x.len + 1 and name[name.len - x.len - 2 .. name.len - x.len] == "::")) return true;
+        if (name == x
+                or (name.ends_with(x)
+                    and name.len > x.len + 1
+                    and name[name.len - x.len - 2 .. name.len - x.len] == "::"))
+            return true;
     }
     return false;
 }

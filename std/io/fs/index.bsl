@@ -25,7 +25,10 @@ import std.sys;
 import ..process;
 import ..process.{Child, Command};
 import ..net.{Address, Datagram, Socket};
-import ..net.{close_sock, local_accept_sync, local_connect_sync, local_listen_sync, recv_from_sync, recv_sync, recv_within_sync, send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, tcp_listen_sync, udp_bind_sync};
+import ..net.{
+    close_sock, local_accept_sync, local_connect_sync, local_listen_sync, recv_from_sync, recv_sync, recv_within_sync,
+    send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, tcp_listen_sync, udp_bind_sync
+};
 import ..process.{kill_child, spawn_child, wait_blocking};
 
 // 起不了新的并发单元（线程 / 协程）
@@ -363,8 +366,10 @@ pub fn do_blocking(req: Req) Res {
             _ = sync.futex_wait(w.addr, w.expect, null);
             return .done;
         },
-        .read => |r| return .{ .n = if (r.offset == no_offset) read_sync(r.f, r.buf) else read_at_sync(r.f, r.buf, r.offset) },
-        .write => |w| return .{ .n = if (w.offset == no_offset) write_sync(w.f, w.data) else write_at_sync(w.f, w.data, w.offset) },
+        .read => |r| return .{ .n = if (r.offset == no_offset) read_sync(r.f, r.buf)
+            else read_at_sync(r.f, r.buf, r.offset) },
+        .write => |w| return .{ .n = if (w.offset == no_offset) write_sync(w.f, w.data)
+            else write_at_sync(w.f, w.data, w.offset) },
         .accept => |l| return .{ .sock = tcp_accept_sync(l) },
         .connect => |a| return .{ .sock = tcp_connect_sync(a) },
         .recv => |r| return .{ .sent = if (r.within) |d| recv_within_sync(r.s, r.buf, d) else recv_sync(r.s, r.buf) },
@@ -499,7 +504,10 @@ pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
     mem.free(a, paths);
 }
 
-fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.RawList([]u8)) !void {
+fn walk_into(
+    io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool,
+    out: *collections.RawList([]u8)
+) !void {
     const dir = if (rel.len == 0) (mem.dupe(a, u8, root)) else join_rel(a, root, rel);
     const listing = io.read_dir(a, dir);
     mem.free(a, dir);
@@ -512,7 +520,10 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
     return result;
 }
 
-fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.RawList([]u8), entries: []DirEntry) !void {
+fn walk_entries(
+    io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool,
+    out: *collections.RawList([]u8), entries: []DirEntry
+) !void {
     for e in entries {
         const path = if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name);
         if (skip != null) {
@@ -561,7 +572,9 @@ fn write_replacing(io: Io, a: mem.Allocator, path: []const u8, data: []const u8,
     defer mem.free(a, tmp);
     mem.copy(tmp[0..path.len], path);
     mem.copy(tmp[path.len..], suffix);
-    for k in [0..16) { tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize]; }
+    for k in [0..16) {
+        tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize];
+    }
     return replace_file(io, tmp, path, data, executable);
 }
 

@@ -95,7 +95,9 @@ pub const Watcher = struct {
             }
             self.at = 0;
             self.last_kind = .overflow; // 新的一批：不跟上一批去重
-            self.have = try io.watch_read(self.handle, #ptr_from_int([*]u8, #int_from_ptr(self.buf.ptr))[0 .. self.buf.len * 8], self.recursive);
+            self.have = try io.watch_read(
+                self.handle, #ptr_from_int([*]u8, #int_from_ptr(self.buf.ptr))[0 .. self.buf.len * 8], self.recursive
+            );
             if (self.have == 0) return Change{ .kind = .overflow, .path = "" }; // 系统的缓冲满了，之前的变化丢了
         }
     }

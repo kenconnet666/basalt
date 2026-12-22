@@ -5,7 +5,9 @@ import std.sys.win32;
 
 extern fn GetModuleHandleW(name: ?*anyopaque) ?*anyopaque;
 extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;
-extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
+extern fn CreateFileW(
+    name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque
+) isize;
 extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32;
 extern fn CloseHandle(h: isize) i32;
 extern fn GetFileSizeEx(h: isize, size: *i64) i32;

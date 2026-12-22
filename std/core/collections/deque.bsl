@@ -31,7 +31,8 @@ pub const Deque(T: type) = struct {
 
     // 从前往后第 i 个（拷一份；有 deinit 的不给拷，用 get_ptr。i < 长度，debug 档查）
     pub fn get(self: *const Self, i: usize) T {
-        if (comptime #has_method(T, "deinit")) #compile_error($"Deque.get gives a copy, and {#type_name(T)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
+        if (comptime #has_method(T, "deinit"))
+            #compile_error($"Deque.get gives a copy, and {#type_name(T)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
         _ = self.buf[0..self.count][i]; // 下标查
         return self.buf[(self.head + i) & (self.buf.len - 1)];
     }

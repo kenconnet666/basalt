@@ -34,7 +34,9 @@ const sysctl_names = [_][*:0]const u8{
 };
 
 // Windows 的 IsProcessorFeaturePresent（winnt.h 的 PF_ARM_*）；0 是 Windows 不报的特性（rdm、fcma、sm4、dit、sb、rng、bti、mte），当没有
-const windows_pf = [_]u32{ 29, 19, 30, 30, 30, 30, 31, 34, 67, 0, 44, 0, 45, 64, 0, 43, 46, 0, 0, 47, 66, 68, 0, 0, 0, 70 };
+const windows_pf = [_]u32{
+    29, 19, 30, 30, 30, 30, 31, 34, 67, 0, 44, 0, 45, 64, 0, 43, 46, 0, 0, 47, 66, 68, 0, 0, 0, 70
+};
 
 // 内核的 arch/arm64/include/uapi/asm/hwcap.h（安卓同）：{ 1 是 AT_HWCAP、2 是 AT_HWCAP2，第几位 }
 const hwcap = [_][2]u6{

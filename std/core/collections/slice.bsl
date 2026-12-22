@@ -188,7 +188,8 @@ pub fn sort_stable(xs: []$T, a: mem.Allocator, less: Fn(*const T, *const T) bool
 // （2026-12-13 加的：以前字符串要写 sort_by(|x, y| => mem.less(x.*, y.*))）
 fn before(x: $T, y: T) bool {
     if (#type_kind(T) == .slice) {
-        if (#elem(T) != u8) #compile_error("ordering slices of slices only knows strings ([]const u8); use the *_by form");
+        if (#elem(T) != u8)
+            #compile_error("ordering slices of slices only knows strings ([]const u8); use the *_by form");
         return mem.less(x, y);
     } else {
         return x < y;
@@ -249,7 +250,10 @@ fn quick(T: type, C: type, xs0: []T, c: C, depth0: u32) void {
         var p = median3(T, C, xs, c, 0, n / 2, n - 1);
         if (n > 128) { // 九数取中：三组各取中，再取中
             const s = n / 8;
-            p = median3(T, C, xs, c, median3(T, C, xs, c, 0, s, 2 * s), median3(T, C, xs, c, n / 2 - s, n / 2, n / 2 + s), median3(T, C, xs, c, n - 1 - 2 * s, n - 1 - s, n - 1));
+            p = median3(
+                T, C, xs, c, median3(T, C, xs, c, 0, s, 2 * s), median3(T, C, xs, c, n / 2 - s, n / 2, n / 2 + s),
+                median3(T, C, xs, c, n - 1 - 2 * s, n - 1 - s, n - 1)
+            );
         }
         swap(xs, 0, p);
         // 按轴分成 [< 轴] 轴 [>= 轴]

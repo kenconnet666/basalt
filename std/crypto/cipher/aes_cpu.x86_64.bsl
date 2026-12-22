@@ -4,5 +4,6 @@
 pub const aes_hw = true;
 
 pub fn aes_require_cpu() void {
-    if (!#cpu_supports("aes") or !#cpu_supports("pclmul")) #panic("std.crypto: AES-GCM needs the AES-NI and PCLMULQDQ instructions");
+    if (!#cpu_supports("aes") or !#cpu_supports("pclmul"))
+        #panic("std.crypto: AES-GCM needs the AES-NI and PCLMULQDQ instructions");
 }

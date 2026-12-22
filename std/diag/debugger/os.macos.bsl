@@ -18,7 +18,9 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
 }
 
 fn loaded_images(s: *remote_protocol.Session, a: mem.Allocator) ![]const remote_protocol.LoadedImage {
-    const raw = s.request(a, "jGetLoadedDynamicLibrariesInfos:{\"fetch_all_solibs\":true}") catch return error.system_error;
+    const raw = s.request(
+        a, "jGetLoadedDynamicLibrariesInfos:{\"fetch_all_solibs\":true}"
+    ) catch return error.system_error;
     return remote_protocol.images(a, raw) catch return error.no_symbols;
 }
 
@@ -28,13 +30,21 @@ fn server_path(a: mem.Allocator) ![]const u8 {
     if (process.env_var(a, "LLDB_DEBUGSERVER_PATH") catch null) |path| {
         if (path.starts_with("/") and io.exists(fs, path)) return path;
     }
-    if (process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcrun", "--find", "debugserver" }, .stdout = .pipe, .stderr = .pipe })) |found| {
+    if (process.run(fs, a, .{
+        .argv = &.{ "/usr/bin/xcrun", "--find", "debugserver" },
+        .stdout = .pipe,
+        .stderr = .pipe
+    })) |found| {
         var server = found;
         defer server.deinit(a);
         const path = server.stdout.trim();
         if (server.code == 0 and path.len != 0 and io.exists(fs, path)) return mem.dupe(a, u8, path);
     } else |_| {}
-    var sdk = process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcode-select", "-p" }, .stdout = .pipe, .stderr = .pipe }) catch return error.unsupported;
+    var sdk = process.run(fs, a, .{
+        .argv = &.{ "/usr/bin/xcode-select", "-p" },
+        .stdout = .pipe,
+        .stderr = .pipe
+    }) catch return error.unsupported;
     defer sdk.deinit(a);
     if (sdk.code != 0) return error.unsupported;
     for rel in ([_][]const u8{
@@ -136,7 +146,10 @@ fn threads_at_stop(d: *Debugger, a: mem.Allocator, reply: []const u8) !void {
         if (end == rest.len) break;
         rest = rest[end + 1 ..];
     }
-    d.tid = if (remote_protocol.field(reply[3..], "thread")) |id| fmt.parse_int(u32, id, 16) catch return error.system_error else d.tids.items[0];
+    d.tid = if (remote_protocol.field(
+        reply[3..], "thread"
+    )) |id| fmt.parse_int(u32, id, 16) catch return error.system_error
+        else d.tids.items[0];
 }
 
 pub fn os_interrupt(d: *Debugger) bool {
@@ -308,7 +321,9 @@ fn live_reg(d: *Debugger, code: u8, current: bool) ?u64 {
     return read_reg(d, code) catch null;
 }
 
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
+pub fn os_locals(
+    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize
+) ![]LocalValue {
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
     const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals = List(LocalValue).init(out);
@@ -323,9 +338,13 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         } else if (v.halves) |two| {
             const lo = live_reg(d, two[0], current);
             const hi = live_reg(d, two[1], current);
-            vals.push(if (lo == null or hi == null) gone else register_pair(d, s, out, v.name, v.is_param, ti, v.type_ref, lo, hi));
+            vals.push(if (lo == null or hi == null) gone
+                else register_pair(d, s, out, v.name, v.is_param, ti, v.type_ref, lo, hi));
         } else if (v.reg) |code| {
-            vals.push(if (live_reg(d, code, current)) |bits| register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits) else gone);
+            vals.push(if (live_reg(d, code, current)) |bits| register_value(
+                d, s, out, v.name, v.is_param, ti, v.type_ref, bits
+            )
+                else gone);
         } else {
             // 栈回溯保存每层的 fp 和 sp，其余通用寄存器只有当前帧可读。
             var base = rbp;

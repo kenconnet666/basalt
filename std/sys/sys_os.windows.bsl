@@ -33,7 +33,8 @@ pub fn os_lib_open(path: []const u8) !*anyopaque {
     while (wide[i] != 0) : (i += 1) { // 走到结尾的 0（次数事先不知道：不向量化，第一遍 O2 就是最终的样子）
         if (wide[i] == '/') wide[i] = '\\';
     }
-    const absolute = (n >= 3 and wide[1] == ':' and wide[2] == '\\') or (n >= 2 and wide[0] == '\\' and wide[1] == '\\');
+    const absolute = (n >= 3 and wide[1] == ':' and wide[2] == '\\')
+        or (n >= 2 and wide[0] == '\\' and wide[1] == '\\');
     const h = if (absolute) LoadLibraryExW(&wide, null, 0x100 | 0x1000) else LoadLibraryW(&wide); // DLL_LOAD_DIR | DEFAULT_DIRS
     return h ?? return error.not_found;
 }

@@ -193,7 +193,8 @@ pub const Regex = struct {
                     }
                     continue;
                 }
-                if (pos < s.len and accepts(ins, self.classes, c)) nnext = self.add(self.nxt, self.slots_nxt, nnext, pc + 1, ts, s, pos + 1, step + 1);
+                if (pos < s.len and accepts(ins, self.classes, c))
+                    nnext = self.add(self.nxt, self.slots_nxt, nnext, pc + 1, ts, s, pos + 1, step + 1);
             }
             if (pos >= s.len) break;
             const tl = self.cur;
@@ -211,7 +212,10 @@ pub const Regex = struct {
     }
 
     // 把从 pc 开始的线程加进表（顺着 jmp / split / save / 断言走到消耗字节或 match 的指令，用显式的栈）
-    fn add(self: *Regex, list: []u32, slots: []usize, n_in: usize, pc0: u32, ts: []const usize, s: []const u8, pos: usize, step: u32) usize {
+    fn add(
+        self: *Regex, list: []u32, slots: []usize, n_in: usize, pc0: u32, ts: []const usize, s: []const u8, pos: usize,
+        step: u32
+    ) usize {
         const ns = 2 * self.groups;
         var n = n_in;
         var sp: usize = 1;
@@ -296,7 +300,12 @@ fn free_names(a: mem.Allocator, names: []GroupName) void {
 *//
 pub fn compile_static(a: mem.Allocator, comptime pattern: []const u8) Regex {
     const sp = comptime static_program(pattern);
-    if (sp.bad_at != none) #compile_error_at(pattern, sp.bad_at, if (sp.too_big) "regex: too big to compile at compile time (use regex.compile)" else "regex: bad pattern here");
+    if (sp.bad_at != none)
+        #compile_error_at(
+            pattern, sp.bad_at,
+            if (sp.too_big) "regex: too big to compile at compile time (use regex.compile)"
+                else "regex: bad pattern here"
+        );
     return from_program(a, sp.prog, sp.rprog, sp.classes, sp.names, sp.groups, false);
 }
 
@@ -329,7 +338,16 @@ fn static_program(pattern: []const u8) Static {
     // 这里的 Vec 都是 fixed 的（借上面栈上的数组，不归它放），结果直接拿 items：不用 deinit
     @allow(.deinit)
     var b = Builder{
-        .parser = .{ .p = pattern, .nodes = Vec(Node).fixed(nodes[0..]), .kids = Vec(u32).fixed(kids[0..]), .ranges = Vec(Range).fixed(ranges[0..]), .scratch = Vec(u32).fixed(scratch[0..]), .tmp = Vec(Range).fixed(tmp[0..]), .set = Vec(Range).fixed(set[0..]), .names = Vec(GroupName).fixed(names[0..]) },
+        .parser = .{
+            .p = pattern,
+            .nodes = Vec(Node).fixed(nodes[0..]),
+            .kids = Vec(u32).fixed(kids[0..]),
+            .ranges = Vec(Range).fixed(ranges[0..]),
+            .scratch = Vec(u32).fixed(scratch[0..]),
+            .tmp = Vec(Range).fixed(tmp[0..]),
+            .set = Vec(Range).fixed(set[0..]),
+            .names = Vec(GroupName).fixed(names[0..])
+        },
         .prog = Vec(Inst).fixed(prog[0..]),
         .rprog = Vec(Inst).fixed(rprog[0..]),
         .classes = Vec(Class).fixed(classes[0..]),
@@ -338,13 +356,32 @@ fn static_program(pattern: []const u8) Static {
     };
     b.build(pattern) catch |e| {
         const at = if (b.parser.i < pattern.len) b.parser.i else if (pattern.len > 0) pattern.len - 1 else 0;
-        return .{ .prog = &.{}, .rprog = &.{}, .classes = &.{}, .names = &.{}, .groups = 0, .bad_at = at, .too_big = e == error.too_big };
+        return .{
+            .prog = &.{},
+            .rprog = &.{},
+            .classes = &.{},
+            .names = &.{},
+            .groups = 0,
+            .bad_at = at,
+            .too_big = e == error.too_big
+        };
     };
-    return .{ .prog = b.prog.items, .rprog = b.rprog.items, .classes = b.classes.items, .names = b.parser.names.items, .groups = b.parser.groups + 1, .bad_at = none, .too_big = false };
+    return .{
+        .prog = b.prog.items,
+        .rprog = b.rprog.items,
+        .classes = b.classes.items,
+        .names = b.parser.names.items,
+        .groups = b.parser.groups + 1,
+        .bad_at = none,
+        .too_big = false
+    };
 }
 
 // 编好的程序 → Regex：分配 Pike VM 用的内存（两块：u32 的线程表 / 标记 / 栈，usize 的槽，再切成各部分）
-fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, classes: []const Class, names: []const GroupName, ngroups: u32, owned: bool) Regex {
+fn from_program(
+    a: mem.Allocator, prog: []const Inst, rprog: []const Inst, classes: []const Class, names: []const GroupName,
+    ngroups: u32, owned: bool
+) Regex {
     const n = prog.len;
     const groups = ngroups as usize;
     const ns = 2 * groups;
@@ -456,7 +493,16 @@ const Builder = struct {
 
     fn init(a: mem.Allocator) Builder {
         return .{
-            .parser = .{ .p = "", .nodes = .{ .a }, .kids = .{ .a }, .ranges = .{ .a }, .scratch = .{ .a }, .tmp = .{ .a }, .set = .{ .a }, .names = .{ .a } },
+            .parser = .{
+                .p = "",
+                .nodes = .{ .a },
+                .kids = .{ .a },
+                .ranges = .{ .a },
+                .scratch = .{ .a },
+                .tmp = .{ .a },
+                .set = .{ .a },
+                .names = .{ .a }
+            },
             .prog = .{ .a },
             .rprog = .{ .a },
             .classes = .{ .a },
@@ -484,7 +530,16 @@ const Builder = struct {
     }
 
     fn emit_program(self: *Builder, root: u32, reverse: bool, out: *Vec(Inst)) !void {
-        var e = Emitter{ .nodes = self.parser.nodes.items, .kids = self.parser.kids.items, .ranges = self.parser.ranges.items, .reverse, .prog = out, .classes = &self.classes, .trie = &self.trie, .leaves = &self.leaves };
+        var e = Emitter{
+            .nodes = self.parser.nodes.items,
+            .kids = self.parser.kids.items,
+            .ranges = self.parser.ranges.items,
+            .reverse,
+            .prog = out,
+            .classes = &self.classes,
+            .trie = &self.trie,
+            .leaves = &self.leaves
+        };
         if (!reverse) (try e.inst(.{ .op = .save, .a = 0 }));
         try e.emit(root);
         if (!reverse) (try e.inst(.{ .op = .save, .a = 1 }));
@@ -709,7 +764,8 @@ const Parser = struct {
         j += 1;
         const start = j;
         while (j < self.p.len and is_word(self.p[j])) : (j += 1) {}
-        if (j == start or j >= self.p.len or self.p[j] != '>' or (self.p[start] >= '0' and self.p[start] <= '9')) return error.syntax;
+        if (j == start or j >= self.p.len or self.p[j] != '>' or (self.p[start] >= '0' and self.p[start] <= '9'))
+            return error.syntax;
         const name = self.p[start..j];
         for n in self.names.items {
             if (n.name == name) return error.syntax; // 重名
@@ -918,7 +974,8 @@ const Parser = struct {
             }
         }
         const at = self.ranges.len() as u32;
-        if (neg) (try push_complement(self.tmp.items[0..n], &self.ranges)) else try self.ranges.append(self.tmp.items[0..n]);
+        if (neg) (try push_complement(self.tmp.items[0..n], &self.ranges))
+        else try self.ranges.append(self.tmp.items[0..n]);
         return self.node(.{ .kind = .class, .a = at, .b = self.ranges.len() as u32 - at });
     }
 };
@@ -1253,7 +1310,8 @@ const Emitter = struct {
     // 倒着的不按顺序，再从头找
     fn child(self: *Emitter, at: u32, lo: u8, hi: u8) !u32 {
         const last = self.trie.items[at as usize].last;
-        if (last != nil and self.trie.items[last as usize].lo == lo and self.trie.items[last as usize].hi == hi) return last;
+        if (last != nil and self.trie.items[last as usize].lo == lo and self.trie.items[last as usize].hi == hi)
+            return last;
         if (self.reverse) {
             var k = self.trie.items[at as usize].first;
             while (k != nil) : (k = self.trie.items[k as usize].next) {
@@ -1519,7 +1577,9 @@ const Dfa = struct {
         self.table = t;
         for st, si in self.states.items, [0..) { // 重新插一遍
             var h: u64 = 0xcbf29ce484222325 ^ (st.flags as u64);
-            for x in self.pcs.items[st.start as usize .. (st.start + st.len) as usize] { h = (h ^ (x as u64)) *% 0x100000001b3; }
+            for x in self.pcs.items[st.start as usize .. (st.start + st.len) as usize] {
+                h = (h ^ (x as u64)) *% 0x100000001b3;
+            }
             var i = #trunc(usize, h) & (n - 1);
             while (t[i] != 0) i = (i + 1) & (n - 1);
             t[i] = si as u32 + 1;

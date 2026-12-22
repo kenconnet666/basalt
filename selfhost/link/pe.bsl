@@ -81,7 +81,14 @@ const Sec = struct {
 
 // 符号表的一格；附加记录的格 aux 为真
 // 弱外部符号的 alias 是它的默认（附加记录里的 TagIndex）
-const Sym = struct { name: []const u8 = "", value: u32 = 0, sec: i32 = 0, cls: u8 = 0, aux: bool = false, alias: u32 = none };
+const Sym = struct {
+    name: []const u8 = "",
+    value: u32 = 0,
+    sec: i32 = 0,
+    cls: u8 = 0,
+    aux: bool = false,
+    alias: u32 = none
+};
 
 const Obj = struct { path: []const u8, secs: []Sec, syms: []Sym };
 
@@ -176,11 +183,17 @@ fn parse(al: mem.Allocator, path: []const u8, data: []const u8, why: *[]const u8
         const s = symptr + i * 18;
         const cls = data[s + 16];
         const naux = data[s + 17] as usize;
-        syms[i] = .{ .name = symbol_name(data[s .. s + 8], strings), .value = mem.int_at(u32, data, s + 8, .little), .sec = mem.int_at(i16, data, s + 12, .little) as i32, .cls };
+        syms[i] = .{
+            .name = symbol_name(data[s .. s + 8], strings),
+            .value = mem.int_at(u32, data, s + 8, .little),
+            .sec = mem.int_at(i16, data, s + 12, .little) as i32,
+            .cls
+        };
         for k in [1 .. naux + 1) {
             if (i + k < nsym) syms[i + k] = .{ .aux = true };
         }
-        if (cls == cls_weak and naux >= 1 and i + 1 < nsym) syms[i].alias = mem.int_at(u32, data, symptr + (i + 1) * 18, .little);
+        if (cls == cls_weak and naux >= 1 and i + 1 < nsym)
+            syms[i].alias = mem.int_at(u32, data, symptr + (i + 1) * 18, .little);
         // COMDAT：节的符号（这一节的第一个符号：静态、值 0、带一个附加记录）的附加记录里是选择方式和 ASSOCIATIVE 跟着的节；
         // 它后面第一个在这一节里的符号是主符号
         if (syms[i].sec > 0 and syms[i].sec as usize <= nsec) {
@@ -270,7 +283,14 @@ pub const Inputs = struct {
             self.drop(x);
         }
         const x = mem.create(self.a, Input);
-        x.* = .{ .arena = mem.Arena.init(self.a), .size = st.size, .modified_ns = st.modified_ns, .hash = 0, .obj = undefined, .round = self.round };
+        x.* = .{
+            .arena = mem.Arena.init(self.a),
+            .size = st.size,
+            .modified_ns = st.modified_ns,
+            .hash = 0,
+            .obj = undefined,
+            .round = self.round
+        };
         const xa = x.arena.allocator();
         const own = mem.dupe(xa, u8, path);
         const data = io.read_file(io.blocking(), xa, own) catch {
@@ -348,7 +368,8 @@ const Linker = struct {
         const secs = o.secs;
         const syms = o.syms;
         for s in syms {
-            if (!s.aux and s.cls == cls_external and s.sec == 0 and s.value != 0) self.note_common(s.name, s.value as u64);
+            if (!s.aux and s.cls == cls_external and s.sec == 0 and s.value != 0)
+                self.note_common(s.name, s.value as u64);
         }
         const id = self.objs.len() as u32;
         self.objs.push(.{ .path, .secs, .syms });
@@ -358,7 +379,9 @@ const Linker = struct {
             const key = comdat_symbol(syms, sec.*) ?? continue;
             if (self.comdats.get(key)) |first| {
                 if (sec.sel == sel_nodup)
-                    return self.fail(fmt.alloc_print(al, $"duplicate COMDAT {key} in {self.objs.items()[first].path} and {path}"));
+                    return self.fail(fmt.alloc_print(
+                        al, $"duplicate COMDAT {key} in {self.objs.items()[first].path} and {path}"
+                    ));
                 sec.discarded = true;
             } else self.comdats.put(key, id);
         }
@@ -415,7 +438,9 @@ const Linker = struct {
                 if (s.sec > 0 and o.secs[(s.sec - 1) as usize].discarded) continue;
                 if (self.globals.get(s.name)) |old| {
                     // 同一个 COMDAT 的另一份（丢掉的那份上面已经跳过）不算重复
-                    return self.fail(fmt.alloc_print(self.al(), $"duplicate symbol {s.name} in {self.objs.items()[old.obj].path} and {o.path}"));
+                    return self.fail(fmt.alloc_print(
+                        self.al(), $"duplicate symbol {s.name} in {self.objs.items()[old.obj].path} and {o.path}"
+                    ));
                 }
                 self.globals.put(s.name, .{ .obj = oi as u32, .sym = si as u32 });
             }
@@ -438,14 +463,22 @@ const Linker = struct {
     }
 
     fn need(self: *Linker, name: []const u8, from: []const u8) !void {
-        if (self.globals.contains(name) or self.weak.contains(name) or self.common_by_name.contains(name) or name == "__ImageBase") return;
+        if (self.globals.contains(name)
+                or self.weak.contains(name)
+                or self.common_by_name.contains(name)
+                or name == "__ImageBase")
+            return;
         const direct = !name.starts_with("__imp_");
         const base = if (direct) name else name["__imp_".len..];
         const ix = self.imp_by_name.get(base) ?? (try self.from_libs(name, base, from)) ?? return;
         const imp = &self.imps.items()[ix];
         if (direct and !imp.thunk) {
             // 直接引用 DLL 的数据要运行时的伪重定位（lld 的 MinGW 自动导入），不做
-            if (!imp.code) return self.unsupported(fmt.alloc_print(self.al(), $"{from}: {base} is data in {self.dlls.items()[imp.dll].name} (needs a runtime pseudo relocation)"));
+            if (!imp.code)
+                return self.unsupported(fmt.alloc_print(
+                    self.al(),
+                    $"{from}: {base} is data in {self.dlls.items()[imp.dll].name} (needs a runtime pseudo relocation)"
+                ));
             imp.thunk = true;
             self.thunks += 1;
         }
@@ -489,7 +522,13 @@ const Linker = struct {
             if (self.globals.contains(c.name)) continue;
             var alignment: u64 = 1;
             while (alignment < c.size and alignment < 32) alignment *= 2;
-            secs[k] = .{ .name = ".bss", .chars = scn_udata | scn_read | scn_write, .alignment, .data = "", .size = c.size };
+            secs[k] = .{
+                .name = ".bss",
+                .chars = scn_udata | scn_read | scn_write,
+                .alignment,
+                .data = "",
+                .size = c.size
+            };
             syms[k] = .{ .name = c.name, .sec = (k + 1) as i32, .cls = cls_external };
             k += 1;
         }
@@ -529,8 +568,10 @@ const Linker = struct {
         while (k < self.dll_paths.len) : (k += 1) {
             if (k == self.dlls_read.len()) { // 用到才读：多数程序只要前面几个
                 const path = self.dll_paths[k];
-                const data = io.read_file(io.blocking(), al, path) catch return self.unsupported(fmt.alloc_print(al, $"can't read {path}"));
-                self.dlls_read.push(archive.Dll.parse(self.arena, io.path.file_name(path).to_lower_ascii(al), data) ?? return self.unsupported(fmt.alloc_print(al, $"{path}: no export table")));
+                const data = io.read_file(io.blocking(), al, path)
+                    catch return self.unsupported(fmt.alloc_print(al, $"can't read {path}"));
+                self.dlls_read.push(archive.Dll.parse(self.arena, io.path.file_name(path).to_lower_ascii(al), data)
+                    ?? return self.unsupported(fmt.alloc_print(al, $"{path}: no export table")));
             }
             if (self.dlls_read.items()[k].find(name)) |si| return self.add_import(name, si);
         }
@@ -587,7 +628,8 @@ const Linker = struct {
         if (self.weak.get(name)) |w| { // 弱外部符号的默认：可能又是按名字找的（导入的函数这些）
             const obj = self.objs.items()[w.obj];
             const alias = obj.syms[w.sym].alias;
-            if (alias == none or alias as usize >= obj.syms.len or alias == w.sym or obj.syms[alias].name == name) return null;
+            if (alias == none or alias as usize >= obj.syms.len or alias == w.sym or obj.syms[alias].name == name)
+                return null;
             return self.va_of(w.obj, alias);
         }
         if (name == "__ImageBase") return self.base;
@@ -618,7 +660,10 @@ const Linker = struct {
         if (s.name.starts_with(".gcc_except_table")) return ".rdata";
         const dollar = s.name.index_of("$") ?? s.name.len;
         const group = s.name[0..dollar];
-        if (group == ".idata") return self.unsupported(fmt.alloc_print(self.al(), $"{path}: import section {s.name} (long-form import library)"));
+        if (group == ".idata")
+            return self.unsupported(fmt.alloc_print(
+                self.al(), $"{path}: import section {s.name} (long-form import library)"
+            ));
         if (group == ".debug" or s.name.starts_with(".debug_")) return null; // PDB 还没做：调试信息先丢掉
         if (group == ".text") return ".text";
         if (group == ".rdata" or group == ".xdata" or group == ".CRT" or group == ".rodata") return ".rdata";
@@ -627,7 +672,10 @@ const Linker = struct {
         if (group == ".pdata") return ".pdata";
         if (group == ".tls") return ".tls";
         // 别的（@section 写的名字）：映像里的节名最长 8 个字节
-        if (group.len > 8) return self.unsupported(fmt.alloc_print(self.al(), $"{path}: section {s.name} (image section names are at most 8 bytes)"));
+        if (group.len > 8)
+            return self.unsupported(fmt.alloc_print(
+                self.al(), $"{path}: section {s.name} (image section names are at most 8 bytes)"
+            ));
         return group;
     }
 
@@ -806,11 +854,15 @@ const Linker = struct {
             const si = mem.int_at(u32, s.relocs, k + 4, .little);
             const t = mem.int_at(u16, s.relocs, k + 8, .little);
             if (t == 0) continue; // ABSOLUTE：不做什么
-            if (si as usize >= o.syms.len) return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation against symbol {si}"));
+            if (si as usize >= o.syms.len)
+                return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation against symbol {si}"));
             const loc = r_off as usize;
             const found = self.va_of(oi, si);
             if (found == null and debug) continue; // 墓碑：原来的 0 留着
-            const sv = found ?? return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path}, section {s.name}, relocation type {t})"));
+            const sv = found ?? return self.fail(fmt.alloc_print(
+                al,
+                $"undefined symbol {o.syms[si].name} (referenced from {o.path}, section {s.name}, relocation type {t})"
+            ));
             const p = self.base + rva + r_off; // 要改的地方的 VA
             const buf = bytes;
             switch (t) {
@@ -818,10 +870,17 @@ const Linker = struct {
                     mem.write(u64, buf[loc..].ptr, mem.int_at(u64, buf, loc, .little) +% sv, .little);
                     if (!debug) self.reloc_rvas.push(#trunc(u32, p - self.base));
                 },
-                3 => mem.write(u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base), .little), // ADDR32NB：RVA
+                3 => mem.write(
+                    u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base), .little
+                ), // ADDR32NB：RVA
                 4, 5, 6, 7, 8, 9 => { // REL32、REL32_1 … REL32_5：相对下一条指令（再往后 t - 4 个字节）
-                    const d = #bit_cast(i64, sv -% (p + 4 + (t - 4) as u64)) + mem.int_at(i32, buf, loc, .little) as i64;
-                    if (d < -0x80000000 or d > 0x7fffffff) return self.fail(fmt.alloc_print(al, $"relocation against {o.syms[si].name} in {o.path} is out of range"));
+                    const d = #bit_cast(
+                        i64, sv -% (p + 4 + (t - 4) as u64)
+                    ) + mem.int_at(i32, buf, loc, .little) as i64;
+                    if (d < -0x80000000 or d > 0x7fffffff)
+                        return self.fail(fmt.alloc_print(
+                            al, $"relocation against {o.syms[si].name} in {o.path} is out of range"
+                        ));
                     mem.write(i32, buf[loc..].ptr, #trunc(i32, d), .little);
                 },
                 10 => { // SECTION：符号所在的输出节是第几个（从 1 数）
@@ -829,7 +888,10 @@ const Linker = struct {
                 },
                 11 => { // SECREL：在它的输出节里的偏移（线程局部变量在 .tls 里的偏移；调试信息里的函数地址）
                     const sec_rva = self.section_rva(oi, si);
-                    mem.write(u32, buf[loc..].ptr, mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base - sec_rva), .little);
+                    mem.write(
+                        u32, buf[loc..].ptr,
+                        mem.int_at(u32, buf, loc, .little) +% #trunc(u32, sv - self.base - sec_rva), .little
+                    );
                 },
                 else => return self.unsupported(fmt.alloc_print(al, $"{o.path}: relocation type {t}")),
             }
@@ -878,7 +940,13 @@ const Linker = struct {
         const region = buf[out.offset as usize .. out.offset as usize + n * 12];
         const Entry = struct { begin: u32, end: u32, info: u32 };
         const xs = mem.alloc(self.al(), Entry, n);
-        for i in [0..n) { xs[i] = .{ .begin = mem.int_at(u32, region, 12 * i, .little), .end = mem.int_at(u32, region, 12 * i + 4, .little), .info = mem.int_at(u32, region, 12 * i + 8, .little) }; }
+        for i in [0..n) {
+            xs[i] = .{
+                .begin = mem.int_at(u32, region, 12 * i, .little),
+                .end = mem.int_at(u32, region, 12 * i + 4, .little),
+                .info = mem.int_at(u32, region, 12 * i + 8, .little)
+            };
+        }
         xs.sort_by(|x, y| => x.begin < y.begin);
         for x, i in xs, [0..) {
             mem.write(u32, region[12 * i ..].ptr, x.begin, .little);
@@ -968,7 +1036,8 @@ const Linker = struct {
                 udata_size += mem.align_to(u64, out.size, file_align);
             } else idata_size += out.raw;
         }
-        const entry = self.global_va(opts.entry) ?? return self.fail(fmt.alloc_print(al, $"no entry point {opts.entry}"));
+        const entry = self.global_va(opts.entry)
+            ?? return self.fail(fmt.alloc_print(al, $"no entry point {opts.entry}"));
         mem.write(u16, buf[opt..].ptr, 0x20b, .little); // PE32+
         buf[opt + 2] = 14; // 链接器的版本（同 lld）
         mem.write(u32, buf[opt + 4 ..].ptr, #trunc(u32, code_size), .little);
@@ -1083,21 +1152,35 @@ fn write_pdb(l: *Linker, inputs: *Inputs, step: Fn([]const u8) void, why: *[]con
     var secs = l.arena.list(pdb.Section);
     for out in l.outs.items() {
         if (out.size == 0) continue;
-        secs.push(.{ .name = out.name, .vsize = #trunc(u32, out.size), .rva = #trunc(u32, out.rva), .raw_size = #trunc(u32, out.raw), .raw_ptr = if (out.raw == 0) 0 else #trunc(u32, out.offset), .chars = out.chars });
+        secs.push(.{
+            .name = out.name,
+            .vsize = #trunc(u32, out.size),
+            .rva = #trunc(u32, out.rva),
+            .raw_size = #trunc(u32, out.raw),
+            .raw_ptr = if (out.raw == 0) 0 else #trunc(u32, out.offset),
+            .chars = out.chars
+        });
     }
     w.sections = secs.items();
     for o, oi in l.objs.items(), [0..) {
         const mi = w.add_module(o.path);
         for s in o.secs {
             if (s.out == none or s.size == 0) continue;
-            w.add_contrib(.{ .isect = l.out_number(s.out), .off = #trunc(u32, s.off), .size = #trunc(u32, s.size), .chars = s.chars, .module = mi });
+            w.add_contrib(.{
+                .isect = l.out_number(s.out),
+                .off = #trunc(u32, s.off),
+                .size = #trunc(u32, s.size),
+                .chars = s.chars,
+                .module = mi
+            });
         }
         const map = types.maps.items[oi];
         for s in o.secs {
             if (s.discarded or s.name != ".debug$S") continue;
             const copy = mem.dupe(al, u8, s.data);
             try l.apply(oi as u32, s, copy, 0, true);
-            if (!pdb.module.add_debug_s(w.module_of(mi), al, copy, map, &w.merger.ipi, &w.names, why)) return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$S: {why.*}"));
+            if (!pdb.module.add_debug_s(w.module_of(mi), al, copy, map, &w.merger.ipi, &w.names, why))
+                return l.unsupported(fmt.alloc_print(al, $"{o.path}: .debug$S: {why.*}"));
         }
     }
     step("pdb: symbols");
@@ -1110,13 +1193,19 @@ fn write_pdb(l: *Linker, inputs: *Inputs, step: Fn([]const u8) void, why: *[]con
             const sec = o.secs[(sym.sec - 1) as usize];
             if (sec.out == none) continue;
             const out = l.outs.items()[sec.out];
-            w.add_public(.{ .name = sym.name, .isect = l.out_number(sec.out), .off = #trunc(u32, sec.off + sym.value as u64), .function = out.chars & scn_exec != 0 });
+            w.add_public(.{
+                .name = sym.name,
+                .isect = l.out_number(sec.out),
+                .off = #trunc(u32, sec.off + sym.value as u64),
+                .function = out.chars & scn_exec != 0
+            });
         }
     }
     step("pdb: publics");
     const file = w.finish(al);
     step("pdb: streams");
-    io.write_file(io.blocking(), l.pdb_path, file) catch return l.fail(fmt.alloc_print(al, $"can't write {l.pdb_path}"));
+    io.write_file(io.blocking(), l.pdb_path, file)
+        catch return l.fail(fmt.alloc_print(al, $"can't write {l.pdb_path}"));
     step("pdb: write");
 }
 
@@ -1159,10 +1248,14 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     defer arena.deinit();
     const al = arena.allocator();
     var l = Linker{
-        .arena = &arena, .a, .why, .base = opts.base, .objs = arena.list(Obj), .outs = arena.list(Out), .out_by_name = arena.map([]const u8, u32),
-        .globals = arena.map([]const u8, Def), .comdats = arena.map([]const u8, u32), .libs = arena.list(archive.Archive), .lib_paths = opts.libs, .pulled = arena.map(u64, bool),
-        .weak = arena.map([]const u8, Def), .commons = arena.list(Common), .common_by_name = arena.map([]const u8, u32), .dll_paths = opts.dlls, .dlls_read = arena.list(archive.Dll), .imps = arena.list(Imp),
-        .imp_by_name = arena.map([]const u8, u32), .dlls = arena.list(Dll), .dll_by_name = arena.map([]const u8, u32), .reloc_rvas = arena.list(u32),
+        .arena = &arena, .a, .why, .base = opts.base, .objs = arena.list(Obj), .outs = arena.list(Out),
+        .out_by_name = arena.map([]const u8, u32),
+        .globals = arena.map([]const u8, Def), .comdats = arena.map([]const u8, u32),
+        .libs = arena.list(archive.Archive), .lib_paths = opts.libs, .pulled = arena.map(u64, bool),
+        .weak = arena.map([]const u8, Def), .commons = arena.list(Common), .common_by_name = arena.map([]const u8, u32),
+        .dll_paths = opts.dlls, .dlls_read = arena.list(archive.Dll), .imps = arena.list(Imp),
+        .imp_by_name = arena.map([]const u8, u32), .dlls = arena.list(Dll), .dll_by_name = arena.map([]const u8, u32),
+        .reloc_rvas = arena.list(u32),
     };
     // BASALT_LINK_VERBOSE：打出各步用了多久
     const verbose = (process.env_var(al, "BASALT_LINK_VERBOSE") catch null) != null;
@@ -1183,7 +1276,8 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     inputs.round += 1;
     for path in objs {
         var what: []const u8 = "";
-        const x = inputs.get(al, path, &what) ?? return if (what.len != 0) l.unsupported(what) else l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        const x = inputs.get(al, path, &what) ?? return if (what.len != 0) l.unsupported(what)
+            else l.fail(fmt.alloc_print(al, $"can't read {path}"));
         // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建：编译器自己编自己，第二级、第三级的字节一样）。
         // 用固定的种子（#hash 的种子每个进程随机，以前每次链出来的 GUID 都不一样）
         h1 = #rotl(h1 ^ x.hash, 29) *% 0x9e3779b97f4a7c15;
@@ -1194,8 +1288,11 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     mem.write(u64, l.guid[0..].ptr, h1, .little);
     mem.write(u64, l.guid[8..].ptr, h2, .little);
     for path in opts.libs {
-        const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
-        l.libs.push(archive.Archive.parse(&arena, data) ?? return l.unsupported(fmt.alloc_print(al, $"{path}: not an archive")));
+        const data = io.read_file(io.blocking(), al, path)
+            catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        l.libs.push(archive.Archive.parse(&arena, data) ?? return l.unsupported(fmt.alloc_print(
+            al, $"{path}: not an archive"
+        )));
     }
     step("read");
     try l.resolve();

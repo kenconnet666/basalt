@@ -86,7 +86,9 @@ pub const stat_path = bs_stat_path;
 
 // 系统 stat 只给用到的字段命名。参数依次是 mode、size、mtime 的偏移和总字节数。
 // Linux 的 time64 结构在 i686 按 4 对齐，在 ARMv7 按 8 对齐，musl 在旧时间字段之后追加新字段。
-const LinuxStat(comptime mode_at: usize, comptime size_at: usize, comptime time_at: usize, comptime bytes: usize) = struct {
+const LinuxStat(
+    comptime mode_at: usize, comptime size_at: usize, comptime time_at: usize, comptime bytes: usize
+) = struct {
     prefix: [mode_at]u8,
     mode: u32,
     ids: [size_at - mode_at - 4]u8,
@@ -115,7 +117,8 @@ fn StatType() type {
     if (mips) return if (mips_stat64) LinuxStat(32, 80, 104, 216) else LinuxStat(32, 64, 96, 208);
     if (builtin.arch == "s390x") return LinuxStat(24, 48, 72, 144);
     if (builtin.arch == "x86_64" or builtin.arch == "powerpc64le") return LinuxStat(24, 48, 88, 144);
-    if (builtin.arch == "aarch64" or builtin.arch == "riscv64" or builtin.arch == "loongarch64") return LinuxStat(16, 48, 88, 128);
+    if (builtin.arch == "aarch64" or builtin.arch == "riscv64" or builtin.arch == "loongarch64")
+        return LinuxStat(16, 48, 88, 128);
     #compile_error("missing POSIX stat layout");
 }
 
@@ -175,7 +178,9 @@ export fn bs_dir_next(dir: *anyopaque, is_dir: *i32) ?[*:0]const u8 {
     if (libc_posix) {
         // readdir 在正常结束时不改 errno。上次调用之后的分配、文件操作可能留有错误。
         descriptors.errno_ptr().* = 0;
-        const entry = (if (darwin_inode64) readdir_inode64(dir) else if (glibc32) readdir64(dir) else readdir(dir)) ?? return null;
+        const entry = (if (darwin_inode64) readdir_inode64(dir)
+            else if (glibc32) readdir64(dir)
+            else readdir(dir)) ?? return null;
         // 64 位 inode、偏移和 16 位记录长度之后，Darwin 还有 16 位的名字长度。
         // d_type 后紧跟零结尾的 d_name；不把目录记录当成固定大小的数组。
         // WASI 的目录项只有 64 位的 inode、d_type 和名字（DT_DIR 是 3）
@@ -324,7 +329,9 @@ export fn bs_sleep_ns(ns: u64) void {
         var request = c.Timespec{ .sec = (ns / 1000000000) as i64, .nsec = (ns % 1000000000) as isize };
         while (true) {
             var remaining: c.Timespec = .{};
-            const rc = if (#size_of(usize) == 8 or wasi) nanosleep(&request, &remaining) else if (glibc32) __nanosleep64(&request, &remaining) else __nanosleep_time64(&request, &remaining);
+            const rc = if (#size_of(usize) == 8 or wasi) nanosleep(&request, &remaining)
+                else if (glibc32) __nanosleep64(&request, &remaining)
+                else __nanosleep_time64(&request, &remaining);
             if (rc == 0 or errno() != eintr) return;
             request = remaining;
         }
@@ -381,7 +388,12 @@ pub fn wake_address(addr: *const u32, all: bool) void {
 }
 
 // i686、armv7：futex_time64（422，5.1 起；超时是 64 位的 timespec，同上面的 KernelTimespec），原来的 futex（240）收 32 位的
-const sys_futex: isize = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else if (builtin.arch == "mips64el") 5194 else if (builtin.arch == "i686" or builtin.arch == "armv7") 422 else 98; // PowerPC、s390x、MIPS（N64 从 5000 起）、i386、32 位 ARM 有自己的系统调用表
+const sys_futex: isize = if (builtin.arch == "x86_64") 202
+    else if (builtin.arch == "powerpc64le") 221
+    else if (builtin.arch == "s390x") 238
+    else if (builtin.arch == "mips64el") 5194
+    else if (builtin.arch == "i686" or builtin.arch == "armv7") 422
+    else 98; // PowerPC、s390x、MIPS（N64 从 5000 起）、i386、32 位 ARM 有自己的系统调用表
 
 // 当前线程的系统编号（调试、日志用）：Linux / 安卓的 gettid（系统调用号 x86_64 是 186、内核通用表的是 178），
 // macOS 的 pthread_threadid_np（没有 gettid；syscall(186) 在那里是 -1）
@@ -397,7 +409,12 @@ pub fn thread_id() u64 {
     }
 }
 
-const sys_gettid: isize = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else if (builtin.arch == "s390x") 236 else if (builtin.arch == "mips64el") 5178 else if (builtin.arch == "i686" or builtin.arch == "armv7") 224 else 178;
+const sys_gettid: isize = if (builtin.arch == "x86_64") 186
+    else if (builtin.arch == "powerpc64le") 207
+    else if (builtin.arch == "s390x") 236
+    else if (builtin.arch == "mips64el") 5178
+    else if (builtin.arch == "i686" or builtin.arch == "armv7") 224
+    else 178;
 extern fn pthread_threadid_np(thread: ?*anyopaque, id: *u64) i32;
 
 // ---------------------------------------------------------------- 随机数

@@ -4,7 +4,10 @@
 import .sys.{Sys, call, call6, raw, raw6, int, s, p, map, unmap, set_errno, phdrs, phdr_count, load_bias};
 import .arch.{clone, restorer_addr};
 import .abi;
-import .abi.{KernelAction, SigSet, kernel_action, action_flags, sigset_in, sigset_out, sigset_bytes, sigset_all, sigchld, sig_block, sig_setmask};
+import .abi.{
+    KernelAction, SigSet, kernel_action, action_flags, sigset_in, sigset_out, sigset_bytes, sigset_all, sigchld,
+    sig_block, sig_setmask
+};
 import .mem.{malloc, free};
 
 // ---------------------------------------------------------------- 信号
@@ -19,12 +22,22 @@ export fn sigaction(sig: i32, act: ?*const LibcAction, old: ?*LibcAction) i32 {
     var ko = KernelAction{};
     if (act) |a| {
         const restorer = restorer_addr();
-        k = kernel_action(a.handler, #bit_cast(u32, a.flags) | (if (restorer != 0) sa_restorer else 0), restorer, sigset_in(&a.mask));
+        k = kernel_action(
+            a.handler, #bit_cast(u32, a.flags) | (if (restorer != 0) sa_restorer else 0), restorer, sigset_in(&a.mask)
+        );
     }
-    const r = call6(.rt_sigaction, s(sig), if (act != null) #int_from_ptr(&k) else 0, if (old != null) #int_from_ptr(&ko) else 0, sigset_bytes, 0, 0);
+    const r = call6(
+        .rt_sigaction, s(sig), if (act != null) #int_from_ptr(&k) else 0, if (old != null) #int_from_ptr(&ko) else 0,
+        sigset_bytes, 0, 0
+    );
     if (r < 0) return -1;
     if (old) |o| {
-        o.* = .{ .handler = ko.handler, .mask = undefined, .flags = #bit_cast(i32, action_flags(ko)), .restorer = ko.restorer };
+        o.* = .{
+            .handler = ko.handler,
+            .mask = undefined,
+            .flags = #bit_cast(i32, action_flags(ko)),
+            .restorer = ko.restorer
+        };
         sigset_out(ko.mask, &o.mask);
     }
     return 0;
@@ -308,14 +321,27 @@ const Spawn = struct {
     err: i32 = 0, // 子进程走不到 exec 时写的 errno
 };
 
-fn spawn(pid: *i32, file: [*:0]const u8, search: bool, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+fn spawn(
+    pid: *i32, file: [*:0]const u8, search: bool, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8,
+    envp: ?[*]?[*:0]const u8
+) i32 {
     const stack_len: usize = 64 * 1024; // 子进程只做几个系统调用、拼 PATH 里的路径
     const stack = map(stack_len) ?? return 11;
     defer unmap(stack, stack_len);
     var all = sigset_all;
-    var job = Spawn{ .file, .search, .actions = fa, .attr, .argv, .envp = if (envp) |e| #int_from_ptr(e) else environ_addr(), .old_mask = sigset_all };
+    var job = Spawn{
+        .file,
+        .search,
+        .actions = fa,
+        .attr,
+        .argv,
+        .envp = if (envp) |e| #int_from_ptr(e) else environ_addr(),
+        .old_mask = sigset_all
+    };
     // 子进程跑起来以前挡住全部信号（父进程的处理函数不能在共用内存的子进程里跑），两边各自恢复
-    _ = raw6(Sys.rt_sigprocmask as usize, sig_block, #int_from_ptr(&all), #int_from_ptr(&job.old_mask), sigset_bytes, 0, 0);
+    _ = raw6(
+        Sys.rt_sigprocmask as usize, sig_block, #int_from_ptr(&all), #int_from_ptr(&job.old_mask), sigset_bytes, 0, 0
+    );
     const r = clone(0x100 | 0x4000 | sigchld, stack + stack_len, 0, 0, 0, #int_from_ptr(&job), child_entry()); // CLONE_VM | CLONE_VFORK
     _ = raw6(Sys.rt_sigprocmask as usize, sig_setmask, #int_from_ptr(&job.old_mask), 0, sigset_bytes, 0, 0);
     if (r < 0) return #trunc(i32, -r);
@@ -356,7 +382,10 @@ fn child_steps(job: *Spawn) i32 {
                     if (r < 0) return #trunc(i32, -r);
                 },
                 act_open => {
-                    const fd = raw6(Sys.openat as usize, s(-100), #int_from_ptr(a.path.!), s(a.flags | abi.o_largefile), a.mode, 0, 0);
+                    const fd = raw6(
+                        Sys.openat as usize, s(-100), #int_from_ptr(a.path.!), s(a.flags | abi.o_largefile), a.mode, 0,
+                        0
+                    );
                     if (fd < 0) return #trunc(i32, -fd);
                     if (fd != a.fd) {
                         const d = raw(.dup3, #bit_cast(usize, fd), s(a.fd), 0);
@@ -434,11 +463,17 @@ fn has_slash(file: [*:0]const u8) bool {
     return false;
 }
 
-export fn posix_spawn(pid: *i32, file: [*:0]const u8, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+export fn posix_spawn(
+    pid: *i32, file: [*:0]const u8, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8,
+    envp: ?[*]?[*:0]const u8
+) i32 {
     return spawn(pid, file, false, fa, attr, argv, envp);
 }
 
-export fn posix_spawnp(pid: *i32, file: [*:0]const u8, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+export fn posix_spawnp(
+    pid: *i32, file: [*:0]const u8, fa: ?*[10]usize, attr: ?*[42]usize, argv: [*]?[*:0]const u8,
+    envp: ?[*]?[*:0]const u8
+) i32 {
     return spawn(pid, file, !has_slash(file), fa, attr, argv, envp);
 }
 
@@ -447,7 +482,14 @@ export fn posix_spawnp(pid: *i32, file: [*:0]const u8, fa: ?*[10]usize, attr: ?*
 const DlInfo = struct { addr: usize, name: [*:0]const u8, phdr: usize, count: u16, adds: u64, subs: u64 };
 
 export fn dl_iterate_phdr(cb: *fn (*DlInfo, usize, ?*anyopaque) i32, data: ?*anyopaque) i32 {
-    var info = DlInfo{ .addr = load_bias, .name = "", .phdr = phdrs, .count = #trunc(u16, phdr_count), .adds = 1, .subs = 0 };
+    var info = DlInfo{
+        .addr = load_bias,
+        .name = "",
+        .phdr = phdrs,
+        .count = #trunc(u16, phdr_count),
+        .adds = 1,
+        .subs = 0
+    };
     return cb(&info, #size_of(DlInfo), data);
 }
 

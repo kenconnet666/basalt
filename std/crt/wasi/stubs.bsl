@@ -14,12 +14,16 @@ fn fail() i32 {
 
 // ---------------------------------------------------------------- 进程（std.io.process 的 posix_spawn 那条路）
 
-export fn posix_spawn(pid: *i32, file: [*:0]const u8, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+export fn posix_spawn(
+    pid: *i32, file: [*:0]const u8, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8
+) i32 {
     _ = .{ pid, file, fa, attr, argv, envp };
     return enosys;
 }
 
-export fn posix_spawnp(pid: *i32, file: [*:0]const u8, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32 {
+export fn posix_spawnp(
+    pid: *i32, file: [*:0]const u8, fa: ?*[10]u64, attr: ?*[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8
+) i32 {
     _ = .{ pid, file, fa, attr, argv, envp };
     return enosys;
 }

@@ -14,7 +14,12 @@ import std.thread.sync;
 
 const Request = struct { seq: u32, type_: []const u8, command: []const u8, arguments: ?json.Raw = null };
 const Source = struct { path: []const u8, name: []const u8 = "" };
-const Spec = struct { line: u32 = 0, name: []const u8 = "", condition: ?[]const u8 = null, hit_condition: ?[]const u8 = null };
+const Spec = struct {
+    line: u32 = 0,
+    name: []const u8 = "",
+    condition: ?[]const u8 = null,
+    hit_condition: ?[]const u8 = null
+};
 const Arguments = struct {
     program: []const u8 = "",
     cwd: []const u8 = "",
@@ -37,9 +42,23 @@ const Arguments = struct {
 
 const Break = struct { verified: bool = false, id: ?u32 = null, line: ?u32 = null, message: ?[]const u8 = null };
 const Thread = struct { id: u32, name: []const u8 };
-const Frame = struct { id: u32, name: []const u8, source: ?Source = null, line: u32 = 0, column: u32 = 0, instruction_pointer_reference: []const u8 };
+const Frame = struct {
+    id: u32,
+    name: []const u8,
+    source: ?Source = null,
+    line: u32 = 0,
+    column: u32 = 0,
+    instruction_pointer_reference: []const u8
+};
 const Scope = struct { name: []const u8, variables_reference: u32, expensive: bool = false };
-const Variable = struct { name: []const u8, value: []const u8, type_: []const u8, variables_reference: u32 = 0, named_variables: ?u32 = null, indexed_variables: ?u32 = null };
+const Variable = struct {
+    name: []const u8,
+    value: []const u8,
+    type_: []const u8,
+    variables_reference: u32 = 0,
+    named_variables: ?u32 = null,
+    indexed_variables: ?u32 = null
+};
 const Body = struct {
     supports_configuration_done_request: ?bool = null,
     supports_function_breakpoints: ?bool = null,
@@ -107,11 +126,23 @@ const Wire = struct {
     }
 
     fn reply(self: *Wire, req: Request, body: Body) void {
-        self.send(.{ .type_ = "response", .request_seq = req.seq, .command = req.command, .success = true, .body = .{ .body } });
+        self.send(.{
+            .type_ = "response",
+            .request_seq = req.seq,
+            .command = req.command,
+            .success = true,
+            .body = .{ .body }
+        });
     }
 
     fn fail(self: *Wire, req: Request, msg: []const u8) void {
-        self.send(.{ .type_ = "response", .request_seq = req.seq, .command = req.command, .success = false, .message = msg });
+        self.send(.{
+            .type_ = "response",
+            .request_seq = req.seq,
+            .command = req.command,
+            .success = false,
+            .message = msg
+        });
     }
 
     fn event(self: *Wire, name: []const u8, body: Body) void {
@@ -175,13 +206,24 @@ const Session = struct {
         if (args.env) |env| {
             if (env != .object) { w.fail(req, "env must be an object"); return; }
             for pair in env.object {
-                if (pair.value != .string and pair.value != .nil) { w.fail(req, "expected a string or null in env"); return; }
-                process.set_env(pair.key, if (pair.value == .string) pair.value.string else null) catch { w.fail(req, "invalid environment"); return; };
+                if (pair.value != .string and pair.value != .nil) {
+                    w.fail(req, "expected a string or null in env");
+                    return;
+                }
+                process.set_env(pair.key, if (pair.value == .string) pair.value.string else null) catch {
+                    w.fail(req, "invalid environment");
+                    return;
+                };
             }
         }
-        self.target = debugger.launch_captured(self.a, args.program, args.args) catch |e| { w.fail(req, #error_name(e)); return; };
+        self.target = debugger.launch_captured(self.a, args.program, args.args) catch |e| {
+            w.fail(req, #error_name(e));
+            return;
+        };
         const d = &self.target.!;
-        self.reader = thread.spawn(mem.c_allocator(), .{ .name = "debug output" }, Wire.drain, .{ w, d.output.! }) catch {
+        self.reader = thread.spawn(mem.c_allocator(), .{ .name = "debug output" }, Wire.drain, .{
+            w, d.output.!
+        }) catch {
             d.deinit();
             self.target = null;
             w.fail(req, "cannot start output reader");
@@ -251,7 +293,13 @@ const Session = struct {
             if (f.tid == tid and f.index == index) return self.frame_base + #trunc(u32, i);
         }
         const id = self.frame_base + #trunc(u32, self.saved_frames.items.len);
-        self.saved_frames.push(self.a, .{ .tid, .index, .state = frame.state, .physical = frame.physical, .site = frame.site() });
+        self.saved_frames.push(self.a, .{
+            .tid,
+            .index,
+            .state = frame.state,
+            .physical = frame.physical,
+            .site = frame.site()
+        });
         return id;
     }
 
@@ -324,7 +372,13 @@ const Session = struct {
                 return;
             };
             const indexed = if (v.local) |local| local.ref.count else 0;
-            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0, .named_variables = if (v.local) |local| named_count(local) else null, .indexed_variables = if (indexed == 0) null else indexed });
+            w.reply(req, .{
+                .result = v.text,
+                .type_ = v.type_name,
+                .variables_reference = if (v.local) |local| self.reference(local) else 0,
+                .named_variables = if (v.local) |local| named_count(local) else null,
+                .indexed_variables = if (indexed == 0) null else indexed
+            });
             d.tid = previous;
             return;
         }
@@ -332,7 +386,9 @@ const Session = struct {
     }
 
     // 切片同时有 ptr / len 和下标。没有指定过滤器时按具名字段在前的顺序分页。
-    fn page(t: mem.Allocator, d: *debugger.Debugger, parent: debugger.ValueRef, args: Arguments) ![]const debugger.LocalValue {
+    fn page(
+        t: mem.Allocator, d: *debugger.Debugger, parent: debugger.ValueRef, args: Arguments
+    ) ![]const debugger.LocalValue {
         if (args.filter == "indexed") return d.elements(t, parent, args.start, args.count);
         if (parent.element != 0) {
             if (args.filter == "named") return &.{};
@@ -365,7 +421,8 @@ const Session = struct {
     fn reference(self: *Session, v: debugger.LocalValue) u32 {
         if (!v.expandable) return 0;
         for saved, i in self.values.items, [0..) {
-            if (saved.symbols == v.ref.symbols and saved.address == v.address and saved.type_index == v.ref.type_index) return self.value_base + #trunc(u32, i);
+            if (saved.symbols == v.ref.symbols and saved.address == v.address and saved.type_index == v.ref.type_index)
+                return self.value_base + #trunc(u32, i);
         }
         const id = self.value_base + #trunc(u32, self.values.items.len);
         self.values.push(self.a, v.ref);
@@ -375,7 +432,14 @@ const Session = struct {
     fn variables(self: *Session, t: mem.Allocator, req: Request, locals: []const debugger.LocalValue) void {
         const vars = mem.alloc(t, Variable, locals.len);
         for v, i in locals, [0..) {
-            vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v), .named_variables = named_count(v), .indexed_variables = if (v.ref.count == 0) null else v.ref.count };
+            vars[i] = .{
+                .name = v.name,
+                .value = v.text,
+                .type_ = v.type_name,
+                .variables_reference = self.reference(v),
+                .named_variables = named_count(v),
+                .indexed_variables = if (v.ref.count == 0) null else v.ref.count
+            };
         }
         self.wire.reply(req, .{ .variables = vars });
     }
@@ -391,7 +455,11 @@ const Session = struct {
         if (ctrl.closing) return;
         ctrl.running = true;
         ctrl.gate.unlock();
-        const result = (if (cmd == "continue" or cmd == "configurationDone") d.resume() else if (cmd == "stepOut") d.step_out(t) else if (args.granularity == "instruction") d.step() else if (cmd == "next") d.next_line(t) else d.step_line(t));
+        const result = (if (cmd == "continue" or cmd == "configurationDone") d.resume()
+            else if (cmd == "stepOut") d.step_out(t)
+            else if (args.granularity == "instruction") d.step()
+            else if (cmd == "next") d.next_line(t)
+            else d.step_line(t));
         ctrl.gate.lock_raw();
         ctrl.running = false;
         if (ctrl.closing) return;
@@ -439,8 +507,10 @@ const Session = struct {
         const w = &self.wire;
         const cmd = req.command;
         if (cmd == "initialize") {
-            w.reply(req, .{ .supports_configuration_done_request = true, .supports_function_breakpoints = true, .supports_conditional_breakpoints = true,
-                .supports_hit_conditional_breakpoints = true, .supports_evaluate_for_hovers = true, .supports_terminate_request = true });
+            w.reply(req, .{ .supports_configuration_done_request = true, .supports_function_breakpoints = true,
+                .supports_conditional_breakpoints = true,
+                .supports_hit_conditional_breakpoints = true, .supports_evaluate_for_hovers = true,
+                .supports_terminate_request = true });
             return;
         }
         if (cmd == "disconnect" or cmd == "terminate") {
@@ -450,7 +520,10 @@ const Session = struct {
             if (live) w.event("terminated", .{});
             return;
         }
-        const args = if (req.arguments) |raw| json.parse(Arguments, t, raw.text, .{ .case = .camel }) catch { w.fail(req, "invalid arguments"); return; } else Arguments{};
+        const args = if (req.arguments) |raw| json.parse(Arguments, t, raw.text, .{ .case = .camel }) catch {
+            w.fail(req, "invalid arguments");
+            return;
+        } else Arguments{};
         if (cmd == "launch") { self.launch(req, args); return; }
         if (self.target == null) { w.fail(req, "launch a program first"); return; }
         const d = &self.target.!;
@@ -473,7 +546,10 @@ const Session = struct {
         if (cmd == "stackTrace") { self.stack_trace(t, d, req, args); return; }
         if (cmd == "scopes" or cmd == "variables" or cmd == "evaluate") { self.inspect(t, d, req, args); return; }
         if (cmd == "continue" or cmd == "next" or cmd == "stepIn" or cmd == "stepOut") {
-            if (cmd != "continue" and args.thread_id != d.event_tid) { w.fail(req, "select the stopped thread"); return; }
+            if (cmd != "continue" and args.thread_id != d.event_tid) {
+                w.fail(req, "select the stopped thread");
+                return;
+            }
             if (cmd == "continue") w.reply(req, .{ .all_threads_continued = true }) else w.reply(req, .{});
             self.run_until_stop(t, d, cmd, args);
             return;
@@ -546,7 +622,8 @@ const Control = struct {
             const restart = self.adjust;
             self.adjust = false;
             session.dispatch(t, req);
-            if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.!, "continue", .{});
+            if (restart and session.target != null and !self.closing)
+                session.run_until_stop(t, &session.target.!, "continue", .{});
             scratch.deinit();
             mem.free(mem.c_allocator(), body);
             if (self.closing and self.pending == null) break;

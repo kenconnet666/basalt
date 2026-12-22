@@ -285,7 +285,9 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     defer m.deinit(a);
     try #expect(m.data == big.items);
     // 没加掩码的客户端帧、保留位、太长的控制帧、文字不是 UTF-8
-    const bads = [_][]const u8{ "\x81\x01a", "\xc1\x81\x00\x00\x00\x00a", "\x89\xfe\x00\x7e\x00\x00\x00\x00", "\x81\x81\x00\x00\x00\x00\xff" };
+    const bads = [_][]const u8{
+        "\x81\x01a", "\xc1\x81\x00\x00\x00\x00a", "\x89\xfe\x00\x7e\x00\x00\x00\x00", "\x81\x81\x00\x00\x00\x00\xff"
+    };
     for b in bads {
         var s3 = io.BytesReader.init(b);
         var ws3 = WebSocket{ .a, .r = s3.reader(), .w = w2.writer(), .client = false };

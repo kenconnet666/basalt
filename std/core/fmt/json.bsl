@@ -528,7 +528,8 @@ fn value(T: type, p: *Parser) !T {
         return p.fail(error.wrong_type);
     } else if (#type_kind(T) == .int) {
         const tok = try p.number();
-        return fmt.parse_int(T, tok, 10) catch |e| return p.fail(if (e == error.overflow) error.overflow else error.invalid_number);
+        return fmt.parse_int(T, tok, 10) catch |e| return p.fail(if (e == error.overflow) error.overflow
+            else error.invalid_number);
     } else if (#type_kind(T) == .float) {
         const tok = try p.number();
         return fmt.parse_float(T, tok) catch return p.fail(error.invalid_number);
@@ -689,7 +690,8 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
                 try p.skip();
                 return #union_init(T, f.name);
             } else {
-                if (comptime #type_kind(f.type) != .struct_) #compile_error($"json: the tagged union {#type_name(T)} needs struct payloads ('{f.name}' is {#type_name(f.type)})");
+                if (comptime #type_kind(f.type) != .struct_)
+                    #compile_error($"json: the tagged union {#type_name(T)} needs struct payloads ('{f.name}' is {#type_name(f.type)})");
                 p.skip_key = key;
                 return #union_init(T, f.name, try value(f.type, p));
             }
@@ -805,7 +807,8 @@ fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !vo
         if (emit) {
             if (!first) (try w.write(","));
             first = false;
-            if (opts.case == .camel) (try write_camel_key(w, json_key(f.name))) else try write_string(w, json_key(f.name));
+            if (opts.case == .camel) (try write_camel_key(w, json_key(f.name)))
+            else try write_string(w, json_key(f.name));
             try w.write(":");
             try write_with(w, #field(v, f.name), opts);
         }

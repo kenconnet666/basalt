@@ -192,7 +192,10 @@ pub fn is_volatile(e: *const Expr) bool {
     };
 }
 
-pub const BinOp = enum { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr, add_sat, sub_sat, mul_sat, shl_sat, pow }; // pow：整数的 **（指数是无符号整数，类型可以和底数不一样）
+pub const BinOp = enum {
+    add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr, add_sat, sub_sat, mul_sat,
+    shl_sat, pow
+}; // pow：整数的 **（指数是无符号整数，类型可以和底数不一样）
 pub const UnOp = enum { neg, neg_wrap, not, bnot };
 pub const CmpOp = enum { eq, ne, lt, le, gt, ge };
 
@@ -247,7 +250,14 @@ pub const MakeIface = struct { ptr: *Expr, table: []const u8, slots: []?*Functio
 pub const IfaceCall = struct { iface: *Expr, slot: u32, sig: *Type, args: []*Expr };
 
 pub const MakeKind = enum { struct_, union_, enum_ };
-pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, display: []const u8, name_span: ast.Span = .{}, attrs: ?*Expr = null }; // attrs：#Struct 的第二个参数，类型上的属性（#attr_set 给的编号） // name_span：所在类型函数的名字（LSP 跳过去；不是整个 #Struct(…)，那会盖住里面的名字）
+pub const MakeType = struct {
+    make: MakeKind,
+    list: *Expr,
+    name: []const u8,
+    display: []const u8,
+    name_span: ast.Span = .{},
+    attrs: ?*Expr = null
+}; // attrs：#Struct 的第二个参数，类型上的属性（#attr_set 给的编号） // name_span：所在类型函数的名字（LSP 跳过去；不是整个 #Struct(…)，那会盖住里面的名字）
 
 // 要生成特别的 IR 的内建
 pub const Intr = enum {
@@ -354,7 +364,11 @@ pub const Intrinsic = struct {
             .atomic_load => .{ .load = a[1].data.int as Order },
             .atomic_store => .{ .store = a[2].data.int as Order },
             .atomic_rmw => .{ .rmw = .{ .op = a[2].data.int as Rmw, .order = a[3].data.int as Order } },
-            .cmpxchg => .{ .cmpxchg = .{ .success = a[3].data.int as Order, .failure = a[4].data.int as Order, .weak = a[5].data.bool_ } },
+            .cmpxchg => .{ .cmpxchg = .{
+                .success = a[3].data.int as Order,
+                .failure = a[4].data.int as Order,
+                .weak = a[5].data.bool_
+            } },
             .fence => .{ .fence = a[0].data.int as Order },
             .spin_hint => .spin_hint,
             else => null,
@@ -457,7 +471,8 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
             f(x.lo);
             if (x.hi) |h| f(h);
         },
-        .len, .deref, .addr_of, .tag_of, .opt_wrap, .opt_has, .err_wrap_err, .err_is_err, .err_code, .err_value, .const_slice, .enum_name, .error_name => |x| f(x),
+        .len, .deref, .addr_of, .tag_of, .opt_wrap, .opt_has, .err_wrap_err, .err_is_err, .err_code, .err_value,
+        .const_slice, .enum_name, .error_name => |x| f(x),
         .call => |x| {
             for a in x.args { f(a); }
         },
@@ -522,7 +537,8 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
         .stmt_expr => |x| {
             if (x.value) |v| f(v);
         },
-        .int, .float, .rat, .float_bits, .bool_, .str, .undef, .local, .global, .opt_none, .error_const, .size_of, .type_value, .fn_ref => {},
+        .int, .float, .rat, .float_bits, .bool_, .str, .undef, .local, .global, .opt_none, .error_const, .size_of,
+        .type_value, .fn_ref => {},
     }
 }
 
@@ -571,7 +587,12 @@ pub const SwitchCase = struct {
     hint: Hint = .none,
 };
 pub const Range = struct { lo: i512, hi: i512 };
-pub const Switch = struct { subject: *Expr, cases: []SwitchCase, otherwise: ?*Stmt = null, otherwise_hint: Hint = .none };
+pub const Switch = struct {
+    subject: *Expr,
+    cases: []SwitchCase,
+    otherwise: ?*Stmt = null,
+    otherwise_hint: Hint = .none
+};
 
 pub const StmtData = union(enum) {
     expr: *Expr,

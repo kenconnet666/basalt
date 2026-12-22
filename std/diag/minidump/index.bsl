@@ -293,7 +293,13 @@ test "minidump：编码的头、流目录、线程、模块、异常都在原位
     const threads = [_]Thread{.{ .id = 77, .teb = 0x1000, .stack_base = 0x7000, .stack = &stack, .context = &ctx }};
     const modules = [_]Module{.{ .base = 0x140000000, .size = 0x5000, .timestamp = 99, .name = &name, .cv = "RSDS" }};
     const params = [_]u64{ 1, 0xdead };
-    const d = Dump{ .time = 5, .pid = 4242, .threads = &threads, .modules = &modules, .exception = .{ .thread_id = 77, .code = 0xc0000005, .address = 0x1234, .params = &params, .context = &ctx } };
+    const d = Dump{
+        .time = 5,
+        .pid = 4242,
+        .threads = &threads,
+        .modules = &modules,
+        .exception = .{ .thread_id = 77, .code = 0xc0000005, .address = 0x1234, .params = &params, .context = &ctx }
+    };
     const b = try encode(a, &d);
     defer mem.free(a, b);
     try #expect(le(u32, b, 0) == 0x504d444d);

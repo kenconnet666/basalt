@@ -72,7 +72,8 @@ pub fn from_bits(b: *Body, x0: *hir.Expr, ft: *Type, off: u32, s: ast.Span) *hir
     const n = packed_bits(ft);
     if (off != 0) x = bitop(b, w, .shr, x, uconst(b, w, off, s), s);
     if (n < w.data.int.bits) x = bitop(b, w, .band, x, uconst(b, w, low_bits(n), s), s);
-    if (ft.data == .bool_) return mk(b, tt.bool_t, s, .{ .compare = .{ .op = .ne, .lhs = x, .rhs = uconst(b, w, 0, s) } });
+    if (ft.data == .bool_)
+        return mk(b, tt.bool_t, s, .{ .compare = .{ .op = .ne, .lhs = x, .rhs = uconst(b, w, 0, s) } });
     const u = tt.int_t(n, false, false);
     if (u != w) x = mk(b, u, s, .{ .cast = .{ .kind = .int_resize, .value = x } });
     if (packed_struct(ft)) return mk(b, ft, s, .{ .cast = .{ .kind = .reinterpret, .value = x } });
@@ -100,7 +101,10 @@ pub fn bit_assign(b: *Body, n: *ast.Node, a: ast.Assign, bf: BitField) ?*hir.Stm
         return null;
     }
     if (!is_mutable(base)) {
-        rep(b, "S009", a.lhs.span, $"can't assign to a constant (declare it with 'var', or reach it through a *T pointer)");
+        rep(
+            b, "S009", a.lhs.span,
+            $"can't assign to a constant (declare it with 'var', or reach it through a *T pointer)"
+        );
         return null;
     }
     if (a.op != .eq and bf.is_flag) {

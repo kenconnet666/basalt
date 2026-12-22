@@ -337,7 +337,10 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     }
     try #expect(found > 10);
     // 映像外面的、边界上的地址
-    for x in ([_]u64{ 0, 1, base -% 1, base +% 0xffffffff, base +% 0x100000000, base +% 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) {
+    for x in ([_]u64{
+        0, 1, base -% 1, base +% 0xffffffff, base +% 0x100000000, base +% 0x7fffffffffff, 0xffffffffffffffff,
+        0x7ff800000000
+    }) {
         frames.clear();
         _ = sym.lookup(a, x as usize, &frames);
     }

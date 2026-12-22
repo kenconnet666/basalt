@@ -20,7 +20,19 @@ const ForSource = struct {
 
 pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
     if (e.data == .local) e.data.local.used = true;
-    return mk(b, b.tt().pointer_of(.{ .elem = e.ty, .is_const = !is_mutable(e), .many = false, .zero_end = false, .is_volatile = hir.is_volatile(e) }), span, .{ .addr_of = e });
+    return mk(
+        b,
+        b.tt()
+            .pointer_of(.{
+                .elem = e.ty,
+                .is_const = !is_mutable(e),
+                .many = false,
+                .zero_end = false,
+                .is_volatile = hir.is_volatile(e)
+            }),
+        span,
+        .{ .addr_of = e }
+    );
 }
 
 // 反射循环（syntax.md 第 16 节）：序列编译期就知道（数组、元组、字符串、#fields(T)、lo..hi）：每个元素把体查一遍、按顺序排开；
@@ -58,7 +70,8 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
             const a = const_int(lo);
             const z: ?i512 = if (hi != null) const_int(hi) else null;
             if (a == null or (hi != null and z == null)) {
-                if (!is_err(lo.ty) and (hi == null or !is_err(hi.ty))) rep(b, "S019", op.span, $"the range must be known at compile time");
+                if (!is_err(lo.ty) and (hi == null or !is_err(hi.ty)))
+                    rep(b, "S019", op.span, $"the range must be known at compile time");
                 ok = false;
                 continue;
             }
@@ -112,7 +125,9 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const total = count.!;
     for o, k in open, [0..) {
         const from = o ?? continue;
-        for i in [0..total) { seqs[k].push(b.al(), mk(b, tt.usize_t(), f.operands[k].span, .{ .int = from + (i as i512) })); }
+        for i in [0..total) {
+            seqs[k].push(b.al(), mk(b, tt.usize_t(), f.operands[k].span, .{ .int = from + (i as i512) }));
+        }
     }
     if (total == 0) { // 一遍都不转（空的 #fields、占位的类型）：体不查，里面的名字算用过；LSP 照样试查一遍要里面的名字（捕获的类型不知道）
         mark_used_in(b, f.body);
@@ -166,7 +181,8 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
 fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *RawList(*hir.Expr)) bool {
     const tt = b.tt();
     var e = e0;
-    if (e.ty.data == .pointer and !e.ty.data.pointer.many and e.ty.data.pointer.elem.data == .array) e = mk_at(b, e.ty.data.pointer.elem, e.span, .{ .deref = e });
+    if (e.ty.data == .pointer and !e.ty.data.pointer.many and e.ty.data.pointer.elem.data == .array)
+        e = mk_at(b, e.ty.data.pointer.elem, e.span, .{ .deref = e });
     e = ct_value(b, e);
     const t = e.ty;
     switch (e.data) {
@@ -194,15 +210,29 @@ fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *Raw
     }
     if (t.data == .array) {
         const base = hoist(b, e, pre, "__seq");
-        for i in [0..t.data.array.len) { out.push(b.al(), mk(b, t.data.array.elem, at, .{ .index = .{ .base, .index = mk(b, tt.usize_t(), at, .{ .int = i as i512 }), .checked = false } })); }
+        for i in [0..t.data.array.len) {
+            out.push(
+                b.al(),
+                mk(b, t.data.array.elem, at, .{ .index = .{
+                    .base,
+                    .index = mk(b, tt.usize_t(), at, .{ .int = i as i512 }),
+                    .checked = false
+                } })
+            );
+        }
         return true;
     }
     if (t.data == .struct_ and t.data.struct_.shape == .tuple) {
         const base = hoist(b, e, pre, "__seq");
-        for fd, i in t.data.struct_.fields.items, [0..) { out.push(b.al(), mk(b, fd.ty, at, .{ .field = .{ .base, .index = i as u32 } })); }
+        for fd, i in t.data.struct_.fields.items, [0..) {
+            out.push(b.al(), mk(b, fd.ty, at, .{ .field = .{ .base, .index = i as u32 } }));
+        }
         return true;
     }
-    rep(b, "S019", at, $"'comptime' needs a sequence of known length (an array, a tuple, a string constant, #fields(T) or [lo..hi)), found {tname(b, t)}");
+    rep(
+        b, "S019", at,
+        $"'comptime' needs a sequence of known length (an array, a tuple, a string constant, #fields(T) or [lo..hi)), found {tname(b, t)}"
+    );
     return false;
 }
 
@@ -249,7 +279,11 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     for op in f.operands {
         if (op.data == .range and op.data.range.hi == null) {
             open_ranges += 1;
-            if (open_ranges == 2) rep(b, "S005", op.span, $"a 'for' over several sequences counts with one '[0..)': the only range is one '[0..)'");
+            if (open_ranges == 2)
+                rep(
+                    b, "S005", op.span,
+                    $"a 'for' over several sequences counts with one '[0..)': the only range is one '[0..)'"
+                );
         }
     }
     const srcs = mem.alloc(b.al(), ForSource, f.operands.len);
@@ -274,7 +308,8 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const loop = new_while(b);
     loop_attrs(b, loop, f.attrs, n.span);
     const counted = srcs.len == 1 and srcs[0].seq == null and srcs[0].hi != null;
-    const made: ?*hir.Local = if (counted) range_loop(b, n.span, srcs[0], loop, outer) else seq_loop(b, n.span, srcs, loop, outer, broken);
+    const made: ?*hir.Local = if (counted) range_loop(b, n.span, srcs[0], loop, outer)
+        else seq_loop(b, n.span, srcs, loop, outer, broken);
     const counter = made ?? {
         shadow_loop(b, f.body, f.captures); // LSP：序列不对（占位的类型）也试查体，里面的名字要着色、能跳
         return null;
@@ -351,7 +386,8 @@ fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource 
 fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSource {
     var e = e0;
     const t0 = e.ty;
-    if (t0.data == .pointer and !t0.data.pointer.many and t0.data.pointer.elem.data == .array) e = mk_at(b, t0.data.pointer.elem, e.span, .{ .deref = e });
+    if (t0.data == .pointer and !t0.data.pointer.many and t0.data.pointer.elem.data == .array)
+        e = mk_at(b, t0.data.pointer.elem, e.span, .{ .deref = e });
     if (e.ty.data != .slice and e.ty.data != .array) {
         if (!is_err(e.ty)) rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}");
         return null;
@@ -374,10 +410,21 @@ fn range_loop(b: *Body, at: ast.Span, s: ForSource, loop: *hir.While, outer: *hi
     outer.stmts.push(al, var_stmt(b, at, counter, s.lo));
     const hi = hidden_local(b, "__hi", ct, at);
     outer.stmts.push(al, var_stmt(b, at, hi, s.hi));
-    const step = st(b, at, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, counter, at), .rhs = mk(b, ct, at, .{ .int = 1 }) } });
+    const step = st(b, at, .{ .compound_assign = .{
+        .op = .add_wrap,
+        .lhs = local_ref(b, counter, at),
+        .rhs = mk(b, ct, at, .{ .int = 1 })
+    } });
     if (s.inclusive) { // [lo..hi]：先看 lo <= hi，体走完再看是不是到了 hi（hi 是最大值时也不回绕）
         const cont = new_block(b, at);
-        cont.stmts.push(al, st(b, at, .{ .if_ = .{ .cond = compare_locals(b, .eq, counter, hi, at), .then = st(b, at, .{ .break_ = .{ .target = loop } }), .otherwise = null } }));
+        cont.stmts.push(
+            al,
+            st(b, at, .{ .if_ = .{
+                .cond = compare_locals(b, .eq, counter, hi, at),
+                .then = st(b, at, .{ .break_ = .{ .target = loop } }),
+                .otherwise = null
+            } })
+        );
         cont.stmts.push(al, step);
         loop.cont = st(b, at, .{ .block = cont });
     } else {
@@ -393,7 +440,14 @@ fn range_loop(b: *Body, at: ast.Span, s: ForSource, loop: *hir.While, outer: *hi
     const guard = new_block(b, at);
     if (s.open_left) guard.stmts.push(al, step);
     guard.stmts.push(al, run);
-    outer.stmts.push(al, st(b, at, .{ .if_ = .{ .cond = compare_locals(b, if (s.open_left) .lt else .le, counter, hi, at), .then = st(b, at, .{ .block = guard }), .otherwise = null } }));
+    outer.stmts.push(
+        al,
+        st(b, at, .{ .if_ = .{
+            .cond = compare_locals(b, if (s.open_left) .lt else .le, counter, hi, at),
+            .then = st(b, at, .{ .block = guard }),
+            .otherwise = null
+        } })
+    );
     return counter;
 }
 
@@ -413,7 +467,10 @@ fn seq_loop(b: *Body, at: ast.Span, srcs: []ForSource, loop: *hir.While, outer: 
         } else if (s.lo) |lo| {
             if (s.hi) |hi| {
                 if (lo.ty != tt.usize_t() and !is_err(lo.ty)) {
-                    b.x.c.err("S002", lo.span, fmt.alloc_print(al, $"a range beside other sequences counts in usize, found {tname(b, lo.ty)}"));
+                    b.x.c.err(
+                        "S002", lo.span,
+                        fmt.alloc_print(al, $"a range beside other sequences counts in usize, found {tname(b, lo.ty)}")
+                    );
                 } else {
                     one = mk_at(b, tt.usize_t(), hi.span, .{ .binary = .{ .op = .sub, .lhs = hi, .rhs = lo } });
                 }
@@ -437,7 +494,11 @@ fn seq_loop(b: *Body, at: ast.Span, srcs: []ForSource, loop: *hir.While, outer: 
     counter.is_mut = true;
     outer.stmts.push(al, var_stmt(b, at, counter, usize_const(b, 0, at)));
     loop.cond = compare_locals(b, .lt, counter, end, at);
-    loop.cont = st(b, at, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, counter, at), .rhs = usize_const(b, 1, at) } });
+    loop.cont = st(b, at, .{ .compound_assign = .{
+        .op = .add_wrap,
+        .lhs = local_ref(b, counter, at),
+        .rhs = usize_const(b, 1, at)
+    } });
     outer.stmts.push(al, st(b, at, .{ .while_ = loop }));
     return counter;
 }
@@ -451,7 +512,8 @@ fn element(b: *Body, c: *ast.Capture, s: ForSource, idx: *hir.Expr, counted: boo
     }
     const lo = s.lo ?? return null;
     if (c.by_ref) rep(b, "S016", c.span, $"a range element has no address");
-    return if (counted) idx else mk(b, b.tt().usize_t(), c.span, .{ .binary = .{ .op = .add_wrap, .lhs = lo, .rhs = idx } });
+    return if (counted) idx
+        else mk(b, b.tt().usize_t(), c.span, .{ .binary = .{ .op = .add_wrap, .lhs = lo, .rhs = idx } });
 }
 
 // for x in it body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成
@@ -500,7 +562,8 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
         return done;
     }
     if (nx.ty.data != .optional) {
-        if (!is_err(nx.ty)) rep(b, "S002", s, $"'next' gives {tname(b, nx.ty)}; a for loop needs an iterator whose next() gives ?T");
+        if (!is_err(nx.ty))
+            rep(b, "S002", s, $"'next' gives {tname(b, nx.ty)}; a for loop needs an iterator whose next() gives ?T");
         shadow_loop(b, f.body, f.captures);
         return done;
     }
@@ -511,13 +574,25 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
     body.stmts.push(b.al(), var_stmt(b, s, next, nx));
     const has = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, next, s) });
     const stop = st(b, s, .{ .break_ = .{ .target = loop } });
-    body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = has } }), .then = stop, .otherwise = null } }));
+    body.stmts.push(
+        b.al(),
+        st(b, s, .{ .if_ = .{
+            .cond = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = has } }),
+            .then = stop,
+            .otherwise = null
+        } })
+    );
     b.push_scope();
     if (f.captures.len > 1) rep(b, "S010", s, $"a for over an iterator has one capture: '|x|'");
     if (f.captures.len != 0) {
         const c = &f.captures[0];
         if (c.by_ref) rep(b, "S016", c.span, $"an iterator gives values; '|*x|' needs a slice or an array");
-        bind_capture(b, c, mk(b, nx.ty.data.optional, c.span, .{ .opt_value = .{ .opt = local_ref(b, next, s), .checked = false } }), body);
+        bind_capture(
+            b,
+            c,
+            mk(b, nx.ty.data.optional, c.span, .{ .opt_value = .{ .opt = local_ref(b, next, s), .checked = false } }),
+            body
+        );
     }
     b.loops.push(b.al(), .{ .label = f.label, .w = loop, .owns_iterator });
     const inner = branch(b, f.body);
@@ -546,7 +621,8 @@ pub fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr, at: ast.Span) void
             continue;
         }
         const unroll = a.name == "unroll";
-        const usage = if (unroll) "'@unroll' takes nothing (unroll fully) or a count (1 means don't unroll)" else "'@vectorize' takes nothing, true / false, a vector width, .independent or .require";
+        const usage = if (unroll) "'@unroll' takes nothing (unroll fully) or a count (1 means don't unroll)"
+            else "'@vectorize' takes nothing, true / false, a vector width, .independent or .require";
         if (a.args.len == 0) {
             if (unroll) w.unroll = -1 else w.vectorize = 1;
             continue;

@@ -13,7 +13,10 @@ import std.heap;
 import std.core.fmt;
 import std.core.collections.{List};
 
-pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7, wasm32, wasm64, spirv, amdgcn, thumbv6m, thumbv7m, thumbv7em, thumbv8m }; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）；spirv：GPU 的逻辑寻址的 SPIR-V，系统只有 vulkan；thumb*：Cortex-M 的几档（同 Rust 的 thumbv6m / v7m / v7em / v8m.main 目标），系统只有 none；wasm64：memory64 的 WebAssembly，没有 WASI（wasi-libc 没有 64 位的），只做裸的（none）
+pub const Arch = enum {
+    x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7, wasm32, wasm64, spirv, amdgcn,
+    thumbv6m, thumbv7m, thumbv7em, thumbv8m
+}; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）；spirv：GPU 的逻辑寻址的 SPIR-V，系统只有 vulkan；thumb*：Cortex-M 的几档（同 Rust 的 thumbv6m / v7m / v7em / v8m.main 目标），系统只有 none；wasm64：memory64 的 WebAssembly，没有 WASI（wasi-libc 没有 64 位的），只做裸的（none）
 // Win64 的普通聚合只有这四种大小能当作整数寄存器传递或返回。
 pub fn win64_direct_record(size: u64) bool {
     return size == 1 or size == 2 or size == 4 or size == 8;
@@ -23,7 +26,10 @@ pub const Os = enum { windows, linux, macos, android, wasi, vulkan, amdhsa, webg
 
 // Cortex-M 的异常（向量表第 2～15 格里有名字的，名字同 Rust 的 cortex-m-rt）：@interrupt(.名字) 认这些；裸机的链接脚本把没写处理的
 // 指到 DefaultHandler（selfhost/driver/bare.bsl），std.cortex_m 的 rt.bsl 按格放它们
-pub const cortex_m_exceptions = [_][]const u8{ "NonMaskableInt", "HardFault", "MemoryManagement", "BusFault", "UsageFault", "SecureFault", "SVCall", "DebugMonitor", "PendSV", "SysTick" };
+pub const cortex_m_exceptions = [_][]const u8{
+    "NonMaskableInt", "HardFault", "MemoryManagement", "BusFault", "UsageFault", "SecureFault", "SVCall",
+    "DebugMonitor", "PendSV", "SysTick"
+};
 
 // 数据在内存里的布局里随目标变的几样（sema 自己算 #size_of、编译期常量时用；生成时以 LLVM 的 DataLayout 为准，测试里两边对拍）。
 // 默认的就是 64 位目标的（LP64：指针 8 字节，i64、f64 按 8 对齐，x87 的 f80 占 16 按 16）
@@ -197,7 +203,8 @@ pub const Target = struct {
     // 调用约定的名字（LLVM 的 target-abi）：riscv64、loongarch64 要写
     pub fn abi(self: Target) [*:0]const u8 {
         return switch (self.arch) {
-            .x86_64, .aarch64, .powerpc64le, .s390x, .mips64el, .i686, .armv7, .wasm32, .wasm64, .spirv, .amdgcn, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "", // 32 位 ARM 的 AAPCS / AAPCS-VFP 由三元组定
+            .x86_64, .aarch64, .powerpc64le, .s390x, .mips64el, .i686, .armv7, .wasm32, .wasm64, .spirv, .amdgcn,
+            .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "", // 32 位 ARM 的 AAPCS / AAPCS-VFP 由三元组定
             .riscv64, .loongarch64 => "lp64d",
         };
     }
@@ -205,7 +212,12 @@ pub const Target = struct {
     // 16 字节的原子要 libatomic（__atomic_*_16）：基础指令集没有 128 位的比较交换（riscv64 要 Zacas、loongarch64 的 sc.q 是选配、MIPS64 没有），
     // 同 gcc 在这两个架构上自己带的 --as-needed -latomic
     pub fn needs_libatomic(self: Target) bool {
-        return self.os == .linux and (self.arch == .riscv64 or self.arch == .loongarch64 or self.arch == .mips64el or self.arch == .i686 or self.arch == .armv7);
+        return self.os == .linux
+            and (self.arch == .riscv64
+                or self.arch == .loongarch64
+                or self.arch == .mips64el
+                or self.arch == .i686
+                or self.arch == .armv7);
     }
 
     // 经函数指针的调用能不能保证变成跳转（musttail）：ppc64le 的 ELFv2 在 POWER8（没有 PC 相对寻址）上调完要恢复调用方的 TOC（r2），
@@ -218,7 +230,11 @@ pub const Target = struct {
     pub fn musttail(self: Target) bool {
         // SPIR-V 没有尾调用（GPU 上函数都内联）；Thumb-1（ARMv6-M）的尾调用 LLVM 只在参数都进寄存器时做
         // wasm：尾调用是另一个提案（tail-call），先不要
-        return self.arch != .mips64el and self.arch != .spirv and self.arch != .thumbv6m and !self.is_wasm() and self.arch != .amdgcn;
+        return self.arch != .mips64el
+            and self.arch != .spirv
+            and self.arch != .thumbv6m
+            and !self.is_wasm()
+            and self.arch != .amdgcn;
     }
 
     // 没有系统的 GPU 目标（syntax.md 第 19.2 节）：没有运行时、没有 main，出 .spv；函数都内联、哪个档都先跑 O2 的 IR 优化
@@ -308,7 +324,8 @@ pub const Target = struct {
     // 不链 C 库时 std.crt 自己给，见 crt_quad_math）
     pub fn has_quad_math(self: Target) bool {
         // musl 没有 sqrtf128 这些：只有 long double 就是四精度的架构上有（sqrtl）；x86_64 的是 x87 的 80 位、powerpc64le 的是 double
-        if (self.libc == .musl) return self.arch != .x86_64 and self.arch != .powerpc64le and self.arch != .i686 and self.arch != .armv7;
+        if (self.libc == .musl)
+            return self.arch != .x86_64 and self.arch != .powerpc64le and self.arch != .i686 and self.arch != .armv7;
         if (self.arch == .armv7 or self.is_bare()) return false; // ARM 的 long double 就是 double，glibc 也没有 _Float128 的函数；裸机没有 C 库
         return self.os == .linux or self.os == .android;
     }
@@ -353,7 +370,11 @@ pub const Target = struct {
         // i686：i386 的 libgcc 有 f128 的四则运算，但没有和 128 位整数之间的转换（__floattitf 这些：i386 上 C 没有 __int128）
         // armv7：ARM 上 C 没有四精度，libgcc 里也没有 __addtf3 这些
         // wasm32：wasi-sysroot 不带 compiler-rt（四精度的运算、半精度的转换都要 std 给）
-        return (self.arch == .aarch64 and (self.os == .macos or self.os == .windows)) or self.arch == .i686 or self.arch == .armv7 or self.is_wasm() or self.is_bare();
+        return (self.arch == .aarch64 and (self.os == .macos or self.os == .windows))
+            or self.arch == .i686
+            or self.arch == .armv7
+            or self.is_wasm()
+            or self.is_bare();
     }
 
     // 这些 Linux 目标的 libgcc 缺少 LLVM 使用的半精度转换入口。
@@ -407,7 +428,10 @@ pub const Target = struct {
 
     // 目标文件带的调试信息 / 位置无关的开关（clang 编运行时这些 C 时用）：Windows 出 CodeView、Linux 出 PIC
     pub fn c_flag(self: Target) []const u8 {
-        return if (self.os == .windows) "-gcodeview" else if (self.os == .none) "-ffreestanding" else if (self.os == .wasi) "-g" else "-fPIC";
+        return if (self.os == .windows) "-gcodeview"
+            else if (self.os == .none) "-ffreestanding"
+            else if (self.os == .wasi) "-g"
+            else "-fPIC";
     }
 
     // 短名字：缓存、产物的目录用（x86_64-windows、aarch64-linux）
@@ -515,11 +539,15 @@ pub const Cpu = struct {
 // x86-64 的几档照 psABI（x86-64 / v2 / v3 / v4 一定有的特性，名字同 compiler-rt 的 __cpu_model）
 const x86_v1 = [_][]const u8{ "64bit", "cmov", "mmx", "sse", "sse2", "x86-64" };
 const x86_v2 = x86_v1 ++ [_][]const u8{ "cx16", "sahf", "popcnt", "sse3", "ssse3", "sse4.1", "sse4.2", "x86-64-v2" };
-const x86_v3 = x86_v2 ++ [_][]const u8{ "avx", "avx2", "bmi", "bmi2", "f16c", "fma", "lzcnt", "movbe", "xsave", "x86-64-v3" };
+const x86_v3 = x86_v2 ++ [_][]const u8{
+    "avx", "avx2", "bmi", "bmi2", "f16c", "fma", "lzcnt", "movbe", "xsave", "x86-64-v3"
+};
 const x86_v4 = x86_v3 ++ [_][]const u8{ "avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl", "x86-64-v4" };
 // aarch64：armv8-a 一定有浮点和 NEON；几个常见的 CPU 照它们实现的（名字同 #cpu_supports 在 aarch64 上认的，LLVM 函数多版本的叫法）
 const arm_v8 = [_][]const u8{ "fp", "neon" };
-const arm_n1 = arm_v8 ++ [_][]const u8{ "aes", "pmull", "sha1", "sha2", "crc", "lse", "fp16", "rdm", "rcpc", "dotprod" }; // Neoverse N1（armv8.2，Graviton 2 这一代）
+const arm_n1 = arm_v8 ++ [_][]const u8{
+    "aes", "pmull", "sha1", "sha2", "crc", "lse", "fp16", "rdm", "rcpc", "dotprod"
+}; // Neoverse N1（armv8.2，Graviton 2 这一代）
 const arm_m1 = arm_n1 ++ [_][]const u8{ "sha3", "jscvt", "fcma" }; // Apple M1
 const arm_n2 = arm_n1 ++ [_][]const u8{ "sha3", "sve", "sve2", "bf16", "i8mm" }; // Neoverse N2（armv9）
 // riscv64：RV64GC（Linux 的发行版的基线；向量扩展 V 不算进去）
@@ -527,7 +555,9 @@ const rv64gc = [_][]const u8{ "64bit", "m", "a", "f", "d", "c", "zicsr", "zifenc
 // loongarch64：LA64 的基线（向量扩展 LSX / LASX 不算进去）
 const la64 = [_][]const u8{ "64bit", "f", "d", "ual" };
 // powerpc64le：POWER8（ppc64le 的发行版的基线）
-const pwr8 = [_][]const u8{ "64bit", "altivec", "vsx", "power8-vector", "power8-altivec", "crypto", "direct-move", "htm", "quadword-atomics" };
+const pwr8 = [_][]const u8{
+    "64bit", "altivec", "vsx", "power8-vector", "power8-altivec", "crypto", "direct-move", "htm", "quadword-atomics"
+};
 // i686：pentium4（SSE2）
 const pentium4 = [_][]const u8{ "cmov", "cx8", "fxsr", "mmx", "sse", "sse2", "x87" };
 // spirv：没有 CPU 档
@@ -542,9 +572,15 @@ const cortex_m33 = cortex_m3 ++ [_][]const u8{ "v8m", "dsp", "fp-armv8" };
 // mips64el：MIPS64 第二版（Debian 的基线）
 const mips64r2 = [_][]const u8{"mips64r2"};
 // wasm32：LLVM 的 generic 带的，再加 simd128（features 里写的）
-const wasm_generic = [_][]const u8{ "bulk-memory", "sign-ext", "mutable-globals", "nontrapping-fptoint", "multivalue", "reference-types", "simd128" };
+const wasm_generic = [_][]const u8{
+    "bulk-memory", "sign-ext", "mutable-globals", "nontrapping-fptoint", "multivalue", "reference-types", "simd128"
+};
 // s390x：z13（z196、zEC12 的那些加上向量扩展）
-const z13 = [_][]const u8{ "distinct-ops", "fp-extension", "high-word", "interlocked-access1", "load-store-on-cond", "population-count", "load-and-trap", "miscellaneous-extensions", "transactional-execution", "load-store-on-cond-2", "load-and-zero-rightmost-byte", "vector" };
+const z13 = [_][]const u8{
+    "distinct-ops", "fp-extension", "high-word", "interlocked-access1", "load-store-on-cond", "population-count",
+    "load-and-trap", "miscellaneous-extensions", "transactional-execution", "load-store-on-cond-2",
+    "load-and-zero-rightmost-byte", "vector"
+};
 
 // 目标的默认档（不写 --cpu 时）
 pub fn default_cpu(t: Target) Cpu {
@@ -557,53 +593,98 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
     const name = if (name0.len == 0) span_z(t.cpu()) else name0;
     switch (t.arch) {
         .x86_64 => {
-            if (name == "x86-64") return .{ .name = "x86-64", .flag = "-march=x86-64", .features = &x86_v1, .vector_bits = 128 };
-            if (name == "x86-64-v2") return .{ .name = "x86-64-v2", .flag = "-march=x86-64-v2", .features = &x86_v2, .vector_bits = 128 };
-            if (name == "x86-64-v3") return .{ .name = "x86-64-v3", .flag = "-march=x86-64-v3", .features = &x86_v3, .vector_bits = 256 };
-            if (name == "x86-64-v4") return .{ .name = "x86-64-v4", .flag = "-march=x86-64-v4", .features = &x86_v4, .vector_bits = 512 };
+            if (name == "x86-64")
+                return .{ .name = "x86-64", .flag = "-march=x86-64", .features = &x86_v1, .vector_bits = 128 };
+            if (name == "x86-64-v2")
+                return .{ .name = "x86-64-v2", .flag = "-march=x86-64-v2", .features = &x86_v2, .vector_bits = 128 };
+            if (name == "x86-64-v3")
+                return .{ .name = "x86-64-v3", .flag = "-march=x86-64-v3", .features = &x86_v3, .vector_bits = 256 };
+            if (name == "x86-64-v4")
+                return .{ .name = "x86-64-v4", .flag = "-march=x86-64-v4", .features = &x86_v4, .vector_bits = 512 };
             return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &x86_v1, .vector_bits = 128 };
         },
         .aarch64 => {
-            if (name == "generic" or name == "armv8-a") return .{ .name = "generic", .flag = "-march=armv8-a", .features = &arm_v8, .vector_bits = 128 };
-            if (name == "neoverse-n1") return .{ .name = "neoverse-n1", .flag = "-mcpu=neoverse-n1", .features = &arm_n1, .vector_bits = 128 };
-            if (name == "apple-m1") return .{ .name = "apple-m1", .flag = "-mcpu=apple-m1", .features = &arm_m1, .vector_bits = 128 };
-            if (name == "neoverse-n2") return .{ .name = "neoverse-n2", .flag = "-mcpu=neoverse-n2", .features = &arm_n2, .vector_bits = 128 };
+            if (name == "generic" or name == "armv8-a")
+                return .{ .name = "generic", .flag = "-march=armv8-a", .features = &arm_v8, .vector_bits = 128 };
+            if (name == "neoverse-n1")
+                return .{ .name = "neoverse-n1", .flag = "-mcpu=neoverse-n1", .features = &arm_n1, .vector_bits = 128 };
+            if (name == "apple-m1")
+                return .{ .name = "apple-m1", .flag = "-mcpu=apple-m1", .features = &arm_m1, .vector_bits = 128 };
+            if (name == "neoverse-n2")
+                return .{ .name = "neoverse-n2", .flag = "-mcpu=neoverse-n2", .features = &arm_n2, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &arm_v8, .vector_bits = 128 };
         },
         .riscv64 => {
-            if (name == "generic-rv64" or name == "rv64gc") return .{ .name = "generic-rv64", .flag = "-march=rv64gc", .features = &rv64gc, .vector_bits = 128 };
+            if (name == "generic-rv64" or name == "rv64gc")
+                return .{ .name = "generic-rv64", .flag = "-march=rv64gc", .features = &rv64gc, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &rv64gc, .vector_bits = 128 };
         },
         .loongarch64 => {
-            if (name == "loongarch64") return .{ .name = "loongarch64", .flag = "-march=loongarch64", .features = &la64, .vector_bits = 128 };
+            if (name == "loongarch64")
+                return .{ .name = "loongarch64", .flag = "-march=loongarch64", .features = &la64, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &la64, .vector_bits = 128 };
         },
         .powerpc64le => {
-            if (name == "pwr8" or name == "power8") return .{ .name = "pwr8", .flag = "-mcpu=power8", .features = &pwr8, .vector_bits = 128 };
+            if (name == "pwr8" or name == "power8")
+                return .{ .name = "pwr8", .flag = "-mcpu=power8", .features = &pwr8, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &pwr8, .vector_bits = 128 };
         },
         .s390x => {
-            if (name == "z13" or name == "arch11") return .{ .name = "z13", .flag = "-march=z13", .features = &z13, .vector_bits = 128 };
+            if (name == "z13" or name == "arch11")
+                return .{ .name = "z13", .flag = "-march=z13", .features = &z13, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &z13, .vector_bits = 128 };
         },
         .mips64el => {
-            if (name == "mips64r2") return .{ .name = "mips64r2", .flag = "-march=mips64r2", .features = &mips64r2, .vector_bits = 64 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &mips64r2, .vector_bits = 64 };
+            if (name == "mips64r2")
+                return .{ .name = "mips64r2", .flag = "-march=mips64r2", .features = &mips64r2, .vector_bits = 64 };
+            return .{
+                .name = dupe_z(name),
+                .flag = flag_of("-march=", name),
+                .features = &mips64r2,
+                .vector_bits = 64
+            };
         },
         .i686 => {
-            if (name == "pentium4") return .{ .name = "pentium4", .flag = "-march=pentium4", .features = &pentium4, .vector_bits = 128 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &pentium4, .vector_bits = 128 };
+            if (name == "pentium4")
+                return .{ .name = "pentium4", .flag = "-march=pentium4", .features = &pentium4, .vector_bits = 128 };
+            return .{
+                .name = dupe_z(name),
+                .flag = flag_of("-march=", name),
+                .features = &pentium4,
+                .vector_bits = 128
+            };
         },
         .wasm32, .wasm64 => return .{ .name = "generic", .flag = "", .features = &wasm_generic, .vector_bits = 128 }, // simd128
         .spirv => return .{ .name = "", .flag = "", .features = &spirv_none, .vector_bits = 128 },
         .amdgcn => return .{ .name = dupe_z(name), .flag = "", .features = &spirv_none, .vector_bits = 128 }, // gfx 号：LLVM 认的 AMD GPU（gfx1201、gfx1100、gfx90a……） // GPU：向量到 4 个 32 位
         // Cortex-M：没有向量寄存器（M4 的 DSP 是 32 位寄存器里的 SIMD，M55 的 Helium 以后再说）
-        .thumbv6m => return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &cortex_m0, .vector_bits = 32 },
-        .thumbv7m => return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &cortex_m3, .vector_bits = 32 },
-        .thumbv7em => return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &cortex_m4, .vector_bits = 32 },
-        .thumbv8m => return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &cortex_m33, .vector_bits = 32 },
+        .thumbv6m => return .{
+            .name = dupe_z(name),
+            .flag = flag_of("-mcpu=", name),
+            .features = &cortex_m0,
+            .vector_bits = 32
+        },
+        .thumbv7m => return .{
+            .name = dupe_z(name),
+            .flag = flag_of("-mcpu=", name),
+            .features = &cortex_m3,
+            .vector_bits = 32
+        },
+        .thumbv7em => return .{
+            .name = dupe_z(name),
+            .flag = flag_of("-mcpu=", name),
+            .features = &cortex_m4,
+            .vector_bits = 32
+        },
+        .thumbv8m => return .{
+            .name = dupe_z(name),
+            .flag = flag_of("-mcpu=", name),
+            .features = &cortex_m33,
+            .vector_bits = 32
+        },
         .armv7 => { // 没有 NEON：向量拆成 VFP 的标量算（#lanes 按 64 位的 D 寄存器）
-            if (name == "generic" or name == "armv7-a") return .{ .name = "generic", .flag = "-mfpu=vfpv3-d16", .features = &armv7a, .vector_bits = 64 };
+            if (name == "generic" or name == "armv7-a")
+                return .{ .name = "generic", .flag = "-mfpu=vfpv3-d16", .features = &armv7a, .vector_bits = 64 };
             return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &armv7a, .vector_bits = 64 };
         },
     }
@@ -620,8 +701,15 @@ pub fn host_cpu(t: Target, llvm_name: []const u8, llvm_features: []const u8) Cpu
         const n = renamed(f[1..]);
         if (!feats.items.contains(n)) feats.push(mem.dupe(heap.gpa(), u8, n));
     }
-    const wide: u32 = if (t.arch == .x86_64 and feats.items.contains("avx512f")) 512 else if (t.arch == .x86_64 and feats.items.contains("avx2")) 256 else 128;
-    return .{ .name = base.name, .flag = if (t.arch == .x86_64) "-march=native" else "-mcpu=native", .features = feats.to_owned_slice(), .vector_bits = wide };
+    const wide: u32 = if (t.arch == .x86_64 and feats.items.contains("avx512f")) 512
+        else if (t.arch == .x86_64 and feats.items.contains("avx2")) 256
+        else 128;
+    return .{
+        .name = base.name,
+        .flag = if (t.arch == .x86_64) "-march=native" else "-mcpu=native",
+        .features = feats.to_owned_slice(),
+        .vector_bits = wide
+    };
 }
 
 // LLVM 的特性名和 #cpu_supports 的叫法不同的几个
@@ -645,7 +733,18 @@ fn span_z(p: [*:0]const u8) []const u8 {
 }
 
 // 编译器自己跑的平台：不写 --target 时的目标
-pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else if (builtin.arch == "loongarch64") .loongarch64 else if (builtin.arch == "powerpc64le") .powerpc64le else if (builtin.arch == "s390x") .s390x else if (builtin.arch == "mips64el") .mips64el else if (builtin.arch == "i686") .i686 else if (builtin.arch == "armv7") .armv7 else .x86_64, .os = if (builtin.os == .windows) .windows else if (builtin.os == .macos) .macos else .linux };
+pub const host = Target{
+    .arch = if (builtin.arch == "aarch64") .aarch64
+        else if (builtin.arch == "riscv64") .riscv64
+        else if (builtin.arch == "loongarch64") .loongarch64
+        else if (builtin.arch == "powerpc64le") .powerpc64le
+        else if (builtin.arch == "s390x") .s390x
+        else if (builtin.arch == "mips64el") .mips64el
+        else if (builtin.arch == "i686") .i686
+        else if (builtin.arch == "armv7") .armv7
+        else .x86_64,
+    .os = if (builtin.os == .windows) .windows else if (builtin.os == .macos) .macos else .linux
+};
 
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
@@ -659,23 +758,47 @@ pub fn parse(s: []const u8) ?Target {
         if (a == "aarch64" or a == "arm64") return .{ .arch = .aarch64, .os = .android };
         return null;
     }
-    if (s == "wasm32-wasi" or s.starts_with("wasm32-wasip1") or s == "wasm32-unknown-wasi") return .{ .arch = .wasm32, .os = .wasi }; // WebAssembly + WASI
+    if (s == "wasm32-wasi" or s.starts_with("wasm32-wasip1") or s == "wasm32-unknown-wasi")
+        return .{ .arch = .wasm32, .os = .wasi }; // WebAssembly + WASI
     if (s == "wasm64-unknown-unknown") return .{ .arch = .wasm64, .os = .none }; // 同 Rust 的写法
     if (s == "spirv-vulkan" or s.starts_with("spirv-unknown-vulkan")) return .{ .arch = .spirv, .os = .vulkan };
     if (s == "wgsl-webgpu" or s == "wgsl") return .{ .arch = .spirv, .os = .webgpu }; // WebGPU 的 WGSL（文本，自己从 HIR 出；arch 借 spirv 的“GPU 的逻辑寻址”那一支，不经 LLVM）
     if (s == "amdgcn-amdhsa" or s.starts_with("amdgcn-amd-amdhsa")) return .{ .arch = .amdgcn, .os = .amdhsa }; // AMD 的 GPU // GPU 的计算核（syntax.md 第 19.2 节）
     if (s.index_of("-none") != null) { // 裸机（syntax.md 第 19.3 节）：thumbv7em-none-eabihf / thumbv7em-none
         const a = s[0 .. s.index_of("-") ?? s.len];
-        const arch: Arch = if (a == "thumbv6m") .thumbv6m else if (a == "thumbv7m") .thumbv7m else if (a == "thumbv7em") .thumbv7em else if (a == "thumbv8m.main") .thumbv8m else if (a == "wasm64") .wasm64 else return null;
+        const arch: Arch = if (a == "thumbv6m") .thumbv6m
+            else if (a == "thumbv7m") .thumbv7m
+            else if (a == "thumbv7em") .thumbv7em
+            else if (a == "thumbv8m.main") .thumbv8m
+            else if (a == "wasm64") .wasm64
+            else return null;
         return .{ .arch, .os = .none };
     }
     var parts = s.split("-");
     const first = parts.next() ?? return null;
-    const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else if (first == "s390x") .s390x else if (first == "mips64el" or first == "mips64le") .mips64el else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686 else if (first == "armv7" or first == "armv7l" or first == "armv7a" or first == "armhf" or first == "arm") .armv7 else return null;
+    const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64
+        else if (first == "aarch64" or first == "arm64") .aarch64
+        else if (first == "riscv64") .riscv64
+        else if (first == "loongarch64") .loongarch64
+        else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le
+        else if (first == "s390x") .s390x
+        else if (first == "mips64el" or first == "mips64le") .mips64el
+        else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686
+        else if (first == "armv7"
+            or first == "armv7l"
+            or first == "armv7a"
+            or first == "armhf"
+            or first == "arm") .armv7
+        else return null;
     while (parts.next()) |p| {
         if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686、armv7 只做 Linux（32 位的 Windows 不做）
         if (p == "windows") return .{ .arch, .os = .windows };
-        if (p == "linux") return .{ .arch, .os = .linux, .libc = if (s.ends_with("-musl") or (arch == .armv7 and s.ends_with("-musleabihf"))) .musl else .gnu }; // x86_64-linux-musl、x86_64-alpine-linux-musl
+        if (p == "linux")
+            return .{
+                .arch,
+                .os = .linux,
+                .libc = if (s.ends_with("-musl") or (arch == .armv7 and s.ends_with("-musleabihf"))) .musl else .gnu
+            }; // x86_64-linux-musl、x86_64-alpine-linux-musl
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };
     }
     return null;
@@ -685,28 +808,44 @@ test "平台：--target 的写法" {
     try #expect(parse("x86_64-w64-windows-gnu").!.eql(.{ .arch = .x86_64, .os = .windows }));
     try #expect(parse("aarch64-linux-gnu").!.eql(.{ .arch = .aarch64, .os = .linux }));
     try #expect(parse("arm64-linux").!.eql(.{ .arch = .aarch64, .os = .linux }));
-    try #expect(parse("amdgcn-amdhsa").!.is_gpu() and parse("amdgcn-amd-amdhsa").!.name() == "amdgcn-amdhsa" and span_z(parse("amdgcn-amdhsa").!.cpu()) == "gfx1201");
-    try #expect(parse("wasm32-wasi").!.name() == "wasm32-wasi" and parse("wasm32-wasip1").!.os == .wasi and span_z(parse("wasm32-wasi").!.triple()) == "wasm32-wasip1");
-    try #expect(parse("wasm64-none").!.is_bare() and parse("wasm64-unknown-unknown").!.name() == "wasm64-none" and parse("wasm64-none").!.bare_runtime() == "wasm" and parse("wasm64-none").!.layout().ptr == 8);
+    try #expect(parse("amdgcn-amdhsa").!.is_gpu()
+        and parse("amdgcn-amd-amdhsa").!.name() == "amdgcn-amdhsa"
+        and span_z(parse("amdgcn-amdhsa").!.cpu()) == "gfx1201");
+    try #expect(parse("wasm32-wasi").!.name() == "wasm32-wasi"
+        and parse("wasm32-wasip1").!.os == .wasi
+        and span_z(parse("wasm32-wasi").!.triple()) == "wasm32-wasip1");
+    try #expect(parse("wasm64-none").!.is_bare()
+        and parse("wasm64-unknown-unknown").!.name() == "wasm64-none"
+        and parse("wasm64-none").!.bare_runtime() == "wasm"
+        and parse("wasm64-none").!.layout().ptr == 8);
     try #expect(parse("x86_64-linux").!.name() == "x86_64-linux");
-    try #expect(parse("x86_64-linux-musl").!.name() == "x86_64-linux-musl" and parse("aarch64-alpine-linux-musl").!.is_musl() and !parse("x86_64-linux-gnu").!.is_musl());
+    try #expect(parse("x86_64-linux-musl").!.name() == "x86_64-linux-musl"
+        and parse("aarch64-alpine-linux-musl").!.is_musl()
+        and !parse("x86_64-linux-gnu").!.is_musl());
     try #expect(!parse("x86_64-linux-musl").!.eql(.{ .arch = .x86_64, .os = .linux }));
     var names = known.split(", "); // 列出来的都认得、名字照原样回来
     while (names.next()) |n| (try #expect(parse(n).!.name() == n));
     try #expect(parse("riscv64-linux-gnu").!.eql(.{ .arch = .riscv64, .os = .linux }));
     try #expect(parse("riscv64-windows") == null); // riscv64 只做 Linux
     try #expect(parse("loongarch64-linux-gnu").!.name() == "loongarch64-linux");
-    try #expect(parse("ppc64el-linux").!.name() == "powerpc64le-linux" and parse("powerpc64le-linux-gnu").!.arch == .powerpc64le);
-    try #expect(parse("s390x-linux-gnu").!.name() == "s390x-linux" and parse("s390x-linux").!.big_endian() and parse("s390x-windows") == null);
-    try #expect(parse("mips64el-linux-gnuabi64").!.name() == "mips64el-linux" and !parse("mips64el-linux").!.musttail());
+    try #expect(parse("ppc64el-linux").!.name() == "powerpc64le-linux"
+        and parse("powerpc64le-linux-gnu").!.arch == .powerpc64le);
+    try #expect(parse("s390x-linux-gnu").!.name() == "s390x-linux"
+        and parse("s390x-linux").!.big_endian()
+        and parse("s390x-windows") == null);
+    try #expect(parse("mips64el-linux-gnuabi64").!.name() == "mips64el-linux"
+        and !parse("mips64el-linux").!.musttail());
     try #expect(parse("x86_64-apple-darwin").!.eql(.{ .arch = .x86_64, .os = .macos }));
     try #expect(parse("arm64-apple-macosx13.0").!.name() == "aarch64-macos");
     try #expect(parse("x86_64-freebsd") == null);
-    try #expect(parse("spirv-vulkan").!.is_gpu() and parse("spirv-unknown-vulkan1.3-compute").!.name() == "spirv-vulkan");
+    try #expect(parse("spirv-vulkan").!.is_gpu()
+        and parse("spirv-unknown-vulkan1.3-compute").!.name() == "spirv-vulkan");
     try #expect(parse("aarch64-linux-android28").!.eql(.{ .arch = .aarch64, .os = .android }));
     try #expect(parse("x86_64-android").!.name() == "x86_64-android");
-    try #expect(parse("thumbv7em-none-eabihf").!.eql(.{ .arch = .thumbv7em, .os = .none }) and parse("thumbv7em-none").!.is_bare());
-    try #expect(c.span(parse("thumbv8m.main-none").!.triple()) == "thumbv8m.main-none-eabihf" and !parse("thumbv6m-none-eabi").!.hard_float());
+    try #expect(parse("thumbv7em-none-eabihf").!.eql(.{ .arch = .thumbv7em, .os = .none })
+        and parse("thumbv7em-none").!.is_bare());
+    try #expect(c.span(parse("thumbv8m.main-none").!.triple()) == "thumbv8m.main-none-eabihf"
+        and !parse("thumbv6m-none-eabi").!.hard_float());
     try #expect(parse("thumbv7em-linux") == null and parse("armv7-none") == null);
     try #expect(parse(host.name()).!.eql(host));
 }

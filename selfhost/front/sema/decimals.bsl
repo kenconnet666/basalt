@@ -49,7 +49,13 @@ pub fn land_decimal(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr
         fives += 1;
     }
     if (!(d == 1)) {
-        b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant isn't exact in {tname(b, to)} (it has no finite decimal form; convert with 'as' to round)"));
+        b.x.c.err(
+            "S007", e.span,
+            fmt.alloc_print(
+                b.al(),
+                $"the constant isn't exact in {tname(b, to)} (it has no finite decimal form; convert with 'as' to round)"
+            )
+        );
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     const scale = #max(twos, fives);
@@ -57,7 +63,13 @@ pub fn land_decimal(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr
     const coef = r.num.abs() * ten ** scale / r.den;
     const max = (math.IntBig.init(a, 1 as i64) << k.coef_bits()) - 1;
     if (scale > 127 or coef > max) {
-        b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit exactly in {tname(b, to)} (at most {max.digits(10, false).len - 1} significant digits and 127 decimal places)"));
+        b.x.c.err(
+            "S007", e.span,
+            fmt.alloc_print(
+                b.al(),
+                $"the constant doesn't fit exactly in {tname(b, to)} (at most {max.digits(10, false).len - 1} significant digits and 127 decimal places)"
+            )
+        );
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     // 位模式：系数 | 小数位数 << (N - 8) | 符号 << (N - 1)；HIR 的整数按 512 位有符号存（u512 的上半部分回绕）
@@ -84,7 +96,8 @@ pub fn to_decimal(b: *Body, e: *hir.Expr, to: *Type) ?*hir.Expr {
         if (e.data != .int and e.data != .rat) return null;
         return land_decimal(b, e, to, rat_of(b, e));
     }
-    if (from.is_decimal() and from.data.decimal.bits() < k.bits()) return decimal_call(b, "resize", &.{to}, &.{e}, e.span);
+    if (from.is_decimal() and from.data.decimal.bits() < k.bits())
+        return decimal_call(b, "resize", &.{to}, &.{e}, e.span);
     if (from.is_int() and int_fits(from, k)) return decimal_call(b, "from_int", &.{to}, &.{e}, e.span);
     return null;
 }
@@ -99,7 +112,8 @@ pub fn decimal_cast(b: *Body, e: *hir.Expr, to: *Type, span: ast.Span) *hir.Expr
         if (from.is_decimal()) return decimal_call(b, "resize", &.{to}, &.{e}, at);
         if (from.is_int()) return decimal_call(b, "from_int", &.{to}, &.{e}, at);
         if (from.is_float()) { // 经 f64（f80 / f128 先舍入成 f64）
-            const f = if (from == tt.f64_t()) e else mk_at(b, tt.f64_t(), at, .{ .cast = .{ .kind = .float_resize, .value = e } });
+            const f = if (from == tt.f64_t()) e
+                else mk_at(b, tt.f64_t(), at, .{ .cast = .{ .kind = .float_resize, .value = e } });
             return decimal_call(b, "from_f64", &.{to}, &.{f}, at);
         }
     } else if (from.is_decimal()) {
@@ -119,12 +133,17 @@ pub fn decimal_cast(b: *Body, e: *hir.Expr, to: *Type, span: ast.Span) *hir.Expr
 pub fn decimal_pair(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?[2]*hir.Expr {
     const tx = x.ty;
     const ty = y.ty;
-    const t = if (tx.is_decimal() and ty.is_decimal()) (if (tx.data.decimal.bits() >= ty.data.decimal.bits()) tx else ty) else if (tx.is_decimal()) tx else ty;
+    const t = if (tx.is_decimal() and ty.is_decimal()) (if (tx.data.decimal.bits() >= ty.data.decimal.bits()) tx
+        else ty)
+        else if (tx.is_decimal()) tx
+        else ty;
     const xs: ?*hir.Expr = if (x.ty == t) x else to_decimal(b, x, t);
     const ys: ?*hir.Expr = if (y.ty == t) y else to_decimal(b, y, t);
     if (xs == null or ys == null) {
         const other = if (xs == null) tx else ty;
-        const hint = if (other.is_float()) " (convert with 'as': floats and decimals don't mix)" else if (other.is_int()) " (convert with 'as': not every value of it fits)" else "";
+        const hint = if (other.is_float()) " (convert with 'as': floats and decimals don't mix)"
+            else if (other.is_int()) " (convert with 'as': not every value of it fits)"
+            else "";
         rep(b, "S008", span, $"{tname(b, tx)} and {tname(b, ty)} don't mix{hint}");
         return null;
     }
@@ -132,7 +151,9 @@ pub fn decimal_pair(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?[2]*h
     return .{ xs, ys };
 }
 
-pub fn decimal_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
+pub fn decimal_binary(
+    b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span
+) *hir.Expr {
     const name: []const u8 = switch (op) {
         .add => "add",
         .sub => "sub",
@@ -148,7 +169,9 @@ pub fn decimal_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span:
     return decimal_call(b, name, &.{}, &.{ xy[0], xy[1] }, b.at(span));
 }
 
-pub fn decimal_compare(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
+pub fn decimal_compare(
+    b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span
+) *hir.Expr {
     const xy = decimal_pair(b, x, y, op_span) ?? return error_expr(b, span);
     const order = decimal_call(b, "cmp", &.{}, &.{ xy[0], xy[1] }, b.at(span)); // -1 / 0 / 1，按值比（2.50 == 2.5）
     const zero = mk(b, b.tt().int_t(32, true, false), span, .{ .int = 0 });

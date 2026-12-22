@@ -116,8 +116,26 @@ pub const Lock = struct {
 
 // ELF 的程序头：64 位的和 32 位的字段次序不一样（flags 的位置）
 pub const Phdr = if (#size_of(usize) == 4) Phdr32 else Phdr64;
-const Phdr64 = struct { kind: u32, flags: u32, offset: u64, vaddr: u64, paddr: u64, filesz: u64, memsz: u64, alignment: u64 };
-const Phdr32 = struct { kind: u32, offset: u32, vaddr: u32, paddr: u32, filesz: u32, memsz: u32, flags: u32, alignment: u32 };
+const Phdr64 = struct {
+    kind: u32,
+    flags: u32,
+    offset: u64,
+    vaddr: u64,
+    paddr: u64,
+    filesz: u64,
+    memsz: u64,
+    alignment: u64
+};
+const Phdr32 = struct {
+    kind: u32,
+    offset: u32,
+    vaddr: u32,
+    paddr: u32,
+    filesz: u32,
+    memsz: u32,
+    flags: u32,
+    alignment: u32
+};
 pub const pt_tls: u32 = 7;
 pub const pt_phdr: u32 = 6;
 pub const pt_gnu_eh_frame: u32 = 0x6474e550;

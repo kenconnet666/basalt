@@ -246,7 +246,9 @@ const ChunkState = struct {
     }
 
     fn compress_block(self: *ChunkState, b: [*]const u8) void {
-        self.cv = first8(compress(self.cv, load_words(16, b), self.counter, block_len as u32, self.flags | self.start_flag()));
+        self.cv = first8(compress(
+            self.cv, load_words(16, b), self.counter, block_len as u32, self.flags | self.start_flag()
+        ));
         self.blocks_done += 1;
     }
 

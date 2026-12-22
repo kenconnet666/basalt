@@ -39,7 +39,9 @@ pub fn binary(a: mem.Allocator, dir0: []const u8, tool: []const u8) ?Tool {
     const dir = io.path.normalize(a, dir0).!;
     const name = if (builtin.os == .windows) llvm_windows else if (builtin.os == .macos) llvm_macos else llvm_linux;
     // 编译器旁边的、BASALT_TOOLCHAIN_DIR、用户的数据目录里的（tools/toolchain/toolchain.ps1 / .sh 装的地方）
-    var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain"), process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
+    var bases: [3]?[]const u8 = .{
+        fmt.alloc_print(a, $"{dir}/../toolchain"), process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null
+    };
     if (io.path.app_dir(a, .data, "basalt")) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain");
     for b in bases {
         const base = b ?? continue;
@@ -94,7 +96,11 @@ pub fn runtime_dir(a: mem.Allocator, start: []const u8, marker: []const u8) ?[]c
 pub fn lldb(a: mem.Allocator, dir: []const u8, dap: bool) ?[]const u8 {
     const name = if (dap) "lldb-dap" else "lldb";
     if (builtin.os == .macos) {
-        if (process.run(io.blocking(), a, .{ .argv = &.{ "xcrun", "-f", name }, .stdout = .pipe, .stderr = .pipe })) |res| {
+        if (process.run(io.blocking(), a, .{
+            .argv = &.{ "xcrun", "-f", name },
+            .stdout = .pipe,
+            .stderr = .pipe
+        })) |res| {
             if (res.code == 0 and res.stdout.trim().len != 0) return res.stdout.trim();
         } else |_| {}
     }
@@ -110,7 +116,13 @@ var sdk_path: ?[]const u8 = null;
 // 编译器内建的函数和展开器（musl 不带 libgcc：我们的 LLVM 的 compiler-rt、libunwind，官方包只有 x86_64 的；别的架构用 sysroot 里 gcc 的 libgcc.a、libgcc_eh.a）。
 // BASALT_MUSL_SYSROOT（Alpine 的根目录那样：usr/include、usr/lib）优先；没有时用 Debian / Ubuntu 的 musl-dev（/usr/include/<架构>-linux-musl、
 // /usr/lib/<架构>-linux-musl，只有本机的架构）。找不到 libc.a 时是 null（驱动报错）
-pub const Musl = struct { include: []const u8, lib: []const u8, clang_include: []const u8, builtins: ?[]const u8, unwind: ?[]const u8 };
+pub const Musl = struct {
+    include: []const u8,
+    lib: []const u8,
+    clang_include: []const u8,
+    builtins: ?[]const u8,
+    unwind: ?[]const u8
+};
 
 pub fn musl(g: mem.Allocator, t: platform.Target, clang: []const u8) ?Musl {
     var blk = io.blocking();
@@ -163,7 +175,11 @@ pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
             return v;
         }
     }
-    var res = process.run(io.blocking(), g, .{ .argv = &.{ "xcrun", "--show-sdk-path" }, .stdout = .pipe, .stderr = .pipe }) catch return null;
+    var res = process.run(io.blocking(), g, .{
+        .argv = &.{ "xcrun", "--show-sdk-path" },
+        .stdout = .pipe,
+        .stderr = .pipe
+    }) catch return null;
     defer res.deinit(g);
     if (res.code != 0) return null;
     const p = mem.dupe(g, u8, res.stdout.trim());
@@ -217,7 +233,9 @@ test "工具链的版本：和 std/core/package.jsonc 的一样；比大小按�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const core = io.path.join(al, io.path.parent(io.path.parent(io.path.parent(#src().file))), "std/core/package.jsonc"); // selfhost/platform/ 往上两层
+    const core = io.path.join(
+        al, io.path.parent(io.path.parent(io.path.parent(#src().file))), "std/core/package.jsonc"
+    ); // selfhost/platform/ 往上两层
     const text = try io.read_file(io.blocking(), al, core);
     try #expect(text.index_of(fmt.alloc_print(al, $"\"version\": \"{version}\"")) != null);
     try #expect(version_less("0.9", "0.10") and !version_less("0.10", "0.9"));

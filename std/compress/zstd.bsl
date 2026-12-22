@@ -227,15 +227,33 @@ fn fse_rle(t: *Fse, symbol: u8) void {
 }
 
 // 预设的分布（RFC 8878 第 3.1.1.3.2.2 节）
-const ll_default = [36]i16{ 4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1 };
-const ml_default = [53]i16{ 1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1 };
-const of_default = [29]i16{ 1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1 };
+const ll_default = [36]i16{
+    4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1
+};
+const ml_default = [53]i16{
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1
+};
+const of_default = [29]i16{
+    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1
+};
 
 // 长度码的基数和额外位数
-const ll_base = [36]u32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536 };
-const ll_bits = [36]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
-const ml_base = [53]u32{ 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539 };
-const ml_bits = [53]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+const ll_base = [36]u32{
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024,
+    2048, 4096, 8192, 16384, 32768, 65536
+};
+const ll_bits = [36]u8{
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+};
+const ml_base = [53]u32{
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+    34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539
+};
+const ml_bits = [53]u8{
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3,
+    3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+};
 
 // ---------------------------------------------------------------- 霍夫曼
 
@@ -670,7 +688,10 @@ pub const Decompressor = struct {
     }
 
     // 一张序列的表：0 预设、1 RLE、2 FSE、3 复用上一块的；返回读掉了几个字节
-    fn table(self: *Decompressor, t: *Fse, mode: u8, src: []const u8, defaults: []const i16, default_log: u32, max_symbol: u32, max_log: u32) !usize {
+    fn table(
+        self: *Decompressor, t: *Fse, mode: u8, src: []const u8, defaults: []const i16, default_log: u32,
+        max_symbol: u32, max_log: u32
+    ) !usize {
         switch (mode) {
             0 => {
                 try build_fse(t, defaults, default_log);
@@ -750,7 +771,8 @@ pub const Decompressor = struct {
                         self.reps = .{ offset, self.reps[0], self.reps[1] };
                     } else {
                         offset = self.reps[idx];
-                        if (idx == 1) self.reps = .{ offset, self.reps[0], self.reps[2] } else self.reps = .{ offset, self.reps[0], self.reps[1] };
+                        if (idx == 1) self.reps = .{ offset, self.reps[0], self.reps[2] }
+                        else self.reps = .{ offset, self.reps[0], self.reps[1] };
                     }
                 }
                 // 先拷字面量，再拷匹配
@@ -758,7 +780,8 @@ pub const Decompressor = struct {
                 copy_wild(out + op, lits.ptr + lit_pos, ll);
                 op += ll;
                 lit_pos += ll;
-                if (offset == 0 or offset > op - self.frame_start or offset > self.window or ml > end - op) return error.corrupt;
+                if (offset == 0 or offset > op - self.frame_start or offset > self.window or ml > end - op)
+                    return error.corrupt;
                 copy_match(out, op, offset, ml);
                 op += ml;
                 // 不是最后一个：更新三个状态（字面量长度、匹配长度、偏移的顺序）
@@ -879,8 +902,9 @@ test "zstd 解压：带校验的帧里每个字节改一位，不崩；解得出
     for i in [0..first) {
         bad.items[i] ^= (1 as u8) << ((i % 8) as u3);
         const out = decompress(a, bad.items) catch { bad.items[i] ^= (1 as u8) << ((i % 8) as u3); continue; };
-        #expect(out.len == f.len and hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); bad.items[i] ^= (1 as u8) << ((i % 8) as u3); bad.deinit();
-            return err; };
+        #expect(out.len == f.len and hash.crc32(out) == f.crc)
+            catch |err| { mem.free(a, out); bad.items[i] ^= (1 as u8) << ((i % 8) as u3); bad.deinit();
+                return err; };
         mem.free(a, out);
         bad.items[i] ^= (1 as u8) << ((i % 8) as u3);
     }

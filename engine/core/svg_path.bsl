@@ -74,7 +74,10 @@ const Tokens = struct {
 
     fn command(self: *Tokens) ?u8 {
         self.skip();
-        if (self.i < self.s.len and ascii.is_alpha(self.s[self.i]) and self.s[self.i] != 'e' and self.s[self.i] != 'E') {
+        if (self.i < self.s.len
+                and ascii.is_alpha(self.s[self.i])
+                and self.s[self.i] != 'e'
+                and self.s[self.i] != 'E') {
             self.i += 1;
             return self.s[self.i - 1];
         }
@@ -130,7 +133,10 @@ const Tokens = struct {
 };
 
 // SVG 圆弧（端点参数）→ 三次曲线（SVG 1.1 附录 F.6.5 / F.6.6）
-fn arc(a: mem.Allocator, out: *RawList(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, p1: Vec2d) void {
+fn arc(
+    a: mem.Allocator, out: *RawList(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool,
+    p1: Vec2d
+) void {
     var rx = #abs(rx_in);
     var ry = #abs(ry_in);
     if (rx == 0 or ry == 0 or p0 == p1) return out.push(a, line(p1));
@@ -244,7 +250,9 @@ fn rect(a: mem.Allocator, out: *RawList(Cmd), el: []const u8) void {
     rx = #min(rx, w / 2);
     ry = #min(ry, h / 2);
     if (rx == 0 or ry == 0) {
-        const square = [_]Cmd{ move(v2(x, y)), line(v2(x + w, y)), line(v2(x + w, y + h)), line(v2(x, y + h)), close() };
+        const square = [_]Cmd{
+            move(v2(x, y)), line(v2(x + w, y)), line(v2(x + w, y + h)), line(v2(x, y + h)), close()
+        };
         out.append_slice(a, square[0..]);
         return;
     }
@@ -318,7 +326,9 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *RawList(Cmd), problem: 
                 cur = p;
             },
             'Q', 'T' => {
-                const q = if (cmd & ~(0x20 as u8) == 'Q') (t.point(base) ?? return bad(problem, t.i)) else if (last_quad) |lq| cur * 2.0 - lq else cur;
+                const q = if (cmd & ~(0x20 as u8) == 'Q') (t.point(base) ?? return bad(problem, t.i))
+                    else if (last_quad) |lq| cur * 2.0 - lq
+                    else cur;
                 const p = t.point(base) ?? return bad(problem, t.i);
                 // 二次升三次：控制点各取 2/3
                 out.push(a, cubic(cur + (q - cur) * (2.0 / 3.0), p + (q - p) * (2.0 / 3.0), p));
@@ -368,7 +378,10 @@ pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *RawList(Cmd), probl
             const r = number_attr(el, "r") ?? 0;
             ellipse(a, out, number_attr(el, "cx") ?? 0, number_attr(el, "cy") ?? 0, r, r);
         } else if (tag == "ellipse") {
-            ellipse(a, out, number_attr(el, "cx") ?? 0, number_attr(el, "cy") ?? 0, number_attr(el, "rx") ?? 0, number_attr(el, "ry") ?? 0);
+            ellipse(
+                a, out, number_attr(el, "cx") ?? 0, number_attr(el, "cy") ?? 0, number_attr(el, "rx") ?? 0,
+                number_attr(el, "ry") ?? 0
+            );
         } else if (tag == "line") {
             out.push(a, move(v2(number_attr(el, "x1") ?? 0, number_attr(el, "y1") ?? 0)));
             out.push(a, line(v2(number_attr(el, "x2") ?? 0, number_attr(el, "y2") ?? 0)));

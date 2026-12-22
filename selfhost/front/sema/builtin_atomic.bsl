@@ -10,7 +10,10 @@ pub fn order_of(b: *Body, n: *ast.Node, builtin_name: []const u8) ?u8 {
     for field, i in #fields(Order), [0..) {
         if (field.name == nm) return i as u8;
     }
-    rep(b, "S002", n.span, $"a memory order is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst (known at compile time)");
+    rep(
+        b, "S002", n.span,
+        $"a memory order is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst (known at compile time)"
+    );
     return null;
 }
 
@@ -28,7 +31,10 @@ pub fn atomic_target(b: *Body, name: []const u8, n: *ast.Node, write: bool) ?*hi
     }
     const t = p.ty.data.pointer.elem;
     if (!hir.atomic_type(t)) {
-        rep(b, "S002", n.span, $"atomics take integers of 8 / 16 / 32 / 64 / 128 bits, bool, pointers, enums and floats, found {tname(b, t)}");
+        rep(
+            b, "S002", n.span,
+            $"atomics take integers of 8 / 16 / 32 / 64 / 128 bits, bool, pointers, enums and floats, found {tname(b, t)}"
+        );
         return null;
     }
     return p;
@@ -99,7 +105,9 @@ pub fn on_atomic_rmw(site: *const Site) *hir.Expr {
     }
     const k = op;
     if (k == null) {
-        rep(b, "S002", args[1].span, $"the operation is one of .xchg, .add, .sub, .and_, .or_, .xor, .nand, .min, .max");
+        rep(
+            b, "S002", args[1].span, $"the operation is one of .xchg, .add, .sub, .and_, .or_, .xor, .nand, .min, .max"
+        );
         return error_expr(b, s);
     }
     if (!hir.atomic_rmw_valid(k as hir.Rmw, t)) {
@@ -109,7 +117,12 @@ pub fn on_atomic_rmw(site: *const Site) *hir.Expr {
     const v = expr(b, args[2], t);
     if (is_err(v.ty)) return error_expr(b, s);
     const o = order_of(b, args[3], name) ?? return error_expr(b, s);
-    return intrinsic(b, t, s, .atomic_rmw, &.{ p, v, mk(b, b.tt().u8_t(), s, .{ .int = k }), mk(b, b.tt().u8_t(), s, .{ .int = o }) });
+    return intrinsic(b, t, s, .atomic_rmw, &.{
+        p,
+        v,
+        mk(b, b.tt().u8_t(), s, .{ .int = k }),
+        mk(b, b.tt().u8_t(), s, .{ .int = o })
+    });
 }
 
 pub fn on_atomic_cmpxchg(site: *const Site) *hir.Expr {
@@ -120,13 +133,22 @@ pub fn on_atomic_cmpxchg(site: *const Site) *hir.Expr {
     const tt = b.tt();
     const p = atomic_target(b, name, args[0], true) ?? return error_expr(b, s);
     const t = p.ty.data.pointer.elem;
-    if (t.is_float()) return bad_order(b, name, args[0], "compares bits: use an integer of the same size (#bit_cast) for floats");
+    if (t.is_float())
+        return bad_order(b, name, args[0], "compares bits: use an integer of the same size (#bit_cast) for floats");
     const e = expr(b, args[1], t);
     const nv = expr(b, args[2], t);
     if (is_err(e.ty) or is_err(nv.ty)) return error_expr(b, s);
     const o1 = order_of(b, args[3], name) ?? return error_expr(b, s);
     const o2 = order_of(b, args[4], name) ?? return error_expr(b, s);
-    if (o2 == 2 or o2 == 3) return bad_order(b, name, args[4], "failure order can't be .release or .acq_rel (a failed compare only loads)");
+    if (o2 == 2 or o2 == 3)
+        return bad_order(b, name, args[4], "failure order can't be .release or .acq_rel (a failed compare only loads)");
     const weak = mk(b, tt.bool_t, s, .{ .bool_ = name == "atomic_cmpxchg_weak" });
-    return intrinsic(b, tt.optional(t), s, .cmpxchg, &.{ p, e, nv, mk(b, b.tt().u8_t(), s, .{ .int = o1 }), mk(b, b.tt().u8_t(), s, .{ .int = o2 }), weak });
+    return intrinsic(b, tt.optional(t), s, .cmpxchg, &.{
+        p,
+        e,
+        nv,
+        mk(b, b.tt().u8_t(), s, .{ .int = o1 }),
+        mk(b, b.tt().u8_t(), s, .{ .int = o2 }),
+        weak
+    });
 }

@@ -12,7 +12,9 @@
 //! 常数和表在 quad_tables.bsl（tools/gen/libm_quad.py 生成）。浮点异常的标志不管。
 
 import builtin;
-import .quad_tables.{ln2, ln2_1, ln2_2, ln2_64_1, ln2_64_2, ln2_64_3, inv_ln2_64, inv_ln2, inv_ln10, lg2_1, lg2_2, pi, pi_2};
+import .quad_tables.{
+    ln2, ln2_1, ln2_2, ln2_64_1, ln2_64_2, ln2_64_3, inv_ln2_64, inv_ln2, inv_ln10, lg2_1, lg2_2, pi, pi_2
+};
 import .quad_tables.{exp_c, log_c, sin_c, cos_c, atan_c, exp2_tab, log_tab, atan_tab, two_over_pi};
 
 // ---------------------------------------------------------------- 导出
@@ -472,7 +474,11 @@ fn ieee_num(b: u128, fm: Format) Num {
     const fbias = fb >> 1;
     const f = ((b >> (fm.sb as u7)) as i32) & fb;
     const frac = b & (((1 as u128) << (fm.sb as u7)) - 1);
-    return .{ .neg = (b >> ((fm.sb + fm.eb) as u7)) & 1 != 0, .sig = if (f == 0) frac else frac | ((1 as u128) << (fm.sb as u7)), .exp = (if (f == 0) 1 else f) - fbias - (fm.sb as i32) };
+    return .{
+        .neg = (b >> ((fm.sb + fm.eb) as u7)) & 1 != 0,
+        .sig = if (f == 0) frac else frac | ((1 as u128) << (fm.sb as u7)),
+        .exp = (if (f == 0) 1 else f) - fbias - (fm.sb as i32)
+    };
 }
 
 fn ieee_pack(r: Rounded, fm: Format) u128 {
@@ -1165,9 +1171,15 @@ test "f128 的取整和特殊值" {
     try #expect(round128(2.5) == 3.0 and round128(-2.5) == -3.0 and round128(from(bits(0.5) - 1)) == 0.0); // 0.5 的前一个数
     try #expect(bits(floor128(-0.0)) == sign_mask and bits(ceil128(-0.5)) == sign_mask);
     try #expect(sqrt128(4.0) == 2.0 and is_nan(sqrt128(-1.0)) and sqrt128(inf()) == inf());
-    try #expect(exp128(0.0) == 1.0 and exp2_128(10.0) == 1024.0 and log2_128(1024.0) == 10.0 and log10_128(1000.0) == 3.0);
+    try #expect(exp128(0.0) == 1.0
+        and exp2_128(10.0) == 1024.0
+        and log2_128(1024.0) == 10.0
+        and log10_128(1000.0) == 3.0);
     try #expect(log128(1.0) == 0.0 and log128(0.0) == -inf() and is_nan(log128(-1.0)));
-    try #expect(pow128(2.0, 10.0) == 1024.0 and pow128(-2.0, 3.0) == -8.0 and is_nan(pow128(-8.0, 0.5)) and pow128(0.0, -1.0) == inf());
+    try #expect(pow128(2.0, 10.0) == 1024.0
+        and pow128(-2.0, 3.0) == -8.0
+        and is_nan(pow128(-8.0, 0.5))
+        and pow128(0.0, -1.0) == inf());
     try #expect(pow128(nan(), 0.0) == 1.0 and pow128(1.0, nan()) == 1.0 and pow128(-1.0, inf()) == 1.0);
     try #expect(sin128(0.0) == 0.0 and cos128(0.0) == 1.0 and is_nan(sin128(inf())));
     try #expect(atan2_128(0.0, -1.0) == pi[0] and atan2_128(1.0, 0.0) == pi_2[0] and atan128(inf()) == pi_2[0]);

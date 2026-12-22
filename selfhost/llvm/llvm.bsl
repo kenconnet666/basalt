@@ -682,7 +682,9 @@ pub const Api = struct {
     create_type_attribute: *fn (?*Context, u32, ?*Type) *Attribute,
     get_type_attribute_value: *fn (?*Attribute) *Type,
     create_constant_range_attribute: *fn (?*Context, u32, u32, ?[*]const u64, ?[*]const u64) *Attribute,
-    create_denormal_fp_env_attribute: *fn (?*Context, DenormalModeKind, DenormalModeKind, DenormalModeKind, DenormalModeKind) *Attribute,
+    create_denormal_fp_env_attribute: *fn (
+        ?*Context, DenormalModeKind, DenormalModeKind, DenormalModeKind, DenormalModeKind
+    ) *Attribute,
     create_string_attribute: *fn (?*Context, ?[*]const u8, u32, ?[*]const u8, u32) *Attribute,
     get_string_attribute_kind: *fn (?*Attribute, ?*u32) ?[*:0]const u8,
     get_string_attribute_value: *fn (?*Attribute, ?*u32) ?[*:0]const u8,
@@ -1138,9 +1140,17 @@ pub const Api = struct {
     build_cond_br: *fn (?*Builder, ?*Value, ?*BasicBlock, ?*BasicBlock) *Value,
     build_switch: *fn (?*Builder, ?*Value, ?*BasicBlock, u32) *Value,
     build_indirect_br: *fn (?*Builder, ?*Value, u32) *Value,
-    build_call_br: *fn (?*Builder, ?*Type, ?*Value, ?*BasicBlock, ?[*]?*BasicBlock, u32, ?[*]?*Value, u32, ?[*]?*OperandBundle, u32, ?[*:0]const u8) *Value,
-    build_invoke2: *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*:0]const u8) *Value,
-    build_invoke_with_operand_bundles: *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*]?*OperandBundle, u32, ?[*:0]const u8) *Value,
+    build_call_br: *fn (
+        ?*Builder, ?*Type, ?*Value, ?*BasicBlock, ?[*]?*BasicBlock, u32, ?[*]?*Value, u32, ?[*]?*OperandBundle, u32,
+        ?[*:0]const u8
+    ) *Value,
+    build_invoke2: *fn (
+        ?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*:0]const u8
+    ) *Value,
+    build_invoke_with_operand_bundles: *fn (
+        ?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*]?*OperandBundle, u32,
+        ?[*:0]const u8
+    ) *Value,
     build_unreachable: *fn (?*Builder) *Value,
     build_resume: *fn (?*Builder, ?*Value) *Value,
     build_landing_pad: *fn (?*Builder, ?*Type, ?*Value, u32, ?[*:0]const u8) *Value,
@@ -1257,7 +1267,9 @@ pub const Api = struct {
     build_f_cmp: *fn (?*Builder, RealPredicate, ?*Value, ?*Value, ?[*:0]const u8) *Value,
     build_phi: *fn (?*Builder, ?*Type, ?[*:0]const u8) *Value,
     build_call2: *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value,
-    build_call_with_operand_bundles: *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*]?*OperandBundle, u32, ?[*:0]const u8) *Value,
+    build_call_with_operand_bundles: *fn (
+        ?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*]?*OperandBundle, u32, ?[*:0]const u8
+    ) *Value,
     build_select: *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value,
     build_va_arg: *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value,
     build_extract_element: *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value,
@@ -1274,7 +1286,9 @@ pub const Api = struct {
     build_atomic_rmw: *fn (?*Builder, AtomicRmwBinOp, ?*Value, ?*Value, AtomicOrdering, i32) *Value,
     build_atomic_rmw_sync_scope: *fn (?*Builder, AtomicRmwBinOp, ?*Value, ?*Value, AtomicOrdering, u32) *Value,
     build_atomic_cmp_xchg: *fn (?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, i32) *Value,
-    build_atomic_cmp_xchg_sync_scope: *fn (?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, u32) *Value,
+    build_atomic_cmp_xchg_sync_scope: *fn (
+        ?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, u32
+    ) *Value,
     get_num_mask_elements: *fn (?*Value) u32,
     get_undef_mask_elem: *fn () i32,
     get_mask_value: *fn (?*Value, u32) i32,
@@ -1320,18 +1334,36 @@ pub const Api = struct {
     dispose_di_builder: *fn (?*DiBuilder) void,
     di_builder_finalize: *fn (?*DiBuilder) void,
     di_builder_finalize_subprogram: *fn (?*DiBuilder, ?*Metadata) void,
-    di_builder_create_compile_unit: *fn (?*DiBuilder, DwarfSourceLanguage, ?*Metadata, ?[*]const u8, usize, i32, ?[*]const u8, usize, u32, ?[*]const u8, usize, DwarfEmissionKind, u32, i32, i32, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata,
+    di_builder_create_compile_unit: *fn (
+        ?*DiBuilder, DwarfSourceLanguage, ?*Metadata, ?[*]const u8, usize, i32, ?[*]const u8, usize, u32, ?[*]const u8,
+        usize, DwarfEmissionKind, u32, i32, i32, ?[*]const u8, usize, ?[*]const u8, usize
+    ) *Metadata,
     di_builder_create_file: *fn (?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata,
-    di_builder_create_file_with_checksum: *fn (?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize, ChecksumKind, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata,
-    di_builder_create_module: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata,
+    di_builder_create_file_with_checksum: *fn (
+        ?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize, ChecksumKind, ?[*]const u8, usize, ?[*]const u8, usize
+    ) *Metadata,
+    di_builder_create_module: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?[*]const u8, usize, ?[*]const u8, usize
+    ) *Metadata,
     di_builder_create_name_space: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, i32) *Metadata,
-    di_builder_create_function: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, i32, u32, i32, i32) *Metadata,
+    di_builder_create_function: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, i32, u32,
+        i32, i32
+    ) *Metadata,
     di_builder_create_lexical_block: *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u32, u32) *Metadata,
     di_builder_create_lexical_block_file: *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u32) *Metadata,
-    di_builder_create_imported_module_from_namespace: *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32) *Metadata,
-    di_builder_create_imported_module_from_alias: *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32) *Metadata,
-    di_builder_create_imported_module_from_module: *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32) *Metadata,
-    di_builder_create_imported_declaration: *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]const u8, usize, ?[*]?*Metadata, u32) *Metadata,
+    di_builder_create_imported_module_from_namespace: *fn (
+        ?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32
+    ) *Metadata,
+    di_builder_create_imported_module_from_alias: *fn (
+        ?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32
+    ) *Metadata,
+    di_builder_create_imported_module_from_module: *fn (
+        ?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32
+    ) *Metadata,
+    di_builder_create_imported_declaration: *fn (
+        ?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]const u8, usize, ?[*]?*Metadata, u32
+    ) *Metadata,
     di_builder_create_debug_location: *fn (?*Context, u32, u32, ?*Metadata, ?*Metadata) *Metadata,
     di_location_get_line: *fn (?*Metadata) u32,
     di_location_get_column: *fn (?*Metadata) u32,
@@ -1343,37 +1375,76 @@ pub const Api = struct {
     di_file_get_source: *fn (?*Metadata, ?*u32) ?[*:0]const u8,
     di_builder_get_or_create_type_array: *fn (?*DiBuilder, ?[*]?*Metadata, usize) *Metadata,
     di_builder_create_subroutine_type: *fn (?*DiBuilder, ?*Metadata, ?[*]?*Metadata, u32, i32) *Metadata,
-    di_builder_create_macro: *fn (?*DiBuilder, ?*Metadata, u32, DwarfMacinfoRecordType, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata,
+    di_builder_create_macro: *fn (
+        ?*DiBuilder, ?*Metadata, u32, DwarfMacinfoRecordType, ?[*]const u8, usize, ?[*]const u8, usize
+    ) *Metadata,
     di_builder_create_temp_macro_file: *fn (?*DiBuilder, ?*Metadata, u32, ?*Metadata) *Metadata,
     di_builder_create_enumerator: *fn (?*DiBuilder, ?[*]const u8, usize, i64, i32) *Metadata,
-    di_builder_create_enumerator_of_arbitrary_precision: *fn (?*DiBuilder, ?[*]const u8, usize, u64, ?[*]const u64, i32) *Metadata,
-    di_builder_create_enumeration_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?[*]?*Metadata, u32, ?*Metadata) *Metadata,
-    di_builder_create_union_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?[*]?*Metadata, u32, u32, ?[*]const u8, usize) *Metadata,
+    di_builder_create_enumerator_of_arbitrary_precision: *fn (
+        ?*DiBuilder, ?[*]const u8, usize, u64, ?[*]const u64, i32
+    ) *Metadata,
+    di_builder_create_enumeration_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?[*]?*Metadata, u32, ?*Metadata
+    ) *Metadata,
+    di_builder_create_union_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?[*]?*Metadata, u32, u32,
+        ?[*]const u8, usize
+    ) *Metadata,
     di_builder_create_array_type: *fn (?*DiBuilder, u64, u32, ?*Metadata, ?[*]?*Metadata, u32) *Metadata,
-    di_builder_create_set_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?*Metadata) *Metadata,
-    di_builder_create_subrange_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, i32, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata) *Metadata,
-    di_builder_create_dynamic_array_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, ?*Metadata, ?[*]?*Metadata, u32, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata) *Metadata,
+    di_builder_create_set_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?*Metadata
+    ) *Metadata,
+    di_builder_create_subrange_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, i32, ?*Metadata, ?*Metadata,
+        ?*Metadata, ?*Metadata, ?*Metadata
+    ) *Metadata,
+    di_builder_create_dynamic_array_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, ?*Metadata, ?[*]?*Metadata, u32,
+        ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata
+    ) *Metadata,
     replace_arrays: *fn (?*DiBuilder, ?[*]?*Metadata, ?[*]?*Metadata, u32) void,
     di_builder_create_vector_type: *fn (?*DiBuilder, u64, u32, ?*Metadata, ?[*]?*Metadata, u32) *Metadata,
     di_builder_create_unspecified_type: *fn (?*DiBuilder, ?[*]const u8, usize) *Metadata,
     di_builder_create_basic_type: *fn (?*DiBuilder, ?[*]const u8, usize, u64, u32, i32) *Metadata,
     di_builder_create_pointer_type: *fn (?*DiBuilder, ?*Metadata, u64, u32, u32, ?[*]const u8, usize) *Metadata,
-    di_builder_create_struct_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?*Metadata, ?[*]?*Metadata, u32, u32, ?*Metadata, ?[*]const u8, usize) *Metadata,
-    di_builder_create_member_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata) *Metadata,
-    di_builder_create_static_member_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Value, u32) *Metadata,
+    di_builder_create_struct_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?*Metadata, ?[*]?*Metadata, u32,
+        u32, ?*Metadata, ?[*]const u8, usize
+    ) *Metadata,
+    di_builder_create_member_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata
+    ) *Metadata,
+    di_builder_create_static_member_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Value, u32
+    ) *Metadata,
     di_builder_create_member_pointer_type: *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u64, u32, i32) *Metadata,
-    di_builder_create_obj_ci_var: *fn (?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata, ?*Metadata) *Metadata,
-    di_builder_create_obj_c_property: *fn (?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, ?[*]const u8, usize, ?[*]const u8, usize, u32, ?*Metadata) *Metadata,
+    di_builder_create_obj_ci_var: *fn (
+        ?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata, ?*Metadata
+    ) *Metadata,
+    di_builder_create_obj_c_property: *fn (
+        ?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, ?[*]const u8, usize, ?[*]const u8, usize, u32, ?*Metadata
+    ) *Metadata,
     di_builder_create_object_pointer_type: *fn (?*DiBuilder, ?*Metadata, i32) *Metadata,
     di_builder_create_qualified_type: *fn (?*DiBuilder, u32, ?*Metadata) *Metadata,
     di_builder_create_reference_type: *fn (?*DiBuilder, u32, ?*Metadata) *Metadata,
     di_builder_create_null_ptr_type: *fn (?*DiBuilder) *Metadata,
-    di_builder_create_typedef: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, u32) *Metadata,
+    di_builder_create_typedef: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, u32
+    ) *Metadata,
     di_builder_create_inheritance: *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u64, u32, i32) *Metadata,
-    di_builder_create_forward_decl: *fn (?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, ?[*]const u8, usize) *Metadata,
-    di_builder_create_replaceable_composite_type: *fn (?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, i32, ?[*]const u8, usize) *Metadata,
-    di_builder_create_bit_field_member_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u64, u64, i32, ?*Metadata) *Metadata,
-    di_builder_create_class_type: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata, ?[*]?*Metadata, u32, ?*Metadata, ?*Metadata, ?[*]const u8, usize) *Metadata,
+    di_builder_create_forward_decl: *fn (
+        ?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, ?[*]const u8, usize
+    ) *Metadata,
+    di_builder_create_replaceable_composite_type: *fn (
+        ?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, i32, ?[*]const u8, usize
+    ) *Metadata,
+    di_builder_create_bit_field_member_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u64, u64, i32, ?*Metadata
+    ) *Metadata,
+    di_builder_create_class_type: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata, ?[*]?*Metadata,
+        u32, ?*Metadata, ?*Metadata, ?[*]const u8, usize
+    ) *Metadata,
     di_builder_create_artificial_type: *fn (?*DiBuilder, ?*Metadata) *Metadata,
     di_type_get_name: *fn (?*Metadata, ?*usize) ?[*:0]const u8,
     di_type_get_size_in_bits: *fn (?*Metadata) u64,
@@ -1385,7 +1456,10 @@ pub const Api = struct {
     di_builder_get_or_create_array: *fn (?*DiBuilder, ?[*]?*Metadata, usize) *Metadata,
     di_builder_create_expression: *fn (?*DiBuilder, ?[*]u64, usize) *Metadata,
     di_builder_create_constant_value_expression: *fn (?*DiBuilder, u64) *Metadata,
-    di_builder_create_global_variable_expression: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Metadata, ?*Metadata, u32) *Metadata,
+    di_builder_create_global_variable_expression: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Metadata,
+        ?*Metadata, u32
+    ) *Metadata,
     get_di_node_tag: *fn (?*Metadata) u16,
     di_global_variable_expression_get_variable: *fn (?*Metadata) *Metadata,
     di_global_variable_expression_get_expression: *fn (?*Metadata) *Metadata,
@@ -1395,13 +1469,28 @@ pub const Api = struct {
     temporary_md_node: *fn (?*Context, ?[*]?*Metadata, usize) *Metadata,
     dispose_temporary_md_node: *fn (?*Metadata) void,
     metadata_replace_all_uses_with: *fn (?*Metadata, ?*Metadata) void,
-    di_builder_create_temp_global_variable_fwd_decl: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Metadata, u32) *Metadata,
-    di_builder_insert_declare_record_before: *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord,
-    di_builder_insert_declare_record_at_end: *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord,
-    di_builder_insert_dbg_value_record_before: *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord,
-    di_builder_insert_dbg_value_record_at_end: *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord,
-    di_builder_create_auto_variable: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, i32, u32) *Metadata,
-    di_builder_create_parameter_variable: *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u32, ?*Metadata, i32, i32) *Metadata,
+    di_builder_create_temp_global_variable_fwd_decl: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Metadata,
+        u32
+    ) *Metadata,
+    di_builder_insert_declare_record_before: *fn (
+        ?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value
+    ) *DbgRecord,
+    di_builder_insert_declare_record_at_end: *fn (
+        ?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock
+    ) *DbgRecord,
+    di_builder_insert_dbg_value_record_before: *fn (
+        ?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value
+    ) *DbgRecord,
+    di_builder_insert_dbg_value_record_at_end: *fn (
+        ?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock
+    ) *DbgRecord,
+    di_builder_create_auto_variable: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, i32, u32
+    ) *Metadata,
+    di_builder_create_parameter_variable: *fn (
+        ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u32, ?*Metadata, i32, i32
+    ) *Metadata,
     get_subprogram: *fn (?*Value) ?*Metadata,
     set_subprogram: *fn (?*Value, ?*Metadata) void,
     di_subprogram_get_line: *fn (?*Metadata) u32,
@@ -1449,7 +1538,9 @@ pub const Api = struct {
     target_machine_options_set_reloc_mode: *fn (?*TargetMachineOptions, RelocMode) void,
     target_machine_options_set_code_model: *fn (?*TargetMachineOptions, CodeModel) void,
     create_target_machine_with_options: *fn (?*Target, ?[*:0]const u8, ?*TargetMachineOptions) *TargetMachine,
-    create_target_machine: *fn (?*Target, ?[*:0]const u8, ?[*:0]const u8, ?[*:0]const u8, CodeGenOptLevel, RelocMode, CodeModel) *TargetMachine,
+    create_target_machine: *fn (
+        ?*Target, ?[*:0]const u8, ?[*:0]const u8, ?[*:0]const u8, CodeGenOptLevel, RelocMode, CodeModel
+    ) *TargetMachine,
     dispose_target_machine: *fn (?*TargetMachine) void,
     get_target_machine_target: *fn (?*TargetMachine) *Target,
     get_target_machine_triple: *fn (?*TargetMachine) ?[*:0]u8,
@@ -1462,7 +1553,9 @@ pub const Api = struct {
     set_target_machine_global_i_sel_abort: *fn (?*TargetMachine, GlobalISelAbortMode) void,
     set_target_machine_machine_outliner: *fn (?*TargetMachine, i32) void,
     target_machine_emit_to_file: *fn (?*TargetMachine, ?*Module, ?[*:0]const u8, CodeGenFileType, ?*?[*:0]u8) i32,
-    target_machine_emit_to_memory_buffer: *fn (?*TargetMachine, ?*Module, CodeGenFileType, ?*?[*:0]u8, ?*?*MemoryBuffer) i32,
+    target_machine_emit_to_memory_buffer: *fn (
+        ?*TargetMachine, ?*Module, CodeGenFileType, ?*?[*:0]u8, ?*?*MemoryBuffer
+    ) i32,
     get_default_target_triple: *fn () ?[*:0]u8,
     normalize_target_triple: *fn (?[*:0]const u8) ?[*:0]u8,
     get_host_cpu_name: *fn () ?[*:0]u8,
@@ -1511,7 +1604,10 @@ pub const Api = struct {
     orc_execution_session_get_symbol_string_pool: *fn (?*OrcExecutionSession) *OrcSymbolStringPool,
     orc_symbol_string_pool_clear_dead_entries: *fn (?*OrcSymbolStringPool) void,
     orc_execution_session_intern: *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcSymbolStringPoolEntry,
-    orc_execution_session_lookup: *fn (?*OrcExecutionSession, OrcLookupKind, ?[*]OrcCjitDylibSearchOrderElement, usize, ?[*]OrcCLookupSetElement, usize, ?*anyopaque, ?*anyopaque) void,
+    orc_execution_session_lookup: *fn (
+        ?*OrcExecutionSession, OrcLookupKind, ?[*]OrcCjitDylibSearchOrderElement, usize, ?[*]OrcCLookupSetElement,
+        usize, ?*anyopaque, ?*anyopaque
+    ) void,
     orc_retain_symbol_string_pool_entry: *fn (?*OrcSymbolStringPoolEntry) void,
     orc_release_symbol_string_pool_entry: *fn (?*OrcSymbolStringPoolEntry) void,
     orc_symbol_string_pool_entry_str: *fn (?*OrcSymbolStringPoolEntry) ?[*:0]const u8,
@@ -1520,22 +1616,39 @@ pub const Api = struct {
     orc_resource_tracker_remove: *fn (?*OrcResourceTracker) ?*Error,
     orc_dispose_definition_generator: *fn (?*OrcDefinitionGenerator) void,
     orc_dispose_materialization_unit: *fn (?*OrcMaterializationUnit) void,
-    orc_create_custom_materialization_unit: *fn (?[*:0]const u8, ?*anyopaque, ?[*]OrcCSymbolFlagsMapPair, usize, ?*OrcSymbolStringPoolEntry, ?*anyopaque, ?*anyopaque, ?*anyopaque) *OrcMaterializationUnit,
+    orc_create_custom_materialization_unit: *fn (
+        ?[*:0]const u8, ?*anyopaque, ?[*]OrcCSymbolFlagsMapPair, usize, ?*OrcSymbolStringPoolEntry, ?*anyopaque,
+        ?*anyopaque, ?*anyopaque
+    ) *OrcMaterializationUnit,
     orc_absolute_symbols: *fn (?[*]OrcCSymbolMapPair, usize) *OrcMaterializationUnit,
-    orc_lazy_reexports: *fn (?*OrcLazyCallThroughManager, ?*OrcIndirectStubsManager, ?*OrcJitDylib, ?[*]OrcCSymbolAliasMapPair, usize) *OrcMaterializationUnit,
+    orc_lazy_reexports: *fn (
+        ?*OrcLazyCallThroughManager, ?*OrcIndirectStubsManager, ?*OrcJitDylib, ?[*]OrcCSymbolAliasMapPair, usize
+    ) *OrcMaterializationUnit,
     orc_dispose_materialization_responsibility: *fn (?*OrcMaterializationResponsibility) void,
     orc_materialization_responsibility_get_target_dylib: *fn (?*OrcMaterializationResponsibility) *OrcJitDylib,
     orc_materialization_responsibility_get_execution_session: *fn (?*OrcMaterializationResponsibility) *OrcExecutionSession,
-    orc_materialization_responsibility_get_symbols: *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]OrcCSymbolFlagsMapPair,
+    orc_materialization_responsibility_get_symbols: *fn (
+        ?*OrcMaterializationResponsibility, ?*usize
+    ) ?[*]OrcCSymbolFlagsMapPair,
     orc_dispose_c_symbol_flags_map: *fn (?*OrcCSymbolFlagsMapPair) void,
     orc_materialization_responsibility_get_initializer_symbol: *fn (?*OrcMaterializationResponsibility) ?*OrcSymbolStringPoolEntry,
-    orc_materialization_responsibility_get_requested_symbols: *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]?*OrcSymbolStringPoolEntry,
+    orc_materialization_responsibility_get_requested_symbols: *fn (
+        ?*OrcMaterializationResponsibility, ?*usize
+    ) ?[*]?*OrcSymbolStringPoolEntry,
     orc_dispose_symbols: *fn (?*?*OrcSymbolStringPoolEntry) void,
-    orc_materialization_responsibility_notify_resolved: *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolMapPair, usize) ?*Error,
-    orc_materialization_responsibility_define_materializing: *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolFlagsMapPair, usize) ?*Error,
+    orc_materialization_responsibility_notify_resolved: *fn (
+        ?*OrcMaterializationResponsibility, ?[*]OrcCSymbolMapPair, usize
+    ) ?*Error,
+    orc_materialization_responsibility_define_materializing: *fn (
+        ?*OrcMaterializationResponsibility, ?[*]OrcCSymbolFlagsMapPair, usize
+    ) ?*Error,
     orc_materialization_responsibility_fail_materialization: *fn (?*OrcMaterializationResponsibility) void,
-    orc_materialization_responsibility_replace: *fn (?*OrcMaterializationResponsibility, ?*OrcMaterializationUnit) ?*Error,
-    orc_materialization_responsibility_delegate: *fn (?*OrcMaterializationResponsibility, ?[*]?*OrcSymbolStringPoolEntry, usize, ?*?*OrcMaterializationResponsibility) ?*Error,
+    orc_materialization_responsibility_replace: *fn (
+        ?*OrcMaterializationResponsibility, ?*OrcMaterializationUnit
+    ) ?*Error,
+    orc_materialization_responsibility_delegate: *fn (
+        ?*OrcMaterializationResponsibility, ?[*]?*OrcSymbolStringPoolEntry, usize, ?*?*OrcMaterializationResponsibility
+    ) ?*Error,
     orc_execution_session_create_bare_jit_dylib: *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcJitDylib,
     orc_execution_session_create_jit_dylib: *fn (?*OrcExecutionSession, ?*?*OrcJitDylib, ?[*:0]const u8) ?*Error,
     orc_execution_session_get_jit_dylib_by_name: *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcJitDylib,
@@ -1546,9 +1659,15 @@ pub const Api = struct {
     orc_jit_dylib_add_generator: *fn (?*OrcJitDylib, ?*OrcDefinitionGenerator) void,
     orc_create_custom_capi_definition_generator: *fn (?*anyopaque, ?*anyopaque, ?*anyopaque) *OrcDefinitionGenerator,
     orc_lookup_state_continue_lookup: *fn (?*OrcLookupState, ?*Error) void,
-    orc_create_dynamic_library_search_generator_for_process: *fn (?*?*OrcDefinitionGenerator, u8, ?*anyopaque, ?*anyopaque) ?*Error,
-    orc_create_dynamic_library_search_generator_for_path: *fn (?*?*OrcDefinitionGenerator, ?[*:0]const u8, u8, ?*anyopaque, ?*anyopaque) ?*Error,
-    orc_create_static_library_search_generator_for_path: *fn (?*?*OrcDefinitionGenerator, ?*OrcObjectLayer, ?[*:0]const u8) ?*Error,
+    orc_create_dynamic_library_search_generator_for_process: *fn (
+        ?*?*OrcDefinitionGenerator, u8, ?*anyopaque, ?*anyopaque
+    ) ?*Error,
+    orc_create_dynamic_library_search_generator_for_path: *fn (
+        ?*?*OrcDefinitionGenerator, ?[*:0]const u8, u8, ?*anyopaque, ?*anyopaque
+    ) ?*Error,
+    orc_create_static_library_search_generator_for_path: *fn (
+        ?*?*OrcDefinitionGenerator, ?*OrcObjectLayer, ?[*:0]const u8
+    ) ?*Error,
     orc_create_new_thread_safe_context: *fn () *OrcThreadSafeContext,
     orc_create_new_thread_safe_context_from_llvm_context: *fn (?*Context) *OrcThreadSafeContext,
     orc_dispose_thread_safe_context: *fn (?*OrcThreadSafeContext) void,
@@ -1564,12 +1683,16 @@ pub const Api = struct {
     orc_object_layer_add_object_file_with_rt: *fn (?*OrcObjectLayer, ?*OrcResourceTracker, ?*MemoryBuffer) ?*Error,
     orc_object_layer_emit: *fn (?*OrcObjectLayer, ?*OrcMaterializationResponsibility, ?*MemoryBuffer) void,
     orc_dispose_object_layer: *fn (?*OrcObjectLayer) void,
-    orc_ir_transform_layer_emit: *fn (?*OrcIrTransformLayer, ?*OrcMaterializationResponsibility, ?*OrcThreadSafeModule) void,
+    orc_ir_transform_layer_emit: *fn (
+        ?*OrcIrTransformLayer, ?*OrcMaterializationResponsibility, ?*OrcThreadSafeModule
+    ) void,
     orc_ir_transform_layer_set_transform: *fn (?*OrcIrTransformLayer, ?*anyopaque, ?*anyopaque) void,
     orc_object_transform_layer_set_transform: *fn (?*OrcObjectTransformLayer, ?*anyopaque, ?*anyopaque) void,
     orc_create_local_indirect_stubs_manager: *fn (?[*:0]const u8) *OrcIndirectStubsManager,
     orc_dispose_indirect_stubs_manager: *fn (?*OrcIndirectStubsManager) void,
-    orc_create_local_lazy_call_through_manager: *fn (?[*:0]const u8, ?*OrcExecutionSession, u64, ?*?*OrcLazyCallThroughManager) ?*Error,
+    orc_create_local_lazy_call_through_manager: *fn (
+        ?[*:0]const u8, ?*OrcExecutionSession, u64, ?*?*OrcLazyCallThroughManager
+    ) ?*Error,
     orc_dispose_lazy_call_through_manager: *fn (?*OrcLazyCallThroughManager) void,
     orc_create_dump_objects: *fn (?[*:0]const u8, ?[*:0]const u8) *OrcDumpObjects,
     orc_dispose_dump_objects: *fn (?*OrcDumpObjects) void,
@@ -1667,34 +1790,66 @@ pub const Api = struct {
             .create_message = try need(lib, *fn (?[*:0]const u8) ?[*:0]u8, "LLVMCreateMessage"),
             .dispose_message = try need(lib, *fn (?[*]u8) void, "LLVMDisposeMessage"),
             .context_create = try need(lib, *fn () *Context, "LLVMContextCreate"),
-            .context_set_diagnostic_handler = try need(lib, *fn (?*Context, ?*anyopaque, ?*anyopaque) void, "LLVMContextSetDiagnosticHandler"),
-            .context_get_diagnostic_handler = try need(lib, *fn (?*Context) ?*anyopaque, "LLVMContextGetDiagnosticHandler"),
-            .context_get_diagnostic_context = try need(lib, *fn (?*Context) ?*anyopaque, "LLVMContextGetDiagnosticContext"),
-            .context_set_yield_callback = try need(lib, *fn (?*Context, ?*anyopaque, ?*anyopaque) void, "LLVMContextSetYieldCallback"),
-            .context_should_discard_value_names = try need(lib, *fn (?*Context) i32, "LLVMContextShouldDiscardValueNames"),
-            .context_set_discard_value_names = try need(lib, *fn (?*Context, i32) void, "LLVMContextSetDiscardValueNames"),
+            .context_set_diagnostic_handler = try need(
+                lib, *fn (?*Context, ?*anyopaque, ?*anyopaque) void, "LLVMContextSetDiagnosticHandler"
+            ),
+            .context_get_diagnostic_handler = try need(
+                lib, *fn (?*Context) ?*anyopaque, "LLVMContextGetDiagnosticHandler"
+            ),
+            .context_get_diagnostic_context = try need(
+                lib, *fn (?*Context) ?*anyopaque, "LLVMContextGetDiagnosticContext"
+            ),
+            .context_set_yield_callback = try need(
+                lib, *fn (?*Context, ?*anyopaque, ?*anyopaque) void, "LLVMContextSetYieldCallback"
+            ),
+            .context_should_discard_value_names = try need(
+                lib, *fn (?*Context) i32, "LLVMContextShouldDiscardValueNames"
+            ),
+            .context_set_discard_value_names = try need(
+                lib, *fn (?*Context, i32) void, "LLVMContextSetDiscardValueNames"
+            ),
             .context_dispose = try need(lib, *fn (?*Context) void, "LLVMContextDispose"),
             .get_diag_info_description = try need(lib, *fn (?*DiagnosticInfo) ?[*:0]u8, "LLVMGetDiagInfoDescription"),
-            .get_diag_info_severity = try need(lib, *fn (?*DiagnosticInfo) DiagnosticSeverity, "LLVMGetDiagInfoSeverity"),
-            .get_md_kind_id_in_context = try need(lib, *fn (?*Context, ?[*]const u8, u32) u32, "LLVMGetMDKindIDInContext"),
+            .get_diag_info_severity = try need(
+                lib, *fn (?*DiagnosticInfo) DiagnosticSeverity, "LLVMGetDiagInfoSeverity"
+            ),
+            .get_md_kind_id_in_context = try need(
+                lib, *fn (?*Context, ?[*]const u8, u32) u32, "LLVMGetMDKindIDInContext"
+            ),
             .get_sync_scope_id = try need(lib, *fn (?*Context, ?[*]const u8, usize) u32, "LLVMGetSyncScopeID"),
-            .get_enum_attribute_kind_for_name = try need(lib, *fn (?[*]const u8, usize) u32, "LLVMGetEnumAttributeKindForName"),
+            .get_enum_attribute_kind_for_name = try need(
+                lib, *fn (?[*]const u8, usize) u32, "LLVMGetEnumAttributeKindForName"
+            ),
             .get_last_enum_attribute_kind = try need(lib, *fn () u32, "LLVMGetLastEnumAttributeKind"),
             .create_enum_attribute = try need(lib, *fn (?*Context, u32, u64) *Attribute, "LLVMCreateEnumAttribute"),
             .get_enum_attribute_kind = try need(lib, *fn (?*Attribute) u32, "LLVMGetEnumAttributeKind"),
             .get_enum_attribute_value = try need(lib, *fn (?*Attribute) u64, "LLVMGetEnumAttributeValue"),
             .create_type_attribute = try need(lib, *fn (?*Context, u32, ?*Type) *Attribute, "LLVMCreateTypeAttribute"),
             .get_type_attribute_value = try need(lib, *fn (?*Attribute) *Type, "LLVMGetTypeAttributeValue"),
-            .create_constant_range_attribute = try need(lib, *fn (?*Context, u32, u32, ?[*]const u64, ?[*]const u64) *Attribute, "LLVMCreateConstantRangeAttribute"),
-            .create_denormal_fp_env_attribute = try need(lib, *fn (?*Context, DenormalModeKind, DenormalModeKind, DenormalModeKind, DenormalModeKind) *Attribute, "LLVMCreateDenormalFPEnvAttribute"),
-            .create_string_attribute = try need(lib, *fn (?*Context, ?[*]const u8, u32, ?[*]const u8, u32) *Attribute, "LLVMCreateStringAttribute"),
-            .get_string_attribute_kind = try need(lib, *fn (?*Attribute, ?*u32) ?[*:0]const u8, "LLVMGetStringAttributeKind"),
-            .get_string_attribute_value = try need(lib, *fn (?*Attribute, ?*u32) ?[*:0]const u8, "LLVMGetStringAttributeValue"),
+            .create_constant_range_attribute = try need(
+                lib, *fn (?*Context, u32, u32, ?[*]const u64, ?[*]const u64) *Attribute,
+                "LLVMCreateConstantRangeAttribute"
+            ),
+            .create_denormal_fp_env_attribute = try need(
+                lib, *fn (?*Context, DenormalModeKind, DenormalModeKind, DenormalModeKind, DenormalModeKind) *Attribute,
+                "LLVMCreateDenormalFPEnvAttribute"
+            ),
+            .create_string_attribute = try need(
+                lib, *fn (?*Context, ?[*]const u8, u32, ?[*]const u8, u32) *Attribute, "LLVMCreateStringAttribute"
+            ),
+            .get_string_attribute_kind = try need(
+                lib, *fn (?*Attribute, ?*u32) ?[*:0]const u8, "LLVMGetStringAttributeKind"
+            ),
+            .get_string_attribute_value = try need(
+                lib, *fn (?*Attribute, ?*u32) ?[*:0]const u8, "LLVMGetStringAttributeValue"
+            ),
             .is_enum_attribute = try need(lib, *fn (?*Attribute) i32, "LLVMIsEnumAttribute"),
             .is_string_attribute = try need(lib, *fn (?*Attribute) i32, "LLVMIsStringAttribute"),
             .is_type_attribute = try need(lib, *fn (?*Attribute) i32, "LLVMIsTypeAttribute"),
             .get_type_by_name2 = try need(lib, *fn (?*Context, ?[*:0]const u8) *Type, "LLVMGetTypeByName2"),
-            .module_create_with_name_in_context = try need(lib, *fn (?[*:0]const u8, ?*Context) *Module, "LLVMModuleCreateWithNameInContext"),
+            .module_create_with_name_in_context = try need(
+                lib, *fn (?[*:0]const u8, ?*Context) *Module, "LLVMModuleCreateWithNameInContext"
+            ),
             .clone_module = try need(lib, *fn (?*Module) *Module, "LLVMCloneModule"),
             .dispose_module = try need(lib, *fn (?*Module) void, "LLVMDisposeModule"),
             .is_new_dbg_info_format = try need(lib, *fn (?*Module) i32, "LLVMIsNewDbgInfoFormat"),
@@ -1709,16 +1864,31 @@ pub const Api = struct {
             .get_target = try need(lib, *fn (?*Module) ?[*:0]const u8, "LLVMGetTarget"),
             .set_target = try need(lib, *fn (?*Module, ?[*:0]const u8) void, "LLVMSetTarget"),
             .get_module_flag = try need(lib, *fn (?*Module, ?[*]const u8, usize) *Metadata, "LLVMGetModuleFlag"),
-            .add_module_flag = try need(lib, *fn (?*Module, ModuleFlagBehavior, ?[*]const u8, usize, ?*Metadata) void, "LLVMAddModuleFlag"),
+            .add_module_flag = try need(
+                lib, *fn (?*Module, ModuleFlagBehavior, ?[*]const u8, usize, ?*Metadata) void, "LLVMAddModuleFlag"
+            ),
             .dump_module = try need(lib, *fn (?*Module) void, "LLVMDumpModule"),
-            .print_module_to_file = try need(lib, *fn (?*Module, ?[*:0]const u8, ?*?[*:0]u8) i32, "LLVMPrintModuleToFile"),
+            .print_module_to_file = try need(
+                lib, *fn (?*Module, ?[*:0]const u8, ?*?[*:0]u8) i32, "LLVMPrintModuleToFile"
+            ),
             .print_module_to_string = try need(lib, *fn (?*Module) ?[*:0]u8, "LLVMPrintModuleToString"),
             .get_module_inline_asm = try need(lib, *fn (?*Module, ?*usize) ?[*:0]const u8, "LLVMGetModuleInlineAsm"),
-            .set_module_inline_asm2 = try need(lib, *fn (?*Module, ?[*]const u8, usize) void, "LLVMSetModuleInlineAsm2"),
-            .append_module_inline_asm = try need(lib, *fn (?*Module, ?[*]const u8, usize) void, "LLVMAppendModuleInlineAsm"),
-            .get_inline_asm = try need(lib, *fn (?*Type, ?[*]const u8, usize, ?[*]const u8, usize, i32, i32, InlineAsmDialect, i32) *Value, "LLVMGetInlineAsm"),
-            .get_inline_asm_asm_string = try need(lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetInlineAsmAsmString"),
-            .get_inline_asm_constraint_string = try need(lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetInlineAsmConstraintString"),
+            .set_module_inline_asm2 = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize) void, "LLVMSetModuleInlineAsm2"
+            ),
+            .append_module_inline_asm = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize) void, "LLVMAppendModuleInlineAsm"
+            ),
+            .get_inline_asm = try need(
+                lib, *fn (?*Type, ?[*]const u8, usize, ?[*]const u8, usize, i32, i32, InlineAsmDialect, i32) *Value,
+                "LLVMGetInlineAsm"
+            ),
+            .get_inline_asm_asm_string = try need(
+                lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetInlineAsmAsmString"
+            ),
+            .get_inline_asm_constraint_string = try need(
+                lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetInlineAsmConstraintString"
+            ),
             .get_inline_asm_dialect = try need(lib, *fn (?*Value) InlineAsmDialect, "LLVMGetInlineAsmDialect"),
             .get_inline_asm_function_type = try need(lib, *fn (?*Value) *Type, "LLVMGetInlineAsmFunctionType"),
             .get_inline_asm_has_side_effects = try need(lib, *fn (?*Value) i32, "LLVMGetInlineAsmHasSideEffects"),
@@ -1729,21 +1899,39 @@ pub const Api = struct {
             .get_first_named_metadata = try need(lib, *fn (?*Module) ?*NamedMdNode, "LLVMGetFirstNamedMetadata"),
             .get_last_named_metadata = try need(lib, *fn (?*Module) ?*NamedMdNode, "LLVMGetLastNamedMetadata"),
             .get_next_named_metadata = try need(lib, *fn (?*NamedMdNode) ?*NamedMdNode, "LLVMGetNextNamedMetadata"),
-            .get_previous_named_metadata = try need(lib, *fn (?*NamedMdNode) ?*NamedMdNode, "LLVMGetPreviousNamedMetadata"),
-            .get_named_metadata = try need(lib, *fn (?*Module, ?[*]const u8, usize) ?*NamedMdNode, "LLVMGetNamedMetadata"),
-            .get_or_insert_named_metadata = try need(lib, *fn (?*Module, ?[*]const u8, usize) *NamedMdNode, "LLVMGetOrInsertNamedMetadata"),
-            .get_named_metadata_name = try need(lib, *fn (?*NamedMdNode, ?*usize) ?[*:0]const u8, "LLVMGetNamedMetadataName"),
-            .get_named_metadata_num_operands = try need(lib, *fn (?*Module, ?[*:0]const u8) u32, "LLVMGetNamedMetadataNumOperands"),
-            .get_named_metadata_operands = try need(lib, *fn (?*Module, ?[*:0]const u8, ?*?*Value) void, "LLVMGetNamedMetadataOperands"),
-            .add_named_metadata_operand = try need(lib, *fn (?*Module, ?[*:0]const u8, ?*Value) void, "LLVMAddNamedMetadataOperand"),
+            .get_previous_named_metadata = try need(
+                lib, *fn (?*NamedMdNode) ?*NamedMdNode, "LLVMGetPreviousNamedMetadata"
+            ),
+            .get_named_metadata = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize) ?*NamedMdNode, "LLVMGetNamedMetadata"
+            ),
+            .get_or_insert_named_metadata = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize) *NamedMdNode, "LLVMGetOrInsertNamedMetadata"
+            ),
+            .get_named_metadata_name = try need(
+                lib, *fn (?*NamedMdNode, ?*usize) ?[*:0]const u8, "LLVMGetNamedMetadataName"
+            ),
+            .get_named_metadata_num_operands = try need(
+                lib, *fn (?*Module, ?[*:0]const u8) u32, "LLVMGetNamedMetadataNumOperands"
+            ),
+            .get_named_metadata_operands = try need(
+                lib, *fn (?*Module, ?[*:0]const u8, ?*?*Value) void, "LLVMGetNamedMetadataOperands"
+            ),
+            .add_named_metadata_operand = try need(
+                lib, *fn (?*Module, ?[*:0]const u8, ?*Value) void, "LLVMAddNamedMetadataOperand"
+            ),
             .get_debug_loc_directory = try need(lib, *fn (?*Value, ?*u32) ?[*:0]const u8, "LLVMGetDebugLocDirectory"),
             .get_debug_loc_filename = try need(lib, *fn (?*Value, ?*u32) ?[*:0]const u8, "LLVMGetDebugLocFilename"),
             .get_debug_loc_line = try need(lib, *fn (?*Value) u32, "LLVMGetDebugLocLine"),
             .get_debug_loc_column = try need(lib, *fn (?*Value) u32, "LLVMGetDebugLocColumn"),
             .add_function = try need(lib, *fn (?*Module, ?[*:0]const u8, ?*Type) *Value, "LLVMAddFunction"),
-            .get_or_insert_function = try need(lib, *fn (?*Module, ?[*]const u8, usize, ?*Type) *Value, "LLVMGetOrInsertFunction"),
+            .get_or_insert_function = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize, ?*Type) *Value, "LLVMGetOrInsertFunction"
+            ),
             .get_named_function = try need(lib, *fn (?*Module, ?[*:0]const u8) ?*Value, "LLVMGetNamedFunction"),
-            .get_named_function_with_length = try need(lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedFunctionWithLength"),
+            .get_named_function_with_length = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedFunctionWithLength"
+            ),
             .get_first_function = try need(lib, *fn (?*Module) ?*Value, "LLVMGetFirstFunction"),
             .get_last_function = try need(lib, *fn (?*Module) ?*Value, "LLVMGetLastFunction"),
             .get_next_function = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextFunction"),
@@ -1776,7 +1964,9 @@ pub const Api = struct {
             .get_return_type = try need(lib, *fn (?*Type) *Type, "LLVMGetReturnType"),
             .count_param_types = try need(lib, *fn (?*Type) u32, "LLVMCountParamTypes"),
             .get_param_types = try need(lib, *fn (?*Type, ?*?*Type) void, "LLVMGetParamTypes"),
-            .struct_type_in_context = try need(lib, *fn (?*Context, ?[*]?*Type, u32, i32) *Type, "LLVMStructTypeInContext"),
+            .struct_type_in_context = try need(
+                lib, *fn (?*Context, ?[*]?*Type, u32, i32) *Type, "LLVMStructTypeInContext"
+            ),
             .struct_create_named = try need(lib, *fn (?*Context, ?[*:0]const u8) *Type, "LLVMStructCreateNamed"),
             .get_struct_name = try need(lib, *fn (?*Type) ?[*:0]const u8, "LLVMGetStructName"),
             .struct_set_body = try need(lib, *fn (?*Type, ?[*]?*Type, u32, i32) void, "LLVMStructSetBody"),
@@ -1802,14 +1992,20 @@ pub const Api = struct {
             .get_vector_size = try need(lib, *fn (?*Type) u32, "LLVMGetVectorSize"),
             .get_constant_ptr_auth_pointer = try need(lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthPointer"),
             .get_constant_ptr_auth_key = try need(lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthKey"),
-            .get_constant_ptr_auth_discriminator = try need(lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthDiscriminator"),
-            .get_constant_ptr_auth_addr_discriminator = try need(lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthAddrDiscriminator"),
+            .get_constant_ptr_auth_discriminator = try need(
+                lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthDiscriminator"
+            ),
+            .get_constant_ptr_auth_addr_discriminator = try need(
+                lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthAddrDiscriminator"
+            ),
             .void_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMVoidTypeInContext"),
             .label_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMLabelTypeInContext"),
             .x86_amx_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMX86AMXTypeInContext"),
             .token_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMTokenTypeInContext"),
             .metadata_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMMetadataTypeInContext"),
-            .target_ext_type_in_context = try need(lib, *fn (?*Context, ?[*]const u8, ?[*]?*Type, u32, ?[*]u32, u32) *Type, "LLVMTargetExtTypeInContext"),
+            .target_ext_type_in_context = try need(
+                lib, *fn (?*Context, ?[*]const u8, ?[*]?*Type, u32, ?[*]u32, u32) *Type, "LLVMTargetExtTypeInContext"
+            ),
             .get_target_ext_type_name = try need(lib, *fn (?*Type) ?[*:0]const u8, "LLVMGetTargetExtTypeName"),
             .get_target_ext_type_num_type_params = try need(lib, *fn (?*Type) u32, "LLVMGetTargetExtTypeNumTypeParams"),
             .get_target_ext_type_type_param = try need(lib, *fn (?*Type, u32) *Type, "LLVMGetTargetExtTypeTypeParam"),
@@ -1847,27 +2043,43 @@ pub const Api = struct {
             .is_null = try need(lib, *fn (?*Value) i32, "LLVMIsNull"),
             .const_pointer_null = try need(lib, *fn (?*Type) *Value, "LLVMConstPointerNull"),
             .const_int = try need(lib, *fn (?*Type, u64, i32) *Value, "LLVMConstInt"),
-            .const_int_of_arbitrary_precision = try need(lib, *fn (?*Type, u32, ?[*]const u64) *Value, "LLVMConstIntOfArbitraryPrecision"),
+            .const_int_of_arbitrary_precision = try need(
+                lib, *fn (?*Type, u32, ?[*]const u64) *Value, "LLVMConstIntOfArbitraryPrecision"
+            ),
             .const_int_of_string = try need(lib, *fn (?*Type, ?[*:0]const u8, u8) *Value, "LLVMConstIntOfString"),
-            .const_int_of_string_and_size = try need(lib, *fn (?*Type, ?[*]const u8, u32, u8) *Value, "LLVMConstIntOfStringAndSize"),
+            .const_int_of_string_and_size = try need(
+                lib, *fn (?*Type, ?[*]const u8, u32, u8) *Value, "LLVMConstIntOfStringAndSize"
+            ),
             .const_byte = try need(lib, *fn (?*Type, u64) *Value, "LLVMConstByte"),
-            .const_byte_of_arbitrary_precision = try need(lib, *fn (?*Type, u32, ?[*]const u64) *Value, "LLVMConstByteOfArbitraryPrecision"),
-            .const_byte_of_string_and_size = try need(lib, *fn (?*Type, ?[*]const u8, usize, u8) *Value, "LLVMConstByteOfStringAndSize"),
+            .const_byte_of_arbitrary_precision = try need(
+                lib, *fn (?*Type, u32, ?[*]const u64) *Value, "LLVMConstByteOfArbitraryPrecision"
+            ),
+            .const_byte_of_string_and_size = try need(
+                lib, *fn (?*Type, ?[*]const u8, usize, u8) *Value, "LLVMConstByteOfStringAndSize"
+            ),
             .const_real = try need(lib, *fn (?*Type, f64) *Value, "LLVMConstReal"),
             .const_real_of_string = try need(lib, *fn (?*Type, ?[*:0]const u8) *Value, "LLVMConstRealOfString"),
-            .const_real_of_string_and_size = try need(lib, *fn (?*Type, ?[*]const u8, u32) *Value, "LLVMConstRealOfStringAndSize"),
+            .const_real_of_string_and_size = try need(
+                lib, *fn (?*Type, ?[*]const u8, u32) *Value, "LLVMConstRealOfStringAndSize"
+            ),
             .const_fp_from_bits = try need(lib, *fn (?*Type, ?[*]const u64) *Value, "LLVMConstFPFromBits"),
             .const_int_get_z_ext_value = try need(lib, *fn (?*Value) u64, "LLVMConstIntGetZExtValue"),
             .const_int_get_s_ext_value = try need(lib, *fn (?*Value) i64, "LLVMConstIntGetSExtValue"),
             .const_byte_get_z_ext_value = try need(lib, *fn (?*Value) u64, "LLVMConstByteGetZExtValue"),
             .const_byte_get_s_ext_value = try need(lib, *fn (?*Value) i64, "LLVMConstByteGetSExtValue"),
             .const_real_get_double = try need(lib, *fn (?*Value, ?*i32) f64, "LLVMConstRealGetDouble"),
-            .const_string_in_context = try need(lib, *fn (?*Context, ?[*]const u8, u32, i32) *Value, "LLVMConstStringInContext"),
-            .const_string_in_context2 = try need(lib, *fn (?*Context, ?[*]const u8, usize, i32) *Value, "LLVMConstStringInContext2"),
+            .const_string_in_context = try need(
+                lib, *fn (?*Context, ?[*]const u8, u32, i32) *Value, "LLVMConstStringInContext"
+            ),
+            .const_string_in_context2 = try need(
+                lib, *fn (?*Context, ?[*]const u8, usize, i32) *Value, "LLVMConstStringInContext2"
+            ),
             .is_constant_string = try need(lib, *fn (?*Value) i32, "LLVMIsConstantString"),
             .get_as_string = try need(lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetAsString"),
             .get_raw_data_values = try need(lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetRawDataValues"),
-            .const_struct_in_context = try need(lib, *fn (?*Context, ?[*]?*Value, u32, i32) *Value, "LLVMConstStructInContext"),
+            .const_struct_in_context = try need(
+                lib, *fn (?*Context, ?[*]?*Value, u32, i32) *Value, "LLVMConstStructInContext"
+            ),
             .const_array = try need(lib, *fn (?*Type, ?[*]?*Value, u32) *Value, "LLVMConstArray"),
             .const_array2 = try need(lib, *fn (?*Type, ?[*]?*Value, u64) *Value, "LLVMConstArray2"),
             .const_data_array = try need(lib, *fn (?*Type, ?[*]const u8, usize) *Value, "LLVMConstDataArray"),
@@ -1889,8 +2101,12 @@ pub const Api = struct {
             .const_nuw_sub = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstNUWSub"),
             .const_xor = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstXor"),
             .const_gep2 = try need(lib, *fn (?*Type, ?*Value, ?[*]?*Value, u32) *Value, "LLVMConstGEP2"),
-            .const_in_bounds_gep2 = try need(lib, *fn (?*Type, ?*Value, ?[*]?*Value, u32) *Value, "LLVMConstInBoundsGEP2"),
-            .const_gep_with_no_wrap_flags = try need(lib, *fn (?*Type, ?*Value, ?[*]?*Value, u32, u32) *Value, "LLVMConstGEPWithNoWrapFlags"),
+            .const_in_bounds_gep2 = try need(
+                lib, *fn (?*Type, ?*Value, ?[*]?*Value, u32) *Value, "LLVMConstInBoundsGEP2"
+            ),
+            .const_gep_with_no_wrap_flags = try need(
+                lib, *fn (?*Type, ?*Value, ?[*]?*Value, u32, u32) *Value, "LLVMConstGEPWithNoWrapFlags"
+            ),
             .const_trunc = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstTrunc"),
             .const_ptr_to_int = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstPtrToInt"),
             .const_int_to_ptr = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstIntToPtr"),
@@ -1904,7 +2120,9 @@ pub const Api = struct {
             .block_address = try need(lib, *fn (?*Value, ?*BasicBlock) *Value, "LLVMBlockAddress"),
             .get_block_address_function = try need(lib, *fn (?*Value) *Value, "LLVMGetBlockAddressFunction"),
             .get_block_address_basic_block = try need(lib, *fn (?*Value) *BasicBlock, "LLVMGetBlockAddressBasicBlock"),
-            .const_inline_asm = try need(lib, *fn (?*Type, ?[*:0]const u8, ?[*:0]const u8, i32, i32) *Value, "LLVMConstInlineAsm"),
+            .const_inline_asm = try need(
+                lib, *fn (?*Type, ?[*:0]const u8, ?[*:0]const u8, i32, i32) *Value, "LLVMConstInlineAsm"
+            ),
             .get_global_parent = try need(lib, *fn (?*Value) *Module, "LLVMGetGlobalParent"),
             .is_declaration = try need(lib, *fn (?*Value) i32, "LLVMIsDeclaration"),
             .is_a_instruction = try need(lib, *fn (?*Value) ?*Value, "LLVMIsAInstruction"),
@@ -1929,9 +2147,13 @@ pub const Api = struct {
             .global_clear_metadata = try need(lib, *fn (?*Value) void, "LLVMGlobalClearMetadata"),
             .global_add_debug_info = try need(lib, *fn (?*Value, ?*Metadata) void, "LLVMGlobalAddDebugInfo"),
             .add_global = try need(lib, *fn (?*Module, ?*Type, ?[*:0]const u8) *Value, "LLVMAddGlobal"),
-            .add_global_in_address_space = try need(lib, *fn (?*Module, ?*Type, ?[*]const u8, u32) *Value, "LLVMAddGlobalInAddressSpace"),
+            .add_global_in_address_space = try need(
+                lib, *fn (?*Module, ?*Type, ?[*]const u8, u32) *Value, "LLVMAddGlobalInAddressSpace"
+            ),
             .get_named_global = try need(lib, *fn (?*Module, ?[*:0]const u8) ?*Value, "LLVMGetNamedGlobal"),
-            .get_named_global_with_length = try need(lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalWithLength"),
+            .get_named_global_with_length = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalWithLength"
+            ),
             .get_first_global = try need(lib, *fn (?*Module) ?*Value, "LLVMGetFirstGlobal"),
             .get_last_global = try need(lib, *fn (?*Module) ?*Value, "LLVMGetLastGlobal"),
             .get_next_global = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextGlobal"),
@@ -1948,7 +2170,9 @@ pub const Api = struct {
             .is_externally_initialized = try need(lib, *fn (?*Value) i32, "LLVMIsExternallyInitialized"),
             .set_externally_initialized = try need(lib, *fn (?*Value, i32) void, "LLVMSetExternallyInitialized"),
             .add_alias2 = try need(lib, *fn (?*Module, ?*Type, u32, ?*Value, ?[*:0]const u8) *Value, "LLVMAddAlias2"),
-            .get_named_global_alias = try need(lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalAlias"),
+            .get_named_global_alias = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalAlias"
+            ),
             .get_first_global_alias = try need(lib, *fn (?*Module) ?*Value, "LLVMGetFirstGlobalAlias"),
             .get_last_global_alias = try need(lib, *fn (?*Module) ?*Value, "LLVMGetLastGlobalAlias"),
             .get_next_global_alias = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextGlobalAlias"),
@@ -1961,11 +2185,17 @@ pub const Api = struct {
             .set_personality_fn = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetPersonalityFn"),
             .lookup_intrinsic_id = try need(lib, *fn (?[*]const u8, usize) u32, "LLVMLookupIntrinsicID"),
             .get_intrinsic_id = try need(lib, *fn (?*Value) u32, "LLVMGetIntrinsicID"),
-            .get_intrinsic_declaration = try need(lib, *fn (?*Module, u32, ?[*]?*Type, usize) *Value, "LLVMGetIntrinsicDeclaration"),
+            .get_intrinsic_declaration = try need(
+                lib, *fn (?*Module, u32, ?[*]?*Type, usize) *Value, "LLVMGetIntrinsicDeclaration"
+            ),
             .intrinsic_get_type = try need(lib, *fn (?*Context, u32, ?[*]?*Type, usize) *Type, "LLVMIntrinsicGetType"),
             .intrinsic_get_name = try need(lib, *fn (u32, ?*usize) ?[*:0]const u8, "LLVMIntrinsicGetName"),
-            .intrinsic_copy_overloaded_name = try need(lib, *fn (u32, ?[*]?*Type, usize, ?*usize) ?[*:0]u8, "LLVMIntrinsicCopyOverloadedName"),
-            .intrinsic_copy_overloaded_name2 = try need(lib, *fn (?*Module, u32, ?[*]?*Type, usize, ?*usize) ?[*:0]u8, "LLVMIntrinsicCopyOverloadedName2"),
+            .intrinsic_copy_overloaded_name = try need(
+                lib, *fn (u32, ?[*]?*Type, usize, ?*usize) ?[*:0]u8, "LLVMIntrinsicCopyOverloadedName"
+            ),
+            .intrinsic_copy_overloaded_name2 = try need(
+                lib, *fn (?*Module, u32, ?[*]?*Type, usize, ?*usize) ?[*:0]u8, "LLVMIntrinsicCopyOverloadedName2"
+            ),
             .intrinsic_is_overloaded = try need(lib, *fn (u32) i32, "LLVMIntrinsicIsOverloaded"),
             .get_function_call_conv = try need(lib, *fn (?*Value) u32, "LLVMGetFunctionCallConv"),
             .set_function_call_conv = try need(lib, *fn (?*Value, u32) void, "LLVMSetFunctionCallConv"),
@@ -1979,12 +2209,24 @@ pub const Api = struct {
             .set_prologue_data = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetPrologueData"),
             .add_attribute_at_index = try need(lib, *fn (?*Value, u32, ?*Attribute) void, "LLVMAddAttributeAtIndex"),
             .get_attribute_count_at_index = try need(lib, *fn (?*Value, u32) u32, "LLVMGetAttributeCountAtIndex"),
-            .get_attributes_at_index = try need(lib, *fn (?*Value, u32, ?*?*Attribute) void, "LLVMGetAttributesAtIndex"),
-            .get_enum_attribute_at_index = try need(lib, *fn (?*Value, u32, u32) ?*Attribute, "LLVMGetEnumAttributeAtIndex"),
-            .get_string_attribute_at_index = try need(lib, *fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute, "LLVMGetStringAttributeAtIndex"),
-            .remove_enum_attribute_at_index = try need(lib, *fn (?*Value, u32, u32) void, "LLVMRemoveEnumAttributeAtIndex"),
-            .remove_string_attribute_at_index = try need(lib, *fn (?*Value, u32, ?[*]const u8, u32) void, "LLVMRemoveStringAttributeAtIndex"),
-            .add_target_dependent_function_attr = try need(lib, *fn (?*Value, ?[*:0]const u8, ?[*:0]const u8) void, "LLVMAddTargetDependentFunctionAttr"),
+            .get_attributes_at_index = try need(
+                lib, *fn (?*Value, u32, ?*?*Attribute) void, "LLVMGetAttributesAtIndex"
+            ),
+            .get_enum_attribute_at_index = try need(
+                lib, *fn (?*Value, u32, u32) ?*Attribute, "LLVMGetEnumAttributeAtIndex"
+            ),
+            .get_string_attribute_at_index = try need(
+                lib, *fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute, "LLVMGetStringAttributeAtIndex"
+            ),
+            .remove_enum_attribute_at_index = try need(
+                lib, *fn (?*Value, u32, u32) void, "LLVMRemoveEnumAttributeAtIndex"
+            ),
+            .remove_string_attribute_at_index = try need(
+                lib, *fn (?*Value, u32, ?[*]const u8, u32) void, "LLVMRemoveStringAttributeAtIndex"
+            ),
+            .add_target_dependent_function_attr = try need(
+                lib, *fn (?*Value, ?[*:0]const u8, ?[*:0]const u8) void, "LLVMAddTargetDependentFunctionAttr"
+            ),
             .count_params = try need(lib, *fn (?*Value) u32, "LLVMCountParams"),
             .get_params = try need(lib, *fn (?*Value, ?*?*Value) void, "LLVMGetParams"),
             .get_param = try need(lib, *fn (?*Value, u32) *Value, "LLVMGetParam"),
@@ -1994,8 +2236,12 @@ pub const Api = struct {
             .get_next_param = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextParam"),
             .get_previous_param = try need(lib, *fn (?*Value) ?*Value, "LLVMGetPreviousParam"),
             .set_param_alignment = try need(lib, *fn (?*Value, u32) void, "LLVMSetParamAlignment"),
-            .add_global_i_func = try need(lib, *fn (?*Module, ?[*]const u8, usize, ?*Type, u32, ?*Value) *Value, "LLVMAddGlobalIFunc"),
-            .get_named_global_i_func = try need(lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalIFunc"),
+            .add_global_i_func = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize, ?*Type, u32, ?*Value) *Value, "LLVMAddGlobalIFunc"
+            ),
+            .get_named_global_i_func = try need(
+                lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalIFunc"
+            ),
             .get_first_global_i_func = try need(lib, *fn (?*Module) ?*Value, "LLVMGetFirstGlobalIFunc"),
             .get_last_global_i_func = try need(lib, *fn (?*Module) ?*Value, "LLVMGetLastGlobalIFunc"),
             .get_next_global_i_func = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextGlobalIFunc"),
@@ -2004,21 +2250,33 @@ pub const Api = struct {
             .set_global_i_func_resolver = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetGlobalIFuncResolver"),
             .erase_global_i_func = try need(lib, *fn (?*Value) void, "LLVMEraseGlobalIFunc"),
             .remove_global_i_func = try need(lib, *fn (?*Value) void, "LLVMRemoveGlobalIFunc"),
-            .md_string_in_context2 = try need(lib, *fn (?*Context, ?[*]const u8, usize) *Metadata, "LLVMMDStringInContext2"),
-            .md_node_in_context2 = try need(lib, *fn (?*Context, ?[*]?*Metadata, usize) *Metadata, "LLVMMDNodeInContext2"),
+            .md_string_in_context2 = try need(
+                lib, *fn (?*Context, ?[*]const u8, usize) *Metadata, "LLVMMDStringInContext2"
+            ),
+            .md_node_in_context2 = try need(
+                lib, *fn (?*Context, ?[*]?*Metadata, usize) *Metadata, "LLVMMDNodeInContext2"
+            ),
             .metadata_as_value = try need(lib, *fn (?*Context, ?*Metadata) *Value, "LLVMMetadataAsValue"),
             .value_as_metadata = try need(lib, *fn (?*Value) *Metadata, "LLVMValueAsMetadata"),
             .get_md_string = try need(lib, *fn (?*Value, ?*u32) ?[*:0]const u8, "LLVMGetMDString"),
             .get_md_node_num_operands = try need(lib, *fn (?*Value) u32, "LLVMGetMDNodeNumOperands"),
             .get_md_node_operands = try need(lib, *fn (?*Value, ?*?*Value) void, "LLVMGetMDNodeOperands"),
-            .replace_md_node_operand_with = try need(lib, *fn (?*Value, u32, ?*Metadata) void, "LLVMReplaceMDNodeOperandWith"),
+            .replace_md_node_operand_with = try need(
+                lib, *fn (?*Value, u32, ?*Metadata) void, "LLVMReplaceMDNodeOperandWith"
+            ),
             .md_string_in_context = try need(lib, *fn (?*Context, ?[*]const u8, u32) *Value, "LLVMMDStringInContext"),
             .md_node_in_context = try need(lib, *fn (?*Context, ?[*]?*Value, u32) *Value, "LLVMMDNodeInContext"),
-            .create_operand_bundle = try need(lib, *fn (?[*]const u8, usize, ?[*]?*Value, u32) *OperandBundle, "LLVMCreateOperandBundle"),
+            .create_operand_bundle = try need(
+                lib, *fn (?[*]const u8, usize, ?[*]?*Value, u32) *OperandBundle, "LLVMCreateOperandBundle"
+            ),
             .dispose_operand_bundle = try need(lib, *fn (?*OperandBundle) void, "LLVMDisposeOperandBundle"),
-            .get_operand_bundle_tag = try need(lib, *fn (?*OperandBundle, ?*usize) ?[*:0]const u8, "LLVMGetOperandBundleTag"),
+            .get_operand_bundle_tag = try need(
+                lib, *fn (?*OperandBundle, ?*usize) ?[*:0]const u8, "LLVMGetOperandBundleTag"
+            ),
             .get_num_operand_bundle_args = try need(lib, *fn (?*OperandBundle) u32, "LLVMGetNumOperandBundleArgs"),
-            .get_operand_bundle_arg_at_index = try need(lib, *fn (?*OperandBundle, u32) *Value, "LLVMGetOperandBundleArgAtIndex"),
+            .get_operand_bundle_arg_at_index = try need(
+                lib, *fn (?*OperandBundle, u32) *Value, "LLVMGetOperandBundleArgAtIndex"
+            ),
             .basic_block_as_value = try need(lib, *fn (?*BasicBlock) *Value, "LLVMBasicBlockAsValue"),
             .value_is_basic_block = try need(lib, *fn (?*Value) i32, "LLVMValueIsBasicBlock"),
             .value_as_basic_block = try need(lib, *fn (?*Value) *BasicBlock, "LLVMValueAsBasicBlock"),
@@ -2032,11 +2290,21 @@ pub const Api = struct {
             .get_next_basic_block = try need(lib, *fn (?*BasicBlock) ?*BasicBlock, "LLVMGetNextBasicBlock"),
             .get_previous_basic_block = try need(lib, *fn (?*BasicBlock) ?*BasicBlock, "LLVMGetPreviousBasicBlock"),
             .get_entry_basic_block = try need(lib, *fn (?*Value) ?*BasicBlock, "LLVMGetEntryBasicBlock"),
-            .insert_existing_basic_block_after_insert_block = try need(lib, *fn (?*Builder, ?*BasicBlock) void, "LLVMInsertExistingBasicBlockAfterInsertBlock"),
-            .append_existing_basic_block = try need(lib, *fn (?*Value, ?*BasicBlock) void, "LLVMAppendExistingBasicBlock"),
-            .create_basic_block_in_context = try need(lib, *fn (?*Context, ?[*:0]const u8) *BasicBlock, "LLVMCreateBasicBlockInContext"),
-            .append_basic_block_in_context = try need(lib, *fn (?*Context, ?*Value, ?[*:0]const u8) *BasicBlock, "LLVMAppendBasicBlockInContext"),
-            .insert_basic_block_in_context = try need(lib, *fn (?*Context, ?*BasicBlock, ?[*:0]const u8) *BasicBlock, "LLVMInsertBasicBlockInContext"),
+            .insert_existing_basic_block_after_insert_block = try need(
+                lib, *fn (?*Builder, ?*BasicBlock) void, "LLVMInsertExistingBasicBlockAfterInsertBlock"
+            ),
+            .append_existing_basic_block = try need(
+                lib, *fn (?*Value, ?*BasicBlock) void, "LLVMAppendExistingBasicBlock"
+            ),
+            .create_basic_block_in_context = try need(
+                lib, *fn (?*Context, ?[*:0]const u8) *BasicBlock, "LLVMCreateBasicBlockInContext"
+            ),
+            .append_basic_block_in_context = try need(
+                lib, *fn (?*Context, ?*Value, ?[*:0]const u8) *BasicBlock, "LLVMAppendBasicBlockInContext"
+            ),
+            .insert_basic_block_in_context = try need(
+                lib, *fn (?*Context, ?*BasicBlock, ?[*:0]const u8) *BasicBlock, "LLVMInsertBasicBlockInContext"
+            ),
             .delete_basic_block = try need(lib, *fn (?*BasicBlock) void, "LLVMDeleteBasicBlock"),
             .remove_basic_block_from_parent = try need(lib, *fn (?*BasicBlock) void, "LLVMRemoveBasicBlockFromParent"),
             .move_basic_block_before = try need(lib, *fn (?*BasicBlock, ?*BasicBlock) void, "LLVMMoveBasicBlockBefore"),
@@ -2065,24 +2333,42 @@ pub const Api = struct {
             .get_previous_dbg_record = try need(lib, *fn (?*DbgRecord) ?*DbgRecord, "LLVMGetPreviousDbgRecord"),
             .dbg_record_get_debug_loc = try need(lib, *fn (?*DbgRecord) *Metadata, "LLVMDbgRecordGetDebugLoc"),
             .dbg_record_get_kind = try need(lib, *fn (?*DbgRecord) DbgRecordKind, "LLVMDbgRecordGetKind"),
-            .dbg_variable_record_get_value = try need(lib, *fn (?*DbgRecord, u32) *Value, "LLVMDbgVariableRecordGetValue"),
-            .dbg_variable_record_get_variable = try need(lib, *fn (?*DbgRecord) *Metadata, "LLVMDbgVariableRecordGetVariable"),
-            .dbg_variable_record_get_expression = try need(lib, *fn (?*DbgRecord) *Metadata, "LLVMDbgVariableRecordGetExpression"),
+            .dbg_variable_record_get_value = try need(
+                lib, *fn (?*DbgRecord, u32) *Value, "LLVMDbgVariableRecordGetValue"
+            ),
+            .dbg_variable_record_get_variable = try need(
+                lib, *fn (?*DbgRecord) *Metadata, "LLVMDbgVariableRecordGetVariable"
+            ),
+            .dbg_variable_record_get_expression = try need(
+                lib, *fn (?*DbgRecord) *Metadata, "LLVMDbgVariableRecordGetExpression"
+            ),
             .get_num_arg_operands = try need(lib, *fn (?*Value) u32, "LLVMGetNumArgOperands"),
             .set_instruction_call_conv = try need(lib, *fn (?*Value, u32) void, "LLVMSetInstructionCallConv"),
             .get_instruction_call_conv = try need(lib, *fn (?*Value) u32, "LLVMGetInstructionCallConv"),
             .set_instr_param_alignment = try need(lib, *fn (?*Value, u32, u32) void, "LLVMSetInstrParamAlignment"),
             .add_call_site_attribute = try need(lib, *fn (?*Value, u32, ?*Attribute) void, "LLVMAddCallSiteAttribute"),
             .get_call_site_attribute_count = try need(lib, *fn (?*Value, u32) u32, "LLVMGetCallSiteAttributeCount"),
-            .get_call_site_attributes = try need(lib, *fn (?*Value, u32, ?*?*Attribute) void, "LLVMGetCallSiteAttributes"),
-            .get_call_site_enum_attribute = try need(lib, *fn (?*Value, u32, u32) ?*Attribute, "LLVMGetCallSiteEnumAttribute"),
-            .get_call_site_string_attribute = try need(lib, *fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute, "LLVMGetCallSiteStringAttribute"),
-            .remove_call_site_enum_attribute = try need(lib, *fn (?*Value, u32, u32) void, "LLVMRemoveCallSiteEnumAttribute"),
-            .remove_call_site_string_attribute = try need(lib, *fn (?*Value, u32, ?[*]const u8, u32) void, "LLVMRemoveCallSiteStringAttribute"),
+            .get_call_site_attributes = try need(
+                lib, *fn (?*Value, u32, ?*?*Attribute) void, "LLVMGetCallSiteAttributes"
+            ),
+            .get_call_site_enum_attribute = try need(
+                lib, *fn (?*Value, u32, u32) ?*Attribute, "LLVMGetCallSiteEnumAttribute"
+            ),
+            .get_call_site_string_attribute = try need(
+                lib, *fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute, "LLVMGetCallSiteStringAttribute"
+            ),
+            .remove_call_site_enum_attribute = try need(
+                lib, *fn (?*Value, u32, u32) void, "LLVMRemoveCallSiteEnumAttribute"
+            ),
+            .remove_call_site_string_attribute = try need(
+                lib, *fn (?*Value, u32, ?[*]const u8, u32) void, "LLVMRemoveCallSiteStringAttribute"
+            ),
             .get_called_function_type = try need(lib, *fn (?*Value) *Type, "LLVMGetCalledFunctionType"),
             .get_called_value = try need(lib, *fn (?*Value) *Value, "LLVMGetCalledValue"),
             .get_num_operand_bundles = try need(lib, *fn (?*Value) u32, "LLVMGetNumOperandBundles"),
-            .get_operand_bundle_at_index = try need(lib, *fn (?*Value, u32) *OperandBundle, "LLVMGetOperandBundleAtIndex"),
+            .get_operand_bundle_at_index = try need(
+                lib, *fn (?*Value, u32) *OperandBundle, "LLVMGetOperandBundleAtIndex"
+            ),
             .is_tail_call = try need(lib, *fn (?*Value) i32, "LLVMIsTailCall"),
             .set_tail_call = try need(lib, *fn (?*Value, i32) void, "LLVMSetTailCall"),
             .get_tail_call_kind = try need(lib, *fn (?*Value) TailCallKind, "LLVMGetTailCallKind"),
@@ -2117,21 +2403,33 @@ pub const Api = struct {
             .get_indices = try need(lib, *fn (?*Value) ?[*]const u32, "LLVMGetIndices"),
             .create_builder_in_context = try need(lib, *fn (?*Context) *Builder, "LLVMCreateBuilderInContext"),
             .position_builder = try need(lib, *fn (?*Builder, ?*BasicBlock, ?*Value) void, "LLVMPositionBuilder"),
-            .position_builder_before_dbg_records = try need(lib, *fn (?*Builder, ?*BasicBlock, ?*Value) void, "LLVMPositionBuilderBeforeDbgRecords"),
+            .position_builder_before_dbg_records = try need(
+                lib, *fn (?*Builder, ?*BasicBlock, ?*Value) void, "LLVMPositionBuilderBeforeDbgRecords"
+            ),
             .position_builder_before = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMPositionBuilderBefore"),
-            .position_builder_before_instr_and_dbg_records = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMPositionBuilderBeforeInstrAndDbgRecords"),
+            .position_builder_before_instr_and_dbg_records = try need(
+                lib, *fn (?*Builder, ?*Value) void, "LLVMPositionBuilderBeforeInstrAndDbgRecords"
+            ),
             .position_builder_at_end = try need(lib, *fn (?*Builder, ?*BasicBlock) void, "LLVMPositionBuilderAtEnd"),
             .get_insert_block = try need(lib, *fn (?*Builder) ?*BasicBlock, "LLVMGetInsertBlock"),
             .clear_insertion_position = try need(lib, *fn (?*Builder) void, "LLVMClearInsertionPosition"),
             .insert_into_builder = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMInsertIntoBuilder"),
-            .insert_into_builder_with_name = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) void, "LLVMInsertIntoBuilderWithName"),
+            .insert_into_builder_with_name = try need(
+                lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) void, "LLVMInsertIntoBuilderWithName"
+            ),
             .dispose_builder = try need(lib, *fn (?*Builder) void, "LLVMDisposeBuilder"),
             .get_current_debug_location2 = try need(lib, *fn (?*Builder) ?*Metadata, "LLVMGetCurrentDebugLocation2"),
-            .set_current_debug_location2 = try need(lib, *fn (?*Builder, ?*Metadata) void, "LLVMSetCurrentDebugLocation2"),
+            .set_current_debug_location2 = try need(
+                lib, *fn (?*Builder, ?*Metadata) void, "LLVMSetCurrentDebugLocation2"
+            ),
             .set_inst_debug_location = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMSetInstDebugLocation"),
             .add_metadata_to_inst = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMAddMetadataToInst"),
-            .builder_get_default_fp_math_tag = try need(lib, *fn (?*Builder) *Metadata, "LLVMBuilderGetDefaultFPMathTag"),
-            .builder_set_default_fp_math_tag = try need(lib, *fn (?*Builder, ?*Metadata) void, "LLVMBuilderSetDefaultFPMathTag"),
+            .builder_get_default_fp_math_tag = try need(
+                lib, *fn (?*Builder) *Metadata, "LLVMBuilderGetDefaultFPMathTag"
+            ),
+            .builder_set_default_fp_math_tag = try need(
+                lib, *fn (?*Builder, ?*Metadata) void, "LLVMBuilderSetDefaultFPMathTag"
+            ),
             .get_builder_context = try need(lib, *fn (?*Builder) *Context, "LLVMGetBuilderContext"),
             .set_current_debug_location = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMSetCurrentDebugLocation"),
             .get_current_debug_location = try need(lib, *fn (?*Builder) ?*Value, "LLVMGetCurrentDebugLocation"),
@@ -2139,20 +2437,48 @@ pub const Api = struct {
             .build_ret = try need(lib, *fn (?*Builder, ?*Value) *Value, "LLVMBuildRet"),
             .build_aggregate_ret = try need(lib, *fn (?*Builder, ?[*]?*Value, u32) *Value, "LLVMBuildAggregateRet"),
             .build_br = try need(lib, *fn (?*Builder, ?*BasicBlock) *Value, "LLVMBuildBr"),
-            .build_cond_br = try need(lib, *fn (?*Builder, ?*Value, ?*BasicBlock, ?*BasicBlock) *Value, "LLVMBuildCondBr"),
+            .build_cond_br = try need(
+                lib, *fn (?*Builder, ?*Value, ?*BasicBlock, ?*BasicBlock) *Value, "LLVMBuildCondBr"
+            ),
             .build_switch = try need(lib, *fn (?*Builder, ?*Value, ?*BasicBlock, u32) *Value, "LLVMBuildSwitch"),
             .build_indirect_br = try need(lib, *fn (?*Builder, ?*Value, u32) *Value, "LLVMBuildIndirectBr"),
-            .build_call_br = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?*BasicBlock, ?[*]?*BasicBlock, u32, ?[*]?*Value, u32, ?[*]?*OperandBundle, u32, ?[*:0]const u8) *Value, "LLVMBuildCallBr"),
-            .build_invoke2 = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*:0]const u8) *Value, "LLVMBuildInvoke2"),
-            .build_invoke_with_operand_bundles = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*]?*OperandBundle, u32, ?[*:0]const u8) *Value, "LLVMBuildInvokeWithOperandBundles"),
+            .build_call_br = try need(
+                lib,
+                *fn (
+                    ?*Builder, ?*Type, ?*Value, ?*BasicBlock, ?[*]?*BasicBlock, u32, ?[*]?*Value, u32,
+                    ?[*]?*OperandBundle, u32, ?[*:0]const u8
+                ) *Value,
+                "LLVMBuildCallBr"
+            ),
+            .build_invoke2 = try need(
+                lib,
+                *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*:0]const u8) *Value,
+                "LLVMBuildInvoke2"
+            ),
+            .build_invoke_with_operand_bundles = try need(
+                lib,
+                *fn (
+                    ?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*]?*OperandBundle, u32,
+                    ?[*:0]const u8
+                ) *Value,
+                "LLVMBuildInvokeWithOperandBundles"
+            ),
             .build_unreachable = try need(lib, *fn (?*Builder) *Value, "LLVMBuildUnreachable"),
             .build_resume = try need(lib, *fn (?*Builder, ?*Value) *Value, "LLVMBuildResume"),
-            .build_landing_pad = try need(lib, *fn (?*Builder, ?*Type, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildLandingPad"),
+            .build_landing_pad = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildLandingPad"
+            ),
             .build_cleanup_ret = try need(lib, *fn (?*Builder, ?*Value, ?*BasicBlock) *Value, "LLVMBuildCleanupRet"),
             .build_catch_ret = try need(lib, *fn (?*Builder, ?*Value, ?*BasicBlock) *Value, "LLVMBuildCatchRet"),
-            .build_catch_pad = try need(lib, *fn (?*Builder, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCatchPad"),
-            .build_cleanup_pad = try need(lib, *fn (?*Builder, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCleanupPad"),
-            .build_catch_switch = try need(lib, *fn (?*Builder, ?*Value, ?*BasicBlock, u32, ?[*:0]const u8) *Value, "LLVMBuildCatchSwitch"),
+            .build_catch_pad = try need(
+                lib, *fn (?*Builder, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCatchPad"
+            ),
+            .build_cleanup_pad = try need(
+                lib, *fn (?*Builder, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCleanupPad"
+            ),
+            .build_catch_switch = try need(
+                lib, *fn (?*Builder, ?*Value, ?*BasicBlock, u32, ?[*:0]const u8) *Value, "LLVMBuildCatchSwitch"
+            ),
             .add_case = try need(lib, *fn (?*Value, ?*Value, ?*BasicBlock) void, "LLVMAddCase"),
             .add_destination = try need(lib, *fn (?*Value, ?*BasicBlock) void, "LLVMAddDestination"),
             .get_num_clauses = try need(lib, *fn (?*Value) u32, "LLVMGetNumClauses"),
@@ -2180,9 +2506,13 @@ pub const Api = struct {
             .build_nuw_mul = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNUWMul"),
             .build_f_mul = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFMul"),
             .build_u_div = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildUDiv"),
-            .build_exact_u_div = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExactUDiv"),
+            .build_exact_u_div = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExactUDiv"
+            ),
             .build_s_div = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildSDiv"),
-            .build_exact_s_div = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExactSDiv"),
+            .build_exact_s_div = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExactSDiv"
+            ),
             .build_f_div = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFDiv"),
             .build_u_rem = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildURem"),
             .build_s_rem = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildSRem"),
@@ -2193,7 +2523,9 @@ pub const Api = struct {
             .build_and = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildAnd"),
             .build_or = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildOr"),
             .build_xor = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildXor"),
-            .build_bin_op = try need(lib, *fn (?*Builder, Opcode, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildBinOp"),
+            .build_bin_op = try need(
+                lib, *fn (?*Builder, Opcode, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildBinOp"
+            ),
             .build_neg = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNeg"),
             .build_nsw_neg = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNSWNeg"),
             .build_f_neg = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFNeg"),
@@ -2212,21 +2544,42 @@ pub const Api = struct {
             .get_is_disjoint = try need(lib, *fn (?*Value) i32, "LLVMGetIsDisjoint"),
             .set_is_disjoint = try need(lib, *fn (?*Value, i32) void, "LLVMSetIsDisjoint"),
             .build_malloc = try need(lib, *fn (?*Builder, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildMalloc"),
-            .build_array_malloc = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildArrayMalloc"),
+            .build_array_malloc = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildArrayMalloc"
+            ),
             .build_mem_set = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, u32) *Value, "LLVMBuildMemSet"),
-            .build_mem_cpy = try need(lib, *fn (?*Builder, ?*Value, u32, ?*Value, u32, ?*Value) *Value, "LLVMBuildMemCpy"),
-            .build_mem_move = try need(lib, *fn (?*Builder, ?*Value, u32, ?*Value, u32, ?*Value) *Value, "LLVMBuildMemMove"),
+            .build_mem_cpy = try need(
+                lib, *fn (?*Builder, ?*Value, u32, ?*Value, u32, ?*Value) *Value, "LLVMBuildMemCpy"
+            ),
+            .build_mem_move = try need(
+                lib, *fn (?*Builder, ?*Value, u32, ?*Value, u32, ?*Value) *Value, "LLVMBuildMemMove"
+            ),
             .build_alloca = try need(lib, *fn (?*Builder, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildAlloca"),
-            .build_array_alloca = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildArrayAlloca"),
+            .build_array_alloca = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildArrayAlloca"
+            ),
             .build_free = try need(lib, *fn (?*Builder, ?*Value) *Value, "LLVMBuildFree"),
             .build_load2 = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildLoad2"),
             .build_store = try need(lib, *fn (?*Builder, ?*Value, ?*Value) *Value, "LLVMBuildStore"),
-            .build_gep2 = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildGEP2"),
-            .build_in_bounds_gep2 = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildInBoundsGEP2"),
-            .build_gep_with_no_wrap_flags = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8, u32) *Value, "LLVMBuildGEPWithNoWrapFlags"),
-            .build_struct_gep2 = try need(lib, *fn (?*Builder, ?*Type, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildStructGEP2"),
-            .build_global_string = try need(lib, *fn (?*Builder, ?[*:0]const u8, ?[*:0]const u8) *Value, "LLVMBuildGlobalString"),
-            .build_global_string_ptr = try need(lib, *fn (?*Builder, ?[*:0]const u8, ?[*:0]const u8) *Value, "LLVMBuildGlobalStringPtr"),
+            .build_gep2 = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildGEP2"
+            ),
+            .build_in_bounds_gep2 = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildInBoundsGEP2"
+            ),
+            .build_gep_with_no_wrap_flags = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8, u32) *Value,
+                "LLVMBuildGEPWithNoWrapFlags"
+            ),
+            .build_struct_gep2 = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildStructGEP2"
+            ),
+            .build_global_string = try need(
+                lib, *fn (?*Builder, ?[*:0]const u8, ?[*:0]const u8) *Value, "LLVMBuildGlobalString"
+            ),
+            .build_global_string_ptr = try need(
+                lib, *fn (?*Builder, ?[*:0]const u8, ?[*:0]const u8) *Value, "LLVMBuildGlobalStringPtr"
+            ),
             .get_volatile = try need(lib, *fn (?*Value) i32, "LLVMGetVolatile"),
             .set_volatile = try need(lib, *fn (?*Value, i32) void, "LLVMSetVolatile"),
             .get_weak = try need(lib, *fn (?*Value) i32, "LLVMGetWeak"),
@@ -2242,43 +2595,104 @@ pub const Api = struct {
             .build_fp_to_si = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPToSI"),
             .build_ui_to_fp = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildUIToFP"),
             .build_si_to_fp = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildSIToFP"),
-            .build_fp_trunc = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPTrunc"),
+            .build_fp_trunc = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPTrunc"
+            ),
             .build_fp_ext = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPExt"),
-            .build_ptr_to_int = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildPtrToInt"),
-            .build_int_to_ptr = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildIntToPtr"),
-            .build_bit_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildBitCast"),
-            .build_addr_space_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildAddrSpaceCast"),
-            .build_z_ext_or_bit_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildZExtOrBitCast"),
-            .build_s_ext_or_bit_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildSExtOrBitCast"),
-            .build_trunc_or_bit_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildTruncOrBitCast"),
-            .build_cast = try need(lib, *fn (?*Builder, Opcode, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildCast"),
-            .build_pointer_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildPointerCast"),
-            .build_int_cast2 = try need(lib, *fn (?*Builder, ?*Value, ?*Type, i32, ?[*:0]const u8) *Value, "LLVMBuildIntCast2"),
+            .build_ptr_to_int = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildPtrToInt"
+            ),
+            .build_int_to_ptr = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildIntToPtr"
+            ),
+            .build_bit_cast = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildBitCast"
+            ),
+            .build_addr_space_cast = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildAddrSpaceCast"
+            ),
+            .build_z_ext_or_bit_cast = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildZExtOrBitCast"
+            ),
+            .build_s_ext_or_bit_cast = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildSExtOrBitCast"
+            ),
+            .build_trunc_or_bit_cast = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildTruncOrBitCast"
+            ),
+            .build_cast = try need(
+                lib, *fn (?*Builder, Opcode, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildCast"
+            ),
+            .build_pointer_cast = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildPointerCast"
+            ),
+            .build_int_cast2 = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, i32, ?[*:0]const u8) *Value, "LLVMBuildIntCast2"
+            ),
             .build_fp_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPCast"),
-            .build_int_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildIntCast"),
+            .build_int_cast = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildIntCast"
+            ),
             .get_cast_opcode = try need(lib, *fn (?*Value, i32, ?*Type, i32) Opcode, "LLVMGetCastOpcode"),
-            .build_i_cmp = try need(lib, *fn (?*Builder, IntPredicate, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildICmp"),
-            .build_f_cmp = try need(lib, *fn (?*Builder, RealPredicate, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFCmp"),
+            .build_i_cmp = try need(
+                lib, *fn (?*Builder, IntPredicate, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildICmp"
+            ),
+            .build_f_cmp = try need(
+                lib, *fn (?*Builder, RealPredicate, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFCmp"
+            ),
             .build_phi = try need(lib, *fn (?*Builder, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildPhi"),
-            .build_call2 = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCall2"),
-            .build_call_with_operand_bundles = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*]?*OperandBundle, u32, ?[*:0]const u8) *Value, "LLVMBuildCallWithOperandBundles"),
-            .build_select = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildSelect"),
+            .build_call2 = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCall2"
+            ),
+            .build_call_with_operand_bundles = try need(
+                lib,
+                *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*]?*OperandBundle, u32, ?[*:0]const u8) *Value,
+                "LLVMBuildCallWithOperandBundles"
+            ),
+            .build_select = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildSelect"
+            ),
             .build_va_arg = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildVAArg"),
-            .build_extract_element = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExtractElement"),
-            .build_insert_element = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildInsertElement"),
-            .build_shuffle_vector = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildShuffleVector"),
-            .build_extract_value = try need(lib, *fn (?*Builder, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildExtractValue"),
-            .build_insert_value = try need(lib, *fn (?*Builder, ?*Value, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildInsertValue"),
+            .build_extract_element = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExtractElement"
+            ),
+            .build_insert_element = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildInsertElement"
+            ),
+            .build_shuffle_vector = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildShuffleVector"
+            ),
+            .build_extract_value = try need(
+                lib, *fn (?*Builder, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildExtractValue"
+            ),
+            .build_insert_value = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildInsertValue"
+            ),
             .build_freeze = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFreeze"),
             .build_is_null = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildIsNull"),
             .build_is_not_null = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildIsNotNull"),
-            .build_ptr_diff2 = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildPtrDiff2"),
+            .build_ptr_diff2 = try need(
+                lib, *fn (?*Builder, ?*Type, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildPtrDiff2"
+            ),
             .build_fence = try need(lib, *fn (?*Builder, AtomicOrdering, i32, ?[*:0]const u8) *Value, "LLVMBuildFence"),
-            .build_fence_sync_scope = try need(lib, *fn (?*Builder, AtomicOrdering, u32, ?[*:0]const u8) *Value, "LLVMBuildFenceSyncScope"),
-            .build_atomic_rmw = try need(lib, *fn (?*Builder, AtomicRmwBinOp, ?*Value, ?*Value, AtomicOrdering, i32) *Value, "LLVMBuildAtomicRMW"),
-            .build_atomic_rmw_sync_scope = try need(lib, *fn (?*Builder, AtomicRmwBinOp, ?*Value, ?*Value, AtomicOrdering, u32) *Value, "LLVMBuildAtomicRMWSyncScope"),
-            .build_atomic_cmp_xchg = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, i32) *Value, "LLVMBuildAtomicCmpXchg"),
-            .build_atomic_cmp_xchg_sync_scope = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, u32) *Value, "LLVMBuildAtomicCmpXchgSyncScope"),
+            .build_fence_sync_scope = try need(
+                lib, *fn (?*Builder, AtomicOrdering, u32, ?[*:0]const u8) *Value, "LLVMBuildFenceSyncScope"
+            ),
+            .build_atomic_rmw = try need(
+                lib, *fn (?*Builder, AtomicRmwBinOp, ?*Value, ?*Value, AtomicOrdering, i32) *Value, "LLVMBuildAtomicRMW"
+            ),
+            .build_atomic_rmw_sync_scope = try need(
+                lib, *fn (?*Builder, AtomicRmwBinOp, ?*Value, ?*Value, AtomicOrdering, u32) *Value,
+                "LLVMBuildAtomicRMWSyncScope"
+            ),
+            .build_atomic_cmp_xchg = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, i32) *Value,
+                "LLVMBuildAtomicCmpXchg"
+            ),
+            .build_atomic_cmp_xchg_sync_scope = try need(
+                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, u32) *Value,
+                "LLVMBuildAtomicCmpXchgSyncScope"
+            ),
             .get_num_mask_elements = try need(lib, *fn (?*Value) u32, "LLVMGetNumMaskElements"),
             .get_undef_mask_elem = try need(lib, *fn () i32, "LLVMGetUndefMaskElem"),
             .get_mask_value = try need(lib, *fn (?*Value, u32) i32, "LLVMGetMaskValue"),
@@ -2287,24 +2701,50 @@ pub const Api = struct {
             .is_atomic = try need(lib, *fn (?*Value) i32, "LLVMIsAtomic"),
             .get_atomic_sync_scope_id = try need(lib, *fn (?*Value) u32, "LLVMGetAtomicSyncScopeID"),
             .set_atomic_sync_scope_id = try need(lib, *fn (?*Value, u32) void, "LLVMSetAtomicSyncScopeID"),
-            .get_cmp_xchg_success_ordering = try need(lib, *fn (?*Value) AtomicOrdering, "LLVMGetCmpXchgSuccessOrdering"),
-            .set_cmp_xchg_success_ordering = try need(lib, *fn (?*Value, AtomicOrdering) void, "LLVMSetCmpXchgSuccessOrdering"),
-            .get_cmp_xchg_failure_ordering = try need(lib, *fn (?*Value) AtomicOrdering, "LLVMGetCmpXchgFailureOrdering"),
-            .set_cmp_xchg_failure_ordering = try need(lib, *fn (?*Value, AtomicOrdering) void, "LLVMSetCmpXchgFailureOrdering"),
-            .create_module_provider_for_existing_module = try need(lib, *fn (?*Module) *ModuleProvider, "LLVMCreateModuleProviderForExistingModule"),
+            .get_cmp_xchg_success_ordering = try need(
+                lib, *fn (?*Value) AtomicOrdering, "LLVMGetCmpXchgSuccessOrdering"
+            ),
+            .set_cmp_xchg_success_ordering = try need(
+                lib, *fn (?*Value, AtomicOrdering) void, "LLVMSetCmpXchgSuccessOrdering"
+            ),
+            .get_cmp_xchg_failure_ordering = try need(
+                lib, *fn (?*Value) AtomicOrdering, "LLVMGetCmpXchgFailureOrdering"
+            ),
+            .set_cmp_xchg_failure_ordering = try need(
+                lib, *fn (?*Value, AtomicOrdering) void, "LLVMSetCmpXchgFailureOrdering"
+            ),
+            .create_module_provider_for_existing_module = try need(
+                lib, *fn (?*Module) *ModuleProvider, "LLVMCreateModuleProviderForExistingModule"
+            ),
             .dispose_module_provider = try need(lib, *fn (?*ModuleProvider) void, "LLVMDisposeModuleProvider"),
-            .create_memory_buffer_with_contents_of_file = try need(lib, *fn (?[*:0]const u8, ?*?*MemoryBuffer, ?*?[*:0]u8) i32, "LLVMCreateMemoryBufferWithContentsOfFile"),
-            .create_memory_buffer_with_stdin = try need(lib, *fn (?*?*MemoryBuffer, ?*?[*:0]u8) i32, "LLVMCreateMemoryBufferWithSTDIN"),
-            .create_memory_buffer_with_memory_range = try need(lib, *fn (?[*]const u8, usize, ?[*:0]const u8, i32) *MemoryBuffer, "LLVMCreateMemoryBufferWithMemoryRange"),
-            .create_memory_buffer_with_memory_range_copy = try need(lib, *fn (?[*]const u8, usize, ?[*:0]const u8) *MemoryBuffer, "LLVMCreateMemoryBufferWithMemoryRangeCopy"),
+            .create_memory_buffer_with_contents_of_file = try need(
+                lib, *fn (?[*:0]const u8, ?*?*MemoryBuffer, ?*?[*:0]u8) i32, "LLVMCreateMemoryBufferWithContentsOfFile"
+            ),
+            .create_memory_buffer_with_stdin = try need(
+                lib, *fn (?*?*MemoryBuffer, ?*?[*:0]u8) i32, "LLVMCreateMemoryBufferWithSTDIN"
+            ),
+            .create_memory_buffer_with_memory_range = try need(
+                lib, *fn (?[*]const u8, usize, ?[*:0]const u8, i32) *MemoryBuffer,
+                "LLVMCreateMemoryBufferWithMemoryRange"
+            ),
+            .create_memory_buffer_with_memory_range_copy = try need(
+                lib, *fn (?[*]const u8, usize, ?[*:0]const u8) *MemoryBuffer,
+                "LLVMCreateMemoryBufferWithMemoryRangeCopy"
+            ),
             .get_buffer_start = try need(lib, *fn (?*MemoryBuffer) ?[*:0]const u8, "LLVMGetBufferStart"),
             .get_buffer_size = try need(lib, *fn (?*MemoryBuffer) usize, "LLVMGetBufferSize"),
             .dispose_memory_buffer = try need(lib, *fn (?*MemoryBuffer) void, "LLVMDisposeMemoryBuffer"),
             .create_pass_manager = try need(lib, *fn () *PassManager, "LLVMCreatePassManager"),
-            .create_function_pass_manager_for_module = try need(lib, *fn (?*Module) *PassManager, "LLVMCreateFunctionPassManagerForModule"),
-            .create_function_pass_manager = try need(lib, *fn (?*ModuleProvider) *PassManager, "LLVMCreateFunctionPassManager"),
+            .create_function_pass_manager_for_module = try need(
+                lib, *fn (?*Module) *PassManager, "LLVMCreateFunctionPassManagerForModule"
+            ),
+            .create_function_pass_manager = try need(
+                lib, *fn (?*ModuleProvider) *PassManager, "LLVMCreateFunctionPassManager"
+            ),
             .run_pass_manager = try need(lib, *fn (?*PassManager, ?*Module) i32, "LLVMRunPassManager"),
-            .initialize_function_pass_manager = try need(lib, *fn (?*PassManager) i32, "LLVMInitializeFunctionPassManager"),
+            .initialize_function_pass_manager = try need(
+                lib, *fn (?*PassManager) i32, "LLVMInitializeFunctionPassManager"
+            ),
             .run_function_pass_manager = try need(lib, *fn (?*PassManager, ?*Value) i32, "LLVMRunFunctionPassManager"),
             .finalize_function_pass_manager = try need(lib, *fn (?*PassManager) i32, "LLVMFinalizeFunctionPassManager"),
             .dispose_pass_manager = try need(lib, *fn (?*PassManager) void, "LLVMDisposePassManager"),
@@ -2314,29 +2754,90 @@ pub const Api = struct {
             .get_or_insert_comdat = try need(lib, *fn (?*Module, ?[*:0]const u8) *Comdat, "LLVMGetOrInsertComdat"),
             .get_comdat = try need(lib, *fn (?*Value) ?*Comdat, "LLVMGetComdat"),
             .set_comdat = try need(lib, *fn (?*Value, ?*Comdat) void, "LLVMSetComdat"),
-            .get_comdat_selection_kind = try need(lib, *fn (?*Comdat) ComdatSelectionKind, "LLVMGetComdatSelectionKind"),
-            .set_comdat_selection_kind = try need(lib, *fn (?*Comdat, ComdatSelectionKind) void, "LLVMSetComdatSelectionKind"),
+            .get_comdat_selection_kind = try need(
+                lib, *fn (?*Comdat) ComdatSelectionKind, "LLVMGetComdatSelectionKind"
+            ),
+            .set_comdat_selection_kind = try need(
+                lib, *fn (?*Comdat, ComdatSelectionKind) void, "LLVMSetComdatSelectionKind"
+            ),
             .debug_metadata_version = try need(lib, *fn () u32, "LLVMDebugMetadataVersion"),
             .get_module_debug_metadata_version = try need(lib, *fn (?*Module) u32, "LLVMGetModuleDebugMetadataVersion"),
             .strip_module_debug_info = try need(lib, *fn (?*Module) i32, "LLVMStripModuleDebugInfo"),
-            .create_di_builder_disallow_unresolved = try need(lib, *fn (?*Module) *DiBuilder, "LLVMCreateDIBuilderDisallowUnresolved"),
+            .create_di_builder_disallow_unresolved = try need(
+                lib, *fn (?*Module) *DiBuilder, "LLVMCreateDIBuilderDisallowUnresolved"
+            ),
             .create_di_builder = try need(lib, *fn (?*Module) *DiBuilder, "LLVMCreateDIBuilder"),
             .dispose_di_builder = try need(lib, *fn (?*DiBuilder) void, "LLVMDisposeDIBuilder"),
             .di_builder_finalize = try need(lib, *fn (?*DiBuilder) void, "LLVMDIBuilderFinalize"),
-            .di_builder_finalize_subprogram = try need(lib, *fn (?*DiBuilder, ?*Metadata) void, "LLVMDIBuilderFinalizeSubprogram"),
-            .di_builder_create_compile_unit = try need(lib, *fn (?*DiBuilder, DwarfSourceLanguage, ?*Metadata, ?[*]const u8, usize, i32, ?[*]const u8, usize, u32, ?[*]const u8, usize, DwarfEmissionKind, u32, i32, i32, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateCompileUnit"),
-            .di_builder_create_file = try need(lib, *fn (?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateFile"),
-            .di_builder_create_file_with_checksum = try need(lib, *fn (?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize, ChecksumKind, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateFileWithChecksum"),
-            .di_builder_create_module = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateModule"),
-            .di_builder_create_name_space = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, i32) *Metadata, "LLVMDIBuilderCreateNameSpace"),
-            .di_builder_create_function = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, i32, u32, i32, i32) *Metadata, "LLVMDIBuilderCreateFunction"),
-            .di_builder_create_lexical_block = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u32, u32) *Metadata, "LLVMDIBuilderCreateLexicalBlock"),
-            .di_builder_create_lexical_block_file = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateLexicalBlockFile"),
-            .di_builder_create_imported_module_from_namespace = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateImportedModuleFromNamespace"),
-            .di_builder_create_imported_module_from_alias = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateImportedModuleFromAlias"),
-            .di_builder_create_imported_module_from_module = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateImportedModuleFromModule"),
-            .di_builder_create_imported_declaration = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]const u8, usize, ?[*]?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateImportedDeclaration"),
-            .di_builder_create_debug_location = try need(lib, *fn (?*Context, u32, u32, ?*Metadata, ?*Metadata) *Metadata, "LLVMDIBuilderCreateDebugLocation"),
+            .di_builder_finalize_subprogram = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata) void, "LLVMDIBuilderFinalizeSubprogram"
+            ),
+            .di_builder_create_compile_unit = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, DwarfSourceLanguage, ?*Metadata, ?[*]const u8, usize, i32, ?[*]const u8, usize, u32,
+                    ?[*]const u8, usize, DwarfEmissionKind, u32, i32, i32, ?[*]const u8, usize, ?[*]const u8, usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateCompileUnit"
+            ),
+            .di_builder_create_file = try need(
+                lib, *fn (?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateFile"
+            ),
+            .di_builder_create_file_with_checksum = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize, ChecksumKind, ?[*]const u8, usize,
+                    ?[*]const u8, usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateFileWithChecksum"
+            ),
+            .di_builder_create_module = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?[*]const u8, usize,
+                    ?[*]const u8, usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateModule"
+            ),
+            .di_builder_create_name_space = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, i32) *Metadata, "LLVMDIBuilderCreateNameSpace"
+            ),
+            .di_builder_create_function = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32,
+                    i32, u32, i32, i32
+                ) *Metadata,
+                "LLVMDIBuilderCreateFunction"
+            ),
+            .di_builder_create_lexical_block = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u32, u32) *Metadata, "LLVMDIBuilderCreateLexicalBlock"
+            ),
+            .di_builder_create_lexical_block_file = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateLexicalBlockFile"
+            ),
+            .di_builder_create_imported_module_from_namespace = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32) *Metadata,
+                "LLVMDIBuilderCreateImportedModuleFromNamespace"
+            ),
+            .di_builder_create_imported_module_from_alias = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32) *Metadata,
+                "LLVMDIBuilderCreateImportedModuleFromAlias"
+            ),
+            .di_builder_create_imported_module_from_module = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32) *Metadata,
+                "LLVMDIBuilderCreateImportedModuleFromModule"
+            ),
+            .di_builder_create_imported_declaration = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]const u8, usize, ?[*]?*Metadata, u32
+                ) *Metadata,
+                "LLVMDIBuilderCreateImportedDeclaration"
+            ),
+            .di_builder_create_debug_location = try need(
+                lib, *fn (?*Context, u32, u32, ?*Metadata, ?*Metadata) *Metadata, "LLVMDIBuilderCreateDebugLocation"
+            ),
             .di_location_get_line = try need(lib, *fn (?*Metadata) u32, "LLVMDILocationGetLine"),
             .di_location_get_column = try need(lib, *fn (?*Metadata) u32, "LLVMDILocationGetColumn"),
             .di_location_get_scope = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDILocationGetScope"),
@@ -2345,128 +2846,389 @@ pub const Api = struct {
             .di_file_get_directory = try need(lib, *fn (?*Metadata, ?*u32) ?[*:0]const u8, "LLVMDIFileGetDirectory"),
             .di_file_get_filename = try need(lib, *fn (?*Metadata, ?*u32) ?[*:0]const u8, "LLVMDIFileGetFilename"),
             .di_file_get_source = try need(lib, *fn (?*Metadata, ?*u32) ?[*:0]const u8, "LLVMDIFileGetSource"),
-            .di_builder_get_or_create_type_array = try need(lib, *fn (?*DiBuilder, ?[*]?*Metadata, usize) *Metadata, "LLVMDIBuilderGetOrCreateTypeArray"),
-            .di_builder_create_subroutine_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]?*Metadata, u32, i32) *Metadata, "LLVMDIBuilderCreateSubroutineType"),
-            .di_builder_create_macro = try need(lib, *fn (?*DiBuilder, ?*Metadata, u32, DwarfMacinfoRecordType, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateMacro"),
-            .di_builder_create_temp_macro_file = try need(lib, *fn (?*DiBuilder, ?*Metadata, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateTempMacroFile"),
-            .di_builder_create_enumerator = try need(lib, *fn (?*DiBuilder, ?[*]const u8, usize, i64, i32) *Metadata, "LLVMDIBuilderCreateEnumerator"),
-            .di_builder_create_enumerator_of_arbitrary_precision = try need(lib, *fn (?*DiBuilder, ?[*]const u8, usize, u64, ?[*]const u64, i32) *Metadata, "LLVMDIBuilderCreateEnumeratorOfArbitraryPrecision"),
-            .di_builder_create_enumeration_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?[*]?*Metadata, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateEnumerationType"),
-            .di_builder_create_union_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?[*]?*Metadata, u32, u32, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateUnionType"),
-            .di_builder_create_array_type = try need(lib, *fn (?*DiBuilder, u64, u32, ?*Metadata, ?[*]?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateArrayType"),
-            .di_builder_create_set_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateSetType"),
-            .di_builder_create_subrange_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, i32, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata) *Metadata, "LLVMDIBuilderCreateSubrangeType"),
-            .di_builder_create_dynamic_array_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, ?*Metadata, ?[*]?*Metadata, u32, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata) *Metadata, "LLVMDIBuilderCreateDynamicArrayType"),
-            .replace_arrays = try need(lib, *fn (?*DiBuilder, ?[*]?*Metadata, ?[*]?*Metadata, u32) void, "LLVMReplaceArrays"),
-            .di_builder_create_vector_type = try need(lib, *fn (?*DiBuilder, u64, u32, ?*Metadata, ?[*]?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateVectorType"),
-            .di_builder_create_unspecified_type = try need(lib, *fn (?*DiBuilder, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateUnspecifiedType"),
-            .di_builder_create_basic_type = try need(lib, *fn (?*DiBuilder, ?[*]const u8, usize, u64, u32, i32) *Metadata, "LLVMDIBuilderCreateBasicType"),
-            .di_builder_create_pointer_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, u64, u32, u32, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreatePointerType"),
-            .di_builder_create_struct_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?*Metadata, ?[*]?*Metadata, u32, u32, ?*Metadata, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateStructType"),
-            .di_builder_create_member_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateMemberType"),
-            .di_builder_create_static_member_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Value, u32) *Metadata, "LLVMDIBuilderCreateStaticMemberType"),
-            .di_builder_create_member_pointer_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u64, u32, i32) *Metadata, "LLVMDIBuilderCreateMemberPointerType"),
-            .di_builder_create_obj_ci_var = try need(lib, *fn (?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata, ?*Metadata) *Metadata, "LLVMDIBuilderCreateObjCIVar"),
-            .di_builder_create_obj_c_property = try need(lib, *fn (?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, ?[*]const u8, usize, ?[*]const u8, usize, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateObjCProperty"),
-            .di_builder_create_object_pointer_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, i32) *Metadata, "LLVMDIBuilderCreateObjectPointerType"),
-            .di_builder_create_qualified_type = try need(lib, *fn (?*DiBuilder, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateQualifiedType"),
-            .di_builder_create_reference_type = try need(lib, *fn (?*DiBuilder, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateReferenceType"),
-            .di_builder_create_null_ptr_type = try need(lib, *fn (?*DiBuilder) *Metadata, "LLVMDIBuilderCreateNullPtrType"),
-            .di_builder_create_typedef = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateTypedef"),
-            .di_builder_create_inheritance = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u64, u32, i32) *Metadata, "LLVMDIBuilderCreateInheritance"),
-            .di_builder_create_forward_decl = try need(lib, *fn (?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateForwardDecl"),
-            .di_builder_create_replaceable_composite_type = try need(lib, *fn (?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, i32, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateReplaceableCompositeType"),
-            .di_builder_create_bit_field_member_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u64, u64, i32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateBitFieldMemberType"),
-            .di_builder_create_class_type = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata, ?[*]?*Metadata, u32, ?*Metadata, ?*Metadata, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateClassType"),
-            .di_builder_create_artificial_type = try need(lib, *fn (?*DiBuilder, ?*Metadata) *Metadata, "LLVMDIBuilderCreateArtificialType"),
+            .di_builder_get_or_create_type_array = try need(
+                lib, *fn (?*DiBuilder, ?[*]?*Metadata, usize) *Metadata, "LLVMDIBuilderGetOrCreateTypeArray"
+            ),
+            .di_builder_create_subroutine_type = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?[*]?*Metadata, u32, i32) *Metadata,
+                "LLVMDIBuilderCreateSubroutineType"
+            ),
+            .di_builder_create_macro = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, u32, DwarfMacinfoRecordType, ?[*]const u8, usize, ?[*]const u8, usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateMacro"
+            ),
+            .di_builder_create_temp_macro_file = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateTempMacroFile"
+            ),
+            .di_builder_create_enumerator = try need(
+                lib, *fn (?*DiBuilder, ?[*]const u8, usize, i64, i32) *Metadata, "LLVMDIBuilderCreateEnumerator"
+            ),
+            .di_builder_create_enumerator_of_arbitrary_precision = try need(
+                lib, *fn (?*DiBuilder, ?[*]const u8, usize, u64, ?[*]const u64, i32) *Metadata,
+                "LLVMDIBuilderCreateEnumeratorOfArbitraryPrecision"
+            ),
+            .di_builder_create_enumeration_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?[*]?*Metadata, u32,
+                    ?*Metadata
+                ) *Metadata,
+                "LLVMDIBuilderCreateEnumerationType"
+            ),
+            .di_builder_create_union_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?[*]?*Metadata, u32,
+                    u32, ?[*]const u8, usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateUnionType"
+            ),
+            .di_builder_create_array_type = try need(
+                lib, *fn (?*DiBuilder, u64, u32, ?*Metadata, ?[*]?*Metadata, u32) *Metadata,
+                "LLVMDIBuilderCreateArrayType"
+            ),
+            .di_builder_create_set_type = try need(
+                lib,
+                *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?*Metadata) *Metadata,
+                "LLVMDIBuilderCreateSetType"
+            ),
+            .di_builder_create_subrange_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, i32, ?*Metadata,
+                    ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata
+                ) *Metadata,
+                "LLVMDIBuilderCreateSubrangeType"
+            ),
+            .di_builder_create_dynamic_array_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, ?*Metadata, ?[*]?*Metadata,
+                    u32, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata
+                ) *Metadata,
+                "LLVMDIBuilderCreateDynamicArrayType"
+            ),
+            .replace_arrays = try need(
+                lib, *fn (?*DiBuilder, ?[*]?*Metadata, ?[*]?*Metadata, u32) void, "LLVMReplaceArrays"
+            ),
+            .di_builder_create_vector_type = try need(
+                lib, *fn (?*DiBuilder, u64, u32, ?*Metadata, ?[*]?*Metadata, u32) *Metadata,
+                "LLVMDIBuilderCreateVectorType"
+            ),
+            .di_builder_create_unspecified_type = try need(
+                lib, *fn (?*DiBuilder, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateUnspecifiedType"
+            ),
+            .di_builder_create_basic_type = try need(
+                lib, *fn (?*DiBuilder, ?[*]const u8, usize, u64, u32, i32) *Metadata, "LLVMDIBuilderCreateBasicType"
+            ),
+            .di_builder_create_pointer_type = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, u64, u32, u32, ?[*]const u8, usize) *Metadata,
+                "LLVMDIBuilderCreatePointerType"
+            ),
+            .di_builder_create_struct_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?*Metadata,
+                    ?[*]?*Metadata, u32, u32, ?*Metadata, ?[*]const u8, usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateStructType"
+            ),
+            .di_builder_create_member_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata
+                ) *Metadata,
+                "LLVMDIBuilderCreateMemberType"
+            ),
+            .di_builder_create_static_member_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Value, u32
+                ) *Metadata,
+                "LLVMDIBuilderCreateStaticMemberType"
+            ),
+            .di_builder_create_member_pointer_type = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u64, u32, i32) *Metadata,
+                "LLVMDIBuilderCreateMemberPointerType"
+            ),
+            .di_builder_create_obj_ci_var = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata, ?*Metadata
+                ) *Metadata,
+                "LLVMDIBuilderCreateObjCIVar"
+            ),
+            .di_builder_create_obj_c_property = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, ?[*]const u8, usize, ?[*]const u8, usize, u32,
+                    ?*Metadata
+                ) *Metadata,
+                "LLVMDIBuilderCreateObjCProperty"
+            ),
+            .di_builder_create_object_pointer_type = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, i32) *Metadata, "LLVMDIBuilderCreateObjectPointerType"
+            ),
+            .di_builder_create_qualified_type = try need(
+                lib, *fn (?*DiBuilder, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateQualifiedType"
+            ),
+            .di_builder_create_reference_type = try need(
+                lib, *fn (?*DiBuilder, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateReferenceType"
+            ),
+            .di_builder_create_null_ptr_type = try need(
+                lib, *fn (?*DiBuilder) *Metadata, "LLVMDIBuilderCreateNullPtrType"
+            ),
+            .di_builder_create_typedef = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, u32) *Metadata,
+                "LLVMDIBuilderCreateTypedef"
+            ),
+            .di_builder_create_inheritance = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u64, u32, i32) *Metadata,
+                "LLVMDIBuilderCreateInheritance"
+            ),
+            .di_builder_create_forward_decl = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, ?[*]const u8,
+                    usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateForwardDecl"
+            ),
+            .di_builder_create_replaceable_composite_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, i32,
+                    ?[*]const u8, usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateReplaceableCompositeType"
+            ),
+            .di_builder_create_bit_field_member_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u64, u64, i32, ?*Metadata
+                ) *Metadata,
+                "LLVMDIBuilderCreateBitFieldMemberType"
+            ),
+            .di_builder_create_class_type = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata,
+                    ?[*]?*Metadata, u32, ?*Metadata, ?*Metadata, ?[*]const u8, usize
+                ) *Metadata,
+                "LLVMDIBuilderCreateClassType"
+            ),
+            .di_builder_create_artificial_type = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata) *Metadata, "LLVMDIBuilderCreateArtificialType"
+            ),
             .di_type_get_name = try need(lib, *fn (?*Metadata, ?*usize) ?[*:0]const u8, "LLVMDITypeGetName"),
             .di_type_get_size_in_bits = try need(lib, *fn (?*Metadata) u64, "LLVMDITypeGetSizeInBits"),
             .di_type_get_offset_in_bits = try need(lib, *fn (?*Metadata) u64, "LLVMDITypeGetOffsetInBits"),
             .di_type_get_align_in_bits = try need(lib, *fn (?*Metadata) u32, "LLVMDITypeGetAlignInBits"),
             .di_type_get_line = try need(lib, *fn (?*Metadata) u32, "LLVMDITypeGetLine"),
             .di_type_get_flags = try need(lib, *fn (?*Metadata) i32, "LLVMDITypeGetFlags"),
-            .di_builder_get_or_create_subrange = try need(lib, *fn (?*DiBuilder, i64, i64) *Metadata, "LLVMDIBuilderGetOrCreateSubrange"),
-            .di_builder_get_or_create_array = try need(lib, *fn (?*DiBuilder, ?[*]?*Metadata, usize) *Metadata, "LLVMDIBuilderGetOrCreateArray"),
-            .di_builder_create_expression = try need(lib, *fn (?*DiBuilder, ?[*]u64, usize) *Metadata, "LLVMDIBuilderCreateExpression"),
-            .di_builder_create_constant_value_expression = try need(lib, *fn (?*DiBuilder, u64) *Metadata, "LLVMDIBuilderCreateConstantValueExpression"),
-            .di_builder_create_global_variable_expression = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Metadata, ?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateGlobalVariableExpression"),
+            .di_builder_get_or_create_subrange = try need(
+                lib, *fn (?*DiBuilder, i64, i64) *Metadata, "LLVMDIBuilderGetOrCreateSubrange"
+            ),
+            .di_builder_get_or_create_array = try need(
+                lib, *fn (?*DiBuilder, ?[*]?*Metadata, usize) *Metadata, "LLVMDIBuilderGetOrCreateArray"
+            ),
+            .di_builder_create_expression = try need(
+                lib, *fn (?*DiBuilder, ?[*]u64, usize) *Metadata, "LLVMDIBuilderCreateExpression"
+            ),
+            .di_builder_create_constant_value_expression = try need(
+                lib, *fn (?*DiBuilder, u64) *Metadata, "LLVMDIBuilderCreateConstantValueExpression"
+            ),
+            .di_builder_create_global_variable_expression = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32,
+                    ?*Metadata, ?*Metadata, u32
+                ) *Metadata,
+                "LLVMDIBuilderCreateGlobalVariableExpression"
+            ),
             .get_di_node_tag = try need(lib, *fn (?*Metadata) u16, "LLVMGetDINodeTag"),
-            .di_global_variable_expression_get_variable = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDIGlobalVariableExpressionGetVariable"),
-            .di_global_variable_expression_get_expression = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDIGlobalVariableExpressionGetExpression"),
+            .di_global_variable_expression_get_variable = try need(
+                lib, *fn (?*Metadata) *Metadata, "LLVMDIGlobalVariableExpressionGetVariable"
+            ),
+            .di_global_variable_expression_get_expression = try need(
+                lib, *fn (?*Metadata) *Metadata, "LLVMDIGlobalVariableExpressionGetExpression"
+            ),
             .di_variable_get_file = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDIVariableGetFile"),
             .di_variable_get_scope = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDIVariableGetScope"),
             .di_variable_get_line = try need(lib, *fn (?*Metadata) u32, "LLVMDIVariableGetLine"),
             .temporary_md_node = try need(lib, *fn (?*Context, ?[*]?*Metadata, usize) *Metadata, "LLVMTemporaryMDNode"),
             .dispose_temporary_md_node = try need(lib, *fn (?*Metadata) void, "LLVMDisposeTemporaryMDNode"),
-            .metadata_replace_all_uses_with = try need(lib, *fn (?*Metadata, ?*Metadata) void, "LLVMMetadataReplaceAllUsesWith"),
-            .di_builder_create_temp_global_variable_fwd_decl = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateTempGlobalVariableFwdDecl"),
-            .di_builder_insert_declare_record_before = try need(lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord, "LLVMDIBuilderInsertDeclareRecordBefore"),
-            .di_builder_insert_declare_record_at_end = try need(lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord, "LLVMDIBuilderInsertDeclareRecordAtEnd"),
-            .di_builder_insert_dbg_value_record_before = try need(lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord, "LLVMDIBuilderInsertDbgValueRecordBefore"),
-            .di_builder_insert_dbg_value_record_at_end = try need(lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord, "LLVMDIBuilderInsertDbgValueRecordAtEnd"),
-            .di_builder_create_auto_variable = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, i32, u32) *Metadata, "LLVMDIBuilderCreateAutoVariable"),
-            .di_builder_create_parameter_variable = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u32, ?*Metadata, i32, i32) *Metadata, "LLVMDIBuilderCreateParameterVariable"),
+            .metadata_replace_all_uses_with = try need(
+                lib, *fn (?*Metadata, ?*Metadata) void, "LLVMMetadataReplaceAllUsesWith"
+            ),
+            .di_builder_create_temp_global_variable_fwd_decl = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32,
+                    ?*Metadata, u32
+                ) *Metadata,
+                "LLVMDIBuilderCreateTempGlobalVariableFwdDecl"
+            ),
+            .di_builder_insert_declare_record_before = try need(
+                lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord,
+                "LLVMDIBuilderInsertDeclareRecordBefore"
+            ),
+            .di_builder_insert_declare_record_at_end = try need(
+                lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord,
+                "LLVMDIBuilderInsertDeclareRecordAtEnd"
+            ),
+            .di_builder_insert_dbg_value_record_before = try need(
+                lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord,
+                "LLVMDIBuilderInsertDbgValueRecordBefore"
+            ),
+            .di_builder_insert_dbg_value_record_at_end = try need(
+                lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord,
+                "LLVMDIBuilderInsertDbgValueRecordAtEnd"
+            ),
+            .di_builder_create_auto_variable = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, i32, u32
+                ) *Metadata,
+                "LLVMDIBuilderCreateAutoVariable"
+            ),
+            .di_builder_create_parameter_variable = try need(
+                lib,
+                *fn (
+                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u32, ?*Metadata, i32, i32
+                ) *Metadata,
+                "LLVMDIBuilderCreateParameterVariable"
+            ),
             .get_subprogram = try need(lib, *fn (?*Value) ?*Metadata, "LLVMGetSubprogram"),
             .set_subprogram = try need(lib, *fn (?*Value, ?*Metadata) void, "LLVMSetSubprogram"),
             .di_subprogram_get_line = try need(lib, *fn (?*Metadata) u32, "LLVMDISubprogramGetLine"),
-            .di_subprogram_replace_type = try need(lib, *fn (?*Metadata, ?*Metadata) void, "LLVMDISubprogramReplaceType"),
+            .di_subprogram_replace_type = try need(
+                lib, *fn (?*Metadata, ?*Metadata) void, "LLVMDISubprogramReplaceType"
+            ),
             .instruction_get_debug_loc = try need(lib, *fn (?*Value) *Metadata, "LLVMInstructionGetDebugLoc"),
             .instruction_set_debug_loc = try need(lib, *fn (?*Value, ?*Metadata) void, "LLVMInstructionSetDebugLoc"),
-            .di_builder_create_label = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, i32) *Metadata, "LLVMDIBuilderCreateLabel"),
-            .di_builder_insert_label_before = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord, "LLVMDIBuilderInsertLabelBefore"),
-            .di_builder_insert_label_at_end = try need(lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord, "LLVMDIBuilderInsertLabelAtEnd"),
+            .di_builder_create_label = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, i32) *Metadata,
+                "LLVMDIBuilderCreateLabel"
+            ),
+            .di_builder_insert_label_before = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord, "LLVMDIBuilderInsertLabelBefore"
+            ),
+            .di_builder_insert_label_at_end = try need(
+                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord, "LLVMDIBuilderInsertLabelAtEnd"
+            ),
             .get_metadata_kind = try need(lib, *fn (?*Metadata) u32, "LLVMGetMetadataKind"),
             .get_module_data_layout = try need(lib, *fn (?*Module) *TargetData, "LLVMGetModuleDataLayout"),
             .set_module_data_layout = try need(lib, *fn (?*Module, ?*TargetData) void, "LLVMSetModuleDataLayout"),
             .create_target_data = try need(lib, *fn (?[*:0]const u8) *TargetData, "LLVMCreateTargetData"),
             .dispose_target_data = try need(lib, *fn (?*TargetData) void, "LLVMDisposeTargetData"),
-            .add_target_library_info = try need(lib, *fn (?*TargetLibraryInfo, ?*PassManager) void, "LLVMAddTargetLibraryInfo"),
-            .copy_string_rep_of_target_data = try need(lib, *fn (?*TargetData) ?[*:0]u8, "LLVMCopyStringRepOfTargetData"),
+            .add_target_library_info = try need(
+                lib, *fn (?*TargetLibraryInfo, ?*PassManager) void, "LLVMAddTargetLibraryInfo"
+            ),
+            .copy_string_rep_of_target_data = try need(
+                lib, *fn (?*TargetData) ?[*:0]u8, "LLVMCopyStringRepOfTargetData"
+            ),
             .pointer_size = try need(lib, *fn (?*TargetData) u32, "LLVMPointerSize"),
             .pointer_size_for_as = try need(lib, *fn (?*TargetData, u32) u32, "LLVMPointerSizeForAS"),
             .int_ptr_type_in_context = try need(lib, *fn (?*Context, ?*TargetData) *Type, "LLVMIntPtrTypeInContext"),
-            .int_ptr_type_for_as_in_context = try need(lib, *fn (?*Context, ?*TargetData, u32) *Type, "LLVMIntPtrTypeForASInContext"),
+            .int_ptr_type_for_as_in_context = try need(
+                lib, *fn (?*Context, ?*TargetData, u32) *Type, "LLVMIntPtrTypeForASInContext"
+            ),
             .size_of_type_in_bits = try need(lib, *fn (?*TargetData, ?*Type) u64, "LLVMSizeOfTypeInBits"),
             .store_size_of_type = try need(lib, *fn (?*TargetData, ?*Type) u64, "LLVMStoreSizeOfType"),
             .abi_size_of_type = try need(lib, *fn (?*TargetData, ?*Type) u64, "LLVMABISizeOfType"),
             .abi_alignment_of_type = try need(lib, *fn (?*TargetData, ?*Type) u32, "LLVMABIAlignmentOfType"),
-            .call_frame_alignment_of_type = try need(lib, *fn (?*TargetData, ?*Type) u32, "LLVMCallFrameAlignmentOfType"),
-            .preferred_alignment_of_type = try need(lib, *fn (?*TargetData, ?*Type) u32, "LLVMPreferredAlignmentOfType"),
-            .preferred_alignment_of_global = try need(lib, *fn (?*TargetData, ?*Value) u32, "LLVMPreferredAlignmentOfGlobal"),
+            .call_frame_alignment_of_type = try need(
+                lib, *fn (?*TargetData, ?*Type) u32, "LLVMCallFrameAlignmentOfType"
+            ),
+            .preferred_alignment_of_type = try need(
+                lib, *fn (?*TargetData, ?*Type) u32, "LLVMPreferredAlignmentOfType"
+            ),
+            .preferred_alignment_of_global = try need(
+                lib, *fn (?*TargetData, ?*Value) u32, "LLVMPreferredAlignmentOfGlobal"
+            ),
             .element_at_offset = try need(lib, *fn (?*TargetData, ?*Type, u64) u32, "LLVMElementAtOffset"),
             .offset_of_element = try need(lib, *fn (?*TargetData, ?*Type, u32) u64, "LLVMOffsetOfElement"),
             .get_first_target = try need(lib, *fn () ?*Target, "LLVMGetFirstTarget"),
             .get_next_target = try need(lib, *fn (?*Target) ?*Target, "LLVMGetNextTarget"),
             .get_target_from_name = try need(lib, *fn (?[*:0]const u8) ?*Target, "LLVMGetTargetFromName"),
-            .get_target_from_triple = try need(lib, *fn (?[*:0]const u8, ?*?*Target, ?*?[*:0]u8) i32, "LLVMGetTargetFromTriple"),
+            .get_target_from_triple = try need(
+                lib, *fn (?[*:0]const u8, ?*?*Target, ?*?[*:0]u8) i32, "LLVMGetTargetFromTriple"
+            ),
             .get_target_name = try need(lib, *fn (?*Target) ?[*:0]const u8, "LLVMGetTargetName"),
             .get_target_description = try need(lib, *fn (?*Target) ?[*:0]const u8, "LLVMGetTargetDescription"),
             .target_has_jit = try need(lib, *fn (?*Target) i32, "LLVMTargetHasJIT"),
             .target_has_target_machine = try need(lib, *fn (?*Target) i32, "LLVMTargetHasTargetMachine"),
             .target_has_asm_backend = try need(lib, *fn (?*Target) i32, "LLVMTargetHasAsmBackend"),
-            .create_target_machine_options = try need(lib, *fn () *TargetMachineOptions, "LLVMCreateTargetMachineOptions"),
-            .dispose_target_machine_options = try need(lib, *fn (?*TargetMachineOptions) void, "LLVMDisposeTargetMachineOptions"),
-            .target_machine_options_set_cpu = try need(lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetCPU"),
-            .target_machine_options_set_features = try need(lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetFeatures"),
-            .target_machine_options_set_abi = try need(lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetABI"),
-            .target_machine_options_set_code_gen_opt_level = try need(lib, *fn (?*TargetMachineOptions, CodeGenOptLevel) void, "LLVMTargetMachineOptionsSetCodeGenOptLevel"),
-            .target_machine_options_set_reloc_mode = try need(lib, *fn (?*TargetMachineOptions, RelocMode) void, "LLVMTargetMachineOptionsSetRelocMode"),
-            .target_machine_options_set_code_model = try need(lib, *fn (?*TargetMachineOptions, CodeModel) void, "LLVMTargetMachineOptionsSetCodeModel"),
-            .create_target_machine_with_options = try need(lib, *fn (?*Target, ?[*:0]const u8, ?*TargetMachineOptions) *TargetMachine, "LLVMCreateTargetMachineWithOptions"),
-            .create_target_machine = try need(lib, *fn (?*Target, ?[*:0]const u8, ?[*:0]const u8, ?[*:0]const u8, CodeGenOptLevel, RelocMode, CodeModel) *TargetMachine, "LLVMCreateTargetMachine"),
+            .create_target_machine_options = try need(
+                lib, *fn () *TargetMachineOptions, "LLVMCreateTargetMachineOptions"
+            ),
+            .dispose_target_machine_options = try need(
+                lib, *fn (?*TargetMachineOptions) void, "LLVMDisposeTargetMachineOptions"
+            ),
+            .target_machine_options_set_cpu = try need(
+                lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetCPU"
+            ),
+            .target_machine_options_set_features = try need(
+                lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetFeatures"
+            ),
+            .target_machine_options_set_abi = try need(
+                lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetABI"
+            ),
+            .target_machine_options_set_code_gen_opt_level = try need(
+                lib, *fn (?*TargetMachineOptions, CodeGenOptLevel) void, "LLVMTargetMachineOptionsSetCodeGenOptLevel"
+            ),
+            .target_machine_options_set_reloc_mode = try need(
+                lib, *fn (?*TargetMachineOptions, RelocMode) void, "LLVMTargetMachineOptionsSetRelocMode"
+            ),
+            .target_machine_options_set_code_model = try need(
+                lib, *fn (?*TargetMachineOptions, CodeModel) void, "LLVMTargetMachineOptionsSetCodeModel"
+            ),
+            .create_target_machine_with_options = try need(
+                lib, *fn (?*Target, ?[*:0]const u8, ?*TargetMachineOptions) *TargetMachine,
+                "LLVMCreateTargetMachineWithOptions"
+            ),
+            .create_target_machine = try need(
+                lib,
+                *fn (
+                    ?*Target, ?[*:0]const u8, ?[*:0]const u8, ?[*:0]const u8, CodeGenOptLevel, RelocMode, CodeModel
+                ) *TargetMachine,
+                "LLVMCreateTargetMachine"
+            ),
             .dispose_target_machine = try need(lib, *fn (?*TargetMachine) void, "LLVMDisposeTargetMachine"),
             .get_target_machine_target = try need(lib, *fn (?*TargetMachine) *Target, "LLVMGetTargetMachineTarget"),
             .get_target_machine_triple = try need(lib, *fn (?*TargetMachine) ?[*:0]u8, "LLVMGetTargetMachineTriple"),
             .get_target_machine_cpu = try need(lib, *fn (?*TargetMachine) ?[*:0]u8, "LLVMGetTargetMachineCPU"),
-            .get_target_machine_feature_string = try need(lib, *fn (?*TargetMachine) ?[*:0]u8, "LLVMGetTargetMachineFeatureString"),
+            .get_target_machine_feature_string = try need(
+                lib, *fn (?*TargetMachine) ?[*:0]u8, "LLVMGetTargetMachineFeatureString"
+            ),
             .create_target_data_layout = try need(lib, *fn (?*TargetMachine) *TargetData, "LLVMCreateTargetDataLayout"),
-            .set_target_machine_asm_verbosity = try need(lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineAsmVerbosity"),
-            .set_target_machine_fast_i_sel = try need(lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineFastISel"),
-            .set_target_machine_global_i_sel = try need(lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineGlobalISel"),
-            .set_target_machine_global_i_sel_abort = try need(lib, *fn (?*TargetMachine, GlobalISelAbortMode) void, "LLVMSetTargetMachineGlobalISelAbort"),
-            .set_target_machine_machine_outliner = try need(lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineMachineOutliner"),
-            .target_machine_emit_to_file = try need(lib, *fn (?*TargetMachine, ?*Module, ?[*:0]const u8, CodeGenFileType, ?*?[*:0]u8) i32, "LLVMTargetMachineEmitToFile"),
-            .target_machine_emit_to_memory_buffer = try need(lib, *fn (?*TargetMachine, ?*Module, CodeGenFileType, ?*?[*:0]u8, ?*?*MemoryBuffer) i32, "LLVMTargetMachineEmitToMemoryBuffer"),
+            .set_target_machine_asm_verbosity = try need(
+                lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineAsmVerbosity"
+            ),
+            .set_target_machine_fast_i_sel = try need(
+                lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineFastISel"
+            ),
+            .set_target_machine_global_i_sel = try need(
+                lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineGlobalISel"
+            ),
+            .set_target_machine_global_i_sel_abort = try need(
+                lib, *fn (?*TargetMachine, GlobalISelAbortMode) void, "LLVMSetTargetMachineGlobalISelAbort"
+            ),
+            .set_target_machine_machine_outliner = try need(
+                lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineMachineOutliner"
+            ),
+            .target_machine_emit_to_file = try need(
+                lib, *fn (?*TargetMachine, ?*Module, ?[*:0]const u8, CodeGenFileType, ?*?[*:0]u8) i32,
+                "LLVMTargetMachineEmitToFile"
+            ),
+            .target_machine_emit_to_memory_buffer = try need(
+                lib, *fn (?*TargetMachine, ?*Module, CodeGenFileType, ?*?[*:0]u8, ?*?*MemoryBuffer) i32,
+                "LLVMTargetMachineEmitToMemoryBuffer"
+            ),
             .get_default_target_triple = try need(lib, *fn () ?[*:0]u8, "LLVMGetDefaultTargetTriple"),
             .normalize_target_triple = try need(lib, *fn (?[*:0]const u8) ?[*:0]u8, "LLVMNormalizeTargetTriple"),
             .get_host_cpu_name = try need(lib, *fn () ?[*:0]u8, "LLVMGetHostCPUName"),
@@ -2479,11 +3241,21 @@ pub const Api = struct {
             .write_bitcode_to_file = try need(lib, *fn (?*Module, ?[*:0]const u8) i32, "LLVMWriteBitcodeToFile"),
             .write_bitcode_to_fd = try need(lib, *fn (?*Module, i32, i32, i32) i32, "LLVMWriteBitcodeToFD"),
             .write_bitcode_to_file_handle = try need(lib, *fn (?*Module, i32) i32, "LLVMWriteBitcodeToFileHandle"),
-            .write_bitcode_to_memory_buffer = try need(lib, *fn (?*Module) *MemoryBuffer, "LLVMWriteBitcodeToMemoryBuffer"),
-            .parse_bitcode_in_context = try need(lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32, "LLVMParseBitcodeInContext"),
-            .parse_bitcode_in_context2 = try need(lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32, "LLVMParseBitcodeInContext2"),
-            .get_bitcode_module_in_context = try need(lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32, "LLVMGetBitcodeModuleInContext"),
-            .get_bitcode_module_in_context2 = try need(lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32, "LLVMGetBitcodeModuleInContext2"),
+            .write_bitcode_to_memory_buffer = try need(
+                lib, *fn (?*Module) *MemoryBuffer, "LLVMWriteBitcodeToMemoryBuffer"
+            ),
+            .parse_bitcode_in_context = try need(
+                lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32, "LLVMParseBitcodeInContext"
+            ),
+            .parse_bitcode_in_context2 = try need(
+                lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32, "LLVMParseBitcodeInContext2"
+            ),
+            .get_bitcode_module_in_context = try need(
+                lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32, "LLVMGetBitcodeModuleInContext"
+            ),
+            .get_bitcode_module_in_context2 = try need(
+                lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32, "LLVMGetBitcodeModuleInContext2"
+            ),
             .link_modules2 = try need(lib, *fn (?*Module, ?*Module) i32, "LLVMLinkModules2"),
             .consume_error = try need(lib, *fn (?*Error) void, "LLVMConsumeError"),
             .cant_fail = try need(lib, *fn (?*Error) void, "LLVMCantFail"),
@@ -2491,113 +3263,351 @@ pub const Api = struct {
             .dispose_error_message = try need(lib, *fn (?[*]u8) void, "LLVMDisposeErrorMessage"),
             .create_string_error = try need(lib, *fn (?[*:0]const u8) ?*Error, "LLVMCreateStringError"),
             .load_library_permanently = try need(lib, *fn (?[*:0]const u8) i32, "LLVMLoadLibraryPermanently"),
-            .parse_command_line_options = try need(lib, *fn (i32, ?*?[*:0]u8, ?[*:0]const u8) void, "LLVMParseCommandLineOptions"),
-            .search_for_address_of_symbol = try need(lib, *fn (?[*:0]const u8) ?*anyopaque, "LLVMSearchForAddressOfSymbol"),
+            .parse_command_line_options = try need(
+                lib, *fn (i32, ?*?[*:0]u8, ?[*:0]const u8) void, "LLVMParseCommandLineOptions"
+            ),
+            .search_for_address_of_symbol = try need(
+                lib, *fn (?[*:0]const u8) ?*anyopaque, "LLVMSearchForAddressOfSymbol"
+            ),
             .add_symbol = try need(lib, *fn (?[*:0]const u8, ?*anyopaque) void, "LLVMAddSymbol"),
-            .run_passes = try need(lib, *fn (?*Module, ?[*:0]const u8, ?*TargetMachine, ?*PassBuilderOptions) ?*Error, "LLVMRunPasses"),
-            .run_passes_on_function = try need(lib, *fn (?*Value, ?[*:0]const u8, ?*TargetMachine, ?*PassBuilderOptions) ?*Error, "LLVMRunPassesOnFunction"),
+            .run_passes = try need(
+                lib, *fn (?*Module, ?[*:0]const u8, ?*TargetMachine, ?*PassBuilderOptions) ?*Error, "LLVMRunPasses"
+            ),
+            .run_passes_on_function = try need(
+                lib, *fn (?*Value, ?[*:0]const u8, ?*TargetMachine, ?*PassBuilderOptions) ?*Error,
+                "LLVMRunPassesOnFunction"
+            ),
             .create_pass_builder_options = try need(lib, *fn () *PassBuilderOptions, "LLVMCreatePassBuilderOptions"),
-            .pass_builder_options_set_verify_each = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetVerifyEach"),
-            .pass_builder_options_set_debug_logging = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetDebugLogging"),
-            .pass_builder_options_set_aa_pipeline = try need(lib, *fn (?*PassBuilderOptions, ?[*:0]const u8) void, "LLVMPassBuilderOptionsSetAAPipeline"),
-            .pass_builder_options_set_loop_interleaving = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopInterleaving"),
-            .pass_builder_options_set_loop_vectorization = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopVectorization"),
-            .pass_builder_options_set_slp_vectorization = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetSLPVectorization"),
-            .pass_builder_options_set_loop_unrolling = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopUnrolling"),
-            .pass_builder_options_set_forget_all_scev_in_loop_unroll = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetForgetAllSCEVInLoopUnroll"),
-            .pass_builder_options_set_licm_mssa_opt_cap = try need(lib, *fn (?*PassBuilderOptions, u32) void, "LLVMPassBuilderOptionsSetLicmMssaOptCap"),
-            .pass_builder_options_set_licm_mssa_no_acc_for_promotion_cap = try need(lib, *fn (?*PassBuilderOptions, u32) void, "LLVMPassBuilderOptionsSetLicmMssaNoAccForPromotionCap"),
-            .pass_builder_options_set_call_graph_profile = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetCallGraphProfile"),
-            .pass_builder_options_set_merge_functions = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetMergeFunctions"),
-            .pass_builder_options_set_inliner_threshold = try need(lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetInlinerThreshold"),
-            .dispose_pass_builder_options = try need(lib, *fn (?*PassBuilderOptions) void, "LLVMDisposePassBuilderOptions"),
-            .orc_execution_session_set_error_reporter = try need(lib, *fn (?*OrcExecutionSession, ?*anyopaque, ?*anyopaque) void, "LLVMOrcExecutionSessionSetErrorReporter"),
-            .orc_execution_session_get_symbol_string_pool = try need(lib, *fn (?*OrcExecutionSession) *OrcSymbolStringPool, "LLVMOrcExecutionSessionGetSymbolStringPool"),
-            .orc_symbol_string_pool_clear_dead_entries = try need(lib, *fn (?*OrcSymbolStringPool) void, "LLVMOrcSymbolStringPoolClearDeadEntries"),
-            .orc_execution_session_intern = try need(lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcSymbolStringPoolEntry, "LLVMOrcExecutionSessionIntern"),
-            .orc_execution_session_lookup = try need(lib, *fn (?*OrcExecutionSession, OrcLookupKind, ?[*]OrcCjitDylibSearchOrderElement, usize, ?[*]OrcCLookupSetElement, usize, ?*anyopaque, ?*anyopaque) void, "LLVMOrcExecutionSessionLookup"),
-            .orc_retain_symbol_string_pool_entry = try need(lib, *fn (?*OrcSymbolStringPoolEntry) void, "LLVMOrcRetainSymbolStringPoolEntry"),
-            .orc_release_symbol_string_pool_entry = try need(lib, *fn (?*OrcSymbolStringPoolEntry) void, "LLVMOrcReleaseSymbolStringPoolEntry"),
-            .orc_symbol_string_pool_entry_str = try need(lib, *fn (?*OrcSymbolStringPoolEntry) ?[*:0]const u8, "LLVMOrcSymbolStringPoolEntryStr"),
-            .orc_release_resource_tracker = try need(lib, *fn (?*OrcResourceTracker) void, "LLVMOrcReleaseResourceTracker"),
-            .orc_resource_tracker_transfer_to = try need(lib, *fn (?*OrcResourceTracker, ?*OrcResourceTracker) void, "LLVMOrcResourceTrackerTransferTo"),
-            .orc_resource_tracker_remove = try need(lib, *fn (?*OrcResourceTracker) ?*Error, "LLVMOrcResourceTrackerRemove"),
-            .orc_dispose_definition_generator = try need(lib, *fn (?*OrcDefinitionGenerator) void, "LLVMOrcDisposeDefinitionGenerator"),
-            .orc_dispose_materialization_unit = try need(lib, *fn (?*OrcMaterializationUnit) void, "LLVMOrcDisposeMaterializationUnit"),
-            .orc_create_custom_materialization_unit = try need(lib, *fn (?[*:0]const u8, ?*anyopaque, ?[*]OrcCSymbolFlagsMapPair, usize, ?*OrcSymbolStringPoolEntry, ?*anyopaque, ?*anyopaque, ?*anyopaque) *OrcMaterializationUnit, "LLVMOrcCreateCustomMaterializationUnit"),
-            .orc_absolute_symbols = try need(lib, *fn (?[*]OrcCSymbolMapPair, usize) *OrcMaterializationUnit, "LLVMOrcAbsoluteSymbols"),
-            .orc_lazy_reexports = try need(lib, *fn (?*OrcLazyCallThroughManager, ?*OrcIndirectStubsManager, ?*OrcJitDylib, ?[*]OrcCSymbolAliasMapPair, usize) *OrcMaterializationUnit, "LLVMOrcLazyReexports"),
-            .orc_dispose_materialization_responsibility = try need(lib, *fn (?*OrcMaterializationResponsibility) void, "LLVMOrcDisposeMaterializationResponsibility"),
-            .orc_materialization_responsibility_get_target_dylib = try need(lib, *fn (?*OrcMaterializationResponsibility) *OrcJitDylib, "LLVMOrcMaterializationResponsibilityGetTargetDylib"),
-            .orc_materialization_responsibility_get_execution_session = try need(lib, *fn (?*OrcMaterializationResponsibility) *OrcExecutionSession, "LLVMOrcMaterializationResponsibilityGetExecutionSession"),
-            .orc_materialization_responsibility_get_symbols = try need(lib, *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]OrcCSymbolFlagsMapPair, "LLVMOrcMaterializationResponsibilityGetSymbols"),
-            .orc_dispose_c_symbol_flags_map = try need(lib, *fn (?*OrcCSymbolFlagsMapPair) void, "LLVMOrcDisposeCSymbolFlagsMap"),
-            .orc_materialization_responsibility_get_initializer_symbol = try need(lib, *fn (?*OrcMaterializationResponsibility) ?*OrcSymbolStringPoolEntry, "LLVMOrcMaterializationResponsibilityGetInitializerSymbol"),
-            .orc_materialization_responsibility_get_requested_symbols = try need(lib, *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]?*OrcSymbolStringPoolEntry, "LLVMOrcMaterializationResponsibilityGetRequestedSymbols"),
+            .pass_builder_options_set_verify_each = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetVerifyEach"
+            ),
+            .pass_builder_options_set_debug_logging = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetDebugLogging"
+            ),
+            .pass_builder_options_set_aa_pipeline = try need(
+                lib, *fn (?*PassBuilderOptions, ?[*:0]const u8) void, "LLVMPassBuilderOptionsSetAAPipeline"
+            ),
+            .pass_builder_options_set_loop_interleaving = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopInterleaving"
+            ),
+            .pass_builder_options_set_loop_vectorization = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopVectorization"
+            ),
+            .pass_builder_options_set_slp_vectorization = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetSLPVectorization"
+            ),
+            .pass_builder_options_set_loop_unrolling = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopUnrolling"
+            ),
+            .pass_builder_options_set_forget_all_scev_in_loop_unroll = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetForgetAllSCEVInLoopUnroll"
+            ),
+            .pass_builder_options_set_licm_mssa_opt_cap = try need(
+                lib, *fn (?*PassBuilderOptions, u32) void, "LLVMPassBuilderOptionsSetLicmMssaOptCap"
+            ),
+            .pass_builder_options_set_licm_mssa_no_acc_for_promotion_cap = try need(
+                lib, *fn (?*PassBuilderOptions, u32) void, "LLVMPassBuilderOptionsSetLicmMssaNoAccForPromotionCap"
+            ),
+            .pass_builder_options_set_call_graph_profile = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetCallGraphProfile"
+            ),
+            .pass_builder_options_set_merge_functions = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetMergeFunctions"
+            ),
+            .pass_builder_options_set_inliner_threshold = try need(
+                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetInlinerThreshold"
+            ),
+            .dispose_pass_builder_options = try need(
+                lib, *fn (?*PassBuilderOptions) void, "LLVMDisposePassBuilderOptions"
+            ),
+            .orc_execution_session_set_error_reporter = try need(
+                lib, *fn (?*OrcExecutionSession, ?*anyopaque, ?*anyopaque) void,
+                "LLVMOrcExecutionSessionSetErrorReporter"
+            ),
+            .orc_execution_session_get_symbol_string_pool = try need(
+                lib, *fn (?*OrcExecutionSession) *OrcSymbolStringPool, "LLVMOrcExecutionSessionGetSymbolStringPool"
+            ),
+            .orc_symbol_string_pool_clear_dead_entries = try need(
+                lib, *fn (?*OrcSymbolStringPool) void, "LLVMOrcSymbolStringPoolClearDeadEntries"
+            ),
+            .orc_execution_session_intern = try need(
+                lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcSymbolStringPoolEntry,
+                "LLVMOrcExecutionSessionIntern"
+            ),
+            .orc_execution_session_lookup = try need(
+                lib,
+                *fn (
+                    ?*OrcExecutionSession, OrcLookupKind, ?[*]OrcCjitDylibSearchOrderElement, usize,
+                    ?[*]OrcCLookupSetElement, usize, ?*anyopaque, ?*anyopaque
+                ) void,
+                "LLVMOrcExecutionSessionLookup"
+            ),
+            .orc_retain_symbol_string_pool_entry = try need(
+                lib, *fn (?*OrcSymbolStringPoolEntry) void, "LLVMOrcRetainSymbolStringPoolEntry"
+            ),
+            .orc_release_symbol_string_pool_entry = try need(
+                lib, *fn (?*OrcSymbolStringPoolEntry) void, "LLVMOrcReleaseSymbolStringPoolEntry"
+            ),
+            .orc_symbol_string_pool_entry_str = try need(
+                lib, *fn (?*OrcSymbolStringPoolEntry) ?[*:0]const u8, "LLVMOrcSymbolStringPoolEntryStr"
+            ),
+            .orc_release_resource_tracker = try need(
+                lib, *fn (?*OrcResourceTracker) void, "LLVMOrcReleaseResourceTracker"
+            ),
+            .orc_resource_tracker_transfer_to = try need(
+                lib, *fn (?*OrcResourceTracker, ?*OrcResourceTracker) void, "LLVMOrcResourceTrackerTransferTo"
+            ),
+            .orc_resource_tracker_remove = try need(
+                lib, *fn (?*OrcResourceTracker) ?*Error, "LLVMOrcResourceTrackerRemove"
+            ),
+            .orc_dispose_definition_generator = try need(
+                lib, *fn (?*OrcDefinitionGenerator) void, "LLVMOrcDisposeDefinitionGenerator"
+            ),
+            .orc_dispose_materialization_unit = try need(
+                lib, *fn (?*OrcMaterializationUnit) void, "LLVMOrcDisposeMaterializationUnit"
+            ),
+            .orc_create_custom_materialization_unit = try need(
+                lib,
+                *fn (
+                    ?[*:0]const u8, ?*anyopaque, ?[*]OrcCSymbolFlagsMapPair, usize, ?*OrcSymbolStringPoolEntry,
+                    ?*anyopaque, ?*anyopaque, ?*anyopaque
+                ) *OrcMaterializationUnit,
+                "LLVMOrcCreateCustomMaterializationUnit"
+            ),
+            .orc_absolute_symbols = try need(
+                lib, *fn (?[*]OrcCSymbolMapPair, usize) *OrcMaterializationUnit, "LLVMOrcAbsoluteSymbols"
+            ),
+            .orc_lazy_reexports = try need(
+                lib,
+                *fn (
+                    ?*OrcLazyCallThroughManager, ?*OrcIndirectStubsManager, ?*OrcJitDylib, ?[*]OrcCSymbolAliasMapPair,
+                    usize
+                ) *OrcMaterializationUnit,
+                "LLVMOrcLazyReexports"
+            ),
+            .orc_dispose_materialization_responsibility = try need(
+                lib, *fn (?*OrcMaterializationResponsibility) void, "LLVMOrcDisposeMaterializationResponsibility"
+            ),
+            .orc_materialization_responsibility_get_target_dylib = try need(
+                lib, *fn (?*OrcMaterializationResponsibility) *OrcJitDylib,
+                "LLVMOrcMaterializationResponsibilityGetTargetDylib"
+            ),
+            .orc_materialization_responsibility_get_execution_session = try need(
+                lib, *fn (?*OrcMaterializationResponsibility) *OrcExecutionSession,
+                "LLVMOrcMaterializationResponsibilityGetExecutionSession"
+            ),
+            .orc_materialization_responsibility_get_symbols = try need(
+                lib, *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]OrcCSymbolFlagsMapPair,
+                "LLVMOrcMaterializationResponsibilityGetSymbols"
+            ),
+            .orc_dispose_c_symbol_flags_map = try need(
+                lib, *fn (?*OrcCSymbolFlagsMapPair) void, "LLVMOrcDisposeCSymbolFlagsMap"
+            ),
+            .orc_materialization_responsibility_get_initializer_symbol = try need(
+                lib, *fn (?*OrcMaterializationResponsibility) ?*OrcSymbolStringPoolEntry,
+                "LLVMOrcMaterializationResponsibilityGetInitializerSymbol"
+            ),
+            .orc_materialization_responsibility_get_requested_symbols = try need(
+                lib, *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]?*OrcSymbolStringPoolEntry,
+                "LLVMOrcMaterializationResponsibilityGetRequestedSymbols"
+            ),
             .orc_dispose_symbols = try need(lib, *fn (?*?*OrcSymbolStringPoolEntry) void, "LLVMOrcDisposeSymbols"),
-            .orc_materialization_responsibility_notify_resolved = try need(lib, *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolMapPair, usize) ?*Error, "LLVMOrcMaterializationResponsibilityNotifyResolved"),
-            .orc_materialization_responsibility_define_materializing = try need(lib, *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolFlagsMapPair, usize) ?*Error, "LLVMOrcMaterializationResponsibilityDefineMaterializing"),
-            .orc_materialization_responsibility_fail_materialization = try need(lib, *fn (?*OrcMaterializationResponsibility) void, "LLVMOrcMaterializationResponsibilityFailMaterialization"),
-            .orc_materialization_responsibility_replace = try need(lib, *fn (?*OrcMaterializationResponsibility, ?*OrcMaterializationUnit) ?*Error, "LLVMOrcMaterializationResponsibilityReplace"),
-            .orc_materialization_responsibility_delegate = try need(lib, *fn (?*OrcMaterializationResponsibility, ?[*]?*OrcSymbolStringPoolEntry, usize, ?*?*OrcMaterializationResponsibility) ?*Error, "LLVMOrcMaterializationResponsibilityDelegate"),
-            .orc_execution_session_create_bare_jit_dylib = try need(lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcJitDylib, "LLVMOrcExecutionSessionCreateBareJITDylib"),
-            .orc_execution_session_create_jit_dylib = try need(lib, *fn (?*OrcExecutionSession, ?*?*OrcJitDylib, ?[*:0]const u8) ?*Error, "LLVMOrcExecutionSessionCreateJITDylib"),
-            .orc_execution_session_get_jit_dylib_by_name = try need(lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcJitDylib, "LLVMOrcExecutionSessionGetJITDylibByName"),
-            .orc_jit_dylib_create_resource_tracker = try need(lib, *fn (?*OrcJitDylib) *OrcResourceTracker, "LLVMOrcJITDylibCreateResourceTracker"),
-            .orc_jit_dylib_get_default_resource_tracker = try need(lib, *fn (?*OrcJitDylib) *OrcResourceTracker, "LLVMOrcJITDylibGetDefaultResourceTracker"),
-            .orc_jit_dylib_define = try need(lib, *fn (?*OrcJitDylib, ?*OrcMaterializationUnit) ?*Error, "LLVMOrcJITDylibDefine"),
+            .orc_materialization_responsibility_notify_resolved = try need(
+                lib, *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolMapPair, usize) ?*Error,
+                "LLVMOrcMaterializationResponsibilityNotifyResolved"
+            ),
+            .orc_materialization_responsibility_define_materializing = try need(
+                lib, *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolFlagsMapPair, usize) ?*Error,
+                "LLVMOrcMaterializationResponsibilityDefineMaterializing"
+            ),
+            .orc_materialization_responsibility_fail_materialization = try need(
+                lib, *fn (?*OrcMaterializationResponsibility) void,
+                "LLVMOrcMaterializationResponsibilityFailMaterialization"
+            ),
+            .orc_materialization_responsibility_replace = try need(
+                lib, *fn (?*OrcMaterializationResponsibility, ?*OrcMaterializationUnit) ?*Error,
+                "LLVMOrcMaterializationResponsibilityReplace"
+            ),
+            .orc_materialization_responsibility_delegate = try need(
+                lib,
+                *fn (
+                    ?*OrcMaterializationResponsibility, ?[*]?*OrcSymbolStringPoolEntry, usize,
+                    ?*?*OrcMaterializationResponsibility
+                ) ?*Error,
+                "LLVMOrcMaterializationResponsibilityDelegate"
+            ),
+            .orc_execution_session_create_bare_jit_dylib = try need(
+                lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcJitDylib,
+                "LLVMOrcExecutionSessionCreateBareJITDylib"
+            ),
+            .orc_execution_session_create_jit_dylib = try need(
+                lib, *fn (?*OrcExecutionSession, ?*?*OrcJitDylib, ?[*:0]const u8) ?*Error,
+                "LLVMOrcExecutionSessionCreateJITDylib"
+            ),
+            .orc_execution_session_get_jit_dylib_by_name = try need(
+                lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcJitDylib,
+                "LLVMOrcExecutionSessionGetJITDylibByName"
+            ),
+            .orc_jit_dylib_create_resource_tracker = try need(
+                lib, *fn (?*OrcJitDylib) *OrcResourceTracker, "LLVMOrcJITDylibCreateResourceTracker"
+            ),
+            .orc_jit_dylib_get_default_resource_tracker = try need(
+                lib, *fn (?*OrcJitDylib) *OrcResourceTracker, "LLVMOrcJITDylibGetDefaultResourceTracker"
+            ),
+            .orc_jit_dylib_define = try need(
+                lib, *fn (?*OrcJitDylib, ?*OrcMaterializationUnit) ?*Error, "LLVMOrcJITDylibDefine"
+            ),
             .orc_jit_dylib_clear = try need(lib, *fn (?*OrcJitDylib) ?*Error, "LLVMOrcJITDylibClear"),
-            .orc_jit_dylib_add_generator = try need(lib, *fn (?*OrcJitDylib, ?*OrcDefinitionGenerator) void, "LLVMOrcJITDylibAddGenerator"),
-            .orc_create_custom_capi_definition_generator = try need(lib, *fn (?*anyopaque, ?*anyopaque, ?*anyopaque) *OrcDefinitionGenerator, "LLVMOrcCreateCustomCAPIDefinitionGenerator"),
-            .orc_lookup_state_continue_lookup = try need(lib, *fn (?*OrcLookupState, ?*Error) void, "LLVMOrcLookupStateContinueLookup"),
-            .orc_create_dynamic_library_search_generator_for_process = try need(lib, *fn (?*?*OrcDefinitionGenerator, u8, ?*anyopaque, ?*anyopaque) ?*Error, "LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess"),
-            .orc_create_dynamic_library_search_generator_for_path = try need(lib, *fn (?*?*OrcDefinitionGenerator, ?[*:0]const u8, u8, ?*anyopaque, ?*anyopaque) ?*Error, "LLVMOrcCreateDynamicLibrarySearchGeneratorForPath"),
-            .orc_create_static_library_search_generator_for_path = try need(lib, *fn (?*?*OrcDefinitionGenerator, ?*OrcObjectLayer, ?[*:0]const u8) ?*Error, "LLVMOrcCreateStaticLibrarySearchGeneratorForPath"),
-            .orc_create_new_thread_safe_context = try need(lib, *fn () *OrcThreadSafeContext, "LLVMOrcCreateNewThreadSafeContext"),
-            .orc_create_new_thread_safe_context_from_llvm_context = try need(lib, *fn (?*Context) *OrcThreadSafeContext, "LLVMOrcCreateNewThreadSafeContextFromLLVMContext"),
-            .orc_dispose_thread_safe_context = try need(lib, *fn (?*OrcThreadSafeContext) void, "LLVMOrcDisposeThreadSafeContext"),
-            .orc_create_new_thread_safe_module = try need(lib, *fn (?*Module, ?*OrcThreadSafeContext) *OrcThreadSafeModule, "LLVMOrcCreateNewThreadSafeModule"),
-            .orc_dispose_thread_safe_module = try need(lib, *fn (?*OrcThreadSafeModule) void, "LLVMOrcDisposeThreadSafeModule"),
-            .orc_thread_safe_module_with_module_do = try need(lib, *fn (?*OrcThreadSafeModule, ?*anyopaque, ?*anyopaque) ?*Error, "LLVMOrcThreadSafeModuleWithModuleDo"),
-            .orc_jit_target_machine_builder_detect_host = try need(lib, *fn (?*?*OrcJitTargetMachineBuilder) ?*Error, "LLVMOrcJITTargetMachineBuilderDetectHost"),
-            .orc_jit_target_machine_builder_create_from_target_machine = try need(lib, *fn (?*TargetMachine) *OrcJitTargetMachineBuilder, "LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine"),
-            .orc_dispose_jit_target_machine_builder = try need(lib, *fn (?*OrcJitTargetMachineBuilder) void, "LLVMOrcDisposeJITTargetMachineBuilder"),
-            .orc_jit_target_machine_builder_get_target_triple = try need(lib, *fn (?*OrcJitTargetMachineBuilder) ?[*:0]u8, "LLVMOrcJITTargetMachineBuilderGetTargetTriple"),
-            .orc_jit_target_machine_builder_set_target_triple = try need(lib, *fn (?*OrcJitTargetMachineBuilder, ?[*:0]const u8) void, "LLVMOrcJITTargetMachineBuilderSetTargetTriple"),
-            .orc_object_layer_add_object_file = try need(lib, *fn (?*OrcObjectLayer, ?*OrcJitDylib, ?*MemoryBuffer) ?*Error, "LLVMOrcObjectLayerAddObjectFile"),
-            .orc_object_layer_add_object_file_with_rt = try need(lib, *fn (?*OrcObjectLayer, ?*OrcResourceTracker, ?*MemoryBuffer) ?*Error, "LLVMOrcObjectLayerAddObjectFileWithRT"),
-            .orc_object_layer_emit = try need(lib, *fn (?*OrcObjectLayer, ?*OrcMaterializationResponsibility, ?*MemoryBuffer) void, "LLVMOrcObjectLayerEmit"),
+            .orc_jit_dylib_add_generator = try need(
+                lib, *fn (?*OrcJitDylib, ?*OrcDefinitionGenerator) void, "LLVMOrcJITDylibAddGenerator"
+            ),
+            .orc_create_custom_capi_definition_generator = try need(
+                lib, *fn (?*anyopaque, ?*anyopaque, ?*anyopaque) *OrcDefinitionGenerator,
+                "LLVMOrcCreateCustomCAPIDefinitionGenerator"
+            ),
+            .orc_lookup_state_continue_lookup = try need(
+                lib, *fn (?*OrcLookupState, ?*Error) void, "LLVMOrcLookupStateContinueLookup"
+            ),
+            .orc_create_dynamic_library_search_generator_for_process = try need(
+                lib, *fn (?*?*OrcDefinitionGenerator, u8, ?*anyopaque, ?*anyopaque) ?*Error,
+                "LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess"
+            ),
+            .orc_create_dynamic_library_search_generator_for_path = try need(
+                lib, *fn (?*?*OrcDefinitionGenerator, ?[*:0]const u8, u8, ?*anyopaque, ?*anyopaque) ?*Error,
+                "LLVMOrcCreateDynamicLibrarySearchGeneratorForPath"
+            ),
+            .orc_create_static_library_search_generator_for_path = try need(
+                lib, *fn (?*?*OrcDefinitionGenerator, ?*OrcObjectLayer, ?[*:0]const u8) ?*Error,
+                "LLVMOrcCreateStaticLibrarySearchGeneratorForPath"
+            ),
+            .orc_create_new_thread_safe_context = try need(
+                lib, *fn () *OrcThreadSafeContext, "LLVMOrcCreateNewThreadSafeContext"
+            ),
+            .orc_create_new_thread_safe_context_from_llvm_context = try need(
+                lib, *fn (?*Context) *OrcThreadSafeContext, "LLVMOrcCreateNewThreadSafeContextFromLLVMContext"
+            ),
+            .orc_dispose_thread_safe_context = try need(
+                lib, *fn (?*OrcThreadSafeContext) void, "LLVMOrcDisposeThreadSafeContext"
+            ),
+            .orc_create_new_thread_safe_module = try need(
+                lib, *fn (?*Module, ?*OrcThreadSafeContext) *OrcThreadSafeModule, "LLVMOrcCreateNewThreadSafeModule"
+            ),
+            .orc_dispose_thread_safe_module = try need(
+                lib, *fn (?*OrcThreadSafeModule) void, "LLVMOrcDisposeThreadSafeModule"
+            ),
+            .orc_thread_safe_module_with_module_do = try need(
+                lib, *fn (?*OrcThreadSafeModule, ?*anyopaque, ?*anyopaque) ?*Error,
+                "LLVMOrcThreadSafeModuleWithModuleDo"
+            ),
+            .orc_jit_target_machine_builder_detect_host = try need(
+                lib, *fn (?*?*OrcJitTargetMachineBuilder) ?*Error, "LLVMOrcJITTargetMachineBuilderDetectHost"
+            ),
+            .orc_jit_target_machine_builder_create_from_target_machine = try need(
+                lib, *fn (?*TargetMachine) *OrcJitTargetMachineBuilder,
+                "LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine"
+            ),
+            .orc_dispose_jit_target_machine_builder = try need(
+                lib, *fn (?*OrcJitTargetMachineBuilder) void, "LLVMOrcDisposeJITTargetMachineBuilder"
+            ),
+            .orc_jit_target_machine_builder_get_target_triple = try need(
+                lib, *fn (?*OrcJitTargetMachineBuilder) ?[*:0]u8, "LLVMOrcJITTargetMachineBuilderGetTargetTriple"
+            ),
+            .orc_jit_target_machine_builder_set_target_triple = try need(
+                lib, *fn (?*OrcJitTargetMachineBuilder, ?[*:0]const u8) void,
+                "LLVMOrcJITTargetMachineBuilderSetTargetTriple"
+            ),
+            .orc_object_layer_add_object_file = try need(
+                lib, *fn (?*OrcObjectLayer, ?*OrcJitDylib, ?*MemoryBuffer) ?*Error, "LLVMOrcObjectLayerAddObjectFile"
+            ),
+            .orc_object_layer_add_object_file_with_rt = try need(
+                lib, *fn (?*OrcObjectLayer, ?*OrcResourceTracker, ?*MemoryBuffer) ?*Error,
+                "LLVMOrcObjectLayerAddObjectFileWithRT"
+            ),
+            .orc_object_layer_emit = try need(
+                lib, *fn (?*OrcObjectLayer, ?*OrcMaterializationResponsibility, ?*MemoryBuffer) void,
+                "LLVMOrcObjectLayerEmit"
+            ),
             .orc_dispose_object_layer = try need(lib, *fn (?*OrcObjectLayer) void, "LLVMOrcDisposeObjectLayer"),
-            .orc_ir_transform_layer_emit = try need(lib, *fn (?*OrcIrTransformLayer, ?*OrcMaterializationResponsibility, ?*OrcThreadSafeModule) void, "LLVMOrcIRTransformLayerEmit"),
-            .orc_ir_transform_layer_set_transform = try need(lib, *fn (?*OrcIrTransformLayer, ?*anyopaque, ?*anyopaque) void, "LLVMOrcIRTransformLayerSetTransform"),
-            .orc_object_transform_layer_set_transform = try need(lib, *fn (?*OrcObjectTransformLayer, ?*anyopaque, ?*anyopaque) void, "LLVMOrcObjectTransformLayerSetTransform"),
-            .orc_create_local_indirect_stubs_manager = try need(lib, *fn (?[*:0]const u8) *OrcIndirectStubsManager, "LLVMOrcCreateLocalIndirectStubsManager"),
-            .orc_dispose_indirect_stubs_manager = try need(lib, *fn (?*OrcIndirectStubsManager) void, "LLVMOrcDisposeIndirectStubsManager"),
-            .orc_create_local_lazy_call_through_manager = try need(lib, *fn (?[*:0]const u8, ?*OrcExecutionSession, u64, ?*?*OrcLazyCallThroughManager) ?*Error, "LLVMOrcCreateLocalLazyCallThroughManager"),
-            .orc_dispose_lazy_call_through_manager = try need(lib, *fn (?*OrcLazyCallThroughManager) void, "LLVMOrcDisposeLazyCallThroughManager"),
-            .orc_create_dump_objects = try need(lib, *fn (?[*:0]const u8, ?[*:0]const u8) *OrcDumpObjects, "LLVMOrcCreateDumpObjects"),
+            .orc_ir_transform_layer_emit = try need(
+                lib, *fn (?*OrcIrTransformLayer, ?*OrcMaterializationResponsibility, ?*OrcThreadSafeModule) void,
+                "LLVMOrcIRTransformLayerEmit"
+            ),
+            .orc_ir_transform_layer_set_transform = try need(
+                lib, *fn (?*OrcIrTransformLayer, ?*anyopaque, ?*anyopaque) void, "LLVMOrcIRTransformLayerSetTransform"
+            ),
+            .orc_object_transform_layer_set_transform = try need(
+                lib, *fn (?*OrcObjectTransformLayer, ?*anyopaque, ?*anyopaque) void,
+                "LLVMOrcObjectTransformLayerSetTransform"
+            ),
+            .orc_create_local_indirect_stubs_manager = try need(
+                lib, *fn (?[*:0]const u8) *OrcIndirectStubsManager, "LLVMOrcCreateLocalIndirectStubsManager"
+            ),
+            .orc_dispose_indirect_stubs_manager = try need(
+                lib, *fn (?*OrcIndirectStubsManager) void, "LLVMOrcDisposeIndirectStubsManager"
+            ),
+            .orc_create_local_lazy_call_through_manager = try need(
+                lib, *fn (?[*:0]const u8, ?*OrcExecutionSession, u64, ?*?*OrcLazyCallThroughManager) ?*Error,
+                "LLVMOrcCreateLocalLazyCallThroughManager"
+            ),
+            .orc_dispose_lazy_call_through_manager = try need(
+                lib, *fn (?*OrcLazyCallThroughManager) void, "LLVMOrcDisposeLazyCallThroughManager"
+            ),
+            .orc_create_dump_objects = try need(
+                lib, *fn (?[*:0]const u8, ?[*:0]const u8) *OrcDumpObjects, "LLVMOrcCreateDumpObjects"
+            ),
             .orc_dispose_dump_objects = try need(lib, *fn (?*OrcDumpObjects) void, "LLVMOrcDisposeDumpObjects"),
-            .orc_dump_objects_call_operator = try need(lib, *fn (?*OrcDumpObjects, ?*?*MemoryBuffer) ?*Error, "LLVMOrcDumpObjects_CallOperator"),
+            .orc_dump_objects_call_operator = try need(
+                lib, *fn (?*OrcDumpObjects, ?*?*MemoryBuffer) ?*Error, "LLVMOrcDumpObjects_CallOperator"
+            ),
             .orc_create_lljit_builder = try need(lib, *fn () *OrcLljitBuilder, "LLVMOrcCreateLLJITBuilder"),
             .orc_dispose_lljit_builder = try need(lib, *fn (?*OrcLljitBuilder) void, "LLVMOrcDisposeLLJITBuilder"),
-            .orc_lljit_builder_set_jit_target_machine_builder = try need(lib, *fn (?*OrcLljitBuilder, ?*OrcJitTargetMachineBuilder) void, "LLVMOrcLLJITBuilderSetJITTargetMachineBuilder"),
-            .orc_lljit_builder_set_object_linking_layer_creator = try need(lib, *fn (?*OrcLljitBuilder, ?*anyopaque, ?*anyopaque) void, "LLVMOrcLLJITBuilderSetObjectLinkingLayerCreator"),
+            .orc_lljit_builder_set_jit_target_machine_builder = try need(
+                lib, *fn (?*OrcLljitBuilder, ?*OrcJitTargetMachineBuilder) void,
+                "LLVMOrcLLJITBuilderSetJITTargetMachineBuilder"
+            ),
+            .orc_lljit_builder_set_object_linking_layer_creator = try need(
+                lib, *fn (?*OrcLljitBuilder, ?*anyopaque, ?*anyopaque) void,
+                "LLVMOrcLLJITBuilderSetObjectLinkingLayerCreator"
+            ),
             .orc_create_lljit = try need(lib, *fn (?*?*OrcLljit, ?*OrcLljitBuilder) ?*Error, "LLVMOrcCreateLLJIT"),
             .orc_dispose_lljit = try need(lib, *fn (?*OrcLljit) ?*Error, "LLVMOrcDisposeLLJIT"),
-            .orc_lljit_get_execution_session = try need(lib, *fn (?*OrcLljit) *OrcExecutionSession, "LLVMOrcLLJITGetExecutionSession"),
+            .orc_lljit_get_execution_session = try need(
+                lib, *fn (?*OrcLljit) *OrcExecutionSession, "LLVMOrcLLJITGetExecutionSession"
+            ),
             .orc_lljit_get_main_jit_dylib = try need(lib, *fn (?*OrcLljit) *OrcJitDylib, "LLVMOrcLLJITGetMainJITDylib"),
-            .orc_lljit_get_triple_string = try need(lib, *fn (?*OrcLljit) ?[*:0]const u8, "LLVMOrcLLJITGetTripleString"),
+            .orc_lljit_get_triple_string = try need(
+                lib, *fn (?*OrcLljit) ?[*:0]const u8, "LLVMOrcLLJITGetTripleString"
+            ),
             .orc_lljit_get_global_prefix = try need(lib, *fn (?*OrcLljit) u8, "LLVMOrcLLJITGetGlobalPrefix"),
-            .orc_lljit_mangle_and_intern = try need(lib, *fn (?*OrcLljit, ?[*:0]const u8) *OrcSymbolStringPoolEntry, "LLVMOrcLLJITMangleAndIntern"),
-            .orc_lljit_add_object_file = try need(lib, *fn (?*OrcLljit, ?*OrcJitDylib, ?*MemoryBuffer) ?*Error, "LLVMOrcLLJITAddObjectFile"),
-            .orc_lljit_add_object_file_with_rt = try need(lib, *fn (?*OrcLljit, ?*OrcResourceTracker, ?*MemoryBuffer) ?*Error, "LLVMOrcLLJITAddObjectFileWithRT"),
-            .orc_lljit_add_llvmir_module = try need(lib, *fn (?*OrcLljit, ?*OrcJitDylib, ?*OrcThreadSafeModule) ?*Error, "LLVMOrcLLJITAddLLVMIRModule"),
-            .orc_lljit_add_llvmir_module_with_rt = try need(lib, *fn (?*OrcLljit, ?*OrcResourceTracker, ?*OrcThreadSafeModule) ?*Error, "LLVMOrcLLJITAddLLVMIRModuleWithRT"),
+            .orc_lljit_mangle_and_intern = try need(
+                lib, *fn (?*OrcLljit, ?[*:0]const u8) *OrcSymbolStringPoolEntry, "LLVMOrcLLJITMangleAndIntern"
+            ),
+            .orc_lljit_add_object_file = try need(
+                lib, *fn (?*OrcLljit, ?*OrcJitDylib, ?*MemoryBuffer) ?*Error, "LLVMOrcLLJITAddObjectFile"
+            ),
+            .orc_lljit_add_object_file_with_rt = try need(
+                lib, *fn (?*OrcLljit, ?*OrcResourceTracker, ?*MemoryBuffer) ?*Error, "LLVMOrcLLJITAddObjectFileWithRT"
+            ),
+            .orc_lljit_add_llvmir_module = try need(
+                lib, *fn (?*OrcLljit, ?*OrcJitDylib, ?*OrcThreadSafeModule) ?*Error, "LLVMOrcLLJITAddLLVMIRModule"
+            ),
+            .orc_lljit_add_llvmir_module_with_rt = try need(
+                lib, *fn (?*OrcLljit, ?*OrcResourceTracker, ?*OrcThreadSafeModule) ?*Error,
+                "LLVMOrcLLJITAddLLVMIRModuleWithRT"
+            ),
             .orc_lljit_lookup = try need(lib, *fn (?*OrcLljit, ?*u64, ?[*:0]const u8) ?*Error, "LLVMOrcLLJITLookup"),
-            .orc_lljit_get_obj_linking_layer = try need(lib, *fn (?*OrcLljit) *OrcObjectLayer, "LLVMOrcLLJITGetObjLinkingLayer"),
-            .orc_lljit_get_obj_transform_layer = try need(lib, *fn (?*OrcLljit) *OrcObjectTransformLayer, "LLVMOrcLLJITGetObjTransformLayer"),
-            .orc_lljit_get_ir_transform_layer = try need(lib, *fn (?*OrcLljit) *OrcIrTransformLayer, "LLVMOrcLLJITGetIRTransformLayer"),
-            .orc_lljit_get_data_layout_str = try need(lib, *fn (?*OrcLljit) ?[*:0]const u8, "LLVMOrcLLJITGetDataLayoutStr"),
+            .orc_lljit_get_obj_linking_layer = try need(
+                lib, *fn (?*OrcLljit) *OrcObjectLayer, "LLVMOrcLLJITGetObjLinkingLayer"
+            ),
+            .orc_lljit_get_obj_transform_layer = try need(
+                lib, *fn (?*OrcLljit) *OrcObjectTransformLayer, "LLVMOrcLLJITGetObjTransformLayer"
+            ),
+            .orc_lljit_get_ir_transform_layer = try need(
+                lib, *fn (?*OrcLljit) *OrcIrTransformLayer, "LLVMOrcLLJITGetIRTransformLayer"
+            ),
+            .orc_lljit_get_data_layout_str = try need(
+                lib, *fn (?*OrcLljit) ?[*:0]const u8, "LLVMOrcLLJITGetDataLayoutStr"
+            ),
             .initialize_x86_target_info = try need(lib, *fn () void, "LLVMInitializeX86TargetInfo"),
             .initialize_x86_target = try need(lib, *fn () void, "LLVMInitializeX86Target"),
             .initialize_x86_target_mc = try need(lib, *fn () void, "LLVMInitializeX86TargetMC"),

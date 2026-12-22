@@ -38,7 +38,9 @@ pub fn os_set_name(name: []const u8) void {
     _ = SetThreadDescription(GetCurrentThread(), z.ptr);
 }
 
-extern fn CreateThread(attr: ?*anyopaque, stack: usize, start: *fn (?*anyopaque) u32, param: ?*anyopaque, flags: u32, id: ?*u32) ?*anyopaque;
+extern fn CreateThread(
+    attr: ?*anyopaque, stack: usize, start: *fn (?*anyopaque) u32, param: ?*anyopaque, flags: u32, id: ?*u32
+) ?*anyopaque;
 extern fn WaitForSingleObject(h: ?*anyopaque, ms: u32) u32;
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn Sleep(ms: u32) void;

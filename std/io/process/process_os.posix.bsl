@@ -162,7 +162,8 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     if (value != null) {
         const zval = dupe_z(a, value);
         defer free_z(a, zval);
-        if (setenv(zname.ptr, zval.ptr, 1) != 0) return if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument;
+        if (setenv(zname.ptr, zval.ptr, 1) != 0)
+            return if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument;
     } else {
         if (unsetenv(zname.ptr) != 0) return error.invalid_argument;
     }
@@ -245,7 +246,10 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         switch (modes[i]) {
             .inherit => {},
             .ignore => {
-                if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) return error.out_of_memory; // O_RDONLY / O_WRONLY
+                if (posix_spawn_file_actions_addopen(
+                    &actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0
+                ) != 0)
+                    return error.out_of_memory; // O_RDONLY / O_WRONLY
             },
             .pipe => {
                 if (posix.pipe_cloexec(&pipes[i]) != 0) return error.system_resources; // CLOEXEC：父进程这头不会漏给子进程
@@ -260,7 +264,9 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     if (cmd.cwd != null) {
         if (posix.bionic) {
             // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
-            sh_argv.append_slice(&.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path });
+            sh_argv.append_slice(&.{
+                "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path
+            });
             sh_argv.append_slice(argv.items[1..]); // argv 的末尾是 null
             path = "/system/bin/sh";
         } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
@@ -294,7 +300,9 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     return c;
 }
 
-extern fn posix_spawnp(pid: *i32, file: [*:0]const u8, actions: *[10]u64, attr: *[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32;
+extern fn posix_spawnp(
+    pid: *i32, file: [*:0]const u8, actions: *[10]u64, attr: *[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8
+) i32;
 extern fn usleep(us: u32) i32;
 extern fn posix_spawn_file_actions_init(fa: *[10]u64) i32;
 extern fn posix_spawn_file_actions_destroy(fa: *[10]u64) i32;

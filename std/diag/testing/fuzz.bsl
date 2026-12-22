@@ -26,7 +26,9 @@ export fn bs_fuzz_init(argc: *i32, argv: *?[*][*:0]const u8) i32 {
 }
 
 // libFuzzer 每轮输入共用一个进程。清掉上一轮错误，检查全局测试分配器后再通知它保存输入。
-export fn bs_fuzz_one(run: *fn ([*]const u8, usize) u16, data: [*]const u8, size: usize, names: ?[*]const [*:0]const u8) i32 {
+export fn bs_fuzz_one(
+    run: *fn ([*]const u8, usize) u16, data: [*]const u8, size: usize, names: ?[*]const [*:0]const u8
+) i32 {
     bs_trace_reset();
     const err = run(data, size);
     const leaked = test_alloc.finish_input();

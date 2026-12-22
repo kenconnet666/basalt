@@ -83,7 +83,8 @@ pub const Sorted(T: type, Ks: type) = struct {
 
 // then_by 前面要是排序的一节
 pub fn KeysOf(I: type) type {
-    if (comptime !#has_decl(I, "Keys")) #compile_error("seq: then_by / then_by_desc come right after order_by / order_by_desc / then_by");
+    if (comptime !#has_decl(I, "Keys"))
+        #compile_error("seq: then_by / then_by_desc come right after order_by / order_by_desc / then_by");
     return I.Keys;
 }
 
@@ -102,8 +103,15 @@ test "order_by / then_by：多个键、降序、稳定、文本和可空的键" 
     };
     var by_age = items(people[0..]).order_by(a, |p| => p.age).then_by(|p| => p.name).map(|p| => p.name).collect(a);
     defer by_age.deinit(a);
-    try #expect(by_age.items[0] == "bob" and by_age.items[1] == "cy" and by_age.items[2] == "ada" and by_age.items[3] == "dee");
-    var desc = items(people[0..]).order_by_desc(a, |p| => p.age).then_by_desc(|p| => p.city).map(|p| => p.name).collect(a);
+    try #expect(by_age.items[0] == "bob"
+        and by_age.items[1] == "cy"
+        and by_age.items[2] == "ada"
+        and by_age.items[3] == "dee");
+    var desc = items(people[0..])
+        .order_by_desc(a, |p| => p.age)
+        .then_by_desc(|p| => p.city)
+        .map(|p| => p.name)
+        .collect(a);
     defer desc.deinit(a);
     try #expect(desc.items[0] == "dee" and desc.items[1] == "ada" and desc.items[2] == "cy" and desc.items[3] == "bob"); // null 在前，降序在后
     var stable = items(people[0..]).order_by(a, |p| => p.age).map(|p| => p.name).collect(a); // 键一样的保持原来的先后

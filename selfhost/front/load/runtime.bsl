@@ -67,7 +67,9 @@ fn hosted(self: *Program) bool {
 }
 
 // 源码里用到才读的：一次构建里每样至多读一次（Program.demanded 记着）
-pub const Demand = enum { snapshots, assertions, contains, math_ops, hash, decimals, soft_f16, soft_f128, f80_f128, kf128, fuzz_input };
+pub const Demand = enum {
+    snapshots, assertions, contains, math_ops, hash, decimals, soft_f16, soft_f128, f80_f128, kf128, fuzz_input
+};
 
 pub fn demanded(self: *const Program, d: Demand) bool {
     return (self.demanded >> (d as u5)) & 1 != 0;
@@ -91,20 +93,57 @@ pub fn used_modules(self: *Program, i: usize) bool {
     const f128 = has_std and self.soft_f128 and !demanded(self, .soft_f128) and u.text.index_of("f128") != null;
     const rows = [_]OnUse{
         // check 和 LSP 要检查快照的实际函数签名，但不需要生成测试入口
-        .{ .demand = .snapshots, .when = own_tests and !self.hosted_runtime and !self.test_runner and needs.test_snapshots, .pkg = "diag", .file = "runner.bsl", .what = "snapshot support" },
-        .{ .demand = .assertions, .when = self.hosted_runtime and (needs.assertions or (own_tests and needs.test_assertions)), .pkg = "diag", .file = "expect.bsl", .what = "assertion runtime" },
+        .{
+            .demand = .snapshots,
+            .when = own_tests and !self.hosted_runtime and !self.test_runner and needs.test_snapshots,
+            .pkg = "diag",
+            .file = "runner.bsl",
+            .what = "snapshot support"
+        },
+        .{
+            .demand = .assertions,
+            .when = self.hosted_runtime and (needs.assertions or (own_tests and needs.test_assertions)),
+            .pkg = "diag",
+            .file = "expect.bsl",
+            .what = "assertion runtime"
+        },
         // 只在非区间成员判断时引入切片和子串查找。str 已经导入 collections.slice
         .{ .demand = .contains, .when = has_std and needs.contains, .file = "text/str.bsl" },
         .{ .demand = .math_ops, .when = has_std and needs.math_ops, .file = "math/operators.bsl" },
         // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出
-        .{ .demand = .hash, .when = has_std and !self.target.is_gpu() and !self.target.is_bare() and needs.hash, .file = "hash/rapid.bsl", .what = "byte hash" },
+        .{
+            .demand = .hash,
+            .when = has_std and !self.target.is_gpu() and !self.target.is_bare() and needs.hash,
+            .file = "hash/rapid.bsl",
+            .what = "byte hash"
+        },
         // d64 … d512：十进制的运算符换成调 std.core.math.decimal（sema/decimals.bsl；没 import std 的也要）
-        .{ .demand = .decimals, .when = has_std and !demanded(self, .decimals) and mentions_decimal(u.text), .file = "math/decimal.bsl" },
-        .{ .demand = .soft_f16, .when = has_std and self.soft_f16 and needs.half_float, .file = "math/soft_f16_abi.bsl", .what = "half-precision conversions", .runtime = true },
+        .{
+            .demand = .decimals,
+            .when = has_std and !demanded(self, .decimals) and mentions_decimal(u.text),
+            .file = "math/decimal.bsl"
+        },
+        .{
+            .demand = .soft_f16,
+            .when = has_std and self.soft_f16 and needs.half_float,
+            .file = "math/soft_f16_abi.bsl",
+            .what = "half-precision conversions",
+            .runtime = true
+        },
         // 目标没有 f128 的软件运算、源码里有 f128：导出 __addtf3 这些，LLVM 生成的调用找它
         .{ .demand = .soft_f128, .when = f128, .file = "math/soft_f128_abi.bsl", .runtime = true },
-        .{ .demand = .f80_f128, .when = f128 and self.target.x87_long_double(), .file = "math/soft_f80_abi.bsl", .runtime = true }, // f80 ↔ f128 的两个转换（f80 只在 x86 上有：文件是 soft_f80_abi.x86.bsl）
-        .{ .demand = .kf128, .when = f128 and self.target.arch == .powerpc64le, .file = "math/soft_f128_kf.bsl", .runtime = true }, // PowerPC 上的名字是 __addkf3 这些：转给 tf 的
+        .{
+            .demand = .f80_f128,
+            .when = f128 and self.target.x87_long_double(),
+            .file = "math/soft_f80_abi.bsl",
+            .runtime = true
+        }, // f80 ↔ f128 的两个转换（f80 只在 x86 上有：文件是 soft_f80_abi.x86.bsl）
+        .{
+            .demand = .kf128,
+            .when = f128 and self.target.arch == .powerpc64le,
+            .file = "math/soft_f128_kf.bsl",
+            .runtime = true
+        }, // PowerPC 上的名字是 __addkf3 这些：转给 tf 的
         // 测试构建里有模糊测试块：带类型的输入从字节切出值（sema/body.bsl 的 fuzz_inputs）
         .{ .demand = .fuzz_input, .when = self.tests and needs.fuzz_input, .pkg = "diag", .file = "fuzz.bsl" },
     };
@@ -199,7 +238,10 @@ pub fn std_package_of(self: *Program, name: []const u8, from: Span) u32 {
     if (!is_file(io.path.join(a, dir, "package.jsonc"))) return no_unit;
     const id = load_package(self, dir, false, from);
     if (id != no_unit and !(self.packages.items[id].name == fmt.alloc_print(a, $"std.{name}"))) {
-        self.err_at("B001", from, fmt.alloc_print(a, $"{io.path.display(a, dir)}/package.jsonc must have \"name\": \"std.{name}\""));
+        self.err_at(
+            "B001", from,
+            fmt.alloc_print(a, $"{io.path.display(a, dir)}/package.jsonc must have \"name\": \"std.{name}\"")
+        );
         return no_unit;
     }
     return id;
@@ -215,8 +257,12 @@ pub fn load_crt(self: *Program) bool {
     }
     if (!self.nocrt) {
         // 链 glibc 的 x86_64 Linux：#cpu_supports 读的 __cpu_model 和启动时填它的构造函数（以前靠 libgcc.a：自己的链接器不链它）
-        if (self.hosted_runtime and self.target.arch == .x86_64 and self.target.os == .linux and !self.target.is_musl()) {
-            if (!native_leaf(self, "crt", "cpu/cpu_model.bsl") or !native_leaf(self, "crt", "cpu/glibc_init.bsl")) return false;
+        if (self.hosted_runtime
+                and self.target.arch == .x86_64
+                and self.target.os == .linux
+                and !self.target.is_musl()) {
+            if (!native_leaf(self, "crt", "cpu/cpu_model.bsl") or !native_leaf(self, "crt", "cpu/glibc_init.bsl"))
+                return false;
         }
         return true;
     }
@@ -299,7 +345,8 @@ pub fn runtime_leaf(self: *Program, pkg: []const u8, file: []const u8) bool {
 
 // 编译器自己要的 std 的模块（测试的运行器、钩子、协程的帧……）：std.<pkg> 包里的 file；读不到是 no_unit
 pub fn std_module(self: *Program, pkg: []const u8, file: []const u8) u32 {
-    const id = if (pkg == "core") (if (self.std_package >= 0) self.std_package as u32 else no_unit) else std_package_of(self, pkg, .{});
+    const id = if (pkg == "core") (if (self.std_package >= 0) self.std_package as u32 else no_unit)
+        else std_package_of(self, pkg, .{});
     if (id == no_unit) return no_unit;
     var path: []const u8 = io.path.join(self.al(), self.packages.items[id].source, file);
     if (!self.list_dir(io.path.parent(path)).bsl.items.contains(io.path.file_name(path))) {

@@ -201,7 +201,10 @@ fn map_lookup(t: []const u8, cp: u32) ?Seq {
 // ---------------------------------------------------------------- 一般类别、文字（正则的 \p{…} 也用）
 
 // 一般类别（Unicode 的两个字母的分类，小写；没分配的码点是 cn）。顺序就是 gc.bin 里的值
-pub const Category = enum(u8) { cn, lu, ll, lt, lm, lo, mn, mc, me, nd, nl, no, pc, pd, ps, pe, pi, pf, po, sm, sc, sk, so, zs, zl, zp, cc, cf, cs, co };
+pub const Category = enum(u8) {
+    cn, lu, ll, lt, lm, lo, mn, mc, me, nd, nl, no, pc, pd, ps, pe, pi, pf, po, sm, sc, sk, so, zs, zl, zp, cc, cf, cs,
+    co
+};
 
 pub fn category(cp: u32) Category {
     return range_value(gc_table, cp) as u8 as Category;
@@ -313,7 +316,10 @@ const Props = struct { gb: u32, pict: bool, incb: u32 };
 
 fn props(cp: u32) Props {
     if (cp < 0x80) { // ASCII：只有 CR、LF、控制字符和别的
-        const gb = if (cp == '\r') gb_cr else if (cp == '\n') gb_lf else if (cp < 0x20 or cp == 0x7F) gb_control else gb_other;
+        const gb = if (cp == '\r') gb_cr
+            else if (cp == '\n') gb_lf
+            else if (cp < 0x20 or cp == 0x7F) gb_control
+            else gb_other;
         return .{ .gb, .pict = false, .incb = 0 };
     }
     const v = range_value(gcb_table, cp);
@@ -504,7 +510,8 @@ fn word_break_at(s: []const u8, i: usize) bool {
     if (a2 == wb_numeric and (a == wb_midnum or wb_midnumletq(a)) and b == wb_numeric) return false; // WB11
     if (a == wb_numeric and (b == wb_midnum or wb_midnumletq(b)) and wb_after(s, i) == wb_numeric) return false; // WB12
     if (a == wb_katakana and b == wb_katakana) return false; // WB13
-    if ((wb_ahletter(a) or a == wb_numeric or a == wb_katakana or a == wb_extendnumlet) and b == wb_extendnumlet) return false; // WB13a
+    if ((wb_ahletter(a) or a == wb_numeric or a == wb_katakana or a == wb_extendnumlet) and b == wb_extendnumlet)
+        return false; // WB13a
     if (a == wb_extendnumlet and (wb_ahletter(b) or b == wb_numeric or b == wb_katakana)) return false; // WB13b
     if (a == wb_ri and b == wb_ri) { // WB15 / WB16：区域指示符两个一对
         var n: usize = 0;
@@ -544,7 +551,8 @@ pub fn is_word(seg: []const u8) bool {
     var it = chars(seg);
     while (it.next()) |cp| {
         const c = category(cp);
-        if (c == .lu or c == .ll or c == .lt or c == .lm or c == .lo or c == .nd or c == .nl or c == .no or c == .mc) return true;
+        if (c == .lu or c == .ll or c == .lt or c == .lm or c == .lo or c == .nd or c == .nl or c == .no or c == .mc)
+            return true;
     }
     return false;
 }
@@ -673,7 +681,9 @@ pub const LineBreaks = struct {
     fn note(self: *LineBreaks, v: LbUnit, before: Lb) void {
         if (v.c != .sp) {
             self.before_sp = v.c;
-            self.open_quote = v.c == .qu and v.pi and lb_in(before, &.{ .none, .bk, .cr, .lf, .nl, .op, .qu, .gl, .sp, .zw });
+            self.open_quote = v.c == .qu
+                and v.pi
+                and lb_in(before, &.{ .none, .bk, .cr, .lf, .nl, .op, .qu, .gl, .sp, .zw });
         }
         if (v.c == .nu) {
             self.num = 1;
@@ -707,7 +717,12 @@ pub const LineBreaks = struct {
         if (lb_in(b, &.{ .cl, .cp, .ex, .sy })) return 0; // LB13
         if (last == .op) return 0; // LB14
         if (self.open_quote) return 0; // LB15a
-        if (b == .qu and v.pf and lb_in(lb_unit(s, v.end, self.opts).c, &.{ .sp, .gl, .wj, .cl, .qu, .cp, .ex, .is, .sy, .bk, .cr, .lf, .nl, .zw, .none })) return 0; // LB15b
+        if (b == .qu
+                and v.pf
+                and lb_in(lb_unit(s, v.end, self.opts).c, &.{
+                    .sp, .gl, .wj, .cl, .qu, .cp, .ex, .is, .sy, .bk, .cr, .lf, .nl, .zw, .none
+                }))
+            return 0; // LB15b
         if (a == .sp and b == .is and lb_unit(s, v.end, self.opts).c == .nu) return 1; // LB15c
         if (b == .is) return 0; // LB15d
         if ((last == .cl or last == .cp) and b == .ns) return 0; // LB16
@@ -720,7 +735,10 @@ pub const LineBreaks = struct {
         if (a == .qu and !v.ea) return 0;
         if (a == .qu and (self.pp == .none or !self.pp_ea)) return 0;
         if (a == .cb or b == .cb) return 1; // LB20
-        if ((a == .hy or a == .hh) and (b == .al or b == .hl) and lb_in(self.pp, &.{ .none, .bk, .cr, .lf, .nl, .sp, .zw, .cb, .gl })) return 0; // LB20a
+        if ((a == .hy or a == .hh)
+                and (b == .al or b == .hl)
+                and lb_in(self.pp, &.{ .none, .bk, .cr, .lf, .nl, .sp, .zw, .cb, .gl }))
+            return 0; // LB20a
         if (lb_in(b, &.{ .ba, .hh, .hy, .ns }) or a == .bb) return 0; // LB21
         if (self.pp == .hl and (a == .hy or a == .hh) and b != .hl) return 0; // LB21a
         if (a == .sy and b == .hl) return 0; // LB21b
@@ -817,7 +835,11 @@ fn decompose_into(a: mem.Allocator, out: *collections.RawList(u32), cp: u32, com
 fn compose(first: u32, second: u32) ?u32 {
     if (first >= l_base and first < l_base + l_count and second >= v_base and second < v_base + v_count)
         return s_base + ((first - l_base) * v_count + (second - v_base)) * t_count;
-    if (first >= s_base and first < s_base + s_count and (first - s_base) % t_count == 0 and second > t_base and second < t_base + t_count)
+    if (first >= s_base
+            and first < s_base + s_count
+            and (first - s_base) % t_count == 0
+            and second > t_base
+            and second < t_base + t_count)
         return first + (second - t_base);
     var lo: usize = 0;
     var hi: usize = comp_table.len / 12;
@@ -825,7 +847,9 @@ fn compose(first: u32, second: u32) ?u32 {
         const mid = (lo + hi) / 2;
         const a = mem.int_at(u32, comp_table, mid * 12, .little);
         const b = mem.int_at(u32, comp_table, mid * 12 + 4, .little);
-        if (first < a or (first == a and second < b)) hi = mid else if (first > a or second > b) lo = mid + 1 else return mem.int_at(u32, comp_table, mid * 12 + 8, .little);
+        if (first < a or (first == a and second < b)) hi = mid
+        else if (first > a or second > b) lo = mid + 1
+        else return mem.int_at(u32, comp_table, mid * 12 + 8, .little);
     }
     return null;
 }
@@ -885,7 +909,9 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) ![]u8 {
 
 // ---------------------------------------------------------------- 大小写
 
-fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_hi: u8, ascii_delta: i32, turkic: bool) ![]u8 {
+fn map_case(
+    a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_hi: u8, ascii_delta: i32, turkic: bool
+) ![]u8 {
     var out: collections.RawList(u8) = .{};
     errdefer out.deinit(a);
     out.ensure_capacity(a, s.len);
@@ -1063,7 +1089,10 @@ pub const FoldPairs = struct {
             const v = mem.int_at(u32, fold_table, 4 + e * 8 + 4, .little);
             if (v & 0xFF != 1) continue;
             const n = mem.int_at(u32, fold_table, 0, .little) as usize;
-            return .{ mem.int_at(u32, fold_table, 4 + e * 8, .little), mem.int_at(u32, fold_table, 4 + n * 8 + ((v >> 8) as usize) * 4, .little) };
+            return .{
+                mem.int_at(u32, fold_table, 4 + e * 8, .little),
+                mem.int_at(u32, fold_table, 4 + n * 8 + ((v >> 8) as usize) * 4, .little)
+            };
         }
     }
 };

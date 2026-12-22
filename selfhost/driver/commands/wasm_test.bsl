@@ -33,17 +33,23 @@ fn leading_number(line: []const u8) u32 {
     return n;
 }
 
-fn run_captured(al: mem.Allocator, host: []const []const u8, exe: []const u8, args: []const []const u8) ?process.Output {
+fn run_captured(
+    al: mem.Allocator, host: []const []const u8, exe: []const u8, args: []const []const u8
+) ?process.Output {
     var argv = List([]const u8).init(al);
     argv.append_slice(host);
     argv.push(exe);
     argv.append_slice(args);
     defer argv.deinit();
-    return process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(run_timeout_s) }) catch null;
+    return process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{
+        .timeout = time.Duration.from_secs(run_timeout_s)
+    }) catch null;
 }
 
 // pass：给测试程序的选项和名字片段（--tags=…、--slow、-- 后的名字）；退出码 0 是都过了
-pub fn run(a: mem.Allocator, exe: []const u8, t: platform.Target, runner: []const []const u8, pass: []const []const u8) u8 {
+pub fn run(
+    a: mem.Allocator, exe: []const u8, t: platform.Target, runner: []const []const u8, pass: []const []const u8
+) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();

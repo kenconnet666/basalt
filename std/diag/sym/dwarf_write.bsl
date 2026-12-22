@@ -14,14 +14,43 @@ pub const Kind = enum { base, pointer, structure, array, enumeration, overlay };
 pub const Enumerator = struct { name: []const u8, value: i64 };
 pub const Member = struct { name: []const u8, type_index: u32, offset: u32 };
 // 类型：基本类型（name、size、encoding）、指针（target）、结构体（name、size、members）、数组（target 是元素、count 个）；target / type_index 是 Unit.types 的下标
-pub const Type = struct { kind: Kind = .base, name: []const u8 = "", size: u32 = 0, encoding: u8 = enc_unsigned, target: u32 = 0, members: []const Member = &.{}, count: u64 = 0, enumerators: []const Enumerator = &.{} };
+pub const Type = struct {
+    kind: Kind = .base,
+    name: []const u8 = "",
+    size: u32 = 0,
+    encoding: u8 = enc_unsigned,
+    target: u32 = 0,
+    members: []const Member = &.{},
+    count: u64 = 0,
+    enumerators: []const Enumerator = &.{}
+};
 pub const BaseType = Type;
 // 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移；给了 reg 就相对那个寄存器，DW_OP_bregN）和类型（Unit.types 的下标）
 pub const Lifetime = struct { begin: u64, end: u64 }; // 相对函数入口，左闭右开
-pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, reg: ?u8 = null, indirect: ?u32 = null, is_param: bool = false, live: ?Lifetime = null, scope: u32 = 0 };
+pub const Var = struct {
+    name: []const u8,
+    type_index: u32 = 0,
+    frame_offset: i64,
+    reg: ?u8 = null,
+    indirect: ?u32 = null,
+    is_param: bool = false,
+    live: ?Lifetime = null,
+    scope: u32 = 0
+};
 pub const Inlinee = struct { file: u32 = 0, name: []const u8, line: u32, result_type: u32 };
 pub const Label = struct { name: []const u8, offset: u32 };
-pub const Func = struct { labels: []const Label = &.{}, inlinees: []const Inlinee = &.{}, name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, result_type: ?u32 = null, vars: []const Var = &.{}, blocks: []const Block = &.{} };
+pub const Func = struct {
+    labels: []const Label = &.{},
+    inlinees: []const Inlinee = &.{},
+    name: []const u8,
+    low: u64,
+    size: u64,
+    file: u32 = 0,
+    line: u32 = 0,
+    result_type: ?u32 = null,
+    vars: []const Var = &.{},
+    blocks: []const Block = &.{}
+};
 
 // DW_ATE_*
 pub const enc_boolean: u8 = 2;
@@ -30,7 +59,15 @@ pub const enc_signed: u8 = 5;
 pub const enc_unsigned: u8 = 7;
 
 // 单元级的变量（全局变量）：地址由调用方按符号重定位（Fixup 的 symbol / tls_symbol，symbol 原样带回去）
-pub const Global = struct { name: []const u8, type_index: u32 = 0, external: bool = true, tls: bool = false, symbol: u32 = 0, file: u32 = 0, line: u32 = 0 };
+pub const Global = struct {
+    name: []const u8,
+    type_index: u32 = 0,
+    external: bool = true,
+    tls: bool = false,
+    symbol: u32 = 0,
+    file: u32 = 0,
+    line: u32 = 0
+};
 
 pub const Unit = struct {
     producer: []const u8 = "basalt",
@@ -319,7 +356,13 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
         info.byte(if (g.external) 1 else 0);
         info.uleb(if (g.tls) 10 else 9);
         info.byte(if (g.tls) 0x0e else 0x03);
-        if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.data().len, .target = if (g.tls) .tls_symbol else .symbol, .symbol = g.symbol });
+        if (fixups != null)
+            fixups.push(a, .{
+                .section = .info,
+                .offset = info.data().len,
+                .target = if (g.tls) .tls_symbol else .symbol,
+                .symbol = g.symbol
+            });
         info.put(u64, 0);
         if (g.tls) info.byte(0x9b);
     }
@@ -327,7 +370,8 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
         var origins = List(u32).init(a);
         defer origins.deinit();
         for origin in f.inlinees {
-            if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len) return error.invalid_type;
+            if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len)
+                return error.invalid_type;
             origins.push(info.data().len as u32);
             info.uleb(20);
             info.cstr(origin.name);
@@ -356,7 +400,8 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
         info.uleb(1); // 帧基址：DW_OP_call_frame_cfa
         info.byte(0x9c);
         for label in f.labels {
-            if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null) return error.invalid_range;
+            if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null)
+                return error.invalid_range;
             info.uleb(22);
             info.cstr(label.name);
             address(&info, a, fixups, .info, f.low + label.offset);
@@ -366,7 +411,8 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
         defer mem.free(a, scope_files);
         scope_files[0] = f.file;
         for v in f.vars {
-            if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) return error.invalid_range;
+            if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null))
+                return error.invalid_range;
             while (try scopes.next(v.scope)) |event| {
                 switch (event) {
                     .enter => |block| {
@@ -412,7 +458,13 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
                     lists.byte(0);
                     lists.put(u32, 0); // DW_FORM_sec_offset 直接指向列表，不另建索引
                 }
-                if (fixups != null) fixups.push(a, .{ .section = .info, .offset = info.data().len, .target = .loclists, .addend = lists.data().len });
+                if (fixups != null)
+                    fixups.push(a, .{
+                        .section = .info,
+                        .offset = info.data().len,
+                        .target = .loclists,
+                        .addend = lists.data().len
+                    });
                 info.put(u32, if (fixups == null) lists.data().len as u32 else 0);
                 lists.byte(4); // DW_LLE_offset_pair 相对编译单元的 low_pc
                 lists.uleb(f.low - lo + span.begin);
@@ -435,7 +487,12 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     errdefer line.list.deinit(a);
     line_program(&line, a, u, fixups);
     if (lists.data().len != 0) patch32(lists.data(), 0, (lists.data().len - 4) as u32);
-    return .{ .abbrev = abbrev.list.to_owned_slice(a), .info = info.list.to_owned_slice(a), .line = line.list.to_owned_slice(a), .loclists = lists.list.to_owned_slice(a) };
+    return .{
+        .abbrev = abbrev.list.to_owned_slice(a),
+        .info = info.list.to_owned_slice(a),
+        .line = line.list.to_owned_slice(a),
+        .loclists = lists.list.to_owned_slice(a)
+    };
 }
 
 fn type_ref(refs: []const u32, i: u32) !u32 {
@@ -647,8 +704,15 @@ const sample_vars = [_]Var{
     .{ .name = "head", .type_index = 3, .frame_offset = -40 },
     .{ .name = "grid", .type_index = 4, .frame_offset = -56 },
 };
-const sample_members = [_]Member{ .{ .name = "x", .type_index = 0, .offset = 0 }, .{ .name = "next", .type_index = 3, .offset = 8 } };
-const sample_colors = [_]Enumerator{ .{ .name = "red", .value = 0 }, .{ .name = "green", .value = 1 }, .{ .name = "blue", .value = -2 } };
+const sample_members = [_]Member{
+    .{ .name = "x", .type_index = 0, .offset = 0 },
+    .{ .name = "next", .type_index = 3, .offset = 8 }
+};
+const sample_colors = [_]Enumerator{
+    .{ .name = "red", .value = 0 },
+    .{ .name = "green", .value = 1 },
+    .{ .name = "blue", .value = -2 }
+};
 const sample_types = [_]Type{
     .{ .name = "i32", .size = 4, .encoding = enc_signed },
     .{ .name = "f64", .size = 8, .encoding = enc_float },
@@ -661,7 +725,11 @@ const sample_types = [_]Type{
 fn sample() Unit {
     const F = struct {
         const dirs = [_][]const u8{"/proj"};
-        const files = [_]File{ .{ .dir = 0, .name = "main.bsl" }, .{ .dir = 0, .name = "main.bsl" }, .{ .dir = 0, .name = "util.bsl" } };
+        const files = [_]File{
+            .{ .dir = 0, .name = "main.bsl" },
+            .{ .dir = 0, .name = "main.bsl" },
+            .{ .dir = 0, .name = "util.bsl" }
+        };
         const funcs = [_]Func{
             .{ .name = "app.main", .low = 0x1000, .size = 0x40, .file = 1, .line = 10, .vars = &sample_vars },
             .{ .name = "app.util.helper", .low = 0x1040, .size = 0x30, .file = 2, .line = 3 },
@@ -675,7 +743,15 @@ fn sample() Unit {
             .{ .addr = 0x1070, .file = 2, .line = 0, .end_sequence = true },
         };
     };
-    return .{ .name = "main.bsl", .comp_dir = "/proj", .dirs = &F.dirs, .files = &F.files, .types = &sample_types, .funcs = &F.funcs, .rows = &F.rows };
+    return .{
+        .name = "main.bsl",
+        .comp_dir = "/proj",
+        .dirs = &F.dirs,
+        .files = &F.files,
+        .types = &sample_types,
+        .funcs = &F.funcs,
+        .rows = &F.rows
+    };
 }
 
 fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) !void {

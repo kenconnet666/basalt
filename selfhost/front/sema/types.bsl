@@ -321,7 +321,9 @@ pub fn float_bits(x: f64, k: FloatKind) u128 {
     const eb = k.exponent_bits();
     const emax: i32 = (1 << ((eb - 1) as u5)) - 1;
     const frac_bits: u32 = if (k == .f80) 63 else p - 1; // f80 的整数位显式存在第 63 位
-    const sign: u128 = if (#bit_cast(u64, x) >> 63 != 0) (1 as u128) << ((frac_bits + (if (k == .f80) 1 else 0) + eb) as u7) else 0;
+    const sign: u128 = if (#bit_cast(u64, x) >> 63 != 0) (1 as u128) << ((frac_bits + (if (k == .f80) 1
+        else 0) + eb) as u7)
+        else 0;
     const exp_shift: u7 = (frac_bits + (if (k == .f80) 1 else 0)) as u7;
     const all_ones: u128 = ((1 as u128) << (eb as u7)) - 1;
     const int_bit: u128 = if (k == .f80) (1 as u128) << 63 else 0;
@@ -414,7 +416,11 @@ pub fn can_requalify(from: *Type, to: *Type) bool {
     if (from.data == .pointer and to.data == .pointer) {
         const a = from.data.pointer;
         const b = to.data.pointer;
-        return a.elem == b.elem and a.many == b.many and (b.is_const or !a.is_const) and (b.is_volatile or !a.is_volatile) and (a.zero_end or !b.zero_end);
+        return a.elem == b.elem
+            and a.many == b.many
+            and (b.is_const or !a.is_const)
+            and (b.is_volatile or !a.is_volatile)
+            and (a.zero_end or !b.zero_end);
     }
     if (from.data == .slice and to.data == .slice) {
         const a = from.data.slice;
@@ -676,9 +682,21 @@ pub const TypeTable = struct {
 
     pub fn pointer_of(self: *TypeTable, p: PointerInfo) *Type {
         const z = p.zero_end and p.many; // 只有 [*]T 能带结束符
-        const k = PtrKey{ .elem = p.elem, .is_const = p.is_const, .many = p.many, .zero_end = z, .is_volatile = p.is_volatile };
+        const k = PtrKey{
+            .elem = p.elem,
+            .is_const = p.is_const,
+            .many = p.many,
+            .zero_end = z,
+            .is_volatile = p.is_volatile
+        };
         if (self.pointers.get(k)) |t| return t;
-        const t = self.make(.{ .pointer = .{ .elem = p.elem, .is_const = p.is_const, .many = p.many, .zero_end = z, .is_volatile = p.is_volatile } });
+        const t = self.make(.{ .pointer = .{
+            .elem = p.elem,
+            .is_const = p.is_const,
+            .many = p.many,
+            .zero_end = z,
+            .is_volatile = p.is_volatile
+        } });
         self.pointers.put(self.al(), k, t);
         return t;
     }
@@ -851,7 +869,13 @@ pub const TypeTable = struct {
         // .attrs：字段上库定义的属性的编号（World.attr_sets 的下标，0 是没有；#attr(f, T) 按它读，#Struct 造类型时不用）
         const no_attrs = mem.create(self.al(), hir.Expr);
         no_attrs.* = .{ .ty = self.int_t(32, false, false), .span = .{}, .data = .{ .int = 0 } };
-        const fields = [5]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t, .default = none }, .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs }, .{ .name = "doc", .ty = str, .default = self.empty_str() } };
+        const fields = [5]StructField{
+            .{ .name = "name", .ty = str },
+            .{ .name = "type", .ty = self.meta_t },
+            .{ .name = "default", .ty = self.anyval_t, .default = none },
+            .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs },
+            .{ .name = "doc", .ty = str, .default = self.empty_str() }
+        };
         const t = self.builtin_struct("#StructField", &fields);
         self.struct_field = t;
         return t;
@@ -862,7 +886,12 @@ pub const TypeTable = struct {
         const str = self.slice(self.u8_t(), true);
         const no_attrs = mem.create(self.al(), hir.Expr); // .attrs：同 #StructField 的
         no_attrs.* = .{ .ty = self.int_t(32, false, false), .span = .{}, .data = .{ .int = 0 } };
-        const fields = [4]StructField{ .{ .name = "name", .ty = str }, .{ .name = "value", .ty = self.int_t(64, true, false) }, .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs }, .{ .name = "doc", .ty = str, .default = self.empty_str() } };
+        const fields = [4]StructField{
+            .{ .name = "name", .ty = str },
+            .{ .name = "value", .ty = self.int_t(64, true, false) },
+            .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs },
+            .{ .name = "doc", .ty = str, .default = self.empty_str() }
+        };
         const t = self.builtin_struct("#EnumField", &fields);
         self.enum_field = t;
         return t;
@@ -873,7 +902,13 @@ pub const TypeTable = struct {
         if (self.decl_rec) |t| return t;
         const str = self.slice(self.u8_t(), true);
         const u32_t = self.int_t(32, false, false);
-        const fields = [5]StructField{ .{ .name = "name", .ty = str }, .{ .name = "kind", .ty = self.decl_kind_t() }, .{ .name = "is_pub", .ty = self.bool_t }, .{ .name = "attrs", .ty = u32_t }, .{ .name = "doc", .ty = str } };
+        const fields = [5]StructField{
+            .{ .name = "name", .ty = str },
+            .{ .name = "kind", .ty = self.decl_kind_t() },
+            .{ .name = "is_pub", .ty = self.bool_t },
+            .{ .name = "attrs", .ty = u32_t },
+            .{ .name = "doc", .ty = str }
+        };
         const t = self.builtin_struct("#Decl", &fields);
         self.decl_rec = t;
         return t;
@@ -889,7 +924,11 @@ pub const TypeTable = struct {
     pub fn part_t(self: *TypeTable) *Type {
         if (self.part_rec) |t| return t;
         const str = self.slice(self.u8_t(), true);
-        const fields = [3]StructField{ .{ .name = "text", .ty = str }, .{ .name = "hole", .ty = self.bool_t }, .{ .name = "spec", .ty = str } };
+        const fields = [3]StructField{
+            .{ .name = "text", .ty = str },
+            .{ .name = "hole", .ty = self.bool_t },
+            .{ .name = "spec", .ty = str }
+        };
         const t = self.builtin_struct("#Part", &fields);
         self.part_rec = t;
         return t;
@@ -901,7 +940,12 @@ pub const TypeTable = struct {
         const str = self.slice(self.u8_t(), true);
         const none = mem.create(self.al(), hir.Expr);
         none.* = .{ .ty = self.anyval_t, .span = .{}, .data = .undef };
-        const fields = [4]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t, .default = none }, .{ .name = "doc", .ty = str } };
+        const fields = [4]StructField{
+            .{ .name = "name", .ty = str },
+            .{ .name = "type", .ty = self.meta_t },
+            .{ .name = "default", .ty = self.anyval_t, .default = none },
+            .{ .name = "doc", .ty = str }
+        };
         const t = self.builtin_struct("#Param", &fields);
         self.param_rec = t;
         return t;
@@ -917,7 +961,11 @@ pub const TypeTable = struct {
     pub fn src_t(self: *TypeTable) *Type {
         if (self.src) |t| return t;
         const str = self.slice(self.u8_t(), true);
-        const fields = [3]StructField{ .{ .name = "file", .ty = str }, .{ .name = "line", .ty = self.int_t(32, false, false) }, .{ .name = "func", .ty = str } };
+        const fields = [3]StructField{
+            .{ .name = "file", .ty = str },
+            .{ .name = "line", .ty = self.int_t(32, false, false) },
+            .{ .name = "func", .ty = str }
+        };
         const t = self.builtin_struct("builtin.Src", &fields);
         self.src = t;
         return t;
@@ -925,7 +973,9 @@ pub const TypeTable = struct {
 
     pub fn os_t(self: *TypeTable) *Type {
         if (self.os) |t| return t;
-        self.os = self.builtin_enum("builtin.Os", &.{ "windows", "linux", "macos", "android", "wasi", "vulkan", "amdhsa", "webgpu", "none" }); // 次序同 selfhost/platform/target.bsl 的 Os
+        self.os = self.builtin_enum("builtin.Os", &.{
+            "windows", "linux", "macos", "android", "wasi", "vulkan", "amdhsa", "webgpu", "none"
+        }); // 次序同 selfhost/platform/target.bsl 的 Os
         return self.os.!;
     }
 
@@ -944,7 +994,10 @@ pub const TypeTable = struct {
     // #type_kind(T) 的结果：和关键字同名的后面加 _
     pub fn type_kind_t(self: *TypeTable) *Type {
         if (self.type_kind) |t| return t;
-        self.type_kind = self.builtin_enum("#TypeKind", &.{ "void", "noreturn", "bool", "int", "float", "pointer", "slice", "array", "struct_", "enum_", "union_", "optional", "error_set", "error_union", "function", "interface_", "closure", "type" });
+        self.type_kind = self.builtin_enum("#TypeKind", &.{
+            "void", "noreturn", "bool", "int", "float", "pointer", "slice", "array", "struct_", "enum_", "union_",
+            "optional", "error_set", "error_union", "function", "interface_", "closure", "type"
+        });
         return self.type_kind.!;
     }
 
@@ -990,8 +1043,16 @@ pub const TypeTable = struct {
             u.variants.push(self.al(), .{ .name, .payload = ty });
             et.members.push(self.al(), .{ .name, .value = i as i128 });
         }
-        u.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"choice({bounded(self.al(), key.items)})"), .display = shown(self.al(), text.items) };
-        et.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"{u.named.name}.Tag"), .display = fmt.alloc_print(self.al(), $"{u.named.display}.Tag") };
+        u.named = .{
+            .state = .resolved,
+            .name = fmt.alloc_print(self.al(), $"choice({bounded(self.al(), key.items)})"),
+            .display = shown(self.al(), text.items)
+        };
+        et.named = .{
+            .state = .resolved,
+            .name = fmt.alloc_print(self.al(), $"{u.named.name}.Tag"),
+            .display = fmt.alloc_print(self.al(), $"{u.named.display}.Tag")
+        };
         u.named.depth = deepest(elems);
         self.choices.put(self.al(), k, t);
         return t;
@@ -1021,7 +1082,8 @@ pub const TypeTable = struct {
         }
         s.named.name = fmt.alloc_print(self.al(), $"tuple({bounded(self.al(), key.items)})");
         s.named.depth = deepest(elems);
-        s.named.display = if (elems.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown(self.al(), text.items)} }}");
+        s.named.display = if (elems.len == 0) ".{}"
+            else fmt.alloc_print(self.al(), $".{{ {shown(self.al(), text.items)} }}");
         self.tuples.put(self.al(), k, t);
         return t;
     }
@@ -1061,7 +1123,8 @@ pub const TypeTable = struct {
         }
         s.named.name = fmt.alloc_print(self.al(), $"struct({bounded(self.al(), key.items)})");
         s.named.depth = deepest(types);
-        s.named.display = if (names.len == 0) ".{}" else fmt.alloc_print(self.al(), $".{{ {shown(self.al(), text.items)} }}");
+        s.named.display = if (names.len == 0) ".{}"
+            else fmt.alloc_print(self.al(), $".{{ {shown(self.al(), text.items)} }}");
         self.anon_structs.put(self.al(), k, t);
         return t;
     }
@@ -1159,7 +1222,9 @@ pub fn bounded(a: mem.Allocator, text: []const u8) []const u8 {
     var cut: usize = 96;
     while (text[cut] & 0xC0 == 0x80) cut -= 1; // 不切开一个码点
     const mark: []const u8 = if (text.index_of(placeholder_mark) != null) placeholder_mark ++ ">" else "";
-    return fmt.alloc_print(a, $"{text[0..cut]}~{hash.rapidhash(text, 0):016x}{hash.rapidhash(text, 0x9e37_79b9_7f4a_7c15):016x}{mark}");
+    return fmt.alloc_print(
+        a, $"{text[0..cut]}~{hash.rapidhash(text, 0):016x}{hash.rapidhash(text, 0x9e37_79b9_7f4a_7c15):016x}{mark}"
+    );
 }
 
 /// 报错、悬停里给人看的一段实参：太长的截短（同 bounded：外面的名字又带着它，不截会一层层放大）；只给人看，不用来认类型
@@ -1257,7 +1322,14 @@ fn write_name(a: mem.Allocator, out: *RawList(u8), t: *const Type, key: bool) vo
         },
         .gpu_tex => |g| {
             if (g.elem) |e| {
-                put(a, out, if (g.dim == 1) "gpu.Texture3D(" else if (g.dim == 2) "gpu.Texture2DArray(" else if (g.dim == 3) "gpu.Texture1D(" else if (g.dim == 4) "gpu.TextureCube(" else "gpu.Texture2D(");
+                put(
+                    a, out,
+                    if (g.dim == 1) "gpu.Texture3D("
+                        else if (g.dim == 2) "gpu.Texture2DArray("
+                        else if (g.dim == 3) "gpu.Texture1D("
+                        else if (g.dim == 4) "gpu.TextureCube("
+                        else "gpu.Texture2D("
+                );
                 write_name(a, out, e, key);
                 put(a, out, ")");
             } else {
@@ -1549,7 +1621,8 @@ pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
             const al = #max(type_align(lay, u.tag.!), pa);
             return round_up(round_up(tag, pa) + payload, al);
         },
-        .optional => |e| return if (e.data == .pointer) lay.ptr else round_up(type_size(lay, e) + 1, type_align(lay, e)), // { T, i8 }
+        .optional => |e| return if (e.data == .pointer) lay.ptr
+            else round_up(type_size(lay, e) + 1, type_align(lay, e)), // { T, i8 }
         .error_union => |eu| {
             if (eu.payload.data == .void_) return 2;
             const al = #max(type_align(lay, eu.payload), 2);
@@ -1640,15 +1713,26 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     try #expect(t.builtin("u8").! == t.u8_t());
     try #expect(t.builtin("u3").! == t.int_t(3, false, false));
     try #expect(t.builtin("i1") == null and t.builtin("u8388609") == null and t.builtin("u08") == null);
-    try #expect(t.builtin("u65").! == t.int_t(65, false, false) and t.builtin("u8388608").! == t.int_t(8388608, false, false));
+    try #expect(t.builtin("u65").! == t.int_t(65, false, false)
+        and t.builtin("u8388608").! == t.int_t(8388608, false, false));
     try #expect(t.slice(t.u8_t(), true) == t.slice(t.builtin("u8").!, true));
     try #expect(type_name(n, t.slice(t.u8_t(), true)) == "[]const u8");
     const i32_t = t.builtin("i32").!;
     try #expect(type_name(n, t.pointer(t.array(i32_t, 4), false, false, false)) == "*[4]i32");
     try #expect(is_string(t.slice(t.u8_t(), false)));
     try #expect(type_name(n, t.pointer(t.u8_t(), true, true, true)) == "[*:0]const u8");
-    try #expect(type_name(n, t.pointer_of(.{ .elem = t.u8_t(), .is_const = true, .many = true, .zero_end = false, .is_volatile = true })) == "[*]const volatile u8");
-    try #expect(t.pointer_of(.{ .elem = t.u8_t(), .is_const = false, .many = false, .zero_end = false, .is_volatile = true }) != t.pointer(t.u8_t(), false, false, false));
+    try #expect(type_name(
+        n,
+        t.pointer_of(.{ .elem = t.u8_t(), .is_const = true, .many = true, .zero_end = false, .is_volatile = true })
+    ) == "[*]const volatile u8");
+    try #expect(t.pointer_of(.{
+        .elem = t.u8_t(),
+        .is_const = false,
+        .many = false,
+        .zero_end = false,
+        .is_volatile = true
+    })
+        != t.pointer(t.u8_t(), false, false, false));
     try #expect(t.pointer(t.u8_t(), false, false, true) == t.pointer(t.u8_t(), false, false, false)); // 只有 [*]T 能带结束符
     try #expect(type_name(n, t.optional(t.usize_t())) == "?usize");
     try #expect(type_name(n, t.error_union(i32_t)) == "!i32" and t.error_union(i32_t) == t.error_union(i32_t));
@@ -1658,9 +1742,12 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     try #expect(f == t.function(&ib, t.void_t));
     try #expect(type_name(n, f) == "fn (i32, bool) void" and type_key(n, f) == "fn(i32,bool)void");
     try #expect(type_name(n, t.closure(f)) == "Fn(i32, bool) void");
-    try #expect(type_name(n, t.vector(t.f32_t(), 4, 0)) == "#Vector(4, f32)" and type_key(n, t.vector(t.f32_t(), 16, 4)) == "#Matrix(4,4,f32)");
+    try #expect(type_name(n, t.vector(t.f32_t(), 4, 0)) == "#Vector(4, f32)"
+        and type_key(n, t.vector(t.f32_t(), 16, 4)) == "#Matrix(4,4,f32)");
     const tup = t.tuple(&ib);
-    try #expect(tup == t.tuple(&ib) and type_name(n, tup) == ".{ i32, bool }" and type_key(n, tup) == "tuple(i32,bool)");
+    try #expect(tup == t.tuple(&ib)
+        and type_name(n, tup) == ".{ i32, bool }"
+        and type_key(n, tup) == "tuple(i32,bool)");
     const ii = [2]*Type{ i32_t, i32_t };
     const anon = t.anon_struct(&.{ "x", "y" }, &ii);
     try #expect(type_name(n, anon) == ".{ .x: i32, .y: i32 }" and type_key(n, anon) == "struct(x:i32,y:i32)");
@@ -1680,10 +1767,18 @@ test "类型的布局（x86-64 的 DataLayout）——整数扩到 2 的幂、�
     try #expect(type_size(lay, u24) == 4 and type_align(lay, u24) == 4);
     try #expect(type_size(lay, t.int_t(128, true, false)) == 16 and type_align(lay, t.int_t(128, true, false)) == 16);
     const s = t.new_struct();
-    const fields = [3]StructField{ .{ .name = "a", .ty = u8_t }, .{ .name = "b", .ty = u32_t }, .{ .name = "c", .ty = u8_t } };
+    const fields = [3]StructField{
+        .{ .name = "a", .ty = u8_t },
+        .{ .name = "b", .ty = u32_t },
+        .{ .name = "c", .ty = u8_t }
+    };
     s.data.struct_.fields.append_slice(t.arena.allocator(), &fields);
-    try #expect(type_size(lay, s) == 12 and type_align(lay, s) == 4 and field_offset(lay, s.data.struct_, 1) == 4 and field_offset(lay, s.data.struct_, 2) == 8);
-    try #expect(type_size(lay, t.optional(u32_t)) == 8 and type_size(lay, t.optional(t.pointer(u8_t, false, false, false))) == 8);
+    try #expect(type_size(lay, s) == 12
+        and type_align(lay, s) == 4
+        and field_offset(lay, s.data.struct_, 1) == 4
+        and field_offset(lay, s.data.struct_, 2) == 8);
+    try #expect(type_size(lay, t.optional(u32_t)) == 8
+        and type_size(lay, t.optional(t.pointer(u8_t, false, false, false))) == 8);
     try #expect(type_size(lay, t.error_union(t.void_t)) == 2 and type_size(lay, t.error_union(u32_t)) == 8);
     try #expect(type_size(lay, t.vector(t.f32_t(), 3, 0)) == 16 and type_align(lay, t.vector(t.f32_t(), 3, 0)) == 16);
     try #expect(type_size(lay, t.vector(t.f32_t(), 16, 4)) == 64 and type_align(lay, t.vector(t.f32_t(), 16, 4)) == 4);
@@ -1692,7 +1787,10 @@ test "类型的布局（x86-64 的 DataLayout）——整数扩到 2 的幂、�
     tag.data.enum_.tag = u8_t;
     const un = t.new_union();
     un.data.union_.tag = tag;
-    const variants = [2]UnionVariant{ .{ .name = "x", .payload = t.f64_t() }, .{ .name = "none", .payload = t.void_t } };
+    const variants = [2]UnionVariant{
+        .{ .name = "x", .payload = t.f64_t() },
+        .{ .name = "none", .payload = t.void_t }
+    };
     un.data.union_.variants.append_slice(t.arena.allocator(), &variants);
     try #expect(type_size(lay, un) == 16 and type_align(lay, un) == 8);
     try #expect(comptime_only(t.struct_field_t()) and !comptime_only(s));
@@ -1702,7 +1800,9 @@ test "类型的布局（x86-64 的 DataLayout）——整数扩到 2 的幂、�
     const dfields = [2]StructField{ .{ .name = "c", .ty = u8_t }, .{ .name = "d", .ty = t.f64_t() } };
     di.data.struct_.fields.append_slice(t.arena.allocator(), &dfields);
     try #expect(type_size(&x86, di) == 12 and field_offset(&x86, di.data.struct_, 1) == 4 and type_size(lay, di) == 16);
-    try #expect(type_size(&x86, t.slice(u8_t, true)) == 8 and type_align(&x86, t.int_t(64, false, false)) == 4 and type_size(&x86, t.float_t(.f80)) == 12);
+    try #expect(type_size(&x86, t.slice(u8_t, true)) == 8
+        and type_align(&x86, t.int_t(64, false, false)) == 4
+        and type_size(&x86, t.float_t(.f80)) == 12);
 }
 
 test "浮点的种类：舍入到 f16 / bf16、位模式" {
@@ -1714,7 +1814,8 @@ test "浮点的种类：舍入到 f16 / bf16、位模式" {
     try #expect(float_from_bits(0x8001, .bf16).! == -pow2(-133) and float_bits(-0.0, .f16) == 0x8000);
     // 先舍入到 f32 会落在中点，丢失最后一位。
     try #expect(float_bits(1.0 + pow2(-8) + pow2(-52), .bf16) == 0x3f81);
-    try #expect(float_bits(1.0, .f80) == 0x3fff_8000_0000_0000_0000 and float_bits(-2.5, .f128) == 0xc000_4000_0000_0000_0000_0000_0000_0000);
+    try #expect(float_bits(1.0, .f80) == 0x3fff_8000_0000_0000_0000
+        and float_bits(-2.5, .f128) == 0xc000_4000_0000_0000_0000_0000_0000_0000);
     try #expect(float_bits(pow2(-24), .f16) == 1 and float_bits(round_float(.bf16, 0.1), .bf16) == 0x3dcd); // 给的值要是它能精确表示的
     try #expect(float_from_bits(0x3fff_8000_0000_0000_0000, .f80).! == 1.0 and float_from_bits(1, .f16).! == pow2(-24));
     // f128 的 1 + (1 - 2^-52) 恰好需要 53 个有效位，再多一位就不能精确转到 f64。
@@ -1722,5 +1823,8 @@ test "浮点的种类：舍入到 f16 / bf16、位模式" {
     try #expect(float_from_bits(exact, .f128).! == #bit_cast(f64, (0x3fff_ffff_ffff_ffff as u64)));
     try #expect(float_from_bits(exact | ((1 as u128) << 59), .f128) == null);
     try #expect(float_from_bits(0x3ffd_aaaa_aaaa_aaaa_aaab, .f80) == null); // f80 的 1/3：f64 装不下
-    try #expect(FloatKind.f16.widens_to(.f32) and !FloatKind.f16.widens_to(.bf16) and !FloatKind.bf16.widens_to(.f16) and FloatKind.f64.widens_to(.f80));
+    try #expect(FloatKind.f16.widens_to(.f32)
+        and !FloatKind.f16.widens_to(.bf16)
+        and !FloatKind.bf16.widens_to(.f16)
+        and FloatKind.f64.widens_to(.f80));
 }

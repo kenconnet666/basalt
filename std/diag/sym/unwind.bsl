@@ -87,7 +87,11 @@ fn find_func(mod: *const Module, rva: u32) ?Func {
     }
     if (lo == 0) return null;
     const at = (lo - 1) * 12;
-    const f = Func{ .begin = mem.read(u32, mod.pdata[at..].ptr, .little), .end = mem.read(u32, mod.pdata[at + 4 ..].ptr, .little), .info = mem.read(u32, mod.pdata[at + 8 ..].ptr, .little) };
+    const f = Func{
+        .begin = mem.read(u32, mod.pdata[at..].ptr, .little),
+        .end = mem.read(u32, mod.pdata[at + 4 ..].ptr, .little),
+        .info = mem.read(u32, mod.pdata[at + 8 ..].ptr, .little)
+    };
     if (rva >= f.end) return null;
     return f;
 }
@@ -170,7 +174,8 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
                     const lo = m.u16_at(at + 4 + (i + 1) * 2) ?? return false;
                     const hi = m.u16_at(at + 4 + (i + 2) * 2) ?? return false;
                     i += 2;
-                    if (executed) regs.r[info] = m.u64_at(regs.r[4] + ((lo as u64) | ((hi as u64) << 16))) ?? return false;
+                    if (executed)
+                        regs.r[info] = m.u64_at(regs.r[4] + ((lo as u64) | ((hi as u64) << 16))) ?? return false;
                 },
                 8 => i += 1, // UWOP_SAVE_XMM128
                 9 => i += 2, // UWOP_SAVE_XMM128_FAR
@@ -186,7 +191,11 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
         if ((flags & 4) == 0) return pop_return(m, regs);
         // 带链的：后面（展开码数凑成偶数以后）跟着父函数的 RUNTIME_FUNCTION，接着展开它的码
         const after = at + 4 + ((ncodes as u64 + 1) & ~(1 as u64)) * 2;
-        f = .{ .begin = m.u32_at(after) ?? return false, .end = m.u32_at(after + 4) ?? return false, .info = m.u32_at(after + 8) ?? return false };
+        f = .{
+            .begin = m.u32_at(after) ?? return false,
+            .end = m.u32_at(after + 4) ?? return false,
+            .info = m.u32_at(after + 8) ?? return false
+        };
         chained = true;
     }
     return false;

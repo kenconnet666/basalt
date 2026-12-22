@@ -139,7 +139,11 @@ pub const Session = struct {
         if (!posix.darwin) (argv.push("gdbserver"));
         argv.append_slice(&.{ "--fd", fd, "--", exe });
         argv.append_slice(args);
-        var child = process.spawn(io.blocking(), .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore }) catch return error.launch_failed;
+        var child = process.spawn(io.blocking(), .{
+            .argv = argv.items,
+            .stdin = .ignore,
+            .stdout = .ignore
+        }) catch return error.launch_failed;
         errdefer {
             child.kill(io.blocking());
             _ = child.wait(io.blocking());

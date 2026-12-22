@@ -35,7 +35,14 @@ fn names_in(tmp: mem.Allocator, dir: []const u8) ?u64 {
     var sum: u64 = 0;
     for e in entries {
         const ext = io.path.extension(e.name);
-        if (!e.is_dir and ext != ".bsl" and ext != ".jsonc" and ext != ".h" and ext != ".hpp" and ext != ".c" and ext != ".cpp") continue;
+        if (!e.is_dir
+                and ext != ".bsl"
+                and ext != ".jsonc"
+                and ext != ".h"
+                and ext != ".hpp"
+                and ext != ".c"
+                and ext != ".cpp")
+            continue;
         sum +%= hash.rapidhash(e.name, if (e.is_dir) 1 else 0);
     }
     return sum;
@@ -54,7 +61,8 @@ pub const Stamps = struct {
         var it = prog.dirs.iter();
         var tmp = mem.Arena.init(a);
         defer tmp.deinit();
-        while (it.next()) |e| out.push(a, .{ .path = e.key, .stamp = Stamp.of(e.key), .names = names_in(tmp.allocator(), e.key) });
+        while (it.next()) |e|
+            out.push(a, .{ .path = e.key, .stamp = Stamp.of(e.key), .names = names_in(tmp.allocator(), e.key) });
         for p in prog.packages.items {
             const config = io.path.join(a, p.dir, "package.jsonc");
             out.push(a, .{ .path = config, .stamp = Stamp.of(config) });

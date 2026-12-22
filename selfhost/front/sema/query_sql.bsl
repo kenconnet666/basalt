@@ -18,7 +18,8 @@ import .code_index;
 // 数据源是不是 SQL 的：类型上有 Entity 和 run_query；树是匿名字面量，按 run_query 的参数类型（Tree）转换
 pub fn is_sql_source(b: *Body, t: *Type) bool {
     const nd = t.named() ?? return false;
-    return type_member(b.x.c.w, t, "Entity") != null and (method_of(b.x.c.w, t, "run_query") != null or nd.generic_fns.contains("run_query")); // run_query 带 $R，是泛型方法
+    return type_member(b.x.c.w, t, "Entity") != null
+        and (method_of(b.x.c.w, t, "run_query") != null or nd.generic_fns.contains("run_query")); // run_query 带 $R，是泛型方法
 }
 
 const max_joins = 9; // 加上 from 的一共十张表（ORM 按它定长：query/run/source.bsl 的 max_tables）
@@ -63,7 +64,13 @@ const Plan = struct {
             .from, .join, .left_join, .right_join => self.source(c),
             .orderby => for k in c.keys {
                 const id = cx.ser(k.expr);
-                self.orders.push(al, cx.item("", cx.anon(&.{ cx.item("node", cx.int(id)), cx.item("desc", cx.mk(.{ .bool_lit = k.desc })) })));
+                self.orders.push(
+                    al,
+                    cx.item(
+                        "",
+                        cx.anon(&.{ cx.item("node", cx.int(id)), cx.item("desc", cx.mk(.{ .bool_lit = k.desc })) })
+                    )
+                );
             },
         }
     }
@@ -75,7 +82,9 @@ const Plan = struct {
         const src = c.expr.!;
         const t = if (is_source_expr(src)) check(cx.b, src, null).ty else null;
         if (t == null or !is_sql_source(cx.b, t)) {
-            return self.bad(src.span, $"a join on a SQL source takes another SQL source (a name or a field: 'join(db.orders, …)')");
+            return self.bad(
+                src.span, $"a join on a SQL source takes another SQL source (a name or a field: 'join(db.orders, …)')"
+            );
         }
         if (c.kind == .right_join) { // 前面的变量都可能没配上
             for *x in self.nullable.items { x.* = true; }
@@ -84,9 +93,19 @@ const Plan = struct {
         cx.join_entities.push(al, if (type_member(cx.b.x.c.w, t, "Entity")) |m| m.ty else null);
         cx.join_srcs.push(al, src);
         self.nullable.push(al, c.kind == .left_join);
-        const on = if (c.kind == .from) cx.push_node("boolean", &.{cx.item("n", cx.int(1))}) else cx.bin("eq", c.key_l.!, c.key_r.!);
+        const on = if (c.kind == .from) cx.push_node("boolean", &.{cx.item("n", cx.int(1))})
+            else cx.bin("eq", c.key_l.!, c.key_r.!);
         const how: []const u8 = switch (c.kind) { .left_join => "left", .right_join => "right", else => "inner" };
-        self.joins.push(al, cx.item("", cx.anon(&.{ cx.item("var_", cx.int(cx.vars.items.len - 1)), cx.item("kind", cx.enum_of(how)), cx.item("on", cx.int(on)) })));
+        self.joins.push(
+            al,
+            cx.item(
+                "",
+                cx.anon(&.{
+                    cx.item("var_", cx.int(cx.vars.items.len - 1)), cx.item("kind", cx.enum_of(how)),
+                    cx.item("on", cx.int(on))
+                })
+            )
+        );
     }
 
     // group_by(|o| => 键)：GROUP BY 键；以后的 where 是 HAVING，order_by / select 里用 g.key 和 g.count() / g.sum(|x| => …) 这些
@@ -96,8 +115,13 @@ const Plan = struct {
         const gv = c.expr.!;
         const known = gv.data == .ident and cx.var_index(gv.data.ident) != null;
         if (known) cx.note_var_use(gv, gv.data.ident); // o 的用处登记给 LSP
-        if (self.group != null or !known) return self.bad(c.span, $"a query on a SQL source is grouped once: use a subquery to group again");
-        if (self.orders.items.len != 0) return self.bad(c.span, $"order_by before group_by means nothing in SQL: put it after group_by (order by g.key or an aggregate)");
+        if (self.group != null or !known)
+            return self.bad(c.span, $"a query on a SQL source is grouped once: use a subquery to group again");
+        if (self.orders.items.len != 0)
+            return self.bad(
+                c.span,
+                $"order_by before group_by means nothing in SQL: put it after group_by (order by g.key or an aggregate)"
+            );
         // 带 @SqlGroup(.{ .mode = "rollup" }) 的函数（grouping.rollup / cube）：小计、总计（GROUP BY ROLLUP / CUBE）；键是 .{ … } 时一列一列分组
         var key = c.key_l.!;
         var mode: ?[]const u8 = null;
@@ -106,7 +130,8 @@ const Plan = struct {
             if (mode != null) {
                 code_index.index_callee(cx.b, k.callee);
                 key = k.args[0];
-                if (key.data != .anon_init) return self.bad(key.span, $"this grouping takes the key columns as .{{ .a = …, .b = … }}");
+                if (key.data != .anon_init)
+                    return self.bad(key.span, $"this grouping takes the key columns as .{{ .a = …, .b = … }}");
             }
         }
         var keys = RawList(u32){};
@@ -117,7 +142,13 @@ const Plan = struct {
             }
         }
         const node = if (keys.items.len != 0) keys.items[0] else cx.ser(key);
-        self.group = .{ .key = c.key_l.!, .node = node + 1, .keys = keys.to_owned_slice(al), .mode, .vars = mem.dupe(al, []const u8, cx.vars.items) };
+        self.group = .{
+            .key = c.key_l.!,
+            .node = node + 1,
+            .keys = keys.to_owned_slice(al),
+            .mode,
+            .vars = mem.dupe(al, []const u8, cx.vars.items)
+        };
         cx.group_name = c.name;
         cx.group_decl = c.name_span;
         cx.group_vars = cx.vars.items.len;
@@ -167,7 +198,9 @@ const Plan = struct {
         items.push(al, cx.item("nodes", cx.addr(cx.anon(node_items(cx)))));
         items.push(al, cx.item("joins", cx.addr(cx.anon(self.joins.items))));
         const names = [_][]const u8{ "nested", "scalars", "rel_filters", "windows" };
-        const lists = [_][]const ast.InitItem{ self.nested.items, cx.scalars.items, cx.filters.items, cx.windows.items };
+        const lists = [_][]const ast.InitItem{
+            self.nested.items, cx.scalars.items, cx.filters.items, cx.windows.items
+        };
         for name, xs in names, lists {
             if (xs.len != 0) items.push(al, cx.item(name, cx.addr(cx.anon(xs))));
         }
@@ -175,7 +208,10 @@ const Plan = struct {
             const xs = mem.alloc(al, ast.InitItem, cx.frees.items.len);
             for x, i in cx.frees.items, [0..) {
                 const t = cx.mk(.{ .builtin_call = .{ .name = "TypeOf", .args = mem.dupe(al, *ast.Node, &.{x}) } });
-                xs[i] = cx.item("", cx.anon(&.{ cx.item("meta", cx.field(t, "meta")), cx.item("skip", cx.field(t, "skips")) }));
+                xs[i] = cx.item(
+                    "",
+                    cx.anon(&.{ cx.item("meta", cx.field(t, "meta")), cx.item("skip", cx.field(t, "skips")) })
+                );
             }
             items.push(al, cx.item("frees", cx.addr(cx.anon(xs))));
         }
@@ -208,7 +244,11 @@ const Plan = struct {
         const params = mem.alloc(cx.al(), ast.LambdaParam, names.len);
         for name, i in names, [0..) {
             const cap = mem.create(cx.al(), ast.Capture);
-            cap.* = .{ .name, .span = cx.decl_span(name) ?? (if (i == 0) self.q.clauses[0].name_span else cx.span), .quiet = true }; // 只用在 on / group 里也算用了
+            cap.* = .{
+                .name,
+                .span = cx.decl_span(name) ?? (if (i == 0) self.q.clauses[0].name_span else cx.span),
+                .quiet = true
+            }; // 只用在 on / group 里也算用了
             params[i] = .{ .pattern = cap };
         }
         const n = cx.mk(.{ .lambda = .{ .params, .body } });
@@ -240,11 +280,16 @@ const Plan = struct {
         for x, i in srcs, [0..) { joined[i] = cx.item("", self.source_arg(x, i + 1)); }
         var method: []const u8 = "run_query";
         if (self.group) |g| {
-            if (cx.subs.items.len != 0) self.bad(cx.span, $"'in' a subquery isn't supported in a grouped query on a SQL source yet");
-            if (cx.frees.items.len != 0) self.bad(cx.span, $"a subquery over another source isn't supported in a grouped query on a SQL source yet");
+            if (cx.subs.items.len != 0)
+                self.bad(cx.span, $"'in' a subquery isn't supported in a grouped query on a SQL source yet");
+            if (cx.frees.items.len != 0)
+                self.bad(
+                    cx.span, $"a subquery over another source isn't supported in a grouped query on a SQL source yet"
+                );
             if (cx.failed) return null;
             const key = self.lambda(g.vars, g.key);
-            recv = if (srcs.len == 0) cx.call(cx.field(recv, "grouped_by"), mem.dupe(al, *ast.Node, &.{key})) else cx.call(cx.field(recv, "group_join"), mem.dupe(al, *ast.Node, &.{ cx.anon(joined), key }));
+            recv = if (srcs.len == 0) cx.call(cx.field(recv, "grouped_by"), mem.dupe(al, *ast.Node, &.{key}))
+                else cx.call(cx.field(recv, "group_join"), mem.dupe(al, *ast.Node, &.{ cx.anon(joined), key }));
         } else if (srcs.len != 0) {
             method = "run_join";
             args.push(al, cx.anon(joined));

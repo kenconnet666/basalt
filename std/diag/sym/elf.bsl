@@ -187,7 +187,8 @@ pub const Elf = struct {
         const head: usize = if (self.is64) 24 else 12;
         if (raw.len < head) return error.bad_elf;
         const kind = mem.read_ordered(u32, raw.ptr, self.order);
-        const size: u64 = if (self.is64) mem.read_ordered(u64, raw[8..].ptr, self.order) else mem.read_ordered(u32, raw[4..].ptr, self.order) as u64;
+        const size: u64 = if (self.is64) mem.read_ordered(u64, raw[8..].ptr, self.order)
+            else mem.read_ordered(u32, raw[4..].ptr, self.order) as u64;
         const body = raw[head..];
         const out = switch (kind) {
             1 => compress.decompress(a, body, .zlib) catch return error.bad_elf,
@@ -261,7 +262,19 @@ pub fn parse(data: []const u8) !Elf {
     const order: mem.Endian = switch (data[5]) { 1 => .little, 2 => .big, else => return error.bad_elf };
     const is64 = data[4] == 2;
     if (!is64 and data[4] != 1) return error.bad_elf;
-    var e = Elf{ .data, .is64, .order, .machine = 0, .shoff = 0, .shnum = 0, .shentsize = 0, .phoff = 0, .phnum = 0, .phentsize = 0, .is_pie = false };
+    var e = Elf{
+        .data,
+        .is64,
+        .order,
+        .machine = 0,
+        .shoff = 0,
+        .shnum = 0,
+        .shentsize = 0,
+        .phoff = 0,
+        .phnum = 0,
+        .phentsize = 0,
+        .is_pie = false
+    };
     e.machine = try e.read_int(u16, 18);
     e.is_pie = (try e.read_int(u16, 16)) == 3;
     var shstrndx: usize = 0;
@@ -282,8 +295,17 @@ pub fn parse(data: []const u8) !Elf {
         e.shnum = (try e.read_int(u16, 0x30)) as usize;
         shstrndx = (try e.read_int(u16, 0x32)) as usize;
     }
-    if (e.shnum == 0 or shstrndx >= e.shnum or e.shentsize < (if (is64) 64 else 40) or e.shoff > data.len or e.shnum > (data.len - e.shoff) / e.shentsize) return error.bad_elf;
-    if (e.phnum != 0 and (e.phentsize < (if (is64) 56 else 32) or e.phoff > data.len or e.phnum > (data.len - e.phoff) / e.phentsize)) return error.bad_elf;
+    if (e.shnum == 0
+            or shstrndx >= e.shnum
+            or e.shentsize < (if (is64) 64 else 40)
+            or e.shoff > data.len
+            or e.shnum > (data.len - e.shoff) / e.shentsize)
+        return error.bad_elf;
+    if (e.phnum != 0
+            and (e.phentsize < (if (is64) 56 else 32)
+                or e.phoff > data.len
+                or e.phnum > (data.len - e.phoff) / e.phentsize))
+        return error.bad_elf;
     const f = try e.header_fields(e.shoff + shstrndx * e.shentsize);
     if (f.offset > data.len or f.size > data.len - f.offset) return error.bad_elf;
     e.shstr = f.offset;

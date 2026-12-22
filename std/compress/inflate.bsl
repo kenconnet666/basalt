@@ -16,7 +16,10 @@ import std.core.mem;
 import std.core.hash;
 import std.core.collections.{List, RawList};
 import .lz.{copy_match};
-import .format.{Container, window_len, max_match, length_base, length_extra, dist_base, dist_extra, precode_order, fixed_litlen_lens, gzip_fhcrc, gzip_fextra, gzip_fname, gzip_fcomment};
+import .format.{
+    Container, window_len, max_match, length_base, length_extra, dist_base, dist_extra, precode_order,
+    fixed_litlen_lens, gzip_fhcrc, gzip_fextra, gzip_fname, gzip_fcomment
+};
 
 // 表项（u32）：
 //   0..3   这一项吃掉的位数（码长；子表指针是主表的位数，子表里的是码长减去主表的位数）
@@ -109,7 +112,21 @@ fn build(comptime code: Code, table: []u32, lens: []const u8, bits: u32) !void {
     var sub_start: u32 = 0;
     var sub_bits: u32 = 0;
     var next_free = main_len as u32;
-    const n = (count[1] + count[2] + count[3] + count[4] + count[5] + count[6] + count[7] + count[8] + count[9] + count[10] + count[11] + count[12] + count[13] + count[14] + count[15]);
+    const n = (count[1]
+        + count[2]
+        + count[3]
+        + count[4]
+        + count[5]
+        + count[6]
+        + count[7]
+        + count[8]
+        + count[9]
+        + count[10]
+        + count[11]
+        + count[12]
+        + count[13]
+        + count[14]
+        + count[15]);
     for sym16 in sorted[0..n] {
         const sym = sym16 as u32;
         const len = lens[sym] as u32;
@@ -140,7 +157,8 @@ fn build(comptime code: Code, table: []u32, lens: []const u8, bits: u32) !void {
                 table[prefix] = entry(k_sub, sub_start, bits, sub_bits);
             }
             var j = rev >> (bits as u5);
-            while (j < ((1 as u32) << (sub_bits as u5))) : (j += (1 as u32) << ((len - bits) as u5)) table[sub_start + j] = e | (len - bits);
+            while (j < ((1 as u32) << (sub_bits as u5))) : (j += (1 as u32) << ((len - bits) as u5))
+                table[sub_start + j] = e | (len - bits);
         }
         remain[len] -= 1;
     }
@@ -346,7 +364,8 @@ pub const Decompressor = struct {
                 const cmf = try self.byte();
                 const flg = try self.byte();
                 // 方法 8（deflate）、窗口不超过 32 KiB、校验位、不用预设字典
-                if (cmf & 15 != 8 or cmf >> 4 > 7 or ((cmf as u32) * 256 + flg) % 31 != 0 or flg & 0x20 != 0) return error.bad_header;
+                if (cmf & 15 != 8 or cmf >> 4 > 7 or ((cmf as u32) * 256 + flg) % 31 != 0 or flg & 0x20 != 0)
+                    return error.bad_header;
                 self.check = 1;
             },
             .gzip => try self.gzip_header(),

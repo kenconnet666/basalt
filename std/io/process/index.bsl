@@ -144,7 +144,10 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
 
 fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out: *bool) void {
     const ms = d.ms();
-    if (run_blocking(io, Watch.exited_within, .{ w, child as *const Child, if (ms > 0x7fffffff) 0x7fffffff else ms as u32 })) return;
+    if (run_blocking(io, Watch.exited_within, .{
+        w, child as *const Child, if (ms > 0x7fffffff) 0x7fffffff else ms as u32
+    }))
+        return;
     timed_out.* = true;
     child.kill(io);
 }

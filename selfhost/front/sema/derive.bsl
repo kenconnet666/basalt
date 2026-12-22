@@ -39,12 +39,17 @@ pub fn delegates(x: Ctx, t: *Type) void {
             if (ft.data == .pointer and !ft.data.pointer.many) ft = ft.data.pointer.elem;
             const fnd = ft.named();
             if (fnd == null) {
-                if (!is_err(ft)) rep(&b, "S025", a.span, $"'@delegate' delegates to a field whose type is a struct, union or enum, found {tname(&b, info.fields.items[fi].ty)}");
+                if (!is_err(ft))
+                    rep(
+                        &b, "S025", a.span,
+                        $"'@delegate' delegates to a field whose type is a struct, union or enum, found {tname(&b, info.fields.items[fi].ty)}"
+                    );
                 continue;
             }
             named_ready(w, ft);
             var names: RawList(Target) = .{};
-            const it_t: ?*Type = if (a.args.len == 1 and a.args[0].data != .anon_init) as_type_name(x, a.args[0]) else null;
+            const it_t: ?*Type = if (a.args.len == 1 and a.args[0].data != .anon_init) as_type_name(x, a.args[0])
+                else null;
             if (a.args.len == 1 and a.args[0].data == .anon_init) { // .{ .set_tint }：只转发点名的
                 for item in a.args[0].data.anon_init {
                     const v = item.value;
@@ -83,7 +88,10 @@ pub fn delegates(x: Ctx, t: *Type) void {
                 }
                 if (other) |o| {
                     const first = w.diags.items.len;
-                    rep(&b, "S003", a.span, $"'{info.fields.items[o.field].name}' and '{info.fields.items[fi].name}' both delegate '{nm.name}'; remove one, or write '{nm.name}' in '{nd.display}' to choose");
+                    rep(
+                        &b, "S003", a.span,
+                        $"'{info.fields.items[o.field].name}' and '{info.fields.items[fi].name}' both delegate '{nm.name}'; remove one, or write '{nm.name}' in '{nd.display}' to choose"
+                    );
                     w.note_since(first, b.at(o.attr.span), "the other '@delegate' is here");
                     conflicted.push(nm.name);
                     continue;
@@ -139,7 +147,10 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     for l in f.params[1..] { args.push(local_ref(b, l, s)); }
     const call = mk(b, sig.ret, s, .{ .call = .{ .callee = target, .args = args.to_owned_slice() } });
     const blk = new_block(b, s);
-    blk.stmts.push(b.al(), st(b, s, if (sig.ret.data == .void_) .{ .expr = call } else .{ .return_ = .{ .value = call } }));
+    blk.stmts.push(
+        b.al(),
+        st(b, s, if (sig.ret.data == .void_) .{ .expr = call } else .{ .return_ = .{ .value = call } })
+    );
     f.body = blk;
     t.named().!.methods.put(b.al(), name, f);
     params.deinit();
@@ -160,7 +171,13 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
         const what: []const u8 = if (arg.data == .enum_lit) arg.data.enum_lit else "";
         if (what == "eq") {
             if (nd.ops.contains("operator==")) continue; // 手写了的用手写的
-            const f = synth_fn(&b, t, "operator==", &.{ .{ .name = "a", .ty = t }, .{ .name = "b", .ty = t } }, tt.bool_t);
+            const f = synth_fn(
+                &b,
+                t,
+                "operator==",
+                &.{ .{ .name = "a", .ty = t }, .{ .name = "b", .ty = t } },
+                tt.bool_t
+            );
             var bad: ?usize = null;
             const r = fields_eq(&b, t, param_ref(&b, f, 0), param_ref(&b, f, 1), nd.span, &bad);
             if (bad) |i| field_bad(&b, t, "eq", i);
@@ -168,7 +185,13 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
             add_op(&b, t, "operator==", f);
         } else if (what == "order") {
             if (nd.ops.contains("operator<")) continue;
-            const f = synth_fn(&b, t, "operator<", &.{ .{ .name = "a", .ty = t }, .{ .name = "b", .ty = t } }, tt.bool_t);
+            const f = synth_fn(
+                &b,
+                t,
+                "operator<",
+                &.{ .{ .name = "a", .ty = t }, .{ .name = "b", .ty = t } },
+                tt.bool_t
+            );
             var bad: ?usize = null;
             const r = fields_lt(&b, t, param_ref(&b, f, 0), param_ref(&b, f, 1), nd.span, &bad);
             if (bad) |i| field_bad(&b, t, "order", i);
@@ -222,7 +245,14 @@ fn synth_fn(b: *Body, t: *Type, name: []const u8, params: []const ParamSpec, ret
     const tys = mem.alloc(a, *Type, params.len);
     for p, i in params, [0..) {
         const l = mem.create(a, hir.Local);
-        l.* = .{ .name = p.name, .ty = p.ty, .span = b.at(nd.span), .is_param = true, .used = true, .param_index = i as u32 };
+        l.* = .{
+            .name = p.name,
+            .ty = p.ty,
+            .span = b.at(nd.span),
+            .is_param = true,
+            .used = true,
+            .param_index = i as u32
+        };
         locals[i] = l;
         tys[i] = p.ty;
     }
@@ -286,7 +316,10 @@ fn derive_deinit(b: *Body, t: *Type) void {
             }
             if (!same) {
                 const fd = si.fields.items[owned.items[k]];
-                rep(b, "S002", fd.span, $"@derive(.deinit): the 'deinit' of field '{fd.name}' takes other arguments than the one of '{si.fields.items[owned.items[0]].name}'");
+                rep(
+                    b, "S002", fd.span,
+                    $"@derive(.deinit): the 'deinit' of field '{fd.name}' takes other arguments than the one of '{si.fields.items[owned.items[0]].name}'"
+                );
             }
         }
     }
@@ -302,7 +335,13 @@ fn derive_deinit(b: *Body, t: *Type) void {
         args.push(if (sig.params[0].data == .pointer) addr_of(b, field, span) else field);
         var m: usize = 1;
         while (m < f.params.len and m < sig.params.len) : (m += 1) args.push(param_ref(b, f, m));
-        body.stmts.push(b.al(), st(b, span, .{ .expr = mk(b, sig.ret, span, .{ .call = .{ .callee = df, .args = args.to_owned_slice() } }) }));
+        body.stmts.push(
+            b.al(),
+            st(b, span, .{ .expr = mk(b, sig.ret, span, .{ .call = .{
+                .callee = df,
+                .args = args.to_owned_slice()
+            } }) })
+        );
     }
     f.body = body;
     nd.methods.put(b.al(), "deinit", f);
@@ -326,7 +365,13 @@ fn derive_format(b: *Body, t: *Type) void {
         return;
     }
     const tt = b.tt();
-    const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi }, .{ .name = "spec", .ty = spec } }, tt.error_union(tt.void_t));
+    const f = synth_fn(
+        b,
+        t,
+        "format",
+        &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi }, .{ .name = "spec", .ty = spec } },
+        tt.error_union(tt.void_t)
+    );
     nd.methods.put(b.al(), "format", f); // 先登记：字段里有自己类型的指针时也找得到
     const span = nd.span;
     var c = open_chain(b, param_ref(b, f, 1), span, span) ?? return;
@@ -343,7 +388,10 @@ fn derive_format(b: *Body, t: *Type) void {
         chain_hole(b, b, &c, v, .{}, span);
         if (w.diags.items.len > m.diags) { // 字段写不了：报在字段上
             w.rewind(m);
-            rep(b, "S002", fd.span, $"@derive(.format) can't handle field '{fd.name}' ({tname(b, fd.ty)}): give it a 'format' method");
+            rep(
+                b, "S002", fd.span,
+                $"@derive(.format) can't handle field '{fd.name}' ({tname(b, fd.ty)}): give it a 'format' method"
+            );
         }
         if (quoted) chain_text(b, &c, "\"", span);
     }

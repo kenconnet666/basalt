@@ -355,7 +355,9 @@ test "找一段：按向量筛和逐个比一样" {
         x = x *% 1103515245 +% 12345;
         c.* = "abcab "[(x >> 16) % 6];
     }
-    const needles = [_][]const u8{ "ab", "aba", "abcab", "a a", "  ", "cabca", "bb bb b", "abcabcabcabcabcabcabcabcabcabcabcabc", "z", "a" };
+    const needles = [_][]const u8{
+        "ab", "aba", "abcab", "a a", "  ", "cabca", "bb bb b", "abcabcabcabcabcabcabcabcabcabcabcabc", "z", "a"
+    };
     for nd in needles {
         for n in ([_]usize{ 0, 1, 15, 16, 17, 31, 33, 63, 65, 200, 700 }) {
             const t = text[700 - n ..];
@@ -374,7 +376,10 @@ test "找一段：按向量筛和逐个比一样" {
         }
     }
     try #expect(last_index_of("abc", "").! == 3);
-    try #expect(line_end("ab\ncd", 0) == 2 and line_end("ab\ncd", 3) == 5 and line_end("ab\n", 2) == 2 and line_end("", 0) == 0);
+    try #expect(line_end("ab\ncd", 0) == 2
+        and line_end("ab\ncd", 3) == 5
+        and line_end("ab\n", 2) == 2
+        and line_end("", 0) == 0);
 }
 
 test "切开：按分隔符、行、切一次" {
@@ -387,7 +392,11 @@ test "切开：按分隔符、行、切一次" {
     var it2 = split("x, y, z", ", ");
     try #expect(it2.next().! == "x" and it2.next().! == "y" and it2.next().! == "z" and it2.next() == null);
     var ls = lines("one\r\ntwo\n\nthree");
-    try #expect(ls.next().! == "one" and ls.next().! == "two" and ls.next().! == "" and ls.next().! == "three" and ls.next() == null);
+    try #expect(ls.next().! == "one"
+        and ls.next().! == "two"
+        and ls.next().! == ""
+        and ls.next().! == "three"
+        and ls.next() == null);
     var ls2 = lines("a\n");
     try #expect(ls2.next().! == "a" and ls2.next() == null);
     const kv = split_once("k=v=w", "=").!;
@@ -416,7 +425,10 @@ test "要分配的：大小写、替换、重复、接起来" {
 }
 
 test "比先后、拷一份、补齐（按码点数）" {
-    try #expect("abc".compare("abd") == -1 and "abd".compare("abc") == 1 and "ab".compare("abc") == -1 and "abc".compare("abc") == 0);
+    try #expect("abc".compare("abd") == -1
+        and "abd".compare("abc") == 1
+        and "ab".compare("abc") == -1
+        and "abc".compare("abc") == 0);
     try #expect("中".compare("a") == 1);
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();

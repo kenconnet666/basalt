@@ -194,9 +194,11 @@ fn mismatch(w: *World, p: PendingSwitch, possible: []const []const u8) []const u
     var missing: []const u8 = "";
     for name in possible {
         if (p.handled.contains(name)) continue;
-        missing = if (missing.len == 0) fmt.alloc_print(w.a, $"error.{name}") else fmt.alloc_print(w.a, $"{missing}, error.{name}");
+        missing = if (missing.len == 0) fmt.alloc_print(w.a, $"error.{name}")
+            else fmt.alloc_print(w.a, $"{missing}, error.{name}");
     }
-    return if (missing.len == 0) "" else fmt.alloc_print(w.a, $"switch doesn't handle {missing} (or add an 'else' prong)");
+    return if (missing.len == 0) ""
+        else fmt.alloc_print(w.a, $"switch doesn't handle {missing} (or add an 'else' prong)");
 }
 
 // S117：返回 !T，推断下来一种错误都不会出（只因分配失败才写 ! 的，用户 2026-12-17 定分配失败直接停以后就是这样）。
@@ -265,8 +267,18 @@ pub fn check_infallible(w: *World) void {
         if (!(verdict.get(f.decl) ?? false) or reported.put(w.a, f.decl)) continue;
         const ret = f.decl.ret.!;
         const c = &w.mods[f.unit];
-        c.warn("S117", c.at(f.decl.name_span), fmt.alloc_print(w.a, $"'{f.display}' can't return an error (nothing in it fails), so its return type doesn't need the '!'"));
-        c.fix("drop the '!' (callers then drop their 'try')", c.at(.{ .begin = ret.span.begin, .end = ret.span.begin + 1 }), "");
+        c.warn(
+            "S117", c.at(f.decl.name_span),
+            fmt.alloc_print(
+                w.a,
+                $"'{f.display}' can't return an error (nothing in it fails), so its return type doesn't need the '!'"
+            )
+        );
+        c.fix(
+            "drop the '!' (callers then drop their 'try')",
+            c.at(.{ .begin = ret.span.begin, .end = ret.span.begin + 1 }),
+            ""
+        );
     }
 }
 

@@ -150,7 +150,16 @@ pub fn safe_name(a: mem.Allocator, name: []const u8) []u8 {
     if (n == 0) return mem.dupe(a, u8, "_");
     const out = mem.alloc(a, u8, n);
     for ch, i in name[0..n], [0..) {
-        const bad = ch < 0x20 or ch == '/' or ch == '\\' or ch == ':' or ch == '*' or ch == '?' or ch == '"' or ch == '<' or ch == '>' or ch == '|';
+        const bad = ch < 0x20
+            or ch == '/'
+            or ch == '\\'
+            or ch == ':'
+            or ch == '*'
+            or ch == '?'
+            or ch == '"'
+            or ch == '<'
+            or ch == '>'
+            or ch == '|';
         out[i] = if (bad) '_' else ch;
     }
     return out;
@@ -167,7 +176,8 @@ pub const AppDir = enum { data, cache, runtime };
 pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) ?[]u8 {
     if (builtin.os == .windows) {
         const local = (process.env_var(a, "LOCALAPPDATA") catch null) ?? return null;
-        const dir = if (kind == .cache) fmt.alloc_print(a, $"{local}/{app}/cache") else fmt.alloc_print(a, $"{local}/{app}");
+        const dir = if (kind == .cache) fmt.alloc_print(a, $"{local}/{app}/cache")
+            else fmt.alloc_print(a, $"{local}/{app}");
         mem.free(a, local);
         return dir;
     }

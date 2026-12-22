@@ -112,7 +112,15 @@ pub fn decode_url(out: []u8, text: []const u8) !usize {
 
 test "base64：RFC 4648 的例子、URL 的字母表、空白、写错的" {
     var buf: [64]u8 = undefined;
-    const cases = [_][2][]const u8{ .{ "", "" }, .{ "f", "Zg==" }, .{ "fo", "Zm8=" }, .{ "foo", "Zm9v" }, .{ "foob", "Zm9vYg==" }, .{ "fooba", "Zm9vYmE=" }, .{ "foobar", "Zm9vYmFy" } };
+    const cases = [_][2][]const u8{
+        .{ "", "" },
+        .{ "f", "Zg==" },
+        .{ "fo", "Zm8=" },
+        .{ "foo", "Zm9v" },
+        .{ "foob", "Zm9vYg==" },
+        .{ "fooba", "Zm9vYmE=" },
+        .{ "foobar", "Zm9vYmFy" }
+    };
     for c in cases {
         try #expect(encode(&buf, c[0]) == c[1]);
         var back: [16]u8 = undefined;

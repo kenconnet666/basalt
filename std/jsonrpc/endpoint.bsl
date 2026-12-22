@@ -180,7 +180,10 @@ pub const Endpoint = struct {
     // 读到流完了、或者 stop() 为止；返回前等所有请求做完
     pub fn run(self: *Endpoint, h: Handler) !void {
         while (#atomic_load(&self.stopping, .acquire) == 0) {
-            const body = (self.reader.next(self.a, self.kind) catch |cause| { self.group.wait(); return cause; }) ?? break;
+            const body = (self.reader.next(self.a, self.kind) catch |cause| {
+                self.group.wait();
+                return cause;
+            }) ?? break;
             self.dispatch(h, body) catch |cause| { self.group.wait(); return cause; };
         }
         self.group.wait();
@@ -252,7 +255,11 @@ pub const Endpoint = struct {
             env = v;
         } else |e| {
             const shape = e == error.wrong_type or e == error.missing_field;
-            return self.send_error(.{ .text = "null" }, if (shape) invalid_request else parse_error, if (shape) "invalid request" else "parse error");
+            return self.send_error(
+                .{ .text = "null" },
+                if (shape) invalid_request else parse_error,
+                if (shape) "invalid request" else "parse error"
+            );
         }
         if (env.method) |method| {
             const msg = Message{ .method, .params_raw = env.params, .a = al, .opts = self.json };
@@ -443,10 +450,16 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     var input: RawList(u8) = .{};
     defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
-    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}");
-    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}");
+    try framing.write(
+        iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}"
+    );
+    try framing.write(
+        iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}"
+    );
     try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"nope\"}");
-    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"add\",\"params\":{\"a\":1}}");
+    try framing.write(
+        iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"add\",\"params\":{\"a\":1}}"
+    );
     try framing.write(iw.writer(), .content_length, "{not json");
     try framing.write(iw.writer(), .content_length, "[1,2]");
     var src = io.BytesReader.init(input.items);
@@ -508,9 +521,20 @@ const Echo = struct {
         var out: RawList(u8) = .{};
         var ow = io.ListWriter{ .list = &out, .a = self.a };
         if (req.method == "double") {
-            framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"result\":{req.params * 2}}}")) catch {};
+            framing.write(
+                ow.writer(), .content_length,
+                fmt.alloc_print(
+                    arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"result\":{req.params * 2}}}"
+                )
+            ) catch {};
         } else {
-            framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}")) catch {};
+            framing.write(
+                ow.writer(), .content_length,
+                fmt.alloc_print(
+                    arena.allocator(),
+                    $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}"
+                )
+            ) catch {};
         }
         self.pending.clear();
         const chunk = out.to_owned_slice(self.a);

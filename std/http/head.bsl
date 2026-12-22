@@ -89,7 +89,10 @@ pub const Head = struct {
 };
 
 fn is_tchar(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or "!#$%&'*+-.^_`|~".index_of_byte(c) != null;
+    return (c >= 'a' and c <= 'z')
+        or (c >= 'A' and c <= 'Z')
+        or (c >= '0' and c <= '9')
+        or "!#$%&'*+-.^_`|~".index_of_byte(c) != null;
 }
 
 fn is_token(s: []const u8) bool {
@@ -221,7 +224,8 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) !void
         } else if (text.ascii.eql_ignore_case(name, "expect")) {
             head.expect_continue = text.ascii.eql_ignore_case(value, "100-continue");
         } else if (text.ascii.eql_ignore_case(name, "content-encoding")) {
-            head.encoding = if (text.ascii.eql_ignore_case(value, "gzip") or text.ascii.eql_ignore_case(value, "x-gzip")) .gzip
+            head.encoding = if (text.ascii.eql_ignore_case(value, "gzip")
+                or text.ascii.eql_ignore_case(value, "x-gzip")) .gzip
                 else if (text.ascii.eql_ignore_case(value, "deflate")) .deflate
                 else if (text.ascii.eql_ignore_case(value, "zstd")) .zstd
                 else if (text.ascii.eql_ignore_case(value, "identity")) .identity
@@ -260,10 +264,22 @@ pub fn reason(status: u16) []const u8 {
     return switch (status) {
         100 => "Continue", 101 => "Switching Protocols",
         200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content",
-        301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect",
-        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
         408 => "Request Timeout", 411 => "Length Required", 413 => "Content Too Large", 414 => "URI Too Long",
-        417 => "Expectation Failed", 426 => "Upgrade Required", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large",
+        417 => "Expectation Failed",
+        426 => "Upgrade Required",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable",
         504 => "Gateway Timeout", 505 => "HTTP Version Not Supported",
         else => "",
@@ -338,7 +354,10 @@ pub fn write_request_head(w: io.Writer, method: []const u8, target: []const u8, 
 
 test "http 的头：请求行、头字段、分帧和连接，大小写、空白、单独的 LF" {
     var h: Head = .{};
-    try parse_request("\r\nPOST /up?x=1 HTTP/1.1\r\nHost: a.example\r\ncontent-LENGTH:  12 \r\nX-Empty:\r\nConnection: Keep-Alive, close\nExpect: 100-continue\r\n\r\n", &h);
+    try parse_request(
+        "\r\nPOST /up?x=1 HTTP/1.1\r\nHost: a.example\r\ncontent-LENGTH:  12 \r\nX-Empty:\r\nConnection: Keep-Alive, close\nExpect: 100-continue\r\n\r\n",
+        &h
+    );
     try #expect(h.method == .post and h.target == "/up?x=1" and h.version == .http11);
     try #expect(h.get("host").! == "a.example" and h.get("x-empty").! == "" and h.get("nope") == null);
     try #expect(h.content_length.! == 12 and !h.chunked and !h.keep_alive and h.expect_continue);

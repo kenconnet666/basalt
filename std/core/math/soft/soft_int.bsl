@@ -119,7 +119,9 @@ pub fn sar64(x: i64, n: u32) i64 {
     if (n == 0) return x;
     const top = #bit_cast(i32, hi32(u));
     if (n >= 32) return #bit_cast(i64, join(#bit_cast(u32, top >> 31), #bit_cast(u32, top >> ((n - 32) as u5))));
-    return #bit_cast(i64, join(#bit_cast(u32, top >> (n as u5)), (lo32(u) >> (n as u5)) | (hi32(u) << ((32 - n) as u5))));
+    return #bit_cast(
+        i64, join(#bit_cast(u32, top >> (n as u5)), (lo32(u) >> (n as u5)) | (hi32(u) << ((32 - n) as u5)))
+    );
 }
 
 // ---------------------------------------------------------------- 除法和余数

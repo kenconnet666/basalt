@@ -112,7 +112,9 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     d.tids.push(a, d.pid);
     // /proc/<pid>/mem 读内存
     var path_buf: [32]u8 = undefined; // /proc/<pid>/mem 和结尾的 0：放在栈上，不分配
-    const mp = (fmt.buf_print(&path_buf, $"/proc/{d.pid}/mem\x00") catch return error.out_of_memory).ptr as [*:0]const u8;
+    const mp = (fmt.buf_print(
+        &path_buf, $"/proc/{d.pid}/mem\x00"
+    ) catch return error.out_of_memory).ptr as [*:0]const u8;
     d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
     if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
     if (d.mem_fd < 0) return error.launch_failed;
@@ -673,7 +675,8 @@ fn frame_chain_step(d: *Debugger, m: unwind.Mem, regs: *eh_frame.Regs, first: bo
         var code: [3]u8 = undefined;
         if (os_mem_read(d, regs.rip, &code)) {
             var ra_at: u64 = 0;
-            if (code[0] == 0x55 or code[0] == 0xc3) ra_at = regs.rsp else if (code[0] == 0x48 and code[1] == 0x89 and code[2] == 0xe5) ra_at = regs.rsp + 8;
+            if (code[0] == 0x55 or code[0] == 0xc3) ra_at = regs.rsp
+            else if (code[0] == 0x48 and code[1] == 0x89 and code[2] == 0xe5) ra_at = regs.rsp + 8;
             if (ra_at != 0) {
                 if (!m.read(m.ctx, ra_at, w[0..8])) return false;
                 regs.rip = mem.read(u64, w[0..8].ptr, .little);
@@ -714,7 +717,9 @@ fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
 }
 
 // 帧基址按 DW_AT_frame_base 选择，寄存器按 AMD64 psABI 的 DWARF 编号取。
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
+pub fn os_locals(
+    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize
+) ![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;
     if (pc_now < s.base) return error.not_found;
@@ -742,7 +747,9 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
             }
             if (!loaded) (try get_regs(d, &raw));
             loaded = true;
-            vals.push(register_pair(d, s, out, v.name, v.is_param, ti, v.type_ref, raw[indices[two[0]]], raw[indices[two[1]]]));
+            vals.push(register_pair(
+                d, s, out, v.name, v.is_param, ti, v.type_ref, raw[indices[two[0]]], raw[indices[two[1]]]
+            ));
             continue;
         }
         var base = rbp;

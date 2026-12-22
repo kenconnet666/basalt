@@ -8,7 +8,8 @@ import ..process;
 
 // 系统的 tzdata（TZif，RFC 8536；TZDIR 或者 /usr/share/zoneinfo），解析在 std.core.time
 pub fn zone_source(a: mem.Allocator, name: []const u8) !time.Zone {
-    const dir = (process.env_var(a, "TZDIR") catch return error.out_of_memory) ?? (mem.dupe(a, u8, "/usr/share/zoneinfo"));
+    const dir = (process.env_var(a, "TZDIR") catch return error.out_of_memory)
+        ?? (mem.dupe(a, u8, "/usr/share/zoneinfo"));
     defer mem.free(a, dir);
     const path = fmt.alloc_print(a, $"{dir}/{name}");
     defer mem.free(a, path);

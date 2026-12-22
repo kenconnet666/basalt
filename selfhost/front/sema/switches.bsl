@@ -116,7 +116,9 @@ const Subject = struct { subj: *hir.Expr, sty: *Type, ut: ?*types.UnionInfo, usa
 const ProngBody = struct { body: *hir.Block, inner: *hir.Block, guard: ?*hir.Expr };
 
 // 一个分支：先绑捕获（守卫里能用），再判守卫，再是体；当值时（result）体的值赋给它，typed 记着 result 的类型定了没有
-fn prong_body(b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_variants: []i32, result: ?*hir.Local, typed: *bool) ProngBody {
+fn prong_body(
+    b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_variants: []i32, result: ?*hir.Local, typed: *bool
+) ProngBody {
     const tt = b.tt();
     const body_span = if (pr.body) |x| x.span else pr.span;
     const body = new_block(b, body_span);
@@ -127,7 +129,8 @@ fn prong_body(b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_varia
             bind_capture(b, c, error_expr(b, c.span), body);
             continue;
         }
-        const payload = if (s.tup) tuple_capture(b, c, s.sty, s.subj, tuple_variants) else capture_payload(b, c, s.ut, s.usable, variants, s.subj);
+        const payload = if (s.tup) tuple_capture(b, c, s.sty, s.subj, tuple_variants)
+            else capture_payload(b, c, s.ut, s.usable, variants, s.subj);
         bind_capture(b, c, payload, body);
     }
     const guard: ?*hir.Expr = if (pr.guard) |g| expr(b, g, tt.bool_t) else null;
@@ -139,7 +142,10 @@ fn prong_body(b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_varia
             var val = v;
             if (!typed.* and v.ty.data != .noreturn) {
                 if (v.ty.is_untyped()) {
-                    rep(b, "S006", pb.span, $"the switch gives a literal; it needs a type to land on: 'const x: T = switch …'");
+                    rep(
+                        b, "S006", pb.span,
+                        $"the switch gives a literal; it needs a type to land on: 'const x: T = switch …'"
+                    );
                     val = error_expr(b, pb.span);
                 }
                 res.ty = val.ty;
@@ -148,7 +154,10 @@ fn prong_body(b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_varia
             if (val.ty.data == .noreturn) {
                 inner.stmts.push(b.al(), st(b, pb.span, .{ .expr = val }));
             } else {
-                inner.stmts.push(b.al(), st(b, pb.span, .{ .assign = .{ .lhs = local_ref(b, res, pb.span), .rhs = val } }));
+                inner.stmts.push(
+                    b.al(),
+                    st(b, pb.span, .{ .assign = .{ .lhs = local_ref(b, res, pb.span), .rhs = val } })
+                );
             }
         } else if (stmt(b, pb)) |x| {
             inner.stmts.push(b.al(), x);
@@ -236,18 +245,31 @@ const Lowering = struct {
             const name = it.data.error_lit;
             const c = b.x.c;
             c.w.note_error(name);
-            if (c.w.opts.index != null) index_builtin(c, .{ .unit = c.unit, .begin = it.span.end - name.len as u32, .end = it.span.end }, fmt.alloc_print(al, $"error.{name}"), .enum_member, .{});
+            if (c.w.opts.index != null)
+                index_builtin(
+                    c,
+                    .{ .unit = c.unit, .begin = it.span.end - name.len as u32, .end = it.span.end },
+                    fmt.alloc_print(al, $"error.{name}"),
+                    .enum_member,
+                    .{}
+                );
             if (!mark_name(b, &self.names, name, it.span, fmt.alloc_print(al, $"'error.{name}'"), guarded)) return;
             m.errors.push(al, name);
             m.hit = m.hit or kc.named(name);
-            m.cond = any_of(b, m.cond, eq_key(b, self.key, mk(b, self.s.sty, it.span, .{ .error_const = name }), it.span));
+            m.cond = any_of(
+                b,
+                m.cond,
+                eq_key(b, self.key, mk(b, self.s.sty, it.span, .{ .error_const = name }), it.span)
+            );
         } else if (self.is_str) {
             const e = expr(b, it, self.s.sty);
             if (e.data != .str) {
-                if (!is_err(e.ty)) rep(b, "S019", it.span, $"a switch prong needs a compile-time constant (a string literal)");
+                if (!is_err(e.ty))
+                    rep(b, "S019", it.span, $"a switch prong needs a compile-time constant (a string literal)");
                 return;
             }
-            if (!mark_name(b, &self.names, e.data.str, it.span, fmt.alloc_print(al, $"\"{e.data.str}\""), guarded)) return;
+            if (!mark_name(b, &self.names, e.data.str, it.span, fmt.alloc_print(al, $"\"{e.data.str}\""), guarded))
+                return;
             m.hit = m.hit or kc.named(e.data.str);
             m.cond = any_of(b, m.cond, eq_key(b, self.key, e, it.span));
         } else if (it.data == .switch_range) {
@@ -256,9 +278,21 @@ const Lowering = struct {
             if (!mark_seen(b, &self.seen, r.lo, r.hi, it.span, "part of this range", guarded)) return;
             m.ranges.push(al, r);
             m.hit = m.hit or kc.in_range(r.lo, r.hi);
-            const ge = mk(b, tt.bool_t, it.span, .{ .compare = .{ .op = .ge, .lhs = self.key, .rhs = mk(b, self.key_t, it.span, .{ .int = r.lo }) } });
-            const le = mk(b, tt.bool_t, it.span, .{ .compare = .{ .op = .le, .lhs = self.key, .rhs = mk(b, self.key_t, it.span, .{ .int = r.hi }) } });
-            m.cond = any_of(b, m.cond, mk(b, tt.bool_t, it.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = le } }));
+            const ge = mk(b, tt.bool_t, it.span, .{ .compare = .{
+                .op = .ge,
+                .lhs = self.key,
+                .rhs = mk(b, self.key_t, it.span, .{ .int = r.lo })
+            } });
+            const le = mk(b, tt.bool_t, it.span, .{ .compare = .{
+                .op = .le,
+                .lhs = self.key,
+                .rhs = mk(b, self.key_t, it.span, .{ .int = r.hi })
+            } });
+            m.cond = any_of(
+                b,
+                m.cond,
+                mk(b, tt.bool_t, it.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = le } })
+            );
         } else {
             self.value(xp, it, m, guarded);
         }
@@ -273,7 +307,9 @@ const Lowering = struct {
         var v: i512 = 0;
         var what: []const u8 = "";
         if (self.s.ut) |ut| {
-            const found: ?usize = if (xp.variant != null) xp.variant else if (ut.choice) choice_index(b, ut, it) else self.variant(ut, it);
+            const found: ?usize = if (xp.variant != null) xp.variant
+                else if (ut.choice) choice_index(b, ut, it)
+                else self.variant(ut, it);
             const i = found ?? return;
             m.variants.push(al, i as u32);
             v = ut.tag.!.data.enum_.members.items[i].value as i512;
@@ -281,12 +317,15 @@ const Lowering = struct {
             what = if (ut.choice) name else fmt.alloc_print(al, $"'.{name}'");
         } else {
             v = switch_const(b, it, sty) ?? return;
-            what = if (it.data == .enum_lit) fmt.alloc_print(al, $"'.{it.data.enum_lit}'") else if (is_bool) (if (v == 0) "false" else "true") else fmt.alloc_print(al, $"{v}");
+            what = if (it.data == .enum_lit) fmt.alloc_print(al, $"'.{it.data.enum_lit}'")
+                else if (is_bool) (if (v == 0) "false" else "true")
+                else fmt.alloc_print(al, $"{v}");
         }
         if (!mark_seen(b, &self.seen, v, v, it.span, what, guarded)) return;
         m.values.push(al, v);
         m.hit = m.hit or (self.ct ?? CtKey{}).matches(v);
-        const k = if (is_bool) mk(b, b.tt().bool_t, it.span, .{ .bool_ = v != 0 }) else mk(b, self.key_t, it.span, .{ .int = v });
+        const k = if (is_bool) mk(b, b.tt().bool_t, it.span, .{ .bool_ = v != 0 })
+            else mk(b, self.key_t, it.span, .{ .int = v });
         m.cond = any_of(b, m.cond, eq_key(b, self.key, k, it.span));
     }
 
@@ -311,7 +350,11 @@ const Lowering = struct {
         const at = self.n.span;
         const sty = self.s.sty;
         if (self.s.tup) {
-            if (!self.tuple_all) rep(b, "S021", at, $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked");
+            if (!self.tuple_all)
+                rep(
+                    b, "S021", at,
+                    $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked"
+                );
         } else if (self.is_str) {
             rep(b, "S021", at, $"a switch on strings needs an 'else' prong");
         } else if (self.is_err_set) { // 种类要等函数体都查完才推得出；认不出时在那时报“要 else”
@@ -327,7 +370,11 @@ const Lowering = struct {
                 if (missing.items.len != 0) missing.append_slice(", ");
                 missing.append_slice(m.name);
             }
-            if (missing.items.len != 0) rep(b, "S021", at, $"switch doesn't handle {missing.items} (or add an 'else' prong; guarded prongs don't count)");
+            if (missing.items.len != 0)
+                rep(
+                    b, "S021", at,
+                    $"switch doesn't handle {missing.items} (or add an 'else' prong; guarded prongs don't count)"
+                );
         } else if (!covers_all(b, self.seen.items, if (sty.data == .bool_) b.tt().int_t(1, false, false) else sty)) {
             rep(b, "S021", at, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
         }
@@ -339,9 +386,17 @@ const Lowering = struct {
         const tt = b.tt();
         const at = self.n.span;
         const w = b.x.c.w;
-        w.error_switches.push(w.a, .{ .func = b.func.!, .subject = self.s.subj, .handled = mem.dupe(b.al(), []const u8, self.names.items), .has_else, .span = b.at(at) });
+        w.error_switches.push(w.a, .{
+            .func = b.func.!,
+            .subject = self.s.subj,
+            .handled = mem.dupe(b.al(), []const u8, self.names.items),
+            .has_else,
+            .span = b.at(at)
+        });
         if (has_else) return null;
-        const why = mk(b, tt.slice(tt.u8_t(), true), at, .{ .str = "an error outside the inferred set reached this switch" });
+        const why = mk(b, tt.slice(tt.u8_t(), true), at, .{
+            .str = "an error outside the inferred set reached this switch"
+        });
         return st(b, at, .{ .expr = intrinsic(b, tt.noreturn_t, at, .panic, &.{why}) });
     }
 };
@@ -354,18 +409,32 @@ fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
     const at = sw.operand.span;
     var s = Subject{ .subj, .sty, .ut, .tup, .usable = true };
     if (sty.data == .enum_ and sty.data.enum_.flags) { // 值是成员的组合，不是一个成员
-        rep(b, "S002", at, $"can't switch on flags ({tname(b, sty)} is a set of members); test them with '.{sty.data.enum_.members.items[0].name}'");
+        rep(
+            b, "S002", at,
+            $"can't switch on flags ({tname(b, sty)} is a set of members); test them with '.{sty.data.enum_.members.items[0].name}'"
+        );
         s.usable = false;
         s.sty = b.tt().error_t;
-    } else if (ut == null and !sty.is_int() and sty.data != .enum_ and sty.data != .bool_ and sty.data != .error_set and !types.is_string(sty) and !tup) {
-        if (!is_err(sty)) rep(b, "S002", at, $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them)");
+    } else if (ut == null
+            and !sty.is_int()
+            and sty.data != .enum_
+            and sty.data != .bool_
+            and sty.data != .error_set
+            and !types.is_string(sty)
+            and !tup) {
+        if (!is_err(sty))
+            rep(
+                b, "S002", at,
+                $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them)"
+            );
         s.usable = false;
     }
     if (s.usable) return s;
     for pr in sw.prongs { // LSP 的占位实例里猜的类型参数：分支里的 .名字 照样着色（暂定）
         for it in pr.items {
             if (it.data != .enum_lit) continue;
-            if (name_span_at_end(b, it.span, it.data.enum_lit)) |x| index_guessed_member(b, x, s.sty, it.data.enum_lit, .enum_member);
+            if (name_span_at_end(b, it.span, it.data.enum_lit)) |x|
+                index_guessed_member(b, x, s.sty, it.data.enum_lit, .enum_member);
         }
     }
     return s;
@@ -396,7 +465,11 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
     if (sw.label.len != 0) {
         for pr in sw.prongs {
             for c in pr.captures {
-                if (c.by_ref) rep(b, "S002", c.span, $"a labeled switch dispatches on its own copy of the value: capture by value ('|x|')");
+                if (c.by_ref)
+                    rep(
+                        b, "S002", c.span,
+                        $"a labeled switch dispatches on its own copy of the value: capture by value ('|x|')"
+                    );
             }
         }
         const cur = hidden_local(b, "__dispatch", s.sty, sw.operand.span);
@@ -457,16 +530,37 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
         const pb = prong_body(b, pr, s, m.variants.items, m.tuple_variants.items, result, &typed);
         if (chain) {
             pb.inner.stmts.push(b.al(), st(b, pr.span, .{ .break_ = .{ .target = once } }));
-            if (pb.guard) |g| pb.body.stmts.push(b.al(), st(b, pr.guard.!.span, .{ .if_ = .{ .cond = g, .then = st(b, body_span, .{ .block = pb.inner }), .otherwise = null } }));
+            if (pb.guard) |g|
+                pb.body.stmts.push(
+                    b.al(),
+                    st(b, pr.guard.!.span, .{ .if_ = .{
+                        .cond = g,
+                        .then = st(b, body_span, .{ .block = pb.inner }),
+                        .otherwise = null
+                    } })
+                );
         }
         const body = st(b, body_span, .{ .block = pb.body });
         if (pr.is_else) {
             otherwise = body; // 展开时 else 放到最后
             otherwise_hint = hint;
         } else if (!chain) {
-            cases.push(b.al(), .{ .values = m.values.items, .errors = m.errors.items, .ranges = m.ranges.items, .body, .hint });
+            cases.push(b.al(), .{
+                .values = m.values.items,
+                .errors = m.errors.items,
+                .ranges = m.ranges.items,
+                .body,
+                .hint
+            });
         } else if (m.cond) |c| {
-            chain_body.stmts.push(b.al(), st(b, pr.span, .{ .if_ = .{ .cond = hinted(b, c, hint, .none, pr.span), .then = body, .otherwise = null } }));
+            chain_body.stmts.push(
+                b.al(),
+                st(b, pr.span, .{ .if_ = .{
+                    .cond = hinted(b, c, hint, .none, pr.span),
+                    .then = body,
+                    .otherwise = null
+                } })
+            );
         }
     }
     const ct_then: ?*hir.Stmt = if (ct != null) ct_prong(b, prongs, ct_prongs.items, s, result, &typed) else null;
@@ -474,13 +568,26 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
         if (!typed) r.ty = tt.noreturn_t; // 每个分支都走不到后面
     }
     if (s.usable and !has_else) lo.exhaustive();
-    if (s.usable and lo.is_err_set and ct == null and b.func != null) otherwise = lo.watch_errors(has_else) ?? otherwise;
+    if (s.usable and lo.is_err_set and ct == null and b.func != null)
+        otherwise = lo.watch_errors(has_else) ?? otherwise;
     if (ct != null) { // 编译期的 switch：同编译期的 if，包在 if (true) 里（走到的那支走不下去时后面的不查，见 push_stmts）
         const then = ct_then ?? st(b, n.span, .unreachable_); // 没有对上的分支：不穷尽，上面报过
-        outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = mk(b, tt.bool_t, n.span, .{ .bool_ = true }), .then, .otherwise = null } }));
+        outer.stmts.push(
+            b.al(),
+            st(b, n.span, .{ .if_ = .{
+                .cond = mk(b, tt.bool_t, n.span, .{ .bool_ = true }),
+                .then,
+                .otherwise = null
+            } })
+        );
         return st(b, n.span, .{ .block = outer });
     }
-    var dispatch = st(b, n.span, .{ .switch_ = .{ .subject = lo.key, .cases = cases.to_owned_slice(b.al()), .otherwise, .otherwise_hint } });
+    var dispatch = st(b, n.span, .{ .switch_ = .{
+        .subject = lo.key,
+        .cases = cases.to_owned_slice(b.al()),
+        .otherwise,
+        .otherwise_hint
+    } });
     if (chain) { // 没有 else 时前面的分支盖住了全部的值（检查过）：走到最后是 bug
         chain_body.stmts.push(b.al(), otherwise ?? st(b, n.span, .unreachable_));
         once.body = st(b, n.span, .{ .block = chain_body });
@@ -500,7 +607,9 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
 
 // 编译期的 switch 走到的分支：第一个对上的，都没对上是 else。只查它的体（不算运行时的分支：同编译期的 if，里面能改 comptime var），
 // 别的分支的体同不查的那支（inline 展开的几个共用一个体：走到的那个体不再跳过、一个体只跳过一次）。没有对上的是 null
-fn ct_prong(b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result: ?*hir.Local, typed: *bool) ?*hir.Stmt {
+fn ct_prong(
+    b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result: ?*hir.Local, typed: *bool
+) ?*hir.Stmt {
     var taken: ?usize = null;
     for cp, i in cps, [0..) {
         if (taken == null and cp.hit) taken = i;
@@ -551,7 +660,9 @@ fn expand_prongs(b: *Body, sw: ast.Switch, ut: ?*types.UnionInfo) []Expanded {
         for other in sw.prongs {
             if (other.is_else or other.guard != null) continue;
             for item in other.items {
-                const idx = if (u.choice) choice_index(b, u, item) else if (item.data == .enum_lit) u.variant_index(item.data.enum_lit) else null;
+                const idx = if (u.choice) choice_index(b, u, item)
+                    else if (item.data == .enum_lit) u.variant_index(item.data.enum_lit)
+                    else null;
                 if (idx != null) covered[idx] = true;
             }
         }
@@ -592,7 +703,10 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
         for x in item.data.anon_init { ok = ok and x.name.len == 0 and !x.spread; }
     }
     if (!ok) {
-        rep(b, "S002", item.span, $"a prong on a tuple of {nf} is '.{{ p0, p1, … }}', one pattern per element ('_' matches anything)");
+        rep(
+            b, "S002", item.span,
+            $"a prong on a tuple of {nf} is '.{{ p0, p1, … }}', one pattern per element ('_' matches anything)"
+        );
         return null;
     }
     variants.items = variants.items[0..0];
@@ -607,14 +721,26 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
         if (et.data is .union_ u) {
             const k: ?usize = if (p.data == .enum_lit) u.variant_index(p.data.enum_lit) else null;
             if (k == null) {
-                if (p.data == .enum_lit) rep(b, "S012", p.span, $"'{u.named.display}' has no variant '{p.data.enum_lit}'") else rep(b, "S002", p.span, $"a union's position names a variant: '.name' (or '_')");
+                if (p.data == .enum_lit)
+                    rep(b, "S012", p.span, $"'{u.named.display}' has no variant '{p.data.enum_lit}'")
+                else rep(b, "S002", p.span, $"a union's position names a variant: '.name' (or '_')");
                 return null;
             }
             variants.items[i] = k as i32;
-            member_use(b, .{ .begin = p.span.end - p.data.enum_lit.len as u32, .end = p.span.end }, et, p.data.enum_lit, false);
+            member_use(
+                b,
+                .{ .begin = p.span.end - p.data.enum_lit.len as u32, .end = p.span.end },
+                et,
+                p.data.enum_lit,
+                false
+            );
             const tag = u.tag.!;
             const tv = mk(b, tag, p.span, .{ .int = tag.data.enum_.members.items[k].value as i512 });
-            cond = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .eq, .lhs = mk(b, tag, p.span, .{ .tag_of = elem }), .rhs = tv } });
+            cond = mk(b, tt.bool_t, p.span, .{ .compare = .{
+                .op = .eq,
+                .lhs = mk(b, tag, p.span, .{ .tag_of = elem }),
+                .rhs = tv
+            } });
         } else if (p.data == .switch_range) {
             if (!(et.is_int() or et.data == .enum_)) {
                 rep(b, "S002", p.span, $"an interval ('in [a..b]') works on integers known at compile time");
@@ -624,7 +750,11 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
             const lo = mk(b, et, p.span, .{ .int = bounds.lo });
             const hi = mk(b, et, p.span, .{ .int = bounds.hi });
             const ge = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .ge, .lhs = elem, .rhs = lo } });
-            const le = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .le, .lhs = mk(b, et, p.span, .{ .field = .{ .base = subj, .index = i as u32 } }), .rhs = hi } });
+            const le = mk(b, tt.bool_t, p.span, .{ .compare = .{
+                .op = .le,
+                .lhs = mk(b, et, p.span, .{ .field = .{ .base = subj, .index = i as u32 } }),
+                .rhs = hi
+            } });
             cond = mk(b, tt.bool_t, p.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = le } });
         } else {
             const v = ct_known(expr(b, p, et));
@@ -635,7 +765,8 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
             }
             cond = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .eq, .lhs = elem, .rhs = v } });
         }
-        all = if (all) |a| mk(b, tt.bool_t, item.span, .{ .logical = .{ .is_and = true, .lhs = a, .rhs = cond } }) else cond;
+        all = if (all) |a| mk(b, tt.bool_t, item.span, .{ .logical = .{ .is_and = true, .lhs = a, .rhs = cond } })
+            else cond;
     }
     return all ?? mk(b, tt.bool_t, item.span, .{ .bool_ = true });
 }
@@ -655,7 +786,8 @@ fn tuple_capture(b: *Body, c: *ast.Capture, tup: *Type, subj: *hir.Expr, variant
         const k: i32 = if (i < variants.len) variants[i] else -1;
         if (k >= 0) {
             const pt = f.ty.data.union_.variants.items[k as usize].payload;
-            if (pt.data != .void_) elem = mk(b, pt, c.span, .{ .payload = .{ .base = elem, .variant = k as u32, .checked = false } });
+            if (pt.data != .void_)
+                elem = mk(b, pt, c.span, .{ .payload = .{ .base = elem, .variant = k as u32, .checked = false } });
         }
         ts.push(elem.ty);
         vs.push(elem);
@@ -663,7 +795,9 @@ fn tuple_capture(b: *Body, c: *ast.Capture, tup: *Type, subj: *hir.Expr, variant
     return mk(b, b.tt().tuple(ts.items), c.span, .{ .struct_init = vs.to_owned_slice() });
 }
 
-fn mark_seen(b: *Body, seen: *RawList(SeenRange), lo: i512, hi: i512, span: ast.Span, what: []const u8, guarded: bool) bool {
+fn mark_seen(
+    b: *Body, seen: *RawList(SeenRange), lo: i512, hi: i512, span: ast.Span, what: []const u8, guarded: bool
+) bool {
     for r in seen.items {
         if (!(hi < r.lo) and !(r.hi < lo)) {
             rep(b, "S003", span, $"{what} is already handled");
@@ -674,7 +808,9 @@ fn mark_seen(b: *Body, seen: *RawList(SeenRange), lo: i512, hi: i512, span: ast.
     return true;
 }
 
-fn mark_name(b: *Body, seen: *RawList([]const u8), name: []const u8, span: ast.Span, what: []const u8, guarded: bool) bool {
+fn mark_name(
+    b: *Body, seen: *RawList([]const u8), name: []const u8, span: ast.Span, what: []const u8, guarded: bool
+) bool {
     if (seen.items.contains(name)) {
         rep(b, "S003", span, $"{what} is already handled");
         return false;
@@ -691,7 +827,9 @@ fn ends_flow(n: *const ast.Node) bool {
 }
 
 // 一个分支的捕获拿到的东西：变体的载荷（几个变体的要是同一个类型）；不对时报错、给出过错的值
-fn capture_payload(b: *Body, c: *ast.Capture, ut: ?*types.UnionInfo, usable: bool, variants: []u32, subj: *hir.Expr) *hir.Expr {
+fn capture_payload(
+    b: *Body, c: *ast.Capture, ut: ?*types.UnionInfo, usable: bool, variants: []u32, subj: *hir.Expr
+) *hir.Expr {
     const u = ut;
     if (u == null) {
         if (usable) rep(b, "S002", c.span, $"only a union's variant carries a value to capture");

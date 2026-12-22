@@ -21,7 +21,9 @@ export fn openat(dir: i32, path: [*:0]const u8, flags: i32, mode: u32) i32 {
     const fdflags: u16 = #trunc(u16, f & 0x1f);
     const follow: u32 = if (f & 0x01000000 != 0) 0 else lookup_follow;
     var fd: u32 = 0;
-    const e = wasi.path_open(w.fd, follow, w.path.ptr, w.path.len, oflags, st.rights_inheriting, st.rights_inheriting, fdflags, &fd);
+    const e = wasi.path_open(
+        w.fd, follow, w.path.ptr, w.path.len, oflags, st.rights_inheriting, st.rights_inheriting, fdflags, &fd
+    );
     if (e != 0) return fail(e);
     return #bit_cast(i32, fd);
 }

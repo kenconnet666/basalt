@@ -33,7 +33,14 @@ const Job = struct {
 
 const Launch = struct { exe: []const u8, args: []const []const u8 };
 
-const View = struct { location: bool = true, frames: bool = true, source: bool = true, locals: bool = true, output: bool = true, threads: bool = false };
+const View = struct {
+    location: bool = true,
+    frames: bool = true,
+    source: bool = true,
+    locals: bool = true,
+    output: bool = true,
+    threads: bool = false
+};
 
 pub const Debug = struct {
     a: mem.Allocator,
@@ -62,7 +69,10 @@ pub const Debug = struct {
     // 结束会话（程序一起结束）、停掉会话线程
     pub fn deinit(self: *Debug) void {
         if (self.worker) |*w| {
-            _ = self.submit(.{ .stop = true, .view = .{ .location = false, .frames = false, .source = false, .locals = false, .output = false } });
+            _ = self.submit(.{
+                .stop = true,
+                .view = .{ .location = false, .frames = false, .source = false, .locals = false, .output = false }
+            });
             self.job = .{ .lines = &.{"@quit"} };
             self.go.set();
             w.join();
@@ -77,27 +87,47 @@ pub const Debug = struct {
         var lines = List([]const u8).init(a);
         defer lines.deinit(); // submit 等会话线程做完才回来
         if (name == "debug_start") {
-            const args = parse(StartArgs, a, raw) ?? return .{ .text = "invalid arguments for debug_start: give 'program' (a .bsl file or an executable)", .failed = true };
-            const exe = self.program(a, args.program) catch |e| return .{ .text = build_failure(a, e, self.last_build), .failed = true };
+            const args = parse(StartArgs, a, raw) ?? return .{
+                .text = "invalid arguments for debug_start: give 'program' (a .bsl file or an executable)",
+                .failed = true
+            };
+            const exe = self.program(a, args.program)
+                catch |e| return .{ .text = build_failure(a, e, self.last_build), .failed = true };
             job.start = .{ .exe = exe, .args = args.args ?? &.{} };
             for b in args.breakpoints ?? &.{} { lines.push(fmt.alloc_print(a, $"@break {b}")); }
             if (!args.stop_on_entry) lines.push("continue");
         } else if (name == "debug_step") {
-            const args = parse(StepArgs, a, raw) ?? return .{ .text = "invalid arguments for debug_step", .failed = true };
-            const cmd = step_command(args.action ?? "next") ?? return .{ .text = "debug_step: action is continue, next, into, finish or step (one instruction)", .failed = true };
+            const args = parse(StepArgs, a, raw) ?? return .{
+                .text = "invalid arguments for debug_step",
+                .failed = true
+            };
+            const cmd = step_command(args.action ?? "next")
+                ?? return .{
+                    .text = "debug_step: action is continue, next, into, finish or step (one instruction)",
+                    .failed = true
+                };
             for _ in [0..#max(args.count ?? 1, 1)) { lines.push(cmd); }
             job.repeat_until_exit = true;
         } else if (name == "debug_eval") {
-            const args = parse(EvalArgs, a, raw) ?? return .{ .text = "invalid arguments for debug_eval", .failed = true };
+            const args = parse(EvalArgs, a, raw) ?? return .{
+                .text = "invalid arguments for debug_eval",
+                .failed = true
+            };
             if (args.frame) |f| lines.push(fmt.alloc_print(a, $"frame {f}"));
             for e in args.expressions ?? &.{} { lines.push(fmt.alloc_print(a, $"print {e}")); }
             for c in args.commands ?? &.{} { lines.push(c); }
             job.view = .{ .location = false, .frames = false, .source = false, .locals = false };
         } else if (name == "debug_view") {
-            const args = parse(ViewArgs, a, raw) ?? return .{ .text = "invalid arguments for debug_view", .failed = true };
+            const args = parse(ViewArgs, a, raw) ?? return .{
+                .text = "invalid arguments for debug_view",
+                .failed = true
+            };
             job.view = .{ .locals = args.variables ?? true, .threads = args.threads ?? false };
         } else if (name == "debug_breakpoints") {
-            const args = parse(BreakArgs, a, raw) ?? return .{ .text = "invalid arguments for debug_breakpoints", .failed = true };
+            const args = parse(BreakArgs, a, raw) ?? return .{
+                .text = "invalid arguments for debug_breakpoints",
+                .failed = true
+            };
             if (args.clear ?? false) lines.push("@clear");
             for r in args.remove ?? &.{} { lines.push(fmt.alloc_print(a, $"delete {r}")); }
             for b in args.add ?? &.{} { lines.push(fmt.alloc_print(a, $"@break {b}")); }
@@ -118,7 +148,8 @@ pub const Debug = struct {
         var g = self.calls.lock();
         defer g.deinit();
         if (self.worker == null) {
-            self.worker = thread.spawn(self.a, .{ .name = "mcp debug session" }, Debug.serve, .{self}) catch return .{ .text = "error: can't start the debug session thread", .failed = true };
+            self.worker = thread.spawn(self.a, .{ .name = "mcp debug session" }, Debug.serve, .{self})
+                catch return .{ .text = "error: can't start the debug session thread", .failed = true };
         }
         self.job = job;
         self.reply.clear();
@@ -157,7 +188,9 @@ pub const Debug = struct {
             };
             if (d.output) |file| {
                 self.drained = false;
-                self.reader = thread.spawn(self.a, .{ .name = "mcp debug output" }, Debug.drain, .{ self, file }) catch null;
+                self.reader = thread.spawn(self.a, .{ .name = "mcp debug output" }, Debug.drain, .{
+                    self, file
+                }) catch null;
                 if (self.reader != null) d.output = null; // 读端交给读线程
             }
             self.d = d;
@@ -231,7 +264,8 @@ pub const Debug = struct {
                 self.out.clear();
             }
         }
-        if (self.exited) |code| self.say(fmt.alloc_print(t, $"(the program exited with code {code}; start it again with debug_start)"));
+        if (self.exited) |code|
+            self.say(fmt.alloc_print(t, $"(the program exited with code {code}; start it again with debug_start)"));
     }
 
     fn section(self: *Debug, t: mem.Allocator, cli: *Cli, cmd: []const u8) void {
@@ -294,8 +328,15 @@ pub const Debug = struct {
     fn program(self: *Debug, a: mem.Allocator, path: []const u8) ![]const u8 {
         if (!path.ends_with(".bsl")) return path;
         const stem = io.path.stem(path);
-        const exe = fmt.alloc_print(a, $"{self.cwd}/basalt-out/debug/{stem}{if (builtin.os == .windows) ".exe" else ""}"); // 绝对的：起程序时不看当前目录
-        var r = try process.run_with(io.blocking(), a, .{ .argv = &.{ self.exe, "build", path, "-o", exe }, .stdin = .ignore }, .{ .timeout = time.Duration.from_ms(120000) });
+        const exe = fmt.alloc_print(
+            a, $"{self.cwd}/basalt-out/debug/{stem}{if (builtin.os == .windows) ".exe" else ""}"
+        ); // 绝对的：起程序时不看当前目录
+        var r = try process.run_with(
+            io.blocking(),
+            a,
+            .{ .argv = &.{ self.exe, "build", path, "-o", exe }, .stdin = .ignore },
+            .{ .timeout = time.Duration.from_ms(120000) }
+        );
         defer r.deinit(a);
         if (r.code != 0 or r.timed_out) {
             self.last_build = fmt.alloc_print(a, $"{r.stdout}{r.stderr}");
@@ -322,9 +363,18 @@ fn parse(T: type, a: mem.Allocator, raw: []const u8) ?T {
     return json.parse(T, a, raw, .{}) catch null;
 }
 
-const StartArgs = struct { program: []const u8, args: ?[]const []const u8 = null, breakpoints: ?[]const []const u8 = null, stop_on_entry: bool = false };
+const StartArgs = struct {
+    program: []const u8,
+    args: ?[]const []const u8 = null,
+    breakpoints: ?[]const []const u8 = null,
+    stop_on_entry: bool = false
+};
 const StepArgs = struct { action: ?[]const u8 = null, count: ?u32 = null };
-const EvalArgs = struct { expressions: ?[]const []const u8 = null, commands: ?[]const []const u8 = null, frame: ?u32 = null };
+const EvalArgs = struct {
+    expressions: ?[]const []const u8 = null,
+    commands: ?[]const []const u8 = null,
+    frame: ?u32 = null
+};
 const ViewArgs = struct { variables: ?bool = null, threads: ?bool = null };
 const BreakArgs = struct { add: ?[]const []const u8 = null, remove: ?[]const []const u8 = null, clear: ?bool = null };
 
@@ -363,7 +413,9 @@ test "MCP 的调试工具：编 .bsl、条件断点停下看形参和局部变�
     );
     var d = Debug.init(a, compiler, tmp.path);
     defer d.deinit();
-    const started = d.call(al, "debug_start", fmt.alloc_print(al, $"{{\"program\":\"{file}\",\"breakpoints\":[\"main.bsl:5 if i >= 2\"]}}"));
+    const started = d.call(
+        al, "debug_start", fmt.alloc_print(al, $"{{\"program\":\"{file}\",\"breakpoints\":[\"main.bsl:5 if i >= 2\"]}}")
+    );
     try #expect(!started.failed and started.text.contains("breakpoint 1, ") and started.text.contains("main.step"));
     try #expect(started.text.contains("i: u32 = 2") and started.text.contains("doubled: u32 = 4"));
     const evaluated = d.call(al, "debug_eval", "{\"expressions\":[\"doubled\"]}");

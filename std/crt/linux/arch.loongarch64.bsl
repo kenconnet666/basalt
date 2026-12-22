@@ -8,7 +8,15 @@ import .syscalls.{Sys};
 pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
     return #asm("syscall 0", .{
         .out = .{ "={$r4}", isize },
-        .in = .{ .{ "{$r11}", n }, .{ "{$r4}", a }, .{ "{$r5}", b }, .{ "{$r6}", c }, .{ "{$r7}", d }, .{ "{$r8}", e }, .{ "{$r9}", f } },
+        .in = .{
+            .{ "{$r11}", n },
+            .{ "{$r4}", a },
+            .{ "{$r5}", b },
+            .{ "{$r6}", c },
+            .{ "{$r7}", d },
+            .{ "{$r8}", e },
+            .{ "{$r9}", f }
+        },
         .clobber = .{ "$r12", "$r13", "$r14", "$r15", "$r16", "$r17", "$r18", "$r19", "$r20", "memory" },
     });
 }
@@ -43,7 +51,16 @@ pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, a
         \\1:
         , .{
             .out = .{ "={$r4}", isize },
-            .in = .{ .{ "{$r11}", Sys.clone as usize }, .{ "{$r4}", flags }, .{ "{$r5}", stack }, .{ "{$r6}", ptid }, .{ "{$r7}", ctid }, .{ "{$r8}", tls }, .{ "{$r9}", arg }, .{ "{$r10}", entry } },
+            .in = .{
+                .{ "{$r11}", Sys.clone as usize },
+                .{ "{$r4}", flags },
+                .{ "{$r5}", stack },
+                .{ "{$r6}", ptid },
+                .{ "{$r7}", ctid },
+                .{ "{$r8}", tls },
+                .{ "{$r9}", arg },
+                .{ "{$r10}", entry }
+            },
             .clobber = .{ "$r12", "$r13", "$r14", "$r15", "$r16", "$r17", "$r18", "$r19", "$r20", "memory" },
         });
 }
@@ -56,7 +73,11 @@ pub fn unmap_and_exit(at: usize, len: usize) noreturn {
         \\li.d $a7, 93
         \\syscall 0
         \\break 0
-        , .{ .in = .{ .{ "{$r4}", at }, .{ "{$r5}", len } }, .clobber = .{ "$r11", "$r12", "$r13", "$r14", "$r15", "$r16", "$r17", "$r18", "$r19", "$r20", "memory" } });
+        ,
+        .{
+            .in = .{ .{ "{$r4}", at }, .{ "{$r5}", len } },
+            .clobber = .{ "$r11", "$r12", "$r13", "$r14", "$r15", "$r16", "$r17", "$r18", "$r19", "$r20", "memory" }
+        });
     unreachable;
 }
 

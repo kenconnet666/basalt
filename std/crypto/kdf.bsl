@@ -96,7 +96,9 @@ pub const Pbkdf2(H: type) = struct {
         while (done < out.len) {
             var m = base;
             m.update(salt);
-            const be = [4]u8{ (block >> 24) as u8, ((block >> 16) & 0xff) as u8, ((block >> 8) & 0xff) as u8, (block & 0xff) as u8 };
+            const be = [4]u8{
+                (block >> 24) as u8, ((block >> 16) & 0xff) as u8, ((block >> 8) & 0xff) as u8, (block & 0xff) as u8
+            };
             m.update(&be);
             var u = m.final();
             var t = u;
@@ -183,11 +185,19 @@ test "SHA-2：FIPS 180 的例子（空的、abc、448 位、一百万个 a）" {
     const abc224 = Sha224.hash("abc");
     try #expect(abc224[0..] == unhex(&b, "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"));
     const abc384 = Sha384.hash("abc");
-    try #expect(abc384[0..] == unhex(&b, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"));
+    try #expect(abc384[0..] == unhex(
+        &b, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    ));
     const abc512 = Sha512.hash("abc");
-    try #expect(abc512[0..] == unhex(&b, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"));
+    try #expect(abc512[0..] == unhex(
+        &b,
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    ));
     const long512 = Sha512.hash("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu");
-    try #expect(long512[0..] == unhex(&b, "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"));
+    try #expect(long512[0..] == unhex(
+        &b,
+        "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
+    ));
     var chunk: [1000]u8 = undefined;
     for *c in &chunk { c.* = 'a'; }
     var h = Sha256.init();
@@ -200,7 +210,10 @@ test "SHA-2：FIPS 180 的例子（空的、abc、448 位、一百万个 a）" {
     const million256 = h.final();
     try #expect(million256[0..] == unhex(&b, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
     const million512 = h5.final();
-    try #expect(million512[0..] == unhex(&b, "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b"));
+    try #expect(million512[0..] == unhex(
+        &b,
+        "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b"
+    ));
 }
 
 test "HMAC（RFC 4231）和 HKDF（RFC 5869）" {
@@ -212,7 +225,10 @@ test "HMAC（RFC 4231）和 HKDF（RFC 5869）" {
     try #expect(mac[0..] == unhex(&b, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"));
     var mac5: [64]u8 = undefined;
     Hmac(Sha512).create(&mac5, "Hi There", key[0..20]);
-    try #expect(mac5[0..] == unhex(&b, "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"));
+    try #expect(mac5[0..] == unhex(
+        &b,
+        "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+    ));
     for *k in &key { k.* = 0xaa; } // 比块长的密钥先哈希
     Hmac(Sha256).create(&mac, "Test Using Larger Than Block-Size Key - Hash Key First", &key);
     try #expect(mac[0..] == unhex(&b, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"));
@@ -224,7 +240,9 @@ test "HMAC（RFC 4231）和 HKDF（RFC 5869）" {
     try #expect(prk[0..] == unhex(&b, "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"));
     var okm: [42]u8 = undefined;
     Hkdf(Sha256).expand(&okm, unhex(&ib, "f0f1f2f3f4f5f6f7f8f9"), prk);
-    try #expect(okm[0..] == unhex(&b, "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"));
+    try #expect(okm[0..] == unhex(
+        &b, "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+    ));
     try #expect(timing_safe_eql("abc", "abc") and !timing_safe_eql("abc", "abd") and !timing_safe_eql("ab", "abc"));
     var r1 = #zero([32]u8);
     var r2 = #zero([32]u8);
@@ -242,7 +260,9 @@ test "PBKDF2-HMAC-SHA256（RFC 7914 的例子）" {
     try #expect(out[0..] == unhex(&b, "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"));
     var long: [40]u8 = undefined; // 跨两个块
     Pbkdf2(Sha256).derive(&long, "passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096);
-    try #expect(long[0..] == unhex(&b, "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"));
+    try #expect(long[0..] == unhex(
+        &b, "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"
+    ));
 }
 
 test "UUID：系统随机数填的 v4 / v7" {

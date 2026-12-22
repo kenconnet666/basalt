@@ -12,9 +12,14 @@ import std.sys.win32;
 extern fn CreatePipe(reader: *isize, writer: *isize, sa: ?*anyopaque, size: u32) i32;
 extern fn SetHandleInformation(h: isize, mask: u32, flags: u32) i32;
 extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32, size: *usize) i32;
-extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *isize, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
+extern fn UpdateProcThreadAttribute(
+    list: [*]u8, flags: u32, attr: usize, value: *isize, size: usize, prev: ?*anyopaque, ret: ?*anyopaque
+) i32;
 extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
-extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
+extern fn CreateProcessW(
+    app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque,
+    dir: ?[*]const u16, si: [*]u8, pi: [*]u8
+) i32;
 extern fn GetLastError() u32;
 extern fn SuspendThread(h: isize) u32;
 extern fn ResumeThread(h: isize) u32;
@@ -30,9 +35,13 @@ extern fn FlushInstructionCache(proc: isize, addr: ?*const u8, n: usize) i32;
 extern fn TerminateProcess(h: isize, code: u32) i32;
 extern fn CloseHandle(h: isize) i32;
 extern fn GetFinalPathNameByHandleW(h: isize, out: [*]u16, n: u32, flags: u32) u32;
-extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*anyopaque) i32;
+extern fn WideCharToMultiByte(
+    cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*anyopaque
+) i32;
 extern fn GetFileSizeEx(h: isize, size: *i64) i32;
-extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
+extern fn CreateFileW(
+    name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque
+) isize;
 extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32;
 
 const ev_exception: u32 = 1;
@@ -123,7 +132,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         wr64(&si, 104, #int_from_ptr(list.ptr));
         flags |= 0x80000;
     }
-    if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0) return error.launch_failed;
+    if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0)
+        return error.launch_failed;
     d.process = #bit_cast(isize, rd64(&pi, 0));
     d.thread = #bit_cast(isize, rd64(&pi, 8));
     d.pid = rd32(&pi, 16);
@@ -173,12 +183,14 @@ pub fn os_close(d: *Debugger) void {
 
 fn mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
     var got: usize = 0;
-    return ReadProcessMemory(d.process, #ptr_from_int(*const u8, addr as usize), buf.ptr, buf.len, &got) != 0 and got == buf.len;
+    return ReadProcessMemory(d.process, #ptr_from_int(*const u8, addr as usize), buf.ptr, buf.len, &got) != 0
+        and got == buf.len;
 }
 
 fn mem_write(d: *Debugger, addr: u64, buf: []const u8) bool {
     var wrote: usize = 0;
-    const ok = WriteProcessMemory(d.process, #ptr_from_int(*u8, addr as usize), buf.ptr, buf.len, &wrote) != 0 and wrote == buf.len;
+    const ok = WriteProcessMemory(d.process, #ptr_from_int(*u8, addr as usize), buf.ptr, buf.len, &wrote) != 0
+        and wrote == buf.len;
     _ = FlushInstructionCache(d.process, #ptr_from_int(*const u8, addr as usize), buf.len);
     return ok;
 }
@@ -574,12 +586,16 @@ fn cv_register(code: u16) ?usize {
     return null;
 }
 
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) ![]LocalValue {
+pub fn os_locals(
+    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize
+) ![]LocalValue {
     if (s.image == null or s.pdb == null) return error.no_symbols;
     if (pc_now < s.base or pc_now - s.base > 0xffffffff) return error.not_found;
     const spot = s.image.!.locate(#trunc(u32, pc_now - s.base)) ?? return error.not_found;
     const db = &s.pdb.!;
-    const found = (db.locals_at(out, spot.isect, spot.off, site) catch return error.no_symbols) ?? return error.not_found;
+    const found = (db.locals_at(
+        out, spot.isect, spot.off, site
+    ) catch return error.no_symbols) ?? return error.not_found;
     var vals = List(LocalValue).init(out);
     var regs: ?unwind.Regs = null;
     for l in found.items {
@@ -617,7 +633,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 vals.push(gone);
                 continue;
             }
-            const value = if (ref) read_value(d, s, out, l.name, l.is_param, bits, ti, index) else register_value(d, s, out, l.name, l.is_param, ti, index, bits);
+            const value = if (ref) read_value(d, s, out, l.name, l.is_param, bits, ti, index)
+                else register_value(d, s, out, l.name, l.is_param, ti, index, bits);
             vals.push(value);
             continue;
         }

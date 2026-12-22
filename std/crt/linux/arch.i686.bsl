@@ -21,7 +21,12 @@ pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize
         \\int $0x80
         \\popl %ebx
         \\popl %ebp
-        , .{ .out = .{ "={eax}", isize }, .in = .{.{ "{eax}", &args }}, .clobber = .{ "ecx", "edx", "esi", "edi", "memory" } });
+        ,
+        .{
+            .out = .{ "={eax}", isize },
+            .in = .{.{ "{eax}", &args }},
+            .clobber = .{ "ecx", "edx", "esi", "edi", "memory" }
+        });
 }
 
 // ---------------------------------------------------------------- 线程指针、TLS
@@ -76,7 +81,12 @@ pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, a
         \\1:
         \\popl %ebx
         \\popl %ebp
-        , .{ .out = .{ "={eax}", isize }, .in = .{.{ "{eax}", &args }}, .clobber = .{ "ecx", "edx", "esi", "edi", "memory" } });
+        ,
+        .{
+            .out = .{ "={eax}", isize },
+            .in = .{.{ "{eax}", &args }},
+            .clobber = .{ "ecx", "edx", "esi", "edi", "memory" }
+        });
 }
 
 // 分离的线程结束：放掉自己的映射（栈也在里面）再结束，中间不能再碰栈（ebx 不回来了，可以直接用）

@@ -18,9 +18,26 @@ pub const Regs = struct { rip: u64, rsp: u64, rbp: u64, lr: u64 = 0 };
 // 一个映像的 .eh_frame：内容、它运行时的地址（没加偏移）、映像的加载偏移；
 // index 是 .eh_frame_hdr 的查找表（每项两个 4 字节的有符号数：函数的起点、FDE 的地址，都相对 index_base——.eh_frame_hdr 运行时的地址；按起点排好），空的时候线性扫
 // sp_reg / fp_reg：栈指针、帧指针的 DWARF 寄存器号（默认 x86_64 的 rsp、rbp；mips 是 29、30）
-pub const Section = struct { data: []const u8, addr: u64, bias: u64, index: []const u8 = "", index_base: u64 = 0, sp_reg: u64 = 7, fp_reg: u64 = 6 };
+pub const Section = struct {
+    data: []const u8,
+    addr: u64,
+    bias: u64,
+    index: []const u8 = "",
+    index_base: u64 = 0,
+    sp_reg: u64 = 7,
+    fp_reg: u64 = 6
+};
 
-const Cie = struct { code_align: u64 = 1, data_align: i64 = 1, ra_reg: u64 = 16, fp_reg: u64 = 6, fde_enc: u8 = 0, has_z: bool = false, signal: bool = false, init: []const u8 = "" };
+const Cie = struct {
+    code_align: u64 = 1,
+    data_align: i64 = 1,
+    ra_reg: u64 = 16,
+    fp_reg: u64 = 6,
+    fde_enc: u8 = 0,
+    has_z: bool = false,
+    signal: bool = false,
+    init: []const u8 = ""
+};
 
 const Cursor = struct {
     b: []const u8,
@@ -133,7 +150,15 @@ fn parse_cie(s: Section, at: usize, end: usize) ?Cie {
 }
 
 // CFA 的规则：寄存器 + 偏移；帧指针和返回地址的保存位置：CFA + off（有 / 没有）。初始的都由 CIE 的指令给（x86_64 的“返回地址在 CFA - 8”也是）
-const Rules = struct { cfa_reg: u64, cfa_off: i64 = 0, rbp_saved: bool = false, rbp_off: i64 = 0, ra_saved: bool = false, ra_off: i64 = 0, ok: bool = true };
+const Rules = struct {
+    cfa_reg: u64,
+    cfa_off: i64 = 0,
+    rbp_saved: bool = false,
+    rbp_off: i64 = 0,
+    ra_saved: bool = false,
+    ra_off: i64 = 0,
+    ok: bool = true
+};
 
 fn run_program(prog: []const u8, cie: Cie, pc_start: u64, pc: u64, r: *Rules, init_rules: ?*const Rules) void {
     var c = Cursor{ .b = prog };

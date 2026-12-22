@@ -104,7 +104,9 @@ fn new_set(al: mem.Allocator) *Set(u32) {
 }
 
 // 入口的调用树里用到的变量
-fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))) Set(u32) {
+fn reachable_uses(
+    al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))
+) Set(u32) {
     var out: Set(u32) = .{};
     var seen: Set(u32) = .{};
     var todo = List(u32).init(al);

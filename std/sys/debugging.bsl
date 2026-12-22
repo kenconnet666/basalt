@@ -14,7 +14,8 @@ pub fn attached() bool {
     if (builtin.os == .windows) {
         return IsDebuggerPresent() != 0;
     } else if (descriptors.darwin) {
-        if (#size_of(ShortInfo) != 64 or #offset_of(ShortInfo, "flags") != 32) #compile_error("unexpected proc_bsdshortinfo layout");
+        if (#size_of(ShortInfo) != 64 or #offset_of(ShortInfo, "flags") != 32)
+            #compile_error("unexpected proc_bsdshortinfo layout");
         const short_info = 13; // PROC_PIDT_SHORTBSDINFO
         const traced: u32 = 2; // PROC_FLAG_TRACED
         var info: ShortInfo = undefined;

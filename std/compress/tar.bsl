@@ -60,7 +60,8 @@ fn split_name(path: []const u8) ?Split {
     if (path.len <= 100) return .{ .prefix = "", .name = path };
     var i = #min(path.len - 1, 155);
     while (i > 0) : (i -= 1) {
-        if (path[i] == '/' and path.len - i - 1 <= 100 and path.len - i - 1 > 0) return .{ .prefix = path[0..i], .name = path[i + 1 ..] };
+        if (path[i] == '/' and path.len - i - 1 <= 100 and path.len - i - 1 > 0)
+            return .{ .prefix = path[0..i], .name = path[i + 1 ..] };
     }
     return null;
 }
@@ -169,7 +170,12 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
         while (path.len > 0 and path[^1] == '/') path = path[0..^1];
         const mode = try number(h[100..108]);
         const kind: Kind = if (h[156] == '5') .dir else .file;
-        out.push(.{ .path = mem.dupe(a, u8, path), .kind, .data = if (kind == .file) body else "", .executable = kind == .file and mode & 0o111 != 0 });
+        out.push(.{
+            .path = mem.dupe(a, u8, path),
+            .kind,
+            .data = if (kind == .file) body else "",
+            .executable = kind == .file and mode & 0o111 != 0
+        });
     }
     return out.to_owned_slice();
 }
@@ -293,7 +299,8 @@ test "tar：读 Python 的 tarfile 打的包（pax 格式：长路径、目录�
     try #expect(es[0].path == "pkg" and es[0].kind == .dir);
     try #expect(es[1].path == "pkg/package.jsonc" and es[1].data == "{ \"name\": \"pkg\" }\n" and !es[1].executable);
     try #expect(es[2].path == "pkg/run.sh" and es[2].executable);
-    try #expect(es[3].path == "pkg/dir00/dir01/dir02/dir03/dir04/dir05/dir06/dir07/dir08/dir09/dir10/dir11/deep.bsl" and es[3].data == "pub const x = 1;\n");
+    try #expect(es[3].path == "pkg/dir00/dir01/dir02/dir03/dir04/dir05/dir06/dir07/dir08/dir09/dir10/dir11/deep.bsl"
+        and es[3].data == "pub const x = 1;\n");
     try #expect(es[4].path.ends_with("/leaf.txt") and es[4].path.len > 230 and es[4].data == "中文内容");
     try #expect(es[5].path == "pkg/empty.txt" and es[5].data.len == 0);
 }

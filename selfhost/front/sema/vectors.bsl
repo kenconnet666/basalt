@@ -57,7 +57,10 @@ pub fn vector_binary(b: *Body, op: hir.BinOp, x0: *hir.Expr, y0: *hir.Expr, s: a
     const tt = b.tt();
     if (op == .shl or op == .shr or op == .shl_sat) {
         if (!va) {
-            rep(b, "S002", op_span, $"a scalar isn't shifted by a vector; broadcast it first: '#splat({tname(b, y.ty)}, x)'");
+            rep(
+                b, "S002", op_span,
+                $"a scalar isn't shifted by a vector; broadcast it first: '#splat({tname(b, y.ty)}, x)'"
+            );
             return error_expr(b, s);
         }
         const v = x.ty.data.vector;
@@ -68,7 +71,10 @@ pub fn vector_binary(b: *Body, op: hir.BinOp, x0: *hir.Expr, y0: *hir.Expr, s: a
         if (vb) {
             const w = y.ty.data.vector;
             if (w.len != v.len or !w.elem.is_int() or w.elem.data.int.is_signed) {
-                rep(b, "S002", n_span(b, y), $"the shift amount of {tname(b, x.ty)} is an unsigned integer or a {tname(b, tt.vector(at.data.vector.elem, v.len, 0))}, found {tname(b, y.ty)}");
+                rep(
+                    b, "S002", n_span(b, y),
+                    $"the shift amount of {tname(b, x.ty)} is an unsigned integer or a {tname(b, tt.vector(at.data.vector.elem, v.len, 0))}, found {tname(b, y.ty)}"
+                );
                 return error_expr(b, s);
             }
             if (y.ty != at) y = mk_at(b, at, y.span, .{ .cast = .{ .kind = .int_resize, .value = y } });
@@ -104,12 +110,14 @@ fn mat_mul(b: *Body, x: *hir.Expr, y: *hir.Expr, s: ast.Span, op_span: ast.Span)
     const bk: u32 = if (vb.rows > 0) vb.rows else vb.len;
     const bc: u32 = if (vb.rows > 0) cols_of(vb) else 1;
     if (va.elem != vb.elem or ak != bk) {
-        const why = if (va.elem != vb.elem) "the element types differ" else fmt.alloc_print(b.al(), $"{ak} columns against {bk} rows");
+        const why = if (va.elem != vb.elem) "the element types differ"
+            else fmt.alloc_print(b.al(), $"{ak} columns against {bk} rows");
         rep(b, "S002", op_span, $"can't multiply {tname(b, x.ty)} by {tname(b, y.ty)}: {why}");
         return error_expr(b, s);
     }
     const tt = b.tt();
-    const rt = if (va.rows > 0 and vb.rows > 0) tt.vector(va.elem, ar * bc, ar) else tt.vector(va.elem, if (va.rows > 0) ar else bc, 0);
+    const rt = if (va.rows > 0 and vb.rows > 0) tt.vector(va.elem, ar * bc, ar)
+        else tt.vector(va.elem, if (va.rows > 0) ar else bc, 0);
     return intrinsic(b, rt, s, .mat_mul, &.{ x, y });
 }
 
@@ -134,7 +142,8 @@ pub fn vector_compare(b: *Body, c: hir.CmpOp, x0: *hir.Expr, y0: *hir.Expr, s: a
 // as：同样形状的向量之间逐个分量转（规则同标量的 as）；[N]T 和 #Vector(N, T) 互转；分量一样、个数一样的向量和矩阵互转
 pub fn vector_cast(b: *Body, e: *hir.Expr, to: *Type, s: ast.Span) *hir.Expr {
     const from = e.ty;
-    if (array_like(to, from) or array_like(from, to)) return mk(b, to, s, .{ .cast = .{ .kind = .array_vector, .value = e } });
+    if (array_like(to, from) or array_like(from, to))
+        return mk(b, to, s, .{ .cast = .{ .kind = .array_vector, .value = e } });
     if (from.data == .vector and to.data == .vector and from.data.vector.len == to.data.vector.len) {
         const vf = from.data.vector;
         const vt = to.data.vector;
@@ -142,21 +151,30 @@ pub fn vector_cast(b: *Body, e: *hir.Expr, to: *Type, s: ast.Span) *hir.Expr {
         if (vf.rows == vt.rows) {
             const fe = vf.elem;
             const te = vt.elem;
-            if (fe.is_int() and te.is_int()) return mk(b, to, s, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(fe, te) } });
+            if (fe.is_int() and te.is_int())
+                return mk(b, to, s, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(fe, te) } });
             if (fe.is_int() and te.is_float()) return mk(b, to, s, .{ .cast = .{ .kind = .int_to_float, .value = e } });
             if (fe.is_float() and te.is_int()) return mk(b, to, s, .{ .cast = .{ .kind = .float_to_int, .value = e } });
-            if (fe.is_float() and te.is_float()) return mk(b, to, s, .{ .cast = .{ .kind = .float_resize, .value = e } });
-            if (fe.data == .bool_ and te.is_int()) return mk(b, to, s, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
+            if (fe.is_float() and te.is_float())
+                return mk(b, to, s, .{ .cast = .{ .kind = .float_resize, .value = e } });
+            if (fe.data == .bool_ and te.is_int())
+                return mk(b, to, s, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
         }
     }
-    const hint = if (to.data == .vector and from.data != .vector and from.data != .array) fmt.alloc_print(b.al(), $" (broadcast a scalar with '#splat({tname(b, to)}, x)')") else "";
+    const hint = if (to.data == .vector
+        and from.data != .vector
+        and from.data != .array) fmt.alloc_print(b.al(), $" (broadcast a scalar with '#splat({tname(b, to)}, x)')")
+        else "";
     rep(b, "S002", s, $"can't convert {tname(b, from)} to {tname(b, to)}{hint}");
     return error_expr(b, s);
 }
 
 // [N]T 和 #Vector(N, T)：按内存里的样子互转
 fn array_like(a: *Type, v: *Type) bool {
-    return a.data == .array and v.data == .vector and a.data.array.len == v.data.vector.len and a.data.array.elem == v.data.vector.elem;
+    return a.data == .array
+        and v.data == .vector
+        and a.data.array.len == v.data.vector.len
+        and a.data.array.elem == v.data.vector.elem;
 }
 
 // v.x、v.xyz、v.wzyx：分量按 x y z w 编号；一个字母是那个分量（是位置，能赋值），几个字母是 shufflevector 出来的新向量（只读）。
@@ -179,8 +197,19 @@ pub fn swizzle(b: *Body, base: *hir.Expr, vt: *Type, name: []const u8, name_span
         idx[k] = mk(b, u32_t, name_span, .{ .int = i });
     }
     const got = if (idx.len == 1) v.elem else tt.vector(v.elem, name.len as u32, 0);
-    index_builtin(b.x.c, b.at(name_span), fmt.alloc_print(b.al(), $"{if (idx.len == 1) "lane" else "lanes"} {name}: {tname(b, got)} (of {tname(b, vt)})"), .field, .{}); // LSP：着色、悬停（没有声明可跳）
-    if (idx.len == 1) return mk(b, v.elem, span, .{ .index = .{ .base, .index = mk(b, tt.usize_t(), name_span, .{ .int = idx[0].data.int }), .checked = false } });
+    index_builtin(
+        b.x.c,
+        b.at(name_span),
+        fmt.alloc_print(b.al(), $"{if (idx.len == 1) "lane" else "lanes"} {name}: {tname(b, got)} (of {tname(b, vt)})"),
+        .field,
+        .{}
+    ); // LSP：着色、悬停（没有声明可跳）
+    if (idx.len == 1)
+        return mk(b, v.elem, span, .{ .index = .{
+            .base,
+            .index = mk(b, tt.usize_t(), name_span, .{ .int = idx[0].data.int }),
+            .checked = false
+        } });
     const mask = mk(b, tt.array(u32_t, idx.len), name_span, .{ .array_init = idx });
     return intrinsic(b, got, span, .shuffle, &.{ base, mask });
 }
@@ -191,7 +220,8 @@ pub fn vector_index(b: *Body, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) 
     const v = vt.data.vector;
     const want: usize = if (v.rows > 0) 2 else 1;
     if (1 + ix.more.len != want) {
-        const msg = if (v.rows > 0) "a matrix takes a row and a column: 'm[r, c]'" else "a vector takes one index: 'v[i]'";
+        const msg = if (v.rows > 0) "a matrix takes a row and a column: 'm[r, c]'"
+            else "a vector takes one index: 'v[i]'";
         rep(b, "S002", n.span, $"{msg}");
         return error_expr(b, n.span);
     }
@@ -227,7 +257,10 @@ fn lane_index(b: *Body, node: *ast.Node, limit: u32, what: []const u8, vt: *Type
         return i;
     }
     const tt = b.tt();
-    return intrinsic(b, tt.usize_t(), node.span, .bounds, &.{ i, mk(b, tt.usize_t(), node.span, .{ .int = limit as i512 }) });
+    return intrinsic(b, tt.usize_t(), node.span, .bounds, &.{
+        i,
+        mk(b, tt.usize_t(), node.span, .{ .int = limit as i512 })
+    });
 }
 
 // #where (m) { … } else { … }（同 Fortran 的 WHERE）：两个块都跑，块里给向量的赋值只写掩码是 true（else 块里是 false）的分量，
@@ -246,11 +279,17 @@ pub fn where_mask(site: *const Site) *hir.Expr {
     if (is_err(m.ty)) return error_expr(b, s);
     const mt = m.ty;
     if (mt.data != .vector or mt.data.vector.rows > 0 or mt.data.vector.elem.data != .bool_) {
-        rep(b, "S002", args[0].span, $"the mask of '#where' is a bool vector (a comparison of vectors), found {tname(b, mt)}");
+        rep(
+            b, "S002", args[0].span,
+            $"the mask of '#where' is a bool vector (a comparison of vectors), found {tname(b, mt)}"
+        );
         return error_expr(b, s);
     }
     if (b.masks.items.len > 0 and b.masks.items[^1].ty.data.vector.len != mt.data.vector.len) {
-        rep(b, "S002", args[0].span, $"a '#where' inside another works on the same lanes ({b.masks.items[^1].ty.data.vector.len}), found {tname(b, mt)}");
+        rep(
+            b, "S002", args[0].span,
+            $"a '#where' inside another works on the same lanes ({b.masks.items[^1].ty.data.vector.len}), found {tname(b, mt)}"
+        );
         return error_expr(b, s);
     }
     const pre = new_block(b, s);
@@ -259,7 +298,12 @@ pub fn where_mask(site: *const Site) *hir.Expr {
     for blk, k in args[1..], [1..) {
         var mk_e = local_ref(b, cond, s);
         if (k == 2) mk_e = mk(b, mt, s, .{ .unary = .{ .op = .not, .operand = mk_e } });
-        if (b.masks.items.len > 0) mk_e = mk(b, mt, s, .{ .binary = .{ .op = .band, .lhs = mk_e, .rhs = local_ref(b, b.masks.items[^1].local, s) } });
+        if (b.masks.items.len > 0)
+            mk_e = mk(b, mt, s, .{ .binary = .{
+                .op = .band,
+                .lhs = mk_e,
+                .rhs = local_ref(b, b.masks.items[^1].local, s)
+            } });
         const l = hidden_local(b, if (k == 1) "__where_then" else "__where_else", mt, s);
         pre.stmts.push(b.al(), var_stmt(b, s, l, mk_e));
         b.masks.push(b.al(), .{ .local = l, .ty = mt });
@@ -275,11 +319,17 @@ pub fn masked_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr) ?*hi
     const lanes = top.ty.data.vector.len;
     const vt = lhs.ty;
     if (vt.data != .vector or vt.data.vector.rows > 0 or vt.data.vector.len != lanes) {
-        rep(b, "S002", a.lhs.span, $"inside '#where' an assignment goes to a vector of {lanes} lanes, found {tname(b, lhs.ty)}");
+        rep(
+            b, "S002", a.lhs.span,
+            $"inside '#where' an assignment goes to a vector of {lanes} lanes, found {tname(b, lhs.ty)}"
+        );
         return null;
     }
     if (lhs.data != .local and lhs.data != .global and lhs.data != .field) {
-        rep(b, "S002", a.lhs.span, $"inside '#where' assign to a variable or a field (the old value is read back for the lanes that stay)");
+        rep(
+            b, "S002", a.lhs.span,
+            $"inside '#where' assign to a variable or a field (the old value is read back for the lanes that stay)"
+        );
         return null;
     }
     var v: *hir.Expr = undefined;
@@ -306,7 +356,9 @@ pub fn on_bitmask(site: *const Site) *hir.Expr {
     const m = vec_arg(b, name, args[0], 0) ?? return error_expr(b, s);
     const mv = m.ty.data.vector;
     if (mv.elem.data != .bool_) {
-        rep(b, "S002", args[0].span, $"'#bitmask' takes a bool vector (a comparison of vectors), found {tname(b, m.ty)}");
+        rep(
+            b, "S002", args[0].span, $"'#bitmask' takes a bool vector (a comparison of vectors), found {tname(b, m.ty)}"
+        );
         return error_expr(b, s);
     }
     return intrinsic(b, tt.int_t(mv.len, false, false), s, .bitmask, &.{m});
@@ -358,9 +410,15 @@ pub fn on_vec_store(site: *const Site) *hir.Expr {
     var flags: i512 = if (name == "store_aligned") 1 else 0;
     if (args.len == 3 and !is_matrix(vt)) {
         const o = args[2];
-        const ok = o.data == .anon_init and o.data.anon_init.len == 1 and o.data.anon_init[0].name == "nontemporal" and o.data.anon_init[0].value.data == .bool_lit;
+        const ok = o.data == .anon_init
+            and o.data.anon_init.len == 1
+            and o.data.anon_init[0].name == "nontemporal"
+            and o.data.anon_init[0].value.data == .bool_lit;
         if (!ok) {
-            rep(b, "S010", o.span, $"a vector's '#store' option is '.{{ .nontemporal = true }}' (a matrix takes '.{{ .stride = n }}')");
+            rep(
+                b, "S010", o.span,
+                $"a vector's '#store' option is '.{{ .nontemporal = true }}' (a matrix takes '.{{ .stride = n }}')"
+            );
             return error_expr(b, s);
         }
         if (o.data.anon_init[0].value.data.bool_lit) flags |= 2;
@@ -401,7 +459,8 @@ pub fn on_identity(site: *const Site) *hir.Expr {
     for c in [0..cols_of(mv)) {
         for r in [0..mv.rows) {
             const one = r == c;
-            es[c * mv.rows + r] = if (mv.elem.is_int()) mk(b, mv.elem, s, .{ .int = if (one) 1 else 0 }) else mk(b, mv.elem, s, .{ .float = if (one) 1.0 else 0.0 });
+            es[c * mv.rows + r] = if (mv.elem.is_int()) mk(b, mv.elem, s, .{ .int = if (one) 1 else 0 })
+                else mk(b, mv.elem, s, .{ .float = if (one) 1.0 else 0.0 });
         }
     }
     return mk(b, mt, s, .{ .array_init = es });
@@ -466,7 +525,8 @@ fn stride(b: *Body, opt: *ast.Node, vt: *Type, out: *RawList(*hir.Expr)) bool {
     const usage = "a matrix's '#load' / '#store' options are '.{ .stride = n }' (elements from one column to the next, at least the row count)";
     const ok = opt.data == .anon_init and opt.data.anon_init.len == 1 and opt.data.anon_init[0].name == "stride";
     if (!is_matrix(vt) or !ok) {
-        const msg = if (is_matrix(vt)) usage else "only a #Matrix takes '#load' / '#store' options ('.{ .stride = n }')";
+        const msg = if (is_matrix(vt)) usage
+            else "only a #Matrix takes '#load' / '#store' options ('.{ .stride = n }')";
         rep(b, "S010", opt.span, $"{msg}");
         return false;
     }
@@ -495,7 +555,10 @@ pub fn masked_memory(site: *const Site) *hir.Expr {
     const load = name == "masked_load" or name == "gather";
     const scattered = name == "gather" or name == "scatter";
     // masked_load(V, xs, mask[, 补]) / masked_store(ys, v, mask) / gather(V, xs, idx[, mask[, 补]]) / scatter(ys, idx, v[, mask])
-    const hi: usize = if (name == "masked_load") 4 else if (name == "masked_store") 3 else if (name == "gather") 5 else 4;
+    const hi: usize = if (name == "masked_load") 4
+        else if (name == "masked_store") 3
+        else if (name == "gather") 5
+        else 4;
     if (args.len < 3 or args.len > hi) {
         const want = if (hi == 3) "3" else fmt.alloc_print(b.al(), $"3 or {hi}");
         return wrong_count(b, n, name, args.len, want);
@@ -520,13 +583,17 @@ pub fn masked_memory(site: *const Site) *hir.Expr {
         idx = vec_arg(b, name, args[at], 0) ?? return error_expr(b, s);
         const iv = idx.!.ty.data.vector;
         if (!iv.elem.is_int() or iv.len != vt.data.vector.len) {
-            rep(b, "S002", args[at].span, $"the indices of '#{name}' are a #Vector({vt.data.vector.len}, integer), found {tname(b, idx.!.ty)}");
+            rep(
+                b, "S002", args[at].span,
+                $"the indices of '#{name}' are a #Vector({vt.data.vector.len}, integer), found {tname(b, idx.!.ty)}"
+            );
             return error_expr(b, s);
         }
     }
     const mask_at: usize = if (scattered) 3 else 2;
     const mt = tt.vector(tt.bool_t, vt.data.vector.len, 0);
-    const mask = if (mask_at < args.len) expr(b, args[mask_at], mt) else splat_value(b, mk(b, tt.bool_t, s, .{ .bool_ = true }), mt, s);
+    const mask = if (mask_at < args.len) expr(b, args[mask_at], mt)
+        else splat_value(b, mk(b, tt.bool_t, s, .{ .bool_ = true }), mt, s);
     if (is_err(mask.ty)) return error_expr(b, s);
     if (!load) {
         if (scattered) return intrinsic(b, tt.void_t, s, .scatter, &.{ mem_e, idx.!, val.!, mask });
@@ -602,7 +669,10 @@ pub fn select(site: *const Site) *hir.Expr {
     const m = vec_arg(b, "select", args[0], 0) ?? return error_expr(b, s);
     const mv = m.ty.data.vector;
     if (mv.elem.data != .bool_) {
-        rep(b, "S002", args[0].span, $"the mask of '#select' is a bool vector (a comparison of vectors), found {tname(b, m.ty)}");
+        rep(
+            b, "S002", args[0].span,
+            $"the mask of '#select' is a bool vector (a comparison of vectors), found {tname(b, m.ty)}"
+        );
         return error_expr(b, s);
     }
     var x = check(b, args[1], null);

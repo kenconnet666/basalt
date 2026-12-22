@@ -56,7 +56,9 @@ export fn _Unwind_Backtrace(callback: *fn (*Context, ?*anyopaque) i32, data: ?*a
 }
 
 // 从给定的寄存器（崩溃时被打断的那一帧）起往上走：pc 本身是出事的指令，后面的是返回地址
-export fn bs_eh_backtrace(callback: *fn (*Context, ?*anyopaque) i32, data: ?*anyopaque, pc: u64, sp: u64, fp: u64, ra: u64) i32 {
+export fn bs_eh_backtrace(
+    callback: *fn (*Context, ?*anyopaque) i32, data: ?*anyopaque, pc: u64, sp: u64, fp: u64, ra: u64
+) i32 {
     const s = section() ?? return end_of_stack;
     const m = Mem{ .ctx = null, .read = read_self };
     var c = Context{ .regs = .{ .rip = pc, .rsp = sp, .rbp = fp, .lr = ra } };

@@ -11,7 +11,10 @@ pub const docs = [_]Doc{
     .{ .word = "test", .text = "`test \"名字\" { … }`：测试，`basalt test` 跑它（docs/syntax.md 第 17 节）" },
     .{ .word = "bench", .text = "`bench \"名字\" { … }`：基准，`basalt bench` 跑它" },
     .{ .word = "fuzz", .text = "`fuzz \"名字\" |输入| { … }`：模糊测试" },
-    .{ .word = "auto", .text = "`auto import 模块;`：这个文件夹里的每个文件都能直接用它导出的名字（只能写在 index.bsl 里）" },
+    .{
+        .word = "auto",
+        .text = "`auto import 模块;`：这个文件夹里的每个文件都能直接用它导出的名字（只能写在 index.bsl 里）"
+    },
     .{ .word = "noalias", .text = "`noalias p: *T`：这个指针参数在函数里没有别的指针指着同一块（让优化器放心）" },
 };
 

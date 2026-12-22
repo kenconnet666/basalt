@@ -47,8 +47,10 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (argv.len < 2) return usage(argv[0]);
     const what: []const u8 = argv[1];
     // 转储：记号、语法树、诊断、C 头文件翻成的源码、LSP 的索引、LLVM IR
-    if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release") return dump_llvm(a, argv[3], true);
-    if (what == "dump" and argv.len == 5 and argv[2] == "edits") return ide_dump.check_edits(a, argv[3], fmt.parse_int(usize, argv[4], 10) catch return usage(argv[0]));
+    if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release")
+        return dump_llvm(a, argv[3], true);
+    if (what == "dump" and argv.len == 5 and argv[2] == "edits")
+        return ide_dump.check_edits(a, argv[3], fmt.parse_int(usize, argv[4], 10) catch return usage(argv[0]));
     if (what == "dump" and argv.len == 5 and argv[2] == "live") return live.check(a, argv[3], argv[4], 12); // 留着的构建：改一处编一次，核对
     if (what == "dump" and argv.len == 4) {
         const kind = argv[2];
@@ -100,7 +102,10 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     }
     var tools = mcp_server.Tools.init(io.blocking(), a) catch return 1;
     defer tools.deinit();
-    var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{ .name = "basalt (selfhost)", .version = toolchain.version });
+    var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{
+        .name = "basalt (selfhost)",
+        .version = toolchain.version
+    });
     defer srv.deinit();
     srv.instructions = mcp_server.instructions; // 读代码、改代码各按什么顺序用哪些工具（同 gopls 的 MCP）
     srv.run(&tools as mcp.Handler) catch return 1;
@@ -214,7 +219,8 @@ fn env_cmd(a: mem.Allocator) u8 {
     if (debugger.supported) json_field(al, &out, "dap", exe, false);
     const dir = toolchain.install_dir(al);
     if (toolchain.runtime_dir(al, dir, "basalt_rt.h")) |rt| json_field(al, &out, "runtime", rt, false);
-    if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| json_field(al, &out, "lldb_formatters", io.path.join(al, rt, "basalt_lldb.py"), false);
+    if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt|
+        json_field(al, &out, "lldb_formatters", io.path.join(al, rt, "basalt_lldb.py"), false);
     if (toolchain.binary(al, dir, "clang")) |cc| json_field(al, &out, "clang", cc.path, false);
     if (toolchain.lldb(al, dir, false)) |path| json_field(al, &out, "lldb", path, false);
     if (toolchain.lldb(al, dir, true)) |path| json_field(al, &out, "lldb_dap", path, false);
@@ -268,7 +274,8 @@ fn tokens(a: mem.Allocator, path: []const u8) u8 {
     var at = Cursor{ .text };
     for t in toks {
         at.seek(t.begin);
-        if (t.end > t.begin) io.println($"{at.line}:{at.col} {t.kind} {text[t.begin..t.end]}") else io.println($"{at.line}:{at.col} {t.kind}");
+        if (t.end > t.begin) io.println($"{at.line}:{at.col} {t.kind} {text[t.begin..t.end]}")
+        else io.println($"{at.line}:{at.col} {t.kind}");
     }
     var where = Cursor{ .text };
     for d in diags.list.items {

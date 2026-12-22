@@ -121,7 +121,9 @@ pub const FieldVisitor = *fn (Cursor, ?*anyopaque) i32;
 pub const Api = struct {
     create_index: *fn (i32, i32) ?*anyopaque,
     dispose_index: *fn (?*anyopaque) void,
-    parse_translation_unit2_full_argv: *fn (?*anyopaque, ?[*:0]const u8, [*]const [*:0]const u8, i32, ?[*]UnsavedFile, u32, u32, *?*TranslationUnit) i32,
+    parse_translation_unit2_full_argv: *fn (
+        ?*anyopaque, ?[*:0]const u8, [*]const [*:0]const u8, i32, ?[*]UnsavedFile, u32, u32, *?*TranslationUnit
+    ) i32,
     dispose_translation_unit: *fn (?*TranslationUnit) void,
     get_num_diagnostics: *fn (?*TranslationUnit) u32,
     get_diagnostic: *fn (?*TranslationUnit, u32) ?*anyopaque,
@@ -183,26 +185,38 @@ pub const Api = struct {
     get_unqualified_type: *fn (Type) Type,
     hash_cursor: *fn (Cursor) u32,
     equal_cursors: *fn (Cursor, Cursor) u32,
-    get_inclusions: *fn (?*TranslationUnit, *fn (?*anyopaque, ?*SourceLocation, u32, ?*anyopaque) void, ?*anyopaque) void,
+    get_inclusions: *fn (
+        ?*TranslationUnit, *fn (?*anyopaque, ?*SourceLocation, u32, ?*anyopaque) void, ?*anyopaque
+    ) void,
 
     pub fn load(lib: *const sys.Library) !Api {
         return .{
             .create_index = try lib.require(*fn (i32, i32) ?*anyopaque, "clang_createIndex"),
             .dispose_index = try lib.require(*fn (?*anyopaque) void, "clang_disposeIndex"),
-            .parse_translation_unit2_full_argv = try lib.require(*fn (?*anyopaque, ?[*:0]const u8, [*]const [*:0]const u8, i32, ?[*]UnsavedFile, u32, u32, *?*TranslationUnit) i32, "clang_parseTranslationUnit2FullArgv"),
+            .parse_translation_unit2_full_argv = try lib.require(
+                *fn (
+                    ?*anyopaque, ?[*:0]const u8, [*]const [*:0]const u8, i32, ?[*]UnsavedFile, u32, u32,
+                    *?*TranslationUnit
+                ) i32,
+                "clang_parseTranslationUnit2FullArgv"
+            ),
             .dispose_translation_unit = try lib.require(*fn (?*TranslationUnit) void, "clang_disposeTranslationUnit"),
             .get_num_diagnostics = try lib.require(*fn (?*TranslationUnit) u32, "clang_getNumDiagnostics"),
             .get_diagnostic = try lib.require(*fn (?*TranslationUnit, u32) ?*anyopaque, "clang_getDiagnostic"),
             .get_diagnostic_severity = try lib.require(*fn (?*anyopaque) i32, "clang_getDiagnosticSeverity"),
             .format_diagnostic = try lib.require(*fn (?*anyopaque, u32) String, "clang_formatDiagnostic"),
             .dispose_diagnostic = try lib.require(*fn (?*anyopaque) void, "clang_disposeDiagnostic"),
-            .get_translation_unit_cursor = try lib.require(*fn (?*TranslationUnit) Cursor, "clang_getTranslationUnitCursor"),
+            .get_translation_unit_cursor = try lib.require(
+                *fn (?*TranslationUnit) Cursor, "clang_getTranslationUnitCursor"
+            ),
             .visit_children = try lib.require(*fn (Cursor, CursorVisitor, ?*anyopaque) u32, "clang_visitChildren"),
             .get_cursor_spelling = try lib.require(*fn (Cursor) String, "clang_getCursorSpelling"),
             .get_c_string = try lib.require(*fn (String) ?[*:0]const u8, "clang_getCString"),
             .dispose_string = try lib.require(*fn (String) void, "clang_disposeString"),
             .get_cursor_location = try lib.require(*fn (Cursor) SourceLocation, "clang_getCursorLocation"),
-            .get_expansion_location = try lib.require(*fn (SourceLocation, ?*?*anyopaque, ?*u32, ?*u32, ?*u32) void, "clang_getExpansionLocation"),
+            .get_expansion_location = try lib.require(
+                *fn (SourceLocation, ?*?*anyopaque, ?*u32, ?*u32, ?*u32) void, "clang_getExpansionLocation"
+            ),
             .get_file_name = try lib.require(*fn (?*anyopaque) String, "clang_getFileName"),
             .get_cursor_type = try lib.require(*fn (Cursor) Type, "clang_getCursorType"),
             .get_canonical_type = try lib.require(*fn (Type) Type, "clang_getCanonicalType"),
@@ -216,10 +230,14 @@ pub const Api = struct {
             .cursor_get_offset_of_field = try lib.require(*fn (Cursor) i64, "clang_Cursor_getOffsetOfField"),
             .cursor_is_bit_field = try lib.require(*fn (Cursor) u32, "clang_Cursor_isBitField"),
             .get_type_declaration = try lib.require(*fn (Type) Cursor, "clang_getTypeDeclaration"),
-            .get_typedef_decl_underlying_type = try lib.require(*fn (Cursor) Type, "clang_getTypedefDeclUnderlyingType"),
+            .get_typedef_decl_underlying_type = try lib.require(
+                *fn (Cursor) Type, "clang_getTypedefDeclUnderlyingType"
+            ),
             .get_enum_decl_integer_type = try lib.require(*fn (Cursor) Type, "clang_getEnumDeclIntegerType"),
             .get_enum_constant_decl_value = try lib.require(*fn (Cursor) i64, "clang_getEnumConstantDeclValue"),
-            .get_enum_constant_decl_unsigned_value = try lib.require(*fn (Cursor) u64, "clang_getEnumConstantDeclUnsignedValue"),
+            .get_enum_constant_decl_unsigned_value = try lib.require(
+                *fn (Cursor) u64, "clang_getEnumConstantDeclUnsignedValue"
+            ),
             .get_canonical_cursor = try lib.require(*fn (Cursor) Cursor, "clang_getCanonicalCursor"),
             .get_cursor_definition = try lib.require(*fn (Cursor) Cursor, "clang_getCursorDefinition"),
             .cursor_is_null = try lib.require(*fn (Cursor) i32, "clang_Cursor_isNull"),
@@ -251,7 +269,10 @@ pub const Api = struct {
             .get_unqualified_type = try lib.require(*fn (Type) Type, "clang_getUnqualifiedType"),
             .hash_cursor = try lib.require(*fn (Cursor) u32, "clang_hashCursor"),
             .equal_cursors = try lib.require(*fn (Cursor, Cursor) u32, "clang_equalCursors"),
-            .get_inclusions = try lib.require(*fn (?*TranslationUnit, *fn (?*anyopaque, ?*SourceLocation, u32, ?*anyopaque) void, ?*anyopaque) void, "clang_getInclusions"),
+            .get_inclusions = try lib.require(
+                *fn (?*TranslationUnit, *fn (?*anyopaque, ?*SourceLocation, u32, ?*anyopaque) void, ?*anyopaque) void,
+                "clang_getInclusions"
+            ),
         };
     }
 

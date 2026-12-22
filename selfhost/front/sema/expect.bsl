@@ -47,10 +47,23 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
         const notes_blk = new_block(b, s);
         for pt in parts.items {
             const text = mk(b, b.tt().slice(b.tt().u8_t(), true), s, .{ .str = pt.text });
-            notes_blk.stmts.push(b.al(), st(b, s, .{ .expr = call_std(b, "std.diag.runner", "expect_note", &.{}, &.{ text, pt.value }, b.at(s)) }));
+            notes_blk.stmts.push(
+                b.al(),
+                st(b, s, .{ .expr = call_std(
+                    b,
+                    "std.diag.runner",
+                    "expect_note",
+                    &.{},
+                    &.{ text, pt.value },
+                    b.at(s)
+                ) })
+            );
         }
         const failed = mk(b, b.tt().bool_t, s, .{ .unary = .{ .op = .not, .operand = ok } });
-        pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } }));
+        pre.stmts.push(
+            b.al(),
+            st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } })
+        );
     }
     return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
 }
@@ -59,7 +72,14 @@ const Part = struct { text: []const u8, value: *hir.Expr };
 
 // 能在 #expect 的说明里打出来的值（插值认得的标量）
 fn printable(t: *Type) bool {
-    return t.is_int() or t.is_float() or t.is_decimal() or t.is_fixed() or t.data == .bool_ or t.data == .enum_ or t.data == .error_set or types.is_string(t);
+    return t.is_int()
+        or t.is_float()
+        or t.is_decimal()
+        or t.is_fixed()
+        or t.data == .bool_
+        or t.data == .enum_
+        or t.data == .error_set
+        or types.is_string(t);
 }
 
 // e 的子表达式（先下面的、从左往右，同算的先后）里能打出来的、不是常量的，存进隐藏变量、记进 parts；返回换好的 e。
@@ -181,6 +201,12 @@ pub fn expect_error(site: *const Site) *hir.Expr {
     b.x.c.w.note_error(want);
     const w = mk(b, tt.any_error(), args[0].span, .{ .error_const = want });
     const x = mem.create(b.al(), hir.Expect);
-    x.* = .{ .ok = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = got, .rhs = w } }), .kind = .error_union, .lhs = got, .rhs = w, .text = n_text(b, args[0].span.to(args[1].span)) };
+    x.* = .{
+        .ok = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = got, .rhs = w } }),
+        .kind = .error_union,
+        .lhs = got,
+        .rhs = w,
+        .text = n_text(b, args[0].span.to(args[1].span))
+    };
     return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
 }

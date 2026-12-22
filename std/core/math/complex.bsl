@@ -71,7 +71,9 @@ pub const Complex(T: type) = struct {
     pub fn operator-(a: Self, k: T) Self { return .{ .re = a.re - k, .im = a.im }; }
     pub fn operator-(k: T, a: Self) Self { return .{ .re = k - a.re, .im = -a.im }; }
     pub fn operator-(a: Self) Self { return .{ .re = -a.re, .im = -a.im }; }
-    pub fn operator*(a: Self, b: Self) Self { return .{ .re = a.re * b.re - a.im * b.im, .im = a.re * b.im + a.im * b.re }; }
+    pub fn operator*(a: Self, b: Self) Self {
+        return .{ .re = a.re * b.re - a.im * b.im, .im = a.re * b.im + a.im * b.re };
+    }
     pub fn operator*(a: Self, k: T) Self { return .{ .re = a.re * k, .im = a.im * k }; }
     pub fn operator*(k: T, a: Self) Self { return .{ .re = k * a.re, .im = k * a.im }; }
     pub fn operator/(a: Self, k: T) Self { return .{ .re = a.re / k, .im = a.im / k }; }
@@ -111,7 +113,10 @@ test "复数：四则、和实数混算、abs / arg / sqrt / exp、写法" {
     const z = C{ .re = 3, .im = 4 };
     const w = z * z + 1;
     try #expect(w == C{ .re = -6, .im = 24 } and z.abs() == 5 and z.conj() == C{ .re = 3, .im = -4 });
-    try #expect((2 * z) == C{ .re = 6, .im = 8 } and (z - 3) == C{ .re = 0, .im = 4 } and -z == C{ .re = -3, .im = -4 });
+    try #expect((2 * z) == C{ .re = 6, .im = 8 } and (z - 3) == C{ .re = 0, .im = 4 } and -z == C{
+        .re = -3,
+        .im = -4
+    });
     const q = (C{ .re = 1, .im = 2 }) / (C{ .re = 3, .im = 4 }); // (1+2i)/(3+4i) = 0.44+0.08i
     try #expect(#abs(q.re - 0.44) < 1e-15 and #abs(q.im - 0.08) < 1e-15);
     const s = (C{ .re = -4, .im = 0 }).sqrt();

@@ -23,7 +23,11 @@ fn cpuid(leaf: u32, sub: u32, out: *[4]u32) void {
         \\movl %ebx, 4({2})
         \\movl %ecx, 8({2})
         \\movl %edx, 12({2})
-        , .{ .in = .{ .{ "r", leaf }, .{ "r", sub }, .{ "r", out } }, .clobber = .{ "eax", "ebx", "ecx", "edx", "memory" } });
+        ,
+        .{
+            .in = .{ .{ "r", leaf }, .{ "r", sub }, .{ "r", out } },
+            .clobber = .{ "eax", "ebx", "ecx", "edx", "memory" }
+        });
 }
 
 fn set(f: *[4]u32, n: u32) void {
@@ -65,7 +69,8 @@ pub fn detect_cpu() void {
     if (has(ecx1, 30)) set(&f, 56); // rdrnd
     // 系统存不存 AVX、AVX-512 的寄存器（XCR0）
     var xcr0: u32 = 0;
-    if (has(ecx1, 27)) xcr0 = #asm("xgetbv", .{ .out = .{ "={eax}", u32 }, .in = .{.{ "{ecx}", 0 as u32 }}, .clobber = .{"edx"} });
+    if (has(ecx1, 27))
+        xcr0 = #asm("xgetbv", .{ .out = .{ "={eax}", u32 }, .in = .{.{ "{ecx}", 0 as u32 }}, .clobber = .{"edx"} });
     const avx_save = has(ecx1, 27) and (xcr0 & 6) == 6;
     const avx512_save = avx_save and (xcr0 & 0xe0) == 0xe0;
     if (avx_save and has(ecx1, 28)) set(&f, 9); // avx
@@ -147,8 +152,24 @@ pub fn detect_cpu() void {
     }
     // x86-64 的级别（同 compiler-rt：基线是 64 位都有的那几样）
     const v1 = bit(&f, 0) and bit(&f, 1) and bit(&f, 3) and bit(&f, 4);
-    const v2 = v1 and bit(&f, 39) and bit(&f, 43) and bit(&f, 2) and bit(&f, 5) and bit(&f, 7) and bit(&f, 8) and bit(&f, 6);
-    const v3 = v2 and bit(&f, 9) and bit(&f, 10) and bit(&f, 16) and bit(&f, 17) and bit(&f, 41) and bit(&f, 14) and bit(&f, 46) and bit(&f, 47) and bit(&f, 68);
+    const v2 = v1
+        and bit(&f, 39)
+        and bit(&f, 43)
+        and bit(&f, 2)
+        and bit(&f, 5)
+        and bit(&f, 7)
+        and bit(&f, 8)
+        and bit(&f, 6);
+    const v3 = v2
+        and bit(&f, 9)
+        and bit(&f, 10)
+        and bit(&f, 16)
+        and bit(&f, 17)
+        and bit(&f, 41)
+        and bit(&f, 14)
+        and bit(&f, 46)
+        and bit(&f, 47)
+        and bit(&f, 68);
     const v4 = v3 and bit(&f, 21) and bit(&f, 23) and bit(&f, 22) and bit(&f, 20);
     if (v1) set(&f, 81);
     if (v2) set(&f, 82);

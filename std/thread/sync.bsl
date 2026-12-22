@@ -151,7 +151,8 @@ pub const Mutex = struct {
     // 等到 d 还没拿到就放弃
     pub fn lock_timeout(self: *Mutex, d: time.Duration) ?Guard {
         lockhooks.pre_lock(self, lockhooks.try_lock);
-        if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null and !self.lock_slow(deadline_after(d))) {
+        if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null
+                and !self.lock_slow(deadline_after(d))) {
             lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
@@ -164,7 +165,9 @@ pub const Mutex = struct {
     fn lock_slow(self: *Mutex, deadline: ?time.Instant) bool {
         var spins: u32 = 0;
         while (spins < 64) : (spins += 1) {
-            if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) return true;
+            if (#atomic_load(&self.state, .relaxed) == unlocked
+                    and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null)
+                return true;
             #spin_hint();
         }
         while (#atomic_rmw(&self.state, .xchg, contended, .acquire) != unlocked) {
@@ -212,11 +215,15 @@ pub const SpinLock = struct {
     }
 
     pub fn lock(self: *SpinLock) Guard {
-        check_not_mine(&self.owner, "SpinLock.lock: this thread already holds it (locking it again would spin forever)");
+        check_not_mine(
+            &self.owner, "SpinLock.lock: this thread already holds it (locking it again would spin forever)"
+        );
         lockhooks.pre_lock(self, 0);
         var backoff: u32 = 1;
         while (true) {
-            if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) break;
+            if (#atomic_load(&self.state, .relaxed) == unlocked
+                    and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null)
+                break;
             for _ in [0..backoff) { #spin_hint(); }
             if (backoff < 1024) backoff *= 2 else sys.yield_cpu();
         }
@@ -262,7 +269,9 @@ pub const TicketLock = struct {
     }
 
     pub fn lock(self: *TicketLock) Guard {
-        check_not_mine(&self.owner, "TicketLock.lock: this thread already holds it (locking it again would spin forever)");
+        check_not_mine(
+            &self.owner, "TicketLock.lock: this thread already holds it (locking it again would spin forever)"
+        );
         lockhooks.pre_lock(self, 0);
         const my = #atomic_rmw(&self.next, .add, 1, .relaxed);
         var spins: u32 = 0;
@@ -437,7 +446,8 @@ pub const ByteLock = struct {
     // 等到 d 还没拿到就放弃
     pub fn lock_timeout(self: *ByteLock, d: time.Duration) ?Guard {
         lockhooks.pre_lock(self, lockhooks.try_lock);
-        if (#atomic_cmpxchg_weak(&self.state, 0, byte_locked, .acquire, .relaxed) != null and !self.lock_slow(deadline_after(d))) {
+        if (#atomic_cmpxchg_weak(&self.state, 0, byte_locked, .acquire, .relaxed) != null
+                and !self.lock_slow(deadline_after(d))) {
             lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
@@ -458,7 +468,9 @@ pub const ByteLock = struct {
                 #spin_hint();
                 continue;
             }
-            if (s & byte_parked == 0 and #atomic_cmpxchg_weak(&self.state, s, s | byte_parked, .relaxed, .relaxed) != null) continue;
+            if (s & byte_parked == 0
+                    and #atomic_cmpxchg_weak(&self.state, s, s | byte_parked, .relaxed, .relaxed) != null)
+                continue;
             if (!park(u8, &self.state, byte_locked | byte_parked, deadline)) return false;
         }
     }
@@ -590,7 +602,8 @@ pub const QueueLock = struct {
                 if (spins < 128) {
                     spins += 1;
                     #spin_hint();
-                } else if (#atomic_cmpxchg(&n.wait, 1, 2, .acquire, .acquire) == null or #atomic_load(&n.wait, .acquire) == 2) {
+                } else if (#atomic_cmpxchg(&n.wait, 1, 2, .acquire, .acquire) == null
+                        or #atomic_load(&n.wait, .acquire) == 2) {
                     _ = futex_wait(&n.wait, 2, null);
                 }
             }
@@ -697,7 +710,9 @@ pub const RwLockOf(prefer_writers: bool) = struct {
     pub fn try_read(self: *Self) ?ReadGuard {
         lockhooks.pre_lock(self, lockhooks.read | lockhooks.try_lock);
         const s = #atomic_load(&self.state, .relaxed);
-        if (s & writer != 0 or (prefer_writers and #atomic_load(&self.writers_waiting, .relaxed) != 0) or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) {
+        if (s & writer != 0
+                or (prefer_writers and #atomic_load(&self.writers_waiting, .relaxed) != 0)
+                or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) {
             lockhooks.post_lock(self, lockhooks.read | lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
@@ -712,7 +727,9 @@ pub const RwLockOf(prefer_writers: bool) = struct {
 
     // 拿写锁、不要守卫：自己和 unlock_write 配对（C 的钩子用；一般用 write）
     pub fn write_raw(self: *Self) void {
-        check_not_mine(&self.owner, "RwLock.write: this thread already holds the write lock (locking it again would wait forever)");
+        check_not_mine(
+            &self.owner, "RwLock.write: this thread already holds the write lock (locking it again would wait forever)"
+        );
         lockhooks.pre_lock(self, 0);
         _ = #atomic_rmw(&self.writers_waiting, .add, 1, .relaxed);
         while (true) {
@@ -815,7 +832,10 @@ pub const FairRwLock = struct {
     }
 
     pub fn write(self: *FairRwLock) WriteGuard {
-        check_not_mine(&self.owner, "FairRwLock.write: this thread already holds the write lock (locking it again would wait forever)");
+        check_not_mine(
+            &self.owner,
+            "FairRwLock.write: this thread already holds the write lock (locking it again would wait forever)"
+        );
         lockhooks.pre_lock(self, 0);
         self.wait_turn(#atomic_rmw(&self.next, .add, 1, .relaxed));
         while (true) { // 轮到了：等前面进去的读者都出来（号不往下叫，后来的都等着）
@@ -839,7 +859,8 @@ pub const FairRwLock = struct {
     pub fn try_write(self: *FairRwLock) ?WriteGuard {
         lockhooks.pre_lock(self, lockhooks.try_lock);
         const s = #atomic_load(&self.serving, .relaxed);
-        if (#atomic_load(&self.readers, .acquire) != 0 or #atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
+        if (#atomic_load(&self.readers, .acquire) != 0
+                or #atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
             lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }

@@ -58,7 +58,9 @@ export fn pthread_attr_setstacksize(attr: *[7]usize, size: usize) i32 {
 // CLONE_VM | FS | FILES | SIGHAND | THREAD | SYSVSEM | SETTLS | PARENT_SETTID | CHILD_CLEARTID
 const thread_flags: usize = 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000 | 0x80000 | 0x100000 | 0x200000;
 
-export fn pthread_create(out: *usize, attr: ?*const [7]usize, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque) i32 {
+export fn pthread_create(
+    out: *usize, attr: ?*const [7]usize, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque
+) i32 {
     const want = if (attr) |a| (if (a[0] != 0) a[0] else default_stack) else default_stack;
     const stack = align_up(want, 4096);
     const meta = align_up(tls_bytes() + #size_of(Thread) + 16, 4096);
@@ -70,7 +72,9 @@ export fn pthread_create(out: *usize, attr: ?*const [7]usize, start: *fn (?*anyo
     const th = #ptr_from_int(*Thread, align_up(top + tls_bytes(), 16));
     th.* = .{ .start = #int_from_ptr(start), .arg = p(arg), .map_at = at, .map_len = len };
     slot(tp).* = #int_from_ptr(th);
-    const r = clone(thread_flags, top, #int_from_ptr(&th.tid), #int_from_ptr(&th.tid), tp, #int_from_ptr(th), thread_entry());
+    const r = clone(
+        thread_flags, top, #int_from_ptr(&th.tid), #int_from_ptr(&th.tid), tp, #int_from_ptr(th), thread_entry()
+    );
     if (r < 0) {
         unmap(at, len);
         return #trunc(i32, -r);

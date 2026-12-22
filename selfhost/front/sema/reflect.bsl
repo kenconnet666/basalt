@@ -82,13 +82,25 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     switch (t.data) {
         .struct_ => |si| { // 写出来的结构体：字段前面的文档注释（元组、编译器造的没有）
             const declared = !si.structural();
-            for fd in si.fields.items { items.push(field_item(b, sf, fd.name, fd.ty, fd.default, fd.udas, if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s)); }
+            for fd in si.fields.items {
+                items.push(field_item(
+                    b, sf, fd.name, fd.ty, fd.default, fd.udas,
+                    if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s
+                ));
+            }
         },
         .union_ => |ut| {
-            for v in ut.variants.items { items.push(field_item(b, sf, v.name, v.payload, null, v.udas, if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s)); }
+            for v in ut.variants.items {
+                items.push(field_item(
+                    b, sf, v.name, v.payload, null, v.udas,
+                    if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s
+                ));
+            }
         },
         else => {
-            rep(b, "S002", arg, $"#fields takes a struct, a tagged union, an enum or a tuple type, found {tname(b, t)}");
+            rep(
+                b, "S002", arg, $"#fields takes a struct, a tagged union, an enum or a tuple type, found {tname(b, t)}"
+            );
             return error_expr(b, s);
         },
     }
@@ -96,7 +108,10 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     return mk(b, tt.array(sf, n), s, .{ .array_init = items.to_owned_slice() });
 }
 
-fn field_item(b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, udas: []*hir.Expr, doc_str: []const u8, s: ast.Span) *hir.Expr {
+fn field_item(
+    b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, udas: []*hir.Expr, doc_str: []const u8,
+    s: ast.Span
+) *hir.Expr {
     const tt = b.tt();
     const xs = mem.alloc(b.al(), *hir.Expr, 5);
     xs[0] = mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = name });
@@ -199,7 +214,9 @@ pub fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
     return mk(b, tt.array(dt, items.items.len), s, .{ .array_init = items.to_owned_slice() });
 }
 
-fn decl_item(b: *Body, dt: *Type, name: []const u8, kind: u8, is_pub: bool, udas: []*hir.Expr, doc_str: []const u8, s: ast.Span) *hir.Expr {
+fn decl_item(
+    b: *Body, dt: *Type, name: []const u8, kind: u8, is_pub: bool, udas: []*hir.Expr, doc_str: []const u8, s: ast.Span
+) *hir.Expr {
     const tt = b.tt();
     const xs = mem.alloc(b.al(), *hir.Expr, 5);
     xs[0] = str_value(b, name, s);
@@ -256,7 +273,11 @@ pub fn doc_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
         },
         else => {},
     }
-    if (!is_err(e.ty)) rep(b, "S002", at, $"#doc takes a type, a function, or an item of #fields / #decls / #params, found {tname(b, e.ty)}");
+    if (!is_err(e.ty))
+        rep(
+            b, "S002", at,
+            $"#doc takes a type, a function, or an item of #fields / #decls / #params, found {tname(b, e.ty)}"
+        );
     return error_expr(b, s);
 }
 
@@ -309,7 +330,10 @@ pub fn on_elem(site: *const Site) *hir.Expr {
         else => null,
     };
     if (e == null) {
-        rep(b, "S002", s, $"#elem takes a pointer, slice, array, vector, matrix, optional or error union, found {tname(b, t)}");
+        rep(
+            b, "S002", s,
+            $"#elem takes a pointer, slice, array, vector, matrix, optional or error union, found {tname(b, t)}"
+        );
         return error_expr(b, s);
     }
     return type_value(b, e, s);
@@ -406,7 +430,8 @@ pub fn on_attr_set(site: *const Site) *hir.Expr {
         rep(b, "S002", args[0].span, $"#attr_set takes the attribute values as .{{ a, b, … }}");
         return error_expr(b, s);
     }
-    const base = if (args.len == 2) coerce(b, check(b, args[1], tt.int_t(32, false, false)), tt.int_t(32, false, false)) else mk(b, tt.int_t(32, false, false), s, .{ .int = 0 });
+    const base = if (args.len == 2) coerce(b, check(b, args[1], tt.int_t(32, false, false)), tt.int_t(32, false, false))
+        else mk(b, tt.int_t(32, false, false), s, .{ .int = 0 });
     if (is_err(base.ty)) return error_expr(b, s);
     const xs = mem.dupe(b.al(), *hir.Expr, &.{ v, base });
     return mk(b, tt.int_t(32, false, false), s, .{ .intrinsic = .{ .op = .attr_set, .args = xs } });
@@ -423,7 +448,10 @@ pub fn on_make_type(site: *const Site) *hir.Expr {
     const tt = b.tt();
     if (!(name == "Struct" and args.len == 2) and !takes(b, n, name, args.len, 1)) return error_expr(b, s);
     if (!in_type_fn(b)) {
-        rep(b, "S019", s, $"#{name} only works in type functions (functions that return 'type'): the type is named after the function's instance");
+        rep(
+            b, "S019", s,
+            $"#{name} only works in type functions (functions that return 'type'): the type is named after the function's instance"
+        );
         return error_expr(b, s);
     }
     const list = check(b, args[0], null);
@@ -431,14 +459,24 @@ pub fn on_make_type(site: *const Site) *hir.Expr {
     const want = if (name == "Enum") tt.enum_field_t() else tt.struct_field_t();
     var elem: ?*Type = null;
     if (list.ty.data == .slice) elem = list.ty.data.slice.elem;
-    if (list.ty.data == .pointer and !list.ty.data.pointer.many and list.ty.data.pointer.elem.data == .array) elem = list.ty.data.pointer.elem.data.array.elem;
+    if (list.ty.data == .pointer and !list.ty.data.pointer.many and list.ty.data.pointer.elem.data == .array)
+        elem = list.ty.data.pointer.elem.data.array.elem;
     if (elem != want) {
-        rep(b, "S002", args[0].span, $"#{name} takes a slice of {tname(b, want)} (or a pointer to an array of them), found {tname(b, list.ty)}");
+        rep(
+            b, "S002", args[0].span,
+            $"#{name} takes a slice of {tname(b, want)} (or a pointer to an array of them), found {tname(b, list.ty)}"
+        );
         return error_expr(b, s);
     }
     const mt = mem.create(b.al(), hir.MakeType);
     const f = b.func.!;
-    mt.* = .{ .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_, .list, .name = f.symbol, .display = f.display, .name_span = f.decl.name_span };
+    mt.* = .{
+        .make = if (name == "Struct") .struct_ else if (name == "Union") .union_ else .enum_,
+        .list,
+        .name = f.symbol,
+        .display = f.display,
+        .name_span = f.decl.name_span
+    };
     if (args.len == 2) {
         const at = coerce(b, check(b, args[1], tt.int_t(32, false, false)), tt.int_t(32, false, false));
         if (is_err(at.ty)) return error_expr(b, s);
@@ -456,7 +494,10 @@ pub fn on_item(site: *const Site) *hir.Expr {
     if (is_err(e.ty)) return error_expr(b, s);
     const t = if (e.data == .type_value) e.data.type_value else e.ty;
     const item = item_type(b, t, 0) ?? {
-        rep(b, "S002", args[0].span, $"#Item takes a slice, an array, an iterator (next()), a container (iter(), or an 'items' slice) or a type with 'pub const Item', found {tname(b, t)}");
+        rep(
+            b, "S002", args[0].span,
+            $"#Item takes a slice, an array, an iterator (next()), a container (iter(), or an 'items' slice) or a type with 'pub const Item', found {tname(b, t)}"
+        );
         return error_expr(b, s);
     };
     return type_value(b, item, s);
@@ -630,7 +671,9 @@ pub fn on_union_init(site: *const Site) *hir.Expr {
     const args = site.args;
     const s = site.n.span;
     if (args.len != 2 and args.len != 3) {
-        rep(b, "S010", s, $"#union_init takes (T, \"variant\", payload), or (T, \"variant\") for a variant without one");
+        rep(
+            b, "S010", s, $"#union_init takes (T, \"variant\", payload), or (T, \"variant\") for a variant without one"
+        );
         return error_expr(b, s);
     }
     const t = resolve_type(b.ctx(), args[0]);
@@ -672,7 +715,10 @@ pub fn on_offset_of(site: *const Site) *hir.Expr {
     const i = if (t.data == .struct_ and t.data.struct_.backing == null) t.data.struct_.field_index(nm) else null;
     const k = i;
     if (k == null) {
-        rep(b, "S012", s, $"#offset_of takes a struct type and the name of one of its fields ({tname(b, t)} has no field '{nm}')");
+        rep(
+            b, "S012", s,
+            $"#offset_of takes a struct type and the name of one of its fields ({tname(b, t)} has no field '{nm}')"
+        );
         return error_expr(b, s);
     }
     return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(&b.tt().layout, t.data.struct_, k) as i512 });
@@ -696,7 +742,8 @@ fn item_type(b: *Body, t: *Type, depth: u32) ?*Type {
     }
     if (method_of(w, t, "next")) |f| {
         const sig = f.ty ?? return null;
-        if (sig.data == .function and sig.data.function.ret.data == .optional) return sig.data.function.ret.data.optional;
+        if (sig.data == .function and sig.data.function.ret.data == .optional)
+            return sig.data.function.ret.data.optional;
         return null;
     }
     if (method_of(w, t, "iter")) |f| {

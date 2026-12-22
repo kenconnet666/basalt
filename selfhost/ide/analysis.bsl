@@ -95,8 +95,10 @@ pub const Session = struct {
     fn same_as_before(self: *Session, key: []const u8, text: ?[]const u8) bool {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
-        const before: []const u8 = if (self.overlay.get(key)) |cur| cur else (io.read_file(io.blocking(), arena.allocator(), key) catch return false);
-        const after: []const u8 = if (text) |t| t else (io.read_file(io.blocking(), arena.allocator(), key) catch return false);
+        const before: []const u8 = if (self.overlay.get(key)) |cur| cur
+            else (io.read_file(io.blocking(), arena.allocator(), key) catch return false);
+        const after: []const u8 = if (text) |t| t
+            else (io.read_file(io.blocking(), arena.allocator(), key) catch return false);
         return before == after;
     }
 
@@ -123,7 +125,12 @@ pub const Session = struct {
     // 一次分析要的东西：入口、这一刻没存盘的文字（拷一份）和代数。拿着会话的锁调 begin、放了锁再 job.run：
     // 查的时候不占着会话，几份分析能同时查（同 gopls 每次编辑的 Snapshot、typescript-go 的 overlay 快照）
     pub fn begin(self: *Session, path: []const u8) Job {
-        var job = Job{ .a = self.a, .path = mem.dupe(self.a, u8, path), .generation = self.generation, .parses = self.parses };
+        var job = Job{
+            .a = self.a,
+            .path = mem.dupe(self.a, u8, path),
+            .generation = self.generation,
+            .parses = self.parses
+        };
         var it = self.overlay.iter();
         while (it.next()) |e| (job.overlay.put(self.a, mem.dupe(self.a, u8, e.key), mem.dupe(self.a, u8, e.value)));
         return job;
@@ -187,9 +194,20 @@ pub const Analysis = struct {
     stamps: load.Stamps = .{}, // 读过的文件那时的样子（refresh；要跟磁盘的才记）
     cancelled: bool = false, // 查到一半被取消了（Job.cancel）：结果不全，别装、别用
 
-    fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe, parses: ?*load.SharedParses, cancel: ?*const bool) *Analysis {
+    fn run(
+        gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe,
+        parses: ?*load.SharedParses, cancel: ?*const bool
+    ) *Analysis {
         const self = mem.create(gpa, Analysis);
-        self.* = .{ .gpa, .arena = mem.Arena.init(gpa), .prog = load.Program.init(gpa), .tt = undefined, .w = undefined, .index = undefined, .path = "" };
+        self.* = .{
+            .gpa,
+            .arena = mem.Arena.init(gpa),
+            .prog = load.Program.init(gpa),
+            .tt = undefined,
+            .w = undefined,
+            .index = undefined,
+            .path = ""
+        };
         const al = self.arena.allocator();
         self.tt = types.TypeTable.init(al);
         self.index = .{ .a = al, .heap = gpa };
@@ -207,7 +225,12 @@ pub const Analysis = struct {
         p.shared = parses;
         p.c_headers = self.reader.headers();
         p.fetcher = packages.fetcher();
-        self.w = .{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe, .target, .cancel } };
+        self.w = .{
+            .a = al,
+            .prog = p,
+            .types = &self.tt,
+            .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe, .target, .cancel }
+        };
         self.loaded = p.load(self.path); // 装模块记着入口的写法（disk）：给它分析自己的那份
         p.overlay = null; // overlay 归 Session：之后不再读
         if (self.loaded) {
@@ -267,7 +290,11 @@ pub const Analysis = struct {
         if (!self.loaded or self.cancelled) return false;
         var tmp = mem.Arena.init(self.gpa);
         defer tmp.deinit();
-        return self.stamps.follow(tmp.allocator(), &self.prog, |unit, text| => self.edit(self.prog.disk.items[unit as usize], text, null));
+        return self.stamps.follow(
+            tmp.allocator(),
+            &self.prog,
+            |unit, text| => self.edit(self.prog.disk.items[unit as usize], text, null)
+        );
     }
 
     // 同一代里打开 path 时能不能直接用这份：path 在这份分析里、是打开的包的（不是依赖包）、按同一个目标查的
@@ -368,7 +395,13 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]File
     for d in an.prog.diags.items {
         const unit = unit_by_display(an, d.file);
         if (unit != null) {
-            files.items[unit].items.push(a, .{ .range = an.range(.{ .unit = unit, .begin = d.begin, .end = d.end }, enc), .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
+            files.items[unit].items.push(a, .{
+                .range = an.range(.{ .unit = unit, .begin = d.begin, .end = d.end }, enc),
+                .severity = .error_,
+                .code = .{ .string = d.code },
+                .source = "basalt",
+                .message = .{ .string = d.message }
+            });
         } else { // 不是模块的文件（package.jsonc）：从磁盘读来换算位置
             const text = io.read_file(io.blocking(), a, d.file) catch "";
             const t = Text.init(a, text);
@@ -381,7 +414,13 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]File
                 files.push(.{ .path = d.file });
                 i = files.items.len - 1;
             }
-            files.items[i].items.push(a, .{ .range = .{ .start = t.position_of(d.begin, enc), .end = t.position_of(d.end, enc) }, .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
+            files.items[i].items.push(a, .{
+                .range = .{ .start = t.position_of(d.begin, enc), .end = t.position_of(d.end, enc) },
+                .severity = .error_,
+                .code = .{ .string = d.code },
+                .source = "basalt",
+                .message = .{ .string = d.message }
+            });
         }
     }
     for *d in an.w.diags.items {
@@ -428,7 +467,16 @@ fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
 pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding, cancel: *const bool) []FileDiagnostics {
     const tmp = process.temp_dir(a) catch "/tmp";
     const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
-    const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .jobs = 1, .cancel, .out_dir = io.path.join(a, tmp, "basalt-lsp") });
+    const r = build.build(gpa, path, .{
+        .release = true,
+        .tests = true,
+        .compile_only = true,
+        .remarks = true,
+        .quiet = true,
+        .jobs = 1,
+        .cancel,
+        .out_dir = io.path.join(a, tmp, "basalt-lsp")
+    });
     defer build.free_result(gpa, r);
     if (!r.ok) return &.{};
     var files: RawList(FileDiagnostics) = .{};
@@ -455,7 +503,13 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding, can
             while (off < t.bytes.len and (t.bytes[off] & 0xC0) == 0x80) off += 1;
         }
         const pos = t.position_of(off, enc);
-        files.items[i].items.push(a, .{ .range = .{ .start = pos, .end = pos }, .severity = .hint, .source = "basalt optimizer", .code = .{ .string = mem.dupe(a, u8, x.pass) }, .message = .{ .string = mem.dupe(a, u8, x.message) } });
+        files.items[i].items.push(a, .{
+            .range = .{ .start = pos, .end = pos },
+            .severity = .hint,
+            .source = "basalt optimizer",
+            .code = .{ .string = mem.dupe(a, u8, x.pass) },
+            .message = .{ .string = mem.dupe(a, u8, x.message) }
+        });
     }
     return files.to_owned_slice(a);
 }
@@ -505,7 +559,9 @@ test "共用的语法树查完一个字不变：链式查询改写在自己拷�
     const text = #embed_file("../../tests/cases/run/query_sql_source.bsl");
     try io.write_file(io.blocking(), path, text);
     try io.blocking().make_path(tmp.file(a, "_modules")); // 它 import 旁边的文件
-    try io.write_file(io.blocking(), tmp.file(a, "_modules/sql_fns.bsl"), #embed_file("../../tests/cases/run/_modules/sql_fns.bsl"));
+    try io.write_file(
+        io.blocking(), tmp.file(a, "_modules/sql_fns.bsl"), #embed_file("../../tests/cases/run/_modules/sql_fns.bsl")
+    );
     var s = Session.init(ga);
     s.share_parses();
     defer s.deinit();

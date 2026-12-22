@@ -62,22 +62,40 @@ const sht_gnu_versym: u32 = 0x6fffffff;
 // ------------------------------------------------------------ 读共享库
 
 // 读进来的共享库、合成的 _start（libc_start：入口交给 __libc_start_main）
-pub fn start(l: *Linker, libs: []const []const u8, datas: []const []const u8, interp: []const u8, libc_start: bool) !*Dyn {
+pub fn start(
+    l: *Linker, libs: []const []const u8, datas: []const []const u8, interp: []const u8, libc_start: bool
+) !*Dyn {
     const al = l.arena.allocator();
     const d = mem.create(al, Dyn);
-    d.* = .{ .interp, .dsos = l.arena.list(Dso), .imports = l.arena.list(Import), .by_name = l.arena.map([]const u8, u32), .dynstr = l.arena.list(u8), .needed = l.arena.list(u32), .versions = l.arena.list(Version) };
+    d.* = .{
+        .interp,
+        .dsos = l.arena.list(Dso),
+        .imports = l.arena.list(Import),
+        .by_name = l.arena.map([]const u8, u32),
+        .dynstr = l.arena.list(u8),
+        .needed = l.arena.list(u32),
+        .versions = l.arena.list(Version)
+    };
     for path, i in libs, [0..) { d.dsos.push(try read_dso(l, al, path, datas[i])); }
     if (libc_start) l.objs.push(start_obj(al));
     return d;
 }
 
 fn read_dso(l: *Linker, al: mem.Allocator, path: []const u8, data: []const u8) !Dso {
-    if (data.len < 64 or data[0] != 0x7f or data[1] != 'E' or data[2] != 'L' or data[3] != 'F' or data[4] != 2 or data[5] != 1)
+    if (data.len < 64
+            or data[0] != 0x7f
+            or data[1] != 'E'
+            or data[2] != 'L'
+            or data[3] != 'F'
+            or data[4] != 2
+            or data[5] != 1)
         return l.unsupported(fmt.alloc_print(al, $"{path}: not a 64-bit ELF file"));
-    if (mem.read(u16, data.ptr + 16, .little) != 3 or mem.read(u16, data.ptr + 18, .little) != 62) return l.unsupported(fmt.alloc_print(al, $"{path}: not an x86_64 shared object"));
+    if (mem.read(u16, data.ptr + 16, .little) != 3 or mem.read(u16, data.ptr + 18, .little) != 62)
+        return l.unsupported(fmt.alloc_print(al, $"{path}: not an x86_64 shared object"));
     const shoff = mem.read(u64, data.ptr + 0x28, .little) as usize;
     const shnum = mem.read(u16, data.ptr + 0x3c, .little) as usize;
-    if (shnum == 0 or shoff + shnum * 64 > data.len) return l.unsupported(fmt.alloc_print(al, $"{path}: no section table"));
+    if (shnum == 0 or shoff + shnum * 64 > data.len)
+        return l.unsupported(fmt.alloc_print(al, $"{path}: no section table"));
     var dynsym: ?usize = null;
     var versym: ?usize = null;
     var verdef: ?usize = null;
@@ -103,7 +121,8 @@ fn read_dso(l: *Linker, al: mem.Allocator, path: []const u8, data: []const u8) !
             const flags = mem.read(u16, v.ptr + at + 2, .little);
             const ndx = mem.read(u16, v.ptr + at + 4, .little);
             const aux = mem.read(u32, v.ptr + at + 12, .little) as usize;
-            if (flags & 1 == 0 and at + aux + 8 <= v.len) vnames.put(ndx, mem.cstr_at(strs, mem.read(u32, v.ptr + at + aux, .little) as usize));
+            if (flags & 1 == 0 and at + aux + 8 <= v.len)
+                vnames.put(ndx, mem.cstr_at(strs, mem.read(u32, v.ptr + at + aux, .little) as usize));
             const next = mem.read(u32, v.ptr + at + 16, .little) as usize;
             if (next == 0) break;
             at += next;
@@ -135,7 +154,13 @@ fn read_dso(l: *Linker, al: mem.Allocator, path: []const u8, data: []const u8) !
             if (vnames.get(v & 0x7fff)) |name| version = name;
         }
         const name = mem.cstr_at(strs, mem.read(u32, p, .little) as usize);
-        if (!exports.contains(name)) exports.put(name, .{ .kind, .size = mem.read(u64, p + 16, .little), .version, .value = mem.read(u64, p + 8, .little) });
+        if (!exports.contains(name))
+            exports.put(name, .{
+                .kind,
+                .size = mem.read(u64, p + 16, .little),
+                .version,
+                .value = mem.read(u64, p + 8, .little)
+            });
     }
     return .{ .path, .soname, .exports };
 }
@@ -184,8 +209,23 @@ fn start_obj(al: mem.Allocator) Obj {
     mem.set(handle, 0);
     const secs = mem.alloc(al, Sec, 3);
     secs[0] = .{ .name = "", .kind = 0, .flags = 0, .alignment = 1, .data = "", .size = 0 };
-    secs[1] = .{ .name = ".text", .kind = sht_progbits, .flags = shf_alloc | shf_exec, .alignment = 16, .data = mem.dupe(al, u8, &code), .size = code.len, .rela = mem.dupe(al, u8, r) };
-    secs[2] = .{ .name = ".data", .kind = sht_progbits, .flags = shf_alloc | shf_write, .alignment = 8, .data = handle, .size = 8 };
+    secs[1] = .{
+        .name = ".text",
+        .kind = sht_progbits,
+        .flags = shf_alloc | shf_exec,
+        .alignment = 16,
+        .data = mem.dupe(al, u8, &code),
+        .size = code.len,
+        .rela = mem.dupe(al, u8, r)
+    };
+    secs[2] = .{
+        .name = ".data",
+        .kind = sht_progbits,
+        .flags = shf_alloc | shf_write,
+        .alignment = 8,
+        .data = handle,
+        .size = 8
+    };
     const syms = mem.alloc(al, Sym, 5);
     syms[0] = .{ .name = "", .value = 0, .size = 0, .shndx = 0, .bind = 0, .kind = 0 };
     syms[1] = .{ .name = "_start", .value = 0, .size = code.len, .shndx = 1, .bind = 1, .kind = stt_func };
@@ -213,7 +253,10 @@ pub fn resolve(l: *Linker, d: *Dyn) !void {
                 if (sym.bind == stb_local or sym.shndx != shn_undef or l.globals.contains(sym.name)) continue;
                 const ii = d.by_name.get(sym.name) ?? add_import(l, d, sym.name) ?? continue;
                 const imp = &d.imports.items()[ii];
-                if (imp.kind == stt_tls) return l.unsupported(fmt.alloc_print(al, $"thread-local {sym.name} from {d.dsos.items()[imp.dso].path}"));
+                if (imp.kind == stt_tls)
+                    return l.unsupported(fmt.alloc_print(
+                        al, $"thread-local {sym.name} from {d.dsos.items()[imp.dso].path}"
+                    ));
                 switch (t) {
                     9, 41, 42 => {}, // GOTPCREL 这几种：GOT 的格（collect_got 给），GLOB_DAT 填
                     1, 2, 4, 10, 11, 24 => {
@@ -228,7 +271,9 @@ pub fn resolve(l: *Linker, d: *Dyn) !void {
                             }
                         }
                     },
-                    else => return l.unsupported(fmt.alloc_print(al, $"{o.path}: relocation type {t} against {sym.name} from a shared library")),
+                    else => return l.unsupported(fmt.alloc_print(
+                        al, $"{o.path}: relocation type {t} against {sym.name} from a shared library"
+                    )),
                 }
             }
         }
@@ -264,7 +309,15 @@ fn copy_aliases(l: *Linker, d: *Dyn) void {
                 continue;
             }
             d.by_name.put(name, d.imports.len() as u32);
-            d.imports.push(.{ .name, .dso = imp.dso, .kind = stt_object, .size = e.size, .version = e.version, .copy = true, .alias_of = i as u32 });
+            d.imports.push(.{
+                .name,
+                .dso = imp.dso,
+                .kind = stt_object,
+                .size = e.size,
+                .version = e.version,
+                .copy = true,
+                .alias_of = i as u32
+            });
         }
     }
 }
@@ -273,7 +326,13 @@ fn add_import(l: *Linker, d: *Dyn, name: []const u8) ?u32 {
     for dso, di in d.dsos.items(), [0..) {
         const e = dso.exports.get(name) ?? continue;
         const i = d.imports.len() as u32;
-        d.imports.push(.{ .name, .dso = di as u32, .kind = if (e.kind == stt_gnu_ifunc) stt_func else e.kind, .size = e.size, .version = e.version });
+        d.imports.push(.{
+            .name,
+            .dso = di as u32,
+            .kind = if (e.kind == stt_gnu_ifunc) stt_func else e.kind,
+            .size = e.size,
+            .version = e.version
+        });
         d.by_name.put(name, i);
         return i;
     }

@@ -95,7 +95,8 @@ pub const Pre = struct {
                 if (c.done or !c.outer) {
                     c.taking = false;
                 } else {
-                    c.taking = if (d == "elif") try self.condition(rest) else (rest.len != 0 and try self.is_defined(rest[0].text) == (d == "elifdef"));
+                    c.taking = if (d == "elif") try self.condition(rest)
+                        else (rest.len != 0 and try self.is_defined(rest[0].text) == (d == "elifdef"));
                     c.done = c.taking;
                 }
                 continue;
@@ -175,12 +176,17 @@ pub const Pre = struct {
         var body = rest[1..];
         var m = Macro{ .name, .body = &.{}, .file = fi, .pos = self.out.len() };
         // 函数式：名字后面紧跟着 (（lex 在词里记不了空白：按源码里的位置判断）
-        if (body.len != 0 and body[0].kind == .punct and body[0].text == "(" and body[0].text.ptr == name.ptr + name.len) {
+        if (body.len != 0
+                and body[0].kind == .punct
+                and body[0].text == "("
+                and body[0].text.ptr == name.ptr + name.len) {
             var params = self.arena.list([]const u8);
             var i: usize = 1;
             while (i < body.len and !(body[i].kind == .punct and body[i].text == ")")) : (i += 1) {
                 const t = body[i];
-                if (t.kind == .ident) params.push(t.text) else if (t.text == "...") m.variadic = true else if (t.text != ",") return error.unsupported;
+                if (t.kind == .ident) params.push(t.text)
+                else if (t.text == "...") m.variadic = true
+                else if (t.text != ",") return error.unsupported;
             }
             if (i >= body.len) return error.unsupported;
             m.params = params.items();
@@ -278,7 +284,8 @@ pub const Pre = struct {
                 if (j >= toks.len) return error.unsupported; // 调用跨过了这段正文
                 if (j > i + 1 or params.len != 0) args.push(toks[start..j]);
                 i = j + 1;
-                if (args.len() != params.len + (if (m.variadic) 1 else 0) and !(params.len == 0 and m.variadic)) return error.unsupported;
+                if (args.len() != params.len + (if (m.variadic) 1 else 0) and !(params.len == 0 and m.variadic))
+                    return error.unsupported;
                 // 实参先展开，再代进宏体
                 var sub = self.arena.list(Tok);
                 for b in body {
@@ -318,8 +325,10 @@ fn unknown_internal(name: []const u8) bool {
 
 // predefine 按目标定义或者不定义的系统、架构的宏
 const modelled = [_][]const u8{
-    "_WIN32", "_WIN64", "__MINGW32__", "__MINGW64__", "__linux__", "__linux", "__gnu_linux__", "__unix__", "__unix", "__APPLE__", "__MACH__",
-    "__ELF__", "__LP64__", "_LP64", "__x86_64__", "__x86_64", "__amd64__", "__amd64", "__aarch64__", "__ARM_64BIT_STATE", "__arm64__", "__arm64", "__riscv",
+    "_WIN32", "_WIN64", "__MINGW32__", "__MINGW64__", "__linux__", "__linux", "__gnu_linux__", "__unix__", "__unix",
+    "__APPLE__", "__MACH__",
+    "__ELF__", "__LP64__", "_LP64", "__x86_64__", "__x86_64", "__amd64__", "__amd64", "__aarch64__",
+    "__ARM_64BIT_STATE", "__arm64__", "__arm64", "__riscv",
     "__loongarch__", "__loongarch64",
 };
 
@@ -350,7 +359,8 @@ fn predefine(p: *Pre, triple: []const u8) !void {
         src.append_slice("#define _WIN32 1\n#define _WIN64 1\n#define __MINGW32__ 1\n#define __MINGW64__ 1\n#define __SIZEOF_LONG__ 4\n");
     } else {
         src.append_slice("#define __LP64__ 1\n#define _LP64 1\n#define __SIZEOF_LONG__ 8\n#define __unix__ 1\n#define __unix 1\n");
-        if (linux) src.append_slice("#define __linux__ 1\n#define __linux 1\n#define __gnu_linux__ 1\n#define __ELF__ 1\n");
+        if (linux)
+            src.append_slice("#define __linux__ 1\n#define __linux 1\n#define __gnu_linux__ 1\n#define __ELF__ 1\n");
         if (apple) src.append_slice("#define __APPLE__ 1\n#define __MACH__ 1\n");
         if (!linux and !apple) return error.unsupported;
     }
@@ -366,8 +376,10 @@ pub fn run(arena: *mem.Arena, o: Options) !*Pre {
     const al = arena.allocator();
     const p = mem.create(al, Pre);
     p.* = .{
-        .arena = arena, .files = arena.list([]const u8), .module = arena.list(bool), .macros = arena.map([]const u8, Macro), .order = arena.list([]const u8),
-        .out = arena.list(Tok), .once = arena.map([]const u8, bool), .include_dirs = arena.list([]const u8), .builtin_headers = arena.list([]const u8),
+        .arena = arena, .files = arena.list([]const u8), .module = arena.list(bool),
+        .macros = arena.map([]const u8, Macro), .order = arena.list([]const u8),
+        .out = arena.list(Tok), .once = arena.map([]const u8, bool), .include_dirs = arena.list([]const u8),
+        .builtin_headers = arena.list([]const u8),
     };
     _ = p.file_index("<built-in>", false); // 第 0 个：预定义的、命令行的宏
     try predefine(p, o.triple);
@@ -446,7 +458,11 @@ fn lex(arena: *mem.Arena, src: []const u8, file: u32) !ArenaList([]const Tok) {
             if (i < src.len and (src[i] == '"' or src[i] == '\'')) {
                 if (src[start..i] != "u8") return error.unsupported;
                 i = try quoted(src, i);
-                line.push(.{ .kind = if (src[i - 1] == '"') .string else .character, .text = src[start..i], .file = file });
+                line.push(.{
+                    .kind = if (src[i - 1] == '"') .string else .character,
+                    .text = src[start..i],
+                    .file = file
+                });
                 continue;
             }
             line.push(.{ .kind = .ident, .text = src[start..i], .file = file });
@@ -457,7 +473,8 @@ fn lex(arena: *mem.Arena, src: []const u8, file: u32) !ArenaList([]const Tok) {
             i += 1;
             while (i < src.len) {
                 const c = src[i];
-                if ((c == '+' or c == '-') and (src[i - 1] == 'e' or src[i - 1] == 'E' or src[i - 1] == 'p' or src[i - 1] == 'P')) {
+                if ((c == '+' or c == '-')
+                        and (src[i - 1] == 'e' or src[i - 1] == 'E' or src[i - 1] == 'p' or src[i - 1] == 'P')) {
                     i += 1;
                     continue;
                 }
@@ -487,7 +504,10 @@ fn lex(arena: *mem.Arena, src: []const u8, file: u32) !ArenaList([]const Tok) {
     return lines;
 }
 
-const puncts = [_][]const u8{ "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=", "%=", "+=", "-=", "&=", "^=", "|=", "##", "::" };
+const puncts = [_][]const u8{
+    "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=", "%=", "+=", "-=",
+    "&=", "^=", "|=", "##", "::"
+};
 
 fn quoted(src: []const u8, at: usize) !usize {
     const q = src[at];
@@ -574,9 +594,21 @@ const Prec = struct { op: []const u8, prec: u8 };
 
 pub fn binary_prec(op: []const u8) u8 {
     const table = [_]Prec{
-        .{ .op = "||", .prec = 1 }, .{ .op = "&&", .prec = 2 }, .{ .op = "|", .prec = 3 }, .{ .op = "^", .prec = 4 }, .{ .op = "&", .prec = 5 },
-        .{ .op = "==", .prec = 6 }, .{ .op = "!=", .prec = 6 }, .{ .op = "<", .prec = 7 }, .{ .op = ">", .prec = 7 }, .{ .op = "<=", .prec = 7 },
-        .{ .op = ">=", .prec = 7 }, .{ .op = "<<", .prec = 8 }, .{ .op = ">>", .prec = 8 }, .{ .op = "+", .prec = 9 }, .{ .op = "-", .prec = 9 },
+        .{ .op = "||", .prec = 1 },
+        .{ .op = "&&", .prec = 2 },
+        .{ .op = "|", .prec = 3 },
+        .{ .op = "^", .prec = 4 },
+        .{ .op = "&", .prec = 5 },
+        .{ .op = "==", .prec = 6 },
+        .{ .op = "!=", .prec = 6 },
+        .{ .op = "<", .prec = 7 },
+        .{ .op = ">", .prec = 7 },
+        .{ .op = "<=", .prec = 7 },
+        .{ .op = ">=", .prec = 7 },
+        .{ .op = "<<", .prec = 8 },
+        .{ .op = ">>", .prec = 8 },
+        .{ .op = "+", .prec = 9 },
+        .{ .op = "-", .prec = 9 },
         .{ .op = "*", .prec = 10 }, .{ .op = "/", .prec = 10 }, .{ .op = "%", .prec = 10 },
     };
     for x in table {
@@ -640,7 +672,10 @@ pub fn parse_int(text: []const u8) ?IntLit {
     var v: u64 = 0;
     for c in s {
         if (c == '\'') continue;
-        const d: u64 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'f') c - 'a' + 10 else if (c >= 'A' and c <= 'F') c - 'A' + 10 else return null;
+        const d: u64 = if (c >= '0' and c <= '9') c - '0'
+            else if (c >= 'a' and c <= 'f') c - 'a' + 10
+            else if (c >= 'A' and c <= 'F') c - 'A' + 10
+            else return null;
         if (d >= base) return null;
         v = #checked_add(#checked_mul(v, base) ?? return null, d) ?? return null;
     }
@@ -656,14 +691,28 @@ pub fn char_value(text: []const u8) ?i64 {
     const e = body[1];
     if (body.len == 2) {
         return switch (e) {
-            'n' => 10, 't' => 9, 'r' => 13, '0' => 0, '\\' => 92, '\'' => 39, '"' => 34, 'a' => 7, 'b' => 8, 'f' => 12, 'v' => 11, '?' => 63,
+            'n' => 10,
+            't' => 9,
+            'r' => 13,
+            '0' => 0,
+            '\\' => 92,
+            '\'' => 39,
+            '"' => 34,
+            'a' => 7,
+            'b' => 8,
+            'f' => 12,
+            'v' => 11,
+            '?' => 63,
             else => null,
         };
     }
     if (e == 'x') {
         var v: i64 = 0;
         for c in body[2..] {
-            const d: i64 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'f') c - 'a' + 10 else if (c >= 'A' and c <= 'F') c - 'A' + 10 else return null;
+            const d: i64 = if (c >= '0' and c <= '9') c - '0'
+                else if (c >= 'a' and c <= 'f') c - 'a' + 10
+                else if (c >= 'A' and c <= 'F') c - 'A' + 10
+                else return null;
             v = v * 16 + d;
         }
         return if (v > 127) null else v; // 大于 127 的按 char 有没有符号不一样（aarch64 的 Linux 上没有）：不认

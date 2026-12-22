@@ -84,7 +84,10 @@ pub fn scalar_query(c: ast.Call) ?*ast.Node {
 fn rel_stand_in(cx: *Cx, src: *ast.Node, at: ast.Span) ?*ast.Node {
     if (src.data != .field or src.data.field.base.data != .ident) return null;
     const os = src_of(cx, src.data.field.base.data.ident) ?? {
-        rep(cx.b, "S002", at, $"a scalar subquery in select reads a relation of the selected entity: {cx.vars.items[0]}.posts.select(|p| => …).first()");
+        rep(
+            cx.b, "S002", at,
+            $"a scalar subquery in select reads a relation of the selected entity: {cx.vars.items[0]}.posts.select(|p| => …).first()"
+        );
         cx.failed = true;
         return null;
     };
@@ -100,7 +103,10 @@ pub fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
     const from = if (cx.free_source(src) != null) src else rel_stand_in(cx, src, qn.span) ?? return null;
     const cap = mem.create(cx.al(), ast.Capture);
     cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
-    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = select_stand_in(cx, sel) } });
+    const lam = cx.mk(.{ .lambda = .{
+        .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}),
+        .body = select_stand_in(cx, sel)
+    } });
     return cx.call(cx.field(from, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
@@ -133,7 +139,9 @@ pub fn math_func(name: []const u8, n: usize) ?[]const u8 {
     if (n != 1) return null;
     if (name == "log") return "ln";
     if (name == "trunc") return "trunc_num";
-    const ones = [_][]const u8{ "sqrt", "floor", "ceil", "round", "exp", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan" };
+    const ones = [_][]const u8{
+        "sqrt", "floor", "ceil", "round", "exp", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan"
+    };
     for o in ones {
         if (o == name) return o;
     }
@@ -172,7 +180,9 @@ pub fn is_rel_agg(c: ast.Call) bool {
 
 // 收一个 lambda、给一个值的聚合：分组的、关系上的都认这几个
 pub fn one_value_agg(name: []const u8) bool {
-    for x in ([_][]const u8{ "sum", "min", "max", "avg", "count_distinct", "sum_distinct", "avg_distinct" }) { if (x == name) return true; }
+    for x in ([_][]const u8{ "sum", "min", "max", "avg", "count_distinct", "sum_distinct", "avg_distinct" }) {
+        if (x == name) return true;
+    }
     return false;
 }
 
@@ -185,7 +195,9 @@ fn may_be_null(cx: *Cx, n: *ast.Node) bool {
     if (n.data is .field f) { // 直接看字段的声明：chain_type 给的是去掉可空的
         const bt = cx.chain_type(f.base);
         if (bt != null and bt.data == .struct_) {
-            if (bt.data.struct_.field_index(f.name)) |i| { if (bt.data.struct_.fields.items[i].ty.data == .optional) return true; }
+            if (bt.data.struct_.field_index(f.name)) |i| {
+                if (bt.data.struct_.fields.items[i].ty.data == .optional) return true;
+            }
         }
     }
     var at = n;
@@ -217,7 +229,13 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             if (x.capture != null or x.else_capture != null) return v;
             const p = mem.create(cx.al(), ast.Node);
             p.* = v.*;
-            p.data = .{ .if_expr = .{ .cond = select_stand_in(cx, x.cond), .then = select_stand_in(cx, x.then), .otherwise = if (x.otherwise) |o| select_stand_in(cx, o) else null, .capture = null, .else_capture = null } };
+            p.data = .{ .if_expr = .{
+                .cond = select_stand_in(cx, x.cond),
+                .then = select_stand_in(cx, x.then),
+                .otherwise = if (x.otherwise) |o| select_stand_in(cx, o) else null,
+                .capture = null,
+                .else_capture = null
+            } };
             return p;
         },
         .unary => |x| {
@@ -229,8 +247,14 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             return p;
         },
         .binary => |x| { // u.company.name ?? "-"：两边各自换
-            if (is_comparison(x.op) and x.lhs.data != .null_lit and x.rhs.data != .null_lit and (may_be_null(cx, x.lhs) or may_be_null(cx, x.rhs))) {
-                return cx.mk(.{ .builtin_call = .{ .name = "black_box", .args = mem.dupe(cx.al(), *ast.Node, &.{cx.mk(.{ .bool_lit = false })}) } }); // 可空的列和值比：SQL 里照写，语言里 ?T 和 T 比不了，这里只要它是 bool
+            if (is_comparison(x.op)
+                    and x.lhs.data != .null_lit
+                    and x.rhs.data != .null_lit
+                    and (may_be_null(cx, x.lhs) or may_be_null(cx, x.rhs))) {
+                return cx.mk(.{ .builtin_call = .{
+                    .name = "black_box",
+                    .args = mem.dupe(cx.al(), *ast.Node, &.{cx.mk(.{ .bool_lit = false })})
+                } }); // 可空的列和值比：SQL 里照写，语言里 ?T 和 T 比不了，这里只要它是 bool
             }
             const l = select_stand_in(cx, x.lhs);
             const r = select_stand_in(cx, x.rhs);
@@ -263,7 +287,10 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             if (free_agg(cx, c)) { // posts.count(|p| => p.user_id == u.id)：别的源上的子查询，聚合的类型从那个源推
                 if (f.name == "count" or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
                 if (f.name == "any" or f.name == "all") return cx.mk(.{ .bool_lit = false });
-                return cx.call(cx.field(agg_source(f.base), fmt.alloc_print(cx.al(), $"{f.name}_of")), mem.dupe(cx.al(), *ast.Node, &.{c.args[0]}));
+                return cx.call(
+                    cx.field(agg_source(f.base), fmt.alloc_print(cx.al(), $"{f.name}_of")),
+                    mem.dupe(cx.al(), *ast.Node, &.{c.args[0]})
+                );
             }
             if (fb.data != .field) return v;
             if (nav_method(cx, v, c)) |r| return r;
@@ -277,16 +304,23 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
                 if (f.name == "any" and c.args.len <= 1) return cx.mk(.{ .bool_lit = false });
                 return v;
             }
-            if ((f.name == "count" and c.args.len <= 1) or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
+            if ((f.name == "count" and c.args.len <= 1) or f.name == "count_distinct")
+                return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
             if ((f.name == "any" and c.args.len <= 1) or f.name == "all") return cx.mk(.{ .bool_lit = false });
             if (!is_rel_agg(c)) return v;
             const os = (if (rel.base.data == .ident) src_of(cx, rel.base.data.ident) else null) ?? {
-                rep(cx.b, "S002", v.span, $"an aggregate over a relation in select works on a range variable's relations ({cx.vars.items[0]}.{rel.name}.{f.name}(…))");
+                rep(
+                    cx.b, "S002", v.span,
+                    $"an aggregate over a relation in select works on a range variable's relations ({cx.vars.items[0]}.{rel.name}.{f.name}(…))"
+                );
                 cx.failed = true;
                 return v;
             };
             const rel_call = cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel.name)}));
-            return cx.call(cx.field(rel_call, fmt.alloc_print(cx.al(), $"{f.name}_of")), mem.dupe(cx.al(), *ast.Node, &.{c.args[0]}));
+            return cx.call(
+                cx.field(rel_call, fmt.alloc_print(cx.al(), $"{f.name}_of")),
+                mem.dupe(cx.al(), *ast.Node, &.{c.args[0]})
+            );
         },
         else => return v,
     }
@@ -310,7 +344,13 @@ fn nav_method(cx: *Cx, v: *ast.Node, c: ast.Call) ?*ast.Node {
     const call = mem.create(cx.al(), ast.Node);
     call.* = .{ .span = v.span, .data = .{ .call = .{ .callee, .args = c.args } } };
     if (ty.data != .optional) return call;
-    return cx.mk(.{ .if_expr = .{ .cond = col, .capture = cap, .then = call, .else_capture = null, .otherwise = cx.mk(.null_lit) } });
+    return cx.mk(.{ .if_expr = .{
+        .cond = col,
+        .capture = cap,
+        .then = call,
+        .else_capture = null,
+        .otherwise = cx.mk(.null_lit)
+    } });
 }
 
 // 经过关系的字段链（u.company.name、u.company.owner.name、整个 u.company）：多对一的导航，SQL 里是 LEFT JOIN 出来的列；
@@ -352,7 +392,10 @@ pub fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
     }
     const cap = mem.create(cx.al(), ast.Capture);
     cap.* = .{ .name = nm, .span = v.span, .quiet = true };
-    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = body } });
+    const lam = cx.mk(.{ .lambda = .{
+        .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}),
+        .body = body
+    } });
     return cx.call(cx.field(src, if (all_required) "nav_req_of" else "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
@@ -378,7 +421,9 @@ pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
                     for vr in ut.variants.items {
                         const p = vr.payload;
                         if (p.data != .struct_) continue;
-                        for leaf in p.data.struct_.fields.items { ids.push(cx.al(), cx.ser(cx.field(cx.field(item, vr.name), leaf.name))); }
+                        for leaf in p.data.struct_.fields.items {
+                            ids.push(cx.al(), cx.ser(cx.field(cx.field(item, vr.name), leaf.name)));
+                        }
                     }
                     continue;
                 }
@@ -407,7 +452,10 @@ pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
     }
     for x in v.data.anon_init {
         if (nested_query(x.value) != null) {
-            rep(cx.b, "S002", x.value.span, $"a nested projection goes at the top level of select, not inside another object");
+            rep(
+                cx.b, "S002", x.value.span,
+                $"a nested projection goes at the top level of select, not inside another object"
+            );
             cx.failed = true;
             continue;
         }
@@ -441,7 +489,10 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
         }
     }
     if (owner_src == null) {
-        rep(b, "S002", qn.span, $"a nested projection reads a relation of the selected entity (or of the outer nested projection's row): {root_name}.posts.select(|p| => …)");
+        rep(
+            b, "S002", qn.span,
+            $"a nested projection reads a relation of the selected entity (or of the outer nested projection's row): {root_name}.posts.select(|p| => …)"
+        );
         cx.failed = true;
         return null;
     }
@@ -486,7 +537,16 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
             .where => wheres.push(cx.al(), cx.ser(c.expr.!)),
             .orderby => {
                 for key in c.keys {
-                    orders.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("node", cx.int(cx.ser(key.expr))), cx.item("desc", cx.mk(.{ .bool_lit = key.desc })) })));
+                    orders.push(
+                        cx.al(),
+                        cx.item(
+                            "",
+                            cx.anon(&.{
+                                cx.item("node", cx.int(cx.ser(key.expr))),
+                                cx.item("desc", cx.mk(.{ .bool_lit = key.desc }))
+                            })
+                        )
+                    );
                 }
             },
             else => {
@@ -539,7 +599,10 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
     // 替身：源.rel("posts").nest(|p| => nsel)
     const cap = mem.create(cx.al(), ast.Capture);
     cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
-    const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = body } });
+    const lam = cx.mk(.{ .lambda = .{
+        .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}),
+        .body = body
+    } });
     return cx.call(cx.field(my_src, "nest"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 

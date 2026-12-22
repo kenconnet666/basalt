@@ -51,7 +51,8 @@ pub fn pgo_profile(a: mem.Allocator, al: mem.Allocator, path: []const u8) ?[*:0]
     if (io.is_dir(blk, abs)) {
         const entries = blk.read_dir(al, abs) catch &.{};
         for e in entries {
-            if (!e.is_dir and e.name.ends_with(".profraw")) inputs.push(c.dupe_z(al, fmt.alloc_print(al, $"{abs}/{e.name}")).ptr);
+            if (!e.is_dir and e.name.ends_with(".profraw"))
+                inputs.push(c.dupe_z(al, fmt.alloc_print(al, $"{abs}/{e.name}")).ptr);
         }
         out = fmt.alloc_print(al, $"{abs}/merged.profdata");
         if (inputs.items.len == 0) {
@@ -86,7 +87,9 @@ pub fn pgo_profile(a: mem.Allocator, al: mem.Allocator, path: []const u8) ?[*:0]
 
 // 跑完插了计数的程序：合并计数、读回 exe 里的映射，按行报告（中间层）；出错时报告里写一行
 pub fn coverage_report(a: mem.Allocator, r: Result) []u8 {
-    var l = emit.Llvm.open(a) catch return mem.dupe(a, u8, "coverage report failed: can't load the compiler's library\n");
+    var l = emit.Llvm.open(a) catch return mem.dupe(
+        a, u8, "coverage report failed: can't load the compiler's library\n"
+    );
     defer l.deinit();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -94,7 +97,9 @@ pub fn coverage_report(a: mem.Allocator, r: Result) []u8 {
     const files = mem.alloc(al, [*:0]const u8, r.cov_files.len);
     for f, i in r.cov_files, [0..) { files[i] = c.dupe_z(al, f).ptr; }
     var why: ?[*:0]u8 = null;
-    const text = l.ext.coverage_report(c.dupe_z(al, r.exe).ptr, c.dupe_z(al, r.profraw).ptr, files.ptr, files.len, &why);
+    const text = l.ext.coverage_report(
+        c.dupe_z(al, r.exe).ptr, c.dupe_z(al, r.profraw).ptr, files.ptr, files.len, &why
+    );
     defer {
         l.ext.free(why);
         l.ext.free(text);
@@ -130,7 +135,10 @@ pub fn write_trace(al: mem.Allocator, x: *const emit.Ext, out_dir: []const u8) v
 
 // --profile：Tracy 的客户端（runtime/third_party/tracy，C++），比目标文件新才重编。
 // TRACY_TIMER_FALLBACK：CPU 没有 invariant TSC（WSL 这类虚拟机）时换慢一点的计时器；TRACY_FIBERS：有栈协程切换时报纤程
-pub fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, out: *RawList([]const u8), link_args: *RawList([]const u8)) bool {
+pub fn profiler_objects(
+    al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8,
+    out: *RawList([]const u8), link_args: *RawList([]const u8)
+) bool {
     const src = fmt.alloc_print(al, $"{tc.runtime}/third_party/tracy/TracyClient.cpp");
     const obj = fmt.alloc_print(al, $"{dir}/TracyClient.o");
     var blk = io.blocking();
@@ -143,7 +151,9 @@ pub fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.
     if (!fresh) {
         var argv: RawList([]const u8) = .{};
         defer argv.deinit(al);
-        argv.append_slice(al, &.{ tc.clang, "-std=gnu++20", "-O2", "-g", "-w", "-DTRACY_ENABLE", "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS" });
+        argv.append_slice(al, &.{
+            tc.clang, "-std=gnu++20", "-O2", "-g", "-w", "-DTRACY_ENABLE", "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS"
+        });
         target_args(al, tc, t, cpu, &argv);
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/tracy"));
         if (!compile_into(al, &argv, src, obj, "compiling Tracy's client")) return false;

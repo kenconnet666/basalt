@@ -369,7 +369,8 @@ pub const Evented = struct {
             .write => |w| w.f.handle,
             else => -1,
         };
-        if (h != -1 and ev_owns_file(&self.os, h)) #panic("io.Evented: a file the loop opened was read or written outside its coroutines");
+        if (h != -1 and ev_owns_file(&self.os, h))
+            #panic("io.Evented: a file the loop opened was read or written outside its coroutines");
         op.res = do_blocking(op.req);
     }
 

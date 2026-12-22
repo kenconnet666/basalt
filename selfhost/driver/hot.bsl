@@ -135,7 +135,8 @@ const Changes = struct {
             for *file in self.files {
                 if (io.path.parent(file.path) != dir) continue;
                 const name = io.path.file_name(file.path);
-                if (name != change.path and !(builtin.os == .windows and ascii.eql_ignore_case(name, change.path))) continue;
+                if (name != change.path and !(builtin.os == .windows and ascii.eql_ignore_case(name, change.path)))
+                    continue;
                 file.notified = true;
                 self.notified = true;
                 self.wake.set(fs);
@@ -318,7 +319,8 @@ const Session = struct {
             note("no code changed (inputs unchanged)");
             return;
         }
-        if (r.error_names != self.base_errors) batch.restart.push(batch.al, "the set of error names changed (error codes are renumbered)");
+        if (r.error_names != self.base_errors)
+            batch.restart.push(batch.al, "the set of error names changed (error codes are renumbered)");
         if (batch.restart.items.len != 0) {
             note($"can't patch the running program; restart it ({batch.restart.items.join(batch.al, "; ")})");
             return;
@@ -387,7 +389,8 @@ const Session = struct {
         }
         const shown = changed[0..#min(changed.len, 5)];
         const more = if (changed.len > 5) ", …" else "";
-        const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(batch.al, $" (reverted {revert.items.len})");
+        const reverted = if (revert.items.len == 0) ""
+            else fmt.alloc_print(batch.al, $" (reverted {revert.items.len})");
         const names = if (shown.len == 0) "" else fmt.alloc_print(batch.al, $": {shown.join(batch.al, ", ")}{more}");
         note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(batch.al, t0)}{names}");
     }
@@ -417,7 +420,12 @@ fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
 fn inspect_functions(session: *Session, patch: ?*Patch, world: *const World) bool {
     const al = if (patch != null) patch.al else session.al;
     for f in world.functions.items {
-        if (f.ty == null or f.comptime_only or f.body_pending or hir.compile_time_sig(f) or (f.body == null and f.versions.items.len == 0)) continue;
+        if (f.ty == null
+                or f.comptime_only
+                or f.body_pending
+                or hir.compile_time_sig(f)
+                or (f.body == null and f.versions.items.len == 0))
+            continue;
         const key = signature(al, f);
         if (session.signatures.get(f.symbol)) |old| {
             if (patch != null) {
@@ -471,7 +479,9 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
         if (row.kind == "fn") {
             self.base.put(self.al, mem.dupe(self.al, u8, row.name), mem.dupe(self.al, u8, row.value));
         } else {
-            self.base_shapes.put(self.al, fmt.alloc_print(self.al, $"{row.kind} {row.name}"), mem.dupe(self.al, u8, row.value));
+            self.base_shapes.put(
+                self.al, fmt.alloc_print(self.al, $"{row.kind} {row.name}"), mem.dupe(self.al, u8, row.value)
+            );
         }
     }
     g.deinit();
@@ -512,7 +522,10 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
             const was = self.base.get(row.name);
             if (was != null and was == row.value) continue;
             const name = mem.dupe(batch.al, u8, row.name);
-            differ.push(self.a, .{ .name = mem.dupe(self.a, u8, row.name), .fingerprint = mem.dupe(self.a, u8, row.value) });
+            differ.push(self.a, .{
+                .name = mem.dupe(self.a, u8, row.name),
+                .fingerprint = mem.dupe(self.a, u8, row.value)
+            });
             // 已有入口仍指向上次装载的版本，其他补丁可经主程序调用它。
             // 新增符号在主程序没有入口，仍须随补丁提供，供同轮其他模块解析。
             if (was != null) {
@@ -528,7 +541,8 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
         const key = fmt.alloc_print(batch.al, $"{row.kind} {row.name}");
         if (self.base_shapes.get(key)) |was| {
             const moves = row.kind == "struct" and self.world != null and self.world.!.hot_moves.contains(row.name); // 程序说了自己搬
-            if (was != row.value and !moves) batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"changed the layout of {row.name}"));
+            if (was != row.value and !moves)
+                batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"changed the layout of {row.name}"));
         } else if (row.kind == "var") {
             batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"added {row.name}"));
         }

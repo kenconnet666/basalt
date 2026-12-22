@@ -282,8 +282,17 @@ pub const Dwarf = struct {
                 abbrev_off = cur.offset(osz);
                 asz = cur.u8_();
             }
-            if (cur.bad or cur.at > end or version < 2 or version > 5 or abbrev_off > s.abbrev.len) return error.bad_dwarf;
-            var u = Unit{ .off, .end, .version, .addr_size = asz, .offset_size = osz, .die_start = cur.at, .abbrevs = try parse_abbrevs(a, s.abbrev, abbrev_off as usize) };
+            if (cur.bad or cur.at > end or version < 2 or version > 5 or abbrev_off > s.abbrev.len)
+                return error.bad_dwarf;
+            var u = Unit{
+                .off,
+                .end,
+                .version,
+                .addr_size = asz,
+                .offset_size = osz,
+                .die_start = cur.at,
+                .abbrevs = try parse_abbrevs(a, s.abbrev, abbrev_off as usize)
+            };
             read_root(&u, s);
             units.push(u);
             cur.at = end;
@@ -420,7 +429,9 @@ pub const Dwarf = struct {
                 at_call_line => d.call_line = v.num,
                 at_frame_base => d.frame_base = v.str,
                 at_location => {
-                    if (u.version == 5 and v.form == 0x22) d.loc_index = v.num else if (u.version >= 4 and v.form == 0x17) d.loc_offset = v.num else d.loc = v.str;
+                    if (u.version == 5 and v.form == 0x22) d.loc_index = v.num
+                    else if (u.version >= 4 and v.form == 0x17) d.loc_offset = v.num
+                    else d.loc = v.str;
                 },
                 at_type => d.type_ref = v.num as usize,
                 at_byte_size => d.byte_size = v.num,
@@ -429,7 +440,9 @@ pub const Dwarf = struct {
                     // 表达式、引用等动态边界不能解释为常量长度。
                     switch (v.form) {
                         0x05, 0x06, 0x07, 0x0b, 0x0d, 0x0f, 0x21 => {
-                            if (at.name == at_count) d.count = v.num else if (at.name == at_upper_bound) d.upper = v.num else d.lower = v.num;
+                            if (at.name == at_count) d.count = v.num
+                            else if (at.name == at_upper_bound) d.upper = v.num
+                            else d.lower = v.num;
                         },
                         else => {},
                     }
@@ -673,7 +686,14 @@ pub const Dwarf = struct {
                 }
             }
             if (!emit) continue;
-            const e = RowEvent{ .address = st.address, .file = st.file, .line = st.line, .end_seq, .is_stmt = st.is_stmt, .prologue_end = st.prologue_end };
+            const e = RowEvent{
+                .address = st.address,
+                .file = st.file,
+                .line = st.line,
+                .end_seq,
+                .is_stmt = st.is_stmt,
+                .prologue_end = st.prologue_end
+            };
             st.prologue_end = false;
             if (end_seq) st.* = LineState{ .is_stmt = h.default_is_stmt };
             return e;
@@ -728,7 +748,13 @@ pub const Dwarf = struct {
             if (loc.len == 0) return false;
             self.constant = decode_constant(loc);
             self.halves = null;
-            if (loc.len == 6 and loc[1] == 0x93 and loc[2] == 8 and loc[4] == 0x93 and loc[5] == 8 and loc[0] -% 0x50 < 32 and loc[3] -% 0x50 < 32)
+            if (loc.len == 6
+                    and loc[1] == 0x93
+                    and loc[2] == 8
+                    and loc[4] == 0x93
+                    and loc[5] == 8
+                    and loc[0] -% 0x50 < 32
+                    and loc[3] -% 0x50 < 32)
                 self.halves = .{ loc[0] - 0x50, loc[3] - 0x50 };
             if (self.constant != null or self.halves != null) return true;
             var c = Cursor{ .b = loc, .at = 1 };
@@ -804,7 +830,13 @@ pub const Dwarf = struct {
                 var known = name.len == 0;
                 for v in out.items { known = known or v.name == name; }
                 if (!known) {
-                    if (self.variable_type(d)) |t| out.push(.{ .name = mem.dupe(a, u8, name), .type_ref = t as u32, .is_param = d.tag == tag_formal_parameter, .lost = true });
+                    if (self.variable_type(d)) |t|
+                        out.push(.{
+                            .name = mem.dupe(a, u8, name),
+                            .type_ref = t as u32,
+                            .is_param = d.tag == tag_formal_parameter,
+                            .lost = true
+                        });
                 }
             }
             if (d.children) depth += 1;
@@ -854,23 +886,41 @@ pub const Dwarf = struct {
                         }
                         continue;
                     }
-                    const base = if (d.tag == tag_subprogram or scopes.items.len == 0) d.frame_base else scopes.items[^1].base;
-                    const owner = if (d.tag == tag_inlined_subroutine) d.off else if (d.tag == tag_subprogram or scopes.items.len == 0) 0 else scopes.items[^1].site;
+                    const base = if (d.tag == tag_subprogram or scopes.items.len == 0) d.frame_base
+                        else scopes.items[^1].base;
+                    const owner = if (d.tag == tag_inlined_subroutine) d.off
+                        else if (d.tag == tag_subprogram or scopes.items.len == 0) 0
+                        else scopes.items[^1].site;
                     if (d.tag != tag_lexical_block and owner == site) origin = d.origin;
                     if (d.children) {
                         scopes.push(.{ .depth, .base, .site = owner });
                         depth += 1;
                     }
-                } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1].depth + 1 == depth and scopes.items[^1].site == site) {
+                } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable)
+                        and scopes.items.len != 0
+                        and scopes.items[^1].depth + 1 == depth
+                        and scopes.items[^1].site == site) {
                     if (self.variable_type(d)) |type_index| {
-                        var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
+                        var v = Var{
+                            .name = "",
+                            .type_ref = type_index as u32,
+                            .is_param = d.tag == tag_formal_parameter
+                        };
                         var expr = d.loc;
                         if (d.loc_index) |index| {
                             const base = u.loclists_base ?? 0;
-                            const list = location_list(self.s.loclists, base, index, u.offset_size, u.addr_size, self.s.order);
-                            expr = location_v5(list, 0, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr, u.addr_base);
+                            const list = location_list(
+                                self.s.loclists, base, index, u.offset_size, u.addr_size, self.s.order
+                            );
+                            expr = location_v5(
+                                list, 0, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr, u.addr_base
+                            );
                         } else if (d.loc_offset) |off| {
-                            expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr, u.addr_base) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr, self.s.order);
+                            expr = if (u.version == 5) location_v5(
+                                self.s.loclists, off, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr,
+                                u.addr_base
+                            )
+                                else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr, self.s.order);
                         }
                         v.lost = !v.decode_in_frame(expr, scopes.items[^1].base);
                         v.name = mem.dupe(out, u8, self.name_of(u, d, 0));
@@ -946,11 +996,29 @@ pub const Dwarf = struct {
                 },
                 0x0f => { // pointer_type
                     const sz: u32 = if (d.byte_size != 0) #trunc(u32, d.byte_size) else 8;
-                    return .{ .name = "*", .size = sz, .kind = .pointer, .target = if (d.type_ref) |t| t as u32 else 0 };
+                    return .{
+                        .name = "*",
+                        .size = sz,
+                        .kind = .pointer,
+                        .target = if (d.type_ref) |t| t as u32 else 0
+                    };
                 },
-                0x13, 0x02, 0x17 => return .{ .name = mem.dupe(out, u8, d.name), .size = #trunc(u32, d.byte_size), .kind = .aggregate }, // structure、class、union
-                0x04 => return .{ .name = mem.dupe(out, u8, d.name), .size = #trunc(u32, d.byte_size), .kind = .enumeration }, // enumeration_type
-                0x01 => return .{ .name = "array", .size = try self.array_bytes(at), .kind = .array, .target = if (d.type_ref) |t| #trunc(u32, t) else 0 },
+                0x13, 0x02, 0x17 => return .{
+                    .name = mem.dupe(out, u8, d.name),
+                    .size = #trunc(u32, d.byte_size),
+                    .kind = .aggregate
+                }, // structure、class、union
+                0x04 => return .{
+                    .name = mem.dupe(out, u8, d.name),
+                    .size = #trunc(u32, d.byte_size),
+                    .kind = .enumeration
+                }, // enumeration_type
+                0x01 => return .{
+                    .name = "array",
+                    .size = try self.array_bytes(at),
+                    .kind = .array,
+                    .target = if (d.type_ref) |t| #trunc(u32, t) else 0
+                },
                 else => break,
             }
         }
@@ -984,7 +1052,11 @@ pub const Dwarf = struct {
                     continue;
                 }
                 if (m.tag == 0x0d and depth == 1 and m.type_ref != null) { // DW_TAG_member
-                    list.push(.{ .name = mem.dupe(out, u8, m.name), .type_index = m.type_ref.! as u32, .offset = #trunc(u32, m.member_off) });
+                    list.push(.{
+                        .name = mem.dupe(out, u8, m.name),
+                        .type_index = m.type_ref.! as u32,
+                        .offset = #trunc(u32, m.member_off)
+                    });
                 }
                 if (m.children) depth += 1;
             }
@@ -1033,7 +1105,8 @@ pub const Dwarf = struct {
                 if (d.tag != tag_subprogram or !d.has_low) continue;
                 const nm = self.name_of(u, d, 0);
                 if (nm == name) return d.low_pc;
-                if (best == null and nm.len > name.len and nm.ends_with(name) and nm[nm.len - name.len - 1] == '.') best = d.low_pc;
+                if (best == null and nm.len > name.len and nm.ends_with(name) and nm[nm.len - name.len - 1] == '.')
+                    best = d.low_pc;
             }
         }
         return best;
@@ -1079,7 +1152,9 @@ pub const Dwarf = struct {
     }
 
     // 反向：源文件（路径结尾对得上）的第 line 行 → 地址；没有这一行时取后面最近有代码的行；同一行取最低地址（只看 is_stmt 的行）
-    pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*RawList(u64) = null) !?u64 {
+    pub fn find_line(
+        self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*RawList(u64) = null
+    ) !?u64 {
         if (all != null) all.clear();
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
@@ -1127,7 +1202,13 @@ pub fn path_ends_with(path: []const u8, suffix: []const u8) bool {
         const x = if (c == '\\') '/' else c;
         const y = if (suffix[i] == '\\') '/' else suffix[i];
         if (x == y) continue;
-        if (i == 0 and suffix.len >= 2 and suffix[1] == ':' and (x | 32) >= 'a' and (x | 32) <= 'z' and (x | 32) == (y | 32)) continue;
+        if (i == 0
+                and suffix.len >= 2
+                and suffix[1] == ':'
+                and (x | 32) >= 'a'
+                and (x | 32) <= 'z'
+                and (x | 32) == (y | 32))
+            continue;
         return false;
     }
     return true;
@@ -1199,7 +1280,9 @@ const LineHeader = struct {
 };
 
 // 版本 5 的目录 / 文件表：先是格式（内容类型 + form 的几对），再是个数和各项
-fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*RawList([]const u8), files: ?*RawList(LineFile)) !void {
+fn entries(
+    out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*RawList([]const u8), files: ?*RawList(LineFile)
+) !void {
     const nfmt = c.u8_() as usize;
     var fmts: [8]AbbrevAttr = undefined;
     if (nfmt > 8) return error.unsupported;
@@ -1328,7 +1411,10 @@ fn indexed_addr(data: []const u8, base: u64, index: u64, width: u8, order: mem.E
     return c.uint(width);
 }
 
-fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, order: mem.Endian = .little, addresses: []const u8 = "", addr_base: u64 = 0) []const u8 {
+fn location_v5(
+    data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, order: mem.Endian = .little,
+    addresses: []const u8 = "", addr_base: u64 = 0
+) []const u8 {
     if (offset >= data.len or (width != 4 and width != 8)) return "";
     var cur = Cursor{ .order, .b = data, .at = offset as usize };
     var base = initial;
@@ -1346,7 +1432,8 @@ fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, 
             },
             2, 3 => { // DW_LLE_startx_endx、DW_LLE_startx_length
                 lo = indexed_addr(addresses, addr_base, cur.uleb(), width, order) ?? return "";
-                hi = if (kind == 2) indexed_addr(addresses, addr_base, cur.uleb(), width, order) ?? return "" else #checked_add(lo, cur.uleb()) ?? return "";
+                hi = if (kind == 2) indexed_addr(addresses, addr_base, cur.uleb(), width, order) ?? return ""
+                    else #checked_add(lo, cur.uleb()) ?? return "";
             },
             4 => { // DW_LLE_offset_pair
                 lo = #checked_add(base, cur.uleb()) ?? return "";
@@ -1374,7 +1461,9 @@ fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, 
 
 // DWARF 4 §2.6.2。范围相对编译单元的 low_pc 或最近一次基址选择，结束地址不包含在内。
 // 不完整的记录和空洞不提供变量，不能沿用上一区间的寄存器。
-fn location_at(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, order: mem.Endian = .little) []const u8 {
+fn location_at(
+    data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, order: mem.Endian = .little
+) []const u8 {
     if (offset >= data.len or (width != 4 and width != 8)) return "";
     var cur = Cursor{ .order, .b = data, .at = offset as usize };
     const marker: u64 = if (width == 8) 0xffffffffffffffff else 0xffffffff;
@@ -1407,7 +1496,8 @@ fn strx(u: *const Unit, s: Sections, idx: u64) []const u8 {
     const osz = u.offset_size as usize;
     const at = u.str_offsets_base as usize + idx as usize * osz;
     if (at + osz > s.str_offsets.len) return "";
-    const off = if (osz == 8) mem.read_ordered(u64, s.str_offsets[at..].ptr, s.order) else mem.read_ordered(u32, s.str_offsets[at..].ptr, s.order) as u64;
+    const off = if (osz == 8) mem.read_ordered(u64, s.str_offsets[at..].ptr, s.order)
+        else mem.read_ordered(u32, s.str_offsets[at..].ptr, s.order) as u64;
     return mem.cstr_at(s.str, off as usize);
 }
 
@@ -1551,7 +1641,8 @@ test "DWARF：区分寄存器值、帧偏移和寄存器相对地址" {
     try #expect(v.address(128) == null);
     try #expect(v.decode(&.{ 0x77, 1 }) and v.address(0xffffffffffffffff) == null);
     try #expect(!v.decode(&.{0x8f}) and !v.decode(&.{ 0x8f, 0x80 }) and !v.decode(&.{ 0x8f, 8, 0x9f }));
-    try #expect(!v.decode(&.{ 0x90, 32 }) and !v.decode(&.{ 0x8f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2 }));
+    try #expect(!v.decode(&.{ 0x90, 32 })
+        and !v.decode(&.{ 0x8f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2 }));
 }
 
 test "DWARF：帧指针间接位置、截断和额外操作" {

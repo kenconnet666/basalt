@@ -75,7 +75,9 @@ pub const Server = struct {
             self.reject(if (e == error.bad_version) 505 else if (e == error.too_many_headers) 431 else 400);
             return null;
         };
-        const framing: Framing = if (self.head.chunked) .chunked else if (self.head.content_length != null) .length else .none;
+        const framing: Framing = if (self.head.chunked) .chunked
+            else if (self.head.content_length != null) .length
+            else .none;
         self.req = .{
             .srv = self,
             .head = &self.head,
@@ -88,7 +90,8 @@ pub const Server = struct {
 
     // 坏的请求：回一个只有状态行的响应、关连接（写不出去就算了：反正要关）
     fn reject(self: *Server, status: u16) void {
-        self.out.print($"HTTP/1.1 {status} {reason(status)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
+        self.out.print($"HTTP/1.1 {status} {reason(status)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            catch return;
         self.out.flush() catch return;
     }
 };
@@ -129,13 +132,16 @@ pub const Request = struct {
     // 回一个整个的响应（自动加 Date、Content-Length；HEAD 只回头）
     pub fn respond(self: *Request, status: u16, headers: []const Header, data: []const u8) !void {
         try self.start(status, headers, if (status_has_body(status)) .length else .none, data.len);
-        if (status_has_body(status) and self.head.method != .head) self.srv.out.write(data) catch return error.write_failed;
+        if (status_has_body(status) and self.head.method != .head)
+            self.srv.out.write(data) catch return error.write_failed;
         self.srv.out.flush() catch return error.write_failed;
     }
 
     // 回响应头，正文边写边发：HTTP/1.1 分块、1.0 写完关连接；写完调 finish（不调的话 next 替它调）
     pub fn respond_stream(self: *Request, status: u16, headers: []const Header) !*BodyWriter {
-        const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none else if (self.head.version == .http11) .chunked else .until_close;
+        const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none
+            else if (self.head.version == .http11) .chunked
+            else .until_close;
         if (framing == .until_close) self.keep_alive = false;
         try self.start(status, headers, framing, 0);
         self.stream = .{ .w = self.srv.out, .framing };
@@ -155,10 +161,14 @@ pub const Request = struct {
         const lw = w.writer();
         var date: [29]u8 = undefined;
         const now = time.DateTime.now_utc().to_unix();
-        lw.print($"HTTP/1.1 {status} {reason(status)}\r\nDate: {http_date(&date, if (now > 0) now as u64 else 0)}\r\n") catch return error.out_of_memory;
+        lw.print($"HTTP/1.1 {status} {reason(status)}\r\nDate: {http_date(&date, if (now > 0) now as u64 else 0)}\r\n")
+            catch return error.out_of_memory;
         for h in headers {
             try check_header(h);
-            if (text.ascii.eql_ignore_case(h.name, "content-length") or text.ascii.eql_ignore_case(h.name, "transfer-encoding") or text.ascii.eql_ignore_case(h.name, "connection")) return error.bad_header;
+            if (text.ascii.eql_ignore_case(h.name, "content-length")
+                    or text.ascii.eql_ignore_case(h.name, "transfer-encoding")
+                    or text.ascii.eql_ignore_case(h.name, "connection"))
+                return error.bad_header;
             lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory;
         }
         switch (framing) {
@@ -198,7 +208,8 @@ pub const Request = struct {
         var acc: [28]u8 = undefined;
         const accept = accept_key(&acc, key);
         const w = self.srv.out;
-        w.print($"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n") catch return error.write_failed;
+        w.print($"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n")
+            catch return error.write_failed;
         if (protocol != null) {
             try check_header(.{ .name = "Sec-WebSocket-Protocol", .value = protocol });
             w.print($"Sec-WebSocket-Protocol: {protocol}\r\n") catch return error.write_failed;
@@ -298,7 +309,9 @@ test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完�
     const old = try serve(a, "GET /x HTTP/1.0\r\n\r\nGET /y HTTP/1.0\r\n\r\n");
     defer mem.free(a, old);
     try #expect(old == "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\nConnection: close\r\n\r\nGET /x ");
-    const cont = try serve(a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    const cont = try serve(
+        a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+    );
     defer mem.free(a, cont);
     try #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok"));
 }

@@ -14,7 +14,9 @@ fn word(at: usize, off: isize) usize {
     return #ptr_from_int(*const usize, #bit_cast(usize, #bit_cast(isize, at) + off)).*;
 }
 
-export fn bs_fp_backtrace(callback: *fn (*Context, ?*anyopaque) i32, data: ?*anyopaque, caller_fp: usize, caller_pc: usize) i32 {
+export fn bs_fp_backtrace(
+    callback: *fn (*Context, ?*anyopaque) i32, data: ?*anyopaque, caller_fp: usize, caller_pc: usize
+) i32 {
     var c = Context{ .pc = caller_pc };
     if (c.pc == 0 or callback(&c, data) != 0) return end_of_stack;
     var fp = caller_fp;

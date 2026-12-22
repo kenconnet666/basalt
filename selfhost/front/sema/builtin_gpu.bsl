@@ -14,13 +14,18 @@ pub fn gpu_builtin(site: *const Site) *hir.Expr {
     const args = site.args;
     const s = site.n.span;
     const tt = b.tt();
-    if (name == "gpu_barrier") return if (takes(b, n, name, args.len, 0)) intrinsic(b, tt.void_t, s, .gpu_barrier, &.{}) else error_expr(b, s);
+    if (name == "gpu_barrier")
+        return if (takes(b, n, name, args.len, 0)) intrinsic(b, tt.void_t, s, .gpu_barrier, &.{}) else error_expr(b, s);
     if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
     const which: []const u8 = if (args[0].data == .enum_lit) member_name(b, args[0], name) else "";
-    const op: hir.Intr = if (which == "global") .gpu_global_id else if (which == "local") .gpu_local_id else if (which == "group") .gpu_group_id else if (which == "groups") .gpu_num_groups else {
-        rep(b, "S002", args[0].span, $"'#gpu_id' takes .global, .local, .group or .groups");
-        return error_expr(b, s);
-    };
+    const op: hir.Intr = if (which == "global") .gpu_global_id
+        else if (which == "local") .gpu_local_id
+        else if (which == "group") .gpu_group_id
+        else if (which == "groups") .gpu_num_groups
+        else {
+            rep(b, "S002", args[0].span, $"'#gpu_id' takes .global, .local, .group or .groups");
+            return error_expr(b, s);
+        };
     return intrinsic(b, tt.vector(tt.int_t(32, false, false), 3, 0), s, op, &.{});
 }
 
@@ -45,11 +50,17 @@ pub fn gpu_sample_builtin(site: *const Site) *hir.Expr {
     const tex = expr(b, args[0], null);
     if (is_err(tex.ty)) return error_expr(b, s);
     if (tex.ty.data != .gpu_tex or tex.ty.data.gpu_tex.elem == null) {
-        rep(b, "S002", args[0].span, $"the first argument of '#{name}' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}");
+        rep(
+            b, "S002", args[0].span,
+            $"the first argument of '#{name}' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}"
+        );
         return error_expr(b, s);
     }
     if (!tex.ty.data.gpu_tex.elem.!.is_float()) {
-        rep(b, "S002", args[0].span, $"an integer texture can't be sampled (no filtering): read it with gpu.load(tex, coord, lod)");
+        rep(
+            b, "S002", args[0].span,
+            $"an integer texture can't be sampled (no filtering): read it with gpu.load(tex, coord, lod)"
+        );
         return error_expr(b, s);
     }
     const samp = expr(b, args[1], tt.gpu_tex(null, 0));
@@ -72,11 +83,17 @@ pub fn gpu_load_builtin(site: *const Site) *hir.Expr {
     const tex = expr(b, args[0], null);
     if (is_err(tex.ty)) return error_expr(b, s);
     if (tex.ty.data != .gpu_tex or tex.ty.data.gpu_tex.elem == null) {
-        rep(b, "S002", args[0].span, $"the first argument of '#gpu_load' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}");
+        rep(
+            b, "S002", args[0].span,
+            $"the first argument of '#gpu_load' is a texture (gpu.Texture2D(f32) …), found {tname(b, tex.ty)}"
+        );
         return error_expr(b, s);
     }
     if (tex.ty.data.gpu_tex.dim == 4) {
-        rep(b, "S002", args[0].span, "'#gpu_load' can't read a cube texture (SPIR-V's OpImageFetch and WGSL's textureLoad don't take cubes): use gpu.sample");
+        rep(
+            b, "S002", args[0].span,
+            "'#gpu_load' can't read a cube texture (SPIR-V's OpImageFetch and WGSL's textureLoad don't take cubes): use gpu.sample"
+        );
         return error_expr(b, s);
     }
     const coord = expr(b, args[1], tex_coord_type(b, tt.int_t(32, true, false), tex.ty.data.gpu_tex.dim));
@@ -100,7 +117,13 @@ pub fn gpu_stage_builtin(site: *const Site) *hir.Expr {
     }
     if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
     if (name == "gpu_frag_coord") return intrinsic(b, vec4, s, .gpu_frag_coord, &.{});
-    return intrinsic(b, tt.int_t(32, false, false), s, if (name == "gpu_vertex_index") .gpu_vertex_index else .gpu_instance_index, &.{});
+    return intrinsic(
+        b,
+        tt.int_t(32, false, false),
+        s,
+        if (name == "gpu_vertex_index") .gpu_vertex_index else .gpu_instance_index,
+        &.{}
+    );
 }
 
 // #gpu_module("k.bsl") / #gpu_module("k.bsl", "amdgcn-amdhsa")：那个模块按 spirv-vulkan（或写的目标）编成的 .spv / .hsaco 的字节（syntax.md 第 19.2 节：构建时编、嵌进程序）

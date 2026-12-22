@@ -77,7 +77,9 @@ const Body = struct {
     }
 
     // 条件跳转：开了覆盖率时两条边各插计数（coverage.split）；给出两条边最后跳出的块（汇合处的 phi 按它们记来处）
-    fn cond_br(self: *Body, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock, cover: ?*hir.Expr) [2]*llvm.BasicBlock {
+    fn cond_br(
+        self: *Body, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock, cover: ?*hir.Expr
+    ) [2]*llvm.BasicBlock {
         const e = self.e;
         if (coverage.split(e, c, cover)) |counted| {
             e.at_end(counted[0]);
@@ -103,7 +105,13 @@ const Body = struct {
             const before = self.exits;
             self.stmt(s);
             // 这条语句里有跳出：后面剩下的语句另一个计数，区域从这条的末尾开始（同 clang 的间隙区域）
-            if (self.exits != before and i + 1 < items.len) coverage.count(e, &items[i + 1], .{ .unit = s.span.unit, .begin = s.span.end, .end = s.span.end }, blk.span);
+            if (self.exits != before and i + 1 < items.len)
+                coverage.count(
+                    e,
+                    &items[i + 1],
+                    .{ .unit = s.span.unit, .begin = s.span.end, .end = s.span.end },
+                    blk.span
+                );
         }
         if (self.open()) self.run_cleanups(self.scopes.items.len - 1, .no);
         self.pop_scope();
@@ -143,7 +151,10 @@ const Body = struct {
             const action = item.action;
             coverage.count_at(e, action, action.span);
             if (item.on_error and errors == .when) {
-                var guard = hir.Stmt{ .span = action.span, .data = .{ .if_ = .{ .cond = errors.when, .then = action, .otherwise = null } } };
+                var guard = hir.Stmt{
+                    .span = action.span,
+                    .data = .{ .if_ = .{ .cond = errors.when, .then = action, .otherwise = null } }
+                };
                 self.stmt(&guard);
             } else self.stmt(action);
         }
@@ -185,7 +196,12 @@ const Body = struct {
                 const cur = e.load_as(dst, x.lhs.ty, vol);
                 const rhs = self.value(x.rhs);
                 if (!self.open()) return;
-                e.store_as(dst, x.lhs.ty, .{ .a = ops.binop(e, x.op, x.lhs.ty, cur.a.!, rhs.a.!, x.rhs.ty, s.span) }, vol);
+                e.store_as(
+                    dst,
+                    x.lhs.ty,
+                    .{ .a = ops.binop(e, x.op, x.lhs.ty, cur.a.!, rhs.a.!, x.rhs.ty, s.span) },
+                    vol
+                );
             },
             .block => |blk| {
                 if (blk.flat) { // 解构声明拆成的几条：变量属于外面那层
@@ -470,9 +486,13 @@ const Body = struct {
             .global => |g| return ops.global_address(e, g),
             .deref => |p| return self.value(p).a.!,
             .field => |f| return e.field_addr(f.base.ty, self.place_or_temp(f.base), f.index),
-            .payload => |p| return ops.variant_addr(e, p.base.ty, self.place_or_temp(p.base), p.variant, p.checked, x.span),
+            .payload => |p| return ops.variant_addr(
+                e, p.base.ty, self.place_or_temp(p.base), p.variant, p.checked, x.span
+            ),
             .err_value => |eu| return e.part_addr(eu.ty, self.place_or_temp(eu), 0),
-            .opt_value => |o| return ops.optional_addr(e, o.opt.ty, self.place_or_temp(o.opt), o.checked, hir.is_volatile(o.opt), x.span),
+            .opt_value => |o| return ops.optional_addr(
+                e, o.opt.ty, self.place_or_temp(o.opt), o.checked, hir.is_volatile(o.opt), x.span
+            ),
             .index => |ix| return self.index_place(x, ix),
             .stmt_expr => |se| {
                 self.block(se.body);
@@ -488,7 +508,8 @@ const Body = struct {
             },
             else => {
                 // 不是位置的值（结构体的临时值上取字段时走到这里）；同一个表达式又回到这里说明 into 和 place 都不认它：编译器的错
-                if (self.materializing == x) #panic("internal error: no way to emit this aggregate expression (a compiler bug)");
+                if (self.materializing == x)
+                    #panic("internal error: no way to emit this aggregate expression (a compiler bug)");
                 const outer = self.materializing;
                 self.materializing = x;
                 defer self.materializing = outer;
@@ -514,7 +535,9 @@ const Body = struct {
                 const i32_index = e.api.build_int_cast2(e.b, i, e.int_t(32), 0, "");
                 const space: u32 = if (g.uniform) 12 else 11;
                 const ps = e.api.pointer_type_in_context(e.ctx, space);
-                return e.call_intrinsic("llvm.spv.resource.getpointer", &.{ ps, e.api.type_of(h), e.int_t(32) }, &.{ h, i32_index });
+                return e.call_intrinsic("llvm.spv.resource.getpointer", &.{ ps, e.api.type_of(h), e.int_t(32) }, &.{
+                    h, i32_index
+                });
             },
             .vector => |v| {
                 // 向量的一个分量：第 i 个在 i 倍分量大小的地方；底下不是变量的先放进临时的，SROA 换成 extractelement / insertelement
@@ -561,7 +584,8 @@ const Body = struct {
             .bool_ => |v| return .{ .a = e.bool_const(v) },
             .str => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
             .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.usize_const(arr.ty.data.array.len) },
-            .undef => return if (e.cat(x.ty) == .aggregate) .{ .a = e.new_slot(x.ty, "undef") } else ops.poison(e, x.ty),
+            .undef => return if (e.cat(x.ty) == .aggregate) .{ .a = e.new_slot(x.ty, "undef") }
+                else ops.poison(e, x.ty),
             .global => |g| {
                 if (g.binding != null) return .{ .a = e.resource_handle(g) }; // 着色器的资源（@group @binding）：用到的地方按绑定取句柄
                 // 常量在用的地方落地
@@ -573,7 +597,8 @@ const Body = struct {
                 if (ix.base.ty.data == .vector and !is_place(ix.base)) { // 向量值的一个分量：debug 档查下标，取出来
                     const vec = self.value(ix.base).a;
                     const i = self.value(ix.index).a.!;
-                    if (ix.checked and e.opts.checks) ops.bounds(e, i, e.usize_const(ix.base.ty.data.vector.len), x.span);
+                    if (ix.checked and e.opts.checks)
+                        ops.bounds(e, i, e.usize_const(ix.base.ty.data.vector.len), x.span);
                     return .{ .a = e.api.build_extract_element(e.b, vec, i, "") };
                 }
                 return self.load(x);
@@ -600,11 +625,13 @@ const Body = struct {
             },
             .opt_none => {
                 if (x.ty.data.optional.data == .pointer) return .{ .a = e.null_ptr() };
-                if (e.cat(x.ty) == .pair) return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = e.bool_const(false) };
+                if (e.cat(x.ty) == .pair)
+                    return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = e.bool_const(false) };
                 return .{ .a = self.place_or_temp(x) };
             },
             .opt_has => |o| {
-                if (o.ty.data.optional.data != .pointer and is_place(o)) return .{ .a = e.read_status(o.ty, self.place(o), hir.is_volatile(o)) };
+                if (o.ty.data.optional.data != .pointer and is_place(o))
+                    return .{ .a = e.read_status(o.ty, self.place(o), hir.is_volatile(o)) };
                 return switch (e.cat(o.ty)) {
                     .scalar => .{ .a = e.api.build_is_not_null(e.b, self.value(o).a, "") },
                     .pair => .{ .a = self.value(o).b },
@@ -626,10 +653,13 @@ const Body = struct {
             },
             .err_wrap_err => |code| {
                 if (x.ty.data.error_union.payload.data == .void_) return self.value(code);
-                if (e.cat(x.ty) == .pair) return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = self.value(code).a };
+                if (e.cat(x.ty) == .pair)
+                    return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = self.value(code).a };
                 return .{ .a = self.place_or_temp(x) };
             },
-            .err_is_err => |eu| return .{ .a = e.api.build_i_cmp(e.b, .ne, self.err_code_of(eu), e.api.const_int(e.int_t(16), 0, 0), "") },
+            .err_is_err => |eu| return .{ .a = e.api.build_i_cmp(
+                e.b, .ne, self.err_code_of(eu), e.api.const_int(e.int_t(16), 0, 0), ""
+            ) },
             .err_code => |eu| return .{ .a = self.err_code_of(eu) },
             .addr_of => |p| return .{ .a = self.place(p) },
             .len => |b| {
@@ -657,7 +687,10 @@ const Body = struct {
             .logical => |l| return .{ .a = self.logical(l) },
             .if_expr => |i| return self.if_value(x, i),
             .cast => |c| return self.cast(x, c),
-            .make_closure => |m| return .{ .a = e.declare(m.func).func, .b = if (m.ctx) |cx| self.value(cx).a else e.null_ptr() },
+            .make_closure => |m| return .{
+                .a = e.declare(m.func).func,
+                .b = if (m.ctx) |cx| self.value(cx).a else e.null_ptr()
+            },
             .fn_ref => |f| { // *fn 按 C 的约定：basalt 的函数取转接函数的地址
                 if (fn_sig(x.ty)) |sig| return .{ .a = cabi.c_fn_ptr(e, f, sig) };
                 return .{ .a = e.declare(f).func };
@@ -811,15 +844,20 @@ const Body = struct {
             .int_to_float, .float_to_int, .float_resize => return ops.float_cast(e, v, from, to, tt),
             .bool_to_int => return .{ .a = api.build_z_ext(e.b, v.a, tt, "") },
             .int_to_enum => return ops.enum_cast(e, v.a.!, from, to, c.checked, x.span),
-            .array_ptr_to_slice => return .{ .a = v.a, .b = e.usize_const(c.value.ty.data.pointer.elem.data.array.len) },
+            .array_ptr_to_slice => return .{
+                .a = v.a,
+                .b = e.usize_const(c.value.ty.data.pointer.elem.data.array.len)
+            },
             .slice_ptr => return .{ .a = v.a },
             .closure_ctx => return .{ .a = v.b },
             .reinterpret => { // decimal / fixed ⇄ 同宽的整数、错误集 → 整数：位一样，LLVM 的类型不一样时 bitcast
-                if (e.cat(x.ty) == .scalar and v.a != null and api.type_of(v.a) != tt) return .{ .a = api.build_bit_cast(e.b, v.a, tt, "") };
+                if (e.cat(x.ty) == .scalar and v.a != null and api.type_of(v.a) != tt)
+                    return .{ .a = api.build_bit_cast(e.b, v.a, tt, "") };
                 return v;
             },
             .array_vector => { // 按内存里的样子：数组的地址上按元素的对齐读整个向量，或者写进一个数组的栈槽
-                if (x.ty.data == .vector) return .{ .a = e.load_vector(v.a.!, x.ty, e.align_of(x.ty.data.vector.elem)) };
+                if (x.ty.data == .vector)
+                    return .{ .a = e.load_vector(v.a.!, x.ty, e.align_of(x.ty.data.vector.elem)) };
                 const vf = c.value.ty;
                 const slot = e.new_slot(x.ty, "arr");
                 e.store_vector(slot, vf, v.a.!, e.align_of(vf.data.vector.elem));
@@ -907,17 +945,22 @@ const Body = struct {
             .call_value => |c| {
                 const v = self.value(c.callee);
                 if (!c.closure) { // *fn：按 C 的约定调（签名 C 里写不出来的照 basalt 之间的）
-                    if (cabi.lower(e, c.lowered, false)) |l| return self.c_call(l, c.lowered.data.function, v.a.!, c.args, dst);
+                    if (cabi.lower(e, c.lowered, false)) |l|
+                        return self.c_call(l, c.lowered.data.function, v.a.!, c.args, dst);
                 }
                 var sret = false;
                 const fty = e.lower_fn(c.lowered.data.function, &sret, null);
-                return self.call_with(fty, v.a.!, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst);
+                return self.call_with(
+                    fty, v.a.!, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst
+                );
             },
             else => unreachable,
         }
     }
 
-    fn c_call(self: *Body, l: *const cabi.Lower, ft: types.FnInfo, callee: *llvm.Value, args: []*hir.Expr, dst: ?*llvm.Value) Val {
+    fn c_call(
+        self: *Body, l: *const cabi.Lower, ft: types.FnInfo, callee: *llvm.Value, args: []*hir.Expr, dst: ?*llvm.Value
+    ) Val {
         const e = self.e;
         const vals = mem.alloc(e.names.allocator(), Val, args.len);
         for a, i in args, [0..) { vals[i] = self.emit(a); }
@@ -927,7 +970,10 @@ const Body = struct {
     }
 
     // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）
-    fn call_with(self: *Body, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, ret: *Type, call_args: []*hir.Expr, leading: ?*llvm.Value, dst: ?*llvm.Value) Val {
+    fn call_with(
+        self: *Body, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, ret: *Type, call_args: []*hir.Expr,
+        leading: ?*llvm.Value, dst: ?*llvm.Value
+    ) Val {
         const e = self.e;
         var args = List(?*llvm.Value).init(e.a);
         defer args.deinit();
@@ -1001,13 +1047,17 @@ fn err_trace(e: *Emitter, begin: bool, span: Span) void {
     const p = e.ptr_t();
     const f = e.runtime("bs_err_trace", e.void_t(), &.{ e.int_t(1), p, e.int_t(32), p }, false);
     e.zext_param(f.func, 0);
-    const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(span), e.i32_const(e.line(span)), e.string_global(e.cur.!.display) });
+    const call = e.call_rt(f, &.{
+        e.bool_const(begin), e.file_name(span), e.i32_const(e.line(span)), e.string_global(e.cur.!.display)
+    });
     e.zext_arg(call, 0);
 }
 
 fn set_loop(e: *Emitter, br: *llvm.Value, md: *llvm.Metadata) void {
     const kind = "llvm.loop";
-    e.api.set_metadata(br, e.api.get_md_kind_id_in_context(e.ctx, kind.ptr, kind.len as u32), e.api.metadata_as_value(e.ctx, md));
+    e.api.set_metadata(
+        br, e.api.get_md_kind_id_in_context(e.ctx, kind.ptr, kind.len as u32), e.api.metadata_as_value(e.ctx, md)
+    );
 }
 
 // 循环属性的 llvm.loop 元数据（同 clang 的 #pragma clang loop）；没写属性是空。第 0 个操作数指回自己（先放一个临时的，造好再换）
@@ -1075,7 +1125,8 @@ fn finish_tail(e: *Emitter) void {
         e.api.instruction_erase_from_parent(last);
     }
     e.at_end(bb);
-    if (e.api.get_type_kind(e.api.type_of(ci)) == .void) _ = e.api.build_ret_void(e.b) else _ = e.api.build_ret(e.b, ci);
+    if (e.api.get_type_kind(e.api.type_of(ci)) == .void) _ = e.api.build_ret_void(e.b)
+    else _ = e.api.build_ret(e.b, ci);
 }
 
 // switch 的大区间：在默认分支里按顺序比
@@ -1091,7 +1142,10 @@ fn hint_weight(h: hir.Hint) u32 {
 }
 
 // 调用方准备好目标块，这里只写分支，不生成分支体。小区间展开成常量，大区间仅在常量都没命中时比较上下界
-fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *Type, cases: []const hir.SwitchCase, targets: []const *llvm.BasicBlock, dflt: *llvm.BasicBlock, has_else: bool, fallback_hint: hir.Hint) void {
+fn switch_dispatch(
+    e: *Emitter, key: *llvm.Value, ty: *Type, cases: []const hir.SwitchCase, targets: []const *llvm.BasicBlock,
+    dflt: *llvm.BasicBlock, has_else: bool, fallback_hint: hir.Hint
+) void {
     const kt = e.api.type_of(key);
     const it = types.int_repr(ty);
     const sg = it != null and it.data.int.is_signed;
@@ -1151,6 +1205,10 @@ fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *Type, cases: []const hir.
 }
 
 fn missing_case(e: *Emitter, span: Span) void {
-    if (e.opts.checks) e.panic("switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", span);
+    if (e.opts.checks)
+        e.panic(
+            "switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)",
+            span
+        );
     _ = e.api.build_unreachable(e.b);
 }

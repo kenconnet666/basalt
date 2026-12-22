@@ -21,7 +21,10 @@ pub fn explain(a: mem.Allocator, code: []const u8) ?[]u8 {
     const kind = checker.warning_kind(up[0..]) ?? return fmt.alloc_print(a, $"{body}\n");
     const k = checker.warning_kinds[kind];
     // 警告：都能就地消掉、按包改级别（build.md 第 4.5 节）
-    return fmt.alloc_print(a, $"{body}\n\nWhen the code has to stay this way, write @allow(.{k}) in front of the declaration, field, local or loop;\nfor a whole package, \"warnings\": {{ \"{k}\": \"off\" }} in package.jsonc (\"error\" makes it an error).\n");
+    return fmt.alloc_print(
+        a,
+        $"{body}\n\nWhen the code has to stay this way, write @allow(.{k}) in front of the declaration, field, local or loop;\nfor a whole package, \"warnings\": {{ \"{k}\": \"off\" }} in package.jsonc (\"error\" makes it an error).\n"
+    );
 }
 
 // explain.txt 里这个编号的那一段（不带末尾的空行）
@@ -53,7 +56,12 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
     const al = arena.allocator();
     const root = io.path.parent(io.path.parent(io.path.parent(#src().file))); // selfhost/driver/commands/ 往上两层：selfhost/
     // 所有的 .bsl，不含 explain.bsl 自己（它的测试里写着不存在的编号）
-    const files = try io.walk(io.blocking(), al, root, |e| => !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl"));
+    const files = try io.walk(
+        io.blocking(),
+        al,
+        root,
+        |e| => !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl")
+    );
     try #expect(files.len > 40); // 找到了 selfhost 的源码（四十多个文件）
     var missing: u32 = 0;
     for rel in files {

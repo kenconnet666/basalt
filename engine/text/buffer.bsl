@@ -185,7 +185,12 @@ pub const Buffer = struct {
         for *t in self.redo_stack.items { t.deinit(a); }
         self.redo_stack.clear();
         if (!(self.try_merge(&step, options, now))) {
-            var t = Transaction{ .id = self.next_transaction, .time_ms = now, .kind = options.kind, .closed = options.kind == .other };
+            var t = Transaction{
+                .id = self.next_transaction,
+                .time_ms = now,
+                .kind = options.kind,
+                .closed = options.kind == .other
+            };
             self.next_transaction += 1;
             if (options.before) |b| t.before = b.clone(a);
             t.steps.push(a, mem.replace(&step, .{})); // 步交给事务
@@ -226,7 +231,9 @@ pub const Buffer = struct {
         defer mem.free(a, hunks);
         var edits = List(TextEdit).init(a);
         defer edits.deinit();
-        for e in hunks { (edits.push(.{ .start = e.old_start, .end = e.old_end, .text = new_text[e.new_start..e.new_end] })); }
+        for e in hunks {
+            (edits.push(.{ .start = e.old_start, .end = e.old_end, .text = new_text[e.new_start..e.new_end] }));
+        }
         self.close_transaction();
         const p = try self.edit(edits.items, .{});
         self.close_transaction();
@@ -296,7 +303,9 @@ pub const Buffer = struct {
             k -= 1;
             const step = &t.steps.items[k];
             inverse.clear();
-            for e, i in step.edits.items, [0..) { (inverse.push(.{ .start = e.new_start, .end = e.new_end, .text = step.removed.items[i] })); }
+            for e, i in step.edits.items, [0..) {
+                (inverse.push(.{ .start = e.new_start, .end = e.new_end, .text = step.removed.items[i] }));
+            }
             _ = try self.apply(inverse.items, null);
         }
         self.close_transaction(); // 撤销后再打字不并进下面那一步
@@ -315,7 +324,9 @@ pub const Buffer = struct {
         defer forward.deinit();
         for *step in t.steps.items {
             forward.clear();
-            for e, i in step.edits.items, [0..) { (forward.push(.{ .start = e.old_start, .end = e.old_end, .text = step.inserted.items[i] })); }
+            for e, i in step.edits.items, [0..) {
+                (forward.push(.{ .start = e.old_start, .end = e.old_end, .text = step.inserted.items[i] }));
+            }
             _ = try self.apply(forward.items, null);
         }
         var restore = if (t.after) |*s| (s.clone(a)) else cursor_at(a, &t.steps.items[^1], true);
@@ -355,7 +366,8 @@ pub const Buffer = struct {
         var delta: i64 = 0;
         var prev_end: usize = 0;
         for e in edits {
-            if (e.start > e.end or e.end > self.rope.size() or e.start < prev_end) #panic("buffer: edits out of order or out of the text");
+            if (e.start > e.end or e.end > self.rope.size() or e.start < prev_end)
+                #panic("buffer: edits out of order or out of the text");
             prev_end = e.end;
             if (e.start == e.end and e.text.len == 0) continue;
             const ns = ((e.start as i64) + delta) as usize;
@@ -385,7 +397,12 @@ pub const Buffer = struct {
         const a = self.a;
         if (self.undo_stack.items.len == 0 or options.kind == .other) return false;
         const t = &self.undo_stack.items[^1];
-        if (t.closed or t.kind != options.kind or t.id == self.saved_transaction or now < t.time_ms or now - t.time_ms > merge_window_ms) return false;
+        if (t.closed
+                or t.kind != options.kind
+                or t.id == self.saved_transaction
+                or now < t.time_ms
+                or now - t.time_ms > merge_window_ms)
+            return false;
         const last = &t.steps.items[^1];
         if (last.edits.items.len != step.edits.items.len) return false;
         if (options.kind == .typing) { // 新的词开头（非单词字符之后打单词字符）另起一步
@@ -396,7 +413,8 @@ pub const Buffer = struct {
         // 每个光标都要接着上一步的位置（新的段的旧坐标 = 上一步的新坐标）
         for n, i in step.edits.items, [0..) {
             const l = last.edits.items[i];
-            const ok = if (options.kind == .typing) n.old_start == n.old_end and n.old_start == l.new_end else n.new_len() == 0 and l.new_len() == 0 and (n.old_end == l.new_start or n.old_start == l.new_start);
+            const ok = if (options.kind == .typing) n.old_start == n.old_end and n.old_start == l.new_end
+                else n.new_len() == 0 and l.new_len() == 0 and (n.old_end == l.new_start or n.old_start == l.new_start);
             if (!ok) return false;
         }
         t.time_ms = now;

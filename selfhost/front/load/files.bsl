@@ -58,7 +58,14 @@ pub const SharedParses = struct {
     lock: sync.Mutex = .{},
     entries: HashMap([]const u8, *Entry) = .{}, // 文件的键 → 现行的那份
 
-    pub const Entry = struct { arena: mem.Arena, text: []const u8, module: ast.Module, diags: Diags, refs: u32 = 1, current: bool = true };
+    pub const Entry = struct {
+        arena: mem.Arena,
+        text: []const u8,
+        module: ast.Module,
+        diags: Diags,
+        refs: u32 = 1,
+        current: bool = true
+    };
 
     pub fn init(a: mem.Allocator) SharedParses {
         return .{ .a };

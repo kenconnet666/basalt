@@ -23,32 +23,65 @@ import basalt.syntax.ast;
 import .code_index.{index_builtin, index_decl};
 
 pub fn is_clause_method(name: []const u8) bool {
-    return name == "where" or name == "order_by" or name == "order_by_desc" or name == "then_by" or name == "then_by_desc" or
-        name == "select" or name == "join" or name == "left_join" or name == "right_join" or name == "cross_join" or name == "group_by";
+    return name == "where"
+        or name == "order_by"
+        or name == "order_by_desc"
+        or name == "then_by"
+        or name == "then_by_desc" or
+        name == "select"
+        or name == "join"
+        or name == "left_join"
+        or name == "right_join"
+        or name == "cross_join"
+        or name == "group_by";
 }
 
 // 悬停里的说明
 fn clause_doc(name: []const u8) []const u8 {
-    if (name == "where") return "where(|x| => condition): keep the rows that match (WHERE; after group_by it filters the groups, HAVING)";
+    if (name == "where")
+        return "where(|x| => condition): keep the rows that match (WHERE; after group_by it filters the groups, HAVING)";
     if (name == "order_by") return "order_by(|x| => key): sort by a key, ascending (then_by adds more keys)";
     if (name == "order_by_desc") return "order_by_desc(|x| => key): sort by a key, descending (then_by adds more keys)";
     if (name == "then_by") return "then_by(|x| => key): the next key of the 'order_by' before it, ascending";
     if (name == "then_by_desc") return "then_by_desc(|x| => key): the next key of the 'order_by' before it, descending";
-    if (name == "select") return "select(|x| => value): what each row of the result is (a column, .{ … }, or the whole row without a select)";
-    if (name == "join") return "join(source, |a, b| => a.x == b.y): the rows of both that match (INNER JOIN); later lambdas take both";
-    if (name == "left_join") return "left_join(source, |a, b| => a.x == b.y): every row before it, with the matching row or null (LEFT JOIN)";
-    if (name == "right_join") return "right_join(source, |a, b| => a.x == b.y): every row of the joined source; the ones before it may be null (RIGHT JOIN)";
-    if (name == "cross_join") return "cross_join(source): every pair of rows (CROSS JOIN); the next lambda takes one more parameter";
+    if (name == "select")
+        return "select(|x| => value): what each row of the result is (a column, .{ … }, or the whole row without a select)";
+    if (name == "join")
+        return "join(source, |a, b| => a.x == b.y): the rows of both that match (INNER JOIN); later lambdas take both";
+    if (name == "left_join")
+        return "left_join(source, |a, b| => a.x == b.y): every row before it, with the matching row or null (LEFT JOIN)";
+    if (name == "right_join")
+        return "right_join(source, |a, b| => a.x == b.y): every row of the joined source; the ones before it may be null (RIGHT JOIN)";
+    if (name == "cross_join")
+        return "cross_join(source): every pair of rows (CROSS JOIN); the next lambda takes one more parameter";
     return "group_by(|x| => key): group the rows by a key (GROUP BY); later lambdas take the group: g.key, g.count(), g.sum(|x| => …)";
 }
 
 /// 查询值上的运行时修饰里能挪到最后的：写在子句中间也行，收起来接到最后（take 在 where 前面写，也是先筛再取）。
 /// 只能按名字定：union_all 这样的前后的子句意思不一样，不能挪，从类型上看不出来。直接接在数据源、查询后面的不用在这里（照普通的方法查）
 pub fn is_runtime_modifier(name: []const u8) bool {
-    return name == "take" or name == "skip" or name == "where_key" or name == "where_keys" or name == "distinct_rows" or name == "with_deleted" or
-        name == "no_interceptor" or name == "use_interceptor" or name == "with_interceptors" or name == "for_update" or name == "for_share" or
-        name == "for_update_nowait" or name == "for_update_skip_locked" or name == "expect_rows" or name == "with_version" or name == "descendants_of" or name == "ancestors_of" or
-        name == "distinct_on" or name == "optimizer_hint" or name == "for_no_key_update" or name == "for_key_share" or name == "ignore_version";
+    return name == "take"
+        or name == "skip"
+        or name == "where_key"
+        or name == "where_keys"
+        or name == "distinct_rows"
+        or name == "with_deleted" or
+        name == "no_interceptor"
+        or name == "use_interceptor"
+        or name == "with_interceptors"
+        or name == "for_update"
+        or name == "for_share" or
+        name == "for_update_nowait"
+        or name == "for_update_skip_locked"
+        or name == "expect_rows"
+        or name == "with_version"
+        or name == "descendants_of"
+        or name == "ancestors_of" or
+        name == "distinct_on"
+        or name == "optimizer_hint"
+        or name == "for_no_key_update"
+        or name == "for_key_share"
+        or name == "ignore_version";
 }
 
 // 链上的一个子句方法的调用
@@ -99,7 +132,11 @@ pub fn chain_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
     if (links.items.len == 0 and is_query_value(b, root)) return null; // 查询值（Query / Bound：带 Row）上的修饰是它自己的方法
     var cur = rewrite(b, n.span, settled(b, root), links.items, &.{});
     if (cur.data == .query) for m in mods.items { // 修饰按写的先后接在查询值后面：(查询).take(2).where_key(k)
-        const callee = mk_node(b, .{ .begin = n.span.begin, .end = m.name_span.end }, .{ .field = .{ .base = cur, .name = m.name, .name_span = m.name_span } });
+        const callee = mk_node(b, .{ .begin = n.span.begin, .end = m.name_span.end }, .{ .field = .{
+            .base = cur,
+            .name = m.name,
+            .name_span = m.name_span
+        } });
         cur = mk_node(b, n.span, .{ .call = .{ .callee, .args = m.args } });
     };
     rewrites(b).put(b.al(), n, cur);
@@ -173,7 +210,9 @@ pub fn root_shape(b: *Body, n: *ast.Node) bool {
     return switch (n.data) {
         .ident => |nm| b.find_local(nm) != null,
         .field => |f| root_shape(b, f.base),
-        .call => |c| c.callee.data == .field and (is_clause_method(c.callee.data.field.name) or !has_lambda(c.args)) and root_shape(b, c.callee.data.field.base),
+        .call => |c| c.callee.data == .field
+            and (is_clause_method(c.callee.data.field.name) or !has_lambda(c.args))
+            and root_shape(b, c.callee.data.field.base),
         .query, .typed_init => true,
         else => false,
     };
@@ -229,7 +268,10 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         // lambda 的参数：第一个 lambda 定下范围变量的名字；group_by 后面第一个定分组的名字；join 多出最后一个
         const extra: usize = if (is_join or cross_at != null) 1 else 0;
         if (lam.params.len != names.items.len + extra and named) {
-            rep(b, "S002", l.args[want_args - 1].span, $"this lambda takes {names.items.len + extra} parameter(s): the query's range variables{if (is_join) " and the joined one" else ""}");
+            rep(
+                b, "S002", l.args[want_args - 1].span,
+                $"this lambda takes {names.items.len + extra} parameter(s): the query's range variables{if (is_join) " and the joined one" else ""}"
+            );
             failed = true;
             break;
         }
@@ -259,7 +301,10 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         } else {
             for nm, k in names.items, [0..) {
                 if (lam.params[k].pattern.name != nm) {
-                    rep(b, "S002", lam.params[k].pattern.span, $"the lambdas of one query name the range variable the same: '{nm}'");
+                    rep(
+                        b, "S002", lam.params[k].pattern.span,
+                        $"the lambdas of one query name the range variable the same: '{nm}'"
+                    );
                     failed = true;
                 }
             }
@@ -309,12 +354,25 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         } else if (is_join) {
             const p = lam.params[lam.params.len - 1].pattern;
             if (body.data != .binary or body.data.binary.op != .eq_eq) {
-                rep(b, "S002", body.span, $"a join's condition is one equality 'a.x == b.y' (more conditions go in a 'where')");
+                rep(
+                    b, "S002", body.span,
+                    $"a join's condition is one equality 'a.x == b.y' (more conditions go in a 'where')"
+                );
                 failed = true;
                 break;
             }
-            const kind: ast.ClauseKind = if (l.name == "left_join") .left_join else if (l.name == "right_join") .right_join else .join;
-            clauses.push(b.al(), .{ .kind = kind, .name = p.name, .name_span = p.span, .expr = l.args[0], .key_l = body.data.binary.lhs, .key_r = body.data.binary.rhs, .span = l.span });
+            const kind: ast.ClauseKind = if (l.name == "left_join") .left_join
+                else if (l.name == "right_join") .right_join
+                else .join;
+            clauses.push(b.al(), .{
+                .kind = kind,
+                .name = p.name,
+                .name_span = p.span,
+                .expr = l.args[0],
+                .key_l = body.data.binary.lhs,
+                .key_r = body.data.binary.rhs,
+                .span = l.span
+            });
             names.push(b.al(), p.name);
         } else if (l.name == "group_by") {
             const v = mk_ident(b, names.items[0], lam.params[0].pattern.span);
@@ -345,13 +403,20 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         clauses.items[0].name = "it";
     }
     const q = mem.create(b.al(), ast.Query);
-    q.* = .{ .clauses = clauses.to_owned_slice(b.al()), .select = s, .select_span = sel_span, .again = again.to_owned_slice(b.al()) };
+    q.* = .{
+        .clauses = clauses.to_owned_slice(b.al()),
+        .select = s,
+        .select_span = sel_span,
+        .again = again.to_owned_slice(b.al())
+    };
     return mk_node(b, at, .{ .query = q });
 }
 
 // n（子句的 lambda 体，拷过的，能改）里的链：外层范围变量上的关系（u.posts.where(…).select(…)：嵌套投影）、另一个 SQL 数据源（子查询）上的，改写成查询
 fn nest_chains(b: *Body, n: *ast.Node, scope: []const []const u8) void {
-    if (n.data == .call and n.data.call.callee.data == .field and is_clause_method(n.data.call.callee.data.field.name)) {
+    if (n.data == .call
+            and n.data.call.callee.data == .field
+            and is_clause_method(n.data.call.callee.data.field.name)) {
         var links = RawList(Link){};
         defer links.deinit(b.al());
         var mods = RawList(Link){}; // lambda 里的链不收修饰（嵌套投影的 take 这些还没有）：有就照普通的方法调用

@@ -42,7 +42,9 @@ const Baseline = struct {
 const Bench = *fn () !void;
 
 // 生成的 main 调的：benches 是基准表，error_names 是按编号排的错误名
-export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]const [*:0]const u8, error_names: [*]const [*:0]const u8) i32 {
+export fn bs_bench_main(
+    benches: [*]const Test, count: u32, argc: i32, argv: [*]const [*:0]const u8, error_names: [*]const [*:0]const u8
+) i32 {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const al = arena.allocator();
@@ -77,7 +79,8 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
     if (!(budget_s > 0)) budget_s = 0.5;
     const budget = (budget_s * 1e9) as u64;
     const old = read_baseline(al, dir, against);
-    if (old.len == 0 and against != "last") io.println($"no baseline '{against}' in {dir} yet (save one with --save={against})");
+    if (old.len == 0 and against != "last")
+        io.println($"no baseline '{against}' in {dir} yet (save one with --save={against})");
     var results = List(Result).init(al);
     defer results.deinit();
     var failed = false;
@@ -153,7 +156,16 @@ fn stats(al: mem.Allocator, name: []const u8, xs: []f64, each: u64) Result {
     for x in xs {
         if (x < q1 - fence or x > q3 + fence) outliers += 1;
     }
-    return .{ .name = mem.dupe(al, u8, name), .median = med, .mad = quantile(dev, 0.5), .mean = sum / (n as f64), .min = xs[0], .samples = n as u32, .runs = each, .outliers };
+    return .{
+        .name = mem.dupe(al, u8, name),
+        .median = med,
+        .mad = quantile(dev, 0.5),
+        .mean = sum / (n as f64),
+        .min = xs[0],
+        .samples = n as u32,
+        .runs = each,
+        .outliers
+    };
 }
 
 fn less(x: *const f64, y: *const f64) bool {
@@ -173,12 +185,14 @@ fn report(al: mem.Allocator, r: *const Result, old: ?*const Result, against: []c
         const w = io.stdout();
         w.write("{\"type\":\"bench\",\"name\":") catch {};
         json.write_string(w, r.name) catch {};
-        w.print($",\"median_ns\":{r.median:.3},\"mad_ns\":{r.mad:.3},\"mean_ns\":{r.mean:.3},\"min_ns\":{r.min:.3},\"samples\":{r.samples},\"runs\":{r.runs},\"outliers\":{r.outliers}") catch {};
+        w.print($",\"median_ns\":{r.median:.3},\"mad_ns\":{r.mad:.3},\"mean_ns\":{r.mean:.3},\"min_ns\":{r.min:.3},\"samples\":{r.samples},\"runs\":{r.runs},\"outliers\":{r.outliers}")
+            catch {};
         if (old != null) w.print($",\"baseline\":\"{against}\",\"baseline_median_ns\":{old.median:.3}") catch {};
         w.write("}\n") catch {};
         return;
     }
-    const outl = if (r.outliers == 0) "" else fmt.alloc_print(al, $", {r.outliers} outlier{if (r.outliers == 1) "" else "s"}");
+    const outl = if (r.outliers == 0) ""
+        else fmt.alloc_print(al, $", {r.outliers} outlier{if (r.outliers == 1) "" else "s"}");
     io.println($"{r.name}: {dur(al, r.median)} ±{pct(al, r.mad / r.median)} (mean {dur(al, r.mean)}, min {dur(al, r.min)}; {r.samples} samples × {r.runs} runs{outl})");
     const o = old ?? return;
     const change = (r.median - o.median) / o.median;

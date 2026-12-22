@@ -195,7 +195,9 @@ test "数的方法：掩码、检查算术、旋转和位计数" {
 
 test "数的方法：next_multiple_of" {
     const x: u64 = 17;
-    try #expect(x.next_multiple_of(8) == 24 and (24 as u64).next_multiple_of(8) == 24 and (0 as u32).next_multiple_of(4) == 0);
+    try #expect(x.next_multiple_of(8) == 24
+        and (24 as u64).next_multiple_of(8) == 24
+        and (0 as u32).next_multiple_of(4) == 0);
     const big: u8 = 250;
     try #expect(big.next_multiple_of(5) == 250 and (3 as usize).next_multiple_of(10) == 10);
 }

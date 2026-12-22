@@ -103,7 +103,8 @@ pub const World(comptime components: $T) = struct {
     comptime {
         for f, i in #fields(T), [0..) {
             for g, j in #fields(T), [0..) {
-                if (i < j and #field(components, f.name) == #field(components, g.name)) #compile_error($"ecs.World: component '{#type_name(#field(components, f.name))}' is listed twice");
+                if (i < j and #field(components, f.name) == #field(components, g.name))
+                    #compile_error($"ecs.World: component '{#type_name(#field(components, f.name))}' is listed twice");
             }
         }
     }

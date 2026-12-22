@@ -83,7 +83,9 @@ fn add(a: mem.Allocator, out: *RawList(protocol.FoldingRange), first: u32, last:
 
 // 选区扩大（JetBrains 的 Extend Selection、VS Code 的 Expand Selection）：光标处的名字 → 包着它的一层层语法节点 → 整个文件。
 // 每个位置给一串，从里往外经 parent 连着
-pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offsets: []const u32, enc: Encoding) []protocol.SelectionRange {
+pub fn selection_ranges(
+    an: *const Analysis, a: mem.Allocator, unit: u32, offsets: []const u32, enc: Encoding
+) []protocol.SelectionRange {
     var nodes: RawList(*ast.Node) = .{};
     defer nodes.deinit(a);
     for d in an.prog.units.items[unit].module.decls { ast.walk(a, d, &nodes); }
@@ -106,7 +108,10 @@ pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offset
         if (e > b) push_span(a, &spans, b, e);
         var parent: ?*const protocol.SelectionRange = null;
         for s, i in spans.items, [0..) {
-            const r = protocol.SelectionRange{ .range = an.range(.{ .unit, .begin = s[0], .end = s[1] }, enc), .parent };
+            const r = protocol.SelectionRange{
+                .range = an.range(.{ .unit, .begin = s[0], .end = s[1] }, enc),
+                .parent
+            };
             if (i + 1 == spans.items.len) {
                 out[k] = r;
             } else {
@@ -140,7 +145,11 @@ pub fn document_links(an: *const Analysis, a: mem.Allocator, unit: u32, enc: Enc
         if (target == no_unit or an.prog.units.items[target].is_c) continue;
         const ps = imp.decl.path_span;
         const path = an.path_of(target);
-        out.push(.{ .range = an.range(.{ .unit, .begin = ps.begin, .end = ps.end }, enc), .target = lsp.path_to_uri(a, path).!, .tooltip = path });
+        out.push(.{
+            .range = an.range(.{ .unit, .begin = ps.begin, .end = ps.end }, enc),
+            .target = lsp.path_to_uri(a, path).!,
+            .tooltip = path
+        });
     }
     return out.to_owned_slice();
 }

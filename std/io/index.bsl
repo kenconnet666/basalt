@@ -11,11 +11,16 @@ import std.core.fmt;
 import std.sys;
 
 pub import std.core.io.{Writer, Reader, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter};
-pub import .fs.{Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, read_file, write_file, write_atomic, write_executable, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
+pub import .fs.{
+    Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, read_file, write_file, write_atomic,
+    write_executable, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking
+};
 pub import .fs.{Op, Req, Res, no_offset};
 pub import .event.evented.{Evented, current};
 pub import .event.sim.{SimIo, Fault, FaultOp};
-pub import .net.{Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, lookup, Stream, stream};
+pub import .net.{
+    Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, lookup, Stream, stream
+};
 pub import .event.group.{Group, with_timeout, Future, future, select, Selectable};
 pub import .fs;
 pub import .process;
@@ -39,7 +44,8 @@ export fn bs_read_stdin(ptr: [*]u8, len: usize) isize {
     if (builtin.os == .windows) {
         const h = GetStdHandle(0xfffffff6) ?? return -1; // STD_INPUT_HANDLE
         var got: u32 = 0;
-        if (ReadFile(h, ptr, #min(len, 0x40000000) as u32, &got, null) == 0) return if (GetLastError() == 109) 0 else -1; // ERROR_BROKEN_PIPE：写的一头关了
+        if (ReadFile(h, ptr, #min(len, 0x40000000) as u32, &got, null) == 0)
+            return if (GetLastError() == 109) 0 else -1; // ERROR_BROKEN_PIPE：写的一头关了
         return got as isize;
     }
     return sys.posix.read_retry(0, ptr, len);

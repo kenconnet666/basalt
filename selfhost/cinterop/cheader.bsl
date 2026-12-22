@@ -17,7 +17,9 @@ import basalt.front.checker.{World};
 const Type = types.Type;
 
 // pick：要哪些 export 的函数（std 的进 basalt_std.h，别的进包的头文件）；没有要导出的给空
-pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: Fn(*const hir.Function) bool) []const u8 {
+pub fn export_header(
+    a: mem.Allocator, w: *const World, name: []const u8, pick: Fn(*const hir.Function) bool
+) []const u8 {
     var ct = CTypes{ .a };
     var protos = List(u8).init(a);
     defer protos.deinit();
@@ -28,7 +30,8 @@ pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: 
         var line = List(u8).init(a);
         line.append_slice(fmt.alloc_print(a, $"{ct.of(sig.ret, &why)} {f.symbol}("));
         for p, i in sig.params, [0..) {
-            const pn = if (i < f.decl.params.len) c_param_name(a, f.decl.params[i].name) else fmt.alloc_print(a, $"p{i}");
+            const pn = if (i < f.decl.params.len) c_param_name(a, f.decl.params[i].name)
+                else fmt.alloc_print(a, $"p{i}");
             line.append_slice(fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{ct.of(p, &why)} {pn}"));
         }
         if (sig.params.len == 0) line.append_slice("void");
@@ -39,8 +42,12 @@ pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: 
     var guard = mem.dupe(a, u8, name);
     for *ch in guard { ch.* = if (ascii.is_alnum(ch.*)) ascii.to_upper(ch.*) else '_'; }
     var h = List(u8).init(a);
-    h.append_slice(fmt.alloc_print(a, $"// 生成的（basalt build）：{name} 里 export 的函数，给 C / C++ 用（syntax.md 第 17.6 节）；不要手改\n"));
-    h.append_slice(fmt.alloc_print(a, $"#ifndef {guard}_H\n#define {guard}_H\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n"));
+    h.append_slice(fmt.alloc_print(
+        a, $"// 生成的（basalt build）：{name} 里 export 的函数，给 C / C++ 用（syntax.md 第 17.6 节）；不要手改\n"
+    ));
+    h.append_slice(fmt.alloc_print(
+        a, $"#ifndef {guard}_H\n#define {guard}_H\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n"
+    ));
     h.append_slice("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
     h.append_slice("typedef uint16_t bs_err; // 错误的编号，0 是没错（全程序按名字排好序编的）\n");
     for e, i in error_names(a, w), [1..) { h.append_slice(fmt.alloc_print(a, $"#define BS_ERR_{e} {i}\n")); }
@@ -62,7 +69,8 @@ fn c_param_name(a: mem.Allocator, n: []const u8) []const u8 {
     const kw = [_][]const u8{
         "alignas",   "alignof",  "auto",   "bool",     "catch",   "char",     "class",     "const",   "constexpr", "default",  "delete",
         "do",        "double",   "explicit", "export", "extern",  "float",    "friend",    "goto",    "inline",    "int",      "long",
-        "mutable",   "namespace", "new",   "operator", "private", "protected", "public",   "register", "restrict", "short",   "signed",
+        "mutable",   "namespace", "new",   "operator", "private", "protected", "public",   "register", "restrict", "short",
+        "signed",
         "sizeof",    "static",   "template", "this",   "throw",   "typedef",  "typename",  "typeof",  "union",     "unsigned", "using",
         "virtual",   "volatile", "wchar_t",
     };
@@ -127,7 +135,12 @@ const CTypes = struct {
                 const e = self.of(vt.elem, why);
                 if (e.len == 0) return "";
                 const name = fmt.alloc_print(a, $"bs_vec{vt.len}_{types.type_name(a, vt.elem)}");
-                self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {e} {name} __attribute__((ext_vector_type({vt.len})));\n")));
+                self.defs.append_slice(
+                    a,
+                    guarded(
+                        a, name, fmt.alloc_print(a, $"typedef {e} {name} __attribute__((ext_vector_type({vt.len})));\n")
+                    )
+                );
                 self.named.put(a, t, name);
                 return name;
             },
@@ -151,7 +164,8 @@ const CTypes = struct {
                 const tn = types.type_name(a, t);
                 if (tn == "usize") return "size_t";
                 if (tn == "isize") return "ptrdiff_t";
-                if (it.bits >= 8 and it.bits <= 64 and (it.bits & (it.bits - 1)) == 0) return fmt.alloc_print(a, $"{if (it.is_signed) "int" else "uint"}{it.bits}_t");
+                if (it.bits >= 8 and it.bits <= 64 and (it.bits & (it.bits - 1)) == 0)
+                    return fmt.alloc_print(a, $"{if (it.is_signed) "int" else "uint"}{it.bits}_t");
                 if (it.bits == 128) return if (it.is_signed) "__int128" else "unsigned __int128";
                 why.* = fmt.alloc_print(a, $"a {it.bits}-bit integer has no C type (C has 8, 16, 32, 64 and 128)");
                 return "";
@@ -227,7 +241,9 @@ const CTypes = struct {
             name = c_type_name(a, sym);
         }
         const pk = if (packed) " __attribute__((packed))" else "";
-        self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef struct{pk} {name} {{ {body}}} {name};\n")));
+        self.defs.append_slice(
+            a, guarded(a, name, fmt.alloc_print(a, $"typedef struct{pk} {name} {{ {body}}} {name};\n"))
+        );
         self.named.put(a, t, name);
         return name;
     }

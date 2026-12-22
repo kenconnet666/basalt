@@ -27,7 +27,9 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
     }
     var used: u32 = 0; // 模板用到第几个参数（从 1 数）的位图
     var sqls = RawList(ast.InitItem){};
-    const items: []const ast.InitItem = if (attr.args.len == 1 and attr.args[0].data == .anon_init) attr.args[0].data.anon_init else &.{};
+    const items: []const ast.InitItem = if (attr.args.len == 1
+        and attr.args[0].data == .anon_init) attr.args[0].data.anon_init
+        else &.{};
     for it in items {
         if (it.value.data != .string_lit) {
             cx.bad(c.callee.span, "the SQL of an @SqlFn function must be a string literal");
@@ -35,7 +37,8 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
         }
         const text = it.value.data.string_lit;
         for ch, i in text, [0..) {
-            if (ch == '$' and i + 1 < text.len and text[i + 1] >= '1' and text[i + 1] <= '9') used |= (1 as u32) << ((text[i + 1] - '0') as u5);
+            if (ch == '$' and i + 1 < text.len and text[i + 1] >= '1' and text[i + 1] <= '9')
+                used |= (1 as u32) << ((text[i + 1] - '0') as u5);
         }
         sqls.push(cx.al(), cx.item(it.name, cx.str(text)));
     }
@@ -73,7 +76,10 @@ pub fn sql_call(cx: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
         i += 1;
         const at = (spec[i] - '1') as usize;
         if (at >= c.args.len or c.args[at].data != .enum_lit) {
-            cx.bad(if (at < c.args.len) c.args[at].span else c.callee.span, "this argument is a literal here, like .month (it picks the SQL at compile time)");
+            cx.bad(
+                if (at < c.args.len) c.args[at].span else c.callee.span,
+                "this argument is a literal here, like .month (it picks the SQL at compile time)"
+            );
             return 0;
         }
         used |= (1 as u32) << (at as u5);
@@ -248,7 +254,8 @@ pub fn subst(cx: *Cx, home: *Checker, n: *ast.Node, params: []const ast.Param, a
         .call => |cc| {
             // x.starts_with("…")：方法；f(…)、模块.f(…)：别的函数，在 home 里查好、记在节点上（翻的时候按模板翻或再内联它）
             const own = home_symbol(cx, home, cc.callee, params);
-            const callee = if (own) |s| keep_callee(cx, cc.callee, s) else (subst(cx, home, cc.callee, params, args) ?? return null);
+            const callee = if (own) |s| keep_callee(cx, cc.callee, s)
+                else (subst(cx, home, cc.callee, params, args) ?? return null);
             const used = cx.param_uses;
             const out = mem.alloc(cx.al(), *ast.Node, cc.args.len);
             for x, i in cc.args, [0..) { out[i] = subst(cx, home, x, params, args) ?? return null; }
@@ -273,12 +280,19 @@ pub fn subst(cx: *Cx, home: *Checker, n: *ast.Node, params: []const ast.Param, a
             y.args = out;
             return cx.mk(.{ .builtin_call = y });
         },
-        .as_expr => |x| return cx.mk(.{ .as_expr = .{ .value = subst(cx, home, x.value, params, args) ?? return null, .ty = x.ty } }), // 类型照抄
+        .as_expr => |x| return cx.mk(.{ .as_expr = .{
+            .value = subst(cx, home, x.value, params, args) ?? return null,
+            .ty = x.ty
+        } }), // 类型照抄
         .anon_init => |its| { // 视图的体 .{ .title = p.title, … }：每一项换掉参数
             const out = mem.alloc(cx.al(), ast.InitItem, its.len);
             for x, i in its, [0..) {
                 if (x.spread) return null;
-                out[i] = .{ .name = x.name, .name_span = cx.synth(), .value = subst(cx, home, x.value, params, args) ?? return null };
+                out[i] = .{
+                    .name = x.name,
+                    .name_span = cx.synth(),
+                    .value = subst(cx, home, x.value, params, args) ?? return null
+                };
             }
             return cx.mk(.{ .anon_init = out });
         },
@@ -315,7 +329,8 @@ fn same_here(cx: *Cx, callee: *ast.Node, s: *Symbol) bool {
 pub fn window_spec(cx: *Cx, c: ast.Call) ?*ast.Node {
     if (c.args.len == 0) return null;
     var o = c.args[^1];
-    while (o.data == .call and o.data.call.callee.data == .field and o.data.call.callee.data.field.base.data == .call) o = o.data.call.callee.data.field.base; // 链的开头：win.over()
+    while (o.data == .call and o.data.call.callee.data == .field and o.data.call.callee.data.field.base.data == .call)
+        o = o.data.call.callee.data.field.base; // 链的开头：win.over()
     if (o.data != .call or o.data.call.args.len != 0 or cx.uses_var(o)) return null;
     const nd = check(cx.b, o, null).ty.named() ?? return null;
     for x in nd.attrs {
@@ -336,11 +351,21 @@ pub fn window(cx: *Cx, spec: *ast.Node, sql: ast.InitItem, args: ast.InitItem) u
         if ((of.name == "rows" or of.name == "range") and given.len == 2) {
             const lo = frame_bound(cx, given[0]) ?? return 0;
             const hi = frame_bound(cx, given[1]) ?? return 0;
-            if (frame == null) frame = cx.anon(&.{ cx.item("kind", cx.enum_of(of.name)), cx.item("from", lo), cx.item("to", hi) });
+            if (frame == null)
+                frame = cx.anon(&.{ cx.item("kind", cx.enum_of(of.name)), cx.item("from", lo), cx.item("to", hi) });
         } else if (of.name == "partition_by" and given.len == 1) {
             parts.push(cx.al(), cx.ser(given[0]));
         } else if ((of.name == "order_by" or of.name == "order_by_desc") and given.len == 1) {
-            orders.push(cx.al(), cx.item("", cx.anon(&.{ cx.item("node", cx.int(cx.ser(given[0]))), cx.item("desc", cx.mk(.{ .bool_lit = of.name == "order_by_desc" })) })));
+            orders.push(
+                cx.al(),
+                cx.item(
+                    "",
+                    cx.anon(&.{
+                        cx.item("node", cx.int(cx.ser(given[0]))),
+                        cx.item("desc", cx.mk(.{ .bool_lit = of.name == "order_by_desc" }))
+                    })
+                )
+            );
         } else {
             cx.bad(o.span, "a window takes partition_by(…), order_by(…), order_by_desc(…), rows(…) and range(…)");
             return 0;
@@ -363,23 +388,34 @@ pub fn window(cx: *Cx, spec: *ast.Node, sql: ast.InitItem, args: ast.InitItem) u
 pub fn frame_bound(cx: *Cx, n: *ast.Node) ?*ast.Node {
     switch (n.data) {
         .enum_lit => |name| {
-            if (name == "unbounded_preceding" or name == "current_row" or name == "unbounded_following") return cx.anon(&.{cx.item("kind", cx.enum_of(name))});
+            if (name == "unbounded_preceding" or name == "current_row" or name == "unbounded_following")
+                return cx.anon(&.{cx.item("kind", cx.enum_of(name))});
         },
         .anon_init => |its| {
-            if (its.len == 1 and (its[0].name == "preceding" or its[0].name == "following") and its[0].value.data == .int_lit) {
-                return cx.anon(&.{ cx.item("kind", cx.enum_of(its[0].name)), cx.item("n", cx.mk(.{ .int_lit = its[0].value.data.int_lit })) });
+            if (its.len == 1
+                    and (its[0].name == "preceding" or its[0].name == "following")
+                    and its[0].value.data == .int_lit) {
+                return cx.anon(&.{
+                    cx.item("kind", cx.enum_of(its[0].name)),
+                    cx.item("n", cx.mk(.{ .int_lit = its[0].value.data.int_lit }))
+                });
             }
         },
         else => {},
     }
-    cx.bad(n.span, "a window frame bound is .unbounded_preceding, .current_row, .unbounded_following, .{ .preceding = n } or .{ .following = n } (n a literal)");
+    cx.bad(
+        n.span,
+        "a window frame bound is .unbounded_preceding, .current_row, .unbounded_following, .{ .preceding = n } or .{ .following = n } (n a literal)"
+    );
     return null;
 }
 
 // 函数上名叫 name 的属性（@SqlFn、@query.SqlFn 都算）：编译器按属性认库里的函数，不认模块、函数的名字
 pub fn fn_attr(d: *const ast.FnDecl, name: []const u8) ?ast.Attr {
     for x in d.attrs {
-        if (x.name == name or (x.name.ends_with(name) and x.name.len > name.len and x.name[x.name.len - name.len - 1] == '.')) return x;
+        if (x.name == name
+                or (x.name.ends_with(name) and x.name.len > name.len and x.name[x.name.len - name.len - 1] == '.'))
+            return x;
     }
     return null;
 }

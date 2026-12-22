@@ -97,9 +97,21 @@ fn remove_import(c: *Checker, node: *ast.Node, item: Span, unused: usize) void {
     }
     if (last_used == imp.items.len) return;
     if (k < last_used) {
-        c.fix("remove the unused name", .{ .unit = item.unit, .begin = item.begin, .end = imp.items[k + 1].span.begin }, "");
+        c.fix(
+            "remove the unused name",
+            .{ .unit = item.unit, .begin = item.begin, .end = imp.items[k + 1].span.begin },
+            ""
+        );
     } else if (k == last_used + 1) {
-        c.fix("remove the unused name", .{ .unit = item.unit, .begin = imp.items[last_used].span.end, .end = imp.items[imp.items.len - 1].span.end }, "");
+        c.fix(
+            "remove the unused name",
+            .{
+                .unit = item.unit,
+                .begin = imp.items[last_used].span.end,
+                .end = imp.items[imp.items.len - 1].span.end
+            },
+            ""
+        );
     }
 }
 
@@ -149,14 +161,19 @@ fn walk_docs(c: *Checker, lines: *const LineIndex, n: *ast.Node) void {
     }
 }
 
-fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Param, decl: ?*ast.FnDecl, ret: ?*ast.Node) void {
+fn check_doc(
+    c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Param, decl: ?*ast.FnDecl, ret: ?*ast.Node
+) void {
     const d = doc.doc_before(c.al(), lines, begin) ?? return;
     const is_fn = decl != null;
     var seen = List([]const u8).init(c.al());
     for t in d.tags {
         const at = c.at(t.span);
         if (t.tag == "deprecated") {
-            c.warn("S108", at, "write the attribute '@deprecated(\"…\")' in front of the declaration instead of a '@deprecated' doc tag (then users get warned)");
+            c.warn(
+                "S108", at,
+                "write the attribute '@deprecated(\"…\")' in front of the declaration instead of a '@deprecated' doc tag (then users get warned)"
+            );
         } else if (t.tag == "param") {
             var known = false;
             for p in params { known = known or p.name == t.name; }
@@ -172,7 +189,9 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
                 seen.push(t.name);
             }
         } else if (t.tag == "return") {
-            const nothing = ret != null and ret.data == .ident and (ret.data.ident == "void" or ret.data.ident == "noreturn");
+            const nothing = ret != null
+                and ret.data == .ident
+                and (ret.data.ident == "void" or ret.data.ident == "noreturn");
             if (!is_fn) {
                 c.warn("S108", at, "only functions take '@return'");
             } else if (nothing) {
@@ -185,7 +204,10 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
                 c.warn("S108", at, fmt.alloc_print(c.al(), $"'error.{t.name}' can't come out of this function"));
             }
         } else if (t.tag != "example" and t.tag != "see") { // 解析时只留下了像拼错了的
-            c.warn("S108", at, fmt.alloc_print(c.al(), $"unknown doc tag '@{t.tag}': did you mean '@{doc.suggest_doc_tag(t.tag)}'?"));
+            c.warn(
+                "S108", at,
+                fmt.alloc_print(c.al(), $"unknown doc tag '@{t.tag}': did you mean '@{doc.suggest_doc_tag(t.tag)}'?")
+            );
         }
     }
     seen.deinit();
@@ -210,7 +232,10 @@ fn removed_forms(c: *Checker) void {
         if (d.data != .import_decl) continue;
         const imp = d.data.import_decl;
         if (imp.glob and !(u.is_index and imp.is_pub)) {
-            c.err("S115", c.at(imp.path_span), "'import x.*' was removed outside a folder's index.bsl (it hid where names come from): name them, 'import x.{a, b}'; index.bsl still re-exports with 'pub import x.*'");
+            c.err(
+                "S115", c.at(imp.path_span),
+                "'import x.*' was removed outside a folder's index.bsl (it hid where names come from): name them, 'import x.{a, b}'; index.bsl still re-exports with 'pub import x.*'"
+            );
         }
     }
     var nodes: RawList(*ast.Node) = .{};
@@ -224,7 +249,13 @@ fn removed_forms(c: *Checker) void {
         for p in params {
             if (!p.is_comptime or !is_type_kw(p.ty)) continue;
             const kw = word_before(c, p.span, "comptime");
-            c.err("S115", c.at(kw ?? p.span), fmt.alloc_print(c.al(), $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'"));
+            c.err(
+                "S115", c.at(kw ?? p.span),
+                fmt.alloc_print(
+                    c.al(),
+                    $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'"
+                )
+            );
             if (kw != null) c.fix("drop 'comptime'", c.at(.{ .begin = kw.begin, .end = p.span.begin }), "");
         }
     }

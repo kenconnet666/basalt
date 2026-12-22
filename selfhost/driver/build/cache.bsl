@@ -114,7 +114,9 @@ pub fn cache_entry_ok(path: []const u8) bool {
 }
 
 // 整个程序的指纹：缓存的盐（档、目标、编译器）、CPU 档、模糊测试块，每个模块的路径和文字，#embed_file 读进来的文件，每个包的 package.jsonc（大小、修改时间）
-pub fn program_fingerprint(al: mem.Allocator, p: *const load.Program, w: *const World, salt: []const u8, cpu: []const u8, fuzz_part: []const u8) []const u8 {
+pub fn program_fingerprint(
+    al: mem.Allocator, p: *const load.Program, w: *const World, salt: []const u8, cpu: []const u8, fuzz_part: []const u8
+) []const u8 {
     var h = hash.Blake3.init();
     for x in ([_][]const u8{ salt, cpu, fuzz_part }) {
         h.update(x);
@@ -133,7 +135,9 @@ pub fn program_fingerprint(al: mem.Allocator, p: *const load.Program, w: *const 
     var blk = io.blocking();
     for pk in p.packages.items {
         if (pk.implicit) continue;
-        if (blk.stat(io.path.join(al, pk.dir, "package.jsonc"))) |st| h.update(fmt.alloc_print(al, $"{st.size}:{st.modified_ns}")) else |_| h.update("?");
+        if (blk.stat(io.path.join(al, pk.dir, "package.jsonc"))) |st|
+            h.update(fmt.alloc_print(al, $"{st.size}:{st.modified_ns}"))
+        else |_| h.update("?");
     }
     var d: [16]u8 = undefined;
     h.final(&d);
@@ -172,7 +176,10 @@ pub fn save_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs
 // 链接的指纹：没变就不再链接（2026-12-13 用 VTune 量过：Windows 上缓存都命中的小程序，1.4 s 里链接占 1.2 s，是 clang 驱动和 lld 开关文件、起进程）。
 // 缓存目录里按内容起名的目标文件只看路径（用到时会 touch，修改时间不算数）；别的（运行时、包里的 C）看路径、大小、修改时间；
 // 加上链接参数、输出的路径、目标、工具链和编译器自己
-pub fn link_stamp(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, content_dir: []const u8, objs: []const []const u8, extra: []const []const u8, exe: []const u8) []const u8 {
+pub fn link_stamp(
+    al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, content_dir: []const u8, objs: []const []const u8,
+    extra: []const []const u8, exe: []const u8
+) []const u8 {
     var h = hash.Blake3.init();
     var blk = io.blocking();
     for o in objs {
@@ -209,5 +216,7 @@ pub fn same_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) bool {
 
 pub fn remember_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) void {
     const st = io.blocking().stat(exe) catch return;
-    io.write_file(io.blocking(), fmt.alloc_print(al, $"{exe}.link"), fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}")) catch {};
+    io.write_file(
+        io.blocking(), fmt.alloc_print(al, $"{exe}.link"), fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}")
+    ) catch {};
 }

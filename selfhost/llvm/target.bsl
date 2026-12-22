@@ -115,7 +115,9 @@ pub fn expose_hot(api: *const llvm.Api, m: *llvm.Module) void {
     while (f) |func| : (f = api.get_next_function(func)) {
         if (api.is_declaration(func) != 0) continue;
         const l = api.get_linkage(func);
-        if ((l == .internal or l == .private) and api.get_string_attribute_at_index(func, 0xFFFFFFFF, key.ptr, key.len as u32) != null) api.set_linkage(func, .external); // 0xFFFFFFFF：函数自己的属性
+        if ((l == .internal or l == .private)
+                and api.get_string_attribute_at_index(func, 0xFFFFFFFF, key.ptr, key.len as u32) != null)
+            api.set_linkage(func, .external); // 0xFFFFFFFF：函数自己的属性
     }
 }
 
@@ -143,7 +145,9 @@ pub const Passes = struct {
 // 优化管线；插桩和消毒器（--sanitize=address / thread）同 clang 放在管线的后面（先插桩、再消毒器），只插标了 sanitize_* 的函数；
 // 最后再去一次没人用的内部函数和全局变量
 pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, p: Passes) !void {
-    const base = if (p.release and p.thin_lto) "thinlto-pre-link<O2>" else if (p.release) "default<O2>" else "default<O0>";
+    const base = if (p.release and p.thin_lto) "thinlto-pre-link<O2>"
+        else if (p.release) "default<O2>"
+        else "default<O0>";
     const san = if (p.sanitize == 1) "asan," else if (p.sanitize == 2) "tsan-module,function(tsan)," else "";
     var buf: [96]u8 = undefined;
     if (p.instrument) |f| {
@@ -151,7 +155,9 @@ pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
         f(m);
         return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{san}globaldce") catch return error.passes_failed, false);
     }
-    return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{base},{san}globaldce") catch return error.passes_failed, p.release);
+    return run_pipeline(
+        api, m, tm, fmt.buf_print(&buf, $"{base},{san}globaldce") catch return error.passes_failed, p.release
+    );
 }
 
 // merge：release 档合并机器码一样的函数（LLVM 的 MergeFunctions；泛型实例里只看元素大小的那些，自举的编译器里量过占 1～2%）。
@@ -220,7 +226,9 @@ fn new_param_range(api: *const llvm.Api, f: *llvm.Value, g: *llvm.Value) bool {
     if (kind == 0) return false;
     for i in [0..api.count_params(f)) {
         const at = (i + 1) as u32; // 属性的下标：0 是返回值、1 起是参数
-        if (api.get_enum_attribute_at_index(g, at, kind) != null and api.get_enum_attribute_at_index(f, at, kind) == null) return true;
+        if (api.get_enum_attribute_at_index(g, at, kind) != null
+                and api.get_enum_attribute_at_index(f, at, kind) == null)
+            return true;
     }
     return false;
 }

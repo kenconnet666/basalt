@@ -152,7 +152,11 @@ threadlocal var current: ?*State = null;
 fn fresh_state() *State {
     pool_lock.enter();
     if (used == slots_per_slab) {
-        const raw = bs_sys_alloc(#size_of(Slab), #align_of(Slab)) ?? { const outcome: *State = &unavailable; pool_lock.leave(); return outcome; };
+        const raw = bs_sys_alloc(#size_of(Slab), #align_of(Slab)) ?? {
+            const outcome: *State = &unavailable;
+            pool_lock.leave();
+            return outcome;
+        };
         const slab = raw as *Slab;
         slab.prev = slabs;
         slabs = slab;

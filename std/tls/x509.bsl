@@ -237,7 +237,11 @@ pub const Certificate = struct {
                 }
             }
             self.key_usage = u;
-        } else if (critical and !(id == oid_ext_key_usage or id == oid_cert_policies or id == oid_policy_constraints or id == oid_inhibit_any)) {
+        } else if (critical
+                and !(id == oid_ext_key_usage
+                    or id == oid_cert_policies
+                    or id == oid_policy_constraints
+                    or id == oid_inhibit_any)) {
             // 不认的关键扩展（比如 nameConstraints）：不能当它不存在
             return error.unsupported_certificate;
         }
@@ -285,7 +289,8 @@ fn parse_time(e: Element) !i64 {
     const hour = try digits(rest[4..6]);
     const minute = try digits(rest[6..8]);
     const second = try digits(rest[8..10]);
-    if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 60) return error.bad_certificate;
+    if (month < 1 or month > 12 or day < 1 or day > 31 or hour > 23 or minute > 59 or second > 60)
+        return error.bad_certificate;
     return days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second;
 }
 
@@ -503,7 +508,10 @@ test "X.509：解析、签名、证书链（中间证书顺序不限）、主机
     const inter = try Certificate.parse(inter_der);
     const leaf = try Certificate.parse(leaf_der);
     try #expect(ca.is_ca and ca.key_algo == .ec_p256 and inter.key_algo == .rsa and inter.path_len.! == 0);
-    try #expect(leaf.sig_algo == .rsa_pkcs1_sha384 and !leaf.is_ca and leaf.not_before == 1577836800 and leaf.not_after == 4070908800);
+    try #expect(leaf.sig_algo == .rsa_pkcs1_sha384
+        and !leaf.is_ca
+        and leaf.not_before == 1577836800
+        and leaf.not_after == 4070908800);
     try leaf.verify_signed_by(&inter);
     try inter.verify_signed_by(&ca);
     try #expect(if (leaf.verify_signed_by(&ca)) |_| false else |_| true);
@@ -516,14 +524,18 @@ test "X.509：解析、签名、证书链（中间证书顺序不限）、主机
     try verify_chain(&chain, &roots, "10.0.0.1", now);
     const reordered = [_]Certificate{ leaf, ca, inter }; // 多给的、顺序乱的
     try verify_chain(&reordered, &roots, "a.basalt.test", now);
-    try #expect(if (verify_chain(&chain, &roots, "a.b.basalt.test", now)) |_| false else |e| e == error.hostname_mismatch);
+    try #expect(if (verify_chain(&chain, &roots, "a.b.basalt.test", now)) |_| false
+        else |e| e == error.hostname_mismatch);
     try #expect(if (verify_chain(&chain, &roots, "10.0.0.2", now)) |_| false else |e| e == error.hostname_mismatch);
-    try #expect(if (verify_chain(&chain, &roots, "basalt.test", 1500000000)) |_| false else |e| e == error.certificate_expired);
+    try #expect(if (verify_chain(&chain, &roots, "basalt.test", 1500000000)) |_| false
+        else |e| e == error.certificate_expired);
     const leaf_only = [_]Certificate{leaf};
     try #expect(if (verify_chain(&leaf_only, &roots, "basalt.test", now)) |_| false else |e| e == error.unknown_issuer);
     const no_roots = Roots{ .certs = &.{} };
     try #expect(if (verify_chain(&chain, &no_roots, "basalt.test", now)) |_| false else |e| e == error.unknown_issuer);
     // 坏的 DER
     try #expect(if (Certificate.parse(leaf_der[0..^1])) |_| false else |_| true);
-    try #expect(dns_match("*.example.com", "a.example.com") and !dns_match("*.com", "example.com") and !dns_match("*.example.com", "example.com"));
+    try #expect(dns_match("*.example.com", "a.example.com")
+        and !dns_match("*.com", "example.com")
+        and !dns_match("*.example.com", "example.com"));
 }

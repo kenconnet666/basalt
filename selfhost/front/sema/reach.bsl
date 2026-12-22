@@ -73,7 +73,12 @@ pub fn reach_globals(w: *World) void {
         if (w.reached_globals.contains(g)) continue;
         _ = w.reached_globals.put(w.a, g);
         if (g.init) |e| {
-            const walk = Walk{ .w, .visit = |f| => if (f.body_pending) want(w, f) else reach(w, f), .globals = true, .from = g.unit }; // 初值里放着别的包的函数（体还没查）：排进它那个包的队列
+            const walk = Walk{
+                .w,
+                .visit = |f| => if (f.body_pending) want(w, f) else reach(w, f),
+                .globals = true,
+                .from = g.unit
+            }; // 初值里放着别的包的函数（体还没查）：排进它那个包的队列
             walk_expr(&walk, e);
         }
     }
@@ -173,7 +178,14 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
 // ---------------------------------------------------------------- 地址逃逸（S031）
 
 // 记下的一处逃逸：在哪个函数里、交到哪（key：空是返回，g: 全局，p: 经指针参数到的调用方的内存）
-pub const Escape = struct { func: *hir.Function, key: []const u8, at: Span, decl: ?Span, message: []const u8, name: []const u8 };
+pub const Escape = struct {
+    func: *hir.Function,
+    key: []const u8,
+    at: Span,
+    decl: ?Span,
+    message: []const u8,
+    name: []const u8
+};
 
 // 值指着这个函数里的哪个局部变量（或者按值传的参数）的存储：&x、&x.f、&arr[i]、局部数组的切片、含这些的结构体 / 数组 / 可选 / 联合、
 // 借了局部的接口值、上下文在栈上的 lambda、初值是这些的局部变量；都不是给 null
@@ -255,7 +267,8 @@ fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
         .global => |g| return fmt.alloc_print(b.al(), $"g:{g.symbol}{p}"),
         .local => |l| {
             const via = p.starts_with("*") or p.starts_with("[]");
-            if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}");
+            if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice))
+                return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}");
             return "";
         },
         else => return "",
@@ -291,10 +304,22 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     }
     const kind = if (l.is_param) "parameter" else "local variable";
     const temp = l.hidden and (l.name == "__lit" or l.name == "__elems"); // &T{ … }、&.{ … } 放在栈上的临时值（exprs.typed_literal_addr 这些）
-    const what = if (temp) "this points at a temporary ('&T{ … }' is on this function's stack)" else if (l.hidden) "this lambda uses variables of this function (its context is on the stack)" else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function");
-    const why = if (target != null) ", so it can't be stored outside this function's frame (it's gone when the function returns)" else ", so it can't be returned (it's gone when the function returns)";
-    const fix = if (temp) "; declare it as a 'const' outside the function (or write '&.{ … }' where a '[]const T' is expected: constant elements make constant data)" else if (l.hidden) "; keep the values with '#fn_box'" else "";
-    w.escapes.push(w.a, .{ .func, .key, .at = b.at(at), .decl = if (l.hidden) null else l.span, .message = fmt.alloc_print(w.a, $"{what}{why}{fix}"), .name = l.name });
+    const what = if (temp) "this points at a temporary ('&T{ … }' is on this function's stack)"
+        else if (l.hidden) "this lambda uses variables of this function (its context is on the stack)"
+        else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function");
+    const why = if (target != null) ", so it can't be stored outside this function's frame (it's gone when the function returns)"
+        else ", so it can't be returned (it's gone when the function returns)";
+    const fix = if (temp) "; declare it as a 'const' outside the function (or write '&.{ … }' where a '[]const T' is expected: constant elements make constant data)"
+        else if (l.hidden) "; keep the values with '#fn_box'"
+        else "";
+    w.escapes.push(w.a, .{
+        .func,
+        .key,
+        .at = b.at(at),
+        .decl = if (l.hidden) null else l.span,
+        .message = fmt.alloc_print(w.a, $"{what}{why}{fix}"),
+        .name = l.name
+    });
 }
 
 // 查完所有函数体以后报记下的逃逸；编译期求值时跑过、运行时又走不到的（从 pub / export 的、main、测试走调用和函数值）不报——

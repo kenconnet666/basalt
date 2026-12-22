@@ -76,7 +76,11 @@ const Gen = struct {
                 return self.struct_name(t);
             },
             .gpu_buffer => |g| return fmt.alloc_print(self.a, $"array<{self.ty(g.elem)}>"),
-            .gpu_tex => |g| return if (g.elem) |e| fmt.alloc_print(self.a, $"{if (g.dim == 1) "texture_3d" else if (g.dim == 2) "texture_2d_array" else if (g.dim == 3) "texture_1d" else if (g.dim == 4) "texture_cube" else "texture_2d"}<{self.ty(e)}>") else "sampler",
+            .gpu_tex => |g| return if (g.elem) |e| fmt.alloc_print(
+                self.a,
+                $"{if (g.dim == 1) "texture_3d" else if (g.dim == 2) "texture_2d_array" else if (g.dim == 3) "texture_1d" else if (g.dim == 4) "texture_cube" else "texture_2d"}<{self.ty(e)}>"
+            )
+                else "sampler",
             else => {
                 self.fail(fmt.alloc_print(self.a, $"WGSL can't express the type {types.type_name(self.a, t)}"));
                 return "i32";
@@ -88,7 +92,10 @@ const Gen = struct {
         var s = types.type_name(self.a, t);
         var out: RawList(u8) = .{};
         for ch in s {
-            out.push(self.a, if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')) ch else '_');
+            out.push(
+                self.a,
+                if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')) ch else '_'
+            );
         }
         return out.to_owned_slice(self.a);
     }
@@ -103,7 +110,11 @@ const Gen = struct {
         var out: RawList(u8) = .{};
         out.append_slice(self.a, "l_");
         for ch in l.name {
-            out.push(self.a, if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch else '_');
+            out.push(
+                self.a,
+                if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch
+                    else '_'
+            );
         }
         return out.to_owned_slice(self.a);
     }
@@ -112,7 +123,11 @@ const Gen = struct {
         var out: RawList(u8) = .{};
         out.append_slice(self.a, "f_");
         for ch in f.symbol {
-            out.push(self.a, if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch else '_');
+            out.push(
+                self.a,
+                if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch
+                    else '_'
+            );
         }
         return out.to_owned_slice(self.a);
     }
@@ -121,7 +136,11 @@ const Gen = struct {
         var out: RawList(u8) = .{};
         out.append_slice(self.a, "g_");
         for ch in g.symbol {
-            out.push(self.a, if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch else '_');
+            out.push(
+                self.a,
+                if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch
+                    else '_'
+            );
         }
         return out.to_owned_slice(self.a);
     }
@@ -205,7 +224,8 @@ const Gen = struct {
             },
             .index => |ix| {
                 if (ix.base.ty.data == .gpu_buffer and ix.base.ty.data.gpu_buffer.uniform) return self.expr(ix.base); // uniform 块就是一个值：camera[0] 是 camera
-                if (self.atomic_buffer(ix.base)) return fmt.alloc_print(self.a, $"atomicLoad(&{self.expr(ix.base)}[{self.expr(ix.index)}])");
+                if (self.atomic_buffer(ix.base))
+                    return fmt.alloc_print(self.a, $"atomicLoad(&{self.expr(ix.base)}[{self.expr(ix.index)}])");
                 return fmt.alloc_print(self.a, $"{self.expr(ix.base)}[{self.expr(ix.index)}]");
             },
             .binary => |b| {
@@ -216,7 +236,9 @@ const Gen = struct {
                 return fmt.alloc_print(self.a, $"({self.expr(b.lhs)} {op} {self.expr(b.rhs)})");
             },
             .compare => |c| return fmt.alloc_print(self.a, $"({self.expr(c.lhs)} {cmpop(c.op)} {self.expr(c.rhs)})"),
-            .logical => |l| return fmt.alloc_print(self.a, $"({self.expr(l.lhs)} {if (l.is_and) "&&" else "||"} {self.expr(l.rhs)})"),
+            .logical => |l| return fmt.alloc_print(
+                self.a, $"({self.expr(l.lhs)} {if (l.is_and) "&&" else "||"} {self.expr(l.rhs)})"
+            ),
             .unary => |u| {
                 const x = self.expr(u.operand);
                 return switch (u.op) {
@@ -227,7 +249,9 @@ const Gen = struct {
             },
             .cast => |c| {
                 switch (c.kind) {
-                    .int_resize, .int_to_float, .float_to_int, .float_resize, .bool_to_int => return fmt.alloc_print(self.a, $"{self.ty(e.ty)}({self.expr(c.value)})"),
+                    .int_resize, .int_to_float, .float_to_int, .float_resize, .bool_to_int => return fmt.alloc_print(
+                        self.a, $"{self.ty(e.ty)}({self.expr(c.value)})"
+                    ),
                     .slice_to_const, .const_cast, .error_set => return self.expr(c.value),
                     else => {
                         self.fail("this kind of cast has no WGSL form");
@@ -235,7 +259,9 @@ const Gen = struct {
                     },
                 }
             },
-            .if_expr => |x| return fmt.alloc_print(self.a, $"select({self.expr(x.otherwise)}, {self.expr(x.then)}, {self.expr(x.cond)})"),
+            .if_expr => |x| return fmt.alloc_print(
+                self.a, $"select({self.expr(x.otherwise)}, {self.expr(x.then)}, {self.expr(x.cond)})"
+            ),
             .call => |c| {
                 var args: RawList(u8) = .{};
                 defer args.deinit(self.a);
@@ -295,7 +321,8 @@ const Gen = struct {
     // 纹理的坐标实参：2D、3D 照原样；2D 数组的 WGSL 是“二维坐标, 层”两个实参（我们的第三个分量是层）
     fn tex_coord(self: *Gen, tex: *hir.Expr, coord: *hir.Expr) []const u8 {
         const c = self.expr(coord);
-        if (tex.ty.data == .gpu_tex and tex.ty.data.gpu_tex.dim == 2) return fmt.alloc_print(self.a, $"{c}.xy, i32({c}.z)");
+        if (tex.ty.data == .gpu_tex and tex.ty.data.gpu_tex.dim == 2)
+            return fmt.alloc_print(self.a, $"{c}.xy, i32({c}.z)");
         return c;
     }
 
@@ -311,9 +338,16 @@ const Gen = struct {
     fn intrinsic(self: *Gen, e: *hir.Expr, n: hir.Intrinsic) []const u8 {
         const args = n.args;
         switch (n.op) {
-            .gpu_sample => return fmt.alloc_print(self.a, $"textureSample({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])})"),
-            .gpu_sample_level => return fmt.alloc_print(self.a, $"textureSampleLevel({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])}, {self.expr(args[3])})"),
-            .gpu_load => return fmt.alloc_print(self.a, $"textureLoad({self.expr(args[0])}, {self.tex_coord(args[0], args[1])}, {self.expr(args[2])})"),
+            .gpu_sample => return fmt.alloc_print(
+                self.a, $"textureSample({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])})"
+            ),
+            .gpu_sample_level => return fmt.alloc_print(
+                self.a,
+                $"textureSampleLevel({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])}, {self.expr(args[3])})"
+            ),
+            .gpu_load => return fmt.alloc_print(
+                self.a, $"textureLoad({self.expr(args[0])}, {self.tex_coord(args[0], args[1])}, {self.expr(args[2])})"
+            ),
             .gpu_global_id => return "gid",
             .gpu_local_id => return "lid",
             .gpu_group_id => return "wid",
@@ -321,7 +355,8 @@ const Gen = struct {
             .gpu_vertex_index => return "vertex_index_v",
             .gpu_instance_index => return "instance_index_v",
             .gpu_frag_coord => return "frag_coord_v",
-            .sqrt, .floor, .ceil, .trunc, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .abs, .min, .max, .atan2, .pow, .fma => {
+            .sqrt, .floor, .ceil, .trunc, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .abs, .min,
+            .max, .atan2, .pow, .fma => {
                 const name: []const u8 = switch (n.op) {
                     .sqrt => "sqrt",
                     .floor => "floor",
@@ -430,7 +465,12 @@ const Gen = struct {
             .assign => |x| {
                 if (x.lhs.data == .index and self.atomic_buffer(x.lhs.data.index.base)) {
                     const ix = x.lhs.data.index;
-                    self.line(depth, fmt.alloc_print(self.a, $"atomicStore(&{self.expr(ix.base)}[{self.expr(ix.index)}], {self.expr(x.rhs)});"));
+                    self.line(
+                        depth,
+                        fmt.alloc_print(
+                            self.a, $"atomicStore(&{self.expr(ix.base)}[{self.expr(ix.index)}], {self.expr(x.rhs)});"
+                        )
+                    );
                 } else {
                     self.line(depth, fmt.alloc_print(self.a, $"{self.expr(x.lhs)} = {self.expr(x.rhs)};"));
                 }
@@ -471,7 +511,8 @@ const Gen = struct {
             .break_ => self.line(depth, "break;"),
             .continue_ => self.line(depth, "continue;"),
             .return_ => |r| {
-                if (r.value) |v| self.line(depth, fmt.alloc_print(self.a, $"return {self.expr(v)};")) else self.line(depth, "return;");
+                if (r.value) |v| self.line(depth, fmt.alloc_print(self.a, $"return {self.expr(v)};"))
+                else self.line(depth, "return;");
             },
             .unreachable_ => self.line(depth, "// unreachable"),
             else => self.fail("a statement the WGSL backend doesn't support yet"),
@@ -587,8 +628,11 @@ const Gen = struct {
                 const g = p.ty.data.gpu_buffer;
                 const mode = if (g.writable) "read_write" else "read";
                 const elem = g.elem;
-                const t = if (self.atomic_buffer_param(p)) fmt.alloc_print(self.a, $"array<atomic<{self.ty(elem)}>>") else self.ty(p.ty);
-                self.put(fmt.alloc_print(self.a, $"@group(0) @binding({binding}) var<storage, {mode}> {self.param_buffer_name(f, p)}: {t};\n"));
+                const t = if (self.atomic_buffer_param(p)) fmt.alloc_print(self.a, $"array<atomic<{self.ty(elem)}>>")
+                    else self.ty(p.ty);
+                self.put(fmt.alloc_print(
+                    self.a, $"@group(0) @binding({binding}) var<storage, {mode}> {self.param_buffer_name(f, p)}: {t};\n"
+                ));
                 binding += 1;
             } else {
                 numbers.push(self.a, p);
@@ -596,13 +640,20 @@ const Gen = struct {
         }
         if (numbers.items.len != 0) {
             self.put(fmt.alloc_print(self.a, $"struct {name}__Params {{\n"));
-            for p in numbers.items { self.put(fmt.alloc_print(self.a, $"    {self.local_name(p)}: {self.ty(p.ty)},\n")); }
+            for p in numbers.items {
+                self.put(fmt.alloc_print(self.a, $"    {self.local_name(p)}: {self.ty(p.ty)},\n"));
+            }
             self.put("};\n");
-            self.put(fmt.alloc_print(self.a, $"@group(0) @binding({binding}) var<uniform> {name}__params: {name}__Params;\n"));
+            self.put(fmt.alloc_print(
+                self.a, $"@group(0) @binding({binding}) var<uniform> {name}__params: {name}__Params;\n"
+            ));
         }
         self.put("\n");
         self.put(fmt.alloc_print(self.a, $"@compute @workgroup_size({k[0]}, {k[1]}, {k[2]})\n"));
-        self.put(fmt.alloc_print(self.a, $"fn {name}(@builtin(global_invocation_id) gid_in: vec3<u32>, @builtin(local_invocation_id) lid_in: vec3<u32>, @builtin(workgroup_id) wid_in: vec3<u32>, @builtin(num_workgroups) nwg_in: vec3<u32>) {{\n"));
+        self.put(fmt.alloc_print(
+            self.a,
+            $"fn {name}(@builtin(global_invocation_id) gid_in: vec3<u32>, @builtin(local_invocation_id) lid_in: vec3<u32>, @builtin(workgroup_id) wid_in: vec3<u32>, @builtin(num_workgroups) nwg_in: vec3<u32>) {{\n"
+        ));
         self.put("    gid = gid_in;\n    lid = lid_in;\n    wid = wid_in;\n    nwg = nwg_in;\n"); // 线程号放进模块级的私有变量：辅助函数（std.gpu 的 global_id() 这些）里也读得到
         self.put(text);
         self.put("}\n\n");
@@ -619,10 +670,17 @@ const Gen = struct {
         defer call_args.deinit(self.a);
         for p, i in sig.params, [0..) {
             if (i != 0) { in_params.append_slice(self.a, ", "); call_args.append_slice(self.a, ", "); }
-            in_params.append_slice(self.a, fmt.alloc_print(self.a, $"@location({i}){if (!vertex and is_int_io(p)) " @interpolate(flat)" else ""} in{i}: {self.ty(p)}"));
+            in_params.append_slice(
+                self.a,
+                fmt.alloc_print(
+                    self.a,
+                    $"@location({i}){if (!vertex and is_int_io(p)) " @interpolate(flat)" else ""} in{i}: {self.ty(p)}"
+                )
+            );
             call_args.append_slice(self.a, fmt.alloc_print(self.a, $"in{i}"));
         }
-        const builtins = if (vertex) "@builtin(vertex_index) vi_in: u32, @builtin(instance_index) ii_in: u32" else "@builtin(position) fc_in: vec4<f32>";
+        const builtins = if (vertex) "@builtin(vertex_index) vi_in: u32, @builtin(instance_index) ii_in: u32"
+            else "@builtin(position) fc_in: vec4<f32>";
         if (sig.params.len != 0) in_params.append_slice(self.a, ", ");
         in_params.append_slice(self.a, builtins);
         // 输出的结构体
@@ -630,17 +688,30 @@ const Gen = struct {
         if (vertex) self.put("    @builtin(position) position: vec4<f32>,\n");
         const ret = sig.ret;
         if (ret.data == .struct_) {
-            for fd, j in ret.data.struct_.fields.items, [0..) { self.put(fmt.alloc_print(self.a, $"    @location({j}){if (vertex and is_int_io(fd.ty)) " @interpolate(flat)" else ""} o{j}: {self.ty(fd.ty)},\n")); }
+            for fd, j in ret.data.struct_.fields.items, [0..) {
+                self.put(fmt.alloc_print(
+                    self.a,
+                    $"    @location({j}){if (vertex and is_int_io(fd.ty)) " @interpolate(flat)" else ""} o{j}: {self.ty(fd.ty)},\n"
+                ));
+            }
         } else if (ret.data != .void_) {
-            self.put(fmt.alloc_print(self.a, $"    @location(0){if (vertex and is_int_io(ret)) " @interpolate(flat)" else ""} o0: {self.ty(ret)},\n"));
+            self.put(fmt.alloc_print(
+                self.a,
+                $"    @location(0){if (vertex and is_int_io(ret)) " @interpolate(flat)" else ""} o0: {self.ty(ret)},\n"
+            ));
         }
         self.put("};\n\n");
-        self.put(fmt.alloc_print(self.a, $"@{if (vertex) "vertex" else "fragment"}\nfn {name}__entry({in_params.items}) -> {name}__Out {{\n"));
-        if (vertex) self.put("    vertex_index_v = vi_in;\n    instance_index_v = ii_in;\n") else self.put("    frag_coord_v = fc_in;\n");
+        self.put(fmt.alloc_print(
+            self.a, $"@{if (vertex) "vertex" else "fragment"}\nfn {name}__entry({in_params.items}) -> {name}__Out {{\n"
+        ));
+        if (vertex) self.put("    vertex_index_v = vi_in;\n    instance_index_v = ii_in;\n")
+        else self.put("    frag_coord_v = fc_in;\n");
         self.put(fmt.alloc_print(self.a, $"    var out: {name}__Out;\n"));
         if (ret.data == .struct_) {
             self.put(fmt.alloc_print(self.a, $"    let r = {name}({call_args.items});\n"));
-            for fd, j in ret.data.struct_.fields.items, [0..) { self.put(fmt.alloc_print(self.a, $"    out.o{j} = r.{fd.name};\n")); }
+            for fd, j in ret.data.struct_.fields.items, [0..) {
+                self.put(fmt.alloc_print(self.a, $"    out.o{j} = r.{fd.name};\n"));
+            }
         } else if (ret.data != .void_) {
             self.put(fmt.alloc_print(self.a, $"    out.o0 = {name}({call_args.items});\n"));
         } else {

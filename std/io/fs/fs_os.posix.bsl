@@ -61,7 +61,9 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
     var flags: i32 = posix.o_cloexec;
-    flags |= if (opts.read and (opts.write or opts.append)) posix.o_rdwr else if (opts.write or opts.append) posix.o_wronly else posix.o_rdonly; // WASI 的只读不是 0
+    flags |= if (opts.read and (opts.write or opts.append)) posix.o_rdwr
+        else if (opts.write or opts.append) posix.o_wronly
+        else posix.o_rdonly; // WASI 的只读不是 0
     if (opts.create) flags |= posix.o_creat;
     if (opts.exclusive) flags |= posix.o_excl;
     if (opts.truncate) flags |= posix.o_trunc;

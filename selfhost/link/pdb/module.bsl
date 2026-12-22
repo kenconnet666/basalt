@@ -33,7 +33,10 @@ const s_inlinesite_end: u16 = 0x114e;
 
 // 加一节 .debug$S（已经按重定位改好）；map 是这个文件的类型对照表，ipi 是合并好的 IPI（过程的函数 ID 换成函数的类型要查它）。
 // 坏的给 false，why 里是说明
-pub fn add_debug_s(m: *Module, a: mem.Allocator, data: []const u8, map: []const u32, ipi: *const Stream, names: *Names, why: *[]const u8) bool {
+pub fn add_debug_s(
+    m: *Module, a: mem.Allocator, data: []const u8, map: []const u32, ipi: *const Stream, names: *Names,
+    why: *[]const u8
+) bool {
     if (data.len < 4 or mem.int_at(u32, data, 0, .little) != 4) {
         why.* = "bad .debug$S signature";
         return false;
@@ -94,7 +97,9 @@ fn append_sub(out: *RawList(u8), a: mem.Allocator, kind: u32, body: []const u8) 
 }
 
 // 一串符号记录：类型的下标换掉，作用域的 parent / end 填上，按 4 对齐（模块流里的符号要 4 对齐）
-fn add_symbols(m: *Module, a: mem.Allocator, body: []const u8, map: []const u32, ipi: *const Stream, why: *[]const u8) bool {
+fn add_symbols(
+    m: *Module, a: mem.Allocator, body: []const u8, map: []const u32, ipi: *const Stream, why: *[]const u8
+) bool {
     var scopes: RawList(u32) = .{}; // 开着的作用域：开头的记录在模块流里的位置
     defer scopes.deinit(a);
     var at: usize = 0;
@@ -128,7 +133,11 @@ fn add_symbols(m: *Module, a: mem.Allocator, body: []const u8, map: []const u32,
             mem.write(u32, rec[4..].ptr, parent, .little); // pParent
             if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
                 const name_at: usize = 4 + 35;
-                m.procs.push(a, .{ .offset = here, .name = mem.cstr_at(rec, name_at), .global = kind == 0x1110 or kind == 0x1147 });
+                m.procs.push(a, .{
+                    .offset = here,
+                    .name = mem.cstr_at(rec, name_at),
+                    .global = kind == 0x1110 or kind == 0x1147
+                });
             }
             scopes.push(a, here);
         } else if (kind == s_end or kind == s_proc_id_end or kind == s_inlinesite_end) {

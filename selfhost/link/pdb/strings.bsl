@@ -30,7 +30,11 @@ const Table = struct {
     size: u32 = 0,
 
     fn init(a: mem.Allocator, capacity: usize) Table {
-        const t = Table{ .keys = mem.alloc(a, u32, capacity), .vals = mem.alloc(a, u32, capacity), .present = mem.alloc(a, bool, capacity) };
+        const t = Table{
+            .keys = mem.alloc(a, u32, capacity),
+            .vals = mem.alloc(a, u32, capacity),
+            .present = mem.alloc(a, bool, capacity)
+        };
         for *p in t.present { p.* = false; }
         return t;
     }
@@ -180,7 +184,11 @@ fn bucket_count(n: usize) usize {
 
 test "PDB 的字符串哈希、/names 表、命名流表（对着 LLVM 的结果和读的那边）" {
     try #expect(hash_v1("/names") == hash_v1("/NAMES")); // 忽略大小写（| 0x20202020）
-    try #expect(bucket_count(0) == 1 and bucket_count(1) == 2 and bucket_count(2) == 4 and bucket_count(4) == 7 and bucket_count(6) == 11);
+    try #expect(bucket_count(0) == 1
+        and bucket_count(1) == 2
+        and bucket_count(2) == 4
+        and bucket_count(4) == 7
+        and bucket_count(6) == 11);
     const a = mem.c_allocator();
     var names = Names.init(a);
     defer names.deinit();
@@ -199,7 +207,9 @@ test "PDB 的字符串哈希、/names 表、命名流表（对着 LLVM 的结果
     defer info.deinit(a);
     for _ in [0..28) { info.push(a, 0); } // 版本、签名、age、GUID 的位置
     ns.write(a, &info);
-    try #expect(named(info.items, "/names") ?? 0 == 5 and named(info.items, "/LinkInfo") ?? 0 == 6 and named(info.items, "/src") == null);
+    try #expect(named(info.items, "/names") ?? 0 == 5
+        and named(info.items, "/LinkInfo") ?? 0 == 6
+        and named(info.items, "/src") == null);
 }
 
 import std.diag.sym.pdb as read_pdb;

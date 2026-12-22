@@ -20,7 +20,9 @@ pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize
         , .{
             .out = .{ "=r", isize },
             .in = .{ .{ "r", n }, .{ "r", a }, .{ "r", b }, .{ "r", c }, .{ "r", d }, .{ "r", e }, .{ "r", f } },
-            .clobber = .{ "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "cr0", "ctr", "xer", "memory" },
+            .clobber = .{
+                "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "cr0", "ctr", "xer", "memory"
+            },
         });
 }
 
@@ -72,8 +74,19 @@ pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, a
         \\mr {0}, 3
         , .{
             .out = .{ "=r", isize },
-            .in = .{ .{ "r", flags }, .{ "r", stack }, .{ "r", ptid }, .{ "r", ctid }, .{ "r", tls }, .{ "r", arg }, .{ "r", entry } },
-            .clobber = .{ "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r29", "r30", "cr0", "ctr", "xer", "lr", "memory" },
+            .in = .{
+                .{ "r", flags },
+                .{ "r", stack },
+                .{ "r", ptid },
+                .{ "r", ctid },
+                .{ "r", tls },
+                .{ "r", arg },
+                .{ "r", entry }
+            },
+            .clobber = .{
+                "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r29", "r30", "cr0", "ctr", "xer",
+                "lr", "memory"
+            },
         });
 }
 

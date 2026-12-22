@@ -37,7 +37,8 @@ export fn bs_local_offset(t: i64) i32 {
 }
 
 export fn bs_monotonic_ns() u64 {
-    if (#size_of(Timespec) != 16 or #offset_of(Timespec, "nsec") != 8) #compile_error("unexpected time64 timespec layout");
+    if (#size_of(Timespec) != 16 or #offset_of(Timespec, "nsec") != 8)
+        #compile_error("unexpected time64 timespec layout");
     var ts: Timespec = .{};
     const rc = if (time64) __clock_gettime64(monotonic, &ts) else clock_gettime(monotonic, &ts);
     if (rc != 0) return 0;

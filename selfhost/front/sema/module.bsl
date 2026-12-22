@@ -27,7 +27,9 @@ fn name_words(a: mem.Allocator, s: []const u8, out: *RawList([]const u8)) void {
             start = i + 1;
             continue;
         }
-        if (ascii.is_upper(c) and i > start and (!ascii.is_upper(s[i - 1]) or (i + 1 < s.len and ascii.is_lower(s[i + 1])))) {
+        if (ascii.is_upper(c)
+                and i > start
+                and (!ascii.is_upper(s[i - 1]) or (i + 1 < s.len and ascii.is_lower(s[i + 1])))) {
             out.push(a, s[start..i]);
             start = i;
         }
@@ -48,7 +50,8 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
     for w in words.items {
         if (!pascal and out.items.len > lead) out.push('_');
         for c, i in w, [0..) {
-            const x = if (pascal and i == 0) (if (ascii.is_lower(c)) c - 32 else c) else (if (ascii.is_upper(c)) c + 32 else c);
+            const x = if (pascal and i == 0) (if (ascii.is_lower(c)) c - 32 else c)
+                else (if (ascii.is_upper(c)) c + 32 else c);
             out.push(x);
         }
     }
@@ -125,7 +128,13 @@ fn collect(c: *Checker) void {
             .fn_decl => |f| {
                 if (f.is_test and !opts.tests) continue;
                 if (f.is_test) c.test_spans.push(c.al(), n.span);
-                const sym = Symbol{ .name = f.name, .kind = .fn_, .decl = n, .is_pub = f.is_pub, .generic = is_generic_fn(f) };
+                const sym = Symbol{
+                    .name = f.name,
+                    .kind = .fn_,
+                    .decl = n,
+                    .is_pub = f.is_pub,
+                    .generic = is_generic_fn(f)
+                };
                 if (is_operator_name(f.name) and symbol_op(f.name[8..])) {
                     add_op(c, .{ ..sym, .span = c.at(f.name_span) });
                 } else {
@@ -142,14 +151,21 @@ fn collect(c: *Checker) void {
                         for x in a.args { names = names and x.data == .enum_lit; }
                         if (!names) c.err("S025", c.at(a.span), "'@tag' takes tag names: '@tag(.ci, .net)'");
                     } else if (a.name == "slow" or a.name == "serial") { // 用户 2026-12-12 定统一成 @tag
-                        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{a.name}' is a tag now: write '@tag(.{a.name})'"));
-                        c.fix(fmt.alloc_print(c.al(), $"write @tag(.{a.name})"), c.at(a.span), fmt.alloc_print(c.al(), $"@tag(.{a.name})"));
+                        c.err(
+                            "S025", c.at(a.span),
+                            fmt.alloc_print(c.al(), $"'@{a.name}' is a tag now: write '@tag(.{a.name})'")
+                        );
+                        c.fix(
+                            fmt.alloc_print(c.al(), $"write @tag(.{a.name})"), c.at(a.span),
+                            fmt.alloc_print(c.al(), $"@tag(.{a.name})")
+                        );
                     } else {
                         other_attr(c, a, "a test");
                     }
                 }
                 // 普通构建里没有测试的代码，也不查；测试构建里只要根包的
-                const mine = opts.test_modules.len == 0 or (c.unit < opts.test_modules.len and opts.test_modules[c.unit]);
+                const mine = opts.test_modules.len == 0
+                    or (c.unit < opts.test_modules.len and opts.test_modules[c.unit]);
                 if (opts.tests and mine) {
                     c.test_decls.push(c.al(), t);
                     new_test(c, t, c.test_decls.items.len - 1);
@@ -164,11 +180,20 @@ fn collect(c: *Checker) void {
 // 模块里的 const / var（类型、类型构造器、全局变量）：按写法看像不像类型，查名字的约定，登记
 fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
     const is_type = v.is_const and v.value != null and makes_type(v.value.!);
-    var s = Symbol{ .name = v.name, .kind = if (v.is_ctor) .ctor else if (is_type) .type else .global, .decl = n, .is_pub = v.is_pub };
+    var s = Symbol{
+        .name = v.name,
+        .kind = if (v.is_ctor) .ctor else if (is_type) .type else .global,
+        .decl = n,
+        .is_pub = v.is_pub
+    };
     if (v.is_ctor) s.state = .done; // 模板：用到时按实参展开
     const type_name = is_type or v.is_ctor or (v.is_const and v.ty == null and looks_like_type(c, v.value));
     const c_name = type_name and v.name.starts_with("c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
-    if (!v.is_extern and !c_name) check_name(c, v.name, c.at(v.name_span), if (type_name) "type" else if (v.is_const) "constant" else "variable", type_name);
+    if (!v.is_extern and !c_name)
+        check_name(
+            c, v.name, c.at(v.name_span), if (type_name) "type" else if (v.is_const) "constant" else "variable",
+            type_name
+        );
     add_symbol(c, false, v.name, c.at(v.name_span), s);
 }
 
@@ -201,7 +226,9 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
         .ident => |name| return is_pascal(name) or c.w.types.builtin(name) != null,
         .field => |f| return is_pascal(f.name),
         .unary => |op| return op.op == .bang and looks_like_type(c, op.operand),
-        .binary => |op| return op.op == .pipe and (op.lhs.data == .null_lit or looks_like_type(c, op.lhs)) and (op.rhs.data == .null_lit or looks_like_type(c, op.rhs)),
+        .binary => |op| return op.op == .pipe
+            and (op.lhs.data == .null_lit or looks_like_type(c, op.lhs))
+            and (op.rhs.data == .null_lit or looks_like_type(c, op.rhs)),
         .if_expr => |i| return i.otherwise != null and looks_like_type(c, i.then) and looks_like_type(c, i.otherwise),
         else => return false,
     }
@@ -280,7 +307,9 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     if (imp.path.len == 0 or imp.path[^1].len == 0) return; // 语法错，报过了
     const u = c.src();
     if (imp.is_auto and !u.is_index) {
-        c.err("S023", c.at(n.span), "'auto import' goes in a folder's index.bsl (it applies to every file in the folder)");
+        c.err(
+            "S023", c.at(n.span), "'auto import' goes in a folder's index.bsl (it applies to every file in the folder)"
+        );
         return;
     }
     if (imp.is_auto and imp.is_pub) {
@@ -289,10 +318,22 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     }
     const in_auto = imp.is_auto;
     // 转出的、自动导入的是给别人用的，不报没用到
-    const base = Symbol{ .name = "", .kind = .module, .decl = n, .is_pub = imp.is_pub, .is_import = !imp.is_auto and !imp.is_pub, .span = c.at(if (imp.alias.len == 0) imp.path_span else imp.alias_span) };
+    const base = Symbol{
+        .name = "",
+        .kind = .module,
+        .decl = n,
+        .is_pub = imp.is_pub,
+        .is_import = !imp.is_auto and !imp.is_pub,
+        .span = c.at(if (imp.alias.len == 0) imp.path_span else imp.alias_span)
+    };
     if (imp.dots == 0 and imp.path.len == 1 and imp.path[0] == "builtin" and !imp.glob and imp.items.len == 0) {
         // import builtin;：编译器给的编译期常量（arch、os、mode、is_test）和类型（Src、Os、Mode）
-        add_symbol(c, in_auto, bound_name(imp), base.span, .{ ..base, .kind = .builtin_module, .module = "builtin", .state = .done });
+        add_symbol(c, in_auto, bound_name(imp), base.span, .{
+            ..base,
+            .kind = .builtin_module,
+            .module = "builtin",
+            .state = .done
+        });
         code_index.index_builtin(c, base.span, code_index.builtin_detail, .module, base.span); // 着色、悬停
         return;
     }
@@ -304,7 +345,10 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     code_index.index_import_path(c, imp, target.unit, member.len == 0); // LSP：路径的每段指到模块
     if (imp.glob) {
         if (member.len != 0) {
-            c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'.*' brings in what a module exports; '{member}' is a declaration"));
+            c.err(
+                "S004", c.at(imp.path_span),
+                fmt.alloc_print(c.al(), $"'.*' brings in what a module exports; '{member}' is a declaration")
+            );
         } else {
             c.globs.push(c.al(), .{ .unit = target.unit, .decl = imp });
         }
@@ -312,7 +356,10 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     }
     if (imp.items.len != 0) {
         if (member.len != 0) {
-            c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module"));
+            c.err(
+                "S004", c.at(imp.path_span),
+                fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module")
+            );
             return;
         }
         for item in imp.items {
@@ -322,15 +369,33 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
                     c.err("S023", at, "operators are imported by each file ('auto import' doesn't bring them in)");
                     continue;
                 }
-                add_op(c, .{ ..base, .name = item.name, .kind = .alias, .unit = target.unit, .member = item.name, .span = at });
+                add_op(c, .{
+                    ..base,
+                    .name = item.name,
+                    .kind = .alias,
+                    .unit = target.unit,
+                    .member = item.name,
+                    .span = at
+                });
                 continue;
             }
-            add_symbol(c, in_auto, item.name, at, .{ ..base, .kind = .alias, .unit = target.unit, .member = item.name, .span = at });
+            add_symbol(c, in_auto, item.name, at, .{
+                ..base,
+                .kind = .alias,
+                .unit = target.unit,
+                .member = item.name,
+                .span = at
+            });
         }
         return;
     }
     if (member.len == 0) {
-        add_symbol(c, in_auto, bound_name(imp), base.span, .{ ..base, .unit = target.unit, .kind = .module, .state = .done });
+        add_symbol(c, in_auto, bound_name(imp), base.span, .{
+            ..base,
+            .unit = target.unit,
+            .kind = .module,
+            .state = .done
+        });
     } else {
         add_symbol(c, in_auto, bound_name(imp), base.span, .{ ..base, .unit = target.unit, .kind = .alias, .member });
     }
@@ -409,7 +474,10 @@ fn allow_attr(c: *Checker, a: ast.Attr) void {
         kinds.append_slice(c.al(), k);
     }
     const list = kinds.items;
-    c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@allow' takes kinds of warning: '@allow(.unused, .naming)' ({list})"));
+    c.err(
+        "S025", c.at(a.span),
+        fmt.alloc_print(c.al(), $"'@allow' takes kinds of warning: '@allow(.unused, .naming)' ({list})")
+    );
     kinds.deinit(c.al());
 }
 

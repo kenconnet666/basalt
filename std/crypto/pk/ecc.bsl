@@ -19,22 +19,52 @@ const P256Params = struct {
     pub const limbs: usize = 4;
     pub const bytes: usize = 32;
     pub const Hash = Sha256; // RFC 6979 的 HMAC-DRBG 用的
-    pub const p = [6]u64{ 0xffffffffffffffff, 0x00000000ffffffff, 0x0000000000000000, 0xffffffff00000001, 0x0000000000000000, 0x0000000000000000 };
-    pub const n = [6]u64{ 0xf3b9cac2fc632551, 0xbce6faada7179e84, 0xffffffffffffffff, 0xffffffff00000000, 0x0000000000000000, 0x0000000000000000 };
-    pub const b = [6]u64{ 0x3bce3c3e27d2604b, 0x651d06b0cc53b0f6, 0xb3ebbd55769886bc, 0x5ac635d8aa3a93e7, 0x0000000000000000, 0x0000000000000000 };
-    pub const gx = [6]u64{ 0xf4a13945d898c296, 0x77037d812deb33a0, 0xf8bce6e563a440f2, 0x6b17d1f2e12c4247, 0x0000000000000000, 0x0000000000000000 };
-    pub const gy = [6]u64{ 0xcbb6406837bf51f5, 0x2bce33576b315ece, 0x8ee7eb4a7c0f9e16, 0x4fe342e2fe1a7f9b, 0x0000000000000000, 0x0000000000000000 };
+    pub const p = [6]u64{
+        0xffffffffffffffff, 0x00000000ffffffff, 0x0000000000000000, 0xffffffff00000001, 0x0000000000000000,
+        0x0000000000000000
+    };
+    pub const n = [6]u64{
+        0xf3b9cac2fc632551, 0xbce6faada7179e84, 0xffffffffffffffff, 0xffffffff00000000, 0x0000000000000000,
+        0x0000000000000000
+    };
+    pub const b = [6]u64{
+        0x3bce3c3e27d2604b, 0x651d06b0cc53b0f6, 0xb3ebbd55769886bc, 0x5ac635d8aa3a93e7, 0x0000000000000000,
+        0x0000000000000000
+    };
+    pub const gx = [6]u64{
+        0xf4a13945d898c296, 0x77037d812deb33a0, 0xf8bce6e563a440f2, 0x6b17d1f2e12c4247, 0x0000000000000000,
+        0x0000000000000000
+    };
+    pub const gy = [6]u64{
+        0xcbb6406837bf51f5, 0x2bce33576b315ece, 0x8ee7eb4a7c0f9e16, 0x4fe342e2fe1a7f9b, 0x0000000000000000,
+        0x0000000000000000
+    };
 };
 
 const P384Params = struct {
     pub const limbs: usize = 6;
     pub const bytes: usize = 48;
     pub const Hash = Sha384;
-    pub const p = [6]u64{ 0x00000000ffffffff, 0xffffffff00000000, 0xfffffffffffffffe, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff };
-    pub const n = [6]u64{ 0xecec196accc52973, 0x581a0db248b0a77a, 0xc7634d81f4372ddf, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff };
-    pub const b = [6]u64{ 0x2a85c8edd3ec2aef, 0xc656398d8a2ed19d, 0x0314088f5013875a, 0x181d9c6efe814112, 0x988e056be3f82d19, 0xb3312fa7e23ee7e4 };
-    pub const gx = [6]u64{ 0x3a545e3872760ab7, 0x5502f25dbf55296c, 0x59f741e082542a38, 0x6e1d3b628ba79b98, 0x8eb1c71ef320ad74, 0xaa87ca22be8b0537 };
-    pub const gy = [6]u64{ 0x7a431d7c90ea0e5f, 0x0a60b1ce1d7e819d, 0xe9da3113b5f0b8c0, 0xf8f41dbd289a147c, 0x5d9e98bf9292dc29, 0x3617de4a96262c6f };
+    pub const p = [6]u64{
+        0x00000000ffffffff, 0xffffffff00000000, 0xfffffffffffffffe, 0xffffffffffffffff, 0xffffffffffffffff,
+        0xffffffffffffffff
+    };
+    pub const n = [6]u64{
+        0xecec196accc52973, 0x581a0db248b0a77a, 0xc7634d81f4372ddf, 0xffffffffffffffff, 0xffffffffffffffff,
+        0xffffffffffffffff
+    };
+    pub const b = [6]u64{
+        0x2a85c8edd3ec2aef, 0xc656398d8a2ed19d, 0x0314088f5013875a, 0x181d9c6efe814112, 0x988e056be3f82d19,
+        0xb3312fa7e23ee7e4
+    };
+    pub const gx = [6]u64{
+        0x3a545e3872760ab7, 0x5502f25dbf55296c, 0x59f741e082542a38, 0x6e1d3b628ba79b98, 0x8eb1c71ef320ad74,
+        0xaa87ca22be8b0537
+    };
+    pub const gy = [6]u64{
+        0x7a431d7c90ea0e5f, 0x0a60b1ce1d7e819d, 0xe9da3113b5f0b8c0, 0xf8f41dbd289a147c, 0x5d9e98bf9292dc29,
+        0x3617de4a96262c6f
+    };
 };
 
 pub const P256 = Curve(P256Params);
@@ -532,7 +562,8 @@ pub const Curve(C: type) = struct {
         ctx.init();
         const r = from_be(&sig.r);
         const s = from_be(&sig.s);
-        if (is_zero(r) or is_zero(s) or !less(r[0..L], C.n[0..L]) or !less(s[0..L], C.n[0..L])) return error.signature_verification_failed;
+        if (is_zero(r) or is_zero(s) or !less(r[0..L], C.n[0..L]) or !less(s[0..L], C.n[0..L]))
+            return error.signature_verification_failed;
         // e：哈希的左边 C.bytes 个字节（短的前面补 0），模 n
         var eb = #zero([C.bytes]u8);
         const take = #min(digest.len, C.bytes);
@@ -581,7 +612,10 @@ pub const Curve(C: type) = struct {
 import ..kdf.{unhex};
 
 // 一条曲线：从固定的秘密推出公钥、和对方（压缩的公钥）做 ECDH、验 OpenSSL 的签名，改了的签名验不过
-fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8, digest: []const u8, sig_der: []const u8, b_first: u8) !void {
+fn check_curve(
+    K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8, digest: []const u8, sig_der: []const u8,
+    b_first: u8
+) !void {
     var buf: [256]u8 = undefined;
     var sa: [K.scalar_len]u8 = undefined;
     var sb: [K.scalar_len]u8 = undefined;
@@ -619,15 +653,20 @@ fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8
 }
 
 test "P-256 / P-384：公钥、ECDH、压缩的点、ECDSA 验签和 cryptography（OpenSSL）一样；不在曲线上的点、改了的签名报错" {
-    try check_curve(P256, "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354",
-        "0368ec7cf08cd4106e43b14de895426522bd0a45150c027e45c7953434d747e7ba", "ec559d31e54c6c292383fef21cd1747c331ffc66548e52b56d3588d06c992682",
+    try check_curve(P256,
+        "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354",
+        "0368ec7cf08cd4106e43b14de895426522bd0a45150c027e45c7953434d747e7ba",
+        "ec559d31e54c6c292383fef21cd1747c331ffc66548e52b56d3588d06c992682",
         "b3ecd488984f0dc5e376ad743f9240cb75e6f4f2367face8c46109a1edf7d2ff",
-        "30460221009f492b537f5440cf300dbc1fbd14996bbbc50619cd5e943fdd26c41c2e604744022100958166792c390041fcb712676d1553f0bf978028749b54d137e034c4bd3c7f15", 0x40);
-    try check_curve(P384, "04c76f2283dda95cd49b0ed9e733d2904474e37216f124e13d2c9ab4cf01021c49ad9cabb3d0b97499aef2f0ab313fa02826bc1f83451b5c8962a75caff73588d4400a6296436154fb343c393e91048a6c7bcbadc83cd8a5f26feae883156f92a1",
+        "30460221009f492b537f5440cf300dbc1fbd14996bbbc50619cd5e943fdd26c41c2e604744022100958166792c390041fcb712676d1553f0bf978028749b54d137e034c4bd3c7f15",
+        0x40);
+    try check_curve(P384,
+        "04c76f2283dda95cd49b0ed9e733d2904474e37216f124e13d2c9ab4cf01021c49ad9cabb3d0b97499aef2f0ab313fa02826bc1f83451b5c8962a75caff73588d4400a6296436154fb343c393e91048a6c7bcbadc83cd8a5f26feae883156f92a1",
         "020f3b4e71292f2de3a7c7befb785008417858f3cffe8192345e11735f4e75ed8a20218bddfd9c6656943b2db8cabf2e40",
         "d278922c138f3541e24e81a4a1ba00b99733b286a290532a2bee9b9bc066549bf57af9350203250ed2bff98029bfe206",
         "4eed9acf75b33a6dc4afecb73a3c7e15f11a7868d584a274240abff15af1f2f5422333fa0822ad325832c4397e9a4917",
-        "3065023041ed173b800fcc3a7a36678844ae11be7ca2dc94edb070372a9edc7ec001ecc9823e01b98d5b6b2951ace06a3d96ccd6023100fb66a26677f4554b91df5752905c50c5ac6930e5fd1f9f7c17c8a30fbb990a7f80ee945b7bfc58a3e187126bbacded62", 0x40);
+        "3065023041ed173b800fcc3a7a36678844ae11be7ca2dc94edb070372a9edc7ec001ecc9823e01b98d5b6b2951ace06a3d96ccd6023100fb66a26677f4554b91df5752905c50c5ac6930e5fd1f9f7c17c8a30fbb990a7f80ee945b7bfc58a3e187126bbacded62",
+        0x40);
 }
 
 // RFC 6979 附录 A.2.5 / A.2.6 的例子（"sample"）：确定的 k 给出一样的签名，DER 一样，自己验得过
@@ -645,8 +684,11 @@ fn check_sign(K: type, secret_hex: []const u8, digest_hex: []const u8, der_hex: 
 }
 
 test "ECDSA 签名：RFC 6979 的确定性 k（P-256 / SHA-256、P-384 / SHA-384）和 cryptography 一样" {
-    try check_sign(P256, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721", "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf",
+    try check_sign(P256, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721",
+        "af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf",
         "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
-    try check_sign(P384, "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5", "9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe",
+    try check_sign(P384,
+        "6b9d3dad2e1b8c1c05b19875b6659f4de23c3b667bf297ba9aa47740787137d896d5724e4c70a825f872c9ea60d2edf5",
+        "9a9083505bc92276aec4be312696ef7bf3bf603f4bbd381196a029f340585312313bca4a9b5b890efee42c77b1ee25fe",
         "306602310094edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe4602310099ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8");
 }

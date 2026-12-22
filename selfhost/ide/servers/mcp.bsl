@@ -187,7 +187,8 @@ pub const Tools = struct {
             const r = queries.ref_at(an, o.unit, at);
             var detail: []const u8 = if (r != null) code_index.detail_text(a, r) else "";
             for *x in an.index.refs.items { // 在声明上：拿用到它的那些里的说法
-                if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin) detail = code_index.detail_text(a, x);
+                if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin)
+                    detail = code_index.detail_text(a, x);
             }
             var b = at; // 光标上的名字（文档里按名字找 @param 这些）
             var e = at;
@@ -227,7 +228,12 @@ pub const Tools = struct {
         var hits = List(Hit).init(a);
         var seen: Set(u64) = .{};
         for d in an.index.decls.items {
-            if (d.kind == .local or d.kind == .param or d.kind == .type_param or d.kind == .module or d.kind == .operator) continue;
+            if (d.kind == .local
+                    or d.kind == .param
+                    or d.kind == .type_param
+                    or d.kind == .module
+                    or d.kind == .operator)
+                continue;
             if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
             if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin)) continue; // 同一个声明（泛型的实例）只列一次
             const name = an.span_text(d.name);
@@ -239,7 +245,8 @@ pub const Tools = struct {
             out.add($"{self.where(a, an, h.d.name)}: {queries.kind_word(h.d.kind)} {an.span_text(h.d.name)}  | {trimmed_line(an, h.d.name)}");
         }
         if (hits.items.len > 100) out.add($"(… {hits.items.len - 100} more; narrow the query)");
-        if (hits.items.len == 0) out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
+        if (hits.items.len == 0)
+            out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
         seen.deinit(a);
         hits.deinit();
     }
@@ -256,7 +263,13 @@ pub const Tools = struct {
         for _ in [0..an.prog.units.items.len) { by_unit.push(.{}); }
         for r in an.index.refs.items {
             if (r.use.unit != o.unit or r.decl.unit == o.unit or !an.known(r.decl)) continue;
-            if (r.kind == .field or r.kind == .method or r.kind == .enum_member or r.kind == .local or r.kind == .param or r.kind == .module) continue; // 成员跟着类型
+            if (r.kind == .field
+                    or r.kind == .method
+                    or r.kind == .enum_member
+                    or r.kind == .local
+                    or r.kind == .param
+                    or r.kind == .module)
+                continue; // 成员跟着类型
             const u = &an.prog.units.items[r.decl.unit];
             if (u.is_c or (!args.all and u.package != me.package)) continue;
             if (seen.put(a, (r.decl.unit as u64) << 32 | r.decl.begin)) continue;
@@ -272,7 +285,8 @@ pub const Tools = struct {
             for d in decls.items { out.add($"  {an.lines_of(d.unit).line_of(d.begin)}: {trimmed_line(an, d)}"); }
         }
         for *l in by_unit.items { l.deinit(a); }
-        if (groups == 0) out.add($"{self.shown(a, o.path)} uses nothing declared in other modules of its package{if (args.all) "" else " (all: true lists other packages and std too)"}");
+        if (groups == 0)
+            out.add($"{self.shown(a, o.path)} uses nothing declared in other modules of its package{if (args.all) "" else " (all: true lists other packages and std too)"}");
         by_unit.deinit();
         seen.deinit(a);
         o.deinit();
@@ -452,7 +466,9 @@ pub const Tools = struct {
     }
 
     // 改动按文件分好、一个文件一次套上写回（文件按装进来的先后）；写不了的记下出错
-    fn apply_edits(self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, edits: []const queries.RenameEdit, out: *Lines) void {
+    fn apply_edits(
+        self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, edits: []const queries.RenameEdit, out: *Lines
+    ) void {
         for u in [0..an.unit_count()) {
             var mine = List(queries.RenameEdit).init(a);
             for e in edits {
@@ -519,7 +535,9 @@ pub const Tools = struct {
             }
             extra.deinit();
         }
-        var r = process.run_with(self.fs, a, .{ .argv = argv.items, .stdin = .ignore }, .{ .timeout = time.Duration.from_ms(120000) }) catch |e| {
+        var r = process.run_with(self.fs, a, .{ .argv = argv.items, .stdin = .ignore }, .{
+            .timeout = time.Duration.from_ms(120000)
+        }) catch |e| {
             out.fail($"error: can't start {self.exe}: {#error_name(e)}");
             return;
         };
@@ -528,7 +546,9 @@ pub const Tools = struct {
         if (r.timed_out) out.add($"(stopped after 120 s)");
         if (n == "run" or n == "test") out.add($"exit code {r.code}");
         if (out.count == 0) {
-            const none: []const u8 = if (n == "format") (if (args.check) "formatted already" else "done") else if (n == "fix") "nothing to fix" else "done";
+            const none: []const u8 = if (n == "format") (if (args.check) "formatted already" else "done")
+                else if (n == "fix") "nothing to fix"
+                else "done";
             out.add($"{none}");
         }
         // run 的退出码是程序自己的（结果的一部分）；别的不是 0 就是没做成
@@ -589,7 +609,9 @@ pub const Tools = struct {
     }
 
     // 第 line 行（从 1 数）上叫 name 的名字的字节偏移；不对时记下出错、给 null
-    fn name_or_fail(self: *const Tools, a: mem.Allocator, out: *Lines, o: *const Opened, line: i64, name: []const u8, column: ?i64) ?u32 {
+    fn name_or_fail(
+        self: *const Tools, a: mem.Allocator, out: *Lines, o: *const Opened, line: i64, name: []const u8, column: ?i64
+    ) ?u32 {
         if (line < 1 or line > (o.lines.count() as i64) or name.len == 0) {
             out.fail($"error: give 'line' (1-based, inside the file) and 'name'");
             return null;
@@ -614,7 +636,8 @@ pub const Tools = struct {
     fn shown(self: *const Tools, a: mem.Allocator, path: []const u8) []const u8 {
         const p = self.absolute(a, path);
         const base = self.cwd;
-        if (p.len > base.len + 1 and p[base.len] == '/' and same_prefix(p[0..base.len], base)) return p[base.len + 1 ..];
+        if (p.len > base.len + 1 and p[base.len] == '/' and same_prefix(p[0..base.len], base))
+            return p[base.len + 1 ..];
         return p;
     }
 
@@ -625,7 +648,9 @@ pub const Tools = struct {
     }
 
     // 装模块时报的：文件是显示的路径（是模块的按它的文字算行列，不是的从磁盘读）
-    fn where_file(self: *const Tools, a: mem.Allocator, an: *const analysis.Analysis, file: []const u8, begin: u32) []const u8 {
+    fn where_file(
+        self: *const Tools, a: mem.Allocator, an: *const analysis.Analysis, file: []const u8, begin: u32
+    ) []const u8 {
         for u, i in an.prog.units.items, [0..) {
             if (u.path == file) return self.where(a, an, .{ .unit = i as u32, .begin, .end = begin });
         }
@@ -702,7 +727,10 @@ const Lines = struct {
 
     fn text(self: *Lines) []const u8 {
         if (self.dropped > 0) { // 不受上限管：一定加上
-            const note = fmt.alloc_print(self.a, $"… {self.dropped} more line(s) not shown: narrow the request (a smaller line range, one file)\n");
+            const note = fmt.alloc_print(
+                self.a,
+                $"… {self.dropped} more line(s) not shown: narrow the request (a smaller line range, one file)\n"
+            );
             self.buf.append_slice(self.a, note);
             self.dropped = 0;
         }
@@ -888,75 +916,121 @@ const RunArgs = struct {
 
 // tools/list 的回答：描述、参数的 JSON Schema
 const tool_list = [_]mcp.protocol.Tool{
-    .{ .name = "search", .description = "Find declarations by name (types, functions, methods, constants, fields, enum members) in a file and everything it imports, std included: exact matches first, then prefix, substring and fuzzy matches; one line each, 'file:line:col: kind name  | the declaration line'.", .input_schema = .{ .text =
-        \\{"properties":{"file":{"description":"A .bsl file to start from (its package and imports are searched)","type":"string"},"query":{"description":"A name or part of one (case-insensitive; 'rdfl' finds read_file)","type":"string"}},"required":["file","query"],"type":"object"}
-    } },
-    .{ .name = "context", .description = "The names a file uses that are declared in other modules of its package, grouped by the file that declares them, with how each is visible (imported; same folder, which needs no import in basalt; the folder's index.bsl). Use it right after reading a file for the first time.", .input_schema = .{ .text =
-        \\{"properties":{"all":{"description":"Also list names from other packages and std (default: only this package)","type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
-    } },
-    .{ .name = "api", .description = "The public API of a module: re-exports (pub import), function signatures, types with their fields and pub methods, constants, each with the first sentence of its doc comment. Takes a std module name (std.io, std.core.collections.list) or the path of a .bsl file or a package folder.", .input_schema = .{ .text =
-        \\{"properties":{"module":{"description":"A std module name like std.io or std.core.text.str, or a path to a .bsl file or a folder with index.bsl","type":"string"}},"required":["module"],"type":"object"}
-    } },
-    .{ .name = "check", .description = "Check a basalt file and what it imports: one line per diagnostic, file:line:col: error[CODE]: message (notes and machine fixes under it).", .input_schema = .{ .text =
-        \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"files":{"description":"Several files at once","items":{"type":"string"},"type":"array"}},"type":"object"}
-    } },
-    .{ .name = "types", .description = "Print lines of a file with the type of every name on each line, and the inferred type of variables written without one.", .input_schema = .{ .text =
-        \\{"properties":{"end_line":{"description":"Last line (default: line; at most 100 lines)","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"First 1-based line","type":"integer"}},"required":["file","line"],"type":"object"}
-    } },
-    .{ .name = "definition", .description = "Where a name on a given line is declared, with its type, the declaration's source line and its doc comment (the comment right above it: text, @param, @return, @error).", .input_schema = .{ .text =
-        \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file"],"type":"object"}
-    } },
-    .{ .name = "references", .description = "Every use of the declaration that a name on a given line refers to (in the file and the files it imports).", .input_schema = .{ .text =
-        \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file"],"type":"object"}
-    } },
-    .{ .name = "symbols", .description = "The declarations of a file with their kinds; members of structs, enums and unions indented.", .input_schema = .{ .text =
-        \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"files":{"description":"Several files at once","items":{"type":"string"},"type":"array"}},"type":"object"}
-    } },
-    .{ .name = "rename", .description = "Rename a local, parameter, function, method, global, type, field, enum member or union variant (the name on a given line) together with every use in its package, and write the files; dry_run lists the places only. Refused: names in std or a downloaded package, interface methods, modules, and pub names in a file outside any package.", .input_schema = .{ .text =
-        \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"},"new_name":{"type":"string"}},"required":["file","line","name","new_name"],"type":"object"}
-    } },
-    .{ .name = "actions", .description = "Quick fixes and refactorings on a line or a range (like an editor's light bulb): numbered, with each edit they make (file:line:col: insert / replace / delete). Give apply (a number from the list) to make that one's edits and write the files. Extract-into-a-constant needs the range to be exactly one expression (give column and end_column).", .input_schema = .{ .text =
-        \\{"properties":{"apply":{"description":"Number of the action to apply (from a previous call's list)","type":"integer"},"column":{"description":"Optional 1-based column where the range starts (default: start of the line)","type":"integer"},"end_column":{"description":"Optional 1-based column just past the range's end (default: end of end_line)","type":"integer"},"end_line":{"description":"Optional last line of the range (default: line)","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"}},"required":["file","line"],"type":"object"}
-    } },
-    .{ .name = "complete", .description = "What can be written at a position (like an editor's completion): one line per name, 'label  kind  detail' (members after a '.', names in scope, keywords, builtins after '#', attributes after '@').", .input_schema = .{ .text =
-        \\{"properties":{"column":{"description":"1-based column (counted in code points) of the cursor","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"}},"required":["file","line","column"],"type":"object"}
-    } },
-    .{ .name = "build", .description = "Build a program (the file has pub fn main) into basalt-out/; its diagnostics if it doesn't compile.", .input_schema = .{ .text =
-        \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"release":{"description":"Optimize","type":"boolean"}},"required":["file"],"type":"object"}
-    } },
-    .{ .name = "run", .description = "Build and run a program: its output (stdout, then stderr) and exit code; 120 s timeout for building and running. A panic prints 'panic: …' and a stack trace.", .input_schema = .{ .text =
-        \\{"properties":{"args":{"description":"Arguments for the program","items":{"type":"string"},"type":"array"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"release":{"type":"boolean"}},"required":["file"],"type":"object"}
-    } },
-    .{ .name = "test", .description = "Build and run the test blocks of a file: one line per test ('ok   NAME' / 'FAIL NAME  (file:line)' with the failed #expect and its values above it), a summary and the exit code.", .input_schema = .{ .text =
-        \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"filter":{"description":"Only tests whose name contains this (or any of these)","items":{"type":"string"},"type":["string","array"]},"release":{"type":"boolean"}},"required":["file"],"type":"object"}
-    } },
-    .{ .name = "explain", .description = "What an error code (S021, L004, P001, B002, C001…) means, with examples.", .input_schema = .{ .text =
-        \\{"properties":{"code":{"type":"string"}},"required":["code"],"type":"object"}
-    } },
-    .{ .name = "format", .description = "Format a .bsl file in basalt's one format (whitespace only); check lists whether it would change instead of writing.", .input_schema = .{ .text =
-        \\{"properties":{"check":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
-    } },
-    .{ .name = "fix", .description = "Apply the machine fixes the diagnostics carry (unused imports, unused locals, unused results) to the file's package; dry_run lists them.", .input_schema = .{ .text =
-        \\{"properties":{"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
-    } },
-    .{ .name = "debug_start", .description = "Start a program under basalt's own debugger (Windows and Linux; no LLDB), set breakpoints, run until the first stop or exit, and show where it stopped: call stack, source around the line, local variables and the program's output. A .bsl file is built with debug info first. One session at a time: starting again ends the old one.", .input_schema = .{ .text =
-        \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE' or a function name, optionally followed by ' if CONDITION' (x >= 2)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"}},"required":["program"],"type":"object"}
-    } },
-    .{ .name = "debug_step", .description = "Resume the debugged program: continue, next (step over a line), into (step into), finish (step out) or step (one instruction); count repeats it. Shows the same view as debug_start.", .input_schema = .{ .text =
-        \\{"properties":{"action":{"description":"continue, next (default), into, finish or step","type":"string"},"count":{"description":"Repeat this many times (stops early when the program exits)","type":"integer"}},"type":"object"}
-    } },
-    .{ .name = "debug_eval", .description = "Print variables or expressions in the stopped program (a local, a parameter, fields: x, p.name, items[3]) or run raw debugger commands (bt, threads, reg rax, watch NAME, frame N, help).", .input_schema = .{ .text =
-        \\{"properties":{"expressions":{"items":{"type":"string"},"type":"array"},"commands":{"items":{"type":"string"},"type":"array"},"frame":{"description":"Select this frame of the call stack first","type":"integer"}},"type":"object"}
-    } },
-    .{ .name = "debug_view", .description = "Show the debug session again: where it stopped, call stack, source, locals and new program output; threads=true lists the threads too.", .input_schema = .{ .text =
-        \\{"properties":{"variables":{"description":"Show locals (default true)","type":"boolean"},"threads":{"type":"boolean"}},"type":"object"}
-    } },
-    .{ .name = "debug_breakpoints", .description = "Add or remove breakpoints in the running session (clear=true removes all first) and list them.", .input_schema = .{ .text =
-        \\{"properties":{"add":{"description":"'file.bsl:LINE' or a function name, optionally ' if CONDITION'","items":{"type":"string"},"type":"array"},"remove":{"description":"Breakpoint numbers","items":{"type":"string"},"type":"array"},"clear":{"type":"boolean"}},"type":"object"}
-    } },
-    .{ .name = "debug_stop", .description = "End the debug session (the program is ended) and show the rest of its output.", .input_schema = .{ .text =
-        \\{"properties":{},"type":"object"}
-    } },
+    .{ .name = "search",
+        .description = "Find declarations by name (types, functions, methods, constants, fields, enum members) in a file and everything it imports, std included: exact matches first, then prefix, substring and fuzzy matches; one line each, 'file:line:col: kind name  | the declaration line'.",
+        .input_schema = .{ .text =
+            \\{"properties":{"file":{"description":"A .bsl file to start from (its package and imports are searched)","type":"string"},"query":{"description":"A name or part of one (case-insensitive; 'rdfl' finds read_file)","type":"string"}},"required":["file","query"],"type":"object"}
+        } },
+    .{ .name = "context",
+        .description = "The names a file uses that are declared in other modules of its package, grouped by the file that declares them, with how each is visible (imported; same folder, which needs no import in basalt; the folder's index.bsl). Use it right after reading a file for the first time.",
+        .input_schema = .{ .text =
+            \\{"properties":{"all":{"description":"Also list names from other packages and std (default: only this package)","type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
+        } },
+    .{ .name = "api",
+        .description = "The public API of a module: re-exports (pub import), function signatures, types with their fields and pub methods, constants, each with the first sentence of its doc comment. Takes a std module name (std.io, std.core.collections.list) or the path of a .bsl file or a package folder.",
+        .input_schema = .{ .text =
+            \\{"properties":{"module":{"description":"A std module name like std.io or std.core.text.str, or a path to a .bsl file or a folder with index.bsl","type":"string"}},"required":["module"],"type":"object"}
+        } },
+    .{ .name = "check",
+        .description = "Check a basalt file and what it imports: one line per diagnostic, file:line:col: error[CODE]: message (notes and machine fixes under it).",
+        .input_schema = .{ .text =
+            \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"files":{"description":"Several files at once","items":{"type":"string"},"type":"array"}},"type":"object"}
+        } },
+    .{ .name = "types",
+        .description = "Print lines of a file with the type of every name on each line, and the inferred type of variables written without one.",
+        .input_schema = .{ .text =
+            \\{"properties":{"end_line":{"description":"Last line (default: line; at most 100 lines)","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"First 1-based line","type":"integer"}},"required":["file","line"],"type":"object"}
+        } },
+    .{ .name = "definition",
+        .description = "Where a name on a given line is declared, with its type, the declaration's source line and its doc comment (the comment right above it: text, @param, @return, @error).",
+        .input_schema = .{ .text =
+            \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file"],"type":"object"}
+        } },
+    .{ .name = "references",
+        .description = "Every use of the declaration that a name on a given line refers to (in the file and the files it imports).",
+        .input_schema = .{ .text =
+            \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file"],"type":"object"}
+        } },
+    .{ .name = "symbols",
+        .description = "The declarations of a file with their kinds; members of structs, enums and unions indented.",
+        .input_schema = .{ .text =
+            \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"files":{"description":"Several files at once","items":{"type":"string"},"type":"array"}},"type":"object"}
+        } },
+    .{ .name = "rename",
+        .description = "Rename a local, parameter, function, method, global, type, field, enum member or union variant (the name on a given line) together with every use in its package, and write the files; dry_run lists the places only. Refused: names in std or a downloaded package, interface methods, modules, and pub names in a file outside any package.",
+        .input_schema = .{ .text =
+            \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"},"new_name":{"type":"string"}},"required":["file","line","name","new_name"],"type":"object"}
+        } },
+    .{ .name = "actions",
+        .description = "Quick fixes and refactorings on a line or a range (like an editor's light bulb): numbered, with each edit they make (file:line:col: insert / replace / delete). Give apply (a number from the list) to make that one's edits and write the files. Extract-into-a-constant needs the range to be exactly one expression (give column and end_column).",
+        .input_schema = .{ .text =
+            \\{"properties":{"apply":{"description":"Number of the action to apply (from a previous call's list)","type":"integer"},"column":{"description":"Optional 1-based column where the range starts (default: start of the line)","type":"integer"},"end_column":{"description":"Optional 1-based column just past the range's end (default: end of end_line)","type":"integer"},"end_line":{"description":"Optional last line of the range (default: line)","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"}},"required":["file","line"],"type":"object"}
+        } },
+    .{ .name = "complete",
+        .description = "What can be written at a position (like an editor's completion): one line per name, 'label  kind  detail' (members after a '.', names in scope, keywords, builtins after '#', attributes after '@').",
+        .input_schema = .{ .text =
+            \\{"properties":{"column":{"description":"1-based column (counted in code points) of the cursor","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"}},"required":["file","line","column"],"type":"object"}
+        } },
+    .{ .name = "build",
+        .description = "Build a program (the file has pub fn main) into basalt-out/; its diagnostics if it doesn't compile.",
+        .input_schema = .{ .text =
+            \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"release":{"description":"Optimize","type":"boolean"}},"required":["file"],"type":"object"}
+        } },
+    .{ .name = "run",
+        .description = "Build and run a program: its output (stdout, then stderr) and exit code; 120 s timeout for building and running. A panic prints 'panic: …' and a stack trace.",
+        .input_schema = .{ .text =
+            \\{"properties":{"args":{"description":"Arguments for the program","items":{"type":"string"},"type":"array"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"release":{"type":"boolean"}},"required":["file"],"type":"object"}
+        } },
+    .{ .name = "test",
+        .description = "Build and run the test blocks of a file: one line per test ('ok   NAME' / 'FAIL NAME  (file:line)' with the failed #expect and its values above it), a summary and the exit code.",
+        .input_schema = .{ .text =
+            \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"filter":{"description":"Only tests whose name contains this (or any of these)","items":{"type":"string"},"type":["string","array"]},"release":{"type":"boolean"}},"required":["file"],"type":"object"}
+        } },
+    .{ .name = "explain",
+        .description = "What an error code (S021, L004, P001, B002, C001…) means, with examples.",
+        .input_schema = .{ .text =
+            \\{"properties":{"code":{"type":"string"}},"required":["code"],"type":"object"}
+        } },
+    .{ .name = "format",
+        .description = "Format a .bsl file in basalt's one format (whitespace only); check lists whether it would change instead of writing.",
+        .input_schema = .{ .text =
+            \\{"properties":{"check":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
+        } },
+    .{ .name = "fix",
+        .description = "Apply the machine fixes the diagnostics carry (unused imports, unused locals, unused results) to the file's package; dry_run lists them.",
+        .input_schema = .{ .text =
+            \\{"properties":{"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
+        } },
+    .{ .name = "debug_start",
+        .description = "Start a program under basalt's own debugger (Windows and Linux; no LLDB), set breakpoints, run until the first stop or exit, and show where it stopped: call stack, source around the line, local variables and the program's output. A .bsl file is built with debug info first. One session at a time: starting again ends the old one.",
+        .input_schema = .{ .text =
+            \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE' or a function name, optionally followed by ' if CONDITION' (x >= 2)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"}},"required":["program"],"type":"object"}
+        } },
+    .{ .name = "debug_step",
+        .description = "Resume the debugged program: continue, next (step over a line), into (step into), finish (step out) or step (one instruction); count repeats it. Shows the same view as debug_start.",
+        .input_schema = .{ .text =
+            \\{"properties":{"action":{"description":"continue, next (default), into, finish or step","type":"string"},"count":{"description":"Repeat this many times (stops early when the program exits)","type":"integer"}},"type":"object"}
+        } },
+    .{ .name = "debug_eval",
+        .description = "Print variables or expressions in the stopped program (a local, a parameter, fields: x, p.name, items[3]) or run raw debugger commands (bt, threads, reg rax, watch NAME, frame N, help).",
+        .input_schema = .{ .text =
+            \\{"properties":{"expressions":{"items":{"type":"string"},"type":"array"},"commands":{"items":{"type":"string"},"type":"array"},"frame":{"description":"Select this frame of the call stack first","type":"integer"}},"type":"object"}
+        } },
+    .{ .name = "debug_view",
+        .description = "Show the debug session again: where it stopped, call stack, source, locals and new program output; threads=true lists the threads too.",
+        .input_schema = .{ .text =
+            \\{"properties":{"variables":{"description":"Show locals (default true)","type":"boolean"},"threads":{"type":"boolean"}},"type":"object"}
+        } },
+    .{ .name = "debug_breakpoints",
+        .description = "Add or remove breakpoints in the running session (clear=true removes all first) and list them.",
+        .input_schema = .{ .text =
+            \\{"properties":{"add":{"description":"'file.bsl:LINE' or a function name, optionally ' if CONDITION'","items":{"type":"string"},"type":"array"},"remove":{"description":"Breakpoint numbers","items":{"type":"string"},"type":"array"},"clear":{"type":"boolean"}},"type":"object"}
+        } },
+    .{ .name = "debug_stop",
+        .description = "End the debug session (the program is ended) and show the rest of its output.",
+        .input_schema = .{ .text =
+            \\{"properties":{},"type":"object"}
+        } },
 };
 
 // ---------------------------------------------------------------- 小工具
@@ -969,7 +1043,8 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
     var i: usize = 0;
     while (i + name.len <= l.len) : (i += 1) {
         if (l[i .. i + name.len] != name) continue;
-        const whole = (i == 0 or !ascii.is_ident(l[i - 1])) and (i + name.len == l.len or !ascii.is_ident(l[i + name.len]));
+        const whole = (i == 0 or !ascii.is_ident(l[i - 1]))
+            and (i + name.len == l.len or !ascii.is_ident(l[i + name.len]));
         if (!whole) continue;
         const col = column;
         if (col == null) {
@@ -977,7 +1052,9 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
             break;
         }
         if (best) |b| {
-            if (abs_diff(ix.col_of(ix.line_start(line) + (i as u32)), col) < abs_diff(ix.col_of(ix.line_start(line) + (b as u32)), col)) best = i;
+            if (abs_diff(ix.col_of(ix.line_start(line) + (i as u32)), col)
+                    < abs_diff(ix.col_of(ix.line_start(line) + (b as u32)), col))
+                best = i;
         } else {
             best = i;
         }
@@ -1069,7 +1146,9 @@ fn short(a: mem.Allocator, s: []const u8) []const u8 {
 
 // basalt 的这几个命令由 cli 做（main.bsl 按它分派；客户端交给常驻进程）
 pub fn is_command(what: []const u8) bool {
-    for c in ([_][]const u8{ "def", "refs", "types", "symbols", "rename", "actions", "complete", "search", "context", "api" }) {
+    for c in ([_][]const u8{
+        "def", "refs", "types", "symbols", "rename", "actions", "complete", "search", "context", "api"
+    }) {
         if (c == what) return true;
     }
     return false;
@@ -1091,7 +1170,13 @@ const cli_usage =
 ;
 
 // 位置：文件:行[:列][-行[:列]]（文件名里可以有 : 和 -：从后往前认）
-const Place = struct { file: []const u8, line: i64, column: ?i64 = null, end_line: ?i64 = null, end_column: ?i64 = null };
+const Place = struct {
+    file: []const u8,
+    line: i64,
+    column: ?i64 = null,
+    end_line: ?i64 = null,
+    end_column: ?i64 = null
+};
 
 fn parse_place(s: []const u8) ?Place {
     var head = s;
@@ -1108,7 +1193,8 @@ fn parse_place(s: []const u8) ?Place {
     const n1 = number(head[c1 + 1 ..]) ?? return null;
     const before = head[0..c1];
     if (before.last_index_of(":")) |c0| {
-        if (number(before[c0 + 1 ..])) |n0| return .{ .file = before[0..c0], .line = n0, .column = n1, .end_line, .end_column };
+        if (number(before[c0 + 1 ..])) |n0|
+            return .{ .file = before[0..c0], .line = n0, .column = n1, .end_line, .end_column };
     }
     return .{ .file = before, .line = n1, .end_line, .end_column };
 }
@@ -1178,11 +1264,38 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         if (cmd == "types") {
             tools.types(al, .{ .file = p.file, .line = p.line, .end_line = p.end_line }, &out);
         } else if (cmd == "def" or cmd == "refs") {
-            tools.lookup(al, cmd == "def", .{ .file = p.file, .line = p.line, .name = pos.items[1], .column = p.column }, &out);
+            tools.lookup(
+                al,
+                cmd == "def",
+                .{ .file = p.file, .line = p.line, .name = pos.items[1], .column = p.column },
+                &out
+            );
         } else if (cmd == "rename") {
-            tools.rename(al, .{ .file = p.file, .line = p.line, .name = pos.items[1], .new_name = pos.items[2], .column = p.column, .dry_run }, &out);
+            tools.rename(
+                al,
+                .{
+                    .file = p.file,
+                    .line = p.line,
+                    .name = pos.items[1],
+                    .new_name = pos.items[2],
+                    .column = p.column,
+                    .dry_run
+                },
+                &out
+            );
         } else if (cmd == "actions") {
-            tools.actions(al, .{ .file = p.file, .line = p.line, .column = p.column, .end_line = p.end_line, .end_column = p.end_column, .apply }, &out);
+            tools.actions(
+                al,
+                .{
+                    .file = p.file,
+                    .line = p.line,
+                    .column = p.column,
+                    .end_line = p.end_line,
+                    .end_column = p.end_column,
+                    .apply
+                },
+                &out
+            );
         } else {
             const column = p.column;
             if (column == null) {
@@ -1233,22 +1346,56 @@ test "MCP 服务器：check / definition / references / symbols / types / rename
     defer tmp.deinit();
     const dir = tmp.path; // 分隔符是 /：直接放进 JSON 的字符串里
     const file = fmt.alloc_print(al, $"{dir}/main.bsl");
-    try io.write_file(io.blocking(), file, "const answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + nope;\n    _ = x;\n}\n");
+    try io.write_file(
+        io.blocking(), file,
+        "const answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + nope;\n    _ = x;\n}\n"
+    );
     const file2 = fmt.alloc_print(al, $"{dir}/clean.bsl"); // 没有错的：types、rename 用
-    try io.write_file(io.blocking(), file2, "const answer: u32 = 42;\n\npub fn main() void {\n    const y = answer + 1;\n    _ = y;\n}\n");
+    try io.write_file(
+        io.blocking(), file2,
+        "const answer: u32 = 42;\n\npub fn main() void {\n    const y = answer + 1;\n    _ = y;\n}\n"
+    );
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"),
-        if (can_explain) "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"explain\",\"arguments\":{\"code\":\"S001\"}}}" else "",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"files\":[\"{file}\",\"{file2}\"]}}}}}}"),
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file2}\",\"at\":[{{\"line\":4,\"name\":\"answer\"}},{{\"line\":4,\"name\":\"y\"}}]}}}}}}"),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"
+        ),
+        if (can_explain) "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"explain\",\"arguments\":{\"code\":\"S001\"}}}"
+            else "",
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"files\":[\"{file}\",\"{file2}\"]}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file2}\",\"at\":[{{\"line\":4,\"name\":\"answer\"}},{{\"line\":4,\"name\":\"y\"}}]}}}}}}"
+        ),
     };
     var input = List(u8).init(a);
     defer input.deinit();
@@ -1261,7 +1408,10 @@ test "MCP 服务器：check / definition / references / symbols / types / rename
     var out: RawList(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
-    var srv = mcp.Server.init(io.blocking(), a, src.reader(), ow.writer(), .{ .name = "basalt (selfhost)", .version = "test" });
+    var srv = mcp.Server.init(io.blocking(), a, src.reader(), ow.writer(), .{
+        .name = "basalt (selfhost)",
+        .version = "test"
+    });
     defer srv.deinit();
     try srv.run(&tools as mcp.Handler);
 
@@ -1275,7 +1425,10 @@ test "MCP 服务器：check / definition / references / symbols / types / rename
         got[s.id as usize] = s.result;
     }
     const check = mcp.protocol.result_text(got[2].!);
-    try #expect(mcp.protocol.result_is_error(got[2].!) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope"));
+    try #expect(mcp.protocol.result_is_error(got[2].!)
+        and check.contains("main.bsl:4:")
+        and check.contains("error[S001]")
+        and check.contains("nope"));
     const def = mcp.protocol.result_text(got[3].!);
     try #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32"));
     const refs = mcp.protocol.result_text(got[4].!);
@@ -1283,17 +1436,27 @@ test "MCP 服务器：check / definition / references / symbols / types / rename
     const syms = mcp.protocol.result_text(got[5].!);
     try #expect(syms.contains("1: const answer") and syms.contains("3: fn main"));
     if (can_explain) {
-        try #expect(!mcp.protocol.result_is_error(got[6].!) and mcp.protocol.result_text(got[6].!).contains("Unknown name"));
+        try #expect(!mcp.protocol.result_is_error(got[6].!)
+            and mcp.protocol.result_text(got[6].!).contains("Unknown name"));
     } else try #expect(got[6] == null);
-    try #expect(mcp.protocol.result_is_error(got[7].!) and mcp.protocol.result_text(got[7].!).contains("no 'missing' on line 4"));
-    try #expect(mcp.protocol.result_text(got[8].!).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].!).contains("y: u32"));
-    try #expect(mcp.protocol.result_text(got[9].!).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].!).contains("clean.bsl:1:7: const answer: u32 = 42;"));
+    try #expect(mcp.protocol.result_is_error(got[7].!)
+        and mcp.protocol.result_text(got[7].!).contains("no 'missing' on line 4"));
+    try #expect(mcp.protocol.result_text(got[8].!).contains("4:     const y = answer + 1;")
+        and mcp.protocol.result_text(got[8].!).contains("y: u32"));
+    try #expect(mcp.protocol.result_text(got[9].!).contains("would rename 2 place(s) to 'reply'")
+        and mcp.protocol.result_text(got[9].!).contains("clean.bsl:1:7: const answer: u32 = 42;"));
 
     // 一次几个：check 两个文件（有一个有错就算出错），definition 同一个文件里两个位置
     const both = mcp.protocol.result_text(got[10].!);
-    try #expect(mcp.protocol.result_is_error(got[10].!) and both.contains("== ") and both.contains("error[S001]") and both.contains("no problems in"));
+    try #expect(mcp.protocol.result_is_error(got[10].!)
+        and both.contains("== ")
+        and both.contains("error[S001]")
+        and both.contains("no problems in"));
     const two = mcp.protocol.result_text(got[11].!);
-    try #expect(two.contains("== line 4 answer") and two.contains("== line 4 y") and two.contains("const answer: u32 = 42;") and two.contains("const y = answer + 1;"));
+    try #expect(two.contains("== line 4 answer")
+        and two.contains("== line 4 y")
+        and two.contains("const answer: u32 = 42;")
+        and two.contains("const y = answer + 1;"));
 
     // 真改：再开一个会话跑不带 dry_run 的 rename，文件写回
     const done = mcp_rename_direct(&tools, al, file2);
@@ -1304,7 +1467,11 @@ test "MCP 服务器：check / definition / references / symbols / types / rename
 
 test "给代理的命令行：位置的写法；actions 列出快速修复和重构、按编号套上；complete" {
     const p = parse_place("C:/a b/x-y.bsl:12:5-14:9").!;
-    try #expect(p.file == "C:/a b/x-y.bsl" and p.line == 12 and p.column.! == 5 and p.end_line.! == 14 and p.end_column.! == 9);
+    try #expect(p.file == "C:/a b/x-y.bsl"
+        and p.line == 12
+        and p.column.! == 5
+        and p.end_line.! == 14
+        and p.end_column.! == 9);
     const q = parse_place("x.bsl:3").!;
     try #expect(q.file == "x.bsl" and q.line == 3 and q.column == null and q.end_line == null);
     const r = parse_place("my-file.bsl:3-7").!;
@@ -1324,7 +1491,9 @@ test "给代理的命令行：位置的写法；actions 列出快速修复和重
     // 第 2 行的 1 + 2（第 15 列起、第 20 列前）：能抽成常量
     var listed = Lines{ .a = al, .unlimited = true };
     tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20 }, &listed);
-    try #expect(!listed.failed and listed.text().contains("1. [refactor.extract] Extract into a constant 'value'") and listed.text().contains("act.bsl:2:15: replace \"1 + 2\" with \"value\""));
+    try #expect(!listed.failed
+        and listed.text().contains("1. [refactor.extract] Extract into a constant 'value'")
+        and listed.text().contains("act.bsl:2:15: replace \"1 + 2\" with \"value\""));
     var applied = Lines{ .a = al };
     tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20, .apply = 1 }, &applied);
     try #expect(!applied.failed and applied.text().contains("applied: Extract into a constant 'value'"));
@@ -1353,14 +1522,22 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
     defer tmp.deinit();
     try io.write_file(io.blocking(), tmp.file(al, "package.jsonc"), "{ \"name\": \"ctx\" }\n");
     const lib = tmp.file(al, "shapes.bsl");
-    try io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n");
+    try io.write_file(
+        io.blocking(), lib,
+        "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n"
+    );
     const user = tmp.file(al, "main.bsl");
-    try io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n");
+    try io.write_file(
+        io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n"
+    );
     // context：两个都来自同文件夹的 shapes.bsl，不用 import；字段不单列
     var ctx = Lines{ .a = al, .unlimited = true };
     tools.context(al, .{ .file = user }, &ctx);
     const c = ctx.text();
-    try #expect(!ctx.failed and c.contains("shapes.bsl (same folder: no import needed)") and c.contains("  2: pub fn area_of(s: Shape) u32 {") and c.contains("  7: pub const Shape = struct {"));
+    try #expect(!ctx.failed
+        and c.contains("shapes.bsl (same folder: no import needed)")
+        and c.contains("  2: pub fn area_of(s: Shape) u32 {")
+        and c.contains("  7: pub const Shape = struct {"));
     try #expect(!c.contains(" w: u32"));
     // search：开头对上的排在含着的前面
     var found = Lines{ .a = al, .unlimited = true };
@@ -1371,7 +1548,11 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
     var listed = Lines{ .a = al, .unlimited = true };
     tools.api(al, .{ .module = lib }, &listed);
     const l = listed.text();
-    try #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden"));
+    try #expect(!listed.failed
+        and l.contains("pub fn area_of(s: Shape) u32 — 面积")
+        and l.contains("pub const Shape (struct) — 一个矩形")
+        and l.contains("    w: u32")
+        and !l.contains("hidden"));
     var std_api = Lines{ .a = al, .unlimited = true };
     tools.api(al, .{ .module = "std.core.collections.list" }, &std_api);
     try #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, x: T) void"));
@@ -1382,7 +1563,10 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
 
 // 新开一个会话、经协议跑一次 rename（不是 dry_run），给回写出去的所有消息
 fn mcp_rename_direct(tools: *Tools, al: mem.Allocator, file: []const u8) []const u8 {
-    const msg = fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"c\",\"version\":\"1\"}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\"}}}}}}\n");
+    const msg = fmt.alloc_print(
+        al,
+        $"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"c\",\"version\":\"1\"}}}}}}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\"}}}}}}\n"
+    );
     var src = io.BytesReader.init(msg);
     var out: RawList(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a = al };
@@ -1401,7 +1585,10 @@ test "MCP 服务器：两次调用之间改了文件，接着用上次的分析�
     defer tmp.deinit();
     const main_file = tmp.file(al, "main.bsl");
     try io.write_file(io.blocking(), tmp.file(al, "package.jsonc"), "{ \"name\": \"live\" }\n");
-    try io.write_file(io.blocking(), main_file, "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i32) i32 {\n    return x + x;\n}\n");
+    try io.write_file(
+        io.blocking(), main_file,
+        "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i32) i32 {\n    return x + x;\n}\n"
+    );
     var tools = try Tools.init(io.blocking(), a);
     defer tools.deinit();
     const ask: Fn() []const u8 = || => {
@@ -1412,9 +1599,15 @@ test "MCP 服务器：两次调用之间改了文件，接着用上次的分析�
     try #expect(ask().starts_with("no problems"));
     const first = tools.live.items[0];
     try #expect(ask().starts_with("no problems") and tools.live.items[0] == first); // 没变：同一份
-    try io.write_file(io.blocking(), main_file, "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i32) i32 {\n    return x + nope;\n}\n");
+    try io.write_file(
+        io.blocking(), main_file,
+        "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i32) i32 {\n    return x + nope;\n}\n"
+    );
     try #expect(ask().contains("main.bsl:6:16: error[S001]") and tools.live.items[0] == first); // 只动了函数体：就地改
-    try io.write_file(io.blocking(), main_file, "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i64, y: i64) i64 {\n    return x + y;\n}\n");
+    try io.write_file(
+        io.blocking(), main_file,
+        "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i64, y: i64) i64 {\n    return x + y;\n}\n"
+    );
     try #expect(ask().contains("main.bsl:2:9: error[S010]")); // 签名变了：整个重查
     try io.write_file(io.blocking(), tmp.file(al, "helper.bsl"), "pub fn broken() i32 {\n    return missing;\n}\n");
     try io.write_file(io.blocking(), main_file, "pub fn main() void {}\n");

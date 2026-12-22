@@ -17,7 +17,10 @@ import std.io;
 import std.core.mem;
 import std.core.hash;
 import std.core.collections.{RawList};
-import .format.{Container, window_len, min_match, max_match, end_of_block, length_base, length_extra, dist_base, dist_extra, precode_order, fixed_litlen_lens};
+import .format.{
+    Container, window_len, min_match, max_match, end_of_block, length_base, length_extra, dist_base, dist_extra,
+    precode_order, fixed_litlen_lens
+};
 
 pub const Options = struct {
     level: u8 = 6, // 0（不压缩）～ 9（最慢、最小）
@@ -337,7 +340,8 @@ pub const Compressor = struct {
             self.match_len = min_match - 1;
             if (head != 0 and prev_len < self.cfg.lazy and self.strstart - head <= max_dist) {
                 self.match_len = self.longest(head, prev_len);
-                if (self.match_len == min_match and self.strstart - self.match_start > too_far) self.match_len = min_match - 1;
+                if (self.match_len == min_match and self.strstart - self.match_start > too_far)
+                    self.match_len = min_match - 1;
             }
             if (prev_len >= min_match and self.match_len <= prev_len) {
                 // 前一个位置的匹配更好：用它，它覆盖的位置都插进链
@@ -636,7 +640,9 @@ const Header = struct {
             const sym = (it & 0xff) as u32;
             const extra = (it >> 8) as u32;
             try c.put(self.pre.codes[sym], self.pre.lens[sym]);
-            if (sym == 16) (try c.put(extra, 2)) else if (sym == 17) (try c.put(extra, 3)) else if (sym == 18) (try c.put(extra, 7));
+            if (sym == 16) (try c.put(extra, 2))
+            else if (sym == 17) (try c.put(extra, 3))
+            else if (sym == 18) (try c.put(extra, 7));
         }
     }
 };
@@ -746,7 +752,10 @@ import .inflate.{decompress, Decompressor};
 
 // 像文字的数据：小词表里按 LCG 挑词（重复多、远近都有），n 个字节
 fn words(a: mem.Allocator, n: usize, seed: u64) []u8 {
-    const vocab = [_][]const u8{ "the ", "basalt ", "compiler ", "deflate ", "window ", "match ", "literal ", "huffman ", "block ", "编译器 ", "压缩 ", "stream ", "\n", ". ", "a ", "of " };
+    const vocab = [_][]const u8{
+        "the ", "basalt ", "compiler ", "deflate ", "window ", "match ", "literal ", "huffman ", "block ", "编译器 ",
+        "压缩 ", "stream ", "\n", ". ", "a ", "of "
+    };
     var out: RawList(u8) = .{};
     var x = seed;
     while (out.items.len < n) {
@@ -863,6 +872,9 @@ test "压缩：流式写（零碎的长度、中间 flush 几次），解回来�
 fuzz "压缩：任意数据压了再解回来一样" |data| {
     const a = testing.allocator();
     if (data.len == 0) return;
-    const opts = Options{ .level = data[0] % 10, .container = if (data[0] / 10 % 3 == 0) .raw else if (data[0] / 10 % 3 == 1) .zlib else .gzip };
+    const opts = Options{
+        .level = data[0] % 10,
+        .container = if (data[0] / 10 % 3 == 0) .raw else if (data[0] / 10 % 3 == 1) .zlib else .gzip
+    };
     _ = try round_trip(a, data[1..], opts);
 }

@@ -124,7 +124,13 @@ pub const Body = struct {
     }
 
     pub fn push_scope(self: *Body) void {
-        self.marks.push(self.al(), .{ .names = self.names.items.len, .facts = self.facts.items.len, .defers = self.live_defers, .errdefers = self.live_errdefers, .restores = self.restores.items.len });
+        self.marks.push(self.al(), .{
+            .names = self.names.items.len,
+            .facts = self.facts.items.len,
+            .defers = self.live_defers,
+            .errdefers = self.live_errdefers,
+            .restores = self.restores.items.len
+        });
     }
 
     pub fn pop_scope(self: *Body) void {
@@ -162,9 +168,14 @@ pub const Body = struct {
         }
         if ((cmp.op != .eq and cmp.op != .ne) or cmp.lhs.data != .tag_of or cmp.rhs.data != .int) return;
         const base = cmp.lhs.data.tag_of;
-        if (base.data != .local or base.data.local.is_mut or base.ty.data != .union_ or !base.ty.data.union_.choice) return;
+        if (base.data != .local or base.data.local.is_mut or base.ty.data != .union_ or !base.ty.data.union_.choice)
+            return;
         // （可空值 ?T 的判空在下面的 assume_optional）
-        self.facts.push(self.al(), .{ .local = base.data.local, .variant = cmp.rhs.data.int as u32, .matches = yes == (cmp.op == .eq) });
+        self.facts.push(self.al(), .{
+            .local = base.data.local,
+            .variant = cmp.rhs.data.int as u32,
+            .matches = yes == (cmp.op == .eq)
+        });
     }
 
     // 闭包体里：外层的 name 是不是判过不是 null（事实记在声明它的那一层或中间的层上）
@@ -241,7 +252,11 @@ pub const Body = struct {
         if (l.ty.data == .optional) { // 判过不是 null 的 ?T：当它的载荷
             if (self.keep_optional) return null;
             for f in self.facts.items {
-                if (f.local == l and f.matches and !f.dead) return mk(self, l.ty.data.optional, span, .{ .opt_value = .{ .opt = local_ref(self, l, span), .checked = false } });
+                if (f.local == l and f.matches and !f.dead)
+                    return mk(self, l.ty.data.optional, span, .{ .opt_value = .{
+                        .opt = local_ref(self, l, span),
+                        .checked = false
+                    } });
             }
             return null;
         }
@@ -263,7 +278,11 @@ pub const Body = struct {
         const k = remaining ?? return null;
         const ty = variants[k].payload;
         if (ty.data == .void_) return null;
-        return mk(self, ty, span, .{ .payload = .{ .base = local_ref(self, l, span), .variant = k, .checked = false } });
+        return mk(self, ty, span, .{ .payload = .{
+            .base = local_ref(self, l, span),
+            .variant = k,
+            .checked = false
+        } });
     }
 
     // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型；use 是写着名字的地方（登记给 LSP）
@@ -353,7 +372,13 @@ fn drop_repeats(w: *World, first: usize) void {
     for i in [first..w.diags.items.len) {
         const d = w.diags.items[i];
         var dup = false;
-        for e in w.diags.items[0..first] { dup = dup or (e.code == d.code and e.span.unit == d.span.unit and e.span.begin == d.span.begin and e.message == d.message); }
+        for e in w.diags.items[0..first] {
+            dup = dup
+                or (e.code == d.code
+                    and e.span.unit == d.span.unit
+                    and e.span.begin == d.span.begin
+                    and e.message == d.message);
+        }
         if (dup) {
             if (d.severity == .error_) w.errors -= 1;
             continue;
@@ -401,8 +426,18 @@ pub fn new_test(c: *Checker, t: *ast.TestDecl, index: usize) void {
         const typed = typed_fuzz(t);
         for p in t.fuzz {
             const cap = p.pattern;
-            if (cap.by_ref or cap.destructure) c.err("S005", c.at(cap.span), "a fuzz block's inputs are plain names: 'fuzz \"…\" |data| { … }' or 'fuzz \"…\" |n: u16, s: []const u8| { … }'");
-            if (typed and p.ty == null) c.err("S005", c.at(cap.span), fmt.alloc_print(a, $"'{cap.name}' needs a type: when one input of a fuzz block has a type, every one does"));
+            if (cap.by_ref or cap.destructure)
+                c.err(
+                    "S005", c.at(cap.span),
+                    "a fuzz block's inputs are plain names: 'fuzz \"…\" |data| { … }' or 'fuzz \"…\" |n: u16, s: []const u8| { … }'"
+                );
+            if (typed and p.ty == null)
+                c.err(
+                    "S005", c.at(cap.span),
+                    fmt.alloc_print(
+                        a, $"'{cap.name}' needs a type: when one input of a fuzz block has a type, every one does"
+                    )
+                );
         }
         const at = if (t.fuzz.len > 0) t.fuzz[0].pattern.span else t.name_span;
         const name = if (typed or t.fuzz.len == 0 or t.fuzz[0].pattern.destructure) "_" else t.fuzz[0].pattern.name;
@@ -413,12 +448,25 @@ pub fn new_test(c: *Checker, t: *ast.TestDecl, index: usize) void {
     }
     if (t.table) |tb| {
         const l = mem.create(a, hir.Local);
-        l.* = .{ .name = "case_index", .ty = tt.usize_t(), .span = c.at(tb.span), .is_param = true, .used = true, .param_index = params.items.len as u32 }; // 表头绑捕获时用
+        l.* = .{
+            .name = "case_index",
+            .ty = tt.usize_t(),
+            .span = c.at(tb.span),
+            .is_param = true,
+            .used = true,
+            .param_index = params.items.len as u32
+        }; // 表头绑捕获时用
         params.push(l);
         ps.push(l.ty);
     }
     const func = mem.create(a, hir.Function);
-    func.* = .{ .decl, .display = decl.name, .symbol = fmt.alloc_print(a, $"{c.src().prefix}.{kind}.{index + 1}"), .unit = c.unit, .test_decl = t };
+    func.* = .{
+        .decl,
+        .display = decl.name,
+        .symbol = fmt.alloc_print(a, $"{c.src().prefix}.{kind}.{index + 1}"),
+        .unit = c.unit,
+        .test_decl = t
+    };
     func.params = params.to_owned_slice();
     func.ty = tt.function(ps.items, tt.error_union(tt.void_t));
     c.w.functions.push(c.w.a, func);
@@ -478,7 +526,10 @@ fn fuzz_inputs(b: *Body, func: *hir.Function, t: *ast.TestDecl, body: *hir.Block
 fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u32 {
     const f = tb.data.for_loop;
     if (f.operands.len != 1 or f.captures.len != 1 or f.operands[0].data == .range) {
-        rep(b, "S002", tb.span, $"a table test takes one array of cases and one capture: 'test \"…\" for c in cases {{ … }}'");
+        rep(
+            b, "S002", tb.span,
+            $"a table test takes one array of cases and one capture: 'test \"…\" for c in cases {{ … }}'"
+        );
         for *cap in f.captures { declare_failed(b, cap); }
         return 0;
     }
@@ -489,7 +540,11 @@ fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u3
         t = t.data.pointer.elem;
     }
     if (t.data != .array) {
-        if (!is_err(t)) rep(b, "S002", f.operands[0].span, $"a table test needs an array of cases (its length is known when compiling), found {tname(b, xs.ty)}");
+        if (!is_err(t))
+            rep(
+                b, "S002", f.operands[0].span,
+                $"a table test needs an array of cases (its length is known when compiling), found {tname(b, xs.ty)}"
+            );
         for *cap in f.captures { declare_failed(b, cap); }
         return 0;
     }
@@ -499,7 +554,11 @@ fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u3
         xs = local_ref(b, tmp, f.operands[0].span);
     }
     const cap = &f.captures[0];
-    var v = mk(b, t.data.array.elem, cap.span, .{ .index = .{ .base = xs, .index = local_ref(b, func.params[^1], cap.span), .checked = false } }); // 运行时只给 0..组数
+    var v = mk(b, t.data.array.elem, cap.span, .{ .index = .{
+        .base = xs,
+        .index = local_ref(b, func.params[^1], cap.span),
+        .checked = false
+    } }); // 运行时只给 0..组数
     if (cap.by_ref and !cap.destructure) v = addr_of(b, v, cap.span);
     bind_capture(b, cap, v, body);
     return t.data.array.len as u32;
@@ -510,14 +569,30 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     const errors = c.w.errors;
     const first_diag = c.w.diags.items.len;
     func.checking = true;
-    var b = Body{ .x = .{ .c, .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func };
+    var b = Body{
+        .x = .{
+            .c,
+            .owner = func.owner,
+            .env = func.env,
+            .self_t = func.self_t,
+            .iface = func.iface,
+            .bounds = func.bounds
+        },
+        .func
+    };
     b.push_scope();
     for p in func.params {
         if (p.name == "_") continue;
         if (b.find_local(p.name) != null) {
             c.err("S003", p.span, fmt.alloc_print(c.al(), $"parameter '{p.name}' is declared twice"));
         } else if (hide_symbol(c, p.name)) |s| {
-            if (s.kind != .builtin_module) c.err("S003", p.span, fmt.alloc_print(c.al(), $"parameter '{p.name}' shadows a declaration of this module; give it another name"));
+            if (s.kind != .builtin_module)
+                c.err(
+                    "S003", p.span,
+                    fmt.alloc_print(
+                        c.al(), $"parameter '{p.name}' shadows a declaration of this module; give it another name"
+                    )
+                );
         }
         b.names.push(c.al(), .{ .name = p.name, .local = p });
     }
@@ -529,7 +604,13 @@ fn check_body(c: *Checker, func: *hir.Function) void {
         infer_vars(dp.ty, &tvars, c.al());
         for tv in tvars.items {
             if (hide_symbol(c, tv)) |s| {
-                if (s.kind != .builtin_module) c.err("S003", b.at(dp.span), fmt.alloc_print(c.al(), $"type parameter '${tv}' shadows a declaration of this module; give it another name"));
+                if (s.kind != .builtin_module)
+                    c.err(
+                        "S003", b.at(dp.span),
+                        fmt.alloc_print(
+                            c.al(), $"type parameter '${tv}' shadows a declaration of this module; give it another name"
+                        )
+                    );
             }
         }
     }
@@ -543,7 +624,8 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     if (func.site.end > func.site.begin and c.w.diags.items.len > first_diag) {
         // 泛型的实例：先指到第一次调它的地方（用的人要看的），再指到实例造出来的地方
         if (func.owner != null) {
-            if (c.w.first_call.get(func)) |at| c.w.note_since(first_diag, at, fmt.alloc_print(c.al(), $"in '{func.display}', called here"));
+            if (c.w.first_call.get(func)) |at|
+                c.w.note_since(first_diag, at, fmt.alloc_print(c.al(), $"in '{func.display}', called here"));
         }
         c.w.note_since(first_diag, func.site, fmt.alloc_print(c.al(), $"in the instance '{func.display}' made here"));
         note_made_chain(c.w, first_diag, func);
@@ -559,19 +641,30 @@ fn check_body(c: *Checker, func: *hir.Function) void {
 fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
     const sig = func.ty.!.data.function;
     const ret = sig.ret;
-    if (ret.data != .void_ and ret.data != .noreturn) rep(b, "S025", func.decl.name_span, $"a '@naked' function returns void or noreturn: its '#asm' puts the result in the registers itself");
+    if (ret.data != .void_ and ret.data != .noreturn)
+        rep(
+            b, "S025", func.decl.name_span,
+            $"a '@naked' function returns void or noreturn: its '#asm' puts the result in the registers itself"
+        );
     for p, i in sig.params, [0..) {
         const ok = switch (p.data) {
             .int, .float, .bool_, .pointer => true,
             .optional => |o| o.data == .pointer, // 可空的指针也是一个指针
             else => false,
         };
-        if (!ok) rep(b, "S025", func.decl.params[i].span, $"a '@naked' function's parameters are integers, floats, bools or pointers: one register each under the C calling convention, found {tname(b, p)}");
+        if (!ok)
+            rep(
+                b, "S025", func.decl.params[i].span,
+                $"a '@naked' function's parameters are integers, floats, bools or pointers: one register each under the C calling convention, found {tname(b, p)}"
+            );
     }
     const stmts: []*ast.Node = if (body.data == .block) body.data.block.stmts else &.{body};
     for s in stmts {
         if (s.data == .builtin_call and s.data.builtin_call.name == "asm") continue;
-        rep(b, "S025", s.span, $"a '@naked' function's body is only '#asm(…)' statements (it has no stack frame for locals, calls or a return value)");
+        rep(
+            b, "S025", s.span,
+            $"a '@naked' function's body is only '#asm(…)' statements (it has no stack frame for locals, calls or a return value)"
+        );
         return;
     }
 }
@@ -591,7 +684,10 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         if (ret.data == .noreturn) {
             rep(b, "S014", end, $"a noreturn function must not reach its end");
         } else {
-            rep(b, "S014", end, $"'{func.decl.name}' returns {tname(b, ret)} but this path reaches the end without 'return'");
+            rep(
+                b, "S014", end,
+                $"'{func.decl.name}' returns {tname(b, ret)} but this path reaches the end without 'return'"
+            );
         }
     }
     if (b.x.c.w.errors > errors) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
@@ -600,17 +696,36 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     warn_release_hints(b);
     for l in b.owned.items {
         if (!l.used or l.released) continue;
-        b.x.c.warn("S106", l.span, fmt.alloc_print(b.al(), $"'{l.name}' has a 'deinit' but is never released: call '{l.name}.deinit(…)' on every exit, or hand it over"));
+        b.x.c.warn(
+            "S106", l.span,
+            fmt.alloc_print(
+                b.al(),
+                $"'{l.name}' has a 'deinit' but is never released: call '{l.name}.deinit(…)' on every exit, or hand it over"
+            )
+        );
     }
 }
 
 fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
     if (l.used or l.hidden or l.name.len == 0 or l.name[0] == '_' or is_err(l.ty)) return;
-    b.x.c.warn("S103", l.span, fmt.alloc_print(b.al(), $"{what}'{l.name}' is never used (write '_ = {l.name};', or name it '_{l.name}' if that's on purpose)"));
+    b.x.c.warn(
+        "S103", l.span,
+        fmt.alloc_print(
+            b.al(),
+            $"{what}'{l.name}' is never used (write '_ = {l.name};', or name it '_{l.name}' if that's on purpose)"
+        )
+    );
     // 名字在位置的开头（参数 x: T）或结尾（捕获 |*x|）
     const text = b.x.c.span_text(l.span);
-    const at: ?u32 = if (text.starts_with(l.name)) l.span.begin else if (text.ends_with(l.name)) l.span.end - l.name.len as u32 else null;
-    if (at != null) b.x.c.fix(fmt.alloc_print(b.al(), $"rename it to '_{l.name}'"), .{ .unit = l.span.unit, .begin = at, .end = at }, "_");
+    const at: ?u32 = if (text.starts_with(l.name)) l.span.begin
+        else if (text.ends_with(l.name)) l.span.end - l.name.len as u32
+        else null;
+    if (at != null)
+        b.x.c.fix(
+            fmt.alloc_print(b.al(), $"rename it to '_{l.name}'"),
+            .{ .unit = l.span.unit, .begin = at, .end = at },
+            "_"
+        );
 }
 
 // const / var 声明的局部；LSP 的占位实例里推不出类型的登记成暂定的（hir.Local.guessed、CodeIndex.tentative）
@@ -635,13 +750,15 @@ pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_m
     if (name == "_") return l;
     // 局部的类型别名（const X = #Int(…);）着类型色，同它用到的地方
     code_index.index_decl(b.x.c, b.at(span), name, if (ty.data == .meta) .type else .local, is_mut);
-    if (ty.data == .meta) check_name(b.x.c, name, b.at(span), "type", true) else check_name(b.x.c, name, b.at(span), "variable", false); // 局部的类型别名照类型起名
+    if (ty.data == .meta) check_name(b.x.c, name, b.at(span), "type", true)
+    else check_name(b.x.c, name, b.at(span), "variable", false); // 局部的类型别名照类型起名
     b.locals.push(b.al(), l);
     if (b.find_local(name)) |prev| {
         rep(b, "S003", span, $"'{name}' shadows another local; give it another name");
         b.x.c.note(prev.span, "the other one is here");
     } else if (hide_symbol(b.x.c, name)) |s| {
-        if (s.kind != .builtin_module) rep(b, "S003", span, $"'{name}' shadows a declaration of this module; give it another name");
+        if (s.kind != .builtin_module)
+            rep(b, "S003", span, $"'{name}' shadows a declaration of this module; give it another name");
     }
     b.names.push(b.al(), .{ .name, .local = l });
     return l;
@@ -722,7 +839,8 @@ const cold_odds: f64 = 1.0 - 1.0 / 1048576.0;
 pub fn hinted(b: *Body, cond: *hir.Expr, then_hint: hir.Hint, else_hint: hir.Hint, at: ast.Span) *hir.Expr {
     if (then_hint == .none and else_hint == .none) return cond;
     const tt = b.tt();
-    if (then_hint == .unpredictable or else_hint == .unpredictable) return intrinsic(b, tt.bool_t, at, .unpredictable, &.{cond});
+    if (then_hint == .unpredictable or else_hint == .unpredictable)
+        return intrinsic(b, tt.bool_t, at, .unpredictable, &.{cond});
     const up = then_hint == .likely or else_hint == .unlikely or else_hint == .cold; // 条件多半成立
     const down = then_hint == .unlikely or then_hint == .cold or else_hint == .likely;
     if (up and down) {
@@ -745,9 +863,14 @@ pub fn branch(b: *Body, n: *ast.Node) *hir.Stmt {
 
 pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
     if (b.masks.items.len > 0) { // #where 的块里：只收给向量的赋值、局部常量和套着的 #where
-        const ok = n.data == .assign or n.data == .var_decl or (n.data == .builtin_call and n.data.builtin_call.name == "where");
+        const ok = n.data == .assign
+            or n.data == .var_decl
+            or (n.data == .builtin_call and n.data.builtin_call.name == "where");
         if (!ok) {
-            rep(b, "S002", n.span, $"inside '#where' go assignments to vectors, local constants and another '#where' (every lane runs; control flow would leave some lanes behind)");
+            rep(
+                b, "S002", n.span,
+                $"inside '#where' go assignments to vectors, local constants and another '#where' (every lane runs; control flow would leave some lanes behind)"
+            );
             return null;
         }
     }
@@ -770,7 +893,11 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 const taken: ?*ast.Node = if (yes) i.then else i.otherwise;
                 const s = if (taken != null) branch(b, taken) else null;
                 const always = mk(b, b.tt().bool_t, n.span, .{ .bool_ = true });
-                return st(b, n.span, .{ .if_ = .{ .cond = always, .then = s ?? st(b, n.span, .{ .block = new_block(b, n.span) }), .otherwise = null } });
+                return st(b, n.span, .{ .if_ = .{
+                    .cond = always,
+                    .then = s ?? st(b, n.span, .{ .block = new_block(b, n.span) }),
+                    .otherwise = null
+                } });
             }
             b.runtime_depth += 1; // 运行时才知道走哪支
             defer b.runtime_depth -= 1;
@@ -784,7 +911,11 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 b.facts.items = b.facts.items[0..saved];
                 if (otherwise != null and diverges(otherwise)) b.assume_choice(cond, true);
             }
-            return st(b, n.span, .{ .if_ = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then, .otherwise } });
+            return st(b, n.span, .{ .if_ = .{
+                .cond = hinted(b, cond, then_hint, else_hint, i.cond.span),
+                .then,
+                .otherwise
+            } });
         },
         .while_loop => |w| {
             const k = enter_label(b, n, w.label);
@@ -804,16 +935,25 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             if (l.dispatch) |cur| { // continue :sw 值：带标签的 switch 再分派一次
                 const v = cn.value;
                 if (v == null) {
-                    rep(b, "S013", n.span, $"'continue :{cn.label}' takes the value to switch on next: 'continue :{cn.label} .next'");
+                    rep(
+                        b, "S013", n.span,
+                        $"'continue :{cn.label}' takes the value to switch on next: 'continue :{cn.label} .next'"
+                    );
                     return null;
                 }
                 const blk = new_block(b, n.span);
-                blk.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, cur, n.span), .rhs = expr(b, v, cur.ty) } }));
+                blk.stmts.push(
+                    b.al(),
+                    st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, cur, n.span), .rhs = expr(b, v, cur.ty) } })
+                );
                 blk.stmts.push(b.al(), st(b, n.span, .{ .continue_ = l.w }));
                 return st(b, n.span, .{ .block = blk });
             }
             if (cn.value) |v| {
-                rep(b, "S002", v.span, $"only a labeled switch takes a value with 'continue' ('sw: switch (x) {{ … continue :sw y; }}')");
+                rep(
+                    b, "S002", v.span,
+                    $"only a labeled switch takes a value with 'continue' ('sw: switch (x) {{ … continue :sw y; }}')"
+                );
                 return null;
             }
             if (l.iter) |it| { // 反射循环：跳出这一遍
@@ -836,7 +976,8 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         },
         .comptime_expr => |value| {
             if (value.data == .block) {
-                if (b.ct_block_depth != 0 or in_type_fn(b)) return st(b, n.span, .{ .block = block(b, value, value.data.block.stmts) }); // 已经在编译期跑了
+                if (b.ct_block_depth != 0 or in_type_fn(b))
+                    return st(b, n.span, .{ .block = block(b, value, value.data.block.stmts) }); // 已经在编译期跑了
                 return comptime_block(b, value, n.span);
             }
             return expr_stmt(b, check(b, n, null), n.span); // comptime f(…);
@@ -866,7 +1007,8 @@ fn find_loop(b: *Body, label: []const u8, span: ast.Span, is_break: bool) ?*Loop
         if (label.len != 0 and l.label != label) continue;
         return l;
     }
-    if (label.len == 0) rep(b, "S013", span, $"'{word}' outside a loop") else rep(b, "S013", span, $"unknown label '{label}'");
+    if (label.len == 0) rep(b, "S013", span, $"'{word}' outside a loop")
+    else rep(b, "S013", span, $"unknown label '{label}'");
     return null;
 }
 
@@ -881,10 +1023,19 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         b.loops.push(b.al(), .{ .label = w.label, .w = s });
         const body = new_block(b, w.body.span);
         var payload: ?*hir.Expr = null;
-        const subject = if (w.cond.data == .binary and w.cond.data.binary.op == .kw_is) is_binding(b, w.cond, cap, body, &payload) else capture_subject(b, check(b, w.cond, null), w.cond, cap, body, &payload);
+        const subject = if (w.cond.data == .binary
+            and w.cond.data.binary.op == .kw_is) is_binding(b, w.cond, cap, body, &payload)
+            else capture_subject(b, check(b, w.cond, null), w.cond, cap, body, &payload);
         if (subject != null) {
             const no = mk(b, b.tt().bool_t, n.span, .{ .unary = .{ .op = .not, .operand = subject } });
-            body.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = no, .then = st(b, n.span, .{ .break_ = .{ .target = s } }), .otherwise = null } }));
+            body.stmts.push(
+                b.al(),
+                st(b, n.span, .{ .if_ = .{
+                    .cond = no,
+                    .then = st(b, n.span, .{ .break_ = .{ .target = s } }),
+                    .otherwise = null
+                } })
+            );
         }
         const inner = new_block(b, w.body.span);
         b.push_scope();
@@ -930,17 +1081,21 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
 
 // return; 明确选择 void。null 即使同样没有载荷，也必须写 return null。
 pub fn empty_return(b: *Body, ret: *Type, at: ast.Span) ?*hir.Expr {
-    if (ret.data == .error_union and ret.data.error_union.payload.data == .void_) return mk(b, ret, at, .{ .err_wrap_ok = null });
+    if (ret.data == .error_union and ret.data.error_union.payload.data == .void_)
+        return mk(b, ret, at, .{ .err_wrap_ok = null });
     if (ret.data == .union_ and ret.data.union_.choice) {
-        if (ret.data.union_.variant_index("void")) |i| return mk(b, ret, at, .{ .union_init = .{ .variant = i as u32, .payload = null } });
+        if (ret.data.union_.variant_index("void")) |i|
+            return mk(b, ret, at, .{ .union_init = .{ .variant = i as u32, .payload = null } });
     }
     return null;
 }
 
 // defer 语句 / errdefer 语句：体登记到现在的作用域，离开时倒着做。体里不能 return、yield，break / continue 只能对体里自己的循环
 fn defer_stmt(b: *Body, n: *ast.Node, d: ast.Defer) ?*hir.Stmt {
-    if (d.on_error and b.func != null and !can_fail(b.func.!.ty.!.data.function.ret)) rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error, and this one can't");
-    if (d.on_error and b.paste != null) rep(b, "S013", n.span, $"'errdefer' isn't possible inside a specialized function's pasted body");
+    if (d.on_error and b.func != null and !can_fail(b.func.!.ty.!.data.function.ret))
+        rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error, and this one can't");
+    if (d.on_error and b.paste != null)
+        rep(b, "S013", n.span, $"'errdefer' isn't possible inside a specialized function's pasted body");
     const floor = b.loop_floor;
     b.loop_floor = b.loops.items.len;
     b.defer_depth += 1;
@@ -982,7 +1137,8 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     const v = value;
     if (v == null) {
         if (empty_return(b, ret, n.span)) |ok| return st(b, n.span, .{ .return_ = .{ .value = ok } });
-        if (ret.data != .void_ and !is_err(ret)) rep(b, "S002", n.span, $"'{func.display}' returns {tname(b, ret)}; 'return' needs a value");
+        if (ret.data != .void_ and !is_err(ret))
+            rep(b, "S002", n.span, $"'{func.display}' returns {tname(b, ret)}; 'return' needs a value");
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
     if (ret.data == .void_) { // return f();（f 也是 void，同 Zig、C++）：先算它再返回
@@ -996,7 +1152,8 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
         blk.stmts.push(b.al(), st(b, n.span, .{ .return_ = .{ .value = null } }));
         return st(b, n.span, .{ .block = blk });
     }
-    if (v.data == .builtin_call and v.data.builtin_call.name == "tail") return tail_return(b, n, v, v.data.builtin_call);
+    if (v.data == .builtin_call and v.data.builtin_call.name == "tail")
+        return tail_return(b, n, v, v.data.builtin_call);
     return make_return(b, n.span, expr(b, v, ret));
 }
 
@@ -1019,18 +1176,34 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
     if (is_err(e.ty)) return st(b, span, .{ .return_ = .{ .value = e } });
     const is_call = e.data == .call;
     const is_cv = e.data == .call_value;
-    if (is_cv and e.data.call_value.closure) return tail_fail(b, bn, span, "can't go through an 'Fn' value: calling it passes its context first, so it never matches this function's parameters (use a '*fn', e.g. a dispatch table of '*fn')");
-    if ((!is_call and !is_cv) or (is_call and e.data.call.callee.is_extern)) return tail_fail(b, bn, span, "calls a basalt function directly or through a '*fn' (not a C function or an interface method)");
+    if (is_cv and e.data.call_value.closure)
+        return tail_fail(
+            b, bn, span,
+            "can't go through an 'Fn' value: calling it passes its context first, so it never matches this function's parameters (use a '*fn', e.g. a dispatch table of '*fn')"
+        );
+    if ((!is_call and !is_cv) or (is_call and e.data.call.callee.is_extern))
+        return tail_fail(
+            b, bn, span, "calls a basalt function directly or through a '*fn' (not a C function or an interface method)"
+        );
     // powerpc64le（ELFv2）：只有共用一个 TOC 的直接调用（同一个模块里的函数）变得成跳转——经 *fn 的、别的模块里的，调完要恢复调用方的 TOC（r2），
     // LLVM 做不了 musttail 会在生成时整个崩掉；在这里就报（2026-12-14）
     if (!b.x.c.w.opts.target.musttail()) {
-        rep(b, "S033", bn.span, $"'#tail' isn't possible on {b.x.c.w.opts.target.arch_name()}: LLVM doesn't do guaranteed tail calls there");
+        rep(
+            b, "S033", bn.span,
+            $"'#tail' isn't possible on {b.x.c.w.opts.target.arch_name()}: LLVM doesn't do guaranteed tail calls there"
+        );
         return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
     }
     if (b.x.c.w.opts.target.arch == .powerpc64le) {
-        const why: ?[]const u8 = if (is_cv and !b.x.c.w.opts.target.indirect_musttail()) "through a '*fn'" else if (is_call and hir.emit_unit(e.data.call.callee) != hir.emit_unit(func)) "to a function in another module" else null;
+        const why: ?[]const u8 = if (is_cv and !b.x.c.w.opts.target.indirect_musttail()) "through a '*fn'"
+            else if (is_call
+                and hir.emit_unit(e.data.call.callee) != hir.emit_unit(func)) "to a function in another module"
+            else null;
         if (why != null) {
-            rep(b, "S033", bn.span, $"'#tail' {why} isn't possible on powerpc64le: the caller has to restore its TOC (r2) after such a call, so it can't become a jump");
+            rep(
+                b, "S033", bn.span,
+                $"'#tail' {why} isn't possible on powerpc64le: the caller has to restore its TOC (r2) after such a call, so it can't become a jump"
+            );
             return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
         }
     }
@@ -1040,16 +1213,47 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
     if (same) {
         for p, i in me.params, [0..) { same = same and it.params[i] == p; }
     }
-    if (!same) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"needs the callee to take and return the same types as '{func.display}' ({tname(b, me_t)}), found {tname(b, it_t)}"));
+    if (!same)
+        return tail_fail(
+            b, bn, span,
+            fmt.alloc_print(
+                b.al(),
+                $"needs the callee to take and return the same types as '{func.display}' ({tname(b, me_t)}), found {tname(b, it_t)}"
+            )
+        );
     for p in me.params {
-        if (in_memory(p)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"can't pass {tname(b, p)}: it goes by address into the caller's frame; pass a pointer"));
+        if (in_memory(p))
+            return tail_fail(
+                b, bn, span,
+                fmt.alloc_print(
+                    b.al(), $"can't pass {tname(b, p)}: it goes by address into the caller's frame; pass a pointer"
+                )
+            );
     }
-    if (in_memory(me.ret)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"can't return {tname(b, me.ret)}: it goes through the caller's memory"));
+    if (in_memory(me.ret))
+        return tail_fail(
+            b, bn, span,
+            fmt.alloc_print(b.al(), $"can't return {tname(b, me.ret)}: it goes through the caller's memory")
+        );
     if (is_cv) { // 经 *fn：C 的约定，只认两边传法一样的标量
         for p in me.params {
-            if (!c_plain(p)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"through a '*fn' can only pass scalars that C passes the same way (32- or 64-bit integers, floats, pointers, enums over those), found {tname(b, p)}"));
+            if (!c_plain(p))
+                return tail_fail(
+                    b, bn, span,
+                    fmt.alloc_print(
+                        b.al(),
+                        $"through a '*fn' can only pass scalars that C passes the same way (32- or 64-bit integers, floats, pointers, enums over those), found {tname(b, p)}"
+                    )
+                );
         }
-        if (!c_plain(me.ret)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"through a '*fn' can only return a scalar that C returns the same way, found {tname(b, me.ret)}"));
+        if (!c_plain(me.ret))
+            return tail_fail(
+                b, bn, span,
+                fmt.alloc_print(
+                    b.al(),
+                    $"through a '*fn' can only return a scalar that C returns the same way, found {tname(b, me.ret)}"
+                )
+            );
     }
     if (b.paste != null) return tail_fail(b, bn, span, "doesn't apply inside a specialized function's pasted body");
     if (is_cv) e.data.call_value.tail = true else e.data.call.tail = true;
@@ -1118,15 +1322,23 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
 
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     switch (e.ty.data) {
-        .error_union => rep(b, "S002", span, $"the error of this call is ignored: handle it with 'catch' or 'if ... else |err|'"),
+        .error_union => rep(
+            b, "S002", span, $"the error of this call is ignored: handle it with 'catch' or 'if ... else |err|'"
+        ),
         .void_, .noreturn, .error_ => {},
         else => {
             if (e.data == .call) {
                 const callee = e.data.call.callee;
                 if (resource_type(e.ty)) {
-                    warn(b, "S113", span, $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and call 'deinit' when done");
+                    warn(
+                        b, "S113", span,
+                        $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and call 'deinit' when done"
+                    );
                 } else {
-                    warn(b, "S101", span, $"the return value of '{callee.display}' ({tname(b, e.ty)}) is not used; write '_ = …' to discard it");
+                    warn(
+                        b, "S101", span,
+                        $"the return value of '{callee.display}' ({tname(b, e.ty)}) is not used; write '_ = …' to discard it"
+                    );
                     fix(b, "discard the value with '_ = '", .{ .begin = span.begin, .end = span.begin }, "_ = ");
                 }
             } else {
@@ -1184,9 +1396,15 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                 }
                 if (it.is_untyped()) {
                     if (v.is_const) {
-                        rep(b, "S006", value.span, $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: i32 = …'");
+                        rep(
+                            b, "S006", value.span,
+                            $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: i32 = …'"
+                        );
                     } else {
-                        rep(b, "S006", value.span, $"this literal has no type to land on; write it: 'var {v.name}: i32 = …'");
+                        rep(
+                            b, "S006", value.span,
+                            $"this literal has no type to land on; write it: 'var {v.name}: i32 = …'"
+                        );
                     }
                     it = b.tt().error_t;
                 }
@@ -1207,7 +1425,10 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         rep(b, "S006", v.name_span, $"'{v.name}' needs a type for its enum literal: 'const {v.name}: E = .name;'");
         ty = b.tt().error_t;
     } else if (types.comptime_only(ty) and !at_ct) { // 类型、#fields 的项：编译期跑的代码以外不能存进变量
-        rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'for f in #fields(T)')");
+        rep(
+            b, "S019", v.name_span,
+            $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'for f in #fields(T)')"
+        );
         ty = b.tt().error_t;
     }
     const l = declare_var(b, v, ty);
@@ -1217,7 +1438,10 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     }
     if (resource_type(ty)) {
         if (copied_from(init)) |from| { // 复制了别处的资源：还归原来的地方管，这里放了就放了两次
-            warn(b, "S112", v.name_span, $"'{v.name}' is a copy of a {tname(b, ty)} that still belongs to {from}: don't release it here (it would be released twice); look at it through a pointer ('&…'), or clone it to own a copy");
+            warn(
+                b, "S112", v.name_span,
+                $"'{v.name}' is a copy of a {tname(b, ty)} that still belongs to {from}: don't release it here (it would be released twice); look at it through a pointer ('&…'), or clone it to own a copy"
+            );
         } else {
             b.owned.push(b.al(), l); // S106 要看它释放了没有
         }
@@ -1287,10 +1511,16 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (a.lhs.data == .ident and a.lhs.data.ident == "_" and a.op == .eq) {
         var e = check(b, a.rhs, null);
         if (e.ty.data == .error_union) {
-            rep(b, "S002", a.rhs.span, $"cannot discard {tname(b, e.ty)} with '_ =': handle the error with 'catch' or 'if ... else |err|'");
+            rep(
+                b, "S002", a.rhs.span,
+                $"cannot discard {tname(b, e.ty)} with '_ =': handle the error with 'catch' or 'if ... else |err|'"
+            );
         }
         if (resource_type(e.ty) and copied_from(e) == null) {
-            warn(b, "S113", a.rhs.span, $"this {tname(b, e.ty)} has a 'deinit', and '_ =' drops it without releasing it (a leak): bind it with 'var' and call 'deinit' when done");
+            warn(
+                b, "S113", a.rhs.span,
+                $"this {tname(b, e.ty)} has a 'deinit', and '_ =' drops it without releasing it (a leak): bind it with 'var' and call 'deinit' when done"
+            );
         }
         if (e.ty.is_untyped()) e = mk(b, b.tt().void_t, a.rhs.span, .undef); // 丢掉一个字面量：什么都不用算
         return st(b, n.span, .{ .expr = e });
@@ -1324,7 +1554,8 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         const vop = compound_op(a.op).!; // 解析器只给这几种复合赋值
         const bin = vector_binary(b, vop, lhs, check(b, a.rhs, lhs.ty), n.span, n.span);
         if (bin.data != .binary) {
-            if (!is_err(bin.ty)) rep(b, "S002", n.span, $"'*=' on a matrix only scales it; write 'm = m * n' for a matrix product");
+            if (!is_err(bin.ty))
+                rep(b, "S002", n.span, $"'*=' on a matrix only scales it; write 'm = m * n' for a matrix product");
             return null;
         }
         return st(b, n.span, .{ .compound_assign = .{ .op = vop, .lhs, .rhs = bin.data.binary.rhs } });
@@ -1399,7 +1630,8 @@ fn diverges_in(s: *const hir.Stmt, here: bool) bool {
             return false;
         },
         .if_ => |i| {
-            if (i.otherwise == null) return here and i.cond.data == .bool_ and i.cond.data.bool_ and diverges_in(i.then, here);
+            if (i.otherwise == null)
+                return here and i.cond.data == .bool_ and i.cond.data.bool_ and diverges_in(i.then, here);
             return diverges_in(i.then, here) and diverges_in(i.otherwise.!, here);
         },
         .switch_ => |w| {
@@ -1551,7 +1783,10 @@ fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
             if (j + 1 < stmts.len and stmts[j + 1].data == .return_expr) {
                 if (stmts[j + 1].data.return_expr) |value| {
                     if (value.data == .ident and value.data.ident == v.name) {
-                        rep(b, "S022", value.span, $"'{v.name}' has already been released; return the live resource or release it without returning it");
+                        rep(
+                            b, "S022", value.span,
+                            $"'{v.name}' has already been released; return the live resource or release it without returning it"
+                        );
                         b.x.c.note(b.at(call.span), "released here");
                     }
                 }
@@ -1570,7 +1805,10 @@ fn warn_release_hints(b: *Body) void {
     for h in b.hints.items {
         if (h.local.copied) continue;
         const call = n_text(b, h.call.span);
-        warn(b, "S110", h.decl.name_span, $"a 'return' between '{h.decl.name}' and its '{call}' skips the release (a leak): release it with 'defer' right after the declaration");
+        warn(
+            b, "S110", h.decl.name_span,
+            $"a 'return' between '{h.decl.name}' and its '{call}' skips the release (a leak): release it with 'defer' right after the declaration"
+        );
     }
 }
 
@@ -1594,7 +1832,10 @@ fn comptime_local(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             if (t == null) {
                 t = e.ty;
                 if (e.ty.is_untyped()) {
-                    rep(b, "S006", value.span, $"this literal has no type to land on; write it: 'comptime var {v.name}: usize = …'");
+                    rep(
+                        b, "S006", value.span,
+                        $"this literal has no type to land on; write it: 'comptime var {v.name}: usize = …'"
+                    );
                     t = b.tt().error_t;
                 }
             }
@@ -1605,7 +1846,8 @@ fn comptime_local(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     const ty = t ?? b.tt().error_t;
     const l = declare_var(b, v, ty);
     var c: ?*hir.Expr = null;
-    if (init != null and !is_err(ty) and !is_err(init.ty)) c = if (is_constant(init)) init else ct_eval(b, init, b.at(v.value.!.span), false);
+    if (init != null and !is_err(ty) and !is_err(init.ty))
+        c = if (is_constant(init)) init else ct_eval(b, init, b.at(v.value.!.span), false);
     b.ct_values.put(b.al(), l, c ?? error_expr(b, n.span)); // 算不了：读到的地方不再连带报错
     if (l.is_mut) b.ct_vars.put(b.al(), l, b.runtime_depth);
     return st(b, n.span, .{ .block = new_block(b, n.span) });
@@ -1621,10 +1863,13 @@ fn ct_var_of(b: *Body, lhs: *ast.Node) ?CtVar {
             .field => |f| x = f.base,
             .index => |ix| x = ix.base,
             .ident => |name| {
-                if (b.find_local(name)) |l| return if (b.ct_vars.contains(l) and b.ct_values.contains(l)) CtVar{ .local = l, .outer = false } else null;
+                if (b.find_local(name)) |l|
+                    return if (b.ct_vars.contains(l) and b.ct_values.contains(l)) CtVar{ .local = l, .outer = false }
+                        else null;
                 var p = b.parent;
                 while (p) |o| {
-                    if (o.find_local(name)) |l| return if (o.ct_vars.contains(l)) CtVar{ .local = l, .outer = true } else null;
+                    if (o.find_local(name)) |l|
+                        return if (o.ct_vars.contains(l)) CtVar{ .local = l, .outer = true } else null;
                     p = o.parent;
                 }
                 return null;
@@ -1640,7 +1885,10 @@ fn comptime_assign(b: *Body, n: *ast.Node, a: ast.Assign, cv: CtVar) ?*hir.Stmt 
     const l = cv.local;
     const empty = st(b, n.span, .{ .block = new_block(b, n.span) });
     if (cv.outer or b.runtime_depth > b.ct_vars.get(l).!) {
-        rep(b, "S028", n.span, $"'{l.name}' is a comptime var: it changes only where the code runs at compile time, not inside a runtime loop, branch or lambda (use a compile-time sequence, an 'if' known at compile time, or a 'comptime {{ … }}' block)");
+        rep(
+            b, "S028", n.span,
+            $"'{l.name}' is a comptime var: it changes only where the code runs at compile time, not inside a runtime loop, branch or lambda (use a compile-time sequence, an 'if' known at compile time, or a 'comptime {{ … }}' block)"
+        );
         return empty;
     }
     const w = b.x.c.w;
@@ -1695,7 +1943,14 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
             outs.push(local_ref(b, x.local, at));
         }
         pre.stmts.push(b.al(), st(b, at, .{ .block = body }));
-        const e = if (vars.items.len == 0) stmt_expr(b, tt.void_t, at, pre, mk(b, tt.void_t, at, .undef)) else stmt_expr(b, tt.tuple(ts.items), at, pre, mk(b, tt.tuple(ts.items), at, .{ .struct_init = outs.to_owned_slice() }));
+        const e = if (vars.items.len == 0) stmt_expr(b, tt.void_t, at, pre, mk(b, tt.void_t, at, .undef))
+            else stmt_expr(
+                b,
+                tt.tuple(ts.items),
+                at,
+                pre,
+                mk(b, tt.tuple(ts.items), at, .{ .struct_init = outs.to_owned_slice() })
+            );
         r = ct_eval(b, e, b.at(at), false);
         ts.deinit();
     }
@@ -1732,12 +1987,22 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
     const decl = mem.create(a, ast.FnDecl);
     decl.* = .{ .name = "comptime block", .name_span = n.span, .body = blk_n };
     const func = mem.create(a, hir.Function);
-    func.* = .{ .decl, .display = "comptime block", .symbol, .unit = c.unit, .ty = tt.function(&.{}, tt.void_t), .comptime_only = true };
+    func.* = .{
+        .decl,
+        .display = "comptime block",
+        .symbol,
+        .unit = c.unit,
+        .ty = tt.function(&.{}, tt.void_t),
+        .comptime_only = true
+    };
     c.w.functions.push(c.w.a, func);
     const errors = c.w.errors;
     const first_diag = c.w.diags.items.len;
     defer { if (site != null) {
-        if (c.w.diags.items.len > first_diag) c.w.note_since(first_diag, site, fmt.alloc_print(a, $"in the instance '{types.type_name(a, x.owner.!)}' made here"));
+        if (c.w.diags.items.len > first_diag)
+            c.w.note_since(
+                first_diag, site, fmt.alloc_print(a, $"in the instance '{types.type_name(a, x.owner.!)}' made here")
+            );
     } }
     var b = Body{ .x, .func, .ct_block_depth = 1 };
     b.push_scope();
@@ -1758,10 +2023,17 @@ fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, paylo
     const value = check_optional(b, bin.lhs);
     if (value.ty.data == .optional) {
         const want = resolve_type(b.ctx(), bin.rhs);
-        if (want != value.ty.data.optional and !is_err(want)) rep(b, "S002", bin.rhs.span, $"this is {tname(b, value.ty)}: 'is' can only ask for {tname(b, value.ty.data.optional)}");
+        if (want != value.ty.data.optional and !is_err(want))
+            rep(
+                b, "S002", bin.rhs.span,
+                $"this is {tname(b, value.ty)}: 'is' can only ask for {tname(b, value.ty.data.optional)}"
+            );
         return capture_subject(b, value, bin.lhs, c, pre, payload);
     }
-    if (value.ty.data == .union_ and !value.ty.data.union_.choice and value.ty.data.union_.tag != null and bin.rhs.data == .enum_lit) {
+    if (value.ty.data == .union_
+            and !value.ty.data.union_.choice
+            and value.ty.data.union_.tag != null
+            and bin.rhs.data == .enum_lit) {
         // union(enum)：v is .名字 x，x 是那个变体带的值
         var at: u32 = 0;
         const which = tagged_variant(b, value.ty, bin.rhs, &at) ?? return null;
@@ -1773,26 +2045,37 @@ fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, paylo
         }
         const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
         pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value));
-        payload.* = mk(b, payload_t, c.span, .{ .payload = .{ .base = local_ref(b, tmp, bin.lhs.span), .variant = at, .checked = false } });
+        payload.* = mk(b, payload_t, c.span, .{ .payload = .{
+            .base = local_ref(b, tmp, bin.lhs.span),
+            .variant = at,
+            .checked = false
+        } });
         const tag = mk(b, u.tag.!, bin.lhs.span, .{ .tag_of = local_ref(b, tmp, bin.lhs.span) });
         return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
     }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
-        if (!is_err(value.ty)) rep(b, "S002", cond.span, $"'is' needs a union or an optional, found {tname(b, value.ty)}");
+        if (!is_err(value.ty))
+            rep(b, "S002", cond.span, $"'is' needs a union or an optional, found {tname(b, value.ty)}");
         return null;
     }
     const u = value.ty.data.union_;
     const i = choice_index(b, u, bin.rhs) ?? return null;
     const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
     pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value));
-    payload.* = mk(b, u.variants.items[i].payload, c.span, .{ .payload = .{ .base = local_ref(b, tmp, bin.lhs.span), .variant = i as u32, .checked = false } });
+    payload.* = mk(b, u.variants.items[i].payload, c.span, .{ .payload = .{
+        .base = local_ref(b, tmp, bin.lhs.span),
+        .variant = i as u32,
+        .checked = false
+    } });
     const tag_t = u.tag.!;
     const tag = mk(b, tag_t, bin.lhs.span, .{ .tag_of = local_ref(b, tmp, bin.lhs.span) });
     const which = mk(b, tag_t, bin.rhs.span, .{ .int = i as i512 });
     return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
 }
 
-fn capture_subject(b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr) ?*hir.Expr {
+fn capture_subject(
+    b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr
+) ?*hir.Expr {
     payload.* = null;
     var o = o0;
     const tt = b.tt();
@@ -1823,14 +2106,19 @@ fn capture_subject(b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pr
 }
 
 // if (x) |v| A else |e| B 的条件：x 是可选（|v| 是值），或者错误联合（|v| 是值、else |e| 是错误）；返回“走 then”的条件
-pub fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.Capture, pre: *hir.Block, payload: *?*hir.Expr, err: *?*hir.Expr) ?*hir.Expr {
+pub fn cond_capture(
+    b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.Capture, pre: *hir.Block, payload: *?*hir.Expr,
+    err: *?*hir.Expr
+) ?*hir.Expr {
     payload.* = null;
     err.* = null;
     const tt = b.tt();
-    if (c != null and cond.data == .binary and cond.data.binary.op == .kw_is) return is_binding(b, cond, c, pre, payload);
+    if (c != null and cond.data == .binary and cond.data.binary.op == .kw_is)
+        return is_binding(b, cond, c, pre, payload);
     const o = check_optional(b, cond);
     if (o.ty.data is .error_union eu) {
-        if (else_c == null) rep(b, "S002", cond.span, $"an 'if' on an error union needs 'else |e|' (or handle it with 'catch')");
+        if (else_c == null)
+            rep(b, "S002", cond.span, $"an 'if' on an error union needs 'else |e|' (or handle it with 'catch')");
         const tmp = hidden_local(b, "__res", o.ty, cond.span);
         pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
         if (c != null) {
@@ -1902,7 +2190,9 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
         var named = false;
         for f in c.fields { named = named or f.name.len != 0; }
         if (named) {
-            rep(b, "S002", c.span, $"a pattern names every field ('.{{ .x, .y }}') or none ('.{{ a, b }}' for a tuple)");
+            rep(
+                b, "S002", c.span, $"a pattern names every field ('.{{ .x, .y }}') or none ('.{{ a, b }}' for a tuple)"
+            );
             declare_failed(b, c);
             return;
         }
@@ -1913,12 +2203,18 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
             return;
         }
         if (c.fields.len != t.data.struct_.fields.items.len) {
-            rep(b, "S002", c.span, $"{tname(b, t)} has {t.data.struct_.fields.items.len} elements, the pattern has {c.fields.len}");
+            rep(
+                b, "S002", c.span,
+                $"{tname(b, t)} has {t.data.struct_.fields.items.len} elements, the pattern has {c.fields.len}"
+            );
             declare_failed(b, c);
             return;
         }
     } else if (!is_struct) {
-        rep(b, "S002", c.span, $"only a struct can be destructured, found {tname(b, t)} ('.{{ .field }}' takes a struct's fields)");
+        rep(
+            b, "S002", c.span,
+            $"only a struct can be destructured, found {tname(b, t)} ('.{{ .field }}' takes a struct's fields)"
+        );
         declare_failed(b, c);
         return;
     }
@@ -1979,7 +2275,8 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     var positional = false;
     for it in pat { positional = positional or (it.name.len == 0 and it.value.data != .enum_lit); }
     if (t.data != .struct_ or (positional and t.data.struct_.shape != .tuple)) {
-        const what = if (positional) "'.{ a, b } = …' destructures a tuple" else "'.{ .x, .y } = …' destructures a struct";
+        const what = if (positional) "'.{ a, b } = …' destructures a tuple"
+            else "'.{ .x, .y } = …' destructures a struct";
         rep(b, "S002", a.lhs.span, $"{what}, found {tname(b, t)}");
         return null;
     }
@@ -2010,8 +2307,17 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
                 }
                 l.used = true;
                 if (!l.is_mut) rep(b, "S009", target.span, $"can't assign to '{name}': declare it with 'var'");
-                const fv = mk(b, info.fields.items[i].ty, target.span, .{ .field = .{ .base = local_ref(b, tmp, a.rhs.span), .index = i as u32 } });
-                blk.stmts.push(b.al(), st(b, target.span, .{ .assign = .{ .lhs = local_ref(b, l, target.span), .rhs = coerce(b, fv, l.ty) } }));
+                const fv = mk(b, info.fields.items[i].ty, target.span, .{ .field = .{
+                    .base = local_ref(b, tmp, a.rhs.span),
+                    .index = i as u32
+                } });
+                blk.stmts.push(
+                    b.al(),
+                    st(b, target.span, .{ .assign = .{
+                        .lhs = local_ref(b, l, target.span),
+                        .rhs = coerce(b, fv, l.ty)
+                    } })
+                );
                 continue;
             }
         }
@@ -2019,10 +2325,15 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         const lhs = check(b, target, null);
         if (is_err(lhs.ty)) continue;
         if (!is_place(lhs) or !is_mutable(lhs)) {
-            rep(b, "S009", target.span, $"can't assign to this: only variables declared with 'var', fields and elements");
+            rep(
+                b, "S009", target.span, $"can't assign to this: only variables declared with 'var', fields and elements"
+            );
             continue;
         }
-        const fv = mk(b, info.fields.items[i].ty, target.span, .{ .field = .{ .base = local_ref(b, tmp, a.rhs.span), .index = i as u32 } });
+        const fv = mk(b, info.fields.items[i].ty, target.span, .{ .field = .{
+            .base = local_ref(b, tmp, a.rhs.span),
+            .index = i as u32
+        } });
         blk.stmts.push(b.al(), st(b, target.span, .{ .assign = .{ .lhs, .rhs = coerce(b, fv, lhs.ty) } }));
     }
     return st(b, n.span, .{ .block = blk });
@@ -2052,12 +2363,14 @@ fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
     const has = cond_capture(b, i.cond, i.capture, i.else_capture, outer, &payload, &err);
     const then_hint = branch_hint(b, i.then);
     const else_hint = branch_hint(b, i.otherwise);
-    const then = if (i.capture) |cap| st(b, i.then.span, .{ .block = capture_body(b, i.then, cap, payload) }) else branch(b, i.then);
+    const then = if (i.capture) |cap| st(b, i.then.span, .{ .block = capture_body(b, i.then, cap, payload) })
+        else branch(b, i.then);
     var otherwise: ?*hir.Stmt = null;
     if (i.otherwise) |o| {
         otherwise = if (i.else_capture) |ec| st(b, o.span, .{ .block = capture_body(b, o, ec, err) }) else branch(b, o);
     }
-    const cond = if (has != null) hinted(b, has, then_hint, else_hint, i.cond.span) else mk(b, tt.bool_t, n.span, .{ .bool_ = false });
+    const cond = if (has != null) hinted(b, has, then_hint, else_hint, i.cond.span)
+        else mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond, .then, .otherwise } }));
     return st(b, n.span, .{ .block = outer });
 }
@@ -2078,7 +2391,8 @@ pub fn is_constant(e: *const hir.Expr) bool {
         .opt_wrap, .const_slice => |x| is_constant(x),
         .cast => |c| switch (c.kind) {
             .int_resize => c.value.data == .int,
-            .slice_ptr, .slice_to_const => c.value.data == .str or c.value.data == .const_slice and is_constant(c.value), // "…" 当 [*:0]const u8：字面量的地址链接时就定了；常量数组的地址（编译期算出的 *const T）同理
+            .slice_ptr, .slice_to_const => c.value.data == .str
+                or c.value.data == .const_slice and is_constant(c.value), // "…" 当 [*:0]const u8：字面量的地址链接时就定了；常量数组的地址（编译期算出的 *const T）同理
             .ptr_cast => c.value.data == .cast and c.value.data.cast.kind == .slice_ptr and is_constant(c.value),
             else => false,
         },
@@ -2166,7 +2480,10 @@ pub fn type_of_value(b: *Body, e: *hir.Expr, at: ast.Span) *Type {
     if (is_err(k.ty)) return b.tt().error_t;
     if (k.data == .type_value) return k.data.type_value;
     if (k.ty.data == .meta) {
-        rep(b, "S019", at, $"this type must be known while checking (a 'type' variable of a type function can't be used as a type)");
+        rep(
+            b, "S019", at,
+            $"this type must be known while checking (a 'type' variable of a type function can't be used as a type)"
+        );
     } else {
         rep(b, "S018", at, $"a type was expected here, found a value of type {tname(b, k.ty)}");
     }
@@ -2250,7 +2567,9 @@ pub fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_ty
 }
 
 // expected：当值试查时期望的类型
-fn shadow_as(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_types: []const ?*Type, expected: ?*Type) void {
+fn shadow_as(
+    b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_types: []const ?*Type, expected: ?*Type
+) void {
     const w = b.x.c.w;
     if (b.func) |f| f.pruned = true;
     if (w.opts.index == null and w.opts.probe == null) return;
@@ -2285,7 +2604,8 @@ fn shadow_as(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture, cap_typ
     w.rewind(mark);
     w.functions.items = w.functions.items[0..fns];
     for *m, i in w.mods, [0..) {
-        if (m.bodies.items.len > queued.items[i]) m.bodies.items = m.bodies.items[0..#max(queued.items[i], m.next_body)];
+        if (m.bodies.items.len > queued.items[i])
+            m.bodies.items = m.bodies.items[0..#max(queued.items[i], m.next_body)];
     }
     b.runtime_depth -= 1;
     queued.deinit();
@@ -2347,9 +2667,18 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
         }
         if (et.is_untyped()) {
             if (v.is_const) {
-                c.err("S006", c.at(val.span), fmt.alloc_print(c.al(), $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: i32 = …'"));
+                c.err(
+                    "S006", c.at(val.span),
+                    fmt.alloc_print(
+                        c.al(),
+                        $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: i32 = …'"
+                    )
+                );
             } else {
-                c.err("S006", c.at(val.span), fmt.alloc_print(c.al(), $"this literal has no type to land on; write it: 'var {v.name}: i32 = …'"));
+                c.err(
+                    "S006", c.at(val.span),
+                    fmt.alloc_print(c.al(), $"this literal has no type to land on; write it: 'var {v.name}: i32 = …'")
+                );
             }
             et = c.w.types.error_t;
         }
@@ -2358,7 +2687,10 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
     e = ct_known(e);
     if (!is_constant(e) and !is_err(e.ty)) {
         if (calls_function(e)) {
-            c.err("S019", c.at(val.span), "a global's initial value is computed when compiling: to run a function then, write 'comptime f(…)'");
+            c.err(
+                "S019", c.at(val.span),
+                "a global's initial value is computed when compiling: to run a function then, write 'comptime f(…)'"
+            );
         } else {
             c.err("S019", c.at(val.span), "a global's initial value must be a compile-time constant");
         }
@@ -2373,7 +2705,10 @@ pub fn field_default(x: Ctx, f: *types.StructField, val: *ast.Node) void {
     if (is_err(e.ty)) return;
     if (!is_constant(e)) {
         if (calls_function(e)) {
-            x.c.err("S019", x.c.at(val.span), "a field's default value is computed when compiling: to run a function then, write 'comptime f(…)'");
+            x.c.err(
+                "S019", x.c.at(val.span),
+                "a field's default value is computed when compiling: to run a function then, write 'comptime f(…)'"
+            );
         } else {
             x.c.err("S019", x.c.at(val.span), "a field's default value must be a compile-time constant");
         }
@@ -2388,7 +2723,9 @@ pub fn param_default(x: Ctx, t: *Type, val: *ast.Node) ?*hir.Expr {
     const before = x.c.w.errors;
     const e = ct_known(check_outside(x, val, t));
     if (x.c.w.errors == before and !is_err(e.ty) and !is_constant(e)) {
-        x.c.err("S024", x.c.at(val.span), "a default value must be a compile-time constant (it's filled in at each call)");
+        x.c.err(
+            "S024", x.c.at(val.span), "a default value must be a compile-time constant (it's filled in at each call)"
+        );
     }
     return e;
 }

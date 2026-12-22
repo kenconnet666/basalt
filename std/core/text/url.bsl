@@ -199,7 +199,9 @@ test "URL：数据库连接串的各段（含百分号编码的密码、IPv6、�
     const u = try parse("postgres://ann:p%40ss@[::1]:5433/mydb?sslmode=require&connect_timeout=5#frag");
     try #expect(u.scheme == "postgres" and u.user == "ann" and u.password == "p%40ss" and u.has_password);
     try #expect(u.host == "::1" and u.ipv6 and u.port.! == 5433 and u.path == "/mydb" and u.fragment == "frag");
-    try #expect(u.query_value("sslmode").! == "require" and u.query_value("connect_timeout").! == "5" and u.query_value("nope") == null);
+    try #expect(u.query_value("sslmode").! == "require"
+        and u.query_value("connect_timeout").! == "5"
+        and u.query_value("nope") == null);
     const pw = try decode(testing.allocator(), u.password);
     defer mem.free(testing.allocator(), pw);
     try #expect(pw == "p@ss");
@@ -264,6 +266,12 @@ test "查询参数按顺序走：没有等号的值是空串，空段跳过" {
         vals[n] = p.value;
         n += 1;
     }
-    try #expect(n == 4 and keys[0] == "a" and vals[0] == "1" and keys[1] == "b" and vals[1] == "" and keys[2] == "c" and vals[2] == "");
+    try #expect(n == 4
+        and keys[0] == "a"
+        and vals[0] == "1"
+        and keys[1] == "b"
+        and vals[1] == ""
+        and keys[2] == "c"
+        and vals[2] == "");
     try #expect(keys[3] == "d" and vals[3] == "x%20y");
 }

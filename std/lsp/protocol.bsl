@@ -4720,7 +4720,8 @@ pub const InlineValue = union(enum) {
     pub fn json_parse(p: *json.Parser) !InlineValue {
         const m = p.mark();
         if (p.read(InlineValueText)) |v| return InlineValue{ .inline_value_text = v } else |_| p.reset(m);
-        if (p.read(InlineValueVariableLookup)) |v| return InlineValue{ .inline_value_variable_lookup = v } else |_| p.reset(m);
+        if (p.read(InlineValueVariableLookup)) |v| return InlineValue{ .inline_value_variable_lookup = v }
+        else |_| p.reset(m);
         return InlineValue{ .inline_value_evaluatable_expression = try p.read(InlineValueEvaluatableExpression) };
     }
 };
@@ -4731,8 +4732,12 @@ pub const DocumentDiagnosticReport = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !DocumentDiagnosticReport {
         const m = p.mark();
-        if (p.read(RelatedFullDocumentDiagnosticReport)) |v| return DocumentDiagnosticReport{ .related_full_document_diagnostic_report = v } else |_| p.reset(m);
-        return DocumentDiagnosticReport{ .related_unchanged_document_diagnostic_report = try p.read(RelatedUnchangedDocumentDiagnosticReport) };
+        if (p.read(RelatedFullDocumentDiagnosticReport)) |v|
+            return DocumentDiagnosticReport{ .related_full_document_diagnostic_report = v }
+        else |_| p.reset(m);
+        return DocumentDiagnosticReport{
+            .related_unchanged_document_diagnostic_report = try p.read(RelatedUnchangedDocumentDiagnosticReport)
+        };
     }
 };
 
@@ -4742,8 +4747,12 @@ pub const DocumentDiagnosticReportProgress = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !DocumentDiagnosticReportProgress {
         const m = p.mark();
-        if (p.read(DocumentDiagnosticReport)) |v| return DocumentDiagnosticReportProgress{ .document_diagnostic_report = v } else |_| p.reset(m);
-        return DocumentDiagnosticReportProgress{ .document_diagnostic_report_partial_result = try p.read(DocumentDiagnosticReportPartialResult) };
+        if (p.read(DocumentDiagnosticReport)) |v|
+            return DocumentDiagnosticReportProgress{ .document_diagnostic_report = v }
+        else |_| p.reset(m);
+        return DocumentDiagnosticReportProgress{
+            .document_diagnostic_report_partial_result = try p.read(DocumentDiagnosticReportPartialResult)
+        };
     }
 };
 
@@ -4755,7 +4764,8 @@ pub const PrepareRenameResult = union(enum) {
     pub fn json_parse(p: *json.Parser) !PrepareRenameResult {
         const m = p.mark();
         if (p.read(Range)) |v| return PrepareRenameResult{ .range = v } else |_| p.reset(m);
-        if (p.read(PrepareRenamePlaceholder)) |v| return PrepareRenameResult{ .prepare_rename_placeholder = v } else |_| p.reset(m);
+        if (p.read(PrepareRenamePlaceholder)) |v| return PrepareRenameResult{ .prepare_rename_placeholder = v }
+        else |_| p.reset(m);
         return PrepareRenameResult{ .prepare_rename_default_behavior = try p.read(PrepareRenameDefaultBehavior) };
     }
 };
@@ -4777,8 +4787,12 @@ pub const WorkspaceDocumentDiagnosticReport = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !WorkspaceDocumentDiagnosticReport {
         const m = p.mark();
-        if (p.read(WorkspaceFullDocumentDiagnosticReport)) |v| return WorkspaceDocumentDiagnosticReport{ .workspace_full_document_diagnostic_report = v } else |_| p.reset(m);
-        return WorkspaceDocumentDiagnosticReport{ .workspace_unchanged_document_diagnostic_report = try p.read(WorkspaceUnchangedDocumentDiagnosticReport) };
+        if (p.read(WorkspaceFullDocumentDiagnosticReport)) |v|
+            return WorkspaceDocumentDiagnosticReport{ .workspace_full_document_diagnostic_report = v }
+        else |_| p.reset(m);
+        return WorkspaceDocumentDiagnosticReport{
+            .workspace_unchanged_document_diagnostic_report = try p.read(WorkspaceUnchangedDocumentDiagnosticReport)
+        };
     }
 };
 
@@ -4788,8 +4802,12 @@ pub const TextDocumentContentChangeEvent = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !TextDocumentContentChangeEvent {
         const m = p.mark();
-        if (p.read(TextDocumentContentChangePartial)) |v| return TextDocumentContentChangeEvent{ .text_document_content_change_partial = v } else |_| p.reset(m);
-        return TextDocumentContentChangeEvent{ .text_document_content_change_whole_document = try p.read(TextDocumentContentChangeWholeDocument) };
+        if (p.read(TextDocumentContentChangePartial)) |v|
+            return TextDocumentContentChangeEvent{ .text_document_content_change_partial = v }
+        else |_| p.reset(m);
+        return TextDocumentContentChangeEvent{
+            .text_document_content_change_whole_document = try p.read(TextDocumentContentChangeWholeDocument)
+        };
     }
 };
 
@@ -4833,8 +4851,12 @@ pub const NotebookDocumentFilter = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !NotebookDocumentFilter {
         const m = p.mark();
-        if (p.read(NotebookDocumentFilterNotebookType)) |v| return NotebookDocumentFilter{ .notebook_document_filter_notebook_type = v } else |_| p.reset(m);
-        if (p.read(NotebookDocumentFilterScheme)) |v| return NotebookDocumentFilter{ .notebook_document_filter_scheme = v } else |_| p.reset(m);
+        if (p.read(NotebookDocumentFilterNotebookType)) |v|
+            return NotebookDocumentFilter{ .notebook_document_filter_notebook_type = v }
+        else |_| p.reset(m);
+        if (p.read(NotebookDocumentFilterScheme)) |v|
+            return NotebookDocumentFilter{ .notebook_document_filter_scheme = v }
+        else |_| p.reset(m);
         return NotebookDocumentFilter{ .notebook_document_filter_pattern = try p.read(NotebookDocumentFilterPattern) };
     }
 };
@@ -4846,8 +4868,10 @@ pub const TextDocumentFilter = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !TextDocumentFilter {
         const m = p.mark();
-        if (p.read(TextDocumentFilterLanguage)) |v| return TextDocumentFilter{ .text_document_filter_language = v } else |_| p.reset(m);
-        if (p.read(TextDocumentFilterScheme)) |v| return TextDocumentFilter{ .text_document_filter_scheme = v } else |_| p.reset(m);
+        if (p.read(TextDocumentFilterLanguage)) |v| return TextDocumentFilter{ .text_document_filter_language = v }
+        else |_| p.reset(m);
+        if (p.read(TextDocumentFilterScheme)) |v| return TextDocumentFilter{ .text_document_filter_scheme = v }
+        else |_| p.reset(m);
         return TextDocumentFilter{ .text_document_filter_pattern = try p.read(TextDocumentFilterPattern) };
     }
 };
@@ -4862,7 +4886,9 @@ pub const SemanticTokensRegistrationOptionsRange = union(enum) {
     pub fn json_parse(p: *json.Parser) !SemanticTokensRegistrationOptionsRange {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensRegistrationOptionsRange{ .boolean = v } else |_| p.reset(m);
-        return SemanticTokensRegistrationOptionsRange{ .object1 = try p.read(SemanticTokensRegistrationOptionsRangeV1) };
+        return SemanticTokensRegistrationOptionsRange{
+            .object1 = try p.read(SemanticTokensRegistrationOptionsRangeV1)
+        };
     }
 };
 
@@ -4873,7 +4899,9 @@ pub const SemanticTokensRegistrationOptionsFull = union(enum) {
     pub fn json_parse(p: *json.Parser) !SemanticTokensRegistrationOptionsFull {
         const m = p.mark();
         if (p.read(bool)) |v| return SemanticTokensRegistrationOptionsFull{ .boolean = v } else |_| p.reset(m);
-        return SemanticTokensRegistrationOptionsFull{ .semantic_tokens_full_delta = try p.read(SemanticTokensFullDelta) };
+        return SemanticTokensRegistrationOptionsFull{
+            .semantic_tokens_full_delta = try p.read(SemanticTokensFullDelta)
+        };
     }
 };
 
@@ -4885,7 +4913,8 @@ pub const WorkspaceEditDocumentChangesItem = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !WorkspaceEditDocumentChangesItem {
         const m = p.mark();
-        if (p.read(TextDocumentEdit)) |v| return WorkspaceEditDocumentChangesItem{ .text_document_edit = v } else |_| p.reset(m);
+        if (p.read(TextDocumentEdit)) |v| return WorkspaceEditDocumentChangesItem{ .text_document_edit = v }
+        else |_| p.reset(m);
         if (p.read(CreateFile)) |v| return WorkspaceEditDocumentChangesItem{ .create_file = v } else |_| p.reset(m);
         if (p.read(RenameFile)) |v| return WorkspaceEditDocumentChangesItem{ .rename_file = v } else |_| p.reset(m);
         return WorkspaceEditDocumentChangesItem{ .delete_file = try p.read(DeleteFile) };
@@ -4920,8 +4949,14 @@ pub const NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem = union(en
 
     pub fn json_parse(p: *json.Parser) !NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem {
         const m = p.mark();
-        if (p.read(NotebookDocumentFilterWithNotebook)) |v| return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{ .notebook_document_filter_with_notebook = v } else |_| p.reset(m);
-        return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{ .notebook_document_filter_with_cells = try p.read(NotebookDocumentFilterWithCells) };
+        if (p.read(NotebookDocumentFilterWithNotebook)) |v|
+            return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{
+                .notebook_document_filter_with_notebook = v
+            }
+        else |_| p.reset(m);
+        return NotebookDocumentSyncRegistrationOptionsNotebookSelectorItem{
+            .notebook_document_filter_with_cells = try p.read(NotebookDocumentFilterWithCells)
+        };
     }
 };
 
@@ -4942,7 +4977,8 @@ pub const DidChangeConfigurationRegistrationOptionsSection = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !DidChangeConfigurationRegistrationOptionsSection {
         const m = p.mark();
-        if (p.read([]const u8)) |v| return DidChangeConfigurationRegistrationOptionsSection{ .string = v } else |_| p.reset(m);
+        if (p.read([]const u8)) |v| return DidChangeConfigurationRegistrationOptionsSection{ .string = v }
+        else |_| p.reset(m);
         return DidChangeConfigurationRegistrationOptionsSection{ .string_array = try p.read([]const []const u8) };
     }
 };
@@ -5037,7 +5073,8 @@ pub const TextDocumentEditEditsItem = union(enum) {
     pub fn json_parse(p: *json.Parser) !TextDocumentEditEditsItem {
         const m = p.mark();
         if (p.read(TextEdit)) |v| return TextDocumentEditEditsItem{ .text_edit = v } else |_| p.reset(m);
-        if (p.read(AnnotatedTextEdit)) |v| return TextDocumentEditEditsItem{ .annotated_text_edit = v } else |_| p.reset(m);
+        if (p.read(AnnotatedTextEdit)) |v| return TextDocumentEditEditsItem{ .annotated_text_edit = v }
+        else |_| p.reset(m);
         return TextDocumentEditEditsItem{ .snippet_text_edit = try p.read(SnippetTextEdit) };
     }
 };
@@ -5059,8 +5096,12 @@ pub const NotebookDocumentSyncOptionsNotebookSelectorItem = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !NotebookDocumentSyncOptionsNotebookSelectorItem {
         const m = p.mark();
-        if (p.read(NotebookDocumentFilterWithNotebook)) |v| return NotebookDocumentSyncOptionsNotebookSelectorItem{ .notebook_document_filter_with_notebook = v } else |_| p.reset(m);
-        return NotebookDocumentSyncOptionsNotebookSelectorItem{ .notebook_document_filter_with_cells = try p.read(NotebookDocumentFilterWithCells) };
+        if (p.read(NotebookDocumentFilterWithNotebook)) |v|
+            return NotebookDocumentSyncOptionsNotebookSelectorItem{ .notebook_document_filter_with_notebook = v }
+        else |_| p.reset(m);
+        return NotebookDocumentSyncOptionsNotebookSelectorItem{
+            .notebook_document_filter_with_cells = try p.read(NotebookDocumentFilterWithCells)
+        };
     }
 };
 
@@ -5070,7 +5111,9 @@ pub const ServerCapabilitiesTextDocumentSync = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesTextDocumentSync {
         const m = p.mark();
-        if (p.read(TextDocumentSyncOptions)) |v| return ServerCapabilitiesTextDocumentSync{ .text_document_sync_options = v } else |_| p.reset(m);
+        if (p.read(TextDocumentSyncOptions)) |v|
+            return ServerCapabilitiesTextDocumentSync{ .text_document_sync_options = v }
+        else |_| p.reset(m);
         return ServerCapabilitiesTextDocumentSync{ .text_document_sync_kind = try p.read(TextDocumentSyncKind) };
     }
 };
@@ -5081,8 +5124,12 @@ pub const ServerCapabilitiesNotebookDocumentSync = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesNotebookDocumentSync {
         const m = p.mark();
-        if (p.read(NotebookDocumentSyncOptions)) |v| return ServerCapabilitiesNotebookDocumentSync{ .notebook_document_sync_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesNotebookDocumentSync{ .notebook_document_sync_registration_options = try p.read(NotebookDocumentSyncRegistrationOptions) };
+        if (p.read(NotebookDocumentSyncOptions)) |v|
+            return ServerCapabilitiesNotebookDocumentSync{ .notebook_document_sync_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesNotebookDocumentSync{
+            .notebook_document_sync_registration_options = try p.read(NotebookDocumentSyncRegistrationOptions)
+        };
     }
 };
 
@@ -5105,8 +5152,11 @@ pub const ServerCapabilitiesDeclarationProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDeclarationProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDeclarationProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(DeclarationOptions)) |v| return ServerCapabilitiesDeclarationProvider{ .declaration_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesDeclarationProvider{ .declaration_registration_options = try p.read(DeclarationRegistrationOptions) };
+        if (p.read(DeclarationOptions)) |v| return ServerCapabilitiesDeclarationProvider{ .declaration_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesDeclarationProvider{
+            .declaration_registration_options = try p.read(DeclarationRegistrationOptions)
+        };
     }
 };
 
@@ -5129,8 +5179,12 @@ pub const ServerCapabilitiesTypeDefinitionProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesTypeDefinitionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesTypeDefinitionProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(TypeDefinitionOptions)) |v| return ServerCapabilitiesTypeDefinitionProvider{ .type_definition_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesTypeDefinitionProvider{ .type_definition_registration_options = try p.read(TypeDefinitionRegistrationOptions) };
+        if (p.read(TypeDefinitionOptions)) |v|
+            return ServerCapabilitiesTypeDefinitionProvider{ .type_definition_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesTypeDefinitionProvider{
+            .type_definition_registration_options = try p.read(TypeDefinitionRegistrationOptions)
+        };
     }
 };
 
@@ -5142,8 +5196,12 @@ pub const ServerCapabilitiesImplementationProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesImplementationProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesImplementationProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(ImplementationOptions)) |v| return ServerCapabilitiesImplementationProvider{ .implementation_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesImplementationProvider{ .implementation_registration_options = try p.read(ImplementationRegistrationOptions) };
+        if (p.read(ImplementationOptions)) |v|
+            return ServerCapabilitiesImplementationProvider{ .implementation_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesImplementationProvider{
+            .implementation_registration_options = try p.read(ImplementationRegistrationOptions)
+        };
     }
 };
 
@@ -5165,7 +5223,9 @@ pub const ServerCapabilitiesDocumentHighlightProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDocumentHighlightProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentHighlightProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesDocumentHighlightProvider{ .document_highlight_options = try p.read(DocumentHighlightOptions) };
+        return ServerCapabilitiesDocumentHighlightProvider{
+            .document_highlight_options = try p.read(DocumentHighlightOptions)
+        };
     }
 };
 
@@ -5199,8 +5259,11 @@ pub const ServerCapabilitiesColorProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesColorProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesColorProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(DocumentColorOptions)) |v| return ServerCapabilitiesColorProvider{ .document_color_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesColorProvider{ .document_color_registration_options = try p.read(DocumentColorRegistrationOptions) };
+        if (p.read(DocumentColorOptions)) |v| return ServerCapabilitiesColorProvider{ .document_color_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesColorProvider{
+            .document_color_registration_options = try p.read(DocumentColorRegistrationOptions)
+        };
     }
 };
 
@@ -5211,7 +5274,9 @@ pub const ServerCapabilitiesWorkspaceSymbolProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesWorkspaceSymbolProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesWorkspaceSymbolProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesWorkspaceSymbolProvider{ .workspace_symbol_options = try p.read(WorkspaceSymbolOptions) };
+        return ServerCapabilitiesWorkspaceSymbolProvider{
+            .workspace_symbol_options = try p.read(WorkspaceSymbolOptions)
+        };
     }
 };
 
@@ -5222,7 +5287,9 @@ pub const ServerCapabilitiesDocumentFormattingProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDocumentFormattingProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesDocumentFormattingProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesDocumentFormattingProvider{ .document_formatting_options = try p.read(DocumentFormattingOptions) };
+        return ServerCapabilitiesDocumentFormattingProvider{
+            .document_formatting_options = try p.read(DocumentFormattingOptions)
+        };
     }
 };
 
@@ -5232,8 +5299,11 @@ pub const ServerCapabilitiesDocumentRangeFormattingProvider = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDocumentRangeFormattingProvider {
         const m = p.mark();
-        if (p.read(bool)) |v| return ServerCapabilitiesDocumentRangeFormattingProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesDocumentRangeFormattingProvider{ .document_range_formatting_options = try p.read(DocumentRangeFormattingOptions) };
+        if (p.read(bool)) |v| return ServerCapabilitiesDocumentRangeFormattingProvider{ .boolean = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesDocumentRangeFormattingProvider{
+            .document_range_formatting_options = try p.read(DocumentRangeFormattingOptions)
+        };
     }
 };
 
@@ -5256,8 +5326,11 @@ pub const ServerCapabilitiesFoldingRangeProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesFoldingRangeProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesFoldingRangeProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(FoldingRangeOptions)) |v| return ServerCapabilitiesFoldingRangeProvider{ .folding_range_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesFoldingRangeProvider{ .folding_range_registration_options = try p.read(FoldingRangeRegistrationOptions) };
+        if (p.read(FoldingRangeOptions)) |v| return ServerCapabilitiesFoldingRangeProvider{ .folding_range_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesFoldingRangeProvider{
+            .folding_range_registration_options = try p.read(FoldingRangeRegistrationOptions)
+        };
     }
 };
 
@@ -5269,8 +5342,12 @@ pub const ServerCapabilitiesSelectionRangeProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesSelectionRangeProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesSelectionRangeProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(SelectionRangeOptions)) |v| return ServerCapabilitiesSelectionRangeProvider{ .selection_range_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesSelectionRangeProvider{ .selection_range_registration_options = try p.read(SelectionRangeRegistrationOptions) };
+        if (p.read(SelectionRangeOptions)) |v|
+            return ServerCapabilitiesSelectionRangeProvider{ .selection_range_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesSelectionRangeProvider{
+            .selection_range_registration_options = try p.read(SelectionRangeRegistrationOptions)
+        };
     }
 };
 
@@ -5282,8 +5359,12 @@ pub const ServerCapabilitiesCallHierarchyProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesCallHierarchyProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesCallHierarchyProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(CallHierarchyOptions)) |v| return ServerCapabilitiesCallHierarchyProvider{ .call_hierarchy_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesCallHierarchyProvider{ .call_hierarchy_registration_options = try p.read(CallHierarchyRegistrationOptions) };
+        if (p.read(CallHierarchyOptions)) |v|
+            return ServerCapabilitiesCallHierarchyProvider{ .call_hierarchy_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesCallHierarchyProvider{
+            .call_hierarchy_registration_options = try p.read(CallHierarchyRegistrationOptions)
+        };
     }
 };
 
@@ -5295,8 +5376,12 @@ pub const ServerCapabilitiesLinkedEditingRangeProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesLinkedEditingRangeProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesLinkedEditingRangeProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(LinkedEditingRangeOptions)) |v| return ServerCapabilitiesLinkedEditingRangeProvider{ .linked_editing_range_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesLinkedEditingRangeProvider{ .linked_editing_range_registration_options = try p.read(LinkedEditingRangeRegistrationOptions) };
+        if (p.read(LinkedEditingRangeOptions)) |v|
+            return ServerCapabilitiesLinkedEditingRangeProvider{ .linked_editing_range_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesLinkedEditingRangeProvider{
+            .linked_editing_range_registration_options = try p.read(LinkedEditingRangeRegistrationOptions)
+        };
     }
 };
 
@@ -5306,8 +5391,12 @@ pub const ServerCapabilitiesSemanticTokensProvider = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesSemanticTokensProvider {
         const m = p.mark();
-        if (p.read(SemanticTokensOptions)) |v| return ServerCapabilitiesSemanticTokensProvider{ .semantic_tokens_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesSemanticTokensProvider{ .semantic_tokens_registration_options = try p.read(SemanticTokensRegistrationOptions) };
+        if (p.read(SemanticTokensOptions)) |v|
+            return ServerCapabilitiesSemanticTokensProvider{ .semantic_tokens_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesSemanticTokensProvider{
+            .semantic_tokens_registration_options = try p.read(SemanticTokensRegistrationOptions)
+        };
     }
 };
 
@@ -5319,8 +5408,11 @@ pub const ServerCapabilitiesMonikerProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesMonikerProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesMonikerProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(MonikerOptions)) |v| return ServerCapabilitiesMonikerProvider{ .moniker_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesMonikerProvider{ .moniker_registration_options = try p.read(MonikerRegistrationOptions) };
+        if (p.read(MonikerOptions)) |v| return ServerCapabilitiesMonikerProvider{ .moniker_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesMonikerProvider{
+            .moniker_registration_options = try p.read(MonikerRegistrationOptions)
+        };
     }
 };
 
@@ -5332,8 +5424,12 @@ pub const ServerCapabilitiesTypeHierarchyProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesTypeHierarchyProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesTypeHierarchyProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(TypeHierarchyOptions)) |v| return ServerCapabilitiesTypeHierarchyProvider{ .type_hierarchy_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesTypeHierarchyProvider{ .type_hierarchy_registration_options = try p.read(TypeHierarchyRegistrationOptions) };
+        if (p.read(TypeHierarchyOptions)) |v|
+            return ServerCapabilitiesTypeHierarchyProvider{ .type_hierarchy_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesTypeHierarchyProvider{
+            .type_hierarchy_registration_options = try p.read(TypeHierarchyRegistrationOptions)
+        };
     }
 };
 
@@ -5345,8 +5441,11 @@ pub const ServerCapabilitiesInlineValueProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesInlineValueProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlineValueProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(InlineValueOptions)) |v| return ServerCapabilitiesInlineValueProvider{ .inline_value_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesInlineValueProvider{ .inline_value_registration_options = try p.read(InlineValueRegistrationOptions) };
+        if (p.read(InlineValueOptions)) |v| return ServerCapabilitiesInlineValueProvider{ .inline_value_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesInlineValueProvider{
+            .inline_value_registration_options = try p.read(InlineValueRegistrationOptions)
+        };
     }
 };
 
@@ -5358,8 +5457,11 @@ pub const ServerCapabilitiesInlayHintProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesInlayHintProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlayHintProvider{ .boolean = v } else |_| p.reset(m);
-        if (p.read(InlayHintOptions)) |v| return ServerCapabilitiesInlayHintProvider{ .inlay_hint_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesInlayHintProvider{ .inlay_hint_registration_options = try p.read(InlayHintRegistrationOptions) };
+        if (p.read(InlayHintOptions)) |v| return ServerCapabilitiesInlayHintProvider{ .inlay_hint_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesInlayHintProvider{
+            .inlay_hint_registration_options = try p.read(InlayHintRegistrationOptions)
+        };
     }
 };
 
@@ -5369,8 +5471,11 @@ pub const ServerCapabilitiesDiagnosticProvider = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesDiagnosticProvider {
         const m = p.mark();
-        if (p.read(DiagnosticOptions)) |v| return ServerCapabilitiesDiagnosticProvider{ .diagnostic_options = v } else |_| p.reset(m);
-        return ServerCapabilitiesDiagnosticProvider{ .diagnostic_registration_options = try p.read(DiagnosticRegistrationOptions) };
+        if (p.read(DiagnosticOptions)) |v| return ServerCapabilitiesDiagnosticProvider{ .diagnostic_options = v }
+        else |_| p.reset(m);
+        return ServerCapabilitiesDiagnosticProvider{
+            .diagnostic_registration_options = try p.read(DiagnosticRegistrationOptions)
+        };
     }
 };
 
@@ -5381,7 +5486,9 @@ pub const ServerCapabilitiesInlineCompletionProvider = union(enum) {
     pub fn json_parse(p: *json.Parser) !ServerCapabilitiesInlineCompletionProvider {
         const m = p.mark();
         if (p.read(bool)) |v| return ServerCapabilitiesInlineCompletionProvider{ .boolean = v } else |_| p.reset(m);
-        return ServerCapabilitiesInlineCompletionProvider{ .inline_completion_options = try p.read(InlineCompletionOptions) };
+        return ServerCapabilitiesInlineCompletionProvider{
+            .inline_completion_options = try p.read(InlineCompletionOptions)
+        };
     }
 };
 
@@ -5414,7 +5521,9 @@ pub const CompletionItemDefaultsEditRange = union(enum) {
     pub fn json_parse(p: *json.Parser) !CompletionItemDefaultsEditRange {
         const m = p.mark();
         if (p.read(Range)) |v| return CompletionItemDefaultsEditRange{ .range = v } else |_| p.reset(m);
-        return CompletionItemDefaultsEditRange{ .edit_range_with_insert_replace = try p.read(EditRangeWithInsertReplace) };
+        return CompletionItemDefaultsEditRange{
+            .edit_range_with_insert_replace = try p.read(EditRangeWithInsertReplace)
+        };
     }
 };
 
@@ -5435,8 +5544,11 @@ pub const NotebookDocumentFilterWithNotebookNotebook = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !NotebookDocumentFilterWithNotebookNotebook {
         const m = p.mark();
-        if (p.read([]const u8)) |v| return NotebookDocumentFilterWithNotebookNotebook{ .string = v } else |_| p.reset(m);
-        return NotebookDocumentFilterWithNotebookNotebook{ .notebook_document_filter = try p.read(NotebookDocumentFilter) };
+        if (p.read([]const u8)) |v| return NotebookDocumentFilterWithNotebookNotebook{ .string = v }
+        else |_| p.reset(m);
+        return NotebookDocumentFilterWithNotebookNotebook{
+            .notebook_document_filter = try p.read(NotebookDocumentFilter)
+        };
     }
 };
 
@@ -5447,7 +5559,9 @@ pub const NotebookDocumentFilterWithCellsNotebook = union(enum) {
     pub fn json_parse(p: *json.Parser) !NotebookDocumentFilterWithCellsNotebook {
         const m = p.mark();
         if (p.read([]const u8)) |v| return NotebookDocumentFilterWithCellsNotebook{ .string = v } else |_| p.reset(m);
-        return NotebookDocumentFilterWithCellsNotebook{ .notebook_document_filter = try p.read(NotebookDocumentFilter) };
+        return NotebookDocumentFilterWithCellsNotebook{
+            .notebook_document_filter = try p.read(NotebookDocumentFilter)
+        };
     }
 };
 
@@ -5468,8 +5582,12 @@ pub const WorkspaceOptionsTextDocumentContent = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !WorkspaceOptionsTextDocumentContent {
         const m = p.mark();
-        if (p.read(TextDocumentContentOptions)) |v| return WorkspaceOptionsTextDocumentContent{ .text_document_content_options = v } else |_| p.reset(m);
-        return WorkspaceOptionsTextDocumentContent{ .text_document_content_registration_options = try p.read(TextDocumentContentRegistrationOptions) };
+        if (p.read(TextDocumentContentOptions)) |v|
+            return WorkspaceOptionsTextDocumentContent{ .text_document_content_options = v }
+        else |_| p.reset(m);
+        return WorkspaceOptionsTextDocumentContent{
+            .text_document_content_registration_options = try p.read(TextDocumentContentRegistrationOptions)
+        };
     }
 };
 
@@ -5501,7 +5619,8 @@ pub const WorkspaceFoldersServerCapabilitiesChangeNotifications = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !WorkspaceFoldersServerCapabilitiesChangeNotifications {
         const m = p.mark();
-        if (p.read([]const u8)) |v| return WorkspaceFoldersServerCapabilitiesChangeNotifications{ .string = v } else |_| p.reset(m);
+        if (p.read([]const u8)) |v| return WorkspaceFoldersServerCapabilitiesChangeNotifications{ .string = v }
+        else |_| p.reset(m);
         return WorkspaceFoldersServerCapabilitiesChangeNotifications{ .boolean = try p.read(bool) };
     }
 };
@@ -5538,7 +5657,9 @@ pub const ClientSemanticTokensRequestOptionsRange = union(enum) {
     pub fn json_parse(p: *json.Parser) !ClientSemanticTokensRequestOptionsRange {
         const m = p.mark();
         if (p.read(bool)) |v| return ClientSemanticTokensRequestOptionsRange{ .boolean = v } else |_| p.reset(m);
-        return ClientSemanticTokensRequestOptionsRange{ .object1 = try p.read(ClientSemanticTokensRequestOptionsRangeV1) };
+        return ClientSemanticTokensRequestOptionsRange{
+            .object1 = try p.read(ClientSemanticTokensRequestOptionsRangeV1)
+        };
     }
 };
 
@@ -5549,7 +5670,9 @@ pub const ClientSemanticTokensRequestOptionsFull = union(enum) {
     pub fn json_parse(p: *json.Parser) !ClientSemanticTokensRequestOptionsFull {
         const m = p.mark();
         if (p.read(bool)) |v| return ClientSemanticTokensRequestOptionsFull{ .boolean = v } else |_| p.reset(m);
-        return ClientSemanticTokensRequestOptionsFull{ .client_semantic_tokens_request_full_delta = try p.read(ClientSemanticTokensRequestFullDelta) };
+        return ClientSemanticTokensRequestOptionsFull{
+            .client_semantic_tokens_request_full_delta = try p.read(ClientSemanticTokensRequestFullDelta)
+        };
     }
 };
 
@@ -5592,7 +5715,8 @@ pub const SemanticTokensDeltaRequestResult = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !SemanticTokensDeltaRequestResult {
         const m = p.mark();
-        if (p.read(SemanticTokens)) |v| return SemanticTokensDeltaRequestResult{ .semantic_tokens = v } else |_| p.reset(m);
+        if (p.read(SemanticTokens)) |v| return SemanticTokensDeltaRequestResult{ .semantic_tokens = v }
+        else |_| p.reset(m);
         return SemanticTokensDeltaRequestResult{ .semantic_tokens_delta = try p.read(SemanticTokensDelta) };
     }
 };
@@ -5603,8 +5727,11 @@ pub const InlineCompletionRequestResult = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !InlineCompletionRequestResult {
         const m = p.mark();
-        if (p.read(InlineCompletionList)) |v| return InlineCompletionRequestResult{ .inline_completion_list = v } else |_| p.reset(m);
-        return InlineCompletionRequestResult{ .inline_completion_item_array = try p.read([]const InlineCompletionItem) };
+        if (p.read(InlineCompletionList)) |v| return InlineCompletionRequestResult{ .inline_completion_list = v }
+        else |_| p.reset(m);
+        return InlineCompletionRequestResult{
+            .inline_completion_item_array = try p.read([]const InlineCompletionItem)
+        };
     }
 };
 
@@ -5614,7 +5741,8 @@ pub const CompletionRequestResult = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !CompletionRequestResult {
         const m = p.mark();
-        if (p.read([]const CompletionItem)) |v| return CompletionRequestResult{ .completion_item_array = v } else |_| p.reset(m);
+        if (p.read([]const CompletionItem)) |v| return CompletionRequestResult{ .completion_item_array = v }
+        else |_| p.reset(m);
         return CompletionRequestResult{ .completion_list = try p.read(CompletionList) };
     }
 };
@@ -5636,7 +5764,8 @@ pub const DocumentSymbolRequestResult = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !DocumentSymbolRequestResult {
         const m = p.mark();
-        if (p.read([]const SymbolInformation)) |v| return DocumentSymbolRequestResult{ .symbol_information_array = v } else |_| p.reset(m);
+        if (p.read([]const SymbolInformation)) |v| return DocumentSymbolRequestResult{ .symbol_information_array = v }
+        else |_| p.reset(m);
         return DocumentSymbolRequestResult{ .document_symbol_array = try p.read([]const DocumentSymbol) };
     }
 };
@@ -5658,7 +5787,8 @@ pub const WorkspaceSymbolRequestResult = union(enum) {
 
     pub fn json_parse(p: *json.Parser) !WorkspaceSymbolRequestResult {
         const m = p.mark();
-        if (p.read([]const SymbolInformation)) |v| return WorkspaceSymbolRequestResult{ .symbol_information_array = v } else |_| p.reset(m);
+        if (p.read([]const SymbolInformation)) |v| return WorkspaceSymbolRequestResult{ .symbol_information_array = v }
+        else |_| p.reset(m);
         return WorkspaceSymbolRequestResult{ .workspace_symbol_array = try p.read([]const WorkspaceSymbol) };
     }
 };

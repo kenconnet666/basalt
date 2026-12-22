@@ -53,7 +53,9 @@ pub fn os_set_name(name: []const u8) void {
 
 const PthreadAttr = struct { _opaque: [8]u64 }; // pthread_attr_t：56 字节、8 字节对齐（macOS 的 64 字节也放得下）
 // pthread_t 是 unsigned long（32 位的系统上 4 字节；macOS 上是指针）
-extern fn pthread_create(t: *usize, attr: ?*const PthreadAttr, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque) i32;
+extern fn pthread_create(
+    t: *usize, attr: ?*const PthreadAttr, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque
+) i32;
 extern fn pthread_join(t: usize, ret: ?*?*anyopaque) i32;
 extern fn pthread_detach(t: usize) i32;
 extern fn pthread_self() usize;

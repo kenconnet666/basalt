@@ -41,7 +41,13 @@ pub fn os_write_sync(f: File, data: []const u8) !usize {
 }
 
 pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
-    var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
+    var ov = Overlapped{
+        .internal = 0,
+        .internal_high = 0,
+        .offset = offset as u32,
+        .offset_high = (offset >> 32) as u32,
+        .event = null
+    };
     var got: u32 = 0;
     const n = #min(buf.len, 0x40000000) as u32;
     if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, &ov) == 0) {
@@ -52,7 +58,13 @@ pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
 }
 
 pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) !usize {
-    var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
+    var ov = Overlapped{
+        .internal = 0,
+        .internal_high = 0,
+        .offset = offset as u32,
+        .offset_high = (offset >> 32) as u32,
+        .event = null
+    };
     var put: u32 = 0;
     const n = #min(data.len, 0x40000000) as u32;
     if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, &ov) == 0) return win_write_error();
@@ -89,7 +101,11 @@ pub fn os_stat_path(path: []const u8) !Stat {
     var d: FileAttributeData = undefined;
     if (GetFileAttributesExW(w, 0, &d) == 0) return win_error();
     const ft = ((d.write_high as u64) << 32) | (d.write_low as u64); // 1601 年起的 100 纳秒
-    return Stat{ .size = ((d.size_high as u64) << 32) | (d.size_low as u64), .is_dir = d.attributes & 0x10 != 0, .modified_ns = ((ft as i64) - 116444736000000000) * 100 };
+    return Stat{
+        .size = ((d.size_high as u64) << 32) | (d.size_low as u64),
+        .is_dir = d.attributes & 0x10 != 0,
+        .modified_ns = ((ft as i64) - 116444736000000000) * 100
+    };
 }
 
 pub fn os_touch_path(path: []const u8) !void {
@@ -173,7 +189,10 @@ pub fn os_watch_begin(h: i64, buf: []u8, recursive: bool) !usize {
 }
 
 fn watch_submit(h: i64, buf: []u8, recursive: bool, ov: *Overlapped) !void {
-    const ok = ReadDirectoryChangesW(#ptr_from_int(*anyopaque, h as usize), buf.ptr, #min(buf.len, 0x10000) as u32, if (recursive) 1 else 0, watch_filter, null, ov, null);
+    const ok = ReadDirectoryChangesW(
+        #ptr_from_int(*anyopaque, h as usize), buf.ptr, #min(buf.len, 0x10000) as u32, if (recursive) 1 else 0,
+        watch_filter, null, ov, null
+    );
     if (ok == 0 and GetLastError() != 997) return win_error(); // ERROR_IO_PENDING
 }
 
@@ -320,7 +339,9 @@ extern fn UnlockFileEx(h: ?*anyopaque, reserved: u32, low: u32, high: u32, ov: *
 extern fn CreateEventW(attributes: ?*anyopaque, manual: i32, set: i32, name: ?*anyopaque) ?*anyopaque;
 extern fn CancelIoEx(h: ?*anyopaque, ov: ?*Overlapped) i32;
 extern fn GetOverlappedResult(h: ?*anyopaque, ov: *Overlapped, n: *u32, wait: i32) i32;
-extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?*anyopaque) ?*anyopaque;
+extern fn CreateFileW(
+    name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?*anyopaque
+) ?*anyopaque;
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn GetSystemTimeAsFileTime(out: *u64) void;
 extern fn SetFileTime(h: ?*anyopaque, created: ?*const u64, accessed: ?*const u64, written: ?*const u64) i32;
@@ -335,6 +356,10 @@ extern fn CreateDirectoryW(name: [*]const u16, sa: ?*anyopaque) i32;
 extern fn FindFirstFileW(pattern: [*]const u16, out: *FindData) ?*anyopaque;
 extern fn FindNextFileW(h: ?*anyopaque, out: *FindData) i32;
 extern fn FindClose(h: ?*anyopaque) i32;
-extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
+extern fn WideCharToMultiByte(
+    cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*i32
+) i32;
 extern fn Sleep(ms: u32) void;
-extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *Overlapped, routine: ?*anyopaque) i32;
+extern fn ReadDirectoryChangesW(
+    h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *Overlapped, routine: ?*anyopaque
+) i32;

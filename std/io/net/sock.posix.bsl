@@ -96,7 +96,8 @@ pub fn sock_error_code(e: i32) anyerror {
     if (e == posix.eaddrnotavail) return error.address_not_available;
     if (e == posix.enetunreach or e == posix.ehostunreach) return error.network_unreachable;
     if (e == posix.etimedout) return error.timed_out;
-    if (e == posix.emfile or e == posix.enfile or e == posix.enobufs or e == posix.enomem) return error.system_resources;
+    if (e == posix.emfile or e == posix.enfile or e == posix.enobufs or e == posix.enomem)
+        return error.system_resources;
     return error.net_failed;
 }
 
@@ -129,8 +130,26 @@ pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *RawL
 // struct addrinfo：
 // macOS（BSD）的 canonname 在 addr 前面（同 Windows），Linux 的在后面
 const PosixAddrInfo = if (posix.darwin) BsdAddrInfo else LinuxAddrInfo;
-const LinuxAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: u32, addr: ?*const [28]u8, canonname: ?[*]u8, next: ?*LinuxAddrInfo };
-const BsdAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: u32, canonname: ?[*]u8, addr: ?*const [28]u8, next: ?*BsdAddrInfo };
+const LinuxAddrInfo = struct {
+    flags: i32,
+    family: i32,
+    socktype: i32,
+    protocol: i32,
+    addrlen: u32,
+    addr: ?*const [28]u8,
+    canonname: ?[*]u8,
+    next: ?*LinuxAddrInfo
+};
+const BsdAddrInfo = struct {
+    flags: i32,
+    family: i32,
+    socktype: i32,
+    protocol: i32,
+    addrlen: u32,
+    canonname: ?[*]u8,
+    addr: ?*const [28]u8,
+    next: ?*BsdAddrInfo
+};
 
 // libc
 @link_name("socket") extern fn posix_socket(af: i32, kind: i32, proto: i32) i32;
@@ -139,10 +158,18 @@ const BsdAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i
 @link_name("connect") extern fn posix_connect(fd: i32, addr: *const anyopaque, len: u32) i32;
 @link_name("recv") extern fn posix_recv(fd: i32, buf: [*]u8, len: usize, flags: i32) isize;
 @link_name("send") extern fn posix_send(fd: i32, buf: [*]const u8, len: usize, flags: i32) isize;
-@link_name("setsockopt") extern fn posix_setsockopt(fd: i32, level: i32, name: i32, val: *const anyopaque, len: u32) i32;
+@link_name("setsockopt") extern fn posix_setsockopt(
+    fd: i32, level: i32, name: i32, val: *const anyopaque, len: u32
+) i32;
 @link_name("getsockname") extern fn posix_getsockname(fd: i32, addr: *[28]u8, len: *u32) i32;
-@link_name("sendto") extern fn posix_sendto(fd: i32, buf: [*]const u8, len: usize, flags: i32, to: *const [28]u8, tolen: u32) isize;
-@link_name("recvfrom") extern fn posix_recvfrom(fd: i32, buf: [*]u8, len: usize, flags: i32, from: *[28]u8, fromlen: *u32) isize;
-@link_name("getaddrinfo") extern fn posix_getaddrinfo(node: *const [256]u8, service: ?[*:0]const u8, hints: *const PosixAddrInfo, res: *?*PosixAddrInfo) i32;
+@link_name("sendto") extern fn posix_sendto(
+    fd: i32, buf: [*]const u8, len: usize, flags: i32, to: *const [28]u8, tolen: u32
+) isize;
+@link_name("recvfrom") extern fn posix_recvfrom(
+    fd: i32, buf: [*]u8, len: usize, flags: i32, from: *[28]u8, fromlen: *u32
+) isize;
+@link_name("getaddrinfo") extern fn posix_getaddrinfo(
+    node: *const [256]u8, service: ?[*:0]const u8, hints: *const PosixAddrInfo, res: *?*PosixAddrInfo
+) i32;
 @link_name("freeaddrinfo") extern fn posix_freeaddrinfo(res: ?*PosixAddrInfo) void;
 @link_name("close") extern fn posix_close(fd: i32) i32;

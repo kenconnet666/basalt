@@ -15,7 +15,15 @@ pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize
 fn svc(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
     return #asm("svc 0", .{
         .out = .{ "={r2}", isize },
-        .in = .{ .{ "{r1}", n }, .{ "{r2}", a }, .{ "{r3}", b }, .{ "{r4}", c }, .{ "{r5}", d }, .{ "{r6}", e }, .{ "{r7}", f } },
+        .in = .{
+            .{ "{r1}", n },
+            .{ "{r2}", a },
+            .{ "{r3}", b },
+            .{ "{r4}", c },
+            .{ "{r5}", d },
+            .{ "{r6}", e },
+            .{ "{r7}", f }
+        },
         .clobber = .{"memory"},
     });
 }
@@ -61,7 +69,16 @@ pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, a
         \\1:
         , .{
             .out = .{ "={r2}", isize },
-            .in = .{ .{ "{r1}", Sys.clone as usize }, .{ "{r2}", stack & ~(7 as usize) }, .{ "{r3}", flags }, .{ "{r4}", ptid }, .{ "{r5}", ctid }, .{ "{r6}", tls }, .{ "{r8}", arg }, .{ "{r9}", entry } },
+            .in = .{
+                .{ "{r1}", Sys.clone as usize },
+                .{ "{r2}", stack & ~(7 as usize) },
+                .{ "{r3}", flags },
+                .{ "{r4}", ptid },
+                .{ "{r5}", ctid },
+                .{ "{r6}", tls },
+                .{ "{r8}", arg },
+                .{ "{r9}", entry }
+            },
             .clobber = .{ "r14", "cc", "memory" },
         });
 }

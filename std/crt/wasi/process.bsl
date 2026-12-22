@@ -38,7 +38,19 @@ export fn sched_yield() i32 {
 }
 
 // struct tm（std 的 LocalTime：32 位上 44 字节，gmtoff 在 36）
-const Tm = struct { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32, gmtoff: isize, zone: [*:0]const u8 };
+const Tm = struct {
+    sec: i32,
+    min: i32,
+    hour: i32,
+    mday: i32,
+    mon: i32,
+    year: i32,
+    wday: i32,
+    yday: i32,
+    isdst: i32,
+    gmtoff: isize,
+    zone: [*:0]const u8
+};
 
 fn div_floor(a: i64, b: i64) i64 {
     const q = a / b;

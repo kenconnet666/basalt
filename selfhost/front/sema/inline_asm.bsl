@@ -38,7 +38,14 @@ pub fn inline_asm(site: *const Site) *hir.Expr {
         }
         for it in args[1].data.anon_init {
             const v = it.value;
-            if (b.x.c.w.opts.index != null and it.name.len != 0) code_index.index_builtin(b.x.c, b.at(it.name_span), fmt.alloc_print(b.al(), $".{it.name} (#asm: {asm_option_doc(it.name)})"), .field, .{}); // LSP：选项名着色、悬停
+            if (b.x.c.w.opts.index != null and it.name.len != 0)
+                code_index.index_builtin(
+                    b.x.c,
+                    b.at(it.name_span),
+                    fmt.alloc_print(b.al(), $".{it.name} (#asm: {asm_option_doc(it.name)})"),
+                    .field,
+                    .{}
+                ); // LSP：选项名着色、悬停
             if (it.name == "out") { // .{ "=r", u32 }
                 const pair = asm_pair(b, v, usage) ?? return error_expr(b, s);
                 if (!pair.c.starts_with("=")) {
@@ -48,7 +55,10 @@ pub fn inline_asm(site: *const Site) *hir.Expr {
                 out = resolve_type(b.ctx(), pair.v);
                 if (is_err(out)) return error_expr(b, s);
                 if (!asm_operand_ok(out)) {
-                    rep(b, "S002", pair.v.span, $"an '#asm' operand is an integer, a float, a pointer or a vector, found {tname(b, out)}");
+                    rep(
+                        b, "S002", pair.v.span,
+                        $"an '#asm' operand is an integer, a float, a pointer or a vector, found {tname(b, out)}"
+                    );
                     return error_expr(b, s);
                 }
                 cons.insert(b.al(), 0, pair.c);
@@ -68,7 +78,10 @@ pub fn inline_asm(site: *const Site) *hir.Expr {
                     if (!callee and b.func != null and b.func.!.naked) {
                         const k = ct_known(a);
                         if (k.data != .int and k.data != .float and k.data != .bool_) {
-                            rep(b, "S025", pair.v.span, $"a '@naked' function's '#asm' inputs are functions or constants: its parameters are still in the registers the calling convention put them in");
+                            rep(
+                                b, "S025", pair.v.span,
+                                $"a '@naked' function's '#asm' inputs are functions or constants: its parameters are still in the registers the calling convention put them in"
+                            );
                             return error_expr(b, s);
                         }
                     }
@@ -77,7 +90,10 @@ pub fn inline_asm(site: *const Site) *hir.Expr {
                         return error_expr(b, s);
                     }
                     if (!asm_operand_ok(a.ty)) {
-                        rep(b, "S002", pair.v.span, $"an '#asm' operand is an integer, a float, a pointer or a vector, found {tname(b, a.ty)}");
+                        rep(
+                            b, "S002", pair.v.span,
+                            $"an '#asm' operand is an integer, a float, a pointer or a vector, found {tname(b, a.ty)}"
+                        );
                         return error_expr(b, s);
                     }
                     cons.push(b.al(), pair.c);
@@ -91,7 +107,11 @@ pub fn inline_asm(site: *const Site) *hir.Expr {
                 for x in v.data.anon_init {
                     const c = ct_known(expr(b, x.value, tt.slice(tt.u8_t(), true)));
                     if (c.data != .str) {
-                        if (!is_err(c.ty)) rep(b, "S019", x.value.span, $"a clobber is a string known at compile time: \"memory\", \"cc\", \"r0\"");
+                        if (!is_err(c.ty))
+                            rep(
+                                b, "S019", x.value.span,
+                                $"a clobber is a string known at compile time: \"memory\", \"cc\", \"r0\""
+                            );
                         return error_expr(b, s);
                     }
                     clobbers.push(b.al(), fmt.alloc_print(b.al(), $"~{{{c.data.str}}}"));
@@ -117,7 +137,12 @@ pub fn inline_asm(site: *const Site) *hir.Expr {
     const template = asm_template(b, t.data.str, operands, args[0].span) ?? return error_expr(b, s);
     for c in clobbers.items { cons.push(b.al(), c); }
     const constraints = cons.items.join(b.al(), ",");
-    return mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()), .side_effects = !no_effects } });
+    return mk(b, out, s, .{ .asm = .{
+        .template,
+        .constraints,
+        .args = ins.to_owned_slice(b.al()),
+        .side_effects = !no_effects
+    } });
 }
 
 // #asm 的选项（悬停的说明）
@@ -140,7 +165,11 @@ fn asm_pair(b: *Body, n: *ast.Node, usage: []const u8) ?AsmPair {
     const its = n.data.anon_init;
     const c = ct_known(expr(b, its[0].value, b.tt().slice(b.tt().u8_t(), true)));
     if (c.data != .str) {
-        if (!is_err(c.ty)) rep(b, "S019", its[0].value.span, $"an '#asm' constraint is a string known at compile time: \"r\", \"=r\", \"{{r0}}\"");
+        if (!is_err(c.ty))
+            rep(
+                b, "S019", its[0].value.span,
+                $"an '#asm' constraint is a string known at compile time: \"r\", \"=r\", \"{{r0}}\""
+            );
         return null;
     }
     return .{ .c = c.data.str, .c_span = its[0].value.span, .v = its[1].value };
@@ -180,7 +209,10 @@ fn asm_template(b: *Body, src: []const u8, operands: usize, span: ast.Span) ?[]c
                 return null;
             };
             if (k >= operands) {
-                rep(b, "S010", span, $"'#asm': the template uses operand {k}, there are {operands} (outputs first, then inputs)");
+                rep(
+                    b, "S010", span,
+                    $"'#asm': the template uses operand {k}, there are {operands} (outputs first, then inputs)"
+                );
                 return null;
             }
             if (colon != null) {

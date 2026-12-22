@@ -6,4 +6,7 @@ std.jsonrpc：JSON-RPC 2.0（docs/std.md 第 6 节，第十三批）。只依赖
 *//
 
 pub import .framing;
-pub import .endpoint.{Endpoint, Handler, Message, Request, Reply, RemoteError, parse_error, invalid_request, method_not_found, invalid_params, internal_error, request_cancelled};
+pub import .endpoint.{
+    Endpoint, Handler, Message, Request, Reply, RemoteError, parse_error, invalid_request, method_not_found,
+    invalid_params, internal_error, request_cancelled
+};

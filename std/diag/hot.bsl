@@ -85,14 +85,18 @@ const Patcher = struct {
                 };
                 _ = self.base(name);
                 for e in self.entries.items {
-                    if (e.name == name and !patchable(e.addr)) err = fmt.alloc_print(al, $"'{name}' has no room for a patch at its entry (built without --hot?)");
+                    if (e.name == name and !patchable(e.addr))
+                        err = fmt.alloc_print(
+                            al, $"'{name}' has no room for a patch at its entry (built without --hot?)"
+                        );
                 }
                 fns.push(.{ .name, .addr = f });
             } else if (line.starts_with("revert ")) {
                 reverts.push(line[7..]);
             } else if (line.starts_with("reload ")) {
                 const name = line[7..];
-                const f = (if (lib) |*l| symbol(l, al, exported(al, name)) else null) ?? symbol(&self.program, al, name);
+                const f = (if (lib) |*l| symbol(l, al, exported(al, name))
+                    else null) ?? symbol(&self.program, al, name);
                 if (f) |p| reload = p as *fn () void;
             }
         }

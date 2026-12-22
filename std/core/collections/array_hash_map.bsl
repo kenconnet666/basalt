@@ -34,7 +34,8 @@ pub const ArrayHashMap(K: type, V: type) = struct {
 
     // 键对应的值（拷一份；有 deinit 的值不给拷，用 get_ptr）；没有是 null
     pub fn get(self: *const Self, k: K) ?V {
-        if (comptime #has_method(V, "deinit")) #compile_error($"ArrayHashMap.get gives a copy, and {#type_name(V)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
+        if (comptime #has_method(V, "deinit"))
+            #compile_error($"ArrayHashMap.get gives a copy, and {#type_name(V)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
         const i = self.index.get(k) ?? return null;
         return self.entries.items[i].value;
     }

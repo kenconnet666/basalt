@@ -87,7 +87,10 @@ test "text.LineIndex：偏移和行列互换" {
     try #expect(ix.count() == 4 and ix.starts[1] == 4);
     try #expect(ix.line_of(0) == 1 and ix.line_of(3) == 1 and ix.line_of(4) == 2 and ix.line_of(1000) == 4);
     try #expect(ix.col_of(10) == 3); // “中文”两个码点之后
-    try #expect(ix.line_text(1) == "ab" and ix.line_text(2) == "中文x" and ix.line_text(3) == "" and ix.line_text(4) == "end");
+    try #expect(ix.line_text(1) == "ab"
+        and ix.line_text(2) == "中文x"
+        and ix.line_text(3) == ""
+        and ix.line_text(4) == "end");
     try #expect(ix.line_text(0) == "" and ix.line_text(5) == "");
     try #expect(ix.line_start(3) == 12 and ix.line_start(9) == src.len);
     const one = LineIndex.init(a, "");

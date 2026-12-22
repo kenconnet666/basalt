@@ -220,8 +220,21 @@ const Parser = struct {
                 char_seen = true;
             } else if (w == "double") {
                 double_seen = true;
-            } else if (have == null and (w == "void" or w == "_Bool" or w == "bool" or w == "float" or w == "_Float16" or w == "__bf16" or w == "__float128" or w == "_Float128")) {
-                have = self.new_ty(if (w == "void") .nothing else if (w == "_Bool" or w == "bool") .boolean else .{ .float = if (w == "float") "f32" else if (w == "_Float16") "f16" else if (w == "__bf16") "bf16" else "f128" });
+            } else if (have == null
+                    and (w == "void"
+                        or w == "_Bool"
+                        or w == "bool"
+                        or w == "float"
+                        or w == "_Float16"
+                        or w == "__bf16"
+                        or w == "__float128"
+                        or w == "_Float128")) {
+                have = self.new_ty(if (w == "void") .nothing
+                    else if (w == "_Bool" or w == "bool") .boolean
+                    else .{ .float = if (w == "float") "f32"
+                        else if (w == "_Float16") "f16"
+                        else if (w == "__bf16") "bf16"
+                        else "f128" });
             } else if (have == null and (w == "struct" or w == "union")) {
                 self.at += 1;
                 have = self.new_ty(.{ .record = try self.record_spec(w == "union", start) });
@@ -230,11 +243,39 @@ const Parser = struct {
                 self.at += 1;
                 have = self.new_ty(.{ .enumeration = try self.enum_spec(start, file) });
                 continue;
-            } else if (have == null and !int_seen and !char_seen and !double_seen and signed == null and longs == 0 and !short and self.typedefs.contains(w)) {
+            } else if (have == null
+                    and !int_seen
+                    and !char_seen
+                    and !double_seen
+                    and signed == null
+                    and longs == 0
+                    and !short
+                    and self.typedefs.contains(w)) {
                 have = self.new_ty(.{ .named = self.typedefs.get(w).! });
-            } else if (have == null and !int_seen and !char_seen and !double_seen and signed == null and longs == 0 and !short and known_type(w) != null) {
+            } else if (have == null
+                    and !int_seen
+                    and !char_seen
+                    and !double_seen
+                    and signed == null
+                    and longs == 0
+                    and !short
+                    and known_type(w) != null) {
                 have = self.new_ty(.{ .known = .{ .name = w, .int = known_type(w).! } });
-            } else if (w.starts_with("__") or w == "_Thread_local" or w == "thread_local" or w == "_Alignas" or w == "alignas" or w == "_Atomic" or w == "_Noreturn" or w == "noreturn" or w == "typeof" or w == "_BitInt" or w == "auto" or w == "register" or w == "constexpr" or w == "_Complex" or w == "wchar_t") {
+            } else if (w.starts_with("__")
+                    or w == "_Thread_local"
+                    or w == "thread_local"
+                    or w == "_Alignas"
+                    or w == "alignas"
+                    or w == "_Atomic"
+                    or w == "_Noreturn"
+                    or w == "noreturn"
+                    or w == "typeof"
+                    or w == "_BitInt"
+                    or w == "auto"
+                    or w == "register"
+                    or w == "constexpr"
+                    or w == "_Complex"
+                    or w == "wchar_t") {
                 return error.unsupported; // __attribute__、__declspec、线程局部、对齐……：照旧 libclang
             } else break;
             self.at += 1;
@@ -252,7 +293,10 @@ const Parser = struct {
             return q;
         }
         if (!(int_seen or short or longs != 0 or signed != null)) return error.unsupported; // 隐式 int、认不了的名字
-        const bits: u16 = if (short) 16 else if (longs >= 2) 64 else if (longs == 1) (if (self.windows) 32 else 64) else 32;
+        const bits: u16 = if (short) 16
+            else if (longs >= 2) 64
+            else if (longs == 1) (if (self.windows) 32 else 64)
+            else 32;
         q.ty = self.new_ty(.{ .int = .{ .bits, .signed = signed ?? true } });
         return q;
     }
@@ -350,7 +394,9 @@ const Parser = struct {
         while (self.eat("*")) {
             var p = Qual{ .ty = self.new_ty(.{ .pointer = t }) };
             while (true) {
-                if (self.eat("const")) p.is_const = true else if (self.eat("volatile")) p.is_volatile = true else if (self.eat("restrict") or self.eat("__restrict") or self.eat("__restrict__")) {} else break;
+                if (self.eat("const")) p.is_const = true
+                else if (self.eat("volatile")) p.is_volatile = true
+                else if (self.eat("restrict") or self.eat("__restrict") or self.eat("__restrict__")) {} else break;
             }
             t = p;
         }
@@ -389,7 +435,8 @@ const Parser = struct {
             const f = mem.create(self.al(), Func);
             var ps = self.arena.list(Param);
             var variadic = false;
-            if (self.peek() == "void" and self.at + 1 < self.toks.len and self.toks[self.at + 1].text == ")") self.at += 1;
+            if (self.peek() == "void" and self.at + 1 < self.toks.len and self.toks[self.at + 1].text == ")")
+                self.at += 1;
             self.nesting += 1;
             defer self.nesting -= 1;
             while (!self.eat(")")) {
@@ -451,7 +498,10 @@ fn max_of(cs: []const EnumConst) i64 {
 }
 
 fn is_keyword(w: []const u8) bool {
-    for k in ([_][]const u8{ "const", "volatile", "restrict", "int", "char", "long", "short", "unsigned", "signed", "void", "struct", "union", "enum" }) {
+    for k in ([_][]const u8{
+        "const", "volatile", "restrict", "int", "char", "long", "short", "unsigned", "signed", "void", "struct",
+        "union", "enum"
+    }) {
         if (w == k) return true;
     }
     return false;
@@ -461,7 +511,8 @@ fn is_keyword(w: []const u8) bool {
 fn known_type(n: []const u8) ?Int {
     if (cimport.known_typedef(n)) |b| {
         const signed = b[0] == 'i';
-        const bits: u16 = if (b == "usize" or b == "isize") 64 else (if (b[1..] == "8") 8 else if (b[1..] == "16") 16 else if (b[1..] == "32") 32 else 64);
+        const bits: u16 = if (b == "usize" or b == "isize") 64
+            else (if (b[1..] == "8") 8 else if (b[1..] == "16") 16 else if (b[1..] == "32") 32 else 64);
         return .{ .bits, .signed };
     }
     return null;
@@ -567,7 +618,8 @@ const Eval = struct {
                 return .{ .kind = .str, .s = cimport.c_string(self.p.al(), s) ?? return error.unsupported };
             },
             .ident => {
-                if (tok.text == "true" or tok.text == "false") return .{ .kind = .boolean, .v = if (tok.text == "true") 1 else 0 };
+                if (tok.text == "true" or tok.text == "false")
+                    return .{ .kind = .boolean, .v = if (tok.text == "true") 1 else 0 };
                 if (self.p.enum_values.get(tok.text)) |v| return .{ .kind = .int, .v = v }; // 枚举常量的类型 clang 给 int（C23 以前）
                 return error.unsupported; // 函数名、变量、sizeof……：照旧 libclang
             },
@@ -591,11 +643,23 @@ const Eval = struct {
             const w = self.toks[i].text;
             if (self.toks[i].kind != .ident) return null;
             any = true;
-            if (w == "unsigned") signed = false else if (w == "signed") signed = true else if (w == "long") longs += 1 else if (w == "short") short = true else if (w == "char") chr = true else if (w == "int" or w == "const") {} else if (w == "float") to = .{ .kind = .float, .fname = "f32" } else if (w == "double") to = .{ .kind = .float, .fname = "f64" } else if (known_type(w)) |k| to = .{ .kind = .int, .int = k } else return null;
+            if (w == "unsigned") signed = false
+            else if (w == "signed") signed = true
+            else if (w == "long") longs += 1
+            else if (w == "short") short = true
+            else if (w == "char") chr = true
+            else if (w == "int" or w == "const") {} else if (w == "float") to = .{ .kind = .float, .fname = "f32" }
+            else if (w == "double") to = .{ .kind = .float, .fname = "f64" }
+            else if (known_type(w)) |k| to = .{ .kind = .int, .int = k }
+            else return null;
         }
         if (!any or i >= self.toks.len) return null;
         if (to == null) {
-            const bits: u16 = if (chr) 8 else if (short) 16 else if (longs >= 2) 64 else if (longs == 1) (if (self.p.windows) 32 else 64) else 32;
+            const bits: u16 = if (chr) 8
+                else if (short) 16
+                else if (longs >= 2) 64
+                else if (longs == 1) (if (self.p.windows) 32 else 64)
+                else 32;
             to = .{ .kind = .int, .int = .{ .bits, .signed = signed ?? true } };
         }
         return .{ .to = to.!, .end = i + 1 };
@@ -663,11 +727,24 @@ fn binop(op: []const u8, l0: Val, r0: Val) !Val {
     if (l.kind == .float or r.kind == .float) {
         const lf = if (l.kind == .float) l.f else int_float(l.v);
         const rf = if (r.kind == .float) r.f else int_float(r.v);
-        const name = if (l.kind == .float and r.kind == .float) (if (l.fname == "f64" or r.fname == "f64") "f64" else l.fname) else if (l.kind == .float) l.fname else r.fname;
+        const name = if (l.kind == .float and r.kind == .float) (if (l.fname == "f64" or r.fname == "f64") "f64"
+            else l.fname)
+            else if (l.kind == .float) l.fname
+            else r.fname;
         if (name != "f32" and name != "f64") return error.unsupported;
         var res: f64 = 0;
-        if (op == "+") res = lf + rf else if (op == "-") res = lf - rf else if (op == "*") res = lf * rf else if (op == "/") res = lf / rf else {
-            const c = if (op == "<") lf < rf else if (op == ">") lf > rf else if (op == "<=") lf <= rf else if (op == ">=") lf >= rf else if (op == "==") lf == rf else if (op == "!=") lf != rf else return error.invalid;
+        if (op == "+") res = lf + rf
+        else if (op == "-") res = lf - rf
+        else if (op == "*") res = lf * rf
+        else if (op == "/") res = lf / rf
+        else {
+            const c = if (op == "<") lf < rf
+                else if (op == ">") lf > rf
+                else if (op == "<=") lf <= rf
+                else if (op == ">=") lf >= rf
+                else if (op == "==") lf == rf
+                else if (op == "!=") lf != rf
+                else return error.invalid;
             return .{ .kind = .int, .v = if (c) 1 else 0 };
         }
         if (name == "f32") res = (res as f32) as f64;
@@ -683,11 +760,22 @@ fn binop(op: []const u8, l0: Val, r0: Val) !Val {
     const a = wrap(l.v, t);
     const b = wrap(r.v, t);
     if (op == "==" or op == "!=" or op == "<" or op == ">" or op == "<=" or op == ">=") {
-        const c = if (op == "==") a == b else if (op == "!=") a != b else if (op == "<") a < b else if (op == ">") a > b else if (op == "<=") a <= b else a >= b;
+        const c = if (op == "==") a == b
+            else if (op == "!=") a != b
+            else if (op == "<") a < b
+            else if (op == ">") a > b
+            else if (op == "<=") a <= b
+            else a >= b;
         return .{ .kind = .int, .v = if (c) 1 else 0 };
     }
     var v: i128 = 0;
-    if (op == "+") v = a + b else if (op == "-") v = a - b else if (op == "*") v = a * b else if (op == "&") v = a & b else if (op == "|") v = a | b else if (op == "^") v = a ^ b else {
+    if (op == "+") v = a + b
+    else if (op == "-") v = a - b
+    else if (op == "*") v = a * b
+    else if (op == "&") v = a & b
+    else if (op == "|") v = a | b
+    else if (op == "^") v = a ^ b
+    else {
         if (b == 0) return error.unsupported;
         v = if (op == "/") a / b else if (op == "%") a % b else return error.invalid;
     }
@@ -698,13 +786,22 @@ fn binop(op: []const u8, l0: Val, r0: Val) !Val {
 fn number(text: []const u8, windows: bool) !Val {
     if (cpp.parse_int(text)) |n| {
         const long_bits: u16 = if (windows) 32 else 64;
-        var cands = [_]Int{ .{ .bits = 32, .signed = true }, .{ .bits = 32, .signed = false }, .{ .bits = long_bits, .signed = true }, .{ .bits = long_bits, .signed = false }, .{ .bits = 64, .signed = true }, .{ .bits = 64, .signed = false } };
+        var cands = [_]Int{
+            .{ .bits = 32, .signed = true },
+            .{ .bits = 32, .signed = false },
+            .{ .bits = long_bits, .signed = true },
+            .{ .bits = long_bits, .signed = false },
+            .{ .bits = 64, .signed = true },
+            .{ .bits = 64, .signed = false }
+        };
         const min_rank: usize = n.longs * 2;
         for c, k in cands, [0..) {
             if (k < min_rank) continue;
             if (n.unsigned and c.signed) continue;
             if (!n.unsigned and n.decimal and !c.signed) continue; // 十进制不带 u 的只取有符号的
-            const max: u64 = if (c.signed) ((1 as u64) << ((c.bits - 1) as u6)) - 1 else if (c.bits == 64) 0xffffffffffffffff else ((1 as u64) << (c.bits as u6)) - 1;
+            const max: u64 = if (c.signed) ((1 as u64) << ((c.bits - 1) as u6)) - 1
+                else if (c.bits == 64) 0xffffffffffffffff
+                else ((1 as u64) << (c.bits as u6)) - 1;
             if (n.value <= max) return .{ .kind = .int, .v = n.value as i128, .int = c };
         }
         return error.unsupported;
@@ -796,10 +893,13 @@ const Tr = struct {
             .float => |f| return f,
             .int => |i| return fmt.alloc_print(a, $"{if (i.signed) "i" else "u"}{i.bits}"),
             .pointer => |pe| {
-                const cq = if (pe.is_const) (if (pe.is_volatile) "const volatile " else "const ") else if (pe.is_volatile) "volatile " else "";
+                const cq = if (pe.is_const) (if (pe.is_volatile) "const volatile " else "const ")
+                    else if (pe.is_volatile) "volatile "
+                    else "";
                 const pc = canonical(pe.ty);
                 if (pc.* == .nothing) return fmt.alloc_print(a, $"?*{cq}anyopaque");
-                if (pc.* == .byte) return fmt.alloc_print(a, $"{if (pc.byte == .plain and cq.len != 0) "?[*:0]" else "?[*]"}{cq}u8");
+                if (pc.* == .byte)
+                    return fmt.alloc_print(a, $"{if (pc.byte == .plain and cq.len != 0) "?[*:0]" else "?[*]"}{cq}u8");
                 if (pc.* == .func) return self.fn_ptr(pc.func, why);
                 const e = (try self.ty(pe, why)) ?? return null;
                 return fmt.alloc_print(a, $"?*{cq}{e}");
@@ -933,7 +1033,8 @@ const Tr = struct {
                 self.skip(c.name, fmt.alloc_print(a, $"the name '{n}' is taken"));
                 continue;
             }
-            const v = if (e.int.signed) fmt.alloc_print(a, $"{c.value}") else fmt.alloc_print(a, $"{#bit_cast(u64, c.value) & 0xffffffff}");
+            const v = if (e.int.signed) fmt.alloc_print(a, $"{c.value}")
+                else fmt.alloc_print(a, $"{#bit_cast(u64, c.value) & 0xffffffff}");
             self.emit(fmt.alloc_print(a, $"pub const {n}: {name} = {v};"));
         }
         return name;
@@ -1054,12 +1155,24 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
     const windows = s.triple.index_of("windows") != null or s.triple.index_of("mingw") != null;
     var p = Parser{
         .arena, .pre, .toks = pre.out.items(), .windows,
-        .long_double = if (s.triple.starts_with("x86_64")) "f80" else if (windows or s.triple.index_of("apple") != null) "f64" else "f128", // Apple、Windows 的 ARM64 上同 double
-        .tags = arena.map([]const u8, *Rec), .enum_tags = arena.map([]const u8, *Enm), .typedefs = arena.map([]const u8, *Typedef),
+        .long_double = if (s.triple.starts_with("x86_64")) "f80"
+            else if (windows or s.triple.index_of("apple") != null) "f64"
+            else "f128", // Apple、Windows 的 ARM64 上同 double
+        .tags = arena.map([]const u8, *Rec), .enum_tags = arena.map([]const u8, *Enm),
+        .typedefs = arena.map([]const u8, *Typedef),
         .enum_values = arena.map([]const u8, i64), .items = arena.list(Item), .item_pos = arena.list(usize),
     };
     try p.top_level();
-    var tr = Tr{ .a, .p = &p, .s, .module = pre.module.items(), .out = arena.list(u8), .used = arena.map([]const u8, bool), .seen = arena.map([]const u8, bool), .skipped = arena.list([]const u8) };
+    var tr = Tr{
+        .a,
+        .p = &p,
+        .s,
+        .module = pre.module.items(),
+        .out = arena.list(u8),
+        .used = arena.map([]const u8, bool),
+        .seen = arena.map([]const u8, bool),
+        .skipped = arena.list([]const u8)
+    };
     tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ")}"));
     // 第一趟：声明和宏定义按先后（函数式的宏在这里跳过），记下模块里的对象式宏
     var consts = arena.list([]const u8);
@@ -1077,7 +1190,8 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
         switch (it) {
             // 结构体：有名字的（typedef 起的名字 libclang 也当成它的名字）在这里翻；枚举都在这里翻
             .record => |r| {
-                if ((r.tag.len != 0 or r.typedef_name.len != 0) and tr.in_module(item_file(&p, pos))) _ = try tr.record(r);
+                if ((r.tag.len != 0 or r.typedef_name.len != 0) and tr.in_module(item_file(&p, pos)))
+                    _ = try tr.record(r);
             },
             .enumeration => |e| if (tr.in_module(e.file)) {
                 _ = tr.enum_decl(e, "");
@@ -1146,9 +1260,20 @@ test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字�
         if (k.x86_only and platform.host.arch != .x86_64) continue;
         const flags = [_][]const u8{fmt.alloc_print(a, $"-I{root}{k.dir}")};
         const headers = [_][]const u8{k.header};
-        const want = cimport.import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple, .headers = &headers, .flags = &flags, .strip_prefix = k.strip });
+        const want = cimport.import_module(a, &cl.api, .{
+            .clang_exe = tc.clang,
+            .triple,
+            .headers = &headers,
+            .flags = &flags,
+            .strip_prefix = k.strip
+        });
         try #expect(want.failure == null);
-        const got = import_module(&arena, .{ .triple, .headers = &headers, .flags = &flags, .strip_prefix = k.strip }) catch |e| {
+        const got = import_module(&arena, .{
+            .triple,
+            .headers = &headers,
+            .flags = &flags,
+            .strip_prefix = k.strip
+        }) catch |e| {
             io.eprintln($"{k.header}: {e}");
             bad += 1;
             continue;
@@ -1161,7 +1286,8 @@ test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字�
     try #expect(bad == 0);
     const fb = [_][]const u8{fmt.alloc_print(a, $"-I{root}tests/cimport")};
     const fh = [_][]const u8{"fallback.h"};
-    if (import_module(&arena, .{ .triple, .headers = &fh, .flags = &fb })) |_| return error.expected_fallback else |e| try #expect(e == error.unsupported);
+    if (import_module(&arena, .{ .triple, .headers = &fh, .flags = &fb })) |_| return error.expected_fallback
+    else |e| try #expect(e == error.unsupported);
 }
 
 import std.io;

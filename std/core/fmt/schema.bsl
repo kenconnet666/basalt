@@ -295,7 +295,8 @@ fn Merged(F: type, G: type) type {
         fs[i] = .{ .name = f.name, .type = f.type };
         for g in #fields(G) {
             if (g.name == f.name) {
-                if (OutOf(g.type) != OutOf(f.type)) #compile_error("schema.with: the new schema describes a different type than the field");
+                if (OutOf(g.type) != OutOf(f.type))
+                    #compile_error("schema.with: the new schema describes a different type than the field");
                 fs[i] = .{ .name = f.name, .type = g.type };
             }
         }

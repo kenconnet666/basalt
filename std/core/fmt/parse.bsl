@@ -38,7 +38,10 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) !T {
             continue;
         }
         prev_sep = false;
-        const d: u8 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'z') c - 'a' + 10 else if (c >= 'A' and c <= 'Z') c - 'A' + 10 else 36;
+        const d: u8 = if (c >= '0' and c <= '9') c - '0'
+            else if (c >= 'a' and c <= 'z') c - 'a' + 10
+            else if (c >= 'A' and c <= 'Z') c - 'A' + 10
+            else 36;
         if (d >= base or (negative and unsigned and d != 0)) return error.invalid_number;
         // 负数往下累加：最小值（-128）也装得下
         v = #checked_mul(v, base as T) ?? return error.overflow;
@@ -99,7 +102,10 @@ fn float_bits(T: type, bits: u64) T {
 }
 
 const one: u64 = 1;
-const pow10_f64 = [23]f64{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
+const pow10_f64 = [23]f64{
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20,
+    1e21, 1e22
+};
 const pow10_f32 = [11]f32{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10 };
 
 // inf、infinity、nan（前面可以有正负号，不分大小写，同 Rust；PostgreSQL 写出来是 Infinity、NaN）
@@ -196,8 +202,24 @@ const Format = struct {
     max_round_even: i64,
 };
 
-const f64_format = Format{ .mantissa_bits = 52, .min_exp = -1023, .inf_power = 0x7ff, .smallest_pow10 = -342, .largest_pow10 = 308, .min_round_even = -4, .max_round_even = 23 };
-const f32_format = Format{ .mantissa_bits = 23, .min_exp = -127, .inf_power = 0xff, .smallest_pow10 = -64, .largest_pow10 = 38, .min_round_even = -17, .max_round_even = 10 };
+const f64_format = Format{
+    .mantissa_bits = 52,
+    .min_exp = -1023,
+    .inf_power = 0x7ff,
+    .smallest_pow10 = -342,
+    .largest_pow10 = 308,
+    .min_round_even = -4,
+    .max_round_even = 23
+};
+const f32_format = Format{
+    .mantissa_bits = 23,
+    .min_exp = -127,
+    .inf_power = 0xff,
+    .smallest_pow10 = -64,
+    .largest_pow10 = 38,
+    .min_round_even = -17,
+    .max_round_even = 10
+};
 
 // 按位宽取参数：位宽是编译期的，参数在第一遍优化时就折成常量（按值传结构体的话 IPSCCP 看不出它是常量）
 fn format(comptime bits: u32) Format {
@@ -503,8 +525,13 @@ const pow5_128 = [651]u128{
 // ---------------------------------------------------------------- 测试
 
 test "指数：正负号、数字之间的 _、没有数字和别的字符不认、大的封顶" {
-    try #expect(parse_exponent("12", false).! == 12 and parse_exponent("-3", false).! == -3 and parse_exponent("+7", false).! == 7);
+    try #expect(parse_exponent("12", false).! == 12
+        and parse_exponent("-3", false).! == -3
+        and parse_exponent("+7", false).! == 7);
     try #expect(parse_exponent("1_0", true).! == 10 and parse_exponent("1_0", false) == null);
-    try #expect(parse_exponent("", false) == null and parse_exponent("-", false) == null and parse_exponent("_1", true) == null and parse_exponent("1x", false) == null);
+    try #expect(parse_exponent("", false) == null
+        and parse_exponent("-", false) == null
+        and parse_exponent("_1", true) == null
+        and parse_exponent("1x", false) == null);
     try #expect(parse_exponent("99999999999999999999", false).! >= 0x10000000);
 }

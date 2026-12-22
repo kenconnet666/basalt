@@ -172,13 +172,18 @@ fn walk_context(ctx: *Context, pcs: []usize) u32 {
 }
 
 extern fn SetUnhandledExceptionFilter(filter: *fn (*ExceptionPointers) i32) ?*anyopaque;
-extern fn CreateThread(attrs: ?*anyopaque, stack: usize, start: *fn (*Crash) u32, arg: *Crash, flags: u32, id: ?*u32) ?*anyopaque;
+extern fn CreateThread(
+    attrs: ?*anyopaque, stack: usize, start: *fn (*Crash) u32, arg: *Crash, flags: u32, id: ?*u32
+) ?*anyopaque;
 extern fn WaitForSingleObject(handle: *anyopaque, ms: u32) u32;
 extern fn TerminateProcess(process: *anyopaque, code: u32) i32;
 extern fn GetCurrentProcess() *anyopaque;
 extern fn RtlCaptureContext(ctx: *Context) void;
 extern fn RtlLookupFunctionEntry(pc: u64, base: *u64, history: ?*anyopaque) ?*anyopaque;
-extern fn RtlVirtualUnwind(kind: u32, base: u64, pc: u64, entry: *anyopaque, ctx: *Context, data: *?*anyopaque, frame: *u64, pointers: ?*anyopaque) ?*anyopaque;
+extern fn RtlVirtualUnwind(
+    kind: u32, base: u64, pc: u64, entry: *anyopaque, ctx: *Context, data: *?*anyopaque, frame: *u64,
+    pointers: ?*anyopaque
+) ?*anyopaque;
 
 // ---------------------------------------------------------------- POSIX
 
@@ -194,13 +199,18 @@ const signals = [_]i32{ sig_segv, sig_bus, sig_ill, sig_fpe };
 const bus_adraln: i32 = 1;
 
 // SA_SIGINFO | SA_ONSTACK | SA_NODEFER（报的时候又出事要能再进来，见 on_signal）
-const action_flags: u32 = if (darwin) 0x40 | 0x1 | 0x10 else if (mips) 0x8 | 0x08000000 | 0x40000000 else 0x4 | 0x08000000 | 0x40000000;
+const action_flags: u32 = if (darwin) 0x40 | 0x1 | 0x10
+    else if (mips) 0x8 | 0x08000000 | 0x40000000
+    else 0x4 | 0x08000000 | 0x40000000;
 
 const Handler = *fn (i32, *anyopaque, *anyopaque) void;
 
 // struct sigaction：处理函数、标志的位置按 C 库；掩码留空（全 0），整块比哪个 C 库的都大
 const handler_offset: usize = if (builtin.libc == "bionic" or (mips and builtin.libc == "glibc")) word else 0;
-const flags_offset: usize = if (darwin) 12 else if (builtin.libc == "bionic" or (mips and builtin.libc == "glibc")) 0 else if (builtin.arch == "s390x" and builtin.libc == "glibc") 12 else word + 128;
+const flags_offset: usize = if (darwin) 12
+    else if (builtin.libc == "bionic" or (mips and builtin.libc == "glibc")) 0
+    else if (builtin.arch == "s390x" and builtin.libc == "glibc") 12
+    else word + 128;
 const Action = struct {
     words: [48]usize = #zero([48]usize),
 
@@ -223,7 +233,15 @@ const addr_offset: usize = if (darwin) 24 else if (word == 8) 16 else 12;
 //   cfi：按 .eh_frame 从出事时的 pc、sp、fp、ra 起算（MIPS 不链 C 库时：std.crt 的展开器跨不过内核的信号蹦床，crt 给 bs_eh_backtrace）
 //   none：不按帧指针走（MIPS 链 glibc 时：libgcc 的展开器自己跨过信号帧）
 const Walk = enum { above, below, backchain, cfi, none };
-const Regs = struct { sp: isize, pc: isize = -1, fp: isize = -1, lr: isize = -1, walk: Walk = .none, ra_slot: usize = 2, align: usize = 16 };
+const Regs = struct {
+    sp: isize,
+    pc: isize = -1,
+    fp: isize = -1,
+    lr: isize = -1,
+    walk: Walk = .none,
+    ra_slot: usize = 2,
+    align: usize = 16
+};
 // Linux：uc_flags、uc_link、uc_stack 以后，x86_64 这类直接是 mcontext；AArch64 这类先有 128 字节的掩码区，mcontext 再按 16 对齐
 const regs: Regs = if (darwin and builtin.arch == "aarch64") .{ .sp = 264, .pc = 272, .fp = 248, .walk = .above } // 经 uc_mcontext 指针
 else if (darwin) .{ .sp = 72, .pc = 144, .fp = 64, .walk = .above } // 经 uc_mcontext 指针（__es 16 字节，再是 __ss）
@@ -231,12 +249,38 @@ else if (builtin.arch == "x86_64") .{ .sp = 40 + 15 * 8, .pc = 40 + 16 * 8, .fp 
 else if (builtin.arch == "aarch64") .{ .sp = 176 + 256, .pc = 176 + 264, .fp = 176 + 8 + 29 * 8, .walk = .above } // fault_address、x[0..30]、sp、pc
 else if (builtin.arch == "riscv64") .{ .sp = 176 + 2 * 8, .pc = 176, .fp = 176 + 8 * 8, .walk = .below } // pc、x1..x31：sp 是 x2、s0 是 x8
 else if (builtin.arch == "loongarch64") .{ .sp = 176 + 8 + 3 * 8, .pc = 176, .fp = 176 + 8 + 22 * 8, .walk = .below } // pc、r0..r31：sp 是 r3、fp 是 r22
-else if (builtin.arch == "powerpc64le") .{ .sp = 168 + 64 + 8, .pc = 168 + 64 + 32 * 8, .fp = 168 + 64 + 8, .lr = 168 + 64 + 36 * 8, .walk = .backchain } // gp_regs：r1、NIP、LNK
+else if (builtin.arch == "powerpc64le") .{
+    .sp = 168 + 64 + 8,
+    .pc = 168 + 64 + 32 * 8,
+    .fp = 168 + 64 + 8,
+    .lr = 168 + 64 + 36 * 8,
+    .walk = .backchain
+} // gp_regs：r1、NIP、LNK
 // s390x：psw（mask、addr）以后 r0..r15：r15 是 sp、r14 是返回地址；fp 给 r1（栈溢出常出在序言里存回链那条：r15 已经减了、r1 还是调用方的栈顶）
-else if (builtin.arch == "s390x") .{ .sp = 40 + 16 + 15 * 8, .pc = 40 + 8, .fp = 40 + 16 + 1 * 8, .lr = 40 + 16 + 14 * 8, .walk = .backchain, .ra_slot = 14, .align = 8 }
+else if (builtin.arch == "s390x") .{
+    .sp = 40 + 16 + 15 * 8,
+    .pc = 40 + 8,
+    .fp = 40 + 16 + 1 * 8,
+    .lr = 40 + 16 + 14 * 8,
+    .walk = .backchain,
+    .ra_slot = 14,
+    .align = 8
+}
 // MIPS：sc_regs[32]（$29 sp、$30 fp、$31 ra）、sc_fpregs[32]、hi / lo 八个以后是 pc
-else if (mips) .{ .sp = 40 + 29 * 8, .pc = 40 + 64 * 8 + 8 * 8, .fp = 40 + 30 * 8, .lr = 40 + 31 * 8, .walk = if (builtin.libc == "none") .cfi else .none }
-else if (builtin.arch == "armv7") .{ .sp = 20 + 12 + 13 * 4, .pc = 20 + 12 + 15 * 4, .fp = 20 + 12 + 11 * 4, .lr = 20 + 12 + 14 * 4, .walk = .above } // trap_no、error_code、oldmask，r0..r15
+else if (mips) .{
+    .sp = 40 + 29 * 8,
+    .pc = 40 + 64 * 8 + 8 * 8,
+    .fp = 40 + 30 * 8,
+    .lr = 40 + 31 * 8,
+    .walk = if (builtin.libc == "none") .cfi else .none
+}
+else if (builtin.arch == "armv7") .{
+    .sp = 20 + 12 + 13 * 4,
+    .pc = 20 + 12 + 15 * 4,
+    .fp = 20 + 12 + 11 * 4,
+    .lr = 20 + 12 + 14 * 4,
+    .walk = .above
+} // trap_no、error_code、oldmask，r0..r15
 else if (builtin.arch == "i686") .{ .sp = 20 + 7 * 4, .pc = 20 + 14 * 4, .fp = 20 + 6 * 4, .walk = .above } // gs fs es ds edi esi ebp esp … eip
 else .{ .sp = -1 };
 
@@ -304,7 +348,9 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
 fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize) u32 {
     if (regs.walk == .cfi) {
         var walk = CfiWalk{ .pcs };
-        _ = bs_eh_backtrace(cfi_frame, &walk, read_reg(uc, regs.pc), read_reg(uc, regs.sp), read_reg(uc, regs.fp), read_reg(uc, regs.lr));
+        _ = bs_eh_backtrace(
+            cfi_frame, &walk, read_reg(uc, regs.pc), read_reg(uc, regs.sp), read_reg(uc, regs.fp), read_reg(uc, regs.lr)
+        );
         return walk.n;
     }
     var fp = read_reg(uc, regs.fp);
@@ -358,6 +404,8 @@ fn cfi_frame(ctx: *anyopaque, data: ?*anyopaque) i32 {
     return 0;
 }
 
-extern fn bs_eh_backtrace(callback: *fn (*anyopaque, ?*anyopaque) i32, data: ?*anyopaque, pc: usize, sp: usize, fp: usize, ra: usize) i32;
+extern fn bs_eh_backtrace(
+    callback: *fn (*anyopaque, ?*anyopaque) i32, data: ?*anyopaque, pc: usize, sp: usize, fp: usize, ra: usize
+) i32;
 extern fn _Unwind_GetIP(ctx: *anyopaque) usize;
 extern fn sigaction(sig: i32, act: ?*const Action, old: ?*Action) i32;

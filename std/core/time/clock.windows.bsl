@@ -32,7 +32,16 @@ pub fn clock_unix_seconds() i64 {
 }
 
 // SYSTEMTIME：8 个 u16
-const SystemTime = struct { year: u16 = 0, month: u16 = 0, weekday: u16 = 0, day: u16 = 0, hour: u16 = 0, minute: u16 = 0, second: u16 = 0, ms: u16 = 0 };
+const SystemTime = struct {
+    year: u16 = 0,
+    month: u16 = 0,
+    weekday: u16 = 0,
+    day: u16 = 0,
+    hour: u16 = 0,
+    minute: u16 = 0,
+    second: u16 = 0,
+    ms: u16 = 0
+};
 extern fn FileTimeToSystemTime(ft: *const u64, st: *SystemTime) i32;
 extern fn SystemTimeToFileTime(st: *const SystemTime, ft: *u64) i32;
 extern fn SystemTimeToTzSpecificLocalTime(tz: ?*const anyopaque, utc: *const SystemTime, local: *SystemTime) i32;

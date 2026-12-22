@@ -15,7 +15,13 @@ pub fn time_zone(a: mem.Allocator, name: []const u8) !time.Zone {
 fn zone_name_ok(name: []const u8) bool {
     if (name.len == 0 or name.len > 64 or name[0] == '/' or name[0] == '.') return false;
     for ch, i in name, [0..) {
-        const ok = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '/' or ch == '_' or ch == '-' or ch == '+';
+        const ok = (ch >= 'a' and ch <= 'z')
+            or (ch >= 'A' and ch <= 'Z')
+            or (ch >= '0' and ch <= '9')
+            or ch == '/'
+            or ch == '_'
+            or ch == '-'
+            or ch == '+';
         if (!ok) return false;
         if (ch == '/' and i + 1 < name.len and name[i + 1] == '.') return false;
     }

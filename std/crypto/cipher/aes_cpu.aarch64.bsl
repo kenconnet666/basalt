@@ -5,5 +5,6 @@
 pub const aes_hw = true;
 
 pub fn aes_require_cpu() void {
-    if (!#cpu_supports("aes") or !#cpu_supports("pmull")) #panic("std.crypto: AES-GCM needs the ARMv8 AES and PMULL instructions");
+    if (!#cpu_supports("aes") or !#cpu_supports("pmull"))
+        #panic("std.crypto: AES-GCM needs the ARMv8 AES and PMULL instructions");
 }

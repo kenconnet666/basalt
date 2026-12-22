@@ -361,7 +361,8 @@ pub const Soft(F: type) = struct {
         }
         // exp < n - 1：值装得下 I
         const sig = (a_abs & sig_mask) | implicit_bit;
-        const mag: U = if (exp < (sig_bits as i32)) shr(sig, sig_bits - (exp as u32)) as U else (sig as U) << ((exp as u32 - sig_bits) as ShU);
+        const mag: U = if (exp < (sig_bits as i32)) shr(sig, sig_bits - (exp as u32)) as U
+            else (sig as U) << ((exp as u32 - sig_bits) as ShU);
         const v = #bit_cast(I, mag);
         return if (negative) -v else v;
     }
@@ -375,7 +376,8 @@ pub const Soft(F: type) = struct {
         if (a & sign_bit != 0 or exp < 0) return 0;
         if (exp >= (n as i32) or a_abs > inf_rep) return ~(0 as U);
         const sig = (a_abs & sig_mask) | implicit_bit;
-        return if (exp < (sig_bits as i32)) shr(sig, sig_bits - (exp as u32)) as U else (sig as U) << ((exp as u32 - sig_bits) as ShU);
+        return if (exp < (sig_bits as i32)) shr(sig, sig_bits - (exp as u32)) as U
+            else (sig as U) << ((exp as u32 - sig_bits) as ShU);
     }
 
     // 无符号整数 → 这个格式（negative 时带上符号）：装得下尾数的是精确的，再大的向最近的偶数舍入，超出范围是无穷
@@ -430,7 +432,10 @@ pub const Soft(F: type) = struct {
 fn sample(F: type, i: usize, s: *u64) Soft(F).Rep {
     const S = Soft(F);
     const R = S.Rep;
-    const special = [_]R{ 0, S.sign_bit, S.inf_rep, S.inf_rep | S.sign_bit, S.qnan_rep, S.one, S.one | S.sign_bit, 1, S.sig_mask, S.implicit_bit, S.inf_rep - 1, S.implicit_bit | 1 };
+    const special = [_]R{
+        0, S.sign_bit, S.inf_rep, S.inf_rep | S.sign_bit, S.qnan_rep, S.one, S.one | S.sign_bit, 1, S.sig_mask,
+        S.implicit_bit, S.inf_rep - 1, S.implicit_bit | 1
+    };
     if (i < special.len) return special[i];
     var r: R = 0;
     for _ in [0 .. (#bits(F) + 63) / 64) {
@@ -544,7 +549,8 @@ test "软浮点：格式之间互转、和整数互转（同宿主的转换比�
         const k: i32 = #trunc(i32, n);
         try #expect(same(f64, S64.from_int(i64, n), n as f64) and same(f32, S32.from_int(i64, n), n as f32));
         try #expect(same(f64, S64.from_int(i32, k), k as f64) and same(f32, S32.from_int(i32, k), k as f32));
-        try #expect(same(f64, S64.from_uint(u64, s, false), s as f64) and same(f32, S32.from_uint(u64, s, false), s as f32));
+        try #expect(same(f64, S64.from_uint(u64, s, false), s as f64)
+            and same(f32, S32.from_uint(u64, s, false), s as f32));
         // 浮点 → 整数：范围里的向 0 截断（范围外的各家不一样，不比）
         if (d == d and d > -9.0e18 and d < 9.0e18) (try #expect(S64.to_int(i64, S64.rep(d)) == (d as i64)));
         if (d == d and d > -2.1e9 and d < 2.1e9) (try #expect(S64.to_int(i32, S64.rep(d)) == (d as i32)));
@@ -580,7 +586,8 @@ test "软浮点 f128：和 f16 / f32 / f64 互转、和整数互转（同 C 运�
         try #expect(same(f128, x, n as f128) and S.to_int(i64, x) == n);
         try #expect(S.to_uint(u64, x) == (if (n < 0) 0 else (n as u64)));
         const w: i128 = ((n as i128) << 50) + (i as i128);
-        try #expect(same(f128, S.from_int(i128, w), w as f128) and same(f128, S.from_uint(u128, #bit_cast(u128, w), false), #bit_cast(u128, w) as f128));
+        try #expect(same(f128, S.from_int(i128, w), w as f128)
+            and same(f128, S.from_uint(u128, #bit_cast(u128, w), false), #bit_cast(u128, w) as f128));
         try #expect(S.to_int(i128, S.from_int(i128, w)) == (S.from_rep(S.from_int(i128, w)) as i128));
         // 小数向 0 截断
         try #expect(S.to_int(i64, S.div(x, S.from_int(i32, 3))) == ((S.from_rep(x) / 3) as i64));

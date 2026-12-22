@@ -9,12 +9,18 @@ import std.sys;
 pub fn zone_source(a: mem.Allocator, name: []const u8) !time.Zone {
     var lib = sys.Library.open("icu.dll") catch return error.not_found;
     defer lib.deinit();
-    const canonical = lib.symbol(*fn ([*]const u16, i32, [*]u16, i32, ?*i8, *i32) i32, "ucal_getCanonicalTimeZoneID") ?? return error.not_found;
-    const open = lib.symbol(*fn ([*]const u16, i32, ?[*:0]const u8, i32, *i32) ?*anyopaque, "ucal_open") ?? return error.not_found;
+    const canonical = lib.symbol(
+        *fn ([*]const u16, i32, [*]u16, i32, ?*i8, *i32) i32, "ucal_getCanonicalTimeZoneID"
+    ) ?? return error.not_found;
+    const open = lib.symbol(
+        *fn ([*]const u16, i32, ?[*:0]const u8, i32, *i32) ?*anyopaque, "ucal_open"
+    ) ?? return error.not_found;
     const close = lib.symbol(*fn (*anyopaque) void, "ucal_close") ?? return error.not_found;
     const set_millis = lib.symbol(*fn (*anyopaque, f64, *i32) void, "ucal_setMillis") ?? return error.not_found;
     const get = lib.symbol(*fn (*anyopaque, i32, *i32) i32, "ucal_get") ?? return error.not_found;
-    const next = lib.symbol(*fn (*anyopaque, i32, *f64, *i32) i8, "ucal_getTimeZoneTransitionDate") ?? return error.not_found;
+    const next = lib.symbol(
+        *fn (*anyopaque, i32, *f64, *i32) i8, "ucal_getTimeZoneTransitionDate"
+    ) ?? return error.not_found;
     var wname: [65]u16 = undefined;
     for ch, i in name, [0..) { wname[i] = ch as u16; } // 名字只有 ASCII（zone_name_ok 查过）
     wname[name.len] = 0;

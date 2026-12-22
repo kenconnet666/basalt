@@ -85,7 +85,9 @@ pub const Package = struct {
 };
 
 // 警告的种类（同检查器的 sema.checker.warning_kinds；装模块这一层不依赖检查器）
-pub const warning_kind_names = [_][]const u8{ "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style" };
+pub const warning_kind_names = [_][]const u8{
+    "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style"
+};
 
 // 名字的一段：不是名字的字符换成 _，数字开头的前面加 _
 pub fn name_part(a: mem.Allocator, s: []const u8) []const u8 {
@@ -163,7 +165,12 @@ pub fn load_packages(self: *Program, entry: []const u8) void {
         _ = load_package(self, dir, true, .{});
     } else { // 散文件：只有它自己的隐式包
         const n = name_part(a, io.path.stem(entry));
-        self.packages.push(a, .{ .name = n, .prefix = n, .dir = io.path.parent(io.path.absolute(a, entry).!), .implicit = true });
+        self.packages.push(a, .{
+            .name = n,
+            .prefix = n,
+            .dir = io.path.parent(io.path.absolute(a, entry).!),
+            .implicit = true
+        });
     }
     if (sd.len > 0) {
         const id = load_package(self, io.path.absolute(a, sd).!, false, .{});
@@ -171,7 +178,11 @@ pub fn load_packages(self: *Program, entry: []const u8) void {
             self.std_package = id as i32;
             const p = &self.packages.items[id];
             if (id != 0) p.external = true;
-            if (!(p.name == "std.core")) self.err("B001", "", 0, 0, "the standard library's package.jsonc must have \"name\": \"std.core\" (import std.core.… looks for that name)");
+            if (!(p.name == "std.core"))
+                self.err(
+                    "B001", "", 0, 0,
+                    "the standard library's package.jsonc must have \"name\": \"std.core\" (import std.core.… looks for that name)"
+                );
         }
     }
 }
@@ -191,7 +202,10 @@ pub fn load_package(self: *Program, dir: []const u8, root: bool, from: Span) u32
     for p, i in self.packages.items, [0..) {
         if (p.implicit or !same_dir(a, p.dir, dir)) continue;
         if (p.state == 1) {
-            self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {io.path.display(a, dir)})"));
+            self.err_at(
+                "B003", from,
+                fmt.alloc_print(a, $"packages depend on each other in a cycle (through {io.path.display(a, dir)})")
+            );
             return no_unit;
         }
         return i as u32;
@@ -224,7 +238,11 @@ fn warnings_config(self: *Program, id: u32, shown: []const u8, wv: json.Value) v
         for name, i in warning_kind_names, [0..) {
             if (name == m.key) k = i;
         }
-        const level: ?u8 = if (!(m.value == .string)) null else if (m.value.string == "warn") 0 else if (m.value.string == "error") 1 else if (m.value.string == "off") 2 else null;
+        const level: ?u8 = if (!(m.value == .string)) null
+            else if (m.value.string == "warn") 0
+            else if (m.value.string == "error") 1
+            else if (m.value.string == "off") 2
+            else null;
         if (k == null) {
             var kinds = List(u8).init(a);
             for name, i in warning_kind_names, [0..) {
@@ -262,21 +280,33 @@ fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
     const prefix = j.get("prefix");
     const name_ok = if (name != null) (name == .string and good_package_name(name.string)) else false;
     if (!name_ok) {
-        self.err("B001", shown, 0, 0, "\"name\" must be names usable in code joined by '.' (letters, digits and _, not starting with a digit)");
+        self.err(
+            "B001", shown, 0, 0,
+            "\"name\" must be names usable in code joined by '.' (letters, digits and _, not starting with a digit)"
+        );
     } else {
         pk.name = name.!.string;
         pk.prefix = name.!.string;
     }
     if (prefix != null) {
         if (!(prefix == .string) or !good_name(prefix.string)) {
-            self.err("B001", shown, 0, 0, "\"prefix\" must be a name usable in code (letters, digits and _, not starting with a digit)");
+            self.err(
+                "B001", shown, 0, 0,
+                "\"prefix\" must be a name usable in code (letters, digits and _, not starting with a digit)"
+            );
         } else {
             pk.prefix = prefix.string;
         }
     }
     for q, k in self.packages.items, [0..) { // 符号名靠前缀分开：两个包撞了就撞名
         if (k != id and q.prefix == pk.prefix) {
-            self.err("B005", shown, 0, 0, fmt.alloc_print(a, $"this package and the one in {io.path.display(a, q.dir)} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc"));
+            self.err(
+                "B005", shown, 0, 0,
+                fmt.alloc_print(
+                    a,
+                    $"this package and the one in {io.path.display(a, q.dir)} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc"
+                )
+            );
         }
     }
     if (j.get("c")) |c| c_config(self, id, shown, c);
@@ -285,13 +315,25 @@ fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
         if (!(need == .string) or need.string.len == 0) {
             self.err("B001", shown, 0, 0, "\"basalt\" is the lowest toolchain version the package needs, like \"0.1\"");
         } else if (toolchain.version_less(toolchain.version, need.string)) {
-            self.err("B007", shown, 0, 0, fmt.alloc_print(a, $"this package needs basalt {need.string} or newer; this is basalt {toolchain.version} (update the toolchain)"));
+            self.err(
+                "B007", shown, 0, 0,
+                fmt.alloc_print(
+                    a,
+                    $"this package needs basalt {need.string} or newer; this is basalt {toolchain.version} (update the toolchain)"
+                )
+            );
         }
     }
     if (root) {
         if (j.get("target")) |t| { // 没写 --target= 时按它（package_target 先读了；这里报写错的）
             if (!(t == .string) or platform.parse(t.string) == null) {
-                self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"target\" is a target basalt knows, like \"spirv-vulkan\" or \"thumbv7em-none-eabihf\" (known: {platform.known})"));
+                self.err(
+                    "B001", shown, 0, 0,
+                    fmt.alloc_print(
+                        a,
+                        $"\"target\" is a target basalt knows, like \"spirv-vulkan\" or \"thumbv7em-none-eabihf\" (known: {platform.known})"
+                    )
+                );
             }
         }
         if (j.get("memory")) |m| memory_config(self, shown, m);
@@ -315,7 +357,9 @@ fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
     for m in deps.object {
         const ov: ?json.Value = if (self.overrides) |o| o.get(m.key) else null; // 根包选定的那个
         const wv: ?json.Value = if (self.ws_overrides) |o| o.get(m.key) else null; // 没有时工作区选定的那个
-        const d = if (ov != null) dep(self, id, m.key, ov, self.overrides_dir, self.overrides_file) else if (wv != null) dep(self, id, m.key, wv, self.ws_overrides_dir, self.ws_overrides_file) else dep(self, id, m.key, m.value, self.packages.items[id].dir, shown);
+        const d = if (ov != null) dep(self, id, m.key, ov, self.overrides_dir, self.overrides_file)
+            else if (wv != null) dep(self, id, m.key, wv, self.ws_overrides_dir, self.ws_overrides_file)
+            else dep(self, id, m.key, m.value, self.packages.items[id].dir, shown);
         if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d });
     }
 }
@@ -358,14 +402,30 @@ fn workspace_overrides(self: *Program, root_dir: []const u8) void {
 fn interrupts_config(self: *Program, shown: []const u8, v: json.Value) void {
     const a = self.al();
     if (!(v == .array)) {
-        self.err("B001", shown, 0, 0, "\"interrupts\" lists the chip's interrupt names by number: [\"WWDG\", \"PVD\", …]");
+        self.err(
+            "B001", shown, 0, 0, "\"interrupts\" lists the chip's interrupt names by number: [\"WWDG\", \"PVD\", …]"
+        );
         return;
     }
-    if (v.array.len > 480) self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"interrupts\" has {v.array.len} entries; the NVIC has at most 480 (ARMv6-M 32)")); // 按架构的上限构建时查
+    if (v.array.len > 480)
+        self.err(
+            "B001", shown, 0, 0,
+            fmt.alloc_print(a, $"\"interrupts\" has {v.array.len} entries; the NVIC has at most 480 (ARMv6-M 32)")
+        ); // 按架构的上限构建时查
     for x in v.array {
         const name = if (x == .string) x.string else "?";
-        if (name.len != 0 and (!good_name(name) or platform.cortex_m_exceptions[0..].contains(name) or name == "DefaultHandler" or name == "Reset")) {
-            self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"interrupt name '{name}' must be a name usable in code and not a core exception's (\"\" leaves a number unused)"));
+        if (name.len != 0
+                and (!good_name(name)
+                    or platform.cortex_m_exceptions[0..].contains(name)
+                    or name == "DefaultHandler"
+                    or name == "Reset")) {
+            self.err(
+                "B001", shown, 0, 0,
+                fmt.alloc_print(
+                    a,
+                    $"interrupt name '{name}' must be a name usable in code and not a core exception's (\"\" leaves a number unused)"
+                )
+            );
             continue;
         }
         self.interrupts.push(a, name);
@@ -396,7 +456,11 @@ fn memory_config(self: *Program, shown: []const u8, m: json.Value) void {
         flash = flash or r.name == "FLASH";
         ram = ram or r.name == "RAM";
     }
-    if (!flash or !ram) self.err("B001", shown, 0, 0, "\"memory\" needs a \"FLASH\" region (code, constants) and a \"RAM\" region (variables, the stack)");
+    if (!flash or !ram)
+        self.err(
+            "B001", shown, 0, 0,
+            "\"memory\" needs a \"FLASH\" region (code, constants) and a \"RAM\" region (variables, the stack)"
+        );
 }
 
 // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "lib_dirs": […], "hooks": true, "libc": true, "dlopen": true, "modules": { … } }
@@ -414,13 +478,16 @@ fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
     cc.lib_dirs = c_strings(self, shown, c, "lib_dirs", dir);
     cc.defines = c_defines(self, shown, c);
     if (c.get("hooks")) |h| {
-        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"hooks\" must be true or false") else self.packages.items[id].hooks = h.boolean;
+        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"hooks\" must be true or false")
+        else self.packages.items[id].hooks = h.boolean;
     }
     if (c.get("libc")) |h| {
-        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"libc\" must be true or false") else self.packages.items[id].libc = h.boolean;
+        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"libc\" must be true or false")
+        else self.packages.items[id].libc = h.boolean;
     }
     if (c.get("dlopen")) |h| {
-        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"dlopen\" must be true or false") else self.packages.items[id].dlopen = h.boolean;
+        if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"dlopen\" must be true or false")
+        else self.packages.items[id].dlopen = h.boolean;
     }
     const ms = c.get("modules") ?? return;
     if (!(ms == .object)) {
@@ -490,22 +557,39 @@ fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []
     const url = spec.get("url");
     const hash = spec.get("hash");
     const sub = spec.get("dir");
-    const shape_ok = spec == .object and (p != null) != (url != null) and (if (p != null) p == .string else true) and (if (url != null) url == .string else true);
+    const shape_ok = spec == .object
+        and (p != null) != (url != null)
+        and (if (p != null) p == .string else true)
+        and (if (url != null) url == .string else true);
     if (!shape_ok) {
-        self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' needs either \"path\" or \"url\" and \"hash\""));
+        self.err(
+            "B001", file, 0, 0,
+            fmt.alloc_print(a, $"dependency '{dname}' needs either \"path\" or \"url\" and \"hash\"")
+        );
         return no_unit;
     }
     if (url != null and (hash == null or !(hash == .string))) {
-        self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' has a \"url\" but no \"hash\" (basalt add writes both)"));
+        self.err(
+            "B001", file, 0, 0,
+            fmt.alloc_print(a, $"dependency '{dname}' has a \"url\" but no \"hash\" (basalt add writes both)")
+        );
         return no_unit;
     }
     if (sub != null) {
         if (url == null or !(sub == .string) or !good_subdir(sub.string)) {
-            self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}': \"dir\" goes with \"url\" and names a folder inside the downloaded package (relative, no ..)"));
+            self.err(
+                "B001", file, 0, 0,
+                fmt.alloc_print(
+                    a,
+                    $"dependency '{dname}': \"dir\" goes with \"url\" and names a folder inside the downloaded package (relative, no ..)"
+                )
+            );
             return no_unit;
         }
     }
-    const source: []const u8 = if (url != null) (if (sub != null) fmt.alloc_print(a, $"{url.string}#{sub.string}") else url.string) else "";
+    const source: []const u8 = if (url != null) (if (sub != null) fmt.alloc_print(a, $"{url.string}#{sub.string}")
+        else url.string)
+        else "";
     var ddir: []const u8 = if (p != null) io.path.absolute(a, io.path.join(a, base, p.string)).! else "";
     for q in self.packages.items {
         for qd in q.deps.items {
@@ -513,7 +597,13 @@ fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []
             const same_one = if (url != null) (d.external and d.source == source) else d.dir == ddir;
             if (!(qd.name == dname) or same_one) continue;
             const want = if (url != null) source else io.path.display(a, ddir);
-            self.err("B004", file, 0, 0, fmt.alloc_print(a, $"package '{dname}' is required in two versions: '{q.name}' wants {io.path.display(a, d.source)}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\""));
+            self.err(
+                "B004", file, 0, 0,
+                fmt.alloc_print(
+                    a,
+                    $"package '{dname}' is required in two versions: '{q.name}' wants {io.path.display(a, d.source)}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\""
+                )
+            );
             return qd.index;
         }
     }
@@ -521,7 +611,12 @@ fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []
         ddir = hash_dir(a, self.store, hash.!.string);
         if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（上层给的 fetcher）
             const fetcher = self.fetcher ?? {
-                self.err("B002", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' isn't in the package store yet (run 'basalt build' to download it)"));
+                self.err(
+                    "B002", file, 0, 0,
+                    fmt.alloc_print(
+                        a, $"dependency '{dname}' isn't in the package store yet (run 'basalt build' to download it)"
+                    )
+                );
                 return no_unit;
             };
             io.eprintln($"basalt: fetching '{dname}' from {url.string}");

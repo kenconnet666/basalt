@@ -38,7 +38,13 @@ pub fn offset_address(base: u64, delta: i64) ?u64 {
 
 // 类型的描述（PDB 的 TPI、DWARF 的类型 DIE 都给这个；调试器按它显示变量的值）
 pub const TypeKind = enum { signed, unsigned, float, boolean, pointer, aggregate, array, enumeration, other };
-pub const TypeInfo = struct { name: []const u8, size: u32, kind: TypeKind, target: u32 = 0, is_reference: bool = false };
+pub const TypeInfo = struct {
+    name: []const u8,
+    size: u32,
+    kind: TypeKind,
+    target: u32 = 0,
+    is_reference: bool = false
+};
 pub const Field = struct { name: []const u8, type_index: u32, offset: u32 };
 
 // 词法块按先序排列，编号从 1 开始，0 是函数本身。坐标相对函数起点，右端不含。

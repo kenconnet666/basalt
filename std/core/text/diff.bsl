@@ -119,7 +119,8 @@ const Myers = struct {
         while (d <= (n + m + 1) / 2) : (d += 1) {
             var k = -d;
             while (k <= d) : (k += 2) {
-                var x = if (k == -d or (k != d and self.f(k - 1).* < self.f(k + 1).*)) self.f(k + 1).* else self.f(k - 1).* + 1;
+                var x = if (k == -d or (k != d and self.f(k - 1).* < self.f(k + 1).*)) self.f(k + 1).*
+                    else self.f(k - 1).* + 1;
                 var y = x - k;
                 const sx = x;
                 const sy = y;
@@ -134,7 +135,8 @@ const Myers = struct {
             }
             k = -d;
             while (k <= d) : (k += 2) {
-                var x = if (k == -d or (k != d and self.r(k - 1).* < self.r(k + 1).*)) self.r(k + 1).* else self.r(k - 1).* + 1;
+                var x = if (k == -d or (k != d and self.r(k - 1).* < self.r(k + 1).*)) self.r(k + 1).*
+                    else self.r(k - 1).* + 1;
                 var y = x - k;
                 const sx = x;
                 const sy = y;
@@ -145,7 +147,12 @@ const Myers = struct {
                 self.r(k).* = x;
                 const kf = delta - k;
                 if (!odd and kf >= -d and kf <= d and self.f(kf).* + x >= n)
-                    return .{ .x0 = (n - x) as usize, .y0 = (m - y) as usize, .x1 = (n - sx) as usize, .y1 = (m - sy) as usize };
+                    return .{
+                        .x0 = (n - x) as usize,
+                        .y0 = (m - y) as usize,
+                        .x1 = (n - sx) as usize,
+                        .y1 = (m - sy) as usize
+                    };
             }
             if (d >= self.limit) { // 太贵：在正向走得最远（x + y 最大）的那条对角线上切
                 var best = -d;
@@ -387,7 +394,9 @@ fn intern(a: mem.Allocator, x: []const u8, y: []const u8, lx: []const usize, ly:
     return out;
 }
 
-fn add_lines(a: mem.Allocator, ids: *HashMap([]const u8, u32), s: []const u8, starts: []const usize, dst: *RawList(u32)) void {
+fn add_lines(
+    a: mem.Allocator, ids: *HashMap([]const u8, u32), s: []const u8, starts: []const usize, dst: *RawList(u32)
+) void {
     dst.ensure_capacity(a, starts.len - 1);
     var i: usize = 0;
     while (i + 1 < starts.len) : (i += 1) {
@@ -457,7 +466,12 @@ pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     defer ly.deinit(a);
     const out = mem.alloc(a, Edit, hunks.len);
     for h, i in hunks, [0..) {
-        out[i] = .{ .old_start = lx.items[h.old_start], .old_end = lx.items[h.old_end], .new_start = ly.items[h.new_start], .new_end = ly.items[h.new_end] };
+        out[i] = .{
+            .old_start = lx.items[h.old_start],
+            .old_end = lx.items[h.old_end],
+            .new_start = ly.items[h.new_start],
+            .new_end = ly.items[h.new_end]
+        };
     }
     return out;
 }
@@ -506,7 +520,9 @@ fn fmt_range(a: mem.Allocator, old_lo: usize, old_hi: usize, new_lo: usize, new_
 }
 
 // s 的第 from..to 行（starts 是 line_starts 给的），每行前面加 mark
-fn put_lines(a: mem.Allocator, out: *RawList(u8), mark: u8, s: []const u8, starts: []const usize, from: usize, to: usize) void {
+fn put_lines(
+    a: mem.Allocator, out: *RawList(u8), mark: u8, s: []const u8, starts: []const usize, from: usize, to: usize
+) void {
     for k in [from..to) {
         const l = s[starts[k]..starts[k + 1]];
         out.push(a, mark);

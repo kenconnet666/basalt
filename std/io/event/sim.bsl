@@ -173,7 +173,8 @@ pub const SimIo = struct {
                 self.run_ready(r, main);
             }
             if (main.is_done()) return;
-            const first = self.timers.peek() ?? #panic("io.SimIo: everything is waiting and no timer can wake it (a deadlock)");
+            const first = self.timers.peek()
+                ?? #panic("io.SimIo: everything is waiting and no timer can wake it (a deadlock)");
             if (first.deadline > self.now_ns) self.now_ns = first.deadline;
             while (self.timers.peek()) |t| {
                 if (t.deadline > self.now_ns) break;
@@ -339,7 +340,13 @@ pub const SimIo = struct {
         const id = self.next_handle;
         self.next_handle += 1;
         const shown = mem.dupe(self.a, u8, path);
-        self.handles.put(self.a, id, .{ .node = n.!, .path = shown, .read = opts.read, .write = opts.write or opts.append, .append = opts.append });
+        self.handles.put(self.a, id, .{
+            .node = n.!,
+            .path = shown,
+            .read = opts.read,
+            .write = opts.write or opts.append,
+            .append = opts.append
+        });
         return .{ .handle = id };
     }
 
@@ -422,7 +429,8 @@ pub const SimIo = struct {
         var moving = List([]const u8).init(a); // 它和它下面的（按旧的键）
         var it = self.nodes.iter();
         while (it.next()) |e| {
-            if (e.key == src or (e.key.len > src.len and e.key.starts_with(src) and e.key[src.len] == '/')) moving.push(e.key);
+            if (e.key == src or (e.key.len > src.len and e.key.starts_with(src) and e.key[src.len] == '/'))
+                moving.push(e.key);
         }
         for old_key in moving.items {
             const e = self.nodes.remove_entry(old_key).!;
@@ -467,7 +475,8 @@ pub const SimIo = struct {
 
     // 文件锁：同一个文件上 exclusive 只有一个、shared 能有几个；wait 时在节点的字上等（futex，别的单元解锁时叫醒）
     pub fn lock_file(self: *SimIo, f: File, kind: LockKind, wait: bool) bool {
-        const h = self.handle(f) ?? return if (wait) blocking().lock_file(f, kind, true) else blocking().lock_file(f, kind, false);
+        const h = self.handle(f) ?? return if (wait) blocking().lock_file(f, kind, true)
+            else blocking().lock_file(f, kind, false);
         if (self.fault(.lock, h.path) != null) return false;
         if (h.lock) |k| {
             if (k == kind) return true;
@@ -608,7 +617,8 @@ pub const SimIo = struct {
                     op.res = do_blocking(op.req); // 不是这里开的（子进程的管道）
                     return false;
                 }
-                op.res = if (self.fault(.read, h.path)) |err| .{ .n = err } else .{ .n = self.mem_read(h, r.buf, r.offset) };
+                op.res = if (self.fault(.read, h.path)) |err| .{ .n = err }
+                    else .{ .n = self.mem_read(h, r.buf, r.offset) };
                 return false;
             },
             .write => |w| {
@@ -617,7 +627,8 @@ pub const SimIo = struct {
                     op.res = do_blocking(op.req);
                     return false;
                 }
-                op.res = if (self.fault(.write, h.path)) |err| .{ .n = err } else .{ .n = self.mem_write(h, w.data, w.offset) };
+                op.res = if (self.fault(.write, h.path)) |err| .{ .n = err }
+                    else .{ .n = self.mem_write(h, w.data, w.offset) };
                 return false;
             },
             .call, .process_wait => {

@@ -160,13 +160,17 @@ export fn bs_expect_f64(ok: bool, code: u16, text: Z, left: f64, op: Z, right: f
     return site.compare(left, op, right);
 }
 
-export fn bs_expect_ptr(ok: bool, code: u16, text: Z, left: ?*const anyopaque, op: Z, right: ?*const anyopaque, file: Z, line: i32) u16 {
+export fn bs_expect_ptr(
+    ok: bool, code: u16, text: Z, left: ?*const anyopaque, op: Z, right: ?*const anyopaque, file: Z, line: i32
+) u16 {
     if (ok) return 0;
     const site = Site{ .code, .text, .file, .line };
     return site.compare(left, op, right);
 }
 
-export fn bs_expect_str(ok: bool, code: u16, text: Z, lp: [*]const u8, ll: usize, op: Z, rp: [*]const u8, rl: usize, file: Z, line: i32) u16 {
+export fn bs_expect_str(
+    ok: bool, code: u16, text: Z, lp: [*]const u8, ll: usize, op: Z, rp: [*]const u8, rl: usize, file: Z, line: i32
+) u16 {
     if (ok) return 0;
     var diff: usize = 0;
     while (diff < ll and diff < rl and lp[diff] == rp[diff]) diff += 1;
@@ -188,7 +192,9 @@ export fn bs_expect_str(ok: bool, code: u16, text: Z, lp: [*]const u8, ll: usize
     return code;
 }
 
-export fn bs_expect_error_cmp(ok: bool, code: u16, text: Z, left: u16, op: Z, right: u16, names: Names, file: Z, line: i32) u16 {
+export fn bs_expect_error_cmp(
+    ok: bool, code: u16, text: Z, left: u16, op: Z, right: u16, names: Names, file: Z, line: i32
+) u16 {
     if (ok) return 0;
     const site = Site{ .code, .text, .file, .line };
     return site.compare(ErrorName{ .name = names[left] }, op, ErrorName{ .name = names[right] });

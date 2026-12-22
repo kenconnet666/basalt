@@ -181,7 +181,16 @@ pub const Pdb = struct {
                 });
             }
         }
-        return .{ .a, .msf, .modules = mods.to_owned_slice(), .contribs = cs.to_owned_slice(), .names, .guid, .age, .sym_stream = try read_int(u16, dbi, 20) };
+        return .{
+            .a,
+            .msf,
+            .modules = mods.to_owned_slice(),
+            .contribs = cs.to_owned_slice(),
+            .names,
+            .guid,
+            .age,
+            .sym_stream = try read_int(u16, dbi, 20)
+        };
     }
 
     pub fn deinit(self: *Pdb) void {
@@ -237,7 +246,10 @@ pub const Pdb = struct {
     }
 
     // 扫描每层期间只进入包含目标地址的调用点。其他调用点直接跳过配对的 S_INLINESITE_END。
-    fn inline_frames(self: *Pdb, out: mem.Allocator, syms: []const u8, start: usize, end: usize, pc: u32, tables: Tables, frames: *RawList(Frame)) !void {
+    fn inline_frames(
+        self: *Pdb, out: mem.Allocator, syms: []const u8, start: usize, end: usize, pc: u32, tables: Tables,
+        frames: *RawList(Frame)
+    ) !void {
         if (tables.inlinees.len == 0 or end > syms.len) return;
         const first = frames.items.len;
         var at = start;
@@ -284,7 +296,9 @@ pub const Pdb = struct {
         }
     }
 
-    fn in_module(self: *Pdb, out: mem.Allocator, m: Module, isect: u16, off: u32, f: *Frame, frames: *RawList(Frame)) !void {
+    fn in_module(
+        self: *Pdb, out: mem.Allocator, m: Module, isect: u16, off: u32, f: *Frame, frames: *RawList(Frame)
+    ) !void {
         const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return error.bad_pdb;
         const tables = try Tables.read(ms, m);
@@ -339,7 +353,19 @@ pub const Pdb = struct {
 
     // 一个局部变量 / 形参：名字、类型号、相对帧指针的偏移、有效的地址范围（[lo, hi) 段内偏移）。
     // halves：16 字节的值拆在两个寄存器里（切片的 ptr、len）；lost：这个地址上没有它的值（优化掉了）
-    pub const Local = struct { name: []const u8, type_index: u32, is_param: bool, offset: i32, lo: u32, hi: u32, reg: ?u16 = null, base_reg: ?u16 = null, indirect: ?i64 = null, halves: [2]?u16 = .{ null, null }, lost: bool = false };
+    pub const Local = struct {
+        name: []const u8,
+        type_index: u32,
+        is_param: bool,
+        offset: i32,
+        lo: u32,
+        hi: u32,
+        reg: ?u16 = null,
+        base_reg: ?u16 = null,
+        indirect: ?i64 = null,
+        halves: [2]?u16 = .{ null, null },
+        lost: bool = false
+    };
     // 函数的帧：局部变量相对哪个寄存器（CodeView 编号：x64 的 RSP = 1、RBP = 2、R13 = 3 是 S_FRAMEPROC 里的编码）
     pub const Locals = struct { items: []Local, local_base: u8, param_base: u8 };
 
@@ -404,15 +430,33 @@ pub const Pdb = struct {
                     local_base = #trunc(u8, (flags >> 14) & 3);
                     param_base = #trunc(u8, (flags >> 16) & 3);
                     optimized = (flags >> 20) & 1 != 0; // OptimizedForSpeed（S_GPROC32 的 OPTDBGINFO 不能用：LLVM 没优化时也写）
-                } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
+                } else if (kind == 0x113e
+                        and d.len >= 7
+                        and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
                     const flags = try read_int(u16, d, 4);
-                    items.push(out, .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 6)), .type_index = try read_int(u32, d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 });
+                    items.push(out, .{
+                        .name = mem.dupe(out, u8, mem.cstr_at(d, 6)),
+                        .type_index = try read_int(u32, d, 0),
+                        .is_param = (flags & 1) != 0,
+                        .offset = 0,
+                        .lo = 0,
+                        .hi = 0
+                    });
                     cur = items.items.len - 1;
                     cur_ok = false;
-                } else if (kind == 0x1107 and d.len >= 6 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) {
+                } else if (kind == 0x1107
+                        and d.len >= 6
+                        and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) {
                     // S_CONSTANT：LLVM 给“有一处是常量”的变量写的，别处的位置都丢了，那个常量多半不是现在的值，不能当真
                     const n = try numeric(d, 4);
-                    items.push(out, .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 4 + n[1] as usize)), .type_index = try read_int(u32, d, 0), .is_param = false, .offset = 0, .lo = 0, .hi = 0 });
+                    items.push(out, .{
+                        .name = mem.dupe(out, u8, mem.cstr_at(d, 4 + n[1] as usize)),
+                        .type_index = try read_int(u32, d, 0),
+                        .is_param = false,
+                        .offset = 0,
+                        .lo = 0,
+                        .hi = 0
+                    });
                     cur = null;
                 } else if (kind == 0x1143 and cur != null and !cur_ok) { // S_DEFRANGE_SUBFIELD_REGISTER：值的一部分在寄存器里
                     if (d.len < 16) return error.bad_pdb;
@@ -425,7 +469,9 @@ pub const Pdb = struct {
                             cur_ok = true;
                         }
                     }
-                } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
+                } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177)
+                        and cur != null
+                        and !cur_ok) {
                     // S_DEFRANGE_REGISTER_REL 和带间接寻址的 INDIR 多出偏移字段。
                     // 仅接受完整变量，保留所有位置记录共用的有效区间与空洞检查。
                     const relative = kind == 0x1145 or kind == 0x1177;
@@ -440,7 +486,8 @@ pub const Pdb = struct {
                             l.base_reg = try read_int(u16, d, 0);
                             l.offset = #bit_cast(i32, try read_int(u32, d, 4));
                             if (kind == 0x1177) l.indirect = #bit_cast(i32, try read_int(u32, d, 8)) as i64;
-                        } else if (kind == 0x1141) l.reg = (try read_int(u16, d, 0)) else l.offset = #bit_cast(i32, try read_int(u32, d, 0));
+                        } else if (kind == 0x1141) l.reg = (try read_int(u16, d, 0))
+                        else l.offset = #bit_cast(i32, try read_int(u32, d, 0));
                         l.lo = lo;
                         l.hi = lo +% rlen;
                         cur_ok = true;
@@ -502,7 +549,8 @@ pub const Pdb = struct {
         const begin = try read_int(u32, s, 8);
         const end = try read_int(u32, s, 12);
         const bytes = (try read_int(u32, s, 16)) as usize;
-        if (end < begin or header < 56 or header > s.len or bytes > s.len - header or end - begin > bytes / 4) return error.bad_pdb;
+        if (end < begin or header < 56 or header > s.len or bytes > s.len - header or end - begin > bytes / 4)
+            return error.bad_pdb;
         const idx = mem.alloc(a, u32, (end - begin) as usize);
         errdefer mem.free(a, idx);
         var at = header;
@@ -564,7 +612,8 @@ pub const Pdb = struct {
     fn numeric(b: []const u8, at: usize) ![2]u64 {
         const v = try read_int(u16, b, at);
         if (v < 0x8000) return .{ v as u64, 2 };
-        if ((v == 0x8000 and b.len - at < 3) or ((v == 0x8009 or v == 0x800a) and b.len - at < 10)) return error.bad_pdb;
+        if ((v == 0x8000 and b.len - at < 3) or ((v == 0x8009 or v == 0x800a) and b.len - at < 10))
+            return error.bad_pdb;
         return switch (v) {
             0x8000 => .{ b[at + 2] as u64, 3 },
             0x8001 => .{ (try read_int(u16, b, at + 2)) as u64, 4 },
@@ -601,20 +650,40 @@ pub const Pdb = struct {
                 const index = try read_int(u32, d, 0);
                 const target = try self.type_info(out, index);
                 const nm = std_concat(out, if (is_reference) "&" else "*", target.name) ?? return error.out_of_memory;
-                return .{ .name = nm, .size = if (sz == 0) 8 else sz, .kind = .pointer, .target = index, .is_reference };
+                return .{
+                    .name = nm,
+                    .size = if (sz == 0) 8 else sz,
+                    .kind = .pointer,
+                    .target = index,
+                    .is_reference
+                };
             },
             0x1504, 0x1505, 0x1506 => { // LF_CLASS / LF_STRUCTURE / LF_UNION
                 const start: usize = if (kind == 0x1506) 8 else 16; // 联合没有派生类和虚表
                 const nv = try numeric(d, start);
-                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, start + nv[1] as usize)), .size = #trunc(u32, nv[0]), .kind = .aggregate };
+                return .{
+                    .name = mem.dupe(out, u8, mem.cstr_at(d, start + nv[1] as usize)),
+                    .size = #trunc(u32, nv[0]),
+                    .kind = .aggregate
+                };
             },
             0x1503 => { // LF_ARRAY：元素类型、下标类型、总字节数、名字
                 const nv = try numeric(d, 8);
-                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 8 + nv[1] as usize)), .size = #trunc(u32, nv[0]), .kind = .array, .target = try read_int(u32, d, 0) };
+                return .{
+                    .name = mem.dupe(out, u8, mem.cstr_at(d, 8 + nv[1] as usize)),
+                    .size = #trunc(u32, nv[0]),
+                    .kind = .array,
+                    .target = try read_int(u32, d, 0)
+                };
             },
             0x1507 => { // LF_ENUM：个数、属性、底层类型、字段表、名字
                 const under = try self.type_info(out, try read_int(u32, d, 4));
-                return .{ .name = mem.dupe(out, u8, mem.cstr_at(d, 12)), .size = under.size, .kind = .enumeration, .target = try read_int(u32, d, 4) };
+                return .{
+                    .name = mem.dupe(out, u8, mem.cstr_at(d, 12)),
+                    .size = under.size,
+                    .kind = .enumeration,
+                    .target = try read_int(u32, d, 4)
+                };
             },
             else => return .{ .name = "?", .size = 0, .kind = .other },
         }
@@ -685,8 +754,15 @@ pub const Pdb = struct {
                 if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
                     const nm = mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35);
                     const is_exact = nm == name;
-                    if (is_exact or (!exact and nm.ends_with(name) and nm.len > name.len and nm[nm.len - name.len - 1] == '.')) {
-                        const spot = Spot{ .isect = try read_int(u16, ms, at + 4 + 32), .off = try read_int(u32, ms, at + 4 + 28) };
+                    if (is_exact
+                            or (!exact
+                                and nm.ends_with(name)
+                                and nm.len > name.len
+                                and nm[nm.len - name.len - 1] == '.')) {
+                        const spot = Spot{
+                            .isect = try read_int(u16, ms, at + 4 + 32),
+                            .off = try read_int(u32, ms, at + 4 + 28)
+                        };
                         if (is_exact) return spot;
                         if (best == null) best = spot;
                     }
@@ -709,14 +785,20 @@ pub const Pdb = struct {
                 if (line < self.line) items.clear();
                 if (line <= self.line) items.push(self.a, .{ .isect, .off });
             }
-            if (line < self.line or (line == self.line and self.spot != null and isect == self.spot.!.isect and off < self.spot.!.off)) {
+            if (line < self.line
+                    or (line == self.line
+                        and self.spot != null
+                        and isect == self.spot.!.isect
+                        and off < self.spot.!.off)) {
                 self.line = line;
                 self.spot = .{ .isect, .off };
             }
         }
     };
 
-    fn find_inline(self: *const Pdb, syms: []const u8, tables: Tables, suffix: []const u8, line: u32, best: *LineMatch) !void {
+    fn find_inline(
+        self: *const Pdb, syms: []const u8, tables: Tables, suffix: []const u8, line: u32, best: *LineMatch
+    ) !void {
         if (tables.inlinees.len == 0) return;
         // 先按模块排除没有目标源文件的情形，避免遍历无关模块的符号。
         var file: usize = 0;
@@ -749,7 +831,8 @@ pub const Pdb = struct {
                 var ranges = codeview.Ranges.init(d[header..], initial);
                 var site_line: u32 = 0xffffffff;
                 while (ranges.next()) |row| {
-                    if (row.low >= size or row.pos.line < line or row.pos.line > best.line or row.pos.line >= site_line) continue;
+                    if (row.low >= size or row.pos.line < line or row.pos.line > best.line or row.pos.line >= site_line)
+                        continue;
                     if (!self.file_matches(tables.sums, row.pos.file, suffix)) continue;
                     best.offer(seg, #checked_add(code, row.low) ?? continue, row.pos.line);
                     site_line = row.pos.line;
@@ -763,7 +846,9 @@ pub const Pdb = struct {
     }
 
     // 一个源码行可被内联进多个不同位置，保留最接近的可执行行的全部起点。
-    pub fn line_spots(self: *const Pdb, file_suffix: []const u8, line: u32, a: mem.Allocator, all: ?*RawList(Spot)) !?Spot {
+    pub fn line_spots(
+        self: *const Pdb, file_suffix: []const u8, line: u32, a: mem.Allocator, all: ?*RawList(Spot)
+    ) !?Spot {
         var best = LineMatch{ .a, .all };
         if (all != null) all.clear();
         for m in self.modules {
@@ -901,7 +986,8 @@ pub const Pdb = struct {
             if (format > 1) return null;
             var at: usize = 4;
             while (at + 12 <= data.len) {
-                if ((try read_int(u32, data, at)) == id) return .{ .file = try read_int(u32, data, at + 4), .line = try read_int(u32, data, at + 8) };
+                if ((try read_int(u32, data, at)) == id)
+                    return .{ .file = try read_int(u32, data, at + 4), .line = try read_int(u32, data, at + 8) };
                 at += 12;
                 if (format == 1) {
                     const extra = (try read_int(u32, data, at)) as usize;
@@ -921,7 +1007,10 @@ pub const Pdb = struct {
         return mem.dupe(out, u8, mem.cstr_at(self.names, 12 + off));
     }
 
-    fn lines(self: *const Pdb, out: mem.Allocator, ms: []const u8, m: Module, isect: u16, off: u32, f: *Frame, sums: []const u8) !void {
+    fn lines(
+        self: *const Pdb, out: mem.Allocator, ms: []const u8, m: Module, isect: u16, off: u32, f: *Frame,
+        sums: []const u8
+    ) !void {
         const base = m.sym_bytes as usize + m.c11_bytes as usize;
         const end = #min(base + m.c13_bytes as usize, ms.len);
         if (base >= end) return;

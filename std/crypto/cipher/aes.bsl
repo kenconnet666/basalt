@@ -304,7 +304,10 @@ test "AES：FIPS 197 附录 C 的 AES-128 / AES-256；AES-GCM 和 cryptography�
     var key2: [32]u8 = undefined;
     for i in [0..32) { key2[i] = 0x60 + (i as u8); }
     Aes256Gcm.encrypt(ct[0..77], &tag, msg[0..77], "", nonce, key2);
-    try #expect(ct[0..77] == unhex(&b, "a7b9bdd2ac7f6824301377ee9c25f6bbc6fffb5995fb7e0714ca92d96c09b1fa0ddc32f679102ab086ec75536e434c8bd81cface0fd9f1aab3c458bdd2bc09283e8dd3b88bc4121948ba57907f"));
+    try #expect(ct[0..77] == unhex(
+        &b,
+        "a7b9bdd2ac7f6824301377ee9c25f6bbc6fffb5995fb7e0714ca92d96c09b1fa0ddc32f679102ab086ec75536e434c8bd81cface0fd9f1aab3c458bdd2bc09283e8dd3b88bc4121948ba57907f"
+    ));
     try #expect(tag[0..] == unhex(&b, "16933d111ad6c2fa1d8ce52f41149a53"));
     Aes128Gcm.encrypt(ct[0..0], &tag, "", "", nonce, key);
     try #expect(tag[0..] == unhex(&b, "b836462eb1a88e0620986b5d2b3145ef"));

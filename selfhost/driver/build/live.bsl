@@ -60,7 +60,8 @@ const Kept = struct {
             if (now != seen[i + 1]) return false;
         }
         const wide = w.wide_div_needed;
-        return self.stamps.follow(tmp.allocator(), &self.b.p, |unit, text| => self.edit(unit, text)) and wide == w.wide_div_needed;
+        return self.stamps.follow(tmp.allocator(), &self.b.p, |unit, text| => self.edit(unit, text))
+            and wide == w.wide_div_needed;
     }
 
     fn edit(self: *Kept, unit: u32, text: []const u8) bool {
@@ -92,8 +93,21 @@ pub fn lap(i: usize) void {
 
 // 要每次从头走一遍的不留：要生成过程的（备注、插桩的计数、转储）、另有目标的（GPU、只出目标文件）
 pub fn fits(o: *const Options) bool {
-    return enabled and o.on_checked == null and o.fuzz == null and !o.emit_llvm and !o.coverage and !o.pgo_gen and o.pgo_use.len == 0 and
-        !o.remarks and !o.compile_only and o.objects_to.len == 0 and !o.time_trace and !o.dump_ir and !o.o2_again and !o.target.is_gpu() and o.target.os != .webgpu;
+    return enabled
+        and o.on_checked == null
+        and o.fuzz == null
+        and !o.emit_llvm
+        and !o.coverage
+        and !o.pgo_gen
+        and o.pgo_use.len == 0 and
+        !o.remarks
+        and !o.compile_only
+        and o.objects_to.len == 0
+        and !o.time_trace
+        and !o.dump_ir
+        and !o.o2_again
+        and !o.target.is_gpu()
+        and o.target.os != .webgpu;
 }
 
 pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
@@ -110,7 +124,18 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     }
     if (k == null) {
         const x = mem.create(gpa, Kept);
-        x.* = .{ .key = mem.dupe(gpa, u8, key), .b = .{ .a = gpa, .input = "", .opts, .arena = mem.Arena.init(gpa), .p = load.Program.init(gpa), .reader = undefined, .live = true } };
+        x.* = .{
+            .key = mem.dupe(gpa, u8, key),
+            .b = .{
+                .a = gpa,
+                .input = "",
+                .opts,
+                .arena = mem.Arena.init(gpa),
+                .p = load.Program.init(gpa),
+                .reader = undefined,
+                .live = true
+            }
+        };
         x.b.input = mem.dupe(x.b.al(), u8, input);
         x.b.opts = owned(x.b.al(), opts);
         const at = time.DateTime.now_utc().to_unix() * 1_000_000_000;
@@ -167,9 +192,19 @@ fn key_of(a: mem.Allocator, input: []const u8, o: *const Options) []const u8 {
     var parts: RawList([]const u8) = .{};
     defer parts.deinit(al);
     parts.append_slice(al, &.{ process.cwd(al) catch "", input });
-    for v in ([_][]const u8{ "BASALT_HOME", "BASALT_STD", "BASALT_CACHE", "BASALT_TOOLCHAIN_DIR" }) { parts.push(al, (process.env_var(al, v) catch null) ?? ""); }
+    for v in ([_][]const u8{ "BASALT_HOME", "BASALT_STD", "BASALT_CACHE", "BASALT_TOOLCHAIN_DIR" }) {
+        parts.push(al, (process.env_var(al, v) catch null) ?? "");
+    }
     for f in #fields(Options) {
-        if (comptime f.name != "quiet" and f.name != "json_diags" and f.name != "hints" and f.name != "deny_warnings" and f.name != "jobs" and f.name != "output" and f.name != "patch" and f.name != "base_exe" and f.name != "again") {
+        if (comptime f.name != "quiet"
+                and f.name != "json_diags"
+                and f.name != "hints"
+                and f.name != "deny_warnings"
+                and f.name != "jobs"
+                and f.name != "output"
+                and f.name != "patch"
+                and f.name != "base_exe"
+                and f.name != "again") {
             if (comptime f.type == bool) {
                 parts.push(al, if (#field(o.*, f.name)) "1" else "0");
             } else if (comptime f.type == []const u8) {
@@ -239,7 +274,9 @@ fn shapes_of(al: mem.Allocator, w: *const World) []u64 {
         slot.* = #rotl(slot.* ^ v, 29) *% 0x9e3779b97f4a7c15;
     };
     for f in w.functions.items {
-        const flags: u64 = (if (f.used_outside) 1 else 0) as u64 | (if (f.body_pending) 2 else 0) as u64 | (if (f.comptime_only) 4 else 0) as u64;
+        const flags: u64 = (if (f.used_outside) 1
+            else 0) as u64 | (if (f.body_pending) 2 else 0) as u64 | (if (f.comptime_only) 4
+            else 0) as u64;
         const unit = hir.emit_unit(f);
         add(unit, #int_from_ptr(f));
         add(unit, if (f.body) |x| #int_from_ptr(x) else 0);
@@ -333,7 +370,8 @@ pub fn check(a: mem.Allocator, input: []const u8, file: []const u8, limit: usize
     while (lines.next()) |line| {
         at += line.len + 1;
         const t = line.trim();
-        if ((t.starts_with("fn ") or t.starts_with("pub fn ")) and t.ends_with("{") and !t.contains(") type {")) opens.push(al, at);
+        if ((t.starts_with("fn ") or t.starts_with("pub fn ")) and t.ends_with("{") and !t.contains(") type {"))
+            opens.push(al, at);
     }
     const step = #max(1, opens.items.len / #max(1, limit));
     var i: usize = 0;
@@ -343,7 +381,9 @@ pub fn check(a: mem.Allocator, input: []const u8, file: []const u8, limit: usize
     var whole: usize = 0;
     while (i < opens.items.len) : (i += step) {
         const cut = opens.items[i];
-        io.write_file(fs, file, fmt.alloc_print(al, $"{original[0..cut]}    if (#black_box(false)) #trap();\n\n{original[cut..]}")) catch return 1;
+        io.write_file(
+            fs, file, fmt.alloc_print(al, $"{original[0..cut]}    if (#black_box(false)) #trap();\n\n{original[cut..]}")
+        ) catch return 1;
         const before = kept.items[^1].edits;
         const t0 = time.Instant.now();
         const r = build(a, input, opts);
@@ -379,9 +419,15 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
     defer fs.delete_tree(a, dir) catch {};
     const files = [_][2][]const u8{
         .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
-        .{ "area.bsl", "import std.io;\nimport std.core.fmt;\n\npub fn area(w: i32, h: i32) i32 {\n    return w * h;\n}\n\npub fn twice(T: type, x: T) T {\n    return x + x;\n}\n\n// 贴进调用的地方\npub fn say(text: fmt.Interp) void {\n    io.println(text);\n}\n" },
+        .{
+            "area.bsl",
+            "import std.io;\nimport std.core.fmt;\n\npub fn area(w: i32, h: i32) i32 {\n    return w * h;\n}\n\npub fn twice(T: type, x: T) T {\n    return x + x;\n}\n\n// 贴进调用的地方\npub fn say(text: fmt.Interp) void {\n    io.println(text);\n}\n"
+        },
         .{ "names.bsl", "pub fn name() []const u8 {\n    return \"box\";\n}\n" },
-        .{ "main.bsl", "import .area;\nimport .names;\n\npub fn main() void {\n    area.say($\"{names.name()} {area.area(3, 4)} {area.twice(i32, 5)}\");\n}\n" },
+        .{
+            "main.bsl",
+            "import .area;\nimport .names;\n\npub fn main() void {\n    area.say($\"{names.name()} {area.area(3, 4)} {area.twice(i32, 5)}\");\n}\n"
+        },
     };
     for f in files { try io.write_file(fs, io.path.join(a, dir, f[0]), f[1]); }
     const main_file = io.path.join(a, dir, "main.bsl");
@@ -389,12 +435,29 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
     const steps = [_]Step{
         .{ .file = "area.bsl", .old = "", .new = "", .want = "box 12 10\n" },
         .{ .file = "names.bsl", .old = "\"box\"", .new = "\"crate\"", .want = "crate 12 10\n", .at_most = 1 },
-        .{ .file = "area.bsl", .old = "return w * h;", .new = "const x = w * h;\n\n    return x + 1;", .want = "crate 13 10\n", .at_most = 2 }, // 后面的 say 平移了，main 里贴着它
+        .{
+            .file = "area.bsl",
+            .old = "return w * h;",
+            .new = "const x = w * h;\n\n    return x + 1;",
+            .want = "crate 13 10\n",
+            .at_most = 2
+        }, // 后面的 say 平移了，main 里贴着它
         .{ .file = "area.bsl", .old = "return x + x;", .new = "return x * 3;", .want = "crate 13 15\n" }, // 泛型的实例
         .{ .file = "names.bsl", .old = "\"crate\"", .new = "missing", .want = "" }, // 编不过
         .{ .file = "names.bsl", .old = "return missing;", .new = "return \"bag\";", .want = "bag 13 15\n" },
-        .{ .file = "names.bsl", .old = "pub fn name()", .new = "pub fn other() void {}\n\npub fn name()", .want = "bag 13 15\n" }, // 动了声明：从头编
-        .{ .file = "main.bsl", .old = "area.area(3, 4)", .new = "area.area(5, 4)", .want = "bag 21 15\n", .at_most = 1 },
+        .{
+            .file = "names.bsl",
+            .old = "pub fn name()",
+            .new = "pub fn other() void {}\n\npub fn name()",
+            .want = "bag 13 15\n"
+        }, // 动了声明：从头编
+        .{
+            .file = "main.bsl",
+            .old = "area.area(3, 4)",
+            .new = "area.area(5, 4)",
+            .want = "bag 21 15\n",
+            .at_most = 1
+        },
     };
     for s in steps {
         const path = io.path.join(a, dir, s.file);

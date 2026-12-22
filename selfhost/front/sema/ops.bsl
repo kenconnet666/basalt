@@ -230,7 +230,9 @@ fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) 
 }
 
 // 先查两边的类型和显式导入，保留原有 DSL 对数学符号的定义。
-fn overloaded_binary(b: *Body, name: []const u8, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) ?*hir.Expr {
+fn overloaded_binary(
+    b: *Body, name: []const u8, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span
+) ?*hir.Expr {
     const lt = op_type(x.ty, &.{name});
     if (lt != null) {
         if (pick_op(b, lt, name, &.{ x, y })) |f| return call_op(b, f, &.{ x, y }, span);
@@ -248,20 +250,28 @@ fn overloaded_binary(b: *Body, name: []const u8, x: *hir.Expr, y: *hir.Expr, spa
 
 // a op b 的重载：先在左边的类型里找；左边是基本类型（或者左边的类型没有收这两个的）时到右边的类型里找（2 * v，不自动交换两边）。
 // y 为空时按左边的重载查右边
-pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
+pub fn op_binary(
+    b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span
+) *hir.Expr {
     const lt = op_type(x.ty, &.{name});
     const y = y0 ?? (if (lt != null) op_operand(b, rhs.!, lt, name, 2, 1) else check(b, rhs.!, null));
     if (is_err(y.ty)) return error_expr(b, span);
     if (overloaded_binary(b, name, x, y, span, op_span)) |result| return result;
     if (flags_enum(x.ty) and x.ty == y.ty) {
-        const op: ?hir.BinOp = if (name == "operator∪") .bor else if (name == "operator∩") .band else if (name == "operator⊕") .bxor else null;
+        const op: ?hir.BinOp = if (name == "operator∪") .bor
+            else if (name == "operator∩") .band
+            else if (name == "operator⊕") .bxor
+            else null;
         if (op != null) return mk(b, x.ty, span, .{ .binary = .{ .op = op, .lhs = x, .rhs = y } });
     }
     if (name == "operator∈" or name == "operator∉") {
         return symbol_membership(b, x, y, name == "operator∉", span, op_span);
     }
     if (symbol_op(name[8..])) {
-        rep(b, "S012", op_span, $"no '{name}' takes {tname(b, x.ty)} and {tname(b, y.ty)}: write one in either type, or import a module's ('import m.{{{name}}}')");
+        rep(
+            b, "S012", op_span,
+            $"no '{name}' takes {tname(b, x.ty)} and {tname(b, y.ty)}: write one in either type, or import a module's ('import m.{{{name}}}')"
+        );
         return error_expr(b, span);
     }
     if (lt == null and op_type(y.ty, &.{name}) == null) {
@@ -298,9 +308,15 @@ pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Spa
     const f = pick_op(b, t, base, &.{ x, y });
     if (f == null or f.ty.!.data.function.ret.data != .bool_) {
         if (f != null) {
-            rep(b, "S012", op_span, $"'{tok_text(k)}' is derived only from an '{base}' that returns bool; write '{name}'");
+            rep(
+                b, "S012", op_span,
+                $"'{tok_text(k)}' is derived only from an '{base}' that returns bool; write '{name}'"
+            );
         } else {
-            rep(b, "S012", op_span, $"{t.named().!.display} has no '{name}', and its '{base}' doesn't take {tname(b, x.ty)} and {tname(b, y.ty)} to derive it");
+            rep(
+                b, "S012", op_span,
+                $"{t.named().!.display} has no '{name}', and its '{base}' doesn't take {tname(b, x.ty)} and {tname(b, y.ty)} to derive it"
+            );
         }
         return error_expr(b, span);
     }
@@ -311,7 +327,13 @@ pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Spa
 }
 
 fn hoist_op(b: *Body, e: *hir.Expr, pre: *hir.Block) *hir.Expr {
-    if (e.data == .local or e.data == .global or e.ty.is_untyped() or e.data == .int or e.data == .float or e.data == .float_bits) return e;
+    if (e.data == .local
+            or e.data == .global
+            or e.ty.is_untyped()
+            or e.data == .int
+            or e.data == .float
+            or e.data == .float_bits)
+        return e;
     const at = n_span(b, e);
     const l = hidden_local(b, "__op", e.ty, at);
     pre.stmts.push(b.al(), var_stmt(b, at, l, e));
@@ -341,12 +363,16 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
         if (t.named().!.ops.contains("operator[]")) {
             rep(b, "S012", n.span, $"{t.named().!.display} has no 'operator[]' taking these indices");
         } else {
-            rep(b, "S002", n.span, $"can't index {t.named().!.display} (only arrays, slices, [*]T and types with 'operator[]')");
+            rep(
+                b, "S002", n.span,
+                $"can't index {t.named().!.display} (only arrays, slices, [*]T and types with 'operator[]')"
+            );
         }
         return error_expr(b, n.span);
     }
     const r = call_op(b, f, args.items, n.span);
-    if (r.ty.data == .pointer and !r.ty.data.pointer.many) return mk(b, r.ty.data.pointer.elem, n.span, .{ .deref = r });
+    if (r.ty.data == .pointer and !r.ty.data.pointer.many)
+        return mk(b, r.ty.data.pointer.elem, n.span, .{ .deref = r });
     return r;
 }
 
@@ -355,7 +381,10 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
     var base = base0;
     const lenf = method_of(b.x.c.w, t, "len");
     if (se.hi == null and lenf == null) {
-        rep(b, "S012", n.span, $"'{n_text(b, se.base.span)}[lo..]' needs '{t.named().!.display}.len()' for the upper bound");
+        rep(
+            b, "S012", n.span,
+            $"'{n_text(b, se.base.span)}[lo..]' needs '{t.named().!.display}.len()' for the upper bound"
+        );
         return error_expr(b, n.span);
     }
     const pre = new_block(b, n.span);
@@ -385,7 +414,9 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
             rep(b, "S012", n.span, $"'{t.named().!.display}.len' should take only self");
             return error_expr(b, n.span);
         }
-        const self = self_value(b, base, sig.data.function.params[0], t, se.base.span, "len") ?? return error_expr(b, n.span);
+        const self = self_value(
+            b, base, sig.data.function.params[0], t, se.base.span, "len"
+        ) ?? return error_expr(b, n.span);
         const xs = mem.alloc(b.al(), *hir.Expr, 1);
         xs[0] = self;
         hi = mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = lf, .args = xs } });
@@ -396,7 +427,10 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
         if (t.named().!.ops.contains("operator[..]")) {
             rep(b, "S012", n.span, $"{t.named().!.display} has no 'operator[..]' taking these bounds");
         } else {
-            rep(b, "S002", n.span, $"can't slice {t.named().!.display} (only arrays, slices and types with 'operator[..]')");
+            rep(
+                b, "S002", n.span,
+                $"can't slice {t.named().!.display} (only arrays, slices and types with 'operator[..]')"
+            );
         }
         return error_expr(b, n.span);
     }
@@ -451,7 +485,8 @@ pub fn struct_eq(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span
     const found_r = fields_eq(b, t, x, y, span, &bad);
     if (found_r == null) {
         const i = bad.!;
-        const which = if (si.shape == .tuple) fmt.alloc_print(b.al(), $"element {i}") else fmt.alloc_print(b.al(), $"field '{si.fields.items[i].name}'");
+        const which = if (si.shape == .tuple) fmt.alloc_print(b.al(), $"element {i}")
+            else fmt.alloc_print(b.al(), $"field '{si.fields.items[i].name}'");
         rep(b, "S002", op_span, $"{which} ({tname(b, si.fields.items[i].ty)}) has no ==");
         return error_expr(b, span);
     }
@@ -466,7 +501,12 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
     const t = x.ty;
     if (is_err(t)) return mk(b, tt.bool_t, span, .{ .bool_ = false });
     const own_eq = t.named() != null and t.named().!.ops.contains("operator==");
-    if (t.is_numeric() or t.data == .bool_ or (t.data == .enum_ and !own_eq) or t.data == .pointer or t.data == .error_set or types.is_string(t)) {
+    if (t.is_numeric()
+            or t.data == .bool_
+            or (t.data == .enum_ and !own_eq)
+            or t.data == .pointer
+            or t.data == .error_set
+            or types.is_string(t)) {
         return mk(b, tt.bool_t, span, .{ .compare = .{ .op = .eq, .lhs = x, .rhs = y } });
     }
     if (t.data == .struct_ and t.data.struct_.structural()) {
@@ -480,7 +520,8 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
             const ex = mk(b, t.data.array.elem, span, .{ .index = .{ .base = x, .index = idx, .checked = false } });
             const ey = mk(b, t.data.array.elem, span, .{ .index = .{ .base = y, .index = idx, .checked = false } });
             const e = value_eq(b, ex, ey, span) ?? return null;
-            all = if (all) |prev| mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = prev, .rhs = e } }) else e;
+            all = if (all) |prev| mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = prev, .rhs = e } })
+                else e;
         }
         return all ?? mk(b, tt.bool_t, span, .{ .bool_ = true });
     }
@@ -515,7 +556,8 @@ pub fn fields_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span,
 pub fn value_lt(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
     const t = x.ty;
     const own_lt = t.named() != null and t.named().!.ops.contains("operator<");
-    if (t.is_numeric() or t.data == .bool_ or (t.data == .enum_ and !own_lt)) return mk(b, b.tt().bool_t, span, .{ .compare = .{ .op = .lt, .lhs = x, .rhs = y } });
+    if (t.is_numeric() or t.data == .bool_ or (t.data == .enum_ and !own_lt))
+        return mk(b, b.tt().bool_t, span, .{ .compare = .{ .op = .lt, .lhs = x, .rhs = y } });
     if (t.named() != null) {
         named_ready(b.x.c.w, t);
         if (pick_op(b, t, "operator<", &.{ x, y })) |f| {
@@ -570,7 +612,8 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
         var hi = if (r.hi) |bound| check(b, bound, want) else x;
         if (is_err(x.ty) or is_err(lo.ty) or is_err(hi.ty)) return error_expr(b, n.span);
         // 三个落到同一个类型上（x 可能在第二次才落地，所以 lo 再跟一次）
-        if (!unify(b, &x, &lo, ie.op_span) or !unify(b, &x, &hi, ie.op_span) or !unify(b, &x, &lo, ie.op_span)) return error_expr(b, n.span);
+        if (!unify(b, &x, &lo, ie.op_span) or !unify(b, &x, &hi, ie.op_span) or !unify(b, &x, &lo, ie.op_span))
+            return error_expr(b, n.span);
         if (!x.ty.is_numeric()) {
             rep(b, "S002", ie.op_span, $"'in' with a range needs numbers, found {tname(b, x.ty)}");
             return error_expr(b, n.span);
@@ -583,9 +626,19 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
         }
         const pre = new_block(b, n.span);
         x = membership_value(b, pre, x, ie.value.span);
-        const ge = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = if (r.open_left) .lt else .le, .lhs = lo, .rhs = x } });
-        const lt = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = if (r.inclusive) .le else .lt, .lhs = x, .rhs = hi } });
-        const both = if (r.lo == null) lt else if (r.hi == null) ge else mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = lt } });
+        const ge = mk(b, tt.bool_t, n.span, .{ .compare = .{
+            .op = if (r.open_left) .lt else .le,
+            .lhs = lo,
+            .rhs = x
+        } });
+        const lt = mk(b, tt.bool_t, n.span, .{ .compare = .{
+            .op = if (r.inclusive) .le else .lt,
+            .lhs = x,
+            .rhs = hi
+        } });
+        const both = if (r.lo == null) lt
+            else if (r.hi == null) ge
+            else mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = lt } });
         return if (pre.stmts.items.len == 0) both else stmt_expr(b, tt.bool_t, n.span, pre, both);
     }
     const set = check(b, ie.set, null);
@@ -611,7 +664,9 @@ fn membership_value(b: *Body, pre: *hir.Block, x: *hir.Expr, span: ast.Span) *hi
 fn contains_call(b: *Body, n: *ast.Node, ie: ast.InExpr, set: *hir.Expr, c: ast.Call) *hir.Expr {
     if (call_builtin_method(b, n, c, set, ie.set.span, "contains")) |result| return result;
     const func = contains_method(b, set, ie.op_span) ?? return error_expr(b, n.span);
-    const self = self_value(b, set, func.ty.!.data.function.params[0], func.owner.!, ie.set.span, func.display) ?? return error_expr(b, n.span);
+    const self = self_value(
+        b, set, func.ty.!.data.function.params[0], func.owner.!, ie.set.span, func.display
+    ) ?? return error_expr(b, n.span);
     return call_direct(b, n, func, self, c);
 }
 
@@ -636,7 +691,9 @@ fn contains_method(b: *Body, set: *hir.Expr, op_span: ast.Span) ?*hir.Function {
 }
 
 // 数学符号的实参已经为重载检查过，不能再查一遍。没有单独定义 ∉ 时优先复用 ∈。
-fn symbol_membership(b: *Body, x: *hir.Expr, set: *hir.Expr, negated: bool, span: ast.Span, op_span: ast.Span) *hir.Expr {
+fn symbol_membership(
+    b: *Body, x: *hir.Expr, set: *hir.Expr, negated: bool, span: ast.Span, op_span: ast.Span
+) *hir.Expr {
     if (negated) {
         if (overloaded_binary(b, "operator∈", x, set, span, op_span)) |v| return membership_result(b, v, true, span);
     }
@@ -649,7 +706,8 @@ fn symbol_membership(b: *Body, x: *hir.Expr, set: *hir.Expr, negated: bool, span
             rep(b, "S012", op_span, $"{tname(b, set.ty)} has no method 'contains'");
             return error_expr(b, span);
         }
-        const f = (if (sym.generic) instantiate(b, sym, &.{ recv, x }, op_span) else sym.func) ?? return error_expr(b, span);
+        const f = (if (sym.generic) instantiate(b, sym, &.{ recv, x }, op_span)
+            else sym.func) ?? return error_expr(b, span);
         result = call_op(b, f, &.{ recv, x }, span);
     } else {
         const f = contains_method(b, set, op_span) ?? return error_expr(b, span);

@@ -11,7 +11,9 @@ import ..fs.{File, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset, watch_f
 import ..net.{Address, Datagram, SockAddr, Socket};
 import ..process.{Child, Command};
 import ..fs.{close_file, open_file, watch_open_path};
-import ..net.{bind_sock, close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr};
+import ..net.{
+    bind_sock, close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr
+};
 import ..process.{kill_child, spawn_child, wait_blocking};
 import ..win32.{finish_windows};
 
@@ -45,8 +47,20 @@ const SockScratch = struct { wb: WsaBuf, flags: u32 }; // WSARecv / WSASend
 const UdpScratch = struct { wb: WsaBuf, flags: u32, from_len: i32, from: [28]u8, sa: SockAddr };
 
 pub fn ev_init(a: mem.Allocator) !Backend {
-    const port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) ?? return error.system_resources;
-    return .{ .a, .port, .files = .{}, .socks = .{}, .accept_ex = 0, .connect_ex = 0, .entries = undefined, .count = 0, .at = 0 };
+    const port = CreateIoCompletionPort(
+        #ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1
+    ) ?? return error.system_resources;
+    return .{
+        .a,
+        .port,
+        .files = .{},
+        .socks = .{},
+        .accept_ex = 0,
+        .connect_ex = 0,
+        .entries = undefined,
+        .count = 0,
+        .at = 0
+    };
 }
 
 pub fn ev_deinit(b: *Backend) void {
@@ -122,7 +136,8 @@ pub fn ev_owns_file(b: *const Backend, h: i64) bool {
 }
 
 pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) !void {
-    if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, s.handle as usize), b.port, 0, 0) == null) return error.system_resources;
+    if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, s.handle as usize), b.port, 0, 0) == null)
+        return error.system_resources;
     b.socks.put(b.a, s.handle, v6);
 }
 
@@ -237,7 +252,10 @@ pub fn ev_start_watch(b: *Backend, e: *EvOp, w: WatchReq) Start {
     _ = b;
     e.os.ov = zero_ov(0);
     e.os.handle = w.h as usize;
-    if (ReadDirectoryChangesW(#ptr_from_int(*anyopaque, w.h as usize), w.buf.ptr, #min(w.buf.len, 0x10000) as u32, if (w.recursive) 1 else 0, watch_filter, null, &e.os.ov, null) == 0) {
+    if (ReadDirectoryChangesW(
+        #ptr_from_int(*anyopaque, w.h as usize), w.buf.ptr, #min(w.buf.len, 0x10000) as u32, if (w.recursive) 1 else 0,
+        watch_filter, null, &e.os.ov, null
+    ) == 0) {
         e.op.res = .{ .n = error.read_failed };
         return .done;
     }
@@ -270,7 +288,9 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
     e.os.ov = zero_ov(0);
     const addr_len: u32 = if (local) 126 else 44; // 各 sockaddr_un / sockaddr_in6 + 16
     const accept_ex = #ptr_from_int(*fn (u64, u64, usize, u32, u32, u32, ?*u32, *WinOverlapped) i32, b.accept_ex);
-    if (accept_ex(l.handle as u64, s.handle as u64, #int_from_ptr(&e.scratch), 0, addr_len, addr_len, null, &e.os.ov) == 0) {
+    if (accept_ex(
+        l.handle as u64, s.handle as u64, #int_from_ptr(&e.scratch), 0, addr_len, addr_len, null, &e.os.ov
+    ) == 0) {
         const err = WSAGetLastError();
         if (err != 997) { // WSA_IO_PENDING
             close_sock(s);
@@ -314,7 +334,9 @@ pub fn ev_start_connect(b: *Backend, e: *EvOp, addr: Address) Start {
     };
     e.os.handle = s.handle as usize;
     e.os.ov = zero_ov(0);
-    const connect_ex = #ptr_from_int(*fn (u64, *const [28]u8, i32, usize, u32, ?*u32, *WinOverlapped) i32, b.connect_ex);
+    const connect_ex = #ptr_from_int(
+        *fn (u64, *const [28]u8, i32, usize, u32, ?*u32, *WinOverlapped) i32, b.connect_ex
+    );
     if (connect_ex(s.handle as u64, &sa.bytes, sa.len, 0, 0, null, &e.os.ov) == 0) {
         const err = WSAGetLastError();
         if (err != 997) {
@@ -354,7 +376,8 @@ pub fn ev_start_sock(b: *Backend, e: *EvOp, s: Socket, addr: usize, len: usize, 
     sc.flags = 0;
     e.os.handle = s.handle as usize;
     e.os.ov = zero_ov(0);
-    const r = if (is_send) WSASend(s.handle as u64, &sc.wb, 1, null, 0, &e.os.ov, null) else WSARecv(s.handle as u64, &sc.wb, 1, null, &sc.flags, &e.os.ov, null);
+    const r = if (is_send) WSASend(s.handle as u64, &sc.wb, 1, null, 0, &e.os.ov, null)
+        else WSARecv(s.handle as u64, &sc.wb, 1, null, &sc.flags, &e.os.ov, null);
     if (r != 0) {
         const err = WSAGetLastError();
         if (err != 997) {
@@ -416,7 +439,8 @@ pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !Da
     _ = canceled;
     const u = &e.scratch as *UdpScratch;
     const unknown = Address.ip4(0, 0, 0, 0, 0);
-    if (e.os.status == 0x80000005) return Datagram{ .len = u.wb.len as usize, .from = sockaddr_address(&u.from) ?? unknown }; // STATUS_BUFFER_OVERFLOW：截断了
+    if (e.os.status == 0x80000005)
+        return Datagram{ .len = u.wb.len as usize, .from = sockaddr_address(&u.from) ?? unknown }; // STATUS_BUFFER_OVERFLOW：截断了
     if (e.os.status != 0) return if (e.os.status == 0xC0000120) error.canceled else overlapped_error(s, &e.os.ov);
     return Datagram{ .len = e.os.bytes as usize, .from = sockaddr_address(&u.from) ?? unknown };
 }
@@ -426,7 +450,10 @@ pub fn ev_start_process_wait(b: *Backend, e: *EvOp, c: *Child) Start {
     e.os.ov = zero_ov(0);
     e.os.port = b.port;
     var wh: ?*anyopaque = null;
-    if (RegisterWaitForSingleObject(&wh, #ptr_from_int(*anyopaque, c.handle as usize), process_exited, e, 0xFFFFFFFF, 0x8) == 0) return .here; // WT_EXECUTEONLYONCE
+    if (RegisterWaitForSingleObject(
+        &wh, #ptr_from_int(*anyopaque, c.handle as usize), process_exited, e, 0xFFFFFFFF, 0x8
+    ) == 0)
+        return .here; // WT_EXECUTEONLYONCE
     e.aux = #int_from_ptr(wh.!);
     return .uncancelable;
 }
@@ -453,7 +480,13 @@ fn process_exited(ctx: ?*anyopaque, timed_out: u8) void {
 }
 
 fn zero_ov(offset: u64) WinOverlapped {
-    return .{ .internal = 0, .internal_high = 0, .offset = #trunc(u32, offset), .offset_high = #trunc(u32, offset >> 32), .event = null };
+    return .{
+        .internal = 0,
+        .internal_high = 0,
+        .offset = #trunc(u32, offset),
+        .offset_high = #trunc(u32, offset >> 32),
+        .event = null
+    };
 }
 
 // 读写文件没交出去时的错误
@@ -473,8 +506,18 @@ fn overlapped_error(s: Socket, ov: *WinOverlapped) anyerror {
 
 // AcceptEx / ConnectEx 不在 ws2_32 里直接导出：经 WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER) 拿地址
 const Guid = struct { a: u32, b: u16, c: u16, d: [8]u8 };
-const wsaid_acceptex = Guid{ .a = 0xb5367df1, .b = 0xcbac, .c = 0x11cf, .d = .{ 0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92 } };
-const wsaid_connectex = Guid{ .a = 0x25a207b9, .b = 0xddf3, .c = 0x4660, .d = .{ 0x8e, 0xe9, 0x76, 0xe5, 0x8c, 0x74, 0x06, 0x3e } };
+const wsaid_acceptex = Guid{
+    .a = 0xb5367df1,
+    .b = 0xcbac,
+    .c = 0x11cf,
+    .d = .{ 0x95, 0xca, 0x00, 0x80, 0x5f, 0x48, 0xa1, 0x92 }
+};
+const wsaid_connectex = Guid{
+    .a = 0x25a207b9,
+    .b = 0xddf3,
+    .c = 0x4660,
+    .d = .{ 0x8e, 0xe9, 0x76, 0xe5, 0x8c, 0x74, 0x06, 0x3e }
+};
 
 fn load_ext(s: Socket, id: *const Guid) usize {
     var out: usize = 0;
@@ -485,21 +528,39 @@ fn load_ext(s: Socket, id: *const Guid) usize {
 
 const WsaBuf = struct { len: u32, buf: usize };
 
-extern fn WSASendTo(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: u32, to: *const [28]u8, to_len: i32, ov: *WinOverlapped, done: ?*anyopaque) i32;
-extern fn WSARecvFrom(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: *u32, from: *[28]u8, from_len: *i32, ov: *WinOverlapped, done: ?*anyopaque) i32;
-extern fn WSAIoctl(s: u64, code: u32, input: *const Guid, in_len: u32, output: *usize, out_len: u32, bytes: *u32, ov: ?*WinOverlapped, done: ?*anyopaque) i32;
+extern fn WSASendTo(
+    s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: u32, to: *const [28]u8, to_len: i32, ov: *WinOverlapped,
+    done: ?*anyopaque
+) i32;
+extern fn WSARecvFrom(
+    s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: *u32, from: *[28]u8, from_len: *i32, ov: *WinOverlapped,
+    done: ?*anyopaque
+) i32;
+extern fn WSAIoctl(
+    s: u64, code: u32, input: *const Guid, in_len: u32, output: *usize, out_len: u32, bytes: *u32, ov: ?*WinOverlapped,
+    done: ?*anyopaque
+) i32;
 extern fn WSARecv(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: *u32, ov: *WinOverlapped, done: ?*anyopaque) i32;
 extern fn WSASend(s: u64, bufs: *WsaBuf, n: u32, bytes: ?*u32, flags: u32, ov: *WinOverlapped, done: ?*anyopaque) i32;
 extern fn WSAGetOverlappedResult(s: u64, ov: *WinOverlapped, bytes: *u32, wait: i32, flags: *u32) i32;
 extern fn WSAGetLastError() i32;
-@link_name("setsockopt") extern fn win_setsockopt_ev(s: u64, level: i32, name: i32, val: ?*const anyopaque, len: i32) i32;
+@link_name("setsockopt") extern fn win_setsockopt_ev(
+    s: u64, level: i32, name: i32, val: ?*const anyopaque, len: i32
+) i32;
 extern fn CreateIoCompletionPort(h: ?*anyopaque, port: ?*anyopaque, key: usize, threads: u32) ?*anyopaque;
 extern fn CancelIoEx(h: ?*anyopaque, ov: ?*WinOverlapped) i32;
-extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *WinOverlapped, routine: ?*anyopaque) i32;
-extern fn RegisterWaitForSingleObject(wait: *?*anyopaque, h: ?*anyopaque, callback: *fn (?*anyopaque, u8) void, ctx: ?*anyopaque, ms: u32, flags: u32) i32;
+extern fn ReadDirectoryChangesW(
+    h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *WinOverlapped,
+    routine: ?*anyopaque
+) i32;
+extern fn RegisterWaitForSingleObject(
+    wait: *?*anyopaque, h: ?*anyopaque, callback: *fn (?*anyopaque, u8) void, ctx: ?*anyopaque, ms: u32, flags: u32
+) i32;
 extern fn UnregisterWaitEx(wait: ?*anyopaque, done: ?*anyopaque) i32;
 extern fn PostQueuedCompletionStatus(port: ?*anyopaque, bytes: u32, key: usize, ov: ?*WinOverlapped) i32;
-extern fn GetQueuedCompletionStatusEx(port: ?*anyopaque, entries: [*]OverlappedEntry, n: u32, removed: *u32, ms: u32, alertable: i32) i32;
+extern fn GetQueuedCompletionStatusEx(
+    port: ?*anyopaque, entries: [*]OverlappedEntry, n: u32, removed: *u32, ms: u32, alertable: i32
+) i32;
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn GetLastError() u32;
 // 同 fs.bsl 的 ReadFile / WriteFile，换了参数类型（OVERLAPPED 是这里的，读到几个不要）

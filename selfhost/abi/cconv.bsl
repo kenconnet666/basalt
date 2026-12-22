@@ -101,7 +101,9 @@ pub const Arg = struct {
     pad: ?Coerce = null, // 前面先放一个这个样子的空参数（MIPS N64 按 16 对齐的参数：同 clang 的 PaddingType），调用时传 undef
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, aapcs32, aapcs32_soft, wasm }; // aapcs32：32 位 ARM 的硬浮点（AAPCS-VFP）；aapcs32_soft：没有 FPU 的（Cortex-M0、M3：浮点、HFA 都按整数传）； // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+pub const Target = enum {
+    win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, aapcs32, aapcs32_soft, wasm
+}; // aapcs32：32 位 ARM 的硬浮点（AAPCS-VFP）；aapcs32_soft：没有 FPU 的（Cortex-M0、M3：浮点、HFA 都按整数传）； // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
 // lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
 // 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
@@ -706,7 +708,9 @@ fn byte_vector(e: *const Cx, t: *Type) Part {
 fn pair_type(e: *const Cx, lo0: Part, hi: Part) Coerce {
     var lo = lo0;
     const start = part_size(e, lo).next_multiple_of(part_align(e, hi));
-    if (start != 8) lo = if (lo == .scalar and lo.scalar == .float) .{ .scalar = .{ .float = .f64 } } else .{ .scalar = .{ .int = 64 } };
+    if (start != 8)
+        lo = if (lo == .scalar and lo.scalar == .float) .{ .scalar = .{ .float = .f64 } }
+            else .{ .scalar = .{ .int = 64 } };
     const parts = mem.alloc(e.keep, Part, 2);
     parts[0] = lo;
     parts[1] = hi;
@@ -740,9 +744,11 @@ fn aggregate(t: *Type) bool {
 // 寄存器不够或者分到 memory 的参数：标量照常直接传（压栈），聚合按值压栈（8 字节对齐以上）；整数寄存器用完时 8 字节以内的按 iN
 fn indirect_arg(e: *const Cx, t: *Type, free_int: u32) Arg {
     const illegal_vector = t.data == .vector and size_of(e, t) > avx_bytes(e);
-    if (!aggregate(t) and !illegal_vector) return extend_arg(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
+    if (!aggregate(t) and !illegal_vector)
+        return extend_arg(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
     const al = #max(align_of(e, t), 8);
-    if (free_int == 0 and al == 8 and size_of(e, t) <= 8) return .{ .kind = .direct, .coerce = c_int((size_of(e, t) * 8) as u32) };
+    if (free_int == 0 and al == 8 and size_of(e, t) <= 8)
+        return .{ .kind = .direct, .coerce = c_int((size_of(e, t) * 8) as u32) };
     return .{ .kind = .indirect, .byval = true, .align = al };
 }
 
@@ -859,7 +865,8 @@ fn win64(e: *const Cx, t: *Type, is_ret: bool) Arg {
         return .{ .kind = .indirect, .align = align_of(e, t) };
     }
     // long double（mingw 的 80 位）、__float128：参数传地址，返回走 sret（同 mingw 的 gcc，clang 照它）
-    if (t.data == .float and (t.data.float == .f80 or t.data.float == .f128)) return .{ .kind = .indirect, .align = 16 };
+    if (t.data == .float and (t.data.float == .f80 or t.data.float == .f128))
+        return .{ .kind = .indirect, .align = 16 };
     if (types.int_repr(t)) |it| {
         if (it.data.int.bits == 128) {
             if (!is_ret) return .{ .kind = .indirect, .align = 16 };
@@ -867,7 +874,8 @@ fn win64(e: *const Cx, t: *Type, is_ret: bool) Arg {
         }
     }
     if (t.data == .struct_ and t.data.struct_.backing != null and t.data.struct_.backing.!.data.int.bits == 128) {
-        return if (is_ret) .{ .kind = .direct, .coerce = c_vector(.{ .int = 64 }, 2) } else .{ .kind = .indirect, .align = 16 };
+        return if (is_ret) .{ .kind = .direct, .coerce = c_vector(.{ .int = 64 }, 2) }
+            else .{ .kind = .indirect, .align = 16 };
     }
     return .{ .kind = .direct, .coerce = c_value(t) };
 }
@@ -883,7 +891,9 @@ fn aapcs(e: *const Cx, t: *Type, is_ret: bool, darwin: bool) Arg {
     const size = size_of(e, t);
     if (t.data is .vector v) {
         const bits = size * 8;
-        if (is_ret) return if (bits > 128) .{ .kind = .indirect, .align = align_of(e, t) } else .{ .kind = .direct, .coerce = c_value(t) };
+        if (is_ret)
+            return if (bits > 128) .{ .kind = .indirect, .align = align_of(e, t) }
+                else .{ .kind = .direct, .coerce = c_value(t) };
         const legal = (v.len & (v.len - 1)) == 0 and (bits == 64 or (bits == 128 and v.len != 1));
         if (legal) return .{ .kind = .direct, .coerce = c_value(t) };
         if (bits <= 32) return .{ .kind = .direct, .coerce = c_int(32) };
@@ -910,7 +920,8 @@ fn aapcs(e: *const Cx, t: *Type, is_ret: bool, darwin: bool) Arg {
         if (is_ret) {
             if (size <= 8) return .{ .kind = .direct, .coerce = c_int((size * 8) as u32) };
             const rounded = (size + 7) / 8 * 8;
-            if (align_of(e, t) < 16 and rounded == 16) return .{ .kind = .direct, .coerce = c_array(.{ .scalar = .{ .int = 64 } }, 2) };
+            if (align_of(e, t) < 16 and rounded == 16)
+                return .{ .kind = .direct, .coerce = c_array(.{ .scalar = .{ .int = 64 } }, 2) };
             return .{ .kind = .direct, .coerce = c_int((rounded * 8) as u32) };
         }
         const al: u64 = if (align_of(e, t) < 16) 8 else 16;
@@ -933,7 +944,9 @@ fn aapcs32(e: *const Cx, t: *Type, is_ret: bool, vfp: bool) Arg {
     }
     const size = size_of(e, t);
     if (t.data == .vector) {
-        if (is_ret) return if (size > 16) .{ .kind = .indirect, .align = align_of(e, t) } else .{ .kind = .direct, .coerce = c_value(t) };
+        if (is_ret)
+            return if (size > 16) .{ .kind = .indirect, .align = align_of(e, t) }
+                else .{ .kind = .direct, .coerce = c_value(t) };
         // 参数：分量个数是 2 的幂、大于 32 位的照原样传；别的同 clang 的 coerceIllegalVector
         const n = t.data.vector.len;
         if ((n & (n - 1)) == 0 and size > 4) return .{ .kind = .direct, .coerce = c_value(t) };
@@ -1075,7 +1088,11 @@ fn lp64d(e: *const Cx, t: *Type, fixed: bool, regs: *Regs) Arg {
     if (size_of(e, t) == 0) return .{ .kind = .ignore };
     // 64 位以内的：RISC-V 按正好的大小（clang 的 RISCVABIInfo “Use the smallest integer type”），LoongArch 按 GRLen（i64）；寄存器里一样，IR 的签名要对得上
     if (bits <= 64) return .{ .kind = .direct, .coerce = c_int(if (e.platform.arch == .riscv64) bits as u32 else 64) };
-    if (bits <= 128) return .{ .kind = .direct, .coerce = if (al_bits == 128) c_int(128) else c_array(.{ .scalar = .{ .int = 64 } }, 2) };
+    if (bits <= 128)
+        return .{
+            .kind = .direct,
+            .coerce = if (al_bits == 128) c_int(128) else c_array(.{ .scalar = .{ .int = 64 } }, 2)
+        };
     return .{ .kind = .indirect, .align = align_of(e, t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
 }
 
@@ -1083,7 +1100,8 @@ fn lp64d(e: *const Cx, t: *Type, fixed: bool, regs: *Regs) Arg {
 fn rv_extend(t: *Type, ct: Coerce) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
-        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // !void 就是错误编号
+        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true }
+            else null, // !void 就是错误编号
         .struct_ => |st| return if (st.backing) |bt| rv_extend(bt, ct) else null,
         .int, .enum_ => {
             const it = types.int_repr(t).!.data.int;
@@ -1116,13 +1134,18 @@ fn elfv2(e: *const Cx, t: *Type, is_ret: bool) Arg {
     // 参数：只有一个浮点或者 16 字节向量的结构体（一层层包着的、长 1 的数组也算）按那个元素传（同 clang 的 computeInfo：“must be passed in a register”）
     if (!is_ret) {
         if (single_elem(e, t)) |x| {
-            const ok = (x.data == .float and x.data.float != .f80) or (x.data == .vector and x.data.vector.rows == 0 and x.data.vector.elem.data != .bool_ and size_of(e, x) == 16);
+            const ok = (x.data == .float and x.data.float != .f80)
+                or (x.data == .vector
+                    and x.data.vector.rows == 0
+                    and x.data.vector.elem.data != .bool_
+                    and size_of(e, x) == 16);
             if (ok) return .{ .kind = .direct, .coerce = c_value(x), .inreg = true }; // clang 的 getDirectInReg
         }
     }
     var base: ?*Type = null;
     var members: u32 = 0;
-    if (ppc_ha(e, t, &base, &members) and members >= 1 and members <= 8) return .{ .kind = .direct, .coerce = c_array(.{ .value = base.! }, members) };
+    if (ppc_ha(e, t, &base, &members) and members >= 1 and members <= 8)
+        return .{ .kind = .direct, .coerce = c_array(.{ .value = base.! }, members) };
     if (is_ret) {
         if (size > 16) return .{ .kind = .indirect, .align = align_of(e, t) };
         if (size <= 8) return .{ .kind = .direct, .coerce = c_int((size * 8) as u32) };
@@ -1142,7 +1165,8 @@ fn elfv2(e: *const Cx, t: *Type, is_ret: bool) Arg {
 fn widen64(t: *Type, ct: Coerce) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
-        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // !void 就是错误编号
+        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true }
+            else null, // !void 就是错误编号
         .struct_ => |st| return if (st.backing) |bt| widen64(bt, ct) else null,
         .int, .enum_ => {
             const it = types.int_repr(t).!.data.int;
@@ -1239,7 +1263,8 @@ fn zarch(e: *const Cx, t: *Type, is_ret: bool) Arg {
     }
     if (widen64(t, c_value(t))) |x| return x;
     const one = z_single(t);
-    if (one.data == .vector and size_of(e, one) <= 16 and size_of(e, one) == size) return .{ .kind = .direct, .coerce = c_value(one) };
+    if (one.data == .vector and size_of(e, one) <= 16 and size_of(e, one) == size)
+        return .{ .kind = .direct, .coerce = c_value(one) };
     if (size != 1 and size != 2 and size != 4 and size != 8) return .{ .kind = .indirect, .align = al };
     if (is_record(t)) {
         if (one.data is .float k) {
@@ -1282,8 +1307,10 @@ fn wasm(e: *const Cx, t: *Type, is_ret: bool) Arg {
         if (size_of(e, t) == 0) return .{ .kind = .ignore };
         const one = z_single(t);
         if (one.data == .float and one.data.float == .bf16) return .{ .kind = .direct, .coerce = c_int(16) };
-        if (one != t and !aggregate(one)) return extend_arg(one, c_value(one)) ?? .{ .kind = .direct, .coerce = c_value(one) };
-        return if (is_ret) .{ .kind = .indirect, .align = align_of(e, t) } else .{ .kind = .indirect, .byval = true, .align = align_of(e, t) };
+        if (one != t and !aggregate(one))
+            return extend_arg(one, c_value(one)) ?? .{ .kind = .direct, .coerce = c_value(one) };
+        return if (is_ret) .{ .kind = .indirect, .align = align_of(e, t) }
+            else .{ .kind = .indirect, .byval = true, .align = align_of(e, t) };
     }
     return extend_arg(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
 }
@@ -1313,7 +1340,9 @@ fn x86_32(e: *const Cx, t: *Type, is_ret: bool) Arg {
         return .{ .kind = .indirect, .byval = true, .align = 4 };
     }
     if (types.int_repr(t)) |it| {
-        if (it.data.int.bits > 64) return if (is_ret) .{ .kind = .indirect, .align = align_of(e, t) } else .{ .kind = .direct, .coerce = c_value(t) };
+        if (it.data.int.bits > 64)
+            return if (is_ret) .{ .kind = .indirect, .align = align_of(e, t) }
+                else .{ .kind = .direct, .coerce = c_value(t) };
     }
     return extend_arg(t, c_value(t)) ?? .{ .kind = .direct, .coerce = c_value(t) };
 }
@@ -1335,7 +1364,9 @@ fn x86_fields(e: *const Cx, t: *Type) ?Coerce {
             else => return null,
         };
         const bits = scalar_size(e, sc) * 8;
-        const basic = sc == .ptr or (sc == .float and (sc.float == .f32 or sc.float == .f64)) or (sc == .int and (sc.int == 32 or sc.int == 64));
+        const basic = sc == .ptr
+            or (sc == .float and (sc.float == .f32 or sc.float == .f64))
+            or (sc == .int and (sc.int == 32 or sc.int == 64));
         if (!basic or (bits != 32 and bits != 64)) return null;
         parts[k] = .{ .scalar = sc };
         sum += bits / 8;
@@ -1428,7 +1459,8 @@ fn n64_ret_regs(e: *const Cx, t: *Type, size: u64) Coerce {
             if (f.ty.data != .float) all = false;
             fs.push(.{ .value = f.ty });
         }
-        if (all and fs.items.len >= 1 and fs.items.len <= 2) return c_record(fs.to_owned_slice(), t.data.struct_.byte_packed);
+        if (all and fs.items.len >= 1 and fs.items.len <= 2)
+            return c_record(fs.to_owned_slice(), t.data.struct_.byte_packed);
     }
     var parts = List(Part).init(e.keep);
     n64_ints(size, &parts);
@@ -1511,7 +1543,12 @@ fn fp_pair_arg(e: *const Cx, fp: *const FpPair) Arg {
         }
         elts.push(.{ .value = fp.ty[1] });
     }
-    return .{ .kind = .direct, .coerce = c_record(elts.to_owned_slice(), packed or fp.off[0] != 0), .flatten = true, .padded };
+    return .{
+        .kind = .direct,
+        .coerce = c_record(elts.to_owned_slice(), packed or fp.off[0] != 0),
+        .flatten = true,
+        .padded
+    };
 }
 
 // 拆参数时这一段是不是填充（padded 的结构体里的 [N x i8]）

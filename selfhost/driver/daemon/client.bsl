@@ -53,9 +53,20 @@ fn core_path(a: mem.Allocator) ?[]u8 {
 fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
     if (argv.len < 2) return false;
     const what = argv[1];
-    const mine = what == "build" or what == "run" or what == "test" or what == "check" or what == "bench" or what == "fmt" or
+    const mine = what == "build"
+        or what == "run"
+        or what == "test"
+        or what == "check"
+        or what == "bench"
+        or what == "fmt" or
         what == "fix" or what == "doc" or what == "explain" or what == "env" or what == "clean" or
-        what == "def" or what == "refs" or what == "types" or what == "symbols" or what == "rename" or what == "actions" or what == "complete";
+        what == "def"
+        or what == "refs"
+        or what == "types"
+        or what == "symbols"
+        or what == "rename"
+        or what == "actions"
+        or what == "complete";
     if (!mine) return false;
     for x in argv[2..] {
         if (x == "--") break;
@@ -78,7 +89,12 @@ fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream
     if (io.LocalStream.connect(blk, path)) |s| return s else |_| {}
     const flag = fmt.alloc_print(a, $"--socket={path}");
     defer mem.free(a, flag);
-    process.spawn_detached(.{ .argv = &.{ core, "daemon", flag }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return null;
+    process.spawn_detached(.{
+        .argv = &.{ core, "daemon", flag },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore
+    }) catch return null;
     var waited: u32 = 0;
     while (waited < 3_000) : (waited += 10) { // 平常零点几秒；连不上的环境（沙箱里套接字文件不能用）别每条命令都等很久，在这边编就是了
         thread.sleep(time.Duration.from_ms(10));
@@ -113,7 +129,10 @@ fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?
                 const code = run_here(a, &reader);
                 ran.* = code;
                 var text: [4]u8 = undefined;
-                if (!protocol.send(s, protocol.exit, fmt.buf_print(&text, $"{code}") catch "1")) { mem.free(a, f.data); return null; };
+                if (!protocol.send(s, protocol.exit, fmt.buf_print(&text, $"{code}") catch "1")) {
+                    mem.free(a, f.data);
+                    return null;
+                };
             },
             else => { mem.free(a, f.data); return null; },
         }

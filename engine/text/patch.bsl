@@ -39,7 +39,8 @@ pub const Patch = struct {
     pub fn push(self: *Patch, a: mem.Allocator, e: Edit) void {
         if (e.old_start > e.old_end or e.new_start > e.new_end) #panic("patch: bad edit");
         if (self.edits.last()) |p| {
-            if (p.old_end > e.old_start or e.old_start - p.old_end != e.new_start - p.new_end) #panic("patch: edit out of order or inconsistent");
+            if (p.old_end > e.old_start or e.old_start - p.old_end != e.new_start - p.new_end)
+                #panic("patch: edit out of order or inconsistent");
         } else if (e.old_start != e.new_start) {
             #panic("patch: the first edit's unchanged prefix differs");
         }
@@ -100,7 +101,14 @@ pub const Patch = struct {
     pub fn invert(self: *const Patch, a: mem.Allocator) Patch {
         var out = Patch{};
         out.edits.ensure_capacity(a, self.edits.len());
-        for e in self.edits.items { (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end })); }
+        for e in self.edits.items {
+            (out.edits.push(a, .{
+                .old_start = e.new_start,
+                .old_end = e.new_end,
+                .new_start = e.old_start,
+                .new_end = e.old_end
+            }));
+        }
         return out;
     }
 };

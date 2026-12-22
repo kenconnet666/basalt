@@ -23,7 +23,14 @@ import ..sym.eh_frame;
 import .debugserver;
 
 // 一个映像的地址范围和它的 .eh_frame
-pub const EhMod = struct { lo: u64, hi: u64, path: []u8, bytes: []u8, live: bool = true, section: ?eh_frame.Section = null };
+pub const EhMod = struct {
+    lo: u64,
+    hi: u64,
+    path: []u8,
+    bytes: []u8,
+    live: bool = true,
+    section: ?eh_frame.Section = null
+};
 
 // 观察点：用硬件调试寄存器（DR0～3），最多 4 个；kind：写、读写
 pub const WatchKind = enum { write, read_write };
@@ -56,7 +63,15 @@ const Expression = struct {
         if (self.take("+")) return self.atom(depth + 1);
         var i: usize = 0;
         for ch in self.rest {
-            if (!(ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch == '.' or ch == '[' or ch == ']' or ch >= 128)) break;
+            if (!(ch >= '0' and ch <= '9'
+                or ch >= 'a' and ch <= 'z'
+                or ch >= 'A' and ch <= 'Z'
+                or ch == '_'
+                or ch == '.'
+                or ch == '['
+                or ch == ']'
+                or ch >= 128))
+                break;
             i += 1;
         }
         if (i == 0) return error.bad_state;
@@ -105,7 +120,13 @@ const Expression = struct {
     }
 
     fn comparison(self: *Expression, left: i64) !?bool {
-        const op = if (self.take("==")) CondOp.eq else if (self.take("!=")) CondOp.ne else if (self.take("<=")) CondOp.le else if (self.take(">=")) CondOp.ge else if (self.take("<")) CondOp.lt else if (self.take(">")) CondOp.gt else return null;
+        const op = if (self.take("==")) CondOp.eq
+            else if (self.take("!=")) CondOp.ne
+            else if (self.take("<=")) CondOp.le
+            else if (self.take(">=")) CondOp.ge
+            else if (self.take("<")) CondOp.lt
+            else if (self.take(">")) CondOp.gt
+            else return null;
         const right = try self.sum(0);
         if (std_trim(self.rest).len != 0) return error.bad_state;
         return switch (op) {
@@ -259,7 +280,8 @@ pub const Debugger = struct {
     }
 
     fn symbols(self: *Debugger, pc_now: u64) *Symbols {
-        if (builtin.os == .macos and !self.eh_loaded and (pc_now < self.primary.lo or pc_now >= self.primary.hi)) os_refresh(self);
+        if (builtin.os == .macos and !self.eh_loaded and (pc_now < self.primary.lo or pc_now >= self.primary.hi))
+            os_refresh(self);
         for lib in self.libraries.items {
             if (lib.lo <= pc_now and pc_now < lib.hi) return lib;
         }
@@ -652,8 +674,13 @@ pub const Debugger = struct {
         return os_locals(self, self.symbols(regs.rip), out, regs.rip, regs.r[4], regs.r[5], true, site);
     }
 
-    pub fn locals_at(self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize, site: usize = 0) ![]LocalValue {
-        return os_locals(self, self.symbols(frame.source_pc(index)), out, frame.source_pc(index), frame.rsp, frame.rbp, index == 0, site);
+    pub fn locals_at(
+        self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize, site: usize = 0
+    ) ![]LocalValue {
+        return os_locals(
+            self, self.symbols(frame.source_pc(index)), out, frame.source_pc(index), frame.rsp, frame.rbp, index == 0,
+            site
+        );
     }
 
     // 数组的地址和元素类型在引用中固定。切片保存的是头部地址，请求一页时重新读取一次。
@@ -661,7 +688,8 @@ pub const Debugger = struct {
         if (parent.count == 0) return error.not_found;
         if (parent.element != 0) {
             const ty = try os_type_info(parent.symbols, out, parent.element);
-            if (ty.size == 0 or parent.size % ty.size != 0 or parent.size / ty.size != parent.count) return error.no_symbols;
+            if (ty.size == 0 or parent.size % ty.size != 0 or parent.size / ty.size != parent.count)
+                return error.no_symbols;
             return .{ .address = parent.address, .element = parent.element, .ty };
         }
         const ti = try os_type_info(parent.symbols, out, parent.type_index);
@@ -740,7 +768,14 @@ pub const Debugger = struct {
 
 // 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
 // element 非零表示固定数组；切片保留 ptr 和 len 两个具名字段，count 为可按下标读取的长度。
-pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32, element: u32 = 0, count: u32 = 0 };
+pub const ValueRef = struct {
+    symbols: *Symbols,
+    address: u64,
+    type_index: u32,
+    size: u32,
+    element: u32 = 0,
+    count: u32 = 0
+};
 
 const ValuePath = struct {
     rest: []const u8,
@@ -790,12 +825,16 @@ pub const LocalValue = struct {
 
 // 优化过的程序里常见：变量还在作用域里，值已经没有了（用完就被覆盖、算进别的式子里）。列出名字、说明白，不能当它不存在
 pub fn lost_value(symbols: *Symbols, name: []const u8, param: bool, ti: TypeInfo, index: u32) LocalValue {
-    return .{ .name, .type_name = ti.name, .is_param = param, .address = 0, .in_register = true, .lost = true, .text = "<optimized out>",
+    return .{ .name, .type_name = ti.name, .is_param = param, .address = 0, .in_register = true, .lost = true,
+        .text = "<optimized out>",
         .expandable = false, .ref = .{ .symbols, .address = 0, .type_index = index, .size = ti.size } };
 }
 
 // 拆成两半放在两个寄存器里的 16 字节的值（切片的 ptr、len）
-pub fn register_pair(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32, lo: u64, hi: u64) LocalValue {
+pub fn register_pair(
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32,
+    lo: u64, hi: u64
+) LocalValue {
     if (ti.size != 16) return lost_value(symbols, name, param, ti, index);
     var storage: [16]u8 = undefined;
     mem.write(u64, &storage, lo, .little);
@@ -807,8 +846,12 @@ pub fn register_pair(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: 
 }
 
 // 只使用通用寄存器里有完整表示的标量。没有可观察的内存地址。
-pub fn register_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32, bits: u64) LocalValue {
-    if (ti.size == 0 or ti.size > 8 or ti.kind == .aggregate or ti.kind == .array) return lost_value(symbols, name, param, ti, index);
+pub fn register_value(
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32,
+    bits: u64
+) LocalValue {
+    if (ti.size == 0 or ti.size > 8 or ti.kind == .aggregate or ti.kind == .array)
+        return lost_value(symbols, name, param, ti, index);
     var storage: [8]u8 = undefined;
     mem.write(u64, &storage, bits, .little);
     return .{ .name, .type_name = ti.name, .is_param = param, .address = 0, .in_register = true,
@@ -837,7 +880,8 @@ fn slice_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, index: u32, b
     const count = le_u64(bytes[8..]);
     if (address == 0 or count == 0 or count > 0xffffffff) return null;
     const fs = os_fields(symbols, out, index) catch return null;
-    if (fs.len != 2 or fs[0].name != "ptr" or fs[0].offset != 0 or fs[1].name != "len" or fs[1].offset != 8) return null;
+    if (fs.len != 2 or fs[0].name != "ptr" or fs[0].offset != 0 or fs[1].name != "len" or fs[1].offset != 8)
+        return null;
     const ptr = os_type_info(symbols, out, fs[0].type_index) catch return null;
     const len = os_type_info(symbols, out, fs[1].type_index) catch return null;
     if (ptr.kind != .pointer or ptr.size != 8 or ptr.target == 0 or len.kind != .unsigned or len.size != 8) return null;
@@ -869,7 +913,10 @@ pub fn local_address(d: *Debugger, base: u64, offset: i64, indirect: ?i64) ?u64 
     return offset_address(ptr, delta);
 }
 
-pub fn read_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, addr: u64, ti: TypeInfo, index: u32) LocalValue {
+pub fn read_value(
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, addr: u64, ti: TypeInfo,
+    index: u32
+) LocalValue {
     const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
     var ref = ValueRef{ .symbols, .address = addr, .type_index = index, .size = ti.size };
     var type_name = ti.name;
@@ -880,7 +927,8 @@ pub fn read_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []c
     } else if (slice_info(symbols, out, ti, index, bytes) != null) {
         ref.count = le_u64(bytes[8..]) as u32;
     }
-    return .{ .name, .type_name, .is_param = param, .address = addr, .text = format_value(d, symbols, out, ti, index, bytes, 0),
+    return .{ .name, .type_name, .is_param = param, .address = addr,
+        .text = format_value(d, symbols, out, ti, index, bytes, 0),
         .ref, .expandable = ti.kind == .aggregate or ref.count != 0 };
 }
 
@@ -893,14 +941,17 @@ fn le_u64(b: []const u8) u64 {
     return v;
 }
 
-fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32) []const u8 {
+fn format_value(
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32
+) []const u8 {
     if (b.len == 0 and ti.size != 0) return "<unreadable>";
     const empty = "?";
     switch (ti.kind) {
         .signed => {
             const bits: u7 = #trunc(u7, b.len * 8);
             var v = le_u64(b);
-            if (bits < 64 and bits > 0 and (v >> #trunc(u6, bits - 1)) & 1 == 1) v |= ~((1 as u64 << #trunc(u6, bits)) - 1);
+            if (bits < 64 and bits > 0 and (v >> #trunc(u6, bits - 1)) & 1 == 1)
+                v |= ~((1 as u64 << #trunc(u6, bits)) - 1);
             return fmt.alloc_print(out, $"{#bit_cast(i64, v)}");
         },
         .unsigned, .enumeration => return fmt.alloc_print(out, $"{le_u64(b)}"),
@@ -921,7 +972,9 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                     text.push('[');
                     for i in [0..count) {
                         if (i != 0) text.append_slice(", ");
-                        const item = format_value(d, symbols, out, array.element, ti.target, b[i * width .. (i + 1) * width], depth + 1);
+                        const item = format_value(
+                            d, symbols, out, array.element, ti.target, b[i * width .. (i + 1) * width], depth + 1
+                        );
                         text.append_slice(item);
                     }
                     if (count < array.count) text.append_slice(if (count == 0) "..." else ", ...");
@@ -951,7 +1004,10 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                         const fti = os_type_info(symbols, out, f.type_index) catch continue;
                         const lo = f.offset as usize;
                         const hi = #min(lo + fti.size as usize, b.len);
-                        const shown = if (lo <= hi) format_value(d, symbols, out, fti, f.type_index, b[lo..hi], depth + 1) else "?";
+                        const shown = if (lo <= hi) format_value(
+                            d, symbols, out, fti, f.type_index, b[lo..hi], depth + 1
+                        )
+                            else "?";
                         if (i != 0) txt.append_slice(", ");
                         txt.append_slice(f.name);
                         txt.append_slice(" = ");

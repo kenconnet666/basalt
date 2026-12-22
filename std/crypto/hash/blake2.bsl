@@ -31,7 +31,10 @@ const P64 = struct {
     pub const r2: u64 = 24;
     pub const r3: u64 = 16;
     pub const r4: u64 = 63;
-    pub const iv = [8]u64{ 0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179 };
+    pub const iv = [8]u64{
+        0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1, 0x510e527fade682d1,
+        0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179
+    };
 };
 
 const P32 = struct {
@@ -43,7 +46,9 @@ const P32 = struct {
     pub const r2: u32 = 12;
     pub const r3: u32 = 8;
     pub const r4: u32 = 7;
-    pub const iv = [8]u32{ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    pub const iv = [8]u32{
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    };
 };
 
 pub const Blake2b = Blake2(P64);
@@ -195,7 +200,10 @@ import ..kdf.{unhex};
 test "BLAKE2b / BLAKE2s：和 hashlib 一样（定长的、带密钥的短输出）" {
     var b: [128]u8 = undefined;
     const d1 = Blake2b512.hash("abc");
-    try #expect(d1[0..] == unhex(&b, "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"));
+    try #expect(d1[0..] == unhex(
+        &b,
+        "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
+    ));
     const d2 = Blake2s256.hash("abc");
     try #expect(d2[0..] == unhex(&b, "508c5e8c327c14e2e1a72ba34eeb452f37458b209ed63a294d999b4c86675982"));
     var h = Blake2b.init(20, "key");

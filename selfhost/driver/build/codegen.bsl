@@ -48,7 +48,9 @@ fn on_llvm_error(user: ?*anyopaque, severity: i32, message: [*:0]const u8) void 
     io.eprintln($"{if (severity == 0) "error" else "warning"}: {d.path}: {c.span(message)}");
 }
 
-fn on_remark(user: ?*anyopaque, kind: i32, pass: [*:0]const u8, file: [*:0]const u8, line: u32, col: u32, message: [*:0]const u8) void {
+fn on_remark(
+    user: ?*anyopaque, kind: i32, pass: [*:0]const u8, file: [*:0]const u8, line: u32, col: u32, message: [*:0]const u8
+) void {
     const r = (user.! as *LlvmDiag).remarks.!;
     const p: []const u8 = c.span(pass);
     if (r.only.len != 0 and p != r.only) return;
@@ -60,7 +62,14 @@ fn on_remark(user: ?*anyopaque, kind: i32, pass: [*:0]const u8, file: [*:0]const
         defer tmp.deinit();
         if (!r.keep.contains(io.path.absolute(tmp.allocator(), f).!)) return;
     }
-    r.list.push(r.a, .{ .kind = kind as u8, .pass = mem.dupe(r.a, u8, p), .file = mem.dupe(r.a, u8, f), .line, .col, .message = mem.dupe(r.a, u8, c.span(message)) });
+    r.list.push(r.a, .{
+        .kind = kind as u8,
+        .pass = mem.dupe(r.a, u8, p),
+        .file = mem.dupe(r.a, u8, f),
+        .line,
+        .col,
+        .message = mem.dupe(r.a, u8, c.span(message))
+    });
 }
 
 fn remark_less(x: *const Remark, y: *const Remark) bool {
@@ -77,7 +86,14 @@ pub fn sorted_remarks(a: mem.Allocator, list: []Remark) []Remark {
     var out = List(Remark).init(a);
     for r, i in list, [0..) {
         if (i != 0 and !remark_less(&list[i - 1], &r)) continue;
-        out.push(.{ .kind = r.kind, .pass = mem.dupe(a, u8, r.pass), .file = mem.dupe(a, u8, r.file), .line = r.line, .col = r.col, .message = mem.dupe(a, u8, r.message) });
+        out.push(.{
+            .kind = r.kind,
+            .pass = mem.dupe(a, u8, r.pass),
+            .file = mem.dupe(a, u8, r.file),
+            .line = r.line,
+            .col = r.col,
+            .message = mem.dupe(a, u8, r.message)
+        });
     }
     return out.to_owned_slice();
 }
@@ -111,11 +127,15 @@ pub fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b
     const a = work.a;
     const n = work.w.prog.units.items.len;
     const results = mem.alloc(al, ?[]const u8, n);
-    for *r, i in results, [0..) { r.* = if (i < work.made.len and work.made[i] != null) mem.dupe(a, u8, work.made[i].!) else null; }
+    for *r, i in results, [0..) {
+        r.* = if (i < work.made.len and work.made[i] != null) mem.dupe(a, u8, work.made[i].!) else null;
+    }
     work.results = results;
     const verifying = live.verifying(b);
     if (verifying) for *r in results { if (r.*) |x| mem.free(a, x); r.* = null; };
-    const want = if (work.opts.dump_ir) 1 else if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16); // dump：按模块的先后打
+    const want = if (work.opts.dump_ir) 1
+        else if (work.opts.jobs != 0) work.opts.jobs as usize
+        else #min(thread.cpu_count(), 16); // dump：按模块的先后打
     const count = #max(1, #min(want, n));
     work.order = take_order(al, work.w, results, count > 1);
     if (work.order.len != 0 and !#atomic_load(&work.failed, .acquire)) {
@@ -209,7 +229,9 @@ fn work_loop(work: *Work) void {
 
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
 // obj：--emit-llvm 时 IR 写在它旁边（这时不用缓存：要的是优化完的 IR）
-fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine, unit: u32, obj: []const u8) ?[]const u8 {
+fn compile_module(
+    work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine, unit: u32, obj: []const u8
+) ?[]const u8 {
     const a = work.a;
     const api = &work.l.!.api;
     const w = work.w;
@@ -225,24 +247,42 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
     const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = (!opts.release or opts.checks) and !gpu, .optimized = opts.release, .err_trace = !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
+    var e = emit.Emitter.init(api, a, w, m, td, .{
+        .checks = (!opts.release or opts.checks) and !gpu,
+        .optimized = opts.release,
+        .err_trace = !gpu,
+        .debug_info = !gpu,
+        .sanitize = opts.sanitize,
+        .fuzz_target = work.fuzz_target,
+        .coverage = work.cov.units,
+        .hot = opts.hot,
+        .benches = opts.benches,
+        .platform = opts.target,
+        .cpu = work.cpu
+    });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
     work.tr.end();
     if (e.off_target.items.len != 0 or e.unsupported.items.len != 0) {
         for u in e.off_target.items { io.eprintln($"error[S033]: {path}: {u} (the target is {opts.target.name()})"); }
-        for u in e.unsupported.items { io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}"); }
+        for u in e.unsupported.items {
+            io.eprintln($"error: {path}: the self-hosted backend can't generate this yet: {u}");
+        }
         return null;
     }
     // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层）
-    if (opts.coverage) work.l.!.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
+    if (opts.coverage)
+        work.l.!.ext.coverage(
+            m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw
+        );
     // PGO：插计数、按数据标权重都在优化以前、同一份没优化的 IR 上（函数的 CFG 校验和两次对得上）；缓存的键在这以后算
     if (opts.pgo_gen) work.l.!.ext.pgo_generate(m, work.pgo.raw);
     if (c.span(work.pgo.data).len != 0) work.l.!.ext.pgo_use(m, work.pgo.data);
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
     const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
-    const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o");
+    const cached = if (fresh) obj
+        else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o");
     if (!opts.emit_llvm and !fresh and cache_entry_ok(cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
         return cached;
@@ -278,7 +318,12 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     defer work.l.!.ext.diagnostics(m, null, null, null); // 不再引用 diag
     // 不进 ThinLTO 的模块（load.Unit.native）出本机的目标文件
     const thin = work.thin and !w.prog.units.items[unit].native;
-    const optimized = target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = thin, .sanitize = opts.sanitize, .instrument });
+    const optimized = target.optimize(api, m, tm, .{
+        .release = opts.release,
+        .thin_lto = thin,
+        .sanitize = opts.sanitize,
+        .instrument
+    });
     optimized catch {
         io.eprintln($"error: {path}: the optimizer failed");
         return null;
@@ -312,7 +357,8 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (opts.emit_llvm) write_ll(a, api, m, obj);
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
     work.tr.begin(al, "emit object", "");
-    const bytes = (if (thin) target.take_buffer(api, a, work.l.!.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
+    const bytes = (if (thin) target.take_buffer(api, a, work.l.!.ext.thin_bitcode(m))
+        else target.emit_object(api, a, m, tm)) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         work.tr.end();
         return null;
@@ -332,7 +378,9 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
 // GPU（syntax.md 第 19.2 节）：各模块的 bitcode 在进程里链成一个模块（SPIR-V 没有链接器的说法）；入口（带 hlsl.shader 的）以外的函数、
 // 全局变量改成内部的，函数标 alwaysinline（去掉 noinline / optnone）；跑 O2——Vulkan 的逻辑寻址要句柄、指针都是 SSA，
 // 内联、SROA 以后 SPIR-V 的后端才收得下（存储缓冲的句柄当参数传给别的函数时后端会崩，2026-12-14 试过）；出 .spv
-pub fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options, objs: []const []const u8, spv: []const u8) bool {
+pub fn gpu_link(
+    a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options, objs: []const []const u8, spv: []const u8
+) bool {
     const api = &lib.api;
     const ctx = api.context_create();
     defer api.context_dispose(ctx);
@@ -381,7 +429,9 @@ pub fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Opti
         if (api.is_declaration(gx) == 0) api.set_linkage(gx, .internal);
     }
     const amd = opts.target.arch == .amdgcn;
-    const cpu: [*:0]const u8 = if (amd and opts.cpu.len != 0) c.dupe_z(al, opts.cpu).ptr else if (amd) opts.target.cpu() else ""; // AMD：gfx 号
+    const cpu: [*:0]const u8 = if (amd and opts.cpu.len != 0) c.dupe_z(al, opts.cpu).ptr
+        else if (amd) opts.target.cpu()
+        else ""; // AMD：gfx 号
     const tm = target.machine(api, opts.target, cpu, true) catch {
         io.eprintln($"error: no {opts.target.name()} target in LLVM (the toolchain's libLLVM was built without it)");
         return false;
@@ -429,7 +479,11 @@ fn amd_code_object(al: mem.Allocator, obj: []const u8, out: []const u8) bool {
     };
     defer io.blocking().delete(tmp) catch {};
     const lld = fmt.alloc_print(al, $"{io.path.parent(cc.path)}/ld.lld{io.path.exe_suffix}");
-    return run_tool(al, &.{ lld, "-shared", "--no-undefined", "-o", out, tmp }, "linking the AMD GPU code object (ld.lld)");
+    return run_tool(
+        al,
+        &.{ lld, "-shared", "--no-undefined", "-o", out, tmp },
+        "linking the AMD GPU code object (ld.lld)"
+    );
 }
 
 // @vectorize(.require)（release 档）：有这种循环的模块照“一个模块一个目标文件”的管线另外优化一遍（不出目标文件，只为收向量化的备注；
@@ -467,7 +521,11 @@ pub fn vector_check(work: *const Work, al: mem.Allocator) bool {
             if (r.line != line or io.path.absolute(al, r.file).! != u.key) continue;
             if (r.kind == 0 and r.col == col) done = true;
             if (r.kind == 1 and r.col == col) missed = true;
-            if (r.kind != 0 and !r.message.starts_with("loop not vectorized (Force") and r.message != "loop not vectorized" and !why.items.contains(r.message)) why.push(r.message);
+            if (r.kind != 0
+                    and !r.message.starts_with("loop not vectorized (Force")
+                    and r.message != "loop not vectorized"
+                    and !why.items.contains(r.message))
+                why.push(r.message);
         }
         if (done or !missed) { why.deinit(); continue; }; // 没有备注：循环整个算掉了、展开没了、函数内联后删了——没有要向量化的循环，不算错
         bad = true;

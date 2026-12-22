@@ -20,7 +20,14 @@ import std.core.io.{BytesWriter};
 
 // libs：链的共享库（非空时出动态的可执行文件，interp 是加载器）；libc_start：合成调 __libc_start_main 的 _start（dynamic.start_obj）
 // libs：动态链的共享库；archives：静态库（.a），按需取成员（pull_archives）
-pub const Options = struct { entry: []const u8 = "_start", base: u64 = 0x200000, libs: []const []const u8 = &.{}, archives: []const []const u8 = &.{}, interp: []const u8 = "/lib64/ld-linux-x86-64.so.2", libc_start: bool = false };
+pub const Options = struct {
+    entry: []const u8 = "_start",
+    base: u64 = 0x200000,
+    libs: []const []const u8 = &.{},
+    archives: []const []const u8 = &.{},
+    interp: []const u8 = "/lib64/ld-linux-x86-64.so.2",
+    libc_start: bool = false
+};
 
 const page: u64 = 0x1000;
 pub const none: u32 = 0xffffffff;
@@ -116,15 +123,25 @@ pub const Linker = struct {
     // （几个库之间互相引用也找得到，同 --start-group）
     fn pull_archives(self: *Linker, paths: []const []const u8) !void {
         const al = self.arena.allocator();
-        const Arch = struct { path: []const u8, data: []const u8, index: ArenaMap([]const u8, u32), loaded: ArenaMap(u32, bool) };
+        const Arch = struct {
+            path: []const u8,
+            data: []const u8,
+            index: ArenaMap([]const u8, u32),
+            loaded: ArenaMap(u32, bool)
+        };
         var archs = self.arena.list(Arch);
         for path in paths {
-            const data = io.read_file(io.blocking(), al, path) catch return self.fail(fmt.alloc_print(al, $"can't read {path}"));
-            if (data.len < 8 or data[0..8] != "!<arch>\n") return self.unsupported(fmt.alloc_print(al, $"{path}: not an ar archive"));
+            const data = io.read_file(io.blocking(), al, path)
+                catch return self.fail(fmt.alloc_print(al, $"can't read {path}"));
+            if (data.len < 8 or data[0..8] != "!<arch>\n")
+                return self.unsupported(fmt.alloc_print(al, $"{path}: not an ar archive"));
             var index = self.arena.map([]const u8, u32);
             if (data.len >= 68 and data[8] == '/' and data[9] == ' ') { // 符号表（没有的库没有可取的成员）
-                const size = ar_size(data[8..68]) ?? return self.unsupported(fmt.alloc_print(al, $"{path}: bad archive header"));
-                if (68 + size > data.len or size < 4) return self.unsupported(fmt.alloc_print(al, $"{path}: bad symbol table"));
+                const size = ar_size(data[8..68]) ?? return self.unsupported(fmt.alloc_print(
+                    al, $"{path}: bad archive header"
+                ));
+                if (68 + size > data.len or size < 4)
+                    return self.unsupported(fmt.alloc_print(al, $"{path}: bad symbol table"));
                 const tab = data[68 .. 68 + size];
                 const n = mem.read(u32, tab.ptr, .big) as usize;
                 if (4 + 4 * n > tab.len) return self.unsupported(fmt.alloc_print(al, $"{path}: bad symbol table"));
@@ -160,10 +177,13 @@ pub const Linker = struct {
                     const off = ar.index.get(name) ?? continue;
                     if (ar.loaded.contains(off)) continue;
                     ar.loaded.put(off, true);
-                    if (off as usize + 60 > ar.data.len) return self.unsupported(fmt.alloc_print(al, $"{ar.path}: bad member offset"));
-                    const size = ar_size(ar.data[off as usize .. off as usize + 60]) ?? return self.unsupported(fmt.alloc_print(al, $"{ar.path}: bad member header"));
+                    if (off as usize + 60 > ar.data.len)
+                        return self.unsupported(fmt.alloc_print(al, $"{ar.path}: bad member offset"));
+                    const size = ar_size(ar.data[off as usize .. off as usize + 60])
+                        ?? return self.unsupported(fmt.alloc_print(al, $"{ar.path}: bad member header"));
                     const start = off as usize + 60;
-                    if (start + size > ar.data.len) return self.unsupported(fmt.alloc_print(al, $"{ar.path}: member is outside the file"));
+                    if (start + size > ar.data.len)
+                        return self.unsupported(fmt.alloc_print(al, $"{ar.path}: member is outside the file"));
                     const before = self.objs.len();
                     try self.read(fmt.alloc_print(al, $"{ar.path}({off})"), ar.data[start .. start + size]);
                     for o in self.objs.items()[before..] {
@@ -182,13 +202,18 @@ pub const Linker = struct {
 
     fn read(self: *Linker, path: []const u8, data: []const u8) !void {
         const al = self.arena.allocator();
-        if (data.len < 64 or data[0] != 0x7f or data[1] != 'E' or data[2] != 'L' or data[3] != 'F') return self.unsupported(fmt.alloc_print(al, $"{path}: not an ELF file"));
-        if (data[4] != 2 or data[5] != 1 or mem.read(u16, data.ptr + 16, .little) != 1 or mem.read(u16, data.ptr + 18, .little) != 62)
+        if (data.len < 64 or data[0] != 0x7f or data[1] != 'E' or data[2] != 'L' or data[3] != 'F')
+            return self.unsupported(fmt.alloc_print(al, $"{path}: not an ELF file"));
+        if (data[4] != 2
+                or data[5] != 1
+                or mem.read(u16, data.ptr + 16, .little) != 1
+                or mem.read(u16, data.ptr + 18, .little) != 62)
             return self.unsupported(fmt.alloc_print(al, $"{path}: not an x86_64 relocatable object"));
         const shoff = mem.read(u64, data.ptr + 0x28, .little) as usize;
         const shnum = mem.read(u16, data.ptr + 0x3c, .little) as usize;
         const shstrndx = mem.read(u16, data.ptr + 0x3e, .little) as usize;
-        if (shnum == 0 or shoff + shnum * 64 > data.len) return self.unsupported(fmt.alloc_print(al, $"{path}: bad section table"));
+        if (shnum == 0 or shoff + shnum * 64 > data.len)
+            return self.unsupported(fmt.alloc_print(al, $"{path}: bad section table"));
         const secs = mem.alloc(al, Sec, shnum);
         const str_at = mem.read(u64, sh(data, shoff, shstrndx) + 24, .little) as usize;
         var symtab: usize = 0;
@@ -197,7 +222,8 @@ pub const Linker = struct {
             const kind = mem.read(u32, h + 4, .little);
             const off = mem.read(u64, h + 24, .little) as usize;
             const size = mem.read(u64, h + 32, .little);
-            if (kind != sht_nobits and off + size as usize > data.len) return self.unsupported(fmt.alloc_print(al, $"{path}: section {i} is outside the file"));
+            if (kind != sht_nobits and off + size as usize > data.len)
+                return self.unsupported(fmt.alloc_print(al, $"{path}: section {i} is outside the file"));
             secs[i] = .{
                 .name = mem.cstr_at(data, str_at + mem.read(u32, h, .little) as usize),
                 .kind,
@@ -225,9 +251,18 @@ pub const Linker = struct {
             for k in [0..n) {
                 const p = st.ptr + k * 24;
                 const info = p[4];
-                syms[k] = .{ .name = mem.cstr_at(names, mem.read(u32, p, .little) as usize), .value = mem.read(u64, p + 8, .little), .size = mem.read(u64, p + 16, .little), .shndx = mem.read(u16, p + 6, .little), .bind = info >> 4, .kind = info & 0xf };
-                if (syms[k].shndx == shn_common) return self.unsupported(fmt.alloc_print(al, $"{path}: common symbol {syms[k].name}"));
-                if (syms[k].shndx == 0xffff) return self.unsupported(fmt.alloc_print(al, $"{path}: extended section indices"));
+                syms[k] = .{
+                    .name = mem.cstr_at(names, mem.read(u32, p, .little) as usize),
+                    .value = mem.read(u64, p + 8, .little),
+                    .size = mem.read(u64, p + 16, .little),
+                    .shndx = mem.read(u16, p + 6, .little),
+                    .bind = info >> 4,
+                    .kind = info & 0xf
+                };
+                if (syms[k].shndx == shn_common)
+                    return self.unsupported(fmt.alloc_print(al, $"{path}: common symbol {syms[k].name}"));
+                if (syms[k].shndx == 0xffff)
+                    return self.unsupported(fmt.alloc_print(al, $"{path}: extended section indices"));
             }
         }
         const id = self.objs.len() as u32;
@@ -242,7 +277,9 @@ pub const Linker = struct {
             const key = fmt.alloc_print(al, $"group:{syms[sig_sym].name}");
             if (self.got.contains(key)) {
                 var k: usize = 4;
-                while (k + 4 <= body.len) : (k += 4) { secs[mem.read(u32, body.ptr + k, .little) as usize].discarded = true; }
+                while (k + 4 <= body.len) : (k += 4) {
+                    secs[mem.read(u32, body.ptr + k, .little) as usize].discarded = true;
+                }
             } else self.got.put(key, id); // 借 got 表记组名（键带前缀，不会和符号撞）
         }
     }
@@ -265,7 +302,9 @@ pub const Linker = struct {
                     if (prev.bind == stb_weak and s.bind != stb_weak) {
                         self.globals.put(s.name, .{ .obj = oi as u32, .sym = si as u32 });
                     } else if (prev.bind != stb_weak and s.bind != stb_weak) {
-                        return self.fail(fmt.alloc_print(al, $"duplicate symbol {s.name} in {self.objs.items()[old.obj].path} and {o.path}"));
+                        return self.fail(fmt.alloc_print(
+                            al, $"duplicate symbol {s.name} in {self.objs.items()[old.obj].path} and {o.path}"
+                        ));
                     }
                 } else self.globals.put(s.name, .{ .obj = oi as u32, .sym = si as u32 });
             }
@@ -309,7 +348,8 @@ pub const Linker = struct {
 
     // 输入节放进哪个输出节；不要的（符号表、组、.note.GNU-stack 这些）是 null
     fn place(self: *Linker, path: []const u8, s: Sec) !?[]const u8 {
-        if (s.kind == sht_symtab or s.kind == sht_strtab or s.kind == sht_rela or s.kind == sht_group or s.kind == 0) return null;
+        if (s.kind == sht_symtab or s.kind == sht_strtab or s.kind == sht_rela or s.kind == sht_group or s.kind == 0)
+            return null;
         if (s.flags & shf_alloc == 0) {
             if (s.name.starts_with(".debug_")) return s.name;
             return null; // .comment、.note.GNU-stack、.llvm_addrsig 这些
@@ -329,7 +369,8 @@ pub const Linker = struct {
         if (s.kind == 14 and self.dyn != null) return ".init_array";
         if (s.kind == 15 and self.dyn != null) return ".fini_array"; // 析构函数表：libc 在 exit 时按 DT_FINI_ARRAY 调
         // 别的（@section 写的名字）：自成一节，按标志放进可执行 / 可写 / 只读的段；线程局部的、要启动代码跑的（.init_array 这些）不认
-        if (s.flags & shf_tls != 0 or s.kind == 14 or s.kind == 15 or s.kind == 16) return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{path}: section {n}"));
+        if (s.flags & shf_tls != 0 or s.kind == 14 or s.kind == 15 or s.kind == 16)
+            return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{path}: section {n}"));
         return n;
     }
 
@@ -351,10 +392,19 @@ pub const Linker = struct {
             for *s, si in o.secs, [0..) {
                 if (s.discarded) continue;
                 const name = (try self.place(o.path, s.*)) ?? continue;
-                const seg: Seg = if (s.flags & shf_alloc == 0) .debug else if (s.flags & shf_exec != 0) .x else if (s.flags & shf_write != 0) .rw else .r;
-                const oid = self.out_of(name, if (s.kind == sht_nobits) sht_nobits else sht_progbits, s.flags & (shf_alloc | shf_write | shf_exec), seg);
+                const seg: Seg = if (s.flags & shf_alloc == 0) .debug
+                    else if (s.flags & shf_exec != 0) .x
+                    else if (s.flags & shf_write != 0) .rw
+                    else .r;
+                const oid = self.out_of(
+                    name, if (s.kind == sht_nobits) sht_nobits else sht_progbits,
+                    s.flags & (shf_alloc | shf_write | shf_exec), seg
+                );
                 var size = s.size;
-                if (name == ".eh_frame") size = (eh_frame.content_size(s.data) ?? return self.unsupported(fmt.alloc_print(self.arena.allocator(), $"{o.path}: .eh_frame"))) as u64;
+                if (name == ".eh_frame")
+                    size = (eh_frame.content_size(s.data) ?? return self.unsupported(fmt.alloc_print(
+                        self.arena.allocator(), $"{o.path}: .eh_frame"
+                    ))) as u64;
                 const out = &self.outs.items()[oid];
                 out.alignment = #max(out.alignment, s.alignment);
                 out.size = mem.align_to(u64, out.size, s.alignment);
@@ -393,7 +443,8 @@ pub const Linker = struct {
 
     fn layout(self: *Linker, base: u64, fdes: u32) LayoutResult {
         const hdr = &self.outs.items()[self.out_by_name.get(".eh_frame_hdr").!];
-        hdr.size = if (self.outs.items()[self.out_by_name.get(".eh_frame").!].size != 0) eh_frame.hdr_size(fdes) as u64 else 0;
+        hdr.size = if (self.outs.items()[self.out_by_name.get(".eh_frame").!].size != 0) eh_frame.hdr_size(fdes) as u64
+            else 0;
         hdr.alignment = 4;
         const phnum = self.phdr_count();
         var off: u64 = 64 + 56 * (phnum as u64);
@@ -448,7 +499,9 @@ pub const Linker = struct {
         var n: u32 = 4; // PHDR、只读和可执行的 LOAD、GNU_STACK
         if (self.seg_size(.relro) != 0) n += 1;
         if (self.seg_size(.rw) != 0) n += 1;
-        if (self.outs.items()[self.out_by_name.get(".tdata").!].size + self.outs.items()[self.out_by_name.get(".tbss").!].size != 0) n += 1;
+        if (self.outs.items()[self.out_by_name.get(".tdata").!].size
+                + self.outs.items()[self.out_by_name.get(".tbss").!].size != 0)
+            n += 1;
         if (self.outs.items()[self.out_by_name.get(".eh_frame").!].size != 0) n += 1; // GNU_EH_FRAME
         if (self.dyn != null) n += dynamic.extra_phdrs;
         return n;
@@ -484,7 +537,10 @@ pub const Linker = struct {
                     if (skip_call) {
                         skip_call = false;
                         if (si < o.syms.len and o.syms[si].name == "__tls_get_addr") {
-                            if (t != 4 and t != 2) return self.unsupported(fmt.alloc_print(al, $"{o.path}: __tls_get_addr called through relocation type {t}"));
+                            if (t != 4 and t != 2)
+                                return self.unsupported(fmt.alloc_print(
+                                    al, $"{o.path}: __tls_get_addr called through relocation type {t}"
+                                ));
                             continue;
                         }
                     }
@@ -502,11 +558,16 @@ pub const Linker = struct {
                             switch (t) {
                                 2, 24 => try self.put32s(buf, loc, 0 -% p, o, si),
                                 1 => mem.write(u64, buf.ptr + loc, 0, .little),
-                                else => return self.unsupported(fmt.alloc_print(al, $"{o.path}: .eh_frame relocation type {t} against a discarded section")),
+                                else => return self.unsupported(fmt.alloc_print(
+                                    al, $"{o.path}: .eh_frame relocation type {t} against a discarded section"
+                                )),
                             }
                             continue;
                         }
-                        return self.fail(fmt.alloc_print(al, $"undefined symbol {o.syms[si].name} (referenced from {o.path}, section {s.name}, kind {o.syms[si].kind}, type {t})"));
+                        return self.fail(fmt.alloc_print(
+                            al,
+                            $"undefined symbol {o.syms[si].name} (referenced from {o.path}, section {s.name}, kind {o.syms[si].kind}, type {t})"
+                        ));
                     }
                     const sv = self.addr_of(oi as u32, si) ?? continue;
                     const a = #bit_cast(u64, addend);
@@ -522,10 +583,19 @@ pub const Linker = struct {
                         11 => try self.put32s(buf, loc, sv +% a, o, si), // 32S
                         23 => try self.put32s(buf, loc, (sv -% self.tls_start) -% self.tls_size +% a, o, si), // TPOFF32（local-exec）
                         // DTPOFF32：调试信息里是相对模块 TLS 块的开头；机器码里跟着改写成 local-exec 的 TLSLD（rax 是线程指针），是 TPOFF
-                        21 => try self.put32s(buf, loc, if (debug) sv -% self.tls_start +% a else (sv -% self.tls_start) -% self.tls_size +% a, o, si),
+                        21 => try self.put32s(
+                            buf, loc,
+                            if (debug) sv -% self.tls_start +% a else (sv -% self.tls_start) -% self.tls_size +% a, o,
+                            si
+                        ),
                         // C / C++ 的目标文件（-fPIC 的静态库）里别的 TLS 模型：可执行文件里改写成 local-exec（同 lld 的 relaxTls*ToLe）
                         19 => { // TLSGD：66 48 8d 3d <x@tlsgd>; 66 66 48 e8 <__tls_get_addr> → mov %fs:0,%rax; lea x@tpoff(%rax),%rax
-                            if (loc < 4 or loc + 12 > buf.len or buf[loc - 4] != 0x66 or buf[loc - 3] != 0x48 or buf[loc - 2] != 0x8d or buf[loc - 1] != 0x3d)
+                            if (loc < 4
+                                    or loc + 12 > buf.len
+                                    or buf[loc - 4] != 0x66
+                                    or buf[loc - 3] != 0x48
+                                    or buf[loc - 2] != 0x8d
+                                    or buf[loc - 1] != 0x3d)
                                 return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected TLSGD sequence"));
                             const seq = [_]u8{ 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, 0x48, 0x8d, 0x80, 0, 0, 0, 0 };
                             mem.copy(buf[loc - 4 .. loc + 12], &seq);
@@ -533,18 +603,24 @@ pub const Linker = struct {
                             skip_call = true;
                         },
                         20 => { // TLSLD：48 8d 3d <x@tlsld>; e8 <__tls_get_addr> → 66 66 66 mov %fs:0,%rax
-                            if (loc < 3 or loc + 9 > buf.len or buf[loc - 3] != 0x48 or buf[loc - 2] != 0x8d or buf[loc - 1] != 0x3d)
+                            if (loc < 3
+                                    or loc + 9 > buf.len
+                                    or buf[loc - 3] != 0x48
+                                    or buf[loc - 2] != 0x8d
+                                    or buf[loc - 1] != 0x3d)
                                 return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected TLSLD sequence"));
                             const seq = [_]u8{ 0x66, 0x66, 0x66, 0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0 };
                             mem.copy(buf[loc - 3 .. loc + 9], &seq);
                             skip_call = true;
                         },
                         22 => { // GOTTPOFF：mov / add x@gottpoff(%rip),%reg → mov $tpoff,%reg / lea tpoff(%reg),%reg
-                            if (loc < 3) return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF sequence"));
+                            if (loc < 3)
+                                return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF sequence"));
                             const rex = buf[loc - 3];
                             const opc = buf[loc - 2];
                             const reg = (buf[loc - 1] >> 3) & 7;
-                            if ((rex != 0x48 and rex != 0x4c) or buf[loc - 1] & 0xc7 != 0x05) return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF sequence"));
+                            if ((rex != 0x48 and rex != 0x4c) or buf[loc - 1] & 0xc7 != 0x05)
+                                return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF sequence"));
                             if (opc == 0x8b) { // mov：mov $imm32, %reg（REX.B 跟着原来的 REX.R）
                                 buf[loc - 3] = if (rex == 0x4c) 0x49 else 0x48;
                                 buf[loc - 2] = 0xc7;
@@ -559,7 +635,9 @@ pub const Linker = struct {
                                     buf[loc - 2] = 0x8d;
                                     buf[loc - 1] = 0x80 | (reg << 3) | reg;
                                 }
-                            } else return self.unsupported(fmt.alloc_print(al, $"{o.path}: unexpected GOTTPOFF instruction"));
+                            } else return self.unsupported(fmt.alloc_print(
+                                al, $"{o.path}: unexpected GOTTPOFF instruction"
+                            ));
                             try self.put32s(buf, loc, (sv -% self.tls_start) -% self.tls_size +% a +% 4, o, si);
                         },
                         17 => mem.write(u64, buf.ptr + loc, sv -% self.tls_start +% a, .little), // DTPOFF64（调试信息里的线程局部变量）
@@ -574,7 +652,9 @@ pub const Linker = struct {
         }
         // GOT 的内容：符号的绝对地址
         for g, i in self.got_keys.items(), [0..) {
-            const v = self.addr_of(g.obj, g.sym) ?? return self.fail(fmt.alloc_print(al, $"undefined symbol {self.objs.items()[g.obj].syms[g.sym].name}"));
+            const v = self.addr_of(g.obj, g.sym) ?? return self.fail(fmt.alloc_print(
+                al, $"undefined symbol {self.objs.items()[g.obj].syms[g.sym].name}"
+            ));
             mem.write(u64, buf.ptr + got.offset as usize + 8 * i, v, .little);
         }
     }
@@ -586,7 +666,9 @@ pub const Linker = struct {
     }
 
     fn overflow(self: *Linker, o: Obj, si: u32) anyerror {
-        return self.fail(fmt.alloc_print(self.arena.allocator(), $"relocation against {o.syms[si].name} in {o.path} is out of range"));
+        return self.fail(fmt.alloc_print(
+            self.arena.allocator(), $"relocation against {o.syms[si].name} in {o.path} is out of range"
+        ));
     }
 
     // ------------------------------------------------------------ 写文件
@@ -649,7 +731,11 @@ pub const Linker = struct {
         const fr = self.outs.items()[self.out_by_name.get(".eh_frame").!];
         const hd = self.outs.items()[self.out_by_name.get(".eh_frame_hdr").!];
         if (fr.size != 0) {
-            eh_frame.write_hdr(self.arena, buf[fr.offset as usize .. (fr.offset + fr.size) as usize], fr.addr, hd.addr, buf[hd.offset as usize .. (hd.offset + hd.size) as usize]) catch return self.unsupported("the .eh_frame records");
+            eh_frame.write_hdr(
+                self.arena, buf[fr.offset as usize .. (fr.offset + fr.size) as usize], fr.addr, hd.addr,
+                buf[hd.offset as usize .. (hd.offset + hd.size) as usize]
+            )
+                catch return self.unsupported("the .eh_frame records");
         }
         mem.copy(buf[symtab_off as usize ..], symtab.data());
         mem.copy(buf[strtab_off as usize ..], strtab.data());
@@ -659,15 +745,26 @@ pub const Linker = struct {
         for oi, k in shown.items(), [0..) {
             const o = self.outs.items()[oi];
             const link_to = if (o.link.len != 0) (if (self.out_by_name.get(o.link)) |li| sec_index[li] else 0) else 0;
-            put_shdr(buf, h, shstr_names[k], o.kind, o.flags, o.addr, o.offset, o.size, link_to, o.info, o.alignment, o.entsize);
+            put_shdr(
+                buf, h, shstr_names[k], o.kind, o.flags, o.addr, o.offset, o.size, link_to, o.info, o.alignment,
+                o.entsize
+            );
             h += 64;
         }
         const first_global = self.first_global;
-        put_shdr(buf, h, shstr_names[shown.len()], sht_symtab, 0, 0, symtab_off, symtab.len() as u64, (shown.len() + 2) as u32, first_global, 8, 24);
-        put_shdr(buf, h + 64, shstr_names[shown.len() + 1], sht_strtab, 0, 0, strtab_off, strtab.len() as u64, 0, 0, 1, 0);
-        put_shdr(buf, h + 128, shstr_names[shown.len() + 2], sht_strtab, 0, 0, shstr_off, shstr.len() as u64, 0, 0, 1, 0);
+        put_shdr(
+            buf, h, shstr_names[shown.len()], sht_symtab, 0, 0, symtab_off, symtab.len() as u64,
+            (shown.len() + 2) as u32, first_global, 8, 24
+        );
+        put_shdr(
+            buf, h + 64, shstr_names[shown.len() + 1], sht_strtab, 0, 0, strtab_off, strtab.len() as u64, 0, 0, 1, 0
+        );
+        put_shdr(
+            buf, h + 128, shstr_names[shown.len() + 2], sht_strtab, 0, 0, shstr_off, shstr.len() as u64, 0, 0, 1, 0
+        );
         // 程序头
-        const entry = self.entry_addr(opts.entry) ?? return self.fail(fmt.alloc_print(al, $"undefined entry symbol {opts.entry}"));
+        const entry = self.entry_addr(opts.entry)
+            ?? return self.fail(fmt.alloc_print(al, $"undefined entry symbol {opts.entry}"));
         var ph: usize = 64;
         const phsize = 56 * (lay.phnum as u64);
         put_phdr(buf, &ph, 6, 4, 64, opts.base + 64, phsize, phsize, 8); // PT_PHDR
@@ -680,7 +777,10 @@ pub const Linker = struct {
         for seg, si in names, [0..) {
             const sp = lay.segs[si];
             if (si >= 2 and self.seg_size(seg) == 0) continue;
-            put_phdr(buf, &ph, 1, perms[si], sp.start, opts.base + sp.start, sp.file_end - sp.start, sp.mem_end - sp.start, page); // PT_LOAD
+            put_phdr(
+                buf, &ph, 1, perms[si], sp.start, opts.base + sp.start, sp.file_end - sp.start, sp.mem_end - sp.start,
+                page
+            ); // PT_LOAD
         }
         if (self.tls_size != 0) {
             const td = self.outs.items()[self.out_by_name.get(".tdata").!];
@@ -739,7 +839,8 @@ pub const Linker = struct {
                 for s, si in o.syms, [0..) {
                     const global = s.bind != stb_local;
                     if (global != (pass == 1)) continue;
-                    if (s.kind == stt_section or s.kind == stt_file or s.name.len == 0 or s.shndx == shn_undef) continue;
+                    if (s.kind == stt_section or s.kind == stt_file or s.name.len == 0 or s.shndx == shn_undef)
+                        continue;
                     if (global) {
                         const d = self.globals.get(s.name) ?? continue;
                         if (d.obj != oi as u32 or d.sym != si as u32) continue; // 只写胜出的那个定义
@@ -770,7 +871,9 @@ pub const SymRef = struct { obj: u32, sym: u32 };
 const SegSpan = struct { start: u64, file_end: u64, mem_end: u64 };
 const LayoutResult = struct { segs: [4]SegSpan, file_end: u64, phnum: u32 };
 
-fn put_phdr(buf: []u8, ph: *usize, kind: u32, flags: u32, file_off: u64, va: u64, filesz: u64, memsz: u64, alignment: u64) void {
+fn put_phdr(
+    buf: []u8, ph: *usize, kind: u32, flags: u32, file_off: u64, va: u64, filesz: u64, memsz: u64, alignment: u64
+) void {
     const at = ph.*;
     mem.write(u32, buf.ptr + at, kind, .little);
     mem.write(u32, buf.ptr + at + 4, flags, .little);
@@ -783,7 +886,10 @@ fn put_phdr(buf: []u8, ph: *usize, kind: u32, flags: u32, file_off: u64, va: u64
     ph.* = at + 56;
 }
 
-fn put_shdr(buf: []u8, at: usize, name: u32, kind: u32, flags: u64, addr: u64, off: u64, size: u64, link_to: u32, info: u32, alignment: u64, entsize: u64) void {
+fn put_shdr(
+    buf: []u8, at: usize, name: u32, kind: u32, flags: u64, addr: u64, off: u64, size: u64, link_to: u32, info: u32,
+    alignment: u64, entsize: u64
+) void {
     mem.write(u32, buf.ptr + at, name, .little);
     mem.write(u32, buf.ptr + at + 4, kind, .little);
     mem.write(u64, buf.ptr + at + 8, flags, .little);
@@ -809,7 +915,17 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var l = Linker{ .arena = &arena, .a, .why, .objs = arena.list(Obj), .outs = arena.list(Out), .out_by_name = arena.map([]const u8, u32), .globals = arena.map([]const u8, Def), .got = arena.map([]const u8, u32), .got_keys = arena.list(SymRef) };
+    var l = Linker{
+        .arena = &arena,
+        .a,
+        .why,
+        .objs = arena.list(Obj),
+        .outs = arena.list(Out),
+        .out_by_name = arena.map([]const u8, u32),
+        .globals = arena.map([]const u8, Def),
+        .got = arena.map([]const u8, u32),
+        .got_keys = arena.list(SymRef)
+    };
     // BASALT_LINK_VERBOSE：打出各步用了多久
     const verbose = (process.env_var(al, "BASALT_LINK_VERBOSE") catch null) != null;
     var t = time.Instant.now();
@@ -820,12 +936,16 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
         t = now;
     };
     for path in objs {
-        const data = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        const data = io.read_file(io.blocking(), al, path)
+            catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
         try l.read(path, data);
     }
     if (opts.libs.len != 0) {
         const datas = mem.alloc(al, []const u8, opts.libs.len);
-        for path, i in opts.libs, [0..) { datas[i] = io.read_file(io.blocking(), al, path) catch return l.fail(fmt.alloc_print(al, $"can't read {path}")); }
+        for path, i in opts.libs, [0..) {
+            datas[i] = io.read_file(io.blocking(), al, path)
+                catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        }
         l.dyn = try dynamic.start(&l, opts.libs, datas, opts.interp, opts.libc_start);
     }
     if (opts.archives.len != 0) try l.pull_archives(opts.archives);

@@ -30,7 +30,9 @@ pub fn munmap(addr: usize, len: usize) i32 {
 }
 
 @link_name("munmap") extern fn native_munmap(addr: usize, len: usize) i32;
-@link_name("mmap") extern fn native_mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) ?*anyopaque;
+@link_name("mmap") extern fn native_mmap(
+    addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64
+) ?*anyopaque;
 extern fn mmap64(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) ?*anyopaque;
 extern fn mprotect(addr: *anyopaque, len: usize, prot: i32) i32;
 extern fn getpagesize() i32;
@@ -226,10 +228,12 @@ fn map_stack(usable: usize, first: usize) ?Stack {
         const limit = lo + (usable - first);
         const guard = extra - page;
         if (VirtualAlloc(limit as *anyopaque, first, commit, read_write) == null or
-            VirtualAlloc(#ptr_from_int(*anyopaque, #int_from_ptr(limit) - guard), guard, commit, read_write | page_guard) == null) {
-                _ = VirtualFree(base, 0, release);
-                return null;
-            }
+                VirtualAlloc(
+                    #ptr_from_int(*anyopaque, #int_from_ptr(limit) - guard), guard, commit, read_write | page_guard
+                ) == null) {
+            _ = VirtualFree(base, 0, release);
+            return null;
+        }
         return .{ .lo, .size = usable, .limit, .base = base as [*]u8, .guarantee = fiber_guarantee };
     }
     const lo = map_posix(usable, page) ?? return null;

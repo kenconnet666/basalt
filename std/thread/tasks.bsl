@@ -147,7 +147,14 @@ pub const Pool = struct {
         const workers = mem.alloc(a, Worker, opts.threads);
         const threads = mem.alloc(a, thread.Thread(void), opts.threads);
         const self = mem.create(a, Pool);
-        self.* = .{ .a, .workers, .threads, .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
+        self.* = .{
+            .a,
+            .workers,
+            .threads,
+            .inject = .{ .value = .{} },
+            .main_thread = this_thread(),
+            .slow_task_ms = opts.slow_task_ms
+        };
         for *w, i in workers, [0..) {
             const buf = mem.alloc(a, ?*Task, cap);
             w.* = .{ .pool = self, .index = i, .deque = .{ .buf, .mask = (cap - 1) as i64 } };
@@ -186,7 +193,8 @@ pub const Pool = struct {
 
     // 主线程（建池子的线程）上跑完排着的钉在主线程上的任务（每帧调一次；等 Future、组结束时也会跑）；返回跑了几个
     pub fn run_main(self: *Pool) usize {
-        if (this_thread() != self.main_thread) #panic("tasks.Pool.run_main: only the thread that made the pool runs its main-thread tasks");
+        if (this_thread() != self.main_thread)
+            #panic("tasks.Pool.run_main: only the thread that made the pool runs its main-thread tasks");
         var n: usize = 0;
         while (self.main_q.pop()) |t| {
             self.execute(t);
@@ -447,9 +455,20 @@ pub const Group = struct {
         const a = self.pool.a;
         const fut = mem.create(a, Future(F, A));
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
-        fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f, .args, .result = undefined, .group = self };
+        fut.* = .{
+            .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut },
+            .f,
+            .args,
+            .result = undefined,
+            .group = self
+        };
         self.owned.with_lock(|list| => {
-            list.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved, .kill = Future(F, A).kill });
+            list.push(a, .{
+                .p = fut,
+                .free = Future(F, A).destroy,
+                .unobserved = Future(F, A).unobserved,
+                .kill = Future(F, A).kill
+            });
         });
         if (self.is_canceled()) {
             #atomic_store(&fut.done, 1, .release);
@@ -458,11 +477,14 @@ pub const Group = struct {
         self.pending.add(1);
         if (opts.on == .main) { // 钉在主线程上：排进主线程的队列（主线程上 spawn 的也排着，等它等的时候跑）
             if (!self.pool.main_q.push(self.pool.a, &fut.task)) {
-                if (this_thread() == self.pool.main_thread) self.pool.execute(&fut.task) else #panic("tasks: out of memory queueing a main-thread task");
+                if (this_thread() == self.pool.main_thread) self.pool.execute(&fut.task)
+                else #panic("tasks: out of memory queueing a main-thread task");
             }
             return fut;
         }
-        const queued = self.pool.workers.len > 0 and (if (opts.priority == .normal) self.pool.submit(&fut.task) else self.pool.submit_prio(&fut.task, opts.priority));
+        const queued = self.pool.workers.len > 0
+            and (if (opts.priority == .normal) self.pool.submit(&fut.task)
+                else self.pool.submit_prio(&fut.task, opts.priority));
         if (!queued) self.pool.execute(&fut.task); // 没有线程、队列满了：就地跑（照样跑完再交出结果）
         return fut;
     }
@@ -554,7 +576,12 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
     var left = sync.WaitGroup{};
     left.add(chunks as u32);
     for *c, i in cs, [0..) {
-        c.* = .{ .task = .{ .run = Chunk.exec, .finish = Chunk.publish, .data = c }, .body, .r = .{ .start = i * step, .end = #min(n, (i + 1) * step) }, .left = &left };
+        c.* = .{
+            .task = .{ .run = Chunk.exec, .finish = Chunk.publish, .data = c },
+            .body,
+            .r = .{ .start = i * step, .end = #min(n, (i + 1) * step) },
+            .left = &left
+        };
         if (i > 0 and !pool.submit(&c.task)) pool.execute(&c.task); // 第一块留给自己
     }
     pool.execute(&cs[0].task);
@@ -572,7 +599,9 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
 //     }, |acc, part| => {
 //         acc.* += part;
 //     });
-pub fn parallel_reduce(pool: *Pool, n: usize, opts: ForOptions, init: $R, body: Fn(Range, *R) void, merge: Fn(*R, R) void) R {
+pub fn parallel_reduce(
+    pool: *Pool, n: usize, opts: ForOptions, init: $R, body: Fn(Range, *R) void, merge: Fn(*R, R) void
+) R {
     var out = init;
     const threads = pool.workers.len + 1;
     const step = #max(opts.min_range, n.div_ceil(threads * 4));

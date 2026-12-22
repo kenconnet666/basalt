@@ -37,7 +37,9 @@ pub const Call = struct {
         if (json.parse_diag(T, self.arena(), text, .{}, &d)) |v| {
             return v;
         } else |e| {
-            const why = fmt.alloc_print(self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} at {d.path()}");
+            const why = fmt.alloc_print(
+                self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} at {d.path()}"
+            );
             self.fail(why);
             return null;
         }
@@ -111,7 +113,9 @@ pub const Server = struct {
     h: ?Handler = null,
     legacy: u32 = 0, // 走过旧版的 initialize：之后的请求不用带 _meta
 
-    pub fn init(fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer, info: protocol.Implementation) Server {
+    pub fn init(
+        fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer, info: protocol.Implementation
+    ) Server {
         var ep = jsonrpc.Endpoint.init(fs, a, input, output, .newline);
         ep.json = json_options;
         ep.cancel_method = "notifications/cancelled";
@@ -157,7 +161,11 @@ pub const Server = struct {
             return;
         }
         if (m == "server/discover") {
-            req.reply(protocol.DiscoverResult{ .supported_versions = &protocol.versions, .capabilities = self.capabilities(), .instructions = self.instructions }) catch {};
+            req.reply(protocol.DiscoverResult{
+                .supported_versions = &protocol.versions,
+                .capabilities = self.capabilities(),
+                .instructions = self.instructions
+            }) catch {};
             return;
         }
         if (!self.version_ok(req)) return;
@@ -188,7 +196,12 @@ pub const Server = struct {
             if (v == p.protocol_version) version = v;
         }
         #atomic_store(&self.legacy, 1, .release);
-        req.reply(protocol.InitializeResult{ .protocol_version = version, .capabilities = self.capabilities(), .server_info = self.info, .instructions = self.instructions }) catch {};
+        req.reply(protocol.InitializeResult{
+            .protocol_version = version,
+            .capabilities = self.capabilities(),
+            .server_info = self.info,
+            .instructions = self.instructions
+        }) catch {};
     }
 
     // 请求带的协议版本：认的、或者走过 initialize 的给 true；不然回错误给 false
@@ -200,11 +213,17 @@ pub const Server = struct {
             for known in protocol.versions {
                 if (known == want) return true;
             }
-            req.fail_with(protocol.unsupported_version, "unsupported protocol version", VersionError{ .supported = &protocol.versions, .requested = want }) catch {};
+            req.fail_with(protocol.unsupported_version, "unsupported protocol version", VersionError{
+                .supported = &protocol.versions,
+                .requested = want
+            }) catch {};
             return false;
         }
         if (#atomic_load(&self.legacy, .acquire) != 0) return true;
-        req.fail(jsonrpc.invalid_params, "missing io.modelcontextprotocol/protocolVersion in _meta (or call initialize first)") catch {};
+        req.fail(
+            jsonrpc.invalid_params,
+            "missing io.modelcontextprotocol/protocolVersion in _meta (or call initialize first)"
+        ) catch {};
         return false;
     }
 
@@ -285,7 +304,11 @@ const Tools = struct {
 };
 
 const tool_list = [_]protocol.Tool{
-    .{ .name = "echo", .description = "say it back", .input_schema = .{ .text = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}" } },
+    .{
+        .name = "echo",
+        .description = "say it back",
+        .input_schema = .{ .text = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}" }
+    },
     .{ .name = "boom", .input_schema = .{ .text = "{\"type\":\"object\"}" } },
 };
 const resource_list = [_]protocol.Resource{.{ .uri = "mem://greeting", .name = "greeting" }};
@@ -359,7 +382,8 @@ test "旧版：initialize 握手（回客户端要的版本），之后不带 _m
     try #expect(got[6].!.result.!.get("contents").!.array[0].get("text").!.string == "hello");
     try #expect(got[7].!.result.!.get("messages").!.array[0].get("role").!.string == "user");
     try #expect(got[8].!.result.! == .object);
-    try #expect(got[9].!.result.!.get("isError").!.boolean and protocol.result_text(got[9].!.result.!) == "invalid arguments for 'echo': wrong_type at $.text");
+    try #expect(got[9].!.result.!.get("isError").!.boolean
+        and protocol.result_text(got[9].!.result.!) == "invalid arguments for 'echo': wrong_type at $.text");
 }
 
 test "新版：server/discover；请求在 _meta 里带版本，不认的回 -32022 带上认的；没握手也没带版本的回 -32602" {

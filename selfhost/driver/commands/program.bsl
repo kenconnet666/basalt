@@ -179,7 +179,14 @@ pub fn run(a: mem.Allocator, v: Verb, rest: []const []const u8) u8 {
     var q = Request{
         .a, .verb = v,
         // bench：按 O2 编，跑 bench 块
-        .opts = .{ .tests = v == .test, .benches = v == .bench, .release = v == .bench, .check_only = v == .check, .fuzz = if (v == .fuzz) "" else null, .package_target = true },
+        .opts = .{
+            .tests = v == .test,
+            .benches = v == .bench,
+            .release = v == .bench,
+            .check_only = v == .check,
+            .fuzz = if (v == .fuzz) "" else null,
+            .package_target = true
+        },
     };
     defer q.deinit();
     if (!q.parse(rest)) return 2;
@@ -208,14 +215,19 @@ pub fn run(a: mem.Allocator, v: Verb, rest: []const []const u8) u8 {
     switch (v) {
         .check => return 0,
         .build => {
-            for x in r.remarks { io.eprintln($"{io.path.display(a, x.file)}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}"); }
-            if (q.opts.pgo_gen) io.eprintln($"note: run it on typical work; it writes its counts into {q.opts.out_dir}/pgo, then build with --pgo-use={q.opts.out_dir}/pgo");
+            for x in r.remarks {
+                io.eprintln($"{io.path.display(a, x.file)}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}");
+            }
+            if (q.opts.pgo_gen)
+                io.eprintln($"note: run it on typical work; it writes its counts into {q.opts.out_dir}/pgo, then build with --pgo-use={q.opts.out_dir}/pgo");
             io.println(r.exe);
             return 0;
         },
         .debug => return debugger.run(a, r.exe, q.pass.items, q.debug),
         .fuzz => return fuzzing(&q, r),
-        .test => if (q.opts.target.is_wasm()) return wasm_test.run(a, r.exe, q.opts.target, q.runner.items, q.pass.items), // 一个测试起一个进程
+        .test => if (q.opts.target.is_wasm()) return wasm_test.run(
+            a, r.exe, q.opts.target, q.runner.items, q.pass.items
+        ), // 一个测试起一个进程
         .run, .bench => {},
     }
     return program(&q, r);
@@ -229,7 +241,8 @@ fn fuzzing(q: *const Request, r: build.Result) u8 {
     defer args.deinit(al);
     if (q.fuzz_time) |t| args.push(al, fmt.alloc_print(al, $"-max_total_time={t}"));
     const out = q.opts.out_dir;
-    const rc = if (q.minimize) fuzz.minimize(al, r.exe, r.fuzz_name, r.fuzz_corpus, out, null) else fuzz.run(al, r.exe, r.fuzz_name, r.fuzz_corpus, out, args.items, null);
+    const rc = if (q.minimize) fuzz.minimize(al, r.exe, r.fuzz_name, r.fuzz_corpus, out, null)
+        else fuzz.run(al, r.exe, r.fuzz_name, r.fuzz_corpus, out, args.items, null);
     return if (rc < 0) 1 else #trunc(u8, rc as u32);
 }
 

@@ -30,19 +30,29 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
         out.append_slice(al, text);
         out.push(al, '\n');
     };
-    line(fmt.alloc_print(al, $"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs"));
+    line(fmt.alloc_print(
+        al,
+        $"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs"
+    ));
     for d in an.prog.diags.items { line(fmt.alloc_print(al, $"! {d.file}: {d.code} {d.message}")); }
     const unit = an.unit_of(al, path);
     if (unit == null) {
         line(fmt.alloc_print(al, $"{path} isn't a module of the analysis"));
         return 1;
     }
-    const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}");
+    const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-"
+        else fmt.alloc_print(
+            al,
+            $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}"
+        );
     for *r in an.index.refs.items {
         if (r.use.unit != unit) continue;
         const b = an.position(unit, r.use.begin, .utf8);
         const e = an.position(unit, r.use.end, .utf8);
-        line(fmt.alloc_print(al, $"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {code_index.detail_text(al, r)} -> {where(r.decl)}"));
+        line(fmt.alloc_print(
+            al,
+            $"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {code_index.detail_text(al, r)} -> {where(r.decl)}"
+        ));
     }
     for d in an.index.decls.items {
         if (d.name.unit == unit) line(fmt.alloc_print(al, $"decl {where(d.name)} {#tag_name(d.kind)}"));
@@ -67,7 +77,11 @@ fn facts(al: mem.Allocator, an: *Analysis, path: []const u8) [][]const u8 {
         }
     }
     for *r in an.index.refs.items {
-        if (r.use.unit == unit) out.push(fmt.alloc_print(al, $"ref {r.use.begin}-{r.use.end} {#tag_name(r.kind)} {code_index.detail_text(al, r)} -> {r.decl.unit}:{r.decl.begin}-{r.decl.end} {r.of_type.unit}:{r.of_type.begin}"));
+        if (r.use.unit == unit)
+            out.push(fmt.alloc_print(
+                al,
+                $"ref {r.use.begin}-{r.use.end} {#tag_name(r.kind)} {code_index.detail_text(al, r)} -> {r.decl.unit}:{r.decl.begin}-{r.decl.end} {r.of_type.unit}:{r.of_type.begin}"
+            ));
     }
     for x in an.index.decls.items {
         if (x.name.unit == unit) out.push(fmt.alloc_print(al, $"decl {x.name.begin}-{x.name.end} {#tag_name(x.kind)}"));
@@ -93,7 +107,8 @@ fn bodies(al: mem.Allocator, decls: []*ast.Node, out: *RawList(ast.Span)) void {
     for n in decls {
         switch (n.data) {
             .fn_decl => |f| if (f.body) |b| {
-                if (f.ret != null and f.ret.!.data == .ident and f.ret.!.data.ident == "type") made_bodies(al, b, out) else out.push(al, b.span);
+                if (f.ret != null and f.ret.!.data == .ident and f.ret.!.data.ident == "type") made_bodies(al, b, out)
+                else out.push(al, b.span);
             },
             .test_decl => |t| if (t.body) |b| out.push(al, b.span),
             .var_decl => |v| {
@@ -150,11 +165,22 @@ pub fn check_edits(a: mem.Allocator, path: []const u8, limit: usize) u8 {
         const text = original[b.begin..b.end];
         var edits = List(Edit).init(al);
         defer edits.deinit();
-        edits.push(.{ .what = "add an unused local", .begin = open, .end = open, .with = " const added_by_edit = 1; " });
+        edits.push(.{
+            .what = "add an unused local",
+            .begin = open,
+            .end = open,
+            .with = " const added_by_edit = 1; "
+        });
         edits.push(.{ .what = "add an unknown name", .begin = open, .end = open, .with = " no_such_name(); " });
         if (text.index_of("\n")) |first| { // 去掉中间的一行
             const rest = text[first + 1 ..];
-            if (rest.index_of("\n")) |len| edits.push(.{ .what = "drop the first line", .begin = b.begin as usize + first + 1, .end = b.begin as usize + first + 1 + len + 1, .with = "" });
+            if (rest.index_of("\n")) |len|
+                edits.push(.{
+                    .what = "drop the first line",
+                    .begin = b.begin as usize + first + 1,
+                    .end = b.begin as usize + first + 1 + len + 1,
+                    .with = ""
+                });
         }
         for e in edits.items {
             var tmp = mem.Arena.init(a);
@@ -181,7 +207,13 @@ pub fn check_edits(a: mem.Allocator, path: []const u8, limit: usize) u8 {
                 an = s.analyze(path);
                 continue;
             }
-            wrong += differ(path, original, .{ .what = "undo", .begin = e.begin, .end = e.end, .with = "" }, facts(ta, an, path), base);
+            wrong += differ(
+                path,
+                original,
+                .{ .what = "undo", .begin = e.begin, .end = e.end, .with = "" },
+                facts(ta, an, path),
+                base
+            );
         }
         s.set_file(path, original);
     }
@@ -207,7 +239,8 @@ fn differ(path: []const u8, text: []const u8, e: Edit, got: []const []const u8, 
             io.println($"{path}:{line}: {e.what}");
         }
         const extra = j == want.len or (i < got.len and mem.less(got[i], want[j]));
-        if (shown < 6) io.println($"  {if (extra) "only incremental" else "only full"}: {if (extra) got[i] else want[j]}");
+        if (shown < 6)
+            io.println($"  {if (extra) "only incremental" else "only full"}: {if (extra) got[i] else want[j]}");
         shown += 1;
         if (extra) i += 1 else j += 1;
     }

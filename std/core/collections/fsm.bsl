@@ -21,7 +21,11 @@
 
 // 一条转移 .{ 从哪个状态, 什么事件, 到哪个状态 }：位置元组，.closed 这些按 S / E 落地
 pub fn Edge(S: type, E: type) type {
-    return #Struct(&[3]#StructField{ .{ .name = "0", .type = S }, .{ .name = "1", .type = E }, .{ .name = "2", .type = S } });
+    return #Struct(&[3]#StructField{
+        .{ .name = "0", .type = S },
+        .{ .name = "1", .type = E },
+        .{ .name = "2", .type = S }
+    });
 }
 
 // 父状态 .{ 子, 父 }（层次状态机）
@@ -30,7 +34,12 @@ pub fn Parent(S: type) type {
 }
 
 // S、E 是枚举；edges 是转移表，parents 是父状态（没有就是平的状态机）
-pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime parents: []const Parent(S) = &.{}) = struct {
+pub const Machine(
+    S: type,
+    E: type,
+    comptime edges: []const Edge(S, E),
+    comptime parents: []const Parent(S) = &.{}
+) = struct {
     state: S, // 当前状态（层次状态机里总是叶子）
 
     pub const State = S;
@@ -299,7 +308,9 @@ test "状态机：层次——子状态继承父状态的转移，进复合状�
     _ = m.fire_with(.faster, &log) catch return error.invalid_transition; // walk → run：-walk +run（不退 moving）
     _ = m.fire_with(.faster, &log) catch return error.invalid_transition; // run → run：自己转到自己，退出再进入
     _ = m.fire_with(.stop, &log) catch return error.invalid_transition; // stop 写在 moving 上：-run -moving +idle
-    const want = [_][]const u8{ "-idle", "+moving", "+walk", "-walk", "+run", "-run", "+run", "-run", "-moving", "+idle" };
+    const want = [_][]const u8{
+        "-idle", "+moving", "+walk", "-walk", "+run", "-run", "+run", "-run", "-moving", "+idle"
+    };
     try #expect(log.n == want.len);
     for w, i in want, [0..) { (try #expect(log.buf[i] == w)); }
     try #expect(BodyMachine.init(.moving).state == .walk);

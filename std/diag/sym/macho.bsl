@@ -52,7 +52,10 @@ pub const MachO = struct {
     pub fn function_at(self: *const MachO, addr: u64) ?[]const u8 {
         const table = self.symoff as usize;
         const strings = self.stroff as usize;
-        if (self.nsyms == 0 or table + (self.nsyms as usize) * 16 > self.data.len or strings + self.strsize as usize > self.data.len) return null;
+        if (self.nsyms == 0
+                or table + (self.nsyms as usize) * 16 > self.data.len
+                or strings + self.strsize as usize > self.data.len)
+            return null;
         var best: ?[]const u8 = null;
         var start: u64 = 0;
         for i in [0 .. self.nsyms as usize) {
@@ -64,7 +67,8 @@ pub const MachO = struct {
             const s = &self.sections[sect - 1];
             if (mem.cstr_at(&s.segment, 0) != "__TEXT") continue;
             const value = read_int(u64, self.data, at + 8) catch return null;
-            if (addr < value or addr - s.addr >= s.size or value < s.addr or (best != null and value <= start)) continue;
+            if (addr < value or addr - s.addr >= s.size or value < s.addr or (best != null and value <= start))
+                continue;
             const name_at = (read_int(u32, self.data, at) catch return null) as usize;
             if (name_at >= self.strsize) continue;
             var name = mem.cstr_at(self.data[strings + name_at .. strings + self.strsize as usize], 0);
@@ -128,7 +132,13 @@ pub fn parse(a: mem.Allocator, data: []const u8) !MachO {
             var s = at + 72;
             for _ in [0..nsects) {
                 if (s + 80 > at + size) return error.bad_macho;
-                var sec = Section{ .segment = seg, .name = undefined, .addr = try read_int(u64, data, s + 32), .size = try read_int(u64, data, s + 40), .offset = try read_int(u32, data, s + 48) };
+                var sec = Section{
+                    .segment = seg,
+                    .name = undefined,
+                    .addr = try read_int(u64, data, s + 32),
+                    .size = try read_int(u64, data, s + 40),
+                    .offset = try read_int(u32, data, s + 48)
+                };
                 for k in [0..16) { sec.name[k] = data[s + k]; }
                 var sg: [16]u8 = undefined;
                 for k in [0..16) { sg[k] = data[s + 16 + k]; }

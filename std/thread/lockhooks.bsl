@@ -21,7 +21,8 @@ pub const try_failed: u32 = 1 << 5; // __tsan_mutex_try_lock_failed
 
 pub fn pre_lock(l: *$L, flags: u32) void {
     if (builtin.sanitize == .thread) __tsan_mutex_pre_lock(l, flags);
-    if (builtin.profile and flags & try_lock == 0) prof.lock_wait(l, #type_name(L), #has_method(L, "read"), flags & read != 0);
+    if (builtin.profile and flags & try_lock == 0)
+        prof.lock_wait(l, #type_name(L), #has_method(L, "read"), flags & read != 0);
 }
 
 pub fn post_lock(l: *$L, flags: u32) void {

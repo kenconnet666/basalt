@@ -73,7 +73,8 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             };
         }
     }
-    if (check and changed != 0) io.println($"{changed} file{if (changed == 1) "" else "s"} not formatted (run basalt fmt)");
+    if (check and changed != 0)
+        io.println($"{changed} file{if (changed == 1) "" else "s"} not formatted (run basalt fmt)");
     return if (failed != 0 or (check and changed != 0)) 1 else 0;
 }
 
@@ -106,7 +107,12 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员
     var got = Fixes{ .al, .only = only.items };
     for p in paths.items {
-        _ = build.build(a, p, .{ .check_only = true, .quiet = true, .target, .on_checked = .{ .ctx = &got, .f = collect_fixes } });
+        _ = build.build(a, p, .{
+            .check_only = true,
+            .quiet = true,
+            .target,
+            .on_checked = .{ .ctx = &got, .f = collect_fixes }
+        });
     }
     var failed = false;
     var files: usize = 0;
@@ -114,7 +120,8 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var blk = io.blocking();
     for *f in got.files.items {
         // 按位置排、同样的只留一处；和前一处重叠的不改
-        f.edits.items.sort_by(|x, y| => x.begin < y.begin or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
+        f.edits.items.sort_by(|x, y| => x.begin < y.begin
+            or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
         var keep = List(FileEdit).init(al);
         defer keep.deinit();
         for e in f.edits.items {
@@ -144,7 +151,8 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             io.println($"fixed {keep.items.len} in {shown}");
         }
     }
-    if (check and applied != 0) io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
+    if (check and applied != 0)
+        io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
     return if (failed or (check and applied != 0)) 1 else 0;
 }
 
@@ -171,21 +179,31 @@ const Fixes = struct {
         return &files[^1];
     }
 
-    fn add(self: *Fixes, path: []const u8, text: []const u8, begin: u32, end: u32, with: []const u8, title: []const u8) void {
+    fn add(
+        self: *Fixes, path: []const u8, text: []const u8, begin: u32, end: u32, with: []const u8, title: []const u8
+    ) void {
         const f = self.file(path, text);
-        f.edits.push(self.al, .{ .begin, .end, .text = mem.dupe(self.al, u8, with), .title = mem.dupe(self.al, u8, title) });
+        f.edits.push(self.al, .{
+            .begin,
+            .end,
+            .text = mem.dupe(self.al, u8, with),
+            .title = mem.dupe(self.al, u8, title)
+        });
     }
 };
 
 // build 查完时调：用户自己的包里的文件上的改法收下来（一个改法的几处改动都在用户的文件里才收）
 fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     const self = ctx as *Fixes;
-    const mine: Fn(u32) bool = |unit| => unit < p.units.items.len and !p.units.items[unit].is_c and !p.packages.items[p.units.items[unit].package].external;
+    const mine: Fn(u32) bool = |unit| => unit < p.units.items.len
+        and !p.units.items[unit].is_c
+        and !p.packages.items[p.units.items[unit].package].external;
     for d in p.diags.items { // 语法报的（缺的 ';'）
         const f = d.fix ?? continue;
         if (!self.wants(d.code)) continue;
         for u in p.units.items {
-            if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external) self.add(u.path, u.text, f.begin, f.end, f.text, f.title);
+            if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external)
+                self.add(u.path, u.text, f.begin, f.end, f.text, f.title);
         }
     }
     const world = w ?? return;

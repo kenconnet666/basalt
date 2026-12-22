@@ -10,7 +10,8 @@ import std.diag.debugger;
 import std.diag.debugger_cli.{Cli};
 import basalt.platform.toolchain;
 
-pub const supported = (builtin.arch == "x86_64" and (builtin.os == .windows or builtin.os == .linux)) or (builtin.os == .macos and builtin.arch == "aarch64");
+pub const supported = (builtin.arch == "x86_64" and (builtin.os == .windows or builtin.os == .linux))
+    or (builtin.os == .macos and builtin.arch == "aarch64");
 pub const Options = struct { lldb: bool = !supported, batch: bool = false, existing: bool = false };
 
 pub fn run(a: mem.Allocator, exe: []const u8, args: []const []const u8, opts: Options) u8 {

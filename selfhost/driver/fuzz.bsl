@@ -29,7 +29,9 @@ pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?
     if (found.items.len == 1) return found.items[0];
     const has = if (part.len == 0) "" else fmt.alloc_print(al, $" has '{part}' in its name");
     var msg = List(u8).init(al);
-    msg.append_slice(fmt.alloc_print(al, $"error: {if (found.items.len == 0) "no fuzz block" else "more than one fuzz block"} in {input}{has}"));
+    msg.append_slice(fmt.alloc_print(
+        al, $"error: {if (found.items.len == 0) "no fuzz block" else "more than one fuzz block"} in {input}{has}"
+    ));
     if (found.items.len != 0) msg.append_slice("; pick one with -- <part of its name>:");
     for f in found.items { msg.append_slice(fmt.alloc_print(al, $"\n  fuzz \"{f.test_decl.!.name}\"")); }
     io.eprintln(msg.items);
@@ -56,7 +58,10 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *RawList([]con
 }
 
 // 跑：返回 libFuzzer 的退出码（找到崩溃是 77），起不来是 -1
-pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8, extra: []const []const u8, capture: ?*RawList(u8)) i32 {
+pub fn run(
+    al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8,
+    extra: []const []const u8, capture: ?*RawList(u8)
+) i32 {
     var blk = io.blocking();
     const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{io.path.safe_name(al, name)}");
     io.blocking().make_path(corpus) catch {};
@@ -72,23 +77,38 @@ pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const
         if (e.is_dir) continue;
         const to = fmt.alloc_print(al, $"{corpus}/{e.name}");
         if (!copy(al, fmt.alloc_print(al, $"{artifacts}/{e.name}"), to)) continue;
-        note(al, capture, fmt.alloc_print(al, $"fuzz: the input that broke 'fuzz \"{name}\"' is saved as {to}; 'basalt test' runs it until it's fixed\n"));
+        note(
+            al, capture,
+            fmt.alloc_print(
+                al,
+                $"fuzz: the input that broke 'fuzz \"{name}\"' is saved as {to}; 'basalt test' runs it until it's fixed\n"
+            )
+        );
     }
     return rc;
 }
 
 // 精简语料：libFuzzer 的 -merge 在子进程里重跑自己，拼命令行时参数不加引号（FuzzerCommand.h 的 toString），路径里有空格就断——
 // 所以在 <out_dir>/fuzz 里跑：语料先拷进没有空格的 merge_in，挑到 merge_out，程序按相对路径给；出事时语料不动
-pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8, capture: ?*RawList(u8)) i32 {
+pub fn minimize(
+    al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8,
+    capture: ?*RawList(u8)
+) i32 {
     const before = files_in(al, corpus);
     if (before.len == 0) {
-        note(al, capture, fmt.alloc_print(al, $"fuzz: the corpus of 'fuzz \"{name}\"' ({corpus}) is empty: nothing to minimize\n"));
+        note(
+            al, capture,
+            fmt.alloc_print(al, $"fuzz: the corpus of 'fuzz \"{name}\"' ({corpus}) is empty: nothing to minimize\n")
+        );
         return 0;
     }
     const out_abs = io.path.absolute(al, out_dir).!;
     const abs_exe = io.path.absolute(al, exe).!;
     const work = fmt.alloc_print(al, $"{out_abs}/fuzz");
-    var rel = if (abs_exe.starts_with(fmt.alloc_print(al, $"{out_abs}/"))) fmt.alloc_print(al, $"../{abs_exe[out_abs.len + 1 ..]}") else abs_exe;
+    var rel = if (abs_exe.starts_with(fmt.alloc_print(
+        al, $"{out_abs}/"
+    ))) fmt.alloc_print(al, $"../{abs_exe[out_abs.len + 1 ..]}")
+        else abs_exe;
     if (builtin.os == .windows) { // Windows 上子进程经 cmd.exe 起：正斜杠会被当成开关
         const back = mem.dupe(al, u8, rel);
         for *ch in back {
@@ -97,7 +117,12 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
         rel = back;
     }
     if (rel.index_of(" ") != null) {
-        note(al, capture, fmt.alloc_print(al, $"error: can't minimize: libFuzzer's merge breaks on a space in the program's path ({rel})\n"));
+        note(
+            al, capture,
+            fmt.alloc_print(
+                al, $"error: can't minimize: libFuzzer's merge breaks on a space in the program's path ({rel})\n"
+            )
+        );
         return 1;
     }
     const in_dir = fmt.alloc_print(al, $"{work}/merge_in");
@@ -114,7 +139,9 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
     const after = files_in(al, out);
     if (rc != 0 or after.len == 0) {
-        const why = if (rc == -1) ": can't run it" else if (rc != 0) fmt.alloc_print(al, $" (libFuzzer exited with {rc})") else " (nothing came out)";
+        const why = if (rc == -1) ": can't run it"
+            else if (rc != 0) fmt.alloc_print(al, $" (libFuzzer exited with {rc})")
+            else " (nothing came out)";
         note(al, capture, fmt.alloc_print(al, $"error: minimizing the corpus failed{why}; the corpus is unchanged\n"));
         return if (rc > 0) rc else 1;
     }
@@ -122,12 +149,20 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     var blk = io.blocking();
     for f in before { blk.delete(fmt.alloc_print(al, $"{corpus}/{f}")) catch {}; }
     for f in after { _ = copy(al, fmt.alloc_print(al, $"{out}/{f}"), fmt.alloc_print(al, $"{corpus}/{f}")); }
-    note(al, capture, fmt.alloc_print(al, $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n"));
+    note(
+        al, capture,
+        fmt.alloc_print(
+            al,
+            $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n"
+        )
+    );
     return 0;
 }
 
 // 起子进程等它结束（program 给了时起它、argv[0] 只是名字）：capture 给了时收下标准输出和标准错误，不然接着用这个进程的
-fn run_child(al: mem.Allocator, program: ?[]const u8, argv: []const []const u8, cwd: ?[]const u8, capture: ?*RawList(u8)) i32 {
+fn run_child(
+    al: mem.Allocator, program: ?[]const u8, argv: []const []const u8, cwd: ?[]const u8, capture: ?*RawList(u8)
+) i32 {
     const blk = io.blocking();
     if (capture != null) {
         var res = process.run(blk, al, .{ .argv, .program, .cwd, .stdout = .pipe, .stderr = .pipe }) catch return -1;

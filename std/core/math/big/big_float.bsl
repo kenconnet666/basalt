@@ -69,7 +69,9 @@ pub const FloatBig = struct {
     pub fn to_f64(self: FloatBig) f64 {
         if (self.mant.is_zero()) return 0;
         const top = self.exp + (self.mant.bit_len() as i64);
-        if (top > 1100) return if (self.mant.neg) -#bit_cast(f64, (0x7ff0_0000_0000_0000 as u64)) else #bit_cast(f64, (0x7ff0_0000_0000_0000 as u64));
+        if (top > 1100)
+            return if (self.mant.neg) -#bit_cast(f64, (0x7ff0_0000_0000_0000 as u64))
+                else #bit_cast(f64, (0x7ff0_0000_0000_0000 as u64));
         if (top < -1100) return if (self.mant.neg) -0.0 else 0.0;
         return self.to_rat().to_f64();
     }
@@ -275,7 +277,8 @@ test "FloatBig：精度、四则、开方、比较、写法" {
     const third = FloatBig.init(a, 1 as i64, 53) / 3;
     try #expect(third.to_f64() == 1.0 / 3.0 and same(third, .{}, "0.3333333333333333")); // 53 位就是 f64
     const tenth = FloatBig.parse(a, "0.1", 64).!;
-    try #expect(same(tenth, .{}, "0.1") and same(tenth, .{ .precision = 25, .has_precision = true }, "0.1000000000000000000013553"));
+    try #expect(same(tenth, .{}, "0.1")
+        and same(tenth, .{ .precision = 25, .has_precision = true }, "0.1000000000000000000013553"));
     const big = FloatBig.parse(a, "1e1000", 100).!;
     try #expect(big > two and (big - big).is_zero() and (big + 1 - big).is_zero()); // 1 碰不到 100 位的舍入
     try #expect((two * 3 - 1) == 5 and -two < 0 and same(FloatBig.init(a, 7 as i64, 4) / 2, .{}, "3.5"));

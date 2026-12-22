@@ -69,9 +69,20 @@ fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult
     flags.append_slice(r.flags);
     flags.append_slice(req.flags);
     const path = if (r.cache_dir.len != 0) entry_path(a, r, req, flags.items) else "";
-    if (path.len != 0) if (lookup(a, path)) |hit| return .{ .source = hit.source, .wrappers = hit.wrappers, .flags = flags.to_owned_slice() };
+    if (path.len != 0)
+        if (lookup(a, path)) |hit| return .{
+            .source = hit.source,
+            .wrappers = hit.wrappers,
+            .flags = flags.to_owned_slice()
+        };
     const lib_api = r.api(a) ?? return .{ .unavailable = true, .failure = r.failure ?? no_libclang };
-    const ci = cimport.import_module(a, lib_api, .{ .clang_exe = r.clang_exe, .triple = r.triple, .headers = req.headers, .flags = flags.items, .strip_prefix = req.strip_prefix });
+    const ci = cimport.import_module(a, lib_api, .{
+        .clang_exe = r.clang_exe,
+        .triple = r.triple,
+        .headers = req.headers,
+        .flags = flags.items,
+        .strip_prefix = req.strip_prefix
+    });
     if (path.len != 0 and ci.failure == null) store(a, r.cache_dir, path, ci);
     return .{ .source = ci.source, .wrappers = ci.wrappers, .flags = flags.to_owned_slice(), .failure = ci.failure };
 }
@@ -85,7 +96,12 @@ fn own(a: mem.Allocator, r: *Reader, req: load.CRequest) ?load.CResult {
     flags.append_slice(req.flags);
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    const ci = cdecl.import_module(&arena, .{ .triple = r.triple, .headers = req.headers, .flags = flags.items, .strip_prefix = req.strip_prefix }) catch {
+    const ci = cdecl.import_module(&arena, .{
+        .triple = r.triple,
+        .headers = req.headers,
+        .flags = flags.items,
+        .strip_prefix = req.strip_prefix
+    }) catch {
         flags.deinit();
         return null;
     };
@@ -215,7 +231,11 @@ test "读 C 头文件的缓存：写进去读得回来；读到的头文件改�
     try io.write_file(io.blocking(), header, "int x;\n");
     var heads = [_][]const u8{header};
     const entry = fmt.alloc_print(a, $"{tmp.path}/cache/e.cimport");
-    store(a, fmt.alloc_print(a, $"{tmp.path}/cache"), entry, .{ .source = "pub const x = 1;\n", .wrappers = "int w;\n", .headers_read = &heads });
+    store(a, fmt.alloc_print(a, $"{tmp.path}/cache"), entry, .{
+        .source = "pub const x = 1;\n",
+        .wrappers = "int w;\n",
+        .headers_read = &heads
+    });
     const hit = lookup(a, entry) ?? return error.no_hit;
     try #expect(hit.source == "pub const x = 1;\n" and hit.wrappers == "int w;\n");
     try io.write_file(io.blocking(), header, "int x; int y;\n"); // 大小变了

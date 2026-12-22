@@ -25,7 +25,22 @@ pub export fn clock_gettime(id: i32, ts: *[2]i64) i32 {
 var vdso_clock_gettime: usize = 0;
 
 // vDSO 的 ELF 头、符号：32 位的程序拿到的是 ELF32 的（字段宽度不同，符号的字段次序也不同）
-const Ehdr = struct { ident: [16]u8, kind: u16, machine: u16, version: u32, entry: usize, phoff: usize, shoff: usize, flags: u32, ehsize: u16, phentsize: u16, phnum: u16, shentsize: u16, shnum: u16, shstrndx: u16 };
+const Ehdr = struct {
+    ident: [16]u8,
+    kind: u16,
+    machine: u16,
+    version: u32,
+    entry: usize,
+    phoff: usize,
+    shoff: usize,
+    flags: u32,
+    ehsize: u16,
+    phentsize: u16,
+    phnum: u16,
+    shentsize: u16,
+    shnum: u16,
+    shstrndx: u16
+};
 const Sym = if (#size_of(usize) == 4) Sym32 else Sym64;
 const Sym64 = struct { name: u32, info: u8, other: u8, shndx: u16, value: u64, size: u64 };
 const Sym32 = struct { name: u32, value: u32, size: u32, info: u8, other: u8, shndx: u16 };
@@ -110,7 +125,19 @@ export fn usleep(us: u32) i32 {
 // 不然按 POSIX 的 TZ 规则串（“EST5EDT,M3.2.0/2,M11.1.0/2”）。TZif 最后一个跳变以后按文件结尾的规则串算（只带到某年的“瘦”数据）。
 
 // struct tm（std 的 LocalTime）：九个 int、long 的 gmtoff（64 位上前面补 4 字节）、zone（64 位 56 字节、gmtoff 在 40；32 位 44、在 36）
-const Tm = struct { sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32, gmtoff: isize, zone: [*:0]const u8 };
+const Tm = struct {
+    sec: i32,
+    min: i32,
+    hour: i32,
+    mday: i32,
+    mon: i32,
+    year: i32,
+    wday: i32,
+    yday: i32,
+    isdst: i32,
+    gmtoff: isize,
+    zone: [*:0]const u8
+};
 
 const Table = struct {
     count: usize = 0, // 跳变的个数
@@ -200,7 +227,12 @@ fn load_file(path: [*:0]const u8) bool {
     if (data.len < 44 or data[0] != 'T' or data[1] != 'Z' or data[2] != 'i' or data[3] != 'f') return false;
     if (data[4] == 0) return false; // 只有第 1 版的文件（很老了）
     const h1 = data.ptr + 20;
-    const v1 = be32(h1 + 12) as usize * 5 + be32(h1 + 16) as usize * 6 + be32(h1 + 20) as usize + be32(h1 + 8) as usize * 8 + be32(h1) as usize + be32(h1 + 4) as usize;
+    const v1 = be32(h1 + 12) as usize * 5
+        + be32(h1 + 16) as usize * 6
+        + be32(h1 + 20) as usize
+        + be32(h1 + 8) as usize * 8
+        + be32(h1) as usize
+        + be32(h1 + 4) as usize;
     const at = 44 + v1;
     if (at + 44 > data.len) return false;
     const c = data.ptr + at + 20;
@@ -448,7 +480,10 @@ export fn localtime_r(t: *const i64, tm: *Tm) ?*Tm {
     if (type_at(t.*)) |k| {
         const e = table.types + k * 6;
         const ni = e[5] as usize;
-        const name: [*:0]const u8 = if (ni < table.name_count) #ptr_from_int([*:0]const u8, #int_from_ptr(table.names + ni)) else "";
+        const name: [*:0]const u8 = if (ni < table.name_count) #ptr_from_int(
+            [*:0]const u8, #int_from_ptr(table.names + ni)
+        )
+            else "";
         fill(t.*, #bit_cast(i32, be32(e)) as i64, e[4] != 0, name, tm);
     } else if (rule) |*r| {
         const at = rule_at(r, t.*);

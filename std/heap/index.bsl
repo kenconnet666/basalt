@@ -338,8 +338,10 @@ fn free_small(p: [*]u8, size: usize) void {
 // debug 档：放回的是不是这页分出去的块、大小对不对、是不是放第二次；查过的块填上 freed_byte、记下 check
 fn check_free(pg: *Page, p: [*]u8, size: usize) void {
     const off = #int_from_ptr(p) - #int_from_ptr(pg);
-    if (off < header or (off - header) % pg.block_size != 0) #panic("Gpa: freeing a pointer that isn't the start of a block it handed out");
-    if (class_size(class_of(size)) != pg.block_size) #panic("Gpa: freeing with a size from another size class than the allocation (the size passed to free must be the allocated one)");
+    if (off < header or (off - header) % pg.block_size != 0)
+        #panic("Gpa: freeing a pointer that isn't the start of a block it handed out");
+    if (class_size(class_of(size)) != pg.block_size)
+        #panic("Gpa: freeing with a size from another size class than the allocation (the size passed to free must be the allocated one)");
     const b = p as *FreeBlock;
     if (b.check == #int_from_ptr(p) ^ check_key) #panic("Gpa: block freed twice");
     b.check = #int_from_ptr(p) ^ check_key;
@@ -349,7 +351,9 @@ fn check_free(pg: *Page, p: [*]u8, size: usize) void {
 // debug 档：从空闲链表再分出去的块，放回以后没人写过
 fn check_reuse(pg: *Page, b: *FreeBlock) void {
     const bytes = b as [*]u8;
-    for x in bytes[#size_of(FreeBlock)..pg.block_size] { if (x != freed_byte) #panic("Gpa: a block was written after it was freed (use after free)"); }
+    for x in bytes[#size_of(FreeBlock)..pg.block_size] {
+        if (x != freed_byte) #panic("Gpa: a block was written after it was freed (use after free)");
+    }
     b.check = 0;
 }
 

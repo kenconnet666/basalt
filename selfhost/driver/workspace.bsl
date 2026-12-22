@@ -65,7 +65,9 @@ pub fn free(a: mem.Allocator, ms: [][]const u8) void {
 }
 
 // 跑全部成员；args 是命令行里这条命令后面的（去掉工作区的路径、--jobs / --out-dir 换成每个成员的）
-pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8, args: []const []const u8, opts: build.Options) u8 {
+pub fn run(
+    a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8, args: []const []const u8, opts: build.Options
+) u8 {
     if (ms.len == 0) return 1;
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -101,7 +103,8 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         argv.push(fmt.alloc_print(al, $"--out-dir={opts.out_dir}/members/{sub}"));
         argv.push(fmt.alloc_print(al, $"--cache-dir={opts.out_dir}/cache"));
         for x in args {
-            if (x == dir or x.starts_with("--jobs=") or x.starts_with("--out-dir=") or x.starts_with("--cache-dir=")) continue;
+            if (x == dir or x.starts_with("--jobs=") or x.starts_with("--out-dir=") or x.starts_with("--cache-dir="))
+                continue;
             argv.push(x);
         }
         jobs.push(al, .{ .argv = argv.to_owned_slice() });
@@ -121,7 +124,9 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         if (j.code != 0) {
             rc = 1;
             // 测试程序没打汇总就退出了（被信号杀掉、没接住的崩溃）时上面什么都没有：补一行退出码（POSIX 上 128 以上是 128 + 信号号）
-            if (j.code > 128 and builtin.os != .windows) io.eprintln($"error: {m}: exit status {j.code} (signal {j.code - 128})") else io.eprintln($"error: {m}: exit status {j.code}");
+            if (j.code > 128 and builtin.os != .windows)
+                io.eprintln($"error: {m}: exit status {j.code} (signal {j.code - 128})")
+            else io.eprintln($"error: {m}: exit status {j.code}");
         }
         j.out.deinit(heap.gpa());
         j.err.deinit(heap.gpa());

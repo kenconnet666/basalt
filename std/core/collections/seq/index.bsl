@@ -206,12 +206,20 @@ pub const Seq(I: type) = struct {
     // 前面的键一样时再按 f 比（紧跟在 order_by / then_by 后面）
     @releases
     pub fn then_by(self: Self, f: Fn(T) $K) Seq(Sorted(T, By(T, K, KeysOf(I)))) {
-        return .{ .inner = .{ .a = self.inner.a, .items = self.inner.items, .keys = .{ .prev = self.inner.keys, .f = f, .desc = false } } };
+        return .{ .inner = .{
+            .a = self.inner.a,
+            .items = self.inner.items,
+            .keys = .{ .prev = self.inner.keys, .f = f, .desc = false }
+        } };
     }
 
     @releases
     pub fn then_by_desc(self: Self, f: Fn(T) $K) Seq(Sorted(T, By(T, K, KeysOf(I)))) {
-        return .{ .inner = .{ .a = self.inner.a, .items = self.inner.items, .keys = .{ .prev = self.inner.keys, .f = f, .desc = true } } };
+        return .{ .inner = .{
+            .a = self.inner.a,
+            .items = self.inner.items,
+            .keys = .{ .prev = self.inner.keys, .f = f, .desc = true }
+        } };
     }
 
     // 按键分组（键按第一次出现的先后）：给 Group（.key、.items、count / sum(|x| => …) / min / max / avg ……）
@@ -237,25 +245,33 @@ pub const Seq(I: type) = struct {
 
     // 哈希连接：other 按 kr 的键收进表，自己按 kl 的键去配，配上的给 .{ .a = 自己的, .b = 另一边的 }
     @releases
-    pub fn join(self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K) Seq(Join(I, Item(J), K, false)) {
+    pub fn join(
+        self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K
+    ) Seq(Join(I, Item(J), K, false)) {
         return .{ .inner = .{ .a = a, .src = self.inner, .kl = kl, .table = build_table(a, Item(J), K, other, kr) } };
     }
 
     // 同 join，没配上的也给一次（.b 是 null）
     @releases
-    pub fn left_join(self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K) Seq(Join(I, Item(J), K, true)) {
+    pub fn left_join(
+        self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K
+    ) Seq(Join(I, Item(J), K, true)) {
         return .{ .inner = .{ .a = a, .src = self.inner, .kl = kl, .table = build_table(a, Item(J), K, other, kr) } };
     }
 
     // 同 left_join，方向反过来：另一边的每个都给，自己没配上的 .a 是 null（先走自己配上的，剩下的照另一边的先后放在最后）
     @releases
-    pub fn right_join(self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K) Seq(RightJoin(I, Item(J), K)) {
+    pub fn right_join(
+        self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K
+    ) Seq(RightJoin(I, Item(J), K)) {
         return .{ .inner = RightJoin(I, Item(J), K).init(a, self.inner, other, kl, kr) };
     }
 
     // 每个配上它的一组：.{ .a = 自己的, .b = 另一边键一样的（借的切片，没有的是空的） }（C# 的 GroupJoin）
     @releases
-    pub fn group_join(self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K) Seq(GroupJoin(I, Item(J), K)) {
+    pub fn group_join(
+        self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K
+    ) Seq(GroupJoin(I, Item(J), K)) {
         return .{ .inner = .{ .a = a, .src = self.inner, .kl = kl, .table = build_table(a, Item(J), K, other, kr) } };
     }
 
@@ -1221,7 +1237,9 @@ test "出口：to_set / to_map / partition / join_text / avg / reduce / min_by /
     try #expect(items(xs[0..]).reduce(|x, y| => x * y).! == 360);
     try #expect(items(words[0..]).max_by(|w| => w.len).! == "bb" and items(words[0..]).min_by(|w| => w).! == "a");
     try #expect(items(xs[0..]).none(|x| => x > 10) and items(xs[0..]).contains(8) and !items(xs[0..]).contains(9));
-    try #expect(items(xs[0..]).position(|x| => x == 8).! == 2 and items(xs[0..]).nth(3).! == 3 and items(xs[0..]).nth(9) == null);
+    try #expect(items(xs[0..]).position(|x| => x == 8).! == 2
+        and items(xs[0..]).nth(3).! == 3
+        and items(xs[0..]).nth(9) == null);
     try #expect((try items(xs[0..1]).single()) == 5);
     try #expect_error(error.many_items, items(xs[0..]).single());
     try #expect_error(error.no_items, items(xs[0..0]).single());

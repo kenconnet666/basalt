@@ -127,7 +127,16 @@ pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *RawL
 }
 
 // struct addrinfo（canonname 在 addr 前面）
-const WinAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: usize, canonname: ?[*]u8, addr: ?*const [28]u8, next: ?*WinAddrInfo };
+const WinAddrInfo = struct {
+    flags: i32,
+    family: i32,
+    socktype: i32,
+    protocol: i32,
+    addrlen: usize,
+    canonname: ?[*]u8,
+    addr: ?*const [28]u8,
+    next: ?*WinAddrInfo
+};
 
 // Windows 第一次用 Winsock 时初始化一次（多个线程同时来时只有一个真做）
 var wsa_state: u32 = 0; // 0 没做、1 在做、2 做完了
@@ -156,8 +165,17 @@ extern fn closesocket(s: u64) i32;
 @link_name("send") extern fn win_send(s: u64, buf: [*]const u8, len: i32, flags: i32) i32;
 @link_name("setsockopt") extern fn win_setsockopt(s: u64, level: i32, name: i32, val: *const anyopaque, len: i32) i32;
 @link_name("getsockname") extern fn win_getsockname(s: u64, addr: *[28]u8, len: *i32) i32;
-@link_name("sendto") extern fn win_sendto(s: u64, buf: [*]const u8, len: i32, flags: i32, to: *const [28]u8, tolen: i32) i32;
-@link_name("recvfrom") extern fn win_recvfrom(s: u64, buf: [*]u8, len: i32, flags: i32, from: *[28]u8, fromlen: *i32) i32;
-@link_name("WSAIoctl") extern fn win_ioctl_u32(s: u64, code: u32, input: *const u32, in_len: u32, output: ?*anyopaque, out_len: u32, bytes: *u32, ov: ?*anyopaque, done: ?*anyopaque) i32;
-@link_name("getaddrinfo") extern fn win_getaddrinfo(node: *const [256]u8, service: ?[*:0]const u8, hints: *const WinAddrInfo, res: *?*WinAddrInfo) i32;
+@link_name("sendto") extern fn win_sendto(
+    s: u64, buf: [*]const u8, len: i32, flags: i32, to: *const [28]u8, tolen: i32
+) i32;
+@link_name("recvfrom") extern fn win_recvfrom(
+    s: u64, buf: [*]u8, len: i32, flags: i32, from: *[28]u8, fromlen: *i32
+) i32;
+@link_name("WSAIoctl") extern fn win_ioctl_u32(
+    s: u64, code: u32, input: *const u32, in_len: u32, output: ?*anyopaque, out_len: u32, bytes: *u32, ov: ?*anyopaque,
+    done: ?*anyopaque
+) i32;
+@link_name("getaddrinfo") extern fn win_getaddrinfo(
+    node: *const [256]u8, service: ?[*:0]const u8, hints: *const WinAddrInfo, res: *?*WinAddrInfo
+) i32;
 @link_name("freeaddrinfo") extern fn win_freeaddrinfo(res: ?*WinAddrInfo) void;

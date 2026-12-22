@@ -7,7 +7,15 @@ import .syscalls.{Sys};
 pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
     return #asm("svc #0", .{
         .out = .{ "={x0}", isize },
-        .in = .{ .{ "{x8}", n }, .{ "{x0}", a }, .{ "{x1}", b }, .{ "{x2}", c }, .{ "{x3}", d }, .{ "{x4}", e }, .{ "{x5}", f } },
+        .in = .{
+            .{ "{x8}", n },
+            .{ "{x0}", a },
+            .{ "{x1}", b },
+            .{ "{x2}", c },
+            .{ "{x3}", d },
+            .{ "{x4}", e },
+            .{ "{x5}", f }
+        },
         .clobber = .{"memory"},
     });
 }
@@ -42,7 +50,16 @@ pub fn clone(flags: usize, stack: usize, ptid: usize, ctid: usize, tls: usize, a
         \\1:
         , .{
             .out = .{ "={x0}", isize },
-            .in = .{ .{ "{x8}", Sys.clone as usize }, .{ "{x0}", flags }, .{ "{x1}", stack }, .{ "{x2}", ptid }, .{ "{x3}", tls }, .{ "{x4}", ctid }, .{ "{x9}", arg }, .{ "{x10}", entry } },
+            .in = .{
+                .{ "{x8}", Sys.clone as usize },
+                .{ "{x0}", flags },
+                .{ "{x1}", stack },
+                .{ "{x2}", ptid },
+                .{ "{x3}", tls },
+                .{ "{x4}", ctid },
+                .{ "{x9}", arg },
+                .{ "{x10}", entry }
+            },
             .clobber = .{"memory"},
         });
 }
