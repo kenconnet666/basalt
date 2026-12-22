@@ -28,14 +28,14 @@ pub fn is_clause_method(name: []const u8) bool {
 pub fn is_runtime_modifier(name: []const u8) bool {
     return name == "take" or name == "skip" or name == "where_key" or name == "where_keys" or name == "distinct_rows" or name == "with_deleted" or
         name == "no_interceptor" or name == "use_interceptor" or name == "with_interceptors" or name == "for_update" or name == "for_share" or
-        name == "for_update_nowait" or name == "for_update_skip_locked" or name == "expect_rows" or name == "with_version";
+        name == "for_update_nowait" or name == "for_update_skip_locked" or name == "expect_rows" or name == "with_version" or name == "descendants_of" or name == "ancestors_of";
 }
 
 /// 查询值的出口（读、按条件写）：直接写在数据源上（db.from(User).count()）时数据源先当整行的查询
 pub fn is_exit_method(name: []const u8) bool {
     return name == "to_list" or name == "stream" or name == "first" or name == "first_or_error" or name == "single" or name == "count" or
         name == "any" or name == "page" or name == "to_map" or name == "explain" or name == "to_sql" or name == "delete" or name == "hard_delete" or
-        name == "update" or name == "set" or name == "update_json" or name == "all";
+        name == "update" or name == "set" or name == "update_json" or name == "all" or name == "to_tree";
 }
 
 // 链上的一个子句方法的调用
