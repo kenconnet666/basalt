@@ -272,6 +272,18 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
         },
         .field => return nav_stand_in(cx, v) ?? v,
         .istring => return cx.str(""), // 文字模板：SQL 里拼出来的是文本（内存里的 $"…" 是插值、不是 []const u8）
+        .as_expr => |x| { // 数 ↔ 文字：SQL 里是 CAST，语言里转不了，换成那个类型的一个值；可空的列不换（照旧报类型）
+            const kind = cast_kind(x.ty) ?? return v;
+            const t = cx.chain_type(x.value) ?? return v;
+            if (may_be_null(cx, x.value) or (kind == "cast_text") == is_string(t)) return v;
+            if (kind == "cast_text") return if (t.is_numeric()) cx.str("") else v;
+            var nv = v.*;
+            nv.data = .{ .as_expr = x };
+            nv.data.as_expr.value = cx.mk(.{ .int_lit = "0" });
+            const p = mem.create(cx.al(), ast.Node);
+            p.* = nv;
+            return p;
+        },
         .if_expr => |x| { // if (t.title == "a") … else if …：条件、两支各自换
             if (x.capture != null or x.else_capture != null) return v;
             const p = mem.create(cx.al(), ast.Node);

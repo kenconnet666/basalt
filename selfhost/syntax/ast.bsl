@@ -82,7 +82,7 @@ pub const OrderKey = struct {
     desc: bool = false,
 };
 
-// 查询的一步（链式的写法拼出来的，front/sema/query_chain.bsl）：expr 是源、条件、分组的值，join 的两边的键在 key_l / key_r，group 的键在 key_l
+// 查询的一步（链式的写法拼出来的，front/sema/query_chain.bsl）：expr 是源、条件、分组的值，join 的条件是一个相等时两边的键在 key_l / key_r、别的条件整个在 key_l，group 的键在 key_l
 pub const ClauseKind = enum { from, where, join, left_join, right_join, orderby, group };
 
 pub const QueryClause = struct {

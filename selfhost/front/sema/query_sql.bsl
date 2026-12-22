@@ -75,7 +75,7 @@ const Plan = struct {
         }
     }
 
-    // 再来一个源：join / left_join / right_join(源, |o, b| => 键相等)；.from 是 cross_join（每一对；条件写在 where 里），当 ON 恒真的内连接（拦截器的条件照常进 ON）
+    // 再来一个源：join / left_join / right_join(源, |o, b| => 条件)；.from 是 cross_join（每一对；条件写在 where 里），当 ON 恒真的内连接（拦截器的条件照常进 ON）
     fn source(self: *Plan, c: *const ast.QueryClause) void {
         const cx = &self.cx;
         const al = cx.al();
@@ -94,7 +94,7 @@ const Plan = struct {
         cx.join_srcs.push(al, src);
         self.nullable.push(al, c.kind == .left_join);
         const on = if (c.kind == .from) cx.push_node("boolean", &.{cx.item("n", cx.int(1))})
-            else cx.bin("eq", c.key_l.!, c.key_r.!);
+            else if (c.key_r) |r| cx.bin("eq", c.key_l.!, r) else cx.ser(c.key_l.!);
         const how: []const u8 = switch (c.kind) { .left_join => "left", .right_join => "right", else => "inner" };
         self.joins.push(
             al,

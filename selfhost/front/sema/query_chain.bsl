@@ -353,14 +353,8 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
             keys.push(b.al(), .{ .expr = body, .desc = l.name == "then_by_desc" });
         } else if (is_join) {
             const p = lam.params[lam.params.len - 1].pattern;
-            if (body.data != .binary or body.data.binary.op != .eq_eq) {
-                rep(
-                    b, "S002", body.span,
-                    $"a join's condition is one equality 'a.x == b.y' (more conditions go in a 'where')"
-                );
-                failed = true;
-                break;
-            }
+            // 一个相等的分成两边的键（两边一个可空、一个不可空也行）；别的条件整个进 ON，规矩同 where
+            const keys_only = body.data == .binary and body.data.binary.op == .eq_eq;
             const kind: ast.ClauseKind = if (l.name == "left_join") .left_join
                 else if (l.name == "right_join") .right_join
                 else .join;
@@ -369,8 +363,8 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
                 .name = p.name,
                 .name_span = p.span,
                 .expr = l.args[0],
-                .key_l = body.data.binary.lhs,
-                .key_r = body.data.binary.rhs,
+                .key_l = if (keys_only) body.data.binary.lhs else body,
+                .key_r = if (keys_only) body.data.binary.rhs else null,
                 .span = l.span
             });
             names.push(b.al(), p.name);

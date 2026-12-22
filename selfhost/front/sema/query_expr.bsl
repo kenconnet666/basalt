@@ -932,6 +932,14 @@ pub const Cx = struct {
 
     // 插值字符串：文字和洞一段段拼起来（SQLite / PG 的 ||，MySQL 的 CONCAT）；as_text：洞先转成文本
     pub fn concat_parts(self: *Cx, parts: []const ast.IStringPart, as_text: bool) u32 {
+        // 只有一段（$"{t.stars}"）时没有拼接替它转成文字
+        var exprs: usize = 0;
+        var words: usize = 0;
+        for part in parts {
+            if (part.expr != null) exprs += 1;
+            words += part.text.len;
+        }
+        const alone = exprs == 1 and words == 0;
         var acc: ?u32 = null;
         for part in parts {
             if (part.text.len != 0)
@@ -942,7 +950,9 @@ pub const Cx = struct {
                     return 0;
                 }
                 const v = self.ser(e);
-                acc = self.concat_with(acc, if (as_text) self.call_node("cast_text", v, v) else v);
+                const t = self.chain_type(e);
+                const turn = as_text or (alone and !(t != null and is_string(t)));
+                acc = self.concat_with(acc, if (turn) self.call_node("cast_text", v, v) else v);
             }
         }
         return acc ?? self.push_node("text", &.{self.item("s", self.str(""))});
@@ -1151,6 +1161,7 @@ pub const Cx = struct {
                 and c.callee.data.field.base.data.ident == "fmt"
                 and c.args.len == 2
                 and c.args[1].data == .istring) {
+            mark_used_in(self.b, c.args[0]); // 分配器：SQL 里不用，算用过了
             return self.concat_parts(c.args[1].data.istring, false);
         }
         return null;
@@ -1343,6 +1354,7 @@ pub const Cx = struct {
                     else null)
                 else null;
             if (one) |func| {
+                for x in c.args { mark_used_in(self.b, x); }
                 const a = self.ser(f.base);
                 return self.call_node(func, a, a);
             }
