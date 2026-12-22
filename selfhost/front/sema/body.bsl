@@ -1440,34 +1440,21 @@ pub fn terminates(s: *const hir.Stmt) bool {
     }
 }
 
+// s 里有没有跳出 target 的 break：也可能在表达式里（s += (next() ?? break)、if ((f() catch break) > 2)），那时在某一支的语句块里
 fn has_break(s: *const hir.Stmt, target: *const hir.While) bool {
-    return switch (s.data) {
-        .break_ => |br| br.target == target,
-        .block => |blk| {
-            for x in blk.stmts.items {
-                if (has_break(x, target)) return true;
-            }
-            return false;
-        },
-        .if_ => |i| has_break(i.then, target) or (i.otherwise != null and has_break(i.otherwise.!, target)),
-        .while_ => |w| has_break(w.body.!, target) or (w.cont != null and has_break(w.cont.!, target)),
-        .switch_ => |w| {
-            for c in w.cases {
-                if (has_break(c.body.!, target)) return true;
-            }
-            return w.otherwise != null and has_break(w.otherwise.!, target);
-        },
-        // 表达式里的 break（i + (x ?? break)、f(y catch break)）：break 在某一支的语句块里，那一支可能套在别的表达式里
-        .expr => |e| has_break_in(e, target),
-        .var_ => |v| v.init != null and has_break_in(v.init.!, target),
-        .assign => |a| has_break_in(a.rhs, target),
-        else => false,
-    };
+    if (s.data is .break_ br) return br.target == target;
+    var found = false;
+    hir.each_part(s, |e| => {
+        found = found or has_break_in(e, target);
+    }, |x| => {
+        found = found or has_break(x, target);
+    });
+    return found;
 }
 
 fn has_break_in(e: *hir.Expr, target: *const hir.While) bool {
-    if (e.data == .stmt_expr) {
-        for s in e.data.stmt_expr.body.stmts.items {
+    if (e.data is .stmt_expr x) {
+        for s in x.body.stmts.items {
             if (has_break(s, target)) return true;
         }
     }

@@ -86,51 +86,19 @@ fn walk_block(k: *const Walk, b: *hir.Block) void {
 fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
     note_foreign(k, s.span);
     switch (s.data) {
-        .expr => |e| walk_expr(k, e),
         .var_ => |v| {
             if (v.local.align != 0 or (v.init == null and !v.local.hidden)) v.local.needs_storage = true;
-            if (v.init) |e| walk_expr(k, e);
         },
         .assign => |a| {
             if (a.lhs.data != .local) mark_storage(a.lhs);
-            walk_expr(k, a.lhs);
-            walk_expr(k, a.rhs);
         },
         .compound_assign => |a| {
             wide_binary(k.w, a.op, a.lhs.ty, a.rhs.ty);
             if (a.lhs.data != .local) mark_storage(a.lhs);
-            walk_expr(k, a.lhs);
-            walk_expr(k, a.rhs);
         },
-        .block => |b| walk_block(k, b),
-        .if_ => |i| {
-            walk_expr(k, i.cond);
-            walk_stmt(k, i.then);
-            if (i.otherwise) |o| walk_stmt(k, o);
-        },
-        .while_ => |w| {
-            if (w.cond) |c| walk_expr(k, c);
-            if (w.cont) |c| walk_stmt(k, c);
-            if (w.body) |b| walk_stmt(k, b);
-        },
-        .break_ => {},
-        .return_ => |r| {
-            if (r.value) |v| walk_expr(k, v);
-        },
-        .scope_exit => |x| walk_stmt(k, x.action),
-        .switch_ => |sw| {
-            walk_expr(k, sw.subject);
-            for c in sw.cases {
-                if (c.body) |x| walk_stmt(k, x);
-            }
-            if (sw.otherwise) |o| walk_stmt(k, o);
-        },
-        .same_len => |l| {
-            walk_expr(k, l.a);
-            walk_expr(k, l.b);
-        },
-        .continue_, .unreachable_, .err_trace => {},
+        else => {},
     }
+    hir.each_part(s, |e| => walk_expr(k, e), |x| => walk_stmt(k, x));
 }
 
 // 看操作数的实际类型，涵盖别名、#Int、向量和泛型。移位量在非二次幂位宽上可能先取模。

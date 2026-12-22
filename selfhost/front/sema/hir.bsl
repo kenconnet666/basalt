@@ -601,3 +601,50 @@ pub const Stmt = struct {
     span: Span,
     data: StmtData,
 };
+
+// 语句 s 的每个直接的表达式、每条直接的子语句，按执行的先后（和 each_child 合起来走遍一段代码；语句块表达式的体在 each_child 里跳过，自己接着走）
+pub fn each_part(s: *const Stmt, on_expr: Fn(*Expr) void, on_stmt: Fn(*Stmt) void) void {
+    switch (s.data) {
+        .expr => |e| on_expr(e),
+        .var_ => |v| {
+            if (v.init) |e| on_expr(e);
+        },
+        .assign => |x| {
+            on_expr(x.lhs);
+            on_expr(x.rhs);
+        },
+        .compound_assign => |x| {
+            on_expr(x.lhs);
+            on_expr(x.rhs);
+        },
+        .block => |b| {
+            for x in b.stmts.items { on_stmt(x); }
+        },
+        .if_ => |i| {
+            on_expr(i.cond);
+            on_stmt(i.then);
+            if (i.otherwise) |o| on_stmt(o);
+        },
+        .while_ => |w| {
+            if (w.cond) |c| on_expr(c);
+            if (w.body) |b| on_stmt(b);
+            if (w.cont) |c| on_stmt(c);
+        },
+        .return_ => |r| {
+            if (r.value) |v| on_expr(v);
+        },
+        .scope_exit => |x| on_stmt(x.action),
+        .switch_ => |sw| {
+            on_expr(sw.subject);
+            for c in sw.cases {
+                if (c.body) |x| on_stmt(x);
+            }
+            if (sw.otherwise) |o| on_stmt(o);
+        },
+        .same_len => |l| {
+            on_expr(l.a);
+            on_expr(l.b);
+        },
+        .break_, .continue_, .unreachable_, .err_trace => {},
+    }
+}

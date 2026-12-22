@@ -2,7 +2,9 @@
 语法树（语法分析 parser.bsl 出它）：节点是一个带标签的联合，子节点是指针；整棵树、解过转义的字符串、数组都从一个 Arena 分配，
 文件改了整块扔。名字是指向源码的切片。
 
-dump：一行一个节点“角色 种类 起-止 字段……”、子节点缩进两格，最后一行是上下文关键字的位置（basalt dump ast）。
+节点的结构体里，字段按源码里写的先后排：遍历（children）、转储照字段的次序走，加了节点、字段它们不用改。
+
+dump：一行一个节点“角色 种类 起-止 字段=值……”、子节点缩进两格，最后一行是上下文关键字的位置（basalt dump ast）。
 *//
 
 import std.core.mem;
@@ -105,8 +107,8 @@ pub const FieldDecl = struct {
     name: []const u8 = "",
     span: Span = .{},
     ty: ?*Node = null,
-    value: ?*Node = null,
     attrs: []Attr = &.{},
+    value: ?*Node = null,
 };
 
 pub const Param = struct {
@@ -146,8 +148,8 @@ pub const Lambda = struct { params: []LambdaParam = &.{}, body: ?*Node = null };
 pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool };
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };
 pub const Block = struct { stmts: []*Node };
-pub const While = struct { cond: *Node, cont: ?*Node, body: *Node, label: []const u8, capture: ?*Capture, attrs: []Attr = &.{} };
-pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, comptime_source: bool = false, attrs: []Attr = &.{} };
+pub const While = struct { attrs: []Attr = &.{}, label: []const u8, cond: *Node, capture: ?*Capture, cont: ?*Node, body: *Node };
+pub const For = struct { attrs: []Attr = &.{}, label: []const u8, captures: []Capture, comptime_source: bool = false, operands: []*Node, body: *Node };
 // 老式裸区间的左端一律包含。数学区间由左右括号分别决定，省略端点只允许开括号。
 pub const Range = struct { lo: ?*Node, hi: ?*Node, inclusive: bool, open_left: bool = false };
 pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 = "" }; // 带标签的：分支里 continue :sw 值 再分派一次
@@ -175,16 +177,16 @@ pub const Interface = struct {
 };
 
 pub const VarDecl = struct {
+    attrs: []Attr = &.{},
     name: []const u8,
     name_span: Span,
+    params: []Param = &.{}, // 类型构造器的参数
     ty: ?*Node = null,
     value: ?*Node = null,
     is_const: bool = false,
     is_pub: bool = false,
     is_threadlocal: bool = false,
     is_extern: bool = false,
-    attrs: []Attr = &.{},
-    params: []Param = &.{}, // 类型构造器的参数
     is_ctor: bool = false,
     pattern: ?*Capture = null, // 解构
     is_test: bool = false,
@@ -192,9 +194,11 @@ pub const VarDecl = struct {
 };
 
 pub const FnDecl = struct {
+    attrs: []Attr = &.{},
     name: []const u8,
     name_span: Span,
     params: []Param = &.{},
+    where: []WhereItem = &.{},
     ret: ?*Node = null,
     body: ?*Node = null,
     is_pub: bool = false,
@@ -202,11 +206,10 @@ pub const FnDecl = struct {
     is_extern: bool = false,
     is_test: bool = false,
     is_variadic: bool = false,
-    attrs: []Attr = &.{},
-    where: []WhereItem = &.{},
 };
 
 pub const TestDecl = struct {
+    attrs: []Attr = &.{},
     name: []const u8, // 解过转义的
     name_span: Span,
     is_bench: bool = false,
@@ -214,10 +217,10 @@ pub const TestDecl = struct {
     fuzz: []LambdaParam = &.{}, // 模糊测试块的输入：|data|（字节），或者带类型的 |n: u16, s: []const u8|
     table: ?*Node = null, // 表测试的 for（它的体就是测试的体）
     body: ?*Node = null,
-    attrs: []Attr = &.{},
 };
 
 pub const Import = struct {
+    attrs: []Attr = &.{},
     path: [][]const u8,
     path_span: Span = .{},
     dots: u32 = 0,
@@ -225,7 +228,6 @@ pub const Import = struct {
     is_auto: bool = false,
     glob: bool = false,
     items: []NameSpan = &.{},
-    attrs: []Attr = &.{},
     alias: []const u8 = "",
     alias_span: Span = .{},
 };
@@ -416,164 +418,34 @@ fn replace_with(T: type, old: *T, new: *const T) void {
     }
 }
 
-// 一个节点的直接子节点按写的先后放进 out（捕获、名字不算节点；表测试的体是表的 for 的体）
+/// 一个节点的直接子节点按写的先后放进 out（捕获、名字不算节点；表测试的体是表的 for 的体）
 pub fn children(a: mem.Allocator, n: *const Node, out: *RawList(*Node)) void {
     switch (n.data) {
-        .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
-        .enum_lit, .error_lit, .infer_type, .import_decl, .unsupported, .break_expr, .error_node => {},
-        .continue_expr => |x| (add(a, out, x.value)),
-        .istring => |parts| for p in parts { (add(a, out, p.expr)); },
-        .anon_init => |its| for it in its { (add(a, out, it.value)); },
-        .typed_init => |x| {
-            out.push(a, x.ty);
-            for it in x.items { (add(a, out, it.value)); }
-        },
-        .field => |x| (out.push(a, x.base)),
-        .index => |x| {
-            out.push(a, x.base);
-            out.push(a, x.index);
-            out.append_slice(a, x.more);
-        },
-        .slice => |x| {
-            out.push(a, x.base);
-            out.push(a, x.lo);
-            add(a, out, x.hi);
-        },
-        .deref, .unwrap_error, .distinct_type, .comptime_expr, .try_expr, .optional_type, .error_union_type, .use_decl => |b| (out.push(a, b)),
-        .defer_stmt => |x| (out.push(a, x.body)),
-        .catch_expr => |x| {
-            out.push(a, x.lhs);
-            out.push(a, x.rhs);
-        },
-        .call => |x| {
-            out.push(a, x.callee);
-            out.append_slice(a, x.args);
-        },
-        .builtin_call => |x| (out.append_slice(a, x.args)),
-        .binary => |x| {
-            out.push(a, x.lhs);
-            out.push(a, x.rhs);
-        },
-        .unary => |x| (out.push(a, x.operand)),
-        .as_expr => |x| {
-            out.push(a, x.value);
-            out.push(a, x.ty);
-        },
-        .in_expr => |x| {
-            out.push(a, x.value);
-            out.push(a, x.set);
-        },
-        .lambda => |x| {
-            for p in x.params { (add(a, out, p.ty)); }
-            add(a, out, x.body);
-        },
-        .fn_type => |x| {
-            out.append_slice(a, x.params);
-            add(a, out, x.ret);
-        },
-        .query => |q| {
-            for c in q.clauses {
-                add(a, out, c.expr);
-                add(a, out, c.key_l);
-                add(a, out, c.key_r);
-                for k in c.keys { (out.push(a, k.expr)); }
-            }
-            add(a, out, q.select);
-        },
-        .if_expr => |x| {
-            out.push(a, x.cond);
-            out.push(a, x.then);
-            add(a, out, x.otherwise);
-        },
-        .block => |x| (out.append_slice(a, x.stmts)),
-        .while_loop => |x| {
-            attr_args(a, out, x.attrs);
-            out.push(a, x.cond);
-            add(a, out, x.cont);
-            out.push(a, x.body);
-        },
-        .for_loop => |x| {
-            attr_args(a, out, x.attrs);
-            out.append_slice(a, x.operands);
-            out.push(a, x.body);
-        },
-        .range, .switch_range => |x| {
-            add(a, out, x.lo);
-            add(a, out, x.hi);
-        },
-        .switch_expr => |x| {
-            out.push(a, x.operand);
-            for p in x.prongs {
-                out.append_slice(a, p.items);
-                add(a, out, p.guard);
-                add(a, out, p.body);
-            }
-        },
-        .return_expr => |v| (add(a, out, v)),
-        .ptr_type => |x| (out.push(a, x.elem)),
-        .slice_type => |x| (out.push(a, x.elem)),
-        .array_type => |x| {
-            out.push(a, x.len);
-            out.push(a, x.elem);
-        },
-        .container_type => |x| {
-            add(a, out, x.tag);
-            field_children(a, out, x.fields);
-            out.append_slice(a, x.decls);
-        },
-        .interface_type => |x| {
-            out.append_slice(a, x.methods);
-            out.append_slice(a, x.uses);
-            field_children(a, out, x.assoc);
-        },
-        .var_decl => |v| {
-            attr_args(a, out, v.attrs);
-            param_children(a, out, v.params);
-            add(a, out, v.ty);
-            add(a, out, v.value);
-        },
-        .fn_decl => |f| {
-            attr_args(a, out, f.attrs);
-            param_children(a, out, f.params);
-            for w in f.where {
-                add(a, out, w.subject);
-                add(a, out, w.iface);
-            }
-            add(a, out, f.ret);
-            add(a, out, f.body);
-        },
+        .null_lit, .undefined_lit, .unreachable_lit, .self_type, .error_node => {},
         .test_decl => |t| {
-            for p in t.fuzz { (add(a, out, p.ty)); }
-            add(a, out, t.table ?? t.body);
+            gather([]Attr, a, &t.attrs, out);
+            gather([]LambdaParam, a, &t.fuzz, out);
+            gather(?*Node, a, if (t.table != null) &t.table else &t.body, out);
         },
-        .assign => |x| {
-            out.push(a, x.lhs);
-            out.push(a, x.rhs);
-        },
+        else => |*x| gather(#TypeOf(x.*), a, x, out),
     }
 }
 
-fn add(a: mem.Allocator, out: *RawList(*Node), n: ?*Node) void {
-    if (n != null) (out.push(a, n));
-}
-
-fn attr_args(a: mem.Allocator, out: *RawList(*Node), list: []Attr) void {
-    for at in list { (out.append_slice(a, at.args)); }
-}
-
-fn param_children(a: mem.Allocator, out: *RawList(*Node), list: []Param) void {
-    for p in list {
-        attr_args(a, out, p.attrs);
-        add(a, out, p.ty);
-        add(a, out, p.value);
-    }
-}
-
-fn field_children(a: mem.Allocator, out: *RawList(*Node), list: []FieldDecl) void {
-    for f in list {
-        attr_args(a, out, f.attrs);
-        add(a, out, f.ty);
-        add(a, out, f.value);
+fn gather(T: type, a: mem.Allocator, x: *const T, out: *RawList(*Node)) void {
+    if (T == *Node) {
+        out.push(a, x.*);
+    } else if (T == Capture) {
+        return; // 解构里只有名字
+    } else if (#type_kind(T) == .pointer) {
+        gather(#elem(T), a, x.*, out);
+    } else if (#type_kind(T) == .optional) {
+        if (x.*) |v| gather(#elem(T), a, &v, out);
+    } else if (#type_kind(T) == .slice) {
+        if (#type_kind(#elem(T)) == .struct_ or #type_kind(#elem(T)) == .pointer) {
+            for *e in x.* { gather(#elem(T), a, e, out); }
+        }
+    } else if (#type_kind(T) == .struct_) {
+        for f in #fields(T) { gather(f.type, a, &#field(x.*, f.name), out); }
     }
 }
 
@@ -600,7 +472,7 @@ pub fn walk(a: mem.Allocator, n: *Node, out: *RawList(*Node)) void {
 
 // ---------------------------------------------------------------- 转储
 
-// 一行一个节点：缩进、角色、内容
+// 一行一个节点或者一条记录（属性、参数、分支……）：缩进、角色（在上一层的哪个字段里）、自己的字段；空的、假的不写
 const Dumper = struct {
     a: mem.Allocator,
     out: *RawList(u8),
@@ -647,105 +519,13 @@ const Dumper = struct {
         self.put("\"");
     }
 
-    // 一行的开头：缩进和角色（内容由调用方接着写，最后 end）
     fn begin(self: *Dumper, d: u32, role: []const u8) void {
-        for _ in [0 .. d * 2) { (self.out.push(self.a, ' ')); }
+        for _ in [0 .. d * 2) { self.out.push(self.a, ' '); }
         self.put(role);
     }
 
     fn end(self: *Dumper) void {
         self.out.push(self.a, '\n');
-    }
-
-    // “ 名字 起-止”（前面带空格）
-    fn name_at(self: *Dumper, name: []const u8, s: Span) void {
-        self.put(" ");
-        self.q(name);
-        self.put(" ");
-        self.span(s);
-    }
-
-    fn flag(self: *Dumper, on: bool, name: []const u8) void {
-        if (!on) return;
-        self.put(" ");
-        self.put(name);
-    }
-
-    fn attrs(self: *Dumper, d: u32, list: []Attr) void {
-        for at in list {
-            self.begin(d, "attr");
-            self.name_at(at.name, at.span);
-            self.end();
-            for x in at.args { (self.node(d + 1, "arg", x)); }
-        }
-    }
-
-    fn capture(self: *Dumper, d: u32, role: []const u8, c: ?*const Capture) void {
-        const cp = c ?? return;
-        self.begin(d, role);
-        self.name_at(cp.name, cp.span);
-        self.flag(cp.by_ref, "ref");
-        self.flag(cp.destructure, "destructure");
-        self.flag(cp.positional, "positional");
-        self.end();
-        for f in cp.fields {
-            self.begin(d + 1, "patfield");
-            self.name_at(f.name, f.span);
-            self.end();
-            self.capture(d + 2, "sub", f.sub);
-        }
-    }
-
-    fn params(self: *Dumper, d: u32, list: []Param) void {
-        for p in list {
-            self.begin(d, "param");
-            self.name_at(p.name, p.span);
-            self.flag(p.is_comptime, "comptime");
-            self.flag(p.is_noalias, "noalias");
-            self.end();
-            self.attrs(d + 1, p.attrs);
-            self.opt(d + 1, "type", p.ty);
-            self.opt(d + 1, "value", p.value);
-        }
-    }
-
-    fn fields(self: *Dumper, d: u32, role: []const u8, list: []FieldDecl) void {
-        for f in list {
-            self.begin(d, role);
-            self.name_at(f.name, f.span);
-            self.end();
-            self.attrs(d + 1, f.attrs);
-            self.opt(d + 1, "type", f.ty);
-            self.opt(d + 1, "value", f.value);
-        }
-    }
-
-    fn items(self: *Dumper, d: u32, list: []InitItem) void {
-        for it in list {
-            self.begin(d, "item");
-            self.name_at(it.name, it.name_span);
-            self.flag(it.spread, "spread");
-            self.end();
-            self.opt(d + 1, "value", it.value);
-        }
-    }
-
-    fn nodes(self: *Dumper, d: u32, role: []const u8, list: []*Node) void {
-        for n in list { (self.node(d, role, n)); }
-    }
-
-    fn opt(self: *Dumper, d: u32, role: []const u8, n: ?*Node) void {
-        if (n != null) (self.node(d, role, n));
-    }
-
-    // 一行只有角色和一段文字（lparam、key、where……）
-    fn plain(self: *Dumper, d: u32, role: []const u8, text: []const u8) void {
-        self.begin(d, role);
-        if (text.len > 0) {
-            self.put(" ");
-            self.put(text);
-        }
-        self.end();
     }
 
     fn node(self: *Dumper, d: u32, role: []const u8, n: *const Node) void {
@@ -754,385 +534,84 @@ const Dumper = struct {
         self.put(#tag_name(n.data));
         self.put(" ");
         self.span(n.span);
-        const c = d + 1;
         switch (n.data) {
-            .ident, .enum_lit, .error_lit, .infer_type => |name| {
-                self.put(" ");
-                self.q(name);
-                self.end();
-            },
-            .int_lit, .float_lit => |text| {
-                self.put(" ");
-                self.put(text);
-                self.end();
-            },
-            .char_lit => |cp| {
-                self.put(" ");
-                self.num(cp);
-                self.end();
-            },
-            .string_lit => |v| {
-                self.put(" ");
-                self.q(v);
-                self.end();
-            },
-            .istring => |parts| {
-                self.end();
-                for p in parts {
-                    if (p.expr) |e| {
-                        self.begin(c, "hole ");
-                        self.span(p.span);
-                        if (p.spec.len > 0) {
-                            self.put(" ");
-                            self.q(p.spec);
-                        }
-                        self.end();
-                        self.node(c + 1, "expr", e);
-                    } else {
-                        self.begin(c, "text ");
-                        self.q(p.text);
-                        self.put(" ");
-                        self.span(p.span);
-                        self.end();
-                    }
-                }
-            },
-            .bool_lit => |v| {
-                self.put(if (v) " true" else " false");
-                self.end();
-            },
-            .anon_init => |its| {
-                self.end();
-                self.items(c, its);
-            },
-            .typed_init => |x| {
-                self.end();
-                self.node(c, "type", x.ty);
-                self.items(c, x.items);
-            },
-            .field => |x| {
-                self.name_at(x.name, x.name_span);
-                self.flag(x.opt, "opt");
-                self.end();
-                self.node(c, "base", x.base);
-            },
-            .index => |x| {
-                self.end();
-                self.node(c, "base", x.base);
-                self.node(c, "index", x.index);
-                self.nodes(c, "more", x.more);
-            },
-            .slice => |x| {
-                self.end();
-                self.node(c, "base", x.base);
-                self.node(c, "lo", x.lo);
-                self.opt(c, "hi", x.hi);
-            },
-            .deref, .unwrap_error, .distinct_type => |b| {
-                self.end();
-                self.node(c, "base", b);
-            },
-            .comptime_expr, .try_expr => |v| {
-                self.end();
-                self.node(c, "value", v);
-            },
-            .defer_stmt => |x| {
-                if (x.on_error) (self.put(" errdefer"));
-                self.end();
-                self.node(c, "body", x.body);
-            },
-            .catch_expr => |x| {
-                self.put(" ");
-                self.span(x.op_span);
-                self.end();
-                self.capture(c, "capture", x.capture);
-                self.node(c, "lhs", x.lhs);
-                self.node(c, "rhs", x.rhs);
-            },
-            .call => |x| {
-                self.end();
-                self.node(c, "callee", x.callee);
-                self.nodes(c, "arg", x.args);
-            },
-            .builtin_call => |x| {
-                self.put(" ");
-                self.q(x.name);
-                self.flag(x.has_keep, "keep");
-                self.end();
-                for k in x.keep {
-                    self.begin(c, "keep");
-                    self.name_at(k.name, k.span);
-                    self.end();
-                }
-                self.nodes(c, "arg", x.args);
-            },
-            .binary => |x| {
-                self.put(" ");
-                self.put(#tag_name(x.op));
-                self.put(" ");
-                self.span(x.op_span);
-                self.end();
-                self.node(c, "lhs", x.lhs);
-                self.node(c, "rhs", x.rhs);
-            },
-            .unary => |x| {
-                self.put(" ");
-                self.put(#tag_name(x.op));
-                self.end();
-                self.node(c, "operand", x.operand);
-            },
-            .as_expr => |x| {
-                self.end();
-                self.node(c, "value", x.value);
-                self.node(c, "type", x.ty);
-            },
-            .in_expr => |x| {
-                self.put(if (x.negated) " not " else " ");
-                self.span(x.op_span);
-                self.end();
-                self.node(c, "value", x.value);
-                self.node(c, "set", x.set);
-            },
-            .lambda => |x| {
-                self.end();
-                for p in x.params {
-                    self.plain(c, "lparam", "");
-                    self.capture(c + 1, "pattern", p.pattern);
-                    self.opt(c + 1, "type", p.ty);
-                }
-                self.opt(c, "body", x.body);
-            },
-            .fn_type => |x| {
-                self.flag(x.closure, "closure");
-                self.end();
-                self.nodes(c, "param", x.params);
-                self.opt(c, "ret", x.ret);
-            },
-            .query => |x| {
-                self.put(" ");
-                self.span(x.select_span);
-                self.end();
-                for qc in x.clauses {
-                    self.begin(c, "clause ");
-                    self.put(#tag_name(qc.kind));
-                    self.name_at(qc.name, qc.name_span);
-                    self.put(" ");
-                    self.span(qc.span);
-                    self.end();
-                    self.opt(c + 1, "expr", qc.expr);
-                    self.opt(c + 1, "key_l", qc.key_l);
-                    self.opt(c + 1, "key_r", qc.key_r);
-                    for k in qc.keys {
-                        self.plain(c + 1, "key", if (k.desc) "desc" else "");
-                        self.node(c + 2, "expr", k.expr);
-                    }
-                }
-                self.opt(c, "select", x.select);
-            },
-            .if_expr => |x| {
-                self.end();
-                self.capture(c, "capture", x.capture);
-                self.capture(c, "else_capture", x.else_capture);
-                self.node(c, "cond", x.cond);
-                self.node(c, "then", x.then);
-                self.opt(c, "else", x.otherwise);
-            },
-            .block => |x| {
-                self.end();
-                self.nodes(c, "stmt", x.stmts);
-            },
-            .while_loop => |x| {
-                self.put(" ");
-                self.q(x.label);
-                self.end();
-                self.attrs(c, x.attrs);
-                self.capture(c, "capture", x.capture);
-                self.node(c, "cond", x.cond);
-                self.opt(c, "cont", x.cont);
-                self.node(c, "body", x.body);
-            },
-            .for_loop => |x| {
-                self.put(" ");
-                self.q(x.label);
-                self.flag(x.comptime_source, "comptime");
-                self.end();
-                self.attrs(c, x.attrs);
-                self.nodes(c, "operand", x.operands);
-                for *cp in x.captures { (self.capture(c, "capture", cp)); }
-                self.node(c, "body", x.body);
-            },
-            .range, .switch_range => |x| {
-                self.put(if (x.open_left) " (" else " [");
-                self.put(if (x.inclusive) "..]" else "..)");
-                self.end();
-                self.opt(c, "lo", x.lo);
-                self.opt(c, "hi", x.hi);
-            },
-            .switch_expr => |x| {
-                if (x.label.len > 0) {
-                    self.put(" ");
-                    self.q(x.label);
-                }
-                self.end();
-                self.node(c, "operand", x.operand);
-                for p in x.prongs {
-                    self.begin(c, "prong ");
-                    self.span(p.span);
-                    self.flag(p.is_else, "else");
-                    self.end();
-                    self.nodes(c + 1, "item", p.items);
-                    for *cp in p.captures { (self.capture(c + 1, "capture", cp)); }
-                    self.opt(c + 1, "guard", p.guard);
-                    self.opt(c + 1, "body", p.body);
-                }
-            },
-            .return_expr => |v| {
-                self.end();
-                self.opt(c, "value", v);
-            },
-            .break_expr => |label| {
-                self.put(" ");
-                self.q(label);
-                self.end();
-            },
-            .continue_expr => |x| {
-                self.put(" ");
-                self.q(x.label);
-                self.end();
-                self.opt(c, "value", x.value);
-            },
-            .ptr_type => |x| {
-                // 旗标之间一个空格，第一个前面也是一个
-                self.flag(x.is_const, "const");
-                self.flag(x.is_volatile, "volatile");
-                self.flag(x.many, "many");
-                self.flag(x.zero_end, "zero_end");
-                self.end();
-                self.node(c, "elem", x.elem);
-            },
-            .slice_type => |x| {
-                self.flag(x.is_const, "const");
-                self.flag(x.zero_end, "zero_end");
-                self.end();
-                self.node(c, "elem", x.elem);
-            },
-            .array_type => |x| {
-                self.end();
-                self.node(c, "len", x.len);
-                self.node(c, "elem", x.elem);
-            },
-            .optional_type, .error_union_type => |e| {
-                self.end();
-                self.node(c, "elem", e);
-            },
-            .container_type => |x| {
-                self.put(switch (x.kind) {
-                    .struct_ => " struct",
-                    .enum_ => " enum",
-                    .union_ => " union",
-                });
-                self.flag(x.tag_enum, "tag_enum");
-                self.flag(x.packed, "packed");
-                self.end();
-                self.opt(c, "tag", x.tag);
-                self.fields(c, "field", x.fields);
-                self.nodes(c, "decl", x.decls);
-            },
-            .interface_type => |x| {
-                self.end();
-                self.nodes(c, "method", x.methods);
-                self.nodes(c, "use", x.uses);
-                self.fields(c, "assoc", x.assoc);
-            },
-            .var_decl => |x| {
-                self.name_at(x.name, x.name_span);
-                self.flag(x.is_const, "const");
-                self.flag(x.is_pub, "pub");
-                self.flag(x.is_threadlocal, "threadlocal");
-                self.flag(x.is_extern, "extern");
-                self.flag(x.is_ctor, "ctor");
-                self.flag(x.is_test, "test");
-                self.flag(x.is_comptime, "comptime");
-                self.end();
-                self.attrs(c, x.attrs);
-                self.params(c, x.params);
-                self.capture(c, "pattern", x.pattern);
-                self.opt(c, "type", x.ty);
-                self.opt(c, "value", x.value);
-            },
-            .fn_decl => |x| {
-                self.name_at(x.name, x.name_span);
-                self.flag(x.is_pub, "pub");
-                self.flag(x.is_export, "export");
-                self.flag(x.is_extern, "extern");
-                self.flag(x.is_test, "test");
-                self.flag(x.is_variadic, "variadic");
-                self.end();
-                self.attrs(c, x.attrs);
-                self.params(c, x.params);
-                self.opt(c, "ret", x.ret);
-                for w in x.where {
-                    self.begin(c, "where ");
-                    self.span(w.span);
-                    self.end();
-                    self.opt(c + 1, "subject", w.subject);
-                    self.opt(c + 1, "iface", w.iface);
-                }
-                self.opt(c, "body", x.body);
-            },
-            .use_decl => |t| {
-                self.end();
-                self.node(c, "target", t);
-            },
-            .test_decl => |x| {
-                self.name_at(x.name, x.name_span);
-                self.flag(x.is_bench, "bench");
-                self.end();
-                self.attrs(c, x.attrs);
-                for p in x.fuzz {
-                    self.capture(c, "fuzz", p.pattern);
-                    self.opt(c + 1, "type", p.ty);
-                }
-                if (x.table) |t| (self.node(c, "table", t)) else self.opt(c, "body", x.body);
-            },
-            .import_decl => |x| {
-                self.put(" ");
-                self.num(x.dots);
-                self.put(" \"");
-                for seg, i in x.path, [0..) {
-                    if (i > 0) (self.put("."));
-                    self.put(seg);
-                }
-                self.put("\" ");
-                self.span(x.path_span);
-                self.flag(x.is_pub, "pub");
-                self.flag(x.is_auto, "auto");
-                self.flag(x.glob, "glob");
-                if (x.alias.len > 0) {
-                    self.put(" as");
-                    self.name_at(x.alias, x.alias_span);
-                }
-                self.end();
-                for it in x.items {
-                    self.begin(c, "item");
-                    self.name_at(it.name, it.span);
-                    self.end();
-                }
-                self.attrs(c, x.attrs);
-            },
-            .assign => |x| {
-                self.put(" ");
-                self.put(#tag_name(x.op));
-                self.end();
-                self.node(c, "lhs", x.lhs);
-                self.node(c, "rhs", x.rhs);
-            },
-            .unsupported => |what| {
-                self.put(" ");
-                self.q(what);
-                self.end();
-            },
             .null_lit, .undefined_lit, .unreachable_lit, .self_type, .error_node => self.end(),
+            else => |*x| self.rest(#TypeOf(x.*), d, x),
+        }
+    }
+
+    // 开了头的一行：写完自己的字段，下面的每个子节点、记录各一行
+    fn rest(self: *Dumper, T: type, d: u32, x: *const T) void {
+        self.own(T, "", x);
+        self.end();
+        self.below(T, d + 1, "value", x);
+    }
+
+    // 写在这一行上的：文字、数、开关、位置
+    fn own(self: *Dumper, T: type, name: []const u8, x: *const T) void {
+        if (T == Span) {
+            if (x.begin == 0 and x.end == 0) return;
+            self.label(name);
+            self.span(x.*);
+        } else if (T == bool) {
+            if (name.len == 0) {
+                self.put(if (x.*) " true" else " false");
+            } else if (x.*) {
+                self.put(" ");
+                self.put(name);
+            }
+        } else if (T == u32) {
+            if (x.* == 0 and name.len != 0) return;
+            self.label(name);
+            self.num(x.*);
+        } else if (T == []const u8) {
+            if (x.*.len == 0 and name.len != 0) return;
+            self.label(name);
+            self.q(x.*);
+        } else if (T == [][]const u8) {
+            for part in x.* {
+                self.label(name);
+                self.q(part);
+            }
+        } else if (#type_kind(T) == .enum_) {
+            self.label(name);
+            self.put(#tag_name(x.*));
+        } else if (#type_kind(T) == .struct_) {
+            for f in #fields(T) { self.own(f.type, f.name, &#field(x.*, f.name)); }
+        } else if (#type_kind(T) == .pointer and T != *Node) {
+            if (name.len == 0) self.own(#elem(T), "", x.*); // 按指针放的内容（*FnDecl）；字段里的（*Capture）自己占一行
+        }
+    }
+
+    fn label(self: *Dumper, name: []const u8) void {
+        self.put(" ");
+        if (name.len == 0) return;
+        self.put(name);
+        self.put("=");
+    }
+
+    // 写在下面的：子节点、一条条记录
+    fn below(self: *Dumper, T: type, d: u32, role: []const u8, x: *const T) void {
+        if (T == *Node) {
+            self.node(d, role, x.*);
+        } else if (T == *Capture) {
+            self.begin(d, role);
+            self.rest(Capture, d, x.*);
+        } else if (#type_kind(T) == .pointer) {
+            self.below(#elem(T), d, role, x.*);
+        } else if (#type_kind(T) == .optional) {
+            if (x.*) |v| self.below(#elem(T), d, role, &v);
+        } else if (#type_kind(T) == .slice) {
+            if (#type_kind(#elem(T)) == .pointer) {
+                for *e in x.* { self.below(#elem(T), d, role, e); }
+            } else if (#type_kind(#elem(T)) == .struct_) {
+                for *e in x.* {
+                    self.begin(d, role);
+                    self.rest(#elem(T), d, e);
+                }
+            }
+        } else if (#type_kind(T) == .struct_) {
+            for f in #fields(T) { self.below(f.type, d, f.name, &#field(x.*, f.name)); }
         }
     }
 };
@@ -1153,9 +632,4 @@ pub fn dump(a: mem.Allocator, out: *RawList(u8), m: *const Module) void {
 pub fn quote(a: mem.Allocator, out: *RawList(u8), s: []const u8) void {
     var d = Dumper{ .a, .out };
     d.q(s);
-}
-
-pub fn put_span(a: mem.Allocator, out: *RawList(u8), s: Span) void {
-    var d = Dumper{ .a, .out };
-    d.span(s);
 }

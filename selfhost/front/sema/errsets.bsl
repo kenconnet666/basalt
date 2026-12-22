@@ -42,52 +42,17 @@ const Walk = struct {
 
     fn stmt(self: *Walk, s: *hir.Stmt) void {
         switch (s.data) {
-            .expr => |e| self.expr(e),
             .var_ => |v| {
                 if (v.init) |e| {
                     if (!v.local.is_mut) self.inits.put(self.a, v.local, e);
-                    self.expr(e);
                 }
-            },
-            .assign => |x| {
-                self.expr(x.lhs);
-                self.expr(x.rhs);
-            },
-            .compound_assign => |x| {
-                self.expr(x.lhs);
-                self.expr(x.rhs);
-            },
-            .block => |b| self.block(b),
-            .if_ => |i| {
-                self.expr(i.cond);
-                self.stmt(i.then);
-                if (i.otherwise) |o| self.stmt(o);
-            },
-            .while_ => |w| {
-                if (w.cond) |c| self.expr(c);
-                if (w.cont) |c| self.stmt(c);
-                if (w.body) |b| self.stmt(b);
             },
             .return_ => |r| {
-                if (r.value) |v| {
-                    self.returned.push(self.a, v);
-                    self.expr(v);
-                }
+                if (r.value) |v| self.returned.push(self.a, v);
             },
-            .scope_exit => |x| self.stmt(x.action),
-            .switch_ => |sw| {
-                self.expr(sw.subject);
-                for c in sw.cases {
-                    if (c.body) |x| self.stmt(x);
-                }
-                if (sw.otherwise) |o| self.stmt(o);
-            },
-            .same_len => |l| {
-                self.expr(l.a);
-                self.expr(l.b);
-            },
-            .break_, .continue_, .unreachable_, .err_trace => {},
+            else => {},
         }
+        hir.each_part(s, |e| => self.expr(e), |x| => self.stmt(x));
     }
 
     fn expr(self: *Walk, e: *hir.Expr) void {
