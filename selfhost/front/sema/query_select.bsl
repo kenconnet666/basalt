@@ -80,10 +80,18 @@ pub fn scalar_query(c: ast.Call) ?*ast.Node {
     return null;
 }
 
-// u.posts 在 lambda 里的替身：源.rel("posts")；认 select 的实体、嵌套投影的变量
+// 一条关系的链（u.posts、c.bank.cards）在 lambda 里的替身：源.rel("bank").rel("cards")；头是范围变量、嵌套投影和子查询的变量。不是给 null
+fn rel_chain(cx: *Cx, n: *ast.Node) ?*ast.Node {
+    if (n.data == .ident) return src_of(cx, n.data.ident);
+    if (n.data != .field) return null;
+    const f = n.data.field;
+    const from = rel_chain(cx, f.base) ?? return null;
+    return cx.call(cx.field(from, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(f.name)}));
+}
+
 fn rel_stand_in(cx: *Cx, src: *ast.Node, at: ast.Span) ?*ast.Node {
-    if (src.data != .field or src.data.field.base.data != .ident) return null;
-    const os = src_of(cx, src.data.field.base.data.ident) ?? {
+    if (src.data != .field) return null;
+    return rel_chain(cx, src) ?? {
         rep(
             cx.b, "S002", at,
             $"a scalar subquery in select reads a relation of the selected entity: {cx.vars.items[0]}.posts.select(|p| => …).first()"
@@ -91,7 +99,46 @@ fn rel_stand_in(cx: *Cx, src: *ast.Node, at: ast.Span) ?*ast.Node {
         cx.failed = true;
         return null;
     };
-    return cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(src.data.field.name)}));
+}
+
+// 子查询的 lambda 的体换成替身：name 是它的行，从 src 来，类型是 ty（不知道是 null）
+fn body_stand_in(cx: *Cx, name: []const u8, src: *ast.Node, ty: ?*Type, body: *ast.Node) *ast.Node {
+    cx.extra.push(cx.al(), .{ .name, .idx = 0, .src }); // idx 不用：这里只换替身，不翻成节点
+    cx.lambda_vars.push(cx.al(), .{ .name, .span = cx.synth(), .ty });
+    const out = select_stand_in(cx, body);
+    _ = cx.lambda_vars.pop();
+    _ = cx.extra.pop();
+    return out;
+}
+
+// 子查询读的那张表的行的类型
+fn row_type(cx: *Cx, src: *ast.Node) ?*Type {
+    if (cx.free_source(src)) |t| return if (type_member(cx.b.x.c.w, t, "Entity")) |m| m.ty else null;
+    if (src.data != .field) return null;
+    const bt = cx.chain_type(src.data.field.base) ?? return null;
+    return (cx.relation_of(bt, src.data.field.name) ?? return null).target;
+}
+
+// 聚合的参数（|p| => p.bank.name）里的导航、子查询换成替身；没有可换的给原来的
+fn agg_stand_in(cx: *Cx, arg: *ast.Node, rows: *ast.Node, from: *ast.Node) *ast.Node {
+    if (arg.data != .lambda) return arg;
+    const l = arg.data.lambda;
+    if (l.params.len != 1 or l.body == null) return arg;
+    const body = body_stand_in(cx, l.params[0].pattern.name, from, row_type(cx, rows), l.body.!);
+    return if (body == l.body.!) arg else with_body(cx, arg, body);
+}
+
+// 一个参数的 lambda 换个体；参数在新的体里可能没用到，不提醒
+fn with_body(cx: *Cx, arg: *ast.Node, body: *ast.Node) *ast.Node {
+    const cap = mem.create(cx.al(), ast.Capture);
+    cap.* = arg.data.lambda.params[0].pattern.*;
+    cap.quiet = true;
+    const params = mem.dupe(cx.al(), ast.LambdaParam, arg.data.lambda.params);
+    params[0].pattern = cap;
+    const out = mem.create(cx.al(), ast.Node);
+    out.* = arg.*;
+    out.data.lambda = .{ .params, .body = body };
+    return out;
 }
 
 // 标量子查询在 lambda 里的替身：源.rel("posts").nav_of(|p| => 值)（?值：没有行时是 null）；认 select 的实体、嵌套投影的变量的关系
@@ -105,7 +152,7 @@ pub fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
     cap.* = .{ .name = c0.name, .span = c0.name_span, .quiet = true };
     const lam = cx.mk(.{ .lambda = .{
         .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}),
-        .body = select_stand_in(cx, sel)
+        .body = body_stand_in(cx, c0.name, from, row_type(cx, src), sel)
     } });
     return cx.call(cx.field(from, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
@@ -281,15 +328,16 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             const f = c.callee.data.field;
             if (cx.group_name != null and f.base.data == .ident and f.base.data.ident == cx.group_name.!) {
                 cx.note_rows(v, c);
-                return v;
+                return group_stand_in(cx, v, c);
             }
             const fb = agg_source(group_join_of(f.base) ?? f.base); // u.posts.group_join().count()：换法同 u.posts.count()
             if (free_agg(cx, c)) { // posts.count(|p| => p.user_id == u.id)：别的源上的子查询，聚合的类型从那个源推
                 if (f.name == "count" or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
                 if (f.name == "any" or f.name == "all") return cx.mk(.{ .bool_lit = false });
+                const from = agg_source(f.base);
                 return cx.call(
-                    cx.field(agg_source(f.base), fmt.alloc_print(cx.al(), $"{f.name}_of")),
-                    mem.dupe(cx.al(), *ast.Node, &.{c.args[0]})
+                    cx.field(from, fmt.alloc_print(cx.al(), $"{f.name}_of")),
+                    mem.dupe(cx.al(), *ast.Node, &.{agg_stand_in(cx, c.args[0], from, from)})
                 );
             }
             if (fb.data != .field) return v;
@@ -308,7 +356,7 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
                 return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
             if ((f.name == "any" and c.args.len <= 1) or f.name == "all") return cx.mk(.{ .bool_lit = false });
             if (!is_rel_agg(c)) return v;
-            const os = (if (rel.base.data == .ident) src_of(cx, rel.base.data.ident) else null) ?? {
+            const rel_call = rel_chain(cx, fb) ?? {
                 rep(
                     cx.b, "S002", v.span,
                     $"an aggregate over a relation in select works on a range variable's relations ({cx.vars.items[0]}.{rel.name}.{f.name}(…))"
@@ -316,14 +364,30 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
                 cx.failed = true;
                 return v;
             };
-            const rel_call = cx.call(cx.field(os, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel.name)}));
             return cx.call(
                 cx.field(rel_call, fmt.alloc_print(cx.al(), $"{f.name}_of")),
-                mem.dupe(cx.al(), *ast.Node, &.{c.args[0]})
+                mem.dupe(cx.al(), *ast.Node, &.{agg_stand_in(cx, c.args[0], fb, rel_call)})
             );
         },
         else => return v,
     }
+}
+
+// 分组里的聚合 g.count(|u| => u.cards.any(…))：参数里用到关系的换成替身（行是分组前的实体，上面没有关系的字段）
+fn group_stand_in(cx: *Cx, v: *ast.Node, c: ast.Call) *ast.Node {
+    if (c.args.len == 0 or c.args[0].data != .lambda) return v;
+    const l = c.args[0].data.lambda;
+    if (l.params.len != 1 or l.body == null) return v;
+    const was = mem.replace(&cx.group_name, null); // 里面的变量是行，不是组
+    const body = body_stand_in(cx, l.params[0].pattern.name, cx.src, cx.entity, l.body.!);
+    cx.group_name = was;
+    if (body == l.body.!) return v;
+    const args = mem.dupe(cx.al(), *ast.Node, c.args);
+    args[0] = with_body(cx, c.args[0], body);
+    const out = mem.create(cx.al(), ast.Node);
+    out.* = v.*;
+    out.data.call.args = args;
+    return out;
 }
 
 // 导航到的列上调方法（s.class.name.to_upper_ascii(a)）：没有关联的行时整个是 null——if (替身) |x| x.方法(…) else null

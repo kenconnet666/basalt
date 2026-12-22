@@ -7,6 +7,9 @@ import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import .hir;
 
+// 子查询的条件（节点号）和排序（OrderTerm 字面量）
+const SubClauses = struct { wheres: []const u32 = &.{}, orders: []ast.InitItem = &.{} };
+
 pub const ExtraVar = struct { name: []const u8, idx: usize, src: ?*ast.Node = null }; // src：lambda 里它的替身的源（源.rel("posts")，两层的再 .rel("comments")）
 // any / count 的 lambda 参数（LSP：声明在哪、是哪个实体）
 pub const LambdaVar = struct { name: []const u8, span: ast.Span, ty: ?*Type };
@@ -46,6 +49,7 @@ pub const Cx = struct {
     lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
     nodes: RawList(*ast.Node) = .{},
     windows: RawList(ast.InitItem) = .{}, // win.row_number(…) 这些窗口函数（Tree.windows）
+    rows: RawList(ast.InitItem) = .{}, // 聚合前面排好、取了一段的（Tree.rows）
     scalars: RawList(ast.InitItem) = .{}, // u.posts.select(|p| => 值).first() / .at(i) 这些标量子查询（Tree.scalars）
     subs: RawList(*ast.Node) = .{}, // x in 子查询：子查询的表达式（run_query 多给一个参数 &.{ q.as_sub(), … }，in_sub 节点按下标指过来）
     frees: RawList(*ast.Node) = .{}, // 子查询直接读的源（posts.any(|p| => p.user_id == u.id)：不靠关系）：Tree.frees 里按先后，换的表名另交给 run_query
@@ -588,29 +592,7 @@ pub const Cx = struct {
         self.vars.push(self.al(), c0.name);
         self.lambda_vars.push(self.al(), .{ .name = c0.name, .span = c0.name_span, .ty = target });
         self.note_params(nq);
-        var wheres = RawList(u32){};
-        var orders = RawList(ast.InitItem){};
-        for *cl, i in nq.clauses, [0..) {
-            if (i == 0) continue;
-            switch (cl.kind) {
-                .where => wheres.push(self.al(), self.ser(cl.expr.!)),
-                .orderby => {
-                    for key in cl.keys {
-                        orders.push(
-                            self.al(),
-                            self.item(
-                                "",
-                                self.anon(&.{
-                                    self.item("node", self.int(self.ser(key.expr))),
-                                    self.item("desc", self.mk(.{ .bool_lit = key.desc }))
-                                })
-                            )
-                        );
-                    }
-                },
-                else => self.bad(cl.span, "a subquery used as a value supports where, order_by and select"),
-            }
-        }
+        const terms = self.sub_clauses(nq);
         var value: u32 = 0;
         if (nq.select) |sel| {
             if (sel.data == .anon_init) self.bad(sel.span, "a scalar subquery selects one value")
@@ -625,11 +607,32 @@ pub const Cx = struct {
             self.item("rel", self.str(from.rel)),
             self.item("var_", self.int(vi)),
             self.item("value", self.int(value)),
-            self.item("wheres", index_list(self, wheres.to_owned_slice(self.al()))),
-            self.item("orders", self.addr(self.anon(orders.to_owned_slice(self.al())))),
+            self.item("wheres", index_list(self, terms.wheres)),
+            self.item("orders", self.addr(self.anon(terms.orders))),
             self.item("offset", offset),
         })));
         return self.push_node("scalar_sub", &.{self.item("n", self.int(self.scalars.items.len - 1))});
+    }
+
+    // 子查询里的条件和排序，各成节点
+    fn sub_clauses(self: *Cx, q: *const ast.Query) SubClauses {
+        var wheres = RawList(u32){};
+        var orders = RawList(ast.InitItem){};
+        for *cl in q.clauses[1..] {
+            switch (cl.kind) {
+                .where => wheres.push(self.al(), self.ser(cl.expr.!)),
+                .orderby => {
+                    for key in cl.keys {
+                        orders.push(self.al(), self.item("", self.anon(&.{
+                            self.item("node", self.int(self.ser(key.expr))),
+                            self.item("desc", self.mk(.{ .bool_lit = key.desc }))
+                        })));
+                    }
+                },
+                else => self.bad(cl.span, "a subquery used as a value supports where, order_by and select"),
+            }
+        }
+        return .{ .wheres = wheres.to_owned_slice(self.al()), .orders = orders.to_owned_slice(self.al()) };
     }
 
     // 嵌套投影的子查询里：name 是不是外层的范围变量（select 的实体、外一层嵌套投影的变量）
@@ -1222,8 +1225,8 @@ pub const Cx = struct {
             const gj = group_join_of(f.base);
             const fbase = gj ?? f.base;
             if (f.name == "any" or f.name == "count" or is_all or rel_agg) {
-                const flt = only_where(fbase); // 先筛再聚合：db.from(Post).where(|p| => p.user_id == u.id).sum(|p| => p.score)
-                const from = self.sub_owner(agg_source(fbase)) ?? return null;
+                const rows = rows_of(fbase); // 先筛、排、取一段再聚合：db.from(Post).where(|p| => p.user_id == u.id).sum(|p| => p.score)
+                const from = self.sub_owner(rows.src) ?? return null;
                 const target = from.target; // LSP：lambda 参数的类型
                 if (self.b.x.c.w.opts.index != null and f.name_span.end > f.name_span.begin) {
                     index_builtin(
@@ -1237,23 +1240,40 @@ pub const Cx = struct {
                 const vi = self.vars.items.len;
                 var cond: u32 = 0; // 条件的节点号 + 1，0 是没有条件
                 var filter: u32 = 0; // 前面 where 的条件，同上
-                if (flt) |q| {
+                var picked: usize = 0; // 排了序、取了一段的：Tree.rows 的下标 + 1
+                var terms = SubClauses{};
+                if (rows.q) |q| {
                     const v = q.clauses[0];
                     self.vars.push(self.al(), v.name);
                     self.lambda_vars.push(self.al(), .{ .name = v.name, .span = v.name_span, .ty = target });
                     self.note_params(q);
-                    var all = q.clauses[1].expr.!;
-                    for x in q.clauses[2..] {
-                        all = self.mk(.{ .binary = .{
-                            .op = .kw_and,
-                            .op_span = self.synth(),
-                            .lhs = all,
-                            .rhs = x.expr.!
-                        } });
+                    var ordered = rows.limit != null or rows.offset != null;
+                    for c2 in q.clauses[1..] { ordered = ordered or c2.kind == .orderby; }
+                    if (ordered) terms = self.sub_clauses(q) else {
+                        var all = q.clauses[1].expr.!;
+                        for x in q.clauses[2..] {
+                            all = self.mk(.{ .binary = .{
+                                .op = .kw_and,
+                                .op_span = self.synth(),
+                                .lhs = all,
+                                .rhs = x.expr.!
+                            } });
+                        }
+                        filter = self.ser(all) + 1;
                     }
-                    filter = self.ser(all) + 1;
                     _ = self.lambda_vars.pop();
                     self.vars.items = self.vars.items[0..vi];
+                }
+                if (filter == 0 and (rows.q != null or rows.limit != null or rows.offset != null)) {
+                    var parts = RawList(ast.InitItem){};
+                    parts.append_slice(self.al(), &.{
+                        self.item("wheres", index_list(self, terms.wheres)),
+                        self.item("orders", self.addr(self.anon(terms.orders)))
+                    });
+                    if (rows.limit) |x| parts.push(self.al(), self.item("limit", x));
+                    if (rows.offset) |x| parts.push(self.al(), self.item("offset", x));
+                    self.rows.push(self.al(), self.item("", self.anon(parts.to_owned_slice(self.al()))));
+                    picked = self.rows.items.len;
                 }
                 if (c.args.len == 1 or rel_agg) { // join_text 的第二个参数是分隔符
                     const lam = switch (c.args[0].data) {
@@ -1291,6 +1311,7 @@ pub const Cx = struct {
                     self.item("b", self.int(cond))
                 });
                 if (filter != 0) items.push(self.al(), self.item("w", self.int(filter))); // w、g 用到才带（自己定义 Node 的数据源可以没有这两个字段）
+                if (picked != 0) items.push(self.al(), self.item("rows", self.int(picked)));
                 if (gj != null) items.push(self.al(), self.item("g", self.int(1)));
                 if (rel_agg) { // b：值的节点号 + 1；join_text 的分隔符在 s2
                     items.append_slice(self.al(), &.{
@@ -1364,20 +1385,40 @@ pub fn free_agg(cx: *Cx, c: ast.Call) bool {
     return cx.free_source(agg_source(f.base)) != null;
 }
 
-// 源.where(…).where(…)（lambda 里的已经改写成查询）：只有条件时给这条查询
-fn only_where(n: *ast.Node) ?*const ast.Query {
-    if (n.data != .query) return null;
-    const q = n.data.query;
-    if (q.clauses.len < 2) return null;
-    for c in q.clauses[1..] { if (c.kind != .where) return null; }
-    const sel = q.select ?? return q;
-    return if (sel.data == .ident and sel.data.ident == q.clauses[0].name) q else null;
+// 聚合前面怎么取的行：源.where(…).order_by(…).skip(1).take(2)
+const Rows = struct {
+    src: *ast.Node,
+    q: ?*const ast.Query = null, // 条件和排序（lambda 里的已经改写成查询）
+    limit: ?*ast.Node = null,
+    offset: ?*ast.Node = null
+};
+
+fn rows_of(n: *ast.Node) Rows {
+    var out = Rows{ .src = n };
+    var at = n;
+    while (at.data == .call and at.data.call.callee.data == .field) { // take、skip 各一次，个数是字面量
+        const c = at.data.call;
+        const f = c.callee.data.field;
+        if (c.args.len != 1 or c.args[0].data != .int_lit) return .{ .src = n };
+        const slot = if (f.name == "take") &out.limit else if (f.name == "skip") &out.offset else return .{ .src = n };
+        if (slot.* != null) return .{ .src = n };
+        slot.* = c.args[0];
+        at = f.base;
+    }
+    out.src = at;
+    if (at.data != .query) return out;
+    const q = at.data.query;
+    if (q.clauses.len < 2) return .{ .src = n };
+    for c in q.clauses[1..] { if (c.kind != .where and c.kind != .orderby) return .{ .src = n }; }
+    if (q.select) |sel| { if (sel.data != .ident or sel.data.ident != q.clauses[0].name) return .{ .src = n }; }
+    out.src = q.clauses[0].expr ?? return .{ .src = n };
+    out.q = q;
+    return out;
 }
 
-// 聚合读的是哪个源：越过前面的 where
+// 聚合读的是哪个源：越过前面的 where、order_by、take、skip
 pub fn agg_source(n: *ast.Node) *ast.Node {
-    const q = only_where(n) ?? return n;
-    return q.clauses[0].expr ?? n;
+    return rows_of(n).src;
 }
 
 pub fn is_date_type(t: *Type) bool {

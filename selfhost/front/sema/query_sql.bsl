@@ -197,9 +197,9 @@ const Plan = struct {
         var items = RawList(ast.InitItem){};
         items.push(al, cx.item("nodes", cx.addr(cx.anon(node_items(cx)))));
         items.push(al, cx.item("joins", cx.addr(cx.anon(self.joins.items))));
-        const names = [_][]const u8{ "nested", "scalars", "rel_filters", "windows" };
+        const names = [_][]const u8{ "nested", "scalars", "rows", "rel_filters", "windows" };
         const lists = [_][]const ast.InitItem{
-            self.nested.items, cx.scalars.items, cx.filters.items, cx.windows.items
+            self.nested.items, cx.scalars.items, cx.rows.items, cx.filters.items, cx.windows.items
         };
         for name, xs in names, lists {
             if (xs.len != 0) items.push(al, cx.item(name, cx.addr(cx.anon(xs))));
