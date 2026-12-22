@@ -25,7 +25,7 @@ const ExtraVar = struct { name: []const u8, idx: usize, src: ?*ast.Node = null }
 // any / count 的 lambda 参数（LSP：声明在哪、是哪个实体）
 const LambdaVar = struct { name: []const u8, span: ast.Span, ty: ?*Type };
 // 实体的 relations 里的一项：声明（实体所在模块里的位置）、目标实体、写法（has_many(Post)）
-const Relation = struct { decl: Span, target: ?*Type, shown: []const u8 };
+const Relation = struct { decl: Span, target: ?*Type, shown: []const u8, required: bool = false }; // required：一定有目标（INNER JOIN，点出来的列不可空）
 
 // 第一个关系上固定的条件的范围变量号（再往后一个一个加）：编译期的校验不查这些号的字段（条件函数在声明时查过了）
 const filter_var_base: usize = 32;
@@ -208,7 +208,8 @@ const Cx = struct {
         const entry = schema_item(self.al(), g, owner_name, name);
         if (entry) |en| self.note_filter(owner_name, name, en, t, target);
         const decl: Span = if (entry) |en| .{ .unit = en.unit, .begin = en.item.name_span.begin, .end = en.item.name_span.end } else r.span;
-        return .{ .decl = decl, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}") };
+        const req = if (const_field(r, "required")) |q| q.data == .bool_ and q.data.bool_ else false;
+        return .{ .decl = decl, .target, .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}"), .required = req };
     }
 
     // 关系上固定的条件（query.many(Post, .{ .to = .user_id, .where = big_post })：条件是一个体只有一句 return 的函数）：
@@ -1374,8 +1375,10 @@ fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
     }
     var t = cx.chain_type(at) ?? return null;
     var i: usize = 0;
+    var all_required = true; // 一路都是 required 的关系：点出来的不可空（nav_req_of）
     while (i < segs.items.len) {
         const r = cx.relation_of(t, segs.items[i]) ?? break;
+        if (!r.required) all_required = false;
         t = r.target ?? return null;
         src = cx.call(cx.field(src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(segs.items[i])}));
         i += 1;
@@ -1389,7 +1392,7 @@ fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
     const cap = mem.create(cx.al(), ast.Capture);
     cap.* = .{ .name = nm, .span = v.span, .quiet = true };
     const lam = cx.mk(.{ .lambda = .{ .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}), .body = body } });
-    return cx.call(cx.field(src, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+    return cx.call(cx.field(src, if (all_required) "nav_req_of" else "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
 }
 
 // 实体的字段带着叫 Embed 的属性（basalt-query 的值对象）、类型是结构体（或它的可空）：给那个结构体
