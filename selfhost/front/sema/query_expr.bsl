@@ -993,7 +993,7 @@ pub const Cx = struct {
         return self.mk(.{ .slice = .{ .base = set, .lo = self.mk(.{ .int_lit = "0" }), .hi = null } });
     }
 
-    // x in [lo..hi)：区间翻成比较；x in ids（运行时的切片）：IN (…)，切片当一个参数、渲染时展开；x in 子查询
+    // x in [lo..hi)：区间翻成比较；x in .{ a, b }：逐个比相等；x in ids（运行时的切片）：IN (…)，切片当一个参数、渲染时展开；x in 子查询
     pub fn in_expr(self: *Cx, x: ast.InExpr) u32 {
         const v = self.ser(x.value);
         var cond: u32 = 0;
@@ -1006,6 +1006,17 @@ pub const Cx = struct {
                 parts = if (parts) |p1| self.bin_ids("and_", p1, c2) else c2;
             }
             cond = parts ?? self.push_node("boolean", &.{self.item("n", self.int(1))});
+        } else if (x.set.data is .anon_init items) { // x in .{ a, b, c }：同普通代码，x = a OR x = b OR x = c（列出的按 x 的类型落地，枚举写 .名字）
+            var any: ?u32 = null;
+            for it in items {
+                if (it.name.len != 0 or it.spread) {
+                    self.bad(it.value.span, "'in .{ … }' takes a list of values");
+                    return 0;
+                }
+                const one = self.bin("eq", x.value, it.value);
+                any = if (any) |old| self.bin_ids("or_", old, one) else one;
+            }
+            cond = any ?? self.push_node("boolean", &.{self.item("n", self.int(0))});
         } else if (self.is_subquery(x.set)) { // x in 子查询（另一条 SQL 源上的查询；不能用外层的范围变量）
             if (!self.one_column_query(x.set)) {
                 rep(
