@@ -22,3 +22,4 @@ pub import .sema.query;
 pub import .sema.reach;
 pub import .sema.resolve;
 pub import .sema.types;
+pub import .sema.update;

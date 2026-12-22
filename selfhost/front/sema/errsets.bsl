@@ -191,9 +191,14 @@ pub fn kinds_of(w: *World, f: *hir.Function) ?[]const []const u8 {
 }
 
 pub fn check_error_switches(w: *World) void {
+    check_error_switches_from(w, 0);
+}
+
+// 只核对第 from 个以后登记的（增量检查重查的函数里的）
+pub fn check_error_switches_from(w: *World, from: usize) void {
     var reported = List(Span).init(w.a); // 泛型的几个实例查到同一处时只报一次
     defer reported.deinit();
-    for p in w.error_switches.items {
+    for p in w.error_switches.items[from..] {
         var walk = Walk{ .a = w.a };
         defer walk.deinit();
         if (p.func.body) |body| walk.block(body); // 只为收局部变量的初值

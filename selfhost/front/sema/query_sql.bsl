@@ -253,6 +253,7 @@ const Cx = struct {
             return;
         }
         const f = d.data.fn_decl;
+        self.b.x.c.w.borrow(f);
         var ret: ?*ast.Node = null;
         if (f.body) |body| {
             if (body.data == .block and body.data.block.stmts.len == 1 and body.data.block.stmts[0].data == .return_expr) ret = body.data.block.stmts[0].data.return_expr;
@@ -519,6 +520,7 @@ const Cx = struct {
         const f = d.data.fn_decl;
         if (f.params.len != c.args.len) return null;
         const body = f.body ?? return null;
+        self.b.x.c.w.borrow(f);
         if (body.data != .block) return null;
         var ret: ?*ast.Node = null;
         for st in body.data.block.stmts {

@@ -1433,6 +1433,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
     nd.ctor = v;
     nd.attrs = v.attrs;
     m.instances.put(m.al(), key, t);
+    m.made_types.push(m.al(), t);
     m.w.instancing += 1;
     defer m.w.instancing -= 1;
     resolve_named(m, t);

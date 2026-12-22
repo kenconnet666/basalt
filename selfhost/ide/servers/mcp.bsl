@@ -22,6 +22,7 @@ import std.core.time;
 import std.core.text.{LineIndex, Edits};
 import std.core.collections.{List, RawList, Set};
 import std.mcp;
+import std.thread.sync;
 import std.lsp.protocol;
 import basalt.front.checker.{Span};
 import basalt.front.code_index;
@@ -33,11 +34,15 @@ import ..queries;
 import ..completion;
 import .mcp_debug.{Debug};
 
+const keep_live = 2;
+
 pub const Tools = struct {
     a: mem.Allocator,
     fs: io.Io,
     exe: []const u8, // build / run / … 起的程序（默认是这个程序自己）
     cwd: []u8, // 分隔符换成了 /
+    live_lock: sync.Mutex = .{},
+    live: RawList(*analysis.Analysis) = .{}, // 上几次调用查完的（live_lock 管）：下次跟上磁盘上的改动接着用，不每次从头查
     debug: *Debug, // debug_* 工具的会话（自己的线程；mcp_debug.bsl）
 
     pub fn init(fs: io.Io, a: mem.Allocator) !Tools {
@@ -52,6 +57,8 @@ pub const Tools = struct {
     }
 
     pub fn deinit(self: *Tools) void {
+        for an in self.live.items { an.release(); }
+        self.live.deinit(self.a);
         self.debug.deinit();
         mem.destroy(self.a, self.debug);
         mem.free(self.a, self.cwd);
@@ -435,7 +442,7 @@ pub const Tools = struct {
             return;
         }
         var s = analysis.Session.init(self.a);
-        const list = completion.completion(&s, a, path, text, at);
+        const list = completion.completion(&s, a, path, text, at, null);
         for it in list.items {
             const kind: []const u8 = if (it.kind) |k| #tag_name(k) else "";
             out.add($"{it.label}  {kind}  {it.detail ?? ""}");
@@ -539,16 +546,46 @@ pub const Tools = struct {
             return null;
         };
         const lines = LineIndex.init(a, text);
-        var s = analysis.Session.init(self.a);
-        defer s.deinit();
-        const an = s.analyze(path);
+        const an = self.take_live(a, path) ?? self.analyze(path);
         const unit = an.unit_of(a, path);
         if (unit == null) {
-            an.destroy();
+            an.release();
             out.fail($"error: can't load {self.shown(a, path)}");
             return null;
         }
-        return .{ .path, .text, .lines, .an, .unit };
+        return .{ .path, .text, .lines, .an, .unit, .tools = self };
+    }
+
+    fn analyze(self: *Tools, path: []const u8) *analysis.Analysis {
+        var s = analysis.Session.init(self.a);
+        defer s.deinit();
+        return s.analyze_live(path);
+    }
+
+    // 上几次调用留下的分析里装着 path 的：跟上磁盘上的改动就接着用（一次一个调用用；同时来的别的调用自己查一份）
+    fn take_live(self: *Tools, a: mem.Allocator, path: []const u8) ?*analysis.Analysis {
+        var found: ?*analysis.Analysis = null;
+        var g = self.live_lock.lock();
+        for an, i in self.live.items, [0..) {
+            if (!an.covers(a, path)) continue;
+            found = self.live.remove(i);
+            break;
+        }
+        g.deinit();
+        const an = found ?? return null;
+        if (an.refresh()) return an;
+        an.release();
+        return null;
+    }
+
+    // 用完的留着给下一次（至多 keep_live 份，旧的放掉）
+    fn give_back(self: *Tools, an: *analysis.Analysis) void {
+        var old: ?*analysis.Analysis = null;
+        var g = self.live_lock.lock();
+        self.live.push(self.a, an);
+        if (self.live.items.len > keep_live) old = self.live.remove(0);
+        g.deinit();
+        if (old) |x| x.release();
     }
 
     // 第 line 行（从 1 数）上叫 name 的名字的字节偏移；不对时记下出错、给 null
@@ -611,9 +648,10 @@ const Opened = struct {
     lines: LineIndex, // text 的行表
     an: *analysis.Analysis,
     unit: u32,
+    tools: *Tools,
 
     fn deinit(self: *Opened) void {
-        self.an.destroy();
+        self.tools.give_back(self.an);
     }
 };
 
@@ -1352,4 +1390,33 @@ fn mcp_rename_direct(tools: *Tools, al: mem.Allocator, file: []const u8) []const
     defer srv.deinit();
     srv.run(tools as mcp.Handler) catch {};
     return out.to_owned_slice(al);
+}
+
+test "MCP 服务器：两次调用之间改了文件，接着用上次的分析也跟得上（函数体、签名、多出来的文件）" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-mcp-live-test");
+    defer tmp.deinit();
+    const main_file = tmp.file(al, "main.bsl");
+    try io.write_file(io.blocking(), tmp.file(al, "package.jsonc"), "{ \"name\": \"live\" }\n");
+    try io.write_file(io.blocking(), main_file, "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i32) i32 {\n    return x + x;\n}\n");
+    var tools = try Tools.init(io.blocking(), a);
+    defer tools.deinit();
+    const ask: Fn() []const u8 = || => {
+        var out = Lines{ .a = al };
+        tools.check(al, .{ .file = main_file }, &out);
+        return out.text();
+    };
+    try #expect(ask().starts_with("no problems"));
+    const first = tools.live.items[0];
+    try #expect(ask().starts_with("no problems") and tools.live.items[0] == first); // 没变：同一份
+    try io.write_file(io.blocking(), main_file, "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i32) i32 {\n    return x + nope;\n}\n");
+    try #expect(ask().contains("main.bsl:6:16: error[S001]") and tools.live.items[0] == first); // 只动了函数体：就地改
+    try io.write_file(io.blocking(), main_file, "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i64, y: i64) i64 {\n    return x + y;\n}\n");
+    try #expect(ask().contains("main.bsl:2:9: error[S010]")); // 签名变了：整个重查
+    try io.write_file(io.blocking(), tmp.file(al, "helper.bsl"), "pub fn broken() i32 {\n    return missing;\n}\n");
+    try io.write_file(io.blocking(), main_file, "pub fn main() void {}\n");
+    try #expect(ask().contains("helper.bsl:2:12: error[S001]")); // 包里多了一个文件
 }

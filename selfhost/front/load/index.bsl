@@ -216,6 +216,19 @@ pub const Program = struct {
         }
     }
 
+    // 单元 i 的文字换过了（增量检查）：它的语法错换成新的
+    pub fn replace_parse_diags(self: *Program, i: usize, diags: *const Diags) void {
+        const shown = self.units.items[i].path;
+        var kept: usize = 0;
+        for d in self.diags.items {
+            if (d.file == shown and (d.code.starts_with("P") or d.code.starts_with("L"))) continue; // 词法、语法的；import 的（S004……）没变
+            self.diags.items[kept] = d;
+            kept += 1;
+        }
+        self.diags.items = self.diags.items[0..kept];
+        self.parse_diags(shown, diags);
+    }
+
     pub fn err_at(self: *Program, code: []const u8, from: Span, message: []const u8) void {
         self.err(code, from.file, from.begin, from.end, message);
     }
@@ -456,13 +469,14 @@ pub const Program = struct {
         var m: ast.Module = undefined;
         var unit_text = text;
         if (self.shared == null) self.shared = parse_cache;
-        if (self.shared) |sp| { // 语法树指着条目自己的那份文字：单元的文字也用它
+        if (self.shared != null and unsaved == null) { // 语法树指着条目自己的那份文字：单元的文字也用它
+            const sp = self.shared.!;
             const e = sp.acquire(key, text);
             self.borrowed.push(a, e);
             self.parse_diags(shown, &e.diags);
             m = e.module;
             unit_text = e.text;
-        } else {
+        } else { // 没存盘的（编辑器里开着的）单独一份：增量检查要在上面换新的内容（sema/update.bsl）
             var diags = Diags{ .a };
             m = parser.parse(a, text, &diags);
             self.parse_diags(shown, &diags);

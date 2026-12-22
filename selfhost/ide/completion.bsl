@@ -24,7 +24,7 @@ import .queries.{doc_of};
 const Place = enum { none, attr, allow_kind, builtin, member, names };
 
 // 写在合适位置的上下文关键字、基本类型、类型的位置上的关键字
-const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias", "from", "is", "in", "not" };
+const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias", "auto", "is", "in", "not" };
 const primitives = [_][]const u8{ "void", "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "type", "anyopaque", "anyerror", "noreturn" };
 const type_words = [_][]const u8{ "struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct" };
 
@@ -211,7 +211,9 @@ const Items = struct {
     }
 };
 
-pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32) protocol.CompletionList {
+// live：path 现在的分析（别的文件没变过；写锁由调的人拿着），能在上面只重查光标所在的函数时不用整个程序再查一遍；
+// 用完它的文字是 text（改不回去时 cancelled 是真：要整个重查）
+pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32, live: ?*Analysis) protocol.CompletionList {
     const offset = #min(offset0 as usize, text.len) as u32;
     var start = offset;
     var end = offset;
@@ -229,14 +231,27 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };
             defer probe.deinit();
             var an: ?*Analysis = null;
-            defer { if (an) |x| x.destroy(); }
+            var on_live = false; // an 就是 live
+            defer {
+                if (on_live) {
+                    if (!live.!.edit_raw(path, text, null)) live.!.cancelled = true;
+                } else if (an) |x| x.destroy();
+            }
             for suffix in ([_][]const u8{ "", ";" }) {
                 probe.items.clear();
                 probe.hit = false;
                 probe.member = false;
                 probe.types_only = false;
-                if (an) |x| x.destroy();
                 const probed = fmt.alloc_print(a, $"{text[0..start]}{probe.name}{suffix}{text[end..]}");
+                if (live) |x| {
+                    if (x.probe_raw(path, probed, &probe)) {
+                        on_live = true;
+                        an = x;
+                        if (probe.hit) break;
+                        continue;
+                    }
+                }
+                if (!on_live) if (an) |x| x.destroy();
                 an = s.probe(path, probed, &probe);
                 if (probe.hit) break;
             }
@@ -274,6 +289,17 @@ fn labels(a: mem.Allocator, l: protocol.CompletionList) []const u8 {
     return out.to_owned_slice();
 }
 
+// 整个查一遍的和在现成的分析上探的两条路，结果要一样
+fn complete(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset: u32) protocol.CompletionList {
+    const whole = completion(s, a, path, text, offset, null);
+    s.set_file(path, text); // 当编辑器里开着的：语法树单独一份
+    const an = s.analyze(path);
+    defer an.release();
+    const quick = completion(s, a, path, text, offset, an);
+    if (labels(a, quick) != labels(a, whole) or an.cancelled) #panic("completion on the live analysis differs");
+    return quick;
+}
+
 test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的名字和关键字、属性、内建；字符串和注释里不补" {
     const ga = testing.allocator();
     var arena = mem.Arena.init(ga);
@@ -287,18 +313,18 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     var s = Session.init(ga);
     defer s.deinit();
     const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).! as u32 + delta;
-    const fields = labels(a, completion(&s, a, path, text, at("x + ad", 0)));
+    const fields = labels(a, complete(&s, a, path, text, at("x + ad", 0)));
     try #expect(fields.index_of("x ") != null and fields.index_of("y ") != null and fields.index_of("add ") == null);
-    const members = labels(a, completion(&s, a, path, text, at(".re;", 3)));
+    const members = labels(a, complete(&s, a, path, text, at(".re;", 3)));
     try #expect(members == "red ");
-    const names = labels(a, completion(&s, a, path, text, at("ad;", 2)));
+    const names = labels(a, complete(&s, a, path, text, at("ad;", 2)));
     try #expect(names.index_of("add ") != null and names.index_of("and ") == null); // 前缀 ad：add，关键字 and 不是 ad 开头
-    const scope = labels(a, completion(&s, a, path, text, at("ad;", 0)));
+    const scope = labels(a, complete(&s, a, path, text, at("ad;", 0)));
     try #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null);
-    try #expect(labels(a, completion(&s, a, path, text, at("@inl", 4))) == "inline ");
-    try #expect(labels(a, completion(&s, a, path, text, at("#sq", 3))) == "sqrt ");
-    try #expect(labels(a, completion(&s, a, path, text, at("\"ad\"", 3))).len == 0);
-    try #expect(labels(a, completion(&s, a, path, text, at("// ad", 5))).len == 0);
+    try #expect(labels(a, complete(&s, a, path, text, at("@inl", 4))) == "inline ");
+    try #expect(labels(a, complete(&s, a, path, text, at("#sq", 3))) == "sqrt ");
+    try #expect(labels(a, complete(&s, a, path, text, at("\"ad\"", 3))).len == 0);
+    try #expect(labels(a, complete(&s, a, path, text, at("// ad", 5))).len == 0);
 }
 
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {

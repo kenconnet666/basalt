@@ -6,6 +6,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.io;
 import std.io.process;
+import basalt.syntax.ast;
 
 // ---------------------------------------------------------------- 要哪些
 
@@ -127,6 +128,16 @@ fn mentions_decimal(text: []const u8) bool {
         if (text.contains_word(w)) return true;
     }
     return false;
+}
+
+// 单元 i 的文字换成 text（解析出来是 fresh）以后还要不要再读别的模块：用到了原来没用到的（编译器按用处读的那些）。
+// 增量检查（sema/update.bsl）不装模块，要的话得整个重查
+pub fn needs_more(self: *const Program, i: usize, text: []const u8, fresh: *const ast.Module) bool {
+    const was = self.units.items[i].module.needs;
+    for f in #fields(ast.ModuleNeeds) {
+        if (#field(fresh.needs, f.name) and !#field(was, f.name)) return true;
+    }
+    return !demanded(self, .decimals) and mentions_decimal(text);
 }
 
 // ---------------------------------------------------------------- std 在哪

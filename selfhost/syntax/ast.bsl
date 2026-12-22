@@ -371,6 +371,56 @@ fn copied(T: type, a: mem.Allocator, v: T) T {
     }
 }
 
+/// 把 old 这棵换成 new 的内容，两边长得一样的地方节点留在原来的地址（别处按地址指着它们：增量检查，front/sema/update.bsl）；
+/// 长得不一样的地方（种类、个数不同）换成 new 的节点
+pub fn overwrite(old: *Node, new: *const Node) void {
+    replace_with(Node, old, new);
+}
+
+fn replace_with(T: type, old: *T, new: *const T) void {
+    if (#type_kind(T) == .pointer) {
+        replace_with(#elem(T), old.*, new.*);
+    } else if (#type_kind(T) == .slice) {
+        if (#elem(T) == u8) {
+            old.* = new.*;
+        } else {
+            if (old.*.len != new.*.len) {
+                old.* = new.*;
+                return;
+            }
+            for *x, i in old.*, [0..) { replace_with(#elem(T), x, &new.*[i]); }
+        }
+    } else if (#type_kind(T) == .optional) {
+        if (old.* == null or new.* == null) {
+            old.* = new.*;
+            return;
+        }
+        var x = old.*.!;
+        const y = new.*.!;
+        replace_with(#elem(T), &x, &y);
+        old.* = x;
+    } else if (#type_kind(T) == .struct_) {
+        for f in #fields(T) { replace_with(f.type, &#field(old.*, f.name), &#field(new.*, f.name)); }
+    } else if (#type_kind(T) == .union_) {
+        if (#tag_name(old.*) != #tag_name(new.*)) {
+            old.* = new.*;
+            return;
+        }
+        for f in #fields(T) {
+            if (#tag_name(new.*) == f.name) {
+                if (comptime f.type == void) {
+                    return;
+                } else {
+                    replace_with(f.type, &#field(old.*, f.name), &#field(new.*, f.name));
+                    return;
+                }
+            }
+        }
+    } else {
+        old.* = new.*;
+    }
+}
+
 // 一个节点的直接子节点按写的先后放进 out（捕获、名字不算节点；表测试的体是表的 for 的体）
 pub fn children(a: mem.Allocator, n: *const Node, out: *RawList(*Node)) void {
     switch (n.data) {

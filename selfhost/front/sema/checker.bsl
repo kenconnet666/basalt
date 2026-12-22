@@ -171,7 +171,7 @@ pub const GpuHook = struct {
 
 // 类型里的 comptime { … }（自己定的，同 Zig 容器里的 comptime 块）：类型解析完时排上，函数体都查完以后在类型里跑——泛型的每个实例跑一次
 //（std.core.fsm 的 Machine 在这里查转移表、报 #compile_error）。跑的时候造的实例接着排、接着跑
-fn run_type_blocks(w: *World) void {
+pub fn run_type_blocks(w: *World) void {
     while (w.type_blocks_run < w.type_blocks.items.len) {
         const tb = w.type_blocks.items[w.type_blocks_run];
         w.type_blocks_run += 1;
@@ -226,6 +226,8 @@ pub fn check_world(w: *World) void {
         drain(w);
         var made = true;
         var rounds: u32 = 0;
+        w.guessing = true;
+        defer w.guessing = false;
         while (made and !w.cancelled() and rounds < 64) { // 64 轮兜底：每个泛型最多造一次，正常几轮就停（12-21 有过永远说“造了”的错，LSP 卡死）
             rounds += 1;
             made = false;
@@ -260,7 +262,7 @@ fn find_main(c: *Checker) void {
     c.w.main = f;
 }
 
-fn drain(w: *World) void {
+pub fn drain(w: *World) void {
     var more = true;
     while (more and !w.cancelled()) {
         more = false;
@@ -292,6 +294,7 @@ pub const Checker = struct {
     bodies: RawList(*hir.Function) = .{}, // 要查体的函数（签名都定了再查）
     next_body: usize = 0,
     instances: HashMap([]const u8, *types.Type) = .{}, // 这个模块的类型构造器造过的实例：键是声明的地址和实参的 type_key
+    made_types: RawList(*types.Type) = .{}, // 上面这些按造的先后（哈希表的先后每次不一样：键里有地址）
     fn_instances: HashMap([]const u8, *hir.Function) = .{}, // 这个模块的泛型函数造过的实例：键是声明、所属的类型和绑定
     lambda_count: u32 = 0, // 这个模块的 lambda 编号（函数名.l序号）
     thunks: HashMap(*hir.Function, *hir.Function) = .{}, // 具名函数交给 Fn 时的转接函数（每个模块一份）
@@ -451,6 +454,9 @@ pub const World = struct {
     // 泛型的类型实参只要类型对象（实例按名字分）：解析实参时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段
     //（const Env = HashMap(K, Value) 写在前面、Value 经 *Expr 指回 ?*Env 时不再误报 S015）
     pending_named: RawList(*Type) = .{},
+    guessing: bool = false, // LSP：在给没人用的泛型造占位实例的那几轮里（这时造的函数报的错都丢掉）
+    edits: u32 = 0, // 增量检查改过几次（update.bsl）
+    borrowed: Set(u64) = .{}, // 体被调的地方读过的函数（声明的地址）：贴进去的、内联的、翻成 SQL 的——改了它，调的地方也要重查
     instancing: u32 = 0, // 正在解析第几层套着的泛型实例（type_instance；太深是泛型实例化自己没完）
     shallow_args: u32 = 0, // 正在解析泛型的类型实参（大于 0 时 type_decl 只建对象）
     resolve_depth: u32 = 0, // resolve_symbol 套了几层（回到 0 时解析排着的）
@@ -467,6 +473,11 @@ pub const World = struct {
             self.allows[i] = .{};
             self.mods[i] = .{ .w = self, .unit = i as u32 };
         }
+    }
+
+    // 调的地方要看 f 的体（贴进去、内联、翻成 SQL）：看以前调它
+    pub fn borrow(self: *World, f: *const ast.FnDecl) void {
+        _ = self.borrowed.put(self.a, #int_from_ptr(f));
     }
 
     // 记下用到的错误名（error.x、错误集里列的、switch 的分支、#expect 的 expect_failed）

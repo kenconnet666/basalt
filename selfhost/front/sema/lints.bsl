@@ -27,7 +27,7 @@ fn text_of(c: *Checker, s: Span) []const u8 {
 // 没用到的 import（S102）：这个模块有错时不报（出错的地方用到的没记上）。没展开的泛型模板、没调过的 fn、
 // 编译期剪掉的分支没查过，里面用到的 import 没记上 used；局部变量不能和本模块的声明同名（S003），
 // 所以写法里出现了这个名字就是用了这个 import
-fn warn_imports(c: *Checker) void {
+pub fn warn_imports(c: *Checker) void {
     const w = c.w;
     for d in w.diags.items {
         if (d.severity == .error_ and d.span.unit == c.unit) return;

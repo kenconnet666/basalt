@@ -13,6 +13,7 @@ import .hir;
 import .types;
 import .types.{Type};
 import .checker.{Span, Checker};
+import .query_chain;
 import .body.{Body};
 
 // 名字是什么（LSP 的语义着色、补全的图标）
@@ -138,20 +139,68 @@ pub const CodeIndex = struct {
         if (self.tentative) self.tentative_refs.push(self.a, r) else self.refs.push(self.a, r);
     }
 
+    // 模块 unit 改过（update.bsl）：moved 给原来的位置现在在哪，在变了的函数体里的给 null——那里登记的去掉，别的平移
+    pub fn edited(self: *CodeIndex, unit: u32, moved: Fn(Span) ?Span) void {
+        var n: usize = 0;
+        for r in self.refs.items {
+            var x = r;
+            if (r.use.unit == unit) x.use = moved(r.use) ?? continue;
+            if (r.decl.unit == unit) x.decl = moved(r.decl) ?? continue; // 指着变了的体里的：用处也在里面（局部变量），或者那个声明没了
+            if (r.of_type.unit == unit) x.of_type = moved(r.of_type) ?? .{};
+            self.refs.items[n] = x;
+            n += 1;
+        }
+        self.refs.items = self.refs.items[0..n];
+        n = 0;
+        for d in self.decls.items {
+            var x = d;
+            if (d.name.unit == unit) x.name = moved(d.name) ?? continue;
+            self.decls.items[n] = x;
+            n += 1;
+        }
+        self.decls.items = self.decls.items[0..n];
+        n = 0;
+        for t in self.types.items {
+            var x = t;
+            if (t.span.unit == unit) x.span = moved(t.span) ?? continue;
+            self.types.items[n] = x;
+            n += 1;
+        }
+        self.types.items = self.types.items[0..n];
+        n = 0;
+        for h in self.hints.items {
+            var x = h;
+            if (h.at.unit == unit) x.at = moved(h.at) ?? continue;
+            self.hints.items[n] = x;
+            n += 1;
+        }
+        self.hints.items = self.hints.items[0..n];
+    }
+
     // 暂定的登记里位置上还没有别的登记的补进正式的（检查完、占位实例都查过以后）
     pub fn settle_tentative(self: *CodeIndex) void {
-        var taken: Set(u64) = .{};
-        defer taken.deinit(self.a);
-        for r in self.refs.items { _ = taken.put(self.a, pos_key(r.use)); }
-        for d in self.decls.items { _ = taken.put(self.a, pos_key(d.name)); }
-        for r in self.tentative_refs.items {
-            if (!taken.contains(pos_key(r.use))) self.refs.push(self.a, r);
-        }
-        for d in self.tentative_decls.items {
-            if (!taken.contains(pos_key(d.name))) self.decls.push(self.a, d);
+        defer self.via_alias.clear(); // 记到引用上了；增量检查以后位置会变，留着的键对不上
+        if (self.tentative_refs.items.len != 0 or self.tentative_decls.items.len != 0) {
+            var open: HashMap(u64, bool) = .{}; // 暂定的位置 → 那里有没有别的登记
+            defer open.deinit(self.a);
+            for r in self.tentative_refs.items { open.put(self.a, pos_key(r.use), false); }
+            for d in self.tentative_decls.items { open.put(self.a, pos_key(d.name), false); }
+            for r in self.refs.items {
+                if (open.get_ptr(pos_key(r.use))) |x| x.* = true;
+            }
+            for d in self.decls.items {
+                if (open.get_ptr(pos_key(d.name))) |x| x.* = true;
+            }
+            for r in self.tentative_refs.items {
+                if (!open.get(pos_key(r.use)).!) self.refs.push(self.a, r);
+            }
+            for d in self.tentative_decls.items {
+                if (!open.get(pos_key(d.name)).!) self.decls.push(self.a, d);
+            }
         }
         self.tentative_refs.clear();
         self.tentative_decls.clear();
+        if (self.via_alias.len() == 0) return;
         for *r in self.refs.items {
             const u = self.via_alias.get(pos_key(r.use)) ?? continue;
             r.decl = u.decl;
@@ -232,6 +281,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
         ix.ref(b.at(n.data.binary.op_span), c.at_unit(f.unit, f.decl.name_span), .{ .lead = "fn ", .name = f.display, .ty = f.ty }, .operator, false, false);
         return;
     }
+    if (query_chain.rewrites(b).contains(n)) return; // 拼成了查询：最外面的子句（.select）不是它拼出来的那个调用（run_query）
     const callee = if (n.data == .call) n.data.call.callee else n;
     const name: ?ast.Span = switch (callee.data) {
         .ident => callee.span,
@@ -276,7 +326,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
             const nt = t.named() ?? return;
             ix.ref(at, c.at_unit(nt.unit, if (nt.name_span.end > nt.name_span.begin) nt.name_span else nt.span), .{ .lead = "type ", .ty = t }, kind_of_type(t), false, false);
         },
-        else => {},
+        else => if (n.data == .call) index_callee(b, callee), // 编译期算完了的调用（query.many(…)）：HIR 里只剩结果
     }
 }
 
@@ -1229,11 +1279,10 @@ pub fn instantiate_unused(m: *Checker) bool {
                 if (m.placeholder_done.put(a, #int_from_ptr(v))) continue;
                 any = true;
                 if (made.contains(#int_from_ptr(v))) { // 有实例：方法都在一个实例上定下来（没人调的也查）
-                    var it = m.instances.iter();
-                    while (it.next()) |e| {
-                        const nd = e.value.named() ?? continue;
+                    for t in m.made_types.items {
+                        const nd = t.named() ?? continue;
                         if (nd.ctor == v) {
-                            force_members(m.w, e.value, &seen);
+                            force_members(m.w, t, &seen);
                             break;
                         }
                     }
@@ -1277,8 +1326,7 @@ pub fn instantiate_unused(m: *Checker) bool {
     // 泛型的方法（pub fn map(self, f: Fn(T) $R)）：挂在一个实例（或者普通的类型）上造一份
     var owners = List(*Type).init(a);
     defer owners.deinit();
-    var oi = m.instances.iter();
-    while (oi.next()) |e| owners.push(e.value);
+    owners.append_slice(m.made_types.items);
     for *s in m.symbols.items {
         if (s.kind == .type and s.state == .done) {
             if (s.ty) |t| owners.push(t);

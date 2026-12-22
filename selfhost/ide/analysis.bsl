@@ -11,7 +11,6 @@
 
 import std.core.mem;
 import std.heap;
-import std.core.fmt;
 import std.io;
 import std.core.collections.{List, HashMap, RawList};
 import std.core.text.{LineIndex, line_starts};
@@ -21,7 +20,6 @@ import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
 import basalt.front.types;
 import basalt.front.checker.{World, Span, Diag, check_world};
-import basalt.front.code_index;
 import basalt.front.code_index.{CodeIndex, Probe};
 import basalt.driver.build;
 import basalt.syntax.ast;
@@ -30,6 +28,9 @@ import basalt.syntax.lexer.{Diags};
 import basalt.platform.target as platform;
 
 import std.lsp.protocol;
+import std.thread.sync;
+import std.core.time;
+import basalt.front.update;
 import std.core.testing;
 
 // 编辑器里打开着的文件（没存盘的那份）；分析从它读，没有的从磁盘读
@@ -105,6 +106,15 @@ pub const Session = struct {
     }
 
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（release 放掉）
+    // 同 analyze，另外记下读过的文件的样子：以后能 refresh
+    pub fn analyze_live(self: *Session, path: []const u8) *Analysis {
+        const at = time.DateTime.now_utc().to_unix() * 1_000_000_000;
+        const an = self.analyze(path);
+        an.read_at = at;
+        if (an.loaded) an.take_stamps();
+        return an;
+    }
+
     pub fn analyze(self: *Session, path: []const u8) *Analysis {
         var job = self.begin(path);
         defer job.deinit();
@@ -160,6 +170,24 @@ pub const Job = struct {
     }
 };
 
+// 文件（夹）的大小和修改时间；没有的是 0
+@derive(.eq)
+const Stamp = struct {
+    size: u64 = 0,
+    modified: i64 = 0,
+
+    fn recent(self: Stamp, at: i64) bool {
+        return self.modified >= at - 2_000_000_000;
+    }
+};
+
+const Place = struct { path: []const u8, stamp: Stamp };
+
+fn stamp_of(path: []const u8) Stamp {
+    const st = io.blocking().stat(path) catch return .{};
+    return .{ .size = if (st.is_dir) 0 else st.size, .modified = st.modified_ns };
+}
+
 pub const Analysis = struct {
     gpa: mem.Allocator,
     arena: mem.Arena, // 下面的都从它分配（除了 prog 自己的 arena）
@@ -173,6 +201,11 @@ pub const Analysis = struct {
     lines: [][]u32 = &.{}, // 每个模块每行开头的字节偏移
     generation: u64 = 0, // 查的时候 Session 是哪一代
     holders: u32 = 1, // 几处拿着它（编辑器里几个打开的文件共用一份）：release 减到 0 才放
+    lock: sync.RwLock = .{}, // 查它的（悬停、跳转……）拿读锁，在上面改的（edit）拿写锁
+    edits: u32 = 0, // 在这份上增量改过几次
+    stamps: []Stamp = &.{}, // 每个模块的文件、列过的文件夹和包的配置读的时候的样子（refresh；要跟磁盘的才记）
+    places: []Place = &.{},
+    read_at: i64 = 0, // 什么时候开始读的（Unix 纳秒）
     cancelled: bool = false, // 查到一半被取消了（Job.cancel）：结果不全，别装、别用
 
     fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe, parses: ?*load.SharedParses, cancel: ?*const bool) *Analysis {
@@ -203,10 +236,88 @@ pub const Analysis = struct {
             check_world(&self.w);
             self.cancelled = self.w.cancelled();
             if (!self.cancelled) self.w.adjust_warnings();
+            self.w.opts.cancel = null; // 标记是调用的人的，做完就没了
         }
         self.lines = mem.alloc(al, []u32, p.units.items.len);
         for u, i in p.units.items, [0..) { self.lines[i] = line_starts(al, u.text); }
         return self;
+    }
+
+    // path 的文字换成 text、别的文件没变：只动了函数体时在这份上只重查变了的几个函数（front/sema/update.bsl），给 true；
+    // 给 false 的要整个重查（这份没动过，照旧能用）。cancel 同 Job.cancel：停在半路的 cancelled 是真，别再用。
+    // 拿着写锁做：正在查这份的请求先做完
+    pub fn edit(self: *Analysis, path: []const u8, text: []const u8, cancel: ?*const bool) bool {
+        var g = self.lock.write();
+        defer g.deinit();
+        return self.edit_raw(path, text, cancel);
+    }
+
+    // 补全：path 的文字换成 text（光标处的名字换成了探针）只重查光标所在的函数，探针记下那里能写的名字。同 edit，写锁由调的人拿着；
+    // 用完（要说明、文档的都取走了）用 edit_raw 换回文档的文字
+    pub fn probe_raw(self: *Analysis, path: []const u8, text: []const u8, p: *Probe) bool {
+        self.w.opts.probe = p;
+        defer self.w.opts.probe = null;
+        return self.edit_raw(path, text, null);
+    }
+
+    pub fn edit_raw(self: *Analysis, path: []const u8, text: []const u8, cancel: ?*const bool) bool {
+        var tmp = mem.Arena.init(self.gpa);
+        defer tmp.deinit();
+        const max_edits = 500; // 换下来的树、HIR 都留在 arena 里：攒多了整个重查一遍
+        if (!self.loaded or self.cancelled or self.edits >= max_edits) return false;
+        const unit = self.unit_of(tmp.allocator(), path) ?? return false;
+        const al = self.arena.allocator();
+        const own = mem.dupe(al, u8, text);
+        var diags = Diags{ .a = tmp.allocator() };
+        defer diags.deinit();
+        const fresh = parser.parse(al, own, &diags);
+        if (load.needs_more(&self.prog, unit, own, &fresh)) return false;
+        self.w.opts.cancel = cancel;
+        defer self.w.opts.cancel = null; // 标记是调用的人的，做完就没了
+        if (!update.edit(&self.w, unit, own, &fresh)) return false;
+        self.edits += 1;
+        self.cancelled = self.w.cancelled();
+        self.lines[unit] = line_starts(al, own);
+        self.prog.replace_parse_diags(unit, &diags);
+        return true;
+    }
+
+    // 跟上磁盘上的改动（MCP：两次调用之间代理改了文件）：没变、或者只动了函数体的就地改好，给 true；要整个重查的给 false，这份别再用了
+    // 看读过的每个文件、列过的每个文件夹（多了少了文件）、包的配置；C 头文件翻出来的不看，根包自己带 C 头文件的不复用
+    pub fn refresh(self: *Analysis) bool {
+        var tmp = mem.Arena.init(self.gpa);
+        defer tmp.deinit();
+        const al = tmp.allocator();
+        if (!self.loaded or self.cancelled or self.prog.packages.items[0].c_modules.items.len != 0) return false;
+        for d in self.places {
+            if (!(stamp_of(d.path) == d.stamp)) return false;
+        }
+        for *s, i in self.stamps, [0..) {
+            if (self.prog.units.items[i].is_c) continue;
+            const path = self.prog.disk.items[i];
+            const now = stamp_of(path);
+            if (now == s.* and !now.recent(self.read_at)) continue; // 刚读完又改的，修改时间可能分不出来：读一遍比
+            const text = io.read_file(io.blocking(), al, path) catch return false;
+            if (text != self.prog.units.items[i].text and !self.edit(path, text, null)) return false;
+            s.* = now;
+        }
+        return true;
+    }
+
+    // 记下读过的文件、文件夹、包的配置现在的样子
+    fn take_stamps(self: *Analysis) void {
+        const al = self.arena.allocator();
+        self.stamps = mem.alloc(al, Stamp, self.prog.units.items.len);
+        for *s, i in self.stamps, [0..) { s.* = stamp_of(self.prog.disk.items[i]); }
+        var out: RawList(Place) = .{};
+        defer out.deinit(al);
+        var it = self.prog.dirs.iter();
+        while (it.next()) |e| out.push(al, .{ .path = e.key, .stamp = stamp_of(e.key) });
+        for p in self.prog.packages.items {
+            const config = io.path.join(al, p.dir, "package.jsonc");
+            out.push(al, .{ .path = config, .stamp = stamp_of(config) });
+        }
+        self.places = out.to_owned_slice(al);
     }
 
     // 同一代里打开 path 时能不能直接用这份：path 在这份分析里、是打开的包的（不是依赖包）、按同一个目标查的
@@ -399,48 +510,6 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
 
 import std.io.process;
 import basalt.pkg.packages;
-
-// ---------------------------------------------------------------- 转储（basalt dump index）
-
-// path 当入口分析一遍，打出 path 那个模块的索引（查 LSP 的问题用）：装没装上、诊断数；每个引用一行
-// 「行:列-行:列 种类 说明 -> 文件:行:列」、每个声明一行「decl 行:列 种类」、行内提示「hint 行:列 文字」（行列从 1 数，列按 UTF-8 字节）
-pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
-    var s = Session.init(a);
-    defer s.deinit();
-    const an = s.analyze(path);
-    defer an.destroy();
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    var out: RawList(u8) = .{}; // 攒好一次写出：一行写一次的话几万行比分析本身还慢
-    defer out.deinit(al);
-    defer { io.stdout().write(out.items) catch {}; }
-    const line: Fn([]const u8) void = |text| => {
-        out.append_slice(al, text);
-        out.push(al, '\n');
-    };
-    line(fmt.alloc_print(al, $"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs"));
-    for d in an.prog.diags.items { line(fmt.alloc_print(al, $"! {d.file}: {d.code} {d.message}")); }
-    const unit = an.unit_of(al, path);
-    if (unit == null) {
-        line(fmt.alloc_print(al, $"{path} isn't a module of the analysis"));
-        return 1;
-    }
-    const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}");
-    for *r in an.index.refs.items {
-        if (r.use.unit != unit) continue;
-        const b = an.position(unit, r.use.begin, .utf8);
-        const e = an.position(unit, r.use.end, .utf8);
-        line(fmt.alloc_print(al, $"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {code_index.detail_text(al, r)} -> {where(r.decl)}"));
-    }
-    for d in an.index.decls.items {
-        if (d.name.unit == unit) line(fmt.alloc_print(al, $"decl {where(d.name)} {#tag_name(d.kind)}"));
-    }
-    for h in an.index.hints.items {
-        if (h.at.unit == unit) line(fmt.alloc_print(al, $"hint {where(h.at)} : {types.type_name(al, h.ty)}"));
-    }
-    return 0;
-}
 
 test "共用解析结果：同一个会话的两份分析借同一份语法树、改了的文件换新的；置上取消标记的分析标成 cancelled" {
     const ga = testing.allocator();

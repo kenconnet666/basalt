@@ -177,7 +177,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         const shown = fmt.alloc_print(a, $"```basalt\n{head}\n```\n---\n{ln.doc.text}\n\n（docs/syntax.md 第 {ln.doc.line} 行）");
         return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = shown } }, .range = an.range(ln.span, enc) };
     }
-    if (keyword_at(an, unit, offset)) |k| { // from / where / orderby / collect / test …：解析器记下的当关键字用的名字：一句话说明
+    if (keyword_at(an, unit, offset)) |k| { // where / in / is / test …：解析器记下的当关键字用的名字：一句话说明
         const shown = fmt.alloc_print(a, $"```basalt\n{k.doc.word}\n```\n---\n{k.doc.text}");
         return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = shown } }, .range = an.range(k.span, enc) };
     }

@@ -2,6 +2,7 @@
 
 pub import .analysis;
 pub import .completion;
+pub import .dump;
 pub import .servers.dap;
 pub import .lang_docs;
 pub import .servers.lsp;

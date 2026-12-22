@@ -20,10 +20,26 @@ lambda 的参数就是范围变量：里面是真的实体类型、原生的运�
 import std.core.mem;
 import std.core.collections.{RawList, HashMap};
 import basalt.syntax.ast;
+import .code_index.{index_builtin, index_decl, index_local_at};
 
 pub fn is_clause_method(name: []const u8) bool {
     return name == "where" or name == "order_by" or name == "order_by_desc" or name == "then_by" or name == "then_by_desc" or
         name == "select" or name == "join" or name == "left_join" or name == "right_join" or name == "cross_join" or name == "group_by";
+}
+
+// 悬停里的说明
+fn clause_doc(name: []const u8) []const u8 {
+    if (name == "where") return "where(|x| => condition): keep the rows that match (WHERE; after group_by it filters the groups, HAVING)";
+    if (name == "order_by") return "order_by(|x| => key): sort by a key, ascending (then_by adds more keys)";
+    if (name == "order_by_desc") return "order_by_desc(|x| => key): sort by a key, descending (then_by adds more keys)";
+    if (name == "then_by") return "then_by(|x| => key): the next key of the 'order_by' before it, ascending";
+    if (name == "then_by_desc") return "then_by_desc(|x| => key): the next key of the 'order_by' before it, descending";
+    if (name == "select") return "select(|x| => value): what each row of the result is (a column, .{ … }, or the whole row without a select)";
+    if (name == "join") return "join(source, |a, b| => a.x == b.y): the rows of both that match (INNER JOIN); later lambdas take both";
+    if (name == "left_join") return "left_join(source, |a, b| => a.x == b.y): every row before it, with the matching row or null (LEFT JOIN)";
+    if (name == "right_join") return "right_join(source, |a, b| => a.x == b.y): every row of the joined source; the ones before it may be null (RIGHT JOIN)";
+    if (name == "cross_join") return "cross_join(source): every pair of rows (CROSS JOIN); the next lambda takes one more parameter";
+    return "group_by(|x| => key): group the rows by a key (GROUP BY); later lambdas take the group: g.key, g.count(), g.sum(|x| => …)";
 }
 
 /// 查询值上的运行时修饰（Bound / Query 上返回同类的方法）：链里写在子句中间的收起来接到最后
@@ -44,7 +60,7 @@ pub fn is_exit_method(name: []const u8) bool {
 const Link = struct { name: []const u8, name_span: ast.Span, args: []*ast.Node, span: ast.Span };
 
 // 这个函数体（连同它的 lambda）的改写表
-fn rewrites(b: *Body) *HashMap(*ast.Node, *ast.Node) {
+pub fn rewrites(b: *Body) *HashMap(*ast.Node, *ast.Node) {
     var top = b;
     while (top.parent) |p| top = p;
     return &top.rewrites;
@@ -174,6 +190,8 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
     var names = RawList([]const u8){}; // 现在的范围变量（第一个 lambda 定下；join 以后多一个；group_by 以后是分组 g）
     defer names.deinit(b.al());
     var named = false;
+    var params: HashMap([]const u8, ast.Span) = .{}; // LSP：范围变量第一次写在哪
+    defer params.deinit(b.al());
     var keys = RawList(ast.OrderKey){}; // 正在攒的排序键（order_by 开始、then_by 接着）
     var order_at: ?usize = null;
     var group_at: ?usize = null; // group_by 的子句：分组变量的名字等下一个 lambda 定
@@ -182,6 +200,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
     var failed = false;
     var cross_at: ?usize = null; // cross_join 的子句：变量的名字等下一个 lambda 的最后一个参数定
     for l in links {
+        index_builtin(b.x.c, b.at(l.name_span), clause_doc(l.name), .method, .{}); // LSP：着色、悬停（库里没有声明可跳）
         if (l.name == "cross_join") {
             if (l.args.len != 1 or cross_at != null) {
                 rep(b, "S002", l.name_span, $"'cross_join' takes another source");
@@ -251,6 +270,15 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
                 cross_at = null;
             }
         }
+        for p in lam.params { // 后面的 lambda 里同名的指着第一个：改名要一起改
+            const here = p.pattern.span;
+            if (params.get(p.pattern.name)) |first| {
+                index_local_at(b, here, first, p.pattern.name);
+            } else {
+                params.put(b.al(), p.pattern.name, here);
+                index_decl(b.x.c, b.at(here), p.pattern.name, .param, false);
+            }
+        }
         var scope = RawList([]const u8){};
         defer scope.deinit(b.al());
         scope.append_slice(b.al(), outer);
@@ -292,6 +320,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
             clauses.push(b.al(), .{ .kind = .group, .expr = v, .key_l = body, .span = l.span });
             names.items = names.items[0..0]; // 后面的 lambda 的参数是分组 g，名字由第一个 lambda 定
             named = false;
+            params.clear();
         } else if (l.name == "select") {
             sel = body;
             sel_span = l.span;

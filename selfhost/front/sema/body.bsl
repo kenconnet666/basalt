@@ -369,9 +369,14 @@ pub fn check_bodies(c: *Checker) void {
         if (c.w.cancelled()) return; // 一个函数体一查：取消了马上停（drain 也看它，不会一直转）
         const func = c.bodies.items[c.next_body];
         c.next_body += 1;
-        if (func.test_decl) |t| check_test(c, func, t) else check_body(c, func);
-        reach(c.w, func); // 它用到的（依赖包里还没查的）排进各自的队列
+        check_one(c, func);
     }
+}
+
+pub fn check_one(c: *Checker, func: *hir.Function) void {
+    if (c.w.guessing) func.guessed = true;
+    if (func.test_decl) |t| check_test(c, func, t) else check_body(c, func);
+    reach(c.w, func); // 它用到的（依赖包里还没查的）排进各自的队列
 }
 
 // test "名字" { … } / 表测试 / fuzz 块：一个返回 !void 的函数（表测试多一个第几组的参数，fuzz 多一个输入）
@@ -1142,7 +1147,9 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         } else if (v.is_const and t == null and is_type_decl_node(value)) {
             // const Local = struct { … };：函数里声明的类型，同局部的类型别名（不生成变量，当类型、当值用都是它）
             const f = b.func;
-            const symbol = if (f != null) fmt.alloc_print(b.al(), $"{f.symbol}.{v.name}") else v.name;
+            // 增量重查的：名字和上一版的分开（实例按名字认，不然 List(Arch) 会拿到上一版的 Arch 的）
+            const again = if (b.x.c.w.edits == 0) "" else fmt.alloc_print(b.al(), $"'{b.x.c.w.edits}");
+            const symbol = if (f != null) fmt.alloc_print(b.al(), $"{f.symbol}.{v.name}{again}") else v.name;
             const lt = local_type(b.ctx(), value, v.name, symbol, v.name_span, null);
             const l = declare_local(b, v.name, v.name_span, b.tt().meta_t, false);
             b.ct_values.put(b.al(), l, type_value(b, lt, value.span));

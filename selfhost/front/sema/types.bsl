@@ -538,6 +538,7 @@ pub const TypeTable = struct {
     floats: [6]*Type, // 按 FloatKind 的次序
     decimals: [4]*Type, // 按 DecimalKind 的次序
     any_error_t: *Type,
+    named_types: RawList(*Type) = .{}, // 造过的结构体、枚举、联合：增量检查平移它们的位置
     ints: HashMap(IntKey, *Type) = .{},
     pointers: HashMap(PtrKey, *Type) = .{},
     slices: HashMap(SliceKey, *Type) = .{},
@@ -791,19 +792,24 @@ pub const TypeTable = struct {
     pub fn new_struct(self: *TypeTable) *Type {
         const s = mem.create(self.al(), StructInfo);
         s.* = .{};
-        return self.make(.{ .struct_ = s });
+        return self.listed(self.make(.{ .struct_ = s }));
     }
 
     pub fn new_enum(self: *TypeTable) *Type {
         const e = mem.create(self.al(), EnumInfo);
         e.* = .{};
-        return self.make(.{ .enum_ = e });
+        return self.listed(self.make(.{ .enum_ = e }));
     }
 
     pub fn new_union(self: *TypeTable) *Type {
         const u = mem.create(self.al(), UnionInfo);
         u.* = .{};
-        return self.make(.{ .union_ = u });
+        return self.listed(self.make(.{ .union_ = u }));
+    }
+
+    fn listed(self: *TypeTable, t: *Type) *Type {
+        self.named_types.push(self.al(), t);
+        return t;
     }
 
     pub fn new_interface(self: *TypeTable) *Type {

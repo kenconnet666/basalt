@@ -94,6 +94,9 @@ pub const Server = struct {
     // 后台的线程：改了还没查的文档（URI，等安静了再查）、要收备注的文档（排在查之后）
     queue_lock: io.Mutex = .{},
     dirty: RawList([]u8) = .{},
+    unverified: RawList([]u8) = .{}, // 增量改过、停手以后要整个查一遍的
+    verify_ms: u64 = 1500,
+    in_place: u32 = 0, // 走了几次增量
     remarks_due: RawList([]u8) = .{},
     last_change: u64 = 0, // 最后一次改动的时刻（单调时钟的纳秒）
     wake: sync.Event = .{ .auto_reset = true },
@@ -137,6 +140,8 @@ pub const Server = struct {
         self.running.deinit(self.a); // 线程都停了：都摘掉了
         for u in self.dirty.items { mem.free(self.a, u); }
         self.dirty.deinit(self.a);
+        for u in self.unverified.items { mem.free(self.a, u); }
+        self.unverified.deinit(self.a);
         for u in self.remarks_due.items { mem.free(self.a, u); }
         self.remarks_due.deinit(self.a);
         self.diags.deinit();
@@ -257,9 +262,15 @@ pub const Server = struct {
                 req.reply(list) catch {};
                 return;
             }
+            const e = self.current(path); // 在现成的分析上只重查光标所在的函数；没有、过时了的整个查一遍
+            if (e) |x| x.an.lock.write_raw();
             var g = self.session_lock.lock(self.fs);
-            const out = completion.completion(&self.session, a, path, doc.text.bytes, at);
+            const out = completion.completion(&self.session, a, path, doc.text.bytes, at, if (e) |x| x.an else null);
             g.deinit();
+            if (e) |x| {
+                x.an.lock.unlock_write();
+                self.release_only(x);
+            }
             req.reply(out) catch {};
             return;
         }
@@ -270,7 +281,7 @@ pub const Server = struct {
         }
         if (m == "workspace/symbol") { // 没有文档：用开着的哪个的分析都行（读进来的是整个包和它 import 的）
             const p = req.params_or_fail(lsp.protocol.WorkspaceSymbolParams) ?? return;
-            const e = self.any_analysis();
+            const e = self.reading(self.any_analysis());
             if (e == null) {
                 req.reply(json.Raw{ .text = "[]" }) catch {};
                 return;
@@ -281,7 +292,7 @@ pub const Server = struct {
         }
         if (m == "callHierarchy/incomingCalls" or m == "callHierarchy/outgoingCalls") { // 参数是上一步给的那一项：按它的文件和名字的位置找回来
             const p = req.params_or_fail(CallParams) ?? return;
-            const e = self.acquire(lsp.uri_to_path(a, p.item.uri));
+            const e = self.reading(self.acquire(lsp.uri_to_path(a, p.item.uri)));
             if (e == null) {
                 req.reply(json.Raw{ .text = "[]" }) catch {};
                 return;
@@ -300,7 +311,7 @@ pub const Server = struct {
         const id = req.params_or_fail(UriOnly) ?? return;
         const path = lsp.uri_to_path(a, id.text_document.uri);
         self.wait_fresh(srv, a, id.text_document.uri, path);
-        const e = self.acquire(path) ?? self.acquire_including(a, path);
+        const e = self.reading(self.acquire(path) ?? self.acquire_including(a, path));
         if (e == null) {
             req.reply(json.Raw{ .text = "null" }) catch {};
             return;
@@ -368,7 +379,11 @@ pub const Server = struct {
         } else if (m == "textDocument/rename") {
             const p = req.params_or_fail(lsp.protocol.RenameParams) ?? return;
             const others = self.other_analyses(a, an); // 跨包：别的分析里调它的地方一起改
-            defer for x in others { x.release(); };
+            for x in others { x.lock.read_raw(); }
+            defer for x in others {
+                x.lock.unlock_read();
+                x.release();
+            };
             switch (queries.rename_across(an, others, a, unit, an.offset(unit, p.position, enc), p.new_name, enc)) {
                 .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
                 .edit => |x| req.reply(x) catch {},
@@ -384,7 +399,7 @@ pub const Server = struct {
     fn changed(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
         self.cancel_running(uri); // 正在查的旧一版不用查完了（同 rust-analyzer：改了就取消）
         if (self.debounce_ms == 0 or !self.ensure_worker(srv)) {
-            self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+            self.reanalyze(srv, a, uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
             return;
         }
         self.enqueue(&self.dirty, uri, true);
@@ -437,11 +452,17 @@ pub const Server = struct {
                     var list = todo;
                     for uri in list.items {
                         var arena = mem.Arena.init(self.a);
-                        self.reanalyze(self.srv.!, arena.allocator(), uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+                        self.reanalyze(self.srv.!, arena.allocator(), uri, false) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
                         mem.free(self.a, uri);
                         arena.deinit();
                     }
                     list.deinit(self.a);
+                    #atomic_store(&self.busy, 0, .release);
+                } else if (self.take_unverified()) |uri| { // 停手了：增量改过的整个查一遍
+                    var arena = mem.Arena.init(self.a);
+                    self.reanalyze(self.srv.!, arena.allocator(), uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+                    arena.deinit();
+                    mem.free(self.a, uri);
                     #atomic_store(&self.busy, 0, .release);
                 } else if (self.take_remark()) |uri| {
                     var arena = mem.Arena.init(self.a);
@@ -474,6 +495,31 @@ pub const Server = struct {
         return mem.replace(&self.dirty, .{});
     }
 
+    const Due = union(enum) { none, later, uri: []u8 };
+
+    // 增量改过、还没整个查过的：没有、或者又有改动等着先查（none）；还没停够 verify_ms（later）；轮到的那个（busy 设上）
+    fn due(self: *Server) Due {
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        if (self.unverified.items.len == 0 or self.dirty.items.len != 0) return .none;
+        const since = time.Instant.now().ns -| #atomic_load(&self.last_change, .acquire);
+        if (since < self.verify_ms * 1000000) return .later;
+        #atomic_store(&self.busy, 1, .release);
+        return .{ .uri = self.unverified.remove(0) };
+    }
+
+    // 等到停手、拿走一个要整个查一遍的
+    fn take_unverified(self: *Server) ?[]u8 {
+        while (!#atomic_load(&self.stopping, .acquire)) {
+            switch (self.due()) {
+                .none => return null,
+                .later => thread.sleep(time.Duration.from_ms(20)),
+                .uri => |u| return u,
+            }
+        }
+        return null;
+    }
+
     // 拿走排在最前的一个要收备注的（busy 设上）
     fn take_remark(self: *Server) ?[]u8 {
         var g = self.queue_lock.lock(self.fs);
@@ -487,7 +533,7 @@ pub const Server = struct {
     pub fn settle(self: *Server) void {
         while (true) {
             var g = self.queue_lock.lock(self.fs);
-            if (self.dirty.items.len == 0 and self.remarks_due.items.len == 0 and #atomic_load(&self.busy, .acquire) == 0) { g.deinit(); return; };
+            if (self.dirty.items.len == 0 and self.unverified.items.len == 0 and self.remarks_due.items.len == 0 and #atomic_load(&self.busy, .acquire) == 0) { g.deinit(); return; };
             g.deinit();
             thread.sleep(time.Duration.from_ms(2));
         }
@@ -510,7 +556,7 @@ pub const Server = struct {
     // 打开的文档没有能共用的分析：parallel_max 是 1 当场查；否则交给一个线程（读的循环接着收消息）
     fn open_fresh(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
         if (self.parallel_max <= 1 or #atomic_load(&self.stopping, .acquire)) {
-            self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+            self.reanalyze(srv, a, uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
             return;
         }
         var g = self.queue_lock.lock(self.fs);
@@ -520,7 +566,7 @@ pub const Server = struct {
         var t = thread.spawn(self.a, .{ .name = "lsp-open" }, Server.open_work, .{ self, srv, mem.dupe(self.a, u8, uri) }) catch {
             _ = #atomic_rmw(&self.openers, .sub, 1, .acq_rel);
             self.done_opening(uri);
-            self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+            self.reanalyze(srv, a, uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
             return;
         };
         t.detach();
@@ -544,7 +590,7 @@ pub const Server = struct {
             thread.sleep(time.Duration.from_ms(5));
         }
         defer _ = #atomic_rmw(&self.analyzing, .sub, 1, .acq_rel);
-        self.reanalyze(srv, a, uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
+        self.reanalyze(srv, a, uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
         if (!srv.docs.contains(uri)) self.replace(lsp.uri_to_path(a, uri), null); // 查的时候关掉了：不留在表里
     }
 
@@ -640,10 +686,51 @@ pub const Server = struct {
         return true;
     }
 
-    // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
-    fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) !void {
+    // path 的分析，别的文件从它查完以后都没变过才给（在它上面增量改才对）；引用加一（用完 release_only），没拿锁
+    fn current(self: *Server, path: []const u8) ?*Entry {
+        var sg = self.session_lock.lock(self.fs);
+        const gen = self.session.generation;
+        sg.deinit();
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        const e = self.analyses.get(path) ?? return null;
+        if (e.an.generation != gen or e.an.cancelled) return null;
+        _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
+        return e;
+    }
+
+    // 文档改了：能在现有的分析上只重查变了的函数时就地改、发诊断，给 true；停手以后再在后台整个查一遍（unverified）
+    fn edit_in_place(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8, text: []const u8, version: i32) bool {
+        if (self.debounce_ms == 0) return false; // 没有后台的线程兜底
+        const e = self.current(path) ?? return false;
+        defer self.release_only(e);
+        const flag = self.start_running(uri);
+        const done = e.an.edit(path, text, flag);
+        self.stop_running(flag);
+        if (!done) return false;
+        if (e.an.cancelled) return true; // 查的时候又改了（关了）：这份不能用了，新的一版排着队，那时整个重查
+        var sg = self.session_lock.lock(self.fs);
+        self.session.set_file(path, text);
+        const gen = self.session.generation;
+        sg.deinit();
+        var g = self.table_lock.lock(self.fs);
+        e.an.generation = gen;
+        e.version = version;
+        g.deinit();
+        e.an.lock.read_raw();
+        const diags = analysis.diagnostics(e.an, a, srv.docs.encoding) catch null;
+        e.an.lock.unlock_read();
+        if (diags) |d| self.diags.analyzed(srv, a, d) catch {};
+        self.enqueue(&self.unverified, uri, false);
+        _ = #atomic_rmw(&self.in_place, .add, 1, .relaxed);
+        return true;
+    }
+
+    // 文档的最新文字交给会话、重新查、换上新的分析、发诊断；whole：不走增量，整个查
+    fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, whole: bool) !void {
         const path = lsp.uri_to_path(a, uri);
         const doc = (srv.docs.get(a, uri)) ?? return;
+        if (!whole and self.edit_in_place(srv, a, uri, path, doc.text.bytes, doc.version)) return;
         var g = self.session_lock.lock(self.fs);
         self.session.set_file(path, doc.text.bytes);
         var job = self.session.begin(path); // 查的时候不占着会话：别的文档的分析、补全照样做
@@ -706,7 +793,10 @@ pub const Server = struct {
         var out = List(lsp.protocol.Location).init(a);
         out.append_slice(found);
         for x in others {
-            for l in queries.references_elsewhere(an, x, a, decl, enc) {
+            x.lock.read_raw();
+            const there = queries.references_elsewhere(an, x, a, decl, enc);
+            x.lock.unlock_read();
+            for l in there {
                 var dup = false;
                 for y in out.items { dup = dup or (y.uri == l.uri and y.range.start.line == l.range.start.line and y.range.start.character == l.range.start.character); }
                 if (!dup) out.push(l);
@@ -773,6 +863,11 @@ pub const Server = struct {
         var g = self.table_lock.lock(self.fs);
         defer g.deinit();
         const e = self.analyses.get(path) ?? return null;
+        return self.hold(e);
+    }
+
+    // 借一份查：引用加一。查以前 read、查完 release
+    fn hold(_: *Server, e: *Entry) *Entry {
         _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
         return e;
     }
@@ -791,7 +886,19 @@ pub const Server = struct {
         return null;
     }
 
+    // 借来的开始查：拿它的读锁（在上面增量改的要等查着的都做完）。不能拿着表的锁调
+    fn reading(_: *Server, e: ?*Entry) ?*Entry {
+        if (e) |x| x.an.lock.read_raw();
+        return e;
+    }
+
+    // reading 过的查完了
     fn release(self: *Server, e: *Entry) void {
+        e.an.lock.unlock_read();
+        self.release_only(e);
+    }
+
+    fn release_only(self: *Server, e: *Entry) void {
         if (#atomic_rmw(&e.refs, .sub, 1, .acq_rel) == 1) self.free_entry(e); // 表里已经换掉了：最后一个查完的放
     }
 
@@ -1111,6 +1218,7 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     defer server.deinit();
     server.remarks = false; // 备注要按 release 档编整个程序：只在测它的那个里收
     server.debounce_ms = 20;
+    server.verify_ms = 40;
 
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -1162,6 +1270,7 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     }
     try #expect(first_has_error);
     try #expect(seen >= 2 and last_for_file.contains("\"diagnostics\":[]"));
+    try #expect(server.in_place == 1 and server.unverified.items.len == 0); // 只动了函数体：增量改的，停手以后又整个查过
 }
 
 test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发" {

@@ -12,7 +12,7 @@ import std.core.collections.{List, RawList};
 import std.lsp;
 import std.mcp;
 import basalt.ide.lsp as lsp_server;
-import basalt.ide.analysis;
+import basalt.ide.dump as ide_dump;
 import basalt.ide.dap;
 import basalt.ide.mcp as mcp_server;
 import basalt.syntax.lexer;
@@ -51,6 +51,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     const what: []const u8 = argv[1];
     // 转储：记号、语法树、诊断、C 头文件翻成的源码、LSP 的索引、LLVM IR
     if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release") return dump_llvm(a, argv[3], true);
+    if (what == "dump" and argv.len == 5 and argv[2] == "edits") return ide_dump.check_edits(a, argv[3], fmt.parse_int(usize, argv[4], 10) catch return usage(argv[0]));
     if (what == "dump" and argv.len == 4) {
         const kind = argv[2];
         const file = argv[3];
@@ -61,7 +62,8 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
             return 0;
         }
         if (kind == "c-import") return build.dump_c_import(a, file);
-        if (kind == "index") return analysis.dump_index(a, file); // LSP 的索引
+        if (kind == "index") return ide_dump.dump_index(a, file); // LSP 的索引
+        if (kind == "edits") return ide_dump.check_edits(a, file, 40); // 增量检查和从头查对拍
         if (kind == "llvm") return dump_llvm(a, file, false);
         return usage(argv[0]);
     }

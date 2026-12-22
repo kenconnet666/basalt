@@ -682,6 +682,7 @@ fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
 fn constant_inline(b: *Body, inst: *hir.Function) ?*hir.Expr {
     if (!inst.inline_always or inst.decl.body == null) return null;
     const fb = inst.decl.body.!;
+    b.x.c.w.borrow(inst.decl);
     if (fb.data != .block or fb.data.block.stmts.len > 4) return null;
     if (!ensure_body(b.x.c.w, inst)) return null;
     const body = inst.body ?? return null;
@@ -1472,6 +1473,7 @@ fn index_callee(b: *Body, c: ast.Call, func: *hir.Function) void {
 // pre 是泛型调用里已经查过的实参（按运行时的参数排，没有的是 null）
 pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call, pre: []const ?*hir.Expr) *hir.Expr {
     const f = func.decl;
+    b.x.c.w.borrow(f);
     index_callee(b, c, func); // 贴进来的没有调用的 HIR
     const sig = func.ty.!.data.function;
     const tt = b.tt();

@@ -1,0 +1,351 @@
+//*
+增量检查（用户 2026-12-21 定做；daemon.md 第 1.4 节）：编辑器里改了一个文件、只动了函数体时，在上一次查完的 World 上只重查变了的那几个函数。
+
+    if (update.edit(w, unit, text, fresh)) …   // fresh 是新文字解析出来的；false：这次改动要整个重查（World 没动过）
+
+- 函数体以外的文字一个字不差才走这里（fresh 和原来的声明一一对上）：签名、类型、import、全局变量都没变，别的函数查出来的结果照样算数；
+- 语法树长得一样的地方节点留在原来的地址、内容换成新的（泛型的实例按声明的地址认，HIR、符号都指着它们）：所以这个文件的树不能是几份分析共用的那份
+  （没存盘的文件由 load 单独解析）；
+- 位置（索引、诊断、符号、类型）按改动前后的长度差平移，变了的函数体里的去掉、重查时重新登记；
+- 函数的体被别处借走过的退回整个重查：编译期跑过（结果可能进了类型）、调的地方读过它的体（贴进去、内联、翻成 SQL：World.borrowed）、类型函数、@target 的多版本。
+
+留着上一次的、等整个重查时才更新的（语言服务停手以后在后台查一遍兜底）：别的函数里跟着这个函数的错误种类走的（S021、S117）、只有旧的体才用到的泛型实例里报的错。
+*//
+
+import std.core.mem;
+import std.core.collections.{RawList, Set};
+import basalt.syntax.ast;
+import .hir;
+import .lints;
+import .errsets;
+import .reach;
+import .module;
+import .body;
+
+// 一个函数体：声明（原来的和新的，都是同一种）和体的范围
+const Slot = struct {
+    old: Owner,
+    new: Owner,
+    was: ast.Span,
+    now: ast.Span,
+    changed: bool = false,
+
+    const Owner = union(enum) { func: *ast.FnDecl, block: *ast.TestDecl };
+};
+
+// 改的这一次：原来的位置 → 新的位置
+const Moves = struct {
+    unit: u32,
+    slots: []const Slot, // 按位置排
+
+    // 体外的、没变的体里的平移；变了的体里的给 null
+    fn at(self: *const Moves, off: u32) ?u32 {
+        var lo: usize = 0; // 最后一个开头在 off 以前的体（二分）
+        var hi = self.slots.len;
+        while (lo < hi) {
+            const mid = (lo + hi) / 2;
+            if (self.slots[mid].was.begin < off) lo = mid + 1 else hi = mid;
+        }
+        if (lo == 0) return off;
+        const s = &self.slots[lo - 1];
+        if (off >= s.was.end) return off - s.was.end + s.now.end;
+        return if (s.changed) null else off - s.was.begin + s.now.begin;
+    }
+
+    fn span(self: *const Moves, s: ast.Span) ?ast.Span {
+        if (s.end == 0) return s; // 没有位置的
+        return .{ .begin = self.at(s.begin) ?? return null, .end = self.at(s.end) ?? return null };
+    }
+
+    // 别的模块里的不动；在变了的体里的给 null
+    fn whole(self: *const Moves, s: Span) ?Span {
+        if (s.unit != self.unit) return s;
+        const m = self.span(.{ .begin = s.begin, .end = s.end }) ?? return null;
+        return .{ .unit = s.unit, .begin = m.begin, .end = m.end };
+    }
+
+    fn move(self: *const Moves, s: *ast.Span) void {
+        s.* = self.span(s.*) ?? return;
+    }
+
+    fn move_whole(self: *const Moves, s: *Span) void {
+        s.* = self.whole(s.*) ?? return;
+    }
+};
+
+// ---------------------------------------------------------------- 能不能只查变了的
+
+fn body_of(o: Slot.Owner) ?*ast.Node {
+    return switch (o) {
+        .func => |f| f.body,
+        .block => |t| if (t.table) |tb| tb.data.for_loop.body else t.body, // 表测试的体是表的 for 的体
+    };
+}
+
+// 两份声明里的函数体一一对上（类型里的方法也进去）；对不上给 false。别的声明不看：里面的字都算体外的，变了下面比得出来
+fn pair_up(a: mem.Allocator, old: []*ast.Node, new: []*ast.Node, out: *RawList(Slot)) bool {
+    if (old.len != new.len) return false;
+    for o, i in old, [0..) {
+        const n = new[i];
+        switch (o.data) {
+            .fn_decl => |f| {
+                if (n.data != .fn_decl) return false;
+                const g = n.data.fn_decl;
+                // 类型函数：体是造类型的（在编译期跑），变了要整个重查；它造的类型的方法和别的方法一样，钻进去找
+                if (module.is_type_kw(f.ret) and f.body != null and g.body != null) {
+                    if (!pair_made(a, f.body.!, g.body.!, out)) return false;
+                } else if (!pair_one(a, .{ .func = f }, .{ .func = g }, out)) return false;
+            },
+            .test_decl => |t| {
+                if (n.data != .test_decl) return false;
+                if (!pair_one(a, .{ .block = t }, .{ .block = n.data.test_decl }, out)) return false;
+            },
+            .var_decl => |v| {
+                if (n.data != .var_decl) return false;
+                const ov = v.value ?? continue;
+                const nv = n.data.var_decl.value ?? return false;
+                if (ov.data != .container_type) continue;
+                if (nv.data != .container_type or !pair_up(a, ov.data.container_type.decls, nv.data.container_type.decls, out)) return false;
+            },
+            else => {},
+        }
+    }
+    return true;
+}
+
+// 类型函数的体里写着的 struct { … } 这些：里面的方法一一对上
+fn pair_made(a: mem.Allocator, old: *ast.Node, new: *ast.Node, out: *RawList(Slot)) bool {
+    if (old.data is .container_type c) {
+        return new.data == .container_type and pair_up(a, c.decls, new.data.container_type.decls, out);
+    }
+    var xs: RawList(*ast.Node) = .{};
+    defer xs.deinit(a);
+    var ys: RawList(*ast.Node) = .{};
+    defer ys.deinit(a);
+    ast.children(a, old, &xs);
+    ast.children(a, new, &ys);
+    if (xs.items.len != ys.items.len) return false;
+    for x, i in xs.items, [0..) {
+        if (!pair_made(a, x, ys.items[i], out)) return false;
+    }
+    return true;
+}
+
+fn pair_one(a: mem.Allocator, old: Slot.Owner, new: Slot.Owner, out: *RawList(Slot)) bool {
+    const ob = body_of(old);
+    const nb = body_of(new);
+    if (ob == null and nb == null) return true; // extern fn
+    if (ob == null or nb == null) return false;
+    out.push(a, .{ .old, .new, .was = ob.span, .now = nb.span });
+    return true;
+}
+
+// 体以外的文字一个字不差
+fn same_outside(was: []const u8, now: []const u8, slots: []const Slot) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    for s in slots {
+        if (s.was.begin < i or s.now.begin < j) return false; // 没按位置排：语法错得对不上了（节点的先后都是写的先后）
+        if (was[i..s.was.begin] != now[j..s.now.begin]) return false;
+        i = s.was.end;
+        j = s.now.end;
+    }
+    return was[i..] == now[j..];
+}
+
+// 变了的体对应的函数（泛型的每个实例、测试块）；有哪个的体被别处借走过、不能单独重查时给 null
+fn touched(w: *World, slots: []const Slot) ?RawList(*hir.Function) {
+    var decls: Set(u64) = .{};
+    defer decls.deinit(w.a);
+    for s in slots {
+        if (!s.changed) continue;
+        const key: u64 = switch (s.old) { .func => |f| #int_from_ptr(f), .block => |t| #int_from_ptr(t) };
+        if (w.borrowed.contains(key)) return null;
+        _ = decls.put(w.a, key);
+    }
+    var out: RawList(*hir.Function) = .{};
+    for f in w.functions.items {
+        const key: u64 = if (f.test_decl) |t| #int_from_ptr(t) else #int_from_ptr(f.decl);
+        if (!decls.contains(key) or f.body == null) continue; // 体没查过的：用到时查的就是新的
+        const type_fn = if (f.ty) |t| t.data.function.ret.data == .meta else true;
+        if (f.ct_called or f.comptime_only or type_fn or f.version_of != null or f.version_checks.len != 0 or f.checking) {
+            out.deinit(w.a);
+            return null;
+        }
+        out.push(w.a, f);
+    }
+    return out;
+}
+
+// 报在体外、附注指进变了的体里的错（那里造出来的泛型实例里报的）：改了以后还在不在只有整个重查才知道
+fn blamed_elsewhere(w: *World, m: *const Moves) bool {
+    for d in w.diags.items {
+        if (m.whole(d.span) == null) continue;
+        for n in d.notes.items {
+            if (m.whole(n.span) == null) return true;
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- 换上新的
+
+// 诊断：变了的函数里的去掉（重查时再报），别的平移
+fn move_diags(w: *World, m: *const Moves) void {
+    var kept: RawList(Diag) = .{};
+    for d in w.diags.items {
+        var x = d;
+        x.span = m.whole(d.span) ?? continue;
+        if (in_changed_head(m, d)) continue;
+        for *n in x.notes.items { m.move_whole(&n.span); }
+        var lost = false;
+        for *f in x.fixes.items {
+            const edits = mem.dupe(w.a, Edit, f.edits);
+            for *e in edits { e.span = m.whole(e.span) ?? { lost = true; continue; }; }
+            f.edits = edits;
+        }
+        if (lost) x.fixes = .{};
+        kept.push(w.a, x);
+    }
+    w.diags = kept;
+}
+
+// 变了的函数的参数上报的“没用到”（S103）、“没放”（S106）也是查体时报的
+fn in_changed_head(m: *const Moves, d: Diag) bool {
+    if (d.span.unit != m.unit or (d.code != "S103" and d.code != "S106")) return false;
+    for s in m.slots {
+        if (!s.changed) continue;
+        const head = switch (s.old) { .func => |f| f.name_span.begin, .block => |t| t.name_span.begin };
+        if (d.span.begin >= head and d.span.end <= s.was.begin) return true;
+    }
+    return false;
+}
+
+fn move_symbols(m: *const Moves, list: *RawList(Symbol)) void {
+    for *s in list.items {
+        if (s.span.unit == m.unit) m.move_whole(&s.span);
+    }
+}
+
+// 这个模块里声明的类型：自己的、字段 / 成员 / 变体的、里层声明的位置
+fn move_types(w: *World, m: *const Moves) void {
+    for t in w.types.named_types.items {
+        if (t.data == .interface_) continue;
+        const nd = t.named() ?? continue;
+        if (nd.site.unit == m.unit) m.move_whole(&nd.site);
+        if (nd.unit != m.unit or nd.decl == null) continue;
+        m.move(&nd.span);
+        m.move(&nd.name_span);
+        move_symbols(m, &nd.members);
+        switch (t.data) {
+            .struct_ => |s| for *f in s.fields.items { m.move(&f.span); },
+            .enum_ => |e| for *x in e.members.items { m.move(&x.span); },
+            .union_ => |u| for *v in u.variants.items { m.move(&v.span); },
+            else => {},
+        }
+    }
+}
+
+// text：新的文字，fresh：它解析出来的（和 text 都从活得和 w 一样长的分配器来）。false 是这次改动要整个重查，w 没有动过；
+// true 时 w、它的索引已经是新的样子——查到一半被取消（w.cancelled()）的不能再用
+pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bool {
+    const c = &w.mods[unit];
+    const u = c.src();
+    if (u.lazy or u.is_c or w.cancelled()) return false;
+    var slots: RawList(Slot) = .{};
+    defer slots.deinit(w.a);
+    if (!pair_up(w.a, u.module.decls, fresh.decls, &slots)) return false;
+    if (!same_outside(u.text, text, slots.items)) return false;
+    var any = false;
+    for *s in slots.items {
+        s.changed = u.text[s.was.begin..s.was.end] != text[s.now.begin..s.now.end];
+        any = any or s.changed;
+    }
+    if (!any) return true;
+    var funcs = touched(w, slots.items) ?? return false;
+    defer funcs.deinit(w.a);
+    const m = Moves{ .unit, .slots = slots.items };
+    if (blamed_elsewhere(w, &m)) return false;
+
+    // 从这里起动 w
+    w.edits += 1;
+    move_diags(w, &m);
+    if (w.opts.index) |ix| ix.edited(unit, |s| => m.whole(s));
+    move_symbols(&m, &c.symbols);
+    move_types(w, &m);
+    for g in w.globals.items {
+        if (g.unit == unit) m.move(&g.span);
+    }
+    for f in w.functions.items {
+        if (f.site.unit == unit) m.move_whole(&f.site);
+        if (f.unit != unit) continue;
+        for p in f.params { m.move_whole(&p.span); }
+    }
+    var ei = w.error_decls.iter();
+    while (ei.next()) |e| m.move_whole(&e.value);
+    for *s in c.test_spans.items { m.move(s); }
+    for n, i in u.module.decls, [0..) { ast.overwrite(n, fresh.decls[i]); } // 声明一一对上了（pair_up）
+    u.text = text;
+    u.module.needs = fresh.needs;
+    u.module.keywords = fresh.keywords;
+    u.module.attr_args = fresh.attr_args;
+    _ = w.doc_lines.remove(unit);
+    w.allows[unit].clear();
+    module.collect_allows(c);
+    recheck(w, c, funcs.items);
+    return true;
+}
+
+fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
+    var before = mem.replace(&w.diags, .{});
+    w.last = null;
+    w.errors = 0;
+    w.escapes_reported = false;
+    var switches: usize = 0; // 对任意错误的 switch：变了的函数的去掉，重查时重新登记，只核对新的
+    for s in w.error_switches.items {
+        if (funcs.contains(s.func)) continue;
+        w.error_switches.items[switches] = s;
+        switches += 1;
+    }
+    w.error_switches.items = w.error_switches.items[0..switches];
+    for f in funcs {
+        f.body = null;
+        f.has_errors = false;
+        f.pruned = false;
+        _ = w.reached.remove(f);
+        for p in f.params {
+            p.* = .{ .name = p.name, .ty = p.ty, .span = p.span, .is_param = true, .param_index = p.param_index, .align = p.align };
+        }
+        if (f.test_decl) |t| f.decl.body = t.body;
+        const mark = w.mark();
+        body.check_one(c, f);
+        if (f.guessed) { // LSP 的占位实例（和它带出来的）：只要索引，报的错丢掉
+            drain(w);
+            w.rewind(mark);
+        }
+        if (w.cancelled()) return;
+    }
+    drain(w);
+    run_type_blocks(w);
+    if (w.cancelled()) return;
+    reach.report_escapes(w);
+    errsets.check_error_switches_from(w, switches);
+    if (w.opts.index) |ix| ix.settle_tentative();
+    w.adjust_warnings();
+    // 旧的和新的合起来；没用到的 import 按新的语法树重新算
+    var kept: usize = 0;
+    for d in before.items {
+        if (d.code == "S102" and d.span.unit == c.unit) continue;
+        before.items[kept] = d;
+        kept += 1;
+    }
+    before.items = before.items[0..kept];
+    before.append_slice(w.a, w.diags.items);
+    w.diags = before;
+    if (!c.external()) lints.warn_imports(c);
+    w.last = null;
+    w.errors = 0;
+    for d in w.diags.items {
+        if (d.severity == .error_) w.errors += 1;
+    }
+}

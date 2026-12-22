@@ -64,7 +64,7 @@ pub fn collect_names(c: *Checker) void {
 
 // @allow(.种类)：按写法记下它管的范围——函数、常量 / 变量（顺带类型）、import、test、字段 / 变体 / 成员、循环，
 // 连同上面的属性和文档注释。实参不对的在查属性时报（allow_attr）
-fn collect_allows(c: *Checker) void {
+pub fn collect_allows(c: *Checker) void {
     var lines: ?LineIndex = null;
     var nodes: RawList(*ast.Node) = .{};
     for d in c.src().module.decls { ast.walk(c.al(), d, &nodes); }
