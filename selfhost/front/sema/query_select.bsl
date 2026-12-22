@@ -172,12 +172,25 @@ pub fn entity_of(cx: *Cx, v: *ast.Node) ?*Type {
             while (root.data == .field) root = root.data.field.base;
             if (root.data != .ident or src_of(cx, root.data.ident) == null) return null;
             const bt = cx.chain_type(f.base) ?? return null;
-            const r = cx.relation_of(bt, f.name) ?? return null;
+            const r = cx.relation_of(bt, f.name) ?? return whole_field(bt, f.name);
             const t = r.target ?? return null;
             return if (t.data == .struct_) t else null;
         },
         else => return null,
     }
+}
+
+// 源是另一条查询时，它的结果行里选出来的整个实体（.bank = b 以后的 x.bank）：字段的类型带着叫 Table 的属性。JSON 列里的结构体没有
+fn whole_field(row: *Type, name: []const u8) ?*Type {
+    if (row.data != .struct_) return null;
+    const i = row.data.struct_.field_index(name) ?? return null;
+    const ft = row.data.struct_.fields.items[i].ty;
+    const t = if (ft.data == .optional) ft.data.optional else ft;
+    if (t.data != .struct_) return null;
+    for u in t.named().!.udas {
+        if (u.ty.data == .struct_ and u.ty.data.struct_.named.display == "Table") return t;
+    }
+    return null;
 }
 
 // 查询里能用的数学内建 → ORM 的函数名（Func 的成员）；#trunc(T, x) 两个参数的是整数截断，不认
@@ -220,9 +233,14 @@ pub fn group_join_of(n: *ast.Node) ?*ast.Node {
 pub fn is_rel_agg(c: ast.Call) bool {
     if (c.callee.data != .field or c.args.len == 0 or c.args[0].data != .lambda) return false;
     const nm = c.callee.data.field.name;
-    if (nm == "join_text") return c.args.len == 2 and c.args[1].data == .string_lit; // u.posts.join_text(|p| => p.title, "、")
+    if (is_join_text(nm)) return c.args.len == 2 and c.args[1].data == .string_lit; // u.posts.join_text(|p| => p.title, "、")
     if (c.args.len != 1) return false;
     return one_value_agg(nm);
+}
+
+// 拼成一段文字的两种：全部的、去重的；第二个参数是分隔符
+pub fn is_join_text(name: []const u8) bool {
+    return name == "join_text" or name == "join_text_distinct";
 }
 
 // 收一个 lambda、给一个值的聚合：分组的、关系上的都认这几个

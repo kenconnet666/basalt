@@ -1187,7 +1187,7 @@ pub const Cx = struct {
         if (m == "count" and c.args.len == 0)
             return self.push_node("agg", &.{self.item("func", self.enum_of("count"))});
         // g.join_text(|x| => x.title, "|")：拼成一段文字（GROUP_CONCAT / string_agg），分隔符是字符串字面量
-        const joins = m == "join_text"
+        const joins = is_join_text(m)
             and c.args.len == 2
             and c.args[0].data == .lambda
             and c.args[1].data == .string_lit;
@@ -1327,7 +1327,7 @@ pub const Cx = struct {
                 if (rel_agg) { // b：值的节点号 + 1；join_text 的分隔符在 s2
                     items.append_slice(self.al(), &.{
                         self.item("func", self.enum_of(f.name)),
-                        self.item("s2", self.str(if (f.name == "join_text") c.args[1].data.string_lit else ""))
+                        self.item("s2", self.str(if (is_join_text(f.name)) c.args[1].data.string_lit else ""))
                     });
                     return self.push_node("rel_agg", items.items);
                 }
