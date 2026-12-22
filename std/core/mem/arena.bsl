@@ -1,5 +1,5 @@
 //*
-Arena（docs/std.md 第 5 节）：从后备分配器一大块一大块地要（每块至少是上一块的两倍），按顺序切给调用方。
+Arena（docs/std.md 第 5 节）：从后备分配器一大块一大块地要（每块至少是上一块的两倍，到 max_chunk 为止），按顺序切给调用方。
 单个的 free / resize 只对最后一块起作用（别的什么也不做）；reset 全部收回、留着最大的那块下次用；deinit 都还给后备分配器。只给一个线程用。
 
     var arena = mem.Arena.init(mem.c_allocator());
@@ -16,6 +16,9 @@ const Chunk = struct {
 };
 
 const first_chunk: usize = 4096;
+// 再大就不翻倍了：最后一块平均空着一半，翻倍的话几百 MB 的 arena 要多占几百 MB（申请了就算进程的，哪怕一个字节没写；
+// 2026-12-21 编译器的语言服务量的：用了 383 MB、占着 734 MB）。4 MB 一块时块的开销看不见
+const max_chunk: usize = 4 << 20;
 
 pub const Arena = struct {
     backing: Allocator,
@@ -81,7 +84,7 @@ pub const Arena = struct {
     fn alloc_chunk(self: *Arena, size: usize, align: usize) ?[*]u8 {
         var want = #size_of(Chunk) + size + align;
         if (self.chunks) |chunk| {
-            if (want < chunk.size * 2) want = chunk.size * 2;
+            want = #max(want, #min(chunk.size * 2, max_chunk));
         } else if (want < first_chunk) {
             want = first_chunk;
         }

@@ -23,7 +23,7 @@ import std.core.time;
 import std.core.mem;
 import std.heap;
 import std.core.json;
-import std.core.collections.{List, HashMap, RawList};
+import std.core.collections.{List, HashMap, RawList, Set};
 import std.core.fmt;
 import std.jsonrpc;
 import std.lsp;
@@ -109,6 +109,8 @@ pub const Server = struct {
     // initializationOptions.keepAnalyses 改（0 是不留）；一份整个 std 的分析几百 MB 到 1 GB
     kept: RawList(*analysis.Analysis) = .{},
     keep_max: usize = 1,
+    idle_ms: u64 = 5 * 60_000, // 这么久没人查的分析放掉（一份几百 MB，编辑器常常开着几个窗口），再有请求时重查；0 是不放
+    idle: Set([]const u8) = .{}, // 因为闲着放掉的、还开着的文件（键从 self.a 分配；拿着 table_lock）
     // 打开文件时同时查几份（initializationOptions.parallelAnalyses）：1 是在读的循环里当场查（默认）
     parallel_max: u32 = 1,
     opening: RawList([]u8) = .{}, // 在别的线程查着的打开的文档（URI；queue_lock 管）
@@ -123,6 +125,7 @@ pub const Server = struct {
         an: *analysis.Analysis,
         version: i32 = 0, // 查的是文档的哪一版（编辑器给的版本号；磁盘上的、没打开的是 0）
         refs: u32 = 1, // 表里算一个、正在查的请求各算一个：减到 0 才放
+        used: u64 = 0, // 上次有请求查它（或装上）的时刻（单调时钟，纳秒）
     };
 
     pub fn init(fs: io.Io, a: mem.Allocator) Server {
@@ -148,6 +151,9 @@ pub const Server = struct {
         var it = self.analyses.iter();
         while (it.next()) |e| self.free_entry(e.value);
         self.analyses.deinit(self.a);
+        var idle = self.idle.iter();
+        while (idle.next()) |k| mem.free(self.a, k);
+        self.idle.deinit(self.a);
         self.session.deinit();
     }
 
@@ -232,7 +238,9 @@ pub const Server = struct {
         } else if (m == "workspace/didChangeWatchedFiles") { // 磁盘上的变了：开着的都重查（编辑器里改的照旧用没存盘的那份）
             self.invalidate();
             const uris = srv.docs.uris(msg.a);
-            for u in uris { self.changed(srv, msg.a, u); }
+            for u in uris {
+                if (!self.is_idle(lsp.uri_to_path(msg.a, u))) self.changed(srv, msg.a, u); // 闲着放掉的不拉起来：有人看它时再查
+            }
         } else if (m == "textDocument/didClose") {
             const id = msg.params(UriOnly) catch return;
             self.cancel_running(id.text_document.uri);
@@ -262,6 +270,7 @@ pub const Server = struct {
                 req.reply(list) catch {};
                 return;
             }
+            self.revive(srv, a, p.text_document.uri, path);
             const e = self.current(path); // 在现成的分析上只重查光标所在的函数；没有、过时了的整个查一遍
             if (e) |x| x.an.lock.write_raw();
             var g = self.session_lock.lock(self.fs);
@@ -311,6 +320,7 @@ pub const Server = struct {
         const id = req.params_or_fail(UriOnly) ?? return;
         const path = lsp.uri_to_path(a, id.text_document.uri);
         self.wait_fresh(srv, a, id.text_document.uri, path);
+        self.revive(srv, a, id.text_document.uri, path);
         const e = self.reading(self.acquire(path) ?? self.acquire_including(a, path));
         if (e == null) {
             req.reply(json.Raw{ .text = "null" }) catch {};
@@ -445,7 +455,7 @@ pub const Server = struct {
     // 后台的线程：先把改了的查完（等安静了一起查），再一个一个收备注（中间来了改动先查改动）
     fn work(self: *Server) void {
         while (true) {
-            self.wake.wait();
+            if (self.idle_ms == 0) self.wake.wait() else if (!self.wake.wait_timeout(.from_ms(self.idle_ms / 4 + 1))) self.drop_idle();
             while (true) {
                 if (#atomic_load(&self.stopping, .acquire)) return;
                 if (self.wait_quiet()) |todo| {
@@ -655,28 +665,7 @@ pub const Server = struct {
         self.session.set_file(path, doc.text.bytes); // 一样的文字不加代数
         const gen = self.session.generation;
         sg.deinit();
-        var found: ?*analysis.Analysis = null;
-        var tg = self.table_lock.lock(self.fs);
-        var it = self.analyses.iter();
-        while (it.next()) |e| {
-            const an = e.value.an;
-            if (an.generation == gen and an.covers(a, path)) {
-                an.retain();
-                found = an;
-                break;
-            }
-        }
-        if (found == null) {
-            for an in self.kept.items {
-                if (an.generation == gen and an.covers(a, path)) {
-                    an.retain();
-                    found = an;
-                    break;
-                }
-            }
-        }
-        tg.deinit();
-        const an = found ?? return false;
+        const an = self.shared_for(a, path, gen) ?? return false;
         const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch {
             an.release();
             return false;
@@ -684,6 +673,77 @@ pub const Server = struct {
         self.install(path, an, doc.version);
         self.diags.analyzed(srv, a, diags) catch {};
         return true;
+    }
+
+    // 同一代里已经装着 path 的分析（开着的别的文件的、留着的）：借一份；没有给 null
+    fn shared_for(self: *Server, a: mem.Allocator, path: []const u8, gen: u64) ?*analysis.Analysis {
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        var it = self.analyses.iter();
+        while (it.next()) |e| {
+            if (e.value.an.generation != gen or e.value.an.cancelled or !e.value.an.covers(a, path)) continue;
+            e.value.an.retain();
+            return e.value.an;
+        }
+        for an in self.kept.items {
+            if (an.generation != gen or !an.covers(a, path)) continue;
+            an.retain();
+            return an;
+        }
+        return null;
+    }
+
+    // 新查出来的一份也给同一个包里开着的别的文件用，换掉它们各自的旧的：不然每个文件留一份整个包的分析（几百 MB 一份）
+    fn share(self: *Server, a: mem.Allocator, path: []const u8, an: *analysis.Analysis) void {
+        const Other = struct { path: []const u8, version: i32 };
+        var others = List(Other).init(a);
+        defer others.deinit();
+        var g = self.table_lock.lock(self.fs);
+        var it = self.analyses.iter();
+        while (it.next()) |e| {
+            if (e.value.an == an or e.key == path or !an.covers(a, e.key)) continue;
+            an.retain();
+            others.push(.{ .path = mem.dupe(a, u8, e.key), .version = e.value.version });
+        }
+        g.deinit();
+        for x in others.items { self.install(x.path, an, x.version); }
+    }
+
+    // 放掉闲着的分析；留着的那份（关掉的文件的）没人开着用了也放
+    fn drop_idle(self: *Server) void {
+        const now = time.Instant.now().ns;
+        var g = self.table_lock.lock(self.fs);
+        var gone: RawList(*Entry) = .{};
+        defer gone.deinit(self.a);
+        var it = self.analyses.iter();
+        while (it.next()) |e| {
+            if (now -| #atomic_load(&e.value.used, .relaxed) >= self.idle_ms * 1_000_000) gone.push(self.a, e.value);
+        }
+        for e in gone.items {
+            _ = self.idle.put(self.a, mem.dupe(self.a, u8, e.path));
+            _ = self.analyses.remove(e.path);
+            if (#atomic_rmw(&e.refs, .sub, 1, .acq_rel) == 1) self.free_entry(e);
+        }
+        if (gone.items.len != 0 and self.analyses.len() == 0) {
+            for an in self.kept.items { an.release(); }
+            self.kept.clear();
+        }
+        g.deinit();
+    }
+
+    fn is_idle(self: *Server, path: []const u8) bool {
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        return self.idle.contains(path);
+    }
+
+    // path 是闲着放掉的：当场重查（一个包一两秒；同一个包别的文件跟着共用）
+    fn revive(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8) void {
+        var g = self.table_lock.lock(self.fs);
+        const key = self.idle.take(path);
+        g.deinit();
+        if (key) |k| mem.free(self.a, k) else return;
+        self.reanalyze(srv, a, uri, false) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
     }
 
     // path 的分析，别的文件从它查完以后都没变过才给（在它上面增量改才对）；引用加一（用完 release_only），没拿锁
@@ -733,6 +793,17 @@ pub const Server = struct {
         if (!whole and self.edit_in_place(srv, a, uri, path, doc.text.bytes, doc.version)) return;
         var g = self.session_lock.lock(self.fs);
         self.session.set_file(path, doc.text.bytes);
+        const gen = self.session.generation;
+        g.deinit();
+        if (!whole) if (self.shared_for(a, path, gen)) |an| { // 同一个包的别的文件刚查过（磁盘上变了，开着的一个个重查）：那份里有它
+            const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch |err| {
+                an.release();
+                return err;
+            };
+            self.install(path, an, doc.version);
+            return self.diags.analyzed(srv, a, diags);
+        };
+        g = self.session_lock.lock(self.fs);
         var job = self.session.begin(path); // 查的时候不占着会话：别的文档的分析、补全照样做
         g.deinit();
         defer job.deinit();
@@ -749,7 +820,13 @@ pub const Server = struct {
             an.release();
             return err;
         };
+        g = self.session_lock.lock(self.fs);
+        const newest = self.session.generation == an.generation;
+        g.deinit();
+        an.retain(); // install 可能不要它（有更新的一版先装上了）
+        defer an.release();
         self.install(path, an, doc.version);
+        if (newest) self.share(a, path, an);
         try self.diags.analyzed(srv, a, diags);
     }
 
@@ -782,7 +859,7 @@ pub const Server = struct {
         }
         g.deinit();
         const e = mem.create(self.a, Entry);
-        e.* = .{ .path = mem.dupe(self.a, u8, path), .an, .version };
+        e.* = .{ .path = mem.dupe(self.a, u8, path), .an, .version, .used = time.Instant.now().ns };
         self.replace(path, e);
     }
 
@@ -863,6 +940,7 @@ pub const Server = struct {
         var g = self.table_lock.lock(self.fs);
         defer g.deinit();
         const e = self.analyses.get(path) ?? return null;
+        #atomic_store(&e.used, time.Instant.now().ns, .relaxed);
         return self.hold(e);
     }
 
@@ -905,6 +983,7 @@ pub const Server = struct {
     // 表里 path 的分析换成 e（null 是拿掉）；换下来的那份还有请求在查的由最后一个查完的放
     fn replace(self: *Server, path: []const u8, e: ?*Entry) void {
         var g = self.table_lock.lock(self.fs);
+        if (self.idle.take(path)) |k| mem.free(self.a, k);
         const old = self.analyses.remove(path);
         if (e != null) (self.analyses.put(self.a, e.path, e));
         if (old != null) {
@@ -1271,6 +1350,67 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     try #expect(first_has_error);
     try #expect(seen >= 2 and last_for_file.contains("\"diagnostics\":[]"));
     try #expect(server.in_place == 1 and server.unverified.items.len == 0); // 只动了函数体：增量改的，停手以后又整个查过
+}
+
+test "selfhost 的语言服务器：磁盘上变了，同一个包里开着的几个文件只重查一份、共用它" {
+    const a = testing.allocator();
+    var server = Server.init(io.blocking(), a);
+    defer server.deinit();
+    server.remarks = false;
+    server.debounce_ms = 20;
+    server.verify_ms = 40;
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-lsp-test6");
+    defer tmp.deinit();
+    const names = [_][]const u8{ "main.bsl", "one.bsl", "two.bsl" };
+    const texts = [_][]const u8{ "import .one;\nimport .two;\n\npub fn main() void {\n    _ = one.a() + two.b();\n}\n", "pub fn a() i32 {\n    return 1;\n}\n", "pub fn b() i32 {\n    return 2;\n}\n" };
+    try io.write_file(io.blocking(), fmt.alloc_print(al, $"{tmp.path}/package.jsonc"), "{ \"name\": \"app\" }\n");
+    var in1: RawList(u8) = .{};
+    defer in1.deinit(a);
+    var w1 = io.ListWriter{ .list = &in1, .a };
+    try framing.write(w1.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}");
+    try framing.write(w1.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
+    var first: []const u8 = "";
+    for n, i in names, [0..) {
+        const path = fmt.alloc_print(al, $"{tmp.path}/{n}");
+        try io.write_file(io.blocking(), path, texts[i]);
+    }
+    for n, i in names, [0..) {
+        const uri = try lsp.path_to_uri(al, fmt.alloc_print(al, $"{tmp.path}/{n}"));
+        if (i == 0) first = uri;
+        try framing.write(w1.writer(), .content_length, fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{texts[i].replace(al, "\n", "\\n")}\"}}}}}}"));
+    }
+    try framing.write(w1.writer(), .content_length, fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{first}\",\"type\":2}}]}}}}"));
+    var in2: RawList(u8) = .{};
+    defer in2.deinit(a);
+    var w2 = io.ListWriter{ .list = &in2, .a };
+    try framing.write(w2.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}");
+    try framing.write(w2.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+    var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .settle = &server };
+    var out: RawList(u8) = .{};
+    defer out.deinit(a);
+    var ow = io.ListWriter{ .list = &out, .a };
+    var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
+    defer srv.deinit();
+    try #expect((try server.serve(&srv)) == 0);
+    var one: ?*analysis.Analysis = null;
+    try #expect(server.analyses.len() == 3);
+    var it = server.analyses.iter();
+    while (it.next()) |e| {
+        if (one == null) one = e.value.an;
+        try #expect(e.value.an == one.!);
+    }
+    for k in server.kept.items { try #expect(k == one.!); } // 留着的那份也是它
+    // 闲着的都放掉；再问其中一个，重查一份
+    server.idle_ms = 1;
+    thread.sleep(.from_ms(5));
+    server.drop_idle();
+    try #expect(server.analyses.len() == 0 and server.kept.items.len == 0 and server.idle.len() == 3);
+    const path = lsp.uri_to_path(al, first);
+    server.revive(&srv, al, first, path);
+    try #expect(server.analyses.len() == 1 and server.idle.len() == 2 and server.analyses.get(path).!.an.loaded);
 }
 
 test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发" {

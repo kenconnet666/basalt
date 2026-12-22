@@ -108,6 +108,11 @@ pub fn set_tentative(c: *Checker, on: bool) void {
 
 pub const CodeIndex = struct {
     a: mem.Allocator, // 和检查器的 arena 活得一样长：条目里指着它的类型和文字
+    heap: mem.Allocator, // 下面几个列表的：几十万条，扩容时旧的要真的放掉（arena 放不了，会留下一倍的废块）
+    // 函数体里面不登记的模块（World.setup 填）：std、下载的包的体里的用处没人问（打开那里的文件时它的包是根，另有一份分析），
+    // 又占大半（泛型的每个实例都查一遍体）。声明和签名照记：悬停里点开 std 的类型时借这份问那个文件
+    skip: []const bool = &.{},
+    in_body: bool = false, // 正在查函数体（body.check_one 设，resolve 去查别的声明时放下）
     types: RawList(ExprType) = .{},
     refs: RawList(Ref) = .{},
     decls: RawList(Decl) = .{},
@@ -122,21 +127,30 @@ pub const CodeIndex = struct {
     via_alias: HashMap(u64, AliasUse) = .{},
 
     pub fn deinit(self: *CodeIndex) void {
-        self.tentative_refs.deinit(self.a);
-        self.tentative_decls.deinit(self.a);
-        self.types.deinit(self.a);
-        self.refs.deinit(self.a);
-        self.decls.deinit(self.a);
-        self.hints.deinit(self.a);
+        self.tentative_refs.deinit(self.heap);
+        self.tentative_decls.deinit(self.heap);
+        self.types.deinit(self.heap);
+        self.refs.deinit(self.heap);
+        self.decls.deinit(self.heap);
+        self.hints.deinit(self.heap);
+    }
+
+    fn skips(self: *const CodeIndex, unit: u32) bool {
+        return self.in_body and unit as usize < self.skip.len and self.skip[unit as usize];
+    }
+
+    fn declare(self: *CodeIndex, d: Decl) void {
+        if (self.skips(d.name.unit)) return;
+        if (self.tentative) self.tentative_decls.push(self.heap, d) else self.decls.push(self.heap, d);
     }
 
     fn ref(self: *CodeIndex, use: Span, at: Span, detail: Detail, kind: SymbolKind, is_mut: bool, shorthand: bool) void {
         // 零长度的位置是合成出来的代码登记的（没有源码对应）：不登记。登记了的话悬停、跳转、找引用按光标位置查时会命中它
         // （一个 begin == end 的引用正好等于光标所在的位置：点 from 会跳到合成的 Tree.nodes 字段）
-        self.dropped = use.end <= use.begin;
+        self.dropped = use.end <= use.begin or self.skips(use.unit);
         if (self.dropped) return;
         const r = Ref{ .use, .decl = at, .detail, .kind, .is_mut, .shorthand };
-        if (self.tentative) self.tentative_refs.push(self.a, r) else self.refs.push(self.a, r);
+        if (self.tentative) self.tentative_refs.push(self.heap, r) else self.refs.push(self.heap, r);
     }
 
     // 模块 unit 改过（update.bsl）：moved 给原来的位置现在在哪，在变了的函数体里的给 null——那里登记的去掉，别的平移
@@ -192,10 +206,10 @@ pub const CodeIndex = struct {
                 if (open.get_ptr(pos_key(d.name))) |x| x.* = true;
             }
             for r in self.tentative_refs.items {
-                if (!open.get(pos_key(r.use)).!) self.refs.push(self.a, r);
+                if (!open.get(pos_key(r.use)).!) self.refs.push(self.heap, r);
             }
             for d in self.tentative_decls.items {
-                if (!open.get(pos_key(d.name)).!) self.decls.push(self.a, d);
+                if (!open.get(pos_key(d.name)).!) self.decls.push(self.heap, d);
             }
         }
         self.tentative_refs.clear();
@@ -266,7 +280,7 @@ pub fn index_decl(c: *Checker, span: Span, name: []const u8, kind: SymbolKind, i
     const ix = c.w.opts.index ?? return;
     if (name.len == 0 or name == "_") return;
     const at = index_name_in(c, span, name) ?? return;
-    if (ix.tentative) ix.tentative_decls.push(ix.a, .{ .name = at, .kind, .is_mut }) else ix.decls.push(ix.a, .{ .name = at, .kind, .is_mut });
+    ix.declare(.{ .name = at, .kind, .is_mut });
 }
 
 // 一个表达式查完：它的类型；名字（局部变量、全局变量、函数、类型）用到的地方 → 声明
@@ -275,7 +289,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
     if (n.span.end <= n.span.begin) return; // 合成出来的节点（零长度）：不登记（悬停、跳转按光标位置查会命中它）
-    if (e.ty.data != .error_) ix.types.push(ix.a, .{ .span = b.at(n.span), .ty = e.ty });
+    if (e.ty.data != .error_ and !ix.skips(b.at(n.span).unit)) ix.types.push(ix.heap, .{ .span = b.at(n.span), .ty = e.ty });
     if (n.data == .binary and e.data == .call) { // 重载的运算符、符号运算符：运算符本身指到它调的 operator 函数（悬停、跳到定义、着色）
         const f = e.data.call.callee;
         ix.ref(b.at(n.data.binary.op_span), c.at_unit(f.unit, f.decl.name_span), .{ .lead = "fn ", .name = f.display, .ty = f.ty }, .operator, false, false);
@@ -455,7 +469,7 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
 pub fn index_hint(c: *Checker, name: Span, t: *Type) void {
     const ix = c.w.opts.index ?? return;
     if (t.data == .error_) return;
-    ix.hints.push(ix.a, .{ .at = .{ .unit = name.unit, .begin = name.end, .end = name.end }, .ty = t });
+    if (!ix.skips(name.unit)) ix.hints.push(ix.heap, .{ .at = .{ .unit = name.unit, .begin = name.end, .end = name.end }, .ty = t });
 }
 
 // 类型是在哪个模块里声明的（字段、成员的位置在它的模块里）
@@ -561,13 +575,13 @@ pub fn index_interface(x: resolve.Ctx, ie: ast.Interface, display: []const u8) v
         const is_type = d.ty != null and module.is_type_kw(d.ty);
         const kind: SymbolKind = if (is_type) .type else .constant;
         const shown = if (d.ty) |t| c.span_text(.{ .unit = c.unit, .begin = t.span.begin, .end = t.span.end }) else "";
-        ix.decls.push(ix.a, .{ .name = at, .kind });
+        ix.declare(.{ .name = at, .kind });
         ix.ref(at, at, said(fmt.alloc_print(c.al(), $"const {display}.{d.name}: {shown}")), kind, false, false);
     }
     for mn in ie.methods {
         const f = mn.data.fn_decl;
         if (index_name_in(c, c.at(f.name_span), f.name)) |at| {
-            ix.decls.push(ix.a, .{ .name = at, .kind = .method });
+            ix.declare(.{ .name = at, .kind = .method });
             ix.ref(at, at, said(fmt.alloc_print(c.al(), $"fn {display}.{f.name}")), .method, false, false);
         }
         for p in f.params { iface_type_names(x, ie, assoc_at.items, p.ty); }
@@ -615,7 +629,7 @@ fn param_self(c: *Checker, span: Span, p: ast.Param) void {
     if (p.name.len == 0 or p.name == "_") return;
     const at = index_name_in(c, span, p.name) ?? return;
     const kind: SymbolKind = if (type_param(p)) .type_param else .param;
-    ix.decls.push(ix.a, .{ .name = at, .kind });
+    ix.declare(.{ .name = at, .kind });
     const ty = if (p.ty) |t| c.span_text(.{ .unit = span.unit, .begin = t.span.begin, .end = t.span.end }) else "";
     ix.ref(at, at, said(fmt.alloc_print(c.al(), $"{if (p.is_comptime) "comptime " else ""}{p.name}: {ty}")), kind, false, false);
 }
@@ -666,7 +680,7 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
         ix.ref(parts.items[k], if (found) to else .{}, said(fmt.alloc_print(c.al(), $"module {shown}")), .module, false, false);
         name = if (name.last_index_of(".")) |dot| name[0..dot] else "";
     }
-    if (last_is_module and imp.alias.len != 0) ix.decls.push(ix.a, .{ .name = c.at(imp.alias_span), .kind = .module });
+    if (last_is_module and imp.alias.len != 0) ix.declare(.{ .name = c.at(imp.alias_span), .kind = .module });
     parts.deinit();
 }
 

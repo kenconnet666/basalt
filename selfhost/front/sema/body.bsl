@@ -373,8 +373,16 @@ pub fn check_bodies(c: *Checker) void {
     }
 }
 
+// 编辑器的索引要知道登记的是不是函数体里的（code_index.CodeIndex.in_body）；给原来的
+pub fn in_body(w: *World, on: bool) bool {
+    const ix = w.opts.index ?? return false;
+    return mem.replace(&ix.in_body, on);
+}
+
 pub fn check_one(c: *Checker, func: *hir.Function) void {
     if (c.w.guessing) func.guessed = true;
+    const was = in_body(c.w, true);
+    defer _ = in_body(c.w, was);
     if (func.test_decl) |t| check_test(c, func, t) else check_body(c, func);
     reach(c.w, func); // 它用到的（依赖包里还没查的）排进各自的队列
 }

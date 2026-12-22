@@ -192,7 +192,7 @@ pub const Analysis = struct {
         self.* = .{ .gpa, .arena = mem.Arena.init(gpa), .prog = load.Program.init(gpa), .tt = undefined, .w = undefined, .index = undefined, .path = "" };
         const al = self.arena.allocator();
         self.tt = types.TypeTable.init(al);
-        self.index = .{ .a = al };
+        self.index = .{ .a = al, .heap = gpa };
         self.path = mem.dupe(al, u8, path);
         // 包写了 "target" 按它（GPU 的计算核、固件）；打开的是某个平台的变体（evented.linux.bsl）时按它的标签，
         // 是在这个目标上被变体盖住的默认那份（Windows 上的 roots_system.bsl）时换一个用它的目标
@@ -291,6 +291,7 @@ pub const Analysis = struct {
 
     pub fn destroy(self: *Analysis) void {
         const gpa = self.gpa;
+        self.index.deinit();
         self.reader.deinit();
         self.tt.deinit();
         self.prog.deinit();

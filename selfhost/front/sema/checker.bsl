@@ -476,6 +476,11 @@ pub const World = struct {
             self.allows[i] = .{};
             self.mods[i] = .{ .w = self, .unit = i as u32 };
         }
+        if (self.opts.index) |ix| {
+            const skip = mem.alloc(self.a, bool, n);
+            for *s, u in skip, self.prog.units.items { s.* = self.prog.packages.items[u.package].external; }
+            ix.skip = skip;
+        }
     }
 
     // 调的地方要看 f 的体（贴进去、内联、翻成 SQL）：看以前调它
