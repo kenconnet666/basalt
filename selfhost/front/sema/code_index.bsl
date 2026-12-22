@@ -530,7 +530,8 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
         .struct_ => |info| {
             const i = info.field_index(name) ?? return;
             const f = info.fields.items[i];
-            ix.ref(use, where (f.span), .{ .lead = "field ", .name = f.name, .ty = f.ty }, .field, false, shorthand);
+            const decl = if (f.origin.end != 0) f.origin else where (f.span); // 照着别的结构体造的：跳到原来那个字段
+            ix.ref(use, decl, .{ .lead = "field ", .name = f.name, .ty = f.ty }, .field, false, shorthand);
             ix.typed(c, f.ty);
         },
         .enum_ => |info| {

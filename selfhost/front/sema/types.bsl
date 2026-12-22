@@ -34,6 +34,7 @@ pub const StructField = struct {
     default: ?*hir.Expr = null, // 默认值（编译期常量）；要用时经 resolve.default_of 读
     late: u32 = 0, // 默认值还在排队：是 World.late_defaults 的第几个（从 1 起）
     udas: []*hir.Expr = &.{}, // 库定义的属性的值（编译期常量，#attr / #attrs 读）
+    origin: Span = .{}, // #Struct 造的字段：名字抄自哪个写在源码里的字段（LSP 跳到那里；只在有代码索引时记）
 };
 
 pub const EnumMember = struct {

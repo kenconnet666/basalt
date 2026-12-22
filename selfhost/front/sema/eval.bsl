@@ -210,6 +210,7 @@ const Interp = struct {
     limit: u64 = step_limit, // #eval_quota 能提高
     frames: RawList(Frame) = .{},
     globals: HashMap(*hir.Global, *Val) = .{},
+    origins: HashMap([*]Val, Span) = .{}, // LSP：名字的底子 → 它是哪个字段的（拷贝不换底子）
 
     // ------------------------------------------------------------ 出错、步数
 
@@ -555,7 +556,11 @@ const Interp = struct {
                 return self.wide_float(e.ty, e.span);
             },
             .bool_ => |v| return .{ .bool_ = v },
-            .str => |s| return self.str(s),
+            .str => |s| {
+                const v = self.str(s);
+                if (self.w.name_origins.get(e)) |from| self.origins.put(self.a, v.slice.at.!, from);
+                return v;
+            },
             .undef => return if (e.ty.data == .void_ or e.ty.data == .noreturn) .void_ else self.undef_of(e.ty),
             .local, .global, .field, .index, .deref, .payload, .err_value => {
                 const p = self.place(e) ?? return .undef;
@@ -811,7 +816,15 @@ const Interp = struct {
                         else null; // .default
                     const udas = if (f.agg.len > 3) self.attr_list(f.agg[3]) else &.{}; // .attrs：#fields 抄来的、#attr_set 造的
                     positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null and udas.len == 0;
-                    fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def, .udas = udas });
+                    const from = if (f.agg[0].slice.at) |p| self.origins.get(p) ?? Span{} else Span{};
+                    fields.push(wa, .{
+                        .name = nm,
+                        .ty = ft,
+                        .span = at,
+                        .default = def,
+                        .udas = udas,
+                        .origin = from
+                    });
                 }
                 if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
                     var elems = List(*Type).init(self.a);
@@ -1935,7 +1948,9 @@ const Interp = struct {
                 if (types.is_string(t)) {
                     const bytes = mem.alloc(self.w.a, u8, items.len);
                     for c, i in items, [0..) { bytes[i] = if (c == .int) #trunc(u8, c.int) else 0; }
-                    return self.mk(t, s, .{ .str = bytes });
+                    const out = self.mk(t, s, .{ .str = bytes });
+                    if (r.at) |p| if (self.origins.get(p)) |from| self.w.name_origins.put(self.w.a, out, from);
+                    return out;
                 }
                 // 元素做成常量数组，切片指着它（生成时是一个私有的常量全局）
                 const elem = t.data.slice.elem;

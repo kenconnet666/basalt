@@ -401,7 +401,9 @@ def main():
         cmd[0] = str(ROOT / cmd[0])  # 相对仓库根目录的程序（Windows 的 CreateProcess 不按 cwd 找）
     files = []
     for p in a.paths:
-        p = (ROOT / p).resolve()
+        p = (WORKSPACE / p).resolve()  # 量别的项目时相对它的目录
+        if not p.exists():
+            sys.exit(f'no such file or directory: {p}')
         files += sorted(p.rglob('*.bsl')) if p.is_dir() else [p]
     log_path = ROOT / 'basalt-out' / 'lsp_coverage.log'
     log_path.parent.mkdir(exist_ok=True)

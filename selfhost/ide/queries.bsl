@@ -2120,6 +2120,22 @@ test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是�
     try #expect(count == 3);
 }
 
+test "LSP：类型函数照着别的结构体造的字段（#fields → #Struct，再套一层也一样）跳到原来写的那个字段，找引用也算上" {
+    const source = "const Rules = struct {\n    color: u32 = 0,\n    width: u32 = 0,\n};\n\nfn Partial(T: type) type {\n    comptime var out: [#fields(T).len]#StructField = undefined;\n    for f, i in #fields(T), [0..) { out[i] = .{ .name = f.name, .type = ?f.type, .default = null }; }\n    return #Struct(out[0..]);\n}\n\nconst Patch = Partial(Rules);\n\nfn lay(p: Patch, q: Partial(Patch)) bool {\n    return p.width == null and q.color == null;\n}\n\npub fn main() void {\n    _ = lay(.{ .color = 1 }, .{});\n}\n";
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "made_fields", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const at = [_][2][]const u8{
+        .{ "color = 1", "\"line\":1," }, .{ "width == null", "\"line\":2," },
+        .{ "color == null", "\"line\":1," }
+    };
+    for x in at { try #expect(to_json(a, definition(f.an, a, u, f.pos(u, x[0]), .utf16)).index_of(x[1]) != null); }
+    try #expect(references(f.an, a, u, f.pos(u, "color: u32"), true, .utf16).len == 3);
+}
+
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {
     const files = [_][2][]const u8{
         .{

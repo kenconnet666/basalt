@@ -91,10 +91,15 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
         .struct_ => |si| { // 写出来的结构体：字段前面的文档注释（元组、编译器造的没有）
             const declared = !si.structural();
             for fd, i in si.fields.items, [0..) {
-                items.push(field_item(
+                const item = field_item(
                     b, sf, fd.name, fd.ty, default_of(b.x.c.w, si, i), fd.udas,
                     if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s
-                ));
+                );
+                if (declared and b.x.c.w.opts.index != null) {
+                    const from = if (fd.origin.end != 0) fd.origin else b.x.c.at_unit(si.named.unit, fd.span);
+                    if (from.end > from.begin) b.x.c.w.name_origins.put(b.al(), item.data.struct_init[0], from);
+                }
+                items.push(item);
             }
         },
         .union_ => |ut| {

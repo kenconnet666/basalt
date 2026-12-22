@@ -236,9 +236,11 @@ fn move_symbols(m: *const Moves, list: *RawList(Symbol)) void {
 
 // 这个模块里声明的类型：自己的、字段 / 成员 / 变体的、里层声明的位置
 fn move_types(w: *World, m: *const Moves) void {
+    for e in w.name_origins { m.move_whole(w.name_origins.get_ptr(e.key).!); }
     for t in w.types.named_types.items {
         if (t.data == .interface_) continue;
         const nd = t.named() ?? continue;
+        if (t.data == .struct_) for *f in t.data.struct_.fields.items { m.move_whole(&f.origin); }; // 可能抄自别的模块
         if (nd.site.unit == m.unit) m.move_whole(&nd.site);
         if (nd.unit != m.unit or nd.decl == null) continue;
         m.move(&nd.span);

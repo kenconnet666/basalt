@@ -469,6 +469,7 @@ pub const World = struct {
     resolving_types: u32 = 0, // 正在解析几层类型
     late_defaults: RawList(LateDefault) = .{}, // 等最外层的类型解析完再查的字段默认值（resolve.bsl 的 run_late_defaults）
     late_defaults_run: usize = 0, // 前面这么多个查过了
+    name_origins: HashMap(*const hir.Expr, Span) = .{}, // LSP：#fields 给出的名字是哪个字段的（#Struct 造字段时认回来，StructField.origin）
     late_signatures: RawList(*hir.Function) = .{}, // 同样等着的方法签名（用到时当场定）
     settling: bool = false, // 正在算排队的默认值
     type_blocks: RawList(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
