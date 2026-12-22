@@ -22,6 +22,7 @@ import std.io.process;
 import std.thread;
 import std.sys.{Library};
 import .runtime.streams;
+import .safe_point;
 
 const nop: u16 = 0x9066; // 66 90：两字节的空指令（小端读成 0x9066）
 const jmp_back: u16 = 0xeeeb; // EB EE：跳到前面 16 字节
@@ -78,7 +79,7 @@ const Patcher = struct {
                 };
             } else if (line.starts_with("fn ")) {
                 const name = line[3..];
-                const f = (if (lib) |*l| symbol(l, al, name) else null) ?? {
+                const f = (if (lib) |*l| symbol(l, al, exported(al, name)) else null) ?? {
                     err = fmt.alloc_print(al, $"the patch has no function '{name}'");
                     continue;
                 };
@@ -91,30 +92,37 @@ const Patcher = struct {
                 reverts.push(line[7..]);
             } else if (line.starts_with("reload ")) {
                 const name = line[7..];
-                const f = (if (lib) |*l| symbol(l, al, name) else null) ?? symbol(&self.program, al, name);
+                const f = (if (lib) |*l| symbol(l, al, exported(al, name)) else null) ?? symbol(&self.program, al, name);
                 if (f) |p| reload = p as *fn () void;
             }
         }
         const reply = if (err) |e| fmt.alloc_print(al, $"error: {e}\n") else "ok\n";
         io.write_atomic(io.blocking(), al, done, reply) catch {};
         if (err != null) return;
-        for f in fns.items {
-            const count = self.entries.items.len; // 这次加的新入口不用改
-            for e in self.entries.items[0..count] {
-                if (e.name == f.name) _ = jump(e.addr, f.addr);
+        safe_point.hand_over(|| => {
+            for f in fns.items {
+                const count = self.entries.items.len; // 这次加的新入口不用改
+                for e in self.entries.items[0..count] {
+                    if (e.name == f.name) _ = jump(e.addr, f.addr);
+                }
+                self.entries.push(.{ .name = mem.dupe(self.a, u8, f.name), .addr = f.addr, .base = false });
             }
-            self.entries.push(.{ .name = mem.dupe(self.a, u8, f.name), .addr = f.addr, .base = false });
-        }
-        for name in reverts.items {
-            const b = self.base(name) ?? continue;
-            for e in self.entries.items {
-                if (!e.base and e.name == name) _ = jump(e.addr, b);
+            for name in reverts.items {
+                const b = self.base(name) ?? continue;
+                for e in self.entries.items {
+                    if (!e.base and e.name == name) _ = jump(e.addr, b);
+                }
+                unjump(b);
             }
-            unjump(b);
-        }
-        if (reload) |f| f();
+            if (reload) |f| f();
+        });
     }
 };
+
+// 补丁里导出的名字：带逗号的换过（native/hot.cpp 的 export_function）
+fn exported(a: mem.Allocator, name: []const u8) []const u8 {
+    return if (builtin.os == .windows and name.contains(",")) name.replace(a, ",", "`") else name;
+}
 
 fn symbol(lib: *const Library, a: mem.Allocator, name: []const u8) ?[*]u8 {
     const z = c.dupe_z(a, name);

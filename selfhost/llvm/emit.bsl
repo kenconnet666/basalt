@@ -1257,7 +1257,16 @@ pub const Emitter = struct {
         self.api.set_alignment(gv, #max(natural, g.align));
         if (g.is_threadlocal) self.api.set_thread_local(gv, 1);
         self.globals.put(self.a, g, gv);
-        if (defines) self.define_global(g, gv);
+        if (defines) {
+            self.define_global(g, gv);
+        } else if (self.opts.hot and !g.is_mut and !g.is_extern and !g.is_export and !g.is_threadlocal and g.init != null) {
+            // 热重载：别的模块的常量在这里自带一份内容——只声明的话，表改了用它的函数看不出来（指纹没变），补丁里也还指着程序里旧的那份
+            const init = self.laid_out(g.init.!, t);
+            const own = if (self.api.type_of(init) != self.api.global_get_value_type(gv)) self.retype_global(g, gv, self.api.type_of(init)) else gv;
+            self.api.set_initializer(own, init);
+            self.api.set_linkage(own, .internal);
+            return own;
+        }
         return gv;
     }
 

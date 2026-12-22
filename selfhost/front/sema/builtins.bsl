@@ -186,6 +186,7 @@ pub const builtins = [_]Builtin{
     // 闭包
     .{ .name = "fn_box", .run = fn_box },
     .{ .name = "fn_free", .run = fn_free },
+    .{ .name = "hot_moves", .run = on_hot_moves, .args = 1 },
     // 向量和矩阵
     .{ .name = "splat", .run = on_splat, .args = 2 },
     .{ .name = "load", .run = on_vec_load },
@@ -514,6 +515,15 @@ fn on_const_cast(site: *const Site) *hir.Expr {
 }
 
 // 值原样给回，但优化器不知道它是什么
+// #hot_moves(T)：T 的布局变了程序自己搬（界面组件的状态、属性）：basalt run --hot 改了它的字段照样装补丁；不留下代码
+fn on_hot_moves(site: *const Site) *hir.Expr {
+    const b = site.b;
+    const t = resolve_type(b.ctx(), site.args[0]);
+    if (is_err(t)) return error_expr(b, site.n.span);
+    if (t.named()) |nd| b.x.c.w.hot_moves.put(b.x.c.w.a, nd.name, true);
+    return mk(b, b.tt().void_t, site.n.span, .undef);
+}
+
 fn on_black_box(site: *const Site) *hir.Expr {
     const b = site.b;
     const args = site.args;

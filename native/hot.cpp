@@ -5,6 +5,7 @@
 //    （“名字.tls_addr”，起的那版和补丁里都生成，exe 导出全部符号），补丁里读写它的地方改成调 exe 里的那个。
 #include "native.h"
 
+#include <algorithm>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DebugInfoMetadata.h>
@@ -126,6 +127,19 @@ void add_tls_accessors(llvm::Module &m) {
 #endif
 }
 
+// 导出指令按逗号分参数（lld 的 /export，加引号也照切）：名字里有逗号的函数（泛型用元组实例化的）另给一个换掉逗号的别名来导出；
+// std/diag/hot.bsl 的 exported 按同样的规则找
+void export_function(llvm::Function &f) {
+    std::string name = f.getName().str();
+    if (name.find(',') == std::string::npos) {
+        f.setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
+        return;
+    }
+    std::replace(name.begin(), name.end(), ',', '`');
+    llvm::GlobalAlias::create(f.getValueType(), f.getAddressSpace(), llvm::GlobalValue::ExternalLinkage, name, &f, f.getParent())
+        ->setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
+}
+
 void make_patch(llvm::Module &m, const std::set<std::string> &keep) {
 #ifdef _WIN32
     const bool windows = true;
@@ -138,7 +152,7 @@ void make_patch(llvm::Module &m, const std::set<std::string> &keep) {
             continue;
         }
         if (keep.count(f.getName().str())) {
-            if (windows) f.setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
+            if (windows) export_function(f);
             continue;
         }
         if (f.hasLocalLinkage()) continue;

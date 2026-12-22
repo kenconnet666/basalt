@@ -792,6 +792,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#lanes(T)` | 正在查的函数的目标上一个向量寄存器装几个 `T`（编译期常量，第十五批）：默认的 x86-64-v3（AVX2）是 256 位，特性里有 `avx512f` 的是 512 位——`#lanes(f32)` 是 8 或 16；`T` 是 8 / 16 / 32 / 64 位的整数、浮点。配 `@target(.{ … })` 写一份体、每个版本按自己的宽度：`#splat(#Vector(#lanes(f32), f32), 0)` |
 | `#read_mxcsr()` / `#write_mxcsr(v)` | x86 的 MXCSR（舍入、FTZ / DAZ，按线程）：`llvm.x86.sse.stmxcsr` / `ldmxcsr`；`std.core.simd.set_flush_denormals` 用 |
 | `#read_fpcr()` / `#write_fpcr(v)` | aarch64 的 FPCR（舍入、FZ，按线程，`u64`）：`llvm.aarch64.get.fpcr` / `set.fpcr`；别的目标上报 S033 |
+| `#hot_moves(T)` | 热重载：`T` 的布局变了程序自己搬（第 20 节），不留下代码 |
 | `#wasm_memory_size()` / `#wasm_memory_grow(n)` | WebAssembly 的线性内存（64 KiB 一页）：现在几页、多要 n 页（返回原来的页数，要不到是 `usize` 的最大值）——`llvm.wasm.memory.size` / `grow`；不链 C 库时 `std/crt/wasi` 的堆用 |
 | `#black_box(x)` | 值原样给回，优化器看不见它（同 Rust 的 `std::hint::black_box`、Zig 的 `doNotOptimizeAway`）：存进一格、地址交给空的、有副作用的内联汇编（会改内存）、再读回来；基准测试、要真算一遍的地方用；编译期就是 `x` |
 
@@ -2837,6 +2838,9 @@ pub fn on_reload() void { … }          // 可选：每次打完补丁调（重
   提示重启（用户 2026-12-09 定先不做按字段搬）。
 - **旧版本的代码不卸载**（用户 2026-12-09 定，同 Live++）：存着的函数指针、字符串字面量照样能用，指的是旧代码和旧数据；`on_reload()` 里重新取一遍就换到新代码。
 - 挂起的协程帧回旧代码跑完（第 19.1 节）。
+- **程序自己定什么时候装**（自己定的，2026-12-22，界面库要的）：`std.diag.safe_point` 的 `adopt()` 以后，补丁等程序走到 `reached()` 才装（在调它的线程上装、`on_reload` 也在这里调），
+  给 true 是刚装了；不调 `adopt` 的照旧随时装。
+- **布局变了也能装**：`#hot_moves(T)` 标出“`T` 的布局变了我自己搬”的结构体（组件的状态、属性：每次重画都重新造，状态按字段名搬），改它的字段不用重启；没标的照旧提示重启。
 - IR 要点：开发档函数入口留补丁位（`patchable-function-prefix` 16 字节 + `patchable-function-entry` 2 字节）、不跨函数内联（O0 只内联 `alwaysinline`，
   指纹按优化完的 IR 算，内联进来的体改了调用方也算改了）、不导出的函数也有外部可见的名字（先按内部链接生成、GlobalDCE 删过再改，
   只在别的平台的分支里用到的函数先删掉）；release 档没有这些（整个程序一起优化）。
