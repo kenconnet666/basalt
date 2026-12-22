@@ -13,9 +13,9 @@ import std.io;
 import std.io.process;
 import .target as platform;
 
-pub const llvm_windows = if (builtin.arch == "aarch64") "basalt-llvm-23.1.7-2-aarch64" else "basalt-llvm-23.1.7-2"; // tools/toolchain/toolchain.ps1 装的自己的包（llvm-mingw 的脚本编的）
-pub const llvm_linux = "basalt-llvm-23.1.7-2"; // tools/toolchain/toolchain.sh
-pub const llvm_macos = "basalt-llvm-23.1.7-2"; // tools/toolchain/toolchain.sh 在 macOS 上装的
+pub const llvm_windows = if (builtin.arch == "aarch64") "basalt-llvm-23.1.7-3-aarch64" else "basalt-llvm-23.1.7-3"; // tools/toolchain/toolchain.ps1 装的自己的包（llvm-mingw 的脚本编的）
+pub const llvm_linux = "basalt-llvm-23.1.7-3"; // tools/toolchain/toolchain.sh
+pub const llvm_macos = "basalt-llvm-23.1.7-3"; // tools/toolchain/toolchain.sh 在 macOS 上装的
 
 pub const Toolchain = struct {
     clang: []const u8,

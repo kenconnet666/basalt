@@ -4,38 +4,38 @@
 #   --from 不给时按 BASALT_TOOLCHAIN_PACKAGES，再找 <装的根目录>/downloads/；包不在就报错
 #   bash tools/toolchain/toolchain.sh --print                  打出装好的目录
 #   bash tools/toolchain/toolchain.sh --package / --url        打出这台机器要的包的文件名 / 发布地址（脚本不下载，CI 和手动取包用）
-# 包是自己从 fork 编的（kenconnet666/llvm-project 的 releases 也有同一份，用户 2026-12-19 定）：clang、lld、lldb / lldb-dap（带 Python）、compiler-rt、
+# 包是 GitHub 从我们的 fork（kenconnet666/llvm-project）编、由 GitHub 发布的（.github/workflows/toolchain.yml，用户 2026-12-22 定）：clang、lld、lldb / lldb-dap（带 Python）、compiler-rt、
 # 全部目标的 LLVM 静态库、头文件和 CMake 包（编译器静态链 LLVM / clang）。Python 已经在包里（python-<版本>/，lib/ 里有指过去的相对链接）。
-# Linux x86_64 有两份：基线和 x86-64-v4（工具带 -march=x86-64-v4）；CPU 有 AVX-512（F / BW / CD / DQ / VL）时装 v4，BASALT_TOOLCHAIN_V4=0 / 1 强制。
+# Linux x86_64 有两份：x86-64-v3（要有 AVX2）和 x86-64-v4；CPU 有 AVX-512（F / BW / CD / DQ / VL）时装 v4，BASALT_TOOLCHAIN_V4=0 / 1 强制。
 # 装好的目录叫 basalt-llvm-<版本>-<修订>，里面的 variant 文件记着是哪一份；要的和装的不一样就换掉。
 # 要 zstd、tar、sha256sum（macOS 上是 shasum -a 256）。换版本：改下面的版本、包名、SHA-256（pack_llvm.sh 打出的 .sha256）。
 set -euo pipefail
 
 llvm_version=23.1.7
-revision=2
+revision=3
 fork_sha=6cbc7d0aeece
 name=basalt-llvm-$llvm_version-$revision # 装好的目录名（selfhost/platform/toolchain.bsl 的 llvm_linux）
 if [ "$(uname -s)" = Darwin ]; then
     variant=macos-arm64
     package=basalt-llvm-$llvm_version-$fork_sha-macos-arm64
-    sha256=33091e8ed446bfb6a05e401175f1aa01ce214c205f06dcc6ec811bb14a99635a # 2026-12-20 重编：LLVM 的库不开 LTO（目标文件，苹果的 ld 和 ld64.lld 都能读；旧的是 ThinLTO 位码）
+    sha256=5dd3d16ddbf370468cd7ec299cf7715039c3ceeadac8fb7bbcf689c3d4b28029
     sha256_check() { shasum -a 256 -c --status; }
 else
     sha256_check() { sha256sum -c --status; }
-    variant=base
+    variant=v3
     if [ "${BASALT_TOOLCHAIN_V4:-auto}" = 1 ] || { [ "${BASALT_TOOLCHAIN_V4:-auto}" = auto ] &&
         grep -qw avx512f /proc/cpuinfo && grep -qw avx512bw /proc/cpuinfo && grep -qw avx512cd /proc/cpuinfo &&
         grep -qw avx512dq /proc/cpuinfo && grep -qw avx512vl /proc/cpuinfo; }; then variant=v4; fi
     if [ $variant = v4 ]; then
         package=basalt-llvm-$llvm_version-$fork_sha-linux-x86_64-v4
-        sha256=22a6ee8cdfa0018a06819d5c4baec83a8a77517a2b9f2834f586db15c3052bdb
+        sha256=adfb61a45e94b1c58aaffa3a5953bc98f7d2bbf149f424ab1cfc25465ea86002
     else
-        package=basalt-llvm-$llvm_version-$fork_sha-linux-x86_64
-        sha256=6c3a2adf22a7ac0323cb9aba02e081aab3ab924497cbc6bbfabbfde2a8a2680d
+        package=basalt-llvm-$llvm_version-$fork_sha-linux-x86_64-v3
+        sha256=a4fb96f033a7244761321c40f16f7f00b2f549fecba10c75b91aa5924b0b6e31
     fi
 fi
 
-url=https://github.com/kenconnet666/llvm-project/releases/download/basalt-$llvm_version-$revision/$package.tar.zst
+url=https://github.com/kenconnet666/basalt/releases/download/toolchain-$llvm_version-$revision/$package.tar.zst
 
 root=${BASALT_TOOLCHAIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/basalt/toolchain}
 dir=$root/$name
