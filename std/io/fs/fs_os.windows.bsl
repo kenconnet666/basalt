@@ -131,11 +131,10 @@ pub fn os_make_dir_path(path: []const u8) !void {
     if (CreateDirectoryW(w, null) == 0) return win_error();
 }
 
-pub fn os_watch_open_path(path: []const u8, overlapped: bool) !i64 {
+pub fn os_watch_open_path(path: []const u8) !i64 {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
-    var flags: u32 = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS：打开目录
-    if (overlapped) flags |= 0x40000000;
+    const flags: u32 = 0x02000000 | 0x40000000; // FILE_FLAG_BACKUP_SEMANTICS（打开目录）、FILE_FLAG_OVERLAPPED
     const h = CreateFileW(w, 1, 7, null, 3, flags, null);
     if (h == null) return win_error(); // FILE_LIST_DIRECTORY，共享读写删，OPEN_EXISTING
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
@@ -148,10 +147,34 @@ pub fn os_watch_add_path(fd: i64, path: []const u8) !i32 {
     return error.invalid_path;
 }
 
+// 阻塞着等下一批变化
 pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
+    var ov: Overlapped = #zero(Overlapped);
+    ov.event = CreateEventW(null, 1, 0, null) ?? return win_error();
+    defer _ = CloseHandle(ov.event);
+    try watch_submit(h, buf, recursive, &ov);
     var got: u32 = 0;
-    if (ReadDirectoryChangesW(#ptr_from_int(*anyopaque, h as usize), buf.ptr, #min(buf.len, 0x10000) as u32, if (recursive) 1 else 0, watch_filter, &got, null, null) == 0) return win_error();
+    if (GetOverlappedResult(#ptr_from_int(*anyopaque, h as usize), &ov, &got, 1) == 0) return win_error();
     return got as usize;
+}
+
+// 让系统从现在起就记变化：目录打开以后，第一次 ReadDirectoryChangesW 才给它配记录用的缓冲（大小、连不连子目录也跟那一次），之前的变化都丢。
+// 这里先读一次、马上撤掉，缓冲就留着了；撤掉以前正好来了变化的，给出它写进 buf 的字节数
+pub fn os_watch_begin(h: i64, buf: []u8, recursive: bool) !usize {
+    var ov: Overlapped = #zero(Overlapped);
+    const event = CreateEventW(null, 1, 0, null) ?? return win_error();
+    defer _ = CloseHandle(event);
+    ov.event = #ptr_from_int(*anyopaque, #int_from_ptr(event) | 1); // 最低位是 1：接在完成端口上的句柄（事件版的）这次不往端口上报
+    try watch_submit(h, buf, recursive, &ov);
+    const dir = #ptr_from_int(*anyopaque, h as usize);
+    _ = CancelIoEx(dir, &ov);
+    var got: u32 = 0;
+    return if (GetOverlappedResult(dir, &ov, &got, 1) != 0) got as usize else 0; // 撤掉了的算失败
+}
+
+fn watch_submit(h: i64, buf: []u8, recursive: bool, ov: *Overlapped) !void {
+    const ok = ReadDirectoryChangesW(#ptr_from_int(*anyopaque, h as usize), buf.ptr, #min(buf.len, 0x10000) as u32, if (recursive) 1 else 0, watch_filter, null, ov, null);
+    if (ok == 0 and GetLastError() != 997) return win_error(); // ERROR_IO_PENDING
 }
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
@@ -294,6 +317,8 @@ const FindData = struct { // WIN32_FIND_DATAW
 
 extern fn LockFileEx(h: ?*anyopaque, flags: u32, reserved: u32, low: u32, high: u32, ov: *Overlapped) i32;
 extern fn UnlockFileEx(h: ?*anyopaque, reserved: u32, low: u32, high: u32, ov: *Overlapped) i32;
+extern fn CreateEventW(attributes: ?*anyopaque, manual: i32, set: i32, name: ?*anyopaque) ?*anyopaque;
+extern fn CancelIoEx(h: ?*anyopaque, ov: ?*Overlapped) i32;
 extern fn GetOverlappedResult(h: ?*anyopaque, ov: *Overlapped, n: *u32, wait: i32) i32;
 extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?*anyopaque) ?*anyopaque;
 extern fn CloseHandle(h: ?*anyopaque) i32;
@@ -312,4 +337,4 @@ extern fn FindNextFileW(h: ?*anyopaque, out: *FindData) i32;
 extern fn FindClose(h: ?*anyopaque) i32;
 extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
 extern fn Sleep(ms: u32) void;
-extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: *u32, ov: ?*Overlapped, routine: ?*anyopaque) i32;
+extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *Overlapped, routine: ?*anyopaque) i32;

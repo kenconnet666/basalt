@@ -246,12 +246,78 @@ fn move_types(w: *World, m: *const Moves) void {
     }
 }
 
+// 没变的函数的 HIR 里的位置（要生成代码的才做：调试信息的行、panic 报的位置）：这个模块的，和体里贴了它的代码的别的模块的
+fn move_bodies(w: *World, m: *const Moves, changed: []const *hir.Function) void {
+    var again: Set(*hir.Function) = .{};
+    defer again.deinit(w.a);
+    for f in changed { _ = again.put(w.a, f); }
+    var s = Shift{ .w, .moves = m };
+    defer s.seen.deinit(w.a);
+    for f in w.functions.items {
+        if (f.unit != m.unit) continue;
+        for *d in f.defaults { shift(?*hir.Expr, &s, d); }
+        if (f.body != null and !again.contains(f)) shift(?*hir.Block, &s, &f.body);
+    }
+    if (w.foreign.get_ptr(m.unit)) |list| {
+        for f in list.items {
+            if (f.body != null and f.unit != m.unit and !again.contains(f)) shift(?*hir.Block, &s, &f.body);
+        }
+    }
+}
+
+const Shift = struct {
+    w: *World,
+    moves: *const Moves,
+    seen: Set(usize) = .{}, // 节点会被几处指着（默认参数、解构）：只挪一次
+
+    fn first(self: *Shift, p: usize) bool {
+        if (self.seen.contains(p)) return false;
+        _ = self.seen.put(self.w.a, p);
+        return true;
+    }
+};
+
+// 按类型一层层走 HIR 的节点，碰到位置就平移。类型、函数、全局变量、语法树不进去
+fn shift(T: type, s: *Shift, x: *T) void {
+    if (T == Span) {
+        s.moves.move_whole(x);
+    } else if (T == hir.Var) {
+        if (s.first(#int_from_ptr(x.local))) s.moves.move_whole(&x.local.span);
+        shift(?*hir.Expr, s, &x.init);
+    } else if (#type_kind(T) == .pointer) {
+        const E = #elem(T);
+        if (E == hir.Expr or E == hir.Stmt or E == hir.Block or E == hir.While or E == hir.Expect or E == hir.MakeIface or E == hir.IfaceCall or E == hir.CallValue or E == hir.MakeType) {
+            if (s.first(#int_from_ptr(x.*))) shift(E, s, x.*);
+        }
+    } else if (#type_kind(T) == .slice) {
+        if (#type_kind(#elem(T)) != .int) {
+            for *e in x.* { shift(#elem(T), s, e); }
+        }
+    } else if (#type_kind(T) == .optional) {
+        var v = x.* ?? return;
+        shift(#elem(T), s, &v);
+        x.* = v;
+    } else if (#type_kind(T) == .struct_) {
+        for f in #fields(T) { shift(f.type, s, &#field(x.*, f.name)); }
+    } else if (#type_kind(T) == .union_) {
+        for f in #fields(T) {
+            if (comptime f.type != void) {
+                if (#tag_name(x.*) == f.name) {
+                    shift(f.type, s, &#field(x.*, f.name));
+                    return;
+                }
+            }
+        }
+    }
+}
+
 // text：新的文字，fresh：它解析出来的（和 text 都从活得和 w 一样长的分配器来）。false 是这次改动要整个重查，w 没有动过；
 // true 时 w、它的索引已经是新的样子——查到一半被取消（w.cancelled()）的不能再用
 pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bool {
     const c = &w.mods[unit];
     const u = c.src();
-    if (u.lazy or u.is_c or w.cancelled()) return false;
+    if (u.is_c or w.cancelled()) return false;
+    if (w.prog.packages.items[u.package].external or (u.lazy and !w.prog.editable)) return false; // 不是自己一份的语法树不能改
     var slots: RawList(Slot) = .{};
     defer slots.deinit(w.a);
     if (!pair_up(w.a, u.module.decls, fresh.decls, &slots)) return false;
@@ -280,6 +346,10 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
         if (f.site.unit == unit) m.move_whole(&f.site);
         if (f.unit != unit) continue;
         for p in f.params { m.move_whole(&p.span); }
+    }
+    if (w.prog.editable) {
+        move_bodies(w, &m, funcs.items);
+        _ = w.moved.put(w.a, unit);
     }
     var ei = w.error_decls.iter();
     while (ei.next()) |e| m.move_whole(&e.value);

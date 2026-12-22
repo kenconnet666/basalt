@@ -20,6 +20,7 @@ import basalt.syntax.ast;
 import basalt.syntax.parser;
 import basalt.front.cases;
 import basalt.driver.build;
+import basalt.driver.build.live;
 import basalt.driver.fuzz;
 import basalt.driver.hot;
 import basalt.driver.explain;
@@ -52,6 +53,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     // 转储：记号、语法树、诊断、C 头文件翻成的源码、LSP 的索引、LLVM IR
     if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release") return dump_llvm(a, argv[3], true);
     if (what == "dump" and argv.len == 5 and argv[2] == "edits") return ide_dump.check_edits(a, argv[3], fmt.parse_int(usize, argv[4], 10) catch return usage(argv[0]));
+    if (what == "dump" and argv.len == 5 and argv[2] == "live") return live.check(a, argv[3], argv[4], 12); // 留着的构建：改一处编一次，核对
     if (what == "dump" and argv.len == 4) {
         const kind = argv[2];
         const file = argv[3];

@@ -2,6 +2,7 @@
 检查完的程序 → 目标文件：几个线程各领模块、每个模块一个 LLVM 模块；LLVM 的诊断和优化备注；GPU 的模块链成一个产物。
 *//
 
+import .live;
 import std.core.c;
 import std.core.mem;
 import std.core.text.{LineIndex};
@@ -103,17 +104,20 @@ pub const Work = struct {
     order: []const u32 = &.{}, // 领模块的先后：要生成的函数体大的在前
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
+    made: []const ?[]const u8 = &.{}, // 这些模块上次的还能用，不用再生成（live.bsl；空的：都生成）
 };
 
 pub fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b: *Builder) bool {
     const a = work.a;
     const n = work.w.prog.units.items.len;
     const results = mem.alloc(al, ?[]const u8, n);
-    for *r in results { r.* = null; }
+    for *r, i in results, [0..) { r.* = if (i < work.made.len and work.made[i] != null) mem.dupe(a, u8, work.made[i].!) else null; }
     work.results = results;
+    const verifying = live.verifying(b);
+    if (verifying) for *r in results { if (r.*) |x| mem.free(a, x); r.* = null; };
     const want = if (work.opts.dump_ir) 1 else if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16); // dump：按模块的先后打
     const count = #max(1, #min(want, n));
-    work.order = take_order(al, work.w, n, count > 1);
+    work.order = take_order(al, work.w, results, count > 1);
     if (work.order.len != 0 and !#atomic_load(&work.failed, .acquire)) {
         work.l = b.load_llvm();
         if (work.l == null) return false;
@@ -124,6 +128,8 @@ pub fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b
             if (r) |x| mem.free(a, x);
         }
     }
+    if (verifying) live.verify(b, results);
+    if (b.live) live.remember(b, results); // 有失败的也记：成了的下次不用再来
     if (#atomic_load(&work.failed, .acquire)) return false;
     for r in results {
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
@@ -134,10 +140,13 @@ pub fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b
 // 领模块的先后：一个线程时照模块的顺序；几个线程时按要生成的函数体（源码的长度，泛型实例各算一份）从大到小，一样大的照模块的顺序
 const Ranked = struct { weight: u64, unit: u32 };
 
-fn take_order(al: mem.Allocator, w: *const World, n: usize, by_size: bool) []u32 {
-    const order = mem.alloc(al, u32, n);
-    for *k, i in order, [0..) { k.* = i as u32; }
+fn take_order(al: mem.Allocator, w: *const World, have: []const ?[]const u8, by_size: bool) []u32 {
+    var todo: RawList(u32) = .{};
+    defer todo.deinit(al);
+    for r, i in have, [0..) { if (r == null) todo.push(al, i as u32); }
+    const order = todo.to_owned_slice(al);
     if (!by_size) return order;
+    const n = have.len;
     const ranked = mem.alloc(al, Ranked, n);
     for *r, i in ranked, [0..) { r.* = .{ .weight = 0, .unit = i as u32 }; }
     for f in w.functions.items {
@@ -146,7 +155,12 @@ fn take_order(al: mem.Allocator, w: *const World, n: usize, by_size: bool) []u32
         if (u < n) ranked[u].weight += body.span.end - body.span.begin;
     }
     ranked.sort_by(|x, y| => x.weight > y.weight or (x.weight == y.weight and x.unit < y.unit));
-    for *k, r in order, ranked { k.* = r.unit; }
+    var at: usize = 0;
+    for r in ranked {
+        if (have[r.unit as usize] != null) continue;
+        order[at] = r.unit;
+        at += 1;
+    }
     return order;
 }
 

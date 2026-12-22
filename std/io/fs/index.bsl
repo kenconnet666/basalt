@@ -634,7 +634,7 @@ pub const Blocking = struct {
 
     pub fn watch_open(self: *Blocking, path: []const u8) !i64 {
         _ = self;
-        return watch_open_path(path, false);
+        return watch_open_path(path);
     }
 
     pub fn process_spawn(self: *Blocking, cmd: *const Command) !Child {
@@ -754,8 +754,8 @@ pub fn make_dir_path(path: []const u8) !void {
 }
 
 // 文件监视（watch.bsl）的句柄：Windows 是目录（overlapped：事件版接完成端口），Linux 是 inotify 的 fd
-pub fn watch_open_path(path: []const u8, overlapped: bool) !i64 {
-    return os_watch_open_path(path, overlapped);
+pub fn watch_open_path(path: []const u8) !i64 {
+    return os_watch_open_path(path);
 }
 
 // Linux：给 inotify 加一个目录的监视（新建、删除、改名、修改、目录自己被删），返回监视号

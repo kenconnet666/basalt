@@ -110,8 +110,7 @@ pub const Session = struct {
     pub fn analyze_live(self: *Session, path: []const u8) *Analysis {
         const at = time.DateTime.now_utc().to_unix() * 1_000_000_000;
         const an = self.analyze(path);
-        an.read_at = at;
-        if (an.loaded) an.take_stamps();
+        if (an.loaded) an.stamps = load.Stamps.take(an.arena.allocator(), &an.prog, at);
         return an;
     }
 
@@ -170,24 +169,6 @@ pub const Job = struct {
     }
 };
 
-// 文件（夹）的大小和修改时间；没有的是 0
-@derive(.eq)
-const Stamp = struct {
-    size: u64 = 0,
-    modified: i64 = 0,
-
-    fn recent(self: Stamp, at: i64) bool {
-        return self.modified >= at - 2_000_000_000;
-    }
-};
-
-const Place = struct { path: []const u8, stamp: Stamp };
-
-fn stamp_of(path: []const u8) Stamp {
-    const st = io.blocking().stat(path) catch return .{};
-    return .{ .size = if (st.is_dir) 0 else st.size, .modified = st.modified_ns };
-}
-
 pub const Analysis = struct {
     gpa: mem.Allocator,
     arena: mem.Arena, // 下面的都从它分配（除了 prog 自己的 arena）
@@ -203,9 +184,7 @@ pub const Analysis = struct {
     holders: u32 = 1, // 几处拿着它（编辑器里几个打开的文件共用一份）：release 减到 0 才放
     lock: sync.RwLock = .{}, // 查它的（悬停、跳转……）拿读锁，在上面改的（edit）拿写锁
     edits: u32 = 0, // 在这份上增量改过几次
-    stamps: []Stamp = &.{}, // 每个模块的文件、列过的文件夹和包的配置读的时候的样子（refresh；要跟磁盘的才记）
-    places: []Place = &.{},
-    read_at: i64 = 0, // 什么时候开始读的（Unix 纳秒）
+    stamps: load.Stamps = .{}, // 读过的文件那时的样子（refresh；要跟磁盘的才记）
     cancelled: bool = false, // 查到一半被取消了（Job.cancel）：结果不全，别装、别用
 
     fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe, parses: ?*load.SharedParses, cancel: ?*const bool) *Analysis {
@@ -282,42 +261,13 @@ pub const Analysis = struct {
         return true;
     }
 
-    // 跟上磁盘上的改动（MCP：两次调用之间代理改了文件）：没变、或者只动了函数体的就地改好，给 true；要整个重查的给 false，这份别再用了
-    // 看读过的每个文件、列过的每个文件夹（多了少了文件）、包的配置；C 头文件翻出来的不看，根包自己带 C 头文件的不复用
+    // 跟上磁盘上的改动（MCP：两次调用之间代理改了文件）：没变、或者只动了函数体的就地改好，给 true；要整个重查的给 false。
+    // 根包自己带 C 头文件的每次整个重查
     pub fn refresh(self: *Analysis) bool {
+        if (!self.loaded or self.cancelled) return false;
         var tmp = mem.Arena.init(self.gpa);
         defer tmp.deinit();
-        const al = tmp.allocator();
-        if (!self.loaded or self.cancelled or self.prog.packages.items[0].c_modules.items.len != 0) return false;
-        for d in self.places {
-            if (!(stamp_of(d.path) == d.stamp)) return false;
-        }
-        for *s, i in self.stamps, [0..) {
-            if (self.prog.units.items[i].is_c) continue;
-            const path = self.prog.disk.items[i];
-            const now = stamp_of(path);
-            if (now == s.* and !now.recent(self.read_at)) continue; // 刚读完又改的，修改时间可能分不出来：读一遍比
-            const text = io.read_file(io.blocking(), al, path) catch return false;
-            if (text != self.prog.units.items[i].text and !self.edit(path, text, null)) return false;
-            s.* = now;
-        }
-        return true;
-    }
-
-    // 记下读过的文件、文件夹、包的配置现在的样子
-    fn take_stamps(self: *Analysis) void {
-        const al = self.arena.allocator();
-        self.stamps = mem.alloc(al, Stamp, self.prog.units.items.len);
-        for *s, i in self.stamps, [0..) { s.* = stamp_of(self.prog.disk.items[i]); }
-        var out: RawList(Place) = .{};
-        defer out.deinit(al);
-        var it = self.prog.dirs.iter();
-        while (it.next()) |e| out.push(al, .{ .path = e.key, .stamp = stamp_of(e.key) });
-        for p in self.prog.packages.items {
-            const config = io.path.join(al, p.dir, "package.jsonc");
-            out.push(al, .{ .path = config, .stamp = stamp_of(config) });
-        }
-        self.places = out.to_owned_slice(al);
+        return self.stamps.follow(tmp.allocator(), &self.prog, |unit, text| => self.edit(self.prog.disk.items[unit as usize], text, null));
     }
 
     // 同一代里打开 path 时能不能直接用这份：path 在这份分析里、是打开的包的（不是依赖包）、按同一个目标查的

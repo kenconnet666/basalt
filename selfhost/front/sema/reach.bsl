@@ -17,7 +17,17 @@ const Walk = struct {
     visit: Fn(*hir.Function) void,
     globals: bool = false,
     from: ?u32 = null, // 正在走的代码在哪个模块：用到别的模块的函数、全局变量时记 used_outside（生成时外部链接）
+    owner: ?*hir.Function = null, // 正在走谁的体
 };
+
+// 体里有别的文件里写的代码（贴进来的函数、插值字符串、默认参数）：那个文件改了，这个函数的位置也跟着变（update.bsl）
+fn note_foreign(k: *const Walk, s: Span) void {
+    const f = k.owner ?? return;
+    if (s.unit == f.unit or s.end == 0 or !k.w.prog.editable) return;
+    if (!k.w.foreign.contains(s.unit)) k.w.foreign.put(k.w.a, s.unit, .{});
+    const list = k.w.foreign.get_ptr(s.unit).!;
+    if (list.items.len == 0 or list.items[^1] != f) list.push(k.w.a, f);
+}
 
 fn use_fn(k: *const Walk, f: *hir.Function) void {
     if (k.from) |u| {
@@ -50,6 +60,7 @@ pub fn reach(w: *World, f: *hir.Function) void {
     work.push(f);
     while (work.pop()) |g| {
         walk.from = hir.emit_unit(g);
+        walk.owner = g;
         walk_block(&walk, g.body.!);
     }
 }
@@ -73,6 +84,7 @@ fn walk_block(k: *const Walk, b: *hir.Block) void {
 }
 
 fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
+    note_foreign(k, s.span);
     switch (s.data) {
         .expr => |e| walk_expr(k, e),
         .var_ => |v| {
@@ -152,6 +164,7 @@ fn wide_cast(w: *World, kind: hir.CastKind, from: *types.Type, to: *types.Type) 
 }
 
 fn walk_expr(k: *const Walk, e: *hir.Expr) void {
+    note_foreign(k, e.span);
     switch (e.data) {
         .binary => |b| wide_binary(k.w, b.op, b.lhs.ty, b.rhs.ty),
         .cast => |c| wide_cast(k.w, c.kind, c.value.ty, e.ty),
@@ -178,6 +191,7 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
                 if (g.init) |x| {
                     var own = k.*; // 初值是那个全局变量所在的模块的代码
                     own.from = g.unit;
+                    own.owner = null;
                     walk_expr(&own, x);
                 }
             }

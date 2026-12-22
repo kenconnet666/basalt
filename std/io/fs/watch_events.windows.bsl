@@ -2,9 +2,9 @@
 
 import std.core.mem;
 
-// 开始监视：目录的句柄已经打开（Io.watch_open），子目录由系统一起报，没别的要做
+// 开始监视：目录的句柄已经打开（Io.watch_open），子目录由系统一起报。返回以后的变化一个不漏（不用等到第一次 next）
 pub fn watch_start(w: *Watcher) !void {
-    _ = w;
+    w.have = try os_watch_begin(w.handle, #ptr_from_int([*]u8, #int_from_ptr(w.buf.ptr))[0 .. w.buf.len * 8], w.recursive);
 }
 
 // 从 w.buf 里解析一个事件：路径放进 w.path，给出哪种变化；不报的给 null

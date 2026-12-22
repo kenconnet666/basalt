@@ -18,6 +18,12 @@ Windows：ReadDirectoryChangesW（事件版 overlapped、接完成端口）；Li
 
 import std.core.mem;
 import std.core.collections.{RawList, HashMap};
+import builtin;
+import std.core.fmt;
+import std.core.time;
+import std.core.testing;
+import std.thread;
+import ..process.{temp_dir};
 
 pub const ChangeKind = enum { created, modified, deleted, renamed_from, renamed_to, overflow };
 
@@ -110,3 +116,23 @@ pub const Watcher = struct {
         return Change{ .kind, .path = self.path.items };
     }
 };
+
+test "注册监视以后、第一次 next 以前的变化也报" {
+    if (builtin.os != .windows and builtin.os != .linux) return;
+    const a = testing.allocator();
+    const fs = blocking();
+    const tmp = try temp_dir(a);
+    defer mem.free(a, tmp);
+    const dir = fmt.alloc_print(a, $"{tmp}/basalt-watch-{time.Instant.now().ns}");
+    defer mem.free(a, dir);
+    try fs.make_path(dir);
+    defer fs.delete_tree(a, dir) catch {};
+    var w = try Watcher.init(fs, a, dir, .{});
+    defer w.deinit(fs);
+    const file = fmt.alloc_print(a, $"{dir}/early.txt");
+    defer mem.free(a, file);
+    try write_file(fs, file, "x");
+    thread.sleep(.from_ms(30));
+    const first = try w.next(fs);
+    try #expect(first.kind == .created and first.path == "early.txt");
+}

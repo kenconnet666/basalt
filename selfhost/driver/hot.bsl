@@ -22,6 +22,7 @@ import std.core.time;
 import std.thread.sync;
 import std.core.collections.{List, HashMap, RawList, Set};
 import .build;
+import .build.live;
 import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.checker.{World};
@@ -43,6 +44,7 @@ pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []
         mem.free(a, s.files);
     }
     s.opts.hot = true;
+    live.enabled = true; // 每次存盘接着上次查好的程序（build/live.bsl）
     return s.run(args);
 }
 
@@ -193,6 +195,12 @@ const Session = struct {
     patches: u32 = 0,
     last_input: []const u8 = "",
     signatures: HashMap([]const u8, []const u8) = .{},
+    // 只重新生成变了的模块（build/live.bsl）：别的模块里和起的那版不一样的函数按上次的算
+    world: ?*const World = null, // 换了一份（从头编了一遍）时下面两个作废：每个模块都会再来一次
+    changed: HashMap(u32, []Changed) = .{}, // 模块 → 和起的那版不一样的函数
+    again: RawList(u32) = .{}, // 上次的补丁没装上：这些模块下次还要生成
+
+    const Changed = struct { name: []const u8, fingerprint: []const u8 };
 
     fn run(self: *Session, args: []const []const u8) u8 {
         const t0 = time.Instant.now();
@@ -286,13 +294,25 @@ const Session = struct {
         var opts = self.opts;
         opts.patch = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}{io.path.dll_suffix}");
         opts.base_exe = self.exe;
+        opts.again = self.again.items;
         opts.on_module = .{ .ctx = batch, .before_emit = inspect_patch, .f = patch_module };
         const r = build.build(self.a, self.input, opts);
+        var installed_all = false;
+        defer {
+            if (installed_all) self.again.clear();
+            for u in batch.units.items {
+                if (!installed_all and !self.again.items.contains(u)) self.again.push(self.al, u);
+            }
+        }
         if (!r.ok) {
             note("not patched (fix the errors and save again)");
             return;
         }
         defer build.free_result(self.a, r);
+        var known = self.changed.iter();
+        while (known.next()) |e| {
+            for f in e.value { batch.changed.put(batch.al, f.name, f.fingerprint); }
+        }
         self.take_sources(r); // 新 import 的文件
         if (batch.reused) {
             note("no code changed (inputs unchanged)");
@@ -317,6 +337,7 @@ const Session = struct {
             }
         }
         if (identical) {
+            installed_all = true;
             self.remember(batch.input);
             note("no code changed");
             return;
@@ -338,9 +359,13 @@ const Session = struct {
         };
         // 运行时严格按序读取。只有成功发布的请求占用序号，编译失败和空改动不占。
         self.patches = no;
-        // 等程序里的热重载线程装好（它每 50 ms 看一次）
-        var i: u32 = 0;
-        while (i < 200 and !io.exists(io.blocking(), done)) : (i += 1) blk.sleep(.from_ms(50)) catch {};
+        // 等程序里的热重载线程装好：一般几毫秒，先看得勤些；最多等 10 秒
+        const sent = time.Instant.now();
+        while (!io.exists(blk, done)) {
+            const waited = sent.elapsed().ms();
+            if (waited > 10_000) break;
+            blk.sleep(.from_ms(if (waited < 100) 1 else 20)) catch {};
+        }
         const reply = io.read_file(blk, batch.al, done) catch {
             note("the program didn't take the patch (is it still running?)");
             return;
@@ -349,6 +374,7 @@ const Session = struct {
             note($"patch failed: {reply.trim()}");
             return;
         }
+        installed_all = true;
         self.remember(batch.input);
         var added = batch.added.iter();
         while (added.next()) |e| {
@@ -412,6 +438,7 @@ fn inspect_functions(session: *Session, patch: ?*Patch, world: *const World) boo
 fn inspect_base(ctx: *anyopaque, world: *const World, fp: []const u8) bool {
     const self = ctx as *Session;
     self.remember(fp);
+    self.world = world;
     return inspect_functions(self, null, world);
 }
 
@@ -419,6 +446,11 @@ fn inspect_patch(ctx: *anyopaque, world: *const World, fp: []const u8) bool {
     const batch = ctx as *Patch;
     const self = batch.session;
     batch.input = mem.dupe(batch.al, u8, fp);
+    if (self.world != world) {
+        self.world = world;
+        self.changed.clear();
+        self.again.clear();
+    }
     if (fp.len != 0 and self.last_input == fp) {
         batch.reused = true;
         return false;
@@ -454,14 +486,14 @@ const Patch = struct {
     input: []const u8 = "",
     reused: bool = false,
     al: mem.Allocator, // 回调内由 session.mu 保护，线程私有的符号列表用 session.a
-    changed: HashMap([]const u8, []const u8) = .{}, // 这次：和起的那版不一样的函数
+    units: RawList(u32) = .{}, // 这次重新生成的模块
+    changed: HashMap([]const u8, []const u8) = .{}, // 这次：和起的那版不一样的函数（没重新生成的模块的也在）
     publish: RawList([]const u8) = .{}, // 本次补丁需要提供的符号
     restart: RawList([]const u8) = .{}, // 这次：打不了补丁的原因
 };
 
 // 存盘以后的一个模块：和起的那版比，不一样的函数留下来、模块改成补丁；没有的话这个模块不出目标文件
 fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module) bool {
-    _ = unit;
     const batch = ctx as *Patch;
     const self = batch.session;
     l.ext.hot_prepare(m);
@@ -469,7 +501,10 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
     defer l.ext.free(text);
     var keep = List(u8).init(self.a);
     defer keep.deinit();
+    var differ: RawList(Session.Changed) = .{};
+    defer differ.deinit(self.a);
     var g = self.mu.lock();
+    batch.units.push(batch.al, unit);
     var lines = c.span(text.!).lines();
     while (lines.next()) |line| {
         const row = Row.parse(line) ?? continue;
@@ -477,7 +512,7 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
             const was = self.base.get(row.name);
             if (was != null and was == row.value) continue;
             const name = mem.dupe(batch.al, u8, row.name);
-            batch.changed.put(batch.al, name, mem.dupe(batch.al, u8, row.value));
+            differ.push(self.a, .{ .name = mem.dupe(self.a, u8, row.name), .fingerprint = mem.dupe(self.a, u8, row.value) });
             // 已有入口仍指向上次装载的版本，其他补丁可经主程序调用它。
             // 新增符号在主程序没有入口，仍须随补丁提供，供同轮其他模块解析。
             if (was != null) {
@@ -497,6 +532,14 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
             batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"added {row.name}"));
         }
     }
+    if (self.changed.get(unit)) |old| {
+        for f in old {
+            mem.free(self.a, f.name);
+            mem.free(self.a, f.fingerprint);
+        }
+        mem.free(self.a, old);
+    }
+    self.changed.put(self.a, unit, differ.to_owned_slice(self.a));
     g.deinit();
     if (keep.items.len == 0) return false;
     keep.push(0);

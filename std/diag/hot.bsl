@@ -125,22 +125,28 @@ fn symbol(lib: *const Library, a: mem.Allocator, name: []const u8) ?[*]u8 {
 fn serve(dir: []const u8) void {
     const a = mem.c_allocator();
     var p = Patcher{ .a, .program = Library.program() catch return, .entries = List(Entry).init(a) };
+    var watcher: ?io.Watcher = io.Watcher.init(io.blocking(), a, dir, .{}) catch null;
     var n: u32 = 1;
     while (true) : (n += 1) {
         const path = fmt.alloc_print(a, $"{dir}/patch-{n}.txt");
         const done = fmt.alloc_print(a, $"{dir}/patch-{n}.done");
         defer mem.free(a, path);
         defer mem.free(a, done);
-        const request = wait_for(a, path);
+        const request = wait_for(a, path, &watcher);
         defer mem.free(a, request);
         p.apply(request, done);
     }
 }
 
-// 等到请求的文件出现（编译器写完才改成这个名字），整个读进来
-fn wait_for(a: mem.Allocator, path: []const u8) []u8 {
+// 等到请求的文件出现（编译器写完才改成这个名字），整个读进来：监视着放补丁的文件夹；系统没有监视的（macOS）每 50 ms 看一次
+fn wait_for(a: mem.Allocator, path: []const u8, watcher: *?io.Watcher) []u8 {
     while (true) {
         if (io.read_file(io.blocking(), a, path)) |bytes| return bytes else |_| {}
+        if (watcher.*) |*w| {
+            if (w.next(io.blocking())) |_| continue else |_| {}
+            w.deinit(io.blocking());
+            watcher.* = null;
+        }
         thread.sleep(time.Duration.from_ms(50));
     }
 }

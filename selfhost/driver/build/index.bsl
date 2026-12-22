@@ -31,6 +31,7 @@ import ..bare;
 pub import .tools.{add_toolchain_to_path, c_reader};
 pub import .instrument.{coverage_report};
 pub import .codegen.{Remark};
+pub import .live;
 // ---------------------------------------------------------------- 测试
 import std.core.testing;
 import basalt.pkg.packages;
@@ -66,6 +67,7 @@ pub const Options = struct {
     hot: bool = false, // run --hot 的开发档（hot.bsl）：函数入口留补丁位、符号都导出、运行时编进热重载的线程
     patch: []const u8 = "", // 热重载的补丁：这次改了的函数链成 DLL / .so 放在这；没改的、全局变量、运行时用 base_exe 里的
     base_exe: []const u8 = "",
+    again: []const u32 = &.{}, // 没变也要重新生成的模块（热重载：上次的补丁没装上）
     on_module: ?ModuleHook = null, // 每个模块优化完交给它（热重载记指纹、改成补丁）；返回 false 是这个模块不出目标文件。设了时不用缓存
     fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
     remarks: bool = false, // 收优化备注（--release --remarks、LSP）：Result.remarks；收的时候不用缓存、不做 ThinLTO（备注在模块的管线里出）
@@ -133,27 +135,13 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.package_target) {
         if (load.package_target(a, input)) |t| opts.target = t;
     }
+    if (live.fits(&opts)) return live.build(a, input, opts); // 常驻进程、热重载：上次查好的程序接着用
     var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a), .reader = undefined };
     defer b.deinit();
-    b.reader = c_reader(b.al(), opts.target, if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(b.al(), $"{opts.out_dir}/cache"));
-    if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };
+    if (!b.start() or !b.report()) return .{ .ok = false };
     if (b.opts.check_only) return .{ .ok = true };
     if (b.opts.target.os == .webgpu) return b.wgsl_output(); // WGSL 是文本，从 HIR 直接出（selfhost/wgsl），不经 LLVM
-    if (!b.plan() or !b.generate()) return .{ .ok = false };
-    const al = b.al();
-    if (b.opts.objects_to.len != 0) return .{ .ok = copy_objects(al, b.objs.items, b.opts.objects_to) };
-    if (b.opts.compile_only or b.opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, b.remarks.list.items) };
-    if (b.opts.target.is_gpu()) return b.gpu_output();
-    if (b.opts.patch.len != 0) {
-        var pr = link_patch(a, al, b.tc, b.objs.items, b.opts, b.ext());
-        if (pr.ok) hot_info(a, &pr, &b.p, &b.w, b.on_reload);
-        return pr;
-    }
-    return switch (b.link_program()) {
-        .linked => b.result(),
-        .failed => .{ .ok = false },
-        .stale => build(a, input, options), // 上次的目标文件被缓存清理删掉了：不再用上次的清单，照常生成一遍
-    };
+    return b.produce(a) ?? build(a, input, options); // 上次的目标文件被缓存清理删掉了：不再用上次的清单，照常生成一遍
 }
 
 // 一次构建的状态（build 按阶段调它的方法）。地址不能变：World、生成的工作、运行时的线程都指着这里的字段
@@ -189,6 +177,10 @@ pub const Builder = struct {
     pgo: Pgo = .{},
     cache: Cache = undefined,
     remarks: RemarkList = undefined,
+    // 留着接着用的（live.bsl）：每个模块上次的目标文件（null：要重新生成）和那时的样子
+    live: bool = false,
+    made: []?[]const u8 = &.{},
+    shapes: []u64 = &.{},
     // generate
     plain: bool = false,
     fp_path: []const u8 = "",
@@ -198,7 +190,7 @@ pub const Builder = struct {
     // link_program
     exe: []const u8 = "", // 从 a 分配：链好时交给 Result
 
-    fn al(self: *Builder) mem.Allocator {
+    pub fn al(self: *Builder) mem.Allocator {
         return self.arena.allocator();
     }
 
@@ -214,8 +206,38 @@ pub const Builder = struct {
         return if (self.llvm_lib) |*x| &x.ext else null;
     }
 
+    // 准备、装模块、查一遍。false：装不起来（已经报了）
+    pub fn start(self: *Builder) bool {
+        self.reader = c_reader(self.al(), self.opts.target, if (self.opts.cache_dir.len != 0) self.opts.cache_dir else fmt.alloc_print(self.al(), $"{self.opts.out_dir}/cache"));
+        return self.prepare() and self.load_and_check();
+    }
+
+    // 查完没有错的程序：生成、链接；结果从 a 分配。null：要用的目标文件不在了，得从头生成
+    pub fn produce(self: *Builder, a: mem.Allocator) ?Result {
+        self.objs.clear();
+        if (!self.plan()) return .{ .ok = false };
+        live.lap(1);
+        if (!self.generate()) return .{ .ok = false };
+        live.lap(2);
+        defer live.lap(3);
+        const al = self.al();
+        if (self.opts.objects_to.len != 0) return .{ .ok = copy_objects(al, self.objs.items, self.opts.objects_to) };
+        if (self.opts.compile_only or self.opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, self.remarks.list.items) };
+        if (self.opts.target.is_gpu()) return self.gpu_output(a);
+        if (self.opts.patch.len != 0) {
+            var pr = link_patch(a, al, self.tc, self.objs.items, self.opts, self.ext());
+            if (pr.ok) hot_info(a, &pr, &self.p, &self.w, self.on_reload);
+            return pr;
+        }
+        return switch (self.link_program()) {
+            .linked => self.result(a),
+            .failed => .{ .ok = false },
+            .stale => null,
+        };
+    }
+
     // 收尾：放 LLVM → 各自的内存 → 写时间线
-    fn deinit(self: *Builder) void {
+    pub fn deinit(self: *Builder) void {
         if (self.llvm_lib) |*x| x.deinit();
         self.objs.deinit(self.al());
         self.mine.deinit(self.al());
@@ -240,7 +262,7 @@ pub const Builder = struct {
         return true;
     }
 
-    // 装模块、检查、报诊断。生成可执行程序才要求入口；测试和 GPU 各自处理。
+    // 装模块、检查。装不起来（诊断打过了）给 false
     fn load_and_check(self: *Builder) bool {
         const al = self.al();
         const opts = self.opts;
@@ -264,11 +286,12 @@ pub const Builder = struct {
         p.target = opts.target; // 按它挑 名字.标签.bsl 的变体
         p.c_headers = self.reader.headers();
         p.fetcher = packages.fetcher();
+        p.editable = self.live;
         self.tr.begin(al, "load", self.input);
         const loaded = p.load(self.input);
         self.tr.end();
-        if (!opts.quiet) for d in p.diags.items { print_load_diag(al, d, opts.json_diags); }
         if (!loaded) {
+            if (!opts.quiet) for d in p.diags.items { print_load_diag(al, d, opts.json_diags); }
             if (p.failure.len != 0) io.eprintln($"error: can't load {self.input}: {p.failure}"); // 没有说法的：诊断已经打过了
             if (opts.on_checked) |h| h.f(h.ctx, p, null);
             return false;
@@ -287,6 +310,16 @@ pub const Builder = struct {
         self.tr.end();
         w.adjust_warnings();
         if (opts.on_checked) |h| h.f(h.ctx, p, w);
+        return true;
+    }
+
+    // 打诊断；有错、没有入口的给 false
+    pub fn report(self: *Builder) bool {
+        const al = self.al();
+        const opts = self.opts;
+        const p = &self.p;
+        const w = &self.w;
+        if (!opts.quiet) for d in p.diags.items { print_load_diag(al, d, opts.json_diags); }
         var lines = Lines.init(al, p);
         var errors: u32 = p.diags.items.len as u32; // 装模块时报的（import 找不到、语法错）都是错误
         var warnings: u32 = 0;
@@ -401,9 +434,13 @@ pub const Builder = struct {
                 if (!inspect(hook.ctx, &self.w, if (reusable) self.fp else "")) return opts.patch.len != 0;
             }
         }
-        self.reused = self.plain and reuse_objects(al, self.fp_path, self.fp, &self.objs);
-        if (self.reused) return true;
-        var work = Work{ .a = self.a, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr };
+        if (self.live) live.stale_units(self);
+        self.reused = self.plain and self.made.len == 0 and reuse_objects(al, self.fp_path, self.fp, &self.objs);
+        if (self.reused) {
+            if (self.live and self.objs.items.len == self.p.units.items.len) live.remember(self, as_optional(al, self.objs.items));
+            return true;
+        }
+        var work = Work{ .a = self.a, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .made = self.made, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr };
         defer {
         }
         if (!compile_all(&work, &self.objs, al, self)) return false;
@@ -451,7 +488,7 @@ pub const Builder = struct {
         return .{ .ok = true, .exe = mem.dupe(self.a, u8, path) };
     }
 
-    fn gpu_output(self: *Builder) Result {
+    fn gpu_output(self: *Builder, a: mem.Allocator) Result {
         const al = self.al();
         const opts = self.opts;
         const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
@@ -464,7 +501,7 @@ pub const Builder = struct {
             target.init(&self.llvm_lib.!.api);
         }
         if (!gpu_link(self.a, al, &self.llvm_lib.!, opts, self.objs.items, spv)) return .{ .ok = false };
-        return .{ .ok = true, .exe = mem.dupe(self.a, u8, spv) };
+        return .{ .ok = true, .exe = mem.dupe(a, u8, spv) };
     }
 
     const Linked = enum { linked, failed, stale }; // stale：上次的目标文件被缓存清理删掉了，要从头再来
@@ -537,7 +574,7 @@ pub const Builder = struct {
         if (how.own()) stamp_args.push(al, "<basalt-link>"); // 换了链接器要重链
         const stamp = link_stamp(al, self.tc, opts.target, self.cache.dir, self.objs.items, stamp_args.items, exe);
         var linked = same_link(al, exe, stamp);
-        if (!linked and self.reused) {
+        if (!linked and (self.reused or self.live)) {
             for o in self.objs.items {
                 if (io.exists(io.blocking(), o)) continue;
                 io.blocking().delete(self.fp_path) catch {}; // 不再用上次的清单
@@ -584,8 +621,7 @@ pub const Builder = struct {
     }
 
     // 链好的程序和要交回去的（模糊测试的块、热重载、覆盖率），从 a 分配
-    fn result(self: *Builder) Result {
-        const a = self.a;
+    fn result(self: *Builder, a: mem.Allocator) Result {
         var r = Result{ .ok = true, .exe = mem.dupe(a, u8, self.exe), .remarks = sorted_remarks(a, self.remarks.list.items) };
         if (self.fuzz_target) |f| {
             const t = f.test_decl.!;
@@ -604,6 +640,12 @@ pub const Builder = struct {
         return r;
     }
 };
+
+fn as_optional(al: mem.Allocator, xs: []const []const u8) []const ?[]const u8 {
+    const out = mem.alloc(al, ?[]const u8, xs.len);
+    for *o, x in out, xs { o.* = x; }
+    return out;
+}
 
 pub fn free_result(a: mem.Allocator, r: Result) void {
     mem.free(a, r.exe);

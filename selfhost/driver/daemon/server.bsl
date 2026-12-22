@@ -16,6 +16,7 @@ import std.core.collections.{List};
 import .protocol;
 import basalt.llvm.emit;
 import basalt.front.load;
+import ..build.live;
 
 // 跑一条命令（argv[0] 是程序名），给退出码：main.bsl 的 run_command
 pub const Command = *fn (mem.Allocator, []const []const u8) u8;
@@ -49,6 +50,7 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
     const parsed = mem.create(a, load.SharedParses);
     parsed.* = load.SharedParses.init(a);
     load.parse_cache = parsed;
+    live.enabled = true; // 查好的程序、每个模块的目标文件留着给下一次构建
     var st = State{ .path, .idle_ns = idle_s as u64 * 1_000_000_000, .last_ns = time.Instant.now().ns };
     var dog = thread.spawn(a, .{ .name = "daemon idle" }, watch, .{&st}) catch null;
     if (dog) |*d| d.detach();

@@ -27,6 +27,7 @@ pub import .packages.*;
 pub import .targets.*;
 pub import .runtime.*;
 pub import .files.*;
+pub import .stamps.{Stamps};
 
 pub const no_unit: u32 = ~(0 as u32);
 
@@ -159,6 +160,7 @@ pub const Program = struct {
     c_headers: ?CHeaders = null, // 读 C 头文件模块；没有时 import 它报 C001
     fetcher: ?Fetch = null, // 下载外部包；没有时缺的依赖报 B002
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
+    editable: bool = false, // 要在上面增量改（sema/update.bsl）、改完还要生成代码：自己的包（不是 std、下载的）的模块的文字、语法树是自己的一份，不借共用的
     shared: ?*SharedParses = null, // 解析结果借共用的（LSP 的会话给；没给时用 parse_cache）；借的在 deinit 时还
     borrowed: RawList(*SharedParses.Entry) = .{},
     c_wraps: RawList(CWrap) = .{},
@@ -469,7 +471,7 @@ pub const Program = struct {
         var m: ast.Module = undefined;
         var unit_text = text;
         if (self.shared == null) self.shared = parse_cache;
-        if (self.shared != null and unsaved == null) { // 语法树指着条目自己的那份文字：单元的文字也用它
+        if (self.shared != null and unsaved == null and !(self.editable and !self.packages.items[pkg].external)) { // 语法树指着条目自己的那份文字：单元的文字也用它
             const sp = self.shared.!;
             const e = sp.acquire(key, text);
             self.borrowed.push(a, e);
@@ -478,7 +480,8 @@ pub const Program = struct {
             unit_text = e.text;
         } else { // 没存盘的（编辑器里开着的）单独一份：增量检查要在上面换新的内容（sema/update.bsl）
             var diags = Diags{ .a };
-            m = parser.parse(a, text, &diags);
+            if (unsaved == null) unit_text = mem.dupe(a, u8, text); // text 可能归常驻进程的文件缓存
+            m = parser.parse(a, unit_text, &diags);
             self.parse_diags(shown, &diags);
             diags.deinit();
         }

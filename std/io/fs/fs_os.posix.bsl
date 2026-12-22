@@ -114,9 +114,8 @@ pub fn os_make_dir_path(path: []const u8) !void {
     if (mkdir(p, 0o777) != 0) return posix_error(errno());
 }
 
-pub fn os_watch_open_path(path: []const u8, overlapped: bool) !i64 {
+pub fn os_watch_open_path(path: []const u8) !i64 {
     _ = path;
-    _ = overlapped;
     if (posix.darwin) {
         return error.unsupported; // macOS 的文件监视（kqueue / FSEvents）还没做
     } else {
@@ -124,6 +123,14 @@ pub fn os_watch_open_path(path: []const u8, overlapped: bool) !i64 {
         if (fd < 0) return posix_error(errno());
         return fd as i64;
     }
+}
+
+// Windows 才要：inotify 加上监视（watch_events.posix.bsl）就开始记了
+pub fn os_watch_begin(h: i64, buf: []u8, recursive: bool) !usize {
+    _ = h;
+    _ = buf;
+    _ = recursive;
+    return 0;
 }
 
 pub fn os_watch_add_path(fd: i64, path: []const u8) !i32 {

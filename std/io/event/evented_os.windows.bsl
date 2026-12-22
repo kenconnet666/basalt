@@ -138,7 +138,7 @@ fn drop_socket(b: *Backend, s: Socket) void {
 
 // overlapped 地打开目录、接完成端口
 pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
-    const h = try watch_open_path(path, true);
+    const h = try watch_open_path(path);
     if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, h as usize), b.port, 0, 0) == null) {
         _ = CloseHandle(#ptr_from_int(*anyopaque, h as usize));
         return error.access_denied;

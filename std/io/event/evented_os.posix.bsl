@@ -156,7 +156,7 @@ pub fn ev_forget_socket(b: *Backend, h: i64) void {
 // inotify 的 fd（Linux；读的时候交给 io_uring）、kqueue 的（macOS，交给常驻线程读）
 pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
     _ = b;
-    return watch_open_path(path, false);
+    return watch_open_path(path);
 }
 
 pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {

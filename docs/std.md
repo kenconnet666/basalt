@@ -479,7 +479,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 - UDP：`io.UdpSocket.bind / send_to / recv_from`（`Datagram` 带发来的地址，缓冲小了只收前面那截）；事件版 Windows 是 WSASendTo / WSARecvFrom、
   Linux 是 io_uring 的 SENDMSG / RECVMSG；Windows 上关掉了“发给没开的端口以后下一次收报错”（`SIO_UDP_CONNRESET`，和 Linux 一样不报）。
 - 文件监视（`std/io/fs/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，
-  路径相对监视的目录、`/` 分隔）；Windows 是 ReadDirectoryChangesW（事件版接完成端口），Linux 是 inotify（递归时给每个子目录加监视、新建的目录补上，
+  路径相对监视的目录、`/` 分隔）；`init` 返回以后的变化一个不漏，不用等到第一次 `next`；Windows 是 ReadDirectoryChangesW（事件版接完成端口），Linux 是 inotify（递归时给每个子目录加监视、新建的目录补上，
   事件版用 io_uring 读）；一批里连着的同一个文件的同一种变化只报一次；系统的缓冲满了报 `.overflow`（要重新扫）。
   已知的问题（2026-12-13 发现）：Windows 的 ReadDirectoryChangesW 只报第一次调它以后的变化，`init` 和第一次 `next` 之间的会丢；
   要改成 `init` 里就挂上第一次（overlapped，Io 的接口加一步），在那以前要紧接着的变化的用 `io.FileCache.watch` 那样建个临时文件确认。

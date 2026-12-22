@@ -438,6 +438,9 @@ pub const World = struct {
     wide_div_needed: bool = false, // reach 中由已定型的整数运算标记：LLVM 的宽除法（__udivti3 这些）
     quad_needed: bool = false, // 用了 f128 的数学函数（builtins.float_math）：不链 C 库时要 std/crt/libm/quad.bsl 导出的 sinf128 这些
     fma_needed: bool = false, // 用了 #fma：没有融合乘加指令的目标上 LLVM 调 quad.bsl 导出的 fma / fmaf
+    // 增量构建（prog.editable，driver/build/live.bsl）：模块 → 体里有它的代码的别的函数；改过、还没重新生成的模块
+    foreign: HashMap(u32, RawList(*hir.Function)) = .{},
+    moved: Set(u32) = .{},
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
     gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传
