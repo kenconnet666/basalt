@@ -1,0 +1,254 @@
+//*
+要编出程序的命令：build / run / test / bench / fuzz / debug / check <文件或文件夹> [选项] [-- 给程序的参数 / 测试名字里的一段…]。
+Request 是解析好的一条命令行；run 编、再按命令接着做（打路径、跑、调试……），退出码照跑的程序的。用法的文字在 main.bsl。
+*//
+
+import std.io;
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{RawList};
+import std.diag.log;
+import ..build;
+import ..daemon.protocol;
+import ..workspace;
+import ..fuzz;
+import ..hot;
+import basalt.platform.target as platform;
+import .debug as debugger;
+import .wasm_test;
+
+pub const Verb = enum { build, run, test, bench, fuzz, debug, check };
+
+const Request = struct {
+    a: mem.Allocator,
+    verb: Verb,
+    opts: build.Options,
+    input: ?[]const u8 = null,
+    pass: RawList([]const u8) = .{}, // 交给跑起来的程序的：-- 后面的，和测试、基准的运行器自己认的选项
+    debug: debugger.Options = .{},
+    runner: RawList([]const u8) = .{}, // --runner=：wasm 的测试在哪个命令里跑
+    fuzz_time: ?[]const u8 = null, // --time=秒
+    minimize: bool = false, // 只精简语料（libFuzzer 的 -merge），不跑新的
+
+    fn deinit(self: *Request) void {
+        self.pass.deinit(self.a);
+        self.runner.deinit(self.a);
+    }
+
+    // 文件和选项的先后随便；写错了的报了、给 false
+    fn parse(self: *Request, rest: []const []const u8) bool {
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const x = rest[i];
+            if (x == "--") {
+                self.pass.append_slice(self.a, rest[i + 1 ..]);
+                break;
+            }
+            if (x == "-o" and self.verb == .build and i + 1 < rest.len) {
+                i += 1;
+                self.opts.output = rest[i];
+            } else if (!x.starts_with("-")) {
+                if (self.input) |first| {
+                    log.err($"more than one file: {first} and {x}");
+                    return false;
+                }
+                self.input = x;
+            } else if (!self.option(x)) {
+                return false;
+            }
+        }
+        if (self.verb == .fuzz and self.pass.items.len != 0) self.opts.fuzz = self.pass.items[0]; // -- 后面是模糊测试块名字的一段
+        return true;
+    }
+
+    fn option(self: *Request, x: []const u8) bool {
+        const eq = x.index_of("=");
+        const key = if (eq) |k| x[0..k] else x;
+        const value: ?[]const u8 = if (eq) |k| x[k + 1 ..] else null;
+        const known = if (value) |v| self.valued(key, v, x) else self.flag(x);
+        return known ?? {
+            log.err($"unknown option {x}");
+            return false;
+        };
+    }
+
+    // --名字；不认识（或者这个命令没有）是 null，false 是报过错了
+    fn flag(self: *Request, x: []const u8) ?bool {
+        const o = &self.opts;
+        const v = self.verb;
+        switch (x) {
+            "--release" => o.release = true,
+            "--checks" => o.checks = true, // release 档也查下标、溢出这些
+            "--deny-warnings" => o.deny_warnings = true,
+            "--hints" => o.hints = true,
+            "--emit-llvm" => o.emit_llvm = true,
+            "--time-trace" => o.time_trace = true, // 各阶段和每个 pass 的时间写成 <out_dir>/time-trace.json
+            "--profile" => o.profile = true,
+            "--pgo-gen" => o.pgo_gen = true,
+            "--coverage" => where (v != .fuzz) o.coverage = true,
+            "--hot" => where (v == .run) o.hot = true,
+            "--remarks" => where (v == .build) o.remarks = true,
+            "--test", "--tests" => where (v == .build) o.tests = true,
+            "--minimize" => where (v == .fuzz) self.minimize = true,
+            "--lldb" => where (v == .debug) self.debug.lldb = true,
+            "--batch" => where (v == .debug) self.debug.batch = true,
+            "--exe" => where (v == .debug) self.debug.existing = true,
+            "--slow" => where (v == .test or v == .bench) self.pass.push(self.a, x), // 交给测试程序（运行器认）
+            "--bless" => where (v == .test) self.pass.push(self.a, x),
+            else => return null,
+        }
+        return true;
+    }
+
+    // --名字=值
+    fn valued(self: *Request, key: []const u8, value: []const u8, x: []const u8) ?bool {
+        const o = &self.opts;
+        const v = self.verb;
+        switch (key) {
+            "--out-dir" => o.out_dir = value,
+            "--cache-dir" => o.cache_dir = value,
+            "--cpu" => o.cpu = value, // CPU 档（x86-64-v4、apple-m1、znver4、native……）
+            "--preload" => o.preload = value, // 这个库放在链接输入的最前面、进程一起来先载它（编译器自己接 mimalloc）
+            "--pgo-use" => o.pgo_use = value,
+            "--jobs", "--threads" => o.jobs = fmt.parse_int(u32, value, 10) catch {
+                log.err($"{key} takes a number, not '{value}'");
+                return false;
+            },
+            "--target" => {
+                o.target = platform.parse(value) ?? {
+                    log.err($"unknown target '{value}' (known: {platform.known}; or a triple like aarch64-linux-gnu)");
+                    return false;
+                };
+                o.package_target = false; // 写明的优先于 package.jsonc 的 "target"
+            },
+            "--sanitize" => o.sanitize = if (value == "address") 1 else if (value == "thread") 2 else return null,
+            "--linker" => where (value == "lld") o.lld_only = true, // 不用自己的链接器
+            "--format" => where (value == "json") { // 诊断一条一行 JSON；test / bench 的结果也是（交给测试程序）
+                o.json_diags = true;
+                if (v == .test or v == .bench) self.pass.push(self.a, x);
+            },
+            "--objects" => where (v == .build) o.objects_to = value, // 出完目标文件就停、拷到这个目录、不链接（macOS 的种子：Linux 上交叉编出、macOS 上链）
+            "--tags" => where (v == .test or v == .bench) self.pass.push(self.a, x),
+            "--save", "--baseline" => where (v == .bench) self.pass.push(self.a, x), // 交给基准的运行器
+            "--time" => where (v == .bench) self.pass.push(self.a, x),
+            "--time" => where (v == .fuzz) self.fuzz_time = value,
+            "--runner" => where (v == .test) { // "命令 参数"，空格隔开；默认 wasm32-wasi 用 wasmtime、裸的 wasm 用 Node
+                var it = value.split(" ");
+                while (it.next()) |p| {
+                    if (p.len != 0) self.runner.push(self.a, p);
+                }
+            },
+            else => return null,
+        }
+        return true;
+    }
+
+    // 合不到一起的选项：报了给退出码
+    fn conflict(self: *const Request) ?u8 {
+        const o = &self.opts;
+        const v = self.verb;
+        // 热重载、模糊测试、调试在编译器的进程里接着程序做：只对宿主（交叉编译的程序交给模拟器或者那台机器跑）
+        if (!o.target.eql(platform.host) and (o.hot or v == .fuzz or v == .debug or v == .bench)) {
+            log.err($"{if (o.hot) "run --hot" else #tag_name(v)} works only for this machine's target ({platform.host.name()}), not --target={o.target.name()}");
+            return 2;
+        }
+        if (self.debug.lldb and self.debug.batch) {
+            log.err("--batch requires the native debugger");
+            return 2;
+        }
+        if (o.pgo_gen and (o.coverage or o.pgo_use.len != 0)) { // 都是 profile 运行时的计数，一次只插一种
+            log.err("--pgo-gen counts for PGO; it doesn't go with --coverage or --pgo-use");
+            return 1;
+        }
+        if (o.remarks and !o.release) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
+            log.err("--remarks shows what the optimizer did and didn't do; it needs --release");
+            return 1;
+        }
+        return null;
+    }
+};
+
+pub fn verb(s: []const u8) ?Verb {
+    for f in #fields(Verb) {
+        if (f.name == s) return #field(Verb, f.name);
+    }
+    return null;
+}
+
+pub fn run(a: mem.Allocator, v: Verb, rest: []const []const u8) u8 {
+    var q = Request{
+        .a, .verb = v,
+        // bench：按 O2 编，跑 bench 块
+        .opts = .{ .tests = v == .test, .benches = v == .bench, .release = v == .bench, .check_only = v == .check, .fuzz = if (v == .fuzz) "" else null, .package_target = true },
+    };
+    defer q.deinit();
+    if (!q.parse(rest)) return 2;
+    if (q.conflict()) |code| return code;
+    const file = q.input ?? if (v == .test or v == .check) "." else { // 不给路径是当前文件夹
+        log.err($"{#tag_name(v)}: which file?");
+        return 2;
+    };
+    // 工作区的根（有 basalt.workspace.jsonc 的文件夹）：test / check / build 跑全部成员
+    if (v == .test or v == .check or v == .build) {
+        if (workspace.members(a, file)) |ms| {
+            defer workspace.free(a, ms);
+            return workspace.run(a, #tag_name(v), file, ms, rest, q.opts);
+        }
+    }
+    if (q.debug.existing) return debugger.run(a, file, q.pass.items, q.debug);
+    if (v != .check and v != .build) {
+        var arena = mem.Arena.init(a);
+        build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
+        arena.deinit();
+    }
+    if (q.opts.hot) return hot.run(a, file, q.opts, q.pass.items); // 按函数打补丁的热重载会话
+    const r = build.build(a, file, q.opts);
+    defer build.free_result(a, r);
+    if (!r.ok) return 1;
+    switch (v) {
+        .check => return 0,
+        .build => {
+            for x in r.remarks { io.eprintln($"{io.path.display(a, x.file)}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}"); }
+            if (q.opts.pgo_gen) io.eprintln($"note: run it on typical work; it writes its counts into {q.opts.out_dir}/pgo, then build with --pgo-use={q.opts.out_dir}/pgo");
+            io.println(r.exe);
+            return 0;
+        },
+        .debug => return debugger.run(a, r.exe, q.pass.items, q.debug),
+        .fuzz => return fuzzing(&q, r),
+        .test => if (q.opts.target.is_wasm()) return wasm_test.run(a, r.exe, q.opts.target, q.runner.items, q.pass.items), // 一个测试起一个进程
+        .run, .bench => {},
+    }
+    return program(&q, r);
+}
+
+fn fuzzing(q: *const Request, r: build.Result) u8 {
+    var arena = mem.Arena.init(q.a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var args: RawList([]const u8) = .{};
+    defer args.deinit(al);
+    if (q.fuzz_time) |t| args.push(al, fmt.alloc_print(al, $"-max_total_time={t}"));
+    const out = q.opts.out_dir;
+    const rc = if (q.minimize) fuzz.minimize(al, r.exe, r.fuzz_name, r.fuzz_corpus, out, null) else fuzz.run(al, r.exe, r.fuzz_name, r.fuzz_corpus, out, args.items, null);
+    return if (rc < 0) 1 else #trunc(u8, rc as u32);
+}
+
+// 跑编好的程序（测试、基准的运行器也是它）；常驻时请命令行那头跑（终端、标准输入、Ctrl+C 在那边）
+fn program(q: *const Request, r: build.Result) u8 {
+    var arena = mem.Arena.init(q.a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var argv: RawList([]const u8) = .{};
+    defer argv.deinit(al);
+    argv.push(al, r.exe);
+    argv.append_slice(al, q.pass.items);
+    if (q.verb == .bench) argv.push(al, fmt.alloc_print(al, $"--bench-dir={q.opts.out_dir}/bench")); // 基线放在输出目录里（std.core.diag.bench）
+    if (q.verb == .test) argv.push(al, fmt.alloc_print(al, $"--times-file={r.exe}.times")); // 上次各测试的用时：慢的先派（std.diag.testing.runner）；跟着测试程序，各包一份
+    if (q.opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
+    const code = protocol.run_program(q.a, argv.items) ?? {
+        log.err($"can't run {r.exe}");
+        return 1;
+    };
+    if (q.opts.coverage) io.eprint(build.coverage_report(al, r));
+    return code;
+}

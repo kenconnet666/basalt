@@ -6,6 +6,7 @@ pub import .commands.cases;
 pub import .commands.debug;
 pub import .commands.docgen;
 pub import .commands.explain;
+pub import .commands.program;
 pub import .commands.rewrite;
 pub import .commands.wasm_test;
 pub import .daemon.client;
