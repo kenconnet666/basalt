@@ -86,6 +86,7 @@ pub const Body = struct {
     bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     ct_vars: HashMap(*hir.Local, u32) = .{}, // comptime var：声明时套在几层运行时的循环 / 分支里（更深处改它是错）
     runtime_depth: u32 = 0, // 现在套在几层运行时的循环 / 分支里
+    only_hint: ?*ast.Node = null, // 传给这个 if 的“要的类型”只是前一支的类型（else if）：可以给别的
     query_cmp: u32 = 0, // 现在在查询的 where 条件里：?T 和 T 比较时没有值算不成立（同 SQL 的 NULL，docs/query.md）
     defer_depth: u32 = 0, // 现在在几层 defer / errdefer 的体里（体里不能离开）
     live_defers: u32 = 0, // 现在的作用域里登记了的 defer / errdefer（return #tail 不能越过）

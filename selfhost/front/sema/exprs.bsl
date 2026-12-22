@@ -1290,6 +1290,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     defer b.runtime_depth -= 1;
     const tt = b.tt();
     var expected = expected0;
+    const soft = expected != null and b.only_hint == n; // else if：expected 是前一支的类型，字面量照它落，不硬转
     const other = i.otherwise;
     if (other == null) {
         rep(b, "S002", n.span, $"'if' used as a value needs an 'else'");
@@ -1311,9 +1312,10 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
             mark_used_in(b, if (k.data.bool_) other else i.then);
             shadow_typed(b, if (k.data.bool_) other else i.then, expected);
             const v = check(b, if (k.data.bool_) i.then else other, expected);
-            return if (expected) |t| coerce(b, v, t) else v;
+            return if (expected) |t| (if (soft) v else coerce(b, v, t)) else v;
         }
     }
+    if (soft and (i.then.data == .null_lit or other.data == .null_lit)) expected = optional_of(b, expected.!);
     // then 的捕获只在 then 里，else 的只在 else 里
     const tb = new_block(b, i.then.span);
     const ebk = new_block(b, other.span);
@@ -1333,10 +1335,13 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
         const open = x.ty.is_untyped() or x.ty.data == .noreturn;
         if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);
+        if (other.data == .if_expr and (expected == null or soft)) b.only_hint = other;
         y = if_branch(
             b, cond, false, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty
         );
     }
+    if (expected == null) expected = either_optional(x.ty, y.ty)
+    else if (soft) expected = either_optional(expected, x.ty) ?? either_optional(expected, y.ty) ?? expected;
     if (expected) |t| {
         x = coerce(b, x, t);
         y = coerce(b, y, t);
@@ -1356,6 +1361,13 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         .otherwise = y
     } });
     return with_pre(b, pre, res, n.span);
+}
+
+// 一支是 ?T、另一支是 T：给 ?T（同 Zig）；别的 null
+pub fn either_optional(x: *Type, y: *Type) ?*Type {
+    if (x.data == .optional and x.data.optional == y) return x;
+    if (y.data == .optional and y.data.optional == x) return y;
+    return null;
 }
 
 // &.{ … }、.{}：自己说不出类型，要落到有类型的地方

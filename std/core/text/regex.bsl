@@ -8,7 +8,8 @@
 写法（按 UTF-8 的码点，同 RE2）：字面（含非 ASCII 的）、.（除了 \n 的任何码点）、[abc] [^a-z] [α-ω]、
 \d \w \s \D \W \S（只算 ASCII，同 RE2；[] 里也能写）、\p{L} \p{Lu} \pL \p{Greek} \p{Any} \P{…}（一般类别、文字的名字，[] 里也行）、
 \x{1F600} \xHH、\n \t \r、\. 这样的标点转义、* + ? {m} {m,} {m,n}（贪婪；后面跟 ? 是懒的）、|、( )（捕获）、(?: )、^ $、\b（ASCII 的单词边界）、
-命名的分组 (?P<name> ) / (?<name> )（re.group_index("name") 给出第几组）、不分大小写 (?i)（管到所在的组结尾）/ (?-i) / (?i: )。
+命名的分组 (?P<name> ) / (?<name> )（re.group_index("name") 给出第几组）、
+标志（同 RE2）：(?i) 不分大小写、(?m) 让 ^ $ 也认每一行的开头结尾、(?s) 让 . 也认 \n；能合着写 (?im)，- 后面的是关掉 (?i-m)，管到所在的组结尾，(?i: ) 只管这一组。
 (?i) 按 Unicode 的一对一大小写折叠（同 RE2：k 也认 K 和 开尔文符号 K，ß 这类折成几个字的不算），字符类、\p{…} 也一样。
 匹配取最左、优先级最高的（同 Perl）；. 和字符类只认合法的 UTF-8。
 怎么跑：解析成语法树，编成按字节走的 NFA 指令，正着、倒着各一份（字符类按 UTF-8 拆成字节区间的序列、插进前缀树，相同的末字节共用）。
@@ -49,7 +50,7 @@ pub const Match = struct {
 
 // ---------------------------------------------------------------- 编出来的程序
 
-const Op = enum(u8) { byte, range, class, split, jmp, save, match, bol, eol, word_b };
+const Op = enum(u8) { byte, range, class, split, jmp, save, match, bol, eol, line_start, line_end, word_b };
 
 // byte 的 a 是字节；range 的 a..b 是字节区间（a > b 时什么都不匹配）；class 的 a 是位图的下标；
 // split 的 a、b 是两个去处（a 优先）；jmp 的 a；save 的 a 是槽
@@ -244,6 +245,12 @@ pub const Regex = struct {
                 },
                 .eol => {
                     if (pos == s.len) self.push(&sp, pc + 1, my);
+                },
+                .line_start => {
+                    if (pos == 0 or s[pos - 1] == '\n') self.push(&sp, pc + 1, my);
+                },
+                .line_end => {
+                    if (pos == s.len or s[pos] == '\n') self.push(&sp, pc + 1, my);
                 },
                 .word_b => {
                     const before = pos > 0 and is_word(s[pos - 1]);
@@ -549,7 +556,10 @@ const Builder = struct {
 
 // ---------------------------------------------------------------- 语法树和解析
 
-const Kind = enum(u8) { empty, lit, class, concat, alt, repeat, group, bol, eol, word_b };
+// 写法里的标志
+const Flags = struct { fold: bool = false, lines: bool = false, dot_all: bool = false }; // (?i) (?m) (?s)
+
+const Kind = enum(u8) { empty, lit, class, concat, alt, repeat, group, bol, eol, line_start, line_end, word_b };
 
 // lit：a 是码点；class：ranges[a .. a + b]（排好、合并过）；concat / alt：kids[a .. a + b]；
 // repeat：a 是子节点，b..c 次（c 是 inf 时不限），lazy；group：a 是子节点，b 是第几组（0 是不捕获的）
@@ -567,7 +577,7 @@ const Parser = struct {
     tmp: Vec(Range), // 正在解析的字符类的区间
     set: Vec(Range), // \p{…} 查出来的区间（取反前）
     names: Vec(GroupName), // 命名的分组（名字指着写法）
-    fold: bool = false, // (?i)：字面、字符类按大小写折叠
+    on: Flags = .{},
 
     fn deinit(self: *Parser) void {
         self.nodes.deinit();
@@ -684,7 +694,7 @@ const Parser = struct {
         if (c == '(') {
             self.i += 1;
             var g: u32 = 0;
-            const outer = self.fold; // 组里的 (?i) 只管到组的结尾
+            const outer = self.on; // 组里的标志只管到组的结尾
             if (self.i < self.p.len and self.p[self.i] == '?') {
                 self.i += 1;
                 if (try self.group_name()) |name| {
@@ -692,50 +702,60 @@ const Parser = struct {
                     g = self.groups;
                     try self.names.push(.{ .name, .index = g });
                 } else {
-                    // (?:  (?i)  (?-i)  (?i:  (?-i:
+                    // (?:  (?i)  (?-i)  (?im-s:
                     var on = true;
                     var any = false;
-                    var fold = self.fold;
-                    while (self.i < self.p.len and (self.p[self.i] == 'i' or self.p[self.i] == '-')) : (self.i += 1) {
-                        if (self.p[self.i] == '-') {
-                            if (!on) return error.syntax;
-                            on = false;
-                        } else {
-                            fold = on;
-                            any = true;
+                    var flags = self.on;
+                    while (self.i < self.p.len) : (self.i += 1) {
+                        switch (self.p[self.i]) {
+                            '-' => {
+                                if (!on) return error.syntax;
+                                on = false;
+                                any = false; // - 后面得有
+                                continue;
+                            },
+                            'i' => flags.fold = on,
+                            'm' => flags.lines = on,
+                            's' => flags.dot_all = on,
+                            else => break,
                         }
+                        any = true;
                     }
-                    if (self.i >= self.p.len) return error.syntax;
+                    if (self.i >= self.p.len or (!on and !any)) return error.syntax;
                     if (self.p[self.i] == ')') { // (?i)：管到所在的组结尾
                         if (!any) return error.syntax;
                         self.i += 1;
-                        self.fold = fold;
+                        self.on = flags;
                         return self.node(.{ .kind = .empty });
                     }
                     if (self.p[self.i] != ':') return error.syntax;
                     self.i += 1;
-                    self.fold = fold;
+                    self.on = flags;
                 }
             } else {
                 self.groups += 1;
                 g = self.groups;
             }
             const inner = try self.alt();
-            self.fold = outer;
+            self.on = outer;
             if (self.i >= self.p.len or self.p[self.i] != ')') return error.syntax;
             self.i += 1;
             return self.node(.{ .kind = .group, .a = inner, .b = g });
         }
         if (c == '*' or c == '+' or c == '?' or c == ')') return error.syntax;
         self.i += 1;
-        if (c == '.') { // 除了 \n 的码点
+        if (c == '.') { // 除了 \n 的码点；(?s) 时全部
             self.tmp.truncate(0);
+            if (self.on.dot_all) {
+                try self.tmp.push(.{ .lo = 0, .hi = max_cp });
+                return self.class_from_tmp(false);
+            }
             try self.tmp.push(.{ .lo = 0, .hi = 9 });
             try self.tmp.push(.{ .lo = 11, .hi = max_cp });
             return self.class_from_tmp(false);
         }
-        if (c == '^') return self.node(.{ .kind = .bol });
-        if (c == '$') return self.node(.{ .kind = .eol });
+        if (c == '^') return self.node(.{ .kind = if (self.on.lines) .line_start else .bol });
+        if (c == '$') return self.node(.{ .kind = if (self.on.lines) .line_end else .eol });
         if (c == '[') return self.bracket();
         if (c == '\\') return self.escape();
         self.i -= 1;
@@ -744,7 +764,7 @@ const Parser = struct {
 
     // 字面：(?i) 时换成和它折叠成同一个的那几个
     fn lit(self: *Parser, cp: u32) !u32 {
-        if (self.fold) {
+        if (self.on.fold) {
             var buf: [8]u32 = undefined;
             const n = text.case_orbit(cp, &buf);
             if (n > 1) {
@@ -958,7 +978,7 @@ const Parser = struct {
     // tmp 里的区间排好、合并（(?i) 时加上折叠成同一个的，neg 时再取反）放进 ranges，出一个 class 节点
     fn class_from_tmp(self: *Parser, neg: bool) !u32 {
         var n = self.merge_tmp();
-        if (self.fold) {
+        if (self.on.fold) {
             // 两遍：[K] 第一遍加进 k，第二遍才加得进同样折成 k 的开尔文符号
             for _ in [0..2) {
                 var it = text.fold_pairs();
@@ -1121,6 +1141,8 @@ const Emitter = struct {
             },
             .bol => try self.inst(.{ .op = if (self.reverse) Op.eol else Op.bol }),
             .eol => try self.inst(.{ .op = if (self.reverse) Op.bol else Op.eol }),
+            .line_start => try self.inst(.{ .op = if (self.reverse) Op.line_end else Op.line_start }),
+            .line_end => try self.inst(.{ .op = if (self.reverse) Op.line_start else Op.line_end }),
             .word_b => try self.inst(.{ .op = .word_b }),
         }
     }
@@ -1332,6 +1354,7 @@ const Emitter = struct {
 const searching: u8 = 1; // 没锚定、还没碰到 match：每个位置都开一个新线程（优先级最低）
 const prev_word: u8 = 2; // 前一个字节是单词字符（\b 用）
 const at_start: u8 = 4; // 在开头（^ 用；倒着跑时是正着的结尾）
+const after_break: u8 = 16; // 前一个字节是换行（(?m) 的 ^ 用；倒着跑时是 $）。程序里没用到就不记，免得多出一倍状态
 const matched: u8 = 8; // 吃进这个状态的那个字节之前，有匹配结束
 const eof: u32 = 256; // 走 ε 时“下一个字节”是结尾
 const unknown: u32 = 0xFFFFFFFF; // 转移还没算
@@ -1343,6 +1366,7 @@ const State = struct { start: u32, len: u32, flags: u8, eof: u8 = 0 }; // eof：
 const Dfa = struct {
     prog: []const Inst,
     classes: []const Class,
+    by_line: bool = false, // 有 line_start、line_end
     leftmost_first: bool, // 碰到 match 丢掉优先级更低的线程（找最左、优先级最高的结尾）；不然全留着（整串匹配、倒着找最远的开头）
     byte_class: [256]u8, // 字节 → 等价类（同一类的字节在每条指令上表现一样）
     nclass: u32,
@@ -1360,6 +1384,7 @@ const Dfa = struct {
 
     fn init(prog: []const Inst, classes: []const Class, leftmost_first: bool) Dfa {
         var cut: [257]bool = #zero([257]bool);
+        var by_line = false;
         for ins in prog {
             if (ins.op == .byte) {
                 cut[ins.a as usize] = true;
@@ -1371,6 +1396,10 @@ const Dfa = struct {
                 for b in [1..256) { if (classes[ins.a as usize].has(b as u8) != classes[ins.a as usize].has((b - 1) as u8)) {
                     cut[b] = true;
                 }; }
+            } else if (ins.op == .line_start or ins.op == .line_end) {
+                by_line = true;
+                cut['\n'] = true;
+                cut['\n' + 1] = true;
             } else if (ins.op == .word_b) {
                 for b in [1..256) { if (is_word(b as u8) != is_word((b - 1) as u8)) {
                     cut[b] = true;
@@ -1383,7 +1412,7 @@ const Dfa = struct {
             if (b > 0 and cut[b]) k += 1;
             bc[b] = k as u8;
         }
-        return .{ .prog, .classes, .leftmost_first, .byte_class = bc, .nclass = k + 1 };
+        return .{ .prog, .classes, .by_line, .leftmost_first, .byte_class = bc, .nclass = k + 1 };
     }
 
     fn deinit(self: *Dfa, a: mem.Allocator) void {
@@ -1404,7 +1433,7 @@ const Dfa = struct {
         self.prepare(a);
         var flags: u8 = if (anchored) 0 else searching;
         if (from == 0) flags |= at_start;
-        if (from > 0 and is_word(s[from - 1])) flags |= prev_word;
+        if (from > 0) flags |= self.before(s[from - 1]);
         var start: [1]u32 = .{0};
         var si = self.intern(a, if (anchored) start[0..1] else start[0..0], flags);
         var last: usize = none;
@@ -1427,7 +1456,7 @@ const Dfa = struct {
         self.prepare(a);
         var flags: u8 = 0;
         if (end == s.len) flags |= at_start; // 倒着的“开头”是正着的结尾（倒着的程序里 $ 编成了 bol）
-        if (end < s.len and is_word(s[end])) flags |= prev_word;
+        if (end < s.len) flags |= self.before(s[end]);
         var start: [1]u32 = .{0};
         var si = self.intern(a, start[0..1], flags);
         var best: usize = none;
@@ -1447,6 +1476,12 @@ const Dfa = struct {
             if (self.states.items[t as usize].flags & matched != 0) best = lo;
         }
         return best;
+    }
+
+    // 刚过去的字节是 c：后面的断言要知道的
+    fn before(self: *const Dfa, c: u8) u8 {
+        if (is_word(c)) return prev_word;
+        return if (self.by_line and c == '\n') after_break else 0;
     }
 
     fn prepare(self: *Dfa, a: mem.Allocator) void {
@@ -1487,7 +1522,7 @@ const Dfa = struct {
         }
         var nf: u8 = 0;
         if (flags & searching != 0 and !(m and self.leftmost_first)) nf |= searching;
-        if (is_word(c as u8)) nf |= prev_word;
+        nf |= self.before(c as u8);
         if (m) nf |= matched;
         return self.intern(a, self.nxt.items, nf);
     }
@@ -1525,6 +1560,12 @@ const Dfa = struct {
                     },
                     .eol => {
                         if (c == eof) (self.work.push(a, pc + 1));
+                    },
+                    .line_start => {
+                        if (st.flags & (at_start | after_break) != 0) self.work.push(a, pc + 1);
+                    },
+                    .line_end => {
+                        if (c == eof or c == '\n') self.work.push(a, pc + 1);
                     },
                     .word_b => {
                         const before = st.flags & prev_word != 0;
