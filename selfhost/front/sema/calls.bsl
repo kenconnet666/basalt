@@ -524,6 +524,19 @@ pub fn infer_vars(n0: ?*ast.Node, out: *RawList([]const u8), a: mem.Allocator) v
     }
 }
 
+// 类型模式里构造器的名字：RawList($T)、*RawList($T) → RawList
+fn constructor_name(n: *ast.Node) ?[]const u8 {
+    return switch (n.data) {
+        .ptr_type => |p| constructor_name(p.elem),
+        .call => |c| switch (c.callee.data) {
+            .ident => |name| name,
+            .field => |f| f.name,
+            else => null,
+        },
+        else => null,
+    };
+}
+
 // 推断：参数的类型模式（$T、*T、[]T、?T、[N]T、RawList($T)、Fn(A) $R、#Vector($N, $T)、#Matrix($R, $C, $T)）对上实参的类型，绑还没绑的推断变量
 pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []const u8) void {
     const pat = pat0 ?? return;
@@ -1043,15 +1056,23 @@ pub fn fn_instance(
                 if (types.has_error(c.ty)) return null;
             }
             var who: []const u8 = v;
-            for p in f.params {
+            for p, i in f.params, [0..) {
                 var mine: RawList([]const u8) = .{};
+                defer mine.deinit(a);
                 infer_vars(p.ty, &mine, a);
-                if (mine.items.contains(v)) {
-                    who = p.name;
-                    mine.deinit(a);
-                    break;
-                }
-                mine.deinit(a);
+                if (!mine.items.contains(v)) continue;
+                who = p.name;
+                // Box($T) 对上的不是 Box 的实例：多半 Box 是返回类型的函数，它造的类型不记参数
+                const callee = constructor_name(p.ty.!) ?? break;
+                var got = if (checked[i]) |c0| c0.ty else break;
+                if (got.data == .pointer) got = got.data.pointer.elem;
+                const nd = got.named() ?? break;
+                if (nd.ctor != null) break;
+                rep(
+                    b, "S026", at,
+                    $"can't infer '{v}': {tname(b, got)} isn't an instance of a generic struct '{callee}' (a type made by a 'fn {callee}(…) type' doesn't keep its arguments; declare 'const {callee}(…) = struct {{ … }}')"
+                );
+                return null;
             }
             rep(b, "S026", at, $"can't infer the type of '{who}': give the literal a type, e.g. '3 as i32'");
             return null;

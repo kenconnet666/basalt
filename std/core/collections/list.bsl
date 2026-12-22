@@ -135,6 +135,11 @@ pub const List(T: type) = struct {
         return swap_remove_at(T, &self.items, i);
     }
 
+    // 只留前 n 个（n 不能比长度大）
+    pub fn truncate(self: *Self, n: usize) void {
+        self.items = self.items[0..n];
+    }
+
     // 清空（留着分配的）
     pub fn clear(self: *Self) void {
         self.items = self.items[0..0];
@@ -260,6 +265,11 @@ pub const RawList(T: type) = struct {
     // 拿掉第 i 个，最后一个填过来（不保序，O(1)）
     pub fn swap_remove(self: *Self, i: usize) T {
         return swap_remove_at(T, &self.items, i);
+    }
+
+    // 只留前 n 个（n 不能比长度大）
+    pub fn truncate(self: *Self, n: usize) void {
+        self.items = self.items[0..n];
     }
 
     // 清空（留着分配的）

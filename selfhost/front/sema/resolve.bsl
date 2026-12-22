@@ -953,6 +953,22 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             return x.tt().optional(e);
         },
+        .anon_init => |items| { // .{ A, B }：元组的类型，写法同值
+            const elems = mem.alloc(x.al(), *Type, items.len);
+            for it, i in items, [0..) {
+                if (it.name.len != 0 or it.spread or it.value.data == .enum_lit or items.len == 0) {
+                    report(x, "S018", it.value.span, $"a tuple type lists its element types: '.{{ i32, u8 }}'");
+                    return x.error_t();
+                }
+                elems[i] = resolve_type(x, it.value);
+                if (is_error(elems[i])) return elems[i];
+            }
+            if (items.len == 0) {
+                report(x, "S018", n.span, $"a type was expected here");
+                return x.error_t();
+            }
+            return x.tt().tuple(elems);
+        },
         .container_type => {
             report(
                 x, "S005", n.span,
@@ -2879,6 +2895,28 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
     return func;
 }
 
+// 函数的返回类型：能就地写结构体（fn bounds() struct { lo: f32, hi: f32 }：多个返回值，syntax.md 第 4 节），外面包着 ?、! 也行
+fn result_type(x: Ctx, func: *hir.Function, r: *ast.Node) *Type {
+    switch (r.data) {
+        .container_type => {
+            const t = new_named(x.c, r, fmt.alloc_print(x.al(), $"{func.display}.Result"), .{});
+            t.named().!.env = x.env; // 自己定的：泛型实例里的也能用实例的绑定
+            t.named().!.outer = func.owner;
+            resolve_named(x.c, t);
+            return t;
+        },
+        .optional_type => |inner| if (inner.data == .container_type) return x.tt()
+            .optional(result_type(x, func, inner)),
+        .error_union_type => |inner| {
+            if (inner.data == .container_type
+                    or (inner.data == .optional_type and inner.data.optional_type.data == .container_type))
+                return error_union_of(x, result_type(x, func, inner), inner.span);
+        },
+        else => {},
+    }
+    return resolve_type(x, r);
+}
+
 // 函数的签名：参数（编译期的参数在实例的绑定里、不传）、返回类型；在函数所在的模块里、带着它的绑定
 pub fn resolve_signature(w: *World, func: *hir.Function) void {
     const f = func.decl;
@@ -2927,14 +2965,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     code_index.index_fn(x.c, f, func.owner != null or func.iface != null); // 接口的默认实现（Io.make_path）也是方法：同它用到处的颜色
     var ret = x.tt().void_t;
     if (f.ret) |r| {
-        if (r.data == .container_type) { // fn bounds() struct { lo: f32, hi: f32 }：多个返回值（syntax.md 第 4 节）
-            ret = new_named(x.c, r, fmt.alloc_print(x.al(), $"{func.display}.Result"), .{});
-            ret.named().!.env = x.env; // 自己定的：泛型实例里的也能用实例的绑定
-            ret.named().!.outer = func.owner;
-            resolve_named(x.c, ret);
-        } else {
-            ret = resolve_type(x, r);
-        }
+        ret = result_type(x, func, r);
     }
     func.ty = x.tt().function(params.items, ret);
     fn_attrs(x, func, f);

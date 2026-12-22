@@ -141,12 +141,15 @@ const prec_pipe: i32 = 1; // |> <|
 const prec_or: i32 = 2;
 const prec_and: i32 = 3;
 const prec_cmp: i32 = 4; // 比较和 in、≈ ∈ ⊂ …：不能连写
-const prec_bit: i32 = 5;
-const prec_shift: i32 = 6;
-const prec_add: i32 = 7;
-const prec_mul: i32 = 8;
-const prec_pow: i32 = 9; // **
-const prec_compose: i32 = 10; // ∘
+const prec_else: i32 = 5; // ?? catch，和 <|> ~>
+const prec_bit_or: i32 = 6; // 位运算之间照 C、Rust：& 比 ^ 紧，^ 比 | 紧
+const prec_bit_xor: i32 = 7;
+const prec_bit_and: i32 = 8;
+const prec_shift: i32 = 9;
+const prec_add: i32 = 10;
+const prec_mul: i32 = 11;
+const prec_pow: i32 = 12; // **
+const prec_compose: i32 = 13; // ∘
 
 fn binary_prec(k: Tok) i32 {
     return switch (k) {
@@ -155,7 +158,10 @@ fn binary_prec(k: Tok) i32 {
         .kw_and => prec_and,
         .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq, .u_approx, .u_equiv, .u_in, .u_notin, .u_subset, .u_subseteq,
         .u_supset, .u_supseteq => prec_cmp,
-        .amp, .caret, .pipe, .question2, .kw_catch, .lt_pipe_gt, .tilde_gt => prec_bit,
+        .question2, .kw_catch, .lt_pipe_gt, .tilde_gt => prec_else,
+        .pipe => prec_bit_or,
+        .caret => prec_bit_xor,
+        .amp => prec_bit_and,
         .shl, .shr, .shl_pipe => prec_shift,
         .plus, .minus, .plus_percent, .minus_percent, .plus_pipe, .minus_pipe, .plus_plus, .lt_gt, .lt_plus_gt,
         .u_oplus, .u_cup => prec_add,

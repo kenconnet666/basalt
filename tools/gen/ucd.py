@@ -3,7 +3,7 @@
 #
 # 表都是小端的二进制，三种格式：
 # - 区间表（gcb / wb / lb / width / ccc / gc / script / bidi / emoji）：每条 8 字节，u32 lo、u32 (hi | 值 << 21)；按 lo 排好、不重叠，没列的码点是值 0；查的时候二分。
-# - 映射表（decomp / kdecomp / lower / upper / fold / bracket）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
+# - 映射表（decomp / decomp1 / kdecomp / lower / upper / fold / bracket / mirror）：u32 条数 n；n 条 8 字节的 u32 码点、u32 (起点 << 8 | 个数)，按码点排好；后面是 u32 的码点池。
 # - 组合表（comp）：每条 12 字节，u32 第一个、u32 第二个、u32 合成的；按（第一个，第二个）排好。
 # - 名字表（script_names）：文字的名字（Scripts.txt 里的长名字，同 RE2 的 \p{Greek}），一行一个，第 k 行是 script.bin 里的值 k + 1。
 # 谚文音节（AC00..D7A3）的分解、组合按算法做，不在表里。
@@ -27,6 +27,7 @@ FILES = {
     'NormalizationTest.txt': 'NormalizationTest.txt',
     'emoji-data.txt': 'emoji/emoji-data.txt',
     'Scripts.txt': 'Scripts.txt',
+    'BidiMirroring.txt': 'BidiMirroring.txt',
     'DerivedBidiClass.txt': 'extracted/DerivedBidiClass.txt',
     'BidiBrackets.txt': 'BidiBrackets.txt',
     'BidiTest.txt': 'BidiTest.txt',
@@ -337,7 +338,12 @@ def main():
         if f[2] != 'n':
             bracket[cp] = [full(cp if f[2] == 'o' else other)[0], 1 if f[2] == 'o' else 0]
 
+    # 镜像：从右往左排时换成哪个字（( → )）；拆一步的规范分解（整形、输入法要一步一步拆，decomp 是拆到底的）
+    mirror = {int(f[0], 16): [int(f[1], 16)] for f in lines('BidiMirroring.txt')}
+
     n = {
+        'mirror.bin': write_map('mirror.bin', mirror),
+        'decomp1.bin': write_map('decomp1.bin', {c: v for c, v in raw.items() if v != decomp[c]}),
         'emoji.bin': write_ranges('emoji.bin', emoji),
         'bidi.bin': write_ranges('bidi.bin', bidi),
         'bracket.bin': write_map('bracket.bin', bracket),

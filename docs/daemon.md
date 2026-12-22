@@ -82,6 +82,9 @@
   常量单独一个颜色，const 的局部变量和别的局部变量一个颜色。
   崩了重起：编辑器的 LSP 客户端自己重起崩掉的服务（vscode-languageclient 默认 3 分钟内重起 5 次，JetBrains 的平台 LSP 同样），状态都在编辑器那边，重起不丢东西。
 - `basalt mcp`（`selfhost/ide/servers/mcp.bsl`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
+  2026-12-22（用户要的：优先用它、有问题就修；做法自己定的）：客户端整个会话只起一次服务器，编译器重编以后连着的还是旧的、新语法全报错。
+  现在小客户端夹在中间一行一行地转（`driver/daemon/mcp_relay.bsl`）：来请求时看 `basalt-core` 的改动时间，换了就在手上没活、没开调试会话时起新的、
+  重放 `initialize`；它崩了就给没答完的回错误、下一个请求再起。工具列表客户端只问一次：新加的工具要重连才看得到。`tools/check/mcp_relay.py` 核对。
   工具：check（一行一个诊断，带提示和机器改法）、types（一段行里每个名字的类型、没写类型的变量推出来的）、definition / references（**按名字和行**，代理不用数列）、
   symbols、rename（直接改文件，或者只列出）、actions（一段上的快速修复和重构，同编辑器的灯泡：加文档、抽成常量、诊断带的改法、允许这条警告；
   列出每处改动，给编号就套上写回）、complete（光标处的补全）、build / run / test（输出和退出码，120 秒超时）、explain、format、fix；

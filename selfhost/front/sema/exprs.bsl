@@ -1279,7 +1279,12 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     const then_null = expected == null and i.then.data == .null_lit and other.data != .null_lit;
     var x: *hir.Expr = undefined;
     var y: *hir.Expr = undefined;
-    if (then_null) { // null 在 then 那支：先查 else 那支，拿它的类型
+    const then_empty = expected == null and needs_target(i.then) and !needs_target(other) and other.data != .null_lit;
+    if (then_empty) { // &.{} 在 then 那支：同上，要别的那支的类型
+        y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null);
+        if (!is_err(y.ty) and !y.ty.is_untyped() and y.ty.data != .noreturn) expected = y.ty;
+        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
+    } else if (then_null) { // null 在 then 那支：先查 else 那支，拿它的类型
         y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null);
         if (!is_err(y.ty) and !y.ty.is_untyped() and y.ty.data != .noreturn) expected = optional_of(b, y.ty);
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
@@ -1310,6 +1315,15 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         .otherwise = y
     } });
     return with_pre(b, pre, res, n.span);
+}
+
+// &.{ … }、.{}：自己说不出类型，要落到有类型的地方
+fn needs_target(n: *ast.Node) bool {
+    return switch (n.data) {
+        .unary => |u| u.op == .amp and u.operand.data == .anon_init,
+        .anon_init => |items| items.len == 0,
+        else => false,
+    };
 }
 
 // if 当值的一支：捕获绑在它自己的作用域里
