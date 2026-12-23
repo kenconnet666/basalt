@@ -8,6 +8,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.{LineIndex};
 import std.core.fmt;
+import std.io;
 import std.core.collections.{List, RawList};
 import ..load;
 import basalt.syntax.ast;
@@ -327,6 +328,18 @@ pub fn has_infer(n0: ?*ast.Node) bool {
     }
 }
 
+// member 其实是 unit（别的包的一个文件夹的 index.bsl）旁边的文件或子文件夹、index.bsl 没把它当模块转出：给那个文件夹的名字。
+// 这时说“member 是个声明”是错的
+fn unexported_file(c: *Checker, unit: u32, member: []const u8) ?[]const u8 {
+    if (unit == no_unit) return null;
+    const u = &c.w.prog.units.items[unit];
+    if (!u.is_index) return null;
+    const here = c.w.prog.list_dir(io.path.parent(u.path));
+    if (!here.dirs.items.contains(member) and !here.files.items.contains(fmt.alloc_print(c.al(), $"{member}.bsl")))
+        return null;
+    return u.prefix;
+}
+
 // import 的一条（build.md 第 1 节）：绑一个模块、模块里的声明（别名），或者记下 x.*；auto import 绑进这个文件夹的自动导入
 // （只在 index.bsl 里），pub import 是转出
 fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
@@ -385,7 +398,12 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
         if (member.len != 0) {
             c.err(
                 "S004", c.at(imp.path_span),
-                fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module")
+                if (unexported_file(c, target.unit, member)) |from|
+                    fmt.alloc_print(
+                        c.al(),
+                        $"'{from}' doesn't export a module '{member}' (other packages only see what its index.bsl exports): pick the names from '{from}' itself"
+                    )
+                else fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module")
             );
             return;
         }

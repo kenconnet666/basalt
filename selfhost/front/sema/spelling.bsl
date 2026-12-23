@@ -1,0 +1,199 @@
+//*
+拼错了的名字：报“不认识这个名字 / 没有这个字段”时给出最像的那个（did you mean）和一键改法。
+最像怎么算在 std.core.text.nearest（照 rustc、TypeScript 的界限）。
+候选的范围同查名字（resolve.lookup）、取成员（code_index.probe_type）的，但只看名字、不解析声明：
+报错的路上不再惹出别的错。
+*//
+
+import std.core.fmt;
+import std.core.collections.{HashMap};
+import std.core.text.{Nearest};
+import basalt.syntax.ast;
+import .types.{Type};
+import .checker;
+import .checker.{Span, Checker, Symbol};
+import .resolve;
+import .ifaces;
+import .body.{Body};
+
+/// 单独写的名字：局部变量（连 lambda 外层的）、泛型绑定、所在类型里的成员和函数、这个模块的声明和 import、
+/// 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的、内建类型。
+/// types_only：写类型的位置，只给能当类型的。没有像的给 ""
+pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only: bool) []const u8 {
+    var n = Nearest.to(name);
+    const c = x.c;
+    if (!types_only) {
+        var body = scope;
+        while (body) |b| {
+            var i = b.names.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (!b.names.items[i].local.hidden) n.offer(b.names.items[i].name);
+            }
+            body = b.parent;
+        }
+    }
+    if (x.env) |env| {
+        for *e in env.items {
+            if (!types_only or e.value == .ty) n.offer(e.key);
+        }
+    }
+    var owner = x.owner;
+    while (owner) |t| {
+        const nd = t.named() ?? break;
+        for *m in nd.members.items { offer_symbol(&n, m.name, m, types_only); }
+        if (!types_only) {
+            var it = nd.methods.iter();
+            while (it.next()) |e| offer_plain(&n, e.key);
+            var gi = nd.generic_fns.iter();
+            while (gi.next()) |e| offer_plain(&n, e.key);
+        }
+        owner = nd.outer;
+    }
+    offer_table(&n, c, &c.syms, false, false, types_only);
+    const u = c.src();
+    for s in u.siblings.items {
+        if (s != checker.no_unit) offer_table(&n, &c.w.mods[s], &c.w.mods[s].syms, true, true, types_only);
+    }
+    for idx in u.index_chain.items {
+        offer_table(&n, &c.w.mods[idx], &c.w.mods[idx].auto_syms, false, false, types_only);
+    }
+    for g in c.globs.items {
+        if (g.unit != checker.no_unit)
+            offer_table(&n, &c.w.mods[g.unit], &c.w.mods[g.unit].syms, true, false, types_only);
+    }
+    for t in builtin_types { n.offer(t); }
+    return n.best;
+}
+
+// 任意位宽的整数（u7、i128）不列：常用的这些够认出 ussize、boool、flaot
+const builtin_types = [_][]const u8{
+    "void", "bool", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "usize", "isize", "f32", "f64", "type",
+    "anyerror", "anyopaque", "noreturn",
+};
+
+/// x.name（on_type 为假：值的字段、变体、方法）、T.name / .name（on_type：枚举的成员、变体、类型里的函数和常量）
+pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []const u8 {
+    var n = Nearest.to(name);
+    var t = t0;
+    if (on_type) {
+        if (t.data == .optional) t = t.data.optional;
+        if (t.data == .error_union) t = t.data.error_union.payload;
+    }
+    if (t.data == .pointer and !t.data.pointer.many and !on_type) t = t.data.pointer.elem;
+    offer_fields(&n, t, on_type);
+    if (!on_type) offer_builtin_methods(&n, c, t);
+    const nd = t.named() ?? return n.best;
+    var it = nd.methods.iter();
+    while (it.next()) |e| {
+        if (on_type or ast.receives(e.value.decl, nd.display)) offer_plain(&n, e.key);
+    }
+    var gi = nd.generic_fns.iter();
+    while (gi.next()) |e| {
+        if (on_type or ast.receives(e.value, nd.display)) offer_plain(&n, e.key);
+    }
+    if (on_type) {
+        for *m in nd.members.items { offer_plain(&n, m.name); }
+    }
+    return n.best;
+}
+
+/// 结构体字面量、解构里的 .name：只有字段（联合是变体，枚举是成员）
+pub fn of_field(t: *Type, name: []const u8) []const u8 {
+    var n = Nearest.to(name);
+    offer_fields(&n, t, false);
+    if (t.data == .enum_) {
+        for m in t.data.enum_.members.items { n.offer(m.name); }
+    }
+    return n.best;
+}
+
+/// 模块.name：它 pub 的声明（pub import 转出的也在里面）
+pub fn of_export(m: *Checker, name: []const u8, types_only: bool) []const u8 {
+    var n = Nearest.to(name);
+    offer_table(&n, m, &m.syms, true, false, types_only);
+    return n.best;
+}
+
+/// 报错。like 不空时接一句 did you mean，at 里的名字挂上改成 like 的改法（at 的末尾得正是 name：.name 的点留着）。
+/// 改法是猜的：编辑器里给人挑，basalt fix 要 --guesses 才套用
+pub fn report(c: *Checker, code: []const u8, at: Span, message: []const u8, name: []const u8, like: []const u8) void {
+    if (like.len == 0) return c.err(code, at, message);
+    c.err(code, at, fmt.alloc_print(c.al(), $"{message}; did you mean '{like}'?"));
+    if (!c.span_text(at).ends_with(name)) return;
+    c.guess(
+        fmt.alloc_print(c.al(), $"change to '{like}'"),
+        .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end },
+        like
+    );
+}
+
+/// 函数体里报：同 body.rep
+pub fn rep_like(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp, name: []const u8, like: []const u8) void {
+    report(b.x.c, code, b.at(span), fmt.alloc_print(b.al(), s), name, like);
+}
+
+fn offer_fields(n: *Nearest, t: *Type, on_type: bool) void {
+    switch (t.data) {
+        .enum_ => |et| {
+            if (on_type or et.flags) { for m in et.members.items { n.offer(m.name); } }
+        },
+        .union_ => |ut| { for v in ut.variants.items { n.offer(v.name); } },
+        .struct_ => |st| {
+            if (!on_type) { for f in st.fields.items { n.offer(f.name); } }
+        },
+        .interface_ => |it| { for m in it.methods.items { n.offer(m.name); } },
+        .slice => if (!on_type) {
+            n.offer("len");
+            n.offer("ptr");
+        },
+        .array => if (!on_type) n.offer("len"),
+        else => {},
+    }
+}
+
+// 数、切片、字符串上的方法在 std 里（同 code_index.probe_builtin_methods 的来处）
+fn offer_builtin_methods(n: *Nearest, c: *Checker, t: *Type) void {
+    const num = t.data == .int or t.data == .float or t.data == .decimal;
+    const elem = switch (t.data) { .slice => |s| s.elem, .array => |x| x.elem, else => if (num) t else return };
+    const bytes = !num and elem.data == .int and elem.data.int.bits == 8 and !elem.data.int.is_signed;
+    const names = [_][]const u8{ "std.core.math.num", "std.core.text.str", "std.core.collections.slice" };
+    for name, k in names, [0..) {
+        if (num != (k == 0) or (k == 1 and !bytes)) continue;
+        const m = ifaces.std_module(c.w, name) ?? continue;
+        var it = m.syms.iter();
+        while (it.next()) |e| {
+            const s = &m.symbols.items[e.value];
+            if (s.kind != .fn_ or !s.is_pub or s.is_import) continue;
+            const d = (s.decl ?? continue).data.fn_decl;
+            if (d.params.len == 0) continue;
+            const p = d.params[0].ty ?? continue;
+            if (num == (p.data != .slice_type)) offer_plain(n, e.key);
+        }
+    }
+}
+
+fn offer_table(
+    n: *Nearest, m: *Checker, table: *const HashMap([]const u8, u32), only_pub: bool, no_imports: bool, types_only: bool
+) void {
+    var it = table.iter();
+    while (it.next()) |e| {
+        const s = &m.symbols.items[e.value];
+        if (only_pub and !s.is_pub) continue;
+        if (no_imports and s.is_import) continue;
+        offer_symbol(n, e.key, s, types_only);
+    }
+}
+
+fn offer_symbol(n: *Nearest, name: []const u8, s: *const Symbol, types_only: bool) void {
+    // 类型的位置：函数、变量不是类型；别名（import 绑的）、常量可能是，留着
+    if (types_only and (s.kind == .fn_ or (s.kind == .global and s.global != null and s.global.!.is_mut))) return;
+    offer_plain(n, name);
+}
+
+// 运算符方法（写不出 x.operator+）、编译器造的（名字里有 . 或 $）不算
+fn offer_plain(n: *Nearest, name: []const u8) void {
+    if ((name.starts_with("operator") and name.len > 8) or name.index_of(".") != null or name.index_of("$") != null)
+        return;
+    n.offer(name);
+}

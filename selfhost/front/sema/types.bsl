@@ -687,7 +687,10 @@ pub const TypeTable = struct {
         return self.pointer_of(.{ .elem, .is_const, .many, .zero_end });
     }
 
+    // 指着、装着出错的类型的（*T、[]T、[n]T、?T、!T，T 没解析出来）还是出错的类型：报过一次了，
+    // 后面在它上面取字段、调方法不再连带报“*<error> has no method …”
     pub fn pointer_of(self: *TypeTable, p: PointerInfo) *Type {
+        if (p.elem.data == .error_) return self.error_t;
         const z = p.zero_end and p.many; // 只有 [*]T 能带结束符
         const k = PtrKey{
             .elem = p.elem,
@@ -713,6 +716,7 @@ pub const TypeTable = struct {
     }
 
     pub fn slice_z(self: *TypeTable, elem: *Type, is_const: bool, zero_end: bool) *Type {
+        if (elem.data == .error_) return self.error_t;
         const k = SliceKey{ .elem, .is_const, .zero_end };
         if (self.slices.get(k)) |t| return t;
         const t = self.make(.{ .slice = .{ .elem, .is_const, .zero_end } });
@@ -721,6 +725,7 @@ pub const TypeTable = struct {
     }
 
     pub fn array(self: *TypeTable, elem: *Type, len: u64) *Type {
+        if (elem.data == .error_) return self.error_t;
         const k = ArrayKey{ .elem, .len };
         if (self.arrays.get(k)) |t| return t;
         const t = self.make(.{ .array = .{ .elem, .len } });
@@ -771,6 +776,7 @@ pub const TypeTable = struct {
     }
 
     pub fn optional(self: *TypeTable, elem: *Type) *Type {
+        if (elem.data == .error_) return self.error_t;
         if (self.optionals.get(elem)) |t| return t;
         const t = self.make(.{ .optional = elem });
         self.optionals.put(self.al(), elem, t);
@@ -783,6 +789,7 @@ pub const TypeTable = struct {
 
     // !T
     pub fn error_union(self: *TypeTable, payload: *Type) *Type {
+        if (payload.data == .error_) return self.error_t;
         if (self.error_unions.get(payload)) |t| return t;
         const t = self.make(.{ .error_union = .{ .payload } });
         self.error_unions.put(self.al(), payload, t);

@@ -9,6 +9,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
+import .spelling;
 import .code_index;
 
 // ---------------------------------------------------------------- 调用：函数、方法（经值的自动取地址）、参数的默认值
@@ -74,7 +75,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     rep(b, "S011", c.callee.span, $"'{name}' is a type: convert with 'x as {name}'");
                     return call_failed(b, n, c);
                 }
-                rep(b, "S001", c.callee.span, $"unknown function '{name}'");
+                spelling.rep_like(
+                    b, "S001", c.callee.span, $"unknown function '{name}'", name, spelling.of_name(b.x, b, name, false)
+                );
                 return call_failed(b, n, c);
             }
             if (s.kind == .global) {
@@ -171,7 +174,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                         and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
                 const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)"
                     else "";
-                rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}");
+                spelling.rep_like(
+                    b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name,
+                    spelling.of_member(b.x.c, t, f.name, false)
+                );
                 code_index.index_guessed_member(b, f.name_span, t, f.name, .method);
                 return call_failed(b, n, c);
             }
@@ -299,7 +305,11 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
     }
     const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null);
     if (func == null) {
-        if (!is_err(t)) rep(b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'"); // 类型报过错的不再连带
+        if (!is_err(t)) // 类型报过错的不再连带
+            spelling.rep_like(
+                b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'", f.name,
+                spelling.of_member(b.x.c, t, f.name, true)
+            );
         code_index.index_guessed_member(b, f.name_span, t, f.name, .function); // Ops.rows(…)：类型参数上的函数
         return call_failed(b, n, c);
     }

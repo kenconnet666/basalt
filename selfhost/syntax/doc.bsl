@@ -8,7 +8,7 @@
 
 import std.core.mem;
 import std.core.text.ascii;
-import std.core.text.{LineIndex};
+import std.core.text.{LineIndex, edit_distance};
 import std.core.collections.{List, RawList};
 import .lexer.{block_mark, block_comment_end};
 import .ast.{Span, FnDecl};
@@ -177,23 +177,6 @@ fn known_tag(w: []const u8) []const u8 {
         if (w == k) return k;
     }
     return "";
-}
-
-// 编辑距离（插入、删除、替换各算 1）
-fn edit_distance(x: []const u8, y: []const u8) u32 {
-    var prev: [64]u32 = undefined;
-    var row: [64]u32 = undefined;
-    if (y.len + 1 > 64) return 99;
-    for j in [0 .. y.len + 1) { prev[j] = j as u32; }
-    for cx, i in x, [0..) {
-        row[0] = (i + 1) as u32;
-        for cy, j in y, [0..) {
-            const sub = prev[j] + (if (cx == cy) 0 else 1);
-            row[j + 1] = #min(#min(prev[j + 1] + 1, row[j] + 1), sub);
-        }
-        for j in [0 .. y.len + 1) { prev[j] = row[j]; }
-    }
-    return prev[y.len];
 }
 
 // 像拼错了的标签（@parm、@throws、@retrun）给出想写的那个；认识的、不像的给空

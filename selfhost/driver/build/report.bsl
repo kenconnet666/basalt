@@ -218,7 +218,7 @@ pub fn json_diag(al: mem.Allocator, lines: *Lines, d: *const Diag) []const u8 {
                     al, $"{{{json_where(al, lines, e.span)},\"text\":{json.quote(al, e.text).!}}}"
                 ));
             }
-            out.append_slice("]}");
+            out.append_slice(if (f.guess) "],\"guess\":true}" else "]}");
         }
         out.push(']');
     }

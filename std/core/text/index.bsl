@@ -25,6 +25,7 @@ pub import .diff; // 差异（Myers、histogram）、统一格式：text.diff.li
 pub import .line_index.{LineIndex, line_starts}; // 行表：偏移和行、列互换
 pub import .ascii; // ASCII 的字节分类和大小写：text.ascii.is_digit(c)
 pub import .bidi; // 双向文字（阿拉伯文、希伯来文；UAX #9）：text.bidi.resolve(a, s, null)
+pub import .nearest.{Nearest, edit_distance}; // 最像的名字（拼错时的“是不是想写 …”）：text.Nearest.to(name)
 pub import .url; // URL 解析（RFC 3986）和百分号编码：text.url.parse("postgres://u:p@h:5432/db?x=1")
 import std.core.mem;
 import std.core.collections;

@@ -9,6 +9,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
+import .spelling;
 import .code_index;
 
 /// .名字、.{ … } 落在 A | B 上：成员里只有一个认得它时就是那个（._accent 落到 Color | Gradient 的 Color 上）；几个都认得的要写明。
@@ -200,6 +201,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
     var base: ?*hir.Expr = null; // ..x：没写的字段照它的（它先算，存进隐藏变量）
     var const_base: ?[]*hir.Expr = null; // x 是常量结构体：直接拿它的字段（全局变量的初值要合成一个常量）
     var had_spread = false;
+    var unknown = false; // 写了没有的字段（多半是拼错的）：那条报了，不再说“缺”它想写的那个
     for it, k in items, [0..) {
         if (it.spread) {
             had_spread = true;
@@ -225,7 +227,11 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         }
         const i = si.field_index(it.name);
         if (i == null) {
-            rep(b, "S012", it.name_span, $"'{nd.display}' has no field '{it.name}'");
+            spelling.rep_like(
+                b, "S012", it.name_span, $"'{nd.display}' has no field '{it.name}'", it.name,
+                spelling.of_field(t, it.name)
+            );
+            unknown = true;
             if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支、占位实例里猜错的类型：值照样试查，字段名暂定登记
                 shadow_expr(b, value);
                 code_index.set_tentative(b.x.c, true);
@@ -289,7 +295,8 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             out.push(error_expr(b, n.span));
             continue;
         }
-        if (!had_spread) rep(b, "S002", n.span, $"missing field '{si.fields.items[i].name}' of '{nd.display}'");
+        if (!had_spread and !unknown)
+            rep(b, "S002", n.span, $"missing field '{si.fields.items[i].name}' of '{nd.display}'");
         out.push(error_expr(b, n.span));
     }
     if (si.backing != null) return with_pre(b, pre, packed_value(b, t, out.items, n.span), n.span); // packed struct：一个整数
@@ -436,6 +443,8 @@ fn field_type(b: *Body, t: *Type, it: ast.InitItem) ?*Type {
         return null;
     }
     for f in t.data.struct_.fields.items { if (f.name == it.name) return f.ty; }
-    rep(b, "S012", it.name_span, $"{tname(b, t)} has no field '{it.name}'");
+    spelling.rep_like(
+        b, "S012", it.name_span, $"{tname(b, t)} has no field '{it.name}'", it.name, spelling.of_field(t, it.name)
+    );
     return null;
 }

@@ -5,9 +5,10 @@
     路径是文件或文件夹（在文件夹里递归找 .bsl，跳过 basalt-out、node_modules、. 开头的）；不给路径就是当前文件夹。
     --check：不改文件，列出要改的，有就退出码 1（CI 用）。
 
-  - fix [--check] [--only=S102,…] [路径…]：查一遍（同 check：文件夹当包），把诊断里带的改法（只给改了不会变意思的）改进文件；只改用户自己的包；
+  - fix [--check] [--only=S102,…] [--guesses] [路径…]：查一遍（同 check：文件夹当包），把诊断里带的改法（只给改了不会变意思的）改进文件；只改用户自己的包；
     --only 只改这几种编号的（批量改写法时用：别的警告的改法——比如没用到的变量加 _——不跟着改）
     （std、下载的包、C 头文件生成的不动）；同一处改法只改一次，和前一处重叠的不改（再跑一遍接着改）。--check：列出要改的、有就退出码 1。
+    --guesses：猜的改法（拼错的名字换成最像的那个）也套用；平时这种只在编辑器里给人挑。
 *//
 
 import std.core.mem;
@@ -88,9 +89,12 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     defer paths.deinit(al);
     var only: RawList([]const u8) = .{};
     defer only.deinit(al);
+    var guesses = false;
     for x in args {
         if (x == "--check") {
             check = true;
+        } else if (x == "--guesses") {
+            guesses = true;
         } else if (x.strip_prefix("--target=")) |t| {
             target = platform.parse(t) ?? {
                 io.eprintln($"error: unknown target '{t}' (known: {platform.known}; or a triple like aarch64-linux-gnu)");
@@ -105,7 +109,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员
-    var got = Fixes{ .al, .only = only.items };
+    var got = Fixes{ .al, .only = only.items, .guesses };
     for p in paths.items {
         _ = build.build(a, p, .{
             .check_only = true,
@@ -163,6 +167,7 @@ const FileFixes = struct { path: []const u8, text: []const u8, edits: RawList(Fi
 const Fixes = struct {
     al: mem.Allocator,
     only: []const []const u8 = &.{}, // 空的是都要
+    guesses: bool = false, // 猜的改法（拼错的名字换成最像的）也套用
     files: RawList(FileFixes) = .{},
 
     fn wants(self: *const Fixes, code: []const u8) bool {
@@ -210,7 +215,7 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     for d in world.diags.items {
         if (!self.wants(d.code)) continue;
         for f in d.fixes.items {
-            var ok = true;
+            var ok = !f.guess or self.guesses;
             for e in f.edits { ok = ok and mine(e.span.unit); }
             if (!ok) continue;
             for e in f.edits {
@@ -411,6 +416,46 @@ test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
         \\
     ;
     try #expect((try run_fix(a, arena.allocator(), before, false)) == after);
+}
+
+test "basalt fix：拼错的名字的改法是猜的，平时不套用，--guesses 才换成最像的那个" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const before =
+        \\const P = struct { width: u32 };
+        \\const Color = enum { red, green };
+        \\fn area(p: P) u32 {
+        \\    return p.widht * 2;
+        \\}
+        \\pub fn main() void {
+        \\    const c: Color = .gren;
+        \\    _ = aera(.{ .width = if (c == .red) 1 else 2 });
+        \\}
+        \\
+    ;
+    const after =
+        \\const P = struct { width: u32 };
+        \\const Color = enum { red, green };
+        \\fn area(p: P) u32 {
+        \\    return p.width * 2;
+        \\}
+        \\pub fn main() void {
+        \\    const c: Color = .green;
+        \\    _ = area(.{ .width = if (c == .red) 1 else 2 });
+        \\}
+        \\
+    ;
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer io.blocking().delete_tree(al, dir) catch {};
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(io.blocking(), file, before);
+    try #expect(fix_cmd(a, &.{ "--check", file }) == 0 and fix_cmd(a, &.{file}) == 0); // 没有能自己套用的
+    try #expect((try io.read_file(io.blocking(), al, file)) == before);
+    try #expect(fix_cmd(a, &.{ "--check", "--guesses", file }) == 1 and fix_cmd(a, &.{ "--guesses", file }) == 0);
+    try #expect((try io.read_file(io.blocking(), al, file)) == after);
+    try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
 }
 
 // 意图明确的错误也带改法：改完这个文件就没有错了（缺 ';' 的放在单独的函数里：语法错恢复时同一个函数里后面的错可能要下一遍才报出来）

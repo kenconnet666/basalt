@@ -7,6 +7,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer.{tok_text};
 import .hir;
 import .types;
+import .spelling;
 
 // 读写在这里就展开成整数的移位、掩码；生成时 packed struct 就是它底下的整数
 
@@ -185,7 +186,10 @@ pub fn flags_value(b: *Body, t: *Type, items: []ast.InitItem, s: ast.Span) *hir.
         }
         const i = et.member_index(el.data.enum_lit);
         if (i == null) {
-            rep(b, "S012", el.span, $"'{et.named.display}' has no member '{el.data.enum_lit}'");
+            spelling.rep_like(
+                b, "S012", el.span, $"'{et.named.display}' has no member '{el.data.enum_lit}'", el.data.enum_lit,
+                spelling.of_field(t, el.data.enum_lit)
+            );
             return error_expr(b, s);
         }
         v |= et.members.items[i].value as i512;

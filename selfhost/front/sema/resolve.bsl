@@ -18,6 +18,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
+import .spelling;
 import .code_index;
 import basalt.platform.target as platform;
 import basalt.platform.cpu_features.{cpu_feature_known, llvm_feature};
@@ -177,7 +178,11 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
     const s = hide_symbol(m, name);
     if (s == null) {
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
-        if (!quiet) m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'"));
+        if (!quiet)
+            spelling.report(
+                m, "S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'"), name,
+                spelling.of_export(m, name, false)
+            );
         return null;
     }
     if (!s.is_pub) {
@@ -970,7 +975,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             const s = lookup(x.c, name, x.c.at(n.span));
             if (s == null) {
-                report(x, "S001", n.span, $"unknown type '{name}'");
+                spelling.report(
+                    x.c, "S001", x.c.at(n.span), fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
+                    spelling.of_name(x, null, name, true)
+                );
                 return x.error_t();
             }
             if (s.kind == .global) resolve(x.c, s); // 可能是类型的别名

@@ -48,6 +48,7 @@ pub const Edit = struct {
 pub const Fix = struct {
     title: []const u8,
     edits: []const Edit,
+    guess: bool = false, // 猜的（拼错的名字换成最像的）：编辑器里给人挑，basalt fix 不自己套用（--guesses 才套；同 rustc 的 MaybeIncorrect）
 };
 
 const Repeated = struct { first: usize, more: u32 };
@@ -380,6 +381,14 @@ pub const Checker = struct {
     // 给刚报的那条加一个改法（一处改动：span 换成 text）
     pub fn fix(self: *Checker, title: []const u8, span: Span, text: []const u8) void {
         self.w.fix(title, &.{.{ .span, .text }});
+    }
+
+    // 猜的改法：不一定对，给人挑
+    pub fn guess(self: *Checker, title: []const u8, span: Span, text: []const u8) void {
+        const i = self.w.last ?? return;
+        self.w.fix(title, &.{.{ .span, .text }});
+        const fixes = self.w.diags.items[i].fixes.items;
+        fixes[fixes.len - 1].guess = true;
     }
 
     // ---- 改法用的位置

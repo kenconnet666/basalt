@@ -2090,7 +2090,7 @@ pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
             out.push(a, .{
                 .title = fix.title,
                 .kind = "quickfix",
-                .preferred = true,
+                .preferred = !fix.guess, // 猜的（换成最像的名字）不当首选：一键“全部修复”不带上它
                 .diag = d,
                 .edits = edits.to_owned_slice()
             });
@@ -3021,6 +3021,27 @@ test "LSP 的查询：重构——给函数加文档注释的骨架；把选中�
         and ex.index_of("\"newText\":\"value\"") != null);
     const s = f.pos(u, "area(1, 2)");
     try #expect(to_json(a, code_actions(f.an, a, u, s, s + 10, .utf16)).index_of("Extract") == null); // and 的右边：提前算就不短路了
+}
+
+test "LSP 的查询：拼错的名字的快速修复——换成最像的那个；是猜的，不当首选" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "const P = struct { width: u32 };\n\npub fn main() void {\n    const p = P{ .width = 2 };\n    _ = p.widht;\n    _ = p?.width;\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "spelling", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    const at = f.pos(u, "widht");
+    const guess = to_json(a, code_actions(f.an, a, u, at, at + 5, .utf16));
+    try #expect(guess.contains("\"title\":\"change to 'width'\"")
+        and guess.contains("\"newText\":\"width\"")
+        and !guess.contains("\"isPreferred\":true"));
+    const sure_at = f.pos(u, "?.width");
+    const sure = to_json(a, code_actions(f.an, a, u, sure_at, sure_at + 2, .utf16)); // 确定的改法（?. 改成 .）照旧是首选
+    try #expect(sure.contains("\"newText\":\".\"") and sure.contains("\"isPreferred\":true"));
 }
 
 test "LSP 的查询：没写类型的结构体的字段跳到同一个函数里字面量上的名字（前面最近的一处）；简写 .d 是变量 d，改名时拆开" {

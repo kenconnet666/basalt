@@ -16,6 +16,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
 import .hir;
 import .types;
+import .spelling;
 pub import .types.{fits};
 
 // ---------------------------------------------------------------- 表达式
@@ -436,7 +437,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     }
     if (fn_of_type(b, name, true)) |f| return fn_value_of(b, f, name, n.span, expected);
     if (b.tt().builtin(name)) |t| return type_value(b, t, n.span); // i32 当值
-    rep(b, "S001", n.span, $"unknown name '{name}'");
+    spelling.rep_like(b, "S001", n.span, $"unknown name '{name}'", name, spelling.of_name(b.x, b, name, false));
     return error_expr(b, n.span);
 }
 
@@ -492,7 +493,9 @@ pub fn type_member_value(
     if (t.named() != null) {
         if (method_of(b.x.c.w, t, name)) |m| return fn_value_of(b, m, name, span, expected);
     }
-    rep(b, "S012", name_span, $"'{tname(b, t)}' has no member '{name}'");
+    spelling.rep_like(
+        b, "S012", name_span, $"'{tname(b, t)}' has no member '{name}'", name, spelling.of_member(b.x.c, t, name, true)
+    );
     if (is_placeholder_type(t)) index_guessed_member(b, name_span, t, name, .field); // Ops.dialect、Q.Row 当值：类型参数的成员
     return error_expr(b, span);
 }
@@ -2221,7 +2224,10 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             if (si.named.methods.contains(name) or si.named.generic_fns.contains(name)) {
                 rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}(…)'");
             } else {
-                rep(b, "S012", name_span, $"'{si.named.display}' has no field '{name}'");
+                spelling.rep_like(
+                    b, "S012", name_span, $"'{si.named.display}' has no field '{name}'", name,
+                    spelling.of_member(b.x.c, t, name, false)
+                );
                 index_guessed_member(b, name_span, t, name, .field);
             }
             return error_expr(b, span);
@@ -2273,7 +2279,9 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         },
         else => {},
     }
-    rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}'");
+    spelling.rep_like(
+        b, "S012", name_span, $"{tname(b, t)} has no field '{name}'", name, spelling.of_member(b.x.c, t, name, false)
+    );
     index_guessed_member(b, name_span, t, name, .field);
     return error_expr(b, span);
 }
@@ -2327,7 +2335,9 @@ pub fn enum_member(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Ex
     const et = t.data.enum_;
     const i = et.member_index(name);
     if (i == null) {
-        rep(b, "S012", span, $"'{et.named.display}' has no member '{name}'");
+        spelling.rep_like(
+            b, "S012", span, $"'{et.named.display}' has no member '{name}'", name, spelling.of_field(t, name)
+        );
         return error_expr(b, span);
     }
     deprecated_use(b.x.c, et.members.items[i].deprecated, name, b.at(span));

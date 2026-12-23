@@ -180,7 +180,9 @@ pub const Tools = struct {
             for n in d.notes.items {
                 if (an.known(n.span)) out.add($"  note: {self.where(a, an, n.span)}: {n.message}");
             }
-            for f in d.fixes.items { out.add($"  fix: {f.title} (basalt fix applies it)"); }
+            for f in d.fixes.items {
+                out.add($"  fix: {f.title} ({if (f.guess) "a guess: basalt fix --guesses applies it" else "basalt fix applies it"})");
+            }
         }
         if (count == 0) out.add($"no problems in {self.shown(a, o.path)} and what it imports");
         if (errors > 0) out.failed = true;

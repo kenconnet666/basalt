@@ -11,6 +11,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
 import .hir;
 import .types;
+import .spelling;
 import .code_index;
 import .eval;
 
@@ -2378,7 +2379,9 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
         if (!c.positional) {
             const found_i = info.field_index(f.name);
             if (found_i == null) {
-                rep(b, "S012", f.span, $"'{tname(b, t)}' has no field '{f.name}'");
+                spelling.rep_like(
+                    b, "S012", f.span, $"'{tname(b, t)}' has no field '{f.name}'", f.name, spelling.of_field(t, f.name)
+                );
                 if (f.sub) |sub| declare_failed(b, sub) else _ = declare_local(b, f.name, f.span, b.tt().error_t, mut);
                 continue;
             }
@@ -2444,7 +2447,9 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             const name = if (it.name.len == 0) target.data.enum_lit else it.name;
             const found_i2 = info.field_index(name);
             if (found_i2 == null) {
-                rep(b, "S012", target.span, $"'{tname(b, t)}' has no field '{name}'");
+                spelling.rep_like(
+                    b, "S012", target.span, $"'{tname(b, t)}' has no field '{name}'", name, spelling.of_field(t, name)
+                );
                 continue;
             }
             i = found_i2;
