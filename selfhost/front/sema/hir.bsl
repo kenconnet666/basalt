@@ -136,6 +136,7 @@ pub const Function = struct {
     placeholder: bool = false, // LSP 给没人用的泛型造的占位实例（code_index.placeholder_fn）：类型参数是猜的
     guessed: bool = false, // 体是在 LSP 造占位实例的那几轮里查的（World.guessing）：报的错不算
     ct_called: bool = false, // 编译期求值时调过（S031 只在编译期跑、运行时走不到的不报）
+    uses: RawList(*Function) = .{}, // 体里用到的函数（reach 走体的时候记：report_escapes 按它算运行时走得到的，不再把体走一遍）
     test_decl: ?*ast.TestDecl = null, // test / bench / fuzz 块
     test_cases: u32 = 0, // 表测试的组数（测试表里给运行器）
     type_result: ?*Type = null, // 类型函数的实例：跑出来的类型（同一个实例只跑一次）

@@ -85,7 +85,7 @@
 | | 调试工具链换成 basalt（`std/diag/sym/`、`std/diag/minidump/`） | ✅ | 用户 2026-12-15 定（PDB 一等公民）：读符号（PE + PDB、ELF + DWARF v2～v5，和 llvm-symbolizer 对拍过）、运行时的调用栈、minidump、自己的调试器（`std/diag/debugger/`，DAP 在 `selfhost/ide/servers/dap.bsl`）；用户定 Windows / Linux x64 的 `basalt debug` 和 VS Code 默认用它，别的平台走 LLDB |
 | | release 档也能调试 | ✅ | 用户 2026-12-21 定（build.md 第 4.2 节）：panic 和崩溃的调用栈展开内联层、每层带文件和行；错误返回追踪各档都记；`--checks` 留着运行时检查，编译器自己的发布版带着它（慢 3%～6%）；调试器里优化掉的变量写 `<optimized out>` |
 | | 看正在跑的进程：调用栈、变量、内存是谁要的、时间花在哪、存转储 | 🟡 | 用户 2026-12-22 要的（build.md 第 4.1 节），发布版也行：`basalt stacks` / `print` / `profile` / `heap` / `snapshot`，Windows、Linux（转储只有 Windows）。没做：硬件计数器采样（Linux `perf_event_open`、Windows ETW，用户 12-23 问到 VTune 时定先做用户态的）、macOS、4 KB 以下的小块是谁要的 |
-| | 语言服务打开大文件再快些 | 🟡 | ORM 的 `java_joins_test.bsl` 查一遍约 9.5 秒、1.7 GB（12-23）。剖析：编译期把查询翻成计划的解释执行占三成多，其余很平；下一步看几个数据库各查一遍的那份能不能合、函数体能不能并行查 |
+| | 语言服务打开大文件再快些 | 🟡 | ORM 的 `java_joins_test.bsl` 查一遍：机器空的时候 6.9 秒 → 6.5 秒（12-23：实例的键整棵写进一份缓冲、逃逸的汇报按 reach 记下的调用边算、不再把所有函数体走一遍，包的导出表不再 stat）；机器忙的时候 8.8 → 6.6 秒。新开关 `--comptime-profile` 打出编译期的步数花在哪些函数、哪些求值的地方：这个文件 2873 万步、八成在 ORM 把查询翻成计划的四处求值上，照着它改 ORM（值对象的查找、别名）降到 1993 万步。还能做的：同一棵查询树的校验和翻译各走一遍（ORM 那边合成一遍）、解释器的局部变量按下标放、`check_infallible` 只走返回 `!T` 的函数、函数体并行查 |
 | 驱动和构建 | `basalt build` / `run`、并行出目标文件、链接 | ✅ | 一个模块一个目标文件、线程并行；目标文件按内容缓存（build.md 第 4.3 节）；`--time-trace`；release 档是 LLVM 的 O2 + ThinLTO（2026-12-19 起后端全靠 LLVM） |
 | | 按内容缓存、`package.jsonc`、依赖 | ✅ | `package.jsonc`（报错 B001～B005）、往上找包、散文件的隐式包、本地 `path` 和下载的 `url` + `hash`（全机器一份的仓库，`basalt.pkg`）、一个包一个版本；std 照普通的包读；根包的 `"optimize"`（build.md 第 4.2 节） |
 | | 按需检查 | ✅ | 用户 2026-12-11 定（照建议）：根包全查，依赖包只查走得到的；`--gc-sections`。用户定每个项目一份 `basalt-out/cache/`，不做全机器的缓存；std 照旧一个包往下不拆细（自己定的） |

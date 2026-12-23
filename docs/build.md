@@ -287,6 +287,7 @@ bench "解析一万个数" {
 | `basalt explain <编号>` | 报错编号的说明和例子（`build/explain.cpp`，单元测试查编译器里用到的编号都有说明） |
 | `basalt clean [--out-dir=…]` | 删产物目录（默认 `basalt-out/`） |
 | `--time-trace`（build / run / test …） | 构建各阶段的时间写进 `basalt-out/time-trace.json`（同 clang 的 `-ftime-trace`，LLVM 的 TimeProfiler）：读包、解析、检查、每个模块的生成和每个 pass、链接；在 Perfetto 或 `chrome://tracing` 里看 |
+| `--comptime-profile`（check / build / test …） | 编译期求值花在哪（自己定的，2026-12-23：量 ORM 的大测试文件时解释执行占三成，采样只看得到解释器自己）：查完往 stderr 打两张表——函数按自己的步数（不算它调的）、连它调的一起的步数（递归的函数每一层都算一遍，会比总数大，看自己的那一列）、调了几次；求值的地方（comptime 表达式、常量的初值、编译期的实参）按总步数。步数是解释器数的（一句、循环的一轮、一次调用各一步，同 `#eval_quota` 的单位） |
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
 | `basalt mcp` | 给 AI 代理的 MCP：检查、按行看类型、按名字和行找声明 / 引用、改名、编译 / 运行 / 测试、调试（daemon.md 第 1.3 节；仓库根的 `.mcp.json` 登记成项目级的） |
 | `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64、macOS ARM64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |

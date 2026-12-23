@@ -8,7 +8,7 @@ import std.core.fmt;
 import std.io;
 import std.core.collections.{List, RawList};
 import basalt.front.load;
-import basalt.front.checker.{Span, Severity, Diag};
+import basalt.front.checker.{Span, Severity, Diag, World};
 import std.core.json;
 
 // ---------------------------------------------------------------- 诊断
@@ -32,6 +32,41 @@ pub const Lines = struct {
     }
 };
 
+// --comptime-profile：编译期求值花在哪（步数是解释器数的，大致和时间成正比）。两张表：函数按自己的步数（不算它调的），
+// 求值的地方（comptime 表达式、常量的初值、编译期的实参）按总步数；各列前 25 个
+pub fn print_comptime_profile(al: mem.Allocator, p: *load.Program, w: *World) void {
+    const st = &w.ct_stats;
+    const all: u64 = if (st.steps == 0) 1 else st.steps;
+    io.eprintln($"compile-time evaluation: {st.steps} steps in {st.runs} evaluations");
+    const Row = struct { name: []const u8, calls: u64, own: u64, total: u64 };
+    var fns = List(Row).init(al);
+    defer fns.deinit();
+    var fi = st.fns.iter();
+    while (fi.next()) |e| {
+        fns.push(.{ .name = e.key.display, .calls = e.value.calls, .own = e.value.own, .total = e.value.total });
+    }
+    fns.items.sort_by(|x, y| => x.own > y.own);
+    io.eprintln($"   self        steps   with callees      calls  function");
+    for f in fns.items[0..#min(fns.items.len, 25)] {
+        const name = if (f.name.len > 100) f.name[0..100] else f.name;
+        io.eprintln($"{f.own * 1000 / all / 10:>5}.{f.own * 1000 / all % 10}% {f.own:>12} {f.total:>14} {f.calls:>10}  {name}");
+    }
+    const Site = struct { at: Span, runs: u64, steps: u64 };
+    var sites = List(Site).init(al);
+    defer sites.deinit();
+    var si = st.sites.iter();
+    while (si.next()) |e| { sites.push(.{ .at = e.value.at, .runs = e.value.runs, .steps = e.value.steps }); }
+    sites.items.sort_by(|x, y| => x.steps > y.steps);
+    var lines = Lines.init(al, p);
+    io.eprintln($"  total        steps       runs  evaluated at");
+    for s in sites.items[0..#min(sites.items.len, 25)] {
+        const place = if (s.at.unit >= p.units.items.len) "(no place)"
+            else fmt.alloc_print(
+                al, $"{io.path.display(al, p.units.items[s.at.unit].path)}:{lines.get(s.at.unit).line_of(s.at.begin)}"
+            );
+        io.eprintln($"{s.steps * 1000 / all / 10:>5}.{s.steps * 1000 / all % 10}% {s.steps:>12} {s.runs:>10}  {place}");
+    }
+}
 // 文件:行:列: error[S002]: 说明（附注缩进两格）
 pub fn print_diag(
     al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8, s: Span, message: []const u8

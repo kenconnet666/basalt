@@ -18,6 +18,7 @@ const Walk = struct {
     globals: bool = false,
     from: ?u32 = null, // 正在走的代码在哪个模块：用到别的模块的函数、全局变量时记 used_outside（生成时外部链接）
     owner: ?*hir.Function = null, // 正在走谁的体
+    edges: bool = false, // 用到的函数记进 owner.uses
 };
 
 // 体里有别的文件里写的代码（贴进来的函数、插值字符串、默认参数）：那个文件改了，这个函数的位置也跟着变（update.bsl）
@@ -32,6 +33,11 @@ fn note_foreign(k: *const Walk, s: Span) void {
 fn use_fn(k: *const Walk, f: *hir.Function) void {
     if (k.from) |u| {
         if (hir.emit_unit(f) != u) f.used_outside = true;
+    }
+    if (k.edges) {
+        if (k.owner) |o| {
+            if (o.uses.items.len == 0 or o.uses.items[^1] != f) o.uses.push(k.w.a, f); // 连着调同一个的只记一次
+        }
     }
     k.visit(f);
 }
@@ -54,13 +60,14 @@ pub fn reach(w: *World, f: *hir.Function) void {
             _ = w.reached.put(w.a, g);
             work.push(g);
         }
-    }, .globals = true };
+    }, .globals = true, .edges = true };
     if (f.body == null or w.reached.contains(f)) return;
     _ = w.reached.put(w.a, f);
     work.push(f);
     while (work.pop()) |g| {
         walk.from = hir.emit_unit(g);
         walk.owner = g;
+        g.uses.clear(); // 改过重查的体：重新记
         walk_block(&walk, g.body.!);
     }
 }
@@ -355,34 +362,37 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
 }
 
 // 查完所有函数体以后报记下的逃逸；编译期求值时跑过、运行时又走不到的（从 pub / export 的、main、测试走调用和函数值）不报——
-// 编译期解析 DSL 的函数返回局部数组的切片在编译期是常量
+// 编译期解析 DSL 的函数返回局部数组的切片在编译期是常量。走得到的按 reach 记下的 Function.uses 算（不再把所有的体走一遍）
 pub fn report_escapes(w: *World) void {
     w.escapes_reported = true;
     if (w.escapes.items.len == 0) return;
+    // 运行时走不走得到只对编译期跑过的函数要紧：没有这样的就不算
+    var asked = false;
+    for e in w.escapes.items {
+        if (e.func.ct_called and !compile_time_sig(e.func)) asked = true;
+    }
     var live: Set(*hir.Function) = .{};
+    defer live.deinit(w.a);
     var work = List(*hir.Function).init(w.a);
-    const walk = Walk{ .w, .visit = |f| => {
-        if (!live.contains(f)) {
-            _ = live.put(w.a, f);
-            work.push(f);
-        }
-    } };
+    defer work.deinit();
     for f in w.functions.items {
-        if (f.is_export or f.decl.is_pub or f.decl.name == "main" or f.test_decl != null) walk.visit(f);
+        if (!asked) break;
+        const root = f.is_export or f.decl.is_pub or f.decl.name == "main" or f.test_decl != null;
+        if (root and !live.put(w.a, f)) work.push(f);
     }
     while (work.pop()) |f| {
-        if (f.body) |bd| walk_block(&walk, bd);
+        for g in f.uses.items {
+            if (!live.put(w.a, g)) work.push(g);
+        }
     }
     for e in w.escapes.items {
-        if (e.func.ct_called and !live.contains(e.func)) continue;
         if (compile_time_sig(e.func)) continue; // 签名里只有编译期类型：只在编译期跑，返回的局部在编译期是常量
+        if (e.func.ct_called and !live.contains(e.func)) continue;
         w.add(.error_, "S031", e.at, e.message);
         if (e.decl) |d|
             w.note(d, if (e.note.len != 0) e.note else fmt.alloc_print(w.a, $"'{e.name}' is declared here"));
     }
     w.escapes.items = w.escapes.items[0..0];
-    work.deinit();
-    live.deinit(w.a);
 }
 
 // GPU 的模块（syntax.md 第 19.2 节）：生成只要从 @kernel 走得到的函数——std 里查过体的别的函数、全局变量不生成

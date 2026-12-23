@@ -116,6 +116,9 @@
   （这台机器上空进程 90 ms，basalt-core 带着 basalt.dll 和 libLLVM 的 220 MB 是 205 ms，经启动器再加 90 ms），而且每次从头分析；
   MCP 的进程常驻、分析留着。所以代理优先用 MCP，命令行给脚本和没接 MCP 的地方用。
   命令行经常驻进程跑时也留着分析（`mcp.bsl` 的 process_live，整个进程一份，BASALT_HOME 换了就放掉）：第二条命令起不必从头查，剩下的就是起进程的时间。
+  同一天装好以后在界面库上量的（启动器 + 常驻进程，第二次起、最快 / 中位）：read 一个声明 76 / 95 ms、grep 整个 kit 101 / 114 ms、edit 试运行 79 / 84 ms、
+  check 一个文件 140 / 161 ms（不经常驻进程 1.5 s）、definition 138 / 151 ms（2.0 s）；头一次（分析还没有）check 1.9 s、definition 1.5 s。
+  read / grep / edit / search / context / api 也交给常驻进程了（原来每次起一个带 220 MB 动态库的 basalt-core；`edit --json=-` 读标准输入的照旧自己跑）。
   用下来改的：grep 能给几个路径、`a\|b` 是几个里对上一个、字段和枚举成员的行算在它的类型上；read 一次能给几个文件；实参写错只打这一个命令的用法。
 - **同样的工具也是命令行**（用户 2026-12-14 要的：编辑、重构、类型、LSP 这些给代理直接调）：`basalt def | refs FILE:LINE[:COL] NAME`、`basalt types FILE:LINE[-LINE]`、
   `basalt symbols FILE`、`basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]`、`basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]`、`basalt complete FILE:LINE:COL`、

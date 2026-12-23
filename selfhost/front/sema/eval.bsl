@@ -67,6 +67,36 @@ pub const Hooks = struct {
     const_local: Fn(*hir.Local) ?*hir.Expr, // 外层函数里初值是常量的 const 局部变量：给它的初值，不是的给 null
 };
 
+/// --comptime-profile：编译期求值花在哪（步数是解释器数的：一句、循环的一轮、一次调用各一步）。
+/// 函数：调了几次、自己的步数（不算它调的）、连它调的一起的；求值的地方（comptime 表达式、常量的初值、编译期的实参）：几次、几步
+pub const CtStats = struct {
+    fns: HashMap(*hir.Function, FnSteps) = .{},
+    sites: HashMap(u64, SiteSteps) = .{}, // 模块和位置 →
+    runs: u64 = 0,
+    steps: u64 = 0,
+
+    pub const FnSteps = struct { calls: u64 = 0, own: u64 = 0, total: u64 = 0 };
+    pub const SiteSteps = struct { at: Span, runs: u64 = 0, steps: u64 = 0 };
+
+    fn ran(self: *CtStats, a: mem.Allocator, at: Span, steps: u64) void {
+        self.runs += 1;
+        self.steps += steps;
+        const key = (at.unit as u64) << 32 | at.begin as u64;
+        if (!self.sites.contains(key)) self.sites.put(a, key, .{ .at });
+        const s = self.sites.get_ptr(key).!;
+        s.runs += 1;
+        s.steps += steps;
+    }
+
+    fn called(self: *CtStats, a: mem.Allocator, f: *hir.Function, own: u64, total: u64) void {
+        if (!self.fns.contains(f)) self.fns.put(a, f, .{});
+        const s = self.fns.get_ptr(f).!;
+        s.calls += 1;
+        s.own += own;
+        s.total += total;
+    }
+};
+
 // 算 e 的值（要的前置语句已经在 e 里：stmt_expr）。成功给常量的 HIR（int、struct_init、str……），失败报 S028（报在 at）给 null；
 // quiet 时不报（不写 comptime 也在编译期算的：全局常量的初值、数组的长度）
 pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
@@ -76,6 +106,7 @@ pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.E
     var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
     ip.frames.push(ip.a, .{}); // 最外面：comptime 表达式自己的隐藏变量放这里
     const v = ip.eval(e);
+    if (w.opts.ct_profile) w.ct_stats.ran(w.a, at, ip.steps);
     if (ip.failed) return null;
     if (ip.flow != .normal) {
         ip.fail(e.span, "it leaves the expression with 'return', 'break' or 'continue'");
@@ -96,6 +127,7 @@ const Frame = struct {
     cleanups: RawList(hir.ScopeExit) = .{},
     failing: bool = false, // 正在出错返回（errdefer 做）
     ret: Val = .void_,
+    inner: u64 = 0, // --comptime-profile：它调的函数花的步数（自己的 = 总的 - 这个）
 };
 
 // ---------------------------------------------------------------- 整数的位宽、范围
@@ -1778,6 +1810,7 @@ const Interp = struct {
             self.failf(s, fmt.alloc_print(self.a, $"calls nest deeper than {depth_limit} levels (endless recursion?)"));
             return .undef;
         }
+        const before = self.steps;
         self.frames.push(self.a, .{ .func, .call = s });
         for p, i in func.params, [0..) {
             if (i < args.len) self.frame().locals.put(self.a, p, &args[i]);
@@ -1798,6 +1831,12 @@ const Interp = struct {
             _ = self.exec_block(func.body.!);
         }
         const r = self.frame().ret;
+        if (self.w.opts.ct_profile) {
+            const total = self.steps - before;
+            self.w.ct_stats.called(self.w.a, func, total -| self.frame().inner, total);
+            const fs = self.frames.items;
+            if (fs.len >= 2) fs[^2].inner += total;
+        }
         _ = self.frames.pop();
         if (self.failed) return .undef;
         return r;

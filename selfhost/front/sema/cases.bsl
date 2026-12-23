@@ -283,6 +283,36 @@ test "按测试模式加载快照和断言，检查回显服务的清理路径" 
     }
 }
 
+test "--comptime-profile：编译期求值的步数记在函数和求值的地方上" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    const path = io.path.join(al, io.path.parent(#src().file), "../../../tests/cases/run/comptime.bsl");
+    var p = load.Program.init(al);
+    defer p.deinit();
+    try #expect(load_case(&p, al, path));
+    var tt = TypeTable.init(al);
+    defer tt.deinit();
+    var w = World{
+        .a = al,
+        .prog = &p,
+        .types = &tt,
+        .opts = .{ .tests = p.tests, .target = p.target, .ct_profile = true }
+    };
+    w.setup();
+    check_world(&w);
+    const st = &w.ct_stats;
+    try #expect(st.runs != 0 and st.steps != 0 and st.fns.len() != 0 and st.sites.len() != 0);
+    // 一个函数自己的步数不超过连它调的一起的；各函数自己的加起来不超过总数（最外面那层不算在哪个函数上）
+    var own: u64 = 0;
+    var it = st.fns.iter();
+    while (it.next()) |e| {
+        try #expect(e.value.calls != 0 and e.value.own <= e.value.total);
+        own += e.value.own;
+    }
+    try #expect(own != 0 and own <= st.steps);
+}
+
 @tag(.slow) // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
 test "跑的用例（run/）查完没有意外的诊断" {
     var arena = mem.Arena.init(testing.allocator());

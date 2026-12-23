@@ -87,6 +87,7 @@ const Request = struct {
             "--checks" => o.checks = true, // release 档也查下标、溢出这些
             "--deny-warnings" => o.deny_warnings = true,
             "--hints" => o.hints = true,
+            "--comptime-profile" => o.comptime_profile = true, // 编译期求值花在哪：查完打一张表
             "--emit-llvm" => o.emit_llvm = true,
             "--time-trace" => o.time_trace = true, // 各阶段和每个 pass 的时间写成 <out_dir>/time-trace.json
             "--profile" => o.profile = true,

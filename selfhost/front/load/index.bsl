@@ -828,7 +828,8 @@ pub const Program = struct {
     fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
         const a = self.al();
         const idx = io.path.join(a, self.packages.items[pkg].dir, "index.bsl");
-        if (!is_file(idx)) {
+        // 每条跨包的 import 都到这里：问记着的文件夹清单，不一次次问文件系统
+        if (!self.list_dir(self.packages.items[pkg].dir).bsl.items.contains("index.bsl")) {
             self.err_at(
                 "S004", span,
                 fmt.alloc_print(a, $"package '{self.packages.items[pkg].name}' has no index.bsl to import from")

@@ -1216,6 +1216,11 @@ pub fn type_key(a: mem.Allocator, t: *const Type) []u8 {
     return out.to_owned_slice(a);
 }
 
+/// type_key 接着写进 out（拼大的键时不另外分配）
+pub fn type_key_into(a: mem.Allocator, out: *RawList(u8), t: *const Type) void {
+    write_name(a, out, t, true);
+}
+
 // 符号名里实参那一段（泛型实例的实参、元组的元素）最多这么长。方法、lambda、别的实例的名字里又带着它，不设上限会一层层放大：
 // basalt-query 的一个测试文件里最长的符号名 27 万字节，一个目标文件 515 MB 里符号名占 194 MB（2026-12-21 量的）
 const max_args_text = 256;

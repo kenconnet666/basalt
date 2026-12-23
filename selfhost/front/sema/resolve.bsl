@@ -1733,44 +1733,91 @@ pub fn has_key(e: *const hir.Expr) bool {
     };
 }
 
-// 编译期常量的键：类型和每个值（两个常量的键一样就是同一个值）；有渲染不了的（指针这些）给空
+// 编译期常量的键：类型和每个值（两个常量的键一样就是同一个值）；有渲染不了的（指针这些）给空。
+// 整棵常量写进一份缓冲（查询的计划当实参时一个键几十 KB：一层层拼的话每层都拷一遍）
 pub fn const_key(a: mem.Allocator, e: *const hir.Expr) ?[]const u8 {
+    var out = KeyOut{ .a };
+    if (!write_const_key(&out, e)) {
+        out.buf.deinit(a);
+        return null;
+    }
+    return out.buf.to_owned_slice(a);
+}
+
+const KeyOut = struct {
+    a: mem.Allocator,
+    buf: RawList(u8) = .{},
+
+    pub fn write(self: *KeyOut, bytes: []const u8) !void {
+        self.buf.append_slice(self.a, bytes);
+    }
+
+    fn add(self: *KeyOut, s: fmt.Interp) void {
+        #write(self as io.Writer, s) catch {};
+    }
+
+    fn ty(self: *KeyOut, t: *const Type) void {
+        types.type_key_into(self.a, &self.buf, t);
+    }
+};
+
+fn write_const_key(out: *KeyOut, e: *const hir.Expr) bool {
     switch (e.data) {
-        .int => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v}"),
-        .float => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{#bit_cast(u64, v):x}"),
-        .float_bits => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v:x}"),
-        .rat => |r| return fmt.alloc_print(
-            a,
-            $"{types.type_key(a, e.ty)}:{r.num.digits(16, false)}/{r.den.digits(16, false)}{if (r.num.neg) "-" else ""}"
-        ),
-        .bool_ => |v| return if (v) "true" else "false",
-        .str => |v| return fmt.alloc_print(a, $"\"{v}\"#{v.len}"),
-        .undef => return "undefined",
-        .opt_none => return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:null"),
-        .type_value => |t| return fmt.alloc_print(a, $"type:{types.type_key(a, t)}"),
-        .error_const => |n| return fmt.alloc_print(a, $"error.{n}"),
-        .fn_ref => |f| return fmt.alloc_print(a, $"fn:{f.symbol}"),
+        .int => |v| {
+            out.ty(e.ty);
+            out.add($":{v}");
+        },
+        .float => |v| {
+            out.ty(e.ty);
+            out.add($":{#bit_cast(u64, v):x}");
+        },
+        .float_bits => |v| {
+            out.ty(e.ty);
+            out.add($":{v:x}");
+        },
+        .rat => |r| {
+            out.ty(e.ty);
+            out.add($":{r.num.digits(16, false)}/{r.den.digits(16, false)}{if (r.num.neg) "-" else ""}");
+        },
+        .bool_ => |v| out.add($"{if (v) "true" else "false"}"),
+        .str => |v| out.add($"\"{v}\"#{v.len}"),
+        .undef => out.add($"undefined"),
+        .opt_none => {
+            out.ty(e.ty);
+            out.add($":null");
+        },
+        .type_value => |t| {
+            out.add($"type:");
+            out.ty(t);
+        },
+        .error_const => |n| out.add($"error.{n}"),
+        .fn_ref => |f| out.add($"fn:{f.symbol}"),
         .opt_wrap, .const_slice => |x| {
-            const k = const_key(a, x) ?? return null;
-            return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}({k})");
+            out.ty(e.ty);
+            out.add($"(");
+            if (!write_const_key(out, x)) return false;
+            out.add($")");
         },
         .struct_init, .array_init => |xs| {
-            var out = List(u8).init(a);
-            out.append_slice(types.type_key(a, e.ty));
-            out.push('{');
+            out.ty(e.ty);
+            out.add($"{{");
             for x, i in xs, [0..) {
-                if (i != 0) out.push(',');
-                out.append_slice(const_key(a, x) ?? return null);
+                if (i != 0) out.add($",");
+                if (!write_const_key(out, x)) return false;
             }
-            out.push('}');
-            return out.to_owned_slice();
+            out.add($"}}");
         },
         .union_init => |u| {
-            const p = if (u.payload) |x| (const_key(a, x) ?? return null) else "";
-            return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}.{u.variant}({p})");
+            out.ty(e.ty);
+            out.add($".{u.variant}(");
+            if (u.payload) |x| {
+                if (!write_const_key(out, x)) return false;
+            }
+            out.add($")");
         },
-        else => return null,
+        else => return false,
     }
+    return true;
 }
 
 // ---------------------------------------------------------------- 具名类型

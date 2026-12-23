@@ -53,6 +53,7 @@ pub const Options = struct {
     out_dir: []const u8 = "basalt-out/selfhost",
     cache_dir: []const u8 = "", // 按内容的缓存放哪（空的是 <out_dir>/cache；工作区的成员共用一个）
     hints: bool = false, // 弱警告也打出来
+    comptime_profile: bool = false, // --comptime-profile：查完打一张表，编译期求值花在哪些函数、哪些地方（report.bsl）
     json_diags: bool = false, // --format=json：诊断一条一行 JSON（severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     // 自己的链接器（selfhost/link，toolchain.md 第 3 节的 ⑥）：x86_64 Linux 上不链 C 库的程序默认用它，碰到不认的退回 lld；--linker=lld 只用 lld
@@ -333,6 +334,7 @@ pub const Builder = struct {
                 .profile = opts.profile,
                 .hot = opts.hot,
                 .counters = opts.coverage or opts.pgo_gen,
+                .ct_profile = opts.comptime_profile,
                 .nocrt = p.nocrt,
                 .target = opts.target,
                 .cpu = self.cpu
@@ -346,6 +348,7 @@ pub const Builder = struct {
         check_world(w);
         self.tr.end();
         w.adjust_warnings();
+        if (opts.comptime_profile) print_comptime_profile(al, p, w);
         if (opts.on_checked) |h| h.f(h.ctx, p, w);
         return true;
     }
