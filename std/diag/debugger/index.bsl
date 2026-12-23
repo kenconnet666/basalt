@@ -681,6 +681,7 @@ pub const Debugger = struct {
         var message: []const u8 = "";
         for f, i in frames, [0..) {
             const loc = f.loc ?? continue;
+            // 断言没过也停在这里（栈里没有 bs_panic）：那时不读，免得拿到上一次 panic 的话
             if (loc.func == "bs_panic" and message.len == 0) message = self.panic_text(out, f); // 转接的那层也叫这个名字、读不到
             const inside = loc.func.starts_with("bs_")
                 or loc.func.starts_with("std.diag.runtime.")
@@ -691,8 +692,15 @@ pub const Debugger = struct {
         return .{ .frame = 0, .message };
     }
 
-    // bs_panic(msg, file, line) 那一层的 msg
+    // 这次 panic 的话：运行时记在 bs_panic_message 里（优化过的构建里参数常常读不到）；
+    // 老的运行时没有它，读 bs_panic(msg, file, line) 那一层的 msg
     fn panic_text(self: *Debugger, out: mem.Allocator, f: SourceFrame) []const u8 {
+        if (self.find_global("bs_panic_message") ?? self.find_global("std.diag.runtime.panic_message")) |g| {
+            const word = os_read(self, out, g.at.address, 8) catch "";
+            if (word.len == 8) {
+                if (values.c_text(self, out, mem.read(u64, word.ptr, .little), 1024)) |got| return got.text;
+            }
+        }
         const vars = self.locals_at(out, f.state, f.physical, f.site()) catch return "";
         for v in vars {
             if (v.name != "msg") continue;
@@ -1309,6 +1317,7 @@ test const doomed_name = "要 panic 的目标 doomed marker fixture";
 @inline(.never)
 test fn doomed(label: [*:0]const u8, n: usize) u8 {
     const xs = [_]u8{ 1, 2, 3 };
+    if (n >= xs.len) #panic("doomed went past the end"); // 自己 panic：release 不查下标，越界了也接着跑
     return xs[n] + label[0];
 }
 
@@ -1316,7 +1325,7 @@ test "要 panic 的目标 doomed marker fixture" {
     var args = try io.process.args(testing.allocator());
     defer args.deinit(testing.allocator());
     for x in args.list {
-        if (x == doomed_name) _ = doomed("see \"you\"\n", opaque_input(7)); // 只有下面那个测试单独起它时才越界
+        if (x == doomed_name) _ = doomed("see \"you\"\n", opaque_input(7)); // 只有下面那个测试单独起它时才 panic
     }
 }
 
@@ -1332,7 +1341,7 @@ test "调试器：panic 停进来时给出事的那一层和 panic 的话；C �
     try #expect(ev == .exception);
     const frames = try d.source_stack(a, 64);
     const f = d.fault(a, frames) ?? return error.not_found;
-    try #expect(f.message == "index 7 is out of bounds for length 3");
+    try #expect(f.message == "doomed went past the end");
     try #expect(f.frame > 0 and frames[f.frame].loc.!.func.ends_with("doomed"));
     const at = frames[f.frame];
     const vars = try d.locals_at(a, at.state, at.physical, at.site());
@@ -1340,7 +1349,8 @@ test "调试器：panic 停进来时给出事的那一层和 panic 的话；C �
     for v in vars {
         if (v.name != "label") continue;
         seen = true;
-        try #expect(v.type_name == "*u8" and v.text.ends_with(" \"see \\\"you\\\"\\n\""));
+        // 优化过的构建里 panic 以后用不到 label 了，值可以已经没有（<optimized out>）
+        try #expect(v.type_name == "*u8" and (v.lost or v.text.ends_with(" \"see \\\"you\\\"\\n\"")));
     }
     try #expect(seen);
     // 停在断点上的不是

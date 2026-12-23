@@ -33,8 +33,14 @@ export fn bs_failing() bool {
     return #atomic_load(&failing, .relaxed);
 }
 
+// 这次 panic 的话：调试器停下时读它（std.diag.debugger 的 Debugger.fault）。优化过的构建里 bs_panic 的 msg 参数
+// 停下时常常已经读不到了，全局变量总在；@export 是为了没人读它也留着
+@export("bs_panic_message")
+var panic_message: ?[*:0]const u8 = null;
+
 // panic：消息和位置、调用栈，调试器挂着就停；在跑测试切回运行器，不然把攒着的输出写出去，退出码 101
 export fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn {
+    panic_message = msg;
     bs_panic_header(msg, file, line);
     crash.panic_stack();
     streams.flush_stderr();
