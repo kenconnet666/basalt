@@ -5,7 +5,10 @@ basalt mcp、basalt lsp 的转接（小客户端这头）：客户端（Claude C
   把 initialize 重放一遍（回答吞掉，客户端已经有了），之后的都交给它。起不来（编坏了）接着用旧的，下次再试；
 - mcp：换好以后告诉客户端工具的列表变了，新加的工具、改了的参数它自己重新要；
 - lsp：换以前问旧的要开着的文档（没存盘的也在），在新的里打开，再请编辑器刷新着色、诊断。旧的不认识这个问法（太旧）就不换；
-- basalt-core 自己崩了：mcp 给没答完的请求回错误、下一个请求来时再起；lsp 照旧退出，编辑器会重起。
+- basalt-core 自己崩了：mcp 给没答完的请求回错误、下一个请求来时再起；
+- lsp 崩了也自己重起（2026-12-23：CLion 看到服务退了只显示“已终止”，不重起，要人去点）：没答完的请求回错误，两秒内起新的，
+  开着的文档照记下的重放——上一次交出来的那份（base）加上之后的 didOpen / didChange / didClose 原样再发一遍（journal；不在这头解析、套改动，
+  新的自己套，和旧的套出来一样）。记多了就趁空闲问它要一份新的、从头记。重起的半分钟内又崩（一打开就崩的）：退出，不没完没了地起。
 *//
 
 import std.core.mem;
@@ -30,6 +33,7 @@ pub fn run(a: mem.Allocator, core: []const u8, kind: Kind) u8 {
         return 1;
     }
     var watcher = thread.spawn(a, .{ .name = "relay watch" }, Relay.watch, .{&r}) catch null;
+    r.watching = watcher != null;
     var input = Input{ .a, .kind };
     defer input.deinit();
     while (input.next(|chunk| => io.stdin().read(chunk) catch 0)) |text| {
@@ -56,20 +60,50 @@ const Relay = struct {
     registered: bool = false, // 旧的已经请客户端看着文件了：新的再请就替客户端答应
     stopping: sync.Event = .{},
     out: sync.Mutex = .{}, // 往客户端写的一次一条
+    // lsp 崩了重起时要重放的：上一次交出来的开着的文档（JSON 数组），和那以后的文档通知（原样）
+    base: []u8 = &.{},
+    journal: RawList([]u8) = .{},
+    journal_bytes: usize = 0,
+    watching: bool = false, // 看着的线程起来了：崩了由它重起
+    born: time.Instant = .{ .ns = 0 }, // 现在这个什么时候起的
+    revived: bool = false, // 现在这个是崩了以后重起的
 
     fn deinit(self: *Relay) void {
         mem.free(self.a, self.hello);
         mem.free(self.a, self.ready);
+        mem.free(self.a, self.base);
+        self.forget_journal();
+        self.journal.deinit(self.a);
     }
 
-    // 起一个 basalt-core，握过手的重放一遍；成了换下原来的
+    fn forget_journal(self: *Relay) void {
+        for m in self.journal.items { mem.free(self.a, m); }
+        self.journal.clear();
+        self.journal_bytes = 0;
+    }
+
+    // 问现在这个要一份开着的文档，从这里重新记；它不认识这个问法（太旧）、没答是 false。调用的人拿着 turn：这中间没有客户端的消息插进来
+    fn rebase(self: *Relay, l: *Link) bool {
+        const docs = l.documents() ?? return false;
+        mem.free(self.a, self.base);
+        self.base = docs;
+        self.forget_journal();
+        return true;
+    }
+
+    // 能不能在崩了以后重起：握过手、有人看着
+    fn can_revive(self: *const Relay) bool {
+        return self.kind == .lsp and self.watching and self.hello.len != 0 and self.ready.len != 0;
+    }
+
+    // 起一个 basalt-core，握过手的重放一遍；成了换下原来的。原来的还活着（编译器换了）：先问它要开着的文档；崩了的照记下的重放
     fn start(self: *Relay) bool {
         const stamp = Stamp.of(self.core);
-        var documents: []u8 = &.{};
-        defer mem.free(self.a, documents);
-        if (self.kind == .lsp and self.hello.len != 0) documents = self.now.!.documents() ?? return false;
+        const old = self.now;
+        const again = self.kind == .lsp and self.hello.len != 0;
+        if (again and !old.!.gone() and !self.rebase(old.!)) return false;
         const l = Link.open(self) ?? return false;
-        if (self.hello.len != 0 and !l.greet(self.hello, self.ready, documents)) {
+        if (self.hello.len != 0 and !l.greet(self.hello, self.ready, self.base, self.journal.items)) {
             _ = l.close();
             return false;
         }
@@ -77,14 +111,24 @@ const Relay = struct {
             _ = l.close();
             return false;
         };
-        const old = self.now;
         self.now = l;
         self.stamp = stamp;
+        self.born = time.Instant.now();
         if (old) |o| {
             _ = o.close();
             self.refresh();
         }
         return true;
+    }
+
+    // lsp 崩了：重起一个。上一个就是重起的、还没活过半分钟（文档一打开就崩的），或者起不来：退出，编辑器那边显示服务停了
+    fn revive(self: *Relay) void {
+        const again = self.revived and self.born.elapsed().ms() < 30_000;
+        if (again or !self.start()) process.exit_now(1);
+        self.revived = true;
+        self.to_client(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{\"type\":2,\"message\":\"basalt: the language server crashed and was restarted (the crash is in its stderr above)\"}}"
+        );
     }
 
     // 换好了：请客户端重新要一遍它记着的
@@ -109,13 +153,21 @@ const Relay = struct {
             const s = Stamp.of(self.core);
             const settled = s == last and s.size != 0;
             last = s;
-            if (!settled) continue;
             var g = self.turn.lock();
             defer g.deinit();
             const l = self.now ?? return;
-            if (s == self.stamp or self.debugging or l.gone() or !l.idle()) continue;
+            if (l.gone()) {
+                if (self.can_revive()) self.revive();
+                continue;
+            }
+            if (self.debugging or !l.idle()) continue;
             if (self.hello.len != 0 and self.ready.len == 0) continue; // 握手才走了一半
-            if (!self.start()) self.stamp = s; // 起不来：等它再变
+            if (settled and s != self.stamp) {
+                if (!self.start()) self.stamp = s; // 起不来：等它再变
+                continue;
+            }
+            // 记的文档通知多了（打字一下一条）：要一份新的，从头记
+            if (self.journal.items.len > 512 or self.journal_bytes > 8 << 20) _ = self.rebase(l);
         }
     }
 
@@ -132,6 +184,13 @@ const Relay = struct {
             const name = unquote(member(member(text, "params") ?? "", "name") ?? "");
             if (name == "debug_start") self.debugging = true;
             if (name == "debug_stop") self.debugging = false;
+        }
+        if (self.kind == .lsp
+                and (method == "textDocument/didOpen"
+                    or method == "textDocument/didChange"
+                    or method == "textDocument/didClose")) {
+            self.journal.push(self.a, mem.dupe(self.a, u8, text));
+            self.journal_bytes += text.len;
         }
         self.now.!.send(text, if (method.len != 0) id else null);
     }
@@ -206,8 +265,8 @@ const Link = struct {
         return self.input.next(|chunk| => f.read(io.blocking(), chunk) catch 0);
     }
 
-    // 把开头那次握手重放一遍，回答不给客户端；再把开着的文档打开
-    fn greet(self: *Link, hello: []const u8, ready: []const u8, documents: []const u8) bool {
+    // 把开头那次握手重放一遍，回答不给客户端；再把开着的文档打开、那以后的文档通知原样再发一遍
+    fn greet(self: *Link, hello: []const u8, ready: []const u8, documents: []const u8, later: []const []u8) bool {
         if (!self.write(hello)) return false;
         const answer = self.next() ?? return false;
         if (member(answer, "result") == null) return false;
@@ -221,6 +280,7 @@ const Link = struct {
             defer mem.free(self.r.a, text);
             if (!self.write(text)) return false;
         }
+        for m in later { if (!self.write(m)) return false; }
         return true;
     }
 
@@ -281,7 +341,8 @@ const Link = struct {
         defer g.deinit();
         self.ended = true;
         self.answered_docs.set();
-        if (self.r.kind == .lsp and !self.closing) process.exit_now(1); // 崩了：编辑器看到我们退了会重起
+        // lsp 崩了：看着的线程两秒内重起（Relay.revive）；还没握完手的没法重放，退出
+        if (self.r.kind == .lsp and !self.closing and !self.r.can_revive()) process.exit_now(1);
         for id in self.asked.items {
             self.fail(id);
             mem.free(self.r.a, id);

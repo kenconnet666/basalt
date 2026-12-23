@@ -1,4 +1,4 @@
-"""basalt mcp、basalt lsp 的转接（selfhost/driver/daemon/relay.bsl）：编译器中途换了新的（mcp 还有自己崩了的），客户端不重连照用。
+"""basalt mcp、basalt lsp 的转接（selfhost/driver/daemon/relay.bsl）：编译器中途换了新的、自己崩了，客户端不重连照用。
 
 用法：python tools/check/relay.py <basalt 小客户端> <basalt-core>（只在临时目录里换、只结束自己起的进程）
 """
@@ -70,10 +70,7 @@ def mcp(client, core):
         second = swap(inner, core, p.pid, first)
         assert json.loads(p.stdout.readline())["method"] == "notifications/tools/list_changed"
         assert len(ask("five", "tools/list")["result"]["tools"]) > 10
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/f", "/pid", str(second[0])], capture_output=True)
-        else:
-            os.kill(second[0], 9)
+        kill(second[0])
         for id in (6, 7):  # 刚好撞上的回错误，下一次就是新起的
             send({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {}})
             answer = {}
@@ -86,7 +83,14 @@ def mcp(client, core):
         assert p.wait(30) == 0
 
 
-def lsp(client, core):
+def kill(pid):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/f", "/pid", str(pid)], capture_output=True)
+    else:
+        os.kill(pid, 9)
+
+
+def lsp(client, core, twice=False):
     with tempfile.TemporaryDirectory(prefix="basalt-relay-", ignore_cleanup_errors=True) as root:
         exe, inner = place(Path(root), client, core)
         env = {**os.environ, "BASALT_HOME": str(Path(__file__).resolve().parents[2])}
@@ -136,6 +140,20 @@ def lsp(client, core):
         until(lambda x: x.get("method") == "workspace/semanticTokens/refresh")
         assert names(3) == before, "the new compiler lost the unsaved text"
         assert asked.count("client/registerCapability") == 1, asked
+        # 换了以后接着打字（增量的改动），然后它崩了：自己重起，交出来的那份加上之后的改动都还在
+        end = {"line": 2, "character": 0}
+        send({"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": 4},
+            "contentChanges": [{"range": {"start": end, "end": end}, "text": "pub fn later() void {}\n"}]}})
+        after = names(5)
+        assert "later" in after and "typed" in after, after
+        kill(children(p.pid)[0])
+        until(lambda x: x.get("method") == "window/logMessage" and "restarted" in x["params"]["message"])
+        assert names(6) == after, "the restarted server lost the open documents"
+        if twice:  # 重起的马上又崩（一打开就崩的那种）：不没完没了地起，退出
+            kill(children(p.pid)[0])
+            assert p.wait(30) == 1
+            return
         send({"id": 4, "method": "shutdown"})
         until(lambda x: x.get("id") == 4 and "method" not in x)
         send({"method": "exit"})
@@ -145,4 +163,6 @@ def lsp(client, core):
 mcp(sys.argv[1], sys.argv[2])
 print("mcp relay: swapped a rebuilt compiler, restarted a crashed one")
 lsp(sys.argv[1], sys.argv[2])
-print("lsp relay: swapped a rebuilt compiler, kept the unsaved text")
+print("lsp relay: swapped a rebuilt compiler, kept the unsaved text; restarted a crashed one with its documents")
+lsp(sys.argv[1], sys.argv[2], twice=True)
+print("lsp relay: gave up when the restarted one crashed again right away")
