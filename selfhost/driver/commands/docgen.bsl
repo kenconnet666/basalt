@@ -135,6 +135,8 @@ pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
                         $"{doc.fn_signature(al, text, fd, null)}{dash(al, one_line(al, doc.doc_before(al, &lines, d.span.begin)))}\n"
                     )
                 );
+                // 类型函数：它 return 的那个结构体的字段和 pub 的方法
+                if (fd.body) |body| { if (returned_type(al, body)) |made| type_members(al, &out, text, &lines, made); }
             },
             .var_decl => |v| {
                 if (!v.is_pub or v.is_test or v.name.len == 0) continue;
@@ -145,34 +147,60 @@ pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
                         $"{var_head(al, text, v)} ({kind_of(v)}){dash(al, one_line(al, doc.doc_before(al, &lines, d.span.begin)))}\n"
                     )
                 );
-                const value = v.value ?? continue;
-                switch (value.data) {
-                    .container_type => |c| {
-                        for f in c.fields {
-                            const last = f.value ?? f.ty;
-                            const shown = collapsed(
-                                al, text[f.span.begin..if (last != null) last.span.end else f.span.end]
-                            );
-                            out.append_slice(
-                                al,
-                                fmt.alloc_print(
-                                    al,
-                                    $"    {shown}{dash(al, one_line(al, doc.doc_before(al, &lines, f.span.begin)))}\n"
-                                )
-                            );
-                        }
-                        for dn in c.decls { member_line(al, &out, text, &lines, dn, false); }
-                    },
-                    .interface_type => |i| {
-                        for mn in i.methods { member_line(al, &out, text, &lines, mn, true); }
-                    },
-                    else => {},
-                }
+                if (v.value) |value| type_members(al, &out, text, &lines, value);
             },
             else => {},
         }
     }
     return out.to_owned_slice(al);
+}
+
+// 类型的字段、pub 的方法和常量（接口的方法都算）：缩进一层；不是类型的什么也不写
+fn type_members(
+    al: mem.Allocator, out: *RawList(u8), text: []const u8, lines: *const LineIndex, value: *const ast.Node
+) void {
+    switch (value.data) {
+        .container_type => |c| {
+            for f in c.fields {
+                const last = f.value ?? f.ty;
+                const end = if (last != null) last.span.end else f.span.end;
+                const shown = collapsed(al, text[f.span.begin..end]);
+                out.append_slice(
+                    al, fmt.alloc_print(al, $"    {shown}{dash(al, field_doc(al, lines, f.span.begin, end))}\n")
+                );
+            }
+            for dn in c.decls { member_line(al, out, text, lines, dn, false); }
+        },
+        .interface_type => |i| {
+            for mn in i.methods { member_line(al, out, text, lines, mn, true); }
+        },
+        else => {},
+    }
+}
+
+// 字段的说明：这一行后面跟着的 // 注释；没有就是上面紧挨着的注释。字段前面这一行还有别的东西时
+// （一行里写了几个字段的结构体）上面的注释是整个类型的，不算它的
+fn field_doc(al: mem.Allocator, lines: *const LineIndex, begin: u32, end: u32) []const u8 {
+    const text = lines.text;
+    var e: usize = end;
+    while (e < text.len and text[e] != '\n') e += 1;
+    if (text[end..e].index_of("//")) |k| {
+        const said = text[end + k + 2 .. e].trim();
+        if (said.len != 0 and text[end .. end + k].trim().len <= 1) return said; // 中间只隔着一个逗号
+    }
+    if (text[lines.line_start(lines.line_of(begin))..begin].trim().len != 0) return "";
+    return one_line(al, doc.doc_before(al, lines, begin));
+}
+
+// 类型函数的函数体里 return 的类型：最外面的第一个结构体 / 枚举 / 联合 / 接口
+fn returned_type(al: mem.Allocator, body: *ast.Node) ?*const ast.Node {
+    var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(al);
+    ast.walk(al, body, &nodes);
+    for n in nodes.items {
+        if (n.data == .container_type or n.data == .interface_type) return n;
+    }
+    return null;
 }
 
 // 类型里 pub 的方法、常量（接口的方法都算：every）：缩进一层

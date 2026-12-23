@@ -1,0 +1,1101 @@
+//*
+给 AI 代理读、改、按文本找代码的工具：read / edit / grep（用户 2026-12-23 要的；MCP 和命令行同一套，分派在 mcp.bsl）。
+和通用的读写工具不一样的地方是认得 basalt 的声明（做法自己定的）：
+- read 按声明读（`Form.render`、`FormState.fail`、只写 `render`、测试的名字），带上面紧挨着的注释；一次几个声明、几个文件。
+  大文件不说读哪时给大纲：每个声明在第几行到第几行。
+- edit 按文本换（old 在范围里只能有一处，all 是全换），范围能收到一个声明里（symbol）；不给 old 时整个换掉那个声明、
+  删掉它（new 是空的），或者把 new 插在它前面、后面（place）。整个换时 new 没带注释，上面原来的文档注释就留着。
+  文件不存在、只给 new 是新建。
+  一次调用的几处改动要么都做、要么都不做；写完顺手 check 改过的 .bsl。保留 CRLF 和 BOM。
+- grep 按文本（或正则）在文件、文件夹里找：每一处写出在哪个声明里；only 能只要代码里的、注释里的、字符串里的。
+  文件夹里跳过 . 开头的、basalt-out、build、node_modules，默认只看 .bsl（glob 换）。
+声明都从语法树上找（outline），不查类型：文件有错、写到一半时一样能用。symbols 工具的大纲也是它。
+*//
+
+import std.io;
+import std.core.mem;
+import std.core.fmt;
+import std.core.json;
+import std.core.text.ascii;
+import std.core.regex;
+import std.core.text.{LineIndex, Edits};
+import std.core.collections.{List, RawList};
+import basalt.syntax.ast;
+import basalt.syntax.lexer;
+import basalt.syntax.parser;
+
+// ---------------------------------------------------------------- 大纲
+
+/// 一个声明：名字（带着外面那几层：Form.render；测试是它的名字）、种类、在文字里的范围（不带上面的注释）、套了几层
+pub const Outlined = struct { name: []const u8, kind: []const u8, begin: u32, end: u32, depth: u32 };
+
+/// 文件的大纲，按在文件里的先后：类型里的字段、成员、方法跟在类型后面（depth 多一层）；
+/// 类型函数 return 的结构体、函数里写的类型的成员记在那个函数下面
+pub fn file_outline(a: mem.Allocator, text: []const u8) []Outlined {
+    var diags = lexer.Diags{ .a };
+    defer diags.deinit();
+    const m = parser.parse(a, text, &diags);
+    var out: RawList(Outlined) = .{};
+    add_decls(a, m.decls, "", 0, &out);
+    out.items.sort_by(before);
+    return out.to_owned_slice(a);
+}
+
+fn before(x: *const Outlined, y: *const Outlined) bool {
+    return if (x.begin != y.begin) x.begin < y.begin else x.depth < y.depth;
+}
+
+fn add_decls(a: mem.Allocator, decls: []*ast.Node, prefix: []const u8, depth: u32, out: *RawList(Outlined)) void {
+    for n in decls {
+        switch (n.data) {
+            .fn_decl => |f| {
+                const name = dotted(a, prefix, f.name);
+                out.push(a, .{ .name, .kind = "fn", .begin = n.span.begin, .end = n.span.end, .depth });
+                if (f.body) |b| _ = add_inner(a, b, name, depth + 1, out);
+            },
+            .test_decl => |t| {
+                const kind: []const u8 = if (t.is_bench) "bench" else if (t.is_fuzz) "fuzz" else "test";
+                out.push(a, .{ .name = t.name, .kind, .begin = n.span.begin, .end = n.span.end, .depth });
+            },
+            .var_decl => |v| {
+                if (v.name.len == 0) continue;
+                const name = dotted(a, prefix, v.name);
+                const at = out.items.len;
+                out.push(a, .{
+                    .name, .kind = if (v.is_const) "const" else "var", .begin = n.span.begin, .end = n.span.end, .depth
+                });
+                if (v.value) |val| {
+                    const kind = add_inner(a, val, name, depth + 1, out);
+                    if (kind.len != 0) out.items[at].kind = kind;
+                }
+            },
+            else => {},
+        }
+    }
+}
+
+// n 里面写的类型（n 自己，或者类型函数 return 的那个）：字段、方法记到 name 下面。n 自己就是类型时给它的种类
+fn add_inner(a: mem.Allocator, n: *ast.Node, name: []const u8, depth: u32, out: *RawList(Outlined)) []const u8 {
+    var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(a);
+    ast.walk(a, n, &nodes);
+    for x in nodes.items {
+        // 套在别的类型里面的由那个类型自己的那一层记（它的方法、常量经 add_decls 走到）
+        if (x != n and inside_type(nodes.items, x)) continue;
+        switch (x.data) {
+            .container_type => |c| {
+                for f in c.fields {
+                    const last = f.value ?? f.ty; // 字段的范围只有名字：算到类型、默认值的结尾
+                    out.push(a, .{
+                        .name = dotted(a, name, f.name), .kind = if (c.kind == .enum_) "member" else "field",
+                        .begin = f.span.begin, .end = if (last) |node| node.span.end else f.span.end, .depth
+                    });
+                }
+                add_decls(a, c.decls, name, depth, out);
+            },
+            .interface_type => |it| add_decls(a, it.methods, name, depth, out),
+            else => {},
+        }
+    }
+    return switch (n.data) {
+        .container_type => |c| switch (c.kind) { .struct_ => "struct", .enum_ => "enum", .union_ => "union" },
+        .interface_type => "interface",
+        else => "",
+    };
+}
+
+fn inside_type(nodes: []const *ast.Node, x: *const ast.Node) bool {
+    for y in nodes {
+        if (y == x or (y.data != .container_type and y.data != .interface_type)) continue;
+        if (y.span.begin <= x.span.begin and x.span.end <= y.span.end) return true;
+    }
+    return false;
+}
+
+fn dotted(a: mem.Allocator, prefix: []const u8, name: []const u8) []const u8 {
+    return if (prefix.len == 0) name else fmt.alloc_print(a, $"{prefix}.{name}");
+}
+
+/// 叫 path 的声明：全名一样的；没有就是末尾几段一样的（render 找到 Form.render）
+pub fn find_declared(a: mem.Allocator, entries: []const Outlined, path: []const u8) []Outlined {
+    var out: RawList(Outlined) = .{};
+    for e in entries { if (e.name == path) out.push(a, e); }
+    if (out.items.len != 0) return out.to_owned_slice(a);
+    for e in entries {
+        if (e.kind != "test"
+                and e.name.len > path.len
+                and e.name.ends_with(path)
+                and e.name[e.name.len - path.len - 1] == '.')
+            out.push(a, e);
+    }
+    return out.to_owned_slice(a);
+}
+
+// 没找到时提几个名字像的
+fn alike(a: mem.Allocator, entries: []const Outlined, path: []const u8) []const u8 {
+    const last = if (path.last_index_of(".")) |k| path[k + 1 ..] else path;
+    var out: RawList(u8) = .{};
+    var n: u32 = 0;
+    for e in entries {
+        const own = if (e.name.last_index_of(".")) |k| e.name[k + 1 ..] else e.name;
+        if (last.len == 0 or n == 8 or !contains_ignore_case(own, last)) continue;
+        out.append_slice(a, if (n == 0) "; close names: " else ", ");
+        out.append_slice(a, e.name);
+        n += 1;
+    }
+    return out.to_owned_slice(a);
+}
+
+fn contains_ignore_case(s: []const u8, needle: []const u8) bool {
+    var i: usize = 0;
+    while (i + needle.len <= s.len) : (i += 1) {
+        if (ascii.eql_ignore_case(s[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
+const Range = struct { begin: u32, end: u32 };
+
+// 声明连着上面紧挨着的注释、属性那几行（声明前面这一行只有空白时：从那几行的行首起），到声明的结尾（后面的 ; 也算）
+fn block(ix: *const LineIndex, e: Outlined) Range {
+    const text = ix.text;
+    var end = e.end;
+    if (end < text.len and text[end] == ';') end += 1;
+    var line = ix.line_of(e.begin);
+    const first = ix.line_start(line);
+    if (text[first..e.begin].trim().len != 0) return .{ .begin = e.begin, .end }; // 一行里写了几个（单行结构体的字段）
+    while (line > 1) {
+        const above = ix.line_text(line - 1).trim();
+        if (above.ends_with("*//") and !above.starts_with("//*")) { // 成块的注释：一直到它开头的那一行
+            var top = line - 1;
+            while (top > 1 and !ix.line_text(top).trim().starts_with("//*")) top -= 1;
+            line = top;
+            continue;
+        }
+        if (!above.starts_with("//") and !above.starts_with("@")) break;
+        line -= 1;
+    }
+    return .{ .begin = ix.line_start(line), .end };
+}
+
+// 有几行：最后的换行后面那个空行不算
+fn line_total(ix: *const LineIndex) u32 {
+    const n = ix.count();
+    return if (n > 1 and ix.line_text(n).len == 0) n - 1 else n;
+}
+
+// ---------------------------------------------------------------- symbols
+
+/// 文件的声明，一行一个：行号、种类、名字，成员缩进（symbols 工具）
+pub fn symbols_tool(t: *Tools, a: mem.Allocator, file: []const u8, out: *Lines) void {
+    const path = t.absolute(a, file);
+    const text = io.read_file(t.fs, a, path) catch {
+        out.fail($"error: can't read {t.shown(a, path)}");
+        return;
+    };
+    const ix = LineIndex.init(a, text);
+    for e in file_outline(a, text) {
+        out.add($"{indent(e.depth)}{ix.line_of(e.begin)}: {shown_kind(e.kind)} {shown_name(a, e)}");
+    }
+}
+
+fn indent(depth: u32) []const u8 {
+    const pad = "                                        ";
+    return pad[0..#min(depth * 2, pad.len)];
+}
+
+// 大纲里显示的名字：只要最后一段（缩进已经说明在谁里面）；测试带上引号
+fn shown_name(a: mem.Allocator, e: Outlined) []const u8 {
+    if (e.kind == "test" or e.kind == "bench" or e.kind == "fuzz") return fmt.alloc_print(a, $"{e.kind} \"{e.name}\"");
+    return if (e.depth == 0) e.name else if (e.name.last_index_of(".")) |k| e.name[k + 1 ..] else e.name;
+}
+
+fn shown_kind(kind: []const u8) []const u8 {
+    return if (kind == "test" or kind == "bench" or kind == "fuzz") "fn" else kind;
+}
+
+// ---------------------------------------------------------------- read
+
+pub const ReadItem = struct {
+    file: []const u8,
+    symbol: ?[]const u8 = null,
+    symbols: ?[]const []const u8 = null,
+    line: ?i64 = null,
+    end_line: ?i64 = null,
+};
+
+pub const ReadArgs = struct {
+    file: ?[]const u8 = null,
+    symbol: ?[]const u8 = null,
+    symbols: ?[]const []const u8 = null,
+    line: ?i64 = null,
+    end_line: ?i64 = null,
+    items: ?[]const ReadItem = null,
+};
+
+const whole_file_lines: u32 = 400; // 不说读哪时，比这长的文件只给大纲
+const default_span: i64 = 60; // 只给了 line 时读几行
+
+pub fn read_tool(t: *Tools, a: mem.Allocator, args: ReadArgs, out: *Lines) void {
+    out.max_lines = 800;
+    out.max_bytes = 64 * 1024;
+    var items = List(ReadItem).init(a);
+    defer items.deinit();
+    if (args.file) |file| {
+        items.push(.{
+            .file,
+            .symbol = args.symbol,
+            .symbols = args.symbols,
+            .line = args.line,
+            .end_line = args.end_line
+        });
+    }
+    if (args.items) |xs| items.append_slice(xs);
+    if (items.items.len == 0) out.fail($"error: give 'file' (with 'symbol', 'symbols' or 'line'), or 'items'");
+    for it in items.items { read_one(t, a, it, out); }
+}
+
+fn read_one(t: *Tools, a: mem.Allocator, it: ReadItem, out: *Lines) void {
+    const path = t.absolute(a, it.file);
+    const text = io.read_file(t.fs, a, path) catch {
+        out.fail($"error: can't read {t.shown(a, path)}");
+        return;
+    };
+    const ix = LineIndex.init(a, text);
+    const total = line_total(&ix);
+    const shown = t.shown(a, path);
+    var names = List([]const u8).init(a);
+    defer names.deinit();
+    if (it.symbol) |s| names.push(s);
+    if (it.symbols) |xs| names.append_slice(xs);
+    if (names.items.len != 0) {
+        const entries = file_outline(a, text);
+        for name in names.items {
+            const found = find_declared(a, entries, name);
+            if (found.len == 0) out.fail($"error: no declaration named '{name}' in {shown}{alike(a, entries, name)}");
+            for e in found {
+                const r = block(&ix, e);
+                const from = ix.line_of(r.begin);
+                const to = ix.line_of(r.end -| 1);
+                out.add($"== {shown}  {shown_kind(e.kind)} {e.name}  (lines {from}-{to} of {total})");
+                show_lines(out, &ix, from, to);
+            }
+        }
+        return;
+    }
+    if (it.line) |l| {
+        const from = #max(1, #min(l, total as i64)) as u32;
+        const to = #max(from as i64, #min(it.end_line ?? (l + default_span - 1), total as i64)) as u32;
+        out.add($"== {shown}  (lines {from}-{to} of {total})");
+        show_lines(out, &ix, from, to);
+        return;
+    }
+    if (total <= whole_file_lines) {
+        out.add($"== {shown}  ({total} lines)");
+        show_lines(out, &ix, 1, total);
+        return;
+    }
+    // 长文件：只给大纲（字段、枚举成员不列：它们在类型的那几行里；要全的用 symbols）
+    out.add($"== {shown}  ({total} lines: its declarations with their lines; read them by 'symbol' or a 'line' range)");
+    for e in file_outline(a, text) {
+        if (e.kind == "field" or e.kind == "member") continue;
+        const from = ix.line_of(e.begin);
+        const to = ix.line_of(e.end -| 1);
+        if (from == to) {
+            out.add($"{indent(e.depth)}{from}: {shown_kind(e.kind)} {shown_name(a, e)}");
+        } else {
+            out.add($"{indent(e.depth)}{from}-{to}: {shown_kind(e.kind)} {shown_name(a, e)}");
+        }
+    }
+}
+
+// 第 from～to 行，每行前面是行号
+fn show_lines(out: *Lines, ix: *const LineIndex, from: u32, to: u32) void {
+    for l in [from .. to + 1) { out.add($"{l:>5}| {ix.line_text(l)}"); }
+}
+
+// ---------------------------------------------------------------- edit
+
+pub const EditItem = struct {
+    file: []const u8,
+    old: ?[]const u8 = null,
+    new: []const u8 = "",
+    symbol: ?[]const u8 = null,
+    place: ?[]const u8 = null, // replace（默认）、before、after
+    all: bool = false,
+};
+
+pub const EditArgs = struct {
+    file: ?[]const u8 = null,
+    old: ?[]const u8 = null,
+    new: []const u8 = "",
+    symbol: ?[]const u8 = null,
+    place: ?[]const u8 = null,
+    all: bool = false,
+    edits: ?[]const EditItem = null,
+    dry_run: bool = false,
+    check: bool = true,
+};
+
+// 一处改动：原文 [begin, end) 换成 text；what 是给人看的说法
+const Change = struct { begin: u32, end: u32, text: []const u8, what: []const u8 };
+
+// 一次调用里的一个文件
+const Doc = struct {
+    path: []const u8,
+    text: ?[]const u8, // null：还没有这个文件
+    ix: LineIndex,
+    crlf: bool,
+    entries: ?[]Outlined = null,
+    changes: RawList(Change) = .{},
+    create: ?[]const u8 = null,
+
+    fn outline_of(self: *Doc, a: mem.Allocator) []Outlined {
+        if (self.entries == null) self.entries = file_outline(a, self.text ?? "");
+        return self.entries.!;
+    }
+};
+
+pub fn edit_tool(t: *Tools, a: mem.Allocator, args: EditArgs, out: *Lines) void {
+    var items = List(EditItem).init(a);
+    defer items.deinit();
+    if (args.file) |file| {
+        items.push(.{
+            .file,
+            .old = args.old,
+            .new = args.new,
+            .symbol = args.symbol,
+            .place = args.place,
+            .all = args.all
+        });
+    }
+    if (args.edits) |xs| items.append_slice(xs);
+    if (items.items.len == 0) {
+        out.fail($"error: give 'file' with 'old' / 'new' / 'symbol', or 'edits' (a list of them)");
+        return;
+    }
+    var docs: RawList(*Doc) = .{};
+    defer docs.deinit(a);
+    for it in items.items { plan(t, a, doc_of(t, a, &docs, t.absolute(a, it.file)), it, out); }
+    // 每个文件的新内容都算出来了才写：一处不对就都不写
+    var results: RawList([]const u8) = .{};
+    defer results.deinit(a);
+    for d in docs.items {
+        if (d.create) |text| {
+            results.push(a, text);
+            continue;
+        }
+        var ed = Edits.init(d.text ?? "");
+        defer ed.deinit(a);
+        var done: ?[]const u8 = null;
+        var fits = true;
+        for c in d.changes.items { ed.replace(a, c.begin, c.end, c.text) catch { fits = false; }; }
+        if (fits) done = ed.apply(a) catch null;
+        if (done == null) out.fail($"error: two edits of {t.shown(a, d.path)} overlap: send them one after the other");
+        results.push(a, done ?? "");
+    }
+    if (out.failed) {
+        out.add($"nothing was written: fix the edit(s) above and send them all again");
+        return;
+    }
+    for d, i in docs.items, [0..) {
+        const shown = t.shown(a, d.path);
+        if (!args.dry_run) {
+            if (d.create != null) t.fs.make_path(io.path.parent(d.path)) catch {};
+            io.write_file(t.fs, d.path, results.items[i]) catch {
+                out.fail($"error: can't write {shown}");
+                continue;
+            };
+        }
+        const verb: []const u8 = if (args.dry_run) "(dry run) " else "";
+        if (d.create) |text| out.add($"{shown}: {verb}created ({count_lines(text)} lines)");
+        for c in d.changes.items { out.add($"{shown}:{d.ix.line_of(c.begin)}: {verb}{c.what}"); }
+    }
+    if (args.dry_run or !args.check or out.failed) return;
+    // 改过的 .bsl 查一遍：报的问题不算这次调用出错（改动已经写了）
+    var seen: RawList([]const u8) = .{};
+    defer seen.deinit(a);
+    for d in docs.items {
+        if (!d.path.ends_with(".bsl")) continue;
+        var found = Lines{ .a, .unlimited = true };
+        t.check(a, .{ .file = d.path }, &found);
+        var rest: []const u8 = found.text();
+        while (rest.len != 0) {
+            const stop = rest.index_of_byte('\n') ?? rest.len;
+            const l = rest[0..stop];
+            rest = if (stop < rest.len) rest[stop + 1 ..] else rest[rest.len..];
+            var again = false;
+            for s in seen.items { again = again or s == l; }
+            if (again) continue;
+            seen.push(a, l);
+            out.add($"check: {l}");
+        }
+    }
+}
+
+// 这次调用里叫 path 的文件：头一回用到时读进来
+fn doc_of(t: *Tools, a: mem.Allocator, docs: *RawList(*Doc), path: []const u8) *Doc {
+    for d in docs.items { if (d.path == path) return d; }
+    const d = mem.create(a, Doc);
+    const text: ?[]const u8 = io.read_file(t.fs, a, path) catch null;
+    d.* = .{ .path, .text, .ix = LineIndex.init(a, text ?? ""), .crlf = (text ?? "").contains("\r\n") };
+    docs.push(a, d);
+    return d;
+}
+
+// 一处改动对到文件上：记进 d.changes / d.create；不对时记下出错
+fn plan(t: *Tools, a: mem.Allocator, d: *Doc, it: EditItem, out: *Lines) void {
+    const shown = t.shown(a, d.path);
+    const text = d.text ?? {
+        if (it.old != null or it.symbol != null) {
+            out.fail($"error: can't read {shown} (to create a file give only 'new')");
+        } else if (d.create != null) {
+            out.fail($"error: {shown} is created twice");
+        } else {
+            d.create = it.new;
+        }
+        return;
+    };
+    const new = if (d.crlf) to_crlf(a, it.new) else it.new;
+    const place = it.place ?? "replace";
+    if (place != "replace" and place != "before" and place != "after") {
+        out.fail($"error: 'place' is replace, before or after (got '{place}')");
+        return;
+    }
+    if (it.symbol) |name| {
+        const entries = d.outline_of(a);
+        const found = find_declared(a, entries, name);
+        if (found.len == 0) {
+            out.fail($"error: no declaration named '{name}' in {shown}{alike(a, entries, name)}");
+            return;
+        }
+        if (found.len > 1) {
+            var where: []const u8 = "";
+            for e in found { where = fmt.alloc_print(a, $"{where} {e.name} (line {d.ix.line_of(e.begin)})"); }
+            out.fail($"error: '{name}' names {found.len} declarations in {shown}:{where}; write more of the path");
+            return;
+        }
+        const r = block(&d.ix, found[0]);
+        if (it.old) |old| {
+            if (place != "replace") {
+                out.fail($"error: 'place' goes with 'symbol' alone, not with 'old'");
+                return;
+            }
+            replace_in(a, d, r, old, new, it.all, fmt.alloc_print(a, $"{shown} in {found[0].name}"), out);
+            return;
+        }
+        const lines = d.ix.line_of(r.end -| 1) - d.ix.line_of(r.begin) + 1;
+        const nl: []const u8 = if (d.crlf) "\r\n" else "\n";
+        if (place == "before") {
+            const with = if (new.ends_with("\n")) new else fmt.alloc_print(a, $"{new}{nl}");
+            d.changes.push(a, .{
+                .begin = r.begin, .end = r.begin, .text = with,
+                .what = fmt.alloc_print(a, $"inserted {count_lines(new)} line(s) before {found[0].name}")
+            });
+        } else if (place == "after") {
+            const eol = line_end_of(text, r.end);
+            const body = if (new.ends_with("\n")) new[0 .. new.len - nl.len] else new;
+            d.changes.push(a, .{
+                .begin = eol, .end = eol, .text = fmt.alloc_print(a, $"{nl}{body}"),
+                .what = fmt.alloc_print(a, $"inserted {count_lines(new)} line(s) after {found[0].name}")
+            });
+        } else if (new.len == 0) {
+            // 删掉：连这几行的换行一起；前后都是空行时少留一个
+            var begin = r.begin;
+            var end = line_end_of(text, r.end);
+            if (end < text.len) end = d.ix.line_start(d.ix.line_of(end) + 1);
+            const first = d.ix.line_of(begin);
+            const whole_lines = begin == d.ix.line_start(first);
+            if (!whole_lines) end = r.end;
+            if (whole_lines and first > 1 and d.ix.line_text(first - 1).trim().len == 0
+                    and (end >= text.len or d.ix.line_text(d.ix.line_of(end)).trim().len == 0))
+                begin = d.ix.line_start(first - 1);
+            d.changes.push(a, .{
+                .begin, .end, .text = "", .what = fmt.alloc_print(a, $"deleted {found[0].name} ({lines} line(s))")
+            });
+        } else {
+            const body = if (new.ends_with("\n")) new[0 .. new.len - nl.len] else new; // 声明后面的换行还在
+            // new 没带注释、属性时上面原来的那几行留着（只换声明自己）：改一个函数不必把它的文档再抄一遍
+            const head = new.trim_start();
+            const own = d.ix.line_start(d.ix.line_of(found[0].begin));
+            const keep = r.begin < own and !head.starts_with("//") and !head.starts_with("@");
+            d.changes.push(a, .{
+                .begin = if (keep) own else r.begin, .end = r.end, .text = body,
+                .what = fmt.alloc_print(a, $"replaced {found[0].name} ({lines} line(s) with {count_lines(body)})")
+            });
+        }
+        return;
+    }
+    const old = it.old ?? "";
+    if (old.len == 0) {
+        out.fail($"error: {shown} exists: give 'old' (the text to replace) or 'symbol' (a declaration)");
+        return;
+    }
+    replace_in(a, d, .{ .begin = 0, .end = text.len as u32 }, old, new, it.all, shown, out);
+}
+
+// 范围 r 里的 old 换成 new：只能有一处，all 时全换
+fn replace_in(
+    a: mem.Allocator, d: *Doc, r: Range, old_given: []const u8, new: []const u8, all: bool, where: []const u8,
+    out: *Lines
+) void {
+    const text = d.text.!;
+    const old = if (d.crlf) to_crlf(a, old_given) else old_given;
+    if (old.len == 0) {
+        out.fail($"error: 'old' is empty");
+        return;
+    }
+    var spots: RawList(u32) = .{};
+    defer spots.deinit(a);
+    var at: usize = r.begin;
+    while (at + old.len <= r.end) {
+        const k = text[at..r.end].index_of(old) ?? break;
+        spots.push(a, (at + k) as u32);
+        at += k + old.len;
+    }
+    if (spots.items.len == 0) {
+        out.fail($"error: 'old' isn't in {where}{near(a, d, r, old)}");
+        return;
+    }
+    if (spots.items.len > 1 and !all) {
+        var lines: []const u8 = "";
+        for s, i in spots.items, [0..) {
+            if (i < 6) lines = fmt.alloc_print(a, $"{lines} {d.ix.line_of(s)}");
+        }
+        out.fail($"error: 'old' is in {where} {spots.items.len} times (lines{lines}): give more of the text around it, a 'symbol' to look inside, or all=true");
+        return;
+    }
+    for s in spots.items {
+        d.changes.push(a, .{
+            .begin = s, .end = s + (old.len as u32), .text = new,
+            .what = fmt.alloc_print(a, $"replaced {count_lines(old)} line(s) with {count_lines(new)}")
+        });
+    }
+}
+
+// old 没找到时：它的第一行在不在（缩进不算）
+fn near(a: mem.Allocator, d: *const Doc, r: Range, old: []const u8) []const u8 {
+    var first = old;
+    while (first.len != 0) { // 第一个不是空白的行
+        const stop = first.index_of_byte('\n') ?? first.len;
+        if (first[0..stop].trim().len != 0) {
+            first = first[0..stop].trim();
+            break;
+        }
+        first = if (stop < first.len) first[stop + 1 ..] else first[first.len..];
+    }
+    if (first.len == 0) return "";
+    const to = d.ix.line_of(r.end -| 1);
+    for l in [d.ix.line_of(r.begin) .. to + 1) {
+        if (d.ix.line_text(l).trim() == first)
+            return fmt.alloc_print(
+                a,
+                $": its first line is on line {l}, but the indentation or the lines after it differ (read those lines again)"
+            );
+    }
+    return ": not even its first line is there (read the place again; the file may have changed)";
+}
+
+fn to_crlf(a: mem.Allocator, s: []const u8) []const u8 {
+    if (s.index_of_byte('\n') == null or s.contains("\r\n")) return s;
+    var out: RawList(u8) = .{};
+    for c in s {
+        if (c == '\n') out.push(a, '\r');
+        out.push(a, c);
+    }
+    return out.to_owned_slice(a);
+}
+
+// off 所在那一行的行尾（换行前面；\r\n 的 \r 前面）
+fn line_end_of(text: []const u8, off: u32) u32 {
+    var e: usize = off;
+    while (e < text.len and text[e] != '\n') e += 1;
+    if (e > off and text[e - 1] == '\r') e -= 1;
+    return e as u32;
+}
+
+fn count_lines(s: []const u8) usize {
+    if (s.len == 0) return 0;
+    var n: usize = 1;
+    for c, i in s, [0..) { if (c == '\n' and i + 1 < s.len) n += 1; }
+    return n;
+}
+
+// ---------------------------------------------------------------- grep
+
+pub const GrepArgs = struct {
+    pattern: ?[]const u8 = null,
+    patterns: ?[]const []const u8 = null,
+    path: []const u8 = ".",
+    regex: bool = false,
+    ignore_case: bool = false,
+    only: ?[]const u8 = null, // code、comments、strings
+    glob: []const u8 = "*.bsl",
+    context: i64 = 0,
+    files_only: bool = false,
+};
+
+const Part = enum { any, code, comments, strings };
+
+// 一个要找的：字面的（不分大小写时两边都换成小写再比）或者编好的正则
+const Wanted = struct {
+    text: []const u8,
+    re: ?*regex.Regex = null,
+    fold: bool = false,
+
+    // line 里从 from 起的第一处：[start, end)
+    fn next(self: *const Wanted, a: mem.Allocator, line: []const u8, from: usize) ?Range {
+        if (self.re) |re| {
+            const m = re.find_at(line, from) ?? return null;
+            return .{ .begin = m.start as u32, .end = m.end as u32 };
+        }
+        if (from > line.len) return null;
+        const hay = if (self.fold) line.to_lower_ascii(a) else line;
+        const k = hay[from..].index_of(self.text) ?? return null;
+        return .{ .begin = (from + k) as u32, .end = (from + k + self.text.len) as u32 };
+    }
+};
+
+const max_file_bytes: usize = 4 * 1024 * 1024;
+
+pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void {
+    var texts = List([]const u8).init(a);
+    defer texts.deinit();
+    if (args.pattern) |p| texts.push(p);
+    if (args.patterns) |ps| texts.append_slice(ps);
+    var wanted: RawList(Wanted) = .{};
+    defer wanted.deinit(a);
+    for p in texts.items {
+        if (p.len == 0) continue;
+        if (args.regex) {
+            const re = mem.create(a, regex.Regex);
+            re.* = regex.compile(a, if (args.ignore_case) fmt.alloc_print(a, $"(?i){p}") else p) catch |e| {
+                out.fail($"error: '{p}' isn't a regular expression this understands ({#error_name(e)}); without regex=true it is searched as plain text");
+                return;
+            };
+            wanted.push(a, .{ .text = p, .re });
+        } else {
+            wanted.push(a, .{ .text = if (args.ignore_case) p.to_lower_ascii(a) else p, .fold = args.ignore_case });
+        }
+    }
+    if (wanted.items.len == 0) {
+        out.fail($"error: give 'pattern' (or 'patterns')");
+        return;
+    }
+    var part = Part.any;
+    if (args.only) |o| {
+        part = if (o == "code") .code else if (o == "comments") .comments else if (o == "strings") .strings else {
+            out.fail($"error: 'only' is code, comments or strings (got '{o}')");
+            return;
+        };
+    }
+    const root = t.absolute(a, args.path);
+    var files = List([]const u8).init(a);
+    defer files.deinit();
+    if (io.walk(t.fs, a, root, skip_folder)) |rels| {
+        for rel in rels { if (glob_any(args.glob, rel)) files.push(io.path.join(a, root, rel)); }
+    } else |_| {
+        files.push(root); // 不是文件夹：当文件
+    }
+    var hits: usize = 0;
+    var with: usize = 0;
+    for path in files.items {
+        const text = io.read_file(t.fs, a, path) catch {
+            if (files.items.len == 1) out.fail($"error: can't read {t.shown(a, path)}");
+            continue;
+        };
+        if (text.len > max_file_bytes or text[0..#min(text.len, 1024)].index_of_byte(0) != null) continue;
+        const n = grep_file(t, a, path, text, wanted.items, part, args, out);
+        hits += n;
+        if (n != 0) with += 1;
+    }
+    if (hits == 0) {
+        out.add($"no match in {files.items.len} file(s) under {t.shown(a, root)}");
+    } else {
+        out.add($"{hits} matching line(s) in {with} file(s)");
+    }
+}
+
+fn skip_folder(e: io.WalkEntry) bool {
+    if (!e.is_dir) return false;
+    return e.name.starts_with(".") or e.name == "basalt-out" or e.name == "build" or e.name == "node_modules";
+}
+
+// 一个文件里对上的行：打出来，给有几行
+fn grep_file(
+    t: *Tools, a: mem.Allocator, path: []const u8, text: []const u8, wanted: []const Wanted, part: Part,
+    args: GrepArgs, out: *Lines
+) usize {
+    const ix = LineIndex.init(a, text);
+    const bsl = path.ends_with(".bsl");
+    var toks: []const lexer.Token = &.{};
+    if (bsl and part != .any) {
+        var diags = lexer.Diags{ .a };
+        defer diags.deinit();
+        toks = lexer.lex(a, text, &diags);
+    }
+    var lines: RawList(Spot) = .{};
+    defer lines.deinit(a);
+    for l in [1 .. line_total(&ix) + 1) {
+        const line = ix.line_text(l);
+        const base = ix.line_start(l);
+        var found: ?u32 = null;
+        for *w in wanted {
+            var from: usize = 0;
+            while (found == null) {
+                const m = w.next(a, line, from) ?? break;
+                if (toks.len == 0 or part_at(toks, base + m.begin) == part) found = base + m.begin;
+                from = #max(m.end as usize, m.begin as usize + 1);
+            }
+            if (found != null) break;
+        }
+        if (found) |at| lines.push(a, .{ .line = l, .at });
+    }
+    if (lines.items.len == 0) return 0;
+    const shown = t.shown(a, path);
+    if (args.files_only) {
+        out.add($"{shown} ({lines.items.len})");
+        return lines.items.len;
+    }
+    out.add($"{shown}");
+    const entries: []const Outlined = if (bsl) file_outline(a, text) else &.{};
+    const around = #max(0, #min(args.context, 10)) as u32;
+    const last = line_total(&ix);
+    var printed: u32 = 0; // 打到第几行了
+    var within: []const u8 = ""; // 上一处在哪个声明里：换了才写一行
+    for spot, i in lines.items, [0..) {
+        const l = spot.line;
+        const now = inside(entries, spot.at);
+        if (now != within) {
+            out.add($"  in {if (now.len != 0) now else "(no declaration)"}");
+            within = now;
+        } else if (around != 0 and printed != 0 and l -| around > printed + 1) {
+            out.add($"      --");
+        }
+        for k in [#max(printed + 1, l -| around)..l) { out.add($"{k:>6}-  {clipped(ix.line_text(k))}"); }
+        // 不带前后文时去掉缩进（在哪个声明里上面写了）
+        out.add($"{l:>6}:  {clipped(if (around == 0) ix.line_text(l).trim_start() else ix.line_text(l))}");
+        printed = l;
+        // 后面的几行：到下一处对上的行为止（它自己会打）
+        const next: u32 = if (i + 1 < lines.items.len) lines.items[i + 1].line else last + 1;
+        var k = l + 1;
+        while (k <= #min(l + around, last) and k < next) : (k += 1) {
+            out.add($"{k:>6}-  {clipped(ix.line_text(k))}");
+            printed = k;
+        }
+    }
+    return lines.items.len;
+}
+
+// 对上的一行：第几行、对上的地方的偏移
+const Spot = struct { line: u32, at: u32 };
+
+// 一行太长时截断
+fn clipped(line: []const u8) []const u8 {
+    const s = line.trim_end();
+    if (s.len <= 240) return s;
+    var n: usize = 240;
+    while (n > 0 and (s[n] & 0xC0) == 0x80) n -= 1; // 不截在一个字的中间
+    return s[0..n];
+}
+
+// off 在哪个声明里（最里面的那个）；不在哪个里面是 ""
+fn inside(entries: []const Outlined, off: u32) []const u8 {
+    var best: []const u8 = "";
+    for e in entries {
+        if (e.begin <= off and off < e.end) best = e.name;
+    }
+    return best;
+}
+
+// off 在代码里、注释里还是字符串里：记号之间的是注释（空白对不上要找的字）
+fn part_at(toks: []const lexer.Token, off: u32) Part {
+    var lo: usize = 0;
+    var hi: usize = toks.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        if (toks[mid].begin <= off) lo = mid + 1 else hi = mid;
+    }
+    if (lo == 0) return .comments;
+    const tok = toks[lo - 1];
+    if (off >= tok.end) return .comments;
+    return switch (tok.kind) {
+        .string_lit, .ml_string_line, .istring_text, .char_lit => .strings,
+        else => .code,
+    };
+}
+
+// 相对路径对不对得上 globs（逗号隔开的几个；没有 / 的只看文件名）
+fn glob_any(globs: []const u8, rel: []const u8) bool {
+    var rest = globs;
+    while (rest.len != 0) {
+        const k = rest.index_of_byte(',') ?? rest.len;
+        const g = rest[0..k].trim();
+        rest = if (k < rest.len) rest[k + 1 ..] else rest[rest.len..];
+        if (g.len == 0) continue;
+        if (glob_match(g, if (g.index_of_byte('/') == null) io.path.file_name(rel) else rel)) return true;
+    }
+    return false;
+}
+
+// * 是任意一段、? 是一个字
+fn glob_match(pat: []const u8, s: []const u8) bool {
+    var p: usize = 0;
+    var i: usize = 0;
+    var star: ?usize = null;
+    var mark: usize = 0;
+    while (i < s.len) {
+        if (p < pat.len and (pat[p] == '?' or pat[p] == s[i])) {
+            p += 1;
+            i += 1;
+        } else if (p < pat.len and pat[p] == '*') {
+            star = p;
+            mark = i;
+            p += 1;
+        } else if (star) |st| {
+            p = st + 1;
+            mark += 1;
+            i = mark;
+        } else {
+            return false;
+        }
+    }
+    while (p < pat.len and pat[p] == '*') p += 1;
+    return p == pat.len;
+}
+
+// ---------------------------------------------------------------- 命令行
+
+pub const files_usage =
+    \\  basalt read FILE[:LINE[-LINE]] [SYMBOL…]    source with line numbers: declarations by name (Form.render, render), a line range,
+    \\                                            or the whole file (its outline when it is long)
+    \\  basalt grep PATTERN [PATH] [--regex] [--ignore-case] [--only=code|comments|strings] [--glob=*.bsl] [--context=N] [--files]
+    \\                                            lines with the text, and the declaration each is in
+    \\  basalt edit FILE --old=TEXT --new=TEXT [--symbol=NAME] [--all] [--dry-run] [--no-check]
+    \\  basalt edit FILE --symbol=NAME --new=TEXT [--place=before|after]   replace / delete (empty --new) / insert at a declaration
+    \\  basalt edit --json=FILE                   several edits at once: {"edits":[{"file","old","new","symbol","place","all"}]} ('-' reads stdin)
+    \\
+;
+
+/// basalt read / grep / edit：实参对到同名工具上。用法不对是 false
+pub fn files_cli(t: *Tools, a: mem.Allocator, cmd: []const u8, argv: []const []const u8, out: *Lines) bool {
+    var pos = List([]const u8).init(a);
+    defer pos.deinit();
+    var grep_args = GrepArgs{};
+    var edit_args = EditArgs{};
+    var from_json: ?[]const u8 = null;
+    for x in argv {
+        if (x == "--regex") {
+            grep_args.regex = true;
+        } else if (x == "--ignore-case" or x == "-i") {
+            grep_args.ignore_case = true;
+        } else if (x == "--files") {
+            grep_args.files_only = true;
+        } else if (x.starts_with("--only=")) {
+            grep_args.only = x["--only=".len..];
+        } else if (x.starts_with("--glob=")) {
+            grep_args.glob = x["--glob=".len..];
+        } else if (x.starts_with("--context=")) {
+            grep_args.context = fmt.parse_int(i64, x["--context=".len..], 10) catch return false;
+        } else if (x.starts_with("--old=")) {
+            edit_args.old = x["--old=".len..];
+        } else if (x.starts_with("--new=")) {
+            edit_args.new = x["--new=".len..];
+        } else if (x.starts_with("--symbol=")) {
+            edit_args.symbol = x["--symbol=".len..];
+        } else if (x.starts_with("--place=")) {
+            edit_args.place = x["--place=".len..];
+        } else if (x.starts_with("--json=")) {
+            from_json = x["--json=".len..];
+        } else if (x == "--all") {
+            edit_args.all = true;
+        } else if (x == "--dry-run") {
+            edit_args.dry_run = true;
+        } else if (x == "--no-check") {
+            edit_args.check = false;
+        } else if (x.starts_with("--")) {
+            return false;
+        } else {
+            pos.push(x);
+        }
+    }
+    if (cmd == "read") {
+        if (pos.items.len == 0) return false;
+        var item = ReadItem{ .file = pos.items[0] };
+        if (line_range(pos.items[0])) |r| item = r;
+        if (pos.items.len > 1) item.symbols = pos.items[1..];
+        read_tool(t, a, .{ .items = &.{item} }, out);
+    } else if (cmd == "grep") {
+        if (pos.items.len == 0 or pos.items.len > 2) return false;
+        grep_args.pattern = pos.items[0];
+        if (pos.items.len == 2) grep_args.path = pos.items[1];
+        grep_tool(t, a, grep_args, out);
+    } else if (from_json) |file| {
+        if (pos.items.len != 0) return false;
+        const raw = if (file == "-") stdin_text(a) else io.read_file(t.fs, a, t.absolute(a, file)) catch {
+            out.fail($"error: can't read {file}");
+            return true;
+        };
+        var d = json.Diagnostic{};
+        const parsed = json.parse_diag(EditArgs, a, raw, .{}, &d) catch |e| {
+            out.fail($"error: the edits aren't what edit takes: {#error_name(e)} at {d.path()}");
+            return true;
+        };
+        edit_tool(t, a, parsed, out);
+    } else {
+        if (pos.items.len != 1) return false;
+        edit_args.file = pos.items[0];
+        edit_tool(t, a, edit_args, out);
+    }
+    return true;
+}
+
+fn stdin_text(a: mem.Allocator) []const u8 {
+    var all: RawList(u8) = .{};
+    var chunk: [16 * 1024]u8 = undefined;
+    while (true) {
+        const n = io.stdin().read(&chunk) catch 0;
+        if (n == 0) break;
+        all.append_slice(a, chunk[0..n]);
+    }
+    return all.to_owned_slice(a);
+}
+
+// FILE:LINE[-LINE]（文件名里可以有 :：从后往前认，冒号后面不是数就整个是文件名）
+fn line_range(s: []const u8) ?ReadItem {
+    const c = s.last_index_of(":") ?? return null;
+    const tail = s[c + 1 ..];
+    const dash = tail.index_of_byte('-');
+    const line = fmt.parse_int(i64, if (dash) |k| tail[0..k] else tail, 10) catch return null;
+    var end: ?i64 = null;
+    if (dash) |k| end = fmt.parse_int(i64, tail[k + 1 ..], 10) catch return null;
+    return .{ .file = s[0..c], .line, .end_line = end };
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+
+const sample =
+    \\// 表单
+    \\import std.io;
+    \\
+    \\/// 一个字段不对
+    \\pub const Problem = struct { field: []const u8, message: []const u8 };
+    \\
+    \\pub const State = struct {
+    \\    touched: u64 = 0,
+    \\
+    \\    /// 收起来
+    \\    pub fn clear(self: *State) void {
+    \\        self.touched = 0; // clear it
+    \\    }
+    \\};
+    \\
+    \\pub fn Form(V: type) type {
+    \\    return struct {
+    \\        values: *const V,
+    \\
+    \\        pub fn render(p: *const Form(V)) void {
+    \\            io.println("render clear");
+    \\        }
+    \\    };
+    \\}
+    \\
+    \\test "表单：能画" {
+    \\    var s = State{};
+    \\    s.clear();
+    \\}
+    \\
+;
+
+test "大纲：类型的成员、类型函数返回的结构体的成员、测试；按名字找声明" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const entries = file_outline(a, sample);
+    var names: []const u8 = "";
+    for e in entries { names = fmt.alloc_print(a, $"{names}{e.kind} {e.name} {e.depth};"); }
+    try #expect(names == "struct Problem 0;field Problem.field 1;field Problem.message 1;struct State 0;"
+        ++ "field State.touched 1;fn State.clear 1;fn Form 0;field Form.values 1;fn Form.render 1;test 表单：能画 0;");
+    try #expect(find_declared(a, entries, "render").len == 1
+        and find_declared(a, entries, "Form.render")[0].kind == "fn");
+    try #expect(find_declared(a, entries, "表单：能画").len == 1 and find_declared(a, entries, "nope").len == 0);
+    // 声明带着上面的文档注释；一行里的字段只有它自己
+    const ix = LineIndex.init(a, sample);
+    const clear = block(&ix, find_declared(a, entries, "State.clear")[0]);
+    try #expect(ix.line_of(clear.begin) == 10 and ix.line_of(clear.end - 1) == 13);
+    const field = block(&ix, find_declared(a, entries, "Problem.message")[0]);
+    try #expect(sample[field.begin..field.end] == "message: []const u8");
+}
+
+test "read 按声明、按行读；edit 在声明里换、整个换、插在后面、删掉，一处不对就都不写；grep 认注释和字符串" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tools = try Tools.init(io.blocking(), testing.allocator());
+    defer tools.deinit();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-mcp-files");
+    defer tmp.deinit();
+    const path = tmp.file(a, "form.bsl");
+    try io.write_file(io.blocking(), path, sample);
+
+    var out = Lines{ .a };
+    read_tool(&tools, a, .{ .file = path, .symbols = &.{ "State.clear", "render" } }, &out);
+    try #expect(!out.failed and out.text().contains("fn State.clear  (lines 10-13 of 29)"));
+    try #expect(out.text().contains("   10|     /// 收起来")
+        and out.text().contains("fn Form.render  (lines 20-22 of 29)"));
+    out = Lines{ .a };
+    read_tool(&tools, a, .{ .file = path, .line = 7, .end_line = 8 }, &out);
+    try #expect(out.text().ends_with("    7| pub const State = struct {\n    8|     touched: u64 = 0,"));
+    out = Lines{ .a };
+    read_tool(&tools, a, .{ .file = path, .symbol = "Clear" }, &out);
+    try #expect(out.failed and out.text().contains("close names: State.clear"));
+
+    // "clear" 在文件里有好几处：收到一个声明里就只有一处
+    out = Lines{ .a };
+    edit_tool(&tools, a, .{ .file = path, .old = "clear", .new = "reset", .check = false }, &out);
+    try #expect(out.failed and out.text().contains("4 times") and out.text().contains("nothing was written"));
+    out = Lines{ .a };
+    edit_tool(&tools, a, .{ .check = false, .edits = &.{
+        .{ .file = path, .symbol = "Form.render", .old = "clear", .new = "reset" },
+        .{
+            .file = path,
+            .symbol = "State.clear",
+            .place = "after",
+            .new = "\n    pub fn any(self: *const State) bool {\n        return self.touched != 0;\n    }"
+        },
+        .{ .file = path, .symbol = "Problem", .new = "pub const Problem = struct { field: []const u8 };" },
+        .{ .file = path, .symbol = "表单：能画", .new = "" },
+    } }, &out);
+    try #expect(!out.failed);
+    const now = try io.read_file(io.blocking(), a, path);
+    try #expect(now.contains("io.println(\"render reset\");") and now.contains("self.touched = 0; // clear it"));
+    try #expect(now.contains("    }\n\n    pub fn any(self: *const State) bool {\n        return self.touched != 0;\n    }\n};"));
+    try #expect(now.contains("/// 一个字段不对\npub const Problem = struct { field: []const u8 };\n\npub const State"));
+    try #expect(now.ends_with("    };\n}\n") and !now.contains("test "));
+    // 一处不对：别的也不写
+    out = Lines{ .a };
+    edit_tool(&tools, a, .{ .check = false, .edits = &.{
+        .{ .file = path, .old = "render reset", .new = "x" },
+        .{ .file = path, .old = "  self.touched = 1;", .new = "y" },
+    } }, &out);
+    try #expect(out.failed and (try io.read_file(io.blocking(), a, path)) == now);
+
+    out = Lines{ .a };
+    grep_tool(&tools, a, .{ .pattern = "clear", .path = io.path.parent(path) }, &out);
+    try #expect(out.text()
+        .contains("  in State.clear\n    11:  pub fn clear(self: *State) void {\n    12:  self.touched = 0; // clear it")
+        and out.text().contains("2 matching line(s) in 1 file(s)"));
+    out = Lines{ .a };
+    grep_tool(&tools, a, .{ .pattern = "clear", .path = path, .only = "comments" }, &out);
+    try #expect(out.text().contains("1 matching line(s)") and out.text().contains("// clear it"));
+    out = Lines{ .a };
+    grep_tool(
+        &tools,
+        a,
+        .{ .pattern = "RESET|touched: u\\d+", .path = path, .regex = true, .ignore_case = true, .only = "strings" },
+        &out
+    );
+    try #expect(out.text().contains("render reset") and out.text().contains("1 matching line(s)"));
+}

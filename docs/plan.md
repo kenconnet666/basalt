@@ -110,7 +110,7 @@
 | | 插件对照成熟的语言插件补齐 | ✅ | 用户 2026-12-14 要的（不参考 ZigBrains）：对照 intellij-rust、rust-analyzer、gopls、Dart-Code 等，语言服务为主、插件只做词法层（自己定的）；补了折叠、调用层次、inlineValue、彩虹括号（用户要的）等。⏸：看生成的 IR / 汇编、相关测试、更多代理工具 |
 | | `basalt fmt` / `explain` / `fix`、优化备注 | ✅ | `fmt` 只动空白、格式化完切词核对；优化备注（llvm.md 第 5 节）`--remarks` 打印、LSP 当 Hint 发 |
 | | 调试器集成（`basalt debug`、启动项） | ✅ | 默认自己的调试器；`--lldb` 用工具链的 lldb + `runtime/basalt_lldb.py` 格式化器（切片、`?T`、`!T`、联合、std 容器）；VS Code 的 `basalt` 调试类型、JetBrains 接 CLion 的调试器 |
-| | MCP（给 AI 代理） | ✅ | `basalt mcp`（daemon.md 第 1.3 节）：check / types / definition / references / symbols / rename / actions / complete / search / context / api / build / run / test、调试工具 debug_*；同样的工具也是命令行；仓库根的 `.mcp.json` 登记成项目级的 MCP（用户 2026-12-14、12-17 要的） |
+| | MCP（给 AI 代理） | ✅ | `basalt mcp`（daemon.md 第 1.3 节）：read / edit / grep（2026-12-23：按声明读、按文本改、按文本找，命令行同名）/ check / types / definition / references / symbols / rename / actions / complete / search / context / api / build / run / test、调试工具 debug_*；同样的工具也是命令行；仓库根的 `.mcp.json` 登记成项目级的 MCP（用户 2026-12-14、12-17 要的） |
 | 测试 | 用例语料 | ✅ | `tests/cases/`（lex / syntax / sema / run / bare），`basalt test-cases` |
 | | 调试信息测试 | ✅ | `tests/debug/debug.py`：断点、单步、变量、调用栈、panic 的栈，自己的调试器和 LLDB 都跑 |
 | | 两个平台的 CI（`ci.ps1`） | ✅ | 本地 `ci.ps1 -Worktree -Snapshot -Platform windows\|linux` 在独立的工作树测（用户 2026-12-10 定）；GitHub CI 见“其他操作系统和 CPU 架构”一行 |

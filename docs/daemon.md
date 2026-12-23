@@ -105,9 +105,17 @@
   调试器要求起进程和等事件是同一个线程，MCP 的调用是并发的：会话放在专用线程里，调用把命令投过去、等它做完（排队，一次一份）；
   程序的输出经管道由另一个线程读进缓冲（只留前 64 KiB）。项目级的登记在仓库根的 `.mcp.json`（`build\win-debug\basalt.exe mcp`：Windows 起程序时带正斜杠的相对路径不按工作目录找，写反斜杠；
   用这份仓库编出来的编译器和 std；重编时正在跑的 exe 先改名挪开，不挡构建）。
+  2026-12-23（用户要的：读写搜索的工具，命令行也要）：read / edit / grep（`selfhost/ide/servers/mcp_files.bsl`，做法自己定的）。和通用的读写工具不一样的是认得声明：
+  read 按名字读声明（`Form.render`、只写 `render`、测试的名字），带上面的文档注释，一次几个声明、几个文件，长文件不说读哪时只给大纲（每个声明的行范围）；
+  edit 按文本换（old 只能有一处，`symbol` 把范围收到一个声明里），或者整个换掉 / 删掉一个声明、插在它前后，一次调用的几处要么都做要么都不做，
+  写完自己 check 改过的文件，保留 CRLF 和 BOM；grep 按文本或正则找，每处写出在哪个声明里，`only` 只要代码里的、注释里的或者字符串里的。
+  声明从语法树上找、不查类型（文件有错时照样能用）；symbols 的大纲也改成这一份，类型函数 return 的结构体的成员也列出来（api 同样）。
+  search 的结果按字的先后凑巧对上的（`id` 对 `width`）只在没有更像的时才列，同一个包的排在标准库前面。
 - **同样的工具也是命令行**（用户 2026-12-14 要的：编辑、重构、类型、LSP 这些给代理直接调）：`basalt def | refs FILE:LINE[:COL] NAME`、`basalt types FILE:LINE[-LINE]`、
   `basalt symbols FILE`、`basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]`、`basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]`、`basalt complete FILE:LINE:COL`、
-  `basalt search FILE QUERY`、`basalt context FILE [--all]`、`basalt api MODULE`；
+  `basalt search FILE QUERY`、`basalt context FILE [--all]`、`basalt api MODULE`、
+  `basalt read FILE[:LINE[-LINE]] [SYMBOL…]`、`basalt grep PATTERN [PATH] [--regex] [--ignore-case] [--only=code|comments|strings] [--glob=…] [--context=N] [--files]`、
+  `basalt edit FILE --old=… --new=… [--symbol=NAME] [--all]`（多处改动、带换行的文字用 `basalt edit --json=文件`，`-` 是标准输入，内容同 MCP 的实参）；
   和 MCP 是同一套实现（类型化的实参进、一行一行的文字出，输出一样；命令行不限行数），出错的退出码是 1，交给常驻进程跑。位置的写法自己定的：
   同编译器报错的 `文件:行:列`，一段是 `-行[:列]` 接在后面（文件名里的 `:`、`-` 从后往前认）。LSP 的代码操作也改成先出字节偏移的改动（`queries.changes`），
   编辑器那边再换成协议的写法，三处共用。

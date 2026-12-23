@@ -7,6 +7,7 @@
 - build / run / test / explain / format / fix 起这个程序自己（basalt 的同名命令），输出一行一行收（限时 120 s：编译加运行，
   到时间连它起的进程一起结束）。
 - debug_start / debug_step / debug_eval / debug_view / debug_breakpoints / debug_stop：basalt 自己的调试器（mcp_debug.bsl，会话在专用线程里）；
+- read / edit / grep：按声明读、按文本改、按文本找（mcp_files.bsl；symbols 的大纲也在那边，从语法树上来、不查类型）；
 - check / symbols 收 files 一次几个文件，definition / references 收 at 一次答同一个文件里的几个位置（只分析一次）。
 输出最多 200 行、24 KiB，多的说一声还有几行；出错的那一行加上去、结果标成 isError。
 文件相对服务器的当前目录也行；显示时在当前目录下面的写成相对的。一次调用分析一次（以磁盘上的为准）；调用并发地来，各分析各的。
@@ -23,7 +24,6 @@ import std.core.text.{LineIndex, Edits};
 import std.core.collections.{List, RawList, Set};
 import std.mcp;
 import std.thread.sync;
-import std.lsp.protocol;
 import basalt.front.checker.{Span};
 import basalt.front.code_index;
 import basalt.front.load;
@@ -81,7 +81,13 @@ pub const Tools = struct {
 
     // 一次调用：工具名和 JSON 的实参（键照工具的 JSON Schema）；结果写进 out
     fn run(self: *Tools, a: mem.Allocator, name: []const u8, raw: []const u8, out: *Lines) void {
-        if (name == "check" or name == "symbols") {
+        if (name == "read") {
+            if (parse_args(ReadArgs, a, name, raw, out)) |x| read_tool(self, a, x, out);
+        } else if (name == "edit") {
+            if (parse_args(EditArgs, a, name, raw, out)) |x| edit_tool(self, a, x, out);
+        } else if (name == "grep") {
+            if (parse_args(GrepArgs, a, name, raw, out)) |x| grep_tool(self, a, x, out);
+        } else if (name == "check" or name == "symbols") {
             const x = parse_args(FilesArgs, a, name, raw, out) ?? return;
             var files = List([]const u8).init(a);
             defer files.deinit();
@@ -93,7 +99,7 @@ pub const Tools = struct {
             }
             for f in files.items {
                 if (files.items.len > 1) out.add($"== {self.shown(a, f)}");
-                if (name == "check") self.check(a, .{ .file = f }, out) else self.symbols(a, .{ .file = f }, out);
+                if (name == "check") self.check(a, .{ .file = f }, out) else symbols_tool(self, a, f, out);
             }
         } else if (name == "definition" or name == "references") {
             if (parse_args(LookupArgs, a, name, raw, out)) |x| self.lookup(a, name == "definition", x, out);
@@ -122,7 +128,7 @@ pub const Tools = struct {
 
     // ------------------------------------------------------------ 查分析的
 
-    fn check(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
+    pub fn check(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) ?? return;
         const an = o.an;
         var count: usize = 0;
@@ -216,7 +222,8 @@ pub const Tools = struct {
     }
 
     // 按名字找声明（同 gopls 的 go_search）：这个文件和它 import 到的（std 也算）里，名字对得上的类型、函数、方法、常量、字段、
-    // 枚举成员；一样的排前面，再是开头对上的、含着的、按字的先后对上的（不分大小写），最多 100 个
+    // 枚举成员；一样的排前面，再是开头对上的、含着的（不分大小写）；这些一个都没有时才列按字的先后对上的。
+    // 同一档里这个文件所在的包的在前、标准库的在后，名字短的先；最多 60 个
     fn search(self: *Tools, a: mem.Allocator, args: SearchArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) ?? return;
         defer o.deinit();
@@ -227,6 +234,7 @@ pub const Tools = struct {
         }
         var hits = List(Hit).init(a);
         var seen: Set(u64) = .{};
+        const home = an.prog.units.items[o.unit].package;
         for d in an.index.decls.items {
             if (d.kind == .local
                     or d.kind == .param
@@ -238,13 +246,22 @@ pub const Tools = struct {
             if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin)) continue; // 同一个声明（泛型的实例）只列一次
             const name = an.span_text(d.name);
             const rank = match_rank(name, args.query) ?? continue;
-            hits.push(.{ .rank, .len = name.len, .d });
+            const u = &an.prog.units.items[d.name.unit];
+            const far: u8 = if (u.package == home) 0 else if (u.prefix.starts_with("std")) 2 else 1;
+            hits.push(.{ .rank, .far, .len = name.len, .d });
         }
         hits.items.sort_by(Hit.less);
-        for h in hits.items[0..#min(hits.items.len, 100)] {
+        // 按字的先后对上的（rdfl 对 read_file）多半是凑巧：有更像的就不列
+        var shown = hits.items;
+        if (shown.len != 0 and shown[0].rank < 3) {
+            var n: usize = 0;
+            while (n < shown.len and shown[n].rank < 3) n += 1;
+            shown = shown[0..n];
+        }
+        for h in shown[0..#min(shown.len, 60)] {
             out.add($"{self.where(a, an, h.d.name)}: {queries.kind_word(h.d.kind)} {an.span_text(h.d.name)}  | {trimmed_line(an, h.d.name)}");
         }
-        if (hits.items.len > 100) out.add($"(… {hits.items.len - 100} more; narrow the query)");
+        if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
         if (hits.items.len == 0)
             out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
         seen.deinit(a);
@@ -337,12 +354,6 @@ pub const Tools = struct {
         const index = fmt.alloc_print(a, $"{dir}/index.bsl");
         if (blk.stat(index)) |_| return index else |_| {}
         return null;
-    }
-
-    fn symbols(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
-        var o = self.open(a, out, args.file) ?? return;
-        walk_symbols(out, queries.document_symbols(o.an, a, o.unit, .utf16), 0);
-        o.deinit();
     }
 
     // 第 line～end_line 行（从 1 数，最多 100 行）：每行原样，下面是这行上推出来的类型和每个名字的说法（同一个只一次）
@@ -623,9 +634,13 @@ pub const Tools = struct {
     }
 
     // 相对当前目录的换成绝对的；分隔符都换成 /
-    fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) []u8 {
+    pub fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) []u8 {
         const abs = (file.len > 0 and (file[0] == '/' or file[0] == '\\')) or (file.len > 1 and file[1] == ':');
-        const out = if (abs) (mem.dupe(a, u8, file)) else fmt.alloc_print(a, $"{self.cwd}/{file}");
+        var rel = file; // "."、"./x"：就是当前目录、它下面的 x
+        while (rel.starts_with("./") or rel.starts_with(".\\")) rel = rel[2..];
+        const out = if (abs) (mem.dupe(a, u8, file))
+            else if (rel.len == 0 or rel == ".") mem.dupe(a, u8, self.cwd)
+            else fmt.alloc_print(a, $"{self.cwd}/{rel}");
         for *ch in out {
             if (ch.* == '\\') ch.* = '/';
         }
@@ -633,7 +648,7 @@ pub const Tools = struct {
     }
 
     // 显示用：在当前目录下面的写成相对的
-    fn shown(self: *const Tools, a: mem.Allocator, path: []const u8) []const u8 {
+    pub fn shown(self: *const Tools, a: mem.Allocator, path: []const u8) []const u8 {
         const p = self.absolute(a, path);
         const base = self.cwd;
         if (p.len > base.len + 1 and p[base.len] == '/' and same_prefix(p[0..base.len], base))
@@ -680,21 +695,20 @@ const Opened = struct {
     }
 };
 
-// 一行一行攒的输出（从调用的 arena 分配）：最多 200 行、24 KiB，多的只数着，最后说一声
-const Lines = struct {
+// 一行一行攒的输出（从调用的 arena 分配）：最多 200 行、24 KiB（read 给得多些），多的只数着，最后说一声
+pub const Lines = struct {
     a: mem.Allocator,
     buf: RawList(u8) = .{},
     count: u32 = 0,
     dropped: u32 = 0,
     failed: bool = false, // 结果标成 isError
     unlimited: bool = false, // 命令行：不限行数（MCP 的结果进模型的上下文，限着）
-
-    const max_lines: u32 = 200;
-    const max_bytes: usize = 24 * 1024;
+    max_lines: u32 = 200,
+    max_bytes: usize = 24 * 1024,
 
     // 一行：out.add($"…")（插值贴进调用处、直接写进缓冲）
-    fn add(self: *Lines, s: fmt.Interp) void {
-        if (!self.unlimited and (self.count >= max_lines or self.buf.items.len >= max_bytes)) {
+    pub fn add(self: *Lines, s: fmt.Interp) void {
+        if (!self.unlimited and (self.count >= self.max_lines or self.buf.items.len >= self.max_bytes)) {
             self.dropped += 1;
             return;
         }
@@ -704,17 +718,17 @@ const Lines = struct {
     }
 
     // 出错：这一行加上去，结果标成 isError
-    fn fail(self: *Lines, s: fmt.Interp) void {
+    pub fn fail(self: *Lines, s: fmt.Interp) void {
         self.failed = true;
         self.add(s);
     }
 
-    fn write(self: *Lines, bytes: []const u8) !void {
+    pub fn write(self: *Lines, bytes: []const u8) !void {
         self.buf.append_slice(self.a, bytes);
     }
 
     // 一段原样的输出（子进程的）：一行一行加（去掉末尾的 \r），整段末尾的空白不要
-    fn raw(self: *Lines, s: []const u8) void {
+    pub fn raw(self: *Lines, s: []const u8) void {
         var rest = s.trim_end();
         while (rest.len > 0) {
             const cut = rest.index_of("\n") ?? rest.len;
@@ -725,7 +739,7 @@ const Lines = struct {
         }
     }
 
-    fn text(self: *Lines) []const u8 {
+    pub fn text(self: *Lines) []const u8 {
         if (self.dropped > 0) { // 不受上限管：一定加上
             const note = fmt.alloc_print(
                 self.a,
@@ -764,14 +778,17 @@ pub const instructions =
     \\per-target implementations of one module (the build picks one; their pub declarations must match).
     \\
     \\Read workflow:
-    \\1. `symbols` on a file for its outline; `context` right after reading a file the first time (where its names come from).
-    \\2. `search` to find a declaration by (part of) its name; `definition` / `references` for a name on a given line.
+    \\1. `symbols` on a file for its outline, then `read` the declarations you need by name (symbol: 'Type.method') rather than whole files;
+    \\   `context` right after reading a file the first time (where its names come from).
+    \\2. `search` to find a declaration by (part of) its name; `definition` / `references` for a name on a given line;
+    \\   `grep` for text (it says which declaration each match is in; only: code / comments / strings).
     \\3. `api` for what a module offers (std.io, std.core.collections.list, or a path) instead of reading its whole source.
     \\4. `types` for the inferred type of every name on some lines.
     \\
     \\Edit workflow:
     \\1. Before changing a declaration, `references` to find every use; `rename` renames a name and its uses across the package.
-    \\2. After every edit, `check` the edited files; `explain` an error code you don't know; `fix` applies the machine fixes;
+    \\2. `edit` replaces exact text (scope it with symbol), or replaces / deletes / inserts next to a whole declaration; several edits
+    \\   in one call are all made or none. It checks the edited files itself; `explain` an error code you don't know; `fix` applies the machine fixes;
     \\   `actions` lists quick fixes and refactorings at a place (apply one by number).
     \\3. `format` before finishing; `test` runs a file's test blocks, `run` / `build` a program with pub fn main.
     \\
@@ -784,7 +801,7 @@ pub const instructions =
 
 // ---------------------------------------------------------------- 工具的参数和列表
 
-const FileArgs = struct {
+pub const FileArgs = struct {
     file: []const u8,
 };
 
@@ -824,14 +841,17 @@ const ApiArgs = struct {
     module: []const u8,
 };
 
-// search 的一项：名字对上的程度（0 一样、1 开头、2 含着、3 按字的先后），同一档名字短的先
+// search 的一项：名字对上的程度（0 一样、1 开头、2 含着、3 按字的先后），同一档里近的先（0 同一个包、1 别的包、2 标准库），
+// 再是名字短的先
 const Hit = struct {
     rank: u8,
+    far: u8,
     len: usize,
     d: code_index.Decl,
 
     fn less(x: *const Hit, y: *const Hit) bool {
-        return if (x.rank != y.rank) x.rank < y.rank else x.len < y.len;
+        if (x.rank != y.rank) return x.rank < y.rank;
+        return if (x.far != y.far) x.far < y.far else x.len < y.len;
     }
 };
 
@@ -916,6 +936,21 @@ const RunArgs = struct {
 
 // tools/list 的回答：描述、参数的 JSON Schema
 const tool_list = [_]mcp.protocol.Tool{
+    .{ .name = "read",
+        .description = "Read basalt source with line numbers: declarations by name ('Form.render', 'State.clear', just 'render', a test's name) together with the comment above them, a line range, or a whole file (a long file gives its outline instead: every declaration with its lines). Several symbols and files per call. Works on any text file by line; declarations need a .bsl file (they come from the syntax tree, so the file may have errors).",
+        .input_schema = .{ .text =
+            \\{"properties":{"end_line":{"description":"Last line (default: 60 lines from 'line')","type":"integer"},"file":{"description":"Path of the file (relative to the server's working directory or absolute)","type":"string"},"items":{"description":"Several reads at once, each {file, symbol | symbols | line, end_line}","items":{"properties":{"end_line":{"type":"integer"},"file":{"type":"string"},"line":{"type":"integer"},"symbol":{"type":"string"},"symbols":{"items":{"type":"string"},"type":"array"}},"required":["file"],"type":"object"},"type":"array"},"line":{"description":"First 1-based line of a range","type":"integer"},"symbol":{"description":"A declaration: its dotted path (Type.method, Type.field), the last part of it, or a test's name","type":"string"},"symbols":{"description":"Several declarations of the file","items":{"type":"string"},"type":"array"}},"type":"object"}
+        } },
+    .{ .name = "edit",
+        .description = "Change files by exact text: 'old' must be in the file exactly once (all=true replaces every one) and is replaced by 'new'; 'symbol' narrows the search to one declaration. With 'symbol' and no 'old', 'new' replaces that whole declaration (its doc comment stays unless 'new' starts with a comment; an empty 'new' deletes both), or is inserted before / after it ('place'). A file that doesn't exist is created from 'new'. All the edits of one call are made or none is; then the edited .bsl files are checked and their problems listed. Keeps CRLF and BOM.",
+        .input_schema = .{ .text =
+            \\{"properties":{"all":{"description":"Replace every occurrence of 'old'","type":"boolean"},"check":{"description":"Check the edited .bsl files afterwards (default true)","type":"boolean"},"dry_run":{"description":"Say what would change without writing","type":"boolean"},"edits":{"description":"Several edits at once (any files), each {file, old, new, symbol, place, all}","items":{"properties":{"all":{"type":"boolean"},"file":{"type":"string"},"new":{"type":"string"},"old":{"type":"string"},"place":{"type":"string"},"symbol":{"type":"string"}},"required":["file"],"type":"object"},"type":"array"},"file":{"description":"Path of the file (relative to the server's working directory or absolute)","type":"string"},"new":{"description":"The new text (with its indentation and the blank lines you want)","type":"string"},"old":{"description":"The exact text to replace, with enough around it to be the only one","type":"string"},"place":{"description":"With 'symbol' and no 'old': replace (default), before or after the declaration","type":"string"},"symbol":{"description":"A declaration (dotted path, its last part, or a test's name): the scope of 'old', or what 'new' replaces","type":"string"}},"type":"object"}
+        } },
+    .{ .name = "grep",
+        .description = "Find text (or a regular expression) in a file or a folder's .bsl files: each matching line with its number and the declaration it is in. 'only' keeps matches in code, in comments or in string literals. Folders starting with '.', basalt-out, build and node_modules are skipped. For declarations by name use search; for the uses of a name use references.",
+        .input_schema = .{ .text =
+            \\{"properties":{"context":{"description":"Lines to show before and after each match (at most 10)","type":"integer"},"files_only":{"description":"Only the files and how many lines match","type":"boolean"},"glob":{"description":"Which files of a folder: '*.bsl' (default), '*.md', '*' or several separated by commas; with a '/' it is matched against the path","type":"string"},"ignore_case":{"type":"boolean"},"only":{"description":"code, comments or strings (.bsl files)","type":"string"},"path":{"description":"A file or a folder (default: the server's working directory)","type":"string"},"pattern":{"type":"string"},"patterns":{"description":"Several: a line matching any of them","items":{"type":"string"},"type":"array"},"regex":{"description":"The pattern is a regular expression (RE2 syntax); default is plain text","type":"boolean"}},"type":"object"}
+        } },
     .{ .name = "search",
         .description = "Find declarations by name (types, functions, methods, constants, fields, enum members) in a file and everything it imports, std included: exact matches first, then prefix, substring and fuzzy matches; one line each, 'file:line:col: kind name  | the declaration line'.",
         .input_schema = .{ .text =
@@ -1079,29 +1114,6 @@ fn same_prefix(x: []const u8, y: []const u8) bool {
     return true;
 }
 
-fn kind_name(k: protocol.SymbolKind) []const u8 {
-    return switch (k) {
-        .function, .method => "fn",
-        .field => "field",
-        .constant => "const",
-        .variable => "var",
-        .struct_ => "struct",
-        .enum_ => "enum",
-        .enum_member => "member",
-        .interface_ => "interface",
-        else => "",
-    };
-}
-
-fn walk_symbols(out: *Lines, list: []const protocol.DocumentSymbol, depth: u32) void {
-    for sym in list {
-        const pad = "                                        ";
-        const indent = pad[0..#min(depth * 2, pad.len)];
-        out.add($"{indent}{sym.selection_range.start.line + 1}: {kind_name(sym.kind)} {sym.name}");
-        if (sym.children) |kids| walk_symbols(out, kids, depth + 1);
-    }
-}
-
 // 第 line 行（从 1 数）第 column 列（从 1 数、按码点）的字节偏移；行在文字外是 null，列超过行尾时是行尾
 fn offset_at(ix: *const LineIndex, line: i64, column: i64) ?u32 {
     if (line < 1 or line > (ix.count() as i64)) return null;
@@ -1147,7 +1159,8 @@ fn short(a: mem.Allocator, s: []const u8) []const u8 {
 // basalt 的这几个命令由 cli 做（main.bsl 按它分派；客户端交给常驻进程）
 pub fn is_command(what: []const u8) bool {
     for c in ([_][]const u8{
-        "def", "refs", "types", "symbols", "rename", "actions", "complete", "search", "context", "api"
+        "def", "refs", "types", "symbols", "rename", "actions", "complete", "search", "context", "api", "read", "grep",
+        "edit"
     }) {
         if (c == what) return true;
     }
@@ -1167,7 +1180,7 @@ const cli_usage =
     \\  basalt context FILE [--all]               names FILE uses from other modules of its package, and how they're visible
     \\  basalt api MODULE                         the public API of a module (std.io, std.core.text.str, a .bsl file or a folder)
     \\
-;
+++ files_usage;
 
 // 位置：文件:行[:列][-行[:列]]（文件名里可以有 : 和 -：从后往前认）
 const Place = struct {
@@ -1220,6 +1233,15 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     const al = arena.allocator();
     var tools = Tools.init(io.blocking(), a) catch return 1;
     defer tools.deinit();
+    var out = Lines{ .a = al, .unlimited = true };
+    if (cmd == "read" or cmd == "grep" or cmd == "edit") {
+        if (!files_cli(&tools, al, cmd, argv, &out)) {
+            io.eprint(cli_usage);
+            return 2;
+        }
+        io.println(out.text());
+        return if (out.failed) 1 else 0;
+    }
     var pos = List([]const u8).init(al);
     defer pos.deinit();
     var dry_run = false;
@@ -1246,9 +1268,8 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         io.eprint(cli_usage);
         return 2;
     }
-    var out = Lines{ .a = al, .unlimited = true };
     if (cmd == "symbols") {
-        tools.symbols(al, .{ .file = pos.items[0] }, &out);
+        symbols_tool(&tools, al, pos.items[0], &out);
     } else if (cmd == "search") {
         tools.search(al, .{ .file = pos.items[0], .query = pos.items[1] }, &out);
     } else if (cmd == "context") {
