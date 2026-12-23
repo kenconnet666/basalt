@@ -1036,7 +1036,10 @@ pub const Server = struct {
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
     fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) void {
+        // 查旧的和换上在同一把锁里：原来中间放开过，先只查一个文件的那份和整个包的同时进来、都看到表里还没有，
+        // 晚一步的那份（只查了一个文件的）把整个包的换掉，之后找引用少了别的文件里的（2026-12-23 全测在机器忙时碰到一次）
         var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
         if (self.analyses.get(path)) |old| {
             // 别的线程查的新一版先装上了（打开时在别的线程查、中途改了）、整个包的已经查完了：这份作废
             if (old.version > version
@@ -1044,7 +1047,6 @@ pub const Server = struct {
                         and !old.an.entry_only
                         and old.version == version
                         and old.an.generation == an.generation)) {
-                g.deinit();
                 an.release();
                 return;
             }
@@ -1058,10 +1060,9 @@ pub const Server = struct {
                 while (self.kept.items.len > self.keep_max) self.kept.remove(0).release();
             }
         }
-        g.deinit();
         const e = mem.create(self.a, Entry);
         e.* = .{ .path = mem.dupe(self.a, u8, path), .an, .version, .used = time.Instant.now().ns };
-        self.replace(path, e);
+        self.swap_in(path, e);
     }
 
     // 找引用：再看别的活着的分析（开着的文档的、留着的）里同一个声明的用处、合进来（跨包：在 std 里问，selfhost 里的用处在
@@ -1196,13 +1197,18 @@ pub const Server = struct {
     // 表里 path 的分析换成 e（null 是拿掉）；换下来的那份还有请求在查的由最后一个查完的放
     fn replace(self: *Server, path: []const u8, e: ?*Entry) void {
         var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        self.swap_in(path, e);
+    }
+
+    // 拿着表的锁调
+    fn swap_in(self: *Server, path: []const u8, e: ?*Entry) void {
         if (self.idle.take(path)) |k| mem.free(self.a, k);
         const old = self.analyses.remove(path);
         if (e != null) (self.analyses.put(self.a, e.path, e));
         if (old != null) {
             if (#atomic_rmw(&old.refs, .sub, 1, .acq_rel) == 1) self.free_entry(old);
         }
-        g.deinit();
     }
 
     fn free_entry(self: *Server, e: *Entry) void {
