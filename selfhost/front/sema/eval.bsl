@@ -33,7 +33,8 @@ const i512_max: i512 = -(i512_min + 1);
 pub const Val = union(enum) {
     undef, // 没设过（undefined）；出错以后的占位
     void_,
-    int: i512, // 按类型截好的数值：有符号的在范围里，无符号的不是负数
+    int: i128, // 按类型截好的数值：有符号的在范围里，无符号的不是负数
+    big: *const i512, // 128 位装不下的整数。分开放：512 位的直接放在里面，每个格子多占五十多字节，拷来拷去都是它（12-23 剖析时看到的）
     float: f64,
     bool_: bool,
     err: ?[]const u8, // 错误的名字；null 是“没错”（错误联合的第 0 项）
@@ -42,6 +43,15 @@ pub const Val = union(enum) {
     slice: Ref,
     ty: *Type, // 这个值就是一个类型
     func: *hir.Function, // 函数指针（*const fn）：指着一个具名的函数；能调，不能调闭包
+
+    pub fn is_int(self: *const Val) bool {
+        return self.* == .int or self.* == .big;
+    }
+
+    // is_int 的数值
+    pub fn num(self: *const Val) i512 {
+        return if (self.* == .big) self.big.* else self.int as i512;
+    }
 };
 
 // 指着的第一个格子、切片的长度、从 at 到底子（数组的格子）结尾还有几个（[*]T 的下标、再切片时查界用）
@@ -128,6 +138,32 @@ fn wrap(v: i512, bits: u32, sg: bool) i512 {
     var r = v & (full - 1);
     if (sg and r >= full >> 1) r -= full;
     return r;
+}
+
+// wrap 的 64 位以内的
+fn wrap64(v: i128, bits: u32, sg: bool) i128 {
+    if (bits == 0) return 0;
+    const sh = (64 - bits) as u6;
+    const u = #trunc(u64, v) << sh;
+    return if (sg) (#bit_cast(i64, u) >> sh) as i128 else (u >> sh) as i128;
+}
+
+// 64 位以内的整数常见的几种运算，两边都在范围里、结果也在才给；溢出、除以 0、别的运算是 null（走 512 位的那条，报错也在那边）
+fn narrow_op(op: hir.BinOp, l: i128, r: i128, bits: u32, sg: bool) ?i128 {
+    const x = wrap64(l, bits, sg);
+    const y = wrap64(r, bits, sg);
+    const z: i128 = switch (op) {
+        .add => x + y,
+        .sub => x - y,
+        .mul => #checked_mul(x, y) ?? return null,
+        .add_wrap => return wrap64(x + y, bits, sg),
+        .sub_wrap => return wrap64(x - y, bits, sg),
+        .band => x & y,
+        .bor => x | y,
+        .bxor => x ^ y,
+        else => return null,
+    };
+    return if (wrap64(z, bits, sg) == z) z else null;
 }
 
 fn fit(v: i512, t: *Type) i512 {
@@ -291,6 +327,14 @@ const Interp = struct {
         return xs[0 .. n as usize];
     }
 
+    fn int(self: *Interp, v: i512) Val {
+        const small = #trunc(i128, v);
+        if (small as i512 == v) return .{ .int = small };
+        const big = mem.create(self.a, i512);
+        big.* = v;
+        return .{ .big = big };
+    }
+
     fn cell(self: *Interp, v: Val) *Val {
         const c = mem.create(self.a, Val);
         c.* = v;
@@ -306,15 +350,15 @@ const Interp = struct {
 
     fn str(self: *Interp, s: []const u8) Val {
         const xs = self.cells(s.len);
-        for ch, i in s, [0..) { xs[i] = .{ .int = ch }; }
+        for ch, i in s, [0..) { xs[i] = self.int(ch); }
         return .{ .slice = .{ .at = xs.ptr, .len = s.len, .room = s.len } };
     }
 
     // .attrs 的编号 → 属性的列表（0 是没有）
     fn attr_list(self: *Interp, v: Val) []*hir.Expr {
-        if (v != .int or v.int <= 0) return &.{};
+        if (!v.is_int() or v.num() <= 0) return &.{};
         const sets = self.w.attr_sets.items;
-        const i = v.int as usize;
+        const i = v.num() as usize;
         return if (i < sets.len) sets[i] else &.{};
     }
 
@@ -331,7 +375,7 @@ const Interp = struct {
         const w = self.w;
         if (w.attr_sets.items.len == 0) w.attr_sets.push(w.a, &.{}); // 下标 0 留给“没有”
         w.attr_sets.push(w.a, out);
-        return .{ .int = (w.attr_sets.items.len - 1) as i512 };
+        return self.int((w.attr_sets.items.len - 1) as i512);
     }
 
     // 编译期跑的代码里的 a ++ b（两个字节的切片）：新的一串
@@ -352,7 +396,7 @@ const Interp = struct {
         const out = mem.alloc(self.a, u8, r.len as usize);
         for i in [0 .. r.len as usize) {
             const c = r.at.![i];
-            out[i] = if (c == .int) #trunc(u8, c.int) else '?';
+            out[i] = if (c.is_int()) #trunc(u8, c.num()) else '?';
         }
         return out;
     }
@@ -473,9 +517,9 @@ const Interp = struct {
                     }
                 }
                 const i = self.eval(x.index);
-                if (self.stop() or !self.need(i == .int, i, e.span)) return null;
-                if (i.int < 0 or (bounded and i.int >= len as i512)) {
-                    self.failf(e.span, fmt.alloc_print(self.a, $"index {i.int} is out of bounds (length {len})"));
+                if (self.stop() or !self.need(i.is_int(), i, e.span)) return null;
+                if (i.num() < 0 or (bounded and i.num() >= len as i512)) {
+                    self.failf(e.span, fmt.alloc_print(self.a, $"index {i.num()} is out of bounds (length {len})"));
                     return null;
                 }
                 const p = base;
@@ -483,7 +527,7 @@ const Interp = struct {
                     self.fail(e.span, "it indexes a null pointer");
                     return null;
                 }
-                return &p[i.int as usize];
+                return &p[i.num() as usize];
             },
             .deref => |ptr| {
                 const p = self.eval(ptr);
@@ -499,10 +543,10 @@ const Interp = struct {
                 const b = self.place(pr.base) ?? return null;
                 if (!self.need(b.* == .agg, b.*, e.span)) return null;
                 const ut = pr.base.ty.data.union_;
-                if (pr.checked and b.agg[0] == .int) {
+                if (pr.checked and b.agg[0].is_int()) {
                     const tag = ut.tag.!;
                     const want = fit(tag.data.enum_.members.items[pr.variant].value as i512, tag);
-                    if (b.agg[0].int != want) {
+                    if (b.agg[0].num() != want) {
                         self.failf(
                             e.span,
                             fmt.alloc_print(
@@ -554,7 +598,7 @@ const Interp = struct {
     fn eval(self: *Interp, e: *hir.Expr) Val {
         if (self.stop() or !self.tick(e.span)) return .undef;
         switch (e.data) {
-            .int => |v| return .{ .int = fit(v, e.ty) },
+            .int => |v| return self.int(fit(v, e.ty)),
             .float => |v| return .{ .float = v },
             .rat => |r| return .{ .float = r.to_f64() }, // 没落地的小数常量（检查器一般先落地了）：按 f64 算
             .float_bits => |bits| { // f80 / f128 的常量里 f64 装不下的：编译期算不了（同超过 512 位的整数）
@@ -586,9 +630,9 @@ const Interp = struct {
             .len => |b| {
                 const v = self.eval(b);
                 if (self.stop()) return .undef;
-                if (b.ty.data == .array) return .{ .int = b.ty.data.array.len as i512 };
+                if (b.ty.data == .array) return self.int(b.ty.data.array.len as i512);
                 if (!self.need(v == .slice, v, e.span)) return .undef;
-                return .{ .int = v.slice.len as i512 };
+                return self.int(v.slice.len as i512);
             },
             .addr_of => |p| {
                 const c = self.place(p) ?? return .undef;
@@ -655,7 +699,7 @@ const Interp = struct {
             },
             .union_init => |u| {
                 const tag = e.ty.data.union_.tag.!;
-                const t = Val{ .int = fit(tag.data.enum_.members.items[u.variant].value as i512, tag) };
+                const t = self.int(fit(tag.data.enum_.members.items[u.variant].value as i512, tag));
                 const payload = if (u.payload) |p| self.copy(self.eval(p)) else Val.void_;
                 if (self.stop()) return .undef;
                 return self.agg2(t, payload);
@@ -708,8 +752,8 @@ const Interp = struct {
                 if (self.stop() or !self.need(v == .agg, v, e.span)) return .undef;
                 return v.agg[0];
             },
-            .size_of => |s| return .{ .int = (if (s.align) types.type_align(&self.w.types.layout, s.of)
-                else types.type_size(&self.w.types.layout, s.of)) as i512 },
+            .size_of => |s| return self.int((if (s.align) types.type_align(&self.w.types.layout, s.of)
+                else types.type_size(&self.w.types.layout, s.of)) as i512),
             .error_name => |code| {
                 const v = self.eval(code);
                 if (self.stop() or !self.need(v == .err, v, e.span)) return .undef;
@@ -724,9 +768,9 @@ const Interp = struct {
             },
             .enum_name => |x| {
                 const v = self.eval(x);
-                if (self.stop() or !self.need(v == .int, v, e.span)) return .undef;
+                if (self.stop() or !self.need(v.is_int(), v, e.span)) return .undef;
                 for m in x.ty.data.enum_.members.items {
-                    if (fit(m.value as i512, x.ty) == v.int) return self.str(m.name);
+                    if (fit(m.value as i512, x.ty) == v.num()) return self.str(m.name);
                 }
                 return self.str("?");
             },
@@ -856,8 +900,8 @@ const Interp = struct {
                 for f in items {
                     if (!self.need(f == .agg, f, span)) return .undef;
                     const nm = self.made_name(f, "member", &seen, span) ?? return .undef;
-                    if (!self.need(f.agg[1] == .int, f.agg[1], span)) return .undef;
-                    const v = f.agg[1].int as i128;
+                    if (!self.need(f.agg[1].is_int(), f.agg[1], span)) return .undef;
+                    const v = f.agg[1].num() as i128;
                     for x in et.members.items {
                         if (x.value == v) {
                             self.fail(
@@ -966,17 +1010,17 @@ const Interp = struct {
             }
         }
         const lo = self.eval(s.lo);
-        const hi = if (s.hi) |h| self.eval(h) else Val{ .int = len as i512 };
-        if (self.stop() or !self.need(lo == .int, lo, span) or !self.need(hi == .int, hi, span)) return .undef;
-        if (lo.int < 0 or lo.int > hi.int or hi.int > len as i512) {
+        const hi = if (s.hi) |h| self.eval(h) else self.int(len as i512);
+        if (self.stop() or !self.need(lo.is_int(), lo, span) or !self.need(hi.is_int(), hi, span)) return .undef;
+        if (lo.num() < 0 or lo.num() > hi.num() or hi.num() > len as i512) {
             self.failf(
-                span, fmt.alloc_print(self.a, $"the slice [{lo.int}..{hi.int}] is out of bounds (length {len})")
+                span, fmt.alloc_print(self.a, $"the slice [{lo.num()}..{hi.num()}] is out of bounds (length {len})")
             );
             return .undef;
         }
         // 长度按目标值保存，只有访问解释器的实际数组时才用宿主的指针宽度。
-        const a = lo.int as u64;
-        const b = hi.int as u64;
+        const a = lo.num() as u64;
+        const b = hi.num() as u64;
         return .{ .slice = .{
             .at = if (base) |p| p + (a as usize) else null,
             .len = b - a,
@@ -992,20 +1036,20 @@ const Interp = struct {
             return .undef;
         }
         if (t.data == .pointer and t.data.pointer.many and (op == .add or op == .sub)) {
-            if (!self.need(l == .ptr, l, s) or !self.need(r == .int, r, s)) return .undef;
+            if (!self.need(l == .ptr, l, s) or !self.need(r.is_int(), r, s)) return .undef;
             var ref = l.ptr;
-            if (r.int == 0) return l;
+            if (r.num() == 0) return l;
             if (ref.room == no_room or ref.at == null) {
                 self.fail(s, "the bounds of this pointer are unknown at compile time");
                 return .undef;
             }
             // 允许形成末尾后一位指针；取元素仍按剩余长度检查，不能解引用这一位。
             const limit = if (op == .add) ref.room else ref.before;
-            if (r.int < 0 or r.int > limit as i512) {
+            if (r.num() < 0 or r.num() > limit as i512) {
                 self.fail(s, "pointer arithmetic leaves the original allocation");
                 return .undef;
             }
-            const n = r.int as u64;
+            const n = r.num() as u64;
             if (op == .add) {
                 ref.at = ref.at.! + (n as usize);
                 ref.room -= n;
@@ -1041,18 +1085,21 @@ const Interp = struct {
             if (!kind_of(t).fits_f64() and !exact_in_f64(op, x, y, z)) return self.wide_float(t, s);
             return .{ .float = round_to(t, z) };
         }
-        if (!self.need(l == .int, l, s) or !self.need(r == .int, r, s)) return .undef;
+        if (!self.need(l.is_int(), l, s) or !self.need(r.is_int(), r, s)) return .undef;
         const bits = width(t);
         const sg = signed(t);
         if (too_wide(bits, sg)) return self.wide(t, s);
-        const x = wrap(l.int, bits, sg);
+        if (bits <= 64 and l == .int and r == .int) {
+            if (narrow_op(op, l.int, r.int, bits, sg)) |z| return .{ .int = z };
+        }
+        const x = wrap(l.num(), bits, sg);
         const lo = lo_of(bits, sg);
         const hi = hi_of(bits, sg);
         // 整数的 **：指数是另一个类型（无符号），按它的数值算；平方只在后面还有位时做，溢出同 *
         if (op == .pow) {
             var acc: i512 = 1;
             var p = x;
-            var k = r.int;
+            var k = r.num();
             while (true) {
                 if (k & 1 != 0) {
                     const v = #checked_mul(acc, p);
@@ -1060,7 +1107,7 @@ const Interp = struct {
                     acc = v;
                 }
                 k >>= 1;
-                if (k == 0) return .{ .int = acc };
+                if (k == 0) return self.int(acc);
                 const q = #checked_mul(p, p);
                 if (q == null or q < lo or q > hi) return self.overflow(t, s);
                 p = q;
@@ -1068,21 +1115,21 @@ const Interp = struct {
         }
         // 移位的位数是另一个类型：按它的数值算
         if (op == .shl or op == .shr or op == .shl_sat) {
-            const n = r.int;
+            const n = r.num();
             if (op == .shl_sat) {
-                if (x == 0) return .{ .int = 0 };
+                if (x == 0) return self.int(0);
                 const sat: i512 = if (x < 0) lo else hi;
-                if (n < 0 or n >= bits as i512) return .{ .int = sat };
+                if (n < 0 or n >= bits as i512) return self.int(sat);
                 const z = x << (n as u9);
-                return .{ .int = if ((z >> (n as u9)) == x and z >= lo and z <= hi) z else sat };
+                return self.int(if ((z >> (n as u9)) == x and z >= lo and z <= hi) z else sat);
             }
             if (n < 0 or n >= bits as i512) {
                 self.failf(s, fmt.alloc_print(self.a, $"the shift amount {n} is too large for {self.tname(t)}"));
                 return .undef;
             }
-            return .{ .int = if (op == .shl) wrap(x << (n as u9), bits, sg) else x >> (n as u9) };
+            return self.int(if (op == .shl) wrap(x << (n as u9), bits, sg) else x >> (n as u9));
         }
-        const y = wrap(r.int, bits, sg);
+        const y = wrap(r.num(), bits, sg);
         var z: i512 = 0;
         var ov = false;
         switch (op) {
@@ -1129,7 +1176,7 @@ const Interp = struct {
             else => {},
         }
         if (ov) return self.overflow(t, s);
-        return .{ .int = z };
+        return self.int(z);
     }
 
     fn overflow(self: *Interp, t: *Type, s: Span) Val {
@@ -1167,24 +1214,24 @@ const Interp = struct {
             },
             .bnot => {
                 if (v == .bool_) return .{ .bool_ = !v.bool_ };
-                if (!self.need(v == .int, v, s)) return .undef;
-                return .{ .int = wrap(~v.int, width(t), signed(t)) };
+                if (!self.need(v.is_int(), v, s)) return .undef;
+                return self.int(wrap(~v.num(), width(t), signed(t)));
             },
             .neg, .neg_wrap => {
                 if (v == .float) return .{ .float = -v.float };
-                if (!self.need(v == .int, v, s)) return .undef;
+                if (!self.need(v.is_int(), v, s)) return .undef;
                 const bits = width(t);
                 const sg = signed(t);
                 if (too_wide(bits, sg)) return self.wide(t, s);
-                const x = wrap(v.int, bits, sg);
+                const x = wrap(v.num(), bits, sg);
                 if (x == lo_of(bits, sg) and sg) {
                     if (op == .neg) {
                         self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}"));
                         return .undef;
                     }
-                    return .{ .int = x };
+                    return self.int(x);
                 }
-                return .{ .int = wrap(-x, bits, sg) };
+                return self.int(wrap(-x, bits, sg));
             },
         }
     }
@@ -1224,9 +1271,21 @@ const Interp = struct {
             x = if (l.bool_) 1 else 0;
             y = if (r.bool_) 1 else 0;
         } else {
-            if (!self.need(l == .int, l, s) or !self.need(r == .int, r, s)) return .undef;
-            x = fit(l.int, t);
-            y = fit(r.int, t);
+            if (!self.need(l.is_int(), l, s) or !self.need(r.is_int(), r, s)) return .undef;
+            if (l == .int and r == .int and width(t) <= 64) { // 几乎都是这种
+                const p = wrap64(l.int, width(t), signed(t));
+                const q = wrap64(r.int, width(t), signed(t));
+                return .{ .bool_ = switch (op) {
+                    .eq => p == q,
+                    .ne => p != q,
+                    .lt => p < q,
+                    .le => p <= q,
+                    .gt => p > q,
+                    .ge => p >= q,
+                } };
+            }
+            x = fit(l.num(), t);
+            y = fit(r.num(), t);
         }
         return .{ .bool_ = switch (op) {
             .eq => x == y,
@@ -1253,8 +1312,8 @@ const Interp = struct {
     fn convert(self: *Interp, c: hir.Cast, v: Val, from: *Type, to: *Type, s: Span) Val {
         switch (c.kind) {
             .int_resize, .int_to_enum => {
-                if (!self.need(v == .int, v, s)) return .undef;
-                const exact = fit(v.int, from);
+                if (!self.need(v.is_int(), v, s)) return .undef;
+                const exact = fit(v.num(), from);
                 const bits = width(to);
                 const sg = signed(to);
                 if (c.checked and (exact < lo_of(bits, sg) or exact > hi_of(bits, sg))) {
@@ -1272,11 +1331,11 @@ const Interp = struct {
                         return .undef;
                     }
                 }
-                return .{ .int = z };
+                return self.int(z);
             },
             .int_to_float => {
-                if (!self.need(v == .int, v, s)) return .undef;
-                const iv = fit(v.int, from);
+                if (!self.need(v.is_int(), v, s)) return .undef;
+                const iv = fit(v.num(), from);
                 const d = iv as f64;
                 if (!kind_of(to).fits_f64() and (d - d != 0 or (d as i512) != iv)) return self.wide_float(to, s); // f64 装不下这个整数
                 return .{ .float = round_to(to, d) };
@@ -1286,12 +1345,12 @@ const Interp = struct {
                 const bits = width(to);
                 const sg = signed(to);
                 const d = #trunc(v.float);
-                if (d != d) return .{ .int = 0 };
+                if (d != d) return self.int(0);
                 const lo = lo_of(bits, sg);
                 const hi = hi_of(bits, sg);
-                if (d <= lo as f64) return .{ .int = lo };
-                if (d >= hi as f64) return .{ .int = hi };
-                return .{ .int = d as i512 };
+                if (d <= lo as f64) return self.int(lo);
+                if (d >= hi as f64) return self.int(hi);
+                return self.int(d as i512);
             },
             .float_resize => {
                 if (!self.need(v == .float, v, s)) return .undef;
@@ -1299,7 +1358,7 @@ const Interp = struct {
             },
             .bool_to_int => {
                 if (!self.need(v == .bool_, v, s)) return .undef;
-                return .{ .int = if (v.bool_) 1 else 0 };
+                return self.int(if (v.bool_) 1 else 0);
             },
             .array_ptr_to_slice => {
                 if (!self.need(v == .ptr, v, s)) return .undef;
@@ -1307,7 +1366,7 @@ const Interp = struct {
                 if (at[0] != .agg) return .{ .slice = .{ .room = 0 } };
                 return .{ .slice = .{ .at = at[0].agg.ptr, .len = at[0].agg.len, .room = at[0].agg.len } };
             },
-            .reinterpret => return if (v == .int) Val{ .int = fit(v.int, to) } else v,
+            .reinterpret => return if (v.is_int()) self.int(fit(v.num(), to)) else v,
             .closure_ctx => {
                 self.fail(s, "an 'Fn' only exists at run time");
                 return .undef;
@@ -1355,7 +1414,7 @@ const Interp = struct {
                 for c, i in v[0].agg, [0..) {
                     if (c == .bool_ and c.bool_) bits |= (1 as i512) << (i as u9);
                 }
-                return .{ .int = fit(bits, rt) };
+                return self.int(fit(bits, rt));
             },
             .select => return self.lanes(rt.data.vector.len, |i| => {
                 const m = lane(v[0], i);
@@ -1366,7 +1425,7 @@ const Interp = struct {
                 const idx = v[^1];
                 const na = v[0].agg.len;
                 return self.lanes(rt.data.vector.len, |i| => {
-                    const k = idx.agg[i as usize].int as usize;
+                    const k = idx.agg[i as usize].num() as usize;
                     return self.copy(if (k < na) v[0].agg[k] else v[1].agg[k - na]);
                 });
             },
@@ -1436,7 +1495,7 @@ const Interp = struct {
         switch (op) {
             .bounds => { // 矩阵 m[r, c] 的行、列
                 if (!self.ints(v, s)) return .undef;
-                if (v[0].int < 0 or v[0].int >= v[1].int) {
+                if (v[0].num() < 0 or v[0].num() >= v[1].num()) {
                     self.fail(s, "index out of bounds");
                     return .undef;
                 }
@@ -1448,9 +1507,9 @@ const Interp = struct {
                 const bits = width(t);
                 const sg = signed(t);
                 if (bits > 250) return self.wide(t, s); // 两倍宽还要放进 512 位
-                const a = fit(v[0].int, t);
-                const b = fit(v[1].int, t);
-                const scale: u9 = #trunc(u9, v[2].int);
+                const a = fit(v[0].num(), t);
+                const b = fit(v[1].num(), t);
+                const scale: u9 = #trunc(u9, v[2].num());
                 var z: i512 = 0;
                 if (op == .div_fix) {
                     if (b == 0) {
@@ -1465,12 +1524,12 @@ const Interp = struct {
                 }
                 const lo = lo_of(bits, sg);
                 const hi = hi_of(bits, sg);
-                if (op == .mul_fix_sat) return .{ .int = #max(lo, #min(hi, z)) };
+                if (op == .mul_fix_sat) return self.int(#max(lo, #min(hi, z)));
                 if (z < lo or z > hi) {
                     self.fail(s, "fixed-point overflow");
                     return .undef;
                 }
-                return .{ .int = z };
+                return self.int(z);
             },
             .checked_add, .checked_sub, .checked_mul => {
                 if (!self.ints(v, s)) return .undef;
@@ -1478,8 +1537,8 @@ const Interp = struct {
                 const bits = width(t);
                 const sg = signed(t);
                 if (too_wide(bits, sg)) return self.wide(t, s);
-                const a = fit(v[0].int, t);
-                const b = fit(v[1].int, t);
+                const a = fit(v[0].num(), t);
+                const b = fit(v[1].num(), t);
                 const exact: ?i512 = switch (op) {
                     .checked_add => #checked_add(a, b),
                     .checked_sub => #checked_sub(a, b),
@@ -1487,20 +1546,20 @@ const Interp = struct {
                 };
                 if (exact != null) {
                     if (exact >= lo_of(bits, sg) and exact <= hi_of(bits, sg))
-                        return self.agg2(.{ .bool_ = true }, .{ .int = exact });
+                        return self.agg2(.{ .bool_ = true }, self.int(exact));
                 }
                 return self.agg2(.{ .bool_ = false }, .undef);
             },
             .ctz, .clz, .pop_count => {
                 if (!self.ints(v, s)) return .undef;
                 const bits = width(t0.!);
-                const m = pattern(v[0].int, bits);
+                const m = pattern(v[0].num(), bits);
                 const n: u32 = switch (op) {
                     .pop_count => #pop_count(m),
                     .ctz => if (m == 0) bits else #ctz(m),
                     else => if (m == 0) bits else (if (bits >= 512) #clz(m) else #clz(m) - (512 - bits)),
                 };
-                return .{ .int = n };
+                return self.int(n);
             },
             .min, .max => {
                 const mn = op == .min;
@@ -1512,23 +1571,23 @@ const Interp = struct {
                     return .{ .float = if ((a < b) == mn) a else b };
                 }
                 if (!self.ints(v, s)) return .undef;
-                const a = fit(v[0].int, t0.!);
-                const b = fit(v[1].int, t0.!);
-                return .{ .int = if ((a < b) == mn) a else b };
+                const a = fit(v[0].num(), t0.!);
+                const b = fit(v[1].num(), t0.!);
+                return self.int(if ((a < b) == mn) a else b);
             },
             .abs => {
                 if (v[0] == .float) return .{ .float = if (v[0].float < 0) -v[0].float else v[0].float };
                 if (!self.ints(v, s)) return .undef;
                 const t = t0.!;
-                const x = fit(v[0].int, t);
-                if (x >= 0 or x == i512_min) return .{ .int = x };
-                return .{ .int = fit(-x, t) }; // 最小的负数回绕成它自己（同 llvm.abs）
+                const x = fit(v[0].num(), t);
+                if (x >= 0 or x == i512_min) return self.int(x);
+                return self.int(fit(-x, t)); // 最小的负数回绕成它自己（同 llvm.abs）
             },
             .powi => { // x ** n：按 pow 算（运行时的 llvm.powi 是连乘，可能差最后一位）
-                if (v[0] != .float or v[1] != .int) return .undef;
+                if (v[0] != .float or !v[1].is_int()) return .undef;
                 const k = kind_of(t0.!);
                 if (!k.fits_f64()) return self.wide_float(t0.!, s);
-                var pv = [_]Val{ v[0], .{ .float = (#trunc(i32, v[1].int)) as f64 } };
+                var pv = [_]Val{ v[0], .{ .float = (#trunc(i32, v[1].num())) as f64 } };
                 return .{ .float = float_fn(.pow, &pv, k) };
             },
             .sqrt, .floor, .ceil, .trunc, .round, .fma, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2,
@@ -1544,7 +1603,7 @@ const Interp = struct {
             .bit_reverse, .byte_swap => {
                 if (!self.ints(v, s)) return .undef;
                 const bits = width(t0.!);
-                const m = pattern(v[0].int, bits);
+                const m = pattern(v[0].num(), bits);
                 var out: i512 = 0;
                 if (op == .bit_reverse) {
                     for i in [0..bits) {
@@ -1554,13 +1613,13 @@ const Interp = struct {
                     const n = bits / 8;
                     for i in [0..n) { out |= ((m >> ((i * 8) as u9)) & 0xff) << (((n - 1 - i) * 8) as u9); }
                 }
-                return .{ .int = fit(out, t0.!) };
+                return self.int(fit(out, t0.!));
             },
             .deposit_bits, .extract_bits => { // 逐位：pdep 把 x 的低位依次放进 mask 的置位处，pext 反过来
                 if (!self.ints(v, s)) return .undef;
                 const bits = width(t0.!);
-                const src = pattern(v[0].int, bits);
-                const mask = pattern(v[1].int, bits);
+                const src = pattern(v[0].num(), bits);
+                const mask = pattern(v[1].num(), bits);
                 var out: i512 = 0;
                 var k: u9 = 0;
                 for b in [0..bits) {
@@ -1572,31 +1631,31 @@ const Interp = struct {
                     }
                     k += 1;
                 }
-                return .{ .int = fit(out, t0.!) };
+                return self.int(fit(out, t0.!));
             },
             .clmul => { // 逐位：a 的第 i 位是 1 就把 b << i 异或进来（只留类型的位宽）
                 if (!self.ints(v, s)) return .undef;
                 const bits = width(t0.!);
-                const a = pattern(v[0].int, bits);
-                const b = pattern(v[1].int, bits);
+                const a = pattern(v[0].num(), bits);
+                const b = pattern(v[1].num(), bits);
                 var out: i512 = 0;
                 for i in [0..bits) {
                     if ((a >> (i as u9)) & 1 != 0) out ^= pattern(b << (i as u9), bits);
                 }
-                return .{ .int = fit(out, t0.!) };
+                return self.int(fit(out, t0.!));
             },
             .rotl, .rotr => {
                 if (!self.ints(v, s)) return .undef;
                 const t = t0.!;
                 const bits = width(t);
                 if (bits >= 512)
-                    return .{ .int = if (op == .rotl) #rotl(v[0].int, v[1].int) else #rotr(v[0].int, v[1].int) };
-                const m = pattern(v[0].int, bits);
-                const k0 = (pattern(v[1].int, bits) % (bits as i512)) as u32;
+                    return self.int(if (op == .rotl) #rotl(v[0].num(), v[1].num()) else #rotr(v[0].num(), v[1].num()));
+                const m = pattern(v[0].num(), bits);
+                const k0 = (pattern(v[1].num(), bits) % (bits as i512)) as u32;
                 const k = if (op == .rotl) k0 else (bits - k0) % bits; // 右转 k 位 = 左转 bits - k 位
-                if (k == 0) return .{ .int = fit(m, t) };
+                if (k == 0) return self.int(fit(m, t));
                 const low = m & (((1 as i512) << ((bits - k) as u9)) - 1); // 转到高处的那几位
-                return .{ .int = fit((low << (k as u9)) | (m >> ((bits - k) as u9)), t) };
+                return self.int(fit((low << (k as u9)) | (m >> ((bits - k) as u9)), t));
             },
             .expect, .unpredictable, .black_box => return v[0], // 提示不改值；编译期没有优化器可以瞒
             .bit_cast => { // 标量之间（整数 ↔ 浮点、整数 ↔ 整数）；结构体这些要按字节排，编译期算不了
@@ -1604,8 +1663,8 @@ const Interp = struct {
                 var raw: i512 = 0;
                 if (v[0] == .float) {
                     raw = types.float_bits(v[0].float, kind_of(from)) as i512;
-                } else if (v[0] == .int and (types.int_repr(from) != null or from.is_decimal())) {
-                    raw = pattern(v[0].int, width(from));
+                } else if (v[0].is_int() and (types.int_repr(from) != null or from.is_decimal())) {
+                    raw = pattern(v[0].num(), width(from));
                 } else {
                     self.fail(
                         s,
@@ -1617,7 +1676,7 @@ const Interp = struct {
                     const f = types.float_from_bits(#trunc(u128, raw), kind_of(rt)) ?? return self.wide_float(rt, s);
                     return .{ .float = f };
                 }
-                return .{ .int = fit(raw, rt) };
+                return self.int(fit(raw, rt));
             },
             .panic, .panic_error => {
                 const what = if (op == .panic) "it panics: " else "'.!' got error.";
@@ -1625,8 +1684,8 @@ const Interp = struct {
                 return .undef;
             },
             .eval_quota => {
-                if (v[0] == .int and v[0].int > self.limit as i512)
-                    self.limit = if (v[0].int > 0xffff_ffff_ffff) 0xffff_ffff_ffff else v[0].int as u64;
+                if (v[0].is_int() and v[0].num() > self.limit as i512)
+                    self.limit = if (v[0].num() > 0xffff_ffff_ffff) 0xffff_ffff_ffff else v[0].num() as u64;
                 return .void_;
             },
             .compile_error => { // comptime { … } 里跑到的 #compile_error：报在它那里（S029）
@@ -1648,7 +1707,7 @@ const Interp = struct {
 
     fn ints(self: *Interp, v: []Val, s: Span) bool {
         for x in v {
-            if (!self.need(x == .int, x, s)) return false;
+            if (!self.need(x.is_int(), x, s)) return false;
         }
         return true;
     }
@@ -1731,9 +1790,9 @@ const Interp = struct {
             if (ret == null or ret.data != .error_union or ret.data.error_union.payload.data != .slice or args.len < 2)
                 return null;
             const nv = args[args.len - 1];
-            if (nv != .int) return null;
+            if (!nv.is_int()) return null;
             const elem = ret.data.error_union.payload.data.slice.elem;
-            const n = nv.int as usize;
+            const n = nv.num() as usize;
             const xs = self.cells(n);
             var keep: usize = 0;
             var src: ?[*]Val = null;
@@ -1750,9 +1809,9 @@ const Interp = struct {
             return self.agg2(.{ .err = null }, .{ .ptr = .{ .at = c as [*]Val, .len = 0, .room = 1 } });
         }
         if (name == "realloc_bytes") { // (a, old, len, n, elem, align) → ?[*]u8：List / RawList 扩容走这里；一个元素一个格子，elem 和 align 用不着
-            if (args.len != 6 or args[2] != .int or args[3] != .int) return null;
-            const len = args[2].int as usize;
-            const n = args[3].int as usize;
+            if (args.len != 6 or !args[2].is_int() or !args[3].is_int()) return null;
+            const len = args[2].num() as usize;
+            const n = args[3].num() as usize;
             const xs = self.cells(n);
             const keep = #min(n, len);
             const src: ?[*]Val = if (args[1] == .ptr) args[1].ptr.at
@@ -1835,7 +1894,7 @@ const Interp = struct {
                 const a = self.eval(x.a);
                 const b = self.eval(x.b);
                 if (self.stop()) return self.take_flow();
-                if (a == .int and b == .int and a.int != b.int)
+                if (a.is_int() and b.is_int() and a.num() != b.num())
                     self.fail(s.span, "the sequences of the 'for' have different lengths");
                 return .normal;
             },
@@ -1906,6 +1965,7 @@ const Interp = struct {
         if (self.stop()) return self.take_flow();
         const x: i512 = switch (v) {
             .int => |i| fit(i, sw.subject.ty),
+            .big => |i| fit(i.*, sw.subject.ty),
             .bool_ => |b| if (b) 1 else 0,
             else => 0,
         };
@@ -1937,6 +1997,7 @@ const Interp = struct {
         switch (v) {
             .undef, .void_ => return self.mk(t, s, .undef),
             .int => |i| return self.mk(t, s, .{ .int = fit(i, t) }),
+            .big => |i| return self.mk(t, s, .{ .int = fit(i.*, t) }),
             .float => |f| return self.mk(t, s, .{ .float = f }),
             .bool_ => |b| return self.mk(t, s, .{ .bool_ = b }),
             .err => |n| return self.mk(t, s, .{ .error_const = n ?? "" }),
@@ -1950,7 +2011,7 @@ const Interp = struct {
                 if (t.data == .enum_literal) { // 枚举字面量：编译期里的值是名字的字节
                     const items = if (r.at) |p| p[0 .. r.len as usize] else &.{};
                     const bytes = mem.alloc(self.w.a, u8, items.len);
-                    for c, i in items, [0..) { bytes[i] = if (c == .int) #trunc(u8, c.int) else 0; }
+                    for c, i in items, [0..) { bytes[i] = if (c.is_int()) #trunc(u8, c.num()) else 0; }
                     return self.mk(t, s, .{ .str = bytes });
                 }
                 if (t.data != .slice) {
@@ -1960,7 +2021,7 @@ const Interp = struct {
                 const items = if (r.at) |p| p[0 .. r.len as usize] else &.{};
                 if (types.is_string(t)) {
                     const bytes = mem.alloc(self.w.a, u8, items.len);
-                    for c, i in items, [0..) { bytes[i] = if (c == .int) #trunc(u8, c.int) else 0; }
+                    for c, i in items, [0..) { bytes[i] = if (c.is_int()) #trunc(u8, c.num()) else 0; }
                     const out = self.mk(t, s, .{ .str = bytes });
                     if (r.at) |p| if (self.origins.get(p)) |from| self.w.name_origins.put(self.w.a, out, from);
                     return out;
@@ -2018,8 +2079,10 @@ const Interp = struct {
                 .union_ => |ut| {
                     const tag = ut.tag.!;
                     for vr, k in ut.variants.items, [0..) {
-                        if (items[0] == .int
-                                and fit(tag.data.enum_.members.items[k].value as i512, tag) == fit(items[0].int, tag)) {
+                        if (items[0].is_int()
+                                and fit(
+                                    tag.data.enum_.members.items[k].value as i512, tag
+                                ) == fit(items[0].num(), tag)) {
                             const p = if (vr.payload.data == .void_) null
                                 else (self.to_hir(items[1], vr.payload, s) ?? return null);
                             return self.mk(t, s, .{ .union_init = .{ .variant = k as u32, .payload = p } });
@@ -2067,7 +2130,7 @@ fn bytes_equal(a: Ref, b: Ref) bool {
     for i in [0 .. a.len as usize) {
         const x = a.at.![i];
         const y = b.at.![i];
-        if (x != .int or y != .int or x.int != y.int) return false;
+        if (!x.is_int() or !y.is_int() or x.num() != y.num()) return false;
     }
     return true;
 }

@@ -84,7 +84,8 @@
 | 运行时 | panic、栈回溯、哈希 | ✅ | 都在 std 里（`std/diag/runtime`，见“宿主错误追踪和 panic 文本”一行），链接 basalt 程序不编 C；`runtime/` 只剩工具链带的附件（`basalt_rt.h`、lldb 的格式化脚本、Tracy） |
 | | 调试工具链换成 basalt（`std/diag/sym/`、`std/diag/minidump/`） | ✅ | 用户 2026-12-15 定（PDB 一等公民）：读符号（PE + PDB、ELF + DWARF v2～v5，和 llvm-symbolizer 对拍过）、运行时的调用栈、minidump、自己的调试器（`std/diag/debugger/`，DAP 在 `selfhost/ide/servers/dap.bsl`）；用户定 Windows / Linux x64 的 `basalt debug` 和 VS Code 默认用它，别的平台走 LLDB |
 | | release 档也能调试 | ✅ | 用户 2026-12-21 定（build.md 第 4.2 节）：panic 和崩溃的调用栈展开内联层、每层带文件和行；错误返回追踪各档都记；`--checks` 留着运行时检查，编译器自己的发布版带着它（慢 3%～6%）；调试器里优化掉的变量写 `<optimized out>` |
-| | 看正在跑的进程：抓调用栈、内存是谁要的、存转储 | ✅ | 用户 2026-12-22 要的（build.md 第 4.1 节）：`basalt stacks` / `heap` / `snapshot`；转储只有 Windows，macOS 三个都没做 |
+| | 看正在跑的进程：调用栈、变量、内存是谁要的、时间花在哪、存转储 | 🟡 | 用户 2026-12-22 要的（build.md 第 4.1 节），发布版也行：`basalt stacks` / `print` / `profile` / `heap` / `snapshot`，Windows、Linux（转储只有 Windows）。没做：硬件计数器采样（Linux `perf_event_open`、Windows ETW，用户 12-23 问到 VTune 时定先做用户态的）、macOS、4 KB 以下的小块是谁要的 |
+| | 语言服务打开大文件再快些 | 🟡 | ORM 的 `java_joins_test.bsl` 查一遍约 9.5 秒、1.7 GB（12-23）。剖析：编译期把查询翻成计划的解释执行占三成多，其余很平；下一步看几个数据库各查一遍的那份能不能合、函数体能不能并行查 |
 | 驱动和构建 | `basalt build` / `run`、并行出目标文件、链接 | ✅ | 一个模块一个目标文件、线程并行；目标文件按内容缓存（build.md 第 4.3 节）；`--time-trace`；release 档是 LLVM 的 O2 + ThinLTO（2026-12-19 起后端全靠 LLVM） |
 | | 按内容缓存、`package.jsonc`、依赖 | ✅ | `package.jsonc`（报错 B001～B005）、往上找包、散文件的隐式包、本地 `path` 和下载的 `url` + `hash`（全机器一份的仓库，`basalt.pkg`）、一个包一个版本；std 照普通的包读；根包的 `"optimize"`（build.md 第 4.2 节） |
 | | 按需检查 | ✅ | 用户 2026-12-11 定（照建议）：根包全查，依赖包只查走得到的；`--gc-sections`。用户定每个项目一份 `basalt-out/cache/`，不做全机器的缓存；std 照旧一个包往下不拆细（自己定的） |

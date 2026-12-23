@@ -129,6 +129,10 @@ pub const Server = struct {
 
     const Running = struct { uri: []u8, flag: *bool };
 
+    // 比这还大的程序不在后台收优化备注：要把整个程序按 release 编一遍。ORM 的一个测试文件（一万两千个函数）收一次要一分半钟的处理器、
+    // 多占 2 GB（12-23 用 basalt stacks 看到的），换来几条向量化的提示不值
+    const remark_max_functions = 6000;
+
     const Entry = struct {
         path: []u8,
         an: *analysis.Analysis,
@@ -938,11 +942,20 @@ pub const Server = struct {
     // 收一个文档的优化备注（磁盘上的，按 release 档编一遍：慢），换掉它上次的
     fn collect_remarks(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
         const path = lsp.uri_to_path(a, uri);
+        if (self.functions_of(path) > remark_max_functions) return;
         const found = analysis.remark_diagnostics(a, path, srv.docs.encoding, &self.remark_cancel);
         if (#atomic_load(&self.remark_cancel, .acquire)) return; // 又改了：上次的先留着，存盘时再收
         if (!srv.docs.contains(uri)) return; // 收的时候关掉了
         self.diags.remarked(srv, a, path, found)
             catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
+    }
+
+    // 上次查完的 path 里一共多少个函数（连同造出来的实例）；没查过是 0
+    fn functions_of(self: *Server, path: []const u8) usize {
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        const e = self.analyses.get(path) ?? return 0;
+        return e.an.w.functions.items.len;
     }
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
