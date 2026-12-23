@@ -321,7 +321,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False, panic=False):
+def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False, panic=False, feed=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -362,6 +362,31 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
 
     try:
         assert request('initialize', adapterID='basalt')['supportsConfigurationDoneRequest']
+        if feed:  # arguments.bsl echo：调试控制台里 “> 文本” 是给程序的一行输入，“>eof” 关掉它的输入
+            def wait_output(text):
+                while text not in ''.join(output):
+                    packet = read(True)
+                    assert packet['event'] == 'output', packet
+                    output.append(packet['body']['output'])
+
+            request('launch', program=hello, cwd=ROOT, args=['echo'])
+            event('initialized')
+            request('configurationDone')
+            wait_output('ready')
+            assert request('evaluate', context='repl', expression='> hello there')['result'] == 'sent 12 bytes'
+            wait_output('got hello there')
+            assert request('evaluate', context='repl', expression='>second')['result'] == 'sent 7 bytes'
+            wait_output('got second')
+            request('evaluate', ok=False, context='watch', expression='> not from the console')  # 只有控制台里敲的算
+            assert 'closed' in request('evaluate', context='repl', expression='>eof')['result']
+            assert event('exited')['exitCode'] == 9
+            assert 'end of input' in ''.join(output), output
+            event('terminated')
+            request('evaluate', ok=False, context='repl', expression='> too late')
+            request('disconnect')
+            assert p.wait(timeout=5) == 0
+            print('ok   自研 DAP 在调试控制台里给程序的标准输入写行、关掉')
+            return
         if interrupt:
             request('launch', program=hello, cwd=ROOT, args=['wait'])
             event('initialized')
@@ -618,6 +643,8 @@ def main():
         if sys.platform != 'darwin':  # macOS 上还没验证
             dap(basalt, build(basalt, 'tests/cases/run/div_zero.bsl'), panic=True)
         dap(basalt, probe, interrupt=True)
+        if sys.platform != 'darwin':  # macOS 的调试接口还没接标准输入
+            dap(basalt, probe, feed=True)
         suite = 'CLI, DAP and shared library'
         status = 'passed' if failed == before else 'failed'
         print(f"native debugger: {env['target']} {suite} tests {status}")

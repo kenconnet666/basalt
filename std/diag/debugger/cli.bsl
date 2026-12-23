@@ -16,6 +16,8 @@
   set NAME = VALUE             改变量、字段、元素的值（n + 1、true、.blue、null）
   continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
   bt（where）  locals（l）  threads  thread TID  reg 名字（rax rbx rcx rdx rsi rdi rbp rsp rip eflags）
+  input TEXT                   往程序的标准输入写一行（TEXT 加换行；它停着也行，接着跑时读到）      eof   关掉它的标准输入
+                               （launch_captured 起的才接着：编辑器、MCP 里；终端里直接调试时程序自己读终端）
   quit（q）
 *//
 
@@ -65,6 +67,7 @@ pub const Cli = struct {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME");
+            self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
         } else if (cmd == "breaks") {
             for b in self.d.bps.items {
                 if (!b.secondary)
@@ -144,6 +147,15 @@ pub const Cli = struct {
             self.cmd_set(t, arg);
         } else if (cmd == "watch") {
             self.cmd_watch(t, arg);
+        } else if (cmd == "input") {
+            self.cmd_input(t, arg);
+        } else if (cmd == "eof") {
+            if (self.d.input == null) {
+                self.putf(no_input);
+            } else {
+                self.d.end_input();
+                self.putf("closed the program's standard input");
+            }
         } else {
             self.put("error: unknown command '");
             self.put(cmd);
@@ -399,6 +411,16 @@ pub const Cli = struct {
         self.putf(fmt.alloc_print(t, $"{kind} {target}: {now.type_name} = {now.text}{note}"));
     }
 
+    // 往它的标准输入写一行。它停着时写的先存在管道里，接着跑时读到
+    fn cmd_input(self: *Cli, t: mem.Allocator, text: []const u8) void {
+        const line = fmt.alloc_print(t, $"{text}\n");
+        self.d.send_input(line) catch |e| {
+            self.putf(if (e == error.not_supported) no_input else "error: can't write to the program's standard input");
+            return;
+        };
+        self.putf(fmt.alloc_print(t, $"sent {line.len} bytes"));
+    }
+
     fn cmd_watch(self: *Cli, t: mem.Allocator, arg: []const u8) void {
         const vars = self.selected_locals(t) catch {
             self.putf("error: no locals here");
@@ -425,6 +447,8 @@ pub const Cli = struct {
     }
 };
 
+const no_input = "error: the program's standard input isn't connected to the debugger (it reads the terminal itself, or it was closed with 'eof')";
+
 fn next_word(s: []const u8, pos: *usize) []const u8 {
     var i = pos.*;
     while (i < s.len and s[i] == ' ') i += 1;
@@ -448,7 +472,7 @@ fn rest(s: []const u8, pos: usize) []const u8 {
 import std.core.testing;
 import std.io;
 import std.sys.posix;
-import ..debugger.{launch};
+import ..debugger.{launch, launch_captured};
 
 fn contains(text: []const u8, want: []const u8) bool {
     return text.contains(want);
@@ -509,4 +533,30 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     const end = (cli.execute("c")).text;
     try #expect(contains(end, "exited with code 0"));
     try #expect((cli.execute("quit")).quit);
+}
+
+test "调试器命令行：input 往程序的标准输入写一行、eof 关掉；没接着的说清楚（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没接标准输入
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).!;
+    var d = try launch_captured(a, me, &.{"读输入的目标 fed marker fixture"});
+    defer d.deinit();
+    var cli = Cli.init(a, &d);
+    defer cli.deinit();
+    try #expect(contains((cli.execute("help")).text, "input TEXT"));
+    try #expect(contains((cli.execute("b fed")).text, "breakpoint 1 at 0x"));
+    try #expect(contains((cli.execute("input ab")).text, "sent 3 bytes")); // 还停在入口：先存着
+    try #expect(contains((cli.execute("eof")).text, "closed"));
+    try #expect(contains((cli.execute("input x")).text, "isn't connected")
+        and contains((cli.execute("eof")).text, "error:"));
+    try #expect(contains((cli.execute("continue")).text, "fed"));
+    try #expect(contains((cli.execute("print total")).text, "205")); // 'a' + 'b' + 换行
+    // 终端里直接调试的：程序自己读终端
+    var plain = try launch(a, me, "debuggee target");
+    defer plain.deinit();
+    var direct = Cli.init(a, &plain);
+    defer direct.deinit();
+    try #expect(contains((direct.execute("input x")).text, "isn't connected"));
 }

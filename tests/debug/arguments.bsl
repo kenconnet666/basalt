@@ -23,6 +23,20 @@ pub fn main() !void {
         for _ in [0..300) { thread.sleep(.from_ms(100)); }
         return;
     }
+    if (args.list.len == 2 and args.list[1] == "echo") { // 一行一行读标准输入，读到什么说什么，读完退出码 9
+        io.println("ready");
+        try io.stdout().flush();
+        var buf: [256]u8 = undefined;
+        var lines = io.BufferedReader.init(io.stdin(), &buf);
+        var line_buf: [256]u8 = undefined;
+        while (try lines.read_line(&line_buf)) |line| {
+            io.println($"got {line}");
+            try io.stdout().flush();
+        }
+        io.println("end of input");
+        try io.stdout().flush();
+        process.exit(9);
+    }
     if (args.list.len == 6 and args.list[1] == "" and args.list[2] == "a b" and args.list[3] == "x\"y" and args.list[4] == "end \\" and args.list[5] == "中文") process.exit(37);
     process.exit(2);
 }

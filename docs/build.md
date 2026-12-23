@@ -356,6 +356,13 @@ const picked = try db.from(User)
 数组、切片支持非负十进制下标，可与字段及整数运算组合，例如 `p packet.samples[1]`、`cond 1 packet.samples[0] + packet.serial == 2`。下标越界、负数、动态表达式和缺失类型信息会报错。数组预览最多 8 个元素，编辑器按 `indexedVariables` 请求分页，单次最多 4096 个元素。
 算术按有溢出检查的 i64 计算，不执行赋值。设置条件时检查语法，命中时读不到变量或计算失败会停下供检查。
 
+给程序的标准输入（2026-12-23，做法自己定的；Windows、Linux）：编辑器和 MCP 里调试时程序的标准输出是管道，标准输入现在也是
+（`launch_captured`；以前接的是空设备，程序一读就是结尾）。库里是 `Debugger.send_input` / `end_input`；它停着时写的先存在管道里（64 KB），
+接着跑时读到。三个入口：命令 `input 一行` 和 `eof`（`cli.bsl`，MCP 的 `debug_eval` 的 commands 也用它）；编辑器的调试控制台里敲
+`> 一行`（`>` 后面的一个空格不算）和 `>eof`——用 `>` 开头是因为变量也可能叫 `input`，程序跑着、正等输入时也能敲；MCP 的 `debug_start`
+的 `stdin`（一开始就给的，写完就关；没给时照旧一读就是结尾，不会停在那等）和 `stdin_open`（留着给后面的 `input` / `eof`）。
+终端里的 `basalt debug` 不经这条管道：程序自己读终端。macOS 还没接。
+
 调用程序里的函数（`std/diag/debugger/call.bsl`，做法自己定的；Windows、Linux 的 x86_64）：整句是一次调用时，命令行的 `p` 和编辑器的调试控制台
 会真的去调——`p add(1, n * 2)`、`p greet("bob")`、`p list.len()`（方法：值当第一个参数，也能写 `List.len(list)`）、`p make(3)`（返回结构体）、
 `p twice(i32)(4)`（泛型函数要写是哪个实例）、动态库里的 C 函数（`p bridge_add(5)`）。参数能写：算式、变量和它的字段、`&变量`、`.枚举成员`、

@@ -309,6 +309,42 @@ const Session = struct {
     }
 
     // 同一次暂停里翻页、刷新调用栈都用同一个编号。继续后丢掉快照，旧编号不能指到新变量。
+    // 调试控制台里 “> 文本”：往程序的标准输入写一行（> 后面的一个空格不算）；“>eof” 关掉它的标准输入。
+    // 程序跑着（多半正等着输入）、停着都能用，所以输入线程和调试线程都会调到（都拿着 control.gate）。
+    // 用 > 开头：变量也可能叫 input，而 > 开头的不会是算式
+    fn feed(self: *Session, req: Request) bool {
+        if (req.command != "evaluate") return false;
+        var scratch = mem.Arena.init(mem.c_allocator());
+        defer scratch.deinit();
+        const raw = req.arguments ?? return false;
+        const args = json.parse(Arguments, scratch.allocator(), raw.text, .{ .case = .camel }) catch return false;
+        if ((args.context ?? "") != "repl" or !args.expression.starts_with(">")) return false;
+        if (self.target == null) return false;
+        const d = &self.target.!;
+        const w = &self.wire;
+        const typed = args.expression[1..];
+        if (d.input == null) {
+            w.fail(
+                req,
+                "the program's standard input isn't connected (not supported here yet, or already closed with '>eof')"
+            );
+        } else if (typed == "eof") {
+            d.end_input();
+            w.reply(req, .{ .result = "closed the program's standard input", .variables_reference = 0 });
+        } else {
+            const line = fmt.alloc_print(scratch.allocator(), $"{if (typed.starts_with(" ")) typed[1..] else typed}\n");
+            if (d.send_input(line)) |_| {
+                w.reply(req, .{
+                    .result = fmt.alloc_print(scratch.allocator(), $"sent {line.len} bytes"),
+                    .variables_reference = 0
+                });
+            } else |_| {
+                w.fail(req, "can't write to the program's standard input");
+            }
+        }
+        return true;
+    }
+
     fn save_frame(self: *Session, tid: u32, index: usize, frame: debugger.SourceFrame) u32 {
         for f, i in self.saved_frames.items, [0..) {
             if (f.tid == tid and f.index == index) return self.frame_base + #trunc(u32, i);
@@ -723,6 +759,7 @@ const Session = struct {
             self.run_until_stop(t, d, cmd, args);
             return;
         }
+        if (self.feed(req)) return;
         if (!self.stopped) { w.fail(req, "program is not stopped"); return; }
         if (cmd == "stackTrace") { self.stack_trace(t, d, req, args); return; }
         if (cmd == "scopes" or cmd == "variables" or cmd == "evaluate") { self.inspect(t, d, req, args); return; }
@@ -768,6 +805,7 @@ const Control = struct {
                 session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
                 return true;
             }
+            if (session.feed(req)) return true;
             const adjust = req.command == "setBreakpoints"
                 or req.command == "setFunctionBreakpoints"
                 or req.command == "setDataBreakpoints";

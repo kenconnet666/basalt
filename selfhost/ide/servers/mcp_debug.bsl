@@ -31,7 +31,11 @@ const Job = struct {
     stop: bool = false, // 最后结束会话
 };
 
-const Launch = struct { exe: []const u8, args: []const []const u8 };
+// stdin：一开始就写给程序标准输入的；keep_stdin 是假时写完就关（程序读到结尾，没给 stdin 时一读就是结尾），
+// 真时留着给后面的 input / eof 命令用
+const Launch = struct { exe: []const u8, args: []const []const u8, stdin: []const u8 = "", keep_stdin: bool = false };
+
+const stdin_limit: usize = 60000; // 管道的缓冲是 64 KB：程序还没跑时写得比它多会卡住
 
 const View = struct {
     location: bool = true,
@@ -93,7 +97,16 @@ pub const Debug = struct {
             };
             const exe = self.program(a, args.program)
                 catch |e| return .{ .text = build_failure(a, e, self.last_build), .failed = true };
-            job.start = .{ .exe = exe, .args = args.args ?? &.{} };
+            const stdin = args.stdin ?? "";
+            if (stdin.len > stdin_limit)
+                return .{
+                    .text = fmt.alloc_print(
+                        a,
+                        $"debug_start: 'stdin' is {stdin.len} bytes, more than fits before the program runs ({stdin_limit}); give the start of it here with stdin_open=true and the rest with debug_eval commands ['input LINE', …, 'eof'] once it has read some"
+                    ),
+                    .failed = true
+                };
+            job.start = .{ .exe = exe, .args = args.args ?? &.{}, .stdin, .keep_stdin = args.stdin_open };
             for b in args.breakpoints ?? &.{} { lines.push(fmt.alloc_print(a, $"@break {b}")); }
             if (!args.stop_on_entry) lines.push("continue");
         } else if (name == "debug_step") {
@@ -193,6 +206,8 @@ pub const Debug = struct {
                 }) catch null;
                 if (self.reader != null) d.output = null; // 读端交给读线程
             }
+            if (s.stdin.len != 0) d.send_input(s.stdin) catch {};
+            if (!s.keep_stdin) d.end_input();
             self.d = d;
             self.cli = Cli.init(self.a, &self.d.!);
             self.say(fmt.alloc_print(t, $"started {s.exe}"));
@@ -367,7 +382,9 @@ const StartArgs = struct {
     program: []const u8,
     args: ?[]const []const u8 = null,
     breakpoints: ?[]const []const u8 = null,
-    stop_on_entry: bool = false
+    stop_on_entry: bool = false,
+    stdin: ?[]const u8 = null,
+    stdin_open: bool = false
 };
 const StepArgs = struct { action: ?[]const u8 = null, count: ?u32 = null };
 const EvalArgs = struct {
@@ -429,4 +446,63 @@ test "MCP 的调试工具：编 .bsl、条件断点停下看形参和局部变�
     try #expect(after.failed and after.text.contains("no debug session") or after.text.contains("exited"));
     const stopped = d.call(al, "debug_stop", "{}");
     try #expect(stopped.text.contains("session ended"));
+}
+
+test "MCP 的调试工具：stdin 给程序的标准输入；stdin_open 留着，input / eof 命令接着写、关掉（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没接标准输入
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const lib = (try process.env_var(al, "BASALT_LIB")) ?? return;
+    if (lib.len == 0) return;
+    const compiler = io.path.sibling(al, lib, fmt.alloc_print(al, $"basalt{io.path.exe_suffix}"));
+    var tmp = try io.TempDir.create(a, "basalt-mcp-stdin");
+    defer tmp.deinit();
+    const file = fmt.alloc_print(al, $"{tmp.path}/main.bsl");
+    try io.write_file(io.blocking(), file,
+        \\import std.io;
+        \\
+        \\pub fn main() !void {
+        \\    var buf: [256]u8 = undefined;
+        \\    var lines = io.BufferedReader.init(io.stdin(), &buf);
+        \\    var line_buf: [256]u8 = undefined;
+        \\    var count: u32 = 0;
+        \\    while (try lines.read_line(&line_buf)) |line| {
+        \\        count += 1;
+        \\        io.println($"{count}: {line}");
+        \\    }
+        \\    io.println($"{count} lines");
+        \\}
+        \\
+    );
+    var d = Debug.init(a, compiler, tmp.path);
+    defer d.deinit();
+    // 给了 stdin：写完就关，程序读完自己结束
+    const whole = d.call(
+        al, "debug_start", fmt.alloc_print(al, $"{{\"program\":\"{file}\",\"stdin\":\"alpha\\nbeta\\n\"}}")
+    );
+    try #expect(!whole.failed and whole.text.contains("1: alpha") and whole.text.contains("2: beta"));
+    try #expect(whole.text.contains("2 lines") and whole.text.contains("exited with code 0"));
+    // 没给：一读就是结尾（不会停在那等）
+    const none = d.call(al, "debug_start", fmt.alloc_print(al, $"{{\"program\":\"{file}\"}}"));
+    try #expect(none.text.contains("0 lines") and none.text.contains("exited with code 0"));
+    // stdin_open：停在断点上接着写，eof 关掉
+    const open = d.call(
+        al, "debug_start",
+        fmt.alloc_print(
+            al, $"{{\"program\":\"{file}\",\"stdin\":\"one\\n\",\"stdin_open\":true,\"breakpoints\":[\"main.bsl:9\"]}}"
+        )
+    );
+    try #expect(!open.failed and open.text.contains("breakpoint 1, "));
+    const fed = d.call(al, "debug_eval", "{\"commands\":[\"input two\",\"eof\",\"delete 1\"]}");
+    try #expect(fed.text.contains("sent 4 bytes") and fed.text.contains("closed the program's standard input"));
+    const rest = d.call(al, "debug_step", "{\"action\":\"continue\"}");
+    try #expect(rest.text.contains("2: two")
+        and rest.text.contains("2 lines")
+        and rest.text.contains("exited with code 0"));
+    const big = d.call(
+        al, "debug_start", fmt.alloc_print(al, $"{{\"program\":\"{file}\",\"stdin\":\"{"x".repeat(al, 60001)}\"}}")
+    );
+    try #expect(big.failed and big.text.contains("more than fits"));
 }

@@ -1072,7 +1072,7 @@ const tool_list = [_]mcp.protocol.Tool{
     .{ .name = "debug_start",
         .description = "Start a program under basalt's own debugger (Windows and Linux; no LLDB), set breakpoints, run until the first stop or exit, and show where it stopped: call stack, source around the line, local variables and the program's output. A .bsl file is built with debug info first. One session at a time: starting again ends the old one.",
         .input_schema = .{ .text =
-            \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE' or a function name, optionally followed by ' if CONDITION' (x >= 2)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"}},"required":["program"],"type":"object"}
+            \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE' or a function name, optionally followed by ' if CONDITION' (x >= 2)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"},"stdin":{"description":"Text for the program's standard input (it reads end-of-input after it; without this it reads end-of-input at once)","type":"string"},"stdin_open":{"description":"Keep the standard input open after 'stdin': write more with the debug_eval commands 'input LINE' and close it with 'eof'","type":"boolean"}},"required":["program"],"type":"object"}
         } },
     .{ .name = "debug_step",
         .description = "Resume the debugged program: continue, next (step over a line), into (step into), finish (step out) or step (one instruction); count repeats it. Shows the same view as debug_start.",
@@ -1080,7 +1080,7 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"action":{"description":"continue, next (default), into, finish or step","type":"string"},"count":{"description":"Repeat this many times (stops early when the program exits)","type":"integer"}},"type":"object"}
         } },
     .{ .name = "debug_eval",
-        .description = "Print variables or expressions in the stopped program (a local, a parameter, fields: x, p.name, items[3]), call one of its functions (add(1, n), list.len(), greet(\"bob\"), twice(i32)(4): it really runs, side effects stay) or run raw debugger commands (bt, threads, reg rax, set NAME = VALUE, watch NAME, frame N, help).",
+        .description = "Print variables or expressions in the stopped program (a local, a parameter, fields: x, p.name, items[3]), call one of its functions (add(1, n), list.len(), greet(\"bob\"), twice(i32)(4): it really runs, side effects stay) or run raw debugger commands (bt, threads, reg rax, set NAME = VALUE, watch NAME, frame N, input LINE and eof for the program's standard input when debug_start had stdin_open, help).",
         .input_schema = .{ .text =
             \\{"properties":{"expressions":{"items":{"type":"string"},"type":"array"},"commands":{"items":{"type":"string"},"type":"array"},"frame":{"description":"Select this frame of the call stack first","type":"integer"}},"type":"object"}
         } },
