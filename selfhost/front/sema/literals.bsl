@@ -56,10 +56,16 @@ pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
     return init_value(b, n, t, ti.items);
 }
 
-pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr {
+pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir.Expr {
     const tt = b.tt();
+    var items = items0;
     switch (t.data) {
         .union_ => |ut| {
+            if (items.len == 1 and items[0].name.len == 0) { // .{ .px } 就是 .{ .px = px }；没有载荷的照旧直接写 .名字
+                const full = shorthand(b, items);
+                const at = ut.variant_index(full[0].name);
+                if (full[0].name.len != 0 and at != null and ut.variants.items[at].payload.data != .void_) items = full;
+            }
             // Shape{ .circle = 2 }：一个变体和它的载荷
             if (items.len != 1 or items[0].name.len == 0) {
                 rep(b, "S002", n.span, $"a union is initialized with one variant: '{ut.named.display}{{ .name = … }}'");

@@ -1388,7 +1388,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             // 增量重查的：名字和上一版的分开（实例按名字认，不然 List(Arch) 会拿到上一版的 Arch 的）
             const again = if (b.x.c.w.edits == 0) "" else fmt.alloc_print(b.al(), $"'{b.x.c.w.edits}");
             const symbol = if (f != null) fmt.alloc_print(b.al(), $"{f.symbol}.{v.name}{again}") else v.name;
-            const lt = local_type(with_consts(b, value), value, v.name, symbol, v.name_span, null, null, v.attrs);
+            const lt = local_type(with_consts(b, value), value, v.name, symbol, v.name_span, b.x.owner, null, v.attrs);
             const l = declare_local(b, v.name, v.name_span, b.tt().meta_t, false);
             b.ct_values.put(b.al(), l, type_value(b, lt, value.span));
             return st(b, n.span, .{ .block = new_block(b, n.span) });
