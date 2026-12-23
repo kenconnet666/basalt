@@ -90,6 +90,7 @@ pub const Function = struct {
     thunk_of: ?*Function = null, // 具名函数交给 Fn 的转接函数（calls.thunk_for）：转给谁
     body_pending: bool = false, // 依赖包里声明的：体等用到了才查（reach.bsl）
     used_outside: bool = false, // 别的模块用到了（调、取地址、函数表）：生成时外部链接（reach.bsl 走 HIR 时记）
+    placeholder: bool = false, // LSP 给没人用的泛型造的占位实例（code_index.placeholder_fn）：类型参数是猜的
     guessed: bool = false, // 体是在 LSP 造占位实例的那几轮里查的（World.guessing）：报的错不算
     ct_called: bool = false, // 编译期求值时调过（S031 只在编译期跑、运行时走不到的不报）
     test_decl: ?*ast.TestDecl = null, // test / bench / fuzz 块

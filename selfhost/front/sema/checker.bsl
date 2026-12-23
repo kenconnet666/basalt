@@ -241,7 +241,9 @@ pub fn check_world(w: *World) void {
         var rounds: u32 = 0;
         w.guessing = true;
         defer w.guessing = false;
-        while (made and !w.cancelled() and rounds < 64) { // 64 轮兜底：每个泛型最多造一次，正常几轮就停（12-21 有过永远说“造了”的错，LSP 卡死）
+        w.guesses_left = 20000 + 2 * w.functions.items.len; // 查体的预算：真的那些的两倍，再多就是没完没了，停下来不猜了
+        defer w.guesses_left = null;
+        while (made and !w.cancelled() and !w.out_of_guesses() and rounds < 64) { // 64 轮兜底：每个泛型最多造一次，正常几轮就停（12-21 有过永远说“造了”的错，LSP 卡死）
             rounds += 1;
             made = false;
             for *m in w.mods {
@@ -277,7 +279,7 @@ fn find_main(c: *Checker) void {
 
 pub fn drain(w: *World) void {
     var more = true;
-    while (more and !w.cancelled()) {
+    while (more and !w.cancelled() and !w.out_of_guesses()) {
         more = false;
         for *m in w.mods {
             if (m.next_body < m.bodies.items.len) {
@@ -478,6 +480,7 @@ pub const World = struct {
     //（const Env = HashMap(K, Value) 写在前面、Value 经 *Expr 指回 ?*Env 时不再误报 S015）
     pending_named: RawList(*Type) = .{},
     guessing: bool = false, // LSP：在给没人用的泛型造占位实例的那几轮里（这时造的函数报的错都丢掉）
+    guesses_left: ?usize = null, // 那几轮里还能查几个函数体；用完就不猜了（兜底：别拖垮编辑器所在的机器）
     edits: u32 = 0, // 增量检查改过几次（update.bsl）
     borrowed: Set(u64) = .{}, // 体被调的地方读过的函数（声明的地址）：贴进去的、内联的、翻成 SQL 的——改了它，调的地方也要重查
     instancing: u32 = 0, // 正在解析第几层套着的泛型实例（type_instance；太深是泛型实例化自己没完）
@@ -598,6 +601,11 @@ pub const World = struct {
         if (self.opts.probe) |x| { if (x.stop_at_hit and x.hit) return true; }
         const p = self.opts.cancel ?? return false;
         return #atomic_load(p, .acquire);
+    }
+
+    // 猜的预算用完了
+    pub fn out_of_guesses(self: *const World) bool {
+        return (self.guesses_left ?? return false) == 0;
     }
 
     pub fn mark(self: *const World) Mark {

@@ -1469,6 +1469,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
     }
     const func = resolve.new_function(x, f, owner, true);
     func.symbol = fmt.alloc_print(a, $"{func.symbol}{types.placeholder_mark} {#tag_name(shape)}>");
+    func.placeholder = true;
     m.fn_instances.put(a, key, func);
     resolve.resolve_signature(m.w, func);
 }

@@ -2181,6 +2181,39 @@ test "LSP：类型函数里的局部常量在返回的类型里也认得；照�
     try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "not in"), .utf16)).index_of("不在里面") != null);
 }
 
+test "LSP：没人用的泛型里，方法返回自己这个类型函数的更大的实例（Bound(Paged(Q))）：分析有尽头，方法体里照样认得" {
+    const source =
+        \\fn Paged(Q: type) type {
+        \\    return struct { q: Q, page: u32 = 0 };
+        \\}
+        \\fn Sorted(Q: type) type {
+        \\    return struct { q: Q, desc: bool = false };
+        \\}
+        \\pub fn Session(Db: type) type {
+        \\    return struct {
+        \\        db: *Db,
+        \\        pub fn Bound(Q: type) type {
+        \\            return struct {
+        \\                q: Q,
+        \\                pub fn paged(self: Self) Bound(Paged(Q)) { return .{ .q = .{ .q = self.q } }; }
+        \\                pub fn sorted(self: Self) Bound(Sorted(Q)) { return .{ .q = .{ .q = self.q } }; }
+        \\            };
+        \\        }
+        \\        pub fn bind(self: *Self, q: $Q) Bound(Q) { _ = self; return .{ .q }; }
+        \\    };
+        \\}
+        \\pub fn main() void {}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "growing_types", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0 and !f.an.w.out_of_guesses());
+    try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "q } }; }"), .utf16)).index_of("q: Q") != null);
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "Sorted(Q)) {"), .utf16)).index_of("\"line\":3,") != null);
+}
+
 test "LSP：类型函数照着别的结构体造的字段（#fields → #Struct，再套一层也一样）跳到原来写的那个字段，找引用也算上" {
     const source = "const Rules = struct {\n    color: u32 = 0,\n    width: u32 = 0,\n};\n\nfn Partial(T: type) type {\n    comptime var out: [#fields(T).len]#StructField = undefined;\n    for f, i in #fields(T), [0..) { out[i] = .{ .name = f.name, .type = ?f.type, .default = null }; }\n    return #Struct(out[0..]);\n}\n\nconst Patch = Partial(Rules);\n\nfn lay(p: Patch, q: Partial(Patch)) bool {\n    return p.width == null and q.color == null;\n}\n\npub fn main() void {\n    _ = lay(.{ .color = 1 }, .{});\n}\n";
     const files = [_][2][]const u8{.{ "app.bsl", source }};

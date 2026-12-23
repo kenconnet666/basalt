@@ -396,7 +396,7 @@ fn drop_repeats(w: *World, first: usize) void {
 
 pub fn check_bodies(c: *Checker) void {
     while (c.next_body < c.bodies.items.len) {
-        if (c.w.cancelled()) return; // 一个函数体一查：取消了马上停（drain 也看它，不会一直转）
+        if (c.w.cancelled() or c.w.out_of_guesses()) return; // 一个函数体一查：取消了马上停（drain 也看它，不会一直转）
         const func = c.bodies.items[c.next_body];
         c.next_body += 1;
         check_one(c, func);
@@ -411,6 +411,7 @@ pub fn in_body(w: *World, on: bool) bool {
 
 pub fn check_one(c: *Checker, func: *hir.Function) void {
     if (c.w.guessing) func.guessed = true;
+    if (c.w.guesses_left) |n| c.w.guesses_left = n -| 1;
     const was = in_body(c.w, true);
     defer _ = in_body(c.w, was);
     if (func.test_decl) |t| check_test(c, func, t) else check_body(c, func);
