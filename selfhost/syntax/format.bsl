@@ -879,7 +879,13 @@ const Formatter = struct {
                     break;
                 }
             },
-            .unary => self.set(self.at(b), .prefix),
+            .unary => |u| {
+                const at = self.at(b);
+                if (u.op == .bang and at != npos and self.kind(at) != .bang) { // x is not .circle
+                    if (u.operand.data is .binary x) return self.set(self.lower_bound(x.op_span.end), .membership);
+                }
+                self.set(at, .prefix);
+            },
             .ptr_type => {
                 const i = self.at(b);
                 if (i == npos) return;
@@ -1277,6 +1283,7 @@ test "格式化：记号之间的空格、缩进、空行、注释、幂等" {
         },
         .{ "fn where(a:u32)void{}", "fn where(a: u32) void {}\n" },
         .{ "const q=users.where(|u|=>u.age>1);", "const q = users.where(|u| => u.age > 1);\n" }, // 链式查询：. 后面的 where 是方法
+        .{ "fn f()void{if(v is not .circle)g();}", "fn f() void { if (v is not .circle) g(); }\n" },
         .{ "fn f()void{if(v is .circle r)g(r);}", "fn f() void { if (v is .circle r) g(r); }\n" }, // is 后面的 .名字：留空格 // 上下文关键字当函数名：不当 switch 分支的守卫
         .{
             "fn f(p:**u8,q:?**const T)u32{return 2**3+x|>g()+a∪b;}",

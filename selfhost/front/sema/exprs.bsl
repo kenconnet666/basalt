@@ -589,9 +589,11 @@ fn directly_equal(t: *const Type) bool {
         or types.is_string(t);
 }
 
-// ?T == T：没有值就不等于任何值（同 Zig），!= 正好反过来；两边各算一次、先左后右。两边都是 ?T、载荷不能直接比的给 null，照常报
+// ?T == T：没有值就不等于任何值（同 Zig），!= 正好反过来；两边各算一次、先左后右。载荷不能直接比的给 null，照常报。
+// 两边都是 ?T：都没有值算相等，只有一边有不相等
 fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
     const xo = plain_optional(x.ty);
+    if (xo and x.ty == y.ty) return both_optional_equal(b, c, x, y, span);
     if (xo == plain_optional(y.ty)) return null;
     const payload = if (xo) x.ty.data.optional else y.ty.data.optional;
     const plain = if (xo) y else x;
@@ -612,6 +614,27 @@ fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.
         if (c == .eq) both else mk(b, tt.bool_t, span, .{ .compare = .{ .op = .eq, .lhs = both, .rhs = false_ } }),
         span
     );
+}
+
+fn both_optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
+    const payload = x.ty.data.optional;
+    if (!directly_equal(payload)) return null;
+    const t = b.tt().bool_t;
+    const pre = new_block(b, span);
+    const lhs = hoist(b, x, pre, "__left");
+    const rhs = hoist(b, y, pre, "__right");
+    const has = mk(b, t, span, .{ .opt_has = lhs });
+    const alike = mk(b, t, span, .{ .compare = .{ .op = .eq, .lhs = has, .rhs = mk(b, t, span, .{ .opt_has = rhs }) } });
+    const v = mk(b, payload, span, .{ .opt_value = .{ .opt = lhs, .checked = false } });
+    const w = mk(b, payload, span, .{ .opt_value = .{ .opt = rhs, .checked = false } });
+    // 一样有、一样没有，而且（没有，或者值相等）
+    const none = mk(b, t, span, .{ .compare = .{ .op = .eq, .lhs = has, .rhs = mk(b, t, span, .{ .bool_ = false }) } });
+    const same = number_compare(b, .eq, v, w, span);
+    const inner = mk(b, t, span, .{ .logical = .{ .is_and = false, .lhs = none, .rhs = same } });
+    const all = mk(b, t, span, .{ .logical = .{ .is_and = true, .lhs = alike, .rhs = inner } });
+    const out = if (c == .eq) all
+        else mk(b, t, span, .{ .compare = .{ .op = .eq, .lhs = all, .rhs = mk(b, t, span, .{ .bool_ = false }) } });
+    return with_pre(b, pre, out, span);
 }
 
 fn cmp_op(k: Tok) ?hir.CmpOp {
@@ -1136,7 +1159,8 @@ fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hi
         return mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op, .lhs = tag, .rhs = v } });
     }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
-        if (!is_err(value.ty)) rep(b, "S002", n.span, $"'is' needs a union, found {tname(b, value.ty)}");
+        const what = if (value.ty.data == .union_) "write the variant as .name:" else "'is' needs a union, found";
+        if (!is_err(value.ty)) rep(b, "S002", n.span, $"{what} {tname(b, value.ty)}");
         return error_expr(b, n.span);
     }
     const u = value.ty.data.union_;
@@ -1665,6 +1689,8 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）
     const numeric = to.is_numeric() or to.data == .vector;
     const branches = a.value.data == .if_expr or a.value.data == .switch_expr;
+    const hinted = a.value.data == .anon_init or a.value.data == .enum_lit or a.value.data == .null_lit; // .{ .int = 5 } as Value、null as ?T
+    if (hinted and !is_err(to)) return coerce(b, check(b, a.value, to), to);
     const e = check(b, a.value, if (numeric and (!branches or literal_like(a.value))) to else null);
     const from = e.ty;
     if (is_err(to) or is_err(from)) return error_expr(b, n.span);

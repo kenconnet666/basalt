@@ -982,8 +982,11 @@ const Parser = struct {
             if (min_prec <= prec_cmp and self.is_ident("is")) {
                 const op_span = self.cur_span();
                 self.keyword();
+                const not = self.is_ident("not") and !self.newline_before();
+                if (not) self.keyword();
                 const rhs = self.type_expr();
                 lhs = self.make(self.since(start), .{ .binary = .{ .op = .kw_is, .op_span, .lhs, .rhs } });
+                if (not) lhs = self.make(self.since(start), .{ .unary = .{ .op = .bang, .operand = lhs } }); // x is not T 就是 !(x is T)
                 self.reject_chained_comparison();
                 continue;
             }

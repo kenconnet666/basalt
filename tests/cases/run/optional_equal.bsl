@@ -1,4 +1,4 @@
-// ?T 和 T 直接比相等：没有值就不等于任何值，!= 正好反过来；两边各算一次、先左后右；.名字、字面量落成 T
+// ?T 和 T 直接比相等：没有值就不等于任何值，!= 正好反过来；两边都是 ?T 时都没有值算相等；两边各算一次、先左后右；.名字、字面量落成 T
 // #output: int: true false false | false true true
 // #output: float: true false
 // #output: swapped: true true
@@ -8,6 +8,8 @@
 // #output: order: a b true
 // #output: once: 1 true
 // #output: comptime: true true
+// #output: both: true false false true | false true true false | true false
+// #output: both once: a b false
 import std.io;
 
 const Mode = enum { on, off };
@@ -57,4 +59,9 @@ pub fn main() void {
     const hit = counted() == 7;
     io.println($"once: {calls} {hit}");
     io.println($"comptime: {at_comptime} {comptime half(3) != 1}");
+    const four = half(8);
+    io.println($"both: {four == half(8)} {four == half(6)} {four == none} {none == half(5)} | {four != half(8)} {four != half(6)} {none != four} {none != half(5)} | {s == s} {s == t}");
+    io.print("both once: ");
+    const apart = maybe("a", null) == maybe("b", 1);
+    io.println($"{apart}");
 }
