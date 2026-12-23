@@ -2155,6 +2155,14 @@ pub fn name_span_at_end(b: *Body, span: ast.Span, name: []const u8) ?ast.Span {
 }
 
 // v.name（字段、变体的载荷、len、ptr）：经指针的自动解引用；常量的结构体直接折成字段
+// !T 的值上直接 .name：先得把错误处理掉
+pub fn wrapped_error(b: *Body, t: *Type, name: []const u8) []const u8 {
+    return fmt.alloc_print(
+        b.al(),
+        $"this is {tname(b, t)}, it may be an error: handle that first ('try', 'catch'), or write '.!.{name}' (panics on an error)"
+    );
+}
+
 pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, name_span: ast.Span) *hir.Expr {
     var base = base0;
     var t = base.ty;
@@ -2164,6 +2172,10 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
     }
     if (t.data == .optional) {
         rep(b, "S002", name_span, $"this is {tname(b, t)}: write '?.{name}' (null when it's empty) or '.!.{name}'");
+        return error_expr(b, span);
+    }
+    if (t.data == .error_union) {
+        rep(b, "S002", name_span, $"{wrapped_error(b, t, name)}");
         return error_expr(b, span);
     }
     if (t.data == .pointer and !t.data.pointer.many) {
@@ -2566,7 +2578,10 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     // 引号用错了：'a' 是一个字（整数），"a" 是字符串
     if (from.data == .untyped_int and text.starts_with("'") and to.data == .slice)
         return " (a string is written with double quotes; single quotes are one character, an integer)";
-    if (e.data == .str and to.is_int())
+    // 字符的类型：u8（字节）、u21 / u32（码点）；别的整数要的多半是个数，不提引号
+    const bits = if (to.data == .int and !to.data.int.is_signed) to.data.int.bits else 0;
+    const char_like = bits == 8 or bits == 21 or bits == 32;
+    if (e.data == .str and char_like)
         return " (one character is written with single quotes: 'a'; double quotes are a string)";
     const number = |t: *Type| => t.is_int() or t.data == .untyped_int;
     if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";

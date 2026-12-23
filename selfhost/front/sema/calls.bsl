@@ -174,10 +174,19 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                         and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
                 const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)"
                     else "";
-                spelling.rep_like(
-                    b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name,
-                    spelling.of_member(b.x.c, t, f.name, false)
-                );
+                if (base.ty.data == .optional) { // 可空的值、可能出错的值上调方法：差的是先取出里面的值（同取字段时的说法）
+                    rep(
+                        b, "S002", f.name_span,
+                        $"this is {tname(b, base.ty)}: write '?.{f.name}(…)' (null when it's empty) or '.!.{f.name}(…)'"
+                    );
+                } else if (base.ty.data == .error_union) {
+                    rep(b, "S002", f.name_span, $"{wrapped_error(b, base.ty, f.name)}");
+                } else {
+                    spelling.rep_like(
+                        b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name,
+                        spelling.of_member(b.x.c, t, f.name, false)
+                    );
+                }
                 code_index.index_guessed_member(b, f.name_span, t, f.name, .method);
                 return call_failed(b, n, c);
             }

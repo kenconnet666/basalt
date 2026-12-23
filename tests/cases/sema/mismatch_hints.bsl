@@ -3,7 +3,12 @@ import std.io;
 import std.core.mem;
 import std.core.collections.{List};
 
-const P = struct { x: i32, y: i32 };
+const P = struct {
+    x: i32,
+    y: i32,
+
+    pub fn bump(self: *P) void { self.x += 1; }
+};
 const Color = enum { red, green };
 
 fn maybe(n: i32) ?i32 { return if (n > 0) n else null; }
@@ -14,6 +19,8 @@ fn takes_many(p: [*]const u8, n: usize) usize { _ = p; return n; }
 fn takes_slice(s: []const i32) usize { return s.len; }
 fn fill(s: []u8) void { for *c in s { c.* = 0; } }
 fn make() P { return .{ .x = 1, .y = 2 }; }
+fn find(p: *P) ?*P { return if (p.x > 0) p else null; }
+fn risky_p(n: i32) !P { return if (n > 0) P{ .x = n, .y = 0 } else error.bad; }
 
 pub fn main() void {
     var xs = List(u8).init(mem.c_allocator());
@@ -40,5 +47,12 @@ pub fn main() void {
     const wide: i64 = 1;
     const narrow: i32 = wide; // #error(S002): expected i32, found i64 (narrowing or changing the sign needs 'as')
     const other: P = Color.red; // #error(S002): expected P, found Color
+    _ = takes_val("2"); // #error(S002): expected P, found []const u8
+    // 可空的值、可能出错的值上取字段、调方法：先得取出里面的值
+    const found = find(&p);
+    _ = found.x; // #error(S002): this is ?*P: write '?.x' (null when it's empty) or '.!.x'
+    found.bump(); // #error(S002): this is ?*P: write '?.bump(…)' (null when it's empty) or '.!.bump(…)'
+    _ = risky_p(1).x; // #error(S002): this is !P, it may be an error: handle that first ('try', 'catch'), or write '.!.x' (panics on an error)
+    risky_p(1).bump(); // #error(S002): this is !P, it may be an error: handle that first ('try', 'catch'), or write '.!.bump' (panics on an error)
     io.println($"{a} {b} {flag} {n} {c == .red} {k} {t} {u} {narrow} {other.x}");
 }
