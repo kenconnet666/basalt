@@ -330,8 +330,11 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         if (m.kind == .type) return type_value(b, m.ty, n.span);
         return if (m.global) |g| global_ref(b, g, n.span) else error_expr(b, n.span);
     }
-    if (fn_of_type(b, name, false)) |f| return fn_value_of(b, f, name, n.span, expected);
-    if (lookup(b.x.c, name, b.at(n.span))) |s| {
+    const found = lookup(b.x.c, name, b.at(n.span));
+    if (found == null or found.kind == .fn_) { // 模块里同名的常量、变量不给它让位
+        if (fn_of_type(b, name, false)) |f| return fn_value_of(b, f, name, n.span, expected);
+    }
+    if (found) |s| {
         if (s.kind == .global) resolve(b.x.c, s);
         switch (s.kind) {
             .global => {
