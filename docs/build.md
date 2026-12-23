@@ -350,7 +350,7 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
   `--samples=100 --every=10` 抓 100 次，按函数列出占多少时间（自己的、连同调用的），比打印、计时更快看出卡在哪。
   没有符号的系统库给出导出的函数名（`ntdll.dll!NtDelayExecution`）。Windows 和 Linux 都行（Linux 要能 ptrace 它）；macOS 还没做。
 - `basalt heap 1234`：4 KB 以上的块（区、变大的列表、分配器拿的页最后都是要一大块）加起来超过 256 MB 以后，程序自己每要一块就记下调用栈
-  （`std/core/mem/owners.bsl`），这个命令把表读出来。没到这个数时只多一次原子加；想从头记就在程序里写 `mem.owners.record_from(0)`。
+  （`std/core/mem/owners.bsl`），这个命令把表读出来；去掉分配器、列表那几层以后，往上 5 层（`--depth=N`）一样的合在一起。没到这个数时只多一次原子加；想从头记就在程序里写 `mem.owners.record_from(0)`。
 - `basalt snapshot 1234 x.dmp --full`：写的时候它停着，写完接着跑；1 GB 大约 1.8 秒。不带 `--full` 的只有线程和栈（几十 KB），
   代码和只读数据回头从磁盘上同一份程序里读（时间戳对不上的不用），全局变量当时的值就没有了。Linux 用系统的 `gcore`。
 - 自己的调试器（`basalt debug`、DAP、MCP）求值时也能直接写全局变量的名字：`counter`、`app.counter.x`。

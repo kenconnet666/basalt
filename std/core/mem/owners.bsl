@@ -82,7 +82,10 @@ fn record(addr: usize, size: usize) void {
     enter();
     defer leave();
     if (!room()) return;
-    const site = find_site(&pcs, n) ?? { state.missed += size; return; };
+    // 递归深的程序几乎每个栈都不一样：表过半以后只认前面几层，还分得清是谁要的
+    const kept = if (state.site_count * 2 < max_sites) n else #min(n, 10);
+    for *x in pcs[kept..] { x.* = 0; }
+    const site = find_site(&pcs, kept) ?? { state.missed += size; return; };
     const s = &state.sites.![site];
     s.live += size;
     s.blocks += 1;

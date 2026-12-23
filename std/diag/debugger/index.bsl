@@ -216,6 +216,8 @@ pub const Symbols = struct {
 
 // 全局变量在进程里的地址、类型号
 pub const DataAt = struct { address: u64, type_index: u32 };
+pub const GlobalAt = struct { symbols: *Symbols, at: DataAt };
+const GlobalPath = struct { value: LocalValue, rest: []const u8 }; // rest：名字后面还没走的路径
 
 pub const Debugger = struct {
     a: mem.Allocator,
@@ -309,7 +311,7 @@ pub const Debugger = struct {
     }
 
     // 名字开头的几段是全局变量（最后一段也行："counter"、"app.counter.x"）：它的值和剩下的路径
-    fn global(self: *Debugger, out: mem.Allocator, text: []const u8) ?struct { value: LocalValue, rest: []const u8 } {
+    fn global(self: *Debugger, out: mem.Allocator, text: []const u8) ?GlobalPath {
         for i in [1 .. text.len + 1) {
             if (i != text.len and text[i] != '.' and text[i] != '[') continue;
             const name = std_trim(text[0..i]);
@@ -323,7 +325,7 @@ pub const Debugger = struct {
         return null;
     }
 
-    pub fn find_global(self: *Debugger, name: []const u8) ?struct { symbols: *Symbols, at: DataAt } {
+    pub fn find_global(self: *Debugger, name: []const u8) ?GlobalAt {
         if (os_find_global(&self.primary, name) catch null) |at| return .{ .symbols = &self.primary, .at };
         for lib in self.libraries.items {
             if (os_find_global(lib, name) catch null) |at| return .{ .symbols = lib, .at };
@@ -1140,9 +1142,9 @@ pub fn thread_stacks(d: *Debugger, out: mem.Allocator, max: usize) ![]ThreadStac
 pub const HeapSite = struct { live: u64, blocks: u64, total: u64, frames: []SourceFrame };
 pub const HeapView = struct { held: u64, from: u64, missed: u64, sites: []HeapSite };
 
-/// 大块内存是谁要的，占得多的在前：读那个进程自己记的表（占到 256 MB 以后才开始记）。
+/// 大块内存是谁要的：读那个进程自己记的表（占到 256 MB 以后才开始记）。
 /// 不是 basalt 写的、没有符号的，或者布局不是这一版的是 error.not_found
-pub fn heap_sites(d: *Debugger, out: mem.Allocator, max: usize) !HeapView {
+pub fn heap_sites(d: *Debugger, out: mem.Allocator) !HeapView {
     const g = d.find_global("std.core.mem.owners.state") ?? return error.not_found;
     const s = &(try read_as(d, out, owners.Owners, g.at.address, 1))[0];
     const mine = owners.Owners{};
@@ -1165,12 +1167,11 @@ pub fn heap_sites(d: *Debugger, out: mem.Allocator, max: usize) !HeapView {
             });
         }
     }
-    all.items.sort_by(|x, y| => x.live > y.live);
     return .{
         .held = s.held as u64,
         .from = s.from as u64,
         .missed = s.missed as u64,
-        .sites = all.items[0..#min(max, all.items.len)]
+        .sites = all.items
     };
 }
 

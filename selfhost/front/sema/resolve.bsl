@@ -803,8 +803,16 @@ fn alias_fn(x: Ctx, n: *ast.Node) FnAlias {
 pub fn method_of(w: *World, t: *Type, name: []const u8) ?*hir.Function {
     const nd = t.named() ?? return null;
     named_ready(w, t); // 当泛型实参只建了对象的类型：方法这时才登记（settle_pending 之前就有人要）
-    const func = nd.methods.get(name) ?? return null;
+    const m = nd.methods.get(name) ?? return null;
+    const func = m.func ?? make_method(w, t, name, m.decl);
     settle_signature(w, func);
+    return func;
+}
+
+fn make_method(w: *World, t: *Type, name: []const u8, decl: *ast.FnDecl) *hir.Function {
+    const func = make_function(Ctx.in_type(w, t), decl, t);
+    func.sig_pending = true;
+    t.named().!.methods.put(w.a, name, .{ .decl = decl, .func = func });
     return func;
 }
 
@@ -2526,11 +2534,15 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                 // 泛型类型实例的方法用到才定签名（同 C++ 类模板的成员函数）：签名里会造新的实例，一造实例就定全部签名会一直造下去
                 const lazy = x.env != null;
                 const waits = x.c.w.resolving_types > 1; // 外面还有类型解析到一半：签名里的类型函数可能要看它的字段，等它完了再定
-                const func = new_function(x, f, t, !lazy and !waits);
-                nd.methods.put(x.al(), f.name, func);
-                func.sig_pending = lazy or waits;
-                if (waits and !lazy) x.c.w.late_signatures.push(x.c.w.a, func)
-                else if (!lazy) resolve_signature(x.c.w, func);
+                if (lazy) {
+                    check_function_name(x.c, f, t);
+                    nd.methods.put(x.al(), f.name, .{ .decl = f });
+                    continue;
+                }
+                const func = new_function(x, f, t, !waits);
+                nd.methods.put(x.al(), f.name, .{ .decl = f, .func = func });
+                func.sig_pending = waits;
+                if (waits) x.c.w.late_signatures.push(x.c.w.a, func) else resolve_signature(x.c.w, func);
             },
             .var_decl, .comptime_expr => {}, // comptime { … } 在类型解析完时排上（resolve_named）
             .use_decl => report(
@@ -2916,6 +2928,20 @@ fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
 }
 
 pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Function {
+    check_function_name(x.c, f, owner);
+    const func = make_function(x, f, owner);
+    if (listed) x.c.w.functions.push(x.c.w.a, func);
+    return func;
+}
+
+fn check_function_name(c: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
+    if (f.is_extern or f.is_export or is_operator_name(f.name)) return;
+    const type_fn = is_type_kw(f.ret); // 类型函数（返回 type）和类型一样用 PascalCase
+    const what = if (type_fn) "type function" else if (owner != null) "method" else "function";
+    check_name(c, f.name, c.at(f.name_span), what, type_fn);
+}
+
+fn make_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type) *hir.Function {
     const c = x.c;
     const func = mem.create(c.al(), hir.Function);
     func.* = .{
@@ -2931,19 +2957,11 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
         .releases = has_attr(f.attrs, "releases"),
         .site = if (owner != null) (if (owner.named()) |nd| nd.site else .{}) else .{}, // 泛型类型实例的方法：指到类型造出来的地方
     };
-    if (!f.is_extern and !f.is_export and !is_operator_name(f.name)) { // 类型函数（返回 type）和类型一样用 PascalCase
-        const type_fn = is_type_kw(f.ret);
-        check_name(
-            c, f.name, c.at(f.name_span), if (type_fn) "type function" else if (owner != null) "method" else "function",
-            type_fn
-        );
-    }
     if ((owner != null or x.env != null) and !f.is_extern and !f.is_export) { // 泛型的实例：归到类型参数所在的模块里生成
         if (instance_home(c, owner, x.env)) |h| {
             if (h != c.unit) func.home = h;
         }
     }
-    if (listed) c.w.functions.push(c.w.a, func);
     return func;
 }
 

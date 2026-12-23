@@ -83,9 +83,13 @@ pub const Named = struct {
     outer: ?*Type = null, // 套在类型里的类型（Mutex.Guard）：外面那个，直接写的名字也查它
     members: RawList(Symbol) = .{}, // 类型里的 const / var / 套的类型（用到才解析）
     generic_fns: HashMap([]const u8, *ast.FnDecl) = .{}, // 泛型的方法：调用时按实参造
-    methods: HashMap([]const u8, *hir.Function) = .{},
+    methods: HashMap([]const u8, Method) = .{},
     ops: HashMap([]const u8, RawList(*hir.Function)) = .{}, // operator+ 这些：同一个运算符按参数的类型能有几份
 };
+
+/// 类型上的一个方法。泛型类型的实例上，func 用到才造（resolve.method_of）：一个实例几十上百个方法，多半没人调，
+/// 每个都造的话函数对象和两份全名占了分析内存的一大半
+pub const Method = struct { decl: *ast.FnDecl, func: ?*hir.Function = null };
 
 pub const Shape = enum { declared, tuple, anon };
 

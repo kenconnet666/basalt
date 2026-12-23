@@ -30,12 +30,12 @@ const Options = struct {
 
 const usage =
     \\usage: basalt stacks <pid | file.dmp> [--samples=N] [--every=ms] [--depth=N]
-    \\       basalt heap <pid | file.dmp> [--top=N] [--depth=N]
+    \\       basalt heap <pid | file.dmp> [--top=N] [--depth=N]    (stacks alike for N levels count as one; 5)
     \\       basalt snapshot <pid> [file.dmp] [--full]
 ;
 
 pub fn inspect_cmd(a: mem.Allocator, what: []const u8, args: []const []const u8) u8 {
-    const o = parse(args) ?? {
+    const o = parse(what, args) ?? {
         io.eprintln(usage);
         return 1;
     };
@@ -59,7 +59,7 @@ pub fn inspect_cmd(a: mem.Allocator, what: []const u8, args: []const []const u8)
     return 0;
 }
 
-fn parse(args: []const []const u8) ?Options {
+fn parse(what: []const u8, args: []const []const u8) ?Options {
     var o = Options{};
     for x in args {
         if (number(x, "--samples=")) |n| o.samples = #max(1, n)
@@ -71,6 +71,7 @@ fn parse(args: []const []const u8) ?Options {
         else if (fmt.parse_int(u32, x, 10) catch null) |n| o.pid = n
         else o.file = x;
     }
+    if (o.depth == 0) o.depth = if (what == "heap") 5 else 200;
     return if (o.pid == 0 and o.file.len == 0) null else o;
 }
 
@@ -128,7 +129,7 @@ fn print_frames(a: mem.Allocator, frames: []const SourceFrame) void {
 }
 
 fn heap(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
-    const h = debugger.heap_sites(d, a, o.top) catch |e| {
+    const h = debugger.heap_sites(d, a) catch |e| {
         if (d.dump != null)
             return io.println("the dump doesn't have it: save it with --full (or the program isn't basalt, or has no symbols)");
         if (e != error.not_found) return e;
@@ -137,19 +138,45 @@ fn heap(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
     io.println($"{mb(h.held)} MB held in blocks of 4 KB and more; the call stacks are recorded once that passes {mb(h.from)} MB");
     if (h.missed != 0) io.println($"{mb(h.missed)} MB came from too many different places to record");
     io.println("");
+    // 往上数 depth 层一样的合在一起
+    @allow(.deinit) // 在区里
+    var groups = List(debugger.HeapSite).init(a);
+    @allow(.deinit)
+    var by_key: HashMap([]const u8, usize) = .{};
     for *s in h.sites {
-        io.println($"{mb(s.live)} MB in {s.blocks} blocks ({mb(s.total)} MB asked for in all)");
-        var from: usize = 0; // 开头几层是分配器自己
+        var from: usize = 0; // 开头几层是分配器、列表这些自己
         while (from + 1 < s.frames.len and in_allocator(named(a, &s.frames[from]))) from += 1;
-        print_frames(a, s.frames[from..#min(s.frames.len, from + o.depth)]);
+        const shown = s.frames[from..#min(s.frames.len, from + o.depth)];
+        @allow(.deinit)
+        var key: RawList(u8) = .{};
+        for *f in shown {
+            key.append_slice(a, named(a, f));
+            key.append_slice(a, place(a, f));
+        }
+        if (by_key.get(key.items)) |at| {
+            const g = &groups.items[at];
+            g.live += s.live;
+            g.blocks += s.blocks;
+            g.total += s.total;
+            continue;
+        }
+        by_key.put(a, key.items, groups.items.len);
+        groups.push(.{ .live = s.live, .blocks = s.blocks, .total = s.total, .frames = shown });
+    }
+    groups.items.sort_by(|x, y| => x.live > y.live);
+    for *g in groups.items[0..#min(groups.items.len, o.top)] {
+        io.println($"{mb(g.live)} MB in {g.blocks} blocks ({mb(g.total)} MB asked for in all)");
+        print_frames(a, g.frames);
     }
 }
 
 fn in_allocator(name: []const u8) bool {
-    return name.starts_with("std.core.mem.")
-        or name.starts_with("std.heap.")
-        or name.starts_with("bs_")
-        or name.starts_with("std.diag.runtime.");
+    const inside = [_][]const u8{
+        "std.core.mem.", "std.heap.", "std.core.collections.", "std.core.io.", "std.core.fmt.", "std.diag.runtime.",
+        "bs_"
+    };
+    for x in inside { if (name.starts_with(x)) return true; }
+    return name == "alloc_print" or name == "try_alloc_print";
 }
 
 fn mb(n: u64) f64 {

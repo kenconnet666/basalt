@@ -152,7 +152,7 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
         st(b, s, if (sig.ret.data == .void_) .{ .expr = call } else .{ .return_ = .{ .value = call } })
     );
     f.body = blk;
-    t.named().!.methods.put(b.al(), name, f);
+    t.named().!.methods.put(b.al(), name, .{ .decl = f.decl, .func = f });
     params.deinit();
 }
 
@@ -205,7 +205,7 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
             const h = fields_hash(&b, t, param_ref(&b, f, 0), nd.span, pre, &bad);
             if (bad) |i| field_bad(&b, t, "hash", i);
             set_body(&b, f, pre, h);
-            nd.methods.put(b.al(), "hash", f);
+            nd.methods.put(b.al(), "hash", .{ .decl = f.decl, .func = f });
         } else if (what == "deinit") {
             derive_deinit(&b, t);
         } else if (what == "format") {
@@ -344,7 +344,7 @@ fn derive_deinit(b: *Body, t: *Type) void {
         );
     }
     f.body = body;
-    nd.methods.put(b.al(), "deinit", f);
+    nd.methods.put(b.al(), "deinit", .{ .decl = f.decl, .func = f });
     params.deinit();
     dfs.deinit();
     owned.deinit();
@@ -372,7 +372,7 @@ fn derive_format(b: *Body, t: *Type) void {
         &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi }, .{ .name = "spec", .ty = spec } },
         tt.error_union(tt.void_t)
     );
-    nd.methods.put(b.al(), "format", f); // 先登记：字段里有自己类型的指针时也找得到
+    nd.methods.put(b.al(), "format", .{ .decl = f.decl, .func = f }); // 先登记：字段里有自己类型的指针时也找得到
     const span = nd.span;
     var c = open_chain(b, param_ref(b, f, 1), span, span) ?? return;
     const si = t.data.struct_;

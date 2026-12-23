@@ -1302,7 +1302,10 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     while (it.next()) |e| {
         const f = e.value;
         if (on_type or ast.receives(f.decl, nd.display))
-            probe_add(c, e.key, .method, if (f.ty) |ft| tname(c, ft) else "", c.at_unit(f.unit, f.decl.name_span));
+            probe_add(
+                c, e.key, .method, if (f.func) |g| (if (g.ty) |ft| tname(c, ft) else "") else "",
+                c.at_unit(nd.unit, f.decl.name_span)
+            );
     }
     var gi = nd.generic_fns.iter();
     while (gi.next()) |e| {
