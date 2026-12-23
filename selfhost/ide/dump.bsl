@@ -356,7 +356,7 @@ fn link_of(defs: []const u8, name: []const u8) ?[]const u8 {
     while (lines.next()) |line| {
         if (!line.starts_with("[")
                 or line.len < name.len + 4
-                or line[1..].index_of(name) != 0
+                or !line[1..].starts_with(name)
                 or line[1 + name.len] != ']')
             continue;
         const rest = line[name.len + 4 ..];
