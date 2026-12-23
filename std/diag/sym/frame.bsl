@@ -45,7 +45,46 @@ pub const TypeInfo = struct {
     target: u32 = 0,
     is_reference: bool = false
 };
-pub const Field = struct { name: []const u8, type_index: u32, offset: u32 };
+/// bit_size 不是 0 的是位域：从 offset 那个字节起的第 bit_offset 位开始，占 bit_size 位
+pub const Field = struct { name: []const u8, type_index: u32, offset: u32, bit_size: u8 = 0, bit_offset: u16 = 0 };
+
+/// 断点里写的函数名对不对得上符号名。exact：一字不差；tail：是它末尾的几段（"main" 对 "app.main"），
+/// 泛型实例的实参不用写（"List.push" 对 "std.core.collections.list.List(i32).push"、"why" 对 "form.why(i32)"）
+pub const NameMatch = enum { none, tail, exact };
+
+pub fn name_match(symbol: []const u8, wanted: []const u8) NameMatch {
+    if (symbol == wanted) return .exact;
+    if (wanted.len == 0 or symbol.len == 0 or symbol[0] == '[') return .none; // [thunk] …：编译器造的转接函数没有源码
+    if (is_tail(symbol, wanted)) return .tail;
+    var buf: [512]u8 = undefined; // 去掉实参以后再比；更长的名字（实参截短过的）不认
+    var n: usize = 0;
+    var depth: u32 = 0;
+    for ch in symbol {
+        if (ch == '(') depth += 1;
+        if (depth == 0) {
+            if (n == buf.len) return .none;
+            buf[n] = ch;
+            n += 1;
+        }
+        if (ch == ')' and depth != 0) depth -= 1;
+    }
+    if (n == symbol.len) return .none;
+    const plain = buf[0..n];
+    return if (plain == wanted or is_tail(plain, wanted)) .tail else .none;
+}
+
+fn is_tail(symbol: []const u8, wanted: []const u8) bool {
+    return symbol.len > wanted.len and symbol.ends_with(wanted) and symbol[symbol.len - wanted.len - 1] == '.';
+}
+
+test "函数名：全名、末尾几段、泛型实例不写实参" {
+    try #expect(name_match("app.main", "app.main") == .exact and name_match("app.main", "main") == .tail);
+    try #expect(name_match("app.domain", "main") == .none and name_match("[thunk] app.main", "main") == .none);
+    try #expect(name_match("form.why(i32)", "why") == .tail and name_match("form.why(i32)", "form.why") == .tail);
+    try #expect(name_match("std.list.List(app.Item(u8)).push", "List.push") == .tail);
+    try #expect(name_match("std.list.List(i32).push", "List(i32).push") == .tail);
+    try #expect(name_match("std.list.List(i32).push", "pop") == .none and name_match("a.f(\"x\")", "f") == .tail);
+}
 
 // 词法块按先序排列，编号从 1 开始，0 是函数本身。坐标相对函数起点，右端不含。
 // 变量按块号分组。DWARF 和 CodeView 按同一顺序开闭作用域，不需要递归遍历。

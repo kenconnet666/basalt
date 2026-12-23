@@ -33,7 +33,8 @@ def is_optional(t, _dict):
 
 def is_error_union(t, _dict):
     name = t.GetName()
-    return "!" in name and (_fields(t) == ["value", "err"] or t.GetCanonicalType().GetTypeClass() == lldb.eTypeClassBuiltin)
+    # !void 只有 err（以前是一个 u16 的基本类型，老的程序还是那样）
+    return "!" in name and (_fields(t) in (["value", "err"], ["err"]) or t.GetCanonicalType().GetTypeClass() == lldb.eTypeClassBuiltin)
 
 
 def is_union(t, _dict):
@@ -194,6 +195,8 @@ def error_union_summary(valobj, _dict):
     if code:
         return _enum_error_name(err) or _error_name(v, code)
     val = v.GetChildMemberWithName("value")
+    if not val.IsValid():  # !void：没出错
+        return "ok"
     return val.GetSummary() or val.GetValue() or ""
 
 

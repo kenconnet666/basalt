@@ -566,10 +566,15 @@ fn addr_of(d: *Symbols, isect: u16, off: u32) ?u64 {
     return d.base + rva;
 }
 
-pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
+// 对得上这个名字的函数的入口（frame.name_match），都加进 all
+pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *RawList(u64)) !void {
     if (d.pdb == null) return error.no_symbols;
-    const spot = (d.pdb.!.find_function(name) catch return error.no_symbols) ?? return null;
-    return addr_of(d, spot.isect, spot.off);
+    var spots: RawList(Spot) = .{};
+    defer spots.deinit(a);
+    d.pdb.!.functions_named(a, name, &spots) catch return error.no_symbols;
+    for spot in spots.items {
+        if (addr_of(d, spot.isect, spot.off)) |addr| all.push(a, addr);
+    }
 }
 
 // 全局变量：地址（进程里的）和类型号
@@ -912,6 +917,12 @@ pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) !TypeInfo {
 pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) ![]Field {
     if (d.pdb == null) return error.no_symbols;
     return d.pdb.!.fields(out, ti) catch return error.no_symbols;
+}
+
+// 枚举类型里值是 value 的成员叫什么；名字指着调试信息，不用拷
+pub fn os_enum_name(d: *Symbols, ti: u32, value: u64) ?[]const u8 {
+    if (d.pdb == null) return null;
+    return d.pdb.!.enum_name(ti, value) catch null;
 }
 
 // 函数体的开头：函数入口之后的第一条行记录（跳过序言）

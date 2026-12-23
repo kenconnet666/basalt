@@ -117,10 +117,11 @@ def release_source(basalt):
     """release 档：断点落在源码行上，内联进去的每层都展开，没有值了的变量说明白。"""
     out = subprocess.check_output([basalt, 'debug', '--batch', '--release', '--out-dir=' + OUT, 'tests/debug/release.bsl'], cwd=ROOT, text=True,
                                   input='b show\nc\nlocals\nbt\nframe 1\nlocals\nq\n', encoding='utf-8', errors='replace', timeout=90)
-    check('release 档的断点、内联层和优化掉的变量', out,
-          r'#\d+ release\.show [^\n]*release\.bsl:6\b[^\n]*\n#\d+ release\.twice [^\n]*release\.bsl:11 \[inlined\]\s+'
-          r'#\d+ release\.main [^\n]*release\.bsl:17\b')
-    assert '[thunk]' not in out and '<optimized out>' in out, out
+    check('release 档的断点、内联层', out,
+          r'#\d+ release\.show [^\n]*release\.bsl:6\b[^\n]*\n#\d+ release\.twice [^\n]*release\.bsl:13 \[inlined\]\s+'
+          r'#\d+ release\.main [^\n]*release\.bsl:19\b')
+    check('release 档里还在的变量读得出，没有值的写明白', out, r'n: i32 = 4.*head: u8 = <optimized out>')
+    assert '[thunk]' not in out, out
 
 
 def inline_debug(basalt, clang, tool):
@@ -221,6 +222,27 @@ def native(basalt, hello, clang, probe):
     check('独立运行时跳过停点，调试时停在运行时、显示调用者并能继续', out,
           r'#0 .*bs_stop_in_debugger.*arguments\.bsl:.*exited with code 42')
 
+    # values.bsl：37 行在 visit 里，各种类型的形参和局部变量都在
+    values = build(basalt, 'tests/debug/values.bsl')
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:37\nc\nlocals\np node.name\np node.next.name\np node.next.next\np flags.n\np nums[1]\n'
+                  'p shape.w\np shape.rect.h\np shape.tag\np maybe + 1\np node.color == 1\n'
+                  'frame 1\np grid[1]\np head.next.color\np nums.items[0]\nframe 0\nc\n')
+    check('值照语言里的样子显示：联合、枚举、可空、位域、切片、错误', out,
+          r'shape: values\.Shape = \.rect = \{ w = 2, h = 3 \}.*color: values\.Color = \.blue.*maybe: \?i32 = 9.*none: \?i32 = null'
+          r'.*flags: values\.Flags = \{ a = false, b = true, n = 5 \}.*nums: \[\]const i32 = len=2 \[4, 5\]'
+          r'.*bad: !i32 = error\.too_big.*good: !i32 = 8.*fine: !void = ok.*wrong: !void = error\.negative')
+    check('取字段和下标时穿过指针、可空和联合', out,
+          r'node\.name: \[\]const u8 = "head" len=4.*node\.next\.name: \[\]const u8 = "tail".*node\.next\.next: \?\*\S*Node = null'
+          r'.*flags\.n: u\d+ = 5.*nums\[1\]: i32 = 5.*shape\.w: f32 = 2.*shape\.rect\.h: f32 = 3.*shape\.tag: \S+ = \.rect'
+          r'.*: i64 = 10.*: bool = true')
+    check('调用者那一帧里的数组和列表', out,
+          r'grid\[1\]: \[3\]u8 = \[4, 5, 6\].*head\.next\.color: values\.Color = \.blue.*nums\.items\[0\]: i32 = 4.*exited with code 0')
+    out = session(['--batch', '--exe', values], 'b twice\nb check\ncond 2 n == 4\nc\np n\nc\nc\nc\n')
+    check('泛型函数按名字下的断点落在每个实例上；条件断点', out,
+          r'breakpoint 1 at 0x[0-9a-f]+ \(2 places\).*breakpoint 2, values\.check .*n: i32 = 4'
+          r'.*breakpoint 1, values\.twice\(i32\).*breakpoint 1, values\.twice\(f64\).*exited with code 0')
+
     # 优化后的 C 参数用寄存器传递。Apple 的叶函数也保留帧记录，供跨库回溯。
     common = [clang, '-g', '-O1', '-fno-omit-frame-pointer']
     if sys.platform == 'darwin':
@@ -247,7 +269,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False):
+def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -309,6 +331,32 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False):
             return
         request('launch', program=hello, cwd=ROOT, args=[])
         event('initialized')
+        if values:  # values.bsl 的 37 行：编辑器里点开指针、可空的指针、联合看到的是里面的字段
+            src = {'path': os.path.join(ROOT, 'tests', 'debug', 'values.bsl')}
+            assert request('setBreakpoints', source=src, breakpoints=[{'line': 37}])['breakpoints'][0]['verified']
+            request('configurationDone')
+            tid = event('stopped')['threadId']
+            top = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
+            ref = request('scopes', frameId=top['id'])['scopes'][0]['variablesReference']
+            shown = {v['name']: v for v in request('variables', variablesReference=ref)['variables']}
+            kids = lambda v: {k['name']: k for k in request('variables', variablesReference=v['variablesReference'])['variables']}
+            node = kids(shown['node'])
+            assert node['name']['value'] == '"head" len=4' and node['color']['value'] == '.green', node
+            assert kids(node['next'])['name']['value'] == '"tail" len=4'
+            assert [(k, v['value']) for k, v in kids(shown['shape']).items()] == [('w', '2'), ('h', '3')], shown['shape']
+            assert shown['maybe']['value'] == '9' and shown['maybe']['variablesReference'] == 0, shown['maybe']
+            assert shown['none']['value'] == 'null' and shown['wrong']['value'] == 'error.negative', shown
+            assert [k['value'] for k in kids(shown['nums']).values()][-2:] == ['4', '5'], kids(shown['nums'])
+            assert request('evaluate', frameId=top['id'], expression='node.next.color')['result'] == '.blue'
+            assert request('evaluate', frameId=top['id'], expression='node.color + maybe')['result'] == '10'
+            request('setBreakpoints', source=src, breakpoints=[])
+            request('continue', threadId=tid)
+            assert event('exited')['exitCode'] == 0
+            event('terminated')
+            request('disconnect')
+            assert p.wait(timeout=5) == 0
+            print('ok   自研 DAP 展开指针、可空和联合，求值穿过它们')
+            return
         if coroutine:
             src = {'path': os.path.join(ROOT, 'tests', 'debug', 'coroutine.bsl')}
             lines = (8, 10)
@@ -392,8 +440,9 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False):
         assert [v['name'] for v in both] == ['len', '[0]', '[1]'], both
         assert not request('variables', variablesReference=slice_ref, filter='indexed', start=6)['variables']
         assert request('evaluate', expression='name[1] + 1', frameId=top['id'])['result'] == '98'
-        for bad in ('name[6]', 'name[-1]', 'name.ptr[0]'):
+        for bad in ('name[6]', 'name[-1]', 'name.nope'):
             request('evaluate', ok=False, expression=bad, frameId=top['id'])
+        assert request('evaluate', expression='name.ptr[1]', frameId=top['id'])['result'] == '97'  # 指针照 C 的算法
         assert request('evaluate', expression='name.len', frameId=top['id'])['result'] == '6'
         assert request('evaluate', expression='(name.len + 0x2) * 3 - 10 / 2')['result'] == '19'
         assert request('evaluate', expression='total % 2 == 0')['result'] == 'true'
@@ -463,6 +512,7 @@ def main():
             elf_runtime(basalt, env['clang'])
         native(basalt, hello, env['clang'], probe)
         dap(basalt, hello)
+        dap(basalt, os.path.join(OUT, 'values' + ('.exe' if sys.platform == 'win32' else '')), values=True)
         dap(basalt, probe, interrupt=True)
         suite = 'CLI, DAP and shared library'
         status = 'passed' if failed == before else 'failed'

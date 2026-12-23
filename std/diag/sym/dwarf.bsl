@@ -158,6 +158,9 @@ const at_count: u64 = 0x37;
 const at_upper_bound: u64 = 0x2f;
 const at_lower_bound: u64 = 0x22;
 const at_data_member_location: u64 = 0x38;
+const at_bit_size: u64 = 0x0d;
+const at_data_bit_offset: u64 = 0x6b;
+const at_const_value: u64 = 0x1c;
 const at_stmt_list: u64 = 0x10;
 const at_low_pc: u64 = 0x11;
 const at_high_pc: u64 = 0x12;
@@ -240,6 +243,9 @@ const Die = struct {
     byte_size: u64 = 0,
     encoding: u64 = 0,
     member_off: u64 = 0,
+    bit_size: u64 = 0, // 位域：占几位、从结构体开头数第几位
+    bit_off: u64 = 0,
+    const_value: ?u64 = null, // 枚举成员的值
     count: ?u64 = null,
     upper: ?u64 = null,
     lower: u64 = 0,
@@ -448,6 +454,9 @@ pub const Dwarf = struct {
                     }
                 },
                 at_data_member_location => d.member_off = v.num,
+                at_bit_size => d.bit_size = v.num,
+                at_data_bit_offset => d.bit_off = v.num,
+                at_const_value => d.const_value = v.num,
                 else => {},
             }
         }
@@ -994,13 +1003,24 @@ pub const Dwarf = struct {
                     };
                     return .{ .name = mem.dupe(out, u8, d.name), .size = #trunc(u32, d.byte_size), .kind };
                 },
-                0x0f => { // pointer_type
+                0x0f => { // pointer_type：名字照指着的类型拼（结构体的名字到它自己为止，不会绕回来）
                     const sz: u32 = if (d.byte_size != 0) #trunc(u32, d.byte_size) else 8;
+                    const target = if (d.type_ref) |t| t as u32 else 0;
+                    const to = if (d.name.len != 0 or target == 0) "" else (try self.type_info(out, target)).name;
+                    var name: []const u8 = "*";
+                    if (d.name.len != 0) {
+                        name = mem.dupe(out, u8, d.name);
+                    } else if (to.len != 0 and to != "?") {
+                        const joined = mem.alloc(out, u8, to.len + 1);
+                        joined[0] = '*';
+                        mem.copy(joined[1..], to);
+                        name = joined;
+                    }
                     return .{
-                        .name = "*",
+                        .name,
                         .size = sz,
                         .kind = .pointer,
-                        .target = if (d.type_ref) |t| t as u32 else 0
+                        .target
                     };
                 },
                 0x13, 0x02, 0x17 => return .{
@@ -1052,10 +1072,13 @@ pub const Dwarf = struct {
                     continue;
                 }
                 if (m.tag == 0x0d and depth == 1 and m.type_ref != null) { // DW_TAG_member
+                    const bits = m.bit_size != 0;
                     list.push(.{
                         .name = mem.dupe(out, u8, m.name),
                         .type_index = m.type_ref.! as u32,
-                        .offset = #trunc(u32, m.member_off)
+                        .offset = #trunc(u32, if (bits) m.bit_off / 8 else m.member_off),
+                        .bit_size = #trunc(u8, m.bit_size),
+                        .bit_offset = if (bits) #trunc(u16, m.bit_off % 8) else 0
                     });
                 }
                 if (m.children) depth += 1;
@@ -1063,6 +1086,33 @@ pub const Dwarf = struct {
             break;
         }
         return list.to_owned_slice();
+    }
+
+    // 枚举类型里值是 value 的那个成员的名字（DW_TAG_enumerator 的 DW_AT_const_value）；没有是 null。名字指着调试信息，不用拷
+    pub fn enum_name(self: *const Dwarf, off: u32, value: u64) !?[]const u8 {
+        var at = off as usize;
+        for _ in [0..16) {
+            const u = self.unit_of(at) ?? return null;
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
+            const d = self.read_die(u, &cur);
+            if (cur.bad) return error.bad_dwarf;
+            if (d.tag == 0x16 or d.tag == 0x26 or d.tag == 0x35) {
+                at = d.type_ref ?? return null;
+                continue;
+            }
+            if (d.tag != 0x04 or !d.children) return null;
+            // 值按枚举的大小截到一样宽再比（负的成员、不同写法的常量）
+            const mask: u64 = if (d.byte_size == 0 or d.byte_size >= 8) ~(0 as u64)
+                else ((1 as u64) << #trunc(u6, d.byte_size * 8)) - 1;
+            while (cur.at < u.end) {
+                const m = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (m.tag != 0x28) return null; // 成员都是叶子，别的就是到头了
+                if (m.const_value) |v| if (v & mask == value & mask) return m.name;
+            }
+            return null;
+        }
+        return null;
     }
 
     // 函数体断点优先用编译器标出的序言终点。优化后的叶函数可能在入口就已进入正文。
@@ -1094,7 +1144,26 @@ pub const Dwarf = struct {
         return null;
     }
 
-    // 反向：函数名（全名，或最后一段）→ 入口地址（映像里的，没加载偏移）；找不到是 null
+    // 反向：函数名 → 入口地址（映像里的，没加载偏移）。怎么算对得上见 frame.name_match；有一字不差的只要它，
+    // 不然对得上的都要（泛型函数的各个实例、几个模块里同名的函数）
+    pub fn functions_named(self: *const Dwarf, a: mem.Allocator, name: []const u8, all: *RawList(u64)) !void {
+        var exact = false;
+        for *u in self.units {
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (d.tag != tag_subprogram or !d.has_low) continue;
+                const how = frame.name_match(self.name_of(u, d, 0), name);
+                if (how == .none or (how == .tail and exact)) continue;
+                if (how == .exact and !exact) all.clear();
+                exact = exact or how == .exact;
+                all.push(a, d.low_pc);
+            }
+        }
+    }
+
+    // 只要一个：一字不差的那个，不然第一个对得上的；找不到是 null
     pub fn find_function(self: *const Dwarf, name: []const u8) !?u64 {
         var best: ?u64 = null;
         for *u in self.units {

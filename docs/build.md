@@ -337,8 +337,18 @@ const picked = try db.from(User)
 `list` 看当前行及前后源码，`bt` 看调用栈，`frame 1` 切到调用者（`frame 0` 回到当前帧），`locals` 看选中帧的局部变量，`p 对象.字段` 看字段值，`watch 对象.字段` 观察写入，`threads` 和 `thread 线程号` 切换查看，`s` 单步一条指令，`i` 步入、`n` 步过、`f` 跳出当前函数。
 `q` 或输入结束会关闭调试会话并收掉未结束的程序。程序自己退出时打印退出码，命令返回该码（大于 255 时返回 1）。
 
+值照语言里的样子显示（`std/diag/debugger/values.bsl`；做法自己定的，和 lldb 的格式化脚本 `runtime/basalt_lldb.py` 显示的一样）：
+枚举是成员的名字（`.blue`），可空是里面的值或者 `null`，错误联合是值、`ok`（`!void`）或者 `error.too_big`，带标签的联合是 `.rect = { w = 2, h = 3 }`，
+位域按位读，`[]u8` 是字符串，元素是数的切片列出头 8 个（`len=2 [4, 5]`）。取字段和下标时自动穿过指针、可空、错误联合和联合：
+`p node.next.name`、`p maybe.x`、`p shape.w`（写 `shape.rect.w` 也行）、`p list.items[0]`；这一层自己的字段照样取得到（`maybe.has`、`s.len`、`shape.tag`），
+`p.*` 是往里走一层。指针可以带下标（`argv[1]`，照 C 的算法，不查界）。编辑器里点开指针、可空的指针、联合看到的直接是里面那个结构体的字段。
+
+`b 函数名` 认全名、末尾的几段（`b main`、`b Form.render`），泛型函数不用写实参：一个断点落在它的每个实例上（`breakpoint 1 at 0x… (2 places)`），
+几个模块里同名的函数也都落；有一字不差的名字时只落那一个。
+
 命令行 `p`、断点条件和编辑器监视支持字段路径、整数、括号、`+ - * / %` 和一次比较，例如 `p (name.len + 2) * 3`、`cond 1 b % 2 == 0`。
-定长数组支持非负十进制下标，可与字段及整数运算组合，例如 `p packet.samples[1]`、`cond 1 packet.samples[0] + packet.serial == 2`。下标越界、负数、动态表达式和缺失类型信息会报错。数组预览最多 8 个元素，编辑器按 `indexedVariables` 请求分页，单次最多 4096 个元素。
+算式里枚举、布尔、指针当整数用（`cond 1 color == 2`、`cond 1 next != null`），可空的数直接用（`cond 1 maybe == 9`）。
+数组、切片支持非负十进制下标，可与字段及整数运算组合，例如 `p packet.samples[1]`、`cond 1 packet.samples[0] + packet.serial == 2`。下标越界、负数、动态表达式和缺失类型信息会报错。数组预览最多 8 个元素，编辑器按 `indexedVariables` 请求分页，单次最多 4096 个元素。
 算术按有溢出检查的 i64 计算，不调用目标函数，不执行赋值。设置条件时检查语法，命中时读不到变量或计算失败会停下供检查。
 
 macOS ARM64 需要 Xcode 的 `debugserver` 和配套的 `.dSYM`，进程控制通过本地套接字完成。可用 `LLDB_DEBUGSERVER_PATH` 指定系统服务的绝对路径，否则通过 `xcrun` 和 `xcode-select` 查找。寄存器命令用 `reg pc`、`reg sp`、`reg fp` 或 `reg cpsr`，需要 LLDB 时加 `--lldb`。

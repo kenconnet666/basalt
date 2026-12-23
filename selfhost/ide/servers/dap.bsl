@@ -421,8 +421,11 @@ const Session = struct {
     fn reference(self: *Session, v: debugger.LocalValue) u32 {
         if (!v.expandable) return 0;
         for saved, i in self.values.items, [0..) {
-            if (saved.symbols == v.ref.symbols and saved.address == v.address and saved.type_index == v.ref.type_index)
-                return self.value_base + #trunc(u32, i);
+            const same = saved.symbols == v.ref.symbols
+                and saved.address == v.address
+                and saved.type_index == v.ref.type_index
+                and saved.pointee == v.ref.pointee; // 寄存器里的两个同类型的指针地址都是 0
+            if (same) return self.value_base + #trunc(u32, i);
         }
         const id = self.value_base + #trunc(u32, self.values.items.len);
         self.values.push(self.a, v.ref);

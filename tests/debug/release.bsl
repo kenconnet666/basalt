@@ -4,6 +4,8 @@ import std.io;
 @inline(.never)
 fn show(text: []const u8, n: i32) i32 {
     io.println(text); // 断点 show 停在这一行（里面内联了 io 的几层）
+    const head = #black_box(text[0]); // 停在上一行时还没算出来：调试器写 <optimized out>
+    if (head == 0) return 0;
     return n + 1;
 }
 

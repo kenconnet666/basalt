@@ -440,9 +440,14 @@ fn member(e: *Emitter, scope: *Md, name: []const u8, bits: u64, align: u64, off:
 
 fn struct_md(e: *Emitter, name: []const u8, unit: u32, line: u32, t: *Type, els: []?*Md) *Md {
     const f = file(e, unit);
+    // 切片、可空、错误联合的名字只写到里面那个类型的短名字（[]Problem）：两个模块各有一个 Problem 时名字一样、内容不同。
+    // CodeView 的前向声明靠名字找完整的定义，同名的认不出是哪个（调试器里读成 0 字节）：给一个不会撞的唯一名字
+    var id: []const u8 = "";
+    if (name.len != 0 and (name[0] == '[' or name[0] == '?' or name[0] == '!'))
+        id = types.type_key(e.names.allocator(), t);
     return e.api.di_builder_create_struct_type(
         e.dbg.!.di, f, name.ptr, name.len, f, line, e.size_of(t) * 8, e.align_of(t) * 8, 0, null, els.ptr,
-        els.len as u32, 0, null, "", 0
+        els.len as u32, 0, null, id.ptr, id.len
     );
 }
 
@@ -491,8 +496,9 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
             els.deinit();
         },
         .error_union => |u| {
-            if (u.payload.data == .void_) {
-                md = basic(e, name, 16, dw_ate_unsigned);
+            if (u.payload.data == .void_) { // 只有 err：调试器按名字开头的 ! 认，显示 ok 或者错误的名字
+                var els = [_]?*Md{member(e, f0, "err", 16, 16, 0, di_type(e, e.w.types.any_error()))};
+                md = struct_md(e, name, 0, 0, t, &els);
             } else {
                 var els = [_]?*Md{
                     member(

@@ -1,0 +1,56 @@
+// 调试信息测试用（tests/debug/debug.py 的 native）：自己的调试器怎么读各种值——指针、可空、错误、枚举、位域、切片、
+// 带标签的联合，以及泛型函数按名字下断点。按这里的行号下断点，改动要同步改那边
+import std.io;
+import std.core.mem;
+import std.core.collections.{List};
+
+const Color = enum { red, green, blue };
+const Flags = packed struct(u8) { a: bool = false, b: bool = false, n: u6 = 0 };
+const Shape = union(enum) { circle: f32, rect: struct { w: f32, h: f32 }, none };
+const Node = struct { name: []const u8, next: ?*Node = null, color: Color = .green, weight: f64 = 1.5 };
+
+var counter: u32 = 3;
+
+fn check(n: i32) !i32 {
+    if (n > 10) return error.too_big;
+    return n * 2;
+}
+
+fn done(n: i32) !void {
+    if (n < 0) return error.negative;
+}
+
+fn twice(x: $T) T {
+    return x + x;
+}
+
+fn visit(node: *Node, shape: Shape, color: Color, maybe: ?i32, none: ?i32, flags: Flags, nums: []const i32) usize {
+    const bad = check(20);
+    const good = check(4);
+    const fine = done(1);
+    const wrong = done(-1);
+    var seen: usize = node.name.len;
+    if (node.next) |nx| seen += nx.name.len;
+    if (shape == .rect) seen += 1;
+    if (flags.b) seen += flags.n as usize;
+    counter += 1;
+    seen += (color as u32) as usize + (maybe ?? 0) as usize + (none ?? 0) as usize + nums.len; // 第 37 行：断点
+    _ = bad catch 0;
+    _ = good catch 0;
+    fine catch {};
+    wrong catch {};
+    return seen;
+}
+
+pub fn main() void {
+    const a = mem.c_allocator();
+    var tail = Node{ .name = "tail", .color = .blue };
+    var head = Node{ .name = "head", .next = &tail };
+    var nums = List(i32).init(a);
+    defer nums.deinit();
+    nums.push(4);
+    nums.push(5);
+    const grid = [2][3]u8{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
+    const n = visit(&head, .{ .rect = .{ .w = 2, .h = 3 } }, .blue, 9, null, .{ .b = true, .n = 5 }, nums.items);
+    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]}");
+}

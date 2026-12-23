@@ -525,21 +525,35 @@ pub const Pdb = struct {
     pub const TypeInfo = frame.TypeInfo;
     pub const TypeKind = frame.TypeKind;
 
-    fn aggregate_name(s: []const u8, at: usize, forward: bool) !?TypeName {
+    // 结构体、联合、枚举的记录：种类、是不是前向声明、名字、链接器去重用的唯一名字（没有是 ""）
+    const Aggregate = struct { kind: u16, forward: bool, plain: []const u8, unique: []const u8 };
+
+    fn aggregate(s: []const u8, at: usize) !?Aggregate {
         const kind = try read_int(u16, s, at + 2);
-        if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) return null;
+        if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506 and kind != 0x1507) return null;
         const size = (try read_int(u16, s, at)) as usize;
         const data = s[at + 4 .. at + 2 + size];
         const flags = try read_int(u16, data, 2);
-        if (((flags & 0x80) != 0) != forward) return null;
-        const start: usize = if (kind == 0x1506) 8 else 16;
-        const n = try numeric(data, start);
-        const offset = start + n[1] as usize;
+        var offset: usize = 12; // LF_ENUM：名字前面没有大小
+        if (kind != 0x1507) {
+            const start: usize = if (kind == 0x1506) 8 else 16;
+            offset = start + (try numeric(data, start))[1] as usize;
+        }
         const plain = mem.cstr_at(data, offset);
-        const unique = (flags & 0x200) != 0;
-        const name = if (unique) mem.cstr_at(data, offset + plain.len + 1) else plain;
+        return .{
+            .kind, .forward = (flags & 0x80) != 0, .plain,
+            .unique = if ((flags & 0x200) != 0) mem.cstr_at(data, offset + plain.len + 1) else ""
+        };
+    }
+
+    // 前向声明和完整定义靠它对上：有唯一名字的按唯一名字
+    fn aggregate_name(s: []const u8, at: usize, forward: bool) !?TypeName {
+        const x = (try aggregate(s, at)) ?? return null;
+        if (x.forward != forward) return null;
+        const unique = x.unique.len != 0;
+        const name = if (unique) x.unique else x.plain;
         if (name.len == 0) return null;
-        return .{ .kind, .unique, .name };
+        return .{ .kind = x.kind, .unique, .name };
     }
 
     // TPI 和 IPI 共用记录头。索引只保存记录起点，内容留在缓存的流中。
@@ -614,11 +628,11 @@ pub const Pdb = struct {
         if (v < 0x8000) return .{ v as u64, 2 };
         if ((v == 0x8000 and b.len - at < 3) or ((v == 0x8009 or v == 0x800a) and b.len - at < 10))
             return error.bad_pdb;
-        return switch (v) {
-            0x8000 => .{ b[at + 2] as u64, 3 },
-            0x8001 => .{ (try read_int(u16, b, at + 2)) as u64, 4 },
+        return switch (v) { // LF_CHAR、LF_SHORT、LF_LONG 带符号：扩展到 64 位（枚举成员是负数的）
+            0x8000 => .{ #bit_cast(u64, #bit_cast(i8, b[at + 2]) as i64), 3 },
+            0x8001 => .{ #bit_cast(u64, #bit_cast(i16, try read_int(u16, b, at + 2)) as i64), 4 },
             0x8002 => .{ (try read_int(u16, b, at + 2)) as u64, 4 },
-            0x8003 => .{ (try read_int(u32, b, at + 2)) as u64, 6 },
+            0x8003 => .{ #bit_cast(u64, #bit_cast(i32, try read_int(u32, b, at + 2)) as i64), 6 },
             0x8004 => .{ (try read_int(u32, b, at + 2)) as u64, 6 },
             0x8009 => .{ mem.read(u64, b[at + 2 ..].ptr, .little), 10 },
             0x800a => .{ mem.read(u64, b[at + 2 ..].ptr, .little), 10 },
@@ -717,7 +731,16 @@ pub const Pdb = struct {
                     const typ = try read_int(u32, s, p + 4);
                     const nv = try numeric(s, p + 8);
                     const nm = mem.cstr_at(s[0..end], p + 8 + nv[1] as usize);
-                    list.push(.{ .name = mem.dupe(out, u8, nm), .type_index = typ, .offset = #trunc(u32, nv[0]) });
+                    var field = Field{ .name = mem.dupe(out, u8, nm), .type_index = typ, .offset = #trunc(u32, nv[0]) };
+                    if (typ >= self.tpi_begin and typ - self.tpi_begin < idx.len) {
+                        const bf = idx[(typ - self.tpi_begin) as usize] as usize;
+                        if ((try read_int(u16, s, bf + 2)) == 0x1205) { // LF_BITFIELD：底下的类型 u32、位数 u8、起始位 u8
+                            field.type_index = try read_int(u32, s, bf + 4);
+                            field.bit_size = s[bf + 8];
+                            field.bit_offset = s[bf + 9];
+                        }
+                    }
+                    list.push(field);
                     p += 8 + nv[1] as usize + nm.len + 1;
                 } else if (lk == 0x1404) { // LF_INDEX：字段表接在另一条记录里
                     next = try read_int(u32, s, p + 4);
@@ -737,7 +760,77 @@ pub const Pdb = struct {
         return list.to_owned_slice();
     }
 
-    // 反向：函数名 → 地址（调试器下断点用）。name 要么和符号名一样，要么是符号名最后一段（"main" 对 "app.main"）；找不到是 null
+    // 枚举类型里值是 value 的那个成员的名字（LF_FIELDLIST 里的 LF_ENUMERATE：属性 u16、值（数值）、名字）；没有是 null。
+    // 名字指着缓存的类型流，不用拷
+    pub fn enum_name(self: *Pdb, ti: u32, value: u64) !?[]const u8 {
+        try self.load_tpi();
+        const s = self.tpi.!;
+        const idx = self.tpi_index.!;
+        if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return null;
+        var at = idx[(ti - self.tpi_begin) as usize] as usize;
+        if ((try read_int(u16, s, at + 2)) != 0x1507) return null;
+        var fl = try read_int(u32, s, at + 4 + 8);
+        var rounds: u32 = 0;
+        while (fl >= self.tpi_begin and fl - self.tpi_begin < idx.len and rounds < 64) : (rounds += 1) {
+            at = idx[(fl - self.tpi_begin) as usize] as usize;
+            if ((try read_int(u16, s, at + 2)) != 0x1203) break;
+            const end = at + 2 + ((try read_int(u16, s, at)) as usize);
+            var p = at + 4;
+            var next: u32 = 0;
+            while (p + 2 <= end) {
+                const lk = try read_int(u16, s, p);
+                if (lk == 0x1502) {
+                    const nv = try numeric(s[0..end], p + 4);
+                    const nm = mem.cstr_at(s[0..end], p + 4 + nv[1] as usize);
+                    if (nv[0] == value) return nm;
+                    p += 4 + nv[1] as usize + nm.len + 1;
+                } else if (lk == 0x1404) {
+                    next = try read_int(u32, s, p + 4);
+                    p += 8;
+                } else break;
+                while (p < end and s[p] >= 0xf0) {
+                    const padding = (s[p] & 0xf) as usize;
+                    if (padding == 0 or padding > end - p) return error.bad_pdb;
+                    p += padding;
+                }
+            }
+            if (next == 0) break;
+            fl = next;
+        }
+        return null;
+    }
+
+    // 反向：函数名 → 地址（调试器下断点用）。怎么算对得上见 frame.name_match；有一字不差的只要它，
+    // 不然对得上的都要（泛型函数的各个实例、几个模块里同名的函数）
+    pub fn functions_named(self: *const Pdb, a: mem.Allocator, name: []const u8, all: *RawList(Spot)) !void {
+        var exact = false;
+        for m in self.modules {
+            if (m.stream == 0xffff) continue;
+            const ms = try self.cached_stream(m.stream);
+            if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
+            var at: usize = 4;
+            const sym_end = m.sym_bytes as usize;
+            while (at + 4 <= sym_end) {
+                const len = (try read_int(u16, ms, at)) as usize;
+                const kind = try read_int(u16, ms, at + 2);
+                if (len < 2 or at + 2 + len > sym_end) break;
+                if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+                    const how = frame.name_match(mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35), name);
+                    if (how == .exact or (how == .tail and !exact)) {
+                        if (how == .exact and !exact) all.clear();
+                        exact = exact or how == .exact;
+                        all.push(a, .{
+                            .isect = try read_int(u16, ms, at + 4 + 32),
+                            .off = try read_int(u32, ms, at + 4 + 28)
+                        });
+                    }
+                }
+                at += 2 + len;
+            }
+        }
+    }
+
+    // 只要一个：一字不差的那个，不然第一个对得上的；找不到是 null
     pub fn find_function(self: *const Pdb, name: []const u8) !?Spot {
         var best: ?Spot = null;
         var exact = false;

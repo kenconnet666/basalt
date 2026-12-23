@@ -179,8 +179,9 @@ pub const Cli = struct {
             id = self.d.break_line(arg[0..ci], line);
         } else id = self.d.break_function_body(arg);
         if (id) |n| {
-            self.put(fmt.alloc_print(t, $"breakpoint {n} at 0x"));
-            self.putf(fmt.alloc_print(t, $"{self.d.break_addr(n).!:x}"));
+            const places = self.d.break_places(n);
+            const more = if (places > 1) fmt.alloc_print(t, $" ({places} places)") else "";
+            self.putf(fmt.alloc_print(t, $"breakpoint {n} at 0x{self.d.break_addr(n).!:x}{more}"));
         } else |_| {
             self.putf("error: not found (is the program built with debug info?)");
         }
