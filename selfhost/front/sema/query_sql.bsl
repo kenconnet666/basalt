@@ -290,6 +290,7 @@ const Plan = struct {
                     cx.span, $"a subquery over another source isn't supported in a grouped query on a SQL source yet"
                 );
             if (cx.failed) return null;
+            for name, i in g.vars, [0..) { if (self.nullable.items[i]) mark_opt(g.key, name); } // 键里左连接那张表的列：没连上是 null
             const key = self.lambda(g.vars, g.key);
             recv = if (srcs.len == 0) cx.call(cx.field(recv, "grouped_by"), mem.dupe(al, *ast.Node, &.{key}))
                 else cx.call(cx.field(recv, "group_join"), mem.dupe(al, *ast.Node, &.{ cx.anon(joined), key }));
