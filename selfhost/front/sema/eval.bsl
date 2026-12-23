@@ -61,6 +61,15 @@ pub const Val = union(enum) {
 // before 和 room 分别记录底层分配在当前位置之前和之后的格子数；len 只限制切片视图。
 pub const Ref = struct { at: ?[*]Val = null, len: u64 = 0, room: u64 = no_room, before: u64 = 0 };
 
+
+// 这个表达式算出来的复合值是新造的，没有别人指着：字面量、包一层的（里面的项已经是自己的）、调用返回的（return 时定过归属）
+fn fresh(e: *hir.Expr) bool {
+    return switch (e.data) {
+        .struct_init, .array_init, .call, .union_init, .err_wrap_ok, .opt_wrap => true,
+        else => false,
+    };
+}
+
 // 求值时要检查器帮忙的
 pub const Hooks = struct {
     ensure_body: Fn(*hir.Function) bool, // 调到的函数还没查函数体的先查；返回有没有能跑的体
@@ -442,9 +451,16 @@ const Interp = struct {
     // 复合值整个拷一份（存进格子、放进别的复合值时）
     fn copy(self: *Interp, v: Val) Val {
         if (v != .agg) return v;
-        const xs = self.cells(v.agg.len);
+        const xs = mem.alloc(self.a, Val, #max(v.agg.len, 1))[0..v.agg.len]; // 马上就填，不先铺 undef（cells 会）
         for x, i in v.agg, [0..) { xs[i] = self.copy(x); }
         return .{ .agg = xs };
+    }
+
+    // 算出来要存进格子、放进别的复合值、当参数和返回值的：别人还指着的（读变量、字段、元素得来的）拷一份，新造的直接用。
+    // 2026-12-23：原来一律拷，return .{ … }、const x = f() 这样的值层层各拷一遍，采样里 copy 占解释执行的一成多
+    fn owned(self: *Interp, e: *hir.Expr) Val {
+        const v = self.eval(e);
+        return if (v != .agg or fresh(e)) v else self.copy(v);
     }
 
     // 没初始化的值：复合值也要有样子（之后按字段、元素写）
@@ -497,7 +513,7 @@ const Interp = struct {
                 if (self.frame().locals.get(l)) |c| return c;
                 if (self.frames.items.len == 1 or self.frame().func == null) {
                     if (self.hooks.const_local(l)) |init| { // 外层函数里初值是常量的 const
-                        const v = self.copy(self.eval(init));
+                        const v = self.owned(init);
                         return if (self.stop()) null else self.cell(v);
                     }
                 }
@@ -515,7 +531,7 @@ const Interp = struct {
                     self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' isn't known at compile time"));
                     return null;
                 }
-                const v = self.copy(self.eval(init));
+                const v = self.owned(init);
                 if (self.stop()) return null;
                 const c = self.cell(v);
                 self.globals.put(self.a, g, c);
@@ -720,7 +736,7 @@ const Interp = struct {
                 }
                 const out = self.cells(xs.len);
                 for x, i in xs, [0..) {
-                    out[i] = self.copy(self.eval(x));
+                    out[i] = self.owned(x);
                     if (self.stop()) return .undef;
                 }
                 return .{ .agg = out };
@@ -738,7 +754,7 @@ const Interp = struct {
             .union_init => |u| {
                 const tag = e.ty.data.union_.tag.!;
                 const t = self.int(fit(tag.data.enum_.members.items[u.variant].value as i512, tag));
-                const payload = if (u.payload) |p| self.copy(self.eval(p)) else Val.void_;
+                const payload = if (u.payload) |p| self.owned(p) else Val.void_;
                 if (self.stop()) return .undef;
                 return self.agg2(t, payload);
             },
@@ -752,10 +768,10 @@ const Interp = struct {
                 return if (x.value) |v| self.eval(v) else .void_;
             },
             .opt_wrap => |x| {
-                const v = self.eval(x);
+                const v = self.owned(x);
                 if (self.stop()) return .undef;
                 if (pointer_like(e.ty.data.optional)) return v;
-                return self.agg2(.{ .bool_ = true }, self.copy(v));
+                return self.agg2(.{ .bool_ = true }, v);
             },
             .opt_none => {
                 if (pointer_like(e.ty.data.optional)) return .{ .ptr = .{} };
@@ -771,7 +787,7 @@ const Interp = struct {
             },
             .error_const => |name| return .{ .err = name },
             .err_wrap_ok => |x| {
-                const v = if (x) |val| self.copy(self.eval(val)) else Val.void_;
+                const v = if (x) |val| self.owned(val) else Val.void_;
                 if (self.stop()) return .undef;
                 return self.agg2(.{ .err = null }, v);
             },
@@ -840,7 +856,7 @@ const Interp = struct {
                 const vals = self.cells(1 + c.args.len);
                 vals[0] = iv.agg[0];
                 for a, i in c.args, [0..) {
-                    vals[1 + i] = self.copy(self.eval(a));
+                    vals[1 + i] = self.owned(a);
                     if (self.stop()) return .undef;
                 }
                 return self.call_vals(iv.agg[slot].func, vals, e.span);
@@ -1773,7 +1789,7 @@ const Interp = struct {
         }
         const args = self.cells(call_args.len);
         for a, i in call_args, [0..) {
-            args[i] = self.copy(self.eval(a));
+            args[i] = self.owned(a);
             if (self.stop()) return .undef;
         }
         return self.call_vals(func, args, s);
@@ -1898,16 +1914,16 @@ const Interp = struct {
                 return self.take_flow();
             },
             .var_ => |v| {
-                const init = if (v.init) |e| self.copy(self.eval(e)) else self.undef_of(v.local.ty);
+                const init = if (v.init) |e| self.owned(e) else self.undef_of(v.local.ty);
                 if (self.stop()) return self.take_flow();
                 self.frame().locals.put(self.a, v.local, self.cell(init));
                 return .normal;
             },
             .assign => |a| {
-                const r = self.eval(a.rhs);
+                const r = self.owned(a.rhs);
                 if (self.stop()) return self.take_flow();
                 const p = self.place(a.lhs) ?? return self.take_flow();
-                p.* = self.copy(r);
+                p.* = r;
                 return .normal;
             },
             .compound_assign => |a| {
@@ -1937,7 +1953,7 @@ const Interp = struct {
                 return .cont;
             },
             .return_ => |r| {
-                const v = if (r.value) |e| self.copy(self.eval(e)) else Val.void_;
+                const v = if (r.value) |e| self.owned(e) else Val.void_;
                 if (self.stop()) return self.take_flow(); // 值里面又 return 了（x ?? return 0）
                 self.frame().ret = v;
                 self.frame().failing = switch (r.errors) {
