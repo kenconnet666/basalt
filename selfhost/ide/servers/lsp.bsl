@@ -122,6 +122,10 @@ pub const Server = struct {
     idle: Set([]const u8) = .{}, // 因为闲着放掉的、还开着的文件（键从 self.a 分配；拿着 table_lock）
     // 打开文件时同时查几份（initializationOptions.parallelAnalyses）：1 是在读的循环里当场查（默认）
     parallel_max: u32 = 1,
+    // 真的服务（main）设上：打开的在别的线程查，并且先只查这一个文件装上（着色、悬停马上能答），整个包的那份查完再换掉它。
+    // 只查一个文件比整个包快几倍（12-23 量的，basalt-query 240 个测试：8.8 秒 → 1.4～3.8 秒），这一个文件的索引一行不差
+    glance_max: u32 = 0, // 同时先查几个；0 是不先查
+    glancing: u32 = 0, // 正在先查的（原子）
     opening: RawList([]u8) = .{}, // 在别的线程查着的打开的文档（URI；queue_lock 管）
     running: RawList(Running) = .{}, // 正在查的分析和它的取消标记（queue_lock 管）：同一个文档又改了、关了就置上
     analyzing: u32 = 0, // 正在查的打开（原子）
@@ -311,6 +315,7 @@ pub const Server = struct {
                 return;
             }
             self.revive(srv, a, p.text_document.uri, path);
+            if (self.glance_max > 0) self.wait_fresh(srv, a, p.text_document.uri, path, false);
             const e = self.current(path); // 在现成的分析上只重查光标所在的函数；没有、过时了的整个查一遍
             if (e) |x| x.an.lock.write_raw();
             var g = self.session_lock.lock(self.fs);
@@ -365,8 +370,11 @@ pub const Server = struct {
         }
         const id = req.params_or_fail(UriOnly) ?? return;
         const path = lsp.uri_to_path(a, id.text_document.uri);
-        self.wait_fresh(srv, a, id.text_document.uri, path);
         self.revive(srv, a, id.text_document.uri, path);
+        const whole = m == "textDocument/references"
+            or m == "textDocument/rename"
+            or m == "textDocument/prepareCallHierarchy"; // 要看整个包
+        self.wait_fresh(srv, a, id.text_document.uri, path, whole);
         const e = self.reading(self.acquire(path) ?? self.acquire_including(a, path));
         if (e == null) {
             req.reply(json.Raw{ .text = "null" }) catch {};
@@ -668,7 +676,7 @@ pub const Server = struct {
 
     // 打开的文档没有能共用的分析：parallel_max 是 1 当场查；否则交给一个线程（读的循环接着收消息）
     fn open_fresh(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
-        if (self.parallel_max <= 1 or #atomic_load(&self.stopping, .acquire)) {
+        if ((self.parallel_max <= 1 and self.glance_max == 0) or #atomic_load(&self.stopping, .acquire)) {
             self.reanalyze(srv, a, uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
             return;
         }
@@ -695,6 +703,8 @@ pub const Server = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const a = arena.allocator();
+        var first = self.start_glance(srv, uri);
+        defer self.end_glance(&first);
         var seen = #atomic_load(&self.analyzing, .acquire);
         while (true) {
             if (#atomic_load(&self.stopping, .acquire) or !srv.docs.contains(uri)) return; // 要停了、查之前关掉了
@@ -708,6 +718,56 @@ pub const Server = struct {
         defer _ = #atomic_rmw(&self.analyzing, .sub, 1, .acq_rel);
         self.reanalyze(srv, a, uri, true) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
         if (!srv.docs.contains(uri)) self.replace(lsp.uri_to_path(a, uri), null); // 查的时候关掉了：不留在表里
+    }
+
+    // 先只查一个文件的那份：整个包的查完了（end_glance）就不用它了
+    const Glance = struct { worker: thread.Thread(void), stop: *bool };
+
+    // uri 的文字已经交给会话了。起不了线程、不先查的给 null
+    fn start_glance(self: *Server, srv: *lsp.Server, uri: []const u8) ?Glance {
+        if (self.glance_max == 0) return null;
+        const stop = mem.create(self.a, bool);
+        stop.* = false;
+        const worker = thread.spawn(self.a, .{ .name = "lsp-glance" }, Server.glance, .{
+            self, srv, uri, stop as *const bool
+        }) catch {
+            mem.destroy(self.a, stop);
+            return null;
+        };
+        return .{ .worker, .stop };
+    }
+
+    fn end_glance(self: *Server, g: *?Glance) void {
+        if (g.*) |*x| {
+            #atomic_store(x.stop, true, .release);
+            x.worker.join();
+            mem.destroy(self.a, x.stop);
+        }
+        g.* = null;
+    }
+
+    fn glance(self: *Server, srv: *lsp.Server, uri: []const u8, stop: *const bool) void {
+        while (true) {
+            if (#atomic_load(stop, .acquire) or #atomic_load(&self.stopping, .acquire)) return;
+            const n = #atomic_load(&self.glancing, .acquire);
+            if (n < self.glance_max and #atomic_cmpxchg(&self.glancing, n, n + 1, .acq_rel, .acquire) == null) break;
+            thread.sleep(time.Duration.from_ms(5));
+        }
+        defer _ = #atomic_rmw(&self.glancing, .sub, 1, .acq_rel);
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const path = lsp.uri_to_path(a, uri);
+        const doc = srv.docs.get(a, uri) ?? return;
+        var g = self.session_lock.lock(self.fs);
+        var job = self.session.begin(path);
+        g.deinit();
+        defer job.deinit();
+        job.entry_only = true;
+        job.cancel = stop;
+        const an = job.run();
+        if (an.cancelled or !an.loaded or !srv.docs.contains(uri)) an.release()
+        else self.install(path, an, doc.version);
     }
 
     // 记下一份正在查的分析，给它一个取消标记
@@ -849,6 +909,10 @@ pub const Server = struct {
         const key = self.idle.take(path);
         g.deinit();
         if (key) |k| mem.free(self.a, k) else return;
+        if (self.glance_max > 0) { // 问的人接着 wait_fresh
+            if (!self.reuse_on_open(srv, a, uri)) self.open_fresh(srv, a, uri);
+            return;
+        }
         self.reanalyze(srv, a, uri, false) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
     }
 
@@ -886,10 +950,12 @@ pub const Server = struct {
         e.an.generation = gen;
         e.version = version;
         g.deinit();
-        e.an.lock.read_raw();
-        const diags = analysis.diagnostics(e.an, a, srv.docs.encoding) catch null;
-        e.an.lock.unlock_read();
-        if (diags) |d| self.diags.analyzed(srv, a, d) catch {};
+        if (!e.an.entry_only) { // 只查了一个文件的诊断不全：等整个查完再发
+            e.an.lock.read_raw();
+            const diags = analysis.diagnostics(e.an, a, srv.docs.encoding) catch null;
+            e.an.lock.unlock_read();
+            if (diags) |d| self.diags.analyzed(srv, a, d) catch {};
+        }
         self.enqueue(&self.unverified, uri, false);
         _ = #atomic_rmw(&self.in_place, .add, 1, .relaxed);
         return true;
@@ -912,6 +978,8 @@ pub const Server = struct {
             self.install(path, an, doc.version);
             return self.diags.analyzed(srv, a, diags);
         };
+        var first: ?Glance = if (whole) null else self.start_glance(srv, uri); // 要从头查（加了 import、改了声明）：先出这一个文件的
+        defer self.end_glance(&first);
         g = self.session_lock.lock(self.fs);
         var job = self.session.begin(path); // 查的时候不占着会话：别的文档的分析、补全照样做
         g.deinit();
@@ -962,13 +1030,18 @@ pub const Server = struct {
     fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) void {
         var g = self.table_lock.lock(self.fs);
         if (self.analyses.get(path)) |old| {
-            if (old.version > version) { // 别的线程查的新一版先装上了（打开时在别的线程查、中途改了）：这份作废
+            // 别的线程查的新一版先装上了（打开时在别的线程查、中途改了）、整个包的已经查完了：这份作废
+            if (old.version > version
+                    or (an.entry_only
+                        and !old.an.entry_only
+                        and old.version == version
+                        and old.an.generation == an.generation)) {
                 g.deinit();
                 an.release();
                 return;
             }
         }
-        if (self.keep_max > 0) { // 留着：文件关了同一代里还能用
+        if (self.keep_max > 0 and !an.entry_only) { // 留着：文件关了同一代里还能用
             var have = false;
             for k in self.kept.items { have = have or k == an; }
             if (!have) {
@@ -1044,19 +1117,23 @@ pub const Server = struct {
     // 请求先等文档的分析赶上它现在的文字：刚打开、刚改过、后台还在排队或者在查的，等到这一版的分析装上（至多 10 秒；
     // 没有排着的、在做的就不等了：查失败的、没打开的文档）。不等的话刚打开的文档回的是空的，编辑器拿空着色、
     // 文件不改就不再要——用户的 CLion 一启动开着 8 个文件，整个文件都没有语义着色（2026-12-14，请求记录里看到的）
-    fn wait_fresh(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8) void {
+    // whole：要整个包的那份（找引用、改名），只查了一个文件的不算
+    fn wait_fresh(
+        self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8, whole: bool
+    ) void {
         const doc = (srv.docs.get(a, uri)) ?? return;
         const start = time.Instant.now();
-        while (start.elapsed().ms() < (if (self.is_opening(uri)) 600_000 else 10_000)) { // 打开时在别的线程查的：查完为止（整个 std 要几十秒）
+        while (start.elapsed().ms() < (if (whole or self.is_opening(uri)) 600_000 else 10_000)) { // 打开时在别的线程查的：查完为止（整个 std 要几十秒）
             var table_guard = self.table_lock.lock(self.fs);
             if (self.analyses.get(path)) |e| {
-                if (e.version >= doc.version) { table_guard.deinit(); return; };
+                if (e.version >= doc.version and !(whole and e.an.entry_only)) { table_guard.deinit(); return; };
             }
             table_guard.deinit();
             var queue_guard = self.queue_lock.lock(self.fs);
             var queued = #atomic_load(&self.busy, .acquire) != 0;
             for u in self.dirty.items { queued = queued or u == uri; }
             for u in self.opening.items { queued = queued or u == uri; }
+            if (whole) for u in self.unverified.items { queued = queued or u == uri; }
             if (!queued) { queue_guard.deinit(); return; };
             queue_guard.deinit();
             thread.sleep(time.Duration.from_ms(5));
@@ -1652,6 +1729,58 @@ test "selfhost 的语言服务器：磁盘上变了，同一个包里开着的�
     const path = lsp.uri_to_path(al, first);
     server.revive(&srv, al, first, path);
     try #expect(server.analyses.len() == 1 and server.idle.len() == 2 and server.analyses.get(path).!.an.loaded);
+}
+
+test "selfhost 的语言服务器：打开时先只查这一个文件，找引用等整个包的；查完以后几个文件共用整个包的那份" {
+    const a = testing.allocator();
+    var server = Server.init(io.blocking(), a);
+    defer server.deinit();
+    server.remarks = false;
+    server.glance_max = 2;
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-lsp-test9");
+    defer tmp.deinit();
+    const one = "pub fn shared() i32 {\n    return 1;\n}\n";
+    const two = "import .one;\n\npub fn b() i32 {\n    return one.shared();\n}\n";
+    try io.write_file(io.blocking(), fmt.alloc_print(al, $"{tmp.path}/package.jsonc"), "{ \"name\": \"app\" }\n");
+    const path = fmt.alloc_print(al, $"{tmp.path}/one.bsl");
+    try io.write_file(io.blocking(), path, one);
+    try io.write_file(io.blocking(), fmt.alloc_print(al, $"{tmp.path}/two.bsl"), two);
+    // 只查 one.bsl：two.bsl 里的用处看不到，别的文件不能共用它
+    var job = server.session.begin(path);
+    defer job.deinit();
+    job.entry_only = true;
+    const an = job.run();
+    defer an.release();
+    try #expect(an.loaded and an.entry_only and !an.covers(al, path));
+    const uri = try lsp.path_to_uri(al, path);
+    var in1: RawList(u8) = .{};
+    defer in1.deinit(a);
+    var w1 = io.ListWriter{ .list = &in1, .a };
+    const say: Fn([]const u8) void = |text| => framing.write(w1.writer(), .content_length, text) catch {};
+    say("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}");
+    say("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
+    say(fmt.alloc_print(
+        al,
+        $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{one.replace(al, "\n", "\\n")}\"}}}}}}"
+    ));
+    say(fmt.alloc_print(
+        al,
+        $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/references\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":8}},\"context\":{{\"includeDeclaration\":true}}}}}}"
+    ));
+    say("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}");
+    say("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+    var src = io.BytesReader.init(in1.items);
+    var out: RawList(u8) = .{};
+    defer out.deinit(a);
+    var ow = io.ListWriter{ .list = &out, .a };
+    var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
+    defer srv.deinit();
+    try #expect((try server.serve(&srv)) == 0);
+    try #expect((out.items as []const u8).contains("two.bsl")); // 找引用等到了整个包的那份
+    try #expect(!server.analyses.get(path).!.an.entry_only);
 }
 
 test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发" {

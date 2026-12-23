@@ -149,7 +149,7 @@ pub const Session = struct {
         ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text));
         p.stop_at_hit = true;
         defer p.stop_at_hit = false;
-        return Analysis.run(self.a, path, &ov, p, self.parses, null);
+        return Analysis.run(self.a, path, &ov, p, self.parses, null, false);
     }
 };
 
@@ -160,10 +160,11 @@ pub const Job = struct {
     generation: u64,
     parses: ?*load.SharedParses,
     cancel: ?*const bool = null, // 别的线程置上时这份分析尽早停下（结果的 cancelled 是真：别用）
+    entry_only: bool = false, // 只查入口文件和它用到的（Analysis.entry_only）
     overlay: HashMap([]const u8, []u8) = .{},
 
     pub fn run(self: *Job) *Analysis {
-        const an = Analysis.run(self.a, self.path, &self.overlay, null, self.parses, self.cancel);
+        const an = Analysis.run(self.a, self.path, &self.overlay, null, self.parses, self.cancel, self.entry_only);
         an.generation = self.generation;
         return an;
     }
@@ -196,10 +197,11 @@ pub const Analysis = struct {
     edits: u32 = 0, // 在这份上增量改过几次
     stamps: load.Stamps = .{}, // 读过的文件那时的样子（refresh；要跟磁盘的才记）
     cancelled: bool = false, // 查到一半被取消了（Job.cancel）：结果不全，别装、别用
+    entry_only: bool = false, // 包里别的文件只查了入口用到的那些：着色、悬停、跳转够用，诊断和引用不全
 
     fn run(
         gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe,
-        parses: ?*load.SharedParses, cancel: ?*const bool
+        parses: ?*load.SharedParses, cancel: ?*const bool, entry_only: bool
     ) *Analysis {
         const self = mem.create(gpa, Analysis);
         self.* = .{
@@ -209,7 +211,8 @@ pub const Analysis = struct {
             .tt = undefined,
             .w = undefined,
             .index = undefined,
-            .path = ""
+            .path = "",
+            .entry_only
         };
         const al = self.arena.allocator();
         self.tt = types.TypeTable.init(al);
@@ -222,6 +225,7 @@ pub const Analysis = struct {
         self.reader = build.c_reader(al, target, "");
         const p = &self.prog;
         p.tests = true; // test / bench / fuzz 块也查
+        p.entry_only = entry_only;
         p.std_near_entry = true; // 查工作树里的文件用那份工作树的 std
         p.target = target;
         p.overlay = overlay;
@@ -302,7 +306,7 @@ pub const Analysis = struct {
 
     // 同一代里打开 path 时能不能直接用这份：path 在这份分析里、是打开的包的（不是依赖包）、按同一个目标查的
     pub fn covers(self: *const Analysis, tmp: mem.Allocator, path: []const u8) bool {
-        if (!self.loaded) return false;
+        if (!self.loaded or self.entry_only) return false;
         const u = self.unit_of(tmp, path) ?? return false;
         if (self.prog.units.items[u].lazy) return false;
         const base = load.package_target(tmp, path) ?? platform.host;

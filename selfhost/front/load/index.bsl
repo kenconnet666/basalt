@@ -138,6 +138,7 @@ pub const Program = struct {
     hooks: bool = false,
     // 装之前由调用方设
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
+    entry_only: bool = false, // 分析一个文件：根包里别的文件像依赖包那样用到才读、才查（语言服务打开文件时先出这一份）
     test_runner: bool = false, // 再读 std 的测试运行器 std.diag.runner（导出 bs_test_main）
     bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
     object_library: bool = false, // --objects 只导出库时，启动入口与整程序的符号化表交给最终链接方
@@ -386,7 +387,7 @@ pub const Program = struct {
                 self.nocrt = false;
             }
         }
-        if (self.tests and !self.packages.items[0].implicit) {
+        if (self.tests and !self.entry_only and !self.packages.items[0].implicit) {
             for f in self.package_files(self.packages.items[0].dir) { _ = self.module(f, .{}, 0, false); }
         }
         if (!fixed_modules(self)) return false;
@@ -509,7 +510,7 @@ pub const Program = struct {
             .module = m,
             .text = unit_text,
             .is_index = io.path.file_name(file) == "index.bsl",
-            .lazy = pkg != 0,
+            .lazy = pkg != 0 or (self.entry_only and !entry),
         });
         self.disk.push(a, file);
         return id;

@@ -87,7 +87,8 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
             return 0;
         }
         if (kind == "c-import") return build.dump_c_import(a, file);
-        if (kind == "index") return ide_dump.dump_index(a, file); // LSP 的索引
+        if (kind == "index") return ide_dump.dump_index(a, file, false); // LSP 的索引
+        if (kind == "opening") return ide_dump.dump_index(a, file, true); // 同上，只查这一个文件的那份（刚打开时先用的）
         if (kind == "hover") return ide_dump.dump_hover(a, file); // 文件:行:列 的悬停
         if (kind == "links") return ide_dump.dump_links(a, file); // 悬停里点不开的名字
         if (kind == "edits") return ide_dump.check_edits(a, file, 40); // 增量检查和从头查对拍
@@ -125,6 +126,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what == "lsp") {
         var server = lsp_server.Server.init(io.blocking(), a);
         defer server.deinit();
+        server.glance_max = 4;
         var srv = lsp.Server.init(io.blocking(), a, io.stdin(), io.stdout());
         defer srv.deinit();
         srv.info = .{ .name = "basalt (selfhost)", .version = toolchain.version };
