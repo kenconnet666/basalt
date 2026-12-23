@@ -861,7 +861,10 @@ pub const Cx = struct {
                 for rm in self.remaps.items {
                     if (rm[0] == vn) vn = rm[1];
                 }
-                return self.push_node("var_", &.{self.item("n", self.int(vn))});
+                const kind = self.leaf_kind(n); // 不是一行、就是一个值的：JSON 数组的元素（tags.any(|x| => x == "vip")），按它的类型取
+                if (kind == 0) return self.push_node("var_", &.{self.item("n", self.int(vn))});
+                const id = self.push_node("var_", &.{ self.item("n", self.int(vn)), self.item("b", self.int(kind)) });
+                return self.int_if(id, kind == 2);
             },
             .unwrap_error => |x| return self.ser(x), // t.title.!：SQL 里就是那一列（NULL 照 SQL 的规矩传下去）
             .istring => |parts| return self.concat_parts(parts, true), // $"用户 {u.name}，{u.age} 岁"

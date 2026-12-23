@@ -339,5 +339,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     p.select_as(sel);
     if (cx.failed) return error_expr(b, n.span);
     const call = p.call() ?? return error_expr(b, n.span);
+    const outer = mem.replace(&b.query_at, n.span);
+    defer b.query_at = outer;
     return check(b, call, null);
 }

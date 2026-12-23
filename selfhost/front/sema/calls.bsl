@@ -330,7 +330,7 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
 // 泛型类型实例的方法第一次在哪里调、谁调的（方法体里报错时附注指到这里，再一层层往外：note_made_chain）
 fn note_first_call(b: *Body, func: *hir.Function, at: ast.Span) void {
     if (func.owner == null or b.x.c.w.first_call.contains(func)) return;
-    b.x.c.w.first_call.put(b.al(), func, b.at(at));
+    b.x.c.w.first_call.put(b.al(), func, b.used_at(at));
     if (func.made_in == null) func.made_in = b.func;
 }
 
@@ -1165,7 +1165,7 @@ pub fn fn_instance(
         func.symbol = fmt.alloc_print(a, $"{func.symbol}{key_text}");
         func.display = fmt.alloc_print(a, $"{func.display}{args_text(ta, key_args.items, false)}");
     }
-    func.site = b.at(at);
+    func.site = b.used_at(at);
     func.made_in = b.func;
     func.bounds = bounds.to_owned_slice();
     m.fn_instances.put(a, key, func);

@@ -90,6 +90,7 @@ pub const Body = struct {
     returns: ?*Returns = null, // 正在试查一个 lambda 的体：return 只记类型
     trial: ?*Returns = null, // 交给下一个查的 lambda 的 returns
     only_hint: ?*ast.Node = null, // 传给这个 if 的“要的类型”只是前一支的类型（else if）：可以给别的
+    query_at: ?ast.Span = null, // 正在查一条 SQL 查询翻出来的调用：整条查询写在哪
     query_cmp: u32 = 0, // 现在在查询的 where 条件里：?T 和 T 比较时没有值算不成立（同 SQL 的 NULL，docs/query.md）
     defer_depth: u32 = 0, // 现在在几层 defer / errdefer 的体里（体里不能离开）
     live_defers: u32 = 0, // 现在的作用域里登记了的 defer / errdefer（return #tail 不能越过）
@@ -125,6 +126,17 @@ pub const Body = struct {
 
     pub fn at(self: *const Body, s: ast.Span) Span {
         return self.x.c.at(s);
+    }
+
+    // 实例在哪里造的、方法在哪里调的（报错时附注指过去）：SQL 查询翻出来的节点没有长度，指到写查询的地方
+    pub fn used_at(self: *const Body, s: ast.Span) Span {
+        if (s.end > s.begin) return self.at(s);
+        var it: ?*const Body = self;
+        while (it) |b| {
+            if (b.query_at) |q| return self.at(q);
+            it = b.parent;
+        }
+        return self.at(s);
     }
 
     pub fn push_scope(self: *Body) void {
