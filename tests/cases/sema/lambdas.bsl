@@ -52,3 +52,12 @@ fn escapes(b: *Button, k: i32) Fn(i32) i32 {
     b.on_click = |x| => x + 1; // 没捕获：行
     return |x| => x + k; // #error(S031): so it can't be returned
 }
+
+// Fn(T) $R 的 $R 从体来：体里有错时报那个错，不是“推不出类型”
+fn mapped(f: Fn(?i32) $R) R { return f(1); }
+fn body_error() void {
+    _ = mapped(|v| => v + 1); // #error(S002): '+' needs numbers, found ?i32
+    _ = mapped(|v| => nowhere); // #error(S001): unknown name 'nowhere'
+    const picked = |x: i32| => x.missing; // #error(S012): missing
+    _ = picked;
+}

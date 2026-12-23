@@ -865,11 +865,13 @@ fn own_lambda_type(b: *Body, n: *ast.Node, lam: ast.Lambda) ?*Type {
     if (lam.body == null) return null;
     const ps = lambda_types(b, n) ?? return null;
     const ret = lambda_body_type(b, n, ps) ?? return null;
+    if (is_err(ret)) return ret;
     return b.tt().closure(b.tt().function(ps, ret));
 }
 
-// lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：报的错、顺带造的 lambda 都不留
-// （造出来的泛型实例留着：实例的缓存记着它）
+// lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：顺带造的 lambda 不留（造出来的泛型实例留着：实例的缓存记着它）。
+// 查得出类型的、语句块的，报的错不留（后面照真的函数类型再查，会再报）；表达式查不出类型是因为体里有错的：错留着，给错误类型——
+// 不然只剩一句“推不出类型”，真正的错看不见
 fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type) ?*Type {
     const lam = n.data.lambda;
     const body = lam.body ?? return null;
@@ -896,6 +898,10 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type) ?*Type {
     }
     const v = check(b, body, null);
     b.pop_scope();
+    if (is_err(v.ty) and w.errors != mark.errors) {
+        drop_functions(b, fns);
+        return v.ty;
+    }
     drop_trial(b, mark, fns);
     if (is_err(v.ty) or v.ty.is_untyped()) return null;
     return v.ty;
@@ -903,8 +909,12 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type) ?*Type {
 
 // 试查时报的错、造的 lambda 都不要
 fn drop_trial(b: *Body, mark: World.Mark, fns: usize) void {
+    b.x.c.w.rewind(mark);
+    drop_functions(b, fns);
+}
+
+fn drop_functions(b: *Body, fns: usize) void {
     const w = b.x.c.w;
-    w.rewind(mark);
     if (b.func) |of| {
         const pre = fmt.alloc_print(b.al(), $"{of.symbol}.");
         var k = fns;
@@ -1017,9 +1027,12 @@ pub fn fn_instance(
         ok = ok and m.w.errors == mark.errors;
         m.w.rewind(mark);
         if (!ok) { ps.deinit(); rv.deinit(a); continue; };
-        if (lambda_body_type(b, ln, ps.items)) |rt| infer(b, ft.ret, rt, env, vars.items);
+        const body_t = lambda_body_type(b, ln, ps.items);
         ps.deinit();
         rv.deinit(a);
+        const rt = body_t ?? continue;
+        if (is_err(rt)) return null; // 体里的错报过了
+        infer(b, ft.ret, rt, env, vars.items);
     }
     // where T: Shape：在调用处查满足没有；记在实例上（T 没有的方法用接口的默认实现）
     var unbound = false;
