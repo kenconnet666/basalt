@@ -60,7 +60,7 @@ static void geo_helper(void) { /* geo.bsl:10 */
 
 | 东西 | 写法 | 例子 |
 |---|---|---|
-| 类型（结构体、枚举、联合、接口、返回类型的函数） | `PascalCase` | `Vec2`、`HashMap`、`Partial` |
+| 类型（结构体、枚举、联合、接口、返回类型的函数；返回类型的方法照方法起名） | `PascalCase` | `Vec2`、`HashMap`、`Partial` |
 | 函数、变量、字段、参数、常量 | `snake_case`（常量也不全大写） | `parse_json`、`max_depth` |
 | 枚举标签、错误名 | `snake_case` | `.red`、`error.bad_digit` |
 | 文件、模块、包名 | `snake_case`（包名就是 C 的前缀，得是合法的标识符） | `hash_map.bsl`、`my_game` |
@@ -2173,8 +2173,11 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 ```
 
 - 类型函数：返回 `type` 的函数（名字用 PascalCase）。调用在检查时就跑完（第 16 节的解释器），得到类型；同样的参数是同一个类型（实例算过一次就记下）；类型函数自己不生成 C。返回的 `struct { … }` 里能用前面算好的局部常量和类型，也能写自己（`fn Chain(T: type) type { return struct { next: ?*Chain(T) = null }; }`，字段、方法、运算符的签名都行；写在 `struct { … }` 外面的不行，那时还没有它；2026-12-22 自己定的）。参数写 `T: type`（类型只能在编译期给）。里面的 `comptime var` / `comptime const` 就是 `var` / `const`（整个函数都在编译期跑），别处写还不支持。
+- 方法也能是类型函数，接收者写 `comptime self`：`const Topic = query.table("t_topic").fields(.{ … });`（用户 2026-12-23 定：构建链的末尾直接就是类型，不用外面再包一层）。
+  接收者要编译期就知道（链是写着的，或者存成了 `const spec = comptime table("t");`），运行时的值报 S028；写类型的地方都能这样写。
+  这种方法读着是链上的一步，名字照方法用 `snake_case`；得到的常量是类型，按类型名查。普通方法也能写 `comptime self`，体里拿它当编译期的值用（用例 `run/type_method`）。
 - `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；字段名正好是 `"0"`…`"n-1"`、都没有默认值时造出来的是元组（照着 `#fields(元组)` 抄的就是这样；能按位置解构，元素一样就是同一个类型，`std.core.io.all` 的结果靠它；自己定的）；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
-- 编译期参数（`comptime spec: $S`）的实参调了函数时（构建链 `Entity(table("t").fields(.{ .id = Cols.i64_().primary() }))`），交给编译期的解释器算成常量
+- 编译期参数（`comptime spec: $S`）的实参调了函数时（构建链 `table("t").fields(.{ .id = Cols.i64_().primary() })`），交给编译期的解释器算成常量
   （2026-12-21，自己定的，同 Zig 的 comptime 参数；用例 `run/comptime_builder`）；算出来要是整数、bool、字符串或者由它们组成的结构体、数组。
 - 属性（2026-12-21，自己定的：ORM 的实体改成构建链以后，链在编译期变成属性，读属性的代码不用改）：`#StructField` 的 `.attrs` 收一组库定义的属性的编号——
   `#fields(T)` 抄来的照原样，或者 `#attr_set(.{ Pk{}, Column{ .name = n } })` 在编译期跑的代码里造（值按各项的类型落成常量；第二个参数给已有的一组时接在它后面，按条件一个个加）；`#Struct(字段, #attr_set(.{ … }))`

@@ -189,12 +189,20 @@ fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
     if (v.is_ctor) s.state = .done; // 模板：用到时按实参展开
     const type_name = is_type or v.is_ctor or (v.is_const and v.ty == null and looks_like_type(c, v.value));
     const c_name = type_name and v.name.starts_with("c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
-    if (!v.is_extern and !c_name)
+    if (!v.is_extern and !c_name and !named_by_value(v))
         check_name(
             c, v.name, c.at(v.name_span), if (type_name) "type" else if (v.is_const) "constant" else "variable",
             type_name
         );
     add_symbol(c, false, v.name, c.at(v.name_span), s);
+}
+
+// const Topic = table("t_topic").fields(.{ … });：链的末尾可能返回类型，看写法分不出，解析到它、知道了再查名字
+pub fn named_by_value(v: *const ast.VarDecl) bool {
+    if (!v.is_const or v.ty != null) return false;
+    const n = v.value ?? return false;
+    if (n.data != .call or n.data.call.callee.data != .field) return false;
+    return !is_pascal(n.data.call.callee.data.field.name);
 }
 
 // 造类型的写法：struct / enum / union、interface、distinct

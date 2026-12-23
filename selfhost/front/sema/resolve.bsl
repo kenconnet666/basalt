@@ -368,7 +368,12 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         .global => {
             const v = s.decl.!.data.var_decl;
             if (v.is_const and v.ty == null) {
-                if (alias_type(x, v.value)) |t| { // const V = geo.Vec2;：类型的别名
+                const aliased = alias_type(x, v.value);
+                if (named_by_value(v))
+                    check_name(
+                        c, v.name, c.at(v.name_span), if (aliased != null) "type" else "constant", aliased != null
+                    );
+                if (aliased) |t| { // const V = geo.Vec2;：类型的别名
                     s.kind = .type;
                     s.ty = t;
                     name_instance(c, t, v.name, v.name_span, v.value);
@@ -650,7 +655,7 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
             if (interface_callee(x, call.callee)) |t| return bind_interface(x, t, call.args, n.span); // const U32Iter = Iter(.{ .Item = u32 });
             // 同 resolve_type：套着的类型里的类型函数（const Session = SessionOf(Sch); 在 Adapter 里）、类型上的类型函数（A.SessionOf(App)）
             if (call.callee.data == .ident and enclosing_type_fn(x, call.callee.data.ident)) return type_fn_type(x, n);
-            if (member_type_fn(x, call.callee)) return type_fn_type(x, n);
+            if (member_type_fn(x, call.callee) or value_type_fn(x, call.callee)) return type_fn_type(x, n);
             return null;
         },
         // #TypeOf(x).meta、#elem(T).Row：给类型的内建函数上接着取成员
@@ -740,6 +745,52 @@ fn member_type_fn(x: Ctx, n: *ast.Node) bool {
     if (nd.methods.get(name)) |f| return !takes_self(f.decl) and is_type_kw(f.decl.ret);
     if (nd.generic_fns.get(name)) |d| return !takes_self(d) and is_type_kw(d.ret);
     return false;
+}
+
+// 值.名字(…)：名字是值的类型上写 comptime self、返回 type 的方法（const Topic = query.table("t_topic").fields(.{ … });）。
+// 先按签名认出来，真要用时才当表达式查、跑（type_fn_type）
+fn value_type_fn(x: Ctx, callee: *ast.Node) bool {
+    if (callee.data != .field) return false;
+    const f = callee.data.field;
+    const t = chain_type(x, f.base) ?? return false;
+    const d = (t.named() ?? return false).generic_fns.get(f.name) ?? return false;
+    return takes_self(d) and d.params[0].is_comptime and is_type_kw(d.ret);
+}
+
+// 一条链（调函数、接着调方法；从常量起也行）的值是什么类型，只看签名、不查实参；说不准的是 null
+fn chain_type(x: Ctx, n: *ast.Node) ?*Type {
+    switch (n.data) {
+        .ident => |name| {
+            if (is_local(x, name) or bound(x, name) != null) return null;
+            const s = lookup(x.c, name, x.c.at(n.span)) ?? return null;
+            if (s.kind != .global) return null;
+            resolve(x.c, s);
+            return (s.global ?? return null).ty;
+        },
+        .field => |f| {
+            const m = module_named(x, f.base) ?? return null;
+            const s = module_member(x, m, f.base, f.name, f.name_span, true) ?? return null;
+            if (s.kind != .global) return null;
+            resolve(x.c, s);
+            return (s.global ?? return null).ty;
+        },
+        .call => |call| {
+            var func: ?*hir.Function = null;
+            if (callee_symbol(x, call.callee)) |s| {
+                if (s.kind != .fn_ or s.generic) return null;
+                resolve(x.c, s);
+                func = s.func;
+            } else if (call.callee.data == .field) {
+                const f = call.callee.data.field;
+                const t = chain_type(x, f.base) ?? return null;
+                if (t.named() == null) return null;
+                func = method_of(x.c.w, t, f.name);
+            }
+            const ty = (func ?? return null).ty ?? return null;
+            return if (ty.data == .function) ty.data.function.ret else null;
+        },
+        else => return null,
+    }
 }
 
 // 套着的类型里叫 name、返回 type 的函数（类型函数；inner_of(n) 这种返回值的不算）：as_type_name 拿它判断写的是不是类型
@@ -902,6 +953,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (interface_callee(x, call.callee)) |t| return bind_interface(x, t, call.args, n.span); // Iterator(.{ .Item = u32 })
             if (call.callee.data == .ident and type_fn_named(x, call.callee.data.ident)) return type_fn_type(x, n); // 套着的类型里的类型函数（Adapter 里的 Bound(Q)）：一样编译期跑
             if (member_type_fn(x, call.callee)) return type_fn_type(x, n); // 类型上的类型函数（A.SessionOf(App)，A 是类型或它的别名）
+            if (value_type_fn(x, call.callee)) return type_fn_type(x, n); // 值上的（query.table("t").fields(.{ … })）
             report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },
@@ -2936,6 +2988,7 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
 fn check_function_name(c: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     if (f.is_extern or f.is_export or is_operator_name(f.name)) return;
     const type_fn = is_type_kw(f.ret); // 类型函数（返回 type）和类型一样用 PascalCase
+    if (type_fn and takes_self(f)) return check_name(c, f.name, c.at(f.name_span), "method", false); // 构建链的最后一步（.fields(.{ … })）：读着是方法
     const what = if (type_fn) "type function" else if (owner != null) "method" else "function";
     check_name(c, f.name, c.at(f.name_span), what, type_fn);
 }

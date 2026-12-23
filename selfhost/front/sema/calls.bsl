@@ -137,7 +137,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     return call_failed(b, n, c);
                 }
                 const no_self = gf.params.len == 0
-                    or gf.params[0].is_comptime
+                    or (gf.params[0].is_comptime and gf.params[0].name != "self")
                     or is_type_kw(gf.params[0].ty)
                     or has_infer(gf.params[0].ty);
                 if (no_self) {
@@ -656,7 +656,18 @@ fn generic_call(
         lams[i] = null;
         recheck[i] = false;
     }
-    if (self_arg != null) checked[0] = self_arg;
+    if (self_arg) |s| {
+        if (f.params[0].is_comptime) { // comptime self：接收者要编译期就知道，值定了哪个实例（query.table("t").fields(.{ … }) 这种给出类型的）
+            const at = if (c.callee.data == .field) c.callee.data.field.base.span else n.span;
+            fixed[0] = comptime_value(b, ct_value(b, s), at) ?? {
+                rep(b, "S028", at, $"'{f.name}' takes 'comptime self', so this must be known when compiling");
+                return call_failed(b, n, c);
+            };
+            tpl_env.put(b.al(), f.params[0].name, fixed[0].!);
+        } else {
+            checked[0] = s;
+        }
+    }
     for a, k in c.args, [0..) {
         const i = k + first;
         const p = f.params[i];
@@ -775,25 +786,22 @@ fn generic_call(
 // 编译期参数的值（实参或者默认值，已经折过；调了函数的交给解释器算）：整数、bool、字符串，或者由它们组成的常量结构体、数组（按渲染出的键分实例）；
 // 不是的报 S019，报过错的给 null
 fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
-    switch (e.data) {
-        .int, .bool_, .str => return plain_value(e),
-        else => {
-            if (is_err(e.ty)) return null;
-            // 调了函数的（构建链：query.table("t").fields(.{ .id = col.i64().pk() })）：交给编译期的解释器算成常量（同 Zig 的 comptime 参数）
-            var k = e;
-            if (!is_constant(k)) {
-                if (ct_eval(b, e, b.at(at), true)) |v| k = v;
-            }
-            if (!(is_constant(k) and has_key(k))) {
-                rep(
-                    b, "S019", at,
-                    $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them"
-                );
-                return null;
-            }
-            return .{ .expr = k };
-        },
-    }
+    if (is_err(e.ty)) return null;
+    return comptime_value(b, e, at) ?? {
+        rep(
+            b, "S019", at,
+            $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them"
+        );
+        return null;
+    };
+}
+
+// 编译期就知道的值 → 绑定；算不出来的是 null，不报错
+fn comptime_value(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
+    if (plain_value(e)) |v| return v;
+    // 调了函数的（构建链：query.table("t").columns(.camel)）：交给编译期的解释器算成常量（同 Zig 的 comptime 参数）
+    const k = if (is_constant(e)) e else ct_eval(b, e, b.at(at), true) ?? return null;
+    return if (is_constant(k) and has_key(k)) hir.Value{ .expr = k } else null;
 }
 
 // 整数、bool、字符串、类型的常量 → 绑定里的值；别的是 null
