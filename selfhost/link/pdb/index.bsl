@@ -5,7 +5,7 @@ raddebugger 的 pdb_builder.c）。流的编号：0 旧目录（空）、1 info�
 - info：版本、签名、age、GUID（和可执行文件的调试目录里的 RSDS 一样）、命名流表、VC140 的特性码；
 - TPI / IPI：头（下标的范围、记录的字节数、哈希流）、合并好的记录（types.bsl）；各带一个哈希流（每条记录一个哈希，lldb 按名字找类型要）；
 - DBI：头、模块表（每个模块的流、符号 / C13 多大、第一段代码的节贡献）、节贡献、节映射、文件表、EC 名字表、可选的调试头（节头流）；
-- 符号记录：公开符号（S_PUB32：链接器知道的每个外部定义）和全局过程的引用（S_PROCREF）；GSI / PSI 是它们按名字的哈希（4096 个桶，
+- 符号记录：公开符号（S_PUB32：链接器知道的每个外部定义）、全局过程的引用（S_PROCREF）、全局变量；GSI / PSI 是它们按名字的哈希（4096 个桶，
   桶里按名字排；PSI 再带一张按地址排的表）。
 *//
 import std.core.mem;
@@ -110,6 +110,10 @@ pub const Writer = struct {
                 syms.append_int(a, u32, pr.offset, .little);
                 syms.append_int(a, u16, (mi + 1) as u16, .little); // 模块从 1 数
                 finish_record(a, syms, start, pr.name);
+            }
+            for v in x.m.data.items { // 记录照抄（类型的下标已经换好）
+                glob_at.push(a, .{ .name = v.name, .offset = syms.items.len as u32 });
+                syms.append_slice(a, x.m.symbols.items[v.offset .. v.offset + v.len]);
             }
         }
         write_hash(a, f.stream(gsi_sn), glob_at.items);

@@ -20,3 +20,11 @@ pub fn os_install(a: mem.Allocator, dir: []const u8) !void {
     _ = dir;
     return error.unsupported;
 }
+
+pub fn os_snapshot(a: mem.Allocator, pid: u32, path: []const u8, full: bool) !u64 {
+    _ = a;
+    _ = pid;
+    _ = path;
+    _ = full;
+    return error.unsupported;
+}

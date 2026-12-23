@@ -16,6 +16,7 @@
 import std.core.mem;
 import std.core.io;
 import std.core.fmt.{Interp};
+import .index.{encode};
 import std.core.collections.list.{RawList};
 
 pub const String = struct {
@@ -68,7 +69,7 @@ pub const String = struct {
     /// 加一个码点（写成 UTF-8；不是合法码点的写 U+FFFD）
     pub fn push_char(self: *String, cp: u32) void {
         var b: [4]u8 = undefined;
-        const n = utf8_encode(cp, &b);
+        const n = encode(cp, &b);
         self.append(b[0..n]);
     }
 
@@ -98,32 +99,6 @@ pub const String = struct {
         return self.buf.items == s;
     }
 };
-
-// 码点 → UTF-8（1 到 4 个字节）；代理区、超过 U+10FFFF 的写 U+FFFD
-fn utf8_encode(cp_in: u32, b: *[4]u8) usize {
-    var cp = cp_in;
-    if ((cp >= 0xD800 and cp <= 0xDFFF) or cp > 0x10FFFF) cp = 0xFFFD;
-    if (cp < 0x80) {
-        b[0] = cp as u8;
-        return 1;
-    }
-    if (cp < 0x800) {
-        b[0] = (0xC0 | (cp >> 6)) as u8;
-        b[1] = (0x80 | (cp & 0x3F)) as u8;
-        return 2;
-    }
-    if (cp < 0x10000) {
-        b[0] = (0xE0 | (cp >> 12)) as u8;
-        b[1] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
-        b[2] = (0x80 | (cp & 0x3F)) as u8;
-        return 3;
-    }
-    b[0] = (0xF0 | (cp >> 18)) as u8;
-    b[1] = (0x80 | ((cp >> 12) & 0x3F)) as u8;
-    b[2] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
-    b[3] = (0x80 | (cp & 0x3F)) as u8;
-    return 4;
-}
 
 import std.core.testing;
 

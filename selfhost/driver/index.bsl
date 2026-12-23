@@ -4,6 +4,7 @@ pub import .bare;
 pub import .build;
 pub import .commands.cases;
 pub import .commands.debug;
+pub import .commands.inspect;
 pub import .commands.docgen;
 pub import .commands.explain;
 pub import .commands.program;

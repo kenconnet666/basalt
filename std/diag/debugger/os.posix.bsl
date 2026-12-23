@@ -18,6 +18,7 @@ extern fn dup2(fd: i32, target: i32) i32;
 extern fn fork() i32;
 extern fn execv(path: [*:0]const u8, argv: [*]const ?[*:0]const u8) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
+extern fn readlink(path: [*:0]const u8, buf: [*]u8, n: usize) isize;
 // musl 没有独立的 tgkill 包装。系统调用号来自 x86_64 的 asm/unistd_64.h。
 const supported_host = builtin.os == .linux and builtin.arch == "x86_64";
 const sys_tgkill: isize = 234;
@@ -182,6 +183,71 @@ fn hex_val(c: u8) u64 {
     if (c >= '0' and c <= '9') return (c - '0') as u64;
     if (c >= 'a' and c <= 'f') return (c - 'a' + 10) as u64;
     return 0;
+}
+
+// ---------------------------------------------------------------- 从外面看一个正在跑的进程
+
+/// 打开 pid：读内存、看线程，每次只停住一个线程一小会儿（PTRACE_ATTACH / DETACH）
+pub fn os_observe(d: *Debugger, pid: u32) !void {
+    if (!supported_host) return error.unsupported;
+    d.done = true; // os_close 时不结束它
+    d.pid = pid;
+    d.tid = pid;
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const t = arena.allocator();
+    const path = fmt.alloc_print(t, $"/proc/{pid}/mem\x00").ptr as [*:0]const u8;
+    d.mem_fd = posix.open(path, 0, 0);
+    if (d.mem_fd < 0) return if (posix.errno() == 2) error.not_found else error.access_denied;
+    const link = fmt.alloc_print(t, $"/proc/{pid}/exe\x00").ptr as [*:0]const u8;
+    var buf: [4096]u8 = undefined;
+    const n = readlink(link, &buf, buf.len);
+    if (n <= 0) return error.access_denied;
+    const exe = buf[0 .. n as usize];
+    os_load_symbols(&d.primary, exe) catch {};
+    if (d.primary.elf_dyn) d.primary.base = main_map_base(d.a, pid, exe) catch 0;
+}
+
+/// 现在有哪些线程（重新数一遍）
+pub fn os_list_threads(d: *Debugger) !void {
+    d.tids.clear();
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const t = arena.allocator();
+    const all = try io.blocking().read_dir(t, fmt.alloc_print(t, $"/proc/{d.pid}/task"));
+    for e in all { d.tids.push(d.a, fmt.parse_int(u32, e.name, 10) catch continue); }
+}
+
+pub fn os_hold(d: *Debugger) bool {
+    if (ptrace(16, d.tid as i32, 0, 0) != 0) return false; // PTRACE_ATTACH
+    var status: i32 = 0;
+    return waitpid(d.tid as i32, &status, wall) == d.tid as i32;
+}
+
+pub fn os_release(d: *Debugger) void {
+    _ = ptrace(17, d.tid as i32, 0, 0); // PTRACE_DETACH
+}
+
+pub fn os_thread_info(d: *Debugger, a: mem.Allocator) ThreadInfo {
+    var out = ThreadInfo{ .tid = d.tid };
+    const text = os_read_file(a, fmt.alloc_print(a, $"/proc/{d.pid}/task/{d.tid}/stat")) ?? return out;
+    const open = text.index_of("(") ?? return out; // 号 (名字) 状态 …：名字里可能有空格、括号
+    const shut = text.last_index_of(")") ?? return out;
+    out.name = text[open + 1 .. shut];
+    var words = text[shut + 1 ..].split(" ");
+    var i: usize = 0;
+    var ticks: u64 = 0;
+    while (words.next()) |w| {
+        if (w.len == 0) continue;
+        i += 1;
+        if (i == 12 or i == 13) ticks += fmt.parse_int(u64, w, 10) catch 0; // utime、stime，1/100 秒
+    }
+    out.cpu = ticks as f64 / 100;
+    return out;
+}
+
+pub fn os_prepare(d: *Debugger) void {
+    os_refresh(d);
 }
 
 pub fn os_close(d: *Debugger) void {
@@ -508,6 +574,13 @@ pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     return at + d.base;
 }
 
+// 全局变量：地址（进程里的）和类型号
+pub fn os_find_global(d: *Symbols, name: []const u8) !?DataAt {
+    if (d.dwarf == null) return error.no_symbols;
+    const v = (d.dwarf.!.find_global(name) catch return error.no_symbols) ?? return null;
+    return .{ .address = v.address + d.base, .type_index = v.type_ref };
+}
+
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *RawList(u64)) !?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
@@ -523,7 +596,7 @@ fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
 
 // 按 /proc/<pid>/maps 把每个文件映射的映像（主程序、libc、ld.so……）的 .eh_frame 读进来
 pub fn os_refresh(d: *Debugger) void {
-    if (posix.darwin or d.eh_loaded or d.done) return;
+    if (posix.darwin or d.eh_loaded or (d.done and !d.observing)) return;
     d.eh_loaded = true;
     const a = mem.c_allocator();
     var p: RawList(u8) = .{};
@@ -851,4 +924,15 @@ fn watch_hit(d: *Debugger) ?u32 {
     }
     if (found != null) _ = ptrace(pt_pokeuser, pid, dr_base + 6 * 8, 0);
     return found;
+}
+
+pub fn os_observe_dump(d: *Debugger) void {
+    _ = d;
+}
+
+pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
+    _ = d;
+    _ = out;
+    _ = addr;
+    return null; // ELF、Mach-O 的符号表在 os_locations 里看过了
 }

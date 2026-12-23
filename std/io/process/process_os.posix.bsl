@@ -328,3 +328,7 @@ extern fn getenv(name: [*]const u8) ?[*:0]const u8;
 extern fn getcwd(buf: [*]u8, size: usize) ?[*:0]const u8;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 extern fn bs_rt_args(argc: *i32) ?[*][*:0]const u8;
+
+pub fn os_child_id(c: *const Child) u32 {
+    return c.handle as u32;
+}

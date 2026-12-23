@@ -75,6 +75,62 @@ pub fn load_module(a: mem.Allocator, m: Mem, base: u64) ?Module {
     return .{ .base, .size, .pdata };
 }
 
+/// 没有调试信息的模块（系统库）里 addr 在哪个导出的函数里："ntdll.dll!NtDelayExecution"；前面没有导出的函数是 null。
+/// 没导出的内部函数会算到它前面那个导出的头上：离得太远（64 KB 以上）的不说
+pub fn export_name(a: mem.Allocator, m: Mem, mod: *const Module, addr: u64) ?[]u8 {
+    const rva = (addr - mod.base) as u32;
+    const opt = mod.base + (m.u32_at(mod.base + 0x3c) ?? return null) + 24;
+    const dir_rva = m.u32_at(opt + 112) ?? return null; // 数据目录第 1 项：导出表
+    if (dir_rva == 0) return null;
+    const dir = read_table(a, m, mod.base + dir_rva, 40) ?? return null;
+    defer mem.free(a, dir);
+    const funcs = mem.int_at(u32, dir, 20, .little);
+    const names = mem.int_at(u32, dir, 24, .little);
+    if (names == 0 or funcs > 1 << 20 or names > funcs) return null;
+    const addrs = read_table(a, m, mod.base + mem.int_at(u32, dir, 28, .little), funcs as usize * 4) ?? return null;
+    defer mem.free(a, addrs);
+    const name_at = read_table(a, m, mod.base + mem.int_at(u32, dir, 32, .little), names as usize * 4) ?? return null;
+    defer mem.free(a, name_at);
+    const ords = read_table(a, m, mod.base + mem.int_at(u32, dir, 36, .little), names as usize * 2) ?? return null;
+    defer mem.free(a, ords);
+    var best: ?u32 = null;
+    var best_name: u32 = 0;
+    for i in [0 .. names as usize) {
+        const ord = mem.int_at(u16, ords, i * 2, .little) as usize;
+        if (ord >= funcs as usize) continue;
+        const f = mem.int_at(u32, addrs, ord * 4, .little);
+        if (f > rva or rva - f > 0x10000 or (best != null and f <= best)) continue;
+        best = f;
+        best_name = mem.int_at(u32, name_at, i * 4, .little);
+    }
+    if (best == null) return null;
+    var lib: [64]u8 = undefined;
+    var func: [256]u8 = undefined;
+    const x = short_string(m, mod.base + mem.int_at(u32, dir, 12, .little), &lib) ?? return null;
+    const y = short_string(m, mod.base + best_name, &func) ?? return null;
+    const out = mem.alloc(a, u8, x.len + 1 + y.len);
+    mem.copy(out[0..x.len], x);
+    out[x.len] = '!';
+    mem.copy(out[x.len + 1 ..], y);
+    return out;
+}
+
+fn read_table(a: mem.Allocator, m: Mem, addr: u64, n: usize) ?[]u8 {
+    const b = mem.alloc(a, u8, n);
+    if (m.read(m.ctx, addr, b)) return b;
+    mem.free(a, b);
+    return null;
+}
+
+// 0 结尾的字符串，太长的截断
+fn short_string(m: Mem, addr: u64, buf: []u8) ?[]u8 {
+    for *c, i in buf, [0..) {
+        if (!m.read(m.ctx, addr + i as u64, buf[i .. i + 1])) return null;
+        if (c.* == 0) return buf[0..i];
+    }
+    return buf;
+}
+
 const Func = struct { begin: u32, end: u32, info: u32 };
 
 fn find_func(mod: *const Module, rva: u32) ?Func {

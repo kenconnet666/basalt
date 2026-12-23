@@ -28,6 +28,7 @@ pub import .bidi; // 双向文字（阿拉伯文、希伯来文；UAX #9）：te
 pub import .url; // URL 解析（RFC 3986）和百分号编码：text.url.parse("postgres://u:p@h:5432/db?x=1")
 import std.core.mem;
 import std.core.collections;
+import std.core.collections.list.{RawList};
 
 pub const replacement: u32 = 0xFFFD;
 
@@ -108,6 +109,31 @@ pub fn count(s: []const u8) usize {
     var n: usize = 0;
     while (it.next()) |_| n += 1;
     return n;
+}
+
+// UTF-16（Windows 的接口给的）→ 新分配的 UTF-8；落单的代理写 U+FFFD
+pub fn from_utf16(a: mem.Allocator, w: []const u16) []u8 {
+    var out: RawList(u8) = .{};
+    var i: usize = 0;
+    while (i < w.len) : (i += 1) {
+        var cp = w[i] as u32;
+        if (cp >= 0xD800 and cp < 0xDC00 and i + 1 < w.len and w[i + 1] >= 0xDC00 and w[i + 1] < 0xE000) {
+            i += 1;
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (w[i] as u32 - 0xDC00);
+        }
+        var b: [4]u8 = undefined;
+        out.append_slice(a, b[0..encode(cp, &b)]);
+    }
+    return out.to_owned_slice(a);
+}
+
+import std.core.testing;
+
+test "from_utf16：基本平面、代理对、落单的代理" {
+    const a = testing.allocator();
+    const s = from_utf16(a, &[_]u16{ 'a', 0x4E2D, 0xD83D, 0xDE00, 0xD83D });
+    defer mem.free(a, s);
+    try #expect(s == "a中😀\u{FFFD}");
 }
 
 // 一个码点编成 UTF-8，写进 buf；返回占了几个字节（不合法的码点写 U+FFFD）

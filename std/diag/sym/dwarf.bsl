@@ -1112,6 +1112,34 @@ pub const Dwarf = struct {
         return best;
     }
 
+    // 全局变量的地址（没加载入偏移）和类型：名字一样，或者是最后一段（"count" 对 "app.count"）；找不到是 null
+    pub fn find_global(self: *const Dwarf, name: []const u8) !?Data {
+        var best: ?Data = null;
+        for *u in self.units {
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (d.tag != tag_variable or d.loc.len == 0) continue;
+                const nm = self.name_of(u, d, 0);
+                const last = nm.len > name.len and nm.ends_with(name) and nm[nm.len - name.len - 1] == '.';
+                if (nm != name and (!last or best != null)) continue;
+                var c = Cursor{ .order = self.s.order, .b = d.loc };
+                const at = switch (c.u8_()) {
+                    0x03 => c.uint(u.addr_size as usize), // DW_OP_addr
+                    0xa1 => addrx(u, self.s, c.uleb()), // DW_OP_addrx
+                    else => continue, // 局部变量
+                };
+                if (c.bad or !c.eof()) continue; // 后面还有运算的：线程局部变量
+                best = .{ .address = at, .type_ref = (self.variable_type(d) ?? continue) as u32 };
+                if (nm == name) return best;
+            }
+        }
+        return best;
+    }
+
+    pub const Data = struct { address: u64, type_ref: u32 };
+
     // 同一语句可能因越界检查、协程恢复分派等被拆到多个不连续的区间。
     // 每个实体函数或内联调用点只取首地址，防止一次执行连续停在同一行。
     fn group_line(self: *const Dwarf, a: mem.Allocator, u: *const Unit, hits: *RawList(u64), start: usize) !void {

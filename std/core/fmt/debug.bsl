@@ -8,7 +8,7 @@
 *//
 
 import std.core.io;
-import .index.{Spec, write_int, write_uint, write_int_wide, write_uint_wide};
+import .index.{write_int, write_uint, write_int_wide, write_uint_wide};
 
 pub fn write_debug(w: io.Writer, v: *const $T) !void {
     const kind = #type_kind(T);

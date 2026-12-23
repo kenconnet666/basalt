@@ -1,6 +1,7 @@
 // 子进程和本进程的系统部分（process.bsl 用）：Windows（别的系统的在 process_os.posix.bsl）
 
 import std.core.mem;
+import std.core.text;
 import std.heap;
 import std.core.collections.{RawList};
 import std.sys.win32;
@@ -67,10 +68,8 @@ pub fn os_args(a: mem.Allocator) !Args {
     const w = GetCommandLineW();
     var n: usize = 0;
     while (w[n] != 0) n += 1;
-    const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
-    const line = mem.alloc(a, u8, len as usize);
+    const line = text.from_utf16(a, w[0..n]);
     defer mem.free(a, line);
-    _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
     return split_command_line(a, line);
 }
 
@@ -83,7 +82,7 @@ pub fn os_cwd(a: mem.Allocator) ![]u8 {
     const n = GetCurrentDirectoryW(need, w.ptr);
     if (n == 0 or n >= need) return mem.dupe(a, u8, ".");
     var long: [1024]u16 = undefined;
-    return utf8_of(a, long_form(w[0..n], &long));
+    return text.from_utf16(a, long_form(w[0..n], &long));
 }
 
 // 8.3 的短名字（C:\Users\LIONHE~1\…：用户名长过 8 个字符时 TEMP 默认就是这样，GitHub 的 Windows 机器也是）换成长名字：
@@ -112,14 +111,14 @@ pub fn os_temp_dir(a: mem.Allocator) ![]u8 {
     var long: [1024]u16 = undefined;
     var p = long_form(w[0..n], &long);
     if (p.len > 1 and (p[^1] == '\\' or p[^1] == '/')) p = p[0..^1];
-    return utf8_of(a, p);
+    return text.from_utf16(a, p);
 }
 
 pub fn os_exe_path(a: mem.Allocator) !?[]u8 {
     var w: [32768]u16 = undefined;
     const n = GetModuleFileNameW(null, &w, w.len as u32);
     if (n == 0 or n >= w.len) return null;
-    return try utf8_of(a, w[0..n]);
+    return text.from_utf16(a, w[0..n]);
 }
 
 // ---------------------------------------------------------------- 接口：环境变量
@@ -139,7 +138,7 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) !?[]u8 {
         return mem.alloc(a, u8, 0);
     }
     if (len >= wval.len) return null;
-    return try utf8_of(a, wval[0..len]);
+    return text.from_utf16(a, wval[0..len]);
 }
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
@@ -167,25 +166,15 @@ pub fn os_environ(a: mem.Allocator, bytes: *RawList(u8), ends: *RawList(usize)) 
         var n: usize = 0;
         while (block[i + n] != 0) n += 1;
         if (block[i] != '=') {
-            const len = WideCharToMultiByte(65001, 0, block + i, n as i32, null, 0, null, null);
-            const start = bytes.items.len;
-            bytes.ensure_capacity(a, start + len as usize);
-            _ = WideCharToMultiByte(65001, 0, block + i, n as i32, bytes.items.ptr + start, len, null, null);
-            bytes.items = bytes.items.ptr[0 .. start + len as usize];
-            ends.push(a, start);
+            ends.push(a, bytes.items.len);
+            const entry = text.from_utf16(a, block[i .. i + n]);
+            defer mem.free(a, entry);
+            bytes.append_slice(a, entry);
             ends.push(a, bytes.items.len);
         }
         i += n + 1;
     }
     _ = FreeEnvironmentStringsW(block);
-}
-
-// UTF-16 → 新分配的 UTF-8
-fn utf8_of(a: mem.Allocator, w: []const u16) ![]u8 {
-    const len = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, null, 0, null, null);
-    const out = mem.alloc(a, u8, len as usize);
-    _ = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, out.ptr, len, null, null);
-    return out;
 }
 
 // ---------------------------------------------------------------- 起进程（CreateProcessW、作业、管道）
@@ -444,11 +433,14 @@ extern fn GetEnvironmentStringsW() ?[*]u16;
 extern fn FreeEnvironmentStringsW(block: [*]u16) i32;
 extern fn SetEnvironmentVariableW(name: [*]const u16, value: ?[*]const u16) i32;
 extern fn GetEnvironmentVariableW(name: [*]const u16, buf: [*]u16, size: u32) u32;
-extern fn WideCharToMultiByte(
-    cp: u32, flags: u32, src: [*]const u16, n: i32, dst: ?[*]u8, cap: i32, def: ?*anyopaque, used: ?*i32
-) i32;
 extern fn GetCommandLineW() [*]const u16;
 extern fn GetCurrentDirectoryW(size: u32, buf: ?[*]u16) u32;
 extern fn GetTempPathW(size: u32, buf: [*]u16) u32;
 extern fn GetLongPathNameW(short: [*]const u16, long: [*]u16, len: u32) u32;
 extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;
+
+pub fn os_child_id(c: *const Child) u32 {
+    return GetProcessId(c.handle as isize);
+}
+
+extern fn GetProcessId(h: isize) u32;

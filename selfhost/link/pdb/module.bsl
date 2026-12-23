@@ -16,15 +16,18 @@ pub const Module = struct {
     c13: RawList(u8) = .{},
     files: RawList([]const u8) = .{}, // 校验和表里的文件（DBI 的文件表要）
     procs: RawList(Proc) = .{}, // 过程在模块流里的位置（给全局符号的 S_PROCREF）
+    data: RawList(Data) = .{}, // 全局变量的记录在模块流里的位置：全局符号里也放一份（调试器按名字找全局变量看的是那里）
 
     pub fn deinit(self: *Module, a: mem.Allocator) void {
         self.symbols.deinit(a);
         self.c13.deinit(a);
         self.files.deinit(a);
         self.procs.deinit(a);
+        self.data.deinit(a);
     }
 };
 
+pub const Data = struct { offset: u32, len: u32, name: []const u8 };
 pub const Proc = struct { offset: u32, name: []const u8, global: bool };
 
 const s_end: u16 = 0x0006;
@@ -121,6 +124,13 @@ fn add_symbols(
             why.* = "a symbol record with a type index the linker can't place";
             return false;
         }
+        // 不在函数里的变量（S_LDATA32、S_GDATA32、线程局部的那两种）；函数里的静态变量不算
+        if ((kind == 0x110c or kind == 0x110d or kind == 0x1112 or kind == 0x1113) and scopes.items.len == 0)
+            m.data.push(a, .{
+                .offset = here,
+                .len = padded as u32,
+                .name = mem.cstr_at(body[at .. at + 2 + len], 4 + 10)
+            });
         // 同 lld：模块流里的过程不带 _ID（S_GPROC32_ID → S_GPROC32，函数 ID 换成它的类型），结束的 S_PROC_ID_END → S_END；lldb 只认这样的
         if (kind == 0x1147 or kind == 0x1146) {
             mem.write(u16, rec[2..].ptr, if (kind == 0x1147) 0x1110 else 0x110f, .little);

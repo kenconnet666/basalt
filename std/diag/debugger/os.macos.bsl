@@ -387,6 +387,13 @@ pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     return at + d.base;
 }
 
+// 全局变量：地址（进程里的）和类型号
+pub fn os_find_global(d: *Symbols, name: []const u8) !?DataAt {
+    if (d.dwarf == null) return error.no_symbols;
+    const v = (d.dwarf.!.find_global(name) catch return error.no_symbols) ?? return null;
+    return .{ .address = v.address + d.base, .type_index = v.type_ref };
+}
+
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *RawList(u64)) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) ?? return null;
@@ -412,4 +419,44 @@ pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch return error.no_symbols);
     if (at == null) return null;
     return at + d.base;
+}
+
+// 从外面看正在跑的进程：要 task_for_pid 的授权，还没做
+pub fn os_observe(d: *Debugger, pid: u32) !void {
+    d.pid = pid;
+    return error.unsupported;
+}
+
+pub fn os_list_threads(d: *Debugger) !void {
+    _ = d;
+    return error.unsupported;
+}
+
+pub fn os_hold(d: *Debugger) bool {
+    _ = d;
+    return false;
+}
+
+pub fn os_release(d: *Debugger) void {
+    _ = d;
+}
+
+pub fn os_thread_info(d: *Debugger, a: mem.Allocator) ThreadInfo {
+    _ = a;
+    return .{ .tid = d.tid };
+}
+
+pub fn os_prepare(d: *Debugger) void {
+    _ = d;
+}
+
+pub fn os_observe_dump(d: *Debugger) void {
+    _ = d;
+}
+
+pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
+    _ = d;
+    _ = out;
+    _ = addr;
+    return null; // ELF、Mach-O 的符号表在 os_locations 里看过了
 }

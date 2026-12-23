@@ -773,6 +773,35 @@ pub const Pdb = struct {
         return best;
     }
 
+    // 全局变量（S_LDATA32 / S_GDATA32：类型 4、偏移 4、段 2、名字）：名字一样，或者是最后一段（"count" 对 "app.count"）；找不到是 null
+    pub fn find_global(self: *Pdb, name: []const u8) !?DataSpot {
+        if (self.sym_stream == 0xffff) return null;
+        if (self.syms == null) self.syms = try self.msf.stream(self.a, self.sym_stream);
+        const s = self.syms.!;
+        var best: ?DataSpot = null;
+        var at: usize = 0;
+        while (at + 4 <= s.len) {
+            const len = (try read_int(u16, s, at)) as usize;
+            const kind = try read_int(u16, s, at + 2);
+            if (len < 2 or at + 2 + len > s.len) break;
+            if ((kind == 0x110c or kind == 0x110d) and len >= 2 + 11) {
+                const nm = mem.cstr_at(s[0 .. at + 2 + len], at + 14);
+                const last = nm.len > name.len and nm.ends_with(name) and nm[nm.len - name.len - 1] == '.';
+                if (nm == name or (last and best == null)) {
+                    best = .{
+                        .spot = .{ .isect = try read_int(u16, s, at + 12), .off = try read_int(u32, s, at + 8) },
+                        .type_index = try read_int(u32, s, at + 4)
+                    };
+                    if (nm == name) return best;
+                }
+            }
+            at += 2 + len;
+        }
+        return best;
+    }
+
+    pub const DataSpot = struct { spot: Spot, type_index: u32 };
+
     // 反向：源文件（路径结尾对得上 file_suffix）的第 line 行 → 地址。没有恰好这一行时取后面最近的有代码的行；同一行取最低地址
     const LineMatch = struct {
         line: u32 = 0xffffffff,

@@ -1,0 +1,212 @@
+//*
+大块内存是谁要的：进程里 4 KB 以上的块（系统分配器的，和 Gpa 的 64 KB 页）加起来超过 256 MB 以后，每要一块记下调用栈，
+放掉时减掉；`basalt heap <进程号>` 从外面读出来，看内存一直涨是谁在要——已经涨起来了的进程也能看，不用重开。
+
+2026-12-22 自己定的：平时只多一次原子加（小程序永远走不到记录那步）；记的是块、不是每次分配——区（Arena）、列表变大、Gpa 拿页
+最后都是要一大块，谁在要就是谁在涨。小于 4 KB 的零碎不算。
+调用栈由运行时装上的函数抓（crash.bsl 的 bs_crash_install）：这个模块也进没有运行时的程序，不能直接引用它。
+*//
+import .system.{os_alloc, os_free};
+
+pub const min_block: usize = 4096; // 比它小的不管
+pub const depth = 24; // 一个调用栈最多记几层（开头两三层是这里和分配器自己的，看的时候去掉）
+
+pub const Capture = *fn ([*]usize, u32, u32) u32; // 同 bs_capture_stack(pcs, max, skip)
+
+/// 一处要内存的地方：调用栈一样的算一处
+pub const Site = struct {
+    pcs: [depth]usize,
+    count: usize, // pcs 里有几个
+    live: usize, // 现在还占着的字节
+    blocks: usize, // 现在还占着几块
+    total: usize, // 一共要过多少字节
+};
+
+pub const Block = struct { addr: usize, size: usize, site: usize }; // addr 是 0：空位
+
+/// 读的人（别的进程）照这个布局读：改了布局就换 version
+pub const Owners = struct {
+    magic: u64 = 0x53_52_45_4e_57_4f_53_42, // "BSOWNERS"
+    version: usize = 1,
+    held: usize = 0, // 现在占着的大块一共多少字节（没记的也算）
+    from: usize = 256 * 1024 * 1024, // held 超过它才开始记
+    lock: usize = 0,
+    capture: ?Capture = null,
+    sites: ?[*]Site = null,
+    site_count: usize = 0,
+    blocks: ?[*]Block = null,
+    block_slots: usize = 0, // 2 的幂
+    block_count: usize = 0,
+    missed: usize = 0, // 没地方记的字节（调用栈的种类太多了）
+};
+
+/// `basalt heap` 按名字（std.core.mem.owners.state）从调试信息、符号表里找它
+pub var state: Owners = .{};
+
+pub const max_sites = 8192;
+
+/// 从占了多少字节起开始记；0：从头记
+pub fn record_from(bytes: usize) void {
+    #atomic_store(&state.from, bytes, .relaxed);
+}
+
+/// 向系统要了一大块（addr 起 size 字节）
+pub fn grew(addr: usize, size: usize) void {
+    const held = #atomic_rmw(&state.held, .add, size, .relaxed) +% size;
+    if (held >= #atomic_load(&state.from, .relaxed)) record(addr, size);
+}
+
+/// 还回去了
+pub fn shrank(addr: usize, size: usize) void {
+    _ = #atomic_rmw(&state.held, .sub, size, .relaxed);
+    if (#atomic_load(&state.block_count, .relaxed) != 0) forget(addr);
+}
+
+fn enter() void {
+    while (#atomic_rmw(&state.lock, .xchg, 1, .acquire) != 0) {
+        while (#atomic_load(&state.lock, .relaxed) != 0) #spin_hint();
+    }
+}
+
+fn leave() void {
+    #atomic_store(&state.lock, 0, .release);
+}
+
+@cold
+@inline(.never)
+fn record(addr: usize, size: usize) void {
+    const capture = state.capture ?? return;
+    var pcs = #zero([depth]usize);
+    const n = capture(&pcs, depth, 0) as usize; // 拿锁以前抓：抓的时候不会再来要内存，但可能等别的锁
+    if (n == 0) return;
+    enter();
+    defer leave();
+    if (!room()) return;
+    const site = find_site(&pcs, n) ?? { state.missed += size; return; };
+    const s = &state.sites.![site];
+    s.live += size;
+    s.blocks += 1;
+    s.total += size;
+    put(.{ .addr, .size, .site });
+    #atomic_store(&state.block_count, state.block_count + 1, .relaxed);
+}
+
+@cold
+@inline(.never)
+fn forget(addr: usize) void {
+    enter();
+    defer leave();
+    const blocks = state.blocks ?? return;
+    const mask = state.block_slots - 1;
+    var i = slot(addr, mask);
+    while (blocks[i].addr != addr) {
+        if (blocks[i].addr == 0) return; // 开始记以前要的
+        i = (i + 1) & mask;
+    }
+    const s = &state.sites.![blocks[i].site];
+    s.live -= blocks[i].size;
+    s.blocks -= 1;
+    #atomic_store(&state.block_count, state.block_count - 1, .relaxed);
+    // 空出来的位置由后面的往前补：不留墓碑
+    var hole = i;
+    var j = i;
+    while (true) {
+        j = (j + 1) & mask;
+        if (blocks[j].addr == 0) break;
+        const home = slot(blocks[j].addr, mask);
+        if (((j -% home) & mask) >= ((j -% hole) & mask)) { // 它本来该在 hole 或者更前面
+            blocks[hole] = blocks[j];
+            hole = j;
+        }
+    }
+    blocks[hole].addr = 0;
+}
+
+fn slot(addr: usize, mask: usize) usize {
+    const h = (addr as u64 >> 12) *% 0x9e3779b97f4a7c15;
+    return (h >> 20) as usize & mask;
+}
+
+fn put(b: Block) void {
+    const blocks = state.blocks.!;
+    const mask = state.block_slots - 1;
+    var i = slot(b.addr, mask);
+    while (blocks[i].addr != 0) i = (i + 1) & mask;
+    blocks[i] = b;
+}
+
+// 表里还放得下一块（第一次、占到一半时要一张大一倍的）
+fn room() bool {
+    if (state.sites == null) {
+        const p = os_alloc(max_sites * #size_of(Site), 16) ?? return false;
+        p[0 .. max_sites * #size_of(Site)].fill(0);
+        state.sites = p as [*]Site;
+    }
+    if (state.block_count * 2 < state.block_slots) return true;
+    const slots = #max(state.block_slots * 2, 16384);
+    const p = os_alloc(slots * #size_of(Block), 16) ?? return false;
+    p[0 .. slots * #size_of(Block)].fill(0);
+    const old = state.blocks;
+    const n = state.block_slots;
+    state.blocks = p as [*]Block;
+    state.block_slots = slots;
+    if (old) |q| {
+        for b in q[0..n] { if (b.addr != 0) put(b); }
+        os_free(q as [*]u8, n * #size_of(Block), 16);
+    }
+    return true;
+}
+
+// 这个调用栈是第几处；新的加进去，满了是 null
+fn find_site(pcs: *const [depth]usize, n: usize) ?usize {
+    var h: u64 = n as u64;
+    for x in pcs[0..n] { h = (h ^ (x as u64)) *% 0x100000001b3; }
+    var i = (h ^ (h >> 29)) as usize % max_sites;
+    const sites = state.sites.!;
+    for _ in [0..max_sites) {
+        const s = &sites[i];
+        if (s.count == 0) {
+            if (state.site_count * 4 >= max_sites * 3) return null;
+            s.pcs = pcs.*;
+            s.count = n;
+            state.site_count += 1;
+            return i;
+        }
+        if (s.count == n and same(&s.pcs, pcs)) return i;
+        i = (i + 1) % max_sites;
+    }
+    return null;
+}
+
+fn same(x: *const [depth]usize, y: *const [depth]usize) bool {
+    for a, b in x, y { if (a != b) return false; }
+    return true;
+}
+
+test "大块内存的记录：过了门槛的都记下、记在同一处，表变大以后也找得到；放掉的不再有" {
+    if (state.capture == null) return; // 没有抓栈的平台
+    const before = state.from;
+    defer record_from(before);
+    record_from(0);
+    var ps: [300]?[*]u8 = undefined;
+    for *p in ps[0..] {
+        p.* = os_alloc(8192, 16);
+        grew(#int_from_ptr(p.*.!), 8192);
+    }
+    const first = site_of(#int_from_ptr(ps[0].!)); // 别的测试也在要内存：只看自己这几块
+    try #expect(first != null);
+    for p in ps[0..] { try #expect(site_of(#int_from_ptr(p.!)) == first); }
+    for p in ps[0..] { shrank(#int_from_ptr(p.!), 8192); }
+    for p in ps[0..] {
+        try #expect(site_of(#int_from_ptr(p.!)) == null);
+        os_free(p, 8192, 16);
+    }
+}
+
+fn site_of(addr: usize) ?usize {
+    enter();
+    defer leave();
+    const blocks = state.blocks ?? return null;
+    for b in blocks[0..state.block_slots] { if (b.addr == addr) return b.site; }
+    return null;
+}

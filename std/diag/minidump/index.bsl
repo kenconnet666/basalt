@@ -1,6 +1,6 @@
 //*
 自己写的 minidump（Windows 的崩溃转储，WinDbg / Visual Studio / LLDB 都能打开，不靠 dbghelp 的 MiniDumpWriteDump）。
-2026-12-15 自己定的：写进程里线程的上下文和栈、模块表（带 PDB 的 CodeView 记录，调试器靠它找符号）、异常记录，别的内存不写（不是完整转储）；
+2026-12-15 自己定的：写进程里线程的上下文和栈、模块表（带 PDB 的 CodeView 记录，调试器靠它找符号）、异常记录，别的内存不写（要全部内存的用 write_process 的 full）；
 理由：MiniDumpWriteDump 要加载 dbghelp、崩溃时在出事的进程里跑一大段不受我们控制的代码，自己写只用几个 kernel32 调用、不分配大块、能在崩溃的路径上放心用。
 布局照 Microsoft 的文档（minidumpapiset.h）：文件头 + 流目录 + 各个流；这个文件是和系统无关的编码（Dump → 字节），收集在 minidump_os.windows.bsl。
 Linux 上不写转储：系统自己的 core（ulimit -c）和 gdb / lldb 的 gcore 就是转储，这里 write / install 返回 error.unsupported。
@@ -8,10 +8,18 @@ Linux 上不写转储：系统自己的 core（ulimit -c）和 gdb / lldb 的 gc
 用法：
     minidump.write(a, "crash.dmp", null)    // 现在写一份当前进程的
     minidump.install(a, "dumps")            // 以后崩溃（未处理的异常）时在这个文件夹里写一份，再交给原来的处理
+    minidump.write_process(a, pid, "x.dmp", true) // 别的正在跑的进程的（true：带上它全部的内存），写完它接着跑
+    minidump.open(a, "x.dmp")               // 读一份：线程、模块、当时的内存（std.diag.debugger 的 open_dump 用它看调用栈）
 *//
 
 import std.core.mem;
 import std.core.collections.{List, RawList};
+import std.io;
+import std.io.{File};
+import std.io.fs;
+import std.core.text;
+import ..sym.symbolizer_os.{os_read_file};
+import ..sym.pe;
 
 // MINIDUMP_STREAM_TYPE
 const stream_thread_list: u32 = 3;
@@ -19,7 +27,9 @@ const stream_module_list: u32 = 4;
 const stream_memory_list: u32 = 5;
 const stream_exception: u32 = 6;
 const stream_system_info: u32 = 7;
+const stream_memory64_list: u32 = 9;
 const stream_misc_info: u32 = 15;
+const stream_thread_names: u32 = 24;
 
 pub const Thread = struct {
     id: u32,
@@ -27,6 +37,7 @@ pub const Thread = struct {
     stack_base: u64 = 0, // 栈内存的起始地址（stack 的第一个字节在进程里的地址）
     stack: []const u8 = "",
     context: []const u8 = "", // 平台的 CONTEXT 原样（x64 是 1232 字节）
+    name: []const u16 = &.{}, // 起过的名字，UTF-16
 };
 
 pub const Module = struct {
@@ -39,6 +50,9 @@ pub const Module = struct {
 };
 
 pub const Region = struct { base: u64, data: []const u8 };
+
+// 进程里的一段内存；at：内容在转储文件里的位置
+pub const Range = struct { base: u64, size: u64, at: u64 = 0 };
 
 pub const Exception = struct {
     thread_id: u32,
@@ -67,6 +81,7 @@ pub const Dump = struct {
     modules: []const Module = &.{},
     regions: []const Region = &.{}, // 栈之外还要带上的内存（TEB 等）
     exception: ?Exception = null,
+    full: []const Range = &.{}, // 全部内存：encode 只写表，内容由写文件的人按这个顺序接在后面（几个 GB，不在内存里攒）
 };
 
 // 小端写一个 T（宽度跟着类型：put(o, a, u32, x)）
@@ -109,8 +124,6 @@ const Data = struct {
 
 // 一份转储的全部字节（调用方用 a 释放）
 pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
-    var streams: u32 = 4 + 1 + 1; // 系统、线程、模块、内存、杂项（进程号）+ 有异常时的异常
-    if (d.exception == null) streams -= 1;
     // 内存表：每个线程的栈 + 额外的区域，按地址排
     var mems = List(Region).init(a);
     defer mems.deinit();
@@ -125,21 +138,23 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
             mems.items[j - 1] = tmp;
         }
     }
-    // 各个流的大小和位置
+    var named: u32 = 0;
+    for *t in d.threads { if (t.name.len != 0) named += 1; }
+    // 各个流：种类、大小，按这个顺序挨着放在目录后面（没有的大小是 0，不进目录）
+    const parts = [_][2]u32{
+        .{ stream_system_info, 56 }, .{ stream_thread_list, 4 + d.threads.len as u32 * 48 },
+        .{ stream_module_list, 4 + d.modules.len as u32 * 108 },
+        .{ stream_memory_list, 4 + mems.items.len as u32 * 16 },
+        .{ stream_misc_info, 24 }, .{ stream_exception, if (d.exception != null) 168 else 0 },
+        .{ stream_thread_names, if (named != 0) 4 + named * 12 else 0 },
+        .{ stream_memory64_list, if (d.full.len != 0) 16 + d.full.len as u32 * 16 else 0 }
+    };
+    var streams: u32 = 0;
+    for p in parts { if (p[1] != 0) streams += 1; }
     const dir_at: u32 = 32;
-    const sys_at = dir_at + streams * 12;
-    const sys_len: u32 = 56;
-    const thr_at = sys_at + sys_len;
-    const thr_len: u32 = 4 + (d.threads.len as u32) * 48;
-    const mod_at = thr_at + thr_len;
-    const mod_len: u32 = 4 + (d.modules.len as u32) * 108;
-    const mem_at = mod_at + mod_len;
-    const mem_len: u32 = 4 + (mems.items.len as u32) * 16;
-    const misc_at = mem_at + mem_len;
-    const misc_len: u32 = 24;
-    const exc_at = misc_at + misc_len;
-    const exc_len: u32 = 168;
-    var data = Data{ .start = exc_at + (if (d.exception != null) exc_len else 0) };
+    var end = dir_at + streams * 12;
+    for p in parts { end += p[1]; }
+    var data = Data{ .start = end };
 
     defer data.bytes.deinit(a);
     defer data.seen.deinit(a);
@@ -152,27 +167,15 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
     put(&out, a, u32, dir_at);
     put(&out, a, u32, 0); // 校验和
     put(&out, a, u32, d.time);
-    put(&out, a, u64, 0); // 标志（MiniDumpNormal）
+    put(&out, a, u64, if (d.full.len != 0) 2 else 0); // 标志：MiniDumpWithFullMemory / MiniDumpNormal
     // 流目录
-    put(&out, a, u32, stream_system_info);
-    put(&out, a, u32, sys_len);
-    put(&out, a, u32, sys_at);
-    put(&out, a, u32, stream_thread_list);
-    put(&out, a, u32, thr_len);
-    put(&out, a, u32, thr_at);
-    put(&out, a, u32, stream_module_list);
-    put(&out, a, u32, mod_len);
-    put(&out, a, u32, mod_at);
-    put(&out, a, u32, stream_memory_list);
-    put(&out, a, u32, mem_len);
-    put(&out, a, u32, mem_at);
-    put(&out, a, u32, stream_misc_info);
-    put(&out, a, u32, misc_len);
-    put(&out, a, u32, misc_at);
-    if (d.exception != null) {
-        put(&out, a, u32, stream_exception);
-        put(&out, a, u32, exc_len);
-        put(&out, a, u32, exc_at);
+    var at = dir_at + streams * 12;
+    for p in parts {
+        if (p[1] == 0) continue;
+        put(&out, a, u32, p[0]);
+        put(&out, a, u32, p[1]);
+        put(&out, a, u32, at);
+        at += p[1];
     }
     // 系统信息
     put(&out, a, u16, d.system.arch);
@@ -222,7 +225,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
         put(&out, a, u32, data.add(a, r.data));
     }
     // 杂项：只写进程号（MINIDUMP_MISC1_PROCESS_ID）
-    put(&out, a, u32, misc_len);
+    put(&out, a, u32, 24);
     put(&out, a, u32, 1);
     put(&out, a, u32, d.pid);
     zeros(&out, a, 12);
@@ -240,6 +243,27 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
         put(&out, a, u32, e.context.len as u32);
         put(&out, a, u32, if (e.context.len != 0) (data.add(a, e.context)) else 0);
     }
+    // 线程的名字（MINIDUMP_THREAD_NAME：线程号 4、名字的位置 8，挨着放）
+    if (named != 0) {
+        put(&out, a, u32, named);
+        for *t in d.threads {
+            if (t.name.len == 0) continue;
+            put(&out, a, u32, t.id);
+            put(&out, a, u64, data.add_string(a, t.name) as u64);
+        }
+    }
+    // 全部内存：段数、内容从哪开始，每段的地址和大小（内容挨着放）
+    if (d.full.len != 0) {
+        put(&out, a, u64, d.full.len as u64);
+        const from = out.items.len;
+        put(&out, a, u64, 0); // 数据区多长还不知道：最后填
+        for *x in d.full {
+            put(&out, a, u64, x.base);
+            put(&out, a, u64, x.size);
+        }
+        while (data.bytes.items.len % 16 != 0) data.bytes.push(a, 0);
+        mem.write(u64, out.items[from..].ptr, (out.items.len + data.bytes.items.len) as u64, .little);
+    }
     out.append_slice(a, data.bytes.items);
     return out.to_owned_slice(a);
 }
@@ -254,6 +278,217 @@ pub fn write(a: mem.Allocator, path: []const u8, ex: usize) !void {
     try os_write_file(path, bytes);
 }
 
+/// 给正在跑的 pid 写一份转储到 path，写的时候它停着、写完接着跑；full：带上它全部的内存（文件和它占的内存一样大）。
+/// 给写了多少字节
+pub fn write_process(a: mem.Allocator, pid: u32, path: []const u8, full: bool) !u64 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    return os_snapshot(arena.allocator(), pid, path, full);
+}
+
+// ---------------------------------------------------------------- 读
+
+/// 打开的转储。内存照文件里有的给；没存下来的，落在某个模块里的（代码、只读数据、展开栈要的表）从磁盘上的那个文件里读——
+/// 时间戳对得上才用。用完 deinit
+pub const Opened = struct {
+    arena: mem.Arena,
+    file: File,
+    pid: u32 = 0,
+    time: u32 = 0,
+    threads: []Thread = &.{}, // 栈的内容不在这里（经 read 读）
+    modules: []Module = &.{},
+    ranges: []Range = &.{}, // 按地址排
+    exception: ?Exception = null,
+    images: []Image = &.{}, // 和 modules 一一对应
+
+    const Image = struct {
+        tried: bool = false,
+        bytes: []const u8 = "",
+        pe: ?pe.Pe = null,
+
+        // 加载以后 rva 起的内容（重定位、导入表填上的看不到），给了几个字节；能写的节不给：当时是什么值文件里没有
+        fn read(self: *const Image, rva: u32, buf: []u8) usize {
+            const secs = if (self.pe) |*p| p.sections else return 0;
+            var from = rva as usize; // 头：文件里在哪就在哪
+            var n = #min(buf.len, 0x1000 -| from);
+            for s in secs {
+                if (rva < s.rva or rva - s.rva >= #min(s.vsize, s.raw_size)) continue;
+                from = (s.raw_ptr + (rva - s.rva)) as usize;
+                n = if (s.writable) 0 else #min(buf.len, (#min(s.vsize, s.raw_size) - (rva - s.rva)) as usize);
+            }
+            if (from + n > self.bytes.len) return 0;
+            mem.copy(buf[0..n], self.bytes[from .. from + n]);
+            return n;
+        }
+    };
+    const Named = struct { id: u32, name: []const u16 };
+
+    pub fn deinit(self: *Opened) void {
+        self.file.close(io.blocking());
+        self.arena.deinit();
+    }
+
+    /// 当时 addr 起的内存；有一个字节没有就是 false
+    pub fn read(self: *Opened, addr: u64, buf: []u8) bool {
+        var done: usize = 0;
+        while (done < buf.len) {
+            const n = self.read_some(addr + done as u64, buf[done..]);
+            if (n == 0) return false;
+            done += n;
+        }
+        return true;
+    }
+
+    fn read_some(self: *Opened, addr: u64, buf: []u8) usize {
+        var lo: usize = 0;
+        var hi = self.ranges.len;
+        while (lo < hi) { // 最后一段从 addr 或者更前面开始的
+            const mid = (lo + hi) / 2;
+            if (self.ranges[mid].base <= addr) lo = mid + 1 else hi = mid;
+        }
+        if (lo != 0) {
+            const x = &self.ranges[lo - 1];
+            if (addr - x.base < x.size) {
+                const n = #min(buf.len as u64, x.size - (addr - x.base)) as usize;
+                return fs.read_at_sync(self.file, buf[0..n], x.at + (addr - x.base)) catch 0;
+            }
+        }
+        for *m, i in self.modules, [0..) {
+            if (addr < m.base or addr - m.base >= m.size as u64) continue;
+            return self.image(i).read((addr - m.base) as u32, buf);
+        }
+        return 0;
+    }
+
+    /// 磁盘上第 i 个模块的文件还是当时那个
+    pub fn has_image(self: *Opened, i: usize) bool {
+        return self.image(i).bytes.len != 0;
+    }
+
+    fn image(self: *Opened, i: usize) *Image {
+        const x = &self.images[i];
+        if (x.tried) return x;
+        x.tried = true;
+        const a = self.arena.allocator();
+        const bytes = os_read_file(a, text.from_utf16(a, self.modules[i].name)) ?? return x;
+        const at = mem.try_int_at(u32, bytes, 0x3c, .little) ?? return x;
+        if ((mem.try_int_at(u32, bytes, at as usize + 8, .little) ?? return x) != self.modules[i].timestamp) return x; // 换过了
+        x.pe = pe.parse(a, bytes) catch return x;
+        x.bytes = bytes;
+        return x;
+    }
+};
+
+pub fn open(a: mem.Allocator, path: []const u8) !Opened {
+    var self = Opened{ .arena = mem.Arena.init(a), .file = try fs.open_file(path, .{}, false) };
+    errdefer self.deinit();
+    const al = self.arena.allocator();
+    const head = try chunk(&self, 0, 32);
+    if (le(u32, head, 0) != 0x504d444d) return error.bad_dump;
+    self.time = le(u32, head, 20);
+    const dir = try chunk(&self, le(u32, head, 12) as u64, le(u32, head, 8) as usize * 12);
+    @allow(.deinit) // 在区里
+    var ranges = List(Range).init(al);
+    @allow(.deinit)
+    var names: RawList(Opened.Named) = .{};
+    var at: usize = 0;
+    while (at < dir.len) : (at += 12) {
+        const b = try chunk(&self, le(u32, dir, at + 8) as u64, le(u32, dir, at + 4) as usize);
+        switch (le(u32, dir, at)) {
+            stream_thread_list => {
+                self.threads = mem.alloc(al, Thread, le(u32, b, 0) as usize);
+                for *t, i in self.threads, [0..) {
+                    const e = 4 + i * 48;
+                    t.* = .{ .id = le(u32, b, e), .teb = le(u64, b, e + 16), .stack_base = le(u64, b, e + 24) };
+                    t.context = try chunk(&self, le(u32, b, e + 44) as u64, le(u32, b, e + 40) as usize);
+                }
+            },
+            stream_module_list => {
+                self.modules = mem.alloc(al, Module, le(u32, b, 0) as usize);
+                self.images = mem.alloc(al, Opened.Image, self.modules.len);
+                for *m, i in self.modules, [0..) {
+                    const e = 4 + i * 108;
+                    m.* = .{
+                        .base = le(u64, b, e),
+                        .size = le(u32, b, e + 8),
+                        .timestamp = le(u32, b, e + 16),
+                        .name = try string(&self, le(u32, b, e + 20) as u64)
+                    };
+                    self.images[i] = .{};
+                }
+            },
+            stream_memory_list => {
+                for i in [0 .. le(u32, b, 0) as usize) {
+                    const e = 4 + i * 16;
+                    ranges.push(.{
+                        .base = le(u64, b, e),
+                        .size = le(u32, b, e + 8) as u64,
+                        .at = le(u32, b, e + 12) as u64
+                    });
+                }
+            },
+            stream_memory64_list => {
+                var from = le(u64, b, 8);
+                for i in [0 .. le(u64, b, 0) as usize) {
+                    const size = le(u64, b, 24 + i * 16);
+                    ranges.push(.{ .base = le(u64, b, 16 + i * 16), .size, .at = from });
+                    from += size;
+                }
+            },
+            stream_misc_info => self.pid = le(u32, b, 8),
+            stream_exception => self.exception = .{
+                .thread_id = le(u32, b, 0),
+                .code = le(u32, b, 8),
+                .address = le(u64, b, 24),
+                .context = try chunk(&self, le(u32, b, 164) as u64, le(u32, b, 160) as usize)
+            },
+            stream_thread_names => {
+                for i in [0 .. le(u32, b, 0) as usize) {
+                    names.push(al, .{
+                        .id = le(u32, b, 4 + i * 12),
+                        .name = try string(&self, le(u64, b, 8 + i * 12))
+                    });
+                }
+            },
+            else => {},
+        }
+    }
+    for *t in self.threads {
+        for n in names.items { if (n.id == t.id) t.name = n.name; }
+    }
+    ranges.items.sort_by(|x, y| => x.base < y.base);
+    self.ranges = ranges.items;
+    return self;
+}
+
+// 文件里 at 起的 n 字节；不够是坏的转储
+fn chunk(d: *Opened, at: u64, n: usize) ![]u8 {
+    if (n > 1 << 28) return error.bad_dump;
+    const buf = mem.alloc(d.arena.allocator(), u8, n);
+    var done: usize = 0;
+    while (done < n) {
+        const got = try fs.read_at_sync(d.file, buf[done..], at + done as u64);
+        if (got == 0) return error.bad_dump;
+        done += got;
+    }
+    return buf;
+}
+
+fn string(d: *Opened, at: u64) ![]const u16 {
+    const n = le(u32, try chunk(d, at, 4), 0) as usize;
+    const b = try chunk(d, at + 4, n);
+    const out = mem.alloc(d.arena.allocator(), u16, n / 2);
+    for *c, i in out, [0..) { c.* = le(u16, b, i * 2); }
+    return out;
+}
+
+// 小端的一个 T（宽度跟着类型）；越界是 0
+fn le(T: type, b: []const u8, at: usize) T {
+    return mem.try_int_at(T, b, at, .little) ?? 0;
+}
+
+// ---------------------------------------------------------------- 崩溃时写
+
 // 以后进程里有未处理的异常（访问违例、栈溢出……）时，在 dir 里写 basalt-<进程号>-<时间>.dmp，再交给原来的处理（运行时的崩溃报告、退出码 102）。
 // 一个进程装一次；a 要一直有效（崩溃时用它分配）
 pub fn install(a: mem.Allocator, dir: []const u8) !void {
@@ -264,15 +499,8 @@ pub fn install(a: mem.Allocator, dir: []const u8) !void {
 
 import builtin;
 import std.core.testing;
-import std.io;
-import std.io.fs;
 import std.core.fmt;
 import std.thread;
-
-// 小端的一个 T（宽度跟着类型）
-fn le(T: type, b: []const u8, at: usize) T {
-    return mem.int_at(T, b, at, .little);
-}
 
 // 在转储里找某种流，返回（位置，大小）
 fn find_stream(b: []const u8, kind: u32) ?[2]u32 {

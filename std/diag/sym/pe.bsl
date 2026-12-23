@@ -9,6 +9,7 @@ pub const Section = struct {
     vsize: u32,
     raw_ptr: u32, // 在文件里的开头
     raw_size: u32,
+    writable: bool = false,
 };
 
 // 段号（从 1 数）:段内偏移
@@ -94,6 +95,7 @@ fn read_sections(data: []const u8, sec_at: usize, secs: []Section) !void {
         s.rva = try read_int(u32, data, at + 12);
         s.raw_size = try read_int(u32, data, at + 16);
         s.raw_ptr = try read_int(u32, data, at + 20);
+        s.writable = (try read_int(u32, data, at + 36)) >> 31 != 0; // IMAGE_SCN_MEM_WRITE
     }
 }
 

@@ -25,6 +25,7 @@ import builtin;
 import std.sys;
 import std.core.prof;
 import std.core.mem.{Allocator, c_allocator};
+import std.core.mem.owners;
 
 const page_size: usize = 64 * 1024;
 const small_max: usize = 8192; // 再大的直接找系统
@@ -110,18 +111,25 @@ fn page_acquire() ?*Page {
     while (pass < 2) : (pass += 1) {
         var it = arenas;
         while (it) |ar| {
-            if (find_page(ar, pass == 0)) |pg| { const outcome: ?*Page = pg; unlock(); return outcome; };
+            if (find_page(ar, pass == 0)) |pg| {
+                unlock();
+                owners.grew(#int_from_ptr(pg), page_size);
+                return pg;
+            }
             it = ar.next;
         }
     }
     const ar = new_arena() ?? { unlock(); return null; };
-    const outcome: ?*Page = claim_page(ar, 1);
+    const got = claim_page(ar, 1); // 新区：第 0 页是区的记录，第 1 页空着
     unlock();
-    return outcome; // 新区：第 0 页是区的记录，第 1 页空着
+    const pg = got ?? return null;
+    owners.grew(#int_from_ptr(pg), page_size);
+    return pg;
 }
 
 // 还一页：留够了就把物理内存还给系统
 fn page_release(pg: *Page) void {
+    owners.shrank(#int_from_ptr(pg), page_size);
     #atomic_store(&pg.heap, null, .relaxed);
     const ar = pg.arena;
     const idx = (#int_from_ptr(pg) - ar.base) / page_size;

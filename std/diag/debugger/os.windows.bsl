@@ -1,6 +1,7 @@
 // 调试器的系统部分：Windows（x64）。Win32 的调试 API；读写别的进程的内存用 ReadProcessMemory / WriteProcessMemory
 
 import std.core.mem;
+import std.core.text;
 import ..sym.frame.{Frame, TypeInfo, Field};
 import std.core.collections.{List, RawList};
 import ..sym.unwind;
@@ -32,6 +33,15 @@ extern fn SetThreadContext(h: isize, ctx: [*]const u8) i32;
 extern fn ReadProcessMemory(proc: isize, addr: *const u8, buf: [*]u8, n: usize, got: *usize) i32;
 extern fn WriteProcessMemory(proc: isize, addr: *u8, buf: [*]const u8, n: usize, wrote: *usize) i32;
 extern fn FlushInstructionCache(proc: isize, addr: ?*const u8, n: usize) i32;
+extern fn OpenProcess(access: u32, inherit: i32, pid: u32) isize;
+extern fn CreateToolhelp32Snapshot(flags: u32, pid: u32) isize;
+extern fn Thread32First(snap: isize, e: [*]u8) i32;
+extern fn Thread32Next(snap: isize, e: [*]u8) i32;
+extern fn Module32FirstW(snap: isize, e: [*]u8) i32;
+extern fn Module32NextW(snap: isize, e: [*]u8) i32;
+extern fn GetThreadTimes(h: isize, born: *u64, died: *u64, kernel: *u64, user: *u64) i32;
+extern fn GetThreadDescription(h: isize, out: *?[*:0]u16) i32;
+extern fn LocalFree(p: ?*anyopaque) ?*anyopaque;
 extern fn TerminateProcess(h: isize, code: u32) i32;
 extern fn CloseHandle(h: isize) i32;
 extern fn GetFinalPathNameByHandleW(h: isize, out: [*]u16, n: u32, flags: u32) u32;
@@ -176,12 +186,14 @@ pub fn os_close(d: *Debugger) void {
             if (code == ev_exit_process) break;
         }
     }
-    _ = CloseHandle(d.thread);
+    if (d.thread != 0) _ = CloseHandle(d.thread);
+    if (d.thread == 0) { for h in d.thandles.items { _ = CloseHandle(h); } } // 观察时一个个开的
     _ = CloseHandle(d.process);
     d.process = 0;
 }
 
 fn mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
+    if (d.dump) |x| return x.read(addr, buf);
     var got: usize = 0;
     return ReadProcessMemory(d.process, #ptr_from_int(*const u8, addr as usize), buf.ptr, buf.len, &got) != 0
         and got == buf.len;
@@ -218,7 +230,14 @@ fn ctx_buf(a: mem.Allocator) ![]u8 {
 }
 
 fn get_ctx(d: *Debugger, h: isize, ctx: []u8) !void {
-    _ = d;
+    if (d.dump) |x| {
+        for *t in x.threads {
+            if (t.id != d.tid or t.context.len < ctx.len) continue;
+            mem.copy(ctx, t.context[0..ctx.len]);
+            return;
+        }
+        return error.not_found;
+    }
     wr32(ctx, 0x30, ctx_all);
     if (GetThreadContext(h, ctx.ptr) == 0) return error.system_error;
 }
@@ -466,21 +485,26 @@ fn load_dll(d: *Debugger, file: isize, base: u64) void {
     const n = GetFinalPathNameByHandleW(file, &buf, 4096, 0);
     if (n == 0 or n >= 4096) return;
     var path: [16384]u8 = undefined;
-    const size = WideCharToMultiByte(65001, 0, &buf, n as i32, &path, 16384, null, null);
-    if (size <= 0) return;
+    add_library(d, narrow(buf[0 .. n as usize], &path) ?? return, base);
+}
+
+fn narrow(w: []const u16, out: []u8) ?[]u8 {
+    const n = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, out.ptr, out.len as i32, null, null);
+    return if (n <= 0) null else out[0 .. n as usize];
+}
+
+// 有配套符号的 DLL 记下来；没有的（系统库）只用它的异常表展开栈
+fn add_library(d: *Debugger, path: []const u8, base: u64) void {
     const a = mem.c_allocator();
     const lib = mem.create(a, Symbols);
     lib.* = .{ .a, .base, .lo = base, .hi = base };
-    var keep = false;
-    ;
-    os_load_symbols(lib, path[0 .. size as usize]) catch { if (!keep) { lib.deinit(); mem.destroy(a, lib); } return; };
-    for s in lib.image.!.sections { lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size)); }
-    d.libraries.push(d.a, lib);
-    keep = true;
-    if (!keep) {
+    os_load_symbols(lib, path) catch {
         lib.deinit();
         mem.destroy(a, lib);
-    }
+        return;
+    };
+    for s in lib.image.!.sections { lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size)); }
+    d.libraries.push(d.a, lib);
 }
 
 fn unload_dll(d: *Debugger, base: u64) void {
@@ -541,6 +565,13 @@ pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     return addr_of(d, spot.isect, spot.off);
 }
 
+// 全局变量：地址（进程里的）和类型号
+pub fn os_find_global(d: *Symbols, name: []const u8) !?DataAt {
+    if (d.pdb == null) return error.no_symbols;
+    const v = (d.pdb.!.find_global(name) catch return error.no_symbols) ?? return null;
+    return .{ .address = addr_of(d, v.spot.isect, v.spot.off) ?? return null, .type_index = v.type_index };
+}
+
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *RawList(u64)) !?u64 {
     if (d.pdb == null) return error.no_symbols;
     var spots: RawList(Spot) = .{};
@@ -557,14 +588,124 @@ fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
     return mem_read(d, addr, buf);
 }
 
-pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
-    // 读新出现的模块的异常表
-    while (d.mods.items.len < d.module_bases.items.len) {
-        const base = d.module_bases.items[d.mods.items.len];
-        const m = unwind.Mem{ .ctx = d, .read = mem_callback };
-        const loaded = unwind.load_module(d.a, m, base) ?? unwind.Module{ .base, .size = 0, .pdata = &.{} };
-        d.mods.push(d.a, loaded);
+// ---------------------------------------------------------------- 从外面看一个正在跑的进程
+
+/// 打开 pid：只读内存、看线程，不当它的调试器（关掉也不影响它）。没有符号的照样能展开栈
+pub fn os_observe(d: *Debugger, pid: u32) !void {
+    d.done = true; // os_close 时只关句柄，不结束它
+    d.pid = pid;
+    d.process = OpenProcess(0x0410, 0, pid); // VM_READ、QUERY_INFORMATION
+    if (d.process == 0) return if (GetLastError() == 5) error.access_denied else error.not_found;
+    const snap = CreateToolhelp32Snapshot(0x18, pid); // 模块（64 位和 32 位的）
+    if (snap == -1) return error.system_error;
+    defer _ = CloseHandle(snap);
+    var e: [0x438]u8 = undefined; // MODULEENTRY32W
+    wr32(&e, 0, 0x438);
+    var more = Module32FirstW(snap, &e) != 0;
+    while (more) : (more = Module32NextW(snap, &e) != 0) {
+        const base = rd64(&e, 24);
+        var w: [260]u16 = undefined;
+        var n: usize = 0;
+        while (n < 260) : (n += 1) {
+            w[n] = e[560 + 2 * n] as u16 | (e[561 + 2 * n] as u16) << 8;
+            if (w[n] == 0) break;
+        }
+        var path: [1024]u8 = undefined;
+        const name = narrow(w[0..n], &path);
+        if (d.module_bases.items.len == 0) { // 第一个是程序自己
+            d.primary.base = base;
+            if (name) |s| os_load_symbols(&d.primary, s) catch {};
+        } else if (name) |s| add_library(d, s, base);
+        d.module_bases.push(d.a, base);
     }
+    if (d.module_bases.items.len == 0) return error.not_found;
+}
+
+/// 看一份转储（d.dump 已经打开）：模块照它记的，磁盘上的文件还是当时那个才用它的符号
+pub fn os_observe_dump(d: *Debugger) void {
+    const x = d.dump ?? return;
+    d.done = true;
+    d.pid = x.pid;
+    for *m, i in x.modules, [0..) {
+        d.module_bases.push(d.a, m.base);
+        if (!x.has_image(i)) continue;
+        const path = text.from_utf16(d.a, m.name);
+        defer mem.free(d.a, path);
+        if (i != 0) {
+            add_library(d, path, m.base);
+            continue;
+        }
+        d.primary.base = m.base;
+        os_load_symbols(&d.primary, path) catch {};
+    }
+}
+
+/// 现在有哪些线程（重新数一遍）
+pub fn os_list_threads(d: *Debugger) !void {
+    for h in d.thandles.items { _ = CloseHandle(h); }
+    d.thandles.clear();
+    d.tids.clear();
+    if (d.dump) |x| {
+        for *t in x.threads { d.tids.push(d.a, t.id); d.thandles.push(d.a, 0); }
+        return;
+    }
+    const snap = CreateToolhelp32Snapshot(0x4, 0);
+    if (snap == -1) return error.system_error;
+    defer _ = CloseHandle(snap);
+    var e: [28]u8 = undefined; // THREADENTRY32
+    wr32(&e, 0, 28);
+    var more = Thread32First(snap, &e) != 0;
+    while (more) : (more = Thread32Next(snap, &e) != 0) {
+        if (rd32(&e, 12) != d.pid) continue;
+        const h = OpenThread(0x4a, 0, rd32(&e, 8)); // 挂起、取上下文、查询
+        if (h == 0) continue;
+        d.tids.push(d.a, rd32(&e, 8));
+        d.thandles.push(d.a, h);
+    }
+}
+
+/// 停住、放开选中的线程（d.tid）；停着时只读它，别让它等
+pub fn os_hold(d: *Debugger) bool {
+    return d.dump != null or SuspendThread(thread_handle(d)) != 0xffffffff;
+}
+
+pub fn os_release(d: *Debugger) void {
+    if (d.dump == null) _ = ResumeThread(thread_handle(d));
+}
+
+/// 选中的线程用了多少秒处理器、叫什么（没起名是空的）
+pub fn os_thread_info(d: *Debugger, a: mem.Allocator) ThreadInfo {
+    if (d.dump) |x| {
+        for *t in x.threads { if (t.id == d.tid) return .{ .tid = d.tid, .name = text.from_utf16(a, t.name) }; }
+        return .{ .tid = d.tid };
+    }
+    const h = thread_handle(d);
+    var born: u64 = 0;
+    var died: u64 = 0;
+    var kernel: u64 = 0;
+    var user: u64 = 0;
+    _ = GetThreadTimes(h, &born, &died, &kernel, &user);
+    var out = ThreadInfo{ .tid = d.tid, .cpu = (kernel + user) as f64 / 1e7 };
+    var name: ?[*:0]u16 = null;
+    if (GetThreadDescription(h, &name) >= 0) {
+        if (name) |p| {
+            var n: usize = 0;
+            while (p[n] != 0) n += 1;
+            var buf: [512]u8 = undefined;
+            if (narrow(p[0..#min(n, 128)], &buf)) |s| out.name = mem.dupe(a, u8, s);
+            _ = LocalFree(p as *anyopaque);
+        }
+    }
+    return out;
+}
+
+/// 展开栈要的模块表先读好：停住线程以后少做事
+pub fn os_prepare(d: *Debugger) void {
+    load_modules(d);
+}
+
+pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
+    load_modules(d);
     var regs = try os_regs(d);
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out = List(StackFrame).init(a);
@@ -574,6 +715,25 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
         if (!unwind.step(d.mods.items, m, &regs)) break;
     }
     return out.to_owned_slice();
+}
+
+// 没有符号的地址：导出它的 DLL 和函数名
+pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
+    load_modules(d);
+    for *m in d.mods.items {
+        if (addr < m.base or addr - m.base >= m.size as u64) continue;
+        return unwind.export_name(out, .{ .ctx = d, .read = mem_callback }, m, addr);
+    }
+    return null;
+}
+
+// 读新出现的模块的异常表
+fn load_modules(d: *Debugger) void {
+    while (d.mods.items.len < d.module_bases.items.len) {
+        const base = d.module_bases.items[d.mods.items.len];
+        const m = unwind.Mem{ .ctx = d, .read = mem_callback };
+        d.mods.push(d.a, unwind.load_module(d.a, m, base) ?? unwind.Module{ .base, .size = 0, .pdata = &.{} });
+    }
 }
 
 // CodeView 编号转成 CONTEXT 里从 RAX 开始的通用寄存器下标；子寄存器读取低位。

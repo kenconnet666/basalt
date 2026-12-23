@@ -51,6 +51,11 @@ pub const Child = struct {
     stdout: ?File = null,
     stderr: ?File = null,
 
+    /// 进程号
+    pub fn id(self: *const Child) u32 {
+        return os_child_id(self);
+    }
+
     // 等它结束，返回退出码；先关掉 stdin 的管道；stdout / stderr 的管道要自己关（读完以后）
     pub fn wait(self: *Child, io: Io) u32 {
         if (self.stdin) |f| {

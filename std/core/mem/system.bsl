@@ -1,5 +1,6 @@
 // 这个模块也单独进入宿主运行时，不能依赖分配器接口、堆或诊断输出。
 import builtin;
+import .owners;
 import .wasm_heap as wasm_heap;
 
 pub const system_alloc = bs_sys_alloc;
@@ -16,7 +17,22 @@ const malloc_align = 2 * #size_of(usize);
 // Windows 不经 C 库：进程堆（toolchain.md 第 3 节的 ④）。消毒器的构建照旧 malloc：ASan 只拦 malloc 这一族
 const heap = builtin.os == .windows and builtin.sanitize == .none;
 
+// 大块的记一笔（owners.bsl：内存是谁要的）
+const tracked = hosted and builtin.arch != "wasm32";
+
 export fn bs_sys_alloc(size: usize, align: usize) ?[*]u8 {
+    const p = os_alloc(size, align) ?? return null;
+    if (tracked and size >= owners.min_block) owners.grew(#int_from_ptr(p), size);
+    return p;
+}
+
+export fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void {
+    if (tracked and size >= owners.min_block) { if (p) |q| owners.shrank(#int_from_ptr(q), size); }
+    os_free(p, size, align);
+}
+
+// 不记的：上面两个和 owners.bsl 自己的表用
+pub fn os_alloc(size: usize, align: usize) ?[*]u8 {
     if (hosted) {
         // 指针差必须装得进 isize。对齐接口接受任意大小，不把 size 向上取整。
         const max = ~(0 as usize) >> 1;
@@ -48,7 +64,7 @@ export fn bs_sys_alloc(size: usize, align: usize) ?[*]u8 {
     return null;
 }
 
-export fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void {
+pub fn os_free(p: ?[*]u8, size: usize, align: usize) void {
     _ = size;
     if (bare_wasm) {
         wasm_heap.heap_free(p);
