@@ -1,4 +1,5 @@
 // 裸的 wasm64（wasm64-none、std.wasm）：入口 _start、经宿主的输出，64 位指针的切片、结构体的拷贝、128 位整数的乘（soft_ti）、
+// #round（一半的远离 0：没有指令也没有 C 数学库，编译器自己展开）、
 // main 返回错误（错误名打到标准错误、退出码 1）；在 Node 里跑（tools/ci/wasm_run.mjs 给宿主的导入）
 // #targets: wasm64-none
 // #release
@@ -8,6 +9,7 @@
 // #output: copy ok
 // #output: slice ok
 // #output: wide ok
+// #output: round ok
 // #output: error.done
 import std.wasm;
 
@@ -33,5 +35,7 @@ pub fn main() !void {
     const xs = [_]u32{ 1, 2, 3, 4, 5 };
     if (sum(xs[1..#black_box(4 as usize)]) == 9) wasm.print("slice ok\n");
     if (wide(#black_box(0x1_0000_0000_0000_0000 as u128), 3) == 0x3_0000_0000_0000_0000) wasm.print("wide ok\n");
+    if (#round(#black_box(2.5 as f64)) == 3 and #round(#black_box(-2.5 as f32)) == -3 and #round(#black_box(0.49 as f64)) == 0)
+        wasm.print("round ok\n");
     return error.done;
 }

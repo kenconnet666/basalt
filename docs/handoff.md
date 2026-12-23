@@ -24,7 +24,7 @@
 
 - 小步做，验证后用中文提交。整理、功能和平台合并分开提交。已被取代的决定在原处改写。
 - 改函数体的生成（`selfhost/llvm/body.bsl`）后在仓库根目录执行 `python -B tests/codegen/check.py build/win-debug/basalt.exe`（Linux 用 `python3 -B tests/codegen/check.py build/linux-debug/basalt`）：按 debug、release 编、跑那批样例，核对输出、panic 的位置、错误追踪和调试器停下时的变量。
-- 先用 `basalt check selfhost --deny-warnings`、`basalt test std/diag/index.bsl` 或 `basalt test-cases 片段` 验证相应模块。改编译器或运行时时按 [构建步骤](compiler.md) 自举，保留编辑器正在使用的 LSP。
+- 先用 `basalt check selfhost --deny-warnings`、`basalt test std/diag` 或 `basalt test-cases 片段` 验证相应模块。改编译器或运行时时按 [构建步骤](compiler.md) 自举，保留编辑器正在使用的 LSP。
 - 推送前在独立工作树后台跑 `.\ci.ps1 -Worktree`；有未提交改动时加 `-Snapshot`。核对 `refs/ci/snapshot` 和要发布的源码树，日志在 `basalt-out/ci-windows.log`、`ci-linux.log`。不要把其他提交的结果算到当前版本上。
 - 其他平台在 `C:\code\basalt-ports` 里用 `ports/<平台>` 和 PR。先同步主线，完成本地能做的检查后再合回主线并同步两端。远端 CI 不阻塞本地工作，按提交号核查实际步骤，尤其留意可失败的任务和被取消的任务。
 - 记录数据时说明机器、目标、构建档和缓存状态。涉及公共 API、跨模块重构或大的架构取舍先给用户方案。涉及 LLVM 上游的 PR #252594 和 issue #252595，评审回复先给用户看。

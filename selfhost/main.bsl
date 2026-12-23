@@ -193,7 +193,7 @@ fn help(out: io.Writer, self_name: []const u8) void {
         \\                                              BASALT_DAEMON=0 or CI: run each command in a fresh basalt-core)
         \\  build <file.bsl> [options]                  build; prints the program's path
         \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
-        \\  test <file.bsl> [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks (wasm targets: one process per test; --runner="cmd args")
+        \\  test [file.bsl | folder]… [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks of a file, or of the whole package (wasm targets: one process per test; --runner="cmd args")
         \\  bench <file.bsl> [--time=s] [--save=name] [--baseline=name] [-- name-part…]   run the bench blocks (built with -O2), compare with a baseline
         \\  debug <file.bsl> [--batch] [-- args…]       build and debug (type help for commands, --batch reads a script from stdin)
         \\  debug --exe <program> [-- args…]            debug an existing executable with symbols (--lldb to use LLDB)
@@ -216,7 +216,7 @@ fn help(out: io.Writer, self_name: []const u8) void {
         \\  pkgs [list | gc [--days=30]]                the machine-wide package store: list it, remove packages unused for a while
         \\  version                                     the toolchain's version
         \\  test-cases [--slow] [--target=t] [path-part…] run tests/cases (lex, syntax, sema, run) and check their expectations
-        \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
+        \\  check [path…] [--deny-warnings]             check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\  def | refs | types | symbols | rename | actions | complete FILE:LINE[:COL] …   for agents: the MCP tools on the command line
         \\                                              (where a name is declared, its uses, types per line, declarations, rename,

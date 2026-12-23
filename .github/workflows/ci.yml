@@ -254,7 +254,7 @@ jobs:
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=wasm32-wasi "--runner=$WASMTIME run --dir=." | grep -v '^ok '
       - name: 裸的 wasm64 上跑 std.core 的单元测试（basalt test：一个测试一个进程、Node 里跑）
         shell: bash
-        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test std/core/mem/leb128.bsl --target=wasm64-none | tail -3
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test std/core --target=wasm64-none | tail -3
       - name: 裸的 wasm64 的用例（经 tools/ci/wasm_run.mjs 在 Node 里跑）
         shell: bash
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases bare/wasm64 | grep -v '^ok '

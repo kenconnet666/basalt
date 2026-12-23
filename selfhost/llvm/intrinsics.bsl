@@ -53,7 +53,7 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
         .floor => return unary(e, "llvm.floor", a0.!),
         .ceil => return unary(e, "llvm.ceil", a0.!),
         .trunc => return unary(e, "llvm.trunc", a0.!),
-        .round => return unary(e, "llvm.round", a0.!),
+        .round => return if (e.opts.platform.is_bare()) round_inline(e, a0.!) else unary(e, "llvm.round", a0.!),
         .sin => return unary(e, "llvm.sin", a0.!),
         .cos => return unary(e, "llvm.cos", a0.!),
         .tan => return unary(e, "llvm.tan", a0.!),
@@ -458,6 +458,19 @@ fn byte_swap(e: *Emitter, value: *llvm.Value) Val {
 }
 
 // 一个参数、按参数类型重载的 LLVM 内建
+// 裸机没有 C 数学库，而“一半的远离 0”在 wasm、Cortex-M 上没有指令，LLVM 只会去调 round / roundf：自己展开。
+// t = trunc(x)，差得够半个就再往外走一格；x - t 是精确的，所以和库函数逐位一样，无穷和 NaN 原样出来
+fn round_inline(e: *Emitter, x: *llvm.Value) Val {
+    const api = e.api;
+    const ft = api.type_of(x);
+    const fs = if (api.get_type_kind(ft) == .vector) api.get_element_type(ft).! else ft;
+    const t = e.call_intrinsic("llvm.trunc", &.{ft}, &.{x});
+    const off = e.call_intrinsic("llvm.fabs", &.{ft}, &.{api.build_f_sub(e.b, x, t, "")});
+    const step = e.call_intrinsic("llvm.copysign", &.{ft}, &.{ e.splat_like(ft, api.const_real(fs, 1.0)), x });
+    const far = api.build_f_cmp(e.b, .oge, off, e.splat_like(ft, api.const_real(fs, 0.5)), "");
+    return .{ .a = api.build_select(e.b, far, api.build_f_add(e.b, t, step, ""), t, "") };
+}
+
 fn unary(e: *Emitter, name: []const u8, a: *llvm.Value) Val {
     return .{ .a = e.fp(e.call_intrinsic(name, &.{e.api.type_of(a)}, &.{a})) };
 }

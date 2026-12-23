@@ -24,6 +24,7 @@ const Request = struct {
     verb: Verb,
     opts: build.Options,
     input: ?[]const u8 = null,
+    more: RawList([]const u8) = .{}, // test / check 能给几个文件、文件夹：第二个起在这里，一个个来
     pass: RawList([]const u8) = .{}, // 交给跑起来的程序的：-- 后面的，和测试、基准的运行器自己认的选项
     debug: debugger.Options = .{},
     runner: RawList([]const u8) = .{}, // --runner=：wasm 的测试在哪个命令里跑
@@ -33,6 +34,7 @@ const Request = struct {
     fn deinit(self: *Request) void {
         self.pass.deinit(self.a);
         self.runner.deinit(self.a);
+        self.more.deinit(self.a);
     }
 
     // 文件和选项的先后随便；写错了的报了、给 false
@@ -49,10 +51,14 @@ const Request = struct {
                 self.opts.output = rest[i];
             } else if (!x.starts_with("-")) {
                 if (self.input) |first| {
-                    log.err($"more than one file: {first} and {x}");
-                    return false;
+                    if (self.verb != .test and self.verb != .check) {
+                        log.err($"more than one file: {first} and {x} ('test' and 'check' take several)");
+                        return false;
+                    }
+                    self.more.push(self.a, x);
+                } else {
+                    self.input = x;
                 }
-                self.input = x;
             } else if (!self.option(x)) {
                 return false;
             }
@@ -191,10 +197,17 @@ pub fn run(a: mem.Allocator, v: Verb, rest: []const []const u8) u8 {
     defer q.deinit();
     if (!q.parse(rest)) return 2;
     if (q.conflict()) |code| return code;
-    const file = q.input ?? if (v == .test or v == .check) "." else { // 不给路径是当前文件夹
+    const first = q.input ?? if (v == .test or v == .check) "." else { // 不给路径是当前文件夹
         log.err($"{#tag_name(v)}: which file?");
         return 2;
     };
+    // 给了几个：一个个来（各编各的、各打各的结果），有一个不行就是不行
+    var worst = one(a, &q, v, first, rest);
+    for x in q.more.items { worst = #max(worst, one(a, &q, v, x, rest)); }
+    return worst;
+}
+
+fn one(a: mem.Allocator, q: *Request, v: Verb, file: []const u8, rest: []const []const u8) u8 {
     // 工作区的根（有 basalt.workspace.jsonc 的文件夹）：test / check / build 跑全部成员
     if (v == .test or v == .check or v == .build) {
         if (workspace.members(a, file)) |ms| {
@@ -224,13 +237,13 @@ pub fn run(a: mem.Allocator, v: Verb, rest: []const []const u8) u8 {
             return 0;
         },
         .debug => return debugger.run(a, r.exe, q.pass.items, q.debug),
-        .fuzz => return fuzzing(&q, r),
+        .fuzz => return fuzzing(q, r),
         .test => if (q.opts.target.is_wasm()) return wasm_test.run(
             a, r.exe, q.opts.target, q.runner.items, q.pass.items
         ), // 一个测试起一个进程
         .run, .bench => {},
     }
-    return program(&q, r);
+    return program(q, r);
 }
 
 fn fuzzing(q: *const Request, r: build.Result) u8 {

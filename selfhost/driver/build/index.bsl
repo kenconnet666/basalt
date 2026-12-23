@@ -305,6 +305,9 @@ pub const Builder = struct {
         p.c_headers = self.reader.headers();
         p.fetcher = packages.fetcher();
         p.editable = self.live;
+        // basalt test / bench 给的是一个文件：只要它自己的测试块，包里别的文件用到才读（自己定的，2026-12-23：
+        // 改完一处只跑相关的那几条，也不用把整个包都编一遍；给文件夹、不给路径照旧是整个包）
+        p.entry_only = (opts.tests or opts.benches) and !load.is_dir(self.input);
         self.tr.begin(al, "load", self.input);
         const loaded = p.load(self.input);
         self.tr.end();

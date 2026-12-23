@@ -125,6 +125,7 @@ pub fn program_fingerprint(
         h.update(x);
         h.update("\x00");
     }
+    h.update(if (p.entry_only) "one file\x00" else "package\x00"); // 测试表不一样：只要入口文件的，还是整个包的
     for u in p.units.items {
         h.update(u.key);
         h.update("\x00");

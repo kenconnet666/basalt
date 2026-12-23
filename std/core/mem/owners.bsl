@@ -76,11 +76,21 @@ fn leave() void {
     #atomic_store(&state.lock, 0, .release);
 }
 
+// 裸机没有宿主运行时（抓栈的在那里）：一层也抓不到，也就不记
+fn capture(pcs: *[depth]usize) usize {
+    if (comptime builtin.os == .none) {
+        _ = pcs;
+        return 0;
+    } else {
+        return bs_capture_stack(pcs, depth, 0) as usize;
+    }
+}
+
 @cold
 @inline(.never)
 fn record(addr: usize, size: usize) void {
     var pcs = #zero([depth]usize);
-    const n = bs_capture_stack(&pcs, depth, 0) as usize; // 拿锁以前抓：抓的时候不会再来要内存，但可能等别的锁
+    const n = capture(&pcs); // 拿锁以前抓：抓的时候不会再来要内存，但可能等别的锁
     if (n == 0) return;
     enter();
     defer leave();
@@ -195,7 +205,7 @@ fn same(x: *const [depth]usize, y: *const [depth]usize) bool {
 }
 
 test "大块内存的记录：过了门槛的都记下、记在同一处，表变大以后也找得到；放掉的不再有" {
-    if (builtin.arch == "wasm32") return; // 抓不到栈
+    if (builtin.arch == "wasm32" or builtin.os == .none) return; // 抓不到栈
     const before = state.from;
     defer record_from(before);
     record_from(0);
