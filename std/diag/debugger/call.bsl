@@ -108,6 +108,19 @@ fn le(b: []const u8) u64 {
     return v;
 }
 
+fn put(b: []u8, at: usize, v: u64) void {
+    mem.write(u64, b[at..].ptr, v, .little);
+}
+
+fn get(b: []const u8, at: usize) u64 {
+    return mem.read(u64, b[at..].ptr, .little);
+}
+
+// 第 i 个 xmm 在存下来的那一块里的位置
+fn xmm(i: usize) usize {
+    return os_state_at(.xmm0) + i * 16;
+}
+
 // 调用：args 照顺序，一个占一个寄存器（整数的、浮点的各排各的；装不下的上栈）。out 是区（这个文件里都是）
 fn run(d: *Debugger, out: mem.Allocator, entry: u64, plan: *const Plan) !Returned {
     if (builtin.arch != "x86_64") return error.unsupported;
@@ -116,11 +129,9 @@ fn run(d: *Debugger, out: mem.Allocator, entry: u64, plan: *const Plan) !Returne
     const live = try os_thread_state(d, out);
     const sysv = builtin.os != .windows;
     const int_regs: []const CallReg = if (sysv) &.{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 } else &.{ .rcx, .rdx, .r8, .r9 };
-    const put = |b: []u8, at: usize, v: u64| => mem.write(u64, b[at..].ptr, v, .little);
-    const xmm = |i: usize| => os_state_at(.xmm0) + i * 16;
 
     // SysV：rsp 底下 128 字节当前的函数还在用（red zone），让开
-    var top = mem.read(u64, live[os_state_at(.rsp)..].ptr, .little) - (if (sysv) 128 as u64 else 0);
+    var top = get(live, os_state_at(.rsp)) - (if (sysv) 128 as u64 else 0);
     top = (top - plan.scratch.items.len as u64) & ~(15 as u64);
     const scratch = top;
     @allow(.deinit) // 在区里
@@ -173,7 +184,6 @@ fn run(d: *Debugger, out: mem.Allocator, entry: u64, plan: *const Plan) !Returne
     const ours = d.tid == tid;
     d.tid = tid; // 下面读写的都是去调用的那个线程
     const after = try os_thread_state(d, out);
-    const get = |b: []const u8, at: usize| => mem.read(u64, b[at..].ptr, .little);
     const back = ours and ev == .exception and get(after, os_state_at(.rip)) == landing;
     try os_set_thread_state(d, saved);
     if (!ours) d.tid = d.event_tid; // 出事的是别的线程：现在看的是它
