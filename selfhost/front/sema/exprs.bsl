@@ -1317,7 +1317,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         return struct_eq(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
     const derive_from: []const u8 = if (eq_ne) "operator==" else "operator<";
     if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null) { // 重载的比较（写了的，或者从 == / < 推出来的）
-        const lands = second.data in .{ .anon_init, .enum_lit, .null_lit }; // 要照重载的参数落地
+        const lands = second.data == .anon_init or second.data == .enum_lit or second.data == .null_lit; // 要照重载的参数落地
         const y = if (eq_ne and b.query_cmp == 0 and !lands) check(b, second, null) else null;
         if (y) |v| if (plain_optional(v.ty) and v.ty.data.optional == x.ty) { // T == ?T
             if (optional_equal(b, c, x, v, n.span)) |r| return r;
