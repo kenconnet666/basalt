@@ -54,7 +54,7 @@ pub fn warn_imports(c: *Checker) void {
     for *s in c.symbols.items {
         if (!s.is_import or s.used) continue;
         const imp = s.decl.!.data.import_decl;
-        const name = if (imp.items.len == 0) bound_name(imp) else text_of(c, s.span);
+        const name = if (imp.items.len == 0) bound_name(imp) else s.name; // 列表里的：起了别名的是别名
         s.used = named.contains(name) or w.allowed("S102", s.span);
     }
     // 同一条 import 里没用到的有几个（都没用到时改法删整条）
@@ -66,7 +66,9 @@ pub fn warn_imports(c: *Checker) void {
     }
     for s in c.symbols.items {
         if (!s.is_import or s.used) continue;
-        c.warn("S102", s.span, fmt.alloc_print(c.al(), $"'{text_of(c, s.span)}' is imported but never used"));
+        const it = import_item(s.decl.!.data.import_decl, s.span);
+        const said = if (it != null and it.alias.len != 0) s.name else text_of(c, s.span); // 起了别名的说别名
+        c.warn("S102", s.span, fmt.alloc_print(c.al(), $"'{said}' is imported but never used"));
         remove_import(c, s.decl.!, s.span, unused_items.get(s.decl.!) ?? 1);
     }
     for g in c.globs.items {
@@ -107,8 +109,8 @@ fn remove_import(c: *Checker, node: *ast.Node, item: Span, unused: usize) void {
             "remove the unused name",
             .{
                 .unit = item.unit,
-                .begin = imp.items[last_used].span.end,
-                .end = imp.items[imp.items.len - 1].span.end
+                .begin = imp.items[last_used].end(),
+                .end = imp.items[imp.items.len - 1].end()
             },
             ""
         );

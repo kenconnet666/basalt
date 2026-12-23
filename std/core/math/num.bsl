@@ -31,6 +31,39 @@ pub fn max(x: $T, y: T) T {
     return #max(x, y);
 }
 
+/// 整数类型 T 装得下的最大的数：`num.max_of(u8)` 是 255
+pub fn max_of(T: type) T {
+    integer(T);
+    const all = ~(0 as #Int(.unsigned, #bits(T)));
+    return if (comptime #is_signed(T)) (all >> 1) as T else all as T;
+}
+
+/// 最小的：`num.min_of(i8)` 是 -128，无符号的是 0
+pub fn min_of(T: type) T {
+    integer(T);
+    return if (comptime #is_signed(T)) -max_of(T) - 1 else 0;
+}
+
+/// 换成另一种整数，装不下的停在它的两头：`(300 as i32).saturate(u8)` 是 255，`(-5 as i32).saturate(u8)` 是 0。
+/// `x as T` 装不下是非法行为、`#trunc` 是回绕；浮点 `as` 整数本来就是饱和的，这是整数之间的
+pub fn saturate(x: $S, T: type) T {
+    integer(S);
+    integer(T);
+    const bits = comptime #max(#bits(S), #bits(T)); // 两边都装得下的宽度里比
+    if (comptime #is_signed(S)) {
+        if (x < 0) {
+            if (comptime #is_signed(T)) {
+                const W = #Int(.signed, bits);
+                return if ((x as W) < (min_of(T) as W)) min_of(T) else x as T;
+            } else {
+                return 0;
+            }
+        }
+    }
+    const W = #Int(.unsigned, bits);
+    return if ((x as W) > (max_of(T) as W)) max_of(T) else x as T;
+}
+
 // -1、0、1（无符号的只有 0、1；浮点的 NaN 给 NaN 本身）
 pub fn sign(x: $T) T {
     numeric(T);
@@ -182,6 +215,19 @@ fn unsigned(T: type) void {
 
 fn float(T: type) void {
     if (#type_kind(T) != .float) #compile_error("this method takes a float");
+}
+
+test "整数的两头；饱和转换：往小的、换符号、往大的" {
+    try #expect(max_of(u8) == 255 and min_of(u8) == 0 and max_of(i8) == 127 and min_of(i8) == -128);
+    try #expect(max_of(i64) == 0x7fff_ffff_ffff_ffff
+        and min_of(i128) == -max_of(i128) - 1
+        and max_of(u128) == ~(0 as u128));
+    try #expect((300 as i32).saturate(u8) == 255 and (-5 as i32).saturate(u8) == 0 and (77 as i32).saturate(u8) == 77);
+    try #expect((-300 as i32).saturate(i8) == -128
+        and (200 as u8).saturate(i8) == 127
+        and (-1 as i8).saturate(u64) == 0);
+    try #expect((max_of(u64)).saturate(i64) == max_of(i64) and (min_of(i64)).saturate(i128) == min_of(i64) as i128);
+    try #expect((max_of(u128)).saturate(u32) == max_of(u32) and (5 as u8).saturate(i128) == 5);
 }
 
 test "整除方向、精确商和边界" {

@@ -134,6 +134,18 @@ pub const WhereItem = struct {
 pub const NameSpan = struct {
     name: []const u8,
     span: Span,
+    alias: []const u8 = "", // import .geo.{dot as geo_dot} 的 geo_dot：这个文件里叫这个名字
+    alias_span: Span = .{},
+
+    /// 这个文件里绑的名字
+    pub fn bound(self: *const NameSpan) []const u8 {
+        return if (self.alias.len != 0) self.alias else self.name;
+    }
+
+    /// 这一项到哪里为止（连着 as 别名）
+    pub fn end(self: *const NameSpan) u32 {
+        return if (self.alias.len != 0) self.alias_span.end else self.span.end;
+    }
 };
 
 pub const TypedInit = struct { ty: *Node, items: []InitItem };

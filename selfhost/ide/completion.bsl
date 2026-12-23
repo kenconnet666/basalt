@@ -113,7 +113,7 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
             .fn_decl => |f| add(out, f.name, .function),
             .import_decl => |imp| {
                 if (imp.items.len != 0) {
-                    for it in imp.items { add(out, it.name, .module); }
+                    for *it in imp.items { add(out, it.bound(), .module); }
                 } else if (!imp.glob) {
                     add(
                         out, if (imp.alias.len != 0) imp.alias else if (imp.path.len != 0) imp.path[^1] else "", .module

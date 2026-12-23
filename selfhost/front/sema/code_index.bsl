@@ -119,6 +119,12 @@ pub fn note_alias(c: *Checker, use: Span, s: *const Symbol) void {
     if (use.end <= use.begin) return;
     if (d.data == .var_decl) {
         ix.via_alias.put(ix.a, pos_key(use), .{ .decl = s.span, .name = s.name });
+    } else if (d.data == .import_decl and module.import_item(d.data.import_decl, s.span) != null) {
+        // import .geo.{dot as geo_dot}：用 geo_dot 的地方跳到 as 后面的名字（那里再跳到 dot）
+        const it = module.import_item(d.data.import_decl, s.span).!;
+        if (it.alias.len == 0) return;
+        const at = c.at(it.alias_span);
+        ix.via_alias.put(ix.a, pos_key(use), .{ .decl = at, .name = it.alias });
     } else if (d.data == .import_decl and d.data.import_decl.alias.len != 0 and d.data.import_decl.alias != s.member) {
         // import .tx.begin as begin_tx：用 begin_tx 的地方跳到 as 后面的名字（那里再跳到 begin），悬停写 begin_tx = …
         const imp = d.data.import_decl;
@@ -709,6 +715,12 @@ fn import_alias(c: *Checker, s: *Symbol) void {
     const name = Span{ .unit = s.span.unit, .begin = s.span.end - n, .end = s.span.end };
     if (c.span_text(name) != s.member) return;
     ix.ref(name, t.span, said(s.member), k, false, false);
+    if (s.decl) |d| { // import .geo.{dot as geo_dot}：as 后面的名字也指到目标
+        if (d.data != .import_decl) return;
+        const it = module.import_item(d.data.import_decl, s.span) ?? return;
+        if (it.alias.len == 0) return;
+        ix.ref(c.at(it.alias_span), t.span, said(fmt.alloc_print(c.al(), $"{it.alias} = {s.member}")), k, false, false);
+    }
 }
 
 // import 绑的名字指到的符号的种类（着色）

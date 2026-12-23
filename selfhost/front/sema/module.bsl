@@ -406,7 +406,7 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
                 });
                 continue;
             }
-            add_symbol(c, in_auto, item.name, at, .{
+            add_symbol(c, in_auto, item.bound(), at, .{
                 ..base,
                 .kind = .alias,
                 .unit = target.unit,
@@ -426,6 +426,12 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     } else {
         add_symbol(c, in_auto, bound_name(imp), base.span, .{ ..base, .unit = target.unit, .kind = .alias, .member });
     }
+}
+
+// 符号 s 是这条 import 的列表里的哪一项（按名字的位置认）；不是列表里的给 null
+pub fn import_item(imp: *const ast.Import, at: Span) ?*const ast.NameSpan {
+    for *it in imp.items { if (it.span.begin == at.begin) return it; }
+    return null;
 }
 
 // import 绑的名字：as 的别名，没有就是路径的最后一段

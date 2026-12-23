@@ -96,7 +96,7 @@ pub fn choices(a: mem.Allocator, prog: *load.Program, unit: u32, at: ImportAt) [
             .var_decl => |v| if (v.is_pub) add(a, &out, .{ .name = v.name, .kind = kind_of(v) }),
             .import_decl => |imp| {
                 if (!imp.is_pub or imp.glob) continue;
-                for it in imp.items { add(a, &out, .{ .name = it.name, .kind = .type }); }
+                for *it in imp.items { add(a, &out, .{ .name = it.bound(), .kind = .type }); }
                 if (imp.items.len == 0) add(a, &out, .{ .name = bound(imp), .kind = .module, .detail = "module" });
             },
             else => {},

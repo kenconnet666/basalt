@@ -14,6 +14,7 @@ import std.core.mem;                     // 名字是最后一段：mem.copy(…
 import std.core.{List, HashMap};         // 带进具体的名字
 import std.core.mem.{copy, eql};         // 模块里的具体函数
 import std.core.fmt as f;                // 起别名
+import std.core.mem.{copy as copy_bytes, eql};   // 列表里的某一个起别名：只在这个文件里叫这个名字
 import std.core.*;                       // 带进 std/core/index.bsl 导出的全部（用到才解析）
 import .lexer;                      // 这个文件所在的文件夹里的 lexer.bsl
 import ..util.text;                 // 往上一层
@@ -33,6 +34,8 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   4. 别的都要写 import：子文件夹里的、父目录里的普通文件、别的包。编辑器补全时自动加 import。
   - 冲突：近的盖远的——这个文件自己的声明、import、局部变量 > 同文件夹别的文件的 `pub` > 本文件夹的 `auto import` > 父目录的 `auto import`；
     同一层里两处给了同一个名字（两个兄弟文件都 `pub` 了 `Mesh`、两条 `auto import` 绑了同一个名字）用到时报错，提示写 `import .mesh.{Mesh};` 选一个；
+    两个模块里要用的名字一样、或者和自己的声明撞了：列表里给其中一个起别名（`import .geo.{dot as geo_dot};`，2026-12-23 自己定的，同 TypeScript 的 `import { a as b }`；
+    只在这个文件里换名字，`pub import` 转出去的也是别名；运算符不能改名）。
   - 只在包里（有 `package.jsonc` 的目录往下）生效：散文件的隐式包只有它自己，同目录的别的 `.bsl` 不算兄弟；
   - 代价：要知道兄弟文件 `pub` 了什么，同文件夹的文件都要解析（只解析、不检查没用到的）；
   - C 里：用到了才 `#include` 那个模块的头文件，名字照常带前缀，生成的 C 和写了 import 一样。

@@ -651,7 +651,13 @@ const Parser = struct {
                     } else {
                         name = self.expect_ident(&sp);
                     }
-                    items.push(.{ .name, .span = sp });
+                    var one = NameSpan{ .name, .span = sp };
+                    if (self.accept(.kw_as)) { // import .geo.{dot as geo_dot}：只在这个文件里换个名字（两个模块的名字撞了、和自己的撞了）
+                        one.alias = self.expect_ident(&one.alias_span);
+                        if (name.starts_with("operator"))
+                            self.error_at(one.alias_span, "an operator keeps its symbol: it can't be renamed");
+                    }
+                    items.push(one);
                     if (!self.accept(.comma)) break;
                 }
                 _ = self.expect(.r_brace);
