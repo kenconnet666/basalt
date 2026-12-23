@@ -72,6 +72,7 @@ pub const Ref = struct {
     kind: SymbolKind = .local,
     is_mut: bool = false, // var 的局部 / 全局变量（着色时别的是 readonly）
     shorthand: bool = false, // 解构的简写 .x：既是字段名又是绑定的同名局部变量（改名时拆成 .x = 名字）
+    made: ?*const Type = null, // 类型函数的调用（Combobox(City)）造出来的类型：悬停时把它的成员列出来
     of_type: Span = .{}, // 值（变量、参数、字段）的类型是结构体 / 枚举 / 联合时它的声明（剥掉指针、可选）：悬停时展开它的成员
 };
 
@@ -228,6 +229,13 @@ pub const CodeIndex = struct {
             } else self.known_refs.put(self.heap, k, self.refs.items.len as u32);
         }
         self.refs.push(self.heap, r);
+    }
+
+    // 类型函数的调用算出来了：记在调的那个名字的引用上（泛型的体查很多遍，头一次的算数）
+    fn made_type(self: *CodeIndex, use: Span, t: *const Type) void {
+        const i = self.known_refs.get(span_key(use) ?? return) ?? return;
+        const r = &self.refs.items[i as usize];
+        if (r.made == null and r.kind == .function) r.made = t;
     }
 
     // 这里不登记，或者已经登记成泛型的参数了
@@ -919,6 +927,19 @@ pub fn index_type_use(c: *Checker, use: Span, s: *Symbol) void {
 pub fn index_builtin(c: *Checker, use: Span, detail: []const u8, kind: SymbolKind, at: Span) void {
     const ix = c.w.opts.index ?? return;
     ix.ref(use, at, said(detail), kind, false, false);
+}
+
+// 类型函数的调用 n 的结果是 t：悬停在 Combobox(City) 的名字上，签名底下列出造出来的类型的字段和方法
+pub fn index_made(c: *Checker, n: *ast.Node, t: *const Type) void {
+    const ix = c.w.opts.index ?? return;
+    if (n.data != .call or (t.data != .struct_ and t.data != .enum_ and t.data != .union_)) return;
+    const callee = n.data.call.callee;
+    const name: ast.Span = switch (callee.data) {
+        .ident => callee.span,
+        .field => |f| f.name_span,
+        else => return,
+    };
+    ix.made_type(c.at(name), t);
 }
 
 // import builtin 和 builtin.x 里 builtin 的悬停（成员各自的说明在 resolve.bsl 的 builtin_members）

@@ -724,8 +724,10 @@ pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
 // Partial(Style)：返回 type 的泛型函数（类型函数）
 // 类型函数的调用当类型：检查时就跑完
 fn type_fn_type(x: Ctx, n: *ast.Node) *Type {
-    if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // 函数体里：实参能用局部变量（First(co.TaskOutput(fs[0].type))）
-    return type_outside(x, n);
+    // 函数体里：实参能用局部变量（First(co.TaskOutput(fs[0].type))）
+    const t = if (x.scope) |sb| type_of_value(sb, check(sb, n, null), n.span) else type_outside(x, n);
+    code_index.index_made(x.c, n, t);
+    return t;
 }
 
 fn type_fn_symbol(x: Ctx, n: *ast.Node) ?*Symbol {

@@ -243,6 +243,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     var regions: RawList(Span) = .{}; // 悬停的文字照着的源码（名字的种类、去处从里面来）
     defer regions.deinit(a);
     var ty: ?*const types.Type = null; // 文字里写的类型：推出来的（const rows = …）源码里没写，名字从类型本身来
+    var listed: ?*const types.Type = null; // 成员列在 expanded 里的那个类型（没有声明可照着抄的）
     if (ref_at(an, unit, offset)) |r| {
         text = detail_text(a, r);
         ty = r.detail.ty;
@@ -262,6 +263,11 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
             if (fn_named_at(an, a, r.decl)) |n| {
                 text = doc.fn_signature(a, an.text_of(r.decl.unit).bytes, n.data.fn_decl, null);
                 regions.push(a, fn_header(n, r.decl.unit));
+            }
+            // 类型函数的调用（Combobox(City)）：签名底下是这一次造出来的类型。在声明上借来的引用不算（那是随便哪一次的）
+            if (r.made != null and covers(r.use, unit, offset)) {
+                expanded = outline_of(an, a, "", types.type_name(a, r.made.!), "", r.made.!) ?? "";
+                if (expanded.len != 0) listed = r.made;
             }
         }
         if (is_type_kind(r.kind)) {
@@ -315,7 +321,9 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```"));
     if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}"));
     if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```"));
-    hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}"), regions.items, of_type, ty, null, self, at, enc);
+    hover_names(
+        an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}"), regions.items, of_type, ty, listed, self, at, enc
+    );
     return .{
         .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a) } },
         .range = an.range(at, enc)
@@ -2539,6 +2547,31 @@ test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值�
         and hp.index_of("x: i32,  // @0, 4") != null
         and hp.index_of("y: i32 = 0,  // @4, 4") != null);
     try #expect(ht.index_of("// 1 byte, align 1 (") != null);
+}
+
+test "LSP 的查询：悬停在类型函数的调用上，签名底下列出这一次造出来的类型的成员" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "pub fn Pair(T: type) type {\n    return struct {\n        left: T,\n        right: ?T = null,\n\n        pub fn first(own: *const Pair(T)) T {\n            return own.left;\n        }\n    };\n}\n\nconst Wide = Pair(u64);\n\npub fn main() void {\n    const p = Pair(i32){ .left = 1 };\n    const w: Pair(bool) = .{ .left = true };\n    _ = p.first() + (if (w.left) 1 else 0) + (Wide{ .left = 2 }).left as i32;\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "hover_type_call", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    // 字面量前面的、类型位置上的、别名右边的：各是各的实参
+    const lit = to_json(a, hover(f.an, a, u, f.pos(u, "Pair(i32){"), .utf16));
+    try #expect(lit.contains("pub fn Pair(T: type) type") and lit.contains("Pair(i32) = struct {"));
+    try #expect(lit.contains("    left: i32,") and lit.contains("    right: ?i32,") and lit.contains("pub fn first("));
+    const typed = to_json(a, hover(f.an, a, u, f.pos(u, "Pair(bool) ="), .utf16));
+    try #expect(typed.contains("Pair(bool) = struct {") and typed.contains("    left: bool,"));
+    const alias = to_json(a, hover(f.an, a, u, f.pos(u, "Pair(u64);"), .utf16));
+    try #expect(alias.contains("Pair(u64) = struct {") and alias.contains("    left: u64,"));
+    // 声明上只有签名：不拿随便哪一次调用的结果充数
+    const decl = to_json(a, hover(f.an, a, u, f.pos(u, "Pair(T: type)"), .utf16));
+    try #expect(decl.contains("pub fn Pair(T: type) type") and !decl.contains("= struct {"));
 }
 
 test "LSP 的查询：类型函数造的类型、别名没有写体，悬停照样列出成员，名字指到写它们的那一行" {
