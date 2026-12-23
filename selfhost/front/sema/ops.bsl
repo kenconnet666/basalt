@@ -230,7 +230,7 @@ fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) 
 }
 
 // 先查两边的类型和显式导入，保留原有 DSL 对数学符号的定义。
-fn overloaded_binary(
+pub fn overloaded_binary(
     b: *Body, name: []const u8, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span
 ) ?*hir.Expr {
     const lt = op_type(x.ty, &.{name});
@@ -290,17 +290,20 @@ pub fn slice_helper(b: *Body, name: []const u8, args: []const *hir.Expr, span: a
     return call_op(b, f, args, span);
 }
 
-pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span, op_span: ast.Span) *hir.Expr {
+// y0：右边已经查过的
+pub fn op_compare(
+    b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span
+) *hir.Expr {
     const tt = b.tt();
     const name = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
     const lt = op_type(x0.ty, &.{ name, "operator==", "operator<" });
-    if (lt == null or lt.named().!.ops.contains(name)) return op_binary(b, name, x0, rhs, null, span, op_span);
+    if (lt == null or lt.named().!.ops.contains(name)) return op_binary(b, name, x0, rhs, y0, span, op_span);
     const t = lt;
     const ne = k == .bang_eq;
     const base: []const u8 = if (ne) "operator==" else if (k == .eq_eq) "" else "operator<";
     if (base.len == 0 or !t.named().!.ops.contains(base)) return no_op(b, t, name, op_span, null);
     var x = x0;
-    var y = op_operand(b, rhs, t, base, 2, 1);
+    var y = y0 ?? op_operand(b, rhs, t, base, 2, 1);
     if (is_err(y.ty)) return error_expr(b, span);
     const swap = k == .gt or k == .lt_eq;
     const negate = ne or k == .lt_eq or k == .gt_eq;

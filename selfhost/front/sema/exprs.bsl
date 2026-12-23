@@ -611,6 +611,16 @@ fn directly_equal(t: *const Type) bool {
         or types.is_string(t);
 }
 
+// 可空里面的值能不能比：上面那些，或者类型自己写了 ==（@derive(.eq) 也算）
+fn payload_equal(t: *Type) bool {
+    return directly_equal(t) or op_type(t, &.{"operator=="}) != null;
+}
+
+fn same_payload(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) *hir.Expr {
+    if (directly_equal(x.ty)) return number_compare(b, .eq, x, y, span);
+    return overloaded_binary(b, "operator==", x, y, span, span) ?? error_expr(b, span);
+}
+
 // ?T == T：没有值就不等于任何值（同 Zig），!= 正好反过来；两边各算一次、先左后右。载荷不能直接比的给 null，照常报。
 // 两边都是 ?T：都没有值算相等，只有一边有不相等
 fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
@@ -619,7 +629,7 @@ fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.
     if (xo == plain_optional(y.ty)) return null;
     const payload = if (xo) x.ty.data.optional else y.ty.data.optional;
     const plain = if (xo) y else x;
-    if (!directly_equal(payload) or (plain.ty != payload and !plain.ty.is_untyped())) return null;
+    if (!payload_equal(payload) or (plain.ty != payload and !plain.ty.is_untyped())) return null;
     const tt = b.tt();
     const pre = new_block(b, span);
     const lhs = hoist(b, if (xo) x else coerce(b, x, payload), pre, "__left");
@@ -627,7 +637,7 @@ fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.
     const opt = if (xo) lhs else rhs;
     const has = mk(b, tt.bool_t, span, .{ .opt_has = opt });
     const value = mk(b, payload, span, .{ .opt_value = .{ .opt, .checked = false } });
-    const same = number_compare(b, .eq, value, if (xo) rhs else lhs, span);
+    const same = same_payload(b, value, if (xo) rhs else lhs, span);
     const both = mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = has, .rhs = same } });
     const false_ = mk(b, tt.bool_t, span, .{ .bool_ = false });
     return with_pre(
@@ -640,7 +650,7 @@ fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.
 
 fn both_optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
     const payload = x.ty.data.optional;
-    if (!directly_equal(payload)) return null;
+    if (!payload_equal(payload)) return null;
     const t = b.tt().bool_t;
     const pre = new_block(b, span);
     const lhs = hoist(b, x, pre, "__left");
@@ -655,7 +665,7 @@ fn both_optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span:
     const w = mk(b, payload, span, .{ .opt_value = .{ .opt = rhs, .checked = false } });
     // 一样有、一样没有，而且（没有，或者值相等）
     const none = mk(b, t, span, .{ .compare = .{ .op = .eq, .lhs = has, .rhs = mk(b, t, span, .{ .bool_ = false }) } });
-    const same = number_compare(b, .eq, v, w, span);
+    const same = same_payload(b, v, w, span);
     const inner = mk(b, t, span, .{ .logical = .{ .is_and = false, .lhs = none, .rhs = same } });
     const all = mk(b, t, span, .{ .logical = .{ .is_and = true, .lhs = alike, .rhs = inner } });
     const out = if (c == .eq) all
@@ -1306,11 +1316,20 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     if (eq_ne and !swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural())
         return struct_eq(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
     const derive_from: []const u8 = if (eq_ne) "operator==" else "operator<";
-    if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null)
-        return op_compare(b, bin.op, x, second, n.span, bin.op_span); // 重载的比较（写了的，或者从 == / < 推出来的）
+    if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null) { // 重载的比较（写了的，或者从 == / < 推出来的）
+        const lands = second.data in .{ .anon_init, .enum_lit, .null_lit }; // 要照重载的参数落地
+        const y = if (eq_ne and b.query_cmp == 0 and !lands) check(b, second, null) else null;
+        if (y) |v| if (plain_optional(v.ty) and v.ty.data.optional == x.ty) { // T == ?T
+            if (optional_equal(b, c, x, v, n.span)) |r| return r;
+        };
+        return op_compare(b, bin.op, x, second, y, n.span, bin.op_span);
+    }
     // ?T 和 .名字、字面量比：照 T 查
     const like = if (eq_ne and plain_optional(x.ty)) x.ty.data.optional else x.ty;
     var y = check(b, second, if (x.ty.is_untyped()) null else like);
+    if (eq_ne and b.query_cmp == 0 and plain_optional(x.ty) and y.ty == x.ty.data.optional) { // ?T == T，T 写了 ==
+        if (optional_equal(b, c, x, y, n.span)) |r| return r;
+    }
     if (!swapped and op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span);
     if (swapped) {
         const z = x;

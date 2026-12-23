@@ -10,9 +10,13 @@
 // #output: comptime: true true
 // #output: both: true false false true | false true true false | true false
 // #output: both once: a b false
+// #output: struct: true false false | true false true | true true
 import std.io;
 
 const Mode = enum { on, off };
+
+@derive(.eq)
+const Spot = struct { x: i32, name: []const u8 };
 
 fn half(n: i32) ?i32 {
     return if (n % 2 == 0) n / 2 else null;
@@ -64,4 +68,9 @@ pub fn main() void {
     io.print("both once: ");
     const apart = maybe("a", null) == maybe("b", 1);
     io.println($"{apart}");
+    const spot: ?Spot = .{ .x = 1, .name = "a" };
+    const other: ?Spot = .{ .x = 1, .name = "b" };
+    const nowhere: ?Spot = null;
+    io.print($"struct: {spot == Spot{ .x = 1, .name = "a" }} {spot == other} {spot == nowhere}");
+    io.println($" | {nowhere == nowhere} {nowhere == Spot{ .x = 0, .name = "" }} {spot != other} | {Spot{ .x = 1, .name = "b" } == other} {spot == .{ .x = 1, .name = "a" }}");
 }
