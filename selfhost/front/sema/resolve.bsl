@@ -1002,7 +1002,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             code_index.index_builtin(
                 x.c,
                 .{ .unit = x.c.unit, .begin = n.span.begin, .end = n.span.begin + 2 },
-                "Fn(…) R: a function with its context (a lambda, a method bound to a value, a named function)",
+                "Fn(…) result: a function with its context (a lambda, a method bound to a value, a named function)",
                 .type,
                 .{}
             );

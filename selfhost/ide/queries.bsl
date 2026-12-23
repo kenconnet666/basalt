@@ -249,8 +249,13 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
         self = .{ .decl = r.decl, .kind = r.kind, .is_mut = r.is_mut };
         of_type = r.of_type;
-        if (r.kind == .field or r.kind == .param or r.kind == .local or r.kind == .constant or r.kind == .variable) {
-            // 字段、参数、变量：悬停写着的类型（?Allocator、[]const u8）就是声明那一行里写的，名字（Allocator）也要能点过去
+        if (r.kind == .field
+                or r.kind == .enum_member
+                or r.kind == .param
+                or r.kind == .local
+                or r.kind == .constant
+                or r.kind == .variable) {
+            // 字段、联合体的变体、参数、变量：悬停写着的类型（?Allocator、[]const u8）就是声明那一行里写的，名字（Allocator）也要能点过去
             if (an.known(r.decl) and r.decl.end > r.decl.begin) regions.push(a, decl_line_region(an, r.decl));
         }
         if (r.kind == .function or r.kind == .method) {
@@ -480,6 +485,8 @@ fn named_names(
     if (nd.name_span.end > nd.name_span.begin and nd.unit < an.unit_count()) {
         const decl = Span{ .unit = nd.unit, .begin = nd.name_span.begin, .end = nd.name_span.end };
         if (an.known(decl)) add_name(a, out, shown, an.span_text(decl), decl, token_type(kind_of_type(t)), 0);
+    } else if (maker_of(an, a, nd)) |f| {
+        add_name(a, out, shown, an.span_text(f), f, token_type(.function), 0);
     } else if (doc_of_type(t)) |d| {
         const name = if (d.name == "src") "Src" else d.name;
         if (has_word(shown, name) and !named(out.items, name))
@@ -494,6 +501,24 @@ fn named_names(
     }
     if (nd.env) |env| env_names(an, a, out, shown, env, depth);
     if (nd.outer) |o| type_names(an, a, out, shown, o, depth + 1);
+}
+
+// 类型函数造的类型（fn Keyed(Row: type, Key: type) type { return struct { … }; }）没有自己的名字，写出来叫函数的名字：
+// 指到包着它的 struct { … } 的那个函数（套着几层的取最里面的）
+fn maker_of(an: *const Analysis, a: mem.Allocator, nd: *const types.Named) ?Span {
+    if (nd.unit >= an.unit_count() or nd.span.end <= nd.span.begin) return null;
+    var best: ?Span = null;
+    var narrow: u32 = 0;
+    for x in fn_nodes(an, a, nd.unit) {
+        const at = x.node.span;
+        if (at.begin > nd.span.begin or nd.span.end > at.end) continue;
+        if (best != null and at.end - at.begin >= narrow) continue;
+        const name = x.node.data.fn_decl.name_span;
+        narrow = at.end - at.begin;
+        best = Span{ .unit = nd.unit, .begin = name.begin, .end = name.end };
+    }
+    const found = best ?? return null;
+    return if (an.known(found)) found else null;
 }
 
 // 泛型的实参：类型，或者一个值（它的类型的名字也写在里面）
@@ -536,6 +561,7 @@ fn scoped_names(
         if (old) |n| {
             if (!n.many_kinds and !n.many_decls and an.known(n.decl) and n.decl.end > n.decl.begin) continue;
         }
+        var hit = false;
         for at in places {
             if (at.end <= at.begin) continue;
             const of = qualifier(shown, from);
@@ -544,7 +570,18 @@ fn scoped_names(
             if (!an.known(x.decl)) continue;
             const found = HoverName{ .name = word, .decl = x.decl, .ty = token_type(x.kind), .mods = 0 };
             if (old) |n| n.* = found else out.push(a, found);
+            hit = true;
             break;
+        }
+        if (!hit and qualifier(shown, from).len == 0) {
+            for at in places { // 直接看不见的：这个文件 import 的模块里的（写的时候带着模块名）
+                if (at.end <= at.begin) continue;
+                const x = named_things.find_imported(an, at, word) ?? continue;
+                if (!an.known(x.decl)) continue;
+                const found = HoverName{ .name = word, .decl = x.decl, .ty = token_type(x.kind), .mods = 0 };
+                if (old) |n| n.* = found else out.push(a, found); // 登记里有它但不知道指哪（泛型的占位实例里）：换成找到的
+                break;
+            }
         }
     }
 }
@@ -2583,6 +2620,41 @@ test "LSP 的查询：悬停和行内提示里的类型名都有去处——推�
         for p in h.label.inlay_hint_label_part_array { if (p.location != null) word = p.value; }
         try #expect(word.len != 0);
     }
+}
+
+test "LSP 的查询：带着模块名写的类型悬停时也有去处——联合体变体的类型、泛型里的类型函数（显示出来不带模块名）" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            \\import .geo;
+            \\const Reply = union(enum) { why: []const u8, at: geo.Point };
+            \\fn pairs(Row: type, rows: []const Row) usize {
+            \\    var out: [1]geo.Pair(Row, u8) = undefined;
+            \\    _ = &out;
+            \\    return rows.len;
+            \\}
+            \\pub fn main() void {
+            \\    const r = Reply{ .at = .{} };
+            \\    _ = .{ r, pairs(u32, &.{}) };
+            \\}
+        },
+        .{
+            "geo.bsl",
+            \\pub const Point = struct { x: i32 = 0 };
+            \\pub fn Pair(A: type, B: type) type {
+            \\    return struct { a: A, b: B };
+            \\}
+        }
+    };
+    var f = try Fixture.init(testing.allocator(), "hover_qualified", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const at = hover(f.an, a, u, f.pos(u, "at: geo"), .utf8).!.contents.markup_content.value; // 变体声明的那一行里写的
+    try #expect(at.contains("[Point]: file:///") and at.contains("geo.bsl#L1,11"));
+    const out = hover(f.an, a, u, f.pos(u, "out:"), .utf8).!.contents.markup_content.value; // 直接看不见 Pair：在 import 的模块里找
+    try #expect(out.contains("[Pair]: file:///") and out.contains("geo.bsl#L2,8"));
 }
 
 test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一行以前的参数和局部变量，一行上同一个名字一次" {

@@ -148,6 +148,22 @@ fn declared(decls: []*ast.Node, name: []const u8) ?Named {
     return null;
 }
 
+/// 悬停里写出来的名字不带前缀（Keyed(…)），源码里是 sql.Keyed(…)、这个文件里直接看不见它：
+/// 到这个文件 import 的各个模块里找。只有一处叫这个名字才给——两个模块都有就分不清是哪个
+pub fn find_imported(an: *const Analysis, at: Span, name: []const u8) ?Found {
+    if (at.unit >= an.w.mods.len) return null;
+    var hit: ?Found = null;
+    for *s in an.w.mods[at.unit].symbols.items {
+        if (!s.is_import or s.unit == no_unit or s.member.len != 0) continue; // 只看 import 绑的模块
+        const x = in_module(&an.w, s.unit, name, 0) ?? continue;
+        if (hit) |h| {
+            if (h.decl.unit != x.decl.unit or h.decl.begin != x.decl.begin) return null;
+        }
+        hit = x;
+    }
+    return hit;
+}
+
 fn in_module(w: *const World, unit: u32, name: []const u8, depth: u32) ?Found {
     return if (depth > 8) null else followed(w, module_symbol(w, unit, name) ?? return null, depth);
 }
