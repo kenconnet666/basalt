@@ -116,7 +116,8 @@ def inline_source(basalt):
 def release_source(basalt):
     """release 档：断点落在源码行上，内联进去的每层都展开，没有值了的变量说明白。"""
     out = subprocess.check_output([basalt, 'debug', '--batch', '--release', '--out-dir=' + OUT, 'tests/debug/release.bsl'], cwd=ROOT, text=True,
-                                  input='b show\nc\nlocals\nbt\nframe 1\nlocals\nq\n', encoding='utf-8', errors='replace', timeout=90)
+                                  input='b show\nc\nlocals\nbt\nframe 1\nlocals\nframe 2\nlocals\nq\n',  # show 在第 1 或第 2 层（看 println 里内联了几层）
+                                  encoding='utf-8', errors='replace', timeout=90)
     check('release 档的断点、内联层', out,
           r'#\d+ release\.show [^\n]*release\.bsl:6\b[^\n]*\n#\d+ release\.twice [^\n]*release\.bsl:13 \[inlined\]\s+'
           r'#\d+ release\.main [^\n]*release\.bsl:19\b')

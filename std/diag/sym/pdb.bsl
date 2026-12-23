@@ -803,7 +803,7 @@ pub const Pdb = struct {
     // 反向：函数名 → 地址（调试器下断点用）。怎么算对得上见 frame.name_match；有一字不差的只要它，
     // 不然对得上的都要（泛型函数的各个实例、几个模块里同名的函数）
     pub fn functions_named(self: *const Pdb, a: mem.Allocator, name: []const u8, all: *RawList(Spot)) !void {
-        var exact = false;
+        var best = frame.NameMatch.none;
         for m in self.modules {
             if (m.stream == 0xffff) continue;
             const ms = try self.cached_stream(m.stream);
@@ -816,9 +816,9 @@ pub const Pdb = struct {
                 if (len < 2 or at + 2 + len > sym_end) break;
                 if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
                     const how = frame.name_match(mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35), name);
-                    if (how == .exact or (how == .tail and !exact)) {
-                        if (how == .exact and !exact) all.clear();
-                        exact = exact or how == .exact;
+                    const k = how.keep(&best);
+                    if (k != .no) {
+                        if (k == .instead) all.clear();
                         all.push(a, .{
                             .isect = try read_int(u16, ms, at + 4 + 32),
                             .off = try read_int(u32, ms, at + 4 + 28)

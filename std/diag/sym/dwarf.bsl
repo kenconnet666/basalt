@@ -1147,7 +1147,7 @@ pub const Dwarf = struct {
     // 反向：函数名 → 入口地址（映像里的，没加载偏移）。怎么算对得上见 frame.name_match；有一字不差的只要它，
     // 不然对得上的都要（泛型函数的各个实例、几个模块里同名的函数）
     pub fn functions_named(self: *const Dwarf, a: mem.Allocator, name: []const u8, all: *RawList(u64)) !void {
-        var exact = false;
+        var best = frame.NameMatch.none;
         for *u in self.units {
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
             while (cur.at < u.end and !cur.bad) {
@@ -1155,9 +1155,9 @@ pub const Dwarf = struct {
                 if (cur.bad) return error.bad_dwarf;
                 if (d.tag != tag_subprogram or !d.has_low) continue;
                 const how = frame.name_match(self.name_of(u, d, 0), name);
-                if (how == .none or (how == .tail and exact)) continue;
-                if (how == .exact and !exact) all.clear();
-                exact = exact or how == .exact;
+                const k = how.keep(&best);
+                if (k == .no) continue;
+                if (k == .instead) all.clear();
                 all.push(a, d.low_pc);
             }
         }

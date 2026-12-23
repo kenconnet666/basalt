@@ -48,11 +48,32 @@ pub const TypeInfo = struct {
 /// bit_size 不是 0 的是位域：从 offset 那个字节起的第 bit_offset 位开始，占 bit_size 位
 pub const Field = struct { name: []const u8, type_index: u32, offset: u32, bit_size: u8 = 0, bit_offset: u16 = 0 };
 
-/// 断点里写的函数名对不对得上符号名。exact：一字不差；tail：是它末尾的几段（"main" 对 "app.main"），
-/// 泛型实例的实参不用写（"List.push" 对 "std.core.collections.list.List(i32).push"、"why" 对 "form.why(i32)"）
-pub const NameMatch = enum { none, tail, exact };
+/// 断点里写的函数名对不对得上符号名，后面的比前面的对得准。exact：一字不差；tail：是它末尾的几段（"main" 对 "app.main"），
+/// 泛型实例的实参不用写（"List.push" 对 "std.core.collections.list.List(i32).push"、"why" 对 "form.why(i32)"）；
+/// library：也是末尾的几段，不过那是标准库里的函数（"check" 对 "std.crt.linux.sys.check"）
+pub const NameMatch = enum(u8) {
+    none,
+    library,
+    tail,
+    exact,
+
+    /// 一路找下来只留对得最准的那一档：这一个不要（no）、和前面留的一起要（also）、前面留的不算了只要它（instead）
+    pub fn keep(how: NameMatch, best: *NameMatch) Keep {
+        if (how == .none or (how as u8) < (best.* as u8)) return .no;
+        const better = (how as u8) > (best.* as u8);
+        best.* = how;
+        return if (better) .instead else .also;
+    }
+};
+
+pub const Keep = enum { no, also, instead };
 
 pub fn name_match(symbol: []const u8, wanted: []const u8) NameMatch {
+    const how = plain_match(symbol, wanted);
+    return if (how == .tail and symbol.starts_with("std.")) .library else how;
+}
+
+fn plain_match(symbol: []const u8, wanted: []const u8) NameMatch {
     if (symbol == wanted) return .exact;
     if (wanted.len == 0 or symbol.len == 0 or symbol[0] == '[') return .none; // [thunk] …：编译器造的转接函数没有源码
     if (is_tail(symbol, wanted)) return .tail;
@@ -81,8 +102,15 @@ test "函数名：全名、末尾几段、泛型实例不写实参" {
     try #expect(name_match("app.main", "app.main") == .exact and name_match("app.main", "main") == .tail);
     try #expect(name_match("app.domain", "main") == .none and name_match("[thunk] app.main", "main") == .none);
     try #expect(name_match("form.why(i32)", "why") == .tail and name_match("form.why(i32)", "form.why") == .tail);
-    try #expect(name_match("std.list.List(app.Item(u8)).push", "List.push") == .tail);
-    try #expect(name_match("std.list.List(i32).push", "List(i32).push") == .tail);
+    try #expect(name_match("std.list.List(app.Item(u8)).push", "List.push") == .library);
+    try #expect(name_match("std.list.List(i32).push", "List(i32).push") == .library);
+    try #expect(name_match("app.List(app.Item(u8)).push", "List.push") == .tail);
+    // 自己的 check 和标准库里的 check 都对得上时只留自己的
+    var best = NameMatch.none;
+    try #expect(name_match("std.crt.linux.sys.check", "check").keep(&best) == .instead and best == .library);
+    try #expect(name_match("app.check", "check").keep(&best) == .instead and best == .tail);
+    try #expect(name_match("std.io.check", "check").keep(&best) == .no
+        and name_match("lib.check", "check").keep(&best) == .also);
     try #expect(name_match("std.list.List(i32).push", "pop") == .none and name_match("a.f(\"x\")", "f") == .tail);
 }
 
