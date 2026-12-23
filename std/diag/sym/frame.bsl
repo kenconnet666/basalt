@@ -46,6 +46,8 @@ pub const TypeInfo = struct {
     is_reference: bool = false
 };
 pub const EnumMember = struct { name: []const u8, value: u64 };
+/// 函数的签名：返回值的类型号（没有返回值是 null）、各个参数的。都是语言里的类型，怎么传由调用的人照约定分
+pub const Signature = struct { ret: ?u32, params: []u32 };
 /// bit_size 不是 0 的是位域：从 offset 那个字节起的第 bit_offset 位开始，占 bit_size 位
 pub const Field = struct { name: []const u8, type_index: u32, offset: u32, bit_size: u8 = 0, bit_offset: u16 = 0 };
 

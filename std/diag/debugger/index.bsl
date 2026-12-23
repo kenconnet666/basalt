@@ -21,8 +21,10 @@ import ..sym.dwarf.{Dwarf};
 import ..sym.unwind;
 import ..sym.eh_frame;
 import .debugserver;
+import .call;
 pub import .profile;
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
+pub import .call.{CallReg, call_problem, is_call};
 import ..minidump;
 import std.core.mem.owners;
 
@@ -201,7 +203,7 @@ pub const Debugger = struct {
         self.module_bases.deinit(self.a);
     }
 
-    fn symbols(self: *Debugger, pc_now: u64) *Symbols {
+    pub fn symbols(self: *Debugger, pc_now: u64) *Symbols {
         if (builtin.os == .macos and !self.eh_loaded and (pc_now < self.primary.lo or pc_now >= self.primary.hi))
             os_refresh(self);
         for lib in self.libraries.items {
@@ -212,7 +214,7 @@ pub const Debugger = struct {
 
     // 对得上这个名字的函数的入口（sym/frame.bsl 的 name_match）：一字不差的只要它，
     // 不然泛型函数的各个实例、几个模块里同名的函数都算。先找主程序，没有再找各个库
-    fn find_functions(self: *Debugger, a: mem.Allocator, name: []const u8, all: *RawList(u64)) !void {
+    pub fn find_functions(self: *Debugger, a: mem.Allocator, name: []const u8, all: *RawList(u64)) !void {
         try os_find_functions(&self.primary, name, a, all);
         if (all.items.len != 0) return;
         os_refresh(self);
@@ -517,7 +519,8 @@ pub const Debugger = struct {
         return (condition(self, arena.allocator(), vars, bp.condition) catch return true) ?? true;
     }
 
-    fn advance(self: *Debugger, single: bool) !Event {
+    // 放开跑到下一个事件，不看断点的条件、不记命中次数（resume、单步、call.bsl 的调用都走它）
+    pub fn advance(self: *Debugger, single: bool) !Event {
         if (single and self.tid != self.event_tid) return error.bad_state;
         self.tid = self.event_tid;
         const ev = try os_resume(self, single);
@@ -663,6 +666,13 @@ pub const Debugger = struct {
 
     pub fn evaluate(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, expression: []const u8) !LocalValue {
         return value_at(self, out, vars, expression);
+    }
+
+    /// 人自己敲的式子（命令行的 p、编辑器调试控制台）：多认一种——调用被调试程序里的函数（call.bsl）。
+    /// 自动算的地方（条件断点、监视、悬停）用 expression，不会去调函数
+    pub fn typed(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
+        if (try call.call_text(self, out, vars, input)) |v| return v;
+        return self.expression(out, vars, input);
     }
 
     pub fn expression(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {

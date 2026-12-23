@@ -37,6 +37,7 @@ const Arguments = struct {
     count: usize = 0,
     filter: []const u8 = "",
     expression: []const u8 = "",
+    context: ?[]const u8 = null, // evaluate：在哪算的（repl：调试控制台里敲的；watch、hover、clipboard）
     granularity: []const u8 = "",
     name: []const u8 = "",
     value: []const u8 = "",
@@ -371,8 +372,15 @@ const Session = struct {
             return;
         };
         if (req.command == "evaluate") {
-            const v = d.expression(t, locals, args.expression) catch {
-                w.fail(req, "unknown value or invalid expression");
+            // 调试控制台里敲的才去调函数（typed）；监视、悬停是编辑器自己一遍遍算的，不调
+            const typed = (args.context ?? "") == "repl";
+            const v = (if (typed) d.typed(t, locals, args.expression) else d.expression(t, locals, args.expression))
+            catch |e| {
+                w.fail(
+                    req,
+                    if (typed and debugger.is_call(t, args.expression)) debugger.call_problem(e)
+                    else "unknown value or invalid expression"
+                );
                 d.tid = previous;
                 return;
             };

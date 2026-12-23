@@ -7,7 +7,7 @@ import std.core.fmt;
 import std.io;
 import std.core.collections.{List, RawList};
 import std.sys.posix;
-import ..sym.frame.{Frame, TypeInfo, Field};
+import ..sym.frame.{Frame, TypeInfo, Field, Signature};
 import ..sym.unwind;
 import ..sym.elf;
 import ..sym.eh_frame;
@@ -40,6 +40,8 @@ const pt_peekuser: i32 = 3;
 const pt_pokeuser: i32 = 6;
 const pt_getregs: i32 = 12;
 const pt_setregs: i32 = 13;
+const pt_getfpregs: i32 = 14;
+const pt_setfpregs: i32 = 15;
 const pt_setoptions: i32 = 0x4200;
 const pt_geteventmsg: i32 = 0x4201;
 const wall: i32 = 0x40000000; // __WALL：等所有线程（克隆出来的也算）
@@ -604,6 +606,14 @@ pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *
     for *addr in all.items[first..] { addr.* += d.base; }
 }
 
+// 入口在 entry 的函数的签名（name 在 PDB 那边用，这里按地址找就够）
+pub fn os_signature(d: *Symbols, out: mem.Allocator, name: []const u8, entry: u64) !?Signature {
+    _ = name;
+    if (posix.darwin) return error.unsupported;
+    if (d.dwarf == null) return error.no_symbols;
+    return d.dwarf.!.signature_at(out, entry - d.base) catch return error.no_symbols;
+}
+
 // 全局变量：地址（进程里的）和类型号
 pub fn os_find_global(d: *Symbols, name: []const u8) !?DataAt {
     if (d.dwarf == null) return error.no_symbols;
@@ -1031,4 +1041,43 @@ pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     if (fd < 0) return error.access_denied;
     defer _ = close(fd);
     if (posix.pwrite(fd, bytes.ptr, bytes.len, addr as i64) != bytes.len as isize) return error.access_denied;
+}
+
+// ---------------------------------------------------------------- 调用被调试程序里的函数（call.bsl）
+
+const regs_size = 27 * 8; // user_regs_struct
+const fp_size = 512; // user_fpregs_struct（FXSAVE 的样子：xmm0 在 160）
+
+/// 停着的线程的全部寄存器（含浮点），原样存起来、改几个、放回去
+pub fn os_thread_state(d: *Debugger, a: mem.Allocator) ![]u8 {
+    if (posix.darwin or d.dump != null) return error.unsupported;
+    const b = mem.alloc(a, u8, regs_size + fp_size);
+    errdefer mem.free(a, b);
+    if (ptrace(pt_getregs, d.tid as i32, 0, #int_from_ptr(b.ptr)) != 0) return error.system_error;
+    if (ptrace(pt_getfpregs, d.tid as i32, 0, #int_from_ptr(b.ptr) + regs_size) != 0) return error.system_error;
+    return b;
+}
+
+pub fn os_set_thread_state(d: *Debugger, state: []const u8) !void {
+    if (posix.darwin) return error.unsupported;
+    if (ptrace(pt_setregs, d.tid as i32, 0, #int_from_ptr(state.ptr)) != 0) return error.system_error;
+    if (ptrace(pt_setfpregs, d.tid as i32, 0, #int_from_ptr(state.ptr) + regs_size) != 0) return error.system_error;
+}
+
+/// 寄存器在那一块里的位置
+pub fn os_state_at(r: CallReg) usize {
+    return switch (r) {
+        .rax => r_rax * 8, .rcx => r_rcx * 8, .rdx => r_rdx * 8, .rsp => r_rsp * 8, .rsi => r_rsi * 8,
+        .rdi => r_rdi * 8,
+        .r8 => 9 * 8,
+        .r9 => 8 * 8,
+        .rip => r_rip * 8,
+        .xmm0 => regs_size + 160,
+    };
+}
+
+/// 改成去调用以前这个系统还要动的：orig_rax 写成 -1。停在被信号打断的系统调用里时，内核继续前会看它决定要不要
+/// 把 rip 退回去重做那次系统调用——我们改了 rip，不能让它退（放回原来的寄存器以后照旧重做）
+pub fn os_state_for_call(state: []u8) void {
+    mem.write(u64, state[15 * 8 ..].ptr, ~(0 as u64), .little);
 }

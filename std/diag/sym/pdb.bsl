@@ -864,6 +864,71 @@ pub const Pdb = struct {
         }
     }
 
+    /// 入口在 spot 的函数的签名（调试器里调用它时用）。没有类型记录的（汇编写的、编译器自己造的转接）是 null
+    pub fn signature_at(self: *Pdb, a: mem.Allocator, spot: Spot) !?frame.Signature {
+        for m in self.modules {
+            if (m.stream == 0xffff) continue;
+            const ms = try self.cached_stream(m.stream);
+            if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
+            var at: usize = 4;
+            const sym_end = m.sym_bytes as usize;
+            while (at + 4 <= sym_end) {
+                const len = (try read_int(u16, ms, at)) as usize;
+                const kind = try read_int(u16, ms, at + 2);
+                if (len < 2 or at + 2 + len > sym_end) break;
+                const by_id = kind == 0x1147 or kind == 0x1146; // S_*PROC32_ID：类型号指到 IPI 里的 LF_FUNC_ID，再转一道
+                if ((by_id or kind == 0x1110 or kind == 0x110f)
+                        and (try read_int(u16, ms, at + 4 + 32)) == spot.isect
+                        and (try read_int(u32, ms, at + 4 + 28)) == spot.off) {
+                    const ti = try read_int(u32, ms, at + 4 + 24);
+                    return self.proc_signature(a, if (by_id) (try self.func_type(ti)) ?? return null else ti);
+                }
+                at += 2 + len;
+            }
+        }
+        return null;
+    }
+
+    fn func_type(self: *Pdb, id: u32) !?u32 {
+        const s = try self.cached_stream(4);
+        if (self.ipi_index == null) self.ipi_index = try record_index(self.a, s);
+        const begin = try read_int(u32, s, 8);
+        const idx = self.ipi_index.!;
+        if (id < begin or id - begin >= idx.len) return null;
+        const at = idx[id - begin] as usize;
+        const kind = try read_int(u16, s, at + 2);
+        if (kind != 0x1601 and kind != 0x1602) return null; // LF_FUNC_ID / LF_MFUNC_ID：范围、类型、名字
+        return try read_int(u32, s, at + 8);
+    }
+
+    fn proc_signature(self: *Pdb, a: mem.Allocator, ti: u32) !?frame.Signature {
+        try self.load_tpi();
+        const s = self.tpi.!;
+        const idx = self.tpi_index.!;
+        if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return null;
+        const at = idx[(ti - self.tpi_begin) as usize] as usize;
+        const len = (try read_int(u16, s, at)) as usize;
+        const kind = try read_int(u16, s, at + 2);
+        const d = s[at + 4 .. at + 2 + len];
+        if (kind != 0x1008 and kind != 0x1009) return null; // LF_PROCEDURE、LF_MFUNCTION（多了类、this 两个类型号）
+        var params: RawList(u32) = .{};
+        errdefer params.deinit(a);
+        if (kind == 0x1009) {
+            const this = try read_int(u32, d, 8);
+            if (this != 0) params.push(a, this);
+        }
+        const list = try read_int(u32, d, if (kind == 0x1008) 8 else 16);
+        if (list >= self.tpi_begin and list - self.tpi_begin < idx.len) {
+            const la = idx[(list - self.tpi_begin) as usize] as usize;
+            if ((try read_int(u16, s, la + 2)) == 0x1201) { // LF_ARGLIST：个数、各个参数的类型
+                const count = try read_int(u32, s, la + 4);
+                for i in [0 .. #min(count, 64) as usize) { params.push(a, try read_int(u32, s, la + 8 + i * 4)); }
+            }
+        }
+        const ret = try read_int(u32, d, 0);
+        return .{ .ret = if (ret == 0x0003) null else ret, .params = params.to_owned_slice(a) }; // 0x0003：T_VOID
+    }
+
     // 只要一个：一字不差的那个，不然第一个对得上的；找不到是 null
     pub fn find_function(self: *const Pdb, name: []const u8) !?Spot {
         var best: ?Spot = null;

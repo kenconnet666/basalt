@@ -272,6 +272,19 @@ def native(basalt, hello, clang, probe):
                   'b values.bsl:37\nc\nset flags.n = 64\nset color = .purple\nset shape = 1\nset nums[1] = 300000000000\nq\n')
     check('改不了的值：位域装不下、没有的枚举成员、联合、装不下', out,
           r"error: the value doesn't fit.*error: no such enum member.*error: only numbers.*error: the value doesn't fit")
+    if sys.platform != 'darwin':  # 调用被调试程序里的函数：Windows、Linux 的 x86_64（std/diag/debugger/call.bsl）
+        out = session(['--batch', '--exe', values],
+                      'b values.bsl:37\nc\np shade(node)\np tint(node.next)\np check(4)\np check(20)\np done(-1)\n'
+                      'p twice(i32)(21)\np twice(f64)(1.25)\np visit(node, shape, color, maybe, none, flags, nums)\n'
+                      'p counter\nbt\nc\n')
+        check('调用程序里的函数：指针、可空的指针、错误、泛型的实例，联合、位域、切片当参数；调完栈原样、照常跑完', out,
+              r'value shade\(node\): u32 = 11.*tint\(node\.next\): u32 = 2.*check\(4\): !i32 = 8'
+              r'.*check\(20\): !i32 = error\.too_big.*done\(-1\): !void = error\.negative'
+              r'.*twice\(i32\)\(21\): i32 = 42.*twice\(f64\)\(1\.25\): f64 = 2\.5.*nums\): (usize|u64) = 27'
+              r'.*counter: u32 = 5.*#0 values\.visit .*values\.bsl:37.*#1 values\.main.*\n27 42 .*exited with code 0')
+        out = session(['--exe', values], 'b values.bsl:37\nc\np twice(4)\np nothing(1)\np shade()\np shade(color)\nq\n')
+        check('调不了的函数说清楚为什么：有几个同名的、没有、参数个数不对、参数给的不是那种值', out,
+              r"error: more than one function.*error: no such function.*error: wrong number.*error: can't pass this value")
     out = session(['--batch', '--exe', values], 'b apply\nc\nlocals\np hook.run\nc\n')
     check('函数指针显示它指的函数：*fn、?*fn、结构体的字段', out,
           r'f: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*spare: \?\*fn \(\*Node\) u32 = 0x[0-9a-f]+ \(fn values\.dim\)'
@@ -300,6 +313,10 @@ def native(basalt, hello, clang, probe):
     out = session(args, 'b before_call\nc\nb bridge_add\nc\np value\nbt\nframe 1\np value\nframe 0\nfinish\nc\n')
     check('跨动态库断点、寄存器形参、切帧和返回', out,
           r'breakpoint 2, bridge_add .*bridge\.c:9.*param value: (i32|int) = 40.*#1 .*before_call .*bridge\.bsl:8.*param value: i32 = 40.*before_call .*bridge\.bsl:8.*exited with code 0')
+    if sys.platform != 'darwin':
+        out = session(args, 'b before_call\nc\nb bridge_add\np bridge_add(5)\np bridge_add(value)\ndelete 2\nc\n')
+        check('调用动态库里的 C 函数；它里面的断点在调用时不停', out,
+              r'bridge_add\(5\): (i32|int) = 7.*bridge_add\(value\): (i32|int) = 42.*exited with code 0')
     out = session(args, 'b before_call\nc\nb bridge.c:10\nc\np increment\nc\n')
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
@@ -384,6 +401,12 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
             assert [k['value'] for k in kids(shown['nums']).values()][-2:] == ['4', '5'], kids(shown['nums'])
             assert request('evaluate', frameId=top['id'], expression='node.next.color')['result'] == '.blue'
             assert request('evaluate', frameId=top['id'], expression='node.color + maybe')['result'] == '10'
+            if sys.platform != 'darwin':  # 调试控制台里敲的才去调函数；监视、悬停是编辑器自己算的，不调
+                called = request('evaluate', frameId=top['id'], context='repl', expression='shade(node)')
+                assert called['result'] == '11' and called['type'] == 'u32', called
+                request('evaluate', ok=False, frameId=top['id'], context='watch', expression='shade(node)')
+                request('evaluate', ok=False, frameId=top['id'], context='hover', expression='shade(node)')
+                request('evaluate', ok=False, frameId=top['id'], context='repl', expression='shade()')
             # 编辑器里改值：局部变量、点开的值里的字段、按路径
             assert request('setVariable', variablesReference=ref, name='maybe', value='maybe - 4')['value'] == '5'
             assert request('setVariable', variablesReference=shown['node']['variablesReference'], name='weight',

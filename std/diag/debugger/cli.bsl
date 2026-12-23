@@ -12,7 +12,8 @@
 命令（括号里是短名）：
   break FUNC | FILE:LINE（b）  在函数体开头 / 源文件的某一行下断点        cond ID x >= 2   给断点加条件        ignore ID N   前 N 次命中不停
   delete ID（d）               删断点                                     watch NAME       盯住局部变量（硬件观察点，写时停）
-  print EXPR（p）              变量、字段、元素、算式                       set NAME = VALUE 改变量、字段、元素的值（n + 1、true、.blue、null）
+  print EXPR（p）              变量、字段、元素、算式；整句是调用时去调程序里的函数：p add(1, n)、p list.len()（call.bsl）
+  set NAME = VALUE             改变量、字段、元素的值（n + 1、true、.blue、null）
   continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
   bt（where）  locals（l）  threads  thread TID  reg 名字（rax rbx rcx rdx rsi rdi rbp rsp rip eflags）
   quit（q）
@@ -21,7 +22,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
-import ..debugger.{Debugger, Event, Reg, LocalValue, SourceFrame, assign_problem};
+import ..debugger.{Debugger, Event, Reg, LocalValue, SourceFrame, assign_problem, call_problem, is_call};
 
 pub const Result = struct { text: []const u8, quit: bool = false };
 
@@ -289,11 +290,15 @@ pub const Cli = struct {
             return;
         };
         if (name.len != 0) {
-            const v = self.d.expression(t, vars, name) catch {
-                self.putf("error: unknown value or invalid expression");
+            const v = self.d.typed(t, vars, name) catch |e| {
+                self.putf(
+                    if (is_call(t, name)) fmt.alloc_print(t, $"error: {call_problem(e)}")
+                    else "error: unknown value or invalid expression"
+                );
                 return;
             };
-            const kind = if (v.local) |local| (if (local.is_param) "param" else "local") else "value";
+            const named = if (is_call(t, name)) null else v.local; // 调用的结果不是哪个变量
+            const kind = if (named) |local| (if (local.is_param) "param" else "local") else "value";
             self.putf(fmt.alloc_print(t, $"{kind} {name}: {v.type_name} = {v.text}"));
             return;
         }

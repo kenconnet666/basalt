@@ -82,9 +82,18 @@ pub fn register_pair(
     var storage: [16]u8 = undefined;
     mem.write(u64, &storage, lo, .little);
     mem.write(u64, storage[8..].ptr, hi, .little);
+    return loose_value(d, symbols, out, name, param, ti, index, &storage);
+}
+
+/// 不在被调试程序的内存里、手上有它全部字节的值（拼起来的两个寄存器、调用的返回值）：看得见，展不开、改不了
+pub fn loose_value(
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32,
+    bytes: []const u8
+) LocalValue {
     var v = lost_value(symbols, name, param, ti, index);
     v.lost = false;
-    v.text = format_value(d, symbols, out, ti, index, &storage, 0);
+    v.text = format_value(d, symbols, out, ti, index, bytes, 0);
+    v.type_name = type_name(symbols, out, ti);
     return v;
 }
 
@@ -160,9 +169,9 @@ fn bit_value(b: []const u8, f: Field, signed: bool) ?u64 {
 // ---------------------------------------------------------------- 类型的样子
 
 // 语言里的类型在调试信息里是哪种结构体（文件头的表）
-const Shape = enum { plain, slice, optional, optional_ptr, error_union, tagged };
+pub const Shape = enum { plain, slice, optional, optional_ptr, error_union, tagged };
 
-fn shape_of(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field) Shape {
+pub fn shape_of(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field) Shape {
     if (ti.kind != .aggregate or ti.name.len == 0) return .plain;
     // 联合的名字是用户起的，只能按字段认（和 runtime/basalt_lldb.py 的 is_union 一样）
     if (fs.len != 0 and fs[0].name == "tag" and (fs.len == 1 or (fs.len == 2 and fs[1].name == "payload"))) {
@@ -683,7 +692,7 @@ const ValuePath = struct {
     }
 };
 
-fn trim(s: []const u8) []const u8 {
+pub fn trim(s: []const u8) []const u8 {
     var a: usize = 0;
     var b = s.len;
     while (a < b and s[a] == ' ') a += 1;
@@ -1050,7 +1059,7 @@ pub fn assign_problem(e: anyerror) []const u8 {
 }
 
 // 写的值按类型变成那几个字节（小端，放在 u64 的低位）
-fn encode(
+pub fn encode(
     d: *Debugger, out: mem.Allocator, vars: []const LocalValue, symbols: *Symbols, ti: TypeInfo, index: u32,
     text: []const u8
 ) !u64 {

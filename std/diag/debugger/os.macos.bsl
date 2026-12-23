@@ -7,7 +7,7 @@ import std.io;
 import std.io.process;
 import std.sys.posix;
 import .debugserver as remote_protocol;
-import ..sym.frame.{Frame, TypeInfo, Field};
+import ..sym.frame.{Frame, TypeInfo, Field, Signature};
 import ..sym.unwind;
 
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
@@ -483,6 +483,36 @@ pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
     _ = out;
     _ = addr;
     return null; // ELF、Mach-O 的符号表在 os_locations 里看过了
+}
+
+// 调用被调试程序里的函数（call.bsl）：没做（要远程协议的 G / P 包，ARM64 的调用约定）
+pub fn os_signature(d: *Symbols, out: mem.Allocator, name: []const u8, entry: u64) !?Signature {
+    _ = d;
+    _ = out;
+    _ = name;
+    _ = entry;
+    return error.unsupported;
+}
+
+pub fn os_thread_state(d: *Debugger, a: mem.Allocator) ![]u8 {
+    _ = d;
+    _ = a;
+    return error.unsupported;
+}
+
+pub fn os_set_thread_state(d: *Debugger, state: []const u8) !void {
+    _ = d;
+    _ = state;
+    return error.unsupported;
+}
+
+pub fn os_state_at(r: CallReg) usize {
+    _ = r;
+    return 0;
+}
+
+pub fn os_state_for_call(state: []u8) void {
+    _ = state;
 }
 
 // 没做：远程协议的 P 包。列变量时不给寄存器的下标，走不到这里

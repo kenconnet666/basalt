@@ -1178,6 +1178,32 @@ pub const Dwarf = struct {
         }
     }
 
+    /// 入口在 low_pc（映像里的）的函数的签名（调试器里调用它时用）：返回值是 DW_AT_type，参数是它底下的 formal_parameter
+    pub fn signature_at(self: *const Dwarf, a: mem.Allocator, low_pc: u64) !?frame.Signature {
+        for *u in self.units {
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (d.tag != tag_subprogram or !d.has_low or d.low_pc != low_pc) continue;
+                var params: RawList(u32) = .{};
+                errdefer params.deinit(a);
+                var depth: u32 = if (d.children) 1 else 0;
+                while (depth != 0 and cur.at < u.end) {
+                    const c = self.read_die(u, &cur);
+                    if (cur.bad) return error.bad_dwarf;
+                    if (c.tag == 0) { depth -= 1; continue; }
+                    if (depth == 1 and c.tag == tag_formal_parameter)
+                        params.push(a, (self.variable_type(c) ?? return error.bad_dwarf) as u32);
+                    if (c.children) depth += 1;
+                }
+                const ret = self.variable_type(d);
+                return .{ .ret = if (ret) |x| x as u32 else null, .params = params.to_owned_slice(a) };
+            }
+        }
+        return null;
+    }
+
     // 只要一个：一字不差的那个，不然第一个对得上的；找不到是 null
     pub fn find_function(self: *const Dwarf, name: []const u8) !?u64 {
         var best: ?u64 = null;

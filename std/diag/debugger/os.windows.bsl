@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.text;
 import std.core.text.ascii;
-import ..sym.frame.{Frame, TypeInfo, Field};
+import ..sym.frame.{Frame, TypeInfo, Field, Signature};
 import std.core.collections.{List, RawList};
 import ..sym.unwind;
 import ..sym.pe;
@@ -577,6 +577,19 @@ pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *
     }
 }
 
+// 入口在 entry 的函数的签名；name 是找到它时用的名字（PDB 里按名字再走一遍，挑地址对得上的那个）
+pub fn os_signature(d: *Symbols, out: mem.Allocator, name: []const u8, entry: u64) !?Signature {
+    if (d.pdb == null) return error.no_symbols;
+    var spots: RawList(Spot) = .{};
+    defer spots.deinit(out);
+    d.pdb.!.functions_named(out, name, &spots) catch return error.no_symbols;
+    for spot in spots.items {
+        const at = addr_of(d, spot.isect, spot.off) ?? continue;
+        if (at == entry) return d.pdb.!.signature_at(out, spot) catch return error.no_symbols;
+    }
+    return null;
+}
+
 // 全局变量：地址（进程里的）和类型号
 pub fn os_find_global(d: *Symbols, name: []const u8) !?DataAt {
     if (d.pdb == null) return error.no_symbols;
@@ -1014,4 +1027,32 @@ pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     var wrote: usize = 0;
     if (WriteProcessMemory(h, #ptr_from_int(*u8, addr as usize), bytes.ptr, bytes.len, &wrote) == 0)
         return error.access_denied;
+}
+
+// ---------------------------------------------------------------- 调用被调试程序里的函数（call.bsl）
+
+/// 停着的线程的全部寄存器（含浮点），原样存起来、改几个、放回去。a 是区（给的那块是对齐过的一段，不单独还）
+pub fn os_thread_state(d: *Debugger, a: mem.Allocator) ![]u8 {
+    if (d.dump != null) return error.unsupported;
+    const ctx = try ctx_buf(a);
+    try get_ctx(d, thread_handle(d), ctx);
+    return ctx;
+}
+
+pub fn os_set_thread_state(d: *Debugger, state: []const u8) !void {
+    if (SetThreadContext(thread_handle(d), state.ptr) == 0) return error.system_error;
+}
+
+/// 寄存器在那一块里的位置（CONTEXT 的偏移）
+pub fn os_state_at(r: CallReg) usize {
+    return switch (r) {
+        .rax => 0x78, .rcx => 0x80, .rdx => 0x88, .rsp => 0x98, .rsi => 0xa8, .rdi => 0xb0, .r8 => 0xb8, .r9 => 0xc0,
+        .rip => 0xf8,
+        .xmm0 => 0x1a0,
+    };
+}
+
+/// 改成去调用以前这个系统还要动的：没有
+pub fn os_state_for_call(state: []u8) void {
+    _ = state;
 }
