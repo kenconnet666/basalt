@@ -244,8 +244,8 @@ object BasaltDocRenderer {
                 lexer.advance()
                 continue
             }
-            // .red、.x = 这样的记号带着点、等号：名字是里面的词
-            val name = if (type in NAMES) token.trimStart('.').takeWhile { it.isLetterOrDigit() || it == '_' } else ""
+            // .red、.x =、#StructField 这样的记号带着点、等号、井号：名字是里面的词
+            val name = if (type in NAMES) token.trimStart('.', '#').takeWhile { it.isLetterOrDigit() || it == '_' } else ""
             val info = doc.names[name]
             val semantic = info?.type?.let { BasaltSemanticTokens.getTextAttributesKey(it, info.modifiers) }
             val attrs = attributes(scheme, highlighter.getTokenHighlights(type), semantic)
@@ -272,7 +272,7 @@ object BasaltDocRenderer {
 
     private val NAMES = setOf(
         BasaltTokens.IDENTIFIER, BasaltTokens.TYPE_NAME, BasaltTokens.FUNCTION_CALL, BasaltTokens.FUNCTION_DECLARATION,
-        BasaltTokens.ENUM_LITERAL, BasaltTokens.FIELD_INIT,
+        BasaltTokens.ENUM_LITERAL, BasaltTokens.FIELD_INIT, BasaltTokens.BUILTIN,
     )
 }
 

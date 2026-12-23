@@ -39,13 +39,15 @@ def plain(line):
 
 
 def find(lines, sigil, name):
-    """名字在文档里的出处：(行号从 1 起, 那一行)；找不到是 None"""
+    """名字在文档里的出处：(行号, 名字在第几列（UTF-16，都从 1 起）, 那一行)；找不到是 None"""
     word = re.escape(sigil + name) + r'(?![A-Za-z0-9_])'
     pats = [re.compile(r'^\|\s*`' + word), re.compile(r'^\s*-\s*`' + word), re.compile(r'`' + word)]
     for p in pats:
         for i, ln in enumerate(lines):
-            if p.search(ln):
-                return i + 1, ln
+            m = p.search(ln)
+            if m:
+                at = m.end() - len(name)
+                return i + 1, len(ln[:at].encode('utf-16-le')) // 2 + 1, ln
     return None
 
 
@@ -60,20 +62,21 @@ def generate():
            '编译器自带的属性（@inline）、内建（#Vector）在文档里的出处和那一行——LSP 的悬停显示它、跳转到那一行（ide/queries.bsl）。',
            '*//',
            '',
-           '// 一个名字：在 docs/syntax.md 的第几行（从 1 起），那一行的文字',
-           'pub const Doc = struct { name: []const u8, line: u32, text: []const u8 };',
+           '// 一个名字：在 docs/syntax.md 的第几行、第几列（从 1 起，列按 UTF-16），那一行的文字',
+           'pub const Doc = struct { name: []const u8, line: u32, column: u32, text: []const u8 };',
            '']
     missing = []
     for title, sigil, src, const in (('attributes', '@', ROOT / 'selfhost/front/sema/checker.bsl', 'attribute_names'),
                                      ('builtins', '#', ROOT / 'selfhost/front/sema/builtins.bsl', 'builtins')):
         out.append(f'pub const {title} = [_]Doc{{')
-        for n in sorted(set(names(src, const))):
+        extra = {'TypeKind'} if sigil == '#' else set()  # 写不出来、但悬停里会显示的类型
+        for n in sorted(set(names(src, const)) | extra):
             hit = find(lines, sigil, n)
             if not hit:
                 missing.append(sigil + n)
                 continue
-            line, text = hit
-            out.append(f'    .{{ .name = {bsl_string(n)}, .line = {line}, .text = {bsl_string(plain(text))} }},')
+            line, column, text = hit
+            out.append(f'    .{{ .name = {bsl_string(n)}, .line = {line}, .column = {column}, .text = {bsl_string(plain(text))} }},')
         out.append('};')
         out.append('')
     out.append('// 名字 → 它的出处（没有的是 null）')

@@ -222,11 +222,8 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     if (lang_name_at(an, unit, offset)) |ln| { // 编译器自带的 @属性、#内建：文档里那一行
         const head = if (ln.option.len != 0) fmt.alloc_print(a, $"@{ln.doc.name}(.{ln.option})")
             else fmt.alloc_print(a, $"{if (ln.attr) "@" else "#"}{ln.doc.name}");
-        const shown = fmt.alloc_print(
-            a, $"```basalt\n{head}\n```\n---\n{ln.doc.text}\n\n（docs/syntax.md 第 {ln.doc.line} 行）"
-        );
         return .{
-            .contents = .{ .markup_content = .{ .kind = "markdown", .value = shown } },
+            .contents = .{ .markup_content = .{ .kind = "markdown", .value = lang_hover(an, a, head, &ln.doc, enc) } },
             .range = an.range(ln.span, enc)
         };
     }
@@ -313,11 +310,63 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```"));
     if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}"));
     if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```"));
-    hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}"), regions.items, of_type, ty, self, at, enc);
+    hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}"), regions.items, of_type, ty, null, self, at, enc);
     return .{
         .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a) } },
         .range = an.range(at, enc)
     };
+}
+
+// 编译器自带的一样东西的悬停：是类型（#StructField）时先列出成员，再是文档里那一行
+fn lang_hover(an: *const Analysis, a: mem.Allocator, head: []const u8, d: *const lang_docs.Doc, enc: Encoding) []u8 {
+    const t = lang_type(an, d.name);
+    var code = head;
+    if (t) |x| { if (outline_of(an, a, "", head, "", x)) |o| code = o; }
+    var md: RawList(u8) = .{};
+    md.append_slice(a, fmt.alloc_print(
+        a, $"```basalt\n{code}\n```\n---\n{d.text}\n\n（docs/syntax.md 第 {d.line} 行）"
+    ));
+    if (t) |x| hover_names(an, a, &md, code, &.{}, .{}, null, x, .{}, .{}, enc);
+    return md.to_owned_slice(a);
+}
+
+fn named_of(t: *const types.Type) ?*const types.Named {
+    return switch (t.data) {
+        .struct_ => |s| &s.named,
+        .enum_ => |e| &e.named,
+        .union_ => |u| &u.named,
+        else => null,
+    };
+}
+
+// 编译器自带的类型在文档里的那一条；写在源码里的类型是 null
+fn doc_of_type(t: *const types.Type) ?lang_docs.Doc {
+    const shown = (named_of(t) ?? return null).display;
+    if (shown.starts_with("#")) return lang_docs.find(lang_docs.builtins[0..], shown[1..]);
+    return if (shown == "builtin.Src") lang_docs.find(lang_docs.builtins[0..], "src") else null;
+}
+
+// 反过来：文档里叫 name 的是不是一个类型（这份分析里用到了才有）
+fn lang_type(an: *const Analysis, name: []const u8) ?*types.Type {
+    const tt = &an.tt;
+    for x in ([_]?*types.Type{
+        tt.struct_field, tt.enum_field, tt.decl_rec, tt.decl_kind, tt.param_rec, tt.part_rec, tt.type_kind
+    }) {
+        const t = x ?? continue;
+        const d = doc_of_type(t) ?? continue;
+        if (d.name == name) return t;
+    }
+    return null;
+}
+
+/// 点开悬停里编译器自带的类型：去处是 docs/syntax.md 的一行一列，那里说的是哪一样（不是源码，没有分析能查）
+pub fn hover_in_docs(an: *const Analysis, a: mem.Allocator, at: protocol.Position, enc: Encoding) ?protocol.Hover {
+    for d in lang_docs.builtins {
+        if (d.line != at.line + 1 or d.column != at.character + 1) continue;
+        const md = lang_hover(an, a, fmt.alloc_print(a, $"#{d.name}"), &d, enc);
+        return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md } } };
+    }
+    return null;
 }
 
 // 声明的名字起、到这一行末尾（名字后面写的类型在里面）
@@ -336,7 +385,7 @@ fn decl_line_region(an: *const Analysis, decl: Span) Span {
 // [basalt.declaration] 是悬停的名字自己的声明（插件的“去源码”、弹窗底下写的位置）
 fn hover_names(
     an: *const Analysis, a: mem.Allocator, md: *RawList(u8), shown: []const u8, regions: []const Span, of_type: Span,
-    ty: ?*const types.Type, self: HoverSelf, at: Span, enc: Encoding
+    ty: ?*const types.Type, listed: ?*const types.Type, self: HoverSelf, at: Span, enc: Encoding
 ) void {
     var names: RawList(HoverName) = .{};
     const has_self = an.known(self.decl) and self.decl.end > self.decl.begin;
@@ -346,6 +395,7 @@ fn hover_names(
             token_mods(self.kind, self.is_mut) | m_declaration
         );
     for d in ([_]Span{ self.decl, of_type }) { if (unwritten(an, d)) |t| outline_names(an, a, &names, shown, t); }
+    if (listed) |t| outline_names(an, a, &names, shown, t); // 成员列在里面的那个类型
     if (ty) |t| type_names(an, a, &names, shown, t, 0);
     for r in an.index.refs.items {
         const mods = token_mods(r.kind, r.is_mut);
@@ -380,7 +430,8 @@ fn hover_names(
                 title.append_slice(m);
             }
         }
-        emit_name(an, a, md, &first, n.name, n.decl, !n.many_decls and an.known(n.decl), title.items, enc);
+        if (n.line != 0) emit_in_docs(an, a, md, &first, &n, title.items)
+        else emit_name(an, a, md, &first, n.name, n.decl, !n.many_decls and an.known(n.decl), title.items, enc);
         title.deinit();
     }
     names.deinit(a);
@@ -425,15 +476,21 @@ fn type_names(
 fn named_names(
     an: *const Analysis, a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, t: *const types.Type, depth: u32
 ) void {
-    const nd = switch (t.data) {
-        .struct_ => |s| &s.named,
-        .enum_ => |e| &e.named,
-        .union_ => |u| &u.named,
-        else => return,
-    };
+    const nd = named_of(t) ?? return;
     if (nd.name_span.end > nd.name_span.begin and nd.unit < an.unit_count()) {
         const decl = Span{ .unit = nd.unit, .begin = nd.name_span.begin, .end = nd.name_span.end };
         if (an.known(decl)) add_name(a, out, shown, an.span_text(decl), decl, token_type(kind_of_type(t)), 0);
+    } else if (doc_of_type(t)) |d| {
+        const name = if (d.name == "src") "Src" else d.name;
+        if (has_word(shown, name) and !named(out.items, name))
+            out.push(a, .{
+                .name,
+                .decl = .{},
+                .ty = token_type(kind_of_type(t)),
+                .mods = 0,
+                .line = d.line,
+                .column = d.column
+            });
     }
     if (nd.env) |env| env_names(an, a, out, shown, env, depth);
     if (nd.outer) |o| type_names(an, a, out, shown, o, depth + 1);
@@ -551,7 +608,9 @@ const HoverName = struct {
     ty: u32,
     mods: u32,
     many_decls: bool = false,
-    many_kinds: bool = false
+    many_kinds: bool = false,
+    line: u32 = 0, // 编译器自带的类型：去处是 docs/syntax.md 的这一行、这一列
+    column: u32 = 0
 };
 
 // 记一个名字（shown 里写着的才记）；同名的先记的为准，种类、去处对不上的记下来
@@ -566,6 +625,23 @@ fn add_name(
         return;
     }
     out.push(a, .{ .name, .decl, .ty, .mods });
+}
+
+// [StructField]: file:///…/docs/syntax.md#L行,列 "struct"
+fn emit_in_docs(
+    an: *const Analysis, a: mem.Allocator, md: *RawList(u8), first: *bool, n: *const HoverName, title: []const u8
+) void {
+    const d = lang_docs.Doc{ .name = n.name, .line = n.line, .column = n.column, .text = "" };
+    const to = lang_location(an, a, d) ?? return;
+    md.append_slice(a, fmt.alloc_print(
+        a, $"{if (first.*) "\n\n" else "\n"}[{n.name}]: {to.uri}#L{n.line},{n.column} \"{title}\""
+    ));
+    first.* = false;
+}
+
+fn named(xs: []const HoverName, name: []const u8) bool {
+    for x in xs { if (x.name == name) return true; }
+    return false;
 }
 
 fn emit_name(
@@ -745,14 +821,16 @@ fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
 
 // const Topic = struct { // query.Entity(…) 和定下来的字段、成员、变体、方法
 fn outline_from_type(an: *const Analysis, a: mem.Allocator, decl: Span, t: *const types.Type) ?[]const u8 {
+    const lay = if (layout_of(an, a, decl)) |l| fmt.alloc_print(a, $"// {l.head}\n") else "";
+    return outline_of(an, a, lay, fmt.alloc_print(a, $"const {an.span_text(decl)}"), made_from(an, a, decl), t);
+}
+
+fn outline_of(
+    an: *const Analysis, a: mem.Allocator, above: []const u8, head: []const u8, note: []const u8, t: *const types.Type
+) ?[]const u8 {
     var lines = List([]const u8).init(a);
     defer lines.deinit();
-    const nd = switch (t.data) {
-        .struct_ => |s| &s.named,
-        .enum_ => |e| &e.named,
-        .union_ => |u| &u.named,
-        else => return null,
-    };
+    const nd = named_of(t) ?? return null;
     switch (t.data) {
         .struct_ => |s| for f in s.fields.items {
             lines.push(fmt.alloc_print(a, $"{f.name}: {types.type_name(a, f.ty)},"));
@@ -770,9 +848,9 @@ fn outline_from_type(an: *const Analysis, a: mem.Allocator, decl: Span, t: *cons
     }
     const max = 40;
     var out = List(u8).init(a);
-    if (layout_of(an, a, decl)) |lay| out.append_slice(fmt.alloc_print(a, $"// {lay.head}\n"));
+    out.append_slice(above);
     const kind = switch (t.data) { .struct_ => "struct", .enum_ => "enum", else => "union(enum)" };
-    out.append_slice(fmt.alloc_print(a, $"const {an.span_text(decl)} = {kind} {{{made_from(an, a, decl)}"));
+    out.append_slice(fmt.alloc_print(a, $"{head} = {kind} {{{note}"));
     for l in lines.items[0..#min(lines.items.len, max)] { out.append_slice(fmt.alloc_print(a, $"\n    {l}")); }
     if (lines.items.len > max) out.append_slice(fmt.alloc_print(a, $"\n    // … {lines.items.len - max} more"));
     out.append_slice("\n}");
@@ -800,12 +878,7 @@ fn made_from(an: *const Analysis, a: mem.Allocator, decl: Span) []const u8 {
 fn outline_names(
     an: *const Analysis, a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, t: *const types.Type
 ) void {
-    const nd = switch (t.data) {
-        .struct_ => |s| &s.named,
-        .enum_ => |e| &e.named,
-        .union_ => |u| &u.named,
-        else => return,
-    };
+    const nd = named_of(t) ?? return;
     const member: Fn([]const u8, Span, ast.Span, SymbolKind) void = |name, origin, sp, kind| => {
         const at = if (origin.end != 0) origin else Span{ .unit = nd.unit, .begin = sp.begin, .end = sp.end };
         if (at.end > at.begin and an.known(at)) add_name(a, out, shown, name, at, token_type(kind), 0);
@@ -917,7 +990,7 @@ fn lang_location(an: *const Analysis, a: mem.Allocator, d: lang_docs.Doc) ?proto
     if (an.prog.std_root.len == 0) return null;
     const path = fmt.alloc_print(a, $"{io.path.parent(an.prog.std_root)}/docs/syntax.md");
     if (!io.exists(io.blocking(), path)) return null;
-    const pos = protocol.Position{ .line = d.line - 1, .character = 0 };
+    const pos = protocol.Position{ .line = d.line - 1, .character = d.column - 1 };
     return .{ .uri = lsp.path_to_uri(a, path).!, .range = .{ .start = pos, .end = pos } };
 }
 
@@ -2449,6 +2522,15 @@ test "LSP 的查询：类型函数造的类型、别名没有写体，悬停照�
     const value = to_json(a, hover(f.an, a, u, f.pos(u, "t.stars"), .utf16));
     try #expect(value.contains("t: Topic") and value.contains("    id: i32,"));
     const held = to_json(a, hover(f.an, a, u, f.pos(u, "Held{ .item"), .utf16));
+    // 编译器自带的类型：直接悬停列出成员；别处写到它时去处是文档里那一行，点过去还是这一份
+    const own = to_json(a, hover(f.an, a, u, f.pos(u, "StructField = undefined"), .utf16));
+    try #expect(own.contains("#StructField = struct {") and own.contains("    default: "));
+    const list = to_json(a, hover(f.an, a, u, f.pos(u, "fs[i]"), .utf16));
+    try #expect(list.contains("[StructField]: ") and list.contains("docs/syntax.md#L"));
+    const d = lang_docs.find(lang_docs.builtins[0..], "StructField").!;
+    const there = hover_in_docs(f.an, a, .{ .line = d.line - 1, .character = d.column - 1 }, .utf16);
+    try #expect(to_json(a, there).contains("#StructField = struct {"));
+    try #expect(hover_in_docs(f.an, a, .{ .line = d.line - 1, .character = 0 }, .utf16) == null);
     try #expect(held.contains("struct { // Box(Topic)")
         and held.contains("    item: Topic,")
         and held.contains("pub fn get("));

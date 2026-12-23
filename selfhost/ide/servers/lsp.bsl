@@ -375,6 +375,14 @@ pub const Server = struct {
             or m == "textDocument/rename"
             or m == "textDocument/prepareCallHierarchy"; // 要看整个包
         self.wait_fresh(srv, a, id.text_document.uri, path, whole);
+        if (m == "textDocument/hover" and path.ends_with("syntax.md")) { // 悬停里点开了 #StructField 这些：去处是文档
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
+            const any = self.reading(self.any_analysis());
+            const h = if (any) |x| queries.hover_in_docs(x.an, a, p.position, enc) else null;
+            if (h) |x| req.reply(x) catch {} else req.reply(json.Raw{ .text = "null" }) catch {};
+            if (any) |x| self.release(x);
+            return;
+        }
         const e = self.reading(self.acquire(path) ?? self.acquire_including(a, path));
         if (e == null) {
             req.reply(json.Raw{ .text = "null" }) catch {};

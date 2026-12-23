@@ -375,14 +375,10 @@ fn opens(an: *Analysis, a: mem.Allocator, at: []const u8) bool {
     const line = fmt.parse_int(u32, at[hash + 2 .. hash + comma], 10) catch return false;
     const col = fmt.parse_int(u32, at[hash + comma + 1 ..], 10) catch return false;
     const path = lsp.uri_to_path(a, at[0..hash]);
+    const to = lsp.protocol.Position{ .line = line - 1, .character = col - 1 };
+    if (path.ends_with("syntax.md")) return queries.hover_in_docs(an, a, to, .utf8) != null; // 编译器自带的类型
     const unit = an.unit_of(a, path) ?? return false;
-    return queries.hover(
-        an,
-        a,
-        unit,
-        an.offset(unit, .{ .line = line - 1, .character = col - 1 }, .utf8),
-        .utf8
-    ) != null;
+    return queries.hover(an, a, unit, an.offset(unit, to, .utf8), .utf8) != null;
 }
 
 // at 是 文件:行:列（从 1 数，列按 UTF-8 字节）：那里悬停的原文，连同末尾的链接定义
