@@ -337,7 +337,9 @@ pub const Cli = struct {
         const cur = self.d.current_thread();
         for id in ids {
             const mark = if (id == cur) "*" else " ";
-            self.putf(fmt.alloc_print(t, $"{mark} {id}"));
+            const name = self.d.thread_info(t, id).name;
+            self.putf(if (name.len == 0) fmt.alloc_print(t, $"{mark} {id}")
+                else fmt.alloc_print(t, $"{mark} {id} {name}"));
         }
     }
 

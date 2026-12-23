@@ -401,6 +401,14 @@ pub const Debugger = struct {
         return mem.dupe(a, u32, self.tids.items);
     }
 
+    /// 一个线程叫什么（thread.spawn 的 .name；没起名是空的）、用了几秒处理器。字在 out 里
+    pub fn thread_info(self: *Debugger, out: mem.Allocator, tid: u32) ThreadInfo {
+        const selected = self.tid;
+        defer self.tid = selected;
+        self.tid = tid;
+        return os_thread_info(self, out);
+    }
+
     pub fn current_thread(self: *const Debugger) u32 {
         return self.tid;
     }
@@ -1234,6 +1242,8 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
     try #expect(ev.breakpoint == id);
     // 停下的是新起的那个线程，不是主线程
     try #expect(d.current_thread() != d.main_tid);
+    try #expect(d.thread_info(a, d.current_thread()).name == "debuggee"); // thread.spawn 起的名字
+    try #expect(d.current_thread() != d.main_tid and d.thread_info(a, d.main_tid).name != "debuggee");
     const here = d.location(a).!;
     try #expect(here.func.contains("debuggee_thread"));
     var found = false;

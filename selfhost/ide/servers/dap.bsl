@@ -709,7 +709,10 @@ const Session = struct {
         if (cmd == "setExceptionBreakpoints") { w.reply(req, .{}); return; }
         if (cmd == "threads") {
             const threads = mem.alloc(t, Thread, d.tids.items.len);
-            for id, i in d.tids.items, [0..) { threads[i] = .{ .id, .name = fmt.alloc_print(t, $"Thread {id}") }; }
+            for id, i in d.tids.items, [0..) {
+                const name = d.thread_info(t, id).name; // thread.spawn 起的名字；没起名的给号
+                threads[i] = .{ .id, .name = if (name.len != 0) name else fmt.alloc_print(t, $"Thread {id}") };
+            }
             w.reply(req, .{ .threads });
             return;
         }
