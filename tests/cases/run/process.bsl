@@ -174,4 +174,9 @@ test "环境变量、程序自己的路径" {
     var blk = io.blocking();
     const st = try blk.stat(self);
     try #expect(st.size > 0);
+    // 用户放配置的文件夹：有的话是个带分隔符的路径（服务、容器里可能没有）
+    if (try io.process.config_dir(a)) |dir| {
+        defer mem.free(a, dir);
+        try #expect(dir.len > 1 and (dir.index_of_byte('/') != null or dir.index_of_byte('\\') != null));
+    }
 }

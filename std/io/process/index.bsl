@@ -17,6 +17,7 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 环境变量跟着父进程（要给子进程别的先 set_env；还没做：终端、信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.heap;
@@ -383,6 +384,25 @@ fn valid_env_name(name: []const u8) bool {
     return name.len != 0 and name.index_of_byte(0) == null and name.index_of_byte('=') == null;
 }
 
+// 这个用户放各个程序的配置的文件夹（新分配的一份，用完 mem.free；同 Go 的 os.UserConfigDir，2026-12-23 自己定的）：
+// Windows 是 %APPDATA%，macOS 是 ~/Library/Application Support，别的系统看 XDG_CONFIG_HOME、没有就是 ~/.config。
+// 程序在它下面用自己的名字建一个文件夹。环境里没有这些变量（服务、容器里）是 null
+pub fn config_dir(a: mem.Allocator) !?[]u8 {
+    if (builtin.os == .windows) return env_var(a, "APPDATA");
+    if (builtin.os != .macos) {
+        const xdg = try env_var(a, "XDG_CONFIG_HOME");
+        if (xdg != null) {
+            if (xdg.len != 0) return xdg;
+            mem.free(a, xdg.!);
+        }
+    }
+    const home = (try env_var(a, "HOME")) ?? return null;
+    defer mem.free(a, home);
+    if (home.len == 0) return null;
+    if (builtin.os == .macos) return fmt.alloc_print(a, $"{home}/Library/Application Support");
+    return fmt.alloc_print(a, $"{home}/.config");
+}
+
 // 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
 pub fn set_env(name: []const u8, value: ?[]const u8) !void {
     if (!valid_env_name(name)) return error.invalid_argument;
@@ -403,4 +423,13 @@ pub fn environ(a: mem.Allocator) !Args {
     const list = mem.alloc(a, []const u8, ends.items.len / 2);
     for k in [0..list.len) { list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]]; }
     return .{ .list, .bytes = all };
+}
+
+import std.core.testing;
+
+test "用户放配置的文件夹：有的话是个路径（服务、容器里可能没有）" {
+    const a = testing.allocator();
+    const dir = (try config_dir(a)) ?? return;
+    defer mem.free(a, dir);
+    try #expect(dir.len > 1 and (dir.index_of_byte('/') != null or dir.index_of_byte('\\') != null));
 }
