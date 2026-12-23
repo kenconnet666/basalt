@@ -78,6 +78,8 @@
   - 守住的：实参里带着 `<error>` 的不造实例（错报过了，造出来里面的错一层层放大：试查碰到过类型名几百 MB、停不下来），实参写出来超过 16 KB 报 S028；
     分析时编译器崩了（断言、空指针）由 `CrashRecoveryContext` 接住，这次分析算崩了、入口文件给一条 `internal` 诊断，服务接着跑（第 2.1 节）。
   - 量法：`python tools/check/lsp_coverage.py std/core std/jsonrpc` 按编辑器的请求逐个名字问着色、悬停、跳转、文档（跳到的声明上面有注释的，悬停要带上）、找引用。
+  - 打开会不会出事另有 `python tools/check/lsp_open.py <仓库>`：每个文件照编辑器的做法打开、把一打开就问的问一遍，服务退了、超时、报了诊断的列出来
+    （2026-12-23：界面库一个文件一打开就栈溢出，是给泛型造占位实例时才走到的路，命令行 check 查不出来；改了检查器以后拿界面库、ORM、驱动扫一遍，一两分钟）。
     std/core + std/jsonrpc（52 个文件、约 3.3 万个名字）：修之前着色 85.7%、声明上的悬停和跳转都没有；修完见 plan.md "工具"那一行。剩下的主要是
     占位类型上的方法（`it.next()`，`it: *$I`：不实例化不知道是哪个方法，同 Zig）；
   修饰是 `declaration` / `readonly` / `constant`（`constant` 是模块里的 const，同 rust-analyzer 的自定义修饰）：JetBrains 插件照 C++ / C# 的习惯，

@@ -26,7 +26,7 @@ tests/
   debug/       调试信息测试：lldb 和自己的调试器脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
   codegen/     函数体生成的回归（check.py）：样例按 debug、release 编、跑，核对输出、panic 位置、错误追踪、调试器的变量、IR 的要点、模块的增量缓存
 tools/         toolchain/（toolchain.ps1 / .sh 校验、解开固定版本的工具链（Windows 用本地的包，不联网），seed.ps1 / .sh 种子，unlock_exe.cmake，build_llvm.sh / pack_llvm.sh 从 fork 编、打工具链的包）、
-               check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、compress / zstd / crypto / tls 和参考实现对拍）、
+               check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、lsp_open 语言服务把一个仓库的文件都打开一遍看崩不崩、compress / zstd / crypto / tls 和参考实现对拍）、
                gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
                ci/（android_run、mac_crash）、bench/（coroutines：有栈协程的对照程序）
 editors/       VS Code 和 JetBrains 插件（第九批）
