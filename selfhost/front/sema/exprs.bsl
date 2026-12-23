@@ -2583,12 +2583,13 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     const char_like = bits == 8 or bits == 21 or bits == 32;
     if (e.data == .str and char_like)
         return " (one character is written with single quotes: 'a'; double quotes are a string)";
-    const number = |t: *Type| => t.is_int() or t.data == .untyped_int;
+    const from_number = from.is_int() or from.data == .untyped_int;
+    const to_number = to.is_int() or to.data == .untyped_int;
     if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";
     if (to.data == .bool_ and from.is_int()) return " (a bool is needed here: compare it, e.g. 'x != 0')";
-    if ((from.data == .bool_ and number(to))
-            or (from.data == .enum_ and number(to))
-            or (number(from) and to.data == .enum_))
+    if ((from.data == .bool_ and to_number)
+            or (from.data == .enum_ and to_number)
+            or (from_number and to.data == .enum_))
         return " (bool, enums and integers don't convert on their own: write 'as')";
     switch (from.data) {
         .optional => |inner| {
