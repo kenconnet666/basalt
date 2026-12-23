@@ -343,11 +343,9 @@ pub const Debugger = struct {
         return n;
     }
 
-    // 给断点加条件：`name == 5`、`n >= 10`、`x != 0`（局部变量或形参，和整数比；布尔当 0 / 1）；条件不成立时 resume 自动继续
+    // 给断点加条件（写法见 values.bsl 的 condition：`n >= 10`、`x != 0`、`name == "mail"`、`color == .blue`）；条件不成立时 resume 自动继续
     pub fn set_condition(self: *Debugger, id: u32, text: []const u8) !void {
-        var expr = Expression{ .d = self, .a = self.a, .vars = null, .rest = text };
-        const left = try expr.sum(0);
-        if ((try expr.comparison(left)) == null) return error.bad_state;
+        _ = try condition(self, self.a, null, text);
         for *b in self.bps.items {
             if (b.id != id or b.secondary) continue;
             const copy = mem.dupe(self.a, u8, text);
@@ -516,9 +514,7 @@ pub const Debugger = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const vars = self.locals(arena.allocator()) catch return true; // 读不到变量：停下，让人看
-        var expr = Expression{ .d = self, .a = arena.allocator(), .vars, .rest = bp.condition };
-        const left = expr.sum(0) catch return true;
-        return (expr.comparison(left) catch return true) ?? true;
+        return (condition(self, arena.allocator(), vars, bp.condition) catch return true) ?? true;
     }
 
     fn advance(self: *Debugger, single: bool) !Event {

@@ -242,6 +242,14 @@ def native(basalt, hello, clang, probe):
     check('泛型函数按名字下的断点落在每个实例上；条件断点', out,
           r'breakpoint 1 at 0x[0-9a-f]+ \(2 places\).*breakpoint 2, values\.check .*n: i32 = 4'
           r'.*breakpoint 1, values\.twice\(i32\).*breakpoint 1, values\.twice\(f64\).*exited with code 0')
+    # tint 被调三次（"tail" 蓝、"head" 绿、"tail" 蓝）：先按名字挑中间那次，再按颜色挑最后那次
+    out = session(['--batch', '--exe', values],
+                  'b tint\ncond 1 node.name == "head"\nc\np node.color\np node.color != .blue\np node.next == null\n'
+                  'cond 1 node.color == .blue\nc\np node.name\np node.next == null\nc\n')
+    check('条件断点和文字、枚举成员、null 比', out,
+          r'breakpoint 1, values\.tint .*node\.color: values\.Color = \.green.*: bool = true.*: bool = false'
+          r'.*breakpoint 1, values\.tint .*node\.name: \[\]const u8 = "tail" len=4.*: bool = true.*exited with code 0')
+    assert out.count('breakpoint 1, values.tint') == 2, out
 
     # 优化后的 C 参数用寄存器传递。Apple 的叶函数也保留帧记录，供跨库回溯。
     common = [clang, '-g', '-O1', '-fno-omit-frame-pointer']

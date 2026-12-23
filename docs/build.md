@@ -348,6 +348,8 @@ const picked = try db.from(User)
 
 命令行 `p`、断点条件和编辑器监视支持字段路径、整数、括号、`+ - * / %` 和一次比较，例如 `p (name.len + 2) * 3`、`cond 1 b % 2 == 0`。
 算式里枚举、布尔、指针当整数用（`cond 1 color == 2`、`cond 1 next != null`），可空的数直接用（`cond 1 maybe == 9`）。
+`==`、`!=` 的右边还可以是文字、枚举成员、错误的名字、`null`，按名字和内容比：`cond 1 field.name == "mail"`、`cond 1 node.color != .blue`、
+`cond 1 result == error.too_big`、`cond 1 shape == .rect`（联合只比变体）、`cond 1 maybe == null`；文字整段读出来比，不受显示长度的限制。
 数组、切片支持非负十进制下标，可与字段及整数运算组合，例如 `p packet.samples[1]`、`cond 1 packet.samples[0] + packet.serial == 2`。下标越界、负数、动态表达式和缺失类型信息会报错。数组预览最多 8 个元素，编辑器按 `indexedVariables` 请求分页，单次最多 4096 个元素。
 算术按有溢出检查的 i64 计算，不调用目标函数，不执行赋值。设置条件时检查语法，命中时读不到变量或计算失败会停下供检查。
 

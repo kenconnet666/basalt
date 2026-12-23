@@ -42,6 +42,10 @@ fn visit(node: *Node, shape: Shape, color: Color, maybe: ?i32, none: ?i32, flags
     return seen;
 }
 
+fn tint(node: *Node) u32 {
+    return node.color as u32;
+}
+
 pub fn main() void {
     const a = mem.c_allocator();
     var tail = Node{ .name = "tail", .color = .blue };
@@ -52,5 +56,6 @@ pub fn main() void {
     nums.push(5);
     const grid = [2][3]u8{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
     const n = visit(&head, .{ .rect = .{ .w = 2, .h = 3 } }, .blue, 9, null, .{ .b = true, .n = 5 }, nums.items);
-    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]}");
+    const tints = tint(&tail) + tint(&head) + tint(&tail); // 条件断点按名字、按颜色各挑一次
+    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]} {tints}");
 }

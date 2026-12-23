@@ -730,9 +730,10 @@ pub fn value_at(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, expr
     return current ?? return error.not_found;
 }
 
-// ---------------------------------------------------------------- 算式
+// ---------------------------------------------------------------- 算式和条件
 
-pub const Expression = struct {
+// 整数的算式：+ - * / %、括号、一次比较。枚举、布尔、指针当整数用
+const Expression = struct {
     d: *Debugger,
     a: mem.Allocator,
     vars: ?[]const LocalValue, // null：只查写法（下断点时还没停在那一帧）
@@ -805,7 +806,7 @@ pub const Expression = struct {
         }
     }
 
-    pub fn sum(self: *Expression, depth: u32) !i64 {
+    fn sum(self: *Expression, depth: u32) !i64 {
         var x = try self.product(depth);
         while (true) {
             const add = self.take("+");
@@ -815,7 +816,7 @@ pub const Expression = struct {
         }
     }
 
-    pub fn comparison(self: *Expression, left: i64) !?bool {
+    fn comparison(self: *Expression, left: i64) !?bool {
         const op = if (self.take("==")) CondOp.eq
             else if (self.take("!=")) CondOp.ne
             else if (self.take("<=")) CondOp.le
@@ -836,11 +837,79 @@ pub const Expression = struct {
     }
 };
 
-// 先当成一个值的路径（p.name）；不是就当算式（n + 1、i >= 3）
+// 值 == "文字"、值 == .成员、值 == error.名字、值 == null（!= 一样）：按名字和内容比，不是整数的算式。
+// other：不是这种写法；unknown：vars 是 null，只查了写法
+const Named = enum { other, unknown, yes, no };
+
+fn compare_named(d: *Debugger, a: mem.Allocator, vars: ?[]const LocalValue, text: []const u8) !Named {
+    var at: ?usize = null;
+    for i in [0 .. text.len -| 1) {
+        if (text[i + 1] == '=' and (text[i] == '=' or text[i] == '!')) {
+            at = i;
+            break;
+        }
+    }
+    const op = at ?? return .other;
+    const right = trim(text[op + 2 ..]);
+    const quoted = right.len >= 2 and right[0] == '"' and right[right.len - 1] == '"';
+    const dotted = right.len >= 2 and right[0] == '.' and !(right[1] >= '0' and right[1] <= '9');
+    if (!quoted and !dotted and right != "null" and !right.starts_with("error.")) return .other;
+    const left = trim(text[0..op]);
+    var path = ValuePath{ .rest = left };
+    while (try path.next()) |_| {}
+    var v = try value_at(d, a, vars ?? return .unknown, left);
+    var same = false;
+    for _ in [0..8) {
+        if (quoted) {
+            if (v.type_name.starts_with("[") and v.type_name.ends_with("u8")) {
+                same = try text_equals(d, a, v, right[1 .. right.len - 1]);
+                break;
+            }
+        } else if (right == "null") {
+            same = v.text == "null" or v.text == "0x0";
+            break;
+        } else if (v.text == right or (v.text.starts_with(right) and v.text[right.len..].starts_with(" = "))) {
+            same = true; // 联合写成 .rect = { … }：只比变体的名字
+            break;
+        }
+        v = inner(d, a, v.name, v.ref) ?? break;
+    }
+    return if (same == (text[op] == '=')) .yes else .no;
+}
+
+// 被调试程序里的 []u8 和一段文字一样不一样（整段读出来比：显示的文字只有头 64 个字节）
+fn text_equals(d: *Debugger, a: mem.Allocator, v: LocalValue, want: []const u8) !bool {
+    if (v.address == 0) return v.text == fmt.alloc_print(a, $"\"{want}\" len={want.len}"); // 在寄存器里：只有显示的文字
+    var header: [16]u8 = undefined;
+    if (!os_mem_read(d, v.address, &header)) return error.bad_state;
+    if (le_u64(header[8..]) != want.len) return false;
+    if (want.len == 0) return true;
+    const got = try os_read(d, a, le_u64(header[0..8]), want.len);
+    return got == want;
+}
+
+/// 断点的条件成立不成立：一次比较，两边是整数的算式（n % 2 == 0、p != null），或者拿值和文字、枚举成员、错误的名字比
+/// （field == "mail"、color != .blue、r == error.too_big）。vars 是 null 时只查写法（下断点时还没停在那一帧），结果是 null
+pub fn condition(d: *Debugger, a: mem.Allocator, vars: ?[]const LocalValue, text: []const u8) !?bool {
+    switch (try compare_named(d, a, vars, text)) {
+        .yes => return true,
+        .no => return false,
+        .unknown => return null,
+        .other => {},
+    }
+    var expr = Expression{ .d, .a, .vars, .rest = text };
+    const left = try expr.sum(0);
+    const holds_now = (try expr.comparison(left)) ?? return error.bad_state;
+    return if (vars == null) null else holds_now;
+}
+
+// 先当成一个值的路径（p.name）；不是就当条件、算式（name == "x"、n + 1、i >= 3）
 pub fn evaluate_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
     if (value_at(d, out, vars, input)) |v| {
         return .{ .text = v.text, .type_name = v.type_name, .local = v };
     } else |_| {}
+    const named = try compare_named(d, out, vars, input);
+    if (named != .other) return .{ .text = if (named == .yes) "true" else "false", .type_name = "bool" };
     var expr = Expression{ .d, .a = out, .vars, .rest = input };
     const n = try expr.sum(0);
     if (try expr.comparison(n)) |yes| return .{ .text = if (yes) "true" else "false", .type_name = "bool" };
