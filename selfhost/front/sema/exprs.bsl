@@ -1680,9 +1680,11 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return error_expr(b, n.span);
             }
             if (!is_place(e)) {
+                if (b.func != null and computed(u.operand) and !e.ty.is_untyped() and !types.comptime_only(e.ty))
+                    return temporary_addr(b, e, true, u.operand.span, n.span); // &f(x)：放进临时值，只读
                 rep(
                     b, "S016", u.operand.span,
-                    $"can't take the address of this value: only of variables, fields and elements"
+                    $"can't take the address of this value: only of variables, fields and elements, or of what a call gives"
                 );
                 return error_expr(b, n.span);
             }
@@ -1765,7 +1767,6 @@ fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Ex
 
 // &T{ … }：同 &.{ … } 落在 *T 上（pointer_literal），类型写在字面量上：在函数的栈上放一个临时值、取它的地址（*T，能落到 *const T）
 fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
-    const tt = b.tt();
     const v = check(b, lit, null);
     if (is_err(v.ty)) return v;
     if (b.func == null) {
@@ -1775,12 +1776,27 @@ fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
         );
         return error_expr(b, at);
     }
+    return temporary_addr(b, v, false, lit.span, at);
+}
+
+// 在函数的栈上放一个临时值、取它的地址（活到所在的块结束）；read_only 给 *const T
+fn temporary_addr(b: *Body, v: *hir.Expr, read_only: bool, span: ast.Span, at: ast.Span) *hir.Expr {
     const pre = new_block(b, at);
-    const tmp = hidden_local(b, "__lit", v.ty, lit.span);
+    const tmp = hidden_local(b, "__lit", v.ty, span);
     tmp.is_mut = true;
-    pre.stmts.push(b.al(), var_stmt(b, lit.span, tmp, v));
-    const addr = mk(b, tt.pointer(v.ty, false, false, false), at, .{ .addr_of = local_ref(b, tmp, at) });
+    pre.stmts.push(b.al(), var_stmt(b, span, tmp, v));
+    const addr = mk(b, b.tt().pointer(v.ty, read_only, false, false), at, .{ .addr_of = local_ref(b, tmp, at) });
     return stmt_expr(b, addr.ty, at, pre, addr);
+}
+
+// 算出来的值（调用、try、??、两支的 if……）能取临时的地址；字面量、切片不行：多半是写错了（xs[a..b] 本来就是切片，不用 &）
+fn computed(n: *const ast.Node) bool {
+    return switch (n.data) {
+        .call, .try_expr, .catch_expr, .if_expr, .switch_expr, .as_expr, .unwrap_error => true,
+        .field => |f| computed(f.base),
+        .binary => |x| x.op == .question2 or computed(x.lhs) or computed(x.rhs),
+        else => false,
+    };
 }
 
 // 写法上是字面量（数、.{ … }、取负的、两支都是字面量的 if / switch）

@@ -304,7 +304,7 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     }
     const kind = if (l.is_param) "parameter" else "local variable";
     const temp = l.hidden and (l.name == "__lit" or l.name == "__elems"); // &T{ … }、&.{ … } 放在栈上的临时值（exprs.typed_literal_addr 这些）
-    const what = if (temp) "this points at a temporary ('&T{ … }' is on this function's stack)"
+    const what = if (temp) "this points at a temporary ('&T{ … }' and '&f()' are on this function's stack)"
         else if (l.hidden) "this lambda uses variables of this function (its context is on the stack)"
         else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function");
     const why = if (target != null) ", so it can't be stored outside this function's frame (it's gone when the function returns)"
