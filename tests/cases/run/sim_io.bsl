@@ -113,6 +113,10 @@ fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) !void {
     const es = try fs.read_dir(a, "basalt-sim-data"); // 按名字排
     defer io.free_dir(a, es);
     try #expect(es.len == 3 and es[0].name == "b.txt" and es[1].name == "config.json" and es[2].name == "logs" and es[2].is_dir);
+    const real = try fs.real_path(a, "basalt-sim-data/./logs/../b.txt"); // 模拟的树里没有链接：规整过的就是
+    defer mem.free(a, real);
+    try #expect(real == "basalt-sim-data/b.txt");
+    try #expect_error(error.not_found, fs.real_path(a, "basalt-sim-data/nowhere"));
     try fs.rename("basalt-sim-data/logs", "basalt-sim-data/old"); // 目录连下面的一起挪
     try #expect(sim.file_data("basalt-sim-data/old/a.txt").! == "hello");
     try #expect_error(error.not_found, fs.stat("basalt-sim-data/logs/a.txt"));

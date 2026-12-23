@@ -174,6 +174,15 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     return out.to_owned_slice();
 }
 
+pub fn os_real_path(a: mem.Allocator, path: []const u8) ![]u8 {
+    var z: ZPath = undefined;
+    const p = try z_path(path, &z);
+    var out: [4096]u8 = undefined;
+    const n = posix.real_path(p, &out);
+    if (n < 0) return posix_error(errno());
+    return mem.dupe(a, u8, out[0 .. n as usize]);
+}
+
 pub fn os_unlock_file(f: File) void {
     _ = flock(f.handle as i32, 8); // LOCK_UN
 }

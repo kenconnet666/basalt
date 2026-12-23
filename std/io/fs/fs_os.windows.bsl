@@ -228,6 +228,32 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     return out.to_owned_slice();
 }
 
+pub fn os_real_path(a: mem.Allocator, path: []const u8) ![]u8 {
+    var wide: WidePath = undefined;
+    const w = try wide_path(path, &wide);
+    // 只问名字（不要读写的权限），共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
+    const h = CreateFileW(w, 0, 7, null, 3, 0x02000000, null) ?? return win_error();
+    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
+    defer _ = CloseHandle(h);
+    var name: WidePath = undefined;
+    const n = GetFinalPathNameByHandleW(h, &name, name.len as u32, 0) as usize; // 规整过的名字、带盘符
+    if (n == 0) return win_error();
+    if (n >= name.len) return error.invalid_path;
+    var buf: [3 * 4096]u8 = undefined;
+    const m = WideCharToMultiByte(65001, 0, &name, n as i32, &buf, buf.len as i32, null, null);
+    if (m <= 0) return error.invalid_path;
+    // 给的是 \\?\C:\… 或者 \\?\UNC\机器\共享\…：去掉前缀，分隔符换成 /
+    var s = buf[0 .. m as usize];
+    if (s.starts_with("\\\\?\\UNC\\")) {
+        s = s[6..];
+        s[0] = '\\';
+    } else if (s.starts_with("\\\\?\\")) {
+        s = s[4..];
+    }
+    for *c in s { if (c.* == '\\') c.* = '/'; }
+    return mem.dupe(a, u8, s);
+}
+
 pub fn os_unlock_file(f: File) void {
     var ov: Overlapped = #zero(Overlapped);
     _ = UnlockFileEx(#ptr_from_int(*anyopaque, f.handle as usize), 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov);
@@ -343,6 +369,7 @@ extern fn CreateFileW(
     name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?*anyopaque
 ) ?*anyopaque;
 extern fn CloseHandle(h: ?*anyopaque) i32;
+extern fn GetFinalPathNameByHandleW(h: ?*anyopaque, out: [*]u16, n: u32, flags: u32) u32;
 extern fn GetSystemTimeAsFileTime(out: *u64) void;
 extern fn SetFileTime(h: ?*anyopaque, created: ?*const u64, accessed: ?*const u64, written: ?*const u64) i32;
 extern fn ReadFile(h: ?*anyopaque, buf: [*]u8, n: u32, got: *u32, ov: ?*Overlapped) i32;

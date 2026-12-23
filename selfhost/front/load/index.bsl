@@ -2,7 +2,8 @@
 装模块：入口所在的包（往上找 package.jsonc，散文件是只有它自己的隐式包）和它（递归）的依赖、标准库（std.core）；从入口起读文件、解析，
 顺着 import 读进用到的模块，每条 import 落到哪个模块（和它里面的哪个声明）；包里的模块还有同文件夹的兄弟和往上各层的 index.bsl。
 
-- 文件的键是绝对路径去掉 . 和 ..（同一个文件经链接进来会读两次：std 还没有 real_path）；
+- 文件的键是绝对路径去掉 . 和 ..（只按文字）；包的文件夹另按实际的位置认（packages.same_dir：经联接、符号链接进来的同一个包只读一次，
+  用先见到的那种写法）。包里的单个文件不一个个问实际位置（每个文件一次系统调用）：同一个文件由两种写法各打开一次还是两个模块；
 - C 头文件模块要调用方给翻译 C 头文件的（c_headers：驱动给 cinterop 的 Reader，要 libclang），没给时报 C001（外部包的下载在 basalt.pkg，上层经 fetcher 给）；
 - package.jsonc 写错的报错位置是文件开头（std 的 JSON 不记值的位置）。
 
@@ -172,6 +173,7 @@ pub const Program = struct {
     by_key: HashMap([]const u8, u32) = .{},
     dirs: HashMap([]const u8, *Dir) = .{},
     keys: HashMap([]const u8, []const u8) = .{},
+    real_dirs: HashMap([]const u8, []const u8) = .{}, // 文件夹 → 它实际的位置（packages.real_dir）
     store: []const u8 = "",
     overrides: ?json.Value = null,
     overrides_dir: []const u8 = "",
@@ -1246,4 +1248,64 @@ test "std 的模块按名字认：一样的、同一个 std 包里挪进了子�
     try #expect(!std_named("std.io.runner", "std.diag.runner")); // 别的包
     try #expect(!std_named("std.diag.testing.xrunner", "std.diag.runner")); // 最后一段要整段一样
     try #expect(!std_named("std.diag", "std.diag.runner"));
+}
+
+// 建一个指到 target 的链接（Windows 是联接，不要管理员权限）；建不了的是 false
+test fn link_dir(a: mem.Allocator, link: []const u8, target: []const u8) bool {
+    const argv: []const []const u8 = if (windows) &.{ "cmd", "/c", "mklink", "/J", link, target }
+        else &.{ "ln", "-s", target, link };
+    var out = process.run(io.blocking(), a, .{ .argv }) catch return false;
+    defer out.deinit(a);
+    return out.code == 0;
+}
+
+test "同一个包一条路经联接（符号链接）、一条路是原来的路径：只读一次，不报两个版本" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-linked");
+    defer tmp.deinit();
+    const blk = io.blocking();
+    const dirs = [_][]const u8{ "real/lib", "real/mid", "app" };
+    for d in dirs { try blk.make_path(tmp.file(al, d)); }
+    try io.write_file(blk, tmp.file(al, "real/lib/package.jsonc"), "{ \"name\": \"lib\" }\n");
+    try io.write_file(blk, tmp.file(al, "real/lib/index.bsl"), "pub fn one() u32 {\n    return 1;\n}\n");
+    try io.write_file(
+        blk, tmp.file(al, "real/mid/package.jsonc"),
+        "{ \"name\": \"mid\", \"deps\": { \"lib\": { \"path\": \"../lib\" } } }\n"
+    );
+    try io.write_file(
+        blk, tmp.file(al, "real/mid/index.bsl"), "import lib;\n\npub fn two() u32 {\n    return lib.one() + 1;\n}\n"
+    );
+    try io.write_file(
+        blk, tmp.file(al, "app/package.jsonc"),
+        "{ \"name\": \"app\", \"deps\": { \"lib\": { \"path\": \"../real/lib\" }, \"mid\": { \"path\": \"../link/mid\" } } }\n"
+    );
+    try io.write_file(
+        blk, tmp.file(al, "app/main.bsl"),
+        "import lib;\nimport mid;\n\npub fn main() void {\n    _ = lib.one() + mid.two();\n}\n"
+    );
+    // 分隔符照系统的：mklink 不认 /
+    const link = tmp.file(al, "link");
+    const target = tmp.file(al, "real");
+    if (windows) {
+        for *c in link { if (c.* == '/') c.* = '\\'; }
+        for *c in target { if (c.* == '/') c.* = '\\'; }
+    }
+    if (!link_dir(al, link, target)) return error.skip;
+    // 实际的位置一样，写法不一样
+    const direct = try blk.real_path(al, tmp.file(al, "real/lib"));
+    const linked = try blk.real_path(al, tmp.file(al, "link/lib"));
+    try #expect(direct == linked);
+    try #expect_error(error.not_found, blk.real_path(al, tmp.file(al, "nowhere")));
+
+    var p = Program.init(a);
+    defer p.deinit();
+    try #expect(p.load(tmp.file(al, "app/main.bsl")));
+    for d in p.diags.items { io.println($"{d.code} {d.message}"); }
+    try #expect(p.diags.items.len == 0);
+    var libs: usize = 0;
+    for k in p.packages.items { if (k.name == "lib") libs += 1; }
+    try #expect(libs == 1);
 }

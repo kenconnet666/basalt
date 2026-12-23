@@ -403,6 +403,16 @@ pub const SimIo = struct {
         }
     }
 
+    // 模拟的树里没有链接：规整过的路径就是实际的位置；不在是 not_found
+    pub fn real_path(self: *SimIo, a: mem.Allocator, path: []const u8) ![]u8 {
+        const key = norm(a, path);
+        if (!is_root(key) and !self.nodes.contains(key)) {
+            mem.free(a, key);
+            return error.not_found;
+        }
+        return key;
+    }
+
     pub fn touch(self: *SimIo, path: []const u8) !void {
         const key = norm(self.a, path);
         defer mem.free(self.a, key);

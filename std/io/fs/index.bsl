@@ -182,6 +182,12 @@ pub const Io = interface {
         return run_blocking(self as Io, read_dir_path, .{ a, path });
     }
 
+    // 路径实际指到哪：符号链接、Windows 的联接走到头，. 和 .. 去掉，分隔符是 /；从 a 分配。路径不在是 error.not_found。
+    // 判断两个路径是不是同一个文件、同一个文件夹用（io.path.absolute 只按文字规整）
+    fn real_path(self: *Self, a: mem.Allocator, path: []const u8) ![]u8 {
+        return run_blocking(self as Io, real_path_of, .{ a, path });
+    }
+
     // 文件的建议锁（File.lock / try_lock 经它）：wait 时等到拿到（经 run_blocking，事件版不占循环），不等时拿不到给 false
     fn lock_file(self: *Self, f: File, kind: LockKind, wait: bool) bool {
         if (!wait) return lock_os(f, kind, false);
@@ -788,6 +794,10 @@ pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
 
 // Windows 要收的变化：文件名、目录名、大小、最后写的时间、新建
 pub const watch_filter: u32 = 0x1 | 0x2 | 0x8 | 0x10 | 0x40;
+
+pub fn real_path_of(a: mem.Allocator, path: []const u8) ![]u8 {
+    return os_real_path(a, path);
+}
 
 pub fn read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     return os_read_dir_path(a, path);

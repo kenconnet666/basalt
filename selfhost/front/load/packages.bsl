@@ -187,20 +187,48 @@ pub fn load_packages(self: *Program, entry: []const u8) void {
     }
 }
 
-// dir 里的包；同一个目录只读一次。from：要它的那个依赖
 // 是不是同一个文件夹：规整成绝对路径再比，Windows 上不分大小写（测 std 里的包时，根包是命令行给的路径、
-// 按 std 的根拼出来的是 BASALT_HOME 那边的写法：同一个包不认出来就会读两份，std.crt 的 memcpy 这些重复定义）
-fn same_dir(a: mem.Allocator, x: []const u8, y: []const u8) bool {
+// 按 std 的根拼出来的是 BASALT_HOME 那边的写法：同一个包不认出来就会读两份，std.crt 的 memcpy 这些重复定义）；
+// 文字不一样的再按实际的位置比（工作区在一个联接、符号链接底下时，同一个包一条路经链接、一条路是原来的路径）
+fn same_dir(self: *Program, x: []const u8, y: []const u8) bool {
     if (x == y) return true;
+    const a = self.al();
     const ax = io.path.absolute(a, x) catch return false;
     const ay = io.path.absolute(a, y) catch return false;
-    return if (io.path.case_insensitive) ascii.eql_ignore_case(ax, ay) else ax == ay;
+    if (same_text(ax, ay)) return true;
+    return same_text(real_dir(self, ax), real_dir(self, ay));
 }
 
-pub fn load_package(self: *Program, dir: []const u8, root: bool, from: Span) u32 {
+fn same_text(x: []const u8, y: []const u8) bool {
+    return if (io.path.case_insensitive) ascii.eql_ignore_case(x, y) else x == y;
+}
+
+// 文件夹（规整过的绝对路径）实际在哪：联接、符号链接走到头。问不出来的（不在、没权限、没有这回事的系统）就是它自己。
+// 一个文件夹问一次系统，记着
+fn real_dir(self: *Program, dir: []const u8) []const u8 {
+    if (self.real_dirs.get(dir)) |r| return r;
     const a = self.al();
+    const key = mem.dupe(a, u8, dir);
+    const r: []const u8 = io.blocking().real_path(a, dir) catch key;
+    self.real_dirs.put(a, key, r);
+    return r;
+}
+
+// 经链接走进工具链的 std 的文件夹：换成 std_root 那边的写法（in_std 按文字认；同一个包也只留一种写法）
+fn spell_std(self: *Program, dir: []const u8) []const u8 {
+    if (self.std_root.len == 0 or self.in_std(dir)) return dir;
+    const r = real_dir(self, dir);
+    const root = real_dir(self, self.std_root);
+    if (r.len <= root.len + 1 or !same_text(r[0..root.len], root) or r[root.len] != '/') return dir;
+    return io.path.join(self.al(), self.std_root, r[root.len + 1 ..]);
+}
+
+// dir 里的包；同一个目录只读一次。from：要它的那个依赖
+pub fn load_package(self: *Program, dir0: []const u8, root: bool, from: Span) u32 {
+    const a = self.al();
+    const dir = spell_std(self, dir0);
     for p, i in self.packages.items, [0..) {
-        if (p.implicit or !same_dir(a, p.dir, dir)) continue;
+        if (p.implicit or !same_dir(self, p.dir, dir)) continue;
         if (p.state == 1) {
             self.err_at(
                 "B003", from,
@@ -378,7 +406,7 @@ fn workspace_overrides(self: *Program, root_dir: []const u8) void {
             if (!(ms == .array)) return;
             var member = false;
             for m in ms.array {
-                if (m == .string and same_dir(a, io.path.join(a, dir, m.string), root_dir)) member = true;
+                if (m == .string and same_dir(self, io.path.join(a, dir, m.string), root_dir)) member = true;
             }
             if (!member) return;
             const ov = j.get("overrides") ?? return;
@@ -594,8 +622,8 @@ fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []
     for q in self.packages.items {
         for qd in q.deps.items {
             const d = &self.packages.items[qd.index];
-            const same_one = if (url != null) (d.external and d.source == source) else d.dir == ddir;
-            if (!(qd.name == dname) or same_one) continue;
+            if (!(qd.name == dname)) continue;
+            if (if (url != null) (d.external and d.source == source) else same_dir(self, d.dir, ddir)) continue;
             const want = if (url != null) source else io.path.display(a, ddir);
             self.err(
                 "B004", file, 0, 0,

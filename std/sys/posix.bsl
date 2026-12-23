@@ -167,6 +167,7 @@ pub const dir_open = bs_dir_open;
 pub const dir_next = bs_dir_next;
 pub const dir_close = bs_dir_close;
 pub const touch_path = bs_touch_path;
+pub const real_path = bs_real_path;
 
 export fn bs_dir_open(path: [*:0]const u8) ?*anyopaque {
     if (darwin_inode64) return opendir_inode64(path);
@@ -204,6 +205,19 @@ export fn bs_touch_path(path: [*:0]const u8) i32 {
     return -1;
 }
 
+// 路径实际指到哪（符号链接走到头、去掉 . 和 ..）：写进 out、给出长度；失败是 -1（看 errno）。
+// out 要放得下 PATH_MAX（Linux 4096、macOS 1024）。WASI 没有
+export fn bs_real_path(path: [*:0]const u8, out: *[4096]u8) isize {
+    if (darwin or linux) {
+        const p = realpath(path, out) ?? return -1;
+        var n: usize = 0;
+        while (p[n] != 0) n += 1;
+        return n as isize;
+    }
+    return -1;
+}
+
+extern fn realpath(path: [*:0]const u8, out: [*]u8) ?[*]const u8;
 @link_name("opendir$INODE64") extern fn opendir_inode64(path: [*:0]const u8) ?*anyopaque;
 @link_name("readdir$INODE64") extern fn readdir_inode64(dir: *anyopaque) ?[*]const u8;
 extern fn opendir(path: [*:0]const u8) ?*anyopaque;

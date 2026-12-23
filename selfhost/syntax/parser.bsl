@@ -26,6 +26,8 @@ import .ast;
 
 // 类型和无括号的条件之后，左花括号属于语句体。
 const no_init: u32 = 1;
+// 和 no_init 一起给：写明类型的数组字面量还是接（for 的头：数组类型后面的 { 不会是循环体，同 Go 的 range []int{ … }）
+const array_init: u32 = 2;
 
 fn hex_digit(d: u8) u32 {
     // 词法查过是十六进制；写错的按无符号回绕算
@@ -1443,7 +1445,8 @@ const Parser = struct {
                 },
                 .l_brace => {
                     // T{ … }：只接在名字、Self、成员路径、数组类型、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
-                    if (flags & no_init != 0 or self.newline_before()) return e;
+                    if (self.newline_before()) return e;
+                    if (flags & no_init != 0 and !(flags & array_init != 0 and e.data == .array_type)) return e;
                     const is_call = e.data == .call;
                     if (!(e.data == .ident or e.data == .self_type or e.data == .field or e.data == .array_type)
                             and !is_vector_type(e)
@@ -1702,7 +1705,7 @@ const Parser = struct {
         if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
         const comptime_source = self.accept(.kw_comptime);
         while (true) {
-            const item = self.loop_range(no_init);
+            const item = self.loop_range(no_init | array_init);
             operands.push(item);
             if (!self.accept(.comma)) break;
         }
