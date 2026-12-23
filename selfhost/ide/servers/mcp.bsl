@@ -825,7 +825,8 @@ pub const instructions =
     \\Debug workflow (basalt's own debugger, Windows and Linux):
     \\1. `debug_start` with a .bsl program (built with debug info first) and breakpoints ('main.bsl:12', 'parse', 'main.bsl:30 if n >= 3');
     \\   it stops at the first breakpoint and shows the call stack, the source around the line, the locals and the program's output.
-    \\2. `debug_step` (next / into / finish / continue), `debug_eval` for variables or raw debugger commands, `debug_view` to look again.
+    \\2. `debug_step` (next / into / finish / continue), `debug_eval` for variables, calling the program's functions (`add(1, n)`) or raw
+    \\   debugger commands, `debug_view` to look again.
     \\3. `debug_breakpoints` adds or removes breakpoints; `debug_stop` ends the program.
 ;
 
@@ -1077,7 +1078,7 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"action":{"description":"continue, next (default), into, finish or step","type":"string"},"count":{"description":"Repeat this many times (stops early when the program exits)","type":"integer"}},"type":"object"}
         } },
     .{ .name = "debug_eval",
-        .description = "Print variables or expressions in the stopped program (a local, a parameter, fields: x, p.name, items[3]) or run raw debugger commands (bt, threads, reg rax, watch NAME, frame N, help).",
+        .description = "Print variables or expressions in the stopped program (a local, a parameter, fields: x, p.name, items[3]), call one of its functions (add(1, n), list.len(), greet(\"bob\"), twice(i32)(4): it really runs, side effects stay) or run raw debugger commands (bt, threads, reg rax, set NAME = VALUE, watch NAME, frame N, help).",
         .input_schema = .{ .text =
             \\{"properties":{"expressions":{"items":{"type":"string"},"type":"array"},"commands":{"items":{"type":"string"},"type":"array"},"frame":{"description":"Select this frame of the call stack first","type":"integer"}},"type":"object"}
         } },

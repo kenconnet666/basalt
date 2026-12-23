@@ -420,6 +420,9 @@ test "MCP 的调试工具：编 .bsl、条件断点停下看形参和局部变�
     try #expect(started.text.contains("i: u32 = 2") and started.text.contains("doubled: u32 = 4"));
     const evaluated = d.call(al, "debug_eval", "{\"expressions\":[\"doubled\"]}");
     try #expect(evaluated.text.contains("doubled: u32 = 4"));
+    // 式子是一次调用就真的去调程序里的函数（std/diag/debugger/call.bsl）；调完还停在原处
+    const called = d.call(al, "debug_eval", "{\"expressions\":[\"step(i + 5)\",\"doubled\"]}");
+    try #expect(called.text.contains("step(i + 5): u32 = 15") and called.text.contains("doubled: u32 = 4"));
     const finished = d.call(al, "debug_step", "{\"action\":\"continue\"}");
     try #expect(finished.text.contains("exited with code 0") and finished.text.contains("total 9"));
     const after = d.call(al, "debug_step", "{}");
