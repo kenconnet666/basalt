@@ -226,6 +226,17 @@ fn type_fn_call(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, with_self
     return null;
 }
 
+// 同上，名字当值用（c.act(Edited, s, save)）；泛型的没有值
+pub fn fn_of_type(b: *Body, name: []const u8, with_self: bool) ?*hir.Function {
+    var tp = b.x.owner;
+    while (tp) |t| {
+        const nd = t.named() ?? break;
+        if (method_of(b.x.c.w, t, name)) |f| { if (has_self(f.decl) == with_self) return f; }
+        tp = nd.outer;
+    }
+    return null;
+}
+
 // 普通方法调用与成员判断共用接收者转换、字符串优先级和泛型实参推断。
 pub fn call_builtin_method(
     b: *Body, n: *ast.Node, c: ast.Call, base: *hir.Expr, span: ast.Span, name: []const u8

@@ -1,0 +1,47 @@
+// 结构体里的函数不写类型名就能当值：和直接调一样，从里往外找；带 self 的排在模块里同名的后面
+// #output: 8 9 30
+import std.io;
+
+fn call(f: *fn (i32) i32) i32 {
+    return f(2);
+}
+
+fn shadow(x: i32) i32 {
+    return x * 10;
+}
+
+const S = struct {
+    v: i32,
+
+    fn twice(x: i32) i32 {
+        return x * 2;
+    }
+
+    fn sum(self: S) i32 {
+        return self.v + 1;
+    }
+
+    fn shadow(self: S) i32 {
+        return self.v;
+    }
+
+    const Inner = struct {
+        fn out() i32 {
+            return call(twice) + 5;
+        }
+    };
+
+    fn go(self: S) i32 {
+        const f = sum;
+        return call(twice) + f(self);
+    }
+
+    fn outer() i32 {
+        return call(shadow) + 10;
+    }
+};
+
+pub fn main() void {
+    const s = S{ .v = 3 };
+    io.println($"{s.go()} {S.Inner.out()} {S.outer()}");
+}

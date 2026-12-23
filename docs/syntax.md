@@ -366,6 +366,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 - 函数的别名（同 Zig；第十三批加的）：模块里不写类型的 `const` 的值是一个函数时，这个名字就是那个函数（不是函数指针的变量）：
   `pub const area = geo.area;`、`pub const dot = Math(f32).dot;`（类型构造器实例里的函数）、`pub const ident = generic_id;`（泛型的照样按实参展开）。
   调它就是调那个函数（同一个符号，不生成转发）；要函数指针的变量写类型：`const f: *fn (i32) i32 = helper;`。
+- 写在类型里的函数，类型里面不写类型名就能调、也能当值（`c.act(Edited, s, save)`）：从里往外一层层找，带 `self` 的排在模块里同名的后面（自己定的）。
 
 ### 4.1 编译器认的属性
 

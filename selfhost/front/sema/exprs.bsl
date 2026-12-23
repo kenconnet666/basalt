@@ -330,6 +330,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         if (m.kind == .type) return type_value(b, m.ty, n.span);
         return if (m.global) |g| global_ref(b, g, n.span) else error_expr(b, n.span);
     }
+    if (fn_of_type(b, name, false)) |f| return fn_value_of(b, f, name, n.span, expected);
     if (lookup(b.x.c, name, b.at(n.span))) |s| {
         if (s.kind == .global) resolve(b.x.c, s);
         switch (s.kind) {
@@ -357,6 +358,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         }
         return error_expr(b, n.span);
     }
+    if (fn_of_type(b, name, true)) |f| return fn_value_of(b, f, name, n.span, expected);
     if (b.tt().builtin(name)) |t| return type_value(b, t, n.span); // i32 当值
     rep(b, "S001", n.span, $"unknown name '{name}'");
     return error_expr(b, n.span);
@@ -624,7 +626,11 @@ fn both_optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span:
     const lhs = hoist(b, x, pre, "__left");
     const rhs = hoist(b, y, pre, "__right");
     const has = mk(b, t, span, .{ .opt_has = lhs });
-    const alike = mk(b, t, span, .{ .compare = .{ .op = .eq, .lhs = has, .rhs = mk(b, t, span, .{ .opt_has = rhs }) } });
+    const alike = mk(b, t, span, .{ .compare = .{
+        .op = .eq,
+        .lhs = has,
+        .rhs = mk(b, t, span, .{ .opt_has = rhs })
+    } });
     const v = mk(b, payload, span, .{ .opt_value = .{ .opt = lhs, .checked = false } });
     const w = mk(b, payload, span, .{ .opt_value = .{ .opt = rhs, .checked = false } });
     // 一样有、一样没有，而且（没有，或者值相等）
