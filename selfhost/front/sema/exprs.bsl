@@ -2552,13 +2552,57 @@ fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
 }
 
 pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
-    const from = e.ty;
-    const hint = if (from.is_int() and to.is_int()) " (narrowing or changing the sign needs 'as')"
-        else if (from.is_numeric() and to.is_numeric()) " (convert with 'as')"
-        else "";
-    const ns = tname_pair(b, to, from);
-    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{hint}"));
+    const ns = tname_pair(b, to, e.ty);
+    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{mismatch_hint(b, e, to)}"));
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 类型对不上时常见的几种：差一步就对了的，说出那一步（“expected i32, found ?i32”后面接的半句）
+fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
+    const from = e.ty;
+    if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
+    if (from.is_numeric() and to.is_numeric()) return " (convert with 'as')";
+    const text = b.x.c.span_text(e.span);
+    // 引号用错了：'a' 是一个字（整数），"a" 是字符串
+    if (from.data == .untyped_int and text.starts_with("'") and to.data == .slice)
+        return " (a string is written with double quotes; single quotes are one character, an integer)";
+    if (e.data == .str and to.is_int())
+        return " (one character is written with single quotes: 'a'; double quotes are a string)";
+    const number = |t: *Type| => t.is_int() or t.data == .untyped_int;
+    if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";
+    if (to.data == .bool_ and from.is_int()) return " (a bool is needed here: compare it, e.g. 'x != 0')";
+    if ((from.data == .bool_ and number(to))
+            or (from.data == .enum_ and number(to))
+            or (number(from) and to.data == .enum_))
+        return " (bool, enums and integers don't convert on their own: write 'as')";
+    switch (from.data) {
+        .optional => |inner| {
+            if (inner == to)
+                return " (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')";
+        },
+        .error_union => |eu| {
+            if (eu.payload == to) return " (it may be an error: handle it with 'try', 'catch' or '.!')";
+        },
+        .pointer => |p| {
+            if (!p.many and p.elem == to) return " (it's a pointer: read what it points at with '.*')";
+            if (to.data == .pointer and to.data.pointer.elem == p.elem and to.data.pointer.many == p.many
+                    and p.is_const and !to.data.pointer.is_const)
+                return " (it points at read-only data: a '*const' pointer can't become a writable one)";
+        },
+        .slice => |s| {
+            if (to.data == .pointer and to.data.pointer.many and to.data.pointer.elem == s.elem)
+                return " (a slice's pointer is its '.ptr')";
+            if (to.data == .slice and to.data.slice.elem == s.elem and s.is_const and !to.data.slice.is_const)
+                return " (it's read-only: a '[]const' slice can't become a writable one)";
+        },
+        .array => |arr| {
+            if (to.data == .slice and to.data.slice.elem == arr.elem) return " (take a slice of the array: '&x')";
+        },
+        else => {},
+    }
+    if (to.data == .pointer and !to.data.pointer.many and to.data.pointer.elem == from)
+        return " (pass its address: '&x')";
+    return "";
 }
 
 fn cast_to(b: *Body, e: *hir.Expr, to: *Type, kind: hir.CastKind) *hir.Expr {

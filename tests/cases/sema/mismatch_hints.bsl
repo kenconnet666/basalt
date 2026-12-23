@@ -1,0 +1,44 @@
+// 类型对不上、不能赋值时常见的几种：差一步就对了的，报错里说出那一步
+import std.io;
+import std.core.mem;
+import std.core.collections.{List};
+
+const P = struct { x: i32, y: i32 };
+const Color = enum { red, green };
+
+fn maybe(n: i32) ?i32 { return if (n > 0) n else null; }
+fn risky(n: i32) !i32 { return if (n > 0) n else error.bad; }
+fn takes_ptr(p: *P) void { p.x += 1; }
+fn takes_val(p: P) i32 { return p.x; }
+fn takes_many(p: [*]const u8, n: usize) usize { _ = p; return n; }
+fn takes_slice(s: []const i32) usize { return s.len; }
+fn fill(s: []u8) void { for *c in s { c.* = 0; } }
+fn make() P { return .{ .x = 1, .y = 2 }; }
+
+pub fn main() void {
+    var xs = List(u8).init(mem.c_allocator());
+    defer xs.deinit();
+    xs.items.len -= 1; // #error(S009): a slice's 'len' can't be assigned: take a shorter slice, e.g. 's = s[0..n]'
+    make().x = 3; // #error(S009): can't assign into the value a call returned (it's a temporary, the change would be lost): store it in a 'var' first
+    const a: i32 = maybe(1); // #error(S002): expected i32, found ?i32 (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')
+    const b: i32 = risky(1); // #error(S002): expected i32, found !i32 (it may be an error: handle it with 'try', 'catch' or '.!')
+    var p = P{ .x = 1, .y = 2 };
+    takes_ptr(p); // #error(S002): expected *P, found P (pass its address: '&x')
+    _ = takes_val(&p); // #error(S002): expected P, found *P (it's a pointer: read what it points at with '.*')
+    const s = "abc";
+    _ = takes_many(s, 3); // #error(S002): expected [*]const u8, found []const u8 (a slice's pointer is its '.ptr')
+    const arr = [_]i32{ 1, 2, 3 };
+    _ = takes_slice(arr); // #error(S002): expected []const i32, found [3]i32 (take a slice of the array: '&x')
+    fill(s); // #error(S002): expected []u8, found []const u8 (it's read-only: a '[]const' slice can't become a writable one)
+    const flag: bool = 1; // #error(S002): expected bool, found integer literal (a bool is 'true' or 'false')
+    const n: i32 = true; // #error(S002): expected i32, found bool (bool, enums and integers don't convert on their own: write 'as')
+    const c: Color = 1; // #error(S002): expected Color, found integer literal (bool, enums and integers don't convert on their own: write 'as')
+    const k: i32 = Color.red; // #error(S002): expected i32, found Color (bool, enums and integers don't convert on their own: write 'as')
+    if (a) io.println("x"); // #error(S002): expected bool, found i32 (a bool is needed here: compare it, e.g. 'x != 0')
+    const t: []const u8 = 'a'; // #error(S002): expected []const u8, found integer literal (a string is written with double quotes; single quotes are one character, an integer)
+    const u: u8 = "a"; // #error(S002): expected u8, found []const u8 (one character is written with single quotes: 'a'; double quotes are a string)
+    const wide: i64 = 1;
+    const narrow: i32 = wide; // #error(S002): expected i32, found i64 (narrowing or changing the sign needs 'as')
+    const other: P = Color.red; // #error(S002): expected P, found Color
+    io.println($"{a} {b} {flag} {n} {c == .red} {k} {t} {u} {narrow} {other.x}");
+}

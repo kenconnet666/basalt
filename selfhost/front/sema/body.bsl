@@ -1667,7 +1667,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (b.bit_fields.get(lhs)) |bf| return bit_assign(b, n, a, bf); // f.level = 3、m.alt = true
     if (!is_err(lhs.ty)) {
         if (!is_place(lhs)) {
-            rep(b, "S009", a.lhs.span, $"can't assign to this: only variables, fields and elements can be assigned");
+            rep(b, "S009", a.lhs.span, $"{not_a_place(lhs)}");
         } else if (!is_mutable(lhs)) {
             rep(b, "S009", a.lhs.span, $"can't assign through a constant (declare it with 'var', or use a *T pointer)");
         }
@@ -1719,6 +1719,29 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
 }
 
 // 能不能赋值、取地址：局部变量、全局变量、字段、元素、解引用、联合的载荷、可选的值（可以为空的指针的不是）
+// 不能赋值的是什么：常见的几种说出为什么、该怎么写
+fn not_a_place(e: *hir.Expr) []const u8 {
+    switch (e.data) {
+        .len => |base| return if (base.ty.data == .array) "an array's 'len' is fixed, it can't be assigned"
+            else "a slice's 'len' can't be assigned: take a shorter slice, e.g. 's = s[0..n]'",
+        .cast => |c| {
+            if (c.kind == .slice_ptr) return "a slice's 'ptr' can't be assigned: make a new slice";
+        },
+        else => {},
+    }
+    var root = e; // x.f.g、x[i].f：最里面的那个值
+    while (true) {
+        root = switch (root.data) {
+            .field => |f| f.base,
+            .index => |ix| ix.base,
+            else => break,
+        };
+    }
+    if (root != e and root.data == .call)
+        return "can't assign into the value a call returned (it's a temporary, the change would be lost): store it in a 'var' first";
+    return "can't assign to this: only variables, fields and elements can be assigned";
+}
+
 pub fn is_place(e: *hir.Expr) bool {
     return switch (e.data) {
         .local, .global, .deref => true,
