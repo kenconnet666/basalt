@@ -140,7 +140,7 @@ fn forget(addr: usize) void {
 
 fn slot(addr: usize, mask: usize) usize {
     const h = (addr as u64 >> 12) *% 0x9e3779b97f4a7c15;
-    return (h >> 20) as usize & mask;
+    return #trunc(usize, h >> 20) & mask; // 32 位的目标上 usize 装不下 44 位：只要低位
 }
 
 fn put(b: Block) void {
@@ -182,7 +182,7 @@ fn zeroed(n: usize) ?[*]u8 {
 fn find_site(pcs: *const [depth]usize, n: usize) ?usize {
     var h: u64 = n as u64;
     for x in pcs[0..n] { h = (h ^ (x as u64)) *% 0x100000001b3; }
-    var i = (h ^ (h >> 29)) as usize % max_sites;
+    var i = #trunc(usize, h ^ (h >> 29)) % max_sites; // 同上：这里是拿着锁的，panic 了打调用栈又要内存，会等自己手里的锁
     const sites = state.sites.!;
     for _ in [0..max_sites) {
         const s = &sites[i];

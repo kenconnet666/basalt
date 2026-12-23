@@ -390,10 +390,9 @@ fn valid_env_name(name: []const u8) bool {
 pub fn config_dir(a: mem.Allocator) !?[]u8 {
     if (builtin.os == .windows) return env_var(a, "APPDATA");
     if (builtin.os != .macos) {
-        const xdg = try env_var(a, "XDG_CONFIG_HOME");
-        if (xdg != null) {
+        if (try env_var(a, "XDG_CONFIG_HOME")) |xdg| {
             if (xdg.len != 0) return xdg;
-            mem.free(a, xdg.!);
+            mem.free(a, xdg);
         }
     }
     const home = (try env_var(a, "HOME")) ?? return null;

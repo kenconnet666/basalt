@@ -40,6 +40,8 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
         },
         .min, .max => {
             const mn = op == .min;
+            if (t == input and t.data == .float and t.data.float == .f128)
+                return .{ .a = quad_min_max(e, mn, a0.!, v[1].a.!) };
             const name = if (t.data == .float) (if (mn) "llvm.minimumnum" else "llvm.maximumnum") // 有 NaN 时取不是 NaN 的那个
             else if (mn) (if (sg) "llvm.smin" else "llvm.umin") else if (sg) "llvm.smax" else "llvm.umax";
             return .{ .a = e.call_intrinsic(name, &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
@@ -460,6 +462,22 @@ fn byte_swap(e: *Emitter, value: *llvm.Value) Val {
 // 一个参数、按参数类型重载的 LLVM 内建
 // 裸机没有 C 数学库，而“一半的远离 0”在 wasm、Cortex-M 上没有指令，LLVM 只会去调 round / roundf：自己展开。
 // t = trunc(x)，差得够半个就再往外走一格；x - t 是精确的，所以和库函数逐位一样，无穷和 NaN 原样出来
+// f128 的 #min / #max 自己拼。f128 是软浮点的目标（mips64、riscv64、loongarch64）上 llvm.minimumnum 落成调 C 库的
+// fminimum_numl，glibc 2.41 以前和 musl 都没有它（链接不上）；比较用的 __lttf2 这些在 compiler-rt 里，哪里都有。
+// 语义同 minimumnum：有一个是 NaN 取另一个，-0 比 +0 小
+fn quad_min_max(e: *Emitter, mn: bool, a: *llvm.Value, b: *llvm.Value) *llvm.Value {
+    const api = e.api;
+    const bits = e.int_t(128);
+    const pick = api.build_select(e.b, api.build_f_cmp(e.b, if (mn) .olt else .ogt, a, b, ""), a, b, "");
+    const ai = api.build_bit_cast(e.b, a, bits, "");
+    const bi = api.build_bit_cast(e.b, b, bits, "");
+    // 相等的两个（只有 ±0 的位不一样）：小的是带符号位的那个
+    const merged = if (mn) api.build_or(e.b, ai, bi, "") else api.build_and(e.b, ai, bi, "");
+    const same = api.build_bit_cast(e.b, merged, api.type_of(a), "");
+    const r = api.build_select(e.b, api.build_f_cmp(e.b, .oeq, a, b, ""), same, pick, "");
+    return api.build_select(e.b, api.build_f_cmp(e.b, .uno, b, b, ""), a, r, "");
+}
+
 fn round_inline(e: *Emitter, x: *llvm.Value) Val {
     const api = e.api;
     const ft = api.type_of(x);
