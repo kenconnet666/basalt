@@ -23,8 +23,11 @@ const Type = types.Type;
 
 const step_limit: u64 = 5_000_000;
 const depth_limit: usize = 200;
-const new_stack_every: usize = 16; // 调用每套这么多层，换一个新的栈接着跑（debug 版的解释器一层调用要好几十 KB）
+// 调用套得深时换一个新的栈接着跑（同 rustc 的 ensure_sufficient_stack）：看真的用掉多少，不数层数——debug 版一层要几十 KB、release 只要几 KB，
+// 以前每 16 层换一个，ORM 编译期翻查询时反复建、拆栈占到检查时间的百分之几（12-23 用 basalt profile 看到的）
+const first_stack_use: usize = 192 << 10; // 在调用者的栈上最多用这么多
 const new_stack_size: usize = 4 << 20;
+const new_stack_use: usize = 1 << 20; // 剩下的留给里面再查函数体、再求值
 const no_room: u64 = 0xffff_ffff_ffff_ffff; // 不知道后面还有几个格子（单个值的地址这类）
 const i512_min: i512 = -(1 << 510) * 2;
 const i512_max: i512 = -(i512_min + 1);
@@ -83,6 +86,8 @@ pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.E
 }
 
 const Flow = enum { normal, brk, cont, ret };
+
+const StackUse = struct { top: usize = 0, use: usize = first_stack_use }; // 正在用的这一段栈：从哪里开始、最多用多少
 
 const Frame = struct {
     func: ?*hir.Function = null,
@@ -251,6 +256,7 @@ const Interp = struct {
     steps: u64 = 0,
     limit: u64 = step_limit, // #eval_quota 能提高
     frames: RawList(Frame) = .{},
+    stack: StackUse = .{},
     globals: HashMap(*hir.Global, *Val) = .{},
     origins: HashMap([*]Val, Span) = .{}, // LSP：名字的底子 → 它是哪个字段的（拷贝不换底子）
 
@@ -1092,6 +1098,14 @@ const Interp = struct {
         if (bits <= 64 and l == .int and r == .int) {
             if (narrow_op(op, l.int, r.int, bits, sg)) |z| return .{ .int = z };
         }
+        return self.wide_binop(op, t, l, r, s);
+    }
+
+    // 64 位里算不了的（更宽、溢出、**、饱和的）：按 512 位算。单独一个函数：512 位的乘除展开以后栈帧有 7 万字节，不让普通的加减也付这个代价
+    @inline(.never)
+    fn wide_binop(self: *Interp, op: hir.BinOp, t: *Type, l: Val, r: Val, s: Span) Val {
+        const bits = width(t);
+        const sg = signed(t);
         const x = wrap(l.num(), bits, sg);
         const lo = lo_of(bits, sg);
         const hi = hi_of(bits, sg);
@@ -1734,6 +1748,14 @@ const Interp = struct {
     }
 
     // 实参已经求好值的调用（接口调用、内建的分配函数也走这里）
+    // 这一段栈用得差不多了；头一次问时记下从哪里开始
+    fn stack_low(self: *Interp) bool {
+        var here: u8 = 0;
+        const at = #int_from_ptr(&here);
+        if (self.stack.top == 0) self.stack.top = at;
+        return self.stack.top -| at > self.stack.use;
+    }
+
     fn call_vals(self: *Interp, func: *hir.Function, args: []Val, s: Span) Val {
         func.ct_called = true;
         if (func.is_extern) {
@@ -1760,14 +1782,18 @@ const Interp = struct {
         for p, i in func.params, [0..) {
             if (i < args.len) self.frame().locals.put(self.a, p, &args[i]);
         }
-        if (self.frames.items.len % new_stack_every == 0) { // 在一个新栈上的协程里跑完
-            var fresh = co.spawn(.{ .stack_size = new_stack_size }, run_body, .{ self, func.body.! }) catch {
+        if (self.stack_low()) { // 在一个新栈上的协程里跑完
+            const was = self.stack;
+            defer self.stack = was;
+            const next = take_stack() ?? {
                 self.fail(s, "out of memory for the compile-time call stack");
                 _ = self.frames.pop();
                 return .undef;
             };
-            fresh.resume();
-            fresh.deinit();
+            next.ip = self;
+            next.body = func.body;
+            next.run.resume();
+            give_stack(next);
         } else {
             _ = self.exec_block(func.body.!);
         }
@@ -2111,7 +2137,54 @@ const Interp = struct {
     }
 };
 
+// 一段备用的栈：停着的协程，填好 ip、body 叫醒它跑一次。4 MB 的栈现要现还，光系统调用和缺页就占到检查 ORM 的百分之几，留一段接着用
+const SpareStack = struct {
+    run: co.Coroutine(void),
+    ip: ?*Interp = null,
+    body: ?*hir.Block = null,
+
+    fn work(self: *SpareStack) void {
+        while (true) {
+            run_body(self.ip.!, self.body.!);
+            co.yield_now() catch return;
+        }
+    }
+};
+
+threadlocal var spare: ?*SpareStack = null; // 协程绑在线程上：每个线程一段
+
+fn take_stack() ?*SpareStack {
+    if (spare) |s| {
+        spare = null;
+        return s;
+    }
+    const a = mem.c_allocator();
+    const s = mem.create(a, SpareStack);
+    s.* = .{ .run = co.spawn(.{ .stack_size = new_stack_size }, SpareStack.work, .{s}) catch {
+        mem.destroy(a, s);
+        return null;
+    } };
+    return s;
+}
+
+fn give_stack(s: *SpareStack) void {
+    if (spare == null) spare = s else drop_stack(s); // 套着用了几段的：留一段
+}
+
+fn drop_stack(s: *SpareStack) void {
+    s.run.deinit();
+    mem.destroy(mem.c_allocator(), s);
+}
+
+// 这个线程查完了：备用的栈放掉（check_world、update.edit 结束时）
+pub fn drop_spare_stack() void {
+    if (spare) |s| drop_stack(s);
+    spare = null;
+}
+
 fn run_body(ip: *Interp, body: *hir.Block) void {
+    ip.stack = .{ .use = new_stack_use };
+    _ = ip.stack_low(); // 从这里开始数
     _ = ip.exec_block(body);
 }
 

@@ -27,7 +27,7 @@ import .coverage;
 pub fn generate(e: *Emitter, f: *hir.Function) void {
     var b = Body{ .e = e };
     defer b.deinit();
-    b.block(f.body.!);
+    b.block(f.body.!, true);
 }
 
 // break / continue 跳到哪；depth 是进循环时的作用域层数（跳出时跑它里面登记的清理）
@@ -95,8 +95,11 @@ const Body = struct {
 
     // ------------------------------------------------------------ 块和作用域
 
-    fn block(self: *Body, blk: *hir.Block) void {
+    // keep：里面的栈槽离开块以后还用着（函数体；{ …; 值 } 的值在块结束以后才取）
+    fn block(self: *Body, blk: *hir.Block, keep: bool) void {
         const e = self.e;
+        const from = e.live.items.len;
+        if (!keep) e.nested += 1;
         const saved = debug.enter_block(e, blk, blk == e.cur.!.body.!);
         self.push_scope();
         const items = blk.stmts.items;
@@ -115,6 +118,10 @@ const Body = struct {
         }
         if (self.open()) self.run_cleanups(self.scopes.items.len - 1, .no);
         self.pop_scope();
+        if (!keep) {
+            e.nested -= 1;
+            e.end_life(from, self.open());
+        }
         debug.restore(e, saved);
     }
 
@@ -132,10 +139,15 @@ const Body = struct {
             self.stmt(s);
             return;
         }
+        const e = self.e;
+        const from = e.live.items.len;
+        e.nested += 1;
         self.push_scope();
         self.stmt(s);
         if (self.open()) self.run_cleanups(self.scopes.items.len - 1, .no);
         self.pop_scope();
+        e.nested -= 1;
+        e.end_life(from, self.open());
     }
 
     // 按离开作用域的次序倒着做 defer / errdefer（每个出口各抄一份）；errdefer 只在出错返回时做
@@ -185,6 +197,7 @@ const Body = struct {
                     const tmp = e.new_slot(x.lhs.ty, "tmp");
                     self.into(x.rhs, tmp);
                     if (self.open()) e.store_as(dst, x.lhs.ty, .{ .a = tmp }, vol);
+                    e.end_temp(tmp, self.open());
                 } else {
                     const v = self.value(x.rhs);
                     if (self.open()) e.store_as(dst, x.lhs.ty, v, vol);
@@ -211,7 +224,7 @@ const Body = struct {
                     }
                     return;
                 }
-                self.block(blk);
+                self.block(blk, false);
             },
             .if_ => |x| self.if_stmt(x),
             .while_ => |w| self.while_stmt(w),
@@ -418,7 +431,7 @@ const Body = struct {
                 if (u.payload) |p| self.into(p, ops.variant_addr(e, x.ty, dst, u.variant, false, x.span));
             },
             .stmt_expr => |se| {
-                self.block(se.body);
+                self.block(se.body, true);
                 if (!self.open()) return;
                 self.into(se.value.!, dst);
             },
@@ -495,7 +508,7 @@ const Body = struct {
             ),
             .index => |ix| return self.index_place(x, ix),
             .stmt_expr => |se| {
-                self.block(se.body);
+                self.block(se.body, true);
                 if (!self.open()) self.dead();
                 return self.place(se.value.!);
             },
@@ -605,7 +618,7 @@ const Body = struct {
             },
             .tag_of => |b| return ops.union_tag(e, b.ty, self.place_or_temp(b)),
             .stmt_expr => |se| {
-                self.block(se.body);
+                self.block(se.body, true);
                 if (!self.open()) {
                     self.dead(); // return / break / continue 当表达式：后面的走不到
                     return ops.poison(e, x.ty);

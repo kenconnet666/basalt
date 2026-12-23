@@ -348,6 +348,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     const outer_block = api.get_insert_block(e.b);
     const outer_fn = e.func;
     const outer_point = e.alloca_point;
+    const outer_nested = mem.replace(&e.nested, 0); // 外面那个函数的块里：这里的槽不归它
     const outer_debug = debug.interrupt(e);
     e.func = cf;
     e.at_end(e.new_block("entry"));
@@ -416,6 +417,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     }
     api.instruction_erase_from_parent(e.alloca_point.!);
     e.alloca_point = outer_point;
+    e.nested = outer_nested;
     debug.end_function(e);
     e.func = outer_fn;
     if (outer_block != null) e.at_end(outer_block);

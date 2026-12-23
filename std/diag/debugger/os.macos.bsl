@@ -433,6 +433,10 @@ pub fn os_observe(d: *Debugger, pid: u32) !void {
     return error.unsupported;
 }
 
+pub fn os_find_modules(d: *Debugger) !void {
+    os_refresh(d);
+}
+
 pub fn os_list_threads(d: *Debugger) !void {
     _ = d;
     return error.unsupported;

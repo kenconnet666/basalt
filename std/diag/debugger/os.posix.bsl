@@ -208,6 +208,12 @@ pub fn os_observe(d: *Debugger, pid: u32) !void {
     if (d.primary.elf_dyn) d.primary.base = main_map_base(d.a, pid, exe) catch 0;
 }
 
+/// 看着的进程里新装上的模块
+pub fn os_find_modules(d: *Debugger) !void {
+    d.eh_loaded = false;
+    os_refresh(d);
+}
+
 /// 现在有哪些线程（重新数一遍）
 pub fn os_list_threads(d: *Debugger) !void {
     d.tids.clear();

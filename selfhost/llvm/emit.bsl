@@ -261,6 +261,10 @@ pub const Emitter = struct {
     sret: ?*llvm.Value = null, // 放在内存里的返回值写到这里
     alloca_point: ?*llvm.Value = null, // 栈槽都插在它前面，生成完删掉
     locals: HashMap(*hir.Local, *llvm.Value) = .{},
+    // 栈槽的生存期（release 档）：函数体里面的块（nested 不是 0）里开的槽标 lifetime.start，离开块时标 end——
+    // 不同时活着的（switch 的各支、前后两个块）LLVM 让它们用同一段栈
+    nested: u32 = 0,
+    live: RawList(*llvm.Value) = .{},
     fast: bool = false, // 浮点运算标 fast（@float_mode(.fast)：函数上的，循环上的只管循环里）
     last_call: ?*llvm.Value = null, // 刚生成的调用（return #tail 要给它标 musttail）
     vol: bool = false, // load_as / store_as 读写经 *volatile 的位置的那一段：这一段出的 load、store、memcpy 都标 volatile（syntax.md 第 19.3 节）
@@ -302,6 +306,7 @@ pub const Emitter = struct {
         self.thunks.deinit(self.a);
         self.final_wrappers.deinit(self.a);
         self.locals.deinit(self.a);
+        self.live.deinit(self.a);
         self.names.deinit();
     }
 
@@ -1566,7 +1571,31 @@ pub const Emitter = struct {
         if (self.opts.platform.arch == .amdgcn) slot = self.api.build_addr_space_cast(self.b, slot, self.ptr_t(), "");
         if (here != null) self.api.position_builder_at_end(self.b, here);
         if (loc != null) self.api.set_current_debug_location2(self.b, loc);
+        if (self.nested != 0 and self.marks_life() and !self.terminated()) {
+            self.life("llvm.lifetime.start", slot);
+            self.live.push(self.a, slot);
+        }
         return slot;
+    }
+
+    fn marks_life(self: *const Emitter) bool {
+        return self.opts.optimized and !self.opts.platform.is_gpu();
+    }
+
+    fn life(self: *Emitter, name: []const u8, slot: *llvm.Value) void {
+        _ = self.call_intrinsic(name, &.{self.ptr_t()}, &.{slot});
+    }
+
+    // 临时的槽 s 用完了：刚开的那个才标（中间又开了别的，等块结束）
+    pub fn end_temp(self: *Emitter, s: *llvm.Value, reachable: bool) void {
+        const n = self.live.items.len;
+        if (n != 0 and self.live.items[n - 1] == s) self.end_life(n - 1, reachable);
+    }
+
+    // live 里从 from 起的槽到这里为止（走不到这里的不用标：没标结束的当一直活着）
+    pub fn end_life(self: *Emitter, from: usize, reachable: bool) void {
+        if (reachable) for s in self.live.items[from..] { self.life("llvm.lifetime.end", s); }
+        self.live.items = self.live.items[0..from];
     }
 
     // 按 LLVM 类型开的栈槽（#hash 的宽整数这些）
@@ -2205,6 +2234,8 @@ pub const Emitter = struct {
         self.alloca_point = null;
         debug.end_function(self);
         self.locals.clear();
+        self.live.clear();
+        self.nested = 0;
         self.low_align.clear();
         self.func = null;
         self.cur = null;

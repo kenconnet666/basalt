@@ -2184,6 +2184,8 @@ fn contains_by_value(t: *Type, target: *Type) bool {
     if (t == target) return true;
     switch (t.data) {
         .array => |a| return contains_by_value(a.elem, target),
+        .optional => |e| return contains_by_value(e, target),
+        .error_union => |u| return contains_by_value(u.payload, target),
         .struct_ => |s| {
             if (s.named.state == .resolving) return false;
             for f in s.fields.items {

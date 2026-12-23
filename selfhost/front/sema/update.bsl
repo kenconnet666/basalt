@@ -17,6 +17,7 @@ import std.core.collections.{RawList, Set};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.syntax.lexer.{Diags};
+import .eval;
 import .hir;
 import .lints;
 import .errsets;
@@ -391,6 +392,7 @@ fn shift(T: type, s: *Shift, x: *T) void {
 // text：新的文字，fresh：它解析出来的（和 text 都从活得和 w 一样长的分配器来）。false 是这次改动要整个重查，w 没有动过；
 // true 时 w、它的索引已经是新的样子——查到一半被取消（w.cancelled()）的不能再用
 pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bool {
+    defer eval.drop_spare_stack();
     const c = &w.mods[unit];
     const u = c.src();
     if (u.is_c or w.cancelled()) return false;

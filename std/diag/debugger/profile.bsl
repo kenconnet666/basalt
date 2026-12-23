@@ -63,6 +63,7 @@ pub fn record(d: *Debugger, a: mem.Allocator, how: How) !Profile {
     const start = time.Instant.now();
     const until = (how.seconds * 1e9) as u64;
     var listed: u64 = 0;
+    var searched: u64 = 0; // 上次找新模块的时候
     try os_list_threads(d);
     while (true) {
         const now = start.elapsed().ns;
@@ -71,6 +72,11 @@ pub fn record(d: *Debugger, a: mem.Allocator, how: How) !Profile {
             listed = now;
             os_list_threads(d) catch break;
             if (d.tids.items.len == 0) break; // 退出了
+        }
+        // 刚起的头一秒里陆续装模块（没有它的异常表就展开不了），以后偶尔有
+        if (now - searched >= (if (now < 1_000_000_000) 10_000_000 else 1_000_000_000)) {
+            searched = now;
+            os_find_modules(d) catch {};
         }
         p.rounds += 1;
         for tid in d.tids.items {

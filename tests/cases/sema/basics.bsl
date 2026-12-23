@@ -11,6 +11,10 @@ const P = struct {
 };
 
 const Loop = struct { next: Loop }; // #error(S015): contains itself by value
+const MaybeSelf = struct { again: ?MaybeSelf }; // #error(S015): contains itself by value
+const RingA = struct { b: ?RingB = null }; // #error(S015): contains itself by value
+const RingB = struct { c: RingC = .{} };
+const RingC = struct { a: ?RingA = null };
 const List = struct { next: ?*List }; // 经可选的指针指回自己可以
 
 fn twice() void {}

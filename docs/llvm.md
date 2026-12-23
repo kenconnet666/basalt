@@ -53,7 +53,7 @@
 | 非空指针 `*T` 的参数 | `nonnull` + `align`，已知大小大于零时加 `dereferenceable(大小)` | `*anyopaque` 和传地址的空结构不写 `dereferenceable(0)`，LLVM 的文本读取器拒绝零字节。声明和调用点使用同一规则 |
 | 枚举、`bool` 的值 | `range`、`noundef` | |
 | `undefined` | 不写初始值；debug 档填 `0xAA` | 帮着查读了没初始化的值 |
-| 块里的局部变量 | `llvm.lifetime.start` / `end` | 栈槽能复用 |
+| 块里的局部变量、临时值 | `llvm.lifetime.start` / `end`（release 档；函数体最外层的不标） | 栈槽能复用：各支、前后两个块的共用一段。编译器自己：编译期解释器递归的那个函数栈帧 4456 → 616 字节，体积 -1.3%（2026-12-23） |
 | 语言没有异常 | 所有函数 `nounwind` | 不生成展开表；C++ 的异常不许穿过 basalt 的帧（在 C++ 的转接文件、钩子里接住，syntax.md 第 17.5 节） |
 | `@float_mode(.fast)` 块（加） | 这块里的浮点运算带 fast-math 标志（`nnan` `ninf` `nsz` `arcp` `contract` `afn` `reassoc` 能分开开） | 默认严格 IEEE |
 | `@unroll(n)` / `@vectorize`（以后加） | `llvm.loop` 元数据 | 同 clang 的 `#pragma clang loop` |

@@ -12,6 +12,7 @@ import std.core.collections.{RawList, HashMap, Set};
 import ..load;
 import basalt.platform.target as platform;
 import .code_index;
+import .eval;
 import basalt.syntax.ast;
 import .types;
 import .hir;
@@ -196,6 +197,7 @@ pub fn run_type_blocks(w: *World) void {
 
 // 整个程序：收名字、解析声明、查排着的函数体（查的时候会排上新的，排到没有为止）
 pub fn check_world(w: *World) void {
+    defer eval.drop_spare_stack();
     for *m in w.mods { collect_names(m); }
     for *m in w.mods { resolve_decls(m); }
     settle_pending(w); // 当泛型实参只建了对象的类型（一般外层的声明解析完就补上了）

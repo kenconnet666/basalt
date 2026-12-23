@@ -2,6 +2,7 @@
 
 import std.core.mem;
 import std.core.text;
+import std.core.text.ascii;
 import ..sym.frame.{Frame, TypeInfo, Field};
 import std.core.collections.{List, RawList};
 import ..sym.unwind;
@@ -44,6 +45,7 @@ extern fn Thread32First(snap: isize, e: [*]u8) i32;
 extern fn Thread32Next(snap: isize, e: [*]u8) i32;
 extern fn Module32FirstW(snap: isize, e: [*]u8) i32;
 extern fn Module32NextW(snap: isize, e: [*]u8) i32;
+extern fn QueryFullProcessImageNameW(h: isize, flags: u32, name: [*]u16, len: *u32) i32;
 extern fn GetThreadTimes(h: isize, born: *u64, died: *u64, kernel: *u64, user: *u64) i32;
 extern fn GetThreadDescription(h: isize, out: *?[*:0]u16) i32;
 extern fn LocalFree(p: ?*anyopaque) ?*anyopaque;
@@ -601,7 +603,14 @@ pub fn os_observe(d: *Debugger, pid: u32) !void {
     d.pid = pid;
     d.process = OpenProcess(0x0410, 0, pid); // VM_READ、QUERY_INFORMATION
     if (d.process == 0) return if (GetLastError() == 5) error.access_denied else error.not_found;
-    const snap = CreateToolhelp32Snapshot(0x18, pid); // 模块（64 位和 32 位的）
+    try os_find_modules(d);
+    if (d.module_bases.items.len == 0) return error.not_found;
+}
+
+/// 看着的进程里新装上的模块（刚起的程序还没装完，跑着跑着也会装 DLL）；卸掉的不管
+pub fn os_find_modules(d: *Debugger) !void {
+    if (d.dump != null) return;
+    const snap = CreateToolhelp32Snapshot(0x18, d.pid); // 模块（64 位和 32 位的）
     if (snap == -1) return error.system_error;
     defer _ = CloseHandle(snap);
     var e: [0x438]u8 = undefined; // MODULEENTRY32W
@@ -609,6 +618,7 @@ pub fn os_observe(d: *Debugger, pid: u32) !void {
     var more = Module32FirstW(snap, &e) != 0;
     while (more) : (more = Module32NextW(snap, &e) != 0) {
         const base = rd64(&e, 24);
+        if (d.module_bases.items.contains(base)) continue;
         var w: [260]u16 = undefined;
         var n: usize = 0;
         while (n < 260) : (n += 1) {
@@ -617,13 +627,23 @@ pub fn os_observe(d: *Debugger, pid: u32) !void {
         }
         var path: [1024]u8 = undefined;
         const name = narrow(w[0..n], &path);
-        if (d.module_bases.items.len == 0) { // 第一个是程序自己
+        if (d.module_bases.items.len == 0) { // 第一个是程序自己；刚起时表还没建好，排在前面的可能是 ntdll：当还没起来，等一等再看
+            if (name == null or !same_file(d.process, name.!)) return error.not_found;
             d.primary.base = base;
             if (name) |s| os_load_symbols(&d.primary, s) catch {};
         } else if (name) |s| add_library(d, s, base);
         d.module_bases.push(d.a, base);
     }
-    if (d.module_bases.items.len == 0) return error.not_found;
+}
+
+// path 是不是进程 h 的程序文件
+fn same_file(h: isize, path: []const u8) bool {
+    var w: [1024]u16 = undefined;
+    var n: u32 = w.len as u32;
+    if (QueryFullProcessImageNameW(h, 0, &w, &n) == 0) return true; // 问不出来：照表里的第一个
+    var buf: [3072]u8 = undefined;
+    const own = narrow(w[0..n], &buf) ?? return true;
+    return ascii.eql_ignore_case(own[(own.last_index_of("\\") ?? 0) ..], path[(path.last_index_of("\\") ?? 0) ..]);
 }
 
 /// 看一份转储（d.dump 已经打开）：模块照它记的，磁盘上的文件还是当时那个才用它的符号
