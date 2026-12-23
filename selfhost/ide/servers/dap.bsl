@@ -13,7 +13,8 @@ import std.thread;
 import std.thread.sync;
 
 const Request = struct { seq: u32, type_: []const u8, command: []const u8, arguments: ?json.Raw = null };
-const Source = struct { path: []const u8, name: []const u8 = "" };
+// presentation_hint：deemphasize 的不是人要看的源码（panic 以后运行时里的几层）——VS Code 停下时选中第一层不是这样的
+const Source = struct { path: []const u8, name: []const u8 = "", presentation_hint: ?[]const u8 = null };
 const Spec = struct {
     line: u32 = 0,
     name: []const u8 = "",
@@ -54,8 +55,10 @@ const Frame = struct {
     source: ?Source = null,
     line: u32 = 0,
     column: u32 = 0,
-    instruction_pointer_reference: []const u8
+    instruction_pointer_reference: []const u8,
+    presentation_hint: ?[]const u8 = null // subtle：调用栈里淡一点（panic 以后运行时里的几层）
 };
+const Raised = struct { id: []const u8, description: []const u8 };
 const Scope = struct { name: []const u8, variables_reference: u32, expensive: bool = false };
 const Variable = struct {
     name: []const u8,
@@ -75,6 +78,9 @@ const Body = struct {
     supports_set_variable: ?bool = null,
     supports_set_expression: ?bool = null,
     supports_data_breakpoints: ?bool = null,
+    supports_exception_info_request: ?bool = null,
+    exception_id: ?[]const u8 = null,
+    break_mode: ?[]const u8 = null,
     data_id: ?[]const u8 = null,
     access_types: ?[]const []const u8 = null,
     value: ?[]const u8 = null,
@@ -201,6 +207,7 @@ const Session = struct {
     value_base: u32 = 0x40000000, // 结构体的子字段和栈帧使用不同的编号区间
     values: RawList(debugger.ValueRef) = .{},
     saved_frames: RawList(SavedFrame) = .{},
+    raised: ?debugger.Exception = null, // 这一次是停在异常上的（exceptionInfo 问的就是它）
 
     fn close(self: *Session) void {
         if (self.target) |*d| d.deinit();
@@ -327,6 +334,8 @@ const Session = struct {
         const start = #min(args.start_frame, pcs.len);
         const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
         const frames = mem.alloc(t, Frame, count);
+        // panic、断言没过：出事的那层前面是运行时里的几层，标成次要的——编辑器停下时直接开到出事的那一行
+        const blame = if (d.fault(t, pcs)) |x| x.frame else 0;
         for *f, i in frames, [start..) {
             const pc = pcs[i].state.pc;
             const addr = fmt.alloc_print(t, $"0x{pc:x}");
@@ -337,8 +346,10 @@ const Session = struct {
                     f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
                     f.line = loc.line;
                     f.column = 1;
+                    if (i < blame) f.source.!.presentation_hint = "deemphasize";
                 }
             }
+            if (i < blame) f.presentation_hint = "subtle";
         }
         w.reply(req, .{ .stack_frames = frames, .total_frames = pcs.len });
     }
@@ -591,6 +602,20 @@ const Session = struct {
         self.wire.reply(req, .{ .variables = vars });
     }
 
+    // 停在异常上时怎么说：运行时自己停进来的（panic、断言没过）说它的话，别的给异常号和地址
+    fn raised_text(self: *Session, t: mem.Allocator, d: *debugger.Debugger) Raised {
+        const ex = self.raised ?? return .{ .id = "", .description = "" };
+        const frames = d.source_stack(t, 64) catch &.{};
+        if (d.fault(t, frames)) |f| {
+            if (f.message.len == 0) return .{ .id = "assertion", .description = "assertion failed" };
+            return .{ .id = "panic", .description = fmt.alloc_print(t, $"panic: {f.message}") };
+        }
+        return .{
+            .id = fmt.alloc_print(t, $"0x{ex.code:x}"),
+            .description = fmt.alloc_print(t, $"exception 0x{ex.code:x} at 0x{ex.address:x}")
+        };
+    }
+
     fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
         const w = &self.wire;
         self.frame_base += #trunc(u32, self.saved_frames.items.len);
@@ -598,6 +623,7 @@ const Session = struct {
         self.value_base += #trunc(u32, self.values.items.len);
         self.values.clear();
         self.stopped = false;
+        self.raised = null;
         const ctrl = self.control;
         if (ctrl.closing) return;
         ctrl.running = true;
@@ -644,8 +670,9 @@ const Session = struct {
             .stepped => stop.reason = "step",
             .paused => stop.reason = "pause",
             .exception => |ex| {
+                self.raised = ex;
                 stop.reason = "exception";
-                stop.description = fmt.alloc_print(t, $"exception 0x{ex.code:x} at 0x{ex.address:x}");
+                stop.description = self.raised_text(t, d).description;
             },
         }
         self.stopped = true;
@@ -660,7 +687,7 @@ const Session = struct {
                 .supports_conditional_breakpoints = true,
                 .supports_hit_conditional_breakpoints = true, .supports_evaluate_for_hovers = true,
                 .supports_terminate_request = true, .supports_set_variable = true, .supports_set_expression = true,
-                .supports_data_breakpoints = true });
+                .supports_data_breakpoints = true, .supports_exception_info_request = true });
             return;
         }
         if (cmd == "disconnect" or cmd == "terminate") {
@@ -698,6 +725,12 @@ const Session = struct {
         if (cmd == "scopes" or cmd == "variables" or cmd == "evaluate") { self.inspect(t, d, req, args); return; }
         if (cmd == "setVariable" or cmd == "setExpression") { self.set_value(t, d, req, args); return; }
         if (cmd == "dataBreakpointInfo") { self.data_info(t, d, req, args); return; }
+        if (cmd == "exceptionInfo") {
+            if (self.raised == null) { w.fail(req, "not stopped on an exception"); return; }
+            const x = self.raised_text(t, d);
+            w.reply(req, .{ .exception_id = x.id, .description = x.description, .break_mode = "always" });
+            return;
+        }
         if (cmd == "continue" or cmd == "next" or cmd == "stepIn" or cmd == "stepOut") {
             if (cmd != "continue" and args.thread_id != d.event_tid) {
                 w.fail(req, "select the stopped thread");

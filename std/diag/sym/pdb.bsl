@@ -642,7 +642,14 @@ pub const Pdb = struct {
 
     // 类型号 → 名字、大小、种类（简单类型 < 0x1000 按编码算；记录从 TPI 读）。名字拷进 out
     pub fn type_info(self: *Pdb, out: mem.Allocator, ti: u32) !TypeInfo {
-        if (ti < 0x1000) return simple_type(ti);
+        if (ti < 0x1000) {
+            var simple = simple_type(ti);
+            if (simple.kind == .pointer) { // 指着基本类型的指针：名字照指着的拼（*u8、*i32）
+                const to = simple_type(ti & 0xff).name;
+                if (to != "?") simple.name = std_concat(out, "*", to) ?? return error.out_of_memory;
+            }
+            return simple;
+        }
         try self.load_tpi();
         const s = self.tpi.!;
         const idx = self.tpi_index.!;

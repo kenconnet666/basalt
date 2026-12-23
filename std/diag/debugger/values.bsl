@@ -16,6 +16,7 @@ PDB 和 DWARF 给的类型描述是一样的（sym/frame.bsl 的 TypeInfo、Fiel
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.text.{first_invalid};
 import std.core.collections.{List, RawList};
 import ..sym.frame.{TypeInfo, TypeKind, Field, Frame};
 
@@ -371,6 +372,61 @@ fn pointer_text(d: *Debugger, out: mem.Allocator, p: u64) []const u8 {
     return fmt.alloc_print(out, $"{hex} (fn {name})");
 }
 
+/// p 那里到 0 为止的字节（最多 most 个；没读到 0 的 whole 是 false）；读不了是 null
+pub const CText = struct { text: []const u8, whole: bool };
+
+pub fn c_text(d: *Debugger, out: mem.Allocator, p: u64, most: usize) ?CText {
+    if (p < 0x10000) return null;
+    const in_page = (0x1000 - (p & 0xfff)) as usize; // 跨到下一页可能读不了：读不了就只读这一页里的
+    var bytes: []const u8 = os_read(d, out, p, most) catch "";
+    if (bytes.len == 0) bytes = os_read(d, out, p, #min(most, in_page)) catch return null;
+    var n: usize = 0;
+    while (n < bytes.len and bytes[n] != 0) n += 1;
+    return .{ .text = bytes[0..n], .whole = n < bytes.len };
+}
+
+// 指着 1 字节整数的指针（[*:0]const u8、C 的 char*）：那里到 0 为止是看得懂的文字时，把字写在地址后面（同 gdb、lldb
+// 对 char* 的做法）。调试信息里的指针没有“以 0 结尾”这一条，所以按内容认：有控制字符、不是 UTF-8 的不写
+fn c_string(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, p: u64) ?[]const u8 {
+    if (ti.target == 0) return null;
+    const to = os_type_info(symbols, out, ti.target) catch return null;
+    if (to.size != 1 or (to.kind != .unsigned and to.kind != .signed)) return null;
+    const got = c_text(d, out, p, 256) ?? return null;
+    var shown = got.text;
+    var more = !got.whole;
+    if (shown.len > 64) {
+        var cut: usize = 64;
+        while (cut > 0 and shown[cut] & 0xC0 == 0x80) cut -= 1;
+        shown = shown[0..cut];
+        more = true;
+    } else if (!got.whole) {
+        var cut = shown.len;
+        while (cut > 0 and shown[cut - 1] & 0x80 != 0) cut -= 1; // 末尾可能是半个字
+        shown = shown[0..cut];
+    }
+    if (first_invalid(shown) != null) return null;
+    for ch in shown { if (ch < 0x20 and ch != '\n' and ch != '\t' and ch != '\r' or ch == 0x7f) return null; }
+    return fmt.alloc_print(out, $"{in_quotes(out, shown)}{if (more) "..." else ""}");
+}
+
+// 加上引号；换行、制表符、引号、反斜杠写成转义（一个变量占一行）
+fn in_quotes(out: mem.Allocator, s: []const u8) []const u8 {
+    var txt = List(u8).init(out);
+    txt.push('"');
+    for ch in s {
+        switch (ch) {
+            '\n' => txt.append_slice("\\n"),
+            '\t' => txt.append_slice("\\t"),
+            '\r' => txt.append_slice("\\r"),
+            '"' => txt.append_slice("\\\""),
+            '\\' => txt.append_slice("\\\\"),
+            else => txt.push(ch),
+        }
+    }
+    txt.push('"');
+    return txt.to_owned_slice();
+}
+
 fn format_value(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32
 ) []const u8 {
@@ -391,7 +447,11 @@ fn format_value(
             if (b.len == 8) return fmt.alloc_print(out, $"{#bit_cast(f64, le_u64(b))}");
             return empty;
         },
-        .pointer => return pointer_text(d, out, le_u64(b)),
+        .pointer => {
+            const p = le_u64(b);
+            if (c_string(d, symbols, out, ti, p)) |s| return fmt.alloc_print(out, $"0x{p:x} {s}");
+            return pointer_text(d, out, p);
+        },
         .aggregate, .array, .other => {},
     }
     // 固定数组直接从父值的字节里预览，展开或取单个下标时再读取对应地址。
@@ -502,7 +562,7 @@ fn format_slice(
         const want = #min(n, 64) as usize;
         const more = if (n > 64) "..." else "";
         const s = os_read(d, out, p, want) catch "";
-        if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"\"{s}\"{more} len={n}");
+        if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"{in_quotes(out, s)}{more} len={n}");
     }
     if (depth <= 1 and n != 0 and p != 0) {
         if (scalar_items(d, symbols, out, fs, p, n, depth)) |items| return fmt.alloc_print(out, $"len={n} {items}");

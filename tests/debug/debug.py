@@ -321,7 +321,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False):
+def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False, panic=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -383,6 +383,25 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
             return
         request('launch', program=hello, cwd=ROOT, args=[])
         event('initialized')
+        if panic:  # div_zero.bsl：panic 时停住，说的是 panic 的话；运行时里的几层标成次要的，第一层不次要的是出事的那一行
+            request('configurationDone')
+            stop = event('stopped')
+            assert stop['reason'] == 'exception' and stop['description'] == 'panic: division by zero', stop
+            frames = request('stackTrace', threadId=stop['threadId'])['stackFrames']
+            assert frames[0].get('presentationHint') == 'subtle' and frames[0]['name'] == 'bs_stop_in_debugger', frames[0]
+            assert frames[0]['source'].get('presentationHint') == 'deemphasize', frames[0]
+            first = next(f for f in frames if f.get('presentationHint') != 'subtle')
+            assert first['name'].endswith('div') and first['line'] == 9 and 'presentationHint' not in first['source'], first
+            info = request('exceptionInfo', threadId=stop['threadId'])
+            assert info['exceptionId'] == 'panic' and info['description'] == 'panic: division by zero', info
+            ref = request('scopes', frameId=first['id'])['scopes'][0]['variablesReference']
+            shown = {v['name']: v['value'] for v in request('variables', variablesReference=ref)['variables']}
+            assert shown == {'a': '7', 'b': '0'}, shown
+            request('disconnect')
+            event('terminated')
+            assert p.wait(timeout=5) == 0
+            print('ok   自研 DAP 在 panic 时停住：原因是 panic 的话，调用栈指到出事的那一行')
+            return
         if values:  # values.bsl 的 37 行：编辑器里点开指针、可空的指针、联合看到的是里面的字段
             src = {'path': os.path.join(ROOT, 'tests', 'debug', 'values.bsl')}
             assert request('setBreakpoints', source=src, breakpoints=[{'line': 37}])['breakpoints'][0]['verified']
@@ -596,6 +615,8 @@ def main():
         native(basalt, hello, env['clang'], probe)
         dap(basalt, hello)
         dap(basalt, os.path.join(OUT, 'values' + ('.exe' if sys.platform == 'win32' else '')), values=True)
+        if sys.platform != 'darwin':  # macOS 上还没验证
+            dap(basalt, build(basalt, 'tests/cases/run/div_zero.bsl'), panic=True)
         dap(basalt, probe, interrupt=True)
         suite = 'CLI, DAP and shared library'
         status = 'passed' if failed == before else 'failed'

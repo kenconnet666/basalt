@@ -203,6 +203,20 @@ pub const Cli = struct {
             .watchpoint => |id| self.put(fmt.alloc_print(t, $"watchpoint {id}, ")),
             .stepped, .paused => {},
             .exception => |x| {
+                // panic、断言没过：停的那层在运行时里，直接选中外面出事的那一层（locals、list、p 都看它）
+                const frames = self.d.source_stack(t, 64) catch &.{};
+                if (self.d.fault(t, frames)) |f| {
+                    self.frame = f.frame;
+                    const what = if (f.message.len != 0) fmt.alloc_print(t, $"panic: {f.message}")
+                        else "assertion failed";
+                    self.put(fmt.alloc_print(t, $"{what}, frame #{f.frame} "));
+                    if (frames[f.frame].loc) |loc| {
+                        self.put(loc.func);
+                        if (loc.line != 0) self.put(fmt.alloc_print(t, $" {loc.file}:{loc.line}"));
+                    }
+                    self.put("\n");
+                    return;
+                }
                 self.put(fmt.alloc_print(t, $"exception 0x{x.code:x} at 0x{x.address:x}, "));
             },
             .exited => |code| {
@@ -230,20 +244,21 @@ pub const Cli = struct {
             self.putf("error: can't unwind the stack");
             return;
         };
-        for f, i in frames, [0..) { self.show_frame(t, i, f); }
+        // 选中的不是最里面那层时标出来（panic 停下时选的是出事的那层）
+        for f, i in frames, [0..) { self.show_frame(t, i, f, if (i == self.frame and i != 0) "  <- selected" else ""); }
     }
 
-    fn show_frame(self: *Cli, t: mem.Allocator, i: usize, frame: SourceFrame) void {
+    fn show_frame(self: *Cli, t: mem.Allocator, i: usize, frame: SourceFrame, mark: []const u8 = "") void {
         const pc = frame.state.source_pc(frame.physical);
         if (frame.loc) |fr| {
             const suffix = if (fr.inlined) " [inlined]" else "";
             if (fr.file.len == 0 or fr.line == 0) { // 第 0 行：编译器造的入口、转接函数
-                self.putf(fmt.alloc_print(t, $"#{i} {fr.func} 0x{pc:x}")); // 只有符号表里的名字
+                self.putf(fmt.alloc_print(t, $"#{i} {fr.func} 0x{pc:x}{mark}")); // 只有符号表里的名字
             } else {
-                self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}{suffix}"));
+                self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}{suffix}{mark}"));
             }
         } else {
-            self.putf(fmt.alloc_print(t, $"#{i} 0x{pc:x}"));
+            self.putf(fmt.alloc_print(t, $"#{i} 0x{pc:x}{mark}"));
         }
     }
 

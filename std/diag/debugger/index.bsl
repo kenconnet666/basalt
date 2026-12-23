@@ -24,6 +24,7 @@ import .debugserver;
 import .call;
 pub import .profile;
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
+import .values;
 pub import .call.{CallReg, call_problem, is_call};
 import ..minidump;
 import std.core.mem.owners;
@@ -59,9 +60,11 @@ pub const Event = union(enum) {
     watchpoint: u32, // 观察点的编号（被盯的内存刚被写 / 读了，停在那条指令之后）
     stepped,
     paused, // 调试器主动中断了运行
-    exception: struct { code: u32, address: u64, first_chance: bool }, // 程序里的异常（访问违例……）
+    exception: Exception, // 程序里的异常（访问违例……）
     exited: u32, // 退出码
 };
+
+pub const Exception = struct { code: u32, address: u64, first_chance: bool };
 
 // 栈展开时保留下定位变量需要的寄存器。上层帧的返回地址指向调用之后，查行号和变量作用域时退一字节。
 pub const StackFrame = struct {
@@ -87,6 +90,13 @@ pub const SourceFrame = struct {
     pub fn site(self: SourceFrame) usize {
         return if (self.loc) |fr| fr.site else 0;
     }
+};
+
+/// panic、断言没过时运行时自己停进调试器（bs_stop_in_debugger 里的那个断点）：停的那层在运行时里，
+/// 人要看的是外面出事的那一层
+pub const Fault = struct {
+    frame: usize, // 调用栈里的下标：运行时、断言库的几层过去以后第一层有行号的
+    message: []const u8, // panic 说的话；断言没过的（话已经印在输出里）是 ""
 };
 
 pub const ThreadStop = struct { tid: u32, status: i32 };
@@ -653,6 +663,36 @@ pub const Debugger = struct {
     ) ![]LocalValue {
         const pc = frame.source_pc(index);
         return os_locals(self, self.symbols(pc), out, pc, &frame, site);
+    }
+
+    /// frames 是现在的调用栈（source_stack）：是运行时停进来的就给出事的那层和 panic 的话，别的停法是 null
+    pub fn fault(self: *Debugger, out: mem.Allocator, frames: []const SourceFrame) ?Fault {
+        if (frames.len == 0) return null;
+        const top = frames[0].loc ?? return null;
+        if (top.func != "bs_stop_in_debugger") return null;
+        var message: []const u8 = "";
+        for f, i in frames, [0..) {
+            const loc = f.loc ?? continue;
+            if (loc.func == "bs_panic" and message.len == 0) message = self.panic_text(out, f); // 转接的那层也叫这个名字、读不到
+            const inside = loc.func.starts_with("bs_")
+                or loc.func.starts_with("std.diag.runtime.")
+                or loc.func.starts_with("std.diag.testing.");
+            if (inside or loc.line == 0) continue;
+            return .{ .frame = i, .message };
+        }
+        return .{ .frame = 0, .message };
+    }
+
+    // bs_panic(msg, file, line) 那一层的 msg
+    fn panic_text(self: *Debugger, out: mem.Allocator, f: SourceFrame) []const u8 {
+        const vars = self.locals_at(out, f.state, f.physical, f.site()) catch return "";
+        for v in vars {
+            if (v.name != "msg") continue;
+            const p = v.number ?? return "";
+            const got = values.c_text(self, out, #bit_cast(u64, p), 1024) ?? return "";
+            return got.text;
+        }
+        return "";
     }
 
     // 值的展开和求值在 values.bsl，这几个是挂在调试器上的入口
@@ -1250,6 +1290,52 @@ fn opaque_u64(x: u64) u64 {
 }
 
 const watched_name = "watched marker fixture";
+
+test const doomed_name = "要 panic 的目标 doomed marker fixture";
+
+@inline(.never)
+test fn doomed(label: [*:0]const u8, n: usize) u8 {
+    const xs = [_]u8{ 1, 2, 3 };
+    return xs[n] + label[0];
+}
+
+test "要 panic 的目标 doomed marker fixture" {
+    var args = try io.process.args(testing.allocator());
+    defer args.deinit(testing.allocator());
+    for x in args.list {
+        if (x == doomed_name) _ = doomed("see \"you\"\n", opaque_input(7)); // 只有下面那个测试单独起它时才越界
+    }
+}
+
+test "调试器：panic 停进来时给出事的那一层和 panic 的话；C 字符串的指针带着字（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没做
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d = try launch_captured(a, (try io.process.exe_path(a)).!, &.{doomed_name});
+    defer d.deinit();
+    const ev = try d.resume();
+    try #expect(ev == .exception);
+    const frames = try d.source_stack(a, 64);
+    const f = d.fault(a, frames) ?? return error.not_found;
+    try #expect(f.message == "index 7 is out of bounds for length 3");
+    try #expect(f.frame > 0 and frames[f.frame].loc.!.func.ends_with("doomed"));
+    const at = frames[f.frame];
+    const vars = try d.locals_at(a, at.state, at.physical, at.site());
+    var seen = false;
+    for v in vars {
+        if (v.name != "label") continue;
+        seen = true;
+        try #expect(v.type_name == "*u8" and v.text.ends_with(" \"see \\\"you\\\"\\n\""));
+    }
+    try #expect(seen);
+    // 停在断点上的不是
+    var plain = try launch(a, (try io.process.exe_path(a)).!, "debuggee target");
+    defer plain.deinit();
+    _ = try plain.break_function("debuggee_marker");
+    try #expect((try plain.resume()) == .breakpoint);
+    try #expect(plain.fault(a, try plain.source_stack(a, 64)) == null);
+}
 
 test "从外面看的目标 watched marker fixture" {
     var args = try io.process.args(testing.allocator());
