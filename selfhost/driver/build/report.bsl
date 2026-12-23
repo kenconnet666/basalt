@@ -89,6 +89,8 @@ pub fn print_diag(
     snippet(al, ls, indent, s.begin, s.end);
 }
 
+const widest = 240; // 诊断下面印的那一行最多这么多字节
+
 // 诊断下面的那一行源码和 ^：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
 fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32) void {
     const text = ls.text;
@@ -96,8 +98,23 @@ fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u
     const first = ls.starts[line - 1] as usize;
     var stop = if (line < ls.starts.len) ls.starts[line] as usize else text.len;
     while (stop > first and (text[stop - 1] == '\n' or text[stop - 1] == '\r')) stop -= 1;
+    // 很长的一行（压成一行的数据、不是源码的文件）只印出事的那一段，前后写 …
+    var from = first;
+    const at = #min(begin as usize, stop);
+    if (stop - first > widest) {
+        from = #max(first, at -| widest / 3);
+        while (from > first and text[from] & 0xC0 == 0x80) from -= 1;
+        var to = #min(stop, from + widest);
+        while (to < stop and text[to] & 0xC0 == 0x80) to += 1;
+        stop = to;
+    }
+    for ch in text[from..stop] { if (ch < 0x20 and ch != '\t') return; } // 不是文字（二进制的文件）：印出来是乱码
+    const cut_front = from > first;
+    const cut_back = stop < (if (line < ls.starts.len) ls.starts[line] as usize else text.len)
+        and text[stop] != '\n' and text[stop] != '\r';
     var pad = List(u8).init(al);
-    for ch in text[first..#min(begin as usize, stop)] {
+    if (cut_front) pad.push(' ');
+    for ch in text[from..at] {
         if (ch & 0xC0 != 0x80) pad.push(if (ch == '\t') '\t' else ' ');
     }
     const last = #min(#max(end as usize, begin as usize + 1), stop);
@@ -109,7 +126,7 @@ fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u
     }
     var carets = List(u8).init(al);
     for _ in [0..#max(width, 1)) { carets.push('^'); }
-    io.eprintln($"{indent}    {text[first..stop]}");
+    io.eprintln($"{indent}    {if (cut_front) "…" else ""}{text[from..stop]}{if (cut_back) "…" else ""}");
     io.eprintln($"{indent}    {pad.items}{carets.items}");
     carets.deinit();
     pad.deinit();

@@ -214,6 +214,7 @@ const Parser = struct {
     fn run(self: *Parser) Module {
         var decls = List(*Node).init(self.a);
         while (self.cur() != .eof) {
+            if (self.diags.enough("P001", self.cur_span().begin)) break;
             const before = self.pos;
             if (self.top_decl()) |n| decls.push(n);
             if (self.pos == before) _ = self.advance(); // 保底前进
@@ -302,20 +303,19 @@ const Parser = struct {
     fn expect_what(self: *Parser, k: Tok, what: []const u8) bool {
         if (self.accept(k)) return true;
         const expected = if (what.len > 0) what else fmt.alloc_print(self.a, $"'{tok_text(k)}'");
-        const d = self.error_expected(expected);
         // 缺的是语句末尾的 ';'（下一个记号另起一行、是块的 '}' 或文件完了）：改法是补在上一个记号后面
-        if (d != null) {
-            if (k == .semicolon
-                    and self.pos > 0
-                    and (self.newline_before() or self.cur() == .r_brace or self.cur() == .eof)) {
-                const at = self.t[self.pos - 1].end;
+        const missing_end = k == .semicolon
+            and self.pos > 0
+            and (self.newline_before() or self.cur() == .r_brace or self.cur() == .eof);
+        const at = if (self.pos > 0) self.t[self.pos - 1].end else 0;
+        if (self.error_expected(expected)) |d| {
+            if (missing_end)
                 self.diags.list.items[d].fix = Fix{
                     .title = "add the missing ';'",
                     .begin = at,
                     .end = at,
                     .text = ";"
                 };
-            }
         }
         return false;
     }
@@ -324,8 +324,17 @@ const Parser = struct {
         return self.expect_what(k, "");
     }
 
-    fn report(self: *Parser, s: Span, msg: []u8) void {
+    // 报够了（Diags.most）就说一句、跳到文件尾：各层的循环看到 eof 自己收；之后收尾时再报的不记
+    // 给记下的那条的下标（没记是 null）
+    fn report(self: *Parser, s: Span, msg: []u8) ?usize {
+        if (self.diags.list.items.len > Diags.most) {
+            mem.free(self.diags.a, msg);
+            return null;
+        }
+        const at = self.diags.list.items.len;
         self.diags.add("P001", s.begin, s.end, msg);
+        if (self.diags.enough("P001", s.end)) self.pos = self.t.len - 1;
+        return at;
     }
 
     // 报“expected …, found …”；记下的诊断的下标（这条语句报过了是 null）
@@ -334,9 +343,8 @@ const Parser = struct {
         const da = self.diags.a;
         const msg = if (self.cur() == .eof) fmt.alloc_print(da, $"expected {what}, found end of file")
             else fmt.alloc_print(da, $"expected {what}, found '{self.cur_text()}'");
-        self.report(self.cur_span(), msg);
         self.silenced = true;
-        return self.diags.list.items.len - 1;
+        return self.report(self.cur_span(), msg);
     }
 
     // !T：错误集删了；报错以后当 !T 接着解析
@@ -349,7 +357,7 @@ const Parser = struct {
 
     fn error_at(self: *Parser, s: Span, msg: []const u8) void {
         if (self.silenced) return;
-        self.report(s, mem.dupe(self.diags.a, u8, msg));
+        _ = self.report(s, mem.dupe(self.diags.a, u8, msg));
         self.silenced = true;
     }
 
@@ -838,7 +846,7 @@ const Parser = struct {
             _ = self.expr(0);
             const end = self.cur_span();
             if (self.expect(.semicolon) and !self.silenced) {
-                self.report(
+                _ = self.report(
                     arrow, mem.dupe(self.diags.a, u8, "a named function needs a body; use '{ return value; }'")
                 );
                 if (f.ret) |ret| {
@@ -1173,7 +1181,7 @@ const Parser = struct {
         if (!self.accept(.fat_arrow) and !self.silenced) {
             // 在参数末尾补上箭头，继续分析原函数体，供编辑器和 basalt fix 批量迁移。
             const at = self.t[self.pos - 1].end;
-            self.report(self.cur_span(), mem.dupe(self.diags.a, u8, "expected '=>' after lambda parameters"));
+            _ = self.report(self.cur_span(), mem.dupe(self.diags.a, u8, "expected '=>' after lambda parameters"));
             const text = if (at == self.cur_span().begin) " => " else " =>";
             self.diags.list.items[^1].fix = Fix{
                 .title = "add '=>' after lambda parameters",
@@ -1490,7 +1498,7 @@ const Parser = struct {
         const cond = self.expr(no_init);
         if (!self.silenced) {
             const span = self.since(start);
-            self.report(span, mem.dupe(self.diags.a, u8, "enclose the condition in parentheses"));
+            _ = self.report(span, mem.dupe(self.diags.a, u8, "enclose the condition in parentheses"));
             const text = fmt.alloc_print(self.diags.a, $"({self.src[span.begin..span.end]})");
             self.diags.list.items[^1].fix = Fix{
                 .title = "add parentheses around the condition",

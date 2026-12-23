@@ -75,6 +75,17 @@ pub const Diags = struct {
     pub fn add(self: *Diags, code: []const u8, begin: u32, end: u32, message: []u8) void {
         self.list.push(self.a, .{ .code, .begin, .end, .message });
     }
+
+    /// 这个文件报得够多了（不是 basalt 源码、括号全乱了）：再读下去只是更多同样的话。词法和语法在这里各问一次、
+    /// 是就说一句、不往下读——交来一个几兆的别的文件时，诊断不能有几百万条（2026-12-23：把 .exe 给了 check，内存涨到 29 GB）
+    pub fn enough(self: *Diags, code: []const u8, at: u32) bool {
+        if (self.list.items.len < most) return false;
+        if (self.list.items.len == most)
+            self.add(code, at, at, mem.dupe(self.a, u8, "too many errors in this file; not reading the rest of it"));
+        return true;
+    }
+
+    pub const most = 100;
 };
 
 // 切 text；诊断记到 diags；记号归调用方 mem.free
@@ -256,6 +267,30 @@ pub fn keyword_kind(word: []const u8) Tok {
     return .identifier;
 }
 
+import std.core.testing;
+
+test "不是源码的文件：开头有 0 字节的只说一句、不切；报够 100 条就不往下读" {
+    const a = testing.allocator();
+    var diags = Diags{ .a };
+    defer diags.deinit();
+    const bin = [_]u8{ 'M', 'Z', 0x90, 0, 3, 0, 0, 0, 'c', 'o', 'n', 's', 't' };
+    const none = lex(a, bin[0..], &diags);
+    defer mem.free(a, none);
+    try #expect(none.len == 1 and none[0].kind == .eof and diags.list.items.len == 1);
+    try #expect(diags.list.items[0].begin == 3 and diags.list.items[0].message.contains("isn't text"));
+
+    var many = Diags{ .a };
+    defer many.deinit();
+    var text = RawList(u8){};
+    defer text.deinit(a);
+    for _ in [0..500) { text.append_slice(a, "const x = @;\n"); }
+    const toks = lex(a, text.items, &many);
+    defer mem.free(a, toks);
+    try #expect(many.list.items.len == Diags.most + 1 and toks[^1].kind == .eof);
+    try #expect(many.list.items[^1].message.contains("too many errors"));
+    try #expect(toks.len < 500 * 5 / 2); // 后面的没切
+}
+
 test "关键字表按字节排好（keyword_kind 按首字节分段找），每个都找得到" {
     for k, i in keywords, [0..) {
         if (i > 0) try #expect(mem.less(keywords[i - 1].text, k.text));
@@ -313,13 +348,28 @@ const Lexer = struct {
     fn run(self: *Lexer) void {
         self.modes.push(self.a, .{ .mode = .code });
         const len = self.s.len as u32;
+        // 开头有 0 字节的不是文字（可执行文件、图片）：只说这一句，一个记号也不切
+        for ch, i in self.s[0..#min(self.s.len, 8192)], [0..) {
+            if (ch != 0) continue;
+            self.error_text(
+                "L001", i as u32, i as u32 + 1, "this file isn't text (it has a 0 byte); basalt source is UTF-8 text"
+            );
+            self.newline_before = true;
+            self.emit(.eof, len, len);
+            return;
+        }
         // 整个文件先查一遍 UTF-8
         if (first_invalid(self.s)) |bad| {
             const i = bad as u32;
             self.error_at("L001", i, i + 1, fmt.alloc_print(self.diags.a, $"invalid UTF-8 byte 0x{self.s[i]:X}"));
         }
         if (len >= 3 and self.s[0] == 0xEF and self.s[1] == 0xBB and self.s[2] == 0xBF) self.pos = 3; // BOM
+        var gave_up = false;
         while (self.pos < len) {
+            if (self.diags.enough("L001", self.pos)) {
+                gave_up = true;
+                break;
+            }
             const before = self.pos;
             const mode = self.top().mode;
             if (mode == .istring or mode == .istring_ml) (self.istring_text(mode == .istring_ml))
@@ -329,7 +379,7 @@ const Lexer = struct {
                 self.pos += 1;
             }
         }
-        if (self.modes.items.len > 1) {
+        if (self.modes.items.len > 1 and !gave_up) {
             if (self.top().mode == .istring_ml) (self.emit(.istring_end, self.pos, self.pos))
             else self.error_text("L004", self.pos, self.pos, "unterminated interpolated string at end of file");
         }
