@@ -70,7 +70,9 @@ fn use_own_checkout(a: mem.Allocator, rest: []const []const u8) void {
 fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (argv.len < 2) return usage(argv[0]);
     const what: []const u8 = argv[1];
-    use_own_checkout(a, argv[2..]);
+    // 常驻的服务（语言服务、MCP、调试适配器）不按起它的目录定：它们查的文件可以在别的检出里，各按文件自己往上找（std_dir_for）。
+    // 在主目录起的 MCP 查工作树里的文件时，这里要是把 BASALT_HOME 定成主目录，两份 std 就混在一起报 B004 / B005
+    if (what != "lsp" and what != "mcp" and what != "dap" and what != "daemon") use_own_checkout(a, argv[2..]);
     // 转储：记号、语法树、诊断、C 头文件翻成的源码、LSP 的索引、LLVM IR
     if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release")
         return dump_llvm(a, argv[3], true);

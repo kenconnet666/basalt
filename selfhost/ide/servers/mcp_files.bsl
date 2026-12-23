@@ -252,14 +252,17 @@ pub fn read_tool(t: *Tools, a: mem.Allocator, args: ReadArgs, out: *Lines) void 
     }
     if (args.items) |xs| items.append_slice(xs);
     if (items.items.len == 0) out.fail($"error: give 'file' (with 'symbol', 'symbols' or 'line'), or 'items'");
-    for it in items.items { read_one(t, a, it, out); }
+    var given = false;
+    for it in items.items { given = read_one(t, a, it, out) or given; }
+    if (given) out.failed = false; // 有的没找到（那一行留着）、别的读到了：不算整个出错，免得拿到的人全部重来
 }
 
-fn read_one(t: *Tools, a: mem.Allocator, it: ReadItem, out: *Lines) void {
+// 给出了内容是 true（一个也没读到是 false）
+fn read_one(t: *Tools, a: mem.Allocator, it: ReadItem, out: *Lines) bool {
     const path = t.absolute(a, it.file);
     const text = io.read_file(t.fs, a, path) catch {
         out.fail($"error: can't read {t.shown(a, path)}");
-        return;
+        return false;
     };
     const ix = LineIndex.init(a, text);
     const total = line_total(&ix);
@@ -270,10 +273,12 @@ fn read_one(t: *Tools, a: mem.Allocator, it: ReadItem, out: *Lines) void {
     if (it.symbols) |xs| names.append_slice(xs);
     if (names.items.len != 0) {
         const entries = file_outline(a, text);
+        var any = false;
         for name in names.items {
             const found = find_declared(a, entries, name);
             if (found.len == 0) out.fail($"error: no declaration named '{name}' in {shown}{alike(a, entries, name)}");
             for e in found {
+                any = true;
                 const r = block(&ix, e);
                 const from = ix.line_of(r.begin);
                 const to = ix.line_of(r.end -| 1);
@@ -281,19 +286,19 @@ fn read_one(t: *Tools, a: mem.Allocator, it: ReadItem, out: *Lines) void {
                 show_lines(out, &ix, from, to);
             }
         }
-        return;
+        return any;
     }
     if (it.line) |l| {
         const from = #max(1, #min(l, total as i64)) as u32;
         const to = #max(from as i64, #min(it.end_line ?? (l + default_span - 1), total as i64)) as u32;
         out.add($"== {shown}  (lines {from}-{to} of {total})");
         show_lines(out, &ix, from, to);
-        return;
+        return true;
     }
     if (total <= whole_file_lines) {
         out.add($"== {shown}  ({total} lines)");
         show_lines(out, &ix, 1, total);
-        return;
+        return true;
     }
     // 长文件：只给大纲（字段、枚举成员不列：它们在类型的那几行里；要全的用 symbols）
     out.add($"== {shown}  ({total} lines: its declarations with their lines; read them by 'symbol' or a 'line' range)");
@@ -307,6 +312,7 @@ fn read_one(t: *Tools, a: mem.Allocator, it: ReadItem, out: *Lines) void {
             out.add($"{indent(e.depth)}{from}-{to}: {shown_kind(e.kind)} {shown_name(a, e)}");
         }
     }
+    return true;
 }
 
 // 第 from～to 行，每行前面是行号
@@ -782,7 +788,7 @@ fn grep_file(
     var within: []const u8 = ""; // 上一处在哪个声明里：换了才写一行
     for spot, i in lines.items, [0..) {
         const l = spot.line;
-        const now = inside(a, entries, spot.at);
+        const now = inside(a, &ix, entries, spot.at);
         if (now != within) {
             out.add($"  in {if (now.len != 0) now else "(no declaration)"}");
             within = now;
@@ -816,12 +822,12 @@ fn clipped(line: []const u8) []const u8 {
     return s[0..n];
 }
 
-// off 在哪个声明里（最里面的那个函数、类型、常量；字段、枚举成员算在它的类型上）；不在哪个里面是 ""
-fn inside(a: mem.Allocator, entries: []const Outlined, off: u32) []const u8 {
+// off 在哪个声明里（最里面的那个函数、类型、常量；字段、枚举成员算在它的类型上；声明上面紧挨着的注释算它的）；不在哪个里面是 ""
+fn inside(a: mem.Allocator, ix: *const LineIndex, entries: []const Outlined, off: u32) []const u8 {
     var best: ?Outlined = null;
     for e in entries {
         if (e.kind == "field" or e.kind == "member") continue;
-        if (e.begin <= off and off < e.end) best = e;
+        if (off < e.end and (e.begin <= off or block(ix, e).begin <= off)) best = e;
     }
     const e = best ?? return "";
     return if (e.kind == "test" or e.kind == "bench" or e.kind == "fuzz") shown_name(a, e) else e.name;
@@ -1109,6 +1115,11 @@ test "read 按声明、按行读；edit 在声明里换、整个换、插在后�
     out = Lines{ .a };
     read_tool(&tools, a, .{ .file = path, .symbol = "Clear" }, &out);
     try #expect(out.failed and out.text().contains("close names: State.clear"));
+    // 有一个没找到、别的读到了：那一行留着，结果不算出错
+    out = Lines{ .a };
+    read_tool(&tools, a, .{ .file = path, .symbols = &.{ "Clear", "render" } }, &out);
+    try #expect(!out.failed and out.text().contains("no declaration named 'Clear'")
+        and out.text().contains("fn Form.render"));
 
     // "clear" 在文件里有好几处：收到一个声明里就只有一处
     out = Lines{ .a };
@@ -1148,6 +1159,9 @@ test "read 按声明、按行读；edit 在声明里换、整个换、插在后�
     out = Lines{ .a };
     grep_tool(&tools, a, .{ .pattern = "clear", .path = path, .only = "comments" }, &out);
     try #expect(out.text().contains("1 matching line(s)") and out.text().contains("// clear it"));
+    out = Lines{ .a }; // 声明上面的注释算它的
+    grep_tool(&tools, a, .{ .pattern = "收起来", .path = path }, &out);
+    try #expect(out.text().contains("  in State.clear\n    10:  /// 收起来"));
     out = Lines{ .a };
     grep_tool(
         &tools,

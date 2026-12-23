@@ -72,11 +72,13 @@ fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
         or what == "symbols"
         or what == "rename"
         or what == "actions"
-        or what == "complete";
+        or what == "complete"
+        or what == "search" or what == "context" or what == "api" or what == "read" or what == "grep" or what == "edit";
     if (!mine) return false;
     for x in argv[2..] {
         if (x == "--") break;
         if (x == "--hot") return false; // 按函数打补丁的会话：看着文件、一直跑
+        if (x == "--json=-") return false; // edit 从标准输入读改动：常驻进程读不到这边的输入
     }
     if (process.env_var(a, "BASALT_DAEMON") catch null) |v| {
         defer mem.free(a, v);
