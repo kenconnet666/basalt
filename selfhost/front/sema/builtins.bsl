@@ -574,9 +574,13 @@ fn on_black_box(site: *const Site) *hir.Expr {
     const args = site.args;
     const expected = site.expected;
     const s = site.n.span;
-    // 要的类型知道时字面量按它定（const n: u32 = #black_box(97)）；不知道时要自己有类型
-    const a = if (expected != null) (if (expected.is_untyped()) check(b, args[0], null) else expr(b, args[0], expected))
-        else check(b, args[0], null);
+    // 要的类型只用来定字面量（const n: u32 = #black_box(97)）；自己有类型的值不照它转：`#black_box(e) as i32` 里 i32 是
+    // 转换的目标、不是对 e 的要求（原来在这里就报 expected i32, found E），要不要转、能不能转由外面那一层管
+    var want: ?*Type = null;
+    if (expected) |t| { if (!t.is_untyped()) want = t; }
+    var a = check(b, args[0], want);
+    if (is_err(a.ty)) return error_expr(b, s);
+    if (a.ty.is_untyped() and want != null) a = coerce(b, a, want);
     if (is_err(a.ty)) return error_expr(b, s);
     if (a.ty.is_untyped()) {
         rep(
