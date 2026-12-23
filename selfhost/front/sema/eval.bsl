@@ -57,7 +57,8 @@ pub const Hooks = struct {
 // 算 e 的值（要的前置语句已经在 e 里：stmt_expr）。成功给常量的 HIR（int、struct_init、str……），失败报 S028（报在 at）给 null；
 // quiet 时不报（不写 comptime 也在编译期算的：全局常量的初值、数组的长度）
 pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
-    var arena = mem.Arena.init(w.a);
+    // 算的时候的草稿从堆里要、算完就还：w.a 活到整份分析结束，从它那里要的还不回去（以前是，占了一半多的内存）。留下来的都拷进 w.a
+    var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
     ip.frames.push(ip.a, .{}); // 最外面：comptime 表达式自己的隐藏变量放这里

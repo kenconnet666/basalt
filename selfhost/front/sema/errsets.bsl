@@ -20,19 +20,18 @@ const Walk = struct {
     a: mem.Allocator,
     inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 不可变局部变量的初值
     names: RawList([]const u8) = .{},
-    seen: RawList(*hir.Function) = .{},
+    calls: RawList(*hir.Function) = .{}, // 错误会传出来的调用（return / try 到的）：它们的错误也是这里的，沿着调用收在 Kinds 里
     // 有认不出的来源
     any: bool = false,
     // 正在扫的函数的返回值；函数里有认不出的出错出口时 hidden_exit
     returned: RawList(*hir.Expr) = .{},
     hidden_exit: bool = false,
     refs: ?*Set(*hir.Function) = null, // 不为空时顺手记下当值用到的函数（check_infallible）
-    calls: ?*RawList(*hir.Function) = null, // 不为空时顺手记下错误会传出来的调用（return / try 到的）
 
     fn deinit(self: *Walk) void {
         self.inits.deinit(self.a);
         self.names.deinit(self.a);
-        self.seen.deinit(self.a);
+        self.calls.deinit(self.a);
         self.returned.deinit(self.a);
     }
 
@@ -73,26 +72,12 @@ const Walk = struct {
         hir.each_child(e, |c| => self.expr(c));
     }
 
-    // f 能返回哪些错误，并进 names
+    // f 自己的体里有哪些来源；调到的函数记在 calls 里，不进去
     fn function(self: *Walk, f: *hir.Function) void {
-        if (self.any) return;
-        for g in self.seen.items {
-            if (g == f) return; // 递归：它的来源已经在算了
-        }
-        self.seen.push(self.a, f);
-        if (f.is_extern or f.body == null) {
-            self.any = true;
-            return;
-        }
-        const mark = self.returned.items.len;
-        const outer = self.hidden_exit;
-        self.hidden_exit = false;
-        self.block(f.body.!);
+        const body = if (f.is_extern) null else f.body;
+        if (body) |b| self.block(b) else self.any = true;
         if (self.hidden_exit) self.any = true;
-        self.hidden_exit = outer;
-        var i = mark;
-        while (i < self.returned.items.len) : (i += 1) { self.result(self.returned.items[i]); }
-        self.returned.items = self.returned.items[0..mark];
+        for e in self.returned.items { self.result(e); }
     }
 
     // 一个“值或错误”可能带着哪些错误
@@ -101,10 +86,7 @@ const Walk = struct {
         switch (e.data) {
             .err_wrap_ok, .undef => {},
             .err_wrap_err => |c| self.code(c),
-            .call => |c| {
-                if (self.calls) |cs| cs.push(self.a, c.callee); // 错误会传出来的调用（check_infallible 的不动点）
-                self.function(c.callee);
-            },
+            .call => |c| self.calls.push(self.a, c.callee),
             .stmt_expr => |s| {
                 if (s.value) |v| self.result(v) else self.any = true;
             },
@@ -146,13 +128,64 @@ const Walk = struct {
     }
 };
 
+// 一个函数自己的来源（不含调到的函数里的）
+const Own = struct { names: []const []const u8, calls: []const *hir.Function, any: bool };
+
+// 每个函数体只走一遍，结果记着；调到的函数沿着调用找。全程序查一遍（check_infallible）时共用一份：
+// 以前每问一个函数都把它调得到的函数体从头走一遍，调用套得深的程序（basalt-query 的测试）查这一条提醒占了整次检查的八分之一
+const Kinds = struct {
+    a: mem.Allocator,
+    own: HashMap(*hir.Function, Own) = .{},
+    refs: ?*Set(*hir.Function) = null, // 不为空时走函数体顺手记下当值用到的函数
+
+    fn deinit(self: *Kinds) void {
+        var it = self.own.iter();
+        while (it.next()) |e| {
+            mem.free(self.a, e.value.names);
+            mem.free(self.a, e.value.calls);
+        }
+        self.own.deinit(self.a);
+    }
+
+    fn of(self: *Kinds, f: *hir.Function) Own {
+        if (self.own.get(f)) |x| return x;
+        var walk = Walk{ .a = self.a, .refs = self.refs };
+        defer walk.deinit();
+        walk.function(f);
+        const x = Own{
+            .names = mem.dupe(self.a, []const u8, walk.names.items),
+            .calls = mem.dupe(self.a, *hir.Function, walk.calls.items),
+            .any = walk.any
+        };
+        self.own.put(self.a, f, x);
+        return x;
+    }
+
+    // 从 calls 起一路调下去的函数里的错误并进 names；有认不出的来源给 false
+    fn follow(self: *Kinds, calls: []const *hir.Function, names: *RawList([]const u8)) bool {
+        var seen: Set(*hir.Function) = .{};
+        defer seen.deinit(self.a);
+        var todo: RawList(*hir.Function) = .{};
+        defer todo.deinit(self.a);
+        todo.append_slice(self.a, calls);
+        while (todo.pop()) |f| {
+            if (seen.put(self.a, f)) continue;
+            const x = self.of(f);
+            if (x.any) return false;
+            for n in x.names { if (!names.items.contains(n)) names.push(self.a, n); }
+            todo.append_slice(self.a, x.calls);
+        }
+        return true;
+    }
+};
+
 // f 推得出的错误种类；推不出（有“任意”的来源）是 null
 pub fn kinds_of(w: *World, f: *hir.Function) ?[]const []const u8 {
-    var walk = Walk{ .a = w.a };
-    defer walk.deinit();
-    walk.function(f);
-    if (walk.any) return null;
-    return mem.dupe(w.a, []const u8, walk.names.items);
+    var kinds = Kinds{ .a = w.a };
+    defer kinds.deinit();
+    var names: RawList([]const u8) = .{};
+    defer names.deinit(w.a);
+    return if (kinds.follow(&.{f}, &names)) mem.dupe(w.a, []const u8, names.items) else null;
 }
 
 pub fn check_error_switches(w: *World) void {
@@ -170,6 +203,9 @@ pub fn check_error_switches_from(w: *World, from: usize) void {
         walk.returned.clear();
         walk.hidden_exit = false;
         walk.code(p.subject);
+        var kinds = Kinds{ .a = w.a };
+        defer kinds.deinit();
+        if (!walk.any and !kinds.follow(walk.calls.items, &walk.names)) walk.any = true;
         var message: []const u8 = "";
         if (walk.any) {
             if (!p.has_else) message = "switch on any error needs an 'else' prong";
@@ -207,11 +243,11 @@ fn mismatch(w: *World, p: PendingSwitch, possible: []const []const u8) []const u
 pub fn check_infallible(w: *World) void {
     var refs: Set(*hir.Function) = .{};
     defer refs.deinit(w.a);
+    var kinds = Kinds{ .a = w.a, .refs = &refs };
+    defer kinds.deinit();
+    for f in w.functions.items { _ = kinds.of(f); }
     var walk = Walk{ .a = w.a, .refs = &refs };
     defer walk.deinit();
-    for f in w.functions.items {
-        if (f.body) |b| walk.block(b);
-    }
     for g in w.globals.items {
         if (g.init) |e| walk.expr(e);
     }
@@ -220,44 +256,29 @@ pub fn check_infallible(w: *World) void {
     for *m in w.mods {
         for d in m.src().module.decls { interface_methods(w, d, &iface_methods); }
     }
-    var verdict: HashMap(*ast.FnDecl, bool) = .{}; // 声明 → 能报（所有实例都推不出错误）
+    var verdict: HashMap(*ast.FnDecl, bool) = .{}; // 声明 → 能报（所有实例自己都没有错误来源）
     defer verdict.deinit(w.a);
     for f in w.functions.items {
-        const ok = may_drop_bang(w, f, &refs, &iface_methods);
+        const x = kinds.of(f);
+        const ok = !x.any and x.names.len == 0 and may_drop_bang(w, f, &refs, &iface_methods);
         if (verdict.get_ptr(f.decl)) |v| {
             v.* = v.* and ok;
         } else {
             verdict.put(w.a, f.decl, ok);
         }
     }
-    // 错误会传出来的调用（return / try 到的）里有去不掉 ! 的，自己也去不掉：传到不再变
-    var callees: HashMap(*hir.Function, RawList(*hir.Function)) = .{};
-    defer {
-        var it = callees.iter();
-        while (it.next()) |e| e.value.deinit(w.a);
-        callees.deinit(w.a);
-    }
-    for f in w.functions.items {
-        if (!(verdict.get(f.decl) ?? false)) continue;
-        var cs: RawList(*hir.Function) = .{};
-        var cw = Walk{ .a = w.a, .calls = &cs };
-        cw.function(f);
-        cw.deinit();
-        callees.put(w.a, f, cs);
-    }
+    // 错误会传出来的调用里有去不掉 ! 的，自己也去不掉：传到不再变
     var changed = true;
     while (changed) {
         changed = false;
-        var it = callees.iter();
-        while (it.next()) |e| {
-            const v = verdict.get_ptr(e.key.decl).!;
+        for f in w.functions.items {
+            const v = verdict.get_ptr(f.decl).!;
             if (!v.*) continue;
-            for g in e.value.items {
-                if (!(verdict.get(g.decl) ?? false)) {
-                    v.* = false;
-                    changed = true;
-                    break;
-                }
+            for g in kinds.of(f).calls {
+                if (verdict.get(g.decl) ?? false) continue;
+                v.* = false;
+                changed = true;
+                break;
             }
         }
     }
@@ -292,10 +313,7 @@ fn may_drop_bang(w: *World, f: *hir.Function, refs: *Set(*hir.Function), iface_m
     if (f.pruned) return false; // if (builtin.os == …) 的另一支没查：别的目标上可能会出错
     if (refs.contains(f)) return false;
     if (f.owner != null and iface_methods.contains(f.decl.name)) return false;
-    const body = f.decl.body ?? return false;
-    if (has_errdefer(w, body)) return false;
-    const kinds = kinds_of(w, f) ?? return false;
-    return kinds.len == 0;
+    return !has_errdefer(w, f.decl.body ?? return false);
 }
 
 fn has_errdefer(w: *World, body: *ast.Node) bool {

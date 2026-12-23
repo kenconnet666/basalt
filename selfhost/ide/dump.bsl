@@ -171,6 +171,13 @@ pub fn check_edits(a: mem.Allocator, path: []const u8, limit: usize) u8 {
             .end = open,
             .with = " const added_by_edit = 1; "
         });
+        edits.push(.{ // 体外只多了空白和注释
+            .what = "add a comment before the body",
+            .begin = b.begin as usize,
+            .end = b.begin as usize,
+            .with = "// why\n"
+        });
+        edits.push(.{ .what = "add lines at the top", .begin = 0, .end = 0, .with = "// top\n\n" });
         edits.push(.{ .what = "add an unknown name", .begin = open, .end = open, .with = " no_such_name(); " });
         if (text.index_of("\n")) |first| { // 去掉中间的一行
             const rest = text[first + 1 ..];

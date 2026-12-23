@@ -79,6 +79,13 @@ fn pos_key(s: Span) u64 {
     return (s.unit as u64) << 32 | s.begin as u64;
 }
 
+// 一段源码的键：模块 16 位、开头 28 位、长度 20 位；放不下的（几百 MB 的文件、一百万字节的表达式）是 null，那样的不去重
+fn span_key(s: Span) ?u64 {
+    const len = s.end - s.begin;
+    if (s.unit >= 1 << 16 or s.begin >= 1 << 28 or len >= 1 << 20) return null;
+    return (s.unit as u64) << 48 | (s.begin as u64) << 20 | len as u64;
+}
+
 // 一个名字的写法（字母、数字、_、非 ASCII）
 fn is_name_text(t: []const u8) bool {
     if (t.len == 0) return false;
@@ -135,7 +142,13 @@ pub const CodeIndex = struct {
     refs: RawList(Ref) = .{},
     decls: RawList(Decl) = .{},
     hints: RawList(Hint) = .{},
-    dropped: bool = false, // 刚才那条 ref 被丢掉了（typed 不要把类型挂到上一条无关的引用上）
+    // 已经记过的位置：泛型的每个实例都查一遍体，同一处会来登记很多次（ORM 的一个测试文件 221 万条里只有十几万处不同的），只留第一次的。
+    // 查完就放掉；文件改过以后按新的位置重建引用的那份（edited）
+    known_refs: HashMap(u64, u32) = .{}, // → refs 的下标
+    known_types: Set(u64) = .{},
+    known_decls: Set(u64) = .{},
+    known_hints: Set(u64) = .{},
+    dropped: bool = false, // 刚才那条 ref 没记（不登记的地方、已经记过）（typed 不要把类型挂到上一条无关的引用上）
     // 暂定的登记（占位实例里推不出类型的局部 hir.Local.guessed）：全部查完后位置上还没有别的登记才补上（settle_tentative）。
     // 另一份占位实例推得出类型时用那份的（种类、悬停才对），两份都推不出（鸭子类型）时用这里的
     tentative: bool = false,
@@ -151,6 +164,31 @@ pub const CodeIndex = struct {
         self.refs.deinit(self.heap);
         self.decls.deinit(self.heap);
         self.hints.deinit(self.heap);
+        self.forget_known();
+    }
+
+    fn forget_known(self: *CodeIndex) void {
+        self.known_refs.deinit(self.heap);
+        self.known_types.deinit(self.heap);
+        self.known_decls.deinit(self.heap);
+        self.known_hints.deinit(self.heap);
+        self.known_refs = .{};
+        self.known_types = .{};
+        self.known_decls = .{};
+        self.known_hints = .{};
+    }
+
+    // 这个位置记过没有；没有的记上
+    fn seen(self: *CodeIndex, set: *Set(u64), s: Span) bool {
+        return set.put(self.heap, span_key(s) ?? return false);
+    }
+
+    fn expr_type(self: *CodeIndex, t: ExprType) void {
+        if (!self.seen(&self.known_types, t.span)) self.types.push(self.heap, t);
+    }
+
+    fn hint(self: *CodeIndex, h: Hint) void {
+        if (!self.seen(&self.known_hints, h.at)) self.hints.push(self.heap, h);
     }
 
     fn skips(self: *const CodeIndex, unit: u32) bool {
@@ -159,7 +197,8 @@ pub const CodeIndex = struct {
 
     fn declare(self: *CodeIndex, d: Decl) void {
         if (self.skips(d.name.unit)) return;
-        if (self.tentative) self.tentative_decls.push(self.heap, d) else self.decls.push(self.heap, d);
+        if (self.tentative) return self.tentative_decls.push(self.heap, d);
+        if (!self.seen(&self.known_decls, d.name)) self.decls.push(self.heap, d);
     }
 
     fn ref(
@@ -170,11 +209,20 @@ pub const CodeIndex = struct {
         self.dropped = use.end <= use.begin or self.skips(use.unit);
         if (self.dropped) return;
         const r = Ref{ .use, .decl = at, .detail, .kind, .is_mut, .shorthand };
-        if (self.tentative) self.tentative_refs.push(self.heap, r) else self.refs.push(self.heap, r);
+        if (self.tentative) return self.tentative_refs.push(self.heap, r);
+        if (span_key(use)) |k| {
+            if (self.known_refs.get(k)) |i| {
+                const was = &self.refs.items[i as usize];
+                self.dropped = was.decl.unit == at.unit and was.decl.begin == at.begin and was.shorthand == shorthand;
+                if (self.dropped) return;
+            } else self.known_refs.put(self.heap, k, self.refs.items.len as u32);
+        }
+        self.refs.push(self.heap, r);
     }
 
     // 模块 unit 改过（update.bsl）：moved 给原来的位置现在在哪，在变了的函数体里的给 null——那里登记的去掉，别的平移
     pub fn edited(self: *CodeIndex, unit: u32, moved: Fn(Span) ?Span) void {
+        self.forget_known();
         var n: usize = 0;
         for r in self.refs.items {
             var x = r;
@@ -182,6 +230,8 @@ pub const CodeIndex = struct {
             if (r.decl.unit == unit) x.decl = moved(r.decl) ?? continue; // 指着变了的体里的：用处也在里面（局部变量），或者那个声明没了
             if (r.of_type.unit == unit) x.of_type = moved(r.of_type) ?? .{};
             self.refs.items[n] = x;
+            // 重查的函数会把别处的体再登记一遍（贴进来的函数）：留着的照样算记过的
+            if (span_key(x.use)) |k| { if (!self.known_refs.contains(k)) self.known_refs.put(self.heap, k, n as u32); }
             n += 1;
         }
         self.refs.items = self.refs.items[0..n];
@@ -213,6 +263,7 @@ pub const CodeIndex = struct {
 
     // 暂定的登记里位置上还没有别的登记的补进正式的（检查完、占位实例都查过以后）
     pub fn settle_tentative(self: *CodeIndex) void {
+        defer self.forget_known(); // 登记完了，去重用的表不留着
         defer self.via_alias.clear(); // 记到引用上了；增量检查以后位置会变，留着的键对不上
         if (self.tentative_refs.items.len != 0 or self.tentative_decls.items.len != 0) {
             var open: HashMap(u64, bool) = .{}; // 暂定的位置 → 那里有没有别的登记
@@ -316,7 +367,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     const ix = c.w.opts.index ?? return;
     if (n.span.end <= n.span.begin) return; // 合成出来的节点（零长度）：不登记（悬停、跳转按光标位置查会命中它）
     if (e.ty.data != .error_ and !ix.skips(b.at(n.span).unit))
-        ix.types.push(ix.heap, .{ .span = b.at(n.span), .ty = e.ty });
+        ix.expr_type(.{ .span = b.at(n.span), .ty = e.ty });
     if (n.data == .binary and e.data == .call) { // 重载的运算符、符号运算符：运算符本身指到它调的 operator 函数（悬停、跳到定义、着色）
         const f = e.data.call.callee;
         ix.ref(
@@ -384,6 +435,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
         },
         .call => |cl| if (n.data == .call) fn_ref(c, ix, at, cl.callee),
         .fn_ref => |f| fn_ref(c, ix, at, f),
+        .make_closure => |mc| if (mc.func.thunk_of) |f| fn_ref(c, ix, at, f), // 具名函数当值交给 Fn（ask(Box.twice, b)）
         .type_value => |t| {
             const nt = t.named() ?? return;
             ix.ref(
@@ -569,7 +621,7 @@ pub fn index_hint(c: *Checker, name: Span, t: *Type) void {
     const ix = c.w.opts.index ?? return;
     if (t.data == .error_) return;
     if (!ix.skips(name.unit))
-        ix.hints.push(ix.heap, .{ .at = .{ .unit = name.unit, .begin = name.end, .end = name.end }, .ty = t });
+        ix.hint(.{ .at = .{ .unit = name.unit, .begin = name.end, .end = name.end }, .ty = t });
 }
 
 // 类型是在哪个模块里声明的（字段、成员的位置在它的模块里）
@@ -1045,6 +1097,7 @@ pub const Probe = struct {
     a: mem.Allocator, // 名字、说明从它分配（比分析活得长）
     name: []const u8,
     hit: bool = false,
+    stop_at_hit: bool = false, // 碰到了后面就不用查了（整个程序为它查的；在现成的分析上探时要查完，那份还要用）
     member: bool = false, // 在 . 后面：只给成员
     types_only: bool = false, // 类型的位置（x: 探针）
     items: RawList(ProbeItem) = .{}, // 里层的先；同名的只留第一个

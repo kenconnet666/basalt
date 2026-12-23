@@ -765,7 +765,7 @@ fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
             if (!is_constant(k)) {
                 if (ct_eval(b, e, b.at(at), true)) |v| k = v;
             }
-            if (!(is_constant(k) and const_key(b.al(), k) != null)) {
+            if (!(is_constant(k) and has_key(k))) {
                 rep(
                     b, "S019", at,
                     $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them"
@@ -1118,16 +1118,20 @@ pub fn fn_instance(
     for k in key_args.items {
         if (k == .ty and types.has_error(k.ty)) return null; // 实参里带着报过错的类型：不造实例（错报过了）
     }
-    const shown = args_text(a, key_args.items, false);
-    const key_text = types.bounded(a, args_text(a, key_args.items, true));
+    // 键在临时的地方拼：多半查得到，查到就不要了（实参里有查询的整棵树时一个键几十 KB；a 活到整份分析结束）
+    var tmp = mem.Arena.init(mem.c_allocator());
+    defer tmp.deinit();
+    const ta = tmp.allocator();
+    const key_text = types.bounded(ta, args_text(ta, key_args.items, true));
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
-    const key = fmt.alloc_print(a, $"{fp}/{op}{key_text}");
-    if (m.fn_instances.get(key)) |fn_| return fn_;
+    const looked = fmt.alloc_print(ta, $"{fp}/{op}{key_text}");
+    if (m.fn_instances.get(looked)) |fn_| return fn_;
+    const key = mem.dupe(a, u8, looked);
     const func = new_function(Ctx{ .c = m, .owner, .env }, f, owner, true);
     if (key_args.items.len != 0) {
         func.symbol = fmt.alloc_print(a, $"{func.symbol}{key_text}");
-        func.display = fmt.alloc_print(a, $"{func.display}{shown}");
+        func.display = fmt.alloc_print(a, $"{func.display}{args_text(ta, key_args.items, false)}");
     }
     func.site = b.at(at);
     func.made_in = b.func;

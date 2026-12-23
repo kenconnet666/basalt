@@ -1,8 +1,8 @@
 //*
 LSP 的补全：按光标前的字符分位置——字符串、注释里、正在起名字时不补，
 @ 后面是属性，@allow(.…) 里是警告的种类，# 后面是内建，. 后面是成员，别处是名字。名字和成员把打了一半的名字换成探针
-（sema/code_index.bsl 的 Probe）再查一遍，拿那里能写的名字；语句还没写完时补一个 ; 再试；探针没碰到（有语法错、在没查的代码里）
-时按语法树给光标所在函数的参数和局部、文件顶层的声明。名字的位置再加上关键字、基本类型。
+（sema/code_index.bsl 的 Probe）再查一遍，拿那里能写的名字；语句还没写完、补一个 ; 语法错更少时补上再查；探针没碰到（有语法错、在没查的代码里）
+时按语法树给光标所在函数的参数和局部、文件顶层的声明。名字的位置再加上关键字、基本类型。import 的路径只列目录、看语法树（import_paths.bsl）。
 *//
 
 import std.core.mem;
@@ -20,9 +20,10 @@ import basalt.front.builtins.{builtins};
 import basalt.front.code_index.{SymbolKind, Probe};
 import .analysis.{Session, Analysis};
 import .queries.{doc_of};
+import .import_paths;
 import .lang_docs;
 
-const Place = enum { none, attr, allow_kind, builtin, member, names };
+const Place = union(enum) { none, attr, allow_kind, builtin, member, names, import_path: import_paths.ImportAt };
 
 // 写在合适位置的上下文关键字、基本类型、类型的位置上的关键字
 const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias", "auto", "is", "in", "not" };
@@ -83,9 +84,9 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
                 and (ascii.is_ident(text[j - 1]) or text[j - 1] == ' ' or text[j - 1] == ',' or text[j - 1] == '.'))
             j -= 1;
         if (j > 0 and text[j - 1] == '(' and text[0 .. j - 1].trim_end().ends_with("@allow")) return .allow_kind;
-        return .member;
+        return if (import_paths.import_at(a, text, toks, start)) |at| .{ .import_path = at } else .member;
     }
-    return .names;
+    return if (import_paths.import_at(a, text, toks, start)) |at| .{ .import_path = at } else .names;
 }
 
 // 探针没碰到时按语法树给：光标所在函数的参数、光标前声明的局部（解析器出错恢复以后还在的），文件顶层的声明和 import 绑的名字
@@ -120,16 +121,7 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
                 }
             },
             .var_decl => |v| {
-                const val: ?*ast.Node = v.value;
-                const k: SymbolKind = if (val != null
-                    and val.data == .container_type) switch (val.data.container_type.kind) {
-                    .enum_ => .enum_,
-                    .union_ => .union_,
-                    .struct_ => .struct_,
-                } else if (val != null and val.data == .interface_type) .interface_
-                    else if (v.is_const) .constant
-                    else .variable;
-                add(out, v.name, k);
+                add(out, v.name, import_paths.kind_of(v));
             },
             else => {},
         }
@@ -229,6 +221,15 @@ const Items = struct {
     }
 };
 
+fn syntax_errors(a: mem.Allocator, text: []const u8) usize {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var diags = Diags{ .a = arena.allocator() };
+    defer diags.deinit();
+    _ = parser.parse(arena.allocator(), text, &diags);
+    return diags.list.items.len;
+}
+
 // 属性、内建在 docs/syntax.md 里的那一行（同悬停的）
 fn written(list: []const lang_docs.Doc, name: []const u8) []const u8 {
     const d = lang_docs.find(list, name) ?? return "";
@@ -260,6 +261,16 @@ pub fn completion(
                 x.name, .function, "builtin", fmt.alloc_print(a, $"1{x.name}"), written(lang_docs.builtins[0..], x.name)
             );
         },
+        .import_path => |at| {
+            var idle = Probe{ .a, .name = "", .hit = true }; // 只要装好的包，不用查
+            defer idle.deinit();
+            const an = live ?? s.probe(path, text, &idle);
+            defer if (live == null) an.destroy();
+            const unit = an.unit_of(a, path) ?? return .{ .is_incomplete = false, .items = &.{} };
+            for c in import_paths.choices(a, &an.prog, unit, at) {
+                out.add(c.name, item_kind(c.kind), c.detail, fmt.alloc_print(a, $"0{c.name}"), "");
+            }
+        },
         .member, .names => {
             // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };
@@ -271,12 +282,19 @@ pub fn completion(
                     if (!live.!.edit_raw(path, text, null)) live.!.cancelled = true;
                 } else if (an) |x| x.destroy();
             }
-            for suffix in ([_][]const u8{ "", ";" }) {
+            const written_as = [_][]const u8{
+                fmt.alloc_print(a, $"{text[0..start]}{probe.name}{text[end..]}"),
+                fmt.alloc_print(a, $"{text[0..start]}{probe.name};{text[end..]}")
+            };
+            const broken = [_]usize{ syntax_errors(a, written_as[0]), syntax_errors(a, written_as[1]) };
+            const first: usize = if (broken[1] < broken[0]) 1 else 0;
+            for k in [0..2) {
+                if (k == 1 and broken[0] == 0) break; // 语法本来就好好的：那里没有能补的（字段名、起名字的地方）
+                const probed = written_as[if (k == 0) first else 1 - first];
                 probe.items.clear();
                 probe.hit = false;
                 probe.member = false;
                 probe.types_only = false;
-                const probed = fmt.alloc_print(a, $"{text[0..start]}{probe.name}{suffix}{text[end..]}");
                 if (live) |x| {
                     if (x.probe_raw(path, probed, &probe)) {
                         on_live = true;
@@ -333,7 +351,8 @@ fn complete(s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, o
     const an = s.analyze(path);
     defer an.release();
     const quick = completion(s, a, path, text, offset, an);
-    if (labels(a, quick) != labels(a, whole) or an.cancelled) #panic("completion on the live analysis differs");
+    if (labels(a, quick) != labels(a, whole) or an.cancelled)
+        #panic(fmt.alloc_print(a, $"completion on the live analysis differs: {labels(a, quick)} | {labels(a, whole)}"));
     return quick;
 }
 
@@ -395,6 +414,40 @@ test "LSP 的补全：方法按第一个参数的类型认（不一定叫 self�
     try #expect(list.contains("push ") and list.contains("items ") and !list.contains(" init "));
     const num = labels(a, complete(&s, a, path, text, at(".ee")));
     try #expect(num.contains("clamp ") and !num.contains("len "));
+}
+
+test "LSP 的补全：import 的路径——包、文件夹里的模块、挑名字；自己不列" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-import");
+    defer tmp.deinit();
+    try io.blocking().make_dir(tmp.file(a, "parts"));
+    try io.write_file(
+        io.blocking(), tmp.file(a, "parts/wheel.bsl"),
+        "pub fn spin() void {}\npub const Rim = struct { r: f32 };\nfn hidden() void {}\n"
+    );
+    try io.write_file(io.blocking(), tmp.file(a, "helper.bsl"), "pub fn help() void {}\n");
+    const path = tmp.file(a, "app.bsl");
+    const text = "import std.core.;\nimport .;\nimport .parts.;\nimport .parts.wheel.{sp};\nimport st;\nimport std.;\nfn use() void {}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8) []const u8 = |needle| => {
+        const l = complete(&s, a, path, text, (text.index_of(needle).! + needle.len) as u32);
+        return fmt.alloc_print(a, $" {labels(a, l)}");
+    };
+    const core = at("import std.core.");
+    try #expect(core.contains(" mem ") and core.contains(" collections ") and core.contains(" time "));
+    const here = at("import .");
+    try #expect(here.contains(" helper ") and here.contains(" parts ") and !here.contains(" app "));
+    try #expect(at("import .parts.") == " wheel ");
+    try #expect(at("wheel.{") == " spin Rim ");
+    try #expect(at("wheel.{sp") == " spin ");
+    try #expect(at("import st") == " std ");
+    const pkgs = at("import std.core.;\nimport .;\nimport .parts.;\nimport .parts.wheel.{sp};\nimport st;\nimport std.");
+    try #expect(pkgs.contains(" core ") and pkgs.contains(" io ") and pkgs.contains(" thread "));
 }
 
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {

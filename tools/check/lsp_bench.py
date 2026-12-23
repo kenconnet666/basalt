@@ -2,6 +2,8 @@
 
     python tools/check/lsp_bench.py --exe build/win-debug/basalt-base.exe
     python tools/check/lsp_bench.py --exe build/win-debug/basalt-b2.exe --runs 3      # 跑三遍取中位数
+    python tools/check/lsp_bench.py --exe … --file C:/code/basalt-query/tests/java_query_test.bsl --root C:/code/basalt-query
+                                                      # 只开这个文件，每种请求各问几十处，量每种的延迟（找哪种请求慢、哪个文件慢）
 
 场景（都在本仓库里）：
 - 冷打开：第一个文件（selfhost 的大文件）从 didOpen 到拿到语义着色——要从头查整个程序
@@ -27,7 +29,7 @@ import lsp_coverage as cov  # noqa: E402  Lsp 客户端、名字的切分
 ROOT = cov.ROOT
 FIRST = 'selfhost/front/sema/exprs.bsl'
 SAME_PACKAGE = 'selfhost/front/sema/calls.bsl'
-OTHER_PACKAGE = 'std/core/collections/seq.bsl'
+OTHER_PACKAGE = 'std/core/collections/hash_map.bsl'
 MORE = ['selfhost/front/sema/code_index.bsl', 'selfhost/ide/queries.bsl', 'std/core/fmt/json.bsl',
         'std/io/net/index.bsl', 'selfhost/driver/build/index.bsl']
 
@@ -118,14 +120,84 @@ def one_run(cmd):
     return r
 
 
+def one_file(cmd, path, slow=0):
+    """开一个文件：打开、每种请求在几十个名字上各问一次、改一行以后多久有新的"""
+    lsp = cov.Lsp(cmd, open(ROOT / 'basalt-out' / 'lsp_bench.log', 'wb'), {})
+    text = path.read_text(encoding='utf-8')
+    doc = {'uri': path.as_uri()}
+    rows = []
+
+    def timed(name, reqs):
+        lat = []
+        for m, p in reqs:
+            t0 = time.perf_counter()
+            lsp.call(m, p)
+            lat.append(time.perf_counter() - t0)
+            if slow and lat[-1] * 1000 > slow and 'position' in p:
+                at = p['position']
+                print('  slow %6.0f ms  %s  %d:%d  %s' % (lat[-1] * 1000, name, at['line'] + 1, at['character'], text.split('\n')[at['line']].strip()[:90]))
+        lat.sort()
+        rows.append((name, statistics.median(lat), lat[int(len(lat) * 0.95) - 1] if len(lat) > 1 else lat[0], lat[-1], len(lat)))
+
+    try:
+        t0 = time.perf_counter()
+        lsp.open(doc['uri'], text)
+        timed('semanticTokens', [('textDocument/semanticTokens/full', {'textDocument': doc})])
+        rows[-1] = ('open → tokens',) + (time.perf_counter() - t0,) * 3 + (1,)
+        whole = {'start': {'line': 0, 'character': 0}, 'end': {'line': text.count('\n'), 'character': 0}}
+        for name in ('semanticTokens/full', 'documentSymbol', 'foldingRange', 'inlayHint', 'codeAction', 'diagnostic'):
+            p = {'textDocument': doc}
+            if name == 'inlayHint':
+                p['range'] = whole
+            if name == 'codeAction':
+                p.update(range={'start': whole['start'], 'end': whole['start']}, context={'diagnostics': []})
+            timed(name, [('textDocument/' + name, p)] * 3)
+        names = cov.names(text)
+        some = names[::max(1, len(names) // 60)][:60]
+        spots = [{'textDocument': doc, 'position': {'line': ln, 'character': c + 1}} for ln, c, _ in some]
+        for name in ('hover', 'definition', 'references', 'documentHighlight', 'completion', 'signatureHelp', 'prepareRename'):
+            timed(name, [('textDocument/' + name, dict(p, context={'includeDeclaration': True})) for p in spots])
+        lines = text.split('\n')
+        # 三处不同的函数里各插一行注释（缩进着的分号结尾的行后面），再在文件末尾、函数外面加一行
+        inside = [i for i, x in enumerate(lines) if x.startswith('    ') and not x.startswith('     ') and x.endswith(';')]
+        version = 2
+        for name, places in (('edit in fn → hover', [inside[len(inside) * k // 4] for k in (1, 2, 3)] if inside else []), ('edit outside → hover', [len(lines) - 1])):
+            lat = []
+            for i in places:
+                new = '\n'.join(lines[:i + 1] + ['    // bench %d' % version] + lines[i + 1:])
+                t0 = time.perf_counter()
+                lsp.send('textDocument/didChange', {'textDocument': dict(doc, version=version), 'contentChanges': [{'text': new}]}, notify=True)
+                lsp.call('textDocument/hover', spots[0])
+                lat.append(time.perf_counter() - t0)
+                version += 1
+            if lat:
+                lat.sort()
+                rows.append((name, statistics.median(lat), lat[-1], lat[-1], len(lat)))
+        now, peak = memory(lsp.p.pid)
+    finally:
+        lsp.close()
+    print('%s  (%d names)' % (path, len(names)))
+    print('  %-22s %10s %10s %10s' % ('request', 'p50 ms', 'p95 ms', 'max ms'))
+    for name, p50, p95, top, n in rows:
+        print('  %-22s %10.1f %10.1f %10.1f' % (name, p50 * 1000, p95 * 1000, top * 1000))
+    print('  memory %.2f GB, peak %.2f GB' % (now / 2 ** 30, peak / 2 ** 30))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--exe', required=True)
     ap.add_argument('--runs', type=int, default=1)
+    ap.add_argument('--file', help='只量这一个文件的各种请求')
+    ap.add_argument('--slow', type=float, default=0, help='超过这么多毫秒的请求列出位置（--file 用）')
+    ap.add_argument('--root', help='编辑器打开的项目目录（--file 用；默认本仓库）')
     a = ap.parse_args()
     exe = pathlib.Path(a.exe)
     if not exe.is_absolute():
         exe = ROOT / exe
+    if a.file:
+        if a.root:
+            cov.WORKSPACE = pathlib.Path(a.root).resolve()
+        return one_file([str(exe), 'lsp'], pathlib.Path(a.file).resolve(), a.slow)
     runs = [one_run([str(exe), 'lsp']) for _ in range(a.runs)]
     print('%s  (%d run%s, median)' % (exe.name, a.runs, '' if a.runs == 1 else 's'))
     for k in runs[0]:

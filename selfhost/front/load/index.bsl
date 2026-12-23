@@ -279,7 +279,7 @@ pub const Program = struct {
 
     // ------------------------------------------------------------ 读模块
 
-    fn key_of(self: *Program, p: []const u8) []const u8 {
+    pub fn key_of(self: *Program, p: []const u8) []const u8 {
         if (self.keys.get(p)) |k| return k;
         const k = io.path.absolute(self.al(), p).!;
         self.keys.put(self.al(), mem.dupe(self.al(), u8, p), k);
@@ -710,7 +710,7 @@ pub const Program = struct {
     }
 
     // 包名（可以是 std.core 这样几段）是不是 import 路径开头的几段：是就给出段数，不是给 0
-    fn name_prefix(path: [][]const u8, name: []const u8) usize {
+    pub fn name_prefix(path: [][]const u8, name: []const u8) usize {
         var n: usize = 0;
         var start: usize = 0;
         for k in [0 .. name.len + 1) {

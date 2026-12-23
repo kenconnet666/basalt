@@ -10,6 +10,7 @@
 *//
 
 import std.core.mem;
+import std.core.fmt;
 import std.heap;
 import std.io;
 import std.core.collections.{List, HashMap, RawList};
@@ -146,6 +147,8 @@ pub const Session = struct {
         var it = self.overlay.iter();
         while (it.next()) |e| (ov.put(al, e.key, e.value));
         ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text));
+        p.stop_at_hit = true;
+        defer p.stop_at_hit = false;
         return Analysis.run(self.a, path, &ov, p, self.parses, null);
     }
 };
@@ -627,4 +630,49 @@ test "剪掉的分支里试查：别处的声明第一次解析到也照样查�
     var found = false;
     for r in an.index.refs.items { found = found or (r.use.unit == u and r.use.begin == at); }
     try #expect(found);
+}
+
+test "增量检查：体外只动空白和注释也走得通、位置跟着挪；当值传过的函数改了不冒假错误；体外动了记号的给 false" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-incremental-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text =
+        \\const Box = struct {
+        \\    w: i32,
+        \\    fn twice(self: *const Box) i32 { return self.w * 2; }
+        \\};
+        \\fn ask(f: Fn(*const Box) i32, b: *const Box) i32 { return f(b); }
+        \\pub fn use(b: *const Box) i32 { return ask(Box.twice, b); }
+    ;
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    s.set_file(path, text); // 编辑器里开着的：语法树单独一份
+    const an = s.analyze(path);
+    defer an.release();
+    const u = an.unit_of(a, path).!;
+    const lands: Fn([]const u8) bool = |now| => {
+        const at = now.index_of("Box.twice").! as u32 + 4;
+        const decl = now.index_of("twice(").! as u32;
+        for r in an.index.refs.items {
+            if (r.use.unit == u and r.use.begin == at) return r.decl.begin == decl;
+        }
+        return false;
+    };
+    const spaced = fmt.alloc_print(
+        a, $"// 说明\n\n{text[0..text.index_of("fn ask").!]}\n// 问一下\nfn  ask{text[text.index_of("(f:").!..]}"
+    );
+    try #expect(an.edit(path, spaced, null));
+    try #expect(an.w.diags.items.len == 0 and lands(spaced));
+    const changed = fmt.alloc_print(
+        a, $"{text[0..text.index_of("self.w * 2").!]}self.w * 30{text[text.index_of("; }\n};").!..]}"
+    );
+    try #expect(an.edit(path, changed, null));
+    try #expect(an.w.diags.items.len == 0 and lands(changed));
+    const other = fmt.alloc_print(a, $"{text}\nfn more() void {{}}");
+    try #expect(!an.edit(path, other, null));
 }

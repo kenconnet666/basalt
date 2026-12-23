@@ -1480,7 +1480,7 @@ fn comptime_value(x: Ctx, n: *ast.Node, want: ?*Type) ?hir.Value {
         else => {},
     }
     if (is_error(e.ty)) return null;
-    if (is_constant(e) and const_key(x.al(), e) != null) return .{ .expr = e };
+    if (is_constant(e) and has_key(e)) return .{ .expr = e };
     report(
         x, "S019", n.span,
         $"a type's compile-time argument must be known when compiling: an integer, a bool, a string, or a struct / array / tuple built from them"
@@ -1579,7 +1579,10 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
     for b in given.items {
         if (b == .ty and types.has_error(b.ty)) return tt.error_t;
     }
-    const full = args_text(m.al(), given.items, true);
+    var tmp = mem.Arena.init(mem.c_allocator()); // 键在这里拼，查到就不要了（同 calls.bsl 的 fn_instance）
+    defer tmp.deinit();
+    const ta = tmp.allocator();
+    const full = args_text(ta, given.items, true);
     var depth: u32 = 1;
     for b in given.items {
         depth = #max(depth, value_depth(b) + 1);
@@ -1597,11 +1600,12 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
         );
         return tt.error_t;
     }
-    const key_args = types.bounded(m.al(), full);
+    const key_args = types.bounded(ta, full);
     const addr: u64 = #int_from_ptr(v);
-    const key = fmt.alloc_print(m.al(), $"{addr}{key_args}");
-    if (m.instances.get(key)) |t| return t;
-    const display = fmt.alloc_print(m.al(), $"{v.name}{args_text(m.al(), given.items, false)}");
+    const looked = fmt.alloc_print(ta, $"{addr}{key_args}");
+    if (m.instances.get(looked)) |t| return t;
+    const key = mem.dupe(m.al(), u8, looked);
+    const display = fmt.alloc_print(m.al(), $"{v.name}{args_text(ta, given.items, false)}");
     const t = new_named(m, decl, display, v.name_span);
     const nd = t.named().!;
     nd.name = fmt.alloc_print(m.al(), $"{prefixed(m, v.name)}{key_args}");
@@ -1651,6 +1655,20 @@ fn short_const(a: mem.Allocator, e: *const hir.Expr) []const u8 {
         .struct_init, .array_init => ".{…}",
         .const_slice => "&.{…}",
         else => fmt.alloc_print(a, $"{types.type_name(a, e.ty)}{{…}}"),
+    };
+}
+
+// 常量有没有键（const_key 给不给得出）：只问能不能当编译期实参时用，不拼文字
+pub fn has_key(e: *const hir.Expr) bool {
+    return switch (e.data) {
+        .int, .float, .float_bits, .rat, .bool_, .str, .undef, .opt_none, .type_value, .error_const, .fn_ref => true,
+        .opt_wrap, .const_slice => |x| has_key(x),
+        .struct_init, .array_init => |xs| {
+            for x in xs { if (!has_key(x)) return false; }
+            return true;
+        },
+        .union_init => |u| if (u.payload) |x| has_key(x) else true,
+        else => false,
     };
 }
 

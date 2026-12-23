@@ -593,8 +593,9 @@ pub const World = struct {
     // 试着做一件事前记下诊断的位置，不行时退回去
     pub const Mark = struct { diags: usize, errors: u32 };
 
-    // LSP 的分析被取消了（Options.cancel）：结果不全，不能用
+    // LSP 的分析被取消了（Options.cancel）、补全要的已经探到了：结果不全，不能用
     pub fn cancelled(self: *const World) bool {
+        if (self.opts.probe) |x| { if (x.stop_at_hit and x.hit) return true; }
         const p = self.opts.cancel ?? return false;
         return #atomic_load(p, .acquire);
     }

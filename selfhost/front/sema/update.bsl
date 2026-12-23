@@ -3,7 +3,7 @@
 
     if (update.edit(w, unit, text, fresh)) …   // fresh 是新文字解析出来的；false：这次改动要整个重查（World 没动过）
 
-- 函数体以外的文字一个字不差才走这里（fresh 和原来的声明一一对上）：签名、类型、import、全局变量都没变，别的函数查出来的结果照样算数；
+- 函数体以外的记号一个不差才走这里（fresh 和原来的声明一一对上；空白和注释可以变）：签名、类型、import、全局变量都没变，别的函数查出来的结果照样算数；
 - 语法树长得一样的地方节点留在原来的地址、内容换成新的（泛型的实例按声明的地址认，HIR、符号都指着它们）：所以这个文件的树不能是几份分析共用的那份
   （没存盘的文件由 load 单独解析）；
 - 位置（索引、诊断、符号、类型）按改动前后的长度差平移，变了的函数体里的去掉、重查时重新登记；
@@ -15,6 +15,8 @@
 import std.core.mem;
 import std.core.collections.{RawList, Set};
 import basalt.syntax.ast;
+import basalt.syntax.lexer;
+import basalt.syntax.lexer.{Diags};
 import .hir;
 import .lints;
 import .errsets;
@@ -33,28 +35,36 @@ const Slot = struct {
     const Owner = union(enum) { func: *ast.FnDecl, block: *ast.TestDecl };
 };
 
+// 两份文字里对得上的一段：体外一串相对位置没变的记号，或者一个函数体（changed：里面变了）
+const Piece = struct { was: ast.Span, now: ast.Span, changed: bool = false };
+
 // 改的这一次：原来的位置 → 新的位置
 const Moves = struct {
     unit: u32,
-    slots: []const Slot, // 按位置排
+    slots: []const Slot,
+    pieces: []const Piece, // 按位置排；段和段之间只有空白和注释
 
-    // 体外的、没变的体里的平移；变了的体里的给 null
-    fn at(self: *const Moves, off: u32) ?u32 {
-        var lo: usize = 0; // 最后一个开头在 off 以前的体（二分）
-        var hi = self.slots.len;
+    // 体外的、没变的体里的平移；变了的体里的给 null。两段紧挨着时那个位置算谁的：一段文字的末尾（ending）跟前一段，开头跟后一段
+    fn at(self: *const Moves, off: u32, ending: bool) ?u32 {
+        var lo: usize = 0; // 最后一个开头在 off 以前的（二分）
+        var hi = self.pieces.len;
         while (lo < hi) {
             const mid = (lo + hi) / 2;
-            if (self.slots[mid].was.begin < off) lo = mid + 1 else hi = mid;
+            const begin = self.pieces[mid].was.begin;
+            if (begin < off or (begin == off and !ending)) lo = mid + 1 else hi = mid;
         }
         if (lo == 0) return off;
-        const s = &self.slots[lo - 1];
-        if (off >= s.was.end) return off - s.was.end + s.now.end;
-        return if (s.changed) null else off - s.was.begin + s.now.begin;
+        const p = &self.pieces[lo - 1];
+        if (off >= p.was.end) return off - p.was.end + p.now.end;
+        return if (p.changed and off != p.was.begin) null else off - p.was.begin + p.now.begin;
     }
 
     fn span(self: *const Moves, s: ast.Span) ?ast.Span {
         if (s.end == 0) return s; // 没有位置的
-        return .{ .begin = self.at(s.begin) ?? return null, .end = self.at(s.end) ?? return null };
+        return .{
+            .begin = self.at(s.begin, s.begin == s.end) ?? return null,
+            .end = self.at(s.end, true) ?? return null
+        };
     }
 
     // 别的模块里的不动；在变了的体里的给 null
@@ -142,17 +152,61 @@ fn pair_one(a: mem.Allocator, old: Slot.Owner, new: Slot.Owner, out: *RawList(Sl
     return true;
 }
 
-// 体以外的文字一个字不差
-fn same_outside(was: []const u8, now: []const u8, slots: []const Slot) bool {
-    var i: usize = 0;
-    var j: usize = 0;
+// 体以外的记号一个不差（空白、注释可以变）：给出两份文字怎么对上；对不上是 false
+fn match_outside(
+    a: mem.Allocator, was: []const u8, now: []const u8, slots: []const Slot, out: *RawList(Piece)
+) bool {
+    var i: u32 = 0;
+    var j: u32 = 0;
     for s in slots {
         if (s.was.begin < i or s.now.begin < j) return false; // 没按位置排：语法错得对不上了（节点的先后都是写的先后）
-        if (was[i..s.was.begin] != now[j..s.now.begin]) return false;
+        if (!match_gap(a, was, now, .{ .begin = i, .end = s.was.begin }, .{ .begin = j, .end = s.now.begin }, out))
+            return false;
+        out.push(a, .{ .was = s.was, .now = s.now, .changed = s.changed });
         i = s.was.end;
         j = s.now.end;
     }
-    return was[i..] == now[j..];
+    return match_gap(a, was, now, .{ .begin = i, .end = was.len as u32 }, .{ .begin = j, .end = now.len as u32 }, out);
+}
+
+fn match_gap(
+    a: mem.Allocator, was: []const u8, now: []const u8, x: ast.Span, y: ast.Span, out: *RawList(Piece)
+) bool {
+    const old = was[x.begin..x.end];
+    const new = now[y.begin..y.end];
+    if (old == new) {
+        if (old.len != 0) out.push(a, .{ .was = x, .now = y });
+        return true;
+    }
+    var diags = Diags{ .a };
+    defer diags.deinit();
+    const xs = lexer.lex(a, old, &diags);
+    defer mem.free(a, xs);
+    const ys = lexer.lex(a, new, &diags);
+    defer mem.free(a, ys);
+    if (xs.len != ys.len or diags.list.items.len != 0) return false;
+    const first = out.items.len;
+    for t, k in xs, [0..) {
+        const u = ys[k];
+        if (t.kind != u.kind) return false;
+        if (t.kind == .eof) break;
+        if (k != 0 and t.newline_before != u.newline_before) return false; // 换行会改意思（下一行开头的 ( 不接上一行）
+        if (old[t.begin..t.end] != new[u.begin..u.end]) return false;
+        const p = Piece{
+            .was = .{ .begin = x.begin + t.begin, .end = x.begin + t.end },
+            .now = .{ .begin = y.begin + u.begin, .end = y.begin + u.end }
+        };
+        if (out.items.len > first) {
+            const last = &out.items[^1];
+            if (p.was.begin - last.was.end == p.now.begin - last.now.end) { // 中间一样宽：接成一段
+                last.was.end = p.was.end;
+                last.now.end = p.now.end;
+                continue;
+            }
+        }
+        out.push(a, p);
+    }
+    return true;
 }
 
 // 变了的体对应的函数（泛型的每个实例、测试块）；有哪个的体被别处借走过、不能单独重查时给 null
@@ -169,6 +223,7 @@ fn touched(w: *World, slots: []const Slot) ?RawList(*hir.Function) {
     for f in w.functions.items {
         const key: u64 = if (f.test_decl) |t| #int_from_ptr(t) else #int_from_ptr(f.decl);
         if (!decls.contains(key) or f.body == null) continue; // 体没查过的：用到时查的就是新的
+        if (f.thunk_of != null) continue; // 具名函数交给 Fn 时造的转发：声明是原函数的，体是编译器造的
         const type_fn = if (f.ty) |t| t.data.function.ret.data == .meta else true;
         if (f.ct_called
                 or f.comptime_only
@@ -343,16 +398,14 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     var slots: RawList(Slot) = .{};
     defer slots.deinit(w.a);
     if (!pair_up(w.a, u.module.decls, fresh.decls, &slots)) return false;
-    if (!same_outside(u.text, text, slots.items)) return false;
-    var any = false;
-    for *s in slots.items {
-        s.changed = u.text[s.was.begin..s.was.end] != text[s.now.begin..s.now.end];
-        any = any or s.changed;
-    }
-    if (!any) return true;
+    if (u.text == text) return true;
+    for *s in slots.items { s.changed = u.text[s.was.begin..s.was.end] != text[s.now.begin..s.now.end]; }
+    var pieces: RawList(Piece) = .{};
+    defer pieces.deinit(w.a);
+    if (!match_outside(w.a, u.text, text, slots.items, &pieces)) return false;
     var funcs = touched(w, slots.items) ?? return false;
     defer funcs.deinit(w.a);
-    const m = Moves{ .unit, .slots = slots.items };
+    const m = Moves{ .unit, .slots = slots.items, .pieces = pieces.items };
     if (blamed_elsewhere(w, &m)) return false;
 
     // 从这里起动 w
