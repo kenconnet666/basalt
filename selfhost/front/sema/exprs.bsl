@@ -66,7 +66,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .int_lit => |text| return int_lit(b, n, text),
         .float_lit => |text| return float_lit(b, n, text, expected),
         .comptime_expr => |value| { // comptime e：检查时就算，结果是常量
+            const outer = b.computing;
+            b.computing = true;
             const e = check(b, value, expected);
+            b.computing = outer;
             if (is_err(e.ty) or e.ty.is_untyped() or is_constant(e)) return e;
             return ct_eval(b, e, b.at(n.span), false) ?? error_expr(b, n.span);
         },
@@ -137,14 +140,20 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .call => |c| return call(b, n, c, expected),
         .field => |f| return field(b, n, f, expected),
         .index => |ix| return index(b, n, ix),
-        .enum_lit => |name| return enum_lit(b, n, name, expected),
+        .enum_lit => |name| {
+            if (choice_literal(b, n, expected)) |e| return e;
+            return enum_lit(b, n, name, expected);
+        },
         .unwrap_error => |base| return unwrap_error(b, n, base),
         .catch_expr => |c| return catch_expr(b, n, c, expected),
         .try_expr => |v| return try_expr(b, n, v, expected),
         .error_lit => |name| return error_lit(b, n, name, expected),
         .return_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
         .block => |blk| return branch_exit(b, n, blk),
-        .anon_init => |items| return anon_init(b, n, items, expected),
+        .anon_init => |items| {
+            if (choice_literal(b, n, expected)) |e| return e;
+            return anon_init(b, n, items, expected);
+        },
         .lambda => |lam| return lambda(b, n, lam, expected),
         .builtin_call => |bc| return builtin_call(b, n, bc, expected),
         .switch_expr => |sw| return switch_value(b, n, sw, expected),
@@ -1693,6 +1702,10 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
     // 元素是常量算出来的（&.{ -n, n * 2 }）：先算了，也是常量（要调函数的不在编译时跑）
     if (fold(b, arr, lit.span)) |f| arr = f;
     if (is_constant(arr) and sl.is_const) return mk(b, slice_t, at, .{ .const_slice = arr });
+    if (b.func == null and b.computing and sl.is_const) { // comptime [_]T{ .{ .xs = &.{ f(1) } } }：元素先算出来
+        const done = ct_eval(b, arr, b.at(lit.span), false) ?? return error_expr(b, at);
+        return mk(b, slice_t, at, .{ .const_slice = done });
+    }
     if (b.func == null) {
         const msg = if (calls_function(arr)) "a global's '&.{ … }' needs constant elements: to run a function when compiling write 'comptime f(…)'"
             else "a global's '&.{ … }' needs constant elements";

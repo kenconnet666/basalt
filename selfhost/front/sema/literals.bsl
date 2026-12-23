@@ -11,6 +11,45 @@ import .hir;
 import .types;
 import .code_index;
 
+/// .名字、.{ … } 落在 A | B 上：成员里只有一个认得它时就是那个（._accent 落到 Color | Gradient 的 Color 上）；几个都认得的要写明。
+/// 不是这种情况、一个都不认得的给 null，照原来的报
+pub fn choice_literal(b: *Body, n: *ast.Node, expected: ?*Type) ?*hir.Expr {
+    const t = expected ?? return null;
+    if (t.data != .union_ or !t.data.union_.choice) return null;
+    var found: ?*Type = null;
+    for v in t.data.union_.variants.items {
+        if (!takes_literal(b, v.payload, n)) continue;
+        if (found) |other| {
+            rep(
+                b, "S006", n.span,
+                $"both {tname(b, other)} and {tname(b, v.payload)} take this literal: write '{n_text(b, n.span)} as {tname(b, other)}'"
+            );
+            return error_expr(b, n.span);
+        }
+        found = v.payload;
+    }
+    return coerce(b, expr(b, n, found ?? return null), t);
+}
+
+fn takes_literal(b: *Body, t: *Type, n: *ast.Node) bool {
+    if (t.named() != null) named_ready(b.x.c.w, t);
+    switch (n.data) {
+        .enum_lit => |name| return switch (t.data) {
+            .enum_ => |e| e.member_index(name) != null,
+            .union_ => |u| if (u.variant_index(name)) |i| u.variants.items[i].payload.data == .void_ else false,
+            else => false,
+        },
+        .anon_init => |items| {
+            if (items.len == 0) return false;
+            if (t.data is .union_ u) return items.len == 1 and u.variant_index(items[0].name) != null;
+            const s = if (t.data == .struct_) t.data.struct_ else return false;
+            for it in items { if (s.field_index(it.name) == null) return false; }
+            return true;
+        },
+        else => return false,
+    }
+}
+
 // .{ … }：要的类型定了它是什么；没有要的类型的是元组、编译器造的结构体
 pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type) *hir.Expr {
     const t = expected ?? return anon_literal(b, n, items);

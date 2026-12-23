@@ -78,6 +78,7 @@ pub const Body = struct {
     labels: RawList(LabelDecl) = .{}, // LSP：外面那些带标签的循环、switch 的标签写在哪（break :x 跳到它）
     ct_values: HashMap(*hir.Local, *hir.Expr) = .{}, // 没定类型的局部常量（const n = 4;）：用到的地方直接是它的值
     const_inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 初值是常量的 const 局部变量：编译期求值也能读
+    computing: bool = false, // 在 comptime 后面的式子里：全局的初值里 &.{ f(x) } 也能算
     masks: RawList(Mask) = .{}, // #where 的块里：现在的掩码（套着的和外层与起来了）
     ct_error_mark: ?World.Mark = null, // 报了 #compile_error：这以后这个函数里连带的错不报
     owned: RawList(*hir.Local) = .{}, // 有 deinit 的局部变量（S106 看它放了没有）
