@@ -301,7 +301,7 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             p.* = nv;
             return p;
         },
-        .field => return nav_stand_in(cx, v) ?? v,
+        .field => return nav_stand_in(cx, v) ?? through_empty(cx, v),
         .istring => return cx.str(""), // 文字模板：SQL 里拼出来的是文本（内存里的 $"…" 是插值、不是 []const u8）
         .as_expr => |x| { // 数 ↔ 文字：SQL 里是 CAST，语言里转不了，换成那个类型的一个值；可空的列不换（照旧报类型）
             const kind = cast_kind(x.ty) ?? return v;
@@ -510,6 +510,44 @@ pub fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
     return shape_call(cx, src, if (all_required) "nav_req_of" else "nav_of", lam);
 }
 
+// 经过可空的值对象的字段链（c.work.city，work 是 ?Address；值对象里的值对象一样）：库里那几列都是 NULL 时值是 null，
+// 照 c.work?.city 推类型（条件、排序里本来就这样：它们不当代码查，直接翻成列）。没有这样的环节给原来的节点
+fn through_empty(cx: *Cx, v: *ast.Node) *ast.Node {
+    if (v.data != .field) return v;
+    const f = v.data.field;
+    const base = through_empty(cx, f.base);
+    var opt = f.opt;
+    if (f.base.data is .field g) {
+        if (cx.chain_type(g.base)) |bt| {
+            if (bt.data == .struct_) {
+                if (bt.data.struct_.field_index(g.name)) |i| {
+                    const sf = bt.data.struct_.fields.items[i];
+                    if (sf.ty.data == .optional and embedded_struct(sf) != null) opt = true;
+                }
+            }
+        }
+    }
+    if (base == f.base and opt == f.opt) return v;
+    const p = mem.create(cx.al(), ast.Node);
+    p.* = v.*;
+    p.data = .{ .field = .{ .base, .name = f.name, .name_span = f.name_span, .opt } };
+    return p;
+}
+
+// 值对象 vt（item 取到它）的每个字段一列；字段又是值对象（结构体）的接着展开（u.home.geo.lat）
+fn embed_columns(cx: *Cx, item: *ast.Node, vt: *Type, ids: *RawList(u32)) void {
+    for leaf in vt.data.struct_.fields.items {
+        const sub = cx.field(item, leaf.name);
+        if (embedded_struct(leaf)) |inner| {
+            if (inner.data == .struct_) {
+                embed_columns(cx, sub, inner, ids);
+                continue;
+            }
+        }
+        ids.push(cx.al(), cx.ser(sub));
+    }
+}
+
 // 实体的字段带着叫 Embed 的属性（basalt-query 的值对象）、类型是结构体或者带标签的联合（或它们的可空）：给那个类型
 pub fn embedded_struct(sf: StructField) ?*Type {
     var embed = false;
@@ -546,9 +584,7 @@ pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
                     }
                     continue;
                 }
-                for leaf in vt.data.struct_.fields.items {
-                    ids.push(cx.al(), cx.ser(cx.field(item, leaf.name)));
-                }
+                embed_columns(cx, item, vt, ids);
                 continue;
             }
             ids.push(cx.al(), cx.ser(item));
