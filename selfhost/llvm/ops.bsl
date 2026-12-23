@@ -285,6 +285,7 @@ fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *ll
 
 pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Value, rhs_t: *Type, s: Span) *llvm.Value {
     const t = types.scalar_of(vt);
+    no_decimal(t);
     const api = e.api;
     if (vt.data == .pointer) { // [*]T 的普通加减和复合赋值都按元素偏移
         const n = if (op == .sub) api.build_neg(e.b, c, "") else c;
@@ -390,7 +391,13 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
     }
 }
 
+// 十进制的运算、比较都是调 std.core.math.decimal 的；走到这里就是检查器哪里漏了，按位算出来的结果悄悄是错的，不如停下
+fn no_decimal(t: *Type) void {
+    if (t.is_decimal()) #panic("internal error: decimal arithmetic reached the backend (a compiler bug)");
+}
+
 pub fn unary(e: *Emitter, op: hir.UnOp, ty: *Type, v: *llvm.Value, span: Span) *llvm.Value {
+    no_decimal(types.scalar_of(ty));
     const api = e.api;
     switch (op) {
         .not, .bnot => return api.build_not(e.b, v, ""),
@@ -417,6 +424,7 @@ pub fn unary(e: *Emitter, op: hir.UnOp, ty: *Type, v: *llvm.Value, span: Span) *
 
 // 浮点的不等包含无序，其他五种比较遇到 NaN 都为假。
 pub fn scalar_compare(e: *Emitter, op: hir.CmpOp, t: *Type, a: *llvm.Value, d: *llvm.Value) *llvm.Value {
+    no_decimal(t);
     if (t.data == .float) {
         const p: llvm.RealPredicate = switch (op) {
             .eq => .oeq,

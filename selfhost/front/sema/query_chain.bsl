@@ -10,8 +10,9 @@ join / left_join / right_join(另一个源, |u, p| => u.x == p.y)、cross_join(�
 select 后面再接子句是派生表（在投影的结果上再查：(….select(…)).where(…)）。
 lambda 的参数就是范围变量：里面是真的实体类型、原生的运算符；同一条查询里名字要一样（自己定的：翻译按名字认范围变量，
 不一样的名字没有好处、只让翻译和 LSP 的跳转变复杂）。链里子句方法以外的（take、with_deleted、to_list……）是运行时的方法，
-接在拼好的查询值上：修饰（take、skip、where_key、with_deleted、no_interceptor……）写在子句中间也行（同 easy-query：whereKey 写在哪都行），
-编译器收起来、按写的先后接在拼好的查询后面；数据源上直接写出口或修饰（db.from(User).count()、db.from(User).where_key(1).first()）是整行的查询。lambda 里写在关系上的链（u.posts.where(…).select(…)：嵌套投影）、另一个数据源上的链
+接在拼好的查询值上：修饰（where_key、with_deleted、no_interceptor……）写在子句中间也行（同 easy-query：whereKey 写在哪都行），
+编译器收起来、按写的先后接在拼好的查询后面；take、skip、去重会定下留哪几行，后面再写的子句对着留下的那几行：
+db.from(P).take(10).where(…) 是先取十行再筛（派生表），和内存里、和先存成变量再写的一样（2026-12-22 改的，自己定的：以前照 easy-query 是先筛再取）；数据源上直接写出口或修饰（db.from(User).count()、db.from(User).where_key(1).first()）是整行的查询。lambda 里写在关系上的链（u.posts.where(…).select(…)：嵌套投影）、另一个数据源上的链
 （x in db.from(E)….select(…)：子查询）也一样拼。
 语法树是只读的（几份分析、泛型的几个实例共用）：拼出来的是新节点，子句的 lambda 体先拷一份、在拷的上面改写里面的链；
 原来的节点改写成了什么记在最外层的 Body 上（rewrites），同一处查几遍用同一份。
@@ -57,7 +58,7 @@ fn clause_doc(name: []const u8) []const u8 {
     return "group_by(|x| => key): group the rows by a key (GROUP BY); later lambdas take the group: g.key, g.count(), g.sum(|x| => …)";
 }
 
-/// 查询值上的运行时修饰里能挪到最后的：写在子句中间也行，收起来接到最后（take 在 where 前面写，也是先筛再取）。
+/// 查询值上的运行时修饰里能挪到最后的：写在子句中间也行，收起来接到最后（挪了意思会变的见 cuts_before）。
 /// 只能按名字定：union_all 这样的前后的子句意思不一样，不能挪，从类型上看不出来。直接接在数据源、查询后面的不用在这里（照普通的方法查）
 pub fn is_runtime_modifier(name: []const u8) bool {
     return name == "take"
@@ -162,7 +163,7 @@ fn collect(b: *Body, n: *ast.Node, links: *RawList(Link), mods: *RawList(Link)) 
         const f = c.callee.data.field;
         if (is_runtime_modifier(f.name)) { // 修饰：收起来，拼好以后接回去
             // 已经收了子句、修饰又直接接在投影（….select(…)）上：那是派生表里的（(….select(…)).take(2).order_by(…)：take 在外层排序之前），照旧当根
-            if (links.items.len != 0 and ends_in_select(f.base)) break;
+            if (links.items.len != 0 and (ends_in_select(f.base) or cuts_before(f.name, links.items))) break;
             mods.push(b.al(), .{ .name = f.name, .name_span = f.name_span, .args = c.args, .span = cur.span });
             cur = f.base;
             continue;
@@ -175,6 +176,22 @@ fn collect(b: *Body, n: *ast.Node, links: *RawList(Link), mods: *RawList(Link)) 
     links.items.reverse();
     mods.items.reverse();
     return cur;
+}
+
+// 修饰 name 定下了留哪几行，它后面还有子句（links）是对着留下的行说的：不能挪到最后，它和前面的自己是一条查询。
+// 挪了也一样的不算：先取再选列；整行去重再筛、再排；distinct_on 后面的排序定的是每组留哪一行
+fn cuts_before(name: []const u8, links: []const Link) bool {
+    const cut = name == "take" or name == "skip";
+    const whole = name == "distinct_rows";
+    if (!cut and !whole and name != "distinct_on") return false;
+    for l in links {
+        const sorts = l.name.starts_with("order_by") or l.name.starts_with("then_by");
+        const fine = if (cut) l.name == "select"
+            else if (whole) sorts or l.name == "where"
+            else sorts or l.name == "select";
+        if (!fine) return true;
+    }
+    return false;
 }
 
 // 越过修饰以后是 select 的调用（一条投影过的查询）

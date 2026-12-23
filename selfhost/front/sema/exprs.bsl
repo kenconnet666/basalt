@@ -169,7 +169,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 );
                 return error_expr(b, n.span);
             }
-            const t = local_type(with_consts(b, n), n, f.display, f.symbol, f.decl.name_span, f.owner, f); // 名字的位置是类型函数的名字（不是整个 struct { … }：LSP 里它会盖住里面所有的名字）
+            const t = local_type(with_consts(b, n), n, f.display, f.symbol, f.decl.name_span, f.owner, f, &.{}); // 名字的位置是类型函数的名字（不是整个 struct { … }：LSP 里它会盖住里面所有的名字）
             if (b.x.c.w.opts.index != null and in_placeholder(b)) force_type_members(b.x.c.w, t); // LSP 的占位实例：返回的类型里没人用的方法也查（着色、悬停、跳转）
             return type_value(b, t, n.span);
         },
@@ -574,7 +574,7 @@ fn null_lifted(b: *Body, c: hir.CmpOp, x: **hir.Expr, y: **hir.Expr, span: ast.S
     if (other.ty != payload) return null; // 对不上 T：照常报不能比较
     const lhs = if (xo) v else other;
     const rhs = if (xo) other else v;
-    const cmp = mk(b, tt.bool_t, span, .{ .compare = .{ .op = c, .lhs = lhs, .rhs = rhs } });
+    const cmp = number_compare(b, c, lhs, rhs, span);
     const has = mk(b, tt.bool_t, span, .{ .opt_has = o });
     return with_pre(b, pre, mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = has, .rhs = cmp } }), span);
 }
@@ -603,7 +603,7 @@ fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.
     const opt = if (xo) lhs else rhs;
     const has = mk(b, tt.bool_t, span, .{ .opt_has = opt });
     const value = mk(b, payload, span, .{ .opt_value = .{ .opt, .checked = false } });
-    const same = mk(b, tt.bool_t, span, .{ .compare = .{ .op = .eq, .lhs = value, .rhs = if (xo) rhs else lhs } });
+    const same = number_compare(b, .eq, value, if (xo) rhs else lhs, span);
     const both = mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = has, .rhs = same } });
     const false_ = mk(b, tt.bool_t, span, .{ .bool_ = false });
     return with_pre(
@@ -1219,8 +1219,6 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
                 .rhs = coerce(b, y, ot)
             } });
     }
-    if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
-    if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);
     // 一边是 ?T、另一边是 T（或没定类型的常量）。平常只能比相等：没有值就不等于任何值（同 Zig），!= 正好反过来；
     // 查询的 where 照 SQL：没有值的哪种比较都不成立
     if (b.query_cmp != 0) {
@@ -1228,6 +1226,8 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     } else if (eq_ne) {
         if (optional_equal(b, c, x, y, n.span)) |r| return r;
     }
+    if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
+    if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);
     if (!unify(b, &x, &y, bin.op_span)) return false_;
     const t = x.ty;
     if (eq_ne and t.data == .meta) { // f.type == i32：类型在编译期比

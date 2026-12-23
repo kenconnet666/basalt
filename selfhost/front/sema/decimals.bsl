@@ -178,6 +178,13 @@ pub fn decimal_compare(
     return mk(b, b.tt().bool_t, span, .{ .compare = .{ .op = c, .lhs = order, .rhs = zero } });
 }
 
+/// 两个同一种数的比较。编译器自己拼比较时（范围、switch、可空的、派生的 == 和 <）都用它，别直接造 .compare：
+/// 十进制同一个值有几种存法（2.5 和 2.50），按存的位比是错的
+pub fn number_compare(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span) *hir.Expr {
+    if (x.ty.is_decimal()) return decimal_compare(b, c, x, y, span, span);
+    return mk(b, b.tt().bool_t, span, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } });
+}
+
 pub fn decimal_negate(b: *Body, x: *hir.Expr, span: ast.Span) *hir.Expr {
     return decimal_call(b, "negate", &.{}, &.{x}, b.at(span));
 }

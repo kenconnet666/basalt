@@ -446,7 +446,7 @@ fn settle_idle(w: *World) void {
 // outer：套在哪个类型里（类型的成员函数造的类型：里面直接写的名字也查那个类型，Adapter 里的 Bound(Q) 能写 Session）
 pub fn local_type(
     x: Ctx, val: *ast.Node, display: []const u8, symbol: []const u8, name_span: ast.Span, outer: ?*Type,
-    made: ?*hir.Function
+    made: ?*hir.Function, attrs: []ast.Attr
 ) *Type {
     switch (val.data) {
         .interface_type => |ie| return new_interface(x, val, ie, display),
@@ -455,6 +455,7 @@ pub fn local_type(
             const t = new_named(x.c, val, display, name_span);
             const nd = t.named().!;
             nd.name = symbol;
+            nd.attrs = attrs; // @derive 这些，同模块级的
             nd.env = x.env;
             if (x.env) |e| nd.depth = env_depth(e);
             if (made == null and x.c.src().text[val.span.begin..val.span.end].contains(display)) { // const Row = struct { fn sum(self: *const Row) … }：里面能写自己

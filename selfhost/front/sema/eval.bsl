@@ -197,6 +197,11 @@ fn exact_in_f64(op: hir.BinOp, x: f64, y: f64, z: f64) bool {
 
 // ---------------------------------------------------------------- 解释器
 
+// 同后端的关卡（llvm/ops.bsl）：十进制的运算都该是调 std.core.math.decimal
+fn no_decimal(t: *Type) void {
+    if (t.is_decimal()) #panic("internal error: decimal arithmetic reached the evaluator (a compiler bug)");
+}
+
 const Interp = struct {
     w: *World,
     a: mem.Allocator, // 格子、帧、中间的字符串（求值完整个放掉）
@@ -980,6 +985,7 @@ const Interp = struct {
     }
 
     fn binop(self: *Interp, op: hir.BinOp, t: *Type, l: Val, r: Val, s: Span) Val {
+        no_decimal(t);
         if (l == .undef or r == .undef) {
             self.fail(s, "it uses a value that was never set ('undefined')");
             return .undef;
@@ -1183,6 +1189,7 @@ const Interp = struct {
     }
 
     fn compare(self: *Interp, op: hir.CmpOp, t: *Type, l: Val, r: Val, s: Span) Val {
+        no_decimal(t);
         if (l == .undef or r == .undef) {
             self.fail(s, "it uses a value that was never set ('undefined')");
             return .undef;

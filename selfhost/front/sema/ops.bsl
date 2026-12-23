@@ -531,7 +531,7 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
             or t.data == .pointer
             or t.data == .error_set
             or types.is_string(t)) {
-        return mk(b, tt.bool_t, span, .{ .compare = .{ .op = .eq, .lhs = x, .rhs = y } });
+        return number_compare(b, .eq, x, y, span);
     }
     if (t.data == .struct_ and t.data.struct_.structural()) {
         var bad: ?usize = null;
@@ -598,7 +598,7 @@ pub fn value_lt(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
     const t = x.ty;
     const own_lt = t.named() != null and t.named().!.ops.contains("operator<");
     if (t.is_numeric() or t.data == .bool_ or (t.data == .enum_ and !own_lt))
-        return mk(b, b.tt().bool_t, span, .{ .compare = .{ .op = .lt, .lhs = x, .rhs = y } });
+        return number_compare(b, .lt, x, y, span);
     if (t.named() != null) {
         named_ready(b.x.c.w, t);
         if (pick_op(b, t, "operator<", &.{ x, y })) |f| {
@@ -667,16 +667,8 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
         }
         const pre = new_block(b, n.span);
         x = membership_value(b, pre, x, ie.value.span);
-        const ge = mk(b, tt.bool_t, n.span, .{ .compare = .{
-            .op = if (r.open_left) .lt else .le,
-            .lhs = lo,
-            .rhs = x
-        } });
-        const lt = mk(b, tt.bool_t, n.span, .{ .compare = .{
-            .op = if (r.inclusive) .le else .lt,
-            .lhs = x,
-            .rhs = hi
-        } });
+        const ge = number_compare(b, if (r.open_left) .lt else .le, lo, x, n.span);
+        const lt = number_compare(b, if (r.inclusive) .le else .lt, x, hi, n.span);
         const both = if (r.lo == null) lt
             else if (r.hi == null) ge
             else mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = lt } });

@@ -702,7 +702,7 @@ fn expand_prongs(b: *Body, sw: ast.Switch, ut: ?*types.UnionInfo) []Expanded {
 }
 
 fn eq_key(b: *Body, key: *hir.Expr, v: *hir.Expr, span: ast.Span) *hir.Expr {
-    return mk(b, b.tt().bool_t, span, .{ .compare = .{ .op = .eq, .lhs = key, .rhs = v } });
+    return number_compare(b, .eq, key, v, span);
 }
 
 fn any_of(b: *Body, a: ?*hir.Expr, x: *hir.Expr) *hir.Expr {
@@ -781,7 +781,7 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
                 rep(b, "S019", p.span, $"a switch prong needs a compile-time constant (or '_')");
                 return null;
             }
-            cond = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .eq, .lhs = elem, .rhs = v } });
+            cond = number_compare(b, .eq, elem, v, p.span);
         }
         all = if (all) |a| mk(b, tt.bool_t, item.span, .{ .logical = .{ .is_and = true, .lhs = a, .rhs = cond } })
             else cond;
