@@ -514,9 +514,11 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, i
         nd.alias_init = init;
         nd.alias_unit = c.unit;
     }
-    if (nd.decl == null and nd.display.index_of_byte('(') != null) {
+    // 用户自己的包里给很长的实例起的别名也用上：Adapter(…).SessionOf(App)，不是把 Schema 的几十个实参都抄一遍
+    const long_own = nd.display.len > 48 and c.src().package == 0;
+    if ((nd.decl == null or long_own) and nd.display.index_of_byte('(') != null) {
         nd.display = mem.dupe(c.w.a, u8, name);
-        if (init) |n| place_made_fields(c, t, name_span, n);
+        if (nd.decl == null) if (init) |n| place_made_fields(c, t, name_span, n);
     }
     if (nd.alias.len != 0 or nd.name.index_of_byte('(') == null) return;
     const prefix = c.src().prefix;

@@ -32,6 +32,7 @@ pub const Detail = struct {
     name: []const u8 = "",
     sep: []const u8 = ": ",
     ty: ?*Type = null, // 接在 name 和 sep 后面
+    tail: []const u8 = "", // 接在类型后面（枚举的成员：Color.red 的 .red）
     resource: bool = false, // 值要自己放（类型有 deinit）时加一行说明
 };
 
@@ -50,6 +51,7 @@ pub fn detail_text(a: mem.Allocator, r: *const Ref) []const u8 {
         if (shown == d.name) return out.to_owned_slice(a); // 占位的类型参数：绑的就是自己
         if (d.name.len != 0) out.append_slice(a, d.sep);
         out.append_slice(a, shown);
+        out.append_slice(a, d.tail);
         if (d.resource and body_resource(t))
             out.append_slice(
                 a,
@@ -610,7 +612,7 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
         .enum_ => |info| {
             const m = info.members.items[info.member_index(name) ?? return];
             ix.ref(
-                use, where (m.origin, m.span), said(fmt.alloc_print(c.al(), $"{t.named().!.display}.{name}")),
+                use, where (m.origin, m.span), .{ .ty = t, .tail = fmt.alloc_print(c.al(), $".{name}") },
                 .enum_member, false, false
             );
         },
@@ -620,7 +622,7 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
             const payload = if (v.payload.data == .void_) "" else fmt.alloc_print(c.al(), $": {tname(c, v.payload)}");
             ix.ref(
                 use, where (v.origin, v.span),
-                said(fmt.alloc_print(c.al(), $"{t.named().!.display}.{v.name}{payload}")),
+                .{ .ty = t, .tail = fmt.alloc_print(c.al(), $".{v.name}{payload}") },
                 .enum_member, false, false
             );
         },
