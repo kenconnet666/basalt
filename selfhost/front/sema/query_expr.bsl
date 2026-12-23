@@ -37,6 +37,7 @@ pub const Cx = struct {
     entity: ?*Type = null, // 数据源的 Entity：字段名对着它查
     methods: ?*Type = null, // 数据源的 Methods：标准库的字符串方法在各方言里怎么写（同名的函数带着 @SqlFn）
     schema: ?*Type = null, // 数据源的 Schema（query.Schema(实体, 关系图)）：关系按它找；没有时读实体上的 relations
+    path_depth: u8 = 0, // note_path 走到第几层直达关系
     filters: RawList(ast.InitItem) = .{}, // 用到的关系上固定的条件（Tree.rel_filters）：实体名、关系名、范围变量号、条件的节点
     filter_keys: RawList([]const u8) = .{}, // 记过的（实体名.关系名）
     remaps: RawList([2]usize) = .{}, // 序列化关系的条件时：范围变量号 [0] 写成 [1]（条件的变量用 32 起的号）
@@ -261,7 +262,10 @@ pub const Cx = struct {
             else null;
         const tn = if (target) |x| tname(self.b, x) else "?";
         const entry = schema_item(self.al(), g, owner_name, name);
-        if (entry) |en| self.note_filter(owner_name, name, en, t, target);
+        if (entry) |en| {
+            self.note_filter(owner_name, name, en, t, target);
+            self.note_path(g, t, en);
+        }
         const decl: Span = if (entry) |en| .{
             .unit = en.unit,
             .begin = en.item.name_span.begin,
@@ -278,6 +282,23 @@ pub const Cx = struct {
         };
     }
 
+    // 直达关系（query.path(Post, query.via(.users, .shown))）：路上每一段自己固定的条件也要记下，运行时连那一段时并进去。
+    // 一段段走过去就行——每一段的 schema_relation 自己记。直达套直达、绕回自己的最多走 8 层
+    fn note_path(self: *Cx, g: *Type, t: *Type, en: SchemaItem) void {
+        const call = en.item.value;
+        if (call.data != .call or call.data.call.args.len < 2 or callee_name(call) != "path") return;
+        const via = call.data.call.args[1];
+        if (via.data != .call or self.path_depth >= 8) return;
+        self.path_depth += 1;
+        defer self.path_depth -= 1;
+        var cur = t;
+        for seg in via.data.call.args {
+            if (seg.data != .enum_lit) return;
+            const r = self.schema_relation(g, cur, seg.data.enum_lit) ?? return;
+            cur = r.target ?? return;
+        }
+    }
+
     // 关系上固定的条件（query.many(Post, .{ .to = .user_id, .where = big_post })：条件是一个体只有一句 return 的函数）：
     // 第一次用到这个关系时把函数内联、参数换成一个专用的范围变量，序列化成节点，记进 Tree.rel_filters（运行时连这个关系时并进 ON / 子查询的条件）
     pub fn note_filter(
@@ -285,10 +306,7 @@ pub const Cx = struct {
     ) void {
         const call = en.item.value;
         if (call.data != .call or call.data.call.args.len < 2) return;
-        const callee = call.data.call.callee;
-        const cname = if (callee.data == .field) callee.data.field.name
-            else if (callee.data == .ident) callee.data.ident
-            else "";
+        const cname = callee_name(call);
         const on = cname == "many_on" or cname == "one_on"; // 任意条件的关系：第二个实参就是条件函数（我, 它）
         var fname: []const u8 = "";
         var fspan: ast.Span = .{};
@@ -1594,6 +1612,12 @@ fn is_tag(e: *hir.Expr, name: []const u8) bool {
     const et = e.ty.data.enum_;
     const i = et.member_index(name) ?? return false;
     return et.members.items[i].value as i512 == e.data.int;
+}
+
+// query.many(…) / many(…) 这样的调用里被调的名字（不是这两种写法给空的）
+fn callee_name(call: *ast.Node) []const u8 {
+    const callee = call.data.call.callee;
+    return if (callee.data == .field) callee.data.field.name else if (callee.data == .ident) callee.data.ident else "";
 }
 
 // Schema 的实参里 .{ .Owner = .{ .name = query.many(…) } } 那一项（App 起别名时记下的右边；没记下给 null）：LSP 跳到它、关系上的条件从它读
