@@ -4,7 +4,10 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, HashMap};
+import std.core.text.ascii;
+import std.lsp;
+import .queries;
 import std.io;
 import std.core.time;
 import basalt.syntax.ast;
@@ -252,4 +255,153 @@ fn differ(path: []const u8, text: []const u8, e: Edit, got: []const []const u8, 
         if (extra) i += 1 else j += 1;
     }
     return if (shown == 0) 0 else 1;
+}
+
+// 每个名字都悬停一遍：代码块里写着的类型名（大写开头）没做成链接的，和链接指着的地方再悬停什么都没有的（点进去是空的）。
+// 每种只列一处、注明一共几处；行内提示里的类型名同样查
+pub fn dump_links(a: mem.Allocator, given: []const u8) u8 {
+    const path = io.path.absolute(a, given) catch given; // 链接里的路径是全的
+    defer if (path.ptr != given.ptr) mem.free(a, path);
+    var s = Session.init(a);
+    defer s.deinit();
+    const an = s.analyze(path);
+    defer an.destroy();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const unit = an.unit_of(al, path) ?? {
+        io.eprintln($"{path} isn't a module of the analysis");
+        return 1;
+    };
+    @allow(.deinit) // 在区里
+    var bad: HashMap([]const u8, Dead) = .{};
+    @allow(.deinit)
+    var asked: HashMap([]const u8, bool) = .{}; // 链接的去处：能不能打开
+    var hovers: u32 = 0;
+    var links: u32 = 0;
+    for r in an.index.refs.items {
+        if (r.use.unit != unit) continue;
+        var each = mem.Arena.init(a);
+        defer each.deinit();
+        const h = queries.hover(an, each.allocator(), unit, r.use.begin, .utf8) ?? continue;
+        hovers += 1;
+        const md = h.contents.markup_content.value;
+        const names = md.index_of("\n\n[") ?? md.len; // 后面是链接的定义
+        const p = an.position(unit, r.use.begin, .utf8);
+        var words = md[0..names];
+        var code = false;
+        var lines = words.split("\n");
+        while (lines.next()) |line| {
+            if (line.starts_with("```")) {
+                code = !code;
+                continue;
+            }
+            if (!code or line.starts_with("//")) continue;
+            words = line[0 .. line.index_of("//") ?? line.len];
+            var i: usize = 0;
+            while (i < words.len) {
+                if (!ascii.is_ident(words[i])) {
+                    i += if (words[i] == '"') skip_string(words[i..]) else 1;
+                    continue;
+                }
+                const from = i;
+                while (i < words.len and ascii.is_ident(words[i])) i += 1;
+                const word = words[from..i];
+                if (!ascii.is_upper(word[0]) or word == "Fn" or word == an.span_text(r.use)) continue; // 自己不链接到自己
+                if (word.len > 1 and shouts(word)) continue; // 说明里的 SQL（WHERE、HAVING）
+                const at = link_of(md[names..], word);
+                if (at == null) {
+                    note_dead(
+                        al, &bad, fmt.alloc_print(al, $"no link: {word}"), p.line + 1, p.character + 1,
+                        an.span_text(r.use)
+                    );
+                    continue;
+                }
+                links += 1;
+                if (at == "<>" or asked.contains(at)) continue;
+                asked.put(al, mem.dupe(al, u8, at), true);
+                if (!opens(an, al, at))
+                    note_dead(al, &bad, fmt.alloc_print(al, $"nothing at {at}"), p.line + 1, p.character + 1, word);
+            }
+        }
+    }
+    io.println($"{hovers} hovers, {links} type names with a link, {asked.count} places they lead to");
+    for e in bad { io.println($"{e.value.n:5}  {e.key}  (first at {e.value.line}:{e.value.col} '{e.value.at}')"); }
+    return 0;
+}
+
+fn shouts(word: []const u8) bool {
+    for c in word { if (ascii.is_lower(c)) return false; }
+    return true;
+}
+
+const Dead = struct { n: u32 = 0, line: u32, col: u32, at: []const u8 };
+
+fn note_dead(
+    a: mem.Allocator, bad: *HashMap([]const u8, Dead), what: []const u8, line: u32, col: u32, at: []const u8
+) void {
+    if (!bad.contains(what)) bad.put(a, what, .{ .line, .col, .at = mem.dupe(a, u8, at) });
+    bad.get_ptr(what).!.n += 1;
+}
+
+fn skip_string(s: []const u8) usize {
+    var i: usize = 1;
+    while (i < s.len and s[i] != '"') i += if (s[i] == '\\') 2 else 1;
+    return #min(i + 1, s.len);
+}
+
+// 定义那几行里 [name]: 后面的去处
+fn link_of(defs: []const u8, name: []const u8) ?[]const u8 {
+    var lines = defs.split("\n");
+    while (lines.next()) |line| {
+        if (!line.starts_with("[")
+                or line.len < name.len + 4
+                or line[1..].index_of(name) != 0
+                or line[1 + name.len] != ']')
+            continue;
+        const rest = line[name.len + 4 ..];
+        return rest[0 .. rest.index_of(" ") ?? rest.len];
+    }
+    return null;
+}
+
+// file:///…#L行,列 那里悬停有没有内容
+fn opens(an: *Analysis, a: mem.Allocator, at: []const u8) bool {
+    const hash = at.index_of("#L") ?? return false;
+    const comma = at[hash..].index_of(",") ?? return false;
+    const line = fmt.parse_int(u32, at[hash + 2 .. hash + comma], 10) catch return false;
+    const col = fmt.parse_int(u32, at[hash + comma + 1 ..], 10) catch return false;
+    const path = lsp.uri_to_path(a, at[0..hash]);
+    const unit = an.unit_of(a, path) ?? return false;
+    return queries.hover(
+        an,
+        a,
+        unit,
+        an.offset(unit, .{ .line = line - 1, .character = col - 1 }, .utf8),
+        .utf8
+    ) != null;
+}
+
+// at 是 文件:行:列（从 1 数，列按 UTF-8 字节）：那里悬停的原文，连同末尾的链接定义
+pub fn dump_hover(a: mem.Allocator, at: []const u8) u8 {
+    const c2 = at.last_index_of(":") ?? return 1;
+    const c1 = at[0..c2].last_index_of(":") ?? return 1;
+    const line = fmt.parse_int(u32, at[c1 + 1 .. c2], 10) catch return 1;
+    const col = fmt.parse_int(u32, at[c2 + 1 ..], 10) catch return 1;
+    var s = Session.init(a);
+    defer s.deinit();
+    const path = io.path.absolute(a, at[0..c1]) catch return 1;
+    defer mem.free(a, path);
+    const an = s.analyze(path);
+    defer an.destroy();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const unit = an.unit_of(arena.allocator(), path) ?? return 1;
+    const offset = an.offset(unit, .{ .line = line -| 1, .character = col -| 1 }, .utf8);
+    const h = queries.hover(an, arena.allocator(), unit, offset, .utf8) ?? {
+        io.println("nothing there");
+        return 1;
+    };
+    io.println(h.contents.markup_content.value);
+    return 0;
 }

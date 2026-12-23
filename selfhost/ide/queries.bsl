@@ -15,9 +15,11 @@ import basalt.syntax.ast;
 import basalt.syntax.doc;
 import basalt.syntax.lexer;
 import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
-import basalt.front.code_index.{Ref, Decl, SymbolKind, detail_text};
+import basalt.front.code_index.{kind_of_type, Ref, Decl, SymbolKind, detail_text};
 import basalt.front.load;
 import basalt.front.types;
+import basalt.front.hir;
+import .names as named_things;
 import .analysis.{Analysis, diagnostic};
 import .lang_docs;
 import .keyword_docs;
@@ -243,8 +245,10 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     var of_type = Span{}; // 值的类型的声明
     var regions: RawList(Span) = .{}; // 悬停的文字照着的源码（名字的种类、去处从里面来）
     defer regions.deinit(a);
+    var ty: ?*const types.Type = null; // 文字里写的类型：推出来的（const rows = …）源码里没写，名字从类型本身来
     if (ref_at(an, unit, offset)) |r| {
         text = detail_text(a, r);
+        ty = r.detail.ty;
         at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
         self = .{ .decl = r.decl, .kind = r.kind, .is_mut = r.is_mut };
         of_type = r.of_type;
@@ -293,15 +297,23 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
                     and (best == null or width(t.span) < width(an.index.types.items[best].span)))
                 best = i;
         }
-        const i = best ?? return null;
-        text = types.type_name(a, an.index.types.items[i].ty);
-        at = an.index.types.items[i].span;
+        if (best) |i| {
+            ty = an.index.types.items[i].ty;
+            text = types.type_name(a, an.index.types.items[i].ty);
+            at = an.index.types.items[i].span;
+        } else {
+            const x = scoped_hover(an, a, unit, offset) ?? return null;
+            text = x.text;
+            at = x.at;
+            self = .{ .decl = x.decl, .kind = x.kind };
+            docs = doc_of(an, a, x.decl, x.kind, an.span_text(at));
+        }
     }
     var md: RawList(u8) = .{};
     md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```"));
     if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}"));
     if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```"));
-    hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}"), regions.items, of_type, self, enc);
+    hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}"), regions.items, of_type, ty, self, at, enc);
     return .{
         .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a) } },
         .range = an.range(at, enc)
@@ -324,7 +336,7 @@ fn decl_line_region(an: *const Analysis, decl: Span) Span {
 // [basalt.declaration] 是悬停的名字自己的声明（插件的“去源码”、弹窗底下写的位置）
 fn hover_names(
     an: *const Analysis, a: mem.Allocator, md: *RawList(u8), shown: []const u8, regions: []const Span, of_type: Span,
-    self: HoverSelf, enc: Encoding
+    ty: ?*const types.Type, self: HoverSelf, at: Span, enc: Encoding
 ) void {
     var names: RawList(HoverName) = .{};
     const has_self = an.known(self.decl) and self.decl.end > self.decl.begin;
@@ -333,6 +345,7 @@ fn hover_names(
             a, &names, shown, an.span_text(self.decl), self.decl, token_type(self.kind),
             token_mods(self.kind, self.is_mut) | m_declaration
         );
+    if (ty) |t| type_names(an, a, &names, shown, t, 0);
     for r in an.index.refs.items {
         const mods = token_mods(r.kind, r.is_mut);
         if (in_regions(regions, r.use))
@@ -351,6 +364,7 @@ fn hover_names(
         const k = kind_of_decl(an, of_type);
         add_name(a, &names, shown, an.span_text(of_type), of_type, token_type(k), token_mods(k, false));
     }
+    scoped_names(an, a, &names, shown, &.{ self.decl, of_type, at });
     var first = true;
     if (has_self) emit_name(an, a, md, &first, "basalt.declaration", self.decl, true, "", enc);
     const legend = semantic_legend();
@@ -370,6 +384,163 @@ fn hover_names(
     }
     names.deinit(a);
 }
+
+// 类型 t 写出来的那些名字：自己、泛型的实参、套着它的类型，指针 / 切片 / 可选 / 函数……里面的，匿名结构体的字段和它们的类型
+fn type_names(
+    an: *const Analysis, a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, t: *const types.Type, depth: u32
+) void {
+    if (depth > 8 or out.items.len > 200) return;
+    if (t.distinct_name) |d| return full_name(an, a, out, shown, d.name, .type);
+    switch (t.data) {
+        .pointer => |p| type_names(an, a, out, shown, p.elem, depth + 1),
+        .slice => |s| type_names(an, a, out, shown, s.elem, depth + 1),
+        .array => |x| type_names(an, a, out, shown, x.elem, depth + 1),
+        .vector => |v| type_names(an, a, out, shown, v.elem, depth + 1),
+        .optional => |e| type_names(an, a, out, shown, e, depth + 1),
+        .error_union => |u| type_names(an, a, out, shown, u.payload, depth + 1),
+        .gpu_buffer => |g| type_names(an, a, out, shown, g.elem, depth + 1),
+        .closure => |sig| type_names(an, a, out, shown, sig, depth + 1),
+        .function => |f| {
+            for p in f.params { type_names(an, a, out, shown, p, depth + 1); }
+            type_names(an, a, out, shown, f.ret, depth + 1);
+        },
+        .struct_ => |s| {
+            if (!s.structural()) return named_names(an, a, out, shown, t, depth);
+            for *f in s.fields.items {
+                if (f.origin.end > f.origin.begin and an.known(f.origin))
+                    add_name(a, out, shown, f.name, f.origin, token_type(.field), 0);
+                type_names(an, a, out, shown, f.ty, depth + 1);
+            }
+        },
+        .enum_, .union_ => named_names(an, a, out, shown, t, depth),
+        .interface_ => |i| {
+            full_name(an, a, out, shown, i.name[0 .. i.name.index_of("(") ?? i.name.len], .interface_);
+            if (i.env) |env| env_names(an, a, out, shown, env, depth);
+        },
+        else => {},
+    }
+}
+
+fn named_names(
+    an: *const Analysis, a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, t: *const types.Type, depth: u32
+) void {
+    const nd = switch (t.data) {
+        .struct_ => |s| &s.named,
+        .enum_ => |e| &e.named,
+        .union_ => |u| &u.named,
+        else => return,
+    };
+    if (nd.name_span.end > nd.name_span.begin and nd.unit < an.unit_count()) {
+        const decl = Span{ .unit = nd.unit, .begin = nd.name_span.begin, .end = nd.name_span.end };
+        if (an.known(decl)) add_name(a, out, shown, an.span_text(decl), decl, token_type(kind_of_type(t)), 0);
+    }
+    if (nd.env) |env| env_names(an, a, out, shown, env, depth);
+    if (nd.outer) |o| type_names(an, a, out, shown, o, depth + 1);
+}
+
+// 泛型的实参：类型，或者一个值（它的类型的名字也写在里面）
+fn env_names(
+    an: *const Analysis, a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, env: *const hir.Env, depth: u32
+) void {
+    for *kv in env.items {
+        switch (kv.value) {
+            .ty => |t| type_names(an, a, out, shown, t, depth + 1),
+            .expr => |e| type_names(an, a, out, shown, e.ty, depth + 1),
+            else => {},
+        }
+    }
+}
+
+fn full_name(
+    an: *const Analysis, a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, name: []const u8,
+    kind: SymbolKind
+) void {
+    const x = named_things.by_full_name(an, name) ?? return;
+    if (an.known(x.decl)) add_name(a, out, shown, an.span_text(x.decl), x.decl, token_type(kind), 0);
+}
+
+// 前面没说到的、说得不一样的（登记里几处同名）类型名：照写着它们的那段源码（悬停的名字的声明、它的类型的声明）的作用域去找（names.bsl）
+fn scoped_names(
+    an: *const Analysis, a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, places: []const Span
+) void {
+    var i: usize = 0;
+    while (i < shown.len) {
+        if (!ascii.is_ident(shown[i])) {
+            i += 1;
+            continue;
+        }
+        const from = i;
+        while (i < shown.len and ascii.is_ident(shown[i])) i += 1;
+        const word = shown[from..i];
+        if (!ascii.is_upper(word[0])) continue; // 类型照约定都是大写开头
+        var old: ?*HoverName = null;
+        for *n in out.items { if (n.name == word) old = n; }
+        if (old) |n| {
+            if (!n.many_kinds and !n.many_decls and an.known(n.decl) and n.decl.end > n.decl.begin) continue;
+        }
+        for at in places {
+            if (at.end <= at.begin) continue;
+            const of = qualifier(shown, from);
+            const x = (if (of.len != 0) named_things.find_in(an, a, at, of, word)
+                else named_things.find(an, a, at, word)) ?? continue;
+            if (!an.known(x.decl)) continue;
+            const found = HoverName{ .name = word, .decl = x.decl, .ty = token_type(x.kind), .mods = 0 };
+            if (old) |n| n.* = found else out.push(a, found);
+            break;
+        }
+    }
+}
+
+// text[at..] 的名字前面写着的 名字.（mem.Allocator 的 mem）；没有是空的
+fn qualifier(text: []const u8, at: usize) []const u8 {
+    if (at < 2 or text[at - 1] != '.') return "";
+    var end = at - 1;
+    if (text[end - 1] == ')') { // Adapter(C, D).SessionOf：看括号前面的名字
+        var open: u32 = 0;
+        while (end > 0) {
+            end -= 1;
+            if (text[end] == ')') open += 1;
+            if (text[end] == '(') open -= 1;
+            if (open == 0) break;
+        }
+    }
+    var from = end;
+    while (from > 0 and ascii.is_ident(text[from - 1])) from -= 1;
+    return text[from..end];
+}
+
+// 索引里没有的名字（依赖包的函数体里、没人用的泛型的参数）：照作用域找到声明，按声明写
+fn scoped_hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) ?ScopedHover {
+    const text = an.text_of(unit).bytes;
+    var from = #min(offset as usize, text.len);
+    while (from > 0 and ascii.is_ident(text[from - 1])) from -= 1;
+    var to = from;
+    while (to < text.len and ascii.is_ident(text[to])) to += 1;
+    if (to == from) return null;
+    const word = text[from..to];
+    const at = Span{ .unit, .begin = from as u32, .end = to as u32 };
+    const of = qualifier(text, from);
+    const x = (if (of.len != 0) named_things.find_in(an, a, at, of, word)
+        else named_things.find(an, a, at, word)) ?? return null;
+    if (!an.known(x.decl)) return null;
+    if (x.kind == .type_param)
+        return .{ .at, .decl = x.decl, .kind = x.kind, .text = fmt.alloc_print(a, $"type parameter {word}") };
+    if (fn_named_at(an, a, x.decl)) |n|
+        return .{
+            .at,
+            .decl = x.decl,
+            .kind = .function,
+            .text = doc.fn_signature(a, an.text_of(x.decl.unit).bytes, n.data.fn_decl, null)
+        };
+    return .{
+        .at,
+        .decl = x.decl,
+        .kind = x.kind,
+        .text = type_outline(an, a, x.decl) ?? fmt.alloc_print(a, $"{kind_word(x.kind)} {word}")
+    };
+}
+
+const ScopedHover = struct { at: Span, decl: Span, kind: SymbolKind, text: []const u8 };
 
 const HoverSelf = struct { decl: Span = .{}, kind: SymbolKind = .local, is_mut: bool = false };
 
@@ -1198,7 +1369,9 @@ fn param_hints(
                 continue;
             out.push(a, .{
                 .position = an.position(unit, arg.span.begin, enc),
-                .label = .{ .string = fmt.alloc_print(a, $"{p}:") },
+                .label = .{ .inlay_hint_label_part_array = param_label(
+                    an, a, p, r.decl.unit, &fd.params[i + skip], enc
+                ) },
                 .kind = .parameter,
                 .padding_right = true
             });
@@ -1207,6 +1380,18 @@ fn param_hints(
     nodes.deinit(a);
     fns.deinit(a);
     refs.deinit(a);
+}
+
+// "名字:"，名字带上形参声明的位置
+fn param_label(
+    an: *const Analysis, a: mem.Allocator, name: []const u8, unit: u32, p: *const ast.Param, enc: Encoding
+) []protocol.InlayHintLabelPart {
+    const at = Span{ .unit, .begin = p.span.begin, .end = p.span.begin + name.len as u32 };
+    const uri = lsp.path_to_uri(a, an.path_of(unit)) catch "";
+    return mem.dupe(a, protocol.InlayHintLabelPart, &.{.{
+        .value = fmt.alloc_print(a, $"{name}:"),
+        .location = if (uri.len == 0) null else .{ .uri, .range = an.range(at, enc) }
+    }});
 }
 
 // Type.f(x, …)、mod.f(…)：self 写在实参里
@@ -1224,6 +1409,40 @@ fn names_type(refs: *const HashMap(u32, *const Ref), base: *ast.Node) bool {
     };
 }
 
+// ": 类型" 切成一段段：里面的类型名带上声明的位置（编辑器里 Ctrl+单击能跳），同悬停的规则
+fn type_label(
+    an: *const Analysis, a: mem.Allocator, t: *const types.Type, enc: Encoding
+) []protocol.InlayHintLabelPart {
+    const text = fmt.alloc_print(a, $": {types.type_name(a, t)}");
+    var names: RawList(HoverName) = .{};
+    defer names.deinit(a);
+    type_names(an, a, &names, text, t, 0);
+    var parts: RawList(protocol.InlayHintLabelPart) = .{};
+    var done: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (!ascii.is_ident(text[i])) {
+            i += 1;
+            continue;
+        }
+        const from = i;
+        while (i < text.len and ascii.is_ident(text[i])) i += 1;
+        for *n in names.items {
+            if (n.name != text[from..i] or n.many_decls or n.many_kinds or !an.known(n.decl)) continue;
+            const at = protocol.Location{
+                .uri = lsp.path_to_uri(a, an.path_of(n.decl.unit)) catch break,
+                .range = an.range(n.decl, enc)
+            };
+            if (from > done) parts.push(a, .{ .value = text[done..from] });
+            parts.push(a, .{ .value = text[from..i], .location = at });
+            done = i;
+            break;
+        }
+    }
+    if (done < text.len) parts.push(a, .{ .value = text[done..] });
+    return parts.to_owned_slice(a);
+}
+
 pub fn inlay_hints(
     an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding
 ) []protocol.InlayHint {
@@ -1234,7 +1453,7 @@ pub fn inlay_hints(
         if (h.at.unit == unit and h.at.begin >= begin and h.at.begin <= end and !seen.put(a, h.at.begin)) {
             out.push(a, .{
                 .position = an.position(unit, h.at.begin, enc),
-                .label = .{ .string = fmt.alloc_print(a, $": {types.type_name(a, h.ty)}") },
+                .label = .{ .inlay_hint_label_part_array = type_label(an, a, h.ty, enc) },
                 .kind = .type_
             });
         }
@@ -2108,6 +2327,55 @@ test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值�
     try #expect(ht.index_of("// 1 byte, align 1 (") != null);
 }
 
+test "LSP 的查询：悬停和行内提示里的类型名都有去处——推出来的类型、匿名结构体的字段、类型函数、类型参数、Self、模块.名字" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            \\import .geo;
+            \\import .geo.{Bag, Point};
+            \\const Extra = struct { code: u32 = 0 };
+            \\fn rows(xs: []const Point) []const Point { return xs; }
+            \\pub fn main() void {
+            \\    const one = geo.origin();
+            \\    const got = rows(&.{one});
+            \\    const bag = Bag(Extra){ .x = .{} };
+            \\    _ = bag.with(.{});
+            \\    const made = .{ .extra = Extra{}, .at = one };
+            \\    _ = .{ got, made };
+            \\}
+        },
+        .{
+            "geo.bsl",
+            \\pub const Point = struct { x: i32 = 0 };
+            \\pub fn origin() Point { return .{}; }
+            \\pub fn Bag(T: type) type {
+            \\    return struct {
+            \\        x: T,
+            \\        pub fn with(self: Self, y: T) Bag(T) { return if (true) .{ .x = y } else self; }
+            \\    };
+            \\}
+        }
+    };
+    var f = try Fixture.init(testing.allocator(), "hover_links", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    const got = hover(f.an, a, u, f.pos(u, "got ="), .utf8).!.contents.markup_content.value; // got: []const Point，源码里没写
+    try #expect(got.contains("[Point]: file:///") and got.contains("geo.bsl#L1,11"));
+    const bag = hover(f.an, a, u, f.pos(u, "bag ="), .utf8).!.contents.markup_content.value;
+    try #expect(bag.contains("[Extra]: file:///") and bag.contains("app.bsl#L3,7"));
+    const made = hover(f.an, a, u, f.pos(u, "made ="), .utf8).!.contents.markup_content.value;
+    try #expect(made.contains("[Extra]: file:///") and made.contains("[Point]: file:///"));
+    const with = hover(f.an, a, u, f.pos(u, "with("), .utf8).!.contents.markup_content.value; // 签名里的：geo.bsl 里才有的名字
+    try #expect(with.contains("[T]: file:///") and with.contains("geo.bsl#L3,12"));
+    try #expect(with.contains("[Self]: file:///") and with.contains("[Bag]: file:///"));
+    for h in inlay_hints(f.an, a, u, 0, f.an.text_of(u).bytes.len as u32, .utf8) { // 类型的提示：名字那一段有位置
+        var word = "";
+        for p in h.label.inlay_hint_label_part_array { if (p.location != null) word = p.value; }
+        try #expect(word.len != 0);
+    }
+}
+
 test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一行以前的参数和局部变量，一行上同一个名字一次" {
     const files = [_][2][]const u8{
         .{
@@ -2181,6 +2449,38 @@ test "LSP：类型函数里的局部常量在返回的类型里也认得；照�
     try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "not in"), .utf16)).index_of("不在里面") != null);
 }
 
+test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的那一行（翻出来的节点自己没有位置）" {
+    const source =
+        \\const Person = struct { id: i64 };
+        \\fn Src(E: type) type {
+        \\    return struct {
+        \\        pub const Entity = E;
+        \\        pub fn param(self: *const Src(E), v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn run_query(self: *const Src(E), tree: struct { nodes: []const u8 = &.{} }, params: []const i64, f: Fn(E) $R) R {
+        \\            _ = self;
+        \\            _ = tree;
+        \\            _ = params;
+        \\            if (#size_of(R) != 0) #compile_error("no plan for this query");
+        \\            return undefined;
+        \\        }
+        \\    };
+        \\}
+        \\pub fn main() void {
+        \\    const people = Src(Person){};
+        \\    _ = people.where(|p| => p.id > 3).select(|p| => p.id);
+        \\}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "query_notes", files[0..], "app.bsl");
+    defer f.deinit();
+    var found = false;
+    for *d in f.an.w.diags.items {
+        if (d.code != "S029") continue;
+        for n in d.notes.items { found = found or f.an.span_text(n.span).starts_with("people.where"); }
+    }
+    try #expect(found);
+}
+
 test "LSP：没人用的泛型里，方法返回自己这个类型函数的更大的实例（Bound(Paged(Q))）：分析有尽头，方法体里照样认得" {
     const source =
         \\fn Paged(Q: type) type {
@@ -2246,7 +2546,8 @@ test "LSP 的查询：参数提示按类型认接收者（c: *Cx），泛型容�
     var out = List(u8).init(a);
     defer out.deinit();
     for h in inlay_hints(f.an, a, u, 0, text.len as u32, .utf8) {
-        if (h.label is .string s) { if (s.ends_with(":")) { out.append_slice(s); out.push(' '); } }
+        const s = h.label.inlay_hint_label_part_array[0].value;
+        if (s.ends_with(":") and s.len > 1) { out.append_slice(s); out.push(' '); }
     }
     try #expect(out.as_slice() == "first: second: first: second: T: next: twice: ");
     const sig = signature_help(f.an, a, u, text, f.pos(u, "1, 2);"), .utf8).!;

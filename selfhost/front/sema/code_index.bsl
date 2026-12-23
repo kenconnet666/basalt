@@ -46,8 +46,10 @@ pub fn detail_text(a: mem.Allocator, r: *const Ref) []const u8 {
     out.append_slice(a, d.lead);
     out.append_slice(a, d.name);
     if (d.ty) |t| {
+        const shown = types.type_name(a, t);
+        if (shown == d.name) return out.to_owned_slice(a); // 占位的类型参数：绑的就是自己
         if (d.name.len != 0) out.append_slice(a, d.sep);
-        out.append_slice(a, types.type_name(a, t));
+        out.append_slice(a, shown);
         if (d.resource and body_resource(t))
             out.append_slice(
                 a,
@@ -880,11 +882,15 @@ pub fn index_type_use(c: *Checker, use: Span, s: *Symbol) void {
     switch (s.kind) {
         .type => {
             const t = s.ty ?? return;
-            const shown = tname(c, t);
             // 别名（const Md = llvm.Metadata;、const Selector = []Filter;）：悬停写出它自己的名字和指到的类型
-            const detail = if (s.name.len != 0 and s.name != shown) fmt.alloc_print(c.al(), $"type {s.name} = {shown}")
-                else fmt.alloc_print(c.al(), $"type {shown}");
-            ix.ref(use, s.span, said(detail), kind_of_type(t), false, false);
+            ix.ref(
+                use,
+                s.span,
+                .{ .lead = "type ", .name = s.name, .sep = " = ", .ty = t },
+                kind_of_type(t),
+                false,
+                false
+            );
         },
         .ctor => ix.ref(
             use, s.span, said(fmt.alloc_print(c.al(), $"type {s.name}(…)")), ctor_symbol_kind(s), false, false
@@ -997,10 +1003,14 @@ pub fn index_binding(c: *Checker, use0: Span, name: []const u8, v: hir.Value) vo
     const at = param_decl(c, use, name) ?? Span{};
     switch (v) {
         .ty => |t| {
-            const shown = tname(c, t);
-            const detail = if (shown == name) fmt.alloc_print(c.al(), $"type parameter {name}")
-                else fmt.alloc_print(c.al(), $"type parameter {name} = {shown}");
-            ix.ref(use, at, said(detail), .type_param, false, false);
+            ix.ref(
+                use,
+                at,
+                .{ .lead = "type parameter ", .name = name, .sep = " = ", .ty = t },
+                .type_param,
+                false,
+                false
+            );
         },
         .int => |n| ix.ref(use, at, said(fmt.alloc_print(c.al(), $"comptime {name} = {n.v}")), .param, false, false),
         .bool_ => |b| ix.ref(use, at, said(fmt.alloc_print(c.al(), $"comptime {name} = {b}")), .param, false, false),
