@@ -215,7 +215,7 @@ fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) 
 }
 
 // 没有这个重载时的报错：整个运算符都没写、写了但收不了这个类型
-fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) *hir.Expr {
+pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) *hir.Expr {
     const display = t.named().!.display;
     if (t.named().!.ops.contains(name) and other != null) {
         rep(b, "S012", at, $"{display} has no '{name}' taking {tname(b, other.ty)}");

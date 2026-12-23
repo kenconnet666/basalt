@@ -1,4 +1,4 @@
-// 运算符重载的编译期检查（syntax.md 第 6 节）：没写的运算符、没写 operator== 的结构体用 ==、operator 函数要写在类型里
+// 运算符重载的编译期检查（syntax.md 第 6 节）：没写的运算符、没写 operator== 的结构体用 ==（放在可空里的也一样）、operator 函数要写在类型里
 const Vec2 = struct {
     x: f32,
     y: f32,
@@ -43,6 +43,11 @@ fn operator+(a: i32, b: i32) i32 { // #error(S005): goes inside a struct
 fn use(a: Vec2, b: Vec2) void {
     _ = a - b; // #error(S012): has no 'operator-'
     _ = a == b; // #error(S012): add '@derive(.eq)'
+    const maybe: ?Vec2 = a;
+    const other: ?Vec2 = null;
+    _ = maybe == other; // #error(S012): add '@derive(.eq)'
+    _ = maybe != other; // #error(S012): add '@derive(.eq)'
+    _ = maybe == b; // #error(S012): add '@derive(.eq)'
     _ = a + 1; // #error(S012): has no 'operator+' taking integer literal
     _ = -a; // #error(S012): has no 'operator-' with one parameter
 }

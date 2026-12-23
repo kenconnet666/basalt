@@ -621,7 +621,8 @@ fn payload_equal(t: *Type) bool {
 
 fn same_payload(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) *hir.Expr {
     if (directly_equal(x.ty)) return number_compare(b, .eq, x, y, span);
-    return overloaded_binary(b, "operator==", x, y, span, span) ?? error_expr(b, span);
+    // 类型有名字但没写 ==：照不带可空时那样报（以前不报、留下一个出错的表达式，生成的 IR 不合法）
+    return overloaded_binary(b, "operator==", x, y, span, span) ?? no_op(b, x.ty, "operator==", span, y);
 }
 
 // ?T == T：没有值就不等于任何值（同 Zig），!= 正好反过来；两边各算一次、先左后右。载荷不能直接比的给 null，照常报。
