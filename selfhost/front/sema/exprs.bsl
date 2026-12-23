@@ -2581,7 +2581,9 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         if (is_err(then.ty) or is_err(otherwise.ty)) return mk_at(b, b.tt().error_t, e.span, .undef);
         return mk_at(b, to, e.span, .{ .if_expr = .{ .cond = f.cond, .then, .otherwise } });
     }
-    if (from.data == .enum_literal and e.data == .str) { // 枚举字面量碰到有类型的地方：照那个类型重新查 .名字
+    // 枚举字面量碰到有类型的地方：照那个类型重新查 .名字。要的就是包着枚举字面量的（?T、!T，T 是 comptime x: $T 收的 .left）：
+    // 没有可查的成员，照常包（下面的 switch）——再去查会回到这里，没完没了
+    if (from.data == .enum_literal and e.data == .str and !wraps_self) {
         if (to.data == .enum_literal) return e;
         var node = ast.Node{
             .span = .{ .begin = e.span.begin, .end = e.span.end },
