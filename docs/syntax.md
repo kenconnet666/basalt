@@ -1955,7 +1955,8 @@ _ = try db.from(User).where(|u| => u.age < 18).set(.{ .status = "minor" });
 - 子句：`where`（`group_by` 以后是 HAVING）、`order_by` / `order_by_desc`、`then_by` / `then_by_desc`、`join` / `left_join` / `right_join(源, |a, b| => a.x == b.y)`、
   `cross_join(源)`（条件写在后面的 `where`）、`group_by(|u| => 键)`（后面的 lambda 的参数是分组 `g`：`g.key`、`g.count()`、`g.sum(|x| => …)`）、`select`。
 - lambda 的参数就是范围变量：同一条查询里名字要一样（自己定的：翻译按名字认范围变量）；join 以后多一个参数（`|u, p|`）。
-- lambda 里写在关系上的链（`u.posts.where(…).select(…)`）是嵌套投影；别的数据源上的链（`x in db.from(E).where(…).select(…)`）是子查询，
+  这个 lambda 用不到的写 `_`（`|a, _, c| => a.id == c.id`），第几个是哪张表看位置；一直写 `_` 的，后面第一个起了名的 lambda 定它的名字（2026-12-23 自己定的）。
+- lambda 里写在关系上的链（`u.posts.where(…).select(…)`）是嵌套投影，`.posts = u.posts` 是 `u.posts.select(|p| => p)`（一对多、多对多的关系：子行整个读出来；2026-12-23 自己定的，以前给的是一个可空的实体）；别的数据源上的链（`x in db.from(E).where(…).select(…)`）是子查询，
   条件和 select 里也能直接写 `posts.any(|p| => p.author == u.name)`、`posts.count(…)`（`posts` 是任意的数据源，不要求声明关系）；
   `(….select(…)).where(…)` 是派生表（在投影的结果上再查）。
 - 链里子句以外的（`take`、`skip`、`where_key`、`distinct_rows`、`with_deleted`、`no_interceptor`、`for_update`、出口 `to_list` / `first` / `count` / `set` / `delete` ……）

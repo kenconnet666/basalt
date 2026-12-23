@@ -14,7 +14,13 @@ pub const ExtraVar = struct { name: []const u8, idx: usize, src: ?*ast.Node = nu
 // any / count 的 lambda 参数（LSP：声明在哪、是哪个实体）
 pub const LambdaVar = struct { name: []const u8, span: ast.Span, ty: ?*Type };
 // 实体的 relations 里的一项：声明（实体所在模块里的位置）、目标实体、写法（has_many(Post)）
-pub const Relation = struct { decl: Span, target: ?*Type, shown: []const u8, required: bool = false }; // required：一定有目标（INNER JOIN，点出来的列不可空）
+pub const Relation = struct {
+    decl: Span,
+    target: ?*Type,
+    shown: []const u8,
+    required: bool = false,
+    many: bool = false
+}; // required：一定有目标（INNER JOIN，点出来的列不可空）；many：对着几行（一对多、多对多）
 
 // 子查询读的表：rel 不空时 node 是关系的基（实体）的节点号；空的是 Cx.frees 的下标
 pub const SubOwner = struct { node: u32, rel: []const u8, target: ?*Type };
@@ -237,7 +243,8 @@ pub const Cx = struct {
             return .{
                 .decl = .{ .unit = unit, .begin = it.name_span.begin, .end = it.name_span.end },
                 .target,
-                .shown = if (shown.len > 60) shown[0..60] else shown
+                .shown = if (shown.len > 60) shown[0..60] else shown,
+                .many = shown.starts_with("has_many") or shown.starts_with("many_to_many")
             };
         }
         return null;
@@ -266,7 +273,8 @@ pub const Cx = struct {
             .decl = decl,
             .target,
             .shown = fmt.alloc_print(self.al(), $"{owner_name}.{name} → {tn}"),
-            .required = req
+            .required = req,
+            .many = if (const_field(r, "kind")) |k| is_tag(k, "has_many") or is_tag(k, "many_to_many") else false
         };
     }
 
@@ -1578,6 +1586,14 @@ pub fn const_field(e: *hir.Expr, name: []const u8) ?*hir.Expr {
         if (f.name == name and i < e.data.struct_init.len) return e.data.struct_init[i];
     }
     return null;
+}
+
+// 枚举常量 e 是不是成员 name
+fn is_tag(e: *hir.Expr, name: []const u8) bool {
+    if (e.ty.data != .enum_ or e.data != .int) return false;
+    const et = e.ty.data.enum_;
+    const i = et.member_index(name) ?? return false;
+    return et.members.items[i].value as i512 == e.data.int;
 }
 
 // Schema 的实参里 .{ .Owner = .{ .name = query.many(…) } } 那一项（App 起别名时记下的右边；没记下给 null）：LSP 跳到它、关系上的条件从它读

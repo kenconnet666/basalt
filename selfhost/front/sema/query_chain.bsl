@@ -19,6 +19,7 @@ db.from(P).take(10).where(…) 是先取十行再筛（派生表），和内存�
 *//
 
 import std.core.mem;
+import std.core.fmt;
 import std.core.collections.{RawList, HashMap};
 import basalt.syntax.ast;
 import .code_index.{index_builtin, index_decl};
@@ -247,12 +248,23 @@ fn has_lambda(args: []*ast.Node) bool {
     return false;
 }
 
+// 范围变量的名字；写 `_`（用不到这张表）的给一个写不出来的名字
+fn range_name(b: *Body, p: *const ast.Capture) []const u8 {
+    return if (p.name == "_") fmt.alloc_print(b.al(), $"_#{p.span.begin}") else p.name;
+}
+
+fn is_unnamed(name: []const u8) bool {
+    return name.starts_with("_#");
+}
+
 // 把链改写成查询（at 是整条链的位置；出过错的给 error_node）；outer 是外层查询的范围变量（嵌套的链：u.posts.where(…) 的根是外层的变量上的关系，不查类型）
 fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: []const []const u8) *ast.Node {
     var clauses = RawList(ast.QueryClause){};
     clauses.push(b.al(), .{ .kind = .from, .expr = root, .span = root.span });
     var names = RawList([]const u8){}; // 现在的范围变量（第一个 lambda 定下；join 以后多一个；group_by 以后是分组 g）
     defer names.deinit(b.al());
+    var owners = RawList(usize){}; // names 里每个是哪个子句的变量：写 `_` 的，后面的 lambda 起了名再换上
+    defer owners.deinit(b.al());
     var named = false;
     var again = RawList(ast.ParamAgain){};
     var params: HashMap([]const u8, ast.Span) = .{}; // LSP：范围变量第一次写在哪
@@ -309,28 +321,32 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
                 break;
             }
             const p0 = lam.params[0].pattern;
-            names.push(b.al(), p0.name);
-            if (group_at) |gi| {
-                clauses.items[gi].name = p0.name;
-                clauses.items[gi].name_span = p0.span;
-            } else {
-                clauses.items[0].name = p0.name;
-                clauses.items[0].name_span = p0.span;
-            }
+            const first_at = group_at ?? 0;
+            names.push(b.al(), range_name(b, p0));
+            owners.push(b.al(), first_at);
+            clauses.items[first_at].name = names.items[0];
+            clauses.items[first_at].name_span = p0.span;
             named = true;
             if (cross_at) |ci| { // 第一个 lambda 前面就 cross_join 了：第二个参数是连进来的变量
                 const p = lam.params[lam.params.len - 1].pattern;
-                clauses.items[ci].name = p.name;
+                names.push(b.al(), range_name(b, p));
+                owners.push(b.al(), ci);
+                clauses.items[ci].name = names.items[^1];
                 clauses.items[ci].name_span = p.span;
-                names.push(b.al(), p.name);
                 cross_at = null;
             }
         } else {
-            for nm, k in names.items, [0..) {
-                if (lam.params[k].pattern.name != nm) {
+            for *nm, k in names.items, [0..) {
+                const p = lam.params[k].pattern;
+                if (p.name == "_") continue; // 这个 lambda 用不到它
+                if (is_unnamed(nm.*)) { // 前面都写的 `_`：名字从这里起
+                    nm.* = p.name;
+                    clauses.items[owners.items[k]].name = p.name;
+                    clauses.items[owners.items[k]].name_span = p.span;
+                } else if (p.name != nm.*) {
                     rep(
                         b, "S002", lam.params[k].pattern.span,
-                        $"the lambdas of one query name the range variable the same: '{nm}'"
+                        $"the lambdas of one query name the range variable the same: '{nm.*}'"
                     );
                     failed = true;
                 }
@@ -338,14 +354,16 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
             if (failed) break;
             if (cross_at) |ci| { // cross_join 以后第一个 lambda：最后一个参数是连进来的变量
                 const p = lam.params[lam.params.len - 1].pattern;
-                clauses.items[ci].name = p.name;
+                names.push(b.al(), range_name(b, p));
+                owners.push(b.al(), ci);
+                clauses.items[ci].name = names.items[^1];
                 clauses.items[ci].name_span = p.span;
-                names.push(b.al(), p.name);
                 cross_at = null;
             }
         }
         for p in lam.params { // 后面的 lambda 里同名的指着第一个：改名要一起改
             const here = p.pattern.span;
+            if (p.pattern.name == "_") continue;
             if (params.get(p.pattern.name)) |first| {
                 again.push(b.al(), .{ .name = p.pattern.name, .at = here, .first });
             } else {
@@ -387,18 +405,20 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
                 else .join;
             clauses.push(b.al(), .{
                 .kind = kind,
-                .name = p.name,
+                .name = range_name(b, p),
                 .name_span = p.span,
                 .expr = l.args[0],
                 .key_l = if (keys_only) body.data.binary.lhs else body,
                 .key_r = if (keys_only) body.data.binary.rhs else null,
                 .span = l.span
             });
-            names.push(b.al(), p.name);
+            owners.push(b.al(), clauses.items.len - 1);
+            names.push(b.al(), clauses.items[^1].name);
         } else if (l.name == "group_by") {
             const v = mk_ident(b, names.items[0], lam.params[0].pattern.span);
             group_at = clauses.items.len;
             clauses.push(b.al(), .{ .kind = .group, .expr = v, .key_l = body, .span = l.span });
+            owners.items = owners.items[0..0];
             names.items = names.items[0..0]; // 后面的 lambda 的参数是分组 g，名字由第一个 lambda 定
             named = false;
             params.clear();
@@ -414,6 +434,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
             clauses.items[gi].name = gname;
             clauses.items[gi].name_span = at;
             names.push(b.al(), gname);
+            owners.push(b.al(), gi);
             sel = mk_node(b, at, .{ .field = .{ .base = mk_ident(b, gname, at), .name = "key", .name_span = at } });
         }
     }

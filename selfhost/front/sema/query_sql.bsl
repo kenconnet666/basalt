@@ -172,7 +172,8 @@ const Plan = struct {
             },
             .anon_init => |its| {
                 var items = RawList(ast.InitItem){};
-                for it in its {
+                for given in its {
+                    const it = whole_list(cx, given);
                     var changed = it;
                     if (nested_query(it.value) != null) {
                         changed.value = nested_item(cx, it, &self.nested, &self.nested_count) ?? continue;

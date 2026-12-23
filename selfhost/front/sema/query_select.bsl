@@ -523,6 +523,14 @@ pub fn embedded_struct(sf: StructField) ?*Type {
 
 // select 的一项：套着的对象（.stats = .{ .posts = u.posts.count(), … }）按叶子拆成一列一列（次序同字段，解码时按 #is_anon 拼回），别的是一列
 pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
+    if (list_of(cx, v)) |name| {
+        rep(
+            cx.b, "S002", v.span,
+            $"'{name}' is a list of rows: select it as a field ('.{name} = …') at the top level, or pick from it with .{name}.select(|x| => …)"
+        );
+        cx.failed = true;
+        return;
+    }
     if (entity_of(cx, v)) |et| { // 整个实体（.user = u、.company = u.company、嵌套投影的 select p）：展开成它的每一列（解码时按字段接着读回实体）
         for sf in et.data.struct_.fields.items {
             const item = cx.field(v, sf.name);
@@ -572,6 +580,34 @@ pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
         }
         flat_select(cx, x.value, ids);
     }
+}
+
+// select 里直接写一对多的关系（.posts = u.posts）：就是 u.posts.select(|p| => p)，子行整个读出来（对照 easy-query 的 include）
+pub fn whole_list(cx: *Cx, it: ast.InitItem) ast.InitItem {
+    if (list_of(cx, it.value) == null) return it;
+    const row = "_#row";
+    const span = ast.Span{ .begin = it.value.span.begin, .end = it.value.span.begin }; // 写不出来的变量：不占地方，LSP 不看
+    const q = mem.create(cx.al(), ast.Query);
+    q.* = .{
+        .clauses = mem.dupe(cx.al(), ast.QueryClause, &.{
+            .{ .kind = .from, .name = row, .name_span = span, .expr = it.value, .span = it.value.span }
+        }),
+        .select = cx.ident(row),
+        .select_span = span
+    };
+    const n = mem.create(cx.al(), ast.Node);
+    n.* = .{ .span = it.value.span, .data = .{ .query = q } };
+    var out = it;
+    out.value = n;
+    return out;
+}
+
+// v 是一对多、多对多的关系本身（u.posts）：给它的名字；别的给 null
+fn list_of(cx: *Cx, v: *ast.Node) ?[]const u8 {
+    if (v.data != .field or entity_of(cx, v) == null) return null;
+    const f = v.data.field;
+    const r = cx.relation_of(cx.chain_type(f.base) ?? return null, f.name) ?? return null;
+    return if (r.many) f.name else null;
 }
 
 pub fn nested_query(v: *ast.Node) ?*ast.Node {
@@ -676,7 +712,8 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
     switch (nsel.data) {
         .anon_init => |its| {
             var new_items = RawList(ast.InitItem){};
-            for x in its {
+            for given in its {
+                const x = whole_list(cx, given);
                 var changed = x;
                 if (nested_query(x.value) != null) { // 两层：子行里再有一对多的列表
                     changed.value = nested_item(cx, x, terms, count) ?? continue;

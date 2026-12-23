@@ -25,6 +25,9 @@ fn uses() void {
     const people = Src(Person){};
     const a = people.where(|p| => p.id > 1).select(|x| => x.name); // #error(S002): the lambdas of one query name the range variable the same: 'p'
     const c = people.then_by(|p| => p.id).select(|p| => p); // #error(S002): 'then_by' adds a key to an 'order_by' right before it
+    // `_` 是用不到的那张表：不算名字不一样，名字由后面起了名的 lambda 定
+    const e = people.where(|_| => 1 == 1).order_by(|p| => p.id).select(|x| => x.name); // #error(S002): the lambdas of one query name the range variable the same: 'p'
+    _ = e;
     _ = a;
     _ = c;
 }
