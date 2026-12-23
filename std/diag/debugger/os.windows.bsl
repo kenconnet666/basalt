@@ -162,6 +162,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     var ev: [176]u8 = undefined;
     while (true) {
         if (WaitForDebugEvent(&ev, 10000) == 0) return error.launch_failed;
+        if (foreign(d, &ev)) continue;
         const code = rd32(&ev, 0);
         if (code == ev_create_process) {
             close_event_file(&ev);
@@ -171,6 +172,18 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         }
         _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
     }
+}
+
+// 调试事件是按线程收的：这个线程上一个会话结束时，被它结束的进程的退出事件可能还没到（收的时候只等两秒，机器忙时
+// 等不到），下一个会话一等就先收到它——以前算到了新会话头上，没跑的程序就“退出了”（2026-12-23 全测里出过一次）。
+// 别的进程的事件替它继续掉，不算数。所以一个线程上一次只能有一个被调的进程在跑
+fn foreign(d: *Debugger, ev: []const u8) bool {
+    const pid = rd32(ev, 4);
+    if (pid == d.pid) return false;
+    const code = rd32(ev, 0);
+    if (code == 6 or code == ev_create_process) close_event_file(ev);
+    _ = ContinueDebugEvent(pid, rd32(ev, 8), dbg_continue);
+    return true;
 }
 
 // CREATE_PROCESS 和 LOAD_DLL 里的文件句柄归调试器，继续事件不会自动关掉它们。
@@ -187,6 +200,7 @@ pub fn os_close(d: *Debugger) void {
         // 把剩下的事件收掉（进程退出的事件）
         var ev: [176]u8 = undefined;
         while (WaitForDebugEvent(&ev, 2000) != 0) {
+            if (foreign(d, &ev)) continue;
             const code = rd32(&ev, 0);
             if (code == 6 or code == ev_create_process) close_event_file(&ev);
             _ = ContinueDebugEvent(rd32(&ev, 4), rd32(&ev, 8), dbg_continue);
@@ -399,7 +413,10 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
     while (true) {
         if (ContinueDebugEvent(d.pid, d.tid, status) == 0) return error.system_error;
         status = dbg_continue;
-        if (WaitForDebugEvent(&ev, 0xffffffff) == 0) return error.system_error;
+        while (true) {
+            if (WaitForDebugEvent(&ev, 0xffffffff) == 0) return error.system_error;
+            if (!foreign(d, &ev)) break;
+        }
         d.tid = rd32(&ev, 8);
         switch (rd32(&ev, 0)) {
             ev_exit_process => {
@@ -1055,4 +1072,43 @@ pub fn os_state_at(r: CallReg) usize {
 /// 改成去调用以前这个系统还要动的：没有
 pub fn os_state_for_call(state: []u8) void {
     _ = state;
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import std.core.time;
+import std.io;
+import std.thread;
+
+@inline(.never)
+test fn lingering_marker(x: u32) u32 {
+    return #black_box(x) + 1;
+}
+
+test "被调的目标 lingering marker fixture" {
+    try #expect(lingering_marker(2) == 3);
+}
+
+test "调试器：这个线程上一个会话的进程退出得晚，它的事件不算到新会话头上（Windows）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).!;
+    var old = try launch(a, me, "lingering marker fixture");
+    defer old.deinit();
+    _ = try old.break_function("lingering_marker");
+    try #expect((try old.resume()) == .breakpoint);
+    var d = try launch(a, me, "lingering marker fixture");
+    defer d.deinit();
+    const id = try d.break_function("lingering_marker");
+    // 结束旧的、放它走，但不收它的退出事件：新会话下一次等事件时它已经在这个线程的队列里了
+    // （os_close 等了两秒没等到、下一个会话都起来了它才到，就是这样）
+    _ = TerminateProcess(old.process, 7);
+    _ = ContinueDebugEvent(old.pid, old.event_tid, dbg_continue);
+    old.done = true;
+    thread.sleep(time.Duration.from_ms(300));
+    const ev = try d.resume();
+    if (ev == .exited) io.eprintln($"the new session saw 'exited with code {ev.exited}'");
+    try #expect(ev == .breakpoint and ev.breakpoint == id);
 }

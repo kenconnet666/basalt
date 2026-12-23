@@ -1328,6 +1328,7 @@ test "调试器：panic 停进来时给出事的那一层和 panic 的话；C �
     var d = try launch_captured(a, (try io.process.exe_path(a)).!, &.{doomed_name});
     defer d.deinit();
     const ev = try d.resume();
+    if (ev == .exited) io.eprintln($"the target exited with code {ev.exited} instead of stopping at its panic");
     try #expect(ev == .exception);
     const frames = try d.source_stack(a, 64);
     const f = d.fault(a, frames) ?? return error.not_found;
