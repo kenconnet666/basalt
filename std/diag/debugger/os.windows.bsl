@@ -628,9 +628,10 @@ pub fn os_find_modules(d: *Debugger) !void {
         var path: [1024]u8 = undefined;
         const name = narrow(w[0..n], &path);
         if (d.module_bases.items.len == 0) { // 第一个是程序自己；刚起时表还没建好，排在前面的可能是 ntdll：当还没起来，等一等再看
-            if (name == null or !same_file(d.process, name.!)) return error.not_found;
+            const exe = name ?? return error.not_found;
+            if (!same_file(d.process, exe)) return error.not_found;
             d.primary.base = base;
-            if (name) |s| os_load_symbols(&d.primary, s) catch {};
+            os_load_symbols(&d.primary, exe) catch {};
         } else if (name) |s| add_library(d, s, base);
         d.module_bases.push(d.a, base);
     }
