@@ -2,6 +2,7 @@
 拼错了的名字：报“不认识这个名字 / 没有这个字段”时给出最像的那个（did you mean）和一键改法。
 最像怎么算在 std.core.text.nearest（照 rustc、TypeScript 的界限；只差下划线和大小写的算同一个：startsWith 是 starts_with）。
 拼写上没有像的，再看是不是别的语言里的叫法（append 之于 push，下面的 same_meaning；同 rustc 的 rustc_confusables）。
+单独写的名字先看是不是别的语言的类型名和字面量（int、string、nil、this，下面的 elsewhere）：这些不靠拼写像不像。
 候选的范围同查名字（resolve.lookup）、取成员（code_index.probe_type）的，但只看名字、不解析声明：
 报错的路上不再惹出别的错。
 *//
@@ -21,9 +22,14 @@ import .body.{Body};
 /// 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的、内建类型。
 /// types_only：写类型的位置，只给能当类型的。没有像的给 ""
 pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only: bool) []const u8 {
+    for pair in elsewhere[0..if (types_only) elsewhere_types else elsewhere.len] {
+        if (pair[0] == name) return pair[1];
+    }
     var n = near(name);
     const c = x.c;
     if (!types_only) {
+        for word in ([_][]const u8{ "null", "true", "false", "undefined" }) { n.offer(word); } // 拼错的字面量：nul、flase
+
         var body = scope;
         while (body) |b| {
             var i = b.names.items.len;
@@ -66,6 +72,19 @@ pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only
     for t in builtin_types { n.offer(t); }
     return n.pick();
 }
+
+// 别的语言的类型名、字面量在这里叫什么（名字正是左边的才算；前 elsewhere_types 项是类型）
+const elsewhere_types = 28;
+const elsewhere = [_][2][]const u8{
+    .{ "int", "i32" }, .{ "uint", "u32" }, .{ "long", "i64" }, .{ "ulong", "u64" }, .{ "short", "i16" },
+    .{ "ushort", "u16" }, .{ "float", "f32" }, .{ "double", "f64" }, .{ "char", "u8" }, .{ "byte", "u8" },
+    .{ "sbyte", "i8" }, .{ "boolean", "bool" }, .{ "Bool", "bool" }, .{ "size_t", "usize" }, .{ "ssize_t", "isize" },
+    .{ "int8_t", "i8" }, .{ "int16_t", "i16" }, .{ "int32_t", "i32" }, .{ "int64_t", "i64" }, .{ "uint8_t", "u8" },
+    .{ "uint16_t", "u16" }, .{ "uint32_t", "u32" }, .{ "uint64_t", "u64" }, .{ "string", "[]const u8" },
+    .{ "String", "[]const u8" }, .{ "str", "[]const u8" }, .{ "Void", "void" }, .{ "number", "f64" },
+    .{ "nil", "null" }, .{ "None", "null" }, .{ "nullptr", "null" }, .{ "NULL", "null" }, .{ "Nil", "null" },
+    .{ "True", "true" }, .{ "False", "false" }, .{ "TRUE", "true" }, .{ "FALSE", "false" }, .{ "this", "self" },
+};
 
 // 任意位宽的整数（u7、i128）不列：常用的这些够认出 ussize、boool、flaot
 const builtin_types = [_][]const u8{

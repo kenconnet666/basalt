@@ -756,6 +756,13 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
     const what = if (float_ok) "numbers" else "integers";
     const i = op as usize;
     const name = if (i < op_names.len) op_names[i] else "the operator";
+    if (op == .add and types.is_string(t)) { // "a" + "b"：别的语言里拼文本的写法
+        rep(
+            b, "S002", span,
+            $"'+' needs numbers, found {tname(b, t)}: text isn't joined with '+' ('++' joins text known when compiling; at run time it allocates: use fmt.alloc_print or a List)"
+        );
+        return false;
+    }
     rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}");
     return false;
 }

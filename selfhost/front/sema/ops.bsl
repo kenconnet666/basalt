@@ -267,6 +267,10 @@ pub fn op_binary(
     if (name == "operator∈" or name == "operator∉") {
         return symbol_membership(b, x, y, name == "operator∉", span, op_span);
     }
+    if (name == "operator<>" and x.ty.named() == null and y.ty.named() == null) { // a <> b：别的语言里的不等于
+        rep(b, "S012", op_span, $"'<>' isn't 'not equal' here: write '!='");
+        return error_expr(b, span);
+    }
     if (symbol_op(name[8..])) {
         rep(
             b, "S012", op_span,

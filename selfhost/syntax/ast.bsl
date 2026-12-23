@@ -373,6 +373,8 @@ pub const Module = struct {
     decls: []*Node,
     needs: ModuleNeeds = .{},
     keywords: []Span, // 当关键字用的上下文关键字的位置（LSP 的语义着色）
+    // 语法上坏掉的语句 / 声明（从它的开头到解析接上的地方）：里面没解析对，检查器在这些范围里不再报（多半是连带的）
+    broken: []Span = &.{},
     attr_args: []Span = &.{}, // 属性的 .名字 实参（@inline(.always)、@derive(.eq, .hash)）的名字的位置（LSP 当枚举成员着色）
 };
 

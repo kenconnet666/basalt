@@ -544,9 +544,21 @@ pub const World = struct {
     }
 
     pub fn add(self: *World, severity: Severity, code: []const u8, span: Span, message: []const u8) void {
+        if (self.in_broken(span)) { // 语法上坏掉的语句里的：语法错已经报了，这里的多半是连带的
+            self.last = null;
+            return;
+        }
         if (severity == .error_) self.errors += 1;
         self.last = self.diags.items.len;
         self.diags.push(self.a, .{ .severity, .code, .span, .message });
+    }
+
+    fn in_broken(self: *const World, span: Span) bool {
+        if (span.unit == no_unit or span.unit as usize >= self.prog.units.items.len) return false;
+        for b in self.prog.units.items[span.unit as usize].module.broken {
+            if (span.begin >= b.begin and span.begin < b.end) return true;
+        }
+        return false;
     }
 
     // 给刚报的那条加一个改法（刚报的被 @allow 消掉了就不加）

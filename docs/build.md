@@ -507,6 +507,17 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   可能出错的值（`try`、`catch`、`.!`）、该传地址（`&x`）、该解引用（`.*`）、切片当指针（`.ptr`）、数组当切片（`&x`）、
   只读的切片 / 指针不能变成可写的、bool / 枚举 / 整数之间写 `as`、条件里要 bool（`x != 0`）、单引号和双引号用错；
   不能赋值（S009）的说出是什么：切片的 `len` / `ptr`、调用返回的临时值的字段。提示里教的写法都有用例保证编得过。
+- **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
+  分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、
+  `function` / `func` / `def` / `fun 名字(…)`（`fn`）、`let x = …` / `x := …` / `int x = …` / `Point p;`（`const` / `var 名字: 类型`）、
+  switch 里的 `default:`（`else =>`）——只报这一句，名字、函数照样声明出来，后面用到它们不再连带报 unknown name；
+  **解析不下去**的——`i++` / `i--`（`i += 1`）、`a ? b : c`（`if (a) b else c`）、`not x`（`!x`）、`new T()`、`throw` / `raise`、`case 1:`、
+  顶层的 `class` / `struct Name { … }`——只报这一句（语法分析器的 `foreign`）。检查器这边：别的语言的类型名和字面量在 did you mean 里直接给出这里的叫法
+  （`int` → `i32`、`string` → `[]const u8`、`double` → `f64`、`nil` / `None` / `nullptr` → `null`、`True` → `true`、`this` → `self`，`sema/spelling.bsl` 的 `elsewhere`）；
+  `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。用例 `sema/other_languages.bsl`。
+- **语法上坏掉的语句里检查器不再报**（2026-12-23，自己定的）：语法分析器记下每条没解析对的语句 / 成员 / switch 分支的范围（`Module.broken`），
+  检查器落在这些范围里的诊断不记——那里的 unknown name、类型对不上多半是连带的（`throw error.bad;` 以前多报一条 unknown name 'throw'）；
+  旁边的语句照常查。类型的成员、switch 的分支出错以后的恢复停在这一层的逗号（以前一个字段写错，后面的字段连同整个方法都被跳过）。用例 `sema/broken_statements.bsl`。
 - **机器读的格式**（第十二批做了）：`run` / `build` / `test` / `bench` / `fuzz` 加 `--format=json`，诊断写成一行一个对象（stderr）：
   `severity`、`code`（有的话）、`file`、`line` / `col`、`end_line` / `end_col`（从 1 数，列按码点、同文字的；end 是结尾的后一列）、`message`、
   `notes`（同样的对象）、`fixes`（`title` 和 `edits`：位置加换上的 `text`，就是 `basalt fix` 和 LSP 快速修复用的那份；猜的带 `"guess": true`）。给 CI 和别的工具读（编辑器走 LSP）；
