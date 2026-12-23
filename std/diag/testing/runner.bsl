@@ -311,7 +311,7 @@ const Runner = struct {
         if (j.unreadable.len > 0) w.print($"can't read {j.unreadable}\n") catch {};
         if (j.ok and j.unreadable.len == 0) {
             self.passed += 1;
-            if (self.json) event("ok", j.name, null, j.ms) else w.print($"ok   {j.name}\n") catch {};
+            if (self.json) event("ok", j.name, null, j.ms) else io.println($"ok   {j.name}");
         } else {
             self.failed += 1;
             if (self.json) {
@@ -591,9 +591,9 @@ export fn bs_test_main(
         w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped}}}\n")
             catch {};
     } else if (skipped > 0) {
-        w.print($"{r.passed} passed, {r.failed} failed, {skipped} skipped ({by_tag.hint()})\n") catch {};
+        io.println($"{r.passed} passed, {r.failed} failed, {skipped} skipped ({by_tag.hint()})");
     } else {
-        w.print($"{r.passed} passed, {r.failed} failed\n") catch {};
+        io.println($"{r.passed} passed, {r.failed} failed");
     }
     bs_flush_stdout();
     return if (r.failed > 0) 1 else 0;

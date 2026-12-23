@@ -33,6 +33,8 @@ pub import .tz.{time_zone};
 
 extern fn bs_write_stdout(ptr: [*]const u8, len: usize) void;
 extern fn bs_flush_stdout() void;
+extern fn bs_line_begin() void; // 到 bs_line_end 为止写到标准输出的攒成一次写出去
+extern fn bs_line_end() void;
 extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
 
 // 直接读入（Windows 读标准输入的句柄，字节），不经 stdio：免得它预读下一条协议消息。读到头是 0，出错是 -1
@@ -103,13 +105,18 @@ pub fn random_bytes(buf: []u8) void {
     sys.random_bytes(buf);
 }
 
-// 打到标准输出，不换行：io.print($"共 {n} 项\n")、io.print("abc")；写不进去时不往上交（同 Zig 的 std.debug.print）
+// 打到标准输出，不换行：io.print($"共 {n} 项\n")、io.print("abc")；写不进去时不往上交（同 Zig 的 std.debug.print）。
+// 1 KB 以内一次写完：几个线程、进程一起打，不会穿插在一行中间
 pub fn print(s: fmt.Interp) void {
+    bs_line_begin();
+    defer bs_line_end(); // 洞里的 try 会从这里返回
     #write(&stdout_state, s) catch {};
 }
 
 // 打到标准输出再换行
 pub fn println(s: fmt.Interp) void {
+    bs_line_begin();
+    defer bs_line_end();
     #write(&stdout_state, s) catch {};
     stdout_state.write("\n") catch {};
 }

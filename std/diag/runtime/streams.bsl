@@ -54,6 +54,8 @@ threadlocal var capture: Capture = .{};
 export fn bs_capture_begin() void {
     capture.active = true;
     capture.len = 0;
+    flush_line();
+    line.depth = 0; // 上一个测试在打一行的中间 panic 了
 }
 
 // 交出的缓冲照 bs_capture_free 的约定放：前一个字里记着整块的容量（放的时候要大小）
@@ -123,11 +125,46 @@ export fn bs_output_redirected() bool {
     return capture.active or destination().entry != 0;
 }
 
+// io.print / println 一次要写的几段先攒着，一次写出去：Windows 上我们不缓冲，一段一次 WriteFile 的话，几个进程写同一个文件、管道时
+// 会穿插（12-23 全测的汇总行拼成过“4 passed, 01 failed”），也慢。只管标准输出：panic 的话写标准错误，写之前先把攒着的送走
+const Line = struct { depth: u32 = 0, len: usize = 0, buf: [1024]u8 = undefined };
+
+threadlocal var line: Line = .{};
+
+export fn bs_line_begin() void {
+    if (windows) line.depth += 1;
+}
+
+export fn bs_line_end() void {
+    if (!windows) return;
+    line.depth -= 1;
+    if (line.depth == 0) flush_line();
+}
+
+fn flush_line() void {
+    const n = line.len;
+    if (n == 0) return;
+    line.len = 0;
+    send(1, &line.buf, n);
+}
+
 fn write(fd: u32, ptr: [*]const u8, len: usize) void {
     if (capture.active) {
         capture.append(ptr, len);
         return;
     }
+    if (windows) {
+        if (fd != 1 or line.len + len > line.buf.len) flush_line();
+        if (fd == 1 and line.depth != 0 and len <= line.buf.len) {
+            for i in [0..len) { line.buf[line.len + i] = ptr[i]; }
+            line.len += len;
+            return;
+        }
+    }
+    send(fd, ptr, len);
+}
+
+fn send(fd: u32, ptr: [*]const u8, len: usize) void {
     const dest = destination();
     if (dest.entry != 0) {
         const sink = #ptr_from_int(Sink, dest.entry);
@@ -168,6 +205,7 @@ export fn bs_write_stderr(ptr: [*]const u8, len: usize) void {
 }
 
 export fn bs_flush_stdout() void {
+    flush_line();
     if (!windows and !bs_output_redirected()) _ = fflush(stream(1));
 }
 
@@ -184,6 +222,7 @@ extern fn setvbuf(file: *anyopaque, buf: ?[*]u8, mode: i32, size: usize) i32;
 
 // 退出前写出 C 所有的流（C 库写的也在里面）；Windows 上 basalt 自己不缓冲，包里的 C 代码的 FILE 由它自己的 C 库管
 pub fn flush_all() void {
+    flush_line();
     if (!windows) _ = fflush(null);
 }
 
