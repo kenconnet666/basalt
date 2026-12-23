@@ -283,7 +283,7 @@ fn skeletons(a: mem.Allocator, text: []const u8, start: u32) []const Skeleton {
         if (t.kind == .r_brace) depth -|= 1;
         prev = t.kind;
     }
-    if (!(prev in .{ .semicolon, .l_brace, .r_brace })) return &.{};
+    if (prev != .semicolon and prev != .l_brace and prev != .r_brace) return &.{};
     return if (depth == 0) declarations[0..] else statements[0..];
 }
 
@@ -376,7 +376,7 @@ pub fn completion(
                     and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label)
                     else "";
                 var snippet: ?[]const u8 = null;
-                if (!called and probe.hit and it.kind in .{ .function, .method }) {
+                if (!called and probe.hit and (it.kind == .function or it.kind == .method)) {
                     if (fns) |*x| snippet = x.call(it.decl, it.label, probe.member and !probe.on_type);
                 }
                 out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet); // 里层的先（探针记的先后）
