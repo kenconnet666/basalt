@@ -1267,24 +1267,26 @@ fn probe_table(
     }
 }
 
-// 单独的名字：作用域里的局部（里层的先）→ 泛型绑定 → 所在类型里的常量和类型别名 → 这个模块的声明和 import →
+// 单独的名字：作用域里的局部（里层的先，lambda 里连外层函数的）→ 泛型绑定 → 所在类型里的常量和类型别名 → 这个模块的声明和 import →
 // 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的（同 lookup 的先后）
 pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
     const c = x.c;
     const p = c.w.opts.probe.!;
     p.hit = true;
     p.types_only = types_only;
-    if (b != null) {
-        var i = b.names.items.len;
+    var scope = b;
+    while (scope) |sb| { // lambda 的体：外层函数的局部变量也能写（经上下文捕获），一层层往外
+        var i = sb.names.items.len;
         while (i > 0) {
             i -= 1;
-            const l = b.names.items[i].local;
+            const l = sb.names.items[i].local;
             if (!l.hidden)
                 probe_add(
-                    c, b.names.items[i].name, if (l.is_param or l.pasted_param) .param else .local, tname(c, l.ty),
+                    c, sb.names.items[i].name, if (l.is_param or l.pasted_param) .param else .local, tname(c, l.ty),
                     l.span
                 );
         }
+        scope = sb.parent;
     }
     if (x.env) |env| {
         for *e in env.items {
@@ -1307,7 +1309,8 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
     }
     probe_table(c, c, &c.syms, false, false);
     for s in c.src().siblings.items { probe_table(c, &c.w.mods[s], &c.w.mods[s].syms, true, true); }
-    probe_table(c, c, &c.auto_syms, false, false);
+    // index.bsl 的 auto import：这个文件夹的和上面各层的（同 lookup；以前只看了自己这个模块的表，别的文件里补不出来）
+    for idx in c.src().index_chain.items { probe_table(c, &c.w.mods[idx], &c.w.mods[idx].auto_syms, false, false); }
     for g in c.globs.items {
         if (g.unit != checker.no_unit) probe_table(c, &c.w.mods[g.unit], &c.w.mods[g.unit].syms, true, false);
     }

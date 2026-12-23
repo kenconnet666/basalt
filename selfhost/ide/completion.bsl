@@ -570,6 +570,36 @@ test "LSP 的补全：import 的路径——包、文件夹里的模块、挑名
     try #expect(pkgs.contains(" core ") and pkgs.contains(" io ") and pkgs.contains(" thread "));
 }
 
+test "LSP 的补全：index.bsl 的 auto import 带进来的名字别的文件里也有；lambda 里有外层函数的局部变量" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-scope");
+    defer tmp.deinit();
+    try io.blocking().make_dir(tmp.file(a, "app"));
+    try io.write_file(io.blocking(), tmp.file(a, "package.jsonc"), "{ \"name\": \"scope\" }\n"); // 有包才有文件夹的 index.bsl
+    try io.write_file(
+        io.blocking(), tmp.file(a, "app/index.bsl"), "auto import std.io;\npub const answer: u32 = 42;\n"
+    );
+    try io.write_file(
+        io.blocking(), tmp.file(a, "main.bsl"), "import .app.part;\npub fn main() void {\n    part.show();\n}\n"
+    );
+    const path = tmp.file(a, "app/part.bsl");
+    const text = "fn apply(f: Fn(u32) u32) u32 {\n    return f(1);\n}\n\npub fn show() void {\n    const outer_thing: u32 = 1;\n    _ = apply(|inner_x| => {\n        const here = inner_x;\n        return here + o;\n    });\n    i\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8) []const u8 = |needle| => {
+        const l = complete(&s, a, path, text, (text.index_of(needle).! + needle.len) as u32);
+        return fmt.alloc_print(a, $" {labels(a, l)}");
+    };
+    const in_lambda = at("return here + o");
+    try #expect(in_lambda.contains(" outer_thing ") and !in_lambda.contains(" inner_x ")); // 按已经写的 o 筛过
+    const bare = at("    });\n    i");
+    try #expect(bare.contains(" io ") and !bare.contains(" outer_thing "));
+}
+
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
