@@ -376,7 +376,12 @@ const Parser = struct {
     }
 
     // 跳到这一层的 ; 之后（或者这一层的 } 之前）：语句出错以后接着分析下一条
-    fn recover_stmt(self: *Parser) void {
+    // from 是这一句从哪开始：报错以后还是读到了自己的分号（写法不对但看得懂的），就停在这，不把下一句也跳掉
+    fn recover_stmt(self: *Parser, from: usize) void {
+        if (self.pos > from and self.t[self.pos - 1].kind == .semicolon) {
+            self.silenced = false;
+            return;
+        }
         var depth: i32 = 0;
         while (self.cur() != .eof) {
             const k = self.cur();
@@ -854,7 +859,7 @@ const Parser = struct {
     // 一次跳过整个旧写法，避免内部的 break 再次报错。
     fn reject_block(self: *Parser, start: usize, message: []const u8) *Node {
         self.error_at(self.cur_span(), message);
-        self.recover_stmt();
+        self.recover_stmt(self.pos);
         return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
     }
 
@@ -865,7 +870,7 @@ const Parser = struct {
         while (self.cur() != .r_brace and self.cur() != .eof) {
             const before = self.pos;
             if (self.stmt()) |s| stmts.push(s);
-            if (self.silenced) self.recover_stmt();
+            if (self.silenced) self.recover_stmt(before);
             if (self.pos == before) _ = self.advance();
         }
         _ = self.expect(.r_brace);
@@ -1582,7 +1587,7 @@ const Parser = struct {
         while (i < self.t.len) : (i += 1) {
             const k = self.t[i].kind;
             if (depth == 0) {
-                if (k == .dot2) return true;
+                if (k == .dot2 or k == .dot2_eq) return true; // ..=：别的语言的写法，在 interval 里报
                 if (k == .semicolon or k == .comma or k == .eof) return false;
             }
             depth += bracket_delta(k);
@@ -1595,8 +1600,16 @@ const Parser = struct {
         const start = self.pos;
         const left = self.cur() == .l_paren;
         _ = self.advance();
-        const lo: ?*Node = if (self.cur() == .dot2) null else self.expr(0);
-        _ = self.expect(.dot2);
+        const lo: ?*Node = if (self.cur() == .dot2 or self.cur() == .dot2_eq) null else self.expr(0);
+        if (self.cur() == .dot2_eq) {
+            self.error_at(
+                self.cur_span(),
+                "write '..': the closing bracket says whether the end counts, '[lo..hi]' takes it and '[lo..hi)' leaves it out"
+            );
+            _ = self.advance();
+        } else {
+            _ = self.expect(.dot2);
+        }
         const hi: ?*Node = if (self.cur() == .r_paren or self.cur() == .r_bracket) null else self.expr(0);
         const right = self.accept(.r_bracket);
         if (!right) _ = self.expect(.r_paren);
@@ -1953,7 +1966,7 @@ const Parser = struct {
             } else {
                 _ = self.error_expected("a method, 'use' or 'const' in the interface");
             }
-            if (self.silenced) self.recover_stmt();
+            if (self.silenced) self.recover_stmt(s);
             if (self.pos == s) _ = self.advance();
         }
         _ = self.expect(.r_brace);
@@ -2026,7 +2039,7 @@ const Parser = struct {
                 _ = self.error_expected(if (kind == .struct_) "a field, method or constant"
                     else "a member, method or constant");
             }
-            if (self.silenced) self.recover_stmt();
+            if (self.silenced) self.recover_stmt(s);
             if (self.pos == s) _ = self.advance(); // 一个记号都没吃：跳过它
         }
         _ = self.expect(.r_brace);
@@ -2069,7 +2082,7 @@ const Parser = struct {
                 pr.captures = cap;
             }
             if (!self.expect(.fat_arrow)) {
-                self.recover_stmt();
+                self.recover_stmt(self.pos);
                 continue;
             }
             if (pr.captures.len == 0 and self.starts_capture() and self.accept(.pipe)) {
@@ -2092,7 +2105,7 @@ const Parser = struct {
             pr.body = self.branch();
             pr.span = self.since(ps);
             prongs.push(pr);
-            if (self.silenced) self.recover_stmt();
+            if (self.silenced) self.recover_stmt(self.pos);
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_brace);

@@ -572,6 +572,7 @@ pub const Cx = struct {
 
     // 结果还是文字的方法和函数：x.trim()、x.to_upper_ascii(a)、x.replace(…)、fmt.alloc_print(…)
     fn text_call_type(self: *Cx, c: ast.Call) ?*Type {
+        if (gives_text(self, c.callee)) return self.b.tt().slice(self.b.tt().u8_t(), true);
         if (c.callee.data != .field) return null;
         const f = c.callee.data.field;
         if (f.name == "alloc_print" and f.base.data == .ident and f.base.data.ident == "fmt")

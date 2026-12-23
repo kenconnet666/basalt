@@ -301,7 +301,10 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         }
         if (!named) {
             if (lam.params.len != 1 + extra and group_at == null) {
-                rep(b, "S002", l.args[want_args - 1].span, $"this lambda takes {1 + extra} parameter(s)");
+                rep(
+                    b, "S002", l.args[want_args - 1].span,
+                    $"this lambda takes {1 + extra} parameter(s): a stored query is one source here, its rows; tables it joined are only in reach in the chain that joins them"
+                );
                 failed = true;
                 break;
             }

@@ -137,6 +137,21 @@ pub fn is_sql_fn(cx: *Cx, callee: *ast.Node) bool {
     return fn_attr(d, "SqlFn") != null or fn_attr(d, "SqlCall") != null;
 }
 
+// 翻成 SQL 函数、给文字的（dates.format(a, u.created_at, "yyyy-MM")）：后面能接着取子串、找
+pub fn gives_text(cx: *Cx, callee: *ast.Node) bool {
+    var recv: ?*ast.Node = null;
+    var func: ?*hir.Function = null;
+    const d = sql_fn_decl(cx, callee, &recv, &func) ?? return false;
+    if (fn_attr(d, "SqlFn") == null and fn_attr(d, "SqlCall") == null) return false;
+    var t = d.ret ?? return false;
+    while (t.data == .optional_type or t.data == .error_union_type) {
+        t = if (t.data == .optional_type) t.data.optional_type else t.data.error_union_type;
+    }
+    return t.data == .slice_type
+        and t.data.slice_type.elem.data == .ident
+        and t.data.slice_type.elem.data.ident == "u8";
+}
+
 // where 里的 lambda 不当普通函数查：个数、类型在这里照声明查（不然到数据库才报）。不带范围变量的实参当普通表达式查一遍
 // （模板没用到的分配器也算用过了），字段比类型（可空的不管：NULL 在 SQL 里传下去；数之间不分宽度）
 pub fn sql_fn_args(cx: *Cx, c: ast.Call, d: *ast.FnDecl, func: ?*hir.Function, args: []*ast.Node, method: bool) bool {
