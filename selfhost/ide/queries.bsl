@@ -345,6 +345,7 @@ fn hover_names(
             a, &names, shown, an.span_text(self.decl), self.decl, token_type(self.kind),
             token_mods(self.kind, self.is_mut) | m_declaration
         );
+    for d in ([_]Span{ self.decl, of_type }) { if (unwritten(an, d)) |t| outline_names(an, a, &names, shown, t); }
     if (ty) |t| type_names(an, a, &names, shown, t, 0);
     for r in an.index.refs.items {
         const mods = token_mods(r.kind, r.is_mut);
@@ -654,11 +655,28 @@ fn outline_regions(an: *const Analysis, a: mem.Allocator, decl: Span, out: *RawL
 // 同 #size_of / #offset_of 按分析的目标算。泛型的模板（没有具体的类型）、按位紧排的字段不写
 const TypeLayout = struct { head: []const u8, fields: []const []const u8 };
 
-fn layout_of(an: *const Analysis, a: mem.Allocator, decl: Span) ?TypeLayout {
-    if (decl.unit >= an.w.mods.len) return null;
+// 声明在 decl 的那个顶层的名字指的类型（const X = struct { … }、别名、类型函数造的）
+fn type_of_decl(an: *const Analysis, decl: Span) ?*types.Type {
+    if (decl.unit >= an.w.mods.len or !an.known(decl)) return null;
     const m = &an.w.mods[decl.unit];
     const i = m.syms.get(an.span_text(decl)) ?? return null;
-    const t = m.symbols.items[i].ty ?? return null;
+    const s = &m.symbols.items[i];
+    return if (s.span.begin == decl.begin) s.ty else null;
+}
+
+// 声明在 decl 的类型在那里没有写体（const Topic = query.Entity(…)、const Ints = RawList(i32)）：是哪个类型；写着体的给 null
+fn unwritten(an: *const Analysis, decl: Span) ?*types.Type {
+    const t = type_of_decl(an, decl) ?? return null;
+    switch (t.data) { .struct_, .enum_, .union_ => {}, else => return null }
+    if (type_node(an.prog.units.items[decl.unit].module.decls, decl.begin)) |n| {
+        const v = n.data.var_decl.value ?? return null;
+        if (v.data == .container_type or v.data == .interface_type) return null;
+    }
+    return t;
+}
+
+fn layout_of(an: *const Analysis, a: mem.Allocator, decl: Span) ?TypeLayout {
+    const t = type_of_decl(an, decl) ?? return null;
     const lay = &an.tt.layout;
     const size = types.type_size(lay, t);
     const head = fmt.alloc_print(
@@ -674,15 +692,17 @@ fn layout_of(an: *const Analysis, a: mem.Allocator, decl: Span) ?TypeLayout {
     return .{ .head, .fields = notes };
 }
 
-// 悬停时出轮廓的：.type 是类型构造器（const Hmac(H: type) = struct { … }）和别名，别名没有容器体、type_outline 给 null，照旧显示原来的文字
+// 悬停时出轮廓的：.type 是类型构造器（const Hmac(H: type) = struct { … }）和别名
 fn is_type_kind(k: SymbolKind) bool {
     return k == .struct_ or k == .enum_ or k == .union_ or k == .interface_ or k == .type;
 }
 
 // 一个类型展开成的轮廓（悬停用）：声明头照源码，字段 / 枚举的成员 / 联合的变体照源码（名字到值或者类型的结尾），
-// 方法写签名（同大纲）；超过 max 行的截断、说还有几个。decl 是类型的名字；找不到声明（编译器造的类型）是 null
+// 方法写签名（同大纲）；超过 max 行的截断、说还有几个。decl 是类型的名字。那里没有写体的（类型函数造的、别名）从类型本身列；
+// 不是结构体、枚举、联合的别名（const Bytes = []u8）是 null
 fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
     if (!an.known(decl)) return null;
+    if (unwritten(an, decl)) |t| return outline_from_type(an, a, decl, t);
     const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) ?? return null;
     const vd = node.data.var_decl;
     const value = vd.value ?? return null;
@@ -721,6 +741,90 @@ fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
     const outcome: ?[]const u8 = out.to_owned_slice();
     lines.deinit();
     return outcome;
+}
+
+// const Topic = struct { // query.Entity(…) 和定下来的字段、成员、变体、方法
+fn outline_from_type(an: *const Analysis, a: mem.Allocator, decl: Span, t: *const types.Type) ?[]const u8 {
+    var lines = List([]const u8).init(a);
+    defer lines.deinit();
+    const nd = switch (t.data) {
+        .struct_ => |s| &s.named,
+        .enum_ => |e| &e.named,
+        .union_ => |u| &u.named,
+        else => return null,
+    };
+    switch (t.data) {
+        .struct_ => |s| for f in s.fields.items {
+            lines.push(fmt.alloc_print(a, $"{f.name}: {types.type_name(a, f.ty)},"));
+        },
+        .enum_ => |e| for m in e.members.items { lines.push(fmt.alloc_print(a, $"{m.name} = {m.value},")); },
+        .union_ => |u| for v in u.variants.items {
+            lines.push(if (v.payload.data == .void_) fmt.alloc_print(a, $"{v.name},")
+                else fmt.alloc_print(a, $"{v.name}: {types.type_name(a, v.payload)},"));
+        },
+        else => {},
+    }
+    if (nd.unit < an.unit_count()) { // 方法照写着它们的那段源码
+        const text = an.text_of(nd.unit).bytes;
+        for d in body_decls(nd) { if (d.data == .fn_decl) lines.push(doc.fn_signature(a, text, d.data.fn_decl, null)); }
+    }
+    const max = 40;
+    var out = List(u8).init(a);
+    if (layout_of(an, a, decl)) |lay| out.append_slice(fmt.alloc_print(a, $"// {lay.head}\n"));
+    const kind = switch (t.data) { .struct_ => "struct", .enum_ => "enum", else => "union(enum)" };
+    out.append_slice(fmt.alloc_print(a, $"const {an.span_text(decl)} = {kind} {{{made_from(an, a, decl)}"));
+    for l in lines.items[0..#min(lines.items.len, max)] { out.append_slice(fmt.alloc_print(a, $"\n    {l}")); }
+    if (lines.items.len > max) out.append_slice(fmt.alloc_print(a, $"\n    // … {lines.items.len - max} more"));
+    out.append_slice("\n}");
+    return out.to_owned_slice();
+}
+
+fn body_decls(nd: *const types.Named) []*ast.Node {
+    const d = nd.decl ?? return &.{};
+    return if (d.data == .container_type) d.data.container_type.decls else &.{};
+}
+
+// 右边写的是什么：短的照抄，长的调用写成 query.Entity(…)
+fn made_from(an: *const Analysis, a: mem.Allocator, decl: Span) []const u8 {
+    const n = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) ?? return "";
+    const v = n.data.var_decl.value ?? return "";
+    const text = an.text_of(decl.unit).bytes;
+    const whole = text[v.span.begin..v.span.end];
+    if (whole.len <= 60 and whole.index_of("\n") == null) return fmt.alloc_print(a, $" // {whole}");
+    if (v.data != .call) return "";
+    const callee = v.data.call.callee.span;
+    return fmt.alloc_print(a, $" // {text[callee.begin..callee.end]}(…)");
+}
+
+// outline_from_type 里写到的名字和它们的去处
+fn outline_names(
+    an: *const Analysis, a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, t: *const types.Type
+) void {
+    const nd = switch (t.data) {
+        .struct_ => |s| &s.named,
+        .enum_ => |e| &e.named,
+        .union_ => |u| &u.named,
+        else => return,
+    };
+    const member: Fn([]const u8, Span, ast.Span, SymbolKind) void = |name, origin, sp, kind| => {
+        const at = if (origin.end != 0) origin else Span{ .unit = nd.unit, .begin = sp.begin, .end = sp.end };
+        if (at.end > at.begin and an.known(at)) add_name(a, out, shown, name, at, token_type(kind), 0);
+    };
+    switch (t.data) {
+        .struct_ => |s| for f in s.fields.items {
+            member(f.name, f.origin, f.span, .field);
+            type_names(an, a, out, shown, f.ty, 1);
+        },
+        .enum_ => |e| for m in e.members.items { member(m.name, m.origin, m.span, .enum_member); },
+        .union_ => |u| for v in u.variants.items {
+            member(v.name, v.origin, v.span, .enum_member);
+            type_names(an, a, out, shown, v.payload, 1);
+        },
+        else => {},
+    }
+    for d in body_decls(nd) {
+        if (d.data == .fn_decl) member(d.data.fn_decl.name, .{}, d.data.fn_decl.name_span, .method);
+    }
 }
 
 // 名字从 name_at 起的类型声明（const X = struct / enum / union / interface { … }；套在类型里的也找）
@@ -2325,6 +2429,29 @@ test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值�
         and hp.index_of("x: i32,  // @0, 4") != null
         and hp.index_of("y: i32 = 0,  // @4, 4") != null);
     try #expect(ht.index_of("// 1 byte, align 1 (") != null);
+}
+
+test "LSP 的查询：类型函数造的类型、别名没有写体，悬停照样列出成员，名字指到写它们的那一行" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "fn Row(comptime xs: $X) type {\n    comptime var fs: [#fields(X).len]#StructField = undefined;\n    comptime {\n        for f, i in #fields(X), [0..) {\n            fs[i] = .{ .name = f.name, .type = i32 };\n        }\n    }\n    return #Struct(&fs);\n}\n\nconst Box(T: type) = struct {\n    item: T,\n\n    pub fn get(self: *const Box(T)) T {\n        return self.item;\n    }\n};\n\nconst Topic = Row(.{\n    .id = 1 as i32,\n    .stars = 2 as i32\n});\nconst Held = Box(Topic);\n\npub fn main() void {\n    const t = Topic{ .id = 1, .stars = 2 };\n    const h = Held{ .item = t };\n    _ = h.get().id + t.stars;\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "hover_made", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const made = to_json(a, hover(f.an, a, u, f.pos(u, "Topic{ .id"), .utf16));
+    try #expect(made.contains("const Topic = struct { // Row(…)") and made.contains("    stars: i32,"));
+    try #expect(made.contains("[stars]: ") and made.contains("#L21,6")); // 指到 .stars = 2 那一行
+    const value = to_json(a, hover(f.an, a, u, f.pos(u, "t.stars"), .utf16));
+    try #expect(value.contains("t: Topic") and value.contains("    id: i32,"));
+    const held = to_json(a, hover(f.an, a, u, f.pos(u, "Held{ .item"), .utf16));
+    try #expect(held.contains("struct { // Box(Topic)")
+        and held.contains("    item: Topic,")
+        and held.contains("pub fn get("));
 }
 
 test "LSP 的查询：悬停和行内提示里的类型名都有去处——推出来的类型、匿名结构体的字段、类型函数、类型参数、Self、模块.名字" {

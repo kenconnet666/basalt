@@ -161,11 +161,11 @@ pub const Cx = struct {
     pub fn note_var_use(self: *Cx, n: *ast.Node, name: []const u8) void {
         if (self.b.x.c.w.opts.index == null) return;
         if (self.lambda_var(name)) |lv| {
-            index_local_at(self.b, n.span, lv.span, self.var_text(name));
+            index_local_at(self.b, n.span, lv.span, name, self.var_type(name));
             return;
         }
         const decl = self.decl_span(name) ?? return;
-        index_local_at(self.b, n.span, decl, self.var_text(name));
+        index_local_at(self.b, n.span, decl, name, self.var_type(name));
     }
 
     // 链上各个 lambda 的参数：第一次写的是声明，后面同名的指着它；悬停都带着类型
@@ -173,29 +173,24 @@ pub const Cx = struct {
         if (self.b.x.c.w.opts.index == null) return;
         for c in q.clauses {
             if (c.name.len != 0 and c.name_span.end > c.name_span.begin)
-                index_local_at(self.b, c.name_span, c.name_span, self.var_text(c.name));
+                index_local_at(self.b, c.name_span, c.name_span, c.name, self.var_type(c.name));
         }
-        for x in q.again { index_local_at(self.b, x.at, x.first, self.var_text(x.name)); }
+        for x in q.again { index_local_at(self.b, x.at, x.first, x.name, self.var_type(x.name)); }
     }
 
-    // 范围变量的写法：u: User（连进来的、嵌套的 lambda 的也是）；分组这种没有实体的只写名字
-    fn var_text(self: *Cx, name: []const u8) []const u8 {
-        var ty: ?*Type = null;
-        if (self.lambda_var(name)) |lv| {
-            ty = lv.ty;
-        } else if (self.var_index(name)) |i| {
-            ty = if (i == 0) self.entity
-                else if (i <= self.join_entities.items.len) self.join_entities.items[i - 1]
-                else null;
-        }
-        return if (ty) |t| fmt.alloc_print(self.al(), $"{name}: {tname(self.b, t)}") else name;
+    // 范围变量的实体（连进来的、嵌套的 lambda 的也是）；分组这种没有实体的是 null
+    fn var_type(self: *Cx, name: []const u8) ?*Type {
+        if (self.lambda_var(name)) |lv| return lv.ty;
+        const i = self.var_index(name) ?? return null;
+        if (i == 0) return self.entity;
+        return if (i <= self.join_entities.items.len) self.join_entities.items[i - 1] else null;
     }
 
     // g.key / g.count() / g.sum(…)：g 登记成指向 lambda 参数的变量，成员名登记成内置的（组的键 / 组上的聚合：悬停有说明、不跳转）
     pub fn note_group_use(self: *Cx, base: *ast.Node, member: []const u8, member_span: ast.Span) void {
         if (self.b.x.c.w.opts.index == null) return;
         if (self.group_decl.end > self.group_decl.begin)
-            index_local_at(self.b, base.span, self.group_decl, "g: the groups of the query");
+            index_local_at(self.b, base.span, self.group_decl, "g: the groups of the query", null);
         const is_key = member == "key";
         index_builtin(
             self.b.x.c, self.b.at(member_span),
@@ -1411,12 +1406,7 @@ pub const Cx = struct {
                     const cap = lam.params[0].pattern;
                     const lv = LambdaVar{ .name = cap.name, .span = cap.span, .ty = target };
                     self.lambda_vars.push(self.al(), lv);
-                    if (self.b.x.c.w.opts.index != null and cap.span.end > cap.span.begin) {
-                        index_local_at(
-                            self.b, cap.span, cap.span,
-                            if (target) |t| fmt.alloc_print(self.al(), $"{cap.name}: {tname(self.b, t)}") else cap.name
-                        );
-                    }
+                    if (cap.span.end > cap.span.begin) index_local_at(self.b, cap.span, cap.span, cap.name, target);
                     cond = self.ser(lam.body.!) + 1;
                     if (is_all) cond = self.push_node("not", &.{self.item("a", self.int(cond - 1))}) + 1;
                     _ = self.lambda_vars.pop();
