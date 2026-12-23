@@ -14,6 +14,21 @@ pub const supported = (builtin.arch == "x86_64" and (builtin.os == .windows or b
     or (builtin.os == .macos and builtin.arch == "aarch64");
 pub const Options = struct { lldb: bool = !supported, batch: bool = false, existing: bool = false };
 
+/// 给的路径是编好的程序（PE、ELF、Mach-O 的开头）不是源码：debug 直接打开它，不用写 --exe
+pub fn is_program(path: []const u8) bool {
+    const fs = io.blocking();
+    const f = fs.open(path, .{ .read = true }) catch return false;
+    var head: [4]u8 = undefined;
+    const n = f.read(fs, &head) catch 0;
+    f.close(fs);
+    if (n < 4) return false;
+    const magic = (head[0] as u32) << 24 | (head[1] as u32) << 16 | (head[2] as u32) << 8 | head[3] as u32;
+    return magic >> 16 == 0x4D5A // MZ
+        or magic == 0x7F454C46 // \x7f ELF
+        or magic == 0xCFFAEDFE // Mach-O 64 位
+        or magic == 0xCAFEBABE; // 几种架构合在一起的
+}
+
 pub fn run(a: mem.Allocator, exe: []const u8, args: []const []const u8, opts: Options) u8 {
     if (opts.lldb) return lldb_run(a, exe, args);
     var arena = mem.Arena.init(a);

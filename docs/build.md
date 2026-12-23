@@ -280,7 +280,7 @@ bench "解析一万个数" {
 | `basalt run [x.bsl] [-- 参数]` | 编完就跑；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节）；`--minimize` 只精简语料（libFuzzer 的 `-merge`） |
-| `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 和 macOS ARM64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。`--exe` 直接打开已有的带符号程序。 |
+| `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 和 macOS ARM64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。路径是已经编好的带符号程序（PE、ELF、Mach-O）时直接打开它，不编（`--exe` 是不看开头、一律当程序）。 |
 | `basalt add <链接> [--dir=子目录]` | 加外部依赖 |
 | `basalt check [路径]` | 只查（读、检查、C 的传法），不生成不链接；test 块也查（第十三批） |
 | `basalt doc [路径] [--out=目录]` | 把入口所在的包里各模块 pub 的声明和文档注释（syntax.md 第 1.2 节）生成 Markdown（`compiler/build/doc.cpp`）：一个模块一个文件（模块说明、函数的签名和文档、类型的字段 / 成员 / 变体和 pub 的方法、常量），再加 `index.md`；默认写到 `basalt-out/doc`，不等检查通过。自己定的：出 Markdown 不出 HTML（编辑器、代码托管都能直接看，要 HTML 时交给现成的工具） |

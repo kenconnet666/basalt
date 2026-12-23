@@ -221,7 +221,8 @@ fn one(a: mem.Allocator, q: *Request, v: Verb, file: []const u8, rest: []const [
             return workspace.run(a, #tag_name(v), file, ms, rest, q.opts);
         }
     }
-    if (q.debug.existing) return debugger.run(a, file, q.pass.items, q.debug);
+    if (q.debug.existing or (v == .debug and debugger.is_program(file)))
+        return debugger.run(a, file, q.pass.items, q.debug);
     if (v != .check and v != .build) {
         var arena = mem.Arena.init(a);
         build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库

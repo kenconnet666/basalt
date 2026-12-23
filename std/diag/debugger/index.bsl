@@ -927,8 +927,11 @@ pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) !Debugger {
 fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, capture: bool) !Debugger {
     var d = Debugger{ .a, .primary = .{ .a }, .capture };
     errdefer d.deinit();
-    try os_load_symbols(&d.primary, exe);
-    try os_launch(&d, exe, args);
+    // 只有文件名的（当前文件夹里的 main.exe）系统不在当前文件夹找：换成完整的路径
+    const full = io.path.absolute(a, exe) catch return error.launch_failed;
+    defer mem.free(a, full);
+    try os_load_symbols(&d.primary, full);
+    try os_launch(&d, full, args);
     d.event_tid = d.tid;
     return d;
 }
