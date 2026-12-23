@@ -137,6 +137,7 @@ pub const Debugger = struct {
     remote: ?*debugserver.Session = null, // macOS 的系统调试服务
     capture: bool = false, // 编辑器独占标准输入输出，子进程输出经管道送给调试适配器
     output: ?io.File = null,
+    input: ?io.File = null, // capture 时接着被调进程的标准输入（写的那头）；end_input 以后、没接上的系统上是 null
     process: isize = 0,
     thread: isize = 0, // 主线程
     pid: u32 = 0,
@@ -179,6 +180,7 @@ pub const Debugger = struct {
     pub fn deinit(self: *Debugger) void {
         os_close(self);
         if (self.output) |f| f.close(io.blocking());
+        self.end_input();
         if (self.dump) |x| {
             x.deinit();
             mem.destroy(self.a, x);
@@ -673,6 +675,19 @@ pub const Debugger = struct {
         return os_locals(self, self.symbols(pc), out, pc, &frame, site);
     }
 
+    /// 往被调进程的标准输入写（launch_captured 起的才有；macOS 还没接）。它停着也能写：先存在管道里（64 KB），
+    /// 它接着跑时读到；管道满了、它又没在读时这里会等
+    pub fn send_input(self: *Debugger, bytes: []const u8) !void {
+        const f = self.input ?? return error.not_supported;
+        f.write_all(io.blocking(), bytes) catch return error.system_error;
+    }
+
+    /// 关掉它的标准输入：它那边读到结尾
+    pub fn end_input(self: *Debugger) void {
+        if (self.input) |f| f.close(io.blocking());
+        self.input = null;
+    }
+
     /// frames 是现在的调用栈（source_stack）：是运行时停进来的就给出事的那层和 panic 的话，别的停法是 null
     pub fn fault(self: *Debugger, out: mem.Allocator, frames: []const SourceFrame) ?Fault {
         if (frames.len == 0) return null;
@@ -767,7 +782,7 @@ pub fn launch_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8) 
     return start_argv(a, exe, args, false);
 }
 
-// 调用者在继续之前要读走 output 管道的数据；管道随调试器一起关。
+// 调用者在继续之前要读走 output 管道的数据；管道随调试器一起关。它的标准输入也是管道：send_input 写、end_input 关
 pub fn launch_captured(a: mem.Allocator, exe: []const u8, args: []const []const u8) !Debugger {
     return start_argv(a, exe, args, true);
 }
@@ -1359,6 +1374,63 @@ test "调试器：panic 停进来时给出事的那一层和 panic 的话；C �
     _ = try plain.break_function("debuggee_marker");
     try #expect((try plain.resume()) == .breakpoint);
     try #expect(plain.fault(a, try plain.source_stack(a, 64)) == null);
+}
+
+test const fed_name = "读输入的目标 fed marker fixture";
+
+// 把标准输入读到结尾，读到的字节加起来
+@inline(.never)
+test fn fed(total: u32) u32 {
+    return #black_box(total) + 1;
+}
+
+test "读输入的目标 fed marker fixture" {
+    var args = try io.process.args(testing.allocator());
+    defer args.deinit(testing.allocator());
+    for x in args.list {
+        if (x != fed_name) continue; // 只有下面那个测试单独起它时才读
+        var total: u32 = 0;
+        var b: [64]u8 = undefined;
+        while (true) {
+            const n = io.stdin().read(&b) catch 0;
+            if (n == 0) break;
+            for c in b[0..n] { total += c; }
+        }
+        _ = fed(total);
+    }
+}
+
+test "调试器：给被调进程的标准输入写东西、关掉；它停着时写的接着跑能读到（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没接标准输入
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d = try launch_captured(a, (try io.process.exe_path(a)).!, &.{fed_name});
+    defer d.deinit();
+    const id = try d.break_function_body("fed");
+    try d.send_input("ab"); // 它还停在入口：先存在管道里
+    try d.send_input("c\n");
+    d.end_input();
+    var refused = false; // 关了以后不能再写
+    d.send_input("x") catch |e| { refused = e == error.not_supported; };
+    try #expect(d.input == null and refused);
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint and ev.breakpoint == id);
+    const frames = try d.source_stack(a, 8);
+    const vars = try d.locals_at(a, frames[0].state, frames[0].physical, frames[0].site());
+    var seen = false;
+    for v in vars {
+        if (v.name != "total") continue;
+        seen = true;
+        try #expect(v.number.! == 'a' + 'b' + 'c' + '\n');
+    }
+    try #expect(seen);
+    // 没用 capture 起的没有这条管道
+    var plain = try launch(a, (try io.process.exe_path(a)).!, "debuggee target");
+    defer plain.deinit();
+    refused = false;
+    plain.send_input("x") catch |e| { refused = e == error.not_supported; };
+    try #expect(refused);
 }
 
 test "从外面看的目标 watched marker fixture" {

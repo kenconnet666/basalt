@@ -87,18 +87,20 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     for arg, k in parsed.list[1..], [1..) { argv[k] = dup_z(t, arg) ?? return error.out_of_memory; }
     argv[parsed.list.len] = null;
     var fds: [2]i32 = .{ -1, -1 };
+    var in_fds: [2]i32 = .{ -1, -1 }; // 它的标准输入：send_input 往 in_fds[1] 写
     if (d.capture) {
         if (posix.pipe_cloexec(&fds) != 0) return error.launch_failed;
         d.output = .{ .handle = fds[0] as i64 };
+        if (posix.pipe_cloexec(&in_fds) != 0) return error.launch_failed;
+        d.input = .{ .handle = in_fds[1] as i64 };
     }
     defer if (fds[1] >= 0) _ = close(fds[1]);
+    defer if (in_fds[0] >= 0) _ = close(in_fds[0]);
     const pid = fork();
     if (pid < 0) return error.launch_failed;
     if (pid == 0) { // 子进程：只调异步信号安全的函数
         if (d.capture) {
-            const nul = posix.open("/dev/null", 0, 0);
-            if (nul < 0 or dup2(nul, 0) < 0 or dup2(fds[1], 1) < 0 or dup2(fds[1], 2) < 0) _exit(127);
-            _ = close(nul);
+            if (dup2(in_fds[0], 0) < 0 or dup2(fds[1], 1) < 0 or dup2(fds[1], 2) < 0) _exit(127);
         }
         _ = setpgid(0, 0); // 自己一个进程组：之后按组等（waitpid(-组号)）只收这个被调试程序的各个线程的事件，不会和同一个进程里别的调试器抢
         _ = ptrace(pt_traceme, 0, 0, 0);

@@ -115,10 +115,13 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     for *x in &si { x.* = 0; }
     wr32(&si, 0, 104);
     var pi: [24]u8 = undefined; // PROCESS_INFORMATION
-    var writer: isize = 0;
+    var writer: isize = 0; // 这两头是给子进程的，起完它我们这边就关
+    var in_reader: isize = 0;
     defer {
         if (writer != 0) _ = CloseHandle(writer);
+        if (in_reader != 0) _ = CloseHandle(in_reader);
     }
+    var inherited: [2]isize = .{ 0, 0 };
     var attrs: ?[]u8 = null; // 初始化过的属性表：出去时删掉、放掉
     defer {
         if (attrs) |v| {
@@ -131,8 +134,13 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         var reader: isize = 0;
         if (CreatePipe(&reader, &writer, null, 0) == 0) return error.launch_failed;
         d.output = .{ .handle = reader as i64 };
-        // 只许继承写端，子进程不能读到 DAP 的输入，也不能把普通文本写进协议。
-        if (SetHandleInformation(writer, 1, 1) == 0) return error.launch_failed;
+        // 它的标准输入是另一条管道（send_input 往里写）：缓冲给 64 KB，它没在读时写这么多也不会卡住
+        var in_writer: isize = 0;
+        if (CreatePipe(&in_reader, &in_writer, null, 0x10000) == 0) return error.launch_failed;
+        d.input = .{ .handle = in_writer as i64 };
+        // 只许继承这两头：子进程不能读到 DAP 的输入，也不能把普通文本写进协议。
+        if (SetHandleInformation(writer, 1, 1) == 0 or SetHandleInformation(in_reader, 1, 1) == 0)
+            return error.launch_failed;
         var size: usize = 0;
         _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
         const list = mem.alloc(a, u8, size);
@@ -141,9 +149,12 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
             return error.launch_failed;
         }
         attrs = list; // 从这起由上面的 defer 删、放
-        if (UpdateProcThreadAttribute(list.ptr, 0, 0x20002, &writer, 8, null, null) == 0) return error.launch_failed;
+        inherited = .{ writer, in_reader };
+        if (UpdateProcThreadAttribute(list.ptr, 0, 0x20002, &inherited[0], 16, null, null) == 0)
+            return error.launch_failed;
         wr32(&si, 0, 112);
         wr32(&si, 60, 0x100);
+        wr64(&si, 80, #bit_cast(u64, in_reader));
         wr64(&si, 88, #bit_cast(u64, writer));
         wr64(&si, 96, #bit_cast(u64, writer));
         wr64(&si, 104, #int_from_ptr(list.ptr));
