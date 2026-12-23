@@ -921,7 +921,10 @@ pub fn os_locals(
             }
             base = frame.regs[code];
             if (v.reg != null) {
-                vals.push(register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, base));
+                vals.push(register_value(
+                    d, s, out, v.name, v.is_param, ti, v.type_ref, base,
+                    if (frame.known == 0xffff) #trunc(u8, code as usize) else null
+                ));
                 continue;
             }
         }
@@ -1011,6 +1014,16 @@ pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
 }
 
 // 改正在看的进程（observe 打开的）的几个字节
+// 改选中线程的一个通用寄存器（下标照 StackFrame.regs：DWARF 的编号）
+pub fn os_set_reg(d: *Debugger, index: u8, value: u64) !void {
+    if (posix.darwin) return error.unsupported;
+    if (index >= 16) return error.read_only;
+    var regs: [27]u64 = undefined;
+    try get_regs(d, &regs);
+    regs[dwarf_regs[index]] = value;
+    if (ptrace(pt_setregs, d.tid as i32, 0, #int_from_ptr(&regs)) != 0) return error.system_error;
+}
+
 pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     var path: [64]u8 = undefined;
     const text = try fmt.buf_print(&path, $"/proc/{d.pid}/mem\x00");

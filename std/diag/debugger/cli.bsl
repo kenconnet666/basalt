@@ -372,7 +372,9 @@ pub const Cli = struct {
             return;
         };
         const kind = if (now.is_param) "param" else "local";
-        self.putf(fmt.alloc_print(t, $"{kind} {target}: {now.type_name} = {now.text}"));
+        // 优化过的代码里一个变量常有几份（进函数时拷到别的寄存器里），调试信息只说得出其中一份：改了，程序不一定用
+        const note = if (now.reg != null) "  (in a register: optimized code may go on using another copy)" else "";
+        self.putf(fmt.alloc_print(t, $"{kind} {target}: {now.type_name} = {now.text}{note}"));
     }
 
     fn cmd_watch(self: *Cli, t: mem.Allocator, arg: []const u8) void {
@@ -465,7 +467,7 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     try #expect(contains((cli.execute("set nope = 1")).text, "error: no such variable"));
     const changed = (cli.execute("set x = x * 10 + 1")).text;
     if (contains(changed, "error:")) {
-        try #expect(contains(changed, "it lives in a register"));
+        try #expect(contains(changed, "can't change it here")); // 优化掉了
     } else {
         try #expect(contains(changed, "param x: u32 = 21"));
         try #expect(contains((cli.execute("p x")).text, "param x: u32 = 21"));

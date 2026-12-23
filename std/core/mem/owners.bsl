@@ -13,6 +13,16 @@ pub const min_block: usize = 4096; // 比它小的不管
 pub const depth = 24; // 一个调用栈最多记几层（开头两三层是这里和分配器自己的，看的时候去掉）
 
 extern fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32;
+extern fn bs_failing() bool;
+
+// 进程正在报 panic / 崩溃（std/diag/runtime 立的标记）：不记了，也不去等锁——出事的线程可能就是拿着锁的那个
+fn failing() bool {
+    if (comptime builtin.os == .none) {
+        return false;
+    } else {
+        return bs_failing();
+    }
+}
 
 /// 一处要内存的地方：调用栈一样的算一处
 pub const Site = struct {
@@ -63,7 +73,7 @@ pub fn grew(addr: usize, size: usize) void {
 /// 还回去了
 pub fn shrank(addr: usize, size: usize) void {
     _ = #atomic_rmw(&state.held, .sub, size, .relaxed);
-    if (#atomic_load(&state.block_count, .relaxed) != 0) forget(addr);
+    if (#atomic_load(&state.block_count, .relaxed) != 0 and !failing()) forget(addr);
 }
 
 fn enter() void {
@@ -91,18 +101,19 @@ fn capture(pcs: *[depth]usize) usize {
 fn record(addr: usize, size: usize) void {
     var pcs = #zero([depth]usize);
     const n = capture(&pcs); // 拿锁以前抓：抓的时候不会再来要内存，但可能等别的锁
-    if (n == 0) return;
+    if (n == 0 or failing()) return;
     enter();
     defer leave();
     if (!room()) return;
     // 递归深的程序几乎每个栈都不一样：表过半以后只认前面几层，还分得清是谁要的
     const kept = if (state.site_count * 2 < max_sites) n else #min(n, 10);
     for *x in pcs[kept..] { x.* = 0; }
-    const site = find_site(&pcs, kept) ?? { state.missed += size; return; };
+    // 下面累计的两个数用饱和加：32 位的目标上一处要过的总量会过 4 GB，溢出的 panic 正好落在锁里
+    const site = find_site(&pcs, kept) ?? { state.missed = state.missed +| size; return; };
     const s = &state.sites.![site];
     s.live += size;
     s.blocks += 1;
-    s.total += size;
+    s.total = s.total +| size;
     put(.{ .addr, .size, .site });
     #atomic_store(&state.block_count, state.block_count + 1, .relaxed);
 }

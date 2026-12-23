@@ -485,6 +485,14 @@ pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
     return null; // ELF、Mach-O 的符号表在 os_locations 里看过了
 }
 
+// 没做：远程协议的 P 包。列变量时不给寄存器的下标，走不到这里
+pub fn os_set_reg(d: *Debugger, index: u8, value: u64) !void {
+    _ = d;
+    _ = index;
+    _ = value;
+    return error.unsupported;
+}
+
 pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     _ = d;
     _ = addr;

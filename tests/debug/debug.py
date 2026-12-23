@@ -123,6 +123,12 @@ def release_source(basalt):
           r'#\d+ release\.main [^\n]*release\.bsl:19\b')
     check('release 档里还在的变量读得出，没有值的写明白', out, r'n: i32 = 4.*head: u8 = <optimized out>')
     assert '[thunk]' not in out, out
+    # 寄存器里的参数能改（写回寄存器、再读是新的）；没有值了的说明白改不了。show 在第 1 或第 2 层，两层都试
+    out = subprocess.run([basalt, 'debug', '--release', '--out-dir=' + OUT, 'tests/debug/release.bsl'], cwd=ROOT, text=True,
+                         input='b show\nc\nframe 1\nset n = 40\nset head = 1\nlocals\nframe 2\nset n = 40\nlocals\nq\n',
+                         encoding='utf-8', errors='replace', timeout=90, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+    check('release 档里改寄存器里的变量', out, r"n: i32 = 40  \(in a register.*n: i32 = 40")
+    check('release 档里没有值了的变量改不了', out, r"error: can't change it here")
 
 
 def inline_debug(basalt, clang, tool):
@@ -255,16 +261,17 @@ def native(basalt, hello, clang, probe):
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\nset maybe = 4\nset maybe = null\nset none = maybe + 7\nset color = .red\n'
                   'set node.weight = 2.5\nset node.next.color = .green\nset counter = counter * 10\nset seen = 100\n'
-                  'p node.next.color\nc\n')
+                  'set flags.n = 3\np flags\np node.next.color\nc\n')
     check('改变量的值，程序照改过的接着跑', out,
           r'maybe: \?i32 = 4.*maybe: \?i32 = null.*none: \?i32 = 7.*color: values\.Color = \.red.*node\.weight: f64 = 2\.5'
           r'.*node\.next\.color: values\.Color = \.green.*counter: u32 = 40.*seen: (usize|u64) = 100'
+          r'.*flags\.n: u\d+ = 3.*flags: values\.Flags = \{ a = false, b = true, n = 3 \}'  # 位域：旁边的两位没动
           r'.*node\.next\.color: values\.Color = \.green.*\n109 42 .*exited with code 0')
     # 改不了的说清楚为什么（脚本里出错就结束，所以这几条走交互的）
     out = session(['--exe', values],
-                  'b values.bsl:37\nc\nset flags.n = 3\nset color = .purple\nset shape = 1\nset nums[1] = 300000000000\nq\n')
-    check('改不了的值：位域、没有的枚举成员、联合、装不下', out,
-          r"error: can't change it here.*error: no such enum member.*error: only numbers.*error: the value doesn't fit")
+                  'b values.bsl:37\nc\nset flags.n = 64\nset color = .purple\nset shape = 1\nset nums[1] = 300000000000\nq\n')
+    check('改不了的值：位域装不下、没有的枚举成员、联合、装不下', out,
+          r"error: the value doesn't fit.*error: no such enum member.*error: only numbers.*error: the value doesn't fit")
     out = session(['--batch', '--exe', values], 'b apply\nc\nlocals\np hook.run\nc\n')
     check('函数指针显示它指的函数：*fn、?*fn、结构体的字段', out,
           r'f: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*spare: \?\*fn \(\*Node\) u32 = 0x[0-9a-f]+ \(fn values\.dim\)'

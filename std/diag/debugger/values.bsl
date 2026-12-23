@@ -41,8 +41,17 @@ pub const LocalValue = struct {
     expandable: bool,
     number: ?i64 = null, // 整数、布尔、枚举、指针的值：条件断点和表达式拿它算（text 是给人看的，枚举写的是名字）
     in_register: bool = false, // 没有能盯的内存地址（在寄存器里、是位域）
+    reg: ?RegPlace = null, // 在一个现在就能写的寄存器里：改值写回它
+    bits: ?BitPlace = null, // 位域在哪几位：改值是把那几个字节读出来、换掉这几位、写回去
     lost: bool = false, // 优化掉了：调试信息里有这个变量，此刻哪里都没有它的值
 };
+
+/// 选中的线程最里面那一帧的通用寄存器（index 是 StackFrame.regs 的下标，whole 是整个寄存器列出来时的值）。
+/// 外层帧的寄存器是展开栈时从栈上还原的，写回去要找到存它的那个槽，没做
+pub const RegPlace = struct { tid: u32, index: u8, whole: u64 };
+
+/// addr 这个字节的第 shift 位起的 count 位
+pub const BitPlace = struct { addr: u64, shift: u8, count: u8 };
 
 // 调试表达式只读，整数用带溢出检查的 i64。设置断点时先验语法，停下时才按当前帧查变量。
 pub const Evaluation = struct { text: []const u8, type_name: []const u8, local: ?LocalValue = null };
@@ -79,10 +88,11 @@ pub fn register_pair(
     return v;
 }
 
-// 只使用通用寄存器里有完整表示的标量。没有可观察的内存地址；指针照样展开得开（指着的在内存里）
+// 只使用通用寄存器里有完整表示的标量。没有可观察的内存地址；指针照样展开得开（指着的在内存里）。
+// reg：这个寄存器现在能写的话是它的下标（最里面那一帧的；常量、外层帧的给 null）
 pub fn register_value(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32,
-    bits: u64
+    bits: u64, reg: ?u8 = null
 ) LocalValue {
     if (ti.size == 0 or ti.size > 8 or ti.kind == .aggregate or ti.kind == .array)
         return lost_value(symbols, name, param, ti, index);
@@ -90,6 +100,7 @@ pub fn register_value(
     mem.write(u64, &storage, bits, .little);
     var v = make_value(d, symbols, out, name, param, 0, ti, index, storage[0..ti.size]);
     v.in_register = true;
+    if (reg) |i| v.reg = .{ .tid = d.tid, .index = i, .whole = bits };
     return v;
 }
 
@@ -126,6 +137,7 @@ fn bit_field(d: *Debugger, symbols: *Symbols, out: mem.Allocator, base: u64, f: 
     );
     v.in_register = true;
     v.expandable = false;
+    v.bits = .{ .addr = base +% f.offset +% (f.bit_offset / 8), .shift = #trunc(u8, shift), .count = f.bit_size };
     return v;
 }
 
@@ -939,15 +951,43 @@ pub fn evaluate_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue,
 
 /// 把被调试程序里的一个值改掉，返回改完以后重新读出来的。能改的是整数、布尔、枚举、指针、浮点，和装着它们的可空
 /// （?T 写 null 就是没有值，写别的就是有值）。text 是算式（n + 1、别的变量）、true / false、.成员、null、小数。
-/// 值要在内存里：在寄存器里的、位域、优化掉的改不了（error.read_only）；装不下是 error.out_of_range；
-/// 结构体、切片、联合整个改不了（error.unsupported），一个字段一个字段地改
+/// 值在内存里、在最里面那一帧的寄存器里、是位域的都能改；优化掉的、外层帧的寄存器里的、拆在两个寄存器里的改不了
+/// （error.read_only）；装不下是 error.out_of_range；结构体、切片、联合整个改不了（error.unsupported），一个字段一个字段地改
 pub fn assign_value(
     d: *Debugger, out: mem.Allocator, vars: []const LocalValue, v: LocalValue, text: []const u8
 ) !LocalValue {
     const r = v.ref;
-    if (v.address == 0 or v.in_register or v.lost) return error.read_only;
+    if (v.lost) return error.read_only;
     const want = trim(text);
     const ti = try os_type_info(r.symbols, out, r.type_index);
+    if (v.reg) |place| {
+        // 列出来以后换了线程、走过了：那个寄存器里已经是别的东西
+        if (place.tid != d.tid) return error.read_only;
+        const n = ti.size as usize;
+        if (n == 0 or n > 8) return error.unsupported;
+        const whole = widened(
+            place.whole, try encode(d, out, vars, r.symbols, ti, r.type_index, want), n, ti.kind == .signed
+        );
+        try os_set_reg(d, place.index, whole);
+        return register_value(d, r.symbols, out, v.name, v.is_param, ti, r.type_index, whole, place.index);
+    }
+    if (v.bits) |place| {
+        const value = try encode(d, out, vars, r.symbols, ti, r.type_index, want);
+        if (!fits_bits(value, place.count, ti)) return error.out_of_range;
+        var raw: [9]u8 = undefined;
+        const n = (place.shift as usize + place.count as usize + 7) / 8;
+        if (n > raw.len or !os_mem_read(d, place.addr, raw[0..n])) return error.read_only;
+        for i in [0 .. place.count as usize) {
+            const at = place.shift as usize + i;
+            const one: u8 = (1 as u8) << #trunc(u3, at % 8);
+            if (value >> #trunc(u6, i) & 1 != 0) raw[at / 8] |= one else raw[at / 8] &= ~one;
+        }
+        try os_poke(d, place.addr, raw[0..n]);
+        const f = Field{ .name = v.name, .type_index = r.type_index, .offset = 0, .bit_size = place.count,
+            .bit_offset = place.shift };
+        return bit_field(d, r.symbols, out, place.addr, f, ti) ?? return error.read_only;
+    }
+    if (v.address == 0 or v.in_register) return error.read_only;
     var at = v.address;
     var scalar = ti;
     var scalar_index = r.type_index;
@@ -973,10 +1013,35 @@ pub fn assign_value(
     return read_value(d, r.symbols, out, v.name, v.is_param, v.address, ti, r.type_index);
 }
 
+// 寄存器比值宽时高位怎么补：照原来的样子——带符号的、原来就是符号扩展的照新值的符号补，原来高位是零的补零，
+// 都不是就不动高位。优化过的代码会直接拿整个寄存器当下标用，补错了程序就跑偏
+fn widened(old: u64, new: u64, n: usize, signed: bool) u64 {
+    if (n >= 8) return new;
+    const mask = ((1 as u64) << #trunc(u6, n * 8)) - 1;
+    const top = (1 as u64) << #trunc(u6, n * 8 - 1);
+    const low = new & mask;
+    const was = old & mask;
+    const extended = old == (if (was & top != 0) was | ~mask else was);
+    if (signed and extended) return if (low & top != 0) low | ~mask else low;
+    if (old == was) return low;
+    if (extended) return if (low & top != 0) low | ~mask else low;
+    return old & ~mask | low;
+}
+
+// encode 出来的值（按 ti 的大小截过）放不放得进 count 位的位域
+fn fits_bits(value: u64, count: u8, ti: TypeInfo) bool {
+    if (count >= 64) return true;
+    const mask = ((1 as u64) << #trunc(u6, count)) - 1;
+    const low = value & mask;
+    if (ti.kind != .signed or low >> #trunc(u6, count - 1) & 1 == 0) return value == low;
+    const width: u64 = if (ti.size >= 8) ~(0 as u64) else ((1 as u64) << #trunc(u6, ti.size * 8)) - 1;
+    return value == (low | ~mask) & width;
+}
+
 /// assign_value 出的错给人看的说法
 pub fn assign_problem(e: anyerror) []const u8 {
     if (e == error.read_only)
-        return "can't change it here: it lives in a register, is a bit field or was optimized out";
+        return "can't change it here: it was optimized out, or it lives in a register of an outer frame";
     if (e == error.out_of_range) return "the value doesn't fit in this type";
     if (e == error.unsupported)
         return "only numbers, booleans, enum members and pointers can be set; set the fields one by one";
@@ -1024,6 +1089,19 @@ fn encode(
 }
 
 // ---------------------------------------------------------------- 测试
+
+test "调试器：改寄存器里的值时高位照原来的样子补，位域装不下的认得出" {
+    try #expect(widened(4, 0xffff_fffe, 4, true) == 0xffff_ffff_ffff_fffe); // i32 的 4 改成 -2：符号扩展
+    try #expect(widened(4, 0xffff_fffe, 4, false) == 0xffff_fffe); // u32：高位是零
+    try #expect(widened(0xffff_ffff_ffff_fffc, 5, 4, false) == 5); // 原来是符号扩展出来的，照新值的符号
+    try #expect(widened(0x1234_5678_0000_0004, 9, 4, true) == 0x1234_5678_0000_0009); // 高位是别的东西：不动
+    try #expect(widened(0xff, 0x100, 8, false) == 0x100);
+    const byte = TypeInfo{ .name = "u8", .size = 1, .kind = .unsigned };
+    const small = TypeInfo{ .name = "i8", .size = 1, .kind = .signed };
+    try #expect(fits_bits(63, 6, byte) and !fits_bits(64, 6, byte));
+    try #expect(fits_bits(0xfc, 3, small) and fits_bits(3, 3, small)); // -4、3
+    try #expect(!fits_bits(4, 3, small) and !fits_bits(0xfb, 3, small)); // 4、-5
+}
 
 test "调试器：字段和定长数组下标只接受非负十进制整数" {
     var path = ValuePath{ .rest = "table[12][0].id" };

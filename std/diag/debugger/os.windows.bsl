@@ -873,7 +873,9 @@ pub fn os_locals(
                 continue;
             }
             const value = if (ref) read_value(d, s, out, l.name, l.is_param, bits, ti, index)
-                else register_value(d, s, out, l.name, l.is_param, ti, index, bits);
+                else register_value(
+                    d, s, out, l.name, l.is_param, ti, index, bits, if (frame.known == 0xffff) #trunc(u8, ri) else null
+                );
             vals.push(value);
             continue;
         }
@@ -992,6 +994,18 @@ fn watch_hit(d: *Debugger) ?u32 {
 }
 
 // 改正在看的进程（observe 打开的）的几个字节：平时只开着读的权限，要写时另开
+// 改选中线程的一个通用寄存器（下标照 StackFrame.regs：CONTEXT 里 rax 起的先后）
+pub fn os_set_reg(d: *Debugger, index: u8, value: u64) !void {
+    if (d.dump != null or index >= 16) return error.read_only;
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    const h = thread_handle(d);
+    try get_ctx(d, h, ctx);
+    wr64(ctx, 0x78 + index as usize * 8, value);
+    if (SetThreadContext(h, ctx.ptr) == 0) return error.system_error;
+}
+
 pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     if (d.dump != null) return error.unsupported;
     const h = OpenProcess(0x0028, 0, d.pid); // VM_OPERATION、VM_WRITE

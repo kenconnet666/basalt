@@ -24,6 +24,15 @@ export fn bs_current_test() ?[*:0]const u8 {
     return name();
 }
 
+// panic、崩溃一开始就立上，不再放下：从这以后别的模块不该再去拿自己的锁。出事的那一刻这个线程可能正拿着某把锁
+// （堆的调用点统计 std.core.mem.owners：打调用栈要内存，又进到它里面等自己手里的锁——i686、armv7 上卡满过 CI 的 90 分钟）；
+// 跑测试时 panic 切回运行器、进程接着跑，那把锁也再没人放
+var failing: bool = false;
+
+export fn bs_failing() bool {
+    return #atomic_load(&failing, .relaxed);
+}
+
 // panic：消息和位置、调用栈，调试器挂着就停；在跑测试切回运行器，不然把攒着的输出写出去，退出码 101
 export fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn {
     bs_panic_header(msg, file, line);
@@ -62,6 +71,7 @@ export fn bs_stop_in_debugger() void {
 
 // 头部在抓栈前输出，即使展开或符号化中途失败也保留原始位置。
 export fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) void {
+    #atomic_store(&failing, true, .relaxed);
     streams.flush_stdout();
     var out: Buffer = .{};
     out.text("panic: ");
@@ -75,6 +85,7 @@ export fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) vo
 }
 
 export fn bs_crash_header(what: [*:0]const u8, running: ?[*:0]const u8) void {
+    #atomic_store(&failing, true, .relaxed);
     streams.flush_stdout();
     var out: Buffer = .{};
     out.text("crash: ");
