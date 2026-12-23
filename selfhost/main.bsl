@@ -232,6 +232,7 @@ fn help(out: io.Writer, self_name: []const u8) void {
         \\         --objects=dir (build: copy unlinked object files to dir; main is optional)
         \\         --preload=lib:symbol (link lib first so the loader loads it before the rest, e.g. an allocator like mimalloc)
         \\         --cpu=x86-64|x86-64-v2|x86-64-v3|x86-64-v4|apple-m1|neoverse-n1|<an LLVM CPU>|native (default: x86-64-v3 / armv8-a)
+        \\           build takes several: --cpu=x86-64-v2,v3,v4,native builds one program per CPU (app-x86-64-v3.exe, ...)
         \\         --deny-warnings --hints --format=json (diagnostics as one JSON object per line; test results too)
         \\         --time-trace (each phase and pass's time in <out-dir>/time-trace.json, for Perfetto / chrome://tracing)
         \\         --comptime-profile (where compile-time evaluation goes: steps per function and per evaluated place)

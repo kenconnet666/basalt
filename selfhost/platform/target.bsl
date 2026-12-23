@@ -534,6 +534,9 @@ pub const Cpu = struct {
     flag: []const u8,
     features: []const []const u8,
     vector_bits: u32,
+    // 我们表里有名字的档。false：名字原样交给 LLVM 的（znver4、cortex-a76……）——LLVM 碰到不认的名字只往 stderr 打一行、
+    // 接着按“什么特性都没有”生成（x86 上直接崩），所以驱动在生成以前先问一遍工具链认不认（build 的 resolve_cpu）
+    listed: bool = true,
 };
 
 // x86-64 的几档照 psABI（x86-64 / v2 / v3 / v4 一定有的特性，名字同 compiler-rt 的 __cpu_model）
@@ -601,7 +604,13 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
                 return .{ .name = "x86-64-v3", .flag = "-march=x86-64-v3", .features = &x86_v3, .vector_bits = 256 };
             if (name == "x86-64-v4")
                 return .{ .name = "x86-64-v4", .flag = "-march=x86-64-v4", .features = &x86_v4, .vector_bits = 512 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &x86_v1, .vector_bits = 128 };
+            return .{
+                .name = dupe_z(name),
+                .listed = false,
+                .flag = flag_of("-march=", name),
+                .features = &x86_v1,
+                .vector_bits = 128
+            };
         },
         .aarch64 => {
             if (name == "generic" or name == "armv8-a")
@@ -612,33 +621,63 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
                 return .{ .name = "apple-m1", .flag = "-mcpu=apple-m1", .features = &arm_m1, .vector_bits = 128 };
             if (name == "neoverse-n2")
                 return .{ .name = "neoverse-n2", .flag = "-mcpu=neoverse-n2", .features = &arm_n2, .vector_bits = 128 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &arm_v8, .vector_bits = 128 };
+            return .{
+                .name = dupe_z(name),
+                .listed = false,
+                .flag = flag_of("-mcpu=", name),
+                .features = &arm_v8,
+                .vector_bits = 128
+            };
         },
         .riscv64 => {
             if (name == "generic-rv64" or name == "rv64gc")
                 return .{ .name = "generic-rv64", .flag = "-march=rv64gc", .features = &rv64gc, .vector_bits = 128 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &rv64gc, .vector_bits = 128 };
+            return .{
+                .name = dupe_z(name),
+                .listed = false,
+                .flag = flag_of("-mcpu=", name),
+                .features = &rv64gc,
+                .vector_bits = 128
+            };
         },
         .loongarch64 => {
             if (name == "loongarch64")
                 return .{ .name = "loongarch64", .flag = "-march=loongarch64", .features = &la64, .vector_bits = 128 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &la64, .vector_bits = 128 };
+            return .{
+                .name = dupe_z(name),
+                .listed = false,
+                .flag = flag_of("-march=", name),
+                .features = &la64,
+                .vector_bits = 128
+            };
         },
         .powerpc64le => {
             if (name == "pwr8" or name == "power8")
                 return .{ .name = "pwr8", .flag = "-mcpu=power8", .features = &pwr8, .vector_bits = 128 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &pwr8, .vector_bits = 128 };
+            return .{
+                .name = dupe_z(name),
+                .listed = false,
+                .flag = flag_of("-mcpu=", name),
+                .features = &pwr8,
+                .vector_bits = 128
+            };
         },
         .s390x => {
             if (name == "z13" or name == "arch11")
                 return .{ .name = "z13", .flag = "-march=z13", .features = &z13, .vector_bits = 128 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &z13, .vector_bits = 128 };
+            return .{
+                .name = dupe_z(name),
+                .listed = false,
+                .flag = flag_of("-march=", name),
+                .features = &z13,
+                .vector_bits = 128
+            };
         },
         .mips64el => {
             if (name == "mips64r2")
                 return .{ .name = "mips64r2", .flag = "-march=mips64r2", .features = &mips64r2, .vector_bits = 64 };
             return .{
-                .name = dupe_z(name),
+                .name = dupe_z(name), .listed = false,
                 .flag = flag_of("-march=", name),
                 .features = &mips64r2,
                 .vector_bits = 64
@@ -648,7 +687,7 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
             if (name == "pentium4")
                 return .{ .name = "pentium4", .flag = "-march=pentium4", .features = &pentium4, .vector_bits = 128 };
             return .{
-                .name = dupe_z(name),
+                .name = dupe_z(name), .listed = false,
                 .flag = flag_of("-march=", name),
                 .features = &pentium4,
                 .vector_bits = 128
@@ -656,28 +695,34 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
         },
         .wasm32, .wasm64 => return .{ .name = "generic", .flag = "", .features = &wasm_generic, .vector_bits = 128 }, // simd128
         .spirv => return .{ .name = "", .flag = "", .features = &spirv_none, .vector_bits = 128 },
-        .amdgcn => return .{ .name = dupe_z(name), .flag = "", .features = &spirv_none, .vector_bits = 128 }, // gfx 号：LLVM 认的 AMD GPU（gfx1201、gfx1100、gfx90a……） // GPU：向量到 4 个 32 位
+        .amdgcn => return .{
+            .name = dupe_z(name),
+            .listed = false,
+            .flag = "",
+            .features = &spirv_none,
+            .vector_bits = 128
+        }, // gfx 号：LLVM 认的 AMD GPU（gfx1201、gfx1100、gfx90a……） // GPU：向量到 4 个 32 位
         // Cortex-M：没有向量寄存器（M4 的 DSP 是 32 位寄存器里的 SIMD，M55 的 Helium 以后再说）
         .thumbv6m => return .{
-            .name = dupe_z(name),
+            .name = dupe_z(name), .listed = false,
             .flag = flag_of("-mcpu=", name),
             .features = &cortex_m0,
             .vector_bits = 32
         },
         .thumbv7m => return .{
-            .name = dupe_z(name),
+            .name = dupe_z(name), .listed = false,
             .flag = flag_of("-mcpu=", name),
             .features = &cortex_m3,
             .vector_bits = 32
         },
         .thumbv7em => return .{
-            .name = dupe_z(name),
+            .name = dupe_z(name), .listed = false,
             .flag = flag_of("-mcpu=", name),
             .features = &cortex_m4,
             .vector_bits = 32
         },
         .thumbv8m => return .{
-            .name = dupe_z(name),
+            .name = dupe_z(name), .listed = false,
             .flag = flag_of("-mcpu=", name),
             .features = &cortex_m33,
             .vector_bits = 32
@@ -685,7 +730,13 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
         .armv7 => { // 没有 NEON：向量拆成 VFP 的标量算（#lanes 按 64 位的 D 寄存器）
             if (name == "generic" or name == "armv7-a")
                 return .{ .name = "generic", .flag = "-mfpu=vfpv3-d16", .features = &armv7a, .vector_bits = 64 };
-            return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &armv7a, .vector_bits = 64 };
+            return .{
+                .name = dupe_z(name),
+                .listed = false,
+                .flag = flag_of("-mcpu=", name),
+                .features = &armv7a,
+                .vector_bits = 64
+            };
         },
     }
 }

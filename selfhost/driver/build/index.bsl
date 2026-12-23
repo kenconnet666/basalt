@@ -43,6 +43,7 @@ pub const Options = struct {
     target: platform.Target = platform.host, // --target=：产物给哪个平台（selfhost/platform/target.bsl）；交叉编译的产物、缓存和本机的分开放
     package_target: bool = false, // 调用的人没挑目标（命令行没写 --target=）：入口的包的 package.jsonc 写了 "target" 就按它（GPU 的计算核、固件的包）
     cpu: []const u8 = "", // --cpu=：CPU 档（x86-64-v4、apple-m1、znver4、native……；空的是目标的默认档，platform.cpu_of）
+    name_tag: []const u8 = "", // 几档各编一份时接在产物名字后面的档（"-x86-64-v3"；没写 -o 时用，commands/program.bsl 的 tiers）
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
     benches: bool = false, // basalt bench：bench 块（也是测试构建），入口调 std.core.diag.bench 的 bs_bench_main
     check_only: bool = false, // basalt check：读进整个包（test 块也查）、查完就停，不生成
@@ -653,7 +654,9 @@ pub const Builder = struct {
         if (opts.coverage) link_args.push(al, "-fprofile-instr-generate"); // ……和覆盖率的 profile 运行时
         if (opts.pgo_gen) link_args.push(al, "-fprofile-generate"); // PGO 的计数也是 profile 运行时写
         const exe_path = if (opts.output.len != 0) opts.output
-            else fmt.alloc_print(al, $"{out}/bin/{self.kind}/{name}{self.suffix}{opts.target.exe_suffix()}");
+            else fmt.alloc_print(
+                al, $"{out}/bin/{self.kind}/{name}{self.suffix}{opts.name_tag}{opts.target.exe_suffix()}"
+            );
         if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
             if (opts.target.is_windows()) {
                 link_args.append_slice(al, &.{
@@ -881,7 +884,11 @@ var native_cpu: ?platform.Cpu = null;
 
 pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
     if (opts.cpu.len == 0) return platform.default_cpu(opts.target);
-    if (opts.cpu != "native") return platform.cpu_of(opts.target, opts.cpu);
+    if (opts.cpu != "native") {
+        const cpu = platform.cpu_of(opts.target, opts.cpu) ?? return null;
+        if (!cpu.listed and !llvm_knows_cpu(a, opts.target, opts.cpu)) return null;
+        return cpu;
+    }
     if (!opts.target.eql(platform.host)) {
         io.eprintln($"error: --cpu=native is this machine's CPU; the target is {opts.target.name()}");
         return null;
@@ -901,6 +908,61 @@ pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
     );
     native_cpu = n;
     return n;
+}
+
+// 不在我们表里的 CPU 名字：问工具链的 clang 这个目标认不认（--print-supported-cpus，三百毫秒；LLVM 的 C 接口问不了）。
+// 不认的报错、给出名字相近的。找不到 clang、问不出来时不拦（照旧交给 LLVM）
+fn llvm_knows_cpu(a: mem.Allocator, t: platform.Target, name: []const u8) bool {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const clang = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return true;
+    var res = process.run(io.blocking(), al, .{
+        .argv = &.{ clang.path, fmt.alloc_print(al, $"--target={c.span(t.triple())}"), "--print-supported-cpus" },
+        .stdout = .pipe,
+        .stderr = .pipe
+    }) catch return true;
+    defer res.deinit(al);
+    const near = cpu_listed(al, res.stderr, name);
+    if (near.len == 0) return true; // 没列出来：这个 clang 的输出不是这个样子，不拦
+    if (near[0] == name) return true;
+    io.eprintln($"error: '{name}' is not a CPU that {t.name()} has (--cpu=)");
+    if (near[0] != "") io.eprintln($"note: close names: {near.join(al, ", ")}");
+    io.eprintln($"note: the list is what 'clang --target={c.span(t.triple())} --print-supported-cpus' prints; 'native' is this machine's");
+    return false;
+}
+
+// clang 列的 CPU（缩进的那些行）里有 name 就给 [name]；没有就给名字相近的几个（开头几个字一样的；一个都没有时给 [""]）。
+// 一个 CPU 都没列出来给空的
+fn cpu_listed(al: mem.Allocator, listing: []const u8, name: []const u8) []const []const u8 {
+    @allow(.deinit) // 在区里
+    var near: RawList([]const u8) = .{};
+    var any = false;
+    var lines = listing.lines();
+    while (lines.next()) |l| {
+        if (l.len == 0 or (l[0] != '\t' and l[0] != ' ')) continue;
+        const cpu = l.trim();
+        if (cpu.len == 0 or cpu.contains(" ")) continue;
+        any = true;
+        if (cpu == name) return mem.dupe(al, []const u8, &.{name});
+        const head = #min(#min(cpu.len, name.len), 4);
+        if (near.items.len < 8 and head >= 2 and cpu[0..head] == name[0..head]) near.push(al, cpu);
+    }
+    if (!any) return &.{};
+    if (near.items.len == 0) near.push(al, "");
+    return near.items;
+}
+
+test "--cpu= 的名字：clang 列的里面有就认，没有给相近的" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    const listing = "clang version 23\nAvailable CPUs for this target:\n\n\tznver3\n\tznver4\n\tskylake\n\nUse -mcpu or -mtune to specify the target's processor.\nFor example, clang -mcpu=x\n";
+    try #expect(cpu_listed(al, listing, "znver4").len == 1 and cpu_listed(al, listing, "znver4")[0] == "znver4");
+    const near = cpu_listed(al, listing, "znver9");
+    try #expect(near.len == 2 and near[0] == "znver3" and near[1] == "znver4");
+    try #expect(cpu_listed(al, listing, "nosuchcpu")[0] == "");
+    try #expect(cpu_listed(al, "something else\n", "znver4").len == 0);
 }
 
 // dump c-import：程序 import 到的 C 模块——头文件翻成的 basalt 源码（末尾列着翻不了的）、static inline 的 C 包装

@@ -735,7 +735,11 @@ orm_Expr_band(orm_Col_i32_ge(u.age, min_age), orm_Text_like(u.name, BS_STR("张%
 CPU 档（用户 2026-12-13 定照推荐做）：整个程序按一个 CPU 档选指令、自动向量化，`--cpu=` 选（包里也能写；默认 x86-64 是 `x86-64-v3`——AVX2、FMA、BMI2，aarch64 是 `armv8-a`，macOS 上 `apple-m1`）：
 x86 的 `x86-64` / `x86-64-v2` / `x86-64-v3` / `x86-64-v4`（照 psABI 的几档）、aarch64 的 `armv8-a` / `neoverse-n1` / `apple-m1` / `neoverse-n2`，别的 LLVM 认的 CPU 名字（`znver4`、`cortex-a76`……），`native`（这台机器）。
 它管函数的 target-cpu、运行时 C 的 `-march` / `-mcpu`、`#lanes` 的宽度（v4 是 512 位），这一档一定有的特性 `#cpu_supports` / `simd.has` 检查时就是 `true`；
-基线以上的才运行时问，热点函数用 `@target(.{ … })` 编几个版本、第一次调时挑（x86 和 aarch64 都行）。不做整个程序按几档各编一份（自己定的：体积翻几倍，热点用多版本就够了）。
+基线以上的才运行时问，热点函数用 `@target(.{ … })` 编几个版本、第一次调时挑（x86 和 aarch64 都行）。
+整个程序按几档各编一份（用户 2026-12-18 定）：`basalt build app.bsl --cpu=x86-64-v2,v3,v4,native`，写了几档就编几份，产物名带档
+（`app-x86-64-v3.exe`，写了 `-o out/app.exe` 的是 `out/app-x86-64-v3.exe`），标准输出一行一个路径；只写 `v2` / `v3` / `v4` 是那几档的简写。
+只有 `build` 认几档（`run`、`test` 要在这台机器上跑，它不一定跑得了每一档）；不做一个文件里装几档、启动时分派的胖包。
+不是上面这些有名字的档时，名字先问工具链的 clang 认不认（`clang --target=… --print-supported-cpus` 列的那些），不认的报错、给出相近的名字。
 标注 `@inline(.always)` 的函数 的实例的体就是 `return 常量` 时调用处直接是那个常量（`simd.has` 这类，`#is_constant`、编译期的 `if` 都认）。
 
 

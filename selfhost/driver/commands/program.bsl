@@ -7,6 +7,7 @@ import std.io;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
+import std.core.testing;
 import std.diag.log;
 import ..build;
 import ..daemon.protocol;
@@ -167,6 +168,10 @@ const Request = struct {
             log.err("--pgo-gen counts for PGO; it doesn't go with --coverage or --pgo-use");
             return 1;
         }
+        if (o.cpu.contains(",") and v != .build) { // 各编一份的产物给不同的机器用；这台机器跑不了的档（v4）不能拿来跑、测
+            log.err($"--cpu with several CPUs builds one program per CPU; it works with 'build', not '{#tag_name(v)}'");
+            return 2;
+        }
         if (o.remarks and !o.release) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
             log.err("--remarks shows what the optimizer did and didn't do; it needs --release");
             return 1;
@@ -223,20 +228,13 @@ fn one(a: mem.Allocator, q: *Request, v: Verb, file: []const u8, rest: []const [
         arena.deinit();
     }
     if (q.opts.hot) return hot.run(a, file, q.opts, q.pass.items); // 按函数打补丁的热重载会话
+    if (v == .build and q.opts.cpu.contains(",")) return tiers(a, q, file);
     const r = build.build(a, file, q.opts);
     defer build.free_result(a, r);
     if (!r.ok) return 1;
     switch (v) {
         .check => return 0,
-        .build => {
-            for x in r.remarks {
-                io.eprintln($"{io.path.display(a, x.file)}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}");
-            }
-            if (q.opts.pgo_gen)
-                io.eprintln($"note: run it on typical work; it writes its counts into {q.opts.out_dir}/pgo, then build with --pgo-use={q.opts.out_dir}/pgo");
-            io.println(r.exe);
-            return 0;
-        },
+        .build => return built(a, q.opts, r),
         .debug => return debugger.run(a, r.exe, q.pass.items, q.debug),
         .fuzz => return fuzzing(q, r),
         .test => if (q.opts.target.is_wasm()) return wasm_test.run(
@@ -245,6 +243,68 @@ fn one(a: mem.Allocator, q: *Request, v: Verb, file: []const u8, rest: []const [
         .run, .bench => {},
     }
     return program(q, r);
+}
+
+// build 编好以后：优化备注、PGO 的提示，产物的路径打在标准输出上
+fn built(a: mem.Allocator, opts: build.Options, r: build.Result) u8 {
+    for x in r.remarks {
+        io.eprintln($"{io.path.display(a, x.file)}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}");
+    }
+    if (opts.pgo_gen)
+        io.eprintln($"note: run it on typical work; it writes its counts into {opts.out_dir}/pgo, then build with --pgo-use={opts.out_dir}/pgo");
+    io.println(r.exe);
+    return 0;
+}
+
+// --cpu=x86-64-v2,v3,v4,native：写了几档就各编一份，产物名带档（app-x86-64-v3.exe），一行打一个路径
+// （用户 2026-12-18 定；不做一个文件里装几档、启动时分派的胖包）。只写 v2 / v3 / v4 的是 x86-64-v2 这几个的简写
+fn tiers(a: mem.Allocator, q: *const Request, file: []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    @allow(.deinit) // 在区里
+    var seen: RawList([]const u8) = .{};
+    var worst: u8 = 0;
+    var it = q.opts.cpu.split(",");
+    while (it.next()) |raw| {
+        const cpu = cpu_name(al, raw.trim());
+        if (cpu.len == 0 or seen.items.contains(cpu)) continue;
+        seen.push(al, cpu);
+        var opts = q.opts;
+        opts.cpu = cpu;
+        opts.name_tag = fmt.alloc_print(al, $"-{cpu}");
+        if (opts.output.len != 0) opts.output = tagged(al, opts.output, opts.name_tag);
+        const r = build.build(a, file, opts);
+        defer build.free_result(a, r);
+        worst = #max(worst, if (r.ok) built(a, opts, r) else 1);
+    }
+    if (seen.items.len == 0) {
+        log.err("--cpu= needs a CPU name");
+        return 2;
+    }
+    return worst;
+}
+
+fn cpu_name(al: mem.Allocator, x: []const u8) []const u8 {
+    if (x.len == 2 and x[0] == 'v' and x[1] >= '2' and x[1] <= '4') return fmt.alloc_print(al, $"x86-64-{x}");
+    return x;
+}
+
+// -o 给的路径在扩展名前面插上档：out/app.exe → out/app-x86-64-v3.exe；没有扩展名的接在后面
+fn tagged(al: mem.Allocator, path: []const u8, tag: []const u8) []const u8 {
+    const ext = io.path.extension(path);
+    return fmt.alloc_print(al, $"{path[0 .. path.len - ext.len]}{tag}{ext}");
+}
+
+test "build --cpu=几档：简写、-o 的路径里插上档" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    try #expect(cpu_name(al, "v3") == "x86-64-v3"
+        and cpu_name(al, "native") == "native"
+        and cpu_name(al, "v8") == "v8");
+    try #expect(tagged(al, "out/app.exe", "-x86-64-v3") == "out/app-x86-64-v3.exe");
+    try #expect(tagged(al, "out.d/app", "-native") == "out.d/app-native");
 }
 
 fn fuzzing(q: *const Request, r: build.Result) u8 {
