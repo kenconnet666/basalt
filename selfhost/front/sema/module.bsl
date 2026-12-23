@@ -246,10 +246,29 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
         const base = name[0..^1];
         if (lexer.keyword_kind(base) != .identifier or c.w.types.builtin(base) != null) return;
     }
+    if (clearly_conventional(name, want_pascal)) return; // 泛型的每个实例都来一遍，几乎都对：不分配
     const want = conventional_name(c.al(), name, want_pascal);
     if (want == name) return;
     const style = if (want_pascal) "PascalCase" else "snake_case";
     c.warn("S107", span, fmt.alloc_print(c.al(), $"{what} '{name}' should be {style}: '{want}'"));
+}
+
+// 一眼看得出合约定（看不出的再照 conventional_name 改一遍比）：全小写、下划线不连着也不在末尾；或者大写开头、没有下划线、大写不连着
+fn clearly_conventional(name: []const u8, pascal: bool) bool {
+    var i: usize = 0;
+    while (i < name.len and name[i] == '_') i += 1;
+    const from = i;
+    if (from == name.len) return true;
+    if (pascal and ascii.is_lower(name[from])) return false;
+    while (i < name.len) : (i += 1) {
+        const last = i + 1 == name.len;
+        if (name[i] == '_') {
+            if (pascal or last or name[i + 1] == '_') return false;
+        } else if (ascii.is_upper(name[i])) {
+            if (!pascal or (!last and ascii.is_upper(name[i + 1]))) return false;
+        }
+    }
+    return true;
 }
 
 // 泛型函数：有 $T、comptime 参数或者类型参数（T: type）

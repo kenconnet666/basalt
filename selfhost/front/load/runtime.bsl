@@ -51,9 +51,12 @@ pub fn fixed_modules(self: *Program) bool {
 // 宿主的运行时：生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段
 fn hosted(self: *Program) bool {
     if (!runtime_leaf(self, "core", "mem/system.bsl")) return false;
-    // system.bsl 在 wasm 上走线性内存里的堆（mem/wasm_heap.bsl，只依赖 builtin）：它也独立加载，不然相对 import 会带上 std.core.mem 的 index（整个堆、分配器）
-    if (!need(self, "core", "mem/wasm_heap.bsl", "wasm heap")) return false;
-    self.units.items[std_module(self, "core", "mem/wasm_heap.bsl")].standalone = true;
+    // system.bsl 引用的两个（wasm 上线性内存里的堆、大块内存是谁要的；都只依赖 builtin）也独立加载，
+    // 不然相对 import 会带上 std.core.mem 的 index（整个堆、分配器）
+    for file in ([_][]const u8{ "mem/wasm_heap.bsl", "mem/owners.bsl" }) {
+        if (!need(self, "core", file, "system allocator")) return false;
+        self.units.items[std_module(self, "core", file)].standalone = true;
+    }
     // 不链 C 库的那几个目标（同 driver 的 nocrt）：没有 compiler-rt / libgcc 的 __udivti3 这些
     if ((self.target.own_crt() or self.target.no_ti_builtins()) and !wide_int_runtime(self)) return false;
     if (self.target.os == .wasi and !runtime_leaf(self, "crt", "wasi/stubs.bsl")) return false; // wasi-libc 没有的 POSIX 函数的桩

@@ -4,9 +4,10 @@ HIR：检查的产物、生成 IR 的输入——函数和全局变量、局部�
 *//
 
 import std.core.atomic.{Order};
-import std.core.collections.{RawList, HashMap};
+import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import std.core.math;
+import std.core.mem;
 
 // 编译期的值：泛型的实参、数组的长度、类型的别名……整数按 128 位存（标签、长度、实参都够），ty 是它落到的类型（没落地的是 untyped_int）
 pub const Value = union(enum) {
@@ -27,7 +28,49 @@ pub const Int = struct {
 };
 
 // 泛型实例的绑定：参数名 → 实参（类型参数是 .ty）
-pub const Env = HashMap([]const u8, Value);
+// 多半只有一两项、造得极多（每次调泛型函数都先造一份再看有没有这个实例）：小数组挨个比，不用哈希表
+pub const Env = struct {
+    items: []Binding = &.{},
+    room: []Binding = &.{},
+
+    pub const Binding = struct { key: []const u8, value: Value };
+
+    pub fn get(self: *const Env, name: []const u8) ?Value {
+        return (self.get_ptr(name) ?? return null).*;
+    }
+
+    pub fn get_ptr(self: *const Env, name: []const u8) ?*Value {
+        for *x in self.items { if (x.key == name) return &x.value; }
+        return null;
+    }
+
+    pub fn contains(self: *const Env, name: []const u8) bool {
+        for *x in self.items { if (x.key == name) return true; }
+        return false;
+    }
+
+    pub fn put(self: *Env, a: mem.Allocator, name: []const u8, v: Value) void {
+        for *x in self.items {
+            if (x.key != name) continue;
+            x.value = v;
+            return;
+        }
+        const n = self.items.len;
+        if (n == self.room.len) {
+            const more = mem.alloc(a, Binding, if (n == 0) 2 else n * 2);
+            for x, i in self.items, [0..) { more[i] = x; }
+            mem.free(a, self.room);
+            self.room = more;
+        }
+        self.room[n] = .{ .key = name, .value = v };
+        self.items = self.room[0 .. n + 1];
+    }
+
+    /// 把 other 的都放进来
+    pub fn add(self: *Env, a: mem.Allocator, other: *const Env) void {
+        for *x in other.items { self.put(a, x.key, x.value); }
+    }
+};
 
 // 函数在哪个模块里生成：泛型实例可能不在它源码所在的模块（Function.home）
 pub fn emit_unit(f: *const Function) u32 {

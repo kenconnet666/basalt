@@ -220,6 +220,16 @@ pub const CodeIndex = struct {
         self.refs.push(self.heap, r);
     }
 
+    // 这里不登记，或者已经登记成泛型的参数了
+    fn bound(self: *CodeIndex, use: Span) bool {
+        self.dropped = use.end <= use.begin or self.skips(use.unit);
+        if (self.dropped or self.tentative) return self.dropped;
+        const i = self.known_refs.get(span_key(use) ?? return false) ?? return false;
+        const kind = self.refs.items[i as usize].kind;
+        self.dropped = kind == .type_param or kind == .param;
+        return self.dropped;
+    }
+
     // 模块 unit 改过（update.bsl）：moved 给原来的位置现在在哪，在变了的函数体里的给 null——那里登记的去掉，别的平移
     pub fn edited(self: *CodeIndex, unit: u32, moved: Fn(Span) ?Span) void {
         self.forget_known();
@@ -983,6 +993,7 @@ fn node_unit(c: *Checker, use: Span, name: []const u8) ?Span {
 pub fn index_binding(c: *Checker, use0: Span, name: []const u8, v: hir.Value) void {
     const ix = c.w.opts.index ?? return;
     const use = node_unit(c, use0, name) ?? return;
+    if (ix.bound(use)) return; // 每个实例都走到这里：头一个登记过就够了，不用再拼说明、找参数
     const at = param_decl(c, use, name) ?? Span{};
     switch (v) {
         .ty => |t| {
@@ -1186,8 +1197,7 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
         }
     }
     if (x.env) |env| {
-        var it = env.iter();
-        while (it.next()) |e|
+        for *e in env.items {
             probe_add(
                 c,
                 e.key,
@@ -1195,6 +1205,7 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
                 if (e.value == .ty) tname(c, e.value.ty) else "",
                 .{}
             );
+        }
     }
     var owner = x.owner;
     while (owner) |t| {
@@ -1423,8 +1434,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
     env.* = .{};
     if (owner != null) {
         if (owner.named().!.env) |te| {
-            var it = te.iter();
-            while (it.next()) |e| env.put(a, e.key, e.value);
+            env.add(a, te);
         }
     }
     const x = resolve.Ctx{ .c = m, .owner, .env };

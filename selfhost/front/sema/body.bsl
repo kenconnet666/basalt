@@ -2695,8 +2695,10 @@ fn drop_trial(list: *RawList(*hir.Function), from: usize, trial: Span, queue: bo
 }
 
 pub fn mark_used_in(b: *Body, n: *ast.Node) void {
+    const a = mem.c_allocator(); // 用完就放：放在区里的话，分析完才还
     var nodes: RawList(*ast.Node) = .{};
-    ast.walk(b.al(), n, &nodes);
+    defer nodes.deinit(a);
+    ast.walk(a, n, &nodes);
     for x in nodes.items {
         if (x.data != .ident) continue;
         if (b.find_local(x.data.ident)) |l| {
@@ -2705,7 +2707,6 @@ pub fn mark_used_in(b: *Body, n: *ast.Node) void {
             s.used = true;
         }
     }
-    nodes.deinit(b.al());
 }
 
 // 函数体以外的一段表达式（初值、默认值、长度……）：在 x 里查、落到 want 上；常量算出来的（n / 8、const m = n * 2）折成常量

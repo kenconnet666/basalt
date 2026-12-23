@@ -474,7 +474,7 @@ pub fn local_type(
 pub fn own_env(a: mem.Allocator, old: ?*const hir.Env) *hir.Env {
     const e = mem.create(a, hir.Env);
     e.* = .{};
-    if (old) |x| { for kv in x.* { e.put(a, kv.key, kv.value); } }
+    if (old) |x| e.add(a, x);
     return e;
 }
 
@@ -1533,8 +1533,7 @@ fn const_depth(e: *const hir.Expr) u32 {
 
 fn env_depth(env: *const hir.Env) u32 {
     var d: u32 = 0;
-    var it = env.iter();
-    while (it.next()) |kv| d = #max(d, value_depth(kv.value));
+    for *kv in env.items { d = #max(d, value_depth(kv.value)); }
     return d + 1;
 }
 
@@ -2891,8 +2890,7 @@ fn has_attr(attrs: []ast.Attr, name: []const u8) bool {
 fn instance_home(c: *Checker, owner: ?*Type, env: ?*hir.Env) ?u32 {
     var best: ?u32 = null;
     if (env != null) {
-        var it = env.iter();
-        while (it.next()) |kv| {
+        for *kv in env.items {
             if (kv.value == .ty) home_of_type(c, kv.value.ty, &best, 0);
         }
     }
@@ -2920,10 +2918,7 @@ fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
         if (best.* == null or n.unit < best.*.!) best.* = n.unit;
     }
     if (n.env) |e| { // 泛型类型的实例：再看它的实参
-        var it = e.iter();
-        while (it.next()) |kv| {
-            if (kv.value == .ty) home_of_type(c, kv.value.ty, best, depth + 1);
-        }
+        for *kv in e.items { if (kv.value == .ty) home_of_type(c, kv.value.ty, best, depth + 1); }
     }
 }
 

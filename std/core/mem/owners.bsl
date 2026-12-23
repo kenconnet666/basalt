@@ -4,14 +4,15 @@
 
 2026-12-22 自己定的：平时只多一次原子加（小程序永远走不到记录那步）；记的是块、不是每次分配——区（Arena）、列表变大、Gpa 拿页
 最后都是要一大块，谁在要就是谁在涨。小于 4 KB 的零碎不算。
-调用栈由运行时装上的函数抓（crash.bsl 的 bs_crash_install）：这个模块也进没有运行时的程序，不能直接引用它。
+调用栈由运行时的 bs_capture_stack 抓（std/diag/runtime/frames.bsl）：按名字引用，运行时不用反过来 import 这里（那样最小的程序也会带上线程、堆）。
 *//
+import builtin;
 import .system.{os_alloc, os_free};
 
 pub const min_block: usize = 4096; // 比它小的不管
 pub const depth = 24; // 一个调用栈最多记几层（开头两三层是这里和分配器自己的，看的时候去掉）
 
-pub const Capture = *fn ([*]usize, u32, u32) u32; // 同 bs_capture_stack(pcs, max, skip)
+extern fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32;
 
 /// 一处要内存的地方：调用栈一样的算一处
 pub const Site = struct {
@@ -31,7 +32,6 @@ pub const Owners = struct {
     held: usize = 0, // 现在占着的大块一共多少字节（没记的也算）
     from: usize = 256 * 1024 * 1024, // held 超过它才开始记
     lock: usize = 0,
-    capture: ?Capture = null,
     sites: ?[*]Site = null,
     site_count: usize = 0,
     blocks: ?[*]Block = null,
@@ -75,9 +75,8 @@ fn leave() void {
 @cold
 @inline(.never)
 fn record(addr: usize, size: usize) void {
-    const capture = state.capture ?? return;
     var pcs = #zero([depth]usize);
-    const n = capture(&pcs, depth, 0) as usize; // 拿锁以前抓：抓的时候不会再来要内存，但可能等别的锁
+    const n = bs_capture_stack(&pcs, depth, 0) as usize; // 拿锁以前抓：抓的时候不会再来要内存，但可能等别的锁
     if (n == 0) return;
     enter();
     defer leave();
@@ -141,14 +140,12 @@ fn put(b: Block) void {
 // 表里还放得下一块（第一次、占到一半时要一张大一倍的）
 fn room() bool {
     if (state.sites == null) {
-        const p = os_alloc(max_sites * #size_of(Site), 16) ?? return false;
-        p[0 .. max_sites * #size_of(Site)].fill(0);
+        const p = zeroed(max_sites * #size_of(Site)) ?? return false;
         state.sites = p as [*]Site;
     }
     if (state.block_count * 2 < state.block_slots) return true;
     const slots = #max(state.block_slots * 2, 16384);
-    const p = os_alloc(slots * #size_of(Block), 16) ?? return false;
-    p[0 .. slots * #size_of(Block)].fill(0);
+    const p = zeroed(slots * #size_of(Block)) ?? return false;
     const old = state.blocks;
     const n = state.block_slots;
     state.blocks = p as [*]Block;
@@ -158,6 +155,13 @@ fn room() bool {
         os_free(q as [*]u8, n * #size_of(Block), 16);
     }
     return true;
+}
+
+// 这个模块独立加载，没有切片的方法（fill 这些）
+fn zeroed(n: usize) ?[*]u8 {
+    const p = os_alloc(n, 16) ?? return null;
+    for *b in p[0..n] { b.* = 0; }
+    return p;
 }
 
 // 这个调用栈是第几处；新的加进去，满了是 null
@@ -187,7 +191,7 @@ fn same(x: *const [depth]usize, y: *const [depth]usize) bool {
 }
 
 test "大块内存的记录：过了门槛的都记下、记在同一处，表变大以后也找得到；放掉的不再有" {
-    if (state.capture == null) return; // 没有抓栈的平台
+    if (builtin.arch == "wasm32") return; // 抓不到栈
     const before = state.from;
     defer record_from(before);
     record_from(0);

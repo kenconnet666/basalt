@@ -641,8 +641,7 @@ fn generic_call(
     tpl_env.* = .{};
     if (owner != null) {
         if (owner.named().!.env) |te| {
-            var it = te.iter();
-            while (it.next()) |e| tpl_env.put(b.al(), e.key, e.value);
+            tpl_env.add(b.al(), te);
         }
     }
     const tpl = Ctx{ .c = m, .owner, .env = tpl_env };
@@ -1004,13 +1003,13 @@ pub fn fn_instance(
     env.* = .{};
     if (owner != null) {
         if (owner.named().!.env) |te| {
-            var it = te.iter();
-            while (it.next()) |e| env.put(a, e.key, e.value);
+            env.add(a, te);
         }
     }
+    const scratch = mem.c_allocator(); // 用完就放：放在区里的话，分析完才还
     var vars: RawList([]const u8) = .{};
-    defer vars.deinit(a);
-    for p in f.params { infer_vars(p.ty, &vars, a); }
+    defer vars.deinit(scratch);
+    for p in f.params { infer_vars(p.ty, &vars, scratch); }
     const tpl = Ctx{ .c = m, .owner, .env };
     for p, i in f.params, [0..) {
         const v = fixed[i] ?? continue;

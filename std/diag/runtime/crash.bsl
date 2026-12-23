@@ -8,7 +8,6 @@
 // sigreturn 的跳板没有展开信息）就按出事时的帧指针走。信号上下文、sigaction 的布局按系统、架构、C 库各不相同，
 // 下面的表照各自的头文件（Linux 的 uapi、glibc / musl / bionic、Darwin；对照 Zig 的 std/debug/cpu_context.zig、std/c.zig）。
 import builtin;
-import std.core.mem.owners;
 import .output.{Buffer};
 import .streams;
 import .frames;
@@ -21,7 +20,6 @@ extern fn _exit(code: i32) noreturn;
 // std.sys.startup 在进程开头调：装崩溃处理。开了消毒器时让给它的处理（报告更全），只把标准输出改成不缓冲：
 // 消毒器报了错直接中止进程，不刷 stdio 的缓冲，中止前写的都要在
 export fn bs_crash_install() void {
-    owners.state.capture = frames.capture_stack; // 内存一直涨时记下是谁要的（owners.bsl）
     if (builtin.sanitize != .none) {
         streams.unbuffer_stdout();
         return;
