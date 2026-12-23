@@ -508,11 +508,11 @@ pub fn index_untyped_local(b: *Body, span: ast.Span, l: *hir.Local, ty: *Type) v
 // 一个局部名字的用处，按位置登记（decl 是声明处的位置、text 是悬停的文字）：SQL 数据源的范围变量（from p 的 p）不是真的局部变量，
 // 它的用处没有 hir.Local 可指（query_sql.bsl 用）
 // 匿名结构体字面量（.{ .user = 1 }）里的字段名：它自己就是声明（字段没有别处声明），登记成字段、悬停写 名字: 类型
-pub fn index_field_here(b: *Body, name_span: ast.Span, name: []const u8, ty: *Type) void {
+pub fn index_field_here(b: *Body, name_span: ast.Span, name: []const u8, ty: *Type, shorthand: bool) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
     if (name_span.end <= name_span.begin) return;
-    ix.ref(b.at(name_span), b.at(name_span), .{ .lead = "field ", .name, .ty }, .field, false, false);
+    ix.ref(b.at(name_span), b.at(name_span), .{ .lead = "field ", .name, .ty }, .field, false, shorthand);
 }
 
 // LSP 的占位实例里取类型参数的成员（鸭子类型的 backend.ensure_history()、q.Row）：占位的类型没有它，实例里才知道。
@@ -604,13 +604,14 @@ fn fn_ref(c: *Checker, ix: *CodeIndex, at: Span, f: *hir.Function) void {
 }
 
 // 成员用到的地方：字段、枚举的成员、联合的变体
-pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthand: bool) void {
+/// written：没写类型的结构体的字段写在哪个字面量里（exprs.written_field；别的类型给空的）
+pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthand: bool, written: Span) void {
     const ix = c.w.opts.index ?? return;
     const unit = info_unit(t);
     // 照着别的类型造的（类型函数里的 #Struct、#Enum、#Union）：跳到原来那个字段、成员；
     // 编译器造的类型（builtin.Os、#StructField）的成员没有写在源码里：只着色、悬停，没有跳过去的地方
-    const where: Fn(Span, ast.Span) Span = |origin, sp| => if (origin.end != 0) origin else if (sp.end == 0) Span{}
-        else c.at_unit(unit, sp);
+    const where: Fn(Span, ast.Span) Span = |origin, sp| => if (origin.end != 0) origin
+        else if (sp.end == 0) written else c.at_unit(unit, sp);
     switch (t.data) {
         .struct_ => |info| {
             const i = info.field_index(name) ?? return;
@@ -698,10 +699,8 @@ fn ctor_kind(v: *ast.VarDecl) SymbolKind {
 
 // import .geo.{Vec2}、import .geo.Vec2、import .geo.area as a：名字 → 目标模块里的声明
 fn import_alias(c: *Checker, s: *Symbol) void {
-    const ix = c.w.opts.index.!;
     const t = s.target ?? return;
     if (t.span.end <= t.span.begin) return;
-    const k = target_kind(t);
     if (s.decl) |d| { // import .tx.begin as begin_tx：路径最后一段和 as 后面的名字都指到目标
         if (d.data == .import_decl and d.data.import_decl.alias.len != 0) {
             const imp = d.data.import_decl;
@@ -711,24 +710,28 @@ fn import_alias(c: *Checker, s: *Symbol) void {
                 .begin = ps.end - #min(s.member.len as u32, ps.end - ps.begin),
                 .end = ps.end
             };
-            if (c.span_text(last) == s.member) ix.ref(last, t.span, said(s.member), k, false, false);
-            ix.ref(
-                c.at(imp.alias_span), t.span, said(fmt.alloc_print(c.al(), $"{imp.alias} = {s.member}")), k, false,
-                false
-            );
+            if (c.span_text(last) == s.member) point(c, last, s.member, t, s.member);
+            point(c, c.at(imp.alias_span), imp.alias, t, fmt.alloc_print(c.al(), $"{imp.alias} = {s.member}"));
             return;
         }
     }
     const n = #min(s.member.len as u32, s.span.end - s.span.begin);
     const name = Span{ .unit = s.span.unit, .begin = s.span.end - n, .end = s.span.end };
     if (c.span_text(name) != s.member) return;
-    ix.ref(name, t.span, said(s.member), k, false, false);
+    point(c, name, s.member, t, s.member);
     if (s.decl) |d| { // import .geo.{dot as geo_dot}：as 后面的名字也指到目标
         if (d.data != .import_decl) return;
         const it = module.import_item(d.data.import_decl, s.span) ?? return;
         if (it.alias.len == 0) return;
-        ix.ref(c.at(it.alias_span), t.span, said(fmt.alloc_print(c.al(), $"{it.alias} = {s.member}")), k, false, false);
+        point(c, c.at(it.alias_span), it.alias, t, fmt.alloc_print(c.al(), $"{it.alias} = {s.member}"));
     }
+}
+
+// import 的名字 use 指到 t。t 是那边转出来的模块（import ui.icons.{lucide}，icons 里写着 pub import .lucide）时同别处的模块名：
+// 跳到它的文件，不到那一行 pub import
+fn point(c: *Checker, use: Span, name: []const u8, t: *Symbol, shown: []const u8) void {
+    if (t.kind == .module) return index_module_use(c, use, name, t);
+    c.w.opts.index.!.ref(use, t.span, said(shown), target_kind(t), false, false);
 }
 
 // import 绑的名字指到的符号的种类（着色）

@@ -50,7 +50,42 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
 
 // LSP：成员（字段、枚举成员、联合变体）用到的地方 → 声明。shorthand：简写的 .x，同时是同名局部变量的用处
 pub fn member_use(b: *Body, name_span: ast.Span, t: *Type, name: []const u8, short: bool) void {
-    if (b.x.c.w.opts.index != null) index_member(b.x.c, b.at(name_span), t, name, short);
+    if (b.x.c.w.opts.index != null)
+        index_member(b.x.c, b.at(name_span), t, name, short, written_field(b, name_span, t, name));
+}
+
+// 没写类型的结构体（.{ .d, .how }）的字段没有声明：同一个函数里写这个样子的字面量里那个名字就是。几处写了一样的，
+// 取前面最近的一处（c.on(.{ .d }, |x, _| => x.d) 的 x.d 就是同一句里的 .d）；只看同一个函数——别的函数体改了以后
+// 这里不重查，指过去的位置会对不上
+fn written_field(b: *Body, use: ast.Span, t: *Type, name: []const u8) Span {
+    if (t.data != .struct_ or t.data.struct_.shape != .anon) return .{};
+    const i = t.data.struct_.field_index(name) ?? return .{};
+    var root = b;
+    while (root.parent) |p| { root = p; }
+    var best: ?ast.Span = null;
+    for s in root.shapes.items {
+        if (s.ty != t) continue;
+        const at = s.names[i];
+        const was = best ?? {
+            best = at;
+            continue;
+        };
+        const before = at.begin <= use.begin;
+        const was_before = was.begin <= use.begin;
+        // 前面的取最近的；都在后面（先用后写，少见）取最早的
+        if (if (before) !was_before or at.begin > was.begin else !was_before and at.begin < was.begin) best = at;
+    }
+    return b.at(best ?? return .{});
+}
+
+/// 写了一个没写类型的结构体字面量（各字段的名字按字段的顺序）
+pub fn note_shape(b: *Body, t: *Type, names: []const ast.Span) void {
+    if (b.x.c.w.opts.index == null or names.len == 0) return;
+    for n in names { if (n.end <= n.begin) return; } // 合成出来的
+    var root = b;
+    while (root.parent) |p| { root = p; }
+    for s in root.shapes.items { if (s.ty == t and s.names[0].begin == names[0].begin) return; } // lambda 的体试查过一遍
+    root.shapes.push(b.al(), .{ .ty = t, .names });
 }
 
 fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {

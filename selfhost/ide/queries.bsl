@@ -39,7 +39,12 @@ fn width(s: Span) u32 {
 pub fn ref_at(an: *const Analysis, unit: u32, offset: u32) ?*const Ref {
     var best: ?*const Ref = null;
     for *r in an.index.refs.items {
-        if (covers(r.use, unit, offset) and (best == null or width(r.use) < width(best.use))) best = r;
+        if (!covers(r.use, unit, offset)) continue;
+        // 同一个名字上有两条的（.{ .d } 的 d：字面量自己的字段，也是同名的变量）：要指到别处的那条
+        if (best == null
+                or width(r.use) < width(best.use)
+                or (width(r.use) == width(best.use) and declares(best) and !declares(r)))
+            best = r;
     }
     if (best != null) return best;
     for *r in an.index.refs.items {
@@ -49,6 +54,11 @@ pub fn ref_at(an: *const Analysis, unit: u32, offset: u32) ?*const Ref {
             best = r;
     }
     return best;
+}
+
+// 这条登记的就是声明自己（没写类型的结构体字面量里的字段名）
+fn declares(r: *const Ref) bool {
+    return r.decl.unit == r.use.unit and r.decl.begin == r.use.begin and r.decl.end == r.use.end;
 }
 
 // 光标处的声明（没人用到的也有：索引的 decls）
@@ -1064,6 +1074,12 @@ pub fn references(
     const decl = decl_at(an, unit, offset) ?? return &.{};
     var out = List(protocol.Location).init(a);
     for s in uses_of(an, a, decl, include_decl) { out.push(an.location(a, s, enc).!); }
+    // .{ .d } 的 d 是两样东西：变量 d 的用处，也是这个字面量的字段 d 的声明——取这个字段的地方一起给（同 TypeScript 的简写属性）
+    for *r in an.index.refs.items {
+        if (r.kind != .field or !declares(r) or !covers(r.use, unit, offset) or r.decl.begin == decl.begin) continue;
+        for s in uses_of(an, a, r.decl, false) { if (s.begin != r.use.begin) out.push(an.location(a, s, enc).!); }
+        break;
+    }
     return out.to_owned_slice();
 }
 
@@ -1761,6 +1777,17 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
                 .end = d.name.end,
                 .ty = token_type(d.kind),
                 .mods = token_mods(d.kind, d.is_mut) | m_declaration,
+                .seq = toks.items.len as u32
+            });
+    }
+    // 没写类型的结构体字面量里的字段名：简写 .d 的位置上还记着变量 d 的用处（先记的），写成字段的就着字段的颜色
+    for *r in an.index.refs.items {
+        if (r.kind == .field and r.use.unit == unit and declares(r))
+            toks.push(.{
+                .begin = r.use.begin,
+                .end = r.use.end,
+                .ty = token_type(.field),
+                .mods = token_mods(.field, false) | m_declaration,
                 .seq = toks.items.len as u32
             });
     }
@@ -2921,4 +2948,46 @@ test "LSP 的查询：重构——给函数加文档注释的骨架；把选中�
         and ex.index_of("\"newText\":\"value\"") != null);
     const s = f.pos(u, "area(1, 2)");
     try #expect(to_json(a, code_actions(f.an, a, u, s, s + 10, .utf16)).index_of("Extract") == null); // and 的右边：提前算就不短路了
+}
+
+test "LSP 的查询：没写类型的结构体的字段跳到同一个函数里字面量上的名字（前面最近的一处）；简写 .d 是变量 d，改名时拆开" {
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
+        .{
+            "app.bsl",
+            "fn pass(v: $V, f: *fn(V) i32) i32 {\n    return f(v);\n}\n\npub fn main() void {\n    const d: i32 = 1;\n    const how: i32 = 2;\n    _ = pass(.{ .d, .how }, |x| => x.d + x.how);\n    _ = pass(.{ .d = how, .how = d }, |y| => y.d - y.how);\n    const pair = .{ .d, .n = how };\n    _ = pair.n;\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "anon_fields", files[0..], "app.bsl");
+    defer f.deinit();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    const goes = |at: []const u8| => to_json(a, definition(f.an, a, u, f.pos(u, at), .utf16).!.range.start);
+    try #expect(goes("d + x.how") == "{\"line\":7,\"character\":17}"); // x.d：同一句里的 .d
+    try #expect(goes("how);\n    _ = pass(.{ .d = how") == "{\"line\":7,\"character\":21}");
+    try #expect(goes("d - y.how") == "{\"line\":8,\"character\":17}"); // 一样的样子写了两处：前面最近的
+    try #expect(goes("n;") == "{\"line\":9,\"character\":25}");
+    try #expect(goes("d, .how }") == "{\"line\":5,\"character\":10}"); // 简写：变量 d
+    try #expect(goes("v);") == "{\"line\":0,\"character\":8}");
+    try #expect(f.edits(u, f.pos(u, "d: i32 = 1"), "dd")
+        == "app.bsl:10:d = dd, app.bsl:6:dd, app.bsl:8:d = dd, app.bsl:9:dd");
+    try #expect(f.edits(u, f.pos(u, "d + x.how"), "nd") == "app.bsl:8:nd, app.bsl:8:nd = d");
+    // 在简写上找引用：变量 d 的用处，加上取这个字段的地方
+    const refs = to_json(a, references(f.an, a, u, f.pos(u, "d, .how }"), true, .utf16));
+    try #expect(refs.count("\"start\":{\"line\":7,") == 2 and refs.count("\"start\":{\"line\":") == 5);
+    // 简写的 .d 着字段的颜色（和 .d = … 一样），不是变量的
+    const toks = semantic_tokens(f.an, a, u, .utf16).data;
+    var on_line: u32 = 0;
+    var col: u32 = 0;
+    var kinds = List(u32).init(a);
+    defer kinds.deinit();
+    for i in [0 .. toks.len / 5) {
+        if (toks[i * 5] != 0) col = 0;
+        on_line += toks[i * 5];
+        col += toks[i * 5 + 1];
+        if (on_line == 7 and (col == 17 or col == 21) or on_line == 8 and col == 17) kinds.push(toks[i * 5 + 3]);
+    }
+    try #expect(kinds.items.len == 3 and kinds.items[0] == token_type(.field) and kinds.items[1] == kinds.items[2]
+        and kinds.items[0] == kinds.items[1]);
 }

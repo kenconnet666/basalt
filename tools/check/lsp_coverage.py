@@ -46,6 +46,7 @@ KEYWORDS = set(re.findall(r'\.text = "(\w+)", \.kind = \.kw_', (ROOT / 'selfhost
 BUILTIN_TYPES = {'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize', 'isize', 'f16', 'bf16', 'f32', 'f64', 'f80', 'f128', 'd64', 'd128', 'd256', 'd512',
                  'bool', 'void', 'noreturn', 'anyopaque', 'type', 'anyerror'}
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+PROPERTY = 7  # 语义记号里字段的编号（selfhost/ide/queries.bsl 的 t_property）
 KINDS = ['token', 'hover', 'definition', 'doc', 'references', 'target', 'color', 'hovername', 'select', 'overlap']
 
 
@@ -550,7 +551,9 @@ def measure(lsp, f, file_tokens, tok_lock, show):
                     miss['target'].append(at)
                 use_t = toks.get((ln, c))
                 decl_t = tokens_of(df[0]).get((df[1], df[2])) if df != (here, ln, c) else use_t
-                if use_t and decl_t:
+                # .{ .d } 的 d：着的是字面量自己这个字段的颜色（带 declaration），跳去的是同名的变量——两样东西，不比
+                shorthand = bool(use_t) and df != (here, ln, c) and use_t[1] & 1 and use_t[0] == PROPERTY
+                if use_t and decl_t and not shorthand:
                     n['color'] += 1
                     if use_t[0] == decl_t[0]:
                         h['color'] += 1

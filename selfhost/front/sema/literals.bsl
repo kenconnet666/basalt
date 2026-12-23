@@ -355,6 +355,7 @@ pub fn anon_like(b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type) *
     const named = items.len == 0 or items[0].name.len != 0;
     var tys = List(*Type).init(b.al());
     var names: RawList([]const u8) = .{};
+    var written: RawList(ast.Span) = .{};
     var vals = List(*hir.Expr).init(b.al());
     var bad = false;
     for it in items {
@@ -393,7 +394,10 @@ pub fn anon_like(b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type) *
             bad = true;
             continue;
         }
-        if (named) index_field_here(b, it.name_span, it.name, v.ty);
+        // .x 的简写：这个名字既是字段又是同名的变量（改名时拆成 .x = 名字）
+        if (named) index_field_here(
+            b, it.name_span, it.name, v.ty, value.data == .ident and value.span.begin == it.name_span.begin
+        );
         if (v.ty.is_untyped() or v.ty.data == .void_ or v.ty.data == .noreturn) {
             const what = if (named) "give the field a type" else "give the tuple element a type";
             if (v.ty.is_untyped()) {
@@ -407,11 +411,13 @@ pub fn anon_like(b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type) *
         }
         tys.push(v.ty);
         names.push(b.al(), it.name);
+        written.push(b.al(), it.name_span);
         vals.push(v);
     }
     if (bad) return error_expr(b, n.span);
     const elem_tys = tys.to_owned_slice();
     const t = if (named) b.tt().anon_struct(names.to_owned_slice(b.al()), elem_tys) else b.tt().tuple(elem_tys);
+    if (named) note_shape(b, t, written.to_owned_slice(b.al()));
     return mk(b, t, n.span, .{ .struct_init = vals.to_owned_slice() });
 }
 

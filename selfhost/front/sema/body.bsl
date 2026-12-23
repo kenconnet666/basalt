@@ -68,6 +68,9 @@ const ScopeMark = struct { names: usize, facts: usize, defers: u32, errdefers: u
 const Borrow = struct { holder: *hir.Local, of: *const hir.Local, field: i32, at: Span };
 
 // 查一段代码（函数体；以后还有全局变量的初值、默认值）时的状态
+/// 一个 .{ .x = …, .y = … }：造出来的类型、各字段的名字写在哪（按字段的顺序）
+pub const Shape = struct { ty: *Type, names: []const ast.Span };
+
 pub const Body = struct {
     x: Ctx,
     func: ?*hir.Function = null,
@@ -110,6 +113,7 @@ pub const Body = struct {
     rewrites: HashMap(*ast.Node, *ast.Node) = .{}, // 链式查询改写成的节点（键是原来的；query_chain.bsl，记在最外层的 Body 上）
     chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
+    shapes: RawList(Shape) = .{}, // LSP：这个函数里写的没写类型的结构体字面量（记在最外层的 Body 上；取它的字段时跳到字面量里那个名字）
     paste: ?*Paste = null, // 插值或泛型回调的调用处展开帧
     frame: ?*Frame = null, // lambda 的体：它的上下文
 
