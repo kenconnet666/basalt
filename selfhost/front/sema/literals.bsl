@@ -228,7 +228,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         const i = si.field_index(it.name);
         if (i == null) {
             spelling.rep_like(
-                b, "S012", it.name_span, $"'{nd.display}' has no field '{it.name}'", it.name,
+                b, "S012", it.name_span, $"{nd.display} has no field \'{it.name}'", it.name,
                 spelling.of_field(t, it.name)
             );
             unknown = true;

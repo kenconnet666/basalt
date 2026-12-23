@@ -108,7 +108,7 @@ fn more(l: Loud, n: *NoItem, c: Circle) void {
     _ = &l as Named; // #error(S027): Loud.shout doesn't match the default in Named: it should be fn (*const Loud) []const u8
     first(n); // #error(S027): NoItem doesn't satisfy Iter: it has no 'pub const Item'
     _ = Shape.area_default(&c); // #error(S012): 'Shape.area' has no default implementation
-    _ = Shape.perimeter(&c); // #error(S012): 'Shape' has no method 'perimeter'
+    _ = Shape.perimeter(&c); // #error(S012): Shape has no method 'perimeter'
 }
 
 const Holder = struct {

@@ -577,7 +577,7 @@ pub const Cx = struct {
                     return r.target;
                 }
                 if (self.schema == null and type_member(self.b.x.c.w, bt, "relations") != null) return null;
-                self.fail(f.name_span, $"'{tname(self.b, bt)}' has no field '{f.name}'");
+                self.fail(f.name_span, $"{tname(self.b, bt)} has no field \'{f.name}'");
                 return null;
             },
             else => return null,
@@ -841,7 +841,7 @@ pub const Cx = struct {
         const t = self.chain_type(other) ?? return self.ser(n);
         if (t.data != .enum_) return self.ser(n);
         const i = t.data.enum_.member_index(name) ?? {
-            self.fail(n.span, $"'{tname(self.b, t)}' has no member '{name}'");
+            self.fail(n.span, $"{tname(self.b, t)} has no member \'{name}'");
             return 0;
         };
         const w = self.b.x.c.w;

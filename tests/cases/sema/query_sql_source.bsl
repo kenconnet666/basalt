@@ -55,7 +55,7 @@ fn uses() void {
     const nth: i64 = 1;
     const people = Src(Person){};
     const plain = [_]i64{ 1, 2 };
-    const a = people.where(|p| => p.agee > 3).select(|p| => p); // #error(S012): 'Person' has no field 'agee'
+    const a = people.where(|p| => p.agee > 3).select(|p| => p); // #error(S012): Person has no field 'agee'
     const b = people.where(|p| => helper(p.id) > 3).select(|p| => p); // #error(S002): this can't be translated to SQL: helper(p.id)
     const d = people.join(people, |p0, p1| => p0.id == p1.id).join(people, |p0, p1, p2| => p0.id == p2.id).join(people, |p0, p1, p2, p3| => p0.id == p3.id).join(people, |p0, p1, p2, p3, p4| => p0.id == p4.id).join(people, |p0, p1, p2, p3, p4, p5| => p0.id == p5.id).join(people, |p0, p1, p2, p3, p4, p5, p6| => p0.id == p6.id).join(people, |p0, p1, p2, p3, p4, p5, p6, p7| => p0.id == p7.id).join(people, |p0, p1, p2, p3, p4, p5, p6, p7, p8| => p0.id == p8.id).join(people, |p0, p1, p2, p3, p4, p5, p6, p7, p8, p9| => p0.id == p9.id).join(people, |p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10| => p0.id == p10.id).select(|p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10| => p0); // #error(S002): a query on a SQL source joins at most 9 other sources
     const e = people.join(plain, |p, q| => p.id == q).select(|p, q| => p); // #error(S002): a join on a SQL source takes another SQL source
@@ -83,7 +83,7 @@ fn uses() void {
     _ = j;
     // 枚举的列和 .名字 比：成员名对着枚举查；自己写了 to_db 的不知道存成什么，要写全
     const tasks = Src(Task){};
-    const n1 = tasks.where(|t| => t.state == .opne).select(|t| => t); // #error(S012): 'State' has no member 'opne'
+    const n1 = tasks.where(|t| => t.state == .opne).select(|t| => t); // #error(S012): State has no member 'opne'
     const n2 = tasks.where(|t| => t.rank == .low).select(|t| => t); // #error(S002): this enum has its own to_db: write the member with its type
     _ = n1;
     _ = n2;

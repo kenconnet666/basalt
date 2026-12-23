@@ -187,7 +187,7 @@ pub fn flags_value(b: *Body, t: *Type, items: []ast.InitItem, s: ast.Span) *hir.
         const i = et.member_index(el.data.enum_lit);
         if (i == null) {
             spelling.rep_like(
-                b, "S012", el.span, $"'{et.named.display}' has no member '{el.data.enum_lit}'", el.data.enum_lit,
+                b, "S012", el.span, $"{et.named.display} has no member \'{el.data.enum_lit}'", el.data.enum_lit,
                 spelling.of_field(t, el.data.enum_lit)
             );
             return error_expr(b, s);

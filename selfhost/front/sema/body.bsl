@@ -2403,7 +2403,7 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
             const found_i = info.field_index(f.name);
             if (found_i == null) {
                 spelling.rep_like(
-                    b, "S012", f.span, $"'{tname(b, t)}' has no field '{f.name}'", f.name, spelling.of_field(t, f.name)
+                    b, "S012", f.span, $"{tname(b, t)} has no field \'{f.name}'", f.name, spelling.of_field(t, f.name)
                 );
                 if (f.sub) |sub| declare_failed(b, sub) else _ = declare_local(b, f.name, f.span, b.tt().error_t, mut);
                 continue;
@@ -2471,7 +2471,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             const found_i2 = info.field_index(name);
             if (found_i2 == null) {
                 spelling.rep_like(
-                    b, "S012", target.span, $"'{tname(b, t)}' has no field '{name}'", name, spelling.of_field(t, name)
+                    b, "S012", target.span, $"{tname(b, t)} has no field \'{name}'", name, spelling.of_field(t, name)
                 );
                 continue;
             }

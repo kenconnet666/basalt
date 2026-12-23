@@ -26,7 +26,7 @@ const Chosen = struct {
 };
 
 const Missing = struct {
-    a: A @delegate(.{ .stop }), // #error(S012): 'A' has no method 'stop' to delegate
+    a: A @delegate(.{ .stop }), // #error(S012): A has no method 'stop' to delegate
 };
 
 const NotIface = struct {

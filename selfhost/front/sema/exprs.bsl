@@ -494,7 +494,7 @@ pub fn type_member_value(
         if (method_of(b.x.c.w, t, name)) |m| return fn_value_of(b, m, name, span, expected);
     }
     spelling.rep_like(
-        b, "S012", name_span, $"'{tname(b, t)}' has no member '{name}'", name, spelling.of_member(b.x.c, t, name, true)
+        b, "S012", name_span, $"{tname(b, t)} has no member \'{name}'", name, spelling.of_member(b.x.c, t, name, true)
     );
     if (is_placeholder_type(t)) index_guessed_member(b, name_span, t, name, .field); // Ops.dialect、Q.Row 当值：类型参数的成员
     return error_expr(b, span);
@@ -2195,7 +2195,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 if (k != 0) names.append_slice(", ");
                 names.append_slice(m.name);
             }
-            rep(b, "S012", name_span, $"'{et.named.display}' has no field '{name}' (its flags: {names.items})");
+            rep(b, "S012", name_span, $"{et.named.display} has no field \'{name}' (its flags: {names.items})");
             return error_expr(b, span);
         }
         return bit_read(b, base, b.tt().bool_t, #ctz(et.members.items[i].value as u128) as u32, true, span);
@@ -2237,7 +2237,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}(…)'");
             } else {
                 spelling.rep_like(
-                    b, "S012", name_span, $"'{si.named.display}' has no field '{name}'", name,
+                    b, "S012", name_span, $"{si.named.display} has no field \'{name}'", name,
                     spelling.of_member(b.x.c, t, name, false)
                 );
                 index_guessed_member(b, name_span, t, name, .field);
@@ -2348,7 +2348,7 @@ pub fn enum_member(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Ex
     const i = et.member_index(name);
     if (i == null) {
         spelling.rep_like(
-            b, "S012", span, $"'{et.named.display}' has no member '{name}'", name, spelling.of_field(t, name)
+            b, "S012", span, $"{et.named.display} has no member \'{name}'", name, spelling.of_field(t, name)
         );
         return error_expr(b, span);
     }

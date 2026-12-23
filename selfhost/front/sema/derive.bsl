@@ -61,7 +61,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
                     if (method_of(w, ft, mname)) |m| {
                         names.push(b.al(), .{ .name = mname, .func = m });
                     } else {
-                        rep(&b, "S012", v.span, $"'{fnd.display}' has no method '{mname}' to delegate");
+                        rep(&b, "S012", v.span, $"{fnd.display} has no method \'{mname}' to delegate");
                     }
                 }
             } else if (it_t != null and it_t.data == .interface_) { // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
@@ -72,7 +72,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
                     } else if (im.decl.body != null) {
                         names.push(b.al(), .{ .name = im.name, .func = iface_default(&b, it, k, ft) });
                     } else {
-                        rep(&b, "S012", a.span, $"'{fnd.display}' has no method '{im.name}' that '{it.display}' needs");
+                        rep(&b, "S012", a.span, $"{fnd.display} has no method \'{im.name}' that '{it.display}' needs");
                     }
                 }
             } else {

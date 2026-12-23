@@ -316,7 +316,7 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
     if (func == null) {
         if (!is_err(t)) // 类型报过错的不再连带
             spelling.rep_like(
-                b, "S012", f.name_span, $"'{tname(b, t)}' has no function '{f.name}'", f.name,
+                b, "S012", f.name_span, $"{tname(b, t)} has no function \'{f.name}'", f.name,
                 spelling.of_member(b.x.c, t, f.name, true)
             );
         code_index.index_guessed_member(b, f.name_span, t, f.name, .function); // Ops.rows(…)：类型参数上的函数

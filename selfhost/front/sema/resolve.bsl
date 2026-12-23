@@ -2649,7 +2649,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         }
         for v in vars.items {
             if (et.member_index(v.name) == null)
-                report(x, "S012", v.span, $"'{et.named.display}' has no member '{v.name}'");
+                report(x, "S012", v.span, $"{et.named.display} has no member \'{v.name}'");
         }
         vars = ordered;
     } else {

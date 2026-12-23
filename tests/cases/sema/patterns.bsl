@@ -13,7 +13,7 @@ fn f(s: Shape, name: []const u8, n: u32) void {
         .none => {},
     }
     switch (s) {
-        .rect => |.{ .x, .w }| _ = x + w, // #error(S012): 'Vec2' has no field 'w'
+        .rect => |.{ .x, .w }| _ = x + w, // #error(S012): Vec2 has no field 'w'
         .none => |.{ .x }| _ = x, // #error(S002): '.none' carries no value
     }
     switch (name) { // #error(S021): a switch on strings needs an 'else' prong
