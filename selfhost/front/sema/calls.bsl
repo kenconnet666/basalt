@@ -681,6 +681,15 @@ fn generic_call(
         }
         if (want) |t| {
             checked[i] = check(b, a, t);
+        } else if (a.data == .anon_init and p.attrs.len == 1 and p.attrs[0].args.len == 1) { // @like(T) sets: $S
+            const t = resolve_type(tpl, p.attrs[0].args[0]);
+            if (is_err(t)) return call_failed(b, n, c);
+            named_ready(w, t);
+            if (t.data != .struct_) {
+                rep(b, "S002", a.span, $"'@like' needs a struct, found {tname(b, t)}");
+                return call_failed(b, n, c);
+            }
+            checked[i] = anon_like(b, a, a.data.anon_init, t);
         } else if (a.data == .lambda and p.ty.!.data == .infer_type and lambda_types(b, a) != null) {
             checked[i] = check(b, a, null); // f: $F，参数的类型都写了的 lambda
         } else if ((a.data != .anon_init or p.ty.!.data == .infer_type)

@@ -2979,7 +2979,16 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     for *d in defaults { d.* = null; }
     var seen_default = false;
     for p, ci in f.params, [0..) {
-        for a in p.attrs { report(x, "S025", a.span, $"attributes don't go on parameters"); }
+        for a in p.attrs {
+            if (a.name != "like") {
+                report(x, "S025", a.span, $"the only attribute for a parameter is '@like(T)'");
+            } else if (a.args.len != 1 or p.ty == null or p.ty.!.data != .infer_type) {
+                report(
+                    x, "S025", a.span,
+                    $"'@like(T)' goes on a '$T' parameter: a '.{{ … }}' given to it takes the types of T's fields"
+                );
+            }
+        }
         if (p.value == null and seen_default)
             report(x, "S024", p.span, $"parameters with default values must come last; '{p.name}' comes after one");
         if (p.value != null) seen_default = true;

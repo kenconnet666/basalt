@@ -305,7 +305,13 @@ fn tuple_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items: []
 }
 
 // 没有期望的类型时的 .{ … }：都按位置是元组，都带名字（和空的 .{}）是编译器造的结构体；元素要自己有类型
-fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
+fn anon_literal(b: *Body, n: *ast.Node, items: []ast.InitItem) *hir.Expr {
+    return anon_like(b, n, items, null);
+}
+
+/// 同上；like（参数写了 @like(T)）：字段照 T 的同名字段定类型，T 里没有的报错。结果还是只有写了的那几个字段的结构体，
+/// 套着的 .{ … } 也一样（只改值对象的一个字段）；要整个的写 Addr{ … }
+pub fn anon_like(b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type) *hir.Expr {
     const items = shorthand(b, items0); // .{ .n, .id }：没有期望的类型时，单独的 .名字 不会是枚举字面量（它没有类型）
     const named = items.len == 0 or items[0].name.len != 0;
     var tys = List(*Type).init(b.al());
@@ -336,7 +342,14 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
                 continue;
             }
         }
-        const v = expr(b, value, null);
+        const want = if (like) |t| field_type(b, t, it) else null;
+        if (like != null and want == null) {
+            bad = true;
+            continue;
+        }
+        const v = if (want != null and part_of(b, want) != null and value.data == .anon_init)
+            anon_like(b, value, value.data.anon_init, part_of(b, want))
+            else expr(b, value, want);
         if (is_err(v.ty)) {
             bad = true;
             continue;
@@ -361,4 +374,23 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
     const elem_tys = tys.to_owned_slice();
     const t = if (named) b.tt().anon_struct(names.to_owned_slice(b.al()), elem_tys) else b.tt().tuple(elem_tys);
     return mk(b, t, n.span, .{ .struct_init = vals.to_owned_slice() });
+}
+
+// @like 里套着的一层：字段是结构体（或者可空的结构体）时是哪个
+fn part_of(b: *Body, t: *Type) ?*Type {
+    const s = if (t.data == .optional) t.data.optional else t;
+    if (s.data != .struct_) return null;
+    if (s.named() != null) named_ready(b.x.c.w, s);
+    return s;
+}
+
+// @like(T) 的一项在 T 里的类型；没有这个字段的报错、给 null
+fn field_type(b: *Body, t: *Type, it: ast.InitItem) ?*Type {
+    if (it.name.len == 0) {
+        rep(b, "S002", it.value.span, $"name the fields here: '.{{ .field = … }}', the fields of {tname(b, t)}");
+        return null;
+    }
+    for f in t.data.struct_.fields.items { if (f.name == it.name) return f.ty; }
+    rep(b, "S012", it.name_span, $"{tname(b, t)} has no field '{it.name}'");
+    return null;
 }
