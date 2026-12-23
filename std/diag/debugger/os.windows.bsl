@@ -33,6 +33,11 @@ extern fn SetThreadContext(h: isize, ctx: [*]const u8) i32;
 extern fn ReadProcessMemory(proc: isize, addr: *const u8, buf: [*]u8, n: usize, got: *usize) i32;
 extern fn WriteProcessMemory(proc: isize, addr: *u8, buf: [*]const u8, n: usize, wrote: *usize) i32;
 extern fn FlushInstructionCache(proc: isize, addr: ?*const u8, n: usize) i32;
+extern fn GetThreadId(h: isize) u32;
+extern fn GetModuleHandleW(name: [*]const u16) ?*anyopaque;
+extern fn GetProcAddress(m: *anyopaque, name: [*:0]const u8) ?*anyopaque;
+extern fn QueryThreadCycleTime(h: isize, cycles: *u64) i32;
+extern fn VirtualQueryEx(proc: isize, addr: usize, info: [*]u8, n: usize) usize;
 extern fn OpenProcess(access: u32, inherit: i32, pid: u32) isize;
 extern fn CreateToolhelp32Snapshot(flags: u32, pid: u32) isize;
 extern fn Thread32First(snap: isize, e: [*]u8) i32;
@@ -585,7 +590,7 @@ pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, 
 
 fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
     const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.!));
-    return mem_read(d, addr, buf);
+    return unwind_read(d, addr, buf);
 }
 
 // ---------------------------------------------------------------- 从外面看一个正在跑的进程
@@ -640,6 +645,15 @@ pub fn os_observe_dump(d: *Debugger) void {
     }
 }
 
+// ntdll 的 NtGetNextThread(进程, 上一个线程, 权限, 属性, 标志, &下一个)：没有头文件，Vista 起一直在；mingw 默认不链 ntdll，按名字取
+const NextThread = *fn (isize, isize, u32, u32, u32, *isize) i32;
+
+fn next_thread_fn() ?NextThread {
+    const ntdll = [_]u16{ 'n', 't', 'd', 'l', 'l', 0 };
+    const p = GetProcAddress(GetModuleHandleW(&ntdll) ?? return null, "NtGetNextThread") ?? return null;
+    return #bit_cast(NextThread, p);
+}
+
 /// 现在有哪些线程（重新数一遍）
 pub fn os_list_threads(d: *Debugger) !void {
     for h in d.thandles.items { _ = CloseHandle(h); }
@@ -648,6 +662,16 @@ pub fn os_list_threads(d: *Debugger) !void {
     if (d.dump) |x| {
         for *t in x.threads { d.tids.push(d.a, t.id); d.thandles.push(d.a, 0); }
         return;
+    }
+    if (next_thread_fn()) |next| { // 只数这个进程的；Toolhelp 要把全系统的线程都拍一遍，机器忙时一次一百多毫秒（12-23 量的）
+        var h: isize = 0;
+        while (true) {
+            var got: isize = 0;
+            if (next(d.process, h, 0x4a, 0, 0, &got) != 0) return; // 挂起、取上下文、查询
+            h = got;
+            d.tids.push(d.a, GetThreadId(h));
+            d.thandles.push(d.a, h);
+        }
     }
     const snap = CreateToolhelp32Snapshot(0x4, 0);
     if (snap == -1) return error.system_error;
@@ -671,6 +695,22 @@ pub fn os_hold(d: *Debugger) bool {
 
 pub fn os_release(d: *Debugger) void {
     if (d.dump == null) _ = ResumeThread(thread_handle(d));
+}
+
+pub const os_busy_min: u64 = 100_000; // 时钟周期，几十微秒
+
+/// 选中的线程一共用了多少（时钟周期）：两次一样就是中间没跑过
+pub fn os_busy(d: *Debugger) ?u64 {
+    var n: u64 = 0;
+    return if (QueryThreadCycleTime(thread_handle(d), &n) != 0) n else null;
+}
+
+/// 从 sp 起把栈拷进 buf，给拷了多少（一次读跨出这段内存会整个失败：先问到哪为止）
+pub fn os_copy_stack(d: *Debugger, sp: u64, buf: []u8) usize {
+    var info: [48]u8 = undefined;
+    if (VirtualQueryEx(d.process, sp as usize, &info, 48) != 48) return 0;
+    const n = #min(rd64(&info, 0) + rd64(&info, 24) - sp, buf.len as u64) as usize;
+    return if (mem_read(d, sp, buf[0..n])) n else 0;
 }
 
 /// 选中的线程用了多少秒处理器、叫什么（没起名是空的）
@@ -705,12 +745,19 @@ pub fn os_prepare(d: *Debugger) void {
 }
 
 pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
+    return os_unwind(d, a, try os_frame(d), max);
+}
+
+// 从最里面那一层 top 起展开
+pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![]StackFrame {
     load_modules(d);
-    var regs = try os_regs(d);
+    var regs = unwind.Regs{ .rip = top.pc, .r = top.regs };
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out = List(StackFrame).init(a);
     while (out.items.len < max) {
-        out.push(.{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] });
+        // 调用以后还在的：rbx、rsp、rbp、rsi、rdi、r12 … r15
+        const known: u16 = if (out.items.len == 0) 0xffff else 0xf0f8;
+        out.push(.{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5], .regs = regs.r, .known });
         if (out.items.len == max) break;
         if (!unwind.step(d.mods.items, m, &regs)) break;
     }
@@ -746,8 +793,18 @@ fn cv_register(code: u16) ?usize {
     return null;
 }
 
+fn holds(frame: *const StackFrame, i: usize) bool {
+    return frame.known >> #trunc(u4, i) & 1 != 0;
+}
+
+// 选中的线程最里面那一层
+pub fn os_frame(d: *Debugger) !StackFrame {
+    const regs = try os_regs(d);
+    return .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5], .regs = regs.r, .known = 0xffff };
+}
+
 pub fn os_locals(
-    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize
+    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {
     if (s.image == null or s.pdb == null) return error.no_symbols;
     if (pc_now < s.base or pc_now - s.base > 0xffffffff) return error.not_found;
@@ -757,7 +814,6 @@ pub fn os_locals(
         out, spot.isect, spot.off, site
     ) catch return error.no_symbols) ?? return error.not_found;
     var vals = List(LocalValue).init(out);
-    var regs: ?unwind.Regs = null;
     for l in found.items {
         const info = db.type_info(out, l.type_index) catch return error.no_symbols;
         // 闭包捕获的外部变量在 CodeView 中是引用。后续显示、字段展开和表达式都使用实际地址。
@@ -772,23 +828,20 @@ pub fn os_locals(
         if (l.halves[0]) |first| {
             const a = cv_register(first);
             const b = cv_register(l.halves[1].!);
-            if (!current or a == null or b == null) {
+            if (a == null or b == null or !holds(frame, a) or !holds(frame, b)) {
                 vals.push(gone);
                 continue;
             }
-            if (regs == null) regs = try os_regs(d);
-            vals.push(register_pair(d, s, out, l.name, l.is_param, ti, index, regs.!.r[a], regs.!.r[b]));
+            vals.push(register_pair(d, s, out, l.name, l.is_param, ti, index, frame.regs[a], frame.regs[b]));
             continue;
         }
         if (l.reg) |code| {
-            const known = cv_register(code);
-            if (!current or known == null) { // 外层帧里易失寄存器的旧值不可恢复
+            const ri = cv_register(code);
+            if (ri == null or !holds(frame, ri)) { // 外层帧里易失寄存器的旧值不可恢复
                 vals.push(gone);
                 continue;
             }
-            const ri = known;
-            if (regs == null) regs = try os_regs(d);
-            const bits = regs.!.r[ri];
+            const bits = frame.regs[ri];
             if (ref and bits == 0) {
                 vals.push(gone);
                 continue;
@@ -805,22 +858,21 @@ pub fn os_locals(
                 vals.push(gone);
                 continue;
             } else if (ri == 4) {
-                base = rsp;
+                base = frame.rsp;
             } else if (ri == 5) {
-                base = rbp;
+                base = frame.rbp;
             } else {
-                if (!current) {
+                if (!holds(frame, ri)) {
                     vals.push(gone);
                     continue;
                 }
-                if (regs == null) regs = try os_regs(d);
-                base = regs.!.r[ri];
+                base = frame.regs[ri];
             }
         } else {
             const base_kind = if (l.is_param) found.param_base else found.local_base;
             base = switch (base_kind) {
-                1 => rsp,
-                2 => rbp,
+                1 => frame.rsp,
+                2 => frame.rbp,
                 else => continue,
             };
         }
@@ -899,4 +951,15 @@ fn watch_hit(d: *Debugger) ?u32 {
         _ = SetThreadContext(h, ctx.ptr);
     }
     return found;
+}
+
+// 改正在看的进程（observe 打开的）的几个字节：平时只开着读的权限，要写时另开
+pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
+    if (d.dump != null) return error.unsupported;
+    const h = OpenProcess(0x0028, 0, d.pid); // VM_OPERATION、VM_WRITE
+    if (h == 0) return error.access_denied;
+    defer _ = CloseHandle(h);
+    var wrote: usize = 0;
+    if (WriteProcessMemory(h, #ptr_from_int(*u8, addr as usize), bytes.ptr, bytes.len, &wrote) == 0)
+        return error.access_denied;
 }

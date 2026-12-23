@@ -13,7 +13,13 @@ import std.core.mem.leb128;
 import .unwind.{Mem};
 
 // rip / rsp / rbp：这一帧的 PC、栈指针、帧指针（名字照 x86_64，别的架构是对应的那几个）；lr：返回地址的寄存器（mips 的 $31；x86_64 没有）
-pub const Regs = struct { rip: u64, rsp: u64, rbp: u64, lr: u64 = 0 };
+pub const Regs = struct {
+    rip: u64,
+    rsp: u64,
+    rbp: u64,
+    lr: u64 = 0,
+    others: ?*[16]u64 = null, // 要连别的寄存器一起还原时（调试器看外层的变量）：按 DWARF 的编号，被调用的函数存过的换成存的值
+};
 
 // 一个映像的 .eh_frame：内容、它运行时的地址（没加偏移）、映像的加载偏移；
 // index 是 .eh_frame_hdr 的查找表（每项两个 4 字节的有符号数：函数的起点、FDE 的地址，都相对 index_base——.eh_frame_hdr 运行时的地址；按起点排好），空的时候线性扫
@@ -25,8 +31,11 @@ pub const Section = struct {
     index: []const u8 = "",
     index_base: u64 = 0,
     sp_reg: u64 = 7,
-    fp_reg: u64 = 6
+    fp_reg: u64 = 6,
+    fdes: []const Fde = &.{} // 没有查找表、又要查很多次时自己建的（调试器的 sorted_fdes）
 };
+
+pub const Fde = struct { begin: u64, at: u32 }; // 管的代码从哪开始（没加载入偏移）、在 data 里的位置
 
 const Cie = struct {
     code_align: u64 = 1,
@@ -157,6 +166,8 @@ const Rules = struct {
     rbp_off: i64 = 0,
     ra_saved: bool = false,
     ra_off: i64 = 0,
+    saved: u32 = 0, // 前 16 个寄存器里哪些存在栈上（CFA + offs[i]）
+    offs: [16]i32 = undefined,
     ok: bool = true
 };
 
@@ -270,6 +281,11 @@ fn run_program(prog: []const u8, cie: Cie, pc_start: u64, pc: u64, r: *Rules, in
 }
 
 fn set_saved(r: *Rules, reg: u64, saved: bool, off: i64, cie: Cie) void {
+    if (reg < 16) {
+        const bit = (1 as u32) << #trunc(u5, reg);
+        r.saved = if (saved) r.saved | bit else r.saved & ~bit;
+        r.offs[reg as usize] = #trunc(i32, off);
+    }
     if (reg == cie.fp_reg) {
         r.rbp_saved = saved;
         r.rbp_off = off;
@@ -281,6 +297,11 @@ fn set_saved(r: *Rules, reg: u64, saved: bool, off: i64, cie: Cie) void {
 
 fn restore(r: *Rules, reg: u64, init_rules: ?*const Rules, cie: Cie) void {
     const i = init_rules ?? return;
+    if (reg < 16) {
+        const bit = (1 as u32) << #trunc(u5, reg);
+        r.saved = (r.saved & ~bit) | (i.saved & bit);
+        r.offs[reg as usize] = i.offs[reg as usize];
+    }
     if (reg == cie.fp_reg) {
         r.rbp_saved = i.rbp_saved;
         r.rbp_off = i.rbp_off;
@@ -308,6 +329,15 @@ fn rules_at(s: Section, pc: u64) ?Rules {
         if (fde < start or fde - start >= s.data.len) return null;
         return entry_at(s, (fde - start) as usize, pc_rel).rules;
     }
+    if (s.fdes.len != 0) {
+        var lo: usize = 0;
+        var hi = s.fdes.len;
+        while (lo < hi) { // 最后一个起点 <= pc 的
+            const mid = (lo + hi) / 2;
+            if (s.fdes[mid].begin <= pc_rel) lo = mid + 1 else hi = mid;
+        }
+        return if (lo == 0) null else entry_at(s, s.fdes[lo - 1].at as usize, pc_rel).rules;
+    }
     var at: usize = 0;
     while (at + 4 <= s.data.len) {
         const e = entry_at(s, at, pc_rel);
@@ -322,8 +352,15 @@ fn table_i32(b: []const u8, at: usize) i64 {
     return #bit_cast(i32, mem.read(u32, b.ptr + at, .little)) as i64;
 }
 
-// .eh_frame 里 at 开始的一项：end 是下一项的开头（0：读坏了、要停），覆盖 pc_rel 的 FDE 带着那里的规则
-const Entry = struct { end: usize = 0, rules: ?Rules = null };
+/// at 开始的一项：下一项在哪（0：到头了），是 FDE 的有它管的代码的起点
+pub fn fde_at(s: Section, at: usize) struct { next: usize, begin: ?u64 } {
+    if (at + 4 > s.data.len) return .{ .next = 0, .begin = null };
+    const e = entry_at(s, at, ~(0 as u64));
+    return .{ .next = e.end, .begin = e.begin };
+}
+
+// .eh_frame 里 at 开始的一项：end 是下一项的开头（0：读坏了、要停），是 FDE 的有 begin，覆盖 pc_rel 的带着那里的规则
+const Entry = struct { end: usize = 0, begin: ?u64 = null, rules: ?Rules = null };
 
 fn entry_at(s: Section, at: usize, pc_rel: u64) Entry {
     if (at + 4 > s.data.len) return .{};
@@ -356,7 +393,7 @@ fn entry_at(s: Section, at: usize, pc_rel: u64) Entry {
     const pc_begin = c.encoded(enc, s.addr + c.at as u64);
     const pc_range = c.encoded(enc & 0x0f, 0);
     if (c.bad) return .{};
-    if (pc_rel < pc_begin or pc_rel >= pc_begin +% pc_range) return .{ .end };
+    if (pc_rel < pc_begin or pc_rel >= pc_begin +% pc_range) return .{ .end, .begin = pc_begin };
     if (cie.has_z) {
         const alen = c.uleb() as usize;
         c.at += alen;
@@ -392,6 +429,12 @@ pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
     if (rules.ra_saved) ra = read64(m, cfa +% #bit_cast(u64, rules.ra_off)) ?? return false;
     var nrbp = regs.rbp;
     if (rules.rbp_saved) nrbp = read64(m, cfa +% #bit_cast(u64, rules.rbp_off)) ?? return false;
+    if (regs.others) |o| {
+        for *x, k in o, [0..) {
+            if (rules.saved >> #trunc(u5, k) & 1 == 0) continue;
+            x.* = read64(m, cfa +% #bit_cast(u64, rules.offs[k] as i64)) ?? return false;
+        }
+    }
     regs.rip = ra;
     regs.rsp = cfa;
     regs.rbp = nrbp;

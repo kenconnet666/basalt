@@ -26,6 +26,7 @@ import basalt.driver.build.live;
 import basalt.driver.explain;
 import basalt.driver.debug as debugger;
 import basalt.driver.inspect;
+import basalt.driver.profile;
 import basalt.driver.program;
 import basalt.driver.rewrite;
 import basalt.driver.docgen;
@@ -87,6 +88,8 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
         }
         if (kind == "c-import") return build.dump_c_import(a, file);
         if (kind == "index") return ide_dump.dump_index(a, file); // LSP 的索引
+        if (kind == "hover") return ide_dump.dump_hover(a, file); // 文件:行:列 的悬停
+        if (kind == "links") return ide_dump.dump_links(a, file); // 悬停里点不开的名字
         if (kind == "edits") return ide_dump.check_edits(a, file, 40); // 增量检查和从头查对拍
         if (kind == "llvm") return dump_llvm(a, file, false);
         return usage(argv[0]);
@@ -97,7 +100,9 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     }
     if (program.verb(what)) |v| return program.run(a, v, argv[2..]); // build / run / test / bench / fuzz / debug / check
     if (what == "explain" and argv.len == 3) return explain_cmd(a, argv[2]);
-    if (what == "stacks" or what == "heap" or what == "snapshot") return inspect.inspect_cmd(a, what, argv[2..]);
+    if (what == "profile") return profile.profile_cmd(a, argv[2..]);
+    if (what == "stacks" or what == "print" or what == "heap" or what == "snapshot")
+        return inspect.inspect_cmd(a, what, argv[2..]);
     if (what == "dap" and argv.len == 2 and debugger.supported) return dap.run(a);
     if (what == "env" and argv.len == 2) return env_cmd(a);
     if (what == "clean") return clean_cmd(a, argv[2..]);
@@ -190,8 +195,10 @@ fn help(out: io.Writer, self_name: []const u8) void {
         \\  bench <file.bsl> [--time=s] [--save=name] [--baseline=name] [-- name-part…]   run the bench blocks (built with -O2), compare with a baseline
         \\  debug <file.bsl> [--batch] [-- args…]       build and debug (type help for commands, --batch reads a script from stdin)
         \\  debug --exe <program> [-- args…]            debug an existing executable with symbols (--lldb to use LLDB)
-        \\  stacks <pid> [--samples=N --every=ms]       the call stacks of a running process; with samples, where its time goes
-        \\  heap <pid> [--top=N]                        which code holds the memory of a running basalt program
+        \\  stacks <pid> [--locals]                     the call stacks (and variables) of a running process
+        \\  profile <pid> | --run <program> [args…]     where its time goes: by function, --self, --lines, --tree, --folded=file
+        \\  print <pid> <expression>... [--frame=N]     the global (or a frame's local) variables of a running process
+        \\  heap <pid> [--top=N]                        which code holds the memory of a running basalt program (--over=30: what grew in 30 s)
         \\  snapshot <pid> [file.dmp] [--full]          save a dump of a running process (Windows); 'stacks file.dmp' and 'heap file.dmp' read it
         \\  fuzz <file.bsl> [--time=seconds] [--minimize] [-- name-part]   run a fuzz block under libFuzzer
         \\  explain <code>                              what an error code means (S021, L004, …)

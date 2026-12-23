@@ -170,11 +170,12 @@ pub fn step(mods: []const Module, m: Mem, regs: *Regs) bool {
 fn pop_return(m: Mem, regs: *Regs) bool {
     const ra = m.u64_at(regs.r[4]) ?? return false;
     regs.rip = ra;
-    regs.r[4] += 8;
+    regs.r[4] +%= 8;
     return ra != 0;
 }
 
-// 按 UNWIND_INFO 的展开码撤销序言做的事，最后弹返回地址
+// 按 UNWIND_INFO 的展开码撤销序言做的事，最后弹返回地址。寄存器的值来自别的进程，可能是乱的（停在没有展开信息的代码里）：
+// 回绕着加，读不到就停
 fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
     var f = f0;
     var chained = false;
@@ -199,7 +200,7 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
                 0 => { // UWOP_PUSH_NONVOL
                     if (executed) {
                         regs.r[info] = m.u64_at(regs.r[4]) ?? return false;
-                        regs.r[4] += 8;
+                        regs.r[4] +%= 8;
                     }
                 },
                 1 => { // UWOP_ALLOC_LARGE
@@ -213,32 +214,32 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
                         size = (lo as u64) | ((hi as u64) << 16);
                         i += 2;
                     }
-                    if (executed) regs.r[4] += size;
+                    if (executed) regs.r[4] +%= size;
                 },
                 2 => { // UWOP_ALLOC_SMALL
-                    if (executed) regs.r[4] += (info as u64) * 8 + 8;
+                    if (executed) regs.r[4] +%= (info as u64) * 8 + 8;
                 },
                 3 => { // UWOP_SET_FPREG：rsp = 帧寄存器 - 偏移
-                    if (executed) regs.r[4] = regs.r[frame_reg] - frame_off;
+                    if (executed) regs.r[4] = regs.r[frame_reg] -% frame_off;
                 },
                 4 => { // UWOP_SAVE_NONVOL：寄存器存在 rsp + 偏移
                     const o = (m.u16_at(at + 4 + (i + 1) * 2) ?? return false) as u64 * 8;
                     i += 1;
-                    if (executed) regs.r[info] = m.u64_at(regs.r[4] + o) ?? return false;
+                    if (executed) regs.r[info] = m.u64_at(regs.r[4] +% o) ?? return false;
                 },
                 5 => { // UWOP_SAVE_NONVOL_FAR
                     const lo = m.u16_at(at + 4 + (i + 1) * 2) ?? return false;
                     const hi = m.u16_at(at + 4 + (i + 2) * 2) ?? return false;
                     i += 2;
                     if (executed)
-                        regs.r[info] = m.u64_at(regs.r[4] + ((lo as u64) | ((hi as u64) << 16))) ?? return false;
+                        regs.r[info] = m.u64_at(regs.r[4] +% ((lo as u64) | ((hi as u64) << 16))) ?? return false;
                 },
                 8 => i += 1, // UWOP_SAVE_XMM128
                 9 => i += 2, // UWOP_SAVE_XMM128_FAR
                 10 => { // UWOP_PUSH_MACHFRAME：中断 / 异常的帧
-                    const base = regs.r[4] + (if (info != 0) 8 else 0) as u64;
+                    const base = regs.r[4] +% (if (info != 0) 8 else 0) as u64;
                     regs.rip = m.u64_at(base) ?? return false;
-                    regs.r[4] = m.u64_at(base + 24) ?? return false;
+                    regs.r[4] = m.u64_at(base +% 24) ?? return false;
                     return regs.rip != 0;
                 },
                 else => {},

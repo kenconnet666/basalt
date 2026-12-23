@@ -1,9 +1,13 @@
 //*
-从外面看一个正在跑的进程，不停它、不当它的调试器——卡死了、内存一直涨时先看它在干什么：
+从外面看一个正在跑的进程，不停它、不当它的调试器——卡死了、内存一直涨时先看它在干什么（时间花在哪看 profile.bsl）：
 
     basalt stacks 1234                              // 现在每个线程的调用栈；一样的合在一起，忙的在前
-    basalt stacks 1234 --samples=100 --every=10     // 隔 10 毫秒抓一次、抓 100 次：时间花在哪些函数上
+    basalt stacks 1234 --locals                     // 每一层的形参和局部变量也打出来；发布版里优化掉的写 <optimized out>
+    basalt print 1234 counter app.config.port       // 全局变量现在的值；加 --frame=3 看那一层的局部变量（--thread=号 换线程）
     basalt heap 1234                                // 大块内存是哪里要的，占得多的在前（占到 256 MB 以后要的才有）
+    basalt heap 1234 --record                       // 还没到 256 MB 的程序：从现在起就记
+    basalt heap 1234 --over=30                      // 隔 30 秒看两次，涨得多的在前：找谁在漏
+    basalt heap new.dmp --since=old.dmp             // 两份转储之间涨了多少
     basalt snapshot 1234 [x.dmp] [--full]           // 存一份转储（Windows）：线程和栈；--full 带上全部内存。写的时候它停一下
     basalt stacks x.dmp、basalt heap x.dmp          // 回头再看那份转储（heap 要 --full 存的）
 *//
@@ -22,15 +26,21 @@ const Options = struct {
     pid: u32 = 0,
     file: []const u8 = "",
     full: bool = false,
-    samples: u32 = 1,
-    every: u32 = 10,
-    depth: usize = 200,
-    top: usize = 15
+    depth: usize = 0, // 0：按命令的默认
+    top: usize = 0, // 0：按命令的默认
+    locals: bool = false,
+    record: bool = false,
+    over: u32 = 0, // 秒
+    since: []const u8 = "",
+    thread: u32 = 0,
+    frame: ?u32 = null,
+    exprs: []const []const u8 = &.{} // print 的：从第一个式子起的参数，里面 -- 开头的不算
 };
 
 const usage =
-    \\usage: basalt stacks <pid | file.dmp> [--samples=N] [--every=ms] [--depth=N]
-    \\       basalt heap <pid | file.dmp> [--top=N] [--depth=N]    (stacks alike for N levels count as one; 5)
+    \\usage: basalt stacks <pid | file.dmp> [--depth=N] [--locals]
+    \\       basalt print <pid | file.dmp> <expression>... [--thread=ID] [--frame=N]
+    \\       basalt heap <pid | file.dmp> [--over=seconds | --since=file.dmp | --record] [--top=N] [--depth=N]
     \\       basalt snapshot <pid> [file.dmp] [--full]
 ;
 
@@ -49,9 +59,10 @@ pub fn inspect_cmd(a: mem.Allocator, what: []const u8, args: []const []const u8)
         return 1;
     };
     defer d.deinit();
-    const done = if (what == "heap") heap(&d, arena.allocator(), &o)
-        else if (o.samples == 1 or o.pid == 0) once(&d, arena.allocator(), &o)
-        else sample(&d, a, &o);
+    const done = if (what == "print") print_values(&d, arena.allocator(), &o)
+        else if (what == "heap") heap(&d, arena.allocator(), &o)
+        else if (o.locals) with_locals(&d, arena.allocator(), &o)
+        else once(&d, arena.allocator(), &o);
     done catch |e| {
         log.err($"reading {target(arena.allocator(), &o)} failed: {#error_name(e)}");
         return 1;
@@ -61,16 +72,23 @@ pub fn inspect_cmd(a: mem.Allocator, what: []const u8, args: []const []const u8)
 
 fn parse(what: []const u8, args: []const []const u8) ?Options {
     var o = Options{};
-    for x in args {
-        if (number(x, "--samples=")) |n| o.samples = #max(1, n)
-        else if (number(x, "--every=")) |n| o.every = n
-        else if (number(x, "--depth=")) |n| o.depth = #max(1, n) as usize
+    for x, i in args, [0..) {
+        if (number(x, "--depth=")) |n| o.depth = #max(1, n) as usize
         else if (number(x, "--top=")) |n| o.top = n as usize
+        else if (number(x, "--over=")) |n| o.over = n
+        else if (number(x, "--thread=")) |n| o.thread = n
+        else if (number(x, "--frame=")) |n| o.frame = n
+        else if (x.starts_with("--since=")) o.since = x["--since=".len..]
+        else if (x == "--locals") o.locals = true
+        else if (x == "--record") o.record = true
         else if (x == "--full") o.full = true
         else if (x.starts_with("--")) return null
-        else if (fmt.parse_int(u32, x, 10) catch null) |n| o.pid = n
+        else if (what == "print" and (o.pid != 0 or o.file.len != 0)) {
+            if (o.exprs.len == 0) o.exprs = args[i..];
+        } else if (fmt.parse_int(u32, x, 10) catch null) |n| o.pid = n
         else o.file = x;
     }
+    if (o.top == 0) o.top = 15;
     if (o.depth == 0) o.depth = if (what == "heap") 5 else 200;
     return if (o.pid == 0 and o.file.len == 0) null else o;
 }
@@ -128,28 +146,124 @@ fn print_frames(a: mem.Allocator, frames: []const SourceFrame) void {
     io.println("");
 }
 
+// --locals：每个线程、每一层的变量
+fn with_locals(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
+    for tid in try debugger.thread_ids(d, a) {
+        if (o.thread != 0 and tid != o.thread) continue;
+        const t = debugger.thread_locals(d, a, tid, o.depth) catch continue;
+        io.println($"thread {tid}{if (t.info.name.len == 0) "" else " "}{t.info.name}");
+        for *f, i in t.frames, [0..) {
+            io.println($"  #{i} {named(a, f)}{place(a, f)}");
+            for *v in t.locals[i] { io.println($"       {v.name}: {v.type_name} = {v.text}"); }
+        }
+        io.println("");
+    }
+}
+
+// 全局变量，或者一层的局部变量（没写 --thread 就找第一个有这一层的线程）
+fn print_values(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
+    if (o.exprs.len == 0) return io.eprintln(usage);
+    var vars: []const debugger.LocalValue = &.{};
+    if (o.frame) |n| {
+        for tid in try debugger.thread_ids(d, a) {
+            if (o.thread != 0 and tid != o.thread) continue;
+            const t = debugger.thread_locals(d, a, tid, 200) catch continue;
+            if (n as usize >= t.locals.len) continue;
+            io.println($"thread {tid}, frame #{n} {named(a, &t.frames[n as usize])}");
+            vars = t.locals[n as usize];
+            break;
+        }
+    }
+    for x in o.exprs {
+        if (x.starts_with("--")) continue; // 写在式子后面的选项
+        if (d.expression(a, vars, x)) |v| io.println($"{x}: {v.type_name} = {v.text}")
+        else |e| {
+            const why = if (e == error.not_found) "no such variable here (or the optimizer removed it)"
+                else #error_name(e);
+            io.println($"{x}: {why}");
+        }
+    }
+}
+
 fn heap(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
-    const h = debugger.heap_sites(d, a) catch |e| {
-        if (d.dump != null)
-            return io.println("the dump doesn't have it: save it with --full (or the program isn't basalt, or has no symbols)");
-        if (e != error.not_found) return e;
-        return io.println("no record of its memory: not a basalt program with symbols, or one built by another version");
-    };
-    io.println($"{mb(h.held)} MB held in blocks of 4 KB and more; the call stacks are recorded once that passes {mb(h.from)} MB");
-    if (h.missed != 0) io.println($"{mb(h.missed)} MB came from too many different places to record");
+    if (o.record) {
+        debugger.heap_record(d) catch |e| return if (e == error.not_found) no_record(d) else e;
+        return io.println("from now on it records who asks for each block of 4 KB and more: run 'basalt heap' again in a while");
+    }
+    const now = debugger.heap_sites(d, a) catch |e| return if (d.dump != null or e == error.not_found) no_record(d)
+        else e;
+    if (o.since.len != 0) {
+        var old = try debugger.open_dump(a, o.since);
+        defer old.deinit();
+        const before = debugger.heap_sites(&old, a) catch return no_record(&old);
+        return growth(a, &before, &now, o);
+    }
+    if (o.over != 0) {
+        thread.sleep(time.Duration.from_ms(o.over as u64 * 1000));
+        const later = try debugger.heap_sites(d, a);
+        return growth(a, &now, &later, o);
+    }
+    io.println($"{mb(now.held)} MB held in blocks of 4 KB and more; the call stacks are recorded once that passes {mb(now.from)} MB");
+    if (now.missed != 0) io.println($"{mb(now.missed)} MB came from too many different places to record");
+    if (now.sites.len == 0 and d.dump == null)
+        io.println("nothing recorded yet: 'basalt heap <pid> --record' starts it now");
     io.println("");
-    // 往上数 depth 层一样的合在一起
+    const groups = grouped(a, &now, o.depth);
+    groups.sort_by(|x, y| => x.live > y.live);
+    for *g in groups[0..#min(groups.len, o.top)] {
+        io.println($"{mb(g.live)} MB in {g.blocks} blocks ({mb(g.total)} MB asked for in all)");
+        print_frames(a, g.frames);
+    }
+}
+
+fn no_record(d: *const Debugger) void {
+    if (d.dump != null)
+        io.println("the dump doesn't have it: save it with --full (or the program isn't basalt, or has no symbols)")
+    else io.println("no record of its memory: not a basalt program with symbols, or one built by another version");
+}
+
+// 两个时刻之间：涨得多的在前，没涨的不列
+fn growth(a: mem.Allocator, before: *const debugger.HeapView, now: *const debugger.HeapView, o: *const Options) void {
+    io.println($"{mb(before.held)} MB held before, {mb(now.held)} MB now");
+    io.println("");
     @allow(.deinit) // 在区里
-    var groups = List(debugger.HeapSite).init(a);
+    var was: HashMap([]const u8, Group) = .{};
+    for g in grouped(a, before, o.depth) { was.put(a, g.key, g); }
+    const groups = grouped(a, now, o.depth);
+    for *g in groups { g.grew = g.live as i64 - (if (was.get(g.key)) |x| x.live as i64 else 0); }
+    groups.sort_by(|x, y| => x.grew > y.grew);
+    var shown: usize = 0;
+    for *g in groups {
+        if (g.grew < 52429 or shown == o.top) break; // 不到 0.05 MB 的不说
+        shown += 1;
+        io.println($"+{mb(g.grew as u64)} MB, now {mb(g.live)} MB in {g.blocks} blocks");
+        print_frames(a, g.frames);
+    }
+    if (shown == 0) io.println("nothing recorded grew");
+}
+
+const Group = struct {
+    key: []const u8,
+    live: u64,
+    blocks: u64,
+    total: u64,
+    grew: i64 = 0,
+    frames: []const SourceFrame
+};
+
+// 去掉开头的分配器、列表这些自己，再往上数 depth 层一样的合在一起
+fn grouped(a: mem.Allocator, h: *const debugger.HeapView, depth: usize) []Group {
+    @allow(.deinit) // 在区里
+    var groups = List(Group).init(a);
     @allow(.deinit)
     var by_key: HashMap([]const u8, usize) = .{};
     for *s in h.sites {
-        var from: usize = 0; // 开头几层是分配器、列表这些自己
+        var from: usize = 0;
         while (from + 1 < s.frames.len and in_allocator(named(a, &s.frames[from]))) from += 1;
-        const shown = s.frames[from..#min(s.frames.len, from + o.depth)];
+        const frames = s.frames[from..#min(s.frames.len, from + depth)];
         @allow(.deinit)
         var key: RawList(u8) = .{};
-        for *f in shown {
+        for *f in frames {
             key.append_slice(a, named(a, f));
             key.append_slice(a, place(a, f));
         }
@@ -161,13 +275,9 @@ fn heap(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
             continue;
         }
         by_key.put(a, key.items, groups.items.len);
-        groups.push(.{ .live = s.live, .blocks = s.blocks, .total = s.total, .frames = shown });
+        groups.push(.{ .key = key.items, .live = s.live, .blocks = s.blocks, .total = s.total, .frames });
     }
-    groups.items.sort_by(|x, y| => x.live > y.live);
-    for *g in groups.items[0..#min(groups.items.len, o.top)] {
-        io.println($"{mb(g.live)} MB in {g.blocks} blocks ({mb(g.total)} MB asked for in all)");
-        print_frames(a, g.frames);
-    }
+    return groups.items;
 }
 
 fn in_allocator(name: []const u8) bool {
@@ -198,51 +308,3 @@ fn place(a: mem.Allocator, f: *const SourceFrame) []const u8 {
     if (f.loc) |*l| if (l.file.len != 0) return fmt.alloc_print(a, $"  {l.file}:{l.line}");
     return "";
 }
-
-const Tally = struct { self: u32 = 0, total: u32 = 0 };
-
-// 抓很多次：只算这段时间里用过处理器的线程
-fn sample(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
-    var keep = mem.Arena.init(a); // 函数名
-    defer keep.deinit();
-    const k = keep.allocator();
-    @allow(.deinit) // 在区里
-    var tally: HashMap([]const u8, Tally) = .{};
-    @allow(.deinit)
-    var first: HashMap(u32, f64) = .{};
-    var each = mem.Arena.init(a); // 一次的
-    defer each.deinit();
-    var busy: u32 = 0;
-    for turn in [0..o.samples) {
-        each.reset();
-        const t = each.allocator();
-        for *s in try debugger.thread_stacks(d, t, o.depth) {
-            const before = first.get(s.info.tid) ?? s.info.cpu;
-            if (turn == 0) first.put(k, s.info.tid, s.info.cpu);
-            if (s.info.cpu <= before or s.frames.len == 0) continue; // 开始以来一直闲着
-            busy += 1;
-            @allow(.deinit)
-            var seen: RawList([]const u8) = .{};
-            for *f, i in s.frames, [0..) {
-                const name = named(t, f);
-                if (!tally.contains(name)) tally.put(k, mem.dupe(k, u8, name), .{});
-                const own = tally.get_ptr(name).!;
-                if (i == 0) own.self += 1;
-                if (!seen.items.contains(name)) own.total += 1; // 递归的算一次
-                seen.push(t, name);
-            }
-        }
-        if (turn + 1 < o.samples) thread.sleep(time.Duration.from_ms(o.every));
-    }
-    if (busy == 0) return io.println("no thread used the processor");
-    @allow(.deinit) // 在区里
-    var rows = List(Row).init(k);
-    for e in tally { rows.push(.{ .name = e.key, .n = e.value }); }
-    rows.items.sort_by(|x, y| => x.n.total > y.n.total or (x.n.total == y.n.total and x.n.self > y.n.self));
-    io.println($"{busy} stacks of busy threads in {o.samples} samples\n total   self  function");
-    for *r in rows.items[0..#min(rows.items.len, 60)] {
-        io.println($"{r.n.total as f64 / busy as f64 * 100:5.1}% {r.n.self as f64 / busy as f64 * 100:5.1}%  {r.name}");
-    }
-}
-
-const Row = struct { name: []const u8, n: Tally };

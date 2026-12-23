@@ -11,7 +11,7 @@ Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, HashMap};
 import ..sym.frame.{Frame, TypeInfo, offset_address};
 import ..sym.pe;
 import ..sym.elf;
@@ -21,6 +21,7 @@ import ..sym.dwarf.{Dwarf};
 import ..sym.unwind;
 import ..sym.eh_frame;
 import .debugserver;
+pub import .profile;
 import ..minidump;
 import std.core.mem.owners;
 
@@ -31,7 +32,8 @@ pub const EhMod = struct {
     path: []u8,
     bytes: []u8,
     live: bool = true,
-    section: ?eh_frame.Section = null
+    section: ?eh_frame.Section = null,
+    fdes: []eh_frame.Fde = &.{}
 };
 
 // 观察点：用硬件调试寄存器（DR0～3），最多 4 个；kind：写、读写
@@ -170,6 +172,10 @@ pub const StackFrame = struct {
     pc: u64,
     rsp: u64,
     rbp: u64,
+    // 这一层的通用寄存器（编号照平台：Windows 是 CONTEXT 里的先后，Linux 是 DWARF 的）和其中哪些知道：最里层全知道，
+    // 外层只有调用前后不变的那几个（展开栈时一层层还原）。发布版的变量多半在它们里面
+    regs: [16]u64 = #zero([16]u64),
+    known: u16 = 0,
 
     pub fn source_pc(self: StackFrame, index: usize) u64 {
         return if (index == 0 or self.pc == 0) self.pc else self.pc - 1;
@@ -252,6 +258,12 @@ pub const Debugger = struct {
     pending_exception: bool = false, // 继续时处理上次的异常。Windows / Linux 交回程序，Apple ARM64 越过调试停点
     stepping_over: ?u64 = null, // 单步越过断点，越过后重新插回
     done: bool = false,
+    // 采样时（profile.bsl）：栈的一份拷贝、代码和异常表的页，展开栈先在这些里面找
+    view: []const u8 = &.{},
+    view_base: u64 = 0,
+    view_room: []u8 = &.{},
+    cache_code: bool = false,
+    code_pages: HashMap(u64, []u8) = .{},
     dump: ?*minidump.Opened = null, // 看的是一份转储（open_dump）
     observing: bool = false, // 只是从外面看（observe），不是它的调试器
     interrupt_pending: u32 = 0, // 控制线程只写这个原子量，事件线程识别到主动暂停再清掉
@@ -284,10 +296,13 @@ pub const Debugger = struct {
         self.stop_sent.deinit(self.a);
         for mod in self.eh_mods.items {
             mem.free(mem.c_allocator(), mod.bytes);
+            mem.free(mem.c_allocator(), mod.fdes);
             mem.free(mem.c_allocator(), mod.path);
         }
         self.eh_mods.deinit(self.a);
         for *m in self.mods.items { m.deinit(self.a); }
+        for x in self.code_pages { mem.free(self.a, x.value); }
+        self.code_pages.deinit(self.a);
         self.mods.deinit(self.a);
         self.module_bases.deinit(self.a);
     }
@@ -354,6 +369,11 @@ pub const Debugger = struct {
             frames.clear();
         }
         if (os_export_name(self, out, addr)) |name| frames.push(out, .{ .func = name });
+    }
+
+    /// 这个地址是哪几个函数（内联进来的各算一层，最里层在前）；查不到是空的
+    pub fn frames_of(self: *Debugger, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) void {
+        self.locations(out, addr, frames);
     }
 
     pub fn locate(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
@@ -712,18 +732,16 @@ pub const Debugger = struct {
 
     // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、结构体按字段展开）
     pub fn locals(self: *Debugger, out: mem.Allocator) ![]LocalValue {
-        const regs = try os_regs(self);
-        const site = if (self.locate(out, regs.rip)) |loc| loc.site else 0;
-        return os_locals(self, self.symbols(regs.rip), out, regs.rip, regs.r[4], regs.r[5], true, site);
+        const frame = try os_frame(self);
+        const site = if (self.locate(out, frame.pc)) |loc| loc.site else 0;
+        return os_locals(self, self.symbols(frame.pc), out, frame.pc, &frame, site);
     }
 
     pub fn locals_at(
         self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize, site: usize = 0
     ) ![]LocalValue {
-        return os_locals(
-            self, self.symbols(frame.source_pc(index)), out, frame.source_pc(index), frame.rsp, frame.rbp, index == 0,
-            site
-        );
+        const pc = frame.source_pc(index);
+        return os_locals(self, self.symbols(pc), out, pc, &frame, site);
     }
 
     // 数组的地址和元素类型在引用中固定。切片保存的是头部地址，请求一页时重新读取一次。
@@ -1034,7 +1052,8 @@ fn format_value(
             if (ti.kind == .aggregate and ti.name.starts_with("[") and b.len == 16) {
                 const p = le_u64(b[0..8]);
                 const n = le_u64(b[8..16]);
-                if (ti.name.ends_with("]u8") or ti.name.ends_with("]const u8")) {
+                const one = !ti.name[1..].contains("["); // [][]u8 是一串切片，不是字符串
+                if (one and (ti.name.ends_with("]u8") or ti.name.ends_with("]const u8"))) {
                     const want = #min(n, 64) as usize;
                     const more = if (n > 64) "..." else "";
                     const s = os_read(d, out, p, want) catch "";
@@ -1098,6 +1117,44 @@ fn start_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8, captu
     return start_session(a, exe, line.items, capture);
 }
 
+// 展开栈时读内存：先看拷出来的栈、缓存的代码页
+pub fn unwind_read(d: *Debugger, addr: u64, buf: []u8) bool {
+    if (addr >= d.view_base and addr - d.view_base <= d.view.len as u64) {
+        const at = (addr - d.view_base) as usize;
+        if (buf.len <= d.view.len - at) {
+            mem.copy(buf, d.view[at .. at + buf.len]);
+            return true;
+        }
+    }
+    if (!d.cache_code or !in_image(d, addr)) return os_mem_read(d, addr, buf);
+    var done: usize = 0;
+    while (done < buf.len) {
+        const x = addr + done as u64;
+        const page = code_page(d, x & ~(4095 as u64)) ?? return os_mem_read(d, addr, buf);
+        const at = (x & 4095) as usize;
+        const n = #min(buf.len - done, 4096 - at);
+        mem.copy(buf[done .. done + n], page[at .. at + n]);
+        done += n;
+    }
+    return true;
+}
+
+fn in_image(d: *const Debugger, addr: u64) bool {
+    for *m in d.mods.items { if (addr >= m.base and addr - m.base < m.size as u64) return true; }
+    return false;
+}
+
+fn code_page(d: *Debugger, base: u64) ?[]u8 {
+    if (d.code_pages.get(base)) |x| return x;
+    const x = mem.alloc(d.a, u8, 4096);
+    if (!os_mem_read(d, base, x)) {
+        mem.free(d.a, x);
+        return null;
+    }
+    d.code_pages.put(d.a, base, x);
+    return x;
+}
+
 /// 从外面看一个正在跑的进程：抓调用栈用。不当它的调试器，看完、出错都不影响它；用完 deinit
 pub fn observe(a: mem.Allocator, pid: u32) !Debugger {
     var d = Debugger{ .a, .primary = .{ .a }, .observing = true };
@@ -1120,7 +1177,11 @@ pub fn open_dump(a: mem.Allocator, path: []const u8) !Debugger {
 }
 
 /// 一个线程这会儿的样子
-pub const ThreadStack = struct { info: ThreadInfo, frames: []SourceFrame };
+pub const ThreadStack = struct {
+    info: ThreadInfo,
+    frames: []SourceFrame,
+    locals: [][]LocalValue = &.{}, // 每一层的形参和局部变量（thread_locals 才有）
+};
 pub const ThreadInfo = struct { tid: u32, name: []const u8 = "", cpu: f64 = 0 }; // cpu：用了几秒处理器
 
 /// 每个线程的调用栈（observe 打开的）：一个线程只停住读它的栈那一会儿，查符号在放开以后。结果都放在 out 里（给区）
@@ -1136,6 +1197,34 @@ pub fn thread_stacks(d: *Debugger, out: mem.Allocator, max: usize) ![]ThreadStac
         all.push(.{ .info, .frames = try d.describe(out, raw catch continue, max) });
     }
     return all.to_owned_slice();
+}
+
+/// 选中的线程（tid）的调用栈和每一层的变量：读变量时它得停着，所以查符号也在停着的时候——比 thread_stacks 停得久（几十毫秒）
+pub fn thread_locals(d: *Debugger, out: mem.Allocator, tid: u32, max: usize) !ThreadStack {
+    d.tid = tid;
+    const info = os_thread_info(d, out);
+    if (!os_hold(d)) return error.not_found;
+    defer os_release(d);
+    const frames = try d.describe(out, try os_stack(d, out, max), max);
+    const locals = mem.alloc(out, []LocalValue, frames.len);
+    for *f, i in frames, [0..) { locals[i] = d.locals_at(out, f.state, f.physical, f.site()) catch &.{}; }
+    return .{ .info, .frames, .locals };
+}
+
+/// 现在有哪些线程
+pub fn thread_ids(d: *Debugger, out: mem.Allocator) ![]u32 {
+    try os_list_threads(d);
+    return mem.dupe(out, u32, d.tids.items);
+}
+
+/// 让正在跑的程序从现在起每要一大块都记下调用栈（不等占到 256 MB）：改它的 std.core.mem.owners.state.from
+pub fn heap_record(d: *Debugger) !void {
+    const g = d.find_global("std.core.mem.owners.state") ?? return error.not_found;
+    var word = #zero([#size_of(usize)]u8);
+    word[0] = 1; // 每块都记：用的人要细的（大端的机器上也就是个大数，照样能用）
+    try os_poke(d, g.at.address + #offset_of(owners.Owners, "step") as u64, &word);
+    word[0] = 0;
+    try os_poke(d, g.at.address + #offset_of(owners.Owners, "from") as u64, &word);
 }
 
 /// 一处占着内存的地方（std.core.mem.owners 记的）
@@ -1543,12 +1632,29 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
 
 var watched_total: u32 = 77; // 从外面读的全局变量
 
+// 算上几秒：给采样看的
+@inline(.never)
+fn spin_here(ms: u64) u64 {
+    const start = time.Instant.now();
+    var x = opaque_u64(ms);
+    while (start.elapsed().ns < ms * 1_000_000) {
+        for i in [0..200_000) { x = (x ^ (x >> 7)) *% 6364136223846793005 +% i; }
+    }
+    return x;
+}
+
 // 等到标准输入关掉：给别的进程看的
 @inline(.never)
-fn watched_wait() void {
+fn watched_wait(seed: u64) u64 {
     watched_total += 1;
     var b: [1]u8 = undefined;
     while ((io.stdin().read(&b) catch 0) != 0) {}
+    return opaque_u64(seed) + b.len as u64; // 等完还要用：发布版里也得留在调用前后不变的寄存器里
+}
+
+@inline(.never)
+fn opaque_u64(x: u64) u64 {
+    return x *% 3 +% watched_total as u64;
 }
 
 const watched_name = "watched marker fixture";
@@ -1556,7 +1662,9 @@ const watched_name = "watched marker fixture";
 test "从外面看的目标 watched marker fixture" {
     var args = try io.process.args(testing.allocator());
     defer args.deinit(testing.allocator());
-    for x in args.list { if (x == watched_name) return watched_wait(); } // 只有下面那个测试单独起它时才等
+    for x in args.list {
+        if (x == watched_name) watched_total = #trunc(u32, watched_wait(4242 + args.list.len as u64));
+    } // 只有下面那个测试单独起它时才等
 }
 
 // 那个线程的栈里有 watched_wait
@@ -1567,7 +1675,55 @@ fn sees_wait(d: *Debugger, a: mem.Allocator) bool {
     return false;
 }
 
-test "调试器：从外面看正在跑的进程的调用栈和全局变量，存一份转储再看也一样（Windows、Linux）" {
+// watched_wait 那一层的形参 seed：它不是最里层，要一层层还原寄存器才看得到
+fn seed_of(d: *Debugger, a: mem.Allocator) ![]const u8 {
+    for tid in try thread_ids(d, a) {
+        const t = thread_locals(d, a, tid, 64) catch continue;
+        for *f, i in t.frames, [0..) {
+            const l = f.loc ?? continue;
+            if (!l.func.contains("watched_wait")) continue;
+            for *v in t.locals[i] { if (v.name == "seed") return v.text; }
+        }
+    }
+    return error.not_found;
+}
+
+const busy_name = "busy marker fixture";
+
+test "采样的目标 busy marker fixture" {
+    var args = try io.process.args(testing.allocator());
+    defer args.deinit(testing.allocator());
+    for x in args.list { if (x == busy_name) watched_total = #trunc(u32, spin_here(5000)); }
+}
+
+test "采样：时间花在哪个函数看得出来；目标退出了就停（Windows、Linux）" {
+    if (posix.darwin or builtin.arch != "x86_64") return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).!;
+    var child = try io.process.spawn(io.blocking(), .{
+        .argv = &.{ me, busy_name },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore
+    });
+    defer { child.kill(io.blocking()); _ = child.wait(io.blocking()); }
+    thread.sleep(time.Duration.from_ms(300)); // 让它起来
+    var d = try observe(testing.allocator(), child.id());
+    defer d.deinit();
+    var p = try profile.record(&d, testing.allocator(), .{ .seconds = 0.4 });
+    defer p.deinit();
+    var hit: usize = 0;
+    for s in p.stacks.items {
+        const f = d.locate(a, p.stack(s)[0]) ?? continue;
+        if (f.func.contains("spin_here")) hit += 1;
+    }
+    try #expect(p.stacks.items.len >= 20);
+    try #expect(hit * 10 >= p.stacks.items.len * 8);
+}
+
+test "调试器：从外面看正在跑的进程的调用栈、变量和全局变量，存一份转储再看也一样（Windows、Linux）" {
     if (posix.darwin or builtin.arch != "x86_64") return;
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
@@ -1587,6 +1743,9 @@ test "调试器：从外面看正在跑的进程的调用栈和全局变量，�
         found = sees_wait(&d, a);
         if (found) {
             try #expect((try d.evaluate(a, &.{}, "watched_total")).text == "78");
+            try #expect(try seed_of(&d, a) == "4244"); // 参数：程序名、测试名
+            try heap_record(&d); // 从外面打开内存的记录
+            try #expect((try heap_sites(&d, a)).from == 0);
             break;
         }
         thread.sleep(time.Duration.from_ms(50));

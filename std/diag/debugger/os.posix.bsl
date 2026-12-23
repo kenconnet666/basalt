@@ -246,6 +246,28 @@ pub fn os_thread_info(d: *Debugger, a: mem.Allocator) ThreadInfo {
     return out;
 }
 
+pub const os_busy_min: u64 = 30_000; // 纳秒
+
+/// 选中的线程一共跑了多少纳秒：两次一样就是中间没跑过
+pub fn os_busy(d: *Debugger) ?u64 {
+    var path: [80]u8 = undefined;
+    const text = fmt.buf_print(&path, $"/proc/{d.pid}/task/{d.tid}/schedstat\x00") catch return null;
+    const fd = posix.open(text.ptr as [*:0]const u8, 0, 0);
+    if (fd < 0) return null;
+    defer _ = close(fd);
+    var buf: [96]u8 = undefined;
+    const n = posix.pread(fd, &buf, buf.len, 0);
+    if (n <= 0) return null;
+    const line = buf[0 .. n as usize];
+    return fmt.parse_int(u64, line[0 .. line.index_of(" ") ?? return null], 10) catch null;
+}
+
+/// 从 sp 起把栈拷进 buf，给拷了多少
+pub fn os_copy_stack(d: *Debugger, sp: u64, buf: []u8) usize {
+    const n = posix.pread(d.mem_fd, buf.ptr, buf.len, #bit_cast(i64, sp));
+    return if (n > 0) n as usize else 0;
+}
+
 pub fn os_prepare(d: *Debugger) void {
     os_refresh(d);
 }
@@ -591,7 +613,7 @@ pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, 
 
 fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
     const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.!));
-    return os_mem_read(d, addr, buf);
+    return unwind_read(d, addr, buf);
 }
 
 // 按 /proc/<pid>/maps 把每个文件映射的映像（主程序、libc、ld.so……）的 .eh_frame 读进来
@@ -681,6 +703,20 @@ pub fn os_refresh(d: *Debugger) void {
     mem.free(a, maps);
 }
 
+// 所有的 FDE 按起点排好：一个栈要查几十次，每次从头扫太慢（12-23：0.4 秒只采到 7 个栈）
+fn sorted_fdes(a: mem.Allocator, s: eh_frame.Section) []eh_frame.Fde {
+    var out: RawList(eh_frame.Fde) = .{};
+    var at: usize = 0;
+    while (true) {
+        const e = eh_frame.fde_at(s, at);
+        if (e.begin) |b| out.push(a, .{ .begin = b, .at = at as u32 });
+        if (e.next == 0) break;
+        at = e.next;
+    }
+    out.items.sort_by(|x, y| => x.begin < y.begin);
+    return out.to_owned_slice(a);
+}
+
 fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64) !void {
     const bytes = os_read_file(a, path) ?? return error.not_found;
     errdefer mem.free(a, bytes);
@@ -690,7 +726,11 @@ fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64)
     var m = EhMod{ .lo, .hi, .path = name, .bytes };
     const data = img.section(".eh_frame") catch "";
     if (data.len != 0) {
-        if (img.section_addr(".eh_frame") catch null) |addr| m.section = .{ .data, .addr, .bias };
+        if (img.section_addr(".eh_frame") catch null) |addr| {
+            m.section = .{ .data, .addr, .bias };
+            m.fdes = sorted_fdes(a, m.section.!);
+            m.section.!.fdes = m.fdes;
+        }
     }
     d.eh_mods.push(d.a, m);
     if (bias == d.primary.base) return;
@@ -716,15 +756,24 @@ fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64)
 // 调用栈：先按 .eh_frame 的 CFI 展开（穿过没有帧指针的 libc）；某一层没有 CFI 的退回帧指针链（第一层还处理函数入口、push rbp 之后、ret 这几个帧指针还没建好的位置）
 pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     if (posix.darwin) return error.unsupported;
+    return os_unwind(d, a, try os_frame(d), max);
+}
+
+// 从最里面那一层 top 起展开
+pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![]StackFrame {
+    if (posix.darwin) return error.unsupported;
     os_refresh(d);
-    var raw: [27]u64 = undefined;
-    try get_regs(d, &raw);
-    var regs = eh_frame.Regs{ .rip = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp] };
+    var others = top.regs;
+    var regs = eh_frame.Regs{ .rip = top.pc, .rsp = top.rsp, .rbp = top.rbp, .others = &others };
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out = List(StackFrame).init(a);
     var first = true;
     while (out.items.len < max) {
-        out.push(.{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp });
+        others[6] = regs.rbp;
+        others[7] = regs.rsp;
+        // 调用以后还在的：rbx、rbp、rsp、r12 … r15
+        const known: u16 = if (first) 0xffff else 0xf0c8;
+        out.push(.{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp, .regs = others, .known });
         if (out.items.len == max) break;
         var ok = false;
         const probe = if (first) regs.rip else regs.rip - 1;
@@ -789,19 +838,33 @@ fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
     return null;
 }
 
+// DWARF 编号的寄存器在 user_regs_struct 里的下标
+const dwarf_regs = [_]usize{ r_rax, r_rdx, r_rcx, r_rbx, r_rsi, r_rdi, r_rbp, r_rsp, 9, 8, 7, 6, 3, 2, 1, 0 };
+
+fn holds(frame: *const StackFrame, i: usize) bool {
+    return i < 16 and frame.known >> #trunc(u4, i) & 1 != 0;
+}
+
+// 选中的线程最里面那一层
+pub fn os_frame(d: *Debugger) !StackFrame {
+    if (posix.darwin) return error.unsupported;
+    var raw: [27]u64 = undefined;
+    try get_regs(d, &raw);
+    var out = StackFrame{ .pc = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp], .known = 0xffff };
+    for *x, i in &out.regs, [0..) { x.* = raw[dwarf_regs[i]]; }
+    return out;
+}
+
 // 帧基址按 DW_AT_frame_base 选择，寄存器按 AMD64 psABI 的 DWARF 编号取。
 pub fn os_locals(
-    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize
+    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;
     if (pc_now < s.base) return error.not_found;
     const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals = List(LocalValue).init(out);
-    var raw: [27]u64 = undefined;
-    var loaded = false;
     var cfa: ?u64 = null;
-    const indices = [_]usize{ r_rax, r_rdx, r_rcx, r_rbx, r_rsi, r_rdi, r_rbp, r_rsp, 9, 8, 7, 6, 3, 2, 1, 0 };
     for v in vars {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
         const gone = lost_value(s, v.name, v.is_param, ti, v.type_ref);
@@ -814,39 +877,29 @@ pub fn os_locals(
             continue;
         }
         if (v.halves) |two| {
-            if (!current or two[0] >= indices.len or two[1] >= indices.len) {
+            if (!holds(frame, two[0]) or !holds(frame, two[1])) {
                 vals.push(gone);
                 continue;
             }
-            if (!loaded) (try get_regs(d, &raw));
-            loaded = true;
             vals.push(register_pair(
-                d, s, out, v.name, v.is_param, ti, v.type_ref, raw[indices[two[0]]], raw[indices[two[1]]]
+                d, s, out, v.name, v.is_param, ti, v.type_ref, frame.regs[two[0]], frame.regs[two[1]]
             ));
             continue;
         }
-        var base = rbp;
+        var base = frame.rbp;
         if (v.frame_cfa) {
-            if (cfa == null) cfa = locals_cfa(d, pc_now, rsp, rbp);
+            if (cfa == null) cfa = locals_cfa(d, pc_now, frame.rsp, frame.rbp);
             if (cfa == null) {
                 vals.push(gone);
                 continue;
             }
             base = cfa;
         } else if (v.reg ?? v.base_reg) |code| {
-            if (code >= indices.len or (!current and code != 6 and code != 7)) {
+            if (!holds(frame, code)) {
                 vals.push(gone);
                 continue;
             }
-            if (code == 6) {
-                base = rbp;
-            } else if (code == 7) {
-                base = rsp;
-            } else {
-                if (!loaded) (try get_regs(d, &raw));
-                loaded = true;
-                base = raw[indices[code]];
-            }
+            base = frame.regs[code];
             if (v.reg != null) {
                 vals.push(register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, base));
                 continue;
@@ -935,4 +988,14 @@ pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
     _ = out;
     _ = addr;
     return null; // ELF、Mach-O 的符号表在 os_locations 里看过了
+}
+
+// 改正在看的进程（observe 打开的）的几个字节
+pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
+    var path: [64]u8 = undefined;
+    const text = try fmt.buf_print(&path, $"/proc/{d.pid}/mem\x00");
+    const fd = posix.open(text.ptr as [*:0]const u8, 1, 0); // O_WRONLY
+    if (fd < 0) return error.access_denied;
+    defer _ = close(fd);
+    if (posix.pwrite(fd, bytes.ptr, bytes.len, addr as i64) != bytes.len as isize) return error.access_denied;
 }

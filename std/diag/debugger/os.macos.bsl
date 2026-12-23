@@ -299,7 +299,7 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
 // arm64 帧记录是上一帧的 x29 和返回地址。只在对齐、地址递增时继续，避开损坏的帧链。
 pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
     const regs = try os_regs(d);
-    var cur = StackFrame{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] };
+    var cur = StackFrame{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5], .known = 0xffff };
     var stack = List(StackFrame).init(a);
     defer stack.deinit();
     while (stack.items.len < max) {
@@ -321,10 +321,16 @@ fn live_reg(d: *Debugger, code: u8, current: bool) ?u64 {
     return read_reg(d, code) catch null;
 }
 
+pub fn os_frame(d: *Debugger) !StackFrame {
+    const regs = try os_regs(d);
+    return .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5], .known = 0xffff };
+}
+
 pub fn os_locals(
-    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize
+    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
+    const current = frame.known != 0; // 外层的寄存器还没还原，只有最里层的能读
     const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals = List(LocalValue).init(out);
     defer vals.deinit();
@@ -347,10 +353,10 @@ pub fn os_locals(
                 else gone);
         } else {
             // 栈回溯保存每层的 fp 和 sp，其余通用寄存器只有当前帧可读。
-            var base = rbp;
+            var base = frame.rbp;
             if (v.base_reg) |reg| {
                 if (reg == 31) {
-                    base = rsp;
+                    base = frame.rsp;
                 } else if (reg != 29) {
                     base = live_reg(d, reg, current) ?? {
                         vals.push(gone);
@@ -459,4 +465,30 @@ pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
     _ = out;
     _ = addr;
     return null; // ELF、Mach-O 的符号表在 os_locations 里看过了
+}
+
+pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
+    _ = d;
+    _ = addr;
+    _ = bytes;
+    return error.unsupported;
+}
+
+pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![]StackFrame {
+    _ = top;
+    return os_stack(d, a, max);
+}
+
+pub const os_busy_min: u64 = 1;
+
+pub fn os_busy(d: *Debugger) ?u64 {
+    _ = d;
+    return null;
+}
+
+pub fn os_copy_stack(d: *Debugger, sp: u64, buf: []u8) usize {
+    _ = d;
+    _ = sp;
+    _ = buf;
+    return 0;
 }

@@ -1,5 +1,5 @@
 //*
-大块内存是谁要的：进程里 4 KB 以上的块（系统分配器的，和 Gpa 的 64 KB 页）加起来超过 256 MB 以后，每要一块记下调用栈，
+大块内存是谁要的：进程里 4 KB 以上的块（系统分配器的，和 Gpa 的 64 KB 页）加起来超过 256 MB 以后，每要够 256 KB 记一次调用栈，
 放掉时减掉；`basalt heap <进程号>` 从外面读出来，看内存一直涨是谁在要——已经涨起来了的进程也能看，不用重开。
 
 2026-12-22 自己定的：平时只多一次原子加（小程序永远走不到记录那步）；记的是块、不是每次分配——区（Arena）、列表变大、Gpa 拿页
@@ -23,14 +23,16 @@ pub const Site = struct {
     total: usize, // 一共要过多少字节
 };
 
-pub const Block = struct { addr: usize, size: usize, site: usize }; // addr 是 0：空位
+pub const Block = struct { addr: usize, size: usize, site: usize }; // addr 是 0：空位；size 是它代表的字节（连同没记的那些）
 
 /// 读的人（别的进程）照这个布局读：改了布局就换 version
 pub const Owners = struct {
     magic: u64 = 0x53_52_45_4e_57_4f_53_42, // "BSOWNERS"
-    version: usize = 1,
+    version: usize = 2,
     held: usize = 0, // 现在占着的大块一共多少字节（没记的也算）
     from: usize = 256 * 1024 * 1024, // held 超过它才开始记
+    step: usize = 256 * 1024, // 每要够这么多才记一次，这段时间要的都算在那一处头上：抓一次栈几微秒，每块都抓时编译器慢了 12%（12-22 量的）
+    pending: usize = 0, // 上次记以后又要了多少
     lock: usize = 0,
     sites: ?[*]Site = null,
     site_count: usize = 0,
@@ -53,7 +55,9 @@ pub fn record_from(bytes: usize) void {
 /// 向系统要了一大块（addr 起 size 字节）
 pub fn grew(addr: usize, size: usize) void {
     const held = #atomic_rmw(&state.held, .add, size, .relaxed) +% size;
-    if (held >= #atomic_load(&state.from, .relaxed)) record(addr, size);
+    if (held < #atomic_load(&state.from, .relaxed)) return;
+    if (#atomic_rmw(&state.pending, .add, size, .relaxed) +% size < #atomic_load(&state.step, .relaxed)) return;
+    record(addr, #atomic_rmw(&state.pending, .xchg, 0, .relaxed));
 }
 
 /// 还回去了
@@ -195,6 +199,9 @@ test "大块内存的记录：过了门槛的都记下、记在同一处，表�
     const before = state.from;
     defer record_from(before);
     record_from(0);
+    const step = state.step;
+    defer #atomic_store(&state.step, step, .relaxed);
+    #atomic_store(&state.step, 1, .relaxed); // 每块都记
     var ps: [300]?[*]u8 = undefined;
     for *p in ps[0..] {
         p.* = os_alloc(8192, 16);

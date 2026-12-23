@@ -285,8 +285,10 @@ bench "解析一万个数" {
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
 | `basalt mcp` | 给 AI 代理的 MCP：检查、按行看类型、按名字和行找声明 / 引用、改名、编译 / 运行 / 测试、调试（daemon.md 第 1.3 节；仓库根的 `.mcp.json` 登记成项目级的） |
 | `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64、macOS ARM64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |
-| `basalt stacks <进程号 \| x.dmp> [--samples=N --every=毫秒]` | 从外面抓一个正在跑的进程每个线程的调用栈，不停它；给次数时汇总时间花在哪些函数上 |
-| `basalt heap <进程号 \| x.dmp> [--top=N]` | 一个 basalt 程序的大块内存是哪里要的，占得多的在前 |
+| `basalt stacks <进程号 \| x.dmp> [--locals]` | 从外面抓一个正在跑的进程每个线程的调用栈，不停它；`--locals` 连每一层的变量 |
+| `basalt profile <进程号>`、`basalt profile --run 程序 参数…` | 时间花在哪：每毫秒采一次样，按函数（`--self` 按自己花的）、按行（`--lines`）、调用树（`--tree`）看，`--folded=文件` 给火焰图 |
+| `basalt print <进程号 \| x.dmp> 式子… [--frame=N]` | 正在跑的进程里全局变量现在的值；给 `--frame` 看那一层的局部变量 |
+| `basalt heap <进程号 \| x.dmp> [--over=秒 \| --since=旧.dmp \| --record] [--top=N]` | 一个 basalt 程序的大块内存是哪里要的，占得多的在前；`--over` / `--since` 看两个时刻之间谁涨得多 |
 | `basalt snapshot <进程号> [x.dmp] [--full]` | 给正在跑的进程存一份转储（Windows），`--full` 带上全部内存；上面两个命令能看它，WinDbg、LLDB 也能打开 |
 | `basalt env` | 自研适配器可用时 `dap` 是编译器本体的路径，传入 `dap` 子命令启动。输出 JSON，clang、lldb、lldb-dap、运行时目录和 LLDB 格式化器各自探测，缺的字段省略。组件不全时仍返回可用的路径和宿主目标 |
 
@@ -347,10 +349,16 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 程序卡死、内存一直涨时，不用重开、不用调试器附加上去（`selfhost/driver/commands/inspect.bsl`，做法自己定的）：
 
 - `basalt stacks 1234`：逐个线程停一小会儿读它的栈，查符号在放开以后；栈一样的线程合在一起，处理器用得多的在前。
-  `--samples=100 --every=10` 抓 100 次，按函数列出占多少时间（自己的、连同调用的），比打印、计时更快看出卡在哪。
   没有符号的系统库给出导出的函数名（`ntdll.dll!NtDelayExecution`）。Windows 和 Linux 都行（Linux 要能 ptrace 它）；macOS 还没做。
-- `basalt heap 1234`：4 KB 以上的块（区、变大的列表、分配器拿的页最后都是要一大块）加起来超过 256 MB 以后，程序自己每要一块就记下调用栈
+- `basalt profile 1234 --seconds=10`：采样看时间花在哪，和 VTune 的用户态采样一个原理（`std/diag/debugger/profile.bsl`）：每毫秒看一遍，
+  只停刚才真用过处理器的线程，停的时候只取寄存器、把栈拷走，放开以后再展开，全采完了才查符号。`--run` 起一个程序从头采到尾。
+  按硬件事件采样（缓存没命中、分支猜错）要处理器的计数器：现在用 VTune，计划 Linux 接 `perf_event_open`、Windows 接 ETW（要管理员）。
+- `basalt heap 1234`：4 KB 以上的块（区、变大的列表、分配器拿的页最后都是要一大块）加起来超过 256 MB 以后，程序自己每要够 256 KB 就记一次调用栈
   （`std/core/mem/owners.bsl`），这个命令把表读出来；去掉分配器、列表那几层以后，往上 5 层（`--depth=N`）一样的合在一起。没到这个数时只多一次原子加；想从头记就在程序里写 `mem.owners.record_from(0)`。
+  `--over=30` 隔 30 秒看两次、`--since=旧.dmp` 和以前的转储比，涨得多的在前——找谁在漏；还没到 256 MB 的程序用 `--record` 从外面打开记录。
+- `basalt stacks 1234 --locals`、`basalt print 1234 counter app.config.port`：看变量。发布版也行：全局变量照样读；
+  局部变量按调试信息里“这一行时它在哪个寄存器、哪个栈槽”取，外层函数的靠展开栈一层层还原调用前后不变的寄存器
+  （拿编译器自己的发布版量过，一次抓到的 80 个变量里 31 个有值，参数多半都在），真被优化掉的写 `<optimized out>`。
 - `basalt snapshot 1234 x.dmp --full`：写的时候它停着，写完接着跑；1 GB 大约 1.8 秒。不带 `--full` 的只有线程和栈（几十 KB），
   代码和只读数据回头从磁盘上同一份程序里读（时间戳对不上的不用），全局变量当时的值就没有了。Linux 用系统的 `gcore`。
 - 自己的调试器（`basalt debug`、DAP、MCP）求值时也能直接写全局变量的名字：`counter`、`app.counter.x`。
