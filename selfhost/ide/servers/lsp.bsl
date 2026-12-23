@@ -112,6 +112,7 @@ pub const Server = struct {
     busy: u32 = 0, // 后台的线程正在做（拿走队列里的时在同一把锁里设上）
     worker: ?thread.Thread(void) = null,
     srv: ?*lsp.Server = null,
+    snippets: bool = false, // 客户端认补全里的片段（$1、${1:名字}）
     watch: bool = false, // 客户端能动态注册 workspace/didChangeWatchedFiles
     // 文件都关了也留着的最近几份分析（table_lock 管；新的在后）：同一代里再打开它装着的文件直接用（关掉再打开、换着看文件、LSP 扫描）。
     // initializationOptions.keepAnalyses 改（0 是不留）；一份整个 std 的分析几百 MB 到 1 GB
@@ -200,6 +201,9 @@ pub const Server = struct {
         if (p.capabilities.workspace) |w| {
             if (w.did_change_watched_files) |f| self.watch = f.dynamic_registration ?? false;
         }
+        if (p.capabilities.text_document) |t| if (t.completion) |k| if (k.completion_item) |i| {
+            self.snippets = i.snippet_support ?? false;
+        };
         if (p.initialization_options) |o| { // 扫描工具这样的批量客户端要多留几份、同时查几份
             if (o.get("keepAnalyses")) |v| {
                 if (v == .integer and v.integer >= 0) self.keep_max = v.integer as usize;
@@ -222,7 +226,7 @@ pub const Server = struct {
             .references_provider = .{ .boolean = true },
             .document_symbol_provider = .{ .boolean = true },
             .document_formatting_provider = .{ .boolean = true },
-            .completion_provider = .{},
+            .completion_provider = .{ .trigger_characters = &.{ ".", "@", "#" } },
             // 2026-12-14 对照成熟的语言插件补的（structure.bsl、queries.bsl）
             .folding_range_provider = .{ .boolean = true },
             .selection_range_provider = .{ .boolean = true },
@@ -306,11 +310,16 @@ pub const Server = struct {
             const e = self.current(path); // 在现成的分析上只重查光标所在的函数；没有、过时了的整个查一遍
             if (e) |x| x.an.lock.write_raw();
             var g = self.session_lock.lock(self.fs);
-            const out = completion.completion(&self.session, a, path, doc.text.bytes, at, if (e) |x| x.an else null);
+            var out = completion.completion(&self.session, a, path, doc.text.bytes, at, if (e) |x| x.an else null);
             g.deinit();
             if (e) |x| {
                 x.an.lock.unlock_write();
                 self.release_only(x);
+            }
+            if (!self.snippets) {
+                const plain = mem.dupe(a, lsp.protocol.CompletionItem, out.items);
+                for *it in plain { it.insert_text = null; it.insert_text_format = null; }
+                out.items = plain;
             }
             req.reply(out) catch {};
             return;

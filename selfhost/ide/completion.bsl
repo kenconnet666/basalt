@@ -19,7 +19,7 @@ import basalt.front.checker.{warning_kinds, attribute_names};
 import basalt.front.builtins.{builtins};
 import basalt.front.code_index.{SymbolKind, Probe};
 import .analysis.{Session, Analysis};
-import .queries.{doc_of};
+import .queries.{doc_of, FnFinder};
 import .import_paths;
 import .lang_docs;
 
@@ -207,7 +207,7 @@ const Items = struct {
 
     fn add(
         self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, sort: []const u8,
-        docs: []const u8
+        docs: []const u8, snippet: ?[]const u8 = null
     ) void {
         if (label.len < self.prefix.len or !ascii.eql_ignore_case(label[0..self.prefix.len], self.prefix)) return;
         if (self.seen.put(self.a, label)) return; // 原来就有
@@ -217,6 +217,8 @@ const Items = struct {
             .sort_text = sort,
             .detail = if (detail.len == 0) null else detail,
             .documentation = if (docs.len == 0) null else .{ .markup_content = .{ .kind = "markdown", .value = docs } },
+            .insert_text = snippet,
+            .insert_text_format = if (snippet != null) .snippet else null,
         });
     }
 };
@@ -228,6 +230,61 @@ fn syntax_errors(a: mem.Allocator, text: []const u8) usize {
     defer diags.deinit();
     _ = parser.parse(arena.allocator(), text, &diags);
     return diags.list.items.len;
+}
+
+// 常写的几种语句、声明的骨架：写在一句开头时给。名字比关键字多一个词，打 for 时两样都在
+const Skeleton = struct { label: []const u8, detail: []const u8, text: []const u8 };
+const statements = [_]Skeleton{
+    .{ .label = "for in", .detail = "for x in xs { … }", .text = "for ${1:x} in ${2:xs} {\n\t$0\n}" },
+    .{ .label = "for range", .detail = "for i in [0..n) { … }", .text = "for ${1:i} in [${2:0}..${3:n}) {\n\t$0\n}" },
+    .{ .label = "if block", .detail = "if (…) { … }", .text = "if (${1:condition}) {\n\t$0\n}" },
+    .{ .label = "if value", .detail = "if (x) |v| { … }", .text = "if (${1:optional}) |${2:value}| {\n\t$0\n}" },
+    .{ .label = "while block", .detail = "while (…) { … }", .text = "while (${1:condition}) {\n\t$0\n}" },
+    .{
+        .label = "while value",
+        .detail = "while (it.next()) |x| { … }",
+        .text = "while (${1:it.next()}) |${2:x}| {\n\t$0\n}"
+    },
+    .{
+        .label = "switch block",
+        .detail = "switch (…) { … }",
+        .text = "switch (${1:value}) {\n\t.${2:case} => $0,\n\telse => {},\n}"
+    },
+    .{ .label = "defer deinit", .detail = "defer …;", .text = "defer ${1:x}.deinit();$0" },
+};
+const declarations = [_]Skeleton{
+    .{ .label = "fn block", .detail = "fn name() void { … }", .text = "fn ${1:name}($2) ${3:void} {\n\t$0\n}" },
+    .{ .label = "pub fn", .detail = "pub fn name() void { … }", .text = "pub fn ${1:name}($2) ${3:void} {\n\t$0\n}" },
+    .{ .label = "test block", .detail = "test \"…\" { … }", .text = "test \"${1:name}\" {\n\t$0\n}" },
+    .{
+        .label = "struct block",
+        .detail = "const Name = struct { … };",
+        .text = "const ${1:Name} = struct {\n\t$0\n};"
+    },
+    .{ .label = "enum block", .detail = "const Name = enum { … };", .text = "const ${1:Name} = enum { $0 };" },
+    .{
+        .label = "union block",
+        .detail = "const Name = union(enum) { … };",
+        .text = "const ${1:Name} = union(enum) {\n\t$0\n};"
+    },
+};
+
+// 光标前的词在一句的开头时能写哪些骨架：文件的最外层是声明，里面是语句；不在开头是空的
+fn skeletons(a: mem.Allocator, text: []const u8, start: u32) []const Skeleton {
+    var diags = Diags{ .a };
+    defer diags.deinit();
+    const toks = lexer.lex(a, text, &diags);
+    defer mem.free(a, toks);
+    var depth: usize = 0;
+    var prev: lexer.Tok = .semicolon;
+    for t in toks {
+        if (t.kind == .eof or t.begin >= start) break;
+        if (t.kind == .l_brace or t.kind == .dot_brace) depth += 1;
+        if (t.kind == .r_brace) depth -|= 1;
+        prev = t.kind;
+    }
+    if (!(prev in .{ .semicolon, .l_brace, .r_brace })) return &.{};
+    return if (depth == 0) declarations[0..] else statements[0..];
 }
 
 // 属性、内建在 docs/syntax.md 里的那一行（同悬停的）
@@ -295,6 +352,7 @@ pub fn completion(
                 probe.hit = false;
                 probe.member = false;
                 probe.types_only = false;
+                probe.on_type = false;
                 if (live) |x| {
                     if (x.probe_raw(path, probed, &probe)) {
                         on_live = true;
@@ -308,16 +366,26 @@ pub fn completion(
                 if (probe.hit) break;
             }
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
+            var fns: ?FnFinder = if (an) |x| .{ .an = x, .a } else null;
+            const rest = text[end..].trim_start();
+            const called = rest.len != 0 and rest[0] == '('; // 后面已经有括号：只换名字
             for it, i in probe.items.items, [0..) {
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
                 const docs = if (probe.hit
                     and an != null
                     and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label)
                     else "";
-                out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs); // 里层的先（探针记的先后）
+                var snippet: ?[]const u8 = null;
+                if (!called and probe.hit and it.kind in .{ .function, .method }) {
+                    if (fns) |*x| snippet = x.call(it.decl, it.label, probe.member and !probe.on_type);
+                }
+                out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet); // 里层的先（探针记的先后）
             }
             if (place == .names and !probe.member) {
                 if (!probe.types_only) {
+                    for k in skeletons(a, text, start) {
+                        out.add(k.label, .snippet, k.detail, fmt.alloc_print(a, $"7{k.label}"), "", k.text);
+                    }
                     for k in lexer.keywords { out.add(k.text, .keyword, "", fmt.alloc_print(a, $"9{k.text}"), ""); }
                     for w in context_words { out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}"), ""); }
                 } else {
@@ -414,6 +482,32 @@ test "LSP 的补全：方法按第一个参数的类型认（不一定叫 self�
     try #expect(list.contains("push ") and list.contains("items ") and !list.contains(" init "));
     const num = labels(a, complete(&s, a, path, text, at(".ee")));
     try #expect(num.contains("clamp ") and !num.contains("len "));
+}
+
+test "LSP 的补全：函数带着参数的片段，接收者和有默认值的不写；后面有括号的只换名字；一句开头有骨架" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-snippet");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "const Box = struct {\n    w: i32,\n    fn grow(self: *Box, by: i32, step: i32 = 1) void {\n        self.w += by * step;\n    }\n};\nfn area(w: i32, h: i32) i32 {\n    return w * h;\n}\nfn none() void {}\nfn use(b: *Box) void {\n    b.gr;\n    Box.gro;\n    are;\n    ar(1, 2);\n    non;\n    for\n}\nfn\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8, []const u8) []const u8 = |needle, label| => {
+        const l = complete(&s, a, path, text, (text.index_of(needle).! + needle.len) as u32);
+        for it in l.items { if (it.label == label) return it.insert_text ?? "plain"; }
+        return "missing";
+    };
+    try #expect(at("b.gr", "grow") == "grow(${1:by})");
+    try #expect(at("Box.gro", "grow") == "grow(${1:self}, ${2:by})");
+    try #expect(at("    are", "area") == "area(${1:w}, ${2:h})");
+    try #expect(at("are;\n    ar", "area") == "plain");
+    try #expect(at("    non", "none") == "none()");
+    try #expect(at("    for", "for in").starts_with("for ${1:x} in") and at("    for", "for") == "plain");
+    try #expect(at("for\n}\nfn", "fn block").starts_with("fn ${1:name}") and at("for\n}\nfn", "for in") == "missing");
 }
 
 test "LSP 的补全：import 的路径——包、文件夹里的模块、挑名字；自己不列" {

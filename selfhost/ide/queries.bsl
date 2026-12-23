@@ -135,6 +135,41 @@ fn fn_in_at(an: *const Analysis, a: mem.Allocator, decl: Span) ?FnIn {
     return null;
 }
 
+/// 一次要认很多个声明（补全的每个候选）：每个模块的函数只收一遍
+pub const FnFinder = struct {
+    an: *const Analysis,
+    a: mem.Allocator,
+    units: Set(u32) = .{},
+    at: HashMap(u64, FnIn) = .{}, // 名字的位置 → 函数
+
+    fn get(self: *FnFinder, decl: Span) ?FnIn {
+        if (!self.an.known(decl)) return null;
+        if (!self.units.put(self.a, decl.unit)) {
+            for n in fn_nodes(self.an, self.a, decl.unit) {
+                self.at.put(self.a, key(.{ .unit = decl.unit, .begin = n.node.data.fn_decl.name_span.begin }), n);
+            }
+        }
+        return self.at.get(key(decl));
+    }
+
+    /// 调用它的片段：f(${1:a}, ${2:b})；有默认值的参数不写，on_value 时接收者是点前面的那个。不是函数的是 null
+    pub fn call(self: *FnFinder, decl: Span, name: []const u8, on_value: bool) ?[]const u8 {
+        const f = self.get(decl) ?? return null;
+        const ps = f.node.data.fn_decl.params;
+        const first: usize = if (on_value and receives(self.an, decl.unit, f)) 1 else 0;
+        var out = List(u8).init(self.a);
+        out.append_slice(name);
+        out.push('(');
+        for p, i in ps[first..], [1..) {
+            if (p.value != null) break;
+            if (i > 1) out.append_slice(", ");
+            out.append_slice(fmt.alloc_print(self.a, $"${{{i}:{p.name}}}"));
+        }
+        out.push(')');
+        return out.to_owned_slice();
+    }
+};
+
 // 这个函数能不能写成 x.f(…)：类型里的看第一个参数，内建类型的方法（s.trim()、xs.contains(x)）看是哪个模块的
 fn receives(an: *const Analysis, unit: u32, f: FnIn) bool {
     const d = f.node.data.fn_decl;

@@ -1100,6 +1100,7 @@ pub const Probe = struct {
     stop_at_hit: bool = false, // 碰到了后面就不用查了（整个程序为它查的；在现成的分析上探时要查完，那份还要用）
     member: bool = false, // 在 . 后面：只给成员
     types_only: bool = false, // 类型的位置（x: 探针）
+    on_type: bool = false, // . 前面是类型（Box.探针）：方法要自己给接收者
     items: RawList(ProbeItem) = .{}, // 里层的先；同名的只留第一个
 
     pub fn deinit(self: *Probe) void {
@@ -1249,6 +1250,7 @@ fn probe_builtin_methods(c: *Checker, t: *Type) void {
 pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     const p = c.w.opts.probe.!;
     p.hit = true;
+    p.on_type = on_type;
     p.member = true;
     var t = t0 ?? return;
     if (on_type) { // .探针：?E、!T 上的落到里面
