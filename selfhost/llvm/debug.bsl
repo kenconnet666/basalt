@@ -173,12 +173,8 @@ pub fn no_location(e: *Emitter) void {
 pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const d = e.dbg ?? return;
     const api = e.api;
-    const ft = f.ty.!.data.function;
-    var sig = List(?*Md).init(e.a);
-    sig.push(if (e.cat(ft.ret) == .none) null else di_type(e, ft.ret));
-    for p in ft.params { sig.push(di_type(e, p)); }
     const df = file(e, f.unit);
-    const sty = api.di_builder_create_subroutine_type(d.di, df, sig.items.ptr, sig.items.len as u32, 0);
+    const sty = signature(e, f.ty.!, f.unit);
     const span = fn_span(e, f);
     const ln = e.line(span);
     const sp = api.di_builder_create_function(
@@ -191,7 +187,6 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     d.unit = f.unit;
     d.caller = 0;
     d.parents.clear();
-    sig.deinit();
 }
 
 // 编译器自己造的函数（C 的入口、测试和模糊测试的入口、给 C 的转接）也要有 DISubprogram：LLVM 把带调试信息的函数内联进
@@ -451,6 +446,22 @@ fn struct_md(e: *Emitter, name: []const u8, unit: u32, line: u32, t: *Type, els:
     );
 }
 
+// 函数类型的签名：返回值在前、参数在后
+fn signature(e: *Emitter, t: *Type, unit: u32) *Md {
+    const ft = t.data.function;
+    var sig = List(?*Md).init(e.a);
+    defer sig.deinit();
+    sig.push(if (e.cat(ft.ret) == .none) null else di_type(e, ft.ret));
+    for p in ft.params { sig.push(di_type(e, p)); }
+    return e.api.di_builder_create_subroutine_type(e.dbg.!.di, file(e, unit), sig.items.ptr, sig.items.len as u32, 0);
+}
+
+// 指针指着什么：函数是它的签名（调试器认得出这是函数指针；不然和 *anyopaque 一样只是个地址），void / anyopaque 没有
+fn pointee_md(e: *Emitter, elem: *Type) ?*Md {
+    if (elem.data == .function) return signature(e, elem, 0);
+    return if (e.cat(elem) == .none) null else di_type(e, elem);
+}
+
 fn ptr_md(e: *Emitter, to: ?*Md, name: []const u8) *Md {
     return e.api.di_builder_create_pointer_type(e.dbg.!.di, to, 64, 64, 0, name.ptr, name.len);
 }
@@ -481,7 +492,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         },
         .decimal => md = decimal_md(e, t),
         .fixed => |fx| md = fixed_md(e, t, name, fx.int),
-        .pointer => |p| md = ptr_md(e, if (e.cat(p.elem) == .none) null else di_type(e, p.elem), name),
+        .pointer => |p| md = ptr_md(e, pointee_md(e, p.elem), name),
         .error_set => {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字
             var els = List(?*Md).init(e.a);
@@ -517,7 +528,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
                 // 调试器按类型名认不出可以为空的指针：包一层叫 ?*T 的结构体、里面一个 ptr（同样 8 字节），格式化器按名字认
                 const pe = o.data.pointer.elem;
                 var els = [_]?*Md{member(
-                    e, f0, "ptr", 64, 64, 0, ptr_md(e, if (e.cat(pe) == .none) null else di_type(e, pe), "")
+                    e, f0, "ptr", 64, 64, 0, ptr_md(e, pointee_md(e, pe), "")
                 )};
                 md = struct_md(e, name, 0, 0, t, &els);
             } else {

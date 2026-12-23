@@ -251,6 +251,11 @@ def native(basalt, hello, clang, probe):
           r'breakpoint 1, values\.tint .*node\.color: values\.Color = \.green.*: bool = true.*: bool = false'
           r'.*breakpoint 1, values\.tint .*node\.name: \[\]const u8 = "tail" len=4.*: bool = true.*exited with code 0')
     assert out.count('breakpoint 1, values.tint') == 2, out
+    out = session(['--batch', '--exe', values], 'b apply\nc\nlocals\np hook.run\nc\n')
+    check('函数指针显示它指的函数：*fn、?*fn、结构体的字段', out,
+          r'f: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*spare: \?\*fn \(\*Node\) u32 = 0x[0-9a-f]+ \(fn values\.dim\)'
+          r'.*hook: values\.Hook = \{ run = 0x[0-9a-f]+ \(fn values\.shade\), label = "h" len=1 \}'
+          r'.*node: \*values\.Node = 0x[0-9a-f]+\n.*hook\.run: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*exited with code 0')
 
     # 优化后的 C 参数用寄存器传递。Apple 的叶函数也保留帧记录，供跨库回溯。
     common = [clang, '-g', '-O1', '-fno-omit-frame-pointer']

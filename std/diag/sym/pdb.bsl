@@ -699,6 +699,28 @@ pub const Pdb = struct {
                     .target = try read_int(u32, d, 4)
                 };
             },
+            0x1008 => { // LF_PROCEDURE：返回类型、调用约定、属性、参数个数、参数表。名字拼成语言里的样子：fn (*Node) u32
+                var name = List(u8).init(out);
+                name.append_slice("fn (");
+                const list = try read_int(u32, d, 8);
+                if (list >= self.tpi_begin and list - self.tpi_begin < idx.len) {
+                    const la = idx[(list - self.tpi_begin) as usize] as usize;
+                    if ((try read_int(u16, s, la + 2)) == 0x1201) { // LF_ARGLIST：个数、各个参数的类型
+                        const count = try read_int(u32, s, la + 4);
+                        for i in [0 .. #min(count, 64) as usize) {
+                            if (i != 0) name.append_slice(", ");
+                            name.append_slice((try self.type_info(out, try read_int(u32, s, la + 8 + i * 4))).name);
+                        }
+                    }
+                }
+                name.append_slice(")");
+                const ret = try self.type_info(out, try read_int(u32, d, 0));
+                if (ret.name != "void") {
+                    name.push(' ');
+                    name.append_slice(ret.name);
+                }
+                return .{ .name = name.to_owned_slice(), .size = 0, .kind = .other };
+            },
             else => return .{ .name = "?", .size = 0, .kind = .other },
         }
     }

@@ -46,6 +46,22 @@ fn tint(node: *Node) u32 {
     return node.color as u32;
 }
 
+fn shade(node: *Node) u32 {
+    return node.color as u32 + 10;
+}
+
+fn dim(node: *Node) u32 {
+    return node.color as u32 + 20;
+}
+
+const Hook = struct { run: *fn (*Node) u32, label: []const u8 };
+
+// 函数指针：调试器显示成地址加它指的函数名
+fn apply(f: *fn (*Node) u32, spare: ?*fn (*Node) u32, hook: Hook, node: *Node) u32 {
+    const other = spare ?? f;
+    return f(node) + other(node) + hook.run(node);
+}
+
 pub fn main() void {
     const a = mem.c_allocator();
     var tail = Node{ .name = "tail", .color = .blue };
@@ -57,5 +73,6 @@ pub fn main() void {
     const grid = [2][3]u8{ .{ 1, 2, 3 }, .{ 4, 5, 6 } };
     const n = visit(&head, .{ .rect = .{ .w = 2, .h = 3 } }, .blue, 9, null, .{ .b = true, .n = 5 }, nums.items);
     const tints = tint(&tail) + tint(&head) + tint(&tail); // 条件断点按名字、按颜色各挑一次
-    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]} {tints}");
+    const shades = apply(shade, dim, .{ .run = shade, .label = "h" }, &tail);
+    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]} {tints} {shades}");
 }

@@ -16,8 +16,8 @@ PDB 和 DWARF 给的类型描述是一样的（sym/frame.bsl 的 TypeInfo、Fiel
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List};
-import ..sym.frame.{TypeInfo, TypeKind, Field};
+import std.core.collections.{List, RawList};
+import ..sym.frame.{TypeInfo, TypeKind, Field, Frame};
 
 // 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
 // element 非零表示固定数组；切片保留 ptr 和 len 两个具名字段，count 为可按下标读取的长度。
@@ -332,6 +332,24 @@ fn error_name(symbols: *Symbols, out: mem.Allocator, enum_index: u32, code: u64)
     return fmt.alloc_print(out, $"error #{code}");
 }
 
+// 指针显示成地址；指着一个函数的入口时（*fn、Fn 里的函数、接口值的表项）后面带上函数名：0x7ff6… (fn app.on_click)。
+// 是不是入口：这个地址查得到函数，前一个字节查不到或者是别的函数（指着数据的指针不在代码段里，第一步就查不到）
+fn pointer_text(d: *Debugger, out: mem.Allocator, p: u64) []const u8 {
+    const hex = fmt.alloc_print(out, $"0x{p:x}");
+    if (p < 0x10000) return hex;
+    var here: RawList(Frame) = .{};
+    defer here.deinit(out);
+    d.frames_of(out, p, &here);
+    if (here.items.len == 0) return hex;
+    const name = here.items[here.items.len - 1].func; // 最外面的那层：实际的函数
+    if (name.len == 0) return hex;
+    var before: RawList(Frame) = .{};
+    defer before.deinit(out);
+    d.frames_of(out, p - 1, &before);
+    if (before.items.len != 0 and before.items[before.items.len - 1].func == name) return hex; // 函数中间的地址
+    return fmt.alloc_print(out, $"{hex} (fn {name})");
+}
+
 fn format_value(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32
 ) []const u8 {
@@ -352,7 +370,7 @@ fn format_value(
             if (b.len == 8) return fmt.alloc_print(out, $"{#bit_cast(f64, le_u64(b))}");
             return empty;
         },
-        .pointer => return fmt.alloc_print(out, $"0x{le_u64(b):x}"),
+        .pointer => return pointer_text(d, out, le_u64(b)),
         .aggregate, .array, .other => {},
     }
     // 固定数组直接从父值的字节里预览，展开或取单个下标时再读取对应地址。
@@ -395,7 +413,7 @@ fn format_value(
             .optional_ptr => {
                 if (b.len >= 8) {
                     const p = le_u64(b[0..8]);
-                    return if (p == 0) "null" else fmt.alloc_print(out, $"0x{p:x}");
+                    return if (p == 0) "null" else pointer_text(d, out, p);
                 }
             },
             .optional, .error_union => {

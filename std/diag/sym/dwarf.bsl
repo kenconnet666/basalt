@@ -1003,6 +1003,7 @@ pub const Dwarf = struct {
                     };
                     return .{ .name = mem.dupe(out, u8, d.name), .size = #trunc(u32, d.byte_size), .kind };
                 },
+                0x15 => return .{ .name = "fn", .size = 0, .kind = .other }, // subroutine_type：指着它的指针叫 *fn
                 0x0f => { // pointer_type：名字照指着的类型拼（结构体的名字到它自己为止，不会绕回来）
                     const sz: u32 = if (d.byte_size != 0) #trunc(u32, d.byte_size) else 8;
                     const target = if (d.type_ref) |t| t as u32 else 0;
