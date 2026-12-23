@@ -925,6 +925,12 @@ pub fn os_enum_name(d: *Symbols, ti: u32, value: u64) ?[]const u8 {
     return d.pdb.!.enum_name(ti, value) catch null;
 }
 
+// 反过来：叫这个名字的成员的值
+pub fn os_enum_value(d: *Symbols, ti: u32, name: []const u8) ?u64 {
+    if (d.pdb == null) return null;
+    return d.pdb.!.enum_value(ti, name) catch null;
+}
+
 // 函数体的开头：函数入口之后的第一条行记录（跳过序言）
 pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.pdb == null or d.image == null) return error.no_symbols;

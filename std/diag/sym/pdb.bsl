@@ -785,6 +785,18 @@ pub const Pdb = struct {
     // 枚举类型里值是 value 的那个成员的名字（LF_FIELDLIST 里的 LF_ENUMERATE：属性 u16、值（数值）、名字）；没有是 null。
     // 名字指着缓存的类型流，不用拷
     pub fn enum_name(self: *Pdb, ti: u32, value: u64) !?[]const u8 {
+        const m = (try self.enum_member(ti, value, "")) ?? return null;
+        return m.name;
+    }
+
+    /// 枚举类型里叫这个名字的成员的值
+    pub fn enum_value(self: *Pdb, ti: u32, name: []const u8) !?u64 {
+        const m = (try self.enum_member(ti, null, name)) ?? return null;
+        return m.value;
+    }
+
+    // value 不是 null 就按值找，不然按名字找
+    fn enum_member(self: *Pdb, ti: u32, value: ?u64, name: []const u8) !?frame.EnumMember {
         try self.load_tpi();
         const s = self.tpi.!;
         const idx = self.tpi_index.!;
@@ -804,7 +816,7 @@ pub const Pdb = struct {
                 if (lk == 0x1502) {
                     const nv = try numeric(s[0..end], p + 4);
                     const nm = mem.cstr_at(s[0..end], p + 4 + nv[1] as usize);
-                    if (nv[0] == value) return nm;
+                    if (if (value) |want| nv[0] == want else nm == name) return .{ .name = nm, .value = nv[0] };
                     p += 4 + nv[1] as usize + nm.len + 1;
                 } else if (lk == 0x1404) {
                     next = try read_int(u32, s, p + 4);

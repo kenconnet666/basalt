@@ -22,7 +22,7 @@ import ..sym.unwind;
 import ..sym.eh_frame;
 import .debugserver;
 pub import .profile;
-pub import .values.{ValueRef, LocalValue, Evaluation};
+pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
 import ..minidump;
 import std.core.mem.owners;
 
@@ -667,6 +667,13 @@ pub const Debugger = struct {
 
     pub fn expression(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
         return evaluate_text(self, out, vars, input);
+    }
+
+    /// 改一个值（变量、字段、元素；values.bsl 的 assign_value 说了能改什么），返回改完读出来的
+    pub fn assign(
+        self: *Debugger, out: mem.Allocator, vars: []const LocalValue, v: LocalValue, text: []const u8
+    ) !LocalValue {
+        return assign_value(self, out, vars, v, text);
     }
 
     // 现在停在哪（函数、文件、行）

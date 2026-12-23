@@ -251,6 +251,20 @@ def native(basalt, hello, clang, probe):
           r'breakpoint 1, values\.tint .*node\.color: values\.Color = \.green.*: bool = true.*: bool = false'
           r'.*breakpoint 1, values\.tint .*node\.name: \[\]const u8 = "tail" len=4.*: bool = true.*exited with code 0')
     assert out.count('breakpoint 1, values.tint') == 2, out
+    # 改值：可空写上值和 null、枚举成员、浮点、经指针的字段、全局变量、局部变量；程序接着用改过的值算（109 = 100 + 0 + 0 + 7 + 2）
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:37\nc\nset maybe = 4\nset maybe = null\nset none = maybe + 7\nset color = .red\n'
+                  'set node.weight = 2.5\nset node.next.color = .green\nset counter = counter * 10\nset seen = 100\n'
+                  'p node.next.color\nc\n')
+    check('改变量的值，程序照改过的接着跑', out,
+          r'maybe: \?i32 = 4.*maybe: \?i32 = null.*none: \?i32 = 7.*color: values\.Color = \.red.*node\.weight: f64 = 2\.5'
+          r'.*node\.next\.color: values\.Color = \.green.*counter: u32 = 40.*seen: (usize|u64) = 100'
+          r'.*node\.next\.color: values\.Color = \.green.*\n109 42 .*exited with code 0')
+    # 改不了的说清楚为什么（脚本里出错就结束，所以这几条走交互的）
+    out = session(['--exe', values],
+                  'b values.bsl:37\nc\nset flags.n = 3\nset color = .purple\nset shape = 1\nset nums[1] = 300000000000\nq\n')
+    check('改不了的值：位域、没有的枚举成员、联合、装不下', out,
+          r"error: can't change it here.*error: no such enum member.*error: only numbers.*error: the value doesn't fit")
     out = session(['--batch', '--exe', values], 'b apply\nc\nlocals\np hook.run\nc\n')
     check('函数指针显示它指的函数：*fn、?*fn、结构体的字段', out,
           r'f: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*spare: \?\*fn \(\*Node\) u32 = 0x[0-9a-f]+ \(fn values\.dim\)'
@@ -363,6 +377,13 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
             assert [k['value'] for k in kids(shown['nums']).values()][-2:] == ['4', '5'], kids(shown['nums'])
             assert request('evaluate', frameId=top['id'], expression='node.next.color')['result'] == '.blue'
             assert request('evaluate', frameId=top['id'], expression='node.color + maybe')['result'] == '10'
+            # 编辑器里改值：局部变量、点开的值里的字段、按路径
+            assert request('setVariable', variablesReference=ref, name='maybe', value='maybe - 4')['value'] == '5'
+            assert request('setVariable', variablesReference=shown['node']['variablesReference'], name='weight',
+                           value='0.25')['value'] == '0.25'
+            assert request('setExpression', frameId=top['id'], expression='node.next.color', value='.red')['value'] == '.red'
+            assert request('evaluate', frameId=top['id'], expression='node.next.color + maybe')['result'] == '5'
+            assert kids(shown['node'])['weight']['value'] == '0.25'
             request('setBreakpoints', source=src, breakpoints=[])
             request('continue', threadId=tid)
             assert event('exited')['exitCode'] == 0

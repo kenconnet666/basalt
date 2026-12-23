@@ -45,6 +45,7 @@ pub const TypeInfo = struct {
     target: u32 = 0,
     is_reference: bool = false
 };
+pub const EnumMember = struct { name: []const u8, value: u64 };
 /// bit_size 不是 0 的是位域：从 offset 那个字节起的第 bit_offset 位开始，占 bit_size 位
 pub const Field = struct { name: []const u8, type_index: u32, offset: u32, bit_size: u8 = 0, bit_offset: u16 = 0 };
 

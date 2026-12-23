@@ -425,6 +425,12 @@ pub fn os_enum_name(d: *Symbols, ti: u32, value: u64) ?[]const u8 {
     return d.dwarf.!.enum_name(ti, value) catch null;
 }
 
+// 反过来：叫这个名字的成员的值
+pub fn os_enum_value(d: *Symbols, ti: u32, name: []const u8) ?u64 {
+    if (d.dwarf == null) return null;
+    return d.dwarf.!.enum_value(ti, name) catch null;
+}
+
 pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.dwarf == null) return error.no_symbols;
     if (entry < d.base) return null;

@@ -12,6 +12,7 @@
 命令（括号里是短名）：
   break FUNC | FILE:LINE（b）  在函数体开头 / 源文件的某一行下断点        cond ID x >= 2   给断点加条件        ignore ID N   前 N 次命中不停
   delete ID（d）               删断点                                     watch NAME       盯住局部变量（硬件观察点，写时停）
+  print EXPR（p）              变量、字段、元素、算式                       set NAME = VALUE 改变量、字段、元素的值（n + 1、true、.blue、null）
   continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
   bt（where）  locals（l）  threads  thread TID  reg 名字（rax rbx rcx rdx rsi rdi rbp rsp rip eflags）
   quit（q）
@@ -20,7 +21,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
-import ..debugger.{Debugger, Event, Reg, LocalValue, SourceFrame};
+import ..debugger.{Debugger, Event, Reg, LocalValue, SourceFrame, assign_problem};
 
 pub const Result = struct { text: []const u8, quit: bool = false };
 
@@ -62,7 +63,7 @@ pub const Cli = struct {
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
-            self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   watch NAME   threads   thread TID   reg NAME");
+            self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME");
         } else if (cmd == "breaks") {
             for b in self.d.bps.items {
                 if (!b.secondary)
@@ -138,6 +139,8 @@ pub const Cli = struct {
             } else |_| self.putf("error: no such thread");
         } else if (cmd == "reg") {
             self.cmd_reg(t, arg);
+        } else if (cmd == "set") {
+            self.cmd_set(t, arg);
         } else if (cmd == "watch") {
             self.cmd_watch(t, arg);
         } else {
@@ -348,6 +351,30 @@ pub const Cli = struct {
     }
 
     // 硬件观察点的长度取调试信息中的真实大小，拒绝截断大结构体。
+    // set 路径 = 值：改完把读回来的值照 print 的样子打出来
+    fn cmd_set(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        const eq = arg.index_of_byte('=') ?? arg.len;
+        const target = rest(arg[0..eq], 0);
+        if (eq == arg.len or target.len == 0) {
+            self.putf("error: set NAME = VALUE");
+            return;
+        }
+        const vars = self.selected_locals(t) catch {
+            self.putf("error: no locals here");
+            return;
+        };
+        const v = self.d.evaluate(t, vars, target) catch {
+            self.putf("error: no such variable or field");
+            return;
+        };
+        const now = self.d.assign(t, vars, v, arg[eq + 1 ..]) catch |e| {
+            self.putf(fmt.alloc_print(t, $"error: {assign_problem(e)}"));
+            return;
+        };
+        const kind = if (now.is_param) "param" else "local";
+        self.putf(fmt.alloc_print(t, $"{kind} {target}: {now.type_name} = {now.text}"));
+    }
+
     fn cmd_watch(self: *Cli, t: mem.Allocator, arg: []const u8) void {
         const vars = self.selected_locals(t) catch {
             self.putf("error: no locals here");
@@ -392,6 +419,7 @@ fn rest(s: []const u8, pos: usize) []const u8 {
 }
 
 // ---------------------------------------------------------------- 测试：脚本化的会话，被调试的目标是 debugger/index.bsl 里的测试（名字片段 debuggee target）
+// 所以要跑整个包（basalt test std/diag/debugger）：只给这个文件时 index.bsl 的测试不在程序里，断点落不上
 
 import std.core.testing;
 import std.io;
@@ -432,6 +460,13 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     try #expect(contains((cli.execute("p (x + 2) * 3")).text, "i64 = 12"));
     try #expect(contains((cli.execute("p x % 2 == 0")).text, "bool = true"));
     try #expect(contains((cli.execute("p x / 0")).text, "error:"));
+    // 改值：算式、装不下、写错
+    try #expect(contains((cli.execute("set x = x * 10 + 1")).text, "param x: u32 = 21"));
+    try #expect(contains((cli.execute("p x")).text, "param x: u32 = 21"));
+    try #expect(contains((cli.execute("set x = -1")).text, "error: the value doesn't fit"));
+    try #expect(contains((cli.execute("set x")).text, "error: set NAME = VALUE"));
+    try #expect(contains((cli.execute("set nope = 1")).text, "error: no such variable"));
+    try #expect(contains((cli.execute("set x = 2")).text, "param x: u32 = 2"));
     const bt = (cli.execute("bt")).text;
     try #expect(contains(bt, "#0 "));
     try #expect(contains(bt, "debuggee_two"));

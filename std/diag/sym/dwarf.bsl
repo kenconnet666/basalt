@@ -1091,6 +1091,18 @@ pub const Dwarf = struct {
 
     // 枚举类型里值是 value 的那个成员的名字（DW_TAG_enumerator 的 DW_AT_const_value）；没有是 null。名字指着调试信息，不用拷
     pub fn enum_name(self: *const Dwarf, off: u32, value: u64) !?[]const u8 {
+        const m = (try self.enum_member(off, value, "")) ?? return null;
+        return m.name;
+    }
+
+    /// 枚举类型里叫这个名字的成员的值（截到枚举那么宽）
+    pub fn enum_value(self: *const Dwarf, off: u32, name: []const u8) !?u64 {
+        const m = (try self.enum_member(off, null, name)) ?? return null;
+        return m.value;
+    }
+
+    // value 不是 null 就按值找，不然按名字找
+    fn enum_member(self: *const Dwarf, off: u32, value: ?u64, name: []const u8) !?frame.EnumMember {
         var at = off as usize;
         for _ in [0..16) {
             const u = self.unit_of(at) ?? return null;
@@ -1109,7 +1121,9 @@ pub const Dwarf = struct {
                 const m = self.read_die(u, &cur);
                 if (cur.bad) return error.bad_dwarf;
                 if (m.tag != 0x28) return null; // 成员都是叶子，别的就是到头了
-                if (m.const_value) |v| if (v & mask == value & mask) return m.name;
+                const v = m.const_value ?? continue;
+                if (if (value) |want| v & mask == want & mask else m.name == name)
+                    return .{ .name = m.name, .value = v & mask };
             }
             return null;
         }

@@ -841,6 +841,12 @@ pub fn os_enum_name(d: *Symbols, ti: u32, value: u64) ?[]const u8 {
     return d.dwarf.!.enum_name(ti, value) catch null;
 }
 
+// 反过来：叫这个名字的成员的值
+pub fn os_enum_value(d: *Symbols, ti: u32, name: []const u8) ?u64 {
+    if (d.dwarf == null) return null;
+    return d.dwarf.!.enum_value(ti, name) catch null;
+}
+
 // pc_now 已由上层把非顶帧的返回地址移回调用指令，查展开规则时不再减一。
 fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
     os_refresh(d);

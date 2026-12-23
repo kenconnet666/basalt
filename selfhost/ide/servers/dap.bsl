@@ -38,6 +38,8 @@ const Arguments = struct {
     filter: []const u8 = "",
     expression: []const u8 = "",
     granularity: []const u8 = "",
+    name: []const u8 = "",
+    value: []const u8 = "",
 };
 
 const Break = struct { verified: bool = false, id: ?u32 = null, line: ?u32 = null, message: ?[]const u8 = null };
@@ -66,6 +68,9 @@ const Body = struct {
     supports_hit_conditional_breakpoints: ?bool = null,
     supports_evaluate_for_hovers: ?bool = null,
     supports_terminate_request: ?bool = null,
+    supports_set_variable: ?bool = null,
+    supports_set_expression: ?bool = null,
+    value: ?[]const u8 = null,
     breakpoints: ?[]const Break = null,
     threads: ?[]const Thread = null,
     stack_frames: ?[]const Frame = null,
@@ -385,6 +390,60 @@ const Session = struct {
         self.variables(t, req, named_page(locals, args));
     }
 
+    // 改值。setVariable：variablesReference 是一帧的局部变量或者一个展开了的值，name 是里面的一项；
+    // setExpression：expression 是路径（node.next.color），frameId 是哪一帧。值的写法见 debugger 的 assign
+    fn set_value(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        const by_name = req.command == "setVariable";
+        const id = if (by_name) args.variables_reference else args.frame_id ?? 0;
+        var target: ?debugger.LocalValue = null;
+        var frame: ?SavedFrame = null;
+        if (by_name and id >= self.value_base) {
+            const index = (id - self.value_base) as usize;
+            if (index >= self.values.items.len) {
+                w.fail(req, "invalid variable reference");
+                return;
+            }
+            const kids = page(t, d, self.values.items[index], .{}) catch &.{};
+            for k in kids { if (k.name == args.name) target = k; }
+            if (target == null) {
+                w.fail(req, "no such field");
+                return;
+            }
+        } else if (id >= self.frame_base and (id - self.frame_base) as usize < self.saved_frames.items.len) {
+            frame = self.saved_frames.items[(id - self.frame_base) as usize];
+        } else if (id != 0 or by_name) {
+            w.fail(req, "invalid or expired stack frame");
+            return;
+        }
+        const previous = d.tid;
+        if (frame) |f| d.tid = f.tid;
+        // 值里可以写别的变量：照这一帧的局部变量算（展开的值不知道是哪一帧的，照最里面那帧）
+        const locals: []const debugger.LocalValue =
+            (if (frame) |f| d.locals_at(t, f.state, f.physical, f.site) else d.locals(t)) catch &.{};
+        const changed = self.change(t, d, locals, target, if (by_name) args.name else args.expression, args.value);
+        d.tid = previous;
+        const now = changed catch |e| {
+            w.fail(req, debugger.assign_problem(e));
+            return;
+        };
+        w.reply(req, .{
+            .value = now.text,
+            .type_ = now.type_name,
+            .variables_reference = self.reference(now),
+            .named_variables = named_count(now),
+            .indexed_variables = if (now.ref.count == 0) null else now.ref.count
+        });
+    }
+
+    fn change(
+        self: *Session, t: mem.Allocator, d: *debugger.Debugger, locals: []const debugger.LocalValue,
+        target: ?debugger.LocalValue, path: []const u8, value: []const u8
+    ) !debugger.LocalValue {
+        _ = self;
+        return d.assign(t, locals, target ?? try d.evaluate(t, locals, path), value);
+    }
+
     // 切片同时有 ptr / len 和下标。没有指定过滤器时按具名字段在前的顺序分页。
     fn page(
         t: mem.Allocator, d: *debugger.Debugger, parent: debugger.ValueRef, args: Arguments
@@ -515,7 +574,7 @@ const Session = struct {
             w.reply(req, .{ .supports_configuration_done_request = true, .supports_function_breakpoints = true,
                 .supports_conditional_breakpoints = true,
                 .supports_hit_conditional_breakpoints = true, .supports_evaluate_for_hovers = true,
-                .supports_terminate_request = true });
+                .supports_terminate_request = true, .supports_set_variable = true, .supports_set_expression = true });
             return;
         }
         if (cmd == "disconnect" or cmd == "terminate") {
@@ -550,6 +609,7 @@ const Session = struct {
         if (!self.stopped) { w.fail(req, "program is not stopped"); return; }
         if (cmd == "stackTrace") { self.stack_trace(t, d, req, args); return; }
         if (cmd == "scopes" or cmd == "variables" or cmd == "evaluate") { self.inspect(t, d, req, args); return; }
+        if (cmd == "setVariable" or cmd == "setExpression") { self.set_value(t, d, req, args); return; }
         if (cmd == "continue" or cmd == "next" or cmd == "stepIn" or cmd == "stepOut") {
             if (cmd != "continue" and args.thread_id != d.event_tid) {
                 w.fail(req, "select the stopped thread");

@@ -935,6 +935,94 @@ pub fn evaluate_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue,
     return .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "i64" };
 }
 
+// ---------------------------------------------------------------- 改值
+
+/// 把被调试程序里的一个值改掉，返回改完以后重新读出来的。能改的是整数、布尔、枚举、指针、浮点，和装着它们的可空
+/// （?T 写 null 就是没有值，写别的就是有值）。text 是算式（n + 1、别的变量）、true / false、.成员、null、小数。
+/// 值要在内存里：在寄存器里的、位域、优化掉的改不了（error.read_only）；装不下是 error.out_of_range；
+/// 结构体、切片、联合整个改不了（error.unsupported），一个字段一个字段地改
+pub fn assign_value(
+    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, v: LocalValue, text: []const u8
+) !LocalValue {
+    const r = v.ref;
+    if (v.address == 0 or v.in_register or v.lost) return error.read_only;
+    const want = trim(text);
+    const ti = try os_type_info(r.symbols, out, r.type_index);
+    var at = v.address;
+    var scalar = ti;
+    var scalar_index = r.type_index;
+    var has: ?u64 = null; // 可空的 has 在哪
+    if (ti.kind == .aggregate) {
+        const fs = try os_fields(r.symbols, out, r.type_index);
+        const shape = shape_of(r.symbols, out, ti, fs);
+        if (shape != .optional and shape != .optional_ptr) return error.unsupported;
+        scalar_index = fs[0].type_index;
+        scalar = try os_type_info(r.symbols, out, scalar_index);
+        at +%= fs[0].offset;
+        if (shape == .optional) has = v.address +% fs[1].offset;
+    }
+    const empty = has != null and want == "null";
+    if (!empty) {
+        const n = scalar.size as usize;
+        if (n == 0 or n > 8) return error.unsupported;
+        var bytes: [8]u8 = undefined;
+        mem.write(u64, &bytes, try encode(d, out, vars, r.symbols, scalar, scalar_index, want), .little);
+        try os_poke(d, at, bytes[0..n]);
+    }
+    if (has) |flag| try os_poke(d, flag, &.{if (empty) 0 else 1});
+    return read_value(d, r.symbols, out, v.name, v.is_param, v.address, ti, r.type_index);
+}
+
+/// assign_value 出的错给人看的说法
+pub fn assign_problem(e: anyerror) []const u8 {
+    if (e == error.read_only)
+        return "can't change it here: it lives in a register, is a bit field or was optimized out";
+    if (e == error.out_of_range) return "the value doesn't fit in this type";
+    if (e == error.unsupported)
+        return "only numbers, booleans, enum members and pointers can be set; set the fields one by one";
+    if (e == error.not_found) return "no such enum member or variable";
+    return "invalid value (write a number, an expression, true / false, .member or null)";
+}
+
+// 写的值按类型变成那几个字节（小端，放在 u64 的低位）
+fn encode(
+    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, symbols: *Symbols, ti: TypeInfo, index: u32,
+    text: []const u8
+) !u64 {
+    switch (ti.kind) {
+        .float => {
+            const x = fmt.parse_float(f64, text) catch return error.bad_state;
+            if (ti.size == 8) return #bit_cast(u64, x);
+            if (ti.size == 4) return #bit_cast(u32, x as f32) as u64;
+            return error.unsupported; // f16 / f80 / f128
+        },
+        .boolean => {
+            if (text == "true") return 1;
+            if (text == "false") return 0;
+        },
+        .enumeration => {
+            if (text.len > 1 and text[0] == '.')
+                return os_enum_value(symbols, index, text[1..]) ?? return error.not_found;
+        },
+        .pointer => {
+            if (text == "null") return 0;
+        },
+        .signed, .unsigned => {},
+        else => return error.unsupported,
+    }
+    var expr = Expression{ .d, .a = out, .vars, .rest = text };
+    const n = try expr.sum(0);
+    if (trim(expr.rest).len != 0) return error.bad_state;
+    if (ti.kind == .boolean) return if (n != 0) 1 else 0;
+    if (ti.size >= 8) return #bit_cast(u64, n);
+    const bits: u6 = #trunc(u6, ti.size * 8);
+    const top: i64 = (1 as i64) << bits; // 2 的 bits 次方
+    const lo: i64 = if (ti.kind == .signed) -(top >> 1) else 0;
+    const hi: i64 = if (ti.kind == .signed) (top >> 1) - 1 else top - 1;
+    if (n < lo or n > hi) return error.out_of_range;
+    return #bit_cast(u64, n) & #bit_cast(u64, top - 1);
+}
+
 // ---------------------------------------------------------------- 测试
 
 test "调试器：字段和定长数组下标只接受非负十进制整数" {
