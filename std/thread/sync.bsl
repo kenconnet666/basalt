@@ -662,6 +662,7 @@ pub const RwLockOf(prefer_writers: bool) = struct {
 
     state: u32 = 0,
     writers_waiting: u32 = 0,
+    readers_parked: u32 = 0, // 因为有写者在等而睡在 writers_waiting 上的读者：不是 0 时放写锁才多叫醒一次
     owner: Owner = #zero(Owner), // debug 档：拿着写锁的线程
 
     pub const ReadGuard = struct {
@@ -690,11 +691,21 @@ pub const RwLockOf(prefer_writers: bool) = struct {
         lockhooks.pre_lock(self, lockhooks.read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
-            if (s & writer == 0 and (!prefer_writers or #atomic_load(&self.writers_waiting, .relaxed) == 0)) {
+            if (s & writer != 0) {
+                _ = futex_wait(&self.state, s, null);
+                continue;
+            }
+            const waiting = if (prefer_writers) #atomic_load(&self.writers_waiting, .seq_cst) else 0;
+            if (waiting == 0) {
                 if (#atomic_cmpxchg_weak(&self.state, s, s + 1, .acquire, .relaxed) == null) break;
                 continue;
             }
-            _ = futex_wait(&self.state, s, null);
+            // 让在等的写者先：睡在 writers_waiting 上，不是 state 上——state 这时没有写者的位，那个写者拿到、写完、放掉以后
+            // 它又是原来的值（丢了那次叫醒就一直睡，别的线程都走完了没人再叫）。writers_waiting 还是这个数时至少有一个写者
+            // 还没拿到锁，它放锁时看得到 readers_parked、会来叫（两边都用 seq_cst：先记下要睡再比，先减完再看有没有人睡）
+            _ = #atomic_rmw(&self.readers_parked, .add, 1, .seq_cst);
+            _ = futex_wait(&self.writers_waiting, waiting, null);
+            _ = #atomic_rmw(&self.readers_parked, .sub, 1, .seq_cst);
         }
         lockhooks.post_lock(self, lockhooks.read);
     }
@@ -731,13 +742,13 @@ pub const RwLockOf(prefer_writers: bool) = struct {
             &self.owner, "RwLock.write: this thread already holds the write lock (locking it again would wait forever)"
         );
         lockhooks.pre_lock(self, 0);
-        _ = #atomic_rmw(&self.writers_waiting, .add, 1, .relaxed);
+        _ = #atomic_rmw(&self.writers_waiting, .add, 1, .seq_cst);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s == 0 and #atomic_cmpxchg_weak(&self.state, 0, writer, .acquire, .relaxed) == null) break;
             if (s != 0) _ = futex_wait(&self.state, s, null);
         }
-        _ = #atomic_rmw(&self.writers_waiting, .sub, 1, .relaxed);
+        _ = #atomic_rmw(&self.writers_waiting, .sub, 1, .seq_cst);
         lockhooks.post_lock(self, 0);
         set_owner(&self.owner);
     }
@@ -748,6 +759,9 @@ pub const RwLockOf(prefer_writers: bool) = struct {
         lockhooks.pre_unlock(self, 0);
         #atomic_store(&self.state, 0, .release);
         futex_wake(&self.state, true);
+        // 给写者让路而睡着的读者（read_raw）：它们等的不是 state
+        if (prefer_writers and #atomic_load(&self.readers_parked, .seq_cst) != 0)
+            futex_wake(&self.writers_waiting, true);
         lockhooks.post_unlock(self, 0);
     }
 
@@ -1445,21 +1459,28 @@ pub const Latch = struct {
     }
 };
 
-// 可重复用的屏障：parties 个线程都到了再一起走；wait 返回这是第几轮
+// 可重复用的屏障：parties 个线程都到了再一起走；wait 返回这是第几轮。线程可以比 parties 多（多出来的进下一轮）。
+// “这是第几轮”和“到了几个”要一起看、一起改，所以在一把锁里（同 Rust 的 Barrier；分开的两个原子变量时，晚到一步的线程
+// 会拿着上一轮的轮次号把自己算进下一轮、不等就过去，那一轮剩下的线程永远等不齐）
 pub const Barrier = struct {
     parties: u32,
-    arrived: u32 = 0,
+    m: Mutex = .{},
+    c: Condition = .{},
+    arrived: u32 = 0, // 这一轮到了几个（m 守着）
     round: u32 = 0,
 
     pub fn wait(self: *Barrier) u32 {
-        const r = #atomic_load(&self.round, .acquire);
-        if (#atomic_rmw(&self.arrived, .add, 1, .acq_rel) + 1 == self.parties) {
-            #atomic_store(&self.arrived, 0, .relaxed);
-            _ = #atomic_rmw(&self.round, .add, 1, .release); // 最后一个到的开下一轮、叫醒全部
-            futex_wake(&self.round, true);
+        var g = self.m.lock();
+        defer g.deinit();
+        const r = self.round;
+        self.arrived += 1;
+        if (self.arrived == self.parties) { // 最后一个到的开下一轮、叫醒全部
+            self.arrived = 0;
+            self.round = self.round +% 1;
+            self.c.broadcast();
             return r;
         }
-        while (#atomic_load(&self.round, .acquire) == r) _ = futex_wait(&self.round, r, null);
+        while (self.round == r) self.c.wait(&g);
         return r;
     }
 };
