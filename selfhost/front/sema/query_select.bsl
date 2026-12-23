@@ -89,6 +89,11 @@ fn rel_chain(cx: *Cx, n: *ast.Node) ?*ast.Node {
     return cx.call(cx.field(from, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(f.name)}));
 }
 
+// 源.shape().nav_of(|c| => c.name)：只为推类型
+fn shape_call(cx: *Cx, src: *ast.Node, name: []const u8, lam: *ast.Node) *ast.Node {
+    return cx.call(cx.field(cx.call(cx.field(src, "shape"), &.{}), name), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+}
+
 fn rel_stand_in(cx: *Cx, src: *ast.Node, at: ast.Span) ?*ast.Node {
     if (src.data != .field) return null;
     return rel_chain(cx, src) ?? {
@@ -154,7 +159,7 @@ pub fn scalar_stand_in(cx: *Cx, qn: *ast.Node) ?*ast.Node {
         .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}),
         .body = body_stand_in(cx, c0.name, from, row_type(cx, src), sel)
     } });
-    return cx.call(cx.field(from, "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+    return shape_call(cx, from, "nav_of", lam);
 }
 
 // select 里的一项是不是整个实体：范围变量 / 嵌套投影的变量本身，或者最后一步是关系的链（u.company）；给实体的类型。
@@ -373,9 +378,8 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
                 if (f.name == "count" or f.name == "count_distinct") return cx.as_i64(cx.mk(.{ .int_lit = "0" }));
                 if (f.name == "any" or f.name == "all") return cx.mk(.{ .bool_lit = false });
                 const from = agg_source(f.base);
-                return cx.call(
-                    cx.field(from, fmt.alloc_print(cx.al(), $"{f.name}_of")),
-                    mem.dupe(cx.al(), *ast.Node, &.{agg_stand_in(cx, c.args[0], from, from)})
+                return shape_call(
+                    cx, from, fmt.alloc_print(cx.al(), $"{f.name}_of"), agg_stand_in(cx, c.args[0], from, from)
                 );
             }
             if (fb.data != .field) return v;
@@ -402,9 +406,8 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
                 cx.failed = true;
                 return v;
             };
-            return cx.call(
-                cx.field(rel_call, fmt.alloc_print(cx.al(), $"{f.name}_of")),
-                mem.dupe(cx.al(), *ast.Node, &.{agg_stand_in(cx, c.args[0], fb, rel_call)})
+            return shape_call(
+                cx, rel_call, fmt.alloc_print(cx.al(), $"{f.name}_of"), agg_stand_in(cx, c.args[0], fb, rel_call)
             );
         },
         else => return v,
@@ -498,7 +501,7 @@ pub fn nav_stand_in(cx: *Cx, v: *ast.Node) ?*ast.Node {
         .params = mem.dupe(cx.al(), ast.LambdaParam, &.{.{ .pattern = cap }}),
         .body = body
     } });
-    return cx.call(cx.field(src, if (all_required) "nav_req_of" else "nav_of"), mem.dupe(cx.al(), *ast.Node, &.{lam}));
+    return shape_call(cx, src, if (all_required) "nav_req_of" else "nav_of", lam);
 }
 
 // 实体的字段带着叫 Embed 的属性（basalt-query 的值对象）、类型是结构体或者带标签的联合（或它们的可空）：给那个类型

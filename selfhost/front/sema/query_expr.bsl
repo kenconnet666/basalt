@@ -429,20 +429,28 @@ pub const Cx = struct {
             return .{ .node = self.ser(rel.base), .rel = rel.name, .target = target };
         }
         const t = self.free_source(x) ?? return null;
-        self.frees.push(self.al(), x);
+        var at = self.frees.items.len; // 同一个名字（top3）用几次算一个
+        if (x.data is .ident name) {
+            for y, i in self.frees.items, [0..) { if (y.data == .ident and y.data.ident == name) at = i; }
+        }
+        if (at == self.frees.items.len) self.frees.push(self.al(), x);
         return .{
-            .node = (self.frees.items.len - 1) as u32,
+            .node = at as u32,
             .rel = "",
             .target = if (type_member(self.b.x.c.w, t, "Entity")) |m| m.ty else null
         };
     }
 
-    // x 是一个和范围变量无关的 SQL 源（不是一条查询）：给它的类型
+    // x 是一个和范围变量无关的 SQL 源：一张表，或者结果行是结构体的另一条查询（const first = db.from(Post).where(…)）。给它的类型
     pub fn free_source(self: *Cx, x: *ast.Node) ?*Type {
         if (!root_shape(self.b, x) or self.has_var(x)) return null;
         const t = check(self.b, x, null).ty;
-        if (is_err(t) or !is_sql_source(self.b, t) or type_member(self.b.x.c.w, t, "Row") != null) return null;
-        return t;
+        if (is_err(t) or !is_sql_source(self.b, t)) return null;
+        const w = self.b.x.c.w;
+        if (type_member(w, t, "Row") == null) return t;
+        const m = type_member(w, t, "Entity") ?? return null; // 一列的查询是值：x in ids
+        const row = m.ty ?? return null;
+        return if (row.data == .struct_) t else null;
     }
 
     // 源的写法（名字、字段、它们上面的方法调用）里有没有范围变量
@@ -523,7 +531,9 @@ pub const Cx = struct {
             },
             .slice => |x| return self.text_of(x.base), // 子串接着取子串
             .unwrap_error => |x| return self.chain_type(x),
-            .binary => |x| return if (x.op == .question2) self.text_of(x.lhs) ?? self.text_of(x.rhs) else null, // (t.title ?? "")[0..2]
+            .binary => |x| return if (x.op == .question2) self.text_of(x.lhs)
+                ?? self.text_of(x.rhs) ?? self.chain_type(x.lhs)
+                else null, // (t.title ?? "")[0..2]
             .field => |f| {
                 const bt = self.chain_type(f.base) ?? return null;
                 if (bt.data == .struct_) {
@@ -880,8 +890,8 @@ pub const Cx = struct {
                 if (x.otherwise) |other| {
                     if (x.capture == null and x.else_capture == null) {
                         const c = self.ser(x.cond);
-                        const t = self.ser(x.then);
-                        const e = self.ser(other);
+                        const t = self.side(x.then, other);
+                        const e = self.side(other, x.then);
                         const id = self.push_node("cond", &.{
                             self.item("a", self.int(c)), self.item("b", self.int(t)), self.item("n", self.int(e))
                         });
@@ -913,7 +923,7 @@ pub const Cx = struct {
                     .star => return self.bin("mul", x.lhs, x.rhs),
                     .slash => return self.bin("div", x.lhs, x.rhs),
                     .percent => return self.bin("mod", x.lhs, x.rhs),
-                    .question2 => return self.call_node("coalesce", self.ser(x.lhs), self.ser(x.rhs)), // a ?? b：COALESCE(a, b)
+                    .question2 => return self.call_node("coalesce", self.side(x.lhs, x.rhs), self.side(x.rhs, x.lhs)), // a ?? b：COALESCE(a, b)
                     else => {},
                 }
             },
