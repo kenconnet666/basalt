@@ -1651,13 +1651,13 @@ test "MCP 服务器：两次调用之间改了文件，接着用上次的分析�
         return out.text();
     };
     try #expect(ask().starts_with("no problems"));
-    const first = tools.live.items[0];
-    try #expect(ask().starts_with("no problems") and tools.live.items[0] == first); // 没变：同一份
+    const first = tools.own.items.items[0];
+    try #expect(ask().starts_with("no problems") and tools.own.items.items[0] == first); // 没变：同一份
     try io.write_file(
         io.blocking(), main_file,
         "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i32) i32 {\n    return x + nope;\n}\n"
     );
-    try #expect(ask().contains("main.bsl:6:16: error[S001]") and tools.live.items[0] == first); // 只动了函数体：就地改
+    try #expect(ask().contains("main.bsl:6:16: error[S001]") and tools.own.items.items[0] == first); // 只动了函数体：就地改
     try io.write_file(
         io.blocking(), main_file,
         "pub fn main() void {\n    _ = twice(2);\n}\n\nfn twice(x: i64, y: i64) i64 {\n    return x + y;\n}\n"
