@@ -6,7 +6,7 @@
 import .code_index.{
     force_type_members, index_guessed_member, is_placeholder_type, set_tentative, index_binding, index_expr,
     index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names,
-    probe_module, probe_type, builtin_detail
+    probe_module, probe_type, probe_builtin, builtin_detail, builtin_type_detail
 };
 import std.core.mem;
 import std.core.fmt;
@@ -2018,6 +2018,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     const name = f.name;
     const probe = probing(b.x.c, name); // LSP 的补全：模块.探针、T.探针、x.探针
     if (is_builtin_module(b.x, f.base)) { // builtin.os
+        if (probe) probe_builtin(b.x.c, false);
         const v = builtin_member(b, name, n.span, f.name_span);
         if (b.x.c.w.opts.index != null) {
             // builtin 跳到它的 import（import builtin as b 时是 b）
@@ -2029,14 +2030,19 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
                 .module,
                 if (imported != null) imported.span else .{}
             );
-            if (!is_err(v.ty) and v.data != .type_value)
+            if (!is_err(v.ty) and v.data != .type_value) {
                 index_builtin(
                     b.x.c,
                     b.at(f.name_span),
-                    fmt.alloc_print(b.al(), $"const builtin.{name}: {tname(b, v.ty)}"),
+                    fmt.alloc_print(b.al(), $"const builtin.{name}: {tname(b, v.ty)}  // {builtin_doc(name)}"),
                     .constant,
                     .{}
                 );
+            } else if (v.data == .type_value) { // const O = builtin.Os;：类型当值用
+                index_builtin(
+                    b.x.c, b.at(f.name_span), builtin_type_detail(b.x.c, name, v.data.type_value), .type, .{}
+                );
+            }
         }
         return v;
     }
@@ -2251,7 +2257,7 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     if (name == "Sanitize") return type_value(b, tt.sanitize_t(), span);
     rep(
         b, "S012", name_span,
-        $"builtin has no '{name}' (it has arch, libc, endian, os, mode, is_test, sanitize, profile and the types Src, Os, Mode, Sanitize)"
+        $"builtin has no '{name}' (it has {builtin_names(b.al(), false)} and the types {builtin_names(b.al(), true)})"
     );
     return error_expr(b, span);
 }

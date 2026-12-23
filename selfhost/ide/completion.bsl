@@ -456,6 +456,32 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     try #expect(labels(a, complete(&s, a, path, text, at("// ad", 5))).len == 0);
 }
 
+test "LSP 的补全：builtin. 后面给它有的东西，类型的位置只给类型" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "import builtin;\n\nfn pick(o: builtin.O) bool {\n    return o == builtin.o;\n}\n\nfn all() bool {\n    return builtin.;\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).! as u32 + delta;
+    try #expect(labels(a, complete(&s, a, path, text, at("builtin.O)", 9))) == "Os ");
+    try #expect(labels(a, complete(&s, a, path, text, at("builtin.o;", 9))) == "os Os "); // 前缀不分大小写
+    const every = labels(a, complete(&s, a, path, text, at("builtin.;", 8)));
+    const names: []const []const u8 = &.{
+        "arch ", "libc ", "endian ", "os ", "mode ", "is_test ", "sanitize ", "profile ", "hot ", "counters ", "Src ",
+        "Os ",
+        "Mode ", "Sanitize "
+    };
+    for name in names { try #expect(every.index_of(name) != null); }
+    const kinds = labels(a, complete(&s, a, path, text, at("builtin.O)", 8)));
+    try #expect(kinds.index_of("Sanitize ") != null and kinds.index_of("arch ") == null);
+}
+
 test "LSP 的补全：方法按第一个参数的类型认（不一定叫 self）；泛型容器的；字符串、切片、数的内建方法" {
     const ga = testing.allocator();
     var arena = mem.Arena.init(ga);

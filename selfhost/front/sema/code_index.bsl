@@ -921,8 +921,48 @@ pub fn index_builtin(c: *Checker, use: Span, detail: []const u8, kind: SymbolKin
     ix.ref(use, at, said(detail), kind, false, false);
 }
 
-// import builtin 和 builtin.x 的悬停
-pub const builtin_detail = "module builtin: the target and the build's settings, known at compile time (arch, libc, os, endian, mode, is_test, sanitize, profile; the types Src, Os, Mode, Sanitize)";
+// import builtin 和 builtin.x 里 builtin 的悬停（成员各自的说明在 resolve.bsl 的 builtin_members）
+pub const builtin_detail = "module builtin: the target and the build's settings, known at compile time (arch, libc, endian, os, mode, is_test, sanitize, profile, hot, counters; the types Src, Os, Mode, Sanitize)";
+
+// builtin.Os 这些类型没有声明可跳：悬停直接把成员列出来（从类型自己取，不另写一份）
+pub fn builtin_type_detail(c: *Checker, name: []const u8, t: *Type) []const u8 {
+    const a = c.al();
+    var out: RawList(u8) = .{};
+    out.append_slice(a, fmt.alloc_print(a, $"type builtin.{name} = "));
+    switch (t.data) {
+        .enum_ => |et| {
+            out.append_slice(a, "enum { ");
+            for m, i in et.members.items, [0..) {
+                if (i != 0) out.append_slice(a, ", ");
+                out.append_slice(a, m.name);
+            }
+            out.append_slice(a, " }");
+        },
+        .struct_ => |st| {
+            out.append_slice(a, "struct { ");
+            for f, i in st.fields.items, [0..) {
+                if (i != 0) out.append_slice(a, ", ");
+                out.append_slice(a, fmt.alloc_print(a, $"{f.name}: {tname(c, f.ty)}"));
+            }
+            out.append_slice(a, " }");
+        },
+        else => out.append_slice(a, tname(c, t)),
+    }
+    out.append_slice(a, fmt.alloc_print(a, $"  // {resolve.builtin_doc(name)}"));
+    return out.to_owned_slice(a);
+}
+
+// builtin.探针：表里的名字（类型的位置只给类型）
+pub fn probe_builtin(c: *Checker, types_only: bool) void {
+    const p = c.w.opts.probe.!;
+    p.hit = true;
+    p.member = true;
+    if (types_only) p.types_only = true;
+    for m in resolve.builtin_members {
+        if (types_only and !m.is_type) continue;
+        probe_add(c, m.name, if (m.is_type) .type else .constant, m.doc, .{});
+    }
+}
 
 // 贴进来的调用（收 fmt.Interp 的 fn、带回调的……：calls.bsl 的 paste_call）：HIR 里留下的是贴进来的体、没有调用，
 // 被调的名字在这里记进索引 → 它的声明（着色、跳转、引用；io.println、fmt.alloc_print 这些以前没有）

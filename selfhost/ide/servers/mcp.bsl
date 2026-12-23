@@ -210,11 +210,15 @@ pub const Tools = struct {
         const at = self.name_or_fail(a, out, o, args.line, args.name, args.column) ?? return;
         if (definition) {
             const decl = queries.decl_at(an, o.unit, at);
+            const r = queries.ref_at(an, o.unit, at);
             if (decl == null) {
+                if (r != null) { // 内建的（len、builtin.os、error.x）：没有声明可跳，说明照给
+                    out.add($"(built in, no declaration): {code_index.detail_text(a, r)}");
+                    return;
+                }
                 out.fail($"error: '{args.name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)");
                 return;
             }
-            const r = queries.ref_at(an, o.unit, at);
             var detail: []const u8 = if (r != null) code_index.detail_text(a, r) else "";
             for *x in an.index.refs.items { // 在声明上：拿用到它的那些里的说法
                 if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin)

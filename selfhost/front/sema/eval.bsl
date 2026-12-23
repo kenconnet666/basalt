@@ -61,7 +61,6 @@ pub const Val = union(enum) {
 // before 和 room 分别记录底层分配在当前位置之前和之后的格子数；len 只限制切片视图。
 pub const Ref = struct { at: ?[*]Val = null, len: u64 = 0, room: u64 = no_room, before: u64 = 0 };
 
-
 // 这个表达式算出来的复合值是新造的，没有别人指着：字面量、包一层的（里面的项已经是自己的）、调用返回的（return 时定过归属）
 fn fresh(e: *hir.Expr) bool {
     return switch (e.data) {

@@ -267,6 +267,49 @@ fn builtin_type(x: Ctx, name: []const u8) ?*Type {
     return null;
 }
 
+/// import builtin 里的一样东西。悬停的说明、补全的候选、报错里列的名字都从这张表来（2026-12-23：原来三处各写一遍，
+/// 报错里漏了 hot、counters、Sanitize，补全没有）。值在 exprs.bsl 的 builtin_member 里给，类型在 builtin_type 里给：加一样这三处一起改
+pub const BuiltinMember = struct { name: []const u8, doc: []const u8, is_type: bool = false };
+
+pub const builtin_members: []const BuiltinMember = &.{
+    .{
+        .name = "arch",
+        .doc = "the CPU architecture the program is built for, as text: \"x86_64\", \"aarch64\", \"riscv64\", …"
+    },
+    .{
+        .name = "libc",
+        .doc = "the C library it links: \"ucrt\", \"glibc\", \"musl\", \"libSystem\", \"bionic\", \"wasi-libc\", or \"none\" (bare metal, GPU, --nocrt)"
+    },
+    .{ .name = "endian", .doc = "the target's byte order: \"little\" or \"big\"" },
+    .{ .name = "os", .doc = "the operating system (or GPU / bare-metal target) the program is built for" },
+    .{ .name = "mode", .doc = ".release with --release, else .debug" },
+    .{ .name = "is_test", .doc = "true in a test build (basalt test)" },
+    .{ .name = "sanitize", .doc = "the sanitizer built in (--sanitize=address / thread), else .none" },
+    .{ .name = "profile", .doc = "true with --profile: the profiling zones and the Tracy client are built in" },
+    .{ .name = "hot", .doc = "true in a hot-reload build (basalt run --hot)" },
+    .{ .name = "counters", .doc = "true when LLVM's counters are built in (--coverage, --pgo-gen)" },
+    .{ .name = "Src", .doc = "a place in the source, what #src() gives", .is_type = true },
+    .{ .name = "Os", .doc = "the type of builtin.os", .is_type = true },
+    .{ .name = "Mode", .doc = "the type of builtin.mode", .is_type = true },
+    .{ .name = "Sanitize", .doc = "the type of builtin.sanitize", .is_type = true },
+};
+
+pub fn builtin_doc(name: []const u8) []const u8 {
+    for m in builtin_members { if (m.name == name) return m.doc; }
+    return "";
+}
+
+// 报错里列名字：值，或者（type_names）类型，逗号隔开
+pub fn builtin_names(a: mem.Allocator, type_names: bool) []const u8 {
+    var out: RawList(u8) = .{};
+    for m in builtin_members {
+        if (m.is_type != type_names) continue;
+        if (out.items.len != 0) out.append_slice(a, ", ");
+        out.append_slice(a, m.name);
+    }
+    return out.to_owned_slice(a);
+}
+
 // 泛型实例里绑的名字
 pub fn bound(x: Ctx, name: []const u8) ?*hir.Value {
     const e = x.env ?? return null;
@@ -1090,19 +1133,20 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
 fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
     const name = f.name;
     if (is_builtin_module(x, f.base)) {
-        code_index.index_builtin(x.c, x.c.at(f.base.span), "module builtin", .module, .{});
+        code_index.index_builtin(x.c, x.c.at(f.base.span), code_index.builtin_detail, .module, .{});
+        if (code_index.probing(x.c, name)) code_index.probe_builtin(x.c, true); // x: builtin.探针
         if (builtin_type(x, name)) |t| {
             if (x.c.w.opts.index != null)
                 code_index.index_builtin(
                     x.c,
                     x.c.at(f.name_span),
-                    fmt.alloc_print(x.al(), $"type builtin.{name}"),
+                    code_index.builtin_type_detail(x.c, name, t),
                     .type,
                     .{}
                 );
             return t;
         }
-        report(x, "S018", n.span, $"builtin has no type '{name}' (it has Src, Os, Mode)");
+        report(x, "S018", n.span, $"builtin has no type '{name}' (it has {builtin_names(x.al(), true)})");
         return x.error_t();
     }
     if (module_named(x, f.base)) |m| {
