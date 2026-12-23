@@ -1866,7 +1866,10 @@ pub fn paste_call(
                     continue;
                 }
             }
+            const outer_arg = b.interp_arg;
+            b.interp_arg = if (a.data == .if_expr or a.data == .switch_expr) a else null;
             const v0 = check(b, a, null);
+            b.interp_arg = outer_arg;
             var v = v0;
             if (v.ty.data == .pointer and !v.ty.data.pointer.many and v.ty.data.pointer.elem.data == .array)
                 v = coerce(b, v, tt.slice(v.ty.data.pointer.elem.data.array.elem, true)); // &buf

@@ -30,6 +30,20 @@ pub fn expr(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     return coerce(b, e, expected);
 }
 
+// n 是 of（if / switch，可以套着）的一个分支
+fn is_branch(of: ?*ast.Node, n: *ast.Node) bool {
+    const x = of ?? return false;
+    if (x == n) return true;
+    switch (x.data) {
+        .if_expr => |f| return is_branch(f.then, n) or is_branch(f.otherwise, n),
+        .switch_expr => |s| {
+            for p in s.prongs { if (is_branch(p.body, n)) return true; }
+            return false;
+        },
+        else => return false,
+    }
+}
+
 pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const e = check_node(b, n, expected);
     const c = b.x.c;
@@ -123,7 +137,11 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .istring => |parts| { // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
             const v = ct_istring(
                 b, parts,
-                "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')"
+                // 已经写在收插值字符串的调用里了，只是套在 if / switch 的分支里：说怎么挪
+                if (is_branch(
+                    b.interp_arg, n
+                )) "an interpolated string has to be the argument itself, not a branch of 'if' / 'switch' (put the condition around the call: 'if (c) f($\"…\") else f($\"…\")', or into a hole: '{if (c) \"a\" else \"b\"}'); used as a value it"
+                else "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')"
             ) ?? return error_expr(b, n.span);
             return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = v });
         },

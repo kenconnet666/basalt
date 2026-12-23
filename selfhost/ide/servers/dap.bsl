@@ -18,7 +18,9 @@ const Spec = struct {
     line: u32 = 0,
     name: []const u8 = "",
     condition: ?[]const u8 = null,
-    hit_condition: ?[]const u8 = null
+    hit_condition: ?[]const u8 = null,
+    data_id: []const u8 = "", // setDataBreakpoints：dataBreakpointInfo 给的那个
+    access_type: ?[]const u8 = null // write（默认）、read、readWrite
 };
 const Arguments = struct {
     program: []const u8 = "",
@@ -43,6 +45,7 @@ const Arguments = struct {
     value: []const u8 = "",
 };
 
+const Picked = struct { target: ?debugger.LocalValue = null, frame: ?SavedFrame = null };
 const Break = struct { verified: bool = false, id: ?u32 = null, line: ?u32 = null, message: ?[]const u8 = null };
 const Thread = struct { id: u32, name: []const u8 };
 const Frame = struct {
@@ -71,6 +74,9 @@ const Body = struct {
     supports_terminate_request: ?bool = null,
     supports_set_variable: ?bool = null,
     supports_set_expression: ?bool = null,
+    supports_data_breakpoints: ?bool = null,
+    data_id: ?[]const u8 = null,
+    access_types: ?[]const []const u8 = null,
     value: ?[]const u8 = null,
     breakpoints: ?[]const Break = null,
     threads: ?[]const Thread = null,
@@ -186,6 +192,7 @@ const Session = struct {
     target: ?debugger.Debugger = null,
     reader: ?thread.Thread(void) = null,
     bindings: RawList(Binding) = .{},
+    data: RawList(u32) = .{}, // 数据断点（观察点）的编号
     entry: ?u32 = null,
     started: bool = false,
     control: *Control,
@@ -201,6 +208,7 @@ const Session = struct {
         if (self.reader) |*t| t.join();
         self.reader = null;
         self.bindings.deinit(self.a);
+        self.data.deinit(self.a);
         self.saved_frames.deinit(self.a);
         self.values.deinit(self.a);
     }
@@ -403,27 +411,12 @@ const Session = struct {
     fn set_value(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
         const by_name = req.command == "setVariable";
-        const id = if (by_name) args.variables_reference else args.frame_id ?? 0;
-        var target: ?debugger.LocalValue = null;
-        var frame: ?SavedFrame = null;
-        if (by_name and id >= self.value_base) {
-            const index = (id - self.value_base) as usize;
-            if (index >= self.values.items.len) {
-                w.fail(req, "invalid variable reference");
-                return;
-            }
-            const kids = page(t, d, self.values.items[index], .{}) catch &.{};
-            for k in kids { if (k.name == args.name) target = k; }
-            if (target == null) {
-                w.fail(req, "no such field");
-                return;
-            }
-        } else if (id >= self.frame_base and (id - self.frame_base) as usize < self.saved_frames.items.len) {
-            frame = self.saved_frames.items[(id - self.frame_base) as usize];
-        } else if (id != 0 or by_name) {
-            w.fail(req, "invalid or expired stack frame");
-            return;
-        }
+        const at = self.pick(
+            t, d, req, if (by_name) args.variables_reference else args.frame_id ?? 0, by_name, args.name
+        )
+            ?? return;
+        const target = at.target;
+        const frame = at.frame;
         const previous = d.tid;
         if (frame) |f| d.tid = f.tid;
         // 值里可以写别的变量：照这一帧的局部变量算（展开的值不知道是哪一帧的，照最里面那帧）
@@ -442,6 +435,90 @@ const Session = struct {
             .named_variables = named_count(now),
             .indexed_variables = if (now.ref.count == 0) null else now.ref.count
         });
+    }
+
+    // variablesReference 加名字（一帧的局部变量、一个展开了的值里的一项），或者 frameId（路径在那一帧里算）：说的是哪个值。
+    // 展开的值里的一项当场找到（target）；别的给出是哪一帧，调的人照那一帧的局部变量去算。不对的引用回过错了，是 null
+    fn pick(
+        self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, id: u32, by_name: bool, name: []const u8
+    ) ?Picked {
+        const w = &self.wire;
+        if (by_name and id >= self.value_base) {
+            const index = (id - self.value_base) as usize;
+            if (index >= self.values.items.len) {
+                w.fail(req, "invalid variable reference");
+                return null;
+            }
+            const kids = page(t, d, self.values.items[index], .{}) catch &.{};
+            for k in kids { if (k.name == name) return .{ .target = k }; }
+            w.fail(req, "no such field");
+            return null;
+        }
+        if (id >= self.frame_base and (id - self.frame_base) as usize < self.saved_frames.items.len)
+            return .{ .frame = self.saved_frames.items[(id - self.frame_base) as usize] };
+        if (id != 0 or by_name) {
+            w.fail(req, "invalid or expired stack frame");
+            return null;
+        }
+        return .{};
+    }
+
+    // 数据断点能不能下在这个值上：variablesReference + name（变量栏里的一项），或者 name 是式子、frameId 是哪一帧。
+    // 能下的是在内存里的 1、2、4、8 字节的值（处理器的调试寄存器盯的是对齐的一小块）；dataId 记着地址和长度
+    fn data_info(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        const by_name = args.variables_reference != 0;
+        const at = self.pick(
+            t, d, req, if (by_name) args.variables_reference else args.frame_id ?? 0, by_name, args.name
+        )
+            ?? return;
+        const previous = d.tid;
+        if (at.frame) |f| d.tid = f.tid;
+        const locals: []const debugger.LocalValue =
+            (if (at.frame) |f| d.locals_at(t, f.state, f.physical, f.site) else d.locals(t)) catch &.{};
+        const found: ?debugger.LocalValue = at.target ?? (d.evaluate(t, locals, args.name) catch null);
+        d.tid = previous;
+        const v = found ?? {
+            w.reply(req, .{ .description = "no such variable" });
+            return;
+        };
+        const n = v.ref.size;
+        if (v.lost or v.in_register or v.bits != null or v.address == 0) {
+            w.reply(req, .{
+                .description = "this value has no memory address to watch (a register, a bit field, or optimized out)"
+            });
+            return;
+        }
+        if ((n != 1 and n != 2 and n != 4 and n != 8) or v.address % n != 0) {
+            w.reply(req, .{ .description = "a data breakpoint watches a 1, 2, 4 or 8 byte value: pick one field" });
+            return;
+        }
+        w.reply(req, .{
+            .data_id = fmt.alloc_print(t, $"{v.address:x}:{n}"),
+            .description = fmt.alloc_print(t, $"{args.name} ({n} bytes at 0x{v.address:x})"),
+            .access_types = &.{ "write", "readWrite" }
+        });
+    }
+
+    // 一次请求换掉全部数据断点。最多四个（硬件的调试寄存器）；条件、命中次数不认
+    fn install_data(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        for id in self.data.items { d.clear_watch(id); }
+        self.data.clear();
+        const result = mem.alloc(t, Break, args.breakpoints.len);
+        for bp, j in args.breakpoints, [0..) {
+            result[j] = .{ .message = "not a data id from dataBreakpointInfo" };
+            const colon = bp.data_id.index_of(":") ?? continue;
+            const addr = fmt.parse_int(u64, bp.data_id[0..colon], 16) catch continue;
+            const len = fmt.parse_int(u8, bp.data_id[colon + 1 ..], 10) catch continue;
+            const kind: debugger.WatchKind = if ((bp.access_type ?? "write") == "write") .write else .read_write;
+            const id = d.watch(addr, len, kind) catch {
+                result[j].message = "at most four data breakpoints (the processor's debug registers)";
+                continue;
+            };
+            self.data.push(self.a, id);
+            result[j] = .{ .id, .verified = true };
+        }
+        self.wire.reply(req, .{ .breakpoints = result });
     }
 
     fn change(
@@ -582,7 +659,8 @@ const Session = struct {
             w.reply(req, .{ .supports_configuration_done_request = true, .supports_function_breakpoints = true,
                 .supports_conditional_breakpoints = true,
                 .supports_hit_conditional_breakpoints = true, .supports_evaluate_for_hovers = true,
-                .supports_terminate_request = true, .supports_set_variable = true, .supports_set_expression = true });
+                .supports_terminate_request = true, .supports_set_variable = true, .supports_set_expression = true,
+                .supports_data_breakpoints = true });
             return;
         }
         if (cmd == "disconnect" or cmd == "terminate") {
@@ -600,6 +678,7 @@ const Session = struct {
         if (self.target == null) { w.fail(req, "launch a program first"); return; }
         const d = &self.target.!;
         if (cmd == "setBreakpoints" or cmd == "setFunctionBreakpoints") { self.install(t, d, req, args); return; }
+        if (cmd == "setDataBreakpoints") { self.install_data(t, d, req, args); return; }
         if (cmd == "setExceptionBreakpoints") { w.reply(req, .{}); return; }
         if (cmd == "threads") {
             const threads = mem.alloc(t, Thread, d.tids.items.len);
@@ -618,6 +697,7 @@ const Session = struct {
         if (cmd == "stackTrace") { self.stack_trace(t, d, req, args); return; }
         if (cmd == "scopes" or cmd == "variables" or cmd == "evaluate") { self.inspect(t, d, req, args); return; }
         if (cmd == "setVariable" or cmd == "setExpression") { self.set_value(t, d, req, args); return; }
+        if (cmd == "dataBreakpointInfo") { self.data_info(t, d, req, args); return; }
         if (cmd == "continue" or cmd == "next" or cmd == "stepIn" or cmd == "stepOut") {
             if (cmd != "continue" and args.thread_id != d.event_tid) {
                 w.fail(req, "select the stopped thread");
@@ -652,7 +732,9 @@ const Control = struct {
                 session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
                 return true;
             }
-            const adjust = req.command == "setBreakpoints" or req.command == "setFunctionBreakpoints";
+            const adjust = req.command == "setBreakpoints"
+                or req.command == "setFunctionBreakpoints"
+                or req.command == "setDataBreakpoints";
             if (!stop and !adjust and req.command != "pause") {
                 session.wire.fail(req, "program is running");
                 return true;

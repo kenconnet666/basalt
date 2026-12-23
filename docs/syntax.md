@@ -2021,6 +2021,8 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 - `io.print` 写标准输出出错时不往上交（同 Zig 的 `std.debug.print`）；要处理错误的写 `w.print($"…") catch |err| return err`。
 - 当值用（存进变量、交给普通的函数）：洞都是编译期就知道的时候就是一个字符串常量；有运行时的洞的不能当值——要一块内存放结果，不偷偷分配（自己定的，显式的行为），
   写 `fmt.alloc_print(a, $"…") catch |err| return err`（从分配器要）或者 `fmt.buf_print(&buf, $"…") catch |err| return err`（写进调用方的缓冲），它们也是收 `fmt.Interp` 的 `fn`。
+  套在 `if` / `switch` 的分支里交给收 `fmt.Interp` 的函数（`f(if (c) $"a {x}" else $"b")`）也是当值用：实参得是插值字符串本身
+  （自己定的，12-23：不替人把调用拆成两份）。报错说怎么挪——条件写到调用外面，或者写进洞里（`$"{if (c) "a" else "b"} {x}"`）。
 ## 16. 编译期
 
 ```zig

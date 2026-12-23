@@ -415,6 +415,24 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
             assert request('evaluate', frameId=top['id'], expression='node.next.color + maybe')['result'] == '5'
             assert kids(shown['node'])['weight']['value'] == '0.25'
             request('setBreakpoints', source=src, breakpoints=[])
+            if sys.platform != 'darwin':  # 数据断点：盯着 seen，这一行写完它就停（macOS 上没验证过）
+                info = request('dataBreakpointInfo', variablesReference=ref, name='seen')
+                assert info['dataId'] and info['accessTypes'] == ['write', 'readWrite'], info
+                assert 'dataId' not in request('dataBreakpointInfo', variablesReference=ref, name='shape')  # 联合：不是一个数
+                assert request('dataBreakpointInfo', frameId=top['id'], name='node.next.color')['dataId']  # 按路径
+                assert 'dataId' not in request('dataBreakpointInfo', frameId=top['id'], name='nope')
+                set_ = request('setDataBreakpoints', breakpoints=[{'dataId': info['dataId']}, {'dataId': 'zz'}])
+                assert [b['verified'] for b in set_['breakpoints']] == [True, False], set_
+                request('continue', threadId=tid)
+                hit = event('stopped')
+                assert hit['reason'] == 'data breakpoint', hit
+                at = request('stackTrace', threadId=hit['threadId'], levels=1)['stackFrames'][0]
+                assert at['line'] == 38, at  # 37 行的 seen += … 做完了
+                ref2 = request('scopes', frameId=at['id'])['scopes'][0]['variablesReference']
+                seen = {v['name']: v for v in request('variables', variablesReference=ref2)['variables']}['seen']
+                assert seen['value'] == '%d' % (4 + 4 + 1 + 5 + 2 + 5 + 2), seen  # 两个名字、矩形、flags.n、蓝色、maybe 改成的 5、两个数
+                assert request('setDataBreakpoints', breakpoints=[])['breakpoints'] == []
+                tid = hit['threadId']
             request('continue', threadId=tid)
             assert event('exited')['exitCode'] == 0
             event('terminated')

@@ -18,6 +18,13 @@ fn uses() void {
     io.print($"{f:>8?}"); // #error(S002): bad format '>8?'
     const n: u32 = 1;
     io.print(n); // #error(S002): this takes a string or an interpolated string, found u32
+    var m: u32 = 1; // 运行时才知道的
+    m += 1;
+    io.print(if (m == 1) "one" else "many"); // 分支是字符串：行
+    io.print(if (m == 1) $"one {n}" else "many"); // 洞是常量：就是一个字符串，行
+    io.print(if (m == 1) $"one {m}" else "many"); // #error(S019): an interpolated string has to be the argument itself, not a branch of 'if' / 'switch'
+    const s: []const u8 = $"m = {m}"; // #error(S019): an interpolated string used as a value
+    _ = s;
     _ = #write(n, $"x"); // #error(S002): #write writes into an interface value or a pointer
 }
 
