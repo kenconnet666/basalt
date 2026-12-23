@@ -5,6 +5,7 @@
 // #output: parse: bob 41 null / invalid age too large
 // #output: of: 0 2 title too long / pages too small
 // #output: of parse: dune 412 tags=2 / invalid author.name too short
+// #output: msg: 2 mail 请填写邮箱 / age 要满 18 岁 | mail 邮箱格式不对 / age too large | 0
 import std.io;
 import std.core.mem;
 import std.core.json;
@@ -26,6 +27,13 @@ const book_schema = comptime schema.of(Book).with(.{
     .author = schema.of(Author).with(.{ .name = schema.str().min(2) }),
     .tags = schema.array(schema.str().min(1)).max(3).optional(),
 });
+
+// 给人看的原因：msg 改的是刚加的那条限制的
+const signup_schema = comptime schema.object(.{
+    .mail = schema.str().min(1).msg("请填写邮箱").email().msg("邮箱格式不对"),
+    .age = schema.int(u8).min(18).msg("要满 18 岁").max(150),
+});
+const Signup = schema.Infer(signup_schema);
 
 pub fn main() !void {
     var issues: [4]schema.Issue = undefined;
@@ -55,4 +63,12 @@ pub fn main() !void {
     io.print($"of parse: {b3.title} {b3.pages} tags={ntags} / ");
     if (book_schema.parse(a, "{\"title\": \"x\", \"pages\": 1, \"author\": {\"name\": \"f\", \"born\": 1}}", &issues)) |_| io.println("ok") else |e| io.println($"{#error_name(e)} {issues[0].field}.name {issues[0].reason}");
     json.free(Book, a, b3);
+    var more: [4]schema.Issue = undefined;
+    const s1 = Signup{ .mail = "", .age = 12 };
+    const s2 = Signup{ .mail = "nope", .age = 200 };
+    const s3 = Signup{ .mail = "a@b.co", .age = 18 };
+    const n1 = signup_schema.check(&s1, &issues);
+    _ = signup_schema.check(&s2, &more);
+    io.print($"msg: {n1} {issues[0].field} {issues[0].reason} / {issues[1].field} {issues[1].reason} | ");
+    io.println($"{more[0].field} {more[0].reason} / {more[1].field} {more[1].reason} | {signup_schema.check(&s3, &issues)}");
 }

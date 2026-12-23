@@ -21,7 +21,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "binding",
-        .line = 2728,
+        .line = 2732,
         .column = 5,
         .text = "`@binding(b)`、`@group(g)`（不写是 0 号组） —— 模块里的资源变量（上面两行）在描述符集里的位置"
     },
@@ -59,13 +59,13 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "fragment",
-        .line = 2727,
+        .line = 2731,
         .column = 17,
         .text = "`@vertex` / `@fragment` `pub fn f(…) R` —— 图形着色器的入口（一个模块里各一个以上都行），宿主按函数名建管线"
     },
     .{
         .name = "group",
-        .line = 2724,
+        .line = 2728,
         .column = 5,
         .text = "`@group(g) @binding(b) var x: gpu.Uniform(T) = undefined;`（模块里，图形着色器的 uniform 块，2026-12-20；`gpu.Buffer(T)` / `RwBuffer(T)` 也能这么写成模块变量，不只是计算核的参数） —— 资源变量不是内存里的变量：用到的地方现造句柄（`llvm.spv.resource.handlefrombinding(g, b, 1, 0)`）。uniform 是 `target(\"spirv.VulkanBuffer\", [1 x T], 2, 0)`，`x[0]` 取那一个 T（`llvm.spv.resource.getpointer`，addrspace(12)）；布局是 std140：成员对齐到 16、结构体大小补到 16 的倍数（所以示例里都用 `#Vector(4, f32)`）。WGSL 是 `@group(g) @binding(b) var<uniform> x: T;`，`x[0]` 就是 `x`。`tests/spirv/uniform.bsl`：SPIR-V 过 spirv-val，WGSL 在真 WebGPU 里画对"
     },
@@ -89,7 +89,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "kernel",
-        .line = 2716,
+        .line = 2720,
         .column = 5,
         .text = "`@kernel(x)` / `@kernel(x, y)` / `@kernel(x, y, z)` `pub fn f(…) void` —— 生成没有参数的入口 `void f()`，带 `\"hlsl.shader\"=\"compute\"`、`\"hlsl.numthreads\"=\"x,y,z\"`；参数在入口里造好（下面两行）再调体"
     },
@@ -119,7 +119,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "shared",
-        .line = 2726,
+        .line = 2730,
         .column = 5,
         .text = "`@shared var x: T = undefined;`（模块里，只在 GPU 的模块） —— addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址"
     },
@@ -149,7 +149,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "vertex",
-        .line = 2727,
+        .line = 2731,
         .column = 5,
         .text = "`@vertex` / `@fragment` `pub fn f(…) R` —— 图形着色器的入口（一个模块里各一个以上都行），宿主按函数名建管线"
     },
@@ -194,19 +194,19 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "GpuBuffer",
-        .line = 2729,
+        .line = 2733,
         .column = 5,
         .text = "`#GpuBuffer(T, 可写)` / `#GpuTexture(T, 维)` / `#GpuSampler()` —— `std.gpu` 的 `Buffer` / `RwBuffer` / `Uniform` / `Texture2D`…… / `Sampler` 包着的类型，程序里写 `gpu.` 的名字"
     },
     .{
         .name = "GpuSampler",
-        .line = 2729,
+        .line = 2733,
         .column = 49,
         .text = "`#GpuBuffer(T, 可写)` / `#GpuTexture(T, 维)` / `#GpuSampler()` —— `std.gpu` 的 `Buffer` / `RwBuffer` / `Uniform` / `Texture2D`…… / `Sampler` 包着的类型，程序里写 `gpu.` 的名字"
     },
     .{
         .name = "GpuTexture",
-        .line = 2725,
+        .line = 2729,
         .column = 549,
         .text = "`@group(g) @binding(b) var t: gpu.Texture2D(f32) = undefined;`、`var s: gpu.Sampler() = undefined;`、`gpu.sample(t, s, uv)` / `gpu.sample_level(t, s, uv, lod)` / `gpu.load(t, coord, lod)`（纹理和采样器，图形着色器，2026-12-20；`load` 按整数坐标 `#Vector(2, i32)`（3D 和数组是 3 个分量）取一个像素、不用采样器，`OpImageFetch` / `textureLoad`，`tests/spirv/texture_load.bsl`）。纹理的分量类型：`f32`（能 `sample`）、`i32` / `u32`（整数纹理，只能 `gpu.load`，不插值；`load` 返回 `#Vector(4, 分量类型)`；SPIR-V：有符号的是 `spirv.SignedImage`，WGSL：`texture_2d<i32>` / `<u32>`；`tests/spirv/texture_int.bsl`）。1D 纹理 `gpu.Texture1D(T)`（`#GpuTexture(T, 3)`）：坐标是标量（采样 f32、`load` i32），SPIR-V 是 `…"
     },
@@ -386,7 +386,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "atomic_rmw",
-        .line = 2722,
+        .line = 2726,
         .column = 5,
         .text = "`#atomic_rmw(&b[i], .add, 1, .relaxed)` 这些 —— `&b[i]` 直接交给原子内建；指令标 `syncscope(\"device\")`（不写是系统范围、SPIR-V 里的 CrossDevice，Vulkan 不认）。**临时的**：LLVM 23 的后端给 relaxed 的原子也带存储类的语义位，Vulkan 不认，GPU 上 relaxed 按 acquire / release / acq_rel 出（顺序更强，结果照样对），后端修了就撤"
     },
@@ -614,7 +614,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "expect_snapshot",
-        .line = 2596,
+        .line = 2600,
         .column = 5,
         .text = "`#expect_snapshot(值)`：值写成文字（`{v}`），和测试文件旁边 `__snapshots__/<文件名>/<测试名>-<第几个>.txt` 里存着的比；不一样、还没有存过都算失败，看过没问题用 `basalt test --bless` 收下（build.md 第 3 节）。"
     },
@@ -680,61 +680,61 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "gpu_barrier",
-        .line = 2730,
+        .line = 2734,
         .column = 54,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_frag_coord",
-        .line = 2730,
+        .line = 2734,
         .column = 123,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_id",
-        .line = 2730,
+        .line = 2734,
         .column = 5,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_instance_index",
-        .line = 2730,
+        .line = 2734,
         .column = 97,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_load",
-        .line = 2731,
+        .line = 2735,
         .column = 68,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_module",
-        .line = 2772,
+        .line = 2776,
         .column = 51,
         .text = "AMD 的 GPU 经 HIP（`std/gpu/hip.bsl`，2026-12-20）：`#gpu_module(\"k.bsl\", \"amdgcn-amdhsa\")` 编出 `.hsaco`，`gpu.HipDevice.init(a)`、`dev.buffer(T, n)`、`dev.kernel(#gpu_module(…), \"入口\", .{ 64, 1, 1 })`（工作组的大小在这里给）、`k.dispatch(.{ out, src, 3.0 as f32 }, .{ n / 64, 1, 1 })`：缓冲和数都按先后成为计算核的参数（没有 push constant），缓冲整份拷上去、跑完整份拷回来；载不到 HIP 运行时是 `error.no_hip`、没有 AMD 的卡是 `error.no_gpu`。"
     },
     .{
         .name = "gpu_sample",
-        .line = 2731,
+        .line = 2735,
         .column = 5,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_sample_level",
-        .line = 2731,
+        .line = 2735,
         .column = 31,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_set_position",
-        .line = 2730,
+        .line = 2734,
         .column = 145,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_vertex_index",
-        .line = 2730,
+        .line = 2734,
         .column = 73,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },

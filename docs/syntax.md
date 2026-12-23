@@ -2207,6 +2207,10 @@ var issues: [4]schema.Issue = undefined;
 const n = user_schema.check(&u, &issues);           // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
 const u2 = try user_schema.parse(a, json_text, &issues); // 解析（std.core.json）+ 校验
 
+// 原因默认是一句英文；给人看的接 .msg(…)，改的是刚加的那条限制的（2026-12-23，界面库的表单要）
+const mail = schema.str().min(1).msg("请填写邮箱").email().msg("邮箱格式不对");
+const age = schema.int(u8).min(18).msg("要满 18 岁");  // 数除了 range 也有 min / max
+
 // 已经有结构体时反过来：从类型推 schema，要加限制的字段用 with 换掉
 const book_schema = comptime schema.of(Book).with(.{
     .title = schema.str().max(80),

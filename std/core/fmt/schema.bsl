@@ -12,6 +12,10 @@
     const n = user_schema.check(&u, &issues);       // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
 
 每种 schema 是一个结构体：`Out` 是它描述的类型，`reason(v)` 给不对的原因（对的给 null），限制的方法返回改过的一份（在编译期跑）。
+原因默认是一句英文（"too short"）；要给人看的，在限制后面接 `.msg(…)`，改的是刚加的那条限制的（还没加限制时是全部的）：
+
+    schema.str().min(1).msg("请填写邮箱").email().msg("邮箱格式不对")
+
 parse 是 std.core.json 按描述的类型解析、再 check。
 
 反过来，已经有结构体时从类型推 schema（Out 就是那个结构体），要加限制的字段用 with 换掉：
@@ -25,29 +29,48 @@ import std.core.fmt.json;
 // 一个不对的字段
 pub const Issue = struct { field: []const u8, reason: []const u8 };
 
+// 刚加的是哪条限制：msg 改的是它的原因
+const Last = enum { none, low, high, form };
+
 // 字符串：长度范围、要不要像邮箱
 pub const Str = struct {
     min_len: usize = 0,
     max_len: ?usize = null,
     is_email: bool = false,
+    short: []const u8 = "too short",
+    long: []const u8 = "too long",
+    not_email: []const u8 = "not an email address",
+    last: Last = .none,
 
     pub const Out = []const u8;
 
     pub fn min(self: Str, n: usize) Str {
         var s = self;
         s.min_len = n;
+        s.last = .low;
         return s;
     }
 
     pub fn max(self: Str, n: usize) Str {
         var s = self;
         s.max_len = n;
+        s.last = .high;
         return s;
     }
 
     pub fn email(self: Str) Str {
         var s = self;
         s.is_email = true;
+        s.last = .form;
+        return s;
+    }
+
+    // 刚加的那条限制不满足时的原因（给人看的话）；还没加限制时是全部的
+    pub fn msg(self: Str, text: []const u8) Str {
+        var s = self;
+        if (s.last == .low or s.last == .none) s.short = text;
+        if (s.last == .high or s.last == .none) s.long = text;
+        if (s.last == .form or s.last == .none) s.not_email = text;
         return s;
     }
 
@@ -56,9 +79,9 @@ pub const Str = struct {
     }
 
     pub fn reason(self: *const Str, v: []const u8) ?[]const u8 {
-        if (v.len < self.min_len) return "too short";
-        if (self.max_len) |m| if (v.len > m) return "too long";
-        if (self.is_email and !looks_like_email(v)) return "not an email address";
+        if (v.len < self.min_len) return self.short;
+        if (self.max_len) |m| if (v.len > m) return self.long;
+        if (self.is_email and !looks_like_email(v)) return self.not_email;
         return null;
     }
 };
@@ -67,6 +90,9 @@ pub const Str = struct {
 pub const Num(T: type) = struct {
     lo: ?T = null,
     hi: ?T = null,
+    small: []const u8 = "too small",
+    large: []const u8 = "too large",
+    last: Last = .none,
 
     pub const Out = T;
 
@@ -74,6 +100,28 @@ pub const Num(T: type) = struct {
         var s = self;
         s.lo = lo;
         s.hi = hi;
+        s.last = .none; // 两头一起给的：msg 两头都改
+        return s;
+    }
+
+    pub fn min(self: Self, lo: T) Self {
+        var s = self;
+        s.lo = lo;
+        s.last = .low;
+        return s;
+    }
+
+    pub fn max(self: Self, hi: T) Self {
+        var s = self;
+        s.hi = hi;
+        s.last = .high;
+        return s;
+    }
+
+    pub fn msg(self: Self, text: []const u8) Self {
+        var s = self;
+        if (s.last != .high) s.small = text;
+        if (s.last != .low) s.large = text;
         return s;
     }
 
@@ -82,8 +130,8 @@ pub const Num(T: type) = struct {
     }
 
     pub fn reason(self: *const Self, v: T) ?[]const u8 {
-        if (self.lo) |lo| if (v < lo) return "too small";
-        if (self.hi) |hi| if (v > hi) return "too large";
+        if (self.lo) |lo| if (v < lo) return self.small;
+        if (self.hi) |hi| if (v > hi) return self.large;
         return null;
     }
 };
@@ -93,18 +141,30 @@ pub const Array(S: type) = struct {
     inner: S,
     min_len: usize = 0,
     max_len: ?usize = null,
+    few: []const u8 = "too few items",
+    many: []const u8 = "too many items",
+    last: Last = .none,
 
     pub const Out = []const S.Out;
 
     pub fn min(self: Self, n: usize) Self {
         var s = self;
         s.min_len = n;
+        s.last = .low;
         return s;
     }
 
     pub fn max(self: Self, n: usize) Self {
         var s = self;
         s.max_len = n;
+        s.last = .high;
+        return s;
+    }
+
+    pub fn msg(self: Self, text: []const u8) Self {
+        var s = self;
+        if (s.last != .high) s.few = text;
+        if (s.last != .low) s.many = text;
         return s;
     }
 
@@ -113,8 +173,8 @@ pub const Array(S: type) = struct {
     }
 
     pub fn reason(self: *const Self, v: []const S.Out) ?[]const u8 {
-        if (v.len < self.min_len) return "too few items";
-        if (self.max_len) |m| if (v.len > m) return "too many items";
+        if (v.len < self.min_len) return self.few;
+        if (self.max_len) |m| if (v.len > m) return self.many;
         for x in v { if (self.inner.reason(x)) |why| return why; }
         return null;
     }
