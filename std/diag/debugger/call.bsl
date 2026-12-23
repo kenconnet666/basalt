@@ -419,6 +419,7 @@ pub fn call_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, inp
     const f = try target(d, out, vars, w.callee);
     const symbols = d.symbols(f.entry);
     const sig = (try os_signature(symbols, out, f.name, f.entry)) ?? return error.no_symbols;
+    if (sig.altered) return error.altered;
     const given = w.args.len + (if (f.self_arg != null) 1 as usize else 0);
     if (given != sig.params.len) return error.wrong_count;
 
@@ -482,6 +483,8 @@ pub fn call_problem(e: anyerror) []const u8 {
         return "more than one function has this name: write the full name (module.Type.method), or the instance of a generic one: twice(i32)(4)";
     if (e == error.no_symbols) return "this function has no debug info: its parameters aren't known";
     if (e == error.wrong_count) return "wrong number of arguments";
+    if (e == error.altered)
+        return "the optimizer changed this function's parameters (dropped or replaced some): it can't be called from here; use a debug build";
     if (e == error.unsupported)
         return "can't pass this value as that parameter, or the function takes / returns a type the debugger can't (interface values, 128-bit integers, f16 / f80 / f128)";
     if (e == error.read_only) return "this value has no address (it's in a register): can't pass it by address";
@@ -568,6 +571,13 @@ test fn callee_next(c: CallColor, wrap: bool, step: ?i32) CallColor {
     return if (m == 0) .red else if (m == 1) .green else .blue;
 }
 
+// spare 没用：优化档会把这个参数去掉，照原来的类型摆参数就错位了（这个函数碰巧不受影响：a 还在第一个）
+@inline(.never)
+test fn callee_spare(a: i32, spare: i32) i32 {
+    _ = spare;
+    return #black_box(a) * 2;
+}
+
 @inline(.never)
 test fn callee_bump(p: *i32) void {
     #black_box(p).* += 1;
@@ -612,6 +622,7 @@ test "调用的目标 callee fixture" {
     try #expect(callee_many(k, k * 2, k * 3, k * 4, k * 5, k * 6, k * 7, any(8 as f64), k * 9) == 987654321);
     try #expect(any(pt).moved(any(1 as i32)).x == 4);
     try #expect(callee_next(any(CallColor.red), any(true), any(null as ?i32)) == .green);
+    try #expect(callee_spare(any(4 as i32), any(0 as i32)) == 8);
     var one: i32 = 1;
     try #expect(callee_crash(any(&one)) == 1);
 }
@@ -680,6 +691,9 @@ test "调试器：停着的时候调用程序里的函数，参数、返回值�
     try #expect_error(error.wrong_count, call_text(&d, a, vars, "callee_add(1)"));
     try #expect_error(error.not_found, call_text(&d, a, vars, "no_such_function(1)"));
     try #expect_error(error.out_of_range, call_text(&d, a, vars, "callee_add(1, 99999999999)"));
+    // 优化改过参数的函数：调试信息里有标记的（DWARF）认得出、不调；没改过的（开发档）照常
+    if (call_text(&d, a, vars, "callee_spare(4, 0)")) |v| (try #expect(v.!.text == "8"))
+    else |e| (try #expect(e == error.altered and builtin.os != .windows));
     // 函数自己崩了：放回去，还能接着调、接着跑
     try #expect_error(error.call_failed, call_text(&d, a, vars, "callee_crash(null)"));
     try called(&d, a, vars, "callee_add(40, 2)", "42");

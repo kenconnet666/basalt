@@ -154,6 +154,8 @@ const at_frame_base: u64 = 0x40;
 const at_byte_size: u64 = 0x0b;
 const at_type: u64 = 0x49;
 const at_encoding: u64 = 0x3e;
+const at_calling_convention: u64 = 0x36;
+const cc_nocall: u64 = 0x03; // LLVM 的去掉没用的参数、把指针参数换成值这两趟优化给函数标的
 const at_count: u64 = 0x37;
 const at_upper_bound: u64 = 0x2f;
 const at_lower_bound: u64 = 0x22;
@@ -240,6 +242,7 @@ const Die = struct {
     loc_index: ?u64 = null,
     loc_offset: ?u64 = null, // .debug_loc 或 .debug_loclists 的节内偏移
     type_ref: ?usize = null, // DW_AT_type：.debug_info 里的绝对偏移
+    nocall: bool = false, // DW_AT_calling_convention 是 DW_CC_nocall：优化改过这个函数的参数
     byte_size: u64 = 0,
     encoding: u64 = 0,
     member_off: u64 = 0,
@@ -440,6 +443,7 @@ pub const Dwarf = struct {
                     else d.loc = v.str;
                 },
                 at_type => d.type_ref = v.num as usize,
+                at_calling_convention => d.nocall = v.num == cc_nocall,
                 at_byte_size => d.byte_size = v.num,
                 at_encoding => d.encoding = v.num,
                 at_count, at_upper_bound, at_lower_bound => {
@@ -1198,7 +1202,9 @@ pub const Dwarf = struct {
                     if (c.children) depth += 1;
                 }
                 const ret = self.variable_type(d);
-                return .{ .ret = if (ret) |x| x as u32 else null, .params = params.to_owned_slice(a) };
+                return .{
+                    .ret = if (ret) |x| x as u32 else null, .params = params.to_owned_slice(a), .altered = d.nocall
+                };
             }
         }
         return null;
