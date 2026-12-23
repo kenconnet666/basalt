@@ -36,13 +36,38 @@ import .mcp_debug.{Debug};
 
 const keep_live = 2;
 
+// 上几次调用查完的分析（至多 keep_live 份）：下次跟上磁盘上的改动接着用，不每次从头查。MCP 服务器的 Tools 自己一份；
+// 命令行的是整个进程一份（process_live）：在常驻进程里一条命令查完的，下一条接着用，单独跑的进程退出时就没了
+pub const Live = struct {
+    lock: sync.Mutex = .{},
+    items: RawList(*analysis.Analysis) = .{},
+    home: []const u8 = "", // 查它们时的 BASALT_HOME：换了就是另一份 std，都不能接着用
+
+    pub fn drop(self: *Live, a: mem.Allocator) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        for an in self.items.items { an.release(); }
+        self.items.deinit(a);
+        self.items = .{};
+        if (self.home.len != 0) mem.free(a, self.home);
+        self.home = "";
+    }
+};
+
+var process_live: Live = .{};
+
+/// 常驻进程退出前：放掉命令行留着的分析
+pub fn drop_live(a: mem.Allocator) void {
+    process_live.drop(a);
+}
+
 pub const Tools = struct {
     a: mem.Allocator,
     fs: io.Io,
     exe: []const u8, // build / run / … 起的程序（默认是这个程序自己）
     cwd: []u8, // 分隔符换成了 /
-    live_lock: sync.Mutex = .{},
-    live: RawList(*analysis.Analysis) = .{}, // 上几次调用查完的（live_lock 管）：下次跟上磁盘上的改动接着用，不每次从头查
+    own: Live = .{},
+    shared: ?*Live = null, // 命令行：用整个进程的那份（cli 设的）
     debug: *Debug, // debug_* 工具的会话（自己的线程；mcp_debug.bsl）
 
     pub fn init(fs: io.Io, a: mem.Allocator) !Tools {
@@ -57,8 +82,7 @@ pub const Tools = struct {
     }
 
     pub fn deinit(self: *Tools) void {
-        for an in self.live.items { an.release(); }
-        self.live.deinit(self.a);
+        self.own.drop(self.a);
         self.debug.deinit();
         mem.destroy(self.a, self.debug);
         mem.free(self.a, self.cwd);
@@ -596,10 +620,11 @@ pub const Tools = struct {
     // 上几次调用留下的分析里装着 path 的：跟上磁盘上的改动就接着用（一次一个调用用；同时来的别的调用自己查一份）
     fn take_live(self: *Tools, a: mem.Allocator, path: []const u8) ?*analysis.Analysis {
         var found: ?*analysis.Analysis = null;
-        var g = self.live_lock.lock();
-        for an, i in self.live.items, [0..) {
+        const live = self.shared ?? &self.own;
+        var g = live.lock.lock();
+        for an, i in live.items.items, [0..) {
             if (!an.covers(a, path)) continue;
-            found = self.live.remove(i);
+            found = live.items.remove(i);
             break;
         }
         g.deinit();
@@ -612,9 +637,10 @@ pub const Tools = struct {
     // 用完的留着给下一次（至多 keep_live 份，旧的放掉）
     fn give_back(self: *Tools, an: *analysis.Analysis) void {
         var old: ?*analysis.Analysis = null;
-        var g = self.live_lock.lock();
-        self.live.push(self.a, an);
-        if (self.live.items.len > keep_live) old = self.live.remove(0);
+        const live = self.shared ?? &self.own;
+        var g = live.lock.lock();
+        live.items.push(self.a, an);
+        if (live.items.items.len > keep_live) old = live.items.remove(0);
         g.deinit();
         if (old) |x| x.release();
     }
@@ -949,7 +975,7 @@ const tool_list = [_]mcp.protocol.Tool{
     .{ .name = "grep",
         .description = "Find text (or a regular expression) in a file or a folder's .bsl files: each matching line with its number and the declaration it is in. 'only' keeps matches in code, in comments or in string literals. Folders starting with '.', basalt-out, build and node_modules are skipped. For declarations by name use search; for the uses of a name use references.",
         .input_schema = .{ .text =
-            \\{"properties":{"context":{"description":"Lines to show before and after each match (at most 10)","type":"integer"},"files_only":{"description":"Only the files and how many lines match","type":"boolean"},"glob":{"description":"Which files of a folder: '*.bsl' (default), '*.md', '*' or several separated by commas; with a '/' it is matched against the path","type":"string"},"ignore_case":{"type":"boolean"},"only":{"description":"code, comments or strings (.bsl files)","type":"string"},"path":{"description":"A file or a folder (default: the server's working directory)","type":"string"},"pattern":{"type":"string"},"patterns":{"description":"Several: a line matching any of them","items":{"type":"string"},"type":"array"},"regex":{"description":"The pattern is a regular expression (RE2 syntax); default is plain text","type":"boolean"}},"type":"object"}
+            \\{"properties":{"context":{"description":"Lines to show before and after each match (at most 10)","type":"integer"},"files_only":{"description":"Only the files and how many lines match","type":"boolean"},"glob":{"description":"Which files of a folder: '*.bsl' (default), '*.md', '*' or several separated by commas; with a '/' it is matched against the path","type":"string"},"ignore_case":{"type":"boolean"},"only":{"description":"code, comments or strings (.bsl files)","type":"string"},"path":{"description":"A file or a folder (default: the server's working directory)","type":"string"},"paths":{"description":"Several files or folders instead of 'path'","items":{"type":"string"},"type":"array"},"pattern":{"description":"Plain text; a\\|b matches either","type":"string"},"patterns":{"description":"Several: a line matching any of them","items":{"type":"string"},"type":"array"},"regex":{"description":"The pattern is a regular expression (RE2 syntax); default is plain text","type":"boolean"}},"type":"object"}
         } },
     .{ .name = "search",
         .description = "Find declarations by name (types, functions, methods, constants, fields, enum members) in a file and everything it imports, std included: exact matches first, then prefix, substring and fuzzy matches; one line each, 'file:line:col: kind name  | the declaration line'.",
@@ -1233,10 +1259,17 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     const al = arena.allocator();
     var tools = Tools.init(io.blocking(), a) catch return 1;
     defer tools.deinit();
+    // 常驻进程里上一条命令查完的接着用（请求一次一个）；这一条的 BASALT_HOME 不一样就先放掉
+    const home: []const u8 = (process.env_var(al, "BASALT_HOME") catch null) ?? "";
+    if (process_live.home != home) {
+        process_live.drop(a);
+        process_live.home = mem.dupe(a, u8, home);
+    }
+    tools.shared = &process_live;
     var out = Lines{ .a = al, .unlimited = true };
     if (cmd == "read" or cmd == "grep" or cmd == "edit") {
         if (!files_cli(&tools, al, cmd, argv, &out)) {
-            io.eprint(cli_usage);
+            io.eprint(files_usage_of(al, cmd));
             return 2;
         }
         io.println(out.text());

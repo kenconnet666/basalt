@@ -627,6 +627,7 @@ pub const GrepArgs = struct {
     pattern: ?[]const u8 = null,
     patterns: ?[]const []const u8 = null,
     path: []const u8 = ".",
+    paths: ?[]const []const u8 = null,
     regex: bool = false,
     ignore_case: bool = false,
     only: ?[]const u8 = null, // code、comments、strings
@@ -675,7 +676,18 @@ pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void 
             };
             wanted.push(a, .{ .text = p, .re });
         } else {
-            wanted.push(a, .{ .text = if (args.ignore_case) p.to_lower_ascii(a) else p, .fold = args.ignore_case });
+            // 照 grep 的习惯写了 a\|b 的：几个里对上一个就算
+            var rest = p;
+            while (rest.len != 0) {
+                const k = rest.index_of("\\|") ?? rest.len;
+                const one = rest[0..k];
+                if (one.len != 0)
+                    wanted.push(a, .{
+                        .text = if (args.ignore_case) one.to_lower_ascii(a) else one,
+                        .fold = args.ignore_case
+                    });
+                rest = if (k < rest.len) rest[k + 2 ..] else rest[rest.len..];
+            }
         }
     }
     if (wanted.items.len == 0) {
@@ -689,30 +701,35 @@ pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void 
             return;
         };
     }
-    const root = t.absolute(a, args.path);
+    var roots = List([]const u8).init(a);
+    defer roots.deinit();
+    if (args.paths) |ps| { for p in ps { roots.push(t.absolute(a, p)); } }
+    if (args.paths == null or args.path != ".") roots.push(t.absolute(a, args.path));
     var files = List([]const u8).init(a);
     defer files.deinit();
-    if (io.walk(t.fs, a, root, skip_folder)) |rels| {
-        for rel in rels { if (glob_any(args.glob, rel)) files.push(io.path.join(a, root, rel)); }
-    } else |_| {
-        files.push(root); // 不是文件夹：当文件
+    var under: []const u8 = "";
+    for root in roots.items {
+        under = if (under.len == 0) t.shown(a, root) else fmt.alloc_print(a, $"{under}, {t.shown(a, root)}");
+        if (io.walk(t.fs, a, root, skip_folder)) |rels| {
+            for rel in rels { if (glob_any(args.glob, rel)) files.push(io.path.join(a, root, rel)); }
+        } else |_| {
+            // 不是文件夹：当文件
+            if (io.exists(t.fs, root)) files.push(root) else out.fail($"error: no file or folder {t.shown(a, root)}");
+        }
     }
     var hits: usize = 0;
     var with: usize = 0;
     for path in files.items {
-        const text = io.read_file(t.fs, a, path) catch {
-            if (files.items.len == 1) out.fail($"error: can't read {t.shown(a, path)}");
-            continue;
-        };
+        const text = io.read_file(t.fs, a, path) catch continue;
         if (text.len > max_file_bytes or text[0..#min(text.len, 1024)].index_of_byte(0) != null) continue;
         const n = grep_file(t, a, path, text, wanted.items, part, args, out);
         hits += n;
         if (n != 0) with += 1;
     }
-    if (hits == 0) {
-        out.add($"no match in {files.items.len} file(s) under {t.shown(a, root)}");
-    } else {
+    if (hits != 0) {
         out.add($"{hits} matching line(s) in {with} file(s)");
+    } else if (!out.failed) {
+        out.add($"no match in {files.items.len} file(s) under {under}");
     }
 }
 
@@ -765,7 +782,7 @@ fn grep_file(
     var within: []const u8 = ""; // 上一处在哪个声明里：换了才写一行
     for spot, i in lines.items, [0..) {
         const l = spot.line;
-        const now = inside(entries, spot.at);
+        const now = inside(a, entries, spot.at);
         if (now != within) {
             out.add($"  in {if (now.len != 0) now else "(no declaration)"}");
             within = now;
@@ -799,13 +816,15 @@ fn clipped(line: []const u8) []const u8 {
     return s[0..n];
 }
 
-// off 在哪个声明里（最里面的那个）；不在哪个里面是 ""
-fn inside(entries: []const Outlined, off: u32) []const u8 {
-    var best: []const u8 = "";
+// off 在哪个声明里（最里面的那个函数、类型、常量；字段、枚举成员算在它的类型上）；不在哪个里面是 ""
+fn inside(a: mem.Allocator, entries: []const Outlined, off: u32) []const u8 {
+    var best: ?Outlined = null;
     for e in entries {
-        if (e.begin <= off and off < e.end) best = e.name;
+        if (e.kind == "field" or e.kind == "member") continue;
+        if (e.begin <= off and off < e.end) best = e;
     }
-    return best;
+    const e = best ?? return "";
+    return if (e.kind == "test" or e.kind == "bench" or e.kind == "fuzz") shown_name(a, e) else e.name;
 }
 
 // off 在代码里、注释里还是字符串里：记号之间的是注释（空白对不上要找的字）
@@ -867,15 +886,42 @@ fn glob_match(pat: []const u8, s: []const u8) bool {
 // ---------------------------------------------------------------- 命令行
 
 pub const files_usage =
-    \\  basalt read FILE[:LINE[-LINE]] [SYMBOL…]    source with line numbers: declarations by name (Form.render, render), a line range,
-    \\                                            or the whole file (its outline when it is long)
-    \\  basalt grep PATTERN [PATH] [--regex] [--ignore-case] [--only=code|comments|strings] [--glob=*.bsl] [--context=N] [--files]
-    \\                                            lines with the text, and the declaration each is in
+    \\  basalt read FILE[:LINE[-LINE]] [SYMBOL…] [FILE …]   source with line numbers: declarations by name (Form.render, render),
+    \\                                            a line range, or the whole file (its outline when it is long)
+    \\  basalt grep PATTERN [PATH…] [--regex] [--ignore-case] [--only=code|comments|strings] [--glob=*.bsl] [--context=N] [--files]
+    \\                                            lines with the text (plain; a\|b is either), and the declaration each is in
     \\  basalt edit FILE --old=TEXT --new=TEXT [--symbol=NAME] [--all] [--dry-run] [--no-check]
     \\  basalt edit FILE --symbol=NAME --new=TEXT [--place=before|after]   replace / delete (empty --new) / insert at a declaration
     \\  basalt edit --json=FILE                   several edits at once: {"edits":[{"file","old","new","symbol","place","all"}]} ('-' reads stdin)
     \\
 ;
+
+// 攒着的声明名记到最后一个文件上；它写了行范围的（FILE:10-20 NAME）两样都要：名字另起一项
+fn add_names(items: *List(ReadItem), names: *List([]const u8)) void {
+    if (names.items.len == 0) return;
+    const last = items.items[^1];
+    if (last.line != null) items.push(.{ .file = last.file });
+    items.items[^1].symbols = names.to_owned_slice();
+}
+
+/// cmd 这一个命令的用法（写错了实参时只打它的几行，不打整张表）
+pub fn files_usage_of(a: mem.Allocator, cmd: []const u8) []const u8 {
+    var out: RawList(u8) = .{};
+    out.append_slice(a, "usage:\n");
+    const head = fmt.alloc_print(a, $"  basalt {cmd} ");
+    var rest: []const u8 = files_usage;
+    var on = false;
+    while (rest.len != 0) {
+        const k = rest.index_of_byte('\n') ?? rest.len;
+        const line = rest[0..k];
+        rest = if (k < rest.len) rest[k + 1 ..] else rest[rest.len..];
+        on = line.starts_with(head) or (on and line.starts_with("     ")); // 接着上一行写的说明
+        if (!on) continue;
+        out.append_slice(a, line);
+        out.push(a, '\n');
+    }
+    return out.to_owned_slice(a);
+}
 
 /// basalt read / grep / edit：实参对到同名工具上。用法不对是 false
 pub fn files_cli(t: *Tools, a: mem.Allocator, cmd: []const u8, argv: []const []const u8, out: *Lines) bool {
@@ -921,14 +967,26 @@ pub fn files_cli(t: *Tools, a: mem.Allocator, cmd: []const u8, argv: []const []c
     }
     if (cmd == "read") {
         if (pos.items.len == 0) return false;
-        var item = ReadItem{ .file = pos.items[0] };
-        if (line_range(pos.items[0])) |r| item = r;
-        if (pos.items.len > 1) item.symbols = pos.items[1..];
-        read_tool(t, a, .{ .items = &.{item} }, out);
+        // 第一个是文件；后面的是它里面的声明名，写的是个在的文件（或者 文件:行）就另起一个
+        var items = List(ReadItem).init(a);
+        defer items.deinit();
+        var names = List([]const u8).init(a);
+        defer names.deinit();
+        for x, i in pos.items, [0..) {
+            const ranged = line_range(x);
+            if (i != 0 and !io.exists(t.fs, t.absolute(a, if (ranged) |r| r.file else x))) {
+                names.push(x);
+                continue;
+            }
+            add_names(&items, &names);
+            items.push(ranged ?? ReadItem{ .file = x });
+        }
+        add_names(&items, &names);
+        read_tool(t, a, .{ .items = items.items }, out);
     } else if (cmd == "grep") {
-        if (pos.items.len == 0 or pos.items.len > 2) return false;
+        if (pos.items.len == 0) return false;
         grep_args.pattern = pos.items[0];
-        if (pos.items.len == 2) grep_args.path = pos.items[1];
+        if (pos.items.len > 1) grep_args.paths = pos.items[1..];
         grep_tool(t, a, grep_args, out);
     } else if (from_json) |file| {
         if (pos.items.len != 0) return false;

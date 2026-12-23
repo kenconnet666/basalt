@@ -96,8 +96,8 @@
   context（这个文件用到的、在同一个包别的模块里声明的名字，按文件分组、写明怎么看得见的——同文件夹的 pub 不用 import，光看这个文件看不出来）、
   api（一个模块对外的接口：pub import 转出的、签名、字段和 pub 的方法，带文档的第一句；收 std 的模块名或者路径，`commands/docgen.bsl` 的 module_outline），
   initialize 回一段 instructions（读代码、改代码各按什么顺序用哪些工具，同 gopls 的那份）。结果是紧凑的文字、`文件:行:列`，
-  工作目录下面的路径写成相对的，超过 200 行 / 24 KB 只说还有多少、怎么收窄。分析和查询和 LSP 共用（`queries.cpp`），每次调用从头查一遍
-  （自己定的：代理调用之间文件在磁盘上变，缓存的话要看文件改没改；增量检查有了，还没接过来）。
+  工作目录下面的路径写成相对的，超过 200 行 / 24 KB 只说还有多少、怎么收窄。分析和查询和 LSP 共用（`ide/queries.bsl`）；服务器留着最近用过的两份分析
+  （`Tools.live`），下一次调用按磁盘上改了的文件增量更新，没改的不重查。
   2026-12-17（用户要的：完善 MCP、参考 nat，在这个项目里用它）：check / symbols 收 `files` 一次查几个文件，definition / references 收 `at`
   一次答同一个文件里的几个位置（只分析一次）；加了调试工具 debug_start / debug_step / debug_eval / debug_view / debug_breakpoints / debug_stop
   （`selfhost/ide/servers/mcp_debug.bsl`，参数和显示照 nat 的那一套）：套在 std.diag 的调试器命令行外面，basalt 自己的调试器、不要 LLDB；
@@ -111,6 +111,12 @@
   写完自己 check 改过的文件，保留 CRLF 和 BOM；grep 按文本或正则找，每处写出在哪个声明里，`only` 只要代码里的、注释里的或者字符串里的。
   声明从语法树上找、不查类型（文件有错时照样能用）；symbols 的大纲也改成这一份，类型函数 return 的结构体的成员也列出来（api 同样）。
   search 的结果按字的先后凑巧对上的（`id` 对 `width`）只在没有更像的时才列，同一个包的排在标准库前面。
+  **MCP 比命令行快得多**（2026-12-23 在界面库上量的，调试档的编译器，各跑三到五次取最快）：read 一个声明、symbols、edit 试运行是 1～4 ms 对 105～185 ms，
+  grep 整个 kit（61 个文件）44 ms 对 235 ms，check 一个文件 58 ms 对 1.5 s，definition 80 ms 对 2.0 s。差在两处：命令行每次起一个进程
+  （这台机器上空进程 90 ms，basalt-core 带着 basalt.dll 和 libLLVM 的 220 MB 是 205 ms，经启动器再加 90 ms），而且每次从头分析；
+  MCP 的进程常驻、分析留着。所以代理优先用 MCP，命令行给脚本和没接 MCP 的地方用。
+  命令行经常驻进程跑时也留着分析（`mcp.bsl` 的 process_live，整个进程一份，BASALT_HOME 换了就放掉）：第二条命令起不必从头查，剩下的就是起进程的时间。
+  用下来改的：grep 能给几个路径、`a\|b` 是几个里对上一个、字段和枚举成员的行算在它的类型上；read 一次能给几个文件；实参写错只打这一个命令的用法。
 - **同样的工具也是命令行**（用户 2026-12-14 要的：编辑、重构、类型、LSP 这些给代理直接调）：`basalt def | refs FILE:LINE[:COL] NAME`、`basalt types FILE:LINE[-LINE]`、
   `basalt symbols FILE`、`basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]`、`basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]`、`basalt complete FILE:LINE:COL`、
   `basalt search FILE QUERY`、`basalt context FILE [--all]`、`basalt api MODULE`、

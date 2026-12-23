@@ -167,7 +167,9 @@ fn daemon_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
         log.err("daemon: which socket? (--socket=path)");
         return 2;
     }
-    return daemon_server.serve(a, p, idle, run_command);
+    const code = daemon_server.serve(a, p, idle, run_command);
+    mcp_server.drop_live(a); // 命令行的查询留着的分析
+    return code;
 }
 
 // basalt dump llvm：每个模块按 debug / release 档优化完的 IR（不做 ThinLTO），按模块的先后打
