@@ -627,7 +627,10 @@ pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) V
 // 饱和转换将 NaN 映成零。SPIR-V 的着色器不能使用 OpenCL 的 SaturatedConversion
 fn float_to_int(e: *Emitter, x: *llvm.Value, to: *Type, tt: *llvm.Type) Val {
     const sg = to.data.int.is_signed;
-    if (e.opts.platform.arch == .spirv) return .{ .a = saturate_float_to_int(e, x, tt, to.data.int.bits, sg) }; // SPIR-V 没有 fptosi.sat
+    // SPIR-V 没有 fptosi.sat；x86 上向量的会被 LLVM 拆成一个一个标量转（32 位以内的有整条的转换指令，自己比、自己选只多几条）
+    const whole = e.opts.platform.is_x86() and e.api.get_type_kind(tt) == .vector and to.data.int.bits <= 32;
+    if (e.opts.platform.arch == .spirv or whole)
+        return .{ .a = saturate_float_to_int(e, x, tt, to.data.int.bits, sg) };
     return .{ .a = e.call_intrinsic(
         if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat",
         &.{ tt, e.api.type_of(x) },
@@ -858,7 +861,9 @@ fn saturate_float_to_int(e: *Emitter, x: *llvm.Value, it: *llvm.Type, bits: u32,
     var r = if (signed) api.build_fp_to_si(e.b, x, it, "") else api.build_fp_to_ui(e.b, x, it, "");
     r = api.build_select(e.b, api.build_f_cmp(e.b, .olt, x, lo, ""), e.const_like(it, min_i), r, "");
     r = api.build_select(e.b, api.build_f_cmp(e.b, .oge, x, hi, ""), e.const_like(it, max_i), r, "");
-    return api.build_select(e.b, e.call_intrinsic("llvm.spv.isnan", &.{ft}, &.{x}), api.const_null(it), r, "");
+    const nan = if (e.opts.platform.arch == .spirv) e.call_intrinsic("llvm.spv.isnan", &.{ft}, &.{x})
+        else api.build_f_cmp(e.b, .uno, x, x, "");
+    return api.build_select(e.b, nan, api.const_null(it), r, "");
 }
 
 // 2 的 n 次方（浮点里精确）
