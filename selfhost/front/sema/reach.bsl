@@ -229,6 +229,37 @@ pub fn place_local(p: *hir.Expr) ?*hir.Local {
     };
 }
 
+/// 位置是经哪个局部变量里存着的地址到的（p.* = …、ids[0] = …、h.p.* = …）：那个变量，和读的是它的哪个字段
+/// （-1 变量自己，≥0 直接的字段，-2 更里面的）；写的是变量自己的存储、或者说不清的是 null
+pub const Through = struct { l: *hir.Local, field: i32 };
+
+pub fn reached_through(p: *hir.Expr) ?Through {
+    return switch (p.data) {
+        .field => |f| if (f.base.ty.data == .pointer) read_from(f.base) else reached_through(f.base),
+        .index => |i| if (i.base.ty.data == .array or i.base.ty.data == .vector) reached_through(i.base)
+            else read_from(i.base),
+        .payload => |pl| reached_through(pl.base),
+        .opt_value => |o| reached_through(o.opt),
+        .deref => |d| read_from(d),
+        else => null,
+    };
+}
+
+// 读的这个值（指针、切片）是哪个局部变量里的
+fn read_from(e: *hir.Expr) ?Through {
+    switch (e.data) {
+        .local => |l| return .{ .l, .field = -1 },
+        .cast => |c| return read_from(c.value),
+        .opt_value => |o| return read_from(o.opt),
+        .field => |f| {
+            if (f.base.data == .local) return .{ .l = f.base.data.local, .field = f.index as i32 };
+        },
+        else => {},
+    }
+    const l = place_local(e) ?? return null;
+    return .{ .l, .field = -2 };
+}
+
 // 赋值的目标在不在这个函数外面、在哪：全局（g:）或者经指针 / 切片参数到的调用方的内存（p:），加上字段路径；
 // 都不是（局部的、经局部指针的）给空
 fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {

@@ -70,7 +70,49 @@ fn block_ok(n: u32) u32 {
     return p.* + ids[0] + h.ids[0];
 }
 
+// 经悬空的指针、切片写，复合赋值（先读）：同读一样报；写别的字段不报
+const Out = struct { buf: []u32 = &.{}, n: u32 = 0 };
+
+fn block_write(c: bool) u32 {
+    var zero: u32 = 0;
+    var p: *u32 = &zero;
+    if (c) {
+        var inner: u32 = 7;
+        inner += 1;
+        p = &inner;
+    }
+    p.* = 3; // #error(S031): 'p' still points into 'inner'
+    return zero;
+}
+
+fn block_write_slice(n: u32) u32 {
+    var w = Out{};
+    if (n != 0) {
+        var tmp = [_]u32{ n, n };
+        w.buf = tmp[0..2];
+        w.n = w.buf[1];
+    }
+    w.n += 1;
+    w.buf[0] = 1; // #error(S031): 'w' still points into 'tmp'
+    return w.n;
+}
+
+fn block_compound(c: bool) u32 {
+    var zero: u32 = 0;
+    var p: *u32 = &zero;
+    if (c) {
+        var inner: u32 = 7;
+        inner += 1;
+        p = &inner;
+    }
+    p.* += 3; // #error(S031): 'p' still points into 'inner'
+    return zero;
+}
+
 pub fn main() void {
+    _ = block_write(true);
+    _ = block_write_slice(1);
+    _ = block_compound(true);
     _ = block_local(true);
     _ = block_temp(3);
     _ = block_field(2);

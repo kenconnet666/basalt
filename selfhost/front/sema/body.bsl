@@ -1647,9 +1647,16 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     }
     // 整个赋值要的是变量本身（判过空也不缩小）；复合赋值改的是载荷
     const quiet = b.quiet_stale;
-    b.quiet_stale = true; // 往悬空的变量里存新的值不算读它
+    if (a.op == .eq) b.quiet_stale = true; // 往悬空的变量里存新的值不算读它（复合赋值是先读的：照常报）
     const lhs = if (a.op == .eq) check_optional(b, a.lhs) else check(b, a.lhs, null);
     b.quiet_stale = quiet;
+    // 写的地方是经悬空的指针、切片到的（p.* = 1、ids[0] = 1）：同读它
+    if (!quiet) {
+        if (reached_through(lhs)) |t| {
+            const hit = t.field == -1 or t.l.stale_field == -1 or (t.field >= 0 and t.field == t.l.stale_field);
+            if (t.l.stale != null and hit) report_stale(b, t.l, a.lhs.span);
+        }
+    }
     if (lhs.data == .local) lhs.data.local.reassigned = true;
     if (b.bit_fields.get(lhs)) |bf| return bit_assign(b, n, a, bf); // f.level = 3、m.alt = true
     if (!is_err(lhs.ty)) {
