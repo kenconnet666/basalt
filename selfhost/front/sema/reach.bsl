@@ -184,7 +184,8 @@ pub const Escape = struct {
     at: Span,
     decl: ?Span,
     message: []const u8,
-    name: []const u8
+    name: []const u8,
+    note: []const u8 = "" // decl 那里说的话；不写是“'名字' is declared here”
 };
 
 // 值指着这个函数里的哪个局部变量（或者按值传的参数）的存储：&x、&x.f、&arr[i]、局部数组的切片、含这些的结构体 / 数组 / 可选 / 联合、
@@ -217,7 +218,7 @@ fn mark_storage(p: *hir.Expr) void {
 }
 
 // 位置的根是这个函数的局部变量（经字段、数组的元素、向量的分量；经指针、切片的就不是了）：给出那个变量
-fn place_local(p: *hir.Expr) ?*hir.Local {
+pub fn place_local(p: *hir.Expr) ?*hir.Local {
     return switch (p.data) {
         .local => |l| l,
         .field => |f| place_local(f.base),
@@ -345,7 +346,8 @@ pub fn report_escapes(w: *World) void {
         if (e.func.ct_called and !live.contains(e.func)) continue;
         if (compile_time_sig(e.func)) continue; // 签名里只有编译期类型：只在编译期跑，返回的局部在编译期是常量
         w.add(.error_, "S031", e.at, e.message);
-        if (e.decl) |d| w.note(d, fmt.alloc_print(w.a, $"'{e.name}' is declared here"));
+        if (e.decl) |d|
+            w.note(d, if (e.note.len != 0) e.note else fmt.alloc_print(w.a, $"'{e.name}' is declared here"));
     }
     w.escapes.items = w.escapes.items[0..0];
     work.deinit();

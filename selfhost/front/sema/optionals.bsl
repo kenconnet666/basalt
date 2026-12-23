@@ -13,7 +13,7 @@ import .hir;
 // 编译器自己加的局部变量（存一次的值）：不进作用域、不进调试信息
 pub fn hidden_local(b: *Body, name: []const u8, ty: *Type, span: ast.Span) *hir.Local {
     const l = mem.create(b.al(), hir.Local);
-    l.* = .{ .name, .ty, .span = b.at(span), .hidden = true };
+    l.* = .{ .name, .ty, .span = b.at(span), .hidden = true, .depth = b.depth };
     return l;
 }
 

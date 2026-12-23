@@ -304,6 +304,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (probing(b.x.c, name)) probe_names(b.ctx(), b, false); // LSP 的补全
     if (b.find_local(name)) |l| {
         l.used = true;
+        if (l.stale != null and !b.quiet_stale) report_stale(b, l, n.span);
         if (b.ct_values.get(l)) |v| { // 没定类型的局部常量：值，位置换成这里
             index_untyped_local(b, n.span, l, v.ty);
             return mk(b, v.ty, n.span, v.data);
@@ -2047,7 +2048,11 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         if (probe) probe_type(b.x.c, t, true);
         return type_member_value(b, t, name, n.span, f.name_span, expected);
     }
+    // x.f 的 x 悬空了（里面存着已经结束的块里的地址）：读的是别的字段时不报
+    const quiet = b.quiet_stale;
+    if (f.base.data == .ident) b.quiet_stale = true;
     const base = field_base(b, n, f);
+    b.quiet_stale = quiet;
     if (base.ty.data == .meta) { // 值是类型：f.type.name（for f in #fields(T) 的字段的类型）
         const t = resolve_type(b.ctx(), f.base);
         if (is_err(t)) return error_expr(b, n.span);
@@ -2055,7 +2060,15 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         return type_member_value(b, t, name, n.span, f.name_span, expected);
     }
     if (probe) probe_type(b.x.c, base.ty, false);
-    return member_of(b, base, name, n.span, f.name_span);
+    const got = member_of(b, base, name, n.span, f.name_span);
+    if (!quiet and base.data == .local) {
+        const l = base.data.local;
+        const same = got.data == .field
+            and got.data.field.base == base
+            and got.data.field.index as i32 == l.stale_field;
+        if (l.stale != null and (l.stale_field == -1 or same)) report_stale(b, l, f.base.span);
+    }
+    return got;
 }
 
 // 数组长度只取决于类型。纯粹沿变量取字段、解引用时可以直接折叠，

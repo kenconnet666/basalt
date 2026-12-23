@@ -65,6 +65,7 @@ pub const Scoped = struct {
 // 只有不可变局部量的标签在分支内保持不变。多个提前退出可逐一排除分支。
 const ChoiceFact = struct { local: *hir.Local, variant: u32, matches: bool, dead: bool = false }; // dead：之后又赋了可能为空的值
 const ScopeMark = struct { names: usize, facts: usize, defers: u32, errdefers: u32, restores: usize };
+const Borrow = struct { holder: *hir.Local, of: *const hir.Local, field: i32, at: Span };
 
 // 查一段代码（函数体；以后还有全局变量的初值、默认值）时的状态
 pub const Body = struct {
@@ -98,6 +99,9 @@ pub const Body = struct {
     plain_defer_depth: u32 = 0, // 现在在几层 defer（不含 errdefer）的体里
     defer_keys: RawList([]const u8) = .{}, // 正在查的 defer 体给全局 / 调用方内存赋的非局部值（escape_key）
     restores: RawList([]const u8) = .{}, // 作用域里登记了的 defer 离开时会恢复的地方：先暂存局部地址、defer 恢复的不算逃逸（S031）
+    depth: u32 = 0, // 现在在第几层 { } 里（push_stmts）
+    borrows: RawList(Borrow) = .{}, // 外层的变量里存着里层块的局部变量 / 临时值的地址：那个块结束时记到变量上（Local.stale）
+    quiet_stale: bool = false, // 正在查赋值的目标、取字段的左边：读到悬空的变量先不报（由它们自己判）
     keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
@@ -763,7 +767,7 @@ pub fn in_placeholder(b: *const Body) bool {
 
 pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: bool) *hir.Local {
     const l = mem.create(b.al(), hir.Local);
-    l.* = .{ .name, .ty, .span = b.at(span), .is_mut };
+    l.* = .{ .name, .ty, .span = b.at(span), .is_mut, .depth = b.depth };
     if (name == "_") return l;
     // 局部的类型别名（const X = #Int(…);）着类型色，同它用到的地方
     code_index.index_decl(b.x.c, b.at(span), name, if (ty.data == .meta) .type else .local, is_mut);
@@ -787,6 +791,8 @@ pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_m
 // 编译期就知道条件的 if / switch 走到的那支走不下去（if (#type_kind(T) != .int) return 1;）时，后面的在这个实例 / 平台上不查也不生成
 // （同 Zig；别的实例、平台上走得到，所以也不报 S104）：同不查的那支，里面用到的名字记成用过、给 LSP 试着查一遍
 pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
+    b.depth += 1;
+    defer leave_block(b);
     var dead = false;
     for s, k in stmts, [0..) {
         if (!dead and blk.stmts.items.len != 0 and diverges(blk.stmts.items[^1])) {
@@ -802,6 +808,74 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
         }
     }
     note_release_hints(b, stmts); // 块里声明的变量还在作用域里
+}
+
+// 出了一层 { }：里面的局部变量、临时值的存储没了；外层还存着它们地址的变量记成悬空
+fn leave_block(b: *Body) void {
+    b.depth -= 1;
+    var kept: usize = 0;
+    for br in b.borrows.items {
+        if (br.of.depth <= b.depth) {
+            b.borrows.items[kept] = br;
+            kept += 1;
+        } else if (br.holder.depth <= b.depth) { // 拿着地址的那个还在
+            br.holder.stale = br.of;
+            br.holder.stale_field = br.field;
+            br.holder.stale_at = br.at;
+        }
+    }
+    b.borrows.items = b.borrows.items[0..kept];
+}
+
+// 赋值 lhs = rhs：rhs 是里层块的局部变量、&.{ … } 的临时值的地址，lhs 是外层 { } 声明的变量（或者它的字段）时记下，
+// 出了那个块它就悬空（safety.md 第 2 节）。这个位置重新存了值，原来记的就不算了
+fn note_borrow(b: *Body, lhs: *hir.Expr, rhs: *hir.Expr, at: ast.Span) void {
+    const holder = place_local(lhs) ?? return; // 经指针、切片到的地方：不跟
+    const field: i32 = if (lhs.data == .local) -1
+        else if (lhs.data == .field and lhs.data.field.base.data == .local) lhs.data.field.index as i32
+        else -2;
+    var kept: usize = 0;
+    for br in b.borrows.items {
+        if (br.holder == holder and (field == -1 or br.field == field)) continue;
+        b.borrows.items[kept] = br;
+        kept += 1;
+    }
+    b.borrows.items = b.borrows.items[0..kept];
+    if (holder.stale != null and (field == -1 or holder.stale_field == field)) holder.stale = null;
+    if (b.paste != null or b.ct_block_depth > 0) return;
+    const of = escaping_local(rhs) ?? return;
+    if (of.is_param or of == holder or of.depth <= holder.depth) return;
+    b.borrows.push(b.al(), .{ .holder, .of, .field, .at = b.at(at) });
+}
+
+const temp_note = "('&.{ … }' with runtime values and '&T{ … }' live until the '}' of the block they are written in)";
+
+/// 读到了 l，它里面还存着已经结束的块里的地址：报一次（同别的 S031，查完所有函数体才报，只在编译期跑的函数不报）
+pub fn report_stale(b: *Body, l: *hir.Local, at: ast.Span) void {
+    const of = l.stale ?? return;
+    l.stale = null;
+    const w = b.x.c.w;
+    const func = b.func ?? return;
+    if (b.paste != null or b.ct_block_depth > 0 or in_type_fn(b) or w.escapes_reported) return;
+    const temp = of.hidden and (of.name == "__lit" or of.name == "__elems");
+    const what = if (temp) fmt.alloc_print(
+        w.a, $"'{l.name}' still points at a temporary of a block that has ended {temp_note}"
+    )
+        else if (of.hidden) fmt.alloc_print(
+            w.a, $"'{l.name}' still holds a lambda whose context was on the stack of a block that has ended"
+        )
+        else fmt.alloc_print(w.a, $"'{l.name}' still points into '{of.name}', a variable of a block that has ended");
+    w.escapes.push(w.a, .{
+        .func,
+        .key = "block",
+        .at = b.at(at),
+        .decl = l.stale_at,
+        .message = fmt.alloc_print(
+            w.a, $"{what}: its storage is gone; declare the value in the outer block, next to '{l.name}'"
+        ),
+        .name = l.name,
+        .note = "the address was stored here"
+    });
 }
 
 // 编译期就知道走不到、不查的代码（编译期的 if 没走的那支、走到的那支走不下去以后的语句、编译期的 switch 没走到的分支）：
@@ -1572,7 +1646,10 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         return st(b, n.span, .{ .expr = e });
     }
     // 整个赋值要的是变量本身（判过空也不缩小）；复合赋值改的是载荷
+    const quiet = b.quiet_stale;
+    b.quiet_stale = true; // 往悬空的变量里存新的值不算读它
     const lhs = if (a.op == .eq) check_optional(b, a.lhs) else check(b, a.lhs, null);
+    b.quiet_stale = quiet;
     if (lhs.data == .local) lhs.data.local.reassigned = true;
     if (b.bit_fields.get(lhs)) |bf| return bit_assign(b, n, a, bf); // f.level = 3、m.alt = true
     if (!is_err(lhs.ty)) {
@@ -1588,6 +1665,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         b.forget_assigned(n);
         check_escape(b, rhs, a.rhs.span, lhs); // 存进全局、经指针参数能到的地方（别的地方 escape_key 是空的，不管）
         if (lhs.data == .local) lhs.data.local.points_to = escaping_local(rhs); // 最后一次赋值指着谁
+        note_borrow(b, lhs, rhs, a.rhs.span);
         return st(b, n.span, .{ .assign = .{ .lhs, .rhs } });
     }
     if (lhs.ty.named() != null) {
