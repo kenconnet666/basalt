@@ -512,7 +512,7 @@ fn prefixed(c: *Checker, name: []const u8) []const u8 {
 
 // 泛型的实例起了别名（const IntList = RawList(i32);）：导出给 C 时叫这个名字。
 // 类型函数用 #Struct / #Union / #Enum 造的类型（没有 struct { … } 的声明）：报错、悬停、#type_name 里也叫第一个别名
-// （const User = query.Entity(…)：叫 User，不是 Entity(EntitySpec(…))；2026-12-21 自己定的，ORM 的 Schema 按名字认实体）
+// （const User = query.table("t").fields(…)：叫 User，不是 TableSpec.fields(…)；2026-12-21 自己定的，ORM 的 Schema 按名字认实体）
 fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, init: ?*ast.Node) void {
     const nd = t.named() ?? return;
     if (nd.alias_init == null and nd.display.index_of_byte('(') != null) {
@@ -531,7 +531,7 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, i
     nd.alias = prefixed(c, name);
 }
 
-// #Struct 造的结构体的字段没有源码（零长度、在类型函数里）：别名的右边（const User = query.Entity(… .fields(.{ .id = …, .name = … }))）
+// #Struct 造的结构体的字段没有源码（零长度、在类型函数里）：别名的右边（const User = query.table("t").fields(.{ .id = …, .name = … })）
 // 里按名字找匿名字面量的项，字段的位置指到那一项（LSP 的跳转、悬停、着色落到用户写的那一行），类型本身指到别名；都找到了才改
 fn place_made_fields(c: *Checker, t: *Type, name_span: ast.Span, init: *ast.Node) void {
     if (t.data != .struct_) return;

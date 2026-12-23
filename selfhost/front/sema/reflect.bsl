@@ -442,7 +442,7 @@ pub fn on_type(site: *const Site) *hir.Expr {
 
 // #attr_set(.{ 属性的值, … })：一组库定义的属性（编译期跑的代码里造），给编号——#StructField 的 .attrs、#Struct 的第二个参数收它；
 // 第二个参数（可选）是已有的一组的编号：在它后面接着加（按条件一个个加属性）。
-// 类型函数按构建链造实体时用（basalt-query 的 query.Entity：col.i64().pk() → Pk 属性）
+// 类型函数按构建链造实体时用（basalt-query 的 .fields(…)：col.i64().pk() → Pk 属性）
 pub fn on_attr_set(site: *const Site) *hir.Expr {
     const b = site.b;
     const n = site.n;

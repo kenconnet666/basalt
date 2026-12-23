@@ -614,7 +614,7 @@ ui_ButtonOpts opts = ui_ButtonOpts_compact;
   只在编译期有——能传给 `$T` 的参数、放进 `$T` 的匿名结构体，`#tag_name` 读它的名字，碰到枚举（`comptime c: $C` 在体里落到 `Color` 上）时照那个类型重新查；
   存进变量要写类型（`var x = .foo;` 是 S006）。签名里只有编译期类型（类型、放着它们的结构体）的函数只在编译期调、不生成。
   `.{ .a, .b }` 是字段的简写（`.a = a`），不是一串枚举字面量：几个要经函数的参数给（`keys(.tenant_id, .id)`）。
-- `#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.Entity(…)` 叫 `User`）。
+- `#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.table("t").fields(…)` 叫 `User`）。
 
 ## 6. 运算符重载
 

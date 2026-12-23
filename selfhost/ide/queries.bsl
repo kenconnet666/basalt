@@ -740,7 +740,7 @@ fn type_of_decl(an: *const Analysis, decl: Span) ?*types.Type {
     return if (s.span.begin == decl.begin) s.ty else null;
 }
 
-// 声明在 decl 的类型在那里没有写体（const Topic = query.Entity(…)、const Ints = RawList(i32)）：是哪个类型；写着体的给 null
+// 声明在 decl 的类型在那里没有写体（const Topic = query.table("t").fields(…)、const Ints = RawList(i32)）：是哪个类型；写着体的给 null
 fn unwritten(an: *const Analysis, decl: Span) ?*types.Type {
     const t = type_of_decl(an, decl) ?? return null;
     switch (t.data) { .struct_, .enum_, .union_ => {}, else => return null }
@@ -819,7 +819,7 @@ fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
     return outcome;
 }
 
-// const Topic = struct { // query.Entity(…) 和定下来的字段、成员、变体、方法
+// const Topic = struct { // query.table("t").fields(…) 和定下来的字段、成员、变体、方法
 fn outline_from_type(an: *const Analysis, a: mem.Allocator, decl: Span, t: *const types.Type) ?[]const u8 {
     const lay = if (layout_of(an, a, decl)) |l| fmt.alloc_print(a, $"// {l.head}\n") else "";
     return outline_of(an, a, lay, fmt.alloc_print(a, $"const {an.span_text(decl)}"), made_from(an, a, decl), t);
@@ -862,7 +862,7 @@ fn body_decls(nd: *const types.Named) []*ast.Node {
     return if (d.data == .container_type) d.data.container_type.decls else &.{};
 }
 
-// 右边写的是什么：短的照抄，长的调用写成 query.Entity(…)
+// 右边写的是什么：短的照抄，长的调用写成 query.table("t").fields(…)
 fn made_from(an: *const Analysis, a: mem.Allocator, decl: Span) []const u8 {
     const n = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) ?? return "";
     const v = n.data.var_decl.value ?? return "";

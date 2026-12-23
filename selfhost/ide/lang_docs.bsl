@@ -178,7 +178,7 @@ pub const builtins = [_]Doc{
         .name = "Enum",
         .line = 617,
         .column = 28,
-        .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.Entity(…)` 叫 `User`）。"
+        .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.table(\"t\").fields(…)` 叫 `User`）。"
     },
     .{
         .name = "EnumField",
@@ -244,7 +244,7 @@ pub const builtins = [_]Doc{
         .name = "Struct",
         .line = 617,
         .column = 5,
-        .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.Entity(…)` 叫 `User`）。"
+        .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.table(\"t\").fields(…)` 叫 `User`）。"
     },
     .{
         .name = "StructField",
@@ -1117,7 +1117,7 @@ pub const builtins = [_]Doc{
         .name = "type_name",
         .line = 617,
         .column = 47,
-        .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.Entity(…)` 叫 `User`）。"
+        .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.table(\"t\").fields(…)` 叫 `User`）。"
     },
     .{
         .name = "union_init",
