@@ -277,6 +277,14 @@ fn may_be_null(cx: *Cx, n: *ast.Node) bool {
     return i < cx.nullable.len and cx.nullable[i];
 }
 
+// 一个 bool，值是什么不能当编译期知道的
+fn some_bool(cx: *Cx) *ast.Node {
+    return cx.mk(.{ .builtin_call = .{
+        .name = "black_box",
+        .args = mem.dupe(cx.al(), *ast.Node, &.{cx.mk(.{ .bool_lit = false })})
+    } });
+}
+
 // select 的体（lambda 里，只为推结果的类型）：关系上的 count() / any(…) / sum(…)…… 在内存里没有对应的东西，换成同类型的替身——
 // count 是 i64、any 是 bool，聚合是 源.rel("posts").max_of(|p| => p.title)（?R；avg 是 ?f64）；聚合只认 select 的那个实体的关系
 pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
@@ -307,12 +315,13 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             p.* = nv;
             return p;
         },
-        .if_expr => |x| { // if (t.title == "a") … else if …：条件、两支各自换
+        .in_expr => |x| return if (x.set.data == .query) some_bool(cx) else v,
+        .if_expr => |x| { // if (t.title == "a") … else if …：两支各自换
             if (x.capture != null or x.else_capture != null) return v;
             const p = mem.create(cx.al(), ast.Node);
             p.* = v.*;
             p.data = .{ .if_expr = .{
-                .cond = select_stand_in(cx, x.cond),
+                .cond = some_bool(cx), // 只推两支的类型；条件对不对翻成 SQL 时查
                 .then = select_stand_in(cx, x.then),
                 .otherwise = if (x.otherwise) |o| select_stand_in(cx, o) else null,
                 .capture = null,
@@ -341,10 +350,7 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
                     and x.lhs.data != .null_lit
                     and x.rhs.data != .null_lit
                     and (may_be_null(cx, x.lhs) or may_be_null(cx, x.rhs))) {
-                return cx.mk(.{ .builtin_call = .{
-                    .name = "black_box",
-                    .args = mem.dupe(cx.al(), *ast.Node, &.{cx.mk(.{ .bool_lit = false })})
-                } }); // 可空的列和值比：SQL 里照写，语言里 ?T 和 T 比不了，这里只要它是 bool
+                return some_bool(cx); // 可空的列和值比：SQL 里照写，语言里 ?T 和 T 比不了，这里只要它是 bool
             }
             const l = select_stand_in(cx, x.lhs);
             const r = select_stand_in(cx, x.rhs);

@@ -1112,7 +1112,7 @@ pub const Cx = struct {
                 any = if (any) |old| self.bin_ids("or_", old, one) else one;
             }
             cond = any ?? self.push_node("boolean", &.{self.item("n", self.int(0))});
-        } else if (self.is_subquery(x.set)) { // x in 子查询（另一条 SQL 源上的查询；不能用外层的范围变量）
+        } else if (self.is_subquery(x.set)) { // x in 子查询（另一条 SQL 源上的查询）
             if (!self.one_column_query(x.set)) {
                 rep(
                     self.b, "S002", x.set.span,
@@ -1120,6 +1120,10 @@ pub const Cx = struct {
                 );
                 self.failed = true;
                 return 0;
+            }
+            if (self.as_exists(x)) |e| {
+                const found = self.ser(e);
+                return if (x.negated) self.push_node("not", &.{self.item("a", self.int(found))}) else found;
             }
             self.subs.push(self.al(), x.set);
             return self.push_node("in_sub", &.{
@@ -1140,6 +1144,45 @@ pub const Cx = struct {
             });
         }
         return if (x.negated) self.push_node("not", &.{self.item("a", self.int(cond))}) else cond;
+    }
+
+    // 子查询里用到外面那行的 IN：a.code in same.where(|x| => x.city_code == a.city.code).select(|x| => x.code) 照
+    // same.where(…).any(|x| => x.code == a.code) 翻（EXISTS；NOT IN 是 NOT EXISTS，子查询里有 NULL 时也和内存里的一样）。
+    // 没用到外面的、分组或连接过的是 null（独立的子查询，只算一次）
+    fn as_exists(self: *Cx, x: ast.InExpr) ?*ast.Node {
+        if (x.set.data != .query) return null;
+        const q = x.set.data.query;
+        const row = q.clauses[0];
+        const picked = q.select ?? return null;
+        var parts = RawList(*ast.Node){};
+        defer parts.deinit(self.al());
+        for c in q.clauses { if (c.expr) |e| ast.walk(self.al(), e, &parts); }
+        ast.walk(self.al(), picked, &parts);
+        var outer = false;
+        for n in parts.items {
+            if (n.data is .ident name) outer = outer or (name != row.name and self.var_index(name) != null);
+        }
+        if (!outer) return null;
+        var wheres = RawList(ast.QueryClause){};
+        defer wheres.deinit(self.al());
+        for c, i in q.clauses, [0..) {
+            if (i != 0 and c.kind != .where and c.kind != .orderby) return null; // 没有 take：排不排一样，去掉
+            if (c.kind != .orderby) wheres.push(self.al(), c);
+        }
+        var rows = row.expr ?? return null;
+        if (wheres.items.len > 1) {
+            const whole = mem.create(self.al(), ast.Query);
+            whole.* = q.*;
+            whole.clauses = mem.dupe(self.al(), ast.QueryClause, wheres.items);
+            whole.select = self.mk(.{ .ident = row.name });
+            rows = self.mk(.{ .query = whole });
+        }
+        const cap = mem.create(self.al(), ast.Capture);
+        cap.* = .{ .name = row.name, .span = row.name_span, .quiet = true };
+        return self.call(self.field(rows, "any"), mem.dupe(self.al(), *ast.Node, &.{self.mk(.{ .lambda = .{
+            .params = mem.dupe(self.al(), ast.LambdaParam, &.{.{ .pattern = cap }}),
+            .body = self.mk(.{ .binary = .{ .op = .eq_eq, .op_span = self.synth(), .lhs = picked, .rhs = x.value } })
+        } })}));
     }
 
     // s[i..j] / s[i..]：按字符的 substr(s, i + 1, j - i)（只有 ASCII 时和内存里按字节切的一样）；不是文字时是 null

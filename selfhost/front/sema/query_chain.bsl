@@ -131,16 +131,23 @@ pub fn chain_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
     if (links.items.len == 0 and root.data == .query) return null; // 拼好的查询上只有修饰：普通的方法调用（不然接回去的修饰又进来，一层层套派生表）
     if (!is_sql_root(b, root)) return null;
     if (links.items.len == 0 and is_query_value(b, root)) return null; // 查询值（Query / Bound：带 Row）上的修饰是它自己的方法
-    var cur = rewrite(b, n.span, settled(b, root), links.items, &.{});
-    if (cur.data == .query) for m in mods.items { // 修饰按写的先后接在查询值后面：(查询).take(2).where_key(k)
-        const callee = mk_node(b, .{ .begin = n.span.begin, .end = m.name_span.end }, .{ .field = .{
+    const cur = modified(b, n.span, rewrite(b, n.span, settled(b, root), links.items, &.{}), mods.items);
+    rewrites(b).put(b.al(), n, cur);
+    return cur;
+}
+
+// 修饰按写的先后接在查询值后面：(查询).take(2).where_key(k)
+fn modified(b: *Body, at: ast.Span, query: *ast.Node, mods: []const Link) *ast.Node {
+    var cur = query;
+    if (cur.data != .query) return cur;
+    for m in mods {
+        const callee = mk_node(b, .{ .begin = at.begin, .end = m.name_span.end }, .{ .field = .{
             .base = cur,
             .name = m.name,
             .name_span = m.name_span
         } });
-        cur = mk_node(b, n.span, .{ .call = .{ .callee, .args = m.args } });
-    };
-    rewrites(b).put(b.al(), n, cur);
+        cur = mk_node(b, at, .{ .call = .{ .callee, .args = m.args } });
+    }
     return cur;
 }
 
@@ -430,11 +437,12 @@ fn nest_chains(b: *Body, n: *ast.Node, scope: []const []const u8) void {
             and is_clause_method(n.data.call.callee.data.field.name)) {
         var links = RawList(Link){};
         defer links.deinit(b.al());
-        var mods = RawList(Link){}; // lambda 里的链不收修饰（嵌套投影的 take 这些还没有）：有就照普通的方法调用
+        var mods = RawList(Link){}; // 修饰写在 select 前面（….take(2).select(…)）和写在后面一样；别的子句前面有修饰的照普通的方法调用
         defer mods.deinit(b.al());
         const root = collect(b, n, &links, &mods);
-        if (mods.items.len == 0 and (rooted_in(root, scope) or (!mentions(b, root, scope) and is_sql_root(b, root)))) {
-            n.* = rewrite(b, n.span, settled(b, root), links.items, scope).*;
+        const plain = mods.items.len == 0 or n.data.call.callee.data.field.name == "select";
+        if (plain and (rooted_in(root, scope) or (!mentions(b, root, scope) and is_sql_root(b, root)))) {
+            n.* = modified(b, n.span, rewrite(b, n.span, settled(b, root), links.items, scope), mods.items).*;
             return;
         }
     }
