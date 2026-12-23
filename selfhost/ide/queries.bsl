@@ -289,6 +289,13 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
             expanded = type_outline(an, a, r.of_type) ?? "";
             if (expanded.len != 0) outline_regions(an, a, r.of_type, &regions);
         }
+        // 值的类型是类型函数造的（List(u32)）：没有可照着抄的声明，列这一次造出来的字段、方法
+        if (expanded.len == 0 and !is_type_kind(r.kind) and r.kind != .function and r.kind != .method) {
+            if (made_type(r.detail.ty)) |t| {
+                expanded = outline_of(an, a, "", types.type_name(a, t), "", t) ?? "";
+                if (expanded.len != 0) listed = t;
+            }
+        }
         docs = doc_of(an, a, r.decl, r.kind, an.span_text(at));
     } else if (decl_entry_at(an, unit, offset)) |d| { // 没人用到的声明
         const name = an.span_text(d.name);
@@ -351,6 +358,23 @@ fn lang_hover(an: *const Analysis, a: mem.Allocator, head: []const u8, d: *const
     ));
     if (t) |x| hover_names(an, a, &md, code, &.{}, .{}, null, x, .{}, .{}, enc);
     return md.to_owned_slice(a);
+}
+
+// t 剥掉单个指针和可选以后是类型函数造出来的结构体 / 枚举 / 联合时是它
+fn made_type(t0: ?*const types.Type) ?*const types.Type {
+    var t = t0 ?? return null;
+    while (true) {
+        switch (t.data) {
+            .pointer => |p| {
+                if (p.many) return null;
+                t = p.elem;
+            },
+            .optional => |o| t = o,
+            else => break,
+        }
+    }
+    const nd = named_of(t) ?? return null;
+    return if (nd.env != null) t else null;
 }
 
 fn named_of(t: *const types.Type) ?*const types.Named {
@@ -420,6 +444,8 @@ fn hover_names(
     for d in ([_]Span{ self.decl, of_type }) { if (unwritten(an, d)) |t| outline_names(an, a, &names, shown, t); }
     if (listed) |t| outline_names(an, a, &names, shown, t); // 成员列在里面的那个类型
     if (ty) |t| type_names(an, a, &names, shown, t, 0);
+    // 到这里的名字是从类型本身来的（悬停的文字就是照它写的）：后面照源码、照作用域找到的同名的别的东西不算数
+    for *n in names.items { n.sure = true; }
     for r in an.index.refs.items {
         const mods = token_mods(r.kind, r.is_mut);
         if (in_regions(regions, r.use))
@@ -578,6 +604,7 @@ fn scoped_names(
         for *n in out.items { if (n.name == word) old = n; }
         if (old) |n| {
             if (!n.many_kinds and !n.many_decls and an.known(n.decl) and n.decl.end > n.decl.begin) continue;
+            if (n.sure and n.line != 0) continue; // 编译器自带的类型：去处在文档里
         }
         var hit = false;
         for at in places {
@@ -664,19 +691,22 @@ const HoverName = struct {
     mods: u32,
     many_decls: bool = false,
     many_kinds: bool = false,
+    sure: bool = false, // 从悬停的那个类型本身来的：别处同名的不改它
     line: u32 = 0, // 编译器自带的类型：去处是 docs/syntax.md 的这一行、这一列
     column: u32 = 0
 };
 
-// 记一个名字（shown 里写着的才记）；同名的先记的为准，种类、去处对不上的记下来
+// 记一个名字（shown 里写着的才记）；同名的先记的为准，去处对不上的记下来（同一个声明说成两种——类型函数造的类型
+// 一处说是结构体、一处说是函数——不算对不上）
 fn add_name(
     a: mem.Allocator, out: *RawList(HoverName), shown: []const u8, name: []const u8, decl: Span, ty: u32, mods: u32
 ) void {
     if (!has_word(shown, name)) return;
     for *n in out.items {
         if (n.name != name) continue;
+        if (n.sure or (n.decl.unit == decl.unit and n.decl.begin == decl.begin)) return;
+        n.many_decls = true;
         if (n.ty != ty) n.many_kinds = true;
-        if (n.decl.unit != decl.unit or n.decl.begin != decl.begin) n.many_decls = true;
         return;
     }
     out.push(a, .{ .name, .decl, .ty, .mods });
@@ -2715,6 +2745,49 @@ test "LSP 的查询：带着模块名写的类型悬停时也有去处——联�
     try #expect(at.contains("[Point]: file:///") and at.contains("geo.bsl#L1,11"));
     const out = hover(f.an, a, u, f.pos(u, "out:"), .utf8).!.contents.markup_content.value; // 直接看不见 Pair：在 import 的模块里找
     try #expect(out.contains("[Pair]: file:///") and out.contains("geo.bsl#L2,8"));
+}
+
+test "LSP 的查询：悬停里的类型名指到它真是的那个——这个文件里有同名的别的类型时不指过去" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            \\import .geo;
+            \\const List = struct { n: u32 = 0 };
+            \\const Vec = geo.List(u32);
+            \\fn count(xs: *const Vec, own: List) usize { return xs.len + own.n as usize; }
+            \\pub fn main() void {
+            \\    const v = Vec{};
+            \\    const made = geo.make();
+            \\    _ = .{ count(&v, .{}), made };
+            \\}
+        },
+        .{
+            "geo.bsl",
+            \\pub fn List(T: type) type {
+            \\    return struct { len: usize = 0, first: ?T = null };
+            \\}
+            \\pub fn make() List(u8) { return .{}; }
+        }
+    };
+    var f = try Fixture.init(testing.allocator(), "hover_same_name", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const here = "app.bsl#L2,7"; // 自己的 List
+    const there = "geo.bsl#L1,8"; // geo 的
+    const link = |text: []const u8| => text[text.index_of("[List]: ").!..];
+    for at in ([_][]const u8{ "Vec = geo", "v = Vec", "xs: *const", "made = geo" }) {
+        const got = hover(f.an, a, u, f.pos(u, at), .utf8).!.contents.markup_content.value;
+        try #expect(link(got).contains(there) and !got.contains(here));
+    }
+    const own = hover(f.an, a, u, f.pos(u, "own: List"), .utf8).!.contents.markup_content.value;
+    try #expect(link(own).contains(here) and !own.contains(there));
+    // 类型函数造的类型的值：底下列这一次造出来的字段
+    const made = hover(f.an, a, u, f.pos(u, "made = geo"), .utf8).!.contents.markup_content.value;
+    try #expect(made.contains("made: List(u8)")
+        and made.contains("List(u8) = struct {")
+        and made.contains("first: ?u8,"));
 }
 
 test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一行以前的参数和局部变量，一行上同一个名字一次" {
