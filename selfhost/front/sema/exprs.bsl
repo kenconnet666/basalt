@@ -124,6 +124,14 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         },
         .ident => |name| return ident(b, n, name, expected),
         .binary => |bin| return binary(b, n, bin, expected),
+        .is_bind => |x| {
+            rep(
+                b, "S002", x.name.span,
+                $"'{x.name.name}' can only be named where the test has to hold: an 'if' or 'while' condition, alone or joined with 'and'"
+            );
+            _ = check(b, x.is, null);
+            return error_expr(b, n.span);
+        },
         .unary => |u| return unary(b, n, u, expected),
         .as_expr => |a| return as_expr(b, n, a),
         .call => |c| return call(b, n, c, expected),
@@ -1007,27 +1015,89 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     return error_expr(b, n.span);
 }
 
+// a and b、a or b。pre：if / while 的条件里 and 串着的几段，x is T 名字 的隐藏变量声明在它里面；别处是 null
+fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr {
+    const is_and = bin.op == .kw_and;
+    const x = condition_part(b, bin.lhs, pre);
+    // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的）
+    const k0 = ct_value(b, x);
+    if (k0.data == .bool_ and k0.data.bool_ != is_and) {
+        mark_used_in(b, bin.rhs); // 右边出现的变量算用过
+        shadow_expr(b, bin.rhs); // 语言服务器仍然索引短路右侧的引用，不生成运行时代码。
+        return k0;
+    }
+    // 右边只在左边为真（and）/ 假（or）时才算：按这个收窄
+    const saved = b.facts.items.len;
+    b.assume_choice(x, is_and);
+    const y = condition_part(b, bin.rhs, pre);
+    b.facts.items = b.facts.items[0..saved];
+    return mk(b, b.tt().bool_t, n.span, .{ .logical = .{ .is_and, .lhs = x, .rhs = y } });
+}
+
+// 条件里的一段：x is T 名字 只在 and 串着的位置取名字
+fn condition_part(b: *Body, n: *ast.Node, pre: ?*hir.Block) *hir.Expr {
+    if (pre) |p| {
+        if (n.data is .is_bind x) return is_named(b, n, x, p);
+        if (n.data is .binary bin) {
+            if (bin.op == .kw_and) return logical(b, n, bin, p);
+        }
+    }
+    return expr(b, n, b.tt().bool_t);
+}
+
+/// 条件里有没有要取名字的 x is T 名字（and 串着的位置上）
+pub fn names_in(n: *const ast.Node) bool {
+    return switch (n.data) {
+        .is_bind => true,
+        .binary => |x| x.op == .kw_and and (names_in(x.lhs) or names_in(x.rhs)),
+        else => false,
+    };
+}
+
+/// if / while 的条件是 and 串、里面有 x is T 名字：名字在它后面的几段和 then 里看得见。隐藏变量和名字声明在 pre 里（没赋值），
+/// 走到那一段才赋；bound 是取的名字，进 then 时放回作用域里
+pub fn named_condition(b: *Body, n: *ast.Node, pre: *hir.Block, bound: *[]Scoped) *hir.Expr {
+    const from = b.names.items.len;
+    b.push_scope();
+    const e = condition_part(b, n, pre);
+    bound.* = mem.dupe(b.al(), Scoped, b.names.items[from..]);
+    b.pop_scope();
+    return e;
+}
+
+fn is_named(b: *Body, n: *ast.Node, x: ast.IsBind, pre: *hir.Block) *hir.Expr {
+    const bool_t = b.tt().bool_t;
+    const run = new_block(b, n.span);
+    var payload: ?*hir.Expr = null;
+    const has = is_binding(b, x.is, x.name, run, &payload) ?? {
+        bind_capture(b, x.name, null, run); // 报过了：名字照样登记，后面不接着报
+        return error_expr(b, n.span);
+    };
+    for *s in run.stmts.items { // 声明提到外面，这里只赋值
+        if (s.*.data is .var_ v) {
+            if (v.init) |value| {
+                pre.stmts.push(b.al(), var_stmt(b, n.span, v.local, null));
+                s.* = st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, v.local, n.span), .rhs = value } });
+            }
+        }
+    }
+    const test = if (run.stmts.items.len == 0) has else stmt_expr(b, bool_t, n.span, run, has);
+    if (x.name.name == "_" or payload == null) return test;
+    const l = declare_local(b, x.name.name, x.name.span, payload.!.ty, false);
+    pre.stmts.push(b.al(), var_stmt(b, x.name.span, l, null));
+    const take = new_block(b, n.span);
+    take.stmts.push(
+        b.al(), st(b, x.name.span, .{ .assign = .{ .lhs = local_ref(b, l, x.name.span), .rhs = payload.! } })
+    );
+    const yes = stmt_expr(b, bool_t, n.span, take, mk(b, bool_t, n.span, .{ .bool_ = true }));
+    return mk(b, bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = test, .rhs = yes } });
+}
+
 fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
-    const tt = b.tt();
     if (k == .kw_is) return choice_test(b, n, check(b, bin.lhs, null), bin.rhs, .eq);
     if (k == .question2) return coalesce_expr(b, n, bin);
-    if (k == .kw_and or k == .kw_or) {
-        const x = expr(b, bin.lhs, tt.bool_t);
-        // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的）
-        const k0 = ct_value(b, x);
-        if (k0.data == .bool_ and k0.data.bool_ == (k == .kw_or)) {
-            mark_used_in(b, bin.rhs); // 右边出现的变量算用过
-            shadow_expr(b, bin.rhs); // 语言服务器仍然索引短路右侧的引用，不生成运行时代码。
-            return k0;
-        }
-        // 右边只在左边为真（and）/ 假（or）时才算：按这个收窄
-        const saved = b.facts.items.len;
-        b.assume_choice(x, k == .kw_and);
-        const y = expr(b, bin.rhs, tt.bool_t);
-        b.facts.items = b.facts.items[0..saved];
-        return mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = k == .kw_and, .lhs = x, .rhs = y } });
-    }
+    if (k == .kw_and or k == .kw_or) return logical(b, n, bin, null);
     if (cmp_op(k)) |c| return compare(b, n, bin, c);
     if (k == .shl or k == .shr or k == .shl_pipe) {
         const sop: hir.BinOp = if (k == .shl) .shl else if (k == .shl_pipe) .shl_sat else .shr;
@@ -1335,13 +1405,14 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     var cond: *hir.Expr = undefined;
     var payload: ?*hir.Expr = null;
     var err: ?*hir.Expr = null;
+    var bound: []Scoped = &.{};
     if (i.capture != null or i.else_capture != null) {
         cond = cond_capture(b, i.cond, i.capture, i.else_capture, pre, &payload, &err)
             ?? mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     } else {
-        cond = expr(b, i.cond, tt.bool_t);
+        cond = named_condition(b, i.cond, pre, &bound);
         const k = ct_value(b, cond);
-        if (k.data == .bool_) { // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支
+        if (k.data == .bool_ and bound.len == 0) { // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支
             mark_used_in(b, if (k.data.bool_) other else i.then);
             shadow_typed(b, if (k.data.bool_) other else i.then, expected);
             const v = check(b, if (k.data.bool_) i.then else other, expected);
@@ -1357,20 +1428,21 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     var y: *hir.Expr = undefined;
     const then_empty = expected == null and needs_target(i.then) and !needs_target(other) and other.data != .null_lit;
     if (then_empty) { // &.{} 在 then 那支：同上，要别的那支的类型
-        y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null);
+        y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null, bound);
         if (!is_err(y.ty) and !y.ty.is_untyped() and y.ty.data != .noreturn) expected = y.ty;
-        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
+        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
     } else if (then_null) { // null 在 then 那支：先查 else 那支，拿它的类型
-        y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null);
+        y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null, bound);
         if (!is_err(y.ty) and !y.ty.is_untyped() and y.ty.data != .noreturn) expected = optional_of(b, y.ty);
-        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
+        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
     } else {
-        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
+        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
         const open = x.ty.is_untyped() or x.ty.data == .noreturn;
         if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);
         if (other.data == .if_expr and (expected == null or soft)) b.only_hint = other;
         y = if_branch(
-            b, cond, false, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty
+            b, cond, false, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty,
+            bound
         );
     }
     if (expected == null) expected = either_optional(x.ty, y.ty)
@@ -1415,9 +1487,10 @@ fn needs_target(n: *ast.Node) bool {
 // if 当值的一支：捕获绑在它自己的作用域里
 fn if_branch(
     b: *Body, cond: *hir.Expr, yes: bool, node: *ast.Node, cap: ?*ast.Capture, v: ?*hir.Expr, into: *hir.Block,
-    want: ?*Type
+    want: ?*Type, bound: []const Scoped
 ) *hir.Expr {
     b.push_scope();
+    if (yes) b.names.append_slice(b.al(), bound);
     b.assume_choice(cond, yes);
     if (cap != null) bind_capture(b, cap, v, into);
     const e = check(b, node, want);

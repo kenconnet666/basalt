@@ -400,10 +400,12 @@ const FmtSpec = struct {
     width: u32 = 0,
     precision: i32 = -1,
     radix: u8 = 0,
+    debug: bool = false, // ?：照字面量的样子写（std.core.fmt.debug）
 };
 
 fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
     var out = FmtSpec{};
+    if (s == "?") return .{ .debug = true };
     var i: usize = 0;
     const cl: usize = if (s.len == 0) 0 else if (s[0] < 0x80) 1 else if (s[0] < 0xe0) 2 else if (s[0] < 0xf0) 3 else 4;
     if (cl != 0 and cl < s.len and (s[cl] == '<' or s[cl] == '>' or s[cl] == '^')) {
@@ -444,7 +446,7 @@ fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
     if (bad or i != s.len) {
         rep(
             b, "S002", at,
-            $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}'"
+            $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}'; '{{v:?}}' shows any value the way it is written"
         );
         return null;
     }
@@ -637,6 +639,44 @@ pub fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
 }
 
 // 一个洞：值先存进隐藏变量（按写的先后算），按类型调 std.core.fmt 的 write_*（枚举、错误写名字），写了 format 的调它
+// 写入串里的一步是 std 的泛型函数：按实参的类型造实例
+fn generic_step(b: *Body, hb: *Body, c: *WriteChain, fs: *Symbol, xs: []const *hir.Expr, at: ast.Span) void {
+    const f = fs.decl.!.data.fn_decl;
+    const np = f.params.len;
+    const fixed = mem.alloc(b.al(), ?hir.Value, np);
+    const checked = mem.alloc(b.al(), ?*hir.Expr, np);
+    const lams = mem.alloc(b.al(), ?*ast.Node, np);
+    for k in [0..np) {
+        fixed[k] = null;
+        checked[k] = if (k < xs.len) xs[k] else null;
+        lams[k] = null;
+    }
+    const inst = fn_instance(hb, &b.x.c.w.mods[fs.owner], f, null, fixed, checked, lams, at) ?? return;
+    const isig = inst.ty ?? return;
+    var args = List(*hir.Expr).init(b.al());
+    for x, k in xs, [0..) {
+        if (k < isig.data.function.params.len) args.push(coerce(b, x, isig.data.function.params[k]));
+    }
+    chain_step(
+        b, c, mk(hb, isig.data.function.ret, at, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } })
+    );
+}
+
+// {v:?}：std.core.fmt.debug.write_debug(w, &v)
+fn debug_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, at: ast.Span) void {
+    const fs = std_decl(b.x.c.w, "std.core.fmt.debug", "write_debug") ?? {
+        rep(hb, "S004", at, $"formatting needs std.core.fmt.debug (import std.core.fmt)");
+        return;
+    };
+    var v = v0;
+    if (!is_place(v)) {
+        const h = hidden_local(hb, "__hole", v.ty, at);
+        c.body.stmts.push(b.al(), var_stmt(hb, at, h, v));
+        v = local_ref(hb, h, at);
+    }
+    generic_step(b, hb, c, fs, &.{ chain_writer(b, c), addr_of(hb, v, at) }, at);
+}
+
 // hb 是洞所在的那一段（插值字符串写在调用处：报错、洞的节点的位置都按它的模块），b 是贴进来的体
 pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span) void {
     var v = v0;
@@ -702,6 +742,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         }
         v = mk(hb, bytes_t, at, .{ .str = tname(b, k.data.type_value) });
     }
+    if (ps.debug and t.data != .meta) return debug_hole(b, hb, c, v, at);
     if (v.ty.data == .error_set) v = mk_at(b, tt.slice(tt.u8_t(), true), v.span, .{ .error_name = v });
     if (v.ty.data == .enum_ and !v.ty.data.enum_.flags)
         v = mk_at(b, tt.slice(tt.u8_t(), true), v.span, .{ .enum_name = v });
@@ -746,29 +787,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     if (name.len != 0) {
         const fs = std_decl(b.x.c.w, module, name);
         if (fs != null and fs.kind == .fn_ and fs.generic) { // write_int_wide(w, v: $T, spec)：在 std 的模块里按 v 的类型造实例
-            const f = fs.decl.!.data.fn_decl;
-            const xs = [_]*hir.Expr{ chain_writer(b, c), v, spec };
-            const np = f.params.len;
-            const fixed = mem.alloc(b.al(), ?hir.Value, np);
-            const checked = mem.alloc(b.al(), ?*hir.Expr, np);
-            const lams = mem.alloc(b.al(), ?*ast.Node, np);
-            for k in [0..np) {
-                fixed[k] = null;
-                checked[k] = if (k < xs.len) xs[k] else null;
-                lams[k] = null;
-            }
-            const inst = fn_instance(hb, &b.x.c.w.mods[fs.owner], f, null, fixed, checked, lams, at) ?? return;
-            const isig = inst.ty ?? return;
-            var args = List(*hir.Expr).init(b.al());
-            for x, k in xs, [0..) {
-                if (k < isig.data.function.params.len) args.push(coerce(b, x, isig.data.function.params[k]));
-            }
-            chain_step(
-                b,
-                c,
-                mk(hb, isig.data.function.ret, at, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } })
-            );
-            return;
+            return generic_step(b, hb, c, fs, &.{ chain_writer(b, c), v, spec }, at);
         }
         const func = if (fs != null and fs.kind == .fn_) fs.func else null;
         if (func == null or func.ty == null) {
@@ -795,7 +814,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     if (f == null) {
         rep(
             hb, "S002", at,
-            $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) !void')"
+            $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) !void', or write ':?' to see what is in it)"
         );
         return;
     }

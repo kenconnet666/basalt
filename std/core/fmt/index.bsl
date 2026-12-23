@@ -5,7 +5,7 @@
 浮点没写精度时是最短的、读回来一样的写法（Ryu，ryu.bsl），按 JavaScript 的规矩排；写了精度的定点小数要按精确的二进制值舍入
 （2.675 其实是 2.67499…，.2 得 2.67），所有位宽共用 float_wide.bsl 的精确整数算法。
 f16 / bf16 / f80 / f128 走泛型的 write_float（float_wide.bsl：Ryu 的通用版；f80 / f128 的定点自己用大整数算，C 库靠不住）。
-写成字符串的 buf_print / alloc_print 在 print.bsl，解析数的 parse_int / parse_float 在 parse.bsl（分开放：用到才检查、才生成）。
+写成字符串的 buf_print / alloc_print 在 print.bsl，{v:?} 在 debug.bsl，解析数的 parse_int / parse_float 在 parse.bsl（分开放：用到才检查、才生成）。
 *//
 
 import builtin;
@@ -13,6 +13,7 @@ import std.core.io;
 
 pub import .print.{buf_print, alloc_print};
 pub import .parse.{parse_int, parse_float, parse_exponent};
+pub import .debug.{write_debug};
 import .ryu;
 import .float_wide as wide;
 

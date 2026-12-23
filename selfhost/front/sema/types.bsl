@@ -999,7 +999,8 @@ pub const TypeTable = struct {
         if (self.type_kind) |t| return t;
         self.type_kind = self.builtin_enum("#TypeKind", &.{
             "void", "noreturn", "bool", "int", "float", "pointer", "slice", "array", "struct_", "enum_", "union_",
-            "optional", "error_set", "error_union", "function", "interface_", "closure", "type"
+            "optional", "error_set", "error_union", "function", "interface_", "closure", "type",
+            "decimal", "fixed", "vector", "matrix"
         });
         return self.type_kind.!;
     }

@@ -1199,6 +1199,8 @@ fn show(v: Result) u32 {
 
 - `switch` 用 `类型 名字 => …` 绑定该分支的值，不用时可以省略名字。遗漏分支报 S021，写了 `else` 才接收其余情况。被检查的调用只执行一次。
 - `if (v is T)` 按运行时标签判断，`if (v is T name)` 顺便取值；对不可变的局部变量和参数缩小类型。`union(enum)` 上写 `v is .名字 x`。反过来是 `v is not T`、`v is not .名字`，就是 `!(v is …)`，后面不能取名字（自己定的）。
+  条件用 `and` 串着时每一段都能取名字，在它后面的几段和 then 里看得见（2026-12-22 自己定的，同 Rust 的 let 链）：`if (ready and s is .box b and b.w > 0) …`、`while (it.next() is Item x and x.ok) …`，`if` 当值也行；
+  走到那一段才算 `s`、才赋 `b`。`or` 的两边、`!` 里、条件以外的地方取不了名字（那里不一定成立，S002）。用例 `run/is_chain`。
 - 类型别名展开后各项必须不同，顺序不影响类型。已定类型的值按该类型装入；整数等字面量不能在多个候选里猜，返回 `u8 | u32` 时写 `return 7 as u8;`。值表达式里的 `a | b` 仍是按位或。
 - 自己定用带标签联合表示：普通类型按类型键排序，`null` 放最后、没有载荷。内部标签不作为跨语言 ABI。
 
@@ -2004,6 +2006,8 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 - `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) !void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
 - 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `catch`、`??` 这类要的前置语句也跟着它放在那一句的前面。
 - 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
+- `{v:?}`（2026-12-22 自己定的，同 Rust 的 `{:?}`）：什么值都能写，照字面量的样子——`P{ .x = 3, .name = "ab" }`、`U{ .circle = 2 }`、`.red`、`[1, 2]`、`null`、`error.odd`，套着的照样展开；字符串带引号和转义。
+  写了 `format` 的照它自己的；`List`、`Deque`、`Set` 写里面的元素，`HashMap` 写 `{"a": 1}`；指针只写地址。`?` 不能和别的格式一起写。实现是普通的库代码 `std.core.fmt.debug`（按类型展开一份），用例 `run/debug_print`。
 - 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节）。
   `x` / `X` 也接字节：`[]const u8` 和 `[N]u8`（要是变量这样的位置）每个字节写两位十六进制（`{digest:x}`，自己定的，同 Zig 的 `{x}`）；`b` / `o` 只接整数。没写格式的是 `(std_fmt_Spec){ 0 }`，写了的只列不是 0 的字段。
 - `io.print` 写标准输出出错时不往上交（同 Zig 的 `std.debug.print`）；要处理错误的写 `w.print($"…") catch |err| return err`。
@@ -2040,7 +2044,7 @@ static void geo_print_fields(geo_Point p) {
 }
 ```
 
-- `comptime 表达式`：检查时就算（编译器直接解释检查好的 HIR，`compiler/sema/comptime.cpp`），结果做成常量写进 C；函数里、全局常量的初值里都能写。能用的：字面量、全局常量、`comptime` 参数、`for` 的捕获，和它们调的任何不碰外部的函数（循环、`switch`、错误联合、可选、结构体、方法、泛型函数、递归都行）。读局部变量、`var`、调 `extern` 函数、经接口值或 `Fn` 调用是编译错误（S028，note 指出在哪、经过哪些调用）。运行时的规则照旧：整数回绕、除以 0 是错、`as` 装不下是错、越界是错。
+- `comptime 表达式`：管到比较为止，`and` / `or` 的另一边不管（2026-12-22 改的，自己定的：`comptime #type_kind(T) == .int`、`comptime f(x) != null and live` 照读的样子；以前只管第一项，要整个的得加括号）；在 `+` 这样更紧的运算符右边时照那边停（`1 + comptime n * 2 < x` 是 `(1 + comptime (n * 2)) < x`）。检查时就算（编译器直接解释检查好的 HIR，`compiler/sema/comptime.cpp`），结果做成常量写进 C；函数里、全局常量的初值里都能写。能用的：字面量、全局常量、`comptime` 参数、`for` 的捕获，和它们调的任何不碰外部的函数（循环、`switch`、错误联合、可选、结构体、方法、泛型函数、递归都行）。读局部变量、`var`、调 `extern` 函数、经接口值或 `Fn` 调用是编译错误（S028，note 指出在哪、经过哪些调用）。运行时的规则照旧：整数回绕、除以 0 是错、`as` 装不下是错、越界是错。
 - 全局常量的初值是别的常量算出来的（`const m: usize = n * 2;`）编译期直接算；要调函数的得写 `comptime`（自己定的：显式，看代码就知道哪里在编译时跑）。数组的长度可以是常量（`[m]u8`）。
 - 上限（自己定的）：一次求值最多 500 万步、调用最多套 200 层；结果里不能有指针和切片（字符串除外，C 里是字面量）。
 - 普通 `for` 直接遍历 `#fields`、`#decls`、`#parts`、`#params` 的反射结果以及异构元组。编译器按项检查循环体，`break` 退出整个循环，`continue` 进入下一项。普通数组、切片和区间仍按运行时循环处理。只有确实需要每个下标在编译期可用时，才标明数据源，例如 `for k in comptime [0..3) { … }`。这里编译时确定下标，循环体仍能处理运行时输入。
@@ -2054,9 +2058,10 @@ static void geo_print_fields(geo_Point p) {
   `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
   `#has_decl(T, 名字)`（2026-12-20，ORM 要按实体写没写 `relations` 分开处理）：类型里有没有这个常量 / 类型声明（`pub const 名字 = …`），不是具名类型就是 `false`；写成 `if (!#has_decl(T, "x")) return …;` 的形式时后面的代码按它剪枝（同 `#type_kind`）。
   类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
-  `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 向量 / 矩阵 / 可选的元素、错误联合的值的类型，
+  `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`、`.decimal`、`.fixed`、`.vector`、`.matrix`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 向量 / 矩阵 / 可选的元素、错误联合的值的类型，
   `#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。
   `#is_anon(T)`（2026-12-21，自己定的：ORM 解码查询的结果行时，select 里套着的对象 `.stats = .{ … }` 是没写类型的结构体、按列拆开读，具名的结构体是 JSON 列）：`T` 是编译器造的结构体（没写类型的结构体字面量、元组）时是 `true`。
+  `#is_tagged(T)`（2026-12-22，自己定的）：`T` 是带标签的联合（能用 `#tag_name`）时是 `true`，C 头文件里来的联合、别的类型是 `false`。
   反过来按位宽造整数类型写 `#Int(.unsigned, n)` / `#Int(.signed, n)`（自己定的，同 Zig 的 `@Int`；泛型里要两倍宽的中间值时 `#Int(.unsigned, 2 * #bits(T))`，十进制的实现要它）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。
   值是类型的式子（`f.type`）和类型名一样用：`f.type.声明`、`f.type.函数(…)`。
 - 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`，以及由这些不调函数算出来的：`for` 里的 `const b = 1 << k`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。

@@ -144,6 +144,7 @@ pub const Catch = struct { lhs: *Node, rhs: *Node, capture: ?*Capture, op_span: 
 pub const Call = struct { callee: *Node, args: []*Node };
 pub const BuiltinCall = struct { name: []const u8, args: []*Node, keep: []NameSpan = &.{}, has_keep: bool = false };
 pub const Binary = struct { op: Tok, op_span: Span, lhs: *Node, rhs: *Node };
+pub const IsBind = struct { is: *Node, name: *Capture }; // x is T 名字：is 是 x is T 那个 Binary
 pub const Unary = struct { op: Tok, operand: *Node };
 pub const AsExpr = struct { value: *Node, ty: *Node };
 pub const InExpr = struct { value: *Node, set: *Node, op_span: Span, negated: bool };
@@ -298,6 +299,7 @@ pub const Data = union(enum) {
     call: Call,
     builtin_call: BuiltinCall,
     binary: Binary,
+    is_bind: IsBind,
     unary: Unary,
     as_expr: AsExpr,
     in_expr: InExpr,

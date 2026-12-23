@@ -57,7 +57,7 @@ const Loop = struct {
     used_cont: bool = false,
 };
 
-const Scoped = struct {
+pub const Scoped = struct {
     name: []const u8,
     local: *hir.Local,
 };
@@ -886,9 +886,11 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             if (i.capture != null or i.else_capture != null) return if_capture(b, n, i);
             const then_hint = branch_hint(b, i.then); // 先认下两边的 #branch_hint（编译期就知道走哪支时也要：查那支时不报）
             const else_hint = branch_hint(b, i.otherwise);
-            const cond = expr(b, i.cond, b.tt().bool_t);
+            const pre = new_block(b, n.span);
+            var bound: []Scoped = &.{};
+            const cond = named_condition(b, i.cond, pre, &bound);
             const k = ct_value(b, cond);
-            if (k.data == .bool_) { // 条件编译期就知道（f.type == i32、常量）：只查走得到的那支；包在 if (true) 里，后面的语句不算走不到（S104），
+            if (k.data == .bool_ and bound.len == 0) { // 条件编译期就知道（f.type == i32、常量）：只查走得到的那支；包在 if (true) 里，后面的语句不算走不到（S104），
                 // 走到的那支走不下去时后面的不查（push_stmts）
                 const yes = k.data.bool_;
                 const other: ?*ast.Node = if (yes) i.otherwise else i.then;
@@ -906,7 +908,10 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             defer b.runtime_depth -= 1;
             const saved = b.facts.items.len;
             b.assume_choice(cond, true);
+            const outside = b.names.items.len;
+            b.names.append_slice(b.al(), bound);
             const then = branch(b, i.then);
+            b.names.items = b.names.items[0..outside];
             b.facts.items = b.facts.items[0..saved];
             b.assume_choice(cond, false);
             const otherwise: ?*hir.Stmt = if (i.otherwise) |o| branch(b, o) else null;
@@ -914,11 +919,14 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 b.facts.items = b.facts.items[0..saved];
                 if (otherwise != null and diverges(otherwise)) b.assume_choice(cond, true);
             }
-            return st(b, n.span, .{ .if_ = .{
+            const s = st(b, n.span, .{ .if_ = .{
                 .cond = hinted(b, cond, then_hint, else_hint, i.cond.span),
                 .then,
                 .otherwise
             } });
+            if (pre.stmts.items.len == 0) return s;
+            pre.stmts.push(b.al(), s);
+            return st(b, n.span, .{ .block = pre });
         },
         .while_loop => |w| {
             const k = enter_label(b, n, w.label);
@@ -1021,14 +1029,17 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     defer b.runtime_depth -= 1;
     const s = new_while(b);
     loop_attrs(b, s, w.attrs, n.span);
-    if (w.capture) |cap| {
+    const named = w.capture == null and names_in(w.cond);
+    if (w.capture != null or named) {
         // while (opt) |v| body：每一轮先算一次 opt，没有值就停
         b.loops.push(b.al(), .{ .label = w.label, .w = s });
         const body = new_block(b, w.body.span);
         var payload: ?*hir.Expr = null;
-        const subject = if (w.cond.data == .binary
+        var bound: []Scoped = &.{};
+        const subject: ?*hir.Expr = if (w.capture) |cap| (if (w.cond.data == .binary
             and w.cond.data.binary.op == .kw_is) is_binding(b, w.cond, cap, body, &payload)
-            else capture_subject(b, check(b, w.cond, null), w.cond, cap, body, &payload);
+            else capture_subject(b, check(b, w.cond, null), w.cond, cap, body, &payload))
+            else named_condition(b, w.cond, body, &bound);
         if (subject != null) {
             const no = mk(b, b.tt().bool_t, n.span, .{ .unary = .{ .op = .not, .operand = subject } });
             body.stmts.push(
@@ -1042,7 +1053,9 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         }
         const inner = new_block(b, w.body.span);
         b.push_scope();
-        bind_capture(b, cap, payload, inner);
+        if (w.capture) |cap| bind_capture(b, cap, payload, inner);
+        b.names.append_slice(b.al(), bound);
+        for x in bound { x.local.step_capture = true; }
         if (w.cont) |c| {
             for decl in inner.stmts.items {
                 if (decl.data == .var_ and !decl.data.var_.local.hidden) decl.data.var_.local.step_capture = true;
@@ -2050,7 +2063,7 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
 
 // if (opt) |v| / while (opt) |v| 的条件：可选算一次存进隐藏变量（|*v| 时要原来的位置）；返回“有值”，payload 是捕获拿到的东西
 // x is T name：x 是 ?T 时同 |name| 捕获（T 要是它的载荷类型）；是联合时先把 x 存下、比标签，name 是那一支的载荷
-fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr) ?*hir.Expr {
+pub fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr) ?*hir.Expr {
     const bin = cond.data.binary;
     const value = check_optional(b, bin.lhs);
     if (value.ty.data == .optional) {

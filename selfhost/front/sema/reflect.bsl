@@ -331,6 +331,9 @@ pub fn on_type_kind(site: *const Site) *hir.Expr {
         .function => "function",
         .interface_ => "interface_",
         .closure => "closure",
+        .decimal => "decimal",
+        .fixed => "fixed",
+        .vector => |v| if (v.rows > 0) "matrix" else "vector",
         else => "type",
     };
     return enum_member(b, tt.type_kind_t(), k, s);
@@ -407,6 +410,13 @@ pub fn on_is_anon(site: *const Site) *hir.Expr {
     const s = site.n.span;
     const tt = b.tt();
     return mk(b, tt.bool_t, s, .{ .bool_ = t.data == .struct_ and t.data.struct_.shape != .declared });
+}
+
+// #is_tagged(T)：带标签的联合（能用 #tag_name、#union_init、switch）；别的类型都是 false
+pub fn on_is_tagged(site: *const Site) *hir.Expr {
+    const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
+    const yes = t.data == .union_ and t.data.union_.tag != null;
+    return mk(site.b, site.b.tt().bool_t, site.n.span, .{ .bool_ = yes });
 }
 
 pub fn on_is_signed(site: *const Site) *hir.Expr {

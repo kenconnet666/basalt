@@ -49,6 +49,7 @@ pub const builtins = [_]Builtin{
     .{ .name = "bits", .run = on_bits, .args = 1 },
     .{ .name = "is_signed", .run = on_is_signed, .args = 1 },
     .{ .name = "is_anon", .run = on_is_anon, .args = 1 },
+    .{ .name = "is_tagged", .run = on_is_tagged, .args = 1 },
     .{ .name = "elem", .run = on_elem, .args = 1 },
     .{ .name = "return_type", .run = on_return_type, .args = 1 },
     .{ .name = "is_constant", .run = on_is_constant, .args = 1 },

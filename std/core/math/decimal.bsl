@@ -206,17 +206,26 @@ pub fn rem_bits(U: type, a: U, b: U) U {
 
 // -1 / 0 / 1（按值：2.50 == 2.5）
 pub fn cmp_bits(U: type, a: U, b: U) i32 {
-    const X = #Int(.unsigned, #bits(U) + 440);
-    const za = coef_of(U, a) == 0;
-    const zb = coef_of(U, b) == 0;
-    const na = is_neg(U, a) and !za;
-    const nb = is_neg(U, b) and !zb;
+    const na = is_neg(U, a) and coef_of(U, a) != 0;
+    const nb = is_neg(U, b) and coef_of(U, b) != 0;
     if (na != nb) return if (na) -1 else 1;
-    const s = #max(scale_of(U, a), scale_of(U, b));
-    const x = aligned(U, X, a, s);
-    const y = aligned(U, X, b, s);
-    const c: i32 = if (x < y) -1 else if (x > y) 1 else 0;
+    const sa = scale_of(U, a);
+    const sb = scale_of(U, b);
+    const gap = #max(sa, sb) - #min(sa, sb);
+    // 小数位数一样：系数直接比；差得不多：两倍宽的整数就够；差得多时用装得下系数 × 10^127 的
+    const c = if (gap == 0) order(U, coef_of(U, a), coef_of(U, b))
+        else if (gap <= 18) cmp_in(U, #Int(.unsigned, 2 * #bits(U)), a, b)
+        else cmp_in(U, #Int(.unsigned, #bits(U) + 440), a, b);
     return if (na) -c else c;
+}
+
+fn cmp_in(U: type, X: type, a: U, b: U) i32 {
+    const s = #max(scale_of(U, a), scale_of(U, b));
+    return order(X, aligned(U, X, a, s), aligned(U, X, b, s));
+}
+
+fn order(X: type, x: X, y: X) i32 {
+    return if (x < y) -1 else if (x > y) 1 else 0;
 }
 
 // 去掉末尾的 0（同一个值只有一种写法：哈希、当键用）

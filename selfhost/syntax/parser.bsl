@@ -204,7 +204,6 @@ const Parser = struct {
     diags: *Diags,
     pos: usize = 0,
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
-    cond_name: ?*Capture = null, // 刚查过的条件里 x is T name 的 name
     keywords: RawList(Span) = .{},
     attr_args: RawList(Span) = .{},
     needs: ast.ModuleNeeds = .{},
@@ -972,9 +971,22 @@ const Parser = struct {
 
     fn binary(self: *Parser, min_prec: i32, flags: u32) *Node {
         const start = self.pos;
+        // comptime a == b：管到比较为止（and / or 另一边不管）；在更紧的运算符右边时照那边的优先级停
+        if (self.cur() == .kw_comptime) {
+            _ = self.advance();
+            const e = self.binary(#max(min_prec, prec_cmp), flags);
+            const whole = self.make(self.since(start), .{ .comptime_expr = e });
+            return self.binary_rest(whole, start, min_prec, flags);
+        }
         // Fn(A) R 当值（const Task = Fn() !void;、List(Fn() !void)）：按类型解析，不然 Fn() 成了调用、后面的 !R 成了错误集
         var lhs = if (self.is_ident("Fn") and self.peek(1) == .l_paren) self.fn_type(true) else self.as_expr(flags);
         if (self.cur() == .bang and !self.newline_before()) lhs = self.no_error_set(start); // !T 当值
+        return self.binary_rest(lhs, start, min_prec, flags);
+    }
+
+    // 左边有了，接着看后面的运算符
+    fn binary_rest(self: *Parser, first: *Node, start: usize, min_prec: i32, flags: u32) *Node {
+        var lhs = first;
         while (true) {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
             if (ends_with_block(lhs) and self.newline_before()) return lhs;
@@ -986,7 +998,16 @@ const Parser = struct {
                 if (not) self.keyword();
                 const rhs = self.type_expr();
                 lhs = self.make(self.since(start), .{ .binary = .{ .op = .kw_is, .op_span, .lhs, .rhs } });
-                if (not) lhs = self.make(self.since(start), .{ .unary = .{ .op = .bang, .operand = lhs } }); // x is not T 就是 !(x is T)
+                if (not) lhs = self.make(self.since(start), .{ .unary = .{ .op = .bang, .operand = lhs } }) // x is not T 就是 !(x is T)
+                else if (self.cur() == .identifier
+                        and !self.newline_before()
+                        and !self.at_membership()
+                        and !self.is_ident("is")) {
+                    const name = mem.create(self.a, Capture); // x is T 名字
+                    name.* = .{ .name = self.text(self.pos), .span = self.cur_span() };
+                    _ = self.advance();
+                    lhs = self.make(self.since(start), .{ .is_bind = .{ .is = lhs, .name } });
+                }
                 self.reject_chained_comparison();
                 continue;
             }
@@ -1451,10 +1472,8 @@ const Parser = struct {
 
     // if、while 和 switch 的条件统一用圆括号，缺失时给一次完整的修复。
     fn condition(self: *Parser) *Node {
-        self.cond_name = null;
         if (self.accept(.l_paren)) {
             const cond = self.expr(0);
-            self.cond_name = self.is_name(cond); // (x is T name)
             _ = self.expect(.r_paren);
             return cond;
         }
@@ -1474,30 +1493,20 @@ const Parser = struct {
         return cond;
     }
 
-    // 条件后面的名字：|v| 捕获，或者 x is T name 里的 name
-    fn cond_binding(self: *Parser, cond: *const Node) ?*Capture {
-        if (self.cond_name) |c| return c;
-        _ = cond;
+    // 条件后面的 |v|；整个条件就是 x is T 名字 时同它
+    fn cond_binding(self: *Parser, cond: **Node) ?*Capture {
+        if (cond.*.data is .is_bind x) {
+            cond.* = x.is;
+            return x.name;
+        }
         return if (self.starts_capture()) self.capture() else null;
-    }
-
-    fn is_name(self: *Parser, cond: *const Node) ?*Capture {
-        const is_test = switch (cond.data) {
-            .binary => |x| x.op == .kw_is,
-            else => false,
-        };
-        if (!is_test or self.cur() != .identifier) return null;
-        const c = mem.create(self.a, Capture);
-        c.* = .{ .name = self.text(self.pos), .span = self.cur_span() };
-        _ = self.advance();
-        return c;
     }
 
     fn if_expr(self: *Parser) *Node {
         const start = self.pos;
         _ = self.advance(); // if
-        const cond = self.condition();
-        const cap = self.cond_binding(cond);
+        var cond = self.condition();
+        const cap = self.cond_binding(&cond);
         const then = self.branch();
         var otherwise: ?*Node = null;
         var else_cap: ?*Capture = null;
@@ -1516,8 +1525,8 @@ const Parser = struct {
 
     fn while_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // while
-        const cond = self.condition();
-        const cap = self.cond_binding(cond);
+        var cond = self.condition();
+        const cap = self.cond_binding(&cond);
         var cont: ?*Node = null;
         if (self.accept(.colon)) {
             _ = self.expect(.l_paren);

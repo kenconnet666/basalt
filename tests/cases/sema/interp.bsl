@@ -15,6 +15,7 @@ fn uses() void {
     io.print($"{f:x}"); // #error(S002): 'x' formats integers and bytes ([]const u8, [N]u8), this is f32
     io.print($"{f:zz}"); // #error(S002): bad format 'zz'
     io.print($"{f:.}"); // #error(S002): bad format '.'
+    io.print($"{f:>8?}"); // #error(S002): bad format '>8?'
     const n: u32 = 1;
     io.print(n); // #error(S002): this takes a string or an interpolated string, found u32
     _ = #write(n, $"x"); // #error(S002): #write writes into an interface value or a pointer

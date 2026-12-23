@@ -1,0 +1,183 @@
+//*
+{v:?}：什么值都能写出来看，样子照它的字面量——结构体 Point{ .x = 1, .y = 2 }、联合 Shape{ .circle = 3 }、枚举 .red、字符串带引号和转义、
+数组和切片 [1, 2]、可选是值或者 null、错误 error.not_found。给人看的（日志、测试、调试），不保证能读回来。
+
+- 写了 format 的类型照它自己的写（时间、大整数）；
+- 装东西的容器（有 as_slice 或者 iter 的：List、Deque、HashMap、Set）写里面的元素 [1, 2]，键值对写 {"a": 1}；
+- 指针只写地址，不跟过去（指回自己的结构体不会转不完）；函数写 fn。
+*//
+
+import std.core.io;
+import .index.{Spec, write_int, write_uint, write_int_wide, write_uint_wide};
+
+pub fn write_debug(w: io.Writer, v: *const $T) !void {
+    const kind = #type_kind(T);
+    if (kind == .void) {
+        try w.write("{}");
+    } else if (kind == .bool) {
+        try w.write(if (v.*) "true" else "false");
+    } else if (kind == .int) {
+        if (#bits(T) > 64) {
+            if (#is_signed(T)) try write_int_wide(w, v.*, .{}) else try write_uint_wide(w, v.*, .{});
+        } else if (#is_signed(T)) {
+            try write_int(w, v.*, .{});
+        } else {
+            try write_uint(w, v.*, .{});
+        }
+    } else if (kind == .float or kind == .decimal or kind == .fixed) {
+        try w.print($"{v.*}");
+    } else if (kind == .enum_) {
+        try w.write(".");
+        try w.write(#tag_name(v.*));
+    } else if (kind == .error_set) {
+        try w.write("error.");
+        try w.print($"{v.*}");
+    } else if (kind == .optional) {
+        if (v.*) |x| try write_debug(w, &x) else try w.write("null");
+    } else if (kind == .error_union) {
+        if (v.*) |x| try write_debug(w, &x) else |e| try write_debug(w, &e);
+    } else if (kind == .slice) {
+        if (#elem(T) == u8) try write_quoted(w, v.*) else try write_items(w, v.*);
+    } else if (kind == .array) {
+        try write_items(w, v.*[0..]);
+    } else if (kind == .vector) {
+        try write_vector(w, v.*);
+    } else if (kind == .struct_) {
+        try write_struct(w, v);
+    } else if (kind == .union_) {
+        try write_union(w, v);
+    } else if (kind == .pointer) {
+        try w.write("0x");
+        try write_uint(w, #int_from_ptr(v.*) as u64, .{ .base = 16 });
+    } else if (kind == .function or kind == .closure) {
+        try w.write("fn");
+    } else {
+        try w.write(#type_name(T));
+    }
+}
+
+fn write_struct(w: io.Writer, v: *const $T) !void {
+    if (comptime #has_method(T, "format")) return v.format(w, .{});
+    if (comptime #has_method(T, "as_slice")) {
+        const xs = v.as_slice();
+        return write_debug(w, &xs);
+    }
+    if (comptime #has_method(T, "iter")) {
+        if (#params(T.iter).len == 1) return write_each(w, v);
+    }
+    try w.write(if (#is_anon(T)) "." else #type_name(T));
+    try w.write("{");
+    for f, i in #fields(T), [0..) {
+        try w.write(if (i == 0) " " else ", ");
+        if (f.name[0] < '0' or f.name[0] > '9') { // 元组的元素没有名字
+            try w.write(".");
+            try w.write(f.name);
+            try w.write(" = ");
+        }
+        const x = #field(v.*, f.name); // 按位排的字段取不了地址：先读出来
+        try write_debug(w, &x);
+    }
+    try w.write(if (#fields(T).len == 0) "}" else " }");
+}
+
+fn write_union(w: io.Writer, v: *const $T) !void {
+    if (comptime #has_method(T, "format")) return v.format(w, .{});
+    if (!#is_tagged(T)) return w.write(#type_name(T)); // 不带标签的：不知道现在是哪个
+    try w.write(#type_name(T));
+    try w.write("{ .");
+    try w.write(#tag_name(v.*));
+    for f in #fields(T) {
+        if (#tag_name(v.*) == f.name) {
+            if (f.type != void) {
+                try w.write(" = ");
+                try write_debug(w, &#field(v.*, f.name));
+            }
+        }
+    }
+    try w.write(" }");
+}
+
+fn write_vector(w: io.Writer, v: #Vector($N, $E)) !void {
+    const xs = v as [N]E;
+    return write_items(w, xs[0..]);
+}
+
+fn write_items(w: io.Writer, xs: []const $T) !void {
+    try w.write("[");
+    for *x, i in xs, [0..) {
+        if (i > 0) try w.write(", ");
+        try write_debug(w, x);
+    }
+    try w.write("]");
+}
+
+// 有 iter 的容器：[1, 2]；键值对写 {"a": 1}
+fn write_each(w: io.Writer, v: *const $T) !void {
+    var it = v.iter();
+    const Item = #elem(#TypeOf(it.next()));
+    const by_pointer = #type_kind(Item) == .pointer;
+    const E = if (by_pointer) #elem(Item) else Item;
+    const pairs = #type_kind(E) == .struct_ and #has_field(E, "key") and #has_field(E, "value");
+    try w.write(if (pairs) "{" else "[");
+    var first = true;
+    while (it.next()) |x| {
+        if (!first) try w.write(", ");
+        first = false;
+        const e: *const E = if (by_pointer) x else &x;
+        if (pairs) {
+            try write_debug(w, &e.key);
+            try w.write(": ");
+            try write_debug(w, &e.value);
+        } else {
+            try write_debug(w, e);
+        }
+    }
+    try w.write(if (pairs) "}" else "]");
+}
+
+// 开头这个字占几个字节；不是 UTF-8 的是 0
+fn sequence(s: []const u8) usize {
+    const c = s[0];
+    const n: usize = if (c < 0x80) 1 else if (c >= 0xc2 and c < 0xe0) 2 else if (c >= 0xe0 and c < 0xf0) 3
+        else if (c >= 0xf0 and c < 0xf5) 4 else 0;
+    if (n < 2) return n;
+    if (s.len < n) return 0;
+    // 第二个字节的范围多一层限制：过长的写法、代理区、超过 U+10FFFF
+    if ((c == 0xe0 and s[1] < 0xa0) or (c == 0xed and s[1] > 0x9f)
+        or (c == 0xf0 and s[1] < 0x90) or (c == 0xf4 and s[1] > 0x8f)) return 0;
+    for x in s[1..n] {
+        if (x & 0xc0 != 0x80) return 0;
+    }
+    return n;
+}
+
+// 带引号；引号、反斜杠、换行、别的控制字符转义，不是 UTF-8 的字节写 \xNN
+fn write_quoted(w: io.Writer, s: []const u8) !void {
+    try w.write("\"");
+    var from: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const n = sequence(s[i..]);
+        const plain = n > 1 or (n == 1 and s[i] >= 0x20 and s[i] != 0x7f and s[i] != '"' and s[i] != '\\');
+        if (plain) {
+            i += n;
+            continue;
+        }
+        try w.write(s[from..i]);
+        switch (s[i]) {
+            '"' => try w.write("\\\""),
+            '\\' => try w.write("\\\\"),
+            '\n' => try w.write("\\n"),
+            '\r' => try w.write("\\r"),
+            '\t' => try w.write("\\t"),
+            else => {
+                try w.write("\\x");
+                try write_uint(w, s[i], .{ .base = 16, .width = 2, .zero = true });
+            },
+        }
+        i += 1;
+        from = i;
+    }
+    try w.write(s[from..]);
+    try w.write("\"");
+}
