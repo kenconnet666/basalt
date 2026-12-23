@@ -1172,7 +1172,7 @@ pub fn probe_module(c: *Checker, m: *Symbol, types_only: bool) void {
 // 内建类型的方法（calls.bsl 的 builtin_method 同样的来处）：字节的切片是 std.core.text.str 和 std.core.collections.slice 的，
 // 别的切片、数组只有后者，数是 std.core.math.num 的；要是 pub 的函数，第一个参数是接收者
 fn probe_builtin_methods(c: *Checker, t: *Type) void {
-    const num = t.data == .int or t.data == .float;
+    const num = t.data == .int or t.data == .float or t.data == .decimal;
     const elem = switch (t.data) { .slice => |s| s.elem, .array => |x| x.elem, else => if (num) t else return };
     const bytes = !num and elem.data == .int and elem.data.int.bits == 8 and !elem.data.int.is_signed;
     const names = [_][]const u8{ "std.core.math.num", "std.core.text.str", "std.core.collections.slice" };

@@ -461,17 +461,34 @@ pub fn op_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr, t: *Type
         return st(b, n.span, .{ .expr = call_op(b, f, &.{ lhs, y }, n.span) });
     }
     const blk = new_block(b, n.span);
-    var place = lhs;
-    if (lhs.data != .local and lhs.data != .global) {
-        const at = n_span(b, lhs);
-        const addr = addr_of(b, lhs, at);
-        const l = hidden_local(b, "__lhs", addr.ty, at);
-        blk.stmts.push(b.al(), var_stmt(b, at, l, addr));
-        place = mk_at(b, lhs.ty, lhs.span, .{ .deref = local_ref(b, l, at) });
-    }
-    const v = op_binary(b, bin_name, place, a.rhs, null, n.span, n.span);
+    const place = once(b, lhs, blk);
+    return store_back(b, n, blk, place, op_binary(b, bin_name, place, a.rhs, null, n.span, n.span));
+}
+
+/// 十进制、定点的 a += b：运算是函数调用或者带小数位的乘除，不是机器的一条指令，写成 a = a + b
+pub fn number_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr, op: hir.BinOp) ?*hir.Stmt {
+    const blk = new_block(b, n.span);
+    const place = once(b, lhs, blk);
+    const rhs = expr(b, a.rhs, lhs.ty);
+    if (is_err(rhs.ty)) return null;
+    const v = if (lhs.ty.is_decimal()) decimal_binary(b, op, place, rhs, n.span, n.span)
+        else fixed_binary(b, op, place, rhs, n.span, n.span);
+    return store_back(b, n, blk, place, v);
+}
+
+// 复合赋值的左边要读一次、写一次，里面的下标、调用只算一次：不是变量的先取地址存进 blk
+fn once(b: *Body, lhs: *hir.Expr, blk: *hir.Block) *hir.Expr {
+    if (lhs.data == .local or lhs.data == .global) return lhs;
+    const at = n_span(b, lhs);
+    const addr = addr_of(b, lhs, at);
+    const l = hidden_local(b, "__lhs", addr.ty, at);
+    blk.stmts.push(b.al(), var_stmt(b, at, l, addr));
+    return mk_at(b, lhs.ty, lhs.span, .{ .deref = local_ref(b, l, at) });
+}
+
+fn store_back(b: *Body, n: *ast.Node, blk: *hir.Block, place: *hir.Expr, v: *hir.Expr) ?*hir.Stmt {
     if (is_err(v.ty)) return null;
-    const s = st(b, n.span, .{ .assign = .{ .lhs = place, .rhs = coerce(b, v, lhs.ty) } });
+    const s = st(b, n.span, .{ .assign = .{ .lhs = place, .rhs = coerce(b, v, place.ty) } });
     if (blk.stmts.items.len == 0) return s;
     blk.stmts.push(b.al(), s);
     return st(b, n.span, .{ .block = blk });

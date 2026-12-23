@@ -1580,6 +1580,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         return st(b, n.span, .{ .compound_assign = .{ .op = vop, .lhs, .rhs = bin.data.binary.rhs } });
     }
     const op = compound_op(a.op).!;
+    if (lhs.ty.is_decimal() or lhs.ty.is_fixed()) return number_assign(b, n, a, lhs, op);
     if (flags_enum(lhs.ty)) { // x |= .ctrl：位标志只有 | & ^
         if (op != .bor and op != .band and op != .bxor) {
             rep(b, "S002", n.span, $"'{tok_text(a.op)}' doesn't apply to flags (use |= &= ^=)");

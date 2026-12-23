@@ -533,7 +533,7 @@ fn value(T: type, p: *Parser) !T {
     } else if (#type_kind(T) == .float) {
         const tok = try p.number();
         return fmt.parse_float(T, tok) catch return p.fail(error.invalid_number);
-    } else if (comptime is_decimal(T)) { // 十进制：数的文本原样转（0.10 就是 0.10，不经过二进制浮点）
+    } else if (comptime decimal.is_decimal(T)) { // 十进制：数的文本原样转（0.10 就是 0.10，不经过二进制浮点）
         const tok = try p.number();
         return decimal.parse(T, tok) ?? return p.fail(error.invalid_number);
     } else if (#type_kind(T) == .optional) {
@@ -740,7 +740,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
         }
     } else if (#type_kind(T) == .bool) {
         return w.write(if (v) "true" else "false");
-    } else if (#type_kind(T) == .int or #type_kind(T) == .float or (comptime is_decimal(T))) {
+    } else if (#type_kind(T) == .int or #type_kind(T) == .float or (comptime decimal.is_decimal(T))) {
         return w.print($"{v}");
     } else if (#type_kind(T) == .optional) {
         if (v != null) return write_with(w, v, opts);
@@ -1144,10 +1144,6 @@ pub fn read(a: mem.Allocator, text: []const u8, f: Fn(Reader) $R) !R {
 import std.core.testing;
 
 // 十进制（d64 … d512；#type_kind 没有单独的一类）
-fn is_decimal(T: type) bool {
-    return T == d64 or T == d128 or T == d256 or T == d512;
-}
-
 test "json.parse：十进制按数的文本原样读（不经过二进制浮点）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();

@@ -518,6 +518,26 @@ pub fn max(a: $T, b: T) T {
     return if (cmp(a, b) >= 0) a else b;
 }
 
+pub fn is_decimal(T: type) bool {
+    return T == d64 or T == d128 or T == d256 or T == d512;
+}
+
+// 四舍五入到小数点后 digits 位（负的往左数），正好一半的远离 0
+pub fn round_to(x: $T, places: i32) T {
+    const U = #Int(.unsigned, #bits(T));
+    const X = #Int(.unsigned, 2 * #bits(U));
+    const u = #bit_cast(U, x);
+    const scale = scale_of(U, u) as i32;
+    if (places >= scale) return x;
+    const drop = (scale - places) as u32;
+    const coef = coef_of(U, u);
+    if (drop > digits(U, coef)) return 0; // 比一半小
+    const p = pow10(X, drop);
+    const q = (coef as X + p / 2) / p;
+    const mag = if (places >= 0) q else q * pow10(X, #abs(places) as u32); // 往左数：补回 0
+    return #bit_cast(T, fit(U, X, is_neg(U, u), #max(places, 0) as u32, mag) ?? overflow());
+}
+
 pub fn normalize(x: $T) T {
     const U = #Int(.unsigned, #bits(T));
     return #bit_cast(T, normalize_bits(U, #bit_cast(U, x)));

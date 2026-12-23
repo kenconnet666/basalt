@@ -295,6 +295,36 @@ pub fn subst(cx: *Cx, home: *Checker, n: *ast.Node, params: []const ast.Param, a
             y.args = out;
             return cx.mk(.{ .builtin_call = y });
         },
+        .slice => |x| { // p.title[0..6]
+            const base = subst(cx, home, x.base, params, args) ?? return null;
+            const lo = subst(cx, home, x.lo, params, args) ?? return null;
+            const hi = if (x.hi) |h| subst(cx, home, h, params, args) ?? return null else null;
+            return cx.mk(.{ .slice = .{ .base, .lo, .hi } });
+        },
+        .index => |x| {
+            if (x.more.len != 0) return null;
+            const base = subst(cx, home, x.base, params, args) ?? return null;
+            return cx.mk(.{ .index = .{ .base, .index = subst(cx, home, x.index, params, args) ?? return null } });
+        },
+        .range => |x| {
+            var y = x;
+            if (x.lo) |v| y.lo = subst(cx, home, v, params, args) ?? return null;
+            if (x.hi) |v| y.hi = subst(cx, home, v, params, args) ?? return null;
+            return cx.mk(.{ .range = y });
+        },
+        .in_expr => |x| {
+            var y = x;
+            y.value = subst(cx, home, x.value, params, args) ?? return null;
+            y.set = subst(cx, home, x.set, params, args) ?? return null;
+            y.op_span = cx.synth();
+            return cx.mk(.{ .in_expr = y });
+        },
+        .unwrap_error => |x| return cx.mk(.{ .unwrap_error = subst(cx, home, x, params, args) ?? return null }),
+        .istring => |parts| { // $"{u.last}{u.first}"
+            const out = mem.dupe(cx.al(), ast.IStringPart, parts);
+            for *x in out { if (x.expr) |e| x.expr = subst(cx, home, e, params, args) ?? return null; }
+            return cx.mk(.{ .istring = out });
+        },
         .as_expr => |x| return cx.mk(.{ .as_expr = .{
             .value = subst(cx, home, x.value, params, args) ?? return null,
             .ty = x.ty

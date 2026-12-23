@@ -1,5 +1,5 @@
 //*
-数的方法（syntax.md 第 8 节；2026-12-13 方法写法盘点时加的，自己定的）：整数、浮点的值上写 x.名字(…) 就是调这里的 名字(x, …)，
+数的方法（syntax.md 第 8 节；2026-12-13 方法写法盘点时加的，自己定的）：整数、浮点、十进制（d64……）的值上写 x.名字(…) 就是调这里的 名字(x, …)，
 同字符串、切片的方法（std.core.text.str、std.core.collections.slice），只来自 std 固定的模块，用户不能加。
 
     const v = speed.clamp(0, 10);       // #min(#max(speed, 0), 10)
@@ -7,6 +7,8 @@
     const m = t.lerp(1.0, 0.5);         // 浮点的
     const off = size.next_multiple_of(16);   // 往上取到 16 的倍数（无符号整数）
 *//
+
+import .decimal;
 
 // 夹在 [lo, hi] 里
 pub fn clamp(x: $T, lo: T, hi: T) T {
@@ -44,6 +46,16 @@ pub fn sign(x: $T) T {
 }
 
 // a 到 b 之间按 t 插值（浮点）
+// 四舍五入到小数点后 digits 位，正好一半的远离 0（同 #round）；digits 是负的往左数：-2 是到百位。
+// 十进制的是精确的；浮点的先乘再取整，2.675 这种存不准的按存下来的值算
+pub fn round_to(x: $T, digits: i32) T {
+    if (comptime decimal.is_decimal(T)) return decimal.round_to(x, digits);
+    float(T);
+    var by: T = 1;
+    for _ in [0..#abs(digits)) { by *= 10; }
+    return if (digits >= 0) #round(x * by) / by else #round(x / by) * by;
+}
+
 pub fn lerp(a: $T, b: T, t: T) T {
     float(T);
     return a + (b - a) * t;
@@ -160,7 +172,8 @@ fn integer(T: type) void {
 }
 
 fn numeric(T: type) void {
-    if (#type_kind(T) != .int and #type_kind(T) != .float) #compile_error("number methods take an integer or a float");
+    if (comptime (#type_kind(T) != .int and #type_kind(T) != .float and !decimal.is_decimal(T)))
+        #compile_error("number methods take an integer, a float or a decimal");
 }
 
 fn unsigned(T: type) void {
@@ -191,6 +204,19 @@ test "数的方法：掩码、检查算术、旋转和位计数" {
     try #expect(x.rotate_left(9) == 3 and x.rotate_right(1) == 0xc0 and x.count_ones() == 2);
     try #expect((0 as u8).leading_zeros() == 8 and (8 as u16).trailing_zeros() == 3);
     try #expect((1 as u8).reverse_bits() == 128 and (0xff00 as u16).swap_bytes() == 255);
+}
+
+test "数的方法：十进制也能用；保留几位小数" {
+    const d: d128 = -2.345;
+    try #expect(d.abs() == 2.345 and d.sign() == -1 and d.min(1) == d and d.clamp(-1, 1) == -1);
+    try #expect(d.round_to(2) == -2.35
+        and d.round_to(5) == d
+        and d.round_to(0) == -2
+        and (1250 as d64).round_to(-2) == 1300);
+    try #expect((49 as d64).round_to(-2) == 0 and (50 as d64).round_to(-2) == 100 and (5 as d64).round_to(-9) == 0);
+    try #expect((2.5 as f64).round_to(0) == 3
+        and (-1.25 as f64).round_to(1) == -1.3
+        and (1234.0 as f32).round_to(-2) == 1200);
 }
 
 test "数的方法：next_multiple_of" {
