@@ -493,7 +493,8 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   说明里写着怎么改，人来挑。
   **拼错的名字**（2026-12-23）：不认识的名字 / 函数 / 类型、没有的字段 / 方法 / 成员、模块里没有的，报错末尾接 `did you mean 'x'?`
   （候选是那个位置能写的名字，最像的怎么算照 rustc、TypeScript：编辑距离不超过名字长度的三分之一，相邻两个字对调算一步，
-  只差大小写的最像；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
+  只差大小写、下划线的最像——`startsWith` 是 `starts_with`；拼写上没有像的，再看是不是别的语言里的叫法——`append` 之于 `push`、
+  `length` / `size` 之于 `len`、`dirname` 之于 `parent`，表在检查器的 `sema/spelling.bsl`，同 rustc 的 `rustc_confusables`；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
   编辑器里列出来给人挑、不当首选，`basalt fix` 不套用，加 `--guesses` 才套（自己定的，同 rustc 的 MaybeIncorrect）。语法错恢复时同一个函数里后面的错可能下一遍才报出来，`basalt fix` 跑两遍。
 - **差一步就对的说出那一步**（2026-12-23）：类型对不上（S002）时常见的几种在后面接半句——可空的值（`??`、`.!`、`if (x) |v|`）、
   可能出错的值（`try`、`catch`、`.!`）、该传地址（`&x`）、该解引用（`.*`）、切片当指针（`.ptr`）、数组当切片（`&x`）、

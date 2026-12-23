@@ -49,6 +49,13 @@ pub fn main() void {
     const name = "abc";
     _ = name.starts_wth("a"); // #error(S012): []const u8 has no method 'starts_wth'; did you mean 'starts_with'?
     _ = name.lenn; // #error(S012): []const u8 has no field 'lenn'
+    // 只差下划线和大小写的是同一个名字；别的语言里的叫法（拼写上没有像的时才看）
+    _ = name.startsWith("a"); // #error(S012): []const u8 has no method 'startsWith'; did you mean 'starts_with'?
+    _ = name.includes("b"); // #error(S012): []const u8 has no method 'includes'; did you mean 'contains'?
+    xs.append(2); // #error(S012): List(u8) has no method 'append'; did you mean 'push'?
+    _ = xs.items.size(); // #error(S012): []u8 has no method 'size'; did you mean 'len'?
+    _ = io.path.dirname("a/b"); // #error(S012): module 'io.path' has no 'dirname'; did you mean 'parent'?
+    _ = mem.clone(mem.c_allocator(), u8, name); // #error(S012): module 'mem' has no 'clone'; did you mean 'dupe'?
     _ = frobnicate; // #error(S001): unknown name 'frobnicate'
     _ = p.zz; // #error(S012): 'P' has no field 'zz'
     io.println($"{total} {c == .red} {count} {q == .red}");

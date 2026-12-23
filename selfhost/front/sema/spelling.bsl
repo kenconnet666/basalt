@@ -1,13 +1,14 @@
 //*
 拼错了的名字：报“不认识这个名字 / 没有这个字段”时给出最像的那个（did you mean）和一键改法。
-最像怎么算在 std.core.text.nearest（照 rustc、TypeScript 的界限）。
+最像怎么算在 std.core.text.nearest（照 rustc、TypeScript 的界限；只差下划线和大小写的算同一个：startsWith 是 starts_with）。
+拼写上没有像的，再看是不是别的语言里的叫法（append 之于 push，下面的 same_meaning；同 rustc 的 rustc_confusables）。
 候选的范围同查名字（resolve.lookup）、取成员（code_index.probe_type）的，但只看名字、不解析声明：
 报错的路上不再惹出别的错。
 *//
 
 import std.core.fmt;
 import std.core.collections.{HashMap};
-import std.core.text.{Nearest};
+import std.core.text.{Nearest, same_loosely};
 import basalt.syntax.ast;
 import .types.{Type};
 import .checker;
@@ -20,7 +21,7 @@ import .body.{Body};
 /// 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的、内建类型。
 /// types_only：写类型的位置，只给能当类型的。没有像的给 ""
 pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only: bool) []const u8 {
-    var n = Nearest.to(name);
+    var n = near(name);
     const c = x.c;
     if (!types_only) {
         var body = scope;
@@ -63,7 +64,7 @@ pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only
             offer_table(&n, &c.w.mods[g.unit], &c.w.mods[g.unit].syms, true, false, types_only);
     }
     for t in builtin_types { n.offer(t); }
-    return n.best;
+    return n.pick();
 }
 
 // 任意位宽的整数（u7、i128）不列：常用的这些够认出 ussize、boool、flaot
@@ -74,7 +75,7 @@ const builtin_types = [_][]const u8{
 
 /// x.name（on_type 为假：值的字段、变体、方法）、T.name / .name（on_type：枚举的成员、变体、类型里的函数和常量）
 pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []const u8 {
-    var n = Nearest.to(name);
+    var n = near(name);
     var t = t0;
     if (on_type) {
         if (t.data == .optional) t = t.data.optional;
@@ -83,7 +84,7 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
     if (t.data == .pointer and !t.data.pointer.many and !on_type) t = t.data.pointer.elem;
     offer_fields(&n, t, on_type);
     if (!on_type) offer_builtin_methods(&n, c, t);
-    const nd = t.named() ?? return n.best;
+    const nd = t.named() ?? return n.pick();
     var it = nd.methods.iter();
     while (it.next()) |e| {
         if (on_type or ast.receives(e.value.decl, nd.display)) offer_plain(&n, e.key);
@@ -95,24 +96,63 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
     if (on_type) {
         for *m in nd.members.items { offer_plain(&n, m.name); }
     }
-    return n.best;
+    return n.pick();
 }
 
 /// 结构体字面量、解构里的 .name：只有字段（联合是变体，枚举是成员）
 pub fn of_field(t: *Type, name: []const u8) []const u8 {
-    var n = Nearest.to(name);
+    var n = near(name);
     offer_fields(&n, t, false);
     if (t.data == .enum_) {
         for m in t.data.enum_.members.items { n.offer(m.name); }
     }
-    return n.best;
+    return n.pick();
 }
 
 /// 模块.name：它 pub 的声明（pub import 转出的也在里面）
 pub fn of_export(m: *Checker, name: []const u8, types_only: bool) []const u8 {
-    var n = Nearest.to(name);
+    var n = near(name);
     offer_table(&n, m, &m.syms, true, false, types_only);
-    return n.best;
+    return n.pick();
+}
+
+// 一个意思在各个语言、各个库里的叫法，一行一组：写了其中一个、那个位置没有它、有同组的另一个，就提那另一个。
+// 只收意思确实一样的（每组开头是这里 std 的叫法，候选里有好几个时给靠前的；别的语言的名字往后放）；一个名字只进一组
+const same_meaning = [_][]const []const u8{
+    &.{ "push", "append", "add", "push_back", "emplace_back" },
+    &.{ "pop", "pop_back", "remove_last" },
+    &.{ "len", "length", "size", "count" },
+    &.{ "contains", "includes", "has", "contains_key", "has_key" },
+    &.{ "index_of", "find", "position", "find_index" },
+    &.{ "remove", "delete", "erase" },
+    &.{ "is_empty", "empty" },
+    &.{ "starts_with", "has_prefix" },
+    &.{ "ends_with", "has_suffix" },
+    &.{ "to_lower", "lower", "lowercase", "to_lowercase" },
+    &.{ "to_upper", "upper", "uppercase", "to_uppercase" },
+    &.{ "trim", "strip" },
+    &.{ "parent", "dirname", "dir_name" },
+    &.{ "file_name", "basename", "base_name" },
+    &.{ "extension", "ext", "extname" },
+    &.{ "println", "puts", "writeln", "print_line" },
+    &.{ "deinit", "free", "destroy", "dispose", "drop" },
+    &.{ "init", "new", "create" },
+    &.{ "put", "set", "insert" },
+    &.{ "dupe", "clone", "duplicate" },
+    &.{ "sleep", "delay" },
+};
+
+fn near(name: []const u8) Nearest {
+    var n = Nearest.to(name);
+    for group in same_meaning {
+        for word in group {
+            if (same_loosely(word, name)) {
+                n.alternates = group;
+                return n;
+            }
+        }
+    }
+    return n;
 }
 
 /// 报错。like 不空时接一句 did you mean，at 里的名字挂上改成 like 的改法（at 的末尾得正是 name：.name 的点留着）。

@@ -6,10 +6,18 @@ TypeScript 的 getSpellingSuggestion）。
     for f in fields { n.offer(f.name); }
     if (n.found()) |name| { … }          // "width"
 
-怎么算像：只差大小写的最像；不然看编辑距离（加、删、改一个字，或者相邻两个字对调，各算 1），不超过名字长度的三分之一
+怎么算像：只差大小写、下划线的最像（startsWith 是 starts_with）；不然看编辑距离（加、删、改一个字，或者相邻两个字对调，各算 1），不超过名字长度的三分之一
 （3～5 个字的名字差 1，6～8 个字的差 2……）。一两个字的名字只认大小写不同的：差一个字的到处都是。
 一样近的：不比 name 短的优先（漏打一个字比多打一个字常见：printn 是 println 不是 print），再取字典序小的——
 结果不跟着候选给的先后变（候选常是从哈希表里遍历出来的）。按字节算，名字都是 ASCII 时就是按字；超过 64 字节的名字不比。
+
+别的叫法：拼写上没有像的时候，候选里要是有 alternates 里的名字（调用的人给的同义的名字：append 之于 push），给它；
+候选里有好几个时给 alternates 里排在前面的。
+
+    var n = text.Nearest.to("append");
+    n.alternates = &.{ "push", "add" };
+    n.offer("push");
+    n.pick()                              // "push"
 *//
 
 import .ascii;
@@ -53,7 +61,10 @@ fn less(x: []const u8, y: []const u8) bool {
 pub const Nearest = struct {
     name: []const u8,
     best: []const u8 = "",
-    distance: u32 = 0xffffffff, // best 离 name 多远；只差大小写的算 0
+    distance: u32 = 0xffffffff, // best 离 name 多远；只差大小写、下划线的算 0
+    alternates: []const []const u8 = &.{}, // name 的别的叫法，更该给的在前：拼写上没有像的时，候选里有其中一个就给它
+    other: []const u8 = "", // 候选里碰上的那个别的叫法
+    other_rank: usize = 0, // 它在 alternates 里排第几
 
     pub fn to(name: []const u8) Nearest {
         return .{ .name };
@@ -66,7 +77,17 @@ pub const Nearest = struct {
 
     pub fn offer(self: *Nearest, candidate: []const u8) void {
         if (candidate.len == 0 or candidate == self.name) return;
-        if (ascii.eql_ignore_case(candidate, self.name)) {
+        for alt, rank in self.alternates, [0..) {
+            if (!same_loosely(candidate, alt)) continue;
+            if (self.other.len == 0
+                    or rank < self.other_rank
+                    or (rank == self.other_rank and less(candidate, self.other))) {
+                self.other = candidate;
+                self.other_rank = rank;
+            }
+            break;
+        }
+        if (same_loosely(candidate, self.name)) {
             if (self.distance != 0 or less(candidate, self.best)) self.best = candidate;
             self.distance = 0;
             return;
@@ -86,10 +107,30 @@ pub const Nearest = struct {
         self.distance = d;
     }
 
+    /// 拼写上最像的那个（没有是 null）
     pub fn found(self: *const Nearest) ?[]const u8 {
         return if (self.best.len == 0) null else self.best;
     }
+
+    /// 拼写上最像的；没有就给候选里那个别的叫法；都没有是 ""
+    pub fn pick(self: *const Nearest) []const u8 {
+        return if (self.best.len != 0) self.best else self.other;
+    }
 };
+
+/// 不管大小写和下划线是不是一个名字（startsWith、starts_with、STARTS_WITH）
+pub fn same_loosely(x: []const u8, y: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < x.len and x[i] == '_') i += 1;
+        while (j < y.len and y[j] == '_') j += 1;
+        if (i == x.len or j == y.len) return i == x.len and j == y.len;
+        if (ascii.to_lower(x[i]) != ascii.to_lower(y[j])) return false;
+        i += 1;
+        j += 1;
+    }
+}
 
 // ---------------------------------------------------------------- 测试
 
@@ -140,4 +181,33 @@ test "最像的名字：界限跟着名字的长度，只差大小写的最像�
     var only_short = Nearest.to("pussh");
     only_short.offer("push");
     try #expect(only_short.found().! == "push");
+}
+
+test "最像的名字：只差下划线和大小写的算同一个；别的叫法在拼写上没有像的时候才给" {
+    try #expect(same_loosely("startsWith", "starts_with") and same_loosely("_a_B", "ab") and same_loosely("", "__"));
+    try #expect(!same_loosely("starts", "starts_with") and !same_loosely("ab", "abc") and !same_loosely("a_c", "abc"));
+
+    var camel = Nearest.to("toStr"); // 5 个字、差 2 步：按编辑距离不算像，按“只差下划线和大小写”算
+    for c in ([_][]const u8{ "to_int", "to_str", "store" }) { camel.offer(c); }
+    try #expect(camel.pick() == "to_str" and camel.distance == 0);
+
+    var other = Nearest.to("append");
+    other.alternates = &.{ "push", "add" };
+    for c in ([_][]const u8{ "pop", "push", "len" }) { other.offer(c); }
+    try #expect(other.found() == null and other.pick() == "push");
+
+    var ranked = Nearest.to("size"); // 候选里有两个别的叫法：给排在前面的
+    ranked.alternates = &.{ "len", "count" };
+    for c in ([_][]const u8{ "count", "len" }) { ranked.offer(c); }
+    try #expect(ranked.pick() == "len");
+
+    var both = Nearest.to("lenght"); // 拼写上像的先
+    both.alternates = &.{ "size", "count" };
+    for c in ([_][]const u8{ "size", "length" }) { both.offer(c); }
+    try #expect(both.pick() == "length");
+
+    var none = Nearest.to("append");
+    none.alternates = &.{ "push", "add" };
+    none.offer("pop");
+    try #expect(none.pick() == "");
 }
