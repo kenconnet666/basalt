@@ -1271,6 +1271,8 @@ test "采样的目标 busy marker fixture" {
     for x in args.list { if (x == busy_name) watched_total = #trunc(u32, spin_here(5000)); }
 }
 
+// 看时间的（采到几个、落在哪看机器忙不忙：CI 上只采到十几个，WSL 里别的测试同时跑时只有六成落在那个函数里）：--slow 才跑
+@tag(.slow)
 test "采样：时间花在哪个函数看得出来；目标退出了就停（Windows、Linux）" {
     if (posix.darwin or builtin.arch != "x86_64") return;
     var arena = mem.Arena.init(testing.allocator());

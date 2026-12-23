@@ -475,6 +475,7 @@ const Session = struct {
         if (ctrl.adjust and ev == .paused) return;
         ctrl.adjust = false;
         var stop = Body{ .thread_id = d.event_tid, .all_threads_stopped = true };
+        var hit: [1]u32 = .{0}; // 停在哪个断点上：要活到事件发出去（写成 &.{id} 的话出了那个分支就没了，Linux 上发出去的是 0）
         switch (ev) {
             .exited => |code| {
                 self.close();
@@ -491,7 +492,8 @@ const Session = struct {
                     stop.reason = "entry";
                 } else {
                     stop.reason = "breakpoint";
-                    stop.hit_breakpoint_ids = &.{id};
+                    hit[0] = id;
+                    stop.hit_breakpoint_ids = hit[0..];
                 }
             },
             .watchpoint => stop.reason = "data breakpoint",

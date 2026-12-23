@@ -429,7 +429,7 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
         request('configurationDone')
         stop = event('stopped')
         tid = stop['threadId']
-        assert stop['reason'] == 'breakpoint' and stop['hitBreakpointIds'] == [bp['id']]
+        assert stop['reason'] == 'breakpoint' and stop['hitBreakpointIds'] == [bp['id']], (stop, bp)
         assert tid in [t['id'] for t in request('threads')['threads']]
         top = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
         assert top['line'] == 12 and top['source']['name'] == 'hello.bsl', top
