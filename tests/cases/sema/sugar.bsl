@@ -56,6 +56,12 @@ fn takes(p: struct { x: i32 }) void { // #error(S005): only allowed as a functio
     _ = p;
 }
 
+// 报错里说的是写的那种类型，不都叫 struct
+const Holder = struct {
+    state: enum { idle, busy }, // #error(S005): an anonymous enum type
+    payload: union { a: i32, b: f32 } // #error(S005): 'const Name = union
+};
+
 fn g(p: P, o: Opts, n: u32) void {
     const .{ .x, .z } = p; // #error(S012): has no field 'z'
     const .{ a, b } = p; // #error(S002): destructures a tuple, found P

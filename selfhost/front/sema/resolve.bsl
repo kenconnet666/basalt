@@ -932,6 +932,15 @@ fn pointee(x: Ctx, n: ?*ast.Node) *Type {
     return resolve_type(x, n);
 }
 
+// 报错里说的是哪种类型
+fn container_word(kind: ast.ContainerKind) []const u8 {
+    return switch (kind) {
+        .struct_ => "struct",
+        .enum_ => "enum",
+        .union_ => "union",
+    };
+}
+
 pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
     const n = n0 ?? return x.error_t();
     switch (n.data) {
@@ -1096,10 +1105,11 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             return x.tt().tuple(elems);
         },
-        .container_type => {
+        .container_type => |c| {
+            const word = container_word(c.kind);
             report(
                 x, "S005", n.span,
-                $"an anonymous struct type is only allowed as a function's return type (or a union variant's payload); declare it: 'const Name = struct {{ … }};'"
+                $"an anonymous {word} type is only allowed as a function's return type (or a union variant's payload); declare it: 'const Name = {word} {{ … }};'"
             );
             return x.error_t();
         },
@@ -3158,9 +3168,10 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         if (compile_time_param(p)) continue; // 编译期参数的默认值在调用处按实例的绑定算（calls.generic_call）
         var t = x.error_t();
         if (p.ty != null and p.ty.!.data == .container_type) {
+            const word = container_word(p.ty.!.data.container_type.kind);
             report(
                 x, "S005", p.ty.!.span,
-                $"an anonymous struct type is only allowed as a function's return type; declare it: 'const Name = struct {{ … }};'"
+                $"an anonymous {word} type is only allowed as a function's return type; declare it: 'const Name = {word} {{ … }};'"
             );
         } else {
             t = resolve_type(x, p.ty);
