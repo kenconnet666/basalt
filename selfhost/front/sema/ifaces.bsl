@@ -314,7 +314,8 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     const sig = iface_slot_sig(b.x.c.w, it, i);
     const ps = sig.data.function.params;
     if (args.len + 1 != ps.len) {
-        rep(b, "S010", n.span, $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}");
+        const other = spelling.module_function(b.x.c, b.at(f.name_span), m.owner_unit, f.name) ?? "";
+        rep(b, "S010", n.span, $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}{other}");
         return error_expr(b, n.span);
     }
     var out = List(*hir.Expr).init(b.al());

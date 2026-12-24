@@ -888,6 +888,22 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?[
     return null;
 }
 
+/// 接口的方法调错了个数（a.free(xs)：mem.Allocator 的 free 是底下的接口，收指针、大小、对齐）：声明这个接口的模块里
+/// 另有同名的函数（带类型的那个，mem.free(a, xs)）时说它；这个文件 import 了那个模块才说（说得出怎么写）
+pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8) ?[]const u8 {
+    for *s in c.symbols.items {
+        if (s.kind != .module or s.unit == checker.no_unit) continue;
+        const m = &c.w.mods[s.unit];
+        if (s.unit != declared_in and m.src().package != c.w.mods[declared_in].src().package) continue;
+        if (!resolve.exports_fn(m, name, at)) continue;
+        return fmt.alloc_print(
+            c.al(),
+            $"; the function '{s.name}.{name}' of that module is likely what's meant: '{s.name}.{name}(x, …)' with the value as its first argument"
+        );
+    }
+    return null;
+}
+
 /// 函数体里报：同 body.rep
 pub fn rep_like(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp, name: []const u8, like: []const u8) void {
     report(b.x.c, code, b.at(span), fmt.alloc_print(b.al(), s), name, like);

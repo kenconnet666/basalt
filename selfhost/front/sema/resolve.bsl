@@ -277,6 +277,12 @@ pub fn exports(m: *Checker, name: []const u8) ?*Symbol {
 }
 
 /// m 导出的函数 name（转出的跟着走到真正的声明）；没有、不是函数、是泛型的模板给 null。只是看看，不报错
+/// m 导出的 name 是不是函数（泛型的也算）；不报错
+pub fn exports_fn(m: *Checker, name: []const u8, at: Span) bool {
+    const s = export_symbol(m, name, at, true, "") ?? return false;
+    return s.kind == .fn_;
+}
+
 pub fn exported_fn(m: *Checker, name: []const u8, at: Span) ?*hir.Function {
     const s = export_symbol(m, name, at, true, "") ?? return null;
     if (s.kind != .fn_ or s.generic) return null;

@@ -1,6 +1,7 @@
 // 别的语言带过来的写法：Rust / Kotlin 的 if c { a } else { b }（块当值）、Java / C# 的 default =>——各报一条、带改法，
 // 照这里的写法接着解析，后面不连带报错（basalt fix 改完就能过）
 import std.io;
+import std.core.mem;
 
 fn size(n: i32) []const u8 {
     return if (n > 3) { "big" } // #error(P001): a block has no value here (its last line isn't its result): write the value without the braces, 'if (cond) a else b'
@@ -33,8 +34,14 @@ fn pairs(m: []const i32) void {
     _ = m;
 }
 
+// a.free(xs)（Zig 的习惯）：Allocator 的 free 是底下的接口（指针、大小、对齐），带类型的是 mem.free(a, xs)
+fn drop(a: mem.Allocator, xs: []u32) void {
+    a.free(xs); // #error(S010): 'Allocator.free' takes 3 arguments, got 1; the function 'mem.free' of that module is likely what's meant: 'mem.free(x, …)'
+}
+
 pub fn main() void {
     io.println($"{size(1)} {step(1)} {word(1)}");
     plain(1);
     pairs(&.{});
+    drop(mem.c_allocator(), &.{});
 }
