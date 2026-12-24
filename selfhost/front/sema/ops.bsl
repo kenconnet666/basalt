@@ -369,12 +369,38 @@ pub fn items_field(t: *const Type) bool {
     return si.fields.items[i].ty.data == .slice;
 }
 
+// 这个类型不能这么下标：说它该怎么写
+fn no_index(b: *Body, t: *Type, n: *ast.Node, ix: ast.IndexExpr) void {
+    const nt = t.named().!;
+    if (nt.ops.contains("operator[]")) {
+        rep(b, "S012", n.span, $"{nt.display} has no 'operator[]' taking these indices");
+    } else if (items_field(t)) { // List：下标写在它的 items 上
+        rep(b, "S002", n.span, $"can't index {nt.display} itself: its elements are in '.items', write '.items[i]'");
+        const at = b.at(ix.base.span);
+        b.x.c.fix("write '.items'", .{ .unit = at.unit, .begin = at.end, .end = at.end }, ".items");
+    } else if (nt.methods.contains("get")) { // HashMap：查用 get、放用 put
+        const store = if (nt.methods.contains("put")) ", store one with '.put(a, key, value)'" else "";
+        rep(
+            b, "S002", n.span,
+            $"can't index {nt.display}: look a key up with '.get(key)'{store} (it has no 'operator[]')"
+        );
+    } else {
+        rep(b, "S002", n.span, $"can't index {nt.display} (only arrays, slices, [*]T and types with 'operator[]')");
+    }
+}
+
 // a[i] / g[x, y]：operator[]，返回指针时解一层（能赋值、取地址）
 pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     var args = List(*hir.Expr).init(b.al());
     defer args.deinit();
     args.push(base);
     const nargs = 2 + ix.more.len;
+    // xs[^1]（List）：说下标写在 .items 上，不说“^n 只在下标里”
+    const from_end = ix.index.data == .unary and ix.index.data.unary.op == .caret;
+    if (from_end and !t.named().!.ops.contains("operator[]")) {
+        no_index(b, t, n, ix);
+        return error_expr(b, n.span);
+    }
     args.push(op_operand(b, ix.index, t, "operator[]", nargs, 1));
     for m, i in ix.more, [0..) { args.push(op_operand(b, m, t, "operator[]", nargs, i + 2)); }
     for x in args.items {
@@ -382,26 +408,7 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
     }
     const f = pick_op(b, t, "operator[]", args.items);
     if (f == null) {
-        if (t.named().!.ops.contains("operator[]")) {
-            rep(b, "S012", n.span, $"{t.named().!.display} has no 'operator[]' taking these indices");
-        } else if (items_field(t)) { // List：下标写在它的 items 上
-            rep(
-                b, "S002", n.span,
-                $"can't index {t.named().!.display} itself: its elements are in '.items', write '.items[i]'"
-            );
-            const at = b.at(ix.base.span);
-            b.x.c.fix("write '.items'", .{ .unit = at.unit, .begin = at.end, .end = at.end }, ".items");
-        } else if (t.named().!.methods.contains("get")) { // HashMap：查用 get、放用 put
-            rep(
-                b, "S002", n.span,
-                $"can't index {t.named().!.display}: look a key up with '.get(key)' (it has no 'operator[]')"
-            );
-        } else {
-            rep(
-                b, "S002", n.span,
-                $"can't index {t.named().!.display} (only arrays, slices, [*]T and types with 'operator[]')"
-            );
-        }
+        no_index(b, t, n, ix);
         return error_expr(b, n.span);
     }
     const r = call_op(b, f, args.items, n.span);

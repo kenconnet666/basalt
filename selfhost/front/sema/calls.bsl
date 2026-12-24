@@ -216,9 +216,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                         );
                 } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
                     rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
-                } else {
+                } else if (!on_items(b, t, f, true)) {
                     const like = spelling.of_member(b.x.c, t, f.name, false);
-                    if (like.len != 0 or !on_items(b, t, f))
+                    if (like.len != 0 or !on_items(b, t, f, false))
                         spelling.rep_like(
                             b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name, like
                         );
@@ -322,13 +322,18 @@ pub fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
 }
 
 // List 这样把元素放在 items（一段切片）里的类型上没有方法 f、切片上有（xs.contains(1)、xs.sort()）或者另有写法（xs.first()）：
-// 说写在 .items 上；名字对得上的带改法
-fn on_items(b: *Body, t: *Type, f: ast.FieldExpr) bool {
+// 说写在 .items 上；名字对得上的带改法。chains：只认链式的那几个名字（map、filter……），它们排在“这个类型上最像的名字”前面——
+// xs.map(…) 原来说 did you mean 'cap'
+fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, chains: bool) bool {
     if (!items_field(t)) return false;
     const si = t.data.struct_;
     const items = si.fields.items[si.field_index("items").!].ty;
-    var name = f.name;
-    if (builtin_method(b, items, name) == null) name = spelling.of_member(b.x.c, items, f.name, false);
+    const how = spelling.written_here(items, f.name);
+    var chain = false;
+    if (how) |h| chain = h.starts_with("chains") and builtin_method(b, items, f.name) == null;
+    if (chains and !chain) return false;
+    var name = if (chain) "" else f.name;
+    if (!chain and builtin_method(b, items, name) == null) name = spelling.of_member(b.x.c, items, f.name, false);
     if (name.len != 0 and builtin_method(b, items, name) != null) {
         rep(
             b, "S012", f.name_span,
@@ -339,10 +344,10 @@ fn on_items(b: *Body, t: *Type, f: ast.FieldExpr) bool {
         if (name == f.name) fix(b, title, f.name_span, new) else b.x.c.guess(title, b.at(f.name_span), new);
         return true;
     }
-    const how = spelling.written_here(items, f.name) ?? return false;
+    const h = how ?? return false;
     rep(
         b, "S012", f.name_span,
-        $"{tname(b, t)} has no method '{f.name}': its elements are in '.items' (a slice 'xs'), where {how}"
+        $"{tname(b, t)} has no method '{f.name}': its elements are in '.items' (a slice 'xs'), where {h}"
     );
     return true;
 }

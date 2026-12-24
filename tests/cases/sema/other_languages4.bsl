@@ -55,7 +55,7 @@ fn containers(a: mem.Allocator) void {
     _ = xs[0]; // #error(S002): can't index RawList(i32) itself: its elements are in '.items', write '.items[i]'
     var m: HashMap([]const u8, i32) = .{};
     defer m.deinit(a);
-    _ = m["a"]; // #error(S002): look a key up with '.get(key)' (it has no 'operator[]')
+    _ = m["a"]; // #error(S002): look a key up with '.get(key)', store one with '.put(a, key, value)' (it has no 'operator[]')
     _ = Shape.circle[0]; // #error(S002): can't index
 }
 
