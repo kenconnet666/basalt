@@ -546,6 +546,9 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `v or d` / `v || d` 换成 `??` / `catch`（右边不再连带报“要 bool”）；`if let Some(v) = f() { … }`、`if (const v = f()) { … }`、`while let …` 换成 `(f()) |v|`；
   反引号的模板串 `` `x ${s}` `` 换成 `$"x {s}"`；函数没写返回类型、体里又没有 `return 值;` 的补 `void`；JS 的 `import a from "m"` / `import { a } from "m"` 整条跳过只说一句，
   `use` / `package` / `module` / `namespace` 只说。
+  类型和调用（用例 `sema/other_languages12.bsl`）：方法里的 `this` 换成 `self`，直接写的字段名补 `self.`（没有接收者的函数里只说，`exprs.through_receiver`）；
+  `Color::red` 照 `.` 接着解析并带改法；`let mut x` 两个词一起换成 `var`；`not(x)` 换成 `!(x)`；`constructor(…)`、`struct extends Base` / `class Q : Base` / `class Q(Base)`（没有继承：
+  放进字段里，体照常解析）、命名参数 `f(y = 2)` / `f(y: 2)`、变参 `xs: ...T` / `*args` / `**kw`、`typeof(x)` / `type(x)`、`x.to_i32()`、`x is 3` 只说。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
   分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、

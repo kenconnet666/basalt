@@ -578,6 +578,11 @@ const Parser = struct {
         if (k == .fat_arrow and self.bare_lambda() != self.pos)
             return "a lambda's parameters go between bars: '|x| => x + 1'";
         if (self.assign_in_condition(what)) return "'=' assigns: to compare write '==' (a condition can't assign)";
+        if (what.starts_with("a field") and k == .identifier) { // 类型体里
+            const word = self.cur_text();
+            if (word == "constructor" or word == "__init__" or word == "destructor")
+                return "there's no constructor: a value is made with 'T{ .field = … }', or by a function of the type that returns one ('pub fn init(x: i32) Self { return .{ .x = x }; }')";
+        }
         if (what.starts_with("a declaration")) {
             const word = self.cur_text();
             if (word == "using"
@@ -974,15 +979,48 @@ const Parser = struct {
 
     // 别的语言的 struct Name { … }（class、enum、union、interface 同样）：说这里怎么写，照 const Name = struct { … }; 接着解析。
     // 改法把整个声明换一遍（头上换成 const Name = struct、末尾补 ;）：里面别的改法和它碰着，留到下一遍
+    // struct extends Base {、class Q : Base {、class Q(Base) {、class Q implements A, B {——from 是名字后面那个记号。
+    // 是继承的写法就报一条、跳到 { 上，给 true（体照常解析）
+    fn inheritance(self: *Parser, from: usize) bool {
+        const open = self.clause_end(from);
+        if (open == from) return false;
+        self.remark(
+            self.span_of(from).to(self.span_of(open - 1)),
+            "there's no inheritance: keep the other struct in a field ('base: Base') and call through it; what several types share goes in an interface",
+            null
+        );
+        while (self.pos < open) _ = self.advance();
+        return true;
+    }
+
+    // 从 from 起的继承子句（extends A、: public A, B、(A)、implements A）后面那个 { 的位置；不是子句就是 from
+    fn clause_end(self: *const Parser, from: usize) usize {
+        const k = self.t[from].kind;
+        const word = k == .identifier and (self.text(from) == "extends" or self.text(from) == "implements");
+        const base = (k == .colon or k == .l_paren) and self.t[from + 1].kind == .identifier;
+        if (!word and !base) return from;
+        var i = from + 1;
+        while (i < from + 16) : (i += 1) {
+            switch (self.t[i].kind) {
+                .identifier, .comma, .dot, .r_paren => {},
+                .l_brace => return i,
+                else => return from,
+            }
+        }
+        return from;
+    }
+
     fn named_type(self: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
         const k = self.cur();
         const class = self.is_ident("class");
         if (!class and k != .kw_struct and k != .kw_enum and k != .kw_union and k != .kw_interface) return null;
-        if (self.peek(1) != .identifier or self.peek(2) != .l_brace) return null;
+        if (self.peek(1) != .identifier) return null;
+        const open = self.clause_end(self.pos + 2); // class Q extends P {：{ 在子句后面
+        if (self.t[open].kind != .l_brace) return null;
         const word = if (class) "struct" else self.cur_text();
         const name_span = self.span_of(self.pos + 1);
         const name = self.text(self.pos + 1);
-        var close = self.pos + 2;
+        var close = open;
         var depth: i32 = 0;
         while (self.t[close].kind != .eof) {
             depth += bracket_delta(self.t[close].kind);
@@ -991,9 +1029,9 @@ const Parser = struct {
         }
         const head = self.cur_span().to(name_span);
         var fix: ?Fix = null;
-        if (self.t[close].kind == .r_brace) {
+        if (self.t[close].kind == .r_brace and open == self.pos + 2) { // 带着继承子句的不给改法：去掉它不是一回事
             const last = if (self.t[close + 1].kind == .semicolon) close + 1 else close; // C 的 struct P { … };
-            const body = self.src[self.t[self.pos + 2].begin..self.t[close].end];
+            const body = self.src[self.t[open].begin..self.t[close].end];
             fix = .{
                 .title = fmt.alloc_print(self.a, $"write 'const {name} = {word} {{ … }};'"),
                 .begin = head.begin,
@@ -1004,8 +1042,10 @@ const Parser = struct {
         self.remark(
             head, fmt.alloc_print(self.a, $"a type is declared as a value: 'const {name} = {word} {{ … }};'"), fix
         );
-        self.t[self.pos + 1].kind = if (class) Tok.kw_struct else k; // 名字那个记号当 struct：后面照 struct { … } 解析
         _ = self.advance();
+        _ = self.inheritance(self.pos + 1);
+        if (self.cur() == .l_brace) self.pos -= 1; // 跳过了子句：停在 { 前面那个记号上
+        self.t[self.pos].kind = if (class) Tok.kw_struct else k; // { 前面那个记号当 struct：后面照 struct { … } 解析
         const d = mem.create(self.a, VarDecl);
         d.* = .{ .name, .name_span };
         d.is_const = true;
@@ -1329,6 +1369,8 @@ const Parser = struct {
                 if (variadic != null) variadic.* = true;
                 break;
             }
+            if ((self.cur() == .star or self.cur() == .star_star) and self.peek(1) == .identifier) // *args、**kwargs
+                self.error_at(self.cur_span(), no_variadics);
             p.attrs = self.attrs();
             if ((self.is_ident("mut") or self.cur() == .kw_const)
                     and self.peek(1) == .identifier
@@ -1374,6 +1416,7 @@ const Parser = struct {
             } else {
                 p.name = self.expect_ident(&p.span);
                 _ = self.expect(.colon);
+                if (self.cur() == .dot3) self.error_at(self.cur_span(), no_variadics); // xs: ...i32
                 p.ty = self.declared_type();
             }
             if (self.accept(.eq)) p.value = self.expr(0);
@@ -1383,6 +1426,9 @@ const Parser = struct {
         _ = self.expect(.r_paren);
         return out.to_owned_slice();
     }
+
+    const no_variadics =
+        "a function takes a fixed number of parameters: for any number of values take a slice, 'xs: []const T' (the caller writes 'f(&.{ 1, 2, 3 })')";
 
     // 现在在函数体的 { 上：体里（这一层和里面的块）有没有 return 值;
     fn returns_value(self: *const Parser) bool {
@@ -1733,6 +1779,16 @@ const Parser = struct {
     fn foreign_decl(self: *Parser, start: usize) ?*Node {
         if (self.cur() != .identifier) return null;
         const d = mem.create(self.a, VarDecl);
+        // let mut x = …（Rust）：两个词一起换成 var，照 mut x = … 接着解析（下面不再报一遍）
+        var said = false;
+        if (self.is_ident("let") and self.is_ident_at(1, "mut") and self.peek(2) == .identifier) {
+            const both = self.cur_span().to(self.span_of(self.pos + 1));
+            self.remark(
+                both, "a name is declared with 'const NAME = …' ('var' when it changes)", self.written(both, "var")
+            );
+            _ = self.advance();
+            said = true;
+        }
         if (self.peek(1) == .identifier
                 and (self.peek(2) == .eq or self.peek(2) == .colon or self.peek(2) == .semicolon)) {
             const word = self.cur_text();
@@ -1747,7 +1803,7 @@ const Parser = struct {
             const both = self.span_of(self.pos).to(self.span_of(self.pos + 1));
             const fix = if (keyword) self.written(self.cur_span(), if (word == "mut") "var" else "const")
                 else self.written(both, fmt.alloc_print(self.a, $"var {second}: {word}"));
-            self.remark(
+            if (!said) self.remark(
                 both,
                 if (keyword) "a name is declared with 'const NAME = …' ('var' when it changes)"
                 else "a declaration puts the name first: 'var NAME: TYPE = …;' ('const' when it doesn't change)",
@@ -2417,11 +2473,29 @@ const Parser = struct {
         var out = List(*Node).init(self.a);
         _ = self.expect(.l_paren);
         while (self.cur() != .r_paren and self.cur() != .eof) {
+            self.named_argument();
             out.push(self.expr(0));
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_paren);
         return out.to_owned_slice();
+    }
+
+    // f(y = 2)、f(y: 2)、f(.y = 2)：别的语言的命名参数。报一条，名字跳过、值照常解析
+    fn named_argument(self: *Parser) void {
+        const dotted = self.cur() == .dot and self.peek(1) == .identifier and self.peek(2) == .eq;
+        const plain = self.cur() == .identifier and (self.peek(1) == .eq or self.peek(1) == .colon);
+        if (!dotted and !plain) return;
+        const name = self.text(if (dotted) self.pos + 1 else self.pos);
+        const upto = if (dotted) self.pos + 2 else self.pos + 1;
+        self.error_at(
+            self.cur_span().to(self.span_of(upto)),
+            fmt.alloc_print(
+                self.a,
+                $"arguments go by position: there are no named arguments (options by name go in a struct: 'f(.{{ .{name} = … }})')"
+            )
+        );
+        while (self.pos <= upto) _ = self.advance();
     }
 
     // { .a = 1, .b = 2 } 或者 { 1, 2, 3 }；{ 已经吃掉
@@ -2608,6 +2682,14 @@ const Parser = struct {
                     _ = self.advance();
                     const its = self.init_items();
                     e = self.make(from.to(self.span_of(self.pos - 1)), .{ .typed_init = .{ .ty = e, .items = its } });
+                },
+                .colon => {
+                    // Color::red、io::println（C++ / Rust）：照 . 接着解析
+                    if (self.peek(1) != .colon or !self.glued(self.pos) or self.peek(2) != .identifier) return e;
+                    const both = self.cur_span().to(self.span_of(self.pos + 1));
+                    self.remark(both, "'::' is written '.' here ('Color.red', 'io.println')", self.written(both, "."));
+                    _ = self.advance();
+                    self.t[self.pos].kind = .dot;
                 },
                 else => return e,
             }
@@ -3457,6 +3539,7 @@ const Parser = struct {
             }
             _ = self.expect(.r_paren);
         }
+        _ = self.inheritance(self.pos);
         _ = self.expect(.l_brace);
         var fields = List(FieldDecl).init(self.a);
         var decls = List(*Node).init(self.a);

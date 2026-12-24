@@ -71,6 +71,13 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             const s = lookup(b.x.c, name, b.at(c.callee.span));
             if (s == null) {
                 if (type_fn_call(b, n, c, name, true)) |e| return e; // 类型里带 self 的方法：在它的方法里直接写名字（参数全写）
+                if (name == "type") { // type(x)（Python）
+                    rep(
+                        b, "S011", c.callee.span,
+                        "the type of a value is '#TypeOf(x)' (its name as text: '#type_name(#TypeOf(x))')"
+                    );
+                    return call_failed(b, n, c);
+                }
                 if (b.tt().builtin(name) != null) { // u32(x)：内建的类型不能调，转换写 as
                     rep(b, "S011", c.callee.span, $"'{name}' is a type: convert with 'x as {name}'");
                     return call_failed(b, n, c);

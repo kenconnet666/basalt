@@ -1355,3 +1355,68 @@ test "basalt fix：Ok / Some、unwrap / unwrap_or / is_some、x or 默认值、i
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：this / 直接写的字段名、Color::red、let mut、not(x)——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\
+        \\const Color = enum { red, green };
+        \\
+        \\const Counter = struct {
+        \\    count: i32,
+        \\    step: i32,
+        \\
+        \\    fn next(self: Self) i32 {
+        \\        return this.count + step;
+        \\    }
+        \\};
+        \\
+        \\fn add(a: i32, b: i32) i32 {
+        \\    return a + b;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const c = Color::red;
+        \\    let mut n: i32 = add(1, 2);
+        \\    n += 1;
+        \\    if (not(c == Color::green)) {
+        \\        n += Counter{ .count = 1, .step = 2 }.next();
+        \\    }
+        \\    io.println($"{n}");
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\
+        \\const Color = enum { red, green };
+        \\
+        \\const Counter = struct {
+        \\    count: i32,
+        \\    step: i32,
+        \\
+        \\    fn next(self: Self) i32 {
+        \\        return self.count + self.step;
+        \\    }
+        \\};
+        \\
+        \\fn add(a: i32, b: i32) i32 {
+        \\    return a + b;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const c = Color.red;
+        \\    var n: i32 = add(1, 2);
+        \\    n += 1;
+        \\    if (!(c == Color.green)) {
+        \\        n += Counter{ .count = 1, .step = 2 }.next();
+        \\    }
+        \\    io.println($"{n}");
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

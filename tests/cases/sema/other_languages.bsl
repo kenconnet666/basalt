@@ -6,7 +6,7 @@ const P = struct {
     x: i32 = 0,
 
     fn get(self: *const P) i32 {
-        return this.x; // #error(S001): unknown name 'this'; did you mean 'self'?
+        return this.x; // #error(S001): unknown name 'this': the receiver is the parameter 'self'
     }
 };
 

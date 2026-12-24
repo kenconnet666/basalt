@@ -468,6 +468,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
             return error_expr(b, n.span);
         }
     }
+    if (through_receiver(b, n, name)) return error_expr(b, n.span);
     if (spelling.name_elsewhere(name)) |how| {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
         return error_expr(b, n.span);
@@ -1379,7 +1380,9 @@ fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hi
     }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
         const what = if (value.ty.data == .union_) "write the variant as .name:" else "'is' needs a union, found";
-        if (!is_err(value.ty)) rep(b, "S002", n.span, $"{what} {tname(b, value.ty)}");
+        const how = if (value.ty.data == .union_) ""
+            else " ('is' asks which variant a union holds; values are compared with '==')";
+        if (!is_err(value.ty)) rep(b, "S002", n.span, $"{what} {tname(b, value.ty)}{how}");
         return error_expr(b, n.span);
     }
     const u = value.ty.data.union_;
@@ -2206,6 +2209,34 @@ fn static_array_base(e: *hir.Expr) bool {
         .deref => |p| static_array_base(p),
         else => is_constant(e),
     };
+}
+
+// 方法里的 this、直接写的字段名（别的语言里 this 可以省）：这里接收者是参数 self，字段经它取。是的话报一条、给 true
+fn through_receiver(b: *Body, n: *ast.Node, name: []const u8) bool {
+    const at = b.at(n.span);
+    const has_self = b.find_local("self") != null;
+    if (name == "this") {
+        if (!has_self) return false;
+        rep(b, "S001", n.span, "unknown name 'this': the receiver is the parameter 'self'");
+        b.x.c.fix("write 'self'", at, "self");
+        return true;
+    }
+    const t = b.x.owner ?? return false;
+    if (t.data != .struct_ or t.data.struct_.field_index(name) == null) return false;
+    if (has_self) {
+        rep(b, "S001", n.span, $"unknown name '{name}': a field is reached through the receiver, 'self.{name}'");
+        b.x.c.fix(
+            fmt.alloc_print(b.al(), $"write 'self.{name}'"),
+            .{ .unit = at.unit, .begin = at.begin, .end = at.begin },
+            "self."
+        );
+    } else {
+        rep(
+            b, "S001", n.span,
+            $"unknown name '{name}': it's a field of {tname(b, t)}, so it belongs to a value ('p.{name}'); a function that works on one takes it as 'self: Self'"
+        );
+    }
+    return true;
 }
 
 // 名字写在节点末尾（.name、Enum.name）时它的位置：节点比名字短（合成出来的零长度节点）就没有，别倒推出一个落在前面文本上的区间

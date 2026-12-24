@@ -289,6 +289,7 @@ const Rewrite = enum {
     cast, // int(x) → x as to
     range, // range(n) → [0..n)、range(a, b) → [a..b)
     arg, // Ok(x)、Some(x) → x
+    not, // not(x) → !(x)
 };
 
 const Elsewhere = struct { names: []const []const u8, how: []const u8, rewrite: Rewrite = .none, to: []const u8 = "" };
@@ -338,6 +339,11 @@ const functions_elsewhere = [_]Elsewhere{
     .{
         .names = &.{ "Err", "Error" },
         .how = "an error is returned by its name: 'return error.not_found;' (the return type is '!T')"
+    },
+    .{ .names = &.{"not"}, .how = "'not' is written '!' here ('!done')", .rewrite = .not },
+    .{
+        .names = &.{ "typeof", "type_of", "typeOf", "decltype", "typeid", "get_type" },
+        .how = "the type of a value is '#TypeOf(x)' (its name as text: '#type_name(#TypeOf(x))')"
     },
     .{ .names = &.{ "print", "println", "printf", "fprintf", "puts", "echo" }, .how = printing },
     .{ .names = &.{ "malloc", "calloc", "realloc", "free" }, .how = allocating },
@@ -402,6 +408,9 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
             },
             .arg => {
                 if (args.len == 1) new = text[first.begin..first.end];
+            },
+            .not => {
+                if (args.len == 1) new = fmt.alloc_print(c.al(), $"!({text[first.begin..first.end]})");
             },
             .range => {
                 const s = text[first.begin..first.end];
@@ -499,13 +508,21 @@ pub fn import_place(text: []const u8) u32 {
 
 /// 内建的类型（数、切片、数组、字符串）上：别的语言里是个方法、这里是另一种写法的。on：哪些接收者上才说
 const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const u8 };
-const Receiver = enum { any, seq, text };
+const Receiver = enum { any, seq, text, number };
 const written_otherwise = [_]Otherwise{
     .{
         .on = .any, .names = &.{ "to_string", "to_str", "str", "to_text", "stringify" },
         .how = "a value turns into text inside a $\"…\" string: $\"{x}\""
     },
     .{ .on = .seq, .names = &.{ "len", "length", "size" }, .how = "the length is the field 'len', without '()'" },
+    .{
+        .on = .number,
+        .names = &.{
+            "to_i32", "to_i64", "to_u32", "to_u64", "to_u8", "to_f32", "to_f64", "to_int", "to_float", "to_double",
+            "to_long", "int_value", "double_value", "as_i32", "as_i64", "as_f32", "as_f64", "as_int", "as_float"
+        },
+        .how = "a number converts with 'as': 'x as i32'"
+    },
     .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
     .{
         .on = .text, .names = &.{ "equals", "equal", "is_equal", "equals_ignore_case", "compare_to" },
@@ -556,6 +573,7 @@ pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
     const bytes = elem != null and elem.data == .int and elem.data.int.bits == 8 and !elem.data.int.is_signed;
     for o in written_otherwise {
         if ((o.on == .seq and elem == null) or (o.on == .text and !bytes)) continue;
+        if (o.on == .number and t.data != .int and t.data != .float) continue;
         for word in o.names {
             if (same_loosely(word, name)) return o.how;
         }
