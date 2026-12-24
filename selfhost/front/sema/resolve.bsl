@@ -975,6 +975,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             const s = lookup(x.c, name, x.c.at(n.span));
             if (s == null) {
+                if (spelling.missing_import(x.c, x.c.at(n.span), name, "type")) return x.error_t();
                 spelling.report(
                     x.c, "S001", x.c.at(n.span), fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
                     spelling.of_name(x, null, name, true)
@@ -1016,6 +1017,17 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (call.callee.data == .ident and type_fn_named(x, call.callee.data.ident)) return type_fn_type(x, n); // 套着的类型里的类型函数（Adapter 里的 Bound(Q)）：一样编译期跑
             if (member_type_fn(x, call.callee)) return type_fn_type(x, n); // 类型上的类型函数（A.SessionOf(App)，A 是类型或它的别名）
             if (value_type_fn(x, call.callee)) return type_fn_type(x, n); // 值上的（query.table("t").fields(.{ … })）
+            if (call.callee.data is .ident name) { // Set(i32)：没有 Set 这个名字——没 import、拼错了
+                const at = x.c.at(call.callee.span);
+                if (lookup(x.c, name, at) == null) {
+                    if (spelling.missing_import(x.c, at, name, "type")) return x.error_t();
+                    spelling.report(
+                        x.c, "S001", at, fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
+                        spelling.of_name(x, null, name, true)
+                    );
+                    return x.error_t();
+                }
+            }
             report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },

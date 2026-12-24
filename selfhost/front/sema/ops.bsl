@@ -361,6 +361,14 @@ pub fn op_unary(b: *Body, name: []const u8, t: *Type, e: *hir.Expr, span: ast.Sp
     return error_expr(b, span);
 }
 
+// 结构体有个叫 items 的切片字段（List、RawList 这样的）
+fn items_field(t: *const Type) bool {
+    if (t.data != .struct_) return false;
+    const si = t.data.struct_;
+    const i = si.field_index("items") ?? return false;
+    return si.fields.items[i].ty.data == .slice;
+}
+
 // a[i] / g[x, y]：operator[]，返回指针时解一层（能赋值、取地址）
 pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     var args = List(*hir.Expr).init(b.al());
@@ -376,6 +384,18 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
     if (f == null) {
         if (t.named().!.ops.contains("operator[]")) {
             rep(b, "S012", n.span, $"{t.named().!.display} has no 'operator[]' taking these indices");
+        } else if (items_field(t)) { // List：下标写在它的 items 上
+            rep(
+                b, "S002", n.span,
+                $"can't index {t.named().!.display} itself: its elements are in '.items', write '.items[i]'"
+            );
+            const at = b.at(ix.base.span);
+            b.x.c.fix("write '.items'", .{ .unit = at.unit, .begin = at.end, .end = at.end }, ".items");
+        } else if (t.named().!.methods.contains("get")) { // HashMap：查用 get、放用 put
+            rep(
+                b, "S002", n.span,
+                $"can't index {t.named().!.display}: look a key up with '.get(key)' (it has no 'operator[]')"
+            );
         } else {
             rep(
                 b, "S002", n.span,

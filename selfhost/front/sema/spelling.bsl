@@ -179,6 +179,92 @@ const same_meaning = [_][]const []const u8{
     &.{ "alloc_print", "sprintf", "format" },
 };
 
+// 没 import 就用了的标准库模块：平常叫的名字 → 路径（io.println 报 unknown name 'io' 时说 import 哪个、带改法）。
+// 只收名字不容易和局部变量撞的；路径都在不在由下面的测试核对
+const std_modules = [_][2][]const u8{
+    .{ "io", "std.io" }, .{ "fmt", "std.core.fmt" }, .{ "mem", "std.core.mem" }, .{ "math", "std.core.math" },
+    .{ "time", "std.core.time" }, .{ "testing", "std.core.testing" }, .{ "thread", "std.thread" },
+    .{ "process", "std.io.process" },
+    .{ "net", "std.io.net" },
+    .{ "fs", "std.io.fs" },
+    .{ "ascii", "std.core.text.ascii" },
+    .{ "regex", "std.core.text.regex" }, .{ "base64", "std.core.text.base64" }, .{ "hash", "std.core.hash" },
+    .{ "atomic", "std.core.atomic" }, .{ "collections", "std.core.collections" }, .{ "crypto", "std.crypto" },
+    .{ "http", "std.http" }, .{ "compress", "std.compress" },
+};
+
+// 标准库里常用、要 import 才有的名字（容器）：名字 → 在哪个模块
+const std_names = [_][2][]const u8{
+    .{ "List", "std.core.collections" }, .{ "RawList", "std.core.collections" }, .{ "HashMap", "std.core.collections" },
+    .{ "Set", "std.core.collections" }, .{ "Deque", "std.core.collections" },
+    .{ "PriorityQueue", "std.core.collections" }, .{ "BitSet", "std.core.collections" },
+    .{ "SmallList", "std.core.collections" }, .{ "ArrayHashMap", "std.core.collections" },
+};
+
+/// 不认识的名字 name（at 处）是标准库里要 import 才有的——模块（io.println(…) 的 io，后面跟着点才算）、容器（List）：
+/// 说 import 哪个，带补上那条 import 的改法。报了是 true。what：name / function / type（报错里的叫法）
+pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8) bool {
+    if (at.unit >= c.w.prog.units.items.len) return false;
+    const text = c.w.prog.units.items[at.unit].text;
+    var line: []const u8 = "";
+    for m in std_modules {
+        if (m[0] != name or at.end as usize >= text.len or text[at.end as usize] != '.') continue;
+        line = fmt.alloc_print(c.al(), $"import {m[1]};");
+        c.err(
+            "S001", at,
+            fmt.alloc_print(c.al(), $"unknown {what} '{name}': the module '{m[1]}' isn't imported here, add '{line}'")
+        );
+    }
+    for m in std_names {
+        if (m[0] != name) continue;
+        line = fmt.alloc_print(c.al(), $"import {m[1]}.{{{name}}};");
+        c.err(
+            "S001", at, fmt.alloc_print(c.al(), $"unknown {what} '{name}': it's in the module '{m[1]}', add '{line}'")
+        );
+    }
+    if (line.len == 0) return false;
+    const place = import_place(text);
+    const have = text[place..].starts_with("import ") or text[place..].starts_with("pub import ");
+    const title = fmt.alloc_print(c.al(), $"add '{line}'");
+    const at_place = Span{ .unit = at.unit, .begin = place, .end = place };
+    const added = fmt.alloc_print(c.al(), $"{line}\n");
+    if (have or place as usize >= text.len or text[place] == '\n') {
+        c.fix(title, at_place, added);
+    } else {
+        // 这个文件的第一条 import：和后面的声明隔一行。空行写成“把后面那个字换成 换行 + 它”——一次补好几条 import 时
+        // 各条的这一处一模一样（套用时只做一次），又排在同一位置的几个插入后面，空行落在最后一条 import 下面
+        const next = Span{ .unit = at.unit, .begin = place, .end = place + 1 };
+        c.w.fix(title, &.{
+            .{ .span = at_place, .text = added },
+            .{ .span = next, .text = fmt.alloc_print(c.al(), $"\n{text[place .. place + 1]}") }
+        });
+    }
+    return true;
+}
+
+/// 补一条 import 插在哪：第一条 import 前面；一条也没有就在开头的注释和空行后面
+pub fn import_place(text: []const u8) u32 {
+    var at: usize = 0;
+    var first: ?usize = null; // 开头的注释、空行过去以后的第一行
+    var in_block = false; // //* … *// 里
+    while (at < text.len) {
+        const end = at + (text[at..].index_of_byte('\n') ?? text.len - at);
+        const line = text[at..end].trim();
+        if (!in_block and (line.starts_with("import ") or line.starts_with("pub import "))) return at as u32;
+        if (first == null) {
+            if (in_block) {
+                if (line.ends_with("*//")) in_block = false;
+            } else if (line.starts_with("//*") and !line.ends_with("*//")) {
+                in_block = true;
+            } else if (line.len != 0 and !line.starts_with("//")) {
+                first = at;
+            }
+        }
+        at = end + 1;
+    }
+    return (first ?? 0) as u32;
+}
+
 /// 内建的类型（数、切片、数组、字符串）上：别的语言里是个方法、这里是另一种写法的。on：哪些接收者上才说
 const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const u8 };
 const Receiver = enum { any, seq, text };
@@ -326,4 +412,40 @@ fn offer_plain(n: *Nearest, name: []const u8) void {
     if ((name.starts_with("operator") and name.len > 8) or name.index_of(".") != null or name.index_of("$") != null)
         return;
     n.offer(name);
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.mem;
+import std.core.testing;
+import std.io;
+
+test "补 import 的表：每个模块的路径在标准库里都在、容器的名字都是那个模块导出的" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const std_dir = io.path.join(al, io.path.parent(#src().file), "../../../std");
+    for m in std_modules {
+        try #expect(m[1].starts_with("std."));
+        const rel = m[1]["std.".len..].replace(al, ".", "/");
+        const dir = io.path.join(al, std_dir, rel);
+        const file = fmt.alloc_print(al, $"{dir}.bsl");
+        try #expect(io.exists(io.blocking(), dir) or io.exists(io.blocking(), file));
+    }
+    const index = try io.read_file(io.blocking(), al, io.path.join(al, std_dir, "core/collections/index.bsl"));
+    for m in std_names {
+        try #expect(m[1] == "std.core.collections");
+        try #expect(index.contains(fmt.alloc_print(al, $"{m[0]},"))
+            or index.contains(fmt.alloc_print(al, $"{m[0]}}}")));
+    }
+}
+
+test "补 import 插在哪：第一条 import 前面；没有就在开头的注释和空行后面的第一行" {
+    try #expect(import_place("") == 0 and import_place("const x = 1;\n") == 0);
+    try #expect(import_place("// 说明\n\nconst x = 1;\n") == "// 说明\n\n".len);
+    try #expect(import_place("//*\n说明\nimport 不算\n*//\n\npub fn main() void {}\n")
+        == "//*\n说明\nimport 不算\n*//\n\n".len);
+    try #expect(import_place("// 说明\nimport std.io;\nconst x = 1;\n") == "// 说明\n".len);
+    try #expect(import_place("const x = 1;\npub import .a;\n") == "const x = 1;\n".len);
 }

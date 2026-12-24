@@ -676,3 +676,62 @@ test "basalt fix：别的语言的写法（function、->、let、mut、&&、||�
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：match、单引号的文本、没 import 的模块和容器、List 上的下标、方法没带括号——一次调用改完；补的几条 import 排在一起、后面空一行，用了两回的只补一条" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\// 开头的说明
+        \\
+        \\const Shape = enum { circle, square };
+        \\
+        \\fn area(s: Shape) i32 {
+        \\    return match (s) {
+        \\        .circle => 3,
+        \\        .square => 4,
+        \\    };
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var xs = List(i32).init(mem.c_allocator());
+        \\    defer xs.deinit();
+        \\    xs.push(area(.circle));
+        \\    const first = xs[0];
+        \\    const n = xs.len;
+        \\    const s = 'hello';
+        \\    io.println($"{first} {n} {s}");
+        \\    io.println("done");
+        \\}
+        \\
+    ;
+    const after =
+        \\// 开头的说明
+        \\
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\import std.io;
+        \\
+        \\const Shape = enum { circle, square };
+        \\
+        \\fn area(s: Shape) i32 {
+        \\    return switch (s) {
+        \\        .circle => 3,
+        \\        .square => 4,
+        \\    };
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var xs = List(i32).init(mem.c_allocator());
+        \\    defer xs.deinit();
+        \\    xs.push(area(.circle));
+        \\    const first = xs.items[0];
+        \\    const n = xs.len();
+        \\    const s = "hello";
+        \\    io.println($"{first} {n} {s}");
+        \\    io.println("done");
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

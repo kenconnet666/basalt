@@ -521,7 +521,13 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。数、切片、数组、字符串上别的语言里是方法、这里是另一种写法的说这里怎么写
   （`spelling.written_here`）：`s.length()`（字段 `len`，带改法）、`isEmpty()`（`xs.len == 0`）、`first()` / `last()` / `charAt(i)`（`xs[0]`、`xs[^1]`、`xs[i]`）、
   `substring(a, b)`（`xs[a..b]`）、`toString()`（放进 `$"…"`）、`push(x)`（切片长度是定的，用 List）、`forEach`（`for x in xs`）、`toInt()`（`fmt.parse_int`）。
-  用例 `sema/other_languages.bsl`、`other_languages2.bsl`、`other_languages3.bsl`。
+  `match (x) { … }` 照 `switch` 接着解析（带改法）、`(1, 2)` 说元组写 `.{ 1, 2 }`、`'hello'` 带换成双引号的改法（词法报过的记号语法分析器不再多报一句）。
+  **没 import 就用的**（`spelling.missing_import`）：`io.println(…)` 报 `unknown name 'io': the module 'std.io' isn't imported here`，
+  `List(i32)` 报在哪个模块，都带补上那条 import 的改法（插在第一条 import 前面；一条也没有时在开头的注释后面、和后面的声明隔一行；
+  一次补几条时排在一起、同一条只补一次）；表是 `std_modules` / `std_names`，路径在不在有测试核对。带参数的类型名不认识（`Mapp(i32)`）说 unknown type、给最像的，不再只说“这里要一个类型”。
+  `xs[0]` 而 xs 是 List：说元素在 `.items` 里（带改法）；HashMap 上用下标说 `.get(key)`；`p.size` 而 size 是只收接收者的方法：带补 `()` 的改法；
+  `T.init()` 没有这个函数、字段都有默认值：说写 `T{}`。
+  用例 `sema/other_languages.bsl`、`other_languages2.bsl`、`other_languages3.bsl`、`other_languages4.bsl`。
   换一下记号就对的都带改法（`&&` → `and`、`elif` → `else if`、`function` → `fn`、去掉 `->`、`let x` → `const x`、`x := …` → `const x = …`、
   `int x` → `var x: int`、`default:` → `else =>`、`i++` → `i += 1`、`not x` → `!x`、`throw` → `return`、`===` → `==`、`int a` → `a: int`、
   `x: 1` → `.x = 1`、`public` → `pub`、去掉 `static`、`::` → `.`、`var x i32` 补冒号）：编辑器里一键改，`basalt fix` 直接套用。

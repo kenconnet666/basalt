@@ -437,6 +437,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     }
     if (fn_of_type(b, name, true)) |f| return fn_value_of(b, f, name, n.span, expected);
     if (b.tt().builtin(name)) |t| return type_value(b, t, n.span); // i32 当值
+    if (spelling.missing_import(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
     spelling.rep_like(b, "S001", n.span, $"unknown name '{name}'", name, spelling.of_name(b.x, b, name, false));
     return error_expr(b, n.span);
 }
@@ -1178,6 +1179,19 @@ fn is_named(b: *Body, n: *ast.Node, x: ast.IsBind, pre: *hir.Block) *hir.Expr {
     );
     const yes = stmt_expr(b, bool_t, n.span, take, mk(b, bool_t, n.span, .{ .bool_ = true }));
     return mk(b, bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = test, .rhs = yes } });
+}
+
+// x.len 没带括号、len 是方法：只收接收者的带改法（补上 ()）
+fn method_as_field(b: *Body, nd: *const types.Named, name: []const u8, name_span: ast.Span) void {
+    rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}(…)'");
+    const m = nd.methods.get(name) ?? return;
+    if (m.decl.params.len != 1) return;
+    const at = b.at(name_span);
+    b.x.c.fix(
+        fmt.alloc_print(b.al(), $"call it: '{name}()'"),
+        .{ .unit = at.unit, .begin = at.end, .end = at.end },
+        "()"
+    );
 }
 
 fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
@@ -2223,7 +2237,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 return mk(b, pt, span, .{ .payload = .{ .base, .variant = i as u32, .checked = true } });
             }
             if (ut.named.methods.contains(name)) {
-                rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}(…)'");
+                method_as_field(b, &ut.named, name, name_span);
             } else {
                 rep(b, "S012", name_span, $"'{ut.named.display}' has no variant '{name}'");
             }
@@ -2244,7 +2258,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 return mk(b, si.fields.items[i].ty, span, .{ .field = .{ .base, .index = i as u32 } });
             }
             if (si.named.methods.contains(name) or si.named.generic_fns.contains(name)) {
-                rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}(…)'");
+                method_as_field(b, &si.named, name, name_span);
             } else {
                 spelling.rep_like(
                     b, "S012", name_span, $"{si.named.display} has no field \'{name}'", name,

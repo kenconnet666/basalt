@@ -75,6 +75,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     rep(b, "S011", c.callee.span, $"'{name}' is a type: convert with 'x as {name}'");
                     return call_failed(b, n, c);
                 }
+                if (spelling.missing_import(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
                 spelling.rep_like(
                     b, "S001", c.callee.span, $"unknown function '{name}'", name, spelling.of_name(b.x, b, name, false)
                 );
@@ -315,6 +316,13 @@ pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
     return null;
 }
 
+// 结构体的字段都有默认值（T{} 就能写）
+fn all_defaults(t: *const Type) bool {
+    if (t.data != .struct_) return false;
+    for f in t.data.struct_.fields.items { if (f.default == null and f.late == 0) return false; }
+    return true;
+}
+
 // 类型上的函数 Vec2.len(…)：self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
 fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
     if (t.data == .interface_) return iface_static_call(b, n, t.data.interface_, f, c);
@@ -323,11 +331,19 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
     }
     const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null);
     if (func == null) {
-        if (!is_err(t)) // 类型报过错的不再连带
+        if (is_err(t)) { // 类型报过错的不再连带
+        } else if ((f.name == "init" or f.name == "new" or f.name == "create") and all_defaults(t)) {
+            // T.init()：没有这个函数、字段都有默认值——空的字面量就是
+            rep(
+                b, "S012", f.name_span,
+                $"{tname(b, t)} has no function '{f.name}': every field has a default, so start from '{tname(b, t)}{{}}' (or '.{{}}' where the type is known)"
+            );
+        } else {
             spelling.rep_like(
                 b, "S012", f.name_span, $"{tname(b, t)} has no function \'{f.name}'", f.name,
                 spelling.of_member(b.x.c, t, f.name, true)
             );
+        }
         code_index.index_guessed_member(b, f.name_span, t, f.name, .function); // Ops.rows(…)：类型参数上的函数
         return call_failed(b, n, c);
     }

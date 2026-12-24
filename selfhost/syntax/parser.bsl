@@ -373,6 +373,12 @@ const Parser = struct {
     // 报“expected …, found …”；记下的诊断的下标（这条语句报过了是 null）
     fn error_expected(self: *Parser, what: []const u8) ?usize {
         if (self.silenced) return null;
+        if (self.cur() == .invalid) { // 词法已经报过这个记号：不再报一句 expected，只把这条语句记成坏的
+            self.silenced = true;
+            self.mark_broken();
+            self.quote_fix();
+            return null;
+        }
         const da = self.diags.a;
         const msg = if (self.foreign(what)) |way| mem.dupe(da, u8, way)
             else if (self.cur() == .eof) fmt.alloc_print(da, $"expected {what}, found end of file")
@@ -382,6 +388,30 @@ const Parser = struct {
         const d = self.report(self.cur_span(), msg) ?? return null;
         if (self.foreign_fix(what)) |fix| self.diags.list.items[d].fix = fix;
         return d;
+    }
+
+    // 'hello'：单引号里不止一个字，词法报过了（L004）；里面没有要转义的就给它挂上换成双引号的改法
+    fn quote_fix(self: *Parser) void {
+        const tok = self.t[self.pos];
+        const word = self.cur_text();
+        if (word.len < 4 or word[0] != '\'' or word[word.len - 1] != '\'') return;
+        for ch in word[1 .. word.len - 1] { if (ch == '"' or ch == '\\' or ch == '\'') return; }
+        for *d in self.diags.list.items {
+            if (d.begin != tok.begin or d.end != tok.end or d.fix != null) continue;
+            d.fix = self.written(self.cur_span(), fmt.alloc_print(self.a, $"\"{word[1 .. word.len - 1]}\""));
+        }
+    }
+
+    /// 第 i 个记号是开括号：和它配对的闭括号后面紧跟着 {（match (x) { … }）
+    fn brace_after_group(self: *const Parser, i: usize) bool {
+        var depth: i32 = 0;
+        var k = i;
+        while (k < self.t.len and self.t[k].kind != .eof) {
+            depth += bracket_delta(self.t[k].kind);
+            k += 1;
+            if (depth <= 0) break;
+        }
+        return depth == 0 and k < self.t.len and self.t[k].kind == .l_brace;
     }
 
     // foreign 认出来的里面，换一下记号就对的几种的改法：i++ / i--、not x、throw / raise
@@ -479,6 +509,8 @@ const Parser = struct {
         if (word == "new")
             return "there's no 'new' here: write 'T{ .field = … }', or call the type's own function ('T.init(…)')";
         if (word == "loop" and k == .l_brace) return "there's no 'loop' here: write 'while (true) { … }'";
+        if (word == "match" and what == "';'")
+            return "'match' is written 'switch' here, with the value in parentheses: 'switch (value) { … }'";
         if (word == "f" and k == .string_lit and self.glued(self.pos - 1))
             return "text with values in it is written with a '$' in front: '$\"n = {n}\"'";
         if (k != .identifier) return null;
@@ -2186,6 +2218,11 @@ const Parser = struct {
                     return self.unsupported(
                         start, "'inline for' isn't part of basalt: iterate over the reflection result directly"
                     );
+                if (self.is_ident("match") and self.peek(1) == .l_paren and self.brace_after_group(self.pos + 1)) {
+                    self.remark(s, "'match' is written 'switch' here", self.written(s, "switch")); // 照 switch 接着解析
+                    self.t[self.pos].kind = .kw_switch;
+                    return self.switch_expr(start, "");
+                }
                 if (self.is_ident("f16")) self.needs.half_float = true;
                 // 标签只用于循环和 switch。
                 const k2 = self.peek(2);
@@ -2260,6 +2297,8 @@ const Parser = struct {
             .l_paren => {
                 _ = self.advance();
                 const e = self.expr(0);
+                if (self.cur() == .comma)
+                    self.error_at(self.cur_span(), "a tuple is written '.{ a, b }' here (parentheses only group)");
                 _ = self.expect(.r_paren);
                 return e;
             },
