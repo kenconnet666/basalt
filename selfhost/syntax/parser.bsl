@@ -578,7 +578,20 @@ const Parser = struct {
         if (self.typeless_var(what)) return "the type follows a colon: 'var NAME: TYPE = …'";
         if (k == .lt and what == "'('")
             return "type parameters are ordinary parameters here: 'fn first(T: type, xs: []const T) T'; or name one where it's first used, with a '$' ('xs: []const $T')";
-        if (k == .lt and self.angle_close() != 0) return "type arguments go in parentheses: 'List(i32)'";
+        if (k == .lt and self.pos > 0) { // const Box<T> = …、struct<T> { … }：带类型参数的类型
+            const prev = self.t[self.pos - 1].kind;
+            const after_const = prev == .identifier and self.pos >= 2 and self.t[self.pos - 2].kind == .kw_const;
+            if (after_const or prev == .kw_struct or prev == .kw_enum or prev == .kw_union or prev == .kw_interface)
+                return "a type with type parameters takes them in parentheses after its name, like a function: 'const Box(T: type) = struct { v: T };'";
+        }
+        if (k == .lt and self.angle_close() != 0) {
+            const name = self.text(self.pos - 1);
+            if (name == "Result" or name == "Expected")
+                return "a result that may be an error is written '!T' (the function returns the error: 'return error.name;')";
+            if (name == "Option" or name == "Optional" or name == "Maybe")
+                return "a value that may be missing has the type '?T' ('null' when there is none)";
+            return "type arguments go in parentheses: 'List(i32)'";
+        }
         if (k == .fat_arrow and self.bare_lambda() != self.pos)
             return "a lambda's parameters go between bars: '|x| => x + 1'";
         if (self.assign_in_condition(what)) return "'=' assigns: to compare write '==' (a condition can't assign)";
@@ -656,6 +669,14 @@ const Parser = struct {
                 return "'=+' isn't an operator: adding to a name is 'x += 1'";
             if (k == .plus) return "there's no unary '+' here: write the number as it is";
             if (self.brackets_after_type()) return "a slice type has the brackets in front: '[]i32'";
+            if (before == .r_bracket
+                    and self.pos >= 3
+                    and self.t[self.pos - 3].kind == .l_bracket
+                    and self.t[self.pos - 2].kind == .identifier
+                    and type_word(self.text(self.pos - 2))) // xs: [i32]
+                return "a slice type has empty brackets in front: '[]i32' (an array says how many: '[3]i32')";
+            if (self.cur_text() == "@import")
+                return "a module is brought in with 'import' at the top of the file: 'import std.io;' (names from it: 'import std.io.{println};')";
             if (k == .plus_plus) return "there's no '++i' here: write 'i += 1' as its own statement";
             if (before == .plus_plus) return "there's no 'i++' here: write 'i += 1'";
             if (before == .minus and self.pos >= 2 and self.t[self.pos - 2].kind == .minus and self.glued(self.pos - 2))
@@ -664,8 +685,12 @@ const Parser = struct {
                 return "there's no '->' here: a pointer's fields are reached with '.' ('p.x')";
             return null;
         }
+        if (what == "';'" and self.is_ident("with") and self.peek(1) == .l_brace)
+            return "there's no 'with' here: copy the value and change the copy ('var q = p; q.x = 2;')";
         if (before != .identifier) return null;
         const word = self.text(self.pos - 1);
+        if (word == "throws")
+            return "there's no 'throws' here: a function that can fail has '!' in front of its return type ('fn f() !void')";
         if (what == "'=>'") {
             if (word == "case" or word == "default")
                 return "a switch prong is 'VALUE => …' (no 'case', several values with commas); the one for everything else is 'else => …'";
@@ -1044,11 +1069,13 @@ const Parser = struct {
     fn named_type(self: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
         const k = self.cur();
         const class = self.is_ident("class");
-        if (!class and k != .kw_struct and k != .kw_enum and k != .kw_union and k != .kw_interface) return null;
+        const face = self.is_ident("trait") or self.is_ident("protocol"); // Rust、Swift 的接口
+        if (!class and !face and k != .kw_struct and k != .kw_enum and k != .kw_union and k != .kw_interface)
+            return null;
         if (self.peek(1) != .identifier) return null;
         const open = self.clause_end(self.pos + 2); // class Q extends P {：{ 在子句后面
         if (self.t[open].kind != .l_brace) return null;
-        const word = if (class) "struct" else self.cur_text();
+        const word = if (class) "struct" else if (face) "interface" else self.cur_text();
         const name_span = self.span_of(self.pos + 1);
         const name = self.text(self.pos + 1);
         var close = open;
@@ -1076,7 +1103,8 @@ const Parser = struct {
         _ = self.advance();
         _ = self.inheritance(self.pos + 1);
         if (self.cur() == .l_brace) self.pos -= 1; // 跳过了子句：停在 { 前面那个记号上
-        self.t[self.pos].kind = if (class) Tok.kw_struct else k; // { 前面那个记号当 struct：后面照 struct { … } 解析
+        // { 前面那个记号当 struct（trait 当 interface）：后面照 struct { … } 解析
+        self.t[self.pos].kind = if (class) Tok.kw_struct else if (face) Tok.kw_interface else k;
         const d = mem.create(self.a, VarDecl);
         d.* = .{ .name, .name_span };
         d.is_const = true;
@@ -1798,6 +1826,16 @@ const Parser = struct {
             },
             else => {},
         }
+        if (self.is_ident("static") and (self.peek(1) == .kw_var or self.peek(1) == .kw_const)) {
+            const word = self.cur_span();
+            self.remark(
+                word,
+                "there's no 'static' inside a function: a variable that outlives the call is declared outside it, at the top of the file",
+                .{ .title = "remove 'static'", .begin = word.begin, .end = self.span_of(self.pos + 1).begin, .text = "" }
+            );
+            _ = self.advance();
+            return self.stmt();
+        }
         if (self.foreign_decl(start)) |d| return d;
         const e = self.assign_expr();
         if (!ends_with_block(e)) _ = self.expect(.semicolon);
@@ -1904,6 +1942,28 @@ const Parser = struct {
                 );
                 return;
             }
+        }
+        // id<i32>(1)：读成了 id < i32 > (1)，现在在 > 上
+        if (!self.silenced
+                and self.cur() == .gt
+                and self.pos >= 3
+                and self.t[self.pos - 2].kind == .lt
+                and self.t[self.pos - 3].kind == .identifier
+                and self.t[self.pos - 1].kind == .identifier
+                and type_word(self.text(self.pos - 1))
+                and self.peek(1) == .l_paren) {
+            const whole = self.span_of(self.pos - 2).to(self.span_of(self.pos + 1));
+            const t = self.text(self.pos - 1);
+            const lone = self.peek(2) == .r_paren;
+            self.error_with(
+                whole,
+                fmt.alloc_print(
+                    self.a,
+                    $"a type argument is an ordinary argument here: '{self.text(self.pos - 3)}({t}, …)' (a parameter written '$T' takes its type from the value, with nothing to pass)"
+                ),
+                self.written(whole, if (lone) fmt.alloc_print(self.a, $"({t}") else fmt.alloc_print(self.a, $"({t}, "))
+            );
+            return;
         }
         if (binary_prec(self.cur()) == prec_cmp or self.at_membership() or self.is_ident("is")) {
             self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
@@ -3150,6 +3210,16 @@ const Parser = struct {
                 self.pos = it.close + 1;
                 return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), false);
             }
+            // for (i, x) in xs.enumerate()（Rust、Python 的写法）：下标是并排的第二个序列
+            if (self.peek(1) == .identifier
+                    and self.peek(2) == .comma
+                    and self.peek(3) == .identifier
+                    and self.peek(4) == .r_paren
+                    and self.is_ident_at(5, "in"))
+                return self.reject_block(
+                    start,
+                    "the index comes from a second sequence, side by side with the items: 'for x, i in xs, [0..) { … }'"
+                );
             const c = self.counting_for()
                 ?? return self.reject_block(
                     start,
@@ -3292,6 +3362,38 @@ const Parser = struct {
                     _ = self.advance();
                     self.skip_group(); // { … }
                     if (self.accept(.kw_while)) self.skip_group(); // while (…)
+                    self.mend();
+                    return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+                }
+                if (self.is_ident("unsafe") and self.peek(1) == .l_brace) { // Rust、C#：这里没有这一层，里面的照常解析
+                    const open = self.span_of(self.pos + 1);
+                    self.remark(
+                        s, "there's no 'unsafe' block here: the code is written as it is",
+                        .{ .title = "remove 'unsafe'", .begin = s.begin, .end = open.begin, .text = "" }
+                    );
+                    _ = self.advance();
+                    return self.block();
+                }
+                if (self.is_ident("class") and self.peek(1) == .l_brace) { // const P = class { … }
+                    self.remark(
+                        s,
+                        "there's no 'class' here: a type with fields is a 'struct' (its functions go inside the braces too)",
+                        self.written(s, "struct")
+                    );
+                    self.t[self.pos].kind = .kw_struct;
+                    return self.primary(flags);
+                }
+                if ((self.is_ident("func") or self.is_ident("function")) and self.peek(1) == .l_paren) {
+                    // func(x int) int { … }、function (x) { … } 当值
+                    self.error_at(
+                        s,
+                        "a function value is a lambda, with its parameters between bars: '|a: i32| => a + 1' (a longer body goes in braces: '|a: i32| => { … }')"
+                    );
+                    _ = self.advance();
+                    self.skip_group(); // (…)
+                    while (self.cur() != .l_brace and self.cur() != .semicolon and self.cur() != .eof)
+                        _ = self.advance();
+                    if (self.cur() == .l_brace) self.skip_group();
                     self.mend();
                     return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
                 }

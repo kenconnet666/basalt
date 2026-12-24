@@ -133,6 +133,10 @@ const types_elsewhere = [_]TypeElsewhere{
         .how = "a result that may be an error is written '!T' (the function returns the error: 'return error.name;')"
     },
     .{
+        .names = &.{ "auto", "var", "let" },
+        .how = "leave the type out and it's taken from the value: 'const x = 1;'"
+    },
+    .{
         .names = &.{ "any", "Any", "Object", "object", "dynamic" },
         .how = "there's no type that holds anything: take a type parameter ('x: $T'), or name the cases in a union"
     },

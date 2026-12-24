@@ -560,6 +560,11 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `s[0] == "a"`、`const c: u8 = "x"` 换成单引号；`s * 3` 说 `s.repeat(a, n)`，`"%d items" % n` 说 `$"…"`。
   续（用例 `sema/other_languages16.bsl`）：`xs.map(…)` / `xs.reduce(…)`（List）说链式的写法 `seq.items(xs)…`，排在“最像的名字”前面（原来说 did you mean 'cap'）；
   `xs[^1]`（List）说下标写在 `.items` 上（原来说“^n 只在下标里”）；映射的下标除了 `.get(key)` 也说 `.put(a, key, value)`；`s.find("b")` 说它要编译好的正则、找文本用 `index_of` / `contains`。
+  声明的写法（用例 `sema/other_languages17.bsl`）：`const Box<T> = struct { … }` / `struct<T>`（类型参数像函数的参数，写在名字后面的括号里）、
+  `Result<T, E>`（`!T`）、`Option<T>`（`?T`）、`trait` / `protocol Shape { … }`（当 `interface` 接着解析，带改法）、`const P = class { … }`（当 `struct`，带改法）、
+  `func(x: i32) i32 { … }` 当值（lambda）、`fn f() throws void`（`!void`）、`@import("std")`、`id<i32>(1)`（类型实参是普通的实参，带改法；原来说“比较不能连着写”）、
+  `xs: [i32]`（`[]i32`）、`p with { .x = 2 }`、`for (i, x) in xs.enumerate()`（下标是并排的第二个序列）、`unsafe { … }`（里面的照常解析，带改法）、
+  函数里的 `static var`（说一句、`var` 照常解析，带改法）、`x: auto`（不写类型）。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
