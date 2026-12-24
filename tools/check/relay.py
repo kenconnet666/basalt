@@ -149,7 +149,8 @@ def lsp(client, core, twice=False):
         assert "later" in after and "typed" in after, after
         kill(children(p.pid)[0])
         until(lambda x: x.get("method") == "window/logMessage" and "restarted" in x["params"]["message"])
-        assert names(6) == after, "the restarted server lost the open documents"
+        revived = names(6)
+        assert revived == after, f"the restarted server lost the open documents: got {revived}, want {after}"
         if twice:  # 重起的马上又崩（一打开就崩的那种）：不没完没了地起，退出
             kill(children(p.pid)[0])
             assert p.wait(30) == 1
