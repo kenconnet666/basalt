@@ -3781,8 +3781,17 @@ const Parser = struct {
         if (packed and self.cur() != .l_paren)
             self.error_at(self.cur_span(), "a packed struct names its backing integer: 'packed struct(u8)'");
         if (self.cur() == .l_paren) {
-            if (kind == .struct_ and !packed)
-                self.error_at(self.cur_span(), "only a 'packed struct(u8)' takes a backing integer");
+            if (kind == .struct_ and !packed) {
+                // struct(T) { … }（想写带类型参数的结构体）：括号里是大写开头的名字、带冒号 / 逗号的不是位宽
+                const inside = self.text(self.pos + 1);
+                const generic = self.peek(1) == .identifier
+                    and (self.peek(2) != .r_paren or (inside.len != 0 and inside[0] >= 'A' and inside[0] <= 'Z'));
+                self.error_at(
+                    self.cur_span(),
+                    if (generic) "a struct takes no parameters: a type with type parameters is declared like a function, 'const Stack(T: type) = struct { … };'"
+                    else "only a 'packed struct(u8)' takes a backing integer"
+                );
+            }
             _ = self.advance();
             if (kind == .union_ and self.accept(.kw_enum)) {
                 tag_enum = true;

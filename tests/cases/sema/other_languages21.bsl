@@ -39,6 +39,15 @@ fn drop(a: mem.Allocator, xs: []u32) void {
     a.free(xs); // #error(S010): 'Allocator.free' takes 3 arguments, got 1; the function 'mem.free' of that module is likely what's meant: 'mem.free(x, …)'
 }
 
+// struct(T) { … }（想写带类型参数的结构体）、anytype（Zig 的）：说这里怎么写
+const Stack = struct(T) { // #error(P001): a struct takes no parameters: a type with type parameters is declared like a function, 'const Stack(T: type) = struct { … };'
+    n: u32 = 0,
+};
+
+fn count(xs: []const anytype) usize { // #error(S001): unknown type 'anytype': a parameter of any type names its type where it's first used, with a '$': 'x: $T' (later just 'T')
+    return xs.len;
+}
+
 pub fn main() void {
     io.println($"{size(1)} {step(1)} {word(1)}");
     plain(1);

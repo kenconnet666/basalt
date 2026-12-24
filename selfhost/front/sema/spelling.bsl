@@ -96,6 +96,12 @@ const elsewhere = [_][2][]const u8{
 const TypeElsewhere = struct { names: []const []const u8, how: []const u8, to: []const u8 = "", args: usize = 0 };
 const types_elsewhere = [_]TypeElsewhere{
     .{
+        .names = &.{ "anytype", "auto", "any", "Any", "dynamic", "Object", "object" },
+        .how = "a parameter of any type names its type where it's first used, with a '$': 'x: $T' (later just 'T')",
+        .to = "",
+        .args = 0
+    },
+    .{
         .names = &.{ "Option", "Optional", "Maybe", "Nullable" },
         .how = "an optional is written '?T'",
         .to = "?{0}",
