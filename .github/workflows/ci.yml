@@ -364,6 +364,14 @@ jobs:
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/quad.bsl --target=wgsl-webgpu --out-dir=basalt-out/qdw
           grep -q 'radius\[' "$(find basalt-out/qdw -name '*.wgsl' | head -1)"
           echo ok
+      - name: 控制流先整理成结构化的再出 SPIR-V（内联进几层 if 的提前 return、循环里的 break）；前面几步出的 .spv 都过 spirv-val
+        run: |
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/flow.bsl --target=spirv-vulkan --out-dir=basalt-out/fl
+          sudo apt-get install -y -qq spirv-tools
+          for f in $(find basalt-out/spv basalt-out/ub basalt-out/tx basalt-out/qd basalt-out/fl -name '*.spv'); do
+            spirv-val --target-env vulkan1.3 "$f"
+            echo "ok $f"
+          done
       - name: 带缓冲参数的辅助函数译成 WGSL（按调用的缓冲各出一份）
         run: |
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/helper.bsl --target=wgsl-webgpu --out-dir=basalt-out/hp

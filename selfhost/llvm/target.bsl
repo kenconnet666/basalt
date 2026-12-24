@@ -160,6 +160,13 @@ pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
     );
 }
 
+// SPIR-V 要结构化的控制流（分支、循环都有明说的汇合点）。LLVM 的 SPIR-V 后端自己会整理，但优化完的形状它有整理错的
+//（内联进几层 if 里的提前 return：spirv-val 报 exits the selection … but not via a structured exit；显卡驱动不一定挑出来），
+// 所以先用 LLVM 通用的那几遍（AMD 的后端也这么用）把控制流整理成只有“单进单出”的块，它再转就只是照抄
+pub fn structure(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine) !void {
+    return run_pipeline(api, m, tm, "function(lower-switch,fix-irreducible,unify-loop-exits,structurizecfg)", false);
+}
+
 // merge：release 档合并机器码一样的函数（LLVM 的 MergeFunctions；泛型实例里只看元素大小的那些，自举的编译器里量过占 1～2%）。
 // 被合掉的留一个跳过去的入口、符号照旧；调用栈停在合并后的函数体里时显示留下的那个实例的名字（只在 release 档，debug 档不合）
 fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, text: []const u8, merge: bool) !void {

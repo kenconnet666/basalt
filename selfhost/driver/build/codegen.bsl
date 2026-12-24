@@ -432,12 +432,18 @@ pub fn gpu_link(
     const cpu: [*:0]const u8 = if (amd and opts.cpu.len != 0) c.dupe_z(al, opts.cpu).ptr
         else if (amd) opts.target.cpu()
         else ""; // AMD：gfx 号
-    const tm = target.machine(api, opts.target, cpu, true) catch {
+    // SPIR-V 不按 O2 选指令：没有寄存器、没有指令可挑，那一档多出来的机器级优化反而出不合法的模块（公共子表达式提到前面的块时
+    // 插在 OpSelectionMerge 和分支之间）。IR 这一层照样优化过
+    const tm = target.machine(api, opts.target, cpu, amd) catch {
         io.eprintln($"error: no {opts.target.name()} target in LLVM (the toolchain's libLLVM was built without it)");
         return false;
     };
     target.optimize(api, m, tm, .{ .release = true, .thin_lto = false, .sanitize = 0, .instrument = null }) catch {
         io.eprintln($"error: the optimizer failed on the GPU module");
+        return false;
+    };
+    if (!amd) target.structure(api, m, tm) catch {
+        io.eprintln($"error: structuring the GPU module's control flow failed");
         return false;
     };
     defer api.dispose_target_machine(tm);
@@ -448,6 +454,7 @@ pub fn gpu_link(
         api.dispose_message(x);
     }
     if (bad) return false;
+    io.blocking().make_path(io.path.parent(spv)) catch {};
     if (opts.emit_llvm) write_ll(a, api, m, spv);
     const raw = target.emit_object(api, a, m, tm) catch {
         io.eprintln($"error: emitting the GPU code failed");
@@ -457,7 +464,6 @@ pub fn gpu_link(
     if (amd) return amd_code_object(al, raw, spv);
     const bytes = spirv.trim_interfaces(a, raw);
     defer mem.free(a, bytes);
-    io.blocking().make_path(io.path.parent(spv)) catch {};
     io.write_atomic(io.blocking(), al, spv, bytes) catch {
         io.eprintln($"error: can't write {spv}");
         return false;
