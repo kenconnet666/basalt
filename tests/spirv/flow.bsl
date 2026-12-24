@@ -2,6 +2,8 @@
 // 内联进几层 if 里的提前 return（exits the selection … but not via a structured exit）；
 // 循环里的 break 加上循环前算一次的值（公共子表达式提到前面的块、插在 OpSelectionMerge 和分支之间）。
 // 界面库画边框和字形的着色器就是这两种写法。
+// 还有 if (x < 0) -y else y（x 是个乘积、别处还用着它的绝对值）：LLVM 23 的 SPIR-V 后端把它认成 FaceForward 时删多了指令、
+// 符号也反了，出来的模块里有没定义的 id——编译器把那条合并规则关了（selfhost/llvm/target.bsl 的 init）。界面库算阴影的误差函数是这个写法。
 //     basalt build tests/spirv/flow.bsl --target=spirv-vulkan
 //     spirv-val --target-env vulkan1.3 basalt-out/bin/spirv-vulkan-debug/flow.spv
 import std.gpu;
@@ -78,10 +80,18 @@ fn walk(base: i32, count: i32, x: f32, flip: bool) f32 {
     return sum;
 }
 
+// 带符号的：按 x 的绝对值算一个数，x 是负的就取负
+fn signed(x: f32) f32 {
+    const a = #abs(x);
+    const t = 1.0 / (1.0 + 0.3275911 * a);
+    const y = 1.0 - t * #exp(-a * a);
+    return if (x < 0.0) -y else y;
+}
+
 @fragment
 pub fn fs(at: F2, index: u32) F4 {
     const q = items[index];
-    var color = pick(q, at);
+    var color = pick(q, at) * #splat(F4, signed((at[0] - q.a[0]) * q.b[3]) - signed((at[0] - q.a[2]) * q.b[3]));
     if (q.a[3] > 1.5) {
         const base = q.b[0] as i32;
         const n = q.b[1] as i32;

@@ -81,6 +81,14 @@ pub fn init(api: *const llvm.Api) void {
     if (api.initialize_amdgpu_target_mc) |f| f();
     if (api.initialize_amdgpu_asm_printer) |f| f();
     if (api.initialize_amdgpu_asm_parser) |f| f();
+    // SPIR-V 的后端里“把选择式认成 FaceForward”的那条合并规则（LLVM 23 的 SPIRVCombinerHelper::matchSelectToFaceForward）有两处错：
+    // 把别处还在用的指令一起删了（出来的模块里有没定义的 id，spirv-val 报 has not been defined，显卡驱动当场崩）；
+    // 选中的那边是取负的那个时符号反了。if (x < 0) -y else y（x 是个乘积）这种平常的写法就碰上，所以关掉它。
+    // 发布版的 LLVM 里规则只认序号：1 是 SPIRVCombine.td 里的第二条；换 LLVM 的版本时由 tests/spirv/flow.bsl 守着
+    if (api.initialize_spirv_target != null) {
+        const args = [_]?[*:0]const u8{ "basalt", "--spirvprelegalizercombiner-disable-rule=1" };
+        api.parse_command_line_options(2, &args[0], null);
+    }
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令

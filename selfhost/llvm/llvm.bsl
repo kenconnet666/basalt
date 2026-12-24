@@ -1580,7 +1580,7 @@ pub const Api = struct {
     dispose_error_message: *fn (?[*]u8) void,
     create_string_error: *fn (?[*:0]const u8) ?*Error,
     load_library_permanently: *fn (?[*:0]const u8) i32,
-    parse_command_line_options: *fn (i32, ?*?[*:0]u8, ?[*:0]const u8) void,
+    parse_command_line_options: *fn (i32, ?*const ?[*:0]const u8, ?[*:0]const u8) void,
     search_for_address_of_symbol: *fn (?[*:0]const u8) ?*anyopaque,
     add_symbol: *fn (?[*:0]const u8, ?*anyopaque) void,
     run_passes: *fn (?*Module, ?[*:0]const u8, ?*TargetMachine, ?*PassBuilderOptions) ?*Error,
@@ -3264,7 +3264,7 @@ pub const Api = struct {
             .create_string_error = try need(lib, *fn (?[*:0]const u8) ?*Error, "LLVMCreateStringError"),
             .load_library_permanently = try need(lib, *fn (?[*:0]const u8) i32, "LLVMLoadLibraryPermanently"),
             .parse_command_line_options = try need(
-                lib, *fn (i32, ?*?[*:0]u8, ?[*:0]const u8) void, "LLVMParseCommandLineOptions"
+                lib, *fn (i32, ?*const ?[*:0]const u8, ?[*:0]const u8) void, "LLVMParseCommandLineOptions"
             ),
             .search_for_address_of_symbol = try need(
                 lib, *fn (?[*:0]const u8) ?*anyopaque, "LLVMSearchForAddressOfSymbol"
