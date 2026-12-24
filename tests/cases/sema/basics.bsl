@@ -37,7 +37,8 @@ fn names(p: P, xs: []const i32) void {
     var r = P{ .y = 1 }; // #error(S002): missing field 'x'
     r.set(1);
     _ = P{ .x = 1, .x = 2 }; // #error(S003): initialized twice
-    p.x = 3; // #error(S009): can't assign
+    p.x = 3; // #error(S009): 'p' is a parameter and can't be changed: copy it into a 'var', or take a '*T' to change the caller's value
+    q.x = 3; // #error(S009): 'q' is declared 'const': declare it with 'var' to change it
     break; // #error(S013): 'break' outside a loop
     io.println(1); // #error(S002): takes a string
     io.flush(); // #error(S012): module 'io' has no 'flush'

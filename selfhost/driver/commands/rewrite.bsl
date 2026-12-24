@@ -592,7 +592,7 @@ test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|�
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
 
-test "basalt fix：别的语言的写法（function、->、let、mut、&&、||、===、i++、not、elif、:=、default:、throw、public、static、C 和 Go 的参数、字面量里的 x: 1）改完再查、一次调用改到没有可改的" {
+test "basalt fix：别的语言的写法（function、->、let、mut、&&、||、===、i++、not、elif、:=、default:、throw、public、static、C 和 Go 的参数、字面量里的 x: 1）改完再查、一次调用改到没有可改的；let 改成 const 以后又去改它的，再改成 var" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -614,7 +614,9 @@ test "basalt fix：别的语言的写法（function、->、let、mut、&&、||�
         \\public fn main() !void {
         \\    var i: i32 = twice(3) + add(1, 2);
         \\    let yes = i > 1;
-        \\    mut k: i32 = 0;
+        \\    let total = P{};
+        \\    total.x = 4;
+        \\    mut k: i32 = total.x - 4;
         \\    if (yes && i < 9 || i == 4) i++;
         \\    if (not yes) i--;
         \\    if (i == 1) {
@@ -651,7 +653,9 @@ test "basalt fix：别的语言的写法（function、->、let、mut、&&、||�
         \\pub fn main() !void {
         \\    var i: i32 = twice(3) + add(1, 2);
         \\    const yes = i > 1;
-        \\    var k: i32 = 0;
+        \\    var total = P{};
+        \\    total.x = 4;
+        \\    var k: i32 = total.x - 4;
         \\    if (yes and i < 9 or i == 4) i += 1;
         \\    if (!yes) i -= 1;
         \\    if (i == 1) {

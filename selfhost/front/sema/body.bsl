@@ -1669,7 +1669,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         if (!is_place(lhs)) {
             rep(b, "S009", a.lhs.span, $"{not_a_place(lhs)}");
         } else if (!is_mutable(lhs)) {
-            rep(b, "S009", a.lhs.span, $"can't assign through a constant (declare it with 'var', or use a *T pointer)");
+            constant_target(b, lhs, a.lhs.span);
         }
     }
     if (b.masks.items.len > 0 and !is_err(lhs.ty)) return masked_assign(b, n, a, lhs);
@@ -1762,6 +1762,36 @@ fn through_pointer(e: *hir.Expr) bool {
         .field => |f| f.base.ty.data == .pointer or through_pointer(f.base),
         else => false,
     };
+}
+
+// 写不了的地方：是这个函数里一个 const 的局部变量（或者它的字段、元素）时说出名字，带上“声明处的 const 换成 var”的改法；
+// 参数说出是参数；别的（经只读的指针、切片，捕获）照旧
+fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
+    var root = lhs;
+    while (true) {
+        root = switch (root.data) {
+            .field => |f| if (f.base.ty.data == .pointer) break else f.base,
+            .payload => |p| p.base,
+            .opt_value => |o| o.opt,
+            .index => |ix| if (ix.base.ty.data == .array) ix.base else break,
+            else => break,
+        };
+    }
+    if (root.data == .local and !root.data.local.is_mut and !root.data.local.hidden) {
+        const l = root.data.local;
+        const c = b.x.c;
+        if (l.is_param)
+            return rep(
+                b, "S009", span,
+                $"'{l.name}' is a parameter and can't be changed: copy it into a 'var', or take a '*T' to change the caller's value"
+            );
+        const keyword = Span{ .unit = l.span.unit, .begin = l.span.begin -| 6, .end = l.span.begin -| 1 };
+        if (l.span.begin >= 6 and c.span_text(keyword) == "const" and c.span_text(l.span) == l.name) {
+            rep(b, "S009", span, $"'{l.name}' is declared 'const': declare it with 'var' to change it");
+            return c.fix(fmt.alloc_print(b.al(), $"declare '{l.name}' with 'var'"), keyword, "var");
+        }
+    }
+    rep(b, "S009", span, $"can't assign through a constant (declare it with 'var', or use a *T pointer)");
 }
 
 pub fn is_mutable(e: *hir.Expr) bool {
