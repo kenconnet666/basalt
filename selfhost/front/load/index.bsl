@@ -20,6 +20,7 @@ import std.io.process;
 import std.core.json;
 import basalt.platform.target as platform;
 import std.core.collections.{List, HashMap, RawList, Set};
+import std.core.text.{Nearest};
 import basalt.syntax.lexer.{Diags, Fix};
 import basalt.syntax.ast;
 import basalt.syntax.parser;
@@ -787,7 +788,7 @@ pub const Program = struct {
                     return t;
                 }
                 const why: []const u8 = if (own_std) "a std package lists the std packages it uses in \"deps\" of package.jsonc, and only lower ones (docs/std.md 0.3)"
-                    else "not a package of the toolchain's std";
+                    else std_package_hint(self, second);
                 self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why}"));
                 return t;
             }
@@ -862,11 +863,23 @@ pub const Program = struct {
                 out.* = .{ .unit = m, .member = part };
                 return true;
             }
+            // 名字写差了一点的（collection 对 collections）：说最像的那个转出的模块
+            var near = Nearest.to(part);
+            for n in self.units.items[m].module.decls {
+                switch (n.data) {
+                    .import_decl => |imp| {
+                        if (!imp.is_pub or imp.glob or imp.items.len != 0) continue;
+                        near.offer(if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1]);
+                    },
+                    else => {},
+                }
+            }
+            const like: []const u8 = if (near.found()) |x| fmt.alloc_print(a, $"; did you mean '{x}'?") else "";
             self.err_at(
                 "S004", span,
                 fmt.alloc_print(
                     a,
-                    $"'{self.units.items[m].prefix}' doesn't export a module '{part}' (other packages only see what its index.bsl exports)"
+                    $"'{self.units.items[m].prefix}' doesn't export a module '{part}' (other packages only see what its index.bsl exports){like}"
                 )
             );
             return false;

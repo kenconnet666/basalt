@@ -15,6 +15,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.io;
 import std.core.collections.{List, RawList};
+import std.core.text.{Nearest};
 import basalt.syntax.ast;
 import .hir;
 import .types;
@@ -213,6 +214,17 @@ fn unexported_module(m: *Checker, name: []const u8) ?[]const u8 {
     );
 }
 
+// m 是 index.bsl：它的文件夹里名字和 name 最像的文件（不带 .bsl）/ 子文件夹
+fn near_file(m: *Checker, name: []const u8) ?[]const u8 {
+    const me = m.src();
+    if (!me.is_index) return null;
+    const here = m.w.prog.list_dir(io.path.parent(me.path));
+    var near = Nearest.to(name);
+    for f in here.files.items { if (f.ends_with(".bsl") and f != "index.bsl") near.offer(f[0 .. f.len - 4]); }
+    for d in here.dirs.items { near.offer(d); }
+    return near.found();
+}
+
 // 别的模块要 m 的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在 m 里解析；quiet 时不报错（只是看看有没有）
 fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []const u8) ?*Symbol {
     const mod = if (shown.len != 0) shown else m.src().prefix;
@@ -230,6 +242,14 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                 m.err(
                     "S012", at,
                     fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's the builtin '#{name}(…)'")
+                );
+            } else if (like.len == 0 and near_file(m, name) != null) {
+                // 导出的名字里没有像的，文件夹里有名字差不多的文件 / 子文件夹（lst 对 list.bsl）：说它，连同它为什么够不着
+                const x = near_file(m, name).!;
+                const how = unexported_module(m, x) ?? "";
+                m.err(
+                    "S012", at,
+                    fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'; did you mean '{x}'? {how}").trim_end()
                 );
             } else {
                 spelling.report(m, "S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'"), name, like);
