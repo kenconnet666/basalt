@@ -1526,3 +1526,50 @@ test "basalt fix：/** … */ 和 /* … */、# 注释、continue outer、async 
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：List 上该写在 .items 上的方法、写成文本的一个字符——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\
+        \\pub fn main() void {
+        \\    const a = mem.c_allocator();
+        \\    var xs = List(i32).init(a);
+        \\    defer xs.deinit();
+        \\    xs.push(3);
+        \\    xs.push(1);
+        \\    xs.sort();
+        \\    const s: []const u8 = "abc";
+        \\    const c: u8 = "c";
+        \\    if (xs.contains(3) and s[0] == "a" and s[2] == c) {
+        \\        io.println($"{xs.items[0]} {xs.len()}");
+        \\    }
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\
+        \\pub fn main() void {
+        \\    const a = mem.c_allocator();
+        \\    var xs = List(i32).init(a);
+        \\    defer xs.deinit();
+        \\    xs.push(3);
+        \\    xs.push(1);
+        \\    xs.items.sort();
+        \\    const s: []const u8 = "abc";
+        \\    const c: u8 = 'c';
+        \\    if (xs.items.contains(3) and s[0] == 'a' and s[2] == c) {
+        \\        io.println($"{xs.items[0]} {xs.len()}");
+        \\    }
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

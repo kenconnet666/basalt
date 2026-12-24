@@ -803,6 +803,12 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
         );
         return false;
     }
+    if (types.is_string(t) and (op == .mul or op == .rem)) { // "ab" * 3、"%d items" % n：别的语言里重复、格式化文本的写法
+        const how = if (op == .mul) "to repeat text write 's.repeat(a, n)' (it allocates)"
+            else "values go into text inside a $\"…\" string: $\"{n} items\"";
+        rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}: {how}");
+        return false;
+    }
     const unwrap = switch (t.data) { // 里面是数：差的是先把它取出来
         .optional => " (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')",
         .error_union => " (it may be an error: handle it with 'try', 'catch' or '.!')",
@@ -2712,7 +2718,20 @@ fn member_as_text(e: *const hir.Expr, to: *const Type) ?[]const u8 {
     return e.data.str;
 }
 
-// 刚报的那条挂上“写成 .red”的改法
+// "a" 用在要一个字符的地方：别的语言里字符和文本一个写法。给出单引号的写法；不是这种情况是 null
+fn char_as_text(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
+    if (e.data != .str or e.data.str.len != 1) return null;
+    // 字符的类型：u8（字节）、u21 / u32（码点）
+    const bits = if (to.data == .int and !to.data.int.is_signed) to.data.int.bits else 0;
+    if (bits != 8 and bits != 21 and bits != 32) return null;
+    const src = b.x.c.span_text(e.span);
+    if (src.len < 3 or src[0] != '"' or src[src.len - 1] != '"') return null;
+    const inner = src[1 .. src.len - 1];
+    if (inner == "'") return "'\\''";
+    if (inner == "\\\"") return "'\"'";
+    return fmt.alloc_print(b.al(), $"'{inner}'");
+}
+
 // e 后面紧跟着的 or（别的语言里 x or 默认值、x || 默认值）的位置
 fn or_after(b: *Body, e: *const hir.Expr) ?Span {
     const c = b.x.c;
@@ -2760,7 +2779,9 @@ fn null_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     }
 }
 
+// 刚报的那条挂上“写成 .red”、“写成 'a'”的改法
 fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
+    if (char_as_text(b, e, to)) |quoted| b.x.c.fix(fmt.alloc_print(b.al(), $"write {quoted}"), e.span, quoted);
     const name = member_as_text(e, to) ?? return;
     b.x.c.fix(fmt.alloc_print(b.al(), $"write '.{name}'"), e.span, fmt.alloc_print(b.al(), $".{name}"));
 }
@@ -2779,8 +2800,12 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     // 字符的类型：u8（字节）、u21 / u32（码点）；别的整数要的多半是个数，不提引号
     const bits = if (to.data == .int and !to.data.int.is_signed) to.data.int.bits else 0;
     const char_like = bits == 8 or bits == 21 or bits == 32;
-    if (e.data == .str and char_like)
-        return " (one character is written with single quotes: 'a'; double quotes are a string)";
+    if (e.data == .str and char_like) {
+        const quoted = char_as_text(b, e, to) ?? "'a'";
+        return fmt.alloc_print(
+            b.al(), $" (one character is written with single quotes: {quoted}; double quotes are a string)"
+        );
+    }
     const from_number = from.is_int() or from.data == .untyped_int;
     const to_number = to.is_int() or to.data == .untyped_int;
     if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";
@@ -3131,6 +3156,16 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
             $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (a member is written with a dot: '.{name}')"
         );
         member_fix(b, text, enum_t);
+        return false;
+    }
+    // s[0] == "a"：一个字节和写成文本的一个字符
+    const one = if (char_as_text(b, y.*, ta) != null) y.* else x.*;
+    if (char_as_text(b, one, if (one == y.*) ta else tb)) |quoted| {
+        rep(
+            b, "S002", op_span,
+            $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (one character is written with single quotes: {quoted}; double quotes are a string)"
+        );
+        member_fix(b, one, if (one == y.*) ta else tb);
         return false;
     }
     rep(b, "S002", op_span, $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)}");

@@ -214,11 +214,14 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                             .{ .unit = at.unit, .begin = at.begin, .end = b.at(n.span).end },
                             "len"
                         );
+                } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
+                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
                 } else {
-                    spelling.rep_like(
-                        b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name,
-                        spelling.of_member(b.x.c, t, f.name, false)
-                    );
+                    const like = spelling.of_member(b.x.c, t, f.name, false);
+                    if (like.len != 0 or !on_items(b, t, f))
+                        spelling.rep_like(
+                            b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name, like
+                        );
                 }
                 code_index.index_guessed_member(b, f.name_span, t, f.name, .method);
                 return call_failed(b, n, c);
@@ -316,6 +319,32 @@ pub fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
         },
         else => return null,
     }
+}
+
+// List 这样把元素放在 items（一段切片）里的类型上没有方法 f、切片上有（xs.contains(1)、xs.sort()）或者另有写法（xs.first()）：
+// 说写在 .items 上；名字对得上的带改法
+fn on_items(b: *Body, t: *Type, f: ast.FieldExpr) bool {
+    if (!items_field(t)) return false;
+    const si = t.data.struct_;
+    const items = si.fields.items[si.field_index("items").!].ty;
+    var name = f.name;
+    if (builtin_method(b, items, name) == null) name = spelling.of_member(b.x.c, items, f.name, false);
+    if (name.len != 0 and builtin_method(b, items, name) != null) {
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, t)} has no method '{f.name}': its elements are in '.items' (a slice), write '.items.{name}(…)'"
+        );
+        const new = fmt.alloc_print(b.al(), $"items.{name}");
+        const title = fmt.alloc_print(b.al(), $"write '.{new}'");
+        if (name == f.name) fix(b, title, f.name_span, new) else b.x.c.guess(title, b.at(f.name_span), new);
+        return true;
+    }
+    const how = spelling.written_here(items, f.name) ?? return false;
+    rep(
+        b, "S012", f.name_span,
+        $"{tname(b, t)} has no method '{f.name}': its elements are in '.items' (a slice 'xs'), where {how}"
+    );
+    return true;
 }
 
 // 内建类型的方法（syntax.md 第 8 节：s.trim()、xs.contains(x)、x.clamp(lo, hi)；只来自 std 固定的模块，用户不能加）：

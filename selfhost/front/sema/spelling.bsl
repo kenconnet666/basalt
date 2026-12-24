@@ -607,6 +607,29 @@ const written_otherwise = [_]Otherwise{
     },
 };
 
+/// 映射（HashMap、ArrayHashMap）上别的语言里是方法、这里是另一种写法的
+const on_maps = [_]Otherwise{
+    .{
+        .on = .any, .names = &.{ "keys", "values", "entries", "items", "iterator", "iter", "for_each", "each" },
+        .how = "a map is looped over with 'for e in m { … e.key … e.value … }'"
+    },
+    .{
+        .on = .any, .names = &.{ "get_or_default", "get_or", "get_or_else", "value_or", "get_value_or_default" },
+        .how = "a default for a missing key is written 'm.get(key) ?? other'"
+    },
+};
+
+/// 类型名是 type_name 的映射上没有方法 name：这里怎么写
+pub fn written_on_map(type_name: []const u8, name: []const u8) ?[]const u8 {
+    if (!type_name.starts_with("HashMap(") and !type_name.starts_with("ArrayHashMap(")) return null;
+    for o in on_maps {
+        for word in o.names {
+            if (same_loosely(word, name)) return o.how;
+        }
+    }
+    return null;
+}
+
 /// t 上没有方法 name：别的语言里常见、这里是另一种写法的，说这里怎么写（没有这样的说法是 null）
 pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
     const elem: ?*Type = switch (t.data) { .slice => |s| s.elem, .array => |x| x.elem, else => null };
