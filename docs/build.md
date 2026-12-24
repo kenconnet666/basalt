@@ -510,13 +510,16 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
   分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、
   `function` / `func` / `def` / `fun 名字(…)`（`fn`）、`let x = …` / `x := …` / `int x = …` / `Point p;`（`const` / `var 名字: 类型`）、
-  switch 里的 `default:`（`else =>`）——只报这一句，名字、函数照样声明出来，后面用到它们不再连带报 unknown name；
+  switch 里的 `default:`（`else =>`）、`===` / `!==`、参数写成 `int a`（C）或 `a i32`（Go）、字面量里的 `P{ x: 1 }` / `P{ x = 1 }`（`.x = 1`）、
+  顶层的 `public`（`pub`）和 `private` / `static` / `internal`（不用写）——只报这一句，名字、函数照样声明出来，后面用到它们不再连带报 unknown name；
   **解析不下去**的——`i++` / `i--`（`i += 1`）、`a ? b : c`（`if (a) b else c`）、`not x`（`!x`）、`new T()`、`throw` / `raise`、`case 1:`、
-  顶层的 `class` / `struct Name { … }`——只报这一句（语法分析器的 `foreign`）。检查器这边：别的语言的类型名和字面量在 did you mean 里直接给出这里的叫法
-  （`int` → `i32`、`string` → `[]const u8`、`double` → `f64`、`nil` / `None` / `nullptr` → `null`、`True` → `true`、`this` → `self`，`sema/spelling.bsl` 的 `elsewhere`）；
-  `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。用例 `sema/other_languages.bsl`。
+  顶层的 `class` / `struct Name { … }`、`int add(int a) { … }`、`using` / `#include` / `import "文件"`、`Color::red`、`var x i32`、`(i32)x`、
+  `1 if c else 2`、`(a: i32) => …`、`f"…"`、`loop { … }`——只报这一句（语法分析器的 `foreign`）；`try { … } catch (e) { … }` 整段跳过、说 `try` 写在每个调用前面。检查器这边：别的语言的类型名和字面量在 did you mean 里直接给出这里的叫法
+  （`int` → `i32`、`string` → `[]const u8`、`double` → `f64`、`nil` / `None` / `nullptr` → `null`、`True` → `true`、`this` → `self`、`println` / `printf` → `io.println`，`sema/spelling.bsl` 的 `elsewhere`）；
+  `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。用例 `sema/other_languages.bsl`、`other_languages2.bsl`。
   换一下记号就对的都带改法（`&&` → `and`、`elif` → `else if`、`function` → `fn`、去掉 `->`、`let x` → `const x`、`x := …` → `const x = …`、
-  `int x` → `var x: int`、`default:` → `else =>`、`i++` → `i += 1`、`not x` → `!x`、`throw` → `return`）：编辑器里一键改，`basalt fix` 直接套用。
+  `int x` → `var x: int`、`default:` → `else =>`、`i++` → `i += 1`、`not x` → `!x`、`throw` → `return`、`===` → `==`、`int a` → `a: int`、
+  `x: 1` → `.x = 1`、`public` → `pub`、去掉 `static`、`::` → `.`、`var x i32` 补冒号）：编辑器里一键改，`basalt fix` 直接套用。
 - **语法上坏掉的语句里检查器不再报**（2026-12-23，自己定的）：语法分析器记下每条没解析对的语句 / 成员 / switch 分支的范围（`Module.broken`），
   检查器落在这些范围里的诊断不记——那里的 unknown name、类型对不上多半是连带的（`throw error.bad;` 以前多报一条 unknown name 'throw'）；
   旁边的语句照常查。类型的成员、switch 的分支出错以后的恢复停在这一层的逗号（以前一个字段写错，后面的字段连同整个方法都被跳过）。用例 `sema/broken_statements.bsl`。

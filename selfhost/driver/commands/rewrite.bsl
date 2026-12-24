@@ -592,7 +592,7 @@ test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|�
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
 
-test "basalt fix：别的语言的写法（function、->、let、mut、&&、||、i++、not、elif、:=、default:、throw）改完再查、一次调用改到没有可改的" {
+test "basalt fix：别的语言的写法（function、->、let、mut、&&、||、===、i++、not、elif、:=、default:、throw、public、static、C 和 Go 的参数、字面量里的 x: 1）改完再查、一次调用改到没有可改的" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -603,8 +603,16 @@ test "basalt fix：别的语言的写法（function、->、let、mut、&&、||�
         \\    return a * 2;
         \\}
         \\
-        \\pub fn main() !void {
-        \\    var i: i32 = twice(3);
+        \\const P = struct { x: i32 = 0, y: i32 = 0 };
+        \\
+        \\static fn add(i32 a, b i32) i32 {
+        \\    const p = P{ x: a, y = b };
+        \\    if (a === b) return 0;
+        \\    return p.x + p.y;
+        \\}
+        \\
+        \\public fn main() !void {
+        \\    var i: i32 = twice(3) + add(1, 2);
         \\    let yes = i > 1;
         \\    mut k: i32 = 0;
         \\    if (yes && i < 9 || i == 4) i++;
@@ -632,8 +640,16 @@ test "basalt fix：别的语言的写法（function、->、let、mut、&&、||�
         \\    return a * 2;
         \\}
         \\
+        \\const P = struct { x: i32 = 0, y: i32 = 0 };
+        \\
+        \\fn add(a: i32, b: i32) i32 {
+        \\    const p = P{ .x = a, .y = b };
+        \\    if (a == b) return 0;
+        \\    return p.x + p.y;
+        \\}
+        \\
         \\pub fn main() !void {
-        \\    var i: i32 = twice(3);
+        \\    var i: i32 = twice(3) + add(1, 2);
         \\    const yes = i > 1;
         \\    var k: i32 = 0;
         \\    if (yes and i < 9 or i == 4) i += 1;

@@ -84,6 +84,7 @@ const elsewhere = [_][2][]const u8{
     .{ "String", "[]const u8" }, .{ "str", "[]const u8" }, .{ "Void", "void" }, .{ "number", "f64" },
     .{ "nil", "null" }, .{ "None", "null" }, .{ "nullptr", "null" }, .{ "NULL", "null" }, .{ "Nil", "null" },
     .{ "True", "true" }, .{ "False", "false" }, .{ "TRUE", "true" }, .{ "FALSE", "false" }, .{ "this", "self" },
+    .{ "print", "io.print" }, .{ "println", "io.println" }, .{ "printf", "io.println" }, .{ "puts", "io.println" },
 };
 
 // 任意位宽的整数（u7、i128）不列：常用的这些够认出 ussize、boool、flaot

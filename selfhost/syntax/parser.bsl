@@ -129,6 +129,24 @@ fn bracket_delta(k: Tok) i32 {
     };
 }
 
+// 看着像类型的名字（认别的语言的写法时用：int a 还是 a i32）：内建的、别的语言常见的、大写开头的
+fn type_word(word: []const u8) bool {
+    if (word.len == 0) return false;
+    if (word[0] >= 'A' and word[0] <= 'Z') return true;
+    if (word.len >= 2 and (word[0] == 'i' or word[0] == 'u' or word[0] == 'f')) {
+        var digits = true;
+        for c in word[1..] { digits = digits and c >= '0' and c <= '9'; }
+        if (digits) return true;
+    }
+    for w in ([_][]const u8{
+        "bool", "usize", "isize", "void", "int", "uint", "long", "short", "float", "double", "char", "byte", "string",
+        "str", "boolean", "size_t", "unsigned", "auto"
+    }) {
+        if (word == w) return true;
+    }
+    return false;
+}
+
 fn is_assign_op(k: Tok) bool {
     return switch (k) {
         .eq, .plus_eq, .minus_eq, .star_eq, .slash_eq, .percent_eq, .plus_percent_eq, .minus_percent_eq,
@@ -370,6 +388,9 @@ const Parser = struct {
     fn foreign_fix(self: *Parser, what: []const u8) ?Fix {
         if (self.pos == 0) return null;
         const before = self.t[self.pos - 1];
+        if (self.cur() == .colon and self.peek(1) == .colon and self.glued(self.pos))
+            return self.written(self.cur_span().to(self.span_of(self.pos + 1)), ".");
+        if (self.typeless_var(what)) return self.written(.{ .begin = before.end, .end = before.end }, ":");
         if (what == "an expression") {
             if (before.kind == .plus_plus) return self.written(self.span_of(self.pos - 1), " += 1");
             if (before.kind == .minus
@@ -399,8 +420,17 @@ const Parser = struct {
         if (k == .question) return "there's no '?:' here: write 'if (cond) a else b'";
         if (k == .colon and self.peek(1) == .eq and self.glued(self.pos))
             return "there's no ':=' here: declare a name with 'const NAME = …' ('var' when it changes)";
+        if (k == .colon and self.peek(1) == .colon and self.glued(self.pos))
+            return "'::' is written '.' here ('Color.red', 'io.println')";
+        if (k == .kw_if and what == "';'" and !self.newline_before())
+            return "a conditional value puts the condition first: 'if (cond) a else b'";
+        if (self.typeless_var(what)) return "the type follows a colon: 'var NAME: TYPE = …'";
         if (what.starts_with("a declaration")) {
             const word = self.cur_text();
+            if (word == "using" or word == "include" or word == "require" or word == "from" or word == "#include")
+                return "a module is brought in with 'import': 'import std.io;' (names from it: 'import std.io.{println};')";
+            if (k == .identifier and self.peek(1) == .identifier and self.peek(2) == .l_paren)
+                return "a function is declared 'fn NAME(a: TYPE) RETURN_TYPE { … }': 'fn' first, the return type after the ')'";
             for w in ([_][]const u8{ "function", "func", "def", "fun" }) {
                 if (word == w) return "a function is declared with 'fn': 'fn name(a: i32) i32 { … }'";
             }
@@ -412,6 +442,24 @@ const Parser = struct {
         }
         if (self.pos == 0) return null;
         const before = self.t[self.pos - 1].kind;
+        if (what == "a name" and before == .kw_import and k == .string_lit)
+            return "'import' takes a module path, not a file name in quotes: 'import std.io;'";
+        // (a: i32) => …：别的语言的 lambda
+        if (what == "')'"
+                and k == .colon
+                and before == .identifier
+                and self.pos >= 2
+                and self.t[self.pos - 2].kind == .l_paren)
+            return "a lambda's parameters go between bars: '|a: i32| => a + 1'";
+        // (i32)x：C 的转换
+        if (what == "';'"
+                and before == .r_paren
+                and self.pos >= 3
+                and self.t[self.pos - 3].kind == .l_paren
+                and self.t[self.pos - 2].kind == .identifier
+                and type_word(self.text(self.pos - 2))
+                and (k == .identifier or k == .int_lit or k == .float_lit or k == .l_paren))
+            return "a conversion is written after the value: 'x as i32'";
         if (what == "an expression") {
             if (before == .plus_plus) return "there's no 'i++' here: write 'i += 1'";
             if (before == .minus and self.pos >= 2 and self.t[self.pos - 2].kind == .minus and self.glued(self.pos - 2))
@@ -430,6 +478,9 @@ const Parser = struct {
             return "there's no 'throw' here: an error is returned, 'return error.name;'";
         if (word == "new")
             return "there's no 'new' here: write 'T{ .field = … }', or call the type's own function ('T.init(…)')";
+        if (word == "loop" and k == .l_brace) return "there's no 'loop' here: write 'while (true) { … }'";
+        if (word == "f" and k == .string_lit and self.glued(self.pos - 1))
+            return "text with values in it is written with a '$' in front: '$\"n = {n}\"'";
         if (k != .identifier) return null;
         for w in ([_][]const u8{ "let", "val", "auto", "final", "mut", "local", "dim" }) {
             if (word == w) return "a name is declared with 'const NAME = …' ('var' when it changes)";
@@ -442,6 +493,17 @@ const Parser = struct {
         if (starts and what == "';'" and (self.peek(1) == .eq or self.peek(1) == .semicolon))
             return "a declaration puts the name first: 'var NAME: TYPE = …;' ('const' when it doesn't change)";
         return null;
+    }
+
+    // var x i32 = 1：var / const、名字、后面直接跟着类型（少了冒号）；正要报“expected ';'”
+    fn typeless_var(self: *const Parser, what: []const u8) bool {
+        if (what != "';'" or self.pos < 2 or self.newline_before()) return false;
+        const lead = self.t[self.pos - 2].kind;
+        if ((lead != .kw_var and lead != .kw_const) or self.t[self.pos - 1].kind != .identifier) return false;
+        return switch (self.cur()) {
+            .identifier, .star, .question, .l_bracket => true,
+            else => false,
+        };
     }
 
     // 别的语言的 && 和 ||（在一个值的后面）：是这里的哪个词；占几个记号
@@ -585,6 +647,36 @@ const Parser = struct {
         return self.make(self.since(start), .{ .unsupported = what });
     }
 
+    // try { … } catch (e) { … } finally { … }（别的语言的）：整个跳过，检查器报这一句
+    fn try_block(self: *Parser, start: usize) *Node {
+        const n = self.unsupported(
+            start,
+            "there's no 'try { … } catch' block here: put 'try' before each call that can fail ('try f();' hands the error to the caller), or handle it right there ('f() catch |e| { … };')"
+        );
+        while (self.cur() == .kw_catch or self.is_ident("finally") or self.is_ident("except")) {
+            _ = self.advance();
+            while (self.cur() != .l_brace
+                    and self.cur() != .semicolon
+                    and self.cur() != .r_brace
+                    and self.cur() != .eof) {
+                if (self.cur() == .l_paren) self.skip_group() else _ = self.advance(); // catch (e)、except E as e
+            }
+            if (self.cur() == .l_brace) self.skip_group();
+        }
+        n.span = self.since(start);
+        return n;
+    }
+
+    // 当前记号是开括号：跳过到配对的闭括号之后
+    fn skip_group(self: *Parser) void {
+        var depth: i32 = 0;
+        while (self.cur() != .eof) {
+            depth += bracket_delta(self.cur());
+            _ = self.advance();
+            if (depth <= 0) break;
+        }
+    }
+
     // ------------------------------------------------------------ 声明
 
     fn attrs(self: *Parser) []Attr {
@@ -644,6 +736,32 @@ const Parser = struct {
             }
             if (self.silenced) self.recover_top();
             return d;
+        }
+        // 别的语言的修饰词：public 是 pub；private / static / internal 不用写（不写 pub 的本来就只在这个文件里用）
+        if (self.cur() == .identifier
+                and (self.peek(1) == .kw_fn
+                    or self.peek(1) == .kw_const
+                    or self.peek(1) == .kw_var
+                    or self.peek(1) == .identifier)) {
+            const word = self.cur_text();
+            if (word == "public") {
+                self.remark(self.cur_span(), "'public' is written 'pub' here", self.written(self.cur_span(), "pub"));
+                self.t[self.pos].kind = .kw_pub;
+            } else if (word == "private" or word == "static" or word == "internal") {
+                self.remark(
+                    self.cur_span(),
+                    fmt.alloc_print(
+                        self.a, $"there's no '{word}' here: a declaration without 'pub' is private to its file"
+                    ),
+                    .{
+                        .title = "remove it",
+                        .begin = self.cur_span().begin,
+                        .end = self.span_of(self.pos + 1).begin,
+                        .text = ""
+                    }
+                );
+                _ = self.advance();
+            }
         }
         const is_pub = self.accept(.kw_pub);
         var n: ?*Node = null;
@@ -911,9 +1029,29 @@ const Parser = struct {
                 break;
             }
             p.attrs = self.attrs();
-            p.name = self.expect_ident(&p.span);
-            _ = self.expect(.colon);
-            p.ty = self.declared_type();
+            if (self.cur() == .identifier and self.peek(1) == .identifier) { // int a（C）、a i32（Go）：说这里怎么写，接着解析
+                const first = self.cur_span();
+                const second = self.span_of(self.pos + 1);
+                const type_first = type_word(self.cur_text());
+                const name = if (type_first) self.text(self.pos + 1) else self.cur_text();
+                const ty = if (type_first) self.cur_text() else self.text(self.pos + 1);
+                self.remark(
+                    first.to(second),
+                    "a parameter is written 'NAME: TYPE'",
+                    self.written(first.to(second), fmt.alloc_print(self.a, $"{name}: {ty}"))
+                );
+                if (type_first) {
+                    p.ty = self.declared_type();
+                    p.name = self.expect_ident(&p.span);
+                } else {
+                    p.name = self.expect_ident(&p.span);
+                    p.ty = self.declared_type();
+                }
+            } else {
+                p.name = self.expect_ident(&p.span);
+                _ = self.expect(.colon);
+                p.ty = self.declared_type();
+            }
             if (self.accept(.eq)) p.value = self.expr(0);
             out.push(p);
             if (!self.accept(.comma)) break;
@@ -1308,6 +1446,15 @@ const Parser = struct {
                 );
             }
             _ = self.advance();
+            if ((k == .eq_eq or k == .bang_eq) and self.cur() == .eq and self.glued(self.pos - 1)) { // a === b、a !== b
+                const both = op_span.to(self.cur_span());
+                self.remark(
+                    both,
+                    if (k == .eq_eq) "'===' is written '==' here" else "'!==' is written '!=' here",
+                    self.written(both, if (k == .eq_eq) "==" else "!=")
+                );
+                _ = self.advance();
+            }
             const rhs = if (k == .question2 and self.cur() == .l_brace) self.block()
                 else self.binary(if (right_assoc(k)) prec else prec + 1, flags);
             lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs } });
@@ -1341,6 +1488,7 @@ const Parser = struct {
                 return self.make(self.since(start), .{ .comptime_expr = e });
             },
             .kw_try => { // try x
+                if (self.peek(1) == .l_brace) return self.try_block(start);
                 _ = self.advance();
                 const e = self.prefix(flags);
                 return self.make(self.since(start), .{ .try_expr = e });
@@ -1588,6 +1736,15 @@ const Parser = struct {
                 _ = self.advance();
                 name = self.expect_ident(&name_span);
                 _ = self.advance(); // =
+            } else if (self.foreign_field(0)) { // x: 1、x = 1：说这里怎么写，照 .x = 1 接着解析
+                const whole = self.cur_span().to(self.span_of(self.pos + 1));
+                self.remark(
+                    whole,
+                    "a field in a literal is written '.NAME = value'",
+                    self.written(whole, fmt.alloc_print(self.a, $".{self.cur_text()} ="))
+                );
+                name = self.expect_ident(&name_span);
+                _ = self.advance(); // : 或 =
             } else if (self.cur() == .dot2) { // ..x：没写的字段照 x 的
                 name_span = self.cur_span();
                 _ = self.advance();
@@ -1598,6 +1755,12 @@ const Parser = struct {
         }
         _ = self.expect(.r_brace);
         return out.to_owned_slice();
+    }
+
+    // 别的语言的字面量里的一项——名字: 值（Rust、Go、TS）、名字 = 值（C#）；n 是从当前记号数第几个
+    fn foreign_field(self: *const Parser, n: usize) bool {
+        if (self.peek(n) != .identifier) return false;
+        return self.peek(n + 1) == .colon or (self.peek(n + 1) == .eq and self.peek(n + 2) != .eq);
     }
 
     // { .名字 = …、{ .名字,、{ .名字 }（同名字段的简写）或者 {}：结构体字面量（块不会这样开头）
@@ -1699,6 +1862,7 @@ const Parser = struct {
                         return e;
                     if (!is_call
                             and !self.init_brace_ahead()
+                            and !self.foreign_field(1)
                             and !(self.peek(1) != .r_brace and self.looks_like_positional_init()))
                         return e;
                     _ = self.advance();
