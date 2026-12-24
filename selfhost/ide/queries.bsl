@@ -2983,6 +2983,26 @@ test "LSP：编译期的循环里，头一转不走的那支里声明的局部�
     try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "Item = &"), .utf16)).index_of("\"line\":11,") != null);
 }
 
+test "LSP：没人用的泛型里推不出来的地方照样着色——类型里算不出的常量、推不出的局部写在类型的位置上，类型不知道的字面量的字段，出了错的运算的另一边，类型算不出的编译期参数，实例定不下来的泛型调用" {
+    const source = "import std.core.mem;\nimport std.core.collections.{List, HashMap};\n\npub fn Wrap(R: type) type {\n    return struct {\n        inner: *R,\n        a: mem.Allocator,\n        cols: []const u8,\n    };\n}\n\npub fn Source(S: type) type {\n    return struct {\n        pub const Entity = S.Entity;\n        src: S,\n\n        pub fn nest(self: *const Self, f: Fn(Entity) $R) R {\n            return f(self.src.first());\n        }\n\n        pub fn collect(self: *const Self, a: mem.Allocator, K: type) !usize {\n            const Child = S.Entity;\n            var out = List(Child).init(a);\n            defer out.deinit();\n            var index: HashMap(K, usize) = .{};\n            defer index.deinit(a);\n            out.push(self.src.first());\n            return out.items.len + index.len();\n        }\n\n        pub fn wrap(self: *const Self, a: mem.Allocator, cols: []const u8) usize {\n            var cur = self.src.rows();\n            const w = Wrap(S.Rows){ .inner = &cur, .a = a, .cols };\n            return w.cols.len;\n        }\n\n        pub fn piece(self: *const Self, a: mem.Allocator, text: []const u8, start: usize, i: usize) []u8 {\n            _ = self;\n            return mem.dupe(a, u8, text[start..i]);\n        }\n    };\n}\n\npub fn RelName(Sch: type, P: type) type {\n    _ = P;\n    return #decl(Sch, \"Rel\");\n}\n\npub fn RelTarget(Sch: type, P: type, comptime name: []const u8) type {\n    _ = Sch;\n    _ = name;\n    return P;\n}\n\npub const SaveOptions = struct { strict: bool = false };\n\npub fn Adapter(Sch: type) type {\n    return struct {\n        pub const Session = struct {\n            a: mem.Allocator,\n\n            pub fn save(\n                self: *const Session, P: type, parent: *const P, comptime which: RelName(Sch, P),\n                children: []const RelTarget(Sch, P, #tag_name(which)), comptime opts: SaveOptions\n            ) !usize {\n                return try self.save_named(P, parent, #tag_name(which), children, opts);\n            }\n\n            fn save_named(\n                self: *const Session, P: type, parent: *const P, comptime name: []const u8, children: []const P,\n                comptime opts: SaveOptions\n            ) !usize {\n                _ = self;\n                _ = parent;\n                if (opts.strict and children.len == 0) return error.empty;\n                return children.len + name.len;\n            }\n        };\n    };\n}\n";
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "guessed_names", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, a, u, .utf16).data;
+    try #expect(token_kind_at(data, 16, 45) != null); // Entity：Fn(…) 里写的是类型里的常量
+    try #expect(token_kind_at(data, 22, 27) != null); // Child：类型构造器的实参是推不出的局部
+    try #expect(token_kind_at(data, 32, 37) != null); // inner：类型不知道的字面量的字段名
+    try #expect(token_kind_at(data, 27, 35) != null); // index：左边出了错的运算的右边
+    try #expect(token_kind_at(data, 63, 62) != null); // which：签名里用到类型算不出的编译期参数
+    try #expect(token_kind_at(data, 65, 32) != null); // save_named：实例定不下来的泛型调用的名字
+    // 类型算不出的编译期参数、类型函数里写的类型的方法的参数：都跳到参数自己
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "which), children, opts"), .utf16))
+        .index_of("\"line\":62,") != null);
+}
+
 test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的那一行（翻出来的节点自己没有位置）" {
     const source =
         \\const Person = struct { id: i64 };

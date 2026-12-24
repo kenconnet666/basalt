@@ -57,18 +57,7 @@ pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type
     if (is_err(t)) { // 期望的类型出过错（占位实例里猜的类型参数）：LSP 时照样试查，里面的名字要着色
         if (b.x.c.w.opts.index != null) {
             shadow_expr(b, n);
-            const was_t = code_index.set_tentative(b.x.c, true); // 字段名暂定登记（着色；真查过的登记优先）
-            for it in items {
-                if (it.name.len != 0 and it.name_span.end > it.name_span.begin)
-                    code_index.index_builtin(
-                        b.x.c,
-                        b.at(it.name_span),
-                        fmt.alloc_print(b.al(), $".{it.name} (its type isn't known here)"),
-                        .field,
-                        .{}
-                    );
-            }
-            _ = code_index.set_tentative(b.x.c, was_t);
+            guess_fields(b, items);
         }
         return error_expr(b, n.span);
     }
@@ -77,6 +66,19 @@ pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type
 }
 
 // T{ … } / [_]T{ … }
+// 字面量的类型不知道（占位实例里猜的类型参数、剪掉的分支）：字段名暂定登记（着色；真查过的登记优先）
+fn guess_fields(b: *Body, items: []const ast.InitItem) void {
+    const was_t = code_index.set_tentative(b.x.c, true);
+    for it in items {
+        if (it.name.len != 0 and it.name_span.end > it.name_span.begin)
+            code_index.index_builtin(
+                b.x.c, b.at(it.name_span), fmt.alloc_print(b.al(), $".{it.name} (its type isn't known here)"), .field,
+                .{}
+            );
+    }
+    _ = code_index.set_tentative(b.x.c, was_t);
+}
+
 pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
     var t: *Type = undefined;
     if (ti.ty.data == .array_type
@@ -88,8 +90,10 @@ pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
         t = resolve_type(b.ctx(), ti.ty);
     }
     if (is_err(t)) {
-        if (b.x.c.w.opts.index != null) { // LSP：值里的名字照样试查
-            for it in ti.items { shadow_expr(b, it.value); }
+        if (b.x.c.w.opts.index != null) { // LSP：值里的名字照样试查（.x 的简写先展开成 .x = x），字段名暂定登记
+            const items = shorthand(b, ti.items);
+            for it in items { shadow_expr(b, it.value); }
+            guess_fields(b, items);
         }
         return error_expr(b, n.span);
     }

@@ -331,6 +331,16 @@ pub const Body = struct {
         return e.data.type_value;
     }
 
+    // 占位实例里推不出的局部（const Child = S.Entity;，S 是占位的类型）写在类型的位置上（List(Child)）：名字照样认——暂定登记到
+    // 那个局部上，类型当成错的（不另报错）。不是这种情况是 false
+    pub fn guessed_type(self: *Body, name: []const u8, use: ast.Span) bool {
+        const l = self.find_local(name) ?? return false;
+        if (!l.guessed) return false;
+        l.used = true;
+        code_index.index_guessed_local(self, use, l);
+        return true;
+    }
+
     pub fn find_local(self: *const Body, name: []const u8) ?*hir.Local {
         var i = self.names.items.len;
         while (i > 0) {
@@ -2954,6 +2964,12 @@ fn drop_trial(list: *RawList(*hir.Function), from: usize, trial: Span, queue: bo
         kept += 1;
     }
     list.items = list.items[0..kept];
+}
+
+// 前面出了错、这一段表达式不查了：里面用到的变量照样算用过（不连带报“没用过”）；LSP 时照样试查一遍（里面的名字着色、能跳）
+pub fn skip_expr(b: *Body, n: *ast.Node) void {
+    mark_used_in(b, n);
+    if (b.x.c.w.opts.index != null) shadow_expr(b, n);
 }
 
 pub fn mark_used_in(b: *Body, n: *ast.Node) void {

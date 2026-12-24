@@ -607,6 +607,32 @@ pub fn index_guessed_type(c: *Checker, use: Span, bt: *Type, name: []const u8) v
     index_builtin(c, use, fmt.alloc_print(c.al(), $"type {tname(c, bt)}.{name} (known in an instance)"), .type, .{});
 }
 
+// 占位实例里推不出类型的局部写在类型的位置上：暂定登记到那个局部（种类同它声明处：变量）
+pub fn index_guessed_local(b: *Body, use: ast.Span, l: *hir.Local) void {
+    const ix = b.x.c.w.opts.index ?? return;
+    const was = ix.tentative;
+    ix.tentative = true;
+    defer ix.tentative = was;
+    ix.ref(
+        b.at(use), l.span, said(fmt.alloc_print(b.al(), $"{l.name} (its type is known in an instance)")), .local, false,
+        false
+    );
+}
+
+// 占位的类型实例里算不出来的常量（pub const Entity = S.Entity;，S 是占位的）写在类型的位置上：暂定登记到它的声明。
+// 只在给没人用的泛型造占位实例的那几轮里（World.guessing）；登记了是 true
+pub fn index_guessed_alias(c: *Checker, use: Span, s: *Symbol) bool {
+    const ix = c.w.opts.index ?? return false;
+    if (!c.w.guessing or s.kind == .type or s.kind == .ctor or s.span.end <= s.span.begin) return false;
+    const was = ix.tentative;
+    ix.tentative = true;
+    defer ix.tentative = was;
+    ix.ref(
+        use, s.span, said(fmt.alloc_print(c.al(), $"{s.name} (known in an instance)")), .constant, false, false
+    );
+    return true;
+}
+
 // t 是出过错的（推不出类型的值再取成员：main.len）也登记，说明写“类型不知道”
 pub fn index_guessed_member(b: *Body, name_span: ast.Span, t: *Type, name: []const u8, kind: SymbolKind) void {
     const c = b.x.c;

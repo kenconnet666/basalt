@@ -912,7 +912,7 @@ fn symbol_binary(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const name = fmt.alloc_print(b.al(), $"operator{tok_text(bin.op)}");
     const x = check(b, bin.lhs, null);
     if (is_err(x.ty)) {
-        mark_used_in(b, bin.rhs);
+        skip_expr(b, bin.rhs);
         return error_expr(b, n.span);
     }
     if (flags_enum(x.ty)
@@ -933,8 +933,8 @@ fn pipe(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
             b, "S002", bin.rhs.span,
             $"'|>' puts the left side in as the first argument of a call: write 'x |> f(a)' (that's 'f(x, a)') or 'x |> f'"
         );
-        mark_used_in(b, bin.lhs);
-        mark_used_in(b, bin.rhs);
+        skip_expr(b, bin.lhs);
+        skip_expr(b, bin.rhs);
         return error_expr(b, n.span);
     }
     return check(b, call, expected);
@@ -998,7 +998,7 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         else null;
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (is_err(x.ty)) {
-        mark_used_in(b, bin.rhs);
+        skip_expr(b, bin.rhs);
         return error_expr(b, n.span);
     }
     if (!pow_operand(x.ty)) return op_binary(b, name, x, bin.rhs, null, n.span, bin.op_span);
@@ -1318,7 +1318,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const wrap = op == .add_wrap or op == .sub_wrap or op == .mul_wrap;
     if (wrap and x.ty.data == .untyped_int and hint != null and hint.is_int()) x = coerce(b, x, hint);
     if (!x.ty.is_untyped() and !arith_ok(b, op, x.ty, bin.op_span)) {
-        mark_used_in(b, bin.rhs); // 左边错了也不查右边：右边用到的变量照样算用过（不连带报“没用过”）
+        skip_expr(b, bin.rhs); // 左边错了也不查右边：右边用到的变量照样算用过（不连带报“没用过”）
         return error_expr(b, n.span);
     }
     var y = check(b, bin.rhs, if (x.ty.is_untyped()) operand_hint(bin.rhs, hint) else x.ty);

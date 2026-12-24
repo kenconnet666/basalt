@@ -1058,12 +1058,14 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (x.tt().builtin(name)) |t| return t;
             if (x.scope) |sb| {
                 if (sb.local_type(name, n.span)) |t| return t; // 函数体里的 const W = #Int(.unsigned, 64);
+                if (sb.guessed_type(name, n.span)) return x.error_t(); // LSP 的占位实例里推不出的那种
             }
             if (member_here(x, name)) |m| { // const Item = T;
                 if (m.kind == .type) {
                     code_index.index_type_use(x.c, x.c.at(n.span), m);
                     return m.ty ?? x.error_t();
                 }
+                if (code_index.index_guessed_alias(x.c, x.c.at(n.span), m)) return x.error_t(); // 同上，类型里的常量
             }
             const s = lookup(x.c, name, x.c.at(n.span));
             if (s == null) {

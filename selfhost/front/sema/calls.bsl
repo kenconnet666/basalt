@@ -16,10 +16,7 @@ import .code_index;
 
 // 调用查不下去（找不到函数、模块没读进来）：实参不查了，但里面用到的变量照样算用过（不连带报“没用过”）
 fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
-    for x in c.args {
-        mark_used_in(b, x);
-        if (b.x.c.w.opts.index != null) shadow_expr(b, x); // LSP：实参里的名字照样试查（着色、跳转）
-    }
+    for x in c.args { skip_expr(b, x); }
     return error_expr(b, n.span);
 }
 
@@ -664,7 +661,7 @@ fn call_fn(
             b, "S005", n.span,
             $"'{func.display}' takes compile-time arguments: call it by its name ('{func.decl.name}(…)'), not through a value"
         );
-        for x in args { mark_used_in(b, x); }
+        for x in args { skip_expr(b, x); }
         return error_expr(b, n.span);
     }
     const want = params.len - first;
