@@ -245,6 +245,13 @@ def native(basalt, hello, clang, probe):
           r'.*: i64 = 10.*: bool = true')
     check('调用者那一帧里的数组和列表', out,
           r'grid\[1\]: \[3\]u8 = \[4, 5, 6\].*head\.next\.color: values\.Color = \.blue.*nums\.items\[0\]: i32 = 4.*exited with code 0')
+    # containers.bsl：std 的容器照装着的东西显示（最外面一层）；取字段照旧是它自己的字段
+    containers = build(basalt, 'tests/debug/containers.bsl')
+    out = session(['--batch', '--exe', containers], 'b containers.bsl:25\nc\nlocals\np m.count\np xs.items[1]\nc\n')
+    check('std 的容器：List 是装着的那些、List(u8) 是字符串、HashMap 是键: 值、Deque 从头到尾、Set 是键', out,
+          r'xs: \S*List\(i32\) = len=2 \[4, 5\].*text: \S*List\(u8\) = "hey" len=3'
+          r'.*m: \S*HashMap\(u32, i32\) = len=2 \{ (7: 70, 9: 90|9: 90, 7: 70) \}.*q: \S*Deque\(u16\) = len=2 \[2, 1\]'
+          r'.*s: \S*Set\(u32\) = len=1 \{ 3 \}.*m\.count: \S+ = 2.*xs\.items\[1\]: i32 = 5.*exited with code 0')
     out = session(['--batch', '--exe', values], 'b twice\nb check\ncond 2 n == 4\nc\np n\nc\nc\nc\n')
     check('泛型函数按名字下的断点落在每个实例上；条件断点', out,
           r'breakpoint 1 at 0x[0-9a-f]+ \(2 places\).*breakpoint 2, values\.check .*n: i32 = 4'
