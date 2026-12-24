@@ -589,6 +589,8 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   import 够不着的模块（用例 `sema/import_unexported.bsl`）：`import std.core.collections.slice`——文件夹里有这个文件、它的 index.bsl 没导出，
   说“文件在、别的包只看得见 index.bsl 导出的”，包最上面的 index.bsl 转出了它就说从哪 import（`std.core.slice`）；
   `import std.io.fs.index` 说文件夹的 index.bsl 就是文件夹自己（`resolve.unexported_module`）。
+  要接口的值、给了东西本身（用例 `sema/interface_value_hints.bsl`）：`const s: Shape = c` 说接口值指着那个东西、要显式写 `&c as Shape`；
+  给了指针的说写 `as`；不满足接口的把差在哪接在后面（没有哪个方法）。`try f() catch 0` 说 try 已经把错误交出去了、两个留一个，改法是去掉 try。
   猜的方法名（用例 `sema/near_misses3.bsl`）：多了、少了开头或结尾几个词的也提（`last_index_of_byte` → `last_index_of`、`trim_whitespace` → `trim`，`std.core.text` 的 `Nearest`）。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。

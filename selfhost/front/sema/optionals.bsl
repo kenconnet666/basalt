@@ -217,9 +217,12 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const parts = catch_parts(b, local_ref(b, tmp, c.lhs.span));
     if (parts == null) {
         if (!is_err(a.ty)) {
+            // try f() catch 0：try 已经把错误交出去了，catch 再没有可接的
+            const tried = c.lhs.data == .try_expr;
             const hint = if (a.ty.data == .optional) ": use '??' to handle null"
                 else if (a.ty.data == .union_
                     and a.ty.data.union_.choice) ": use 'switch' or 'if ... is ...' to handle the alternatives"
+                else if (tried) ": the 'try' before it already returned the error; write one of the two, 'f() catch other' to handle it here"
                 else "";
             const is_try = c.op_span.begin == n.span.begin and c.op_span.end == n.span.end; // try x 就是 x catch |err| return err
             if (is_try) {
@@ -227,7 +230,14 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
             } else {
                 rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
             }
-            if (hint.len == 0) { // 不会出错的值：删掉 try / catch 那一截
+            if (tried) { // 留下 catch：去掉 try
+                fix(
+                    b,
+                    "drop the 'try' (the 'catch' handles the error)",
+                    .{ .begin = c.lhs.span.begin, .end = c.lhs.data.try_expr.span.begin },
+                    ""
+                );
+            } else if (hint.len == 0) { // 不会出错的值：删掉 try / catch 那一截
                 if (is_try)
                     fix(b, "drop the 'try' (this can't fail)", .{ .begin = n.span.begin, .end = c.lhs.span.begin }, "")
                 else fix(b, "drop the 'catch' (this can't fail)", .{ .begin = c.lhs.span.end, .end = n.span.end }, "");

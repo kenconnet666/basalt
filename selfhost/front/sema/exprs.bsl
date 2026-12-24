@@ -2809,6 +2809,30 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
     if (from.is_numeric() and to.is_numeric()) return " (convert with 'as')";
     const text = b.x.c.span_text(e.span);
+    // 要接口的值、给了满足它的东西：转成接口值要显式写 as，而且是从指针转（接口值指着那个东西，不存一份）；不满足的说差在哪
+    if (to.data == .interface_) {
+        const it = to.data.interface_;
+        const shown = tname(b, to);
+        const short = text.len != 0 and text.len <= 40 and text.index_of("\n") == null;
+        if (from.data == .pointer) {
+            if (satisfies(b, from.data.pointer.elem, it)) |why| return fmt.alloc_print(b.al(), $": {why}");
+            return fmt.alloc_print(
+                b.al(), $": an interface value is made with 'as', write '{if (short) text else "p"} as {shown}'"
+            );
+        }
+        if (from.named() != null) {
+            if (satisfies(b, from, it)) |why| return fmt.alloc_print(b.al(), $": {why}");
+            if (short and is_place(e))
+                return fmt.alloc_print(
+                    b.al(),
+                    $": an interface value points at the thing (it holds no copy) and is made with 'as', write '&{text} as {shown}'"
+                );
+            return fmt.alloc_print(
+                b.al(),
+                $": an interface value points at the thing (it holds no copy): keep this in a variable and write '&x as {shown}'"
+            );
+        }
+    }
     // 引号用错了：'a' 是一个字（整数），"a" 是字符串
     if (from.data == .untyped_int and text.starts_with("'") and to.data == .slice)
         return " (a string is written with double quotes; single quotes are one character, an integer)";
