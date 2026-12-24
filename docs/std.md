@@ -700,6 +700,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   联合（第十三批）：默认不带标签——写只写载荷，读按声明的先后挨个试、第一个读得成的（同 serde 的 untagged）；类型写了 `pub fn json_tag() []const u8` 时带标签（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。读字符串有 SIMD 的快速路径（一次看一个向量寄存器的字节：AVX2 32 个、SSE / NEON 16 个，13 MB 都是字符串的数组 43 ms → 13 ms）。
   `jsonc = true` 时认 `//` 和 `/* */` 注释、数组和对象最后多一个逗号（package.jsonc、VS Code 的设置这种；C++ 引擎的 `core/data/jsonc` 移植过来要的就是这一块——
   按类型读、出错的路径和行列 `parse_diag` 本来就有；用例 `run/json_jsonc`）。
+  `json.Value` 的数组、对象是只读的切片（`[]const Value`、`[]const Member`；2026-12-24 自己定的，原来是可改的）：常量写出来的值
+  （`json.Value{ .object = &.{ … } }`）放只读数据，能当全局、能带出函数——可改的 `&.{ … }` 在栈上，带出去就悬空（界面库的对照页踩过）。没有代码就地改它们。
   带缩进的：`json.indent(w, text, n)` 把一段 JSON 排成每层 n 个空格（只挪字符串外面的空白、空的 `[]` `{}` 不拆开，做法同 Go 的 json.Indent；
   自己写了 `json_write` 的类型也照样排），`json.pretty(a, v, n)` 写出来再排、给一段新分配的文字（给人看的配置、复制出来的值）。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；

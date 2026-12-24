@@ -36,8 +36,8 @@ pub const Value = union(enum) {
     integer: i64,
     float: f64,
     string: []const u8,
-    array: []Value,
-    object: []Member,
+    array: []const Value, // 只读的切片：常量写出来的值（Value{ .array = &.{ … } }）放只读数据，能当全局、能带出函数
+    object: []const Member,
 
     // 对象里键是 key 的值（找不到是 null；重复的键取最后一个，同 parse 成结构体）
     pub fn get(self: Value, key: []const u8) ?Value {
