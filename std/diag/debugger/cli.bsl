@@ -67,8 +67,8 @@ pub const Cli = struct {
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
-            self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
-            self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME");
+            self.putf("continue (c)   until FUNC|FILE:LINE (u)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
+            self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
         } else if (cmd == "breaks") {
             for b in self.d.bps.items {
@@ -103,6 +103,8 @@ pub const Cli = struct {
                 else "ok");
         } else if (cmd == "continue" or cmd == "c") {
             self.report(t, self.d.resume());
+        } else if (cmd == "until" or cmd == "u") {
+            self.cmd_until(t, arg);
         } else if ((cmd == "step"
             or cmd == "s"
             or cmd == "next"
@@ -125,6 +127,10 @@ pub const Cli = struct {
             self.cmd_bt(t);
         } else if (cmd == "list") {
             self.source(t);
+        } else if (cmd == "up") {
+            self.cmd_shift(t, 1);
+        } else if (cmd == "down") {
+            self.cmd_shift(t, -1);
         } else if (cmd == "frame") {
             const n = fmt.parse_int(usize, arg, 10) catch 128;
             const frames = self.d.source_stack(t, 128) catch &.{};
@@ -183,9 +189,37 @@ pub const Cli = struct {
     }
 
     fn cmd_break(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        const n = self.set_break(t, arg, "break") ?? return;
+        const places = self.d.break_places(n);
+        const more = if (places > 1) fmt.alloc_print(t, $" ({places} places)") else "";
+        // 落在哪一行写出来：给的那一行没有代码时断点下在后面最近的有代码的一行
+        const addr = self.d.break_addr(n).!;
+        self.putf(fmt.alloc_print(t, $"breakpoint {n} at 0x{addr:x}{more}{self.place(t, addr)}"));
+    }
+
+    // 跑到那里：下一个临时的断点、继续，停下以后（停在哪都算）拿掉。那里本来就有断点的用它，不拿掉
+    fn cmd_until(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        const fresh = self.d.next_id; // 这以后的编号是这次新下的
+        const n = self.set_break(t, arg, "until") ?? return;
+        self.report(t, self.d.resume());
+        if (n >= fresh) self.d.clear_break(n);
+    }
+
+    // 往外（+1）、往里（-1）换一帧
+    fn cmd_shift(self: *Cli, t: mem.Allocator, by: i32) void {
+        const frames = self.d.source_stack(t, 128) catch &.{};
+        if (by < 0 and self.frame == 0) return self.putf("error: this is the innermost frame");
+        const n = if (by < 0) self.frame - 1 else self.frame + 1;
+        if (n >= frames.len) return self.putf("error: this is the outermost frame");
+        self.frame = n;
+        self.show_frame(t, n, frames[n]);
+    }
+
+    // 照 FUNC 或 FILE:LINE 下断点，给它的编号；下不了的说为什么（word 是哪条命令：写在用法里）
+    fn set_break(self: *Cli, t: mem.Allocator, arg: []const u8, word: []const u8) ?u32 {
         if (arg.len == 0) {
-            self.putf("error: break FUNC or break FILE:LINE");
-            return;
+            self.putf(fmt.alloc_print(t, $"error: {word} FUNC or {word} FILE:LINE"));
+            return null;
         }
         var colon: ?usize = null;
         for c, i in arg, [0..) {
@@ -195,16 +229,12 @@ pub const Cli = struct {
         if (colon) |ci| {
             const line = fmt.parse_int(u32, arg[ci + 1 ..], 10) catch {
                 self.putf("error: bad line number");
-                return;
+                return null;
             };
             id = self.d.break_line(arg[0..ci], line);
         } else id = self.d.break_function_body(arg);
         if (id) |n| {
-            const places = self.d.break_places(n);
-            const more = if (places > 1) fmt.alloc_print(t, $" ({places} places)") else "";
-            // 落在哪一行写出来：给的那一行没有代码时断点下在后面最近的有代码的一行
-            const addr = self.d.break_addr(n).!;
-            self.putf(fmt.alloc_print(t, $"breakpoint {n} at 0x{addr:x}{more}{self.place(t, addr)}"));
+            return n;
         } else |_| {
             if (colon) |ci| {
                 self.putf(fmt.alloc_print(
@@ -216,6 +246,7 @@ pub const Cli = struct {
                     t, $"error: not found: no function named '{arg}' (is the program built with debug info?)"
                 ));
             }
+            return null;
         }
     }
 

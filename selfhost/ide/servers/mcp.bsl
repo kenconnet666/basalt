@@ -851,7 +851,7 @@ pub const instructions =
     \\Debug workflow (basalt's own debugger, Windows and Linux):
     \\1. `debug_start` with a .bsl program (built with debug info first) and breakpoints ('main.bsl:12', 'parse', 'main.bsl:30 if n >= 3');
     \\   it stops at the first breakpoint and shows the call stack, the source around the line, the locals and the program's output.
-    \\2. `debug_step` (next / into / finish / continue), `debug_eval` for variables, calling the program's functions (`add(1, n)`) or raw
+    \\2. `debug_step` (next / into / finish / continue, or until: 'main.bsl:30'), `debug_eval` for variables, calling the program's functions (`add(1, n)`) or raw
     \\   debugger commands, `debug_view` to look again.
     \\3. `debug_breakpoints` adds or removes breakpoints; `debug_stop` ends the program.
 ;
@@ -1099,9 +1099,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE' or a function name, optionally followed by ' if CONDITION' (x >= 2)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"},"stdin":{"description":"Text for the program's standard input (it reads end-of-input after it; without this it reads end-of-input at once)","type":"string"},"stdin_open":{"description":"Keep the standard input open after 'stdin': write more with the debug_eval commands 'input LINE' and close it with 'eof'","type":"boolean"}},"required":["program"],"type":"object"}
         } },
     .{ .name = "debug_step",
-        .description = "Resume the debugged program: continue, next (step over a line), into (step into), finish (step out) or step (one instruction); count repeats it. Shows the same view as debug_start.",
+        .description = "Resume the debugged program: continue, next (step over a line), into (step into), finish (step out) or step (one instruction); count repeats it. until runs to a place instead (a temporary breakpoint, removed when it stops). Shows the same view as debug_start.",
         .input_schema = .{ .text =
-            \\{"properties":{"action":{"description":"continue, next (default), into, finish or step","type":"string"},"count":{"description":"Repeat this many times (stops early when the program exits)","type":"integer"}},"type":"object"}
+            \\{"properties":{"action":{"description":"continue, next (default), into, finish or step","type":"string"},"count":{"description":"Repeat this many times (stops early when the program exits)","type":"integer"},"until":{"description":"Run to this place and stop there: 'main.bsl:30' or a function name (instead of action)","type":"string"}},"type":"object"}
         } },
     .{ .name = "debug_eval",
         .description = "Print variables or expressions in the stopped program (a local, a parameter, fields: x, p.name, items[3]), call one of its functions (add(1, n), list.len(), greet(\"bob\"), twice(i32)(4): it really runs, side effects stay) or run raw debugger commands (bt, threads, reg rax, set NAME = VALUE, watch NAME, frame N, input LINE and eof for the program's standard input when debug_start had stdin_open, help).",

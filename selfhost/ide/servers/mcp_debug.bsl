@@ -114,12 +114,16 @@ pub const Debug = struct {
                 .text = "invalid arguments for debug_step",
                 .failed = true
             };
-            const cmd = step_command(args.action ?? "next")
-                ?? return .{
-                    .text = "debug_step: action is continue, next, into, finish or step (one instruction)",
-                    .failed = true
-                };
-            for _ in [0..#max(args.count ?? 1, 1)) { lines.push(cmd); }
+            if (args.until) |there| { // 跑到那里（临时的断点，停下就撤）
+                lines.push(fmt.alloc_print(a, $"until {there}"));
+            } else {
+                const cmd = step_command(args.action ?? "next")
+                    ?? return .{
+                        .text = "debug_step: action is continue, next, into, finish or step (one instruction)",
+                        .failed = true
+                    };
+                for _ in [0..#max(args.count ?? 1, 1)) { lines.push(cmd); }
+            }
             job.repeat_until_exit = true;
         } else if (name == "debug_eval") {
             const args = parse(EvalArgs, a, raw) ?? return .{
@@ -386,7 +390,7 @@ const StartArgs = struct {
     stdin: ?[]const u8 = null,
     stdin_open: bool = false
 };
-const StepArgs = struct { action: ?[]const u8 = null, count: ?u32 = null };
+const StepArgs = struct { action: ?[]const u8 = null, count: ?u32 = null, until: ?[]const u8 = null };
 const EvalArgs = struct {
     expressions: ?[]const []const u8 = null,
     commands: ?[]const []const u8 = null,
@@ -440,6 +444,9 @@ test "MCP 的调试工具：编 .bsl、条件断点停下看形参和局部变�
     // 式子是一次调用就真的去调程序里的函数（std/diag/debugger/call.bsl）；调完还停在原处
     const called = d.call(al, "debug_eval", "{\"expressions\":[\"step(i + 5)\",\"doubled\"]}");
     try #expect(called.text.contains("step(i + 5): u32 = 15") and called.text.contains("doubled: u32 = 4"));
+    // until：跑到那一行停下（临时的断点，用完就撤：后面 continue 不再停在那）
+    const there = d.call(al, "debug_step", "{\"until\":\"main.bsl:11\"}");
+    try #expect(!there.failed and there.text.contains("main.main") and there.text.contains("total: u32 = 9"));
     const finished = d.call(al, "debug_step", "{\"action\":\"continue\"}");
     try #expect(finished.text.contains("exited with code 0") and finished.text.contains("total 9"));
     const after = d.call(al, "debug_step", "{}");
