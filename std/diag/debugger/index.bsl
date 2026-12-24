@@ -449,9 +449,27 @@ pub const Debugger = struct {
         errdefer self.clear_break(id);
         for other in all.items {
             if (other == addr or self.break_at(other) != null) continue;
+            if (self.inside_call(arena.allocator(), other, all.items)) continue;
             try self.insert_break(other, id, true);
         }
         return id;
+    }
+
+    // 这一行的落点 at 是不是在一个内联进来的函数里面，而同一个函数里这一行另有不在内联里的落点（places 里）：
+    // 贴进调用处的函数（io.println($"…") 这种）体里的指令也记着调用那一行，在那里再停一次只是同一行停两遍
+    fn inside_call(self: *Debugger, out: mem.Allocator, at: u64, places: []const u64) bool {
+        var here: RawList(Frame) = .{};
+        self.frames_of(out, at, &here);
+        if (here.items.len < 2 or !here.items[0].inlined) return false;
+        const outer = here.items[here.items.len - 1].func;
+        for p in places {
+            if (p == at) continue;
+            var there: RawList(Frame) = .{};
+            self.frames_of(out, p, &there);
+            if (there.items.len == 0 or there.items[0].inlined) continue;
+            if (there.items[there.items.len - 1].func == outer) return true;
+        }
+        return false;
     }
 
     pub fn break_at(self: *const Debugger, addr: u64) ?u32 {

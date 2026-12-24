@@ -257,6 +257,18 @@ def native(basalt, hello, clang, probe):
           r'breakpoint 1, values\.tint .*node\.color: values\.Color = \.green.*: bool = true.*: bool = false'
           r'.*breakpoint 1, values\.tint .*node\.name: \[\]const u8 = "tail" len=4.*: bool = true.*exited with code 0')
     assert out.count('breakpoint 1, values.tint') == 2, out
+    # 算式：小数、! and or、as、?? 和 catch、切出一段；条件写复合的；列断点时带着落在哪一行、什么条件
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:37\ncond 1 node.name == "head" and maybe > 3 and !(nums.len == 0)\nbreaks\nc\n'
+                  'p node.weight * 2\np node.weight + maybe\np maybe as f64 / 2\np (node.weight * 3) as i32\np !flags.a\n'
+                  'p none ?? 7\np bad catch -1\np good catch -1\np nums[0..2]\np nums[1..]\n'
+                  'p node.weight > 1.0 and color == .blue\nframe 1\np grid[0..1]\np a\nframe 0\nc\n')
+    check('算式里的小数、逻辑、类型转换、?? 和 catch、切出一段；复合的条件；断点带着落点', out,
+          r'breakpoint 1 at 0x[0-9a-f]+ values\.bsl:37 \(values\.visit\), hits 0, ignore 0, if node\.name == "head" and'
+          r'.*node\.weight \* 2: f64 = 3.*node\.weight \+ maybe: f64 = 10\.5.*: f64 = 4\.5.*: i64 = 4.*!flags\.a: bool = true'
+          r'.*none \?\? 7: i64 = 7.*bad catch -1: i64 = -1.*good catch -1: i64 = 8.*nums\[0\.\.2\]: \[\]const i32 = \[4, 5\]'
+          r'.*nums\[1\.\.\]: \[\]const i32 = \[5\].*: bool = true.*grid\[0\.\.1\]: \[2\]\[3\]u8 = \[\[1, 2, 3\]\]'
+          r'.*a: \S*Allocator = \{ ctx = 0x[0-9a-f]+(?! \(fn ).*vtable = 0x[0-9a-f]+(?! \(fn ).*exited with code 0')
     # 改值：可空写上值和 null、枚举成员、浮点、经指针的字段、全局变量、局部变量；程序接着用改过的值算（109 = 100 + 0 + 0 + 7 + 2）
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\nset maybe = 4\nset maybe = null\nset none = maybe + 7\nset color = .red\n'

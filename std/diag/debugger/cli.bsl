@@ -10,9 +10,11 @@
     _ = try cli.execute("locals");
 
 命令（括号里是短名）：
-  break FUNC | FILE:LINE（b）  在函数体开头 / 源文件的某一行下断点        cond ID x >= 2   给断点加条件        ignore ID N   前 N 次命中不停
+  break FUNC | FILE:LINE（b）  在函数体开头 / 源文件的某一行下断点（没有代码的行落在后面最近的一行；回话里写明落在哪）
+  cond ID x >= 2 and !done     给断点加条件（一条算式）        ignore ID N   前 N 次命中不停        breaks   列出断点：落点、命中次数、条件
   delete ID（d）               删断点                                     watch NAME       盯住局部变量（硬件观察点，写时停）
-  print EXPR（p）              变量、字段、元素、算式；整句是调用时去调程序里的函数：p add(1, n)、p list.len()（call.bsl）
+  print EXPR（p）              变量、字段、元素、切出一段（xs[1..3]）、算式（+ - * / %、比较、! and or、as f64、?? 和 catch；整数和小数）；
+                               整句是调用时去调程序里的函数：p add(1, n)、p list.len()（call.bsl）
   set NAME = VALUE             改变量、字段、元素的值（n + 1、true、.blue、null）
   continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
   bt（where）  locals（l）  threads  thread TID  reg 名字（rax rbx rcx rdx rsi rdi rbp rsp rip eflags）
@@ -70,10 +72,13 @@ pub const Cli = struct {
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
         } else if (cmd == "breaks") {
             for b in self.d.bps.items {
-                if (!b.secondary)
+                if (!b.secondary) {
+                    const when = if (b.condition.len != 0) fmt.alloc_print(t, $", if {b.condition}") else "";
                     self.putf(fmt.alloc_print(
-                        t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}"
+                        t,
+                        $"breakpoint {b.id} at 0x{b.addr:x}{self.place(t, b.addr)}, hits {b.hits}, ignore {b.ignore}{when}"
                     ));
+                }
             }
             for w in self.d.watches.items {
                 self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes"));
@@ -197,10 +202,30 @@ pub const Cli = struct {
         if (id) |n| {
             const places = self.d.break_places(n);
             const more = if (places > 1) fmt.alloc_print(t, $" ({places} places)") else "";
-            self.putf(fmt.alloc_print(t, $"breakpoint {n} at 0x{self.d.break_addr(n).!:x}{more}"));
+            // 落在哪一行写出来：给的那一行没有代码时断点下在后面最近的有代码的一行
+            const addr = self.d.break_addr(n).!;
+            self.putf(fmt.alloc_print(t, $"breakpoint {n} at 0x{addr:x}{more}{self.place(t, addr)}"));
         } else |_| {
-            self.putf("error: not found (is the program built with debug info?)");
+            if (colon) |ci| {
+                self.putf(fmt.alloc_print(
+                    t,
+                    $"error: not found: no code at line {arg[ci + 1 ..]} of {arg[0..ci]} or after it (is the file part of the program, built with debug info?)"
+                ));
+            } else {
+                self.putf(fmt.alloc_print(
+                    t, $"error: not found: no function named '{arg}' (is the program built with debug info?)"
+                ));
+            }
         }
+    }
+
+    // 一个地址在源码的哪：" file.bsl:12 (函数)"；查不到是空的
+    fn place(self: *Cli, t: mem.Allocator, addr: u64) []const u8 {
+        const f = self.d.locate(t, addr) ?? return "";
+        if (f.line == 0) return if (f.func.len != 0) fmt.alloc_print(t, $" ({f.func})") else "";
+        var name = f.file;
+        for ch, i in f.file, [0..) { if (ch == '/' or ch == '\\') name = f.file[i + 1 ..]; }
+        return fmt.alloc_print(t, $" {name}:{f.line} ({f.func})");
     }
 
     // 停下以后打印：为什么停、停在哪
