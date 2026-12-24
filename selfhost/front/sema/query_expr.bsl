@@ -556,6 +556,12 @@ pub const Cx = struct {
                 return self.text_call_type(c);
             },
             .slice => |x| return self.text_of(x.base), // 子串接着取子串
+            .index => |x| { // JSON 列里的数组取一项（t.items[0].name）：元素的类型，后面的字段照样登记
+                const bt = self.chain_type(x.base) ?? return null;
+                return if (bt.data == .slice) bt.data.slice.elem
+                    else if (bt.data == .array) bt.data.array.elem
+                    else null;
+            },
             .unwrap_error => |x| return self.chain_type(x),
             .binary => |x| return if (x.op == .question2) self.text_of(x.lhs)
                 ?? self.text_of(x.rhs) ?? self.chain_type(x.lhs)
@@ -1515,7 +1521,8 @@ pub const Cx = struct {
         if (c.w.opts.index == null or f.name_span.end <= f.name_span.begin) return;
         const like = f.name == "contains" or f.name == "starts_with" or f.name == "ends_with";
         // 插值的字符串、拼出来的文字上的 contains（$"{b.star}".contains("9")）：没有列的类型，按字符串找
-        var t = (if (self.uses_var(f.base)) self.chain_type(f.base) else null)
+        // 接在日期的加减后面的（e.day.add_months(1).day_of_year()）：还是那种日期
+        var t = (if (self.uses_var(f.base)) self.chain_type(f.base) ?? self.date_type_of(f.base) else null)
             ?? (if (like) self.b.tt().slice(self.b.tt().u8_t(), true) else return);
         if (t.data == .optional) t = t.data.optional;
         if (t.data == .struct_) {
