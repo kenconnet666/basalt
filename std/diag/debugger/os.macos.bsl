@@ -347,8 +347,9 @@ pub fn os_locals(
             vals.push(if (lo == null or hi == null) gone
                 else register_pair(d, s, out, v.name, v.is_param, ti, v.type_ref, lo, hi));
         } else if (v.reg) |code| {
+            // 最里面那一帧的寄存器现在就能写：带上下标，改值写回它（x0..x28、fp、lr）
             vals.push(if (live_reg(d, code, current)) |bits| register_value(
-                d, s, out, v.name, v.is_param, ti, v.type_ref, bits
+                d, s, out, v.name, v.is_param, ti, v.type_ref, bits, if (code <= 30) code else null
             )
                 else gone);
         } else {
@@ -515,19 +516,38 @@ pub fn os_state_for_call(state: []u8) void {
     _ = state;
 }
 
-// 没做：远程协议的 P 包。列变量时不给寄存器的下标，走不到这里
+// 改选中线程的一个通用寄存器：远程协议的 P 包。下标是 DWARF 的编号，arm64 上和 debugserver 报的次序一样
+// （x0..x28、fp、lr）；sp、pc 不从这里改
 pub fn os_set_reg(d: *Debugger, index: u8, value: u64) !void {
-    _ = d;
-    _ = index;
-    _ = value;
-    return error.unsupported;
+    if (index > 30) return error.read_only;
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s = d.remote.!;
+    s.ok(a, fmt.alloc_print(a, $"Hg{d.tid:x}")) catch return error.system_error;
+    s.write_pc(a, index, value) catch return error.system_error; // 名字叫 write_pc，写的是 index 那个寄存器
 }
 
+// 改被调试进程的几个字节：远程协议的 M 包（地址、长度、十六进制的内容），一次最多 512 个字节
 pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
-    _ = d;
-    _ = addr;
-    _ = bytes;
-    return error.unsupported;
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const digits = "0123456789abcdef";
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const n = #min(512, bytes.len - i);
+        const at = #checked_add(addr, i as u64) ?? return error.access_denied;
+        const head = fmt.alloc_print(a, $"M{at:x},{n:x}:");
+        const packet = mem.alloc(a, u8, head.len + n * 2);
+        mem.copy(packet[0..head.len], head);
+        for b, k in bytes[i .. i + n], [0..) {
+            packet[head.len + k * 2] = digits[b >> 4];
+            packet[head.len + k * 2 + 1] = digits[b & 15];
+        }
+        d.remote.!.ok(a, packet) catch return error.access_denied;
+        i += n;
+    }
 }
 
 pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![]StackFrame {
