@@ -47,6 +47,7 @@ void bs_panic_stack(void); // panic 打调用栈（std.diag.runtime.crash：同�
 [[noreturn]] void bs_panic_bytes(const uint8_t *ptr, size_t len, const char *file, int line); // #panic(msg)
 [[noreturn]] void bs_panic_unwrap(const uint8_t *name, size_t len, const char *file, int line); // x.! 出错：错误名
 [[noreturn]] void bs_panic_index(size_t i, size_t len, const char *file, int line);
+[[noreturn]] void bs_panic_from_end(size_t n, size_t len, const char *file, int line); // xs[^n]：n 比长度大
 [[noreturn]] void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
 void bs_rt_init(int argc, char **argv); // std.sys.startup 保存参数、设置哈希种子
