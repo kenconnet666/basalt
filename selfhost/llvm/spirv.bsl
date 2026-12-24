@@ -1,10 +1,22 @@
 //*
-SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build/codegen.bsl 的 gpu_link 调）。
+SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build/codegen.bsl 的 gpu_link 调 tidy）：三遍，各修 LLVM 23 的 SPIR-V 后端的一处。
+
+一、入口的接口（trim_interfaces）。
 
 LLVM 23 的 SPIR-V 后端把模块里所有的全局变量列进每个入口的接口（SPIRVAsmPrinter::outputEntryPoints），Vulkan 却要求一个入口
 至多用一个 push constant 的块（VUID-StandaloneSpirv-OpVariable-06673）：一个模块里几个计算核各有各的块时，每个入口都“有几个”。
 这里照 spirv-opt 的 --remove-unused-interface-variables：每个入口的接口只留它的调用树里用到的全局变量（自己写的，没带 spirv-opt）。
-按字解析（SPIR-V 规范第 2.3 节：5 个字的头，每条指令第一个字是“字数 << 16 | 操作码”）；认不得的形状原样返回。
+
+二、取成员的下标（narrow_indices）。优化完的 IR 里下标是 i64（指针是 64 位的），后端照搬成 64 位的常量，模块于是声明 Int64 的能力
+——Vulkan 要设备开 shaderInt64 才收（校验层报 VUID-VkShaderModuleCreateInfo-pCode-08740；手机的显卡常常没有）。
+OpAccessChain / OpInBoundsAccessChain 的下标是 64 位的整数常量时换成一样值的 32 位常量（没有就补一个），换下来没人用的由下一遍收掉。
+下标不是常量的不动（那是真用了 64 位的整数）。
+
+三、没人用的定义（drop_unused）。着色器资源的名字（llvm.spv.resource.handlefrombinding 的最后一个参数，一个 i8 的字符串，后端要它在）
+出完以后留成函数里一个没人碰的局部变量，模块于是声明 Int8 的能力——Vulkan 要设备开 shaderInt8 才收（校验层报 VUID-VkShaderModuleCreateInfo-pCode-08740）。
+这里把没人读写的局部变量、由此没人引用的常量和类型一层层删掉，再去掉用不到的整数、浮点宽度的能力声明（Int8 / Int16 / Int64 / Float16 / Float64）。
+
+都按字解析（SPIR-V 规范第 2.3 节：5 个字的头，每条指令第一个字是“字数 << 16 | 操作码”）；认不得的形状原样返回。
 *//
 
 import std.core.mem;
@@ -16,6 +28,15 @@ const op_function: u32 = 54;
 const op_function_end: u32 = 56;
 const op_function_call: u32 = 57;
 const op_variable: u32 = 59;
+
+/// 三遍都做。修整过的字节从 a 分配，调用的人放；不像 SPIR-V 的原样拷一份
+pub fn tidy(a: mem.Allocator, bytes: []const u8) []u8 {
+    const one = trim_interfaces(a, bytes);
+    defer mem.free(a, one);
+    const two = narrow_indices(a, one);
+    defer mem.free(a, two);
+    return drop_unused(a, two);
+}
 
 // 修整过的字节（从 a 分配，调用的人放）；不像 SPIR-V 的原样拷一份
 pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) []u8 {
@@ -148,6 +169,254 @@ fn ids(op: u32, w: []const u32) []const u32 {
     };
 }
 
+// 取成员的下标换成 32 位的常量（文件头第二条）
+pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
+    if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
+    const n = bytes.len / 4;
+    const words = mem.alloc(a, u32, n);
+    defer mem.free(a, words);
+    for i in [0..n) { words[i] = mem.read(u32, bytes.ptr + 4 * i, .little); }
+    if (words[0] != magic) return mem.dupe(a, u8, bytes);
+
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // 第一遍：64 位的整数类型、它们的常量（值在 31 位里放得下的），现成的 32 位无符号常量，第一个函数在哪
+    var wide: Set(u32) = .{};
+    defer wide.deinit(al);
+    var small: HashMap(u32, u32) = .{}; // 64 位的常量 → 它的值
+    defer small.deinit(al);
+    var have: HashMap(u32, u32) = .{}; // 值 → 32 位的常量
+    defer have.deinit(al);
+    var uint: ?u32 = null;
+    var first_function = n;
+    var at: usize = 5;
+    while (at < n) {
+        const count = (words[at] >> 16) as usize;
+        const op = words[at] & 0xFFFF;
+        if (count == 0 or at + count > n) return mem.dupe(a, u8, bytes);
+        const w = words[at .. at + count];
+        if (op == op_function) {
+            first_function = at;
+            break;
+        }
+        if (op == 21 and count == 4) { // OpTypeInt 宽度 有没有符号
+            if (w[2] == 64) _ = wide.put(al, w[1]);
+            if (w[2] == 32 and w[3] == 0 and uint == null) uint = w[1];
+        } else if (op == 43 and count == 5 and wide.contains(w[1])) { // OpConstant 类型 结果 低 高
+            if (w[4] == 0 and w[3] < 0x8000_0000) small.put(al, w[2], w[3]);
+        } else if (op == 43 and count == 4) {
+            if (uint) |u| { // 可空的和不可空的直接比，种子还不认
+                if (w[1] == u and !have.contains(w[3])) have.put(al, w[3], w[2]);
+            }
+        }
+        at += count;
+    }
+    if (small.len() == 0) return mem.dupe(a, u8, bytes);
+    // 第二遍：函数体里换下标；要补的类型和常量先攒着
+    var bound = words[3];
+    var added = List(u32).init(al);
+    defer added.deinit();
+    var changed = false;
+    at = first_function;
+    while (at < n) {
+        const count = (words[at] >> 16) as usize;
+        const op = words[at] & 0xFFFF;
+        if (count == 0 or at + count > n) return mem.dupe(a, u8, bytes);
+        if (op == 65 or op == 66) { // OpAccessChain、OpInBoundsAccessChain：类型 结果 底下的 下标……
+            for *x in words[#min(at + 4, at + count) .. at + count] {
+                const value = small.get(x.*) ?? continue;
+                if (uint == null) { // 模块里没有 32 位无符号的类型：补一个
+                    uint = bound;
+                    bound += 1;
+                    added.append_slice(&.{ (4 << 16) | 21, uint.!, 32, 0 });
+                }
+                if (!have.contains(value)) {
+                    added.append_slice(&.{ (4 << 16) | 43, uint.!, bound, value });
+                    have.put(al, value, bound);
+                    bound += 1;
+                }
+                x.* = have.get(value).!;
+                changed = true;
+            }
+        }
+        at += count;
+    }
+    if (!changed) return mem.dupe(a, u8, bytes);
+    // 补的定义放在第一个函数前面（模块级的那一段的最后）
+    const result = mem.alloc(a, u8, (n + added.items.len) * 4);
+    var to: usize = 0;
+    for i in [0..first_function) {
+        mem.write(u32, result.ptr + 4 * to, if (i == 3) bound else words[i], .little);
+        to += 1;
+    }
+    for x in added.items {
+        mem.write(u32, result.ptr + 4 * to, x, .little);
+        to += 1;
+    }
+    for i in [first_function..n) {
+        mem.write(u32, result.ptr + 4 * to, words[i], .little);
+        to += 1;
+    }
+    return result;
+}
+
+// 没人用的定义删掉（文件头第三条）
+pub fn drop_unused(a: mem.Allocator, bytes: []const u8) []u8 {
+    if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
+    const n = bytes.len / 4;
+    const words = mem.alloc(a, u32, n);
+    defer mem.free(a, words);
+    for i in [0..n) { words[i] = mem.read(u32, bytes.ptr + 4 * i, .little); }
+    if (words[0] != magic) return mem.dupe(a, u8, bytes);
+
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // 第一遍：能删的定义各在哪条指令上，每个 id 被引用几次
+    var defs: HashMap(u32, usize) = .{};
+    defer defs.deinit(al);
+    var refs: HashMap(u32, u32) = .{};
+    defer refs.deinit(al);
+    var used = List(u32).init(al);
+    defer used.deinit();
+    var body = false;
+    var at: usize = 5;
+    while (at < n) {
+        const count = (words[at] >> 16) as usize;
+        const op = words[at] & 0xFFFF;
+        if (count == 0 or at + count > n) return mem.dupe(a, u8, bytes);
+        const w = words[at .. at + count];
+        if (op == op_function) body = true;
+        if (removable(op, w, body)) |id| defs.put(al, id, at);
+        refs_of(op, w, body, &used);
+        for id in used.items { refs.put(al, id, (refs.get(id) ?? 0) + 1); }
+        if (op == op_function_end) body = false;
+        at += count;
+    }
+    // 没人引用的删掉；它引用的少一次，少到零的接着删
+    var gone: Set(u32) = .{};
+    defer gone.deinit(al);
+    var todo = List(u32).init(al);
+    defer todo.deinit();
+    var it = defs.iter();
+    while (it.next()) |e| {
+        if ((refs.get(e.key) ?? 0) == 0) (todo.push(e.key));
+    }
+    while (todo.pop()) |id| {
+        if (gone.put(al, id)) continue;
+        const from = defs.get(id).!;
+        const w = words[from .. from + (words[from] >> 16) as usize];
+        const op = w[0] & 0xFFFF;
+        refs_of(op, w, op == op_variable, &used); // 能删的里只有局部变量在函数体里
+        for x in used.items {
+            const left = (refs.get(x) ?? 1) - 1;
+            refs.put(al, x, left);
+            if (left == 0 and defs.contains(x)) (todo.push(x));
+        }
+    }
+    if (gone.len() == 0) return mem.dupe(a, u8, bytes);
+    // 剩下的整数、浮点类型有哪些宽度：用不到的宽度，能力的声明也去掉
+    var int_bits: [65]bool = undefined;
+    var float_bits: [65]bool = undefined;
+    for *b in &int_bits { b.* = false; }
+    for *b in &float_bits { b.* = false; }
+    at = 5;
+    while (at < n) {
+        const count = (words[at] >> 16) as usize;
+        const op = words[at] & 0xFFFF;
+        if ((op == 21 or op == 22) and count >= 3 and words[at + 2] <= 64 and !gone.contains(words[at + 1])) {
+            if (op == 21) int_bits[words[at + 2]] = true else float_bits[words[at + 2]] = true;
+        }
+        at += count;
+    }
+    // 第二遍：照拷，跳过删掉的定义、指着它们的名字和修饰、用不到的能力
+    var out = List(u32).init(a);
+    defer out.deinit();
+    out.append_slice(words[0..5]);
+    body = false;
+    at = 5;
+    while (at < n) {
+        const count = (words[at] >> 16) as usize;
+        const op = words[at] & 0xFFFF;
+        const w = words[at .. at + count];
+        at += count;
+        if (op == op_function) body = true;
+        if (op == op_function_end) body = false;
+        if (removable(op, w, body or op == op_function_end)) |id| {
+            if (gone.contains(id)) continue;
+        }
+        // OpName、OpMemberName、OpDecorate、OpMemberDecorate：第一个操作数是说的那个 id
+        if ((op == 5 or op == 6 or op == 71 or op == 72) and count >= 2 and gone.contains(w[1])) continue;
+        if (op == 17 and count >= 2) { // OpCapability
+            const needed = switch (w[1]) {
+                39 => int_bits[8], // Int8
+                22 => int_bits[16], // Int16
+                11 => int_bits[64], // Int64
+                9 => float_bits[16], // Float16
+                10 => float_bits[64], // Float64
+                else => true,
+            };
+            if (!needed) continue;
+        }
+        out.append_slice(w);
+    }
+    const result = mem.alloc(a, u8, out.items.len * 4);
+    for x, i in out.items, [0..) { mem.write(u32, result.ptr + 4 * i, x, .little); }
+    return result;
+}
+
+// 这条指令定义的 id，要是它属于“没人用就能删”的那几种：函数里的局部变量；模块级的整数 / 浮点 / 向量 / 数组 / 指针类型和常量
+fn removable(op: u32, w: []const u32, body: bool) ?u32 {
+    if (body) return if (op == op_variable and w.len >= 4) w[2] else null;
+    return switch (op) {
+        21, 22, 23, 28, 32 => if (w.len >= 2) w[1] else null, // OpTypeInt、Float、Vector、Array、Pointer
+        43, 44, 46 => if (w.len >= 3) w[2] else null, // OpConstant、OpConstantComposite、OpConstantNull
+        else => null,
+    };
+}
+
+// 一条指令引用到的 id：不算它自己定义的那个、不算字面量、不算名字和修饰（它们跟着被说的那个 id 走）。
+// 模块级认得的照格式取；函数体里的照 ids() 取，外加结果的类型（多算了字面量碰巧相等的 id，只会少删）
+fn refs_of(op: u32, w: []const u32, body: bool, out: *List(u32)) void {
+    out.clear();
+    const n = w.len;
+    switch (op) {
+        3, 4, 5, 6, 7, 8, 10, 11, 14, 17, 71, 72, 317, 330 => {}, // 来源、名字、扩展、能力、修饰
+        19, 20, 21, 22, 26, 31, 56, 248 => {}, // 没有 id 操作数的类型、OpFunctionEnd、OpLabel
+        23, 24, 25, 27, 29 => if (n > 2) (out.push(w[2])), // OpTypeVector、Matrix、Image、SampledImage、RuntimeArray：元素的类型
+        28 => out.append_slice(w[#min(2, n)..#min(4, n)]), // OpTypeArray：元素、长度
+        30, 33 => out.append_slice(w[#min(2, n)..]), // OpTypeStruct、OpTypeFunction
+        32 => if (n > 3) (out.push(w[3])), // OpTypePointer：前面是存储类
+        1, 41, 42, 43, 46, 55 => if (n > 1) (out.push(w[1])), // OpUndef、常量、OpFunctionParameter：类型（后面是字面量）
+        44 => { // OpConstantComposite：类型、各个成员
+            if (n > 1) (out.push(w[1]));
+            out.append_slice(w[#min(3, n)..]);
+        },
+        op_variable => { // 类型、初值（中间是存储类）
+            if (n > 1) (out.push(w[1]));
+            if (n > 4) (out.push(w[4]));
+        },
+        op_function => { // 返回的类型、函数的类型（中间是它自己和函数控制）
+            if (n > 1) (out.push(w[1]));
+            if (n > 4) (out.push(w[4]));
+        },
+        16 => if (n > 1) (out.push(w[1])), // OpExecutionMode：入口
+        op_entry_point => { // 入口的函数、名字后面的接口
+            if (n > 2) (out.push(w[2]));
+            var name_end: usize = 3;
+            while (name_end < n and (w[name_end] >> 24) != 0) name_end += 1;
+            out.append_slice(w[#min(name_end + 1, n)..]);
+        },
+        else => {
+            if (!body) return out.append_slice(w[#min(1, n)..]); // 模块级别的认不得：都当引用
+            out.append_slice(ids(op, w));
+            // ids() 里单列的那几种不带结果的类型：补上
+            if ((op == 61 or op == 12 or op == 79 or op == 81 or op == 82) and n > 1) (out.push(w[1]));
+        },
+    }
+}
+
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
@@ -188,4 +457,94 @@ test "SPIR-V：入口的接口只留调用树里用到的变量" {
     const junk = trim_interfaces(a, "not spir-v at all");
     defer mem.free(a, junk);
     try #expect(junk == "not spir-v at all");
+}
+
+// 手拼的小模块：函数里一个没人碰的局部变量（i8 数组，带初值），和一个真在用的 u32 的变量
+test "SPIR-V：没人用的局部变量连它的常量、类型一起删，Int8 的能力跟着去掉" {
+    const a = testing.allocator();
+    const words = [_]u32{
+        magic, 0x00010600, 0, 40, 0,
+        (2 << 16) | 17, 1, // OpCapability Shader
+        (2 << 16) | 17, 39, // OpCapability Int8
+        (2 << 16) | 17, 11, // OpCapability Int64：没有 64 位的类型，也去掉
+        (4 << 16) | 5, 20, 0x00727473, 0, // OpName %20 "str"
+        (4 << 16) | 21, 1, 32, 0, // %1 = OpTypeInt 32
+        (4 << 16) | 21, 2, 8, 0, // %2 = OpTypeInt 8
+        (4 << 16) | 43, 1, 3, 2, // %3 = OpConstant %1 2
+        (4 << 16) | 28, 4, 2, 3, // %4 = OpTypeArray %2 %3
+        (4 << 16) | 32, 5, 7, 4, // %5 = OpTypePointer Function %4
+        (4 << 16) | 43, 2, 6, 97, // %6 = OpConstant %2 97
+        (5 << 16) | 44, 4, 7, 6, 6, // %7 = OpConstantComposite %4 %6 %6
+        (4 << 16) | 32, 8, 7, 1, // %8 = OpTypePointer Function %1
+        (2 << 16) | 19, 9, // %9 = OpTypeVoid
+        (3 << 16) | 33, 10, 9, // %10 = OpTypeFunction %9
+        (5 << 16) | op_function, 9, 11, 0, 10,
+        (2 << 16) | 248, 12, // OpLabel
+        (5 << 16) | op_variable, 5, 20, 7, 7, // %20：没人碰
+        (4 << 16) | op_variable, 8, 21, 7, // %21：下面存了一次
+        (3 << 16) | 62, 21, 3, // OpStore %21 %3
+        (1 << 16) | 253, // OpReturn
+        (1 << 16) | op_function_end,
+    };
+    var bytes: [words.len * 4]u8 = undefined;
+    for x, i in words, [0..) { mem.write(u32, bytes[4 * i ..].ptr, x, .little); }
+    const out = drop_unused(a, &bytes);
+    defer mem.free(a, out);
+    // 去掉的：两条能力、名字、%2、%4、%5、%6、%7、%20
+    try #expect(out.len == bytes.len - (2 + 2 + 4 + 4 + 4 + 4 + 4 + 5 + 5) * 4);
+    var seen8 = false;
+    var kept = false;
+    var at: usize = 5;
+    while (at < out.len / 4) {
+        const head = mem.read(u32, out[4 * at ..].ptr, .little);
+        const second = mem.read(u32, out[4 * at + 4 ..].ptr, .little);
+        if (head & 0xFFFF == 17 and second == 39) seen8 = true;
+        if (head & 0xFFFF == 43 and mem.read(u32, out[4 * at + 8 ..].ptr, .little) == 3) kept = true; // %3 还被 OpStore 用着
+        at += (head >> 16) as usize;
+    }
+    try #expect(!seen8 and kept);
+    // 没什么可删的原样
+    const same = drop_unused(a, out);
+    defer mem.free(a, same);
+    try #expect(same == out);
+}
+
+// 手拼的小模块：一条取成员的指令，两个下标都是 64 位的常量（一个值是 1，模块里有 32 位的 1；一个是 5，没有）
+test "SPIR-V：取成员的 64 位常量下标换成 32 位的，换下来的 64 位常量、类型和 Int64 的能力一起去掉" {
+    const a = testing.allocator();
+    const words = [_]u32{
+        magic, 0x00010600, 0, 30, 0,
+        (2 << 16) | 17, 1, // OpCapability Shader
+        (2 << 16) | 17, 11, // OpCapability Int64
+        (4 << 16) | 21, 1, 32, 0, // %1 = OpTypeInt 32 0
+        (4 << 16) | 21, 2, 64, 0, // %2 = OpTypeInt 64 0
+        (4 << 16) | 43, 1, 3, 1, // %3 = OpConstant %1 1
+        (5 << 16) | 43, 2, 4, 1, 0, // %4 = OpConstant %2 1
+        (5 << 16) | 43, 2, 5, 5, 0, // %5 = OpConstant %2 5
+        (2 << 16) | 19, 9, // %9 = OpTypeVoid
+        (3 << 16) | 33, 10, 9, // %10 = OpTypeFunction %9
+        (5 << 16) | op_function, 9, 11, 0, 10,
+        (2 << 16) | 248, 12, // OpLabel
+        (6 << 16) | 66, 20, 21, 22, 4, 5, // %21 = OpInBoundsAccessChain %20 %22 %4 %5
+        (1 << 16) | 253, // OpReturn
+        (1 << 16) | op_function_end,
+    };
+    var bytes: [words.len * 4]u8 = undefined;
+    for x, i in words, [0..) { mem.write(u32, bytes[4 * i ..].ptr, x, .little); }
+    const out = tidy(a, &bytes);
+    defer mem.free(a, out);
+    // 多了一个 32 位的 5（4 个字），少了 Int64 的能力（2）、64 位的类型（4）和两个常量（各 5）
+    try #expect(out.len + (2 + 4 + 5 + 5 - 4) * 4 == bytes.len);
+    try #expect(mem.read(u32, out[12..].ptr, .little) == 31); // 用过的 id 多了一个
+    var at: usize = 5;
+    var ok = false;
+    while (at < out.len / 4) {
+        const head = mem.read(u32, out[4 * at ..].ptr, .little);
+        if (head & 0xFFFF == 66) // 下标成了 %3（现成的 1）和 %30（补的 5）
+            ok = mem.read(u32, out[4 * at + 16 ..].ptr, .little) == 3
+                and mem.read(u32, out[4 * at + 20 ..].ptr, .little) == 30;
+        try #expect(!(head & 0xFFFF == 17 and mem.read(u32, out[4 * at + 4 ..].ptr, .little) == 11));
+        at += (head >> 16) as usize;
+    }
+    try #expect(ok);
 }

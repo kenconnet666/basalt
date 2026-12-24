@@ -462,7 +462,7 @@ pub fn gpu_link(
     };
     defer mem.free(a, raw);
     if (amd) return amd_code_object(al, raw, spv);
-    const bytes = spirv.trim_interfaces(a, raw);
+    const bytes = spirv.tidy(a, raw);
     defer mem.free(a, bytes);
     io.write_atomic(io.blocking(), al, spv, bytes) catch {
         io.eprintln($"error: can't write {spv}");

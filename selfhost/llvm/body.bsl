@@ -614,7 +614,12 @@ const Body = struct {
                     const i = self.value(ix.index).a.!;
                     if (ix.checked and e.opts.checks)
                         ops.bounds(e, i, e.usize_const(ix.base.ty.data.vector.len), x.span);
-                    return .{ .a = e.api.build_extract_element(e.b, vec, i, "") };
+                    // SPIR-V 上下标用 32 位的：下标是 usize（64 位），优化把它和前面的选择、汇合并在一起以后模块里就有了 64 位的整数，
+                    // 要设备开 shaderInt64 才收
+                    const at = if (e.opts.platform.arch == .spirv)
+                        e.api.build_int_cast2(e.b, i, e.api.int32_type_in_context(e.ctx), 0, "")
+                        else i;
+                    return .{ .a = e.api.build_extract_element(e.b, vec, at, "") };
                 }
                 return self.load(x);
             },
