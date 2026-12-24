@@ -1923,7 +1923,21 @@ pub fn paste_call(
                 continue;
             }
             if (!types.is_string(v.ty)) {
-                rep(b, "S002", a.span, $"this takes a string or an interpolated string, found {tname(b, v.ty)}");
+                // io.println(n)：数、bool、枚举放进 $"…" 就是文本，带改法
+                const plain = v.ty.is_numeric() or v.ty.data == .bool_ or v.ty.data == .enum_;
+                if (plain) {
+                    rep(
+                        b, "S002", a.span,
+                        $"this takes a string or an interpolated string, found {tname(b, v.ty)}: put the value in one, '$\"{{…}}\"'"
+                    );
+                    const at = b.at(a.span);
+                    b.x.c.w.fix("wrap it in $\"{…}\"", &.{
+                        .{ .span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, .text = "$\"{" },
+                        .{ .span = .{ .unit = at.unit, .begin = at.end, .end = at.end }, .text = "}\"" }
+                    });
+                } else {
+                    rep(b, "S002", a.span, $"this takes a string or an interpolated string, found {tname(b, v.ty)}");
+                }
                 return error_expr(b, n.span);
             }
             pf.interps.push(b.al(), .{ .name = p.name, .value = coerce(b, v, tt.slice(tt.u8_t(), true)) });

@@ -735,3 +735,64 @@ test "basalt fix：match、单引号的文本、没 import 的模块和容器、
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：差一步就对的——if 里的 =、枚举成员没写点、遍历 List、println 给了数，一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\
+        \\const Color = enum { red, green };
+        \\
+        \\fn pick(c: Color) i32 {
+        \\    return if (c == .red) 1 else 2;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const c: Color = green;
+        \\    var n: i32 = pick(c) + pick(red);
+        \\    var xs = List(i32).init(mem.c_allocator());
+        \\    defer xs.deinit();
+        \\    xs.push(n);
+        \\    for x in xs {
+        \\        n += x;
+        \\    }
+        \\    if (n = 3) {
+        \\        io.println(n);
+        \\    }
+        \\    io.println(c);
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\
+        \\const Color = enum { red, green };
+        \\
+        \\fn pick(c: Color) i32 {
+        \\    return if (c == .red) 1 else 2;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const c: Color = .green;
+        \\    var n: i32 = pick(c) + pick(.red);
+        \\    var xs = List(i32).init(mem.c_allocator());
+        \\    defer xs.deinit();
+        \\    xs.push(n);
+        \\    for x in xs.items {
+        \\        n += x;
+        \\    }
+        \\    if (n == 3) {
+        \\        io.println($"{n}");
+        \\    }
+        \\    io.println($"{c}");
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

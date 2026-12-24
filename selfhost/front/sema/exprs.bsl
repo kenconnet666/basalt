@@ -438,6 +438,21 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (fn_of_type(b, name, true)) |f| return fn_value_of(b, f, name, n.span, expected);
     if (b.tt().builtin(name)) |t| return type_value(b, t, n.span); // i32 当值
     if (spelling.missing_import(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
+    if (expected) |want| { // const c: Color = red;：这里要的是个枚举、它有这个成员——差的是前面的点
+        const et = if (want.data == .optional) want.data.optional else want;
+        if (et.data == .enum_ and et.data.enum_.member_index(name) != null) {
+            rep(
+                b, "S001", n.span, $"unknown name '{name}': a member of {tname(b, et)} is written with a dot, '.{name}'"
+            );
+            const at = b.at(n.span);
+            b.x.c.fix(
+                fmt.alloc_print(b.al(), $"write '.{name}'"),
+                .{ .unit = at.unit, .begin = at.begin, .end = at.begin },
+                "."
+            );
+            return error_expr(b, n.span);
+        }
+    }
     spelling.rep_like(b, "S001", n.span, $"unknown name '{name}'", name, spelling.of_name(b.x, b, name, false));
     return error_expr(b, n.span);
 }
@@ -764,7 +779,12 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
         );
         return false;
     }
-    rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}");
+    const unwrap = switch (t.data) { // 里面是数：差的是先把它取出来
+        .optional => " (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')",
+        .error_union => " (it may be an error: handle it with 'try', 'catch' or '.!')",
+        else => "",
+    };
+    rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}{unwrap}");
     return false;
 }
 

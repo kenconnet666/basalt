@@ -414,6 +414,19 @@ const Parser = struct {
         return depth == 0 and k < self.t.len and self.t[k].kind == .l_brace;
     }
 
+    // if (x = 1)、while (x = next())：等着 ) 时碰上 =，而且这层括号是 if / while 的条件
+    fn assign_in_condition(self: *const Parser, what: []const u8) bool {
+        if (what != "')'" or self.cur() != .eq) return false;
+        var depth: i32 = 0;
+        var i = self.pos;
+        while (i > 0) {
+            i -= 1;
+            depth += bracket_delta(self.t[i].kind);
+            if (depth > 0) return i > 0 and (self.t[i - 1].kind == .kw_if or self.t[i - 1].kind == .kw_while);
+        }
+        return false;
+    }
+
     // foreign 认出来的里面，换一下记号就对的几种的改法：i++ / i--、not x、throw / raise
     fn foreign_fix(self: *Parser, what: []const u8) ?Fix {
         if (self.pos == 0) return null;
@@ -421,6 +434,7 @@ const Parser = struct {
         if (self.cur() == .colon and self.peek(1) == .colon and self.glued(self.pos))
             return self.written(self.cur_span().to(self.span_of(self.pos + 1)), ".");
         if (self.typeless_var(what)) return self.written(.{ .begin = before.end, .end = before.end }, ":");
+        if (self.assign_in_condition(what)) return self.written(self.cur_span(), "==");
         if (what == "an expression") {
             if (before.kind == .plus_plus) return self.written(self.span_of(self.pos - 1), " += 1");
             if (before.kind == .minus
@@ -455,6 +469,7 @@ const Parser = struct {
         if (k == .kw_if and what == "';'" and !self.newline_before())
             return "a conditional value puts the condition first: 'if (cond) a else b'";
         if (self.typeless_var(what)) return "the type follows a colon: 'var NAME: TYPE = …'";
+        if (self.assign_in_condition(what)) return "'=' assigns: to compare write '==' (a condition can't assign)";
         if (what.starts_with("a declaration")) {
             const word = self.cur_text();
             if (word == "using" or word == "include" or word == "require" or word == "from" or word == "#include")

@@ -1775,6 +1775,21 @@ fn through_pointer(e: *hir.Expr) bool {
 
 // 写不了的地方：是这个函数里一个 const 的局部变量（或者它的字段、元素）时说出名字，带上“声明处的 const 换成 var”的改法；
 // 参数说出是参数；别的（经只读的指针、切片，捕获）照旧
+// at 处的名字是不是 for 的项（for x, i in …）：往前只隔着别的项的名字、逗号、*，就是这一行开头的 for
+fn loop_item(c: *const Checker, at: Span) bool {
+    if (at.unit >= c.w.prog.units.items.len) return false;
+    const text = c.w.prog.units.items[at.unit].text;
+    var i = #min(at.begin as usize, text.len);
+    while (i > 0) {
+        const ch = text[i - 1];
+        const word = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_';
+        if (!(word or ch == ' ' or ch == ',' or ch == '*')) break;
+        i -= 1;
+    }
+    const before = text[i..at.begin].trim();
+    return before == "for" or before.starts_with("for ");
+}
+
 fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
     var root = lhs;
     while (true) {
@@ -1793,6 +1808,11 @@ fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
             return rep(
                 b, "S009", span,
                 $"'{l.name}' is a parameter and can't be changed: copy it into a 'var', or take a '*T' to change the caller's value"
+            );
+        if (loop_item(c, l.span)) // for x in xs { x = 1; }：x 是那一项的拷贝
+            return rep(
+                b, "S009", span,
+                $"'{l.name}' is the loop's item (a copy) and can't be changed: to change the elements loop over pointers, 'for *{l.name} in …', and write '{l.name}.* = …'"
             );
         const keyword = Span{ .unit = l.span.unit, .begin = l.span.begin -| 6, .end = l.span.begin -| 1 };
         if (l.span.begin >= 6 and c.span_text(keyword) == "const" and c.span_text(l.span) == l.name) {

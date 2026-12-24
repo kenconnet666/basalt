@@ -361,8 +361,8 @@ pub fn op_unary(b: *Body, name: []const u8, t: *Type, e: *hir.Expr, span: ast.Sp
     return error_expr(b, span);
 }
 
-// 结构体有个叫 items 的切片字段（List、RawList 这样的）
-fn items_field(t: *const Type) bool {
+/// 结构体有个叫 items 的切片字段（List、RawList 这样的）
+pub fn items_field(t: *const Type) bool {
     if (t.data != .struct_) return false;
     const si = t.data.struct_;
     const i = si.field_index("items") ?? return false;
