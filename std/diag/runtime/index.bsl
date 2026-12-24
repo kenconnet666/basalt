@@ -123,6 +123,16 @@ export fn bs_panic_index(i: usize, len: usize, file: [*:0]const u8, line: i32) n
     bs_panic(msg.end_z(), file, line);
 }
 
+// xs[^n]、xs[^n..]：n 比长度大
+export fn bs_panic_from_end(n: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {
+    var msg: Buffer = .{};
+    msg.text("index ^");
+    msg.number(n);
+    msg.text(" is out of bounds for length ");
+    msg.number(len);
+    bs_panic(msg.end_z(), file, line);
+}
+
 export fn bs_panic_slice(lo: usize, hi: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {
     var msg: Buffer = .{};
     msg.text("slice [");

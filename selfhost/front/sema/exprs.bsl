@@ -2660,7 +2660,7 @@ fn index_bound(b: *Body, n: *ast.Node, base: **hir.Expr, pre: *hir.Block) *hir.E
             return mk(b, tt.usize_t(), n.span, .{ .int = lv - kv });
         }
     }
-    return mk(b, tt.usize_t(), n.span, .{ .binary = .{ .op = .sub, .lhs = len, .rhs = k } });
+    return mk(b, tt.usize_t(), n.span, .{ .binary = .{ .op = .sub, .lhs = len, .rhs = k, .from_end = true } });
 }
 
 // pre 里有语句时套成语句表达式

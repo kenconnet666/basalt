@@ -278,7 +278,16 @@ fn find_main(c: *Checker) void {
         else => false,
     };
     if (t.params.len != 0 or !ok_ret) {
-        c.w.add(.error_, "S002", c.at(f.decl.name_span), "main must be 'pub fn main() void' or 'pub fn main() !void'");
+        // 照 C / Rust / Go 写了参数、返回退出码的：说这里从哪拿
+        const how = if (t.params.len != 0)
+            ": the command line comes from 'process.args(a)' (import std.io.process; '.list[0]' is the program)"
+            else if (t.ret.data == .int or (t.ret.data == .error_union and t.ret.data.error_union.payload.data == .int))
+            ": the exit code is set with 'process.exit(code)' (import std.io.process)"
+            else "";
+        c.w.add(
+            .error_, "S002", c.at(f.decl.name_span),
+            fmt.alloc_print(c.w.a, $"main must be 'pub fn main() void' or 'pub fn main() !void'{how}")
+        );
         return;
     }
     c.w.main = f;

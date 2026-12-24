@@ -130,6 +130,14 @@ export fn bs_panic_index(i: usize, len: usize, file: [*:0]const u8, line: i32) n
     panic_at(file, line);
 }
 
+export fn bs_panic_from_end(n: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {
+    semihosting.eprint("panic: index ^");
+    eprint_dec(n);
+    semihosting.eprint(" is out of bounds for length ");
+    eprint_dec(len);
+    panic_at(file, line);
+}
+
 export fn bs_panic_slice(lo: usize, hi: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {
     semihosting.eprint("panic: slice [");
     eprint_dec(lo);

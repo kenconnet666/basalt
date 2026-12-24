@@ -568,6 +568,10 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   语句和库函数（用例 `sema/other_languages18.bsl`）：Rust 的宏 `println!(…)` / `vec![…]` / `assert!(…)`（没有宏，按名字说这里怎么写；原来说“错误集删了”）、
   `assert x;`、`del x;`（原来说“声明把名字写在前面”）、`sleep` / `rand` / `strcmp`（`thread.sleep(.ms(5))`、`random.Random.init(io.random_seed())`、`==` 和 `mem.less`）、
   切片 / 指针当条件（`xs.len != 0`、`?*T` 和 `!= null`）、`x in xs`（List：写 `xs.items`，带改法）。
+  内建和 main（用例 `sema/other_languages19.bsl`）：不认识的 `#名字` 先看是不是只差大小写、下划线或者拼写相近的内建（`#sizeof`、`#bitCast`、`#embed`、`#sqr`），
+  再看是不是别的语言里的内建（Zig 的 `@intCast` / `@enumFromInt` / `@truncate` / `@typeInfo` / `@addWithOverflow`、C 的 `assert` / `memcpy` / `__LINE__`、预处理的 `#define` 这些），说这里怎么写；
+  `main` 写了参数、返回整数的说命令行是 `process.args(a)`、退出码是 `process.exit(code)`。
+  猜的方法名（用例 `sema/near_misses3.bsl`）：多了、少了开头或结尾几个词的也提（`last_index_of_byte` → `last_index_of`、`trim_whitespace` → `trim`，`std.core.text` 的 `Nearest`）。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。

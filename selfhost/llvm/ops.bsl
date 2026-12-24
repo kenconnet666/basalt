@@ -74,6 +74,18 @@ pub fn bounds(e: *Emitter, i: *llvm.Value, len: *llvm.Value, s: Span) void {
     });
 }
 
+/// ^n 的下标：长度 - n。n 比长度大时说“index ^n is out of bounds for length len”（照普通的减法查就成了“integer overflow”）
+pub fn from_end(e: *Emitter, len: *llvm.Value, n: *llvm.Value, s: Span) *llvm.Value {
+    if (e.opts.checks) {
+        e.require(e.api.build_i_cmp(e.b, .ule, n, len, ""), || => {
+            const u = e.usize_t();
+            const f = e.runtime("bs_panic_from_end", e.void_t(), &.{ u, u, e.ptr_t(), e.int_t(32) }, true);
+            _ = e.call_rt(f, &.{ n, len, e.file_name(s), e.i32_const(e.line(s)) });
+        });
+    }
+    return e.api.build_sub(e.b, len, n, "");
+}
+
 // 没有用的值（noreturn 的那一支、undefined）
 pub fn poison(e: *Emitter, t: *Type) Val {
     switch (e.cat(t)) {

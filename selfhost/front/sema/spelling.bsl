@@ -623,6 +623,73 @@ const written_otherwise = [_]Otherwise{
     },
 };
 
+/// 别的语言里是内建（Zig 的 @intCast、C 的 sizeof 这类）、这里是另一种写法的：#名字 不认识时说这里怎么写。
+/// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
+const builtins_elsewhere = [_]Otherwise{
+    .{
+        .on = .any,
+        .names = &.{
+            "as", "cast", "int_cast", "float_cast", "enum_from_int", "int_from_enum", "int_to_enum", "enum_to_int",
+            "float_from_int", "int_from_float", "int_to_float", "float_to_int", "int_from_bool", "bool_to_int",
+            "ptr_cast",
+            "static_cast", "reinterpret_cast"
+        },
+        .how = "a conversion is written 'x as T' (a value that doesn't fit stops a debug build; '#trunc(T, x)' cuts the high bits, '#bit_cast(T, x)' keeps the bits)"
+    },
+    .{ .on = .any, .names = &.{"truncate"}, .how = "cutting the high bits off is '#trunc(T, x)'" },
+    .{
+        .on = .any,
+        .names = &.{ "int_to_ptr", "ptr_to_int" },
+        .how = "write '#ptr_from_int(*T, n)' / '#int_from_ptr(p)'"
+    },
+    .{
+        .on = .any, .names = &.{ "type_info", "typeof_info", "reflect" },
+        .how = "a type is looked into with '#fields(T)', '#decls(T)', '#params(F)', '#type_kind(T)' (syntax.md section 11)"
+    },
+    .{ .on = .any, .names = &.{"this"}, .how = "the type being declared is 'Self'" },
+    .{
+        .on = .any, .names = &.{ "memcpy", "memmove", "memset" },
+        .how = "write 'mem.copy(dst, src)' / 'xs.fill(v)' (import std.core.mem)"
+    },
+    .{
+        .on = .any, .names = &.{ "add_with_overflow", "sub_with_overflow", "mul_with_overflow" },
+        .how = "write '#checked_add(a, b)' / '#checked_sub' / '#checked_mul': null when it overflows ('+%' wraps)"
+    },
+    .{ .on = .any, .names = &.{ "mod", "rem" }, .how = "the remainder is written 'a % b'" },
+    .{
+        .on = .any, .names = &.{ "print", "println", "printf", "log_", "compile_log" },
+        .how = "printing is 'io.println($\"{x}\")' (import std.io)"
+    },
+    .{
+        .on = .any, .names = &.{ "assert", "static_assert", "debug_assert" },
+        .how = "write 'if (!cond) #panic(\"…\")' ('#expect(cond)' in a test; at compile time 'comptime { if (!cond) #compile_error(\"…\"); }')"
+    },
+    .{ .on = .any, .names = &.{"unreachable"}, .how = "'unreachable' is a keyword: write it without '#'" },
+    .{
+        .on = .any, .names = &.{ "import", "c_import", "include", "require", "use" },
+        .how = "other modules are brought in with an 'import' declaration at the top of the file ('import std.io;')"
+    },
+    .{
+        .on = .any, .names = &.{ "line", "file", "function", "func", "caller", "source_location" },
+        .how = "where this is in the source is '#src()' ('.file', '.line', '.func')"
+    },
+    .{ .on = .any, .names = &.{ "len", "length", "count" }, .how = "the length is the field '.len'" },
+    .{
+        .on = .any, .names = &.{ "define", "ifdef", "ifndef", "endif", "pragma", "undef" },
+        .how = "there's no preprocessor: a constant is 'const N = …;', code for one target goes in 'name.windows.bsl' / 'name.posix.bsl' or under 'if (builtin.os == .windows)'"
+    },
+};
+
+/// 不认识的内建 #name：别的语言里的叫法说这里怎么写；不然给拼写上最像的那个内建（names 是所有内建的名字）
+pub fn builtin_elsewhere(name: []const u8) ?[]const u8 {
+    for o in builtins_elsewhere {
+        for word in o.names {
+            if (same_loosely(word, name)) return o.how;
+        }
+    }
+    return null;
+}
+
 /// 映射（HashMap、ArrayHashMap）上别的语言里是方法、这里是另一种写法的
 const on_maps = [_]Otherwise{
     .{

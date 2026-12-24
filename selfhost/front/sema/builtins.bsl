@@ -4,12 +4,14 @@
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.text.{Nearest};
 import std.io;
 import std.core.collections.{List};
 import basalt.syntax.ast;
 import .hir;
 import .types;
 import .code_index;
+import .spelling;
 
 pub fn intrinsic(b: *Body, ty: *Type, span: ast.Span, op: hir.Intr, args: []const *hir.Expr) *hir.Expr {
     return mk(b, ty, span, .{ .intrinsic = .{ .op, .args = mem.dupe(b.al(), *hir.Expr, args) } });
@@ -256,7 +258,19 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
 
 fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
     const x = builtin_named(bc.name) ?? {
-        rep(b, "S001", n.span, $"unknown builtin '#{bc.name}' (the builtins are listed in syntax.md section 11)");
+        // 拼写上像哪个内建（#sizeof、#bitCast、#embed）；不然看是不是别的语言里的内建，说这里怎么写
+        var near = Nearest.to(bc.name);
+        for *known in builtins { near.offer(known.name); }
+        const like = near.pick();
+        if (like.len != 0 and near.distance == 0) {
+            rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
+        } else if (spelling.builtin_elsewhere(bc.name)) |how| {
+            rep(b, "S001", n.span, $"unknown builtin '#{bc.name}': {how}");
+        } else if (like.len != 0) {
+            rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
+        } else {
+            rep(b, "S001", n.span, $"unknown builtin '#{bc.name}' (the builtins are listed in syntax.md section 11)");
+        }
         return error_expr(b, n.span);
     };
     if (x.args) |want| {

@@ -254,8 +254,20 @@ else if (builtin.arch == "aarch64") .{
     .lr = 176 + 8 + 30 * 8,
     .walk = .above
 } // fault_address、x[0..30]、sp、pc
-else if (builtin.arch == "riscv64") .{ .sp = 176 + 2 * 8, .pc = 176, .fp = 176 + 8 * 8, .walk = .below } // pc、x1..x31：sp 是 x2、s0 是 x8
-else if (builtin.arch == "loongarch64") .{ .sp = 176 + 8 + 3 * 8, .pc = 176, .fp = 176 + 8 + 22 * 8, .walk = .below } // pc、r0..r31：sp 是 r3、fp 是 r22
+else if (builtin.arch == "riscv64") .{
+    .sp = 176 + 2 * 8,
+    .pc = 176,
+    .fp = 176 + 8 * 8,
+    .lr = 176 + 8,
+    .walk = .below
+} // pc、x1..x31：ra 是 x1、sp 是 x2、s0 是 x8
+else if (builtin.arch == "loongarch64") .{
+    .sp = 176 + 8 + 3 * 8,
+    .pc = 176,
+    .fp = 176 + 8 + 22 * 8,
+    .lr = 176 + 8 + 8,
+    .walk = .below
+} // pc、r0..r31：ra 是 r1、sp 是 r3、fp 是 r22
 else if (builtin.arch == "powerpc64le") .{
     .sp = 168 + 64 + 8,
     .pc = 168 + 64 + 32 * 8,
@@ -299,6 +311,33 @@ fn read_reg(uc: *anyopaque, offset: isize) usize {
     return ((base + offset as usize) as *const usize).*;
 }
 
+fn write_reg(uc: *anyopaque, offset: isize, value: usize) void {
+    if (offset < 0) return;
+    const at = uc as [*]u8;
+    const base = if (darwin) #ptr_from_int([*]u8, ((at + 48) as *const usize).*) else at;
+    ((base + offset as usize) as *usize).* = value;
+}
+
+// 跳到了不能执行的地址上（经函数指针调了坏地址：出事的地址就是 pc）：那里没有代码、没有展开信息，被跳过去的那一层也还没建帧，
+// 是谁跳的不在帧指针的链上。把这份上下文改回“正在调用的那条指令上”——返回地址 x86 是 call 刚压在栈顶的那个（弹掉），
+// 别的架构在返回地址寄存器里；pc 给返回地址减一（落在调用的那条指令里：展开信息、行号都按它查）。之后经展开器跨信号帧、
+// 按帧指针、按回链、按 .eh_frame 走的都从跳的那个函数起，不用各写一遍。处理完就退出，不回这份上下文。改了给 true
+fn back_to_caller(uc: *anyopaque, addr: usize) bool {
+    if (regs.pc < 0) return false;
+    const pc = read_reg(uc, regs.pc);
+    // s390x 报的出事地址只到页
+    const there = if (builtin.arch == "s390x") addr == pc & ~(4095 as usize) else addr == pc;
+    if (!there) return false;
+    const x86 = builtin.arch == "x86_64" or builtin.arch == "i686";
+    const sp = read_reg(uc, regs.sp);
+    if (x86 and (sp == 0 or (sp & (word - 1)) != 0)) return false;
+    const ret = if (x86) #ptr_from_int(*const usize, sp).* else read_reg(uc, regs.lr);
+    if (ret < 4096 or ret == pc) return false; // 返回地址也是坏的（没经调用跳过来的）：照旧
+    if (x86) write_reg(uc, regs.sp, sp + word);
+    write_reg(uc, regs.pc, ret - 1);
+    return true;
+}
+
 threadlocal var in_crash = false; // 这个线程正在报崩溃
 
 fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
@@ -335,6 +374,7 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
     var pcs: [64]usize = undefined;
     // 经信号帧往上走到出事的函数；s390x 不走展开器：信号帧的回链接着出事时的 r15，栈溢出时它在保护页里，读它又出事（qemu 11 上
     // 每次都这样），直接按回链从出事时的上下文走（walk_frames）
+    const called = (sig == sig_segv or sig == sig_bus) and back_to_caller(uc, addr);
     var n: u32 = if (builtin.arch == "s390x") 0 else frames.capture_stack(&pcs, 64, 0);
     // 展开器没跨过信号帧：出事的 PC 不在里面，改按帧指针从出事时的上下文走。跨过了但停在出事的 PC 上的也一样
     // （跳到了坏地址上：那里没有展开信息，展开器走不下去）
@@ -343,7 +383,7 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
         var crossed = false;
         for pc in pcs[0 .. #max(n, 1) - 1] { crossed = crossed or pc -% 1 == fault; }
         if (!crossed) {
-            const m = walk_frames(uc, &pcs, addr);
+            const m = walk_frames(uc, &pcs, addr, called);
             if (m != 0) n = m;
         }
     }
@@ -352,8 +392,9 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
 }
 
 // 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
-// 对不上就停（读到坏地址时崩溃处理再进来一次，按 in_crash 直接退出，打了的那些留着）
-fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize) u32 {
+// 对不上就停（读到坏地址时崩溃处理再进来一次，按 in_crash 直接退出，打了的那些留着）。
+// called：上下文是 back_to_caller 改过的（停在一条调用上：这个函数的帧建好了，返回地址寄存器里是它调出去的那个、不是它自己的）
+fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize, called: bool) u32 {
     if (regs.walk == .cfi) {
         var walk = CfiWalk{ .pcs };
         _ = bs_eh_backtrace(
@@ -365,14 +406,18 @@ fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize) u32 {
     // s390x：不是序言里出的事时，从自己这一帧的回链起（0(r15) 是调用方的栈顶）
     if (builtin.arch == "s390x") {
         const sp = read_reg(uc, regs.sp);
-        if (!(addr +% 4096 > sp and addr < sp +% 4096) and sp != 0) fp = #ptr_from_int(*const usize, sp).*;
+        if (called) {
+            fp = sp; // 自己的返回地址存在调用方那一帧里：从自己这一帧的回链起
+        } else if (!(addr +% 4096 > sp and addr < sp +% 4096) and sp != 0) {
+            fp = #ptr_from_int(*const usize, sp).*;
+        }
     }
     var n: u32 = 0;
     pcs[n] = read_reg(uc, regs.pc) + 1; // 同返回地址的写法（符号化统一减一）
     n += 1;
     const far: usize = 1 << 24;
     if (regs.walk == .backchain) { // 出事时常在函数入口（栈溢出：stdu 还没建好自己的帧），返回地址在 LR 里；往后沿回链
-        const lr = read_reg(uc, regs.lr);
+        const lr = if (called) 0 else read_reg(uc, regs.lr);
         if (lr != 0 and n < pcs.len) {
             pcs[n] = lr;
             n += 1;
@@ -387,17 +432,6 @@ fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize) u32 {
             fp = next;
         }
         return n;
-    }
-    // 跳到了不能执行的地址上（出事的地址就是 pc）：被跳过去的那一层还没建帧，是谁跳的不在帧指针的链上——
-    // AArch64 在 LR 里，x86_64 是 call 刚压在栈顶的返回地址
-    if (addr == pcs[0] - 1 and n < pcs.len) {
-        const from = if (builtin.arch == "aarch64") read_reg(uc, regs.lr)
-            else if (builtin.arch == "x86_64") #ptr_from_int(*const usize, read_reg(uc, regs.sp)).*
-            else 0;
-        if (from != 0) {
-            pcs[n] = from;
-            n += 1;
-        }
     }
     while (n < pcs.len and fp != 0 and (fp & (word - 1)) == 0) {
         const f = #ptr_from_int([*]const usize, if (regs.walk == .below) fp - 16 else fp);

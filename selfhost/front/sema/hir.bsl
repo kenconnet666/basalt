@@ -273,7 +273,8 @@ pub const Field = struct { base: *Expr, index: u32 };
 pub const Index = struct { base: *Expr, index: *Expr, checked: bool = true };
 pub const SliceOf = struct { base: *Expr, lo: *Expr, hi: ?*Expr };
 pub const Call = struct { callee: *Function, args: []*Expr, tail: bool = false };
-pub const Binary = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
+// from_end：这是 ^n 的“长度 - n”（lhs 是长度）——n 比长度大时报下标越界，不是整数溢出
+pub const Binary = struct { op: BinOp, lhs: *Expr, rhs: *Expr, from_end: bool = false };
 pub const Unary = struct { op: UnOp, operand: *Expr };
 pub const Compare = struct { op: CmpOp, lhs: *Expr, rhs: *Expr };
 pub const Logical = struct { is_and: bool, lhs: *Expr, rhs: *Expr };

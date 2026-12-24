@@ -687,6 +687,7 @@ const Body = struct {
             .binary => |bi| {
                 const a = self.value(bi.lhs).a.!;
                 const c = self.value(bi.rhs).a.!;
+                if (bi.from_end) return .{ .a = ops.from_end(e, a, c, x.span) };
                 return .{ .a = ops.binop(e, bi.op, x.ty, a, c, bi.rhs.ty, x.span) };
             },
             .unary => |u| return .{ .a = ops.unary(e, u.op, x.ty, self.value(u.operand).a.!, x.span) },
