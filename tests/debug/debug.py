@@ -627,8 +627,14 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
         assert request('evaluate', frameId=parent['id'], expression='total')['result'] == '1'
         assert request('evaluate', frameId=parent['id'], expression='i')['result'] == '2'
         request('setFunctionBreakpoints', breakpoints=[])
+        # 日志断点：到了不停，把那句话（{式子} 换成值，算不出来的原样）写到调试控制台，接着跑到退出
+        log = request('setBreakpoints', source=src,
+                      breakpoints=[{'line': 12, 'logMessage': 'total is {total}, i = {i}, {nope}'}])['breakpoints'][0]
+        assert log['verified'], log
         request('continue', threadId=tid)
         assert event('exited')['exitCode'] == 0
+        said = ''.join(output)
+        assert 'total is 3, i = 3, {nope}\n' in said and 'total is 6, i = 4, {nope}\n' in said, output
         assert 'hello, basalt: 10' in ''.join(output), output
         event('terminated')
         request('disconnect')

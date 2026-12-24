@@ -20,6 +20,7 @@ const Spec = struct {
     name: []const u8 = "",
     condition: ?[]const u8 = null,
     hit_condition: ?[]const u8 = null,
+    log_message: ?[]const u8 = null, // 日志断点：到了不停，把这句话（{式子} 换成值）写到调试控制台接着跑
     data_id: []const u8 = "", // setDataBreakpoints：dataBreakpointInfo 给的那个
     access_type: ?[]const u8 = null // write（默认）、read、readWrite
 };
@@ -73,6 +74,7 @@ const Body = struct {
     supports_function_breakpoints: ?bool = null,
     supports_conditional_breakpoints: ?bool = null,
     supports_hit_conditional_breakpoints: ?bool = null,
+    supports_log_points: ?bool = null,
     supports_evaluate_for_hovers: ?bool = null,
     supports_terminate_request: ?bool = null,
     supports_set_variable: ?bool = null,
@@ -190,7 +192,33 @@ const Wire = struct {
 };
 
 const SavedFrame = struct { tid: u32, index: usize, state: debugger.StackFrame, physical: usize, site: usize };
-const Binding = struct { file: []const u8, id: u32 };
+// log：日志断点的那句话（归会话，撤断点时放）；空的是普通断点
+const Binding = struct { file: []const u8, id: u32, log: []u8 = &.{} };
+
+// 日志断点的那句话：{式子} 换成它现在的值（局部变量、字段、算式；算不出来的原样留着），末尾加换行
+fn log_text(t: mem.Allocator, d: *debugger.Debugger, message: []const u8) []const u8 {
+    const vars: []const debugger.LocalValue = d.locals(t) catch &.{};
+    @allow(.deinit) // 在区里
+    var out: RawList(u8) = .{};
+    var i: usize = 0;
+    while (i < message.len) {
+        const close = if (message[i] == '{') message[i..].index_of("}") else null;
+        if (close) |n| {
+            const inside = message[i + 1 .. i + n];
+            if (d.evaluate(t, vars, inside)) |v| {
+                out.append_slice(t, v.text);
+            } else |_| {
+                out.append_slice(t, message[i .. i + n + 1]);
+            }
+            i += n + 1;
+        } else {
+            out.push(t, message[i]);
+            i += 1;
+        }
+    }
+    out.push(t, '\n');
+    return out.items;
+}
 
 const Session = struct {
     a: mem.Allocator,
@@ -214,6 +242,7 @@ const Session = struct {
         self.target = null;
         if (self.reader) |*t| t.join();
         self.reader = null;
+        for b in self.bindings.items { if (b.log.len != 0) mem.free(self.a, b.log); }
         self.bindings.deinit(self.a);
         self.data.deinit(self.a);
         self.saved_frames.deinit(self.a);
@@ -269,6 +298,7 @@ const Session = struct {
                 continue;
             }
             const old = self.bindings.swap_remove(i);
+            if (old.log.len != 0) mem.free(self.a, old.log);
             if ((self.entry ?? 0) != old.id) d.clear_break(old.id);
         }
         const result = mem.alloc(t, Break, args.breakpoints.len);
@@ -299,7 +329,8 @@ const Session = struct {
                 }
                 d.set_ignore(id, n - 1);
             }
-            self.bindings.push(self.a, .{ .file = key, .id });
+            const log: []u8 = if (bp.log_message) |m| mem.dupe(self.a, u8, m) else &.{};
+            self.bindings.push(self.a, .{ .file = key, .id, .log });
             result[j] = .{ .id, .verified = true };
             if (d.locate(t, d.break_addr(id).!)) |loc| {
                 if (loc.line > 0) result[j].line = loc.line;
@@ -661,24 +692,41 @@ const Session = struct {
         self.stopped = false;
         self.raised = null;
         const ctrl = self.control;
-        if (ctrl.closing) return;
-        ctrl.running = true;
-        ctrl.gate.unlock();
-        const result = (if (cmd == "continue" or cmd == "configurationDone") d.resume()
-            else if (cmd == "stepOut") d.step_out(t)
-            else if (args.granularity == "instruction") d.step()
-            else if (cmd == "next") d.next_line(t)
-            else d.step_line(t));
-        ctrl.gate.lock_raw();
-        ctrl.running = false;
-        if (ctrl.closing) return;
-        const ev = result catch |e| {
-            w.event("output", .{ .category = "stderr", .output = fmt.alloc_print(t, $"debugger: {#error_name(e)}\n") });
-            self.close();
-            w.event("terminated", .{});
-            return;
-        };
-        if (ctrl.adjust and ev == .paused) return;
+        const going = cmd == "continue" or cmd == "configurationDone";
+        var again = false; // 刚过了一个日志断点：接着跑
+        var ev: debugger.Event = undefined;
+        while (true) {
+            if (ctrl.closing) return;
+            ctrl.running = true;
+            ctrl.gate.unlock();
+            const result = (if (going or again) d.resume()
+                else if (cmd == "stepOut") d.step_out(t)
+                else if (args.granularity == "instruction") d.step()
+                else if (cmd == "next") d.next_line(t)
+                else d.step_line(t));
+            ctrl.gate.lock_raw();
+            ctrl.running = false;
+            if (ctrl.closing) return;
+            ev = result catch |e| {
+                w.event("output", .{
+                    .category = "stderr",
+                    .output = fmt.alloc_print(t, $"debugger: {#error_name(e)}\n")
+                });
+                self.close();
+                w.event("terminated", .{});
+                return;
+            };
+            if (ctrl.adjust and ev == .paused) return;
+            // 日志断点：不停，把那句话写到调试控制台接着跑（单步走到它上面的照样停：人正一步步看）
+            if (going and ev == .breakpoint) {
+                if (self.log_of(ev.breakpoint)) |message| {
+                    w.event("output", .{ .category = "console", .output = log_text(t, d, message) });
+                    again = true;
+                    continue;
+                }
+            }
+            break;
+        }
         ctrl.adjust = false;
         var stop = Body{ .thread_id = d.event_tid, .all_threads_stopped = true };
         var hit: [1]u32 = .{0}; // 停在哪个断点上：要活到事件发出去（写成 &.{id} 的话出了那个分支就没了，Linux 上发出去的是 0）
@@ -715,13 +763,22 @@ const Session = struct {
         w.event("stopped", stop);
     }
 
+    // 这个断点是日志断点的话，它的那句话
+    fn log_of(self: *const Session, id: u32) ?[]const u8 {
+        for b in self.bindings.items {
+            if (b.id == id and b.log.len != 0) return b.log;
+        }
+        return null;
+    }
+
     fn dispatch(self: *Session, t: mem.Allocator, req: Request) void {
         const w = &self.wire;
         const cmd = req.command;
         if (cmd == "initialize") {
             w.reply(req, .{ .supports_configuration_done_request = true, .supports_function_breakpoints = true,
                 .supports_conditional_breakpoints = true,
-                .supports_hit_conditional_breakpoints = true, .supports_evaluate_for_hovers = true,
+                .supports_hit_conditional_breakpoints = true, .supports_log_points = true,
+                .supports_evaluate_for_hovers = true,
                 .supports_terminate_request = true, .supports_set_variable = true, .supports_set_expression = true,
                 .supports_data_breakpoints = true, .supports_exception_info_request = true });
             return;
