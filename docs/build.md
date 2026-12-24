@@ -502,7 +502,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   （候选是那个位置能写的名字，最像的怎么算照 rustc、TypeScript：编辑距离不超过名字长度的三分之一，相邻两个字对调算一步，
   只差大小写、下划线的最像——`startsWith` 是 `starts_with`；拼写上没有像的，再看是不是别的语言里的叫法——`append` 之于 `push`、
   `length` / `size` 之于 `len`、`dirname` 之于 `parent`，表在检查器的 `sema/spelling.bsl`，同 rustc 的 `rustc_confusables`；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
-  编辑器里列出来给人挑、不当首选，`basalt fix` 不套用，加 `--guesses` 才套（自己定的，同 rustc 的 MaybeIncorrect）。语法错恢复时同一个函数里后面的错可能下一遍才报出来，`basalt fix` 跑两遍。
+  编辑器里列出来给人挑、不当首选，`basalt fix` 不套用，加 `--guesses` 才套（自己定的，同 rustc 的 MaybeIncorrect）。`basalt fix` 改完再查一遍、到没有可改的为止（最多 4 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来。
 - **差一步就对的说出那一步**（2026-12-23）：类型对不上（S002）时常见的几种在后面接半句——可空的值（`??`、`.!`、`if (x) |v|`）、
   可能出错的值（`try`、`catch`、`.!`）、该传地址（`&x`）、该解引用（`.*`）、切片当指针（`.ptr`）、数组当切片（`&x`）、
   只读的切片 / 指针不能变成可写的、bool / 枚举 / 整数之间写 `as`、条件里要 bool（`x != 0`）、单引号和双引号用错；
@@ -515,6 +515,8 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   顶层的 `class` / `struct Name { … }`——只报这一句（语法分析器的 `foreign`）。检查器这边：别的语言的类型名和字面量在 did you mean 里直接给出这里的叫法
   （`int` → `i32`、`string` → `[]const u8`、`double` → `f64`、`nil` / `None` / `nullptr` → `null`、`True` → `true`、`this` → `self`，`sema/spelling.bsl` 的 `elsewhere`）；
   `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。用例 `sema/other_languages.bsl`。
+  换一下记号就对的都带改法（`&&` → `and`、`elif` → `else if`、`function` → `fn`、去掉 `->`、`let x` → `const x`、`x := …` → `const x = …`、
+  `int x` → `var x: int`、`default:` → `else =>`、`i++` → `i += 1`、`not x` → `!x`、`throw` → `return`）：编辑器里一键改，`basalt fix` 直接套用。
 - **语法上坏掉的语句里检查器不再报**（2026-12-23，自己定的）：语法分析器记下每条没解析对的语句 / 成员 / switch 分支的范围（`Module.broken`），
   检查器落在这些范围里的诊断不记——那里的 unknown name、类型对不上多半是连带的（`throw error.bad;` 以前多报一条 unknown name 'throw'）；
   旁边的语句照常查。类型的成员、switch 的分支出错以后的恢复停在这一层的逗号（以前一个字段写错，后面的字段连同整个方法都被跳过）。用例 `sema/broken_statements.bsl`。

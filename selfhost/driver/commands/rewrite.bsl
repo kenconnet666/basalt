@@ -109,17 +109,40 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员
-    var got = Fixes{ .al, .only = only.items, .guesses };
-    for p in paths.items {
-        _ = build.build(a, p, .{
-            .check_only = true,
-            .quiet = true,
-            .target,
-            .on_checked = .{ .ctx = &got, .f = collect_fixes }
-        });
-    }
+    // 改完再查一遍，到没有可改的为止（最多 4 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来；
+    // 换了名字以后新露出来的也接着改
+    var done: RawList(Fixed) = .{};
+    defer done.deinit(al);
     var failed = false;
-    var files: usize = 0;
+    var round: usize = 0;
+    while (round < 4) : (round += 1) {
+        var got = Fixes{ .al, .only = only.items, .guesses };
+        for p in paths.items {
+            _ = build.build(a, p, .{
+                .check_only = true,
+                .quiet = true,
+                .target,
+                .on_checked = .{ .ctx = &got, .f = collect_fixes }
+            });
+        }
+        if (apply_fixes(al, &got, check, &done, &failed) == 0 or check) break;
+    }
+    var applied: usize = 0;
+    for f in done.items {
+        applied += f.count;
+        if (!check) io.println($"fixed {f.count} in {f.shown}");
+    }
+    if (check and applied != 0) {
+        const files = done.items.len;
+        io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
+    }
+    return if (failed or (check and applied != 0)) 1 else 0;
+}
+
+const Fixed = struct { shown: []const u8, count: usize };
+
+// 一遍收到的改法套到文件上（check：只列出来）；done 里按文件累计改了几处。给这一遍改了几处
+fn apply_fixes(al: mem.Allocator, got: *Fixes, check: bool, done: *RawList(Fixed), failed: *bool) usize {
     var applied: usize = 0;
     var blk = io.blocking();
     for *f in got.files.items {
@@ -141,23 +164,26 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         defer ed.deinit(al);
         for e in keep.items { ed.replace(al, e.begin, e.end, e.text).!; }
         const text = ed.apply(al).!;
-        files += 1;
-        applied += keep.items.len;
         const shown = io.path.display(al, f.path);
         if (check) {
             for e in keep.items { io.println($"{shown}: {e.title}"); }
         } else {
             io.write_atomic(blk, al, f.path, text) catch {
                 io.eprintln($"error: can't write {shown}");
-                failed = true;
+                failed.* = true;
                 continue;
             };
-            io.println($"fixed {keep.items.len} in {shown}");
         }
+        applied += keep.items.len;
+        var seen = false;
+        for *d in done.items {
+            if (d.shown != shown) continue;
+            d.count += keep.items.len;
+            seen = true;
+        }
+        if (!seen) done.push(al, .{ .shown, .count = keep.items.len });
     }
-    if (check and applied != 0)
-        io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
-    return if (failed or (check and applied != 0)) 1 else 0;
+    return applied;
 }
 
 const FileEdit = struct { begin: usize, end: usize, text: []const u8, title: []const u8 };
@@ -560,6 +586,71 @@ test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|�
         \\    _ = s.area();
         \\    var n: u32 = 4;
         \\    _ = half(&n);
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}
+
+test "basalt fix：别的语言的写法（function、->、let、mut、&&、||、i++、not、elif、:=、default:、throw）改完再查、一次调用改到没有可改的" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\
+        \\function twice(a: i32) -> i32 {
+        \\    return a * 2;
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    var i: i32 = twice(3);
+        \\    let yes = i > 1;
+        \\    mut k: i32 = 0;
+        \\    if (yes && i < 9 || i == 4) i++;
+        \\    if (not yes) i--;
+        \\    if (i == 1) {
+        \\        k = 2;
+        \\    } elif (i == 2) {
+        \\        k = 3;
+        \\    }
+        \\    b := i + 1;
+        \\    i32 c = b + 1;
+        \\    switch (c) {
+        \\        1 => k = 5,
+        \\        default: k = 6,
+        \\    }
+        \\    if (c == 0) throw error.zero;
+        \\    io.println($"{i} {k} {b} {c}");
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\
+        \\fn twice(a: i32) i32 {
+        \\    return a * 2;
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    var i: i32 = twice(3);
+        \\    const yes = i > 1;
+        \\    var k: i32 = 0;
+        \\    if (yes and i < 9 or i == 4) i += 1;
+        \\    if (!yes) i -= 1;
+        \\    if (i == 1) {
+        \\        k = 2;
+        \\    } else if (i == 2) {
+        \\        k = 3;
+        \\    }
+        \\    const b = i + 1;
+        \\    var c: i32 = b + 1;
+        \\    switch (c) {
+        \\        1 => k = 5,
+        \\        else => k = 6,
+        \\    }
+        \\    if (c == 0) return error.zero;
+        \\    io.println($"{i} {k} {b} {c}");
         \\}
         \\
     ;

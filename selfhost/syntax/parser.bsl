@@ -361,7 +361,30 @@ const Parser = struct {
             else fmt.alloc_print(da, $"expected {what}, found '{self.cur_text()}'");
         self.silenced = true;
         self.mark_broken();
-        return self.report(self.cur_span(), msg);
+        const d = self.report(self.cur_span(), msg) ?? return null;
+        if (self.foreign_fix(what)) |fix| self.diags.list.items[d].fix = fix;
+        return d;
+    }
+
+    // foreign 认出来的里面，换一下记号就对的几种的改法：i++ / i--、not x、throw / raise
+    fn foreign_fix(self: *Parser, what: []const u8) ?Fix {
+        if (self.pos == 0) return null;
+        const before = self.t[self.pos - 1];
+        if (what == "an expression") {
+            if (before.kind == .plus_plus) return self.written(self.span_of(self.pos - 1), " += 1");
+            if (before.kind == .minus
+                    and self.pos >= 2
+                    and self.t[self.pos - 2].kind == .minus
+                    and self.glued(self.pos - 2))
+                return self.written(self.span_of(self.pos - 2).to(self.span_of(self.pos - 1)), " -= 1");
+            return null;
+        }
+        if (before.kind != .identifier or what == "'=>'") return null;
+        const word = self.text(self.pos - 1);
+        // not x：连后面的空白换成 !
+        if (word == "not") return self.written(.{ .begin = before.begin, .end = self.cur_span().begin }, "!");
+        if (word == "throw" or word == "raise") return self.written(self.span_of(self.pos - 1), "return");
+        return null;
     }
 
     // 两个记号挨着写（中间没有空白）：&&、--、->、:= 这些在这里是两个记号
@@ -450,9 +473,17 @@ const Parser = struct {
     }
 
     // 报一条，但解析照着对的写法接着走（别的语言的 &&、elif、let……）：这条语句不算坏的，后面的照常报、照常查
-    fn remark(self: *Parser, s: Span, msg: []const u8) void {
+    // fix：把这种写法换成这里的（basalt fix 直接套用：换完意思不变）
+    fn remark(self: *Parser, s: Span, msg: []const u8, fix: ?Fix) void {
         if (self.silenced) return;
-        _ = self.report(s, mem.dupe(self.diags.a, u8, msg));
+        const d = self.report(s, mem.dupe(self.diags.a, u8, msg)) ?? return;
+        self.diags.list.items[d].fix = fix;
+    }
+
+    // 改法：s 这一段换成 text
+    fn written(self: *Parser, s: Span, text: []const u8) Fix {
+        const shown = if (text.len != 0 and text[0] == ' ') text[1..] else text;
+        return .{ .title = fmt.alloc_print(self.a, $"write '{shown}'"), .begin = s.begin, .end = s.end, .text };
     }
 
     // [*:0] / [:0] 里的 :0（结束符只认 0）；没写是 false
@@ -620,7 +651,11 @@ const Parser = struct {
         if (self.cur() == .identifier and self.peek(1) == .identifier and self.peek(2) == .l_paren) {
             for w in ([_][]const u8{ "function", "func", "def", "fun" }) {
                 if (self.cur_text() != w) continue;
-                self.remark(self.cur_span(), "a function is declared with 'fn': 'fn name(a: i32) i32 { … }'");
+                self.remark(
+                    self.cur_span(),
+                    "a function is declared with 'fn': 'fn name(a: i32) i32 { … }'",
+                    self.written(self.cur_span(), "fn")
+                );
                 self.t[self.pos].kind = .kw_fn;
             }
         }
@@ -942,8 +977,12 @@ const Parser = struct {
                 const arrow = self.pos;
                 _ = self.advance();
                 _ = self.advance();
+                // 改法：箭头连它后面的空白去掉
+                const gone = Span{ .begin = self.t[arrow].begin, .end = self.cur_span().begin };
                 self.remark(
-                    self.since(arrow), "the return type follows the ')' directly, without '->': 'fn f(a: i32) i32'"
+                    self.since(arrow),
+                    "the return type follows the ')' directly, without '->': 'fn f(a: i32) i32'",
+                    .{ .title = "remove the '->'", .begin = gone.begin, .end = gone.end, .text = "" }
                 );
             }
             f.ret = self.declared_type();
@@ -1107,10 +1146,15 @@ const Parser = struct {
             if (!keyword and self.peek(2) == .colon) return null;
             const second = self.text(self.pos + 1);
             if (second == "in" or second == "is") return null; // x in xs、x is T
+            // 改法：let x → const x（mut 是 var）；int x → var x: int（类型名不认识的，检查器接着说它在这里叫什么）
+            const both = self.span_of(self.pos).to(self.span_of(self.pos + 1));
+            const fix = if (keyword) self.written(self.cur_span(), if (word == "mut") "var" else "const")
+                else self.written(both, fmt.alloc_print(self.a, $"var {second}: {word}"));
             self.remark(
-                self.span_of(self.pos).to(self.span_of(self.pos + 1)),
+                both,
                 if (keyword) "a name is declared with 'const NAME = …' ('var' when it changes)"
-                else "a declaration puts the name first: 'var NAME: TYPE = …;' ('const' when it doesn't change)"
+                else "a declaration puts the name first: 'var NAME: TYPE = …;' ('const' when it doesn't change)",
+                if (keyword or self.peek(2) != .colon) fix else null
             );
             var ty: ?*Node = null;
             if (keyword) _ = self.advance() else ty = self.declared_type();
@@ -1122,7 +1166,11 @@ const Parser = struct {
         } else if (self.peek(1) == .colon and self.peek(2) == .eq and self.glued(self.pos + 1)) {
             self.remark(
                 self.span_of(self.pos + 1).to(self.span_of(self.pos + 2)),
-                "there's no ':=' here: declare a name with 'const NAME = …' ('var' when it changes)"
+                "there's no ':=' here: declare a name with 'const NAME = …' ('var' when it changes)",
+                self.written(
+                    self.cur_span().to(self.span_of(self.pos + 2)),
+                    fmt.alloc_print(self.a, $"const {self.cur_text()} =")
+                )
             );
             d.* = .{ .name = self.cur_text(), .name_span = self.cur_span(), .is_const = true };
             _ = self.advance();
@@ -1232,7 +1280,8 @@ const Parser = struct {
                 const op_span = self.since(op_start);
                 self.remark(
                     op_span,
-                    if (word == .kw_and) "'&&' is written 'and' here" else "'||' is written 'or' here"
+                    if (word == .kw_and) "'&&' is written 'and' here" else "'||' is written 'or' here",
+                    self.written(op_span, if (word == .kw_and) "and" else "or")
                 );
                 const rhs = self.binary(p + 1, flags);
                 lhs = self.make(self.since(start), .{ .binary = .{ .op = word, .op_span, .lhs, .rhs } });
@@ -1721,7 +1770,11 @@ const Parser = struct {
         } else if (self.peek(1) == .l_paren
                 and (self.is_ident("elif") or self.is_ident("elsif") or self.is_ident("elseif"))) {
             // 别的语言的 elif：说这里怎么写，照 else if 接着解析
-            self.remark(self.cur_span(), fmt.alloc_print(self.a, $"'{self.cur_text()}' is written 'else if' here"));
+            self.remark(
+                self.cur_span(),
+                fmt.alloc_print(self.a, $"'{self.cur_text()}' is written 'else if' here"),
+                self.written(self.cur_span(), "else if")
+            );
             otherwise = self.if_expr();
         }
         return self.make(self.since(start), .{ .if_expr = .{
@@ -2294,7 +2347,11 @@ const Parser = struct {
             // 别的语言的 default:：说这里怎么写，照 else 接着解析（case 值: 的由 foreign 说）
             const default_word = self.is_ident("default") and self.peek(1) == .colon;
             if (default_word) {
-                self.remark(self.cur_span(), "the prong for everything else is 'else => …' here");
+                self.remark(
+                    self.cur_span(),
+                    "the prong for everything else is 'else => …' here",
+                    self.written(self.cur_span().to(self.span_of(self.pos + 1)), "else =>")
+                );
                 _ = self.advance();
                 self.t[self.pos].kind = .fat_arrow; // 冒号当成 => 接着走
                 pr.is_else = true;
