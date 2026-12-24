@@ -793,16 +793,29 @@ pub const Server = struct {
         defer arena.deinit();
         const a = arena.allocator();
         const path = lsp.uri_to_path(a, uri);
-        const doc = srv.docs.get(a, uri) ?? return;
-        var g = self.session_lock.lock(self.fs);
-        var job = self.session.begin(path);
-        g.deinit();
+        var started = self.begin_latest(srv, a, uri, path) ?? return;
+        var job = started.job;
         defer job.deinit();
         job.entry_only = true;
         job.cancel = stop;
         const an = job.run();
         if (an.cancelled or !an.loaded or !srv.docs.contains(uri)) an.release()
-        else self.install(path, an, doc.version);
+        else self.install(path, an, started.version);
+    }
+
+    // 一趟分析和它查的是文档的第几版
+    const Started = struct { job: analysis.Job, version: i32 };
+
+    // 取文档现在的文字交给会话、照它开始一趟分析，三步在会话的同一把锁里。原来文字是进 reanalyze 时取的、交给会话和开始分开两次拿锁：
+    // 打开时在别的线程查的那一趟手里是旧一版的文字，它“交给会话”的那一下夹在这边“交新的”和“开始”之间的话，这一趟查的就是旧文字、
+    // 却按新版本号装上（之后的请求以为分析是新的，一直答旧的）。2026-12-24：转接层重启后回放 didOpen + didChange，文档大纲少了后来
+    // 加的函数——GitHub 的 linux-x64 上偶发，WSL 里连跑 20 遍出了 3 遍。文档关了是 null
+    fn begin_latest(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8) ?Started {
+        var g = self.session_lock.lock(self.fs);
+        defer g.deinit();
+        const doc = srv.docs.get(a, uri) ?? return null;
+        self.session.set_file(path, doc.text.bytes);
+        return .{ .job = self.session.begin(path), .version = doc.version };
     }
 
     // 记下一份正在查的分析，给它一个取消标记
@@ -1002,7 +1015,11 @@ pub const Server = struct {
         const doc = (srv.docs.get(a, uri)) ?? return;
         if (!whole and self.edit_in_place(srv, a, uri, path, doc.text.bytes, doc.version)) return;
         var g = self.session_lock.lock(self.fs);
-        self.session.set_file(path, doc.text.bytes);
+        const now = srv.docs.get(a, uri) ?? { // 拿着锁再取一次：交给会话的总是现在的文字（见 begin_latest）
+            g.deinit();
+            return;
+        };
+        self.session.set_file(path, now.text.bytes);
         const gen = self.session.generation;
         g.deinit();
         if (!whole) if (self.shared_for(a, path, gen)) |an| { // 同一个包的别的文件刚查过（磁盘上变了，开着的一个个重查）：那份里有它
@@ -1010,14 +1027,13 @@ pub const Server = struct {
                 an.release();
                 return err;
             };
-            self.install(path, an, doc.version);
+            self.install(path, an, now.version);
             return self.diags.analyzed(srv, a, diags);
         };
         var first: ?Glance = if (whole) null else self.start_glance(srv, uri); // 要从头查（加了 import、改了声明）：先出这一个文件的
         defer self.end_glance(&first);
-        g = self.session_lock.lock(self.fs);
-        var job = self.session.begin(path); // 查的时候不占着会话：别的文档的分析、补全照样做
-        g.deinit();
+        var started = self.begin_latest(srv, a, uri, path) ?? return; // 查的时候不占着会话：别的文档的分析、补全照样做
+        var job = started.job;
         defer job.deinit();
         const flag = self.start_running(uri);
         job.cancel = flag;
@@ -1037,7 +1053,7 @@ pub const Server = struct {
         g.deinit();
         an.retain(); // install 可能不要它（有更新的一版先装上了）
         defer an.release();
-        self.install(path, an, doc.version);
+        self.install(path, an, started.version);
         if (newest) self.share(a, path, an);
         try self.diags.analyzed(srv, a, diags);
     }
