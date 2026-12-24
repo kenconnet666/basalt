@@ -481,7 +481,10 @@ pub const World = struct {
     foreign: HashMap(u32, RawList(*hir.Function)) = .{},
     moved: Set(u32) = .{},
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
-    std_mods: HashMap([]const u8, u32) = .{}, // ifaces.std_module 找到过的：名字 → 第几个模块（不然每次把所有模块比一遍）
+    // ifaces.std_module 问过的：名字 → 第几个模块，没有的记 no_std（没 import 的每次都把所有模块比两遍）；
+    // std_mods_at 是记的时候有几个模块，变了（增量检查加了模块）就清掉重来
+    std_mods: HashMap([]const u8, u32) = .{},
+    std_mods_at: usize = 0,
     gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传
     attr_sets: RawList([]*hir.Expr) = .{},

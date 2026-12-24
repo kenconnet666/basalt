@@ -350,20 +350,30 @@ pub fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
     return s;
 }
 
+const no_std: u32 = 0xffff_ffff; // World.std_mods 里：没有这个模块
+
 // 程序里读进来的 std 模块；没 import 到的是 null
 pub fn std_module(w: *World, module: []const u8) ?*Checker {
-    if (w.std_mods.get(module)) |i| return &w.mods[i]; // 找到过的记着：每个参数的类型都要问一次“是不是 fmt.Interp”
+    if (w.std_mods_at != w.mods.len) {
+        w.std_mods.clear();
+        w.std_mods_at = w.mods.len;
+    }
+    // 问过的记着：每个参数的类型都要问一次“是不是 fmt.Interp”
+    if (w.std_mods.get(module)) |i| return if (i == no_std) null else &w.mods[i];
     // 先找名字一模一样的模块，再找 std 整理文件夹以后挪了位置的（load.std_named：同一个 std 包、最后一段一样）
+    var found: u32 = no_std;
     for pass in [0..2) {
-        for *m, i in w.mods, [0..) {
+        for i in [0..w.mods.len) {
             const prefix = w.prog.units.items[i].prefix;
             if (if (pass == 0) prefix == module else load.std_named(prefix, module)) {
-                w.std_mods.put(w.a, mem.dupe(w.a, u8, module), i as u32);
-                return m;
+                found = i as u32;
+                break;
             }
         }
+        if (found != no_std) break;
     }
-    return null;
+    w.std_mods.put(w.a, mem.dupe(w.a, u8, module), found);
+    return if (found == no_std) null else &w.mods[found];
 }
 
 // std 的模块 module 里叫 name 的泛型函数：前面的编译期参数是 ct（类型、编译期的整数），后面的实参是 args——按类型展开、调它

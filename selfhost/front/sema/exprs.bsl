@@ -2190,7 +2190,10 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     if (f.name.len == 0) return error_expr(b, n.span); // . 后面不是名字：语法分析报过了
     const name = f.name;
     const probe = probing(b.x.c, name); // LSP 的补全：模块.探针、T.探针、x.探针
-    if (is_builtin_module(b.x, f.base)) { // builtin.os
+    // builtin.os。左边是局部变量的肯定不是 builtin（局部的名字不能和模块里的撞）：不去模块、同文件夹的每个文件里找一遍——
+    // 取字段多半是在局部变量上取，文件多的文件夹里这一下在采样里占百分之二
+    const local_base = f.base.data == .ident and b.find_local(f.base.data.ident) != null;
+    if (!local_base and is_builtin_module(b.x, f.base)) {
         if (probe) probe_builtin(b.x.c, false);
         const v = builtin_member(b, name, n.span, f.name_span);
         if (b.x.c.w.opts.index != null) {
