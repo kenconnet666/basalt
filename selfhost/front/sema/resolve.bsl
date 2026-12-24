@@ -3306,7 +3306,15 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         if (p.value == null and seen_default)
             report(x, "S024", p.span, $"parameters with default values must come last; '{p.name}' comes after one");
         if (p.value != null) seen_default = true;
-        if (compile_time_param(p)) continue; // 编译期参数的默认值在调用处按实例的绑定算（calls.generic_call）
+        if (compile_time_param(p)) { // 编译期参数的默认值在调用处按实例的绑定算（calls.generic_call）
+            // LSP：comptime q: $Q 的 Q 不在签名里解析（参数不传），体里、返回类型里又没写到它时就没处登记：这里登记一下
+            if (w.opts.index != null and p.ty != null and p.ty.!.data == .infer_type) {
+                const mark = w.mark();
+                _ = resolve_type(x, p.ty);
+                w.rewind(mark);
+            }
+            continue;
+        }
         var t = x.error_t();
         if (p.ty != null and p.ty.!.data == .container_type) {
             const word = container_word(p.ty.!.data.container_type.kind);

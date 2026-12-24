@@ -3086,6 +3086,43 @@ test "LSP：经模块名用到的没写类型的常量、只在编译期有的�
     try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "setup.Item"), .utf16)).index_of("\"line\":3,") != null);
 }
 
+test "LSP：comptime q: $Q 的 Q 只在参数上写了一次（体里、返回类型里用的是 q）——照样着色" {
+    const source =
+        \\fn Rows(W: type, comptime q: $Q, comptime not: $N) type {
+        \\    return struct {
+        \\        world: *W,
+        \\        pub const wanted = #fields(Q).len + #fields(N).len;
+        \\
+        \\        pub fn start(w: *W) Rows(W, q, not) {
+        \\            return .{ .world = w };
+        \\        }
+        \\    };
+        \\}
+        \\
+        \\pub const World = struct {
+        \\    n: usize = 0,
+        \\
+        \\    pub fn query_without(self: *Self, comptime q: $Q, comptime not: $N) Rows(Self, q, not) {
+        \\        return Rows(Self, q, not).start(self);
+        \\    }
+        \\};
+        \\
+        \\pub fn main() void {
+        \\    var w = World{};
+        \\    const b = w.query_without(.{u32}, .{u8});
+        \\    _ = b.world.n;
+        \\}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "comptime_infer", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, a, u, .utf16).data;
+    try #expect(token_kind_at(data, 14, 51) != null and token_kind_at(data, 14, 69) != null);
+}
+
 test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的那一行（翻出来的节点自己没有位置）" {
     const source =
         \\const Person = struct { id: i64 };
