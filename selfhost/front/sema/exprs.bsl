@@ -421,7 +421,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     }
     if (member_here(b.x, name)) |m| {
         if (m.kind == .type) return type_value(b, m.ty, n.span);
-        return if (m.global) |g| global_ref(b, g, n.span) else error_expr(b, n.span);
+        return if (m.global) |g| global_ref(b, g, n.span, n.span) else error_expr(b, n.span);
     }
     const found = lookup(b.x.c, name, b.at(n.span));
     if (found == null or found.kind == .fn_) { // 模块里同名的常量、变量不给它让位
@@ -433,7 +433,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
             .global => {
                 const g = s.global ?? return error_expr(b, n.span);
                 deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(n.span));
-                return global_ref(b, g, n.span);
+                return global_ref(b, g, n.span, n.span);
             },
             .ctor => rep(b, "S026", n.span, $"'{name}' is generic: give its parameters, e.g. '{name}(…)'"),
             .fn_ => {
@@ -490,7 +490,7 @@ pub fn module_member_value(
         .global => {
             const g = s.global ?? return error_expr(b, span);
             deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(span));
-            return global_ref(b, g, span);
+            return global_ref(b, g, span, name_span);
         },
         .fn_ => {
             if (s.generic) {
@@ -519,7 +519,7 @@ pub fn type_member_value(
     if (is_err(t)) return error_expr(b, span);
     if (type_member(b.x.c.w, t, name)) |m| {
         if (m.kind == .type) return type_value(b, m.ty, span);
-        return if (m.global) |g| global_ref(b, g, span) else error_expr(b, span);
+        return if (m.global) |g| global_ref(b, g, span, name_span) else error_expr(b, span);
     }
     switch (t.data) {
         .enum_ => |et| {
@@ -547,17 +547,19 @@ pub fn type_member_value(
     return error_expr(b, span);
 }
 
-// 读一个全局变量；没定类型的模块常量不生成变量，读到的地方直接是它的值
-fn global_ref(b: *Body, g: *hir.Global, span: ast.Span) *hir.Expr {
+// 读一个全局变量；没定类型的模块常量不生成变量，读到的地方直接是它的值。at 是写它名字的地方（lib.major 里的 major）：
+// 没定类型的常量的用处登记在那里（登记在整个 lib.major 上会和 lib 的着色撞在同一个开头，名字就没颜色了）
+fn global_ref(b: *Body, g: *hir.Global, span: ast.Span, at: ast.Span) *hir.Expr {
     const t = g.ty;
     if (t == null) return error_expr(b, span); // 只解析声明（不查函数体、初值）时没写类型的是空的
     if (t.is_untyped()) { // 没定类型的常量总带着算好的初值
         const init = g.init.!;
-        index_untyped_global(b, span, g);
+        index_untyped_global(b, at, g);
         return mk(b, init.ty, span, init.data);
     }
     if (types.comptime_only(t) and !g.is_mut and g.init != null) { // 只在编译期有的常量（放着类型、枚举字面量的结构体）：用的地方直接是它的值，取字段在检查时折掉
         const init = g.init.!;
+        index_untyped_global(b, at, g); // 同上：HIR 里没有 .global，用处单独记
         return mk(b, init.ty, span, init.data);
     }
     return mk(b, t, span, .{ .global = g });
@@ -615,7 +617,7 @@ fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
             and m.global != null
             and m.global.!.ty == t
             and (m.is_pub or m.owner == b.x.c.unit))
-        return global_ref(b, m.global.!, n.span);
+        return global_ref(b, m.global.!, n.span, n.span);
     rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub constant '{name}' of type {tname(b, t)}");
     return error_expr(b, n.span);
 }

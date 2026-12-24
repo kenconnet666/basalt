@@ -3058,6 +3058,34 @@ test "LSP：@like(Q.Target) 里的类型名着色、能跳；类型算不出来�
     try #expect(token_kind_at(data, 26, 22) == 7); // .base =：字面量的类型不知道，照写法是字段
 }
 
+test "LSP：经模块名用到的没写类型的常量、只在编译期有的常量（lib.major、lib.setup）——名字有颜色、能跳到声明" {
+    const lib =
+        \\pub const version_major = 23;
+        \\pub const Mode = enum { fast, small };
+        \\pub const Setup = struct { mode: Mode, Item: type };
+        \\pub const setup = Setup{ .mode = .fast, .Item = u32 };
+    ;
+    const app =
+        \\import .lib;
+        \\
+        \\pub fn main() void {
+        \\    const n: lib.setup.Item = lib.version_major;
+        \\    _ = n;
+        \\}
+    ;
+    const files = [_][2][]const u8{ .{ "lib.bsl", lib }, .{ "app.bsl", app } };
+    var f = try Fixture.init(testing.allocator(), "folded_consts", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, a, u, .utf16).data;
+    // 用处登记在名字上：登记在整个 lib.名字 上会和 lib 的着色撞在同一个开头，名字就没颜色了
+    try #expect(token_kind_at(data, 3, 34) != null and token_kind_at(data, 3, 17) != null);
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "version_major;"), .utf16)).index_of("lib.bsl") != null);
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "setup.Item"), .utf16)).index_of("\"line\":3,") != null);
+}
+
 test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的那一行（翻出来的节点自己没有位置）" {
     const source =
         \\const Person = struct { id: i64 };

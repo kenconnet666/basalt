@@ -547,7 +547,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     }
 }
 
-// 没定类型的全局常量（const n = 256）用到的地方：检查器直接给它的值、HIR 里没有 .global，这里单独记一条引用（着色、悬停、跳到定义）
+// 没定类型的全局常量（const n = 256）、只在编译期有的常量（里面放着类型的结构体）用到的地方：检查器直接给它的值、HIR 里没有 .global，这里单独记一条引用（着色、悬停、跳到定义）
 pub fn index_untyped_global(b: *Body, span: ast.Span, g: *hir.Global) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
