@@ -1,6 +1,7 @@
 //*
-LSP 的查询：跳转、找引用、改名、语义着色、类型提示查分析时记的索引
-（sema/code_index.bsl）；大纲、参数提示、代码动作看语法树。悬停在 hover.bsl（这里转出它的入口）。结果是 std.lsp 的协议类型，从调用的人给的分配器分配
+LSP 的查询：跳转、找引用、转到实现、语义着色、类型提示查分析时记的索引
+（sema/code_index.bsl）；大纲、参数提示看语法树。悬停在 hover.bsl、改名在 rename.bsl、快速修复和重构在 actions.bsl
+（这里把它们的入口转出去：用的人照旧写 queries.x）。结果是 std.lsp 的协议类型，从调用的人给的分配器分配
 （多半是请求的 arena）；位置按 enc 换算。泛型实例、贴进来的 fn 里同一处会记几次：取第一个、去重。
 *//
 
@@ -13,17 +14,21 @@ import std.lsp;
 import std.lsp.{Encoding};
 import basalt.syntax.ast;
 import basalt.syntax.doc;
-import basalt.syntax.lexer;
-import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
+import basalt.front.checker.{Span};
 import basalt.front.code_index.{Ref, Decl, SymbolKind};
 import basalt.front.load;
 import basalt.front.types;
-import .analysis.{Analysis, diagnostic};
+import .analysis.{Analysis};
 import .lang_docs;
 import .keyword_docs;
 
 import std.lsp.protocol;
 pub import .hover.{hover, hover_in_docs}; // 悬停在 hover.bsl；用的人照旧写 queries.hover
+pub import .rename.{
+    RenameEdit, Renamed, Prepared, prepare_rename, rename_edits, file_rename_edits, RenameResult, rename_across, rename,
+    workspace_edit
+}; // 改名在 rename.bsl
+pub import .actions.{Action, Change, changes, Fix, fixes, code_actions}; // 快速修复、重构在 actions.bsl
 
 // 光标落在 [begin, end] 里（名字的末尾也算：光标常停在名字后面）
 pub fn covers(s: Span, unit: u32, offset: u32) bool {
@@ -157,10 +162,10 @@ pub const FnFinder = struct {
         if (!self.an.known(decl)) return null;
         if (!self.units.put(self.a, decl.unit)) {
             for n in fn_nodes(self.an, self.a, decl.unit) {
-                self.at.put(self.a, key(.{ .unit = decl.unit, .begin = n.node.data.fn_decl.name_span.begin }), n);
+                self.at.put(self.a, span_key(.{ .unit = decl.unit, .begin = n.node.data.fn_decl.name_span.begin }), n);
             }
         }
-        return self.at.get(key(decl));
+        return self.at.get(span_key(decl));
     }
 
     /// 调用它的片段：f(${1:a}, ${2:b})；有默认值的参数不写，on_value 时接收者是点前面的那个。不是函数的是 null
@@ -314,15 +319,16 @@ pub fn uses_of(an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: 
     defer seen.deinit(a);
     if (include_decl) {
         out.push(decl);
-        _ = seen.put(a, key(decl));
+        _ = seen.put(a, span_key(decl));
     }
     for r in an.index.refs.items {
-        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin and !seen.put(a, key(r.use))) out.push(r.use); // put 给的是原来有没有
+        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin and !seen.put(a, span_key(r.use))) out.push(r.use); // put 给的是原来有没有
     }
     return out.to_owned_slice();
 }
 
-fn key(s: Span) u64 {
+// 一个位置当哈希表的键（哪个模块、从哪开始）
+pub fn span_key(s: Span) u64 {
     return (s.unit as u64) << 32 | s.begin as u64;
 }
 
@@ -548,267 +554,6 @@ pub fn document_symbols(an: *const Analysis, a: mem.Allocator, unit: u32, enc: E
     return decl_symbols(an, a, unit, an.prog.units.items[unit].module.decls, false, enc);
 }
 
-// ---------------------------------------------------------------- 改名
-
-pub const RenameEdit = struct { at: Span, text: []const u8 };
-
-// 改名的结果：改得全时是每一处，改不全时是为什么
-pub const Renamed = union(enum) {
-    why: []const u8,
-    edits: []RenameEdit,
-};
-
-const Renamable = union(enum) {
-    why: []const u8,
-    ok: struct { decl: Span, kind: SymbolKind },
-};
-
-// decl 所在的顶层声明是不是 pub（字段、成员、方法看它们所在的类型）
-fn top_level_pub(an: *const Analysis, decl: Span) bool {
-    for d in an.prog.units.items[decl.unit].module.decls {
-        if (d.span.begin <= decl.begin and decl.end <= d.span.end) {
-            return switch (d.data) {
-                .fn_decl => |f| f.is_pub,
-                .var_decl => |v| v.is_pub,
-                else => false,
-            };
-        }
-    }
-    return false;
-}
-
-// decl 是不是接口里的方法
-fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
-    var nodes: RawList(*ast.Node) = .{};
-    defer nodes.deinit(a);
-    for d in an.prog.units.items[decl.unit].module.decls { ast.walk(a, d, &nodes); }
-    for n in nodes.items {
-        if (n.data != .interface_type) continue;
-        for m in n.data.interface_type.methods {
-            if (m.data.fn_decl.name_span.begin == decl.begin) return true;
-        }
-    }
-    return false;
-}
-
-// 光标处的名字改得全时给出它的声明和种类，改不全的给出为什么
-fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Renamable {
-    const decl = decl_at(an, unit, offset) ?? return .{ .why = "no name here to rename" };
-    var ref: ?*const Ref = null;
-    for *r in an.index.refs.items {
-        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin) {
-            ref = r;
-            break;
-        }
-    }
-    const r = ref ?? return .{ .why = "no name here to rename" };
-    const u = an.prog.units.items[decl.unit];
-    if (u.is_c) return .{ .why = "the declaration isn't in a basalt file of this program" };
-    const pkg = an.prog.packages.items[u.package];
-    if (pkg.external) { // std 不是根包时也算 external；在 std 里写代码时能改名
-        const where = if (an.prog.is_std(u.package)) "the standard library" else "a downloaded package";
-        return .{ .why = fmt.alloc_print(a, $"'{an.span_text(decl)}' is declared in {where}") };
-    }
-    switch (r.kind) {
-        .local, .param, .type_param, .label => return .{ .ok = .{ .decl, .kind = r.kind } },
-        .module => return .{ .why = "a module's name is its file's name; rename the file" },
-        .operator => return .{ .why = "an operator's name is its symbol" },
-        else => {
-            if (r.kind == .method and interface_method(an, a, decl))
-                return .{ .why = "renaming an interface's method would leave the types that implement it behind" };
-            if (pkg.implicit and top_level_pub(an, decl)) { // 散文件：分析只读了入口 import 到的，别的散文件可能 import 着它
-                return .{
-                    .why = "this file isn't in a package, so files that import its pub declarations aren't known (add a package.jsonc)"
-                };
-            }
-            return .{ .ok = .{ .decl, .kind = r.kind } };
-        },
-    }
-}
-
-// prepareRename：改得了时给出名字的范围和现在的名字
-pub const Prepared = union(enum) {
-    why: []const u8,
-    ok: struct { range: protocol.Range, placeholder: []const u8 },
-};
-
-pub fn prepare_rename(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) Prepared {
-    const found = switch (renamable(an, a, unit, offset)) {
-        .why => |w| return .{ .why = w },
-        .ok => |o| o,
-    };
-    var at = found.decl;
-    if (ref_at(an, unit, offset)) |r| {
-        if (covers(r.use, unit, offset)) at = r.use; // 光标在用到的地方：选中那里的名字
-    }
-    return .{ .ok = .{ .range = an.range(at, enc), .placeholder = an.span_text(at) } };
-}
-
-pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8) Renamed {
-    const found = switch (renamable(an, a, unit, offset)) {
-        .why => |w| return .{ .why = w },
-        .ok => |o| o,
-    };
-    if (!plain_name(a, new_name)) return .{ .why = fmt.alloc_print(a, $"'{new_name}' isn't a name") };
-    const old = an.span_text(found.decl);
-    var shorthand: Set(u64) = .{}; // 解构、结构体字面量的简写 .x：字段名和同名的局部变量是同一个记号
-    defer shorthand.deinit(a);
-    for r in an.index.refs.items {
-        if (r.shorthand) _ = shorthand.put(a, key(r.use));
-    }
-    var out = List(RenameEdit).init(a);
-    for s in uses_of(an, a, found.decl, true) {
-        var text: []const u8 = new_name;
-        if (shorthand.contains(key(s)))
-            text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}")
-                else fmt.alloc_print(a, $"{old} = {new_name}"); // .新名 = x / .x = 新名
-        out.push(.{ .at = s, .text });
-    }
-    return .{ .edits = out.to_owned_slice() };
-}
-
-// 是不是一个普通的名字（切出来只有一个 identifier，不是关键字）
-fn plain_name(a: mem.Allocator, name: []const u8) bool {
-    var diags = lexer.Diags{ .a };
-    defer diags.deinit();
-    const toks = lexer.lex(a, name, &diags);
-    return toks.len == 2
-        and toks[0].kind == .identifier
-        and toks[0].begin == 0
-        and toks[0].end == name.len
-        and diags.list.items.len == 0;
-}
-
-/// 文件改名（lib.bsl → name.bsl，还在原来的文件夹里；文件夹改名时 unit 是它的 index.bsl）：别的文件里写着它的名字的地方——
-/// import 路径里那一段、表达式里的模块名（lib.twice）——都换成新名字。old / new_name 是不带 .bsl 的名字。
-/// 经别名用的（import .lib as l）只换 import 里那一段；这个程序外面的（标准库、下载的包）不动
-pub fn file_rename_edits(
-    an: *const Analysis, a: mem.Allocator, unit: u32, old: []const u8, new_name: []const u8
-) Renamed {
-    if (!plain_name(a, new_name))
-        return .{ .why = fmt.alloc_print(
-            a, $"'{new_name}' can't be a module's name (a file's name without '.bsl' is how it's imported)"
-        ) };
-    var seen: Set(u64) = .{};
-    defer seen.deinit(a);
-    var out = List(RenameEdit).init(a);
-    for r in an.index.refs.items {
-        // 模块名的去处是那个文件的开头（code_index 的 index_import / index_module_use）
-        if (r.kind != .module or r.decl.unit != unit or r.decl.begin != 0 or r.decl.end != 0) continue;
-        if (an.span_text(r.use) != old) continue;
-        const u = an.prog.units.items[r.use.unit];
-        if (u.is_c or an.prog.packages.items[u.package].external) continue;
-        if (seen.put(a, key(r.use))) continue;
-        out.push(.{ .at = r.use, .text = new_name });
-    }
-    return .{ .edits = out.to_owned_slice() };
-}
-
-pub const RenameResult = union(enum) {
-    why: []const u8,
-    edit: protocol.WorkspaceEdit,
-};
-
-// 同 rename，再把别的分析里同一个声明的用处一起改（跨包：在 std 里改名，selfhost 里调它的地方跟着改；同 references_elsewhere 的条件）
-pub fn rename_across(
-    an: *const Analysis, others: []*Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8,
-    enc: Encoding
-) RenameResult {
-    const edits = switch (rename_edits(an, a, unit, offset, new_name)) {
-        .why => |w| return .{ .why = w },
-        .edits => |list| list,
-    };
-    const decl = decl_at(an, unit, offset) ?? return .{ .edit = workspace_edit(an, a, edits, enc) };
-    var files = List(json.Member).init(a);
-    var seen: Set([]const u8) = .{}; // 文件 + 偏移：几份分析里的同一处只改一次
-    defer seen.deinit(a);
-    for e in edits { add_edit(an, a, &files, &seen, e.at, e.text, enc); }
-    for other in others {
-        const ou = other.unit_of(a, an.path_of(decl.unit)) ?? continue;
-        if (other.prog.units.items[ou].text != an.prog.units.items[decl.unit].text) continue;
-        var shorthand: Set(u64) = .{};
-        defer shorthand.deinit(a);
-        for r in other.index.refs.items {
-            if (r.shorthand) _ = shorthand.put(a, key(r.use));
-        }
-        const old = an.span_text(decl);
-        for s in uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
-            const text = if (shorthand.contains(key(s))) fmt.alloc_print(a, $"{old} = {new_name}") else new_name;
-            add_edit(other, a, &files, &seen, s, text, enc);
-        }
-    }
-    return .{ .edit = .{ .changes = .{ .object = files.to_owned_slice() } } };
-}
-
-// 一处改动放进按文件分的表（同一个文件、同一个偏移的只放一次）
-fn add_edit(
-    an: *const Analysis, a: mem.Allocator, files: *List(json.Member), seen: *Set([]const u8), at: Span,
-    text: []const u8, enc: Encoding
-) void {
-    const uri = lsp.path_to_uri(a, an.path_of(at.unit)).!;
-    if (seen.put(a, fmt.alloc_print(a, $"{uri}#{at.begin}"))) return;
-    const v = text_edit_value(an, a, at, text, enc);
-    for *f in files.items {
-        if (f.key == uri) {
-            var list = List(json.Value).init(a);
-            list.append_slice(f.value.array);
-            list.push(v);
-            f.value = .{ .array = list.to_owned_slice() };
-            return;
-        }
-    }
-    files.push(.{ .key = uri, .value = .{ .array = mem.dupe(a, json.Value, &.{v}) } });
-}
-
-pub fn rename(
-    an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8, enc: Encoding
-) RenameResult {
-    return switch (rename_edits(an, a, unit, offset, new_name)) {
-        .why => |w| .{ .why = w },
-        .edits => |list| .{ .edit = workspace_edit(an, a, list, enc) },
-    };
-}
-
-// ---------------------------------------------------------------- 编辑（WorkspaceEdit 的 changes 是 URI → TextEdit[] 的对象）
-
-fn position_value(a: mem.Allocator, p: protocol.Position) json.Value {
-    const m = mem.alloc(a, json.Member, 2);
-    m[0] = .{ .key = "line", .value = .{ .integer = p.line as i64 } };
-    m[1] = .{ .key = "character", .value = .{ .integer = p.character as i64 } };
-    return .{ .object = m };
-}
-
-fn text_edit_value(an: *const Analysis, a: mem.Allocator, s: Span, text: []const u8, enc: Encoding) json.Value {
-    const r = an.range(s, enc);
-    const range = mem.alloc(a, json.Member, 2);
-    range[0] = .{ .key = "start", .value = position_value(a, r.start) };
-    range[1] = .{ .key = "end", .value = position_value(a, r.end) };
-    const m = mem.alloc(a, json.Member, 2);
-    m[0] = .{ .key = "range", .value = .{ .object = range } };
-    m[1] = .{ .key = "newText", .value = .{ .string = text } };
-    return .{ .object = m };
-}
-
-// 几处改动（可以在几个文件里）→ WorkspaceEdit，文件按第一次出现的先后
-pub fn workspace_edit(
-    an: *const Analysis, a: mem.Allocator, edits: []const RenameEdit, enc: Encoding
-) protocol.WorkspaceEdit {
-    var units = List(u32).init(a);
-    defer units.deinit();
-    for e in edits {
-        if (!units.items.contains(e.at.unit)) units.push(e.at.unit);
-    }
-    var files = List(json.Member).init(a);
-    for u in units.items {
-        var list = List(json.Value).init(a);
-        for e in edits {
-            if (e.at.unit == u) list.push(text_edit_value(an, a, e.at, e.text, enc));
-        }
-        files.push(.{ .key = lsp.path_to_uri(a, an.path_of(u)).!, .value = .{ .array = list.to_owned_slice() } });
-    }
-    return .{ .changes = .{ .object = files.to_owned_slice() } };
-}
-
 // ---------------------------------------------------------------- 行内提示
 
 // 实参最后那个名字（x、self.x、&x、x.*）和参数名一样（忽略开头的 _ 和大小写）
@@ -866,7 +611,7 @@ fn param_hints(
         }
         const r = refs.get((name ?? continue).begin) ?? continue;
         if (!an.known(r.decl) or (r.kind != .function and r.kind != .method)) continue;
-        const k = key(r.decl);
+        const k = span_key(r.decl);
         var fnode: FnIn = undefined;
         if (fns.get(k)) |existing| fnode = existing else {
             const f = fn_in_at(an, a, r.decl) ?? continue;
@@ -1128,319 +873,6 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
         col = b.character;
     }
     return .{ .data = data.to_owned_slice() };
-}
-
-// ---------------------------------------------------------------- 快速修复、重构
-
-pub const Action = protocol.CodeAction;
-
-// 一个快速修复 / 重构：字节偏移的改动（LSP 的 codeAction 换成 WorkspaceEdit；给代理的 actions 直接套上）
-pub const Change = struct {
-    title: []const u8,
-    kind: []const u8, // quickfix、refactor.rewrite、refactor.extract
-    preferred: bool = false, // 诊断自己带的改法
-    diag: ?*const Diag = null, // 修的是哪条（检查器的）诊断
-    edits: []const RenameEdit,
-};
-
-// 位置所在行的开头；从行首到 at 是缩进（只有空白）时给出它
-const LineIndent = struct { bol: u32, indent: []const u8 };
-
-fn line_indent(text: []const u8, at: u32) ?LineIndent {
-    var bol = at;
-    while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
-    const indent = text[bol..at];
-    for c in indent {
-        if (c != ' ' and c != '\t') return null;
-    }
-    return .{ .bol, .indent };
-}
-
-// 加文档注释（syntax.md 第 1.2 节）：光标在没有文档的函数的 fn 那行上时，上面加一段骨架——
-// 概要一行、每个参数一行 @param（self 和 _ 不写）、有返回值时 @return
-fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, out: *RawList(Change)) void {
-    var found: ?*ast.Node = null;
-    for n in fn_nodes(an, a, unit) {
-        if (n.node.span.begin <= begin and begin <= n.node.data.fn_decl.name_span.end) found = n.node;
-    }
-    const n = found ?? return;
-    const fd = n.data.fn_decl;
-    const lines = an.lines_of(unit);
-    if (doc.doc_before(a, &lines, n.span.begin) != null) return;
-    var at = n.span.begin;
-    for x in fd.attrs { at = #min(at, x.span.begin); } // 属性写在上一行时文档放在属性上面
-    const li = line_indent(an.text_of(unit).bytes, at) ?? return;
-    var text = List(u8).init(a);
-    text.append_slice(fmt.alloc_print(a, $"{li.indent}// \n")); // 贴在声明上面的注释就是文档（syntax.md 第 1.2 节）
-    for p in fd.params {
-        if (p.name.len != 0 and p.name != "self" and p.name != "_")
-            text.append_slice(fmt.alloc_print(a, $"{li.indent}// @param {p.name} \n"));
-    }
-    var ret = fd.ret;
-    if (ret) |r| {
-        if (r.data == .error_union_type) ret = r.data.error_union_type;
-    }
-    if (ret) |r| {
-        const nothing = r.data == .ident and (r.data.ident == "void" or r.data.ident == "noreturn");
-        if (!nothing) text.append_slice(fmt.alloc_print(a, $"{li.indent}// @return \n"));
-    }
-    const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = li.bol, .end = li.bol }, .text = text.to_owned_slice() }};
-    out.push(a, .{
-        .title = "Add a doc comment",
-        .kind = "refactor.rewrite",
-        .edits = mem.dupe(a, RenameEdit, &edits)
-    });
-}
-
-// 能当一个值抽出去的表达式
-fn extractable(n: *const ast.Node) bool {
-    return switch (n.data) {
-        .ident, .int_lit, .float_lit, .char_lit, .string_lit, .istring, .bool_lit, .enum_lit, .anon_init, .typed_init,
-        .field, .index, .slice, .deref,
-        .unwrap_error, .error_lit, .catch_expr, .call, .builtin_call, .binary, .unary, .as_expr, .in_expr, .lambda,
-        .comptime_expr, .query, .if_expr, .switch_expr => true,
-        else => false,
-    };
-}
-
-// 从 n 往下找正好是 [begin, end) 的、能抽出去的最里面那个表达式：best 是从顶层声明到它的一串节点
-fn find_path(
-    a: mem.Allocator, n: *ast.Node, begin: u32, end: u32, path: *RawList(*ast.Node), best: *RawList(*ast.Node)
-) void {
-    if (n.span.begin > begin or n.span.end < end) return;
-    path.push(a, n);
-    if (n.span.begin == begin and n.span.end == end and extractable(n)) { // 同一段的取最里面的
-        best.clear();
-        best.append_slice(a, path.items);
-    }
-    var kids: RawList(*ast.Node) = .{};
-    ast.children(a, n, &kids);
-    for k in kids.items { find_path(a, k, begin, end, path, best); }
-    _ = path.pop();
-    kids.deinit(a);
-}
-
-// 抽成常量：选中的正好是一个表达式时，在它所在的语句前面加 const value = …;，原处换成 value。抽出去就是提前算一次，
-// 会改变行为的不抽：循环的条件 / 序列、短路的右边（and / or / ?? / catch）、if / switch 表达式的分支、表达式体的 lambda、
-// 查询里（每个元素算一次）、赋值的左边和取地址的操作数（抽出去就是另一个地方了）
-fn extract_action(
-    an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32, end0: u32, out: *RawList(Change)
-) void {
-    const text = an.text_of(unit).bytes;
-    var begin = begin0;
-    var end = #min(end0 as usize, text.len) as u32;
-    while (begin < end and ascii.is_space(text[begin])) begin += 1;
-    while (end > begin and ascii.is_space(text[end - 1])) end -= 1;
-    if (begin >= end) return;
-    var path: RawList(*ast.Node) = .{};
-    defer path.deinit(a);
-    var best: RawList(*ast.Node) = .{};
-    defer best.deinit(a);
-    for d in an.prog.units.items[unit].module.decls { find_path(a, d, begin, end, &path, &best); }
-    const nodes = best.items;
-    var stmt: usize = 0; // 最里面的「块里的一条语句」
-    for i in [1..nodes.len) {
-        if (nodes[i - 1].data == .block and nodes[i - 1].data.block.stmts.contains(nodes[i])) stmt = i;
-    }
-    if (stmt == 0 or stmt + 1 >= nodes.len) return; // 不在函数体里，或者选中的就是整条语句
-    const s = nodes[stmt];
-    switch (s.data) {
-        .while_loop, .for_loop => return,
-        else => {},
-    }
-    for k in [stmt .. nodes.len - 1) {
-        const p = nodes[k];
-        const c = nodes[k + 1];
-        switch (p.data) {
-            .binary => |b| if (c == b.rhs and (b.op == .kw_and or b.op == .kw_or or b.op == .question2)) return,
-            .catch_expr => |ct| if (c == ct.rhs) return,
-            .if_expr => |i| if (c != i.cond) return,
-            .switch_expr => |sw| if (c != sw.operand) return,
-            .lambda, .query, .while_loop, .for_loop => return,
-            .assign => |asg| if (c == asg.lhs) return,
-            .unary => |u| if (u.op == .amp) return,
-            else => {},
-        }
-    }
-    // 名字：value，所在的声明里已经有这个词就加个数
-    const scope = text[nodes[0].span.begin..nodes[0].span.end];
-    var name: []const u8 = "value";
-    var n: u32 = 2;
-    while (scope.contains_word(name)) : (n += 1) name = fmt.alloc_print(a, $"value{n}");
-    const expr_text = text[begin..end];
-    var edits = List(RenameEdit).init(a);
-    if (line_indent(text, s.span.begin)) |li| {
-        edits.push(.{
-            .at = .{ .unit, .begin = li.bol, .end = li.bol },
-            .text = fmt.alloc_print(a, $"{li.indent}const {name} = {expr_text};\n")
-        });
-    } else { // 语句前面同一行还有别的
-        edits.push(.{
-            .at = .{ .unit, .begin = s.span.begin, .end = s.span.begin },
-            .text = fmt.alloc_print(a, $"const {name} = {expr_text}; ")
-        });
-    }
-    edits.push(.{ .at = .{ .unit, .begin, .end }, .text = name });
-    out.push(a, .{
-        .title = fmt.alloc_print(a, $"Extract into a constant '{name}'"),
-        .kind = "refactor.extract",
-        .edits = edits.to_owned_slice()
-    });
-}
-
-// 警告的快速修复：在管它的最里面那个声明 / import / test / 局部变量 / 循环上加 @allow(.种类)（build.md 第 4.5 节）；
-// 范围同检查器的 collect_allows：连同上面的属性和文档注释（S108 报在文档注释里）
-fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag, out: *RawList(Change)) void {
-    const k = warning_kind(d.code) ?? return;
-    if ((d.severity != .warning and d.severity != .hint) or d.span.unit != unit) return;
-    const lines = an.lines_of(unit);
-    var best_at: u32 = 0;
-    var best_len: u32 = 0xFFFF_FFFF;
-    var nodes: RawList(*ast.Node) = .{};
-    defer nodes.deinit(a);
-    for decl in an.prog.units.items[unit].module.decls { ast.walk(a, decl, &nodes); }
-    for n in nodes.items {
-        const attrs: []ast.Attr = switch (n.data) {
-            .fn_decl => |f| f.attrs,
-            .var_decl => |v| v.attrs,
-            .import_decl => |i| i.attrs,
-            .test_decl => |t| t.attrs,
-            .while_loop => |w| w.attrs,
-            .for_loop => |f| f.attrs,
-            else => continue,
-        };
-        var at = n.span.begin;
-        for x in attrs { at = #min(at, x.span.begin); }
-        var from = at;
-        if (doc.doc_before(a, &lines, at)) |dc| from = dc.span.begin;
-        if (from <= d.span.begin and d.span.begin < n.span.end and n.span.end - from < best_len) {
-            best_at = at;
-            best_len = n.span.end - from;
-        }
-    }
-    if (best_len == 0xFFFF_FFFF) return;
-    const attr = fmt.alloc_print(a, $"@allow(.{warning_kinds[k]})");
-    var edit = RenameEdit{ .at = .{ .unit, .begin = best_at, .end = best_at }, .text = fmt.alloc_print(a, $"{attr} ") }; // 前面同一行还有别的：就写在它前面
-    if (line_indent(an.text_of(unit).bytes, best_at)) |li|
-        edit = .{
-            .at = .{ .unit, .begin = li.bol, .end = li.bol },
-            .text = fmt.alloc_print(a, $"{li.indent}{attr}\n")
-        };
-    const edits = [_]RenameEdit{edit};
-    out.push(a, .{
-        .title = fmt.alloc_print(a, $"Allow this warning here: {attr}"),
-        .kind = "quickfix",
-        .diag = d,
-        .edits = mem.dupe(a, RenameEdit, &edits)
-    });
-}
-
-// [begin, end) 上能做的快速修复和重构（字节偏移的改动）：加文档、抽成常量、诊断带的改法、允许这条警告、语法报的改法
-pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32) []Change {
-    var out: RawList(Change) = .{};
-    add_doc_action(an, a, unit, begin, &out);
-    extract_action(an, a, unit, begin, end, &out);
-    for *d in an.w.diags.items {
-        if (d.span.unit != unit or d.span.end < begin or d.span.begin > end) continue;
-        for fix in d.fixes.items {
-            var edits = List(RenameEdit).init(a);
-            for e in fix.edits {
-                if (an.known(e.span)) edits.push(.{ .at = e.span, .text = e.text });
-            }
-            out.push(a, .{
-                .title = fix.title,
-                .kind = "quickfix",
-                .preferred = !fix.guess, // 猜的（换成最像的名字）不当首选：一键“全部修复”不带上它
-                .diag = d,
-                .edits = edits.to_owned_slice()
-            });
-        }
-        allow_action(an, a, unit, d, &out); // 正经的改法在前面（isPreferred）
-    }
-    // 整理 import（JetBrains 的 Optimize Imports、VS Code 的 Organize Imports 要 source.organizeImports）：这个文件里没用到的 import 都去掉
-    var unused: RawList(RenameEdit) = .{};
-    for *d in an.w.diags.items {
-        if (d.span.unit != unit or !(d.code == "S102")) continue;
-        for fix in d.fixes.items {
-            for e in fix.edits {
-                if (an.known(e.span)) unused.push(a, .{ .at = e.span, .text = e.text });
-            }
-        }
-    }
-    if (unused.items.len != 0)
-        out.push(a, .{
-            .title = "Remove unused imports",
-            .kind = "source.organizeImports",
-            .edits = unused.to_owned_slice(a)
-        });
-    // 语法报的带改法（缺的 ';'）
-    const shown = an.prog.units.items[unit].path;
-    for d in an.prog.diags.items {
-        const fix = d.fix ?? continue;
-        if (d.file != shown or d.end < begin or d.begin > end) continue;
-        const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = fix.begin, .end = fix.end }, .text = fix.text }};
-        out.push(a, .{
-            .title = fix.title,
-            .kind = "quickfix",
-            .preferred = true,
-            .edits = mem.dupe(a, RenameEdit, &edits)
-        });
-    }
-    return out.to_owned_slice(a);
-}
-
-/// 一条诊断带的一个改法：at 是那条诊断的位置（光标在这上面时给出来），guess 是猜的（拼错的名字换成最像的，不当首选）
-pub const Fix = struct { at: Span, title: []const u8, guess: bool = false, edits: []RenameEdit };
-
-/// 这个文件里诊断带的全部改法（检查器报的和语法报的），按位置排。不经协议的使用方（界面库的编辑器）拿它做快速修复：
-/// 一次取回来、跟着诊断一起留着，光标到哪条上就给哪条的
-pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32) []Fix {
-    var out: RawList(Fix) = .{};
-    for *d in an.w.diags.items {
-        if (d.span.unit != unit) continue;
-        for fix in d.fixes.items {
-            var edits = List(RenameEdit).init(a);
-            for e in fix.edits {
-                if (an.known(e.span)) edits.push(.{ .at = e.span, .text = e.text });
-            }
-            out.push(a, .{ .at = d.span, .title = fix.title, .guess = fix.guess, .edits = edits.to_owned_slice() });
-        }
-    }
-    const shown = an.prog.units.items[unit].path;
-    for d in an.prog.diags.items {
-        const fix = d.fix ?? continue;
-        if (d.file != shown) continue;
-        const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = fix.begin, .end = fix.end }, .text = fix.text }};
-        out.push(a, .{
-            .at = .{ .unit, .begin = d.begin, .end = d.end },
-            .title = fix.title,
-            .edits = mem.dupe(a, RenameEdit, &edits)
-        });
-    }
-    out.items.sort_by(|x, y| => x.at.begin < y.at.begin);
-    return out.to_owned_slice(a);
-}
-
-// LSP 的 textDocument/codeAction：changes 换成协议的写法
-pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding) []Action {
-    const list = changes(an, a, unit, begin, end);
-    const out = mem.alloc(a, Action, list.len);
-    for c, i in list, [0..) {
-        var diags: ?[]protocol.Diagnostic = null;
-        if (c.diag) |d| {
-            const ds = mem.alloc(a, protocol.Diagnostic, 1);
-            ds[0] = diagnostic(an, a, d, enc).!;
-            diags = ds;
-        }
-        out[i] = .{
-            .title = c.title,
-            .kind = c.kind,
-            .is_preferred = if (c.preferred) true else null,
-            .diagnostics = diags,
-            .edit = workspace_edit(an, a, c.edits, enc)
-        };
-    }
-    return out;
 }
 
 // ---------------------------------------------------------------- 用处高亮、按名字找符号、类型的定义、调用层次（2026-12-14 补的）
@@ -1862,61 +1294,6 @@ test "LSP 的查询：用处高亮（读写）、按名字找符号、类型的�
     try #expect(links.len == 3
         and links[0].target.!.ends_with("geo.bsl")
         and links[2].target.!.ends_with("mem/index.bsl"));
-}
-
-test "LSP 的查询：改名——类型、字段（解构和结构体字面量的简写拆开）、枚举成员、包里 pub 的函数、绑到简写的局部变量；模块不改" {
-    const files = [_][2][]const u8{
-        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
-        .{
-            "geo.bsl",
-            "pub const Vec2 = struct {\n    x: f32,\n    y: f32,\n\n    pub fn zero() Vec2 {\n        return .{ .x = 0, .y = 0 };\n    }\n};\n\npub const Color = enum { red, green };\n\npub fn len2(v: Vec2) f32 {\n    const .{ .x, .y = w } = v;\n    return x * x + w * w;\n}\npub fn make(x: f32, y: f32) Vec2 {\n    return .{ .x, .y };\n}\n"
-        },
-        .{
-            "main.bsl",
-            "import .geo.{Vec2, Color};\nimport .geo;\n\npub fn main() void {\n    const v = Vec2{ .x = 1, .y = 2 };\n    const z: Vec2 = Vec2.zero();\n    const c: Color = .red;\n    _ = geo.len2(v) + z.x;\n    _ = c == Color.red;\n}\n"
-        },
-    };
-    var f = try Fixture.init(testing.allocator(), "rename", files[0..], "main.bsl");
-    defer f.deinit();
-    try #expect(f.an.loaded and f.an.w.errors == 0);
-    const m = f.unit("main.bsl");
-    const g = f.unit("geo.bsl");
-    try #expect(f.edits(
-        g, f.pos(g, "x: f32"), "px"
-    ) == "geo.bsl:13:px = x, geo.bsl:17:px = x, geo.bsl:2:px, geo.bsl:6:px, main.bsl:5:px, main.bsl:8:px");
-    try #expect(f.edits(
-        m, f.pos(m, "Vec2{"), "Point"
-    ) == "geo.bsl:12:Point, geo.bsl:16:Point, geo.bsl:1:Point, geo.bsl:5:Point, main.bsl:1:Point, main.bsl:5:Point, main.bsl:6:Point, main.bsl:6:Point");
-    try #expect(f.edits(
-        m, f.pos(m, "red;"), "crimson"
-    ) == "geo.bsl:10:crimson, main.bsl:7:crimson, main.bsl:9:crimson");
-    try #expect(f.edits(g, f.pos(g, "x * x"), "a") == "geo.bsl:13:x = a, geo.bsl:14:a, geo.bsl:14:a");
-    try #expect(f.edits(g, f.pos(g, "x: f32, y: f32) Vec2"), "a") == "geo.bsl:16:a, geo.bsl:17:x = a");
-    try #expect(f.edits(m, f.pos(m, "len2"), "length2") == "geo.bsl:12:length2, main.bsl:8:length2");
-    try #expect(f.edits(m, f.pos(m, "geo.len2"), "g").starts_with("error: a module's name"));
-    try #expect(f.edits(m, f.pos(m, "len2"), "has space") == "error: 'has space' isn't a name");
-}
-
-test "LSP 的查询：文件改名——别的文件里 import 它的那一段、经模块名用到它的地方跟着换；经别名用的只换 import 里那一段；名字不行的说为什么" {
-    const files = [_][2][]const u8{
-        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
-        .{ "lib.bsl", "pub fn twice(x: i32) i32 {\n    return x * 2;\n}\n" },
-        .{ "other.bsl", "import .lib;\n\npub fn f() i32 {\n    return lib.twice(1);\n}\n" },
-        .{
-            "main.bsl",
-            "import .lib;\nimport .lib.{twice};\nimport .lib as l;\nimport .other;\n\npub fn main() void {\n    _ = lib.twice(1) + twice(2) + l.twice(3) + other.f();\n}\n"
-        },
-    };
-    var f = try Fixture.init(testing.allocator(), "rename-file", files[0..], "main.bsl");
-    defer f.deinit();
-    try #expect(f.an.loaded and f.an.w.errors == 0);
-    const lib = f.unit("lib.bsl");
-    try #expect(f.file_edits(
-        lib, "lib", "util"
-    ) == "main.bsl:1:util, main.bsl:2:util, main.bsl:3:util, main.bsl:7:util, other.bsl:1:util, other.bsl:4:util");
-    try #expect(f.file_edits(f.unit("other.bsl"), "other", "more") == "main.bsl:4:more, main.bsl:7:more");
-    try #expect(f.file_edits(lib, "lib", "my-lib").starts_with("error: 'my-lib' can't be a module's name"));
-    try #expect(f.file_edits(f.unit("main.bsl"), "main", "app") == ""); // 没人 import 它
 }
 
 test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一行以前的参数和局部变量，一行上同一个名字一次" {
@@ -2420,51 +1797,6 @@ test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和�
     try #expect(sig.index_of("\"activeParameter\":1") != null and sig.index_of("左边") != null);
 }
 
-test "LSP 的查询：重构——给函数加文档注释的骨架；把选中的表达式抽成常量，短路的右边不抽" {
-    const files = [_][2][]const u8{
-        .{
-            "app.bsl",
-            "fn area(w: u32, h: u32) u32 {\n    return w * h + 1;\n}\n\npub fn main() void {\n    const ok = true and area(1, 2) > 0;\n    _ = ok;\n    _ = area(2, 3) * 2;\n}\n"
-        },
-    };
-    var f = try Fixture.init(testing.allocator(), "refactor", files[0..], "app.bsl");
-    defer f.deinit();
-    const a = f.arena.allocator();
-    const u = f.unit("app.bsl");
-    const b = f.pos(u, "fn area");
-    const doc_actions = to_json(a, code_actions(f.an, a, u, b, b, .utf16));
-    try #expect(doc_actions.index_of("Add a doc comment") != null
-        and doc_actions.index_of("// \\n// @param w \\n// @param h \\n// @return \\n") != null);
-    const e = f.pos(u, "area(2, 3)");
-    const ex = to_json(a, code_actions(f.an, a, u, e, e + 10, .utf16));
-    try #expect(ex.index_of("Extract into a constant 'value'") != null
-        and ex.index_of("    const value = area(2, 3);\\n") != null
-        and ex.index_of("\"newText\":\"value\"") != null);
-    const s = f.pos(u, "area(1, 2)");
-    try #expect(to_json(a, code_actions(f.an, a, u, s, s + 10, .utf16)).index_of("Extract") == null); // and 的右边：提前算就不短路了
-}
-
-test "LSP 的查询：拼错的名字的快速修复——换成最像的那个；是猜的，不当首选" {
-    const files = [_][2][]const u8{
-        .{
-            "app.bsl",
-            "const P = struct { width: u32 };\n\npub fn main() void {\n    const p = P{ .width = 2 };\n    _ = p.widht;\n    _ = p?.width;\n}\n"
-        },
-    };
-    var f = try Fixture.init(testing.allocator(), "spelling", files[0..], "app.bsl");
-    defer f.deinit();
-    const a = f.arena.allocator();
-    const u = f.unit("app.bsl");
-    const at = f.pos(u, "widht");
-    const guess = to_json(a, code_actions(f.an, a, u, at, at + 5, .utf16));
-    try #expect(guess.contains("\"title\":\"change to 'width'\"")
-        and guess.contains("\"newText\":\"width\"")
-        and !guess.contains("\"isPreferred\":true"));
-    const sure_at = f.pos(u, "?.width");
-    const sure = to_json(a, code_actions(f.an, a, u, sure_at, sure_at + 2, .utf16)); // 确定的改法（?. 改成 .）照旧是首选
-    try #expect(sure.contains("\"newText\":\".\"") and sure.contains("\"isPreferred\":true"));
-}
-
 test "LSP 的查询：没写类型的结构体的字段跳到同一个函数里字面量上的名字（前面最近的一处）；简写 .d 是变量 d，改名时拆开" {
     const files = [_][2][]const u8{
         .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
@@ -2505,27 +1837,4 @@ test "LSP 的查询：没写类型的结构体的字段跳到同一个函数里�
     }
     try #expect(kinds.items.len == 3 and kinds.items[0] == token_type(.field) and kinds.items[1] == kinds.items[2]
         and kinds.items[0] == kinds.items[1]);
-}
-
-test "LSP 的查询：别的语言的写法带快速修复（&& 换成 and、let 换成 const）；fixes 给出这个文件里诊断带的全部改法" {
-    const files = [_][2][]const u8{
-        .{
-            "app.bsl",
-            "const P = struct { width: u32 };\n\npub fn main() void {\n    let p = P{ .width = 2 };\n    if (p.width == 2 && p.widht == 3) {}\n}\n"
-        },
-    };
-    var f = try Fixture.init(testing.allocator(), "foreign", files[0..], "app.bsl");
-    defer f.deinit();
-    const a = f.arena.allocator();
-    const u = f.unit("app.bsl");
-    const at = f.pos(u, "&&");
-    const and_fix = to_json(a, code_actions(f.an, a, u, at, at + 2, .utf16));
-    try #expect(and_fix.contains("\"title\":\"write 'and'\"")
-        and and_fix.contains("\"newText\":\"and\"")
-        and and_fix.contains("\"isPreferred\":true"));
-    const all = fixes(f.an, a, u);
-    try #expect(all.len == 3); // let、&&、widht，按位置排
-    try #expect(all[0].title == "write 'const'" and all[0].edits[0].text == "const" and !all[0].guess);
-    try #expect(all[1].title == "write 'and'" and all[1].at.begin == at and all[1].at.end == at + 2);
-    try #expect(all[2].title == "change to 'width'" and all[2].guess);
 }

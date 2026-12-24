@@ -1,0 +1,336 @@
+//*
+改名：光标处的名字改成新名字——找出它的声明和每一处用到的地方（字段的简写拆开、解构里的名字、import 的那一项），
+出一份按文件分的改动；文件改名时别的文件里 import 它的那一段、经模块名用到它的地方跟着改。还有把改动换成
+LSP 的 WorkspaceEdit 的那一步。查的是分析时记的索引（同 queries.bsl，别的查询在那里）。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.json;
+import std.core.collections.{List, RawList, Set};
+import std.lsp;
+import std.lsp.{Encoding};
+import basalt.syntax.ast;
+import basalt.syntax.lexer;
+import basalt.front.checker.{Span};
+import basalt.front.code_index.{Ref, SymbolKind};
+import .analysis.{Analysis};
+import std.lsp.protocol;
+
+pub const RenameEdit = struct { at: Span, text: []const u8 };
+
+// 改名的结果：改得全时是每一处，改不全时是为什么
+pub const Renamed = union(enum) {
+    why: []const u8,
+    edits: []RenameEdit,
+};
+
+const Renamable = union(enum) {
+    why: []const u8,
+    ok: struct { decl: Span, kind: SymbolKind },
+};
+
+// decl 所在的顶层声明是不是 pub（字段、成员、方法看它们所在的类型）
+fn top_level_pub(an: *const Analysis, decl: Span) bool {
+    for d in an.prog.units.items[decl.unit].module.decls {
+        if (d.span.begin <= decl.begin and decl.end <= d.span.end) {
+            return switch (d.data) {
+                .fn_decl => |f| f.is_pub,
+                .var_decl => |v| v.is_pub,
+                else => false,
+            };
+        }
+    }
+    return false;
+}
+
+// decl 是不是接口里的方法
+fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
+    var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(a);
+    for d in an.prog.units.items[decl.unit].module.decls { ast.walk(a, d, &nodes); }
+    for n in nodes.items {
+        if (n.data != .interface_type) continue;
+        for m in n.data.interface_type.methods {
+            if (m.data.fn_decl.name_span.begin == decl.begin) return true;
+        }
+    }
+    return false;
+}
+
+// 光标处的名字改得全时给出它的声明和种类，改不全的给出为什么
+fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Renamable {
+    const decl = decl_at(an, unit, offset) ?? return .{ .why = "no name here to rename" };
+    var ref: ?*const Ref = null;
+    for *r in an.index.refs.items {
+        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin) {
+            ref = r;
+            break;
+        }
+    }
+    const r = ref ?? return .{ .why = "no name here to rename" };
+    const u = an.prog.units.items[decl.unit];
+    if (u.is_c) return .{ .why = "the declaration isn't in a basalt file of this program" };
+    const pkg = an.prog.packages.items[u.package];
+    if (pkg.external) { // std 不是根包时也算 external；在 std 里写代码时能改名
+        const where = if (an.prog.is_std(u.package)) "the standard library" else "a downloaded package";
+        return .{ .why = fmt.alloc_print(a, $"'{an.span_text(decl)}' is declared in {where}") };
+    }
+    switch (r.kind) {
+        .local, .param, .type_param, .label => return .{ .ok = .{ .decl, .kind = r.kind } },
+        .module => return .{ .why = "a module's name is its file's name; rename the file" },
+        .operator => return .{ .why = "an operator's name is its symbol" },
+        else => {
+            if (r.kind == .method and interface_method(an, a, decl))
+                return .{ .why = "renaming an interface's method would leave the types that implement it behind" };
+            if (pkg.implicit and top_level_pub(an, decl)) { // 散文件：分析只读了入口 import 到的，别的散文件可能 import 着它
+                return .{
+                    .why = "this file isn't in a package, so files that import its pub declarations aren't known (add a package.jsonc)"
+                };
+            }
+            return .{ .ok = .{ .decl, .kind = r.kind } };
+        },
+    }
+}
+
+// prepareRename：改得了时给出名字的范围和现在的名字
+pub const Prepared = union(enum) {
+    why: []const u8,
+    ok: struct { range: protocol.Range, placeholder: []const u8 },
+};
+
+pub fn prepare_rename(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) Prepared {
+    const found = switch (renamable(an, a, unit, offset)) {
+        .why => |w| return .{ .why = w },
+        .ok => |o| o,
+    };
+    var at = found.decl;
+    if (ref_at(an, unit, offset)) |r| {
+        if (covers(r.use, unit, offset)) at = r.use; // 光标在用到的地方：选中那里的名字
+    }
+    return .{ .ok = .{ .range = an.range(at, enc), .placeholder = an.span_text(at) } };
+}
+
+pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8) Renamed {
+    const found = switch (renamable(an, a, unit, offset)) {
+        .why => |w| return .{ .why = w },
+        .ok => |o| o,
+    };
+    if (!plain_name(a, new_name)) return .{ .why = fmt.alloc_print(a, $"'{new_name}' isn't a name") };
+    const old = an.span_text(found.decl);
+    var shorthand: Set(u64) = .{}; // 解构、结构体字面量的简写 .x：字段名和同名的局部变量是同一个记号
+    defer shorthand.deinit(a);
+    for r in an.index.refs.items {
+        if (r.shorthand) _ = shorthand.put(a, span_key(r.use));
+    }
+    var out = List(RenameEdit).init(a);
+    for s in uses_of(an, a, found.decl, true) {
+        var text: []const u8 = new_name;
+        if (shorthand.contains(span_key(s)))
+            text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}")
+                else fmt.alloc_print(a, $"{old} = {new_name}"); // .新名 = x / .x = 新名
+        out.push(.{ .at = s, .text });
+    }
+    return .{ .edits = out.to_owned_slice() };
+}
+
+// 是不是一个普通的名字（切出来只有一个 identifier，不是关键字）
+fn plain_name(a: mem.Allocator, name: []const u8) bool {
+    var diags = lexer.Diags{ .a };
+    defer diags.deinit();
+    const toks = lexer.lex(a, name, &diags);
+    return toks.len == 2
+        and toks[0].kind == .identifier
+        and toks[0].begin == 0
+        and toks[0].end == name.len
+        and diags.list.items.len == 0;
+}
+
+/// 文件改名（lib.bsl → name.bsl，还在原来的文件夹里；文件夹改名时 unit 是它的 index.bsl）：别的文件里写着它的名字的地方——
+/// import 路径里那一段、表达式里的模块名（lib.twice）——都换成新名字。old / new_name 是不带 .bsl 的名字。
+/// 经别名用的（import .lib as l）只换 import 里那一段；这个程序外面的（标准库、下载的包）不动
+pub fn file_rename_edits(
+    an: *const Analysis, a: mem.Allocator, unit: u32, old: []const u8, new_name: []const u8
+) Renamed {
+    if (!plain_name(a, new_name))
+        return .{ .why = fmt.alloc_print(
+            a, $"'{new_name}' can't be a module's name (a file's name without '.bsl' is how it's imported)"
+        ) };
+    var seen: Set(u64) = .{};
+    defer seen.deinit(a);
+    var out = List(RenameEdit).init(a);
+    for r in an.index.refs.items {
+        // 模块名的去处是那个文件的开头（code_index 的 index_import / index_module_use）
+        if (r.kind != .module or r.decl.unit != unit or r.decl.begin != 0 or r.decl.end != 0) continue;
+        if (an.span_text(r.use) != old) continue;
+        const u = an.prog.units.items[r.use.unit];
+        if (u.is_c or an.prog.packages.items[u.package].external) continue;
+        if (seen.put(a, span_key(r.use))) continue;
+        out.push(.{ .at = r.use, .text = new_name });
+    }
+    return .{ .edits = out.to_owned_slice() };
+}
+
+pub const RenameResult = union(enum) {
+    why: []const u8,
+    edit: protocol.WorkspaceEdit,
+};
+
+// 同 rename，再把别的分析里同一个声明的用处一起改（跨包：在 std 里改名，selfhost 里调它的地方跟着改；同 references_elsewhere 的条件）
+pub fn rename_across(
+    an: *const Analysis, others: []*Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8,
+    enc: Encoding
+) RenameResult {
+    const edits = switch (rename_edits(an, a, unit, offset, new_name)) {
+        .why => |w| return .{ .why = w },
+        .edits => |list| list,
+    };
+    const decl = decl_at(an, unit, offset) ?? return .{ .edit = workspace_edit(an, a, edits, enc) };
+    var files = List(json.Member).init(a);
+    var seen: Set([]const u8) = .{}; // 文件 + 偏移：几份分析里的同一处只改一次
+    defer seen.deinit(a);
+    for e in edits { add_edit(an, a, &files, &seen, e.at, e.text, enc); }
+    for other in others {
+        const ou = other.unit_of(a, an.path_of(decl.unit)) ?? continue;
+        if (other.prog.units.items[ou].text != an.prog.units.items[decl.unit].text) continue;
+        var shorthand: Set(u64) = .{};
+        defer shorthand.deinit(a);
+        for r in other.index.refs.items {
+            if (r.shorthand) _ = shorthand.put(a, span_key(r.use));
+        }
+        const old = an.span_text(decl);
+        for s in uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
+            const text = if (shorthand.contains(span_key(s))) fmt.alloc_print(a, $"{old} = {new_name}") else new_name;
+            add_edit(other, a, &files, &seen, s, text, enc);
+        }
+    }
+    return .{ .edit = .{ .changes = .{ .object = files.to_owned_slice() } } };
+}
+
+// 一处改动放进按文件分的表（同一个文件、同一个偏移的只放一次）
+fn add_edit(
+    an: *const Analysis, a: mem.Allocator, files: *List(json.Member), seen: *Set([]const u8), at: Span,
+    text: []const u8, enc: Encoding
+) void {
+    const uri = lsp.path_to_uri(a, an.path_of(at.unit)).!;
+    if (seen.put(a, fmt.alloc_print(a, $"{uri}#{at.begin}"))) return;
+    const v = text_edit_value(an, a, at, text, enc);
+    for *f in files.items {
+        if (f.key == uri) {
+            var list = List(json.Value).init(a);
+            list.append_slice(f.value.array);
+            list.push(v);
+            f.value = .{ .array = list.to_owned_slice() };
+            return;
+        }
+    }
+    files.push(.{ .key = uri, .value = .{ .array = mem.dupe(a, json.Value, &.{v}) } });
+}
+
+pub fn rename(
+    an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8, enc: Encoding
+) RenameResult {
+    return switch (rename_edits(an, a, unit, offset, new_name)) {
+        .why => |w| .{ .why = w },
+        .edits => |list| .{ .edit = workspace_edit(an, a, list, enc) },
+    };
+}
+
+// ---------------------------------------------------------------- 编辑（WorkspaceEdit 的 changes 是 URI → TextEdit[] 的对象）
+
+fn position_value(a: mem.Allocator, p: protocol.Position) json.Value {
+    const m = mem.alloc(a, json.Member, 2);
+    m[0] = .{ .key = "line", .value = .{ .integer = p.line as i64 } };
+    m[1] = .{ .key = "character", .value = .{ .integer = p.character as i64 } };
+    return .{ .object = m };
+}
+
+fn text_edit_value(an: *const Analysis, a: mem.Allocator, s: Span, text: []const u8, enc: Encoding) json.Value {
+    const r = an.range(s, enc);
+    const range = mem.alloc(a, json.Member, 2);
+    range[0] = .{ .key = "start", .value = position_value(a, r.start) };
+    range[1] = .{ .key = "end", .value = position_value(a, r.end) };
+    const m = mem.alloc(a, json.Member, 2);
+    m[0] = .{ .key = "range", .value = .{ .object = range } };
+    m[1] = .{ .key = "newText", .value = .{ .string = text } };
+    return .{ .object = m };
+}
+
+// 几处改动（可以在几个文件里）→ WorkspaceEdit，文件按第一次出现的先后
+pub fn workspace_edit(
+    an: *const Analysis, a: mem.Allocator, edits: []const RenameEdit, enc: Encoding
+) protocol.WorkspaceEdit {
+    var units = List(u32).init(a);
+    defer units.deinit();
+    for e in edits {
+        if (!units.items.contains(e.at.unit)) units.push(e.at.unit);
+    }
+    var files = List(json.Member).init(a);
+    for u in units.items {
+        var list = List(json.Value).init(a);
+        for e in edits {
+            if (e.at.unit == u) list.push(text_edit_value(an, a, e.at, e.text, enc));
+        }
+        files.push(.{ .key = lsp.path_to_uri(a, an.path_of(u)).!, .value = .{ .array = list.to_owned_slice() } });
+    }
+    return .{ .changes = .{ .object = files.to_owned_slice() } };
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+
+test "LSP 的查询：改名——类型、字段（解构和结构体字面量的简写拆开）、枚举成员、包里 pub 的函数、绑到简写的局部变量；模块不改" {
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
+        .{
+            "geo.bsl",
+            "pub const Vec2 = struct {\n    x: f32,\n    y: f32,\n\n    pub fn zero() Vec2 {\n        return .{ .x = 0, .y = 0 };\n    }\n};\n\npub const Color = enum { red, green };\n\npub fn len2(v: Vec2) f32 {\n    const .{ .x, .y = w } = v;\n    return x * x + w * w;\n}\npub fn make(x: f32, y: f32) Vec2 {\n    return .{ .x, .y };\n}\n"
+        },
+        .{
+            "main.bsl",
+            "import .geo.{Vec2, Color};\nimport .geo;\n\npub fn main() void {\n    const v = Vec2{ .x = 1, .y = 2 };\n    const z: Vec2 = Vec2.zero();\n    const c: Color = .red;\n    _ = geo.len2(v) + z.x;\n    _ = c == Color.red;\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "rename", files[0..], "main.bsl");
+    defer f.deinit();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const m = f.unit("main.bsl");
+    const g = f.unit("geo.bsl");
+    try #expect(f.edits(
+        g, f.pos(g, "x: f32"), "px"
+    ) == "geo.bsl:13:px = x, geo.bsl:17:px = x, geo.bsl:2:px, geo.bsl:6:px, main.bsl:5:px, main.bsl:8:px");
+    try #expect(f.edits(
+        m, f.pos(m, "Vec2{"), "Point"
+    ) == "geo.bsl:12:Point, geo.bsl:16:Point, geo.bsl:1:Point, geo.bsl:5:Point, main.bsl:1:Point, main.bsl:5:Point, main.bsl:6:Point, main.bsl:6:Point");
+    try #expect(f.edits(
+        m, f.pos(m, "red;"), "crimson"
+    ) == "geo.bsl:10:crimson, main.bsl:7:crimson, main.bsl:9:crimson");
+    try #expect(f.edits(g, f.pos(g, "x * x"), "a") == "geo.bsl:13:x = a, geo.bsl:14:a, geo.bsl:14:a");
+    try #expect(f.edits(g, f.pos(g, "x: f32, y: f32) Vec2"), "a") == "geo.bsl:16:a, geo.bsl:17:x = a");
+    try #expect(f.edits(m, f.pos(m, "len2"), "length2") == "geo.bsl:12:length2, main.bsl:8:length2");
+    try #expect(f.edits(m, f.pos(m, "geo.len2"), "g").starts_with("error: a module's name"));
+    try #expect(f.edits(m, f.pos(m, "len2"), "has space") == "error: 'has space' isn't a name");
+}
+
+test "LSP 的查询：文件改名——别的文件里 import 它的那一段、经模块名用到它的地方跟着换；经别名用的只换 import 里那一段；名字不行的说为什么" {
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
+        .{ "lib.bsl", "pub fn twice(x: i32) i32 {\n    return x * 2;\n}\n" },
+        .{ "other.bsl", "import .lib;\n\npub fn f() i32 {\n    return lib.twice(1);\n}\n" },
+        .{
+            "main.bsl",
+            "import .lib;\nimport .lib.{twice};\nimport .lib as l;\nimport .other;\n\npub fn main() void {\n    _ = lib.twice(1) + twice(2) + l.twice(3) + other.f();\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "rename-file", files[0..], "main.bsl");
+    defer f.deinit();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const lib = f.unit("lib.bsl");
+    try #expect(f.file_edits(
+        lib, "lib", "util"
+    ) == "main.bsl:1:util, main.bsl:2:util, main.bsl:3:util, main.bsl:7:util, other.bsl:1:util, other.bsl:4:util");
+    try #expect(f.file_edits(f.unit("other.bsl"), "other", "more") == "main.bsl:4:more, main.bsl:7:more");
+    try #expect(f.file_edits(lib, "lib", "my-lib").starts_with("error: 'my-lib' can't be a module's name"));
+    try #expect(f.file_edits(f.unit("main.bsl"), "main", "app") == ""); // 没人 import 它
+}
