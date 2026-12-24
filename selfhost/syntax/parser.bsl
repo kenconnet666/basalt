@@ -580,8 +580,18 @@ const Parser = struct {
         if (self.assign_in_condition(what)) return "'=' assigns: to compare write '==' (a condition can't assign)";
         if (what.starts_with("a declaration")) {
             const word = self.cur_text();
-            if (word == "using" or word == "include" or word == "require" or word == "from" or word == "#include")
+            if (word == "using"
+                    or word == "include"
+                    or word == "require"
+                    or word == "from"
+                    or word == "use"
+                    or word == "#include")
                 return "a module is brought in with 'import': 'import std.io;' (names from it: 'import std.io.{println};')";
+            if (word == "package" or word == "module" or word == "namespace")
+                return fmt.alloc_print(
+                    self.a,
+                    $"there's no '{word}' line here: a file is a module by where it sits (the file util.bsl in the folder app is 'import app.util;')"
+                );
             if (k == .identifier and self.peek(1) == .identifier and self.peek(2) == .l_paren)
                 return "a function is declared 'fn NAME(a: TYPE) RETURN_TYPE { … }': 'fn' first, the return type after the ')'";
             for w in ([_][]const u8{ "function", "func", "def", "fun" }) {
@@ -1180,8 +1190,18 @@ const Parser = struct {
         return outcome;
     }
 
-    fn import_decl(self: *Parser, start: usize, is_pub: bool, is_auto: bool) *Node {
+    fn import_decl(self: *Parser, start: usize, is_pub: bool, is_auto: bool) ?*Node {
         _ = self.advance(); // import
+        // import { a, b } from "m";、import a from "m";、import * as a from "m";（JS）：整条跳过，不照残缺的路径去找包
+        const named = self.cur() == .identifier and self.peek(1) == .identifier and self.text(self.pos + 1) == "from";
+        if (self.cur() == .l_brace or self.cur() == .star or named) {
+            self.error_at(
+                self.cur_span(),
+                "a module is named by its path, after 'import': 'import std.io;' (names from it: 'import std.io.{println};')"
+            );
+            self.recover_top();
+            return null;
+        }
         const d = mem.create(self.a, Import);
         d.* = .{ .path = &.{}, .is_pub, .is_auto };
         const path_start = self.pos;
@@ -1364,6 +1384,18 @@ const Parser = struct {
         return out.to_owned_slice();
     }
 
+    // 现在在函数体的 { 上：体里（这一层和里面的块）有没有 return 值;
+    fn returns_value(self: *const Parser) bool {
+        var depth: i32 = 0;
+        var i = self.pos;
+        while (self.t[i].kind != .eof) : (i += 1) {
+            depth += bracket_delta(self.t[i].kind);
+            if (depth == 0) break;
+            if (self.t[i].kind == .kw_return and self.t[i + 1].kind != .semicolon) return true;
+        }
+        return false;
+    }
+
     // 别的语言的接收者：self（Rust 按值、Python）、&self、&mut self：说这里怎么写，照 self: Self / *const Self / *Self 接着解析
     fn receiver(self: *Parser, p: *Param) bool {
         const start = self.pos;
@@ -1438,7 +1470,15 @@ const Parser = struct {
         }
         // 返回类型不能省（没有值写 void）：报一条，体照常解析
         if (self.cur() == .l_brace or self.cur() == .semicolon or self.cur() == .fat_arrow) {
-            _ = self.error_expected("the return type ('void' if it returns nothing)");
+            const after = self.t[self.pos - 1].end;
+            const d = self.error_expected("the return type ('void' if it returns nothing)");
+            if (d != null and self.cur() == .l_brace and !self.returns_value()) // 体里没有 return 值;：补 void
+                self.diags.list.items[d].fix = Fix{
+                    .title = "add 'void'",
+                    .begin = after,
+                    .end = after,
+                    .text = " void"
+                };
         } else {
             if (self.cur() == .minus and self.peek(1) == .gt and self.glued(self.pos)) { // fn f() -> T：别的语言的写法
                 const arrow = self.pos;
@@ -2589,7 +2629,57 @@ const Parser = struct {
     }
 
     // if、while 和 switch 的条件统一用圆括号，缺失时给一次完整的修复。
+    // if let Some(v) = f() { … }（Rust）、if let v = f() { … }（Swift）、if (const v = f()) { … }（C++）——现在在条件的开头。
+    // 是的话报一条（认得出形状的带改法，换成 (f()) |v|），这条语句算坏的
+    fn declares_in_condition(self: *Parser) bool {
+        const paren = self.cur() == .l_paren;
+        var i = self.pos;
+        if (paren) i += 1;
+        const k = self.t[i].kind;
+        const word = k == .identifier and (self.text(i) == "let" or self.text(i) == "auto");
+        if (k != .kw_const and k != .kw_var and !word) return false;
+        // 形状：关键字 (Some ( NAME ) | NAME) = 值，后面是 {（没括号的）或配对的 )
+        var fix: ?Fix = null;
+        var j = i + 1;
+        var name: []const u8 = "";
+        if (self.t[j].kind == .identifier and self.t[j + 1].kind == .eq) {
+            name = self.text(j);
+            j += 2;
+        } else if (self.t[j].kind == .identifier
+                and self.t[j + 1].kind == .l_paren
+                and self.t[j + 2].kind == .identifier
+                and self.t[j + 3].kind == .r_paren
+                and self.t[j + 4].kind == .eq) {
+            name = self.text(j + 2);
+            j += 5;
+        }
+        if (name.len != 0) {
+            var end = j;
+            var depth: i32 = 0;
+            while (self.t[end].kind != .eof) : (end += 1) {
+                const e = self.t[end].kind;
+                if (depth == 0 and (e == .l_brace or e == .r_paren or e == .semicolon)) break;
+                depth += bracket_delta(e);
+            }
+            const closes = if (paren) self.t[end].kind == .r_paren else self.t[end].kind == .l_brace;
+            if (closes and end > j) {
+                const value = self.src[self.t[j].begin..self.t[end - 1].end];
+                const last = if (paren) end else end - 1;
+                fix = self.written(
+                    self.cur_span().to(self.span_of(last)), fmt.alloc_print(self.a, $"({value}) |{name}|")
+                );
+            }
+        }
+        self.error_with(
+            self.span_of(i),
+            "a condition can't declare a name: taking the value out of an optional is 'if (f()) |v| { … }' ('while (it.next()) |v| { … }')",
+            fix
+        );
+        return true;
+    }
+
     fn condition(self: *Parser) *Node {
+        if (self.declares_in_condition()) return self.make(self.cur_span(), .error_node);
         if (self.accept(.l_paren)) {
             const cond = self.expr(0);
             _ = self.expect(.r_paren);

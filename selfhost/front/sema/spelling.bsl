@@ -288,6 +288,7 @@ const Rewrite = enum {
     len, // len(x) → x.len
     cast, // int(x) → x as to
     range, // range(n) → [0..n)、range(a, b) → [a..b)
+    arg, // Ok(x)、Some(x) → x
 };
 
 const Elsewhere = struct { names: []const []const u8, how: []const u8, rewrite: Rewrite = .none, to: []const u8 = "" };
@@ -328,6 +329,15 @@ const functions_elsewhere = [_]Elsewhere{
         .names = &.{"range"},
         .how = "a range is written with brackets: '[0..n)' leaves n out, '[lo..hi]' takes hi",
         .rewrite = .range
+    },
+    .{
+        .names = &.{ "Ok", "Some", "Just" },
+        .how = "there's nothing to wrap it in: a value goes where a '?T' or '!T' is wanted as itself ('return x;')",
+        .rewrite = .arg
+    },
+    .{
+        .names = &.{ "Err", "Error" },
+        .how = "an error is returned by its name: 'return error.not_found;' (the return type is '!T')"
     },
     .{ .names = &.{ "print", "println", "printf", "fprintf", "puts", "echo" }, .how = printing },
     .{ .names = &.{ "malloc", "calloc", "realloc", "free" }, .how = allocating },
@@ -389,6 +399,9 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
             },
             .cast => {
                 if (args.len == 1) new = fmt.alloc_print(c.al(), $"{operand_text(c, text, first)} as {e.to}");
+            },
+            .arg => {
+                if (args.len == 1) new = text[first.begin..first.end];
             },
             .range => {
                 const s = text[first.begin..first.end];

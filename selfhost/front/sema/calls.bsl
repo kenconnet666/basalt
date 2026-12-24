@@ -185,7 +185,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                         and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
                 const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)"
                     else "";
-                if (base.ty.data == .optional) { // 可空的值、可能出错的值上调方法：差的是先取出里面的值（同取字段时的说法）
+                if (unwrap_elsewhere(b, n, base, f, c)) { // unwrap()、unwrap_or(x)、is_some()……：这里是运算符
+                } else if (base.ty.data == .optional) { // 可空的值、可能出错的值上调方法：差的是先取出里面的值（同取字段时的说法）
                     rep(
                         b, "S002", f.name_span,
                         $"this is {tname(b, base.ty)}: write '?.{f.name}(…)' (null when it's empty) or '.!.{f.name}(…)'"
@@ -522,6 +523,64 @@ fn format_spec(s: []const u8) usize {
     if (i >= s.len) return 0;
     for ch in "diusfgxcp" { if (s[i] == ch) return i + 1; }
     return 0;
+}
+
+// Rust / Java / C++ 里在可空的值、可能出错的值上调的方法（unwrap、expect、unwrap_or、is_some、is_none、is_ok……）：这里是运算符。
+// 是的话说这里怎么写（换得过去的带改法：整个调用换掉；换成二元运算、又夹在别的式子中间时套上括号），给 true
+fn unwrap_elsewhere(b: *Body, n: *ast.Node, base: *hir.Expr, f: ast.FieldExpr, c: ast.Call) bool {
+    const opt = base.ty.data == .optional;
+    if (!opt and base.ty.data != .error_union) return false;
+    const cx = b.x.c;
+    const recv = cx.span_text(b.at(f.base.span));
+    const arg = if (c.args.len == 1) cx.span_text(b.at(c.args[0].span)) else "";
+    var how: []const u8 = "";
+    var new: []const u8 = "";
+    var binary = true;
+    switch (f.name) {
+        "unwrap", "expect", "orElseThrow", "value" => {
+            how = "taking the value out is written '.!' (it panics when there is none)";
+            new = fmt.alloc_print(b.al(), $"{recv}.!");
+            binary = false;
+        },
+        "unwrap_or", "orElse", "value_or", "getOrElse", "or_else" => {
+            how = if (opt) "a value to use when it's null is written with '??': 'x ?? other'"
+                else "a value to use instead of the error is written with 'catch': 'f() catch other'";
+            if (arg.len != 0) new = fmt.alloc_print(b.al(), $"{recv} {if (opt) "??" else "catch"} {arg}");
+        },
+        "is_some", "isSome", "isPresent", "has_value", "is_ok", "isOk" => {
+            if (opt) {
+                how = "whether there is a value is a comparison with null: 'x != null'";
+                new = fmt.alloc_print(b.al(), $"{recv} != null");
+            }
+        },
+        "is_none", "isNone", "isEmpty", "is_err", "isErr" => {
+            if (opt) {
+                how = "whether it's empty is a comparison with null: 'x == null'";
+                new = fmt.alloc_print(b.al(), $"{recv} == null");
+            }
+        },
+        else => return false,
+    }
+    if (how.len == 0) // !T 上的 is_ok / is_err
+        how = "whether it failed is found by handling it: 'f() catch |e| { … }', or 'if (f()) |v| { … } else |e| { … }'";
+    rep(b, "S002", f.name_span, $"this is {tname(b, base.ty)}: {how}");
+    if (new.len == 0) return true;
+    // 换成二元运算时：两边紧挨着 = ( , ; ) return 的不用括号，夹在别的式子中间的套上
+    const at = b.at(n.span);
+    if (binary and at.unit < cx.w.prog.units.items.len) {
+        const text = cx.w.prog.units.items[at.unit].text;
+        const before = text[0..at.begin].trim_end();
+        var after = at.end as usize;
+        while (after < text.len and text[after] == ' ') after += 1;
+        const opens = before.ends_with("=")
+            or before.ends_with("(")
+            or before.ends_with(",")
+            or before.ends_with("return");
+        const closes = after < text.len and (text[after] == ';' or text[after] == ')' or text[after] == ',');
+        if (!opens or !closes) new = fmt.alloc_print(b.al(), $"({new})");
+    }
+    cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), at, new);
+    return true;
 }
 
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a）。first：前面不用写的（self）有几个

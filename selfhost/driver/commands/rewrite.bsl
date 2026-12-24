@@ -1266,3 +1266,92 @@ test "basalt fix：T*、T?、T[]、T[5]、&T / &mut T / &str、const T*、[T; 3]
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：Ok / Some、unwrap / unwrap_or / is_some、x or 默认值、if (可空的值)、if let、反引号模板串、缺的返回类型——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\
+        \\fn parse(s: []const u8) !i32 {
+        \\    if (s.len == 0) return error.empty;
+        \\    return Ok(1);
+        \\}
+        \\
+        \\fn find(n: i32) ?i32 {
+        \\    if (n > 0) return Some(n);
+        \\    return null;
+        \\}
+        \\
+        \\fn show(n: i32) {
+        \\    io.println(`n = ${n}`);
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const a = parse("1").unwrap();
+        \\    const b = parse("").unwrap_or(0);
+        \\    const c = find(1).unwrap_or(0) + 1;
+        \\    const d = find(1) or 0;
+        \\    const v = find(2);
+        \\    if (v) {
+        \\        show(a + b);
+        \\    }
+        \\    if (!v) {
+        \\        show(c + d);
+        \\    }
+        \\    if (find(3).is_some()) {
+        \\        show(3);
+        \\    }
+        \\    if let Some(n) = find(4) {
+        \\        show(n);
+        \\    }
+        \\    while (const n = find(0)) {
+        \\        show(n);
+        \\    }
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\
+        \\fn parse(s: []const u8) !i32 {
+        \\    if (s.len == 0) return error.empty;
+        \\    return 1;
+        \\}
+        \\
+        \\fn find(n: i32) ?i32 {
+        \\    if (n > 0) return n;
+        \\    return null;
+        \\}
+        \\
+        \\fn show(n: i32) void {
+        \\    io.println($"n = {n}");
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const a = parse("1").!;
+        \\    const b = parse("") catch 0;
+        \\    const c = (find(1) ?? 0) + 1;
+        \\    const d = find(1) ?? 0;
+        \\    const v = find(2);
+        \\    if (v != null) {
+        \\        show(a + b);
+        \\    }
+        \\    if (v == null) {
+        \\        show(c + d);
+        \\    }
+        \\    if (find(3) != null) {
+        \\        show(3);
+        \\    }
+        \\    if (find(4)) |n| {
+        \\        show(n);
+        \\    }
+        \\    while (find(0)) |n| {
+        \\        show(n);
+        \\    }
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

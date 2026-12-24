@@ -540,6 +540,12 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   C 的 `const T*`，`Fn(i32) -> i32`，参数前的 `mut` / `const` 都带改法；`Option(T)`、`Vec(T)`、`Map(K, V)`、`HashSet(T)`、`Span(T)`（尖括号先换成圆括号）
   说这里的写法并整个换掉（`spelling.types_elsewhere`），`Box`、`Result`、`any` 只说；`T&`、`unsigned int`、`T...`、Go 的 `map[K]V` 只说。
   补 import 时这个模块已经有一条点名的 import，名字并进它的花括号里；`basalt fix` 一次调用最多改 8 遍（`Map<string, int>` 要五六遍）。
+  错误处理和可空（用例 `sema/other_languages11.bsl`）：`Ok(x)` / `Some(x)` 说“没有要包的，值直接给”并换成 `x`，`Err(…)` 说 `return error.name;`；
+  在 `?T` / `!T` 上调 `unwrap()` / `expect()` 换成 `.!`，`unwrap_or(d)` / `orElse(d)` / `value_or(d)` 换成 `x ?? d` / `f() catch d`（夹在别的式子中间时套括号），
+  `is_some()` / `is_none()` 换成和 `null` 比，`!T` 上的 `is_ok()` 只说（`calls.unwrap_elsewhere`）；`if (v)` / `if (!v)`（v 可空）换成 `v != null` / `v == null`，
+  `v or d` / `v || d` 换成 `??` / `catch`（右边不再连带报“要 bool”）；`if let Some(v) = f() { … }`、`if (const v = f()) { … }`、`while let …` 换成 `(f()) |v|`；
+  反引号的模板串 `` `x ${s}` `` 换成 `$"x {s}"`；函数没写返回类型、体里又没有 `return 值;` 的补 `void`；JS 的 `import a from "m"` / `import { a } from "m"` 整条跳过只说一句，
+  `use` / `package` / `module` / `namespace` 只说。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
   分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、

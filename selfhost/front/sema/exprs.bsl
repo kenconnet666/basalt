@@ -1156,7 +1156,7 @@ fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr 
     // 右边只在左边为真（and）/ 假（or）时才算：按这个收窄
     const saved = b.facts.items.len;
     b.assume_choice(x, is_and);
-    const y = condition_part(b, bin.rhs, pre);
+    const y = if (is_err(x.ty) and !is_and) expr(b, bin.rhs, null) else condition_part(b, bin.rhs, pre);
     b.facts.items = b.facts.items[0..saved];
     return mk(b, b.tt().bool_t, n.span, .{ .logical = .{ .is_and, .lhs = x, .rhs = y } });
 }
@@ -2642,6 +2642,7 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     const ns = tname_pair(b, to, e.ty);
     b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{mismatch_hint(b, e, to)}"));
     member_fix(b, e, to);
+    null_check_fix(b, e, to);
     return mk_at(b, b.tt().error_t, e.span, .undef);
 }
 
@@ -2653,6 +2654,53 @@ fn member_as_text(e: *const hir.Expr, to: *const Type) ?[]const u8 {
 }
 
 // 刚报的那条挂上“写成 .red”的改法
+// e 后面紧跟着的 or（别的语言里 x or 默认值、x || 默认值）的位置
+fn or_after(b: *Body, e: *const hir.Expr) ?Span {
+    const c = b.x.c;
+    if (e.span.unit >= c.w.prog.units.items.len or e.span.end <= e.span.begin) return null;
+    const text = c.w.prog.units.items[e.span.unit].text;
+    var i = e.span.end as usize;
+    while (i < text.len and text[i] == ' ') i += 1;
+    const rest = text[i..];
+    if (!rest.starts_with("or ") and !rest.starts_with("|| ")) return null;
+    return .{ .unit = e.span.unit, .begin = i as u32, .end = i as u32 + 2 };
+}
+
+// if (v)、while (v)、if (!v)：v 是可空的、整个条件就是它（两边紧挨着括号）——换成和 null 比；v or 默认值：换成 ?? / catch
+fn null_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
+    if (to.data != .bool_) return;
+    if (e.ty.data == .optional or e.ty.data == .error_union) {
+        if (or_after(b, e)) |at| {
+            // 后面是字面量的（x or 0、x or "none"）一定是要默认值；别的也可能是在问“有没有”，只当猜测
+            const word = if (e.ty.data == .optional) "??" else "catch";
+            const text = b.x.c.w.prog.units.items[at.unit].text;
+            var i = at.end as usize;
+            while (i < text.len and text[i] == ' ') i += 1;
+            const literal = i < text.len
+                and ((text[i] >= '0' and text[i] <= '9') or text[i] == '"' or text[i] == '\'' or text[i] == '-');
+            const title = fmt.alloc_print(b.al(), $"write '{word}'");
+            if (literal) b.x.c.fix(title, at, word) else b.x.c.guess(title, at, word);
+            return;
+        }
+    }
+    if (e.ty.data != .optional) return;
+    const c = b.x.c;
+    if (e.span.unit >= c.w.prog.units.items.len) return;
+    const text = c.w.prog.units.items[e.span.unit].text;
+    if (e.span.begin == 0 or e.span.end as usize >= text.len or e.span.end <= e.span.begin) return;
+    if (text[e.span.end] != ')') return;
+    if (text[e.span.begin - 1] == '(') {
+        c.fix("compare it with null", .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end }, " != null");
+    } else if (e.span.begin >= 2 and text[e.span.begin - 1] == '!' and text[e.span.begin - 2] == '(') { // if (!v)
+        const name = text[e.span.begin..e.span.end];
+        c.fix(
+            "compare it with null",
+            .{ .unit = e.span.unit, .begin = e.span.begin - 1, .end = e.span.end },
+            fmt.alloc_print(b.al(), $"{name} == null")
+        );
+    }
+}
+
 fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     const name = member_as_text(e, to) ?? return;
     b.x.c.fix(fmt.alloc_print(b.al(), $"write '.{name}'"), e.span, fmt.alloc_print(b.al(), $".{name}"));
@@ -2678,6 +2726,16 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     const to_number = to.is_int() or to.data == .untyped_int;
     if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";
     if (to.data == .bool_ and from.is_int()) return " (a bool is needed here: compare it, e.g. 'x != 0')";
+    if (to.data == .bool_ and from.data == .optional) {
+        if (or_after(b, e) != null)
+            return ": 'or' joins bools; a value to use when it's null is written 'x ?? other' (whether it has one is 'x != null')";
+        return " (an optional isn't a bool: compare it, 'x != null'; 'x ?? other' gives a value to use when it's null)";
+    }
+    if (to.data == .bool_ and from.data == .error_union) {
+        if (or_after(b, e) != null)
+            return ": 'or' joins bools; a value to use instead of the error is written 'f() catch other'";
+        return " (it may be an error, not a bool: 'f() catch other' gives a value to use instead; 'if (f()) |v| { … } else |e| { … }' takes both ways)";
+    }
     if ((from.data == .bool_ and to_number)
             or (from.data == .enum_ and to_number)
             or (from_number and to.data == .enum_))

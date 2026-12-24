@@ -919,6 +919,34 @@ const Lexer = struct {
                 return;
             }
             self.pos += 1;
+            // `x ${s}`（JS 的模板串）：这里是 $"x {s}"；反引号只用来给名字加引号
+            const inner = self.s[start + 1 .. self.pos - 1];
+            if (inner.index_of("${") != null) {
+                const at = self.diags.list.items.len;
+                self.error_text(
+                    "L002", start, self.pos,
+                    "text with values in it is written with '$' and double quotes: '$\"x = {x}\"' (backticks only quote a name)"
+                );
+                var plain = true;
+                for ch in inner { plain = plain and ch != '"' and ch != '\\'; }
+                if (plain and self.diags.list.items.len > at) {
+                    var text: []const u8 = "$\"";
+                    var from: usize = 0;
+                    while (inner[from..].index_of("${")) |k| {
+                        text = fmt.alloc_print(self.diags.a, $"{text}{inner[from .. from + k]}{{");
+                        from += k + 2;
+                    }
+                    text = fmt.alloc_print(self.diags.a, $"{text}{inner[from..]}\"");
+                    self.diags.list.items[at].fix = .{
+                        .title = "write it as $\"…\"",
+                        .begin = start,
+                        .end = self.pos,
+                        .text
+                    };
+                }
+                self.emit(.invalid, start, self.pos);
+                return;
+            }
             self.emit(.identifier, start, self.pos);
             return;
         }
