@@ -435,7 +435,9 @@ pub fn call_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, inp
     const symbols = d.symbols(f.entry);
     const sig = (try os_signature(symbols, out, f.name, f.entry)) ?? return error.no_symbols;
     if (sig.altered) return error.altered;
-    const lead: usize = if (f.self_arg != null or f.ctx != null) 1 else 0; // 写出来的参数前面还有一个：接收者、闭包的上下文
+    // 闭包的上下文是第一个参数：CodeView 的签名里有它，DWARF 的没有（只有写出来的那几个）——没有的也照样先传它
+    const ctx_listed = f.ctx != null and sig.params.len == w.args.len + 1;
+    const lead: usize = if (f.self_arg != null or ctx_listed) 1 else 0; // 签名里写出来的参数前面还有一个：接收者、闭包的上下文
     if (w.args.len + lead != sig.params.len) return error.wrong_count;
 
     @allow(.deinit) // 在区里
@@ -451,13 +453,9 @@ pub fn call_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, inp
         },
         else => {},
     }
+    if (f.ctx) |ctx| plan.args.push(out, .{ .bits = ctx }); // 闭包的上下文：一个指针，原样传
     for index, i in sig.params, [0..) {
-        if (i == 0) {
-            if (f.ctx) |ctx| { // 闭包的上下文：一个指针，原样传
-                plan.args.push(out, .{ .bits = ctx });
-                continue;
-            }
-        }
+        if (i == 0 and ctx_listed) continue;
         const text = if (lead == 1) (if (i == 0) f.self_arg.! else w.args[i - 1]) else w.args[i];
         try add_arg(d, out, vars, symbols, &plan, index, text);
     }
