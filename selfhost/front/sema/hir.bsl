@@ -208,6 +208,8 @@ pub const Local = struct {
     released: bool = false,
     copied: bool = false,
     reassigned: bool = false,
+    // const x = comptime …：明写了编译期算的常量。&x 取的是一份常量的地址（不在这个函数的栈上），能带出函数
+    comptime_init: bool = false,
     points_to: ?*const Local = null, // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走
     points_field: i32 = -1, // 那个地址存在它的哪里：-1 整个值，≥0 直接的那个字段（b.items = &xs），-2 更里面（b.a.items、arr[i]）
     depth: u32 = 0, // 声明在第几层 { } 里（函数体是 1，参数是 0）

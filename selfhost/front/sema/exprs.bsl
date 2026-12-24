@@ -1818,6 +1818,14 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             // （要里面那个值的地址写 &x.!）。给 C 传 &handle 就是这样：C 那边的参数是指向可空指针的指针
             const e = check_optional(b, u.operand);
             if (is_err(e.ty)) return e;
+            if (e.data == .local and e.data.local.comptime_init) {
+                // const x = comptime …：它的地址是一份常量的地址（私有的常量全局），函数返回以后还在——编译期算出来的表这样交出去。
+                // 只认明写了 comptime 的（const x: u32 = 1; return &x; 照旧是 S031）；每处 &x 各是一份，不保证是同一个地址
+                if (b.const_inits.get(e.data.local)) |v| {
+                    e.data.local.used = true;
+                    return static_addr(b, v, n.span);
+                }
+            }
             if (unaligned_place(e)) {
                 rep(
                     b, "S016", n.span,
@@ -1933,6 +1941,17 @@ fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
 }
 
 // 在函数的栈上放一个临时值、取它的地址（活到所在的块结束）；read_only 给 *const T
+// 常量 v 的地址：放进只有一个元素的常量数组（生成时是一个私有的常量全局），指针指着它（同编译期算出来的 *const T）
+fn static_addr(b: *Body, v: *hir.Expr, at: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const es = mem.alloc(b.al(), *hir.Expr, 1);
+    es[0] = v;
+    const arr = mk(b, tt.array(v.ty, 1), at, .{ .array_init = es });
+    const cs = mk(b, tt.slice(v.ty, true), at, .{ .const_slice = arr });
+    const many = mk(b, tt.pointer(v.ty, true, true, false), at, .{ .cast = .{ .kind = .slice_ptr, .value = cs } });
+    return mk(b, tt.pointer(v.ty, true, false, false), at, .{ .cast = .{ .kind = .ptr_cast, .value = many } });
+}
+
 fn temporary_addr(b: *Body, v: *hir.Expr, read_only: bool, span: ast.Span, at: ast.Span) *hir.Expr {
     const pre = new_block(b, at);
     const tmp = hidden_local(b, "__lit", v.ty, span);
