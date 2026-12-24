@@ -352,7 +352,7 @@ const picked = try db.from(User)
 `b 函数名` 认全名、末尾的几段（`b main`、`b Form.render`），泛型函数不用写实参：一个断点落在它的每个实例上（`breakpoint 1 at 0x… (2 places)`），
 几个模块里同名的函数也都落；有一字不差的名字时只落那一个，自己的代码和标准库里都有这个名字时只落自己的（`b check` 不停在 `std.crt.linux.sys.check` 里）。
 
-命令行 `p`、断点条件和编辑器监视支持字段路径、整数和小数、括号、`+ - * / %`、比较、`!` `and` `or`、`as`（`f32` / `f64`、各种宽度的整数、`bool`）、
+命令行 `p`、断点条件和编辑器监视（`std/diag/debugger/expr.bsl`）支持字段路径、整数和小数、括号、`+ - * / %`、比较、`!` `and` `or`、`as`（`f32` / `f64`、各种宽度的整数、`bool`）、
 `??` 和 `catch`（左边是空的 / 是个错误时用右边），例如 `p (name.len + 2) * 3`、`p w * 0.5 + 1`、`p (ratio * 100) as i32`、`p maybe ?? 0`、
 `cond 1 b % 2 == 0 and !done`（2026-12-24 起；原来只有整数、一次比较）。有一边是小数就按小数算。
 算式里枚举、指针当整数用（`cond 1 color == 2`、`cond 1 next != null`），可空的数直接用（`cond 1 maybe == 9`）。条件不是 0 / false 就算成立。
@@ -361,7 +361,7 @@ const picked = try db.from(User)
 数组、切片支持非负十进制下标，可与字段及整数运算组合，例如 `p packet.samples[1]`、`cond 1 packet.samples[0] + packet.serial == 2`。下标越界、负数、动态表达式和缺失类型信息会报错。数组预览最多 8 个元素，编辑器按 `indexedVariables` 请求分页，单次最多 4096 个元素。
 切出一段：`p xs[1..3]`、`p xs[2..]`、`p xs[..4]`，元素一个个列出来（一次最多 64 个）。元素是结构体、联合的切片，变量本身也列头几个
 （最多 4 个、两百来个字为止：`fields: []const Field = len=3 [{ name = "width" len=5, … }, …]`）。
-std 的容器照装着的东西显示（最外面一层；同给 LLDB 的格式化器 `runtime/basalt_lldb.py`）：`List` / `RawList` 是装着的那些（`List(u8)` 是字符串），
+std 的容器照装着的东西显示（`std/diag/debugger/containers.bsl`；最外面一层；同给 LLDB 的格式化器 `runtime/basalt_lldb.py`）：`List` / `RawList` 是装着的那些（`List(u8)` 是字符串），
 `Deque` 从头到尾按顺序，`HashMap` 是 `len=3 { 键: 值, … }`，`Set` 是 `len=1 { 键 }`；取字段（`p m.count`、`p xs.items[1]`）、在编辑器里展开看到的还是它自己的字段。
 指着一个函数入口的指针带上 `(fn 名字)`，指着有名字的全局变量、接口的表的带上 `(名字)`（不写 `fn`：原来一律写成 `fn`）。
 断点下好、列出来（`breaks`）时写明落在哪一行、哪个函数和它的条件：给的那一行没有代码时落在后面最近的有代码的一行；同一行在贴进调用处的函数
