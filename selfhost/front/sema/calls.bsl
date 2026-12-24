@@ -87,7 +87,16 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 return call_value(b, n, check(b, c.callee, null), c.args); // 全局的 *fn / Fn（分派表这类）：调它的值
             }
             if (s.kind == .type) {
-                rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{name}{{ … }}'");
+                // Size(1, 2)（别的语言里的构造）：个数和字段对得上的说出配上字段名的样子，带改法
+                const t = as_type_name(b.ctx(), c.callee);
+                const inner = if (t) |x| by_field_name(b, x, c.args) else null;
+                if (inner) |named| {
+                    const new = fmt.alloc_print(b.al(), $"{name}{{ {named} }}");
+                    rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{new}'");
+                    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+                } else {
+                    rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{name}{{ … }}'");
+                }
                 return call_failed(b, n, c);
             }
             if (s.kind != .fn_) { // 模块、import 进来的名字这些

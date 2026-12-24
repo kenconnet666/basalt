@@ -1086,3 +1086,84 @@ test "basalt fix：返回类型前的 -> 和 :、[1, 2, 3]、s[1:3]、s[-1]、x 
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：struct Name { … }、class、字段的分号和 int x;、self / &mut self、static、type 别名、Size(1, 2)、Size{ 1, 2 }——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\struct Point {
+        \\    x: i32,
+        \\    y: i32,
+        \\}
+        \\
+        \\class Size {
+        \\    w: i32;
+        \\    int h;
+        \\
+        \\    public fn area(self) i32 {
+        \\        return self.w * self.h;
+        \\    }
+        \\
+        \\    static fn unit() Size {
+        \\        return Size(1, 1);
+        \\    }
+        \\
+        \\    fn scale(&mut self, by: i32) void {
+        \\        self.w *= by;
+        \\    }
+        \\};
+        \\
+        \\enum Color { red, green }
+        \\
+        \\type Id = i32;
+        \\public static const total: Id = 1;
+        \\
+        \\pub fn main() void {
+        \\    var s = Size{ 1, 2 };
+        \\    s.scale(2);
+        \\    const p: Point = { .x = 1, .y = 2 };
+        \\    const c = Color.red;
+        \\    _ = .{ s.area(), Size.unit(), p, c, total };
+        \\}
+        \\
+    ;
+    const after =
+        \\const Point = struct {
+        \\    x: i32,
+        \\    y: i32,
+        \\};
+        \\
+        \\const Size = struct {
+        \\    w: i32,
+        \\    h: i32,
+        \\
+        \\    pub fn area(self: Self) i32 {
+        \\        return self.w * self.h;
+        \\    }
+        \\
+        \\    fn unit() Size {
+        \\        return Size{ .w = 1, .h = 1 };
+        \\    }
+        \\
+        \\    fn scale(self: *Self, by: i32) void {
+        \\        self.w *= by;
+        \\    }
+        \\};
+        \\
+        \\const Color = enum { red, green };
+        \\
+        \\const Id = i32;
+        \\pub const total: Id = 1;
+        \\
+        \\pub fn main() void {
+        \\    var s = Size{ .w = 1, .h = 2 };
+        \\    s.scale(2);
+        \\    const p: Point = .{ .x = 1, .y = 2 };
+        \\    const c = Color.red;
+        \\    _ = .{ s.area(), Size.unit(), p, c, total };
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

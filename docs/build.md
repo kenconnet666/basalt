@@ -526,6 +526,12 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `x => …` / `(x) => …`（`|x| => …`）、`List<i32>`（`List(i32)`）、`for x of xs`、`for (x in xs)` / `for (const x of xs)` / `for (auto x : xs)`、`foreach`、
   `if c then a else b` 都带改法，多数照这里的写法接着解析；`fn f<T>(…)`、`{"a": 1}`、`do … while` 只说这里怎么写。
   `basalt fix` 在还有错误的文件里不套警告带的改法（“没用到、改名 `_x`”“不用 `.!`”是照残缺的程序推的：用到它的那条语句没解析出来）；错误改完的下一遍再套。
+  类型声明（用例 `sema/other_languages8.bsl`）：`struct Name { … }`（`class`、`enum`、`union`、`interface` 同样）照 `const Name = struct { … };` 接着解析，
+  改法把整个声明换一遍；字段的 `;`、`int x;` / `x i32`、接收者 `self` / `&self` / `&mut self`（`self: Self` / `*const Self` / `*Self`）、
+  `static` / `private` / `public`（`pub` 前后、类型里都认）、`type Id = i32;`、`{ .w = 1 }` 都带改法；`Size(1, 2)`、`Size{ 1, 2 }` 个数和字段对得上时
+  说出配上字段名的写法并带改法；`typedef`、`impl`、`#define` / `#ifdef`（跳过这一行，不吃掉下一条声明）只说这里怎么写。
+  别的语言的类型名和 `null` / `true` / `false` 的别名（`int`、`string`、`None`、`True`……，`spelling.elsewhere` 的前 `elsewhere_same` 项）换过去意思不变，
+  改法是确定的（`basalt fix` 直接套）；`this`、`print` 要看上下文，仍是猜测。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
   分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、

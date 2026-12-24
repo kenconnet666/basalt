@@ -72,4 +72,4 @@ pub fn main() void {
     kinds(1, "x", 2.0, true);
 }
 
-class Q { } // #error(P001): a type is declared as a value: 'const Name = struct { … };' (also enum, union, interface)
+class Q { } // #error(P001): a type is declared as a value: 'const Q = struct { … };'

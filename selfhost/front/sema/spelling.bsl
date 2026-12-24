@@ -73,8 +73,11 @@ pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only
     return n.pick();
 }
 
-// 别的语言的类型名、字面量在这里叫什么（名字正是左边的才算；前 elsewhere_types 项是类型）
+// 别的语言的类型名、字面量在这里叫什么（名字正是左边的才算；前 elsewhere_types 项是类型）。
+// 前 elsewhere_same 项（类型名，null / true / false 的别的叫法）换过去意思不变：改法是确定的，basalt fix 直接套；
+// 后面的（this、print）要看上下文，只当猜测
 const elsewhere_types = 28;
+const elsewhere_same = 37;
 const elsewhere = [_][2][]const u8{
     .{ "int", "i32" }, .{ "uint", "u32" }, .{ "long", "i64" }, .{ "ulong", "u64" }, .{ "short", "i16" },
     .{ "ushort", "u16" }, .{ "float", "f32" }, .{ "double", "f64" }, .{ "char", "u8" }, .{ "byte", "u8" },
@@ -475,11 +478,11 @@ pub fn report(c: *Checker, code: []const u8, at: Span, message: []const u8, name
     if (like.len == 0) return c.err(code, at, message);
     c.err(code, at, fmt.alloc_print(c.al(), $"{message}; did you mean '{like}'?"));
     if (!c.span_text(at).ends_with(name)) return;
-    c.guess(
-        fmt.alloc_print(c.al(), $"change to '{like}'"),
-        .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end },
-        like
-    );
+    const title = fmt.alloc_print(c.al(), $"change to '{like}'");
+    const where = Span{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end };
+    var same = false;
+    for pair in elsewhere[0..elsewhere_same] { same = same or (pair[0] == name and pair[1] == like); }
+    if (same) c.fix(title, where, like) else c.guess(title, where, like);
 }
 
 /// 函数体里报：同 body.rep
@@ -580,6 +583,11 @@ test "补 import 的表：每个模块的路径在标准库里都在、容器的
         try #expect(index.contains(fmt.alloc_print(al, $"{m[0]},"))
             or index.contains(fmt.alloc_print(al, $"{m[0]}}}")));
     }
+}
+
+test "别的语言的名字的表：类型的那一段都是类型，确定的那一段到 this 前面为止" {
+    try #expect(elsewhere[elsewhere_types - 1][0] == "number" and elsewhere[elsewhere_types][0] == "nil");
+    try #expect(elsewhere[elsewhere_same - 1][0] == "FALSE" and elsewhere[elsewhere_same][0] == "this");
 }
 
 test "补 import 插在哪：第一条 import 前面；没有就在开头的注释和空行后面的第一行" {

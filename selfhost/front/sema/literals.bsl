@@ -191,6 +191,20 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
     }
 }
 
+// 位置写的值配上字段名（T(1, 2)、T{ 1, 2 } → .w = 1, .h = 2）：是结构体、个数和字段对得上才有
+pub fn by_field_name(b: *Body, t: *Type, values: []const *ast.Node) ?[]const u8 {
+    if (t.data != .struct_ or values.len == 0) return null;
+    named_ready(b.x.c.w, t);
+    const fields = t.data.struct_.fields.items;
+    if (fields.len != values.len) return null;
+    var out: []const u8 = "";
+    for f, i in fields, [0..) {
+        const v = b.x.c.span_text(b.at(values[i].span));
+        out = fmt.alloc_print(b.al(), $"{out}{if (i == 0) "" else ", "}.{f.name} = {v}");
+    }
+    return out;
+}
+
 pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items0: []ast.InitItem) *hir.Expr {
     named_ready(b.x.c.w, t); // 当泛型实参只建了对象的类型：字段还没登记，不补的话造出来一个字段也没有
     const nd = t.named().!;
@@ -222,7 +236,21 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         }
         const value = it.value;
         if (it.name.len == 0) {
-            rep(b, "S002", value.span, $"'{nd.display}' is initialized by field name: '.{{ .x = … }}'");
+            // 都是按位置写的、个数对得上：说出配上字段名的样子，带改法
+            const values = mem.alloc(b.al(), *ast.Node, items.len);
+            var positional = true;
+            for x, i in items, [0..) {
+                values[i] = x.value;
+                positional = positional and x.name.len == 0 and !x.spread;
+            }
+            const inner = if (positional) by_field_name(b, t, values) else null;
+            if (inner) |named| {
+                rep(b, "S002", value.span, $"'{nd.display}' is initialized by field name: '.{{ {named} }}'");
+                const whole = ast.Span{ .begin = values[0].span.begin, .end = values[values.len - 1].span.end };
+                b.x.c.fix(fmt.alloc_print(b.al(), $"write '{named}'"), b.at(whole), named);
+            } else {
+                rep(b, "S002", value.span, $"'{nd.display}' is initialized by field name: '.{{ .x = … }}'");
+            }
             return error_expr(b, n.span);
         }
         const i = si.field_index(it.name);
