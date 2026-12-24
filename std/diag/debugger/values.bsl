@@ -12,6 +12,8 @@ PDB 和 DWARF 给的类型描述是一样的（sym/frame.bsl 的 TypeInfo、Fiel
 
 显示的是语言里的样子（null、error.too_big、里面的值、枚举成员的名字、.rect = { w = 2, h = 3 }）；展开和取字段时
 自动穿过指针和这几层（p.name、maybe.x、list.items[0]、shape.w），要这一层自己的字段照样写得到（maybe.has、s.len、shape.tag）。
+
+旁边两个文件接着它：expr.bsl 是算式和条件（p w * 0.5、cond 1 i == 2 and !done），containers.bsl 是 std 的容器照装着的东西显示。
 *//
 
 import std.core.mem;
@@ -220,7 +222,7 @@ fn active(symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u
 }
 
 // 父值的字节里这个字段的那一段
-fn part(b: []const u8, f: Field, ti: TypeInfo) []const u8 {
+pub fn part(b: []const u8, f: Field, ti: TypeInfo) []const u8 {
     const lo = f.offset as usize;
     if (lo > b.len) return "";
     return b[lo..#min(lo + ti.size as usize, b.len)];
@@ -319,7 +321,7 @@ fn type_name(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo) []const u8 {
 
 // ---------------------------------------------------------------- 写成文字
 
-fn le_u64(b: []const u8) u64 {
+pub fn le_u64(b: []const u8) u64 {
     var v: u64 = 0;
     for x, i in b, [0..) {
         if (i >= 8) break;
@@ -430,7 +432,7 @@ fn in_quotes(out: mem.Allocator, s: []const u8) []const u8 {
     return txt.to_owned_slice();
 }
 
-fn format_value(
+pub fn format_value(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32
 ) []const u8 {
     if (b.len == 0 and ti.size != 0) return "<unreadable>";
@@ -557,126 +559,8 @@ fn format_fields(
     return txt.to_owned_slice();
 }
 
-// ---------------------------------------------------------------- std 的容器
-// 按类型的全名认（同 runtime/basalt_lldb.py 给 LLDB 的格式化器）：List / RawList 显示成里面装着的（items 那个切片的样子），
-// Deque 从头到尾按顺序列，HashMap 显示成 len=3 { 键: 值, … }，Set 显示成 len=3 { 键, … }（头 4 个）。只在最外面一层（一个变量、p 出来的值）这样显示：
-// 展开、取字段（p m.count）看到的还是它自己的字段。认不出、读不到是 null（照普通结构体显示）
-
-fn field_named(fs: []const Field, name: []const u8) ?Field {
-    for f in fs { if (f.name == name) return f; }
-    return null;
-}
-
-fn container_text(
-    d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field, b: []const u8
-) ?[]const u8 {
-    const home = "std.core.collections.";
-    if (!ti.name.starts_with(home)) return null;
-    const name = ti.name[home.len..];
-    if (name.starts_with("list.List(") or name.starts_with("list.RawList(")) {
-        const items = field_named(fs, "items") ?? return null;
-        const it = os_type_info(symbols, out, items.type_index) catch return null;
-        const bytes = part(b, items, it);
-        if (bytes.len != 16) return null;
-        if (le_u64(bytes[8..16]) == 0) return "len=0";
-        return format_slice(d, symbols, out, it, os_fields(symbols, out, items.type_index) catch return null, bytes, 0);
-    }
-    if (name.starts_with("deque.Deque(")) return deque_text(d, symbols, out, fs, b);
-    if (name.starts_with("hash_map.HashMap(")) return map_text(d, symbols, out, fs, b, false);
-    if (name.starts_with("hash_map.Set(")) {
-        const m = field_named(fs, "map") ?? return null;
-        const mt = os_type_info(symbols, out, m.type_index) catch return null;
-        return map_text(d, symbols, out, os_fields(symbols, out, m.type_index) catch return null, part(b, m, mt), true);
-    }
-    return null;
-}
-
-// Deque：从头到尾按顺序（不是缓冲区里的样子）。容量是 2 的幂，下标按位与回绕（deque.bsl）
-fn deque_text(d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8) ?[]const u8 {
-    const buf = field_named(fs, "buf") ?? return null;
-    const head = field_named(fs, "head") ?? return null;
-    const count = field_named(fs, "count") ?? return null;
-    if (buf.offset as usize + 16 > b.len or head.offset as usize + 8 > b.len or count.offset as usize + 8 > b.len)
-        return null;
-    const total = le_u64(b[count.offset as usize ..][0..8]);
-    if (total == 0) return "len=0";
-    const cap = le_u64(b[buf.offset as usize + 8 ..][0..8]);
-    const at = le_u64(b[buf.offset as usize ..][0..8]);
-    const first = le_u64(b[head.offset as usize ..][0..8]);
-    if (cap == 0 or cap & (cap - 1) != 0 or total > cap) return null;
-    const st = os_fields(symbols, out, buf.type_index) catch return null;
-    if (st.len == 0) return null;
-    const pt = os_type_info(symbols, out, st[0].type_index) catch return null;
-    const et = os_type_info(symbols, out, pt.target) catch return null;
-    if (et.size == 0 or et.size > 1024) return null;
-    var text = List(u8).init(out);
-    text.append_slice(fmt.alloc_print(out, $"len={total} ["));
-    var shown: u64 = 0;
-    while (shown < #min(total, 8) and text.items.len < 200) {
-        const slot = (first + shown) & (cap - 1);
-        const item = os_read(d, out, at + slot * et.size as u64, et.size as usize) catch break;
-        if (item.len != et.size as usize) break;
-        if (shown != 0) text.append_slice(", ");
-        text.append_slice(format_value(d, symbols, out, et, pt.target, item, 1));
-        shown += 1;
-    }
-    if (shown == 0) return null;
-    text.append_slice(if (shown < total) ", ...]" else "]");
-    return text.to_owned_slice();
-}
-
-// HashMap 的格子：ctrl 里每个字节管一个格子，最高位是 0 的有东西（空 0x80、删过 0xfe；hash_map.bsl）
-fn map_text(
-    d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8, keys_only: bool
-) ?[]const u8 {
-    const ctrl = field_named(fs, "ctrl") ?? return null;
-    const slots = field_named(fs, "slots") ?? return null;
-    const count = field_named(fs, "count") ?? return null;
-    if (ctrl.offset as usize + 16 > b.len or slots.offset as usize + 16 > b.len or count.offset as usize + 8 > b.len)
-        return null;
-    const total = le_u64(b[count.offset as usize ..][0..8]);
-    if (total == 0) return "len=0";
-    const groups = le_u64(b[ctrl.offset as usize + 8 ..][0..8]);
-    const cells = le_u64(b[slots.offset as usize + 8 ..][0..8]);
-    const at = le_u64(b[slots.offset as usize ..][0..8]);
-    if (cells == 0 or cells > 0xffff_ffff or groups > 0x1fff_ffff) return null;
-    // 格子的类型：slots 是切片，它的 ptr 指着 Entry(K, V)
-    const st = os_fields(symbols, out, slots.type_index) catch return null;
-    if (st.len == 0) return null;
-    const pt = os_type_info(symbols, out, st[0].type_index) catch return null;
-    const et = os_type_info(symbols, out, pt.target) catch return null;
-    const efs = os_fields(symbols, out, pt.target) catch return null;
-    const key = field_named(efs, "key") ?? return null;
-    const kt = os_type_info(symbols, out, key.type_index) catch return null;
-    if (et.size == 0 or et.size > 1024) return null;
-    const look = #min(#min(cells, groups * 8), 4096) as usize; // 头这么多个格子里找
-    const marks = os_read(d, out, le_u64(b[ctrl.offset as usize ..][0..8]), look) catch return null;
-    var text = List(u8).init(out);
-    text.append_slice(fmt.alloc_print(out, $"len={total} {{ "));
-    var shown: u64 = 0;
-    for mark, i in marks, [0..) {
-        if (mark & 0x80 != 0) continue;
-        if (shown == 4 or text.items.len > 200) break;
-        const cell = os_read(d, out, at + i as u64 * et.size as u64, et.size as usize) catch break;
-        if (cell.len != et.size as usize) break;
-        if (shown != 0) text.append_slice(", ");
-        text.append_slice(format_value(d, symbols, out, kt, key.type_index, part(cell, key, kt), 1));
-        if (!keys_only) {
-            if (field_named(efs, "value")) |value| {
-                const vt = os_type_info(symbols, out, value.type_index) catch break;
-                text.append_slice(": ");
-                text.append_slice(format_value(d, symbols, out, vt, value.type_index, part(cell, value, vt), 1));
-            }
-        }
-        shown += 1;
-    }
-    if (shown == 0) return null;
-    text.append_slice(if (shown < total) ", ... }" else " }");
-    return text.to_owned_slice();
-}
-
 // 切片 []T：[]u8 当字符串读出来；元素是数的列出头几个；别的只写长度和地址
-fn format_slice(
+pub fn format_slice(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field, b: []const u8, depth: u32
 ) []const u8 {
     const p = le_u64(b[0..8]);
@@ -744,7 +628,7 @@ fn scalar_items(
 // ---------------------------------------------------------------- 展开
 
 // 这个值里面包着的那个：指针指着的、可空里有的、没出错时的值。没有（空的、出错了、读不到）是 null
-fn inner(d: *Debugger, out: mem.Allocator, name: []const u8, v: ValueRef) ?LocalValue {
+pub fn inner(d: *Debugger, out: mem.Allocator, name: []const u8, v: ValueRef) ?LocalValue {
     if (v.element != 0) return null;
     const ti = os_type_info(v.symbols, out, v.type_index) catch return null;
     if (ti.kind == .pointer) {
@@ -864,14 +748,12 @@ pub fn value_elements(
 
 // ---------------------------------------------------------------- 按路径取
 
-const CondOp = enum { eq, ne, lt, le, gt, ge };
-
-const ValuePath = struct {
+pub const ValuePath = struct {
     rest: []const u8,
     depth: u32 = 0,
     const Part = union(enum) { name: []const u8, index: usize };
 
-    fn next(self: *ValuePath) !?Part {
+    pub fn next(self: *ValuePath) !?Part {
         if (self.rest.len == 0) return null;
         if (self.depth >= 64) return error.bad_state;
         self.depth += 1;
@@ -976,430 +858,6 @@ pub fn value_at(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, expr
         }
     }
     return current ?? return error.not_found;
-}
-
-// ---------------------------------------------------------------- 算式和条件
-
-// 算式里的一个数。枚举、指针当整数用
-const Num = union(enum) {
-    int: i64,
-    float: f64,
-    bool_: bool,
-
-    fn whole(self: Num) ?i64 {
-        return switch (self) {
-            .int => |n| n,
-            .bool_ => |yes| if (yes) 1 else 0,
-            .float => null,
-        };
-    }
-
-    fn real(self: Num) f64 {
-        return switch (self) {
-            .int => |n| n as f64,
-            .bool_ => |yes| if (yes) 1.0 else 0.0,
-            .float => |x| x,
-        };
-    }
-
-    fn truthy(self: Num) bool {
-        return switch (self) {
-            .int => |n| n != 0,
-            .bool_ => |yes| yes,
-            .float => |x| x != 0,
-        };
-    }
-};
-
-fn name_char(ch: u8) bool {
-    return ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch >= 128;
-}
-
-// 算式：+ - * / %、括号、比较、! and or、as 数的类型、?? 和 catch（左边是空的 / 是个错误时用右边）。
-// 整数带溢出检查；有一边是小数就按小数算
-const Expression = struct {
-    d: *Debugger,
-    a: mem.Allocator,
-    vars: ?[]const LocalValue, // null：只查写法（下断点时还没停在那一帧）
-    rest: []const u8,
-
-    fn take(self: *Expression, token: []const u8) bool {
-        self.rest = trim(self.rest);
-        if (!self.rest.starts_with(token)) return false;
-        self.rest = self.rest[token.len..];
-        return true;
-    }
-
-    // 一个词（and、or、as、catch）：后面不能紧跟着名字的字符
-    fn take_word(self: *Expression, word: []const u8) bool {
-        self.rest = trim(self.rest);
-        if (!self.rest.starts_with(word)) return false;
-        if (self.rest.len > word.len and name_char(self.rest[word.len])) return false;
-        self.rest = self.rest[word.len..];
-        return true;
-    }
-
-    // 开头的一串名字、点、下标（一个值的路径，或者一个数）
-    fn word(self: *Expression) []const u8 {
-        self.rest = trim(self.rest);
-        var i: usize = 0;
-        for ch in self.rest {
-            if (!(name_char(ch) or ch == '.' or ch == '[' or ch == ']')) break;
-            i += 1;
-        }
-        return self.rest[0..i];
-    }
-
-    fn atom(self: *Expression, depth: u32) !Num {
-        if (depth >= 48) return error.bad_state;
-        if (self.take("(")) {
-            const n = try self.either(depth + 1);
-            if (!self.take(")")) return error.bad_state;
-            return n;
-        }
-        const w = self.word();
-        if (w.len == 0) return error.bad_state;
-        self.rest = self.rest[w.len..];
-        if (w[0] >= '0' and w[0] <= '9') {
-            if (fmt.parse_int(i64, w, 0)) |n| return .{ .int = n } else |_| {}
-            return .{ .float = fmt.parse_float(f64, w) catch return error.bad_state };
-        }
-        if (w == "true") return .{ .bool_ = true };
-        if (w == "false") return .{ .bool_ = false };
-        if (w == "null") return .{ .int = 0 };
-        if (self.vars == null) {
-            var path = ValuePath{ .rest = w };
-            while (try path.next()) |_| {}
-            if (self.take("??") or self.take_word("catch")) _ = try self.unary(depth + 1);
-            return .{ .int = 0 };
-        }
-        // 可空、指针、没出错的错误联合后面的数自己穿过去（maybe == 3）；空的是 0（p != null）
-        var v = try value_at(self.d, self.a, self.vars.!, w);
-        var got: ?Num = null;
-        var failed = false; // 是个错误（!T 里装的是 error.x）
-        for _ in [0..8) {
-            if (float_of(self.d, v)) |x| {
-                got = .{ .float = x };
-                break;
-            }
-            if (v.number) |n| {
-                got = if (v.type_name == "bool") Num{ .bool_ = n != 0 } else Num{ .int = n };
-                break;
-            }
-            if (v.text == "null") break;
-            if (v.text.starts_with("error.")) {
-                failed = true;
-                break;
-            }
-            v = inner(self.d, self.a, v.name, v.ref) ?? return error.bad_state;
-        }
-        if (self.take("??") or self.take_word("catch")) {
-            const other = try self.unary(depth + 1);
-            return got ?? other;
-        }
-        if (failed) return error.bad_state;
-        return got ?? Num{ .int = 0 };
-    }
-
-    fn unary(self: *Expression, depth: u32) !Num {
-        if (depth >= 48) return error.bad_state;
-        self.rest = trim(self.rest);
-        if (self.rest.starts_with("!") and !self.rest.starts_with("!=")) {
-            self.rest = self.rest[1..];
-            return .{ .bool_ = !(try self.unary(depth + 1)).truthy() };
-        }
-        if (self.take("-")) {
-            const x = try self.unary(depth + 1);
-            if (x == .float) return .{ .float = -x.float };
-            return .{ .int = #checked_sub(0 as i64, x.whole().!) ?? return error.bad_state };
-        }
-        if (self.take("+")) return self.unary(depth + 1);
-        var x = try self.atom(depth);
-        while (self.take_word("as")) {
-            const name = self.word();
-            if (name.len == 0) return error.bad_state;
-            self.rest = self.rest[name.len..];
-            x = try cast(x, name);
-        }
-        return x;
-    }
-
-    fn product(self: *Expression, depth: u32) !Num {
-        var x = try self.unary(depth);
-        while (true) {
-            const op: u8 = if (self.take("*")) '*'
-                else if (self.take("/")) '/'
-                else if (self.take("%")) '%'
-                else return x;
-            const y = try self.unary(depth);
-            if (self.vars != null) x = try arith(op, x, y);
-        }
-    }
-
-    fn sum(self: *Expression, depth: u32) !Num {
-        var x = try self.product(depth);
-        while (true) {
-            const op: u8 = if (self.take("+")) '+' else if (self.take("-")) '-' else return x;
-            const y = try self.product(depth);
-            if (self.vars != null) x = try arith(op, x, y);
-        }
-    }
-
-    // 值 == "文字" / .成员 / error.名字 / null：按名字和内容比（compare_named）。不是这种写法是 null，什么都没读走
-    fn named(self: *Expression) !?bool {
-        const left = self.word();
-        if (left.len == 0 or (left[0] >= '0' and left[0] <= '9')) return null;
-        var after = trim(self.rest[left.len..]);
-        if (!after.starts_with("==") and !after.starts_with("!=")) return null;
-        const op = after[0..2];
-        after = trim(after[2..]);
-        var n: usize = 0;
-        if (after.starts_with("\"")) {
-            n = (after[1..].index_of_byte('"') ?? return error.bad_state) + 2;
-        } else if (after.starts_with("null") and (after.len == 4 or !name_char(after[4]))) {
-            n = 4;
-        } else if (after.starts_with("error.")
-                or (after.len >= 2 and after[0] == '.' and !(after[1] >= '0' and after[1] <= '9'))) {
-            n = if (after[0] == '.') 1 else 6;
-            while (n < after.len and name_char(after[n])) n += 1;
-        } else {
-            return null;
-        }
-        const text = fmt.alloc_print(self.a, $"{left} {op} {after[0..n]}");
-        const result = try compare_named(self.d, self.a, self.vars, text);
-        if (result == .other) return null;
-        self.rest = after[n..];
-        return result == .yes;
-    }
-
-    fn compared(self: *Expression, depth: u32) !Num {
-        if (try self.named()) |yes| return .{ .bool_ = yes };
-        const x = try self.sum(depth);
-        const op = if (self.take("==")) CondOp.eq
-            else if (self.take("!=")) CondOp.ne
-            else if (self.take("<=")) CondOp.le
-            else if (self.take(">=")) CondOp.ge
-            else if (self.take("<")) CondOp.lt
-            else if (self.take(">")) CondOp.gt
-            else return x;
-        const y = try self.sum(depth);
-        if (x == .float or y == .float) {
-            const l = x.real();
-            const r = y.real();
-            return .{ .bool_ = switch (op) {
-                .eq => l == r,
-                .ne => l != r,
-                .lt => l < r,
-                .le => l <= r,
-                .gt => l > r,
-                .ge => l >= r,
-            } };
-        }
-        const l = x.whole().!;
-        const r = y.whole().!;
-        return .{ .bool_ = switch (op) {
-            .eq => l == r,
-            .ne => l != r,
-            .lt => l < r,
-            .le => l <= r,
-            .gt => l > r,
-            .ge => l >= r,
-        } };
-    }
-
-    fn both(self: *Expression, depth: u32) !Num {
-        var x = try self.compared(depth);
-        while (self.take_word("and")) {
-            const y = try self.compared(depth);
-            x = .{ .bool_ = x.truthy() and y.truthy() };
-        }
-        return x;
-    }
-
-    fn either(self: *Expression, depth: u32) !Num {
-        var x = try self.both(depth);
-        while (self.take_word("or")) {
-            const y = try self.both(depth);
-            x = .{ .bool_ = x.truthy() or y.truthy() };
-        }
-        return x;
-    }
-
-    // 整条算式：后面不能剩东西
-    fn all(self: *Expression) !Num {
-        const x = try self.either(0);
-        if (trim(self.rest).len != 0) return error.bad_state;
-        return x;
-    }
-};
-
-fn arith(op: u8, x: Num, y: Num) !Num {
-    if (x == .float or y == .float) {
-        const l = x.real();
-        const r = y.real();
-        return .{ .float = switch (op) {
-            '+' => l + r,
-            '-' => l - r,
-            '*' => l * r,
-            '/' => l / r,
-            else => l - #trunc(l / r) * r,
-        } };
-    }
-    const l = x.whole().!;
-    const r = y.whole().!;
-    if ((op == '/' or op == '%') and (r == 0 or (l == -9223372036854775808 and r == -1))) return error.bad_state;
-    return .{ .int = switch (op) {
-        '+' => #checked_add(l, r) ?? return error.bad_state,
-        '-' => #checked_sub(l, r) ?? return error.bad_state,
-        '*' => #checked_mul(l, r) ?? return error.bad_state,
-        '/' => l / r,
-        else => l % r,
-    } };
-}
-
-// x as 类型：小数的两种、各种宽度的整数（照那个宽度截、带不带符号）、bool
-fn cast(x: Num, name: []const u8) !Num {
-    if (name == "f64") return .{ .float = x.real() };
-    if (name == "f32") return .{ .float = (x.real() as f32) as f64 };
-    if (name == "bool") return .{ .bool_ = x.truthy() };
-    var n: i64 = 0;
-    switch (x) {
-        .float => |f| {
-            if (!(f > -9.2e18 and f < 9.2e18)) return error.bad_state; // 装不下、不是数
-            n = #trunc(f) as i64;
-        },
-        else => n = x.whole().!,
-    }
-    if (name == "usize" or name == "isize" or name == "u64" or name == "i64") return .{ .int = n };
-    if (name.len < 2 or (name[0] != 'i' and name[0] != 'u')) return error.bad_state;
-    const bits = fmt.parse_int(u32, name[1..], 10) catch return error.bad_state;
-    if (bits == 0 or bits > 64) return error.bad_state;
-    if (bits == 64) return .{ .int = n };
-    const low = #bit_cast(u64, n) & (((1 as u64) << (bits as u64)) - 1);
-    if (name[0] == 'i' and (low >> ((bits - 1) as u64)) & 1 != 0)
-        return .{ .int = #bit_cast(i64, low | ~(((1 as u64) << (bits as u64)) - 1)) };
-    return .{ .int = #bit_cast(i64, low) };
-}
-
-// 小数的值：在内存里的照字节读（显示的文字不够准），在寄存器里的照显示的文字解析；不是小数是 null
-fn float_of(d: *Debugger, v: LocalValue) ?f64 {
-    if (v.type_name != "f64" and v.type_name != "f32") return null;
-    if (v.address != 0 and !v.in_register) {
-        var raw: [8]u8 = undefined;
-        const n: usize = if (v.type_name == "f32") 4 else 8;
-        if (os_mem_read(d, v.address, raw[0..n])) {
-            if (n == 4) return #bit_cast(f32, mem.read(u32, &raw, .little)) as f64;
-            return #bit_cast(f64, mem.read(u64, &raw, .little));
-        }
-    }
-    return fmt.parse_float(f64, v.text) catch null;
-}
-
-// 值 == "文字"、值 == .成员、值 == error.名字、值 == null（!= 一样）：按名字和内容比，不是整数的算式。
-// other：不是这种写法；unknown：vars 是 null，只查了写法
-const Named = enum { other, unknown, yes, no };
-
-fn compare_named(d: *Debugger, a: mem.Allocator, vars: ?[]const LocalValue, text: []const u8) !Named {
-    var at: ?usize = null;
-    for i in [0 .. text.len -| 1) {
-        if (text[i + 1] == '=' and (text[i] == '=' or text[i] == '!')) {
-            at = i;
-            break;
-        }
-    }
-    const op = at ?? return .other;
-    const right = trim(text[op + 2 ..]);
-    const quoted = right.len >= 2 and right[0] == '"' and right[right.len - 1] == '"';
-    const dotted = right.len >= 2 and right[0] == '.' and !(right[1] >= '0' and right[1] <= '9');
-    if (!quoted and !dotted and right != "null" and !right.starts_with("error.")) return .other;
-    const left = trim(text[0..op]);
-    var path = ValuePath{ .rest = left };
-    while (try path.next()) |_| {}
-    var v = try value_at(d, a, vars ?? return .unknown, left);
-    var same = false;
-    for _ in [0..8) {
-        if (quoted) {
-            if (v.type_name.starts_with("[") and v.type_name.ends_with("u8")) {
-                same = try text_equals(d, a, v, right[1 .. right.len - 1]);
-                break;
-            }
-        } else if (right == "null") {
-            same = v.text == "null" or v.text == "0x0";
-            break;
-        } else if (v.text == right or (v.text.starts_with(right) and v.text[right.len..].starts_with(" = "))) {
-            same = true; // 联合写成 .rect = { … }：只比变体的名字
-            break;
-        }
-        v = inner(d, a, v.name, v.ref) ?? break;
-    }
-    return if (same == (text[op] == '=')) .yes else .no;
-}
-
-// 被调试程序里的 []u8 和一段文字一样不一样（整段读出来比：显示的文字只有头 64 个字节）
-fn text_equals(d: *Debugger, a: mem.Allocator, v: LocalValue, want: []const u8) !bool {
-    if (v.address == 0) return v.text == fmt.alloc_print(a, $"\"{want}\" len={want.len}"); // 在寄存器里：只有显示的文字
-    var header: [16]u8 = undefined;
-    if (!os_mem_read(d, v.address, &header)) return error.bad_state;
-    if (le_u64(header[8..]) != want.len) return false;
-    if (want.len == 0) return true;
-    const got = try os_read(d, a, le_u64(header[0..8]), want.len);
-    return got == want;
-}
-
-/// 断点的条件成立不成立：一条算式（n % 2 == 0、p != null、i > 3 and !done、x * 0.5 < limit），里面可以拿值和文字、枚举成员、
-/// 错误的名字比（field == "mail"、color != .blue、r == error.too_big）。不是 0 / false 就是成立。
-/// vars 是 null 时只查写法（下断点时还没停在那一帧），结果是 null
-pub fn condition(d: *Debugger, a: mem.Allocator, vars: ?[]const LocalValue, text: []const u8) !?bool {
-    var expr = Expression{ .d, .a, .vars, .rest = text };
-    const result = try expr.all();
-    return if (vars == null) null else result.truthy();
-}
-
-// 先当成一个值的路径（p.name）；再看是不是切出一段（xs[1..3]）；都不是就当算式（name == "x"、n + 1、i >= 3、w * 0.5）
-pub fn evaluate_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
-    if (value_at(d, out, vars, input)) |v| {
-        return .{ .text = v.text, .type_name = v.type_name, .local = v };
-    } else |_| {}
-    if (try part_of(d, out, vars, trim(input))) |shown| return shown;
-    var expr = Expression{ .d, .a = out, .vars, .rest = input };
-    return switch (try expr.all()) {
-        .int => |n| .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "i64" },
-        .float => |x| .{ .text = fmt.alloc_print(out, $"{x}"), .type_name = "f64" },
-        .bool_ => |yes| .{ .text = if (yes) "true" else "false", .type_name = "bool" },
-    };
-}
-
-// xs[a..b]、xs[a..]、xs[..b]：数组、切片里的一段，元素一个个列出来（一次最多 64 个）；不是这种写法是 null
-fn part_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Evaluation {
-    if (!input.ends_with("]")) return null;
-    var open: ?usize = null;
-    for ch, i in input, [0..) { if (ch == '[') open = i; }
-    const at = open ?? return null;
-    const inside = input[at + 1 .. input.len - 1];
-    const dots = inside.index_of("..") ?? return null;
-    var whole = try value_at(d, out, vars, input[0..at]);
-    for _ in [0..8) { // 指针、可空里面的数组、切片
-        if (whole.ref.count != 0) break;
-        whole = inner(d, out, whole.name, whole.ref) ?? return error.not_found;
-    }
-    const total = whole.ref.count as usize;
-    const from_text = trim(inside[0..dots]);
-    const to_text = trim(inside[dots + 2 ..]);
-    const from = if (from_text.len == 0) 0 else fmt.parse_int(usize, from_text, 10) catch return error.bad_state;
-    const to = if (to_text.len == 0) total else fmt.parse_int(usize, to_text, 10) catch return error.bad_state;
-    if (from > to or to > total) return error.not_found;
-    const shown = #min(to - from, 64);
-    var text = List(u8).init(out);
-    text.push('[');
-    if (shown != 0) {
-        const items = try value_elements(d, out, whole.ref, from, shown);
-        for v, i in items, [0..) {
-            if (i != 0) text.append_slice(", ");
-            text.append_slice(v.text);
-        }
-    }
-    text.append_slice(if (shown < to - from) ", ...]" else "]");
-    return .{ .text = text.to_owned_slice(), .type_name = whole.type_name };
 }
 
 // ---------------------------------------------------------------- 改值

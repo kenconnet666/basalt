@@ -1,0 +1,433 @@
+//*
+调试器里的算式和条件：p 后面写的（n + 1、w * 0.5、(ratio * 100) as i32、maybe ?? 0、xs[1..3]）、断点的条件（i == 2 and !done、
+name == "mail"、color != .blue）、set 右边的值。只读，不执行赋值；整数带溢出检查，有一边是小数就按小数算。
+值的路径（p.items[2].name）在 values.bsl 的 value_at；调程序里的函数在 call.bsl。
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List};
+
+const CondOp = enum { eq, ne, lt, le, gt, ge };
+
+// 算式里的一个数。枚举、指针当整数用
+pub const Num = union(enum) {
+    int: i64,
+    float: f64,
+    bool_: bool,
+
+    pub fn whole(self: Num) ?i64 {
+        return switch (self) {
+            .int => |n| n,
+            .bool_ => |yes| if (yes) 1 else 0,
+            .float => null,
+        };
+    }
+
+    pub fn real(self: Num) f64 {
+        return switch (self) {
+            .int => |n| n as f64,
+            .bool_ => |yes| if (yes) 1.0 else 0.0,
+            .float => |x| x,
+        };
+    }
+
+    pub fn truthy(self: Num) bool {
+        return switch (self) {
+            .int => |n| n != 0,
+            .bool_ => |yes| yes,
+            .float => |x| x != 0,
+        };
+    }
+};
+
+fn name_char(ch: u8) bool {
+    return ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch >= 128;
+}
+
+// 算式：+ - * / %、括号、比较、! and or、as 数的类型、?? 和 catch（左边是空的 / 是个错误时用右边）。
+// 整数带溢出检查；有一边是小数就按小数算
+pub const Expression = struct {
+    d: *Debugger,
+    a: mem.Allocator,
+    vars: ?[]const LocalValue, // null：只查写法（下断点时还没停在那一帧）
+    rest: []const u8,
+
+    fn take(self: *Expression, token: []const u8) bool {
+        self.rest = trim(self.rest);
+        if (!self.rest.starts_with(token)) return false;
+        self.rest = self.rest[token.len..];
+        return true;
+    }
+
+    // 一个词（and、or、as、catch）：后面不能紧跟着名字的字符
+    fn take_word(self: *Expression, word: []const u8) bool {
+        self.rest = trim(self.rest);
+        if (!self.rest.starts_with(word)) return false;
+        if (self.rest.len > word.len and name_char(self.rest[word.len])) return false;
+        self.rest = self.rest[word.len..];
+        return true;
+    }
+
+    // 开头的一串名字、点、下标（一个值的路径，或者一个数）
+    fn word(self: *Expression) []const u8 {
+        self.rest = trim(self.rest);
+        var i: usize = 0;
+        for ch in self.rest {
+            if (!(name_char(ch) or ch == '.' or ch == '[' or ch == ']')) break;
+            i += 1;
+        }
+        return self.rest[0..i];
+    }
+
+    fn atom(self: *Expression, depth: u32) !Num {
+        if (depth >= 48) return error.bad_state;
+        if (self.take("(")) {
+            const n = try self.either(depth + 1);
+            if (!self.take(")")) return error.bad_state;
+            return n;
+        }
+        const w = self.word();
+        if (w.len == 0) return error.bad_state;
+        self.rest = self.rest[w.len..];
+        if (w[0] >= '0' and w[0] <= '9') {
+            if (fmt.parse_int(i64, w, 0)) |n| return .{ .int = n } else |_| {}
+            return .{ .float = fmt.parse_float(f64, w) catch return error.bad_state };
+        }
+        if (w == "true") return .{ .bool_ = true };
+        if (w == "false") return .{ .bool_ = false };
+        if (w == "null") return .{ .int = 0 };
+        if (self.vars == null) {
+            var path = ValuePath{ .rest = w };
+            while (try path.next()) |_| {}
+            if (self.take("??") or self.take_word("catch")) _ = try self.unary(depth + 1);
+            return .{ .int = 0 };
+        }
+        // 可空、指针、没出错的错误联合后面的数自己穿过去（maybe == 3）；空的是 0（p != null）
+        var v = try value_at(self.d, self.a, self.vars.!, w);
+        var got: ?Num = null;
+        var failed = false; // 是个错误（!T 里装的是 error.x）
+        for _ in [0..8) {
+            if (float_of(self.d, v)) |x| {
+                got = .{ .float = x };
+                break;
+            }
+            if (v.number) |n| {
+                got = if (v.type_name == "bool") Num{ .bool_ = n != 0 } else Num{ .int = n };
+                break;
+            }
+            if (v.text == "null") break;
+            if (v.text.starts_with("error.")) {
+                failed = true;
+                break;
+            }
+            v = inner(self.d, self.a, v.name, v.ref) ?? return error.bad_state;
+        }
+        if (self.take("??") or self.take_word("catch")) {
+            const other = try self.unary(depth + 1);
+            return got ?? other;
+        }
+        if (failed) return error.bad_state;
+        return got ?? Num{ .int = 0 };
+    }
+
+    fn unary(self: *Expression, depth: u32) !Num {
+        if (depth >= 48) return error.bad_state;
+        self.rest = trim(self.rest);
+        if (self.rest.starts_with("!") and !self.rest.starts_with("!=")) {
+            self.rest = self.rest[1..];
+            return .{ .bool_ = !(try self.unary(depth + 1)).truthy() };
+        }
+        if (self.take("-")) {
+            const x = try self.unary(depth + 1);
+            if (x == .float) return .{ .float = -x.float };
+            return .{ .int = #checked_sub(0 as i64, x.whole().!) ?? return error.bad_state };
+        }
+        if (self.take("+")) return self.unary(depth + 1);
+        var x = try self.atom(depth);
+        while (self.take_word("as")) {
+            const name = self.word();
+            if (name.len == 0) return error.bad_state;
+            self.rest = self.rest[name.len..];
+            x = try cast(x, name);
+        }
+        return x;
+    }
+
+    fn product(self: *Expression, depth: u32) !Num {
+        var x = try self.unary(depth);
+        while (true) {
+            const op: u8 = if (self.take("*")) '*'
+                else if (self.take("/")) '/'
+                else if (self.take("%")) '%'
+                else return x;
+            const y = try self.unary(depth);
+            if (self.vars != null) x = try arith(op, x, y);
+        }
+    }
+
+    fn sum(self: *Expression, depth: u32) !Num {
+        var x = try self.product(depth);
+        while (true) {
+            const op: u8 = if (self.take("+")) '+' else if (self.take("-")) '-' else return x;
+            const y = try self.product(depth);
+            if (self.vars != null) x = try arith(op, x, y);
+        }
+    }
+
+    // 值 == "文字" / .成员 / error.名字 / null：按名字和内容比（compare_named）。不是这种写法是 null，什么都没读走
+    fn named(self: *Expression) !?bool {
+        const left = self.word();
+        if (left.len == 0 or (left[0] >= '0' and left[0] <= '9')) return null;
+        var after = trim(self.rest[left.len..]);
+        if (!after.starts_with("==") and !after.starts_with("!=")) return null;
+        const op = after[0..2];
+        after = trim(after[2..]);
+        var n: usize = 0;
+        if (after.starts_with("\"")) {
+            n = (after[1..].index_of_byte('"') ?? return error.bad_state) + 2;
+        } else if (after.starts_with("null") and (after.len == 4 or !name_char(after[4]))) {
+            n = 4;
+        } else if (after.starts_with("error.")
+                or (after.len >= 2 and after[0] == '.' and !(after[1] >= '0' and after[1] <= '9'))) {
+            n = if (after[0] == '.') 1 else 6;
+            while (n < after.len and name_char(after[n])) n += 1;
+        } else {
+            return null;
+        }
+        const text = fmt.alloc_print(self.a, $"{left} {op} {after[0..n]}");
+        const result = try compare_named(self.d, self.a, self.vars, text);
+        if (result == .other) return null;
+        self.rest = after[n..];
+        return result == .yes;
+    }
+
+    fn compared(self: *Expression, depth: u32) !Num {
+        if (try self.named()) |yes| return .{ .bool_ = yes };
+        const x = try self.sum(depth);
+        const op = if (self.take("==")) CondOp.eq
+            else if (self.take("!=")) CondOp.ne
+            else if (self.take("<=")) CondOp.le
+            else if (self.take(">=")) CondOp.ge
+            else if (self.take("<")) CondOp.lt
+            else if (self.take(">")) CondOp.gt
+            else return x;
+        const y = try self.sum(depth);
+        if (x == .float or y == .float) {
+            const l = x.real();
+            const r = y.real();
+            return .{ .bool_ = switch (op) {
+                .eq => l == r,
+                .ne => l != r,
+                .lt => l < r,
+                .le => l <= r,
+                .gt => l > r,
+                .ge => l >= r,
+            } };
+        }
+        const l = x.whole().!;
+        const r = y.whole().!;
+        return .{ .bool_ = switch (op) {
+            .eq => l == r,
+            .ne => l != r,
+            .lt => l < r,
+            .le => l <= r,
+            .gt => l > r,
+            .ge => l >= r,
+        } };
+    }
+
+    fn both(self: *Expression, depth: u32) !Num {
+        var x = try self.compared(depth);
+        while (self.take_word("and")) {
+            const y = try self.compared(depth);
+            x = .{ .bool_ = x.truthy() and y.truthy() };
+        }
+        return x;
+    }
+
+    fn either(self: *Expression, depth: u32) !Num {
+        var x = try self.both(depth);
+        while (self.take_word("or")) {
+            const y = try self.both(depth);
+            x = .{ .bool_ = x.truthy() or y.truthy() };
+        }
+        return x;
+    }
+
+    // 整条算式：后面不能剩东西
+    pub fn all(self: *Expression) !Num {
+        const x = try self.either(0);
+        if (trim(self.rest).len != 0) return error.bad_state;
+        return x;
+    }
+};
+
+fn arith(op: u8, x: Num, y: Num) !Num {
+    if (x == .float or y == .float) {
+        const l = x.real();
+        const r = y.real();
+        return .{ .float = switch (op) {
+            '+' => l + r,
+            '-' => l - r,
+            '*' => l * r,
+            '/' => l / r,
+            else => l - #trunc(l / r) * r,
+        } };
+    }
+    const l = x.whole().!;
+    const r = y.whole().!;
+    if ((op == '/' or op == '%') and (r == 0 or (l == -9223372036854775808 and r == -1))) return error.bad_state;
+    return .{ .int = switch (op) {
+        '+' => #checked_add(l, r) ?? return error.bad_state,
+        '-' => #checked_sub(l, r) ?? return error.bad_state,
+        '*' => #checked_mul(l, r) ?? return error.bad_state,
+        '/' => l / r,
+        else => l % r,
+    } };
+}
+
+// x as 类型：小数的两种、各种宽度的整数（照那个宽度截、带不带符号）、bool
+fn cast(x: Num, name: []const u8) !Num {
+    if (name == "f64") return .{ .float = x.real() };
+    if (name == "f32") return .{ .float = (x.real() as f32) as f64 };
+    if (name == "bool") return .{ .bool_ = x.truthy() };
+    var n: i64 = 0;
+    switch (x) {
+        .float => |f| {
+            if (!(f > -9.2e18 and f < 9.2e18)) return error.bad_state; // 装不下、不是数
+            n = #trunc(f) as i64;
+        },
+        else => n = x.whole().!,
+    }
+    if (name == "usize" or name == "isize" or name == "u64" or name == "i64") return .{ .int = n };
+    if (name.len < 2 or (name[0] != 'i' and name[0] != 'u')) return error.bad_state;
+    const bits = fmt.parse_int(u32, name[1..], 10) catch return error.bad_state;
+    if (bits == 0 or bits > 64) return error.bad_state;
+    if (bits == 64) return .{ .int = n };
+    const low = #bit_cast(u64, n) & (((1 as u64) << (bits as u64)) - 1);
+    if (name[0] == 'i' and (low >> ((bits - 1) as u64)) & 1 != 0)
+        return .{ .int = #bit_cast(i64, low | ~(((1 as u64) << (bits as u64)) - 1)) };
+    return .{ .int = #bit_cast(i64, low) };
+}
+
+// 小数的值：在内存里的照字节读（显示的文字不够准），在寄存器里的照显示的文字解析；不是小数是 null
+fn float_of(d: *Debugger, v: LocalValue) ?f64 {
+    if (v.type_name != "f64" and v.type_name != "f32") return null;
+    if (v.address != 0 and !v.in_register) {
+        var raw: [8]u8 = undefined;
+        const n: usize = if (v.type_name == "f32") 4 else 8;
+        if (os_mem_read(d, v.address, raw[0..n])) {
+            if (n == 4) return #bit_cast(f32, mem.read(u32, &raw, .little)) as f64;
+            return #bit_cast(f64, mem.read(u64, &raw, .little));
+        }
+    }
+    return fmt.parse_float(f64, v.text) catch null;
+}
+
+// 值 == "文字"、值 == .成员、值 == error.名字、值 == null（!= 一样）：按名字和内容比，不是整数的算式。
+// other：不是这种写法；unknown：vars 是 null，只查了写法
+const Named = enum { other, unknown, yes, no };
+
+fn compare_named(d: *Debugger, a: mem.Allocator, vars: ?[]const LocalValue, text: []const u8) !Named {
+    var at: ?usize = null;
+    for i in [0 .. text.len -| 1) {
+        if (text[i + 1] == '=' and (text[i] == '=' or text[i] == '!')) {
+            at = i;
+            break;
+        }
+    }
+    const op = at ?? return .other;
+    const right = trim(text[op + 2 ..]);
+    const quoted = right.len >= 2 and right[0] == '"' and right[right.len - 1] == '"';
+    const dotted = right.len >= 2 and right[0] == '.' and !(right[1] >= '0' and right[1] <= '9');
+    if (!quoted and !dotted and right != "null" and !right.starts_with("error.")) return .other;
+    const left = trim(text[0..op]);
+    var path = ValuePath{ .rest = left };
+    while (try path.next()) |_| {}
+    var v = try value_at(d, a, vars ?? return .unknown, left);
+    var same = false;
+    for _ in [0..8) {
+        if (quoted) {
+            if (v.type_name.starts_with("[") and v.type_name.ends_with("u8")) {
+                same = try text_equals(d, a, v, right[1 .. right.len - 1]);
+                break;
+            }
+        } else if (right == "null") {
+            same = v.text == "null" or v.text == "0x0";
+            break;
+        } else if (v.text == right or (v.text.starts_with(right) and v.text[right.len..].starts_with(" = "))) {
+            same = true; // 联合写成 .rect = { … }：只比变体的名字
+            break;
+        }
+        v = inner(d, a, v.name, v.ref) ?? break;
+    }
+    return if (same == (text[op] == '=')) .yes else .no;
+}
+
+// 被调试程序里的 []u8 和一段文字一样不一样（整段读出来比：显示的文字只有头 64 个字节）
+fn text_equals(d: *Debugger, a: mem.Allocator, v: LocalValue, want: []const u8) !bool {
+    if (v.address == 0) return v.text == fmt.alloc_print(a, $"\"{want}\" len={want.len}"); // 在寄存器里：只有显示的文字
+    var header: [16]u8 = undefined;
+    if (!os_mem_read(d, v.address, &header)) return error.bad_state;
+    if (le_u64(header[8..]) != want.len) return false;
+    if (want.len == 0) return true;
+    const got = try os_read(d, a, le_u64(header[0..8]), want.len);
+    return got == want;
+}
+
+/// 断点的条件成立不成立：一条算式（n % 2 == 0、p != null、i > 3 and !done、x * 0.5 < limit），里面可以拿值和文字、枚举成员、
+/// 错误的名字比（field == "mail"、color != .blue、r == error.too_big）。不是 0 / false 就是成立。
+/// vars 是 null 时只查写法（下断点时还没停在那一帧），结果是 null
+pub fn condition(d: *Debugger, a: mem.Allocator, vars: ?[]const LocalValue, text: []const u8) !?bool {
+    var expr = Expression{ .d, .a, .vars, .rest = text };
+    const result = try expr.all();
+    return if (vars == null) null else result.truthy();
+}
+
+// 先当成一个值的路径（p.name）；再看是不是切出一段（xs[1..3]）；都不是就当算式（name == "x"、n + 1、i >= 3、w * 0.5）
+pub fn evaluate_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
+    if (value_at(d, out, vars, input)) |v| {
+        return .{ .text = v.text, .type_name = v.type_name, .local = v };
+    } else |_| {}
+    if (try part_of(d, out, vars, trim(input))) |shown| return shown;
+    var expr = Expression{ .d, .a = out, .vars, .rest = input };
+    return switch (try expr.all()) {
+        .int => |n| .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "i64" },
+        .float => |x| .{ .text = fmt.alloc_print(out, $"{x}"), .type_name = "f64" },
+        .bool_ => |yes| .{ .text = if (yes) "true" else "false", .type_name = "bool" },
+    };
+}
+
+// xs[a..b]、xs[a..]、xs[..b]：数组、切片里的一段，元素一个个列出来（一次最多 64 个）；不是这种写法是 null
+fn part_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Evaluation {
+    if (!input.ends_with("]")) return null;
+    var open: ?usize = null;
+    for ch, i in input, [0..) { if (ch == '[') open = i; }
+    const at = open ?? return null;
+    const inside = input[at + 1 .. input.len - 1];
+    const dots = inside.index_of("..") ?? return null;
+    var whole = try value_at(d, out, vars, input[0..at]);
+    for _ in [0..8) { // 指针、可空里面的数组、切片
+        if (whole.ref.count != 0) break;
+        whole = inner(d, out, whole.name, whole.ref) ?? return error.not_found;
+    }
+    const total = whole.ref.count as usize;
+    const from_text = trim(inside[0..dots]);
+    const to_text = trim(inside[dots + 2 ..]);
+    const from = if (from_text.len == 0) 0 else fmt.parse_int(usize, from_text, 10) catch return error.bad_state;
+    const to = if (to_text.len == 0) total else fmt.parse_int(usize, to_text, 10) catch return error.bad_state;
+    if (from > to or to > total) return error.not_found;
+    const shown = #min(to - from, 64);
+    var text = List(u8).init(out);
+    text.push('[');
+    if (shown != 0) {
+        const items = try value_elements(d, out, whole.ref, from, shown);
+        for v, i in items, [0..) {
+            if (i != 0) text.append_slice(", ");
+            text.append_slice(v.text);
+        }
+    }
+    text.append_slice(if (shown < to - from) ", ...]" else "]");
+    return .{ .text = text.to_owned_slice(), .type_name = whole.type_name };
+}
