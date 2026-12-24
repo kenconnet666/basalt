@@ -2722,6 +2722,136 @@ const Parser = struct {
     }
 
     // switch (x) { 值, in [a..b] => |捕获| where (守卫) 体, else => 体 }
+    fn c_prong_ahead(self: *const Parser) bool {
+        if (self.is_ident("default")) return self.peek(1) == .colon;
+        return self.is_ident("case")
+            and self.peek(1) != .fat_arrow
+            and self.peek(1) != .comma
+            and self.peek(1) != .colon;
+    }
+
+    // 第 i 个记号所在那一行开头的空白
+    fn indent_at(self: *const Parser, i: usize) []const u8 {
+        var from = self.t[i].begin as usize;
+        while (from > 0 and self.src[from - 1] != '\n') from -= 1;
+        var to = from;
+        while (to < self.src.len and (self.src[to] == ' ' or self.src[to] == '\t')) to += 1;
+        return self.src[from..to];
+    }
+
+    // 接下来是这里的写法的分支头（值, 值 => 、else =>）：这一层里先碰到 =>，前面没有 ; = { }
+    fn prong_ahead(self: *const Parser) bool {
+        if (self.cur() == .kw_else) return true;
+        if (self.cur() == .kw_const or self.cur() == .kw_var) return false;
+        var depth: i32 = 0;
+        var i = self.pos;
+        while (i < self.t.len) {
+            const k = self.t[i].kind;
+            if (depth == 0 and k == .fat_arrow) return true;
+            if (k == .eof or k == .semicolon or k == .eq or k == .l_brace or k == .r_brace or k == .pipe) return false;
+            depth += bracket_delta(k);
+            if (depth < 0) return false;
+            i += 1;
+        }
+        return false;
+    }
+
+    // C 的分支：case 值: 语句… break;（几个 case 叠着是几个值共用一个分支；default: 是 else）。报一条、整个分支带一处改法，
+    // 照这里的分支接着解析。体是表达式后面跟逗号的（default: x = 3,）也认
+    fn c_prong(self: *Parser, ps: usize) Prong {
+        var pr = Prong{};
+        const errors = self.diags.list.items.len;
+        var items = List(*Node).init(self.a);
+        var head: []const u8 = ""; // 改法里的分支头
+        var only_default = true;
+        while (self.c_prong_ahead()) {
+            if (self.is_ident("default")) {
+                pr.is_else = true;
+                _ = self.advance();
+            } else {
+                only_default = false;
+                _ = self.advance();
+                const from = self.pos;
+                while (true) {
+                    items.push(self.prong_item());
+                    if (!self.accept(.comma)) break;
+                }
+                if (self.pos > from) {
+                    const values = self.src[self.t[from].begin..self.t[self.pos - 1].end];
+                    head = if (head.len == 0) values else fmt.alloc_print(self.a, $"{head}, {values}");
+                }
+            }
+            if (!self.expect(.colon)) return pr;
+        }
+        if (!pr.is_else) pr.items = items.to_owned_slice();
+        var stmts = List(*Node).init(self.a);
+        const body_from = self.pos;
+        var body_end = self.pos; // 最后一条留下的语句之后（末尾的 break; 不算）
+        while (self.cur() != .r_brace and self.cur() != .eof and !self.c_prong_ahead() and !self.prong_ahead()) {
+            if (self.cur() == .kw_break and self.peek(1) == .semicolon) {
+                _ = self.advance();
+                _ = self.advance();
+                continue;
+            }
+            const before = self.pos;
+            switch (self.cur()) {
+                .kw_const, .kw_var, .kw_defer, .kw_errdefer, .kw_while, .kw_for => {
+                    if (self.stmt()) |s| stmts.push(s);
+                },
+                else => {
+                    stmts.push(self.branch());
+                    _ = self.accept(.semicolon);
+                },
+            }
+            if (self.silenced) return pr;
+            if (self.pos == before) _ = self.advance();
+            body_end = self.pos;
+            if (self.accept(.comma)) break;
+        }
+        pr.body = if (stmts.items.len == 1) stmts.items[0]
+            else self.make(self.since(body_from), .{ .block = .{ .stmts = stmts.to_owned_slice() } });
+        pr.span = self.since(ps);
+        // 改法：值, 值 => 语句,（几条语句的套上 { }）
+        var last = body_end;
+        while (last > body_from and (self.t[last - 1].kind == .semicolon or self.t[last - 1].kind == .comma)) last -= 1;
+        const one = stmts.items.len == 1;
+        const body = if (last == body_from) "{}"
+            else if (one) self.src[self.t[body_from].begin..self.t[last - 1].end]
+            else fmt.alloc_print(
+                self.a,
+                $"{{\n{self.indent_at(ps)}    {self.src[self.t[body_from].begin..self.t[body_end - 1].end]}\n{self.indent_at(ps)}}}"
+            );
+        const whole = self.span_of(ps).to(self.span_of(self.pos - 1));
+        const fix: ?Fix = if (self.diags.list.items.len != errors) null
+            else self.written(whole, fmt.alloc_print(self.a, $"{if (pr.is_else) "else" else head} => {body},"));
+        self.remark(
+            self.span_of(ps),
+            if (only_default) "the prong for everything else is 'else => …' here"
+            else "a switch prong is 'VALUE => …' (no 'case', several values with commas); the one for everything else is 'else => …'",
+            fix
+        );
+        return pr;
+    }
+
+    // Rust / Swift 的 .circle(r) =>：这里取里面的值写在箭头后面，.circle => |r|。报一条、带改法，照这里的写法接着解析
+    fn payload_pattern(self: *Parser, pr: *Prong) void {
+        if (pr.items.len != 1 or self.cur() != .fat_arrow or pr.items[0].data != .call) return;
+        const call = pr.items[0].data.call;
+        if (call.callee.data != .enum_lit or call.args.len != 1 or call.args[0].data != .ident) return;
+        const variant = call.callee.data.enum_lit;
+        const inner = call.args[0];
+        const text = fmt.alloc_print(self.a, $".{variant} => |{inner.data.ident}|");
+        self.remark(
+            pr.items[0].span,
+            fmt.alloc_print(self.a, $"a variant's value is captured after the arrow: '{text} …'"),
+            self.written(pr.items[0].span.to(self.cur_span()), text)
+        );
+        const cap = mem.alloc(self.a, Capture, 1);
+        cap[0] = .{ .name = inner.data.ident, .span = inner.span };
+        pr.items[0] = call.callee;
+        pr.captures = cap;
+    }
+
     fn switch_expr(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // switch
         const operand = self.condition();
@@ -2733,18 +2863,20 @@ const Parser = struct {
             const ps = self.pos;
             self.stmt_from = ps; // 一个分支里的语法错只算这个分支是坏的
             var pr = Prong{};
-            // 别的语言的 default:：说这里怎么写，照 else 接着解析（case 值: 的由 foreign 说）
-            const default_word = self.is_ident("default") and self.peek(1) == .colon;
-            if (default_word) {
+            if (self.c_prong_ahead()) { // C 的 case 值: … break; 和 default:
+                pr = self.c_prong(ps);
+                prongs.push(pr);
+                if (self.silenced) self.recover_item(ps);
+                continue;
+            }
+            if (self.accept(.kw_else)) {
+                pr.is_else = true;
+            } else if (self.is_ident("_") and self.peek(1) == .fat_arrow) { // Rust 的 _ =>
                 self.remark(
-                    self.cur_span(),
-                    "the prong for everything else is 'else => …' here",
-                    self.written(self.cur_span().to(self.span_of(self.pos + 1)), "else =>")
+                    self.cur_span(), "the prong for everything else is 'else => …' here",
+                    self.written(self.cur_span(), "else")
                 );
                 _ = self.advance();
-                self.t[self.pos].kind = .fat_arrow; // 冒号当成 => 接着走
-                pr.is_else = true;
-            } else if (self.accept(.kw_else)) {
                 pr.is_else = true;
             } else {
                 var items = List(*Node).init(self.a);
@@ -2754,6 +2886,7 @@ const Parser = struct {
                     _ = self.advance();
                 }
                 pr.items = items.to_owned_slice();
+                self.payload_pattern(&pr);
             }
             if (pr.items.len == 1 and self.cur() == .identifier and self.peek(1) == .fat_arrow) {
                 const cap = mem.alloc(self.a, Capture, 1);
@@ -2787,6 +2920,13 @@ const Parser = struct {
             prongs.push(pr);
             if (self.silenced) { // 跳到这个分支的逗号之后（或 } 之前）：后面的分支接着分析
                 self.recover_item(ps);
+                continue;
+            }
+            if (self.cur() == .semicolon) { // .a => x;：分支之间是逗号
+                self.remark(
+                    self.cur_span(), "a switch prong ends with ',' (not ';')", self.written(self.cur_span(), ",")
+                );
+                _ = self.advance();
                 continue;
             }
             if (!self.accept(.comma)) break;

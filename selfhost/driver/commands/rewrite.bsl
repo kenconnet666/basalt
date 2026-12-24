@@ -912,3 +912,95 @@ test "basalt fix：p->x、(*p).x、f()?、orelse——一次调用改完；体�
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：C 的 case 值: … break;、default:、Rust 的 _ => 和 .circle(r) =>、Shape.circle(x)、枚举写成文本——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\const Color = enum { red, green, blue };
+        \\const Shape = union(enum) { circle: f64, square: f64, none };
+        \\
+        \\fn name(c: Color) []const u8 {
+        \\    switch (c) {
+        \\        case .red: return "r";
+        \\        .green => return "g";
+        \\        default: return "?";
+        \\    }
+        \\}
+        \\
+        \\fn count(n: i32) i32 {
+        \\    var total: i32 = 0;
+        \\    switch (n) {
+        \\        case 1:
+        \\        case 2:
+        \\            total += 1;
+        \\            total += n;
+        \\            break;
+        \\        case 3: total = 3; break;
+        \\        case 4:
+        \\            break;
+        \\        default:
+        \\            total = -1;
+        \\    }
+        \\    return total;
+        \\}
+        \\
+        \\fn area(s: Shape) f64 {
+        \\    return switch (s) {
+        \\        .circle(r) => r * r,
+        \\        .square => |w| w * w,
+        \\        _ => 0,
+        \\    };
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const c: Color = "green";
+        \\    if (c == "red") return;
+        \\    _ = .{ name(c), count(2), area(Shape.circle(2.0)) };
+        \\}
+        \\
+    ;
+    const after =
+        \\const Color = enum { red, green, blue };
+        \\const Shape = union(enum) { circle: f64, square: f64, none };
+        \\
+        \\fn name(c: Color) []const u8 {
+        \\    switch (c) {
+        \\        .red => return "r",
+        \\        .green => return "g",
+        \\        else => return "?",
+        \\    }
+        \\}
+        \\
+        \\fn count(n: i32) i32 {
+        \\    var total: i32 = 0;
+        \\    switch (n) {
+        \\        1, 2 => {
+        \\            total += 1;
+        \\            total += n;
+        \\        },
+        \\        3 => total = 3,
+        \\        4 => {},
+        \\        else => total = -1,
+        \\    }
+        \\    return total;
+        \\}
+        \\
+        \\fn area(s: Shape) f64 {
+        \\    return switch (s) {
+        \\        .circle => |r| r * r,
+        \\        .square => |w| w * w,
+        \\        else => 0,
+        \\    };
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const c: Color = .green;
+        \\    if (c == .red) return;
+        \\    _ = .{ name(c), count(2), area(Shape{ .circle = 2.0 }) };
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

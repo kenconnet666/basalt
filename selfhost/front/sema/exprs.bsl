@@ -2629,12 +2629,28 @@ fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
 pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     const ns = tname_pair(b, to, e.ty);
     b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{mismatch_hint(b, e, to)}"));
+    member_fix(b, e, to);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// "red" 用在要枚举的地方、这个枚举有叫这个的成员：成员的名字（差的是写法，.red）
+fn member_as_text(e: *const hir.Expr, to: *const Type) ?[]const u8 {
+    const et = if (to.data == .optional) to.data.optional else to;
+    if (e.data != .str or et.data != .enum_ or et.data.enum_.member_index(e.data.str) == null) return null;
+    return e.data.str;
+}
+
+// 刚报的那条挂上“写成 .red”的改法
+fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
+    const name = member_as_text(e, to) ?? return;
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '.{name}'"), e.span, fmt.alloc_print(b.al(), $".{name}"));
 }
 
 // 类型对不上时常见的几种：差一步就对了的，说出那一步（“expected i32, found ?i32”后面接的半句）
 fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     const from = e.ty;
+    if (member_as_text(e, to)) |name|
+        return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
     if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
     if (from.is_numeric() and to.is_numeric()) return " (convert with 'as')";
     const text = b.x.c.span_text(e.span);
@@ -2976,6 +2992,17 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     if (tb.data == .slice and array_ptr_of(ta, tb)) {
         x.* = coerce(b, x.*, tb);
         return !is_err(x.*.ty);
+    }
+    // c == "red"：枚举和写成文本的成员名
+    const text = if (member_as_text(y.*, ta) != null) y.* else x.*;
+    const enum_t = if (text == y.*) ta else tb;
+    if (member_as_text(text, enum_t)) |name| {
+        rep(
+            b, "S002", op_span,
+            $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (a member is written with a dot: '.{name}')"
+        );
+        member_fix(b, text, enum_t);
+        return false;
     }
     rep(b, "S002", op_span, $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)}");
     return false;

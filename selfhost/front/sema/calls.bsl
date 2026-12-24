@@ -339,6 +339,19 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 b, "S012", f.name_span,
                 $"{tname(b, t)} has no function '{f.name}': every field has a default, so start from '{tname(b, t)}{{}}' (or '.{{}}' where the type is known)"
             );
+        } else if (t.data == .union_ and t.data.union_.variant_index(f.name) != null) {
+            // Shape.circle(2.0)（别的语言里造联合体的值）：这里是字面量
+            rep(
+                b, "S012", f.name_span,
+                $"{tname(b, t)} has no function '{f.name}': a union value is written '{tname(b, t)}{{ .{f.name} = … }}' (or '.{{ .{f.name} = … }}' where the type is known)"
+            );
+            if (c.args.len == 1) {
+                const cx = b.x.c;
+                const new = fmt.alloc_print(
+                    b.al(), $"{cx.span_text(b.at(f.base.span))}{{ .{f.name} = {cx.span_text(b.at(c.args[0].span))} }}"
+                );
+                cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+            }
         } else {
             spelling.rep_like(
                 b, "S012", f.name_span, $"{tname(b, t)} has no function \'{f.name}'", f.name,
@@ -438,6 +451,18 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
     return call_fn(b, n, func, self_arg, c.args, self_n);
 }
 
+// 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a）。first：前面不用写的（self）有几个
+fn param_names(b: *Body, func: *const hir.Function, first: usize) []const u8 {
+    const ps = func.decl.params;
+    if (ps.len <= first) return "";
+    var names: []const u8 = "";
+    for p in ps[first..] {
+        if (p.name.len == 0) return "";
+        names = if (names.len == 0) p.name else fmt.alloc_print(b.al(), $"{names}, {p.name}");
+    }
+    return fmt.alloc_print(b.al(), $": its parameters are ({names})");
+}
+
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
 fn call_fn(
     b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize
@@ -465,7 +490,10 @@ fn call_fn(
             else fmt.alloc_print(b.al(), $"{need} to {want}");
         const more = if (func.variadic) " or more" else "";
         const plural = if (want == 1) "" else "s";
-        rep(b, "S010", n.span, $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}");
+        rep(
+            b, "S010", n.span,
+            $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func, first)}"
+        );
         return error_expr(b, n.span);
     }
     var out = List(*hir.Expr).init(b.al());
@@ -1879,7 +1907,10 @@ pub fn paste_call(
     var missing_ok = total <= f.params.len;
     for p in f.params[#min(total, f.params.len)..] { missing_ok = missing_ok and p.value != null; }
     if (!missing_ok) {
-        rep(b, "S010", n.span, $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}");
+        rep(
+            b, "S010", n.span,
+            $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}{param_names(b, func, self_n)}"
+        );
         return error_expr(b, n.span);
     }
     const errors_at_start = b.x.c.w.mark();
