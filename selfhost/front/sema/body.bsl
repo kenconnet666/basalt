@@ -2388,6 +2388,7 @@ fn bind_pattern(b: *Body, c: *ast.Capture, payload: ?*hir.Expr, into: *hir.Block
     if (c.name == "_") return;
     const ok = payload != null and !is_err(payload.ty);
     const l = declare_local(b, c.name, c.span, if (ok) payload.!.ty else b.tt().error_t, mut);
+    l.used = c.quiet;
     if (ok) into.stmts.push(b.al(), var_stmt(b, c.span, l, payload));
 }
 

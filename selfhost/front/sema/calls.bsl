@@ -76,6 +76,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     return call_failed(b, n, c);
                 }
                 if (spelling.missing_import(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
+                if (spelling.function_elsewhere(b, n.span, c.callee.span, c.args, name)) return call_failed(b, n, c);
                 spelling.rep_like(
                     b, "S001", c.callee.span, $"unknown function '{name}'", name, spelling.of_name(b.x, b, name, false)
                 );

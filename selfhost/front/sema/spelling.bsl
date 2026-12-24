@@ -189,7 +189,10 @@ const std_modules = [_][2][]const u8{
     .{ "fs", "std.io.fs" },
     .{ "ascii", "std.core.text.ascii" },
     .{ "regex", "std.core.text.regex" }, .{ "base64", "std.core.text.base64" }, .{ "hash", "std.core.hash" },
-    .{ "atomic", "std.core.atomic" }, .{ "collections", "std.core.collections" }, .{ "crypto", "std.crypto" },
+    .{ "atomic", "std.core.atomic" },
+    .{ "collections", "std.core.collections" },
+    .{ "seq", "std.core.seq" },
+    .{ "crypto", "std.crypto" },
     .{ "http", "std.http" }, .{ "compress", "std.compress" },
 };
 
@@ -200,6 +203,130 @@ const std_names = [_][2][]const u8{
     .{ "PriorityQueue", "std.core.collections" }, .{ "BitSet", "std.core.collections" },
     .{ "SmallList", "std.core.collections" }, .{ "ArrayHashMap", "std.core.collections" },
 };
+
+// 别的语言里随手就调的函数，这里是另一种写法。rewrite：写法能直接换时怎么换（实参的个数对不上就只说、不带改法）
+const Rewrite = enum {
+    none,
+    builtin, // 名字前面加 #（to 不空时名字也换成 to）
+    len, // len(x) → x.len
+    cast, // int(x) → x as to
+    range, // range(n) → [0..n)、range(a, b) → [a..b)
+};
+
+const Elsewhere = struct { names: []const []const u8, how: []const u8, rewrite: Rewrite = .none, to: []const u8 = "" };
+
+const printing = "printing is 'io.println(…)' (import std.io); values go in an interpolated string, '$\"{x}\"'";
+const allocating =
+    "memory comes from an allocator: 'mem.alloc(a, T, n)' with 'mem.free(a, s)', or 'mem.create(a, T)' with 'mem.destroy(a, p)' (import std.core.mem)";
+const functions_elsewhere = [_]Elsewhere{
+    .{
+        .names = &.{
+            "min", "max", "abs", "sqrt", "floor", "ceil", "round", "trunc", "pow", "sin", "cos", "tan", "asin", "acos",
+            "atan", "atan2", "exp", "log2", "log10", "panic", "size_of", "align_of", "offset_of", "type_name"
+        },
+        .how = "it's a builtin, written with '#'",
+        .rewrite = .builtin
+    },
+    .{ .names = &.{"sizeof"}, .how = "the size of a type is '#size_of(T)'", .rewrite = .builtin, .to = "size_of" },
+    .{
+        .names = &.{"alignof"},
+        .how = "the alignment of a type is '#align_of(T)'",
+        .rewrite = .builtin,
+        .to = "align_of"
+    },
+    .{ .names = &.{"offsetof"}, .how = "a field's offset is '#offset_of(T, \"field\")'" },
+    .{
+        .names = &.{ "len", "length", "size", "count", "strlen" },
+        .how = "the length is the field 'len': write 'x.len'",
+        .rewrite = .len
+    },
+    .{ .names = &.{"int"}, .how = "convert with 'as': 'x as i32'", .rewrite = .cast, .to = "i32" },
+    .{ .names = &.{"long"}, .how = "convert with 'as': 'x as i64'", .rewrite = .cast, .to = "i64" },
+    .{ .names = &.{ "float", "double" }, .how = "convert with 'as': 'x as f64'", .rewrite = .cast, .to = "f64" },
+    .{
+        .names = &.{ "str", "string", "String", "to_string", "toString", "repr" },
+        .how = "a value turns into text inside an interpolated string: 'io.println($\"{x}\")' prints it, 'fmt.alloc_print(a, $\"{x}\")' builds the text"
+    },
+    .{
+        .names = &.{"range"},
+        .how = "a range is written with brackets: '[0..n)' leaves n out, '[lo..hi]' takes hi",
+        .rewrite = .range
+    },
+    .{ .names = &.{ "print", "println", "printf", "fprintf", "puts", "echo" }, .how = printing },
+    .{ .names = &.{ "malloc", "calloc", "realloc", "free" }, .how = allocating },
+    .{ .names = &.{"exit"}, .how = "leave the program with 'process.exit(code)' (import std.io.process)" },
+    .{
+        .names = &.{"assert"},
+        .how = "there's no assert: write 'if (!cond) #panic(\"…\")' (in a test, 'try #expect(cond)')"
+    },
+};
+
+// 实参的原文；最外层有空白或者运算符（a + b）的套上括号，好接 .len、as
+fn operand_text(c: *Checker, text: []const u8, at: Span) []const u8 {
+    const s = text[at.begin..at.end];
+    var depth: i32 = 0;
+    for ch in s {
+        if (ch == '(' or ch == '[' or ch == '{') depth += 1;
+        if (ch == ')' or ch == ']' or ch == '}') depth -= 1;
+        const word = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_';
+        if (depth == 0 and !word and ch != '.' and ch != ')' and ch != ']') return fmt.alloc_print(c.al(), $"({s})");
+    }
+    return s;
+}
+
+const printers = [_][]const u8{ "console", "System", "Console", "cout", "stdout", "stderr" };
+
+/// 不认识的名字是别的语言里现成的对象（console.log、System.out、Math.sqrt）：这里怎么写；不是就是 null
+pub fn name_elsewhere(name: []const u8) ?[]const u8 {
+    for word in printers {
+        if (word == name) return printing;
+    }
+    if (name == "Math")
+        return "math is the builtins ('#sqrt(x)', '#min(a, b)', '#abs(x)', …) and the module std.core.math";
+    return null;
+}
+
+/// 没有的函数 name 是别的语言里随手就调的（len(xs)、sizeof(T)、int(x)、str(x)、range(n)、sqrt、printf、malloc……）：
+/// 说这里怎么写，写法能直接换的带改法。报了是 true。call：整个调用；callee：函数的名字；args：实参
+pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*ast.Node, name: []const u8) bool {
+    const c = b.x.c;
+    const at = b.at(callee);
+    if (at.unit >= c.w.prog.units.items.len) return false;
+    const text = c.w.prog.units.items[at.unit].text;
+    for e in functions_elsewhere {
+        var listed = false;
+        for word in e.names { listed = listed or word == name; }
+        if (!listed) continue;
+        c.err("S001", at, fmt.alloc_print(c.al(), $"unknown function '{name}': {e.how}"));
+        const whole = b.at(call);
+        const first = if (args.len != 0) b.at(args[0].span) else at;
+        var new: []const u8 = "";
+        switch (e.rewrite) {
+            .none => {},
+            .builtin => {
+                const to = if (e.to.len != 0) e.to else name;
+                c.fix(fmt.alloc_print(c.al(), $"write '#{to}'"), at, fmt.alloc_print(c.al(), $"#{to}"));
+            },
+            .len => {
+                if (args.len == 1) new = fmt.alloc_print(c.al(), $"{operand_text(c, text, first)}.len");
+            },
+            .cast => {
+                if (args.len == 1) new = fmt.alloc_print(c.al(), $"{operand_text(c, text, first)} as {e.to}");
+            },
+            .range => {
+                const s = text[first.begin..first.end];
+                if (args.len == 1) new = fmt.alloc_print(c.al(), $"[0..{s})");
+                if (args.len == 2) {
+                    const second = b.at(args[1].span);
+                    new = fmt.alloc_print(c.al(), $"[{s}..{text[second.begin..second.end]})");
+                }
+            },
+        }
+        if (new.len != 0) c.fix(fmt.alloc_print(c.al(), $"write '{new}'"), whole, new);
+        return true;
+    }
+    return false;
+}
 
 /// 不认识的名字 name（at 处）是标准库里要 import 才有的——模块（io.println(…) 的 io，后面跟着点才算）、容器（List）：
 /// 说 import 哪个，带补上那条 import 的改法。报了是 true。what：name / function / type（报错里的叫法）
@@ -273,6 +400,15 @@ const written_otherwise = [_]Otherwise{
     },
     .{ .on = .seq, .names = &.{ "len", "length", "size" }, .how = "the length is the field 'len', without '()'" },
     .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
+    .{
+        .on = .seq,
+        .names = &.{
+            "map", "filter", "select", "where", "reduce", "fold", "flat_map", "any", "all", "none", "find", "sum",
+            "take",
+            "skip", "zip", "group_by", "enumerate", "collect"
+        },
+        .how = "chains start from 'seq.items(xs)': 'seq.items(xs).filter(…).map(…)' (import std.core.seq)"
+    },
     .{ .on = .seq, .names = &.{ "first", "front", "head" }, .how = "the first one is 'xs[0]'" },
     .{ .on = .seq, .names = &.{ "last", "back" }, .how = "the last one is 'xs[^1]'" },
     .{
@@ -429,7 +565,10 @@ test "补 import 的表：每个模块的路径在标准库里都在、容器的
         const rel = m[1]["std.".len..].replace(al, ".", "/");
         const dir = io.path.join(al, std_dir, rel);
         const file = fmt.alloc_print(al, $"{dir}.bsl");
-        try #expect(io.exists(io.blocking(), dir) or io.exists(io.blocking(), file));
+        if (io.exists(io.blocking(), dir) or io.exists(io.blocking(), file)) continue;
+        // 不是文件夹也不是文件：上一层的 index.bsl 再导出的（std.core.seq 是 std/core/index.bsl 里的 pub import .collections.seq;）
+        const up = try io.read_file(io.blocking(), al, io.path.join(al, io.path.parent(dir), "index.bsl"));
+        try #expect(up.contains(fmt.alloc_print(al, $".{io.path.file_name(dir)};")) and up.contains("pub import ."));
     }
     const index = try io.read_file(io.blocking(), al, io.path.join(al, std_dir, "core/collections/index.bsl"));
     for m in std_names {
@@ -446,4 +585,20 @@ test "补 import 插在哪：第一条 import 前面；没有就在开头的注�
         == "//*\n说明\nimport 不算\n*//\n\n".len);
     try #expect(import_place("// 说明\nimport std.io;\nconst x = 1;\n") == "// 说明\n".len);
     try #expect(import_place("const x = 1;\npub import .a;\n") == "const x = 1;\n".len);
+}
+
+test "别的语言的函数的表：说换成内建的，内建里都有；名字不重复" {
+    for e, i in functions_elsewhere, [0..) {
+        for name in e.names {
+            if (e.rewrite == .builtin) {
+                const to = if (e.to.len != 0) e.to else name;
+                var known = false;
+                for bi in builtins { known = known or bi.name == to; }
+                try #expect(known);
+            }
+            for other in functions_elsewhere[i + 1 ..] {
+                for word in other.names { try #expect(word != name); }
+            }
+        }
+    }
 }

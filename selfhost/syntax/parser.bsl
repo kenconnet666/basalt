@@ -129,6 +129,18 @@ fn bracket_delta(k: Tok) i32 {
     };
 }
 
+// C 式数数的 for 各段的记号下标：名字；lo、hi 的头一个记号和结束的分号；右括号
+const CountingFor = struct {
+    name: usize,
+    lo: usize,
+    lo_end: usize,
+    hi: usize,
+    hi_end: usize,
+    close: usize,
+    inclusive: bool, // i <= hi
+    steady: bool, // hi 只是名字、数、取字段
+};
+
 // 看着像类型的名字（认别的语言的写法时用：int a 还是 a i32）：内建的、别的语言常见的、大写开头的
 fn type_word(word: []const u8) bool {
     if (word.len == 0) return false;
@@ -2116,15 +2128,22 @@ const Parser = struct {
     fn loop_range(self: *Parser, flags: u32) *Node {
         if (self.interval_ahead()) return self.interval(false);
         const lo = self.expr(flags);
-        if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
-            self.error_at(
-                self.cur_span(),
-                "write the range with brackets: '[lo..hi)' leaves hi out, '[lo..hi]' takes it, '[lo..)' has no end"
-            );
-            _ = self.advance();
-            if (self.cur() != .comma and self.cur() != .l_brace and self.cur() != .r_paren) _ = self.expr(flags);
-        }
-        return lo;
+        if (self.cur() != .dot2 and self.cur() != .dot2_eq) return lo;
+        // 0..3、0..=3（别的语言的写法）：报一条、带改法，照 [0..3) / [0..3] 接着解析，循环体照常查
+        const dots = self.cur_span();
+        const takes_end = self.cur() == .dot2_eq;
+        _ = self.advance();
+        var hi: ?*Node = null;
+        if (self.cur() != .comma and self.cur() != .l_brace and self.cur() != .r_paren) hi = self.expr(flags);
+        const inclusive = takes_end and hi != null;
+        const whole = Span{ .begin = lo.span.begin, .end = if (hi) |h| h.span.end else dots.end };
+        const hi_text = if (hi) |h| self.src[h.span.begin..h.span.end] else "";
+        const close = if (inclusive) "]" else ")";
+        self.remark(
+            dots, "write the range with brackets: '[lo..hi)' leaves hi out, '[lo..hi]' takes it, '[lo..)' has no end",
+            self.written(whole, fmt.alloc_print(self.a, $"[{self.src[lo.span.begin..lo.span.end]}..{hi_text}{close}"))
+        );
+        return self.make(whole, .{ .range = .{ .lo, .hi, .open_left = false, .inclusive } });
     }
 
     // switch 的分支项包括常量、.名字、区间和元组模式。区间写在 in 后面（in [1..5] =>，同成员测试；用户 2026-12-17 定）
@@ -2154,25 +2173,138 @@ const Parser = struct {
         if (self.cur() == .dot3) self.error_at(self.cur_span(), "write a closed interval as 'in [lo..hi]'");
         return item;
     }
+    // C 式的数数：for (var i = lo; i < hi; i += 1)，现在在 ( 上。认得出就给各段的记号下标；别的样子（两个变量、倒着数、步长不是 1）是 null
+    fn counting_for(self: *const Parser) ?CountingFor {
+        const open = self.pos;
+        var semis = [_]usize{ 0, 0 };
+        var found: usize = 0;
+        var close: usize = 0;
+        var depth: i32 = 0;
+        var i = open;
+        while (i < self.t.len and self.t[i].kind != .eof) {
+            const k = self.t[i].kind;
+            if (k == .l_brace or k == .r_brace) return null;
+            depth += bracket_delta(k);
+            if (depth == 0) {
+                close = i;
+                break;
+            }
+            if (depth == 1 and k == .semicolon) {
+                if (found == 2) return null;
+                semis[found] = i;
+                found += 1;
+            }
+            i += 1;
+        }
+        if (close == 0 or found != 2) return null;
+        // 头一段：[var / let / int] 名字 [: 类型] = lo
+        var eq = open + 1;
+        while (eq < semis[0] and self.t[eq].kind != .eq) eq += 1;
+        if (eq + 1 >= semis[0]) return null;
+        var name = eq - 1;
+        var j = open + 1;
+        while (j < eq) {
+            if (self.t[j].kind == .colon) {
+                name = j - 1;
+                break;
+            }
+            j += 1;
+        }
+        if (name <= open or self.t[name].kind != .identifier or name - open > 3) return null;
+        // 第二段：名字 < hi 或者 名字 <= hi
+        const cond = semis[0] + 1;
+        if (cond + 2 >= semis[1] or !self.same_name(cond, name)) return null;
+        const cmp = self.t[cond + 1].kind;
+        if (cmp != .lt and cmp != .lt_eq) return null;
+        // 第三段：i++、++i、i += 1、i = i + 1
+        const step = semis[1] + 1;
+        const stepped = switch (close - step) {
+            2 => (self.same_name(step, name) and self.t[step + 1].kind == .plus_plus)
+                or (self.t[step].kind == .plus_plus and self.same_name(step + 1, name)),
+            3 => self.same_name(step, name) and self.t[step + 1].kind == .plus_eq and self.is_one(step + 2),
+            5 => self.same_name(step, name)
+                and self.t[step + 1].kind == .eq
+                and self.same_name(step + 2, name)
+                and self.t[step + 3].kind == .plus
+                and self.is_one(step + 4),
+            else => false,
+        };
+        if (!stepped) return null;
+        var steady = true;
+        var h = cond + 2;
+        while (h < semis[1]) {
+            const k = self.t[h].kind;
+            if (k != .identifier and k != .int_lit and k != .dot) steady = false;
+            h += 1;
+        }
+        return .{
+            .name,
+            .lo = eq + 1,
+            .lo_end = semis[0],
+            .hi = cond + 2,
+            .hi_end = semis[1],
+            .close,
+            .inclusive = cmp == .lt_eq,
+            .steady
+        };
+    }
+
+    fn is_one(self: *const Parser, at: usize) bool {
+        return self.t[at].kind == .int_lit and self.text(at) == "1";
+    }
+
+    fn same_name(self: *const Parser, at: usize, name: usize) bool {
+        return self.t[at].kind == .identifier and self.text(at) == self.text(name);
+    }
+
     fn for_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // for
-        if (self.cur() == .l_paren) {
-            return self.reject_block(start, "write 'for item in items { ... }' or 'for i in [lo..hi) { ... }'");
-        }
         var caps = List(Capture).init(self.a);
         var operands = List(*Node).init(self.a);
-        while (true) {
-            var cap = Capture{};
-            self.capture_item(&cap);
-            caps.push(cap);
-            if (!self.accept(.comma)) break;
-        }
-        if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
-        const comptime_source = self.accept(.kw_comptime);
-        while (true) {
-            const item = self.loop_range(no_init | array_init);
-            operands.push(item);
-            if (!self.accept(.comma)) break;
+        var comptime_source = false;
+        if (self.cur() == .l_paren) {
+            const c = self.counting_for()
+                ?? return self.reject_block(
+                    start,
+                    "write 'for item in items { ... }' or 'for i in [lo..hi) { ... }'; a loop that counts another way is a 'while'"
+                );
+            const whole = self.cur_span().to(self.span_of(c.close));
+            const lo_text = self.src[self.span_of(c.lo).begin..self.span_of(c.lo_end - 1).end];
+            const hi_text = self.src[self.span_of(c.hi).begin..self.span_of(c.hi_end - 1).end];
+            const close = if (c.inclusive) "]" else ")";
+            // hi 是名字、数、取字段时循环里多半不变，改法直接给；别的（调函数……）每圈都重算，换成区间只算一次，不带改法
+            const fix: ?Fix = if (c.steady)
+                self.written(whole, fmt.alloc_print(self.a, $"{self.text(c.name)} in [{lo_text}..{hi_text}{close}"))
+            else null;
+            self.remark(whole, "a counting loop is written 'for i in [lo..hi) { … }' ('[lo..hi]' takes hi)", fix);
+            self.pos = c.lo;
+            const lo = self.expr(0);
+            self.pos = c.hi;
+            const hi = self.expr(0);
+            self.pos = c.close + 1;
+            caps.push(.{ .name = self.text(c.name), .span = self.span_of(c.name), .quiet = !c.steady });
+            operands.push(
+                self.make(lo.span.to(hi.span), .{ .range = .{
+                    .lo,
+                    .hi,
+                    .open_left = false,
+                    .inclusive = c.inclusive
+                } })
+            );
+        } else {
+            while (true) {
+                var cap = Capture{};
+                self.capture_item(&cap);
+                caps.push(cap);
+                if (!self.accept(.comma)) break;
+            }
+            if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
+            comptime_source = self.accept(.kw_comptime);
+            while (true) {
+                const item = self.loop_range(no_init | array_init);
+                operands.push(item);
+                if (!self.accept(.comma)) break;
+            }
         }
         if (self.cur() != .l_brace) {
             _ = self.error_expected("a braced loop body");

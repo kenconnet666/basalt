@@ -796,3 +796,58 @@ test "basalt fix：差一步就对的——if 里的 =、枚举成员没写点�
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：C 式的数数循环、不带括号的区间、range(n)、len(xs)、sizeof、int(x)、sqrt——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\const P = struct { x: i32 };
+        \\
+        \\pub fn main() void {
+        \\    const xs = [_]i32{ 1, 2, 3 };
+        \\    var n: i32 = sizeof(P) as i32 + int(sqrt(2.0)) + min(1, 2);
+        \\    for (var i = 0; i < len(xs); i++) {
+        \\        n += xs[i];
+        \\    }
+        \\    for (int i = 1; i <= 3; i += 1) {
+        \\        n += xs[i - 1];
+        \\    }
+        \\    for i in 0..xs.len {
+        \\        n += xs[i];
+        \\    }
+        \\    for i in range(3) {
+        \\        n += xs[i];
+        \\    }
+        \\    for i in range(1, len(xs)) {
+        \\        n += xs[i];
+        \\    }
+        \\}
+        \\
+    ;
+    const after =
+        \\const P = struct { x: i32 };
+        \\
+        \\pub fn main() void {
+        \\    const xs = [_]i32{ 1, 2, 3 };
+        \\    var n: i32 = #size_of(P) as i32 + #sqrt(2.0) as i32 + #min(1, 2);
+        \\    for i in [0..xs.len) {
+        \\        n += xs[i];
+        \\    }
+        \\    for i in [1..3] {
+        \\        n += xs[i - 1];
+        \\    }
+        \\    for i in [0..xs.len) {
+        \\        n += xs[i];
+        \\    }
+        \\    for i in [0..3) {
+        \\        n += xs[i];
+        \\    }
+        \\    for i in [1..xs.len) {
+        \\        n += xs[i];
+        \\    }
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

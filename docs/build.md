@@ -511,6 +511,10 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   带“声明处的 `const` 换成 `var`”的改法，参数说出是参数，`for` 的项说它是拷贝、要改元素用 `for *x in …`。
   还有（2026-12-23，用例 `sema/near_misses.bsl`）：`if (x = 1)` 说比较写 `==`（带改法）；`const c: Color = red` 这里要的枚举有这个成员，说写 `.red`（带改法）；
   `for x in list` 说遍历它的 `.items`（带改法）；`io.println(n)` 给了数 / bool / 枚举，说放进 `$"…"`（带改法）；`+` `*` 碰到 `?T` / `!T` 带“先取出来”的那半句。
+  别的语言里随手就调的函数和对象（`spelling.bsl` 的 `functions_elsewhere`，用例 `sema/other_languages5.bsl`）：`len(xs)` → `xs.len`、`sizeof(T)` → `#size_of(T)`、
+  `int(x)` → `x as i32`、`sqrt` / `min` / `abs` 这些 → 前面加 `#`、`range(n)` → `[0..n)`（都带改法）；`str(x)`、`printf`、`malloc`、`exit`、`assert`、
+  `console.log`、`Math.sqrt`、数组上的 `map` / `filter`（从 `seq.items(xs)` 开始）只说这里怎么写。C 式的数数循环 `for (var i = lo; i < hi; i++)` 照
+  `for i in [lo..hi)` 接着解析、循环体照常查；`hi` 是名字、数、取字段时带改法（调函数的每圈重算，换成区间只算一次，不带）；`for i in 0..n` 同样接着解析、带改法。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
   分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、

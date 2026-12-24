@@ -51,7 +51,7 @@ pub fn main() void {
     } finally {
         n += 1;
     }
-    println("x"); // #error(S001): unknown function 'println'; did you mean 'io.println'?
+    println("x"); // #error(S001): unknown function 'println': printing is 'io.println(…)' (import std.io)
     io.println($"{n} {fails() catch 0}");
 }
 

@@ -251,6 +251,7 @@ fn bind_inline_capture(b: *Body, c: *ast.Capture, v0: *hir.Expr, into: *hir.Bloc
         return if (c.destructure or c.name == "_") null else b.find_local(c.name);
     }
     const l = declare_local(b, c.name, c.span, v.ty, false);
+    l.used = c.quiet;
     b.ct_values.put(b.al(), l, v);
     return l;
 }
