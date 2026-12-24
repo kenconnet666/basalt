@@ -153,9 +153,38 @@ fn sizes() void {
     _ = #type_kind(u8) == .int and #elem(u8) == u8; // #error(S002): #elem takes a pointer
 }
 
+// 编译期实参里有一个字段写错了：只报写错的那一处，不拿它造实例（实例里编译期用到那个字段，会跟着报一条“用了没设过的值”）
+const Side = enum { start, end };
+const Look = struct { side: ?Side = null, gap: ?u32 = null };
+
+fn set_fields(look: Look) usize {
+    var n: usize = 0;
+    for f in #fields(Look) {
+        if (#field(look, f.name)) |_| n += 1;
+    }
+    return n;
+}
+
+fn Laid(comptime look: Look) type {
+    return struct {
+        const n = comptime set_fields(look);
+        pub const list: [n]u8 = undefined;
+    };
+}
+
+fn laid(comptime look: Look) usize {
+    return Laid(look).list.len;
+}
+
+fn looks() void {
+    _ = laid(.{ .side = .end, .gap = 1 });
+    _ = laid(.{ .side = .flex_start, .gap = 1 }); // #error(S012): Side has no member 'flex_start'
+}
+
 pub fn main() void {
     uses(1);
     types();
     layouts();
     sizes();
+    looks();
 }

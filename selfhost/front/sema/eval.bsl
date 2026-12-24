@@ -657,6 +657,11 @@ const Interp = struct {
 
     fn eval(self: *Interp, e: *hir.Expr) Val {
         if (self.stop() or !self.tick(e.span)) return .undef;
+        // 检查器在这里报过错（.{ .a = .写错的名字 } 的那个字段）：悄悄停下，不跟着再报一条“用了没设过的值”
+        if (e.ty.data == .error_) {
+            self.failed = true;
+            return .undef;
+        }
         switch (e.data) {
             .int => |v| return self.int(fit(v, e.ty)),
             .float => |v| return .{ .float = v },

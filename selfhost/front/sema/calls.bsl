@@ -1048,7 +1048,7 @@ fn generic_call(
 // 编译期参数的值（实参或者默认值，已经折过；调了函数的交给解释器算）：整数、bool、字符串，或者由它们组成的常量结构体、数组（按渲染出的键分实例）；
 // 不是的报 S019，报过错的给 null
 fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
-    if (is_err(e.ty)) return null;
+    if (broken(e)) return null;
     return comptime_value(b, e, at) ?? {
         rep(
             b, "S019", at,
@@ -1056,6 +1056,22 @@ fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
         );
         return null;
     };
+}
+
+// 常量里有没有报过错的部分（.{ .a = .写错的名字 }：那个字段是错的，整个字面量的类型还是对的）。有的话不拿它造实例：
+// 实例里编译期一用到那个字段，又会报一条和写错的地方不相干的错
+fn broken(e: *const hir.Expr) bool {
+    if (is_err(e.ty)) return true;
+    switch (e.data) {
+        .struct_init, .array_init => |xs| {
+            for x in xs { if (broken(x)) return true; }
+            return false;
+        },
+        .union_init => |u| return if (u.payload) |x| broken(x) else false,
+        .opt_wrap, .const_slice => |x| return broken(x),
+        .cast => |c| return broken(c.value),
+        else => return false,
+    }
 }
 
 // 编译期就知道的值 → 绑定；算不出来的是 null，不报错
