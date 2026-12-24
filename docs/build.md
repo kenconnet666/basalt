@@ -365,7 +365,7 @@ std 的容器照装着的东西显示（`std/diag/debugger/containers.bsl`；最
 `Deque` 从头到尾按顺序，`HashMap` 是 `len=3 { 键: 值, … }`，`Set` 是 `len=1 { 键 }`；取字段（`p m.count`、`p xs.items[1]`）、在编辑器里展开看到的还是它自己的字段。
 指着一个函数入口的指针带上 `(fn 名字)`，指着有名字的全局变量、接口的表的带上 `(名字)`（不写 `fn`：原来一律写成 `fn`）。
 `until 函数名` / `until 文件:行`（`u`）跑到那里停下：下一个临时的断点、继续，停下以后（停在哪都算）撤掉，那里本来就有断点的留着；
-`up` / `down` 往外、往里换一帧（同 `frame N`）。MCP 的 `debug_step` 也收 `until`。
+`up` / `down` 往外、往里换一帧（同 `frame N`）。MCP 的 `debug_step` 也收 `until`；直接用调试器库的是 `Debugger.run_to_line` / `run_to_function`。
 断点下好、列出来（`breaks`）时写明落在哪一行、哪个函数和它的条件：给的那一行没有代码时落在后面最近的有代码的一行；同一行在贴进调用处的函数
 （`io.println($"…")`）里的那部分不另算一个落点（原来 continue 一次还停在同一行）。找不到时说是没有这个函数、还是那一行以后没有代码。
 断点下在 `switch` 的分支那一行（`.rect => |q| q.w * q.h`）时捕获的变量已经有值：给它赋值的那几条指令记在 `switch` 那一行上

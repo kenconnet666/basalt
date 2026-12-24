@@ -437,6 +437,23 @@ pub const Debugger = struct {
         }
     }
 
+    /// 跑到 file 的第 line 行停下：下一个临时的断点、继续，停下以后（停在哪都算：别的断点、出错、退出）撤掉；
+    /// 那里本来就有断点的用它、不撤。那一行以后没有代码是 error.not_found
+    pub fn run_to_line(self: *Debugger, file: []const u8, line: u32) !Event {
+        const fresh = self.next_id; // 这以后的编号是这次新下的
+        const id = try self.break_line(file, line);
+        defer { if (id >= fresh) self.clear_break(id); }
+        return self.resume();
+    }
+
+    /// 同 run_to_line，跑到一个函数的开头
+    pub fn run_to_function(self: *Debugger, name: []const u8) !Event {
+        const fresh = self.next_id;
+        const id = try self.break_function(name);
+        defer { if (id >= fresh) self.clear_break(id); }
+        return self.resume();
+    }
+
     // 在源文件（路径结尾对得上）的某一行上下断点；这一行没有代码时落在后面最近有代码的行
     pub fn break_line(self: *Debugger, file: []const u8, line: u32) !u32 {
         var arena = mem.Arena.init(self.a);
@@ -1177,14 +1194,15 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     const rid = try d.break_line("debugger/index.bsl", l2);
     try #expect(d.locate(a, d.break_addr(rid).!).!.line == l2);
     d.clear_break(rid);
-    // 继续：先拿掉第一个断点（已经过了），再停在第二个函数开头
+    // 继续：先拿掉第一个断点（已经过了），再跑到第二个函数开头
     d.clear_break(id);
-    const id2 = try d.break_function("debuggee_two");
-    const ev2 = try d.resume();
+    const ev2 = try d.run_to_function("debuggee_two"); // 临时的断点：停下就撤
     try #expect(ev2 == .breakpoint);
-    try #expect(ev2.breakpoint == id2);
     try #expect(d.location(a).!.func.contains("debuggee_two"));
-    d.clear_break(id2);
+    try #expect(d.bps.items.len == 0);
+    // 跑到某一行也一样；那一行后面没有代码的下不了
+    try #expect_error(error.not_found, d.run_to_line("debugger/index.bsl", 4_000_000));
+    try #expect(d.bps.items.len == 0);
     // 跑到结束：退出码 0（测试通过）
     const ev3 = try d.resume();
     try #expect(ev3 == .exited);
