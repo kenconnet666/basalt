@@ -149,6 +149,21 @@ const Trace = struct {
         self.out.flush();
     }
 
+    // 一帧都没认出来（没带调试信息、符号化的库用不了）：把地址打出来，拿 llvm-symbolizer / atos 还能查——
+    // 原来只剩一行 "stack trace:"（2026-12-23 macOS 的 CI 上崩了什么都看不到）
+    fn bare(self: *Trace, pcs: []const usize) void {
+        if (self.shown != 0) return;
+        for pc in pcs[0..#min(pcs.len, 32)] {
+            self.out.text("  #");
+            self.out.number(self.shown);
+            self.out.byte(' ');
+            self.out.hex(pc as u64);
+            self.out.text("  (no symbols)\n");
+            self.shown += 1;
+        }
+        self.out.flush();
+    }
+
     @inline(.never)
     fn panic_frames(self: *Trace, pcs: []const usize) void {
         var entries: [16]FrameInfo = undefined;
@@ -199,6 +214,7 @@ export fn bs_print_frames(pcs: [*]const usize, n: u32, expand_inline: bool) void
         trace.panic_frames(pcs[0..n]);
     } else {
         trace.crash_frames(pcs[0..n]);
-        streams.flush_stderr();
     }
+    trace.bare(pcs[0..n]);
+    if (!expand_inline) streams.flush_stderr();
 }
