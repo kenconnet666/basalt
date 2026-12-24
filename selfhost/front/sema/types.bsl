@@ -102,6 +102,7 @@ pub const StructInfo = struct {
     byte_packed: bool = false, // @layout(.packed)：按字节紧排
     gpu: u8 = 0, // @layout(.std430 / .std140 / .scalar)：1、2、3，按 GPU 缓冲的规则排（0 是不是）
     align: u32 = 0, // 类型上的 @align(n)
+    ct_only: u8 = 0, // comptime_only 的结果：0 没记，1 不是，2 是
 
     pub fn structural(self: *const StructInfo) bool {
         return self.shape != .declared;
@@ -1510,13 +1511,33 @@ pub fn comptime_only(t: *const Type) bool {
         .pointer => |p| return comptime_only(p.elem),
         .optional => |e| return comptime_only(e),
         .struct_ => |s| {
+            // 结果记在类型上（StructInfo.ct_only）：每个局部变量、每次调用都问一遍，字段多、套得深的结构体（查询的计划）
+            // 每次都往里走到底，在采样里占百分之三。“是”不会再变（字段只多不少）；“不是”要字段都定下来了才记
+            if (s.ct_only != 0) return s.ct_only == 2;
+            var sure = (s.structural() or s.named.state == .resolved) and !s.named.partial;
+            var yes = false;
             for f in s.fields.items {
-                if (field_comptime_only(f.ty)) return true;
+                if (field_comptime_only(f.ty)) {
+                    yes = true;
+                    break;
+                }
+                if (!field_settled(f.ty)) sure = false;
             }
-            return false;
+            if (yes or sure) s.ct_only = if (yes) 2 else 1;
+            return yes;
         },
         else => return false,
     }
+}
+
+// 按值套着的结构体问过、而且记下了结果（它自己的字段都定下来了）
+fn field_settled(t: *const Type) bool {
+    return switch (t.data) {
+        .struct_ => |s| s.ct_only != 0,
+        .array => |r| field_settled(r.elem),
+        .optional => |e| field_settled(e),
+        else => true,
+    };
 }
 
 // 结构体的字段：按值套着的（结构体、数组、可空）往里看（关系图 .{ .User = .{ .posts = Relation } }）；
