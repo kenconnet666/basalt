@@ -1,0 +1,31 @@
+// 别的语言带过来的写法：Rust / Kotlin 的 if c { a } else { b }（块当值）、Java / C# 的 default =>——各报一条、带改法，
+// 照这里的写法接着解析，后面不连带报错（basalt fix 改完就能过）
+import std.io;
+
+fn size(n: i32) []const u8 {
+    return if (n > 3) { "big" } // #error(P001): a block has no value here (its last line isn't its result): write the value without the braces, 'if (cond) a else b'
+        else { "small" }; // #error(P001): a block has no value here
+}
+
+fn step(n: i32) i32 {
+    const v = if (n > 3) { n * 2 } else if (n > 1) n + 1 else 0; // #error(P001): a block has no value here
+    return v;
+}
+
+fn word(n: i32) []const u8 {
+    return switch (n) {
+        1 => "one",
+        default => "many", // #error(P001): the prong for everything else is 'else => …' here
+    };
+}
+
+// 不算的：照常的块、空块、以调用结尾的（只是漏了分号，照旧说缺分号）
+fn plain(n: i32) void {
+    if (n > 3) { io.println("big"); } else {}
+    if (n > 3) { io.println("big") } // #error(P001): expected ';', found '}'
+}
+
+pub fn main() void {
+    io.println($"{size(1)} {step(1)} {word(1)}");
+    plain(1);
+}

@@ -1729,6 +1729,51 @@ const Parser = struct {
         return if (self.cur() == .l_brace) self.block() else self.assign_expr();
     }
 
+    // Rust、Kotlin 的 if c { a } else { b }：块里只有一个值、后面没有分号。这里块没有值：是这种写法时给右花括号的下标。
+    // 里面有分号、赋值的，以调用、块结尾的（多半只是漏了分号）不算
+    fn value_block_end(self: *const Parser) ?usize {
+        if (self.cur() != .l_brace) return null;
+        switch (self.t[self.pos + 1].kind) {
+            .r_brace, .kw_return, .kw_break, .kw_continue, .kw_const, .kw_var, .kw_defer, .kw_errdefer, .kw_if,
+            .kw_while, .kw_for, .kw_switch => return null,
+            else => {},
+        }
+        var depth: usize = 0;
+        var i = self.pos + 1;
+        while (i < self.t.len) : (i += 1) {
+            const k = self.t[i].kind;
+            if (k == .eof or k == .semicolon or is_assign_op(k)) return null;
+            if (k == .l_brace or k == .dot_brace or k == .l_paren or k == .l_bracket) depth += 1;
+            if (k == .r_paren or k == .r_bracket) {
+                if (depth == 0) return null;
+                depth -= 1;
+            }
+            if (k == .r_brace) {
+                if (depth == 0) break;
+                depth -= 1;
+            }
+        }
+        if (i >= self.t.len) return null;
+        const last = self.t[i - 1].kind;
+        if (last == .r_paren or last == .r_brace) return null;
+        return i;
+    }
+
+    // if 的分支：同 branch；别的语言里当值用的块（{ a }）说这里怎么写、带改法，照里面那个值接着解析（后面不再连带报错）
+    fn if_branch(self: *Parser) *Node {
+        const end = self.value_block_end() ?? return self.branch();
+        const whole = self.span_of(self.pos).to(self.span_of(end));
+        self.remark(
+            whole,
+            "a block has no value here (its last line isn't its result): write the value without the braces, 'if (cond) a else b'",
+            self.written(whole, self.src[self.t[self.pos + 1].begin..self.t[end - 1].end])
+        );
+        _ = self.advance();
+        const value = self.expr(0);
+        _ = self.expect(.r_brace);
+        return value;
+    }
+
     // 语句开头的别的语言的写法：++i; / --i;、pass;、unless (…) { … } / until (…) { … }、delete p;。
     // 都说这里怎么写（能换的带改法），这条语句跳过去，给一个空块
     fn foreign_stmt(self: *Parser, start: usize) ?*Node {
@@ -2964,12 +3009,12 @@ const Parser = struct {
             );
             _ = self.advance();
         }
-        const then = self.branch();
+        const then = self.if_branch();
         var otherwise: ?*Node = null;
         var else_cap: ?*Capture = null;
         if (self.accept(.kw_else)) {
             if (self.starts_capture()) else_cap = self.capture();
-            otherwise = if (self.cur() == .kw_if) self.if_expr() else self.branch();
+            otherwise = if (self.cur() == .kw_if) self.if_expr() else self.if_branch();
         } else if (self.peek(1) == .l_paren
                 and (self.is_ident("elif") or self.is_ident("elsif") or self.is_ident("elseif"))) {
             // 别的语言的 elif：说这里怎么写，照 else if 接着解析
@@ -3979,7 +4024,8 @@ const Parser = struct {
             }
             if (self.accept(.kw_else)) {
                 pr.is_else = true;
-            } else if (self.is_ident("_") and self.peek(1) == .fat_arrow) { // Rust 的 _ =>
+            } else if ((self.is_ident("_") or self.is_ident("default")) and self.peek(1) == .fat_arrow) {
+                // Rust 的 _ =>、Java / C# 的 default =>
                 self.remark(
                     self.cur_span(), "the prong for everything else is 'else => …' here",
                     self.written(self.cur_span(), "else")
