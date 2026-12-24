@@ -523,7 +523,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   块当值（用例 `sema/other_languages21.bsl`）：Rust / Kotlin 的 `if c { a } else { b }`——if 的分支是只有一个值、没有分号的块，说“块没有值、去掉花括号”，
   带改法、照里面那个值接着解析（原来每个分支报“缺分号”再连带一条 S002）；里面有分号、赋值的，以调用、块结尾的（多半只是漏了分号）不算（`parser.if_branch`）。
   `for (k, v) in m`：圆括号里一对名字、后面没写 enumerate 的多半是映射的键和值，把映射的写法（`for e in m { … e.key … e.value … }`）也说上（原来只说下标）。
-  `struct(T) { … }` 说带类型参数的类型怎么声明（`const Stack(T: type) = struct { … };`；括号里是位宽的照旧说 packed）；`anytype`、`auto`、`any` 当类型说写 `$T`。
+  `struct(T) { … }` 说带类型参数的类型怎么声明（`const Stack(T: type) = struct { … };`；括号里是位宽的照旧说 packed）；Zig 的 `anytype` 当类型说写 `$T`（`any`、`auto` 原来就有说法）。
   `a.free(xs)`：接口的方法调错了个数、声明它的模块里另有同名的函数时说那个函数（`mem.free(a, xs)`；`spelling.module_function`）。
   `Shape.circle(2.0)` 说联合体的值写 `Shape{ .circle = 2.0 }`，枚举和写成文本的成员名（`c == "red"`、`const c: Color = "red"`）说写 `.red`（都带改法）；
   参数个数不对时接着说参数都叫什么（`m.put("a", 1)`：`its parameters are (a, k, v)`）。

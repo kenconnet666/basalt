@@ -96,7 +96,7 @@ const elsewhere = [_][2][]const u8{
 const TypeElsewhere = struct { names: []const []const u8, how: []const u8, to: []const u8 = "", args: usize = 0 };
 const types_elsewhere = [_]TypeElsewhere{
     .{
-        .names = &.{ "anytype", "auto", "any", "Any", "dynamic", "Object", "object" },
+        .names = &.{"anytype"}, // Zig 的；any、auto 这些下面另有说法
         .how = "a parameter of any type names its type where it's first used, with a '$': 'x: $T' (later just 'T')",
         .to = "",
         .args = 0
