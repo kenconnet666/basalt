@@ -417,6 +417,7 @@ const Gen = struct {
             .ctz => return fmt.alloc_print(self.a, $"countTrailingZeros({self.expr(args[0])})"),
             .bit_reverse => return fmt.alloc_print(self.a, $"reverseBits({self.expr(args[0])})"),
             .black_box => return self.expr(args[0]),
+            .bounds => return self.expr(args[0]), // 运行时的下标（v[i]）：值就是它自己，GPU 上不查越界
             else => {
                 self.fail(fmt.alloc_print(self.a, $"the builtin {n.op} has no WGSL form"));
                 _ = e;

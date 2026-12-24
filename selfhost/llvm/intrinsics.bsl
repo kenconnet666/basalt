@@ -42,7 +42,11 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
             const mn = op == .min;
             if (t == input and t.data == .float and t.data.float == .f128)
                 return .{ .a = quad_min_max(e, mn, a0.!, v[1].a.!) };
-            const name = if (t.data == .float) (if (mn) "llvm.minimumnum" else "llvm.maximumnum") // 有 NaN 时取不是 NaN 的那个
+            // 浮点：有 NaN 时取不是 NaN 的那个。SPIR-V 的后端（LLVM 23）选不出 minimumnum / maximumnum，认 minnum / maxnum
+            // （GLSL.std.450 的 NMin / NMax，同样跳过 NaN；只是 -0 和 +0 谁小不定，着色器里不看这个）
+            const spirv = e.opts.platform.arch == .spirv;
+            const name = if (t.data == .float) (if (spirv) (if (mn) "llvm.minnum" else "llvm.maxnum")
+                else if (mn) "llvm.minimumnum" else "llvm.maximumnum")
             else if (mn) (if (sg) "llvm.smin" else "llvm.umin") else if (sg) "llvm.smax" else "llvm.umax";
             return .{ .a = e.call_intrinsic(name, &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },

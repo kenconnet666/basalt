@@ -2745,6 +2745,8 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
 | `gpu.global_id()` / `local_id()` / `group_id()` / `num_groups()` | `#Vector(3, u32)`：`llvm.spv.thread.id` / `thread.id.in.group` / `group.id` / `num.workgroups` |
 | `gpu.barrier()` | `llvm.spv.group.memory.barrier.with.group.sync`（执行和工作组内存一起） |
 | `#sqrt`、`#sin` 这些 | LLVM 照 GLSL.std.450 出 |
+| 浮点的 `#min` / `#max` | `llvm.minnum` / `llvm.maxnum`（GLSL.std.450 的 NMin / NMax；别的目标用的 minimumnum / maximumnum LLVM 23 的 SPIR-V 后端选不出指令，2026-12-24） |
+| 向量按运行时的下标取分量（`q.radius[i]`） | 整个向量读出来再 `extractelement`（OpVectorExtractDynamic）；向量在变量里时也不走分量的地址（那样后端翻 load 时崩，2026-12-24）。用例 `tests/spirv/quad.bsl` |
 | 出完的 `.spv` | 每个入口的接口只留它的调用树里用到的全局变量（`selfhost/llvm/spirv.bsl`，同 spirv-opt 的 `--remove-unused-interface-variables`）：LLVM 23 的后端把所有全局变量列进每个入口，几个计算核各有 push constant 时每个入口都“有几个”，Vulkan 不许 |
 
 - GPU 的模块里不能用的（检查时报，只查走得到的代码）：分配、IO、线程、`Fn` 值和函数指针、递归、取存储缓冲 / 共享内存的地址、`[*]T`、`threadlocal`、协程；

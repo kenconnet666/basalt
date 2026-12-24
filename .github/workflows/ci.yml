@@ -357,6 +357,13 @@ jobs:
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/texture.bsl --target=wgsl-webgpu --out-dir=basalt-out/txw
           grep -q 'textureSample(' "$(find basalt-out/txw -name '*.wgsl' | head -1)"
           echo ok
+      - name: 界面库画矩形的着色器要的几样（浮点的 min / max、向量按运行时的下标取分量）编成 SPIR-V、WGSL
+        run: |
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/quad.bsl --target=spirv-vulkan --out-dir=basalt-out/qd
+          [ "$(head -c4 "$(find basalt-out/qd -name '*.spv' | head -1)" | od -An -tx1 | tr -d ' ')" = "03022307" ]
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/quad.bsl --target=wgsl-webgpu --out-dir=basalt-out/qdw
+          grep -q 'radius\[' "$(find basalt-out/qdw -name '*.wgsl' | head -1)"
+          echo ok
       - name: 带缓冲参数的辅助函数译成 WGSL（按调用的缓冲各出一份）
         run: |
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/helper.bsl --target=wgsl-webgpu --out-dir=basalt-out/hp

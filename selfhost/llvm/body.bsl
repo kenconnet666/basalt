@@ -607,7 +607,9 @@ const Body = struct {
             },
             .local, .field, .deref, .payload, .err_value => return self.load(x),
             .index => |ix| {
-                if (ix.base.ty.data == .vector and !is_place(ix.base)) { // 向量值的一个分量：debug 档查下标，取出来
+                // 向量值的一个分量：debug 档查下标，取出来。SPIR-V 上向量在变量里时也整个读出来再取：
+                // 运行时的下标走地址的话（分量的地址 + load）SROA 换不掉，LLVM 23 的 SPIR-V 后端翻这个 load 时崩
+                if (ix.base.ty.data == .vector and (!is_place(ix.base) or e.opts.platform.arch == .spirv)) {
                     const vec = self.value(ix.base).a;
                     const i = self.value(ix.index).a.!;
                     if (ix.checked and e.opts.checks)
