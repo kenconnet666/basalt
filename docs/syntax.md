@@ -557,6 +557,7 @@ const bool same = geo_Point_eq(a, b);
 ```
 
 - 生成的就是普通函数，名字同第 6 节的运算符（`_eq`、`_lt`），手写了的就用手写的；`.hash` 生成的方法叫 `hash`（`p.hash()` 也能调）。泛型类型的实例也能 derive（方法跟实例一样在用到的文件里生成）。
+- 类型里套的类型（`pub const Key = struct { … };` 写在另一个结构体里、类型函数 `return struct { … }` 里）上的属性同模块级的一样生效：`@derive`、`@flags`、`@layout`……（用例 `run/derive_nested`；2026-12-24 以前套在里面的把属性丢了）。
 - 每个字段用它自己的 `==` / 哈希 / 打印：数、`bool`、枚举、指针照 C（`.order` 里 `bool` 和枚举按整数比），`[]const u8` 比内容（`.order` 不收），结构体字段用它的 `operator==` / `hash` / `operator<`（也可以是 derive 的）；
   `.eq` 收数组（逐个元素比，元素照上面的规矩；64 个以内展开写，第十三批移植引擎的 `[3]Vec2d` 时补的）；切片一样长、逐个元素比（`.hash` 把长度和每个元素的混在一起），循环在 `std.core.collections.slice` 的 `eql` / `hash` 里；更长的数组现在报错（要自己写）；字段不支持时编译错误，指到那个字段。`@derive` 现在只用在结构体上（联合以后）。
 - `.format` 写 `Point{ .x = 1, .name = "a", .c = .red }`（同 Zig 的写法：字符串加引号、不转义，枚举前面加点；字段按插值字符串的洞写，结构体字段要有自己的 `format`）；格式参数 `spec` 现在不看。要 `std.core.fmt`（用了 `std.core.io` 就有）。

@@ -2275,6 +2275,7 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
         const inner = nt.named().!;
         inner.name = fmt.alloc_print(x.al(), $"{nd.name}.{v.name}");
         inner.env = x.env;
+        inner.attrs = v.attrs; // @derive、@layout 这些，同模块级的（原来没带过来：类型里套的类型写了 @derive(.eq) 也用不了 ==）
         inner.outer = t; // 它里面直接写的名字也查外面的类型（self: *Guard）
         s.kind = .type;
         s.ty = nt;
