@@ -2129,6 +2129,38 @@ pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
     return out.to_owned_slice(a);
 }
 
+/// 一条诊断带的一个改法：at 是那条诊断的位置（光标在这上面时给出来），guess 是猜的（拼错的名字换成最像的，不当首选）
+pub const Fix = struct { at: Span, title: []const u8, guess: bool = false, edits: []RenameEdit };
+
+/// 这个文件里诊断带的全部改法（检查器报的和语法报的），按位置排。不经协议的使用方（界面库的编辑器）拿它做快速修复：
+/// 一次取回来、跟着诊断一起留着，光标到哪条上就给哪条的
+pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32) []Fix {
+    var out: RawList(Fix) = .{};
+    for *d in an.w.diags.items {
+        if (d.span.unit != unit) continue;
+        for fix in d.fixes.items {
+            var edits = List(RenameEdit).init(a);
+            for e in fix.edits {
+                if (an.known(e.span)) edits.push(.{ .at = e.span, .text = e.text });
+            }
+            out.push(a, .{ .at = d.span, .title = fix.title, .guess = fix.guess, .edits = edits.to_owned_slice() });
+        }
+    }
+    const shown = an.prog.units.items[unit].path;
+    for d in an.prog.diags.items {
+        const fix = d.fix ?? continue;
+        if (d.file != shown) continue;
+        const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = fix.begin, .end = fix.end }, .text = fix.text }};
+        out.push(a, .{
+            .at = .{ .unit, .begin = d.begin, .end = d.end },
+            .title = fix.title,
+            .edits = mem.dupe(a, RenameEdit, &edits)
+        });
+    }
+    out.items.sort_by(|x, y| => x.at.begin < y.at.begin);
+    return out.to_owned_slice(a);
+}
+
 // LSP 的 textDocument/codeAction：changes 换成协议的写法
 pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding) []Action {
     const list = changes(an, a, unit, begin, end);
@@ -3084,4 +3116,27 @@ test "LSP 的查询：没写类型的结构体的字段跳到同一个函数里�
     }
     try #expect(kinds.items.len == 3 and kinds.items[0] == token_type(.field) and kinds.items[1] == kinds.items[2]
         and kinds.items[0] == kinds.items[1]);
+}
+
+test "LSP 的查询：别的语言的写法带快速修复（&& 换成 and、let 换成 const）；fixes 给出这个文件里诊断带的全部改法" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "const P = struct { width: u32 };\n\npub fn main() void {\n    let p = P{ .width = 2 };\n    if (p.width == 2 && p.widht == 3) {}\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "foreign", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    const at = f.pos(u, "&&");
+    const and_fix = to_json(a, code_actions(f.an, a, u, at, at + 2, .utf16));
+    try #expect(and_fix.contains("\"title\":\"write 'and'\"")
+        and and_fix.contains("\"newText\":\"and\"")
+        and and_fix.contains("\"isPreferred\":true"));
+    const all = fixes(f.an, a, u);
+    try #expect(all.len == 3); // let、&&、widht，按位置排
+    try #expect(all[0].title == "write 'const'" and all[0].edits[0].text == "const" and !all[0].guess);
+    try #expect(all[1].title == "write 'and'" and all[1].at.begin == at and all[1].at.end == at + 2);
+    try #expect(all[2].title == "change to 'width'" and all[2].guess);
 }
