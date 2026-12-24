@@ -632,6 +632,12 @@ pub const Cx = struct {
     // 标量子查询：一对多关系里排好序的第一行（first）/ 第 i 行（at(i)，i 是整数字面量、从 0 数）的一个值，没有就是 NULL——
     // (SELECT 值 FROM 目标 WHERE 外键 = 父键 [AND 条件] [ORDER BY …] LIMIT 1 OFFSET i)；内层的范围变量同 any 的 lambda 参数
     pub fn scalar_sub(self: *Cx, qn: *ast.Node, c: ast.Call) u32 {
+        const step = c.callee.data.field;
+        self.note_step(
+            step.name_span,
+            if (step.name == "first") "first(): the value in the first row (a scalar subquery)"
+                else "at(i): the value in row i (a scalar subquery)"
+        );
         const nq = qn.data.query;
         const c0 = &nq.clauses[0];
         const src = c0.expr ?? {
@@ -1062,6 +1068,8 @@ pub const Cx = struct {
                     and f.base.data.field.name == "key"
                     and f.base.data.field.base.data == .ident
                     and f.base.data.field.base.data.ident == g) {
+                self.note_group_use(f.base.data.field.base, "key", f.base.data.field.name_span);
+                self.note_part(f.name_span, "a column of the group's key");
                 for nm, i in self.group_fields.items, [0..) {
                     if (nm != f.name) continue;
                     const id = self.push_node("group_key", &.{self.item("n", self.int(i + 1))});
@@ -1090,6 +1098,7 @@ pub const Cx = struct {
         if (is_date_part(f.name)) {
             if (self.chain_type(f.base)) |bt| {
                 if (is_date_type(bt)) {
+                    self.note_part(f.name_span, fmt.alloc_print(self.al(), $"{f.name}: this part of the date"));
                     const a = self.ser(f.base);
                     return self.call_node(f.name, a, a);
                 }
@@ -1099,6 +1108,7 @@ pub const Cx = struct {
         if (f.name == "len") {
             if (self.chain_type(f.base)) |bt| {
                 if (is_string(bt)) {
+                    self.note_part(f.name_span, "len: the number of bytes");
                     const a = self.ser(f.base);
                     return self.call_node("octet_length", a, a);
                 }
@@ -1291,7 +1301,8 @@ pub const Cx = struct {
                 and c.callee.data.field.base.data.ident == "fmt"
                 and c.args.len == 2
                 and c.args[1].data == .istring) {
-            mark_used_in(self.b, c.args[0]); // 分配器：SQL 里不用，算用过了
+            self.skipped(c.args[0]); // 分配器：SQL 里不用
+            if (self.b.x.c.w.opts.index != null) index_callee(self.b, c.callee); // LSP：fmt、alloc_print
             return self.concat_parts(c.args[1].data.istring, false);
         }
         return null;
@@ -1330,6 +1341,12 @@ pub const Cx = struct {
                 const mark = self.extra.items.len;
                 for p, pi in lam.params, [0..) {
                     self.extra.push(self.al(), .{ .name = p.pattern.name, .idx = pi });
+                    // LSP：参数的声明都登记——体里没用到的（g.avg(|t, b, c, d| => b.star) 的 t、c、d）以前没有颜色
+                    const at = p.pattern.span;
+                    if (p.pattern.name != "_" and at.end > at.begin)
+                        index_local_at(
+                            self.b, at, at, p.pattern.name, if (pi < self.group_rows.len) self.group_rows[pi] else null
+                        );
                 }
                 const body = self.ser(lam.body.!);
                 self.extra.items = self.extra.items[0..mark];
@@ -1369,6 +1386,11 @@ pub const Cx = struct {
             const is_all = f.name == "all" and c.args.len == 1; // u.posts.all(|p| => 条件)：NOT EXISTS (… AND NOT 条件)（没有相关的行也算满足）
             // u.posts.group_join().count()：同 u.posts.count()，标上 g = 1（同一个关系上的几个聚合共用一个分组的 LEFT JOIN，对照 easy-query 的 groupJoin）
             const gj = group_join_of(f.base);
+            if (gj != null)
+                self.note_step(
+                    f.base.data.call.callee.data.field.name_span,
+                    "group_join(): one LEFT JOIN of a grouped subquery instead of a subquery per row"
+                );
             const fbase = gj ?? f.base;
             if (f.name == "any" or f.name == "count" or is_all or rel_agg) {
                 const rows = rows_of(fbase); // 先筛、排、取一段再聚合：db.from(Post).where(|p| => p.user_id == u.id).sum(|p| => p.score)
@@ -1468,8 +1490,48 @@ pub const Cx = struct {
         return null;
     }
 
+    // 列上调的内置方法（s.contains(…)、s.trim()、x.abs()、d.add_days(…)）：条件、排序的 lambda 不当代码查，方法名在这里
+    // 登记给 LSP——指到 std 里那个函数（select 里照普通代码查出来的也是它）；不是内置类型、结构体上的方法的不登记
+    // 条件里没有声明可指的成员（g.key.a 的 a、s.len、d.year）：登记成内置的（着色、悬停有说明、不跳转）
+    fn note_part(self: *Cx, at: ast.Span, detail: []const u8) void {
+        if (self.b.x.c.w.opts.index == null or at.end <= at.begin) return;
+        index_builtin(self.b.x.c, self.b.at(at), detail, .field, self.b.at(at));
+    }
+
+    /// 查询里没有声明可指的那几步（嵌套的查询后面的 .first() / .at(i) / .take(n)、关系上的 .group_join()）：登记成内置的方法
+    pub fn note_step(self: *Cx, at: ast.Span, detail: []const u8) void {
+        if (self.b.x.c.w.opts.index == null or at.end <= at.begin) return;
+        index_builtin(self.b.x.c, self.b.at(at), detail, .method, self.b.at(at));
+    }
+
+    /// SQL 里用不到的实参（分配器）：算用过了；LSP 照普通的表达式登记（着色、悬停、跳到声明）
+    pub fn skipped(self: *Cx, x: *ast.Node) void {
+        mark_used_in(self.b, x);
+        if (self.b.x.c.w.opts.index != null and !self.uses_var(x)) _ = check(self.b, x, null);
+    }
+
+    pub fn note_method(self: *Cx, f: ast.FieldExpr) void {
+        const c = self.b.x.c;
+        if (c.w.opts.index == null or f.name_span.end <= f.name_span.begin) return;
+        const like = f.name == "contains" or f.name == "starts_with" or f.name == "ends_with";
+        // 插值的字符串、拼出来的文字上的 contains（$"{b.star}".contains("9")）：没有列的类型，按字符串找
+        var t = (if (self.uses_var(f.base)) self.chain_type(f.base) else null)
+            ?? (if (like) self.b.tt().slice(self.b.tt().u8_t(), true) else return);
+        if (t.data == .optional) t = t.data.optional;
+        if (t.data == .struct_) {
+            // 结构体（日期）上的方法；泛型的、还没解析的找不到函数：登记成内置的，至少有颜色
+            if (method_of(c.w, t, f.name)) |m| index_fn_use(c, self.b.at(f.name_span), m)
+            else self.note_step(f.name_span, fmt.alloc_print(self.al(), $"{f.name}(…)"));
+            return;
+        }
+        const s = builtin_method(self.b, t, f.name) ?? return;
+        const d = s.decl ?? return;
+        if (d.data == .fn_decl) index_generic_use(c, self.b.at(f.name_span), d.data.fn_decl, s.owner, true);
+    }
+
     // 列的方法：文字、数、日期的（内存里是 std 的方法，同一句两边一样）
     pub fn method_call(self: *Cx, c: ast.Call) ?u32 {
+        if (c.callee.data == .field) self.note_method(c.callee.data.field);
         // 白名单里的方法（内存里是 std 的 str / num 的方法，同一句两边一样）：s.trim() / trim_start / trim_end、x.abs()、
         // s.to_lower_ascii(a) / to_upper_ascii(a)（分配器在 SQL 里不用）、x.min(y) / x.max(y)（两个值里小的 / 大的）
         if (c.callee.data == .field and self.uses_var(c.callee.data.field.base)) {
@@ -1484,7 +1546,7 @@ pub const Cx = struct {
                     else null)
                 else null;
             if (one) |func| {
-                for x in c.args { mark_used_in(self.b, x); }
+                for x in c.args { self.skipped(x); }
                 const a = self.ser(f.base);
                 return self.call_node(func, a, a);
             }

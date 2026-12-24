@@ -1693,6 +1693,63 @@ test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的�
     try #expect(found);
 }
 
+test "LSP 的着色：SQL 查询里不当代码查的地方——条件里列上的方法（指到标准库的函数）、链最外面的修饰" {
+    const source =
+        \\import std.core.str;
+        \\const Post = struct { id: i64, title: []const u8, star: i64 };
+        \\const Kind = enum { var_, field, int, bin, str, contains, agg, group_key, native };
+        \\const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", func: Kind = .agg };
+        \\const Order = struct { node: u32, desc: bool = false };
+        \\const Tree = struct {
+        \\    nodes: []const Node, joins: []const u32, wheres: []const u32, orders: []const Order, select: []const u32,
+        \\    group: []const u32 = &.{}, having: []const u32 = &.{}
+        \\};
+        \\fn Rows(R: type) type {
+        \\    return struct {
+        \\        pub const Entity = R;
+        \\        pub const Row = R;
+        \\        limit: u64 = 0,
+        \\        pub fn param(self: *const Rows(R), v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn run_query(self: *const Rows(R), tree: Tree, params: []const i64, f: Fn(R) $R2) Rows(R2) {
+        \\            _ = self; _ = tree; _ = params; _ = f;
+        \\            return .{};
+        \\        }
+        \\        pub fn take(self: Rows(R), n: u64) Rows(R) { var q = self; q.limit = n; return q; }
+        \\    };
+        \\}
+        \\fn Src(E: type) type {
+        \\    return struct {
+        \\        pub const Entity = E;
+        \\        pub fn param(self: *const Src(E), v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn run_query(self: *const Src(E), tree: Tree, params: []const i64, f: Fn(E) $R) Rows(R) {
+        \\            _ = self; _ = tree; _ = params; _ = f;
+        \\            return .{};
+        \\        }
+        \\    };
+        \\}
+        \\pub fn main() void {
+        \\    const posts = Src(Post){};
+        \\    const a = posts.where(|p| => p.title.contains("x")).select(|p| => p.id).take(3);
+        \\    _ = a;
+        \\    _ = str.contains("abc", "b"); // 字符串的方法在 std.core.str：程序里得有人 import 过它
+        \\}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "query_colors", files[0..], "app.bsl");
+    defer f.deinit();
+    const al = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, al, u, .utf16).data;
+    const line: u32 = 34; // const a = posts.where(…)…（0 起）
+    const text = "    const a = posts.where(|p| => p.title.contains(\"x\")).select(|p| => p.id).take(3);";
+    // 条件里列上的方法（where 的 lambda 不当代码查）、链最外面的修饰：都有颜色
+    try #expect(token_kind_at(data, line, text.index_of("contains").! as u32) != null);
+    try #expect(token_kind_at(data, line, text.index_of("take").! as u32) != null);
+    // contains 跳到标准库里字符串的那个函数
+    try #expect(to_json(al, definition(f.an, al, u, f.pos(u, "contains(\"x\")"), .utf16)).index_of("str.bsl") != null);
+}
+
 test "LSP：没人用的泛型里，方法返回自己这个类型函数的更大的实例（Bound(Paged(Q))）：分析有尽头，方法体里照样认得" {
     const source =
         \\fn Paged(Q: type) type {

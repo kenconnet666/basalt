@@ -29,11 +29,17 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             else if (nm == "count") rewrites(b).get(n)
             else null; // count：分组里带条件的（note_rows）
         if (made) |m| {
-            return switch (m.data) {
-                .query => |q| query_value(b, m, q),
-                .call => |cc| call(b, m, cc, expected),
-                else => error_expr(b, n.span),
-            };
+            switch (m.data) {
+                .query => |q| return query_value(b, m, q),
+                .call => |cc| {
+                    // 链最外面的修饰（db.from(T).take(1)、….select(…).with_deleted()）：n 记成了“拼成查询的”不登记，
+                    // 接回去的这个调用是直接查的——方法名在这里登记（着色、悬停、跳到那个方法）
+                    const e = call(b, m, cc, expected);
+                    if (b.x.c.w.opts.index != null) index_expr(b, m, e);
+                    return e;
+                },
+                else => return error_expr(b, n.span),
+            }
         }
     }
     if (c.args.len != 0 and c.args[^1].data == .lambda) { // 视图的声明：query.view(App, Post, |p| => .{ … })
@@ -187,7 +193,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 if (t.data == .struct_ and t.data.struct_.field_index(f.name) != null)
                     return call_value(b, n, field(b, c.callee, f, null), c.args); // 字段是 Fn / *fn
                 if (is_sql_source(b, t)) { // 出口、修饰直接写在数据源上（db.from(User).count()）：数据源当整行的查询
-                    if (bare_source_to_query(b, n)) |m| return call(b, m, m.data.call, expected);
+                    if (bare_source_to_query(b, n)) |m| {
+                        const e = call(b, m, m.data.call, expected);
+                        if (b.x.c.w.opts.index != null) index_expr(b, m, e); // 出口的名字（count、to_list）：接回去的调用是直接查的
+                        return e;
+                    }
                 }
                 // 切片上的方法来自 std（std.core.text.str、std.core.collections.slice）：程序一个 std.core 的模块都没 import 时它们不在
                 const no_std = (base.ty.data == .slice

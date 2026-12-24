@@ -737,6 +737,8 @@ pub fn nested_query(v: *ast.Node) ?*ast.Node {
 pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), count: *usize) ?*ast.Node {
     const b = cx.b;
     const qn = nested_query(it.value).!;
+    if (it.value.data == .call) // (u.posts.….select(…)).take(n)：每个父行取前几条
+        cx.note_step(it.value.data.call.callee.data.field.name_span, "take(n): the first n rows for each parent row");
     const nq = qn.data.query;
     const c0 = &nq.clauses[0];
     const src = c0.expr ?? return null;

@@ -15,6 +15,7 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
     if (fn_attr(d, "SqlCall")) |a| return sql_call(cx, c, d, a);
     const attr = fn_attr(d, "SqlFn") ?? return null;
     index_call(cx, c.callee);
+    if (recv != null and c.callee.data == .field) cx.note_method(c.callee.data.field); // 列上的方法（b.id.replace(…)）：指到 std 的
     const over = window_spec(cx, c); // 最后一个参数是窗口：函数(…) OVER (…)
     var args = RawList(*ast.Node){};
     defer args.deinit(cx.al());
@@ -46,6 +47,7 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
     var first: ?u32 = null; // 第一个参数的节点
     for x, i in args.items, [0..) { // 模板没用到的参数（分配器）不翻
         const v: u32 = if (i < 9 and (used >> ((i + 1) as u5)) & 1 == 1) cx.ser(x) + 1 else 0;
+        if (v == 0) cx.skipped(x); // 模板没用到的（分配器）：不翻，照普通的表达式登记
         if (i == 0 and v != 0) first = v - 1;
         ids.push(cx.al(), cx.item("", cx.int(v)));
     }
@@ -105,7 +107,10 @@ pub fn sql_call(cx: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
     for x, k in c.args, [0..) {
         if ((used >> (k as u5)) & 1 == 1) continue;
         if (picked) |names| {
-            if (!names.contains(&.{ '$', '1' + #trunc(u8, k) })) continue;
+            if (!names.contains(&.{ '$', '1' + #trunc(u8, k) })) {
+                cx.skipped(x); // 用不到的（分配器）：照普通的表达式登记
+                continue;
+            }
         }
         if (d.params[k].is_comptime and x.data != .string_lit) {
             cx.bad(x.span, "this argument is a string literal here (it picks the SQL at compile time)");
