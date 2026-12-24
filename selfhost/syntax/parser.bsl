@@ -673,6 +673,13 @@ const Parser = struct {
         }
         if (word == "not") return "'not' is written '!' here ('!done'); only 'not in' and 'is not' use the word";
         if (word == "lambda") return "a lambda is written with its parameters between bars: '|x| => x + 1'";
+        if (what == "';'") {
+            if (word == "goto")
+                return "there's no 'goto' here: a loop takes a label ('outer: while (…) { … break :outer; }'), and cleanup runs with 'defer'";
+            if (word == "await") return "there's no 'await' here: a call already waits for its result";
+            if (word == "go" or word == "spawn")
+                return "a call runs to its end here: to run it alongside, start a thread, 'thread.spawn(a, .{}, f, .{ args })' (import std.thread)";
+        }
         if (k == .identifier
                 and what != "';'"
                 and (word == "unsigned" or word == "signed" or word == "long" or word == "short"))
@@ -959,8 +966,10 @@ const Parser = struct {
                 self.t[self.pos].kind = .kw_pub;
                 return;
             }
-            if (word != "private" and word != "static" and word != "internal") return;
-            const why = if (in_type and word == "static")
+            if (word != "private" and word != "static" and word != "internal" and word != "async") return;
+            const why = if (word == "async")
+                "a function just runs and its caller waits (to run things side by side, start threads: std.thread)"
+                else if (in_type and word == "static")
                 "a function in a type that takes no 'self' is called on the type, and a 'const' or 'var' in it belongs to the type"
                 else "a declaration without 'pub' is private to its file";
             self.remark(
@@ -1800,6 +1809,8 @@ const Parser = struct {
     // （名字照样声明出来，后面用到它时不再连带报 unknown name）
     fn foreign_decl(self: *Parser, start: usize) ?*Node {
         if (self.cur() != .identifier) return null;
+        if (self.is_ident("goto") or self.is_ident("await") or self.is_ident("go") or self.is_ident("spawn"))
+            return null;
         const d = mem.create(self.a, VarDecl);
         // let mut x = …（Rust）：两个词一起换成 var，照 mut x = … 接着解析（下面不再报一遍）
         var said = false;
@@ -2503,6 +2514,19 @@ const Parser = struct {
         return out.to_owned_slice();
     }
 
+    // break outer;、continue outer;（Java、Rust 去掉引号的样子）：标签前面要有冒号。报一条带改法，给出标签
+    fn bare_label(self: *Parser) []const u8 {
+        if (self.cur() != .identifier or self.peek(1) != .semicolon) return "";
+        const name = self.cur_text();
+        self.remark(
+            self.cur_span(),
+            fmt.alloc_print(self.a, $"a label is written with a colon in front: ':{name}'"),
+            self.written(self.cur_span(), fmt.alloc_print(self.a, $":{name}"))
+        );
+        _ = self.advance();
+        return name;
+    }
+
     // f(y = 2)、f(y: 2)、f(.y = 2)：别的语言的命名参数。报一条，名字跳过、值照常解析
     fn named_argument(self: *Parser) void {
         const dotted = self.cur() == .dot and self.peek(1) == .identifier and self.peek(2) == .eq;
@@ -2783,6 +2807,16 @@ const Parser = struct {
     }
 
     fn condition(self: *Parser) *Node {
+        const cond = self.condition_value();
+        // if x > 0:（Python）——冒号后面换行：块要写在花括号里
+        if (self.cur() == .colon and self.t[self.pos + 1].newline_before)
+            self.error_at(
+                self.cur_span(), "a block goes in braces: 'if (cond) { … }' (a colon and indentation don't make one)"
+            );
+        return cond;
+    }
+
+    fn condition_value(self: *Parser) *Node {
         if (self.declares_in_condition()) return self.make(self.cur_span(), .error_node);
         if (self.accept(.l_paren)) {
             const cond = self.expr(0);
@@ -3463,7 +3497,7 @@ const Parser = struct {
             .kw_break => {
                 _ = self.advance();
                 var label: []const u8 = "";
-                if (self.accept(.colon)) label = self.expect_ident(null);
+                if (self.accept(.colon)) label = self.expect_ident(null) else label = self.bare_label();
                 if (self.can_start_expr()) {
                     self.error_at(
                         self.cur_span(),
@@ -3480,6 +3514,8 @@ const Parser = struct {
                 if (self.accept(.colon)) {
                     label = self.expect_ident(null);
                     if (self.can_start_expr()) v = self.expr(flags); // continue :sw 下一个值
+                } else {
+                    label = self.bare_label();
                 }
                 return self.make(self.since(start), .{ .continue_expr = .{ .label, .value = v } });
             },

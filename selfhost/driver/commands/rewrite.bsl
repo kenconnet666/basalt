@@ -1459,3 +1459,70 @@ test "basalt fix：函数名当值用（补括号）、sort(&xs) / sum(&xs)、\"
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：/** … */ 和 /* … */、# 注释、continue outer、async fn、Color(1)、函数末尾的值——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\
+        \\/**
+        \\ * Colors by number.
+        \\ */
+        \\const Color = enum(u8) { red = 1, green };
+        \\
+        \\# how many steps
+        \\fn steps(limit: i32) i32 {
+        \\    var n: i32 = 0;
+        \\    var i: i32 = 0;
+        \\    outer: while (i < limit) {
+        \\        i += 1; /* count up */
+        \\        for x in [0..3) {
+        \\            if (x == 2) continue outer;
+        \\            n += 1;
+        \\        }
+        \\    }
+        \\    n
+        \\}
+        \\
+        \\async fn main_color() Color {
+        \\    Color(1)
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    io.println($"{steps(3)} {main_color() as u8}");
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\
+        \\/// Colors by number.
+        \\const Color = enum(u8) { red = 1, green };
+        \\
+        \\// how many steps
+        \\fn steps(limit: i32) i32 {
+        \\    var n: i32 = 0;
+        \\    var i: i32 = 0;
+        \\    outer: while (i < limit) {
+        \\        i += 1; // count up
+        \\        for x in [0..3) {
+        \\            if (x == 2) continue :outer;
+        \\            n += 1;
+        \\        }
+        \\    }
+        \\    return n;
+        \\}
+        \\
+        \\fn main_color() Color {
+        \\    return 1 as Color;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    io.println($"{steps(3)} {main_color() as u8}");
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

@@ -97,7 +97,12 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 // Size(1, 2)（别的语言里的构造）：个数和字段对得上的说出配上字段名的样子，带改法
                 const t = as_type_name(b.ctx(), c.callee);
                 const inner = if (t) |x| by_field_name(b, x, c.args) else null;
-                if (inner) |named| {
+                if (t != null and t.data == .enum_ and c.args.len == 1) { // Color(1)：数变成枚举写 as
+                    const arg = b.x.c.span_text(b.at(c.args[0].span));
+                    const new = fmt.alloc_print(b.al(), $"{arg} as {name}");
+                    rep(b, "S011", c.callee.span, $"'{name}' is an enum: a number becomes one with 'as' ('{new}')");
+                    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+                } else if (inner) |named| {
                     const new = fmt.alloc_print(b.al(), $"{name}{{ {named} }}");
                     rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{new}'");
                     b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);

@@ -552,6 +552,9 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   库函数和运算符（用例 `sema/other_languages13.bsl`）：函数名当值交给不是函数类型的地方（`List(i32).init(mem.c_allocator)`）说“调用它”，不带参数的补 `()`；
   `sum(xs)` / `sort(&xs)` 换成方法；`parseInt` / `atoi` / `int("12")` / `Integer.parseInt` 说 `fmt.parse_int`，`x.floor()` 说 `#floor(x)`，`std.io.println` 说按 import 的名字用；
   `a, b = b, a`、`const a = 1, b = 2`、`>>>`、`<=>`、`a ?: b`、`a.?`、`**=` / `??=`、`=+`、一元的 `+` 只说。
+  注释和块（用例 `sema/other_languages14.bsl`）：`/* … */` 整段当注释跳过，独占几行的、行尾的换成 `// …`（`/** … */` 换成 `///`）；行首的 `# 注释` 换成 `//`；
+  `break outer;` / `continue outer;` 补冒号；`async fn` 去掉 `async`、函数照常解析；`Color(1)`（枚举）换成 `1 as Color`；函数体最后一句是个值、类型和返回类型对得上
+  （Rust 的写法）说“要写 return”并补上，不再连带报“走到末尾没有 return”；`if x:`、`goto`、`await f()`、`go f()` 只说。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。

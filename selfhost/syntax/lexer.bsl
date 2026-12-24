@@ -711,6 +711,51 @@ const Lexer = struct {
         self.emit(kind, start, self.pos);
     }
 
+    // 这一行在当前位置之前只有空白
+    fn line_starts_here(self: *const Lexer) bool {
+        var i = self.pos;
+        while (i > 0 and (self.s[i - 1] == ' ' or self.s[i - 1] == '\t')) i -= 1;
+        return i == 0 or self.s[i - 1] == '\n';
+    }
+
+    // /* … */（C 的块注释）：报一条，整段当注释跳过。改法：每一行换成 // …（注释前面有代码的只在它独占一行尾时给）
+    fn c_comment(self: *Lexer) void {
+        const start = self.pos;
+        const close = self.s[start + 2 ..].index_of("*/");
+        const end: u32 = if (close) |k| start + 2 + k as u32 + 2 else self.len() as u32;
+        const at = self.diags.list.items.len;
+        self.error_text(
+            "L002", start, start + 2,
+            "a comment starts with '//' and runs to the end of the line (a block of them: a line with only '//*', the text, then a line with only '*//')"
+        );
+        const alone = self.line_starts_here();
+        self.pos = end;
+        const rest = self.s[end..self.s.line_end(end)];
+        if (close == null or rest.trim().len != 0 or self.diags.list.items.len <= at) return;
+        const inner = self.s[start + 2 .. end - 2];
+        if (!alone and inner.index_of_byte('\n') != null) return;
+        var bol = start;
+        while (bol > 0 and self.s[bol - 1] != '\n') bol -= 1;
+        const indent = if (alone) self.s[bol..start] else "";
+        const mark = if (alone and inner.starts_with("*")) "///" else "//"; // /** … */ 是文档注释
+        var text: []const u8 = "";
+        var from: usize = 0;
+        var first = true;
+        while (from <= inner.len) {
+            const k = inner[from..].index_of_byte('\n') ?? inner.len - from;
+            var line = inner[from .. from + k].trim();
+            from += k + 1;
+            if (line.starts_with("*")) line = line[1..].trim(); // 每行开头的 *
+            if (line.len == 0 and (first or from > inner.len)) continue; // 头尾的空行
+            const lead = if (first) "" else fmt.alloc_print(self.diags.a, $"\n{indent}");
+            text = if (line.len == 0) fmt.alloc_print(self.diags.a, $"{text}{lead}{mark}")
+                else fmt.alloc_print(self.diags.a, $"{text}{lead}{mark} {line}");
+            first = false;
+        }
+        if (first) text = mark;
+        self.diags.list.items[at].fix = .{ .title = "write it with '//'", .begin = start, .end, .text };
+    }
+
     // 跳过空白和注释。洞里遇到换行是错误（洞不能跨行）
     fn skip_trivia(self: *Lexer, in_hole: bool) void {
         while (self.pos < self.len()) {
@@ -760,6 +805,26 @@ const Lexer = struct {
                 } else { // 到行尾（按向量找换行）
                     self.pos = self.s.line_end(self.pos) as u32;
                 }
+            } else if (c == '/' and self.peek(1) == '*' and !in_hole) {
+                self.c_comment();
+            } else if (c == '#'
+                    and (self.peek(1) == ' ' or self.peek(1) == '!')
+                    and !in_hole
+                    and self.line_starts_here()) {
+                // # 注释（Python、shell）：报一条，这一行当注释跳过
+                const at = self.diags.list.items.len;
+                self.error_text(
+                    "L002", self.pos, self.pos + 1,
+                    "a comment starts with '//' here ('#' marks a builtin, as in '#size_of(T)')"
+                );
+                if (self.diags.list.items.len > at and self.peek(1) == ' ')
+                    self.diags.list.items[at].fix = .{
+                        .title = "write '//'",
+                        .begin = self.pos,
+                        .end = self.pos + 1,
+                        .text = "//"
+                    };
+                self.pos = self.s.line_end(self.pos) as u32;
             } else {
                 return;
             }

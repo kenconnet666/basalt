@@ -79,6 +79,7 @@ pub const Body = struct {
     marks: RawList(ScopeMark) = .{},
     facts: RawList(ChoiceFact) = .{},
     own_braces: bool = false, // 正在查的字符串里 {…} 是它自己的语法（#asm 的模板）：不报 S118
+    tail_said: bool = false, // 函数体最后一句是个值、已经说过“要写 return”：不再报走到末尾没有 return
     locals: RawList(*hir.Local) = .{}, // 声明过的局部变量（S103）
     loops: RawList(Loop) = .{},
     labels: RawList(LabelDecl) = .{}, // LSP：外面那些带标签的循环、switch 的标签写在哪（break :x 跳到它）
@@ -716,7 +717,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         blk.stmts.push(b.al(), st(b, end, .{ .return_ = .{ .value = mk(b, ret, end, .{ .err_wrap_ok = null }) } }));
     }
     const reaches = !terminates(&whole);
-    if (!func.naked and ret.data != .void_ and !is_err(ret) and !void_err and reaches) { // 裸函数由汇编返回
+    if (!func.naked and ret.data != .void_ and !is_err(ret) and !void_err and reaches and !b.tail_said) { // 裸函数由汇编返回
         if (ret.data == .noreturn) {
             rep(b, "S014", end, $"a noreturn function must not reach its end");
         } else {
@@ -1456,6 +1457,30 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     return st(b, span, .{ .return_ = .{ .value = v } });
 }
 
+// 函数体最后一句是个没用到的值、类型和返回类型对得上（别的语言里最后一个值就是返回值）：说要写 return，带改法
+fn tail_value(b: *Body, e: *hir.Expr, span: ast.Span) bool {
+    const func = b.func ?? return false;
+    const body = func.decl.body ?? return false;
+    const sig = func.ty ?? return false;
+    const ret = sig.data.function.ret;
+    if (ret.data == .void_ or ret.data == .noreturn or is_err(ret)) return false;
+    const inner = switch (ret.data) {
+        .error_union => |u| u.payload,
+        .optional => |o| o,
+        else => ret,
+    };
+    if (e.ty != ret and e.ty != inner and !e.ty.is_untyped()) return false;
+    if (body.data != .block or body.data.block.stmts.len == 0) return false;
+    if (body.data.block.stmts[^1].span.begin != span.begin) return false;
+    rep(
+        b, "S014", span,
+        $"'{func.decl.name}' returns {tname(b, ret)}: the result is given with 'return' (a value on the last line isn't returned on its own)"
+    );
+    fix(b, "write 'return'", .{ .begin = span.begin, .end = span.begin }, "return ");
+    b.tail_said = true;
+    return true;
+}
+
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     switch (e.ty.data) {
         .error_union => rep(
@@ -1463,7 +1488,8 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
         ),
         .void_, .noreturn, .error_ => {},
         else => {
-            if (e.data == .call) {
+            if (tail_value(b, e, span)) {
+            } else if (e.data == .call) {
                 const callee = e.data.call.callee;
                 if (resource_type(e.ty)) {
                     warn(
