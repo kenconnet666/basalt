@@ -75,9 +75,12 @@ pub const StackFrame = struct {
     // 外层只有调用前后不变的那几个（展开栈时一层层还原）。发布版的变量多半在它们里面
     regs: [16]u64 = #zero([16]u64),
     known: u16 = 0,
+    // 最里层停在程序自己的断点指令后面（Linux 的 SIGTRAP 报的是 int3 的下一条；Windows 报的就是 int3 本身）：
+    // 查源码位置时和外层的返回地址一样退一字节，不然落到下一行或者函数收尾的第 0 行上
+    past: bool = false,
 
     pub fn source_pc(self: StackFrame, index: usize) u64 {
-        return if (index == 0 or self.pc == 0) self.pc else self.pc - 1;
+        return if (self.pc == 0 or index == 0 and !self.past) self.pc else self.pc - 1;
     }
 };
 
@@ -162,6 +165,7 @@ pub const Debugger = struct {
     watches: RawList(Watch) = .{},
     next_id: u32 = 1,
     at_bp: ?u64 = null, // 现在停在这个断点的地址上（继续前要先越过它）
+    past_trap: u64 = 0, // 停在程序自己的断点指令（#breakpoint()）后面时的指令地址，见 StackFrame.past
     pending_exception: bool = false, // 继续时处理上次的异常。Windows / Linux 交回程序，Apple ARM64 越过调试停点
     stepping_over: ?u64 = null, // 单步越过断点，越过后重新插回
     done: bool = false,
@@ -1365,7 +1369,9 @@ test "调试器：panic 停进来时给出事的那一层和 panic 的话；C �
         if (v.name != "label") continue;
         seen = true;
         // 优化过的构建里 panic 以后用不到 label 了，值可以已经没有（<optimized out>）
-        try #expect(v.type_name == "*u8" and (v.lost or v.text.ends_with(" \"see \\\"you\\\"\\n\"")));
+        // 指针的类型名：DWARF 里记着源码的写法，CodeView 的指针没有名字、照所指的类型拼
+        try #expect(v.type_name == (if (builtin.os == .windows) "*u8" else "[*:0]const u8"));
+        try #expect(v.lost or v.text.ends_with(" \"see \\\"you\\\"\\n\""));
     }
     try #expect(seen);
     // 停在断点上的不是

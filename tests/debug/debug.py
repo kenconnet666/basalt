@@ -125,7 +125,7 @@ def release_source(basalt):
     assert '[thunk]' not in out, out
     # 寄存器里的参数能改（写回寄存器、再读是新的）；没有值了的说明白改不了。show 在第 1 或第 2 层，两层都试
     out = subprocess.run([basalt, 'debug', '--release', '--out-dir=' + OUT, 'tests/debug/release.bsl'], cwd=ROOT, text=True,
-                         input='b show\nc\nframe 1\nset n = 40\nset head = 1\nlocals\nframe 2\nset n = 40\nlocals\nq\n',
+                         input='b show\nc\nframe 1\nset n = 40\nset head = 1\nlocals\nframe 2\nset n = 40\nset head = 1\nlocals\nq\n',
                          encoding='utf-8', errors='replace', timeout=90, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
     check('release 档里改寄存器里的变量', out, r"n: i32 = 40  \(in a register.*n: i32 = 40")
     check('release 档里没有值了的变量改不了', out, r"error: can't change it here")
@@ -289,7 +289,7 @@ def native(basalt, hello, clang, probe):
     check('函数指针显示它指的函数：*fn、?*fn、结构体的字段', out,
           r'f: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*spare: \?\*fn \(\*Node\) u32 = 0x[0-9a-f]+ \(fn values\.dim\)'
           r'.*hook: values\.Hook = \{ run = 0x[0-9a-f]+ \(fn values\.shade\), label = "h" len=1 \}'
-          r'.*node: \*values\.Node = 0x[0-9a-f]+\n.*hook\.run: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*exited with code 0')
+          r'.*node: \*(values\.)?Node = 0x[0-9a-f]+\n.*hook\.run: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*exited with code 0')
 
     # 优化后的 C 参数用寄存器传递。Apple 的叶函数也保留帧记录，供跨库回溯。
     common = [clang, '-g', '-O1', '-fno-omit-frame-pointer']

@@ -535,6 +535,8 @@ fn wait_event(d: *Debugger, single: bool) !Event {
                 }
             }
             if (single) return .stepped;
+            var op: [1]u8 = .{0};
+            if (unwind_read(d, rip - 1, &op) and op[0] == 0xcc) d.past_trap = rip; // 程序自己的 int3
             return .{ .exception = .{ .code = sig, .address = rip, .first_chance = true } };
         }
         d.pending_exception = true;
@@ -549,6 +551,7 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
     var sig: u64 = 0;
     if (d.pending_exception) sig = d.pending_sig as u64;
     d.pending_exception = false;
+    d.past_trap = 0;
     var cur: ?usize = null; // 停着的断点：先拿掉 int3 单步越过它，再插回去
     if (d.at_bp) |stopped| {
         for b, i in d.bps.items, [0..) {
@@ -793,7 +796,14 @@ pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![
         others[7] = regs.rsp;
         // 调用以后还在的：rbx、rbp、rsp、r12 … r15
         const known: u16 = if (first) 0xffff else 0xf0c8;
-        out.push(.{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp, .regs = others, .known });
+        out.push(.{
+            .pc = regs.rip,
+            .rsp = regs.rsp,
+            .rbp = regs.rbp,
+            .regs = others,
+            .known,
+            .past = first and top.past
+        });
         if (out.items.len == max) break;
         var ok = false;
         const probe = if (first) regs.rip else regs.rip - 1;
@@ -882,7 +892,9 @@ pub fn os_frame(d: *Debugger) !StackFrame {
     if (posix.darwin) return error.unsupported;
     var raw: [27]u64 = undefined;
     try get_regs(d, &raw);
-    var out = StackFrame{ .pc = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp], .known = 0xffff };
+    var out = StackFrame{
+        .pc = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp], .known = 0xffff, .past = d.past_trap == raw[r_rip]
+    };
     for *x, i in &out.regs, [0..) { x.* = raw[dwarf_regs[i]]; }
     return out;
 }
