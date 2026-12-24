@@ -22,7 +22,7 @@ pub fn is_sql_source(b: *Body, t: *Type) bool {
         and (method_of(b.x.c.w, t, "run_query") != null or nd.generic_fns.contains("run_query")); // run_query 带 $R，是泛型方法
 }
 
-const max_joins = 9; // 加上 from 的一共十张表（ORM 按它定长：query/run/source.bsl 的 max_tables）
+const max_joins = 15; // 加上 from 的一共十六张表（ORM 按它定长：query/run/source.bsl 的 max_tables；用户 2026-12-24 定从十张调大）
 
 // 一条查询：按写的先后收下各子句（clause），再是 select，最后拼成 源.run_query(树, &参数们, |u| => 选的值) 的调用（call）
 const Plan = struct {
