@@ -1879,7 +1879,9 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
         return mk(b, slice_t, at, .{ .const_slice = done });
     }
     if (b.func == null) {
+        // 元素都是常量、落在可改的 []T 上：缺的不是常量，是装它们的数组（[]const T 的放只读数据，可改的没处放）
         const msg = if (calls_function(arr)) "a global's '&.{ … }' needs constant elements: to run a function when compiling write 'comptime f(…)'"
+            else if (is_constant(arr)) "a global's '&.{ … }' can't land on a slice whose items can be changed ('[]T'): nothing holds them; declare the array ('var items = [_]T{ … };') and slice it, or make the slice '[]const T'"
             else "a global's '&.{ … }' needs constant elements";
         rep(b, "S016", lit.span, $"{msg}");
         return error_expr(b, at);

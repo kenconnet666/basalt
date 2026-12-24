@@ -96,6 +96,7 @@ fn h(m: Meters, ft: Feet, x: f32) void {
 const too_big = 300;
 var runtime_n: u32 = 3;
 const global_slice: []const u32 = &.{runtime_n}; // #error(S016): needs constant elements
+const global_mutable: []u32 = &.{ 1, 2 }; // #error(S016): a global's '&.{ … }' can't land on a slice whose items can be changed ('[]T'): nothing holds them
 
 fn sugar_15(xs: []const u32, k: u32) void {
     const small: u8 = too_big; // #error(S007): doesn't fit in u8
