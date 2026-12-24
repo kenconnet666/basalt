@@ -172,6 +172,47 @@ fn display_of(w: *World, unit: u32) []const u8 {
     return if (u.path.len != 0) u.path else u.prefix;
 }
 
+// m 是文件夹的 index.bsl、要的 name 它没导出，可是文件夹里正有这个文件 / 子文件夹（别的包只看得见 index.bsl 导出的）：说它在、
+// 没导出；包最上面的 index.bsl 把它转出了的话，说从哪 import（std.core.collections.slice → std.core.slice）。
+// name 是 index：文件夹的 index.bsl 就是文件夹自己
+fn unexported_module(m: *Checker, name: []const u8) ?[]const u8 {
+    const a = m.al();
+    const me = m.src();
+    if (!me.is_index) return null;
+    if (name == "index") return fmt.alloc_print(a, $"a folder's index.bsl is the folder itself, import '{me.prefix}'");
+    const dir = io.path.parent(me.path);
+    const here = m.w.prog.list_dir(dir);
+    const file = fmt.alloc_print(a, $"{name}.bsl");
+    const is_file = here.files.items.contains(file);
+    if (!is_file and !here.dirs.items.contains(name)) return null;
+    const what = if (is_file) fmt.alloc_print(a, $"the file '{file}'") else fmt.alloc_print(a, $"the folder '{name}'");
+    const path = if (is_file) io.path.join(a, dir, file) else io.path.join(a, io.path.join(a, dir, name), "index.bsl");
+    // 包最上面的 index.bsl：同一个包里前缀最短的那个
+    var top: u32 = no_unit;
+    for *u, i in m.w.prog.units.items, [0..) {
+        if (!u.is_index or u.package != me.package) continue;
+        if (top == no_unit or u.prefix.len < m.w.prog.units.items[top].prefix.len) top = i as u32;
+    }
+    var via: []const u8 = "";
+    if (top != no_unit) {
+        const u = &m.w.prog.units.items[top];
+        for e in u.imports.items {
+            const imp = e.decl;
+            if (!imp.is_pub or imp.glob or imp.items.len != 0 or imp.path.len == 0) continue;
+            if (e.target.unit == no_unit or e.target.member.len != 0) continue;
+            if (m.w.prog.units.items[e.target.unit].path != path) continue;
+            via = fmt.alloc_print(a, $"{u.prefix}.{if (imp.alias.len != 0) imp.alias else imp.path[^1]}");
+        }
+    }
+    if (via.len != 0)
+        return fmt.alloc_print(
+            a, $"{what} is there, but other packages only see what index.bsl exports; import '{via}'"
+        );
+    return fmt.alloc_print(
+        a, $"{what} is there, but its index.bsl doesn't export it (other packages only see what index.bsl exports)"
+    );
+}
+
 // 别的模块要 m 的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在 m 里解析；quiet 时不报错（只是看看有没有）
 fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []const u8) ?*Symbol {
     const mod = if (shown.len != 0) shown else m.src().prefix;
@@ -180,7 +221,9 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
         if (!quiet) {
             const like = spelling.of_export(m, name, false);
-            if (spelling.limit_elsewhere(name, .module)) |how| {
+            if (unexported_module(m, name)) |how| {
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
+            } else if (spelling.limit_elsewhere(name, .module)) |how| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}")); // math.maxInt(u8)
             } else if (like.len == 0 and builtin_named(name) != null) {
                 // math.max(a, b)、math.sqrt(x)：别的语言里在库里、这里是内建
