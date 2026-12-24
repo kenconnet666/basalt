@@ -836,6 +836,79 @@ pub fn write_string(w: io.Writer, s: []const u8) !void {
     return w.write("\"");
 }
 
+// 把一段 JSON 排成带缩进的：每层 n 个空格，成员各占一行，冒号后面一个空格；空的 [] 和 {} 不拆开。
+// 只挪字符串外面的空白（原来有的先去掉），不查它对不对：写出来的紧凑 JSON、别处来的一行 JSON 都能排（做法同 Go 的 json.Indent）
+pub fn indent(w: io.Writer, text: []const u8, n: u32) !void {
+    var depth: u32 = 0;
+    var start: usize = 0; // 还没写出去的那一段从哪开始
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c == '"') { // 字符串原样过去（里面的引号是 \"）
+            i += 1;
+            while (i < text.len and text[i] != '"') i += if (text[i] == '\\') 2 else 1;
+            i = #min(i + 1, text.len);
+            continue;
+        }
+        const space = c == ' ' or c == '\t' or c == '\n' or c == '\r';
+        if (!space and c != '{' and c != '[' and c != '}' and c != ']' and c != ',' and c != ':') {
+            i += 1;
+            continue;
+        }
+        if (i > start) (try w.write(text[start..i]));
+        i += 1;
+        start = i;
+        if (space) continue;
+        if (c == '{' or c == '[') {
+            var k = i;
+            while (k < text.len and (text[k] == ' ' or text[k] == '\t' or text[k] == '\n' or text[k] == '\r')) k += 1;
+            if (k < text.len and (text[k] == '}' or text[k] == ']')) { // 空的：不拆开
+                try w.write(if (c == '{') "{}" else "[]");
+                i = k + 1;
+                start = i;
+                continue;
+            }
+            depth += 1;
+            try w.write(if (c == '{') "{" else "[");
+            try new_line(w, depth * n);
+        } else if (c == '}' or c == ']') {
+            depth -|= 1;
+            try new_line(w, depth * n);
+            try w.write(if (c == '}') "}" else "]");
+        } else if (c == ',') {
+            try w.write(",");
+            try new_line(w, depth * n);
+        } else {
+            try w.write(": ");
+        }
+    }
+    if (start < text.len) (try w.write(text[start..]));
+}
+
+fn new_line(w: io.Writer, spaces: u32) !void {
+    const blank = "                                                                ";
+    try w.write("\n");
+    var left: usize = spaces;
+    while (left > 0) {
+        const m = #min(left, blank.len);
+        try w.write(blank[0..m]);
+        left -= m;
+    }
+}
+
+// 把 v 写成带缩进的 JSON（每层 n 个空格），一段新分配的文字：给人看的配置、复制出来的值
+pub fn pretty(a: mem.Allocator, v: $T, n: u32) ![]u8 {
+    var flat: collections.RawList(u8) = .{};
+    defer flat.deinit(a);
+    var fw = io.ListWriter{ .list = &flat, .a };
+    write(fw.writer(), v) catch return error.out_of_memory;
+    var out: collections.RawList(u8) = .{};
+    errdefer out.deinit(a);
+    var ow = io.ListWriter{ .list = &out, .a };
+    indent(ow.writer(), flat.items, n) catch return error.out_of_memory;
+    return out.to_owned_slice(a);
+}
+
 // 同 write_string，写成一段新分配的文字（拼进别的 JSON 里用）
 pub fn quote(a: mem.Allocator, s: []const u8) ![]u8 {
     var out: collections.RawList(u8) = .{};
@@ -1190,4 +1263,33 @@ test "json.read：对象数组、错误" {
 fn read_failed(r: $R) bool {
     _ = r catch return true;
     return false;
+}
+
+test "json.indent / json.pretty：成员各占一行、冒号后一个空格，空的不拆开，字符串里的括号逗号不动，原来的空白先去掉" {
+    const a = testing.allocator();
+    const v = Value{ .object = &.{
+        .{ .key = "name", .value = .{ .string = "a,b{c}\\\"[" } },
+        .{ .key = "tags", .value = .{ .array = &.{ .{ .integer = 1 }, .{ .boolean = true }, .nil } } },
+        .{ .key = "empty", .value = .{ .object = &.{} } },
+        .{ .key = "none", .value = .{ .array = &.{} } },
+    } };
+    const text = try pretty(a, v, 2);
+    defer mem.free(a, text);
+    try #expect(text ==
+        \\{
+        \\  "name": "a,b{c}\\\"[",
+        \\  "tags": [
+        \\    1,
+        \\    true,
+        \\    null
+        \\  ],
+        \\  "empty": {},
+        \\  "none": []
+        \\}
+    );
+    var out: collections.RawList(u8) = .{};
+    defer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    try indent(w.writer(), "{ \"a\" :\n [ 1 ,2 ] , \"b\":{ } }", 4);
+    try #expect(out.items == "{\n    \"a\": [\n        1,\n        2\n    ],\n    \"b\": {}\n}");
 }
