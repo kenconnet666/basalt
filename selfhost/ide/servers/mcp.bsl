@@ -248,6 +248,20 @@ pub const Tools = struct {
             const uses = queries.uses_of(an, a, decl, true)[1..]; // 第一个是声明自己
             for x in uses { out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}"); }
             if (uses.len == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
+            // 接口、接口里的方法：谁实现了它（按结构满足的类型、各个类型里的那个方法；同 LSP 的“转到实现”）
+            var implemented = false;
+            for i in an.index.impls.items {
+                if (i.iface.unit != decl.unit or i.iface.begin != decl.begin or !an.known(i.ty)) continue;
+                if (!implemented) out.add("implemented by:");
+                implemented = true;
+                out.add($"{self.where(a, an, i.ty)}: {trimmed_line(an, i.ty)}");
+            }
+            for i in an.index.impl_methods.items {
+                if (i.want.unit != decl.unit or i.want.begin != decl.begin or !an.known(i.have)) continue;
+                if (!implemented) out.add("implemented by:");
+                implemented = true;
+                out.add($"{self.where(a, an, i.have)}: {trimmed_line(an, i.have)}");
+            }
         }
     }
 
@@ -1039,7 +1053,7 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file"],"type":"object"}
         } },
     .{ .name = "references",
-        .description = "Every use of the declaration that a name on a given line refers to (in the file and the files it imports).",
+        .description = "Every use of the declaration that a name on a given line refers to (in the file and the files it imports). For an interface or one of its methods it also lists what implements it (the types that satisfy it, or their methods).",
         .input_schema = .{ .text =
             \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file"],"type":"object"}
         } },
@@ -1594,6 +1608,53 @@ test "给代理的命令行：位置的写法；actions 列出快速修复和重
     var it = done.text().lines();
     while (it.next()) |l| found = found or l.starts_with("x  ");
     try #expect(found);
+}
+
+test "给代理的命令行：references 在接口和接口的方法上另外列出谁实现了它" {
+    const a = testing.allocator();
+    var tools = try Tools.init(io.blocking(), a);
+    defer tools.deinit();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-impl-test");
+    defer tmp.deinit();
+    const file = tmp.file(al, "shapes.bsl");
+    try io.write_file(
+        io.blocking(), file,
+        \\const Shape = interface {
+        \\    fn area(self: *const Self) f32;
+        \\};
+        \\
+        \\const Square = struct {
+        \\    side: f32,
+        \\
+        \\    pub fn area(self: *const Square) f32 {
+        \\        return self.side * self.side;
+        \\    }
+        \\};
+        \\
+        \\const Dot = struct { x: f32 };
+        \\
+        \\pub fn main() void {
+        \\    const s = Square{ .side = 2 };
+        \\    const d = Dot{ .x = 0 };
+        \\    _ = (&s as *const Shape).area() + d.x;
+        \\}
+        \\
+    );
+    var on_iface = Lines{ .a = al, .unlimited = true };
+    tools.lookup(al, false, .{ .file, .line = 1, .name = "Shape" }, &on_iface);
+    try #expect(!on_iface.failed and on_iface.text().contains("implemented by:"));
+    try #expect(on_iface.text().contains("shapes.bsl:5:7: const Square = struct {")
+        and !on_iface.text().contains("Dot = struct"));
+    var on_method = Lines{ .a = al, .unlimited = true };
+    tools.lookup(al, false, .{ .file, .line = 2, .name = "area" }, &on_method);
+    try #expect(on_method.text().contains("implemented by:") and on_method.text().contains("shapes.bsl:8:12:"));
+    // 不是接口的：没有这一段
+    var plain = Lines{ .a = al, .unlimited = true };
+    tools.lookup(al, false, .{ .file, .line = 13, .name = "Dot" }, &plain);
+    try #expect(!plain.failed and !plain.text().contains("implemented by:"));
 }
 
 test "给代理的命令行：search 按名字找、context 列出同文件夹不用 import 的名字、api 列出模块的接口（同 gopls 的 MCP）" {
