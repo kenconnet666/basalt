@@ -1671,7 +1671,10 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
         const p = v.params[i];
         if (is_type_kw(p.ty)) {
             const t = pointee(x, arg);
-            if (is_error(t)) return t;
+            if (is_error(t)) {
+                index_rest(x, v.params, args, i + 1);
+                return t;
+            }
             given.push(x.al(), .{ .ty = t });
             env.put(x.al(), p.name, .{ .ty = t });
         } else {
@@ -1683,7 +1686,10 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
                 const t = resolve_type(decl_ctx, p.ty);
                 if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
             }
-            const val = comptime_value(x, arg, want) ?? return x.error_t();
+            const val = comptime_value(x, arg, want) ?? {
+                index_rest(x, v.params, args, i + 1);
+                return x.error_t();
+            };
             given.push(x.al(), val);
             env.put(x.al(), p.name, val);
         }
@@ -1691,6 +1697,18 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
     settle_idle(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
     return inst;
+}
+
+// LSP：前面的实参出了错、实例造不出来了，后面写的类型实参照样解析一遍（HashMap(FieldType(Row, key), Row) 里后一个 Row：
+// 只为登记，着色、跳转；报的错丢掉）
+fn index_rest(x: Ctx, params: []const ast.Param, args: []*ast.Node, from: usize) void {
+    const w = x.c.w;
+    if (w.opts.index == null) return;
+    const mark = w.mark();
+    for arg, i in args, [0..) {
+        if (i >= from and i < params.len and is_type_kw(params[i].ty)) _ = pointee(x, arg);
+    }
+    w.rewind(mark);
 }
 
 // 类型构造器的编译期实参：整数、bool、字符串，或者由它们（和类型、枚举成员）组成的结构体、数组、元组（写字面量、常量的名字、

@@ -2604,7 +2604,13 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
 // xs[lo..hi]：数组（要是位置）、切片、[*]T（要写 hi）
 fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
     var base = check(b, se.base, null);
-    if (is_err(base.ty)) return base;
+    if (is_err(base.ty)) {
+        if (b.x.c.w.opts.index != null) { // LSP：两头里的名字照样试查（同下标）
+            shadow_expr(b, se.lo);
+            if (se.hi) |h| shadow_expr(b, h);
+        }
+        return base;
+    }
     if (base.ty.data == .pointer and !base.ty.data.pointer.many) {
         const e = base.ty.data.pointer.elem;
         if (e.data == .array or e.named() != null) base = mk_at(b, e, base.span, .{ .deref = base });

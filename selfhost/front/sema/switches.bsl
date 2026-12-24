@@ -648,7 +648,13 @@ fn ct_prong(
         if ((chosen != null and chosen == body) or skipped.items.contains(body)) continue;
         skipped.push(body);
         mark_used_in(b, body);
-        shadow(b, body, true, prongs[cp.pi].prong.captures, &.{}); // 捕获也登记上（LSP 的着色、跳转）
+        const caps = prongs[cp.pi].prong.captures;
+        // 当值的 switch、类型已经定了、体是一个式子（.float => .float）：照那个类型试查，写成 .名字 的成员才认得
+        var as_value: ?*Type = null;
+        if (result) |res| {
+            if (landing.typed and caps.len == 0 and body.data != .block) as_value = res.ty;
+        }
+        if (as_value) |want| shadow_typed(b, body, want) else shadow(b, body, true, caps, &.{}); // 捕获也登记上（LSP 的着色、跳转）
     }
     const t = taken ?? return null;
     const pr = &prongs[cps[t].pi].prong;
