@@ -68,6 +68,37 @@ fn in_struct() Holder {
     return .{ .p = &x }; // #error(S031): points into 'x'
 }
 
+// 先存进局部结构体的字段、再把它整个带出去：里面的地址一样悬空（局部变量的、&.{ … } 临时值的）
+fn via_field(n: u32) Holder {
+    const x: u32 = n;
+    var h = Holder{};
+    h.p = &x;
+    return h; // #error(S031): points into 'x'
+}
+
+fn via_field_temp(n: u8) Holder {
+    var h = Holder{};
+    h.s = &.{ n, 2 };
+    return h; // #error(S031): this points at a temporary
+}
+
+// 同一个字段后来换成了别的（调用方的）：不报；换的是别的字段：照报
+fn field_replaced(keep: *const u32) Holder {
+    const x: u32 = 1;
+    var h = Holder{};
+    h.p = &x;
+    h.p = keep;
+    return h;
+}
+
+fn other_field_replaced(n: u32) Holder {
+    const x: u32 = n;
+    var h = Holder{};
+    h.p = &x;
+    h.s = "ok";
+    return h; // #error(S031): points into 'x'
+}
+
 fn iface() Shape {
     const sq = Sq{ .n = 3 };
     return &sq as Shape; // #error(S031): points into 'sq'
@@ -145,6 +176,10 @@ pub fn main() void {
     _ = array_slice(3);
     _ = via_local();
     _ = in_struct();
+    _ = via_field(1);
+    _ = via_field_temp(1);
+    _ = field_replaced(&k);
+    _ = other_field_replaced(1);
     _ = iface();
     to_global();
     to_caller(&h);

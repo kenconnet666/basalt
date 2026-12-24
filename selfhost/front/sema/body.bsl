@@ -1731,7 +1731,25 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         const rhs = expr(b, a.rhs, lhs.ty);
         b.forget_assigned(n);
         check_escape(b, rhs, a.rhs.span, lhs); // 存进全局、经指针参数能到的地方（别的地方 escape_key 是空的，不管）
-        if (lhs.data == .local) lhs.data.local.points_to = escaping_local(rhs); // 最后一次赋值指着谁
+        if (lhs.data == .local) { // 最后一次赋值指着谁
+            lhs.data.local.points_to = escaping_local(rhs);
+            lhs.data.local.points_field = -1;
+        } else if (place_local(lhs)) |l| {
+            // 存进局部变量自己的一格（b.items = &xs、arr[0] = &x）：之后把这个变量整个带出函数，里面的地址就悬空了。
+            // 同一个字段后来换成别的（堆上的一份）就不算了；更里面的格子分不清哪一格，记上就不清
+            const which: i32 = if (lhs.data == .field
+                and lhs.data.field.base.data == .local) lhs.data.field.index as i32
+                else -2;
+            if (escaping_local(rhs)) |p| {
+                // 指着的在更里层的块里：出了那个块再读就报了（stale 那条），这里不重复记
+                if (p != l and p.depth <= l.depth) {
+                    l.points_to = p;
+                    l.points_field = which;
+                }
+            } else if (l.points_to != null and which >= 0 and which == l.points_field) {
+                l.points_to = null;
+            }
+        }
         note_borrow(b, lhs, rhs, a.rhs.span);
         return st(b, n.span, .{ .assign = .{ .lhs, .rhs } });
     }

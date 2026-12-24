@@ -209,6 +209,7 @@ pub const Local = struct {
     copied: bool = false,
     reassigned: bool = false,
     points_to: ?*const Local = null, // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走
+    points_field: i32 = -1, // 那个地址存在它的哪里：-1 整个值，≥0 直接的那个字段（b.items = &xs），-2 更里面（b.a.items、arr[i]）
     depth: u32 = 0, // 声明在第几层 { } 里（函数体是 1，参数是 0）
     // 它里面还存着 stale 的地址，而 stale 所在的块已经结束了（之后再读它报 S031）：存在哪个字段里（-1 整个值，-2 更里面）、在哪存的
     stale: ?*const Local = null,
