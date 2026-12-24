@@ -579,6 +579,9 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   改法是把名字并进那条 import 的花括号（分几行写的接在最后一个名字后面）；已经 import 了、只是起了别名的说这里叫什么；
   还没 import 的模块导出的，报错后面挂一条备注指到那个声明（同一个包里指声明它的文件，别的包指它的 `index.bsl`；三个以上的模块都有的名字不说）
   （`spelling.missing_import`、`exported_by`）。
+  把模块里的函数当成方法调（用例 `sema/function_not_method.bsl`）：`io.blocking().read_file(a, path)`——接收者上没有这个方法，
+  但这个文件 import 的模块里（或者点名 import 的、这个文件自己的）有同名的函数、第一个参数正是这个类型，说“'io.read_file' is a function, not a method”
+  和怎么调（值写在第一个实参）；接口类型和普通类型都说（`spelling.function_not_method`）。
   猜的方法名（用例 `sema/near_misses3.bsl`）：多了、少了开头或结尾几个词的也提（`last_index_of_byte` → `last_index_of`、`trim_whitespace` → `trim`，`std.core.text` 的 `Nearest`）。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。

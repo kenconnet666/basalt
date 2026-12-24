@@ -213,6 +213,14 @@ pub fn exports(m: *Checker, name: []const u8) ?*Symbol {
     return if (s.is_pub) s else null;
 }
 
+/// m 导出的函数 name（转出的跟着走到真正的声明）；没有、不是函数、是泛型的模板给 null。只是看看，不报错
+pub fn exported_fn(m: *Checker, name: []const u8, at: Span) ?*hir.Function {
+    const s = export_symbol(m, name, at, true, "") ?? return null;
+    if (s.kind != .fn_ or s.generic) return null;
+    if (s.owner != no_unit) resolve(&m.w.mods[s.owner], s);
+    return s.func;
+}
+
 // pub import .x.*：x 导出的全部也由 m 转出（自己的声明和具名的 import 优先）；两个模块互相转出对方的 .* 时不绕圈
 fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (m.exporting_globs) return null;

@@ -10,6 +10,7 @@ import basalt.syntax.ast;
 import .hir;
 import .types;
 import .code_index;
+import .spelling;
 
 // ---------------------------------------------------------------- 接口（syntax.md 第 12.1 节）：编译期当约束，运行时当胖指针
 
@@ -289,7 +290,9 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     const it = it_t.data.interface_;
     const i = it.method_index(f.name);
     if (i == null) {
-        rep(b, "S012", f.name_span, $"{it.display} has no method \'{f.name}'");
+        if (spelling.function_not_method(b.x.c, b.at(f.name_span), it_t, f.name)) |how| {
+            rep(b, "S012", f.name_span, $"{it.display} has no method \'{f.name}': {how}");
+        } else rep(b, "S012", f.name_span, $"{it.display} has no method \'{f.name}'");
         return error_expr(b, n.span);
     }
     const m = it.methods.items[i];

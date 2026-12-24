@@ -216,6 +216,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                         );
                 } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
                     rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
+                } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |how| {
+                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
                 } else if (!on_items(b, t, f, true)) {
                     const like = spelling.of_member(b.x.c, t, f.name, false);
                     if (like.len != 0 or !on_items(b, t, f, false))

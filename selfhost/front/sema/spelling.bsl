@@ -13,6 +13,7 @@ import std.core.text.{Nearest, same_loosely};
 import basalt.syntax.ast;
 import .types.{Type};
 import .checker;
+import .hir;
 import .checker.{Span, Checker, Symbol};
 import .resolve;
 import .ifaces;
@@ -852,6 +853,39 @@ fn exported_by(c: *Checker, name: []const u8) void {
             fmt.alloc_print(c.al(), $"the module '{units[from[k]].prefix}' exports '{name}' (not imported here)")
         );
     }
+}
+
+/// t 上没有方法 name，但这个文件 import 的模块里（或者点名 import 的、这个文件自己的）有同名的函数、第一个参数正是这个类型：
+/// 它是函数不是方法（io.read_file(io, …) 写成了 io.read_file 的接收者 .read_file(…)）——说怎么调。没有是 null
+pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?[]const u8 {
+    // 先看不带模块名就能调的（点名 import 的、这个文件自己的），再看经模块名调的
+    for modules in ([_]bool{ false, true }) {
+        for *s in c.symbols.items {
+            var shown = s.name;
+            var f: ?*hir.Function = null;
+            if (s.kind == .module) {
+                if (!modules or s.unit == checker.no_unit) continue;
+                f = resolve.exported_fn(&c.w.mods[s.unit], name, at);
+                shown = fmt.alloc_print(c.al(), $"{s.name}.{name}");
+            } else if (modules) {
+                continue;
+            } else if (s.kind == .alias and s.member == name and s.unit != checker.no_unit) {
+                f = resolve.exported_fn(&c.w.mods[s.unit], name, at);
+            } else if (s.kind == .fn_ and s.name == name and !s.generic) {
+                resolve.resolve(c, s);
+                f = s.func;
+            } else continue;
+            const sig = (f ?? continue).ty ?? continue;
+            if (sig.data != .function or sig.data.function.params.len == 0) continue;
+            const first = sig.data.function.params[0];
+            if (first != t and !(first.data == .pointer and first.data.pointer.elem == t)) continue;
+            return fmt.alloc_print(
+                c.al(),
+                $"'{shown}' is a function, not a method: write '{shown}(x, …)' with the value as its first argument"
+            );
+        }
+    }
+    return null;
 }
 
 /// 函数体里报：同 body.rep
