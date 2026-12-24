@@ -290,10 +290,15 @@ const Rewrite = enum {
     range, // range(n) → [0..n)、range(a, b) → [a..b)
     arg, // Ok(x)、Some(x) → x
     not, // not(x) → !(x)
+    method, // sum(xs) → xs.sum()
 };
 
 const Elsewhere = struct { names: []const []const u8, how: []const u8, rewrite: Rewrite = .none, to: []const u8 = "" };
 
+const parsing_int =
+    "text is read as a number with 'fmt.parse_int(i32, s, 10)' (import std.core.fmt); it can fail, so 'try' it or give a 'catch'";
+const parsing_float =
+    "text is read as a number with 'fmt.parse_float(f64, s)' (import std.core.fmt); it can fail, so 'try' it or give a 'catch'";
 const printing = "printing is 'io.println(…)' (import std.io); values go in an interpolated string, '$\"{x}\"'";
 const allocating =
     "memory comes from an allocator: 'mem.alloc(a, T, n)' with 'mem.free(a, s)', or 'mem.create(a, T)' with 'mem.destroy(a, p)' (import std.core.mem)";
@@ -342,6 +347,22 @@ const functions_elsewhere = [_]Elsewhere{
     },
     .{ .names = &.{"not"}, .how = "'not' is written '!' here ('!done')", .rewrite = .not },
     .{
+        .names = &.{ "parseInt", "parse_int", "atoi", "atol", "stoi", "strtol", "to_int" },
+        .how = parsing_int
+    },
+    .{ .names = &.{ "parseFloat", "parse_float", "atof", "stof", "stod", "strtod", "to_float" }, .how = parsing_float },
+    .{ .names = &.{"sum"}, .how = "it's a method of slices: 'xs.sum()'", .rewrite = .method, .to = "sum" },
+    .{
+        .names = &.{"sort"},
+        .how = "it's a method of slices: 'xs.sort()' (it sorts in place)",
+        .rewrite = .method,
+        .to = "sort"
+    },
+    .{
+        .names = &.{"sorted"},
+        .how = "sorting is done in place, 'xs.sort()': to keep the original, copy it first ('mem.dupe(a, T, xs)')"
+    },
+    .{
         .names = &.{ "typeof", "type_of", "typeOf", "decltype", "typeid", "get_type" },
         .how = "the type of a value is '#TypeOf(x)' (its name as text: '#type_name(#TypeOf(x))')"
     },
@@ -376,6 +397,9 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
     }
     if (name == "Math")
         return "math is the builtins ('#sqrt(x)', '#min(a, b)', '#abs(x)', …) and the module std.core.math";
+    if (name == "std")
+        return "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'";
+    if (name == "Integer" or name == "Double" or name == "Float" or name == "Number") return parsing_int;
     return null;
 }
 
@@ -390,7 +414,10 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
         var listed = false;
         for word in e.names { listed = listed or word == name; }
         if (!listed) continue;
-        c.err("S001", at, fmt.alloc_print(c.al(), $"unknown function '{name}': {e.how}"));
+        const from_text = e.rewrite == .cast and args.len == 1 and args[0].data == .string_lit; // int("12")：要的是解析
+        const how = if (!from_text) e.how else if (e.to == "f64") parsing_float else parsing_int;
+        c.err("S001", at, fmt.alloc_print(c.al(), $"unknown function '{name}': {how}"));
+        if (from_text) return true;
         const whole = b.at(call);
         const first = if (args.len != 0) b.at(args[0].span) else at;
         var new: []const u8 = "";
@@ -411,6 +438,13 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
             },
             .not => {
                 if (args.len == 1) new = fmt.alloc_print(c.al(), $"!({text[first.begin..first.end]})");
+            },
+            .method => {
+                if (args.len == 1) { // sum(&xs)：方法自己取地址
+                    const amp = text[first.begin] == '&';
+                    const recv = if (amp) text[first.begin + 1 .. first.end] else operand_text(c, text, first);
+                    new = fmt.alloc_print(c.al(), $"{recv}.{e.to}()");
+                }
             },
             .range => {
                 const s = text[first.begin..first.end];
@@ -522,6 +556,13 @@ const written_otherwise = [_]Otherwise{
             "to_long", "int_value", "double_value", "as_i32", "as_i64", "as_f32", "as_f64", "as_int", "as_float"
         },
         .how = "a number converts with 'as': 'x as i32'"
+    },
+    .{
+        .on = .number,
+        .names = &.{
+            "floor", "ceil", "round", "trunc", "sqrt", "abs", "pow", "sin", "cos", "tan", "exp", "log2", "log10"
+        },
+        .how = "math on a number is a builtin, written with '#': '#floor(x)', '#abs(x)', '#pow(x, 2)'"
     },
     .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
     .{

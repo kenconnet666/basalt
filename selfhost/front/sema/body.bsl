@@ -78,6 +78,7 @@ pub const Body = struct {
     names: RawList(Scoped) = .{}, // 作用域里的名字：往外找就是从后往前
     marks: RawList(ScopeMark) = .{},
     facts: RawList(ChoiceFact) = .{},
+    own_braces: bool = false, // 正在查的字符串里 {…} 是它自己的语法（#asm 的模板）：不报 S118
     locals: RawList(*hir.Local) = .{}, // 声明过的局部变量（S103）
     loops: RawList(Loop) = .{},
     labels: RawList(LabelDecl) = .{}, // LSP：外面那些带标签的循环、switch 的标签写在哪（break :x 跳到它）

@@ -11,6 +11,7 @@ import .code_index.{
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
+import std.core.text.ascii;
 import std.core.collections.{List};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
@@ -134,7 +135,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             return mk(b, ptr.ty.data.pointer.elem, n.span, .{ .deref = ptr });
         },
         .char_lit => |ch| return mk(b, tt.untyped_int_t, n.span, .{ .int = ch as i512 }),
-        .string_lit => |s| return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = s }),
+        .string_lit => |s| {
+            braces_without_dollar(b, n, s);
+            return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = s });
+        },
         .istring => |parts| { // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
             const v = ct_istring(
                 b, parts,
@@ -2209,6 +2213,30 @@ fn static_array_base(e: *hir.Expr) bool {
         .deref => |p| static_array_base(p),
         else => is_constant(e),
     };
+}
+
+// "n = {n}"：普通的字符串里写了 {名字}，名字又是这里的局部变量——多半忘了前面的 $（照原样打出来，不会换成值）
+fn braces_without_dollar(b: *Body, n: *ast.Node, s: []const u8) void {
+    if (b.own_braces) return;
+    var i: usize = 0;
+    while (s[i..].index_of_byte('{')) |k| {
+        const from = i + k + 1;
+        var end = from;
+        while (end < s.len and (ascii.is_alnum(s[end]) or s[end] == '_')) end += 1;
+        i = end;
+        if (end == from or end >= s.len or s[end] != '}') continue;
+        const name = s[from..end];
+        const local = b.find_local(name) ?? continue;
+        local.used = true; // 补上 $ 就用到它了：不再报“没用到”（两条的改法会撞）
+        warn(
+            b, "S118", n.span,
+            $"this text has '{{{name}}}' in it, and '{name}' is a variable here: without a '$' in front it's printed as written (the value goes in with $\"…\")"
+        );
+        const at = b.at(n.span);
+        if (b.x.c.span_text(at).starts_with("\""))
+            b.x.c.fix("put a '$' in front", .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, "$");
+        return;
+    }
 }
 
 // 方法里的 this、直接写的字段名（别的语言里 this 可以省）：这里接收者是参数 self，字段经它取。是的话报一条、给 true

@@ -1420,3 +1420,42 @@ test "basalt fix：this / 直接写的字段名、Color::red、let mut、not(x)�
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：函数名当值用（补括号）、sort(&xs) / sum(&xs)、\"{n}\" 没加 $——一次调用改完，补 $ 的名字不再被当成没用到" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\
+        \\pub fn main() void {
+        \\    var xs = List(i32).init(mem.c_allocator);
+        \\    defer xs.deinit();
+        \\    xs.push(3);
+        \\    var ys = [_]i32{ 3, 1, 2 };
+        \\    sort(&ys);
+        \\    const total = sum(&ys) + xs.len() as i32;
+        \\    io.println("total = {total}");
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\
+        \\pub fn main() void {
+        \\    var xs = List(i32).init(mem.c_allocator());
+        \\    defer xs.deinit();
+        \\    xs.push(3);
+        \\    var ys = [_]i32{ 3, 1, 2 };
+        \\    ys.sort();
+        \\    const total = ys.sum() + xs.len() as i32;
+        \\    io.println($"total = {total}");
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

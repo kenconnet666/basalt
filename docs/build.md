@@ -549,6 +549,10 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   类型和调用（用例 `sema/other_languages12.bsl`）：方法里的 `this` 换成 `self`，直接写的字段名补 `self.`（没有接收者的函数里只说，`exprs.through_receiver`）；
   `Color::red` 照 `.` 接着解析并带改法；`let mut x` 两个词一起换成 `var`；`not(x)` 换成 `!(x)`；`constructor(…)`、`struct extends Base` / `class Q : Base` / `class Q(Base)`（没有继承：
   放进字段里，体照常解析）、命名参数 `f(y = 2)` / `f(y: 2)`、变参 `xs: ...T` / `*args` / `**kw`、`typeof(x)` / `type(x)`、`x.to_i32()`、`x is 3` 只说。
+  库函数和运算符（用例 `sema/other_languages13.bsl`）：函数名当值交给不是函数类型的地方（`List(i32).init(mem.c_allocator)`）说“调用它”，不带参数的补 `()`；
+  `sum(xs)` / `sort(&xs)` 换成方法；`parseInt` / `atoi` / `int("12")` / `Integer.parseInt` 说 `fmt.parse_int`，`x.floor()` 说 `#floor(x)`，`std.io.println` 说按 import 的名字用；
+  `a, b = b, a`、`const a = 1, b = 2`、`>>>`、`<=>`、`a ?: b`、`a.?`、`**=` / `??=`、`=+`、一元的 `+` 只说。
+  **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
   分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、

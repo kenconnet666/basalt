@@ -564,6 +564,10 @@ const Parser = struct {
     // 只看当前记号和它前面一两个；别处顺着解析下去的几种（&&、||、elif、->、case）在各自的地方（logic_word、if_expr、fn_decl、switch_expr）
     fn foreign(self: *const Parser, what: []const u8) ?[]const u8 {
         const k = self.cur();
+        if (k == .question and self.peek(1) == .colon and self.glued(self.pos)) // a ?: b（Kotlin、C 的扩展）
+            return "a value to use when it's null is written with '??': 'x ?? other'";
+        if (k == .question and self.pos > 0 and self.t[self.pos - 1].kind == .dot and self.glued(self.pos - 1)) // a.?（Zig）
+            return "taking the value out of an optional is written '.!' ('x.!' panics when it's null; 'x ?? other' gives another value instead)";
         if (k == .question) return "there's no '?:' here: write 'if (cond) a else b'";
         if (k == .colon and self.peek(1) == .eq and self.glued(self.pos))
             return "there's no ':=' here: declare a name with 'const NAME = …' ('var' when it changes)";
@@ -632,7 +636,25 @@ const Parser = struct {
             return "a conversion is written after the value: 'x as i32'";
         if (what == "';'" and self.comment_ends_line())
             return "expected ';' before the comment: '//' starts a comment here (dividing whole numbers is '/')";
+        if (what == "';'" and k == .comma) { // a, b = b, a;、const a = 1, b = 2;
+            const first = self.t[self.stmt_from].kind;
+            if (first == .kw_const or first == .kw_var)
+                return "each name gets its own declaration: 'const a = 1; const b = 2;'";
+            if (first == .identifier)
+                return "one assignment sets one name: there's no 'a, b = b, a' (swap through a third, 'const t = a; a = b; b = t;')";
+        }
         if (what == "an expression") {
+            if (k == .gt and before == .shr and self.glued(self.pos - 1))
+                return "there's no '>>>' here: '>>' on an unsigned integer already shifts zeros in (convert first, '(x as u32) >> 1')";
+            if (k == .gt and before == .lt_eq and self.glued(self.pos - 1))
+                return "there's no '<=>' here: compare with '<', '==' and '>'";
+            if (k == .eq and (before == .star_star or before == .question2) and self.glued(self.pos - 1)) {
+                const op = self.text(self.pos - 1);
+                return fmt.alloc_print(self.a, $"there's no '{op}=' here: write it out, 'x = x {op} …'");
+            }
+            if (k == .plus and before == .eq and self.glued(self.pos - 1))
+                return "'=+' isn't an operator: adding to a name is 'x += 1'";
+            if (k == .plus) return "there's no unary '+' here: write the number as it is";
             if (self.brackets_after_type()) return "a slice type has the brackets in front: '[]i32'";
             if (k == .plus_plus) return "there's no '++i' here: write 'i += 1' as its own statement";
             if (before == .plus_plus) return "there's no 'i++' here: write 'i += 1'";

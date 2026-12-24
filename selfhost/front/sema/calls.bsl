@@ -1870,7 +1870,15 @@ pub fn fn_value_of(b: *Body, f: *hir.Function, name: []const u8, span: ast.Span,
             return mk(b, t, span, .{ .fn_ref = f });
         }
         if (t.data != .anyval) {
-            rep(b, "S006", span, $"'{name}' used as a value needs a function type: 'Fn(…) R' or '*fn (…) R'");
+            // 多半是忘了调它（mem.c_allocator 当参数）：不带参数的补一对括号
+            rep(
+                b, "S006", span,
+                $"'{name}' is a function: to use what it returns, call it ('{name}()'); as a value it needs a function type, 'Fn(…) R' or '*fn (…) R'"
+            );
+            if (sig.data == .function and sig.data.function.params.len == 0) {
+                const at = b.at(span);
+                b.x.c.fix("call it", .{ .unit = at.unit, .begin = at.end, .end = at.end }, "()");
+            }
             return error_expr(b, span);
         }
     }

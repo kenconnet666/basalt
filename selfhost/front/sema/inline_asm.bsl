@@ -19,7 +19,9 @@ pub fn inline_asm(site: *const Site) *hir.Expr {
         rep(b, "S010", s, $"{usage}");
         return error_expr(b, s);
     }
+    b.own_braces = true; // 模板里的 {0}、{x} 是操作数
     const t = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
+    b.own_braces = false;
     if (t.data != .str) {
         if (!is_err(t.ty)) rep(b, "S019", args[0].span, $"'#asm' takes the template as a string known at compile time");
         return error_expr(b, s);
