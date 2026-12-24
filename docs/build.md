@@ -566,7 +566,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `xs: [i32]`（`[]i32`）、`p with { .x = 2 }`、`for (i, x) in xs.enumerate()`（下标是并排的第二个序列）、`unsafe { … }`（里面的照常解析，带改法）、
   函数里的 `static var`（说一句、`var` 照常解析，带改法）、`x: auto`（不写类型）。
   语句和库函数（用例 `sema/other_languages18.bsl`）：Rust 的宏 `println!(…)` / `vec![…]` / `assert!(…)`（没有宏，按名字说这里怎么写；原来说“错误集删了”）、
-  `assert x;`、`del x;`（原来说“声明把名字写在前面”）、`sleep` / `rand` / `strcmp`（`thread.sleep(.ms(5))`、`io.random_bytes(&buf)`、`==` 和 `mem.less`）、
+  `assert x;`、`del x;`（原来说“声明把名字写在前面”）、`sleep` / `rand` / `strcmp`（`thread.sleep(.ms(5))`、`random.Random.init(io.random_seed())`、`==` 和 `mem.less`）、
   切片 / 指针当条件（`xs.len != 0`、`?*T` 和 `!= null`）、`x in xs`（List：写 `xs.items`，带改法）。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。

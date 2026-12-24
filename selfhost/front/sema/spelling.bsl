@@ -379,7 +379,7 @@ const functions_elsewhere = [_]Elsewhere{
     },
     .{
         .names = &.{ "rand", "random", "srand", "randint" },
-        .how = "random bytes come from the system: 'io.random_bytes(&buf)' (import std.io)"
+        .how = "random numbers come from a generator you seed: 'var rng = random.Random.init(io.random_seed());' then 'rng.range(i32, 1, 7)', 'rng.float()' (import std.core.random, std.io)"
     },
     .{
         .names = &.{ "strcmp", "strncmp", "memcmp", "strcasecmp" },

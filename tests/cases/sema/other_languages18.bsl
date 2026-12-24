@@ -19,7 +19,7 @@ fn statements(n: i32) void {
 
 fn library(s: []const u8) void {
     sleep(1); // #error(S001): unknown function 'sleep': a thread waits with 'thread.sleep(.ms(5))' (import std.thread; the argument is a time.Duration)
-    const r = rand(); // #error(S001): unknown function 'rand': random bytes come from the system: 'io.random_bytes(&buf)' (import std.io)
+    const r = rand(); // #error(S001): unknown function 'rand': random numbers come from a generator you seed: 'var rng = random.Random.init(io.random_seed());' then 'rng.range(i32, 1, 7)', 'rng.float()' (import std.core.random, std.io)
     const e = strcmp(s, s); // #error(S001): unknown function 'strcmp': text and slices are compared with '==' (the same bytes); which sorts first is 'mem.less(a, b)' (import std.core.mem)
     _ = .{ r, e };
 }

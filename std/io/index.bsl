@@ -105,6 +105,15 @@ pub fn random_bytes(buf: []u8) void {
     sys.random_bytes(buf);
 }
 
+// 系统给的一个 64 位随机数：给 std.core.random 当种子（`random.Random.init(io.random_seed())`：每次运行不一样的一串）
+pub fn random_seed() u64 {
+    var b: [8]u8 = undefined;
+    sys.random_bytes(&b);
+    var x: u64 = 0;
+    for v in b { x = x << 8 | v; }
+    return x;
+}
+
 // 打到标准输出，不换行：io.print($"共 {n} 项\n")、io.print("abc")；写不进去时不往上交（同 Zig 的 std.debug.print）。
 // 1 KB 以内一次写完：几个线程、进程一起打，不会穿插在一行中间
 pub fn print(s: fmt.Interp) void {

@@ -27,6 +27,7 @@ pub import .math.decimal;
 pub import .math.fixed;
 pub import .math.simd;
 pub import .math.num;
+pub import .math.random;
 pub import .c;
 pub import .text;
 pub import .text.str;
