@@ -266,6 +266,12 @@ def native(basalt, hello, clang, probe):
     check('until、up、down', out,
           r'breakpoint 1, values\.area .*values\.bsl:84.*no breakpoints.*#1 values\.main .*#0 values\.area '
           r'.*breakpoint 2 at .*breakpoint 2, values\.boosted .*values\.bsl:92.*breakpoint 2 at .*hits 1.*exited with code 0')
+    # log：日志断点——到了不停，打一句（{式子} 换成值）接着跑；breaks 里带着那句话
+    out = session(['--batch', '--exe', values], 'b values.bsl:84\nlog 1 area of {q.w} x {q.h}, {nope}\nbreaks\nc\n')
+    check('日志断点：到了不停、打一句接着跑', out,
+          r'breakpoint 1 at .*ok.*breakpoint 1 at .*, log area of \{q\.w\} x \{q\.h\}, \{nope\}'
+          r'.*area of 2 x 3, \{nope\}.*exited with code 0')
+    assert 'breakpoint 1, values.area' not in out, out
     out = session(['--batch', '--exe', values], 'b twice\nb check\ncond 2 n == 4\nc\np n\nc\nc\nc\n')
     check('泛型函数按名字下的断点落在每个实例上；条件断点', out,
           r'breakpoint 1 at 0x[0-9a-f]+ \(2 places\).*breakpoint 2, values\.check .*n: i32 = 4'

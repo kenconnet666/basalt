@@ -246,20 +246,26 @@ pub const Debug = struct {
     }
 
     // FILE:LINE、函数名；后面可以跟 " if 条件"（cond 的写法：x >= 2）
+    // 一条断点的写法：位置 [if 条件] [log 消息]——消息是日志断点的那句话（到了不停、打一句接着跑，{式子} 换成值）
     fn add_break(self: *Debug, t: mem.Allocator, cli: *Cli, spec: []const u8) void {
-        const cut = spec.index_of(" if ");
-        const where = if (cut) |c| spec[0..c].trim() else spec.trim();
+        const says = spec.index_of(" log ");
+        const front = if (says) |c| spec[0..c] else spec;
+        const cut = front.index_of(" if ");
+        const where = if (cut) |c| front[0..c].trim() else front.trim();
         const r = cli.execute(fmt.alloc_print(t, $"break {where}"));
         const text = mem.dupe(t, u8, r.text.trim_end());
         self.say(text);
+        if (!text.starts_with("breakpoint ")) return;
+        var end: usize = "breakpoint ".len;
+        while (end < text.len and text[end] >= '0' and text[end] <= '9') end += 1;
+        const id = text["breakpoint ".len..end];
         if (cut) |c| {
-            if (text.starts_with("breakpoint ")) {
-                var end: usize = "breakpoint ".len;
-                while (end < text.len and text[end] >= '0' and text[end] <= '9') end += 1;
-                const id = text["breakpoint ".len..end];
-                const cond = spec[c + 4 ..].trim();
-                self.say(cli.execute(fmt.alloc_print(t, $"cond {id} {cond}")).text.trim_end());
-            }
+            const cond = front[c + 4 ..].trim();
+            self.say(cli.execute(fmt.alloc_print(t, $"cond {id} {cond}")).text.trim_end());
+        }
+        if (says) |c| {
+            const message = spec[c + 5 ..].trim();
+            self.say(cli.execute(fmt.alloc_print(t, $"log {id} {message}")).text.trim_end());
         }
     }
 
@@ -435,15 +441,25 @@ test "MCP 的调试工具：编 .bsl、条件断点停下看形参和局部变�
     var d = Debug.init(a, compiler, tmp.path);
     defer d.deinit();
     const started = d.call(
-        al, "debug_start", fmt.alloc_print(al, $"{{\"program\":\"{file}\",\"breakpoints\":[\"main.bsl:5 if i >= 2\"]}}")
+        al, "debug_start",
+        fmt.alloc_print(
+            al,
+            $"{{\"program\":\"{file}\",\"breakpoints\":[\"main.bsl:5 if i >= 2\",\"main.bsl:4 log step {{i}}, {{nope}}\"]}}"
+        )
     );
     try #expect(!started.failed and started.text.contains("breakpoint 1, ") and started.text.contains("main.step"));
     try #expect(started.text.contains("i: u32 = 2") and started.text.contains("doubled: u32 = 4"));
+    // 第 4 行的日志断点：三转各打了一句（{式子} 换成值，算不出来的原样），都没停
+    try #expect(started.text.contains("step 0, {nope}") and started.text.contains("step 1, {nope}")
+        and started.text.contains("step 2, {nope}"));
     const evaluated = d.call(al, "debug_eval", "{\"expressions\":[\"doubled\"]}");
     try #expect(evaluated.text.contains("doubled: u32 = 4"));
     // 式子是一次调用就真的去调程序里的函数（std/diag/debugger/call.bsl）；调完还停在原处
     const called = d.call(al, "debug_eval", "{\"expressions\":[\"step(i + 5)\",\"doubled\"]}");
     try #expect(called.text.contains("step(i + 5): u32 = 15") and called.text.contains("doubled: u32 = 4"));
+    // until 要去的那一行正好是个日志断点：照样停在那里（这一次不打那句话）
+    const logged = d.call(al, "debug_breakpoints", "{\"add\":[\"main.bsl:11 log done: total = {total}\"]}");
+    try #expect(!logged.failed and logged.text.contains("ok"));
     // until：跑到那一行停下（临时的断点，用完就撤：后面 continue 不再停在那）
     const there = d.call(al, "debug_step", "{\"until\":\"main.bsl:11\"}");
     try #expect(!there.failed and there.text.contains("main.main") and there.text.contains("total: u32 = 9"));

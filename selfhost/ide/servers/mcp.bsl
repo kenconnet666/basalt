@@ -863,7 +863,7 @@ pub const instructions =
     \\3. `format` before finishing; `test` runs a file's test blocks, `run` / `build` a program with pub fn main.
     \\
     \\Debug workflow (basalt's own debugger, Windows and Linux):
-    \\1. `debug_start` with a .bsl program (built with debug info first) and breakpoints ('main.bsl:12', 'parse', 'main.bsl:30 if n >= 3');
+    \\1. `debug_start` with a .bsl program (built with debug info first) and breakpoints ('main.bsl:12', 'parse', 'main.bsl:30 if n >= 3', 'main.bsl:30 log n={n}': prints and keeps running);
     \\   it stops at the first breakpoint and shows the call stack, the source around the line, the locals and the program's output.
     \\2. `debug_step` (next / into / finish / continue, or until: 'main.bsl:30'), `debug_eval` for variables, calling the program's functions (`add(1, n)`) or raw
     \\   debugger commands, `debug_view` to look again.
@@ -1110,7 +1110,7 @@ const tool_list = [_]mcp.protocol.Tool{
     .{ .name = "debug_start",
         .description = "Start a program under basalt's own debugger (Windows and Linux; no LLDB), set breakpoints, run until the first stop or exit, and show where it stopped: call stack, source around the line, local variables and the program's output. A .bsl file is built with debug info first. One session at a time: starting again ends the old one.",
         .input_schema = .{ .text =
-            \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE' or a function name, optionally followed by ' if CONDITION' (x >= 2)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"},"stdin":{"description":"Text for the program's standard input (it reads end-of-input after it; without this it reads end-of-input at once)","type":"string"},"stdin_open":{"description":"Keep the standard input open after 'stdin': write more with the debug_eval commands 'input LINE' and close it with 'eof'","type":"boolean"}},"required":["program"],"type":"object"}
+            \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE' or a function name, optionally followed by ' if CONDITION' (x >= 2) and / or ' log MESSAGE' (a log point: prints the message with {expressions} filled in and keeps running instead of stopping)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"},"stdin":{"description":"Text for the program's standard input (it reads end-of-input after it; without this it reads end-of-input at once)","type":"string"},"stdin_open":{"description":"Keep the standard input open after 'stdin': write more with the debug_eval commands 'input LINE' and close it with 'eof'","type":"boolean"}},"required":["program"],"type":"object"}
         } },
     .{ .name = "debug_step",
         .description = "Resume the debugged program: continue, next (step over a line), into (step into), finish (step out) or step (one instruction); count repeats it. until runs to a place instead (a temporary breakpoint, removed when it stops). Shows the same view as debug_start.",
@@ -1130,7 +1130,7 @@ const tool_list = [_]mcp.protocol.Tool{
     .{ .name = "debug_breakpoints",
         .description = "Add or remove breakpoints in the running session (clear=true removes all first) and list them.",
         .input_schema = .{ .text =
-            \\{"properties":{"add":{"description":"'file.bsl:LINE' or a function name, optionally ' if CONDITION'","items":{"type":"string"},"type":"array"},"remove":{"description":"Breakpoint numbers","items":{"type":"string"},"type":"array"},"clear":{"type":"boolean"}},"type":"object"}
+            \\{"properties":{"add":{"description":"'file.bsl:LINE' or a function name, optionally ' if CONDITION' and / or ' log MESSAGE' (print it with {expressions} filled in, don't stop)","items":{"type":"string"},"type":"array"},"remove":{"description":"Breakpoint numbers","items":{"type":"string"},"type":"array"},"clear":{"type":"boolean"}},"type":"object"}
         } },
     .{ .name = "debug_stop",
         .description = "End the debug session (the program is ended) and show the rest of its output.",

@@ -36,6 +36,9 @@ pub const Cli = struct {
     exit_code: ?u32 = null,
     frame: usize = 0,
     out: RawList(u8) = .{}, // 最近一条命令的输出（下一条命令开头清掉）
+    logs: RawList(Log) = .{}, // 日志断点的那句话（log ID MESSAGE）：到了不停，打一句接着跑
+
+    const Log = struct { id: u32, text: []u8 };
 
     pub fn init(a: mem.Allocator, d: *Debugger) Cli {
         return .{ .a, .d };
@@ -43,6 +46,50 @@ pub const Cli = struct {
 
     pub fn deinit(self: *Cli) void {
         self.out.deinit(self.a);
+        for x in self.logs.items { mem.free(self.a, x.text); }
+        self.logs.deinit(self.a);
+    }
+
+    fn log_of(self: *const Cli, id: u32) ?[]const u8 {
+        for x in self.logs.items { if (x.id == id) return x.text; }
+        return null;
+    }
+
+    fn drop_log(self: *Cli, id: u32) void {
+        for x, i in self.logs.items, [0..) {
+            if (x.id != id) continue;
+            mem.free(self.a, x.text);
+            _ = self.logs.swap_remove(i);
+            return;
+        }
+    }
+
+    // 接着跑；碰到日志断点打一句再接着跑，到别的地方停下才算完。stop_at：这个断点上一定停（until 要去的那里正好是个日志断点）
+    fn resumed(self: *Cli, t: mem.Allocator, stop_at: ?u32) !Event {
+        while (true) {
+            const ev = try self.d.resume();
+            if (ev == .breakpoint and (stop_at == null or stop_at != ev.breakpoint)) {
+                if (self.log_of(ev.breakpoint)) |message| {
+                    self.put(self.d.log_text(t, message)); // 末尾自带换行
+                    continue;
+                }
+            }
+            return ev;
+        }
+    }
+
+    // log ID MESSAGE：给断点写日志消息；MESSAGE 空着是去掉
+    fn cmd_log(self: *Cli, arg: []const u8) void {
+        var pos: usize = 0;
+        const id = fmt.parse_int(u32, next_word(arg, &pos), 10) catch 0;
+        if (self.d.break_addr(id) == null) {
+            self.putf("error: log ID MESSAGE requires an existing breakpoint (MESSAGE: text with {expressions}; empty removes it)");
+            return;
+        }
+        self.drop_log(id);
+        const message = rest(arg, pos);
+        if (message.len != 0) self.logs.push(self.a, .{ .id, .text = mem.dupe(self.a, u8, message) });
+        self.putf("ok");
     }
 
     fn put(self: *Cli, s: []const u8) void {
@@ -66,7 +113,7 @@ pub const Cli = struct {
         if (cmd.len == 0) return .{ .text = "" };
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
-            self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
+            self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
             self.putf("continue (c)   until FUNC|FILE:LINE (u)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
@@ -74,9 +121,10 @@ pub const Cli = struct {
             for b in self.d.bps.items {
                 if (!b.secondary) {
                     const when = if (b.condition.len != 0) fmt.alloc_print(t, $", if {b.condition}") else "";
+                    const says = if (self.log_of(b.id)) |m| fmt.alloc_print(t, $", log {m}") else "";
                     self.putf(fmt.alloc_print(
                         t,
-                        $"breakpoint {b.id} at 0x{b.addr:x}{self.place(t, b.addr)}, hits {b.hits}, ignore {b.ignore}{when}"
+                        $"breakpoint {b.id} at 0x{b.addr:x}{self.place(t, b.addr)}, hits {b.hits}, ignore {b.ignore}{when}{says}"
                     ));
                 }
             }
@@ -93,16 +141,19 @@ pub const Cli = struct {
             else |_| self.putf("error: no such breakpoint or bad condition (write: cond ID name >= 5)");
         } else if (cmd == "ignore") {
             self.cmd_ignore(arg);
+        } else if (cmd == "log") {
+            self.cmd_log(arg);
         } else if (cmd == "delete" or cmd == "d") {
             const id = fmt.parse_int(u32, arg, 10) catch 0;
             const before = self.d.bps.items.len + self.d.watches.items.len;
             self.d.clear_break(id);
             self.d.clear_watch(id);
+            self.drop_log(id);
             self.putf(if (before == self.d.bps.items.len
                 + self.d.watches.items.len) "error: no such breakpoint or watchpoint"
                 else "ok");
         } else if (cmd == "continue" or cmd == "c") {
-            self.report(t, self.d.resume());
+            self.report(t, self.resumed(t, null));
         } else if (cmd == "until" or cmd == "u") {
             self.cmd_until(t, arg);
         } else if ((cmd == "step"
@@ -201,7 +252,7 @@ pub const Cli = struct {
     fn cmd_until(self: *Cli, t: mem.Allocator, arg: []const u8) void {
         const fresh = self.d.next_id; // 这以后的编号是这次新下的
         const n = self.set_break(t, arg, "until") ?? return;
-        self.report(t, self.d.resume());
+        self.report(t, self.resumed(t, n));
         if (n >= fresh) self.d.clear_break(n);
     }
 
