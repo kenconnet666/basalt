@@ -97,6 +97,12 @@ if [ "$test" = 1 ]; then
             if [ "$(uname -s)" = Darwin ]; then # 移植中：selfhost 的测试在 macOS 上没打汇总就退出了——按表的先后一个个再跑，最后一个 ok 的下一个是出事的
                 "./build/$preset/basalt" test selfhost -- --test-threads=1 2>&1 | tail -n 6
                 echo "^^ serial selfhost tests: exit status ${PIPESTATUS[0]}"
+                # selfhost/llvm 的测试并行跑时崩（access violation，地址在映像头上，自己的调用栈打不出来；串行的过，2026-12-22 起）：
+                # 单独编出它的测试程序交给苹果的 lldb，崩的时候打每个线程的调用栈和寄存器
+                if xcrun -f lldb >/dev/null 2>&1 && "./build/$preset/basalt" build --tests selfhost/llvm -o "build/$preset/llvm-tests" --out-dir="build/$preset/llvm-tests-out"; then
+                    "$(xcrun -f lldb)" --batch -o run -k "thread backtrace all" -k "register read" -k "image list" -k quit -- "build/$preset/llvm-tests" < /dev/null 2>&1 | grep -v '^ok ' | tail -n 160
+                    echo "^^ selfhost/llvm tests under lldb"
+                fi
             fi
         fi
         step "test the workspace"
