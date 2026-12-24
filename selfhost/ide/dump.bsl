@@ -66,6 +66,13 @@ pub fn dump_index(a: mem.Allocator, path: []const u8, entry_only: bool) u8 {
     for h in an.index.hints.items {
         if (h.at.unit == unit) line(fmt.alloc_print(al, $"hint {where(h.at)} : {types.type_name(al, h.ty)}"));
     }
+    // 接口的实现（转到实现）：接口 / 接口的方法在这个模块里的
+    for i in an.index.impls.items {
+        if (i.iface.unit == unit) line(fmt.alloc_print(al, $"impl {where(i.iface)} <- {where(i.ty)}"));
+    }
+    for i in an.index.impl_methods.items {
+        if (i.want.unit == unit) line(fmt.alloc_print(al, $"impl-method {where(i.want)} <- {where(i.have)}"));
+    }
     return 0;
 }
 
@@ -94,6 +101,13 @@ fn facts(al: mem.Allocator, an: *Analysis, path: []const u8) [][]const u8 {
     }
     for h in an.index.hints.items {
         if (h.at.unit == unit) out.push(fmt.alloc_print(al, $"hint {h.at.begin} {types.type_name(al, h.ty)}"));
+    }
+    for x in an.index.impls.items {
+        if (x.iface.unit == unit) out.push(fmt.alloc_print(al, $"impl {x.iface.begin} {x.ty.unit}:{x.ty.begin}"));
+    }
+    for x in an.index.impl_methods.items {
+        if (x.want.unit == unit)
+            out.push(fmt.alloc_print(al, $"impl-method {x.want.begin} {x.have.unit}:{x.have.begin}"));
     }
     var all = out.to_owned_slice();
     all.sort_by(|x, y| => mem.less(x.*, y.*));

@@ -258,6 +258,7 @@ pub fn check_world(w: *World) void {
             }
             drain(w);
         }
+        code_index.index_impls(w); // 接口的实现（LSP 的“转到实现”）：这里报的错同上面一样丢掉
         if (w.opts.index) |ix| ix.settle_tentative(); // 占位实例里推不出类型的暂定登记：位置上还空着的补上
         w.rewind(mark);
     }

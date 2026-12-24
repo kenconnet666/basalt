@@ -155,6 +155,8 @@ pub const CodeIndex = struct {
     refs: RawList(Ref) = .{},
     decls: RawList(Decl) = .{},
     hints: RawList(Hint) = .{},
+    impls: RawList(Impl) = .{}, // 接口的实现（index_impls 全部查完以后填）：LSP 的“转到实现”
+    impl_methods: RawList(ImplMethod) = .{},
     // 已经记过的位置：泛型的每个实例都查一遍体，同一处会来登记很多次（ORM 的一个测试文件 221 万条里只有十几万处不同的），只留第一次的。
     // 查完就放掉；文件改过以后按新的位置重建引用的那份（edited）
     known_refs: HashMap(u64, u32) = .{}, // → refs 的下标
@@ -189,6 +191,8 @@ pub const CodeIndex = struct {
         self.refs.deinit(self.heap);
         self.decls.deinit(self.heap);
         self.hints.deinit(self.heap);
+        self.impls.deinit(self.heap);
+        self.impl_methods.deinit(self.heap);
         self.forget_known();
     }
 
@@ -327,6 +331,24 @@ pub const CodeIndex = struct {
             n += 1;
         }
         self.hints.items = self.hints.items[0..n];
+        n = 0;
+        for i in self.impls.items {
+            var x = i;
+            if (i.iface.unit == unit) x.iface = moved(i.iface) ?? continue;
+            if (i.ty.unit == unit) x.ty = moved(i.ty) ?? continue;
+            self.impls.items[n] = x;
+            n += 1;
+        }
+        self.impls.items = self.impls.items[0..n];
+        n = 0;
+        for i in self.impl_methods.items {
+            var x = i;
+            if (i.want.unit == unit) x.want = moved(i.want) ?? continue;
+            if (i.have.unit == unit) x.have = moved(i.have) ?? continue;
+            self.impl_methods.items[n] = x;
+            n += 1;
+        }
+        self.impl_methods.items = self.impl_methods.items[0..n];
     }
 
     // 暂定的登记里位置上还没有别的登记的补进正式的（检查完、占位实例都查过以后）
@@ -1817,6 +1839,86 @@ fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
         if (ind.outer == t) force_members(w, inner, seen);
     }
     names.deinit();
+}
+
+/// 接口的一个实现（按结构满足）：接口的名字、类型的名字各声明在哪
+pub const Impl = struct { iface: Span, ty: Span };
+/// 接口里的一个方法在某个类型里的实现：两个方法名各声明在哪
+pub const ImplMethod = struct { want: Span, have: Span };
+
+// 一个接口和它的名字声明在哪
+const IfaceAt = struct { it: *types.InterfaceInfo, at: Span };
+
+// 类型有没有接口要的每个方法的名字（不解析签名）：对不上的不用真查
+fn has_names(nd: *const types.Named, it: *const types.InterfaceInfo) bool {
+    for meth in it.methods.items {
+        if (meth.decl.body != null) continue; // 有默认实现的可以不写
+        const found = if (meth.name.starts_with("operator")) nd.ops.contains(meth.name)
+            else nd.methods.contains(meth.name);
+        if (!found) return false;
+    }
+    return true;
+}
+
+// LSP 的“转到实现”：按结构满足接口的类型记下来（全部查完以后叫；重叫一遍是重算）。接口是程序里解析过的、至少要一个方法的
+// （全是默认实现的谁都满足，不列）；类型是打开的这个包里声明的和它们的泛型实例。先只比方法的名字，对得上的才真查签名——
+// 不然每个类型的每个方法都要定一遍签名
+pub fn index_impls(w: *checker.World) void {
+    const ix = w.opts.index ?? return;
+    ix.impls.clear();
+    ix.impl_methods.clear();
+    var wanted: RawList(IfaceAt) = .{};
+    defer wanted.deinit(w.a);
+    for *m, unit in w.mods, [0..) {
+        for *s in m.symbols.items {
+            if (s.kind != .type or s.state != .done) continue;
+            const t = s.ty ?? continue;
+            if (t.data != .interface_) continue;
+            const it = t.data.interface_;
+            if (it.env != null) continue; // 绑了关联类型的（Iterator(.{ .Item = u32 })）是原接口的一份
+            var needs = false;
+            for meth in it.methods.items { needs = needs or meth.decl.body == null; }
+            // 名字声明的位置（引用都指着它）：const Shape = interface { … } 的 Shape
+            const d = s.decl ?? continue;
+            if (d.data != .var_decl) continue;
+            if (needs) wanted.push(w.a, .{ .it, .at = m.at_unit(unit as u32, d.data.var_decl.name_span) });
+        }
+    }
+    if (wanted.items.len == 0) return;
+    var seen: Set(u64) = .{}; // 记过的（接口，类型）：泛型的几个实例是同一个声明
+    defer seen.deinit(w.a);
+    for *m in w.mods {
+        if (m.src().lazy) continue; // 依赖包里的类型不管（只看打开的这个包）
+        var b = body.Body{ .x = .{ .c = m } };
+        var owners = List(*Type).init(w.a);
+        defer owners.deinit();
+        owners.append_slice(m.made_types.items);
+        for *s in m.symbols.items {
+            if (s.kind == .type and s.state == .done) {
+                if (s.ty) |t| owners.push(t);
+            }
+        }
+        for t in owners.items {
+            const nd = t.named() ?? continue;
+            if (t.data == .interface_ or nd.name_span.end <= nd.name_span.begin) continue;
+            const ty_at = m.at_unit(nd.unit, nd.name_span);
+            for f, k in wanted.items, [0..) {
+                if (!has_names(nd, f.it)) continue;
+                const key = (k as u64) << 48 | (ty_at.unit as u64) << 32 | ty_at.begin as u64;
+                if (seen.contains(key)) continue;
+                if (ifaces.satisfies(&b, t, f.it) != null) continue;
+                _ = seen.put(w.a, key);
+                ix.impls.push(ix.heap, .{ .iface = f.at, .ty = ty_at });
+                for meth in f.it.methods.items {
+                    const g = resolve.method_of(w, t, meth.name) ?? continue;
+                    ix.impl_methods.push(ix.heap, .{
+                        .want = m.at_unit(meth.owner_unit, meth.decl.name_span),
+                        .have = m.at_unit(g.unit, g.decl.name_span)
+                    });
+                }
+            }
+        }
+    }
 }
 
 // 这个模块里没人实例化的泛型造一份占位的实例；造了的是 true（要再查一轮体）

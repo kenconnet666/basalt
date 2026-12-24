@@ -241,6 +241,7 @@ pub const Server = struct {
             .document_highlight_provider = .{ .boolean = true },
             .workspace_symbol_provider = .{ .boolean = true },
             .type_definition_provider = .{ .boolean = true },
+            .implementation_provider = .{ .boolean = true },
             .document_link_provider = .{},
             .call_hierarchy_provider = .{ .boolean = true },
             .inline_value_provider = .{ .boolean = true }, // 调试时行尾显示局部变量的值（queries.inline_values）
@@ -446,6 +447,7 @@ pub const Server = struct {
             req.reply(structure.document_links(an, a, unit, enc)) catch {};
         } else if (m == "textDocument/documentHighlight"
                 or m == "textDocument/typeDefinition"
+                or m == "textDocument/implementation"
                 or m == "textDocument/prepareCallHierarchy") {
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             const at = an.offset(unit, p.position, enc);
@@ -453,6 +455,8 @@ pub const Server = struct {
                 req.reply(queries.highlights(an, a, unit, at, enc)) catch {};
             } else if (m == "textDocument/typeDefinition") {
                 req.reply(queries.type_definition(an, a, unit, at, enc)) catch {};
+            } else if (m == "textDocument/implementation") {
+                req.reply(queries.implementations(an, a, unit, at, enc)) catch {};
             } else {
                 req.reply(queries.prepare_calls(an, a, unit, at, enc)) catch {};
             }

@@ -1537,6 +1537,24 @@ pub fn type_definition(
     return null;
 }
 
+// 转到实现：光标在接口的名字上（声明处、用处都行）给按结构满足它的类型，在接口里的方法名上给各个类型里的那个方法
+//（分析完时记的：sema/code_index.bsl 的 index_impls）
+pub fn implementations(
+    an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding
+) []protocol.Location {
+    var out = List(protocol.Location).init(a);
+    const decl = decl_at(an, unit, offset) ?? return out.to_owned_slice();
+    for i in an.index.impls.items {
+        if (i.iface.unit == decl.unit and i.iface.begin == decl.begin and an.known(i.ty))
+            out.push(an.location(a, i.ty, enc).!);
+    }
+    for i in an.index.impl_methods.items {
+        if (i.want.unit == decl.unit and i.want.begin == decl.begin and an.known(i.have))
+            out.push(an.location(a, i.have, enc).!);
+    }
+    return out.to_owned_slice();
+}
+
 // 调用层次（callHierarchy）：光标处的函数 / 方法；它被谁调（incoming：每个调它的函数和调的地方）、它调了谁（outgoing）
 pub fn prepare_calls(
     an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding
@@ -2187,6 +2205,83 @@ test "LSP：只在编译期走不到的那支里用过的方法（试查时头�
     const data = semantic_tokens(f.an, a, u, .utf16).data;
     // Bag(u32).iter、BagIter(u32).next 没人真调：试查完它们只标了“等用到了再查”，要靠“没人调的方法也查一遍”那一步排上
     try #expect(token_kind_at(data, 5, 25) != null and token_kind_at(data, 20, 24) != null);
+}
+
+test "LSP：转到实现——接口的名字上（声明处、用处都行）给按结构满足它的类型，接口里的方法名上给各个类型里的那个方法；不满足的不列" {
+    const source =
+        \\const Shape = interface {
+        \\    fn area(self: *const Self) f32;
+        \\    fn name(self: *const Self) []const u8;
+        \\
+        \\    fn twice(self: *const Self) f32 {
+        \\        return self.area() * 2;
+        \\    }
+        \\};
+        \\
+        \\const Circle = struct {
+        \\    r: f32,
+        \\
+        \\    pub fn area(self: *const Circle) f32 {
+        \\        return 3 * self.r * self.r;
+        \\    }
+        \\
+        \\    pub fn name(self: *const Circle) []const u8 {
+        \\        _ = self;
+        \\        return "circle";
+        \\    }
+        \\};
+        \\
+        \\const Square = struct {
+        \\    side: f32,
+        \\
+        \\    pub fn area(self: *const Square) f32 {
+        \\        return self.side * self.side;
+        \\    }
+        \\
+        \\    pub fn name(self: *const Square) []const u8 {
+        \\        _ = self;
+        \\        return "square";
+        \\    }
+        \\};
+        \\
+        \\const Dot = struct {
+        \\    x: f32,
+        \\
+        \\    pub fn name(self: *const Dot) []const u8 {
+        \\        _ = self;
+        \\        return "dot";
+        \\    }
+        \\};
+        \\
+        \\fn total(s: *const Shape) f32 {
+        \\    return s.area();
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const c = Circle{ .r = 1 };
+        \\    const d = Dot{ .x = 0 };
+        \\    _ = total(&c as *const Shape);
+        \\    _ = d.name();
+        \\}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "implementations", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    // 声明处：Circle、Square 两个（没人当接口用过的 Square 也算）；Dot 少一个 area，不列
+    const at_decl = to_json(a, implementations(f.an, a, u, f.pos(u, "Shape = interface"), .utf16));
+    try #expect(implementations(f.an, a, u, f.pos(u, "Shape = interface"), .utf16).len == 2);
+    try #expect(at_decl.index_of("\"line\":9,") != null and at_decl.index_of("\"line\":22,") != null);
+    // 用处上问也一样
+    try #expect(implementations(f.an, a, u, f.pos(u, "Shape) f32 {"), .utf16).len == 2);
+    // 接口里的方法：两个类型各自的 area；有默认实现、没人另写的 twice 没有
+    const methods = to_json(a, implementations(f.an, a, u, f.pos(u, "area(self: *const Self)"), .utf16));
+    try #expect(methods.index_of("\"line\":12,") != null and methods.index_of("\"line\":25,") != null);
+    try #expect(implementations(f.an, a, u, f.pos(u, "twice(self"), .utf16).len == 0);
+    // 不是接口的东西上是空的
+    try #expect(implementations(f.an, a, u, f.pos(u, "Dot = struct"), .utf16).len == 0);
 }
 
 test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的那一行（翻出来的节点自己没有位置）" {
