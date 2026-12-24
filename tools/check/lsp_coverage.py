@@ -120,7 +120,9 @@ def scan_code(s, i, end, ln, out):
         if m:
             w = m.group()
             int_type = re.fullmatch(r'[iu][0-9]+', w) is not None  # u5、i48：任意宽度的整数是基本类型
-            test_kw = w == 'test' and s[i + 4:].lstrip().startswith('"')  # test "名字" { … }：上下文关键字
+            # test "名字" { … }、test const / var / fn / threadlocal（只给测试用的声明）：上下文关键字（编辑器的词法里也是）
+            rest = s[i + 4:].lstrip()
+            test_kw = w == 'test' and (rest.startswith('"') or re.match(r'(?:const|var|fn|threadlocal)\b', rest) is not None)
             test_kw = test_kw or (w == 'is' and s[i + 2:i + 3] == ' ' and s[i + 3:].lstrip().startswith('.'))  # x is .vector v：判别的运算符
             if not (w in KEYWORDS or w in BUILTIN_TYPES or int_type or test_kw or w == '_' or (i > 0 and (s[i - 1].isdigit() or s[i - 1] == '\\'))):
                 out.append((ln, utf16(s[:i]), w))
