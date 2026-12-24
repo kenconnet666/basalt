@@ -2862,6 +2862,19 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             );
         }
     }
+    // 要指向一项的指针、给了数组的地址（C 的函数的 T* 参数常这样）：指向第一项的写 &a[0]
+    const one = if (to.data == .optional) to.data.optional else to;
+    if (one.data == .pointer
+            and !one.data.pointer.many
+            and from.data == .pointer
+            and !from.data.pointer.many
+            and from.data.pointer.elem.data == .array
+            and from.data.pointer.elem.data.array.elem == one.data.pointer.elem) {
+        const shown = if (text.starts_with("&") and text.len <= 40 and text.index_of("\n") == null) text else "&a";
+        return fmt.alloc_print(
+            b.al(), $" (this points at the whole array; a pointer to its first item is written '{shown}[0]')"
+        );
+    }
     // 引号用错了：'a' 是一个字（整数），"a" 是字符串
     if (from.data == .untyped_int and text.starts_with("'") and to.data == .slice)
         return " (a string is written with double quotes; single quotes are one character, an integer)";

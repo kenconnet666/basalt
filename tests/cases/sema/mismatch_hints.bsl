@@ -36,6 +36,7 @@ pub fn main() void {
     _ = takes_many(s, 3); // #error(S002): expected [*]const u8, found []const u8 (a slice's pointer is its '.ptr')
     const arr = [_]i32{ 1, 2, 3 };
     _ = takes_slice(arr); // #error(S002): expected []const i32, found [3]i32 (take a slice of the array: '&x')
+    _ = takes_one(&arr); // #error(S002): expected *const i32, found *const [3]i32 (this points at the whole array; a pointer to its first item is written '&arr[0]')
     fill(s); // #error(S002): expected []u8, found []const u8 (it's read-only: a '[]const' slice can't become a writable one)
     const flag: bool = 1; // #error(S002): expected bool, found integer literal (a bool is 'true' or 'false')
     const n: i32 = true; // #error(S002): expected i32, found bool (bool, enums and integers don't convert on their own: write 'as')
@@ -55,4 +56,8 @@ pub fn main() void {
     _ = risky_p(1).x; // #error(S002): this is !P, it may be an error: handle that first ('try', 'catch'), or write '.!.x' (panics on an error)
     risky_p(1).bump(); // #error(S002): this is !P, it may be an error: handle that first ('try', 'catch'), or write '.!.bump' (panics on an error)
     io.println($"{a} {b} {flag} {n} {c == .red} {k} {t} {u} {narrow} {other.x}");
+}
+
+fn takes_one(p: *const i32) i32 {
+    return p.*;
 }
