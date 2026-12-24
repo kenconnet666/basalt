@@ -243,10 +243,17 @@ const Regs = struct {
     align: usize = 16
 };
 // Linux：uc_flags、uc_link、uc_stack 以后，x86_64 这类直接是 mcontext；AArch64 这类先有 128 字节的掩码区，mcontext 再按 16 对齐
-const regs: Regs = if (darwin and builtin.arch == "aarch64") .{ .sp = 264, .pc = 272, .fp = 248, .walk = .above } // 经 uc_mcontext 指针
+const regs: Regs = if (darwin and builtin.arch == "aarch64")
+    .{ .sp = 264, .pc = 272, .fp = 248, .lr = 256, .walk = .above } // 经 uc_mcontext 指针（__es 16 字节，再是 x0..x28、fp、lr、sp、pc）
 else if (darwin) .{ .sp = 72, .pc = 144, .fp = 64, .walk = .above } // 经 uc_mcontext 指针（__es 16 字节，再是 __ss）
 else if (builtin.arch == "x86_64") .{ .sp = 40 + 15 * 8, .pc = 40 + 16 * 8, .fp = 40 + 10 * 8, .walk = .above } // REG_RSP、REG_RIP、REG_RBP
-else if (builtin.arch == "aarch64") .{ .sp = 176 + 256, .pc = 176 + 264, .fp = 176 + 8 + 29 * 8, .walk = .above } // fault_address、x[0..30]、sp、pc
+else if (builtin.arch == "aarch64") .{
+    .sp = 176 + 256,
+    .pc = 176 + 264,
+    .fp = 176 + 8 + 29 * 8,
+    .lr = 176 + 8 + 30 * 8,
+    .walk = .above
+} // fault_address、x[0..30]、sp、pc
 else if (builtin.arch == "riscv64") .{ .sp = 176 + 2 * 8, .pc = 176, .fp = 176 + 8 * 8, .walk = .below } // pc、x1..x31：sp 是 x2、s0 是 x8
 else if (builtin.arch == "loongarch64") .{ .sp = 176 + 8 + 3 * 8, .pc = 176, .fp = 176 + 8 + 22 * 8, .walk = .below } // pc、r0..r31：sp 是 r3、fp 是 r22
 else if (builtin.arch == "powerpc64le") .{
@@ -379,6 +386,17 @@ fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize) u32 {
             fp = next;
         }
         return n;
+    }
+    // 跳到了不能执行的地址上（出事的地址就是 pc）：被跳过去的那一层还没建帧，是谁跳的不在帧指针的链上——
+    // AArch64 在 LR 里，x86_64 是 call 刚压在栈顶的返回地址
+    if (addr == pcs[0] - 1 and n < pcs.len) {
+        const from = if (builtin.arch == "aarch64") read_reg(uc, regs.lr)
+            else if (builtin.arch == "x86_64") #ptr_from_int(*const usize, read_reg(uc, regs.sp)).*
+            else 0;
+        if (from != 0) {
+            pcs[n] = from;
+            n += 1;
+        }
     }
     while (n < pcs.len and fp != 0 and (fp & (word - 1)) == 0) {
         const f = #ptr_from_int([*]const usize, if (regs.walk == .below) fp - 16 else fp);
