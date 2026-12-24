@@ -52,7 +52,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 | `link/` | 自己的链接器（ELF；Windows 的 PE / COFF 和 PDB：`pdb/`；收不了的退回 lld）。常驻时 PE 留着解析好的目标文件和合并好的 PDB 类型（`pe.Inputs`）：只重读变了的，所有 `.debug$T` 内容没变就整份接着用；ELF 还是每次从头读 | 只有 std |
 | `llvm/` | 生成：HIR 出 LLVM IR（`emit` 管模块、全局变量和函数的声明，`body` 出函数体，`ops` / `intrinsics` 是运算和内建）、调试信息（`debug`）、C 调用约定的生成（`cabi`）、目标机器和优化管线（`target`）、覆盖率、SPIR-V | abi、front |
 | `driver/` | 构建（`build/`：入口 `index` 按阶段走，`codegen` 并行出目标文件，`link` 先选链接器再链，`cache`、`tools`、`instrument`、`report` 是缓存、外部工具、插桩、报诊断；`bare`、`fuzz`、`run --hot` 的 `hot`、工作区的 `workspace`）、别的命令（`commands/`：build / run / test 这些的选项和接着做什么在 `program`，test-cases、explain、fmt / fix 的 rewrite、doc 的 docgen）、常驻进程（`daemon/`：client 是用户调的小客户端 basalt、server 是 basalt-core daemon、两头共用的 protocol；daemon.md 第 1.3 节） | 上面全部 |
-| `ide/` | analysis 分析和诊断、queries 悬停 / 跳转 / 改名这些查询、completion 补全、语言服务器 lsp、MCP、调试适配器 dap | driver、cinterop |
+| `ide/` | analysis 分析和诊断、queries 跳转 / 找引用 / 改名 / 着色这些查询、hover 悬停、completion 补全、语言服务器 lsp、MCP、调试适配器 dap | driver、cinterop |
 
 
 ## 2. 工具链
