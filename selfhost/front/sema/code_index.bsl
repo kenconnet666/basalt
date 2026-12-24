@@ -1577,6 +1577,7 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
 import std.core.collections.{HashMap, Set};
 import .checker;
 import .resolve;
+import .reach;
 
 // ---------------------------------------------------------------- 没人用到的类型成员
 
@@ -1800,7 +1801,12 @@ fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
     var names = List([]const u8).init(w.a);
     var it = nd.methods.iter();
     while (it.next()) |e| names.push(e.key);
-    for n in names.items { _ = resolve.method_of(w, t, n); }
+    for n in names.items {
+        const f = resolve.method_of(w, t, n) ?? continue;
+        // 头一次是在试查里造出来的方法只标了“等用到了再查”（body.drop_trial）、没排着：没人真调它的话体就一直不查，
+        // 里面的名字没有颜色（Set(K).iter：别处编译期走不到的那支里遍历过一次集合）。这里就是要查：排上
+        if (f.body_pending and !w.mods[f.unit].src().lazy) reach.want(w, f);
+    }
     names.clear();
     for mb in nd.members.items { names.push(mb.name); }
     for n in names.items {

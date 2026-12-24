@@ -3123,6 +3123,56 @@ test "LSP：comptime q: $Q 的 Q 只在参数上写了一次（体里、返回�
     try #expect(token_kind_at(data, 14, 51) != null and token_kind_at(data, 14, 69) != null);
 }
 
+test "LSP：只在编译期走不到的那支里用过的方法（试查时头一次造出来）——方法体里的名字照样着色" {
+    const source =
+        \\const Bag(K: type) = struct {
+        \\    items: [4]K = undefined,
+        \\    n: usize = 0,
+        \\
+        \\    pub fn iter(self: *const Self) BagIter(K) {
+        \\        return .{ .bag = self };
+        \\    }
+        \\
+        \\    pub fn count(self: *const Self) usize {
+        \\        return self.n;
+        \\    }
+        \\};
+        \\
+        \\const BagIter(K: type) = struct {
+        \\    bag: *const Bag(K),
+        \\    at: usize = 0,
+        \\
+        \\    pub fn next(self: *Self) ?K {
+        \\        if (self.at >= self.bag.n) return null;
+        \\        self.at += 1;
+        \\        return self.bag.items[self.at - 1];
+        \\    }
+        \\};
+        \\
+        \\fn total(T: type, bag: *const Bag(u32)) u32 {
+        \\    var sum: u32 = 0;
+        \\    if (comptime #type_kind(T) == .float) {
+        \\        for x in bag { sum += x; }
+        \\    }
+        \\    return sum + bag.count() as u32;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var b = Bag(u32){};
+        \\    _ = total(u32, &b);
+        \\}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "trial_made_method", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, a, u, .utf16).data;
+    // Bag(u32).iter、BagIter(u32).next 没人真调：试查完它们只标了“等用到了再查”，要靠“没人调的方法也查一遍”那一步排上
+    try #expect(token_kind_at(data, 5, 25) != null and token_kind_at(data, 20, 24) != null);
+}
+
 test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的那一行（翻出来的节点自己没有位置）" {
     const source =
         \\const Person = struct { id: i64 };
