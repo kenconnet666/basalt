@@ -195,31 +195,6 @@ const SavedFrame = struct { tid: u32, index: usize, state: debugger.StackFrame, 
 // log：日志断点的那句话（归会话，撤断点时放）；空的是普通断点
 const Binding = struct { file: []const u8, id: u32, log: []u8 = &.{} };
 
-// 日志断点的那句话：{式子} 换成它现在的值（局部变量、字段、算式；算不出来的原样留着），末尾加换行
-fn log_text(t: mem.Allocator, d: *debugger.Debugger, message: []const u8) []const u8 {
-    const vars: []const debugger.LocalValue = d.locals(t) catch &.{};
-    @allow(.deinit) // 在区里
-    var out: RawList(u8) = .{};
-    var i: usize = 0;
-    while (i < message.len) {
-        const close = if (message[i] == '{') message[i..].index_of("}") else null;
-        if (close) |n| {
-            const inside = message[i + 1 .. i + n];
-            if (d.evaluate(t, vars, inside)) |v| {
-                out.append_slice(t, v.text);
-            } else |_| {
-                out.append_slice(t, message[i .. i + n + 1]);
-            }
-            i += n + 1;
-        } else {
-            out.push(t, message[i]);
-            i += 1;
-        }
-    }
-    out.push(t, '\n');
-    return out.items;
-}
-
 const Session = struct {
     a: mem.Allocator,
     wire: Wire = .{},
@@ -720,7 +695,7 @@ const Session = struct {
             // 日志断点：不停，把那句话写到调试控制台接着跑（单步走到它上面的照样停：人正一步步看）
             if (going and ev == .breakpoint) {
                 if (self.log_of(ev.breakpoint)) |message| {
-                    w.event("output", .{ .category = "console", .output = log_text(t, d, message) });
+                    w.event("output", .{ .category = "console", .output = d.log_text(t, message) });
                     again = true;
                     continue;
                 }

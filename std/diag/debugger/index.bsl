@@ -780,6 +780,31 @@ pub const Debugger = struct {
         return value_at(self, out, vars, expression);
     }
 
+    /// 日志断点的那句话（到了不停、打一句接着跑的断点；调试适配器和界面库的 IDE 都用）：{式子} 换成它现在的值——照 evaluate 算，
+    /// 局部变量、字段、算式都行，算不出来的原样留着——末尾加换行。字从 out 分配
+    pub fn log_text(self: *Debugger, out: mem.Allocator, message: []const u8) []const u8 {
+        const vars: []const LocalValue = self.locals(out) catch &.{};
+        @allow(.deinit) // 交出去
+        var text: RawList(u8) = .{};
+        var i: usize = 0;
+        while (i < message.len) {
+            const close = if (message[i] == '{') message[i..].index_of("}") else null;
+            if (close) |n| {
+                if (self.evaluate(out, vars, message[i + 1 .. i + n])) |v| {
+                    text.append_slice(out, v.text);
+                } else |_| {
+                    text.append_slice(out, message[i .. i + n + 1]);
+                }
+                i += n + 1;
+            } else {
+                text.push(out, message[i]);
+                i += 1;
+            }
+        }
+        text.push(out, '\n');
+        return text.items;
+    }
+
     /// 人自己敲的式子（命令行的 p、编辑器调试控制台）：多认一种——调用被调试程序里的函数（call.bsl）。
     /// 自动算的地方（条件断点、监视、悬停）用 expression，不会去调函数
     pub fn typed(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
@@ -1188,6 +1213,8 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
             try #expect(v.text == "{ a = 7, b = true }");
             try #expect((try d.evaluate(a, vars, "pair.a")).text == "7");
             try #expect((try d.evaluate(a, vars, "pair.b")).text == "true");
+            // 日志断点的那句话：{式子} 换成值，算不出来的原样留着
+            try #expect(d.log_text(a, "pair is {pair.a} and {pair.b}, {nope}") == "pair is 7 and true, {nope}\n");
         }
     }
     // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
