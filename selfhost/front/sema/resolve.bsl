@@ -178,11 +178,20 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
     const s = hide_symbol(m, name);
     if (s == null) {
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
-        if (!quiet)
-            spelling.report(
-                m, "S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'"), name,
-                spelling.of_export(m, name, false)
-            );
+        if (!quiet) {
+            const like = spelling.of_export(m, name, false);
+            if (spelling.limit_elsewhere(name, .module)) |how| {
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}")); // math.maxInt(u8)
+            } else if (like.len == 0 and builtin_named(name) != null) {
+                // math.max(a, b)、math.sqrt(x)：别的语言里在库里、这里是内建
+                m.err(
+                    "S012", at,
+                    fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's the builtin '#{name}(…)'")
+                );
+            } else {
+                spelling.report(m, "S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'"), name, like);
+            }
+        }
         return null;
     }
     if (!s.is_pub) {

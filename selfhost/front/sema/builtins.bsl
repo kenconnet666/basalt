@@ -226,7 +226,7 @@ pub const builtins = [_]Builtin{
     .{ .name = "gpu_set_position", .run = gpu_stage_builtin },
 };
 
-fn builtin_named(name: []const u8) ?*const Builtin {
+pub fn builtin_named(name: []const u8) ?*const Builtin {
     for *x in builtins {
         if (x.name == name) return x;
     }

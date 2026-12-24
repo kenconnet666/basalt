@@ -533,6 +533,13 @@ pub fn type_member_value(
     if (t.named() != null) {
         if (method_of(b.x.c.w, t, name)) |m| return fn_value_of(b, m, name, span, expected);
     }
+    // i32.max、u64.MAX、f64.infinity：别的语言里类型上的最大 / 最小值
+    if (t.is_int() or t.is_float()) {
+        if (spelling.limit_elsewhere(name, .type)) |how| {
+            rep(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}': {how}");
+            return error_expr(b, span);
+        }
+    }
     spelling.rep_like(
         b, "S012", name_span, $"{tname(b, t)} has no member \'{name}'", name, spelling.of_member(b.x.c, t, name, true)
     );

@@ -571,6 +571,10 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   内建和 main（用例 `sema/other_languages19.bsl`）：不认识的 `#名字` 先看是不是只差大小写、下划线或者拼写相近的内建（`#sizeof`、`#bitCast`、`#embed`、`#sqr`），
   再看是不是别的语言里的内建（Zig 的 `@intCast` / `@enumFromInt` / `@truncate` / `@typeInfo` / `@addWithOverflow`、C 的 `assert` / `memcpy` / `__LINE__`、预处理的 `#define` 这些），说这里怎么写；
   `main` 写了参数、返回整数的说命令行是 `process.args(a)`、退出码是 `process.exit(code)`。
+  类型的最大 / 最小值和无穷大（用例 `sema/other_languages20.bsl`）：`INT_MAX` / `SIZE_MAX` / `FLT_MAX`、`i32.max` / `u64.MAX` / `u64.max_value`、`math.maxInt(u8)`、`#max_value`
+  说 `num.max_of(T)` / `num.min_of(T)`，`INFINITY` / `NaN` / `f64.infinity` 说 `math.inf` / `math.nan`（`spelling.limit_elsewhere`）；
+  模块里没有、拼写也不像哪个导出的名字，但有同名的内建时说“it's the builtin '#max(…)'”（`math.max`、`math.sqrt`）。
+  函数名写在不是函数类型的地方（用例 `sema/fn_as_argument.bsl`）：它返回的正是这里要的说忘了调它，不是就说这里要什么类型（多半实参的次序、个数不对）。
   猜的方法名（用例 `sema/near_misses3.bsl`）：多了、少了开头或结尾几个词的也提（`last_index_of_byte` → `last_index_of`、`trim_whitespace` → `trim`，`std.core.text` 的 `Nearest`）。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。

@@ -416,7 +416,7 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
     if (name == "std")
         return "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'";
     if (name == "Integer" or name == "Double" or name == "Float" or name == "Number") return parsing_int;
-    return null;
+    return limit_elsewhere(name, .name);
 }
 
 /// 没有的函数 name 是别的语言里随手就调的（len(xs)、sizeof(T)、int(x)、str(x)、range(n)、sqrt、printf、malloc……）：
@@ -674,6 +674,8 @@ const builtins_elsewhere = [_]Otherwise{
         .how = "where this is in the source is '#src()' ('.file', '.line', '.func')"
     },
     .{ .on = .any, .names = &.{ "len", "length", "count" }, .how = "the length is the field '.len'" },
+    .{ .on = .any, .names = &limit_names, .how = limits_how },
+    .{ .on = .any, .names = &not_finite_names, .how = not_finite_how },
     .{
         .on = .any, .names = &.{ "define", "ifdef", "ifndef", "endif", "pragma", "undef" },
         .how = "there's no preprocessor: a constant is 'const N = …;', code for one target goes in 'name.windows.bsl' / 'name.posix.bsl' or under 'if (builtin.os == .windows)'"
@@ -688,6 +690,29 @@ pub fn builtin_elsewhere(name: []const u8) ?[]const u8 {
         }
     }
     return null;
+}
+
+const limits_how = "the largest / smallest value of an integer type is 'num.max_of(T)' / 'num.min_of(T)' (import std.core.num); infinity is 'math.inf' (import std.core.math)";
+const not_finite_how = "write 'math.inf' / 'math.nan' (import std.core.math)";
+const limit_names = [_][]const u8{
+    "max_value", "min_value", "max_int", "min_int", "int_max", "int_min", "max_of", "min_of", "limits"
+};
+const not_finite_names = [_][]const u8{ "inf", "nan", "infinity", "huge_val" };
+
+pub const LimitAt = enum { name, type, module };
+
+/// 别的语言里“这个类型装得下的最大 / 最小的数”“无穷大”的叫法在这里怎么写；不是就是 null。
+/// 单独的名字（where = .name）：C 的 INT_MAX、SIZE_MAX、FLT_MAX、INFINITY，JS 的 Infinity、NaN；
+/// 数的类型上（.type）：i32.max、i32.MAX、u64.max_value、f64.infinity；模块上（.module）：math.maxInt（max / min 在模块上是两个数取大小，不算）
+pub fn limit_elsewhere(name: []const u8, where: LimitAt) ?[]const u8 {
+    for word in not_finite_names {
+        if (same_loosely(word, name)) return not_finite_how;
+    }
+    if (where == .name) return if (name.ends_with("_MAX") or name.ends_with("_MIN")) limits_how else null;
+    for word in limit_names {
+        if (same_loosely(word, name)) return limits_how;
+    }
+    return if (where == .type and (same_loosely("max", name) or same_loosely("min", name))) limits_how else null;
 }
 
 /// 映射（HashMap、ArrayHashMap）上别的语言里是方法、这里是另一种写法的
