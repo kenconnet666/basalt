@@ -94,15 +94,34 @@ if [ "$test" = 1 ]; then
         step "fmt --check"
         if ! "./build/$preset/basalt" test | grep -v '^ok '; then # pipefail：测试没过时整条是失败
             fail test "${PIPESTATUS[*]}"
-            if [ "$(uname -s)" = Darwin ]; then # 移植中：selfhost 的测试在 macOS 上没打汇总就退出了——按表的先后一个个再跑，最后一个 ok 的下一个是出事的
-                "./build/$preset/basalt" test selfhost -- --test-threads=1 2>&1 | tail -n 6
-                echo "^^ serial selfhost tests: exit status ${PIPESTATUS[0]}"
-                # selfhost/llvm 的测试并行跑时崩（access violation，地址在映像头上，自己的调用栈打不出来；串行的过，2026-12-22 起）：
-                # 单独编出它的测试程序交给苹果的 lldb，崩的时候打每个线程的调用栈和寄存器
-                if xcrun -f lldb >/dev/null 2>&1 && "./build/$preset/basalt" build --tests selfhost/llvm -o "build/$preset/llvm-tests" --out-dir="build/$preset/llvm-tests-out"; then
-                    "$(xcrun -f lldb)" --batch -o run -k "thread backtrace all" -k "register read" -k "image list" -k quit -- "build/$preset/llvm-tests" < /dev/null 2>&1 | grep -v '^ok ' | tail -n 160
-                    echo "^^ selfhost/llvm tests under lldb"
-                fi
+            if [ "$(uname -s)" = Darwin ]; then
+                # 移植中（探路用，2026-12-22 起）：工作区的测试里 selfhost/llvm 这个成员 exit 102（access violation，地址在映像头上，
+                # 自己的调用栈打不出来）。单独编出来的测试程序在 lldb 底下 26 条都过（12-23），所以照成员的跑法（--jobs=1、
+                # 自己的输出目录）再来一遍：分清是编译器崩还是测试程序崩、和 --jobs 有没有关系，崩了的交给苹果的 lldb 打各线程的调用栈
+                lldb_bin=$(xcrun -f lldb 2>/dev/null || true)
+                under_lldb() { # 标题 程序 参数…
+                    local title=$1
+                    shift
+                    [ -n "$lldb_bin" ] || return 0
+                    "$lldb_bin" --batch -o run -k "thread backtrace all" -k "register read" -k "image list" -k quit -- "$@" < /dev/null 2>&1 | grep -v '^ok ' | tail -n 120
+                    echo "^^ under lldb: $title"
+                }
+                programs_in() { find "$1/bin" -type f -perm -u+x ! -name '*.o' ! -name '*.a' ! -name '*.dylib' 2>/dev/null | head -n 4; }
+                echo "-- test programs the workspace run left:"
+                for exe in $(programs_in basalt-out/selfhost/members/selfhost_llvm); do
+                    ls -l "$exe"
+                    under_lldb "the member's own test program ($exe)" "$exe"
+                done
+                for jobs in --jobs=1 --jobs=3; do
+                    out="build/$preset/probe$jobs"
+                    "./build/$preset/basalt-core" test selfhost/llvm $jobs --out-dir="$out" --cache-dir="$out/cache" 2>&1 | grep -v '^ok ' | tail -n 8
+                    rc=${PIPESTATUS[0]}
+                    echo "^^ basalt-core test selfhost/llvm $jobs alone: exit status $rc"
+                    if [ "$rc" != 0 ]; then
+                        for exe in $(programs_in "$out"); do under_lldb "test program built with $jobs ($exe)" "$exe"; done
+                        under_lldb "the compiler itself, $jobs" "./build/$preset/basalt-core" test selfhost/llvm $jobs --out-dir="$out-again" --cache-dir="$out-again/cache"
+                    fi
+                done
             fi
         fi
         step "test the workspace"
