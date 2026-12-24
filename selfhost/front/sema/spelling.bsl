@@ -374,6 +374,18 @@ const functions_elsewhere = [_]Elsewhere{
     .{ .names = &.{ "malloc", "calloc", "realloc", "free" }, .how = allocating },
     .{ .names = &.{"exit"}, .how = "leave the program with 'process.exit(code)' (import std.io.process)" },
     .{
+        .names = &.{ "sleep", "usleep", "Sleep", "delay" },
+        .how = "a thread waits with 'thread.sleep(.ms(5))' (import std.thread; the argument is a time.Duration)"
+    },
+    .{
+        .names = &.{ "rand", "random", "srand", "randint" },
+        .how = "random bytes come from the system: 'io.random_bytes(&buf)' (import std.io)"
+    },
+    .{
+        .names = &.{ "strcmp", "strncmp", "memcmp", "strcasecmp" },
+        .how = "text and slices are compared with '==' (the same bytes); which sorts first is 'mem.less(a, b)' (import std.core.mem)"
+    },
+    .{
         .names = &.{"assert"},
         .how = "there's no assert: write 'if (!cond) #panic(\"…\")' (in a test, 'try #expect(cond)')"
     },

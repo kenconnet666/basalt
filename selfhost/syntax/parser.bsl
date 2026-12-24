@@ -702,6 +702,10 @@ const Parser = struct {
             if (word == "goto")
                 return "there's no 'goto' here: a loop takes a label ('outer: while (…) { … break :outer; }'), and cleanup runs with 'defer'";
             if (word == "await") return "there's no 'await' here: a call already waits for its result";
+            if (word == "assert")
+                return "there's no 'assert' here: write 'if (!cond) #panic(\"…\")' (in a test, 'try #expect(cond)')";
+            if (word == "del" or word == "delete")
+                return "nothing is deleted by hand here: a local lasts until its block ends; memory from an allocator goes back with 'mem.free(a, s)' / 'mem.destroy(a, p)', a map's entry with 'm.remove(key)'";
             if (word == "go" or word == "spawn")
                 return "a call runs to its end here: to run it alongside, start a thread, 'thread.spawn(a, .{}, f, .{ args })' (import std.thread)";
         }
@@ -779,6 +783,27 @@ const Parser = struct {
             return .kw_and;
         }
         return null;
+    }
+
+    // println!("…")、vec![1, 2]（Rust 的宏；现在在 ! 上，前面是小写开头的名字、后面紧跟着括号）：这里怎么写
+    fn macro_call(self: *const Parser) ?[]const u8 {
+        if (self.cur() != .bang or self.pos == 0 or self.t[self.pos - 1].kind != .identifier) return null;
+        if (!self.glued(self.pos - 1) or !self.glued(self.pos)) return null;
+        if (self.peek(1) != .l_paren and self.peek(1) != .l_bracket) return null;
+        const name = self.text(self.pos - 1);
+        if (name[0] < 'a' or name[0] > 'z') return null;
+        const how = if (name == "println" or name == "print" or name == "eprintln" or name == "eprint" or name == "dbg")
+            "printing is 'io.println($\"n = {n}\")' (import std.io)"
+        else if (name == "format" or name == "write" or name == "writeln")
+            "text with values in it is built with 'fmt.alloc_print(a, $\"n = {n}\")' (import std.core.fmt)"
+        else if (name == "vec")
+            "a list that grows is 'List(T).init(a)' (std.core.collections); a fixed set of values is an array, '[_]i32{ 1, 2, 3 }'"
+        else if (name == "assert" or name == "assert_eq" or name == "assert_ne" or name == "debug_assert")
+            "a check is 'if (!cond) #panic(\"…\")' (in a test, 'try #expect(cond)')"
+        else if (name == "panic" or name == "todo" or name == "unimplemented" or name == "unreachable")
+            "stopping the program is '#panic(\"…\")'"
+        else "what it does is written as an ordinary call";
+        return fmt.alloc_print(self.a, $"there are no macros here ('{name}!'): {how}");
     }
 
     // !T：错误集删了；报错以后当 !T 接着解析
@@ -1851,8 +1876,9 @@ const Parser = struct {
     // （名字照样声明出来，后面用到它时不再连带报 unknown name）
     fn foreign_decl(self: *Parser, start: usize) ?*Node {
         if (self.cur() != .identifier) return null;
-        if (self.is_ident("goto") or self.is_ident("await") or self.is_ident("go") or self.is_ident("spawn"))
-            return null;
+        for w in ([_][]const u8{ "goto", "await", "go", "spawn", "del", "delete", "assert" }) {
+            if (self.is_ident(w)) return null; // 别的语言的语句：照表达式语句解析，缺 ; 的那条说这里怎么写
+        }
         const d = mem.create(self.a, VarDecl);
         // let mut x = …（Rust）：两个词一起换成 var，照 mut x = … 接着解析（下面不再报一遍）
         var said = false;
@@ -1986,6 +2012,7 @@ const Parser = struct {
         }
         // Fn(A) R 当值（const Task = Fn() !void;、List(Fn() !void)）：按类型解析，不然 Fn() 成了调用、后面的 !R 成了错误集
         var lhs = if (self.is_ident("Fn") and self.peek(1) == .l_paren) self.fn_type(true) else self.as_expr(flags);
+        if (self.macro_call()) |how| return self.unsupported(start, how);
         if (self.cur() == .bang and !self.newline_before()) lhs = self.no_error_set(start); // !T 当值
         return self.binary_rest(lhs, start, min_prec, flags);
     }

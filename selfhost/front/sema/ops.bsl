@@ -778,6 +778,15 @@ fn contains_method(b: *Body, set: *hir.Expr, op_span: ast.Span) ?*hir.Function {
     if (st_t.data == .pointer and !st_t.data.pointer.many) st_t = st_t.data.pointer.elem;
     const func = (if (st_t.named() != null) method_of(b.x.c.w, st_t, "contains") else null);
     if (func == null) {
+        if (items_field(st_t)) { // x in xs（List）：元素在 .items 里
+            rep(
+                b, "S012", op_span,
+                $"'in' looks through a slice, and {tname(b, set.ty)} keeps its elements in '.items': write 'x in xs.items'"
+            );
+            const whole = b.x.c.span_text(set.span);
+            b.x.c.fix("write '.items'", set.span, fmt.alloc_print(b.al(), $"{whole}.items"));
+            return null;
+        }
         rep(b, "S012", op_span, $"'in' calls 'contains', and {tname(b, set.ty)} has no method 'contains'");
         return null;
     }

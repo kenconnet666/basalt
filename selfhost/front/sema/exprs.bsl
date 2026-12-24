@@ -2813,6 +2813,10 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     const to_number = to.is_int() or to.data == .untyped_int;
     if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";
     if (to.data == .bool_ and from.is_int()) return " (a bool is needed here: compare it, e.g. 'x != 0')";
+    if (to.data == .bool_ and from.data == .slice)
+        return " (a slice isn't true or false: whether it has anything in it is 'xs.len != 0')";
+    if (to.data == .bool_ and from.data == .pointer)
+        return " (a pointer isn't true or false, and a plain one is never null: one that may be missing has the type '?*T' and is compared, 'p != null')";
     if (to.data == .bool_ and from.data == .optional) {
         if (or_after(b, e) != null)
             return ": 'or' joins bools; a value to use when it's null is written 'x ?? other' (whether it has one is 'x != null')";
