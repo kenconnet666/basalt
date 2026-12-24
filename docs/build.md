@@ -522,6 +522,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   （`值, 值 => 语句,`，几条语句的套上 `{ }`）、照这里的分支接着解析；Rust 的 `_ =>`、Java / C# 的 `default =>`、`.circle(r) =>`（`.circle => |r|`）、分支后面写了 `;` 的同样带改法。
   块当值（用例 `sema/other_languages21.bsl`）：Rust / Kotlin 的 `if c { a } else { b }`——if 的分支是只有一个值、没有分号的块，说“块没有值、去掉花括号”，
   带改法、照里面那个值接着解析（原来每个分支报“缺分号”再连带一条 S002）；里面有分号、赋值的，以调用、块结尾的（多半只是漏了分号）不算（`parser.if_branch`）。
+  `for (k, v) in m`：圆括号里一对名字、后面没写 enumerate 的多半是映射的键和值，把映射的写法（`for e in m { … e.key … e.value … }`）也说上（原来只说下标）。
   `Shape.circle(2.0)` 说联合体的值写 `Shape{ .circle = 2.0 }`，枚举和写成文本的成员名（`c == "red"`、`const c: Color = "red"`）说写 `.red`（都带改法）；
   参数个数不对时接着说参数都叫什么（`m.put("a", 1)`：`its parameters are (a, k, v)`）。
   声明和字面量（用例 `sema/other_languages7.bsl`）：返回类型前的 `:`（同 `->`）、`[1, 2, 3]`（改法带上类型 `[_]i32{ … }`）、C 的 `{1, 2, 3}`、`s[1:3]`、`s[-1]`（`s[^1]`）、

@@ -3306,11 +3306,19 @@ const Parser = struct {
                     and self.peek(2) == .comma
                     and self.peek(3) == .identifier
                     and self.peek(4) == .r_paren
-                    and self.is_ident_at(5, "in"))
+                    and self.is_ident_at(5, "in")) {
+                // 后面写了 enumerate 的是要下标；别的多半是映射的键和值（for (k, v) in m）：两种都说
+                var counted = false;
+                var k: usize = 6;
+                while (self.peek(k) != .eof and !self.t[self.pos + k].newline_before and k < 64) : (k += 1) {
+                    counted = counted or self.is_ident_at(k, "enumerate"); // 看到这一行的末尾
+                }
                 return self.reject_block(
                     start,
-                    "the index comes from a second sequence, side by side with the items: 'for x, i in xs, [0..) { … }'"
+                    if (counted) "the index comes from a second sequence, side by side with the items: 'for x, i in xs, [0..) { … }'"
+                    else "a loop takes one name per sequence, not a pair: a map gives one item holding both, 'for e in m { … e.key … e.value … }'; an index comes from a second sequence, 'for x, i in xs, [0..) { … }'"
                 );
+            }
             const c = self.counting_for()
                 ?? return self.reject_block(
                     start,
