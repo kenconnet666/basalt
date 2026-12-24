@@ -245,43 +245,42 @@ pub fn check_infallible(w: *World) void {
     defer refs.deinit(w.a);
     var kinds = Kinds{ .a = w.a, .refs = &refs };
     defer kinds.deinit();
-    for f in w.functions.items { _ = kinds.of(f); }
-    var walk = Walk{ .a = w.a, .refs = &refs };
-    defer walk.deinit();
-    for g in w.globals.items {
-        if (g.init) |e| walk.expr(e);
-    }
     var iface_methods: Set([]const u8) = .{};
     defer iface_methods.deinit(w.a);
     for *m in w.mods {
         for d in m.src().module.decls { interface_methods(w, d, &iface_methods); }
     }
+    // 先只看返回 !T 的函数（别的本来就没有 ! 可去）：自己没有错误来源、调的也都去得掉的才是人选。多数程序里一个人选也剩不下，
+    // 这时别的函数体不用走（原来每个体都走一遍，大的包里占整个检查的百分之五）
     var verdict: HashMap(*ast.FnDecl, bool) = .{}; // 声明 → 能报（所有实例自己都没有错误来源）
     defer verdict.deinit(w.a);
     for f in w.functions.items {
-        const x = kinds.of(f);
-        const ok = !x.any and x.names.len == 0 and may_drop_bang(w, f, &refs, &iface_methods);
+        const ret = f.decl.ret ?? continue;
+        if (ret.data != .error_union_type) continue;
+        var ok = may_drop_bang(w, f, &iface_methods);
+        if (ok) {
+            const x = kinds.of(f);
+            ok = !x.any and x.names.len == 0;
+        }
         if (verdict.get_ptr(f.decl)) |v| {
             v.* = v.* and ok;
         } else {
             verdict.put(w.a, f.decl, ok);
         }
     }
-    // 错误会传出来的调用里有去不掉 ! 的，自己也去不掉：传到不再变
-    var changed = true;
-    while (changed) {
-        changed = false;
-        for f in w.functions.items {
-            const v = verdict.get_ptr(f.decl).!;
-            if (!v.*) continue;
-            for g in kinds.of(f).calls {
-                if (verdict.get(g.decl) ?? false) continue;
-                v.* = false;
-                changed = true;
-                break;
-            }
-        }
+    if (!settle(w, &kinds, &verdict)) return;
+    // 有人选：当值用过的（函数指针、Fn、接口表）去不掉，这要把所有的体和全局的初值都看过才知道
+    for f in w.functions.items { _ = kinds.of(f); }
+    var walk = Walk{ .a = w.a, .refs = &refs };
+    defer walk.deinit();
+    for g in w.globals.items {
+        if (g.init) |e| walk.expr(e);
     }
+    for f in w.functions.items {
+        if (!refs.contains(f)) continue;
+        if (verdict.get_ptr(f.decl)) |v| v.* = false;
+    }
+    if (!settle(w, &kinds, &verdict)) return;
     var reported: Set(*ast.FnDecl) = .{};
     defer reported.deinit(w.a);
     for f in w.functions.items {
@@ -303,7 +302,29 @@ pub fn check_infallible(w: *World) void {
     }
 }
 
-fn may_drop_bang(w: *World, f: *hir.Function, refs: *Set(*hir.Function), iface_methods: *Set([]const u8)) bool {
+// 错误会传出来的调用里有去不掉 ! 的，自己也去不掉：传到不再变。还有人选是 true
+fn settle(w: *World, kinds: *Kinds, verdict: *HashMap(*ast.FnDecl, bool)) bool {
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for f in w.functions.items {
+            const v = verdict.get_ptr(f.decl) ?? continue;
+            if (!v.*) continue;
+            for g in kinds.of(f).calls {
+                if (verdict.get(g.decl) ?? false) continue;
+                v.* = false;
+                changed = true;
+                break;
+            }
+        }
+    }
+    var it = verdict.iter();
+    while (it.next()) |e| { if (e.value) return true; }
+    return false;
+}
+
+// 函数自己的样子许不许去掉 !（当值用过没有另查：要看遍所有的体）
+fn may_drop_bang(w: *World, f: *hir.Function, iface_methods: *Set([]const u8)) bool {
     const ret = f.decl.ret ?? return false;
     if (ret.data != .error_union_type) return false;
     if (f.test_decl != null or f.is_extern or f.is_export or f.comptime_only) return false;
@@ -311,7 +332,6 @@ fn may_drop_bang(w: *World, f: *hir.Function, refs: *Set(*hir.Function), iface_m
     if (f.owner == null and f.decl.name == "main") return false;
     if (w.prog.units.items[f.unit].has_variants) return false; // 按平台各写一份的（x.bsl、x.windows.bsl）：签名要一样
     if (f.pruned) return false; // if (builtin.os == …) 的另一支没查：别的目标上可能会出错
-    if (refs.contains(f)) return false;
     if (f.owner != null and iface_methods.contains(f.decl.name)) return false;
     return !has_errdefer(w, f.decl.body ?? return false);
 }
