@@ -851,3 +851,64 @@ test "basalt fix：C 式的数数循环、不带括号的区间、range(n)、len
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：p->x、(*p).x、f()?、orelse——一次调用改完；体里有语法错的函数不被去掉 !" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\const P = struct { x: i32 = 0 };
+        \\
+        \\fn find(xs: []const i32, v: i32) !usize {
+        \\    for x, i in xs, [0..) { if (x == v) return i; }
+        \\    return error.not_found;
+        \\}
+        \\
+        \\fn first(xs: []const i32) ?i32 {
+        \\    return if (xs.len == 0) null else xs[0];
+        \\}
+        \\
+        \\fn run(p: *P, xs: []const i32) !usize {
+        \\    p->x = 2;
+        \\    (*p).x = 4;
+        \\    const at = find(xs, 2)?;
+        \\    const at2 = find(xs, p.x)? + 1;
+        \\    const f = first(xs) orelse 0;
+        \\    return at + at2 + (f as usize);
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var p = P{};
+        \\    _ = run(&p, &.{ 1, 2 }) catch 0;
+        \\}
+        \\
+    ;
+    const after =
+        \\const P = struct { x: i32 = 0 };
+        \\
+        \\fn find(xs: []const i32, v: i32) !usize {
+        \\    for x, i in xs, [0..) { if (x == v) return i; }
+        \\    return error.not_found;
+        \\}
+        \\
+        \\fn first(xs: []const i32) ?i32 {
+        \\    return if (xs.len == 0) null else xs[0];
+        \\}
+        \\
+        \\fn run(p: *P, xs: []const i32) !usize {
+        \\    p.x = 2;
+        \\    (p.*).x = 4;
+        \\    const at = try find(xs, 2);
+        \\    const at2 = try find(xs, p.x) + 1;
+        \\    const f = first(xs) ?? 0;
+        \\    return at + at2 + (f as usize);
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var p = P{};
+        \\    _ = run(&p, &.{ 1, 2 }) catch 0;
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

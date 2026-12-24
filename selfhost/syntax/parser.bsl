@@ -426,6 +426,21 @@ const Parser = struct {
         return depth == 0 and k < self.t.len and self.t[k].kind == .l_brace;
     }
 
+    // Rust 的 f(x)?（现在在 ? 上）：这条语句往后、这一层里没有配它的 ':'，就不是 ?: 的中间
+    fn passes_up(self: *const Parser) bool {
+        var depth: i32 = 0;
+        var i = self.pos + 1;
+        while (i < self.t.len) {
+            const k = self.t[i].kind;
+            if (k == .eof or (depth == 0 and (k == .semicolon or k == .l_brace))) return true;
+            depth += bracket_delta(k);
+            if (depth < 0) return true;
+            if (depth == 0 and k == .colon) return false;
+            i += 1;
+        }
+        return true;
+    }
+
     // if (x = 1)、while (x = next())：等着 ) 时碰上 =，而且这层括号是 if / while 的条件
     fn assign_in_condition(self: *const Parser, what: []const u8) bool {
         if (what != "')'" or self.cur() != .eq) return false;
@@ -449,6 +464,8 @@ const Parser = struct {
         if (self.assign_in_condition(what)) return self.written(self.cur_span(), "==");
         if (what == "an expression") {
             if (before.kind == .plus_plus) return self.written(self.span_of(self.pos - 1), " += 1");
+            if (before.kind == .minus and self.cur() == .gt and self.glued(self.pos - 1))
+                return self.written(self.span_of(self.pos - 1).to(self.cur_span()), ".");
             if (before.kind == .minus
                     and self.pos >= 2
                     and self.t[self.pos - 2].kind == .minus
@@ -521,6 +538,8 @@ const Parser = struct {
             if (before == .plus_plus) return "there's no 'i++' here: write 'i += 1'";
             if (before == .minus and self.pos >= 2 and self.t[self.pos - 2].kind == .minus and self.glued(self.pos - 2))
                 return "there's no 'i--' here: write 'i -= 1'";
+            if (before == .minus and k == .gt and self.glued(self.pos - 1))
+                return "there's no '->' here: a pointer's fields are reached with '.' ('p.x')";
             return null;
         }
         if (before != .identifier) return null;
@@ -565,8 +584,12 @@ const Parser = struct {
         };
     }
 
-    // 别的语言的 && 和 ||（在一个值的后面）：是这里的哪个词；占几个记号
+    // 别的语言的 &&、||、orelse（在一个值的后面）：是这里的哪个词；占几个记号
     fn logic_word(self: *const Parser, count: *usize) ?Tok {
+        if (self.is_ident("orelse")) {
+            count.* = 1;
+            return .question2;
+        }
         if (self.cur() == .pipe2) {
             count.* = 1;
             return .kw_or;
@@ -1469,18 +1492,20 @@ const Parser = struct {
                 continue;
             }
             var glyphs: usize = 0;
-            if (self.logic_word(&glyphs)) |word| { // a && b、a || b：说这里怎么写，照 and / or 接着解析
+            if (self.logic_word(&glyphs)) |word| { // a && b、a || b、a orelse b：说这里怎么写，照 and / or / ?? 接着解析
                 const p = binary_prec(word);
                 if (p < min_prec) return lhs;
                 const op_start = self.pos;
                 for _ in [0..glyphs) { _ = self.advance(); }
                 const op_span = self.since(op_start);
+                const here = if (word == .kw_and) "and" else if (word == .kw_or) "or" else "??";
                 self.remark(
                     op_span,
-                    if (word == .kw_and) "'&&' is written 'and' here" else "'||' is written 'or' here",
-                    self.written(op_span, if (word == .kw_and) "and" else "or")
+                    fmt.alloc_print(self.a, $"'{self.src[op_span.begin..op_span.end]}' is written '{here}' here"),
+                    self.written(op_span, here)
                 );
-                const rhs = self.binary(p + 1, flags);
+                const rhs = if (word == .question2 and self.cur() == .l_brace) self.block()
+                    else self.binary(p + 1, flags);
                 lhs = self.make(self.since(start), .{ .binary = .{ .op = word, .op_span, .lhs, .rhs } });
                 continue;
             }
@@ -1859,6 +1884,20 @@ const Parser = struct {
                 .dot_bang => {
                     _ = self.advance();
                     e = self.make(from.to(self.span_of(start)), .{ .unwrap_error = e });
+                },
+                .question => {
+                    // f(x)?（Rust）：报一条、带改法，照 try f(x) 接着解析（后面用到这个值时类型是对的）
+                    if (!self.passes_up()) return e;
+                    var fix = self.written(
+                        from.to(self.cur_span()), fmt.alloc_print(self.a, $"try {self.src[from.begin..from.end]}")
+                    );
+                    fix.title = "write 'try' in front";
+                    self.remark(
+                        self.cur_span(),
+                        "there's no postfix '?': an error is passed up with 'try' in front ('try f()')", fix
+                    );
+                    _ = self.advance();
+                    e = self.make(from.to(self.span_of(start)), .{ .try_expr = e });
                 },
                 .question_dot => {
                     _ = self.advance();

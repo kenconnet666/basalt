@@ -401,6 +401,10 @@ const written_otherwise = [_]Otherwise{
     .{ .on = .seq, .names = &.{ "len", "length", "size" }, .how = "the length is the field 'len', without '()'" },
     .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
     .{
+        .on = .text, .names = &.{ "equals", "equal", "is_equal", "equals_ignore_case", "compare_to" },
+        .how = "text is compared with '==' ('a == b')"
+    },
+    .{
         .on = .seq,
         .names = &.{
             "map", "filter", "select", "where", "reduce", "fold", "flat_map", "any", "all", "none", "find", "sum",

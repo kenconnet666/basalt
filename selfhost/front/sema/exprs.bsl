@@ -220,7 +220,22 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .error_node => return error_expr(b, n.span),
         .in_expr => |ie| return in_expr(b, n, ie),
         .query => |q| return query_value(b, n, q),
-        .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return type_value(
+        .ptr_type => |pt| {
+            // (*p).x、*p = 1（C 的写法）：p 是个变量，这里的 *p 是“指向 p 的指针”这个类型
+            if (pt.elem.data == .ident and !pt.many and b.find_local(pt.elem.data.ident) != null) {
+                const name = pt.elem.data.ident;
+                rep(
+                    b, "S002", n.span,
+                    $"'*{name}' is a pointer type here: what '{name}' points at is '{name}.*' (its fields are reached directly, '{name}.x')"
+                );
+                b.x.c.fix(
+                    fmt.alloc_print(b.al(), $"write '{name}.*'"), b.at(n.span), fmt.alloc_print(b.al(), $"{name}.*")
+                );
+                return error_expr(b, n.span);
+            }
+            return type_value(b, resolve_type(b.ctx(), n), n.span);
+        },
+        .self_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return type_value(
             b, resolve_type(b.ctx(), n), n.span
         ), // ?f.type、[]T：类型当值（只在编译期有）
         .container_type, .distinct_type, .interface_type => { // 类型函数里造的类型（return struct { … };）：名字是实例的名字（同 #Struct）

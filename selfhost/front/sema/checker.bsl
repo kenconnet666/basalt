@@ -234,7 +234,9 @@ pub fn check_world(w: *World) void {
     if (w.cancelled()) return;
     report_escapes(w); // S031：只报运行时走得到的函数里的
     check_error_switches(w);
-    check_infallible(w);
+    // 有错误（语法的也算）时不查：坏掉的函数体里“没有会出错的地方”是假的，沿着调用还会带到别的函数；
+    // 这条警告带改法（去掉 !），basalt fix 会照着把对的签名改坏
+    if (w.errors == 0 and w.prog.diags.items.len == 0) check_infallible(w);
     // LSP：没人实例化的泛型按占位的类型参数再查一遍（code_index.bsl 的 instantiate_unused），只要索引，报的错丢掉。
     // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
     if (w.opts.index != null or w.opts.probe != null) {

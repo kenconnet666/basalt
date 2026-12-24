@@ -37,7 +37,7 @@ fn other_names(s: []const u8, ys: []i32) void {
     _ = fmt.sprintf(a, $"{s}"); // #error(S012): did you mean 'alloc_print'?
     _ = io.read_to_string(s); // #error(S012): module 'io' has no 'read_to_string'; did you mean 'read_file'?
     _ = s.toUpperCase(a); // #error(S012): did you mean 'to_upper_ascii'?
-    _ = s.equals("abc"); // #error(S012): did you mean 'eql'?
+    _ = s.equals("abc"); // #error(S012): text is compared with '==' ('a == b')
     _ = s.lstrip(); // #error(S012): did you mean 'trim_start'?
     _ = s.rstrip(); // #error(S012): did you mean 'trim_end'?
     _ = s.rfind("a"); // #error(S012): []const u8 has no method 'rfind'; did you mean 'last_index_of'?
