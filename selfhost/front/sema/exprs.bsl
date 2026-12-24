@@ -1515,7 +1515,15 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
                 or t.data == .error_set
                 or types.is_string(t)));
     if (!ok) {
-        rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{cmp_operator_text(c)}'");
+        // 比不了的常见几种说怎么办：接口的值没有相等，切片、数组按内容比是 std 的 eql
+        const how = if (!eq_ne) ""
+            else if (t.data == .interface_)
+            ": an interface value is a pointer and a method table and has no '=='; compare something kept next to it (an id)"
+            else if (t.data == .slice) ": slices compare by content with 'xs.eql(ys)'"
+            else if (t.data == .array)
+            ": arrays compare by content as slices, 'a[0..].eql(b[0..])'"
+            else "";
+        rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{cmp_operator_text(c)}'{how}");
         return false_;
     }
     if (t.is_untyped()) { // 两个没定类型的常量比较：落成 i64 / f64 再比（#expect 照样打出两边的值）；落不下精确值的
