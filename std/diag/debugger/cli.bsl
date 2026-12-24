@@ -14,7 +14,7 @@
   cond ID x >= 2 and !done     给断点加条件（一条算式）        ignore ID N   前 N 次命中不停        breaks   列出断点：落点、命中次数、条件
   delete ID（d）               删断点                                     watch NAME       盯住局部变量（硬件观察点，写时停）
   print EXPR（p）              变量、字段、元素、切出一段（xs[1..3]）、算式（+ - * / %、比较、! and or、as f64、?? 和 catch；整数和小数）；
-                               整句是调用时去调程序里的函数：p add(1, n)、p list.len()（call.bsl）
+                               整句是调用时去调程序里的函数：p add(1, n)、p list.len()、局部的闭包 p scaled(2)（call.bsl）
   set NAME = VALUE             改变量、字段、元素的值（n + 1、true、.blue、null）
   continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
   bt（where）  locals（l）  threads  thread TID  reg 名字（rax rbx rcx rdx rsi rdi rbp rsp rip eflags）

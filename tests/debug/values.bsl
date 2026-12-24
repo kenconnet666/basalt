@@ -74,7 +74,7 @@ pub fn main() void {
     const n = visit(&head, .{ .rect = .{ .w = 2, .h = 3 } }, .blue, 9, null, .{ .b = true, .n = 5 }, nums.items);
     const tints = tint(&tail) + tint(&head) + tint(&tail); // 条件断点按名字、按颜色各挑一次
     const shades = apply(shade, dim, .{ .run = shade, .label = "h" }, &tail);
-    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]} {tints} {shades} {area(.{ .rect = .{ .w = 2, .h = 3 } })}");
+    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]} {tints} {shades} {area(.{ .rect = .{ .w = 2, .h = 3 } })} {boosted(4)}");
 }
 
 // switch 的分支捕获：断点下在分支那一行（写着 q 的那行）时 q 已经有值了
@@ -84,4 +84,10 @@ fn area(shape: Shape) f32 {
         .rect => |q| q.w * q.h,
         .none => 0,
     };
+}
+
+// 闭包：调试器里能调它（p scaled(2)）——它带着的上下文（k）当第一个参数传
+fn boosted(k: f32) f32 {
+    const scaled = |x: f32| => x * k;
+    return scaled(3) + 0;
 }

@@ -392,10 +392,25 @@ pub fn is_call(out: mem.Allocator, input: []const u8) bool {
     return written(out, input) != null;
 }
 
-const Target = struct { entry: u64, name: []const u8, self_arg: ?[]const u8 = null };
+// ctx：调的是一个 Fn 值（闭包）——它带着的上下文，当第一个参数传
+const Target = struct { entry: u64, name: []const u8, self_arg: ?[]const u8 = null, ctx: ?u64 = null };
 
-// 找要调的函数：先当成 值.方法（名字是 类型名.方法，值当第一个参数），不是就整个当函数名。要正好一个
+// callee 是一个 Fn 值（局部的闭包、字段里的回调）：它指的函数和带着的上下文。不是是 null
+fn closure(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, callee: []const u8) ?Target {
+    const v = value_at(d, out, vars, callee) catch return null;
+    if (!v.type_name.starts_with("Fn(")) return null;
+    const f = value_at(d, out, vars, fmt.alloc_print(out, $"{callee}.fn")) catch return null;
+    const c = value_at(d, out, vars, fmt.alloc_print(out, $"{callee}.ctx")) catch return null;
+    const entry = #bit_cast(u64, f.number ?? return null);
+    if (entry == 0) return null;
+    const at = d.locate(out, entry) ?? return null;
+    if (at.func.len == 0) return null;
+    return .{ .entry, .name = at.func, .ctx = #bit_cast(u64, c.number ?? 0) };
+}
+
+// 找要调的函数：局部的 Fn 值（闭包）；值.方法（名字是 类型名.方法，值当第一个参数）；都不是就整个当函数名。要正好一个
 fn target(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, callee: []const u8) !Target {
+    if (closure(d, out, vars, callee)) |found| return found;
     @allow(.deinit) // 在区里
     var all: RawList(u64) = .{};
     if (callee.last_index_of(".")) |dot| {
@@ -420,8 +435,8 @@ pub fn call_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, inp
     const symbols = d.symbols(f.entry);
     const sig = (try os_signature(symbols, out, f.name, f.entry)) ?? return error.no_symbols;
     if (sig.altered) return error.altered;
-    const given = w.args.len + (if (f.self_arg != null) 1 as usize else 0);
-    if (given != sig.params.len) return error.wrong_count;
+    const lead: usize = if (f.self_arg != null or f.ctx != null) 1 else 0; // 写出来的参数前面还有一个：接收者、闭包的上下文
+    if (w.args.len + lead != sig.params.len) return error.wrong_count;
 
     @allow(.deinit) // 在区里
     var plan = Plan{};
@@ -437,7 +452,13 @@ pub fn call_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, inp
         else => {},
     }
     for index, i in sig.params, [0..) {
-        const text = if (f.self_arg) |s| (if (i == 0) s else w.args[i - 1]) else w.args[i];
+        if (i == 0) {
+            if (f.ctx) |ctx| { // 闭包的上下文：一个指针，原样传
+                plan.args.push(out, .{ .bits = ctx });
+                continue;
+            }
+        }
+        const text = if (lead == 1) (if (i == 0) f.self_arg.! else w.args[i - 1]) else w.args[i];
         try add_arg(d, out, vars, symbols, &plan, index, text);
     }
     const got = try run(d, out, f.entry, &plan);

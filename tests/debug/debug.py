@@ -249,6 +249,10 @@ def native(basalt, hello, clang, probe):
     out = session(['--batch', '--exe', values], 'b values.bsl:84\nc\np q\np q.w * q.h\nc\n')
     check('断在 switch 的分支那一行：捕获的变量已经有值', out,
           r'breakpoint 1, values\.area .*values\.bsl:84.*q: .* = \{ w = 2, h = 3 \}.*q\.w \* q\.h: f64 = 6.*exited with code 0')
+    if sys.platform != 'darwin':  # 调局部的闭包（Fn 值）：它指的函数、带着的上下文当第一个参数
+        out = session(['--batch', '--exe', values], 'b values.bsl:92\nc\np scaled(2)\np scaled(k)\nc\n')
+        check('调用局部的闭包：捕获的变量照样用得上', out,
+              r'breakpoint 1, values\.boosted .*scaled\(2\): f32 = 8.*scaled\(k\): f32 = 16.*exited with code 0')
     # containers.bsl：std 的容器照装着的东西显示（最外面一层）；取字段照旧是它自己的字段
     containers = build(basalt, 'tests/debug/containers.bsl')
     out = session(['--batch', '--exe', containers], 'b containers.bsl:25\nc\nlocals\np m.count\np xs.items[1]\nc\n')
