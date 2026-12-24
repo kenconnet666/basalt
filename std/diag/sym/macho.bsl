@@ -81,18 +81,13 @@ pub const MachO = struct {
     }
 
     pub fn dwarf_sections(self: *const MachO) dwarf.Sections {
-        return .{
-            .info = self.section("__DWARF", "__debug_info"),
-            .abbrev = self.section("__DWARF", "__debug_abbrev"),
-            .str = self.section("__DWARF", "__debug_str"),
-            .line = self.section("__DWARF", "__debug_line"),
-            .line_str = self.section("__DWARF", "__debug_line_str"),
-            .loc = self.section("__DWARF", "__debug_loc"),
-            .ranges = self.section("__DWARF", "__debug_ranges"),
-            .rnglists = self.section("__DWARF", "__debug_rnglists"),
-            .addr = self.section("__DWARF", "__debug_addr"),
-            .str_offsets = self.section("__DWARF", "__debug_str_offs"),
-        };
+        var out = dwarf.Sections{};
+        var name: [32]u8 = undefined;
+        for i in [0..dwarf.section_count) { // 节名最长 16 个字节：__debug_str_offsets 在这里是 __debug_str_offs
+            const which = i as dwarf.Section;
+            out.put(which, self.section("__DWARF", dwarf.section_name(&name, "__debug_", which, 16)));
+        }
+        return out;
     }
 };
 

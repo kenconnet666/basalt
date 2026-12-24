@@ -152,20 +152,13 @@ pub const Elf = struct {
 
     // DWARF 的几个段；压缩的解压到 a 上，解出来的缓冲放进 owned（调用方用完放：段借着它们的字节）
     pub fn dwarf_sections(self: *const Elf, a: mem.Allocator, owned: *RawList([]u8)) !dwarf.Sections {
-        return .{
-            .order = self.order,
-            .info = try self.debug_section(a, ".debug_info", owned),
-            .abbrev = try self.debug_section(a, ".debug_abbrev", owned),
-            .str = try self.debug_section(a, ".debug_str", owned),
-            .line = try self.debug_section(a, ".debug_line", owned),
-            .line_str = try self.debug_section(a, ".debug_line_str", owned),
-            .loc = try self.debug_section(a, ".debug_loc", owned),
-            .loclists = try self.debug_section(a, ".debug_loclists", owned),
-            .ranges = try self.debug_section(a, ".debug_ranges", owned),
-            .rnglists = try self.debug_section(a, ".debug_rnglists", owned),
-            .addr = try self.debug_section(a, ".debug_addr", owned),
-            .str_offsets = try self.debug_section(a, ".debug_str_offsets", owned),
-        };
+        var out = dwarf.Sections{ .order = self.order };
+        var name: [32]u8 = undefined;
+        for i in [0..dwarf.section_count) {
+            const which = i as dwarf.Section;
+            out.put(which, try self.debug_section(a, dwarf.section_name(&name, ".debug_", which, name.len), owned));
+        }
+        return out;
     }
 
     // 同 section，压缩的（SHF_COMPRESSED）解压

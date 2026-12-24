@@ -23,7 +23,45 @@ pub const Sections = struct {
     rnglists: []const u8 = "",
     addr: []const u8 = "",
     str_offsets: []const u8 = "",
+
+    /// 装载时一节一节放进来（各种映像格式都是遍历 Section 来装）：加了一节，这里的 switch 不全就编不过，哪种格式都不会漏装。
+    /// Mach-O 曾经漏了 loclists，macOS 上位置随指令变的变量（按引用传的参数、release 档寄存器里的）都成了“没有值”
+    pub fn put(self: *Sections, which: Section, bytes: []const u8) void {
+        switch (which) {
+            .info => self.info = bytes,
+            .abbrev => self.abbrev = bytes,
+            .str => self.str = bytes,
+            .line => self.line = bytes,
+            .line_str => self.line_str = bytes,
+            .loc => self.loc = bytes,
+            .loclists => self.loclists = bytes,
+            .ranges => self.ranges = bytes,
+            .rnglists => self.rnglists = bytes,
+            .addr => self.addr = bytes,
+            .str_offsets => self.str_offsets = bytes,
+        }
+    }
 };
+
+/// 读取器用到的各节。名字是 debug_ 加成员名：ELF 的 .debug_info，Mach-O 的 __debug_info
+pub const Section = enum { info, abbrev, str, line, line_str, loc, loclists, ranges, rnglists, addr, str_offsets };
+pub const section_count = #fields(Section).len;
+
+/// 一节在映像里叫什么，写进 buf：prefix 是 ".debug_"（ELF）或者 "__debug_"（Mach-O），max 是这种格式的节名最多几个字节
+/// （Mach-O 是 16：__debug_str_offsets 截成 __debug_str_offs；不限就给 buf.len）
+pub fn section_name(buf: *[32]u8, prefix: []const u8, which: Section, max: usize) []const u8 {
+    var n: usize = 0;
+    for ch in prefix {
+        buf[n] = ch;
+        n += 1;
+    }
+    for ch in #tag_name(which) {
+        if (n == #min(max, buf.len)) break;
+        buf[n] = ch;
+        n += 1;
+    }
+    return buf[0..n];
+}
 
 // ---------------------------------------------------------------- 游标（越界不 panic）
 
@@ -1697,6 +1735,18 @@ fn read_root(u: *Unit, s: Sections) void {
             }
         }
     }
+}
+
+test "调试信息的节名：ELF 的 .debug_*，Mach-O 的 __debug_* 截到 16 个字节；每一节都放得进 Sections" {
+    var buf: [32]u8 = undefined;
+    try #expect(section_name(&buf, ".debug_", .str_offsets, buf.len) == ".debug_str_offsets");
+    try #expect(section_name(&buf, "__debug_", .str_offsets, 16) == "__debug_str_offs");
+    try #expect(section_name(&buf, "__debug_", .loclists, 16) == "__debug_loclists");
+    try #expect(section_name(&buf, "__debug_", .info, 16) == "__debug_info");
+    var s = Sections{};
+    for i in [0..section_count) { s.put(i as Section, "x"); }
+    try #expect(s.info.len + s.abbrev.len + s.str.len + s.line.len + s.line_str.len + s.loc.len + s.loclists.len
+        + s.ranges.len + s.rnglists.len + s.addr.len + s.str_offsets.len == section_count);
 }
 
 test "DWARF：拒绝溢出的单元长度和跨单元的头" {
