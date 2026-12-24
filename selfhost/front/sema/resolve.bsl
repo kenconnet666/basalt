@@ -976,6 +976,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             const s = lookup(x.c, name, x.c.at(n.span));
             if (s == null) {
                 if (spelling.missing_import(x.c, x.c.at(n.span), name, "type")) return x.error_t();
+                if (spelling.type_elsewhere(x.c, x.c.at(n.span), x.c.at(n.span), name, &.{})) return x.error_t();
                 spelling.report(
                     x.c, "S001", x.c.at(n.span), fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
                     spelling.of_name(x, null, name, true)
@@ -1021,6 +1022,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 const at = x.c.at(call.callee.span);
                 if (lookup(x.c, name, at) == null) {
                     if (spelling.missing_import(x.c, at, name, "type")) return x.error_t();
+                    if (spelling.type_elsewhere(x.c, at, x.c.at(n.span), name, call.args)) return x.error_t();
                     spelling.report(
                         x.c, "S001", at, fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
                         spelling.of_name(x, null, name, true)

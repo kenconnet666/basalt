@@ -239,6 +239,7 @@ const Parser = struct {
     diags: *Diags,
     pos: usize = 0,
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
+    in_type: bool = false, // 正在解析一个类型：后面的 ? 留给 foreign_suffix 说（T? 是别的语言的可空类型，不是 f()?）
     stmt_from: usize = 0, // 正在解析的语句 / 顶层声明从哪个记号起
     broken: RawList(Span) = .{}, // 同 Module.broken
     keywords: RawList(Span) = .{},
@@ -531,6 +532,10 @@ const Parser = struct {
             );
         }
         if (self.assign_in_condition(what)) return self.written(self.cur_span(), "==");
+        if (what == "an expression" and self.brackets_after_type()) { // i32[] → []i32
+            const name = self.span_of(self.pos - 2);
+            return self.written(name.to(self.cur_span()), fmt.alloc_print(self.a, $"[]{self.text(self.pos - 2)}"));
+        }
         if (what == "an expression") {
             if (before.kind == .plus_plus) return self.written(self.span_of(self.pos - 1), " += 1");
             if (before.kind == .minus and self.cur() == .gt and self.glued(self.pos - 1))
@@ -613,6 +618,7 @@ const Parser = struct {
         if (what == "';'" and self.comment_ends_line())
             return "expected ';' before the comment: '//' starts a comment here (dividing whole numbers is '/')";
         if (what == "an expression") {
+            if (self.brackets_after_type()) return "a slice type has the brackets in front: '[]i32'";
             if (k == .plus_plus) return "there's no '++i' here: write 'i += 1' as its own statement";
             if (before == .plus_plus) return "there's no 'i++' here: write 'i += 1'";
             if (before == .minus and self.pos >= 2 and self.t[self.pos - 2].kind == .minus and self.glued(self.pos - 2))
@@ -630,6 +636,12 @@ const Parser = struct {
         }
         if (word == "not") return "'not' is written '!' here ('!done'); only 'not in' and 'is not' use the word";
         if (word == "lambda") return "a lambda is written with its parameters between bars: '|x| => x + 1'";
+        if (k == .identifier
+                and what != "';'"
+                and (word == "unsigned" or word == "signed" or word == "long" or word == "short"))
+            return "C's 'unsigned int', 'long long' and the like are sized types here: u8, u16, u32, u64, i8, i16, i32, i64 (usize for a size)";
+        if (k == .dot3)
+            return "there are no variadic parameters here: take a slice ('xs: []const T'; the caller passes '&.{ a, b }')";
         if (word == "throw" or word == "raise")
             return "there's no 'throw' here: an error is returned, 'return error.name;'";
         if (word == "new")
@@ -651,6 +663,15 @@ const Parser = struct {
         if (starts and what == "';'" and (self.peek(1) == .eq or self.peek(1) == .semicolon))
             return "a declaration puts the name first: 'var NAME: TYPE = …;' ('const' when it doesn't change)";
         return null;
+    }
+
+    // i32[]（现在在 ] 上）：类型的名字后面跟一对空的方括号
+    fn brackets_after_type(self: *const Parser) bool {
+        return self.cur() == .r_bracket
+            and self.pos >= 2
+            and self.t[self.pos - 1].kind == .l_bracket
+            and self.t[self.pos - 2].kind == .identifier
+            and type_word(self.text(self.pos - 2));
     }
 
     // a // 2;：上一个记号后面、这一行剩下的是个以 ; 结尾的注释——多半 // 想写的是除法（也可能只是少了 ;，所以不带改法）
@@ -1289,6 +1310,24 @@ const Parser = struct {
                 break;
             }
             p.attrs = self.attrs();
+            if ((self.is_ident("mut") or self.cur() == .kw_const)
+                    and self.peek(1) == .identifier
+                    and self.peek(2) == .colon) {
+                self.remark(
+                    self.cur_span(),
+                    fmt.alloc_print(
+                        self.a,
+                        $"a parameter takes no '{self.cur_text()}': it's never reassigned (to change it, copy it into a 'var')"
+                    ),
+                    .{
+                        .title = "remove it",
+                        .begin = self.cur_span().begin,
+                        .end = self.span_of(self.pos + 1).begin,
+                        .text = ""
+                    }
+                );
+                _ = self.advance();
+            }
             if (self.receiver(&p)) {
                 out.push(p);
                 if (!self.accept(.comma)) break;
@@ -1965,9 +2004,122 @@ const Parser = struct {
     }
 
     // 只在声明的类型位置吃掉 |。值里的 a as u32 | b 仍然是按位或。
+    // 别的语言里写在类型后面的：T[5]（C、Java）、T*（C）、T?（Kotlin、Swift、C#）、T&（C++）——这里都写在前面。
+    // 报一条、带改法，照这里的类型接着解析（T& 没有对应的，只说）
+    fn foreign_suffix(self: *Parser, start: usize, t0: *Node) *Node {
+        var t = t0;
+        if (t.data == .index and t.data.index.more.len == 0) {
+            const ix = t.data.index;
+            if (ix.base.data == .ident and ix.base.data.ident == "map") { // Go 的 map[K]V
+                self.error_at(
+                    self.since(start), "a map type is written 'HashMap(K, V)' (import std.core.collections.{HashMap})"
+                );
+                return t;
+            }
+            const whole = self.since(start);
+            const elem = self.src[ix.base.span.begin..ix.base.span.end];
+            const len = self.src[ix.index.span.begin..ix.index.span.end];
+            self.remark(
+                whole,
+                "an array type has its length in front: '[5]i32'",
+                self.written(whole, fmt.alloc_print(self.a, $"[{len}]{elem}"))
+            );
+            t = self.make(whole, .{ .array_type = .{ .len = ix.index, .elem = ix.base } });
+        }
+        while (!self.newline_before()) {
+            const k = self.cur();
+            const before = self.since(start);
+            const text = self.src[before.begin..before.end];
+            if (k == .star) {
+                const whole = before.to(self.cur_span());
+                // void*：不知道指着什么的指针是 *anyopaque
+                const here = if (text == "void") "*anyopaque" else fmt.alloc_print(self.a, $"*{text}");
+                self.remark(
+                    whole,
+                    if (text == "void") "a pointer to anything is written '*anyopaque'"
+                        else "a pointer type has the '*' in front: '*T'",
+                    self.written(whole, here)
+                );
+                _ = self.advance();
+                t = self.make(whole, .{ .ptr_type = .{ .elem = t, .is_const = false, .many = false } });
+            } else if (k == .question) {
+                const whole = before.to(self.cur_span());
+                self.remark(
+                    whole,
+                    "an optional type has the '?' in front: '?T'",
+                    self.written(whole, fmt.alloc_print(self.a, $"?{text}"))
+                );
+                _ = self.advance();
+                t = self.make(whole, .{ .optional_type = t });
+            } else if (k == .amp) {
+                self.error_at(
+                    self.cur_span(),
+                    "there are no references here: take a pointer ('p: *T', the caller passes '&x'), or the value itself"
+                );
+                break;
+            } else {
+                break;
+            }
+        }
+        return t;
+    }
+
+    // Rust 的 &T、&mut T、&str、&[T]、&mut [T]（现在在 & 上）：说这里怎么写，认得出的带改法；这条声明算坏的
+    fn foreign_reference(self: *Parser) *Node {
+        const start = self.pos;
+        var i = self.pos + 1;
+        const mutable = self.t[i].kind == .identifier and self.text(i) == "mut";
+        if (mutable) i += 1;
+        const c = if (mutable) "" else "const ";
+        var fix: ?Fix = null;
+        if (self.t[i].kind == .identifier) {
+            const after = self.t[i + 1].kind;
+            if (after == .comma or after == .r_paren or after == .eq or after == .semicolon or after == .l_brace) {
+                const name = self.text(i);
+                const text = if (name == "str") fmt.alloc_print(self.a, $"[]{c}u8")
+                    else fmt.alloc_print(self.a, $"*{c}{name}");
+                fix = self.written(self.cur_span().to(self.span_of(i)), text);
+            }
+        } else if (self.t[i].kind == .l_bracket
+                and self.t[i + 1].kind == .identifier
+                and self.t[i + 2].kind == .r_bracket) {
+            fix = self.written(
+                self.cur_span().to(self.span_of(i + 2)), fmt.alloc_print(self.a, $"[]{c}{self.text(i + 1)}")
+            );
+        }
+        self.error_with(
+            self.cur_span(),
+            "there are no references here: a pointer type is '*T' ('*const T' to only read through it), a run of values is a slice '[]const T', text is '[]const u8'",
+            fix
+        );
+        return self.make(self.since(start), .error_node);
+    }
+
+    // C 的 const T、const T*（现在在 const 上）：说这里怎么写，认得出的带改法；这条声明算坏的
+    fn foreign_const(self: *Parser) *Node {
+        const start = self.pos;
+        var fix: ?Fix = null;
+        if (self.peek(1) == .identifier) {
+            const name = self.text(self.pos + 1);
+            if (self.peek(2) == .star) {
+                fix = self.written(
+                    self.cur_span().to(self.span_of(self.pos + 2)), fmt.alloc_print(self.a, $"*const {name}")
+                );
+            } else {
+                fix = self.written(self.cur_span().to(self.span_of(self.pos + 1)), name);
+            }
+        }
+        self.error_with(
+            self.cur_span(),
+            "'const' isn't written in front of a type: a pointer you only read through is '*const T'; a value is constant when its name is declared with 'const' (parameters always are)",
+            fix
+        );
+        return self.make(self.since(start), .error_node);
+    }
+
     fn declared_type(self: *Parser) *Node {
         const start = self.pos;
-        var lhs = self.type_expr();
+        var lhs = self.foreign_suffix(start, self.type_expr());
         while (self.cur() == .pipe) {
             const op_span = self.cur_span();
             _ = self.advance();
@@ -1982,9 +2134,14 @@ const Parser = struct {
         if (self.is_ident("Fn") and self.peek(1) == .l_paren) return self.fn_type(true); // Fn(A, B) R
         switch (self.cur()) {
             .star, .star_star, .l_bracket, .question, .question2, .bang, .kw_fn => return self.type_prefix(),
+            .amp => return self.foreign_reference(),
+            .kw_const => return self.foreign_const(),
             else => {
                 const start = self.pos;
+                const outer = self.in_type;
+                self.in_type = true;
                 const t = self.postfix(self.primary(no_init), no_init);
+                self.in_type = outer;
                 if (self.cur() == .bang and !self.newline_before()) return self.no_error_set(start); // !T
                 return t;
             },
@@ -2003,6 +2160,16 @@ const Parser = struct {
         }
         _ = self.expect(.r_paren);
         const ptypes = ps.to_owned_slice();
+        if (self.cur() == .minus and self.peek(1) == .gt and self.glued(self.pos)) { // Fn(i32) -> i32
+            const arrow = self.pos;
+            _ = self.advance();
+            _ = self.advance();
+            self.remark(
+                self.since(arrow),
+                "the result type follows the ')' directly, without '->': 'Fn(i32) i32'",
+                .{ .title = "remove the '->'", .begin = self.t[arrow].begin, .end = self.cur_span().begin, .text = "" }
+            );
+        }
         const ret = self.declared_type();
         return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure } });
     }
@@ -2067,6 +2234,19 @@ const Parser = struct {
         switch (self.cur()) {
             .star => {
                 _ = self.advance();
+                if (self.is_ident("mut") and (self.peek(1) == .identifier or self.peek(1) == .l_bracket)) { // Rust 的 *mut T
+                    self.remark(
+                        self.cur_span(),
+                        "a pointer you can write through is just '*T' ('*const T' is the read-only one)",
+                        .{
+                            .title = "remove it",
+                            .begin = self.cur_span().begin,
+                            .end = self.span_of(self.pos + 1).begin,
+                            .text = ""
+                        }
+                    );
+                    _ = self.advance();
+                }
                 const is_const = self.accept(.kw_const);
                 const is_volatile = self.accept(.kw_volatile); // *const volatile T：照 Zig 的顺序
                 const elem = self.type_expr();
@@ -2140,6 +2320,20 @@ const Parser = struct {
                     return self.make(self.since(start), .{ .slice_type = .{ .elem, .is_const, .zero_end } });
                 }
                 const len = self.expr(0);
+                if (self.cur() == .semicolon and self.peek(2) == .r_bracket) { // Rust 的 [T; 3]
+                    _ = self.advance();
+                    const count = self.expr(0);
+                    _ = self.expect(.r_bracket);
+                    const whole = self.since(start);
+                    const elem_text = self.src[len.span.begin..len.span.end];
+                    const count_text = self.src[count.span.begin..count.span.end];
+                    self.remark(
+                        whole,
+                        "an array type is written '[3]T': the length in the brackets, the element type after",
+                        self.written(whole, fmt.alloc_print(self.a, $"[{count_text}]{elem_text}"))
+                    );
+                    return self.make(whole, .{ .array_type = .{ .len = count, .elem = len } });
+                }
                 _ = self.expect(.r_bracket);
                 const elem = self.type_expr();
                 return self.make(self.since(start), .{ .array_type = .{ .len, .elem } });
@@ -2288,7 +2482,7 @@ const Parser = struct {
                 },
                 .question => {
                     // f(x)?（Rust）：报一条、带改法，照 try f(x) 接着解析（后面用到这个值时类型是对的）
-                    if (!self.passes_up()) return e;
+                    if (self.in_type or !self.passes_up()) return e;
                     var fix = self.written(
                         from.to(self.cur_span()), fmt.alloc_print(self.a, $"try {self.src[from.begin..from.end]}")
                     );

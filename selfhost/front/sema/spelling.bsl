@@ -90,6 +90,80 @@ const elsewhere = [_][2][]const u8{
     .{ "print", "io.print" }, .{ "println", "io.println" }, .{ "printf", "io.println" }, .{ "puts", "io.println" },
 };
 
+// 别的语言里带实参的类型（Option<T> 的尖括号换成圆括号以后是 Option(T)）和“什么都能装”的类型在这里怎么写。
+// to 里的 {0}、{1} 是第几个实参；to 不空、实参个数是 args 时带改法（整个类型换掉）
+const TypeElsewhere = struct { names: []const []const u8, how: []const u8, to: []const u8 = "", args: usize = 0 };
+const types_elsewhere = [_]TypeElsewhere{
+    .{
+        .names = &.{ "Option", "Optional", "Maybe", "Nullable" },
+        .how = "an optional is written '?T'",
+        .to = "?{0}",
+        .args = 1
+    },
+    .{
+        .names = &.{ "Vec", "ArrayList", "vector", "Array", "list" },
+        .how = "a list that grows is 'List(T)' (std.core.collections); a view of values is a slice, '[]T'",
+        .to = "List({0})",
+        .args = 1
+    },
+    .{
+        .names = &.{ "Map", "Dictionary", "Dict", "dict", "unordered_map", "BTreeMap", "TreeMap" },
+        .how = "a map is 'HashMap(K, V)' (std.core.collections)",
+        .to = "HashMap({0}, {1})",
+        .args = 2
+    },
+    .{
+        .names = &.{ "HashSet", "unordered_set" },
+        .how = "a set is 'Set(T)' (std.core.collections)",
+        .to = "Set({0})",
+        .args = 1
+    },
+    .{
+        .names = &.{ "Slice", "Span", "span" },
+        .how = "a view of values is a slice, '[]T' ('[]const T' to only read)",
+        .to = "[]{0}",
+        .args = 1
+    },
+    .{
+        .names = &.{ "Box", "Rc", "Arc", "unique_ptr", "shared_ptr" },
+        .how = "a pointer is written '*T'; what it points to is allocated and freed by hand ('mem.create(a, T)', 'mem.destroy(a, p)')"
+    },
+    .{
+        .names = &.{ "Result", "Expected" },
+        .how = "a result that may be an error is written '!T' (the function returns the error: 'return error.name;')"
+    },
+    .{
+        .names = &.{ "any", "Any", "Object", "object", "dynamic" },
+        .how = "there's no type that holds anything: take a type parameter ('x: $T'), or name the cases in a union"
+    },
+};
+
+/// 没有这个类型、名字是别的语言的：说这里怎么写（at：名字；whole：连实参的整个类型）。说了是 true
+pub fn type_elsewhere(c: *Checker, at: Span, whole: Span, name: []const u8, args: []const *ast.Node) bool {
+    for e in types_elsewhere {
+        var found = false;
+        for w in e.names { found = found or w == name; }
+        if (!found) continue;
+        c.err("S001", at, fmt.alloc_print(c.al(), $"unknown type '{name}': {e.how}"));
+        if (e.to.len == 0 or args.len != e.args) return true;
+        var text: []const u8 = "";
+        var i: usize = 0;
+        while (i < e.to.len) {
+            if (e.to[i] == '{' and i + 2 < e.to.len and e.to[i + 2] == '}') {
+                const arg = args[(e.to[i + 1] - '0') as usize];
+                text = fmt.alloc_print(c.al(), $"{text}{c.span_text(c.at(arg.span))}");
+                i += 3;
+            } else {
+                text = fmt.alloc_print(c.al(), $"{text}{e.to[i .. i + 1]}");
+                i += 1;
+            }
+        }
+        c.fix(fmt.alloc_print(c.al(), $"write '{text}'"), whole, text);
+        return true;
+    }
+    return false;
+}
+
 // 任意位宽的整数（u7、i128）不列：常用的这些够认出 ussize、boool、flaot
 const builtin_types = [_][]const u8{
     "void", "bool", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "usize", "isize", "f32", "f64", "type",
@@ -345,17 +419,34 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
             fmt.alloc_print(c.al(), $"unknown {what} '{name}': the module '{m[1]}' isn't imported here, add '{line}'")
         );
     }
+    var module: []const u8 = ""; // 名字是从哪个模块里点名 import 的
     for m in std_names {
         if (m[0] != name) continue;
+        module = m[1];
         line = fmt.alloc_print(c.al(), $"import {m[1]}.{{{name}}};");
         c.err(
             "S001", at, fmt.alloc_print(c.al(), $"unknown {what} '{name}': it's in the module '{m[1]}', add '{line}'")
         );
     }
     if (line.len == 0) return false;
+    const title = fmt.alloc_print(c.al(), $"add '{line}'");
+    // 这个模块已经有一条点名的 import（import std.core.collections.{List};）：名字并进它的花括号里，不另起一行
+    if (module.len != 0) {
+        const head = fmt.alloc_print(c.al(), $"import {module}.{{");
+        if (text.index_of(head)) |h| {
+            if (text[h + head.len ..].index_of_byte('}')) |close| {
+                const at_close = (h + head.len + close) as u32;
+                c.fix(
+                    title,
+                    .{ .unit = at.unit, .begin = at_close, .end = at_close },
+                    fmt.alloc_print(c.al(), $", {name}")
+                );
+                return true;
+            }
+        }
+    }
     const place = import_place(text);
     const have = text[place..].starts_with("import ") or text[place..].starts_with("pub import ");
-    const title = fmt.alloc_print(c.al(), $"add '{line}'");
     if (have or place as usize >= text.len or text[place] == '\n') {
         c.fix(title, .{ .unit = at.unit, .begin = place, .end = place }, fmt.alloc_print(c.al(), $"{line}\n"));
     } else {
@@ -588,6 +679,20 @@ test "补 import 的表：每个模块的路径在标准库里都在、容器的
 test "别的语言的名字的表：类型的那一段都是类型，确定的那一段到 this 前面为止" {
     try #expect(elsewhere[elsewhere_types - 1][0] == "number" and elsewhere[elsewhere_types][0] == "nil");
     try #expect(elsewhere[elsewhere_same - 1][0] == "FALSE" and elsewhere[elsewhere_same][0] == "this");
+}
+
+test "别的语言的类型的表：名字不重复、不是这里的内建类型，改法里的实参下标在个数以内" {
+    for e, i in types_elsewhere, [0..) {
+        for name in e.names {
+            for t in builtin_types { try #expect(t != name); }
+            for other in types_elsewhere[i + 1 ..] {
+                for w in other.names { try #expect(w != name); }
+            }
+        }
+        for ch, k in e.to, [0..) {
+            if (ch == '{') try #expect(((e.to[k + 1] - '0') as usize) < e.args);
+        }
+    }
 }
 
 test "补 import 插在哪：第一条 import 前面；没有就在开头的注释和空行后面的第一行" {

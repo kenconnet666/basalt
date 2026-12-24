@@ -109,13 +109,13 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员
-    // 改完再查一遍，到没有可改的为止（最多 4 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来；
-    // 换了名字以后新露出来的也接着改
+    // 改完再查一遍，到没有可改的为止（最多 8 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来；
+    // 换了名字以后新露出来的也接着改（Map<string, int>：尖括号、Map、补 import、string 和 int 各要一遍）
     var done: RawList(Fixed) = .{};
     defer done.deinit(al);
     var failed = false;
     var round: usize = 0;
-    while (round < 4) : (round += 1) {
+    while (round < 8) : (round += 1) {
         var got = Fixes{ .al, .only = only.items, .guesses };
         for p in paths.items {
             _ = build.build(a, p, .{
@@ -1222,6 +1222,45 @@ test "basalt fix：++i / --i、pass、unless / until、x!、数字的类型后�
         \\    io.println($"{y} and text: {f}");
         \\    empty();
         \\    _ = .{ p, first(1) };
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}
+
+test "basalt fix：T*、T?、T[]、T[5]、&T / &mut T / &str、const T*、[T; 3]、Fn(..) -> R、Option<T>、Vec<T>、Map<K, V>——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\const Point = struct { x: i32, y: i32 };
+        \\
+        \\fn f1(p: Point*, q: void*, r: const Point*) void { _ = .{ p, q, r }; }
+        \\fn f2(p: i32[], q: i32[5], r: [i32; 3]) void { _ = .{ p, q, r }; }
+        \\fn f3(p: i32?) Option<i32> { return p; }
+        \\fn f4(p: &Point, q: &mut Point, r: &str, s: &[i32]) void { _ = .{ p, q, r, s }; }
+        \\fn f5(p: Fn(i32) -> i32, mut n: int) i32 { return p(n); }
+        \\fn f6(p: Vec<i32>, q: Map<string, int>) void { _ = .{ p, q }; }
+        \\
+        \\pub fn main() void {
+        \\    _ = .{ f1, f2, f3, f4, f5, f6 };
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.core.collections.{HashMap, List};
+        \\
+        \\const Point = struct { x: i32, y: i32 };
+        \\
+        \\fn f1(p: *Point, q: *anyopaque, r: *const Point) void { _ = .{ p, q, r }; }
+        \\fn f2(p: []i32, q: [5]i32, r: [3]i32) void { _ = .{ p, q, r }; }
+        \\fn f3(p: ?i32) ?i32 { return p; }
+        \\fn f4(p: *const Point, q: *Point, r: []const u8, s: []const i32) void { _ = .{ p, q, r, s }; }
+        \\fn f5(p: Fn(i32) i32, n: i32) i32 { return p(n); }
+        \\fn f6(p: List(i32), q: HashMap([]const u8, i32)) void { _ = .{ p, q }; }
+        \\
+        \\pub fn main() void {
+        \\    _ = .{ f1, f2, f3, f4, f5, f6 };
         \\}
         \\
     ;

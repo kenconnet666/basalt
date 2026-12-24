@@ -536,6 +536,10 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   数字的类型后缀（`1.5f`、`10L`，词法报、带改法）、`io.println("%d and %s", n, s)` / `io.print("{} items", n)`（占位和值对得上就改成 `$"…{n}…"`）都带改法；
   `delete p;`、`lambda x: …`、`a // 2;`（`//` 以后是注释；这种不自动补分号）、`for k, v in m`（哈希表说 `e.key` / `e.value`，别的说下标从第二个序列来；
   捕获对不上序列时体照占位的类型查，不连带报没有这个名字）只说这里怎么写。
+  类型（用例 `sema/other_languages10.bsl`）：写在后面的 `T*`（`void*` 是 `*anyopaque`）、`T?`、`T[5]`、`T[]`，Rust 的 `&T` / `&mut T` / `&str` / `&[T]`、`*mut T`、`[T; 3]`，
+  C 的 `const T*`，`Fn(i32) -> i32`，参数前的 `mut` / `const` 都带改法；`Option(T)`、`Vec(T)`、`Map(K, V)`、`HashSet(T)`、`Span(T)`（尖括号先换成圆括号）
+  说这里的写法并整个换掉（`spelling.types_elsewhere`），`Box`、`Result`、`any` 只说；`T&`、`unsigned int`、`T...`、Go 的 `map[K]V` 只说。
+  补 import 时这个模块已经有一条点名的 import，名字并进它的花括号里；`basalt fix` 一次调用最多改 8 遍（`Map<string, int>` 要五六遍）。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
   分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、
