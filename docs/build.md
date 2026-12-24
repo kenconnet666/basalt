@@ -36,6 +36,9 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
     同一层里两处给了同一个名字（两个兄弟文件都 `pub` 了 `Mesh`、两条 `auto import` 绑了同一个名字）用到时报错，提示写 `import .mesh.{Mesh};` 选一个；
     两个模块里要用的名字一样、或者和自己的声明撞了：列表里给其中一个起别名（`import .geo.{dot as geo_dot};`，2026-12-23 自己定的，同 TypeScript 的 `import { a as b }`；
     只在这个文件里换名字，`pub import` 转出去的也是别名；运算符不能改名）。
+    文件改名（2026-12-24）：模块的名字就是文件的名字，所以改的是文件——语言服务认 `workspace/willRenameFiles`（编辑器里给 .bsl 文件改名时先来问），
+    别的文件里 import 它的那一段、经模块名用到它的地方（`lib.twice`）跟着换（`queries.file_rename_edits`；经别名用的只换 import 里那一段，
+    标准库和下载的包不动；只管还在原来的文件夹里的）。
   - 只在包里（有 `package.jsonc` 的目录往下）生效：散文件的隐式包只有它自己，同目录的别的 `.bsl` 不算兄弟；
   - 代价：要知道兄弟文件 `pub` 了什么，同文件夹的文件都要解析（只解析、不检查没用到的）；
   - C 里：用到了才 `#include` 那个模块的头文件，名字照常带前缀，生成的 C 和写了 import 一样。

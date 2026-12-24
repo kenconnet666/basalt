@@ -1421,17 +1421,7 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
         .why => |w| return .{ .why = w },
         .ok => |o| o,
     };
-    // 新名字要是一个普通的名字（切出来只有一个 identifier，不是关键字）
-    var diags = lexer.Diags{ .a };
-    defer diags.deinit();
-    const toks = lexer.lex(a, new_name, &diags);
-    if (toks.len != 2
-            or toks[0].kind != .identifier
-            or toks[0].begin != 0
-            or toks[0].end != new_name.len
-            or diags.list.items.len != 0) {
-        return .{ .why = fmt.alloc_print(a, $"'{new_name}' isn't a name") };
-    }
+    if (!plain_name(a, new_name)) return .{ .why = fmt.alloc_print(a, $"'{new_name}' isn't a name") };
     const old = an.span_text(found.decl);
     var shorthand: Set(u64) = .{}; // 解构、结构体字面量的简写 .x：字段名和同名的局部变量是同一个记号
     defer shorthand.deinit(a);
@@ -1445,6 +1435,43 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
             text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}")
                 else fmt.alloc_print(a, $"{old} = {new_name}"); // .新名 = x / .x = 新名
         out.push(.{ .at = s, .text });
+    }
+    return .{ .edits = out.to_owned_slice() };
+}
+
+// 是不是一个普通的名字（切出来只有一个 identifier，不是关键字）
+fn plain_name(a: mem.Allocator, name: []const u8) bool {
+    var diags = lexer.Diags{ .a };
+    defer diags.deinit();
+    const toks = lexer.lex(a, name, &diags);
+    return toks.len == 2
+        and toks[0].kind == .identifier
+        and toks[0].begin == 0
+        and toks[0].end == name.len
+        and diags.list.items.len == 0;
+}
+
+/// 文件改名（lib.bsl → name.bsl，还在原来的文件夹里；文件夹改名时 unit 是它的 index.bsl）：别的文件里写着它的名字的地方——
+/// import 路径里那一段、表达式里的模块名（lib.twice）——都换成新名字。old / new_name 是不带 .bsl 的名字。
+/// 经别名用的（import .lib as l）只换 import 里那一段；这个程序外面的（标准库、下载的包）不动
+pub fn file_rename_edits(
+    an: *const Analysis, a: mem.Allocator, unit: u32, old: []const u8, new_name: []const u8
+) Renamed {
+    if (!plain_name(a, new_name))
+        return .{ .why = fmt.alloc_print(
+            a, $"'{new_name}' can't be a module's name (a file's name without '.bsl' is how it's imported)"
+        ) };
+    var seen: Set(u64) = .{};
+    defer seen.deinit(a);
+    var out = List(RenameEdit).init(a);
+    for r in an.index.refs.items {
+        // 模块名的去处是那个文件的开头（code_index 的 index_import / index_module_use）
+        if (r.kind != .module or r.decl.unit != unit or r.decl.begin != 0 or r.decl.end != 0) continue;
+        if (an.span_text(r.use) != old) continue;
+        const u = an.prog.units.items[r.use.unit];
+        if (u.is_c or an.prog.packages.items[u.package].external) continue;
+        if (seen.put(a, key(r.use))) continue;
+        out.push(.{ .at = r.use, .text = new_name });
     }
     return .{ .edits = out.to_owned_slice() };
 }
@@ -2474,10 +2501,19 @@ const Fixture = struct {
         return self.an.text_of(unit).bytes.index_of(s).! as u32;
     }
 
+    // 文件改名时别处要改的每一处，写法同 edits
+    fn file_edits(self: *Fixture, unit: u32, old: []const u8, name: []const u8) []const u8 {
+        return self.listed(file_rename_edits(self.an, self.arena.allocator(), unit, old, name));
+    }
+
     // 改名的每一处：“文件:行:换成的”排好序、用 , 连起来；改不了是 error: 为什么
     fn edits(self: *Fixture, unit: u32, offset: u32, name: []const u8) []const u8 {
+        return self.listed(rename_edits(self.an, self.arena.allocator(), unit, offset, name));
+    }
+
+    fn listed(self: *Fixture, got: Renamed) []const u8 {
         const a = self.arena.allocator();
-        switch (rename_edits(self.an, a, unit, offset, name)) {
+        switch (got) {
             .why => |w| return fmt.alloc_print(a, $"error: {w}"),
             .edits => |list| {
                 var out = List([]const u8).init(a);
@@ -2608,6 +2644,28 @@ test "LSP 的查询：改名——类型、字段（解构和结构体字面量�
     try #expect(f.edits(m, f.pos(m, "len2"), "length2") == "geo.bsl:12:length2, main.bsl:8:length2");
     try #expect(f.edits(m, f.pos(m, "geo.len2"), "g").starts_with("error: a module's name"));
     try #expect(f.edits(m, f.pos(m, "len2"), "has space") == "error: 'has space' isn't a name");
+}
+
+test "LSP 的查询：文件改名——别的文件里 import 它的那一段、经模块名用到它的地方跟着换；经别名用的只换 import 里那一段；名字不行的说为什么" {
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
+        .{ "lib.bsl", "pub fn twice(x: i32) i32 {\n    return x * 2;\n}\n" },
+        .{ "other.bsl", "import .lib;\n\npub fn f() i32 {\n    return lib.twice(1);\n}\n" },
+        .{
+            "main.bsl",
+            "import .lib;\nimport .lib.{twice};\nimport .lib as l;\nimport .other;\n\npub fn main() void {\n    _ = lib.twice(1) + twice(2) + l.twice(3) + other.f();\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "rename-file", files[0..], "main.bsl");
+    defer f.deinit();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const lib = f.unit("lib.bsl");
+    try #expect(f.file_edits(
+        lib, "lib", "util"
+    ) == "main.bsl:1:util, main.bsl:2:util, main.bsl:3:util, main.bsl:7:util, other.bsl:1:util, other.bsl:4:util");
+    try #expect(f.file_edits(f.unit("other.bsl"), "other", "more") == "main.bsl:4:more, main.bsl:7:more");
+    try #expect(f.file_edits(lib, "lib", "my-lib").starts_with("error: 'my-lib' can't be a module's name"));
+    try #expect(f.file_edits(f.unit("main.bsl"), "main", "app") == ""); // 没人 import 它
 }
 
 test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值上另起一块是它的类型的轮廓）、内存布局" {

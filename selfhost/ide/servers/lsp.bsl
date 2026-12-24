@@ -244,6 +244,10 @@ pub const Server = struct {
             .document_link_provider = .{},
             .call_hierarchy_provider = .{ .boolean = true },
             .inline_value_provider = .{ .boolean = true }, // 调试时行尾显示局部变量的值（queries.inline_values）
+            // 编辑器里给 .bsl 文件改名：先来问别的文件里的 import 要怎么跟着改（queries.file_rename_edits）
+            .workspace = .{ .file_operations = .{ .will_rename = .{ .filters = &.{.{
+                .scheme = "file", .pattern = .{ .glob = "**/*.bsl", .matches = "file" }
+            }} } } },
         };
     }
 
@@ -336,6 +340,29 @@ pub const Server = struct {
         if (m == "textDocument/formatting") {
             const p = req.params_or_fail(lsp.protocol.DocumentFormattingParams) ?? return;
             format_document(srv, req, p.text_document.uri);
+            return;
+        }
+        if (m == "workspace/willRenameFiles") { // 文件要改名了：别处 import 它的地方跟着改（只管还在原来的文件夹里的）
+            const p = req.params_or_fail(lsp.protocol.RenameFilesParams) ?? return;
+            for f in p.files {
+                const from = lsp.uri_to_path(a, f.old_uri);
+                const to = lsp.uri_to_path(a, f.new_uri);
+                if (!from.ends_with(".bsl") or !to.ends_with(".bsl")) continue;
+                if (io.path.parent(from) != io.path.parent(to)) continue;
+                self.revive(srv, a, f.old_uri, from);
+                self.wait_all_whole(srv, a); // 要改名的文件多半没开着：等开着的文档都有整个包的分析，再找包含它的那份
+                const e = self.reading(self.acquire(from) ?? self.acquire_including(a, from)) ?? continue;
+                defer self.release(e);
+                const unit = e.an.unit_of(a, from) ?? continue;
+                const old = io.path.file_name(from);
+                const new = io.path.file_name(to);
+                switch (queries.file_rename_edits(e.an, a, unit, old[0 .. old.len - 4], new[0 .. new.len - 4])) {
+                    .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
+                    .edits => |edits| req.reply(queries.workspace_edit(e.an, a, edits, enc)) catch {},
+                }
+                return; // 一次改一个文件（编辑器里一次也只改一个）
+            }
+            req.reply(json.Raw{ .text = "null" }) catch {};
             return;
         }
         if (m == "workspace/symbol") { // 没有文档：用开着的哪个的分析都行（读进来的是整个包和它 import 的）
@@ -1147,6 +1174,22 @@ pub const Server = struct {
             queue_guard.deinit();
             thread.sleep(time.Duration.from_ms(5));
         }
+    }
+
+    // 开着的文档（刚打开还在查的也算）都等到整个包的那份分析：不是对着某个文档问的请求用（文件改名）
+    fn wait_all_whole(self: *Server, srv: *lsp.Server, a: mem.Allocator) void {
+        var uris = List([]const u8).init(a);
+        defer uris.deinit();
+        var qg = self.queue_lock.lock(self.fs);
+        for u in self.opening.items { uris.push(mem.dupe(a, u8, u)); }
+        qg.deinit();
+        var tg = self.table_lock.lock(self.fs);
+        var it = self.analyses.iter();
+        while (it.next()) |kv| {
+            if (lsp.path_to_uri(a, kv.key)) |u| uris.push(u) else |_| {}
+        }
+        tg.deinit();
+        for u in uris.items { self.wait_fresh(srv, a, u, lsp.uri_to_path(a, u), true); }
     }
 
     // 拿最近一次分析来查（引用加一；用完 release）
