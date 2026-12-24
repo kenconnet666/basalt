@@ -217,7 +217,7 @@ pub fn callee_symbol(cx: *Cx, callee: *ast.Node) ?*Symbol {
     }
 }
 
-fn homed(cx: *Cx, callee: *ast.Node) ?*Symbol {
+pub fn homed(cx: *Cx, callee: *ast.Node) ?*Symbol {
     for h in cx.homes.items { if (h.node == callee) return h.sym; }
     return null;
 }
@@ -256,16 +256,91 @@ pub fn inline_call(cx: *Cx, c: ast.Call) ?*ast.Node {
     return e;
 }
 
+// callee 指的是视图（query.view 声明的常量）时给出它的 lambda；home 给出它写在哪个模块（体里的名字在那里查）
+pub fn view_lambda(cx: *Cx, callee: *ast.Node, home: **Checker) ?*ast.Node {
+    home.* = cx.b.x.c;
+    var s = homed(cx, callee);
+    if (s == null) {
+        switch (callee.data) {
+            .ident => |name| {
+                if (cx.var_index(name) != null) return null;
+                if (cx.b.find_local(name)) |l| return local_view(cx.b, l);
+                s = lookup(cx.b.x.c, name, cx.b.at(callee.span));
+            },
+            .field => |f| {
+                if (cx.uses_var(f.base)) return null;
+                const m = module_named(cx.b.ctx(), f.base) ?? return null;
+                s = module_member(cx.b.ctx(), m, f.base, f.name, f.name_span, true);
+            },
+            else => return null,
+        }
+    }
+    const sym = s ?? return null;
+    const lam = symbol_view(cx, sym) ?? return null;
+    home.* = &cx.b.x.c.w.mods[sym.owner];
+    return lam;
+}
+
+// 全局常量 s 是视图（初值是带 @SqlView 的函数的调用、最后一个实参是 lambda）时给出那个 lambda
+fn symbol_view(cx: *Cx, s: *Symbol) ?*ast.Node {
+    if (s.kind != .global) return null;
+    const d = s.decl ?? return null;
+    if (d.data != .var_decl) return null;
+    const v = d.data.var_decl.value ?? return null;
+    if (v.data != .call or v.data.call.args.len == 0 or v.data.call.args[^1].data != .lambda) return null;
+    const home = &cx.b.x.c.w.mods[s.owner];
+    const callee = v.data.call.callee;
+    var f: ?*Symbol = null;
+    switch (callee.data) {
+        .ident => |name| f = lookup(home, name, home.at(callee.span)),
+        .field => |fd| {
+            var x = cx.b.x;
+            x.c = home;
+            if (module_named(x, fd.base)) |m| f = module_member(x, m, fd.base, fd.name, fd.name_span, true);
+        },
+        else => {},
+    }
+    const fd = (f ?? return null).decl ?? return null;
+    if (fd.data != .fn_decl or fn_attr(fd.data.fn_decl, "SqlView") == null) return null;
+    return v.data.call.args[^1];
+}
+
 // home：n 写在哪个模块里（它调的函数在那里查）
 pub fn subst(cx: *Cx, home: *Checker, n: *ast.Node, params: []const ast.Param, args: []*ast.Node) ?*ast.Node {
     switch (n.data) {
         .ident => |x| {
+            var k = cx.bound.items.len;
+            while (k > 0) { // 体里的 lambda 自己的参数（里层的先找：同名时盖住外面的）
+                k -= 1;
+                if (cx.bound.items[k] == x) return cx.mk(n.data);
+            }
             for p, i in params, [0..) {
                 if (p.name != x) continue;
                 cx.param_uses += 1;
                 return args[i];
             }
-            return null;
+            // 别的视图（u.posts.select(post_card) 的 post_card）：局部的原样留着（用的地方就在同一个函数里），
+            // 全局的在视图自己的模块里查好、带过去
+            if (home == cx.b.x.c) {
+                if (cx.b.find_local(x)) |l| return if (local_view(cx.b, l) != null) cx.mk(n.data) else null;
+            }
+            const s = lookup(home, x, home.at(n.span)) ?? return null;
+            return if (symbol_view(cx, s) != null) keep_callee(cx, n, s) else null;
+        },
+        .lambda => |lam| { // 体里的 lambda（u.posts.count(|p| => …)、嵌套的 select(|p| => …)）：它的参数原样留着，体照换
+            const body = lam.body ?? return null;
+            for p in lam.params { if (p.pattern.destructure or p.pattern.fields.len != 0) return null; }
+            const ps = mem.alloc(cx.al(), ast.LambdaParam, lam.params.len);
+            const mark = cx.bound.items.len;
+            for p, i in lam.params, [0..) {
+                const cap = mem.create(cx.al(), ast.Capture);
+                cap.* = .{ .name = p.pattern.name, .span = cx.synth(), .quiet = true };
+                ps[i] = .{ .pattern = cap };
+                cx.bound.push(cx.al(), p.pattern.name);
+            }
+            const out = subst(cx, home, body, params, args);
+            cx.bound.items = cx.bound.items[0..mark];
+            return cx.mk(.{ .lambda = .{ .params = ps, .body = out ?? return null } });
         },
         .int_lit, .float_lit, .string_lit, .bool_lit, .null_lit, .enum_lit, .char_lit => return cx.mk(n.data),
         .field => |f| {

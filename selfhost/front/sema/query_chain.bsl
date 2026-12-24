@@ -23,6 +23,7 @@ import std.core.fmt;
 import std.core.collections.{RawList, HashMap};
 import basalt.syntax.ast;
 import .code_index.{index_builtin, index_decl};
+import .hir;
 
 pub fn is_clause_method(name: []const u8) bool {
     return name == "where"
@@ -89,11 +90,16 @@ pub fn is_runtime_modifier(name: []const u8) bool {
 // 链上的一个子句方法的调用
 const Link = struct { name: []const u8, name_span: ast.Span, args: []*ast.Node, span: ast.Span };
 
-// 这个函数体（连同它的 lambda）的改写表
-pub fn rewrites(b: *Body) *HashMap(*ast.Node, *ast.Node) {
+// 最外层的 Body（lambda 的体有自己的 Body）：改写表、局部的视图记在它上面
+fn top_body(b: *Body) *Body {
     var top = b;
     while (top.parent) |p| top = p;
-    return &top.rewrites;
+    return top;
+}
+
+// 这个函数体（连同它的 lambda）的改写表
+pub fn rewrites(b: *Body) *HashMap(*ast.Node, *ast.Node) {
+    return &top_body(b).rewrites;
 }
 
 // n 换成改写过的样子：它自己、或者它接着的那条链（(….select(…)).union_all(…) 的括号里）是链时
@@ -135,6 +141,81 @@ pub fn chain_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
     const cur = modified(b, n.span, rewrite(b, n.span, settled(b, root), links.items, &.{}), mods.items);
     rewrites(b).put(b.al(), n, cur);
     return cur;
+}
+
+// 视图的声明：query.view(App, Post, |p| => .{ … })——被调的函数带 @SqlView、最后一个实参是 lambda（用户 2026-12-24 定：
+// 视图写成交给 ORM 的 lambda；以前是普通函数，函数体照普通代码查，导航和嵌套的列表写不了）。当成
+//     view(App, Post, .{}).select(|p| => .{ … }).as_view()
+// 查：view 自己给出数据源，lambda 照 select 翻译（导航、关系上的聚合、嵌套的列表都认，报错和 LSP 就在声明这里），
+// as_view() 把行的类型落在视图的类型上。用的地方（select(post_card)、post_card(p)）见 query_select.bsl 的 expand_view
+pub fn view_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
+    const c = n.data.call;
+    if (c.args.len == 0 or c.args[^1].data != .lambda) return null;
+    if (rewrites(b).get(n)) |r| return r;
+    if (!is_view_fn(b, c.callee)) return null;
+    const lam = c.args[^1];
+    const z = ast.Span{ .begin = lam.span.begin, .end = lam.span.begin };
+    const args = mem.dupe(b.al(), *ast.Node, c.args);
+    args[args.len - 1] = mk_node(b, z, .{ .anon_init = &.{} });
+    const src = mk_node(b, n.span, .{ .call = .{ .callee = c.callee, .args } });
+    const link = Link{ .name = "select", .name_span = z, .args = c.args[c.args.len - 1 ..], .span = n.span };
+    const q = rewrite(b, n.span, src, &.{link}, &.{});
+    const as_view = mk_node(b, z, .{ .field = .{ .base = q, .name = "as_view", .name_span = z } });
+    const made = mk_node(b, n.span, .{ .call = .{ .callee = as_view, .args = &.{} } });
+    rewrites(b).put(b.al(), n, made);
+    return made;
+}
+
+// callee 指的是带 @SqlView 的函数（view、模块.view）
+pub fn is_view_fn(b: *Body, callee: *ast.Node) bool {
+    var s: ?*Symbol = null;
+    switch (callee.data) {
+        .ident => |name| { if (b.find_local(name) == null) s = lookup(b.x.c, name, b.at(callee.span)); },
+        .field => |f| {
+            if (module_named(b.ctx(), f.base)) |m| s = module_member(b.ctx(), m, f.base, f.name, f.name_span, true);
+        },
+        else => {},
+    }
+    const d = (s ?? return false).decl ?? return false;
+    return d.data == .fn_decl and fn_attr(d.data.fn_decl, "SqlView") != null;
+}
+
+// const post_card = query.view(…)：记下这个局部常量是视图（value 是声明的初值；全局的常量按符号找，不用记）
+pub fn note_local_view(b: *Body, name_span: ast.Span, value: *ast.Node) void {
+    if (value.data != .call or value.data.call.args.len == 0) return;
+    const made = rewrites(b).get(value) ?? return;
+    if (made.data != .call or made.data.call.callee.data != .field) return;
+    if (made.data.call.callee.data.field.name != "as_view") return;
+    top_body(b).local_views.put(b.al(), b.at(name_span).begin, value.data.call.args[^1]);
+}
+
+// 局部常量 l 是视图时给出它的 lambda
+pub fn local_view(b: *Body, l: *const hir.Local) ?*ast.Node {
+    return top_body(b).local_views.get(l.span.begin);
+}
+
+// select(post_card)：整个投影就是这个视图——当成 select(|u| => post_card(u))（u 是这条查询的范围变量；连了别的表的，
+// 视图对着第一张）。是不是视图到翻译 select 时才查（expand_view），不是的在那里报。合成的参数没有长度：LSP、改名不看
+fn view_select(b: *Body, v: *ast.Node, names: []const []const u8) *ast.Node {
+    const z = ast.Span{ .begin = v.span.begin, .end = v.span.begin };
+    const n = if (names.len == 0) 1 else names.len;
+    const ps = mem.alloc(b.al(), ast.LambdaParam, n);
+    for *p, i in ps, [0..) {
+        const cap = mem.create(b.al(), ast.Capture);
+        var name: []const u8 = "";
+        if (names.len == 0) {
+            const top = top_body(b);
+            top.view_seq += 1;
+            name = fmt.alloc_print(b.al(), $"_#v{top.view_seq}");
+        } else {
+            name = names[i];
+        }
+        cap.* = .{ .name, .span = z, .quiet = true };
+        p.* = .{ .pattern = cap };
+    }
+    const arg = mk_node(b, z, .{ .ident = ps[0].pattern.name });
+    const body = mk_node(b, v.span, .{ .call = .{ .callee = v, .args = mem.dupe(b.al(), *ast.Node, &.{arg}) } });
+    return mk_node(b, v.span, .{ .lambda = .{ .params = ps, .body } });
 }
 
 // 修饰按写的先后接在查询值后面：(查询).take(2).where_key(k)
@@ -290,13 +371,19 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         }
         const is_join = l.name == "join" or l.name == "left_join" or l.name == "right_join";
         const want_args: usize = if (is_join) 2 else 1;
-        if (l.args.len != want_args or l.args[want_args - 1].data != .lambda) {
-            const shape = if (is_join) "(another source, |a, b| => a.x == b.y)" else "(|x| => …)";
+        var given = l.args;
+        if (l.name == "select" and given.len == 1 and (given[0].data == .ident or given[0].data == .field)) {
+            given = mem.dupe(b.al(), *ast.Node, &.{view_select(b, given[0], names.items)}); // select(post_card)
+        }
+        if (given.len != want_args or given[want_args - 1].data != .lambda) {
+            const shape = if (is_join) "(another source, |a, b| => a.x == b.y)"
+                else if (l.name == "select") "(|x| => …) or a view (query.view)"
+                else "(|x| => …)";
             rep(b, "S002", l.name_span, $"'{l.name}' takes {shape}");
             failed = true;
             break;
         }
-        const lam = l.args[want_args - 1].data.lambda;
+        const lam = given[want_args - 1].data.lambda;
         const body = ast.clone(b.al(), lam.body ?? {
             failed = true;
             break;
@@ -305,7 +392,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         const extra: usize = if (is_join or cross_at != null) 1 else 0;
         if (lam.params.len != names.items.len + extra and named) {
             rep(
-                b, "S002", l.args[want_args - 1].span,
+                b, "S002", given[want_args - 1].span,
                 $"this lambda takes {names.items.len + extra} parameter(s): the query's range variables{if (is_join) " and the joined one" else ""}"
             );
             failed = true;
@@ -314,7 +401,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         if (!named) {
             if (lam.params.len != 1 + extra and group_at == null) {
                 rep(
-                    b, "S002", l.args[want_args - 1].span,
+                    b, "S002", given[want_args - 1].span,
                     $"this lambda takes {1 + extra} parameter(s): a stored query is one source here, its rows; tables it joined are only in reach in the chain that joins them"
                 );
                 failed = true;
@@ -363,7 +450,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         }
         for p in lam.params { // 后面的 lambda 里同名的指着第一个：改名要一起改
             const here = p.pattern.span;
-            if (p.pattern.name == "_") continue;
+            if (p.pattern.name == "_" or here.end == here.begin) continue; // 没有长度的：select(视图) 合成的参数
             if (params.get(p.pattern.name)) |first| {
                 again.push(b.al(), .{ .name = p.pattern.name, .at = here, .first });
             } else {
@@ -407,7 +494,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
                 .kind = kind,
                 .name = range_name(b, p),
                 .name_span = p.span,
-                .expr = l.args[0],
+                .expr = given[0],
                 .key_l = if (keys_only) body.data.binary.lhs else body,
                 .key_r = if (keys_only) body.data.binary.rhs else null,
                 .span = l.span
@@ -455,7 +542,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
 }
 
 // n（子句的 lambda 体，拷过的，能改）里的链：外层范围变量上的关系（u.posts.where(…).select(…)：嵌套投影）、另一个 SQL 数据源（子查询）上的，改写成查询
-fn nest_chains(b: *Body, n: *ast.Node, scope: []const []const u8) void {
+pub fn nest_chains(b: *Body, n: *ast.Node, scope: []const []const u8) void {
     if (n.data == .call
             and n.data.call.callee.data == .field
             and is_clause_method(n.data.call.callee.data.field.name)) {

@@ -36,6 +36,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             };
         }
     }
+    if (c.args.len != 0 and c.args[^1].data == .lambda) { // 视图的声明：query.view(App, Post, |p| => .{ … })
+        if (view_to_query(b, n)) |m| return call(b, m, m.data.call, expected);
+    }
     // 写在值的位置上的 RawList(u8)、schema.Object(F, T)：类型构造器造出的类型当值；RawList(u8){}：空的字面量
     if (ctor_symbol(b.ctx(), c.callee)) |cs| {
         const t = instantiate_type(b.ctx(), cs, c.args, n.span);

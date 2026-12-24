@@ -159,10 +159,11 @@ const Plan = struct {
         cx.vars.items[0] = c.name; // 从这里起范围变量叫 g（也是 select 的 lambda 的参数名）
     }
 
-    fn select_as(self: *Plan, sel: *ast.Node) void {
+    fn select_as(self: *Plan, written: *ast.Node) void {
         const cx = &self.cx;
         cx.nullable = self.nullable.items;
         const al = cx.al();
+        const sel = open_views(cx, written); // select(post_card)、select(|p| => post_card(p))、.card = post_card(p)：视图先展开
         self.body = sel;
         switch (sel.data) {
             .ident => |nm| {

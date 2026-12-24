@@ -6,12 +6,14 @@
 import basalt.syntax.ast;
 import .hir;
 
-// 数据源的写法：名字、字段，和它们上面的方法调用（db.from(User).as_table(…)、users.skipping(…)、一条查询.take(2)）；是不是真的 SQL 源再由类型定
+// 数据源的写法：名字、字段，和它们上面的方法调用（db.from(User).as_table(…)、users.skipping(…)、一条查询.take(2)）、
+// 直接调一个函数（视图的声明：view(Post, .{})，import 了名字的写法）；是不是真的 SQL 源再由类型定
 pub fn is_source_expr(e: *ast.Node) bool {
     return switch (e.data) {
         .ident, .field, .typed_init => true, // 最后一个是 query.Source(User){}
-        .call => |c| c.callee.data == .field
-            and (c.callee.data.field.base.data == .query or is_source_expr(c.callee.data.field.base)),
+        .call => |c| c.callee.data == .ident
+            or (c.callee.data == .field
+                and (c.callee.data.field.base.data == .query or is_source_expr(c.callee.data.field.base))),
         else => false,
     };
 }

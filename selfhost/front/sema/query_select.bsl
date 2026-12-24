@@ -591,12 +591,15 @@ pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
         }
         return;
     }
-    if (v.data == .call and cx.inline_depth < 16) { // 视图：post_card(p) 的体是 .{ … }——内联、展开成各列（basalt-query 按 @View 的字段读回）
+    if (v.data == .call and cx.inline_depth < 16) {
+        // 函数返回一行（体是 return .{ … }）：以前的视图写法。函数体照普通代码查，导航、嵌套的列表写不了——改成 query.view
         if (inline_call(cx, v.data.call)) |body| {
             if (body.data == .anon_init) {
-                cx.inline_depth += 1;
-                defer cx.inline_depth -= 1;
-                flat_select(cx, body, ids);
+                rep(
+                    cx.b, "S002", v.span,
+                    $"a function that builds a row can't be selected; declare a view instead: 'const v = query.view(Schema, Entity, |p| => .{{ … }})'"
+                );
+                cx.failed = true;
                 return;
             }
         }
@@ -616,6 +619,82 @@ pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
         }
         flat_select(cx, x.value, ids);
     }
+}
+
+// 视图当整个 select、或者 select 里的一项：post_card(p)（链里写的 select(post_card) 在 query_chain 里已经是这个样子）。
+// 换成视图的 lambda 的体、参数换成 p，体里的链（u.posts.select(…)）改写成嵌套的查询；不是视图的原样给回。
+// 视图的名字在这里照普通的表达式查一遍：算用过，LSP 能着色、跳到声明
+pub fn expand_view(cx: *Cx, v: *ast.Node) *ast.Node {
+    if (v.data != .call or v.data.call.args.len != 1) return v;
+    const c = v.data.call;
+    var home = cx.b.x.c;
+    const lam = view_lambda(cx, c.callee, &home) ?? {
+        // select(名字) 合成的调用（实参没有长度）：这个名字不是视图
+        const arg = c.args[0];
+        if (arg.data == .ident
+                and arg.span.end == arg.span.begin
+                and (c.callee.data == .ident or c.callee.data == .field)) {
+            rep(cx.b, "S002", c.callee.span, $"'select' takes (|x| => …) or a view (query.view); this is not a view");
+            cx.failed = true;
+            return cx.mk(.error_node);
+        }
+        return v;
+    };
+    const l = lam.data.lambda;
+    const body = l.body ?? return v;
+    if (homed(cx, c.callee) == null) { // 贴进来的体里的名字在它自己的文件里查过了
+        const vt = check(cx.b, c.callee, null).ty;
+        const want: ?*Type = if (type_member(cx.b.x.c.w, vt, "Entity")) |es| es.ty else null;
+        const got = cx.chain_type(c.args[0]);
+        if (want != null and got != null and got != want and !(got.data == .optional and got.data.optional == want)) {
+            rep(
+                cx.b, "S002", v.span,
+                $"this view is for rows of {tname(cx.b, want)}; the row here is {tname(cx.b, got)}"
+            );
+            cx.failed = true;
+            return cx.mk(.error_node);
+        }
+    }
+    cx.views += 1;
+    if (l.params.len != 1 or cx.views > 64) {
+        const why = if (l.params.len != 1) "a view's lambda takes one parameter, the row"
+            else "views nest too deep here (does a view select itself?)";
+        rep(cx.b, "S002", v.span, why);
+        cx.failed = true;
+        return cx.mk(.error_node);
+    }
+    const ps = [_]ast.Param{.{ .name = l.params[0].pattern.name }};
+    const out = subst(cx, home, body, &ps, c.args) ?? {
+        rep(
+            cx.b, "S002", v.span,
+            $"this view can't be used here: its lambda may use its parameter, literals, functions of its own module and other views"
+        );
+        cx.failed = true;
+        return cx.mk(.error_node);
+    };
+    var scope = RawList([]const u8){};
+    defer scope.deinit(cx.al());
+    scope.append_slice(cx.al(), cx.vars.items);
+    for e in cx.extra.items { scope.push(cx.al(), e.name); }
+    nest_chains(cx.b, out, scope.items);
+    return open_views(cx, out);
+}
+
+// select 的值里的视图都展开：它自己是视图，或者是 .{ … }、里面某一项（一层层往里）是视图
+pub fn open_views(cx: *Cx, v: *ast.Node) *ast.Node {
+    if (v.data == .call) return expand_view(cx, v);
+    if (v.data != .anon_init) return v;
+    var out: ?[]ast.InitItem = null; // 有展开的才拷一份
+    for given, i in v.data.anon_init, [0..) {
+        const opened = open_views(cx, given.value);
+        if (opened == given.value) continue;
+        if (out == null) out = mem.dupe(cx.al(), ast.InitItem, v.data.anon_init);
+        out.![i].value = opened;
+    }
+    const items = out ?? return v;
+    const n = mem.create(cx.al(), ast.Node);
+    n.* = .{ .span = v.span, .data = .{ .anon_init = items } };
+    return n;
 }
 
 // select 里直接写一对多的关系（.posts = u.posts）：就是 u.posts.select(|p| => p)，子行整个读出来（对照 easy-query 的 include）
@@ -733,11 +812,11 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
             },
         }
     }
-    const nsel = nq.select ?? {
+    const nsel = open_views(cx, nq.select ?? {
         rep(b, "S002", nq.select_span, $"a nested projection needs a select(|p| => …)");
         cx.failed = true;
         return null;
-    };
+    });
     var ids = RawList(u32){};
     var body = nsel; // lambda 里的体：再一层的嵌套投影、关系上的聚合换成替身
     switch (nsel.data) {

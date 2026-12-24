@@ -115,6 +115,8 @@ pub const Body = struct {
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
     lambda_params: HashMap(*ast.Node, []const *Type) = .{}, // 编译器知道参数类型的 lambda（SQL 查询的范围变量）：没有写出来，也不用外面给函数类型；记在最外层的 Body 上
     rewrites: HashMap(*ast.Node, *ast.Node) = .{}, // 链式查询改写成的节点（键是原来的；query_chain.bsl，记在最外层的 Body 上）
+    local_views: HashMap(u32, *ast.Node) = .{}, // 局部常量是视图（const card = query.view(…)）：声明处名字的位置 → 那个 lambda（记在最外层）
+    view_seq: u32 = 0, // select(视图) 合成的范围变量的编号（记在最外层：一层套一层的也不重名）
     chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
     shapes: RawList(Shape) = .{}, // LSP：这个函数里写的没写类型的结构体字面量（记在最外层的 Body 上；取它的字段时跳到字面量里那个名字）
@@ -1566,6 +1568,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         } else {
             const e = expr(b, value, t);
             init = e;
+            if (v.is_const) note_local_view(b, v.name_span, value);
             if (t == null) {
                 var it = e.ty;
                 if (it.is_untyped() and v.is_const) { // const n = 4;：不生成变量，用到的地方直接是这个常量
@@ -3023,7 +3026,27 @@ pub fn const_int_of(x: Ctx, n: *ast.Node, want: ?*Type) ConstInt {
 
 // 全局变量的初值：有错的报，没定类型的常量（const page = 4096;）不生成变量；
 // 别的常量算出来的（const m = n * 2）编译期直接算（check_outside 里折好了）
+// 顶层的视图（const post_card = query.view(App, Post, |p| => .{ … })）：值不用算（视图只带着类型，是个空的结构体），
+// 类型要照查询查出来——而查询翻出来的代码里有 lambda，得在函数里。放进一个不生成的函数里查：查到的类型给这个常量
+fn view_global(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node) bool {
+    if (val.data != .call or val.data.call.args.len == 0 or val.data.call.args[^1].data != .lambda) return false;
+    const c = x.c;
+    var probe = Body{ .x };
+    if (!is_view_fn(&probe, val.data.call.callee)) return false;
+    const decl = mem.create(c.al(), ast.FnDecl);
+    decl.* = .{ .name = v.name, .name_span = v.name_span };
+    const func = mem.create(c.al(), hir.Function);
+    func.* = .{ .decl, .display = v.name, .symbol = fmt.alloc_print(c.al(), $"{g.symbol}.view"), .unit = c.unit };
+    var b = Body{ .x, .func };
+    b.push_scope();
+    const e = expr(&b, val, null);
+    g.ty = e.ty;
+    if (!is_err(e.ty)) g.init = mk(&b, e.ty, val.span, .{ .struct_init = &.{} });
+    return true;
+}
+
 pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: ?*Type) void {
+    if (t0 == null and v.is_const and view_global(x, g, v, val)) return;
     var e = check_outside(x, val, t0);
     var t = t0;
     const c = x.c;
