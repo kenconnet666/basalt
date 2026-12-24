@@ -136,10 +136,12 @@ pub fn note_alias(c: *Checker, use: Span, s: *const Symbol) void {
     }
 }
 
-// 接下来的登记是暂定的（on）/ 正式的
-pub fn set_tentative(c: *Checker, on: bool) void {
-    const ix = c.w.opts.index ?? return;
+// 接下来的登记是暂定的（on）/ 正式的；返回原来是哪种——用完照它放回去（外面可能本来就在暂定里：剪掉的分支试查时）
+pub fn set_tentative(c: *Checker, on: bool) bool {
+    const ix = c.w.opts.index ?? return false;
+    const was = ix.tentative;
     ix.tentative = on;
+    return was;
 }
 
 pub const CodeIndex = struct {
@@ -160,17 +162,29 @@ pub const CodeIndex = struct {
     known_decls: Set(u64) = .{},
     known_hints: Set(u64) = .{},
     dropped: bool = false, // 刚才那条 ref 没记（不登记的地方、已经记过）（typed 不要把类型挂到上一条无关的引用上）
-    // 暂定的登记（占位实例里推不出类型的局部 hir.Local.guessed）：全部查完后位置上还没有别的登记才补上（settle_tentative）。
+    // 不算数的登记分两等，全部查完后位置上还没有更靠得住的登记才补上（settle_tentative）：
+    // 试查的（trial）——编译期剪掉的分支试查时记的（body.bsl 的 shadow_as）：同一段代码在泛型的另一个实例、编译期循环的另一转里
+    //   可能真走到，那一次的才对；
+    // 暂定的（tentative）——猜的：占位实例里推不出类型的局部（hir.Local.guessed）、类型不知道的字段名。比试查的还靠后。
     // 另一份占位实例推得出类型时用那份的（种类、悬停才对），两份都推不出（鸭子类型）时用这里的
     tentative: bool = false,
     tentative_refs: RawList(Ref) = .{},
     tentative_decls: RawList(Decl) = .{},
+    tentative_known: Set(u64) = .{}, // 暂定的里面记过的（只留头一份）
+    trial: bool = false,
+    trial_refs: RawList(Ref) = .{},
+    trial_decls: RawList(Decl) = .{},
+    trial_known: Set(u64) = .{}, // 试查的里面记过的（同一段剪掉的代码每个实例都试查一遍：只留头一份）
     // 经常量别名（pub const write = bs_write;）用到的地方 → 别名的名字：收尾时这些用处跳到别名那一行（悬停照旧是函数）
     via_alias: HashMap(u64, AliasUse) = .{},
 
     pub fn deinit(self: *CodeIndex) void {
         self.tentative_refs.deinit(self.heap);
         self.tentative_decls.deinit(self.heap);
+        self.tentative_known.deinit(self.heap);
+        self.trial_refs.deinit(self.heap);
+        self.trial_decls.deinit(self.heap);
+        self.trial_known.deinit(self.heap);
         self.types.deinit(self.heap);
         self.refs.deinit(self.heap);
         self.decls.deinit(self.heap);
@@ -208,7 +222,14 @@ pub const CodeIndex = struct {
 
     fn declare(self: *CodeIndex, d: Decl) void {
         if (self.skips(d.name.unit)) return;
-        if (self.tentative) return self.tentative_decls.push(self.heap, d);
+        if (self.tentative) {
+            if (!self.seen(&self.tentative_known, d.name)) self.tentative_decls.push(self.heap, d);
+            return;
+        }
+        if (self.trial) {
+            if (!self.seen(&self.trial_known, d.name)) self.trial_decls.push(self.heap, d);
+            return;
+        }
         if (!self.seen(&self.known_decls, d.name)) self.decls.push(self.heap, d);
     }
 
@@ -220,7 +241,16 @@ pub const CodeIndex = struct {
         self.dropped = use.end <= use.begin or self.skips(use.unit);
         if (self.dropped) return;
         const r = Ref{ .use, .decl = at, .detail, .kind, .is_mut, .shorthand };
-        if (self.tentative) return self.tentative_refs.push(self.heap, r);
+        if (self.tentative or self.trial) {
+            // 同一处、指着同一个声明的只留头一份（键里混上声明的位置；和 declare 的键合用一张表，撞上的可能可以不计）
+            if (span_key(use)) |k| {
+                const mixed = (k *% 0x9E37_79B9_7F4A_7C15) ^ ((at.begin as u64) << 1) ^ (if (shorthand) 1 else 0);
+                const known = if (self.tentative) &self.tentative_known else &self.trial_known;
+                self.dropped = known.put(self.heap, mixed);
+                if (self.dropped) return;
+            }
+            return self.pending().!.push(self.heap, r);
+        }
         if (span_key(use)) |k| {
             if (self.known_refs.get(k)) |i| {
                 const was = &self.refs.items[i as usize];
@@ -233,6 +263,16 @@ pub const CodeIndex = struct {
 
     // 类型函数的调用算出来了：记在调的那个名字的引用上（泛型的体查很多遍，头一次的算数）
     fn made_type(self: *CodeIndex, use: Span, t: *const Type) void {
+        if (self.pending()) |list| { // 不算数的：刚记的那条就是它的话记在那上面
+            if (self.dropped or list.items.len == 0) return;
+            const last = &list.items[^1];
+            if (last.use.unit == use.unit
+                    and last.use.begin == use.begin
+                    and last.made == null
+                    and last.kind == .function)
+                last.made = t;
+            return;
+        }
         const i = self.known_refs.get(span_key(use) ?? return) ?? return;
         const r = &self.refs.items[i as usize];
         if (r.made == null and r.kind == .function) r.made = t;
@@ -241,7 +281,7 @@ pub const CodeIndex = struct {
     // 这里不登记，或者已经登记成泛型的参数了
     fn bound(self: *CodeIndex, use: Span) bool {
         self.dropped = use.end <= use.begin or self.skips(use.unit);
-        if (self.dropped or self.tentative) return self.dropped;
+        if (self.dropped or self.tentative or self.trial) return self.dropped;
         const i = self.known_refs.get(span_key(use) ?? return false) ?? return false;
         const kind = self.refs.items[i as usize].kind;
         self.dropped = kind == .type_param or kind == .param;
@@ -293,26 +333,28 @@ pub const CodeIndex = struct {
     pub fn settle_tentative(self: *CodeIndex) void {
         defer self.forget_known(); // 登记完了，去重用的表不留着
         defer self.via_alias.clear(); // 记到引用上了；增量检查以后位置会变，留着的键对不上
-        if (self.tentative_refs.items.len != 0 or self.tentative_decls.items.len != 0) {
-            var open: HashMap(u64, bool) = .{}; // 暂定的位置 → 那里有没有别的登记
-            defer open.deinit(self.a);
-            for r in self.tentative_refs.items { open.put(self.a, pos_key(r.use), false); }
-            for d in self.tentative_decls.items { open.put(self.a, pos_key(d.name), false); }
-            for r in self.refs.items {
-                if (open.get_ptr(pos_key(r.use))) |x| x.* = true;
-            }
-            for d in self.decls.items {
-                if (open.get_ptr(pos_key(d.name))) |x| x.* = true;
-            }
-            for r in self.tentative_refs.items {
-                if (!open.get(pos_key(r.use)).!) self.refs.push(self.heap, r);
-            }
-            for d in self.tentative_decls.items {
-                if (!open.get(pos_key(d.name)).!) self.decls.push(self.heap, d);
-            }
+        const waiting = self.tentative_refs.items.len + self.tentative_decls.items.len + self.trial_refs.items.len
+            + self.trial_decls.items.len;
+        if (waiting != 0) {
+            // 位置 → 那里已经有什么：1 正式的；2 / 4 补过一条引用（普通的 / 简写的 .{ .x }：字段和变量两条引用在同一处）；8 补过声明
+            var taken: HashMap(u64, u8) = .{};
+            defer taken.deinit(self.a);
+            for r in self.refs.items { taken.put(self.a, pos_key(r.use), 1); }
+            for d in self.decls.items { taken.put(self.a, pos_key(d.name), 1); }
+            // 先试查的、后暂定的；每一等里先记的留下
+            self.settle_refs(&taken, self.trial_refs.items);
+            self.settle_refs(&taken, self.tentative_refs.items);
+            self.settle_decls(&taken, self.trial_decls.items);
+            self.settle_decls(&taken, self.tentative_decls.items);
         }
         self.tentative_refs.clear();
         self.tentative_decls.clear();
+        self.tentative_known.deinit(self.heap);
+        self.tentative_known = .{};
+        self.trial_refs.clear();
+        self.trial_decls.clear();
+        self.trial_known.deinit(self.heap);
+        self.trial_known = .{};
         if (self.via_alias.len() == 0) return;
         for *r in self.refs.items {
             const u = self.via_alias.get(pos_key(r.use)) ?? continue;
@@ -321,11 +363,37 @@ pub const CodeIndex = struct {
         }
     }
 
+    fn settle_refs(self: *CodeIndex, taken: *HashMap(u64, u8), list: []const Ref) void {
+        for r in list {
+            const k = pos_key(r.use);
+            const have = taken.get(k) ?? 0;
+            const bit: u8 = if (r.shorthand) 4 else 2;
+            if (have & (1 | bit) != 0) continue;
+            taken.put(self.a, k, have | bit);
+            self.refs.push(self.heap, r);
+        }
+    }
+
+    fn settle_decls(self: *CodeIndex, taken: *HashMap(u64, u8), list: []const Decl) void {
+        for d in list {
+            const k = pos_key(d.name);
+            const have = taken.get(k) ?? 0;
+            if (have & (1 | 8) != 0) continue;
+            taken.put(self.a, k, have | 8);
+            self.decls.push(self.heap, d);
+        }
+    }
+
+    // 这会儿的引用记到哪张不算数的表里；正式的是 null
+    fn pending(self: *CodeIndex) ?*RawList(Ref) {
+        return if (self.tentative) &self.tentative_refs else if (self.trial) &self.trial_refs else null;
+    }
+
     // 刚记的那条引用的值的类型（悬停时展开）
     fn typed(self: *CodeIndex, c: *Checker, t: ?*Type) void {
         if (self.dropped) return;
         const d = type_decl(c, t ?? return) ?? return;
-        const items = if (self.tentative) self.tentative_refs.items else self.refs.items;
+        const items = if (self.pending()) |list| list.items else self.refs.items;
         items[^1].of_type = d;
     }
 };
@@ -998,6 +1066,16 @@ pub fn index_fn_use(c: *Checker, use: Span, f: *hir.Function) void {
     );
 }
 
+// 泛型函数的调用，实例还没定下来（可能定不下来：占位实例里编译期的实参算不出、实参写错了）：被调的名字先指到它的声明。
+// 调成了的话那边的正式登记在先（带着实例的签名）；调用的人把登记设成暂定的再调这里
+pub fn index_generic_use(c: *Checker, use: Span, f: *const ast.FnDecl, unit: u32, method: bool) void {
+    const ix = c.w.opts.index ?? return;
+    ix.ref(
+        use, c.at_unit(unit, f.name_span), said(fmt.alloc_print(c.al(), $"fn {f.name}")),
+        if (method) .method else .function, false, false
+    );
+}
+
 // 出错的调用：被调的名字记进索引（模块里的函数、模块.函数）。找名字时报的错丢掉
 pub fn index_callee(b: *Body, callee: *ast.Node) void {
     const c = b.x.c;
@@ -1080,7 +1158,12 @@ pub fn index_binding(c: *Checker, use0: Span, name: []const u8, v: hir.Value) vo
     const ix = c.w.opts.index ?? return;
     const use = node_unit(c, use0, name) ?? return;
     if (ix.bound(use)) return; // 每个实例都走到这里：头一个登记过就够了，不用再拼说明、找参数
-    const at = param_decl(c, use, name) ?? Span{};
+    var at = Span{};
+    var value_kind = SymbolKind.param; // 值的种类同它声明的地方：参数，或者函数 / 类型里的 const（写在里面的类型的方法用到它）
+    if (param_decl(c, use, name)) |found| {
+        at = found.at;
+        if (found.konst) value_kind = .local;
+    }
     switch (v) {
         .ty => |t| {
             ix.ref(
@@ -1092,33 +1175,75 @@ pub fn index_binding(c: *Checker, use0: Span, name: []const u8, v: hir.Value) vo
                 false
             );
         },
-        .int => |n| ix.ref(use, at, said(fmt.alloc_print(c.al(), $"comptime {name} = {n.v}")), .param, false, false),
-        .bool_ => |b| ix.ref(use, at, said(fmt.alloc_print(c.al(), $"comptime {name} = {b}")), .param, false, false),
-        else => ix.ref(use, at, said(fmt.alloc_print(c.al(), $"comptime {name}")), .param, false, false),
+        .int => |n| ix.ref(
+            use, at, said(fmt.alloc_print(c.al(), $"comptime {name} = {n.v}")), value_kind, false, false
+        ),
+        .bool_ => |b| ix.ref(
+            use, at, said(fmt.alloc_print(c.al(), $"comptime {name} = {b}")), value_kind, false, false
+        ),
+        else => ix.ref(use, at, said(fmt.alloc_print(c.al(), $"comptime {name}")), value_kind, false, false),
     }
 }
 
 // use 所在的声明（模块里的函数、类型构造器，类型里的方法）里叫 name 的参数
-fn param_decl(c: *Checker, use: Span, name: []const u8) ?Span {
+// 找到的声明：在哪；konst 是它是个 const（不是参数）
+const Found = struct { at: Span, konst: bool = false };
+
+fn param_decl(c: *Checker, use: Span, name: []const u8) ?Found {
     if (use.unit >= c.w.prog.units.items.len) return null;
     return params_in(c, use, name, c.w.prog.units.items[use.unit].module.decls);
 }
 
-fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Span {
+fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Found {
     for n in decls {
         if (use.begin < n.span.begin or use.end > n.span.end) continue;
         switch (n.data) {
-            .fn_decl => |f| return param_named(use.unit, f.params, name) ?? const_named(use, f.body, name),
+            .fn_decl => |f| {
+                // 先看写在它里面的类型（return struct { … fn save(self, P: type, …) … }、const Local = struct { … }）：
+                // use 在那里面的方法里时，名字是那个方法的参数、那个类型里的常量
+                if (f.body) |inside| {
+                    if (params_inside(c, use, name, inside)) |s| return s;
+                }
+                if (param_named(use.unit, f.params, name)) |s| return .{ .at = s };
+                if (const_named(use, f.body, name)) |s| return .{ .at = s, .konst = true };
+                return null;
+            },
             .var_decl => |v| {
                 if (v.value) |val| {
                     if (val.data == .container_type) {
                         if (params_in(c, use, name, val.data.container_type.decls)) |s| return s;
                     }
                 }
-                return param_named(use.unit, v.params, name);
+                if (param_named(use.unit, v.params, name)) |s| return .{ .at = s };
+                return null;
             },
             else => return null,
         }
+    }
+    return null;
+}
+
+// 顺着包住 use 的子节点往里找，碰到类型的体（struct { … }）就在它的声明里找：里面的方法的参数，找不到再看这个类型自己的常量
+// （const Sch = …;）。最里面的先算
+fn params_inside(c: *Checker, use: Span, name: []const u8, n: *ast.Node) ?Found {
+    const a = mem.c_allocator(); // 用完就放
+    var kids: RawList(*ast.Node) = .{};
+    defer kids.deinit(a);
+    ast.children(a, n, &kids);
+    for k in kids.items {
+        if (use.begin < k.span.begin or use.end > k.span.end) continue;
+        if (k.data == .container_type) {
+            const decls = k.data.container_type.decls;
+            if (params_in(c, use, name, decls)) |s| return s;
+            if (params_inside(c, use, name, k)) |s| return s;
+            for d in decls {
+                if (d.data != .var_decl or d.data.var_decl.name != name) continue;
+                const at = d.data.var_decl.name_span;
+                return .{ .at = .{ .unit = use.unit, .begin = at.begin, .end = at.end }, .konst = true };
+            }
+            return null;
+        }
+        return params_inside(c, use, name, k); // 包住 use 的子节点只有一个
     }
     return null;
 }
@@ -1507,9 +1632,10 @@ fn infer_bound(x: resolve.Ctx, n0: ?*ast.Node) bool {
     return true;
 }
 
-// 别的类型（comptime tree: Tree 这种结构体）：这个类型的 undefined 常量，体里用到它的地方照常查、登记（算不出的报错丢掉）
+// 别的类型（comptime tree: Tree 这种结构体）：这个类型的 undefined 常量，体里用到它的地方照常查、登记（算不出的报错丢掉）。
+// 类型算不出来的（comptime which: RelName(Sch, P)，Sch 是占位的）也给——类型是错误的：名字总得认得，不然签名和体里写到它的地方
+// 都是“没有这个名字”，不着色、点不动
 fn undef_value(x: resolve.Ctx, t: *Type) ?hir.Value {
-    if (t.data == .error_) return null;
     const e = mem.create(x.c.al(), hir.Expr);
     e.* = .{ .ty = t, .span = .{}, .data = .undef };
     return .{ .expr = e };

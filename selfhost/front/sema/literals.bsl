@@ -57,7 +57,7 @@ pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type
     if (is_err(t)) { // 期望的类型出过错（占位实例里猜的类型参数）：LSP 时照样试查，里面的名字要着色
         if (b.x.c.w.opts.index != null) {
             shadow_expr(b, n);
-            code_index.set_tentative(b.x.c, true); // 字段名暂定登记（着色；真查过的登记优先）
+            const was_t = code_index.set_tentative(b.x.c, true); // 字段名暂定登记（着色；真查过的登记优先）
             for it in items {
                 if (it.name.len != 0 and it.name_span.end > it.name_span.begin)
                     code_index.index_builtin(
@@ -68,7 +68,7 @@ pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type
                         .{}
                     );
             }
-            code_index.set_tentative(b.x.c, false);
+            _ = code_index.set_tentative(b.x.c, was_t);
         }
         return error_expr(b, n.span);
     }
@@ -262,7 +262,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             unknown = true;
             if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支、占位实例里猜错的类型：值照样试查，字段名暂定登记
                 shadow_expr(b, value);
-                code_index.set_tentative(b.x.c, true);
+                const was_t = code_index.set_tentative(b.x.c, true);
                 code_index.index_builtin(
                     b.x.c,
                     b.at(it.name_span),
@@ -270,7 +270,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
                     .field,
                     .{}
                 );
-                code_index.set_tentative(b.x.c, false);
+                _ = code_index.set_tentative(b.x.c, was_t);
             }
             continue;
         }

@@ -572,7 +572,7 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
     if (t.data == .error_) { // 期望的类型出错了（另一边查不出来：#type_kind(f.type) == .optional）：不再报，照样暂定登记
         if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支里试查的 .walk = .above 这类：暂定登记成枚举成员（着色），真查过的登记优先
             if (name_span_at_end(b, n.span, name)) |at| {
-                set_tentative(b.x.c, true);
+                const was_t = set_tentative(b.x.c, true);
                 index_builtin(
                     b.x.c,
                     b.at(at),
@@ -580,7 +580,7 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
                     .enum_member,
                     .{}
                 );
-                set_tentative(b.x.c, false);
+                _ = set_tentative(b.x.c, was_t);
             }
         }
         return error_expr(b, n.span);

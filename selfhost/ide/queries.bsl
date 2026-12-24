@@ -2953,6 +2953,36 @@ test "LSP：类型函数里的局部常量在返回的类型里也认得；照�
     try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "not in"), .utf16)).index_of("不在里面") != null);
 }
 
+// 着色的结果（每个词五个数：隔几行、隔几列、多长、种类、修饰）里第 line 行第 col 列开头的那个词是什么种类；没有是 null
+test fn token_kind_at(data: []const u32, line: u32, col: u32) ?u32 {
+    var l: u32 = 0;
+    var c: u32 = 0;
+    var i: usize = 0;
+    while (i + 5 <= data.len) {
+        if (data[i] != 0) c = 0;
+        l += data[i];
+        c += data[i + 1];
+        if (l == line and c == col) return data[i + 3];
+        i += 5;
+    }
+    return null;
+}
+
+test "LSP：编译期的循环里，头一转不走的那支里声明的局部类型别名——声明和用处都着类型色（试查剪掉的分支时记的是暂定的）" {
+    const source = "fn ItemOf(T: type) type {\n    return #elem(T);\n}\n\nconst Line = struct { n: u32 = 0 };\nconst Order = struct { id: u32, lines: []Line };\n\nfn count(row: $Q) usize {\n    var total: usize = 0;\n    for f in #fields(Q) {\n        if (#type_kind(f.type) == .slice) {\n            const Item = ItemOf(f.type);\n            const none: []Item = &.{};\n            total += none.len + #field(row, f.name).len;\n        }\n    }\n    return total;\n}\n\npub fn main() void {\n    _ = count(Order{ .id = 1, .lines = &.{} });\n}\n";
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "pruned_first", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, a, u, .utf16).data;
+    // 第 11 行（从 0 数）的 const Item，第 12 行的 []Item：种类 1 是 type
+    try #expect(token_kind_at(data, 11, 18) == 1);
+    try #expect(token_kind_at(data, 12, 26) == 1);
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "Item = &"), .utf16)).index_of("\"line\":11,") != null);
+}
+
 test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的那一行（翻出来的节点自己没有位置）" {
     const source =
         \\const Person = struct { id: i64 };

@@ -772,9 +772,9 @@ fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
 // const / var 声明的局部；LSP 的占位实例里推不出类型的登记成暂定的（hir.Local.guessed、CodeIndex.tentative）
 fn declare_var(b: *Body, v: *ast.VarDecl, ty: *Type) *hir.Local {
     const guessed = is_err(ty) and in_placeholder(b);
-    if (guessed) code_index.set_tentative(b.x.c, true);
+    const was_t = if (guessed) code_index.set_tentative(b.x.c, true) else false;
     const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
-    if (guessed) code_index.set_tentative(b.x.c, false);
+    if (guessed) _ = code_index.set_tentative(b.x.c, was_t);
     l.guessed = guessed;
     return l;
 }
@@ -2897,6 +2897,12 @@ fn shadow_as(
     if (w.opts.index == null and w.opts.probe == null) return;
     // 依赖包里的不管（同 instantiate_unused）：看它的文件时以那个文件当入口另查一份。std 的泛型每个实例都把剪掉的分支重查一遍很费
     if (b.x.c.src().lazy) return;
+    // 这里记的索引是“试查的”（CodeIndex.trial）：泛型的另一个实例、编译期循环的另一转里这段可能真走到，那一次查出来的才对
+    //（for f in #fields(T) { if (…f.type…) { const Item = ItemOf(f.type); … } }：头一个字段不走这支时 Item 试查出来是个变量，
+    // 先登记了的话，后面真走到那一转的“是个类型”就记不上）
+    const ix = w.opts.index;
+    const was_trial = if (ix) |i| i.trial else false;
+    if (ix) |i| i.trial = true;
     const mark = w.mark();
     const fns = w.functions.items.len;
     const ct_mark = b.ct_error_mark; // 里面记的位置在去掉的诊断里：照原样恢复
@@ -2904,6 +2910,7 @@ fn shadow_as(
     defer {
         b.ct_error_mark = ct_mark;
         b.locals.items = b.locals.items[0..locals];
+        if (ix) |i| i.trial = was_trial;
     }
     var queued = List(usize).init(b.al());
     for *m in w.mods { queued.push(m.bodies.items.len); }

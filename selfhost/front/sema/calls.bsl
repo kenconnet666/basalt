@@ -882,11 +882,17 @@ fn generic_call(
 ) *hir.Expr {
     const w = b.x.c.w;
     if (w.opts.index != null) { // LSP：当值传给 $F 的函数（thread.spawn(…, serve, …)）绑进实例、实参不留在 HIR 里：名字暂定登记
-        code_index.set_tentative(b.x.c, true);
+        const was_t = code_index.set_tentative(b.x.c, true);
         for arg in c.args {
             if (arg.data == .ident or arg.data == .field) code_index.index_callee(b, arg);
         }
-        code_index.set_tentative(b.x.c, false);
+        // 被调的名字也先暂定登记到声明上：下面哪一步走不下去（占位实例里编译期的实参算不出）名字照样着色、点得动
+        switch (c.callee.data) {
+            .ident => code_index.index_generic_use(b.x.c, b.at(c.callee.span), f, unit, owner != null),
+            .field => |fl| code_index.index_generic_use(b.x.c, b.at(fl.name_span), f, unit, owner != null),
+            else => {},
+        }
+        _ = code_index.set_tentative(b.x.c, was_t);
     }
     const first: usize = if (self_arg != null) 1 else 0;
     if (c.args.len + first > f.params.len) {

@@ -39,6 +39,7 @@ import time
 import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+DUMP = None  # --dump：逐个名字的结果写到哪个目录
 WORKSPACE = ROOT  # 编辑器打开的项目目录（--root 换：库项目、别的包里量的和 IDE 里一样）
 
 # selfhost/syntax/lexer.bsl 的关键字表（.{ .text = "fn", .kind = .kw_fn }）
@@ -390,9 +391,14 @@ def main():
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1,
                     help='同时量几个文件（都在一个 basalt lsp 里：分析共用，请求在服务端并发查；默认 CPU 的核数）')
     ap.add_argument('--analyses', type=int, default=4, help='服务端同时查几份分析（打开的文件没有能共用的分析时；一份整个 std 几百 MB 到 1 GB）')
+    ap.add_argument('--dump', default=None,
+                    help='每个文件的每个名字各得到什么（着色的种类、有没有悬停、跳到哪）写进这个目录，一个文件一份：改动前后各导一次，拿 diff 比')
     ap.add_argument('--keep', type=int, default=4, help='服务端文件都关了也留着几份分析（后打开的文件多半能共用）')
     a = ap.parse_args()
-    global WORKSPACE
+    global WORKSPACE, DUMP
+    DUMP = pathlib.Path(a.dump) if a.dump else None
+    if DUMP:
+        DUMP.mkdir(parents=True, exist_ok=True)
     if a.root: WORKSPACE = pathlib.Path(a.root).resolve()
     exe = pathlib.Path(a.exe) if a.exe else next((p for p in [ROOT / 'build/win-debug/basalt.exe', ROOT / 'build/linux-debug/basalt'] if p.exists()), None)
     if not exe and not a.server:
@@ -520,9 +526,15 @@ def measure(lsp, f, file_tokens, tok_lock, show):
         miss = collections.defaultdict(list)
         hover_only = collections.Counter()
         uses_of = collections.defaultdict(list)  # 声明 → 跳到它的用处（本文件里的）
+        rows = []
         for k, (ln, c, w) in enumerate(ns):
             hv, df = hover_text(res[2 * k]), location(res[2 * k + 1])
             at = (ln, c, w)
+            if DUMP:
+                t = toks.get((ln, c))
+                rows.append('%d:%d %s tok=%s hover=%d def=%s' % (
+                    ln + 1, c + 1, w, t[0] if t else '-', 1 if hv else 0,
+                    '%s:%d:%d' % (pathlib.Path(df[0]).name, df[1] + 1, df[2] + 1) if df else '-'))
             for kind, ok in (('token', (ln, c) in toks), ('hover', bool(hv))):
                 n[kind] += 1
                 if ok:
@@ -584,6 +596,8 @@ def measure(lsp, f, file_tokens, tok_lock, show):
             lsp.close_doc(uri)
         except RuntimeError:
             pass
+    if DUMP:
+        (DUMP / (rel.replace('/', '__').replace(':', '') + '.txt')).write_text('\n'.join(rows) + '\n', encoding='utf-8')
     ov = overlapped(raw, text.split('\n'))
     n['overlap'] += len(toks)
     h['overlap'] += len(toks) - len(ov)
