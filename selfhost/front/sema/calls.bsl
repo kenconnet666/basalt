@@ -479,7 +479,13 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
         return coerce(b, base, self_t);
     }
     if (!is_place(base)) {
-        rep(b, "S016", at, $"'{what}' takes a pointer to self; store the value in a variable first");
+        // 临时的值（a.moved(1, 2) 的结果、字面量）：只读着用的放进一个临时的位置、取它的地址，一串方法能接着写；
+        // 要改 self 的不行——改的是谁也看不到的临时值，多半写错了
+        if (sp.is_const) return mk_at(b, self_t, base.span, .{ .addr_of = base });
+        rep(
+            b, "S016", at,
+            $"'{what}' changes self (takes *{shown}), and this is a temporary value: the change would be lost; store it in a variable first"
+        );
         return null;
     }
     if (!sp.is_const and !is_mutable(base)) {
