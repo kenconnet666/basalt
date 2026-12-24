@@ -485,6 +485,8 @@ pub const World = struct {
     // std_mods_at 是记的时候有几个模块，变了（增量检查加了模块）就清掉重来
     std_mods: HashMap([]const u8, u32) = .{},
     std_mods_at: usize = 0,
+    walk_stack: RawList(*ast.Node) = .{}, // body.mark_used_in 走语法树用的两张表（留着反复用）
+    walk_kids: RawList(*ast.Node) = .{},
     gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传
     attr_sets: RawList([]*hir.Expr) = .{},

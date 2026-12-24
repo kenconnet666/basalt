@@ -2973,17 +2973,24 @@ pub fn skip_expr(b: *Body, n: *ast.Node) void {
 }
 
 pub fn mark_used_in(b: *Body, n: *ast.Node) void {
-    const a = mem.c_allocator(); // 用完就放：放在区里的话，分析完才还
-    var nodes: RawList(*ast.Node) = .{};
-    defer nodes.deinit(a);
-    ast.walk(a, n, &nodes);
-    for x in nodes.items {
-        if (x.data != .ident) continue;
-        if (b.find_local(x.data.ident)) |l| {
-            l.used = true;
-        } else if (hide_symbol(b.x.c, x.data.ident)) |s| {
-            s.used = true;
+    // 两张表留在 World 上反复用：编译期走不到的分支多的代码里这里叫得很密，原来每次向系统要三张表、用完还掉，
+    // 采样里占百分之二。先后的次序无所谓（只是标记）
+    const w = b.x.c.w;
+    const stack = &w.walk_stack;
+    const kids = &w.walk_kids;
+    stack.clear();
+    stack.push(w.a, n);
+    while (stack.pop()) |x| {
+        if (x.data == .ident) {
+            if (b.find_local(x.data.ident)) |l| {
+                l.used = true;
+            } else if (hide_symbol(b.x.c, x.data.ident)) |s| {
+                s.used = true;
+            }
         }
+        kids.clear();
+        ast.children(w.a, x, kids);
+        stack.append_slice(w.a, kids.items);
     }
 }
 

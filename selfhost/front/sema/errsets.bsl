@@ -337,13 +337,18 @@ fn may_drop_bang(w: *World, f: *hir.Function, iface_methods: *Set([]const u8)) b
 }
 
 fn has_errdefer(w: *World, body: *ast.Node) bool {
-    var all: RawList(*ast.Node) = .{};
-    defer all.deinit(w.a);
-    ast.walk(w.a, body, &all);
-    for n in all.items {
+    // World 上留着的两张表（同 body.mark_used_in）：不用每个函数排一张整棵树的表，找到就停
+    const stack = &w.walk_stack;
+    const kids = &w.walk_kids;
+    stack.clear();
+    stack.push(w.a, body);
+    while (stack.pop()) |n| {
         if (n.data is .defer_stmt d) {
             if (d.on_error) return true;
         }
+        kids.clear();
+        ast.children(w.a, n, kids);
+        stack.append_slice(w.a, kids.items);
     }
     return false;
 }
