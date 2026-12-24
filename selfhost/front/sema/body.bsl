@@ -623,13 +623,15 @@ fn check_body(c: *Checker, func: *hir.Function) void {
         if (b.find_local(p.name) != null) {
             c.err("S003", p.span, fmt.alloc_print(c.al(), $"parameter '{p.name}' is declared twice"));
         } else if (hide_symbol(c, p.name)) |s| {
-            if (s.kind != .builtin_module)
+            if (s.kind != .builtin_module) {
                 c.err(
                     "S003", p.span,
                     fmt.alloc_print(
                         c.al(), $"parameter '{p.name}' shadows a declaration of this module; give it another name"
                     )
                 );
+                note_shadowed(c, s);
+            }
         }
         b.names.push(c.al(), .{ .name = p.name, .local = p });
     }
@@ -641,13 +643,15 @@ fn check_body(c: *Checker, func: *hir.Function) void {
         infer_vars(dp.ty, &tvars, c.al());
         for tv in tvars.items {
             if (hide_symbol(c, tv)) |s| {
-                if (s.kind != .builtin_module)
+                if (s.kind != .builtin_module) {
                     c.err(
                         "S003", b.at(dp.span),
                         fmt.alloc_print(
                             c.al(), $"type parameter '${tv}' shadows a declaration of this module; give it another name"
                         )
                     );
+                    note_shadowed(c, s);
+                }
             }
         }
     }
@@ -794,11 +798,25 @@ pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_m
         rep(b, "S003", span, $"'{name}' shadows another local; give it another name");
         b.x.c.note(prev.span, "the other one is here");
     } else if (hide_symbol(b.x.c, name)) |s| {
-        if (s.kind != .builtin_module)
+        if (s.kind != .builtin_module) {
             rep(b, "S003", span, $"'{name}' shadows a declaration of this module; give it another name");
+            note_shadowed(b.x.c, s);
+        }
     }
     b.names.push(b.al(), .{ .name, .local = l });
     return l;
+}
+
+// 被盖住的是模块里的哪个：指到它的声明（import 进来的指到那条 import）
+fn note_shadowed(c: *Checker, s: *const Symbol) void {
+    if (s.span.unit == no_unit) return;
+    c.note(
+        s.span,
+        if (s.is_import) "the module's name is imported here"
+        else if (s.kind == .fn_) "the module's function is declared here"
+        else if (s.kind == .type) "the module's type is declared here"
+        else "the module's declaration is here"
+    );
 }
 
 // ---------------------------------------------------------------- 语句
