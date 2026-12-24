@@ -460,6 +460,70 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
     return call_fn(b, n, func, self_arg, c.args, self_n);
 }
 
+// io.println("%d items", n)、io.print("{} items", n)（别的语言的格式串）：这里的值写在文本里面。
+// 占位（%d、%s、%f……、{}）和后面的值一一对得上、文本里没有别的 % 和花括号时带改法
+fn format_call(b: *Body, n: *ast.Node, func: *const hir.Function, c: ast.Call) bool {
+    if (c.args.len < 2 or c.args[0].data != .string_lit) return false;
+    const cx = b.x.c;
+    rep(
+        b, "S010", n.span,
+        $"'{func.display}' takes one text, with the values written inside it: '$\"n = {{n}}\"' (not a format and its arguments)"
+    );
+    const raw = cx.span_text(b.at(c.args[0].span));
+    if (raw.len < 2 or raw[0] != '"' or raw[raw.len - 1] != '"') return true;
+    const inner = raw[1 .. raw.len - 1];
+    var out: []const u8 = "$\"";
+    var arg: usize = 1;
+    var from: usize = 0;
+    var i: usize = 0;
+    while (i < inner.len) {
+        const ch = inner[i];
+        if (ch == '\\') { // 转义照原样留着
+            i += 2;
+            continue;
+        }
+        var width: usize = 0;
+        if (ch == '{' and i + 1 < inner.len and inner[i + 1] == '}') {
+            width = 2;
+        } else if (ch == '%') {
+            width = format_spec(inner[i..]);
+            if (width == 0) return true;
+        } else if (ch == '{' or ch == '}') {
+            return true;
+        }
+        if (width == 0) {
+            i += 1;
+            continue;
+        }
+        if (arg >= c.args.len) return true;
+        const value = cx.span_text(b.at(c.args[arg].span));
+        if (c.args[arg].data == .string_lit) { // 文本的值直接写进去（里面有要转义的、花括号的不敢动）
+            if (value.len < 2 or value[0] != '"') return true;
+            for x in value[1 .. value.len - 1] { if (x == '\\' or x == '{' or x == '}' or x == '"') return true; }
+            out = fmt.alloc_print(b.al(), $"{out}{inner[from..i]}{value[1 .. value.len - 1]}");
+        } else {
+            out = fmt.alloc_print(b.al(), $"{out}{inner[from..i]}{{{value}}}");
+        }
+        arg += 1;
+        i += width;
+        from = i;
+    }
+    if (arg != c.args.len) return true;
+    out = fmt.alloc_print(b.al(), $"{out}{inner[#min(from, inner.len)..]}\"");
+    const whole = ast.Span{ .begin = c.args[0].span.begin, .end = c.args[c.args.len - 1].span.end };
+    cx.fix(fmt.alloc_print(b.al(), $"write '{out}'"), b.at(whole), out);
+    return true;
+}
+
+// s 以 % 开头：是 printf 的一个简单占位（%d %i %u %s %f %g %x %c %p，前面可以有 l、ll、z、h）时它占几个字节，不是给 0
+fn format_spec(s: []const u8) usize {
+    var i: usize = 1;
+    while (i < s.len and (s[i] == 'l' or s[i] == 'z' or s[i] == 'h')) i += 1;
+    if (i >= s.len) return 0;
+    for ch in "diusfgxcp" { if (s[i] == ch) return i + 1; }
+    return 0;
+}
+
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a）。first：前面不用写的（self）有几个
 fn param_names(b: *Body, func: *const hir.Function, first: usize) []const u8 {
     const ps = func.decl.params;
@@ -1916,6 +1980,7 @@ pub fn paste_call(
     var missing_ok = total <= f.params.len;
     for p in f.params[#min(total, f.params.len)..] { missing_ok = missing_ok and p.value != null; }
     if (!missing_ok) {
+        if (format_call(b, n, func, c)) return error_expr(b, n.span);
         rep(
             b, "S010", n.span,
             $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}{param_names(b, func, self_n)}"

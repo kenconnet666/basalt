@@ -354,7 +354,8 @@ const Parser = struct {
         // 缺的是语句末尾的 ';'（下一个记号另起一行、是块的 '}' 或文件完了）：改法是补在上一个记号后面
         const missing_end = k == .semicolon
             and self.pos > 0
-            and (self.newline_before() or self.cur() == .r_brace or self.cur() == .eof);
+            and (self.newline_before() or self.cur() == .r_brace or self.cur() == .eof)
+            and !self.comment_ends_line();
         const at = if (self.pos > 0) self.t[self.pos - 1].end else 0;
         if (self.error_expected(expected)) |d| {
             if (missing_end)
@@ -609,7 +610,10 @@ const Parser = struct {
                 and type_word(self.text(self.pos - 2))
                 and (k == .identifier or k == .int_lit or k == .float_lit or k == .l_paren))
             return "a conversion is written after the value: 'x as i32'";
+        if (what == "';'" and self.comment_ends_line())
+            return "expected ';' before the comment: '//' starts a comment here (dividing whole numbers is '/')";
         if (what == "an expression") {
+            if (k == .plus_plus) return "there's no '++i' here: write 'i += 1' as its own statement";
             if (before == .plus_plus) return "there's no 'i++' here: write 'i += 1'";
             if (before == .minus and self.pos >= 2 and self.t[self.pos - 2].kind == .minus and self.glued(self.pos - 2))
                 return "there's no 'i--' here: write 'i -= 1'";
@@ -625,6 +629,7 @@ const Parser = struct {
             return null;
         }
         if (word == "not") return "'not' is written '!' here ('!done'); only 'not in' and 'is not' use the word";
+        if (word == "lambda") return "a lambda is written with its parameters between bars: '|x| => x + 1'";
         if (word == "throw" or word == "raise")
             return "there's no 'throw' here: an error is returned, 'return error.name;'";
         if (word == "new")
@@ -646,6 +651,16 @@ const Parser = struct {
         if (starts and what == "';'" and (self.peek(1) == .eq or self.peek(1) == .semicolon))
             return "a declaration puts the name first: 'var NAME: TYPE = …;' ('const' when it doesn't change)";
         return null;
+    }
+
+    // a // 2;：上一个记号后面、这一行剩下的是个以 ; 结尾的注释——多半 // 想写的是除法（也可能只是少了 ;，所以不带改法）
+    fn comment_ends_line(self: *const Parser) bool {
+        if (self.pos == 0 or !self.newline_before()) return false;
+        const from = self.t[self.pos - 1].end as usize;
+        var to = from;
+        while (to < self.src.len and self.src[to] != '\n') to += 1;
+        const rest = self.src[from..to].trim();
+        return rest.len > 3 and rest.starts_with("//") and rest.ends_with(";");
     }
 
     // var x i32 = 1：var / const、名字、后面直接跟着类型（少了冒号）；正要报“expected ';'”
@@ -685,8 +700,13 @@ const Parser = struct {
     }
 
     fn error_at(self: *Parser, s: Span, msg: []const u8) void {
+        self.error_with(s, msg, null);
+    }
+
+    // 同 error_at，带一处改法（这条语句算坏的：照对的写法接不下去，但换成什么是清楚的）
+    fn error_with(self: *Parser, s: Span, msg: []const u8, fix: ?Fix) void {
         if (self.silenced) return;
-        _ = self.report(s, mem.dupe(self.diags.a, u8, msg));
+        if (self.report(s, mem.dupe(self.diags.a, u8, msg))) |d| self.diags.list.items[d].fix = fix;
         self.silenced = true;
         self.mark_broken();
     }
@@ -1487,11 +1507,94 @@ const Parser = struct {
         return if (self.cur() == .l_brace) self.block() else self.assign_expr();
     }
 
+    // 语句开头的别的语言的写法：++i; / --i;、pass;、unless (…) { … } / until (…) { … }、delete p;。
+    // 都说这里怎么写（能换的带改法），这条语句跳过去，给一个空块
+    fn foreign_stmt(self: *Parser, start: usize) ?*Node {
+        const k = self.cur();
+        const inc = k == .plus_plus;
+        const dec = k == .minus and self.peek(1) == .minus and self.glued(self.pos);
+        if (inc or dec) {
+            var name = self.pos + 1;
+            if (dec) name += 1;
+            if (self.t[name].kind != .identifier) return null;
+            var end = name + 1; // 名字后面一路 .字段，然后是 ;
+            while (self.t[end].kind == .dot and self.t[end + 1].kind == .identifier) end += 2;
+            if (self.t[end].kind != .semicolon) return null;
+            const target = self.src[self.t[name].begin..self.t[end - 1].end];
+            const whole = self.cur_span().to(self.span_of(end - 1));
+            const op = if (inc) "+=" else "-=";
+            const sign = if (inc) "++" else "--";
+            self.error_with(
+                whole,
+                fmt.alloc_print(self.a, $"there's no '{sign}i' here: write 'i {op} 1'"),
+                self.written(whole, fmt.alloc_print(self.a, $"{target} {op} 1"))
+            );
+            return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+        }
+        if (k != .identifier) return null;
+        const word = self.cur_text();
+        if (word == "pass" and self.peek(1) == .semicolon) {
+            // 改法：去掉它；独占一行的连这一行一起去掉
+            var from = self.cur_span().begin as usize;
+            var to = self.span_of(self.pos + 1).end as usize;
+            var line = from;
+            while (line > 0 and (self.src[line - 1] == ' ' or self.src[line - 1] == '\t')) line -= 1;
+            var after = to;
+            while (after < self.src.len and (self.src[after] == ' ' or self.src[after] == '\r')) after += 1;
+            if ((line == 0 or self.src[line - 1] == '\n') and after < self.src.len and self.src[after] == '\n') {
+                from = line;
+                to = after + 1;
+            }
+            self.remark(
+                self.cur_span(),
+                "there's no 'pass' here: a body with nothing in it is just '{}'",
+                .{ .title = "remove it", .begin = from as u32, .end = to as u32, .text = "" }
+            );
+            _ = self.advance();
+            _ = self.advance();
+            return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+        }
+        if ((word == "unless" or word == "until")
+                and self.peek(1) == .l_paren
+                and self.brace_after_group(self.pos + 1)) {
+            var close = self.pos + 1;
+            var depth: i32 = 0;
+            while (self.t[close].kind != .eof) {
+                depth += bracket_delta(self.t[close].kind);
+                if (depth == 0) break;
+                close += 1;
+            }
+            const here = if (word == "unless") "if" else "while";
+            const cond = self.src[self.t[self.pos + 1].end..self.t[close].begin];
+            const whole = self.cur_span().to(self.span_of(close));
+            self.error_with(
+                whole,
+                fmt.alloc_print(self.a, $"there's no '{word}' here: write '{here} (!(cond)) {{ … }}'"),
+                self.written(whole, fmt.alloc_print(self.a, $"{here} (!({cond}))"))
+            );
+            _ = self.advance();
+            self.skip_group(); // (…)
+            self.skip_group(); // { … }
+            self.mend();
+            self.silenced = false;
+            return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+        }
+        if (word == "delete" and self.peek(1) == .identifier) {
+            self.error_at(
+                self.cur_span(),
+                "there's no 'delete' here: what was allocated goes back through its allocator ('mem.destroy(a, p)', 'mem.free(a, xs)'), or the value's own 'deinit()'"
+            );
+            return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+        }
+        return null;
+    }
+
     fn stmt(self: *Parser) ?*Node {
         const start = self.pos;
         const outer = self.stmt_from;
         self.stmt_from = start;
         defer self.stmt_from = outer;
+        if (self.foreign_stmt(start)) |x| return x;
         switch (self.cur()) {
             .kw_const, .kw_var => return self.var_decl(start, false, &.{}, false),
             .kw_defer, .kw_errdefer => {
@@ -1627,8 +1730,11 @@ const Parser = struct {
             if (first >= 'A' and first <= 'Z') {
                 const whole = self.span_of(self.pos - 2).to(self.cur_span());
                 const inner = self.src[self.t[self.pos - 2].end..self.cur_span().begin];
-                self.error_at(whole, "type arguments go in parentheses: 'List(i32)'");
-                self.diags.list.items[^1].fix = self.written(whole, fmt.alloc_print(self.a, $"({inner})"));
+                self.error_with(
+                    whole,
+                    "type arguments go in parentheses: 'List(i32)'",
+                    self.written(whole, fmt.alloc_print(self.a, $"({inner})"))
+                );
                 return;
             }
         }
@@ -2158,6 +2264,26 @@ const Parser = struct {
                 },
                 .dot_bang => {
                     _ = self.advance();
+                    e = self.make(from.to(self.span_of(start)), .{ .unwrap_error = e });
+                },
+                .bang => {
+                    // x!（TS、Swift）、x!!（Kotlin）：报一条、带改法，照 x.! 接着解析
+                    const two = self.peek(1) == .bang and self.glued(self.pos);
+                    const next = self.peek(if (two) 2 else 1);
+                    const ends = switch (next) {
+                        .semicolon, .r_paren, .comma, .r_bracket, .dot, .r_brace, .plus, .minus, .star, .slash,
+                        .percent, .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq, .kw_and, .kw_or, .question2 => true,
+                        else => false,
+                    };
+                    if (self.newline_before() or !ends) return e;
+                    const whole = if (two) self.cur_span().to(self.span_of(self.pos + 1)) else self.cur_span();
+                    self.remark(
+                        whole,
+                        "taking the value out of an optional is written '.!' ('x.!' panics when it's null; 'x ?? other' gives another value instead)",
+                        self.written(whole, ".!")
+                    );
+                    _ = self.advance();
+                    if (two) _ = self.advance();
                     e = self.make(from.to(self.span_of(start)), .{ .unwrap_error = e });
                 },
                 .question => {

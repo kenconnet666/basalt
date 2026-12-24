@@ -35,6 +35,26 @@ pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
     );
 }
 
+// for k, v in m / for i, x in xs：一个序列、两个捕获时接在后面的半句。
+// m 是哈希表（局部变量、参数）：一项里键和值都有；别的：下标从第二个序列来
+fn two_for_one(b: *Body, f: *ast.For) []const u8 {
+    if (f.captures.len != 2 or f.operands.len != 1) return "";
+    const op = f.operands[0];
+    if (op.data == .ident) {
+        if (b.find_local(op.data.ident)) |l| {
+            var t = l.ty;
+            if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
+            const name = tname(b, t);
+            if (name.starts_with("HashMap(") or name.starts_with("ArrayHashMap("))
+                return fmt.alloc_print(
+                    b.al(),
+                    $": a map gives one item holding both, 'for e in {op.data.ident} {{ … e.key … e.value … }}'"
+                );
+        }
+    }
+    return ": an index comes from a second sequence, 'for x, i in xs, [0..)'";
+}
+
 // 反射循环（syntax.md 第 16 节）：序列编译期就知道（数组、元组、字符串、#fields(T)、lo..hi）：每个元素把体查一遍、按顺序排开；
 // 常量的元素捕获成编译期的常量，不是常量的（长度知道的数组、元组的变量）捕获成取那个元素。break 跳出整个、continue 到下一个
 // （用到时才包只转一圈的循环）
@@ -42,7 +62,7 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const tt = b.tt();
     const outer = new_block(b, n.span);
     if (f.captures.len != f.operands.len and f.captures.len != 0) {
-        rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures");
+        rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures{two_for_one(b, f)}");
     }
     const seqs = mem.alloc(b.al(), RawList(*hir.Expr), f.operands.len);
     const open = mem.alloc(b.al(), ?i512, f.operands.len);
@@ -274,8 +294,11 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const outer = new_block(b, n.span);
     b.push_scope();
     defer b.pop_scope();
-    if (f.captures.len != f.operands.len and f.captures.len != 0)
-        rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures");
+    if (f.captures.len != f.operands.len and f.captures.len != 0) {
+        rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures{two_for_one(b, f)}");
+        shadow_loop(b, f.body, f.captures); // 捕获对不上序列：体照占位的类型查（里面用到捕获的不再连带报没有这个名字）
+        return null;
+    }
     var open_ranges: u32 = 0;
     for op in f.operands {
         if (op.data == .range and op.data.range.hi == null) {
@@ -594,7 +617,8 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
         } })
     );
     b.push_scope();
-    if (f.captures.len > 1) rep(b, "S010", s, $"a for over an iterator has one capture: '|x|'");
+    if (f.captures.len > 1 and f.operands.len != 1) // 一个序列的在前面说过了（two_for_one）
+        rep(b, "S010", s, $"a for over an iterator has one capture: 'for x in it'");
     if (f.captures.len != 0) {
         const c = &f.captures[0];
         if (c.by_ref) rep(b, "S016", c.span, $"an iterator gives values; '|*x|' needs a slice or an array");

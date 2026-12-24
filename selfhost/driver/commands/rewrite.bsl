@@ -1167,3 +1167,63 @@ test "basalt fix：struct Name { … }、class、字段的分号和 int x;、sel
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：++i / --i、pass、unless / until、x!、数字的类型后缀、printf 式的打印——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\
+        \\const Point = struct { x: i32, y: i32 };
+        \\
+        \\fn first(o: ?usize) usize {
+        \\    return o! + 1;
+        \\}
+        \\
+        \\fn empty() void {
+        \\    pass;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var y: i32 = 1;
+        \\    var p = Point{ .x = 1, .y = 2 };
+        \\    ++y;
+        \\    --p.x;
+        \\    unless (y == 1) { y = 2; }
+        \\    until (y > 3) { y += 1; }
+        \\    const f: f32 = 1.5f;
+        \\    io.println("%d and %s: {}", y, "text", f);
+        \\    empty();
+        \\    _ = .{ p, first(1) };
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\
+        \\const Point = struct { x: i32, y: i32 };
+        \\
+        \\fn first(o: ?usize) usize {
+        \\    return o.! + 1;
+        \\}
+        \\
+        \\fn empty() void {
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var y: i32 = 1;
+        \\    var p = Point{ .x = 1, .y = 2 };
+        \\    y += 1;
+        \\    p.x -= 1;
+        \\    if (!(y == 1)) { y = 2; }
+        \\    while (!(y > 3)) { y += 1; }
+        \\    const f: f32 = 1.5;
+        \\    io.println($"{y} and text: {f}");
+        \\    empty();
+        \\    _ = .{ p, first(1) };
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

@@ -532,6 +532,10 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   说出配上字段名的写法并带改法；`typedef`、`impl`、`#define` / `#ifdef`（跳过这一行，不吃掉下一条声明）只说这里怎么写。
   别的语言的类型名和 `null` / `true` / `false` 的别名（`int`、`string`、`None`、`True`……，`spelling.elsewhere` 的前 `elsewhere_same` 项）换过去意思不变，
   改法是确定的（`basalt fix` 直接套）；`this`、`print` 要看上下文，仍是猜测。
+  语句（用例 `sema/other_languages9.bsl`）：`++i;` / `--i;`、`pass;`、`unless (…) { … }` / `until (…) { … }`、`x!` / `x!!`（`x.!`）、
+  数字的类型后缀（`1.5f`、`10L`，词法报、带改法）、`io.println("%d and %s", n, s)` / `io.print("{} items", n)`（占位和值对得上就改成 `$"…{n}…"`）都带改法；
+  `delete p;`、`lambda x: …`、`a // 2;`（`//` 以后是注释；这种不自动补分号）、`for k, v in m`（哈希表说 `e.key` / `e.value`，别的说下标从第二个序列来；
+  捕获对不上序列时体照占位的类型查，不连带报没有这个名字）只说这里怎么写。
   提示里教的写法都有用例保证编得过。
 - **别的语言的写法**（2026-12-23，自己定的；同 rustc 对 `&&` / `let` / `->` 的做法）：认得出来的说这里怎么写，不报泛泛的 `expected ';'`。
   分两种：**照对的写法接着解析**的——`&&` / `||`（`and` / `or`）、`elif` / `elsif` / `elseif`（`else if`）、`fn f() -> T`（返回类型直接跟在 `)` 后面）、

@@ -45,6 +45,9 @@ pub const Token = struct {
 };
 
 // 一条诊断（词法、语法报的都是错误）：编号（L001、P001……）、字节范围、说法，可能带一个改法
+// 别的语言里数字后面的类型后缀（1.5f、10L、10UL）
+const number_suffixes = [_][]const u8{ "f", "F", "l", "L", "u", "U", "ul", "UL", "ll", "LL", "d", "D" };
+
 pub const Diag = struct {
     code: []const u8,
     begin: u32,
@@ -549,10 +552,29 @@ const Lexer = struct {
         if (self.pos < n and is_ident_char(s[self.pos])) {
             const bad = self.pos;
             while (self.pos < n and is_ident_char(s[self.pos])) self.pos += 1;
-            self.error_text(
-                "L003", bad, self.pos,
-                "invalid character in number literal (no unit suffixes like 16px; write 16 or .em(1))"
-            );
+            // 1.5f、10L、10u（C、Java 的类型后缀）：说这里不写，带去掉它的改法
+            const tail = s[bad..self.pos];
+            var suffix = false;
+            for w in number_suffixes { suffix = suffix or tail == w; }
+            if (suffix) {
+                const at = self.diags.list.items.len;
+                self.error_text(
+                    "L003", bad, self.pos,
+                    "a number takes no type suffix: write it bare ('1.5', '10'); its type comes from where it lands, or from 'x as f32'"
+                );
+                if (self.diags.list.items.len > at)
+                    self.diags.list.items[at].fix = .{
+                        .title = "remove the suffix",
+                        .begin = bad,
+                        .end = self.pos,
+                        .text = ""
+                    };
+            } else {
+                self.error_text(
+                    "L003", bad, self.pos,
+                    "invalid character in number literal (no unit suffixes like 16px; write 16 or .em(1))"
+                );
+            }
             self.emit(.invalid, start, self.pos);
             return;
         }
