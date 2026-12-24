@@ -1599,21 +1599,20 @@ const Parser = struct {
             _ = self.advance();
             _ = self.expr(0);
             const end = self.cur_span();
-            if (self.expect(.semicolon) and !self.silenced) {
-                _ = self.report(
-                    arrow, mem.dupe(self.diags.a, u8, "a named function needs a body; use '{ return value; }'")
-                );
+            if (self.expect(.semicolon)) {
+                var fix: ?Fix = null;
                 if (f.ret) |ret| {
                     const body = self.src[arrow.end..end.end];
                     const prefix = if (ret.data == .ident and ret.data.ident == "void") "{ " else "{ return ";
                     const text = fmt.alloc_print(self.diags.a, $"{prefix}{body.trim_start()} }}");
-                    self.diags.list.items[^1].fix = Fix{
+                    fix = .{
                         .title = "write the function body explicitly",
                         .begin = arrow.begin,
                         .end = end.end,
                         .text
                     };
                 }
+                self.remark(arrow, "a named function needs a body; use '{ return value; }'", fix);
             }
         } else if (self.cur() == .l_brace) {
             f.body = self.block();
@@ -2324,17 +2323,14 @@ const Parser = struct {
     fn lambda(self: *Parser) *Node {
         const start = self.pos;
         const lparams = self.lambda_params();
-        if (!self.accept(.fat_arrow) and !self.silenced) {
+        if (!self.accept(.fat_arrow)) {
             // 在参数末尾补上箭头，继续分析原函数体，供编辑器和 basalt fix 批量迁移。
             const at = self.t[self.pos - 1].end;
-            _ = self.report(self.cur_span(), mem.dupe(self.diags.a, u8, "expected '=>' after lambda parameters"));
             const text = if (at == self.cur_span().begin) " => " else " =>";
-            self.diags.list.items[^1].fix = Fix{
-                .title = "add '=>' after lambda parameters",
-                .begin = at,
-                .end = at,
-                .text
-            };
+            self.remark(
+                self.cur_span(), "expected '=>' after lambda parameters",
+                .{ .title = "add '=>' after lambda parameters", .begin = at, .end = at, .text }
+            );
         }
         const body = if (self.cur() == .l_brace) self.block() else self.expr(0);
         return self.make(self.since(start), .{ .lambda = .{ .params = lparams, .body } });
@@ -2827,14 +2823,11 @@ const Parser = struct {
         const cond = self.expr(no_init);
         if (!self.silenced) {
             const span = self.since(start);
-            _ = self.report(span, mem.dupe(self.diags.a, u8, "enclose the condition in parentheses"));
             const text = fmt.alloc_print(self.diags.a, $"({self.src[span.begin..span.end]})");
-            self.diags.list.items[^1].fix = Fix{
-                .title = "add parentheses around the condition",
-                .begin = span.begin,
-                .end = span.end,
-                .text
-            };
+            self.remark(
+                span, "enclose the condition in parentheses",
+                .{ .title = "add parentheses around the condition", .begin = span.begin, .end = span.end, .text }
+            );
         }
         return cond;
     }

@@ -414,6 +414,13 @@ const Lexer = struct {
         return;
     }
 
+    // 报一条，带一处改法（没有就是 null）。同一个位置的第二条不记，改法跟着记下的那条走
+    fn error_fix(self: *Lexer, code: []const u8, begin: u32, end: u32, message: []const u8, fix: ?Fix) void {
+        const at = self.diags.list.items.len;
+        self.error_text(code, begin, end, message);
+        if (self.diags.list.items.len > at) self.diags.list.items[at].fix = fix;
+    }
+
     fn emit(self: *Lexer, kind: Tok, begin: u32, end: u32) void {
         self.out.push(self.a, .{ .kind, .newline_before = self.newline_before, .begin, .end });
         self.newline_before = false;
@@ -557,18 +564,11 @@ const Lexer = struct {
             var suffix = false;
             for w in number_suffixes { suffix = suffix or tail == w; }
             if (suffix) {
-                const at = self.diags.list.items.len;
-                self.error_text(
+                self.error_fix(
                     "L003", bad, self.pos,
-                    "a number takes no type suffix: write it bare ('1.5', '10'); its type comes from where it lands, or from 'x as f32'"
+                    "a number takes no type suffix: write it bare ('1.5', '10'); its type comes from where it lands, or from 'x as f32'",
+                    .{ .title = "remove the suffix", .begin = bad, .end = self.pos, .text = "" }
                 );
-                if (self.diags.list.items.len > at)
-                    self.diags.list.items[at].fix = .{
-                        .title = "remove the suffix",
-                        .begin = bad,
-                        .end = self.pos,
-                        .text = ""
-                    };
             } else {
                 self.error_text(
                     "L003", bad, self.pos,
@@ -718,22 +718,28 @@ const Lexer = struct {
         return i == 0 or self.s[i - 1] == '\n';
     }
 
-    // /* … */（C 的块注释）：报一条，整段当注释跳过。改法：每一行换成 // …（注释前面有代码的只在它独占一行尾时给）
+    // /* … */（C 的块注释）：报一条，整段当注释跳过
     fn c_comment(self: *Lexer) void {
         const start = self.pos;
         const close = self.s[start + 2 ..].index_of("*/");
         const end: u32 = if (close) |k| start + 2 + k as u32 + 2 else self.len() as u32;
-        const at = self.diags.list.items.len;
-        self.error_text(
+        self.error_fix(
             "L002", start, start + 2,
-            "a comment starts with '//' and runs to the end of the line (a block of them: a line with only '//*', the text, then a line with only '*//')"
+            "a comment starts with '//' and runs to the end of the line (a block of them: a line with only '//*', the text, then a line with only '*//')",
+            if (close != null) self.as_line_comments(start, end) else null
         );
-        const alone = self.line_starts_here();
         self.pos = end;
-        const rest = self.s[end..self.s.line_end(end)];
-        if (close == null or rest.trim().len != 0 or self.diags.list.items.len <= at) return;
+    }
+
+    // 块注释 [start, end) 换成一行行的 // …（/** … */ 换成 ///）。后面还跟着代码的、注释前面有代码又跨了行的不给
+    fn as_line_comments(self: *Lexer, start: u32, end: u32) ?Fix {
+        const saved = self.pos;
+        self.pos = start;
+        const alone = self.line_starts_here();
+        self.pos = saved;
+        if (self.s[end..self.s.line_end(end)].trim().len != 0) return null;
         const inner = self.s[start + 2 .. end - 2];
-        if (!alone and inner.index_of_byte('\n') != null) return;
+        if (!alone and inner.index_of_byte('\n') != null) return null;
         var bol = start;
         while (bol > 0 and self.s[bol - 1] != '\n') bol -= 1;
         const indent = if (alone) self.s[bol..start] else "";
@@ -753,7 +759,7 @@ const Lexer = struct {
             first = false;
         }
         if (first) text = mark;
-        self.diags.list.items[at].fix = .{ .title = "write it with '//'", .begin = start, .end, .text };
+        return .{ .title = "write it with '//'", .begin = start, .end, .text };
     }
 
     // 跳过空白和注释。洞里遇到换行是错误（洞不能跨行）
@@ -812,18 +818,17 @@ const Lexer = struct {
                     and !in_hole
                     and self.line_starts_here()) {
                 // # 注释（Python、shell）：报一条，这一行当注释跳过
-                const at = self.diags.list.items.len;
-                self.error_text(
+                self.error_fix(
                     "L002", self.pos, self.pos + 1,
-                    "a comment starts with '//' here ('#' marks a builtin, as in '#size_of(T)')"
-                );
-                if (self.diags.list.items.len > at and self.peek(1) == ' ')
-                    self.diags.list.items[at].fix = .{
+                    "a comment starts with '//' here ('#' marks a builtin, as in '#size_of(T)')",
+                    if (self.peek(1) == ' ') .{
                         .title = "write '//'",
                         .begin = self.pos,
                         .end = self.pos + 1,
                         .text = "//"
-                    };
+                    }
+                        else null
+                );
                 self.pos = self.s.line_end(self.pos) as u32;
             } else {
                 return;
@@ -987,14 +992,10 @@ const Lexer = struct {
             // `x ${s}`（JS 的模板串）：这里是 $"x {s}"；反引号只用来给名字加引号
             const inner = self.s[start + 1 .. self.pos - 1];
             if (inner.index_of("${") != null) {
-                const at = self.diags.list.items.len;
-                self.error_text(
-                    "L002", start, self.pos,
-                    "text with values in it is written with '$' and double quotes: '$\"x = {x}\"' (backticks only quote a name)"
-                );
+                var fix: ?Fix = null;
                 var plain = true;
                 for ch in inner { plain = plain and ch != '"' and ch != '\\'; }
-                if (plain and self.diags.list.items.len > at) {
+                if (plain) {
                     var text: []const u8 = "$\"";
                     var from: usize = 0;
                     while (inner[from..].index_of("${")) |k| {
@@ -1002,13 +1003,13 @@ const Lexer = struct {
                         from += k + 2;
                     }
                     text = fmt.alloc_print(self.diags.a, $"{text}{inner[from..]}\"");
-                    self.diags.list.items[at].fix = .{
-                        .title = "write it as $\"…\"",
-                        .begin = start,
-                        .end = self.pos,
-                        .text
-                    };
+                    fix = .{ .title = "write it as $\"…\"", .begin = start, .end = self.pos, .text };
                 }
+                self.error_fix(
+                    "L002", start, self.pos,
+                    "text with values in it is written with '$' and double quotes: '$\"x = {x}\"' (backticks only quote a name)",
+                    fix
+                );
                 self.emit(.invalid, start, self.pos);
                 return;
             }
