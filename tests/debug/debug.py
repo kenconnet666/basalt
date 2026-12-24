@@ -245,6 +245,10 @@ def native(basalt, hello, clang, probe):
           r'.*: i64 = 10.*: bool = true')
     check('调用者那一帧里的数组和列表', out,
           r'grid\[1\]: \[3\]u8 = \[4, 5, 6\].*head\.next\.color: values\.Color = \.blue.*nums\.items\[0\]: i32 = 4.*exited with code 0')
+    # switch 的分支捕获：断点下在分支那一行时捕获的值已经有了（赋值记在 switch 那一行上）
+    out = session(['--batch', '--exe', values], 'b values.bsl:84\nc\np q\np q.w * q.h\nc\n')
+    check('断在 switch 的分支那一行：捕获的变量已经有值', out,
+          r'breakpoint 1, values\.area .*values\.bsl:84.*q: .* = \{ w = 2, h = 3 \}.*q\.w \* q\.h: f64 = 6.*exited with code 0')
     # containers.bsl：std 的容器照装着的东西显示（最外面一层）；取字段照旧是它自己的字段
     containers = build(basalt, 'tests/debug/containers.bsl')
     out = session(['--batch', '--exe', containers], 'b containers.bsl:25\nc\nlocals\np m.count\np xs.items[1]\nc\n')

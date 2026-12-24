@@ -149,6 +149,7 @@ fn prong_body(
     const body_span = if (pr.body) |x| x.span else pr.span;
     const body = new_block(b, body_span);
     b.push_scope();
+    const bound_from = body.stmts.items.len;
     for *c in pr.captures {
         if (s.tup and pr.items.len != 1) {
             rep(b, "S002", c.span, $"a capture on a tuple's switch goes with a prong of one pattern");
@@ -159,6 +160,10 @@ fn prong_body(
             else capture_payload(b, c, s.ut, s.usable, variants, s.subj);
         bind_capture(b, c, payload, body);
     }
+    // 给捕获赋值的那几条语句的位置记在 switch 那一行上（不是分支这一行）：断点下在 `.list => |items| …` 这一行时落在赋值以后，
+    // items 已经有值了（原来这一行的第一条指令就是赋值，停下时看到的是没初始化的内存）。单步从 switch 那一行过来不多停一次。
+    // 试过给赋值记成“没有行号”：DWARF 认，CodeView 不认（一个块的第一条没行号时沿用后面那条的）
+    for bound in body.stmts.items[bound_from..] { bound.span = s.subj.span; }
     const guard: ?*hir.Expr = if (pr.guard) |g| expr(b, g, tt.bool_t) else null;
     const inner = if (guard != null) new_block(b, body_span) else body;
     if (pr.body) |pb| {
