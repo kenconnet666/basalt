@@ -4,6 +4,13 @@
 // 界面库画边框和字形的着色器就是这两种写法。
 // 还有 if (x < 0) -y else y（x 是个乘积、别处还用着它的绝对值）：LLVM 23 的 SPIR-V 后端把它认成 FaceForward 时删多了指令、
 // 符号也反了，出来的模块里有没定义的 id——编译器把那条合并规则关了（selfhost/llvm/target.bsl 的 init）。界面库算阴影的误差函数是这个写法。
+// 一串“等于某个小整数”的判断：优化器会并成查表（一个 i8 的全局数组、i64 的下标），模块于是要 Int8 / Int64 的能力——
+// SPIR-V 的函数带 no-jump-tables 不让并（selfhost/llvm/emit.bsl 的 common_attrs）。
+// “取低 8 位再分几支”被缩成 8 位的 switch：出之前放回 32 位（selfhost/llvm/target.bsl 的 widen_switches）；
+// 函数里的数组按算出来的下标取、下标被扩成 64 位：出完以后换回扩之前的值（selfhost/llvm/spirv.bsl 的 narrow_indices）。
+// 两个 16 位拼回一个 32 位、恰好是循环移位（(x << 16) | (x >> 16)）：SPIR-V 没有这条指令，后端补一个“对外可见”的辅助函数、
+// 模块声明 Linkage 的能力，Vulkan 不收——出完以后把那个修饰和能力去掉（selfhost/llvm/spirv.bsl 的 drop_linkage）。
+// 界面库画彩色字形的着色器是这两种写法。
 //     basalt build tests/spirv/flow.bsl --target=spirv-vulkan
 //     spirv-val --target-env vulkan1.3 basalt-out/bin/spirv-vulkan-debug/flow.spv
 import std.gpu;
@@ -88,6 +95,69 @@ fn signed(x: f32) f32 {
     return if (x < 0.0) -y else y;
 }
 
+// 把几个值并到另一个上：优化器想并成查表
+fn merged(mode: i32) i32 {
+    if (mode == 14 or mode == 18 or mode == 19) return 23;
+    if (mode == 17 or mode == 20) return 13;
+    return mode;
+}
+
+fn blend(src: F4, dst: F4, how: i32) F4 {
+    const mode = merged(how);
+    const one = #splat(F4, 1.0);
+    if (mode == 0) return #splat(F4, 0.0);
+    if (mode == 1) return src;
+    if (mode == 2) return dst;
+    if (mode == 4) return dst + src * (one - #splat(F4, dst[3]));
+    if (mode == 5) return src * #splat(F4, dst[3]);
+    if (mode == 12) return #min(src + dst, one);
+    if (mode == 13) return src + dst - src * dst;
+    if (mode == 23) return src * dst;
+    return src + dst * (one - #splat(F4, src[3]));
+}
+
+fn short(v: u32) i32 {
+    return #bit_cast(i32, v << 16) >> 16;
+}
+
+// 一个字拆成两个带符号的 16 位，再“高的在前”拼回去：恰好是循环移位
+fn swapped(w: u32) i32 {
+    const lo = short(w);
+    const hi = short(w >> 16);
+    return (lo << 16) | (hi & 0xffff);
+}
+
+// 一小段“程序”一步步走：每步的种类取低 8 位再分几支（优化器把它缩成 8 位的 switch）；另起一组 / 收掉一组用一个小的栈
+// （函数里的数组按算出来的下标取：下标被扩成 64 位）
+fn walked(from: u32, steps: u32, first: F4) F4 {
+    var acc = first;
+    var groups: [4]F4 = undefined;
+    var depth: i32 = 0;
+    for i in [0 as u32 .. steps) {
+        const w = words[from + i];
+        const kind = swapped(w) & 0xff;
+        if (kind == 0) {
+            acc = acc * #splat(F4, signed((w >> 8) as f32));
+        } else if (kind == 1) {
+            acc = acc + #splat(F4, side(acc[0], acc[1], acc[2], acc[3], F2{ (w >> 16) as f32, 0.5 }));
+        } else if (kind == 2) {
+            if (depth < 4) {
+                groups[depth as u32] = acc;
+                depth += 1;
+            }
+            acc = #splat(F4, 0.0);
+        } else if (kind == 3) {
+            if (depth > 0) {
+                depth -= 1;
+                acc = blend(acc, groups[depth as u32], swapped(w) >> 8);
+            }
+        } else {
+            break;
+        }
+    }
+    return acc;
+}
+
 @fragment
 pub fn fs(at: F2, index: u32) F4 {
     const q = items[index];
@@ -99,5 +169,6 @@ pub fn fs(at: F2, index: u32) F4 {
         const up = walk(base + n * 2, n, at[1], true);
         color = color * #splat(F4, #min(#abs(across), #abs(up)));
     }
+    if (q.a[3] > 2.5) color = walked(q.b[2] as u32, q.b[3] as u32, color);
     return color;
 }

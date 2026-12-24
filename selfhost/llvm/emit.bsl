@@ -419,6 +419,7 @@ pub const Emitter = struct {
         const ef = api.add_function(self.m, self.z(f.decl.name), api.function_type(self.void_t(), null, 0, 0));
         const k = f.kernel.!;
         self.str_attr(ef, "hlsl.shader", "compute");
+        self.str_attr(ef, "no-jump-tables", "true"); // 体内联进来以后看的是入口的属性（common_attrs 里说了为什么）
         self.str_attr(ef, "hlsl.numthreads", fmt.alloc_print(self.names.allocator(), $"{k[0]},{k[1]},{k[2]}"));
         self.func = ef;
         self.at_end(self.new_block("entry"));
@@ -500,6 +501,7 @@ pub const Emitter = struct {
         const saved = self.func;
         const ef = api.add_function(self.m, self.z(f.decl.name), api.function_type(self.void_t(), null, 0, 0));
         self.str_attr(ef, "hlsl.shader", if (f.stage == 1) "vertex" else "pixel");
+        self.str_attr(ef, "no-jump-tables", "true"); // 同 kernel_entry
         self.func = ef;
         self.at_end(self.new_block("entry"));
         const info = self.declare(f).*;
@@ -2004,6 +2006,9 @@ pub const Emitter = struct {
         }
         // s390x 的 Linux：留 back chain（不链 C 库时的栈回溯顺着它走，std/crt/linux/unwind.bsl）
         if (self.opts.platform.arch == .s390x and self.opts.platform.os == .linux) self.str_attr(f, "backchain", "");
+        // SPIR-V：switch 不变成查表（SimplifyCFG 看这个属性）——表是一个 i8 的全局数组、下标是 i64，着色器的模块就得声明
+        // Int8 / Int64 的能力，Vulkan 要设备开了才收
+        if (self.opts.platform.arch == .spirv) self.str_attr(f, "no-jump-tables", "true");
         if (self.opts.sanitize == 1) self.fn_attr(f, "sanitize_address");
         if (self.opts.sanitize == 2) self.fn_attr(f, "sanitize_thread");
     }

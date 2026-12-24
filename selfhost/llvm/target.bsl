@@ -172,7 +172,51 @@ pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
 //（内联进几层 if 里的提前 return：spirv-val 报 exits the selection … but not via a structured exit；显卡驱动不一定挑出来），
 // 所以先用 LLVM 通用的那几遍（AMD 的后端也这么用）把控制流整理成只有“单进单出”的块，它再转就只是照抄
 pub fn structure(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine) !void {
-    return run_pipeline(api, m, tm, "function(lower-switch,fix-irreducible,unify-loop-exits,structurizecfg)", false);
+    widen_switches(api, m);
+    // dce：widen_switches 换下来的 trunc 没人用了，收掉（不然窄的整数类型还在模块里）
+    return run_pipeline(
+        api, m, tm, "function(dce,lower-switch,fix-irreducible,unify-loop-exits,structurizecfg)", false
+    );
+}
+
+// 优化器把 switch 的条件缩成窄的整数（InstCombine：switch (x & 255) 变成 switch (trunc x to i8)；8、16 位它一律当“合适的宽度”，
+// 不看目标），接着 lower-switch 出的就是 i8 的比较，着色器的模块于是声明 Int8 的能力——Vulkan 要设备开 shaderInt8 才收。
+// 条件是“从 32 位截出来的”放回 32 位：switch (x & 掩码)，各个 case 的值跟着变宽
+fn widen_switches(api: *const llvm.Api, m: *llvm.Module) void {
+    const ctx = api.get_module_context(m);
+    const wide = api.int32_type_in_context(ctx);
+    const b = api.create_builder_in_context(ctx);
+    defer api.dispose_builder(b);
+    var f = api.get_first_function(m);
+    while (f != null) {
+        var block = api.get_first_basic_block(f);
+        while (block != null) {
+            widen_switch(api, b, wide, api.get_basic_block_terminator(block));
+            block = api.get_next_basic_block(block);
+        }
+        f = api.get_next_function(f);
+    }
+}
+
+// 第 0 个去处是默认的，第 1 个起各有一个 case 的值（LLVM 23 里值不在操作数里，经 LLVMGet / SetSwitchCaseValue 读写）
+fn widen_switch(api: *const llvm.Api, b: *llvm.Builder, wide: *llvm.Type, end: ?*llvm.Value) void {
+    const sw = end ?? return;
+    if (api.get_instruction_opcode(sw) != .switch_) return;
+    const cond = api.get_operand(sw, 0);
+    const width = api.get_int_type_width(api.type_of(cond));
+    if (width >= 32 or api.get_instruction_opcode(cond) != .trunc) return;
+    const from = api.get_operand(cond, 0);
+    if (api.get_int_type_width(api.type_of(from)) != 32) return;
+    api.position_builder_before(b, sw);
+    const mask = api.const_int(wide, ((1 as u64) << (width as u64)) - 1, 0);
+    api.set_operand(sw, 0, api.build_and(b, from, mask, ""));
+    const count = api.get_num_successors(sw);
+    var i: u32 = 1;
+    while (i < count) {
+        const value = api.const_int_get_z_ext_value(api.get_switch_case_value(sw, i));
+        api.set_switch_case_value(sw, i, api.const_int(wide, value, 0));
+        i += 1;
+    }
 }
 
 // merge：release 档合并机器码一样的函数（LLVM 的 MergeFunctions；泛型实例里只看元素大小的那些，自举的编译器里量过占 1～2%）。

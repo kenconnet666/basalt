@@ -1,5 +1,5 @@
 //*
-SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build/codegen.bsl 的 gpu_link 调 tidy）：三遍，各修 LLVM 23 的 SPIR-V 后端的一处。
+SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build/codegen.bsl 的 gpu_link 调 tidy）：四遍，各修 LLVM 23 的 SPIR-V 后端的一处。
 
 一、入口的接口（trim_interfaces）。
 
@@ -10,11 +10,18 @@ LLVM 23 的 SPIR-V 后端把模块里所有的全局变量列进每个入口的�
 二、取成员的下标（narrow_indices）。优化完的 IR 里下标是 i64（指针是 64 位的），后端照搬成 64 位的常量，模块于是声明 Int64 的能力
 ——Vulkan 要设备开 shaderInt64 才收（校验层报 VUID-VkShaderModuleCreateInfo-pCode-08740；手机的显卡常常没有）。
 OpAccessChain / OpInBoundsAccessChain 的下标是 64 位的整数常量时换成一样值的 32 位常量（没有就补一个），换下来没人用的由下一遍收掉。
-下标不是常量的不动（那是真用了 64 位的整数）。
+下标不是常量、是从窄的整数扩成 64 位的（OpUConvert / OpSConvert：函数里一个数组按算出来的下标取），直接用扩之前的那个值；
+扩的那条指令没人用了也由下一遍收掉。别的不动（那是真用了 64 位的整数）。
 
 三、没人用的定义（drop_unused）。着色器资源的名字（llvm.spv.resource.handlefrombinding 的最后一个参数，一个 i8 的字符串，后端要它在）
 出完以后留成函数里一个没人碰的局部变量，模块于是声明 Int8 的能力——Vulkan 要设备开 shaderInt8 才收（校验层报 VUID-VkShaderModuleCreateInfo-pCode-08740）。
-这里把没人读写的局部变量、由此没人引用的常量和类型一层层删掉，再去掉用不到的整数、浮点宽度的能力声明（Int8 / Int16 / Int64 / Float16 / Float64）。
+这里把没人读写的局部变量、结果没人用的整数变宽 / 变窄、由此没人引用的常量和类型一层层删掉，再去掉用不到的整数、浮点宽度的能力声明（Int8 / Int16 / Int64 / Float16 / Float64）。
+
+四、对外的名字（drop_linkage）。后端自己补的辅助函数是“对外可见”的——比如循环移位（llvm.fshl / fshr，优化器从
+(x << 16) | (x >> 16) 认出来的）SPIR-V 没有对应的指令，后端补一个函数 spirv.llvm_fshl_i32（SPIRVPrepareFunctions 的 lowerFunnelShifts，
+建的时候给的 ExternalLinkage），出成 OpDecorate … LinkageAttributes … Export，模块于是声明 Linkage 的能力，Vulkan 不收
+（着色器的模块没有“对外”这回事，入口靠 OpEntryPoint）。这里把 Export 的修饰删掉；删完没有别的 LinkageAttributes（Import 的不动：那是真缺
+一个函数体）就连 Linkage 的能力一起去掉。
 
 都按字解析（SPIR-V 规范第 2.3 节：5 个字的头，每条指令第一个字是“字数 << 16 | 操作码”）；认不得的形状原样返回。
 *//
@@ -29,13 +36,54 @@ const op_function_end: u32 = 56;
 const op_function_call: u32 = 57;
 const op_variable: u32 = 59;
 
-/// 三遍都做。修整过的字节从 a 分配，调用的人放；不像 SPIR-V 的原样拷一份
+/// 四遍都做。修整过的字节从 a 分配，调用的人放；不像 SPIR-V 的原样拷一份
 pub fn tidy(a: mem.Allocator, bytes: []const u8) []u8 {
     const one = trim_interfaces(a, bytes);
     defer mem.free(a, one);
     const two = narrow_indices(a, one);
     defer mem.free(a, two);
-    return drop_unused(a, two);
+    const three = drop_linkage(a, two);
+    defer mem.free(a, three);
+    return drop_unused(a, three);
+}
+
+// 对外的名字去掉（文件头第四条）
+pub fn drop_linkage(a: mem.Allocator, bytes: []const u8) []u8 {
+    const out = mem.dupe(a, u8, bytes);
+    if (bytes.len < 20 or bytes.len % 4 != 0 or mem.read(u32, bytes.ptr, .little) != magic) return out;
+    const n = bytes.len / 4;
+    // 先看一遍：有没有 Import 的（有就不能去掉能力）
+    var imported = false;
+    var at: usize = 5;
+    while (at < n) {
+        const head = mem.read(u32, bytes.ptr + 4 * at, .little);
+        const count = (head >> 16) as usize;
+        if (count == 0 or at + count > n) return out;
+        if (linkage_of(bytes, at, count)) |kind| imported = imported or kind != 0;
+        at += count;
+    }
+    // 再抄一遍：Export 的修饰不抄；没有 Import 的时候 Linkage 的能力也不抄
+    var to: usize = 5;
+    at = 5;
+    while (at < n) {
+        const head = mem.read(u32, bytes.ptr + 4 * at, .little);
+        const count = (head >> 16) as usize;
+        const exported = if (linkage_of(bytes, at, count)) |kind| kind == 0 else false;
+        const capability = head & 0xFFFF == 17 and count == 2 and mem.read(u32, bytes.ptr + 4 * at + 4, .little) == 5;
+        if (!exported and !(capability and !imported)) {
+            mem.copy(out[4 * to .. 4 * (to + count)], bytes[4 * at .. 4 * (at + count)]);
+            to += count;
+        }
+        at += count;
+    }
+    return mem.realloc(a, out, 4 * to);
+}
+
+// 这条指令是 OpDecorate … LinkageAttributes 的话，它的种类（最后一个字：0 Export、1 Import、2 LinkOnceODR）
+fn linkage_of(bytes: []const u8, at: usize, count: usize) ?u32 {
+    if (mem.read(u32, bytes.ptr + 4 * at, .little) & 0xFFFF != 71 or count < 5) return null;
+    if (mem.read(u32, bytes.ptr + 4 * at + 8, .little) != 41) return null;
+    return mem.read(u32, bytes.ptr + 4 * (at + count - 1), .little);
 }
 
 // 修整过的字节（从 a 分配，调用的人放）；不像 SPIR-V 的原样拷一份
@@ -212,8 +260,10 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
         }
         at += count;
     }
-    if (small.len() == 0) return mem.dupe(a, u8, bytes);
+    if (wide.len() == 0) return mem.dupe(a, u8, bytes);
     // 第二遍：函数体里换下标；要补的类型和常量先攒着
+    var widened: HashMap(u32, u32) = .{}; // 扩成 64 位的结果 → 扩之前的那个值
+    defer widened.deinit(al);
     var bound = words[3];
     var added = List(u32).init(al);
     defer added.deinit();
@@ -223,8 +273,15 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
         const count = (words[at] >> 16) as usize;
         const op = words[at] & 0xFFFF;
         if (count == 0 or at + count > n) return mem.dupe(a, u8, bytes);
+        if ((op == 113 or op == 114) and count == 4 and wide.contains(words[at + 1])) // OpUConvert、OpSConvert：类型 结果 值
+            widened.put(al, words[at + 2], words[at + 3]);
         if (op == 65 or op == 66) { // OpAccessChain、OpInBoundsAccessChain：类型 结果 底下的 下标……
             for *x in words[#min(at + 4, at + count) .. at + count] {
+                if (widened.get(x.*)) |narrow| {
+                    x.* = narrow;
+                    changed = true;
+                    continue;
+                }
                 const value = small.get(x.*) ?? continue;
                 if (uint == null) { // 模块里没有 32 位无符号的类型：补一个
                     uint = bound;
@@ -368,7 +425,8 @@ pub fn drop_unused(a: mem.Allocator, bytes: []const u8) []u8 {
 
 // 这条指令定义的 id，要是它属于“没人用就能删”的那几种：函数里的局部变量；模块级的整数 / 浮点 / 向量 / 数组 / 指针类型和常量
 fn removable(op: u32, w: []const u32, body: bool) ?u32 {
-    if (body) return if (op == op_variable and w.len >= 4) w[2] else null;
+    // 函数体里：局部变量；整数变宽 / 变窄的那两条（OpUConvert、OpSConvert：没有别的作用，结果没人用就是白算）
+    if (body) return if ((op == op_variable or op == 113 or op == 114) and w.len >= 4) w[2] else null;
     return switch (op) {
         21, 22, 23, 28, 32 => if (w.len >= 2) w[1] else null, // OpTypeInt、Float、Vector、Array、Pointer
         43, 44, 46 => if (w.len >= 3) w[2] else null, // OpConstant、OpConstantComposite、OpConstantNull
@@ -400,6 +458,10 @@ fn refs_of(op: u32, w: []const u32, body: bool, out: *List(u32)) void {
         op_function => { // 返回的类型、函数的类型（中间是它自己和函数控制）
             if (n > 1) (out.push(w[1]));
             if (n > 4) (out.push(w[4]));
+        },
+        113, 114 => { // OpUConvert、OpSConvert：类型、值（中间是它自己）
+            if (n > 1) (out.push(w[1]));
+            if (n > 3) (out.push(w[3]));
         },
         16 => if (n > 1) (out.push(w[1])), // OpExecutionMode：入口
         op_entry_point => { // 入口的函数、名字后面的接口
@@ -544,6 +606,73 @@ test "SPIR-V：取成员的 64 位常量下标换成 32 位的，换下来的 64
             ok = mem.read(u32, out[4 * at + 16 ..].ptr, .little) == 3
                 and mem.read(u32, out[4 * at + 20 ..].ptr, .little) == 30;
         try #expect(!(head & 0xFFFF == 17 and mem.read(u32, out[4 * at + 4 ..].ptr, .little) == 11));
+        at += (head >> 16) as usize;
+    }
+    try #expect(ok);
+}
+
+test "SPIR-V：后端补的辅助函数的 Export 修饰和 Linkage 的能力去掉；有 Import 的时候能力留着" {
+    const a = testing.allocator();
+    const name = [_]u32{ 0x6c6c6966, 0x00000000 }; // "fill"
+    const head = [_]u32{
+        magic, 0x00010600, 0, 30, 0,
+        (2 << 16) | 17, 1, // OpCapability Shader
+        (2 << 16) | 17, 5, // OpCapability Linkage
+        (6 << 16) | 71, 11, 41, name[0], name[1], 0, // OpDecorate %11 LinkageAttributes "fill" Export
+    };
+    const tail = [_]u32{
+        (2 << 16) | 19, 9, // %9 = OpTypeVoid
+        (3 << 16) | 33, 10, 9, // %10 = OpTypeFunction %9
+        (5 << 16) | op_function, 9, 11, 0, 10,
+        (2 << 16) | 248, 12, // OpLabel
+        (1 << 16) | 253, // OpReturn
+        (1 << 16) | op_function_end,
+    };
+    const more = [_]u32{ (6 << 16) | 71, 13, 41, name[0], name[1], 1 }; // OpDecorate %13 LinkageAttributes "fill" Import
+    var bytes: [(head.len + more.len + tail.len) * 4]u8 = undefined;
+    // 只有 Export：修饰（6 个字）和能力（2 个字）都没了
+    for x, i in head, [0..) { mem.write(u32, bytes[4 * i ..].ptr, x, .little); }
+    for x, i in tail, [0..) { mem.write(u32, bytes[4 * (head.len + i) ..].ptr, x, .little); }
+    const plain = bytes[0 .. (head.len + tail.len) * 4];
+    const out = tidy(a, plain);
+    defer mem.free(a, out);
+    try #expect(out.len + (6 + 2) * 4 == plain.len);
+    // 另有一个 Import：只删 Export 的那条
+    for x, i in more, [0..) { mem.write(u32, bytes[4 * (head.len + i) ..].ptr, x, .little); }
+    for x, i in tail, [0..) { mem.write(u32, bytes[4 * (head.len + more.len + i) ..].ptr, x, .little); }
+    const kept = tidy(a, &bytes);
+    defer mem.free(a, kept);
+    try #expect(kept.len + 6 * 4 == bytes.len);
+}
+
+test "SPIR-V：取成员的下标是从 32 位扩成 64 位的：直接用扩之前的值，扩的那条、64 位的类型和 Int64 的能力一起去掉" {
+    const a = testing.allocator();
+    const words = [_]u32{
+        magic, 0x00010600, 0, 30, 0,
+        (2 << 16) | 17, 1, // OpCapability Shader
+        (2 << 16) | 17, 11, // OpCapability Int64
+        (4 << 16) | 21, 1, 32, 0, // %1 = OpTypeInt 32 0
+        (4 << 16) | 21, 2, 64, 0, // %2 = OpTypeInt 64 0
+        (2 << 16) | 19, 9, // %9 = OpTypeVoid
+        (3 << 16) | 33, 10, 9, // %10 = OpTypeFunction %9
+        (5 << 16) | op_function, 9, 11, 0, 10,
+        (2 << 16) | 248, 12, // OpLabel
+        (4 << 16) | 113, 2, 14, 13, // %14 = OpUConvert %2 %13
+        (5 << 16) | 66, 20, 21, 22, 14, // %21 = OpInBoundsAccessChain %20 %22 %14
+        (1 << 16) | 253, // OpReturn
+        (1 << 16) | op_function_end,
+    };
+    var bytes: [words.len * 4]u8 = undefined;
+    for x, i in words, [0..) { mem.write(u32, bytes[4 * i ..].ptr, x, .little); }
+    const out = tidy(a, &bytes);
+    defer mem.free(a, out);
+    // 少了 Int64 的能力（2）、64 位的类型（4）、扩的那条（4）；32 位的类型在这个小模块里没人引用（%13 没写定义），也删了（4）
+    try #expect(out.len + (2 + 4 + 4 + 4) * 4 == bytes.len);
+    var at: usize = 5;
+    var ok = false;
+    while (at < out.len / 4) {
+        const head = mem.read(u32, out[4 * at ..].ptr, .little);
+        if (head & 0xFFFF == 66) ok = mem.read(u32, out[4 * at + 16 ..].ptr, .little) == 13;
         at += (head >> 16) as usize;
     }
     try #expect(ok);
