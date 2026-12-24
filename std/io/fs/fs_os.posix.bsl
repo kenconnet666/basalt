@@ -110,6 +110,12 @@ pub fn os_rename_path(from: []const u8, to: []const u8) !void {
     if (rename(a, b) != 0) return posix_error(errno());
 }
 
+// 回收站：POSIX 这边的做法在 index.bsl 的 trash_path 里（XDG 的规范、macOS 的 ~/.Trash），不经这里
+pub fn os_trash_path(path: []const u8) !void {
+    _ = path;
+    return error.unsupported;
+}
+
 pub fn os_make_dir_path(path: []const u8) !void {
     var z: ZPath = undefined;
     const p = try z_path(path, &z);

@@ -13,6 +13,7 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
 （WTF-8）、符号链接的 .no_follow；write_atomic 在 Windows 上用 MoveFileExW（不是 ReplaceFileW）。
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.heap;
@@ -732,6 +733,95 @@ pub fn rename_path(from: []const u8, to: []const u8) !void {
     return os_rename_path(from, to);
 }
 
+// ---------------------------------------------------------------- 回收站
+
+// 移进回收站（之后能在系统的回收站里找回来；不是永久删）。path 要是绝对路径（相对的先 io.path.absolute）。
+// Windows 走 shell32 的 SHFileOperationW（用到时才载 shell32，不让每个程序启动都载它）；
+// Linux 照 freedesktop 的回收站规范：挪进 $XDG_DATA_HOME/Trash/files（默认 ~/.local/share/Trash），info 里记一份从哪来、几时删的；
+// macOS 挪进 ~/.Trash（访达的“放回原处”不认它，文件在废纸篓里）。
+// 做不到的——没有家目录、和回收站不在同一个盘、这个系统没有回收站——是 error.unsupported：调用方决定要不要改成永久删
+pub fn trash_path(a: mem.Allocator, path: []const u8) !void {
+    if (builtin.os == .windows) return os_trash_path(path);
+    if (path.len < 2 or path[0] != '/') return error.invalid_path;
+    _ = try os_stat_path(path); // 没有这个文件：not_found
+    const mac = builtin.os == .macos;
+    const bin = (try trash_folder(a, mac)) ?? return error.unsupported;
+    defer mem.free(a, bin);
+    const files = if (mac) mem.dupe(a, u8, bin) else fmt.alloc_print(a, $"{bin}/files");
+    defer mem.free(a, files);
+    const info = fmt.alloc_print(a, $"{bin}/info");
+    defer mem.free(a, info);
+    var fs = blocking();
+    fs.make_path(files) catch return error.unsupported;
+    if (!mac) fs.make_path(info) catch return error.unsupported;
+    var end = path.len;
+    while (end > 1 and path[end - 1] == '/') end -= 1;
+    var start = end;
+    while (start > 0 and path[start - 1] != '/') start -= 1;
+    const name = path[start..end];
+    // 回收站里已经有同名的：加上“ 2”“ 3”……
+    var n: u32 = 1;
+    while (n < 10000) : (n += 1) {
+        const leaf = if (n == 1) fmt.alloc_print(a, $"{name}") else fmt.alloc_print(a, $"{name} {n}");
+        defer mem.free(a, leaf);
+        const to = fmt.alloc_print(a, $"{files}/{leaf}");
+        defer mem.free(a, to);
+        const taken = if (os_stat_path(to)) |_| true else |_| false;
+        if (taken) continue;
+        if (mac) return moved_to_trash(path, to);
+        // 先记下从哪来、几时删的，再挪文件（规范要的次序：记了没挪成的由回收站自己清）
+        const note = fmt.alloc_print(a, $"{info}/{leaf}.trashinfo");
+        defer mem.free(a, note);
+        const t = time.DateTime.now_local();
+        var text = collections.RawList(u8){};
+        defer text.deinit(a);
+        text.append_slice(a, "[Trash Info]\nPath=");
+        const hex = "0123456789ABCDEF";
+        for ch in path[0..end] { // 路径照 URL 的规矩转义（规范要的）
+            const plain = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9')
+                or ch == '/' or ch == '-' or ch == '_' or ch == '.' or ch == '~';
+            if (plain) {
+                text.push(a, ch);
+            } else {
+                text.append_slice(a, &.{ '%', hex[ch >> 4], hex[ch & 15] });
+            }
+        }
+        const stamp = fmt.alloc_print(
+            a, $"\nDeletionDate={t.year:04}-{t.month:02}-{t.day:02}T{t.hour:02}:{t.minute:02}:{t.second:02}\n"
+        );
+        defer mem.free(a, stamp);
+        text.append_slice(a, stamp);
+        write_file(fs, note, text.items) catch return error.unsupported;
+        moved_to_trash(path[0..end], to) catch |e| {
+            os_delete_path(note) catch {};
+            return e;
+        };
+        return;
+    }
+    return error.unsupported;
+}
+
+// 回收站的文件夹（新分配的）：Linux 是 Trash（里面有 files、info），macOS 是 ~/.Trash；没有家目录是 null
+fn trash_folder(a: mem.Allocator, mac: bool) !?[]u8 {
+    if (!mac) {
+        if (try process.env_var(a, "XDG_DATA_HOME")) |xdg| {
+            defer mem.free(a, xdg);
+            if (xdg.len != 0) return fmt.alloc_print(a, $"{xdg}/Trash");
+        }
+    }
+    const home = (try process.env_var(a, "HOME")) ?? return null;
+    defer mem.free(a, home);
+    if (home.len == 0) return null;
+    return if (mac) fmt.alloc_print(a, $"{home}/.Trash") else fmt.alloc_print(a, $"{home}/.local/share/Trash");
+}
+
+// 挪进去；挪不了的（不在同一个盘：rename 不跨盘，这里不拷）算做不到，别的错照旧报
+fn moved_to_trash(from: []const u8, to: []const u8) !void {
+    os_rename_path(from, to) catch |e| {
+        return if (e == error.not_found or e == error.access_denied) e else error.unsupported;
+    };
+}
+
 // ---------------------------------------------------------------- 临时文件夹
 
 // 一个新的、只给这次用的临时文件夹：系统的临时目录（process.temp_dir）下的 <prefix>-<16 位随机的十六进制>。
@@ -808,4 +898,76 @@ pub fn read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
 // C 的 errno（POSIX 那份的系统调用失败以后读；Windows 上不调）
 pub fn errno() i32 {
     return posix.errno();
+}
+
+import std.core.testing;
+
+test "回收站：没有的文件报 not_found，相对路径报 invalid_path（都不碰回收站）" {
+    const a = testing.allocator();
+    var tmp = try TempDir.create(a, "basalt-trash-none");
+    defer tmp.deinit();
+    const gone = fmt.alloc_print(a, $"{tmp.path}/nothing-here.txt");
+    defer mem.free(a, gone);
+    if (trash_path(a, gone)) |_| try #expect(false) else |e| try #expect(e == error.not_found);
+    if (trash_path(a, "relative.txt")) |_| try #expect(false) else |e| try #expect(e == error.invalid_path);
+}
+
+test "回收站（Linux、macOS）：文件挪进回收站的文件夹，Linux 在 info 里记着从哪来（路径转义过）；同名的加序号" {
+    if (builtin.os == .windows) return;
+    const a = testing.allocator();
+    var tmp = try TempDir.create(a, "basalt-trash");
+    defer tmp.deinit();
+    const fs = blocking();
+    // 回收站指到临时文件夹里：不动用户自己的
+    const old_data = try process.env_var(a, "XDG_DATA_HOME");
+    defer if (old_data) |x| mem.free(a, x);
+    const old_home = try process.env_var(a, "HOME");
+    defer if (old_home) |x| mem.free(a, x);
+    const data = fmt.alloc_print(a, $"{tmp.path}/data");
+    defer mem.free(a, data);
+    try process.set_env("XDG_DATA_HOME", data);
+    try process.set_env("HOME", tmp.path);
+    defer process.set_env("XDG_DATA_HOME", old_data) catch {};
+    defer process.set_env("HOME", old_home) catch {};
+    const mac = builtin.os == .macos;
+    const files = if (mac) fmt.alloc_print(a, $"{tmp.path}/.Trash") else fmt.alloc_print(a, $"{data}/Trash/files");
+    defer mem.free(a, files);
+    const one = fmt.alloc_print(a, $"{tmp.path}/my note.txt");
+    defer mem.free(a, one);
+    for round in [0..2) {
+        try write_file(fs, one, "hi");
+        try trash_path(a, one);
+        try #expect(!exists(fs, one));
+        const there = if (round == 0) fmt.alloc_print(a, $"{files}/my note.txt")
+            else fmt.alloc_print(a, $"{files}/my note.txt 2");
+        defer mem.free(a, there);
+        try #expect(is_file(fs, there));
+    }
+    if (!mac) {
+        const note = fmt.alloc_print(a, $"{data}/Trash/info/my note.txt.trashinfo");
+        defer mem.free(a, note);
+        const text = try read_file(fs, a, note);
+        defer mem.free(a, text);
+        try #expect(text.starts_with("[Trash Info]\nPath=/") and text.contains("my%20note.txt\nDeletionDate=20"));
+    }
+    // 文件夹也行
+    const dir = fmt.alloc_print(a, $"{tmp.path}/old");
+    defer mem.free(a, dir);
+    try fs.make_dir(dir);
+    try trash_path(a, dir);
+    try #expect(!exists(fs, dir));
+}
+
+@tag(.slow) // 真的往系统的回收站里放一个小文件：平时不跑（--slow 才跑）
+test "回收站（Windows）：文件进了系统的回收站，原处没有了" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var tmp = try TempDir.create(a, "basalt-trash-win");
+    defer tmp.deinit();
+    const fs = blocking();
+    const one = fmt.alloc_print(a, $"{tmp.path}/basalt-trash-test.txt");
+    defer mem.free(a, one);
+    try write_file(fs, one, "from the basalt std test");
+    try trash_path(a, one);
+    try #expect(!exists(fs, one));
 }

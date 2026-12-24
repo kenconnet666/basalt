@@ -4,6 +4,7 @@ import std.core.mem;
 import std.core.time;
 import std.core.collections;
 import std.sys.win32;
+import std.sys;
 
 pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
@@ -140,6 +141,37 @@ pub fn os_rename_path(from: []const u8, to: []const u8) !void {
     // （2026-12-14 量的：编译器把每个模块的目标文件换进缓存时一个多 40 ms）；POSIX 的 rename 也不刷盘，要落盘的另外 sync
     if (MoveFileExW(a, b, 1) == 0) return win_error();
 }
+
+// 移进回收站：shell32 的 SHFileOperationW（FO_DELETE 加 FOF_ALLOWUNDO）。shell32 用到时才载：链进来的话每个程序启动都要载它。
+// 不弹确认、不弹进度、出错不弹框。要完整的路径、不带 \\?\ 前缀，后面两个 0（它收的是一串路径）
+pub fn os_trash_path(path: []const u8) !void {
+    if (path.len < 3 or path[1] != ':') return error.invalid_path;
+    var buf: [4096]u16 = undefined;
+    const z = win32.wide_z(buf[0 .. buf.len - 1], path) ?? return error.invalid_path;
+    for *ch in z { if (ch.* == '/') ch.* = '\\'; }
+    buf[z.len + 1] = 0;
+    if (GetFileAttributesW(buf[0..].ptr) == 0xFFFF_FFFF) return win_error();
+    var lib = sys.Library.open("shell32.dll") catch return error.unsupported;
+    defer lib.deinit();
+    const run = lib.symbol(*fn (*ShFileOp) i32, "SHFileOperationW") ?? return error.unsupported;
+    var op = ShFileOp{
+        .window = null, .func = 3, .from = buf[0..].ptr, .to = null, // FO_DELETE
+        .flags = 0x0040 | 0x0010 | 0x0004 | 0x0400, // ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI
+        .aborted = 0, .mappings = null, .title = null
+    };
+    const code = run(&op);
+    if (code == 0 and op.aborted == 0) return;
+    // 它自己的一套错误码（多数是 DE_ 开头的老编号）：只分出最常见的两种
+    if (code == 5 or code == 0x78) return error.access_denied; // ACCESS_DENIED / DE_ACCESSDENIEDSRC
+    if (code == 2 or code == 3 or code == 0x7C) return error.not_found; // DE_INVALIDFILES
+    return error.unsupported;
+}
+
+// SHFILEOPSTRUCTW（64 位上照平常的对齐）
+const ShFileOp = struct {
+    window: ?*anyopaque, func: u32, from: [*]const u16, to: ?[*]const u16, flags: u16, aborted: i32,
+    mappings: ?*anyopaque, title: ?[*]const u16
+};
 
 pub fn os_make_dir_path(path: []const u8) !void {
     var wide: WidePath = undefined;
@@ -375,6 +407,7 @@ extern fn SetFileTime(h: ?*anyopaque, created: ?*const u64, accessed: ?*const u6
 extern fn ReadFile(h: ?*anyopaque, buf: [*]u8, n: u32, got: *u32, ov: ?*Overlapped) i32;
 extern fn WriteFile(h: ?*anyopaque, data: [*]const u8, n: u32, put: *u32, ov: ?*Overlapped) i32;
 extern fn GetLastError() u32;
+extern fn GetFileAttributesW(path: [*]const u16) u32;
 extern fn GetFileAttributesExW(name: [*]const u16, level: i32, out: *FileAttributeData) i32;
 extern fn DeleteFileW(name: [*]const u16) i32;
 extern fn RemoveDirectoryW(name: [*]const u16) i32;
