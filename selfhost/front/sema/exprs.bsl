@@ -2458,6 +2458,18 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
         rep(b, "S002", ix.more[0].span, $"only types with 'operator[]' take several indices");
         return error_expr(b, n.span);
     }
+    // xs[-1]（Python）：从后面数写 ^
+    if (ix.index.data == .unary and ix.index.data.unary.op == .minus and ix.index.data.unary.operand.data == .int_lit) {
+        const back = ix.index.data.unary.operand.data.int_lit;
+        rep(
+            b, "S002", ix.index.span,
+            $"an index counts from the front; from the back it's written with '^' ('xs[^1]' is the last one)"
+        );
+        b.x.c.fix(
+            fmt.alloc_print(b.al(), $"write '^{back}'"), b.at(ix.index.span), fmt.alloc_print(b.al(), $"^{back}")
+        );
+        return error_expr(b, n.span);
+    }
     const pre = new_block(b, n.span);
     const i = index_bound(b, ix.index, &base, pre);
     var checked = true;

@@ -15,7 +15,7 @@ import std.core.mem;
 import std.core.text.{Edits};
 import std.core.fmt;
 import std.io;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, Set};
 import basalt.syntax.format;
 import basalt.front.load;
 import ..build;
@@ -238,8 +238,21 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
         }
     }
     const world = w ?? return;
+    // 还有错误的文件里，警告带的改法先不套：语句坏着时“没用到”“不用 .!”是照残缺的程序推的（用到它的那条语句没解析出来），
+    // 套上去把对的代码改坏。错误改完的下一遍再查，那时的警告才作数
+    var broken: Set(u32) = .{};
+    defer broken.deinit(self.al);
+    for d in p.diags.items {
+        for u, i in p.units.items, [0..) {
+            if (u.path == d.file) _ = broken.put(self.al, i as u32);
+        }
+    }
+    for d in world.diags.items {
+        if (d.severity == .error_) _ = broken.put(self.al, d.span.unit);
+    }
     for d in world.diags.items {
         if (!self.wants(d.code)) continue;
+        if (d.severity != .error_ and broken.contains(d.span.unit)) continue;
         for f in d.fixes.items {
             var ok = !f.guess or self.guesses;
             for e in f.edits { ok = ok and mine(e.span.unit); }
@@ -999,6 +1012,75 @@ test "basalt fix：C 的 case 值: … break;、default:、Rust 的 _ => 和 .ci
         \\    const c: Color = .green;
         \\    if (c == .red) return;
         \\    _ = .{ name(c), count(2), area(Shape{ .circle = 2.0 }) };
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}
+
+test "basalt fix：返回类型前的 -> 和 :、[1, 2, 3]、s[1:3]、s[-1]、x => …、List<T>、for 的几种写法、then——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\
+        \\fn add(a: i32, b: i32) -> i32 {
+        \\    return a + b;
+        \\}
+        \\
+        \\fn sub(a: i32, b: i32): i32 {
+        \\    return a - b;
+        \\}
+        \\
+        \\fn apply(f: Fn(i32) i32, x: i32) i32 {
+        \\    return f(x);
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const zs = [1, 2, 3];
+        \\    const s = "hello";
+        \\    var list: List<i32> = List<i32>.init(mem.c_allocator());
+        \\    defer list.deinit();
+        \\    var n = apply(x => x + 1, 1) + apply((x) => x + 2, 1) + (s[1:3].len as i32) + (s[-1] as i32);
+        \\    for x of zs { n += x; }
+        \\    for (x in zs) { n += x; }
+        \\    for (const x of zs) { n += x; }
+        \\    foreach (x in zs) { n += x; }
+        \\    const k: i32 = if n > 0 then 1 else 2;
+        \\    list.push(add(n, k) + sub(n, k));
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.core.mem;
+        \\import std.core.collections.{List};
+        \\
+        \\fn add(a: i32, b: i32) i32 {
+        \\    return a + b;
+        \\}
+        \\
+        \\fn sub(a: i32, b: i32) i32 {
+        \\    return a - b;
+        \\}
+        \\
+        \\fn apply(f: Fn(i32) i32, x: i32) i32 {
+        \\    return f(x);
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const zs = [_]i32{ 1, 2, 3 };
+        \\    const s = "hello";
+        \\    var list: List(i32) = List(i32).init(mem.c_allocator());
+        \\    defer list.deinit();
+        \\    var n = apply(|x| => x + 1, 1) + apply(|x| => x + 2, 1) + (s[1..3].len as i32) + (s[^1] as i32);
+        \\    for x in zs { n += x; }
+        \\    for x in zs { n += x; }
+        \\    for x in zs { n += x; }
+        \\    for x in zs { n += x; }
+        \\    const k: i32 = if (n > 0) 1 else 2;
+        \\    list.push(add(n, k) + sub(n, k));
         \\}
         \\
     ;

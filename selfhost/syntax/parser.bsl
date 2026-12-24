@@ -129,6 +129,9 @@ fn bracket_delta(k: Tok) i32 {
     };
 }
 
+// 带括号的逐项循环各段的记号下标
+const ItemsFor = struct { name: usize, sep: usize, close: usize };
+
 // C 式数数的 for 各段的记号下标：名字；lo、hi 的头一个记号和结束的分号；右括号
 const CountingFor = struct {
     name: usize,
@@ -441,6 +444,52 @@ const Parser = struct {
         return true;
     }
 
+    // 现在在 < 上、前面是个大写开头的名字：配它的 > 的下标（中间只有类型的记号）；不像类型参数是 0
+    fn angle_close(self: *const Parser) usize {
+        if (self.pos == 0 or self.t[self.pos - 1].kind != .identifier) return 0;
+        const first = self.text(self.pos - 1)[0];
+        if (first < 'A' or first > 'Z') return 0;
+        var depth: i32 = 0;
+        var i = self.pos;
+        while (i < self.t.len) {
+            switch (self.t[i].kind) {
+                .lt => depth += 1,
+                .gt => depth -= 1,
+                .shr => depth -= 2,
+                .identifier, .comma, .dot, .star, .question, .l_bracket, .r_bracket, .kw_const => {},
+                else => return 0,
+            }
+            if (depth <= 0) return if (depth == 0 and i > self.pos + 1) i else 0;
+            i += 1;
+        }
+        return 0;
+    }
+
+    // 现在在 => 上：前面是别的语言的 lambda 的参数（x 或者 (x, y)，括号里只有名字、逗号、冒号和类型）时，参数开头的记号下标；
+    // 不是就是 self.pos
+    fn bare_lambda(self: *const Parser) usize {
+        if (self.pos == 0) return self.pos;
+        const before = self.t[self.pos - 1].kind;
+        if (before == .identifier) {
+            // 名字前面得是一个值开始的地方（= ( , return）：a.b => 这些不算
+            if (self.pos < 2) return self.pos;
+            const lead = self.t[self.pos - 2].kind;
+            return if (lead == .eq or lead == .l_paren or lead == .comma or lead == .kw_return) self.pos - 1
+                else self.pos;
+        }
+        if (before != .r_paren) return self.pos;
+        var i = self.pos - 1;
+        while (i > 0) {
+            i -= 1;
+            switch (self.t[i].kind) {
+                .l_paren => return i,
+                .identifier, .comma, .colon, .star, .question, .l_bracket, .r_bracket, .kw_const, .dot => {},
+                else => return self.pos,
+            }
+        }
+        return self.pos;
+    }
+
     // if (x = 1)、while (x = next())：等着 ) 时碰上 =，而且这层括号是 if / while 的条件
     fn assign_in_condition(self: *const Parser, what: []const u8) bool {
         if (what != "')'" or self.cur() != .eq) return false;
@@ -461,6 +510,25 @@ const Parser = struct {
         if (self.cur() == .colon and self.peek(1) == .colon and self.glued(self.pos))
             return self.written(self.cur_span().to(self.span_of(self.pos + 1)), ".");
         if (self.typeless_var(what)) return self.written(.{ .begin = before.end, .end = before.end }, ":");
+        if (self.cur() == .lt and what != "'('" and self.angle_close() != 0) {
+            // List<i32>、Map<K, List<V>>：尖括号都换成圆括号（里面只有类型的记号）
+            const close = self.angle_close();
+            const text = mem.dupe(self.a, u8, self.src[self.cur_span().begin..self.t[close].end]);
+            for *ch in text {
+                if (ch.* == '<') ch.* = '(';
+                if (ch.* == '>') ch.* = ')';
+            }
+            return self.written(self.cur_span().to(self.span_of(close)), text);
+        }
+        if (self.cur() == .fat_arrow and self.bare_lambda() != self.pos) {
+            // x => …、(x, y) => …：参数放进两条竖线里
+            const from = self.bare_lambda();
+            const inner = if (self.t[from].kind == .l_paren) self.src[self.t[from].end..before.begin]
+                else self.src[self.t[from].begin..before.end];
+            return self.written(
+                self.span_of(from).to(self.span_of(self.pos - 1)), fmt.alloc_print(self.a, $"|{inner}|")
+            );
+        }
         if (self.assign_in_condition(what)) return self.written(self.cur_span(), "==");
         if (what == "an expression") {
             if (before.kind == .plus_plus) return self.written(self.span_of(self.pos - 1), " += 1");
@@ -498,6 +566,11 @@ const Parser = struct {
         if (k == .kw_if and what == "';'" and !self.newline_before())
             return "a conditional value puts the condition first: 'if (cond) a else b'";
         if (self.typeless_var(what)) return "the type follows a colon: 'var NAME: TYPE = …'";
+        if (k == .lt and what == "'('")
+            return "type parameters are ordinary parameters here: 'fn first(T: type, xs: []const T) T'; or name one where it's first used, with a '$' ('xs: []const $T')";
+        if (k == .lt and self.angle_close() != 0) return "type arguments go in parentheses: 'List(i32)'";
+        if (k == .fat_arrow and self.bare_lambda() != self.pos)
+            return "a lambda's parameters go between bars: '|x| => x + 1'";
         if (self.assign_in_condition(what)) return "'=' assigns: to compare write '==' (a condition can't assign)";
         if (what.starts_with("a declaration")) {
             const word = self.cur_text();
@@ -1204,6 +1277,13 @@ const Parser = struct {
                     "the return type follows the ')' directly, without '->': 'fn f(a: i32) i32'",
                     .{ .title = "remove the '->'", .begin = gone.begin, .end = gone.end, .text = "" }
                 );
+            } else if (self.cur() == .colon) { // fn f(): T
+                const colon = self.cur_span();
+                self.remark(
+                    colon, "the return type follows the ')' directly, without ':': 'fn f(a: i32) i32'",
+                    .{ .title = "remove the ':'", .begin = self.t[self.pos - 1].end, .end = colon.end, .text = "" }
+                );
+                _ = self.advance();
             }
             f.ret = self.declared_type();
         }
@@ -1421,6 +1501,22 @@ const Parser = struct {
     }
 
     fn reject_chained_comparison(self: *Parser) void {
+        // List<i32>.init(…)、Box<T>{ … }：读成了 List < i32 > …，现在在 > 上
+        if (!self.silenced
+                and self.cur() == .gt
+                and self.pos >= 3
+                and self.t[self.pos - 2].kind == .lt
+                and self.t[self.pos - 3].kind == .identifier
+                and (self.peek(1) == .dot or self.peek(1) == .l_paren or self.peek(1) == .l_brace)) {
+            const first = self.text(self.pos - 3)[0];
+            if (first >= 'A' and first <= 'Z') {
+                const whole = self.span_of(self.pos - 2).to(self.cur_span());
+                const inner = self.src[self.t[self.pos - 2].end..self.cur_span().begin];
+                self.error_at(whole, "type arguments go in parentheses: 'List(i32)'");
+                self.diags.list.items[^1].fix = self.written(whole, fmt.alloc_print(self.a, $"({inner})"));
+                return;
+            }
+        }
         if (binary_prec(self.cur()) == prec_cmp or self.at_membership() or self.is_ident("is")) {
             self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
         }
@@ -1578,9 +1674,73 @@ const Parser = struct {
                 return self.make(self.since(start), .{ .try_expr = e });
             },
             .star, .star_star, .question, .question2 => return self.type_prefix(),
-            .l_bracket => return self.postfix(self.type_prefix(), flags), // [3]u8{ … }
+            .l_bracket => {
+                if (self.list_in_brackets()) |close| { // [1, 2, 3]（别的语言的数组）：报一条、带改法，照 .{ 1, 2, 3 } 接着解析
+                    const whole = self.cur_span().to(self.span_of(close));
+                    const inner = self.src[self.cur_span().end..self.t[close].begin];
+                    // 元素都是同一种字面量的，改法带上类型（[_]i32{ … }）；别的写 .{ … }
+                    const first = self.peek(1);
+                    var same = first == .int_lit or first == .float_lit or first == .string_lit;
+                    var i = self.pos + 1;
+                    while (i < close) {
+                        same = same and self.t[i].kind == (if (i % 2 == self.pos % 2) Tok.comma else first);
+                        i += 1;
+                    }
+                    const elem = if (!same) ""
+                        else if (first == .int_lit) "i32"
+                        else if (first == .float_lit) "f64"
+                        else "[]const u8";
+                    const text = if (same) fmt.alloc_print(self.a, $"[_]{elem}{{ {inner.trim()} }}")
+                        else fmt.alloc_print(self.a, $".{{ {inner.trim()} }}");
+                    self.remark(
+                        whole,
+                        "an array is written with its type in front, '[_]i32{ 1, 2, 3 }' (just '.{ 1, 2, 3 }' where the type is known)",
+                        self.written(whole, text)
+                    );
+                    self.mark_broken(); // 照 .{ … } 接着解析，类型多半落不上：这条语句里连带的不报
+                    self.t[self.pos].kind = .dot_brace;
+                    self.t[close].kind = .r_brace;
+                    const list = self.postfix(self.primary(flags), flags);
+                    self.mend();
+                    return list;
+                }
+                return self.postfix(self.type_prefix(), flags); // [3]u8{ … }
+            },
             else => return self.postfix(self.primary(flags), flags),
         }
+    }
+
+    // 现在在 [ 上：是别的语言的数组字面量（这一层里有逗号，[N]T 里没有）时，配它的 ] 的下标
+    fn list_in_brackets(self: *const Parser) ?usize {
+        var depth: i32 = 0;
+        var commas = false;
+        var i = self.pos;
+        while (i < self.t.len and self.t[i].kind != .eof) {
+            const k = self.t[i].kind;
+            if (k == .semicolon) return null;
+            depth += bracket_delta(k);
+            if (depth == 0) return if (commas) i else null;
+            if (depth == 1 and k == .comma) commas = true;
+            i += 1;
+        }
+        return null;
+    }
+
+    // 现在在 { 上、是一个值的位置（= ( , return 后面）：C 的 {1, 2, 3}、别的语言的 {"a": 1}。里面有分号的是块，不算
+    fn braces_as_value(self: *const Parser) bool {
+        if (self.pos == 0) return false;
+        const lead = self.t[self.pos - 1].kind;
+        if (lead != .eq and lead != .l_paren and lead != .comma and lead != .kw_return) return false;
+        var depth: i32 = 0;
+        var i = self.pos;
+        while (i < self.t.len and self.t[i].kind != .eof) {
+            const k = self.t[i].kind;
+            if (k == .semicolon) return false;
+            depth += bracket_delta(k);
+            if (depth == 0) return true;
+            i += 1;
+        }
+        return false;
     }
 
     // 只在声明的类型位置吃掉 |。值里的 a as u32 | b 仍然是按位或。
@@ -1909,6 +2069,13 @@ const Parser = struct {
                     if (self.newline_before()) return e; // 下一行开头的 [ 不是下标
                     _ = self.advance();
                     const idx = self.expr(0);
+                    if (self.cur() == .colon) { // s[1:3]（Python、Go）：报一条、带改法，照 s[1..3] 接着解析
+                        self.remark(
+                            self.cur_span(), "a slice is written with '..': 's[lo..hi]' (hi left out)",
+                            self.written(self.cur_span(), "..")
+                        );
+                        self.t[self.pos].kind = .dot2;
+                    }
                     if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
                         if (self.cur() == .dot2_eq)
                             self.error_at(
@@ -2023,6 +2190,18 @@ const Parser = struct {
         _ = self.advance(); // if
         var cond = self.condition();
         const cap = self.cond_binding(&cond);
+        if (self.is_ident("then")) { // if c then a else b：去掉 then（连它后面的空白）
+            self.remark(
+                self.cur_span(), "there's no 'then' here: 'if (cond) a else b'",
+                .{
+                    .title = "remove 'then'",
+                    .begin = self.cur_span().begin,
+                    .end = self.t[self.pos + 1].begin,
+                    .text = ""
+                }
+            );
+            _ = self.advance();
+        }
         const then = self.branch();
         var otherwise: ?*Node = null;
         var else_cap: ?*Capture = null;
@@ -2302,6 +2481,19 @@ const Parser = struct {
         var operands = List(*Node).init(self.a);
         var comptime_source = false;
         if (self.cur() == .l_paren) {
+            if (self.items_for()) |it| { // for (x in xs)、for (const x of xs)、for (auto x : xs)
+                const whole = self.cur_span().to(self.span_of(it.close));
+                const items = self.src[self.t[it.sep + 1].begin..self.t[it.close - 1].end];
+                self.remark(
+                    whole, "a loop over items is written 'for item in items { … }' (no parentheses)",
+                    self.written(whole, fmt.alloc_print(self.a, $"{self.text(it.name)} in {items}"))
+                );
+                caps.push(.{ .name = self.text(it.name), .span = self.span_of(it.name) });
+                self.pos = it.sep + 1;
+                operands.push(self.loop_range(0));
+                self.pos = it.close + 1;
+                return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), false);
+            }
             const c = self.counting_for()
                 ?? return self.reject_block(
                     start,
@@ -2337,7 +2529,17 @@ const Parser = struct {
                 caps.push(cap);
                 if (!self.accept(.comma)) break;
             }
-            if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
+            if (self.is_ident("in")) {
+                self.keyword();
+            } else if (self.is_ident("of")) { // for x of xs（JavaScript）
+                self.remark(
+                    self.cur_span(), "a loop goes 'for item in items' ('in', not 'of')",
+                    self.written(self.cur_span(), "in")
+                );
+                _ = self.advance();
+            } else {
+                _ = self.error_expected("'in' after the loop variable");
+            }
             comptime_source = self.accept(.kw_comptime);
             while (true) {
                 const item = self.loop_range(no_init | array_init);
@@ -2345,6 +2547,13 @@ const Parser = struct {
                 if (!self.accept(.comma)) break;
             }
         }
+        return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), comptime_source);
+    }
+
+    // for 的头解析完以后：循环体
+    fn for_body(
+        self: *Parser, start: usize, label: []const u8, captures: []Capture, operands: []*Node, comptime_source: bool
+    ) *Node {
         if (self.cur() != .l_brace) {
             _ = self.error_expected("a braced loop body");
             return self.make(self.since(start), .error_node);
@@ -2356,14 +2565,30 @@ const Parser = struct {
             );
         }
         const f = mem.create(self.a, For);
-        f.* = .{
-            .operands = operands.to_owned_slice(),
-            .captures = caps.to_owned_slice(),
-            .body,
-            .label,
-            .comptime_source
-        };
+        f.* = .{ .operands, .captures, .body, .label, .comptime_source };
         return self.make(self.since(start), .{ .for_loop = f });
+    }
+
+    // 带括号的逐项循环（现在在 ( 上）：for (x in xs)、for (const x of xs)、for (auto x : xs)、for (T x : xs)。
+    // 认得出给名字、分隔（in / of / :）、右括号的记号下标
+    fn items_for(self: *const Parser) ?ItemsFor {
+        var depth: i32 = 0;
+        var sep: usize = 0;
+        var i = self.pos;
+        while (i < self.t.len and self.t[i].kind != .eof) {
+            const k = self.t[i].kind;
+            if (k == .semicolon or k == .l_brace or k == .r_brace) return null;
+            depth += bracket_delta(k);
+            if (depth == 0) break;
+            const word = k == .identifier and (self.text(i) == "in" or self.text(i) == "of");
+            if (depth == 1 and sep == 0 and i > self.pos and (word or k == .colon)) sep = i;
+            i += 1;
+        }
+        const name = sep -| 1;
+        if (sep == 0 or i >= self.t.len or sep + 1 >= i or name <= self.pos or self.t[name].kind != .identifier)
+            return null;
+        if (name - self.pos > 3) return null; // 名字前面最多两个词（const、类型）
+        return .{ .name, .sep, .close = i };
     }
 
     fn istring(self: *Parser) *Node {
@@ -2398,6 +2623,22 @@ const Parser = struct {
         const s = self.cur_span();
         switch (self.cur()) {
             .identifier => {
+                if (self.is_ident("foreach") and (self.peek(1) == .l_paren or self.peek(1) == .identifier)) {
+                    self.remark(
+                        self.cur_span(), "'foreach' is written 'for' here", self.written(self.cur_span(), "for")
+                    );
+                    return self.for_loop(start, "");
+                }
+                if (self.is_ident("do") and self.peek(1) == .l_brace) {
+                    self.error_at(
+                        self.cur_span(), "there's no 'do … while' here: write 'while (true) { …; if (!cond) break; }'"
+                    );
+                    _ = self.advance();
+                    self.skip_group(); // { … }
+                    if (self.accept(.kw_while)) self.skip_group(); // while (…)
+                    self.mend();
+                    return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+                }
                 if (self.is_ident("inline") and self.peek(1) == .kw_while)
                     return self.unsupported(start, "'inline while' isn't part of basalt: use 'while'");
                 if (self.is_ident("inline") and self.peek(1) == .kw_for)
@@ -2558,9 +2799,30 @@ const Parser = struct {
             .kw_if => return self.if_expr(),
             .kw_while => return self.while_loop(start, ""),
             .kw_for => return self.for_loop(start, ""),
-            .l_brace => return self.reject_block(
-                start, "standalone blocks are not supported; move the statements into the enclosing body or a function"
-            ),
+            .l_brace => {
+                if (self.braces_as_value()) {
+                    // {"a": 1}、{a: 1}：没有这样的字面量
+                    if ((self.peek(1) == .string_lit or self.peek(1) == .identifier) and self.peek(2) == .colon)
+                        return self.reject_block(
+                            start,
+                            "there's no map literal here: a struct value is '.{ .name = value }'; keys known only at run time go in a HashMap ('m.put(a, key, value)')"
+                        );
+                    // {1, 2, 3}（C 的初始化）：报一条、带改法，照 .{ 1, 2, 3 } 接着解析
+                    self.remark(
+                        self.cur_span(), "a list of values in braces is written with a dot in front: '.{ 1, 2, 3 }'",
+                        self.written(self.cur_span(), ".{")
+                    );
+                    self.mark_broken(); // 要的是切片时还差一个 &：这条语句里连带的不报
+                    self.t[self.pos].kind = .dot_brace;
+                    const list = self.primary(flags);
+                    self.mend();
+                    return list;
+                }
+                return self.reject_block(
+                    start,
+                    "standalone blocks are not supported; move the statements into the enclosing body or a function"
+                );
+            },
             .kw_return => {
                 _ = self.advance();
                 const v: ?*Node = if (self.can_start_expr()) self.expr(flags) else null;
