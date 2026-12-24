@@ -794,8 +794,8 @@ pub const Server = struct {
         const a = arena.allocator();
         const path = lsp.uri_to_path(a, uri);
         var started = self.begin_latest(srv, a, uri, path) ?? return;
-        var job = started.job;
-        defer job.deinit();
+        defer started.job.deinit();
+        const job = &started.job;
         job.entry_only = true;
         job.cancel = stop;
         const an = job.run();
@@ -1033,8 +1033,8 @@ pub const Server = struct {
         var first: ?Glance = if (whole) null else self.start_glance(srv, uri); // 要从头查（加了 import、改了声明）：先出这一个文件的
         defer self.end_glance(&first);
         var started = self.begin_latest(srv, a, uri, path) ?? return; // 查的时候不占着会话：别的文档的分析、补全照样做
-        var job = started.job;
-        defer job.deinit();
+        defer started.job.deinit();
+        const job = &started.job;
         const flag = self.start_running(uri);
         job.cancel = flag;
         const an = job.run();
