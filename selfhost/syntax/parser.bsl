@@ -243,7 +243,8 @@ const Parser = struct {
     stmt_from: usize = 0, // 正在解析的语句 / 顶层声明从哪个记号起
     broken: RawList(Span) = .{}, // 同 Module.broken
     keywords: RawList(Span) = .{},
-    attr_args: RawList(Span) = .{},
+    members: RawList(Span) = .{}, // 同 Module.members
+    init_names: RawList(Span) = .{},
     needs: ast.ModuleNeeds = .{},
     test_context: bool = false,
 
@@ -260,7 +261,8 @@ const Parser = struct {
             .needs = self.needs,
             .keywords = self.keywords.to_owned_slice(self.a),
             .broken = self.broken.to_owned_slice(self.a),
-            .attr_args = self.attr_args.to_owned_slice(self.a),
+            .members = self.members.to_owned_slice(self.a),
+            .init_names = self.init_names.to_owned_slice(self.a),
         };
     }
 
@@ -1000,10 +1002,9 @@ const Parser = struct {
             const sp = self.since(start);
             var at = Attr{ .name = self.src[sp.begin + 1 .. sp.end], .span = sp };
             if (self.cur() == .l_paren and !self.newline_before()) at.args = self.args();
-            for x in at.args { // .always、.eq：名字的位置记下来（着色）
+            for x in at.args {
                 if (x.data != .enum_lit) continue;
                 if (at.name == "derive" and x.data.enum_lit == "hash") self.needs.hash = true;
-                self.attr_args.push(self.a, .{ .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end });
             }
             out.push(at);
         }
@@ -2701,6 +2702,7 @@ const Parser = struct {
             if (self.cur() == .dot and self.peek(1) == .identifier and self.peek(2) == .eq) {
                 _ = self.advance();
                 name = self.expect_ident(&name_span);
+                self.init_names.push(self.a, name_span);
                 _ = self.advance(); // =
             } else if (self.foreign_field(0)) { // x: 1、x = 1：说这里怎么写，照 .x = 1 接着解析
                 const whole = self.cur_span().to(self.span_of(self.pos + 1));
@@ -3595,6 +3597,7 @@ const Parser = struct {
                 _ = self.advance();
                 var ns: Span = .{};
                 const name = self.expect_ident(&ns);
+                if (name.len != 0) self.members.push(self.a, ns);
                 return self.make(self.since(start), .{ .enum_lit = name });
             },
             .builtin => {

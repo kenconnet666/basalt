@@ -435,7 +435,8 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     u.text = text;
     u.module.needs = fresh.needs;
     u.module.keywords = fresh.keywords;
-    u.module.attr_args = fresh.attr_args;
+    u.module.members = fresh.members;
+    u.module.init_names = fresh.init_names;
     _ = w.doc_lines.remove(unit);
     w.allows[unit].clear();
     module.collect_allows(c);

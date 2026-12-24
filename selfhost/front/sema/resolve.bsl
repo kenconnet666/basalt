@@ -3295,6 +3295,12 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
                     x, "S025", a.span,
                     $"'@like(T)' goes on a '$T' parameter: a '.{{ … }}' given to it takes the types of T's fields"
                 );
+            } else if (w.opts.index != null) {
+                // LSP：@like(Q.Target) 里的类型平时到调用处给了 .{ … } 才解析；这里照实例的绑定解析一遍，只为登记
+                //（着色、跳转；报的错丢掉，该报的调用处会报）
+                const mark = w.mark();
+                _ = resolve_type(x, a.args[0]);
+                w.rewind(mark);
             }
         }
         if (p.value == null and seen_default)

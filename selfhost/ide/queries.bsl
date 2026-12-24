@@ -1872,9 +1872,14 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
     for k in an.prog.units.items[unit].module.keywords {
         toks.push(.{ .begin = k.begin, .end = k.end, .ty = t_keyword, .mods = 0, .seq = toks.items.len as u32 });
     }
-    for k in an.prog.units.items[unit].module.attr_args {
+    // 兜底（后记的，同一处有登记的就让给它）：.名字 当枚举成员、字面量里的 .名字 = 当字段——类型算不出来的、
+    // 编译期走不到的那支里的、属性的实参（@inline(.always)）也有颜色
+    for k in an.prog.units.items[unit].module.members {
         toks.push(.{ .begin = k.begin, .end = k.end, .ty = t_enum_member, .mods = 0, .seq = toks.items.len as u32 });
-    } // @inline(.always) 的 always
+    }
+    for k in an.prog.units.items[unit].module.init_names {
+        toks.push(.{ .begin = k.begin, .end = k.end, .ty = t_property, .mods = 0, .seq = toks.items.len as u32 });
+    }
     toks.items.sort_by(tk_less);
     var data = List(u32).init(a);
     var line: u32 = 0;
@@ -3001,6 +3006,56 @@ test "LSP：没人用的泛型里推不出来的地方照样着色——类型�
     // 类型算不出的编译期参数、类型函数里写的类型的方法的参数：都跳到参数自己
     try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "which), children, opts"), .utf16))
         .index_of("\"line\":62,") != null);
+}
+
+test "LSP：@like(Q.Target) 里的类型名着色、能跳；类型算不出来的地方，.名字 当枚举成员、字面量里的 .名字 = 当字段兜底着色" {
+    const source =
+        \\const Row = struct { id: u32 };
+        \\fn Plan(E: type) type {
+        \\    return struct {
+        \\        pub const Target = E;
+        \\    };
+        \\}
+        \\fn Bound(Q: type) type {
+        \\    return struct {
+        \\        q: Q,
+        \\        pub fn set(self: Bound(Q), @like(Q.Target) sets: $S) usize {
+        \\            _ = self;
+        \\            return #fields(S).len;
+        \\        }
+        \\    };
+        \\}
+        \\fn wrap(v: $V) ?V {
+        \\    return v;
+        \\}
+        \\fn take(x: $X) usize {
+        \\    return #fields(X).len;
+        \\}
+        \\fn probe(E: type, old: E) usize {
+        \\    var n: usize = 0;
+        \\    for f in #fields(E) {
+        \\        const v = wrap(#field(old, f.name));
+        \\        if (v is .null_) n += 1;
+        \\        n += take(.{ .base = v });
+        \\    }
+        \\    return n;
+        \\}
+        \\pub fn main() void {
+        \\    const b = Bound(Plan(Row)){ .q = .{} };
+        \\    _ = b.set(.{ .id = 1 });
+        \\}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "like_and_fallback", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, a, u, .utf16).data;
+    try #expect(token_kind_at(data, 9, 41) != null and token_kind_at(data, 9, 43) != null); // @like 里的 Q、Target
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "Q.Target) sets"), .utf16)).index_of("\"line\":6,") != null);
+    try #expect(token_kind_at(data, 25, 18) == 8); // is .null_：v 的类型在没实例的泛型里算不出来，照写法是枚举成员
+    try #expect(token_kind_at(data, 26, 22) == 7); // .base =：字面量的类型不知道，照写法是字段
 }
 
 test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的那一行（翻出来的节点自己没有位置）" {
