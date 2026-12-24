@@ -397,13 +397,27 @@ const Parser = struct {
             return null;
         }
         const da = self.diags.a;
+        // 要名字的地方写了关键字（字段叫 error、变量叫 type）：带上反引号就是名字
+        const keyword = (what == "a name" or what.starts_with("a field") or what.starts_with("a member"))
+            and #tag_name(self.cur()).starts_with("kw_");
         const msg = if (self.foreign(what)) |way| mem.dupe(da, u8, way)
             else if (self.cur() == .eof) fmt.alloc_print(da, $"expected {what}, found end of file")
+            else if (self.cur() == .kw_self_type and keyword) mem.dupe(
+                da, u8,
+                "'Self' can't be declared: it always means the type whose braces it's written in; give this another name"
+            )
+            else if (keyword) fmt.alloc_print(
+                da,
+                $"expected {what}, found the keyword '{self.cur_text()}': as a name it's written in backticks, '`{self.cur_text()}`'"
+            )
             else fmt.alloc_print(da, $"expected {what}, found '{self.cur_text()}'");
         self.silenced = true;
         self.mark_broken();
         const d = self.report(self.cur_span(), msg) ?? return null;
-        if (self.foreign_fix(what)) |fix| self.diags.list.items[d].fix = fix;
+        if (self.foreign_fix(what)) |fix| self.diags.list.items[d].fix = fix
+        else if (keyword and self.cur() != .kw_self_type) self.diags.list.items[d].fix = self.written(
+            self.cur_span(), fmt.alloc_print(self.a, $"`{self.cur_text()}`")
+        );
         return d;
     }
 

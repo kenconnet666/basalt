@@ -1573,7 +1573,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                 t = it;
             }
         }
-    } else {
+    } else if (v.name.len != 0) { // 名字都没读出来的（const defer = …）：语法错已经报了
         rep(b, "S019", v.name_span, $"a local needs an initial value (write '= undefined' to leave it uninitialized)");
     }
     var ty = t ?? b.tt().error_t;

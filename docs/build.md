@@ -582,6 +582,8 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   把模块里的函数当成方法调（用例 `sema/function_not_method.bsl`）：`io.blocking().read_file(a, path)`——接收者上没有这个方法，
   但这个文件 import 的模块里（或者点名 import 的、这个文件自己的）有同名的函数、第一个参数正是这个类型，说“'io.read_file' is a function, not a method”
   和怎么调（值写在第一个实参）；接口类型和普通类型都说（`spelling.function_not_method`）。
+  要名字的地方写了关键字（用例 `syntax/keyword_as_name.bsl`）：字段叫 `error`、变量叫 `defer`——说它是关键字、带上反引号就是名字（`` `error` ``），带改法；
+  `const Self = …` 单独说 Self 不能声明。名字没读出来的声明不再连带报 S019。
   猜的方法名（用例 `sema/near_misses3.bsl`）：多了、少了开头或结尾几个词的也提（`last_index_of_byte` → `last_index_of`、`trim_whitespace` → `trim`，`std.core.text` 的 `Nearest`）。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。
