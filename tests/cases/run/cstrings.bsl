@@ -4,6 +4,7 @@
 // #output: z 3 3 abc [*:0]u8 [:0]const u8
 // #output: back 3 xyz
 // #output: pass 4 4
+// #output: same true true true false
 import std.io;
 import std.core.mem;
 import std.core.c;
@@ -31,5 +32,10 @@ pub fn main() !void {
     const back = c.span(p);
     io.println($"back {back.len} {back}");
     io.println($"pass {plain(c.span("four"))} {takes_z("four")}");
+    // 带结尾 0 的切片和普通的切片比：哪边在左都行（两边变成装得下它们的那种）
+    const text: []const u8 = "abc";
+    var buf = [_]u8{ 'a', 'b', 'c' };
+    const loose: []u8 = &buf;
+    io.println($"same {z == text} {text == z} {z == loose} {c.span(p) == text}");
     if (strcmp("a", "a") != 0) return error.bad;
 }

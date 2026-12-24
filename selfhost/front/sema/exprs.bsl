@@ -3150,7 +3150,12 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         return !is_err(y.*.ty);
     }
     if (ta.data == .slice and tb.data == .slice and ta.data.slice.elem == tb.data.slice.elem) {
-        if (ta.data.slice.is_const) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);
+        // 两边都变成装得下它们的那一种：有一边只读就只读，有一边不带结尾的 0 就不带（z == s 和 s == z 一样能写）
+        const sa = ta.data.slice;
+        const sb = tb.data.slice;
+        const both = b.tt().slice_z(sa.elem, sa.is_const or sb.is_const, sa.zero_end and sb.zero_end);
+        if (ta != both) x.* = coerce(b, x.*, both);
+        if (tb != both) y.* = coerce(b, y.*, both);
         return true;
     }
     if (ta.data == .pointer and tb.data == .pointer) {
