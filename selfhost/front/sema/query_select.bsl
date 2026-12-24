@@ -680,12 +680,7 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
         return null;
     }
     const rel = src.data.field.name;
-    if (count.* >= 4) { // 范围变量号 4..7 留给嵌套投影（ORM 的 check_tree 按 8 个算）
-        rep(b, "S002", qn.span, $"a query has at most 4 nested projections");
-        cx.failed = true;
-        return null;
-    }
-    const vi = 4 + count.*;
+    const vi = nested_var_base + count.*;
     count.* += 1;
     const my_src = cx.call(cx.field(owner_src, "rel"), mem.dupe(cx.al(), *ast.Node, &.{cx.str(rel)}));
     cx.extra.push(cx.al(), .{ .name = c0.name, .idx = vi, .src = my_src });

@@ -22,8 +22,6 @@ pub fn is_sql_source(b: *Body, t: *Type) bool {
         and (method_of(b.x.c.w, t, "run_query") != null or nd.generic_fns.contains("run_query")); // run_query 带 $R，是泛型方法
 }
 
-const max_joins = 15; // 加上 from 的一共十六张表（ORM 按它定长：query/run/source.bsl 的 max_tables；用户 2026-12-24 定从十张调大）
-
 // 一条查询：按写的先后收下各子句（clause），再是 select，最后拼成 源.run_query(树, &参数们, |u| => 选的值) 的调用（call）
 const Plan = struct {
     cx: Cx,
@@ -269,11 +267,7 @@ const Plan = struct {
         for name, i in cx.vars.items, [0..) {
             if (self.group == null and self.nullable.items[i]) mark_opt(body, name); // 分组以后只有 g，它不可空
         }
-        const srcs = cx.join_srcs.items;
-        if (srcs.len > max_joins) {
-            self.bad(cx.span, $"a query on a SQL source joins at most {max_joins} other sources");
-            return null;
-        }
+        const srcs = cx.join_srcs.items; // 连几张表这里不设限：数据源自己有上限的（basalt-query 按张数定长）由它的 run_join 在编译期报
         var args = RawList(*ast.Node){};
         args.push(al, self.tree());
         const params = mem.alloc(al, ast.InitItem, cx.params.items.len);

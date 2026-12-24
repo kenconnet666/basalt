@@ -25,8 +25,11 @@ pub const Relation = struct {
 // 子查询读的表：rel 不空时 node 是关系的基（实体）的节点号；空的是 Cx.frees 的下标
 pub const SubOwner = struct { node: u32, rel: []const u8, target: ?*Type };
 
-// 第一个关系上固定的条件的范围变量号（再往后一个一个加）：编译期的校验不查这些号的字段（条件函数在声明时查过了）
-pub const filter_var_base: usize = 32;
+// 范围变量的号分三段、互不相撞（表连得再多也一样）：0 起是各张表（from、join 的），紧跟着是 any / count 的 lambda 参数；
+// nested_var_base 起是嵌套投影的内层变量；filter_var_base 起是关系上固定的条件的变量（编译期的校验不查这一段的字段：
+// 条件函数在声明时查过了）。ORM 那边只按“比不比 filter_var_base 小”分，别名自己另排，号多大都不影响出的 SQL
+pub const nested_var_base: usize = 1 << 16;
+pub const filter_var_base: usize = 1 << 17;
 
 pub const Homed = struct { node: *ast.Node, sym: *Symbol };
 
@@ -40,7 +43,7 @@ pub const Cx = struct {
     path_depth: u8 = 0, // note_path 走到第几层直达关系
     filters: RawList(ast.InitItem) = .{}, // 用到的关系上固定的条件（Tree.rel_filters）：实体名、关系名、范围变量号、条件的节点
     filter_keys: RawList([]const u8) = .{}, // 记过的（实体名.关系名）
-    remaps: RawList([2]usize) = .{}, // 序列化关系的条件时：范围变量号 [0] 写成 [1]（条件的变量用 32 起的号）
+    remaps: RawList([2]usize) = .{}, // 序列化关系的条件时：范围变量号 [0] 写成 [1]（条件的变量用 filter_var_base 起的号）
     filter_next: usize = filter_var_base, // 下一个关系条件的变量号
     join_entities: RawList(?*Type) = .{}, // join 进来的各个源的 Entity（和 vars 里第 1 个起一一对应）：o.user_id 的字段名也对着它查、登记给 LSP
     join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
@@ -51,7 +54,7 @@ pub const Cx = struct {
     group_name: ?[]const u8 = null, // group_by 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
     group_fields: RawList([]const u8) = .{}, // 多列的键（group p by .{ .a = …, .b = … }）：各列的名字（g.key.a 按它找第几列）
     group_decl: ast.Span = .{}, // 分组的 lambda 参数 g 写在哪（g 的用处登记给 LSP 时指过去）
-    extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（下标 4 起、每项一个；不是 lambda 的参数）
+    extra: RawList(ExtraVar) = .{}, // 嵌套投影的内层范围变量（号从 nested_var_base 起、每项一个；不是 lambda 的参数）
     vars: RawList([]const u8) = .{}, // 范围变量（from 的那个，加上 any / count 的 lambda 参数）
     lambda_vars: RawList(LambdaVar) = .{}, // 正在翻的 any / count 的 lambda 参数（LSP 用）
     nodes: RawList(*ast.Node) = .{},
@@ -356,7 +359,7 @@ pub const Cx = struct {
             self.bad(fspan, "a relation's 'where' function is one 'return' of a condition (it's turned into SQL)");
             return;
         };
-        // 参数换成专用的范围变量（目标行；many_on / one_on 还有主人那一行），序列化时号写成 32 起的
+        // 参数换成专用的范围变量（目标行；many_on / one_on 还有主人那一行），序列化时号写成 filter_var_base 起的
         const tvar_name = fmt.alloc_print(self.al(), $"__rel_t{self.filter_next}");
         const oname = fmt.alloc_print(self.al(), $"__rel_o{self.filter_next}");
         const targ = self.mk(.{ .ident = tvar_name });
