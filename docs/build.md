@@ -524,7 +524,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `match (x) { … }` 照 `switch` 接着解析（带改法）、`(1, 2)` 说元组写 `.{ 1, 2 }`、`'hello'` 带换成双引号的改法（词法报过的记号语法分析器不再多报一句）。
   **没 import 就用的**（`spelling.missing_import`）：`io.println(…)` 报 `unknown name 'io': the module 'std.io' isn't imported here`，
   `List(i32)` 报在哪个模块，都带补上那条 import 的改法（插在第一条 import 前面；一条也没有时在开头的注释后面、和后面的声明隔一行；
-  一次补几条时排在一起、同一条只补一次）；表是 `std_modules` / `std_names`，路径在不在有测试核对。带参数的类型名不认识（`Mapp(i32)`）说 unknown type、给最像的，不再只说“这里要一个类型”。
+  第一条写成一处替换、不写成同一位置的插入加替换：各个编辑器套用的先后不一样；一次补几条时 `basalt fix` 头一遍套一条、下一遍别的插在它前面，同一条只补一次）；表是 `std_modules` / `std_names`，路径在不在有测试核对。带参数的类型名不认识（`Mapp(i32)`）说 unknown type、给最像的，不再只说“这里要一个类型”。
   `xs[0]` 而 xs 是 List：说元素在 `.items` 里（带改法）；HashMap 上用下标说 `.get(key)`；`p.size` 而 size 是只收接收者的方法：带补 `()` 的改法；
   `T.init()` 没有这个函数、字段都有默认值：说写 `T{}`。
   用例 `sema/other_languages.bsl`、`other_languages2.bsl`、`other_languages3.bsl`、`other_languages4.bsl`。

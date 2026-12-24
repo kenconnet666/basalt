@@ -226,18 +226,16 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     const place = import_place(text);
     const have = text[place..].starts_with("import ") or text[place..].starts_with("pub import ");
     const title = fmt.alloc_print(c.al(), $"add '{line}'");
-    const at_place = Span{ .unit = at.unit, .begin = place, .end = place };
-    const added = fmt.alloc_print(c.al(), $"{line}\n");
     if (have or place as usize >= text.len or text[place] == '\n') {
-        c.fix(title, at_place, added);
+        c.fix(title, .{ .unit = at.unit, .begin = place, .end = place }, fmt.alloc_print(c.al(), $"{line}\n"));
     } else {
-        // 这个文件的第一条 import：和后面的声明隔一行。空行写成“把后面那个字换成 换行 + 它”——一次补好几条 import 时
-        // 各条的这一处一模一样（套用时只做一次），又排在同一位置的几个插入后面，空行落在最后一条 import 下面
-        const next = Span{ .unit = at.unit, .begin = place, .end = place + 1 };
-        c.w.fix(title, &.{
-            .{ .span = at_place, .text = added },
-            .{ .span = next, .text = fmt.alloc_print(c.al(), $"\n{text[place .. place + 1]}") }
-        });
+        // 这个文件的第一条 import：和后面的声明隔一行。写成一处替换（后面那个字换成 这一行 + 空行 + 它），不写成同一位置的
+        // 一个插入加一个替换（各个编辑器套用的先后不一样）。一次查出好几条要补的，它们互相重叠：basalt fix 这一遍只套头一条，
+        // 下一遍别的插在它前面
+        c.fix(
+            title, .{ .unit = at.unit, .begin = place, .end = place + 1 },
+            fmt.alloc_print(c.al(), $"{line}\n\n{text[place .. place + 1]}")
+        );
     }
     return true;
 }

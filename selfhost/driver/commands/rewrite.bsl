@@ -709,8 +709,8 @@ test "basalt fix：match、单引号的文本、没 import 的模块和容器、
         \\// 开头的说明
         \\
         \\import std.core.mem;
-        \\import std.core.collections.{List};
         \\import std.io;
+        \\import std.core.collections.{List};
         \\
         \\const Shape = enum { circle, square };
         \\
