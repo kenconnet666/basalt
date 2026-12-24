@@ -1831,7 +1831,12 @@ const Parser = struct {
             self.remark(
                 word,
                 "there's no 'static' inside a function: a variable that outlives the call is declared outside it, at the top of the file",
-                .{ .title = "remove 'static'", .begin = word.begin, .end = self.span_of(self.pos + 1).begin, .text = "" }
+                .{
+                    .title = "remove 'static'",
+                    .begin = word.begin,
+                    .end = self.span_of(self.pos + 1).begin,
+                    .text = ""
+                }
             );
             _ = self.advance();
             return self.stmt();

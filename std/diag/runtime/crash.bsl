@@ -341,7 +341,7 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
     if (regs.walk != .none) {
         const fault = read_reg(uc, regs.pc);
         var crossed = false;
-        for pc in pcs[0..#max(n, 1) - 1] { crossed = crossed or pc -% 1 == fault; }
+        for pc in pcs[0 .. #max(n, 1) - 1] { crossed = crossed or pc -% 1 == fault; }
         if (!crossed) {
             const m = walk_frames(uc, &pcs, addr);
             if (m != 0) n = m;
