@@ -575,6 +575,10 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   说 `num.max_of(T)` / `num.min_of(T)`，`INFINITY` / `NaN` / `f64.infinity` 说 `math.inf` / `math.nan`（`spelling.limit_elsewhere`）；
   模块里没有、拼写也不像哪个导出的名字，但有同名的内建时说“it's the builtin '#max(…)'”（`math.max`、`math.sqrt`）。
   函数名写在不是函数类型的地方（用例 `sema/fn_as_argument.bsl`）：它返回的正是这里要的说忘了调它，不是就说这里要什么类型（多半实参的次序、个数不对）。
+  漏了 import 的名字（用例 `sema/import_missing_name.bsl`、`sema/import_alias.bsl`）：这个文件已经点名 import 的模块也导出它的，说“the module 'ui.dom' exports it”，
+  改法是把名字并进那条 import 的花括号（分几行写的接在最后一个名字后面）；已经 import 了、只是起了别名的说这里叫什么；
+  还没 import 的模块导出的，报错后面挂一条备注指到那个声明（同一个包里指声明它的文件，别的包指它的 `index.bsl`；三个以上的模块都有的名字不说）
+  （`spelling.missing_import`、`exported_by`）。
   猜的方法名（用例 `sema/near_misses3.bsl`）：多了、少了开头或结尾几个词的也提（`last_index_of_byte` → `last_index_of`、`trim_whitespace` → `trim`，`std.core.text` 的 `Nearest`）。
   **S118**（警告，自己定的）：普通字符串里写了 `{名字}`、名字又是这里的局部变量——多半忘了 `$`，改法是补上；报了的名字算用过（不然“没用到、改名 `_n`”的改法和它撞）。
   提示里教的写法都有用例保证编得过。

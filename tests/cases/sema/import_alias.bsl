@@ -4,5 +4,5 @@ import ._modules.lib.{Point as P, twice as double};
 pub fn main() void {
     const p = P{ .x = double(2) };
     _ = p;
-    _ = twice(2); // #error(S001): unknown function 'twice'
+    _ = twice(2); // #error(S001): unknown function 'twice': it's imported here under the name 'double' ('import ._modules.lib.{twice as double};')
 }

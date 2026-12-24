@@ -477,11 +477,49 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
     return false;
 }
 
-/// 不认识的名字 name（at 处）是标准库里要 import 才有的——模块（io.println(…) 的 io，后面跟着点才算）、容器（List）：
-/// 说 import 哪个，带补上那条 import 的改法。报了是 true。what：name / function / type（报错里的叫法）
+/// 不认识的名字 name（at 处）是标准库里要 import 才有的——模块（io.println(…) 的 io，后面跟着点才算）、容器（List），
+/// 或者这个文件已经点名 import 的某个模块也导出它（import ui.dom.{Cx, Node}; 里漏了 button）：
+/// 说 import 哪个，带补上那条 import（并进花括号）的改法。报了是 true。what：name / function / type（报错里的叫法）
 pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8) bool {
     if (at.unit >= c.w.prog.units.items.len) return false;
     const text = c.w.prog.units.items[at.unit].text;
+    if (at.unit == c.unit) {
+        for e in c.src().imports.items {
+            const imp = e.decl;
+            if (imp.items.len == 0 or e.target.member.len != 0 or e.target.unit == checker.no_unit) continue;
+            if (resolve.exports(&c.w.mods[e.target.unit], name) == null) continue;
+            const whole = text[imp.path_span.begin..imp.path_span.end]; // 路径连着后面的花括号
+            const from = whole[0 .. whole.index_of(".{") ?? whole.len];
+            var as_name: []const u8 = ""; // 已经 import 了，只是起了别的名字
+            for item in imp.items { if (item.name == name) as_name = item.bound(); }
+            if (as_name.len != 0) {
+                c.err(
+                    "S001", at,
+                    fmt.alloc_print(
+                        c.al(),
+                        $"unknown {what} '{name}': it's imported here under the name '{as_name}' ('import {from}.{{{name} as {as_name}}};')"
+                    )
+                );
+                if (c.span_text(at) == name) c.guess(fmt.alloc_print(c.al(), $"change to '{as_name}'"), at, as_name);
+                return true;
+            }
+            c.err(
+                "S001", at,
+                fmt.alloc_print(
+                    c.al(),
+                    $"unknown {what} '{name}': the module '{from}' exports it, add it to the names imported from there ('import {from}.{{…, {name}}};')"
+                )
+            );
+            if (list_end(text, imp.items[^1].span.end)) |end| {
+                c.fix(
+                    fmt.alloc_print(c.al(), $"import '{name}' from '{from}'"),
+                    .{ .unit = at.unit, .begin = end, .end = end },
+                    fmt.alloc_print(c.al(), $", {name}")
+                );
+            }
+            return true;
+        }
+    }
     var line: []const u8 = "";
     for m in std_modules {
         if (m[0] != name or at.end as usize >= text.len or text[at.end as usize] != '.') continue;
@@ -506,13 +544,8 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     if (module.len != 0) {
         const head = fmt.alloc_print(c.al(), $"import {module}.{{");
         if (text.index_of(head)) |h| {
-            if (text[h + head.len ..].index_of_byte('}')) |close| {
-                const at_close = (h + head.len + close) as u32;
-                c.fix(
-                    title,
-                    .{ .unit = at.unit, .begin = at_close, .end = at_close },
-                    fmt.alloc_print(c.al(), $", {name}")
-                );
+            if (list_end(text, (h + head.len) as u32)) |end| {
+                c.fix(title, .{ .unit = at.unit, .begin = end, .end = end }, fmt.alloc_print(c.al(), $", {name}"));
                 return true;
             }
         }
@@ -531,6 +564,15 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
         );
     }
     return true;
+}
+
+// import x.{a, b} 的花括号里再加一个名字插在哪：from（花括号里面）之后那个 } 前面最后一个名字的后面
+// （} 自己占一行、末尾带逗号的也接在名字后面，不落到下一行去）；没有 } 是 null
+fn list_end(text: []const u8, from: u32) ?u32 {
+    var at = from as usize + (text[from as usize ..].index_of_byte('}') ?? return null);
+    while (at > from as usize and text[at - 1] <= ' ') at -= 1; // 空白、换行
+    if (at > from as usize and text[at - 1] == ',') at -= 1;
+    return at as u32;
 }
 
 /// 补一条 import 插在哪：第一条 import 前面；一条也没有就在开头的注释和空行后面
@@ -769,14 +811,47 @@ fn near(name: []const u8) Nearest {
 /// 报错。like 不空时接一句 did you mean，at 里的名字挂上改成 like 的改法（at 的末尾得正是 name：.name 的点留着）。
 /// 改法是猜的：编辑器里给人挑，basalt fix 要 --guesses 才套用
 pub fn report(c: *Checker, code: []const u8, at: Span, message: []const u8, name: []const u8, like: []const u8) void {
-    if (like.len == 0) return c.err(code, at, message);
+    if (like.len == 0) {
+        c.err(code, at, message);
+        if (code == "S001") exported_by(c, name);
+        return;
+    }
     c.err(code, at, fmt.alloc_print(c.al(), $"{message}; did you mean '{like}'?"));
+    if (code == "S001") exported_by(c, name);
     if (!c.span_text(at).ends_with(name)) return;
     const title = fmt.alloc_print(c.al(), $"change to '{like}'");
     const where = Span{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end };
     var same = false;
     for pair in elsewhere[0..elsewhere_same] { same = same or (pair[0] == name and pair[1] == like); }
     if (same) c.fix(title, where, like) else c.guess(title, where, like);
+}
+
+// 刚报了“不认识的名字 name”：装进来的别的模块里正好有导出这个名字的（多半是忘了 import），各挂一条备注指到那个声明。
+// 同一个包里指声明它的那个文件；别的包的指它的 index.bsl（别的包只看得到 index.bsl 导出的）。到处都有的名字（init、Error）不说
+fn exported_by(c: *Checker, name: []const u8) void {
+    const units = c.w.prog.units.items;
+    const here = &units[c.unit];
+    var found: [3]*Symbol = undefined;
+    var from: [3]u32 = undefined;
+    var n: usize = 0;
+    for *m, i in c.w.mods, [0..) {
+        if (i >= units.len or i == c.unit as usize or here.siblings.items.contains(i as u32)) continue;
+        const u = &units[i];
+        if (u.is_c) continue;
+        const s = resolve.exports(m, name) ?? continue;
+        if (s.kind == .module or s.kind == .builtin_module) continue; // pub import 转出的模块：不是这个名字的声明
+        if (if (u.package == here.package) s.kind == .alias else !u.is_index) continue;
+        if (n == found.len) return;
+        found[n] = s;
+        from[n] = i as u32;
+        n += 1;
+    }
+    for s, k in found[0..n], [0..) {
+        c.note(
+            s.span,
+            fmt.alloc_print(c.al(), $"the module '{units[from[k]].prefix}' exports '{name}' (not imported here)")
+        );
+    }
 }
 
 /// 函数体里报：同 body.rep

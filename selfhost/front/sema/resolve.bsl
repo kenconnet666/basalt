@@ -207,6 +207,12 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
     return s.target;
 }
 
+/// m 导出 name 吗：只是看看（不解析、不报错），给“这个名字在哪个模块里”的提示用
+pub fn exports(m: *Checker, name: []const u8) ?*Symbol {
+    const s = hide_symbol(m, name) ?? return null;
+    return if (s.is_pub) s else null;
+}
+
 // pub import .x.*：x 导出的全部也由 m 转出（自己的声明和具名的 import 优先）；两个模块互相转出对方的 .* 时不绕圈
 fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (m.exporting_globs) return null;

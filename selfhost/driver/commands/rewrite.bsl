@@ -749,6 +749,43 @@ test "basalt fix：match、单引号的文本、没 import 的模块和容器、
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
 
+test "basalt fix：已经点名 import 的模块里漏了的名字并进那条 import 的花括号——分几行写的接在最后一个名字后面" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.collections.{
+        \\    HashMap,
+        \\};
+        \\import std.core.text.{Nearest};
+        \\
+        \\pub fn main() void {
+        \\    var m = HashMap(i32, i32){};
+        \\    var s = Set(i32){};
+        \\    var n = Nearest.to("abc");
+        \\    io.println($"{m.len()} {s.len()} {n.pick()} {same_loosely("a_b", "aB")}");
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.collections.{
+        \\    HashMap, Set,
+        \\};
+        \\import std.core.text.{Nearest, same_loosely};
+        \\
+        \\pub fn main() void {
+        \\    var m = HashMap(i32, i32){};
+        \\    var s = Set(i32){};
+        \\    var n = Nearest.to("abc");
+        \\    io.println($"{m.len()} {s.len()} {n.pick()} {same_loosely("a_b", "aB")}");
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, false)) == after);
+}
+
 test "basalt fix：差一步就对的——if 里的 =、枚举成员没写点、遍历 List、println 给了数，一次调用改完" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);

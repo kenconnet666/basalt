@@ -41,8 +41,8 @@ fn literals() void {
 fn not_imported() void {
     io.println("hi"); // #error(S001): unknown name 'io': the module 'std.io' isn't imported here, add 'import std.io;'
     _ = fmt.parse_int(i32, "1", 10); // #error(S001): unknown name 'fmt': the module 'std.core.fmt' isn't imported here, add 'import std.core.fmt;'
-    var xs = List(i32).init(mem.c_allocator()); // #error(S001): unknown function 'List': it's in the module 'std.core.collections', add 'import std.core.collections.{List};'
-    var set: Set(i32) = .{}; // #error(S001): unknown type 'Set': it's in the module 'std.core.collections', add 'import std.core.collections.{Set};'
+    var xs = List(i32).init(mem.c_allocator()); // #error(S001): unknown function 'List': the module 'std.core.collections' exports it, add it to the names imported from there ('import std.core.collections.{…, List};')
+    var set: Set(i32) = .{}; // #error(S001): unknown type 'Set': the module 'std.core.collections' exports it, add it to the names imported from there ('import std.core.collections.{…, Set};')
     const io2 = time; // #error(S001): unknown name 'time'
     var m: Mapp(i32) = .{}; // #error(S001): unknown type 'Mapp'
     _ = .{ xs, set, io2, m };
