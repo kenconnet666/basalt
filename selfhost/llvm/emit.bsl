@@ -2516,6 +2516,9 @@ const jit_stubs =
 
 fn jit_noop() void {}
 
+// 编译器内建库（compiler-rt / libgcc）的模拟 TLS：一个变量的控制块 → 这个线程的那一份
+extern fn __emutls_get_address(control: *anyopaque) *anyopaque;
+
 // 测试用：LLVM 和一个 LLJIT。几个测试可以同时跑（2026-12-17 起不标 @serial 了）：各开各的 LLJIT 和 LLVM 上下文，
 // 登记目标经 target.init（加锁、只做一次），编好的运行时目标文件先在独占的临时文件夹里编、再改名搬进共用的缓存；
 // compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
@@ -2550,6 +2553,13 @@ const TestJit = struct {
         // MinGW 的目标上 LLVM 在 main 开头插 __main（跑全局构造函数，链接时 mingw 的 crt 给）：JIT 里给一个空的
         const noop: *fn () void = jit_noop;
         try self.define("__main", #int_from_ptr(noop));
+        // 模拟的 TLS 的入口用测试程序自己链进来的那份（编译器内建库 / C 库的 emutls）：它第一次用时登记“线程退出时放掉这个线程的变量”
+        // （pthread_key_create 的析构函数），登记了就一直在。进程里找不到它时 JIT 会从静态库链一份进自己的内存，LLJIT 关掉以后
+        // 析构函数还登记着，跑过 JIT 代码的线程退出时跳到已经放掉的地址上。Windows 的那份不登记线程退出的事（TlsAlloc），测试程序也不链内建库：照旧
+        if (builtin.os != .windows) {
+            const tls: *fn (*anyopaque) *anyopaque = __emutls_get_address;
+            try self.define("__emutls_get_address", #int_from_ptr(tls));
+        }
         return self;
     }
 

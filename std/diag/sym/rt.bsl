@@ -65,8 +65,11 @@ export fn bs_symbolize_frames(pc: *const anyopaque, out: [*]FrameInfo, max: u32)
     defer held.deinit();
     var n = bs_sym_lookup_frames(#int_from_ptr(pc), out, max);
     if (n == 0) {
+        // 没有调试信息的地址（系统库、别人的动态库）：问系统它在哪个映像、最近的导出符号是谁（"ntdll.dll!RtlUserThreadStart"）；
+        // 哪个映像都不在的（JIT 的代码、卸掉的库、坏地址）是 "?"
         out[0] = #zero(FrameInfo);
-        put(&out[0].func, out[0].func.len, "?");
+        if (!os_describe(mem.c_allocator(), #int_from_ptr(pc) -% 1, &out[0].func))
+            put(&out[0].func, out[0].func.len, "?");
         n = 1;
     }
     for i in [0..n) { trim_cwd(&out[i]); }

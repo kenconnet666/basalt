@@ -93,6 +93,10 @@ fn starts(s: []const u8, prefix: []const u8) bool {
     return s.len >= prefix.len and s[0..prefix.len] == prefix;
 }
 
+fn ends(s: []const u8, suffix: []const u8) bool {
+    return s.len >= suffix.len and s[s.len - suffix.len ..] == suffix;
+}
+
 fn terminated(bytes: []const u8) []const u8 {
     for c, i in bytes, [0..) {
         if (c == 0) return bytes[0..i];
@@ -197,8 +201,9 @@ const Trace = struct {
         for *frame in entries[0..n] {
             const name = frame.function();
             if (frame.runtime()) continue;
-            // Linux 信号跳板可能既没有名字也没有行号
-            if (self.shown == 0 and frame.line == 0 and name.len != 0 and name[0] == '?') continue;
+            // 最前面的信号跳板不算：Linux 的可能既没有名字也没有行号，macOS 的是 libsystem_platform 导出的 _sigtramp
+            if (self.shown == 0 and frame.line == 0 and name.len != 0 and (name[0] == '?' or ends(name, "!_sigtramp")))
+                continue;
             self.write(frame);
             if (name == "main") return true;
         }

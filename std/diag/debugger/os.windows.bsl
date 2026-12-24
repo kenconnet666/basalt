@@ -836,7 +836,7 @@ pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
     load_modules(d);
     for *m in d.mods.items {
         if (addr < m.base or addr - m.base >= m.size as u64) continue;
-        return unwind.export_name(out, .{ .ctx = d, .read = mem_callback }, m, addr);
+        return unwind.export_name(out, .{ .ctx = d, .read = mem_callback }, m.base, addr);
     }
     return null;
 }

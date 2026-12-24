@@ -86,6 +86,42 @@ pub fn os_shared_image(pc: u64, buffer: []u8) ?Mapping {
     return search.result;
 }
 
+// dladdr 的记录：所在映像的路径和基址、最近的导出符号（没有是 null）和它的地址
+const DlAddr = struct { image: ?[*]const u8, base: usize, symbol: ?[*]const u8, at: usize };
+extern fn dladdr(addr: usize, info: *DlAddr) i32;
+
+/// 没有调试信息的地址（系统库、别人的动态库）在哪：写成 "libsystem_pthread.dylib!_pthread_start"（映像名!最近的导出符号，
+/// 同 Windows 那边和调试器里的写法），没有符号的写 "映像名+0x偏移"（atos / llvm-symbolizer 拿它能查）。
+/// 不在任何映像里（JIT 的代码、卸掉的库、坏地址）给 false。只在 macOS 上问 dyld：Linux 的动态库由 symbolizer 自己读符号表
+/// （lookup_shared），不链 C 库的目标也没有 dladdr
+pub fn os_describe(a: mem.Allocator, pc: usize, out: []u8) bool {
+    _ = a;
+    if (posix.darwin and out.len != 0) {
+        var info = DlAddr{ .image = null, .base = 0, .symbol = null, .at = 0 };
+        if (dladdr(pc, &info) == 0) return false;
+        const path = info.image ?? return false;
+        var start: usize = 0; // 映像名：路径的最后一段
+        var len: usize = 0;
+        while (path[len] != 0) {
+            if (path[len] == '/') start = len + 1;
+            len += 1;
+        }
+        var n = append_text(out, 0, path[start..len]);
+        if (info.symbol) |name| {
+            var k: usize = 0;
+            while (name[k] != 0) k += 1;
+            n = append_text(out, n, "!");
+            n = append_text(out, n, name[0..k]);
+        } else {
+            n = append_text(out, n, "+");
+            n = append_hex(out, n, (pc -% info.base) as u64);
+        }
+        out[n] = 0;
+        return true;
+    }
+    return false;
+}
+
 // 整个文件读进来：能问出大小（普通文件）就一次分配好、直接读进去；问不出的（/proc 下的）按块追加。
 // 以前一律按 64 KB 追加进 List，realloc + 拷贝是读调试信息那段的大头（Windows 上 VTune 量的 77% 的 CPU），Linux 上同样的写法
 fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {

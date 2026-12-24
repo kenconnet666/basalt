@@ -19,6 +19,45 @@ pub fn os_shared_image(pc: u64, buffer: []u8) ?Mapping {
     return null;
 }
 
+extern fn RtlPcToFileHeader(pc: usize, base: *usize) usize;
+
+// 读自己的地址空间（unwind.Mem：调试器读的是别的进程）
+fn read_self(ctx: ?*anyopaque, addr: u64, out: []u8) bool {
+    _ = ctx;
+    const from = #ptr_from_int([*]const u8, addr as usize);
+    for *c, i in out, [0..) { c.* = from[i]; }
+    return true;
+}
+
+/// 没有调试信息的地址（系统库、别人的 DLL）在哪：写成 "ntdll.dll!RtlUserThreadStart"（模块名!最近的导出函数，和调试器用同一段
+/// unwind.export_name），没有导出表、离导出的函数太远的写 "模块名+0x偏移"。不在任何模块里（JIT 的代码、卸掉的库、坏地址）给 false
+pub fn os_describe(a: mem.Allocator, pc: usize, out: []u8) bool {
+    if (out.len == 0) return false;
+    var base: usize = 0;
+    if (RtlPcToFileHeader(pc, &base) == 0 or base == 0) return false;
+    if (unwind.export_name(a, .{ .ctx = null, .read = read_self }, base as u64, pc as u64)) |name| {
+        defer mem.free(a, name);
+        out[append_text(out, 0, name)] = 0;
+        return true;
+    }
+    var wide: [260]u16 = undefined;
+    const got = GetModuleFileNameW(#ptr_from_int(*anyopaque, base), &wide, wide.len as u32) as usize;
+    if (got == 0 or got >= wide.len) return false;
+    var start: usize = 0; // 模块名：路径的最后一段（不是 ASCII 的字写成 ?）
+    for w, i in wide[0..got], [0..) {
+        if (w == '\\' or w == '/') start = i + 1;
+    }
+    var n: usize = 0;
+    for w in wide[start..got] {
+        const c = [_]u8{if (w < 128) w as u8 else '?'};
+        n = append_text(out, n, &c);
+    }
+    n = append_text(out, n, "+");
+    n = append_hex(out, n, (pc - base) as u64);
+    out[n] = 0;
+    return true;
+}
+
 // 主程序映像在内存里的基址
 pub fn os_main_base() ?u64 {
     const h = GetModuleHandleW(null) ?? return null;

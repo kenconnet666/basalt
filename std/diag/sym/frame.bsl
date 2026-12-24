@@ -36,6 +36,36 @@ pub fn offset_address(base: u64, delta: i64) ?u64 {
     return #checked_add(base, delta as u64);
 }
 
+/// 往定长的缓冲区里接着写（留一个字节给结尾的 0，放不下的截断），给写完以后的长度：没有调试信息的帧的说明（os_describe）不分配内存
+pub fn append_text(out: []u8, n: usize, s: []const u8) usize {
+    var at = n;
+    for c in s {
+        if (at + 1 >= out.len) break;
+        out[at] = c;
+        at += 1;
+    }
+    return at;
+}
+
+/// 接着写 "0x" 和十六进制的数
+pub fn append_hex(out: []u8, n: usize, v: u64) usize {
+    var digits: [16]u8 = undefined;
+    var len: usize = 0;
+    var rest = v;
+    while (true) {
+        digits[len] = "0123456789abcdef"[(rest & 15) as usize];
+        len += 1;
+        rest >>= 4;
+        if (rest == 0) break;
+    }
+    var at = append_text(out, n, "0x");
+    while (len != 0) {
+        len -= 1;
+        at = append_text(out, at, digits[len .. len + 1]);
+    }
+    return at;
+}
+
 // 类型的描述（PDB 的 TPI、DWARF 的类型 DIE 都给这个；调试器按它显示变量的值）
 pub const TypeKind = enum { signed, unsigned, float, boolean, pointer, aggregate, array, enumeration, other };
 pub const TypeInfo = struct {
