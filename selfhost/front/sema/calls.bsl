@@ -440,7 +440,9 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
     for a, i in args, [0..) {
         if (i + 1 < ps.len) all.push(coerce(b, a, ps[i + 1]));
     }
-    return mk(b, sig.data.function.ret, at, .{ .call = .{ .callee = func.!, .args = all.to_owned_slice() } });
+    return keeps_queries(
+        b, mk(b, sig.data.function.ret, at, .{ .call = .{ .callee = func.!, .args = all.to_owned_slice() } })
+    );
 }
 
 // 泛型类型实例的方法第一次在哪里调、谁调的（方法体里报错时附注指到这里，再一层层往外：note_made_chain）
@@ -698,7 +700,9 @@ fn call_fn(
     }
     return ct_only_result(
         b,
-        mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice() } }),
+        keeps_queries(
+            b, mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice() } })
+        ),
         n.span
     );
 }
@@ -1043,7 +1047,9 @@ fn generic_call(
     }
     return ct_only_result(
         b,
-        mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } }),
+        keeps_queries(
+            b, mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } })
+        ),
         n.span
     );
 }

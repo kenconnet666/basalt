@@ -275,7 +275,10 @@ pub const CastKind = enum {
 pub const Field = struct { base: *Expr, index: u32 };
 pub const Index = struct { base: *Expr, index: *Expr, checked: bool = true };
 pub const SliceOf = struct { base: *Expr, lo: *Expr, hi: ?*Expr };
-pub const Call = struct { callee: *Function, args: []*Expr, tail: bool = false };
+// keeps：返回的值里留着实参的地址（S031 按它跟：reach.bsl 的 escaping_local）。all 是编译器拼的查询（run_query / run_join：
+// 参数、连接的源、子查询都指回调用处），queries 是返回查询值的别的调用（q.take(2)、a.union_all(b)：借着实参里的查询值借的）
+pub const Keeps = enum { none, queries, all };
+pub const Call = struct { callee: *Function, args: []*Expr, tail: bool = false, keeps: Keeps = .none };
 // from_end：这是 ^n 的“长度 - n”（lhs 是长度）——n 比长度大时报下标越界，不是整数溢出
 pub const Binary = struct { op: BinOp, lhs: *Expr, rhs: *Expr, from_end: bool = false };
 pub const Unary = struct { op: UnOp, operand: *Expr };

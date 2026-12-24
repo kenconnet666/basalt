@@ -259,8 +259,9 @@ const Plan = struct {
         return n;
     }
 
-    // 源.run_query(树, &参数们, |u| => 值)；有连接时是 run_join(树, &参数们, .{ 连接的源… }, |u, o| => 值)；
-    // 分组：源.grouped_by(|o| => 键).run_query(…)（有连接：源.group_join(.{ 连接的源… }, |o, b| => 键)），select 的 lambda 的参数是 GroupView（g.key、g.count() 的类型从它来）
+    // 源.run_query(树, &参数们, |u| => 值)；有连接时是 run_join(树, &参数们, &.{ 连接的源… }, |u, o| => 值)——连接的源
+    // 按地址给（用户 2026-12-24 定：查询值借用；数据源只留一个指回这里的指针，不按张数定长拷走，连几张表都行）；
+    // 分组：源.grouped_by(|o| => 键).run_query(…)（有连接：源.group_join(&.{ 连接的源… }, |o, b| => 键)），select 的 lambda 的参数是 GroupView（g.key、g.count() 的类型从它来）
     fn call(self: *Plan) ?*ast.Node {
         const cx = &self.cx;
         const al = cx.al();
@@ -289,10 +290,13 @@ const Plan = struct {
             for name, i in g.vars, [0..) { if (self.nullable.items[i]) mark_opt(g.key, name); } // 键里左连接那张表的列：没连上是 null
             const key = self.lambda(g.vars, g.key);
             recv = if (srcs.len == 0) cx.call(cx.field(recv, "grouped_by"), mem.dupe(al, *ast.Node, &.{key}))
-                else cx.call(cx.field(recv, "group_join"), mem.dupe(al, *ast.Node, &.{ cx.anon(joined), key }));
+                else cx.call(
+                    cx.field(recv, "group_join"),
+                    mem.dupe(al, *ast.Node, &.{ cx.addr(cx.anon(joined)), key })
+                );
         } else if (srcs.len != 0) {
             method = "run_join";
-            args.push(al, cx.anon(joined));
+            args.push(al, cx.addr(cx.anon(joined)));
         }
         args.push(al, self.lambda(cx.vars.items, body));
         if (cx.subs.items.len != 0 or cx.frees.items.len != 0) { // x in 子查询：子查询的计划当最后一个参数（as_sub：编译期的计划和它自己的参数）
@@ -337,5 +341,7 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const call = p.call() ?? return error_expr(b, n.span);
     const outer = mem.replace(&b.query_at, n.span);
     defer b.query_at = outer;
-    return check(b, call, null);
+    const made = check(b, call, null);
+    if (made.data == .call) made.data.call.keeps = .all; // 查询值借着这次调用的实参：交出函数照 S031 报（hir.Keeps）
+    return made;
 }

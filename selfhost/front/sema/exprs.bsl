@@ -1809,6 +1809,14 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 if (want != null and want.data == .slice) return slice_literal(b, u.operand, want, n.span);
                 if (want != null and want.data == .pointer and !want.data.pointer.many)
                     return pointer_literal(b, u.operand, want, n.span);
+                // 这里没有要的类型（泛型的参数 joins: *const $J）：字面量照它自己的类型（没写类型的结构体 / 元组）放成
+                // 栈上的临时值、取它的地址（*const，同 &T{ … }：活到所在的块结束）
+                if (want == null and b.func != null) {
+                    const v = check(b, u.operand, null);
+                    if (is_err(v.ty)) return v;
+                    if (!v.ty.is_untyped() and !types.comptime_only(v.ty))
+                        return temporary_addr(b, v, true, u.operand.span, n.span);
+                }
                 rep(
                     b, "S006", u.operand.span,
                     $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'"

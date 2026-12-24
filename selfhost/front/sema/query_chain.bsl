@@ -310,6 +310,21 @@ fn is_query_value(b: *Body, n: *ast.Node) bool {
     return type_member(b.x.c.w, t, "Row") != null;
 }
 
+// 查询值的类型（带 Row、自己也能当数据源；视图只带 Row，不算）：这样的值借着造它的调用的实参，交出函数照 S031 报
+pub fn is_query_type(b: *Body, t0: *Type) bool {
+    var t = t0;
+    if (t.data == .optional) t = t.data.optional; // 存进 ?Query 的全局变量
+    if (t.data == .pointer) t = t.data.pointer.elem;
+    if (t.data != .struct_) return false;
+    return type_member(b.x.c.w, t, "Row") != null and is_sql_source(b, t);
+}
+
+// 调用返回的是查询值：记下它借着实参里的查询值（q.take(2)、a.union_all(b)、orm.query(q)）
+pub fn keeps_queries(b: *Body, e: *hir.Expr) *hir.Expr {
+    if (e.data == .call and e.data.call.keeps == .none and is_query_type(b, e.ty)) e.data.call.keeps = .queries;
+    return e;
+}
+
 // 写法上像数据源：局部变量（和它的字段）、它们上面的方法调用（db.from(E)、.skipping(…)）、另一条链（派生表）。
 // 方法的参数里有 lambda、又不是子句方法的不算：是内存里的链（xs.map(|x| => …).where(…)），查类型会白查一遍 lambda 的体
 pub fn root_shape(b: *Body, n: *ast.Node) bool {

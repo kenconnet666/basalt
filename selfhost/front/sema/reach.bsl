@@ -215,6 +215,25 @@ pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
         },
         .make_closure => |m| return if (m.ctx) |c| escaping_local(c) else null,
         .local => |l| return l.points_to,
+        .call => |c| { // 查询值借着造它的调用的实参（hir.Keeps）
+            if (c.keeps == .none) return null;
+            for a in c.args {
+                if (if (c.keeps == .all) escaping_local(a) else borrowed_by(a)) |l| return l;
+            }
+            return null;
+        },
+        else => return null,
+    }
+}
+
+// 实参是借着局部的值（存着地址的局部变量、它的地址、另一个留着实参的调用）：它借的那个局部变量。
+// 实参自己是临时值的地址（q.where_keys(a, &.{k})：被调的函数拷走了）不算
+fn borrowed_by(a: *hir.Expr) ?*const hir.Local {
+    switch (a.data) {
+        .local => |l| return l.points_to,
+        .addr_of => |p| return if (place_local(p)) |l| l.points_to else null,
+        .cast => |c| return borrowed_by(c.value),
+        .call => return escaping_local(a),
         else => return null,
     }
 }
@@ -340,6 +359,21 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     }
     for k in b.restores.items {
         if (k == key) return; // 作用域里的 defer 离开时会换成非局部的值
+    }
+    if (is_query_type(b, v.ty)) { // 查询值：它的参数、连接的源、子查询都在写这条链的函数里
+        const where_to = if (target != null) "be stored outside it" else "be returned";
+        w.escapes.push(w.a, .{
+            .func,
+            .key,
+            .at = b.at(at),
+            .decl = null,
+            .message = fmt.alloc_print(
+                w.a,
+                $"a query lives in the function that wrote it (its parameters and sources are on this function's stack), so it can't {where_to}: run it here and return the rows; to share a projection declare a view (query.view), to share a condition write a function"
+            ),
+            .name = l.name
+        });
+        return;
     }
     const kind = if (l.is_param) "parameter" else "local variable";
     const temp = l.hidden and (l.name == "__lit" or l.name == "__elems"); // &T{ … }、&.{ … } 放在栈上的临时值（exprs.typed_literal_addr 这些）
