@@ -500,8 +500,9 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   说明里写着怎么改，人来挑。
   **拼错的名字**（2026-12-23）：不认识的名字 / 函数 / 类型、没有的字段 / 方法 / 成员、模块里没有的，报错末尾接 `did you mean 'x'?`
   （候选是那个位置能写的名字，最像的怎么算照 rustc、TypeScript：编辑距离不超过名字长度的三分之一，相邻两个字对调算一步，
-  只差大小写、下划线的最像——`startsWith` 是 `starts_with`；拼写上没有像的，再看是不是别的语言里的叫法——`append` 之于 `push`、
-  `length` / `size` 之于 `len`、`dirname` 之于 `parent`，表在检查器的 `sema/spelling.bsl`，同 rustc 的 `rustc_confusables`；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
+  只差大小写、下划线的最像——`startsWith` 是 `starts_with`；再看是不是别的语言、别的库里的叫法——`append` 之于 `push`、
+  `length` / `size` 之于 `len`、`dirname` 之于 `parent`、`extend` / `addAll` 之于 `append_slice`、`atoi` 之于 `parse_int`、`rfind` 之于 `last_index_of`，
+  它比差一两个字的优先（`rfind` 不是 `find`）；表在检查器的 `sema/spelling.bsl`，同 rustc 的 `rustc_confusables`；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
   编辑器里列出来给人挑、不当首选，`basalt fix` 不套用，加 `--guesses` 才套（自己定的，同 rustc 的 MaybeIncorrect）。`basalt fix` 改完再查一遍、到没有可改的为止（最多 4 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来。
 - **差一步就对的说出那一步**（2026-12-23）：类型对不上（S002）时常见的几种在后面接半句——可空的值（`??`、`.!`、`if (x) |v|`）、
   可能出错的值（`try`、`catch`、`.!`）、该传地址（`&x`）、该解引用（`.*`）、切片当指针（`.ptr`）、数组当切片（`&x`）、
@@ -517,10 +518,15 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   顶层的 `class` / `struct Name { … }`、`int add(int a) { … }`、`using` / `#include` / `import "文件"`、`Color::red`、`var x i32`、`(i32)x`、
   `1 if c else 2`、`(a: i32) => …`、`f"…"`、`loop { … }`——只报这一句（语法分析器的 `foreign`）；`try { … } catch (e) { … }` 整段跳过、说 `try` 写在每个调用前面。检查器这边：别的语言的类型名和字面量在 did you mean 里直接给出这里的叫法
   （`int` → `i32`、`string` → `[]const u8`、`double` → `f64`、`nil` / `None` / `nullptr` → `null`、`True` → `true`、`this` → `self`、`println` / `printf` → `io.println`，`sema/spelling.bsl` 的 `elsewhere`）；
-  `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。用例 `sema/other_languages.bsl`、`other_languages2.bsl`。
+  `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。数、切片、数组、字符串上别的语言里是方法、这里是另一种写法的说这里怎么写
+  （`spelling.written_here`）：`s.length()`（字段 `len`，带改法）、`isEmpty()`（`xs.len == 0`）、`first()` / `last()` / `charAt(i)`（`xs[0]`、`xs[^1]`、`xs[i]`）、
+  `substring(a, b)`（`xs[a..b]`）、`toString()`（放进 `$"…"`）、`push(x)`（切片长度是定的，用 List）、`forEach`（`for x in xs`）、`toInt()`（`fmt.parse_int`）。
+  用例 `sema/other_languages.bsl`、`other_languages2.bsl`、`other_languages3.bsl`。
   换一下记号就对的都带改法（`&&` → `and`、`elif` → `else if`、`function` → `fn`、去掉 `->`、`let x` → `const x`、`x := …` → `const x = …`、
   `int x` → `var x: int`、`default:` → `else =>`、`i++` → `i += 1`、`not x` → `!x`、`throw` → `return`、`===` → `==`、`int a` → `a: int`、
   `x: 1` → `.x = 1`、`public` → `pub`、去掉 `static`、`::` → `.`、`var x i32` 补冒号）：编辑器里一键改，`basalt fix` 直接套用。
+- **条件里报过错，两支照样查**（2026-12-23）：`if` / 取值的 `if` / `and`、`or` 的条件编译期就知道时只查走得到的那支；条件里出过错的不算知道
+  （出错的式子留下的占位值是 `false`，以前照它跳过 then 那支，那里面的错一条也不报、改好条件才冒出来；`Body.known_choice`）。
 - **语法上坏掉的语句里检查器不再报**（2026-12-23，自己定的）：语法分析器记下每条没解析对的语句 / 成员 / switch 分支的范围（`Module.broken`），
   检查器落在这些范围里的诊断不记——那里的 unknown name、类型对不上多半是连带的（`throw error.bad;` 以前多报一条 unknown name 'throw'）；
   旁边的语句照常查。类型的成员、switch 的分支出错以后的恢复停在这一层的逗号（以前一个字段写错，后面的字段连同整个方法都被跳过）。用例 `sema/broken_statements.bsl`。

@@ -168,6 +168,14 @@ pub const Body = struct {
         self.restores.items = self.restores.items[0..mark.restores];
     }
 
+    /// 条件编译期就知道是真是假吗（知道的只查走得到的那支）。errors：查这个条件之前报了几个错——查它时报过错的不算：
+    /// 出错的式子留下的占位值多半是 false，照它跳过一支，那支里的错就一条也不报了
+    pub fn known_choice(self: *Body, cond: *hir.Expr, errors: u32) ?bool {
+        if (self.x.c.w.errors != errors) return null;
+        const k = ct_value(self, cond);
+        return if (k.data == .bool_) k.data.bool_ else null;
+    }
+
     pub fn assume_choice(self: *Body, cond: *hir.Expr, yes: bool) void {
         if (cond.data == .logical) { // a and b 成立、a or b 不成立时，两边都定了
             const l = cond.data.logical;
@@ -982,11 +990,12 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             const else_hint = branch_hint(b, i.otherwise);
             const pre = new_block(b, n.span);
             var bound: []Scoped = &.{};
+            const errors = b.x.c.w.errors;
             const cond = named_condition(b, i.cond, pre, &bound);
-            const k = ct_value(b, cond);
-            if (k.data == .bool_ and bound.len == 0) { // 条件编译期就知道（f.type == i32、常量）：只查走得到的那支；包在 if (true) 里，后面的语句不算走不到（S104），
+            const known = b.known_choice(cond, errors);
+            if (known != null and bound.len == 0) { // 条件编译期就知道（f.type == i32、常量）：只查走得到的那支；包在 if (true) 里，后面的语句不算走不到（S104），
                 // 走到的那支走不下去时后面的不查（push_stmts）
-                const yes = k.data.bool_;
+                const yes = known;
                 const other: ?*ast.Node = if (yes) i.otherwise else i.then;
                 if (other != null) skip_node(b, other); // 不查的那支（别的平台的代码）里用到的不算没用过
                 const taken: ?*ast.Node = if (yes) i.then else i.otherwise;

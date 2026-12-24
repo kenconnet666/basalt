@@ -615,7 +615,7 @@ test "basalt fix：别的语言的写法（function、->、let、mut、&&、||�
         \\    var i: i32 = twice(3) + add(1, 2);
         \\    let yes = i > 1;
         \\    let total = P{};
-        \\    total.x = 4;
+        \\    total.x = "four".length() as i32;
         \\    mut k: i32 = total.x - 4;
         \\    if (yes && i < 9 || i == 4) i++;
         \\    if (not yes) i--;
@@ -654,7 +654,7 @@ test "basalt fix：别的语言的写法（function、->、let、mut、&&、||�
         \\    var i: i32 = twice(3) + add(1, 2);
         \\    const yes = i > 1;
         \\    var total = P{};
-        \\    total.x = 4;
+        \\    total.x = "four".len as i32;
         \\    var k: i32 = total.x - 4;
         \\    if (yes and i < 9 or i == 4) i += 1;
         \\    if (!yes) i -= 1;

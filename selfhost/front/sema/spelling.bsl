@@ -148,8 +148,8 @@ const same_meaning = [_][]const []const u8{
     &.{ "is_empty", "empty" },
     &.{ "starts_with", "has_prefix" },
     &.{ "ends_with", "has_suffix" },
-    &.{ "to_lower", "lower", "lowercase", "to_lowercase" },
-    &.{ "to_upper", "upper", "uppercase", "to_uppercase" },
+    &.{ "to_lower", "to_lower_ascii", "lower", "lowercase", "to_lowercase" },
+    &.{ "to_upper", "to_upper_ascii", "upper", "uppercase", "to_uppercase" },
     &.{ "trim", "strip" },
     &.{ "parent", "dirname", "dir_name" },
     &.{ "file_name", "basename", "base_name" },
@@ -160,7 +160,77 @@ const same_meaning = [_][]const []const u8{
     &.{ "put", "set", "insert" },
     &.{ "dupe", "clone", "duplicate" },
     &.{ "sleep", "delay" },
+    &.{ "append_slice", "extend", "push_all", "add_all", "append_all", "push_slice", "extend_from_slice", "add_range" },
+    &.{ "to_owned_slice", "to_array", "to_vec", "to_list", "to_slice" },
+    &.{ "ensure_capacity", "reserve" },
+    &.{ "parse_int", "atoi", "stoi", "strtol", "to_int" },
+    &.{ "parse_float", "atof", "stod", "strtod", "to_float" },
+    &.{ "read_file", "read_to_string", "read_text", "read_all_text", "read_file_to_string" },
+    &.{ "write_file", "write_text", "write_all_text", "write_string" },
+    &.{ "exists", "file_exists", "path_exists" },
+    &.{ "replace", "replace_all", "gsub" },
+    &.{ "trim_start", "trim_left", "lstrip", "ltrim" },
+    &.{ "trim_end", "trim_right", "rstrip", "rtrim" },
+    &.{ "pad_start", "pad_left", "rjust" },
+    &.{ "pad_end", "pad_right", "ljust" },
+    &.{ "last_index_of", "rfind", "rindex", "find_last", "last_index" },
+    &.{ "eql", "equals", "equal" },
+    &.{ "split_once", "partition", "cut" },
+    &.{ "alloc_print", "sprintf", "format" },
 };
+
+/// 内建的类型（数、切片、数组、字符串）上：别的语言里是个方法、这里是另一种写法的。on：哪些接收者上才说
+const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const u8 };
+const Receiver = enum { any, seq, text };
+const written_otherwise = [_]Otherwise{
+    .{
+        .on = .any, .names = &.{ "to_string", "to_str", "str", "to_text", "stringify" },
+        .how = "a value turns into text inside a $\"…\" string: $\"{x}\""
+    },
+    .{ .on = .seq, .names = &.{ "len", "length", "size" }, .how = "the length is the field 'len', without '()'" },
+    .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
+    .{ .on = .seq, .names = &.{ "first", "front", "head" }, .how = "the first one is 'xs[0]'" },
+    .{ .on = .seq, .names = &.{ "last", "back" }, .how = "the last one is 'xs[^1]'" },
+    .{
+        .on = .seq, .names = &.{ "at", "get", "nth", "char_at", "char_code_at", "element_at" },
+        .how = "the i-th one is 'xs[i]'"
+    },
+    .{
+        .on = .seq, .names = &.{ "slice", "substring", "substr", "sub_slice", "subarray", "sublist" },
+        .how = "a part of it is written 'xs[from..to]' (also 'xs[from..]' and 'xs[..to]')"
+    },
+    .{
+        .on = .seq, .names = &.{ "push", "append", "add", "push_back", "insert", "pop", "remove" },
+        .how = "a slice has a fixed length: to add or remove items keep them in a List (std.core.collections)"
+    },
+    .{ .on = .seq, .names = &.{ "for_each", "each" }, .how = "loop over it with 'for x in xs { … }'" },
+    .{
+        .on = .text, .names = &.{"concat"},
+        .how = "text is put together inside a $\"…\" string: $\"{a}{b}\""
+    },
+    .{
+        .on = .text, .names = &.{ "to_int", "parse_int", "to_integer", "to_i32", "to_i64" },
+        .how = "write 'fmt.parse_int(i32, s, 10)' (import std.core.fmt)"
+    },
+    .{
+        .on = .text, .names = &.{ "to_float", "parse_float", "to_double", "to_f64" },
+        .how = "write 'fmt.parse_float(f64, s)' (import std.core.fmt)"
+    },
+};
+
+/// t 上没有方法 name：别的语言里常见、这里是另一种写法的，说这里怎么写（没有这样的说法是 null）
+pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
+    const elem: ?*Type = switch (t.data) { .slice => |s| s.elem, .array => |x| x.elem, else => null };
+    if (elem == null and t.data != .int and t.data != .float and t.data != .bool_) return null;
+    const bytes = elem != null and elem.data == .int and elem.data.int.bits == 8 and !elem.data.int.is_signed;
+    for o in written_otherwise {
+        if ((o.on == .seq and elem == null) or (o.on == .text and !bytes)) continue;
+        for word in o.names {
+            if (same_loosely(word, name)) return o.how;
+        }
+    }
+    return null;
+}
 
 fn near(name: []const u8) Nearest {
     var n = Nearest.to(name);

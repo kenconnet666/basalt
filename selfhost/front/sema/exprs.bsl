@@ -1104,13 +1104,14 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
 // a and b、a or b。pre：if / while 的条件里 and 串着的几段，x is T 名字 的隐藏变量声明在它里面；别处是 null
 fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr {
     const is_and = bin.op == .kw_and;
+    const errors = b.x.c.w.errors;
     const x = condition_part(b, bin.lhs, pre);
     // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的）
-    const k0 = ct_value(b, x);
-    if (k0.data == .bool_ and k0.data.bool_ != is_and) {
+    const k0 = b.known_choice(x, errors);
+    if (k0 != null and k0 != is_and) {
         mark_used_in(b, bin.rhs); // 右边出现的变量算用过
         shadow_expr(b, bin.rhs); // 语言服务器仍然索引短路右侧的引用，不生成运行时代码。
-        return k0;
+        return mk_at(b, b.tt().bool_t, x.span, .{ .bool_ = k0 });
     }
     // 右边只在左边为真（and）/ 假（or）时才算：按这个收窄
     const saved = b.facts.items.len;
@@ -1505,12 +1506,14 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         cond = cond_capture(b, i.cond, i.capture, i.else_capture, pre, &payload, &err)
             ?? mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     } else {
+        const errors = b.x.c.w.errors;
         cond = named_condition(b, i.cond, pre, &bound);
-        const k = ct_value(b, cond);
-        if (k.data == .bool_ and bound.len == 0) { // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支
-            mark_used_in(b, if (k.data.bool_) other else i.then);
-            shadow_typed(b, if (k.data.bool_) other else i.then, expected);
-            const v = check(b, if (k.data.bool_) i.then else other, expected);
+        const known = b.known_choice(cond, errors);
+        if (known != null and bound.len == 0) { // 条件编译期就知道（builtin.os == .windows、常量）：同 if 语句，只查走得到的那支
+            const yes = known;
+            mark_used_in(b, if (yes) other else i.then);
+            shadow_typed(b, if (yes) other else i.then, expected);
+            const v = check(b, if (yes) i.then else other, expected);
             return if (expected) |t| (if (soft) v else coerce(b, v, t)) else v;
         }
     }

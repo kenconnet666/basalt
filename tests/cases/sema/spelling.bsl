@@ -53,7 +53,7 @@ pub fn main() void {
     _ = name.startsWith("a"); // #error(S012): []const u8 has no method 'startsWith'; did you mean 'starts_with'?
     _ = name.includes("b"); // #error(S012): []const u8 has no method 'includes'; did you mean 'contains'?
     xs.append(2); // #error(S012): List(u8) has no method 'append'; did you mean 'push'?
-    _ = xs.items.size(); // #error(S012): []u8 has no method 'size'; did you mean 'len'?
+    _ = xs.items.size(); // #error(S012): []u8 has no method 'size': the length is the field 'len', without '()'
     _ = io.path.dirname("a/b"); // #error(S012): module 'io.path' has no 'dirname'; did you mean 'parent'?
     _ = mem.clone(mem.c_allocator(), u8, name); // #error(S012): module 'mem' has no 'clone'; did you mean 'dupe'?
     _ = frobnicate; // #error(S001): unknown name 'frobnicate'

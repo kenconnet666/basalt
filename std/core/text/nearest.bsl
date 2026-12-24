@@ -11,7 +11,8 @@ TypeScript 的 getSpellingSuggestion）。
 一样近的：不比 name 短的优先（漏打一个字比多打一个字常见：printn 是 println 不是 print），再取字典序小的——
 结果不跟着候选给的先后变（候选常是从哈希表里遍历出来的）。按字节算，名字都是 ASCII 时就是按字；超过 64 字节的名字不比。
 
-别的叫法：拼写上没有像的时候，候选里要是有 alternates 里的名字（调用的人给的同义的名字：append 之于 push），给它；
+别的叫法：候选里要是有 alternates 里的名字（调用的人给的同义的名字：append 之于 push），它比拼写上差几个字的优先
+（写的是另一套叫法里拼对了的词：rfind 是 last_index_of，不是只差一个字的 find）；只差大小写、下划线的还是最优先。
 候选里有好几个时给 alternates 里排在前面的。
 
     var n = text.Nearest.to("append");
@@ -112,9 +113,11 @@ pub const Nearest = struct {
         return if (self.best.len == 0) null else self.best;
     }
 
-    /// 拼写上最像的；没有就给候选里那个别的叫法；都没有是 ""
+    /// 只差大小写、下划线的那个；没有就给候选里那个别的叫法（rfind 是 last_index_of，不是只差一个字的 find）；
+    /// 再没有给拼写上最像的；都没有是 ""
     pub fn pick(self: *const Nearest) []const u8 {
-        return if (self.best.len != 0) self.best else self.other;
+        if (self.distance == 0 and self.best.len != 0) return self.best;
+        return if (self.other.len != 0) self.other else self.best;
     }
 };
 
@@ -183,7 +186,7 @@ test "最像的名字：界限跟着名字的长度，只差大小写的最像�
     try #expect(only_short.found().! == "push");
 }
 
-test "最像的名字：只差下划线和大小写的算同一个；别的叫法在拼写上没有像的时候才给" {
+test "最像的名字：只差下划线和大小写的算同一个；候选里有别的叫法时它比差几个字的优先" {
     try #expect(same_loosely("startsWith", "starts_with") and same_loosely("_a_B", "ab") and same_loosely("", "__"));
     try #expect(!same_loosely("starts", "starts_with") and !same_loosely("ab", "abc") and !same_loosely("a_c", "abc"));
 
@@ -201,10 +204,15 @@ test "最像的名字：只差下划线和大小写的算同一个；别的叫�
     for c in ([_][]const u8{ "count", "len" }) { ranked.offer(c); }
     try #expect(ranked.pick() == "len");
 
-    var both = Nearest.to("lenght"); // 拼写上像的先
-    both.alternates = &.{ "size", "count" };
-    for c in ([_][]const u8{ "size", "length" }) { both.offer(c); }
-    try #expect(both.pick() == "length");
+    var both = Nearest.to("rfind"); // 差一个字的 find 是另一个意思：给同义的那个
+    both.alternates = &.{ "last_index_of", "rindex" };
+    for c in ([_][]const u8{ "find", "last_index_of" }) { both.offer(c); }
+    try #expect(both.pick() == "last_index_of" and both.found().! == "find");
+
+    var cased = Nearest.to("indexOf"); // 只差大小写、下划线的还是最优先
+    cased.alternates = &.{ "find", "position" };
+    for c in ([_][]const u8{ "find", "index_of" }) { cased.offer(c); }
+    try #expect(cased.pick() == "index_of");
 
     var none = Nearest.to("append");
     none.alternates = &.{ "push", "add" };
