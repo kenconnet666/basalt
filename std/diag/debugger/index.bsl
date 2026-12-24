@@ -459,12 +459,14 @@ pub const Debugger = struct {
     // 贴进调用处的函数（io.println($"…") 这种）体里的指令也记着调用那一行，在那里再停一次只是同一行停两遍
     fn inside_call(self: *Debugger, out: mem.Allocator, at: u64, places: []const u64) bool {
         var here: RawList(Frame) = .{};
+        defer here.deinit(out);
         self.frames_of(out, at, &here);
         if (here.items.len < 2 or !here.items[0].inlined) return false;
         const outer = here.items[here.items.len - 1].func;
         for p in places {
             if (p == at) continue;
             var there: RawList(Frame) = .{};
+            defer there.deinit(out);
             self.frames_of(out, p, &there);
             if (there.items.len == 0 or there.items[0].inlined) continue;
             if (there.items[there.items.len - 1].func == outer) return true;
