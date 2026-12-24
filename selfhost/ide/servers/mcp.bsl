@@ -342,7 +342,16 @@ pub const Tools = struct {
     // 一个模块对外的接口（同 gopls 的 go_package_api）：std 的模块名（std.io、std.core.collections.list）或者 .bsl 文件 / 文件夹的路径；
     // 一项一行：pub import 转出的、函数的签名、类型和它的字段 / pub 的方法，带文档的第一句（selfhost/driver/commands/docgen.bsl 的 module_outline）
     fn api(self: *Tools, a: mem.Allocator, args: ApiArgs, out: *Lines) void {
-        const path = self.module_path(a, args.module);
+        // std.core.random 这种名字没有对应的文件：它是 std/core/index.bsl 里 pub import 转出来的（文件在 math/ 里），
+        // import 认它，这里也认——读上一级的 index，找绑定成这个名字的那条 pub import 指向的模块
+        var via: []const u8 = "";
+        var path = self.module_path(a, args.module);
+        if (path == null and args.module.starts_with("std.")) {
+            if (args.module.last_index_of(".")) |dot| {
+                path = self.module_path(a, args.module[0..dot]);
+                via = args.module[dot + 1 ..];
+            }
+        }
         if (path == null) {
             out.fail($"error: can't find module '{args.module}' (give a std module name like std.io or std.core.collections.list, or the path of a .bsl file or a folder)");
             return;
@@ -354,7 +363,22 @@ pub const Tools = struct {
             out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}") else ""}");
             return;
         }
-        var rest = docgen.module_outline(a, &p.units.items[0]).trim_end();
+        var unit: u32 = 0;
+        if (via.len != 0) {
+            unit = load.no_unit;
+            for *e in p.units.items[0].imports.items {
+                const imp = e.decl;
+                const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
+                if (imp.is_pub and !imp.glob and imp.items.len == 0 and bound == via and e.target.member.len == 0)
+                    unit = e.target.unit;
+            }
+            if (unit == load.no_unit) {
+                out.fail($"error: can't find module '{args.module}': {self.shown(a, path)} has no 'pub import' named '{via}' (the 'api' of '{args.module[0 .. args.module.len - via.len - 1]}' lists what it offers)");
+                return;
+            }
+            out.add($"{args.module} is {p.units.items[unit].prefix} (a 'pub import' in {self.shown(a, path)}); write 'import {args.module};'");
+        }
+        var rest = docgen.module_outline(a, &p.units.items[unit]).trim_end();
         while (rest.len > 0) {
             const cut_at = rest.index_of_byte('\n') ?? rest.len;
             out.add($"{rest[0..cut_at]}");

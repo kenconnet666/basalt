@@ -8,7 +8,8 @@ TypeScript 的 getSpellingSuggestion）。
 
 怎么算像：只差大小写、下划线的最像（startsWith 是 starts_with）；不然看编辑距离（加、删、改一个字，或者相邻两个字对调，各算 1），不超过名字长度的三分之一
 （3～5 个字的名字差 1，6～8 个字的差 2……）。一两个字的名字只认大小写不同的：差一个字的到处都是。
-一样近的：不比 name 短的优先（漏打一个字比多打一个字常见：printn 是 println 不是 print），再取字典序小的——
+一样近的：不比 name 短的优先（漏打一个字比多打一个字常见：printn 是 println 不是 print），再是和 name 开头相同的字多的
+（last_index_of_byte 是 last_index_of，不是一样差 5 个字的 index_of_byte），再取字典序小的——
 结果不跟着候选给的先后变（候选常是从哈希表里遍历出来的）。按字节算，名字都是 ASCII 时就是按字；超过 64 字节的名字不比。
 
 别的叫法：候选里要是有 alternates 里的名字（调用的人给的同义的名字：append 之于 push），它比拼写上差几个字的优先
@@ -19,6 +20,10 @@ TypeScript 的 getSpellingSuggestion）。
     n.alternates = &.{ "push", "add" };
     n.offer("push");
     n.pick()                              // "push"
+
+多了、少了几个词：上面两样都没有时，候选里要是有“name 去掉 / 添上开头或结尾的几个词”的（last_index_of_byte 之于
+last_index_of、sort 之于 sort_by），给它——名字是照着别的库猜的，词都拼对了，编辑距离却差得远。共同的那一段要有两个词
+或者 4 个字以上（get 之于 get_or_put 这种太泛的不提）；有好几个时取共同的那段最长的，一样长的开头相同的优先。
 *//
 
 import .ascii;
@@ -50,6 +55,13 @@ pub fn edit_distance(x: []const u8, y: []const u8) u32 {
 
 const longest = 64;
 
+// 开头有几个字节一样
+fn shared_start(x: []const u8, y: []const u8) usize {
+    var n: usize = 0;
+    while (n < x.len and n < y.len and x[n] == y[n]) n += 1;
+    return n;
+}
+
 fn less(x: []const u8, y: []const u8) bool {
     for c, i in x, [0..) {
         if (i == y.len) return false;
@@ -66,6 +78,9 @@ pub const Nearest = struct {
     alternates: []const []const u8 = &.{}, // name 的别的叫法，更该给的在前：拼写上没有像的时，候选里有其中一个就给它
     other: []const u8 = "", // 候选里碰上的那个别的叫法
     other_rank: usize = 0, // 它在 alternates 里排第几
+    part: []const u8 = "", // 候选里和 name 只差开头或结尾几个词的那个
+    part_shared: usize = 0, // 共同的那一段多长
+    part_head: bool = false, // 共同的是开头那段
 
     pub fn to(name: []const u8) Nearest {
         return .{ .name };
@@ -93,6 +108,16 @@ pub const Nearest = struct {
             self.distance = 0;
             return;
         }
+        if (words_apart(self.name, candidate)) |head| {
+            const shared = #min(self.name.len, candidate.len);
+            if (shared > self.part_shared
+                    or (shared == self.part_shared
+                        and (if (head != self.part_head) head else less(candidate, self.part)))) {
+                self.part = candidate;
+                self.part_shared = shared;
+                self.part_head = head;
+            }
+        }
         const most = self.limit();
         const apart = if (candidate.len > self.name.len) candidate.len - self.name.len
             else self.name.len - candidate.len;
@@ -102,7 +127,11 @@ pub const Nearest = struct {
         if (d == self.distance) {
             const short = candidate.len < self.name.len;
             const best_short = self.best.len < self.name.len;
-            if (short != best_short) { if (short) return; } else if (!less(candidate, self.best)) return;
+            if (short != best_short) { if (short) return; } else {
+                const mine = shared_start(self.name, candidate);
+                const held = shared_start(self.name, self.best);
+                if (mine < held or (mine == held and !less(candidate, self.best))) return;
+            }
         }
         self.best = candidate;
         self.distance = d;
@@ -114,12 +143,28 @@ pub const Nearest = struct {
     }
 
     /// 只差大小写、下划线的那个；没有就给候选里那个别的叫法（rfind 是 last_index_of，不是只差一个字的 find）；
-    /// 再没有给拼写上最像的；都没有是 ""
+    /// 再没有给拼写上最像的，然后是只差开头或结尾几个词的；都没有是 ""
     pub fn pick(self: *const Nearest) []const u8 {
         if (self.distance == 0 and self.best.len != 0) return self.best;
-        return if (self.other.len != 0) self.other else self.best;
+        if (self.other.len != 0) return self.other;
+        return if (self.best.len != 0) self.best else self.part;
     }
 };
+
+// x、y 一个是另一个去掉开头或结尾的几个词（词之间是下划线）：共同的是开头那段给 true，是结尾那段给 false；不是给 null。
+// 共同的那段（短的那个）要有两个词或者 4 个字以上
+fn words_apart(x: []const u8, y: []const u8) ?bool {
+    const short = if (x.len < y.len) x else y;
+    const long = if (x.len < y.len) y else x;
+    if (short.len + 2 > long.len or short.len > longest) return null;
+    var words: usize = 1;
+    for c in short { if (c == '_') words += 1; }
+    if (short.len < 4 and words < 2) return null;
+    if (long[short.len] == '_' and long[0..short.len] == short) return true;
+    const from = long.len - short.len;
+    if (long[from - 1] == '_' and long[from..] == short) return false;
+    return null;
+}
 
 /// 不管大小写和下划线是不是一个名字（startsWith、starts_with、STARTS_WITH）
 pub fn same_loosely(x: []const u8, y: []const u8) bool {
@@ -218,4 +263,39 @@ test "最像的名字：只差下划线和大小写的算同一个；候选里�
     none.alternates = &.{ "push", "add" };
     none.offer("pop");
     try #expect(none.pick() == "");
+}
+
+test "最像的名字：只差开头或结尾几个词的排在拼写、别的叫法后面；共同的那段要够长，取最长的" {
+    var more = Nearest.to("last_index_of_byte"); // 拼写上两个都差 5 个字：开头相同的字多的优先
+    for c in ([_][]const u8{ "index_of", "index_of_byte", "last_index_of", "len" }) { more.offer(c); }
+    try #expect(more.found().! == "last_index_of");
+    var long = Nearest.to("contains_ignoring_ascii_case"); // 差得比界限多：拼写上不像，按词算
+    for c in ([_][]const u8{ "contains", "len" }) { long.offer(c); }
+    try #expect(long.found() == null and long.pick() == "contains");
+    var heads = Nearest.to("trim_start_matches_all");
+    for c in ([_][]const u8{ "trim_start", "matches_all" }) { heads.offer(c); }
+    try #expect(heads.pick() == "matches_all");
+    var same = Nearest.to("parse_float"); // 共同的一样长：开头相同的优先
+    for c in ([_][]const u8{ "float", "parse" }) { same.offer(c); }
+    try #expect(same.found() == null and same.pick() == "parse");
+
+    var fewer = Nearest.to("get");
+    for c in ([_][]const u8{ "get_or_put", "try_get" }) { fewer.offer(c); }
+    try #expect(fewer.pick() == ""); // 3 个字一个词：太泛，不提
+    var four = Nearest.to("trim_whitespace");
+    for c in ([_][]const u8{ "trim", "trimmed_copy" }) { four.offer(c); }
+    try #expect(four.pick() == "trim");
+    var enough = Nearest.to("starts");
+    for c in ([_][]const u8{ "starts_with", "ends_with" }) { enough.offer(c); }
+    try #expect(enough.pick() == "starts_with");
+    var tail = Nearest.to("to_upper_case");
+    for c in ([_][]const u8{ "to_upper", "upper_case", "case" }) { tail.offer(c); }
+    try #expect(tail.pick() == "upper_case"); // 共同的那段更长
+
+    var spelled = Nearest.to("index_of_bite"); // 拼写上有像的：还是它
+    for c in ([_][]const u8{ "index_of", "index_of_byte" }) { spelled.offer(c); }
+    try #expect(spelled.pick() == "index_of_byte");
+    var glued = Nearest.to("pushing"); // 不在词的边界上断开的不算
+    glued.offer("push");
+    try #expect(glued.pick() == "");
 }
