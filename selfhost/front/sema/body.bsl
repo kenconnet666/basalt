@@ -1819,7 +1819,8 @@ pub fn is_place(e: *hir.Expr) bool {
         .local, .global, .deref => true,
         .field => |f| is_place(f.base) or f.base.ty.data == .pointer,
         .payload => |p| is_place(p.base),
-        .opt_value => |o| o.opt.ty.data.optional.data != .pointer and is_place(o.opt),
+        // 可以为空的指针（?*T）里面的值和它自己在同一个位置上；可以为空的函数指针不算（没人要它的地址）
+        .opt_value => |o| o.opt.ty.data.optional.data != .function and is_place(o.opt),
         .index => |ix| !types.elems_inline(ix.base.ty) or is_place(ix.base),
         .stmt_expr => |x| if (x.value) |v| through_pointer(v) else false, // f()[^1]：基底先存进隐藏变量，元素照样有地址
         else => false,

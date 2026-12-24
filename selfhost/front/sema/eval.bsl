@@ -622,6 +622,13 @@ const Interp = struct {
                     }
                     return &b.agg[1];
                 }
+                // 可以为空的指针：值就是它自己，位置也是同一个
+                const b = self.place(ov.opt) ?? return null;
+                if (ov.checked and b.* == .ptr and b.ptr.at == null) {
+                    self.fail(e.span, "it unwraps a null pointer ('.!')");
+                    return null;
+                }
+                return b;
             },
             .err_value => |eu| {
                 const b = self.place(eu) ?? return null;

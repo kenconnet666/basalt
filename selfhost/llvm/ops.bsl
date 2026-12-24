@@ -100,6 +100,15 @@ pub fn poison(e: *Emitter, t: *Type) Val {
 
 // 取载荷地址时在同一位置检查标记，保留原对象的可写性和对齐。
 pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, checked: bool, vol: bool, span: Span) *llvm.Value {
+    if (t.data.optional.data == .pointer) { // ?*T 用空指针表示没有：里面的指针和它自己在同一个位置上
+        if (checked) {
+            const p = e.api.build_load2(e.b, e.ptr_t(), base, "");
+            e.require(e.api.build_is_not_null(e.b, p, ""), || => {
+                e.panic("unwrapped a null pointer ('.!')", span);
+            });
+        }
+        return base;
+    }
     if (checked) { // x.!：两档都查
         e.require(e.read_status(t, base, vol), || => {
             e.panic("unwrapped an empty optional ('.!')", span);

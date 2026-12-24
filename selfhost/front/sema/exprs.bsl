@@ -1814,7 +1814,9 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return error_expr(b, n.span);
             }
             if (u.operand.data == .typed_init) return typed_literal_addr(b, u.operand, n.span); // &T{ … }：栈上的临时值
-            const e = check(b, u.operand, null);
+            // &x 取的是变量自己的地址：x 是判过不空的可空值时也按它声明的类型（*?T），不按收窄以后的读法
+            // （要里面那个值的地址写 &x.!）。给 C 传 &handle 就是这样：C 那边的参数是指向可空指针的指针
+            const e = check_optional(b, u.operand);
             if (is_err(e.ty)) return e;
             if (unaligned_place(e)) {
                 rep(
