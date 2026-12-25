@@ -555,6 +555,9 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
         .fn_ref => |f| fn_ref(c, ix, at, f),
         .make_closure => |mc| if (mc.func.thunk_of) |f| fn_ref(c, ix, at, f), // 具名函数当值交给 Fn（ask(Box.twice, b)）
         .type_value => |t| {
+            // 泛型的 $T、T: type 写在算式里（if (T == Box)）：已经登记成参数了（index_binding），不是绑的那个类型的用处——
+            // 算上的话找 Box 的引用会把每个 T 正好是 Box 的实例里的 T 都列出来
+            if (n.data == .ident and resolve.bound(b.ctx(), n.data.ident) != null) return;
             const nt = t.named() ?? return;
             ix.ref(
                 at,

@@ -155,6 +155,11 @@
   initialize 回一段 instructions（读代码、改代码各按什么顺序用哪些工具，同 gopls 的那份）。结果是紧凑的文字、`文件:行:列`，
   工作目录下面的路径写成相对的，超过 200 行 / 24 KB 只说还有多少、怎么收窄。分析和查询和 LSP 共用（`ide/queries.bsl`）；服务器留着最近用过的两份分析
   （`Tools.live`），下一次调用按磁盘上改了的文件增量更新，没改的不重查。
+  找引用跨包（2026-12-25，自己定的）：一份分析以一个包为根，用到这个声明的别的包里的用处不在里面——语言服务把开着的文档的几份分析并起来
+  （`merge_references`），给代理的 `references` 没有开着的文档，照**工作区**找：声明所在的包往上找到 `basalt.workspace.jsonc`，成员里依赖它的
+  （照 `package.jsonc` 的 `deps` 一层层走；`std.core` 人人都用）、文件里提到这个名字的各查一份分析，同一个声明的用处并进来，结果末尾说查了哪几个包；
+  一次至多再查 6 个包（多的列出来没查），`here` / `--here` 只看自己的包。给了列的可以不写名字（`basalt refs 文件:行:列`，`def`、`rename` 一样：那一列上写的那个）。
+  泛型里的 `$T`、`T: type` 写在算式里（`if (T == Box)`）是参数的用处，不算 `Box` 的引用（以前每个 `T` 正好是 `Box` 的实例都列出来）。
   2026-12-17（用户要的：完善 MCP、参考 nat，在这个项目里用它）：check / symbols 收 `files` 一次查几个文件，definition / references 收 `at`
   一次答同一个文件里的几个位置（只分析一次）；加了调试工具 debug_start / debug_step / debug_eval / debug_view / debug_breakpoints / debug_stop
   （`selfhost/ide/servers/mcp_debug.bsl`，参数和显示照 nat 的那一套）：套在 std.diag 的调试器命令行外面，basalt 自己的调试器、不要 LLDB；

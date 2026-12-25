@@ -742,7 +742,7 @@ pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void 
 }
 
 // root：正在走的那个根（e.path 是相对它的）
-fn skip_folder(root: []const u8, e: io.WalkEntry) bool {
+pub fn skip_folder(root: []const u8, e: io.WalkEntry) bool {
     if (!e.is_dir) return false;
     if (e.name.starts_with(".") or e.name == "basalt-out" or e.name == "node_modules") return true;
     return e.name == "build" and !holds_sources(root, e.path);

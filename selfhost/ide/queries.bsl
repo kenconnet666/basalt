@@ -1389,6 +1389,23 @@ test "LSP：缩小联合类型后保留原声明、引用和当前位置类型" 
     try #expect(references(f.an, a, u, f.pos(u, "v: u32"), true, .utf16).len == 5);
 }
 
+test "LSP：泛型里的 T 写在算式里（T == Box）是参数的用处，不算绑的那个类型的引用" {
+    const source = "const Box = struct { n: i32 };\nconst Other = struct { s: i32 };\nfn same(a: $T, b: T) bool {\n    if (T == Other) return a.s == b.s;\n    if (T == Box) return a.n == b.n;\n    return false;\n}\nfn pick(T: type, x: T) T {\n    if (T == Box) return x;\n    return x;\n}\npub fn main() void {\n    const b = Box{ .n = 1 };\n    _ = same(b, b);\n    _ = pick(Box, b);\n}\n";
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "bound_type", files[0..], "app.bsl");
+    defer f.deinit();
+    const u = f.unit("app.bsl");
+    const a = f.arena.allocator();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    // Box：声明、两处 == Box、Box{、pick(Box——五处；T 是 Box 的实例里的 T 不算
+    try #expect(references(f.an, a, u, f.pos(u, "Box = struct"), true, .utf16).len == 5);
+    // T（same 的）：$T、b: T、两处 T ==
+    try #expect(references(f.an, a, u, f.pos(u, "T, b: T"), true, .utf16).len == 4);
+    // 悬停在算式里的 T 上还是“类型参数 T = Box”，跳到参数
+    try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "T == Other"), .utf16)).index_of("type parameter T") != null);
+    try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "T == Other"), .utf16)).index_of("\"line\":2") != null);
+}
+
 test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是标识符" {
     const source = "fn inside(not: i32, in: i32) bool { return not not in [0..in) and in in [1..5); }";
     const files = [_][2][]const u8{.{ "app.bsl", source }};

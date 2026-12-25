@@ -29,12 +29,16 @@ import basalt.front.code_index;
 import basalt.front.load;
 import basalt.front.types;
 import basalt.driver.docgen;
+import basalt.driver.workspace;
 import ..analysis;
 import ..queries;
 import ..completion;
 import .mcp_debug.{Debug};
 
 const keep_live = 2;
+
+// 找引用时最多再查几个用到它的包（一个包一份分析，几秒）
+const max_dependents = 6;
 
 // 上几次调用查完的分析（至多 keep_live 份）：下次跟上磁盘上的改动接着用，不每次从头查。MCP 服务器的 Tools 自己一份；
 // 命令行的是整个进程一份（process_live）：在常驻进程里一条命令查完的，下一条接着用，单独跑的进程退出时就没了
@@ -203,13 +207,16 @@ pub const Tools = struct {
         defer o.deinit();
         for pl in places.items {
             if (places.items.len > 1) out.add($"== line {pl.line} {pl.name}");
-            self.lookup_one(a, definition, &o, pl, out);
+            self.lookup_one(a, definition, &o, pl, args.here ?? false, out);
         }
     }
 
-    fn lookup_one(self: *Tools, a: mem.Allocator, definition: bool, o: *Opened, args: NamePlace, out: *Lines) void {
+    fn lookup_one(
+        self: *Tools, a: mem.Allocator, definition: bool, o: *Opened, args: NamePlace, here: bool, out: *Lines
+    ) void {
         const an = o.an;
         const at = self.name_or_fail(a, out, o, args.line, args.name, args.column) ?? return;
+        const name = word(o.text, at); // 没写名字（只给了列）时就是那里写的
         if (definition) {
             const decl = queries.decl_at(an, o.unit, at);
             const r = queries.ref_at(an, o.unit, at);
@@ -218,7 +225,7 @@ pub const Tools = struct {
                     out.add($"(built in, no declaration): {code_index.detail_text(a, r)}");
                     return;
                 }
-                out.fail($"error: '{args.name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)");
+                out.fail($"error: '{name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)");
                 return;
             }
             var detail: []const u8 = if (r != null) code_index.detail_text(a, r) else "";
@@ -241,13 +248,14 @@ pub const Tools = struct {
         } else {
             const decl = queries.decl_at(an, o.unit, at);
             if (decl == null) {
-                out.fail($"error: '{args.name}' there isn't a name the checker resolved");
+                out.fail($"error: '{name}' there isn't a name the checker resolved");
                 return;
             }
             out.add($"{self.where(a, an, decl)}: (declaration) {trimmed_line(an, decl)}");
             const uses = queries.uses_of(an, a, decl, true)[1..]; // 第一个是声明自己
             for x in uses { out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}"); }
-            if (uses.len == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
+            const elsewhere = if (here) 0 else self.uses_in_workspace(a, an, decl, out);
+            if (uses.len == 0 and elsewhere == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
             // 接口、接口里的方法：谁实现了它（按结构满足的类型、各个类型里的那个方法；同 LSP 的“转到实现”）
             var implemented = false;
             for i in an.index.impls.items {
@@ -263,6 +271,94 @@ pub const Tools = struct {
                 out.add($"{self.where(a, an, i.have)}: {trimmed_line(an, i.have)}");
             }
         }
+    }
+
+    // 工作区里别的包对 decl 的用处，打出来、给有几处。上面只看了声明所在的那份分析：用它的包里的用处记在以那个包为根的分析里
+    // （同 LSP 的 merge_references，那边看的是开着的文档的分析；这里没有开着的，照工作区找）。
+    // 工作区（往上找到的 basalt.workspace.jsonc）的成员里：依赖声明所在的包（照 package.jsonc 的 deps 一层层走；std.core 人人都用）、
+    // 文件里提到这个名字的才查，一个包一份分析，至多 max_dependents 个（多的说一声没查）
+    fn uses_in_workspace(
+        self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, out: *Lines
+    ) usize {
+        const file = an.path_of(decl.unit);
+        const text = an.prog.units.items[decl.unit].text;
+        const name = word(text, decl.begin);
+        const home = load.package_dir_of(a, file);
+        if (name.len == 0 or home.len == 0) return 0;
+        const root = load.workspace_dir_of(a, home);
+        if (root.len == 0) return 0;
+        const members = workspace.members(a, root) ?? return 0;
+        defer workspace.free(a, members);
+        const everyone = an.prog.std_root.len != 0 and same_path(home, io.path.join(a, an.prog.std_root, "core"));
+        var found: usize = 0;
+        var looked = List([]const u8).init(a);
+        defer looked.deinit();
+        var skipped = List([]const u8).init(a);
+        defer skipped.deinit();
+        for m in members {
+            const dir = io.path.join(a, root, m);
+            if (same_path(dir, home) or !(everyone or self.depends_on(a, dir, home))) continue;
+            const entry = self.mentioned_in(a, dir, name) ?? continue;
+            if (looked.items.len == max_dependents) {
+                skipped.push(mem.dupe(a, u8, m));
+                continue;
+            }
+            looked.push(mem.dupe(a, u8, m));
+            const other = self.take_live(a, entry) ?? self.analyze(entry);
+            defer self.give_back(other);
+            const ou = other.unit_of(a, file) ?? continue;
+            if (other.prog.units.items[ou].text != text) continue; // 文字不一样：偏移对不上，不并
+            for x in queries.uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
+                if (!under(other.path_of(x.unit), dir)) continue; // 别的包的文件里的：那个包自己那一趟给
+                out.add($"{self.where(a, other, x)}: {trimmed_line(other, x)}");
+                found += 1;
+            }
+        }
+        if (looked.items.len != 0)
+            out.add($"(also looked in the workspace's packages that use it and mention '{name}': {join(a, looked.items)})");
+        if (skipped.items.len != 0)
+            out.add($"(not looked in, over the limit of {max_dependents} packages: {join(a, skipped.items)})");
+        return found;
+    }
+
+    // 文件夹 dir 里的包（直接，或者经别的包）依赖 home 里的那个：照各自 package.jsonc 的 "deps" 里写的 path 走
+    fn depends_on(self: *Tools, a: mem.Allocator, dir: []const u8, home: []const u8) bool {
+        var todo = List([]const u8).init(a);
+        defer todo.deinit();
+        todo.push(dir);
+        var i: usize = 0;
+        while (i < todo.items.len and i < 256) : (i += 1) {
+            const at = todo.items[i];
+            const text = io.read_file(self.fs, a, io.path.join(a, at, "package.jsonc")) catch continue;
+            const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch continue;
+            const deps = (if (j == .object) j.get("deps") else null) ?? continue;
+            if (!(deps == .object)) continue;
+            for d in deps.object {
+                const p = (if (d.value == .object) d.value.get("path") else null) ?? continue;
+                if (!(p == .string)) continue;
+                const next = io.path.normalize(a, io.path.join(a, at, p.string)) catch continue;
+                if (same_path(next, home)) return true;
+                var known = false;
+                for t in todo.items { known = known or same_path(t, next); }
+                if (!known) todo.push(next);
+            }
+        }
+        return false;
+    }
+
+    // 文件夹 dir 的包里有没有文件提到 name（只按文字）：有的话给一个能当入口的文件（index.bsl、main.bsl，没有就是头一个 .bsl）
+    fn mentioned_in(self: *Tools, a: mem.Allocator, dir: []const u8, name: []const u8) ?[]const u8 {
+        const rels = io.walk(self.fs, a, dir, |e| => skip_folder(dir, e)) catch return null;
+        var entry: []const u8 = "";
+        var hit = false;
+        for rel in rels {
+            if (!rel.ends_with(".bsl")) continue;
+            if (entry.len == 0 or rel == "index.bsl" or (rel == "main.bsl" and entry != "index.bsl")) entry = rel;
+            if (hit) continue;
+            const text = io.read_file(self.fs, a, io.path.join(a, dir, rel)) catch continue;
+            hit = text.contains(name);
+        }
+        return if (hit and entry.len != 0) io.path.join(a, dir, entry) else null;
     }
 
     // 按名字找声明（同 gopls 的 go_search）：这个文件和它 import 到的（std 也算）里，名字对得上的类型、函数、方法、常量、字段、
@@ -693,9 +789,15 @@ pub const Tools = struct {
     fn name_or_fail(
         self: *const Tools, a: mem.Allocator, out: *Lines, o: *const Opened, line: i64, name: []const u8, column: ?i64
     ) ?u32 {
-        if (line < 1 or line > (o.lines.count() as i64) or name.len == 0) {
-            out.fail($"error: give 'line' (1-based, inside the file) and 'name'");
+        if (line < 1 or line > (o.lines.count() as i64) or (name.len == 0 and column == null)) {
+            out.fail($"error: give 'line' (1-based, inside the file) and 'name' (or 'column': the name written there)");
             return null;
+        }
+        if (name.len == 0) { // 只给了列：就是那一列上写的名字
+            return word_at(&o.lines, line as u32, column.!) ?? {
+                out.fail($"error: no name at column {column.!} of line {line} of {self.shown(a, o.path)}");
+                return null;
+            };
         }
         return name_at(&o.lines, line as u32, name, column) ?? {
             out.fail($"error: no '{name}' on line {line} of {self.shown(a, o.path)}");
@@ -896,6 +998,7 @@ const LookupArgs = struct {
     name: ?[]const u8 = null,
     column: ?i64 = null,
     at: ?[]const NamePlace = null,
+    here: ?bool = null, // references：只看声明所在的包，不去工作区里别的包找
 };
 
 const SearchArgs = struct {
@@ -1053,9 +1156,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file"],"type":"object"}
         } },
     .{ .name = "references",
-        .description = "Every use of the declaration that a name on a given line refers to (in the file and the files it imports). For an interface or one of its methods it also lists what implements it (the types that satisfy it, or their methods).",
+        .description = "Every use of the declaration that a name on a given line refers to: in its package, and in the other packages of the workspace (basalt.workspace.jsonc) that depend on it. For an interface or one of its methods it also lists what implements it (the types that satisfy it, or their methods).",
         .input_schema = .{ .text =
-            \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"}},"required":["file"],"type":"object"}
+            \\{"properties":{"at":{"description":"Several places in the file at once, instead of line / name / column","items":{"properties":{"column":{"type":"integer"},"line":{"type":"integer"},"name":{"type":"string"}},"required":["line","name"],"type":"object"},"type":"array"},"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"here":{"description":"Only the declaration's own package: don't look in the workspace's other packages","type":"boolean"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line (can be left out when column is given: the name written there)","type":"string"}},"required":["file"],"type":"object"}
         } },
     .{ .name = "symbols",
         .description = "The declarations of a file with their kinds; members of structs, enums and unions indented.",
@@ -1169,6 +1272,61 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
     return ix.line_start(line) + (b as u32);
 }
 
+// 第 line 行第 column 列（都从 1 数，列按码点）上写的那个名字开头的字节偏移；光标紧跟在名字后面的也算
+fn word_at(ix: *const LineIndex, line: u32, column: i64) ?u32 {
+    const l = ix.line_text(line);
+    var i: usize = 0;
+    var col: i64 = 1;
+    while (i < l.len and col < column) {
+        i += 1;
+        while (i < l.len and l[i] & 0xC0 == 0x80) i += 1;
+        col += 1;
+    }
+    if (col != column) return null; // 这一行没有这么多列
+    if (i == l.len or !ascii.is_ident(l[i])) {
+        if (i == 0 or !ascii.is_ident(l[i - 1])) return null;
+        i -= 1;
+    }
+    while (i > 0 and ascii.is_ident(l[i - 1])) i -= 1;
+    return ix.line_start(line) + (i as u32);
+}
+
+// 几个名字用 ", " 连起来
+fn join(a: mem.Allocator, names: []const []const u8) []const u8 {
+    var out = List(u8).init(a);
+    for n, i in names, [0..) {
+        if (i != 0) out.append_slice(", ");
+        out.append_slice(n);
+    }
+    return out.to_owned_slice();
+}
+
+// text 里从 at 开始的那个名字
+fn word(text: []const u8, at: u32) []const u8 {
+    var e = at as usize;
+    while (e < text.len and ascii.is_ident(text[e])) e += 1;
+    return text[at..e];
+}
+
+// 两个路径是不是同一个（只按文字：分隔符不分 / 和 \，Windows 上不分大小写）
+fn same_path(x: []const u8, y: []const u8) bool {
+    if (x.len != y.len) return false;
+    for c, i in x, [0..) {
+        if (path_byte(c) != path_byte(y[i])) return false;
+    }
+    return true;
+}
+
+fn path_byte(c: u8) u8 {
+    if (c == '\\') return '/';
+    return if (builtin.os == .windows) ascii.to_lower(c) else c;
+}
+
+// path 在文件夹 dir 下面
+fn under(path: []const u8, dir: []const u8) bool {
+    return path.len > dir.len and same_path(path[0..dir.len], dir) and path_byte(path[dir.len]) == '/';
+}
+
 fn abs_diff(x: u32, y: i64) i64 {
     const v = x as i64;
     return if (v > y) v - y else y - v;
@@ -1240,11 +1398,13 @@ pub fn is_command(what: []const u8) bool {
 
 const cli_usage =
     \\usage (lines and columns count from 1, columns in code points; a range is FILE:LINE[:COL]-LINE[:COL]):
-    \\  basalt def FILE:LINE[:COL] NAME           where NAME on that line is declared: its type, the line, its doc comment
-    \\  basalt refs FILE:LINE[:COL] NAME          every use of what NAME on that line refers to
+    \\  basalt def FILE:LINE[:COL] [NAME]         where NAME on that line is declared: its type, the line, its doc comment
+    \\                                            (with COL, NAME can be left out: the name written there; refs and rename too)
+    \\  basalt refs FILE:LINE[:COL] [NAME] [--here]   every use of what NAME on that line refers to: in its package and in
+    \\                                            the workspace's packages that use it (--here: only its own package)
     \\  basalt types FILE:LINE[-LINE]             those lines with the type of every name on them (at most 100 lines)
     \\  basalt symbols FILE                       the file's declarations, members indented
-    \\  basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]   rename it and every use in its package, writing the files
+    \\  basalt rename FILE:LINE[:COL] [NAME] NEW [--dry-run]   rename it and every use in its package, writing the files
     \\  basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]   quick fixes and refactorings there; --apply=N makes the edits of number N
     \\  basalt complete FILE:LINE:COL             what can be written at that position
     \\  basalt search FILE QUERY                  declarations whose name matches QUERY (FILE and what it imports)
@@ -1324,10 +1484,13 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     defer pos.deinit();
     var dry_run = false;
     var all = false;
+    var here = false;
     var apply: ?i64 = null;
     for x in argv {
         if (x == "--dry-run") {
             dry_run = true;
+        } else if (x == "--here") {
+            here = true;
         } else if (x == "--all") {
             all = true;
         } else if (x.starts_with("--apply=")) {
@@ -1342,6 +1505,12 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         }
     }
     const want: usize = if (cmd == "def" or cmd == "refs" or cmd == "search") 2 else if (cmd == "rename") 3 else 1;
+    // def / refs / rename：位置带着列的可以不写名字（就是那一列上写的那个）
+    if ((cmd == "def" or cmd == "refs" or cmd == "rename") and pos.items.len + 1 == want and pos.items.len != 0) {
+        if (parse_place(pos.items[0])) |p| {
+            if (p.column != null) pos.insert(1, "");
+        }
+    }
     if (pos.items.len != want) {
         io.eprint(cli_usage);
         return 2;
@@ -1366,7 +1535,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
             tools.lookup(
                 al,
                 cmd == "def",
-                .{ .file = p.file, .line = p.line, .name = pos.items[1], .column = p.column },
+                .{ .file = p.file, .line = p.line, .name = pos.items[1], .column = p.column, .here },
                 &out
             );
         } else if (cmd == "rename") {
@@ -1655,6 +1824,73 @@ test "给代理的命令行：references 在接口和接口的方法上另外列
     var plain = Lines{ .a = al, .unlimited = true };
     tools.lookup(al, false, .{ .file, .line = 13, .name = "Dot" }, &plain);
     try #expect(!plain.failed and !plain.text().contains("implemented by:"));
+}
+
+test "给代理的命令行：references 算上工作区里用到它的别的包；--here 只看自己的包；给了列不用写名字" {
+    const a = testing.allocator();
+    var tools = try Tools.init(io.blocking(), a);
+    defer tools.deinit();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-ws-refs-test");
+    defer tmp.deinit();
+    // 工作区：lib（声明）、app（用到它）、other（不依赖 lib，文件里碰巧也有这个词）
+    try io.blocking().make_path(tmp.file(al, "lib"));
+    try io.blocking().make_path(tmp.file(al, "app"));
+    try io.blocking().make_path(tmp.file(al, "other"));
+    try io.write_file(
+        io.blocking(), tmp.file(al, "basalt.workspace.jsonc"), "{ \"members\": [\"lib\", \"app\", \"other\"] }\n"
+    );
+    try io.write_file(io.blocking(), tmp.file(al, "lib/package.jsonc"), "{ \"name\": \"lib\" }\n");
+    try io.write_file(
+        io.blocking(), tmp.file(al, "app/package.jsonc"),
+        "{ \"name\": \"app\", \"deps\": { \"lib\": { \"path\": \"../lib\" } } }\n"
+    );
+    try io.write_file(io.blocking(), tmp.file(al, "other/package.jsonc"), "{ \"name\": \"other\" }\n");
+    const file = tmp.file(al, "lib/index.bsl");
+    try io.write_file(
+        io.blocking(), file,
+        \\pub fn twice(n: i32) i32 {
+        \\    return n * 2;
+        \\}
+        \\
+        \\pub fn four() i32 {
+        \\    return twice(2);
+        \\}
+        \\
+    );
+    try io.write_file(
+        io.blocking(), tmp.file(al, "app/main.bsl"),
+        \\import lib;
+        \\
+        \\pub fn main() void {
+        \\    _ = lib.twice(21);
+        \\}
+        \\
+    );
+    try io.write_file(
+        io.blocking(), tmp.file(al, "other/main.bsl"), "fn twice() void {}\npub fn main() void {\n    twice();\n}\n"
+    );
+    var all = Lines{ .a = al, .unlimited = true };
+    tools.lookup(al, false, .{ .file, .line = 1, .name = "twice" }, &all);
+    try #expect(!all.failed and all.text().contains("index.bsl:6:12: return twice(2);"));
+    try #expect(all.text().contains("main.bsl:4:13: _ = lib.twice(21);"));
+    try #expect(all.text().contains("mention 'twice': app)") and !all.text().contains("other"));
+    // --here：只有自己包里的
+    var own = Lines{ .a = al, .unlimited = true };
+    tools.lookup(al, false, .{ .file, .line = 1, .name = "twice", .here = true }, &own);
+    try #expect(!own.failed and own.text().contains("index.bsl:6:12:") and !own.text().contains("main.bsl"));
+    // 只给列：那一列上写的名字（列在名字中间、紧跟在名字后面都算）；那里不是名字的说一声
+    var by_col = Lines{ .a = al, .unlimited = true };
+    tools.lookup(al, true, .{ .file, .line = 6, .column = 14 }, &by_col);
+    try #expect(!by_col.failed and by_col.text().contains("index.bsl:1:8:"));
+    var after = Lines{ .a = al, .unlimited = true };
+    tools.lookup(al, true, .{ .file, .line = 6, .column = 17 }, &after);
+    try #expect(!after.failed and after.text().contains("index.bsl:1:8:"));
+    var nothing = Lines{ .a = al, .unlimited = true };
+    tools.lookup(al, true, .{ .file, .line = 6, .column = 3 }, &nothing); // 行首的空白里
+    try #expect(nothing.failed and nothing.text().contains("no name at column 3"));
 }
 
 test "给代理的命令行：search 按名字找、context 列出同文件夹不用 import 的名字、api 列出模块的接口（同 gopls 的 MCP）" {

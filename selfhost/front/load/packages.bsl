@@ -396,31 +396,35 @@ fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
 // 用户要求照推荐完善包管理：工作区几个成员各是根包，以前要各写一遍）
 fn workspace_overrides(self: *Program, root_dir: []const u8) void {
     const a = self.al();
-    var dir: []const u8 = io.path.absolute(a, root_dir) catch return;
+    const dir = workspace_dir_of(a, root_dir);
+    if (dir.len == 0) return;
+    const file = io.path.join(a, dir, "basalt.workspace.jsonc");
+    const text = read_source(a, file) catch return;
+    const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch return; // 写错了由 basalt test 这些在工作区上报
+    const ms = (if (j == .object) j.get("members") else null) ?? return;
+    if (!(ms == .array)) return;
+    var member = false;
+    for m in ms.array {
+        if (m == .string and same_dir(self, io.path.join(a, dir, m.string), root_dir)) member = true;
+    }
+    if (!member) return;
+    const ov = j.get("overrides") ?? return;
+    if (!(ov == .object)) {
+        self.err("B001", io.path.display(a, file), 0, 0, "\"overrides\" must be an object");
+        return;
+    }
+    self.ws_overrides = ov;
+    self.ws_overrides_dir = dir;
+    self.ws_overrides_file = io.path.display(a, file);
+}
+
+// 从文件夹 start 往上找第一个有 basalt.workspace.jsonc 的文件夹（工作区的根）；没有是空串
+pub fn workspace_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
+    var dir: []const u8 = io.path.absolute(a, start) catch return "";
     while (true) {
-        const file = io.path.join(a, dir, "basalt.workspace.jsonc");
-        if (is_file(file)) {
-            const text = read_source(a, file) catch return;
-            const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch return; // 写错了由 basalt test 这些在工作区上报
-            const ms = (if (j == .object) j.get("members") else null) ?? return;
-            if (!(ms == .array)) return;
-            var member = false;
-            for m in ms.array {
-                if (m == .string and same_dir(self, io.path.join(a, dir, m.string), root_dir)) member = true;
-            }
-            if (!member) return;
-            const ov = j.get("overrides") ?? return;
-            if (!(ov == .object)) {
-                self.err("B001", io.path.display(a, file), 0, 0, "\"overrides\" must be an object");
-                return;
-            }
-            self.ws_overrides = ov;
-            self.ws_overrides_dir = dir;
-            self.ws_overrides_file = io.path.display(a, file);
-            return;
-        }
+        if (is_file(io.path.join(a, dir, "basalt.workspace.jsonc"))) return dir;
         const up = io.path.parent(dir);
-        if (up.len == 0 or up == dir) return;
+        if (up.len == 0 or up == dir) return "";
         dir = up;
     }
 }
