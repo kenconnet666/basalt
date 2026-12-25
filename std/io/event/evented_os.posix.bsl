@@ -201,11 +201,11 @@ pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offs
 
 pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool, canceled: bool) !usize {
     _ = b;
-    _ = f;
     _ = offset;
     if (e.os.res >= 0) return e.os.res as usize;
     if (canceled_or(e, canceled)) return error.canceled;
     if (-e.os.res == 28) return error.no_space; // ENOSPC
+    if (!is_write and posix.hung_up(f.handle as i32, -e.os.res)) return 0;
     return if (is_write) error.write_failed else error.read_failed;
 }
 

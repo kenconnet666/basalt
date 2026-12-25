@@ -42,6 +42,7 @@ pub const Sys = enum(usize) {
     rt_sigaction = 134,
     rt_sigprocmask = 135,
     setpgid = 154,
+    setsid = 157,
     prctl = 167,
     getpid = 172,
     gettid = 178,

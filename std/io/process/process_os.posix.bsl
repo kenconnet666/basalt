@@ -1,5 +1,6 @@
 // 子进程和本进程的系统部分（process.bsl 用）：Linux、macOS、安卓（Windows 的在 process_os.windows.bsl）
 
+import builtin;
 import std.core.mem;
 import std.core.c.{span, dupe_z, free_z};
 import std.heap;
@@ -24,6 +25,7 @@ pub fn os_try_wait(c: *Child) ?u32 {
     var status: i32 = 0;
     const r = waitpid(c.handle as i32, &status, 1); // WNOHANG
     if (r == 0) return null;
+    end_terminal(c);
     if (r < 0) return 255; // 已经被收掉了之类
     return exit_code(status);
 }
@@ -31,9 +33,17 @@ pub fn os_try_wait(c: *Child) ?u32 {
 pub fn os_wait(c: *Child) u32 {
     var status: i32 = 0;
     while (waitpid(c.handle as i32, &status, 0) < 0) {
-        if (posix.errno() != 4) return 255; // 不是 EINTR：已经被收掉了之类
+        if (posix.errno() == 4) continue; // EINTR
+        status = 255 << 8; // 已经被收掉了之类
+        break;
     }
+    end_terminal(c);
     return exit_code(status);
+}
+
+fn end_terminal(c: *Child) void {
+    if (c.terminal) |t| t.end();
+    c.terminal = null;
 }
 
 // 整个进程组（它起的进程一起）
@@ -233,8 +243,8 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     defer _ = posix_spawn_file_actions_destroy(&actions);
     if (posix_spawnattr_init(&attr) != 0) return error.out_of_memory;
     defer _ = posix_spawnattr_destroy(&attr);
-    if (detached) {
-        _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80); // POSIX_SPAWN_SETSID：自己一个会话（不跟终端）
+    if (detached or cmd.terminal != null) { // POSIX_SPAWN_SETSID：自己一个会话（后台的不跟终端；伪终端里的拿它当控制终端）
+        _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80);
     } else {
         _ = posix_spawnattr_setflags(&attr, 2); // POSIX_SPAWN_SETPGROUP
         _ = posix_spawnattr_setpgroup(&attr, 0); // 自己一个进程组（kill 整组）
@@ -253,7 +263,27 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
             if (parent_end >= 0) _ = close(parent_end);
         }
     }
-    const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
+    var term: ?*Terminal = null;
+    errdefer if (term) |t| t.end();
+    var term_name: [128]u8 = undefined;
+    var term_in = File{ .handle = -1 };
+    var term_out = File{ .handle = -1 };
+    errdefer {
+        if (term_in.handle >= 0) _ = close(term_in.handle as i32);
+        if (term_out.handle >= 0) _ = close(term_out.handle as i32);
+    }
+    if (cmd.terminal) |size| {
+        const t = try open_terminal(size, &term_name);
+        term = t;
+        term_in = try terminal_end(t);
+        term_out = try terminal_end(t);
+        const path: [*:0]const u8 = #ptr_from_int([*:0]const u8, #int_from_ptr(&term_name));
+        if (posix_spawn_file_actions_addopen(&actions, 0, path, posix.o_rdwr, 0) != 0
+            or posix_spawn_file_actions_adddup2(&actions, 0, 1) != 0
+            or posix_spawn_file_actions_adddup2(&actions, 0, 2) != 0) return error.out_of_memory;
+    }
+    const modes: [3]Stdio = if (cmd.terminal != null) .{ .inherit, .inherit, .inherit } // 上面接好了
+        else .{ cmd.stdin, cmd.stdout, cmd.stderr };
     const dev_null = "/dev/null";
     for i in [0..3) {
         switch (modes[i]) {
@@ -310,6 +340,11 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     pipes[0][1] = -1;
     pipes[1][0] = -1;
     pipes[2][0] = -1;
+    if (term != null) {
+        c.stdin = term_in;
+        c.stdout = term_out;
+        c.terminal = term;
+    }
     return c;
 }
 
@@ -345,3 +380,89 @@ extern fn bs_rt_args(argc: *i32) ?[*][*:0]const u8;
 pub fn os_child_id(c: *const Child) u32 {
     return c.handle as u32;
 }
+
+// ---------------------------------------------------------------- 伪终端（Command.terminal）
+
+// 主端（我们这头）一个描述符复制成三份：写按键的、读输出的各归 Child 的 stdin / stdout，剩下一份换大小用。
+// Linux 直接开 /dev/ptmx、用 ioctl 解锁和问编号（glibc 的 posix_openpt、ptsname 也是这么做的；这样不链 C 库的程序也能用）；
+// macOS 经 C 库。
+pub const Terminal = struct {
+    fd: i32, // 主端
+
+    pub fn resize(self: *Terminal, size: TermSize) void {
+        var w = WinSize{ .rows = size.rows, .cols = size.cols };
+        if (!posix.wasi) _ = ioctl(self.fd, set_size, &w);
+    }
+
+    // 子进程结束以后收掉（Child 的那两头归调的人关）
+    pub fn end(self: *Terminal) void {
+        _ = close(self.fd);
+        mem.destroy(heap.gpa(), self);
+    }
+};
+
+// 开一个；子进程那头的路径写进 name，由子进程自己打开（它先另起会话，打开的第一个终端就成了控制终端）
+fn open_terminal(size: TermSize, name: *[128]u8) !*Terminal {
+    if (posix.wasi) {
+        return error.unsupported; // 没有进程，也没有终端
+    } else {
+        const flags = posix.o_rdwr | o_noctty;
+        const fd = if (posix.darwin) posix_openpt(flags) else posix.open("/dev/ptmx", flags | posix.o_cloexec, 0);
+        if (fd < 0) return error.system_resources;
+        errdefer _ = close(fd);
+        if (posix.darwin) {
+            posix.set_cloexec(fd);
+            if (grantpt(fd) != 0 or unlockpt(fd) != 0 or ptsname_r(fd, name, name.len) != 0)
+                return error.system_resources;
+        } else {
+            var locked: i32 = 0;
+            var n: u32 = 0;
+            if (ioctl(fd, unlock, &locked) != 0 or ioctl(fd, get_number, &n) != 0) return error.system_resources;
+            write_name(name, n);
+        }
+        const t = mem.create(heap.gpa(), Terminal);
+        t.* = .{ .fd };
+        t.resize(size);
+        return t;
+    }
+}
+
+// 主端的又一份（带 CLOEXEC）
+fn terminal_end(t: *const Terminal) !File {
+    const fd = if (posix.wasi) -1 as i32 else fcntl(t.fd, if (posix.darwin) 67 else 1030, 0); // F_DUPFD_CLOEXEC
+    if (fd < 0) return error.system_resources;
+    return File{ .handle = fd as i64 };
+}
+
+// /dev/pts/<编号>，以 0 结尾
+fn write_name(name: *[128]u8, number: u32) void {
+    const prefix = "/dev/pts/";
+    mem.copy(name[0..prefix.len], prefix);
+    var digits: [10]u8 = undefined;
+    var k: usize = 0;
+    var x = number;
+    while (true) {
+        digits[k] = '0' + #trunc(u8, x % 10);
+        k += 1;
+        x /= 10;
+        if (x == 0) break;
+    }
+    for i in [0..k) { name[prefix.len + i] = digits[k - 1 - i]; }
+    name[prefix.len + k] = 0;
+}
+
+const WinSize = struct { rows: u16, cols: u16, x_pixels: u16 = 0, y_pixels: u16 = 0 };
+
+// MIPS、PowerPC 的 ioctl 号里表示方向的位和别的架构不一样，换大小的也另有一个号（同 macOS）
+const other_way = builtin.arch == "mips64el" or builtin.arch == "powerpc64le";
+const set_size: usize = if (posix.darwin or other_way) 0x80087467 else 0x5414; // TIOCSWINSZ
+const unlock: usize = if (other_way) 0x80045431 else 0x40045431; // TIOCSPTLCK
+const get_number: usize = if (other_way) 0x40045430 else 0x80045430; // TIOCGPTN
+const o_noctty: i32 = if (posix.darwin) 0x20000 else if (posix.mips) 0x800 else 0x100;
+
+extern fn posix_openpt(flags: i32) i32;
+extern fn grantpt(fd: i32) i32;
+extern fn unlockpt(fd: i32) i32;
+extern fn ptsname_r(fd: i32, buf: *[128]u8, size: usize) i32;
+extern fn ioctl(fd: i32, request: usize, ...) i32;
+extern fn fcntl(fd: i32, cmd: i32, ...) i32;

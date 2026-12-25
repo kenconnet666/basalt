@@ -466,6 +466,11 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
   Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
+  `Command.env` 在父进程的环境上改几个再给它（父进程自己的不动）。
+  **伪终端**（2026-12-25，自己定的，用例 `run/terminal`）：`.terminal = .{ .cols, .rows }` 把它起在一个伪终端里——它以为对面是真的终端（有颜色、能全屏、一个个按键地读），
+  `Child.stdin` 写进去的是按键、`Child.stdout` 读出来的是它画的（带转义序列，错误输出也在里面），`c.resize(size)` 换大小；它结束以后读到 0，两个系统一样
+  （Windows 的 ConPTY 不会自己断，挂了个等子进程的回调去关；Linux 的主端给 EIO，当读到结尾）。Windows 是 `CreatePseudoConsole`，Linux 直接开 `/dev/ptmx`（不链 C 库的程序也能用），
+  macOS 经 `posix_openpt`；子进程自己一个会话、拿它当控制终端。`TERM` 不替调的人设。解释转义序列不在标准库里（界面库的 `ui.term`）。
   事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
   `io.stdin()` 直接读取文件描述符。`io.stdout()` 和 `io.stderr()` 与 C 共用 stdio 缓冲，写标准错误前先刷新标准输出。`io.redirect_output` 原子地发布进程回调和上下文，线程内的测试捕获优先于进程回调。回调可以更换自身，调用者应保证旧上下文存活到已进入的回调结束。热重载应答写入文件，不经过输出回调。
@@ -508,7 +513,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   用户 2026-12-10 定的“IO 操作也能 await、任务等的时候只占帧”（`_op` 的写法、`await_all` / `await_any` / `await_timeout`、无栈的任务单元）2026-12-17 随无栈协程去掉：
   同时等几个用 `io.Group` / `io.future` 逐个 `wait`，先到的用 `io.select`，限时用 `io.with_timeout`，每个并发单元在事件版里是一个有栈协程。
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
-- 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；Windows 的计时器是毫秒级的。
+- 还没做：组播和广播、双栈监听、shutdown、给子进程发信号；Windows 的计时器是毫秒级的。
 
 能做的：
 

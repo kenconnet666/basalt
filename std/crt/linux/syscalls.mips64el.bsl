@@ -37,6 +37,7 @@ pub const Sys = enum(usize) {
     chdir = 5078,
     ptrace = 5099,
     setpgid = 5107,
+    setsid = 5110,
     sigaltstack = 5129,
     personality = 5132,
     prctl = 5153,

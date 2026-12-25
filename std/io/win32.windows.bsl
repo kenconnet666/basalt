@@ -5,6 +5,8 @@ pub fn finish_windows(c: *Child) u32 {
     const h = #ptr_from_int(*anyopaque, c.handle as usize);
     var code: u32 = 255;
     _ = GetExitCodeProcess(h, &code);
+    if (c.terminal) |t| t.end();
+    c.terminal = null;
     _ = CloseHandle(h);
     _ = CloseHandle(#ptr_from_int(*anyopaque, c.job as usize));
     return code;

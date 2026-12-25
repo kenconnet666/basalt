@@ -1,0 +1,78 @@
+// 伪终端（std.md 第 3.3 节，Command.terminal）：子进程的三个标准流都是终端、知道多大；写按键它收到、画的读得到；
+// 换大小以后它看到新的；结束以后读到结尾、退出码对；起不来的不留东西。阻塞版和事件版各跑一遍
+// #test
+// #output: ok   阻塞版
+// #output: ok   事件版
+// #output: ok   起不来的
+// #output: 3 passed, 0 failed
+import builtin;
+import std.io;
+import std.core.mem;
+import std.core.testing;
+import std.core.collections.{List};
+
+// 读到 want 出现（或者读完了）；读到的都接在 seen 后面
+fn read_until(fs: io.Io, f: io.File, seen: *List(u8), want: []const u8) !bool {
+    var buf: [1024]u8 = undefined;
+    while (!seen.items.contains(want)) {
+        const n = try f.read(fs, &buf);
+        if (n == 0) return false;
+        seen.append_slice(buf[0..n]);
+    }
+    return true;
+}
+
+fn exercise(fs: io.Io, a: mem.Allocator) !void {
+    var seen = List(u8).init(a);
+    defer seen.deinit();
+    const argv: []const []const u8 = if (builtin.os == .windows) &.{ "cmd.exe", "/q", "/k", "prompt $g" } else &.{ "sh", "-i" };
+    var c = try io.process.spawn(fs, .{
+        .argv, .terminal = .{ .cols = 91, .rows = 27 },
+        .env = &.{ .{ .name = "PS1", .value = "> " }, .{ .name = "ENV", .value = null }, .{ .name = "TERM", .value = "xterm" } }
+    });
+    const keys = c.stdin.!;
+    const screen = c.stdout.!;
+    try #expect(c.stderr == null and c.terminal != null);
+    try #expect(try read_until(fs, screen, &seen, ">"));
+    // 多大：Windows 的 mode con 报列数，别的用 stty size（行 列）
+    seen.items = seen.items[0..0];
+    try keys.write_all(fs, if (builtin.os == .windows) "mode con\r" else "stty size\r");
+    try #expect(try read_until(fs, screen, &seen, if (builtin.os == .windows) "91" else "27 91"));
+    c.resize(.{ .cols = 73, .rows = 19 });
+    seen.items = seen.items[0..0];
+    try keys.write_all(fs, if (builtin.os == .windows) "mode con\r" else "stty size\r");
+    try #expect(try read_until(fs, screen, &seen, if (builtin.os == .windows) "73" else "19 73"));
+    try #expect(c.try_wait() == null);
+    // 结束：剩下画的读得完、读到结尾，退出码是它的
+    try keys.write_all(fs, if (builtin.os == .windows) "echo la^st& exit 5\r" else "echo la''st; exit 5\r");
+    seen.items = seen.items[0..0];
+    try #expect(!(try read_until(fs, screen, &seen, "不会有的字")));
+    try #expect(seen.items.contains("last"));
+    c.resize(.{ .cols = 80, .rows = 24 }); // 已经结束了：什么也不做
+    fs.close(screen);
+    try #expect(c.wait(fs) == 5 and c.terminal == null);
+}
+
+test "阻塞版" {
+    try exercise(io.blocking(), testing.allocator());
+}
+
+fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
+    exercise(ev.io(), a) catch |e| {
+        io.eprint($"error: {e}");
+        failed.* = true;
+    };
+}
+
+test "事件版" {
+    const a = testing.allocator();
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
+    var failed = false;
+    ev.run(evented_main, .{ &ev, a, &failed });
+    try #expect(!failed);
+}
+
+test "起不来的" {
+    try #expect_error(error.not_found, io.process.spawn(io.blocking(), .{ .argv = &.{"no-such-program-basalt-test"}, .terminal = .{} }));
+}

@@ -283,6 +283,13 @@ pub fn pipe_cloexec(fds: *[2]i32) i32 {
     }
 }
 
+// 终端的主端：另一头（子进程那边）都关了以后，Linux 读它给 EIO，不是 0。e 是 read 的 errno；这种的算读到结尾
+pub fn hung_up(fd: i32, e: i32) bool {
+    return e == 5 and isatty(fd) == 1; // EIO
+}
+
+extern fn isatty(fd: i32) i32;
+
 // fd 设 FD_CLOEXEC（macOS 上建套接字、管道、accept 时要补：没有 SOCK_CLOEXEC / pipe2 / accept4）
 pub fn set_cloexec(fd: i32) void {
     if (darwin or linux) _ = fcntl(fd, 2, 1); // F_SETFD、FD_CLOEXEC（两边一样）

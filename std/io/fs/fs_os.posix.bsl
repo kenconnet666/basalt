@@ -24,7 +24,7 @@ pub fn os_close_file(f: File) void {
 
 pub fn os_read_sync(f: File, buf: []u8) !usize {
     const n = posix.read_retry(f.handle as i32, buf.ptr, buf.len);
-    if (n < 0) return error.read_failed;
+    if (n < 0) return if (posix.hung_up(f.handle as i32, errno())) 0 else error.read_failed;
     return n as usize;
 }
 

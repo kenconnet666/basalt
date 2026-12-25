@@ -16,6 +16,7 @@ pub const Sys = enum(usize) {
     ioctl = 54,
     fcntl = 55,
     setpgid = 57,
+    setsid = 66,
     munmap = 91,
     wait4 = 114,
     clone = 120,

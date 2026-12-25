@@ -150,6 +150,11 @@ export fn fcntl(fd: i32, cmd: i32, arg: usize) i32 {
     return int(call(.fcntl, s(fd), s(cmd), arg));
 }
 
+// 同 fcntl：可变的那个参数和定长的在同一个寄存器
+export fn ioctl(fd: i32, request: usize, arg: usize) i32 {
+    return int(call(.ioctl, s(fd), request, arg));
+}
+
 export fn flock(fd: i32, op: i32) i32 {
     return int(call(.flock, s(fd), s(op), 0));
 }

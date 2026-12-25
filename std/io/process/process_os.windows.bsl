@@ -7,6 +7,7 @@ import std.heap;
 import std.core.collections.{RawList};
 import std.core.sort;
 import std.sys.win32;
+import std.thread.sync;
 import ..fs.{File};
 import ..win32.{finish_windows};
 
@@ -240,8 +241,19 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
             if (ends[i].parent) |h| _ = CloseHandle(h);
         }
     }
-    const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
-    for i in [0..3) { ends[i] = try std_end(modes[i], i, overlapped); }
+    var term: ?*Terminal = null;
+    errdefer if (term) |t| t.end();
+    if (cmd.terminal) |size| { // 管道接的是 conhost，不是子进程：子进程的标准流留空，它自己用控制台
+        for i in [0..2) { ends[i] = try std_end(.pipe, i, overlapped); }
+        term = try open_terminal(size, ends[0].child, ends[1].child);
+        for i in [0..2) {
+            _ = CloseHandle(ends[i].child);
+            ends[i].child = null;
+        }
+    } else {
+        const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
+        for i in [0..3) { ends[i] = try std_end(modes[i], i, overlapped); }
+    }
     // 只让子进程继承这几个句柄
     var handles: [3]?*anyopaque = .{ null, null, null };
     var count: usize = 0;
@@ -256,7 +268,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     errdefer {
         if (job != null) _ = CloseHandle(job);
     }
-    const attr_count: u32 = if (detached) 1 else 2;
+    const attr_count: u32 = if (detached) 1 else if (term != null) 3 else 2;
     var attr_size: usize = 0;
     _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);
     const attrs = mem.alloc(a, u8, attr_size);
@@ -268,9 +280,13 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     const jobs = [1]?*anyopaque{job};
     if (!detached and UpdateProcThreadAttribute(attrs.ptr, 0, 0x2000d, &jobs, #size_of(usize), null, null) == 0)
         return error.system_resources; // PROC_THREAD_ATTRIBUTE_JOB_LIST
+    if (term) |t| { // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE：值就是句柄自己
+        if (UpdateProcThreadAttribute(attrs.ptr, 0, 0x20016, t.console.!, #size_of(usize), null, null) == 0)
+            return error.system_resources;
+    }
     var si = #zero(StartupInfo);
     si.cb = #size_of(StartupInfo) as u32;
-    si.flags = 0x100; // STARTF_USESTDHANDLES
+    si.flags = 0x100; // STARTF_USESTDHANDLES（伪终端里也要：不写的话父进程的标准流是管道时会漏给它）
     si.std_input = ends[0].child;
     si.std_output = ends[1].child;
     si.std_error = ends[2].child;
@@ -304,6 +320,10 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     if (ends[0].parent) |h| c.stdin = File{ .handle = #int_from_ptr(h) as i64 };
     if (ends[1].parent) |h| c.stdout = File{ .handle = #int_from_ptr(h) as i64 };
     if (ends[2].parent) |h| c.stderr = File{ .handle = #int_from_ptr(h) as i64 };
+    if (term) |t| {
+        t.follow(pi.process);
+        c.terminal = t;
+    }
     return c;
 }
 
@@ -477,3 +497,68 @@ pub fn os_child_id(c: *const Child) u32 {
 }
 
 extern fn GetProcessId(h: isize) u32;
+
+// ---------------------------------------------------------------- 伪终端（Command.terminal）
+
+// 控制台是另一个进程（conhost）：它画的从一根管道来，按键从另一根管道去。子进程结束了 conhost 还在、管道不断，读的那头会一直等；
+// 所以挂一个等子进程的回调（系统的线程池），它一结束就关掉控制台——剩下没画完的送完，管道断开，读到结尾（和 POSIX 一样）。
+pub const Terminal = struct {
+    lock: sync.Mutex = .{}, // 换大小和关掉可能同时
+    console: ?*anyopaque, // HPCON；关掉了是 null
+    waiting: ?*anyopaque = null, // 等子进程的那个回调
+
+    pub fn resize(self: *Terminal, size: TermSize) void {
+        self.lock.with_lock(|| => {
+            if (self.console) |h| _ = ResizePseudoConsole(h, coord(size));
+        });
+    }
+
+    // 不在锁里关：Windows 11 24H2 以前它要等剩下的输出被读走才返回
+    fn close(self: *Terminal) void {
+        var g = self.lock.lock();
+        const h = mem.replace(&self.console, null);
+        g.deinit();
+        if (h) |x| ClosePseudoConsole(x);
+    }
+
+    // 子进程一结束就关掉控制台
+    fn follow(self: *Terminal, process: ?*anyopaque) void {
+        if (RegisterWaitForSingleObject(&self.waiting, process, ended, self, 0xFFFFFFFF, 0x8 | 0x10) == 0) // WT_EXECUTEONLYONCE | WT_EXECUTELONGFUNCTION
+            self.waiting = null;
+    }
+
+    // 子进程结束以后收掉（没起成的也是）；在关进程的句柄以前叫。输出没读完又没人在读的先关掉 Child.stdout，不然这里可能等着
+    pub fn end(self: *Terminal) void {
+        if (self.waiting) |w| _ = UnregisterWaitEx(w, #ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF)); // 回调在跑的等它返回
+        self.close();
+        mem.destroy(heap.gpa(), self);
+    }
+};
+
+fn ended(ctx: ?*anyopaque, timed_out: u8) void {
+    _ = timed_out;
+    const t = ctx.! as *Terminal;
+    t.close();
+}
+
+// 开一个：input 是 conhost 读按键的那头，output 是它写画面的那头（它自己复制一份，起完子进程就能关）
+fn open_terminal(size: TermSize, input: ?*anyopaque, output: ?*anyopaque) !*Terminal {
+    var h: ?*anyopaque = null;
+    if (CreatePseudoConsole(coord(size), input, output, 0, &h) < 0) return error.system_resources;
+    const t = mem.create(heap.gpa(), Terminal);
+    t.* = .{ .console = h };
+    return t;
+}
+
+// COORD 按值传：4 个字节，低的一半是列
+fn coord(size: TermSize) u32 {
+    return #max(1, size.cols) as u32 | #max(1, size.rows) as u32 << 16;
+}
+
+extern fn CreatePseudoConsole(size: u32, input: ?*anyopaque, output: ?*anyopaque, flags: u32, h: *?*anyopaque) i32;
+extern fn ResizePseudoConsole(h: ?*anyopaque, size: u32) i32;
+extern fn ClosePseudoConsole(h: ?*anyopaque) void;
+extern fn RegisterWaitForSingleObject(
+    wait: *?*anyopaque, h: ?*anyopaque, callback: *fn (?*anyopaque, u8) void, ctx: ?*anyopaque, ms: u32, flags: u32
+) i32;
+extern fn UnregisterWaitEx(wait: ?*anyopaque, done: ?*anyopaque) i32;

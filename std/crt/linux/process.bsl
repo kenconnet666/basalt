@@ -226,6 +226,7 @@ const act_dup2: u32 = 1;
 const act_open: u32 = 2;
 const act_chdir: u32 = 3;
 const setpgroup: u64 = 2; // POSIX_SPAWN_SETPGROUP
+const setsid: u64 = 0x80; // POSIX_SPAWN_SETSID
 
 export fn posix_spawnattr_init(attr: *[42]usize) i32 {
     for i in [0..42) { attr[i] = 0; }
@@ -364,13 +365,15 @@ fn spawn_child(job: *Spawn) void {
     while (true) _ = raw(.exit, 127, 0, 0);
 }
 
-// 子进程：做文件动作、设进程组、恢复信号掩码、exec；返回的是 errno（exec 成功就不回来）
+// 子进程：设进程组 / 会话、做文件动作、恢复信号掩码、exec；返回的是 errno（exec 成功就不回来）
 fn child_steps(job: *Spawn) i32 {
     if (job.attr) |a| {
         if (a[0] & setpgroup != 0) {
             const r = raw(.setpgid, 0, a[1], 0);
             if (r < 0) return #trunc(i32, -r);
         }
+        // 自己一个会话；要在文件动作前面：之后打开的第一个终端就是它的控制终端
+        if (a[0] & setsid != 0) _ = raw(.setsid, 0, 0, 0);
     }
     if (job.actions) |fa| {
         const list = actions(fa);

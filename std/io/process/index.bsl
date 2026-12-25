@@ -12,9 +12,17 @@ Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程�
 Linux、macOS：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道带 CLOEXEC（posix.pipe_cloexec）。
 等结束：阻塞版 WaitForSingleObject / waitpid；事件版 Windows 用 RegisterWaitForSingleObject（线程池的回调把完成包投进完成端口），
 Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
+伪终端（Command.terminal）：子进程以为对面是真的终端——有颜色、能全屏、一个个按键地读（终端模拟器、要跑交互程序的用）：
+
+    var sh = try io.process.spawn(fs, .{ .argv = &.{"bash"}, .terminal = .{ .cols = 120, .rows = 30 } });
+    try sh.stdin.!.write_all(fs, "ls\r");           // 写进去的是按键（回车是 \r）
+    const n = try sh.stdout.!.read(fs, &buf);        // 读出来的是它画的：带转义序列，错误输出也在里面；它结束以后读到 0
+    sh.resize(.{ .cols = 80, .rows = 24 });
+
+Windows 是 ConPTY（CreatePseudoConsole，Windows 10 1809 起），POSIX 是 /dev/ptmx、posix_openpt 那一对，子进程自己一个会话、拿它当控制终端。
 后台进程（spawn_detached，常驻的服务用）：不进作业、不跟着父进程的控制台 / 终端，父进程不等它。
 边界（自己定的）：等结束不响应取消（要停先 kill 再 wait）；退出码 Linux 上被信号结束的是 128 + 信号号（同 shell）；
-环境变量跟着父进程，Command.env 里给的那几个改了再给它（父进程自己的不动；还没做：终端、信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
+环境变量跟着父进程，Command.env 里给的那几个改了再给它（父进程自己的不动；还没做：信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
 *//
 
 import builtin;
@@ -35,6 +43,9 @@ pub const Stdio = enum { inherit, pipe, ignore };
 // 子进程的一个环境变量：给值是设成它，null 是不给子进程（同 Rust 的 Command::env / env_remove）
 pub const EnvVar = struct { name: []const u8, value: ?[]const u8 };
 
+// 伪终端多大（几列、几行）
+pub const TermSize = struct { cols: u16 = 80, rows: u16 = 24 };
+
 pub const Command = struct {
     argv: []const []const u8, // argv[0] 是程序，没有路径时按 PATH 找
     // 要起的程序，给了时 argv[0] 只是交给它的名字（同 Python 的 executable）：比如程序用绝对路径找、argv[0] 写成相对 cwd 的，
@@ -46,6 +57,9 @@ pub const Command = struct {
     stdin: Stdio = .inherit,
     stdout: Stdio = .inherit,
     stderr: Stdio = .inherit,
+    // 给了：起在一个这么大的伪终端里，三个标准流都是它（上面三个不看），Child.stdin / stdout 是对着它的两头，没有 stderr（见文件头）。
+    // TERM 这些环境变量不替你设：自己是哪种终端只有调的人知道，写在 env 里
+    terminal: ?TermSize = null,
 };
 
 // not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数或者环境变量里有 0 字节、环境变量的名字不对（空的、有等号）
@@ -57,6 +71,7 @@ pub const Child = struct {
     stdin: ?File = null, // 接了管道的：父进程这头
     stdout: ?File = null,
     stderr: ?File = null,
+    terminal: ?*Terminal = null, // 起在伪终端里的：换大小、收尾用（wait / try_wait 收掉）
 
     /// 进程号
     pub fn id(self: *const Child) u32 {
@@ -75,6 +90,11 @@ pub const Child = struct {
     // 不等：结束了给退出码（句柄收掉了，之后不再 wait），还在跑是 null（同 Rust 的 try_wait）；stdin 的管道照旧归调用方
     pub fn try_wait(self: *Child) ?u32 {
         return os_try_wait(self);
+    }
+
+    // 伪终端换个大小（子进程会收到通知、自己重画）；不是起在伪终端里的、已经结束了的什么也不做
+    pub fn resize(self: *Child, size: TermSize) void {
+        if (self.terminal) |t| t.resize(size);
     }
 
     // 结束它和它起的进程（不等：之后还要 wait 收尾）
