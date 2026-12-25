@@ -5,13 +5,17 @@ import std.core.mem;
 
 extern fn bs_test_alloc_state() *anyopaque;
 extern fn bs_test_alloc(state: *anyopaque, size: usize, align: usize) ?[*]u8;
+extern fn bs_test_alloc_ended(state: *anyopaque) bool;
 extern fn bs_test_resize(state: *anyopaque, p: [*]u8, old: usize, new: usize, align: usize) bool;
 extern fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) void;
 
 // 运行时的调试分配器：这个值的地址就是运行时里的那份状态（每个测试一份）
 const TestAllocator = struct {
     pub fn alloc(self: *TestAllocator, size: usize, align: usize) ?[*]u8 {
-        return bs_test_alloc(self as *anyopaque, size, align);
+        if (bs_test_alloc(self as *anyopaque, size, align)) |p| return p;
+        if (bs_test_alloc_ended(self as *anyopaque))
+            #panic("a thread is still using this test's allocator after the test ended: join it before the test returns");
+        return null;
     }
     pub fn resize(self: *TestAllocator, p: [*]u8, old: usize, new: usize, align: usize) bool {
         return bs_test_resize(self as *anyopaque, p, old, new, align);

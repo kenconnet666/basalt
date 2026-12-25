@@ -234,6 +234,7 @@ pub const Server = struct {
             .references_provider = .{ .boolean = true },
             .document_symbol_provider = .{ .boolean = true },
             .document_formatting_provider = .{ .boolean = true },
+            .document_range_formatting_provider = .{ .boolean = true },
             .completion_provider = .{ .trigger_characters = &.{ ".", "@", "#" } },
             // 2026-12-14 对照成熟的语言插件补的（structure.bsl、queries.bsl）
             .folding_range_provider = .{ .boolean = true },
@@ -340,7 +341,15 @@ pub const Server = struct {
         }
         if (m == "textDocument/formatting") {
             const p = req.params_or_fail(lsp.protocol.DocumentFormattingParams) ?? return;
-            format_document(srv, req, p.text_document.uri);
+            format_document(srv, req, p.text_document.uri, null);
+            return;
+        }
+        if (m == "textDocument/rangeFormatting") { // 只排选中的那几行
+            const p = req.params_or_fail(lsp.protocol.DocumentRangeFormattingParams) ?? return;
+            // 选到下一行开头的：那一行不算
+            const last = if (p.range.end.character == 0) #max(p.range.end.line -| 1, p.range.start.line)
+                else p.range.end.line;
+            format_document(srv, req, p.text_document.uri, .{ p.range.start.line as usize, last as usize });
             return;
         }
         if (m == "workspace/willRenameFiles") { // 文件要改名了：别处 import 它的地方跟着改（只管还在原来的文件夹里的）
@@ -1281,29 +1290,22 @@ pub const Server = struct {
     }
 };
 
-// 整篇格式化：有改动回一个换掉全文的 TextEdit，没改动、有语法错回空的
-fn format_document(srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8) void {
+// 排版：回一处处按行的改动（rows 给了只要碰到那几行的），没改动、有语法错回空的
+fn format_document(srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8, rows: ?[2]usize) void {
     const a = req.arena.allocator();
-    const doc = (srv.docs.get(a, uri));
-    if (doc == null) {
-        req.reply(json.Raw{ .text = "[]" }) catch {};
-        return;
+    const doc = srv.docs.get(a, uri) ?? return req.reply(json.Raw{ .text = "[]" }) catch {};
+    const edits = formatter.format_edits(a, doc.text.bytes, rows) ?? &.{};
+    const out = mem.alloc(a, lsp.protocol.TextEdit, edits.len);
+    for *o, x in out, edits {
+        o.* = .{
+            .range = .{
+                .start = doc.text.position_of(x.from, srv.docs.encoding),
+                .end = doc.text.position_of(x.to, srv.docs.encoding)
+            },
+            .new_text = x.text
+        };
     }
-    const out = (formatter.format(a, doc.text.bytes));
-    if (out == null) {
-        req.reply(json.Raw{ .text = "[]" }) catch {};
-        return;
-    }
-    if (out == doc.text.bytes) {
-        req.reply(json.Raw{ .text = "[]" }) catch {};
-        return;
-    }
-    const end = doc.text.position_of(doc.text.bytes.len, srv.docs.encoding);
-    const edits = [_]lsp.protocol.TextEdit{.{
-        .range = .{ .start = .{ .line = 0, .character = 0 }, .end },
-        .new_text = out
-    }};
-    req.reply(edits[0..]) catch {};
+    req.reply(out) catch {};
 }
 
 // 读通知 / 请求的参数时只要 textDocument.uri
@@ -1599,6 +1601,14 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
             al,
             $"{{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":17,\"character\":0}},\"end\":{{\"line\":20,\"character\":0}}}}}}}}"
         ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"textDocument/rangeFormatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":2,\"character\":0}},\"end\":{{\"line\":3,\"character\":0}}}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}"
+        ),
+        fmt.alloc_print(
+            al,
+            $"{{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"textDocument/rangeFormatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":2,\"character\":0}}}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}"
+        ),
         "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
@@ -1615,9 +1625,9 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     try #expect((try server.serve(&srv)) == 0);
 
     var diag_seen = false;
-    var results: [16]?[]const u8 = undefined;
+    var results: [18]?[]const u8 = undefined;
     for *r in &results { r.* = null; }
-    var failures: [16]?[]const u8 = undefined;
+    var failures: [18]?[]const u8 = undefined;
     for *f in &failures { f.* = null; }
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
@@ -1652,6 +1662,8 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     try #expect(results[3].!.contains("\"line\":0")); // 跳到第 0 行的声明
     try #expect(results[4].!.contains("answer") and results[4].!.contains("main"));
     try #expect(results[5].!.contains("pub fn main()")); // 格式化：两个空格并成一个
+    try #expect(results[5].!.contains("\"line\":2") and !results[5].!.contains("answer")); // 只动那一行，不是换掉全文
+    try #expect(results[16].! == results[5].! and results[17].! == "[]"); // 只排选中的：第 2 行那一处；选了 0、1 行（到第 2 行开头）的没有
 }
 
 test "selfhost 的语言服务器：改动记下、等安静了在后台查，查到改好的就发空的诊断" {

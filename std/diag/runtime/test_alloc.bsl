@@ -91,11 +91,11 @@ const Ledger = struct {
         return true;
     }
 
-    // 表已经从状态上摘下，符号化、输出回调和释放都在锁外。panic 跳出时可能跳过清理，只回收。
-    fn finish(self: *const Ledger, quiet: bool) bool {
+    // 表已经从状态上摘下，符号化、输出回调和释放都在锁外
+    fn finish(self: *const Ledger) bool {
         const items = self.items ?? return false;
         defer streams.release(items as [*]u8);
-        const report = !quiet and self.count != 0;
+        const report = self.count != 0;
         var out = Buffer{ .stdout = true };
         if (report) {
             streams.flush_stdout();
@@ -125,15 +125,20 @@ const Ledger = struct {
 const State = struct {
     lock: Lock = .{},
     closed: bool = false,
+    // 这个测试 panic 了：跳过了清理，它起的线程可能还在跑。没还的块就留着（收走的话那些线程踩空），再要的照给，再还的照收，都不记
+    abandoned: bool = false,
     ledger: Ledger = .{},
 
-    fn finish(self: *State, quiet: bool, close: bool) bool {
+    fn finish(self: *State, panicked: bool, close: bool) bool {
         self.lock.enter();
         const records = self.ledger;
         self.ledger = .{};
         self.closed = close;
+        self.abandoned = panicked;
         self.lock.leave();
-        return records.finish(quiet);
+        if (!panicked) return records.finish();
+        if (records.items) |x| streams.release(x as [*]u8); // 只放掉记录的表
+        return false;
     }
 };
 
@@ -199,11 +204,21 @@ export fn bs_test_alloc(state: *anyopaque, size: usize, align: usize) ?[*]u8 {
     var b = Block{ .ptr = p, .size, .alignment = align };
     b.depth = bs_capture_stack(&b.pcs, b.pcs.len as u32, 1);
     d.lock.enter();
+    const abandoned = d.abandoned;
     const recorded = !d.closed and d.ledger.add(&b);
     d.lock.leave();
-    if (recorded) return p;
+    if (recorded or abandoned) return p;
     bs_sys_free(p, size, align);
     return null;
+}
+
+/// 这个测试正常结束了、分配器关了（std.core.testing 拿到 null 时问：不是内存不够，是有线程没等）
+export fn bs_test_alloc_ended(state: *anyopaque) bool {
+    const d = state as *State;
+    d.lock.enter();
+    const ended = d.closed and !d.abandoned and d != &unavailable;
+    d.lock.leave();
+    return ended;
 }
 
 export fn bs_test_resize(state: *anyopaque, p: [*]u8, old: usize, new: usize, align: usize) bool {
@@ -250,6 +265,8 @@ export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) v
         bs_sys_free(p, size, align);
         return;
     }
+    const abandoned = d.abandoned;
     d.lock.leave();
+    if (abandoned) return bs_sys_free(p, size, align); // 测试 panic 以前要的、以后要的，记录都没有了
     bs_panic("freeing memory this allocator doesn't own (freed twice, or allocated by another allocator)", "?", 0);
 }

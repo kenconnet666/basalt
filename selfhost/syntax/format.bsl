@@ -19,6 +19,7 @@
 
 import std.core.mem;
 import std.core.collections.{RawList};
+import std.core.text.diff;
 import .lexer.{Tok, Token, Diags, block_mark, block_comment_end};
 import .ast.{Node, Capture, InitItem, Module};
 import .lexer;
@@ -1210,6 +1211,47 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, brk: []const bool, y
 }
 
 // 格式化 text：有语法错的、格式化完记号或注释对不上原文的（格式化器的错）是 null；结果从 a 分配
+/// 排版的一处改动：[from, to) 个字节换成 text
+pub const FormatEdit = struct { from: usize, to: usize, text: []const u8 };
+
+/// 排好以后和原来差在哪：一处一处按行的改动（只动要动的行，编辑器里的光标、折叠、断点留在原处）。rows 给了就只要碰到第
+/// [rows[0], rows[1]] 行（从 0 数，含两头）的那几处——编辑器里“排选中的部分”。本来就排好的是空的；有语法错误是 null。从 a 分配、不单独放：a 给一个区。
+/// 只套一部分以后再整个排一遍，要和一次整个排的结果一样；不一样（一行字挪了地方，只套了一半）就一处都不给
+pub fn format_edits(a: mem.Allocator, text: []const u8, rows: ?[2]usize) ?[]const FormatEdit {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const t = arena.allocator();
+    const whole = format(t, text) ?? return null;
+    const all = diff.edits(t, text, whole, .histogram) catch return null;
+    @allow(.deinit) // 交出去
+    var out: RawList(FormatEdit) = .{};
+    @allow(.deinit) // 在区里
+    var part: RawList(u8) = .{}; // 只套挑出来的那几处
+    var from: usize = 0;
+    var row: usize = 0; // text[0..seen] 有几行
+    var seen: usize = 0;
+    for x in all {
+        row += text[seen..x.old_start].count("\n");
+        const last = row + text[x.old_start..x.old_end].count("\n"); // 这一处占 [row, last) 行
+        seen = x.old_end;
+        const first = row;
+        row = last;
+        if (rows) |r| { if (first > r[1] or (last <= r[0] and !(first == last and first == r[0]))) continue; }
+        part.append_slice(t, text[from..x.old_start]);
+        part.append_slice(t, whole[x.new_start..x.new_end]);
+        from = x.old_end;
+        out.push(a, .{ .from = x.old_start, .to = x.old_end, .text = mem.dupe(a, u8, whole[x.new_start..x.new_end]) });
+    }
+    if (rows != null and out.items.len != all.len) {
+        part.append_slice(t, text[from..]);
+        const again = format(t, part.items);
+        if (again == null or again != whole) {
+            return &.{}; // out 在区里
+        }
+    }
+    return out.items;
+}
+
 pub fn format(a: mem.Allocator, text: []const u8) ?[]u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -1301,6 +1343,20 @@ test "格式化：记号之间的空格、缩进、空行、注释、幂等" {
         defer mem.free(a, again);
         if (!(c[1] == "<format failed>")) (try #expect(again == got));
     }
+}
+
+test "格式化的一处处改动：只动要动的行；给了行就只要碰到那几行的；排好的是空的，有语法错误是 null" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const t = arena.allocator();
+    const text = "fn a() void {\n  x( 1 );\n}\n\nfn b() void {\n    y(2);\n}\n\nfn c() void {\n      z( 3 );\n}\n";
+    const all = format_edits(t, text, null).!;
+    try #expect(all.len == 2 and text[all[0].from..all[0].to] == "  x( 1 );\n" and all[0].text == "    x(1);\n");
+    try #expect(text[all[1].from..all[1].to] == "      z( 3 );\n" and all[1].text == "    z(3);\n");
+    const last = format_edits(t, text, .{ 8, 10 }).!; // 只有第三个函数
+    try #expect(last.len == 1 and last[0].text == "    z(3);\n");
+    try #expect(format_edits(t, text, .{ 4, 6 }).!.len == 0 and format_edits(t, text, .{ 1, 1 }).!.len == 1);
+    try #expect(format_edits(t, format(t, text).!, null).!.len == 0 and format_edits(t, "fn (", null) == null);
 }
 
 test "格式化：超过 120 列的行从外往里拆，拆完的再排一遍不变" {
