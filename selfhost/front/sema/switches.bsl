@@ -9,7 +9,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
-import .code_index.{index_guessed_member, index_builtin};
+import .code_index.{index_guessed_member, index_builtin, probing, probe_errors};
 
 // switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就按第一个给值的分支）
 pub fn switch_value(b: *Body, n: *ast.Node, sw: ast.Switch, expected: ?*Type) *hir.Expr {
@@ -267,6 +267,7 @@ const Lowering = struct {
             if (it.data != .error_lit) return rep(b, "S002", it.span, $"a prong on an error names it: 'error.name'");
             const name = it.data.error_lit;
             const c = b.x.c;
+            if (probing(c, name)) return probe_errors(c); // LSP 的补全：分支里的 error.探针
             c.w.note_error(name);
             if (c.w.opts.index != null)
                 index_builtin(

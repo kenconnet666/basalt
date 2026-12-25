@@ -3,7 +3,7 @@
 编译器加的只存一次的局部变量。从 exprs.bsl 拆出来：收 b: *Body 的自由函数，同一个文件夹里 pub 的直接看得见。
 *//
 
-import .code_index.{index_builtin};
+import .code_index.{index_builtin, probing, probe_errors};
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
@@ -369,6 +369,10 @@ pub fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
 
 // error.x：随写随有，全程序一张表里的编号；类型是 anyerror
 pub fn error_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
+    if (probing(b.x.c, name)) { // LSP 的补全：error.探针
+        probe_errors(b.x.c);
+        return error_expr(b, n.span);
+    }
     if (expected != null and (expected.data == .enum_ or (expected.data == .union_ and expected.data.union_.choice))) {
         rep(
             b, "S002", n.span,

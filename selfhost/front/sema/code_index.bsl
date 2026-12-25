@@ -1640,6 +1640,35 @@ pub fn probe_init(c: *Checker, t0: *Type, items: []const ast.InitItem) void {
     p.member = true;
 }
 
+// error.探针：程序里写着的错误名（错误不用声明，哪里写过 error.x 就有 x；按名字排）。照各个文件现在的语法树找——
+// World.error_names 只增不减，在同一份分析上边打字边重查时，打到一半的名字（error.M、error.Mi……）都留在里面
+pub fn probe_errors(c: *Checker) void {
+    const p = c.w.opts.probe.!;
+    p.hit = true;
+    p.member = true;
+    var tmp = mem.Arena.init(c.w.prog.arena.backing); // 整个程序的节点走一遍：不占分析的区
+    defer tmp.deinit();
+    const a = tmp.allocator();
+    var names = RawList([]const u8){};
+    defer names.deinit(a);
+    var seen: Set([]const u8) = .{};
+    defer seen.deinit(a);
+    var nodes = RawList(*ast.Node){};
+    defer nodes.deinit(a);
+    for *u in c.w.prog.units.items {
+        if (u.text.index_of("error.") == null) continue;
+        for d in u.module.decls {
+            nodes.clear();
+            ast.walk(a, d, &nodes);
+            for n in nodes.items {
+                if (n.data == .error_lit and !seen.put(a, n.data.error_lit)) names.push(a, n.data.error_lit);
+            }
+        }
+    }
+    names.items.sort_by(|x, y| => mem.less(x.*, y.*));
+    for n in names.items { probe_add(c, n, .enum_member, "error", .{}); }
+}
+
 // 字面量里这一项写的名字：.x = … 的 x，简写 .x 的 x；按位置写的、..x 是空的
 fn init_name(it: ast.InitItem) []const u8 {
     if (it.spread) return "";

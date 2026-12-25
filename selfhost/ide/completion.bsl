@@ -558,6 +558,48 @@ test "LSP 的补全：函数带着参数的片段，接收者和有默认值的�
     try #expect(at("for\n}\nfn", "fn block").starts_with("fn ${1:name}") and at("for\n}\nfn", "for in") == "missing");
 }
 
+test "LSP 的补全：名字后面已经有括号的（x.名字(…)）照样给——值的方法、类型上的方法、模块的函数；只换名字，不带参数的片段" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-called");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "import std.core.mem;\n\nconst Box = struct {\n    w: i32,\n    fn grow(self: *Box, by: i32) void {\n        self.w += by;\n    }\n};\n\nfn use(a: mem.Allocator, b: *Box) []u8 {\n    b.gr(1);\n    Box.gro(b, 1);\n    return mem.du(a, u8, \"x\");\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8, []const u8) []const u8 = |needle, label| => {
+        const l = complete(&s, a, path, text, (text.index_of(needle).! + needle.len) as u32);
+        for it in l.items { if (it.label == label) return it.insert_text ?? "plain"; }
+        return "missing";
+    };
+    try #expect(at("b.gr", "grow") == "plain" and at("b.gr", "w") == "missing"); // 前缀 gr：字段 w 不在里面
+    try #expect(at("Box.gro", "grow") == "plain");
+    try #expect(at("mem.du", "dupe") == "plain");
+    try #expect(at("    b.", "grow") == "plain" and at("    b.", "w") == "plain"); // . 后面什么都没打：字段也给
+}
+
+test "LSP 的补全：error. 后面给程序里用到过的错误名（返回的、分支里的）" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-errors");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "fn load(n: i32) !i32 {\n    if (n < 0) return error.Missing;\n    if (n == 0) return error.Broken;\n    return n;\n}\n\nfn use(n: i32) !i32 {\n    const v = load(n) catch |e| switch (e) {\n        error.Mi => 0,\n        else => 1,\n    };\n    if (v > 9) return error.Br;\n    return v;\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).! as u32 + delta;
+    try #expect(labels(a, complete(&s, a, path, text, at("error.Mi =>", 8))) == "Missing ");
+    try #expect(labels(a, complete(&s, a, path, text, at("error.Br;", 8))) == "Broken ");
+    // . 后面什么都没打：写着的都给，按名字排（别处打到一半的 Mi 也是“写着的”；光标上的这个不算）
+    try #expect(labels(a, complete(&s, a, path, text, at("error.Br;", 6))) == "Broken Mi Missing ");
+}
+
 test "LSP 的补全：import 的路径——包、文件夹里的模块、挑名字；自己不列" {
     const ga = testing.allocator();
     var arena = mem.Arena.init(ga);

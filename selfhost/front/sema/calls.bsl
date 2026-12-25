@@ -21,6 +21,10 @@ fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
 }
 
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
+    // LSP 的补全：x.探针(…)——方法、模块的函数的名字后面已经有括号（改一个现成的调用、编辑器先补了括号）。
+    // 按取成员探一遍（能写的名字都在那边列），再照常查这个调用
+    if (c.callee.data == .field and code_index.probing(b.x.c, c.callee.data.field.name))
+        _ = field(b, c.callee, c.callee.data.field, null);
     // SQL 数据源上的子句链（db.from(User).where(|u| => …).select(…)）：拼成查询，照查询翻译（query_chain.bsl）
     // 修饰写在子句中间（db.from(User).where_key(1).select(…)）也收进来
     if (c.callee.data == .field) {
