@@ -283,9 +283,12 @@ fn compile_module(
     const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj
         else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o");
-    if (!opts.emit_llvm and !fresh and cache_entry_ok(cached)) {
-        io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
-        return cached;
+    if (!opts.emit_llvm and !fresh) {
+        if (seen_ok(cached)) return cached;
+        if (cache_entry_ok(cached)) {
+            io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
+            return cached;
+        }
     }
     const shared = !opts.emit_llvm and !fresh; // 别的构建也可能正要这一份：只编一遍
     if (shared) {

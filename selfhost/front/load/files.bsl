@@ -3,6 +3,7 @@
 *//
 
 import std.core.mem;
+import std.core.testing;
 import std.core.text.ascii;
 import std.io;
 import std.core.collections.{HashMap};
@@ -27,24 +28,82 @@ pub var file_cache: ?*io.FileCache = null;
 
 pub fn read_source(a: mem.Allocator, path: []const u8) ![]const u8 {
     if (file_cache) |fc| return fc.read(io.blocking(), path);
+    if (frozen) |z| { if (z.under(path)) return z.read(path); }
     return io.read_file(io.blocking(), a, path);
 }
 
 // 是文件 / 是文件夹 / 文件夹里的条目：常驻进程里经 file_cache（监视着的包里没有变化通知就不再问文件系统）
 pub fn is_file(path: []const u8) bool {
     if (file_cache) |fc| return fc.is_file(io.blocking(), path);
+    if (frozen) |z| { if (z.under(path)) return z.kind(path) == .file; }
     return io.is_file(io.blocking(), path);
 }
 
 pub fn is_dir(path: []const u8) bool {
     if (file_cache) |fc| return fc.is_dir(io.blocking(), path);
+    if (frozen) |z| { if (z.under(path)) return z.kind(path) == .dir; }
     return io.is_dir(io.blocking(), path);
 }
 
 pub fn read_dir(a: mem.Allocator, dir: []const u8) []const io.DirEntry {
     if (file_cache) |fc| return fc.read_dir(io.blocking(), dir) catch &.{};
+    if (frozen) |z| { if (z.under(dir)) return z.list(dir); }
     return io.blocking().read_dir(a, dir) catch &.{};
 }
+
+// test-cases 设上：几百个用例几十个一起编，每个都把标准库的两百来个文件找一遍、读一遍（2026-12-25 采样：三成时间在开、问、关文件）
+pub var frozen: ?*Frozen = null;
+
+// 一个文件夹在这个进程活着时不会变：里面读过的、问过的、列过的都记着，几个构建同时用。给出去的归它，不放
+pub const Frozen = struct {
+    a: mem.Allocator,
+    root: []const u8, // 路径以它开头的才归这里（写法要和装模块时拼的一样）
+    lock: sync.RwLock = .{},
+    texts: HashMap([]const u8, []const u8) = .{},
+    kinds: HashMap([]const u8, Kind) = .{},
+    lists: HashMap([]const u8, []const io.DirEntry) = .{},
+
+    const Kind = enum { none, file, dir };
+
+    pub fn init(a: mem.Allocator, root: []const u8) Frozen {
+        return .{ .a, .root };
+    }
+
+    fn under(self: *const Frozen, path: []const u8) bool {
+        return path.starts_with(self.root);
+    }
+
+    fn read(self: *Frozen, path: []const u8) ![]const u8 {
+        if (self.seen([]const u8, &self.texts, path)) |x| return x;
+        return self.keep([]const u8, &self.texts, path, try io.read_file(io.blocking(), self.a, path));
+    }
+
+    fn kind(self: *Frozen, path: []const u8) Kind {
+        if (self.seen(Kind, &self.kinds, path)) |x| return x;
+        const st = io.blocking().stat(path) catch return self.keep(Kind, &self.kinds, path, .none);
+        return self.keep(Kind, &self.kinds, path, if (st.is_dir) .dir else .file);
+    }
+
+    fn list(self: *Frozen, dir: []const u8) []const io.DirEntry {
+        if (self.seen([]const io.DirEntry, &self.lists, dir)) |x| return x;
+        return self.keep([]const io.DirEntry, &self.lists, dir, io.blocking().read_dir(self.a, dir) catch &.{});
+    }
+
+    fn seen(self: *Frozen, T: type, table: *HashMap([]const u8, T), path: []const u8) ?T {
+        var g = self.lock.read();
+        defer g.deinit();
+        return table.get(path);
+    }
+
+    // 别的线程同时读了同一个：都留着（几个字节的事），用先放进去的
+    fn keep(self: *Frozen, T: type, table: *HashMap([]const u8, T), path: []const u8, x: T) T {
+        var g = self.lock.write();
+        defer g.deinit();
+        if (table.get(path)) |old| return old;
+        table.put(self.a, mem.dupe(self.a, u8, path), x);
+        return x;
+    }
+};
 
 // 常驻进程设上：几次请求共用解析的结果（下面的 SharedParses）。没改的小程序读包的大头是解析 std 的几十个模块（Linux 上也要 54 ms，2026-12-13 量的）
 pub var parse_cache: ?*SharedParses = null;
@@ -140,4 +199,24 @@ pub fn std_sort(a: mem.Allocator, items: [][]const u8) void {
         items[j] = x;
     }
     _ = a;
+}
+
+test "一轮里不会变的文件夹：读过的、问过的都记着（磁盘上改了也照记着的），外面的照旧每次看" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a); // 记着的都不放：放进区里
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-frozen-test");
+    defer tmp.deinit();
+    const inside = tmp.file(al, "std/a.bsl");
+    const other = tmp.file(al, "b.bsl");
+    try io.blocking().make_path(tmp.file(al, "std"));
+    for x in [_][]const u8{ inside, other } { try io.write_file(io.blocking(), x, "one"); }
+    var z = Frozen.init(al, tmp.file(al, "std"));
+    try #expect(z.under(inside) and !z.under(other));
+    try #expect((try z.read(inside)) == "one" and z.kind(inside) == .file and z.kind(tmp.file(al, "std")) == .dir);
+    try #expect(z.kind(tmp.file(al, "std/no.bsl")) == .none and z.list(tmp.file(al, "std")).len == 1);
+    try io.write_file(io.blocking(), inside, "two");
+    try io.write_file(io.blocking(), tmp.file(al, "std/no.bsl"), "");
+    try #expect((try z.read(inside)) == "one" and z.kind(tmp.file(al, "std/no.bsl")) == .none);
 }

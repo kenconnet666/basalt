@@ -23,9 +23,11 @@ import std.diag.test_tags.{TagFilter};
 import std.diag.test_tags.has as has_tag;
 import basalt.platform.target as platform;
 import ..build;
+import ..build.cache;
 import ..fuzz;
 import basalt.platform.toolchain;
 import basalt.front.cases;
+import basalt.front.load;
 
 pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
@@ -66,6 +68,14 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     }
     const root = "tests/cases";
     build.add_toolchain_to_path(al); // 用例的程序找得到 llvm-symbolizer（消毒器的报告翻成 .bsl 的行）
+    // 标准库这一轮里不会变：文件、语法树、看过是好的目标文件各记一份，几百个构建共用
+    const std_files = mem.create(al, load.Frozen);
+    std_files.* = load.Frozen.init(a, io.path.parent(load.std_dir(al)));
+    load.frozen = std_files;
+    const parsed = mem.create(al, load.SharedParses);
+    parsed.* = load.SharedParses.init(a);
+    load.parse_cache = parsed;
+    cache.trust_seen_objects = true;
     var files: RawList([]const u8) = .{};
     defer files.deinit(al);
     collect_cases(al, root, &files);

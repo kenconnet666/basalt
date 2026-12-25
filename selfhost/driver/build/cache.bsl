@@ -105,6 +105,28 @@ pub fn cache_key(al: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, salt:
 // 断电时改名先落了盘、数据没落，留下一个长度对、内容全是 0 的文件，命中缓存就一直链接失败（2026-12-21 重启以后 4000 多个）。
 // 每个都刷盘太慢（每个几毫秒），改成用的时候读开头 16 个字节核对，坏的删掉当没命中、重新编
 pub fn cache_entry_ok(path: []const u8) bool {
+    if (!trust_seen_objects) return object_ok(path);
+    if (seen_ok(path)) return true;
+    if (!object_ok(path)) return false;
+    good.lock.with_lock(|| => {
+        if (!good.paths.contains(path)) _ = good.paths.put(mem.c_allocator(), mem.dupe(mem.c_allocator(), u8, path));
+    });
+    return true;
+}
+
+// 一个进程里跑几百个构建的（test-cases）：看过是好的不再看（清理只删一周没用的，不会动它们）
+pub var trust_seen_objects = false;
+const Good = struct { lock: sync.Mutex = .{}, paths: Set([]const u8) = .{} };
+var good = Good{};
+
+pub fn seen_ok(path: []const u8) bool {
+    if (!trust_seen_objects) return false;
+    var g = good.lock.lock();
+    defer g.deinit();
+    return good.paths.contains(path);
+}
+
+fn object_ok(path: []const u8) bool {
     const fs = io.blocking();
     const f = fs.open(path, .{ .read = true }) catch return false;
     var head: [16]u8 = undefined;

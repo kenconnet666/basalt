@@ -1,5 +1,6 @@
 // 伪终端（std.md 第 3.3 节，Command.terminal）：子进程的三个标准流都是终端、知道多大；写按键它收到、画的读得到；
 // 换大小以后它看到新的；结束以后读到结尾、退出码对；起不来的不留东西。阻塞版和事件版各跑一遍
+// #not: wasm32（没有子进程）
 // #test
 // #output: ok   阻塞版
 // #output: ok   事件版
@@ -74,5 +75,12 @@ test "事件版" {
 }
 
 test "起不来的" {
-    try #expect_error(error.not_found, io.process.spawn(io.blocking(), .{ .argv = &.{"no-such-program-basalt-test"}, .terminal = .{} }));
+    // QEMU 的用户态模拟把 vfork 当 fork 做：子进程里 exec 失败的错误码传不回来，看到的是起来了、127 退出（交叉的几个平台在 CI 上这么跑）
+    if (io.process.spawn(io.blocking(), .{ .argv = &.{"no-such-program-basalt-test"}, .terminal = .{} })) |started| {
+        var c = started;
+        io.blocking().close(c.stdout.!);
+        try #expect(c.wait(io.blocking()) == 127);
+    } else |e| {
+        try #expect(e == error.not_found);
+    }
 }

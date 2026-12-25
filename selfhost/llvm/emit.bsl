@@ -2377,18 +2377,9 @@ test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的�
     var l = try Llvm.open(a);
     defer l.deinit();
     const api = &l.api;
-    // JIT 出的是本机的机器码：按宿主初始化（以前只初始化 x86，macOS 的 arm64 上靠先跑的别的测试初始化过 AArch64，测试换了次序就挂）
-    if (platform.host.arch == .aarch64) {
-        api.initialize_aarch64_target_info();
-        api.initialize_aarch64_target();
-        api.initialize_aarch64_target_mc();
-        api.initialize_aarch64_asm_printer();
-    } else {
-        api.initialize_x86_target_info();
-        api.initialize_x86_target();
-        api.initialize_x86_target_mc();
-        api.initialize_x86_asm_printer();
-    }
+    // 经 target.init（加锁、只做一次）：自己直接调 LLVM 登记目标，和同时在跑的别的测试撞上会把它的目标链表接成环，
+    // 之后按三元组找目标就是死循环（2026-12-25 CI 的 linux-x64 卡满 600 秒）
+    target.init(api);
     var jit: ?*llvm.OrcLljit = null;
     if (api.orc_create_lljit(&jit, null)) |err| {
         const msg = api.get_error_message(err);
