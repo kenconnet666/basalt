@@ -681,3 +681,79 @@ test "增量检查：体外只动空白和注释也走得通、位置跟着挪�
     const other = fmt.alloc_print(a, $"{text}\nfn more() void {{}}");
     try #expect(!an.edit(path, other, null));
 }
+
+// 一份索引里根包的引用、声明写成一行行、排好：位置、指到哪、种类、别名
+fn index_lines(a: mem.Allocator, an: *const Analysis) []const []const u8 {
+    @allow(.deinit) // 交出去
+    var out = RawList([]const u8){};
+    for r in an.index.refs.items {
+        const where = if (an.known(r.decl)) an.prog.disk.items[r.decl.unit] else "built in";
+        out.push(a, fmt.alloc_print(
+            a,
+            $"ref {r.use.unit}:{r.use.begin}-{r.use.end} {where}:{r.decl.begin} {#tag_name(r.kind)} {r.alias} {r.shorthand}"
+        ));
+    }
+    for d in an.index.decls.items {
+        out.push(a, fmt.alloc_print(a, $"decl {d.name.unit}:{d.name.begin}-{d.name.end} {#tag_name(d.kind)}"));
+    }
+    out.items.sort_by(|x, y| => x.*.compare(y.*) < 0);
+    return out.items;
+}
+
+test "增量检查：改了函数体以后的索引和整个重查的一条条一样——泛型的几个实例、贴进来的函数、别名、剪掉的分支、没人实例化的泛型" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-incremental-index-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    try io.write_file(
+        io.blocking(), tmp.file(a, "lib.bsl"),
+        "pub fn apply(xs: []const i32, f: Fn(i32) i32) i32 {\n    var n: i32 = 0;\n    for x in xs { n += f(x); }\n    return n;\n}\npub fn first(xs: []const $T) T {\n    return xs[0];\n}\npub const total = apply;\n"
+    );
+    const text =
+        \\import .lib;
+        \\import .lib.first as head;
+        \\const Point = struct { x: i32, y: i32 };
+        \\fn pick(T: type, v: T) T {
+        \\    const kept = v;
+        \\    if (comptime #size_of(T) == 4) { return kept; } else { return head(&[_]T{v}); }
+        \\}
+        \\fn nobody(v: $T) usize { return v.len + v.size; }
+        \\pub fn use(p: Point) i32 {
+        \\    const .{ .x, .y } = p;
+        \\    const base = pick(i32, x) + pick(i64, y as i64) as i32;
+        \\    return lib.total(&.{ x, y }, |v| => v + base) + lib.apply(&.{1}, |v| => v * 2);
+        \\}
+        \\pub fn other() i32 { return use(.{ .x = 1, .y = 2 }); }
+    ;
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    s.set_file(path, text);
+    const an = s.analyze(path);
+    defer an.release();
+    const swap: Fn([]const u8, []const u8, []const u8) []const u8 = |from, old, new| => from.replace(a, old, new);
+    const steps = [_][]const u8{
+        swap(text, "const kept = v;", "const spare = v;\n    const kept = spare;"), // 泛型的体：几个实例都重查
+        swap(text, "v * 2)", "v * 3 + p.y)"), // 传给贴进来的函数的闭包
+        swap(text, "return v.len + v.size;", "const n = v.len;\n    return n + v.size;"), // 没人实例化的泛型
+        text // 改回来
+    };
+    for now, k in steps, [0..) {
+        if (!an.edit(path, now, null)) #panic(fmt.alloc_print(a, $"step {k} needs a whole recheck"));
+        var fresh = Session.init(ga);
+        defer fresh.deinit();
+        fresh.set_file(path, now);
+        const whole = fresh.analyze(path);
+        defer whole.release();
+        const x = index_lines(a, an);
+        const y = index_lines(a, whole);
+        for i in [0..#max(x.len, y.len)) {
+            const have = if (i < x.len) x[i] else "(nothing)";
+            const want = if (i < y.len) y[i] else "(nothing)";
+            if (have != want) #panic(fmt.alloc_print(a, $"step {k}: incremental '{have}', whole '{want}'"));
+        }
+    }
+}

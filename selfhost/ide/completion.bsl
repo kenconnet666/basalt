@@ -223,6 +223,18 @@ const Items = struct {
     }
 };
 
+// 光标在 at 处：只要解析它所在的那一个顶层声明，几千行的文件不用整篇来——现成的分析（文字还是这一份）里知道它从哪到哪。
+// 没有分析、不在哪个声明里的是整篇。换掉的那个名字算在里面，别处的错误两种写法都有，不影响比
+fn around(live: ?*Analysis, a: mem.Allocator, path: []const u8, text: []const u8, at: u32) [2]u32 {
+    const whole = [2]u32{ 0, text.len as u32 };
+    const an = live ?? return whole;
+    const unit = an.unit_of(a, path) ?? return whole;
+    const u = &an.prog.units.items[unit];
+    if (u.text != text) return whole;
+    for d in u.module.decls { if (d.span.begin <= at and at <= d.span.end) return .{ d.span.begin, d.span.end }; }
+    return whole;
+}
+
 fn syntax_errors(a: mem.Allocator, text: []const u8) usize {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -343,10 +355,15 @@ pub fn completion(
                 fmt.alloc_print(a, $"{text[0..start]}{probe.name}{text[end..]}"),
                 fmt.alloc_print(a, $"{text[0..start]}{probe.name};{text[end..]}")
             };
-            const broken = [_]usize{ syntax_errors(a, written_as[0]), syntax_errors(a, written_as[1]) };
-            const first: usize = if (broken[1] < broken[0]) 1 else 0;
+            const near = around(live, a, path, text, start);
+            const before = text[near[0]..start];
+            const after = text[end..#max(near[1], end)];
+            const broken = syntax_errors(a, fmt.alloc_print(a, $"{before}{probe.name}{after}"));
+            const mended = broken != 0
+                and syntax_errors(a, fmt.alloc_print(a, $"{before}{probe.name};{after}")) < broken;
+            const first: usize = if (mended) 1 else 0;
             for k in [0..2) {
-                if (k == 1 and broken[0] == 0) break; // 语法本来就好好的：那里没有能补的（字段名、起名字的地方）
+                if (k == 1 and broken == 0) break; // 语法本来就好好的：那里没有能补的（字段名、起名字的地方）
                 const probed = written_as[if (k == 0) first else 1 - first];
                 probe.items.clear();
                 probe.hit = false;

@@ -158,8 +158,11 @@ pub const CodeIndex = struct {
     impls: RawList(Impl) = .{}, // 接口的实现（index_impls 全部查完以后填）：LSP 的“转到实现”
     impl_methods: RawList(ImplMethod) = .{},
     // 已经记过的位置：泛型的每个实例都查一遍体，同一处会来登记很多次（ORM 的一个测试文件 221 万条里只有十几万处不同的），只留第一次的。
-    // 查完就放掉；文件改过以后按新的位置重建引用的那份（edited）
+    // 查完就放掉；文件改过以后（edited）原来的引用按文件串着，用到哪个文件的位置才放进 known_refs（recall）
     known_refs: HashMap(u64, u32) = .{}, // → refs 的下标
+    old_heads: []u32 = &.{}, // 文件 → 它的头一条引用的下标加一；0 是没有、已经放进去了
+    old_next: []u32 = &.{}, // 引用 → 同一个文件的下一条的下标加一
+    settled: usize = 0, // refs 里前多少条是上次就收好的：别名（via_alias）已经换过了
     known_types: Set(u64) = .{},
     known_decls: Set(u64) = .{},
     known_hints: Set(u64) = .{},
@@ -201,6 +204,10 @@ pub const CodeIndex = struct {
         self.known_types.deinit(self.heap);
         self.known_decls.deinit(self.heap);
         self.known_hints.deinit(self.heap);
+        mem.free(self.heap, self.old_heads);
+        mem.free(self.heap, self.old_next);
+        self.old_heads = &.{};
+        self.old_next = &.{};
         self.known_refs = .{};
         self.known_types = .{};
         self.known_decls = .{};
@@ -210,6 +217,21 @@ pub const CodeIndex = struct {
     // 这个位置记过没有；没有的记上
     fn seen(self: *CodeIndex, set: *Set(u64), s: Span) bool {
         return set.put(self.heap, span_key(s) ?? return false);
+    }
+
+    // 正式的引用里这个位置记在第几条（头一条）。改过以后重查的那个函数只碰得到几个文件，几十万条都塞进表里太慢（补全、改字每次都要）
+    fn known_ref(self: *CodeIndex, k: u64, unit: u32) ?u32 {
+        if (unit as usize < self.old_heads.len) {
+            var i = mem.replace(&self.old_heads[unit], 0);
+            while (i != 0) {
+                const at = i - 1;
+                if (span_key(self.refs.items[at].use)) |x| {
+                    if (!self.known_refs.contains(x)) self.known_refs.put(self.heap, x, at);
+                }
+                i = self.old_next[at];
+            }
+        }
+        return self.known_refs.get(k);
     }
 
     fn expr_type(self: *CodeIndex, t: ExprType) void {
@@ -256,7 +278,7 @@ pub const CodeIndex = struct {
             return self.pending().!.push(self.heap, r);
         }
         if (span_key(use)) |k| {
-            if (self.known_refs.get(k)) |i| {
+            if (self.known_ref(k, use.unit)) |i| {
                 const was = &self.refs.items[i as usize];
                 self.dropped = was.decl.unit == at.unit and was.decl.begin == at.begin and was.shorthand == shorthand;
                 if (self.dropped) return;
@@ -277,7 +299,7 @@ pub const CodeIndex = struct {
                 last.made = t;
             return;
         }
-        const i = self.known_refs.get(span_key(use) ?? return) ?? return;
+        const i = self.known_ref(span_key(use) ?? return, use.unit) ?? return;
         const r = &self.refs.items[i as usize];
         if (r.made == null and r.kind == .function) r.made = t;
     }
@@ -286,7 +308,7 @@ pub const CodeIndex = struct {
     fn bound(self: *CodeIndex, use: Span) bool {
         self.dropped = use.end <= use.begin or self.skips(use.unit);
         if (self.dropped or self.tentative or self.trial) return self.dropped;
-        const i = self.known_refs.get(span_key(use) ?? return false) ?? return false;
+        const i = self.known_ref(span_key(use) ?? return false, use.unit) ?? return false;
         const kind = self.refs.items[i as usize].kind;
         self.dropped = kind == .type_param or kind == .param;
         return self.dropped;
@@ -296,17 +318,31 @@ pub const CodeIndex = struct {
     pub fn edited(self: *CodeIndex, unit: u32, moved: Fn(Span) ?Span) void {
         self.forget_known();
         var n: usize = 0;
-        for r in self.refs.items {
-            var x = r;
-            if (r.use.unit == unit) x.use = moved(r.use) ?? continue;
-            if (r.decl.unit == unit) x.decl = moved(r.decl) ?? continue; // 指着变了的体里的：用处也在里面（局部变量），或者那个声明没了
-            if (r.of_type.unit == unit) x.of_type = moved(r.of_type) ?? .{};
-            self.refs.items[n] = x;
-            // 重查的函数会把别处的体再登记一遍（贴进来的函数）：留着的照样算记过的
-            if (span_key(x.use)) |k| { if (!self.known_refs.contains(k)) self.known_refs.put(self.heap, k, n as u32); }
+        var units: usize = 0;
+        for *r, i in self.refs.items, [0..) {
+            // 和这个文件无关的（绝大多数）原样留着
+            if (r.use.unit == unit or r.decl.unit == unit or r.of_type.unit == unit) {
+                var x = r.*;
+                if (r.use.unit == unit) x.use = moved(r.use) ?? continue;
+                if (r.decl.unit == unit) x.decl = moved(r.decl) ?? continue; // 指着变了的体里的：用处也在里面（局部变量），或者那个声明没了
+                if (r.of_type.unit == unit) x.of_type = moved(r.of_type) ?? .{};
+                self.refs.items[n] = x;
+            } else if (n != i) self.refs.items[n] = r.*;
+            units = #max(units, self.refs.items[n].use.unit as usize + 1);
             n += 1;
         }
         self.refs.items = self.refs.items[0..n];
+        self.settled = n;
+        // 重查的函数会把别处的体再登记一遍（贴进来的函数）：留着的照样算记过的——按文件串起来，known_ref 用到时再放进表里
+        self.old_heads = mem.alloc(self.heap, u32, units);
+        self.old_next = mem.alloc(self.heap, u32, n);
+        for *x in self.old_heads { x.* = 0; }
+        for k in [0..n) { // 从后往前串：一个文件里记得早的在前
+            const at = n - 1 - k;
+            const head = &self.old_heads[self.refs.items[at].use.unit];
+            self.old_next[at] = head.*;
+            head.* = at as u32 + 1;
+        }
         n = 0;
         for d in self.decls.items {
             var x = d;
@@ -358,11 +394,18 @@ pub const CodeIndex = struct {
         const waiting = self.tentative_refs.items.len + self.tentative_decls.items.len + self.trial_refs.items.len
             + self.trial_decls.items.len;
         if (waiting != 0) {
-            // 位置 → 那里已经有什么：1 正式的；2 / 4 补过一条引用（普通的 / 简写的 .{ .x }：字段和变量两条引用在同一处）；8 补过声明
+            // 位置 → 那里已经有什么：1 正式的；2 / 4 补过一条引用（普通的 / 简写的 .{ .x }：字段和变量两条引用在同一处）；8 补过声明。
+            // 只放等着的那几条的位置，再扫一遍正式的看占了哪些：正式的几十万条、等着的几百条，反过来放慢得多
             var taken: HashMap(u64, u8) = .{};
-            defer taken.deinit(self.a);
-            for r in self.refs.items { taken.put(self.a, pos_key(r.use), 1); }
-            for d in self.decls.items { taken.put(self.a, pos_key(d.name), 1); }
+            defer taken.deinit(self.heap);
+            var near: RawList(bool) = .{}; // 哪些文件里有等着的
+            defer near.deinit(self.heap);
+            for r in self.trial_refs.items { self.await_at(&taken, &near, r.use); }
+            for r in self.tentative_refs.items { self.await_at(&taken, &near, r.use); }
+            for d in self.trial_decls.items { self.await_at(&taken, &near, d.name); }
+            for d in self.tentative_decls.items { self.await_at(&taken, &near, d.name); }
+            for *r in self.refs.items { take_at(&taken, near.items, r.use); }
+            for *d in self.decls.items { take_at(&taken, near.items, d.name); }
             // 先试查的、后暂定的；每一等里先记的留下
             self.settle_refs(&taken, self.trial_refs.items);
             self.settle_refs(&taken, self.tentative_refs.items);
@@ -377,12 +420,25 @@ pub const CodeIndex = struct {
         self.trial_decls.clear();
         self.trial_known.deinit(self.heap);
         self.trial_known = .{};
+        defer self.settled = self.refs.items.len;
         if (self.via_alias.len() == 0) return;
-        for *r in self.refs.items {
+        for *r in self.refs.items[self.settled..] {
             const u = self.via_alias.get(pos_key(r.use)) ?? continue;
             r.decl = u.decl;
             r.alias = u.name;
         }
+    }
+
+    fn await_at(self: *CodeIndex, taken: *HashMap(u64, u8), near: *RawList(bool), s: Span) void {
+        const u = s.unit as usize;
+        while (near.items.len <= u) near.push(self.heap, false);
+        near.items[u] = true;
+        taken.put(self.heap, pos_key(s), 0);
+    }
+
+    fn take_at(taken: *HashMap(u64, u8), near: []const bool, s: Span) void {
+        if (s.unit as usize >= near.len or !near[s.unit]) return;
+        if (taken.get_ptr(pos_key(s))) |x| x.* = 1;
     }
 
     fn settle_refs(self: *CodeIndex, taken: *HashMap(u64, u8), list: []const Ref) void {
@@ -391,7 +447,7 @@ pub const CodeIndex = struct {
             const have = taken.get(k) ?? 0;
             const bit: u8 = if (r.shorthand) 4 else 2;
             if (have & (1 | bit) != 0) continue;
-            taken.put(self.a, k, have | bit);
+            taken.put(self.heap, k, have | bit);
             self.refs.push(self.heap, r);
         }
     }
@@ -401,7 +457,7 @@ pub const CodeIndex = struct {
             const k = pos_key(d.name);
             const have = taken.get(k) ?? 0;
             if (have & (1 | 8) != 0) continue;
-            taken.put(self.a, k, have | 8);
+            taken.put(self.heap, k, have | 8);
             self.decls.push(self.heap, d);
         }
     }
