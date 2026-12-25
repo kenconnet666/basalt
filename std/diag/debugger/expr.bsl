@@ -76,10 +76,14 @@ pub const Expression = struct {
         self.rest = trim(self.rest);
         const number = self.rest.len != 0 and self.rest[0] >= '0' and self.rest[0] <= '9';
         var i: usize = 0;
-        for ch in self.rest {
+        while (i < self.rest.len) : (i += 1) {
+            const ch = self.rest[i];
+            if (ch == '[' and !number and i != 0) { // 下标、键整个算进来：xs[i + 1]、m["a b"]
+                i = closing(self.rest, i) ?? break;
+                continue;
+            }
             const after_dot = !number and i != 0 and self.rest[i - 1] == '.' and (ch == '!' or ch == '*');
-            if (!(name_char(ch) or ch == '.' or ch == '[' or ch == ']' or after_dot)) break;
-            i += 1;
+            if (!(name_char(ch) or ch == '.' or after_dot)) break;
         }
         return self.rest[0..i];
     }

@@ -772,7 +772,8 @@ pub fn value_elements(
 pub const ValuePath = struct {
     rest: []const u8,
     depth: u32 = 0,
-    const Part = union(enum) { name: []const u8, index: usize };
+    // key：方括号里不是一个十进制数——哈希表的键（"src"、.red）、算出来的下标（i + 1）
+    const Part = union(enum) { name: []const u8, index: usize, key: []const u8 };
 
     pub fn next(self: *ValuePath) !?Part {
         if (self.rest.len == 0) return null;
@@ -780,13 +781,12 @@ pub const ValuePath = struct {
         self.depth += 1;
         if (self.depth > 1) {
             if (self.rest[0] == '[') {
-                const close = self.rest.index_of_byte(']') ?? return error.bad_state;
-                const digits = self.rest[1..close];
-                if (digits.len == 0) return error.bad_state;
-                for c in digits { if (c < '0' or c > '9') return error.bad_state; }
-                const index = fmt.parse_int(usize, digits, 10) catch return error.bad_state;
+                const close = closing(self.rest, 0) ?? return error.bad_state;
+                const inside = trim(self.rest[1..close]);
+                if (inside.len == 0) return error.bad_state;
                 self.rest = trim(self.rest[close + 1 ..]);
-                return .{ .index = index };
+                for c in inside { if (c < '0' or c > '9') return .{ .key = inside }; }
+                return .{ .index = fmt.parse_int(usize, inside, 10) catch return error.bad_state };
             }
             if (self.rest[0] != '.') return error.bad_state;
             self.rest = trim(self.rest[1..]);
@@ -803,6 +803,27 @@ pub const ValuePath = struct {
         return .{ .name = name };
     }
 };
+
+/// text[open] 是 [：和它配对的 ] 在哪（里面套着的方括号、字符串里的 ] 不算）；没有是 null
+pub fn closing(text: []const u8, open: usize) ?usize {
+    var depth: usize = 0;
+    var quoted = false;
+    var i = open;
+    while (i < text.len) : (i += 1) {
+        const ch = text[i];
+        if (quoted) {
+            if (ch == '\\') i += 1 else if (ch == '"') quoted = false;
+        } else if (ch == '"') {
+            quoted = true;
+        } else if (ch == '[') {
+            depth += 1;
+        } else if (ch == ']') {
+            depth -= 1;
+            if (depth == 0) return i;
+        }
+    }
+    return null;
+}
 
 pub fn trim(s: []const u8) []const u8 {
     var a: usize = 0;
@@ -830,9 +851,30 @@ fn member(d: *Debugger, out: mem.Allocator, parent: LocalValue, name: []const u8
     return error.not_found;
 }
 
-// v[i]：数组、切片的元素；指针照 C 的算法（指着数组、切片的先进去）
+// v[键]：HashMap 按键取——"src"、42、.red 照写的比，别的写法（一个变量、一条路径）用它显示出来的样子比；
+// 数组、切片、List 的下标可以是算式（xs[i + 1]、xs[n - 1]）
+fn at_key(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, parent: LocalValue, key: []const u8) !LocalValue {
+    if (is_map(parent.ref.symbols, out, parent.ref.type_index))
+        return map_value(d, out, parent, try key_shown(d, out, vars, key));
+    const e = try evaluate_text(d, out, vars, key);
+    var n: ?i64 = fmt.parse_int(i64, e.text, 10) catch null;
+    if (e.local) |l| n = l.number ?? n;
+    const index = n ?? return error.bad_state;
+    if (index < 0) return error.not_found;
+    return at_index(d, out, parent, index as usize);
+}
+
+/// 写出来的键拿去和哈希表里的键比的样子：字面量（"src"、42、-1、.red）就是它自己，别的算出来、用显示的样子
+pub fn key_shown(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, key: []const u8) ![]const u8 {
+    if (key.len == 0) return error.bad_state;
+    const literal = key[0] == '"' or key[0] == '.' or key[0] == '-' or (key[0] >= '0' and key[0] <= '9');
+    return if (literal) key else (try evaluate_text(d, out, vars, key)).text;
+}
+
+// v[i]：数组、切片的元素；List / RawList 是它装着的第 i 个；指针照 C 的算法（指着数组、切片的先进去）
 fn at_index(d: *Debugger, out: mem.Allocator, parent: LocalValue, index: usize) !LocalValue {
     var cur = parent;
+    if (is_list(parent.ref.symbols, out, parent.ref.type_index)) cur = try member(d, out, parent, "items");
     for _ in [0..8) {
         if (cur.ref.count != 0) {
             if (index >= cur.ref.count) return error.not_found;
@@ -852,13 +894,20 @@ fn at_index(d: *Debugger, out: mem.Allocator, parent: LocalValue, index: usize) 
     return error.not_found;
 }
 
-// 命令行、条件断点和 DAP 共用只读求值。数组和切片只接受非负十进制常量下标。
+// 命令行、条件断点和 DAP 共用只读求值。下标是十进制数或者算式（xs[i + 1]），哈希表按键取（m["src"]）。
 pub fn value_at(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, expression: []const u8) !LocalValue {
     var path = ValuePath{ .rest = trim(expression) };
     var current: ?LocalValue = null;
     while (try path.next()) |step| {
         switch (step) {
-            .index => |i| current = try at_index(d, out, current ?? return error.not_found, i),
+            .index => |i| {
+                const parent = current ?? return error.not_found;
+                // 键是整数的哈希表：m[3] 是键 3，不是第 3 个格子
+                current = if (is_map(parent.ref.symbols, out, parent.ref.type_index))
+                    try map_value(d, out, parent, fmt.alloc_print(out, $"{i}"))
+                    else try at_index(d, out, parent, i);
+            },
+            .key => |k| current = try at_key(d, out, vars, current ?? return error.not_found, k),
             .name => |name| {
                 if (current) |parent| {
                     current = try member(d, out, parent, name);
@@ -1037,14 +1086,23 @@ test "调试器：改寄存器里的值时高位照原来的样子补，位域�
     try #expect(!fits_bits(4, 3, small) and !fits_bits(0xfb, 3, small)); // 4、-5
 }
 
-test "调试器：字段和定长数组下标只接受非负十进制整数" {
+test "调试器：路径拆成名字、十进制的下标、方括号里别的写法（键、算式：整段留给上面算）；写坏的报错" {
     var path = ValuePath{ .rest = "table[12][0].id" };
     try #expect((try path.next()).!.name == "table");
     try #expect((try path.next()).!.index == 12);
     try #expect((try path.next()).!.index == 0);
     try #expect((try path.next()).!.name == "id");
     try #expect((try path.next()) == null);
-    for text in ([_][]const u8{ "x[-1]", "x[]", "x[3", "x.[1]", "x..y", "x[18446744073709551616]" }) {
+    // 键里的 ]、套着的方括号不算配对的那个
+    var keyed = ValuePath{ .rest = "ages[\"a]b\"].n[ i + 1 ][xs[0]][-1]" };
+    try #expect((try keyed.next()).!.name == "ages");
+    try #expect((try keyed.next()).!.key == "\"a]b\"");
+    try #expect((try keyed.next()).!.name == "n");
+    try #expect((try keyed.next()).!.key == "i + 1");
+    try #expect((try keyed.next()).!.key == "xs[0]");
+    try #expect((try keyed.next()).!.key == "-1");
+    try #expect((try keyed.next()) == null);
+    for text in ([_][]const u8{ "x[]", "x[3", "x.[1]", "x..y", "x[18446744073709551616]", "x[\"a]" }) {
         var invalid = ValuePath{ .rest = text };
         _ = try invalid.next();
         try #expect_error(error.bad_state, invalid.next());

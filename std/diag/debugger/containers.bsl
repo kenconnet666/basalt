@@ -18,7 +18,6 @@ fn field_named(fs: []const Field, name: []const u8) ?Field {
 pub fn container_text(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field, b: []const u8
 ) ?[]const u8 {
-    const home = "std.core.collections.";
     if (!ti.name.starts_with(home)) return null;
     const name = ti.name[home.len..];
     if (name.starts_with("list.List(") or name.starts_with("list.RawList(")) {
@@ -71,6 +70,86 @@ fn deque_text(d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const F
     if (shown == 0) return null;
     text.append_slice(if (shown < total) ", ...]" else "]");
     return text.to_owned_slice();
+}
+
+const home = "std.core.collections.";
+
+pub fn is_list(symbols: *Symbols, out: mem.Allocator, type_index: u32) bool {
+    const ti = os_type_info(symbols, out, type_index) catch return false;
+    return ti.name.starts_with(home ++ "list.List(") or ti.name.starts_with(home ++ "list.RawList(");
+}
+
+pub fn is_map(symbols: *Symbols, out: mem.Allocator, type_index: u32) bool {
+    const ti = os_type_info(symbols, out, type_index) catch return false;
+    return ti.name.starts_with(home ++ "hash_map.HashMap(");
+}
+
+pub fn is_set(symbols: *Symbols, out: mem.Allocator, type_index: u32) bool {
+    const ti = os_type_info(symbols, out, type_index) catch return false;
+    return ti.name.starts_with(home ++ "hash_map.Set(");
+}
+
+// 找到的那一格：格子在哪、值是哪个字段（Set 的格子里没有值）
+const Cell = struct { at: u64, value: ?Field };
+
+// HashMap m 里键显示出来是 want 的那一格（"src" 这种带引号的只比引号里的字，不用写后面的 len=）。一格一格地找：
+// 调试器不在被调试的程序里算哈希。只看头 65536 个格子（再大的表读得太久），没找到是 null
+fn find_key(d: *Debugger, out: mem.Allocator, m: ValueRef, want: []const u8) !?Cell {
+    const symbols = m.symbols;
+    const ti = try os_type_info(symbols, out, m.type_index);
+    const fs = try os_fields(symbols, out, m.type_index);
+    const b = try os_read(d, out, m.address, ti.size as usize);
+    const ctrl = field_named(fs, "ctrl") ?? return error.no_symbols;
+    const slots = field_named(fs, "slots") ?? return error.no_symbols;
+    if (ctrl.offset as usize + 16 > b.len or slots.offset as usize + 16 > b.len) return error.bad_state;
+    const groups = le_u64(b[ctrl.offset as usize + 8 ..][0..8]);
+    const cells = le_u64(b[slots.offset as usize + 8 ..][0..8]);
+    const at = le_u64(b[slots.offset as usize ..][0..8]);
+    const marks_at = le_u64(b[ctrl.offset as usize ..][0..8]);
+    if (cells == 0) return null;
+    if (cells > 0xffff_ffff or groups > 0x1fff_ffff) return error.bad_state;
+    const st = try os_fields(symbols, out, slots.type_index);
+    if (st.len == 0) return error.no_symbols;
+    const pt = try os_type_info(symbols, out, st[0].type_index);
+    const et = try os_type_info(symbols, out, pt.target);
+    const efs = try os_fields(symbols, out, pt.target);
+    const key = field_named(efs, "key") ?? return error.no_symbols;
+    const kt = try os_type_info(symbols, out, key.type_index);
+    if (et.size == 0 or et.size > 1024) return error.bad_state;
+    const quoted = want.len != 0 and want[0] == '"';
+    const look = #min(#min(cells, groups * 8), 65536) as usize;
+    var done: usize = 0;
+    while (done < look) {
+        const n = #min(look - done, 4096);
+        const marks = try os_read(d, out, marks_at + done as u64, n);
+        for mark, k in marks, [0..) {
+            if (mark & 0x80 != 0) continue;
+            const here = at + (done + k) as u64 * et.size as u64;
+            const cell = os_read(d, out, here, et.size as usize) catch continue;
+            if (cell.len != et.size as usize) continue;
+            const shown = format_value(d, symbols, out, kt, key.type_index, part(cell, key, kt), 1);
+            if (shown == want or (quoted and shown.starts_with(want) and shown[want.len..].starts_with(" len=")))
+                return .{ .at = here, .value = field_named(efs, "value") };
+        }
+        done += n;
+    }
+    return null;
+}
+
+/// m[键]：HashMap 里这个键对着的值；没有这个键是 error.not_found
+pub fn map_value(d: *Debugger, out: mem.Allocator, m: LocalValue, want: []const u8) !LocalValue {
+    const cell = (try find_key(d, out, m.ref, want)) ?? return error.not_found;
+    const value = cell.value ?? return error.not_found;
+    const vt = try os_type_info(m.ref.symbols, out, value.type_index);
+    return read_value(
+        d, m.ref.symbols, out, fmt.alloc_print(out, $"{m.name}[{want}]"), false, cell.at + value.offset as u64, vt,
+        value.type_index
+    );
+}
+
+/// HashMap、Set 里有没有这个键
+pub fn has_key(d: *Debugger, out: mem.Allocator, m: LocalValue, want: []const u8) !bool {
+    return (try find_key(d, out, m.ref, want)) != null;
 }
 
 // HashMap 的格子：ctrl 里每个字节管一个格子，最高位是 0 的有东西（空 0x80、删过 0xfe；hash_map.bsl）

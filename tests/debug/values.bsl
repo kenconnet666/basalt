@@ -2,7 +2,7 @@
 // 带标签的联合，以及泛型函数按名字下断点。按这里的行号下断点，改动要同步改那边
 import std.io;
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{List, HashMap};
 
 const Color = enum { red, green, blue };
 const Flags = packed struct(u8) { a: bool = false, b: bool = false, n: u6 = 0 };
@@ -74,7 +74,7 @@ pub fn main() void {
     const n = visit(&head, .{ .rect = .{ .w = 2, .h = 3 } }, .blue, 9, null, .{ .b = true, .n = 5 }, nums.items);
     const tints = tint(&tail) + tint(&head) + tint(&tail); // 条件断点按名字、按颜色各挑一次
     const shades = apply(shade, dim, .{ .run = shade, .label = "h" }, &tail);
-    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]} {tints} {shades} {area(.{ .rect = .{ .w = 2, .h = 3 } })} {boosted(4)} {tally(nums.items)}");
+    io.println($"{n} {twice(21 as i32)} {twice(1.5 as f64)} {grid[1][2]} {tints} {shades} {area(.{ .rect = .{ .w = 2, .h = 3 } })} {boosted(4)} {tally(nums.items)} {lookup(a)}");
 }
 
 // switch 的分支捕获：断点下在分支那一行（写着 q 的那行）时 q 已经有值了
@@ -97,4 +97,22 @@ fn tally(xs: []const i32) i32 {
     var sum: i32 = 0;
     for x in xs { sum += x; }
     return sum;
+}
+
+// 哈希表按键取（ages["tail"]、ids[7]）、List 直接取第几个（names[1]）、下标是算式（names[at - 1]）：断点下在 return 那一行。
+// get、contains 这里没人调，调试器自己找（同 .len()）
+fn lookup(a: mem.Allocator) u32 {
+    var ages: HashMap([]const u8, u32) = .{};
+    defer ages.deinit(a);
+    _ = ages.put(a, "head", 31);
+    _ = ages.put(a, "tail", 47);
+    var ids: HashMap(u32, []const u8) = .{};
+    defer ids.deinit(a);
+    _ = ids.put(a, 7, "seven");
+    var names = List([]const u8).init(a);
+    defer names.deinit();
+    names.push("head");
+    names.push("tail");
+    const at: usize = 1;
+    return ages.count as u32 + ids.count as u32 + names.items.len as u32 + at as u32; // 第 117 行：断点
 }

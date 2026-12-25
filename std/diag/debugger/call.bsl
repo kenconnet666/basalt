@@ -397,7 +397,8 @@ fn written(out: mem.Allocator, input: []const u8) ?Written {
 }
 
 /// 程序里没有这个函数（没人调过、没编进去）时调试器自己答得上来的：值.len()（容器、切片、字符串：就是显示出来的 len=），
-/// #tag_name(值)（枚举成员、联合现在装的那一种的名字）。不是这两种、答不上来是 null
+/// #tag_name(值)（枚举成员、联合现在装的那一种的名字），哈希表.get(键)、哈希表 / 集合.contains(键)（一格一格地找，
+/// 同 m[键]）。不是这几种、答不上来是 null
 pub fn known_call(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) ?Evaluation {
     const t = trim(input);
     if (t.starts_with("#tag_name(") and t.ends_with(")")) {
@@ -407,10 +408,70 @@ pub fn known_call(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, in
         while (n < v.text.len and v.text[n] != ' ') n += 1;
         return .{ .text = fmt.alloc_print(out, $"\"{v.text[1..n]}\" len={n - 1}"), .type_name = "[]const u8" };
     }
+    if (keyed_call(t, ".get(")) |at| {
+        if (in_map(d, out, vars, t[0..at], trim(t[at + 5 .. t.len - 1]), false)) |e| return e;
+    }
+    if (keyed_call(t, ".contains(")) |at| {
+        if (in_map(d, out, vars, t[0..at], trim(t[at + 10 .. t.len - 1]), true)) |e| return e;
+    }
     if (!t.ends_with(".len()")) return null;
     const v = value_at(d, out, vars, t[0 .. t.len - 6]) catch return null;
     const n = shown_len(v.text) ?? return null;
     return .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "usize" };
+}
+
+// t 是不是 值.方法(一个实参)、整个就是这一次调用（method 是 ".get(" 这样的）：方法名的点在哪；不是是 null
+fn keyed_call(t: []const u8, method: []const u8) ?usize {
+    if (!t.ends_with(")")) return null;
+    const at = t.last_index_of(method) ?? return null;
+    var depth: usize = 0;
+    var quoted = false;
+    var i = at + method.len - 1;
+    while (i < t.len) : (i += 1) { // 这个括号要配到最后一个字符：m.get(k).x()、m.get(a) + f(b) 不是
+        const ch = t[i];
+        if (quoted) {
+            if (ch == '\\') i += 1 else if (ch == '"') quoted = false;
+        } else if (ch == '"') {
+            quoted = true;
+        } else if (ch == '(') {
+            depth += 1;
+        } else if (ch == ')') {
+            depth -= 1;
+            if (depth == 0) return if (i + 1 == t.len) at else null;
+        }
+    }
+    return null;
+}
+
+// 哈希表.get(键)（有：值，类型写成 ?V；没有：null）、哈希表 / 集合.contains(键)。base 不是哈希表、集合是 null
+fn in_map(
+    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, base: []const u8, key: []const u8, only_has: bool
+) ?Evaluation {
+    var m = value_at(d, out, vars, base) catch return null;
+    const set = is_set(m.ref.symbols, out, m.ref.type_index);
+    if (set) m = value_at(d, out, vars, fmt.alloc_print(out, $"{base}.map")) catch return null;
+    if (!is_map(m.ref.symbols, out, m.ref.type_index)) return null;
+    const want = key_shown(d, out, vars, key) catch return null;
+    const has = has_key(d, out, m, want) catch return null;
+    if (only_has) return .{ .text = if (has) "true" else "false", .type_name = "bool" };
+    if (set) return null;
+    if (!has) return .{ .text = "null", .type_name = fmt.alloc_print(out, $"?{value_type(m.type_name)}") };
+    const v = map_value(d, out, m, want) catch return null;
+    return .{ .text = v.text, .type_name = fmt.alloc_print(out, $"?{v.type_name}"), .local = v };
+}
+
+// HashMap(K, V) 这个名字里的 V（最外面那一层的逗号后面）
+fn value_type(name: []const u8) []const u8 {
+    const open = name.index_of("(") ?? return name;
+    var depth: usize = 0;
+    var cut: ?usize = null;
+    for ch, i in name[open..], [0..) {
+        if (ch == '(' or ch == '[' or ch == '{') depth += 1;
+        if (ch == ')' or ch == ']' or ch == '}') depth -= 1;
+        if (ch == ',' and depth == 1) cut = open + i;
+    }
+    const at = cut ?? return name;
+    return trim(name[at + 1 .. name.len - 1]);
 }
 
 // 显示出来的文字里的 len=：容器、切片写在开头（len=3 […]），字符串写在最后（"src" len=3）；指针带着的内容也认

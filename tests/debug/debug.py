@@ -323,6 +323,15 @@ def native(basalt, hello, clang, probe):
           r'.*#tag_name\(shape\): \[\]const u8 = "rect" len=4.*#tag_name\(color\): \[\]const u8 = "blue" len=4'
           r'.*nums\.len\(\): usize = 2.*node\.name\.len\(\): usize = 4'
           r'.*tally\(nums\.items\): i32 = 9.*exited with code 0')
+    # 哈希表按键取、List 直接取第几个、下标是算式；没编进程序的 get / contains（调试器自己一格一格找）
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:117\nc\np ages["tail"]\np ages["head"] + ages["tail"]\np ids[7]\np names[1]\np names[at - 1]\n'
+                  'p ages[names[1]]\np ages.get("head")\np ages.get("nobody")\np ages.contains("tail")\np ids.contains(8)\nc\n')
+    check('哈希表按键取（字符串、整数的键），List 直接取第几个，下标是算式；没编进程序的 get / contains', out,
+          r'ages\["tail"\]: u32 = 47.*: i64 = 78.*ids\[7\]: \[\]const u8 = "seven" len=5.*names\[1\]: \[\]const u8 = "tail" len=4'
+          r'.*names\[at - 1\]: \[\]const u8 = "head" len=4.*ages\[names\[1\]\]: u32 = 47.*ages\.get\("head"\): \?u32 = 31'
+          r'.*ages\.get\("nobody"\): \?u32 = null.*ages\.contains\("tail"\): bool = true.*ids\.contains\(8\): bool = false'
+          r'.*exited with code 0')
     # 改值：可空写上值和 null、枚举成员、浮点、经指针的字段、全局变量、局部变量；程序接着用改过的值算（109 = 100 + 0 + 0 + 7 + 2）
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\nset maybe = 4\nset maybe = null\nset none = maybe + 7\nset color = .red\n'
