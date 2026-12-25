@@ -42,7 +42,10 @@ pub fn check_optional(b: *Body, n: *ast.Node) *hir.Expr {
 
 // x.!：!T 取值，出错就停（所有档都查，先打错误返回追踪）；?T 取值，没有值就停
 pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
+    const kept = b.addr_of_unwrap; // &x.!：去掉 .! 就成了可空值自己的地址，不算多余；只管这一层，左边里面的照常
+    b.addr_of_unwrap = false;
     const a = check_optional(b, base);
+    if (a.ty.data == .optional and kept) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } });
     if (a.ty.data == .optional) {
         if (a.data == .local and b.narrowed(a.data.local, base.span) != null) { // 判过空了：.! 多余
             warn(b, "S116", n.span, $"'{a.data.local.name}' was already checked for null here, so '.!' isn't needed");

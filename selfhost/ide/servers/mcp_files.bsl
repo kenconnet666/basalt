@@ -426,7 +426,7 @@ pub fn edit_tool(t: *Tools, a: mem.Allocator, args: EditArgs, out: *Lines) void 
     for d in docs.items {
         if (!d.path.ends_with(".bsl")) continue;
         var found = Lines{ .a, .unlimited = true };
-        t.check(a, .{ .file = d.path }, &found);
+        t.check(a, .{ .file = d.path, .hints = false }, &found); // 改完只看错误和警告
         var rest: []const u8 = found.text();
         while (rest.len != 0) {
             const stop = rest.index_of_byte('\n') ?? rest.len;

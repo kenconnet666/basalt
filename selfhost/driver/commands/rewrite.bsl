@@ -475,8 +475,19 @@ test "basalt fix：判过空的字段路径上多余的 .! 去掉（提示级的
         \\    return c.count.! + b.count.!;
         \\}
         \\
+        \\// &x.!、&b.count.! 取的是里面那个值的地址：判过空这里的 .! 也去不得
+        \\pub fn addr(b: *Box, x: ?i32) i32 {
+        \\    if (b.count != null and x != null) {
+        \\        const p = &b.count.!;
+        \\        const q = &x.!;
+        \\        return p.* + q.*;
+        \\    }
+        \\    return 0;
+        \\}
+        \\
         \\pub fn main() void {
-        \\    _ = read(&.{}, .{});
+        \\    var box = Box{};
+        \\    _ = read(&.{}, .{}) + addr(&box, null);
         \\}
         \\
         ,
@@ -484,6 +495,7 @@ test "basalt fix：判过空的字段路径上多余的 .! 去掉（提示级的
     );
     try #expect(after.contains("if (b.inner != null and b.inner.n > 0) return b.inner.n;"));
     try #expect(after.contains("return c.count + b.count.!;")); // b.count 没判过：留着
+    try #expect(after.contains("const p = &b.count.!;") and after.contains("const q = &x.!;"));
 }
 
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。

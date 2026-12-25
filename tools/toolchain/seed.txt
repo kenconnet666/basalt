@@ -1,10 +1,6 @@
-# 发布的种子（GitHub Releases 的标签）和各平台的包的 SHA-256：build.ps1 / build.sh 没有种子时按它下载、核对（tools/toolchain/seed.ps1 / .sh）
-# 换种子：build.ps1 / build.sh 编好（要快的种子用 -Pgo / --pgo）、CI 过了以后
-# tools/toolchain/seed.ps1 -Pack / tools/toolchain/seed.sh --pack 打包，发一个新的 release，改这里（docs/compiler.md 第 3 节）
-# 各平台可以再发一份 x86-64-v4 的（build.ps1 -Cpu x86-64-v4 / build.sh --cpu=x86-64-v4 编，包名和这里的平台名带 -v4）：下载时有 AVX-512 就用它，没有用通用基线的那份
-# （通用基线：build.ps1 -Cpu x86-64；GitHub CI 和别的用户的老机器也要能跑）
-tag seed-2026-12-19b
-windows-x86_64 1ba57923da628dde5cbdb43ae1e629f450b362092ea8955f8779639599a299b1
-linux-x86_64 dc494728536beb7a063cbc4474c7f8eaa347b859c49b4640cfafc09463231260
-linux-x86_64-v4 1fc1aa7da17c10ee9886c540cdc72ba9a07d7427ee1261760bdee73dcfce2465
-windows-x86_64-v4 4aaebbc6900c8199a00b38f0d052f362aa0fd17b65749f7efb45ab7130cddad7
+# 发布的种子（GitHub Releases 的标签）和各平台的包的 SHA-256：build.ps1 / build.sh 没有种子时按它下载、核对（tools/toolchain/seed.ps1 / seed.sh）
+# 换种子：gh workflow run seed.yml -f tag=seed-年-月-日（GitHub 的机器编、测、打包、发 Release，再开改这个文件的 PR；docs/compiler.md 第 3 节）
+# 每个平台通用基线（x86-64）的一行一定要有；带 -v4 的（x86-64-v4，AVX-512）有就写：下载时有 AVX-512 的机器挑它，没有这一行就用通用的
+tag seed-2026-12-25
+windows-x86_64 5f2da711238ff2745844208c960cd6ee7c8dbb8c2040356d202efcc2318589e0
+linux-x86_64 94ea0547acb8cc5b0d7478acacb8d706f289e3afd0a97f6b270c17957bc340ea

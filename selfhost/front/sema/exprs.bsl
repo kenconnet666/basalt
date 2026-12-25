@@ -1839,7 +1839,11 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             if (u.operand.data == .typed_init) return typed_literal_addr(b, u.operand, n.span); // &T{ … }：栈上的临时值
             // &x 取的是变量自己的地址：x 是判过不空的可空值时也按它声明的类型（*?T），不按收窄以后的读法
             // （要里面那个值的地址写 &x.!）。给 C 传 &handle 就是这样：C 那边的参数是指向可空指针的指针
+            // &x.!、&b.inner.!：要的是里面那个值的地址，这里的 .! 去不得（去了就成了可空值自己的地址）：判过空也不报“多余”
+            const direct = b.addr_of_unwrap;
+            b.addr_of_unwrap = u.operand.data == .unwrap_error;
             const e = check_optional(b, u.operand);
+            b.addr_of_unwrap = direct;
             if (is_err(e.ty)) return e;
             if (e.data == .local and e.data.local.comptime_init) {
                 // const x = comptime …：它的地址是一份常量的地址（私有的常量全局），函数返回以后还在——编译期算出来的表这样交出去。

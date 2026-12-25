@@ -233,6 +233,9 @@ pub const Tools = struct {
         }
         for *d in an.w.diags.items {
             if (d.severity == .note or !an.known(d.span)) continue;
+            // 提示级的（多余的 .! 这种）只列被查的这个文件自己的：它 import 到的文件里的提示和这次问的没关系，
+            // 一个大包能列出几十条（改一行、自带的检查打出 selfhost 里 60 条提示）
+            if (d.severity == .hint and (!args.hints or d.span.unit != o.unit)) continue;
             count += 1;
             const sev: []const u8 = switch (d.severity) {
                 .error_ => "error",
@@ -1074,6 +1077,7 @@ pub const instructions =
 
 pub const FileArgs = struct {
     file: []const u8,
+    hints: bool = true, // 提示级的也列（只列这个文件自己的）；edit 改完自带的检查不要
 };
 
 // check / symbols：一个文件或几个

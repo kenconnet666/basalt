@@ -145,6 +145,7 @@ pub const Body = struct {
     borrows: RawList(Borrow) = .{}, // 外层的变量里存着里层块的局部变量 / 临时值的地址：那个块结束时记到变量上（Local.stale）
     quiet_stale: bool = false, // 正在查赋值的目标、取字段的左边：读到悬空的变量先不报（由它们自己判）
     keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
+    addr_of_unwrap: bool = false, // 正查的 x.! 是 & 的操作数（&x.!）：那里的 .! 不算多余（unwrap_error 不报 S116）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）

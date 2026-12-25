@@ -2,7 +2,7 @@
 # 全部宿主都在这里：Linux x86_64 的 v3 / v4，Windows x86_64 的 v3 / v4、ARM64，macOS（Apple Silicon）。
 # 别的目标（Linux ARM64、RISC-V……）都从 x86_64 上交叉编、模拟着跑，不要宿主的工具链。
 # v4 只重编工具（BASALT_LLVM_TOOLS_ONLY）：现在发布的通用包换掉 bin/ 和共享库，运行时照旧；tblgen 用现成的包里的，编的机器不用有 AVX-512。
-# 编好的有没有问题由 seed-v4.yml 在有 AVX-512 的机器上验。
+# 编好的有没有问题由 seed.yml 的 v4 那一档在有 AVX-512 的机器上验。
 # 源码是 kenconnet666/llvm-project 的 basalt/23.x（补丁已经是提交）。
 # GitHub 的机器核少、一个 job 限 6 小时：没编完就把 ccache 存进制品（tools/ci/ccache.sh），重跑失败的任务会接着编。
 # 改了构建脚本的 PR 自己编（只产出制品，不发布）。发布在本仓库的 releases（GITHUB_TOKEN 写得了，不另放密钥），手动跑：

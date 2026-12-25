@@ -84,7 +84,11 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   （按内容的缓存键里有编译器自己的大小和修改时间，第二遍不会拿第一遍的目标文件凑数）。
   **发布的种子在 GitHub Releases**（用户 2026-12-12 定，标签 `seed-日期`），版本和每个平台的包的 SHA-256 记在 `tools/toolchain/seed.txt`：构建脚本没有种子时
   按它下载、核对、换上（新机器、GitHub 的 CI）；`tools\toolchain\seed.ps1 -Download` / `tools/toolchain/seed.sh --download` 也能手动下。
-  换种子：CI 过了以后 `tools\toolchain\seed.ps1 -Update`（Linux `tools/toolchain/seed.sh --update`）把编好的拷成本机的种子；要发布时 `-Pack` / `--pack` 打包、发一个新的 release、改 `seed.txt`。
+  **换种子由 GitHub 的机器产出**（用户 2026-12-25 要的：发布的东西不从本机传）：`gh workflow run seed.yml -f tag=seed-年-月-日`——`.github/workflows/seed.yml`
+  在 GitHub 的 Windows、Linux 机器上各按通用基线（x86-64）和 x86-64-v4 编、跑完整的测试、打包（v4 那一档分到的机器没有 AVX-512 时不出），核对校验值后发 Release，
+  再开一个改 `seed.txt` 的 PR（仓库没开“允许 Actions 开 PR”时照 Release 说明里那几行手工改）；不给 `tag` 只编、测，不发布。
+  本机只换自己的：`tools\toolchain\seed.ps1 -Update`（Linux `tools/toolchain/seed.sh --update`）把编好的拷成本机的种子，`-Pack` / `--pack` 打一个包出来验。
+  `seed-2026-12-25` 是流程写好以前最后一个本机编了发的（Windows、Linux 两个通用基线的包，各在本机 / WSL 跑过完整测试）。
   **编译器要用种子还不认的写法时分两步**：先提交让编译器认得新写法、换种子（发布、改 `seed.txt`），再在 `selfhost/` 里用。
 - 长的跑法（两个平台全量、调试信息测试）放后台跑；回归 CI 里不放卡时间的测试（用户 2026-12-08，打 slow 标签，build.md 第 3 节）。
 - IDE（CLion、clangd）看薄层用 `win-ide` 预设（构建目录 `build/win-ide`，和命令行的 `build/win-debug` 分开）。

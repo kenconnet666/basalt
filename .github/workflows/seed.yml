@@ -1,0 +1,180 @@
+# 种子（编 selfhost/ 用的上一版编译器，docs/compiler.md 第 3 节）：在 GitHub 的机器上编、跑完整的测试、打包、发 Release。
+# 用户 2026-12-25 要的：发布的东西由 GitHub 的机器产出，不从本机传（以前种子是本机编了手工发的）。
+#   gh workflow run seed.yml -f tag=seed-2026-12-26     编、测、发布，再开一个改 tools/toolchain/seed.txt 的 PR
+#   gh workflow run seed.yml                            只编、测，包放进制品，不发布（先看看编不编得出来）
+# 每个平台两档：通用基线 x86-64（一定要有：GitHub 的 CI、别人的老机器都用它）和 x86-64-v4（AVX-512）。
+# GitHub 的标准机器不一定有 AVX-512（Azure 上有 Intel 的、也有 AMD 的 EPYC 7763）：v4 那一档先查 CPU，没有就不出这一份——
+# seed.txt 里没有它那一行时，带 AVX-512 的机器下载通用的（seed.ps1 / seed.sh）。想要 v4 的再跑一次、换一台机器。
+name: seed
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "标签：seed-年-月-日（一天里的第二个起加字母 b、c……）；空着只编不发"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    continue-on-error: ${{ matrix.cpu == 'x86-64-v4' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [x86-64, x86-64-v4]
+    env:
+      PKG: basalt-seed-linux-x86_64${{ matrix.cpu == 'x86-64-v4' && '-v4' || '' }}.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+      - name: CPU 有没有 AVX-512（只有 v4 那一档查）
+        if: matrix.cpu == 'x86-64-v4'
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          for x in avx512f avx512bw avx512cd avx512dq avx512vl; do
+            grep -qw "$x" /proc/cpuinfo || { echo "这台机器没有 $x：这次不出 v4 的"; exit 1; }
+          done
+          echo "AVX-512 都在"
+      - name: 腾出磁盘、准备工具链目录
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+      - name: 装构建要的工具
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+      - name: 取工具链的包并解开
+        run: bash tools/ci/fetch_toolchain.sh
+      - name: 编译器按 ${{ matrix.cpu }} 编、跑测试
+        run: bash build.sh --cpu=${{ matrix.cpu }} --test
+      - name: 打种子包
+        run: |
+          mkdir -p out
+          bash tools/toolchain/seed.sh --pack build/linux-debug "out/$PKG"
+          cd out && sha256sum "$PKG" > "$PKG.sha256" && cat "$PKG.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seed-linux-${{ matrix.cpu }}
+          path: out/
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    continue-on-error: ${{ matrix.cpu == 'x86-64-v4' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: [x86-64, x86-64-v4]
+    env:
+      PKG: basalt-seed-windows-x86_64${{ matrix.cpu == 'x86-64-v4' && '-v4' || '' }}.zip
+    steps:
+      - uses: actions/checkout@v7
+      - name: CPU 有没有 AVX-512（只有 v4 那一档查）
+        if: matrix.cpu == 'x86-64-v4'
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Format-List Name
+          # Windows 上看 AVX-512：IsProcessorFeaturePresent(PF_AVX512F_INSTRUCTIONS_AVAILABLE = 41)
+          Add-Type -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint f);' -Name K -Namespace W
+          if (-not [W.K]::IsProcessorFeaturePresent(41)) { 'AVX-512 没有：这次不出 v4 的'; exit 1 }
+          'AVX-512 在'
+      - name: 装构建要的工具
+        run: choco install ninja -y --no-progress
+      - name: 下载工具链包
+        shell: pwsh
+        run: .\tools\ci\fetch_toolchain.ps1
+      - name: 编译器按 ${{ matrix.cpu }} 编、跑测试
+        shell: pwsh
+        run: .\build.ps1 -Cpu ${{ matrix.cpu }} -Test
+      - name: 打种子包
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          .\tools\toolchain\seed.ps1 -Pack -From build\win-debug -Out "$PWD\out\$env:PKG"
+          # 和 sha256sum 一样的写法（校验值、两个空格、文件名），发布那一步用 sha256sum -c 核对
+          $hash = (Get-FileHash -Algorithm SHA256 "out\$env:PKG").Hash.ToLower()
+          Set-Content -NoNewline -Path "out\$env:PKG.sha256" -Value "$hash  $env:PKG`n"
+          Get-Content "out\$env:PKG.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seed-windows-${{ matrix.cpu }}
+          path: out/
+
+  # 发布：两个平台通用基线的包都在、校验值都对；先传成草稿，GitHub 算的摘要也对得上再公开；然后开改 seed.txt 的 PR
+  release:
+    if: ${{ inputs.tag != '' && needs.linux.result == 'success' && needs.windows.result == 'success' }}
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: 标签的写法对、还没发过
+        run: |
+          [[ "$TAG" =~ ^seed-[0-9]{4}-[0-9]{2}-[0-9]{2}[a-z]?$ ]] || { echo "标签的写法是 seed-年-月-日，一天里的第二个起加字母"; exit 1; }
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$TAG 已经有了：发布过的包不改，换一个标签"; exit 1; fi
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: seed-*
+          path: pkg
+          merge-multiple: true
+      - name: 通用基线的两份都在、校验值都对
+        working-directory: pkg
+        run: |
+          ls -la
+          for f in basalt-seed-linux-x86_64.tar.gz basalt-seed-windows-x86_64.zip; do
+            [ -f "$f" ] || { echo "缺 $f"; exit 1; }
+          done
+          for f in ./*.zip ./*.tar.gz; do sha256sum -c "$f.sha256"; done
+      - name: seed.txt 要写的几行
+        working-directory: pkg
+        run: |
+          {
+            echo "tag $TAG"
+            for f in basalt-seed-windows-x86_64.zip basalt-seed-linux-x86_64.tar.gz basalt-seed-linux-x86_64-v4.tar.gz basalt-seed-windows-x86_64-v4.zip; do
+              [ -f "$f" ] || continue
+              plat=${f#basalt-seed-}; plat=${plat%.zip}; plat=${plat%.tar.gz}
+              echo "$plat $(cut -c1-64 "$f.sha256")"
+            done
+          } | tee ../seed.lines
+      - name: 发布
+        working-directory: pkg
+        run: |
+          {
+            echo "种子：master ${GITHUB_SHA:0:8} 在 GitHub 的机器上编的（[编它的运行](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)），每一份都跑过完整的测试。"
+            echo
+            echo "- 不带 \`-v4\` 的是通用基线（x86-64）；\`-v4\` 的要有 AVX-512，这次分到的机器没有 AVX-512 时不带它。"
+            echo "- \`tools/toolchain/seed.txt\` 写这几行（构建脚本没有种子时按它下载、核对）："
+            echo
+            echo '```'
+            cat ../seed.lines
+            echo '```'
+          } > ../notes.md
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file ../notes.md
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" ./*.zip ./*.tar.gz
+          for f in *.zip *.tar.gz; do
+            got=$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq ".assets[] | select(.name == \"$f\") | .digest")
+            [ "$got" = "sha256:$(cut -c1-64 "$f.sha256")" ] || { echo "$f 传上去以后对不上：$got"; exit 1; }
+          done
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false
+      # 仓库没开“允许 Actions 开 PR”时这一步不成：发布已经做完了，照说明里那几行手工改 seed.txt 就行
+      - name: 开改 seed.txt 的 PR
+        continue-on-error: true
+        run: |
+          grep '^#' tools/toolchain/seed.txt > seed.new
+          cat seed.lines >> seed.new
+          mv seed.new tools/toolchain/seed.txt
+          git switch -c "seed/$TAG"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "换种子 $TAG（GitHub 的机器编的）" tools/toolchain/seed.txt
+          git push -q origin "seed/$TAG"
+          gh pr create -R "$GITHUB_REPOSITORY" --base "${GITHUB_REF_NAME}" --head "seed/$TAG" --title "换种子 $TAG" \
+            --body "\`tools/toolchain/seed.txt\` 换成 [$TAG](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)（[编它的运行](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)）。合了以后构建脚本按它下载新的种子。"
