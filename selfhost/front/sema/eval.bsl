@@ -333,9 +333,17 @@ const Interp = struct {
         self.fail(where, msg);
     }
 
+    // 每走一步数一次：内联进调用处（采样里它自己占检查时间的 1.6%，全是调用的开销）；超限是冷的，另放一个函数
+    @inline(.always)
     fn tick(self: *Interp, s: Span) bool {
         self.steps += 1;
         if (self.steps <= self.limit) return true;
+        return self.over_quota(s);
+    }
+
+    @cold
+    @inline(.never)
+    fn over_quota(self: *Interp, s: Span) bool {
         self.failf(
             s,
             fmt.alloc_print(

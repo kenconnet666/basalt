@@ -229,6 +229,13 @@ pub fn copy(dest: []u8, src: []const u8) void {
     for b, i in src, [0..) { dest[i] = b; }
 }
 
+/// 一串元素拷到另一串的开头，两串**不重叠**（调用方保证，不查）：编译器把它认成一次整段的拷贝（memcpy）。
+/// 可能重叠的用 copy_forwards / copy_backwards（它们得照着方向一个个挪）
+pub fn copy_disjoint(noalias dest: []$T, src: []const T) void {
+    _ = dest[0..src.len];
+    for x, i in src, [0..) { dest[i] = x; }
+}
+
 // 一串元素拷到另一串（一样长，debug 档查）：能重叠，只要 dest 在 src 前面（同一个数组里往前挪），从前往后拷（同 Zig 的 copyForwards）
 pub fn copy_forwards(dest: []$T, src: []const T) void {
     _ = dest[0..src.len];
@@ -297,4 +304,15 @@ test "mem.read / mem.write：不对齐的地址、小端和大端、有符号的
     try #expect(buf[3] == 0xDE and buf[6] == 0xEF and buf[2] == 0x02 and buf[7] == 0x07);
     write(i16, p + 8, -2, .little);
     try #expect(buf[8] == 0xFE and buf[9] == 0xFF and read(i16, p + 8, .little) == -2);
+}
+
+test "copy_disjoint：不重叠的两串整段拷过去；dest 更长时后面的不动；空的也行" {
+    var out = [_]u32{ 9, 9, 9, 9, 9 };
+    copy_disjoint(out[0..], &[_]u32{ 1, 2, 3 });
+    try #expect(out[0] == 1 and out[2] == 3 and out[3] == 9 and out[4] == 9);
+    var text = [_]u8{ 'a', 'b', 'c', 'd' };
+    copy_disjoint(text[1..], "xy");
+    try #expect(text[0] == 'a' and text[1] == 'x' and text[2] == 'y' and text[3] == 'd');
+    copy_disjoint(text[4..], "");
+    try #expect(text[3] == 'd');
 }

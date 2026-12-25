@@ -306,11 +306,14 @@ fn grow_bytes(a: mem.Allocator, p: [*]u8, cap: *usize, n: usize, elem: usize, al
     return q;
 }
 
-// 容量够了：接上 xs
+// 容量够了：接上 xs。先把切片取到局部的再拷（2026-12-24）：以前每拷一个元素都经 items 重新取一遍切片——往字节的列表里写
+// 可能改到切片自己，编译器不敢把这次读提到循环外面，整段拷贝认不出来，成了一个字节一个字节的循环（编译器检查 ORM 的
+// 测试包时它自己占 5% 的时间：拼实例的键、格式化都走这里）
 fn put_all(T: type, items: *[]T, xs: []const T) void {
     const n = items.*.len;
-    items.* = items.*.ptr[0 .. n + xs.len];
-    for x, i in xs, [0..) { items.*[n + i] = x; }
+    const all = items.*.ptr[0 .. n + xs.len];
+    mem.copy_disjoint(all[n..], xs); // 尾部的空位和 xs 不重叠（自己接自己的一段也一样：那一段在 n 以前）
+    items.* = all;
 }
 
 fn pop_last(T: type, items: *[]T) ?T {
@@ -324,10 +327,10 @@ fn pop_last(T: type, items: *[]T) ?T {
 // 容量够了：插在 i 前面
 fn insert_at(T: type, items: *[]T, i: usize, x: T) void {
     const n = items.*.len;
-    items.* = items.*.ptr[0 .. n + 1];
-    var k = n;
-    while (k > i) : (k -= 1) items.*[k] = items.*[k - 1];
-    items.*[i] = x;
+    const all = items.*.ptr[0 .. n + 1];
+    mem.copy_backwards(all[i + 1 ..], all[i..n]); // 后面的往后挪一格：从后往前拷
+    all[i] = x;
+    items.* = all;
 }
 
 // 容量够了（变长时调用方先扩好）：[start, start + n) 换成 xs
@@ -346,10 +349,11 @@ fn replace(T: type, items: *[]T, start: usize, n: usize, xs: []const T) void {
 }
 
 fn remove_at(T: type, items: *[]T, i: usize) T {
-    const x = items.*[i];
-    const n = items.*.len;
-    for k in [i .. n - 1) { items.*[k] = items.*[k + 1]; }
-    items.* = items.*[0 .. n - 1];
+    const all = items.*;
+    const x = all[i];
+    const n = all.len;
+    mem.copy_forwards(all[i .. n - 1], all[i + 1 .. n]); // 后面的往前挪一格
+    items.* = all[0 .. n - 1];
     return x;
 }
 
