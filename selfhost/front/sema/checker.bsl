@@ -14,6 +14,7 @@ import basalt.platform.target as platform;
 import .code_index;
 import .eval;
 import basalt.syntax.ast;
+import basalt.syntax.lexer.{find_word};
 import .types;
 import .hir;
 
@@ -113,6 +114,40 @@ pub fn kind_index(name: []const u8) ?u32 {
 }
 
 // ---------------------------------------------------------------- 符号
+
+// 读不懂的一段文字里像不像声明着 name：前面是 const、var、fn、as、|，后面是冒号，或者单独是一项（枚举的成员、import 的名字）
+fn declares(text: []const u8, name: []const u8) bool {
+    var from: usize = 0;
+    while (find_word(text, name, from)) |i| {
+        from = i + name.len;
+        const before = text[0..i].trim_end();
+        const after = text[from..].trim_start();
+        if (before.count("(") > before.count(")")) continue; // 参数：只在那个函数里有
+        for w in [_][]const u8{ "const", "var", "fn", "as", "|" } { if (before.ends_with(w)) return true; }
+        if (after.starts_with(":")) return true;
+        const opens = before.len == 0 or before[^1] == '{' or before[^1] == ',' or before[^1] == ';';
+        const ends = after.len == 0 or after[0] == ',' or after[0] == '}' or after[0] == '=';
+        if (opens and ends) return true;
+    }
+    return false;
+}
+
+/// 一条诊断和同一个文件里说法一样的别的几处（World.said_once）
+pub const Said = struct {
+    diag: *const Diag,
+    more: RawList(Span) = .{},
+
+    /// 附在后面的那句：the same on lines 161, 168 and 9 more（lines 是 more 各在第几行，按先后）
+    pub fn also(a: mem.Allocator, lines: []const usize) []const u8 {
+        const shown = lines[0..#min(lines.len, 8)];
+        @allow(.deinit) // 在区里
+        var out: RawList(u8) = .{};
+        out.append_slice(a, if (lines.len == 1) "the same on line " else "the same on lines ");
+        for l, i in shown, [0..) { out.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{l}")); }
+        if (lines.len > shown.len) out.append_slice(a, fmt.alloc_print(a, $" and {lines.len - shown.len} more"));
+        return out.items;
+    }
+};
 
 pub const SymbolKind = enum { type, fn_, global, builtin_module, module, alias, ctor };
 pub const SymbolState = enum { unresolved, resolving, done };
@@ -367,7 +402,7 @@ pub const Checker = struct {
         return &self.w.prog.units.items[self.unit];
     }
 
-    // 这个模块在外部包里（依赖、用户程序里的 std）：它的警告最后都丢掉（World.adjust_warnings），只产警告的查不用做
+    // 这个模块在外部包里（依赖、用户程序里的 std）：它的警告最后都丢掉（World.settle_diags），只产警告的查不用做
     pub fn external(self: *const Checker) bool {
         return self.w.prog.packages.items[self.src().package].external;
     }
@@ -627,8 +662,68 @@ pub const World = struct {
         self.diags.items[i].notes.push(self.a, .{ .span, .message });
     }
 
-    // 查完：警告按它所在的包调——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
-    pub fn adjust_warnings(self: *World) void {
+    // 连带的错：说的类型里有已经报过错的那种（<error>）；找不到的名字（S001、S012）、个数对不上的函数（S010）
+    // 声明在语法坏掉的那句里——声明没读进来，当然找不到
+    fn follows(self: *const World, d: *const Diag) bool {
+        if (d.severity != .error_) return false;
+        if (d.message.contains("<error>")) return true;
+        if (d.code != "S001" and d.code != "S012" and d.code != "S010" and !d.message.starts_with("missing field '"))
+            return false;
+        // 说法里头一个引号引着的就是那个名字；“module 'ui.dom' has no 'El'”的是第二个
+        var rest = d.message;
+        while (rest.index_of("'")) |i| {
+            const about = rest[0..i];
+            rest = rest[i + 1 ..];
+            const end = rest.index_of("'") ?? return false;
+            var name = rest[0..end];
+            rest = rest[end + 1 ..];
+            if (about.ends_with("module ")) continue;
+            if (name.last_index_of(".")) |dot| name = name[dot + 1 ..]; // Type.method
+            return self.lost(name);
+        }
+        return false;
+    }
+
+    // 哪个文件里语法坏掉的那几句声明着这个名字
+    fn lost(self: *const World, name: []const u8) bool {
+        for u in self.prog.units.items {
+            for b in u.module.broken { if (declares(u.text[b.begin..b.end], name)) return true; }
+        }
+        return false;
+    }
+
+    // 有语法错的文件
+    fn has_broken(self: *const World) bool {
+        for u in self.prog.units.items { if (u.module.broken.len != 0) return true; }
+        return false;
+    }
+
+    /// 这一段里有语法坏掉的语句
+    pub fn broken_within(self: *const World, span: Span) bool {
+        if (span.unit == no_unit or span.unit as usize >= self.prog.units.items.len) return false;
+        for b in self.prog.units.items[span.unit as usize].module.broken {
+            if (b.begin < span.end and span.begin < b.end) return true;
+        }
+        return false;
+    }
+
+    // 查完收尾：连带的错去掉；警告按它所在的包调——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
+    pub fn settle_diags(self: *World) void {
+        if (self.errors != 0) {
+            var follow: u32 = 0;
+            for *d in self.diags.items { if (self.follows(d)) follow += 1; }
+            // 只有连带的、起因没报出来（不该有）：留着
+            if (follow != 0 and (follow < self.errors or self.has_broken())) {
+                var n: usize = 0;
+                for d in self.diags.items {
+                    if (self.follows(&d)) continue;
+                    self.diags.items[n] = d;
+                    n += 1;
+                }
+                self.diags.items = self.diags.items[0..n];
+                self.errors -= follow;
+            }
+        }
         var kept: RawList(Diag) = .{};
         var seen: HashMap([]const u8, Repeated) = .{}; // 一处写错、泛型的每个实例都报一遍的：只留第一条，注明还有几个
         defer seen.deinit(self.a);
@@ -647,8 +742,11 @@ pub const World = struct {
                     }
                 }
             }
-            if (d.notes.items.len != 0) {
-                const key = fmt.alloc_print(self.a, $"{d.span.unit}:{d.span.begin}:{d.span.end}:{d.code}:{d.message}");
+            if (d.notes.items.len != 0 or d.severity == .error_) {
+                // 错误只看位置和编号：各个实例的说法里带着自己的类型名（'Sliding(i32, 1).thumb' 和 '…(f32, 1).thumb'）。
+                // #compile_error 写在库里同一个地方，每处用错的说的是不同的事
+                const said = if (d.severity == .error_ and d.code != "S029") "" else d.message;
+                const key = fmt.alloc_print(self.a, $"{d.span.unit}:{d.span.begin}:{d.span.end}:{d.code}:{said}");
                 if (seen.get_ptr(key)) |r| {
                     r.more += 1;
                     continue;
@@ -658,14 +756,35 @@ pub const World = struct {
             kept.push(self.a, x);
         }
         for e in seen {
-            if (e.value.more == 0) continue;
             const d = &kept.items[e.value.first];
+            if (e.value.more == 0 or d.notes.items.len == 0) continue; // 没有“在这里实例化”的：重复的去掉就行
             d.notes.push(self.a, .{
                 .span = d.span,
                 .message = fmt.alloc_print(self.a, $"the same in {e.value.more} more instances")
             });
         }
         self.diags = kept;
+    }
+
+    /// 给人一条条念的（命令行、MCP）：同一个文件里说法一模一样的只说第一条，附上后面还有哪几处——一个名字忘了 import、
+    /// 用了十几处，就是一件事。编辑器每一处都要标，不用这个。a 用区
+    pub fn said_once(self: *const World, a: mem.Allocator) []Said {
+        @allow(.deinit) // 在区里
+        var out: RawList(Said) = .{};
+        @allow(.deinit)
+        var first: HashMap([]const u8, usize) = .{};
+        for *d in self.diags.items {
+            const key = fmt.alloc_print(a, $"{d.span.unit}:{d.severity as u8}:{d.code}:{d.message}");
+            if (d.span.unit != no_unit) {
+                if (first.get(key)) |i| {
+                    out.items[i].more.push(a, d.span);
+                    continue;
+                }
+            }
+            first.put(a, key, out.items.len);
+            out.push(a, .{ .diag = d });
+        }
+        return out.items;
     }
 
     // 试着做一件事前记下诊断的位置，不行时退回去

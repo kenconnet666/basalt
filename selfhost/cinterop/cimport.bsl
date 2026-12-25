@@ -20,6 +20,7 @@ import std.core.num;
 import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList, Set};
+import basalt.platform.llvm_registry;
 import basalt.syntax.lexer;
 import .clang;
 import .cpp.{ModuleFiles, slashes};
@@ -45,6 +46,13 @@ pub const Setup = struct {
     strip_prefix: []const []const u8 = &.{},
 };
 
+// 建索引会登记全部的 LLVM 目标：和别的线程里的登记错开（llvm_registry.bsl）
+fn new_index(api: *const clang.Api) ?*anyopaque {
+    var g = llvm_registry.registering.lock();
+    defer g.deinit();
+    return api.create_index(0, 0);
+}
+
 pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     var includes = List(u8).init(a);
     defer includes.deinit();
@@ -59,7 +67,7 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     var out = Import{};
     var tr = Tr{ .a, .api, .s };
     tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ")}"));
-    const idx = api.create_index(0, 0);
+    const idx = new_index(api);
     defer api.dispose_index(idx);
     // 第一趟：翻声明，记下模块头文件里的对象式宏（第二趟让 clang 求值）
     const tu = parse(

@@ -19,7 +19,7 @@ import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
 import basalt.platform.target as platform;
 import basalt.front.types;
-import basalt.front.checker.{World, check_world};
+import basalt.front.checker.{Said, World, check_world};
 import basalt.link.pe as pe_link;
 import basalt.llvm.emit;
 import basalt.llvm.llvm;
@@ -371,7 +371,7 @@ pub const Builder = struct {
         self.tr.begin(al, "check", "");
         check_world(w);
         self.tr.end();
-        w.adjust_warnings();
+        w.settle_diags();
         if (opts.comptime_profile) print_comptime_profile(al, p, w);
         if (opts.on_checked) |h| h.f(h.ctx, p, w);
         return true;
@@ -392,13 +392,17 @@ pub const Builder = struct {
             if (d.severity == .error_) errors += 1;
             if (d.severity == .warning) warnings += 1;
             self.said += 1;
-            if (opts.quiet) continue;
-            if (opts.json_diags) {
-                io.eprintln(json_diag(al, &lines, &d));
-                continue;
-            }
+            if (!opts.quiet and opts.json_diags) io.eprintln(json_diag(al, &lines, &d));
+        }
+        if (!opts.quiet and !opts.json_diags) for x in w.said_once(al) {
+            const d = x.diag;
+            if (d.severity == .hint and !opts.hints) continue;
             print_diag(al, &lines, d.severity, d.code, d.span, d.message);
             for n in d.notes.items { print_diag(al, &lines, .note, "", n.span, n.message); }
+            if (x.more.items.len == 0) continue;
+            const at = mem.alloc(al, usize, x.more.items.len);
+            for *l, y in at, x.more.items { l.* = lines.get(y.unit).line_of(y.begin); }
+            io.eprintln($"  {Said.also(al, at)}");
         }
         if (errors != 0) return false;
         if (opts.deny_warnings and warnings != 0) {
@@ -580,7 +584,6 @@ pub const Builder = struct {
             return null;
         };
         const api = &self.llvm_lib.!.api;
-        target.init(api);
         const probe = target.machine(api, self.opts.target, self.cpu.name.ptr, self.opts.release) catch {
             io.eprintln($"error: no {self.opts.target.name()} target (CPU '{self.cpu.name}') in LLVM");
             return null;
@@ -628,7 +631,6 @@ pub const Builder = struct {
                 io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
                 return .{ .ok = false };
             };
-            target.init(&self.llvm_lib.!.api);
         }
         if (!gpu_link(self.a, al, &self.llvm_lib.!, opts, self.objs.items, spv)) return .{ .ok = false };
         return .{ .ok = true, .exe = mem.dupe(a, u8, spv) };

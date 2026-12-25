@@ -16,6 +16,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
+import .balance;
 import .lexer.{Tok, Token, Diags, Fix, tok_text};
 import .ast.{
     Span, Node, Data, Module, Attr, IStringPart, InitItem, PatField, Capture, LambdaParam, Prong,
@@ -238,6 +239,8 @@ const Parser = struct {
     t: []Token,
     diags: *Diags,
     pos: usize = 0,
+    field_value: bool = false, // 正在读字面量里一个字段的值
+    unbalanced: bool = false, // 括号配不上，也补不好
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
     in_type: bool = false, // 正在解析一个类型：后面的 ? 留给 foreign_suffix 说（T? 是别的语言的可空类型，不是 f()?）
     stmt_from: usize = 0, // 正在解析的语句 / 顶层声明从哪个记号起
@@ -303,7 +306,9 @@ const Parser = struct {
     }
 
     fn text(self: *const Parser, i: usize) []const u8 {
-        return self.src[self.t[i].begin..self.t[i].end];
+        const t = self.t[i];
+        if (t.begin == t.end and t.kind != .eof) return tok_text(t.kind); // 补进去的括号
+        return self.src[t.begin..t.end];
     }
 
     fn cur_text(self: *const Parser) []const u8 {
@@ -359,17 +364,40 @@ const Parser = struct {
             and self.pos > 0
             and (self.newline_before() or self.cur() == .r_brace or self.cur() == .eof)
             and !self.comment_ends_line();
-        const at = if (self.pos > 0) self.t[self.pos - 1].end else 0;
-        if (self.error_expected(expected)) |d| {
-            if (missing_end)
-                self.diags.list.items[d].fix = Fix{
-                    .title = "add the missing ';'",
-                    .begin = at,
-                    .end = at,
-                    .text = ";"
-                };
+        if (missing_end and self.foreign(expected) == null) {
+            self.missing(";");
+            return true;
         }
+        _ = self.error_expected(expected);
         return false;
+    }
+
+    // 上一个记号后面漏了一个 ';' ','：报一句（带改法），当它有、接着解析——后面的照常查，不把下一句也当坏的
+    fn missing(self: *Parser, mark: []const u8) void {
+        const at = if (self.pos > 0) self.t[self.pos - 1].end else 0;
+        const found = if (self.cur() == .eof) "end of file" else fmt.alloc_print(self.a, $"'{self.cur_text()}'");
+        self.remark(
+            self.cur_span(), fmt.alloc_print(self.a, $"expected '{mark}', found {found}"),
+            .{ .title = fmt.alloc_print(self.a, $"add the missing '{mark}'"), .begin = at, .end = at, .text = mark }
+        );
+    }
+
+    // 列表的一项读完：有逗号就吃掉、接着下一项。漏了逗号、可后面明明是下一项的（next）：报一句，当它有
+    fn another(self: *Parser, next: bool) bool {
+        if (self.accept(.comma)) return true;
+        if (!next or self.silenced or self.foreign("','") != null) return false; // 别的语言的写法另有说法
+        self.missing(",");
+        return true;
+    }
+
+    // 上一个值读完了，这里又是一个值的开头：两个值中间漏了逗号
+    fn value_ahead(self: *const Parser) bool {
+        return switch (self.cur()) {
+            .identifier, .int_lit, .float_lit, .string_lit, .char_lit, .kw_true, .kw_false, .kw_null => true,
+            .dot_brace => self.pos > 0 and self.t[self.pos - 1].end != self.cur_span().begin, // f.{ … } 漏的是 '('
+            .dot => self.peek(1) == .identifier and self.peek(2) == .eq, // 下一个字段
+            else => false,
+        };
     }
 
     fn expect(self: *Parser, k: Tok) bool {
@@ -893,12 +921,16 @@ const Parser = struct {
 
     fn recover_past(self: *Parser, from: usize, commas: bool) void {
         defer self.mend();
-        if (self.pos > from
-                and (self.t[self.pos - 1].kind == .semicolon or (commas and self.t[self.pos - 1].kind == .comma))) {
-            self.silenced = false;
-            return;
+        var depth = self.depth_since(from);
+        if (self.pos > from) {
+            const last = self.t[self.pos - 1].kind;
+            const ended = last == .semicolon or (commas and last == .comma)
+                or (last == .r_brace and depth == 0 and !self.unbalanced and self.newline_before()); // 以块结尾的一句
+            if (ended) {
+                self.silenced = false;
+                return;
+            }
         }
-        var depth: i32 = 0;
         while (self.cur() != .eof) {
             const k = self.cur();
             if (depth == 0 and (k == .semicolon or (commas and k == .comma))) {
@@ -917,10 +949,19 @@ const Parser = struct {
         self.silenced = false;
     }
 
-    // 顶层：跳到下一个声明的开头
-    fn recover_top(self: *Parser) void {
-        defer self.mend();
+    // 从第 from 个记号到这里开了几层括号还没合上：错在套着的里面时，要跳到这一句自己的末尾，不停在里层的 '}' 上。
+    // 括号配不上（balance 也没补上）的文件数不准，当是 0
+    fn depth_since(self: *const Parser, from: usize) i32 {
+        if (self.unbalanced) return 0;
         var depth: i32 = 0;
+        for t in self.t[#min(from, self.pos)..self.pos] { depth += bracket_delta(t.kind); }
+        return #max(depth, 0);
+    }
+
+    // 顶层：跳到下一个声明的开头；from 是这一个从哪开始
+    fn recover_top(self: *Parser, from: usize) void {
+        defer self.mend();
+        var depth = self.depth_since(from);
         while (self.cur() != .eof) {
             const k = self.cur();
             if (depth == 0
@@ -1179,7 +1220,7 @@ const Parser = struct {
                     else => {},
                 }
             }
-            if (self.silenced) self.recover_top();
+            if (self.silenced) self.recover_top(start);
             return d;
         }
         self.foreign_modifiers(false);
@@ -1237,7 +1278,7 @@ const Parser = struct {
                 _ = self.advance();
                 if (self.cur() != .l_brace) {
                     _ = self.error_expected("'{' after 'comptime' (a 'comptime { … }' block)");
-                    self.recover_top();
+                    self.recover_top(start);
                     return null;
                 }
                 const b = self.block();
@@ -1253,7 +1294,7 @@ const Parser = struct {
                     n = self.import_decl(start, is_pub, true);
                 } else {
                     _ = self.error_expected("a declaration (const, var, fn, import)");
-                    self.recover_top();
+                    self.recover_top(start);
                     return null;
                 }
             },
@@ -1270,7 +1311,7 @@ const Parser = struct {
                 else => {},
             }
         }
-        if (self.silenced) self.recover_top();
+        if (self.silenced) self.recover_top(start);
         return n;
     }
 
@@ -1293,7 +1334,7 @@ const Parser = struct {
         if (is_fuzz) { // fuzz "名字" |data| { … } / 带类型的输入 |n: u16, s: []const u8| { … }
             if (self.cur() != .pipe) {
                 _ = self.error_expected("'|data|' after the fuzz block's name");
-                self.recover_top();
+                self.recover_top(start);
                 self.test_context = false;
                 return null;
             }
@@ -1301,7 +1342,7 @@ const Parser = struct {
             t.fuzz = self.lambda_params();
             if (self.cur() != .l_brace) {
                 _ = self.error_expected("'{' after '|data|'");
-                self.recover_top();
+                self.recover_top(start);
                 self.test_context = false;
                 return null;
             }
@@ -1320,7 +1361,7 @@ const Parser = struct {
         } else {
             _ = self.error_expected(if (is_bench) "'{' after the bench's name"
                 else "'{' or 'for' after the test's name");
-            self.recover_top();
+            self.recover_top(start);
             self.test_context = false;
             return null;
         }
@@ -1338,7 +1379,7 @@ const Parser = struct {
                 self.cur_span(),
                 "a module is named by its path, after 'import': 'import std.io;' (names from it: 'import std.io.{println};')"
             );
-            self.recover_top();
+            self.recover_top(start);
             return null;
         }
         const d = mem.create(self.a, Import);
@@ -1377,7 +1418,7 @@ const Parser = struct {
                             self.error_at(one.alias_span, "an operator keeps its symbol: it can't be renamed");
                     }
                     items.push(one);
-                    if (!self.accept(.comma)) break;
+                    if (!self.another(self.cur() == .identifier)) break;
                 }
                 _ = self.expect(.r_brace);
                 d.items = items.to_owned_slice();
@@ -1491,7 +1532,7 @@ const Parser = struct {
             }
             if (self.receiver(&p)) {
                 out.push(p);
-                if (!self.accept(.comma)) break;
+                if (!self.another(self.param_ahead())) break;
                 continue;
             }
             if (self.cur() == .identifier and self.peek(1) == .identifier) { // int a（C）、a i32（Go）：说这里怎么写，接着解析
@@ -1520,10 +1561,15 @@ const Parser = struct {
             }
             if (self.accept(.eq)) p.value = self.expr(0);
             out.push(p);
-            if (!self.accept(.comma)) break;
+            if (!self.another(self.param_ahead())) break;
         }
         _ = self.expect(.r_paren);
         return out.to_owned_slice();
+    }
+
+    // 参数、字段：名字后面跟着冒号
+    fn param_ahead(self: *const Parser) bool {
+        return self.cur() == .identifier and self.peek(1) == .colon;
     }
 
     const no_variadics =
@@ -1696,14 +1742,15 @@ const Parser = struct {
     fn reject_block(self: *Parser, start: usize, message: []const u8) *Node {
         self.error_at(self.cur_span(), message);
         self.recover_stmt(self.pos);
+        self.silenced = true; // 这一句是坏的：后面接不上的不再报
         return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
     }
 
     fn block(self: *Parser) *Node {
         const start = self.pos;
-        _ = self.expect(.l_brace);
+        const opened = self.expect(.l_brace); // 漏了的：后面的不当里面的读，跳过整句
         var stmts = List(*Node).init(self.a);
-        while (self.cur() != .r_brace and self.cur() != .eof) {
+        while (opened and self.cur() != .r_brace and self.cur() != .eof) {
             const before = self.pos;
             if (self.stmt()) |s| stmts.push(s);
             if (self.silenced) self.recover_stmt(before);
@@ -1715,6 +1762,9 @@ const Parser = struct {
 
     fn assign_expr(self: *Parser) *Node {
         const start = self.pos;
+        const outer = self.field_value;
+        self.field_value = false; // 这里的 a.b = 1 是赋值
+        defer self.field_value = outer;
         const lhs = self.expr(0);
         if (is_assign_op(self.cur())) {
             const op = self.cur();
@@ -2656,7 +2706,7 @@ const Parser = struct {
         while (self.cur() != .r_paren and self.cur() != .eof) {
             self.named_argument();
             out.push(self.expr(0));
-            if (!self.accept(.comma)) break;
+            if (!self.another(self.value_ahead())) break;
         }
         _ = self.expect(.r_paren);
         return out.to_owned_slice();
@@ -2718,8 +2768,11 @@ const Parser = struct {
                 _ = self.advance();
                 spread = true;
             }
+            const outer = self.field_value;
+            self.field_value = name.len != 0;
             out.push(.{ .name, .name_span, .value = self.expr(0), .spread });
-            if (!self.accept(.comma)) break;
+            self.field_value = outer;
+            if (!self.another(self.value_ahead())) break;
         }
         _ = self.expect(.r_brace);
         return out.to_owned_slice();
@@ -2746,6 +2799,10 @@ const Parser = struct {
             const from = e.span;
             switch (self.cur()) {
                 .dot => {
+                    // .x = f(a) 后面漏了逗号，接着 .y = b：不是取 f(a) 的 y
+                    if (self.field_value and self.peek(1) == .identifier and self.peek(2) == .eq) return e;
+                    // 上一个分支后面漏了逗号，下一行的 .y => 不是取它的 y
+                    if (self.newline_before() and self.peek(1) == .identifier and self.peek(2) == .fat_arrow) return e;
                     _ = self.advance();
                     var ns = self.cur_span();
                     var name: []const u8 = "";
@@ -3733,11 +3790,11 @@ const Parser = struct {
     fn interface_type(self: *Parser) *Node {
         const start = self.pos;
         _ = self.advance(); // interface
-        _ = self.expect(.l_brace);
+        const opened = self.expect(.l_brace);
         var methods = List(*Node).init(self.a);
         var uses = List(*Node).init(self.a);
         var assoc = List(FieldDecl).init(self.a);
-        while (self.cur() != .r_brace and self.cur() != .eof) {
+        while (opened and self.cur() != .r_brace and self.cur() != .eof) {
             const s = self.pos;
             self.stmt_from = s; // 成员里的语法错只算这个成员是坏的
             const at = self.attrs();
@@ -3775,6 +3832,16 @@ const Parser = struct {
             and (after == .semicolon or after == .comma or after == .r_brace or after == .eq);
     }
 
+    // 上一个成员读完了，这里又是一个成员的开头：中间漏了逗号
+    fn member_ahead(self: *const Parser, kind: ContainerKind) bool {
+        if (self.param_ahead()) return true;
+        return switch (self.cur()) {
+            .kw_pub, .kw_fn, .kw_const, .kw_var => self.newline_before(),
+            .identifier => kind != .struct_ and switch (self.peek(1)) { .comma, .r_brace, .eq => true, else => false },
+            else => false,
+        };
+    }
+
     // struct { 字段 } / enum(u8) { 成员 } / union(enum) { 变体 }；成员和方法、常量可以混着写
     fn container_type(self: *Parser, kind: ContainerKind, packed: bool) *Node {
         const start = self.pos;
@@ -3804,10 +3871,10 @@ const Parser = struct {
             _ = self.expect(.r_paren);
         }
         _ = self.inheritance(self.pos);
-        _ = self.expect(.l_brace);
+        const opened = self.expect(.l_brace);
         var fields = List(FieldDecl).init(self.a);
         var decls = List(*Node).init(self.a);
-        while (self.cur() != .r_brace and self.cur() != .eof) {
+        while (opened and self.cur() != .r_brace and self.cur() != .eof) {
             const s = self.pos;
             self.stmt_from = s; // 成员里的语法错只算这个成员是坏的
             const at = self.attrs();
@@ -3871,7 +3938,7 @@ const Parser = struct {
                         self.cur_span(), "a field ends with ',' (not ';')", self.written(self.cur_span(), ",")
                     );
                     _ = self.advance();
-                } else if (!self.accept(.comma) and self.cur() != .r_brace) {
+                } else if (self.cur() != .r_brace and !self.another(self.member_ahead(kind))) {
                     _ = self.expect(.comma);
                 }
             } else {
@@ -4025,14 +4092,24 @@ const Parser = struct {
         pr.captures = cap;
     }
 
+    // 又是一个分支的开头：上一个后面漏了逗号
+    fn next_prong(self: *const Parser) bool {
+        if (!self.newline_before()) return false;
+        return switch (self.cur()) {
+            .kw_else, .int_lit, .char_lit, .string_lit, .identifier => true,
+            .dot => self.peek(1) == .identifier,
+            else => false,
+        };
+    }
+
     fn switch_expr(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // switch
         const operand = self.condition();
-        _ = self.expect(.l_brace);
+        const opened = self.expect(.l_brace);
         var prongs = List(Prong).init(self.a);
         const outer = self.stmt_from;
         defer self.stmt_from = outer;
-        while (self.cur() != .r_brace and self.cur() != .eof) {
+        while (opened and self.cur() != .r_brace and self.cur() != .eof) {
             const ps = self.pos;
             self.stmt_from = ps; // 一个分支里的语法错只算这个分支是坏的
             var pr = Prong{};
@@ -4103,7 +4180,7 @@ const Parser = struct {
                 _ = self.advance();
                 continue;
             }
-            if (!self.accept(.comma)) break;
+            if (!self.another(self.next_prong())) break;
         }
         _ = self.expect(.r_brace);
         return self.make(self.since(start), .{ .switch_expr = .{
@@ -4116,13 +4193,25 @@ const Parser = struct {
 
 // 分析 text：先切记号（词法的诊断也记进 diags），再出语法树。树从 a（用 Arena）分配；诊断的说法从 diags.a 分配
 pub fn parse(a: mem.Allocator, text: []const u8, diags: *Diags) Module {
+    const before = diags.list.items.len;
     const toks = lexer.lex(a, text, diags);
-    return parse_tokens(a, text, toks, diags);
+    // 记号都切得对才看括号（少一个引号的，后面的括号都在字符串里）
+    if (diags.list.items.len != before) return parse_from(a, text, toks, diags, true);
+    var b = balance.Balancer{ .a, .src = text, .toks };
+    const whole = b.balanced();
+    var m = parse_from(a, text, whole, diags, b.gave_up);
+    b.report(diags, before);
+    m.broken = b.broken(m.broken);
+    return m;
 }
 
 // 已经切好的记号（格式化要记号和树两样）
 pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *Diags) Module {
-    var p = Parser{ .a, .src = text, .t = toks, .diags };
+    return parse_from(a, text, toks, diags, false);
+}
+
+fn parse_from(a: mem.Allocator, text: []const u8, toks: []Token, diags: *Diags, unbalanced: bool) Module {
+    var p = Parser{ .a, .src = text, .t = toks, .diags, .unbalanced };
     return p.run();
 }
 

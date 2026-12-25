@@ -8,84 +8,44 @@ ELF 的启动和退出记录在出目标文件前由 Basalt 降级。插桩、�
 import std.core.c;
 import std.core.mem;
 import std.core.fmt;
-import std.thread.sync;
+import std.heap;
+import std.sys;
 import std.io;
 import std.io.process;
 import std.core.collections.{List};
 import basalt.platform.toolchain;
 import .llvm;
+import basalt.platform.llvm_registry;
 import basalt.platform.target.{Target};
 
-// 登记 LLVM 的目标（编码、汇编、内联汇编的解析）：做了的几个架构都登记（platform.Arch），进程里只做一次
-// （LLVM 登记目标不是线程安全的：test-cases 同时跑几个构建）
-var init_lock = sync.Mutex{};
-var inited = false;
+// LLVM 的全部后端（Target.def 里的名字）和每个后端要登记的几样。库里没带的（Linux 的薄层只露出我们用的几个）跳过
+const backends = [_][]const u8{
+    "X86", "AArch64", "AMDGPU", "ARM", "AVR", "BPF", "Hexagon", "Lanai", "LoongArch", "MSP430", "Mips", "NVPTX",
+    "PowerPC", "RISCV", "SPIRV", "Sparc", "SystemZ", "VE", "WebAssembly", "XCore"
+};
+const parts = [_][]const u8{ "TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser" };
 
-pub fn init(api: *const llvm.Api) void {
-    var g = init_lock.lock();
+var registered = false;
+
+/// 登记 LLVM 的目标（编码、汇编、内联汇编的解析），进程里只做一次；载 LLVM 时做（emit.Llvm.open），拿到 Llvm 的都不用再管。
+/// 全部都登记，不只 platform.Arch 有的：lld、libclang 自己会登记全部的，留给它们的那几个就可能两个线程同时登记（llvm_registry.bsl）
+pub fn register(lib: *const sys.Library, api: *const llvm.Api) void {
+    var g = llvm_registry.registering.lock();
     defer g.deinit();
-    if (inited) return;
-    inited = true;
-    api.initialize_x86_target_info();
-    api.initialize_x86_target();
-    api.initialize_x86_target_mc();
-    api.initialize_x86_asm_printer();
-    api.initialize_x86_asm_parser();
-    api.initialize_aarch64_target_info();
-    api.initialize_aarch64_target();
-    api.initialize_aarch64_target_mc();
-    api.initialize_aarch64_asm_printer();
-    api.initialize_aarch64_asm_parser();
-    // riscv64（移植中）：Windows 的 llvm-mingw 的 libLLVM 没带 RISCV，有才初始化（没有时 --target=riscv64-linux 报“没有这个目标”）
-    if (api.initialize_riscv_target_info) |f| f();
-    if (api.initialize_riscv_target) |f| f();
-    if (api.initialize_riscv_target_mc) |f| f();
-    if (api.initialize_riscv_asm_printer) |f| f();
-    if (api.initialize_riscv_asm_parser) |f| f();
-    if (api.initialize_loong_arch_target_info) |f| f(); // loongarch64（移植中）：同上
-    if (api.initialize_loong_arch_target) |f| f();
-    if (api.initialize_loong_arch_target_mc) |f| f();
-    if (api.initialize_loong_arch_asm_printer) |f| f();
-    if (api.initialize_loong_arch_asm_parser) |f| f();
-    if (api.initialize_power_pc_target_info) |f| f(); // powerpc64le（移植中）：同上
-    if (api.initialize_power_pc_target) |f| f();
-    if (api.initialize_power_pc_target_mc) |f| f();
-    if (api.initialize_power_pc_asm_printer) |f| f();
-    if (api.initialize_power_pc_asm_parser) |f| f();
-    if (api.initialize_system_z_target_info) |f| f(); // s390x（移植中）：同上
-    if (api.initialize_system_z_target) |f| f();
-    if (api.initialize_system_z_target_mc) |f| f();
-    if (api.initialize_system_z_asm_printer) |f| f();
-    if (api.initialize_system_z_asm_parser) |f| f();
-    if (api.initialize_mips_target_info) |f| f(); // mips64el（移植中）：同上
-    if (api.initialize_mips_target) |f| f();
-    if (api.initialize_mips_target_mc) |f| f();
-    if (api.initialize_mips_asm_printer) |f| f();
-    if (api.initialize_mips_asm_parser) |f| f();
-    if (api.initialize_arm_target_info) |f| f(); // armv7（移植中）：同上
-    if (api.initialize_arm_target) |f| f();
-    if (api.initialize_arm_target_mc) |f| f();
-    if (api.initialize_arm_asm_printer) |f| f();
-    if (api.initialize_arm_asm_parser) |f| f();
-    if (api.initialize_spirv_target_info) |f| f(); // GPU 的 SPIR-V（syntax.md 第 19.2 节）：同上；Windows 上要 CI 编的带全部目标的 libLLVM
-    if (api.initialize_spirv_target) |f| f();
-    if (api.initialize_spirv_target_mc) |f| f();
-    if (api.initialize_spirv_asm_printer) |f| f();
-    if (api.initialize_web_assembly_target_info) |f| f(); // WebAssembly（wasm32-wasi、wasm64）：同上
-    if (api.initialize_web_assembly_target) |f| f();
-    if (api.initialize_web_assembly_target_mc) |f| f();
-    if (api.initialize_web_assembly_asm_printer) |f| f();
-    if (api.initialize_web_assembly_asm_parser) |f| f();
-    if (api.initialize_amdgpu_target_info) |f| f(); // AMD 的 GPU（amdgcn-amd-amdhsa）：同上
-    if (api.initialize_amdgpu_target) |f| f();
-    if (api.initialize_amdgpu_target_mc) |f| f();
-    if (api.initialize_amdgpu_asm_printer) |f| f();
-    if (api.initialize_amdgpu_asm_parser) |f| f();
+    if (registered) return;
+    registered = true;
+    const a = heap.gpa();
+    for name in backends {
+        for part in parts {
+            const symbol = c.dupe_z(a, fmt.alloc_print(a, $"LLVMInitialize{name}{part}"));
+            if (lib.symbol(*fn () void, symbol)) |f| f();
+        }
+    }
     // SPIR-V 的后端里“把选择式认成 FaceForward”的那条合并规则（LLVM 23 的 SPIRVCombinerHelper::matchSelectToFaceForward）有两处错：
     // 把别处还在用的指令一起删了（出来的模块里有没定义的 id，spirv-val 报 has not been defined，显卡驱动当场崩）；
     // 选中的那边是取负的那个时符号反了。if (x < 0) -y else y（x 是个乘积）这种平常的写法就碰上，所以关掉它。
     // 发布版的 LLVM 里规则只认序号：1 是 SPIRVCombine.td 里的第二条；换 LLVM 的版本时由 tests/spirv/flow.bsl 守着
-    if (api.initialize_spirv_target != null) {
+    if (lib.symbol(*fn () void, "LLVMInitializeSPIRVTarget") != null) {
         const args = [_]?[*:0]const u8{ "basalt", "--spirvprelegalizercombiner-disable-rule=1" };
         api.parse_command_line_options(2, &args[0], null);
     }
@@ -367,7 +327,6 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
     var l = try emit.Llvm.open(a);
     defer l.deinit();
     const api = &l.api;
-    init(api);
     const t = Target{ .arch = .x86_64, .os = .linux };
     const tm = try machine(api, t, t.cpu(), false);
     defer api.dispose_target_machine(tm);
@@ -404,7 +363,6 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     var l = try emit.Llvm.open(a);
     defer l.deinit();
     const api = &l.api;
-    init(api);
     const tm = try machine(api, platform.host, platform.host.cpu(), true);
     defer api.dispose_target_machine(tm);
     const ctx = api.context_create();

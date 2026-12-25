@@ -190,7 +190,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             if (expected != null) {
                 if (!is_err(expected) and !expected.is_untyped()) return mk(b, expected, n.span, .undef);
             }
-            rep(
+            if (expected == null or !is_err(expected)) rep(
                 b, "S002", n.span,
                 $"'undefined' needs a type to land on: a variable's initial value, a field, or an argument"
             );
@@ -1623,15 +1623,15 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     const then_empty = expected == null and needs_target(i.then) and !needs_target(other) and other.data != .null_lit;
     if (then_empty) { // &.{} 在 then 那支：同上，要别的那支的类型
         y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null, bound);
-        if (!is_err(y.ty) and !y.ty.is_untyped() and y.ty.data != .noreturn) expected = y.ty;
+        if (is_err(y.ty) or (!y.ty.is_untyped() and y.ty.data != .noreturn)) expected = y.ty; // 报过错的照给：字面量不再说缺类型
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
     } else if (then_null) { // null 在 then 那支：先查 else 那支，拿它的类型
         y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null, bound);
-        if (!is_err(y.ty) and !y.ty.is_untyped() and y.ty.data != .noreturn) expected = optional_of(b, y.ty);
+        if (is_err(y.ty) or (!y.ty.is_untyped() and y.ty.data != .noreturn)) expected = optional_of(b, y.ty);
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
     } else {
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
-        const open = x.ty.is_untyped() or x.ty.data == .noreturn;
+        const open = !is_err(x.ty) and (x.ty.is_untyped() or x.ty.data == .noreturn);
         if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);
         if (other.data == .if_expr and (expected == null or soft)) b.only_hint = other;
         y = if_branch(
@@ -1830,7 +1830,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                     if (!v.ty.is_untyped() and !types.comptime_only(v.ty))
                         return temporary_addr(b, v, true, u.operand.span, n.span);
                 }
-                rep(
+                if (want == null or !is_err(want)) rep(
                     b, "S006", u.operand.span,
                     $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'"
                 );

@@ -24,7 +24,7 @@ import std.core.text.{LineIndex, Edits};
 import std.core.collections.{List, RawList, Set};
 import std.mcp;
 import std.thread.sync;
-import basalt.front.checker.{Span};
+import basalt.front.checker.{Said, Span};
 import basalt.front.code_index;
 import basalt.front.load;
 import basalt.front.types;
@@ -231,7 +231,8 @@ pub const Tools = struct {
             out.add($"{self.where_file(a, an, d.file, d.begin)}: error[{d.code}]: {d.message}");
             if (d.fix) |f| out.add($"  fix: {f.title} (basalt fix applies it)");
         }
-        for *d in an.w.diags.items {
+        for x in an.w.said_once(a) {
+            const d = x.diag;
             if (d.severity == .note or !an.known(d.span)) continue;
             // 提示级的（多余的 .! 这种）只列被查的这个文件自己的：它 import 到的文件里的提示和这次问的没关系，
             // 一个大包能列出几十条（改一行、自带的检查打出 selfhost 里 60 条提示）
@@ -254,6 +255,10 @@ pub const Tools = struct {
             for f in d.fixes.items {
                 out.add($"  fix: {f.title} ({if (f.guess) "a guess: basalt fix --guesses applies it" else "basalt fix applies it"})");
             }
+            if (x.more.items.len == 0) continue;
+            const at = mem.alloc(a, usize, x.more.items.len);
+            for *l, y in at, x.more.items { l.* = an.lines_of(y.unit).line_of(y.begin); }
+            out.add($"  {Said.also(a, at)}");
         }
         if (count == 0) out.add($"no problems in {self.shown(a, o.path)} and what it imports");
         if (errors > 0) out.failed = true;

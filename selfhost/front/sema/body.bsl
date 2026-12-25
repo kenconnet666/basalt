@@ -841,6 +841,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     if (void_err and !terminates(&whole)) {
         blk.stmts.push(b.al(), st(b, end, .{ .return_ = .{ .value = mk(b, ret, end, .{ .err_wrap_ok = null }) } }));
     }
+    if (b.x.c.w.broken_within(b.at(body_span))) return; // 有一句没读进来：到不到得了末尾、用没用到都说不准
     const reaches = !terminates(&whole);
     if (!func.naked and ret.data != .void_ and !is_err(ret) and !void_err and reaches and !b.tail_said) { // 裸函数由汇编返回
         if (ret.data == .noreturn) {

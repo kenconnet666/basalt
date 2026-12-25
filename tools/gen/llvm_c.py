@@ -25,7 +25,6 @@ KEYWORDS = set("and as break catch comptime const continue distinct else enum er
 
 OPTIONAL_TARGETS = ("RISCV", "LoongArch", "PowerPC", "SystemZ", "Mips", "ARM", "SPIRV", "WebAssembly", "AMDGPU")
 NO_ASM_TARGETS = ("SPIRV",)  # 没有汇编解析器、反汇编器（SPIR-V 是二进制的中间格式）
-optional = set()  # 取不到也行的函数（字段是 ?*fn，load 不因为它失败）
 
 
 def snake(name):
@@ -191,7 +190,7 @@ def main():
                 return "?[*]const u8"
             return "?[*:0]const u8" if const else ("?[*:0]u8" if is_ret else "?[*]u8")
         if core == "u8" and stars == 2:
-            return "?*?[*:0]u8"
+            return "?*const ?[*:0]const u8" if t.count("const_") == 2 else "?*?[*:0]u8"  # const char *const *argv：命令行
         if core == "void" and stars == 1:
             return "?*anyopaque"
         if stars == 1:
@@ -270,18 +269,14 @@ def main():
             continue
         fns.append((name, ps, rt))
 
-    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（selfhost/platform/target.bsl 的 Arch）手写。
-    # 可选的目标（RISCV、LoongArch：Windows 的 llvm-mingw 的 libLLVM 只带 X86 / ARM / AArch64 / NVPTX）取不到是 null，载 LLVM 不因为它失败
+    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：绑定里没有，selfhost/llvm/target.bsl 的 register 按名字取；
+    # Linux 上 libbasalt.so 要把它们链进来、露出去，写进 llvm_c_symbols.txt
+    registers = []
     for arch in ("X86", "AArch64") + OPTIONAL_TARGETS:
         for part in ("TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler"):
             if arch in NO_ASM_TARGETS and part in ("AsmParser", "Disassembler"):
                 continue
-            name = "LLVMInitialize" + arch + part
-            if name not in seen:
-                seen.add(name)
-                fns.append((name, [], "void"))
-                if arch in OPTIONAL_TARGETS:
-                    optional.add(name)
+            registers.append("LLVMInitialize" + arch + part)
 
     out = []
     out.append("//*\nLLVM 的 C 接口（llvm-c）的绑定，tools/gen/llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。\n"
@@ -324,16 +319,13 @@ def main():
     out.append("\n// ---------------------------------------------------------------- 函数（%d 个）\n" % len(fns))
     out.append("pub const Api = struct {")
     for n, ps, rt in fns:
-        out.append("    %s: %s*fn (%s) %s," % (snake(n[4:]), "?" if n in optional else "", ", ".join(ps), rt))
+        out.append("    %s: *fn (%s) %s," % (snake(n[4:]), ", ".join(ps), rt))
     out.append("")
-    out.append("    // 从载进来的 libLLVM 里按名字取；缺哪个报 missing_symbol（名字记在 missing_symbol）；可选的目标取不到是 null")
+    out.append("    // 从载进来的 libLLVM 里按名字取；缺哪个报 missing_symbol（名字记在 missing_symbol）")
     out.append("    pub fn load(lib: *const sys.Library) !Api {")
     out.append("        return .{")
     for n, ps, rt in fns:
-        if n in optional:
-            out.append("            .%s = lib.symbol(*fn (%s) %s, \"%s\")," % (snake(n[4:]), ", ".join(ps), rt, n))
-        else:
-            out.append("            .%s = try need(lib, *fn (%s) %s, \"%s\")," % (snake(n[4:]), ", ".join(ps), rt, n))
+        out.append("            .%s = try need(lib, *fn (%s) %s, \"%s\")," % (snake(n[4:]), ", ".join(ps), rt, n))
     out.append("        };")
     out.append("    }")
     out.append("};")
@@ -345,7 +337,7 @@ def main():
     # Linux 上 libbasalt.so 静态链 LLVM：绑定用到的这些要整个链进来、露出去（CMakeLists.txt 读它，每个加 --undefined；版本脚本露出 LLVM*）
     syms = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "native", "llvm_c_symbols.txt")
     with open(syms, "w", encoding="utf-8", newline="\n") as f:
-        f.write("".join(n + "\n" for n, _, _ in fns))
+        f.write("".join(n + "\n" for n in [n for n, _, _ in fns] + registers))
     print("%d handles, %d structs, %d enums / constants, %d functions -> %s" % (len(set(opaque.values())), len(struct_out), len(enum_out), len(fns), os.path.normpath(dst)))
 
 if __name__ == "__main__":

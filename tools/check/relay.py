@@ -161,9 +161,73 @@ def lsp(client, core, twice=False):
         assert p.wait(30) == 0
 
 
-mcp(sys.argv[1], sys.argv[2])
+# 换下来的旧的卡住、关了输入也不退（2026-12-25：有个线程在 LLVM 里转不出来）：等几秒就结束它，会话照常
+STUBBORN = '''
+import std.io;
+import std.thread;
+import std.core.mem;
+import std.core.time;
+import std.core.collections.{List};
+
+fn say(text: []const u8) void {
+    io.print($"Content-Length: {text.len}\\r\\n\\r\\n{text}");
+    io.stdout().flush() catch {};
+}
+
+pub fn main() void {
+    var got = List(u8).init(mem.c_allocator());
+    defer got.deinit();
+    var hello = false;
+    var asked = false;
+    var chunk: [4096]u8 = undefined;
+    while (true) {
+        const n = io.stdin().read(&chunk) catch 0;
+        if (n == 0) break;
+        got.append_slice(chunk[0..n]);
+        if (!hello and got.items.contains("\\"initialize\\"")) {
+            hello = true;
+            say("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"result\\":{\\"capabilities\\":{}}}");
+        }
+        if (!asked and got.items.contains("basalt/openDocuments")) {
+            asked = true;
+            say("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\\"basalt-relay-documents\\",\\"result\\":[]}");
+        }
+    }
+    thread.sleep(time.Duration.from_ms(600_000));
+}
+'''
+
+
+def stubborn(client, core):
+    with tempfile.TemporaryDirectory(prefix="basalt-relay-", ignore_cleanup_errors=True) as root:
+        exe, inner = place(Path(root), client, core)
+        source = Path(root) / "stubborn.bsl"
+        source.write_text(STUBBORN, encoding="utf-8")
+        env = {**os.environ, "BASALT_HOME": str(Path(__file__).resolve().parents[2])}
+        old = Path(root) / f"stubborn{inner.suffix}"
+        subprocess.run([core, "build", str(source), "-o", str(old)], env=env, check=True)
+        inner.unlink()
+        shutil.copy2(old, inner)
+        p = subprocess.Popen([exe, "lsp"], cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        for x in ({"id": 1, "method": "initialize", "params": {"processId": None, "rootUri": None, "capabilities": {}}},
+                  {"method": "initialized", "params": {}}):
+            text = json.dumps({"jsonrpc": "2.0", **x}).encode()
+            p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(text) + text)
+            p.stdin.flush()
+        time.sleep(1)
+        first = children(p.pid)
+        assert len(first) == 1, first
+        swap(inner, core, p.pid, first)  # 只剩新的那一个：旧的结束了
+        p.stdin.close()
+        p.wait(30)
+
+
+client, core = (str(Path(x).resolve()) for x in sys.argv[1:3])
+mcp(client, core)
 print("mcp relay: swapped a rebuilt compiler, restarted a crashed one")
-lsp(sys.argv[1], sys.argv[2])
+lsp(client, core)
 print("lsp relay: swapped a rebuilt compiler, kept the unsaved text; restarted a crashed one with its documents")
-lsp(sys.argv[1], sys.argv[2], twice=True)
+lsp(client, core, twice=True)
 print("lsp relay: gave up when the restarted one crashed again right away")
+stubborn(client, core)
+print("lsp relay: ended the replaced one that wouldn't exit")

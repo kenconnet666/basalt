@@ -486,7 +486,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     reach.report_escapes(w);
     errsets.check_error_switches_from(w, switches);
     if (w.opts.index) |ix| ix.settle_tentative();
-    w.adjust_warnings();
+    w.settle_diags();
     // 旧的和新的合起来；没用到的 import 按新的语法树重新算
     var kept: usize = 0;
     for d in before.items {

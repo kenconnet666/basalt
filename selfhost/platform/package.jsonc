@@ -4,5 +4,6 @@
   "deps": {
     "std.heap": { "path": "../../std/heap" },
     "std.io": { "path": "../../std/io" },
+    "std.thread": { "path": "../../std/thread" },
   },
 }

@@ -317,6 +317,24 @@ const ModeEntry = struct {
     hole_owner: Mode = .code, // 洞属于哪种字符串（单行 / 多行）
 };
 
+/// text 里从 from 起第一处单独的一个词 name（前后不是名字里的字符）在哪
+pub fn find_word(text: []const u8, name: []const u8, from: usize) ?usize {
+    if (name.len == 0) return null;
+    var at = from;
+    while (at + name.len <= text.len) {
+        const i = at + (text[at..].index_of(name) ?? return null);
+        const before_ok = i == 0 or !is_ident_char(text[i - 1]);
+        const after_ok = i + name.len == text.len or !is_ident_char(text[i + name.len]);
+        if (before_ok and after_ok) return i;
+        at = i + 1;
+    }
+    return null;
+}
+
+pub fn has_word(text: []const u8, name: []const u8) bool {
+    return find_word(text, name, 0) != null;
+}
+
 fn is_ident_start(c: u8) bool {
     return ascii.is_alpha(c) or c == '_';
 }

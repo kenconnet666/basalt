@@ -62,11 +62,12 @@ pub const Llvm = struct {
         if (builtin.os == .windows) ext_lib = try find_lib(a, "basalt.dll");
         errdefer { if (ext_lib) |*x| x.deinit(); }
         const ext = Ext.load(ext_lib ?? l) catch return error.missing_symbol;
+        target.register(&l, &api);
         return .{ .lib = l, .api, .ext_lib, .ext };
     }
 
     // 库不卸下（自己定的）：进程里载一次就一直留着。卸下以后再载是一份新的 LLVM，注册过的目标没了，
-    // 而 target.init 只做一次（几个构建在几个线程里同时跑）；LLVM 也不支持在进程中途卸下再载
+    // 而登记只做一次（几个构建在几个线程里同时跑）；LLVM 也不支持在进程中途卸下再载
     pub fn deinit(self: *Llvm) void {
         _ = self;
     }
@@ -2377,9 +2378,6 @@ test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的�
     var l = try Llvm.open(a);
     defer l.deinit();
     const api = &l.api;
-    // 经 target.init（加锁、只做一次）：自己直接调 LLVM 登记目标，和同时在跑的别的测试撞上会把它的目标链表接成环，
-    // 之后按三元组找目标就是死循环（2026-12-25 CI 的 linux-x64 卡满 600 秒）
-    target.init(api);
     var jit: ?*llvm.OrcLljit = null;
     if (api.orc_create_lljit(&jit, null)) |err| {
         const msg = api.get_error_message(err);
@@ -2552,7 +2550,7 @@ fn jit_noop() void {}
 extern fn __emutls_get_address(control: *anyopaque) *anyopaque;
 
 // 测试用：LLVM 和一个 LLJIT。几个测试可以同时跑（2026-12-17 起不标 @serial 了）：各开各的 LLJIT 和 LLVM 上下文，
-// 登记目标经 target.init（加锁、只做一次），编好的运行时目标文件先在独占的临时文件夹里编、再改名搬进共用的缓存；
+// 编好的运行时目标文件先在独占的临时文件夹里编、再改名搬进共用的缓存；
 // compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
 const TestJit = struct {
     l: Llvm,
@@ -2567,9 +2565,6 @@ const TestJit = struct {
         var l = try Llvm.open(a);
         errdefer l.deinit();
         const api = &l.api;
-        // 登记全部的目标（LLJIT 要宿主那个）：以前只登记 x86，Apple Silicon 上靠同一个进程里先跑的测试调过 target.init，
-        // 并行时先跑到这里就建不出 LLJIT（macOS 的 CI，2026-12-13）
-        target.init(api);
         var jit: ?*llvm.OrcLljit = null;
         if (api.orc_create_lljit(&jit, null) != null) return error.not_found;
         // C 的库（ucrt 的 malloc、memcmp 这些）从进程里已经载入的库找

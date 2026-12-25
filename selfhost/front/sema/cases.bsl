@@ -77,7 +77,7 @@ pub fn dump_check(a: mem.Allocator, path: []const u8) void {
     var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .target = p.target } };
     w.setup();
     check_world(&w);
-    w.adjust_warnings();
+    w.settle_diags();
     for d in w.diags.items {
         io.println($"{place(&p, d.span)}: {d.code} {d.message}");
         for n in d.notes.items { io.println($"    note {place(&p, n.span)}: {n.message}"); }
@@ -108,7 +108,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
     var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .target = p.target } };
     w.setup();
     check_world(&w);
-    w.adjust_warnings();
+    w.settle_diags();
 
     var r = CaseResult{};
     for f in w.functions.items {

@@ -494,7 +494,14 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
         for e in c.src().imports.items {
             const imp = e.decl;
             if (imp.items.len == 0 or e.target.member.len != 0 or e.target.unit == checker.no_unit) continue;
-            if (resolve.exports(&c.w.mods[e.target.unit], name) == null) continue;
+            const m = &c.w.mods[e.target.unit];
+            if (resolve.exports(m, name) == null) continue;
+            for item in imp.items { // import 里那一项拼错了（cssx）：在那里报过了，照它的意思就是这个名字
+                if (resolve.exports(m, item.name) != null) continue;
+                var meant = Nearest.to(item.name);
+                meant.offer(name);
+                if (meant.found() != null) return true;
+            }
             const whole = text[imp.path_span.begin..imp.path_span.end]; // 路径连着后面的花括号
             const from = whole[0 .. whole.index_of(".{") ?? whole.len];
             var as_name: []const u8 = ""; // 已经 import 了，只是起了别的名字

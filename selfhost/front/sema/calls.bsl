@@ -121,6 +121,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 }
                 return call_failed(b, n, c);
             }
+            if (s.kind == .alias) return call_failed(b, n, c); // 指不到的 import：在 import 那里报过了
             if (s.kind != .fn_) { // 模块、import 进来的名字这些
                 rep(b, "S011", c.callee.span, $"'{name}' isn't a function");
                 return call_failed(b, n, c);

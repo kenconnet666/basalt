@@ -683,22 +683,26 @@ pub fn os_find_modules(d: *Debugger) !void {
         const name = narrow(w[0..n], &path);
         if (d.module_bases.items.len == 0) { // 第一个是程序自己；刚起时表还没建好，排在前面的可能是 ntdll：当还没起来，等一等再看
             const exe = name ?? return error.not_found;
-            if (!same_file(d.process, exe)) return error.not_found;
+            var now: [3072]u8 = undefined;
+            const file = program_file(d.process, exe, &now) ?? return error.not_found;
             d.primary.base = base;
-            os_load_symbols(&d.primary, exe) catch {};
+            os_load_symbols(&d.primary, file) catch {};
         } else if (name) |s| add_library(d, s, base);
         d.module_bases.push(d.a, base);
     }
 }
 
-// path 是不是进程 h 的程序文件
-fn same_file(h: isize, path: []const u8) bool {
+// 模块表里的第一个 path 是进程 h 的程序文件时，给它现在的路径：跑着的时候文件被改了名、原来的名字下换上了新的一份
+// （工具链升级就是这样换的），要读的是改了名的那个。不是程序文件（刚起时排在前面的 ntdll）是 null
+fn program_file(h: isize, path: []const u8, buf: []u8) ?[]const u8 {
     var w: [1024]u16 = undefined;
     var n: u32 = w.len as u32;
-    if (QueryFullProcessImageNameW(h, 0, &w, &n) == 0) return true; // 问不出来：照表里的第一个
-    var buf: [3072]u8 = undefined;
-    const own = narrow(w[0..n], &buf) ?? return true;
-    return ascii.eql_ignore_case(own[(own.last_index_of("\\") ?? 0) ..], path[(path.last_index_of("\\") ?? 0) ..]);
+    if (QueryFullProcessImageNameW(h, 0, &w, &n) == 0) return path; // 问不出来：照表里的第一个
+    const own = narrow(w[0..n], buf) ?? return path;
+    const a = own[(own.last_index_of("\\") ?? 0) ..];
+    const b = path[(path.last_index_of("\\") ?? 0) ..];
+    if (ascii.eql_ignore_case(a, b)) return path;
+    return if (b.len > 4 and ascii.eql_ignore_case(b[b.len - 4 ..], ".dll")) null else own;
 }
 
 /// 看一份转储（d.dump 已经打开）：模块照它记的，磁盘上的文件还是当时那个才用它的符号

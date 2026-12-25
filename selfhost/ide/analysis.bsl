@@ -245,7 +245,7 @@ pub const Analysis = struct {
             if (probe) |pr| pr.unit = self.unit_of(al, path); // 先查探针所在的文件
             check_world(&self.w);
             self.cancelled = self.w.cancelled();
-            if (!self.cancelled) self.w.adjust_warnings();
+            if (!self.cancelled) self.w.settle_diags();
             self.w.opts.cancel = null; // 标记是调用的人的，做完就没了
         }
         self.lines = mem.alloc(al, []u32, p.units.items.len);

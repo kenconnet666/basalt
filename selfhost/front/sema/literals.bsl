@@ -322,7 +322,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             continue;
         }
         if (i < decl_fields.len and decl_fields[i].value != null) { // 写了默认值、解析字段时报过错：不再连着报
-            if (b.x.c.w.errors == 0)
+            if (b.x.c.w.errors == 0 and b.x.c.w.prog.diags.items.len == 0)
                 rep(
                     b, "S019", n.span,
                     $"the default of '{nd.display}.{si.fields.items[i].name}' is still being worked out here: it needs this value"

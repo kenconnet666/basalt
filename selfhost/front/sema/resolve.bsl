@@ -1116,7 +1116,9 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (value_type_fn(x, call.callee)) return type_fn_type(x, n); // 值上的（query.table("t").fields(.{ … })）
             if (call.callee.data is .ident name) { // Set(i32)：没有 Set 这个名字——没 import、拼错了
                 const at = x.c.at(call.callee.span);
-                if (lookup(x.c, name, at) == null) {
+                const s = lookup(x.c, name, at);
+                if (s) |found| { if (found.kind == .alias) return x.error_t(); } // 指不到的 import：在 import 那里报过了
+                if (s == null) {
                     if (spelling.missing_import(x.c, at, name, "type")) return x.error_t();
                     if (spelling.type_elsewhere(x.c, at, x.c.at(n.span), name, call.args)) return x.error_t();
                     spelling.report(

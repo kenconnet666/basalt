@@ -12,6 +12,7 @@ import std.lsp;
 import std.lsp.{Encoding};
 import basalt.syntax.ast;
 import basalt.syntax.doc;
+import basalt.syntax.lexer.{has_word};
 import basalt.front.checker.{Span};
 import basalt.front.code_index.{kind_of_type, SymbolKind, detail_text};
 import basalt.front.types;
@@ -559,20 +560,6 @@ fn kind_of_decl(an: *const Analysis, decl: Span) SymbolKind {
         if (d.name.unit == decl.unit and d.name.begin == decl.begin) return d.kind;
     }
     return .type;
-}
-
-// text 里有没有单独的一个词 name（前后不是名字里的字符）
-fn has_word(text: []const u8, name: []const u8) bool {
-    if (name.len == 0) return false;
-    var from: usize = 0;
-    while (from + name.len <= text.len) {
-        const i = from + (text[from..].index_of(name) ?? return false);
-        const before_ok = i == 0 or !ascii.is_ident(text[i - 1]);
-        const after_ok = i + name.len == text.len or !ascii.is_ident(text[i + name.len]);
-        if (before_ok and after_ok) return true;
-        from = i + 1;
-    }
-    return false;
 }
 
 // 函数的签名在源码里的范围（到函数体前）

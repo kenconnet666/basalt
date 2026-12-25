@@ -24,6 +24,6 @@ const g = t.0; // 元组的元素（syntax.md 第 5.3 节）
 // 结构体里多出来的 ) 不让分析原地打转
 const H = struct {
     x: i32,
-    ) // #error(P001): expected a field, method or constant
+    ) // #error(P001): this ')' closes nothing
     y: i32,
 };

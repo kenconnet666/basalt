@@ -45,6 +45,10 @@ pub fn run(a: mem.Allocator, core: []const u8, kind: Kind) u8 {
     return code;
 }
 
+// 不要了的（换下来的旧的、没握上手的、编辑器关了的 lsp）等多久：手上没有没答的，关了输入该马上退。以前一直等——旧的有个线程
+// 卡住时，换新的那一步拿着 turn 等它，整个会话从此没有反应（2026-12-25：用户的 CLion 里五个窗口这样，旧的各占着一个核）
+const brief = comptime time.Duration.from_ms(5000);
+
 const mine = "basalt-relay"; // 我们自己发的请求的 id：回答不给对方
 
 const Relay = struct {
@@ -104,18 +108,18 @@ const Relay = struct {
         if (again and !old.!.gone() and !self.rebase(old.!)) return false;
         const l = Link.open(self) ?? return false;
         if (self.hello.len != 0 and !l.greet(self.hello, self.ready, self.base, self.journal.items)) {
-            _ = l.close();
+            _ = l.close(brief);
             return false;
         }
         l.pump = thread.spawn(self.a, .{ .name = "relay" }, Link.forward, .{l}) catch {
-            _ = l.close();
+            _ = l.close(brief);
             return false;
         };
         self.now = l;
         self.stamp = stamp;
         self.born = time.Instant.now();
         if (old) |o| {
-            _ = o.close();
+            _ = o.close(brief);
             self.refresh();
         }
         return true;
@@ -221,7 +225,7 @@ const Relay = struct {
         defer g.deinit();
         const l = self.now.!;
         self.now = null;
-        return l.close();
+        return l.close(if (self.kind == .lsp) brief else null); // mcp：最后几个还在答（编译、跑程序），等它答完
     }
 };
 
@@ -380,17 +384,30 @@ const Link = struct {
         return self.ended;
     }
 
-    // 关掉它的输入（它答完就退），等读的线程、等它
-    fn close(self: *Link) u8 {
+    // 关掉它的输入（它答完就退），等读的线程、等它。patience：过了这么久还不退就结束它，null 是一直等
+    fn close(self: *Link, patience: ?time.Duration) u8 {
         const blk = io.blocking();
         self.mu.with_lock(|| => { self.closing = true; });
         if (self.child.stdin) |f| {
             blk.close(f);
             self.child.stdin = null;
         }
+        var ended: ?u32 = null;
+        if (patience) |most| {
+            const from = time.Instant.now();
+            while (ended == null) {
+                ended = self.child.try_wait();
+                if (ended != null) break;
+                if (from.elapsed().ns >= most.ns) {
+                    self.child.kill(blk);
+                    break;
+                }
+                thread.sleep(time.Duration.from_ms(5));
+            }
+        }
         if (self.pump) |*t| t.join();
         blk.close(self.child.stdout.!);
-        const code = self.child.wait(blk);
+        const code = ended ?? self.child.wait(blk);
         self.input.deinit();
         self.asked.deinit(self.r.a);
         if (self.saved) |x| mem.free(self.r.a, x);

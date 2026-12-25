@@ -251,6 +251,7 @@ const Lowering = struct {
     seen: RawList(SeenRange) = .{}, // 已经处理的值（带守卫的分支只查有没有被前面盖住，不算处理过）
     names: RawList([]const u8) = .{}, // 已经处理的错误名字、字符串
     tuple_all: bool = false, // 元组：有没有全是 _ 、不带守卫的分支（算穷尽）
+    unclear: bool = false, // 有一项写错了（.fil）：它想匹配的那个不算漏，不说没处理完
 
     // 分支的一项：记进 m；写错的报了、不记
     fn item(self: *Lowering, xp: *const Expanded, it: *ast.Node, m: *Match) void {
@@ -259,6 +260,8 @@ const Lowering = struct {
         const tt = b.tt();
         const guarded = xp.prong.guard != null;
         const kc = self.ct ?? CtKey{};
+        const errors = b.x.c.w.errors;
+        defer { if (b.x.c.w.errors != errors) self.unclear = true; }
         if (self.s.tup) {
             const c = tuple_match(b, it, self.s.sty, self.s.subj, &m.tuple_variants) ?? return; // 一个模式时捕获用它
             if (c.data == .bool_ and !guarded) self.tuple_all = true;
@@ -370,6 +373,7 @@ const Lowering = struct {
 
     // 没有 else：每个值都处理到了没有（枚举、联合的每个成员；整数、bool 的每个值；字符串要有 else；错误按推断的种类，watch_errors 记一笔）
     fn exhaustive(self: *Lowering) void {
+        if (self.unclear) return;
         const b = self.b;
         const at = self.n.span;
         const sty = self.s.sty;

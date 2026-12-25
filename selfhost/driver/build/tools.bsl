@@ -16,7 +16,6 @@ import basalt.front.load;
 import basalt.platform.target as platform;
 import basalt.front.checker.{World};
 import basalt.llvm.emit;
-import basalt.llvm.target;
 import basalt.platform.toolchain;
 import std.thread;
 import std.core.time;
@@ -70,7 +69,7 @@ pub fn target_args(
 }
 
 // 进程内的 clang（薄层的 bs_clang_main；用户 2026-12-19 定 clang 整个进程内）：工具链的 clang 的命令都在这个进程里跑——
-// cc1 在本进程里，经驱动的链接转给进程内的 lld（native/clang.cpp）。薄层载一次就留着（同 emit.Llvm），先登记目标（clang 不自己登记）。
+// cc1 在本进程里，经驱动的链接转给进程内的 lld（native/clang.cpp）。薄层载一次就留着（同 emit.Llvm，目标载的时候登记好了：clang 不自己登记）。
 // 不是 clang 的命令、库里没有 clang、或者 BASALT_CLANG_PROCESS 设了（对比着量、出问题时的退路）给 null（调的人起进程）
 var clang_lock: sync.Mutex = .{};
 
@@ -78,7 +77,7 @@ var clang_llvm: ?emit.Llvm = null;
 
 var clang_missing: bool = false;
 
-// 薄层的 bs_clang_main（第一次调时载薄层、登记目标）；没有时 null
+// 薄层的 bs_clang_main（第一次调时载薄层）；没有时 null
 fn clang_entry() ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8) i32 {
     var g = clang_lock.lock();
     defer g.deinit();
@@ -88,7 +87,6 @@ fn clang_entry() ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8) i32 {
             clang_missing = true;
             return null;
         };
-        target.init(&clang_llvm.!.api);
     }
     if (clang_llvm.!.ext.clang_main == null) clang_missing = true;
     return clang_llvm.!.ext.clang_main;
