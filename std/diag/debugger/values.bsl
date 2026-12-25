@@ -432,6 +432,22 @@ fn in_quotes(out: mem.Allocator, s: []const u8) []const u8 {
     return txt.to_owned_slice();
 }
 
+// 最外面一层的指针（一个变量、p 出来的值）指着结构体、联合时，地址后面带上它现在的内容：0x5ffe30 -> { name = "head" len=4, … }。
+// 只带一层（里面的指针还是只有地址：不顺着链表走下去），写到两百来个字就停。2026-12-24 以前只有地址，要看内容得再 p 一次 node.*
+fn with_pointee(
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, p: u64, text: []const u8
+) []const u8 {
+    if (p < 0x10000 or ti.target == 0 or text.contains(" ")) return text; // 空的、带着函数名 / 全局变量名的：不加
+    const tt = os_type_info(symbols, out, ti.target) catch return text;
+    if (tt.kind != .aggregate or tt.size == 0 or tt.size > 4096) return text;
+    const bytes = os_read(d, out, p, tt.size as usize) catch return text;
+    const inside = format_value(d, symbols, out, tt, ti.target, bytes, 1);
+    if (inside.len == 0 or inside == "?" or inside == "<unreadable>") return text;
+    var cut = #min(inside.len, 200);
+    while (cut < inside.len and cut > 0 and inside[cut] & 0xc0 == 0x80) cut -= 1; // 别把一个字切成两半
+    return fmt.alloc_print(out, $"{text} -> {inside[0..cut]}{if (cut < inside.len) " ..." else ""}");
+}
+
 pub fn format_value(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32
 ) []const u8 {
@@ -455,7 +471,8 @@ pub fn format_value(
         .pointer => {
             const p = le_u64(b);
             if (c_string(d, symbols, out, ti, p)) |s| return fmt.alloc_print(out, $"0x{p:x} {s}");
-            return pointer_text(d, out, p);
+            const text = pointer_text(d, out, p);
+            return if (depth == 0) with_pointee(d, symbols, out, ti, p, text) else text;
         },
         .aggregate, .array, .other => {},
     }
@@ -499,7 +516,11 @@ pub fn format_value(
             .optional_ptr => {
                 if (b.len >= 8) {
                     const p = le_u64(b[0..8]);
-                    return if (p == 0) "null" else pointer_text(d, out, p);
+                    if (p == 0) return "null";
+                    const text = pointer_text(d, out, p);
+                    if (depth != 0) return text;
+                    const pt = os_type_info(symbols, out, fs[0].type_index) catch return text; // ?*T：同 *T，带上指的内容
+                    return with_pointee(d, symbols, out, pt, p, text);
                 }
             },
             .optional, .error_union => {

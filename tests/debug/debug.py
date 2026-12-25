@@ -311,12 +311,15 @@ def native(basalt, hello, clang, probe):
     # 位运算和移位（优先级照语言的：比比较紧）、is / is not、路径里的 .!、拿能改的切片调收只读切片的函数
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\np maybe & 12\np 1 << flags.n\np maybe >> 1 | 16 ^ 3\np ~maybe\np maybe & 1 != 0\n'
-                  'p shape is .rect\np shape is not .circle\np color is .red\np maybe.! + 1\n'
+                  'p shape is .rect\np shape is not .circle\np color is .red\np maybe.! + 1\np node\np node.next\n'
                   'frame 1\np tally(nums.items)\nframe 0\nc\n')
-    check('算式里的位运算、移位、is / is not、.!；切片只差 const 也能当参数', out,
+    check('算式里的位运算、移位、is / is not、.!；指针带着指的内容（一层）；切片只差 const 也能当参数', out,
           r'maybe & 12: i64 = 8.*1 << flags\.n: i64 = 32.*maybe >> 1 \| 16 \^ 3: i64 = 23.*~maybe: i64 = -10'
           r'.*maybe & 1 != 0: bool = true.*shape is \.rect: bool = true.*shape is not \.circle: bool = true'
-          r'.*color is \.red: bool = false.*maybe\.! \+ 1: i64 = 10.*tally\(nums\.items\): i32 = 9.*exited with code 0')
+          r'.*color is \.red: bool = false.*maybe\.! \+ 1: i64 = 10'
+          r'.*node: \*values\.Node = 0x[0-9a-f]+ -> \{ name = "head" len=4, next = 0x[0-9a-f]+, color = \.green, weight = 1\.5 \}'
+          r'.*node\.next: \?\*(values\.)?Node = 0x[0-9a-f]+ -> \{ name = "tail" len=4, next = null, color = \.blue, weight = 1\.5 \}'
+          r'.*tally\(nums\.items\): i32 = 9.*exited with code 0')
     # 改值：可空写上值和 null、枚举成员、浮点、经指针的字段、全局变量、局部变量；程序接着用改过的值算（109 = 100 + 0 + 0 + 7 + 2）
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\nset maybe = 4\nset maybe = null\nset none = maybe + 7\nset color = .red\n'
@@ -349,7 +352,7 @@ def native(basalt, hello, clang, probe):
     check('函数指针显示它指的函数：*fn、?*fn、结构体的字段', out,
           r'f: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*spare: \?\*fn \(\*Node\) u32 = 0x[0-9a-f]+ \(fn values\.dim\)'
           r'.*hook: values\.Hook = \{ run = 0x[0-9a-f]+ \(fn values\.shade\), label = "h" len=1 \}'
-          r'.*node: \*(values\.)?Node = 0x[0-9a-f]+\n.*hook\.run: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*exited with code 0')
+          r'.*node: \*(values\.)?Node = 0x[0-9a-f]+ -> \{ name = "tail" len=4, next = null, [^\n]*\}\n.*hook\.run: \*fn \(\*(values\.)?Node\) u32 = 0x[0-9a-f]+ \(fn values\.shade\).*exited with code 0')
 
     # 优化后的 C 参数用寄存器传递。Apple 的叶函数也保留帧记录，供跨库回溯。
     common = [clang, '-g', '-O1', '-fno-omit-frame-pointer']
