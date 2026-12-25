@@ -3,7 +3,7 @@ run --hot（syntax.md 第 20 节）：按函数打补丁的热重载会话。
 
 1. 按热重载的开发档编出程序（build.Options.hot：函数入口留补丁位、符号都导出、运行时编进热重载的线程），每个模块优化完记下
    外部可见函数的指纹、可变全局变量和结构体的样子（build.Options.on_module；指纹、样子、改成补丁在中间层），还有错误表；
-2. 起程序（环境变量 BASALT_HOT 指到放补丁的文件夹），按源文件的父目录监听变化，定期补扫；
+2. 起程序（环境变量 BASALT_HOT 指到放补丁的文件夹），按源文件的父目录监听变化（一个线程，整个会话常开），隔一阵补扫；
 3. 变了：重新检查、生成整个程序，按指纹挑出和起的那版不一样的函数（含新加的）编成补丁（DLL / .so，链到 exe 上），写请求给程序里的
    热重载线程（std.diag.hot），等它装好；以前补过、这次又和起的那版一样的改回去。补丁总是对着起的那版算（来回改也对）；
 4. 打不了补丁、提示重起的：加了可变全局变量、改了它的类型、改了结构体的布局、错误表变了（错误码会重新编号）、改了包里的 C。
@@ -19,6 +19,7 @@ import std.core.fmt;
 import std.io;
 import std.io.process;
 import std.core.time;
+import std.thread;
 import std.thread.sync;
 import std.core.collections.{List, HashMap, RawList, Set};
 import .build;
@@ -41,14 +42,16 @@ pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []
         mem.free(a, s.last_input);
         s.clear_applied();
         s.applied.deinit(a);
-        mem.free(a, s.files);
+        s.changes.close();
+        mem.free(a, s.changes.files);
     }
+    s.changes.a = a;
     s.opts.hot = true;
     live.enabled = true; // 每次存盘接着上次查好的程序（build/live.bsl）
     return s.run(args);
 }
 
-// 同一目录共用一个等待中的请求。通知只负责唤醒，文件状态也在装好监视和定期补扫时检查。
+// 一个被盯着的文件上次看到的样子。notified：目录监视说它动过，还没重新看
 const Stamp = struct {
     path: []const u8,
     is_c: bool = false,
@@ -67,74 +70,102 @@ const Stamp = struct {
     }
 };
 
+// 整个会话常开的监听。单独一个线程跑事件循环，每个源文件所在的文件夹挂一个目录监视，从会话开始一直开到结束；
+// 主线程（编译在它的栈上跑：事件循环的协程只有 1 MB 的栈，放不下编译）只看这里记下的标记。
+// 以前每等一轮重开一次监视、开头把所有文件挨个查一遍来盖住“上一轮编译期间存盘”的空档——VTune 看每次热重载里这两样约 120 ms
+// （2026-12-24）。现在编译期间的通知照样记着，下一轮直接看到。
+// files、wanted 两边都碰，在锁里；几个标记是原子的。监视用不了（别的系统、没有 io_uring、装不上、断了）时 broken：主线程定期全扫。
 const Changes = struct {
     a: mem.Allocator,
-    files: []Stamp,
-    child: *io.Child,
-    wake: io.Event = .{},
-    notified: bool = false,
-    polling: bool = false,
+    mu: sync.Mutex = .{},
+    files: []Stamp = &.{},
+    wanted: RawList([]const u8) = .{}, // 还没装监视的文件夹：主线程加（take_sources），监听线程取走
+    notified: bool = false, // 有文件被通知了
+    unsure: bool = false, // 说不准只有被通知的那几个变了：漏了通知、文件夹里多了少了别的源文件——出补丁时照常全查
+    broken: bool = false, // 监视用不了：主线程每 100 ms 全扫一遍
+    stop: bool = false,
+    listener: ?thread.Thread(void) = null,
+    swept: time.Instant = undefined, // 上次全扫是什么时候
+    // 这一轮的结果（主线程的）
+    changed: RawList([]const u8) = .{}, // 变了的文件（路径是 files 里的）：出补丁时只看它们（build/live.bsl 的 only）
     c_changed: ?[]const u8 = null,
-    changed: RawList([]const u8) = .{}, // 这一轮变了的文件（路径是 files 里的）：出补丁时只看它们（build/live.bsl 的 only）
-    unsure: bool = false, // 说不准只有这几个：监视装不上 / 漏了通知、文件夹里多了少了别的源文件——出补丁时照常全查
+    whole: bool = false, // 这一轮说不准：出补丁时照常全查
 
-    fn wait(self: *Changes) ?u32 {
-        if (builtin.os != .windows and builtin.os != .linux) return self.poll();
-        var ev = io.Evented.init(self.a, .{}) catch return self.poll();
+    fn start(self: *Changes) void {
+        self.swept = time.Instant.now();
+        if (builtin.os != .windows and builtin.os != .linux) {
+            self.broken = true;
+            return;
+        }
+        self.listener = thread.spawn(self.a, .{ .name = "hot watch" }, Changes.serve, .{self}) catch null;
+        if (self.listener == null) self.broken = true;
+    }
+
+    fn close(self: *Changes) void {
+        #atomic_store(&self.stop, true, .release);
+        if (self.listener) |*t| t.join();
+        self.listener = null;
+        self.wanted.deinit(self.a);
+        self.changed.deinit(self.a);
+    }
+
+    // ---- 监听线程
+
+    fn serve(self: *Changes) void {
+        var ev = io.Evented.init(self.a, .{}) catch {
+            #atomic_store(&self.broken, true, .release);
+            return;
+        };
         defer ev.deinit();
-        // 没有 io_uring 时阻塞读交给线程池，子进程退出时不能取消。
+        // 没有 io_uring 时阻塞读交给线程池，取消不了：不用
         if (builtin.os == .linux) {
             if (ev.os.ring.fd < 0) {
-                return self.poll();
+                #atomic_store(&self.broken, true, .release);
+                return;
             }
         }
-        return ev.run(Changes.listen, .{ self, ev.io() });
+        ev.run(Changes.listen, .{ self, ev.io() });
     }
 
-    fn poll(self: *Changes) ?u32 {
-        self.polling = true;
-        return self.until_change(io.blocking(), false);
-    }
-
-    fn listen(self: *Changes, fs: io.Io) ?u32 {
+    fn listen(self: *Changes, fs: io.Io) void {
         var group = io.Group.init(fs, self.a);
-        var dirs: Set([]const u8) = .{};
-        for file in self.files {
-            const dir = io.path.parent(file.path);
-            if (dirs.put(self.a, dir)) continue;
-            group.spawn(Changes.watch_dir, .{ self, fs, dir }) catch { self.polling = true; };
+        var seen: Set([]const u8) = .{};
+        while (!#atomic_load(&self.stop, .acquire)) {
+            var fresh: RawList([]const u8) = .{};
+            self.mu.lock_raw();
+            for dir in self.wanted.items { if (!seen.put(self.a, dir)) fresh.push(self.a, dir); }
+            self.wanted.clear();
+            self.mu.unlock();
+            for dir in fresh.items {
+                group.spawn(Changes.watch_dir, .{ self, fs, dir }) catch {
+                    #atomic_store(&self.broken, true, .release);
+                };
+            }
+            fresh.deinit(self.a);
+            fs.sleep(.from_ms(50)) catch break;
         }
-        const code = if (group.spawn(Changes.tick, .{ self, fs })) |_| self.until_change(fs, true) else |_| self.poll();
         group.cancel();
         group.wait();
-        dirs.deinit(self.a);
-        return code;
-    }
-
-    // 也要及时收走正常退出的子进程。第一次唤醒时目录监视已经提交。
-    fn tick(self: *Changes, fs: io.Io) void {
-        while (true) {
-            self.wake.set(fs);
-            fs.sleep(.from_ms(100)) catch return;
-        }
+        seen.deinit(self.a);
     }
 
     fn watch_dir(self: *Changes, fs: io.Io, dir: []const u8) void {
         var w = io.Watcher.init(fs, self.a, if (dir.len == 0) "." else dir, .{}) catch {
-            self.polling = true;
+            #atomic_store(&self.broken, true, .release);
             return;
         };
         while (true) {
             const change = w.next(fs) catch {
-                self.polling = true;
+                if (!#atomic_load(&self.stop, .acquire)) #atomic_store(&self.broken, true, .release);
                 break;
             };
-            if (change.kind == .overflow or change.path.len == 0) {
-                self.polling = true;
-                self.wake.set(fs);
+            if (change.kind == .overflow or change.path.len == 0) { // 来得太多、系统丢了几条：这一轮全查
+                #atomic_store(&self.unsure, true, .release);
+                #atomic_store(&self.notified, true, .release);
                 continue;
             }
             var known = false;
+            self.mu.lock_raw();
             for *file in self.files {
                 if (io.path.parent(file.path) != dir) continue;
                 const name = io.path.file_name(file.path);
@@ -142,61 +173,84 @@ const Changes = struct {
                     continue;
                 known = true;
                 file.notified = true;
-                self.notified = true;
-                self.wake.set(fs);
             }
-            // 不是盯着的文件，又像是源码、包的配置、子文件夹（同一个文件夹里多一个 .bsl 会改变能看见的名字）：下次出补丁全查一遍
-            if (!known and affects_loading(change.path)) self.unsure = true;
+            self.mu.unlock();
+            if (known) {
+                #atomic_store(&self.notified, true, .release);
+            } else if (affects_loading(change.path)) {
+                // 不是盯着的文件，又像是源码、包的配置、子文件夹（同一个文件夹里多一个 .bsl 会改变能看见的名字）：下次出补丁全查一遍
+                #atomic_store(&self.unsure, true, .release);
+            }
         }
         w.deinit(fs);
     }
 
+    // ---- 主线程
+
+    // 所有文件挨个看一遍（几百个文件、Windows 上几十毫秒）：监视用不了时、隔一阵防漏时
     fn scan(self: *Changes) bool {
-        var changed = false;
+        var g = self.mu.lock();
+        defer g.deinit();
+        self.swept = time.Instant.now();
+        var any = false;
         for *file in self.files {
             if (!file.refresh()) continue;
-            changed = true;
+            any = true;
             self.changed.push(self.a, file.path);
             if (file.is_c) self.c_changed = file.path;
         }
-        return changed;
+        return any;
     }
 
-    // 目录监视说了是哪几个文件：只看它们（不把几百个文件挨个查一遍；2026-12-24 VTune 看热重载，处理器时间六成在查文件）
-    fn settle(self: *Changes) void {
+    // 只看被通知的那几个
+    fn settle(self: *Changes) bool {
+        var g = self.mu.lock();
+        defer g.deinit();
+        var any = false;
         for *file in self.files {
             if (!file.notified) continue;
             if (!file.refresh()) continue;
+            any = true;
             self.changed.push(self.a, file.path);
             if (file.is_c) self.c_changed = file.path;
         }
+        return any;
     }
 
-    fn until_change(self: *Changes, fs: io.Io, evented: bool) ?u32 {
-        var first = true;
-        var last = time.Instant.now();
+    // 等到有文件变了（null），或者程序退出了（它的退出码）。变了的在 changed 里
+    fn wait(self: *Changes, child: *io.Child) ?u32 {
+        self.changed.clear();
+        self.c_changed = null;
+        self.whole = false;
+        var blk = io.blocking();
+        var ticks: u32 = 0;
         while (true) {
-            if (evented) {
-                self.wake.wait(fs);
-                self.wake.reset();
-            } else if (!first) fs.sleep(.from_ms(100)) catch {};
-            if (self.child.try_wait()) |rc| return rc;
-            // 没有通知时隔一阵补扫一遍（防漏掉的通知）：扫一遍要查几百个文件，空闲时别太勤
-            if (!first and !self.polling and !self.notified and last.elapsed().ms() < 2000) continue;
-            first = false;
-            last = time.Instant.now();
-            const told = self.notified and !self.polling; // 监视说了是哪几个
-            if (!self.notified and !self.scan()) continue;
-            // 合并编辑器分段写入、临时文件替换。连续保存最多等约 100 ms。
-            for _ in [0..6) {
-                self.notified = false;
-                fs.sleep(.from_ms(16)) catch {};
-                if (!self.notified) break;
-            }
-            if (told) self.settle() else _ = self.scan();
-            if (self.polling) self.unsure = true;
-            return null;
+            blk.sleep(.from_ms(10)) catch {};
+            ticks += 1;
+            if (child.try_wait()) |rc| return rc;
+            const broken = #atomic_load(&self.broken, .acquire);
+            if (#atomic_load(&self.notified, .acquire)) break;
+            // 监视用不了：每 100 ms 全扫；用得了：隔 2 秒扫一遍防漏（扫出来的也算数）
+            const due = if (broken) ticks % 10 == 0 else self.swept.elapsed().ms() >= 2000;
+            if (!due or !self.scan()) continue;
+            if (broken) self.whole = true;
+            break;
         }
+        // 合并编辑器分段写入、临时文件替换：还有通知接着来就再等一下，最多约 100 ms
+        for _ in [0..6) {
+            #atomic_store(&self.notified, false, .release);
+            blk.sleep(.from_ms(16)) catch {};
+            if (!#atomic_load(&self.notified, .acquire)) break;
+        }
+        #atomic_store(&self.notified, false, .release);
+        if (#atomic_load(&self.broken, .acquire)) {
+            _ = self.scan();
+            self.whole = true;
+        } else {
+            _ = self.settle();
+        }
+        if (#atomic_rmw(&self.unsure, .xchg, false, .acq_rel)) self.whole = true;
+        return null;
     }
 };
 
@@ -219,7 +273,7 @@ const Session = struct {
     opts: build.Options,
     exe: []const u8 = "",
     dir: []const u8 = "", // 放补丁的文件夹（exe 旁边的 <exe>.hot）
-    files: []Stamp = &.{},
+    changes: Changes = .{ .a = undefined }, // 监听：文件表也在它里面（监听线程要看）
     mu: sync.Mutex = .{},
     base: HashMap([]const u8, []const u8) = .{}, // 起的那版：函数名 → 指纹
     base_shapes: HashMap([]const u8, []const u8) = .{}, // 起的那版：“var 名字” / “struct 名字” → 样子
@@ -263,10 +317,11 @@ const Session = struct {
             build.free_result(self.a, r);
             return 1;
         };
-        note($"watching {self.files.len} files (built in {since(self.al, t0)}); save a file to patch the running program");
+        note($"watching {self.changes.files.len} files (built in {since(self.al, t0)}); save a file to patch the running program");
+        self.changes.start();
         while (true) {
-            var changes = Changes{ .a = self.a, .files = self.files, .child = &child };
-            if (changes.wait()) |rc| {
+            const changes = &self.changes;
+            if (changes.wait(&child)) |rc| {
                 argv.deinit();
                 build.free_result(self.a, r);
                 return #trunc(u8, rc);
@@ -275,21 +330,23 @@ const Session = struct {
                 note($"can't patch C sources ({cs} changed); restart the program");
             } else {
                 // 只有这几个文件变了：留着的构建跟上磁盘时只看它们（说不准的时候照常全查）
-                live.only = if (changes.unsure) null else changes.changed.items;
+                live.only = if (changes.whole) null else changes.changed.items;
                 self.patch();
                 live.only = null;
             }
-            changes.changed.deinit(self.a);
         }
     }
 
-    // 沿用已有文件编译前的状态，编译期间又存盘的下一轮会被发现。删掉不再导入的文件。
+    // 沿用已有文件编译前的状态（编译期间又存盘的，监听线程已经记在 notified 上：一起带过来）。删掉不再导入的文件，
+    // 新的文件夹交给监听线程去盯。文件表两个线程都碰：在锁里换
     fn take_sources(self: *Session, r: build.Result) void {
-        var old: HashMap([]const u8, Stamp) = .{};
-        for file in self.files { old.put(self.a, file.path, file); }
+        const w = &self.changes;
         var cs: Set([]const u8) = .{};
         for path in r.c_sources { _ = cs.put(self.a, path); }
         const files = mem.alloc(self.a, Stamp, r.watched.len);
+        var old: HashMap([]const u8, Stamp) = .{};
+        w.mu.lock_raw();
+        for file in w.files { old.put(self.a, file.path, file); }
         for path, i in r.watched, [0..) {
             if (old.get(path)) |file| {
                 files[i] = file;
@@ -298,11 +355,15 @@ const Session = struct {
                 _ = files[i].refresh();
             }
             files[i].is_c = cs.contains(path);
+            const dir = io.path.parent(files[i].path);
+            if (!w.wanted.items.contains(dir)) w.wanted.push(self.a, dir); // 盯过的监听线程自己认得
         }
+        const was = w.files;
+        w.files = files;
+        w.mu.unlock();
         old.deinit(self.a);
         cs.deinit(self.a);
-        mem.free(self.a, self.files);
-        self.files = files;
+        mem.free(self.a, was);
     }
 
     fn remember(self: *Session, fp: []const u8) void {
