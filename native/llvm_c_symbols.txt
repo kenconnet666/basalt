@@ -997,3 +997,6 @@ LLVMInitializeAMDGPUTargetMC
 LLVMInitializeAMDGPUAsmPrinter
 LLVMInitializeAMDGPUAsmParser
 LLVMInitializeAMDGPUDisassembler
+LLVMCreateDisasmCPU
+LLVMSetDisasmOptions
+LLVMDisasmInstruction

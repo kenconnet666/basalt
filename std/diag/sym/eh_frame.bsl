@@ -359,8 +359,24 @@ pub fn fde_at(s: Section, at: usize) struct { next: usize, begin: ?u64 } {
     return .{ .next = e.end, .begin = e.begin };
 }
 
+/// pc（运行时的地址）所在的函数从哪到哪：按排好的 fdes 找；没有是 null
+pub fn function_at(s: Section, pc: u64) ?[2]u64 {
+    const at = pc -% s.bias;
+    var lo: usize = 0;
+    var hi = s.fdes.len;
+    while (lo < hi) { // 最后一个从 at 或者它前面开始的
+        const mid = (lo + hi) / 2;
+        if (s.fdes[mid].begin <= at) lo = mid + 1 else hi = mid;
+    }
+    if (lo == 0) return null;
+    const e = entry_at(s, s.fdes[lo - 1].at as usize, ~(0 as u64));
+    const begin = e.begin ?? return null;
+    if (at - begin >= e.size) return null;
+    return .{ begin +% s.bias, begin +% e.size +% s.bias };
+}
+
 // .eh_frame 里 at 开始的一项：end 是下一项的开头（0：读坏了、要停），是 FDE 的有 begin，覆盖 pc_rel 的带着那里的规则
-const Entry = struct { end: usize = 0, begin: ?u64 = null, rules: ?Rules = null };
+const Entry = struct { end: usize = 0, begin: ?u64 = null, size: u64 = 0, rules: ?Rules = null };
 
 fn entry_at(s: Section, at: usize, pc_rel: u64) Entry {
     if (at + 4 > s.data.len) return .{};
@@ -393,7 +409,7 @@ fn entry_at(s: Section, at: usize, pc_rel: u64) Entry {
     const pc_begin = c.encoded(enc, s.addr + c.at as u64);
     const pc_range = c.encoded(enc & 0x0f, 0);
     if (c.bad) return .{};
-    if (pc_rel < pc_begin or pc_rel >= pc_begin +% pc_range) return .{ .end, .begin = pc_begin };
+    if (pc_rel < pc_begin or pc_rel >= pc_begin +% pc_range) return .{ .end, .begin = pc_begin, .size = pc_range };
     if (cie.has_z) {
         const alen = c.uleb() as usize;
         c.at += alen;

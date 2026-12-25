@@ -843,6 +843,17 @@ pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![
     return out.to_owned_slice();
 }
 
+// addr 所在的函数从哪到哪：照模块的异常表（.pdata），没有调试信息的 DLL 也有
+pub fn os_function_range(d: *Debugger, addr: u64) ?[2]u64 {
+    load_modules(d);
+    for *m in d.mods.items {
+        if (addr < m.base or addr - m.base >= m.size as u64) continue;
+        const r = unwind.function_at(m, (addr - m.base) as u32) ?? return null;
+        return .{ m.base + r[0], m.base + r[1] };
+    }
+    return null;
+}
+
 // 没有符号的地址：导出它的 DLL 和函数名
 pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
     load_modules(d);

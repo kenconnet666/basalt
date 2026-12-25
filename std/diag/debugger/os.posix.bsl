@@ -889,6 +889,15 @@ fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
     return null;
 }
 
+// addr 所在的函数从哪到哪：照 .eh_frame，没有调试信息的库也有
+pub fn os_function_range(d: *Debugger, addr: u64) ?[2]u64 {
+    os_refresh(d);
+    for em in d.eh_mods.items {
+        if (addr >= em.lo and addr < em.hi) return eh_frame.function_at(em.section ?? return null, addr);
+    }
+    return null;
+}
+
 // DWARF 编号的寄存器在 user_regs_struct 里的下标
 const dwarf_regs = [_]usize{ r_rax, r_rdx, r_rcx, r_rbx, r_rsi, r_rdi, r_rbp, r_rsp, 9, 8, 7, 6, 3, 2, 1, 0 };
 

@@ -1,16 +1,21 @@
 // 调试适配器协议。和 LSP 共用分帧，DAP 的请求、响应和事件有自己的信封。
 // 一个进程服务一次 launch；所有操作系统调试事件都由启动调试目标的线程应答。
+// 看机器那一层的（寄存器、内存、反汇编、指令断点）在 std/diag/debugger/machine.bsl，这里只换成协议的样子；反汇编用 LLVM 的，头一次问才载。
 import std.core.fmt;
 import std.core.json;
 import std.core.mem;
+import std.core.base64;
 import std.core.text;
 import std.core.collections.{RawList};
 import std.diag.debugger;
+import std.diag.debugger.machine;
 import std.io;
 import std.io.process;
 import std.jsonrpc.framing;
 import std.thread;
 import std.thread.sync;
+import basalt.driver.debug as debug_command;
+import ..structure.{calls_at};
 
 const Request = struct { seq: u32, type_: []const u8, command: []const u8, arguments: ?json.Raw = null };
 // presentation_hint：deemphasize 的不是人要看的源码（panic 以后运行时里的几层）——VS Code 停下时选中第一层不是这样的
@@ -22,7 +27,9 @@ const Spec = struct {
     hit_condition: ?[]const u8 = null,
     log_message: ?[]const u8 = null, // 日志断点：到了不停，把这句话（{式子} 换成值）写到调试控制台接着跑
     data_id: []const u8 = "", // setDataBreakpoints：dataBreakpointInfo 给的那个
-    access_type: ?[]const u8 = null // write（默认）、read、readWrite
+    access_type: ?[]const u8 = null, // write（默认）、read、readWrite
+    instruction_reference: []const u8 = "", // setInstructionBreakpoints：哪条指令，再加 offset 个字节
+    offset: i64 = 0
 };
 const Arguments = struct {
     program: []const u8 = "",
@@ -49,6 +56,11 @@ const Arguments = struct {
     line: u32 = 0,
     column: u32 = 0,
     target_id: u32 = 0,
+    memory_reference: []const u8 = "", // readMemory、writeMemory、disassemble：0x 地址
+    offset: i64 = 0,
+    data: []const u8 = "", // writeMemory：base64
+    instruction_offset: i64 = 0,
+    instruction_count: usize = 0,
 };
 
 const Picked = struct { target: ?debugger.LocalValue = null, frame: ?SavedFrame = null };
@@ -64,14 +76,30 @@ const Frame = struct {
     presentation_hint: ?[]const u8 = null // subtle：调用栈里淡一点（panic 以后运行时里的几层）
 };
 const Raised = struct { id: []const u8, description: []const u8 };
-const Scope = struct { name: []const u8, variables_reference: u32, expensive: bool = false };
+const Scope = struct {
+    name: []const u8,
+    variables_reference: u32,
+    expensive: bool = false,
+    presentation_hint: ?[]const u8 = null
+};
 const Variable = struct {
     name: []const u8,
     value: []const u8,
     type_: []const u8,
     variables_reference: u32 = 0,
     named_variables: ?u32 = null,
-    indexed_variables: ?u32 = null
+    indexed_variables: ?u32 = null,
+    memory_reference: ?[]const u8 = null // 从哪看它的内存
+};
+// disassemble 的一条
+const Code = struct {
+    address: []const u8,
+    instruction_bytes: ?[]const u8 = null,
+    instruction: []const u8,
+    symbol: ?[]const u8 = null,
+    location: ?Source = null,
+    line: ?u32 = null,
+    presentation_hint: ?[]const u8 = null // invalid：那里没有指令（读不到、在函数前面）
 };
 // completions 的一项（label、text、start……），或者 gotoTargets 的一处（id、label、line）
 const Target = struct {
@@ -98,6 +126,18 @@ const Body = struct {
     supports_exception_info_request: ?bool = null,
     supports_goto_targets_request: ?bool = null,
     supports_completions_request: ?bool = null,
+    supports_step_in_targets_request: ?bool = null,
+    supports_read_memory_request: ?bool = null,
+    supports_write_memory_request: ?bool = null,
+    supports_disassemble_request: ?bool = null,
+    supports_instruction_breakpoints: ?bool = null,
+    supports_stepping_granularity: ?bool = null,
+    address: ?[]const u8 = null,
+    unreadable_bytes: ?usize = null,
+    data: ?[]const u8 = null,
+    bytes_written: ?usize = null,
+    instructions: ?[]const Code = null,
+    memory_reference: ?[]const u8 = null,
     completion_trigger_characters: ?[]const []const u8 = null,
     targets: ?[]const Target = null,
     exception_id: ?[]const u8 = null,
@@ -214,6 +254,9 @@ const SavedFrame = struct { tid: u32, index: usize, state: debugger.StackFrame, 
 // log：日志断点的那句话（归会话，撤断点时放）；空的是普通断点
 const Binding = struct { file: []const u8, id: u32, log: []u8 = &.{} };
 
+// 寄存器那一栏的号是栈帧的加上它：在栈帧的号和展开的值的号中间
+const registers_of: u32 = 0x20000000;
+
 const Session = struct {
     a: mem.Allocator,
     wire: Wire = .{},
@@ -221,6 +264,9 @@ const Session = struct {
     reader: ?thread.Thread(void) = null,
     bindings: RawList(Binding) = .{},
     data: RawList(u32) = .{}, // 数据断点（观察点）的编号
+    on_code: RawList(u32) = .{}, // 指令断点的编号
+    disassembler: ?machine.Disassembler = null,
+    calls: RawList([]u8) = .{}, // stepInTargets 给出去的几个函数名（目标的 id 是第几个加一）
     entry: ?u32 = null,
     started: bool = false,
     control: *Control,
@@ -240,6 +286,9 @@ const Session = struct {
         for b in self.bindings.items { if (b.log.len != 0) mem.free(self.a, b.log); }
         self.bindings.deinit(self.a);
         self.data.deinit(self.a);
+        self.on_code.deinit(self.a);
+        self.drop_calls();
+        self.calls.deinit(self.a);
         self.saved_frames.deinit(self.a);
         self.values.deinit(self.a);
         self.places.deinit(self.a);
@@ -415,6 +464,11 @@ const Session = struct {
     fn inspect(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
         const id = if (req.command == "variables") args.variables_reference else args.frame_id ?? 0;
+        if (req.command == "variables" and id >= registers_of and id < self.value_base) {
+            const at = (id - registers_of -| self.frame_base) as usize;
+            if (at >= self.saved_frames.items.len) return w.fail(req, "invalid or expired stack frame");
+            return self.registers(t, d, req, self.saved_frames.items[at]);
+        }
         if (req.command == "variables" and id >= self.value_base) {
             const index = (id - self.value_base) as usize;
             if (index >= self.values.items.len) {
@@ -426,7 +480,7 @@ const Session = struct {
                 w.fail(req, "cannot read fields");
                 return;
             };
-            self.variables(t, req, fields);
+            self.variables(t, d, req, fields);
             return;
         }
         var frame: ?SavedFrame = null;
@@ -438,7 +492,13 @@ const Session = struct {
             frame = self.saved_frames.items[(id - self.frame_base) as usize];
         }
         if (req.command == "scopes") {
-            w.reply(req, .{ .scopes = &.{.{ .name = "Locals", .variables_reference = id }} });
+            w.reply(req, .{ .scopes = &.{
+                .{ .name = "Locals", .variables_reference = id, .presentation_hint = "locals" },
+                .{
+                    .name = "Registers", .variables_reference = id + registers_of, .expensive = true,
+                    .presentation_hint = "registers"
+                }
+            } });
             return;
         }
         const previous = d.tid;
@@ -472,7 +532,7 @@ const Session = struct {
             d.tid = previous;
             return;
         }
-        self.variables(t, req, named_page(locals, args));
+        self.variables(t, d, req, named_page(locals, args));
     }
 
     // 改值。setVariable：variablesReference 是一帧的局部变量或者一个展开了的值，name 是里面的一项；
@@ -645,7 +705,9 @@ const Session = struct {
         return id;
     }
 
-    fn variables(self: *Session, t: mem.Allocator, req: Request, locals: []const debugger.LocalValue) void {
+    fn variables(
+        self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, locals: []const debugger.LocalValue
+    ) void {
         const vars = mem.alloc(t, Variable, locals.len);
         for v, i in locals, [0..) {
             vars[i] = .{
@@ -654,10 +716,153 @@ const Session = struct {
                 .type_ = v.type_name,
                 .variables_reference = self.reference(v),
                 .named_variables = named_count(v),
-                .indexed_variables = if (v.ref.count == 0) null else v.ref.count
+                .indexed_variables = if (v.ref.count == 0) null else v.ref.count,
+                .memory_reference = if (machine.memory_of(d, &v)) |at| fmt.alloc_print(t, $"0x{at:x}") else null
             };
         }
         self.wire.reply(req, .{ .variables = vars });
+    }
+
+    fn registers(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, frame: SavedFrame) void {
+        const previous = d.tid;
+        d.tid = frame.tid;
+        defer d.tid = previous;
+        const xs = machine.registers(d, t, &frame.state);
+        const vars = mem.alloc(t, Variable, xs.len);
+        for *o, r in vars, xs {
+            const at = fmt.alloc_print(t, $"0x{r.value:x}");
+            o.* = .{
+                .name = r.name, .type_ = "u64", .memory_reference = at,
+                .value = if (r.note.len != 0) fmt.alloc_print(t, $"{at}  {r.note}") else at
+            };
+        }
+        self.wire.reply(req, .{ .variables = vars });
+    }
+
+    // 0x 地址，再加几个字节
+    fn address(reference: []const u8, offset: i64) ?u64 {
+        if (!reference.starts_with("0x")) return null;
+        const at = fmt.parse_int(u64, reference[2..], 16) catch return null;
+        return at +% #bit_cast(u64, offset);
+    }
+
+    fn read_memory(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        const at = address(args.memory_reference, args.offset) ?? return w.fail(req, "expected a 0x… memory reference");
+        const want = #min(args.count, 1 << 20);
+        const bytes = machine.memory(d, t, at, want);
+        const out = mem.alloc(t, u8, base64.encoded_len(bytes.len));
+        w.reply(req, .{
+            .address = fmt.alloc_print(t, $"0x{at:x}"), .data = base64.encode(out, bytes),
+            .unreadable_bytes = if (bytes.len < want) want - bytes.len else null
+        });
+    }
+
+    fn write_memory(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        const at = address(args.memory_reference, args.offset) ?? return w.fail(req, "expected a 0x… memory reference");
+        const buf = mem.alloc(t, u8, args.data.len);
+        const n = base64.decode(buf, args.data) catch return w.fail(req, "expected base64 data");
+        machine.write(d, at, buf[0..n]) catch return w.fail(req, "can't write to that memory");
+        w.reply(req, .{ .bytes_written = n });
+    }
+
+    // 从 memoryReference 那条起往后 instructionOffset 条（负的是往前）开始、一共 instructionCount 条。往前要从函数的开头数起：
+    // 指令长短不一，倒着读不出来；函数前面的没有，标成 invalid 补够个数（协议要求）
+    fn disassemble(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        const at = address(args.memory_reference, args.offset) ?? return w.fail(req, "expected a 0x… memory reference");
+        if (self.disassembler == null) self.disassembler = debug_command.disassembler(d);
+        const how = self.disassembler ?? return w.fail(req, "there's no disassembler here (LLVM isn't available)");
+        const count = #min(args.instruction_count, 4096);
+        const before: usize = if (args.instruction_offset < 0) #abs(args.instruction_offset) as usize else 0;
+        const after: usize = if (args.instruction_offset > 0) args.instruction_offset as usize else 0;
+        @allow(.deinit) // 在这次请求的区里
+        var code: RawList(machine.Instruction) = .{};
+        if (before != 0) if (machine.function_range(d, at)) |r| {
+            const head = machine.disassemble(d, t, &how, r[0], (at - r[0]) as usize); // 一条至少一个字节：够数到 at
+            var n: usize = 0;
+            while (n < head.len and head[n].addr < at) n += 1;
+            code.append_slice(t, head[n -| before .. n]);
+        };
+        const missing = before - code.items.len;
+        if (count > before) {
+            const xs = machine.disassemble(d, t, &how, at, count - before + after);
+            code.append_slice(t, xs[#min(after, xs.len)..]);
+        }
+        const out = mem.alloc(t, Code, count);
+        var line: u32 = 0;
+        for *o, i in out, [0..) {
+            if (i < missing or i - missing >= code.items.len) {
+                const nowhere = if (i < missing) at -% (missing - i) as u64 else at +% i as u64;
+                o.* = .{
+                    .address = fmt.alloc_print(t, $"0x{nowhere:x}"),
+                    .instruction = "",
+                    .presentation_hint = "invalid"
+                };
+                continue;
+            }
+            const x = &code.items[i - missing];
+            @allow(.deinit) // 在这次请求的区里
+            var hex: RawList(u8) = .{};
+            for b in x.bytes { hex.append_slice(t, fmt.alloc_print(t, $"{b:02x} ")); }
+            o.* = .{
+                .address = fmt.alloc_print(t, $"0x{x.addr:x}"), .instruction_bytes = hex.items.trim_end(),
+                .instruction = x.text,
+                .symbol = if (x.func.len != 0 and x.offset == 0) x.func else null
+            };
+            if (x.line != 0 and x.line != line) { // 换了源码行才写
+                line = x.line;
+                o.location = .{ .path = x.file, .name = io.path.file_name(x.file) };
+                o.line = x.line;
+            }
+        }
+        w.reply(req, .{ .instructions = out });
+    }
+
+    fn install_code(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        for id in self.on_code.items { d.clear_break(id); }
+        self.on_code.clear();
+        const result = mem.alloc(t, Break, args.breakpoints.len);
+        for bp, j in args.breakpoints, [0..) {
+            result[j] = .{ .message = "can't put a breakpoint there" };
+            const at = address(bp.instruction_reference, bp.offset) ?? continue;
+            const id = d.break_address(at) catch continue;
+            if (bp.condition) |cond| {
+                if (cond.len != 0) d.set_condition(id, cond) catch {
+                    result[j].message = "expected a comparison between integer expressions";
+                    d.clear_break(id);
+                    continue;
+                };
+            }
+            self.on_code.push(self.a, id);
+            result[j] = .{ .id, .verified = true };
+        }
+        self.wire.reply(req, .{ .breakpoints = result });
+    }
+
+    fn drop_calls(self: *Session) void {
+        for x in self.calls.items { mem.free(self.a, x); }
+        self.calls.clear();
+    }
+
+    // 这一层停着的那一句里写着的调用，照写的先后；挑一个，stepIn 带着它的号来
+    fn step_in_targets(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        self.drop_calls();
+        const id = args.frame_id ?? 0;
+        if (id < self.frame_base or (id - self.frame_base) as usize >= self.saved_frames.items.len)
+            return w.fail(req, "invalid or expired stack frame");
+        const frame = self.saved_frames.items[(id - self.frame_base) as usize];
+        const loc = d.locate(t, frame.state.source_pc(frame.physical)) ?? return w.reply(req, .{ .targets = &.{} });
+        const source = io.read_file(io.blocking(), t, loc.file) catch return w.reply(req, .{ .targets = &.{} });
+        @allow(.deinit) // 在这次请求的区里
+        var targets: RawList(Target) = .{};
+        for name in calls_at(t, source, loc.line) {
+            self.calls.push(self.a, mem.dupe(self.a, u8, name));
+            targets.push(t, .{ .id = self.calls.items.len as u32, .label = name });
+        }
+        w.reply(req, .{ .targets = targets.items });
     }
 
     // 停在异常上时怎么说：运行时自己停进来的（panic、断言没过）说它的话，别的给异常号和地址
@@ -681,6 +886,7 @@ const Session = struct {
         self.value_base += #trunc(u32, self.values.items.len);
         self.values.clear();
         self.places.clear();
+        self.drop_calls();
     }
 
     // 执行点能不能挪到那一行（编辑器的“跳到光标处”）：能的给一个目标，不能的（没有代码、在别的函数里）是空的
@@ -742,6 +948,11 @@ const Session = struct {
 
     fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
         const w = &self.wire;
+        const into: []const u8 = if (cmd == "stepIn"
+                and args.target_id != 0
+                and args.target_id as usize <= self.calls.items.len)
+            mem.dupe(t, u8, self.calls.items[args.target_id - 1])
+            else ""; // 挑着步入：只进叫它的
         self.forget();
         self.stopped = false;
         self.raised = null;
@@ -755,8 +966,9 @@ const Session = struct {
             ctrl.gate.unlock();
             const result = (if (going or again) d.resume()
                 else if (cmd == "stepOut") d.step_out(t)
-                else if (args.granularity == "instruction") d.step()
+                else if (args.granularity == "instruction") (if (cmd == "next") d.next_instruction() else d.step())
                 else if (cmd == "next") d.next_line(t)
+                else if (into.len != 0) d.step_into(t, into)
                 else d.step_line(t));
             ctrl.gate.lock_raw();
             ctrl.running = false;
@@ -843,7 +1055,10 @@ const Session = struct {
                 .supports_evaluate_for_hovers = true,
                 .supports_terminate_request = true, .supports_set_variable = true, .supports_set_expression = true,
                 .supports_data_breakpoints = true, .supports_exception_info_request = true,
-                .supports_goto_targets_request = true,
+                .supports_goto_targets_request = true, .supports_step_in_targets_request = true,
+                .supports_read_memory_request = true, .supports_write_memory_request = true,
+                .supports_disassemble_request = true, .supports_instruction_breakpoints = true,
+                .supports_stepping_granularity = true,
                 .supports_completions_request = true, .completion_trigger_characters = &.{"."} });
             return;
         }
@@ -864,6 +1079,7 @@ const Session = struct {
         if (cmd == "setBreakpoints" or cmd == "setFunctionBreakpoints") { self.install(t, d, req, args); return; }
         if (cmd == "setDataBreakpoints") { self.install_data(t, d, req, args); return; }
         if (cmd == "setExceptionBreakpoints") { w.reply(req, .{}); return; }
+        if (cmd == "setInstructionBreakpoints") { self.install_code(t, d, req, args); return; }
         if (cmd == "threads") {
             const threads = mem.alloc(t, Thread, d.tids.items.len);
             for id, i in d.tids.items, [0..) {
@@ -889,6 +1105,10 @@ const Session = struct {
         if (cmd == "gotoTargets") { self.goto_targets(d, req, args); return; }
         if (cmd == "goto") { self.goto_target(t, d, req, args); return; }
         if (cmd == "completions") { self.completions(t, d, req, args); return; }
+        if (cmd == "readMemory") { self.read_memory(t, d, req, args); return; }
+        if (cmd == "writeMemory") { self.write_memory(t, d, req, args); return; }
+        if (cmd == "disassemble") { self.disassemble(t, d, req, args); return; }
+        if (cmd == "stepInTargets") { self.step_in_targets(t, d, req, args); return; }
         if (cmd == "exceptionInfo") {
             if (self.raised == null) { w.fail(req, "not stopped on an exception"); return; }
             const x = self.raised_text(t, d);
@@ -956,7 +1176,8 @@ const Control = struct {
             if (session.feed(req)) return true;
             const adjust = req.command == "setBreakpoints"
                 or req.command == "setFunctionBreakpoints"
-                or req.command == "setDataBreakpoints";
+                or req.command == "setDataBreakpoints"
+                or req.command == "setInstructionBreakpoints";
             if (!stop and !adjust and req.command != "pause") {
                 session.wire.fail(req, "program is running");
                 return true;

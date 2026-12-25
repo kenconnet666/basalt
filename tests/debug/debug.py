@@ -8,6 +8,7 @@ Windows 读 PDB，Linux 和 macOS 读 DWARF。自研 CLI 和 DAP 共用断点、
 每一项打 ok / FAIL，最后一行汇总；有 FAIL 时退出码 1。lldb 的完整输出写在 build/debug-info/ 里。
 """
 import os
+import base64
 import json
 import threading
 import tempfile
@@ -419,7 +420,74 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False, panic=False, feed=False):
+# 看机器那一层：命令行的 into NAME、reg、x、disas，和编辑器协议里的寄存器一栏、readMemory、disassemble、指令断点、stepInTargets。
+# machine.bsl：26 行是 draw(size(4), tint(7), name)，18 行是 draw 的体
+def machine_cli(basalt, exe):
+    script = ('b machine.bsl:26\nc\ninto draw\nlocals\nreg rip\nreg nope\nx name\nx rsp + 8 16\nx c\nx 0x10\ndisas\n'
+              'disas size 4\nup\nreg rbx\nx data\nq\n')
+    r = subprocess.run([basalt, 'debug', '--exe', exe], input=script, capture_output=True, cwd=ROOT, text=True,
+                       encoding='utf-8', errors='replace', timeout=60)
+    out = r.stdout
+    check('一行里几个调用，挑着步入 draw（size、tint 跑过去）', out, r'machine\.main .*machine\.bsl:26.*machine\.draw .*machine\.bsl:18')
+    check('进去以后参数都读得到', out, r'param n: u32 = 8.*c: machine\.Color = \{ r = 7, g = 8, b = 9 \}.*"hello, basalt" len=13')
+    check('寄存器带着在哪个函数里；没有的说清楚', out, r"rip    = 0x[0-9a-f]+ \(\d+\)  <machine\.draw \+ 0x[0-9a-f]+>.*error: no register 'nope'")
+    check('切片看它的元素、栈顶往上看 16 个字节', out,
+          r'68 65 6c 6c 6f 2c 20 62  61 73 61 6c 74 +\|hello, basalt\|.*0x[0-9a-f]+ ( [0-9a-f]{2}){8} ( [0-9a-f]{2}){8}  \|.{16}\|')
+    check('结构体看它自己；读不到的说一声', out, r"07 08 09 +\|\.\.\.\|.*error: can't read memory at 0x10")
+    check('反汇编标着源码行和停着的那条', out,
+          r'machine\.bsl:17 \(machine\.draw\).*<\+0x0>  push rbp.*machine\.bsl:18 \(machine\.draw\)\s+=> 0x[0-9a-f]+ <\+0x[0-9a-f]+>')
+    check('按名字反汇编；调用后面写着函数名', out, r'machine\.bsl:7 \(machine\.size\).*call bs_panic|machine\.bsl:7 \(machine\.size\)')
+    check('外层看得到调用前后不变的寄存器、自己的数组', out, r'#1 machine\.main.*rbx    = 0x.*09 00 00 00 07 00 00 00  03 00 00 00 04 00 00 00')
+
+
+def machine_dap(request, event, src):
+    line = 26
+    assert request('setBreakpoints', source=src, breakpoints=[{'line': line}])['breakpoints'][0]['verified']
+    request('configurationDone')
+    tid = event('stopped')['threadId']
+    top = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
+    # 挑着步入
+    targets = {t['label']: t['id'] for t in request('stepInTargets', frameId=top['id'])['targets']}
+    assert list(targets) == ['draw', 'size', 'tint'], targets
+    request('stepIn', threadId=tid, targetId=targets['draw'])
+    assert event('stopped')['reason'] == 'step'
+    top = request('stackTrace', threadId=tid, levels=2)['stackFrames'][0]
+    assert top['name'] == 'machine.draw' and top['line'] == 18, top
+    # 寄存器单独一栏
+    scopes = request('scopes', frameId=top['id'])['scopes']
+    assert [s['name'] for s in scopes] == ['Locals', 'Registers'] and scopes[1]['expensive'], scopes
+    regs = {r['name']: r['value'] for r in request('variables', variablesReference=scopes[1]['variablesReference'])['variables']}
+    pc = top['instructionPointerReference']
+    assert regs['rip'].startswith(pc + '  machine.draw') and len(regs) == 18, regs
+    # 内存：从变量那里看
+    names = {v['name']: v for v in request('variables', variablesReference=scopes[0]['variablesReference'])['variables']}
+    got = request('readMemory', memoryReference=names['name']['memoryReference'], count=13)
+    assert base64.b64decode(got['data']) == b'hello, basalt' and 'unreadableBytes' not in got, got
+    n = names['n']['memoryReference']
+    assert request('writeMemory', memoryReference=n, data=base64.b64encode(b'\x05\0\0\0').decode())['bytesWritten'] == 4
+    assert request('evaluate', frameId=top['id'], expression='n')['result'] == '5'
+    assert request('readMemory', memoryReference='0x10', count=4)['unreadableBytes'] == 4
+    # 反汇编：停着的那条往前 3 条、一共 8 条；断点写进去的字节不该露出来
+    code = request('disassemble', memoryReference=pc, instructionOffset=-3, instructionCount=8)['instructions']
+    assert len(code) == 8 and code[3]['address'] == pc and code[3]['line'] == 18, code
+    assert all(c['instruction'] for c in code) and code[3]['location']['path'].endswith('machine.bsl'), code
+    far = request('disassemble', memoryReference=pc, instructionOffset=-200, instructionCount=4)['instructions']
+    assert len(far) == 4 and far[0]['presentationHint'] == 'invalid', far
+    # 在后面那条指令上下断点，跑到它；按指令走一步正好是下一条
+    at = request('setInstructionBreakpoints', breakpoints=[{'instructionReference': code[4]['address']}, {'instructionReference': 'zz'}])
+    assert [b['verified'] for b in at['breakpoints']] == [True, False], at
+    request('continue', threadId=tid)
+    assert event('stopped')['reason'] == 'breakpoint'
+    here = lambda: request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]['instructionPointerReference']
+    assert here() == code[4]['address']
+    request('setInstructionBreakpoints', breakpoints=[])
+    request('next', threadId=tid, granularity='instruction')
+    assert event('stopped')['reason'] == 'step' and here() == code[5]['address']
+    request('setBreakpoints', source=src, breakpoints=[])
+    request('continue', threadId=tid)
+
+
+def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False, panic=False, feed=False, machine=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -506,6 +574,15 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
             return
         request('launch', program=hello, cwd=ROOT, args=[])
         event('initialized')
+        if machine:
+            machine_dap(request, event, {'path': os.path.join(ROOT, 'tests', 'debug', 'machine.bsl')})
+            assert event('exited')['exitCode'] == 0
+            assert ''.join(output).strip() == '25 7', output  # n 改成了 5：5 + 7 + 13
+            event('terminated')
+            request('disconnect')
+            assert p.wait(timeout=5) == 0
+            print('ok   自研 DAP 挑着步入、看寄存器、读写内存、反汇编、在一条指令上下断点')
+            return
         if panic:  # div_zero.bsl：panic 时停住，说的是 panic 的话；运行时里的几层标成次要的，第一层不次要的是出事的那一行
             request('configurationDone')
             stop = event('stopped')
@@ -771,6 +848,10 @@ def main():
         dap(basalt, os.path.join(OUT, 'values' + ('.exe' if sys.platform == 'win32' else '')), values=True)
         if sys.platform != 'darwin':  # macOS 上还没验证
             dap(basalt, build(basalt, 'tests/cases/run/div_zero.bsl'), panic=True)
+        if x64:
+            exe = build(basalt, 'tests/debug/machine.bsl')
+            machine_cli(basalt, exe)
+            dap(basalt, exe, machine=True)
         dap(basalt, probe, interrupt=True)
         if sys.platform != 'darwin':  # macOS 的调试接口还没接标准输入
             dap(basalt, probe, feed=True)

@@ -17,7 +17,11 @@
                                整句是调用时去调程序里的函数：p add(1, n)、p list.len()、局部的闭包 p scaled(2)（call.bsl）
   set NAME = VALUE             改变量、字段、元素的值（n + 1、true、.blue、null）
   continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
-  bt（where）  locals（l）  threads  thread TID  reg 名字（rax rbx rcx rdx rsi rdi rbp rsp rip eflags）
+  into NAME                    这一行里有几个调用时只进叫 NAME 的那个（draw(size(), color()) 里直接进 draw）
+  bt（where）  locals（l）  threads  thread TID
+  reg [名字]                   选中的那一层的寄存器（外层的只有调用前后不变的那几个）
+  x WHERE [N]                  看内存：WHERE 是 0x 地址、寄存器（rsp + 16）、变量（切片看它的元素，指针看它指着的）；N 个字节
+  disas [FUNC | 0x地址] [N]    反汇编：不写是现在这个函数，=> 是停着的那条；break *0x地址 在一条指令上下断点
   input TEXT                   往程序的标准输入写一行（TEXT 加换行；它停着也行，接着跑时读到）      eof   关掉它的标准输入
                                （launch_captured 起的才接着：编辑器、MCP 里；终端里直接调试时程序自己读终端）
   quit（q）
@@ -26,7 +30,9 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
-import ..debugger.{Debugger, Event, Reg, LocalValue, SourceFrame, assign_problem, call_problem, is_call};
+import ..debugger.{Debugger, Event, LocalValue, SourceFrame, StackFrame, assign_problem, call_problem, is_call};
+import ..debugger.machine;
+import ..debugger.machine.{Disassembler, Instruction};
 
 pub const Result = struct { text: []const u8, quit: bool = false };
 
@@ -36,6 +42,7 @@ pub const Cli = struct {
     exit_code: ?u32 = null,
     frame: usize = 0,
     out: RawList(u8) = .{}, // 最近一条命令的输出（下一条命令开头清掉）
+    disassembler: ?Disassembler = null, // disas 要的：std 里不带，编译器接上 LLVM 的
     logs: RawList(Log) = .{}, // 日志断点的那句话（log ID MESSAGE）：到了不停，打一句接着跑
 
     const Log = struct { id: u32, text: []u8 };
@@ -178,7 +185,7 @@ pub const Cli = struct {
         } else if (cmd == "next" or cmd == "n") {
             self.report(t, self.d.next_line(t));
         } else if (cmd == "into" or cmd == "i") {
-            self.report(t, self.d.step_line(t));
+            self.report(t, if (arg.len == 0) self.d.step_line(t) else self.d.step_into(t, arg));
         } else if (cmd == "finish" or cmd == "f") {
             self.report(t, self.d.step_out(t));
         } else if (cmd == "bt" or cmd == "where") {
@@ -210,6 +217,10 @@ pub const Cli = struct {
                 self.frame = 0;
                 self.putf("ok");
             } else |_| self.putf("error: no such thread");
+        } else if (cmd == "x") {
+            self.cmd_memory(t, arg);
+        } else if (cmd == "disas") {
+            self.cmd_disas(t, arg);
         } else if (cmd == "reg") {
             self.cmd_reg(t, arg);
         } else if (cmd == "set") {
@@ -309,6 +320,12 @@ pub const Cli = struct {
     fn set_break(self: *Cli, t: mem.Allocator, arg: []const u8, word: []const u8) ?u32 {
         if (arg.len == 0) {
             self.putf(fmt.alloc_print(t, $"error: {word} FUNC or {word} FILE:LINE"));
+            return null;
+        }
+        if (arg.starts_with("*0x")) { // 一条指令的地址
+            const addr = fmt.parse_int(u64, arg[3..], 16) catch 0;
+            if (addr != 0) if (self.d.break_address(addr)) |id| return id else |_| {};
+            self.putf(fmt.alloc_print(t, $"error: can't put a breakpoint at {arg[1..]}"));
             return null;
         }
         var colon: ?usize = null;
@@ -501,33 +518,88 @@ pub const Cli = struct {
         }
     }
 
+    // 选中的那一层（bt 里的第几层）
+    fn selected_frame(self: *Cli, t: mem.Allocator) ?StackFrame {
+        const frames = self.d.source_stack(t, self.frame + 1) catch return null;
+        return if (self.frame < frames.len) frames[self.frame].state else null;
+    }
+
     fn cmd_reg(self: *Cli, t: mem.Allocator, arg: []const u8) void {
-        const r: Reg = if (posix.darwin) if (arg == "pc") .rip
-            else if (arg == "sp") .rsp
-            else if (arg == "fp") .rbp
-            else if (arg == "cpsr") .eflags
-            else {
-                self.putf("error: reg pc sp fp cpsr");
-                return;
-            } else if (arg == "rax") .rax
-            else if (arg == "rbx") .rbx
-            else if (arg == "rcx") .rcx
-            else if (arg == "rdx") .rdx
-            else if (arg == "rsi") .rsi
-            else if (arg == "rdi") .rdi
-            else if (arg == "rbp") .rbp
-            else if (arg == "rsp") .rsp
-            else if (arg == "rip") .rip
-            else if (arg == "eflags") .eflags
-            else {
-                self.putf("error: reg rax rbx rcx rdx rsi rdi rbp rsp rip eflags");
-                return;
-            };
-        const v = self.d.reg(r) catch {
-            self.putf("error: can't read the register");
-            return;
-        };
-        self.putf(fmt.alloc_print(t, $"{arg} = 0x{v:x} ({v})"));
+        const frame = self.selected_frame(t) ?? return self.putf("error: can't read the registers");
+        var found = false;
+        for r in machine.registers(self.d, t, &frame) {
+            if (arg.len != 0 and arg != r.name) continue;
+            found = true;
+            const note = if (r.note.len != 0) fmt.alloc_print(t, $"  <{r.note}>") else "";
+            self.putf(fmt.alloc_print(t, $"{r.name:<6} = 0x{r.value:x} ({r.value}){note}"));
+        }
+        if (!found) self.putf(fmt.alloc_print(
+            t, $"error: no register '{arg}' known in this frame (outer frames know only the ones a call keeps)"
+        ));
+    }
+
+    // x WHERE [N]：最后一个词是数时它是几个字节（x rsp + 16 32）
+    fn cmd_memory(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        var what = arg;
+        var n: ?usize = null;
+        if (arg.last_index_of(" ")) |at| {
+            const before = arg[0..at].trim_end();
+            const op = before.ends_with("+") or before.ends_with("-");
+            if (!op) if (fmt.parse_int(usize, arg[at + 1 ..], 0)) |x| {
+                n = x;
+                what = before;
+            } else |_| {};
+        }
+        if (what.len == 0) return self.putf("error: x WHERE [BYTES], where WHERE is 0x…, a register or a variable");
+        const frame = self.selected_frame(t) ?? return self.putf("error: can't read the registers");
+        const vars = self.selected_locals(t) catch &.{};
+        const at = machine.area(self.d, t, &frame, vars, what)
+            ?? return self.putf(fmt.alloc_print(
+                t, $"error: '{what}' isn't an address, a register or a variable in memory"
+            ));
+        const want = n ?? #min(at.len ?? 64, 256) as usize;
+        const bytes = machine.memory(self.d, t, at.addr, #min(want, 65536));
+        if (bytes.len == 0) return self.putf(fmt.alloc_print(t, $"error: can't read memory at 0x{at.addr:x}"));
+        self.put(machine.dump(t, at.addr, bytes));
+    }
+
+    fn cmd_disas(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        const how = self.disassembler ?? return self.putf("error: there's no disassembler here (use 'basalt debug')");
+        var pos: usize = 0;
+        const word = next_word(arg, &pos);
+        const count = fmt.parse_int(usize, rest(arg, pos), 10) catch null;
+        const now = self.d.pc() catch 0;
+        var at = now;
+        if (word.starts_with("0x")) {
+            at = fmt.parse_int(u64, word[2..], 16) catch return self.putf("error: disas [FUNC | 0xADDRESS] [COUNT]");
+        } else if (word.len != 0) {
+            @allow(.deinit) // 在这条命令的区里
+            var all: RawList(u64) = .{};
+            self.d.find_functions(t, word, &all) catch {};
+            if (all.items.len == 0) return self.putf(fmt.alloc_print(t, $"error: no function named '{word}'"));
+            at = all.items[0];
+        } else if (self.selected_frame(t)) |f| {
+            at = f.source_pc(self.frame);
+        }
+        const code = if (word.starts_with("0x")) machine.disassemble(self.d, t, &how, at, count ?? 16)
+            else machine.disassemble_function(self.d, t, &how, at, count ?? 400);
+        if (code.len == 0) return self.putf(fmt.alloc_print(t, $"error: can't read memory at 0x{at:x}"));
+        self.put_code(t, code, now);
+    }
+
+    // 换了源码行时先写一行是哪
+    fn put_code(self: *Cli, t: mem.Allocator, code: []const Instruction, now: u64) void {
+        var line: u32 = 0;
+        var func: []const u8 = "";
+        for x in code {
+            if (x.line != 0 and (x.line != line or x.func != func)) {
+                self.putf(fmt.alloc_print(t, $"{last_part(x.file)}:{x.line} ({x.func})"));
+                line = x.line;
+                func = x.func;
+            }
+            const mark = if (x.addr == now) "=>" else "  ";
+            self.putf(fmt.alloc_print(t, $"{mark} 0x{x.addr:x} <+0x{x.offset:x}>  {x.text}"));
+        }
     }
 
     // 硬件观察点的长度取调试信息中的真实大小，拒绝截断大结构体。
@@ -678,7 +750,15 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     try #expect(contains(bt, "#0 "));
     try #expect(contains(bt, "debuggee_two"));
     try #expect(contains((cli.execute("threads")).text, "* "));
-    try #expect(contains((cli.execute("reg rip")).text, "rip = 0x"));
+    try #expect(contains((cli.execute("reg rip")).text, "rip    = 0x")
+        and contains((cli.execute("reg rip")).text, "debuggee_two"));
+    try #expect(contains((cli.execute("reg")).text, "rsp    = 0x")
+        and contains((cli.execute("reg nope")).text, "error: no register"));
+    // 内存、反汇编（反汇编器由编译器接，这里没有）
+    const top = (cli.execute("x rsp 32")).text;
+    try #expect(top.count("\n") == 2 and contains(top, "  |") and contains((cli.execute("x")).text, "error: x WHERE"));
+    try #expect(contains((cli.execute("disas")).text, "no disassembler")
+        and contains((cli.execute("b *0x1")).text, "error:"));
     // 按行单步：还在这个函数里
     const nx = (cli.execute("next")).text;
     try #expect(contains(nx, "debugger/index.bsl:") or contains(nx, "debugger\\index.bsl:"));

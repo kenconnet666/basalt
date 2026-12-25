@@ -568,6 +568,12 @@ pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     }
 }
 
+// 函数的起止还没接（__unwind_info）
+pub fn os_function_range(d: *Debugger, addr: u64) ?[2]u64 {
+    _ = .{ d, addr };
+    return null;
+}
+
 pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![]StackFrame {
     _ = top;
     return os_stack(d, a, max);

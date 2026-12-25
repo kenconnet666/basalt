@@ -131,6 +131,12 @@ fn short_string(m: Mem, addr: u64, buf: []u8) ?[]u8 {
     return buf;
 }
 
+/// 异常表里管着 rva 的那个函数从哪到哪（都是 rva）；没有是 null（叶子函数可以不写）
+pub fn function_at(mod: *const Module, rva: u32) ?[2]u32 {
+    const f = find_func(mod, rva) ?? return null;
+    return .{ f.begin, f.end };
+}
+
 const Func = struct { begin: u32, end: u32, info: u32 };
 
 fn find_func(mod: *const Module, rva: u32) ?Func {

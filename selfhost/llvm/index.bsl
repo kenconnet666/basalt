@@ -4,6 +4,7 @@ pub import .body;
 pub import .cabi;
 pub import .coverage;
 pub import .debug;
+pub import .disasm;
 pub import .emit;
 pub import .intrinsics;
 pub import .llvm;

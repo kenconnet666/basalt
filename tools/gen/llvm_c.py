@@ -277,6 +277,8 @@ def main():
             if arch in NO_ASM_TARGETS and part in ("AsmParser", "Disassembler"):
                 continue
             registers.append("LLVMInitialize" + arch + part)
+    # 反汇编（Disassembler.h）：只有 selfhost/llvm/disasm.bsl 用，也是按名字取
+    registers += ["LLVMCreateDisasmCPU", "LLVMSetDisasmOptions", "LLVMDisasmInstruction"]
 
     out = []
     out.append("//*\nLLVM 的 C 接口（llvm-c）的绑定，tools/gen/llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。\n"

@@ -7,8 +7,9 @@ import std.core.fmt;
 import std.core.collections.{List};
 import std.diag.log;
 import std.diag.debugger;
-import std.diag.debugger_cli.{Cli};
+import std.diag.debugger_cli.{Cli, Result};
 import basalt.platform.toolchain;
+import basalt.llvm.disasm;
 
 pub const supported = (builtin.arch == "x86_64" and (builtin.os == .windows or builtin.os == .linux))
     or (builtin.os == .macos and builtin.arch == "aarch64");
@@ -43,6 +44,18 @@ pub fn run(a: mem.Allocator, exe: []const u8, args: []const []const u8, opts: Op
     return run_commands(&cli, exe, opts);
 }
 
+/// 执行一条命令；头一次要反汇编时才载 LLVM
+pub fn execute(cli: *Cli, command: []const u8) Result {
+    if (cli.disassembler == null and command.trim_start().starts_with("disas"))
+        cli.disassembler = disassembler(cli.d);
+    return cli.execute(command);
+}
+
+/// 给 d 用的反汇编器（LLVM 的）；没有是 null
+pub fn disassembler(d: *debugger.Debugger) ?debugger.machine.Disassembler {
+    return disasm.open(mem.c_allocator(), d);
+}
+
 fn run_commands(cli: *Cli, exe: []const u8, opts: Options) u8 {
     var buf: [4096]u8 = undefined;
     var line: [16384]u8 = undefined;
@@ -57,7 +70,7 @@ fn run_commands(cli: *Cli, exe: []const u8, opts: Options) u8 {
             return 1;
         });
         if (command == null) return 0;
-        const result = cli.execute(command);
+        const result = execute(cli, command);
         out.write(result.text) catch return 1;
         out.flush() catch return 1;
         if (opts.batch and result.text.starts_with("error:")) return 1;

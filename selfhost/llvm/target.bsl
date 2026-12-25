@@ -23,7 +23,7 @@ const backends = [_][]const u8{
     "X86", "AArch64", "AMDGPU", "ARM", "AVR", "BPF", "Hexagon", "Lanai", "LoongArch", "MSP430", "Mips", "NVPTX",
     "PowerPC", "RISCV", "SPIRV", "Sparc", "SystemZ", "VE", "WebAssembly", "XCore"
 };
-const parts = [_][]const u8{ "TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser" };
+const parts = [_][]const u8{ "TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler" };
 
 var registered = false;
 

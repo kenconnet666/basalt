@@ -12,7 +12,7 @@ Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList, HashMap};
-import ..sym.frame.{Frame, offset_address};
+import ..sym.frame.{Frame, name_match, offset_address};
 import ..sym.pe;
 import ..sym.elf;
 import ..sym.macho;
@@ -24,6 +24,7 @@ import .debugserver;
 import .call;
 import .complete;
 pub import .complete.{Completion, Word, WordKind};
+pub import .machine;
 pub import .profile;
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
 import .values;
@@ -583,6 +584,11 @@ pub const Debugger = struct {
     }
 
     // 新的一个断点，落在 addr（那里已经有别的断点也是新的一个：各有各的条件）
+    /// 在一条指令的地址上下断点（反汇编里点的）
+    pub fn break_address(self: *Debugger, addr: u64) !u32 {
+        return self.add_break(addr);
+    }
+
     fn add_break(self: *Debugger, addr: u64) !u32 {
         const id = self.next_id;
         try self.attach(id, addr, false);
@@ -726,6 +732,15 @@ pub const Debugger = struct {
         return self.advance(true);
     }
 
+    /// 执行一条指令，是调用的话跑到它返回（反汇编视图里的“步过”）
+    pub fn next_instruction(self: *Debugger) !Event {
+        const before = try self.pc();
+        const sp = try self.reg(.rsp);
+        const ev = try self.step();
+        if (ev != .stepped) return ev;
+        return self.run_to(self.call_return(before, sp, try self.pc()) ?? return ev);
+    }
+
     // 临时断点只由这次单步持有，途中碰到用户断点、观察点或异常时原样报告。
     fn run_to(self: *Debugger, addr: u64) !Event {
         const id = try self.add_break(addr); // 那里有用户的断点也另下一个：它的条件不成立时这一步照样要停在那里
@@ -747,11 +762,17 @@ pub const Debugger = struct {
     }
 
     pub fn step_line(self: *Debugger, out: mem.Allocator) !Event {
-        return self.source_step(out, false);
+        return self.source_step(out, false, "");
+    }
+
+    /// 这一行里有几个调用时挑着步入：只进叫 name 的那个（draw(size(), color()) 里直接进 draw），别的跑完；
+    /// 这一行走完了也没碰到就停在下一行
+    pub fn step_into(self: *Debugger, out: mem.Allocator, name: []const u8) !Event {
+        return self.source_step(out, false, name);
     }
 
     pub fn next_line(self: *Debugger, out: mem.Allocator) !Event {
-        return self.source_step(out, true);
+        return self.source_step(out, true, "");
     }
 
     // x86_64 的近调用把返回地址压栈。单步后从栈顶核对返回地址，直接、间接调用都不需要自己解码指令长度。
@@ -773,7 +794,8 @@ pub const Debugger = struct {
         return ret;
     }
 
-    fn source_step(self: *Debugger, out: mem.Allocator, over: bool) !Event {
+    // only：只进叫它的函数（空的是碰到的头一个）
+    fn source_step(self: *Debugger, out: mem.Allocator, over: bool, only: []const u8) !Event {
         const start = self.locate(out, try self.pc());
         var scratch = mem.Arena.init(mem.c_allocator());
         defer scratch.deinit();
@@ -789,7 +811,8 @@ pub const Debugger = struct {
                 // 步过和无符号的调用跑到返回地址；步入停在序言之后，参数已经可读。
                 if (!over) {
                     if (self.locate(t, pc_after)) |entry| {
-                        if (entry.file.len != 0) {
+                        const wanted = only.len == 0 or name_match(entry.func, only) != .none;
+                        if (entry.file.len != 0 and wanted) {
                             const body = (try os_body_addr(self.symbols(pc_after), pc_after)) ?? return ev;
                             const loc = self.locate(t, body) ?? return ev;
                             if (body <= pc_after or loc.func != entry.func) return ev;

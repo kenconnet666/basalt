@@ -1,6 +1,6 @@
 //*
 只看语法树和文字的查询（不靠检查的结果，程序有错也给）：折叠（textDocument/foldingRange）、选区扩大（textDocument/selectionRange）、
-import 路径的链接（textDocument/documentLink）。2026-12-14 对照成熟的语言插件补的（plan.md“插件对照成熟的语言插件补齐”一行）：
+import 路径的链接（textDocument/documentLink）、一句里写着哪些调用（调试时挑着步入）。2026-12-14 对照成熟的语言插件补的（plan.md“插件对照成熟的语言插件补齐”一行）：
 JetBrains 的 LSP 客户端和 VS Code 都按服务声明的能力接上，插件不用各写一份
 *//
 
@@ -10,6 +10,8 @@ import std.lsp;
 import std.lsp.{Encoding};
 import std.lsp.protocol;
 import basalt.syntax.ast;
+import basalt.syntax.lexer.{Diags};
+import basalt.syntax.parser;
 import basalt.front.load.{no_unit};
 import .analysis.{Analysis};
 
@@ -152,4 +154,58 @@ pub fn document_links(an: *const Analysis, a: mem.Allocator, unit: u32, enc: Enc
         });
     }
     return out.to_owned_slice();
+}
+
+/// 第 line 行（从 1 数）那一句里写着的调用：函数、方法的名字，照写的先后，一样的只要一个。里面的块、lambda 的体不算（那是别的句子）。
+/// 停在那一行时挑着步入（调试器的 step_into）的候选
+pub fn calls_at(a: mem.Allocator, source: []const u8, line: u32) []const []const u8 {
+    var at: usize = 0;
+    for _ in [1..#max(line, 1)) { at += (source[at..].index_of("\n") ?? return &.{}) + 1; }
+    while (at < source.len and (source[at] == ' ' or source[at] == '\t')) at += 1;
+    var diags = Diags{ .a };
+    defer diags.deinit();
+    const m = parser.parse(a, source, &diags);
+    @allow(.deinit) // 从 a 分配
+    var out: RawList([]const u8) = .{};
+    var best: ?*ast.Node = null; // 装着这一行开头的最小的一句
+    for d in m.decls {
+        if (d.span.begin as usize > at or d.span.end as usize < at) continue;
+        var nodes: RawList(*ast.Node) = .{};
+        ast.walk(a, d, &nodes);
+        for n in nodes.items {
+            if (n.data != .block) continue;
+            for x in n.data.block.stmts {
+                if (x.span.begin as usize > at or x.span.end as usize < at) continue;
+                if (best == null or x.span.end - x.span.begin <= best.span.end - best.span.begin) best = x;
+            }
+        }
+        nodes.deinit(a);
+    }
+    collect_calls(a, best ?? return &.{}, &out);
+    return out.items;
+}
+
+fn collect_calls(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
+    if (n.data == .block or n.data == .lambda) return;
+    if (n.data is .call c) {
+        const name = switch (c.callee.data) { .ident => |x| x, .field => |f| f.name, else => "" };
+        if (name.len != 0 and !out.items.contains(name)) out.push(a, name);
+    }
+    var kids: RawList(*ast.Node) = .{};
+    defer kids.deinit(a);
+    ast.children(a, n, &kids);
+    for k in kids.items { collect_calls(a, k, out); }
+}
+
+import std.core.testing;
+
+test "挑着步入的候选：停着的那一句里的调用，照写的先后；套着的块、lambda 里的不算" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const code = "fn f() void {\n    const x = draw(size(4), tint(c.shade(), 7),\n        name);\n    if (ready(x)) {\n        go(x);\n    }\n    xs.sort_by(|p, q| => less(p, q));\n}\n";
+    const at: Fn(u32) []const []const u8 = |line| => calls_at(arena.allocator(), code, line);
+    const draw = at(2);
+    try #expect(draw.len == 4 and draw[0] == "draw" and draw[1] == "size" and draw[2] == "tint" and draw[3] == "shade");
+    try #expect(at(4).len == 1 and at(4)[0] == "ready" and at(5).len == 1 and at(5)[0] == "go");
+    try #expect(at(7).len == 1 and at(7)[0] == "sort_by" and at(99).len == 0);
 }

@@ -19,6 +19,7 @@ import std.thread;
 import std.thread.sync;
 import std.diag.debugger;
 import std.diag.debugger_cli.{Cli};
+import basalt.driver.debug as debug_command;
 
 pub const Reply = struct { text: []const u8, failed: bool = false };
 
@@ -236,7 +237,7 @@ pub const Debug = struct {
                 for id in ids.items { self.d.!.clear_break(id); }
                 continue;
             }
-            const r = cli.execute(line);
+            const r = debug_command.execute(cli, line);
             self.say(r.text.trim_end());
             if (cli.exit_code) |code| self.exited = code;
         }
@@ -296,7 +297,7 @@ pub const Debug = struct {
     }
 
     fn section(self: *Debug, t: mem.Allocator, cli: *Cli, cmd: []const u8) void {
-        const r = cli.execute(cmd);
+        const r = debug_command.execute(cli, cmd);
         const text = r.text.trim_end();
         if (text.len == 0) return;
         self.say(fmt.alloc_print(t, $"--- {cmd} ---"));
