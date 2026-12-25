@@ -3,6 +3,7 @@
 import std.core.mem;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
+import .checker.{Span};
 import .hir;
 import .types;
 
@@ -59,7 +60,8 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
                 ) })
             );
         }
-        const failed = mk(b, b.tt().bool_t, s, .{ .unary = .{ .op = .not, .operand = ok } });
+        // 没有位置：测试以外的 #expect，没过的那一边也不算没走过的分支（覆盖率按条件的位置记）
+        const failed = mk_at(b, b.tt().bool_t, Span{}, .{ .unary = .{ .op = .not, .operand = ok } });
         pre.stmts.push(
             b.al(),
             st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } })

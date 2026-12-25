@@ -1224,7 +1224,8 @@ fn show(v: Result) u32 {
 - `switch` 用 `类型 名字 => …` 绑定该分支的值，不用时可以省略名字。遗漏分支报 S021，写了 `else` 才接收其余情况。被检查的调用只执行一次。
 - `if (v is T)` 按运行时标签判断，`if (v is T name)` 顺便取值；对不可变的局部变量和参数缩小类型。`union(enum)` 上写 `v is .名字 x`。反过来是 `v is not T`、`v is not .名字`，就是 `!(v is …)`，后面不能取名字（自己定的）。
   条件用 `and` 串着时每一段都能取名字，在它后面的几段和 then 里看得见（2026-12-22 自己定的，同 Rust 的 let 链）：`if (ready and s is .box b and b.w > 0) …`、`while (it.next() is Item x and x.ok) …`，`if` 当值也行；
-  走到那一段才算 `s`、才赋 `b`。`or` 的两边、`!` 里、条件以外的地方取不了名字（那里不一定成立，S002）。用例 `run/is_chain`。
+  走到那一段才算 `s`、才赋 `b`。条件以外的 `and` 串也行（2026-12-25），名字只在它后面的几段看得见：`const over = hit is .edge k and k == i;`。
+  单独一个、`or` 的一边、后面没有 `and` 的取不了名字（没有地方能用它，S002）。用例 `run/is_chain`。
 - 类型别名展开后各项必须不同，顺序不影响类型。已定类型的值按该类型装入；整数等字面量不能在多个候选里猜，返回 `u8 | u32` 时写 `return 7 as u8;`。`.名字`、`.{ … }` 只有一个成员认得时（枚举有这个成员、联合有这个变体、结构体有这些字段）就落到它上面，几个都认得的要写明（2026-12-22，自己定的：参数写 `Color | Gradient` 时还能直接交 `._accent`；用例 `run/choice_literal`）。值表达式里的 `a | b` 仍是按位或。
 - 自己定用带标签联合表示：普通类型按类型键排序，`null` 放最后、没有载荷。内部标签不作为跨语言 ABI。
 
@@ -2617,7 +2618,8 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   同一段代码在几个函数里（贴了几次、泛型的几个实例）的次数加起来。没实例化过的泛型函数不在报告里。
   按分支（第十二批）：`if`（语句和表达式）、`while` 的条件、`and` / `or` 的左边，真、假两条边各放一个小块插计数，映射里写分支区域（branch region，
   同 clang 的 `-fcoverage-mapping`；也是真计数、不用表达式）；报告里每个文件加“分支 X / Y、有一边没走过的行”，lcov 写 `BRDA` / `BRF` / `BRH`
-  （VS Code 插件把它们挂到行上，覆盖率视图里有分支的比例）。编译期就定了的条件（两边都折掉的）不算。
+  （VS Code 插件把它们挂到行上，覆盖率视图里有分支的比例）。编译期就定了的条件（两边都折掉的）不算；测试块里的、`#expect` 没过的那一边也不算（2026-12-25：没过的一边
+  本来就不该走到，算进去报告全是“有一边没走过”）。没有能跑的代码的文件不列。
   用例写 `// #coverage`，报告接在输出后面（`run/coverage`）。
 - 消毒器（第八批做了）：`basalt build / run / test --sanitize=address`（两个平台）/ `--sanitize=thread`（Linux；Windows 上报错）。
   定义的函数标 `sanitize_address` / `sanitize_thread`、优化管线最后加 LLVM 的插桩 pass（同 clang），运行时和包里的 C 也带 `-fsanitize` 编，链接交给 clang 驱动；

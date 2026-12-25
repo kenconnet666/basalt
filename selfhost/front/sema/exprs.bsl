@@ -203,7 +203,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .is_bind => |x| {
             rep(
                 b, "S002", x.name.span,
-                $"'{x.name.name}' can only be named where the test has to hold: an 'if' or 'while' condition, alone or joined with 'and'"
+                $"'{x.name.name}' can only be named where the test has to hold: an 'if' or 'while' condition, or a part of an 'and' with more after it"
             );
             _ = check(b, x.is, null);
             return error_expr(b, n.span);
@@ -1227,6 +1227,15 @@ pub fn named_condition(b: *Body, n: *ast.Node, pre: *hir.Block, bound: *[]Scoped
     return e;
 }
 
+// 条件以外的 and 串（const over = h is .edge k and k == i;）：名字只在它后面的几段看得见，整串算完就没了
+fn named_chain(b: *Body, n: *ast.Node) *hir.Expr {
+    const pre = new_block(b, n.span);
+    b.push_scope();
+    const e = condition_part(b, n, pre);
+    b.pop_scope();
+    return if (pre.stmts.items.len == 0) e else stmt_expr(b, b.tt().bool_t, n.span, pre, e);
+}
+
 fn is_named(b: *Body, n: *ast.Node, x: ast.IsBind, pre: *hir.Block) *hir.Expr {
     const bool_t = b.tt().bool_t;
     const run = new_block(b, n.span);
@@ -1272,6 +1281,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
     if (k == .kw_is) return choice_test(b, n, check(b, bin.lhs, null), bin.rhs, .eq);
     if (k == .question2) return coalesce_expr(b, n, bin);
+    if (k == .kw_and and names_in(n)) return named_chain(b, n);
     if (k == .kw_and or k == .kw_or) return logical(b, n, bin, null);
     if (cmp_op(k)) |c| return compare(b, n, bin, c);
     if (k == .shl or k == .shr or k == .shl_pipe) {

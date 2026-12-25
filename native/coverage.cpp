@@ -252,16 +252,16 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
     llvm::SmallString<256> lcov_path(profraw);
     llvm::sys::path::replace_extension(lcov_path, ".lcov");
     std::string lcov;
-    unsigned all = 0, all_hit = 0, all_br = 0, all_br_hit = 0;
+    unsigned all = 0, all_hit = 0, all_br = 0, all_br_hit = 0, listed = 0;
     for (const std::string &file : files) {
         cov::CoverageData data = (*mapping)->getCoverageForFile(file);
+        if (data.begin() == data.end()) continue; // 没有映射：只有声明、没有能跑的代码的文件，不列
         auto buf = llvm::MemoryBuffer::getFile(file);
         if (!buf) continue;
         std::vector<bool> code = code_lines((*buf)->getBuffer());
         unsigned total = 0, hit = 0;
         std::vector<unsigned> missed;
         lcov += "TN:\nSF:" + file + "\n";
-        if (data.begin() != data.end()) // getLineCoverageStats 要至少一段（空的取 begin() 就崩）：没有映射的文件算 0 行
         for (const cov::LineCoverageStats &s : cov::getLineCoverageStats(data)) {
             unsigned line = s.getLine();
             if (!s.isMapped() || line == 0 || line > code.size() || !code[line - 1]) continue;
@@ -288,6 +288,7 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
         }
         lcov += "BRF:" + std::to_string(br_total) + "\nBRH:" + std::to_string(br_hit) + "\nend_of_record\n";
         all += total, all_hit += hit, all_br += br_total, all_br_hit += br_hit;
+        listed++;
         out << "coverage: " << shown(file) << ": " << hit << " of " << total << " lines"
             << llvm::format(" (%.1f%%)", total ? 100.0 * hit / total : 100.0);
         if (!missed.empty()) out << "; not run: " << ranges(missed);
@@ -299,7 +300,7 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
         }
         out << "\n";
     }
-    if (files.size() > 1) {
+    if (listed > 1) {
         out << "coverage: total " << all_hit << " of " << all << " lines" << llvm::format(" (%.1f%%)", all ? 100.0 * all_hit / all : 100.0);
         if (all_br) out << "; branches " << all_br_hit << " of " << all_br;
         out << "\n";

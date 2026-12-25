@@ -2,7 +2,7 @@
 覆盖率（--coverage）：一段代码一个计数——函数入口、if / switch / 条件表达式的每一支、and / or 的右边、
 循环体和 continue 的那段、lambda，还有跳出（return / break / continue / yield / unreachable）以后块里剩下的语句。
 都是真的计数，不用映射里的表达式（多几次加法，换来跟着生成走、不用另算控制流；clang 用表达式省计数）。条件跳转的真、假两条边
-各放一个小块插计数，映射里记分支区域（按分支的覆盖率）。计数的位置由 body.bsl 定（块、分支、跳出以后剩下的语句），这里生成计数和区域。
+各放一个小块插计数，映射里记分支区域（按分支的覆盖率）；测试块里的分支不数：#expect 没过的那一边本来就不该走到，算进去全是噪音。计数的位置由 body.bsl 定（块、分支、跳出以后剩下的语句），这里生成计数和区域。
 
 只插用户自己的包里的文件（Emitter.opts.coverage 按模块给）；贴进来的 fn 的代码在插计数的文件里时也记（区域记在它的文件里）。
 一个模块的函数生成完，驱动把 Emitter.cov_fns 交给中间层（bs_llvm_coverage）写成 LLVM 的覆盖映射、把计数降成计数器；
@@ -47,6 +47,7 @@ pub const State = struct {
     regions: RawList(Region) = .{},
     incs: RawList(*llvm.Value) = .{}, // 插的 llvm.instrprof.increment：哈希和计数的个数生成完才知道
     counters: u32 = 0,
+    sides: bool = true, // 数不数分支：测试块自己的不数
 };
 
 fn on(e: *Emitter, unit: u32) bool {
@@ -66,7 +67,7 @@ pub fn begin(e: *Emitter, f: *hir.Function) void {
     e.api.set_initializer(g, init);
     e.api.set_global_constant(g, 1);
     e.api.set_linkage(g, .private);
-    e.cov = .{ .name, .file = f.unit, .name_var = g };
+    e.cov = .{ .name, .file = f.unit, .name_var = g, .sides = f.test_decl == null };
 }
 
 // 这里开始一段代码，区域是 [from 的开头, to 的末尾)；走不到的（跳出以后的）只记区域不插计数：报告里是 0
@@ -103,7 +104,7 @@ pub fn count_at(e: *Emitter, key: *const anyopaque, s: Span) void {
 pub fn split(e: *Emitter, c: *llvm.Value, cond: ?*hir.Expr) ?[2]*llvm.BasicBlock {
     const st = if (e.cov) |*s| s else null;
     const span = if (cond != null) cond.span else Span{};
-    if (st == null or !on(e, span.unit)) return null;
+    if (st == null or !st.sides or !on(e, span.unit)) return null;
     const tc = st.counters;
     st.counters += 2;
     const p1 = pos(e, span.unit, span.begin);
