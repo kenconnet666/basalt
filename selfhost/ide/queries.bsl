@@ -394,6 +394,9 @@ pub fn signature_help(
     while (b > 0 and ascii.is_ident(cur[b - 1])) b -= 1;
     if (b == e) return null;
     const name = cur[b..e];
+    // #内建：说明没有写成签名的（悬停带出处）。别按名字找：#max(…) 会找成库里另一个 max
+    if (b > 0 and cur[b - 1] == '#') return null;
+    const member = b > 0 and cur[b - 1] == '.';
     // 被调的函数：最近一次分析里这个位置的引用；编辑着位置变了的话按名字找（先找这个文件里的）
     var node: ?FnIn = null;
     var unit: u32 = 0; // node 在哪个模块
@@ -402,6 +405,17 @@ pub fn signature_help(
             if (ref_at(an, analyzed, b)) |r| {
                 node = fn_in_at(an, a, r.decl);
                 unit = r.decl.unit;
+                // 调的是一个值（局部的闭包、参数里的回调、字段里的函数指针）：照它的类型给。局部的、参数不是能调的类型时
+                // 没有提示——以前接着按名字找，f(2, 3) 找成别的文件里碰巧叫 f 的函数
+                const value = r.kind == .local
+                    or r.kind == .param
+                    or r.kind == .variable
+                    or r.kind == .constant
+                    or r.kind == .field;
+                if (node == null and value) {
+                    if (typed_signature(a, name, r, commas, enc)) |s| return s;
+                    if (r.kind == .local or r.kind == .param) return null;
+                }
             }
         }
         if (node == null) {
@@ -409,10 +423,19 @@ pub fn signature_help(
             unit = analyzed;
         }
     }
+    // 别的文件里按名字找：单独的名字只认模块里 pub 的函数（类型里的方法、不 pub 的在这里本来就写不出来），
+    // . 后面的认方法和 pub 的函数
     var k: u32 = 0;
     while (node == null and k < an.unit_count()) : (k += 1) {
-        node = fn_named(an, a, k, name);
-        unit = k;
+        for n in fn_nodes(an, a, k) {
+            const d = n.node.data.fn_decl;
+            if (d.name != name) continue;
+            if (if (member) (n.owner.len != 0 or d.is_pub) else (n.owner.len == 0 and d.is_pub)) {
+                node = n;
+                unit = k;
+                break;
+            }
+        }
     }
     const f = node ?? return null;
     const n = f.node;
@@ -434,7 +457,7 @@ pub fn signature_help(
         params.push(info);
     }
     var active = commas;
-    if (b > 0 and cur[b - 1] == '.' and receives(an, unit, f)) active += 1; // x.f(…)：self 已经给了
+    if (member and receives(an, unit, f)) active += 1; // x.f(…)：self 已经给了
     var sig = protocol.SignatureInformation{ .label, .parameters = params.to_owned_slice() };
     if (d != null) {
         var md = List(u8).init(a);
@@ -446,6 +469,36 @@ pub fn signature_help(
     const sigs = mem.alloc(a, protocol.SignatureInformation, 1);
     sigs[0] = sig;
     return .{ .signatures = sigs, .active_signature = 0, .active_parameter = active };
+}
+
+// 调的是一个值：它的类型是 Fn(…) / fn (…) 时照类型给签名（名字: 类型，各个参数是类型里逗号隔开的那几段）；不是是 null
+fn typed_signature(
+    a: mem.Allocator, name: []const u8, r: *const Ref, commas: u32, enc: Encoding
+) ?protocol.SignatureHelp {
+    const text = types.type_name(a, r.detail.ty ?? return null);
+    const at = text.index_of("Fn(") ?? text.index_of("fn (") ?? return null;
+    const open = at + text[at..].index_of("(").!;
+    const label = fmt.alloc_print(a, $"{name}: {text}");
+    const shift = name.len + 2;
+    var params = List(protocol.ParameterInformation).init(a);
+    var depth: u32 = 0;
+    var start = open + 1;
+    for ch, i in text[open..], [open..) {
+        const closes = ch == ')' or ch == ']' or ch == '}';
+        if (ch == '(' or ch == '[' or ch == '{') depth += 1;
+        if (closes) depth -= 1;
+        if (!(ch == ',' and depth == 1) and !(closes and depth == 0)) continue;
+        while (start < i and text[start] == ' ') start += 1;
+        if (start < i)
+            params.push(.{ .label = .{ .value1 = .{
+                enc.count(label[0 .. shift + start]), enc.count(label[0 .. shift + i])
+            } } });
+        start = i + 1;
+        if (depth == 0) break;
+    }
+    const sigs = mem.alloc(a, protocol.SignatureInformation, 1);
+    sigs[0] = .{ .label, .parameters = params.to_owned_slice() };
+    return .{ .signatures = sigs, .active_signature = 0, .active_parameter = commas };
 }
 
 // ---------------------------------------------------------------- 大纲
@@ -1822,6 +1875,39 @@ test "LSP 的查询：参数提示按类型认接收者（c: *Cx），泛型容�
     const sig = signature_help(f.an, a, u, text, f.pos(u, "1, 2);"), .utf8).!;
     try #expect(sig.active_parameter.! == 1);
     try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "swap(5"), .utf8)).contains("换掉里面的"));
+}
+
+test "LSP 的查询：参数提示——调一个 Fn 值、函数指针照它的类型给；#内建、不能调的局部变量没有（不按名字找成别处同名的函数）" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "import .other;\n\nfn twice(n: i32) i32 {\n    return n * 2;\n}\n\nfn run(hook: *fn (i32) i32, n: i32) i32 {\n    const f: Fn(i32, []const u8) i32 = |x, s| => x + s.len as i32;\n    const max = 3;\n    return f(2, \"ab\") + hook(n) + #max(1, 2) + max + other.f(1);\n}\n\npub fn main() void {\n    _ = run(twice, 1);\n}\n"
+        },
+        .{
+            "other.bsl",
+            "pub fn f(only: i32) i32 {\n    return only;\n}\n\npub fn max(xs: []const i32) i32 {\n    return xs[0];\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "callable", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const text = f.an.text_of(u).bytes;
+    // 局部的闭包：名字和它的类型，第二个参数是 []const u8 那一段（不是 other.bsl 里的 f）
+    const closure = signature_help(f.an, a, u, text, f.pos(u, "\"ab\") +"), .utf8).!;
+    const sig = closure.signatures[0];
+    try #expect(sig.label == "f: Fn(i32, []const u8) i32" and closure.active_parameter.! == 1);
+    const second = sig.parameters.![1].label.value1;
+    try #expect(sig.label[second[0]..second[1]] == "[]const u8" and sig.parameters.!.len == 2);
+    // 参数里的函数指针
+    const pointer = signature_help(f.an, a, u, text, f.pos(u, "n) + #max"), .utf8).!;
+    try #expect(pointer.signatures[0].label == "hook: *fn (i32) i32" and pointer.signatures[0].parameters.!.len == 1);
+    // #max(…)：不是 other.bsl 的 max
+    try #expect(signature_help(f.an, a, u, text, f.pos(u, "1, 2) + max"), .utf8) == null);
+    // 模块的函数照旧
+    try #expect(signature_help(f.an, a, u, text, f.pos(u, "1);\n}\n\npub fn main"), .utf8).!.signatures[0].label
+        .contains("only: i32"));
 }
 
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {
