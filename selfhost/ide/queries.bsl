@@ -503,108 +503,124 @@ fn typed_signature(
 
 // ---------------------------------------------------------------- 大纲
 
-fn symbol(
-    an: *const Analysis, unit: u32, name: []const u8, kind: protocol.SymbolKind, whole: ast.Span, sel0: ast.Span,
-    kids: []const protocol.DocumentSymbol, enc: Encoding
-) protocol.DocumentSymbol {
-    const sel = if (sel0.begin < whole.begin or sel0.end > whole.end) whole else sel0;
-    return .{
-        .name = if (name.len == 0) "_" else name,
-        .kind,
-        .range = an.range(.{ .unit, .begin = whole.begin, .end = whole.end }, enc),
-        .selection_range = an.range(.{ .unit, .begin = sel.begin, .end = sel.end }, enc),
-        .children = if (kids.len == 0) null else kids,
-    };
-}
+// 一个文件的大纲。名字后面的一句（detail，VS Code 的大纲、JetBrains 的结构里淡淡的那段）是源码里写着的：函数是参数和返回类型，
+// 字段、写了类型的常量变量是类型，没写类型的常量是它的值（只要字面量）
+const Outliner = struct {
+    an: *const Analysis,
+    a: mem.Allocator,
+    unit: u32,
+    enc: Encoding,
+    text: []const u8,
 
-fn decl_symbols(
-    an: *const Analysis, a: mem.Allocator, unit: u32, decls: []*ast.Node, in_type: bool, enc: Encoding
-) []protocol.DocumentSymbol {
-    var out = List(protocol.DocumentSymbol).init(a);
-    for n in decls {
-        switch (n.data) {
-            .fn_decl => |f| out.push(symbol(
-                an,
-                unit,
-                f.name,
-                if (in_type) .method else .function,
-                n.span,
-                f.name_span,
-                &.{},
-                enc
-            )),
-            .test_decl => |t| {
-                const word = if (t.is_bench) "bench" else if (t.is_fuzz) "fuzz" else "test";
-                out.push(symbol(
-                    an,
-                    unit,
-                    fmt.alloc_print(a, $"{word} \"{t.name}\""),
-                    .function,
-                    n.span,
-                    t.name_span,
-                    &.{},
-                    enc
-                ));
-            },
-            .var_decl => |v| {
-                if (v.name.len == 0) continue;
-                const val: ?*ast.Node = v.value;
-                if (val != null and val.data == .container_type) {
-                    const c = val.data.container_type;
-                    var kids = List(protocol.DocumentSymbol).init(a);
-                    for f in c.fields {
-                        kids.push(symbol(
-                            an,
-                            unit,
-                            f.name,
-                            if (c.kind == .enum_) .enum_member else .field,
-                            f.span,
-                            f.span,
-                            &.{},
-                            enc
-                        ));
-                    }
-                    kids.append_slice(decl_symbols(an, a, unit, c.decls, true, enc));
-                    out.push(symbol(
-                        an, unit, v.name, if (c.kind == .enum_) .enum_ else .struct_, n.span, v.name_span,
-                        kids.to_owned_slice(), enc
+    fn one(
+        self: *const Outliner, name: []const u8, kind: protocol.SymbolKind, whole: ast.Span, sel0: ast.Span,
+        note: []const u8 = "", kids: []const protocol.DocumentSymbol = &.{}
+    ) protocol.DocumentSymbol {
+        const sel = if (sel0.begin < whole.begin or sel0.end > whole.end) whole else sel0;
+        const unit = self.unit;
+        return .{
+            .name = if (name.len == 0) "_" else name,
+            .detail = if (note.len == 0) null else note,
+            .kind,
+            .range = self.an.range(.{ .unit, .begin = whole.begin, .end = whole.end }, self.enc),
+            .selection_range = self.an.range(.{ .unit, .begin = sel.begin, .end = sel.end }, self.enc),
+            .children = if (kids.len == 0) null else kids,
+        };
+    }
+
+    // 源码里的一段写成一行：注释不要，空白和换行并成一个空格；太长的截断
+    fn line(self: *const Outliner, begin: u32, end: u32) []const u8 {
+        const most = 160;
+        @allow(.deinit) // 从 a 分配（调的人给的区）
+        var out: RawList(u8) = .{};
+        const s = self.text[begin..#max(begin, end)];
+        var i: usize = 0;
+        while (i < s.len and out.items.len < most) : (i += 1) {
+            if (s[i..].starts_with("//")) i += s[i..].index_of_byte('\n') ?? s.len - i;
+            if (i >= s.len) break;
+            const blank = s[i] == ' ' or s[i] == '\t' or s[i] == '\n' or s[i] == '\r';
+            if (!blank) out.push(self.a, s[i])
+            else if (out.items.len != 0 and out.items[^1] != ' ' and out.items[^1] != '(') out.push(self.a, ' ');
+        }
+        while (i < s.len and out.items.len != 0 and s[i] & 0xC0 == 0x80) { // 不切在半个字上
+            out.push(self.a, s[i]);
+            i += 1;
+        }
+        const whole = out.items.trim();
+        return if (i < s.len) fmt.alloc_print(self.a, $"{whole}…") else whole.replace(self.a, " )", ")");
+    }
+
+    fn function(self: *const Outliner, n: *const ast.Node, f: *const ast.FnDecl, kind: protocol.SymbolKind)
+        protocol.DocumentSymbol {
+            const end = if (f.body) |b| b.span.begin else n.span.end;
+            return self.one(
+                f.name, kind, n.span, f.name_span, self.line(f.name_span.end, end).trim_end().trim_chars(";")
+            );
+        }
+
+    // 常量、变量、字段：写着的类型，不然是字面量的值
+    fn typed(self: *const Outliner, ty: ?*const ast.Node, value: ?*const ast.Node) []const u8 {
+        if (ty) |t| return self.line(t.span.begin, t.span.end);
+        const v = value ?? return "";
+        const plain = switch (v.data) {
+            .int_lit, .float_lit, .string_lit, .bool_lit, .char_lit, .enum_lit, .unary => true,
+            else => false
+        };
+        return if (plain) fmt.alloc_print(self.a, $"= {self.line(v.span.begin, v.span.end)}") else "";
+    }
+
+    fn decls(self: *const Outliner, all: []*ast.Node, in_type: bool) []protocol.DocumentSymbol {
+        @allow(.deinit) // 同上
+        var out: RawList(protocol.DocumentSymbol) = .{};
+        for n in all {
+            switch (n.data) {
+                .fn_decl => |f| out.push(self.a, self.function(n, f, if (in_type) .method else .function)),
+                .test_decl => |t| {
+                    out.push(self.a, self.one(
+                        fmt.alloc_print(self.a, $"{test_word(t)} \"{t.name}\""), .function, n.span, t.name_span
                     ));
-                } else if (val != null and val.data == .interface_type) {
-                    var kids = List(protocol.DocumentSymbol).init(a);
-                    for m in val.data.interface_type.methods {
-                        kids.push(symbol(
-                            an,
-                            unit,
-                            m.data.fn_decl.name,
-                            .method,
-                            m.span,
-                            m.data.fn_decl.name_span,
-                            &.{},
-                            enc
-                        ));
-                    }
-                    out.push(symbol(an, unit, v.name, .interface_, n.span, v.name_span, kids.to_owned_slice(), enc));
-                } else {
-                    out.push(symbol(
-                        an,
-                        unit,
-                        v.name,
-                        if (v.is_const) .constant else .variable,
-                        n.span,
-                        v.name_span,
-                        &.{},
-                        enc
+                },
+                .var_decl => |v| { if (v.name.len != 0) out.push(self.a, self.variable(n, v)); },
+                else => {},
+            }
+        }
+        return out.items;
+    }
+
+    fn variable(self: *const Outliner, n: *const ast.Node, v: *const ast.VarDecl) protocol.DocumentSymbol {
+        const val = v.value ?? return self.one(
+            v.name, if (v.is_const) .constant else .variable, n.span, v.name_span, self.typed(v.ty, null)
+        );
+        @allow(.deinit) // 同上
+        var kids: RawList(protocol.DocumentSymbol) = .{};
+        switch (val.data) {
+            .container_type => |c| {
+                for f in c.fields {
+                    kids.push(self.a, self.one(
+                        f.name, if (c.kind == .enum_) .enum_member else .field, f.span, f.span,
+                        self.typed(f.ty, if (c.kind == .enum_) f.value else null)
                     ));
                 }
+                kids.append_slice(self.a, self.decls(c.decls, true));
+                return self.one(
+                    v.name, if (c.kind == .enum_) .enum_ else .struct_, n.span, v.name_span, "", kids.items
+                );
             },
-            else => {},
+            .interface_type => |it| {
+                for m in it.methods { kids.push(self.a, self.function(m, m.data.fn_decl, .method)); }
+                return self.one(v.name, .interface_, n.span, v.name_span, "", kids.items);
+            },
+            else => return self.one(
+                v.name, if (v.is_const) .constant else .variable, n.span, v.name_span, self.typed(v.ty, val)
+            ),
         }
     }
-    return out.to_owned_slice();
-}
+};
 
 pub fn document_symbols(an: *const Analysis, a: mem.Allocator, unit: u32, enc: Encoding) []protocol.DocumentSymbol {
-    return decl_symbols(an, a, unit, an.prog.units.items[unit].module.decls, false, enc);
+    const u = &an.prog.units.items[unit];
+    const o = Outliner{ .an, .a, .unit, .enc, .text = u.text };
+    return o.decls(u.module.decls, false);
 }
 
 // ---------------------------------------------------------------- 行内提示
@@ -1065,14 +1081,12 @@ pub fn incoming_calls(
                 or r.decl.begin != decl.begin
                 or (r.use.unit == decl.unit and r.use.begin == decl.begin))
             continue;
-        const caller = enclosing_fn(an, a, r.use) ?? continue;
+        const caller = if (enclosing_fn(an, a, r.use)) |f| f.data.fn_decl.name_span
+            else if (enclosing_test(an, r.use)) |t| t.data.test_decl.name_span
+            else continue;
         var k: usize = undefined;
-        if (index_of_span(callers.items, caller.data.fn_decl.name_span, r.use.unit)) |existing| k = existing else {
-            callers.push(.{
-                .unit = r.use.unit,
-                .begin = caller.data.fn_decl.name_span.begin,
-                .end = caller.data.fn_decl.name_span.end
-            });
+        if (index_of_span(callers.items, caller, r.use.unit)) |existing| k = existing else {
+            callers.push(.{ .unit = r.use.unit, .begin = caller.begin, .end = caller.end });
             ranges.push(.{});
             k = callers.items.len - 1;
         }
@@ -1181,19 +1195,39 @@ fn enclosing_fn(an: *const Analysis, a: mem.Allocator, use: Span) ?*ast.Node {
     return best;
 }
 
-// 名字在 decl 的函数 / 方法当调用层次的一项（不是函数的给 null）
+fn test_word(t: *const ast.TestDecl) []const u8 {
+    return if (t.is_bench) "bench" else if (t.is_fuzz) "fuzz" else "test";
+}
+
+// 包着 use 的测试块（test、bench、fuzz）
+fn enclosing_test(an: *const Analysis, use: Span) ?*ast.Node {
+    for n in an.prog.units.items[use.unit].module.decls {
+        if (n.data == .test_decl and n.span.begin <= use.begin and use.end <= n.span.end) return n;
+    }
+    return null;
+}
+
+// 名字在 decl 的函数 / 方法 / 测试当调用层次的一项（不是的给 null）；detail 是在哪个模块、哪个类型里
 fn call_item(an: *const Analysis, a: mem.Allocator, decl: Span, enc: Encoding) ?protocol.CallHierarchyItem {
     if (!an.known(decl)) return null;
+    const prefix = an.prog.units.items[decl.unit].prefix;
+    const uri = lsp.path_to_uri(a, an.path_of(decl.unit)).!;
+    if (enclosing_test(an, decl)) |n| {
+        const t = n.data.test_decl;
+        if (t.name_span.begin != decl.begin) return null;
+        return .{
+            .name = fmt.alloc_print(a, $"{test_word(t)} \"{t.name}\""), .kind = .event, .detail = prefix, .uri,
+            .range = an.range(.{ .unit = decl.unit, .begin = n.span.begin, .end = n.span.end }, enc),
+            .selection_range = an.range(decl, enc)
+        };
+    }
     const x = fn_in_at(an, a, decl) ?? return null;
     const n = x.node;
-    const f = n.data.fn_decl;
-    const whole = Span{ .unit = decl.unit, .begin = n.span.begin, .end = n.span.end };
     return .{
-        .name = f.name,
+        .name = n.data.fn_decl.name,
         .kind = if (receives(an, decl.unit, x)) .method else .function,
-        .detail = an.prog.units.items[decl.unit].prefix,
-        .uri = lsp.path_to_uri(a, an.path_of(decl.unit)).!,
-        .range = an.range(whole, enc),
+        .detail = if (x.owner.len == 0) prefix else fmt.alloc_print(a, $"{prefix}.{x.owner}"), .uri,
+        .range = an.range(.{ .unit = decl.unit, .begin = n.span.begin, .end = n.span.end }, enc),
         .selection_range = an.range(decl, enc),
     };
 }
@@ -1946,6 +1980,56 @@ test "LSP 的查询：参数提示——调一个 Fn 值、函数指针照它的
     // 模块的函数照旧
     try #expect(signature_help(f.an, a, u, text, f.pos(u, "1);\n}\n\npub fn main"), .utf8).!.signatures[0].label
         .contains("only: i32"));
+}
+
+test "LSP 的大纲：名字后面的一句是写着的签名、类型、字面量的值——写成一行，注释不要；成员在类型下面" {
+    const files = [_][2][]const u8{.{
+        "app.bsl",
+        \\const limit = 3;
+        \\const words: []const []const u8 = &.{ "a", "b" };
+        \\const Shape = union(enum) { empty, circle: f32 };
+        \\const Level = enum(u8) { low = 1, high };
+        \\const Named = interface { fn name(self: *const Self) []const u8; };
+        \\const Box = struct {
+        \\    pub const Side = struct { n: u32 = 0 };
+        \\    side: Side = .{}, // 一条边
+        \\
+        \\    pub fn grow(
+        \\        self: *Box, by: u32, // 长多少
+        \\        twice: bool = false
+        \\    ) !void {
+        \\        self.side.n += if (twice) by * 2 else by;
+        \\    }
+        \\};
+        \\pub fn main() void {}
+        \\test "一条" {
+        \\    var b = Box{};
+        \\    try b.grow(1);
+        \\}
+    }};
+    var f = try Fixture.init(testing.allocator(), "outline", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const all = document_symbols(f.an, a, f.unit("app.bsl"), .utf8);
+    const Said = struct {
+        fn of(al: mem.Allocator, xs: []const protocol.DocumentSymbol) []const u8 {
+            var parts = mem.alloc(al, []const u8, xs.len);
+            for *o, x in parts, xs {
+                const inner = if (x.children) |k| fmt.alloc_print(al, $" [{Said.of(al, k)}]") else "";
+                o.* = fmt.alloc_print(al, $"{x.name}{if (x.detail) |d| fmt.alloc_print(al, $" <{d}>") else ""}{inner}");
+            }
+            return parts.join(al, "; ");
+        }
+    };
+    try #expect(Said.of(a, all[0..5]) == "limit <= 3>; words <[]const []const u8>; Shape [empty; circle <f32>]; " ++
+        "Level [low <= 1>; high]; Named [name <(self: *const Self) []const u8>]");
+    try #expect(Said.of(a, all[5..]) == "Box [side <Side>; Side [n <u32>]; " ++
+        "grow <(self: *Box, by: u32, twice: bool = false) !void>]; main <() void>; test \"一条\"");
+    // 调用层次：测试里的调用也算；方法带着在哪个类型里
+    const u = f.unit("app.bsl");
+    const who = incoming_calls(f.an, a, u, f.pos(u, "grow(\n"), .utf8);
+    try #expect(who.len == 1 and who[0].from.name == "test \"一条\"" and who[0].from_ranges.len == 1);
+    try #expect(prepare_calls(f.an, a, u, f.pos(u, "grow(1)"), .utf8)[0].detail.!.ends_with("Box"));
 }
 
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {

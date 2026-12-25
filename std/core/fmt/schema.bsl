@@ -9,7 +9,8 @@
     });
     pub const User = schema.Infer(user_schema);    // struct { name: []const u8, age: u8, email: ?[]const u8 }
     var issues: [4]schema.Issue = undefined;
-    const n = user_schema.check(&u, &issues);       // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
+    const n = user_schema.check(&u, &issues);       // 一共几处不对，前面的记进 issues
+    io.println($"{issues[0].at}: {issues[0].reason}");   // address.lines[2].text: too long——嵌套的、数组里的每一处都有，带着在哪
 
 每种 schema 是一个结构体：`Out` 是它描述的类型，`reason(v)` 给不对的原因（对的给 null），限制的方法返回改过的一份（在编译期跑）。
 原因默认是一句英文（"too short"）；要给人看的，在限制后面接 `.msg(…)`，改的是刚加的那条限制的（还没加限制时是全部的）：
@@ -25,12 +26,65 @@ parse 是 std.core.json 按描述的类型解析、再 check。
     const s = comptime schema.of(User).with(.{ .name = schema.str().min(1) });
 *//
 
+import std.core.io;
+import std.core.fmt;
 import std.core.mem;
 import std.core.fmt.json;
 import std.core.text.count as count_chars;
 
-// 一个不对的字段
-pub const Issue = struct { field: []const u8, reason: []const u8 };
+/// 一处不对的。field 是最外面那层的字段名（表单按它认）；at 是完整的位置，能直接印
+pub const Issue = struct { field: []const u8 = "", reason: []const u8, at: Path = .{} };
+
+/// 从外到里走到哪一处：address.lines[2].text。记 8 层，更深的只说到第 8 层
+pub const Path = struct {
+    steps: [8]Step = undefined,
+    n: usize = 0,
+
+    pub const Step = struct { name: []const u8 = "", index: usize = 0 }; // 名字空着的是第几项
+
+    pub fn all(self: *const Path) []const Step {
+        return self.steps[0..#min(self.n, self.steps.len)];
+    }
+
+    pub fn format(self: Path, w: io.Writer, spec: fmt.Spec) !void {
+        _ = spec;
+        for x, i in self.all(), [0..) {
+            if (x.name.len == 0) { try w.print($"[{x.index}]"); continue; }
+            if (i != 0) try w.write(".");
+            try w.write(x.name);
+        }
+    }
+};
+
+/// check 往里走时带着的：现在在哪、不对的写到哪。自己写的 schema 里面还有东西要查时，写 look(self, v, f)，用 f.into 往里走
+pub const Finding = struct {
+    out: []Issue,
+    n: usize = 0, // 一共几处（放不下的也数）
+    at: Path = .{},
+
+    pub fn add(self: *Finding, why: []const u8) void {
+        if (self.n < self.out.len)
+            self.out[self.n] = .{
+                .field = if (self.at.n == 0) "" else self.at.steps[0].name,
+                .reason = why,
+                .at = self.at
+            };
+        self.n += 1;
+    }
+
+    pub fn into(self: *Finding, step: Path.Step, s: *const $S, v: S.Out) void {
+        const depth = self.at.n;
+        if (depth < self.at.steps.len) self.at.steps[depth] = step;
+        self.at.n = depth + 1;
+        look_at(s, v, self);
+        self.at.n = depth;
+    }
+};
+
+// 里面还有字段、元素的（look）自己往里走，别的只问 reason
+fn look_at(s: *const $S, v: S.Out, f: *Finding) void {
+    if (#has_method(S, "look")) s.look(v, f) else if (s.reason(v)) |why| f.add(why);
+}
 
 // 刚加的是哪条限制：msg 改的是它的原因
 const Last = enum { none, low, high, form };
@@ -204,6 +258,12 @@ pub const Array(S: type) = struct {
         for x in v { if (self.inner.reason(x)) |why| return why; }
         return null;
     }
+
+    pub fn look(self: *const Self, v: []const S.Out, f: *Finding) void {
+        if (v.len < self.min_len) f.add(self.few);
+        if (self.max_len) |m| if (v.len > m) f.add(self.many);
+        for x, i in v, [0..) { f.into(.{ .index = i }, &self.inner, x); }
+    }
 };
 
 // 没有限制的任何类型（of 里枚举这样的字段用它）
@@ -246,6 +306,10 @@ pub const Optional(S: type) = struct {
         if (v != null) return self.inner.reason(v);
         return null;
     }
+
+    pub fn look(self: *const Self, v: ?S.Out, f: *Finding) void {
+        if (v != null) look_at(&self.inner, v, f);
+    }
 };
 
 // 对象：每个字段一个 schema。F 是字段的 schema 做成的结构体（object 时是传进来的那个没写类型的结构体的类型），
@@ -268,16 +332,19 @@ pub const Object(F: type, T: type) = struct {
         return .{ .fields = fs };
     }
 
-    // 不对的字段有几个；前 out.len 个记进 out
+    // 一共几处不对（嵌套的对象、数组里的每一处都算）；前 out.len 处记进 out
     pub fn check(self: *const Self, v: *const T, out: []Issue) usize {
-        var n: usize = 0;
-        for f in #fields(F) {
-            if (#field(self.fields, f.name).reason(#field(v, f.name))) |why| {
-                if (n < out.len) out[n] = .{ .field = f.name, .reason = why };
-                n += 1;
-            }
-        }
-        return n;
+        var f = Finding{ .out };
+        self.walk(v, &f);
+        return f.n;
+    }
+
+    pub fn look(self: *const Self, v: T, f: *Finding) void {
+        self.walk(&v, f);
+    }
+
+    fn walk(self: *const Self, v: *const T, f: *Finding) void {
+        for x in #fields(F) { f.into(.{ .name = x.name }, &#field(self.fields, x.name), #field(v, x.name)); }
     }
 
     // 解析 JSON（std.core.json，按描述的类型直接解析）再校验：有不对的字段时返回 error.invalid，前 out.len 个记进 out；

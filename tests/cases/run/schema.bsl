@@ -7,6 +7,7 @@
 // #output: of parse: dune 412 tags=2 / invalid author.name too short
 // #output: msg: 2 mail 请填写邮箱 / age 要满 18 岁 | mail 邮箱格式不对 / age too large | 0
 // #output: chars: 0 1 too long 1 too short | must: 不能有空格 要是偶数 0
+// #output: deep: 4 title: too long; author.name: too short; tags[1]: too short
 import std.io;
 import std.core.mem;
 import std.core.json;
@@ -87,4 +88,13 @@ pub fn main() !void {
     io.print($"chars: {ok4} {long} {issues[0].reason} {short} {more[0].reason} | ");
     _ = seat_schema.check(&Seat{ .who = "a b", .no = 3 }, &issues);
     io.println($"must: {issues[0].reason} {issues[1].reason} {seat_schema.check(&Seat{ .who = "ab", .no = 4 }, &issues)}");
+    // 每一处都报、带着完整的位置；放不下的只数
+    const worse = Book{
+        .title = "a very long title", .pages = 1, .author = .{ .name = "f", .born = null },
+        .tags = &.{ "sf", "", "x", "" }
+    };
+    var few: [3]schema.Issue = undefined;
+    const tags3 = comptime book_schema.with(.{ .tags = schema.array(schema.str().min(1)).max(4).optional() });
+    const all = tags3.check(&worse, &few);
+    io.println($"deep: {all} {few[0].at}: {few[0].reason}; {few[1].at}: {few[1].reason}; {few[2].at}: {few[2].reason}");
 }

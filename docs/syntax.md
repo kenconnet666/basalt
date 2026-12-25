@@ -2232,7 +2232,7 @@ const user_schema = comptime schema.object(.{
 pub const User = schema.Infer(user_schema);         // struct { name: []const u8, age: u8, email: ?[]const u8 }
 
 var issues: [4]schema.Issue = undefined;
-const n = user_schema.check(&u, &issues);           // 不对的字段有几个，前面的记进 issues（字段名 + 原因）
+const n = user_schema.check(&u, &issues);           // 一共几处不对（嵌套的、数组里的每一处都算），前面的记进 issues；issues[0].at 印出来是 address.lines[2].text
 const u2 = try user_schema.parse(a, json_text, &issues); // 解析（std.core.json）+ 校验
 
 // 原因默认是一句英文；给人看的接 .msg(…)，改的是刚加的那条限制的（2026-12-23，界面库的表单要）
