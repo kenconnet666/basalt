@@ -10,7 +10,15 @@ pub const docs = [_]Doc{
         .word = "in",
         .text = "`for x in xs`：x 取遍 xs 里的元素；`x in [a..b)`、`x in xs`：x 在不在这个范围、这几个里（docs/syntax.md 的“成员判断”）"
     },
-    .{ .word = "not", .text = "`x not in xs`：x 不在里面，就是 `!(x in xs)`" },
+    .{
+        .word = "is",
+        .text = "`v is T`：v 现在装的是不是 T（带标签的联合按运行时的标签，`?T` 是有没有值）；`v is T name`、`v is .成员 x` 顺便把值取出来起名字；"
+            ++ "反过来写 `v is not T`（docs/syntax.md 第 9.1、9.2 节）"
+    },
+    .{
+        .word = "not",
+        .text = "`x not in xs`：x 不在里面，就是 `!(x in xs)`；`v is not T`：就是 `!(v is T)`，后面不能取名字"
+    },
     .{ .word = "where", .text = "声明里的 `where T: Shape` 是泛型的约束；switch 分支的 `where (条件)` 是守卫" },
     .{ .word = "test", .text = "`test \"名字\" { … }`：测试，`basalt test` 跑它（docs/syntax.md 第 17 节）" },
     .{ .word = "bench", .text = "`bench \"名字\" { … }`：基准，`basalt bench` 跑它" },

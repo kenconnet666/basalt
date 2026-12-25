@@ -796,6 +796,7 @@ fn type_node(decls: []*ast.Node, name_at: u32) ?*ast.Node {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+import std.io;
 
 test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值上另起一块是它的类型的轮廓）、内存布局" {
     const files = [_][2][]const u8{
@@ -823,6 +824,32 @@ test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值�
         and hp.index_of("x: i32,  // @0, 4") != null
         and hp.index_of("y: i32 = 0,  // @4, 4") != null);
     try #expect(ht.index_of("// 1 byte, align 1 (") != null);
+}
+
+test "LSP 的查询：解析器记成关键字的每个词（is、not、in、test……）悬停都有一句说明" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "const Shape = union(enum) { circle: f32, square: f32 };\n\nfn area(s: Shape, xs: []const u8) f32 {\n    if (s is .circle r) return r;\n    if (s is not .square) return 0;\n    for x in xs {\n        if (x not in [0..3)) return 1;\n    }\n    return 2;\n}\n\ntest \"t\" {\n}\n\npub fn main() void {\n    _ = area(.{ .circle = 1 }, \"ab\");\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "hover_keywords", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const text = f.an.prog.units.items[u].text;
+    const words = f.an.prog.units.items[u].module.keywords;
+    try #expect(words.len >= 7); // is、is not、in、not in、test
+    // 2026-12-24 以前 is 没有说明（keyword_docs 里漏了）：悬停落到别的东西上，或者什么都没有
+    for k in words {
+        const word = text[k.begin..k.end];
+        const got = to_json(a, hover(f.an, a, u, k.begin, .utf16));
+        if (!got.contains(fmt.alloc_print(a, $"`{word} ")) and !got.contains(fmt.alloc_print(a, $" {word} "))) {
+            io.eprintln($"no hover text for keyword '{word}': {got}");
+            return error.keyword_without_doc;
+        }
+    }
 }
 
 test "LSP 的查询：悬停在类型函数的调用上，签名底下列出这一次造出来的类型的成员" {
