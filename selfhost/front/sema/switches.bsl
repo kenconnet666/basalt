@@ -9,7 +9,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
-import .code_index.{index_guessed_member, index_builtin, probing, probe_errors};
+import .code_index.{index_guessed_member, index_builtin, probing, probe_errors, probe_tags};
 
 // switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就按第一个给值的分支）
 pub fn switch_value(b: *Body, n: *ast.Node, sw: ast.Switch, expected: ?*Type) *hir.Expr {
@@ -343,6 +343,8 @@ const Lowering = struct {
             const name = ut.variants.items[i].name;
             what = if (ut.choice) name else fmt.alloc_print(al, $"'.{name}'");
         } else {
+            if (it.data == .enum_lit and sty.data == .enum_ and probing(b.x.c, it.data.enum_lit))
+                probe_tags(b.x.c, sty, self.written());
             v = switch_const(b, it, sty) ?? return;
             what = if (it.data == .enum_lit) fmt.alloc_print(al, $"'.{it.data.enum_lit}'")
                 else if (is_bool) (if (v == 0) "false" else "true")
@@ -356,6 +358,17 @@ const Lowering = struct {
         m.cond = any_of(b, m.cond, eq_key(b, self.key, k, it.span));
     }
 
+    // LSP 的补全：别的分支已经写了的名字（不带守卫的），不再给
+    fn written(self: *const Lowering) [][]const u8 {
+        @allow(.deinit) // 从函数的区分配
+        var out: RawList([]const u8) = .{};
+        for pr in self.n.data.switch_expr.prongs {
+            if (pr.guard != null) continue;
+            for it in pr.items { if (it.data == .enum_lit) out.push(self.b.al(), it.data.enum_lit); }
+        }
+        return out.items;
+    }
+
     fn variant(self: *Lowering, ut: *types.UnionInfo, it: *ast.Node) ?usize {
         const b = self.b;
         if (it.data != .enum_lit) {
@@ -363,6 +376,7 @@ const Lowering = struct {
             return null;
         }
         const name = it.data.enum_lit;
+        if (probing(b.x.c, name)) probe_tags(b.x.c, self.s.sty, self.written());
         const i = ut.variant_index(name) ?? {
             rep(b, "S012", it.span, $"'{ut.named.display}' has no variant '{name}'");
             return null;

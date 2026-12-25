@@ -20,11 +20,21 @@ fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
     return error_expr(b, n.span);
 }
 
+// 个数对不上的调用：实参照样各按自己那个参数的类型试查——正在写的调用总是缺几个，里面的名字要着色、要补全
+fn skip_args(b: *Body, args: []const *ast.Node, params: []const *Type) void {
+    for x, i in args, [0..) {
+        mark_used_in(b, x);
+        shadow_typed(b, x, if (i < params.len) params[i] else null);
+    }
+}
+
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     // LSP 的补全：x.探针(…)——方法、模块的函数的名字后面已经有括号（改一个现成的调用、编辑器先补了括号）。
     // 按取成员探一遍（能写的名字都在那边列），再照常查这个调用
     if (c.callee.data == .field and code_index.probing(b.x.c, c.callee.data.field.name))
-        _ = field(b, c.callee, c.callee.data.field, null);
+        _ = field(b, c.callee, c.callee.data.field, expected);
+    if (c.callee.data == .ident and code_index.probing(b.x.c, c.callee.data.ident)) // 探针(…)
+        code_index.probe_names(b.ctx(), b, false, expected);
     // SQL 数据源上的子句链（db.from(User).where(|u| => …).select(…)）：拼成查询，照查询翻译（query_chain.bsl）
     // 修饰写在子句中间（db.from(User).where_key(1).select(…)）也收进来
     if (c.callee.data == .field) {
@@ -700,6 +710,7 @@ fn call_fn(
             b, "S010", n.span,
             $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func, first)}"
         );
+        skip_args(b, args, params[first..]);
         return error_expr(b, n.span);
     }
     var out = List(*hir.Expr).init(b.al());
@@ -2161,6 +2172,7 @@ pub fn paste_call(
             b, "S010", n.span,
             $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}{param_names(b, func, self_n)}"
         );
+        skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);
     }
     const errors_at_start = b.x.c.w.mark();
@@ -2321,6 +2333,7 @@ fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*ast.
     const sig = pb.sig.data.function;
     if (args.len != sig.params.len) {
         rep(b, "S010", n.span, $"this takes {sig.params.len} arguments, got {args.len}");
+        skip_args(b, args, sig.params);
         return error_expr(b, n.span);
     }
     const tt = b.tt();

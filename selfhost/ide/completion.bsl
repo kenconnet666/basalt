@@ -8,7 +8,8 @@ LSP 的补全：按光标前的字符分位置——字符串、注释里、正�
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.fmt;
-import std.core.collections.{List, RawList, Set};
+import std.core.collections.{HashMap, List, RawList, Set};
+import std.core.sort;
 import std.lsp.protocol;
 import std.lsp.{Text, Encoding};
 import basalt.syntax.ast;
@@ -17,10 +18,11 @@ import basalt.syntax.lexer.{Diags};
 import basalt.syntax.parser;
 import basalt.front.checker.{warning_kinds, attribute_names};
 import basalt.front.builtins.{builtins};
-import basalt.front.code_index.{SymbolKind, Probe};
+import basalt.front.code_index.{SymbolKind, Probe, ProbeItem};
 import .analysis.{Session, Analysis};
 import .queries.{doc_of, FnFinder};
 import .import_paths;
+import .importing;
 import .lang_docs;
 
 const Place = union(enum) { none, attr, allow_kind, builtin, member, names, import_path: import_paths.ImportAt };
@@ -40,6 +42,7 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     const toks = lexer.lex(a, text, &diags);
     defer mem.free(a, toks);
     var prev: ?lexer.Token = null;
+    var in_type = false; // prev 是 *const、[]const 里的 const：后面是类型，不是在起名字
     var gap: u32 = 0; // 光标前最后一个记号的末尾
     for t in toks {
         if (t.kind == .eof or t.begin >= start) break;
@@ -49,6 +52,7 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
             or t.kind == .istring_text
             or t.kind == .istring_begin;
         if (text_like and start < t.end + (if (t.kind == .ml_string_line) 1 else 0)) return .none; // 字符串行：停在行尾也算在里面
+        in_type = t.kind == .kw_const and prev != null and (prev.kind == .star or prev.kind == .r_bracket);
         prev = t;
         if (t.end <= start) gap = t.end;
     }
@@ -72,7 +76,8 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
         if (text[c] == '/' and text[c + 1] == '/') return .none;
     }
     if (prev) |p| {
-        if ((p.kind == .kw_const or p.kind == .kw_var or p.kind == .kw_fn) and p.end <= start) return .none; // 正在起名字
+        if ((p.kind == .kw_const or p.kind == .kw_var or p.kind == .kw_fn) and p.end <= start and !in_type)
+            return .none; // 正在起名字
     }
     var k = start;
     while (k > 0 and (text[k - 1] == ' ' or text[k - 1] == '\t')) k -= 1;
@@ -198,6 +203,26 @@ fn is_type_kind(k: SymbolKind) bool {
     };
 }
 
+/// short 是不是 name 的缩写：rf、rdfile 对 read_file，gt 对 getThing。字母按先后都在 name 里，头一个在一个词的开头，
+/// 后面的每个要么挨着前一个、要么在后面某个词的开头（中间跳着的不算：一两个字母什么都对得上）
+fn abbreviates(short: []const u8, name: []const u8) bool {
+    if (short.len < 2) return false;
+    const starts: Fn(usize) bool = |i| => {
+        return i == 0 or name[i - 1] == '_' or (ascii.is_upper(name[i]) and !ascii.is_upper(name[i - 1]));
+    };
+    var at: usize = 0;
+    for ch, k in short, [0..) {
+        var i = at;
+        while (i < name.len) : (i += 1) {
+            const here = (k != 0 and i == at) or starts(i);
+            if (here and ascii.to_lower(name[i]) == ascii.to_lower(ch)) break;
+        }
+        if (i == name.len) return false;
+        at = i + 1;
+    }
+    return true;
+}
+
 // 补全的列表（从 a 分配）；text 是文档现在的文字，offset 在它里面
 const Items = struct {
     a: mem.Allocator,
@@ -206,15 +231,16 @@ const Items = struct {
     list: RawList(protocol.CompletionItem) = .{},
 
     fn add(
-        self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, sort: []const u8,
+        self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, order: []const u8,
         docs: []const u8, snippet: ?[]const u8 = null
     ) void {
-        if (label.len < self.prefix.len or !ascii.eql_ignore_case(label[0..self.prefix.len], self.prefix)) return;
+        const whole = label.len >= self.prefix.len and ascii.eql_ignore_case(label[0..self.prefix.len], self.prefix);
+        if (!whole and !abbreviates(self.prefix, label)) return;
         if (self.seen.put(self.a, label)) return; // 原来就有
         self.list.push(self.a, .{
             .label,
             .kind,
-            .sort_text = sort,
+            .sort_text = if (whole) order else fmt.alloc_print(self.a, $"b{order}"), // 缩写对上的排在开头就是的后面
             .detail = if (detail.len == 0) null else detail,
             .documentation = if (docs.len == 0) null else .{ .markup_content = .{ .kind = "markdown", .value = docs } },
             .insert_text = snippet,
@@ -233,6 +259,57 @@ fn around(live: ?*Analysis, a: mem.Allocator, path: []const u8, text: []const u8
     if (u.text != text) return whole;
     for d in u.module.decls { if (d.span.begin <= at and at <= d.span.end) return .{ d.span.begin, d.span.end }; }
     return whole;
+}
+
+// 正在写的一句多半还缺个收尾：光标处的名字换成探针，at 处再补上 text
+const Mend = struct {
+    at: u32,
+    text: []const u8,
+    errors: usize = 0,
+    order: usize = 0,
+
+    // 文字的 [from, to) 那一段改好的样子；光标处的名字是 name
+    fn apply(
+        self: *const Mend, a: mem.Allocator, text: []const u8, name: [2]u32, probe: []const u8, from: usize, to: usize
+    ) []const u8 {
+        const at = self.at as usize;
+        const head = text[from .. name[0] as usize];
+        return fmt.alloc_print(a, $"{head}{probe}{text[name[1] as usize .. at]}{self.text}{text[at..to]}");
+    }
+};
+
+// 试哪几种补法、先试哪个：语法错少的先，比不补还多错的不要。补的是分号（语句）、逗号（字面量的一项、实参）、
+// => {}（switch 的分支刚写到名字）；这一行光标后面只剩收尾的括号（编辑器配好的）时补在它们后面。
+// 错一样多时先试不补的；下一行是 . 开头的先试逗号：.jobs 换行 .cancel 连起来没有语法错，可是成了取成员
+fn mends(a: mem.Allocator, text: []const u8, near: [2]u32, name: [2]u32, probe: []const u8) []const Mend {
+    var close = name[1] as usize;
+    while (close < text.len and " \t)]}".index_of_byte(text[close]) != null) close += 1;
+    const rest = text[close..];
+    const ends_line = rest.len == 0 or rest[0] == '\r' or rest[0] == '\n' or rest.starts_with("//");
+    if (!ends_line) close = name[1] as usize;
+    const next = rest.trim_start();
+    const listed = ends_line and next.starts_with(".") and !next.starts_with("..");
+    const none = Mend{ .at = name[1], .text = "" };
+    const comma = Mend{ .at = close as u32, .text = "," };
+    const all = [_]Mend{ // {}：for、while 的头刚写完
+        if (listed) comma else none, if (listed) none else comma, .{ .at = close as u32, .text = ";" },
+        .{ .at = name[1], .text = ";" }, .{ .at = name[1], .text = " => {}," },
+        .{ .at = close as u32, .text = " {}" }
+    };
+    const to = #max(near[1] as usize, close);
+    @allow(.deinit) // 从 a 分配
+    var out: RawList(Mend) = .{};
+    for m0, i in all, [0..) {
+        var m = m0;
+        m.order = i;
+        m.errors = syntax_errors(a, m.apply(a, text, name, probe, near[0], to));
+        out.push(a, m);
+    }
+    const plain = out.items[if (listed) 1 else 0].errors;
+    out.items.sort_by(|x, y| => x.errors < y.errors or (x.errors == y.errors and x.order < y.order));
+    var n = out.items.len;
+    while (n > 0 and out.items[n - 1].errors > plain) n -= 1;
+    return out.items[0..n];
 }
 
 fn syntax_errors(a: mem.Allocator, text: []const u8) usize {
@@ -305,10 +382,119 @@ fn written(list: []const lang_docs.Doc, name: []const u8) []const u8 {
     return d.text;
 }
 
+/// 位置按哪种单位算（只有补 import 的改动用）；编辑器认不认代码片段（函数带着参数填、语句的骨架）
+/// typed：光标给在词的开头（答案是全部的，编辑器自己筛）时，已经打了的那几个字母——找还没 import 的名字用
+pub const Options = struct { enc: Encoding = .utf8, snippets: bool = true, typed: []const u8 = "" };
+
+const enough = 100; // 还没 import 的最多给几个
+
+// 还没 import 的名字（别的模块里 pub 的，importing.bsl）：选了连那条 import 一起补上。排在这里能写的、关键字后面；
+// 这个文件已经从那里 import 过别的在前，再是自己包里的，标准库和依赖的包在后。types：类型的位置，只要类型和模块。给的不全是 true
+fn elsewhere(
+    s: *Session, a: mem.Allocator, an: *Analysis, unit: u32, text: []const u8, out: *Items, typed: []const u8,
+    types: bool, called: bool, opts: Options
+) bool {
+    const found = importing.find(
+        a, &an.prog, unit, text, &s.outlines, |name| => {
+            return name.len >= typed.len
+                and ascii.eql_ignore_case(name[0..typed.len], typed)
+                and !out.seen.contains(name);
+        }
+    );
+    const doc = Text.init(a, text);
+    for f, i in found, [0..) {
+        if (i == enough) return true;
+        if (types and !is_type_kind(f.kind)) continue;
+        var insert = f.write;
+        const snippet = opts.snippets and !called and f.params != null;
+        if (snippet) {
+            var call = List(u8).init(a);
+            call.append_slice(fmt.alloc_print(a, $"{f.write}("));
+            for p, k in f.params.!, [1..) {
+                call.append_slice(fmt.alloc_print(a, $"{if (k > 1) ", " else ""}${{{k}:{p}}}"));
+            }
+            call.push(')');
+            insert = call.to_owned_slice();
+        }
+        var edits: ?[]const protocol.TextEdit = null;
+        if (f.edit) |e| {
+            const one = mem.alloc(a, protocol.TextEdit, 1);
+            one[0] = .{
+                .range = .{ .start = doc.position_of(e.begin, opts.enc), .end = doc.position_of(e.end, opts.enc) },
+                .new_text = e.text
+            };
+            edits = one;
+        }
+        // 这个文件已经在用的模块在前，再是自己包里的
+        const near: u8 = if (f.used) 0 else if (f.own) 1 else 2;
+        out.list.push(a, .{
+            .label = f.name,
+            .label_details = .{ .description = f.module },
+            .kind = item_kind(f.kind),
+            .detail = if (f.edit != null) fmt.alloc_print(a, $"import {f.module}") else f.module,
+            .documentation = if (f.docs.len == 0) null
+                else .{ .markup_content = .{ .kind = "markdown", .value = f.docs } },
+            .sort_text = fmt.alloc_print(a, $"a{near}{f.name}{f.module}"),
+            .insert_text = if (insert == f.name) null else insert,
+            .insert_text_format = if (snippet) .snippet else null,
+            .additional_text_edits = edits
+        });
+    }
+    return false;
+}
+
+// 照先后排好的下标：离光标近的地方写过的、这个文件里用得多的在前（写的多半是刚写过的那几个），类型正是那里要的再往前；
+// 都一样时照探针记的先后（里层的先、照声明的先后）。几样的轻重是拿真实代码里的名字试出来的（tools/check/lsp_complete.py）
+fn ranks(
+    a: mem.Allocator, text: []const u8, start: u32, items: []const ProbeItem, member: bool, wanted: []const u8
+) []const u32 {
+    const Use = struct { n: u32 = 0, near: u32 = 1_000_000 }; // 用了几次、最近的隔几行
+    var uses: HashMap([]const u8, Use) = .{};
+    defer uses.deinit(a);
+    for it in items { uses.put(a, it.label, .{}); }
+    var diags = Diags{ .a };
+    defer diags.deinit();
+    const toks = lexer.lex(a, text, &diags);
+    defer mem.free(a, toks);
+    const here = text[0..start].count("\n") as i64;
+    var line: i64 = 0;
+    var from: u32 = 0;
+    for t, i in toks, [0..) {
+        line += text[from..t.begin].count("\n") as i64;
+        from = t.begin;
+        if (t.kind != .identifier or t.begin == start) continue;
+        if ((i != 0 and toks[i - 1].kind == .dot) != member) continue; // 成员和单独的名字分开数
+        const u = uses.get_ptr(text[t.begin..t.end]) ?? continue;
+        u.n += 1;
+        u.near = #min(u.near, #abs(line - here) as u32);
+    }
+    const score = mem.alloc(a, f32, items.len);
+    for *s, it, i in score, items, [0..) {
+        const u = uses.get(it.label) ?? Use{};
+        s.* = #log(1.0 + u.n as f32) + 2.0 / (1.0 + u.near as f32 / 10.0) - 0.04 * i as f32;
+        if (wanted.len != 0 and gives(it.detail, wanted)) s.* += 4.0;
+    }
+    const by = mem.alloc(a, u32, items.len);
+    for *x, i in by, [0..) { x.* = i as u32; }
+    sort.sort_by(a, by, |x, y| => score[x.*] > score[y.*] or (score[x.*] == score[y.*] and x.* < y.*));
+    return by;
+}
+
+// 这一项（类型、签名写成 detail）给得出 wanted 吗：正是它、返回它的函数；[]u8 能当 []const u8
+fn gives(detail: []const u8, wanted: []const u8) bool {
+    var got = detail;
+    if (got.starts_with("fn (")) got = got[(got.last_index_of(") ") ?? return false) + 2 ..];
+    if (got.starts_with("!")) got = got[1..];
+    if (got == wanted) return true;
+    const at = wanted.index_of("const ") ?? return false;
+    return got.len + "const ".len == wanted.len and got[0..at] == wanted[0..at] and got[at..] == wanted[at + 6 ..];
+}
+
 // live：path 现在的分析（别的文件没变过；写锁由调的人拿着），能在上面只重查光标所在的函数时不用整个程序再查一遍；
 // 用完它的文字是 text（改不回去时 cancelled 是真：要整个重查）
 pub fn completion(
-    s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32, live: ?*Analysis
+    s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32, live: ?*Analysis,
+    opts: Options = .{}
 ) protocol.CompletionList {
     const offset = #min(offset0 as usize, text.len) as u32;
     var start = offset;
@@ -317,6 +503,7 @@ pub fn completion(
     while (end < text.len and ascii.is_ident(text[end])) end += 1; // 光标在名字中间：整个名字换成探针
     var out = Items{ .a, .prefix = text[start..offset] };
     const place = place_of(a, text, start);
+    var more = false; // 再打字要重新问
     switch (place) {
         .none => {},
         .attr => for n in attribute_names {
@@ -346,25 +533,14 @@ pub fn completion(
             defer probe.deinit();
             var an: ?*Analysis = null;
             var on_live = false; // an 就是 live
+            var own: ?*Analysis = null; // 在 live 上改不了时另外查的一份
             defer {
-                if (on_live) {
-                    if (!live.!.edit_raw(path, text, null)) live.!.cancelled = true;
-                } else if (an) |x| x.destroy();
+                if (on_live and !live.!.edit_raw(path, text, null)) live.!.cancelled = true;
+                if (own) |x| x.destroy();
             }
-            const written_as = [_][]const u8{
-                fmt.alloc_print(a, $"{text[0..start]}{probe.name}{text[end..]}"),
-                fmt.alloc_print(a, $"{text[0..start]}{probe.name};{text[end..]}")
-            };
             const near = around(live, a, path, text, start);
-            const before = text[near[0]..start];
-            const after = text[end..#max(near[1], end)];
-            const broken = syntax_errors(a, fmt.alloc_print(a, $"{before}{probe.name}{after}"));
-            const mended = broken != 0
-                and syntax_errors(a, fmt.alloc_print(a, $"{before}{probe.name};{after}")) < broken;
-            const first: usize = if (mended) 1 else 0;
-            for k in [0..2) {
-                if (k == 1 and broken == 0) break; // 语法本来就好好的：那里没有能补的（字段名、起名字的地方）
-                const probed = written_as[if (k == 0) first else 1 - first];
+            for m, i in mends(a, text, near, .{ start, end }, probe.name), [0..) {
+                const probed = m.apply(a, text, .{ start, end }, probe.name, 0, text.len);
                 probe.items.clear();
                 probe.hit = false;
                 probe.member = false;
@@ -374,33 +550,38 @@ pub fn completion(
                     if (x.probe_raw(path, probed, &probe)) {
                         on_live = true;
                         an = x;
-                        if (probe.hit) break;
+                        if (probe.hit and probe.items.items.len != 0) break;
                         continue;
                     }
+                    if (on_live) continue;
+                    if (i == 2) break; // 每试一种都是整个查一遍：编辑器里只试头两种
                 }
-                if (!on_live) if (an) |x| x.destroy();
-                an = s.probe(path, probed, &probe);
-                if (probe.hit) break;
+                if (own) |x| x.destroy();
+                own = s.probe(path, probed, &probe);
+                an = own;
+                if (probe.hit and probe.items.items.len != 0) break;
             }
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
             var fns: ?FnFinder = if (an) |x| .{ .an = x, .a } else null;
             const rest = text[end..].trim_start();
             const called = rest.len != 0 and rest[0] == '('; // 后面已经有括号：只换名字
-            for it, i in probe.items.items, [0..) {
+            const order = ranks(a, text, start, probe.items.items, place == .member, probe.wanted);
+            for k, i in order, [0..) {
+                const it = &probe.items.items[k];
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
                 const docs = if (probe.hit
                     and an != null
                     and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label)
                     else "";
                 var snippet: ?[]const u8 = null;
-                if (!called and probe.hit and (it.kind == .function or it.kind == .method)) {
+                if (opts.snippets and !called and probe.hit and (it.kind == .function or it.kind == .method)) {
                     if (fns) |*x| snippet = x.call(it.decl, it.label, probe.member and !probe.on_type);
                 }
-                out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet); // 里层的先（探针记的先后）
+                out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet);
             }
             if (place == .names and !probe.member) {
                 if (!probe.types_only) {
-                    for k in skeletons(a, text, start) {
+                    for k in if (opts.snippets) skeletons(a, text, start) else &.{} {
                         out.add(k.label, .snippet, k.detail, fmt.alloc_print(a, $"7{k.label}"), "", k.text);
                     }
                     for k in lexer.keywords { out.add(k.text, .keyword, "", fmt.alloc_print(a, $"9{k.text}"), ""); }
@@ -409,10 +590,17 @@ pub fn completion(
                     for w in type_words { out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}"), ""); }
                 }
                 for w in primitives { out.add(w, .type_parameter, "", fmt.alloc_print(a, $"8{w}"), ""); }
+                // 打了两个字母才给还没 import 的：一个字母的太多，都是噪音
+                const typed = if (opts.typed.len != 0) opts.typed else out.prefix;
+                more = typed.len < 2;
+                if (!more) if (an) |x| {
+                    if (x.unit_of(a, path)) |unit|
+                        more = elsewhere(s, a, x, unit, text, &out, typed, probe.types_only, called, opts);
+                };
             }
         },
     }
-    return .{ .is_incomplete = false, .items = out.list.items };
+    return .{ .is_incomplete = more, .items = out.list.items };
 }
 
 // ---------------------------------------------------------------- 测试
@@ -487,8 +675,8 @@ test "LSP 的补全：字面量里的字段名——结构体给还没写的字�
     defer s.deinit();
     const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).! as u32 + delta;
     try #expect(labels(a, complete(&s, a, path, text, at(".wi }", 3))) == "width "); // T{ … }，没写 = 的简写
-    // . 后面什么都没打：没写过的字段都给，写过的（color）不给
-    try #expect(labels(a, complete(&s, a, path, text, at(".wi }", 1))) == "width sides weight ");
+    // . 后面什么都没打：没写过的字段都给（下面用过的 weight 在前），写过的（color）不给
+    try #expect(labels(a, complete(&s, a, path, text, at(".wi }", 1))) == "weight width sides ");
     try #expect(labels(a, complete(&s, a, path, text, at(".p = 2", 2))) == "px "); // 联合：带载荷的变体（auto 直接写 .auto）
     try #expect(labels(a, complete(&s, a, path, text, at(".to = true", 3))) == "top "); // 标志枚举
     try #expect(labels(a, complete(&s, a, path, text, at(".we = 700", 3))) == "weight "); // 实参：期望的类型是参数的
@@ -613,8 +801,8 @@ test "LSP 的补全：error. 后面给程序里用到过的错误名（返回的
     const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).! as u32 + delta;
     try #expect(labels(a, complete(&s, a, path, text, at("error.Mi =>", 8))) == "Missing ");
     try #expect(labels(a, complete(&s, a, path, text, at("error.Br;", 8))) == "Broken ");
-    // . 后面什么都没打：写着的都给，按名字排（别处打到一半的 Mi 也是“写着的”；光标上的这个不算）
-    try #expect(labels(a, complete(&s, a, path, text, at("error.Br;", 6))) == "Broken Mi Missing ");
+    // . 后面什么都没打：写着的都给，离得近的在前（别处打到一半的 Mi 也是“写着的”；光标上的这个不算）
+    try #expect(labels(a, complete(&s, a, path, text, at("error.Br;", 6))) == "Mi Broken Missing ");
 }
 
 test "LSP 的补全：import 的路径——包、文件夹里的模块、挑名字；自己不列" {
@@ -679,6 +867,112 @@ test "LSP 的补全：index.bsl 的 auto import 带进来的名字别的文件�
     try #expect(in_lambda.contains(" outer_thing ") and !in_lambda.contains(" inner_x ")); // 按已经写的 o 筛过
     const bare = at("    });\n    i");
     try #expect(bare.contains(" io ") and !bare.contains(" outer_thing "));
+}
+
+test "LSP 的补全：一句写到一半——[]const 后面的类型、比标签和 switch 的分支（带载荷的也给，写过的不给）、还没写到 else 的 if、少了逗号的字面量、后面有括号的函数、接口的默认方法" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-half");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const whole = "import std.core.mem;\n\nconst Shape = union(enum) { empty, circle: f32, box: [2]f32 };\nconst Conf = struct { jobs: u32 = 1, quiet: bool = false };\nconst Named = interface {\n    fn name(self: *const Self) []const u8;\n    fn shout(self: *const Self) usize {\n        return self.name().len + 1;\n    }\n};\nconst Dog = struct {\n    fn name(self: *const Dog) []const u8 {\n        _ = self;\n        return \"dog\";\n    }\n};\n\nfn area(w: u32, h: u32) u32 {\n    return w * h;\n}\n\nfn first(a: mem.Allocator, xs: []const Shape, s: Shape) usize {\n    if (s == .circle) return xs.len;\n    switch (s) {\n        .empty => {},\n        .circle, .box => return 1,\n    }\n    const text = if (s == .empty) mem.dupe(a, u8, \"x\") else mem.dupe(a, u8, \"y\");\n    const c = Conf{\n        .jobs = 2,\n        .quiet = true\n    };\n    return area(c.jobs, 2) as usize + text.len;\n}\n\nfn loud(x: *const $T) usize where T: Named {\n    return x.shout();\n}\n\npub fn main() void {\n    const d = Dog{};\n    _ = loud(&d) + Named.shout(&d);\n}\n";
+    try io.write_file(io.blocking(), path, whole);
+    var s = Session.init(ga);
+    defer s.deinit();
+    // 别处都是好的，needle 换成 half + rest，光标在两段中间
+    const at: Fn([]const u8, []const u8, []const u8) []const u8 = |needle, half, rest| => {
+        const from = whole.index_of(needle).!;
+        const text = fmt.alloc_print(a, $"{whole[0..from]}{half}{rest}{whole[from + needle.len ..]}");
+        return fmt.alloc_print(a, $" {labels(a, complete(&s, a, path, text, (from + half.len) as u32))}");
+    };
+    try #expect(at("xs: []const Shape", "xs: []const Sha", "").contains(" Shape "));
+    try #expect(at(".circle) return xs.len;", ".ci", "") == " circle ");
+    try #expect(at(".circle, .box => return 1,", ".", "") == " circle box ");
+    try #expect(at(".circle, .box => return 1,", ".circle, .b", "") == " box ");
+    try #expect(at("mem.dupe(a, u8, \"x\") else mem.dupe(a, u8, \"y\");", "mem.dup", "").contains(" dupe "));
+    try #expect(at(".jobs = 2,", ".jo", "") == " jobs ");
+    try #expect(at("area(c.jobs", "are", "(c.jobs").contains(" area "));
+    try #expect(at("return area(c.jobs, 2) as usize + text.len;", "return if (tex", ")").contains(" text "));
+    try #expect(at("self.name().len + 1;", "self.sh", "") == " shout ");
+    try #expect(at("x.shout();", "x.sh", "") == " shout ");
+}
+
+test "LSP 的补全：还没 import 的名字也给，选了补上那条 import——类型点名、函数带着模块名；已经点名 import 过那个模块的并进花括号；只打了一个字母的不给、说接着要问" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-elsewhere");
+    defer tmp.deinit();
+    const fs = io.blocking();
+    try fs.make_dir(tmp.file(a, "parts"));
+    try io.write_file(fs, tmp.file(a, "package.jsonc"), "{ \"name\": \"cart\" }\n");
+    try io.write_file(
+        fs, tmp.file(a, "parts/wheel.bsl"),
+        "// 一只轮子\npub const Wheel = struct { r: f32 };\npub fn spin(w: Wheel, times: u32 = 1) void {\n    _ = w.r * times as f32;\n}\nfn hidden_wheel() void {}\n"
+    );
+    try io.write_file(fs, tmp.file(a, "helper.bsl"), "pub fn help() void {}\n");
+    const path = tmp.file(a, "main.bsl");
+    var s = Session.init(ga);
+    defer s.deinit();
+    // 程序里只写着 word，光标在它末尾；给出叫 label 的那一项：填什么 | 说明 | 补的 import @ 插在第几行:第几列
+    const at: Fn([]const u8, []const u8, []const u8) []const u8 = |imports, word, label| => {
+        const text = fmt.alloc_print(a, $"{imports}pub fn main() void {{\n    {word}\n}}\n");
+        try_write(fs, path, text);
+        const l = complete(&s, a, path, text, (text.len - 3) as u32);
+        for it in l.items {
+            if (it.label != label) continue;
+            const es = it.additional_text_edits ?? return fmt.alloc_print(a, $"{it.insert_text ?? label}");
+            const r = es[0].range.start;
+            return fmt.alloc_print(a, $"{it.insert_text ?? label} | {es[0].new_text.trim()} @ {r.line}:{r.character}");
+        }
+        return if (l.is_incomplete) "incomplete" else "missing";
+    };
+    const none = "import std.io;\n\n";
+    try #expect(at(none, "Whe", "Wheel") == "Wheel | import .parts.wheel.{Wheel}; @ 1:0");
+    try #expect(at(none, "spi", "spin") == "wheel.spin(${1:w}) | import .parts.wheel; @ 1:0");
+    try #expect(at(none, "hidden_w", "hidden_wheel") == "missing");
+    try #expect(at(none, "RawL", "RawList") == "RawList | import std.core.collections.{RawList}; @ 0:0"); // 照字母排：在 std.io 前面
+    const picked = "import std.core.collections.{List};\nimport std.core.fmt;\n\n";
+    try #expect(at(picked, "RawL", "RawList") == "RawList | , RawList @ 0:33");
+    try #expect(at(picked, "parse_i", "parse_int") == "fmt.parse_int(${1:T}, ${2:s}, ${3:base0})"); // 模块已经在了
+    try #expect(at(none, "help", "help") == "help()"
+        and at(none, "helpe", "helper") == "helper | import .helper; @ 1:0");
+    try #expect(at(none, "W", "Wheel") == "incomplete");
+}
+
+test fn try_write(fs: io.Io, path: []const u8, text: []const u8) void {
+    io.write_file(fs, path, text) catch #panic("can't write the test's file");
+}
+
+test "LSP 的补全：先后——类型正是那里要的在前，再是离得近、用得多的；实参还没写全的调用照样按参数的类型给" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-order");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "const Color = enum { red, green };\nconst Pen = struct {\n    name: []const u8,\n    width: u32,\n    color: Color,\n    label: []u8,\n};\nfn draw(w: u32, c: Color, s: []const u8) void {\n    _ = .{ w, c, s };\n}\nfn use(p: Pen, q: Pen) void {\n    draw(p.w, .red, p.name);\n    draw(q.);\n    draw(1, .g);\n    draw(1, q.);\n    draw(1, .red, q.);\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8) []const u8 = |needle| => {
+        return labels(a, complete(&s, a, path, text, (text.index_of(needle).! + needle.len) as u32));
+    };
+    try #expect(at("    draw(q.").starts_with("width "));
+    try #expect(at("draw(1, .g") == "green ");
+    try #expect(at("draw(1, q.").starts_with("color "));
+    const text_like = at("draw(1, .red, q.");
+    try #expect(text_like.starts_with("name label ") or text_like.starts_with("label name ")); // []u8 也能当 []const u8
+}
+
+test "LSP 的补全：缩写也对得上（rf 对 read_file），只在词的开头或者挨着的地方接" {
+    try #expect(abbreviates("rf", "read_file") and abbreviates("rdfi", "rd_file") and abbreviates("RawL", "RawList"));
+    try #expect(abbreviates("gt", "getThing") and abbreviates("fl", "read_file_lines"));
+    try #expect(!abbreviates("rdl", "read_file") and !abbreviates("ea", "read") and !abbreviates("r", "file_read"));
 }
 
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {

@@ -7,6 +7,7 @@ pub import .sema.calls;
 pub import .sema.cases;
 pub import .sema.checker;
 pub import .sema.code_index;
+pub import .sema.spelling;
 pub import .sema.decimals;
 pub import .sema.derive;
 pub import .sema.errsets;

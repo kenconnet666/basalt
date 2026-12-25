@@ -33,6 +33,7 @@ import basalt.driver.workspace;
 import ..analysis;
 import ..queries;
 import ..completion;
+import ..importing.{Outlines};
 import .mcp_debug.{Debug};
 
 const keep_live = 2;
@@ -137,6 +138,7 @@ pub const Tools = struct {
     own: Live = .{},
     shared: ?*Live = null, // 命令行：用整个进程的那份（cli 设的）
     debug: *Debug, // debug_* 工具的会话（自己的线程；mcp_debug.bsl）
+    outlines: Outlines, // 没读进来的文件里有哪些名字（actions 的“加上 import”）
 
     pub fn init(fs: io.Io, a: mem.Allocator) !Tools {
         const dir = process.cwd(a) catch return error.out_of_memory;
@@ -146,11 +148,12 @@ pub const Tools = struct {
         const self_exe = (process.exe_path(a) catch null) ?? (mem.dupe(a, u8, "basalt"));
         const debug = mem.create(a, Debug);
         debug.* = Debug.init(a, self_exe, dir);
-        return .{ .a, .fs, .exe = self_exe, .cwd = dir, .debug };
+        return .{ .a, .fs, .exe = self_exe, .cwd = dir, .debug, .outlines = .{ .a } };
     }
 
     pub fn deinit(self: *Tools) void {
         self.own.drop(self.a);
+        self.outlines.deinit();
         self.debug.deinit();
         mem.destroy(self.a, self.debug);
         mem.free(self.a, self.cwd);
@@ -704,7 +707,8 @@ pub const Tools = struct {
             out.fail($"error: the range ends before it begins");
             return;
         }
-        const list = queries.changes(an, a, o.unit, begin, end);
+        self.outlines.stale(); // 两次调用之间文件可能改过
+        const list = queries.changes(an, a, o.unit, begin, end, &self.outlines);
         if (args.apply) |k| {
             if (k < 1 or k > (list.len as i64)) {
                 out.fail($"error: there are {list.len} action(s) here: apply one of 1..{list.len}");
@@ -740,7 +744,7 @@ pub const Tools = struct {
         const list = completion.completion(&s, a, path, text, at, null);
         for it in list.items {
             const kind: []const u8 = if (it.kind) |k| #tag_name(k) else "";
-            out.add($"{it.label}  {kind}  {it.detail ?? ""}");
+            out.add($"{it.label}  {kind}  {it.detail ?? ""}"); // 还没 import 的：说明是要补的那条 import
         }
         if (list.items.len == 0) out.add($"(nothing to complete here)");
         s.deinit();

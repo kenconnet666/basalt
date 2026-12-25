@@ -564,29 +564,67 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
             }
         }
     }
-    const place = import_place(text);
-    const have = text[place..].starts_with("import ") or text[place..].starts_with("pub import ");
-    if (have or place as usize >= text.len or text[place] == '\n') {
-        c.fix(title, .{ .unit = at.unit, .begin = place, .end = place }, fmt.alloc_print(c.al(), $"{line}\n"));
-    } else {
-        // 这个文件的第一条 import：和后面的声明隔一行。写成一处替换（后面那个字换成 这一行 + 空行 + 它），不写成同一位置的
-        // 一个插入加一个替换（各个编辑器套用的先后不一样）。一次查出好几条要补的，它们互相重叠：basalt fix 这一遍只套头一条，
-        // 下一遍别的插在它前面
-        c.fix(
-            title, .{ .unit = at.unit, .begin = place, .end = place + 1 },
-            fmt.alloc_print(c.al(), $"{line}\n\n{text[place .. place + 1]}")
-        );
-    }
+    const put = import_line(c.al(), text, line);
+    c.fix(title, .{ .unit = at.unit, .begin = put.begin, .end = put.end }, put.text);
     return true;
+}
+
+/// 一处改动：[begin, end) 换成 text
+pub const Put = struct { begin: u32, end: u32, text: []const u8 };
+
+/// 文件里加一条 import（line 是整条，带分号）怎么改
+pub fn import_line(a: mem.Allocator, text: []const u8, line: []const u8) Put {
+    const place = import_place(text);
+    const spot = among_imports(text, place, line) ?? place;
+    if (spot != place or import_words(text[place..]) != 0 or place as usize >= text.len or text[place] == '\n')
+        return .{ .begin = spot, .end = spot, .text = fmt.alloc_print(a, $"{line}\n") };
+    // 这个文件的第一条 import：和后面的声明隔一行。写成一处替换（后面那个字换成 这一行 + 空行 + 它），不写成同一位置的
+    // 一个插入加一个替换（各个编辑器套用的先后不一样）。一次查出好几条要补的，它们互相重叠：basalt fix 这一遍只套头一条，
+    // 下一遍别的插在它前面
+    return .{
+        .begin = place, .end = place + 1,
+        .text = fmt.alloc_print(a, $"{line}\n\n{text[place .. place + 1]}")
+    };
 }
 
 // import x.{a, b} 的花括号里再加一个名字插在哪：from（花括号里面）之后那个 } 前面最后一个名字的后面
 // （} 自己占一行、末尾带逗号的也接在名字后面，不落到下一行去）；没有 } 是 null
-fn list_end(text: []const u8, from: u32) ?u32 {
+pub fn list_end(text: []const u8, from: u32) ?u32 {
     var at = from as usize + (text[from as usize ..].index_of_byte('}') ?? return null);
     while (at > from as usize and text[at - 1] <= ' ') at -= 1; // 空白、换行
     if (at > from as usize and text[at - 1] == ',') at -= 1;
     return at as u32;
+}
+
+// 开头是 import、pub import、auto import 时这几个字多长；不是是 0
+fn import_words(line: []const u8) usize {
+    for w in [_][]const u8{ "import ", "pub import ", "auto import " } { if (line.starts_with(w)) return w.len; }
+    return 0;
+}
+
+// 从 first 起的那一段 import 里 line 该插在哪：标准库的在前、别的包的在中间、自己的（. 开头）在后，同一类照字母排；
+// 插在最后一条该在它前面的后面（原来没排过序的也不乱动）。都该在它后面的是 null
+fn among_imports(text: []const u8, first: u32, line: []const u8) ?u32 {
+    const order: Fn([]const u8) u8 = |path| => if (path.starts_with("std.")) 0 else if (path.starts_with(".")) 2 else 1;
+    const mine = line[import_words(line)..];
+    var spot: ?u32 = null;
+    var at = first as usize;
+    while (at < text.len) {
+        const rest = text[at..];
+        const words = import_words(rest);
+        if (words == 0) { // 隔着的空行跳过；别的就是到头了
+            if (rest[0] != '\n' and rest[0] != '\r') break;
+            at += 1;
+            continue;
+        }
+        const end = at + (rest.index_of_byte(';') ?? break); // 花括号里的名字可能占几行
+        const next = end + (text[end..].index_of_byte('\n') ?? break) + 1;
+        const path = text[at + words .. end + 1];
+        const by = order(path) as i32 - order(mine) as i32;
+        if (by < 0 or (by == 0 and path.compare(mine) < 0)) spot = next as u32;
+        at = next;
+    }
+    return spot;
 }
 
 /// 补一条 import 插在哪：第一条 import 前面；一条也没有就在开头的注释和空行后面

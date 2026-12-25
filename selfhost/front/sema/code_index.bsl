@@ -1435,6 +1435,7 @@ pub const Probe = struct {
     member: bool = false, // 在 . 后面：只给成员
     types_only: bool = false, // 类型的位置（x: 探针）
     on_type: bool = false, // . 前面是类型（Box.探针）：方法要自己给接收者
+    wanted: []const u8 = "", // 那里要什么类型（显示的名字）；不知道是空的。对得上的排在前面
     items: RawList(ProbeItem) = .{}, // 里层的先；同名的只留第一个
 
     pub fn deinit(self: *Probe) void {
@@ -1460,6 +1461,17 @@ fn probe_add(c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u
         if (it.label == label) return; // 里层的先加：同名的外层被遮住
     }
     p.items.push(p.a, .{ .label = mem.dupe(p.a, u8, label), .kind, .detail = mem.dupe(p.a, u8, detail), .decl = at });
+}
+
+// 期望的类型怎么显示：?T、!T 上写 T 也行，照 T 说。bool 不算（条件多半从一个别的类型的值写起：if (n == …)）
+pub fn probe_wants(c: *Checker, expected: ?*Type) void {
+    const p = c.w.opts.probe.!;
+    p.wanted = "";
+    var t = expected ?? return;
+    if (t.data == .optional) t = t.data.optional;
+    if (t.data == .error_union) t = t.data.error_union.payload;
+    if (t.data == .bool_ or t.data == .error_ or t.is_untyped()) return;
+    p.wanted = mem.dupe(p.a, u8, tname(c, t));
 }
 
 // 模块里的一个名字（声明或者 import 绑的；import 的跟到真正的声明）
@@ -1502,11 +1514,12 @@ fn probe_table(
 
 // 单独的名字：作用域里的局部（里层的先，lambda 里连外层函数的）→ 泛型绑定 → 所在类型里的常量和类型别名 → 这个模块的声明和 import →
 // 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的（同 lookup 的先后）
-pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
+pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool, expected: ?*Type) void {
     const c = x.c;
     const p = c.w.opts.probe.!;
     p.hit = true;
     p.types_only = types_only;
+    probe_wants(c, expected);
     var scope = b;
     while (scope) |sb| { // lambda 的体：外层函数的局部变量也能写（经上下文捕获），一层层往外
         var i = sb.names.items.len;
@@ -1586,9 +1599,11 @@ fn probe_builtin_methods(c: *Checker, t: *Type) void {
 // x.探针（on_type 为假：值的字段、变体、方法）、T.探针 / .探针（on_type：枚举的成员、没有载荷的变体、类型里的常量、所有方法）
 pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     const p = c.w.opts.probe.!;
-    p.hit = true;
     p.on_type = on_type;
     p.member = true;
+    // 类型不知道（泛型的这个实例走不到这里、试查时算不出）：在现成的分析上探时等下一个实例，说不定那里知道
+    if ((t0 == null or t0.data == .error_) and !p.stop_at_hit) return;
+    p.hit = true;
     var t = t0 ?? return;
     if (on_type) { // .探针：?E、!T 上的落到里面
         if (t.data == .optional) t = t.data.optional;
@@ -1622,7 +1637,9 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
             }
         },
         .interface_ => |it| {
-            for m in it.methods.items { probe_add(c, m.name, .method, "", .{}); }
+            for m in it.methods.items {
+                probe_add(c, m.name, .method, "", c.at_unit(m.owner_unit, m.decl.name_span));
+            }
         },
         .slice => |sl| {
             if (!on_type) {
@@ -1654,6 +1671,39 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
             probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m);
         }
     }
+}
+
+// 比标签的地方（v == .探针、switch 的分支 .探针 =>）：枚举的成员、联合的变体，带载荷的也在里面；except 里的不给（别的分支写了）
+pub fn probe_tags(c: *Checker, t: *Type, except: []const []const u8) void {
+    const p = c.w.opts.probe.!;
+    p.hit = true;
+    p.member = true;
+    p.on_type = true;
+    const unit = info_unit(t);
+    if (t.data == .enum_) {
+        for m in t.data.enum_.members.items {
+            if (!except.contains(m.name)) probe_add(c, m.name, .enum_member, "", c.at_unit(unit, m.span));
+        }
+    } else if (t.data == .union_) {
+        for v in t.data.union_.variants.items {
+            const detail = if (v.payload.data == .void_) "" else tname(c, v.payload);
+            if (!except.contains(v.name)) probe_add(c, v.name, .enum_member, detail, c.at_unit(unit, v.span));
+        }
+    }
+}
+
+// x.探针：t 自己没写、接口有默认实现的方法（在接口的默认实现里 Self 是 t，或者 where 约束了 t；同 ifaces.bsl 的 default_for）
+pub fn probe_defaults(b: *Body, t0: *Type) void {
+    const c = b.x.c;
+    const t = if (t0.data == .pointer and !t0.data.pointer.many) t0.data.pointer.elem else t0;
+    const add: Fn(*types.InterfaceInfo) void = |it| => {
+        for *m in it.methods.items {
+            if (m.decl.body != null)
+                probe_add(c, m.name, .method, "", c.at_unit(m.owner_unit, m.decl.name_span));
+        }
+    };
+    if (b.x.iface) |it| { if (b.x.self_t == t) add(it); }
+    for bd in b.x.bounds { if (bd.ty == t) add(bd.iface); }
 }
 
 // 字面量里的字段名：T{ .探针 = … }、.{ .探针 }（没写 = 的是简写：值是 .探针、名字空着）。结构体给还没写的字段，

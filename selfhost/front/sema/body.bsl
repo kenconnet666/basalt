@@ -3174,7 +3174,7 @@ fn drop_trial(list: *RawList(*hir.Function), from: usize, trial: Span, queue: bo
 // 前面出了错、这一段表达式不查了：里面用到的变量照样算用过（不连带报“没用过”）；LSP 时照样试查一遍（里面的名字着色、能跳）
 pub fn skip_expr(b: *Body, n: *ast.Node) void {
     mark_used_in(b, n);
-    if (b.x.c.w.opts.index != null) shadow_expr(b, n);
+    if (b.x.c.w.opts.index != null or b.x.c.w.opts.probe != null) shadow_expr(b, n);
 }
 
 pub fn mark_used_in(b: *Body, n: *ast.Node) void {

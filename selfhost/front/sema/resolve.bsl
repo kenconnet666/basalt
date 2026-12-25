@@ -1044,7 +1044,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
     const n = n0 ?? return x.error_t();
     switch (n.data) {
         .ident => |name| {
-            if (code_index.probing(x.c, name)) code_index.probe_names(x, x.scope, true); // x: 探针
+            if (code_index.probing(x.c, name)) code_index.probe_names(x, x.scope, true, null); // x: 探针
             if (bound(x, name)) |b| { // 泛型实例里的 T
                 switch (b.*) {
                     .ty => |t| {

@@ -321,20 +321,28 @@ pub const Server = struct {
                 return;
             }
             self.revive(srv, a, p.text_document.uri, path);
-            if (self.glance_max > 0) self.wait_fresh(srv, a, p.text_document.uri, path, false);
-            const e = self.current(path); // 在现成的分析上只重查光标所在的函数；没有、过时了的整个查一遍
+            // 在现成的分析上换上现在的文字、只重查光标所在的函数：刚打的字不用等后台（防抖 150 ms 再加重查，打一个字母等一次）。
+            // 一份能用的都没有（刚打开、别的文件变过）时才等；等来的也用不了就整个查一遍
+            var e = self.current(path);
+            if (e == null and self.glance_max > 0) {
+                self.wait_fresh(srv, a, p.text_document.uri, path, false);
+                e = self.current(path);
+            }
             if (e) |x| x.an.lock.write_raw();
             var g = self.session_lock.lock(self.fs);
-            var out = completion.completion(&self.session, a, path, doc.text.bytes, at, if (e) |x| x.an else null);
+            const out = completion.completion(
+                &self.session,
+                a,
+                path,
+                doc.text.bytes,
+                at,
+                if (e) |x| x.an else null,
+                .{ .enc, .snippets = self.snippets }
+            );
             g.deinit();
             if (e) |x| {
                 x.an.lock.unlock_write();
                 self.release_only(x);
-            }
-            if (!self.snippets) {
-                const plain = mem.dupe(a, lsp.protocol.CompletionItem, out.items);
-                for *it in plain { it.insert_text = null; it.insert_text_format = null; }
-                out.items = plain;
             }
             req.reply(out) catch {};
             return;
@@ -411,7 +419,9 @@ pub const Server = struct {
         const whole = m == "textDocument/references"
             or m == "textDocument/rename"
             or m == "textDocument/prepareCallHierarchy"; // 要看整个包
-        self.wait_fresh(srv, a, id.text_document.uri, path, whole);
+        // 参数提示照文档现在的文字找调用，分析旧一版也行（里面有那个函数就够）
+        const old_will_do = m == "textDocument/signatureHelp" and self.analyzed(path);
+        if (!old_will_do) self.wait_fresh(srv, a, id.text_document.uri, path, whole);
         if (m == "textDocument/hover" and path.ends_with("syntax.md")) { // 悬停里点开了 #StructField 这些：去处是文档
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             const any = self.reading(self.any_analysis());
@@ -484,9 +494,13 @@ pub const Server = struct {
             )) catch {};
         } else if (m == "textDocument/codeAction") {
             const p = req.params_or_fail(lsp.protocol.CodeActionParams) ?? return;
-            req.reply(queries.code_actions(
-                an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc
-            )) catch {};
+            var g = self.session_lock.lock(self.fs); // 会话里留着没读进来的文件的名单（加上 import 用）
+            const list = queries.code_actions(
+                an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc,
+                &self.session.outlines
+            );
+            g.deinit();
+            req.reply(list) catch {};
         } else if (m == "textDocument/signatureHelp") { // 按文档现在的文字找调用（可能比分析新）
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             const doc = srv.docs.get(a, id.text_document.uri);
@@ -1219,6 +1233,13 @@ pub const Server = struct {
         }
         tg.deinit();
         for u in uris.items { self.wait_fresh(srv, a, u, lsp.uri_to_path(a, u), true); }
+    }
+
+    // path 有没有查好的分析（可能比文档旧）
+    fn analyzed(self: *Server, path: []const u8) bool {
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        return self.analyses.contains(path);
     }
 
     // 拿最近一次分析来查（引用加一；用完 release）

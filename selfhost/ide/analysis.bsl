@@ -19,6 +19,7 @@ import std.lsp;
 import std.lsp.{Encoding, Text};
 import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
+import .importing.{Outlines};
 import basalt.front.types;
 import basalt.front.checker.{World, Span, Diag, check_world};
 import basalt.front.code_index.{CodeIndex, Probe};
@@ -44,9 +45,10 @@ pub const Session = struct {
     // 各份分析共用的解析结果（share_parses 打开；单独分配：会话按值传，分析拿着它的地址）。
     // 只给会话比它的分析活得长的用（LSP 服务端）：分析放掉时还借的条目，会话先没了就是用放掉的内存
     parses: ?*load.SharedParses = null,
+    outlines: Outlines, // 没读进来的文件里有哪些 pub 的名字（补全给还没 import 的）
 
     pub fn init(a: mem.Allocator) Session {
-        return .{ .a };
+        return .{ .a, .outlines = .{ .a } };
     }
 
     // 之后的分析共用解析结果（几份分析不再各解析一遍 std）
@@ -69,6 +71,7 @@ pub const Session = struct {
             mem.free(self.a, e.value);
         }
         self.overlay.deinit(self.a);
+        self.outlines.deinit();
     }
 
     // path 的文字换成 text（null 是回到磁盘上的）
@@ -106,6 +109,7 @@ pub const Session = struct {
     // 磁盘上的文件变了（存盘、外面改的）：以前的分析都不能再给新打开的文件用
     pub fn invalidate(self: *Session) void {
         self.generation += 1;
+        self.outlines.stale();
     }
 
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（release 放掉）

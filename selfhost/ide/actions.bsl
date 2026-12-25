@@ -13,6 +13,8 @@ import basalt.syntax.ast;
 import basalt.syntax.doc;
 import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
 import .analysis.{Analysis, diagnostic};
+import .importing;
+import .importing.{Outlines};
 import std.lsp.protocol;
 
 pub const Action = protocol.CodeAction;
@@ -218,8 +220,37 @@ fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag
     });
 }
 
-// [begin, end) 上能做的快速修复和重构（字节偏移的改动）：加文档、抽成常量、诊断带的改法、允许这条警告、语法报的改法
-pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32) []Change {
+// 不认识的名字（S001）又没有确定的改法时，别的模块里有的话给“加上 import”，几个模块都有就给几条。都是猜的：挑哪个由人定
+fn import_fixes(an: *const Analysis, a: mem.Allocator, d: *const Diag, kept: *Outlines) []Fix {
+    if (d.code != "S001" or !an.known(d.span)) return &.{};
+    for f in d.fixes.items { if (!f.guess) return &.{}; }
+    const u = &an.prog.units.items[d.span.unit];
+    const name = an.span_text(d.span);
+    const dotted = u.text[d.span.end..].starts_with("."); // x.y 的 x：模块或者类型
+    const called = u.text[d.span.end..].starts_with("(");
+    @allow(.deinit) // 从 a 分配
+    var out: RawList(Fix) = .{};
+    for x in importing.find(a, &an.prog, d.span.unit, u.text, kept, |n| => n == name) {
+        if (if (dotted) x.kind == .function or x.kind == .constant or x.kind == .variable else x.kind == .module)
+            continue;
+        if (called and x.kind != .function and x.kind != .type) continue;
+        @allow(.deinit)
+        var edits: RawList(RenameEdit) = .{};
+        if (x.edit) |e|
+            edits.push(a, .{ .at = .{ .unit = d.span.unit, .begin = e.begin, .end = e.end }, .text = e.text });
+        if (x.write != name) edits.push(a, .{ .at = d.span, .text = x.write });
+        const title = if (x.edit == null) fmt.alloc_print(a, $"change to '{x.write}'")
+            else if (x.kind == .module) fmt.alloc_print(a, $"import '{x.module}'")
+            else fmt.alloc_print(a, $"import '{x.name}' from '{x.module}'");
+        out.push(a, .{ .at = d.span, .title, .guess = true, .edits = edits.items });
+    }
+    return out.items;
+}
+
+// [begin, end) 上能做的快速修复和重构（字节偏移的改动）：加文档、抽成常量、诊断带的改法、加上 import、允许这条警告、语法报的改法
+pub fn changes(
+    an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, kept: ?*Outlines = null
+) []Change {
     var out: RawList(Change) = .{};
     add_doc_action(an, a, unit, begin, &out);
     extract_action(an, a, unit, begin, end, &out);
@@ -237,6 +268,11 @@ pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
                 .diag = d,
                 .edits = edits.to_owned_slice()
             });
+        }
+        if (kept) |k| {
+            for f in import_fixes(an, a, d, k) {
+                out.push(a, .{ .title = f.title, .kind = "quickfix", .diag = d, .edits = f.edits });
+            }
         }
         allow_action(an, a, unit, d, &out); // 正经的改法在前面（isPreferred）
     }
@@ -277,7 +313,7 @@ pub const Fix = struct { at: Span, title: []const u8, guess: bool = false, edits
 
 /// 这个文件里诊断带的全部改法（检查器报的和语法报的），按位置排。不经协议的使用方（界面库的编辑器）拿它做快速修复：
 /// 一次取回来、跟着诊断一起留着，光标到哪条上就给哪条的
-pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32) []Fix {
+pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32, kept: ?*Outlines = null) []Fix {
     var out: RawList(Fix) = .{};
     for *d in an.w.diags.items {
         if (d.span.unit != unit) continue;
@@ -288,6 +324,7 @@ pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32) []Fix {
             }
             out.push(a, .{ .at = d.span, .title = fix.title, .guess = fix.guess, .edits = edits.to_owned_slice() });
         }
+        if (kept) |k| out.append_slice(a, import_fixes(an, a, d, k));
     }
     const shown = an.prog.units.items[unit].path;
     for d in an.prog.diags.items {
@@ -306,8 +343,10 @@ pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32) []Fix {
 }
 
 // LSP 的 textDocument/codeAction：changes 换成协议的写法
-pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding) []Action {
-    const list = changes(an, a, unit, begin, end);
+pub fn code_actions(
+    an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding, kept: ?*Outlines = null
+) []Action {
+    const list = changes(an, a, unit, begin, end, kept);
     const out = mem.alloc(a, Action, list.len);
     for c, i in list, [0..) {
         var diags: ?[]protocol.Diagnostic = null;
@@ -397,4 +436,26 @@ test "LSP 的查询：别的语言的写法带快速修复（&& 换成 and、let
     try #expect(all[0].title == "write 'const'" and all[0].edits[0].text == "const" and !all[0].guess);
     try #expect(all[1].title == "write 'and'" and all[1].at.begin == at and all[1].at.end == at + 2);
     try #expect(all[2].title == "change to 'width'" and all[2].guess);
+}
+
+test "LSP 的查询：不认识的名字的快速修复——别的模块里有的给“加上 import”：类型点名、函数换成带模块名的写法；是猜的，不当首选" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "pub fn main() void {\n    const d = Duration.from_ms(3);\n    const n = parse_int(i32, \"12\", 10) catch 0;\n    _ = d;\n    _ = n;\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "add-import", files[0..], "app.bsl");
+    defer f.deinit();
+    var kept = Outlines{ .a = testing.allocator() };
+    defer kept.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    const all = fixes(f.an, a, u, &kept);
+    try #expect(all.len == 2 and all[0].guess and all[0].title == "import 'Duration' from 'std.core.time'");
+    try #expect(all[0].edits.len == 1 and all[0].edits[0].text == "import std.core.time.{Duration};\n\np");
+    try #expect(all[1].edits.len == 2 and all[1].edits[1].text == "fmt.parse_int");
+    const at = f.pos(u, "parse_int");
+    const json = to_json(a, code_actions(f.an, a, u, at, at + 9, .utf16, &kept));
+    try #expect(json.contains("import 'parse_int' from 'std.core.fmt'") and !json.contains("\"isPreferred\":true"));
 }

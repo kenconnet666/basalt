@@ -73,6 +73,11 @@ export fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32 {
     return 0;
 }
 
+export fn posix_spawnattr_setsigdefault(attr: *[42]u64, set: *const [16]u64) i32 {
+    _ = .{ attr, set };
+    return 0;
+}
+
 export fn waitpid(pid: i32, status: ?*anyopaque, options: i32) i32 {
     _ = .{ pid, status, options };
     return fail();

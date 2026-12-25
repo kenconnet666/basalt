@@ -6,7 +6,8 @@
 import .code_index.{
     force_type_members, index_guessed_member, is_placeholder_type, set_tentative, index_binding, index_expr,
     index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names,
-    probe_module, probe_type, probe_builtin, builtin_detail, builtin_type_detail
+    probe_module, probe_type, probe_tags, probe_defaults, probe_wants, probe_builtin, builtin_detail,
+    builtin_type_detail
 };
 import std.core.mem;
 import std.core.fmt;
@@ -387,7 +388,7 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
 }
 
 fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
-    if (probing(b.x.c, name)) probe_names(b.ctx(), b, false); // LSP 的补全
+    if (probing(b.x.c, name)) probe_names(b.ctx(), b, false, expected); // LSP 的补全
     if (b.find_local(name)) |l| {
         l.used = true;
         if (l.stale != null and !b.quiet_stale) report_stale(b, l, n.span);
@@ -1389,6 +1390,7 @@ fn literal_tree(n: *ast.Node) bool {
 pub fn tagged_variant(b: *Body, ty: *Type, item: *ast.Node, variant: *u32) ?*hir.Expr {
     const ut = ty.data.union_;
     const name = item.data.enum_lit;
+    if (probing(b.x.c, name)) probe_tags(b.x.c, ty, &.{});
     const i = ut.variant_index(name);
     if (i == null) {
         rep(b, "S012", item.span, $"'{ut.named.display}' has no variant '{name}'");
@@ -1451,6 +1453,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     if (x.ty.data == .union_ and second.data == .enum_lit and eq_ne) { // s == .none：比标签
         const ut = x.ty.data.union_;
         const name = second.data.enum_lit;
+        if (probing(b.x.c, name)) probe_tags(b.x.c, x.ty, &.{}); // LSP 的补全：带载荷的变体也能比标签
         const i = ut.variant_index(name);
         if (i == null) {
             rep(b, "S012", second.span, $"'{ut.named.display}' has no variant '{name}'");
@@ -1579,6 +1582,12 @@ fn cmp_holds(c: hir.CmpOp, order: i32) bool {
     };
 }
 
+fn new_node(b: *Body, span: ast.Span, data: ast.Data) *ast.Node {
+    const n = mem.create(b.al(), ast.Node);
+    n.* = .{ .span, .data };
+    return n;
+}
+
 // if 当值（syntax.md 第 9 节）：要有 else；条件编译期就知道时只查走得到的那支；一支是 null、没有期望的类型时另一支的类型包成可选（同 Zig）
 fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     b.runtime_depth += 1;
@@ -1587,8 +1596,11 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     var expected = expected0;
     const soft = expected != null and b.only_hint == n; // else if：expected 是前一支的类型，字面量照它落，不硬转
     const other = i.otherwise;
-    if (other == null) {
+    if (other == null) { // 正在写的一行多半还没写到 else：条件和前一支照样试查（补全、着色）
         rep(b, "S002", n.span, $"'if' used as a value needs an 'else'");
+        var whole = i;
+        whole.otherwise = new_node(b, n.span, .error_node);
+        skip_expr(b, new_node(b, n.span, .{ .if_expr = whole }));
         return error_expr(b, n.span);
     }
     const pre = new_block(b, n.span);
@@ -2215,6 +2227,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     if (f.name.len == 0) return error_expr(b, n.span); // . 后面不是名字：语法分析报过了
     const name = f.name;
     const probe = probing(b.x.c, name); // LSP 的补全：模块.探针、T.探针、x.探针
+    if (probe) probe_wants(b.x.c, expected);
     // builtin.os。左边是局部变量的肯定不是 builtin（局部的名字不能和模块里的撞）：不去模块、同文件夹的每个文件里找一遍——
     // 取字段多半是在局部变量上取，文件多的文件夹里这一下在采样里占百分之二
     const local_base = f.base.data == .ident and b.find_local(f.base.data.ident) != null;
@@ -2270,7 +2283,10 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         if (probe) probe_type(b.x.c, t, true);
         return type_member_value(b, t, name, n.span, f.name_span, expected);
     }
-    if (probe) probe_type(b.x.c, base.ty, false);
+    if (probe) {
+        probe_type(b.x.c, base.ty, false);
+        probe_defaults(b, base.ty);
+    }
     const got = member_of(b, base, name, n.span, f.name_span);
     if (!quiet and base.data == .local) {
         const l = base.data.local;

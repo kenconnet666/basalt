@@ -25,7 +25,7 @@ pub const ImportAt = struct { dots: u32 = 0, path: [][]const u8 = &.{}, picking:
 pub const Choice = struct { name: []const u8, kind: SymbolKind, detail: []const u8 = "" };
 
 // 走到的地方：一个文件夹（照文件走）、一个模块（看它的声明）；文件夹和同名的文件都有时两样都在
-const Place = struct {
+pub const Place = struct {
     dir: []const u8 = "",
     file: []const u8 = "",
 };
@@ -113,7 +113,7 @@ fn add(a: mem.Allocator, out: *RawList(Choice), c: Choice) void {
 }
 
 // import 绑的名字
-fn bound(imp: *const ast.Import) []const u8 {
+pub fn bound(imp: *const ast.Import) []const u8 {
     return if (imp.alias.len != 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
 }
 
@@ -148,7 +148,7 @@ fn package_names(a: mem.Allocator, prog: *load.Program, unit: u32, path: [][]con
 }
 
 // 从 file（包 pkg 里的）里的 import dots path 落到哪
-fn find(a: mem.Allocator, prog: *load.Program, pkg: u32, file: []const u8, dots: u32, path: [][]const u8) ?Place {
+pub fn find(a: mem.Allocator, prog: *load.Program, pkg: u32, file: []const u8, dots: u32, path: [][]const u8) ?Place {
     if (dots != 0) {
         var dir = io.path.parent(io.path.absolute(a, file) catch return null);
         if (dots == 2) dir = io.path.parent(dir);
