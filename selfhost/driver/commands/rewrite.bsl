@@ -109,6 +109,19 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员
+    // 只改给的这些路径底下的文件（文件夹：它里面的；一个文件：它所在的包）。查的时候依赖的包也装进来了，
+    // 那些不是这次要改的：以前写了 path 的依赖（另一个仓库里的包、编译器自己的包）会一起被改
+    var roots: RawList([]const u8) = .{};
+    defer roots.deinit(al);
+    for p in paths.items {
+        const full: []const u8 = io.path.absolute(al, p) catch p;
+        if (load.is_dir(full)) {
+            roots.push(al, full);
+            continue;
+        }
+        const pkg = load.package_dir_of(al, full);
+        roots.push(al, if (pkg.len != 0) pkg else io.path.parent(full));
+    }
     // 改完再查一遍，到没有可改的为止（最多 8 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来；
     // 换了名字以后新露出来的也接着改（Map<string, int>：尖括号、Map、补 import、string 和 int 各要一遍）
     var done: RawList(Fixed) = .{};
@@ -116,7 +129,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var failed = false;
     var round: usize = 0;
     while (round < 8) : (round += 1) {
-        var got = Fixes{ .al, .only = only.items, .guesses };
+        var got = Fixes{ .al, .only = only.items, .guesses, .roots = roots.items };
         for p in paths.items {
             _ = build.build(a, p, .{
                 .check_only = true,
@@ -194,7 +207,18 @@ const Fixes = struct {
     al: mem.Allocator,
     only: []const []const u8 = &.{}, // 空的是都要
     guesses: bool = false, // 猜的改法（拼错的名字换成最像的）也套用
+    roots: []const []const u8 = &.{}, // 只改这些文件夹底下的文件（绝对路径）；空的是不限
     files: RawList(FileFixes) = .{},
+
+    // path 在不在要改的范围里
+    fn within(self: *const Fixes, path: []const u8) bool {
+        if (self.roots.len == 0) return true;
+        const full: []const u8 = io.path.absolute(self.al, path) catch path;
+        for r in self.roots {
+            if (io.path.inside(full, r)) return true;
+        }
+        return false;
+    }
 
     fn wants(self: *const Fixes, code: []const u8) bool {
         return self.only.len == 0 or self.only.contains(code);
@@ -228,12 +252,13 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     const self = ctx as *Fixes;
     const mine: Fn(u32) bool = |unit| => unit < p.units.items.len
         and !p.units.items[unit].is_c
-        and !p.packages.items[p.units.items[unit].package].external;
+        and !p.packages.items[p.units.items[unit].package].external
+        and self.within(p.units.items[unit].path);
     for d in p.diags.items { // 语法报的（缺的 ';'）
         const f = d.fix ?? continue;
         if (!self.wants(d.code)) continue;
         for u in p.units.items {
-            if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external)
+            if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external and self.within(u.path))
                 self.add(u.path, u.text, f.begin, f.end, f.text, f.title);
         }
     }
@@ -398,6 +423,67 @@ test "basalt fix：同一时钟刻度的两个用例各有独立目录" {
     const second = try fix_test_dir(al, 0);
     defer io.blocking().delete(second) catch {};
     try #expect(first != second);
+}
+
+test "basalt fix：只改给的路径底下的文件——依赖的包（deps 里写了 path 的）里有能改的也不动" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const fs = io.blocking();
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer fs.delete_tree(al, dir) catch {};
+    const lib = fmt.alloc_print(al, $"{dir}/lib");
+    const app = fmt.alloc_print(al, $"{dir}/app");
+    try fs.make_path(lib);
+    try fs.make_path(app);
+    try io.write_file(fs, fmt.alloc_print(al, $"{lib}/package.jsonc"), "{ \"name\": \"lib\" }\n");
+    try io.write_file(
+        fs, fmt.alloc_print(al, $"{app}/package.jsonc"),
+        "{ \"name\": \"app\", \"deps\": { \"lib\": { \"path\": \"../lib\" } } }\n"
+    );
+    const lib_file = fmt.alloc_print(al, $"{lib}/index.bsl");
+    const app_file = fmt.alloc_print(al, $"{app}/main.bsl");
+    // 两边各有一条没用的 import（S102，改法是删掉）
+    try io.write_file(fs, lib_file, "import std.io;\n\npub fn twice(n: i32) i32 {\n    return n * 2;\n}\n");
+    try io.write_file(
+        fs, app_file, "import std.io;\nimport lib;\n\npub fn main() void {\n    _ = lib.twice(2);\n}\n"
+    );
+    try #expect(fix_cmd(a, &.{app}) == 0);
+    try #expect(!(try io.read_file(fs, al, app_file)).contains("import std.io;"));
+    try #expect((try io.read_file(fs, al, lib_file)).contains("import std.io;")); // 依赖的包没动
+    try #expect(fix_cmd(a, &.{ "--check", app }) == 0);
+    try #expect(fix_cmd(a, &.{ "--check", lib }) == 1); // 点名要改它时才改
+    try #expect(fix_cmd(a, &.{lib}) == 0);
+    try #expect(!(try io.read_file(fs, al, lib_file)).contains("import std.io;"));
+}
+
+test "basalt fix：判过空的字段路径上多余的 .! 去掉（提示级的 S116）；没判过的、判的是别的字段的不动" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const after = try run_fix(
+        a,
+        al,
+        \\const Inner = struct { n: i32 };
+        \\const Box = struct { inner: ?Inner = null, count: ?i32 = null };
+        \\
+        \\pub fn read(b: *const Box, c: Box) i32 {
+        \\    if (b.inner != null and b.inner.!.n > 0) return b.inner.!.n;
+        \\    if (c.count == null) return 0;
+        \\    return c.count.! + b.count.!;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    _ = read(&.{}, .{});
+        \\}
+        \\
+        ,
+        true
+    );
+    try #expect(after.contains("if (b.inner != null and b.inner.n > 0) return b.inner.n;"));
+    try #expect(after.contains("return c.count + b.count.!;")); // b.count 没判过：留着
 }
 
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。
