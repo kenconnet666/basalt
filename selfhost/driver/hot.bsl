@@ -302,16 +302,13 @@ const Session = struct {
         self.dir = io.path.absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot")).!;
         io.blocking().delete_tree(self.al, self.dir) catch {};
         io.blocking().make_path(self.dir) catch {};
-        process.set_env("BASALT_HOT", self.dir) catch {
-            io.eprintln("error: can't set BASALT_HOT");
-            build.free_result(self.a, r);
-            return 1;
-        };
         var argv = List([]const u8).init(self.al);
         argv.push(self.exe);
         argv.append_slice(args);
         var blk = io.blocking();
-        var child = process.spawn(blk, .{ .argv = argv.items }) catch {
+        // 只给这个程序：常驻进程里别的程序不该看到它
+        const env = [_]process.EnvVar{.{ .name = "BASALT_HOT", .value = self.dir }};
+        var child = process.spawn(blk, .{ .argv = argv.items, .env = &env }) catch {
             io.eprintln($"error: running {self.exe} failed");
             argv.deinit();
             build.free_result(self.a, r);

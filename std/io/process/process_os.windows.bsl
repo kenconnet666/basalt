@@ -2,8 +2,10 @@
 
 import std.core.mem;
 import std.core.text;
+import std.core.text.ascii;
 import std.heap;
 import std.core.collections.{RawList};
+import std.core.sort;
 import std.sys.win32;
 import ..fs.{File};
 import ..win32.{finish_windows};
@@ -220,6 +222,9 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     var app_w: RawList(u16) = .{};
     defer app_w.deinit(a);
     if (cmd.program) |p| try append_wide(a, p, &app_w, true);
+    var env_w: RawList(u16) = .{};
+    defer env_w.deinit(a);
+    if (cmd.env.len != 0) try env_block(a, cmd.env, &env_w);
     var ends: [3]Ends = .{
         .{ .child = null, .parent = null },
         .{ .child = null, .parent = null },
@@ -277,10 +282,11 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000 else base;
     const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
     const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
-    var ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
+    const env: ?*anyopaque = if (cmd.env.len != 0) env_w.items.ptr as *anyopaque else null;
+    var ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, env, dir, &si, &pi);
     if (ok == 0 and detached and GetLastError() == 5) {
         flags &= ~(0x01000000 as u32);
-        ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
+        ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, env, dir, &si, &pi);
     }
     if (ok == 0) {
         const e = GetLastError();
@@ -299,6 +305,33 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     if (ends[1].parent) |h| c.stdout = File{ .handle = #int_from_ptr(h) as i64 };
     if (ends[2].parent) |h| c.stderr = File{ .handle = #int_from_ptr(h) as i64 };
     return c;
+}
+
+// 给 CreateProcessW 的环境：一项一个 "名字=值\0"，末尾再一个 0；要按名字排好、不分大小写（文档要求的）
+fn env_block(a: mem.Allocator, changes: []const EnvVar, out: *RawList(u16)) !void {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const entries = try child_env(arena.allocator(), changes);
+    sort.sort_by(arena.allocator(), entries, env_before);
+    for x in entries { try append_wide(a, x, out, true); }
+    if (entries.len == 0) out.push(a, 0); // 一项也没有：两个 0
+    out.push(a, 0);
+}
+
+// "名字=值" 的名字
+fn env_name(entry: []const u8) []const u8 {
+    return entry[0 .. entry.index_of_byte('=') ?? entry.len];
+}
+
+fn env_before(x: *const []const u8, y: *const []const u8) bool {
+    const p = env_name(x.*);
+    const q = env_name(y.*);
+    for i in [0..#min(p.len, q.len)) {
+        const u = ascii.to_upper(p[i]);
+        const v = ascii.to_upper(q[i]);
+        if (u != v) return u < v;
+    }
+    return p.len < q.len;
 }
 
 // 空的、INVALID_HANDLE_VALUE 都算没有

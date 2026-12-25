@@ -14,12 +14,13 @@ Linux、macOS：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个�
 Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 后台进程（spawn_detached，常驻的服务用）：不进作业、不跟着父进程的控制台 / 终端，父进程不等它。
 边界（自己定的）：等结束不响应取消（要停先 kill 再 wait）；退出码 Linux 上被信号结束的是 128 + 信号号（同 shell）；
-环境变量跟着父进程（要给子进程别的先 set_env；还没做：终端、信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
+环境变量跟着父进程，Command.env 里给的那几个改了再给它（父进程自己的不动；还没做：终端、信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
 *//
 
 import builtin;
 import std.core.mem;
 import std.core.fmt;
+import std.core.text.ascii;
 import std.heap;
 import std.core.time;
 import std.core.collections.{List, RawList};
@@ -31,18 +32,23 @@ import ..fs.{exists, run_blocking};
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
 pub const Stdio = enum { inherit, pipe, ignore };
 
+// 子进程的一个环境变量：给值是设成它，null 是不给子进程（同 Rust 的 Command::env / env_remove）
+pub const EnvVar = struct { name: []const u8, value: ?[]const u8 };
+
 pub const Command = struct {
     argv: []const []const u8, // argv[0] 是程序，没有路径时按 PATH 找
     // 要起的程序，给了时 argv[0] 只是交给它的名字（同 Python 的 executable）：比如程序用绝对路径找、argv[0] 写成相对 cwd 的，
     // 程序拿 argv[0] 重起自己时（libFuzzer 的 -merge）不带空格。Windows 上相对路径按父进程的当前目录算
     program: ?[]const u8 = null,
     cwd: ?[]const u8 = null, // 子进程的当前目录；空是跟着父进程
+    // 在父进程的环境上改这几个再给子进程（同一个名字写了几次的，最后那个算）；父进程自己的不动，几个线程同时起不同环境的子进程也行
+    env: []const EnvVar = &.{},
     stdin: Stdio = .inherit,
     stdout: Stdio = .inherit,
     stderr: Stdio = .inherit,
 };
 
-// not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数里有 0 字节
+// not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数或者环境变量里有 0 字节、环境变量的名字不对（空的、有等号）
 
 // 起来的子进程：wait 或者 kill + wait 收尾（不 wait 的话句柄 / 僵尸进程留着）
 pub const Child = struct {
@@ -402,7 +408,40 @@ pub fn config_dir(a: mem.Allocator) !?[]u8 {
     return fmt.alloc_print(a, $"{home}/.config");
 }
 
-// 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
+/// 给子进程的环境（起进程的实现用）：这个进程的环境上改 changes 那几个，一项一个 "名字=值"。从 a 分配、不单独放：a 给一个区
+pub fn child_env(a: mem.Allocator, changes: []const EnvVar) ![][]const u8 {
+    for x in changes {
+        if (!valid_env_name(x.name)) return error.invalid_argument;
+        if (x.value) |v| { if (v.index_of_byte(0) != null) return error.invalid_argument; }
+    }
+    @allow(.deinit) // 在区里
+    const mine = try environ(a);
+    @allow(.deinit) // 交出去
+    var out: RawList([]const u8) = .{};
+    for entry in mine.list {
+        const cut = entry.index_of_byte('=') ?? continue;
+        if (last_change(changes, entry[0..cut]) == null) out.push(a, entry);
+    }
+    for x, k in changes, [0..) {
+        const v = x.value ?? continue;
+        if (last_change(changes, x.name).! == k) out.push(a, fmt.alloc_print(a, $"{x.name}={v}"));
+    }
+    return out.items;
+}
+
+// 改 name 的是第几个（写了几次的算最后那个）；没改它是 null。Windows 的环境变量名不分大小写
+fn last_change(changes: []const EnvVar, name: []const u8) ?usize {
+    var k = changes.len;
+    while (k > 0) {
+        k -= 1;
+        const same = if (builtin.os == .windows) ascii.eql_ignore_case(changes[k].name, name)
+            else changes[k].name == name;
+        if (same) return k;
+    }
+    return null;
+}
+
+// 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。只想给某个子进程的用 Command.env。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
 pub fn set_env(name: []const u8, value: ?[]const u8) !void {
     if (!valid_env_name(name)) return error.invalid_argument;
     if (value != null) {
@@ -425,6 +464,33 @@ pub fn environ(a: mem.Allocator) !Args {
 }
 
 import std.core.testing;
+
+test "子进程的环境：改了的换掉、写两次的后面那个算、null 是去掉，别的照这个进程的；名字不对的报错" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    @allow(.deinit) // 在区里
+    const mine = try environ(a);
+    const all = try child_env(a, &.{
+        .{ .name = "BASALT_CHILD_ENV", .value = "1" },
+        .{ .name = "PATH", .value = null },
+        .{ .name = "BASALT_CHILD_ENV", .value = "a=b" },
+    });
+    var found: usize = 0;
+    for x in all {
+        if (x == "BASALT_CHILD_ENV=a=b") found += 1;
+        try #expect(!x.starts_with("PATH=") and !x.starts_with("Path=") and x != "BASALT_CHILD_ENV=1");
+    }
+    const had_path = (try env_var(a, "PATH")) != null;
+    try #expect(found == 1 and all.len == mine.list.len + 1 - (if (had_path) 1 else 0));
+    for bad in [_]EnvVar{
+        .{ .name = "", .value = null },
+        .{ .name = "A=B", .value = "x" },
+        .{ .name = "A", .value = "x\0y" }
+    } {
+        if (child_env(a, &.{bad})) |_| return error.invalid_argument else |e| try #expect(e == error.invalid_argument);
+    }
+}
 
 test "用户放配置的文件夹：有的话是个路径（服务、容器里可能没有）" {
     const a = testing.allocator();

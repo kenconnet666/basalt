@@ -462,6 +462,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   先做完的马上返回）。单独一次收限时用 `TcpStream.read_within(io, buf, d)`（用例 `run/read_within`）：到了报 `error.timed_out`、什么都没收走、连接照常能用；阻塞版用 poll，
   事件版到点撤掉那次收，两版一样能停。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
+  `.env = &.{ .{ .name = "NAME", .value = "值" } }` 在父进程的环境上改这几个再给它（`null` 是去掉；父进程自己的不动，2026-12-25），
   `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
   Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。

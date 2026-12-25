@@ -214,6 +214,19 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         prog_z.push(0);
     }
 
+    // 环境：没有要改的就是这个进程的
+    var env_arena = mem.Arena.init(a);
+    defer env_arena.deinit();
+    var envp = posix.environment();
+    if (cmd.env.len != 0) {
+        const al = env_arena.allocator();
+        const entries = try child_env(al, cmd.env);
+        const table = mem.alloc(al, ?[*:0]const u8, entries.len + 1);
+        for x, k in entries, [0..) { table[k] = dupe_z(al, x).ptr; }
+        table[entries.len] = null;
+        envp = table.ptr;
+    }
+
     var actions: [10]u64 = undefined; // posix_spawn_file_actions_t（glibc 上 80 字节）
     var attr: [42]u64 = undefined; // posix_spawnattr_t（336 字节）
     if (posix_spawn_file_actions_init(&actions) != 0) return error.out_of_memory;
@@ -275,13 +288,13 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     }
     var pid: i32 = 0;
     const args_ptr = if (sh_argv.items.len != 0) sh_argv.items.ptr else argv.items.ptr;
-    var r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
+    var r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, envp);
     // ETXTBSY：刚写完的可执行文件还有人持着写的句柄——这个进程里别的线程正在起的子进程（fork 和 exec 之间）复制了写它的那个句柄，
     // exec 时才关（CLOEXEC 也一样）。编译器在进程内链接、几个用例同时跑时碰得上（同 Go 的 #22315）：稍等再试，累计不到一秒
     var tries: u32 = 0;
     while (r == 26 and tries < 20) : (tries += 1) {
         _ = usleep(5000 * (tries + 1));
-        r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
+        r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, envp);
     }
     if (r != 0) {
         if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR

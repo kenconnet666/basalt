@@ -2381,6 +2381,33 @@ pub fn offer_unwrap(b: *Body, t: *Type, name: []const u8, name_span: ast.Span) v
     }
 }
 
+/// 取成员只经一层指针、而且指着的得是有字段的类型：指着切片的指针（`for *x in names` 的 x）、指着指针的指针要先写 `.*`。
+/// 指着的那个有叫 name 的成员（method：方法）时说清楚、带改法，返回 true；原来是在指针上猜一个像的名字（x.len → 'count'）
+pub fn through_pointer(b: *Body, t: *Type, name: []const u8, name_span: ast.Span, method: bool) bool {
+    if (t.data != .pointer or t.data.pointer.many) return false;
+    const e = t.data.pointer.elem;
+    var has = false;
+    if (e.data == .pointer and !e.data.pointer.many) {
+        const to = e.data.pointer.elem;
+        if (to.data == .struct_ and to.data.struct_.field_index(name) != null) has = true;
+        if (to.named()) |nd| has = has or nd.methods.contains(name) or nd.generic_fns.contains(name);
+    } else if (method) {
+        has = builtin_method(b, e, name) != null;
+    } else {
+        has = e.data == .slice and (name == "len" or name == "ptr");
+    }
+    if (!has) return false;
+    const call_it = if (method) "(…)" else "";
+    rep(b, "S012", name_span, $"{tname(b, t)} is a pointer: write '.*.{name}{call_it}' to use what it points to");
+    if (name_span.begin == 0) return true;
+    const dot = ast.Span{ .begin = name_span.begin - 1, .end = name_span.begin };
+    if (b.x.c.span_text(b.at(dot)) != ".") return true;
+    b.x.c.fix(
+        fmt.alloc_print(b.al(), $"write '.*.{name}'"), b.at(.{ .begin = dot.begin, .end = dot.begin }), ".*"
+    );
+    return true;
+}
+
 pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, name_span: ast.Span) *hir.Expr {
     var base = base0;
     var t = base.ty;
@@ -2511,9 +2538,11 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         },
         else => {},
     }
-    spelling.rep_like(
-        b, "S012", name_span, $"{tname(b, t)} has no field '{name}'", name, spelling.of_member(b.x.c, t, name, false)
-    );
+    if (!through_pointer(b, t, name, name_span, false))
+        spelling.rep_like(
+            b, "S012", name_span, $"{tname(b, t)} has no field '{name}'", name,
+            spelling.of_member(b.x.c, t, name, false)
+        );
     index_guessed_member(b, name_span, t, name, .field);
     return error_expr(b, span);
 }

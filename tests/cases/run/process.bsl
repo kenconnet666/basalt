@@ -114,6 +114,26 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     var got_env = try io.process.run(fs, a, .{ .argv = &echo });
     defer got_env.deinit(a);
     try #expect(trim(got_env.stdout) == "from parent");
+    // Command.env：只给这一个子进程的——改一个（写两次的后面那个算）、去掉一个；这个进程自己的不动；名字不对的不起
+    var own_env = try io.process.run(fs, a, .{ .argv = &echo, .env = &.{
+        .{ .name = "BASALT_PROCESS_CASE", .value = "first" },
+        .{ .name = "BASALT_PROCESS_CASE", .value = "only the child 孩子" },
+    } });
+    defer own_env.deinit(a);
+    try #expect(own_env.code == 0 and trim(own_env.stdout).starts_with("only the child"));
+    const kept = (try io.process.env_var(a, "BASALT_PROCESS_CASE")).!;
+    defer mem.free(a, kept);
+    try #expect(kept == "from parent");
+    var less_env = try io.process.run(fs, a, .{
+        .argv = &echo, .env = &.{.{ .name = "BASALT_PROCESS_CASE", .value = null }}
+    });
+    defer less_env.deinit(a);
+    try #expect(!trim(less_env.stdout).contains("from parent")); // cmd 原样写出 %名字%，sh 写空的
+    if (io.process.run(fs, a, .{ .argv = &echo, .env = &.{.{ .name = "A=B", .value = "x" }} })) |r| {
+        var bad = r;
+        bad.deinit(a);
+        return error.invalid_argument;
+    } else |e| try #expect(e == error.invalid_argument);
     var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
     var napping = try io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore });
     try #expect(napping.try_wait() == null);
