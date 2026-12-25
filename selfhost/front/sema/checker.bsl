@@ -202,6 +202,7 @@ pub fn run_type_blocks(w: *World) void {
 pub fn check_world(w: *World) void {
     defer eval.drop_spare_stack();
     for *m in w.mods { collect_names(m); }
+    if (probe_first(w)) return;
     for *m in w.mods { resolve_decls(m); }
     settle_pending(w); // 当泛型实参只建了对象的类型（一般外层的声明解析完就补上了）
     drain(w);
@@ -265,6 +266,31 @@ pub fn check_world(w: *World) void {
     for *m in w.mods { finish_module(m); } // 没用到的 import、文档注释的标签、删掉的写法
     if (w.mods.len != 0) find_main(&w.mods[0]);
     if (w.opts.target.is_gpu()) gpu_live(w);
+}
+
+// 补全为了探针把整个程序查一遍时（Probe.stop_at_hit；光标在函数体外、在泛型的体里时走这条）：只查探针所在的文件——
+// 它的声明、类型里的成员、函数体、顶层的 comptime 块，再给它没人实例化的泛型造占位实例——别的文件只解析它用到的那些。
+// 界面库的组件包整个查一遍要两三秒，一个文件是几十毫秒；光标在起名字的地方（参数名、成员名）探不到，以前每次都白查整个程序。
+// 自己定的取舍：没探到也到此为止，不再查别的文件——只有别的文件带出来的实例才走到的编译期分支里补不出语义的名字
+// （占位实例按两种样子的类型参数各查一遍，走不到的很少）
+fn probe_first(w: *World) bool {
+    const p = w.opts.probe ?? return false;
+    if (!p.stop_at_hit) return false;
+    const m = &w.mods[p.unit ?? return false];
+    resolve_decls(m);
+    settle_pending(w);
+    code_index.resolve_unused_members(m);
+    check_bodies(m); // 探到了就停（World.cancelled）
+    for n, i in m.ct_decls.items, [0..) {
+        if (p.hit) return true;
+        run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}"), null);
+    }
+    check_bodies(m);
+    w.guessing = true; // 占位实例里报的错不算数（这份分析只给补全用，诊断没人看）
+    defer w.guessing = false;
+    var rounds: u32 = 0;
+    while (!p.hit and rounds < 64 and code_index.instantiate_unused(m)) : (rounds += 1) { check_bodies(m); }
+    return true;
 }
 
 fn find_main(c: *Checker) void {

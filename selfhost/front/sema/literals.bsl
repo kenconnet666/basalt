@@ -101,6 +101,7 @@ pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
 }
 
 pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir.Expr {
+    code_index.probe_init(b.x.c, t, items0); // LSP 的补全：字面量里的字段名
     const tt = b.tt();
     var items = items0;
     switch (t.data) {

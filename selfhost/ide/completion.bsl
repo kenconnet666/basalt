@@ -456,6 +456,28 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     try #expect(labels(a, complete(&s, a, path, text, at("// ad", 5))).len == 0);
 }
 
+test "LSP 的补全：字面量里的字段名——结构体给还没写的字段，联合给带载荷的变体，标志枚举给成员；按位置写的照旧给枚举的成员" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "const Color = enum { red, green };\nconst Size = union(enum) { auto, px: f32, em: f32 };\n@flags\nconst Sides = enum { top, bottom };\nconst Style = struct {\n    color: Color = .red,\n    width: Size = .auto,\n    sides: Sides = .{},\n    weight: u32 = 400,\n};\n\nfn show(s: Style) u32 {\n    return s.weight;\n}\n\nfn styles() u32 {\n    const one = Style{ .color = .green, .wi };\n    const two: Style = .{ .width = .{ .p = 2 }, .sides = .{ .to = true } };\n    const three: [2]Color = .{ .red, .gr };\n    return show(.{ .we = 700 }) + one.weight + two.weight + three.len as u32;\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).! as u32 + delta;
+    try #expect(labels(a, complete(&s, a, path, text, at(".wi }", 3))) == "width "); // T{ … }，没写 = 的简写
+    // . 后面什么都没打：没写过的字段都给，写过的（color）不给
+    try #expect(labels(a, complete(&s, a, path, text, at(".wi }", 1))) == "width sides weight ");
+    try #expect(labels(a, complete(&s, a, path, text, at(".p = 2", 2))) == "px "); // 联合：带载荷的变体（auto 直接写 .auto）
+    try #expect(labels(a, complete(&s, a, path, text, at(".to = true", 3))) == "top "); // 标志枚举
+    try #expect(labels(a, complete(&s, a, path, text, at(".we = 700", 3))) == "weight "); // 实参：期望的类型是参数的
+    try #expect(labels(a, complete(&s, a, path, text, at(".gr }", 3))) == "green "); // 数组里按位置写的：枚举的成员
+}
+
 test "LSP 的补全：builtin. 后面给它有的东西，类型的位置只给类型" {
     const ga = testing.allocator();
     var arena = mem.Arena.init(ga);

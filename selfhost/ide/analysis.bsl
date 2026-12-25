@@ -242,6 +242,7 @@ pub const Analysis = struct {
         p.overlay = null; // overlay 归 Session：之后不再读
         if (self.loaded) {
             self.w.setup();
+            if (probe) |pr| pr.unit = self.unit_of(al, path); // 先查探针所在的文件
             check_world(&self.w);
             self.cancelled = self.w.cancelled();
             if (!self.cancelled) self.w.adjust_warnings();

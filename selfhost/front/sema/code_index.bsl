@@ -1372,6 +1372,7 @@ pub const Probe = struct {
     name: []const u8,
     hit: bool = false,
     stop_at_hit: bool = false, // 碰到了后面就不用查了（整个程序为它查的；在现成的分析上探时要查完，那份还要用）
+    unit: ?u32 = null, // 探针写在哪个文件里：整个程序为它查时先查这个文件（checker.bsl 的 probe_first）
     member: bool = false, // 在 . 后面：只给成员
     types_only: bool = false, // 类型的位置（x: 探针）
     on_type: bool = false, // . 前面是类型（Box.探针）：方法要自己给接收者
@@ -1594,6 +1595,56 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
             probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m);
         }
     }
+}
+
+// 字面量里的字段名：T{ .探针 = … }、.{ .探针 }（没写 = 的是简写：值是 .探针、名字空着）。结构体给还没写的字段，
+// 联合给带载荷的变体，@flags 的枚举给成员；按位置写的（数组、向量、元组）不归这里：里面的 .探针 是期望的枚举的成员
+pub fn probe_init(c: *Checker, t0: *Type, items: []const ast.InitItem) void {
+    const p = c.w.opts.probe ?? return;
+    if (p.hit) return;
+    var mine = false;
+    for it in items { mine = mine or init_name(it) == p.name; }
+    if (!mine) return;
+    var t = t0;
+    while (true) {
+        if (t.data == .optional) t = t.data.optional
+        else if (t.data == .error_union) t = t.data.error_union.payload
+        else break;
+    }
+    const unit = info_unit(t);
+    switch (t.data) {
+        .struct_ => |st| {
+            if (st.shape == .tuple) return;
+            p.hit = true;
+            resolve.named_ready(c.w, t);
+            for f in st.fields.items {
+                var written = false;
+                for it in items { written = written or init_name(it) == f.name; }
+                if (!written) probe_add(c, f.name, .field, tname(c, f.ty), c.at_unit(unit, f.span));
+            }
+        },
+        .union_ => |ut| {
+            p.hit = true;
+            for v in ut.variants.items {
+                if (v.payload.data != .void_)
+                    probe_add(c, v.name, .field, tname(c, v.payload), c.at_unit(unit, v.span));
+            }
+        },
+        .enum_ => |et| {
+            if (!et.flags) return;
+            p.hit = true;
+            for m in et.members.items { probe_add(c, m.name, .field, "bool", c.at_unit(unit, m.span)); }
+        },
+        else => return,
+    }
+    p.member = true;
+}
+
+// 字面量里这一项写的名字：.x = … 的 x，简写 .x 的 x；按位置写的、..x 是空的
+fn init_name(it: ast.InitItem) []const u8 {
+    if (it.spread) return "";
+    if (it.name.len != 0) return it.name;
+    return if (it.value.data == .enum_lit) it.value.data.enum_lit else "";
 }
 
 import std.core.collections.{HashMap, Set};
