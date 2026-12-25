@@ -261,6 +261,7 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
                 const u = &p.units.items[e.span.unit];
                 self.add(u.path, u.text, e.span.begin, e.span.end, e.text, f.title);
             }
+            break; // 一条诊断上的几条改法是几种里挑一种（?. 还是 .!.）：套排在前面、能套的那条
         }
     }
 }
@@ -495,6 +496,116 @@ test "basalt fix：拼错的名字的改法是猜的，平时不套用，--guess
     try #expect(fix_cmd(a, &.{ "--check", "--guesses", file }) == 1 and fix_cmd(a, &.{ "--guesses", file }) == 0);
     try #expect((try io.read_file(io.blocking(), al, file)) == after);
     try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
+}
+
+test "basalt fix --guesses：给模块里的 const 赋值、for 少了数下标的序列、可空的值后面取成员、void 函数 return 带值、字面量缺的字段" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const before =
+        \\import std.io;
+        \\
+        \\const Size = struct { w: f32, h: f32 };
+        \\const Point = struct { x: f32, y: f32, on: bool, name: []const u8, next: ?*Point, size: Size };
+        \\
+        \\const limit = Size{ .w = 1, .h = 2 };
+        \\
+        \\fn show(xs: []const i32, p: ?Point) void {
+        \\    for i, x in xs {
+        \\        io.println($"{i} {x}");
+        \\    }
+        \\    for x, at in xs {
+        \\        io.println($"{at} {x}");
+        \\    }
+        \\    const name = p.name ?? "-";
+        \\    io.println($"{name}");
+        \\    return 1;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const p = Point{ .x = 1 };
+        \\    limit.w = 3;
+        \\    show(&.{ 1, 2 }, p);
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\
+        \\const Size = struct { w: f32, h: f32 };
+        \\const Point = struct { x: f32, y: f32, on: bool, name: []const u8, next: ?*Point, size: Size };
+        \\
+        \\var limit = Size{ .w = 1, .h = 2 };
+        \\
+        \\fn show(xs: []const i32, p: ?Point) void {
+        \\    for i, x in [0..), xs {
+        \\        io.println($"{i} {x}");
+        \\    }
+        \\    for x, at in xs, [0..) {
+        \\        io.println($"{at} {x}");
+        \\    }
+        \\    const name = p?.name ?? "-";
+        \\    io.println($"{name}");
+        \\    return;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const p = Point{ .x = 1, .y = 0, .on = false, .name = "", .next = null, .size = .{ .w = 0, .h = 0 } };
+        \\    limit.w = 3;
+        \\    show(&.{ 1, 2 }, p);
+        \\}
+        \\
+    ;
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer io.blocking().delete_tree(al, dir) catch {};
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(io.blocking(), file, before);
+    try #expect(fix_cmd(a, &.{file}) == 0); // 都是猜的：平时不套用
+    try #expect((try io.read_file(io.blocking(), al, file)) == before);
+    // .size 先补成 .{}，它缺的字段下一遍才报：套两遍
+    try #expect(fix_cmd(a, &.{ "--guesses", file }) == 0 and fix_cmd(a, &.{ "--guesses", file }) == 0);
+    try #expect((try io.read_file(io.blocking(), al, file)) == after);
+    try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
+}
+
+test "basalt fix：给 const 的局部变量赋值，声明改成 var；没写类型的常量（const k = 5）连类型一起写是猜的" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\
+        \\pub fn main() void {
+        \\    const n: i32 = 1;
+        \\    n += 2;
+        \\    io.println($"{n}");
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\
+        \\pub fn main() void {
+        \\    var n: i32 = 1;
+        \\    n += 2;
+        \\    io.println($"{n}");
+        \\}
+        \\
+    ;
+    const al = arena.allocator();
+    try #expect((try run_fix(a, al, before, true)) == after);
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer io.blocking().delete_tree(al, dir) catch {};
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(
+        io.blocking(), file, "pub fn main() void {\n    const k = 5;\n    const h = 0.5;\n    k = 6;\n    h = 1;\n}\n"
+    );
+    try #expect(fix_cmd(a, &.{file}) == 0 and fix_cmd(a, &.{ "--guesses", file }) == 0);
+    try #expect(
+        (try io.read_file(io.blocking(), al, file))
+            == "pub fn main() void {\n    var k: i32 = 5;\n    var h: f64 = 0.5;\n    k = 6;\n    h = 1;\n}\n"
+    );
 }
 
 test "basalt fix --guesses：switch 漏的分支补上（先写 #panic(\"todo\")，上一个分支没写逗号的补上）、没类型的字面量写上类型、错误联合的插值写 :?" {

@@ -293,6 +293,8 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         fields[i] = expr(b, value, ft);
     }
     var out = List(*hir.Expr).init(b.al());
+    var missing = List(u32).init(b.al()); // 没写、也没有默认值的字段：攒起来报一条
+    defer missing.deinit();
     const decl_fields: []ast.FieldDecl = if (nd.decl) |d| d.data.container_type.fields else &.{};
     for f, i in fields, [0..) {
         if (f) |v| {
@@ -328,15 +330,54 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             out.push(error_expr(b, n.span));
             continue;
         }
-        if (!had_spread and !unknown)
-            rep(b, "S002", n.span, $"missing field '{si.fields.items[i].name}' of '{nd.display}'");
+        if (!had_spread and !unknown) missing.push(i as u32);
         out.push(error_expr(b, n.span));
     }
+    if (missing.items.len != 0) missing_fields(b, n, t, items, missing.items);
     if (si.backing != null) return with_pre(b, pre, packed_value(b, t, out.items, n.span), n.span); // packed struct：一个整数
     return with_pre(b, pre, mk(b, t, n.span, .{ .struct_init = out.to_owned_slice() }), n.span);
 }
 
 // .{ .x }：字段同名的简写（语法上是枚举字面量的元组）换成 .{ .x = x }
+// 字面量里没写、也没有默认值的字段：一条报完（以前一个字段一条，都指着同一处）。
+// 猜的改法：接在最后一项后面把它们补上——数写 0、bool 写 false、可空的写 null、文本写 ""、结构体写 .{}（它缺的字段下一遍再补），
+// 别的先写 #panic("todo")（得人来填）
+fn missing_fields(b: *Body, n: *ast.Node, t: *Type, items: []const ast.InitItem, missing: []const u32) void {
+    const fields = t.data.struct_.fields.items;
+    var names = List(u8).init(b.al());
+    var added = List(u8).init(b.al());
+    for i in missing {
+        const f = fields[i];
+        if (names.items.len != 0) names.append_slice(", ");
+        names.append_slice(fmt.alloc_print(b.al(), $"'{f.name}'"));
+        added.append_slice(fmt.alloc_print(b.al(), $", .{f.name} = {placeholder(b, f.ty)}"));
+    }
+    const what = if (missing.len == 1) "field" else "fields";
+    rep(b, "S002", n.span, $"missing {what} {names.to_owned_slice()} of '{tname(b, t)}'");
+    const text = added.to_owned_slice(); // 改法留着这段字
+    const title = fmt.alloc_print(b.al(), $"add the missing {what}");
+    if (items.len != 0) {
+        const end = items[items.len - 1].value.span.end;
+        return b.x.c.guess(title, b.at(.{ .begin = end, .end = end }), text);
+    }
+    if (n.span.end < n.span.begin + 2) return; // T{}：换成 T{ .x = … }
+    const braces = b.at(.{ .begin = n.span.end - 2, .end = n.span.end });
+    if (b.x.c.span_text(braces) == "{}")
+        b.x.c.guess(title, braces, fmt.alloc_print(b.al(), $"{{ {text[2..]} }}"));
+}
+
+fn placeholder(b: *Body, t: *Type) []const u8 {
+    if (t.is_int() or t.is_float()) return "0";
+    if (t == b.tt().bool_t) return "false";
+    if (t.data == .optional) return "null";
+    if (t.data == .slice) {
+        const e = t.data.slice.elem;
+        if (e.data == .int and e.data.int.bits == 8 and !e.data.int.is_signed) return "\"\"";
+    }
+    if (t.data == .struct_ and t.data.struct_.shape == .declared) return ".{}";
+    return "#panic(\"todo\")";
+}
+
 fn shorthand(b: *Body, items: []ast.InitItem) []ast.InitItem {
     const out = mem.dupe(b.al(), ast.InitItem, items);
     for *it in out {

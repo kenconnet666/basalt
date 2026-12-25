@@ -1326,6 +1326,10 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
         const e = expr(b, v, null);
         if (!is_err(e.ty) and e.ty.data != .void_ and e.ty.data != .noreturn) {
             rep(b, "S002", v.span, $"'{func.display}' returns void; remove the value");
+            // 猜的改法：把值去掉（值里有调用的，要不要留成单独一句由人看）
+            const after = n.span.begin + 6;
+            if (v.span.begin >= after and b.x.c.span_text(b.at(.{ .begin = n.span.begin, .end = after })) == "return")
+                b.x.c.guess("remove the value", b.at(.{ .begin = after, .end = v.span.end }), "");
             return st(b, n.span, .{ .return_ = .{ .value = null } });
         }
         const blk = new_block(b, n.span);
@@ -1648,7 +1652,9 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         ty = b.tt().error_t;
     }
     const l = declare_var(b, v, ty);
-    if (v.ty == null) code_index.index_hint(b.x.c, b.at(v.name_span), ty); // LSP 的行内提示：推出来的类型
+    // LSP 的行内提示：推出来的类型。初值上一眼看得出类型的不提（Size{ … }、x as T、List(i32).init(a)、文本和 bool 的字面量）
+    if (v.ty == null and !(v.value != null and shows_type(b, v.value.!, ty)))
+        code_index.index_hint(b.x.c, b.at(v.name_span), ty);
     for a in v.attrs {
         if (a.name == "align") l.align = attr_align(b.x, a) else other_attr(b.x.c, a, "a local variable");
     }
@@ -1758,7 +1764,12 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (b.bit_fields.get(lhs)) |bf| return bit_assign(b, n, a, bf); // f.level = 3、m.alt = true
     if (!is_err(lhs.ty)) {
         if (!is_place(lhs)) {
-            rep(b, "S009", a.lhs.span, $"{not_a_place(lhs)}");
+            // const k = 5; k = 6;：没落地的常量读出来就是那个数，不是变量——照“给 const 赋值”说
+            var said = false;
+            if (a.lhs.data == .ident) {
+                if (b.find_local(a.lhs.data.ident)) |l| said = declared_const(b, l, a.lhs.span);
+            }
+            if (!said) rep(b, "S009", a.lhs.span, $"{not_a_place(lhs)}");
         } else if (!is_mutable(lhs)) {
             constant_target(b, lhs, a.lhs.span);
         }
@@ -1915,13 +1926,55 @@ fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
                 b, "S009", span,
                 $"'{l.name}' is the loop's item (a copy) and can't be changed: to change the elements loop over pointers, 'for *{l.name} in …', and write '{l.name}.* = …'"
             );
-        const keyword = Span{ .unit = l.span.unit, .begin = l.span.begin -| 6, .end = l.span.begin -| 1 };
-        if (l.span.begin >= 6 and c.span_text(keyword) == "const" and c.span_text(l.span) == l.name) {
-            rep(b, "S009", span, $"'{l.name}' is declared 'const': declare it with 'var' to change it");
-            return c.fix(fmt.alloc_print(b.al(), $"declare '{l.name}' with 'var'"), keyword, "var");
+        if (declared_const(b, l, span)) return;
+    }
+    if (root.data == .global and !root.data.global.is_mut) { // 模块里的 const：同上，名字说出来
+        const g = root.data.global;
+        const at = Span{ .unit = g.unit, .begin = g.span.begin, .end = g.span.end };
+        if (const_keyword(b.x.c, at, g.name)) |keyword| {
+            rep(b, "S009", span, $"'{g.name}' is declared 'const': declare it with 'var' to change it");
+            return b.x.c.guess(fmt.alloc_print(b.al(), $"declare '{g.name}' with 'var'"), keyword, "var");
         }
     }
     rep(b, "S009", span, $"can't assign through a constant (declare it with 'var', or use a *T pointer)");
+}
+
+// 初值的写法里是不是已经看得出 t 这个类型：类型的字面量、as、字面量的文本 / 字符 / bool，
+// 类型名上调的函数正好返回这个类型（T.init(…)、T.zero()；前面带 try 的也算）
+fn shows_type(b: *Body, value: *ast.Node, t: *Type) bool {
+    switch (value.data) {
+        .typed_init, .as_expr, .string_lit, .istring, .char_lit, .bool_lit => return true,
+        .try_expr => |inner| return shows_type(b, inner, t),
+        .call => |c| {
+            if (c.callee.data != .field) return false;
+            return b.x.c.span_text(b.at(c.callee.data.field.base.span)) == tname(b, t);
+        },
+        else => return false,
+    }
+}
+
+// 名字前面写的 const 在哪：声明就是 “const 名字” 这个样子的才有（解构、捕获出来的没有）
+fn const_keyword(c: *Checker, name_at: Span, name: []const u8) ?Span {
+    if (name_at.begin < 6 or c.span_text(name_at) != name) return null;
+    const keyword = Span{ .unit = name_at.unit, .begin = name_at.begin - 6, .end = name_at.begin - 1 };
+    return if (c.span_text(keyword) == "const") keyword else null;
+}
+
+// 给 const 的局部变量赋值：报出来、带上把 const 换成 var 的改法。不是这种声明的返回 false（别的说法由调用的地方报）
+fn declared_const(b: *Body, l: *hir.Local, span: ast.Span) bool {
+    if (l.is_mut or l.is_param or l.hidden) return false;
+    const keyword = const_keyword(b.x.c, l.span, l.name) ?? return false;
+    rep(b, "S009", span, $"'{l.name}' is declared 'const': declare it with 'var' to change it");
+    const title = fmt.alloc_print(b.al(), $"declare '{l.name}' with 'var'");
+    if (!l.ty.is_untyped()) {
+        b.x.c.fix(title, keyword, "var");
+    } else if (b.ct_values.get(l)) |v| {
+        // const k = 5;：变量得有类型——同 S006 的猜法，整数写 i32、小数写 f64
+        const ty = if (v.data == .rat) ": f64" else ": i32";
+        const after = Span{ .unit = l.span.unit, .begin = l.span.end, .end = l.span.end };
+        b.x.c.guess_all(title, &.{ .{ .span = keyword, .text = "var" }, .{ .span = after, .text = ty } });
+    }
+    return true;
 }
 
 pub fn is_mutable(e: *hir.Expr) bool {

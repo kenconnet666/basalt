@@ -688,6 +688,7 @@ fn param_hints(
                 continue;
             if (one and (fd.name == p or (fd.name.ends_with(p) and fd.name[0 .. fd.name.len - p.len].ends_with("_"))))
                 continue;
+            if (one and p.len == 1) continue; // println(s)、abs(x)：只有一个参数、名字就一个字母，写出来没有信息
             out.push(a, .{
                 .position = an.position(unit, arg.span.begin, enc),
                 .label = .{ .inlay_hint_label_part_array = param_label(
@@ -1871,7 +1872,7 @@ test "LSP 的查询：参数提示按类型认接收者（c: *Cx），泛型容�
         const s = h.label.inlay_hint_label_part_array[0].value;
         if (s.ends_with(":") and s.len > 1) { out.append_slice(s); out.push(' '); }
     }
-    try #expect(out.as_slice() == "first: second: first: second: T: next: twice: ");
+    try #expect(out.as_slice() == "first: second: first: second: next: twice: ");
     const sig = signature_help(f.an, a, u, text, f.pos(u, "1, 2);"), .utf8).!;
     try #expect(sig.active_parameter.! == 1);
     try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "swap(5"), .utf8)).contains("换掉里面的"));
@@ -1938,6 +1939,34 @@ test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和�
     const text = f.an.text_of(u).bytes;
     const sig = to_json(a, signature_help(f.an, a, u, text, f.pos(u, "2);"), .utf16));
     try #expect(sig.index_of("\"activeParameter\":1") != null and sig.index_of("左边") != null);
+}
+
+test "LSP 的查询：类型提示——初值上看得出类型的不提（T{ … }、as、T.make(…)、文本和 bool）；只有一个参数、名字一个字母的不提参数名" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "const Size = struct {\n    w: f32,\n\n    fn unit() Size {\n        return .{ .w = 1 };\n    }\n    fn wide(self: Size) f32 {\n        return self.w;\n    }\n};\n\nfn neg(x: f32) f32 {\n    return -x;\n}\nfn twice(value: f32) f32 {\n    return value * 2;\n}\n\npub fn main() void {\n    const a = Size{ .w = 2 };\n    const b = Size.unit();\n    const c = 3 as usize;\n    const d = \"text\";\n    const e = true;\n    const f = a.wide();\n    const g = neg(twice(f));\n    _ = b;\n    _ = c;\n    _ = d;\n    _ = e;\n    _ = g;\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "queries-hints", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const hints = inlay_hints(f.an, a, u, 0, f.an.text_of(u).bytes.len as u32, .utf8);
+    var types_n: usize = 0;
+    var params: usize = 0;
+    for h in hints {
+        const s = h.label.inlay_hint_label_part_array[0].value;
+        if (h.kind.! == .type_) {
+            types_n += 1;
+            try #expect(s == ": f32" and (h.position.line == 24 or h.position.line == 25)); // 只有 f、g
+        } else {
+            params += 1;
+            try #expect(s == "value:"); // neg(x) 不提，twice(value) 提
+        }
+    }
+    try #expect(types_n == 2 and params == 1);
 }
 
 test "LSP 的查询：没写类型的结构体的字段跳到同一个函数里字面量上的名字（前面最近的一处）；简写 .d 是变量 d，改名时拆开" {

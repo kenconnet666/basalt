@@ -2342,6 +2342,20 @@ pub fn wrapped_error(b: *Body, t: *Type, name: []const u8) []const u8 {
     );
 }
 
+// 刚报了“可空的值、可能出错的值后面直接取成员”：点紧挨着名字的各带猜的改法——?. 是空就整个是空，.!. 是空（出错）就停下
+pub fn offer_unwrap(b: *Body, t: *Type, name: []const u8, name_span: ast.Span) void {
+    if (name_span.begin == 0) return;
+    const c = b.x.c;
+    if (c.span_text(b.at(.{ .begin = name_span.begin - 1, .end = name_span.begin })) != ".") return;
+    const here = b.at(.{ .begin = name_span.begin - 1, .end = name_span.begin - 1 });
+    if (t.data == .optional) {
+        c.guess(fmt.alloc_print(b.al(), $"write '?.{name}' (null when it's empty)"), here, "?");
+        c.guess(fmt.alloc_print(b.al(), $"write '.!.{name}' (panics when it's empty)"), here, ".!");
+    } else {
+        c.guess(fmt.alloc_print(b.al(), $"write '.!.{name}' (panics on an error)"), here, ".!");
+    }
+}
+
 pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, name_span: ast.Span) *hir.Expr {
     var base = base0;
     var t = base.ty;
@@ -2351,10 +2365,12 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
     }
     if (t.data == .optional) {
         rep(b, "S002", name_span, $"this is {tname(b, t)}: write '?.{name}' (null when it's empty) or '.!.{name}'");
+        offer_unwrap(b, t, name, name_span);
         return error_expr(b, span);
     }
     if (t.data == .error_union) {
         rep(b, "S002", name_span, $"{wrapped_error(b, t, name)}");
+        offer_unwrap(b, t, name, name_span);
         return error_expr(b, span);
     }
     if (t.data == .pointer and !t.data.pointer.many) {
@@ -2522,13 +2538,25 @@ pub fn type_value(b: *Body, t: ?*Type, span: ast.Span) *hir.Expr {
     return mk(b, b.tt().meta_t, span, .{ .type_value = ty });
 }
 
+// “(it has a, b, c)”：枚举的成员挨个列出来，接在“没有这个成员”后面
+fn members_listed(b: *Body, t: *Type) []const u8 {
+    var out = List(u8).init(b.al());
+    for m in t.data.enum_.members.items {
+        out.append_slice(if (out.items.len == 0) " (it has " else ", ");
+        out.append_slice(m.name);
+    }
+    if (out.items.len != 0) out.append_slice(")");
+    return out.to_owned_slice();
+}
+
 pub fn enum_member(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Expr {
     const et = t.data.enum_;
     const i = et.member_index(name);
     if (i == null) {
-        spelling.rep_like(
-            b, "S012", span, $"{et.named.display} has no member \'{name}'", name, spelling.of_field(t, name)
-        );
+        // 没有长得像的：成员不多就列出来（多半是记错了叫什么）
+        const like = spelling.of_field(t, name);
+        const listed = if (like.len == 0 and et.members.items.len <= 8) members_listed(b, t) else "";
+        spelling.rep_like(b, "S012", span, $"{et.named.display} has no member \'{name}'{listed}", name, like);
         return error_expr(b, span);
     }
     deprecated_use(b.x.c, et.members.items[i].deprecated, name, b.at(span));

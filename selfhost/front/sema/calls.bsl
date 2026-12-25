@@ -217,8 +217,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                         b, "S002", f.name_span,
                         $"this is {tname(b, base.ty)}: write '?.{f.name}(…)' (null when it's empty) or '.!.{f.name}(…)'"
                     );
+                    offer_unwrap(b, base.ty, f.name, f.name_span);
                 } else if (base.ty.data == .error_union) {
                     rep(b, "S002", f.name_span, $"{wrapped_error(b, base.ty, f.name)}");
+                    offer_unwrap(b, base.ty, f.name, f.name_span);
                 } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
                     rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
                     const at = b.at(f.name_span);

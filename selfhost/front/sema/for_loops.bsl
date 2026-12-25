@@ -55,6 +55,31 @@ fn two_for_one(b: *Body, f: *ast.For) []const u8 {
     return ": an index comes from a second sequence, 'for x, i in xs, [0..)'";
 }
 
+// 捕获和序列的个数对不上：报出来。一个序列、两个捕获（不是哈希表）的带一条猜的改法：补上数下标的那个序列——
+// 第一个捕获叫 i、idx、index 这类名字的（别的语言里下标在前）补在前面，别的补在后面
+fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
+    const hint = two_for_one(b, f);
+    rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures{hint}");
+    if (!hint.starts_with(": an index")) return;
+    const op = f.operands[0];
+    const first = f.captures[0].name;
+    const index_first = first == "i" or first == "j" or first == "k" or first == "idx" or first == "ix"
+        or first == "index";
+    if (index_first) {
+        b.x.c.guess(
+            "count the index with a sequence before it: '[0..), …'",
+            b.at(.{ .begin = op.span.begin, .end = op.span.begin }),
+            "[0..), "
+        );
+    } else {
+        b.x.c.guess(
+            "count the index with a second sequence: '…, [0..)'",
+            b.at(.{ .begin = op.span.end, .end = op.span.end }),
+            ", [0..)"
+        );
+    }
+}
+
 // 反射循环（syntax.md 第 16 节）：序列编译期就知道（数组、元组、字符串、#fields(T)、lo..hi）：每个元素把体查一遍、按顺序排开；
 // 常量的元素捕获成编译期的常量，不是常量的（长度知道的数组、元组的变量）捕获成取那个元素。break 跳出整个、continue 到下一个
 // （用到时才包只转一圈的循环）
@@ -62,7 +87,7 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const tt = b.tt();
     const outer = new_block(b, n.span);
     if (f.captures.len != f.operands.len and f.captures.len != 0) {
-        rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures{two_for_one(b, f)}");
+        captures_mismatch(b, n, f);
     }
     const seqs = mem.alloc(b.al(), RawList(*hir.Expr), f.operands.len);
     const open = mem.alloc(b.al(), ?i512, f.operands.len);
@@ -295,7 +320,7 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     b.push_scope();
     defer b.pop_scope();
     if (f.captures.len != f.operands.len and f.captures.len != 0) {
-        rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures{two_for_one(b, f)}");
+        captures_mismatch(b, n, f);
         shadow_loop(b, f.body, f.captures); // 捕获对不上序列：体照占位的类型查（里面用到捕获的不再连带报没有这个名字）
         return null;
     }
