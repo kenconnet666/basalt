@@ -13,7 +13,7 @@
 
 | 批 | 内容 |
 |---|---|
-| 空值、错误和清理改版 ✅ | 用户 2026-12-16～17 定，以 [syntax.md](syntax.md) 第 9、10 节为准：`?T`、`??`、`\|v\|` 捕获、判空后收窄、`x is T name`；错误照 Zig（`return error.名字`、`!T` / `!?T`、`try`、`catch`、`defer` / `errdefer`）；删了 `orelse`、`.?`、`throw`、`E!T`、`error{…}`。错误种类按函数推断（`sema/errsets.bsl`）。 |
+| 空值、错误和清理改版 ✅ | 用户 2026-12-16～17 定，以 [syntax.md](syntax.md) 第 9、10 节为准：`?T`、`??`、`\|v\|` 捕获、判空后收窄、`x is T name`；错误照 Zig（`return error.名字`、`!T` / `!?T`、`try`、`catch`、`defer` / `errdefer`）；删了 `orelse`、`.?`、`throw`、`E!T`、`error{…}`。错误种类按函数推断（`sema/errsets.bsl`）。判空后的收窄 2026-12-25 扩到字段路径（用户定；`b.inner != null` 以后 `b.inner` 不用写 `.!`，经指针的、根是 var 的取时带一次检查）；🟡 还差：这些路径上多余的 `.!` 报 S116 并把现有约 160 处用 `basalt fix` 清掉（先换一版认得这个收窄的种子）。 |
 | 语义清晰的写法 🟡 | 用户选定方案 A：`A \| B \| Failure \| null` 的各项都是普通返回值；四种数学区间、类型判断、分支穷尽、不可变局部量缩小已接入；用户定去掉 `inline`、`try` 关键字和特殊尾随块，回调写在括号里，`return` 只退出最近的函数或 lambda。见 `clear_intervals.bsl`、`ordinary_results.bsl`。 |
 | 语句体与返回值 ✅ | 用户要求取消独立代码块：解析器拒绝裸块、标签块和带结果的 `break`，原来的用途改成方法、回调、分支或显式清理（syntax.md 第 11 节）。 |
 | 显式返回 ✅ | 按 AST 迁移 7463 处 `try`；旧接口用 `catch \|err\| return err` 早退，新接口直接返回联合按类型判断。 |

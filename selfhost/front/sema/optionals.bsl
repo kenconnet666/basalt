@@ -32,7 +32,7 @@ pub fn var_stmt(b: *Body, span: ast.Span, l: *hir.Local, init: ?*hir.Expr) *hir.
 
 // 要的是可空值本身：这个名字即使判过空也不缩小
 pub fn check_optional(b: *Body, n: *ast.Node) *hir.Expr {
-    if (n.data != .ident) return check(b, n, null);
+    if (n.data != .ident and n.data != .field) return check(b, n, null); // 名字，或者一条字段路径（x.f：field 只管最外面那一段）
     const outer = b.keep_optional;
     b.keep_optional = true;
     const r = check(b, n, null);

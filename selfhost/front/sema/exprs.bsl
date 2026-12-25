@@ -2254,7 +2254,11 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     // x.f 的 x 悬空了（里面存着已经结束的块里的地址）：读的是别的字段时不报
     const quiet = b.quiet_stale;
     if (f.base.data == .ident) b.quiet_stale = true;
+    // 要的是这条路径上的可空值本身（check_optional：x.f == null、x.f ?? …、x.f = …）：只管最外面这一段，左边的照常缩小
+    const keep = b.keep_optional;
+    b.keep_optional = false;
     const base = field_base(b, n, f);
+    b.keep_optional = keep;
     b.quiet_stale = quiet;
     if (base.ty.data == .meta) { // 值是类型：f.type.name（for f in #fields(T) 的字段的类型）
         const t = resolve_type(b.ctx(), f.base);
@@ -2270,6 +2274,10 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
             and got.data.field.base == base
             and got.data.field.index as i32 == l.stale_field;
         if (l.stale != null and (l.stale_field == -1 or same)) report_stale(b, l, f.base.span);
+    }
+    // 判过不是 null 的字段路径：读起来是里面的值（同局部变量的收窄）
+    if (!keep) {
+        if (b.narrowed_path(got, n.span)) |v| return v;
     }
     return got;
 }

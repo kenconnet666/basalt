@@ -64,7 +64,42 @@ pub const Scoped = struct {
 };
 
 // 只有不可变局部量的标签在分支内保持不变。多个提前退出可逐一排除分支。
-const ChoiceFact = struct { local: *hir.Local, variant: u32, matches: bool, dead: bool = false }; // dead：之后又赋了可能为空的值
+// path：判的是这个局部变量底下的一条字段路径（b.inner、self.report.errors；用户 2026-12-25 定）时，从变量往外依次是哪几步
+// （字段的下标、deref_step、value_step）；空的是变量自己
+const ChoiceFact = struct {
+    local: *hir.Local,
+    variant: u32,
+    matches: bool,
+    dead: bool = false, // 之后又赋了可能为空的值
+    path: []const u32 = &.{}
+};
+
+const deref_step: u32 = 0xFFFF_FFFF; // 路径上的一步：经指针
+const value_step: u32 = 0xFFFF_FFFE; // 路径上的一步：前面那一段判过空，取的是里面的值
+
+// e 是不是一条纯的字段路径：从一个局部变量起，一路取字段、过指针、过已经判过空的那一段；中间有调用、下标的不算
+// （每次算出来的可能不是同一个）。是的话给根上的变量，steps 里是从根往外的各步
+fn path_steps(a: mem.Allocator, e: *hir.Expr, steps: *RawList(u32)) ?*hir.Local {
+    switch (e.data) {
+        .local => |l| return l,
+        .field => |f| {
+            const root = path_steps(a, f.base, steps) ?? return null;
+            steps.push(a, f.index);
+            return root;
+        },
+        .deref => |inner| {
+            const root = path_steps(a, inner, steps) ?? return null;
+            steps.push(a, deref_step);
+            return root;
+        },
+        .opt_value => |o| {
+            const root = path_steps(a, o.opt, steps) ?? return null;
+            steps.push(a, value_step);
+            return root;
+        },
+        else => return null,
+    }
+}
 const ScopeMark = struct { names: usize, facts: usize, defers: u32, errdefers: u32, restores: usize };
 const Borrow = struct { holder: *hir.Local, of: *const hir.Local, field: i32, at: Span };
 
@@ -202,6 +237,19 @@ pub const Body = struct {
                 const holds = if (captured) !l.is_mut else self.narrowable(l);
                 if (holds) self.facts.push(self.al(), .{ .local = l, .variant = 1, .matches = true });
             }
+            if (has and l == null) { // x.f != null：记在这条字段路径上（narrowed_path）
+                @allow(.deinit) // 交给事实表（和表一样从这个函数体的分配器分）
+                var steps: RawList(u32) = .{};
+                if (path_steps(self.al(), o, &steps)) |root| {
+                    if (steps.items.len != 0)
+                        self.facts.push(self.al(), .{
+                            .local = root,
+                            .variant = 1,
+                            .matches = true,
+                            .path = steps.items
+                        });
+                }
+            }
             return;
         }
         if ((cmp.op != .eq and cmp.op != .ne) or cmp.lhs.data != .tag_of or cmp.rhs.data != .int) return;
@@ -228,7 +276,7 @@ pub const Body = struct {
         var q: ?*Body = self;
         while (q != null) {
             for f in q.facts.items {
-                if (f.local == found and f.matches and !f.dead and !f.local.is_mut) return true;
+                if (f.local == found and f.path.len == 0 and f.matches and !f.dead and !f.local.is_mut) return true;
             }
             q = q.parent;
         }
@@ -266,7 +314,18 @@ pub const Body = struct {
         var names: RawList([]const u8) = .{};
         defer names.deinit(self.al());
         assigned_names(self.al(), n, &names);
+        var roots: RawList([]const u8) = .{}; // 赋值的左边里出现的名字（b.count = …、b.* = … 的 b）：它底下判过的字段路径不再算数
+        defer roots.deinit(self.al());
+        var paths = false;
+        for f in self.facts.items { paths = paths or f.path.len != 0; }
+        if (paths) assigned_roots(self.al(), n, &roots);
         for *f in self.facts.items {
+            if (f.path.len != 0) {
+                for name in roots.items {
+                    if (name == f.local.name) f.dead = true;
+                }
+                continue;
+            }
             if (f.local.ty.data != .optional) continue;
             for name in names.items {
                 if (name == f.local.name) f.dead = true;
@@ -290,7 +349,7 @@ pub const Body = struct {
         if (l.ty.data == .optional) { // 判过不是 null 的 ?T：当它的载荷
             if (self.keep_optional) return null;
             for f in self.facts.items {
-                if (f.local == l and f.matches and !f.dead)
+                if (f.local == l and f.path.len == 0 and f.matches and !f.dead)
                     return mk(self, l.ty.data.optional, span, .{ .opt_value = .{
                         .opt = local_ref(self, l, span),
                         .checked = false
@@ -304,7 +363,7 @@ pub const Body = struct {
         for _, i in variants, [0..) {
             var possible = true;
             for f in self.facts.items {
-                if (f.local == l and (f.variant == i) != f.matches) {
+                if (f.local == l and f.path.len == 0 and (f.variant == i) != f.matches) {
                     possible = false;
                     break;
                 }
@@ -321,6 +380,34 @@ pub const Body = struct {
             .variant = k,
             .checked = false
         } });
+    }
+
+    /// e 是一条判过不是 null 的字段路径（if (b.inner != null) 里的 b.inner）：给它里面的值；不是的给 null。
+    /// 根是 const 的值、一路没过指针：字段变不了，直接当里面的值。别的（var、经指针）判完到用之间可能被方法、别名改掉，
+    /// 检查器看不全：取的时候查一下（等于替你写了 .!，没有值就停），只省掉手写、不放松检查
+    pub fn narrowed_path(self: *Body, e: *hir.Expr, span: ast.Span) ?*hir.Expr {
+        if (e.ty.data != .optional or e.data == .local) return null;
+        var any = false;
+        for f in self.facts.items { any = any or (f.path.len != 0 and f.matches and !f.dead); }
+        if (!any) return null;
+        var steps: RawList(u32) = .{};
+        defer steps.deinit(self.al());
+        const root = path_steps(self.al(), e, &steps) ?? return null;
+        for f in self.facts.items {
+            if (f.local != root or f.dead or !f.matches or f.path.len != steps.items.len or f.path.len == 0) continue;
+            var same = true;
+            var by_pointer = false;
+            for step, i in steps.items, [0..) {
+                same = same and step == f.path[i];
+                by_pointer = by_pointer or step == deref_step;
+            }
+            if (!same) continue;
+            return mk(self, e.ty.data.optional, span, .{ .opt_value = .{
+                .opt = e,
+                .checked = root.is_mut or by_pointer
+            } });
+        }
+        return null;
     }
 
     // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型；use 是写着名字的地方（登记给 LSP）
@@ -1724,6 +1811,22 @@ fn assigned_names(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) voi
             for p in parts.items {
                 if (p.data == .ident) out.push(a, p.data.ident);
             }
+        }
+    }
+}
+
+// n 里各个赋值（= 和复合的都算）的左边里出现的名字：b.count = …、b.* = …、xs[i].f = … 的 b、xs、i（多算的只是少缩小一点）
+fn assigned_roots(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
+    var all: RawList(*ast.Node) = .{};
+    defer all.deinit(a);
+    ast.walk(a, n, &all);
+    for x in all.items {
+        if (x.data != .assign) continue;
+        var parts: RawList(*ast.Node) = .{};
+        defer parts.deinit(a);
+        ast.walk(a, x.data.assign.lhs, &parts);
+        for p in parts.items {
+            if (p.data == .ident) out.push(a, p.data.ident);
         }
     }
 }
