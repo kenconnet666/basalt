@@ -166,12 +166,13 @@ fn lld_command(
     if (cmd.len == 0 or !cmd.contains(placeholder)) return null;
     var text = List(u8).init(al);
     defer text.deinit();
-    defer text.deinit();
     for x in cmd {
         text.append_slice(x);
         text.push('\n');
     }
     io.write_atomic(blk, al, saved, text.items) catch {};
+    // 每种命令行一份，攒不多；以前热重载的补丁每个会话多一份（键里带着会话的输出目录），一台机器上攒了一千多份：新存的时候顺手清
+    prune_cache(al, cmd_dir);
     return cmd;
 }
 

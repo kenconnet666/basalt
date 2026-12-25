@@ -890,14 +890,20 @@ fn link_patch(
     if (objs.len == 0) return .{ .ok = true };
     var extra = List([]const u8).init(al);
     defer extra.deinit();
+    var inputs = List([]const u8).init(al);
+    defer inputs.deinit();
+    inputs.append_slice(objs);
     if (opts.target.is_windows()) {
-        extra.append_slice(&.{ "-shared", fmt.alloc_print(al, $"{opts.base_exe}.a") }); // exe 的导入库（链 exe 时生成的）
+        // exe 的导入库（链 exe 时生成的）跟在目标文件后面当输入，不放进参数：链接命令按“目标文件以外的参数”缓存（link.bsl 的
+        // lld_command），参数里带着这次会话的输出目录的话，每个热重载会话第一次出补丁都要起一次 clang 问命令（VTune 看约 0.5 秒）
+        extra.push("-shared");
+        inputs.push(fmt.alloc_print(al, $"{opts.base_exe}.a"));
     } else {
         extra.append_slice(&.{ "-shared", "-Wl,-Bsymbolic" }); // 补丁里定义了的绑定到自己，没定义的装的时候到 exe 里找
     }
     io.blocking().make_path(io.path.parent(opts.patch)) catch {};
     const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache");
-    if (!link(al, tc, opts.target, objs, extra.items, opts.patch, cache_root, ext, false)) {
+    if (!link(al, tc, opts.target, inputs.items, extra.items, opts.patch, cache_root, ext, false)) {
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
     }
