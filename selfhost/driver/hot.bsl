@@ -75,6 +75,8 @@ const Changes = struct {
     notified: bool = false,
     polling: bool = false,
     c_changed: ?[]const u8 = null,
+    changed: RawList([]const u8) = .{}, // 这一轮变了的文件（路径是 files 里的）：出补丁时只看它们（build/live.bsl 的 only）
+    unsure: bool = false, // 说不准只有这几个：监视装不上 / 漏了通知、文件夹里多了少了别的源文件——出补丁时照常全查
 
     fn wait(self: *Changes) ?u32 {
         if (builtin.os != .windows and builtin.os != .linux) return self.poll();
@@ -132,15 +134,19 @@ const Changes = struct {
                 self.wake.set(fs);
                 continue;
             }
+            var known = false;
             for *file in self.files {
                 if (io.path.parent(file.path) != dir) continue;
                 const name = io.path.file_name(file.path);
                 if (name != change.path and !(builtin.os == .windows and ascii.eql_ignore_case(name, change.path)))
                     continue;
+                known = true;
                 file.notified = true;
                 self.notified = true;
                 self.wake.set(fs);
             }
+            // 不是盯着的文件，又像是源码、包的配置、子文件夹（同一个文件夹里多一个 .bsl 会改变能看见的名字）：下次出补丁全查一遍
+            if (!known and affects_loading(change.path)) self.unsure = true;
         }
         w.deinit(fs);
     }
@@ -150,9 +156,20 @@ const Changes = struct {
         for *file in self.files {
             if (!file.refresh()) continue;
             changed = true;
+            self.changed.push(self.a, file.path);
             if (file.is_c) self.c_changed = file.path;
         }
         return changed;
+    }
+
+    // 目录监视说了是哪几个文件：只看它们（不把几百个文件挨个查一遍；2026-12-24 VTune 看热重载，处理器时间六成在查文件）
+    fn settle(self: *Changes) void {
+        for *file in self.files {
+            if (!file.notified) continue;
+            if (!file.refresh()) continue;
+            self.changed.push(self.a, file.path);
+            if (file.is_c) self.c_changed = file.path;
+        }
     }
 
     fn until_change(self: *Changes, fs: io.Io, evented: bool) ?u32 {
@@ -164,9 +181,11 @@ const Changes = struct {
                 self.wake.reset();
             } else if (!first) fs.sleep(.from_ms(100)) catch {};
             if (self.child.try_wait()) |rc| return rc;
-            if (!first and !self.polling and !self.notified and last.elapsed().ms() < 1000) continue;
+            // 没有通知时隔一阵补扫一遍（防漏掉的通知）：扫一遍要查几百个文件，空闲时别太勤
+            if (!first and !self.polling and !self.notified and last.elapsed().ms() < 2000) continue;
             first = false;
             last = time.Instant.now();
+            const told = self.notified and !self.polling; // 监视说了是哪几个
             if (!self.notified and !self.scan()) continue;
             // 合并编辑器分段写入、临时文件替换。连续保存最多等约 100 ms。
             for _ in [0..6) {
@@ -174,11 +193,24 @@ const Changes = struct {
                 fs.sleep(.from_ms(16)) catch {};
                 if (!self.notified) break;
             }
-            _ = self.scan();
+            if (told) self.settle() else _ = self.scan();
+            if (self.polling) self.unsure = true;
             return null;
         }
     }
 };
+
+// 文件夹里这个名字多了、少了、改了会不会影响装模块：源码、包的配置、C 的文件，没有后缀的当成子文件夹（同 load.stamps 的 names_in）
+fn affects_loading(name: []const u8) bool {
+    const ext = io.path.extension(name);
+    return ext.len == 0
+        or ext == ".bsl"
+        or ext == ".jsonc"
+        or ext == ".h"
+        or ext == ".hpp"
+        or ext == ".c"
+        or ext == ".cpp";
+}
 
 const Session = struct {
     a: mem.Allocator,
@@ -241,7 +273,13 @@ const Session = struct {
             }
             if (changes.c_changed) |cs| {
                 note($"can't patch C sources ({cs} changed); restart the program");
-            } else self.patch();
+            } else {
+                // 只有这几个文件变了：留着的构建跟上磁盘时只看它们（说不准的时候照常全查）
+                live.only = if (changes.unsure) null else changes.changed.items;
+                self.patch();
+                live.only = null;
+            }
+            changes.changed.deinit(self.a);
         }
     }
 

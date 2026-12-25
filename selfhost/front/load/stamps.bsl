@@ -52,6 +52,8 @@ pub const Stamps = struct {
     units: []Stamp = &.{},
     places: []Place = &.{},
     read_at: i64 = 0,
+    /// 调用方知道只有这几个文件可能变了（一直监视着的：热重载的会话）：follow 只看它们。null 是不知道、全查
+    only: ?[]const []const u8 = null,
 
     pub fn take(a: mem.Allocator, prog: *const Program, read_at: i64) Stamps {
         const units = mem.alloc(a, Stamp, prog.units.items.len);
@@ -73,15 +75,34 @@ pub const Stamps = struct {
     // 文字变了的模块一个个交给 edit（第几个模块、新的文字，从 tmp 分配）；它给 false 就停。给 false 是跟不上了
     pub fn follow(self: *Stamps, tmp: mem.Allocator, prog: *const Program, edit: Fn(u32, []const u8) bool) bool {
         if (prog.packages.items[0].c_modules.items.len != 0) return false;
-        for *d in self.places {
-            const now = Stamp.of(d.path);
-            if (now == d.stamp) continue;
-            const names = d.names ?? return false;
-            if ((names_in(tmp, d.path) ?? return false) != names) return false;
-            d.stamp = now;
+        // 只看 only 里的：要它们都是模块的文件（里面有包的配置、嵌进来的文件这些别的，就照常全查）。
+        // 查一个文件在 Windows 上要几十微秒，几百个模块加文件夹全查一遍是几十毫秒
+        var hinted = self.only;
+        if (hinted) |paths| {
+            var found: usize = 0;
+            for path in paths {
+                for u, i in prog.units.items, [0..) {
+                    if (u.path != path and prog.disk.items[i] != path) continue;
+                    found += 1;
+                    break;
+                }
+            }
+            if (found != paths.len) hinted = null;
+        }
+        if (hinted == null) {
+            for *d in self.places {
+                const now = Stamp.of(d.path);
+                if (now == d.stamp) continue;
+                const names = d.names ?? return false;
+                if ((names_in(tmp, d.path) ?? return false) != names) return false;
+                d.stamp = now;
+            }
         }
         for *s, i in self.units, [0..) {
             if (prog.units.items[i].is_c) continue;
+            if (hinted) |paths| {
+                if (!paths.contains(prog.units.items[i].path) and !paths.contains(prog.disk.items[i])) continue;
+            }
             const now = Stamp.of(prog.disk.items[i]);
             // 刚读完又改的，修改时间可能分不出来：读一遍比
             if (now == s.* and now.modified < self.read_at - 2_000_000_000) continue;

@@ -31,6 +31,10 @@ import std.core.testing;
 
 pub var enabled: bool = false; // 常驻进程、热重载会话设上：别的进程编一次就退出，留着没用
 
+/// 调用方知道从上次构建到现在只有这几个文件可能变了（热重载的会话一直监视着）：跟上磁盘时只看它们，不把每个模块、
+/// 每个文件夹都查一遍。不知道就是 null（常驻进程的构建）。只在那一次 build 的前后设上、放掉
+pub var only: ?[]const []const u8 = null;
+
 const max_kept = 2; // 每份几百 MB（selfhost）：留最近用过的两份
 const max_edits = 200; // 换下来的树、HIR 都留在 arena 里：攒多了从头来一遍
 
@@ -60,6 +64,8 @@ const Kept = struct {
             if (now != seen[i + 1]) return false;
         }
         const wide = w.wide_div_needed;
+        self.stamps.only = only;
+        defer self.stamps.only = null;
         return self.stamps.follow(tmp.allocator(), &self.b.p, |unit, text| => self.edit(unit, text))
             and wide == w.wide_div_needed;
     }

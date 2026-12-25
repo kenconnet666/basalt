@@ -16,6 +16,7 @@
 #include <llvm/Support/xxhash.h>
 
 #include <map>
+#include <memory>
 #include <set>
 
 namespace bs {
@@ -33,16 +34,26 @@ public:
         llvm::raw_string_ostream os(text);
         std::set<const llvm::GlobalVariable *> seen;
         os << *f.getFunctionType() << ' ' << f.getAttributes().getFnAttrs().getAsString() << '\n';
-        llvm::ModuleSlotTracker mst(f.getParent());
-        mst.incorporateFunction(f);
+        // 整个模块共用一个编号器：它第一次用要把模块里的元数据（调试信息）全编一遍号，每个函数新建一个的话每个函数都付一次
+        // （2026-12-24 VTune 看热重载：一成半的时间在这里）。先把这个函数的指令都打印完，再追它引用的常量和内部函数——
+        // 追引用会递归进别的函数、把编号器换到那个函数上
+        if (!mst_ || module_ != f.getParent()) {
+            module_ = f.getParent();
+            mst_ = std::make_unique<llvm::ModuleSlotTracker>(module_);
+        }
+        mst_->incorporateFunction(f);
         for (const llvm::BasicBlock &bb : f) {
             for (const llvm::Instruction &i : bb) {
                 std::string one;
                 llvm::raw_string_ostream is(one);
-                i.print(is, mst);
+                i.print(is, *mst_);
                 os << llvm::StringRef(one).substr(0, one.find(", !")); // 元数据附件（!dbg !12）的编号跟着模块里别处变
                 for (const llvm::DILocation *l = i.getDebugLoc().get(); l; l = l->getInlinedAt()) os << " @" << l->getLine() << ':' << l->getColumn();
                 os << '\n';
+            }
+        }
+        for (const llvm::BasicBlock &bb : f) {
+            for (const llvm::Instruction &i : bb) {
                 for (const llvm::Use &u : i.operands()) refs(u.get(), os, seen);
             }
         }
@@ -66,6 +77,8 @@ private:
     }
     std::map<const llvm::Function *, u64> memo_;
     std::set<const llvm::Function *> active_;
+    const llvm::Module *module_ = nullptr;
+    std::unique_ptr<llvm::ModuleSlotTracker> mst_; // module_ 的
 };
 
 // 私有的常量按内容起名：编号随生成的先后变（前面加了一个字符串，后面的都换了号），函数的指纹就会跟着变
