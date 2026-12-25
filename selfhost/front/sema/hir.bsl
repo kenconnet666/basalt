@@ -317,7 +317,8 @@ pub const Cast = struct { kind: CastKind, value: *Expr, checked: bool = false };
 pub const IfExpr = struct { cond: *Expr, then: *Expr, otherwise: *Expr };
 pub const Payload = struct { base: *Expr, variant: u32, checked: bool = true };
 pub const UnionInit = struct { variant: u32, payload: ?*Expr };
-pub const OptValue = struct { opt: *Expr, checked: bool = true };
+// narrowed：不是写出来的 .!，是判过空的字段路径上编译器替写的检查（没过时报的话不一样：代码里没有 .!）
+pub const OptValue = struct { opt: *Expr, checked: bool = true, narrowed: bool = false };
 pub const SizeOf = struct { of: *Type, align: bool = false };
 pub const MakeClosure = struct { func: *Function, ctx: ?*Expr };
 pub const StmtExpr = struct { body: *Block, value: ?*Expr };

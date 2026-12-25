@@ -76,8 +76,9 @@ const ChoiceFact = struct {
 
 const deref_step: u32 = 0xFFFF_FFFF; // 路径上的一步：经指针
 const value_step: u32 = 0xFFFF_FFFE; // 路径上的一步：前面那一段判过空，取的是里面的值
+const payload_step: u32 = 0x8000_0000; // 路径上的一步：取联合的一个变体里的值（低位是第几个变体）
 
-// e 是不是一条纯的字段路径：从一个局部变量起，一路取字段、过指针、过已经判过空的那一段；中间有调用、下标的不算
+// e 是不是一条纯的字段路径：从一个局部变量起，一路取字段、过指针、取联合的变体、过已经判过空的那一段；中间有调用、下标的不算
 // （每次算出来的可能不是同一个）。是的话给根上的变量，steps 里是从根往外的各步
 fn path_steps(a: mem.Allocator, e: *hir.Expr, steps: *RawList(u32)) ?*hir.Local {
     switch (e.data) {
@@ -95,6 +96,11 @@ fn path_steps(a: mem.Allocator, e: *hir.Expr, steps: *RawList(u32)) ?*hir.Local 
         .opt_value => |o| {
             const root = path_steps(a, o.opt, steps) ?? return null;
             steps.push(a, value_step);
+            return root;
+        },
+        .payload => |p| { // t.data.struct_.backing 的 .struct_：变体对不上由取它的那次检查管，这里只当路径上的一步
+            const root = path_steps(a, p.base, steps) ?? return null;
+            steps.push(a, payload_step | p.variant);
             return root;
         },
         else => return null,
@@ -405,7 +411,8 @@ pub const Body = struct {
             if (!same) continue;
             return mk(self, e.ty.data.optional, span, .{ .opt_value = .{
                 .opt = e,
-                .checked = root.is_mut or by_pointer
+                .checked = root.is_mut or by_pointer,
+                .narrowed = true
             } });
         }
         return null;

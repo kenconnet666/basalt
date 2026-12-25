@@ -504,7 +504,7 @@ const Body = struct {
             ),
             .err_value => |eu| return e.part_addr(eu.ty, self.place_or_temp(eu), 0),
             .opt_value => |o| return ops.optional_addr(
-                e, o.opt.ty, self.place_or_temp(o.opt), o.checked, hir.is_volatile(o.opt), x.span
+                e, o.opt.ty, self.place_or_temp(o.opt), o, hir.is_volatile(o.opt), x.span
             ),
             .index => |ix| return self.index_place(x, ix),
             .stmt_expr => |se| {
@@ -660,7 +660,7 @@ const Body = struct {
             },
             .opt_value => |o| {
                 if (e.cat(o.opt.ty) == .aggregate or is_place(x)) return self.load(x);
-                return ops.optional_value(e, self.value(o.opt), o.checked, x.span);
+                return ops.optional_value(e, self.value(o.opt), o, x.span);
             },
             .error_const => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
             .err_wrap_ok => |v| {

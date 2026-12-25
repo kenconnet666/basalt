@@ -2,7 +2,7 @@
 // 这时已经没有值了就停下来、打出位置，不会当成里面的值读坏内存
 // #exit: 101
 // #output: 7
-// #output: panic: unwrapped an empty optional ('.!')
+// #output: panic: a field that was checked for null is null now (it was changed after the check)
 // #output: at tests/cases/run/narrow_field_changed.bsl:18
 import std.io;
 
