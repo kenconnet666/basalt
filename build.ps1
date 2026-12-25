@@ -74,8 +74,8 @@ if ($Arm64) { $Stage1Target = @('--target=aarch64-windows') } # x64 的种子交
 $Stage1 = Join-Path $PSScriptRoot "build\$Preset\basalt-stage1.exe"
 $Core = Join-Path $PSScriptRoot "build\$Preset\basalt-core.exe"
 $Exe = Join-Path $PSScriptRoot "build\$Preset\basalt.exe"
-# 编辑器开着 basalt lsp、常驻进程在跑时 exe 被占着：先改个名再写（tools/toolchain/unlock_exe.cmake）
-foreach ($f in $Core, $Exe) { cmake "-DEXE=$f" -P (Join-Path $PSScriptRoot 'tools\toolchain\unlock_exe.cmake') }
+# 编辑器开着 basalt lsp、常驻进程在跑时 exe 被占着：编译器链接前自己把正被跑着的输出改名让开（driver/build/link.bsl 的 make_way）。
+# 以前在这里一开头就改名（tools/toolchain/unlock_exe.cmake）：种子编第一级、第一级编自己的一两分钟里没有编译器可用，编失败了旧的也没了
 # 种子按它编的时候的目录名找工具链（selfhost/platform/toolchain.bsl）：换了工具链的版本、种子还是旧的时，给它一个那个名字的链接
 $ToolchainDir = $env:BASALT_TOOLCHAIN_DIR
 $Wants = [regex]::Match([Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Seed)), 'basalt-llvm-[0-9.]+-[0-9]+').Value

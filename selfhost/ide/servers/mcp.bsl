@@ -37,8 +37,72 @@ import .mcp_debug.{Debug};
 
 const keep_live = 2;
 
-// 找引用时最多再查几个用到它的包（一个包一份分析，几秒）
+// 找引用时最多再查几个用到它的包（一个包一份分析，几秒）；改名要改全，不设上限
 const max_dependents = 6;
+const all_dependents: usize = 1 << 30;
+
+// 一个文件里的改动（改名在别的包里的那些：算好了一起写）
+const FileEdits = struct { path: []const u8, edits: []const queries.RenameEdit };
+
+// 工作区里用到一个声明的别的包里的一个：它的文件夹（工作区成员的写法、绝对路径）和以它为根的分析
+const Dependent = struct { name: []const u8, dir: []const u8, an: *analysis.Analysis };
+
+// 一个个给出用到一个声明的包（Tools.dependents）。每个现查一份分析，要下一个之前上一份还回去（give_back），用完 deinit
+const Dependents = struct {
+    tools: *Tools,
+    a: mem.Allocator,
+    limit: usize,
+    looked: List([]const u8), // 查了的
+    skipped: List([]const u8), // 过了 limit 没查的
+    name: []const u8 = "", // 声明的名字
+    home: []const u8 = "", // 声明所在的包的文件夹
+    root: []const u8 = "", // 工作区的根；空的是不在工作区里
+    members: [][]const u8 = &.{},
+    everyone: bool = false, // 声明在 std.core 里：人人都用
+    at: usize = 0,
+    held: ?*analysis.Analysis = null,
+
+    fn next(self: *Dependents) ?Dependent {
+        self.release();
+        const a = self.a;
+        while (self.at < self.members.len) {
+            const m = self.members[self.at];
+            self.at += 1;
+            const dir = io.path.join(a, self.root, m);
+            if (same_path(dir, self.home) or !(self.everyone or self.tools.depends_on(a, dir, self.home))) continue;
+            const entry = self.tools.mentioned_in(a, dir, self.name) ?? continue;
+            if (self.looked.items.len >= self.limit) {
+                self.skipped.push(m);
+                continue;
+            }
+            self.looked.push(m);
+            const other = self.tools.take_live(a, entry) ?? self.tools.analyze(entry);
+            self.held = other;
+            return .{ .name = m, .dir, .an = other };
+        }
+        return null;
+    }
+
+    fn release(self: *Dependents) void {
+        if (self.held) |x| self.tools.give_back(x);
+        self.held = null;
+    }
+
+    // 查了哪几个包、哪几个没查，说一声
+    fn say(self: *const Dependents, out: *Lines) void {
+        if (self.looked.items.len != 0)
+            out.add($"(also looked in the workspace's packages that use it and mention '{self.name}': {join(self.a, self.looked.items)})");
+        if (self.skipped.items.len != 0)
+            out.add($"(not looked in, over the limit of {self.limit} packages: {join(self.a, self.skipped.items)})");
+    }
+
+    fn deinit(self: *Dependents) void {
+        self.release();
+        self.looked.deinit();
+        self.skipped.deinit();
+        if (self.members.len != 0) workspace.free(self.a, self.members);
+    }
+};
 
 // 上几次调用查完的分析（至多 keep_live 份）：下次跟上磁盘上的改动接着用，不每次从头查。MCP 服务器的 Tools 自己一份；
 // 命令行的是整个进程一份（process_live）：在常驻进程里一条命令查完的，下一条接着用，单独跑的进程退出时就没了
@@ -273,52 +337,73 @@ pub const Tools = struct {
         }
     }
 
-    // 工作区里别的包对 decl 的用处，打出来、给有几处。上面只看了声明所在的那份分析：用它的包里的用处记在以那个包为根的分析里
+    // 工作区里用到 decl 的别的包，一个个给（Dependents.next）。一份分析以一个包为根：用它的包里的用处记在以那个包为根的分析里
     // （同 LSP 的 merge_references，那边看的是开着的文档的分析；这里没有开着的，照工作区找）。
     // 工作区（往上找到的 basalt.workspace.jsonc）的成员里：依赖声明所在的包（照 package.jsonc 的 deps 一层层走；std.core 人人都用）、
-    // 文件里提到这个名字的才查，一个包一份分析，至多 max_dependents 个（多的说一声没查）
+    // 文件里提到这个名字的才查，一个包一份分析，至多 limit 个（多的记在 skipped 里）
+    fn dependents(self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, limit: usize) Dependents {
+        var out = Dependents{
+            .tools = self, .a, .limit, .looked = List([]const u8).init(a), .skipped = List([]const u8).init(a)
+        };
+        out.name = word(an.prog.units.items[decl.unit].text, decl.begin);
+        out.home = load.package_dir_of(a, an.path_of(decl.unit));
+        if (out.name.len == 0 or out.home.len == 0) return out;
+        out.root = load.workspace_dir_of(a, out.home);
+        if (out.root.len == 0) return out;
+        out.members = workspace.members(a, out.root) ?? &.{};
+        out.everyone = an.prog.std_root.len != 0
+            and same_path(out.home, io.path.join(a, an.prog.std_root, "core"));
+        return out;
+    }
+
+    // 工作区里别的包对 decl 的用处，打出来、给有几处（找引用）
     fn uses_in_workspace(
         self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, out: *Lines
     ) usize {
         const file = an.path_of(decl.unit);
         const text = an.prog.units.items[decl.unit].text;
-        const name = word(text, decl.begin);
-        const home = load.package_dir_of(a, file);
-        if (name.len == 0 or home.len == 0) return 0;
-        const root = load.workspace_dir_of(a, home);
-        if (root.len == 0) return 0;
-        const members = workspace.members(a, root) ?? return 0;
-        defer workspace.free(a, members);
-        const everyone = an.prog.std_root.len != 0 and same_path(home, io.path.join(a, an.prog.std_root, "core"));
+        var deps = self.dependents(a, an, decl, max_dependents);
+        defer deps.deinit();
         var found: usize = 0;
-        var looked = List([]const u8).init(a);
-        defer looked.deinit();
-        var skipped = List([]const u8).init(a);
-        defer skipped.deinit();
-        for m in members {
-            const dir = io.path.join(a, root, m);
-            if (same_path(dir, home) or !(everyone or self.depends_on(a, dir, home))) continue;
-            const entry = self.mentioned_in(a, dir, name) ?? continue;
-            if (looked.items.len == max_dependents) {
-                skipped.push(mem.dupe(a, u8, m));
-                continue;
-            }
-            looked.push(mem.dupe(a, u8, m));
-            const other = self.take_live(a, entry) ?? self.analyze(entry);
-            defer self.give_back(other);
-            const ou = other.unit_of(a, file) ?? continue;
-            if (other.prog.units.items[ou].text != text) continue; // 文字不一样：偏移对不上，不并
-            for x in queries.uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
-                if (!under(other.path_of(x.unit), dir)) continue; // 别的包的文件里的：那个包自己那一趟给
-                out.add($"{self.where(a, other, x)}: {trimmed_line(other, x)}");
+        while (deps.next()) |d| {
+            const ou = d.an.unit_of(a, file) ?? continue;
+            if (d.an.prog.units.items[ou].text != text) continue; // 文字不一样：偏移对不上，不并
+            for x in queries.uses_of(d.an, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
+                if (!under(d.an.path_of(x.unit), d.dir)) continue; // 别的包的文件里的：那个包自己那一趟给
+                out.add($"{self.where(a, d.an, x)}: {trimmed_line(d.an, x)}");
                 found += 1;
             }
         }
-        if (looked.items.len != 0)
-            out.add($"(also looked in the workspace's packages that use it and mention '{name}': {join(a, looked.items)})");
-        if (skipped.items.len != 0)
-            out.add($"(not looked in, over the limit of {max_dependents} packages: {join(a, skipped.items)})");
+        deps.say(out);
         return found;
+    }
+
+    // 工作区里别的包用到 an 里 unit、at 处那个声明的地方改成 new_name：每处打一行，给按文件分好的改动（还没写：都算好了一起写，
+    // 写了以后位置就变了）。改名要改全：用到它的包都查，不设上限
+    fn rename_in_workspace(
+        self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, unit: u32, at: u32, decl: Span,
+        new_name: []const u8, out: *Lines
+    ) []const FileEdits {
+        var files = List(FileEdits).init(a);
+        var deps = self.dependents(a, an, decl, all_dependents);
+        defer deps.deinit();
+        while (deps.next()) |d| {
+            const edits = queries.rename_elsewhere(an, d.an, a, unit, at, new_name);
+            for u in [0..d.an.unit_count()) {
+                const path = d.an.path_of(u as u32);
+                if (!under(path, d.dir)) continue; // 别的包的文件里的：那个包自己那一趟改
+                var mine = List(queries.RenameEdit).init(a);
+                for e in edits {
+                    if (e.at.unit != u) continue;
+                    mine.push(e);
+                    out.add($"{self.where(a, d.an, e.at)}: {trimmed_line(d.an, e.at)}");
+                }
+                if (mine.items.len != 0) files.push(.{ .path = mem.dupe(a, u8, path), .edits = mine.to_owned_slice() })
+                else mine.deinit();
+            }
+        }
+        deps.say(out);
+        return files.to_owned_slice();
     }
 
     // 文件夹 dir 里的包（直接，或者经别的包）依赖 home 里的那个：照各自 package.jsonc 的 "deps" 里写的 path 走
@@ -568,11 +653,24 @@ pub const Tools = struct {
                 if (e.at.unit == u) out.add($"{self.where(a, an, e.at)}: {trimmed_line(an, e.at)}");
             }
         }
-        if (!args.dry_run) self.apply_edits(a, an, edits, out);
+        // 工作区里用到它的别的包里的也改（here：只改自己的包）
+        var elsewhere: []const FileEdits = &.{};
+        if (!(args.here ?? false)) {
+            if (queries.decl_at(an, o.unit, at)) |decl|
+                elsewhere = self.rename_in_workspace(a, an, o.unit, at, decl, args.new_name, out);
+        }
+        var places = edits.len;
+        for f in elsewhere { places += f.edits.len; }
+        if (!args.dry_run) {
+            self.apply_edits(a, an, edits, out);
+            for f in elsewhere {
+                if (!self.write_edits(a, f.path, f.edits)) out.fail($"error: can't write {self.shown(a, f.path)}");
+            }
+        }
         if (args.dry_run) {
-            out.add($"would rename {edits.len} place(s) to '{args.new_name}'");
+            out.add($"would rename {places} place(s) to '{args.new_name}'");
         } else {
-            out.add($"renamed {edits.len} place(s) to '{args.new_name}'");
+            out.add($"renamed {places} place(s) to '{args.new_name}'");
         }
         o.deinit();
     }
@@ -1065,10 +1163,11 @@ const TypesArgs = struct {
 const RenameArgs = struct {
     file: []const u8,
     line: i64,
-    name: []const u8,
+    name: []const u8 = "", // 给了 column 时可以不写：那一列上写的名字
     new_name: []const u8,
     column: ?i64 = null,
     dry_run: bool = false,
+    here: ?bool = null, // 只改声明所在的包，不去工作区里别的包改
 };
 
 const PlaceArgs = struct {
@@ -1166,9 +1265,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"files":{"description":"Several files at once","items":{"type":"string"},"type":"array"}},"type":"object"}
         } },
     .{ .name = "rename",
-        .description = "Rename a local, parameter, function, method, global, type, field, enum member or union variant (the name on a given line) together with every use in its package, and write the files; dry_run lists the places only. Refused: names in std or a downloaded package, interface methods, modules, and pub names in a file outside any package.",
+        .description = "Rename a local, parameter, function, method, global, type, field, enum member or union variant (the name on a given line) together with every use in its package and in the workspace's other packages that use it, and write the files; dry_run lists the places only. Refused: names in std or a downloaded package, interface methods, modules, and pub names in a file outside any package.",
         .input_schema = .{ .text =
-            \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"},"new_name":{"type":"string"}},"required":["file","line","name","new_name"],"type":"object"}
+            \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"here":{"description":"Only the declaration's own package: don't rename in the workspace's other packages","type":"boolean"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"},"new_name":{"type":"string"}},"required":["file","line","new_name"],"type":"object"}
         } },
     .{ .name = "actions",
         .description = "Quick fixes and refactorings on a line or a range (like an editor's light bulb): numbered, with each edit they make (file:line:col: insert / replace / delete). Give apply (a number from the list) to make that one's edits and write the files. Extract-into-a-constant needs the range to be exactly one expression (give column and end_column).",
@@ -1404,7 +1503,8 @@ const cli_usage =
     \\                                            the workspace's packages that use it (--here: only its own package)
     \\  basalt types FILE:LINE[-LINE]             those lines with the type of every name on them (at most 100 lines)
     \\  basalt symbols FILE                       the file's declarations, members indented
-    \\  basalt rename FILE:LINE[:COL] [NAME] NEW [--dry-run]   rename it and every use in its package, writing the files
+    \\  basalt rename FILE:LINE[:COL] [NAME] NEW [--dry-run] [--here]   rename it and every use, in its package and in the
+    \\                                            workspace's packages that use it (--here: only its own package), writing the files
     \\  basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]   quick fixes and refactorings there; --apply=N makes the edits of number N
     \\  basalt complete FILE:LINE:COL             what can be written at that position
     \\  basalt search FILE QUERY                  declarations whose name matches QUERY (FILE and what it imports)
@@ -1547,7 +1647,8 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
                     .name = pos.items[1],
                     .new_name = pos.items[2],
                     .column = p.column,
-                    .dry_run
+                    .dry_run,
+                    .here
                 },
                 &out
             );
@@ -1881,6 +1982,19 @@ test "给代理的命令行：references 算上工作区里用到它的别的包
     var own = Lines{ .a = al, .unlimited = true };
     tools.lookup(al, false, .{ .file, .line = 1, .name = "twice", .here = true }, &own);
     try #expect(!own.failed and own.text().contains("index.bsl:6:12:") and !own.text().contains("main.bsl"));
+    // 改名：别的包里用到的地方一起改；other 里碰巧同名的不动；--here 只改自己的包
+    var dry = Lines{ .a = al, .unlimited = true };
+    tools.rename(al, .{ .file, .line = 1, .name = "twice", .new_name = "double", .dry_run = true }, &dry);
+    try #expect(!dry.failed
+        and dry.text().contains("main.bsl:4:13:")
+        and dry.text().contains("would rename 3 place(s)"));
+    var mine = Lines{ .a = al, .unlimited = true };
+    tools.rename(
+        al,
+        .{ .file, .line = 1, .name = "twice", .new_name = "double", .dry_run = true, .here = true },
+        &mine
+    );
+    try #expect(!mine.failed and !mine.text().contains("main.bsl") and mine.text().contains("would rename 2 place(s)"));
     // 只给列：那一列上写的名字（列在名字中间、紧跟在名字后面都算）；那里不是名字的说一声
     var by_col = Lines{ .a = al, .unlimited = true };
     tools.lookup(al, true, .{ .file, .line = 6, .column = 14 }, &by_col);
@@ -1891,6 +2005,18 @@ test "给代理的命令行：references 算上工作区里用到它的别的包
     var nothing = Lines{ .a = al, .unlimited = true };
     tools.lookup(al, true, .{ .file, .line = 6, .column = 3 }, &nothing); // 行首的空白里
     try #expect(nothing.failed and nothing.text().contains("no name at column 3"));
+    // 真的改：两个包的文件都写了，别的包里同名的没动；改完两边都还查得过
+    var done = Lines{ .a = al, .unlimited = true };
+    tools.rename(al, .{ .file, .line = 6, .column = 14, .new_name = "double" }, &done);
+    try #expect(!done.failed and done.text().contains("renamed 3 place(s) to 'double'"));
+    const lib_now = try io.read_file(io.blocking(), al, file);
+    const app_now = try io.read_file(io.blocking(), al, tmp.file(al, "app/main.bsl"));
+    const other_now = try io.read_file(io.blocking(), al, tmp.file(al, "other/main.bsl"));
+    try #expect(lib_now.contains("pub fn double(n: i32)") and lib_now.contains("return double(2);"));
+    try #expect(app_now.contains("lib.double(21)") and other_now.contains("fn twice() void {}"));
+    var checked = Lines{ .a = al, .unlimited = true };
+    tools.check(al, .{ .file = tmp.file(al, "app/main.bsl") }, &checked);
+    try #expect(!checked.failed);
 }
 
 test "给代理的命令行：search 按名字找、context 列出同文件夹不用 import 的名字、api 列出模块的接口（同 gopls 的 MCP）" {

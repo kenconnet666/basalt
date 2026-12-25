@@ -25,8 +25,8 @@ import .keyword_docs;
 import std.lsp.protocol;
 pub import .hover.{hover, hover_in_docs}; // 悬停在 hover.bsl；用的人照旧写 queries.hover
 pub import .rename.{
-    RenameEdit, Renamed, Prepared, prepare_rename, rename_edits, file_rename_edits, RenameResult, rename_across, rename,
-    workspace_edit
+    RenameEdit, Renamed, Prepared, prepare_rename, rename_edits, file_rename_edits, RenameResult, rename_across,
+    rename_elsewhere, rename, workspace_edit
 }; // 改名在 rename.bsl
 pub import .actions.{Action, Change, changes, Fix, fixes, code_actions}; // 快速修复、重构在 actions.bsl
 
@@ -1404,6 +1404,26 @@ test "LSP：泛型里的 T 写在算式里（T == Box）是参数的用处，不
     // 悬停在算式里的 T 上还是“类型参数 T = Box”，跳到参数
     try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "T == Other"), .utf16)).index_of("type parameter T") != null);
     try #expect(to_json(a, definition(f.an, a, u, f.pos(u, "T == Other"), .utf16)).index_of("\"line\":2") != null);
+}
+
+test "LSP：#field(v, f.name) 的名字是算出来的，不算哪个字段的引用；写成字符串的只算引号里面那一段（改名不动引号）" {
+    const source = "const P = struct { x: i32, y: i32 };\nfn sum(v: $T) i32 {\n    var n: i32 = 0;\n    for f in #fields(T) { n += #field(v, f.name); }\n    return n;\n}\npub fn main() void {\n    const p = P{ .x = 1, .y = 2 };\n    _ = sum(p) + #field(p, \"x\") + p.x;\n}\n";
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "reflected_field", files[0..], "app.bsl");
+    defer f.deinit();
+    const u = f.unit("app.bsl");
+    const a = f.arena.allocator();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    // x：声明、.x = 1、"x" 里面、p.x——四处；f.name 不算
+    try #expect(references(f.an, a, u, f.pos(u, "x: i32"), true, .utf16).len == 4);
+    try #expect(references(f.an, a, u, f.pos(u, "y: i32"), true, .utf16).len == 2);
+    switch (rename_edits(f.an, a, u, f.pos(u, "x: i32"), "left")) {
+        .why => return error.cant_rename,
+        .edits => |edits| {
+            try #expect(edits.len == 4);
+            for e in edits { try #expect(f.an.span_text(e.at) == "x"); } // 引号、f.name 都不在改的范围里
+        },
+    }
 }
 
 test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是标识符" {

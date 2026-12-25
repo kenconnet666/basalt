@@ -7,8 +7,11 @@ import std.core.c;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.fmt;
+import std.core.time;
+import std.core.testing;
 import std.io;
 import std.io.process;
+import std.thread;
 import std.thread.sync;
 import std.core.collections.{List, RawList};
 import basalt.platform.target as platform;
@@ -555,6 +558,32 @@ pub fn windows_import_libs(al: mem.Allocator, tc: toolchain.Toolchain) []const [
     return out;
 }
 
+// 要写的程序正被跑着：Windows 不让写、不让删正在跑的文件，但让改名——把它改个名让开（<程序>.old-<时刻>），跑着的进程照旧用改了名的那份，
+// 新的写到原来的名字上。用户重编一个正在跑的程序、编译器编自己（编辑器开着 basalt lsp）都会遇到；以前链接报写不进去，
+// build.ps1 一开头就把编译器改名让开（tools/toolchain/unlock_exe.cmake，名字的写法同它），编完以前的一两分钟没有编译器可用。
+// 没人跑着的不动（链接器直接覆盖：链接没成时旧的还在）。以前让开的旧文件顺手删，还在跑的删不掉、留到下次
+pub fn make_way(al: mem.Allocator, exe: []const u8) void {
+    if (builtin.os != .windows) return; // 别的系统能直接换掉正在跑的文件
+    const fs = io.blocking();
+    const path = if (exe.ends_with(".exe") or exe.ends_with(io.path.dll_suffix)) exe
+        else fmt.alloc_print(al, $"{exe}.exe"); // -o 没带后缀的：链接时补上
+    const stale = fmt.alloc_print(al, $"{io.path.file_name(path)}.old-");
+    if (fs.read_dir(al, io.path.parent(path))) |entries| {
+        for e in entries {
+            if (!e.is_dir and e.name.starts_with(stale))
+                fs.delete(io.path.join(al, io.path.parent(path), e.name)) catch {};
+        }
+    } else |_| {}
+    const f = fs.open(path, .{ .read = false, .write = true }) catch |e| {
+        if (e == error.not_found) return;
+        // 写不了（正被跑着）：改名让开；改不了的由链接报错
+        const stamp = time.DateTime.now_utc().to_unix();
+        fs.rename(path, fmt.alloc_print(al, $"{path}.old-{stamp}-{time.Instant.now().ns % 1_000_000}")) catch {};
+        return;
+    };
+    fs.close(f);
+}
+
 pub fn link(
     al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8,
     extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext, nocrt: bool
@@ -637,4 +666,74 @@ pub fn link(
         return run_tool(al, &.{ dsymutil, exe }, "collecting the debug info (dsymutil)");
     }
     return true;
+}
+
+// ---------------------------------------------------------------- 测试
+
+// dir 里有几个让开的旧文件（名字里带 .old-）
+test fn old_files(al: mem.Allocator, dir: []const u8) usize {
+    var n: usize = 0;
+    const entries = io.blocking().read_dir(al, dir) catch return 0;
+    for e in entries { if (e.name.contains(".old-")) n += 1; }
+    return n;
+}
+
+// 刚写下的文件杀毒软件可能正扫着（这时也打不开写，make_way 会当成正被跑着、让开）：等它放开
+test fn settle(path: []const u8) void {
+    const fs = io.blocking();
+    for _ in [0..100) {
+        if (fs.open(path, .{ .read = false, .write = true })) |f| {
+            fs.close(f);
+            return;
+        } else |_| thread.sleep(time.Duration.from_ms(50));
+    }
+}
+
+test "链接前给正被跑着的程序让路（Windows）：没人跑着的不动；跑着的改名让开、原来的名字能写；不跑了的旧文件下次删掉" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const fs = io.blocking();
+    var tmp = try io.TempDir.create(a, "basalt-make-way-test");
+    defer tmp.deinit();
+    const exe = tmp.file(al, "prog.exe");
+    const dir = io.path.parent(exe);
+    // 拿系统里现成的、能跑一会儿的程序当“正在跑的程序”
+    const windir = (process.env_var(al, "SystemRoot") catch null) ?? "C:\\Windows";
+    try io.write_file(fs, exe, try io.read_file(fs, al, fmt.alloc_print(al, $"{windir}\\System32\\ping.exe")));
+    settle(exe);
+    make_way(al, exe); // 没人跑着：不动
+    try #expect(io.exists(fs, exe) and old_files(al, dir) == 0);
+    make_way(al, tmp.file(al, "none.exe")); // 还没有这个文件：没事
+    var child = try process.spawn(fs, .{
+        .argv = &.{ exe, "-n", "60", "127.0.0.1" }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore
+    });
+    var reaped = false;
+    defer {
+        if (!reaped) {
+            child.kill(fs);
+            _ = child.wait(fs);
+        }
+    }
+    for _ in [0..100) { // 跑着：改名让开（别的程序短暂占着时改不了名：再试）
+        make_way(al, exe);
+        if (!io.exists(fs, exe)) break;
+        thread.sleep(time.Duration.from_ms(50));
+    }
+    try #expect(!io.exists(fs, exe) and old_files(al, dir) == 1);
+    try io.write_file(fs, exe, "the new program"); // 原来的名字空出来了
+    settle(exe);
+    make_way(al, exe); // 旧的还在跑：删不掉，留着；新的没人跑，不动
+    try #expect(io.exists(fs, exe) and old_files(al, dir) == 1);
+    child.kill(fs);
+    _ = child.wait(fs);
+    reaped = true;
+    for _ in [0..200) { // 进程刚结束，文件可能还要一会儿才放开
+        make_way(al, exe);
+        if (old_files(al, dir) == 0) break;
+        thread.sleep(time.Duration.from_ms(50));
+    }
+    try #expect(old_files(al, dir) == 0 and io.exists(fs, exe));
 }

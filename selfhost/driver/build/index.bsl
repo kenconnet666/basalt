@@ -753,6 +753,7 @@ pub const Builder = struct {
             if (self.p.nocrt and !opts.target.is_windows())
                 link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
             if (self.live and self.inputs == null) self.inputs = .{ .a = self.a };
+            make_way(al, exe); // 正被跑着的（Windows 上写不进去）先改名让开
             var scratch = mem.Arena.init(self.a); // 自己的链接器一次要几十到上百 MB：不从 al 分（常驻时它一直不放）
             defer scratch.deinit();
             linked = switch (own_link(

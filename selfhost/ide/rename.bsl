@@ -185,26 +185,46 @@ pub fn rename_across(
         .why => |w| return .{ .why = w },
         .edits => |list| list,
     };
-    const decl = decl_at(an, unit, offset) ?? return .{ .edit = workspace_edit(an, a, edits, enc) };
+    if (decl_at(an, unit, offset) == null) return .{ .edit = workspace_edit(an, a, edits, enc) };
     var files = List(json.Member).init(a);
     var seen: Set([]const u8) = .{}; // 文件 + 偏移：几份分析里的同一处只改一次
     defer seen.deinit(a);
     for e in edits { add_edit(an, a, &files, &seen, e.at, e.text, enc); }
     for other in others {
-        const ou = other.unit_of(a, an.path_of(decl.unit)) ?? continue;
-        if (other.prog.units.items[ou].text != an.prog.units.items[decl.unit].text) continue;
-        var shorthand: Set(u64) = .{};
-        defer shorthand.deinit(a);
-        for r in other.index.refs.items {
-            if (r.shorthand) _ = shorthand.put(a, span_key(r.use));
-        }
-        const old = an.span_text(decl);
-        for s in uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
-            const text = if (shorthand.contains(span_key(s))) fmt.alloc_print(a, $"{old} = {new_name}") else new_name;
-            add_edit(other, a, &files, &seen, s, text, enc);
+        for e in rename_elsewhere(an, other, a, unit, offset, new_name) {
+            add_edit(other, a, &files, &seen, e.at, e.text, enc);
         }
     }
     return .{ .edit = .{ .changes = .{ .object = files.to_owned_slice() } } };
+}
+
+/// 别的分析 other 里同一个声明（an 里 unit、offset 处的名字指的那个）的用处改成 new_name：给 other 里的改动（位置是 other 的）。
+/// 声明所在的文件不在 other 里、两份分析里它的文字不一样（偏移对不上）时是空的
+pub fn rename_elsewhere(
+    an: *const Analysis, other: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8
+) []RenameEdit {
+    const found = switch (renamable(an, a, unit, offset)) {
+        .why => return &.{},
+        .ok => |o| o,
+    };
+    const decl = found.decl;
+    const ou = other.unit_of(a, an.path_of(decl.unit)) ?? return &.{};
+    if (other.prog.units.items[ou].text != an.prog.units.items[decl.unit].text) return &.{};
+    var shorthand: Set(u64) = .{};
+    defer shorthand.deinit(a);
+    for r in other.index.refs.items {
+        if (r.shorthand) _ = shorthand.put(a, span_key(r.use));
+    }
+    const old = an.span_text(decl);
+    var out = List(RenameEdit).init(a);
+    for s in uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
+        var text: []const u8 = new_name;
+        if (shorthand.contains(span_key(s)))
+            text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}")
+                else fmt.alloc_print(a, $"{old} = {new_name}"); // .新名 = x / .x = 新名（同 rename_edits）
+        out.push(.{ .at = s, .text });
+    }
+    return out.to_owned_slice();
 }
 
 // 一处改动放进按文件分的表（同一个文件、同一个偏移的只放一次）

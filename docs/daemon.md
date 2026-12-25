@@ -159,7 +159,9 @@
   （`merge_references`），给代理的 `references` 没有开着的文档，照**工作区**找：声明所在的包往上找到 `basalt.workspace.jsonc`，成员里依赖它的
   （照 `package.jsonc` 的 `deps` 一层层走；`std.core` 人人都用）、文件里提到这个名字的各查一份分析，同一个声明的用处并进来，结果末尾说查了哪几个包；
   一次至多再查 6 个包（多的列出来没查），`here` / `--here` 只看自己的包。给了列的可以不写名字（`basalt refs 文件:行:列`，`def`、`rename` 一样：那一列上写的那个）。
-  泛型里的 `$T`、`T: type` 写在算式里（`if (T == Box)`）是参数的用处，不算 `Box` 的引用（以前每个 `T` 正好是 `Box` 的实例都列出来）。
+  `rename` 同样带上工作区里用到它的包（改名要改全：不设上限；各包的改动都算好了再一起写文件），两边共用 `Tools.dependents`（一个个给出用到它的包和那份分析）。
+  泛型实例里不登记到具体声明上的两样（登记了找引用会多列、改名会改坏模板）：`$T`、`T: type` 写在算式里（`if (T == Box)`）是参数的用处，不算 `Box` 的引用；
+  `#field(v, f.name)` 的名字是算出来的，不算哪个字段的用处（写成字符串的 `#field(v, "x")` 登记引号里面那一段，改名不动引号）。
   2026-12-17（用户要的：完善 MCP、参考 nat，在这个项目里用它）：check / symbols 收 `files` 一次查几个文件，definition / references 收 `at`
   一次答同一个文件里的几个位置（只分析一次）；加了调试工具 debug_start / debug_step / debug_eval / debug_view / debug_breakpoints / debug_stop
   （`selfhost/ide/servers/mcp_debug.bsl`，参数和显示照 nat 的那一套）：套在 std.diag 的调试器命令行外面，basalt 自己的调试器、不要 LLDB；

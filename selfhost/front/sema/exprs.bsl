@@ -64,10 +64,23 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     return e;
 }
 
-// LSP：成员（字段、枚举成员、联合变体）用到的地方 → 声明。shorthand：简写的 .x，同时是同名局部变量的用处
+// LSP：成员（字段、枚举成员、联合变体）用到的地方 → 声明。shorthand：简写的 .x，同时是同名局部变量的用处。
+// 那一段写的得是这个名字：#field(v, f.name) 的 f.name 是算出来的（每个实例一个名字），不是哪个字段的用处——登记了的话
+// 找引用把它列在每个字段下面，改名把 f.name 换成新名字；直接写成字符串的（#field(v, "x")）登记引号里面那一段
 pub fn member_use(b: *Body, name_span: ast.Span, t: *Type, name: []const u8, short: bool) void {
-    if (b.x.c.w.opts.index != null)
-        index_member(b.x.c, b.at(name_span), t, name, short, written_field(b, name_span, t, name));
+    if (b.x.c.w.opts.index == null) return;
+    var at = b.at(name_span);
+    const units = b.x.c.w.prog.units.items;
+    if (at.unit < units.len and at.end <= units[at.unit].text.len and at.begin < at.end) {
+        const written = units[at.unit].text[at.begin..at.end];
+        if (written.len == name.len + 2 and written[0] == '"' and written[1 .. written.len - 1] == name) {
+            at.begin += 1;
+            at.end -= 1;
+        } else if (!written.ends_with(name) or (written.len != name.len and written.len != name.len + 1)) {
+            return; // 不是这个名字，也不是前面带一个点的 .x
+        }
+    }
+    index_member(b.x.c, at, t, name, short, written_field(b, name_span, t, name));
 }
 
 // 没写类型的结构体（.{ .d, .how }）的字段没有声明：同一个函数里写这个样子的字面量里那个名字就是。几处写了一样的，

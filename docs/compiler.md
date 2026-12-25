@@ -91,8 +91,11 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 - 薄层的库只露出 `basalt.h` 里标了 `BASALT_API` 的函数（`-fvisibility=hidden`），Linux 上另外露出 basalt 用到的 LLVM C 接口
   （`native/llvm_c_symbols.txt` 每个加 `--undefined`，版本脚本 `basalt_lib.map` 只露出 `bs_*` 和 `LLVM*`）。
   basalt 跑编出来的程序（run / test / test-cases）以前，库在可执行文件旁边就设环境变量 `BASALT_LIB` 指向它（测试按它找库）。
-- Windows 上编辑器开着 `basalt lsp` 时 `basalt.exe` 和它载着的 `basalt.dll` 被占着、链接器写不进去：build.ps1 编 exe 以前、CMake 链 dll 以前，
-  `tools/toolchain/unlock_exe.cmake` 把它改个名（Windows 允许给正在跑的程序、载着的 DLL 改名），没人用着的当场删、删不掉的留到下次删；插件看到 exe 变了会重启服务。
+- Windows 上正在跑的程序写不进去（编辑器开着 `basalt lsp` 时的 `basalt.exe`，用户重编一个还在跑的程序）：编译器链接前自己让路
+  （`driver/build/link.bsl` 的 `make_way`，2026-12-25 自己定的）——输出的文件打不开写时把它改名成 `<程序>.old-<时刻>`（Windows 允许给正在跑的程序改名，
+  跑着的进程照旧用改了名的那份），新的写到原来的名字上；没人跑着的不动（链接没成时旧的还在），以前让开的旧文件下次编到这里时删（还在跑的删不掉、再留着）。
+  build.ps1 以前一开头就把编译器改名让开：种子编第一级、第一级编自己的一两分钟里没有编译器可用（这时候的 `basalt fmt`、MCP 的 format 报找不到），编失败了旧的也没了；现在空窗只剩链接的那一两秒。
+  CMake 链 / 拷 `basalt.dll` 以前还是 `tools/toolchain/unlock_exe.cmake`（载着的 DLL 同样改名让开，名字的写法两边一样、互相清理）；插件看到 exe 变了会重启服务。
 
 ## 4. 编码约定
 
