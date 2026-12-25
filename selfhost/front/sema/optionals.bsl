@@ -50,14 +50,13 @@ pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
         if (a.data == .local and b.narrowed(a.data.local, base.span) != null) { // 判过空了：.! 多余
             warn(b, "S116", n.span, $"'{a.data.local.name}' was already checked for null here, so '.!' isn't needed");
             fix(b, "drop the '.!'", .{ .begin = base.span.end, .end = n.span.end }, "");
-        } else if (a.data != .local and b.narrowed_path(a, base.span) != null) {
-            // 判过空的字段路径（Body.narrowed_path）：.! 也多余。先只是提示（编辑器里淡淡地标出来，basalt fix 能去掉）：
-            // selfhost、std 还得让种子编，种子不认这个收窄，那里的 .! 去不得——换了种子再升成警告
+        } else if (base.data == .field and b.narrowed_path(a, base.span) != null) {
+            // 只认以取字段结尾的路径：缩小就加在取字段的出口上（exprs.field），p.* 结尾的不缩小、p.*.! 不算多余——
+            // 两边不一致的话 fix 会把 p.*.! 改成编不过的 p.*（清 selfhost 时 resolve.bsl、ast.bsl 三处被改坏过）
+            // 判过空的字段路径（Body.narrowed_path）：.! 也多余，同局部变量的。头一版（r407）只是提示：那时的种子不认这个收窄，
+            // selfhost、std 里的 .! 去不得；种子换成 seed-2026-12-25 以后升成警告
             const path = b.x.c.span_text(b.at(base.span));
-            b.x.c.hint(
-                "S116", b.at(n.span),
-                fmt.alloc_print(b.al(), $"'{path}' was already checked for null here, so '.!' isn't needed")
-            );
+            warn(b, "S116", n.span, $"'{path}' was already checked for null here, so '.!' isn't needed");
             fix(b, "drop the '.!'", .{ .begin = base.span.end, .end = n.span.end }, "");
         }
         return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } }); // 可当左值，两档都查
@@ -187,7 +186,7 @@ pub fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir
         return error_expr(b, n.span);
     }
     if (b.func != null and b.paste == null) { // 贴进来的函数体里，return 出的是那段体
-        const f = b.func.!;
+        const f = b.func;
         const ret = f.ty.!.data.function.ret;
         if (ret.data != .error_union) {
             const v = check(b, value, expected);

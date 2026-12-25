@@ -77,7 +77,7 @@ pub fn inline_asm(site: *const Site) *hir.Expr {
                     const callee = a.ty.data == .closure;
                     if (callee) a = expr(b, pair.v, tt.pointer(a.ty.data.closure, false, false, false));
                     // 裸函数没有栈帧：参数还在调用约定放的寄存器里，输入只能是函数或者常量（同 clang 的 naked 不许引用参数）
-                    if (!callee and b.func != null and b.func.!.naked) {
+                    if (!callee and b.func != null and b.func.naked) {
                         const k = ct_known(a);
                         if (k.data != .int and k.data != .float and k.data != .bool_) {
                             rep(

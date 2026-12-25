@@ -70,7 +70,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
             }
             // 类型函数的调用（Combobox(City)）：签名底下是这一次造出来的类型。在声明上借来的引用不算（那是随便哪一次的）
             if (r.made != null and covers(r.use, unit, offset)) {
-                expanded = outline_of(an, a, "", types.type_name(a, r.made.!), "", r.made.!) ?? "";
+                expanded = outline_of(an, a, "", types.type_name(a, r.made), "", r.made) ?? "";
                 if (expanded.len != 0) listed = r.made;
             }
         }

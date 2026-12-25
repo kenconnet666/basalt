@@ -379,7 +379,7 @@ pub const Emitter = struct {
         const gpu = self.opts.platform.is_gpu(); // GPU：只生成从 @kernel 走得到的函数，全局变量用到才生成（reach.bsl 的 gpu_live）
         for g in self.w.globals.items {
             // 没写类型的数常量（const page = 4096; const ratio = 0.5;）不生成变量：读到的地方直接是它的值
-            if (!gpu and g.unit == unit and g.ty != null and !g.ty.!.is_untyped()) _ = self.global(g);
+            if (!gpu and g.unit == unit and g.ty != null and !g.ty.is_untyped()) _ = self.global(g);
         }
         for f in self.w.functions.items {
             if (hir.emit_unit(f) != unit) continue;
@@ -1393,7 +1393,7 @@ pub const Emitter = struct {
                 and !g.is_threadlocal
                 and g.init != null) {
             // 热重载：别的模块的常量在这里自带一份内容——只声明的话，表改了用它的函数看不出来（指纹没变），补丁里也还指着程序里旧的那份
-            const init = self.laid_out(g.init.!, t);
+            const init = self.laid_out(g.init, t);
             const own = if (self.api.type_of(init) != self.api.global_get_value_type(gv)) self.retype_global(
                 g, gv, self.api.type_of(init)
             )

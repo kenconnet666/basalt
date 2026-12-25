@@ -131,7 +131,7 @@ pub const Expression = struct {
             return .{ .int = 0 };
         }
         // 可空、指针、没出错的错误联合后面的数自己穿过去（maybe == 3）；空的是 0（p != null）
-        var v = try value_at(self.d, self.a, self.vars.!, w);
+        var v = try value_at(self.d, self.a, self.vars, w);
         var got: ?Num = null;
         var failed = false; // 是个错误（!T 里装的是 error.x）
         for _ in [0..8) {

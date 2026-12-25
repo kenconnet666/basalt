@@ -1124,7 +1124,7 @@ const Interp = struct {
             }
             const n = r.num() as u64;
             if (op == .add) {
-                ref.at = ref.at.! + (n as usize);
+                ref.at = ref.at + (n as usize);
                 ref.room -= n;
                 ref.before += n;
             } else {
@@ -1863,7 +1863,7 @@ const Interp = struct {
             next.run.resume();
             give_stack(next);
         } else {
-            _ = self.exec_block(func.body.!);
+            _ = self.exec_block(func.body);
         }
         const r = self.frame().ret;
         if (self.w.opts.ct_profile) {
@@ -2139,7 +2139,7 @@ const Interp = struct {
                 if (r.at != null and pt.data == .pointer and !pt.data.pointer.many and pt.data.pointer.is_const) {
                     const tt = self.w.types;
                     const elem = pt.data.pointer.elem;
-                    const arr = self.array_of(r.at.![0..1], elem, tt.array(elem, 1), s) ?? return null;
+                    const arr = self.array_of(r.at[0..1], elem, tt.array(elem, 1), s) ?? return null;
                     const cs = self.mk(tt.slice(elem, true), s, .{ .const_slice = arr });
                     const sp = self.mk(tt.pointer(elem, true, true, false), s, .{ .cast = .{
                         .kind = .slice_ptr,

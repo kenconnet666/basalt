@@ -590,7 +590,7 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList
 
 fn addr_of(d: *Symbols, isect: u16, off: u32) ?u64 {
     if (d.image == null) return null;
-    const rva = d.image.!.rva_of(isect, off) ?? return null;
+    const rva = d.image.rva_of(isect, off) ?? return null;
     return d.base + rva;
 }
 
@@ -599,7 +599,7 @@ pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *
     if (d.pdb == null) return error.no_symbols;
     var spots: RawList(Spot) = .{};
     defer spots.deinit(a);
-    d.pdb.!.functions_named(a, name, &spots) catch return error.no_symbols;
+    d.pdb.functions_named(a, name, &spots) catch return error.no_symbols;
     for spot in spots.items {
         if (addr_of(d, spot.isect, spot.off)) |addr| all.push(a, addr);
     }
@@ -610,10 +610,10 @@ pub fn os_signature(d: *Symbols, out: mem.Allocator, name: []const u8, entry: u6
     if (d.pdb == null) return error.no_symbols;
     var spots: RawList(Spot) = .{};
     defer spots.deinit(out);
-    d.pdb.!.functions_named(out, name, &spots) catch return error.no_symbols;
+    d.pdb.functions_named(out, name, &spots) catch return error.no_symbols;
     for spot in spots.items {
         const at = addr_of(d, spot.isect, spot.off) ?? continue;
-        if (at == entry) return d.pdb.!.signature_at(out, spot) catch return error.no_symbols;
+        if (at == entry) return d.pdb.signature_at(out, spot) catch return error.no_symbols;
     }
     return null;
 }
@@ -621,7 +621,7 @@ pub fn os_signature(d: *Symbols, out: mem.Allocator, name: []const u8, entry: u6
 // 全局变量：地址（进程里的）和类型号
 pub fn os_find_global(d: *Symbols, name: []const u8) !?DataAt {
     if (d.pdb == null) return error.no_symbols;
-    const v = (d.pdb.!.find_global(name) catch return error.no_symbols) ?? return null;
+    const v = (d.pdb.find_global(name) catch return error.no_symbols) ?? return null;
     return .{ .address = addr_of(d, v.spot.isect, v.spot.off) ?? return null, .type_index = v.type_index };
 }
 
@@ -629,7 +629,7 @@ pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, 
     if (d.pdb == null) return error.no_symbols;
     var spots: RawList(Spot) = .{};
     defer spots.deinit(a);
-    const spot = (d.pdb.!.line_spots(file, line, a, &spots) catch return error.no_symbols) ?? return null;
+    const spot = (d.pdb.line_spots(file, line, a, &spots) catch return error.no_symbols) ?? return null;
     for item in spots.items {
         if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr);
     }
@@ -875,7 +875,7 @@ pub fn os_locals(
 ) ![]LocalValue {
     if (s.image == null or s.pdb == null) return error.no_symbols;
     if (pc_now < s.base or pc_now - s.base > 0xffffffff) return error.not_found;
-    const spot = s.image.!.locate(#trunc(u32, pc_now - s.base)) ?? return error.not_found;
+    const spot = s.image.locate(#trunc(u32, pc_now - s.base)) ?? return error.not_found;
     const db = &s.pdb.!;
     const found = (db.locals_at(
         out, spot.isect, spot.off, site
@@ -954,32 +954,32 @@ pub fn os_locals(
 
 pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) !TypeInfo {
     if (d.pdb == null) return error.no_symbols;
-    return d.pdb.!.type_info(out, ti) catch return error.no_symbols;
+    return d.pdb.type_info(out, ti) catch return error.no_symbols;
 }
 
 pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) ![]Field {
     if (d.pdb == null) return error.no_symbols;
-    return d.pdb.!.fields(out, ti) catch return error.no_symbols;
+    return d.pdb.fields(out, ti) catch return error.no_symbols;
 }
 
 // 枚举类型里值是 value 的成员叫什么；名字指着调试信息，不用拷
 pub fn os_enum_name(d: *Symbols, ti: u32, value: u64) ?[]const u8 {
     if (d.pdb == null) return null;
-    return d.pdb.!.enum_name(ti, value) catch null;
+    return d.pdb.enum_name(ti, value) catch null;
 }
 
 // 反过来：叫这个名字的成员的值
 pub fn os_enum_value(d: *Symbols, ti: u32, name: []const u8) ?u64 {
     if (d.pdb == null) return null;
-    return d.pdb.!.enum_value(ti, name) catch null;
+    return d.pdb.enum_value(ti, name) catch null;
 }
 
 // 函数体的开头：函数入口之后的第一条行记录（跳过序言）
 pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (d.pdb == null or d.image == null) return error.no_symbols;
     if (entry < d.base) return null;
-    const spot = d.image.!.locate(#trunc(u32, entry - d.base)) ?? return null;
-    const off = (d.pdb.!.next_row_after(spot.isect, spot.off) catch return error.no_symbols) ?? return null;
+    const spot = d.image.locate(#trunc(u32, entry - d.base)) ?? return null;
+    const off = (d.pdb.next_row_after(spot.isect, spot.off) catch return error.no_symbols) ?? return null;
     return addr_of(d, spot.isect, off);
 }
 

@@ -86,7 +86,7 @@ const CtKey = struct {
     }
 
     fn named(self: CtKey, s: []const u8) bool {
-        return self.name != null and self.name.! == s;
+        return self.name != null and self.name == s;
     }
 };
 

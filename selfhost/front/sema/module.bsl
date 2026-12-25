@@ -180,7 +180,7 @@ fn collect(c: *Checker) void {
 
 // 模块里的 const / var（类型、类型构造器、全局变量）：按写法看像不像类型，查名字的约定，登记
 fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
-    const is_type = v.is_const and v.value != null and makes_type(v.value.!);
+    const is_type = v.is_const and v.value != null and makes_type(v.value);
     var s = Symbol{
         .name = v.name,
         .kind = if (v.is_ctor) .ctor else if (is_type) .type else .global,

@@ -104,7 +104,7 @@ fn pair_up(a: mem.Allocator, old: []*ast.Node, new: []*ast.Node, out: *RawList(S
                 const g = n.data.fn_decl;
                 // 类型函数：体是造类型的（在编译期跑），变了要整个重查；它造的类型的方法和别的方法一样，钻进去找
                 if (module.is_type_kw(f.ret) and f.body != null and g.body != null) {
-                    if (!pair_made(a, f.body.!, g.body.!, out)) return false;
+                    if (!pair_made(a, f.body, g.body, out)) return false;
                 } else if (!pair_one(a, .{ .func = f }, .{ .func = g }, out)) return false;
             },
             .test_decl => |t| {

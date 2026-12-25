@@ -729,7 +729,7 @@ fn ct_only_result(b: *Body, e: *hir.Expr, at: ast.Span) *hir.Expr {
     if (!types.comptime_only(e.ty)
             or in_type_fn(b)
             or b.ct_block_depth != 0
-            or (b.func != null and hir.compile_time_sig(b.func.!)))
+            or (b.func != null and hir.compile_time_sig(b.func)))
         return e;
     return ct_eval(b, e, b.at(at), false) ?? error_expr(b, at);
 }
@@ -1125,7 +1125,7 @@ pub fn plain_value(e: *hir.Expr) ?hir.Value {
 // 实例的体这时查（只查这种小的：几句以内）
 fn constant_inline(b: *Body, inst: *hir.Function) ?*hir.Expr {
     if (!inst.inline_always or inst.decl.body == null) return null;
-    const fb = inst.decl.body.!;
+    const fb = inst.decl.body;
     b.x.c.w.borrow(inst.decl);
     if (fb.data != .block or fb.data.block.stmts.len > 4) return null;
     if (!ensure_body(b.x.c.w, inst)) return null;
@@ -1408,9 +1408,9 @@ pub fn fn_instance(
         var in_blocks: RawList([]const u8) = .{};
         var elsewhere: RawList([]const u8) = .{};
         for p in f.params {
-            if (p.ty != null and p.ty.!.data == .fn_type and p.ty.!.data.fn_type.closure) {
-                for q in p.ty.!.data.fn_type.params { infer_vars(q, &in_blocks, a); }
-                infer_vars(p.ty.!.data.fn_type.ret, &elsewhere, a);
+            if (p.ty != null and p.ty.data == .fn_type and p.ty.data.fn_type.closure) {
+                for q in p.ty.data.fn_type.params { infer_vars(q, &in_blocks, a); }
+                infer_vars(p.ty.data.fn_type.ret, &elsewhere, a);
             } else {
                 infer_vars(p.ty, &elsewhere, a);
             }
@@ -1538,7 +1538,7 @@ pub fn outer_local(b: *Body, name: []const u8, span: ast.Span) ?*hir.Expr {
 pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     if (owns(b, l) or b.frame == null) return local_ref(b, l, span);
     code_index.index_captured(b, span, l); // 经上下文拿的：结果不是 .local，登记时认不出，这里按原来的变量登记
-    const fr = b.frame.!;
+    const fr = b.frame;
     const ctx = fr.ctx;
     if (ctx == null) {
         rep(
@@ -2112,7 +2112,7 @@ fn generic_callback(b: *Body, t: *Type) bool {
 
 fn wants_paste(b: *Body, func: *hir.Function) bool {
     if (!func.comptime_only or func.ty == null or func.decl.body == null) return false;
-    for p in func.ty.!.data.function.params { if (is_interp(p) or generic_callback(b, p)) return true; }
+    for p in func.ty.data.function.params { if (is_interp(p) or generic_callback(b, p)) return true; }
     return false;
 }
 
@@ -2180,12 +2180,12 @@ pub fn paste_call(
                 continue;
             }
             if (a.data == .ident and b.paste != null) { // 外层 fn 的 Interp 原样转交下去：洞还在最初的调用处算
-                if (find_interp(b.paste.!, a.data.ident)) |outer| {
+                if (find_interp(b.paste, a.data.ident)) |outer| {
                     pf.interps.push(b.al(), .{
                         .name = p.name,
                         .parts = outer.parts,
                         .value = outer.value,
-                        .at = outer.at ?? b.paste.!.caller
+                        .at = outer.at ?? b.paste.caller
                     });
                     continue;
                 }

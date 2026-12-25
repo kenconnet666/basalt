@@ -288,7 +288,7 @@ pub const Body = struct {
     fn narrowable(self: *Body, l: *hir.Local) bool {
         if (!l.is_mut) return true;
         if (self.func == null) return false;
-        const body = self.func.!.decl.body ?? return false;
+        const body = self.func.decl.body ?? return false;
         var all: RawList(*ast.Node) = .{};
         defer all.deinit(self.al());
         ast.walk(self.al(), body, &all);
@@ -1345,7 +1345,7 @@ pub fn empty_return(b: *Body, ret: *Type, at: ast.Span) ?*hir.Expr {
 
 // defer 语句 / errdefer 语句：体登记到现在的作用域，离开时倒着做。体里不能 return、yield，break / continue 只能对体里自己的循环
 fn defer_stmt(b: *Body, n: *ast.Node, d: ast.Defer) ?*hir.Stmt {
-    if (d.on_error and b.func != null and !can_fail(b.func.!.ty.!.data.function.ret))
+    if (d.on_error and b.func != null and !can_fail(b.func.ty.!.data.function.ret))
         rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error, and this one can't");
     if (d.on_error and b.paste != null)
         rep(b, "S013", n.span, $"'errdefer' isn't possible inside a specialized function's pasted body");
@@ -1728,7 +1728,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         ty = b.tt().error_t;
     }
     // 类型函数、comptime { … }、签名里只有编译期类型的函数（只在编译期调）整块在编译期跑：只在编译期有的值也能放进变量
-    const at_ct = in_type_fn(b) or b.ct_block_depth != 0 or (b.func != null and compile_time_sig(b.func.!));
+    const at_ct = in_type_fn(b) or b.ct_block_depth != 0 or (b.func != null and compile_time_sig(b.func));
     if (ty.data == .enum_literal and !at_ct) { // 没写类型的 .名字：原来是 S006（要有可落的类型）
         rep(b, "S006", v.name_span, $"'{v.name}' needs a type for its enum literal: 'const {v.name}: E = .name;'");
         ty = b.tt().error_t;
@@ -1741,7 +1741,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     }
     const l = declare_var(b, v, ty);
     // LSP 的行内提示：推出来的类型。初值上一眼看得出类型的不提（Size{ … }、x as T、List(i32).init(a)、文本和 bool 的字面量）
-    if (v.ty == null and !(v.value != null and shows_type(b, v.value.!, ty)))
+    if (v.ty == null and !(v.value != null and shows_type(b, v.value, ty)))
         code_index.index_hint(b.x.c, b.at(v.name_span), ty);
     for a in v.attrs {
         if (a.name == "align") l.align = attr_align(b.x, a) else other_attr(b.x.c, a, "a local variable");
@@ -2122,13 +2122,13 @@ fn diverges_in(s: *const hir.Stmt, here: bool) bool {
         .if_ => |i| {
             if (i.otherwise == null)
                 return here and i.cond.data == .bool_ and i.cond.data.bool_ and diverges_in(i.then, here);
-            return diverges_in(i.then, here) and diverges_in(i.otherwise.!, here);
+            return diverges_in(i.then, here) and diverges_in(i.otherwise, here);
         },
         .switch_ => |w| {
             for c in w.cases {
                 if (!diverges_in(c.body.!, here)) return false;
             }
-            return w.otherwise == null or diverges_in(w.otherwise.!, here);
+            return w.otherwise == null or diverges_in(w.otherwise, here);
         },
         else => return terminates(s),
     }
@@ -2146,7 +2146,7 @@ pub fn terminates(s: *const hir.Stmt) bool {
         },
         .if_ => |i| {
             if (i.cond.data == .bool_ and i.cond.data.bool_) return terminates(i.then);
-            return i.otherwise != null and terminates(i.then) and terminates(i.otherwise.!);
+            return i.otherwise != null and terminates(i.then) and terminates(i.otherwise);
         },
         .while_ => |w| {
             if (w.once) return terminates(w.body.!) and !has_break(w.body.!, w);
@@ -2157,7 +2157,7 @@ pub fn terminates(s: *const hir.Stmt) bool {
             for c in w.cases {
                 if (!terminates(c.body.!)) return false;
             }
-            return w.otherwise == null or terminates(w.otherwise.!);
+            return w.otherwise == null or terminates(w.otherwise);
         },
         else => return false,
     }
@@ -2882,7 +2882,7 @@ pub fn is_constant(e: *const hir.Expr) bool {
             }
             return true;
         },
-        .union_init => |u| u.payload == null or is_constant(u.payload.!),
+        .union_init => |u| u.payload == null or is_constant(u.payload),
         .opt_wrap, .const_slice => |x| is_constant(x),
         .cast => |c| switch (c.kind) {
             .int_resize => c.value.data == .int,
@@ -3028,7 +3028,7 @@ pub fn ct_value(b: *Body, e: *hir.Expr) *hir.Expr {
 fn ct_leaves(b: *Body, e: *hir.Expr) bool {
     switch (e.data) {
         .local => |l| return const_init(b, l) != null,
-        .global => |g| return !g.is_mut and g.init != null and is_constant(g.init.!),
+        .global => |g| return !g.is_mut and g.init != null and is_constant(g.init),
         .binary => |x| return ct_leaves(b, x.lhs) and ct_leaves(b, x.rhs),
         .compare => |x| return ct_leaves(b, x.lhs) and ct_leaves(b, x.rhs),
         .logical => |x| return ct_leaves(b, x.lhs) and ct_leaves(b, x.rhs),

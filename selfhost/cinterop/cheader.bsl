@@ -25,7 +25,7 @@ pub fn export_header(
     defer protos.deinit();
     for f in w.functions.items {
         if (!f.is_export or f.ty == null or f.body == null or !pick(f)) continue;
-        const sig = f.ty.!.data.function;
+        const sig = f.ty.data.function;
         var why: []const u8 = "";
         var line = List(u8).init(a);
         line.append_slice(fmt.alloc_print(a, $"{ct.of(sig.ret, &why)} {f.symbol}("));

@@ -458,7 +458,7 @@ test "basalt fix：只改给的路径底下的文件——依赖的包（deps �
     try #expect(!(try io.read_file(fs, al, lib_file)).contains("import std.io;"));
 }
 
-test "basalt fix：判过空的字段路径上多余的 .! 去掉（提示级的 S116）；没判过的、判的是别的字段的不动" {
+test "basalt fix：判过空的字段路径上多余的 .! 去掉（S116）；没判过的、判的是别的字段的、& 后面的不动" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();

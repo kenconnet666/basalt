@@ -1118,7 +1118,7 @@ pub const Dwarf = struct {
                     const bits = m.bit_size != 0;
                     list.push(.{
                         .name = mem.dupe(out, u8, m.name),
-                        .type_index = m.type_ref.! as u32,
+                        .type_index = m.type_ref as u32,
                         .offset = #trunc(u32, if (bits) m.bit_off / 8 else m.member_off),
                         .bit_size = #trunc(u8, m.bit_size),
                         .bit_offset = if (bits) #trunc(u16, m.bit_off % 8) else 0

@@ -1354,10 +1354,10 @@ pub const Cx = struct {
                             self.b, at, at, p.pattern.name, if (pi < self.group_rows.len) self.group_rows[pi] else null
                         );
                 }
-                const body = self.ser(lam.body.!);
+                const body = self.ser(lam.body);
                 self.extra.items = self.extra.items[0..mark];
                 for p, pi in lam.params, [0..) {
-                    if (pi < self.nullable.len and self.nullable[pi]) mark_opt(lam.body.!, p.pattern.name);
+                    if (pi < self.nullable.len and self.nullable[pi]) mark_opt(lam.body, p.pattern.name);
                 } // 没配上的那行：b.star 是 b?.star
                 if (joins)
                     return self.push_node("agg", &.{
@@ -1466,7 +1466,7 @@ pub const Cx = struct {
                     const lv = LambdaVar{ .name = cap.name, .span = cap.span, .ty = target };
                     self.lambda_vars.push(self.al(), lv);
                     if (cap.span.end > cap.span.begin) index_local_at(self.b, cap.span, cap.span, cap.name, target);
-                    cond = self.ser(lam.body.!) + 1;
+                    cond = self.ser(lam.body) + 1;
                     if (is_all) cond = self.push_node("not", &.{self.item("a", self.int(cond - 1))}) + 1;
                     _ = self.lambda_vars.pop();
                 } else {

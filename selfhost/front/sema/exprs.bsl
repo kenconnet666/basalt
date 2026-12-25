@@ -571,7 +571,7 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span, at: ast.Span) *hir.Expr 
         return mk(b, init.ty, span, init.data);
     }
     if (types.comptime_only(t) and !g.is_mut and g.init != null) { // 只在编译期有的常量（放着类型、枚举字面量的结构体）：用的地方直接是它的值，取字段在检查时折掉
-        const init = g.init.!;
+        const init = g.init;
         index_untyped_global(b, at, g); // 同上：HIR 里没有 .global，用处单独记
         return mk(b, init.ty, span, init.data);
     }
@@ -628,9 +628,9 @@ fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
     if (m != null
             and m.kind == .global
             and m.global != null
-            and m.global.!.ty == t
+            and m.global.ty == t
             and (m.is_pub or m.owner == b.x.c.unit))
-        return global_ref(b, m.global.!, n.span, n.span);
+        return global_ref(b, m.global, n.span, n.span);
     rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub constant '{name}' of type {tname(b, t)}");
     return error_expr(b, n.span);
 }
@@ -663,7 +663,7 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
     const f = method_of(b.x.c.w, t, name);
     const ok = f != null
         and f.ty != null
-        and yields(f.ty.!.data.function.ret, t)
+        and yields(f.ty.data.function.ret, t)
         and (f.unit == b.x.c.unit or f.decl.is_pub);
     if (!ok) {
         rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub function '{name}' returning {tname(b, t)}");
@@ -2003,10 +2003,10 @@ fn literal_like(n: *ast.Node) bool {
     switch (n.data) {
         .int_lit, .float_lit, .char_lit, .anon_init => return true,
         .unary => |u| return literal_like(u.operand),
-        .if_expr => |i| return i.otherwise != null and literal_like(i.then) and literal_like(i.otherwise.!),
+        .if_expr => |i| return i.otherwise != null and literal_like(i.then) and literal_like(i.otherwise),
         .switch_expr => |sw| {
             for p in sw.prongs {
-                if (p.body == null or !literal_like(p.body.!)) return false;
+                if (p.body == null or !literal_like(p.body)) return false;
             }
             return true;
         },

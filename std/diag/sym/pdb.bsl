@@ -1016,8 +1016,8 @@ pub const Pdb = struct {
             if (line < self.line
                     or (line == self.line
                         and self.spot != null
-                        and isect == self.spot.!.isect
-                        and off < self.spot.!.off)) {
+                        and isect == self.spot.isect
+                        and off < self.spot.off)) {
                 self.line = line;
                 self.spot = .{ .isect, .off };
             }

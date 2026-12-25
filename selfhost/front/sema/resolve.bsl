@@ -1822,8 +1822,8 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
         if (b == .int and !is_type_kw(p.ty) and !has_infer(p.ty))
             b = .{ .int = .{ .v = b.int.v, .ty = resolve_type(x, p.ty) } }; // 落到参数的类型上
         // comptime table: $T：按常量的类型绑 T
-        if (b == .expr and p.ty != null and p.ty.!.data == .infer_type)
-            env.put(m.al(), p.ty.!.data.infer_type, .{ .ty = b.expr.ty });
+        if (b == .expr and p.ty != null and p.ty.data == .infer_type)
+            env.put(m.al(), p.ty.data.infer_type, .{ .ty = b.expr.ty });
         env.put(m.al(), p.name, b);
     }
     // 实参里带着报过错的类型不造实例：错报过了，造出来里面的错一层层放大
@@ -2294,10 +2294,10 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
     }
     s.state = .resolving;
     const v = s.decl.!.data.var_decl;
-    if (v.is_const and v.ty == null and v.value != null and v.value.!.data == .container_type) {
+    if (v.is_const and v.ty == null and v.value != null and v.value.data == .container_type) {
         // pub const Guard = struct { … };：类型里套的类型（Mutex.Guard）。泛型实例里的带着实例的绑定，名字跟着实例
         const nd = t.named().!;
-        const nt = new_named(x.c, v.value.!, fmt.alloc_print(x.al(), $"{nd.display}.{v.name}"), v.name_span);
+        const nt = new_named(x.c, v.value, fmt.alloc_print(x.al(), $"{nd.display}.{v.name}"), v.name_span);
         const inner = nt.named().!;
         inner.name = fmt.alloc_print(x.al(), $"{nd.name}.{v.name}");
         inner.env = x.env;
@@ -3290,7 +3290,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         for a in p.attrs {
             if (a.name != "like") {
                 report(x, "S025", a.span, $"the only attribute for a parameter is '@like(T)'");
-            } else if (a.args.len != 1 or p.ty == null or p.ty.!.data != .infer_type) {
+            } else if (a.args.len != 1 or p.ty == null or p.ty.data != .infer_type) {
                 report(
                     x, "S025", a.span,
                     $"'@like(T)' goes on a '$T' parameter: a '.{{ … }}' given to it takes the types of T's fields"
@@ -3308,7 +3308,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         if (p.value != null) seen_default = true;
         if (compile_time_param(p)) { // 编译期参数的默认值在调用处按实例的绑定算（calls.generic_call）
             // LSP：comptime q: $Q 的 Q 不在签名里解析（参数不传），体里、返回类型里又没写到它时就没处登记：这里登记一下
-            if (w.opts.index != null and p.ty != null and p.ty.!.data == .infer_type) {
+            if (w.opts.index != null and p.ty != null and p.ty.data == .infer_type) {
                 const mark = w.mark();
                 _ = resolve_type(x, p.ty);
                 w.rewind(mark);
@@ -3316,10 +3316,10 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             continue;
         }
         var t = x.error_t();
-        if (p.ty != null and p.ty.!.data == .container_type) {
-            const word = container_word(p.ty.!.data.container_type.kind);
+        if (p.ty != null and p.ty.data == .container_type) {
+            const word = container_word(p.ty.data.container_type.kind);
             report(
-                x, "S005", p.ty.!.span,
+                x, "S005", p.ty.span,
                 $"an anonymous {word} type is only allowed as a function's return type; declare it: 'const Name = {word} {{ … }};'"
             );
         } else {

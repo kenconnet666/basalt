@@ -109,7 +109,7 @@ const StackCache = struct {
     fn take(self: *StackCache, size: usize, first: usize) ?Stack {
         for *b in &self.buckets {
             if (b.size != size or b.head == null) continue;
-            const lo = b.head.!;
+            const lo = b.head;
             const l = StackCache.link(lo, size);
             if (#int_from_ptr(lo) + size - #int_from_ptr(l.limit) < first) return null;
             b.head = l.next;

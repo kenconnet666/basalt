@@ -129,8 +129,8 @@ fn agg_stand_in(cx: *Cx, arg: *ast.Node, rows: *ast.Node, from: *ast.Node) *ast.
     if (arg.data != .lambda) return arg;
     const l = arg.data.lambda;
     if (l.params.len != 1 or l.body == null) return arg;
-    const body = body_stand_in(cx, l.params[0].pattern.name, from, row_type(cx, rows), l.body.!);
-    return if (body == l.body.!) arg else with_body(cx, arg, body);
+    const body = body_stand_in(cx, l.params[0].pattern.name, from, row_type(cx, rows), l.body);
+    return if (body == l.body) arg else with_body(cx, arg, body);
 }
 
 // 一个参数的 lambda 换个体；参数在新的体里可能没用到，不提醒
@@ -375,7 +375,7 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
             }
             if (c.callee.data != .field) return v;
             const f = c.callee.data.field;
-            if (cx.group_name != null and f.base.data == .ident and f.base.data.ident == cx.group_name.!) {
+            if (cx.group_name != null and f.base.data == .ident and f.base.data.ident == cx.group_name) {
                 cx.note_rows(v, c);
                 return group_stand_in(cx, v, c);
             }
@@ -426,9 +426,9 @@ fn group_stand_in(cx: *Cx, v: *ast.Node, c: ast.Call) *ast.Node {
     const l = c.args[0].data.lambda;
     if (l.params.len != 1 or l.body == null) return v;
     const was = mem.replace(&cx.group_name, null); // 里面的变量是行，不是组
-    const body = body_stand_in(cx, l.params[0].pattern.name, cx.src, cx.entity, l.body.!);
+    const body = body_stand_in(cx, l.params[0].pattern.name, cx.src, cx.entity, l.body);
     cx.group_name = was;
-    if (body == l.body.!) return v;
+    if (body == l.body) return v;
     const args = mem.dupe(cx.al(), *ast.Node, c.args);
     args[0] = with_body(cx, c.args[0], body);
     const out = mem.create(cx.al(), ast.Node);

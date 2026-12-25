@@ -591,7 +591,7 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList
     if (addr < d.base) return false;
     const relative = addr - d.base;
     if (d.dwarf != null) {
-        if (d.dwarf.!.lookup(out, relative, frames) catch false) return true;
+        if (d.dwarf.lookup(out, relative, frames) catch false) return true;
         frames.clear();
     }
     // 没有 DWARF 的函数（运行时里汇编写的协程跳板 bs_ctx_start 等）退回 ELF 符号表：只有名字，没有行号
@@ -607,7 +607,7 @@ pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     const first = all.items.len;
-    d.dwarf.!.functions_named(a, name, all) catch return error.no_symbols;
+    d.dwarf.functions_named(a, name, all) catch return error.no_symbols;
     for *addr in all.items[first..] { addr.* += d.base; }
 }
 
@@ -616,20 +616,20 @@ pub fn os_signature(d: *Symbols, out: mem.Allocator, name: []const u8, entry: u6
     _ = name;
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    return d.dwarf.!.signature_at(out, entry - d.base) catch return error.no_symbols;
+    return d.dwarf.signature_at(out, entry - d.base) catch return error.no_symbols;
 }
 
 // 全局变量：地址（进程里的）和类型号
 pub fn os_find_global(d: *Symbols, name: []const u8) !?DataAt {
     if (d.dwarf == null) return error.no_symbols;
-    const v = (d.dwarf.!.find_global(name) catch return error.no_symbols) ?? return null;
+    const v = (d.dwarf.find_global(name) catch return error.no_symbols) ?? return null;
     return .{ .address = v.address + d.base, .type_index = v.type_ref };
 }
 
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *RawList(u64)) !?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) ?? return null;
+    const at = (d.dwarf.find_line(a, file, line, all) catch return error.no_symbols) ?? return null;
     for *addr in all.items { addr.* += d.base; }
     return at + d.base;
 }
@@ -848,25 +848,25 @@ fn frame_chain_step(d: *Debugger, m: unwind.Mem, regs: *eh_frame.Regs, first: bo
 pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) !TypeInfo {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    return d.dwarf.!.type_info(out, ti) catch return error.no_symbols;
+    return d.dwarf.type_info(out, ti) catch return error.no_symbols;
 }
 
 pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) ![]Field {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    return d.dwarf.!.fields(out, ti) catch return error.no_symbols;
+    return d.dwarf.fields(out, ti) catch return error.no_symbols;
 }
 
 // 枚举类型里值是 value 的成员叫什么；名字指着调试信息，不用拷
 pub fn os_enum_name(d: *Symbols, ti: u32, value: u64) ?[]const u8 {
     if (d.dwarf == null) return null;
-    return d.dwarf.!.enum_name(ti, value) catch null;
+    return d.dwarf.enum_name(ti, value) catch null;
 }
 
 // 反过来：叫这个名字的成员的值
 pub fn os_enum_value(d: *Symbols, ti: u32, name: []const u8) ?u64 {
     if (d.dwarf == null) return null;
-    return d.dwarf.!.enum_value(ti, name) catch null;
+    return d.dwarf.enum_value(ti, name) catch null;
 }
 
 // pc_now 已由上层把非顶帧的返回地址移回调用指令，查展开规则时不再减一。
@@ -906,7 +906,7 @@ pub fn os_locals(
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;
     if (pc_now < s.base) return error.not_found;
-    const vars = s.dwarf.!.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
+    const vars = s.dwarf.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals = List(LocalValue).init(out);
     var cfa: ?u64 = null;
     for v in vars {
@@ -975,7 +975,7 @@ pub fn os_body_addr(d: *Symbols, entry: u64) !?u64 {
     if (entry < d.base) return null;
     var arena = mem.Arena.init(d.a);
     defer arena.deinit();
-    const at = (d.dwarf.!.next_row_after(arena.allocator(), entry - d.base) catch return error.no_symbols);
+    const at = (d.dwarf.next_row_after(arena.allocator(), entry - d.base) catch return error.no_symbols);
     if (at == null) return null;
     return at + d.base;
 }

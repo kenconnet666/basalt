@@ -437,8 +437,8 @@ pub const Builder = struct {
         if (opts.hot) for f in w.functions.items {
             if (f.unit == 0 and f.display == "on_reload" and f.body != null) {
                 if (f.ty == null
-                        or f.ty.!.data.function.params.len != 0
-                        or f.ty.!.data.function.ret.data != .void_
+                        or f.ty.data.function.params.len != 0
+                        or f.ty.data.function.ret.data != .void_
                         or f.variadic
                         or f.naked
                         or f.comptime_only) {

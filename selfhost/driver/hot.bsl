@@ -639,7 +639,7 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
         }
         const key = fmt.alloc_print(batch.al, $"{row.kind} {row.name}");
         if (self.base_shapes.get(key)) |was| {
-            const moves = row.kind == "struct" and self.world != null and self.world.!.hot_moves.contains(row.name); // 程序说了自己搬
+            const moves = row.kind == "struct" and self.world != null and self.world.hot_moves.contains(row.name); // 程序说了自己搬
             if (was != row.value and !moves)
                 batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"changed the layout of {row.name}"));
         } else if (row.kind == "var") {

@@ -127,7 +127,7 @@ fn bodies(al: mem.Allocator, decls: []*ast.Node, out: *RawList(ast.Span)) void {
     for n in decls {
         switch (n.data) {
             .fn_decl => |f| if (f.body) |b| {
-                if (f.ret != null and f.ret.!.data == .ident and f.ret.!.data.ident == "type") made_bodies(al, b, out)
+                if (f.ret != null and f.ret.data == .ident and f.ret.data.ident == "type") made_bodies(al, b, out)
                 else out.push(al, b.span);
             },
             .test_decl => |t| if (t.body) |b| out.push(al, b.span),

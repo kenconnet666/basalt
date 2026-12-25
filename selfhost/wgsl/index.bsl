@@ -755,7 +755,7 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
     // 共享变量（工作组内存）
     for gl in w.globals.items {
         if (!gl.shared or gl.ty == null) continue;
-        g.put(fmt.alloc_print(a, $"var<workgroup> {g.global_name(gl)}: {g.ty(gl.ty.!)};\n"));
+        g.put(fmt.alloc_print(a, $"var<workgroup> {g.global_name(gl)}: {g.ty(gl.ty)};\n"));
     }
     g.put("\n");
     // 辅助函数先、入口后（WGSL 的函数可以乱序，但读起来顺）

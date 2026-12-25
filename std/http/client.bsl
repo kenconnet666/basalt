@@ -432,7 +432,7 @@ pub const Response = struct {
     // 正文整个读进来（超过 limit 是 body_too_large）
     pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) ![]u8 {
         if (self.decomp == null) return self.body.read_all(a, limit);
-        const d = self.decomp.!.reader();
+        const d = self.decomp.reader();
         var list: RawList(u8) = .{};
         errdefer list.deinit(a);
         while (true) {

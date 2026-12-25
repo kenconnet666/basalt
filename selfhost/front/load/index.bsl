@@ -492,7 +492,7 @@ pub const Program = struct {
         var unit_text = text;
         if (self.shared == null) self.shared = parse_cache;
         if (self.shared != null and unsaved == null and !(self.editable and !self.packages.items[pkg].external)) { // 语法树指着条目自己的那份文字：单元的文字也用它
-            const sp = self.shared.!;
+            const sp = self.shared;
             const e = sp.acquire(key, text);
             self.borrowed.push(a, e);
             self.parse_diags(shown, &e.diags);

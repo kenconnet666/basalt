@@ -969,7 +969,7 @@ fn offer_table(
 
 fn offer_symbol(n: *Nearest, name: []const u8, s: *const Symbol, types_only: bool) void {
     // 类型的位置：函数、变量不是类型；别名（import 绑的）、常量可能是，留着
-    if (types_only and (s.kind == .fn_ or (s.kind == .global and s.global != null and s.global.!.is_mut))) return;
+    if (types_only and (s.kind == .fn_ or (s.kind == .global and s.global != null and s.global.is_mut))) return;
     offer_plain(n, name);
 }
 

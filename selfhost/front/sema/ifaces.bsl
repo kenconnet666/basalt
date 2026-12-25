@@ -76,7 +76,7 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
             if (nd.ops.get_ptr(m.name)) |fs| {
                 if (fs.items.len != 0) f = fs.items[0];
                 for g in fs.items {
-                    if (g.ty != null and same_sig(g.ty.!, want)) f = g;
+                    if (g.ty != null and same_sig(g.ty, want)) f = g;
                 }
             }
         } else if (nd != null) {
@@ -85,7 +85,7 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
         if (f == null) {
             if (m.decl.body != null) continue;
             if (m.name.starts_with("operator") and t.is_numeric()) continue;
-        } else if (f.ty != null and same_sig(f.ty.!, want)) {
+        } else if (f.ty != null and same_sig(f.ty, want)) {
             continue;
         } else if (m.decl.body != null) {
             return fmt.alloc_print(
@@ -175,7 +175,7 @@ pub fn iface_default(b: *Body, it: *types.InterfaceInfo, slot: usize, t: *Type) 
 pub fn default_for(b: *Body, t: *Type, name: []const u8) ?*hir.Function {
     if (b.x.self_t) |st| {
         if (st == t and b.x.iface != null) {
-            if (default_in(b, b.x.iface.!, t, name)) |f| return f;
+            if (default_in(b, b.x.iface, t, name)) |f| return f;
         }
     }
     for bd in b.x.bounds {
@@ -821,7 +821,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         chain_step(
             b,
             c,
-            mk(hb, func.ty.!.data.function.ret, at, .{ .call = .{ .callee = func, .args = args.to_owned_slice() } })
+            mk(hb, func.ty.data.function.ret, at, .{ .call = .{ .callee = func, .args = args.to_owned_slice() } })
         );
         return;
     }
@@ -902,7 +902,7 @@ pub fn write_interp(site: *const Site) *hir.Expr {
 fn interp_param(b: *Body, arg: *ast.Node, what: []const u8) ?*InterpArg {
     const id = if (arg.data == .ident) arg.data.ident else "";
     if (b.paste != null and id.len != 0) {
-        if (find_interp(b.paste.!, id)) |ia| return ia;
+        if (find_interp(b.paste, id)) |ia| return ia;
     }
     const sv = check(b, arg, null);
     if (!is_interp(sv.ty) and !is_err(sv.ty))

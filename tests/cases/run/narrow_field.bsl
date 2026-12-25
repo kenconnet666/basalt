@@ -1,7 +1,7 @@
 // 判空收窄到字段路径（用户 2026-12-25 定）：x.f != null 以后 x.f 读起来是里面的值——同一个条件的后半、判过的块里、
 // 先 == null 退出以后；路径是纯字段（经指针也行），要可空值本身的地方（== null、??、?.、.!、赋值的左边、&）照旧
 // #output: 3 7 none 5 4 9 2 6
-// #output: 11 0 1 8
+// #output: 11 0 1 8 3
 import std.io;
 
 const Inner = struct { n: i32, next: ?*Inner = null };
@@ -75,6 +75,11 @@ fn kept(b: *Box) i32 {
     return 0;
 }
 
+// 路径的最后一步是解引用的（p.*）不收窄：照写 p.*.!，也不报“多余”
+fn lowest(best: *?i32, n: i32) void {
+    if (best.* == null or n < best.*.!) best.* = n;
+}
+
 pub fn main() void {
     var b = Box{ .inner = .{ .n = 3 }, .count = 5 };
     io.print($"{same_cond(b)} {in_block(&b)} ");
@@ -89,5 +94,9 @@ pub fn main() void {
     io.print($"{reassigned(&r)} ");
     var z = Box{};
     var k = Box{ .count = 0 };
-    io.println($"{kept(&z)} {kept(&k)} {either(.{ .count = 8 })}");
+    var low: ?i32 = null;
+    lowest(&low, 5);
+    lowest(&low, 3);
+    lowest(&low, 8);
+    io.println($"{kept(&z)} {kept(&k)} {either(.{ .count = 8 })} {low ?? -1}");
 }
