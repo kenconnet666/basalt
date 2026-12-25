@@ -48,6 +48,7 @@ BUILTIN_TYPES = {'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', '
                  'bool', 'void', 'noreturn', 'anyopaque', 'type', 'anyerror'}
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 PROPERTY = 7  # 语义记号里字段的编号（selfhost/ide/queries.bsl 的 t_property）
+ENUM_MEMBER = 8  # 枚举成员的编号（t_enum_member）
 KINDS = ['token', 'hover', 'definition', 'doc', 'references', 'target', 'color', 'hovername', 'select', 'overlap']
 
 
@@ -567,7 +568,10 @@ def measure(lsp, f, file_tokens, tok_lock, show):
                 decl_t = tokens_of(df[0]).get((df[1], df[2])) if df != (here, ln, c) else use_t
                 # .{ .d } 的 d：着的是字面量自己这个字段的颜色（带 declaration），跳去的是同名的变量——两样东西，不比
                 shorthand = bool(use_t) and df != (here, ln, c) and use_t[1] & 1 and use_t[0] == PROPERTY
-                if use_t and decl_t and not shorthand:
+                # 用枚举成员造出来的字段（#Struct 按 #fields(枚举) 拼的类型：界面库样式里的 ._hover = .{ … }）：用处是字段的颜色、
+                # 声明处是枚举成员的颜色，各自都对——不算不一致
+                made = bool(use_t) and bool(decl_t) and use_t[0] == PROPERTY and decl_t[0] == ENUM_MEMBER
+                if use_t and decl_t and not shorthand and not made:
                     n['color'] += 1
                     if use_t[0] == decl_t[0]:
                         h['color'] += 1
