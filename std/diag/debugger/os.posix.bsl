@@ -226,6 +226,11 @@ pub fn os_list_threads(d: *Debugger) !void {
     const t = arena.allocator();
     const all = try io.blocking().read_dir(t, fmt.alloc_print(t, $"/proc/{d.pid}/task"));
     for e in all { d.tids.push(d.a, fmt.parse_int(u32, e.name, 10) catch continue); }
+    if (all.len != 1) return;
+    // 结束了、起它的还没收尸（wait）的：只剩主线程这一条，状态是 Z。当作没有线程了
+    const text = os_read_file(t, fmt.alloc_print(t, $"/proc/{d.pid}/stat")) ?? "";
+    const shut = text.last_index_of(")") ?? return;
+    if (text[shut..].starts_with(") Z") or text[shut..].starts_with(") X")) d.tids.clear();
 }
 
 pub fn os_hold(d: *Debugger) bool {

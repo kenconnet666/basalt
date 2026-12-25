@@ -147,7 +147,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 栈恢复 | `bs_co_after_panic` | D/D | D/D | `diag.runner` → `core.co`：测试接住 panic 后清掉“当前协程” |
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_from_end`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
 | 终止 | `bs_panic`、`bs_exit_now`、`bs_panic_stack` | D/D | D/D | 诊断或生成的代码 → `diag.runtime`：头、调用栈（`diag.runtime.crash` 同崩溃处理按平台走栈）、调试器停点，在跑测试经运行器登记的 `test_abort` 切回，不然写出攒着的输出、`bs_exit_now(101)`（不跑 atexit 和析构） |
-| 崩溃处理 | `bs_crash_install` | D/D | D/D | `sys.startup` → `diag.runtime.crash`：Windows 的未处理异常过滤器（另起线程报，按 CONTEXT 用系统的 `RtlLookupFunctionEntry` / `RtlVirtualUnwind` 走栈，不用 DbgHelp）；POSIX 的 `sigaction`（备用栈上，先经展开器跨过信号帧，跨不过按出事时的帧指针、回链或 `.eh_frame` 走；经函数指针跳到坏地址上的先把上下文改回调用的那条指令（`back_to_caller`：返回地址在栈顶或返回地址寄存器里），哪种走法都从跳的那个函数起；信号上下文、`sigaction` 的布局按系统、架构、C 库列表）。开了消毒器时只把标准输出改成不缓冲 |
+| 崩溃处理、装信号处理函数 | `bs_crash_install`、`bs_signal_set`、`bs_signal_put` | D/D | D/D | `sys.startup` → `diag.runtime.crash`：Windows 的未处理异常过滤器（另起线程报，按 CONTEXT 用系统的 `RtlLookupFunctionEntry` / `RtlVirtualUnwind` 走栈，不用 DbgHelp）；POSIX 的 `sigaction`（备用栈上，先经展开器跨过信号帧，跨不过按出事时的帧指针、回链或 `.eh_frame` 走；经函数指针跳到坏地址上的先把上下文改回调用的那条指令（`back_to_caller`：返回地址在栈顶或返回地址寄存器里），哪种走法都从跳的那个函数起；信号上下文、`sigaction` 的布局按系统、架构、C 库列表）。开了消毒器时只把标准输出改成不缓冲。`bs_signal_*` 给 `std.sys.signals`（接住 Ctrl+C、`kill`）用同一张布局表 |
 | 宿主入口 | `bs_rt_init`、`bs_rt_args` | D/D | D/D | 生成的 main → `sys.startup`，保存参数并初始化哈希种子。Windows 的参数另读宽字符命令行 |
 | 热重载 | `bs_hot_start` | —/— | —/— | `basalt run --hot` 的构建才读进 `diag.hot`（`builtin.hot`），`sys.startup` 调：起等补丁的线程，按名字改函数入口的补丁位（页保护、原子地改跳转） |
 | 线程 | `bs_thread_init`、`bs_thread_exit` | D/D | D/D | 主线程、`thread` 和 C 钩子 → `sys.startup`，线程注册与备用栈释放 |

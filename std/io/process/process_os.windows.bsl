@@ -45,6 +45,48 @@ pub fn os_exit_now(code: u8) noreturn {
     unreachable;
 }
 
+// 控制台的事件（Ctrl+C、Ctrl+Break、关窗口、注销、关机）改由我们处理：系统另起一个线程叫 on_console
+pub fn os_catch_stop() void {
+    _ = SetConsoleCtrlHandler(on_console, 1);
+}
+
+fn on_console(kind: u32) i32 {
+    if (!note_stop()) return 0; // 又来一次：交给默认的，马上结束
+    // 关窗口这些：一返回系统就结束进程，等主线程收完尾自己退（最多几秒）
+    if (kind >= 2) Sleep(0xffff_ffff);
+    return 1;
+}
+
+// 前台的子进程跑着的时候：Ctrl+C、Ctrl+Break 归它（同一个控制台，它自己也收到），这边只当没看见
+pub const Front = struct {
+    pub fn begin() Front {
+        _ = SetConsoleCtrlHandler(on_key, 1);
+        return .{};
+    }
+
+    pub fn end(_: *const Front) void {
+        _ = SetConsoleCtrlHandler(on_key, 0);
+    }
+};
+
+fn on_key(kind: u32) i32 {
+    return if (kind < 2) 1 else 0;
+}
+
+// SetConsoleCtrlHandler(null, 1) 设过、或者继承来的：没有查它的接口，看进程参数里的 ConsoleFlags（64 位的布局）。
+// ntdll 的函数按名字取：链接时不一定带它的导入库
+fn ignores_ctrl_c() bool {
+    const ntdll = [_]u16{ 'n', 't', 'd', 'l', 'l', 0 };
+    const p = GetProcAddress(GetModuleHandleW(&ntdll) ?? return false, "RtlGetCurrentPeb") ?? return false;
+    const params = #ptr_from_int(*const usize, (p as *fn () usize)() + 0x20).*;
+    return #ptr_from_int(*const u32, params + 0x18).* & 1 != 0;
+}
+
+extern fn GetProcAddress(module: *anyopaque, name: [*:0]const u8) ?*anyopaque;
+extern fn GetModuleHandleW(name: [*:0]const u16) ?*anyopaque;
+extern fn SetConsoleCtrlHandler(f: ?*fn (u32) i32, add: i32) i32;
+extern fn Sleep(ms: u32) void;
+
 // 不收掉子进程、限时等它结束：等进程句柄
 pub const ExitWatch = struct {
     pidfd: i32 = -1,
@@ -287,6 +329,13 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
     const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
     const env: ?*anyopaque = if (cmd.env.len != 0) env_w.items.ptr as *anyopaque else null;
+    // 这个进程不理 Ctrl+C 时（起它的人让它别理：Git Bash 的后台任务、CREATE_NEW_PROCESS_GROUP）子进程跟着不理，伪终端里的 shell 就按不动了：
+    // 起的这一下恢复成默认的（同 POSIX 那边的 POSIX_SPAWN_SETSIGDEF）
+    const deaf = cmd.terminal != null and ignores_ctrl_c();
+    if (deaf) _ = SetConsoleCtrlHandler(null, 0);
+    defer {
+        if (deaf) _ = SetConsoleCtrlHandler(null, 1);
+    }
     var ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, env, dir, &si, &pi);
     if (ok == 0 and detached and GetLastError() == 5) {
         flags &= ~(0x01000000 as u32);

@@ -440,6 +440,38 @@ def machine_cli(basalt, exe):
     check('外层看得到调用前后不变的寄存器、自己的数组', out, r'#1 machine\.main.*rbx    = 0x.*09 00 00 00 07 00 00 00  03 00 00 00 04 00 00 00')
 
 
+def profile_command(basalt):
+    """basalt profile：源码编了就跑、采到结束；表、调用树、.cpuprofile（几个线程各在自己名字的节点底下，歇着的那段是 (idle)）"""
+    path = os.path.join(OUT, 'hot.cpuprofile')
+    r = subprocess.run([basalt, 'profile', 'tests/debug/hot.bsl', '--tree', '--cpuprofile=' + path], capture_output=True,
+                       cwd=ROOT, text=True, encoding='utf-8', errors='replace', timeout=120)
+    check('采到程序自己结束，时间多半在 mix 和 stir', r.stdout, r'done true.*stacks of running threads.*hot\.(mix|stir)')
+    with open(path, encoding='utf-8') as f:
+        d = json.load(f)
+    nodes = {n['id']: n for n in d['nodes']}
+    hits, idle = {}, 0
+    for i, delta in zip(d['samples'], d['timeDeltas']):
+        hits[i] = hits.get(i, 0) + 1
+    calls = lambda top: [top] + [x for k in top['children'] for x in calls(nodes[k])]
+    root = nodes[1]
+    named = {nodes[k]['callFrame']['functionName']: calls(nodes[k]) for k in root['children']}
+    own = lambda tree, name: sum(n['hitCount'] for n in tree if n['callFrame']['functionName'] == name)
+    ok = (root['callFrame']['functionName'] == '(root)' and set(named) == {'main thread', 'stirrer', '(idle)'}
+          and own(named['main thread'], 'hot.mix') > own(named['stirrer'], 'hot.stir') > 100
+          and all(hits.get(n['id'], 0) == n['hitCount'] for n in d['nodes'] if n['callFrame']['functionName'] != '(idle)'))
+    check('.cpuprofile：两个线程各在自己名字底下，次数和样本对得上', 'ok' if ok else json.dumps({k: own(v, 'hot.mix') for k, v in named.items()}), '^ok')
+    mix = next(n for n in named['main thread'] if n['callFrame']['functionName'] == 'hot.mix')
+    lines = {t['line'] for t in mix['positionTicks'] if t['ticks']}
+    ok = mix['callFrame']['url'].endswith('tests/debug/hot.bsl') and lines <= set(range(8, 14)) and mix['callFrame']['lineNumber'] + 1 in lines
+    check('它知道在哪个文件、哪几行', 'ok' if ok else str((mix['callFrame'], lines)), '^ok')
+    at, last, gap = 0, None, 0
+    for i, delta in zip(d['samples'], d['timeDeltas']):
+        if last == '(idle)':
+            gap = max(gap, delta)
+        at, last = at + delta, nodes[i]['callFrame']['functionName']
+    check('中间歇着的 0.2 秒记成 (idle)', 'ok' if 100_000 < gap < 1_000_000 else str(gap), '^ok')
+
+
 def machine_dap(request, event, src):
     line = 26
     assert request('setBreakpoints', source=src, breakpoints=[{'line': line}])['breakpoints'][0]['verified']
@@ -851,6 +883,7 @@ def main():
         if x64:
             exe = build(basalt, 'tests/debug/machine.bsl')
             machine_cli(basalt, exe)
+            profile_command(basalt)
             dap(basalt, exe, machine=True)
         dap(basalt, probe, interrupt=True)
         if sys.platform != 'darwin':  # macOS 的调试接口还没接标准输入

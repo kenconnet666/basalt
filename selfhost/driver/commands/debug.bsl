@@ -101,9 +101,8 @@ fn lldb_run(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
 }
 
 fn wait_lldb(lldb: []const u8, argv: []const []const u8) u8 {
-    var child = process.spawn(io.blocking(), .{ .argv }) catch {
+    return #trunc(u8, process.run_foreground(io.blocking(), .{ .argv }) catch {
         log.err($"running {lldb} failed");
         return 1;
-    };
-    return #trunc(u8, child.wait(io.blocking()));
+    });
 }

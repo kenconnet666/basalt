@@ -466,7 +466,15 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
   Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
-  `Command.env` 在父进程的环境上改几个再给它（父进程自己的不动）。
+- **被要求停下**（2026-12-25，自己定的，`run/stop`）：Ctrl+C、关终端窗口、`kill`、注销关机，系统平时直接结束进程。要先收尾的叫一次
+  `const stop = process.catch_stop();`，从这时起不结束，给的事件（`std.thread.sync.Event`）变成 set，收尾、退出由程序自己做（循环里看
+  `stop.is_set()`，没别的事就 `stop.wait()`）；接过来以后再来一次就马上结束，收尾卡住了停得下来（同 docker、cargo 这些命令行的习惯）。
+  只有一个事件、不分是哪种信号：要的都是“收尾、退出”。Windows 是控制台的处理函数（关窗口时系统只等 5 秒），POSIX 是 SIGINT / SIGTERM / SIGHUP
+  （`nohup` 起的照旧不理 SIGHUP）；`struct sigaction` 的布局按系统、架构、C 库的那张表在崩溃处理里（`std.diag.runtime.crash`），经运行时的 `bs_signal_set` / `bs_signal_put` 共用（`std/sys/signals.bsl`）。
+- **前台跑一个程序** `process.run_foreground(io, cmd)`（同一天，`run/foreground`）：标准流、终端整个给它，Ctrl+C 归它管，这边不跟着死、
+  等得到它收完尾，给退出码（同 C 的 `system`、shell 起程序）。`basalt run` 这些命令用的就是它。为它改的：Linux、macOS 上标准输入输出都是
+  这边的终端的子进程留在同一个进程组——以前每个都自己一组，在终端里一读输入就被停住（SIGTTIN），Ctrl+C 也到不了；
+  Windows 上这个进程自己不理 Ctrl+C 时（Git Bash 的后台任务起的），伪终端里起的恢复成默认的。
   **伪终端**（2026-12-25，自己定的，用例 `run/terminal`）：`.terminal = .{ .cols, .rows }` 把它起在一个伪终端里——它以为对面是真的终端（有颜色、能全屏、一个个按键地读），
   `Child.stdin` 写进去的是按键、`Child.stdout` 读出来的是它画的（带转义序列，错误输出也在里面），`c.resize(size)` 换大小；它结束以后读到 0，两个系统一样
   （Windows 的 ConPTY 不会自己断，挂了个等子进程的回调去关；Linux 的主端给 EIO，当读到结尾）。Windows 是 `CreatePseudoConsole`，Linux 直接开 `/dev/ptmx`（不链 C 库的程序也能用），

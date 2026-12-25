@@ -102,8 +102,7 @@ pub const Reader = struct {
 // 带上这时的环境变量（编译器给它补的 PATH）；在命令行里直接跑时自己起
 pub fn run_program(a: mem.Allocator, argv: []const []const u8) ?u8 {
     if (remote) |r| return r.run(a, argv);
-    var child = process.spawn(io.blocking(), .{ .argv }) catch return null;
-    return #trunc(u8, child.wait(io.blocking()));
+    return #trunc(u8, process.run_foreground(io.blocking(), .{ .argv }) catch return null);
 }
 
 // 常驻进程正在处理的那个请求的连接（server.bsl 处理请求时设上）

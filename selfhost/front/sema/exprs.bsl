@@ -1376,7 +1376,7 @@ fn operand_hint(n: *ast.Node, hint: ?*Type) ?*Type {
     return if (t.is_float() and literal_tree(n)) null else t;
 }
 
-fn literal_tree(n: *ast.Node) bool {
+pub fn literal_tree(n: *ast.Node) bool {
     return switch (n.data) {
         .int_lit, .float_lit => true,
         .unary => |u| u.op == .minus and literal_tree(u.operand),

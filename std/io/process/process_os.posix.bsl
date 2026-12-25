@@ -5,6 +5,7 @@ import std.core.mem;
 import std.core.c.{span, dupe_z, free_z};
 import std.heap;
 import std.sys.posix;
+import std.sys.signals;
 import std.core.collections.{List, RawList};
 import ..fs.{File};
 
@@ -46,14 +47,45 @@ fn end_terminal(c: *Child) void {
     c.terminal = null;
 }
 
-// 整个进程组（它起的进程一起）
+// 整个进程组（它起的进程一起）；和这边共用终端的没有自己的组，只结束它自己
 pub fn os_kill(c: *Child) void {
-    _ = kill(-(c.handle as i32), 9); // SIGKILL 发给整组
+    if (kill(-(c.handle as i32), 9) != 0) _ = kill(c.handle as i32, 9); // SIGKILL
 }
 
 // 马上结束本进程：_exit 直接是系统调用，不跑 atexit、不冲 C 的缓冲
 pub fn os_exit_now(code: u8) noreturn {
     sys_exit(code as i32);
+}
+
+// SIGINT、SIGTERM、SIGHUP 改由我们处理；被打断的系统调用接着做。起它的人说好不理的（nohup 的 SIGHUP）照旧不理
+pub fn os_catch_stop() void {
+    if (posix.wasi) return;
+    for sig in [3]i32{ signals.int, signals.term, signals.hup } {
+        const old = signals.on(sig, on_stop);
+        if (old.ignored) signals.restore(sig, &old);
+    }
+}
+
+// 前台的子进程跑着的时候：键盘来的信号（Ctrl+C、Ctrl+\）归它，这边只当没看见。装的是空的处理函数而不是“不理”：后者会传给子进程
+pub const Front = struct {
+    old: [2]signals.Old = .{ .{}, .{} },
+
+    pub fn begin() Front {
+        if (posix.wasi) return .{};
+        return .{ .old = .{ signals.on(signals.int, on_key), signals.on(signals.quit, on_key) } };
+    }
+
+    pub fn end(self: *const Front) void {
+        if (posix.wasi) return;
+        signals.restore(signals.int, &self.old[0]);
+        signals.restore(signals.quit, &self.old[1]);
+    }
+};
+
+fn on_key(_: i32, _: *anyopaque, _: *anyopaque) void {}
+
+fn on_stop(sig: i32, _: *anyopaque, _: *anyopaque) void {
+    if (!note_stop()) os_exit_now((128 + sig) as u8); // 又来一次：马上结束，退出码同被信号结束的
 }
 
 // 不收掉子进程、限时等它结束：等 pidfd 可读（Linux 5.3 以后；开不了的旧内核、macOS 不限时）
@@ -250,7 +282,7 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         _ = posix_spawnattr_setflags(&attr, 0x84);
     } else if (detached) { // 自己一个会话：后台的不跟终端
         _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80);
-    } else {
+    } else if (cmd.stdin != .inherit or cmd.stdout != .inherit or isatty(0) == 0) { // 共用终端的留在同一个组里：不然一读终端就被停住（SIGTTIN），Ctrl+C 也到不了
         _ = posix_spawnattr_setflags(&attr, 2); // POSIX_SPAWN_SETPGROUP
         _ = posix_spawnattr_setpgroup(&attr, 0); // 自己一个进程组（kill 整组）
     }
@@ -440,6 +472,7 @@ extern fn posix_spawnattr_init(attr: *[42]u64) i32;
 extern fn posix_spawnattr_destroy(attr: *[42]u64) i32;
 extern fn posix_spawnattr_setflags(attr: *[42]u64, flags: i16) i32;
 extern fn posix_spawnattr_setsigdefault(attr: *[42]u64, set: *const [16]u64) i32;
+extern fn isatty(fd: i32) i32;
 extern fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;

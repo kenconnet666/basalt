@@ -875,7 +875,7 @@ pub const builtins = [_]Doc{
         .name = "min",
         .line = 1515,
         .column = 5,
-        .text = "`#min(a, b)` / `#max(a, b)` —— 两个数落到同一个类型上取小 / 大；浮点有 NaN 时取不是 NaN 的那个 —— `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum`"
+        .text = "`#min(a, b)` / `#max(a, b)` —— 两个数落到同一个类型上取小 / 大（几支都是字面量的 `if` 照另一边的落：`#min(w, if (big) 48 else 96)`）；浮点有 NaN 时取不是 NaN 的那个 —— `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum`"
     },
     .{
         .name = "offset_of",

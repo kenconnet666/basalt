@@ -10,7 +10,8 @@ Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程�
 不会把父进程别的可继承句柄漏过去）；每个子进程放进一个作业对象，kill 用 TerminateJobObject 连孙进程一起结束；
 打包的应用（商店版的 pwsh、python）不许创建时就放进作业，先挂起、放进去、再放行；
 管道是命名管道（父进程这头在事件版里是 overlapped、接完成端口，子进程那头是普通的）。
-Linux、macOS：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道带 CLOEXEC（posix.pipe_cloexec）。
+Linux、macOS：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL——标准输入输出都是这边的终端的例外：
+留在同一个组里才读得了终端、收得到 Ctrl+C，kill 只结束它自己；管道带 CLOEXEC（posix.pipe_cloexec）。
 等结束：阻塞版 WaitForSingleObject / waitpid；事件版 Windows 用 RegisterWaitForSingleObject（线程池的回调把完成包投进完成端口），
 Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 伪终端（Command.terminal）：子进程以为对面是真的终端——有颜色、能全屏、一个个按键地读（终端模拟器、要跑交互程序的用）：
@@ -22,8 +23,9 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 
 Windows 是 ConPTY（CreatePseudoConsole，Windows 10 1809 起），POSIX 是 /dev/ptmx、posix_openpt 那一对，子进程自己一个会话、拿它当控制终端。
 后台进程（spawn_detached，常驻的服务用）：不进作业、不跟着父进程的控制台 / 终端，父进程不等它。
+本进程被要求停下（Ctrl+C、关终端、kill）：catch_stop 接过来自己收尾。
 边界（自己定的）：等结束不响应取消（要停先 kill 再 wait）；退出码 Linux 上被信号结束的是 128 + 信号号（同 shell）；
-环境变量跟着父进程，Command.env 里给的那几个改了再给它（父进程自己的不动；还没做：信号）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
+环境变量跟着父进程，Command.env 里给的那几个改了再给它（父进程自己的不动）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
 *//
 
 import builtin;
@@ -33,6 +35,7 @@ import std.core.text.ascii;
 import std.heap;
 import std.core.time;
 import std.core.collections.{List, RawList};
+import std.thread.sync.{Event};
 import ..event.group.{Group};
 import ..fs.{File, Io};
 import ..path.{exe_suffix, list_sep};
@@ -107,6 +110,15 @@ pub const Child = struct {
 // 起一个子进程
 pub fn spawn(io: Io, cmd: Command) !Child {
     return io.process_spawn(&cmd);
+}
+
+// 在前台跑一个程序到它结束，给退出码（同 C 的 system、shell 起程序）：标准流、终端都是它的，Ctrl+C 归它管——这边不跟着死，
+// 等得到它收完尾。包着别的程序跑的命令（build && run、包管理器跑脚本）用这个，不用 spawn 再 wait
+pub fn run_foreground(io: Io, cmd: Command) !u32 {
+    const front = Front.begin();
+    defer front.end();
+    var c = try spawn(io, cmd);
+    return c.wait(io);
 }
 
 // 起一个后台进程，不等它（常驻的服务：句柄当场放掉，父进程退了它照跑）。Windows：不进作业、能脱离父进程所在的作业就脱离，
@@ -397,6 +409,30 @@ pub fn exit(code: u8) noreturn {
 // 进程已经卡死时用（别的线程拿着堆锁、加载器锁不放，exit 的收尾会跟着卡住），比如测试的看门狗
 pub fn exit_now(code: u8) noreturn {
     os_exit_now(code);
+}
+
+var stop_asked: Event = .{};
+var stop_caught: u32 = 0;
+
+// 有人要这个程序停下——Ctrl+C、关掉终端窗口、kill（SIGTERM）、注销关机——平时系统直接结束进程；要先收尾的（服务把手上的请求做完、
+// 写到一半的文件写好）接过来：从这时起不结束，给的事件变成 set，收尾、退出由程序自己做。
+//
+//     const stop = process.catch_stop();
+//     while (!stop.is_set()) { … }        // 循环里看一眼；没别的事就 stop.wait()（占着这个线程，协程里经 io.run_blocking）
+//
+// 接过来以后再来一次就照平时的样子马上结束：收尾卡住了，再按一次 Ctrl+C 停得下来。叫几次都是同一个事件。
+// 关窗口、注销关机时系统只等几秒（Windows 5 秒），到时间照样结束。子进程不归它：Windows 上同一个控制台里的子进程也收到 Ctrl+C，
+// Linux、macOS 上共用终端的也是，别的（接了管道的）自己一个进程组、收不到，要停它用 Child.kill。WASI 没有信号：事件永远不来
+pub fn catch_stop() *Event {
+    if (#atomic_rmw(&stop_caught, .xchg, 1, .acq_rel) == 0) os_catch_stop();
+    return &stop_asked;
+}
+
+// 系统的那边（信号处理函数、控制台的线程）叫：头一次记下来、给 true；已经在收尾了给 false。只碰原子量和唤醒，信号处理函数里能叫
+pub fn note_stop() bool {
+    if (stop_asked.is_set()) return false;
+    stop_asked.set();
+    return true;
 }
 
 // ---------------------------------------------------------------- 环境变量

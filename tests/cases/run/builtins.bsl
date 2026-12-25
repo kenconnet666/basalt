@@ -7,10 +7,11 @@
 // #output: bits: 3 28 4 64 1 8
 // #output: minmax: -2 9 1.5 200
 // #output: minmax const: 16 true 3
+// #output: minmax if: 48 0.5
 // #output: builtin: true true true
 // #output: bit_cast: 3fc00000 3f800000 2 1.5
 // #output: layout: true true true 5 5 32
-// #output: src: 29 where_am_i true
+// #output: src: 30 where_am_i true
 // #output: math: 1.4142 3 -3 -2 3 7.00 1.5 2.0 -2 2.5
 import std.io;
 import builtin;
@@ -71,6 +72,8 @@ pub fn main() void {
     const scan = #max(16, #min(8, 4));
     const Wide = #Vector(#max(4, #lanes(u8)), u8);
     io.println($"minmax const: {#max(scan, 2) as u32} {#size_of(Wide) == #max(4, #lanes(u8))} {#min(3, 7) as u8}");
+    // 几支都是字面量的 if 照另一边的类型落，写在哪边都行
+    io.println($"minmax if: {#min(x, if (m > 0) 48 else 96)} {#max(if (m > 0) 0.5 else if (m < 0) 1 else 2, 0.25 as f32)}");
     io.println($"builtin: {builtin.arch.len != 0} {#tag_name(builtin.os).len != 0} {comptime builtin.libc.len != 0}"); // 编译期常量（import builtin；架构是名字、系统按 #tag_name 看：别的架构、系统也是 true）
 
     const f: f32 = 1.5;

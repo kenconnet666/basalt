@@ -16,8 +16,14 @@ pub fn on_arith(site: *const Site) *hir.Expr {
     const tt = b.tt();
     const floats = name == "min" or name == "max";
     if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
-    var a = check(b, args[0], null);
-    var c = check(b, args[1], null);
+    // 几支都是字面量的 if（#min(w, if (big) 48 else 96)）自己没有类型：先查另一边，照它的落
+    const late = branches_literal(args[0]) and !branches_literal(args[1]);
+    const first = check(b, args[if (late) 1 else 0], null);
+    const other = args[if (late) 0 else 1];
+    const lands = branches_literal(other) and (first.ty.is_int() or first.ty.is_float());
+    const second = check(b, other, if (lands) first.ty else null);
+    var a = if (late) second else first;
+    var c = if (late) first else second;
     if (a.ty.data == .vector and floats) { // #min / #max 也接向量（逐个分量，另一边是标量时广播）
         c = broadcast(b, c, a.ty);
     } else if (c.ty.data == .vector and floats) {
@@ -53,6 +59,13 @@ pub fn on_arith(site: *const Site) *hir.Expr {
         else if (name == "checked_sub") .checked_sub
         else .checked_mul;
     return intrinsic(b, tt.optional(a.ty), s, op, &.{ a, c });
+}
+
+fn branches_literal(n: *ast.Node) bool {
+    if (n.data != .if_expr) return false;
+    const i = n.data.if_expr;
+    const other = i.otherwise ?? return false;
+    return (literal_tree(i.then) or branches_literal(i.then)) and (literal_tree(other) or branches_literal(other));
 }
 
 // 结果是 u32

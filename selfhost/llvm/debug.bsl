@@ -356,8 +356,9 @@ fn inline_subprogram(e: *Emitter, f: *hir.Function) *Md {
     const df = file(e, f.unit);
     const sty = e.api.di_builder_create_subroutine_type(d.di, df, null, 0, 0);
     const ln = e.line(fn_span(e, f));
+    const name = if (f.symbol.len != 0) f.symbol else f.display; // 带着模块，同别的函数：调用栈、剖析里看得出是哪的
     const sp = e.api.di_builder_create_function(
-        d.di, df, f.display.ptr, f.display.len, "", 0, df, ln, sty, 1, 1, ln, flag_prototyped,
+        d.di, df, name.ptr, name.len, "", 0, df, ln, sty, 1, 1, ln, flag_prototyped,
         if (e.opts.optimized) 1 else 0
     );
     d.inline_sps.put(e.a, f, sp);

@@ -175,11 +175,10 @@ fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
     }
     if (argv.items.len == 0) return 1;
     io.stdout().flush() catch {};
-    var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
+    return #trunc(u8, process.run_foreground(io.blocking(), .{ .argv = argv.items }) catch {
         io.eprintln($"basalt: can't run {argv.items[0]}");
         return 1;
-    };
-    return #trunc(u8, child.wait(io.blocking()));
+    });
 }
 
 // 不经常驻进程：起 basalt-core 跑这条命令（标准流跟着终端）
@@ -188,9 +187,8 @@ fn local(a: mem.Allocator, core: []const u8, argv: []const []const u8) u8 {
     defer cmd.deinit();
     cmd.push(core);
     cmd.append_slice(argv[1..]);
-    var child = process.spawn(io.blocking(), .{ .argv = cmd.items }) catch {
+    return #trunc(u8, process.run_foreground(io.blocking(), .{ .argv = cmd.items }) catch {
         io.eprintln($"basalt: can't run {core}");
         return 1;
-    };
-    return #trunc(u8, child.wait(io.blocking()));
+    });
 }

@@ -29,7 +29,7 @@ export fn bs_crash_install() void {
         _ = SetUnhandledExceptionFilter(on_exception);
     } else {
         var act = Action{};
-        act.set(on_signal);
+        act.set(on_signal, action_flags);
         for sig in signals { _ = sigaction(sig, &act, null); }
     }
 }
@@ -214,12 +214,28 @@ const flags_offset: usize = if (darwin) 12
 const Action = struct {
     words: [48]usize = #zero([48]usize),
 
-    fn set(self: *Action, handler: Handler) void {
+    fn set(self: *Action, handler: Handler, flags: u32) void {
         const bytes = &self.words as [*]u8;
         ((bytes + handler_offset) as *usize).* = #int_from_ptr(handler);
-        ((bytes + flags_offset) as *u32).* = action_flags;
+        ((bytes + flags_offset) as *u32).* = flags;
     }
 };
+
+const has_signals = builtin.os == .linux or darwin;
+
+// 别的模块装信号处理函数也经这里（std.sys.signals；运行时的模块不引别的包，所以是 C 的接口）：struct sigaction 的布局只认一次。
+// 原来的放进 old；起它的人让它别理这个信号（nohup 的 SIGHUP）时给真
+export fn bs_signal_set(sig: i32, handler: Handler, flags: u32, old: *Action) bool {
+    if (!has_signals) return false;
+    var act = Action{};
+    act.set(handler, flags);
+    if (sigaction(sig, &act, old) != 0) return false;
+    return ((&old.words as [*]u8 + handler_offset) as *usize).* == 1; // SIG_IGN
+}
+
+export fn bs_signal_put(sig: i32, old: *const Action) void {
+    if (has_signals) _ = sigaction(sig, old, null);
+}
 
 // siginfo：si_code 在第三个 int（MIPS 是第二个）；si_addr 在 Linux 64 位的 16、32 位的 12，Darwin 的 24
 const code_offset: usize = if (mips) 4 else 8;

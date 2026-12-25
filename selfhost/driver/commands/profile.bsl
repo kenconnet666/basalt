@@ -1,59 +1,86 @@
 //*
 basalt profile：时间花在哪。每毫秒看一眼正在跑的程序在执行什么（std/diag/debugger/profile.bsl），不用改它、不用重编，发布版一样。
 
+    basalt profile app.bsl [-- 参数…]            // 按发布版编出来跑，从头采到它结束
     basalt profile 1234 [--seconds=10]          // 正在跑的进程
     basalt profile --run app.exe 参数…           // 起一个，从头采到它结束
     basalt profile … --self                     // 按函数自己花的排（默认连它调的一起算）
     basalt profile … --lines                    // 按源码的行
     basalt profile … --tree [--min=1]           // 从 main 往下的调用树，占不到 --min% 的不列
     basalt profile … --folded=out.txt           // 火焰图的数据（一行一个栈和次数）：speedscope、flamegraph.pl、inferno 都能打开
+    basalt profile … --cpuprofile=out.cpuprofile // 连时间一起：VS Code 直接打开（表和火焰图，点得到源码）、浏览器的开发者工具、speedscope
+
+按 Ctrl+C 就停下采、把采到的报出来（起的程序在同一个终端里，也收到它）。
+.cpuprofile 是 V8 的格式（自己定的：现成的工具最多；VS Code、浏览器都认）：调用树的节点、每次采样落在哪个节点、隔了多少微秒。几个线程的各在
+自己名字的节点底下，没有线程在跑的那段是 (idle)。多写了一样别的工具不看的：节点的 lineTotals，这一行（连它调的一起）有几次。
 *//
 import std.io;
+import std.io.process;
 import std.core.mem;
 import std.core.fmt;
+import std.core.json;
 import std.core.collections.{List, HashMap, RawList};
 import std.diag.log;
+import std.lsp;
 import std.thread;
+import std.thread.sync.{Event};
 import std.core.time;
 import std.diag.sym.frame.{Frame};
 import std.diag.debugger;
 import std.diag.debugger.{Debugger};
 import std.diag.debugger.profile;
 import std.diag.debugger.profile.{Profile};
+import basalt.driver.build;
 
 const usage =
-    \\usage: basalt profile <pid> [options]
+    \\usage: basalt profile [options] <file.bsl> [-- args...]     build it with --release and run it
     \\       basalt profile [options] --run <program> [args...]
-    \\options: --seconds=N (5; with --run until it ends) --every=µs (1000) --self | --lines | --tree [--min=percent]
-    \\         --top=N (40) --folded=file (stacks for a flame graph)
+    \\       basalt profile [options] <pid>
+    \\options: --seconds=N (5; until it ends for a program it starts) --every=µs (1000) --self | --lines | --tree [--min=percent]
+    \\         --top=N (40) --folded=file (stacks for a flame graph) --cpuprofile=file (VS Code, browser devtools, speedscope)
+    \\Ctrl+C stops looking and prints what it has.
 ;
 
 const View = enum { functions, own, lines, tree };
 const Options = struct {
     pid: u32 = 0,
     run: []const []const u8 = &.{},
+    source: []const u8 = "", // 编它再跑
     seconds: u32 = 0,
     every: u32 = 1000,
     view: View = .functions,
     min: u32 = 1,
     top: usize = 40,
     folded: []const u8 = "",
+    cpuprofile: []const u8 = "",
 };
 
 pub fn profile_cmd(a: mem.Allocator, args: []const []const u8) u8 {
-    const o = parse(args) ?? {
+    var o = parse(args) ?? {
         io.eprintln(usage);
         return 1;
     };
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    if (o.run.len == 0) return look(al, &o, o.pid);
-    var child = io.process.spawn(io.blocking(), .{ .argv = o.run }) catch |e| {
+    if (o.source.len != 0) {
+        build.add_toolchain_to_path(al);
+        const r = build.build(a, o.source, .{ .release = true, .package_target = true });
+        defer build.free_result(a, r);
+        if (!r.ok) return 1;
+        const argv = mem.alloc(al, []const u8, o.run.len + 1);
+        argv[0] = mem.dupe(al, u8, r.exe);
+        mem.copy_disjoint(argv[1..], o.run);
+        o.run = argv;
+    }
+    const stop = process.catch_stop(); // Ctrl+C：停下来报，不是跟着死
+    if (o.run.len == 0) return look(al, &o, o.pid, stop);
+    var child = process.spawn(io.blocking(), .{ .argv = o.run }) catch |e| {
         log.err($"can't run {o.run[0]}: {#error_name(e)}");
         return 1;
     };
-    const code = look(al, &o, child.id());
+    const code = look(al, &o, child.id(), stop);
+    if (stop.is_set() or o.seconds != 0) child.kill(io.blocking()); // 不采了：不等它自己结束
     _ = child.wait(io.blocking());
     return code;
 }
@@ -61,7 +88,8 @@ pub fn profile_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 fn parse(args: []const []const u8) ?Options {
     var o = Options{};
     for x, i in args, [0..) {
-        if (x == "--run") {
+        if (x == "--run" or x == "--") {
+            if ((x == "--") != (o.source.len != 0)) return null; // -- 后面是给源码编出来的程序的参数
             o.run = args[i + 1 ..];
             break;
         }
@@ -70,12 +98,14 @@ fn parse(args: []const []const u8) ?Options {
         else if (number(x, "--min=")) |n| o.min = n
         else if (number(x, "--top=")) |n| o.top = n as usize
         else if (x.starts_with("--folded=")) o.folded = x["--folded=".len..]
+        else if (x.starts_with("--cpuprofile=")) o.cpuprofile = x["--cpuprofile=".len..]
+        else if (x.ends_with(".bsl")) o.source = x
         else if (x == "--self") o.view = .own
         else if (x == "--lines") o.view = .lines
         else if (x == "--tree") o.view = .tree
         else o.pid = fmt.parse_int(u32, x, 10) catch return null;
     }
-    return if (o.pid == 0 and o.run.len == 0) null else o;
+    return if (o.pid == 0 and o.run.len == 0 and o.source.len == 0) null else o;
 }
 
 fn number(x: []const u8, name: []const u8) ?u32 {
@@ -83,7 +113,7 @@ fn number(x: []const u8, name: []const u8) ?u32 {
     return fmt.parse_int(u32, x[name.len..], 10) catch null;
 }
 
-fn look(a: mem.Allocator, o: *const Options, pid: u32) u8 {
+fn look(a: mem.Allocator, o: *const Options, pid: u32, stop: *Event) u8 {
     var opened = debugger.observe(a, pid);
     for _ in [0..200) { // 刚起的：系统还在装它的模块，看不进去，等一等
         if (o.run.len == 0) break;
@@ -97,7 +127,7 @@ fn look(a: mem.Allocator, o: *const Options, pid: u32) u8 {
     };
     defer d.deinit();
     const seconds: f64 = if (o.seconds != 0) o.seconds as f64 else if (o.run.len != 0) 1e6 else 5;
-    var p = profile.record(&d, a, .{ .seconds, .every_us = o.every }) catch |e| {
+    var p = profile.record(&d, a, .{ .seconds, .every_us = o.every, .stop }) catch |e| {
         log.err($"reading process {pid} failed: {#error_name(e)}");
         return 1;
     };
@@ -118,6 +148,13 @@ fn look(a: mem.Allocator, o: *const Options, pid: u32) u8 {
             return 1;
         };
         io.println($"{o.folded}: open it at speedscope.app, or turn it into a flame graph with flamegraph.pl");
+    }
+    if (o.cpuprofile.len != 0) {
+        write_cpuprofile(a, &p, &names, o.every, o.cpuprofile) catch |e| {
+            log.err($"can't write {o.cpuprofile}: {#error_name(e)}");
+            return 1;
+        };
+        io.println($"{o.cpuprofile}: open it in VS Code, in the browser's devtools or at speedscope.app");
     }
     return 0;
 }
@@ -187,32 +224,66 @@ fn added(a: mem.Allocator, name: []const u8, rows: *HashMap([]const u8, *Row), l
     return r;
 }
 
-const Node = struct { name: []const u8, own: u32 = 0, total: u32 = 0, kids: RawList(*Node) = .{} };
+const LineHits = struct { line: u32, own: u32 = 0, total: u32 = 0 };
 
-fn tree(a: mem.Allocator, p: *const Profile, names: *Names, o: *const Options) void {
-    var root = Node{ .name = "" };
+const Node = struct {
+    name: []const u8, file: []const u8 = "", id: u32 = 0, own: u32 = 0, total: u32 = 0, kids: RawList(*Node) = .{},
+    lines: RawList(LineHits) = .{}, // 在它里面执行到（或者从哪几行调出去）的行
+
+    fn on_line(n: *Node, a: mem.Allocator, line: u32, own: bool) void {
+        for *x in n.lines.items {
+            if (x.line != line) continue;
+            x.total += 1;
+            if (own) x.own += 1;
+            return;
+        }
+        n.lines.push(a, .{ .line, .own = if (own) 1 else 0, .total = 1 });
+    }
+};
+
+// 所有的栈合成一棵调用树；threads：几个线程的各在自己的节点底下。leaves 是每次采样落在的节点
+fn grow(a: mem.Allocator, p: *const Profile, names: *Names, threads: bool, leaves: []*Node) *Node {
+    const root = mem.create(a, Node);
+    root.* = .{ .name = "(root)", .id = 1 };
+    var count: u32 = 1;
     @allow(.deinit) // 在区里
     var frames: RawList(*const Frame) = .{};
-    for s in p.stacks.items {
+    for s, *leaf in p.stacks.items, leaves {
         names.stack(p.stack(s), &frames);
-        var at = &root;
+        var at = root;
         at.total += 1;
+        if (threads and p.names.count > 1) {
+            const name = p.names.get(s.tid) ?? "";
+            const shown = if (name.len != 0) name
+                else if (s.tid == p.stacks.items[0].tid) "main thread" else fmt.alloc_print(a, $"thread {s.tid}");
+            at = kid(a, at, shown, "", &count);
+            at.total += 1;
+        }
         var i = frames.items.len;
         while (i > 0) {
             i -= 1;
-            at = kid(a, at, frames.items[i].func);
+            const f = frames.items[i];
+            at = kid(a, at, f.func, f.file, &count);
             at.total += 1;
+            if (f.line != 0) at.on_line(a, f.line, i == 0);
         }
         at.own += 1;
+        leaf.* = at;
     }
-    io.println(" total    self");
-    show(&root, root.total, 0, o.min);
+    return root;
 }
 
-fn kid(a: mem.Allocator, n: *Node, name: []const u8) *Node {
-    for k in n.kids.items { if (k.name == name) return k; }
+fn tree(a: mem.Allocator, p: *const Profile, names: *Names, o: *const Options) void {
+    const root = grow(a, p, names, false, mem.alloc(a, *Node, p.stacks.items.len));
+    io.println(" total    self");
+    show(root, root.total, 0, o.min);
+}
+
+fn kid(a: mem.Allocator, n: *Node, name: []const u8, file: []const u8, count: *u32) *Node {
+    for k in n.kids.items { if (k.name == name and k.file == file) return k; }
     const k = mem.create(a, Node);
-    k.* = .{ .name };
+    count.* += 1;
+    k.* = .{ .name, .file, .id = count.* };
     n.kids.push(a, k);
     return k;
 }
@@ -228,6 +299,87 @@ fn show(n: *Node, all: u32, depth: u32, min: u32) void {
         io.println($"{k.total as f64 / all as f64 * 100:5.1}%  {k.own as f64 / all as f64 * 100:5.1}%  {shown}{k.name}");
         show(k, all, if (big > 1) depth + 1 else depth, min);
     }
+}
+
+// V8 的 .cpuprofile：字段名照它的（驼峰，行从 0 数）
+const CallFrame = struct {
+    function_name: []const u8,
+    script_id: []const u8,
+    url: []const u8,
+    line_number: i64,
+    column_number: i64
+};
+const Tick = struct { line: u32, ticks: u32 };
+const Saved = struct {
+    id: u32, call_frame: CallFrame, hit_count: u32, children: []const u32, position_ticks: []const Tick,
+    line_totals: []const Tick
+};
+const CpuProfile = struct {
+    nodes: []const Saved,
+    start_time: u64,
+    end_time: u64,
+    samples: []const u32,
+    time_deltas: []const u64
+};
+
+fn write_cpuprofile(a: mem.Allocator, p: *const Profile, names: *Names, every_us: u32, path: []const u8) !void {
+    const leaves = mem.alloc(a, *Node, p.stacks.items.len);
+    const root = grow(a, p, names, true, leaves);
+    var last: u32 = 1;
+    for x in leaves { last = #max(last, x.id); }
+    const idle = mem.create(a, Node);
+    idle.* = .{ .name = "(idle)", .id = last + 1 };
+    root.kids.push(a, idle);
+    @allow(.deinit) // 都在区里
+    var samples: RawList(u32) = .{};
+    @allow(.deinit)
+    var deltas: RawList(u64) = .{};
+    var at: u64 = 0;
+    const step: Fn(u32, u64) void = |id, t| => {
+        samples.push(a, id);
+        deltas.push(a, t - at);
+        at = t;
+    };
+    for s, x in p.stacks.items, leaves {
+        // 隔得久了：中间没有线程在跑
+        if (s.at_us > at + every_us as u64 * 4) step(idle.id, if (samples.items.len == 0) 0 else at + every_us as u64);
+        step(x.id, #max(at, s.at_us));
+    }
+    @allow(.deinit)
+    var nodes: RawList(Saved) = .{};
+    save(a, root, &nodes);
+    @allow(.deinit)
+    var out: RawList(u8) = .{};
+    var w = io.ListWriter{ .list = &out, .a };
+    try json.write_with(w.writer(), CpuProfile{
+        .nodes = nodes.items, .start_time = 0, .end_time = p.ms * 1000, .samples = samples.items,
+        .time_deltas = deltas.items
+    }, .{ .case = .camel });
+    try io.write_file(io.blocking(), path, out.items);
+}
+
+fn save(a: mem.Allocator, n: *const Node, out: *RawList(Saved)) void {
+    const kids = mem.alloc(a, u32, n.kids.items.len);
+    for *id, k in kids, n.kids.items { id.* = k.id; }
+    const own = mem.alloc(a, Tick, n.lines.items.len);
+    const total = mem.alloc(a, Tick, n.lines.items.len);
+    var most = LineHits{ .line = 1 }; // 点过去停在它里面最花时间的那一行：调试信息里没有函数从哪一行开始
+    for x, i in n.lines.items, [0..) {
+        own[i] = .{ .line = x.line, .ticks = x.own };
+        total[i] = .{ .line = x.line, .ticks = x.total };
+        if (x.total > most.total) most = x;
+    }
+    const url = if (n.file.len == 0) "" else lsp.path_to_uri(a, n.file) catch "";
+    out.push(a, .{
+        .id = n.id,
+        .call_frame = .{
+            .function_name = n.name, .script_id = "0", .url,
+            .line_number = if (url.len == 0) -1 else most.line as i64 - 1,
+            .column_number = if (url.len == 0) -1 else 0
+        },
+        .hit_count = n.own, .children = kids, .position_ticks = own, .line_totals = total
+    });
+    for k in n.kids.items { save(a, k, out); }
 }
 
 fn write_folded(a: mem.Allocator, p: *const Profile, names: *Names, path: []const u8) !void {

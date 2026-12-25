@@ -52,6 +52,9 @@ void bs_panic_stack(void); // panic 打调用栈（std.diag.runtime.crash：同�
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
 void bs_rt_init(int argc, char **argv); // std.sys.startup 保存参数、设置哈希种子
 void bs_crash_install(void); // std.diag.runtime.crash：装崩溃处理（开了消毒器时只把标准输出改成不缓冲）
+// std.diag.runtime.crash：装 / 放回一个信号的处理函数（std.sys.signals 用；old 是 48 个机器字，放得下哪个 C 库的 struct sigaction）
+bool bs_signal_set(int sig, void (*handler)(int, void *, void *), unsigned flags, void *old);
+void bs_signal_put(int sig, const void *old);
 void bs_hot_start(void); // std.diag.hot：basalt run --hot 编的起等补丁的线程（builtin.hot 时 std.sys.startup 调）
 char **bs_rt_args(int *argc); // main 拿到的命令行参数（std 的 process.args 在 Linux 上读它）
 // 每个线程开头 / 结束前调（std.thread 起的线程；C 库自己开的线程经钩子 bs_thread_attach / bs_thread_leave）：

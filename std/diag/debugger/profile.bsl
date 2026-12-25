@@ -11,18 +11,21 @@
 - 只记地址，全采完了才查符号。
 没有硬件计数器的采样那么细（那个由处理器数够多少次事件触发，还能按缓存没命中来采），但不要驱动、不要管理员。
 *//
+import builtin;
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{HashMap, RawList};
 import std.thread;
+import std.thread.sync.{Event};
 
 pub const How = struct {
     seconds: f64 = 5,
     every_us: u32 = 1000,
     depth: usize = 256, // 一个栈最多几层
+    stop: ?*Event = null, // 来了就不采了，手上的照样给（Ctrl+C：process.catch_stop()）
 };
 
-pub const Stack = struct { tid: u32, from: u32, len: u32 }; // pcs[from .. from + len]
+pub const Stack = struct { tid: u32, from: u32, len: u32, at_us: u64 = 0 }; // pcs[from .. from + len]；从开始采起过了多久
 
 pub const Profile = struct {
     arena: mem.Arena,
@@ -30,6 +33,7 @@ pub const Profile = struct {
     stacks: RawList(Stack) = .{},
     rounds: u32 = 0, // 看了几轮
     ms: u64 = 0,
+    names: HashMap(u32, []const u8) = .{}, // 采到过的线程叫什么（thread.spawn 的 .name；没起名是空的）
     exports: HashMap(u64, []const u8) = .{}, // 没有符号的地址（系统库）是哪个导出的函数：要读目标的内存，得在它退出以前查
 
     pub fn deinit(self: *Profile) void {
@@ -68,6 +72,7 @@ pub fn record(d: *Debugger, a: mem.Allocator, how: How) !Profile {
     while (true) {
         const now = start.elapsed().ns;
         if (now >= until) break;
+        if (how.stop) |x| { if (x.is_set()) break; }
         if (now - listed >= relist_ms * 1_000_000) {
             listed = now;
             os_list_threads(d) catch break;
@@ -94,7 +99,13 @@ pub fn record(d: *Debugger, a: mem.Allocator, how: How) !Profile {
                 if (has_symbols(d, at) or p.exports.contains(at)) continue;
                 p.exports.put(k, at, os_export_name(d, k, at) ?? "");
             }
-            p.stacks.push(k, .{ .tid, .from, .len = frames.len as u32 });
+            p.stacks.push(k, .{ .tid, .from, .len = frames.len as u32, .at_us = now / 1000 });
+            if (!p.names.contains(tid)) {
+                const name = d.thread_info(k, tid).name;
+                // Linux 上没起名的线程叫程序的名字：同主线程一样的不算起过名
+                const own = builtin.os == .linux and (tid == d.pid or name == d.thread_info(k, d.pid).name);
+                p.names.put(k, tid, if (own) "" else name);
+            }
         }
         const spent = start.elapsed().ns - now;
         const every = how.every_us as u64 * 1000;

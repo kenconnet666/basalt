@@ -3403,7 +3403,7 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
     try #expect(ir.index_of("!DILocalVariable(name: \"total\"") != null);
     try #expect(ir.index_of("!DILocalVariable(name: \"k\", arg: 1") != null);
     try #expect(ir.index_of("name: \"dbg_main.Point\"") != null); // 类型按符号名
-    try #expect(ir.index_of("!DISubprogram(name: \"twice(") != null); // 按回调参数特化的函数保留调用处的内联位置
+    try #expect(ir.index_of("!DISubprogram(name: \"dbg_main.twice(") != null); // 名字带着模块；按回调参数特化的函数保留调用处的内联位置
     try #expect(ir.index_of("inlinedAt:") != null);
 }
 
