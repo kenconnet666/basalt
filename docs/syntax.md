@@ -341,6 +341,10 @@ uint32_t basalt_version(void) { return 1; }
 - **basalt 之间的调用不守 C 的调用约定**：切片拆成两个参数，`!T` / `?T` 用两个寄存器返回，大返回值直接写进目标位置（`var x = make();` 不经临时）；
   `export` / `extern`、`*fn` 函数指针、给 C 的回调走 C 的调用约定（按 clang 算的，[daemon.md](daemon.md) 第 2.2 节）。语言没有异常：所有函数都是 `nounwind`。
 - `noalias` 参数：`fn axpy(noalias dst: []f32, src: []const f32, a: f32) void`，调用方保证不重叠（不查）；IR 里就是 `noalias`。语言不按类型假设不重叠（没有 TBAA）。
+  只修饰指针（`*T`、`[*]T`）和切片的参数（切片是它的那个指针带 `noalias`），写在别的类型上是错（S025）。它值多少：
+  `for x, i in src, [0..) { dest[i] = x; }` 这样的循环，没有它时优化器要防着两串重叠、只能一个个拷；有了就认成一次 `memcpy`
+  （`std.core.mem.copy_disjoint` 就是这么写的；`tests/codegen/memory.bsl` 的 `blit` 盯着）。保证错了（实际重叠）是未定义行为，
+  拿不准就不写。
 - 多个返回值用结构体：`fn bounds(xs: []const f32) struct { lo: f32, hi: f32 }` → 返回一个生成的结构体 `geo_bounds_Result`，配第 3 节的解构用。外面包着 `?`、`!` 也能就地写：`fn find(…) ?struct { at: usize, exact: bool }`（2026-12-22）。
 - 具名函数和方法写成 `fn square(x: u32) u32 { return x * x; }`。`void` 函数直接执行语句。旧的 `fn … => …;` 报 P001，`basalt fix` 可以展开函数体。lambda 和 `switch` 分支保留 `=>`。
 

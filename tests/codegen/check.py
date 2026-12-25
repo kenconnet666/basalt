@@ -35,6 +35,23 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def top_level_args(text):
+    """text 从 '(' 开始：括号里按最外层的逗号分开的各项（参数的属性里自己带括号：captures(none)、dereferenceable(8)）"""
+    depth, start, out = 0, 1, []
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                out.append(text[start:i].strip())
+                return [x for x in out if x]
+        elif ch == "," and depth == 1:
+            out.append(text[start:i].strip())
+            start = i + 1
+    return out
+
+
 def check_ir(path, release):
     ir = path.read_text(encoding="utf-8")
     operations = {
@@ -746,6 +763,14 @@ def check_memory(compiler, root, release):
     require(update, "missing update")
     for op in ("load", "store"):
         require(len(re.findall(rf"{op} volatile i32[^\n]*align 1\b", update[0])) == 1, update[0])
+    # noalias 的参数：切片的那个指针带 noalias（第一个参数），没写的不带；发布版里拷贝的循环成了一次 memcpy
+    blit = re.search(r"^define [^\n]*@memory\.blit\(.*?^\}", ir, re.M | re.S)
+    require(blit, "missing blit")
+    params = top_level_args(blit[0].split("@memory.blit", 1)[1])
+    # 发布版里没用到的长度参数会被优化器去掉，所以不数个数：第一个带，其余的都不带
+    require("noalias" in params[0] and not any("noalias" in x for x in params[1:]), params)
+    if release:
+        require("llvm.memcpy" in blit[0] or "llvm.memmove" in blit[0], blit[0])
     value = run(exe)
     require(value == "memory 42 1 24\n", value)
     force = run(exe, *(["x"] * 7), code=101)

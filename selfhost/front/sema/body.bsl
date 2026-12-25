@@ -648,6 +648,20 @@ fn check_body(c: *Checker, func: *hir.Function) void {
         b.names.push(c.al(), .{ .name = p.name, .local = p });
     }
     const f = func.decl;
+    // noalias 说的是“这个参数指着的内存和别的参数不重叠”：只有指针、切片有指着的东西
+    for dp in f.params {
+        if (!dp.is_noalias) continue;
+        for p in func.params {
+            if (p.name != dp.name or p.ty.data == .pointer or p.ty.data == .slice) continue;
+            c.err(
+                "S025", b.at(dp.span),
+                fmt.alloc_print(
+                    c.al(),
+                    $"'noalias' is for a pointer or slice parameter (what it points at doesn't overlap the other parameters), not {tname(&b, p.ty)}"
+                )
+            );
+        }
+    }
     // 泛型参数（$T）也不许和这个模块里的名字重名：fn f(args: $A) 里 A 盖住了模块的 A，后面 A.xxx 的报错会指到不相干的地方
     for dp in f.params {
         var tvars = RawList([]const u8){};

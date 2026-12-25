@@ -21,6 +21,12 @@ fn increment(items: []u32, counter: *usize) void {
     items[position(counter)] += 7;
 }
 
+// noalias：调用方保证两串不重叠。IR 里 dest 的指针带 noalias，发布版里这个循环成了一次 memcpy
+@inline(.never)
+fn blit(noalias dest: []u32, src: []const u32) void {
+    for x, i in src, [0..) { dest[i] = x; }
+}
+
 @inline(.never)
 fn at(items: []const u32, i: usize) u32 {
     return items[i];
@@ -147,6 +153,9 @@ pub fn main() !void {
     var array = [_]u32{ 1, 2, 3, 4, 5 };
     const items: []u32 = &array;
     var calls: usize = 0;
+    var room = [_]u32{ 0, 0, 0 };
+    blit(room[0..], items[0..3]);
+    if (room[0] != 1 or room[2] != 3) return error.copied;
     increment(items, &calls);
     if (calls != 1 or items[1] != 9 or packet.count != 42 or packet.tag != 5) return error.writes;
     if (relay(items, true) != 12 or relay(items, false) != 9) return error.slices;

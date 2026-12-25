@@ -153,3 +153,12 @@ fn use_versions() void {
     no_versions();
     pasted();
 }
+
+// noalias 只修饰指针、切片的参数
+fn axpy(noalias dst: []f32, src: []const f32, noalias one: *f32, noalias many: [*]f32) void {
+    _ = .{ dst, src, one, many };
+}
+
+fn scaled(noalias n: u32) u32 { // #error(S025): 'noalias' is for a pointer or slice parameter
+    return n;
+}

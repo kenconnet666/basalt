@@ -1930,8 +1930,15 @@ pub const Emitter = struct {
             put(1, self.enum_attr("noalias"));
             put(1, self.int_attr("align", self.align_of(ft.ret)));
         }
+        // 写了 noalias 的参数（fn axpy(noalias dst: []f32, …)：调用方保证它指着的和别的参数不重叠）：指针、切片的那个指针带
+        // noalias。声明里的参数和签名里的对得上时才认（有编译期的参数时个数不一样，那就不标：只是少一条优化的依据）。
+        // 2026-12-24 补的：语法一直认，自举以后的后端没生成过，循环里的拷贝认不成 memcpy
+        const written = callee.decl.params;
+        const named = written.len == ft.params.len;
         for pt, i in ft.params, [0..) {
             const at = first[i] + 1; // 属性的下标：0 是返回值，参数从 1 起
+            if (named and written[i].is_noalias and (pt.data == .slice or pt.data == .pointer))
+                put(at, self.enum_attr("noalias"));
             switch (self.abi_cat(pt)) {
                 .scalar => {
                     put(at, self.enum_attr("noundef"));
