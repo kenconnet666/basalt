@@ -230,6 +230,12 @@ export fn bs_test_alloc_state() *anyopaque {
     return &alloc_state as *anyopaque;
 }
 
+// 这个测试已经结束、别的线程还在用它的分配器：这里没有线程，不会有
+export fn bs_test_alloc_ended(state: *anyopaque) bool {
+    _ = state;
+    return false;
+}
+
 export fn bs_test_alloc(state: *anyopaque, size: usize, align: usize) ?[*]u8 {
     _ = state;
     return bs_sys_alloc(size, align);

@@ -8,6 +8,7 @@ run 起一个、两个管道一起读收齐输出、等它结束；run_with 还�
 
 Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程只继承给它的那三个句柄（PROC_THREAD_ATTRIBUTE_HANDLE_LIST，
 不会把父进程别的可继承句柄漏过去）；每个子进程放进一个作业对象，kill 用 TerminateJobObject 连孙进程一起结束；
+打包的应用（商店版的 pwsh、python）不许创建时就放进作业，先挂起、放进去、再放行；
 管道是命名管道（父进程这头在事件版里是 overlapped、接完成端口，子进程那头是普通的）。
 Linux、macOS：posix_spawnp（argv[0] 按 PATH 找），子进程自己一个进程组，kill 时整组 SIGKILL；管道带 CLOEXEC（posix.pipe_cloexec）。
 等结束：阻塞版 WaitForSingleObject / waitpid；事件版 Windows 用 RegisterWaitForSingleObject（线程池的回调把完成包投进完成端口），

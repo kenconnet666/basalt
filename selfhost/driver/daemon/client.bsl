@@ -14,6 +14,7 @@ import std.io.process;
 import std.thread;
 import std.core.time;
 import std.core.collections.{List};
+import ..colors;
 import .protocol;
 import .relay;
 
@@ -40,7 +41,9 @@ fn run() u8 {
     const s = connect(a, path, core) ?? return local(a, core, args.list);
     defer s.close(io.blocking());
     var ran: ?u8 = null;
-    if (remote(a, s, args.list, &ran)) |code| return code;
+    const plain = colors.settle(a, args.list); // 常驻进程看不到这边的终端：要不要颜色在这里定，跟着环境变量过去
+    defer mem.free(a, plain);
+    if (remote(a, s, plain, &ran)) |code| return code;
     if (ran) |code| return code; // 程序已经跑过了：不再跑一遍
     io.eprintln("basalt: the resident compiler went away; running the command here");
     return local(a, core, args.list);

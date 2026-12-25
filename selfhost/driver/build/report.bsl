@@ -9,6 +9,7 @@ import std.io;
 import std.core.collections.{List, RawList};
 import basalt.front.load;
 import basalt.front.checker.{Span, Severity, Diag, World};
+import ..colors;
 import std.core.json;
 
 // ---------------------------------------------------------------- 诊断
@@ -79,20 +80,40 @@ pub fn print_diag(
     };
     const tag = if (code.len != 0) fmt.alloc_print(al, $"{kind}[{code}]") else kind;
     const indent = if (sev == .note) "  " else "";
+    const ink = Ink.of(sev);
     if (s.unit >= lines.p.units.items.len) {
-        io.eprintln($"{indent}{tag}: {message}");
+        io.eprintln($"{indent}{ink.tag}{tag}:{ink.end} {ink.say}{message}{ink.end}");
         return;
     }
     const ls = lines.get(s.unit);
     const path = io.path.display(al, lines.p.units.items[s.unit].path);
-    io.eprintln($"{indent}{path}:{ls.line_of(s.begin)}:{ls.col_of(s.begin)}: {tag}: {message}");
-    snippet(al, ls, indent, s.begin, s.end);
+    io.eprintln($"{indent}{ink.place}{path}:{ls.line_of(s.begin)}:{ls.col_of(s.begin)}:{ink.end} {ink.tag}{tag}:{ink.end} {ink.say}{message}{ink.end}");
+    snippet(al, ls, indent, s.begin, s.end, &ink);
 }
+
+// 诊断的颜色（同 clang、rustc：位置和说明加粗，错误红、警告紫、附注青，^ 绿）；不要颜色时都是空的
+const Ink = struct {
+    place: []const u8 = "",
+    tag: []const u8 = "",
+    say: []const u8 = "",
+    caret: []const u8 = "",
+    end: []const u8 = "",
+
+    fn of(sev: Severity) Ink {
+        if (!colors.on()) return .{};
+        const strong = sev == .error_ or sev == .warning;
+        return .{
+            .place = if (strong) "\x1b[1m" else "", .say = if (strong) "\x1b[1m" else "", .caret = "\x1b[1;32m",
+            .end = "\x1b[m",
+            .tag = switch (sev) { .error_ => "\x1b[1;31m", .warning => "\x1b[1;35m", .note, .hint => "\x1b[1;36m" }
+        };
+    }
+};
 
 const widest = 240; // 诊断下面印的那一行最多这么多字节
 
 // 诊断下面的那一行源码和 ^：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
-fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32) void {
+fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32, ink: *const Ink) void {
     const text = ls.text;
     const line = ls.line_of(begin);
     const first = ls.starts[line - 1] as usize;
@@ -127,7 +148,7 @@ fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u
     var carets = List(u8).init(al);
     for _ in [0..#max(width, 1)) { carets.push('^'); }
     io.eprintln($"{indent}    {if (cut_front) "…" else ""}{text[from..stop]}{if (cut_back) "…" else ""}");
-    io.eprintln($"{indent}    {pad.items}{carets.items}");
+    io.eprintln($"{indent}    {pad.items}{ink.caret}{carets.items}{ink.end}");
     carets.deinit();
     pad.deinit();
 }
@@ -135,11 +156,12 @@ fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u
 // 装模块时报的：文件和字节位置（行列按那个文件的内容算）
 pub fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
     const path = io.path.display(al, d.file);
+    const ink = Ink.of(.error_);
     const text = io.read_file(io.blocking(), al, d.file) catch {
         if (json_form) {
             io.eprintln($"{{\"severity\":\"error\",\"code\":{json.quote(al, d.code).!},\"file\":{json.quote(al, path).!},\"message\":{json.quote(al, d.message).!}}}");
         } else {
-            io.eprintln($"{path}: error[{d.code}]: {d.message}");
+            io.eprintln($"{ink.place}{path}:{ink.end} {ink.tag}error[{d.code}]:{ink.end} {ink.say}{d.message}{ink.end}");
         }
         return;
     };
@@ -160,8 +182,8 @@ pub fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
         out.deinit();
         return;
     }
-    io.eprintln($"{path}:{ls.line_of(d.begin)}:{ls.col_of(d.begin)}: error[{d.code}]: {d.message}");
-    snippet(al, &ls, "", d.begin, d.end);
+    io.eprintln($"{ink.place}{path}:{ls.line_of(d.begin)}:{ls.col_of(d.begin)}:{ink.end} {ink.tag}error[{d.code}]:{ink.end} {ink.say}{d.message}{ink.end}");
+    snippet(al, &ls, "", d.begin, d.end, &ink);
 }
 
 // ---------------------------------------------------------------- 一条一行的 JSON 诊断（--format=json）

@@ -11,6 +11,7 @@ pub import .commands.explain;
 pub import .commands.program;
 pub import .commands.rewrite;
 pub import .commands.wasm_test;
+pub import .colors;
 pub import .daemon.client;
 pub import .daemon.protocol;
 pub import .daemon.server;

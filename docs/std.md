@@ -63,7 +63,7 @@
 | `std.sys` | `posix` / Windows 的绑定、运行时载动态库（`Library`） | core |
 | `std.heap` | 系统的通用分配器（`heap.gpa()`，以前的 `mem.gpa()`） | core、sys |
 | `std.thread` | 线程（`thread.spawn`……）、`sync`（锁）、`tasks`（任务池）、`lockfree`、`lockhooks` | core、sys、heap |
-| `std.io` | 标准输出 / 错误 / 输入、`print`、`Io`、文件、网络、进程、事件版、模拟、任务组、文件监视、路径、随机数、时区数据库；转出 `std.core.io` 的接口（用户代码只 `import std.io`，`io.println` / `io.path.join` / `io.Writer` 照旧） | core、sys、heap、thread |
+| `std.io` | 标准输出 / 错误 / 输入（接的是不是终端 `is_terminal`、能不能写颜色 `use_colors`）、`print`、`Io`、文件、网络、进程、事件版、模拟、任务组、文件监视、路径、随机数、时区数据库；转出 `std.core.io` 的接口（用户代码只 `import std.io`，`io.println` / `io.path.join` / `io.Writer` 照旧） | core、sys、heap、thread |
 | `std.diag` | `log`、宿主错误追踪、异步调用栈、panic 和断言输出、测试的运行器、基准、模糊测试、测试的标签 | core、sys、heap、thread、io |
 | `std.hooks` | 给直接调的 C / C++ 库的钩子（第 9 节） | 上面的 |
 | `std.crt` | 宿主目标上不链 C 库（toolchain.md 第 3 节的 ④）时代替它的：进程入口、TLS、`memcpy` 这些、`__cpu_model`；Linux 的 `linux/` 是系统调用写的一个小 C 库（导出 std 用到的 C 函数，语义和结构照 glibc）；`libm/` 是数学函数（`sin`、`exp`、`pow`……，照 musl / fdlibm，`#sin` 这些调它们）。只在这样的构建里由编译器读进来（同 `std.cortex_m` 之于裸机），用户代码不 import | core、diag（栈回溯用 `std.diag.sym` 的 `.eh_frame`） |

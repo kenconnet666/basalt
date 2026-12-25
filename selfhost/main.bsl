@@ -22,6 +22,7 @@ import basalt.syntax.parser;
 import basalt.front.cases;
 import basalt.front.load;
 import basalt.driver.build;
+import basalt.driver.colors;
 import basalt.driver.build.live;
 import basalt.driver.explain;
 import basalt.driver.debug as debugger;
@@ -41,8 +42,10 @@ import std.core.c;
 pub fn main() void {
     const a = mem.c_allocator();
     var args = process.args(a) catch process.exit(1);
-    const code = run_command(a, args.list);
+    const argv = colors.settle(a, args.list);
+    const code = run_command(a, argv);
     if (code != 0) process.exit(code); // LSP 没收到 shutdown 就 exit：退出码 1（LSP 的规矩）；用法不对是 2
+    mem.free(a, argv);
     args.deinit(a);
 }
 
@@ -236,6 +239,7 @@ fn help(out: io.Writer, self_name: []const u8) void {
         \\         --cpu=x86-64|x86-64-v2|x86-64-v3|x86-64-v4|apple-m1|neoverse-n1|<an LLVM CPU>|native (default: x86-64-v3 / armv8-a)
         \\           build takes several: --cpu=x86-64-v2,v3,v4,native builds one program per CPU (app-x86-64-v3.exe, ...)
         \\         --deny-warnings --hints --format=json (diagnostics as one JSON object per line; test results too)
+        \\         --color=auto|always|never (default: when stderr is a terminal and NO_COLOR isn't set)
         \\         --time-trace (each phase and pass's time in <out-dir>/time-trace.json, for Perfetto / chrome://tracing)
         \\         --comptime-profile (where compile-time evaluation goes: steps per function and per evaluated place)
         \\         -o output --remarks (build; with --release: what the optimizer did and didn't do)

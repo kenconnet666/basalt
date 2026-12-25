@@ -8,6 +8,8 @@ Io 接口、阻塞版和文件在 fs/（文件监视 fs/watch.bsl、文件缓存
 
 import builtin;
 import std.core.fmt;
+import std.core.mem;
+import std.heap;
 import std.sys;
 
 pub import std.core.io.{Writer, Reader, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter};
@@ -52,6 +54,56 @@ export fn bs_read_stdin(ptr: [*]u8, len: usize) isize {
     }
     return sys.posix.read_retry(0, ptr, len);
 }
+
+/// 三个标准流
+pub const StdStream = enum { stdin, stdout, stderr };
+
+/// 接的是不是终端（不是管道、文件）
+pub fn is_terminal(s: StdStream) bool {
+    if (builtin.os == .windows) {
+        var mode: u32 = 0;
+        return GetConsoleMode(console_of(s) ?? return false, &mode) != 0;
+    }
+    return isatty(s as i32) == 1;
+}
+
+/// 往里写颜色（ANSI 转义序列）合不合适：是终端、TERM 不是 dumb。环境变量 NO_COLOR 有值就不要（https://no-color.org），
+/// CLICOLOR_FORCE 有值（不是 0）就算不是终端也要。Windows 的老控制台要先打开才认转义序列，这里顺便开上，开不了的是不行
+pub fn use_colors(s: StdStream) bool {
+    if (env_is_set("NO_COLOR", "")) return false;
+    if (env_is_set("CLICOLOR_FORCE", "0")) return true;
+    if (!is_terminal(s)) return false;
+    if (builtin.os == .windows) {
+        const h = console_of(s) ?? return false;
+        var mode: u32 = 0;
+        _ = GetConsoleMode(h, &mode);
+        return mode & 4 != 0 or SetConsoleMode(h, mode | 4) != 0; // ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    }
+    return !env_equals("TERM", "dumb");
+}
+
+fn console_of(s: StdStream) ?*anyopaque {
+    return GetStdHandle(switch (s) { .stdin => 0xfffffff6, .stdout => 0xfffffff5, .stderr => 0xfffffff4 });
+}
+
+// 有值，而且不是 off
+fn env_is_set(name: []const u8, off: []const u8) bool {
+    const a = heap.gpa();
+    const v = (process.env_var(a, name) catch null) ?? return false;
+    defer mem.free(a, v);
+    return v.len != 0 and v != off;
+}
+
+fn env_equals(name: []const u8, want: []const u8) bool {
+    const a = heap.gpa();
+    const v = (process.env_var(a, name) catch null) ?? return false;
+    defer mem.free(a, v);
+    return v == want;
+}
+
+extern fn GetConsoleMode(h: *anyopaque, mode: *u32) i32;
+extern fn SetConsoleMode(h: *anyopaque, mode: u32) i32;
+extern fn isatty(fd: i32) i32;
 
 const Stdout = struct {
     pub fn write(self: *Stdout, bytes: []const u8) !void {

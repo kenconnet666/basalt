@@ -253,6 +253,16 @@ const Captured = struct {
     }
 };
 
+// 结果要不要颜色：basalt 命令写明了的（BASALT_COLOR，--color 来的）照它，不然看标准输出
+fn colors_on() bool {
+    const a = mem.c_allocator();
+    if (process.env_var(a, "BASALT_COLOR") catch null) |v| {
+        defer mem.free(a, v);
+        if (v == "always" or v == "never") return v == "always";
+    }
+    return io.use_colors(.stdout);
+}
+
 const Runner = struct {
     jobs: []Job,
     order: []usize, // 打的先后：并行的按测试表的先后，再是 @serial 的
@@ -262,6 +272,7 @@ const Runner = struct {
     printed: usize = 0, // order 里打到哪了
     mu: sync.Mutex = .{},
     json: bool,
+    colors: bool, // 结果写颜色
     error_names: [*]const [*:0]const u8,
     passed: u32 = 0,
     failed: u32 = 0,
@@ -311,14 +322,16 @@ const Runner = struct {
         if (j.unreadable.len > 0) w.print($"can't read {j.unreadable}\n") catch {};
         if (j.ok and j.unreadable.len == 0) {
             self.passed += 1;
-            if (self.json) event("ok", j.name, null, j.ms) else io.println($"ok   {j.name}");
+            if (self.json) event("ok", j.name, null, j.ms)
+            else io.println($"{if (self.colors) "\x1b[32mok\x1b[m" else "ok"}   {j.name}");
         } else {
             self.failed += 1;
             if (self.json) {
                 w.write(j.report.bytes()) catch {}; // 返回的错误先打（算这个测试的输出），再报失败
                 event("failed", j.name, t, j.ms);
             } else {
-                w.print($"FAIL {j.name}  ({c.span(t.file)}:{t.line})\n") catch {};
+                w.print($"{if (self.colors) "\x1b[1;31mFAIL\x1b[m" else "FAIL"} {j.name}  ({c.span(t.file)}:{t.line})\n")
+                    catch {};
                 w.write(j.report.bytes()) catch {};
             }
         }
@@ -563,7 +576,16 @@ export fn bs_test_main(
     }
     const run_order = longest_first(a, jobs.items, order, parallel, times_path);
     defer mem.free(a, run_order);
-    var r = Runner{ .jobs = jobs.items, .order, .run_order, .parallel, .json = as_json, .error_names, .timeout_s };
+    var r = Runner{
+        .jobs = jobs.items,
+        .order,
+        .run_order,
+        .parallel,
+        .json = as_json,
+        .colors = colors_on(),
+        .error_names,
+        .timeout_s
+    };
     const debugging = bs_debugger_present();
     if (debugging) threads = 1; // 调试器挂着：断点、单步都在主线程上
     var dog: ?thread.Thread(void) = if (debugging) null

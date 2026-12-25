@@ -688,6 +688,9 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 - **语法上坏掉的语句里检查器不再报**（2026-12-23，自己定的）：语法分析器记下每条没解析对的语句 / 成员 / switch 分支的范围（`Module.broken`），
   检查器落在这些范围里的诊断不记——那里的 unknown name、类型对不上多半是连带的（`throw error.bad;` 以前多报一条 unknown name 'throw'）；
   旁边的语句照常查。类型的成员、switch 的分支出错以后的恢复停在这一层的逗号（以前一个字段写错，后面的字段连同整个方法都被跳过）。用例 `sema/broken_statements.bsl`。
+- **颜色**（2026-12-25，自己定的）：标准错误接着终端时诊断上色（位置和说明加粗、错误红、警告紫、附注青、`^` 绿，同 clang / rustc），测试结果的 `ok` 绿、`FAIL` 红；
+  管道、文件里没有。`--color=always|never` 写明，`NO_COLOR` 有值就不要，`CLICOLOR_FORCE` 不是终端也要。小客户端定一次、经环境变量 `BASALT_COLOR` 告诉常驻进程和测试程序
+  （`selfhost/driver/colors.bsl`）；程序自己用的是标准库的 `io.is_terminal`、`io.use_colors`（Windows 的老控制台顺便打开转义序列）。
 - **机器读的格式**（第十二批做了）：`run` / `build` / `test` / `bench` / `fuzz` 加 `--format=json`，诊断写成一行一个对象（stderr）：
   `severity`、`code`（有的话）、`file`、`line` / `col`、`end_line` / `end_col`（从 1 数，列按码点、同文字的；end 是结尾的后一列）、`message`、
   `notes`（同样的对象）、`fixes`（`title` 和 `edits`：位置加换上的 `text`，就是 `basalt fix` 和 LSP 快速修复用的那份；猜的带 `"guess": true`）。给 CI 和别的工具读（编辑器走 LSP）；

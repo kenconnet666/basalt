@@ -36,6 +36,7 @@ pub fn os_wait(c: *Child) u32 {
 // 整个作业（它起的进程一起）
 pub fn os_kill(c: *Child) void {
     _ = TerminateJobObject(#ptr_from_int(*anyopaque, c.job as usize), 1);
+    _ = TerminateProcess(#ptr_from_int(*anyopaque, c.handle as usize), 1); // 没放进作业的（打包的应用不让）
 }
 
 // 马上结束本进程：TerminateProcess 不跑 DLL 的卸载通知、不拿加载器锁和堆锁（ExitProcess 会）
@@ -268,22 +269,9 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     errdefer {
         if (job != null) _ = CloseHandle(job);
     }
-    const attr_count: u32 = if (detached) 1 else if (term != null) 3 else 2;
-    var attr_size: usize = 0;
-    _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);
-    const attrs = mem.alloc(a, u8, attr_size);
-    defer mem.free(a, attrs);
-    if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) return error.system_resources;
-    defer DeleteProcThreadAttributeList(attrs.ptr);
-    if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0)
-        return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
     const jobs = [1]?*anyopaque{job};
-    if (!detached and UpdateProcThreadAttribute(attrs.ptr, 0, 0x2000d, &jobs, #size_of(usize), null, null) == 0)
-        return error.system_resources; // PROC_THREAD_ATTRIBUTE_JOB_LIST
-    if (term) |t| { // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE：值就是句柄自己
-        if (UpdateProcThreadAttribute(attrs.ptr, 0, 0x20016, t.console.!, #size_of(usize), null, null) == 0)
-            return error.system_resources;
-    }
+    const attrs = try attributes(a, handles[0..count], if (detached) null else &jobs, term);
+    defer end_attributes(a, attrs);
     var si = #zero(StartupInfo);
     si.cb = #size_of(StartupInfo) as u32;
     si.flags = 0x100; // STARTF_USESTDHANDLES（伪终端里也要：不写的话父进程的标准流是管道时会漏给它）
@@ -303,6 +291,17 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     if (ok == 0 and detached and GetLastError() == 5) {
         flags &= ~(0x01000000 as u32);
         ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, env, dir, &si, &pi);
+    }
+    if (ok == 0 and !detached and GetLastError() == 5) {
+        // 打包的应用（商店版的 pwsh.exe、python.exe 是它的别名）不许创建时就放进作业，拒绝访问：只有这种先挂起、放进去、再放行
+        const plain = try attributes(a, handles[0..count], null, term);
+        defer end_attributes(a, plain);
+        si.attributes = plain.ptr;
+        ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags | 0x4, env, dir, &si, &pi); // CREATE_SUSPENDED
+        if (ok != 0) {
+            _ = AssignProcessToJobObject(job, pi.process); // 放不进去也照跑：结束它时单独结束（os_kill）
+            _ = ResumeThread(pi.thread);
+        }
     }
     if (ok == 0) {
         const e = GetLastError();
@@ -325,6 +324,31 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
         c.terminal = t;
     }
     return c;
+}
+
+// 给 CreateProcessW 的几样扩展属性：只继承哪几个句柄、进哪个作业、用哪个伪终端。handles、jobs 里存的是地址，要活到进程起好；end_attributes 放掉
+fn attributes(a: mem.Allocator, handles: []const ?*anyopaque, jobs: ?*const [1]?*anyopaque, term: ?*Terminal) ![]u8 {
+    var size: usize = 0;
+    _ = InitializeProcThreadAttributeList(null, 3, 0, &size);
+    const list = mem.alloc(a, u8, size);
+    if (InitializeProcThreadAttributeList(list.ptr, 3, 0, &size) == 0) {
+        mem.free(a, list);
+        return error.system_resources;
+    }
+    errdefer end_attributes(a, list);
+    if (handles.len != 0) try set_attribute(list, 0x20002, &handles[0], handles.len * #size_of(usize)); // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+    if (jobs) |j| try set_attribute(list, 0x2000d, j, #size_of(usize)); // PROC_THREAD_ATTRIBUTE_JOB_LIST
+    if (term) |t| try set_attribute(list, 0x20016, t.console.!, #size_of(usize)); // PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE：值就是句柄自己
+    return list;
+}
+
+fn set_attribute(list: []u8, which: usize, value: *const anyopaque, size: usize) !void {
+    if (UpdateProcThreadAttribute(list.ptr, 0, which, value, size, null, null) == 0) return error.system_resources;
+}
+
+fn end_attributes(a: mem.Allocator, list: []u8) void {
+    DeleteProcThreadAttributeList(list.ptr);
+    mem.free(a, list);
 }
 
 // 给 CreateProcessW 的环境：一项一个 "名字=值\0"，末尾再一个 0；要按名字排好、不分大小写（文档要求的）
@@ -459,6 +483,8 @@ extern fn UpdateProcThreadAttribute(
 ) i32;
 extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
 extern fn CreateJobObjectW(sa: ?*anyopaque, name: ?[*]const u16) ?*anyopaque;
+extern fn AssignProcessToJobObject(job: ?*anyopaque, process: ?*anyopaque) i32;
+extern fn ResumeThread(thread: ?*anyopaque) u32;
 extern fn TerminateJobObject(job: ?*anyopaque, code: u32) i32;
 extern fn WaitForSingleObject(h: ?*anyopaque, ms: u32) u32;
 extern fn GetExitCodeProcess(h: ?*anyopaque, code: *u32) i32;
