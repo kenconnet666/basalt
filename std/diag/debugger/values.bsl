@@ -804,8 +804,10 @@ pub const ValuePath = struct {
     }
 };
 
-/// text[open] 是 [：和它配对的 ] 在哪（里面套着的方括号、字符串里的 ] 不算）；没有是 null
+/// text[open] 是 [ 或者 (：和它配对的那个在哪（里面套着的同一种括号、字符串里的不算）；没有是 null
 pub fn closing(text: []const u8, open: usize) ?usize {
+    const left = text[open];
+    const right: u8 = if (left == '(') ')' else ']';
     var depth: usize = 0;
     var quoted = false;
     var i = open;
@@ -815,9 +817,9 @@ pub fn closing(text: []const u8, open: usize) ?usize {
             if (ch == '\\') i += 1 else if (ch == '"') quoted = false;
         } else if (ch == '"') {
             quoted = true;
-        } else if (ch == '[') {
+        } else if (ch == left) {
             depth += 1;
-        } else if (ch == ']') {
+        } else if (ch == right) {
             depth -= 1;
             if (depth == 0) return i;
         }

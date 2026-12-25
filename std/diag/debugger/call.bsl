@@ -422,25 +422,10 @@ pub fn known_call(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, in
 
 // t 是不是 值.方法(一个实参)、整个就是这一次调用（method 是 ".get(" 这样的）：方法名的点在哪；不是是 null
 fn keyed_call(t: []const u8, method: []const u8) ?usize {
-    if (!t.ends_with(")")) return null;
     const at = t.last_index_of(method) ?? return null;
-    var depth: usize = 0;
-    var quoted = false;
-    var i = at + method.len - 1;
-    while (i < t.len) : (i += 1) { // 这个括号要配到最后一个字符：m.get(k).x()、m.get(a) + f(b) 不是
-        const ch = t[i];
-        if (quoted) {
-            if (ch == '\\') i += 1 else if (ch == '"') quoted = false;
-        } else if (ch == '"') {
-            quoted = true;
-        } else if (ch == '(') {
-            depth += 1;
-        } else if (ch == ')') {
-            depth -= 1;
-            if (depth == 0) return if (i + 1 == t.len) at else null;
-        }
-    }
-    return null;
+    // 这个括号要配到最后一个字符：m.get(k).x()、m.get(a) + f(b) 不是
+    const close = closing(t, at + method.len - 1) ?? return null;
+    return if (close == t.len - 1) at else null;
 }
 
 // 哈希表.get(键)（有：值，类型写成 ?V；没有：null）、哈希表 / 集合.contains(键)。base 不是哈希表、集合是 null

@@ -366,6 +366,9 @@ const picked = try db.from(User)
 `HashMap` 按键取：`p ages["tail"]`、`p ids[7]`、`p ages[name]`（键写字面量——字符串、数、`.成员`——或者一个算得出来的值，拿它显示的样子去比），
 没有这个键是找不到；`p ages.get("tail")`（有是值、没有是 `null`，类型写成 `?V`）、`p ages.contains("tail")`（`Set` 也行）没编进程序时调试器自己答。
 调试器不在被调试的程序里算哈希，是一格一格地找：只看头 65536 个格子。
+调用能夹在算式里（r401；以前整个式子得是一次调用）：`p xs[xs.len() - 1]`、`p ages.get("tail") + 1`、`p total(list.items) * 2`。
+调试器自己答的那几样（`.len()`、`.get`、`.contains`、`#tag_name`）哪里都能写，条件断点里也行（`cond 1 names.len() == 2`）；
+被调试程序里的函数只在人自己敲的式子里调，条件、监视、悬停照旧不调。
 算式里枚举、指针当整数用（`cond 1 color == 2`、`cond 1 next != null`），可空的数直接用（`cond 1 maybe == 9`）。条件不是 0 / false 就算成立。
 `==`、`!=` 的右边还可以是文字、枚举成员、错误的名字、`null`，按名字和内容比：`cond 1 field.name == "mail"`、`cond 1 node.color != .blue`、
 `cond 1 result == error.too_big`、`cond 1 shape == .rect`（联合只比变体）、`cond 1 maybe == null`；文字整段读出来比，不受显示长度的限制。

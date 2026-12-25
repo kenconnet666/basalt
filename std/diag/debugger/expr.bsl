@@ -53,6 +53,7 @@ pub const Expression = struct {
     a: mem.Allocator,
     vars: ?[]const LocalValue, // null：只查写法（下断点时还没停在那一帧）
     rest: []const u8,
+    calls: bool = false, // 人自己敲的式子：里面的调用能去调被调试程序的函数（自动算的条件、监视、悬停不调）
 
     fn take(self: *Expression, token: []const u8) bool {
         self.rest = trim(self.rest);
@@ -96,6 +97,24 @@ pub const Expression = struct {
             return n;
         }
         const w = self.word();
+        // 式子里的一次调用（list.len() - 1、ages.get(k) + 1、#tag_name(x)）：整段交给 called
+        var open: ?usize = null;
+        if (w.len == 0 and self.rest.len != 0 and self.rest[0] == '#') {
+            var i: usize = 1;
+            while (i < self.rest.len and name_char(self.rest[i])) i += 1;
+            if (i < self.rest.len and self.rest[i] == '(') open = i;
+        } else if (w.len != 0
+                and !(w[0] >= '0' and w[0] <= '9')
+                and self.rest.len > w.len
+                and self.rest[w.len] == '(') {
+            open = w.len;
+        }
+        if (open) |at| {
+            const close = closing(self.rest, at) ?? return error.bad_state;
+            const text = self.rest[0 .. close + 1];
+            self.rest = self.rest[close + 1 ..];
+            return if (self.vars == null) Num{ .int = 0 } else self.called(text);
+        }
         if (w.len == 0) return error.bad_state;
         self.rest = self.rest[w.len..];
         if (w[0] >= '0' and w[0] <= '9') {
@@ -137,6 +156,30 @@ pub const Expression = struct {
         }
         if (failed) return error.bad_state;
         return got ?? Num{ .int = 0 };
+    }
+
+    // 一次调用的值当数用。调试器自己答得上来的（值.len()、表.get(键)、#tag_name：call.bsl 的 known_call）哪里都行；
+    // 被调试程序里的函数只在人自己敲的式子里调（calls），它没有这个函数时再问 known_call
+    fn called(self: *Expression, text: []const u8) !Num {
+        const vars = self.vars.!;
+        var got: ?Evaluation = null;
+        if (self.calls) {
+            if (call_text(self.d, self.a, vars, text)) |found| {
+                got = found;
+            } else |e| {
+                if (e != error.not_found and e != error.ambiguous) return e;
+            }
+        }
+        const v = got ?? known_call(self.d, self.a, vars, text) ?? return error.not_found;
+        if (v.local) |l| {
+            if (float_of(self.d, l)) |x| return .{ .float = x };
+            if (l.number) |n| return if (l.type_name == "bool") Num{ .bool_ = n != 0 } else Num{ .int = n };
+        }
+        if (v.text == "true") return .{ .bool_ = true };
+        if (v.text == "false") return .{ .bool_ = false };
+        if (v.text == "null") return .{ .int = 0 };
+        if (fmt.parse_int(i64, v.text, 10)) |n| return .{ .int = n } else |_| {}
+        return .{ .float = fmt.parse_float(f64, v.text) catch return error.bad_state };
     }
 
     fn unary(self: *Expression, depth: u32) !Num {
@@ -441,11 +484,18 @@ pub fn condition(d: *Debugger, a: mem.Allocator, vars: ?[]const LocalValue, text
 
 // 先当成一个值的路径（p.name）；再看是不是切出一段（xs[1..3]）；都不是就当算式（name == "x"、n + 1、i >= 3、w * 0.5）
 pub fn evaluate_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
+    return evaluate(d, out, vars, input, false);
+}
+
+/// 同 evaluate_text；calls：式子里的调用能去调被调试程序的函数（人自己敲的 p total(xs) + 1）
+pub fn evaluate(
+    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8, calls: bool
+) !Evaluation {
     if (value_at(d, out, vars, input)) |v| {
         return .{ .text = v.text, .type_name = v.type_name, .local = v };
     } else |_| {}
     if (try part_of(d, out, vars, trim(input))) |shown| return shown;
-    var expr = Expression{ .d, .a = out, .vars, .rest = input };
+    var expr = Expression{ .d, .a = out, .vars, .rest = input, .calls };
     return switch (try expr.all()) {
         .int => |n| .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "i64" },
         .float => |x| .{ .text = fmt.alloc_print(out, $"{x}"), .type_name = "f64" },

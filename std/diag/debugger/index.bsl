@@ -886,7 +886,7 @@ pub const Debugger = struct {
             return e;
         }
         if (call.known_call(self, out, vars, input)) |v| return v; // #tag_name(…)：# 开头的不算函数调用的写法
-        return self.expression(out, vars, input);
+        return evaluate(self, out, vars, input, true); // 式子里夹着调用：p total(xs) + 1、p xs[xs.len() - 1]
     }
 
     pub fn expression(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {

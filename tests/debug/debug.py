@@ -332,6 +332,15 @@ def native(basalt, hello, clang, probe):
           r'.*names\[at - 1\]: \[\]const u8 = "head" len=4.*ages\[names\[1\]\]: u32 = 47.*ages\.get\("head"\): \?u32 = 31'
           r'.*ages\.get\("nobody"\): \?u32 = null.*ages\.contains\("tail"\): bool = true.*ids\.contains\(8\): bool = false'
           r'.*exited with code 0')
+    # 算式里夹着调用：调试器自己答的（.len()、.get、.contains）哪里都行，条件里也行；程序里的函数只在人敲的式子里调
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:117\ncond 1 names.len() == 2 and ages.contains("tail")\nc\np names[names.len() - 1]\n'
+                  'p ages.get("tail") - ages.get("head")\np names.len() * 2 + ids.len()\nframe 1\n'
+                  'p tally(nums.items) * nums.len() + 1\nframe 0\nc\n')
+    check('算式里夹着调用：下标、加减里的 .len() / .get，条件里的 .len() / .contains；程序里的函数夹在式子里', out,
+          r'breakpoint 1, values\.lookup.*names\[names\.len\(\) - 1\]: \[\]const u8 = "tail" len=4'
+          r'.*ages\.get\("tail"\) - ages\.get\("head"\): i64 = 16.*names\.len\(\) \* 2 \+ ids\.len\(\): i64 = 5'
+          r'.*tally\(nums\.items\) \* nums\.len\(\) \+ 1: i64 = 19.*exited with code 0')
     # 改值：可空写上值和 null、枚举成员、浮点、经指针的字段、全局变量、局部变量；程序接着用改过的值算（109 = 100 + 0 + 0 + 7 + 2）
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\nset maybe = 4\nset maybe = null\nset none = maybe + 7\nset color = .red\n'
