@@ -317,7 +317,7 @@ def native(basalt, hello, clang, probe):
           r'maybe & 12: i64 = 8.*1 << flags\.n: i64 = 32.*maybe >> 1 \| 16 \^ 3: i64 = 23.*~maybe: i64 = -10'
           r'.*maybe & 1 != 0: bool = true.*shape is \.rect: bool = true.*shape is not \.circle: bool = true'
           r'.*color is \.red: bool = false.*maybe\.! \+ 1: i64 = 10'
-          r'.*node: \*values\.Node = 0x[0-9a-f]+ -> \{ name = "head" len=4, next = 0x[0-9a-f]+, color = \.green, weight = 1\.5 \}'
+          r'.*node: \*(values\.)?Node = 0x[0-9a-f]+ -> \{ name = "head" len=4, next = 0x[0-9a-f]+, color = \.green, weight = 1\.5 \}'
           r'.*node\.next: \?\*(values\.)?Node = 0x[0-9a-f]+ -> \{ name = "tail" len=4, next = null, color = \.blue, weight = 1\.5 \}'
           r'.*tally\(nums\.items\): i32 = 9.*exited with code 0')
     # 改值：可空写上值和 null、枚举成员、浮点、经指针的字段、全局变量、局部变量；程序接着用改过的值算（109 = 100 + 0 + 0 + 7 + 2）
