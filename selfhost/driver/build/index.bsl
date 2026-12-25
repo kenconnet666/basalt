@@ -540,8 +540,6 @@ pub const Builder = struct {
             .remarks = if (opts.remarks) &self.remarks else null,
             .tr = self.tr
         };
-        defer {
-        }
         if (!compile_all(&work, &self.objs, al, self)) return false;
         prune_cache(al, self.cache.dir);
         prune_cache(al, self.reader.cache_dir);

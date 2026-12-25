@@ -174,7 +174,6 @@ pub fn save_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs
         text.append_slice(o);
     }
     io.write_file(io.blocking(), fp_path, text.items) catch {};
-    text.deinit();
 }
 
 // 链接的指纹：没变就不再链接（2026-12-13 用 VTune 量过：Windows 上缓存都命中的小程序，1.4 s 里链接占 1.2 s，是 clang 驱动和 lld 开关文件、起进程）。
