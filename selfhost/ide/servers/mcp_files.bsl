@@ -8,12 +8,14 @@
   文件不存在、只给 new 是新建。
   一次调用的几处改动要么都做、要么都不做；写完顺手 check 改过的 .bsl。保留 CRLF 和 BOM。
 - grep 按文本（或正则）在文件、文件夹里找：每一处写出在哪个声明里；only 能只要代码里的、注释里的、字符串里的。
-  文件夹里跳过 . 开头的、basalt-out、build、node_modules，默认只看 .bsl（glob 换）。
+  文件夹里跳过 . 开头的、basalt-out、node_modules，还有里面没有直接放着 .bsl 的 build（编出来的东西；叫 build 的源码文件夹
+  照常找：2026-12-24 以前一律跳过，selfhost/driver/build 里的一直找不到），默认只看 .bsl（glob 换）。
 声明都从语法树上找（outline），不查类型：文件有错、写到一半时一样能用。symbols 工具的大纲也是它。
 *//
 
 import std.io;
 import std.core.mem;
+import std.heap;
 import std.core.fmt;
 import std.core.json;
 import std.core.text.ascii;
@@ -716,7 +718,7 @@ pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void 
     var under: []const u8 = "";
     for root in roots.items {
         under = if (under.len == 0) t.shown(a, root) else fmt.alloc_print(a, $"{under}, {t.shown(a, root)}");
-        if (io.walk(t.fs, a, root, skip_folder)) |rels| {
+        if (io.walk(t.fs, a, root, |e| => skip_folder(root, e))) |rels| {
             for rel in rels { if (glob_any(args.glob, rel)) files.push(io.path.join(a, root, rel)); }
         } else |_| {
             // 不是文件夹：当文件
@@ -739,9 +741,23 @@ pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void 
     }
 }
 
-fn skip_folder(e: io.WalkEntry) bool {
+// root：正在走的那个根（e.path 是相对它的）
+fn skip_folder(root: []const u8, e: io.WalkEntry) bool {
     if (!e.is_dir) return false;
-    return e.name.starts_with(".") or e.name == "basalt-out" or e.name == "build" or e.name == "node_modules";
+    if (e.name.starts_with(".") or e.name == "basalt-out" or e.name == "node_modules") return true;
+    return e.name == "build" and !holds_sources(root, e.path);
+}
+
+// 叫 build 的文件夹是不是源码：里面直接放着 .bsl（编出来的 build 里是一层层的输出目录）
+fn holds_sources(root: []const u8, rel: []const u8) bool {
+    var arena = mem.Arena.init(heap.gpa());
+    defer arena.deinit();
+    const al = arena.allocator();
+    const entries = io.blocking().read_dir(al, io.path.join(al, root, rel)) catch return false;
+    for x in entries {
+        if (!x.is_dir and x.name.ends_with(".bsl")) return true;
+    }
+    return false;
 }
 
 // 一个文件里对上的行：打出来，给有几行
@@ -1170,4 +1186,24 @@ test "read 按声明、按行读；edit 在声明里换、整个换、插在后�
         &out
     );
     try #expect(out.text().contains("render reset") and out.text().contains("1 matching line(s)"));
+}
+
+test "grep 在文件夹里：叫 build 的源码文件夹照常找，编出来的 build（里面没有直接放着 .bsl）、basalt-out 跳过" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tools = try Tools.init(io.blocking(), testing.allocator());
+    defer tools.deinit();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-mcp-grep");
+    defer tmp.deinit();
+    const fs = io.blocking();
+    for dir in ([_][]const u8{ "driver/build", "build/win-debug/rc", "basalt-out" }) {
+        try fs.make_path(io.path.join(a, tmp.path, dir));
+    }
+    try io.write_file(fs, tmp.file(a, "driver/build/index.bsl"), "const needle = 1;\n");
+    try io.write_file(fs, tmp.file(a, "build/win-debug/rc/copy.bsl"), "const needle = 2;\n");
+    try io.write_file(fs, tmp.file(a, "basalt-out/scratch.bsl"), "const needle = 3;\n");
+    var out = Lines{ .a };
+    grep_tool(&tools, a, .{ .pattern = "needle", .path = tmp.path }, &out);
+    try #expect(out.text().contains("const needle = 1;") and out.text().contains("1 matching line(s) in 1 file(s)"));
 }

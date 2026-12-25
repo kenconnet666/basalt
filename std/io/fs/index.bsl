@@ -489,9 +489,10 @@ pub const WalkEntry = struct {
 };
 
 // 文件夹 root 下所有的文件（递归，同 Zig 的 Dir.walk；2026-12-13 从编译器里收拢来的：explain、fmt / fix、包的哈希各写过一份）：
-// 给相对 root 的路径（分隔符是 /），按字节的字典序排好；skip 给 true 的不要（文件夹就整个不进去）。root 读不了是错误，
+// 给相对 root 的路径（分隔符是 /），按字节的字典序排好；skip 给 true 的不要（文件夹就整个不进去），它是闭包：要看别的
+// （根在哪、文件夹里有什么）就写 |e| => … 带进来，不要记在全局变量里（几个线程同时走会串）。root 读不了是错误，
 // 里面读不了的文件夹跳过。结果和每个路径都从 a 分配（free_walk 放）
-pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?*fn (WalkEntry) bool) ![][]u8 {
+pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool) ![][]u8 {
     var out: collections.RawList([]u8) = .{};
     walk_into(io, a, root, "", skip, &out) catch |err| {
         discard_walk(a, &out);
@@ -512,7 +513,7 @@ pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
 }
 
 fn walk_into(
-    io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool,
+    io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?Fn(WalkEntry) bool,
     out: *collections.RawList([]u8)
 ) !void {
     const dir = if (rel.len == 0) (mem.dupe(a, u8, root)) else join_rel(a, root, rel);
@@ -528,13 +529,13 @@ fn walk_into(
 }
 
 fn walk_entries(
-    io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool,
+    io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?Fn(WalkEntry) bool,
     out: *collections.RawList([]u8), entries: []DirEntry
 ) !void {
     for e in entries {
         const path = if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name);
-        if (skip != null) {
-            if (skip(.{ .path, .name = e.name, .is_dir = e.is_dir })) {
+        if (skip) |f| {
+            if (f(.{ .path, .name = e.name, .is_dir = e.is_dir })) {
                 mem.free(a, path);
                 continue;
             }
