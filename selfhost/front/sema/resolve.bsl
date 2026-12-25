@@ -1674,7 +1674,8 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     for arg, i in args, [0..) {
         const p = v.params[i];
         if (is_type_kw(p.ty)) {
-            const t = pointee(x, arg);
+            var t = pointee(x, arg);
+            if (x.c.w.guessing and types.has_error(t)) t = code_index.unknown_type(x.c); // 别的参数是知道的：照样造
             if (is_error(t)) {
                 index_rest(x, v.params, args, i + 1);
                 return t;

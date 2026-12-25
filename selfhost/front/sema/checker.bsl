@@ -577,6 +577,7 @@ pub const World = struct {
     // 泛型的类型实参（实例按名字分）、指针指着的只要类型对象：解析它们时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段
     //（const Env = HashMap(K, Value) 写在前面、Value 经 *Expr 指回 ?*Env 时不再误报 S015）
     pending_named: RawList(*Type) = .{},
+    unknown_t: ?*Type = null, // 占位实例里算不出来的类型实参（code_index.bsl 的 unknown_type）
     guessing: bool = false, // LSP：在给没人用的泛型造占位实例的那几轮里（这时造的函数报的错都丢掉）
     guesses_left: ?usize = null, // 那几轮里还能查几个函数体；用完就不猜了（兜底：别拖垮编辑器所在的机器）
     edits: u32 = 0, // 增量检查改过几次（update.bsl）

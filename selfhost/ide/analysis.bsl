@@ -19,6 +19,7 @@ import std.lsp;
 import std.lsp.{Encoding, Text};
 import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
+import basalt.front.glimpse;
 import .importing.{Outlines};
 import basalt.front.types;
 import basalt.front.checker.{World, Span, Diag, check_world};
@@ -39,9 +40,11 @@ import std.core.testing;
 pub const Session = struct {
     a: mem.Allocator,
     overlay: HashMap([]const u8, []u8) = .{}, // 文件的键（load.file_key）→ 文字
-    // 代数：编辑器里的文字真的变了（set_file 的新旧不一样）、磁盘上的变了（invalidate）就加一。
+    // 代数：编辑器里的文字真的变了（set_file 的新旧不一样）、磁盘上的变了（disk_changed、invalidate）就加一。
     // 同一代里查出的分析对它装进来的每个文件都一样：打开同一个包里的别的文件可以直接用（Analysis.covers）
     generation: u64 = 0,
+    touched: HashMap([]const u8, u64) = .{}, // 文件的键 → 它最后一次变是哪一代
+    swept: u64 = 0, // 最后一次“磁盘上变了、不知道是哪个”是哪一代
     // 各份分析共用的解析结果（share_parses 打开；单独分配：会话按值传，分析拿着它的地址）。
     // 只给会话比它的分析活得长的用（LSP 服务端）：分析放掉时还借的条目，会话先没了就是用放掉的内存
     parses: ?*load.SharedParses = null,
@@ -71,6 +74,9 @@ pub const Session = struct {
             mem.free(self.a, e.value);
         }
         self.overlay.deinit(self.a);
+        var ti = self.touched.iter();
+        while (ti.next()) |e| mem.free(self.a, e.key);
+        self.touched.deinit(self.a);
         self.outlines.deinit();
     }
 
@@ -84,7 +90,7 @@ pub const Session = struct {
                 if (cur == t) return; // 一样的文字（打开一个没改过的文件）：不算变
             }
         }
-        if (!same_as_before(self, key, text)) self.generation += 1;
+        if (!same_as_before(self, key, text)) self.touch(key);
         if (self.overlay.remove_entry(key)) |old| {
             mem.free(self.a, old.key);
             mem.free(self.a, old.value);
@@ -106,10 +112,37 @@ pub const Session = struct {
         return before == after;
     }
 
-    // 磁盘上的文件变了（存盘、外面改的）：以前的分析都不能再给新打开的文件用
+    // 磁盘上的文件变了、不知道是哪些：以前的分析都不能再用
     pub fn invalidate(self: *Session) void {
         self.generation += 1;
+        self.swept = self.generation;
         self.outlines.stale();
+    }
+
+    // 磁盘上变了的是这一个（没在编辑器里开着的）
+    pub fn disk_changed(self: *Session, path: []const u8) void {
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        self.touch(io.path.absolute(arena.allocator(), path).!);
+        self.outlines.stale();
+    }
+
+    fn touch(self: *Session, key: []const u8) void {
+        self.generation += 1;
+        if (self.touched.get_ptr(key)) |at| at.* = self.generation
+        else self.touched.put(self.a, mem.dupe(self.a, u8, key), self.generation);
+    }
+
+    // 从第 since 代起，除了 path 自己别的文件都没变过：那时查的分析对 path 还能用——在它上面换上现在的文字就行
+    pub fn others_same(self: *const Session, path: []const u8, since: u64) bool {
+        if (self.generation == since) return true;
+        if (self.swept > since) return false;
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const key = io.path.absolute(arena.allocator(), path).!;
+        var it = self.touched.iter();
+        while (it.next()) |e| { if (e.value > since and e.key != key) return false; }
+        return true;
     }
 
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（release 放掉）
@@ -184,6 +217,24 @@ pub const Job = struct {
     }
 };
 
+// 两份文字不一样的地方都在一个顶层声明里：给它在新文字里从哪到哪；不然是整篇
+fn changed_part(u: *const load.Unit, text: []const u8) [2]u32 {
+    var a: usize = 0;
+    const most = #min(u.text.len, text.len);
+    while (a < most and u.text[a] == text[a]) a += 1;
+    var z: usize = 0; // 末尾一样的有多长
+    while (z < most - a and u.text[u.text.len - 1 - z] == text[text.len - 1 - z]) z += 1;
+    const end = u.text.len - z;
+    for d in u.module.decls {
+        if (d.span.begin as usize <= a and end <= d.span.end as usize)
+            return .{ d.span.begin, (d.span.end as usize + text.len - u.text.len) as u32 };
+    }
+    return .{ 0, text.len as u32 };
+}
+
+const max_glimpsed = 256 * 1024 * 1024; // 瞄的时候的文字也留在 arena 里：一共这么多字节就不在这份上瞄了
+const max_edits = 500; // 换下来的树、HIR 都留在 arena 里：攒多了整个重查一遍
+
 pub const Analysis = struct {
     gpa: mem.Allocator,
     arena: mem.Arena, // 下面的都从它分配（除了 prog 自己的 arena）
@@ -199,6 +250,7 @@ pub const Analysis = struct {
     holders: u32 = 1, // 几处拿着它（编辑器里几个打开的文件共用一份）：release 减到 0 才放
     lock: sync.RwLock = .{}, // 查它的（悬停、跳转……）拿读锁，在上面改的（edit）拿写锁
     edits: u32 = 0, // 在这份上增量改过几次
+    glimpsed: usize = 0, // 补全在这份上瞄过的文字一共多长
     stamps: load.Stamps = .{}, // 读过的文件那时的样子（refresh；要跟磁盘的才记）
     cancelled: bool = false, // 查到一半被取消了（Job.cancel）：结果不全，别装、别用
     entry_only: bool = false, // 包里别的文件只查了入口用到的那些：着色、悬停、跳转够用，诊断和引用不全
@@ -263,21 +315,8 @@ pub const Analysis = struct {
     pub fn edit(self: *Analysis, path: []const u8, text: []const u8, cancel: ?*const bool) bool {
         var g = self.lock.write();
         defer g.deinit();
-        return self.edit_raw(path, text, cancel);
-    }
-
-    // 补全：path 的文字换成 text（光标处的名字换成了探针）只重查光标所在的函数，探针记下那里能写的名字。同 edit，写锁由调的人拿着；
-    // 用完（要说明、文档的都取走了）用 edit_raw 换回文档的文字
-    pub fn probe_raw(self: *Analysis, path: []const u8, text: []const u8, p: *Probe) bool {
-        self.w.opts.probe = p;
-        defer self.w.opts.probe = null;
-        return self.edit_raw(path, text, null);
-    }
-
-    pub fn edit_raw(self: *Analysis, path: []const u8, text: []const u8, cancel: ?*const bool) bool {
         var tmp = mem.Arena.init(self.gpa);
         defer tmp.deinit();
-        const max_edits = 500; // 换下来的树、HIR 都留在 arena 里：攒多了整个重查一遍
         if (!self.loaded or self.cancelled or self.edits >= max_edits) return false;
         const unit = self.unit_of(tmp.allocator(), path) ?? return false;
         const al = self.arena.allocator();
@@ -294,6 +333,26 @@ pub const Analysis = struct {
         self.lines[unit] = line_starts(al, own);
         self.prog.replace_parse_diags(unit, &diags);
         return true;
+    }
+
+    // 补全：text 是 path 现在的文字、光标处的名字换成了探针（在 at）。只查探针所在的那一小段（front/sema/glimpse.bsl），这份不变；
+    // 写锁由调的人拿着。false 是没探到
+    pub fn glimpse(self: *Analysis, path: []const u8, text: []const u8, at: u32, p: *Probe) bool {
+        if (!self.loaded or self.cancelled or self.glimpsed >= max_glimpsed) return false;
+        var tmp = mem.Arena.init(self.gpa);
+        defer tmp.deinit();
+        const unit = self.unit_of(tmp.allocator(), path) ?? return false;
+        const al = self.arena.allocator(); // 造出来的类型会指着树：和分析一样长
+        const own = mem.dupe(al, u8, text);
+        const part = changed_part(&self.prog.units.items[unit], own);
+        var diags = Diags{ .a = tmp.allocator() };
+        defer diags.deinit();
+        const fresh = parser.parse_part(al, own, part[0], part[1], &diags);
+        if (load.needs_more(&self.prog, unit, own[part[0]..part[1]], &fresh)) return false;
+        self.glimpsed += text.len;
+        self.w.opts.probe = p;
+        defer self.w.opts.probe = null;
+        return glimpse.probe(&self.w, unit, own, fresh.decls, at);
     }
 
     // 跟上磁盘上的改动（MCP：两次调用之间代理改了文件）：没变、或者只动了函数体的就地改好，给 true；要整个重查的给 false。

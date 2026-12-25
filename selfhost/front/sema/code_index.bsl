@@ -1424,6 +1424,8 @@ pub const ProbeItem = struct {
     kind: SymbolKind,
     detail: []const u8 = "", // 类型、签名
     decl: Span = .{}, // 声明在哪（补全里显示它的文档；内建的、编译器造的没有）
+    insert: []const u8 = "", // 填进去的片段（查询的子句带着 lambda 的骨架）；空的照名字、签名
+    docs: []const u8 = "", // 没有声明的说明
 };
 
 pub const Probe = struct {
@@ -1432,6 +1434,7 @@ pub const Probe = struct {
     hit: bool = false,
     stop_at_hit: bool = false, // 碰到了后面就不用查了（整个程序为它查的；在现成的分析上探时要查完，那份还要用）
     unit: ?u32 = null, // 探针写在哪个文件里：整个程序为它查时先查这个文件（checker.bsl 的 probe_first）
+    at: ?u32 = null, // 在现成的分析上探时它在哪：那份的树里这里还是打到一半的名字
     member: bool = false, // 在 . 后面：只给成员
     types_only: bool = false, // 类型的位置（x: 探针）
     on_type: bool = false, // . 前面是类型（Box.探针）：方法要自己给接收者
@@ -1474,6 +1477,11 @@ pub fn probe_wants(c: *Checker, expected: ?*Type) void {
     p.wanted = mem.dupe(p.a, u8, tname(c, t));
 }
 
+fn makes_type(s: *const Symbol) bool {
+    const d = s.decl ?? return false;
+    return d.data == .fn_decl and module.is_type_kw(d.data.fn_decl.ret);
+}
+
 // 模块里的一个名字（声明或者 import 绑的；import 的跟到真正的声明）
 fn probe_symbol(c: *Checker, name: []const u8, s0: *Symbol) void {
     var s = s0;
@@ -1487,7 +1495,7 @@ fn probe_symbol(c: *Checker, name: []const u8, s0: *Symbol) void {
         ),
         .ctor => probe_add(c, name, .type, fmt.alloc_print(c.al(), $"{name}(…)"), s.span),
         .fn_ => probe_add(
-            c, name, .function,
+            c, name, if (makes_type(s)) .type else .function, // Act(T)：类型函数，写在类型的位置上
             if (s.func) |f| (if (f.ty) |t| tname(c, t) else "") else if (s.generic) "generic" else "", s.span
         ),
         .global => probe_add(
@@ -1764,13 +1772,15 @@ pub fn probe_errors(c: *Checker) void {
     defer seen.deinit(a);
     var nodes = RawList(*ast.Node){};
     defer nodes.deinit(a);
-    for *u in c.w.prog.units.items {
+    for *u, i in c.w.prog.units.items, [0..) {
         if (u.text.index_of("error.") == null) continue;
         for d in u.module.decls {
             nodes.clear();
             ast.walk(a, d, &nodes);
             for n in nodes.items {
-                if (n.data == .error_lit and !seen.put(a, n.data.error_lit)) names.push(a, n.data.error_lit);
+                if (n.data != .error_lit) continue;
+                if (p.at) |at| if (p.unit == i as u32 and n.span.begin <= at and at <= n.span.end) continue;
+                if (!seen.put(a, n.data.error_lit)) names.push(a, n.data.error_lit);
             }
         }
     }
@@ -1837,6 +1847,15 @@ fn placeholder_type(c: *Checker, name: []const u8, shape: Shape) *Type {
     nd.display = name;
     nd.unit = c.unit;
     nd.state = .resolved;
+    return t;
+}
+
+// 占位实例里算不出来的类型实参（Block(F, A, #return_type(F))，F 是占位的）拿它顶上，整个程序共用一个：
+// 造得出实例，别的参数定下来的字段、方法就补得出、点得动。原来有一个算不出就整个是错误的类型
+pub fn unknown_type(c: *Checker) *Type {
+    if (c.w.unknown_t) |t| return t;
+    const t = placeholder_type(c, "?", .struct_);
+    c.w.unknown_t = t;
     return t;
 }
 

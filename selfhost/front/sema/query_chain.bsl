@@ -40,7 +40,7 @@ pub fn is_clause_method(name: []const u8) bool {
 }
 
 // 悬停里的说明
-fn clause_doc(name: []const u8) []const u8 {
+pub fn clause_doc(name: []const u8) []const u8 {
     if (name == "where")
         return "where(|x| => condition): keep the rows that match (WHERE; after group_by it filters the groups, HAVING)";
     if (name == "order_by") return "order_by(|x| => key): sort by a key, ascending (then_by adds more keys)";

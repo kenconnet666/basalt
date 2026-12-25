@@ -3118,8 +3118,7 @@ fn shadow_as(
     const ix = w.opts.index;
     const was_trial = if (ix) |i| i.trial else false;
     if (ix) |i| i.trial = true;
-    const mark = w.mark();
-    const fns = w.functions.items.len;
+    var trial = Trial.begin(w);
     const ct_mark = b.ct_error_mark; // 里面记的位置在去掉的诊断里：照原样恢复
     const locals = b.locals.items.len;
     defer {
@@ -3127,8 +3126,6 @@ fn shadow_as(
         b.locals.items = b.locals.items[0..locals];
         if (ix) |i| i.trial = was_trial;
     }
-    var queued = List(usize).init(b.al());
-    for *m in w.mods { queued.push(m.bodies.items.len); }
     b.runtime_depth += 1;
     b.push_scope();
     for *cap, k in caps, [0..) { // 捕获（for 的、catch |e| 的）先声明好
@@ -3145,12 +3142,58 @@ fn shadow_as(
         _ = check(b, n, expected);
     }
     b.pop_scope();
-    w.rewind(mark);
-    const trial = b.at(n.span);
-    drop_trial(&w.functions, fns, trial, false);
-    for *m, i in w.mods, [0..) { drop_trial(&m.bodies, #max(queued.items[i], m.next_body), trial, true); }
+    trial.end(b.at(n.span));
     b.runtime_depth -= 1;
-    queued.deinit();
+}
+
+// 试查一段：报的错、写在里面的函数（lambda、局部类型的方法）查完都丢掉
+const Trial = struct {
+    w: *World,
+    mark: World.Mark,
+    functions: usize,
+    queued: []usize, // 每个模块排着几个体
+
+    fn begin(w: *World) Trial {
+        const queued = mem.alloc(w.a, usize, w.mods.len);
+        for *n, *m in queued, w.mods { n.* = m.bodies.items.len; }
+        return .{ .w, .mark = w.mark(), .functions = w.functions.items.len, .queued };
+    }
+
+    // at：那一段在哪
+    fn end(self: *Trial, at: Span) void {
+        const w = self.w;
+        w.rewind(self.mark);
+        drop_trial(&w.functions, self.functions, at, false);
+        for *m, i in w.mods, [0..) { drop_trial(&m.bodies, #max(self.queued[i], m.next_body), at, true); }
+        mem.free(w.a, self.queued);
+    }
+};
+
+/// 拿 func 的一份影子、换上 decl（测试块是 test_block）的体试查一遍（补全放了探针的那份，glimpse.bsl）：func 不变
+pub fn trial_body(c: *Checker, func: *const hir.Function, decl: *ast.FnDecl, test_block: ?*ast.TestDecl) void {
+    const w = c.w;
+    const f = mem.create(c.al(), hir.Function);
+    f.* = func.*;
+    f.decl = decl;
+    f.body = null;
+    f.uses = .{};
+    f.test_decl = test_block;
+    f.params = mem.alloc(c.al(), *hir.Local, func.params.len);
+    for *to, p in f.params, func.params {
+        to.* = mem.create(c.al(), hir.Local);
+        to.*.* = .{
+            .name = p.name, .ty = p.ty, .span = p.span, .is_param = true, .param_index = p.param_index, .align = p.align
+        };
+    }
+    const at = if (test_block) |t| c.at((if (t.table) |tb| tb.span else t.body.!.span)) else c.at(decl.body.!.span);
+    const switches = w.error_switches.items.len;
+    const guessing = w.guessing;
+    w.guessing = func.guessed;
+    var trial = Trial.begin(w);
+    if (test_block) |t| check_test(c, f, t) else check_body(c, f);
+    trial.end(at);
+    w.guessing = guessing;
+    w.error_switches.items = w.error_switches.items[0..switches];
 }
 
 // 试查完 trial 那一段：里面写的函数（lambda、局部类型的方法）从 from 以后去掉。别处的留着——正经的声明恰好在试查里第一次解析到，

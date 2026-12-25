@@ -5,7 +5,9 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
+import .code_index.{probing};
 import .hir;
+import .query_probe;
 
 // 子查询的条件（节点号）和排序（OrderTerm 字面量）
 const SubClauses = struct { wheres: []const u32 = &.{}, orders: []ast.InitItem = &.{} };
@@ -567,6 +569,11 @@ pub const Cx = struct {
                 ?? self.text_of(x.rhs) ?? self.chain_type(x.lhs)
                 else null, // (t.title ?? "")[0..2]
             .field => |f| {
+                if (probing(self.b.x.c, f.name)) { // LSP 的补全
+                    query_probe.in_row(self, f.base);
+                    self.failed = true;
+                    return null;
+                }
                 const bt = self.chain_type(f.base) ?? return null;
                 if (bt.data == .struct_) {
                     if (bt.data.struct_.field_index(f.name)) |i| {
@@ -985,7 +992,13 @@ pub const Cx = struct {
                     return self.call_node(func, x, if (bc.args.len == 2) self.ser(bc.args[1]) else x);
                 }
             },
-            .call => |c| if (self.call_expr(n, c)) |r| return r,
+            .call => |c| {
+                if (c.callee.data is .field f) if (probing(self.b.x.c, f.name)) { // u.posts.探针(…)
+                    _ = self.chain_type(c.callee);
+                    return 0;
+                };
+                if (self.call_expr(n, c)) |r| return r;
+            },
             else => {},
         }
         if (!self.failed) rep(self.b, "S002", n.span, $"this can't be translated to SQL: {n_text(self.b, n.span)}");
@@ -1616,7 +1629,7 @@ const Rows = struct {
     offset: ?*ast.Node = null
 };
 
-fn rows_of(n: *ast.Node) Rows {
+pub fn rows_of(n: *ast.Node) Rows {
     var out = Rows{ .src = n };
     var at = n;
     while (at.data == .call and at.data.call.callee.data == .field) { // take、skip 各一次，个数是字面量

@@ -14,6 +14,7 @@ pub import .sema.errsets;
 pub import .sema.eval;
 pub import .sema.exprs;
 pub import .sema.fixed_point;
+pub import .sema.glimpse;
 pub import .sema.hir;
 pub import .sema.ifaces;
 pub import .sema.lints;

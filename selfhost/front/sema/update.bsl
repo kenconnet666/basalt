@@ -240,27 +240,21 @@ fn touched(w: *World, slots: []const Slot) ?RawList(*hir.Function) {
     return out;
 }
 
-// 报在体外、附注指进变了的体里的错（那里造出来的泛型实例里报的）：改了以后还在不在只有整个重查才知道
-fn blamed_elsewhere(w: *World, m: *const Moves) bool {
-    for d in w.diags.items {
-        if (m.whole(d.span) == null) continue;
-        for n in d.notes.items {
-            if (m.whole(n.span) == null) return true;
-        }
-    }
-    return false;
-}
-
 // ---------------------------------------------------------------- 换上新的
 
-// 诊断：变了的函数里的去掉（重查时再报），别的平移
+// 诊断：变了的函数里的去掉（重查时再报），别的平移。报在别处、附注指进变了的体里的（那里造出来的泛型实例里的错）留着、
+// 去掉那条附注：改了以后还在不在要整个重查才知道，那一遍停手以后在后台做。2026-12-25 以前为它当场整个重查——
+// 打到一半的一句常常留下这么一条，之后每打一个字都整个包查一遍（界面库上一秒多）
 fn move_diags(w: *World, m: *const Moves) void {
     var kept: RawList(Diag) = .{};
     for d in w.diags.items {
         var x = d;
         x.span = m.whole(d.span) ?? continue;
         if (in_changed_head(m, d)) continue;
-        for *n in x.notes.items { m.move_whole(&n.span); }
+        x.notes = .{};
+        for n in d.notes.items {
+            if (m.whole(n.span)) |at| x.notes.push(w.a, .{ .span = at, .message = n.message });
+        }
         var lost = false;
         for *f in x.fixes.items {
             const edits = mem.dupe(w.a, Edit, f.edits);
@@ -408,7 +402,6 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     var funcs = touched(w, slots.items) ?? return false;
     defer funcs.deinit(w.a);
     const m = Moves{ .unit, .slots = slots.items, .pieces = pieces.items };
-    if (blamed_elsewhere(w, &m)) return false;
 
     // 从这里起动 w
     w.edits += 1;
@@ -473,11 +466,13 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         }
         if (f.test_decl) |t| f.decl.body = t.body;
         const mark = w.mark();
+        w.guessing = f.guessed; // 占位实例：同头一次查它时，算不出的类型实参拿“不知道”顶上
         body.check_one(c, f);
         if (f.guessed) { // LSP 的占位实例（和它带出来的）：只要索引，报的错丢掉
             drain(w);
             w.rewind(mark);
         }
+        w.guessing = false;
         if (w.cancelled()) return;
     }
     drain(w);

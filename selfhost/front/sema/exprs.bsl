@@ -17,6 +17,7 @@ import std.core.collections.{List};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
 import .hir;
+import .query_probe;
 import .types;
 import .spelling;
 pub import .types.{fits};
@@ -2286,6 +2287,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     if (probe) {
         probe_type(b.x.c, base.ty, false);
         probe_defaults(b, base.ty);
+        query_probe.after_source(b, base.ty);
     }
     const got = member_of(b, base, name, n.span, f.name_span);
     if (!quiet and base.data == .local) {

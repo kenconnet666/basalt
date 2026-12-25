@@ -267,15 +267,16 @@ pub const Server = struct {
             self.changed(srv, msg.a, id.text_document.uri);
         } else if (m == "textDocument/didSave") { // 别的文件可能跟着变了（没打开的从磁盘读）；备注按存下的重收
             const id = msg.params(UriOnly) catch return;
-            self.invalidate();
-            self.changed(srv, msg.a, id.text_document.uri);
-            self.want_remarks(srv, msg.a, id.text_document.uri);
-        } else if (m == "workspace/didChangeWatchedFiles") { // 磁盘上的变了：开着的都重查（编辑器里改的照旧用没存盘的那份）
-            self.invalidate();
-            const uris = srv.docs.uris(msg.a);
-            for u in uris {
-                if (!self.is_idle(lsp.uri_to_path(msg.a, u))) self.changed(srv, msg.a, u); // 闲着放掉的不拉起来：有人看它时再查
+            if (self.watch and self.debounce_ms != 0) { // 别的文件变没变有监听说：手上的照用，停手以后在后台整个查一遍兜底
+                self.enqueue(&self.unverified, id.text_document.uri, false);
+            } else {
+                self.invalidate();
+                self.changed(srv, msg.a, id.text_document.uri);
             }
+            self.want_remarks(srv, msg.a, id.text_document.uri);
+        } else if (m == "workspace/didChangeWatchedFiles") {
+            const p = msg.params(lsp.protocol.DidChangeWatchedFilesParams) catch return;
+            self.disk_changed(srv, msg.a, p.changes);
         } else if (m == "textDocument/didClose") {
             const id = msg.params(UriOnly) catch return;
             self.cancel_running(id.text_document.uri);
@@ -724,6 +725,85 @@ pub const Server = struct {
 
     // ------------------------------------------------------------ 分析
 
+    // 磁盘上变了几个文件：哪些开着的文档受影响就重查哪些，别的照用。开着的文件看编辑器里的文字，磁盘上怎么变都不管
+    //（自己存盘也会报上来）；改了内容的看装着它的分析里的字是不是真不一样；多了少了的看是不是在哪个包的文件夹里
+    //（编出来的 basalt-out、. 开头的不算）；package.jsonc 变了都重查
+    fn disk_changed(self: *Server, srv: *lsp.Server, a: mem.Allocator, changes: []const lsp.protocol.FileEvent) void {
+        const uris = srv.docs.uris(a);
+        const open = mem.alloc(a, []const u8, uris.len);
+        for *p, u in open, uris { p.* = io.path.absolute(a, lsp.uri_to_path(a, u)) catch u; }
+        @allow(.deinit) // 在请求的区里
+        var paths: RawList([]const u8) = .{};
+        var hit: Set(*Entry) = .{}; // 受影响的
+        defer hit.deinit(a);
+        for x in changes {
+            const path = lsp.uri_to_path(a, x.uri);
+            if (!path.ends_with(".bsl")) {
+                self.invalidate();
+                return self.recheck_open(srv, a, null);
+            }
+            if (open.contains(io.path.absolute(a, path) catch path)) continue;
+            const now = if (x.type_ == .deleted) null else (io.read_file(self.fs, a, path) catch null);
+            var g = self.table_lock.lock(self.fs);
+            defer g.deinit();
+            var used = false;
+            var it = self.analyses.iter();
+            while (it.next()) |e| {
+                if (!affects(e.value.an, a, path, x.type_, now)) continue;
+                _ = hit.put(a, e.value);
+                used = true;
+            }
+            for an in self.kept.items { used = used or affects(an, a, path, x.type_, now); }
+            if (used) paths.push(a, path);
+        }
+        if (paths.items.len == 0) return;
+        var sg = self.session_lock.lock(self.fs);
+        const before = self.session.generation;
+        for p in paths.items { self.session.disk_changed(p); }
+        const after = self.session.generation;
+        sg.deinit();
+        var g = self.table_lock.lock(self.fs); // 没受影响的跟到这一代：照用
+        var it = self.analyses.iter();
+        while (it.next()) |e| {
+            if (!hit.contains(e.value) and e.value.an.generation == before) e.value.an.generation = after;
+        }
+        g.deinit();
+        self.recheck_open(srv, a, &hit);
+    }
+
+    // 开着的文档重查：hit 是哪些分析受影响（null 是全部）。闲着放掉的不拉起来：有人看它时再查
+    fn recheck_open(self: *Server, srv: *lsp.Server, a: mem.Allocator, hit: ?*const Set(*Entry)) void {
+        for u in srv.docs.uris(a) {
+            const path = lsp.uri_to_path(a, u);
+            if (self.is_idle(path)) continue;
+            if (hit) |h| {
+                var g = self.table_lock.lock(self.fs);
+                const e = self.analyses.get(path);
+                const skip = e != null and !h.contains(e);
+                g.deinit();
+                if (skip) continue;
+            }
+            self.changed(srv, a, u);
+        }
+    }
+
+    // 磁盘上 path 变成 now（没了的、读不了的是 null）会不会改了 an 的结果
+    fn affects(
+        an: *analysis.Analysis, a: mem.Allocator, path: []const u8, how: lsp.protocol.FileChangeType, now: ?[]const u8
+    ) bool {
+        if (an.unit_of(a, path)) |u| return now == null or an.text_of(u).bytes != now;
+        if (how == .changed) return false;
+        const key = io.path.absolute(a, path) catch return true;
+        for pk in an.prog.packages.items {
+            if (!io.path.inside(key, pk.dir) or key.len <= pk.dir.len) continue;
+            var parts = key[pk.dir.len + 1 ..].split("/");
+            var made = false;
+            while (parts.next()) |p| made = made or p.starts_with(".") or p == "basalt-out" or p == "node_modules";
+            if (!made) return true;
+        }
+        return false;
+    }
+
     fn invalidate(self: *Server) void {
         var g = self.session_lock.lock(self.fs);
         self.session.invalidate();
@@ -991,17 +1071,24 @@ pub const Server = struct {
         self.reanalyze(srv, a, uri, false) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
     }
 
-    // path 的分析，别的文件从它查完以后都没变过才给（在它上面增量改才对）；引用加一（用完 release_only），没拿锁
+    // path 的分析，别的文件从它查完以后都没变过才给（在它上面增量改才对；path 自己的文字可以比它新）；
+    // 引用加一（用完 release_only），没拿锁
     fn current(self: *Server, path: []const u8) ?*Entry {
-        var sg = self.session_lock.lock(self.fs);
-        const gen = self.session.generation;
-        sg.deinit();
         var g = self.table_lock.lock(self.fs);
-        defer g.deinit();
-        const e = self.analyses.get(path) ?? return null;
-        if (e.an.generation != gen or e.an.cancelled) return null;
+        const e = self.analyses.get(path) ?? { g.deinit(); return null; };
+        const since = e.an.generation;
+        const usable = !e.an.cancelled;
         _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
-        return e;
+        g.deinit();
+        if (usable and self.others_same(path, since)) return e;
+        self.release_only(e);
+        return null;
+    }
+
+    fn others_same(self: *Server, path: []const u8, since: u64) bool {
+        var g = self.session_lock.lock(self.fs);
+        defer g.deinit();
+        return self.session.others_same(path, since);
     }
 
     // 文档改了：能在现有的分析上只重查变了的函数时就地改、发诊断，给 true；停手以后再在后台整个查一遍（unverified）
@@ -1018,11 +1105,12 @@ pub const Server = struct {
         if (!done) return false;
         if (e.an.cancelled) return true; // 查的时候又改了（关了）：这份不能用了，新的一版排着队，那时整个重查
         var sg = self.session_lock.lock(self.fs);
+        const same = self.session.others_same(path, e.an.generation); // 查的这一会儿别的文件又变了：这份不算新的
         self.session.set_file(path, text);
         const gen = self.session.generation;
         sg.deinit();
         var g = self.table_lock.lock(self.fs);
-        e.an.generation = gen;
+        if (same) e.an.generation = gen;
         e.version = version;
         g.deinit();
         if (!e.an.entry_only) { // 只查了一个文件的诊断不全：等整个查完再发
@@ -1893,7 +1981,7 @@ test "selfhost 的语言服务器：打开时先只查这一个文件，找引�
     try #expect(!server.analyses.get(path).!.an.entry_only);
 }
 
-test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发" {
+test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发；没关系的、字没变的不重查" {
     const a = testing.allocator();
     var server = Server.init(io.blocking(), a);
     defer server.deinit();
@@ -1972,6 +2060,24 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     try #expect(dep_seen.items.len == 2
         and dep_seen.items[0].contains("nope")
         and dep_seen.items[1].contains("\"diagnostics\":[]"));
+
+    // 哪几次真的重查了：代数变没变
+    const gen: Fn() u64 = || => server.session.generation;
+    const tell: Fn([]const u8, lsp.protocol.FileChangeType) void = |path, type_| => {
+        const uri = lsp.path_to_uri(al, path) catch return;
+        server.disk_changed(&srv, al, &.{.{ .uri, .type_ }});
+    };
+    const was = gen();
+    tell(dep_path, .changed); // 字没变（存了一遍、git 碰了一下）
+    try io.blocking().make_dir(tmp.file(al, "basalt-out"));
+    try io.write_file(io.blocking(), tmp.file(al, "basalt-out/gen.bsl"), "pub fn g() void {}\n");
+    tell(tmp.file(al, "basalt-out/gen.bsl"), .created); // 编出来的
+    try io.write_file(io.blocking(), main_path, "broken");
+    tell(main_path, .changed); // 开着的：看编辑器里的文字
+    try #expect(gen() == was);
+    try io.write_file(io.blocking(), tmp.file(al, "more.bsl"), "pub fn h() void {}\n");
+    tell(tmp.file(al, "more.bsl"), .created); // 包里多了一个
+    try #expect(gen() > was);
 }
 
 test "selfhost 的语言服务器：打开时收优化备注（向量化了的循环），和分析的诊断分开存、合起来发，关掉时清掉" {

@@ -426,7 +426,7 @@ fn elsewhere(
             edits = one;
         }
         // 这个文件已经在用的模块在前，再是自己包里的
-        const near: u8 = if (f.used) 0 else if (f.own) 1 else 2;
+        const near: u8 = if (f.name == typed) 0 else if (f.used) 1 else if (f.own) 2 else 3; // 正好打全了的最前
         out.list.push(a, .{
             .label = f.name,
             .label_details = .{ .description = f.module },
@@ -491,7 +491,7 @@ fn gives(detail: []const u8, wanted: []const u8) bool {
 }
 
 // live：path 现在的分析（别的文件没变过；写锁由调的人拿着），能在上面只重查光标所在的函数时不用整个程序再查一遍；
-// 用完它的文字是 text（改不回去时 cancelled 是真：要整个重查）
+// 这份不变
 pub fn completion(
     s: *Session, a: mem.Allocator, path: []const u8, text: []const u8, offset0: u32, live: ?*Analysis,
     opts: Options = .{}
@@ -532,12 +532,8 @@ pub fn completion(
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };
             defer probe.deinit();
             var an: ?*Analysis = null;
-            var on_live = false; // an 就是 live
-            var own: ?*Analysis = null; // 在 live 上改不了时另外查的一份
-            defer {
-                if (on_live and !live.!.edit_raw(path, text, null)) live.!.cancelled = true;
-                if (own) |x| x.destroy();
-            }
+            var own: ?*Analysis = null; // 在 live 上探不到时另外查的一份
+            defer if (own) |x| x.destroy();
             const near = around(live, a, path, text, start);
             for m, i in mends(a, text, near, .{ start, end }, probe.name), [0..) {
                 const probed = m.apply(a, text, .{ start, end }, probe.name, 0, text.len);
@@ -547,13 +543,12 @@ pub fn completion(
                 probe.types_only = false;
                 probe.on_type = false;
                 if (live) |x| {
-                    if (x.probe_raw(path, probed, &probe)) {
-                        on_live = true;
+                    if (x.glimpse(path, probed, start, &probe)) { // 只查光标所在的那一小段
                         an = x;
-                        if (probe.hit and probe.items.items.len != 0) break;
+                        if (probe.items.items.len != 0) break;
                         continue;
                     }
-                    if (on_live) continue;
+                    if (an != null) continue;
                     if (i == 2) break; // 每试一种都是整个查一遍：编辑器里只试头两种
                 }
                 if (own) |x| x.destroy();
@@ -572,10 +567,11 @@ pub fn completion(
                 const docs = if (probe.hit
                     and an != null
                     and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label)
-                    else "";
+                    else it.docs;
                 var snippet: ?[]const u8 = null;
                 if (opts.snippets and !called and probe.hit and (it.kind == .function or it.kind == .method)) {
-                    if (fns) |*x| snippet = x.call(it.decl, it.label, probe.member and !probe.on_type);
+                    if (it.insert.len != 0) snippet = it.insert
+                    else if (fns) |*x| snippet = x.call(it.decl, it.label, probe.member and !probe.on_type);
                 }
                 out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet);
             }
@@ -869,24 +865,39 @@ test "LSP 的补全：index.bsl 的 auto import 带进来的名字别的文件�
     try #expect(bare.contains(" io ") and !bare.contains(" outer_thing "));
 }
 
+// 一份好的程序里改一处：needle 换成 half + rest，光标在两段中间，给那里的补全（前后各有一个空格）
+test const Half = struct {
+    arena: mem.Arena,
+    tmp: io.TempDir,
+    s: Session,
+    whole: []const u8,
+
+    fn init(name: []const u8, whole: []const u8) !Half {
+        const ga = testing.allocator();
+        return .{ .arena = mem.Arena.init(ga), .tmp = try io.TempDir.create(ga, name), .s = Session.init(ga), .whole };
+    }
+
+    fn deinit(self: *Half) void {
+        self.s.deinit();
+        self.tmp.deinit();
+        self.arena.deinit();
+    }
+
+    fn at(self: *Half, needle: []const u8, half: []const u8, rest: []const u8) []const u8 {
+        const a = self.arena.allocator();
+        const from = self.whole.index_of(needle).!;
+        const text = fmt.alloc_print(a, $"{self.whole[0..from]}{half}{rest}{self.whole[from + needle.len ..]}");
+        const path = self.tmp.file(a, "app.bsl");
+        io.write_file(io.blocking(), path, self.whole) catch #panic("can't write the test's file");
+        return fmt.alloc_print(a, $" {labels(a, complete(&self.s, a, path, text, (from + half.len) as u32))}");
+    }
+};
+
 test "LSP 的补全：一句写到一半——[]const 后面的类型、比标签和 switch 的分支（带载荷的也给，写过的不给）、还没写到 else 的 if、少了逗号的字面量、后面有括号的函数、接口的默认方法" {
-    const ga = testing.allocator();
-    var arena = mem.Arena.init(ga);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = try io.TempDir.create(ga, "basalt-completion-half");
-    defer tmp.deinit();
-    const path = tmp.file(a, "app.bsl");
     const whole = "import std.core.mem;\n\nconst Shape = union(enum) { empty, circle: f32, box: [2]f32 };\nconst Conf = struct { jobs: u32 = 1, quiet: bool = false };\nconst Named = interface {\n    fn name(self: *const Self) []const u8;\n    fn shout(self: *const Self) usize {\n        return self.name().len + 1;\n    }\n};\nconst Dog = struct {\n    fn name(self: *const Dog) []const u8 {\n        _ = self;\n        return \"dog\";\n    }\n};\n\nfn area(w: u32, h: u32) u32 {\n    return w * h;\n}\n\nfn first(a: mem.Allocator, xs: []const Shape, s: Shape) usize {\n    if (s == .circle) return xs.len;\n    switch (s) {\n        .empty => {},\n        .circle, .box => return 1,\n    }\n    const text = if (s == .empty) mem.dupe(a, u8, \"x\") else mem.dupe(a, u8, \"y\");\n    const c = Conf{\n        .jobs = 2,\n        .quiet = true\n    };\n    return area(c.jobs, 2) as usize + text.len;\n}\n\nfn loud(x: *const $T) usize where T: Named {\n    return x.shout();\n}\n\npub fn main() void {\n    const d = Dog{};\n    _ = loud(&d) + Named.shout(&d);\n}\n";
-    try io.write_file(io.blocking(), path, whole);
-    var s = Session.init(ga);
-    defer s.deinit();
-    // 别处都是好的，needle 换成 half + rest，光标在两段中间
-    const at: Fn([]const u8, []const u8, []const u8) []const u8 = |needle, half, rest| => {
-        const from = whole.index_of(needle).!;
-        const text = fmt.alloc_print(a, $"{whole[0..from]}{half}{rest}{whole[from + needle.len ..]}");
-        return fmt.alloc_print(a, $" {labels(a, complete(&s, a, path, text, (from + half.len) as u32))}");
-    };
+    var h = try Half.init("basalt-completion-half", whole);
+    defer h.deinit();
+    const at: Fn([]const u8, []const u8, []const u8) []const u8 = |needle, half, rest| => h.at(needle, half, rest);
     try #expect(at("xs: []const Shape", "xs: []const Sha", "").contains(" Shape "));
     try #expect(at(".circle) return xs.len;", ".ci", "") == " circle ");
     try #expect(at(".circle, .box => return 1,", ".", "") == " circle box ");
@@ -897,6 +908,126 @@ test "LSP 的补全：一句写到一半——[]const 后面的类型、比标�
     try #expect(at("return area(c.jobs, 2) as usize + text.len;", "return if (tex", ")").contains(" text "));
     try #expect(at("self.name().len + 1;", "self.sh", "") == " shout ");
     try #expect(at("x.shout();", "x.sh", "") == " shout ");
+}
+
+test "LSP 的补全：SQL 查询里——数据源后面的子句（带 lambda 的骨架）、范围变量的列和关系、对多关系上的聚合" {
+    const whole =
+        \\const Post = struct { id: i64, title: []const u8, author: i64 };
+        \\const User = struct {
+        \\    id: i64,
+        \\    name: []const u8,
+        \\    pub const relations = comptime .{ .posts = has_many(Post) };
+        \\};
+        \\fn has_many(T: type) i64 {
+        \\    _ = T;
+        \\    return 1;
+        \\}
+        \\const Kind = enum { var_, field, int, bin, str, contains, agg, group_key, native };
+        \\const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", func: Kind = .agg };
+        \\const Order = struct { node: u32, desc: bool = false };
+        \\const Tree = struct {
+        \\    nodes: []const Node, joins: []const u32, wheres: []const u32, orders: []const Order, select: []const u32,
+        \\    group: []const u32 = &.{}, having: []const u32 = &.{}
+        \\};
+        \\fn Rows(R: type) type {
+        \\    return struct {
+        \\        pub const Entity = R;
+        \\        pub const Row = R;
+        \\        pub fn param(self: *const Rows(R), v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn run_query(self: *const Rows(R), tree: Tree, params: []const i64, f: Fn(R) $R2) Rows(R2) {
+        \\            _ = .{ self, tree, params };
+        \\            _ = f;
+        \\            return .{};
+        \\        }
+        \\        pub fn take(self: Rows(R), n: u64) Rows(R) { _ = n; return self; }
+        \\    };
+        \\}
+        \\fn Src(E: type) type {
+        \\    return struct {
+        \\        pub const Entity = E;
+        \\        pub fn param(self: *const Src(E), v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn run_query(self: *const Src(E), tree: Tree, params: []const i64, f: Fn(E) $R) Rows(R) {
+        \\            _ = .{ self, tree, params };
+        \\            _ = f;
+        \\            return .{};
+        \\        }
+        \\    };
+        \\}
+        \\pub fn main() void {
+        \\    const users = Src(User){};
+        \\    const a = users.where(|u| => u.id > 3).select(|u| => u.id).take(3);
+        \\    _ = a;
+        \\}
+    ;
+    var h = try Half.init("basalt-completion-query", whole);
+    defer h.deinit();
+    const at: Fn([]const u8, []const u8, []const u8) []const u8 = |needle, half, rest| => h.at(needle, half, rest);
+    const line = "users.where(|u| => u.id > 3).select(|u| => u.id).take(3);";
+    try #expect(at(line, "users.wh", "") == " where ");
+    try #expect(at(line, "users.where(|u| => u.", ");") == " posts id name "); // 离得近的在前
+    try #expect(at("u.id > 3", "u.na", "") == " name ");
+    try #expect(at("u.id > 3", "u.posts.an", "()") == " any ");
+    try #expect(at("u.id > 3", "u.posts.any(|p| => p.", ")") == " id author title "
+        or at("u.id > 3", "u.posts.any(|p| => p.", ")") == " id title author ");
+    try #expect(at("u.id > 3", "u.name.sta", "(\"a\")").contains(" starts_with ")
+        or at("u.id > 3", "u.name.le", " > 1") == " len ");
+    try #expect(at(line, "users.where(|u| => u.id > 3).sel", ";") == " select ");
+}
+
+test "LSP 的补全：函数体以外的（顶层常量的初值、字段的类型和默认值、签名），编译期跑的方法里的：在现成的分析上瞄一眼，和整个查一遍的一样" {
+    const whole =
+        \\import std.core.mem;
+        \\
+        \\fn Column(T: type) type {
+        \\    return struct {
+        \\        name: []const u8 = "",
+        \\        unique: bool = false,
+        \\        value: ?T = null,
+        \\
+        \\        pub fn named(self: Self, n: []const u8) Self {
+        \\            var c = self;
+        \\            c.name = n;
+        \\            return c;
+        \\        }
+        \\    };
+        \\}
+        \\
+        \\fn look(comptime of: Column(i32)) []const u8 {
+        \\    return of.name;
+        \\}
+        \\
+        \\const Style = struct { width: u32 = 0, color: Color = .red };
+        \\const Color = enum { red, green };
+        \\
+        \\fn css(comptime s: Style) u32 {
+        \\    return s.width;
+        \\}
+        \\
+        \\const wide = comptime css(.{ .width = 3, .color = .green });
+        \\
+        \\fn show(a: mem.Allocator, at: Style) u32 {
+        \\    _ = a;
+        \\    return at.width;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const id = comptime (Column(i32){}).named("id");
+        \\    _ = comptime look(id);
+        \\    _ = show(undefined, .{}) + wide;
+        \\}
+    ;
+    var h = try Half.init("basalt-completion-outside", whole);
+    defer h.deinit();
+    const at: Fn([]const u8, []const u8, []const u8) []const u8 = |needle, half, rest| => h.at(needle, half, rest);
+    try #expect(at(".width = 3, .color = .green", ".wi", "") == " width ");
+    try #expect(at(".width = 3, .color = .green", ".width = 3, .color = .g", "") == " green ");
+    try #expect(at("color: Color = .red", "color: Col", " = .red").contains(" Color "));
+    try #expect(at("color: Color = .red", "color: Color = .", "") == " green red ");
+    try #expect(at("at: Style", "at: Sty", "").contains(" Style "));
+    try #expect(at("a: mem.Allocator", "a: mem.All", "").contains(" Allocator "));
+    try #expect(at("c.name = n;", "c.un", "") == " unique ");
+    try #expect(at("var c = self;", "var c = se", "").contains(" self "));
+    try #expect(at("return of.name;", "return of.", "").contains(" unique "));
 }
 
 test "LSP 的补全：还没 import 的名字也给，选了补上那条 import——类型点名、函数带着模块名；已经点名 import 过那个模块的并进花括号；只打了一个字母的不给、说接着要问" {

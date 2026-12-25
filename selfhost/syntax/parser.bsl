@@ -4196,8 +4196,17 @@ const Parser = struct {
 
 // 分析 text：先切记号（词法的诊断也记进 diags），再出语法树。树从 a（用 Arena）分配；诊断的说法从 diags.a 分配
 pub fn parse(a: mem.Allocator, text: []const u8, diags: *Diags) Module {
+    return parse_part(a, text, 0, text.len as u32, diags);
+}
+
+/// 只解析 text 的 [from, to) 这一段（几个完整的顶层声明）；位置都是在整篇 text 里的
+pub fn parse_part(a: mem.Allocator, text: []const u8, from: u32, to: u32, diags: *Diags) Module {
     const before = diags.list.items.len;
-    const toks = lexer.lex(a, text, diags);
+    const toks = lexer.lex(a, text[from..to], diags);
+    if (from != 0) {
+        for *t in toks { t.begin += from; t.end += from; }
+        for *d in diags.list.items[before..] { d.begin += from; d.end += from; }
+    }
     // 记号都切得对才看括号（少一个引号的，后面的括号都在字符串里）
     if (diags.list.items.len != before) return parse_from(a, text, toks, diags, true);
     var b = balance.Balancer{ .a, .src = text, .toks };
