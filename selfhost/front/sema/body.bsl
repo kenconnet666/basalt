@@ -2874,25 +2874,56 @@ fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
 
 // 编译期就知道的值（syntax.md 第 16 节）：字面量、它们组成的结构体 / 数组 / 可选、错误、类型、函数的地址
 pub fn is_constant(e: *const hir.Expr) bool {
+    return constant_like(e, false);
+}
+
+/// 全局的初值放得下的：编译期常量，加上链接时才定的地址（同 C 的地址常量）——
+/// &全局变量、它的字段、常量下标的元素，#ptr_from_int(常量)。在函数里读这样的全局不折成它的值（is_constant 不认），照常从内存读
+pub fn is_static_init(e: *const hir.Expr) bool {
+    return constant_like(e, true);
+}
+
+fn constant_like(e: *const hir.Expr, addresses: bool) bool {
     return switch (e.data) {
         .int, .float, .rat, .float_bits, .bool_, .str, .undef, .type_value, .opt_none, .error_const, .fn_ref => true,
         .struct_init, .array_init => |xs| {
             for x in xs {
-                if (!is_constant(x)) return false;
+                if (!constant_like(x, addresses)) return false;
             }
             return true;
         },
-        .union_init => |u| u.payload == null or is_constant(u.payload),
-        .opt_wrap, .const_slice => |x| is_constant(x),
+        .union_init => |u| u.payload == null or constant_like(u.payload, addresses),
+        .opt_wrap, .const_slice => |x| constant_like(x, addresses),
+        .addr_of => |x| addresses and hir.static_place(x),
+        // 读一个放着地址的常量全局（const ops = [_]Op{ op, … }）：把它的初值再放一份
+        .global => |g| addresses and !g.is_mut and g.init != null and constant_like(g.init, true),
+        .intrinsic => |it| addresses
+            and it.op == .ptr_from_int
+            and it.args.len == 1
+            and hir.const_int(it.args[0]) != null,
         .cast => |c| switch (c.kind) {
             .int_resize => c.value.data == .int,
             .slice_ptr, .slice_to_const => c.value.data == .str
-                or c.value.data == .const_slice and is_constant(c.value), // "…" 当 [*:0]const u8：字面量的地址链接时就定了；常量数组的地址（编译期算出的 *const T）同理
-            .ptr_cast => c.value.data == .cast and c.value.data.cast.kind == .slice_ptr and is_constant(c.value),
+                or c.value.data == .const_slice and constant_like(c.value, addresses), // "…" 当 [*:0]const u8：字面量的地址链接时就定了；常量数组的地址（编译期算出的 *const T）同理
+            .ptr_cast => c.value.data == .cast and c.value.data.cast.kind == .slice_ptr and is_constant(c.value)
+                or addresses
+                and (c.value.data == .addr_of or c.value.data == .intrinsic or c.value.data == .cast)
+                and constant_like(c.value, true),
             else => false,
         },
         else => false,
     };
+}
+
+// 表达式里有没有读初值还查到一半的全局（它的初值绕回来读它自己的值；只取地址的不算）
+fn reads_checking(e: *hir.Expr) bool {
+    if (e.data == .addr_of and hir.static_place(e.data.addr_of)) return false;
+    if (e.data is .global g) return g.checking;
+    var found = false;
+    hir.each_child(e, |c| => {
+        found = found or reads_checking(c);
+    });
+    return found;
 }
 
 // 表达式里有没有调函数（全局变量的初值要编译期跑函数得写 comptime）
@@ -2903,23 +2934,6 @@ pub fn calls_function(e: *hir.Expr) bool {
         found = found or calls_function(c);
     });
     return found;
-}
-
-// 编译期知道的整数：常量、读没定类型 / 不可改的常量全局变量、整数之间的转换
-pub fn const_int(e: *const hir.Expr) ?i512 {
-    switch (e.data) {
-        .int => |v| return v,
-        .global => |g| {
-            if (g.is_mut) return null;
-            const init = g.init ?? return null;
-            return const_int(init);
-        },
-        .cast => |c| {
-            if (c.kind != .int_resize) return null;
-            return const_int(c.value);
-        },
-        else => return null,
-    }
 }
 
 // 读到的常量全局变量换成它的值（字段的默认值写常量的名字：state: u32 = unlocked）
@@ -3227,6 +3241,8 @@ fn view_global(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node) bool {
 
 pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: ?*Type) void {
     if (t0 == null and v.is_const and view_global(x, g, v, val)) return;
+    g.checking = true;
+    defer g.checking = false;
     var e = check_outside(x, val, t0);
     var t = t0;
     const c = x.c;
@@ -3257,8 +3273,11 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
         t = et;
     }
     e = ct_known(e);
-    if (!is_constant(e) and !is_err(e.ty)) {
-        if (calls_function(e)) {
+    if (!is_static_init(e) and !is_err(e.ty)) {
+        if (reads_checking(e)) {
+            c.err("S015", c.at(v.name_span), "this declaration depends on itself");
+            t = c.w.types.error_t; // 绕着的另一头读到它不再报一遍
+        } else if (calls_function(e)) {
             c.err(
                 "S019", c.at(val.span),
                 "a global's initial value is computed when compiling: to run a function then, write 'comptime f(…)'"

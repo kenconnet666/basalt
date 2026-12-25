@@ -1214,7 +1214,7 @@ const RunArgs = struct {
 // tools/list 的回答：描述、参数的 JSON Schema
 const tool_list = [_]mcp.protocol.Tool{
     .{ .name = "read",
-        .description = "Read basalt source with line numbers: declarations by name ('Form.render', 'State.clear', just 'render', a test's name) together with the comment above them, a line range, or a whole file (a long file gives its outline instead: every declaration with its lines). Several symbols and files per call. Works on any text file by line; declarations need a .bsl file (they come from the syntax tree, so the file may have errors).",
+        .description = "Read basalt source with line numbers: declarations by name ('Form.render', 'State.clear', just 'render', a test's name) together with the comment above them, a line range, or a whole file (a long file gives its outline instead: every declaration with its lines). Several symbols and files per call; a name that is not in the file but is declared in another file of the same folder is read from there. Works on any text file by line; declarations need a .bsl file (they come from the syntax tree, so the file may have errors).",
         .input_schema = .{ .text =
             \\{"properties":{"end_line":{"description":"Last line (default: 60 lines from 'line')","type":"integer"},"file":{"description":"Path of the file (relative to the server's working directory or absolute)","type":"string"},"items":{"description":"Several reads at once, each {file, symbol | symbols | line, end_line}","items":{"properties":{"end_line":{"type":"integer"},"file":{"type":"string"},"line":{"type":"integer"},"symbol":{"type":"string"},"symbols":{"items":{"type":"string"},"type":"array"}},"required":["file"],"type":"object"},"type":"array"},"line":{"description":"First 1-based line of a range","type":"integer"},"symbol":{"description":"A declaration: its dotted path (Type.method, Type.field), the last part of it, or a test's name","type":"string"},"symbols":{"description":"Several declarations of the file","items":{"type":"string"},"type":"array"}},"type":"object"}
         } },
@@ -1412,7 +1412,7 @@ fn word(text: []const u8, at: u32) []const u8 {
 }
 
 // 两个路径是不是同一个（只按文字：分隔符不分 / 和 \，Windows 上不分大小写）
-fn same_path(x: []const u8, y: []const u8) bool {
+pub fn same_path(x: []const u8, y: []const u8) bool {
     if (x.len != y.len) return false;
     for c, i in x, [0..) {
         if (path_byte(c) != path_byte(y[i])) return false;

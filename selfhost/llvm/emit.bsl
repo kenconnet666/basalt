@@ -1058,6 +1058,12 @@ pub const Emitter = struct {
                 if (fn_sig(e.ty)) |sig| return cabi.c_fn_ptr(self, f, sig);
                 return self.declare(f).func;
             },
+            .addr_of => |x| return self.const_address(x),
+            .global => return self.laid_out(e, t),
+            .intrinsic => |it| // #ptr_from_int(常量)
+                return self.api.const_int_to_ptr(
+                    self.int_const(self.usize_t(), hir.const_int(it.args[0]).!), self.ptr_t()
+                ),
             .cast => |x| {
                 if (x.kind == .slice_ptr and x.value.data == .str) return self.string_global(x.value.data.str); // "…" 当 [*:0]const u8：字面量的地址
                 if (x.kind == .slice_ptr and x.value.data == .const_slice)
@@ -1102,6 +1108,28 @@ pub const Emitter = struct {
             .union_init => return self.laid_out(e, t),
             else => return self.api.const_null(self.mem_type(t)), // undefined、opt_none：全 0
         }
+    }
+
+    // 地址常量（全局的初值里的 &g、&g.f、&g[2]；检查器的 hir.static_place 认过）：全局变量的地址加上按字节算的偏移——
+    // 含联合的全局定义时换成按偏移拼的类型（retype_global），按字节算不受它影响
+    fn const_address(self: *Emitter, x: *hir.Expr) *llvm.Value {
+        var off: u64 = 0;
+        var at = x;
+        while (at.data != .global) {
+            if (at.data is .field f) {
+                const lt = self.struct_type(f.base.ty);
+                off += self.api.offset_of_element(self.dl, lt, self.field_slot(f.base.ty, f.index));
+                at = f.base;
+            } else {
+                const ix = at.data.index;
+                off += (hir.const_int(ix.index).! as u64) * self.size_of(ix.base.ty.data.array.elem);
+                at = ix.base;
+            }
+        }
+        const base = self.global(at.data.global);
+        if (off == 0) return base;
+        var idx = [_]?*llvm.Value{self.usize_const(off)};
+        return self.api.const_in_bounds_gep2(self.int_t(8), base, &idx, 1);
     }
 
     // 错误名的切片表：按编号排的 { 指针, 长度 }（[0] 空着），#error_name 按编号取；一个模块一份
@@ -1445,6 +1473,7 @@ pub const Emitter = struct {
     // 含联合的常量：变体的载荷类型各不一样，没法用联合的 LLVM 类型造常量，就按 DataLayout 的偏移拼成 packed 的结构体
     // （大小和每个字节的位置都和类型一样；全局变量的对齐另外设）
     pub fn laid_out(self: *Emitter, x: *hir.Expr, t: *Type) *llvm.Value {
+        if (x.data is .global g) return self.laid_out(g.init.!, t); // 初值里读别的常量全局（它的初值里有地址，检查器没折开）：再放一份
         if (!contains_union(t) or x.data == .undef) return self.constant(x, t);
         const api = self.api;
         var parts: RawList(?*llvm.Value) = .{};

@@ -466,6 +466,8 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
     if (s.state == .resolving) {
         // 结构体的方法、指针字段指回它自己：类型对象已经有了，照用（按值包含自己由 contains_by_value 报）
         if (s.kind == .type and s.ty != null) return;
+        // 写了类型的全局、初值查到一半：类型和地址已经定了（两个全局互相指：.next = &last）；这时读它的值由 global_init 报
+        if (s.kind == .global and s.global != null and s.global.ty != null) return;
         // import 的别名绕回来：再找一次目标，有没有环由目标自己的状态管
         if (s.kind == .alias and s.unit != no_unit) {
             s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
@@ -2289,6 +2291,7 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
     if (s.state == .done) return;
     const x = Ctx.in_type(w, t);
     if (s.state == .resolving) {
+        if (s.global != null and s.global.ty != null) return; // 写了类型、初值查到一半：能取地址了（同 resolve_symbol）
         report(x, "S015", s.decl.!.span, $"this declaration depends on itself");
         return;
     }
@@ -3820,6 +3823,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
     c.w.globals.push(c.w.a, g);
     code_index.index_decl(c, c.at(v.name_span), v.name, if (g.is_mut) .variable else .constant, g.is_mut);
     const t: ?*Type = if (v.ty) |tn| resolve_type(x, tn) else null;
+    g.ty = t; // 写了类型的：初值还没查，别的全局的初值里已经能取它的地址
     if (v.is_extern) { // extern var x: T;：C 里定义的，只声明
         if (t == null) report(x, "S006", v.name_span, $"an extern variable needs a type: 'extern var {v.name}: T;'");
         if (v.value) |val| report(x, "S002", val.span, $"an extern variable is defined in C; it has no value here");

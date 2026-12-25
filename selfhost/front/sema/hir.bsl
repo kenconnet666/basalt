@@ -167,6 +167,7 @@ pub const Global = struct {
     is_mut: bool = false,
     is_threadlocal: bool = false,
     shared: bool = false, // @shared：GPU 的工作组共享内存（Workgroup，addrspace(3)）
+    checking: bool = false, // 初值正查到一半（写了类型的这时已经能取地址；读它的值是绕回自己）
     has_group: bool = false,
     has_binding: bool = false,
     binding: ?[2]u32 = null, // @group(g) @binding(b) var x: gpu.Buffer(T) / gpu.Uniform(T)：着色器的资源（{描述符集, 绑定}）；不是内存里的变量，用到的地方按绑定取句柄
@@ -229,6 +230,34 @@ pub const Expr = struct {
     span: Span,
     data: ExprData,
 };
+
+/// 编译期知道的整数：常量、读没定类型 / 不可改的常量全局变量、整数之间的转换
+pub fn const_int(e: *const Expr) ?i512 {
+    switch (e.data) {
+        .int => |v| return v,
+        .global => |g| {
+            if (g.is_mut) return null;
+            const init = g.init ?? return null;
+            return const_int(init);
+        },
+        .cast => |c| {
+            if (c.kind != .int_resize) return null;
+            return const_int(c.value);
+        },
+        else => return null,
+    }
+}
+
+/// 链接时就定了的位置（取它的地址能当全局的初值，同 C 的地址常量）：
+/// 全局变量（线程局部的、GPU 共享内存的不算）、它的结构体字段、常量下标的数组元素
+pub fn static_place(x: *const Expr) bool {
+    return switch (x.data) {
+        .global => |g| !g.is_threadlocal and !g.shared,
+        .field => |f| f.base.ty.data == .struct_ and static_place(f.base),
+        .index => |ix| ix.base.ty.data == .array and const_int(ix.index) != null and static_place(ix.base),
+        else => false,
+    };
+}
 
 // 位置经过 *volatile 吗（syntax.md 第 19.3 节）：读写这里的是 volatile 的读写，取它的地址得 *volatile T；走法同 body.is_mutable
 pub fn is_volatile(e: *const Expr) bool {

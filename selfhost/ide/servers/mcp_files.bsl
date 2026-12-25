@@ -148,6 +148,40 @@ fn alike(a: mem.Allocator, entries: []const Outlined, path: []const u8) []const 
     return out.to_owned_slice(a);
 }
 
+// 同一个文件夹里别的 .bsl 文件里叫这个名字的声明：同文件夹的 pub 名字不用 import 就看得见，常常记错写在哪个文件
+const Nearby = struct { path: []const u8, text: []const u8, found: []Outlined };
+
+const nearby_files: usize = 200; // 文件夹里的文件比这多就不一个个翻了
+
+fn declared_nearby(t: *Tools, a: mem.Allocator, path: []const u8, name: []const u8) []Nearby {
+    var out: RawList(Nearby) = .{};
+    const dir = io.path.parent(path);
+    const entries = t.fs.read_dir(a, dir) catch return &.{};
+    if (entries.len > nearby_files) return &.{};
+    const last = if (name.last_index_of(".")) |k| name[k + 1 ..] else name;
+    for x in entries {
+        if (x.is_dir or !x.name.ends_with(".bsl")) continue;
+        const other = io.path.join(a, dir, x.name);
+        if (same_path(other, path)) continue;
+        const text = io.read_file(t.fs, a, other) catch continue;
+        if (!text.contains(last)) continue; // 没提到这个名字的不用解析
+        const found = find_declared(a, file_outline(a, text), name);
+        if (found.len != 0) out.push(a, .{ .path = other, .text, .found });
+    }
+    return out.to_owned_slice(a);
+}
+
+// 接在“这个文件里没有”后面的那半句：在同文件夹的哪个文件第几行
+fn nearby_note(t: *Tools, a: mem.Allocator, others: []const Nearby) []const u8 {
+    var out: RawList(u8) = .{};
+    for n, i in others, [0..) {
+        const ix = LineIndex.init(a, n.text);
+        out.append_slice(a, if (i == 0) "; it is declared in " else ", ");
+        out.append_slice(a, fmt.alloc_print(a, $"{t.shown(a, n.path)}:{ix.line_of(n.found[0].begin)}"));
+    }
+    return out.to_owned_slice(a);
+}
+
 fn contains_ignore_case(s: []const u8, needle: []const u8) bool {
     var i: usize = 0;
     while (i + needle.len <= s.len) : (i += 1) {
@@ -259,6 +293,15 @@ pub fn read_tool(t: *Tools, a: mem.Allocator, args: ReadArgs, out: *Lines) void 
     if (given) out.failed = false; // 有的没找到（那一行留着）、别的读到了：不算整个出错，免得拿到的人全部重来
 }
 
+// 一个声明：标题行（哪个文件、哪一种、名字、第几行到第几行）和它的那几行
+fn show_declared(out: *Lines, ix: *const LineIndex, shown: []const u8, e: Outlined) void {
+    const r = block(ix, e);
+    const from = ix.line_of(r.begin);
+    const to = ix.line_of(r.end -| 1);
+    out.add($"== {shown}  {shown_kind(e.kind)} {e.name}  (lines {from}-{to} of {line_total(ix)})");
+    show_lines(out, ix, from, to);
+}
+
 // 给出了内容是 true（一个也没读到是 false）
 fn read_one(t: *Tools, a: mem.Allocator, it: ReadItem, out: *Lines) bool {
     const path = t.absolute(a, it.file);
@@ -278,14 +321,21 @@ fn read_one(t: *Tools, a: mem.Allocator, it: ReadItem, out: *Lines) bool {
         var any = false;
         for name in names.items {
             const found = find_declared(a, entries, name);
-            if (found.len == 0) out.fail($"error: no declaration named '{name}' in {shown}{alike(a, entries, name)}");
             for e in found {
                 any = true;
-                const r = block(&ix, e);
-                const from = ix.line_of(r.begin);
-                const to = ix.line_of(r.end -| 1);
-                out.add($"== {shown}  {shown_kind(e.kind)} {e.name}  (lines {from}-{to} of {total})");
-                show_lines(out, &ix, from, to);
+                show_declared(out, &ix, shown, e);
+            }
+            if (found.len != 0) continue;
+            // 这个文件里没有：同文件夹别的文件里有就读那里的（标题行写着是哪个文件）
+            const others = declared_nearby(t, a, path, name);
+            if (others.len == 0) out.fail($"error: no declaration named '{name}' in {shown}{alike(a, entries, name)}");
+            for n in others {
+                const there = LineIndex.init(a, n.text);
+                out.add($"(not in {shown}: '{name}' is declared in {t.shown(a, n.path)})");
+                for e in n.found {
+                    any = true;
+                    show_declared(out, &there, t.shown(a, n.path), e);
+                }
             }
         }
         return any;
@@ -474,7 +524,9 @@ fn plan(t: *Tools, a: mem.Allocator, d: *Doc, it: EditItem, out: *Lines) void {
         const entries = d.outline_of(a);
         const found = find_declared(a, entries, name);
         if (found.len == 0) {
-            out.fail($"error: no declaration named '{name}' in {shown}{alike(a, entries, name)}");
+            // 只说在哪，不替着改别的文件
+            const where = nearby_note(t, a, declared_nearby(t, a, d.path, name));
+            out.fail($"error: no declaration named '{name}' in {shown}{alike(a, entries, name)}{where}");
             return;
         }
         if (found.len > 1) {
@@ -1186,6 +1238,38 @@ test "read 按声明、按行读；edit 在声明里换、整个换、插在后�
         &out
     );
     try #expect(out.text().contains("render reset") and out.text().contains("1 matching line(s)"));
+}
+
+test "read 的名字不在这个文件、在同文件夹别的文件里：读那里的，标题行写着是哪个文件；edit 只说在哪，不替着改" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tools = try Tools.init(io.blocking(), testing.allocator());
+    defer tools.deinit();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-mcp-nearby");
+    defer tmp.deinit();
+    const fs = io.blocking();
+    const path = tmp.file(a, "form.bsl");
+    try io.write_file(fs, path, "pub fn show() void {}\n");
+    const other = "// 状态\npub const State = struct {\n    n: u32 = 0,\n\n    pub fn bump(self: *State) void {\n        self.n += 1;\n    }\n};\n";
+    try io.write_file(fs, tmp.file(a, "state.bsl"), other);
+    try io.write_file(fs, tmp.file(a, "notes.txt"), "State.bump\n"); // 不是源码的不看
+
+    var out = Lines{ .a };
+    read_tool(&tools, a, .{ .file = path, .symbol = "State.bump" }, &out);
+    try #expect(!out.failed and out.text().contains("'State.bump' is declared in ")
+        and out.text().contains("state.bsl  fn State.bump  (lines 5-7 of 8)")
+        and out.text().contains("    6|         self.n += 1;"));
+    // 哪里都没有的照旧报错
+    out = Lines{ .a };
+    read_tool(&tools, a, .{ .file = path, .symbol = "State.reset" }, &out);
+    try #expect(out.failed and out.text().contains("no declaration named 'State.reset'")
+        and !out.text().contains("declared in"));
+    out = Lines{ .a };
+    edit_tool(&tools, a, .{ .file = path, .symbol = "bump", .old = "+= 1", .new = "+= 2", .check = false }, &out);
+    try #expect(out.failed and out.text().contains("state.bsl:5") and out.text().contains("nothing was written"));
+    const kept = try io.read_file(fs, a, tmp.file(a, "state.bsl"));
+    try #expect(kept == other);
 }
 
 test "grep 在文件夹里：叫 build 的源码文件夹照常找，编出来的 build（里面没有直接放着 .bsl）、basalt-out 跳过" {
