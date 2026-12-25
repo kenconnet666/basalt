@@ -1082,6 +1082,34 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
     }
 }
 
+test "构建：另一个程序用得上缓存里标准库的目标文件——入口文件的名字、位置不进别的模块的 IR" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (toolchain.compiler_dir(al) == null) return; // 不经 basalt 跑时没有工具链
+    var tmp = try io.TempDir.create(a, "basalt-share-test");
+    defer tmp.deinit();
+    const out = tmp.file(al, "out");
+    var had: usize = 0;
+    for name, i in [_][]const u8{ "one", "another" }, [0..) {
+        const dir = tmp.file(al, name);
+        try io.blocking().make_path(dir);
+        const main_path = io.path.join(al, dir, fmt.alloc_print(al, $"{name}.bsl"));
+        try io.write_file(
+            io.blocking(), main_path,
+            fmt.alloc_print(al, $"import std.io;\n\npub fn main() void {{\n    io.println(\"{name}\");\n}}\n")
+        );
+        const r = build(a, main_path, .{ .out_dir = out, .quiet = true });
+        defer free_result(a, r);
+        try #expect(r.ok);
+        const objects = try io.blocking().read_dir(al, fmt.alloc_print(al, $"{out}/cache/obj"));
+        const now = objects.len;
+        if (i == 0) { try #expect(now > 20); } else { try #expect(now - had <= 3); } // 自己那份，至多再带上按用到的泛型实例变的一两个
+        had = now;
+    }
+}
+
 test "构建：LLVM 报的错（内联汇编写错了）算这个模块的错，构建失败，不出可执行文件" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);

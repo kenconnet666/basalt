@@ -7,7 +7,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.io;
 import std.io.process;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, Set};
 import basalt.front.load;
 import basalt.platform.target as platform;
 import basalt.front.checker.{World};
@@ -17,6 +17,7 @@ import std.core.hash;
 import std.core.time;
 import std.core.testing;
 import std.thread;
+import std.thread.sync;
 
 // 目标文件按内容缓存：键是没优化的 IR（bitcode）+ 档、目标、编译器自己；
 // 生成 IR 很快，慢的是优化和出目标文件；按 IR 算不用管依赖关系（别的模块改了签名，这个模块的 IR 自然就变了）
@@ -114,6 +115,55 @@ pub fn cache_entry_ok(path: []const u8) bool {
     }
     fs.delete(path) catch {};
     return false;
+}
+
+// 正在编的目标文件（这个进程里）：几个构建同时要同一份时一个编、别的等它编完用它的。用例语料几十个一起编，标准库的模块都一样，
+// 换了编译器、标准库以后缓存是空的，原来每个用例各编一遍（2026-12-25 量的，见 build.md 第 4.3 节）
+const Making = struct {
+    lock: sync.Mutex = .{},
+    done: sync.Condition = .{},
+    paths: Set([]const u8) = .{}, // 字是在编的那个线程的，它拿掉以前一直在
+};
+
+var making = Making{};
+
+// 归这个线程编是 true，编完（没编成也是）要 end_making；别人正在编的等它完，给 false：再看一次缓存，还没有就再来
+pub fn begin_making(path: []const u8) bool {
+    var g = making.lock.lock();
+    defer g.deinit();
+    if (!making.paths.put(mem.c_allocator(), path)) return true; // 原来没有：归自己
+    while (making.paths.contains(path)) making.done.wait(&g);
+    return false;
+}
+
+pub fn end_making(path: []const u8) void {
+    making.lock.with_lock(|| => { _ = making.paths.remove(path); });
+    making.done.broadcast();
+}
+
+test "同一份目标文件只有一个线程在编，别的等它编完" {
+    var inside: u32 = 0;
+    var most: u32 = 0;
+    var made: u32 = 0;
+    const Shared = struct { inside: *u32, most: *u32, made: *u32 };
+    const x = Shared{ .inside = &inside, .most = &most, .made = &made };
+    const go: *fn (Shared) void = |s| => {
+        while (!begin_making("same.o")) {
+            if (#atomic_load(s.made, .acquire) != 0) return; // 别人编好了
+        }
+        defer end_making("same.o");
+        if (#atomic_load(s.made, .acquire) != 0) return;
+        const n = #atomic_rmw(s.inside, .add, 1, .acq_rel) + 1;
+        _ = #atomic_rmw(s.most, .max, n, .acq_rel);
+        thread.sleep(.from_ms(5));
+        _ = #atomic_rmw(s.inside, .sub, 1, .acq_rel);
+        _ = #atomic_rmw(s.made, .add, 1, .acq_rel);
+    };
+    const a = testing.allocator();
+    var all: [8]thread.Thread(void) = undefined;
+    for *t in all { t.* = try thread.spawn(a, .{}, go, .{x}); }
+    for *t in all { t.join(); }
+    try #expect(made == 1 and most == 1);
 }
 
 // 整个程序的指纹：缓存的盐（档、目标、编译器）、CPU 档、模糊测试块，每个模块的路径和文字，#embed_file 读进来的文件，每个包的 package.jsonc（大小、修改时间）

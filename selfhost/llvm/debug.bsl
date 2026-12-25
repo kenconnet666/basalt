@@ -96,6 +96,10 @@ pub fn finish(e: *Emitter) void {
     e.dbg = null;
 }
 
+// 没有出处的（切片、可选、数组这些类型，编译器补的函数）：文件写 <builtin>。不能写成 0 号模块——那是入口文件，
+// 名字一进标准库模块的 IR，每个程序的这些模块就都不一样，缓存（按 IR 的内容）在程序之间共用不了
+const nowhere: u32 = 0xffff_ffff;
+
 pub fn file(e: *Emitter, unit: u32) *Md {
     const d = e.dbg.!;
     if (d.files.get(unit)) |f| return f;
@@ -194,7 +198,7 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
 pub fn wrapper(e: *Emitter, func: *llvm.Value, name: []const u8) void {
     const d = e.dbg ?? return;
     const api = e.api;
-    const df = file(e, 0);
+    const df = file(e, nowhere);
     var sig = [_]?*Md{null};
     const sty = api.di_builder_create_subroutine_type(d.di, df, &sig, 1, 0);
     const sp = api.di_builder_create_function(
@@ -203,7 +207,7 @@ pub fn wrapper(e: *Emitter, func: *llvm.Value, name: []const u8) void {
     api.set_subprogram(func, sp);
     d.scope = sp;
     d.inlined_at = null;
-    d.unit = 0;
+    d.unit = nowhere;
     d.caller = 0; // parents 不清：可能在生成别的函数中间造（cabi.c_thunk）
     artificial(e);
 }
@@ -380,7 +384,7 @@ fn basic(e: *Emitter, name: []const u8, bits: u64, enc: u32) *Md {
 // 十进制：叫 d64 … d512 的结构体，按 64 位一段 { w0, w1, … }（256 / 512 位的整数两种调试信息都显示不了），
 // 值由 runtime/basalt_lldb.py 解开（系数、小数位数、符号，同 std/core/math/decimal.bsl）
 fn decimal_md(e: *Emitter, t: *Type) *Md {
-    const f = file(e, 0);
+    const f = file(e, nowhere);
     const k = t.data.decimal;
     const name = k.name();
     const bits = k.bits();
@@ -392,42 +396,42 @@ fn decimal_md(e: *Emitter, t: *Type) *Md {
     const n = bits / 64;
     const names = [8][]const u8{ "w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7" };
     for i in [0..n) { els[i] = member(e, fwd, names[i], 64, 64, (i as u64) * 64, word); }
-    const md = struct_md(e, name, 0, 0, t, els[0..n]);
+    const md = struct_md(e, name, nowhere, 0, t, els[0..n]);
     e.api.metadata_replace_all_uses_with(fwd, md);
     return md;
 }
 
 // 定点：叫 #Fixed(i32, 16) 的结构体 { raw }（类型名里有小数的位数），值由 runtime/basalt_lldb.py 写成十进制
 fn fixed_md(e: *Emitter, t: *Type, name: []const u8, int: *Type) *Md {
-    const f = file(e, 0);
+    const f = file(e, nowhere);
     const bits = e.size_of(t) * 8;
     const fwd = e.api.di_builder_create_replaceable_composite_type(
         e.dbg.!.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, e.align_of(t) * 8, 0, "", 0
     );
     var els = [1]?*Md{member(e, fwd, "raw", bits, e.align_of(t) * 8, 0, di_type(e, int))};
-    const md = struct_md(e, name, 0, 0, t, &els);
+    const md = struct_md(e, name, nowhere, 0, t, &els);
     e.api.metadata_replace_all_uses_with(fwd, md);
     return md;
 }
 
 fn bf16_codeview(e: *Emitter, t: *Type) *Md {
-    const f = file(e, 0);
+    const f = file(e, nowhere);
     const fwd = e.api.di_builder_create_replaceable_composite_type(
         e.dbg.!.di, dw_tag_structure_type, "bf16".ptr, 4, f, f, 0, 0, 16, 16, 0, "", 0
     );
     var els = [1]?*Md{member(e, fwd, "bits", 16, 16, 0, basic(e, "u16", 16, dw_ate_unsigned))};
-    const md = struct_md(e, "bf16", 0, 0, t, &els);
+    const md = struct_md(e, "bf16", nowhere, 0, t, &els);
     e.api.metadata_replace_all_uses_with(fwd, md);
     return md;
 }
 
 fn typedef(e: *Emitter, name: []const u8, to: *Md) *Md {
-    const f = file(e, 0);
+    const f = file(e, nowhere);
     return e.api.di_builder_create_typedef(e.dbg.!.di, to, name.ptr, name.len, f, 0, f, 0);
 }
 
 fn member(e: *Emitter, scope: *Md, name: []const u8, bits: u64, align: u64, off: u64, ty: *Md) ?*Md {
-    const f = file(e, 0);
+    const f = file(e, nowhere);
     return e.api.di_builder_create_member_type(
         e.dbg.!.di, scope, name.ptr, name.len, f, 0, bits, align as u32, off, 0, ty
     );
@@ -471,7 +475,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
     if (d.types.get(t)) |x| return x;
     const api = e.api;
     const name = types.type_name(e.names.allocator(), t);
-    const f0 = file(e, 0);
+    const f0 = file(e, nowhere);
     var md: *Md = undefined;
     switch (t.data) {
         .bool_ => md = basic(e, "bool", 8, dw_ate_boolean),
@@ -509,7 +513,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         .error_union => |u| {
             if (u.payload.data == .void_) { // 只有 err：调试器按名字开头的 ! 认，显示 ok 或者错误的名字
                 var els = [_]?*Md{member(e, f0, "err", 16, 16, 0, di_type(e, e.w.types.any_error()))};
-                md = struct_md(e, name, 0, 0, t, &els);
+                md = struct_md(e, name, nowhere, 0, t, &els);
             } else {
                 var els = [_]?*Md{
                     member(
@@ -520,7 +524,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
                         di_type(e, e.w.types.any_error())
                     )
                 };
-                md = struct_md(e, name, 0, 0, t, &els);
+                md = struct_md(e, name, nowhere, 0, t, &els);
             }
         },
         .optional => |o| {
@@ -530,7 +534,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
                 var els = [_]?*Md{member(
                     e, f0, "ptr", 64, 64, 0, ptr_md(e, pointee_md(e, pe), "")
                 )};
-                md = struct_md(e, name, 0, 0, t, &els);
+                md = struct_md(e, name, nowhere, 0, t, &els);
             } else {
                 var els = [_]?*Md{
                     member(e, f0, "value", e.size_of(o) * 8, e.align_of(o) * 8, 0, di_type(e, o)),
@@ -539,7 +543,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
                         basic(e, "bool", 8, dw_ate_boolean)
                     )
                 };
-                md = struct_md(e, name, 0, 0, t, &els);
+                md = struct_md(e, name, nowhere, 0, t, &els);
             }
         },
         .enum_ => |et| {
@@ -566,14 +570,14 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
                 member(e, f0, if (iface) "ctx" else "fn", 64, 64, 0, p),
                 member(e, f0, if (iface) "vtable" else "ctx", 64, 64, 64, p)
             };
-            md = struct_md(e, name, 0, 0, t, &els);
+            md = struct_md(e, name, nowhere, 0, t, &els);
         },
         .slice => |s| {
             var els = [_]?*Md{
                 member(e, f0, "ptr", 64, 64, 0, ptr_md(e, di_type(e, s.elem), "")),
                 member(e, f0, "len", 64, 64, 64, basic(e, "usize", 64, dw_ate_unsigned))
             };
-            md = struct_md(e, name, 0, 0, t, &els);
+            md = struct_md(e, name, nowhere, 0, t, &els);
         },
         .array => |a| {
             var sub = [_]?*Md{api.di_builder_get_or_create_subrange(d.di, 0, a.len as i64)};
@@ -604,8 +608,9 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
     return md;
 }
 
+// 内建的（anyopaque）没有写在哪
 fn named_span(n: types.Named) Span {
-    return .{ .unit = n.unit, .begin = n.span.begin, .end = n.span.end };
+    return .{ .unit = if (n.span.end == 0) nowhere else n.unit, .begin = n.span.begin, .end = n.span.end };
 }
 
 fn struct_type_md(e: *Emitter, t: *Type) *Md {

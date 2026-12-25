@@ -287,6 +287,12 @@ fn compile_module(
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
         return cached;
     }
+    const shared = !opts.emit_llvm and !fresh; // 别的构建也可能正要这一份：只编一遍
+    if (shared) {
+        while (!begin_making(cached)) { if (cache_entry_ok(cached)) return cached; }
+    }
+    defer if (shared) end_making(cached);
+    if (shared and cache_entry_ok(cached)) return cached; // 上一次看缓存以后、轮到这里以前别人编好了
     // 校验 IR 放在查缓存后面：键按 IR 的内容算，命中的就是以前校验过、编过的那份（2026-12-13 量过：selfhost 热的构建里校验占 0.5 s）
     var why: ?[*:0]u8 = null;
     const bad = api.verify_module(m, .return_status, &why) != 0;
