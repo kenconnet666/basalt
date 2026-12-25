@@ -355,6 +355,9 @@ const picked = try db.from(User)
 命令行 `p`、断点条件和编辑器监视（`std/diag/debugger/expr.bsl`）支持字段路径、整数和小数、括号、`+ - * / %`、比较、`!` `and` `or`、`as`（`f32` / `f64`、各种宽度的整数、`bool`）、
 `??` 和 `catch`（左边是空的 / 是个错误时用右边），例如 `p (name.len + 2) * 3`、`p w * 0.5 + 1`、`p (ratio * 100) as i32`、`p maybe ?? 0`、
 `cond 1 b % 2 == 0 and !done`（2026-12-24 起；原来只有整数、一次比较）。有一边是小数就按小数算。
+同一天又加：位运算和移位（`& ^ | ~ << >>`，只对整数，优先级照语言的——比比较紧，`flags & 4 != 0` 是 `(flags & 4) != 0`）、
+`is` / `is not`（`cond 1 shape is .circle`、`p r is not error.eof`，同 `==` / `!=` 后面写成员、错误、null）、路径里的 `.!` 和 `.*` 能写进算式（`p size.! + 1`）；
+调程序里的函数时，能改的切片可以当只读切片的参数传（`p total(list.items)`：`[]T` 给 `[]const T`）。
 算式里枚举、指针当整数用（`cond 1 color == 2`、`cond 1 next != null`），可空的数直接用（`cond 1 maybe == 9`）。条件不是 0 / false 就算成立。
 `==`、`!=` 的右边还可以是文字、枚举成员、错误的名字、`null`，按名字和内容比：`cond 1 field.name == "mail"`、`cond 1 node.color != .blue`、
 `cond 1 result == error.too_big`、`cond 1 shape == .rect`（联合只比变体）、`cond 1 maybe == null`；文字整段读出来比，不受显示长度的限制。

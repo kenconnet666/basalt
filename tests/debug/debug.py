@@ -308,6 +308,15 @@ def native(basalt, hello, clang, probe):
           r'.*none \?\? 7: i64 = 7.*bad catch -1: i64 = -1.*good catch -1: i64 = 8.*nums\[0\.\.2\]: \[\]const i32 = \[4, 5\]'
           r'.*nums\[1\.\.\]: \[\]const i32 = \[5\].*: bool = true.*grid\[0\.\.1\]: \[2\]\[3\]u8 = \[\[1, 2, 3\]\]'
           r'.*a: \S*Allocator = \{ ctx = 0x[0-9a-f]+(?! \(fn ).*vtable = 0x[0-9a-f]+(?! \(fn ).*exited with code 0')
+    # 位运算和移位（优先级照语言的：比比较紧）、is / is not、路径里的 .!、拿能改的切片调收只读切片的函数
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:37\nc\np maybe & 12\np 1 << flags.n\np maybe >> 1 | 16 ^ 3\np ~maybe\np maybe & 1 != 0\n'
+                  'p shape is .rect\np shape is not .circle\np color is .red\np maybe.! + 1\n'
+                  'frame 1\np tally(nums.items)\nframe 0\nc\n')
+    check('算式里的位运算、移位、is / is not、.!；切片只差 const 也能当参数', out,
+          r'maybe & 12: i64 = 8.*1 << flags\.n: i64 = 32.*maybe >> 1 \| 16 \^ 3: i64 = 23.*~maybe: i64 = -10'
+          r'.*maybe & 1 != 0: bool = true.*shape is \.rect: bool = true.*shape is not \.circle: bool = true'
+          r'.*color is \.red: bool = false.*maybe\.! \+ 1: i64 = 10.*tally\(nums\.items\): i32 = 9.*exited with code 0')
     # 改值：可空写上值和 null、枚举成员、浮点、经指针的字段、全局变量、局部变量；程序接着用改过的值算（109 = 100 + 0 + 0 + 7 + 2）
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\nset maybe = 4\nset maybe = null\nset none = maybe + 7\nset color = .red\n'

@@ -278,6 +278,15 @@ fn unquote(a: mem.Allocator, t: []const u8, into: *RawList(u8)) !void {
     }
 }
 
+// 这种类型的变量能不能当那种类型的参数传：同一种，或者只差参数那边多一个 const（[]Entry 给 []const Entry：两半一样，照搬）
+fn fits_as(given: []const u8, wanted: []const u8) bool {
+    if (given == wanted) return true;
+    const close = wanted.index_of_byte(']') ?? return false;
+    if (!wanted.starts_with("[") or given.len <= close or given[0 .. close + 1] != wanted[0 .. close + 1]) return false;
+    const rest = wanted[close + 1 ..];
+    return rest.starts_with("const ") and rest[6..] == given[close + 1 ..];
+}
+
 fn add_arg(
     d: *Debugger, out: mem.Allocator, vars: []const LocalValue, symbols: *Symbols, plan: *Plan, index: u32,
     text: []const u8
@@ -310,7 +319,7 @@ fn add_arg(
             }
             if (value_at(d, out, vars, t)) |v| { // 同一种类型的变量：照搬它的两半
                 if (v.lost) return error.optimized_out;
-                const same = (os_type_info(v.ref.symbols, out, v.ref.type_index) catch ti).name == ti.name;
+                const same = fits_as((os_type_info(v.ref.symbols, out, v.ref.type_index) catch ti).name, ti.name);
                 if (same and v.address != 0 and v.ref.size == ti.size) {
                     const b = try os_read(d, out, v.address, ti.size as usize);
                     for p in ps {

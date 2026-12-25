@@ -1,6 +1,7 @@
 //*
-调试器里的算式和条件：p 后面写的（n + 1、w * 0.5、(ratio * 100) as i32、maybe ?? 0、xs[1..3]）、断点的条件（i == 2 and !done、
-name == "mail"、color != .blue）、set 右边的值。只读，不执行赋值；整数带溢出检查，有一边是小数就按小数算。
+调试器里的算式和条件：p 后面写的（n + 1、w * 0.5、(ratio * 100) as i32、maybe ?? 0、xs[1..3]、flags & 0xff、1 << n）、
+断点的条件（i == 2 and !done、name == "mail"、color != .blue、shape is .circle、r is not error.eof）、set 右边的值。
+只读，不执行赋值；整数带溢出检查，有一边是小数就按小数算。优先级照语言的（位运算比比较紧：flags & 4 != 0 是 (flags & 4) != 0）。
 值的路径（p.items[2].name）在 values.bsl 的 value_at；调程序里的函数在 call.bsl。
 *//
 
@@ -45,7 +46,7 @@ fn name_char(ch: u8) bool {
     return ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch >= 128;
 }
 
-// 算式：+ - * / %、括号、比较、! and or、as 数的类型、?? 和 catch（左边是空的 / 是个错误时用右边）。
+// 算式：+ - * / %、<< >> & ^ | ~（只对整数）、括号、比较、is / is not、! and or、as 数的类型、?? 和 catch（左边是空的 / 是个错误时用右边）。
 // 整数带溢出检查；有一边是小数就按小数算
 pub const Expression = struct {
     d: *Debugger,
@@ -69,12 +70,15 @@ pub const Expression = struct {
         return true;
     }
 
-    // 开头的一串名字、点、下标（一个值的路径，或者一个数）
+    // 开头的一串名字、点、下标（一个值的路径，或者一个数）。路径里的 .!（取可空里的值）、.*（指针指着的）也算：
+    // 紧跟在点后面的 ! 和 *（size.! + 1、p.*.x；数的后面不算：1.*2 是乘法）
     fn word(self: *Expression) []const u8 {
         self.rest = trim(self.rest);
+        const number = self.rest.len != 0 and self.rest[0] >= '0' and self.rest[0] <= '9';
         var i: usize = 0;
         for ch in self.rest {
-            if (!(name_char(ch) or ch == '.' or ch == '[' or ch == ']')) break;
+            const after_dot = !number and i != 0 and self.rest[i - 1] == '.' and (ch == '!' or ch == '*');
+            if (!(name_char(ch) or ch == '.' or ch == '[' or ch == ']' or after_dot)) break;
             i += 1;
         }
         return self.rest[0..i];
@@ -144,6 +148,11 @@ pub const Expression = struct {
             return .{ .int = #checked_sub(0 as i64, x.whole().!) ?? return error.bad_state };
         }
         if (self.take("+")) return self.unary(depth + 1);
+        if (self.take("~")) { // 按位取反：只对整数
+            const x = try self.unary(depth + 1);
+            if (self.vars == null) return x;
+            return .{ .int = ~(x.whole() ?? return error.bad_state) };
+        }
         var x = try self.atom(depth);
         while (self.take_word("as")) {
             const name = self.word();
@@ -175,14 +184,55 @@ pub const Expression = struct {
         }
     }
 
-    // 值 == "文字" / .成员 / error.名字 / null：按名字和内容比（compare_named）。不是这种写法是 null，什么都没读走
+    // 移位：<< >>（>> 带符号；移的位数要在 0..63）
+    fn shifted(self: *Expression, depth: u32) !Num {
+        var x = try self.sum(depth);
+        while (true) {
+            const left = if (self.take("<<")) true else if (self.take(">>")) false else return x;
+            const y = try self.sum(depth);
+            if (self.vars == null) continue;
+            const l = x.whole() ?? return error.bad_state;
+            const r = y.whole() ?? return error.bad_state;
+            if (r < 0 or r > 63) return error.bad_state;
+            x = .{ .int = if (left) #bit_cast(i64, #bit_cast(u64, l) << (r as u64)) else l >> (r as u64) };
+        }
+    }
+
+    // 位运算：& 比 ^ 紧，^ 比 | 紧（照语言的，同 C、Rust）；都比比较紧
+    fn bits(self: *Expression, depth: u32, level: u32) !Num {
+        var x = if (level == 0) try self.shifted(depth) else try self.bits(depth, level - 1);
+        const op: []const u8 = if (level == 0) "&" else if (level == 1) "^" else "|";
+        while (true) {
+            self.rest = trim(self.rest);
+            if (self.rest.starts_with("|>") or !self.take(op)) return x; // |> 是管道，不是或
+            const y = if (level == 0) try self.shifted(depth) else try self.bits(depth, level - 1);
+            if (self.vars == null) continue;
+            const l = x.whole() ?? return error.bad_state;
+            const r = y.whole() ?? return error.bad_state;
+            x = .{ .int = if (level == 0) l & r else if (level == 1) l ^ r else l | r };
+        }
+    }
+
+    // 值 == "文字" / .成员 / error.名字 / null：按名字和内容比（compare_named）；值 is .成员、值 is not error.名字 是同一回事的另一种写法
+    // （语言里判断联合装的是哪一种）。不是这种写法是 null，什么都没读走
     fn named(self: *Expression) !?bool {
         const left = self.word();
         if (left.len == 0 or (left[0] >= '0' and left[0] <= '9')) return null;
         var after = trim(self.rest[left.len..]);
-        if (!after.starts_with("==") and !after.starts_with("!=")) return null;
-        const op = after[0..2];
-        after = trim(after[2..]);
+        var op: []const u8 = "";
+        if (after.starts_with("==") or after.starts_with("!=")) {
+            op = after[0..2];
+            after = trim(after[2..]);
+        } else if (after.starts_with("is") and after.len > 2 and !name_char(after[2])) {
+            op = "==";
+            after = trim(after[2..]);
+            if (after.starts_with("not") and after.len > 3 and !name_char(after[3])) {
+                op = "!=";
+                after = trim(after[3..]);
+            }
+        } else {
+            return null;
+        }
         var n: usize = 0;
         if (after.starts_with("\"")) {
             n = (after[1..].index_of_byte('"') ?? return error.bad_state) + 2;
@@ -204,7 +254,7 @@ pub const Expression = struct {
 
     fn compared(self: *Expression, depth: u32) !Num {
         if (try self.named()) |yes| return .{ .bool_ = yes };
-        const x = try self.sum(depth);
+        const x = try self.bits(depth, 2);
         const op = if (self.take("==")) CondOp.eq
             else if (self.take("!=")) CondOp.ne
             else if (self.take("<=")) CondOp.le
@@ -212,7 +262,7 @@ pub const Expression = struct {
             else if (self.take("<")) CondOp.lt
             else if (self.take(">")) CondOp.gt
             else return x;
-        const y = try self.sum(depth);
+        const y = try self.bits(depth, 2);
         if (x == .float or y == .float) {
             const l = x.real();
             const r = y.real();
