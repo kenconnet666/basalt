@@ -6,6 +6,7 @@
 // #output: of: 0 2 title too long / pages too small
 // #output: of parse: dune 412 tags=2 / invalid author.name too short
 // #output: msg: 2 mail 请填写邮箱 / age 要满 18 岁 | mail 邮箱格式不对 / age too large | 0
+// #output: chars: 0 1 too long 1 too short | must: 不能有空格 要是偶数 0
 import std.io;
 import std.core.mem;
 import std.core.json;
@@ -34,6 +35,15 @@ const signup_schema = comptime schema.object(.{
     .age = schema.int(u8).min(18).msg("要满 18 岁").max(150),
 });
 const Signup = schema.Infer(signup_schema);
+
+// 长度按字数；自己的条件
+fn no_spaces(s: []const u8) bool { return s.index_of(" ") == null; }
+fn even(n: u8) bool { return n % 2 == 0; }
+const Seat = struct { who: []const u8, no: u8 };
+const seat_schema = comptime schema.of(Seat).with(.{
+    .who = schema.str().min(2).max(4).must(no_spaces, "不能有空格"),
+    .no = schema.int(u8).must(even, "要是偶数"),
+});
 
 pub fn main() !void {
     var issues: [4]schema.Issue = undefined;
@@ -71,4 +81,10 @@ pub fn main() !void {
     _ = signup_schema.check(&s2, &more);
     io.print($"msg: {n1} {issues[0].field} {issues[0].reason} / {issues[1].field} {issues[1].reason} | ");
     io.println($"{more[0].field} {more[0].reason} / {more[1].field} {more[1].reason} | {signup_schema.check(&s3, &issues)}");
+    const ok4 = seat_schema.check(&Seat{ .who = "一二三四", .no = 2 }, &issues); // 12 个字节、4 个字
+    const long = seat_schema.check(&Seat{ .who = "一二三四五", .no = 2 }, &issues);
+    const short = seat_schema.check(&Seat{ .who = "一", .no = 2 }, &more);
+    io.print($"chars: {ok4} {long} {issues[0].reason} {short} {more[0].reason} | ");
+    _ = seat_schema.check(&Seat{ .who = "a b", .no = 3 }, &issues);
+    io.println($"must: {issues[0].reason} {issues[1].reason} {seat_schema.check(&Seat{ .who = "ab", .no = 4 }, &issues)}");
 }

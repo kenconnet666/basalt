@@ -8,6 +8,7 @@ pub import .commands.inspect;
 pub import .commands.profile;
 pub import .commands.docgen;
 pub import .commands.explain;
+pub import .commands.init;
 pub import .commands.program;
 pub import .commands.rewrite;
 pub import .commands.wasm_test;

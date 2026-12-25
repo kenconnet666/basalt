@@ -106,6 +106,9 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 
 有 `package.jsonc` 的目录是一个包：可见性、发布、编译参数的单位。
 
+`basalt init [文件夹] [--lib] [--name=名字]`（2026-12-25，自己定的，同 `cargo init`）新建一个：`package.jsonc`、`main.bsl`（库是 `index.bsl`）带一条测试、`.gitignore`；
+已经有的文件不动，已经是包的不做；名字默认从文件夹的名字来，改成代码里能用的写法。`run` / `build` / `debug` 不写文件时用当前文件夹的 `main.bsl`。
+
 ```jsonc
 {
   "name": "game",

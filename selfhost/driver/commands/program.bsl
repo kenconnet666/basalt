@@ -203,10 +203,13 @@ pub fn run(a: mem.Allocator, v: Verb, rest: []const []const u8) u8 {
     defer q.deinit();
     if (!q.parse(rest)) return 2;
     if (q.conflict()) |code| return code;
-    const first = q.input ?? if (v == .test or v == .check) "." else { // 不给路径是当前文件夹
-        log.err($"{#tag_name(v)}: which file?");
-        return 2;
-    };
+    // 不给路径：test、check 是当前文件夹，别的是当前文件夹的 main.bsl
+    const first = q.input ?? if (v == .test or v == .check) "."
+        else if (io.is_file(io.blocking(), "main.bsl")) "main.bsl"
+        else {
+            log.err($"{#tag_name(v)}: which file? (there's no main.bsl here)");
+            return 2;
+        };
     // 给了几个：一个个来（各编各的、各打各的结果），有一个不行就是不行
     var worst = one(a, &q, v, first, rest);
     for x in q.more.items { worst = #max(worst, one(a, &q, v, x, rest)); }

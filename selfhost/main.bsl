@@ -29,6 +29,7 @@ import basalt.driver.debug as debugger;
 import basalt.driver.inspect;
 import basalt.driver.profile;
 import basalt.driver.program;
+import basalt.driver.init as init_package;
 import basalt.driver.rewrite;
 import basalt.driver.docgen;
 import basalt.driver.cases as test_cases;
@@ -115,6 +116,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what == "fmt") return rewrite.fmt_cmd(a, argv[2..]);
     if (what == "fix") return rewrite.fix_cmd(a, argv[2..]);
     if (what == "doc") return docgen.doc_cmd(a, argv[2..]);
+    if (what == "init") return init_package.init_cmd(a, argv[2..]);
     if (what == "add") return packages.add_cmd(a, argv[2..]);
     if (what == "pack") return packages.pack_cmd(a, argv[2..]);
     if (what == "update") return packages.update_cmd(a, argv[2..]);
@@ -218,6 +220,7 @@ fn help(out: io.Writer, self_name: []const u8) void {
         \\                                              apply the fixes the diagnostics carry (--check lists them; --only: just these
         \\                                              codes; --guesses: also the guessed ones, a misspelt name → the nearest one)
         \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
+        \\  init [folder] [--lib] [--name=name]         start a package: package.jsonc, main.bsl (index.bsl) with a test, .gitignore
         \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"
         \\  pack [folder] [--out=folder] [--url=prefix]  pack a package as a release .tar.gz, print its hash and a "deps" line
         \\  update [name]                               move GitHub release deps to their latest release (url and hash)

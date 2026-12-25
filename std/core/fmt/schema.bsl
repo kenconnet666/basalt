@@ -16,6 +16,8 @@
 
     schema.str().min(1).msg("请填写邮箱").email().msg("邮箱格式不对")
 
+字符串的长度按字数（码点，不是字节：同数据库的 VARCHAR(n)）。没有现成的限制自己写一个函数：.must(f, 原因)，f 说行不行。
+
 parse 是 std.core.json 按描述的类型解析、再 check。
 
 反过来，已经有结构体时从类型推 schema（Out 就是那个结构体），要加限制的字段用 with 换掉：
@@ -25,6 +27,7 @@ parse 是 std.core.json 按描述的类型解析、再 check。
 
 import std.core.mem;
 import std.core.fmt.json;
+import std.core.text.count as count_chars;
 
 // 一个不对的字段
 pub const Issue = struct { field: []const u8, reason: []const u8 };
@@ -32,7 +35,7 @@ pub const Issue = struct { field: []const u8, reason: []const u8 };
 // 刚加的是哪条限制：msg 改的是它的原因
 const Last = enum { none, low, high, form };
 
-// 字符串：长度范围、要不要像邮箱
+// 字符串：几个字（码点）、要不要像邮箱、自己的条件
 pub const Str = struct {
     min_len: usize = 0,
     max_len: ?usize = null,
@@ -40,6 +43,8 @@ pub const Str = struct {
     short: []const u8 = "too short",
     long: []const u8 = "too long",
     not_email: []const u8 = "not an email address",
+    test_fn: ?*const fn ([]const u8) bool = null,
+    failed: []const u8 = "",
     last: Last = .none,
 
     pub const Out = []const u8;
@@ -74,14 +79,24 @@ pub const Str = struct {
         return s;
     }
 
+    // 自己的条件：f 说行不行，不行时的原因是 why
+    pub fn must(self: Str, f: *const fn ([]const u8) bool, why: []const u8) Str {
+        var s = self;
+        s.test_fn = f;
+        s.failed = why;
+        return s;
+    }
+
     pub fn optional(self: Str) Optional(Str) {
         return .{ .inner = self };
     }
 
     pub fn reason(self: *const Str, v: []const u8) ?[]const u8 {
-        if (v.len < self.min_len) return self.short;
-        if (self.max_len) |m| if (v.len > m) return self.long;
+        // 字节数不到下限的字数一定不到；不超过上限的字数一定不超过：多数情况不用数
+        if (v.len < self.min_len or (v.len < self.min_len * 4 and count_chars(v) < self.min_len)) return self.short;
+        if (self.max_len) |m| if (v.len > m and count_chars(v) > m) return self.long;
         if (self.is_email and !looks_like_email(v)) return self.not_email;
+        if (self.test_fn) |f| if (!f(v)) return self.failed;
         return null;
     }
 };
@@ -92,6 +107,8 @@ pub const Num(T: type) = struct {
     hi: ?T = null,
     small: []const u8 = "too small",
     large: []const u8 = "too large",
+    test_fn: ?*const fn (T) bool = null,
+    failed: []const u8 = "",
     last: Last = .none,
 
     pub const Out = T;
@@ -125,6 +142,14 @@ pub const Num(T: type) = struct {
         return s;
     }
 
+    // 自己的条件（同 Str 的）
+    pub fn must(self: Self, f: *const fn (T) bool, why: []const u8) Self {
+        var s = self;
+        s.test_fn = f;
+        s.failed = why;
+        return s;
+    }
+
     pub fn optional(self: Self) Optional(Self) {
         return .{ .inner = self };
     }
@@ -132,6 +157,7 @@ pub const Num(T: type) = struct {
     pub fn reason(self: *const Self, v: T) ?[]const u8 {
         if (self.lo) |lo| if (v < lo) return self.small;
         if (self.hi) |hi| if (v > hi) return self.large;
+        if (self.test_fn) |f| if (!f(v)) return self.failed;
         return null;
     }
 };

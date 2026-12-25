@@ -107,7 +107,7 @@ pub fn good_name(s: []const u8) bool {
 }
 
 // 包名：一段或者几段名字用 . 连起来
-fn good_package_name(s: []const u8) bool {
+pub fn good_package_name(s: []const u8) bool {
     var start: usize = 0;
     for i in [0 .. s.len + 1) {
         if (i < s.len and s[i] != '.') continue;

@@ -2238,6 +2238,7 @@ const u2 = try user_schema.parse(a, json_text, &issues); // 解析（std.core.js
 // 原因默认是一句英文；给人看的接 .msg(…)，改的是刚加的那条限制的（2026-12-23，界面库的表单要）
 const mail = schema.str().min(1).msg("请填写邮箱").email().msg("邮箱格式不对");
 const age = schema.int(u8).min(18).msg("要满 18 岁");  // 数除了 range 也有 min / max
+const who = schema.str().max(4).must(no_spaces, "不能有空格"); // 长度按字数（码点）；没有现成的限制自己写个函数（2026-12-25）
 
 // 已经有结构体时反过来：从类型推 schema，要加限制的字段用 with 换掉
 const book_schema = comptime schema.of(Book).with(.{
