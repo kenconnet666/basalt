@@ -28,6 +28,8 @@ pub const Reader = struct {
     lib: ?clang.Clang = null,
     configured: bool = false,
     tried: bool = false,
+    // 这次构建读过的头文件（连 include 进来的）：“整个构建没变”的记录要盖住它们（driver/build/fresh.bsl）
+    read: RawList([]const u8) = .{},
 
     // 找工具链（第一次用到时）；找不到时原因在 failure
     fn ready(self: *Reader, a: mem.Allocator) bool {
@@ -70,10 +72,9 @@ fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult
     flags.append_slice(req.flags);
     const path = if (r.cache_dir.len != 0) entry_path(a, r, req, flags.items) else "";
     if (path.len != 0)
-        if (lookup(a, path)) |hit| return .{
-            .source = hit.source,
-            .wrappers = hit.wrappers,
-            .flags = flags.to_owned_slice()
+        if (lookup(a, path)) |hit| {
+            r.read.append_slice(a, hit.deps);
+            return .{ .source = hit.source, .wrappers = hit.wrappers, .flags = flags.to_owned_slice() };
         };
     const lib_api = r.api(a) ?? return .{ .unavailable = true, .failure = r.failure ?? no_libclang };
     const ci = cimport.import_module(a, lib_api, .{
@@ -84,6 +85,7 @@ fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult
         .strip_prefix = req.strip_prefix
     });
     if (path.len != 0 and ci.failure == null) store(a, r.cache_dir, path, ci);
+    r.read.append_slice(a, ci.headers_read);
     return .{ .source = ci.source, .wrappers = ci.wrappers, .flags = flags.to_owned_slice(), .failure = ci.failure };
 }
 
@@ -105,6 +107,7 @@ fn own(a: mem.Allocator, r: *Reader, req: load.CRequest) ?load.CResult {
         flags.deinit();
         return null;
     };
+    for h in ci.headers_read { r.read.push(a, mem.dupe(a, u8, h)); }
     return .{ .source = mem.dupe(a, u8, ci.source), .wrappers = "", .flags = flags.to_owned_slice() };
 }
 
@@ -136,7 +139,7 @@ fn field(key: *List(u8), s: []const u8) void {
     key.append_slice(s);
 }
 
-const Hit = struct { source: []const u8, wrappers: []const u8 };
+const Hit = struct { source: []const u8, wrappers: []const u8, deps: []const []const u8 = &.{} };
 
 // 条目：magic；读到的文件个数；每个“大小 修改时间 路径的长度 路径”一行；源码的长度一行、源码；包装的长度一行、包装
 fn lookup(a: mem.Allocator, path: []const u8) ?Hit {
@@ -144,6 +147,7 @@ fn lookup(a: mem.Allocator, path: []const u8) ?Hit {
     var c = Cursor{ .s = data };
     if (!c.literal(magic)) return null;
     const n = c.number() ?? return null;
+    var deps = List([]const u8).init(a);
     for _ in [0..n) {
         const size = c.number() ?? return null;
         const mtime = c.signed() ?? return null;
@@ -152,12 +156,13 @@ fn lookup(a: mem.Allocator, path: []const u8) ?Hit {
         if (!c.literal("\n")) return null;
         const st = io.blocking().stat(dep) catch return null;
         if (st.size != size or st.modified_ns != mtime) return null; // 头文件改过：重翻
+        deps.push(dep);
     }
     const sl = c.number() ?? return null;
     const source = c.take(sl) ?? return null;
     const wl = c.number() ?? return null;
     const wrappers = c.take(wl) ?? return null;
-    return .{ .source, .wrappers };
+    return .{ .source, .wrappers, .deps = deps.to_owned_slice() };
 }
 
 fn store(a: mem.Allocator, dir: []const u8, path: []const u8, ci: cimport.Import) void {

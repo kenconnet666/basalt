@@ -26,6 +26,7 @@ import basalt.llvm.llvm;
 import basalt.llvm.target;
 import basalt.platform.toolchain;
 import std.core.hash;
+import std.core.time;
 import basalt.front.hir;
 import ..fuzz;
 import ..bare;
@@ -33,6 +34,7 @@ pub import .tools.{add_toolchain_to_path, c_reader};
 pub import .instrument.{coverage_report};
 pub import .codegen.{Remark};
 pub import .live;
+import .fresh;
 // ---------------------------------------------------------------- 测试
 import std.core.testing;
 import basalt.pkg.packages;
@@ -95,7 +97,7 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, target_name: []const u8, a
     const self = ctx as *Builder;
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
-    const r = build(self.a, path, .{
+    const sub = Options{
         .release = opts.release,
         .target = platform.parse(target_name) ?? return null,
         .check_only = opts.check_only,
@@ -104,7 +106,10 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, target_name: []const u8, a
         .cache_dir = cache,
         .quiet = opts.quiet,
         .json_diags = opts.json_diags
-    });
+    };
+    // 计算核自己的“整个构建没变”的记录：宿主的记录指着它；它留不了的，宿主也不留
+    if (fresh.place(self.al(), path, &sub)) |record| self.subs.push(self.al(), record) else self.unsure = true;
+    const r = build(self.a, path, sub);
     defer free_result(self.a, r);
     if (!r.ok) return null;
     if (opts.check_only) return "";
@@ -149,12 +154,26 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         if (load.package_target(a, input)) |t| opts.target = t;
     }
     if (live.fits(&opts)) return live.build(a, input, opts); // 常驻进程、热重载：上次查好的程序接着用
+    return build_alone(a, input, opts);
+}
+
+/// 不接着上次查好的程序、从头走一遍的构建（一次一个进程的命令行都是它）。opts 的目标已经定好
+pub fn build_alone(a: mem.Allocator, input: []const u8, opts: Options) Result {
     var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a), .reader = undefined };
     defer b.deinit();
+    // 整个构建没变（读过的文件、选项、编译器都和上次编成时一样，产物还在）：不装模块、不检查，直接交回上次的产物（fresh.bsl）
+    const record = fresh.place(b.al(), input, &opts);
+    if (record) |r| {
+        if (fresh.still(b.al(), r)) |exe| return .{ .ok = true, .exe = mem.dupe(a, u8, exe) };
+    }
+    const read_at = time.DateTime.now_utc().to_unix() * 1_000_000_000;
     if (!b.start() or !b.report()) return .{ .ok = false };
     if (b.opts.check_only) return .{ .ok = true };
     if (b.opts.target.os == .webgpu) return b.wgsl_output(); // WGSL 是文本，从 HIR 直接出（selfhost/wgsl），不经 LLVM
-    return b.produce(a) ?? build(a, input, options); // 上次的目标文件被缓存清理删掉了：不再用上次的清单，照常生成一遍
+    // null：上次的目标文件被缓存清理删掉了，不再用上次的清单，照常生成一遍
+    const out = b.produce(a) ?? return build_alone(a, input, opts);
+    if (record) |r| { if (out.ok and out.exe.len != 0) fresh.save(&b, r, out.exe, read_at); }
+    return out;
 }
 
 // 一次构建的状态（build 按阶段调它的方法）。地址不能变：World、生成的工作、运行时的线程都指着这里的字段
@@ -203,6 +222,10 @@ pub const Builder = struct {
     llvm_lib: ?emit.Llvm = null, // 载了就留到最后：链接时用它的薄层在进程内跑 lld
     // link_program
     exe: []const u8 = "", // 从 a 分配：链好时交给 Result
+    // 整个构建没变的记录要看的（fresh.bsl）
+    said: u32 = 0, // 打了几条诊断（警告、要求打的提示）：打过的不留记录，下次照常查、照常打
+    subs: RawList([]const u8) = .{}, // #gpu_module 的计算核各自的记录（比的时候连它们一起比）
+    unsure: bool = false, // 有计算核的构建留不了记录：宿主也不留
 
     pub fn al(self: *Builder) mem.Allocator {
         return self.arena.allocator();
@@ -368,6 +391,7 @@ pub const Builder = struct {
             if (d.severity == .hint and !opts.hints) continue;
             if (d.severity == .error_) errors += 1;
             if (d.severity == .warning) warnings += 1;
+            self.said += 1;
             if (opts.quiet) continue;
             if (opts.json_diags) {
                 io.eprintln(json_diag(al, &lines, &d));
@@ -700,7 +724,10 @@ pub const Builder = struct {
         defer stamp_args.deinit(al);
         stamp_args.append_slice(al, link_args.items);
         if (how.own()) stamp_args.push(al, "<basalt-link>"); // 换了链接器要重链
-        const stamp = link_stamp(al, self.tc, opts.target, self.cache.dir, self.objs.items, stamp_args.items, exe);
+        const stamp = link_stamp(
+            al, self.tc, opts.target, &.{ self.cache.dir, c_cache_dir(al, self.cache_root) }, self.objs.items,
+            stamp_args.items, exe
+        );
         var linked = same_link(al, exe, stamp);
         if (!linked and (self.reused or self.live)) {
             for o in self.objs.items {

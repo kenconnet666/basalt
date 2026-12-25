@@ -6,11 +6,17 @@
     if (!s.follow(tmp, &prog, |unit, text| => edit(unit, text))) …  // false：得从头再来
 
 C 头文件翻出来的模块不看；根包自己带 C 头文件的不能跟（头文件之间的 include 没记）。
+
+还能写成文字存起来，以后不装程序也能比（一次一个进程的构建：整个构建没变就不装模块、不检查，driver/build/fresh.bsl）：
+
+    if (s.record(a, &prog, &out)) |recent| …   // 有文件是刚改的（给它的路径），这次不该留记录
+    while (lines.next()) |line| { if (!line_same(tmp, line)) … }
 *//
 
 import std.core.mem;
+import std.core.fmt;
 import std.core.hash;
-import std.core.collections.{RawList};
+import std.core.collections.{List, RawList};
 import std.io;
 
 // 文件（夹）的大小和修改时间；没有的是 0
@@ -19,8 +25,10 @@ const Stamp = struct {
     size: u64 = 0,
     modified: i64 = 0,
 
+    // 空的路径是当前文件夹（入口写成 main.bsl 时它所在的文件夹就是 ""）：直接查 "" 查不到，2026-12-24 以前这个文件夹
+    // 一直是“没有”，里面多了少了源文件看不出来
     fn of(path: []const u8) Stamp {
-        const st = io.blocking().stat(path) catch return .{};
+        const st = io.blocking().stat(if (path.len == 0) "." else path) catch return .{};
         return .{ .size = if (st.is_dir) 0 else st.size, .modified = st.modified_ns };
     }
 };
@@ -112,7 +120,64 @@ pub const Stamps = struct {
         }
         return true;
     }
+
+    /// 读过的每个模块的文件、列过的文件夹、包的配置各写一行（line_same 比）。有一个是刚改的（too_recent）就给它的路径：这次不该留记录
+    pub fn record(self: *const Stamps, a: mem.Allocator, prog: *const Program, out: *List(u8)) ?[]const u8 {
+        for s, i in self.units, [0..) {
+            if (prog.units.items[i].is_c) continue;
+            if (too_recent(s, self.read_at)) return prog.disk.items[i];
+            put_line(a, out, 'F', s, 0, prog.disk.items[i]);
+        }
+        for d in self.places {
+            if (too_recent(d.stamp, self.read_at)) return if (d.path.len == 0) "." else d.path;
+            put_line(a, out, if (d.names != null) 'D' else 'F', d.stamp, d.names ?? 0, d.path);
+        }
+        return null;
+    }
 };
+
+// ---------------------------------------------------------------- 写成文字、以后再比
+
+// 修改时间离开始读的时刻这么近（或者更晚）的，分不出是读之前还是读之后改的：记下来的可能是读完以后的样子，那就一直当没变了。
+// read_at 只到秒（往前取整），再留 50 ms 盖住文件系统时钟的粒度（Linux 上是一个时钟中断，几毫秒）；时间是整秒的多半是粒度粗的
+// 文件系统（FAT 两秒、有的网络盘一秒），留两秒。网络盘的时钟和本机差得多时盖不住（同 git 的索引）
+fn too_recent(st: Stamp, read_at: i64) bool {
+    const margin: i64 = if (st.modified % 1_000_000_000 == 0) 2_000_000_000 else 50_000_000;
+    return st.modified >= read_at - margin;
+}
+
+// 一行：种类（F 文件、D 文件夹）、大小、修改时间、文件夹里名字的校验、路径（在最后：里面可以有空格）
+fn put_line(a: mem.Allocator, out: *List(u8), kind: u8, st: Stamp, names: u64, path: []const u8) void {
+    out.push(kind);
+    const rest = fmt.alloc_print(a, $" {st.size} {st.modified} {names} {path}\n");
+    out.append_slice(rest);
+    mem.free(a, rest);
+}
+
+/// 一个文件现在的样子写成一行；没有的也写（大小、时间都是 0：以后多出来就算变了）。false：是刚改的，这次不该留记录。
+/// read_at 是开始读以前的时刻（Unix 纳秒）；给 null 是不管新旧（产物：刚写出来的）
+pub fn record_file(a: mem.Allocator, out: *List(u8), path: []const u8, read_at: ?i64) bool {
+    const st = Stamp.of(path);
+    if (read_at) |at| { if (too_recent(st, at)) return false; }
+    put_line(a, out, 'F', st, 0, path);
+    return true;
+}
+
+/// record / record_file 写的一行：现在还一样吗。文件夹的时间变了再比里面的名字（存盘时先写临时文件再改名的不算变）
+pub fn line_same(tmp: mem.Allocator, line: []const u8) bool {
+    if (line.len < 2) return false;
+    var rest = line[2..];
+    var nums: [3]u64 = .{ 0, 0, 0 };
+    for *n in nums {
+        const k = rest.index_of_byte(' ') ?? return false;
+        n.* = fmt.parse_int(u64, rest[0..k], 10) catch return false;
+        rest = rest[k + 1 ..];
+    }
+    const now = Stamp.of(rest);
+    if (now.size == nums[0] and now.modified == nums[1] as i64) return true;
+    if (line[0] != 'D') return false;
+    return (names_in(tmp, rest) ?? return false) == nums[2];
+}
 
 import std.core.testing;
 
@@ -132,4 +197,44 @@ test "文件夹变没变看里面有哪些源码：先写临时文件再改名�
     try #expect(names_in(al, dir.path).! == was);
     try io.write_file(io.blocking(), dir.file(al, "more.bsl"), "");
     try #expect(names_in(al, dir.path).! != was);
+}
+
+test fn all_same(tmp: mem.Allocator, text: []const u8) bool {
+    var it = text.lines();
+    while (it.next()) |line| {
+        if (line.len != 0 and !line_same(tmp, line)) return false;
+    }
+    return true;
+}
+
+test "写下来的记录：文件改了、多出来了算变；文件夹只看里面的源码多了少了；刚改的文件不留记录" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var dir = try io.TempDir.create(a, "basalt-stamps-record");
+    defer dir.deinit();
+    const fs = io.blocking();
+    const main = dir.file(al, "main.bsl");
+    const none = dir.file(al, "none.bsl");
+    try io.write_file(fs, main, "one");
+    const written = Stamp.of(main).modified;
+    var out = List(u8).init(al);
+    defer out.deinit();
+    // 开始读的时刻和文件的修改时间挨着（或者更早）：分不出读完以后又改没改，不留；十秒以后才读的留
+    try #expect(!record_file(al, &out, main, written) and !record_file(al, &out, main, written - 1_000_000_000));
+    try #expect(out.items.len == 0);
+    const later = written + 10_000_000_000;
+    try #expect(record_file(al, &out, main, later) and record_file(al, &out, none, later));
+    put_line(al, &out, 'D', Stamp.of(dir.path), names_in(al, dir.path).!, dir.path);
+    try #expect(all_same(al, out.items));
+    try io.write_file(fs, dir.file(al, "main.bsl~"), "x"); // 编辑器的临时文件：文件夹的时间变了，里面的源码没变
+    try #expect(all_same(al, out.items));
+    try io.write_file(fs, none, ""); // 原来没有的文件多出来了
+    try #expect(!all_same(al, out.items));
+    try fs.delete(none);
+    try #expect(all_same(al, out.items));
+    try io.write_file(fs, main, "three");
+    try #expect(!all_same(al, out.items));
+    try #expect(Stamp.of("").modified != 0 and Stamp.of("") == Stamp.of(".")); // 空的路径是当前文件夹
 }

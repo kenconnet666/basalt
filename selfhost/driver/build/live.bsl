@@ -190,15 +190,19 @@ fn put(x: *Kept) void {
     kept.swap_remove(oldest).destroy();
 }
 
-// 同样的构建：在哪跑的、编什么、影响找 std 和工具链的环境变量，和除了下面这些以外的每个选项（新加的选项自动算进去）
-fn key_of(a: mem.Allocator, input: []const u8, o: *const Options) []const u8 {
+// 同样的构建：在哪跑的、编什么、影响找 std、包和工具链的环境变量，和除了下面这些以外的每个选项（新加的选项自动算进去）。
+// 整个构建没变的记录（fresh.bsl）也用它当键的一部分
+pub fn key_of(a: mem.Allocator, input: []const u8, o: *const Options) []const u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
     var parts: RawList([]const u8) = .{};
     defer parts.deinit(al);
     parts.append_slice(al, &.{ process.cwd(al) catch "", input });
-    for v in ([_][]const u8{ "BASALT_HOME", "BASALT_STD", "BASALT_CACHE", "BASALT_TOOLCHAIN_DIR" }) {
+    for v in ([_][]const u8{
+        "BASALT_HOME", "BASALT_STD", "BASALT_CACHE", "BASALT_TOOLCHAIN_DIR", "BASALT_PKGS_DIR", "BASALT_LIB",
+        "BASALT_WASI_SYSROOT"
+    }) {
         parts.push(al, (process.env_var(al, v) catch null) ?? "");
     }
     for f in #fields(Options) {

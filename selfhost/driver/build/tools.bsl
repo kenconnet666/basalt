@@ -197,7 +197,7 @@ pub fn c_side(
     if (san_flag(opts.sanitize)) |f| base.push(al, f); // 消毒时包里的 C 也插桩
     if (opts.profile) base.push(al, "-DBS_PROFILE=1"); // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
     const c_dir = fmt.alloc_print(al, $"{obj_dir}/c");
-    const c_cache = fmt.alloc_print(al, $"{cache_root}/c"); // 每个项目自己一份（用户 2026-12-09 定，build.md 第 4.3 节）
+    const c_cache = c_cache_dir(al, cache_root);
     io.blocking().make_path(c_cache) catch {};
     prune_cache(al, c_cache);
     var cxx = false;

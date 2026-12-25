@@ -29,7 +29,7 @@ pub import .packages.*;
 pub import .targets.*;
 pub import .runtime.*;
 pub import .files.*;
-pub import .stamps.{Stamps};
+pub import .stamps.{Stamps, record_file, line_same};
 
 pub const no_unit: u32 = ~(0 as u32);
 

@@ -177,18 +177,23 @@ pub fn save_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs
 }
 
 // 链接的指纹：没变就不再链接（2026-12-13 用 VTune 量过：Windows 上缓存都命中的小程序，1.4 s 里链接占 1.2 s，是 clang 驱动和 lld 开关文件、起进程）。
-// 缓存目录里按内容起名的目标文件只看路径（用到时会 touch，修改时间不算数）；别的（运行时、包里的 C）看路径、大小、修改时间；
-// 加上链接参数、输出的路径、目标、工具链和编译器自己
+// 缓存目录里按内容起名的目标文件（content_dirs：模块的、包里的 C 的）只看路径——用到时会 touch，修改时间不算数；
+// 别的（给的库、预载的桩）看路径、大小、修改时间；加上链接参数、输出的路径、目标、工具链和编译器自己。
+// 2026-12-24 以前包里的 C 的目标文件也看修改时间：它每次命中都被 touch，带 C 的程序没改也每次重链（界面库的窗口 0.7 秒）
 pub fn link_stamp(
-    al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, content_dir: []const u8, objs: []const []const u8,
-    extra: []const []const u8, exe: []const u8
+    al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, content_dirs: []const []const u8,
+    objs: []const []const u8, extra: []const []const u8, exe: []const u8
 ) []const u8 {
     var h = hash.Blake3.init();
     var blk = io.blocking();
     for o in objs {
         h.update(o);
         h.update("\x00");
-        if (o.starts_with(content_dir)) continue;
+        var by_content = false;
+        for dir in content_dirs {
+            if (o.starts_with(dir)) by_content = true;
+        }
+        if (by_content) continue;
         const st = blk.stat(o) catch {
             h.update("?");
             continue;
@@ -225,6 +230,11 @@ pub fn remember_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) void
 }
 
 // ---------------------------------------------------------------- 包里的 C / C++（同 ccache 的直接模式）
+
+/// 包里的 C / C++ 的目标文件放哪：每个项目自己一份（用户 2026-12-09 定，build.md 第 4.3 节）
+pub fn c_cache_dir(al: mem.Allocator, cache_root: []const u8) []const u8 {
+    return fmt.alloc_print(al, $"{cache_root}/c");
+}
 
 // 编 src（argv 是 clang 和参数，不带 -c / -o）：以前拿同样的参数编过、读过的文件（clang -MD 列的，连系统的头文件）内容都没变的，
 // 直接给那时的目标文件。目标文件的名字由参数和这些内容定，几个构建同时跑、来回切分支都不会拿错。编不成是 null（已经报了）。
@@ -273,8 +283,9 @@ fn hex16(al: mem.Allocator, h: *hash.Blake3) []const u8 {
 }
 
 // 一个文件一行：“大小 修改时间 内容的哈希 路径”。大小、修改时间都没变就信记着的哈希，不然重读
-//（构建每次都重写生成的头文件，内容一样时修改时间也变）。给出全部内容合起来的哈希；有文件没了是 null
-fn old_deps(al: mem.Allocator, list: []const u8) ?[]const u8 {
+//（构建每次都重写生成的头文件，内容一样时修改时间也变）。给出全部内容合起来的哈希；有文件没了是 null。
+// “整个构建没变”的记录（fresh.bsl）也拿它比包里的 C 读过的文件
+pub fn old_deps(al: mem.Allocator, list: []const u8) ?[]const u8 {
     const text = io.read_file(io.blocking(), al, list) catch return null;
     var h = hash.Blake3.init();
     var it = text.split("\n");
