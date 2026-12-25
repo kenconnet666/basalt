@@ -1220,6 +1220,23 @@ pub const Dwarf = struct {
         }
     }
 
+    /// 补全用：最后一段是 typed 开头的函数（frame.completes），名字抄进 a，不重复，最多 most 个
+    pub fn functions_like(
+        self: *const Dwarf, a: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)
+    ) !void {
+        for *u in self.units {
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (d.tag != tag_subprogram or !d.has_low) continue;
+                if (names.items.len >= most) return;
+                const name = frame.completes(self.name_of(u, d, 0), typed) ?? continue;
+                if (!names.items.contains(name)) names.push(a, mem.dupe(a, u8, name));
+            }
+        }
+    }
+
     /// 入口在 low_pc（映像里的）的函数的签名（调试器里调用它时用）：返回值是 DW_AT_type，参数是它底下的 formal_parameter
     pub fn signature_at(self: *const Dwarf, a: mem.Allocator, low_pc: u64) !?frame.Signature {
         for *u in self.units {

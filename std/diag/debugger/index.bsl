@@ -22,6 +22,8 @@ import ..sym.unwind;
 import ..sym.eh_frame;
 import .debugserver;
 import .call;
+import .complete;
+pub import .complete.{Completion, Word, WordKind};
 pub import .profile;
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
 import .values;
@@ -256,6 +258,14 @@ pub const Debugger = struct {
         return error.not_found;
     }
 
+    /// 程序自己的函数里最后一段是 typed 开头的（补全用）：名字接到 names 后面，不重复，最多 most 个；
+    /// 泛型的实例、编译器和标准库自己的不算。只看主程序
+    pub fn functions_like(
+        self: *Debugger, out: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)
+    ) void {
+        os_functions_like(&self.primary, out, typed, most, names) catch {};
+    }
+
     // 名字开头的几段是全局变量（最后一段也行："counter"、"app.counter.x"）：它的值和剩下的路径
     pub fn global(self: *Debugger, out: mem.Allocator, text: []const u8) ?GlobalPath {
         for i in [1 .. text.len + 1) {
@@ -458,6 +468,58 @@ pub const Debugger = struct {
         const id = try self.break_line(file, line);
         defer self.clear_break(id);
         return self.resume();
+    }
+
+    /// 把下一条要执行的语句挪到 file 的第 line 行（各家 IDE 的“设执行点”）：中间的代码不跑，变量照现在的样子；往回挪就是再跑一遍。
+    /// 只能在停着的那个函数里挪（error.other_function：那一行在别的函数里）；那一行没有代码时是后面最近有代码的一行；
+    /// 返回落在哪。优化过的构建里变量在寄存器里挪来挪去，挪过去以后的值不一定对得上那一行
+    pub fn jump(self: *Debugger, out: mem.Allocator, file: []const u8, line: u32) !Frame {
+        return self.jump_to(out, try self.jump_place(file, line));
+    }
+
+    /// 执行点能不能挪到那一行：能的话是那里的地址（交给 jump_to），不能的错误同 jump。只看，不动
+    pub fn jump_place(self: *Debugger, file: []const u8, line: u32) !u64 {
+        if (self.done or self.tid != self.event_tid) return error.bad_state;
+        var scratch = mem.Arena.init(self.a);
+        defer scratch.deinit();
+        const t = scratch.allocator();
+        const here = self.outer_function(t, try self.pc()) ?? return error.no_symbols;
+        @allow(.deinit) // 在区里
+        var all: RawList(u64) = .{};
+        all.push(t, try self.find_line(t, file, line, &all));
+        var best: ?u64 = null; // 一行拆成几段的（for 的头、几个实例）：现在这个函数里最前面的那段
+        for addr in all.items {
+            if (best != null and addr >= best) continue;
+            const there = self.outer_function(t, addr) ?? continue;
+            if (there == here) best = addr;
+        }
+        return best ?? return error.other_function;
+    }
+
+    /// 执行点挪到 to（jump_place 给的）
+    pub fn jump_to(self: *Debugger, out: mem.Allocator, to: u64) !Frame {
+        if (self.done or self.tid != self.event_tid) return error.bad_state;
+        // 停在断点上的那个，指令是拿掉了的：人不在那里了，插回去
+        if (mem.replace(&self.at_bp, null)) |left| {
+            for *b in self.bps.items { if (b.addr == left and !b.inserted) try os_insert(self, b); }
+        }
+        try os_set_pc(self, to);
+        self.past_trap = 0;
+        self.pending_exception = false; // 从出错的那一行挪开：那次出错不再交给程序
+        for *b in self.bps.items { // 挪到的地方有断点：已经停在那里了，继续时越过它
+            if (b.addr != to or !b.inserted) continue;
+            os_remove(self, b);
+            self.at_bp = to;
+        }
+        return self.locate(out, to) ?? return error.no_symbols;
+    }
+
+    // 这个地址在哪个实体函数里（内联进来的算外面那个）
+    fn outer_function(self: *Debugger, t: mem.Allocator, addr: u64) ?[]const u8 {
+        @allow(.deinit) // 在区里
+        var frames: RawList(Frame) = .{};
+        self.frames_of(t, addr, &frames);
+        return if (frames.items.len == 0) null else frames.items[^1].func;
     }
 
     /// 同 run_to_line，跑到一个函数的开头
@@ -893,6 +955,13 @@ pub const Debugger = struct {
         return evaluate_text(self, out, vars, input);
     }
 
+    /// 打了一半的式子能接成什么（complete.bsl）：监视、调试控制台、断点的条件用
+    pub fn complete(
+        self: *Debugger, out: mem.Allocator, vars: []const LocalValue, text: []const u8, at: usize
+    ) Completion {
+        return complete.complete(self, out, vars, text, at);
+    }
+
     /// 改一个值（变量、字段、元素；values.bsl 的 assign_value 说了能改什么），返回改完读出来的
     pub fn assign(
         self: *Debugger, out: mem.Allocator, vars: []const LocalValue, v: LocalValue, text: []const u8
@@ -905,6 +974,16 @@ pub const Debugger = struct {
         return self.locate(out, self.pc() catch return null);
     }
 };
+
+/// Debugger.jump 没成时给人看的话
+pub fn jump_problem(e: anyerror) []const u8 {
+    return switch (e) {
+        error.other_function => "that line is in another function: the next statement can only move inside the function it stopped in",
+        error.not_found => "no code at that line or after it",
+        error.unsupported, error.read_only => "can't move the next statement here",
+        else => "can't move the next statement now (the program isn't stopped here)",
+    };
+}
 
 // DWARF 的 deref + plus_uconst 和 CodeView 的寄存器间接位置共用此路径。
 // 读的是被调试进程的指针。指针不可读、为空或偏移越界时，不把槽地址当成变量值。

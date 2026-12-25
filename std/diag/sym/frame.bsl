@@ -103,6 +103,15 @@ pub const NameMatch = enum(u8) {
 
 pub const Keep = enum { no, also, instead };
 
+/// 补全函数名：symbol 是程序自己的函数、最后一段（没有实参的）是 typed 开头的，给出最后一段；不是是 null。
+/// 泛型的实例（要写实参）、编译器造的、标准库的、C 的（名字里没有模块）不给
+pub fn completes(symbol: []const u8, typed: []const u8) ?[]const u8 {
+    if (symbol.len == 0 or symbol[0] == '[' or symbol[^1] == ')') return null;
+    if (symbol.starts_with("std.")) return null;
+    const last = symbol[(symbol.last_index_of(".") ?? return null) + 1 ..]; // 没有点的是 C 的
+    return if (last.starts_with(typed)) last else null;
+}
+
 pub fn name_match(symbol: []const u8, wanted: []const u8) NameMatch {
     const how = plain_match(symbol, wanted);
     return if (how == .tail and symbol.starts_with("std.")) .library else how;
@@ -131,6 +140,12 @@ fn plain_match(symbol: []const u8, wanted: []const u8) NameMatch {
 
 fn is_tail(symbol: []const u8, wanted: []const u8) bool {
     return symbol.len > wanted.len and symbol.ends_with(wanted) and symbol[symbol.len - wanted.len - 1] == '.';
+}
+
+test "补全函数名：最后一段的开头；泛型实例、标准库的不给" {
+    try #expect(completes("app.add", "ad").! == "add" and completes("app.Node.size", "").! == "size");
+    try #expect(completes("app.add", "app") == null and completes("app.twice(i32)", "tw") == null);
+    try #expect(completes("std.io.println", "pr") == null and completes("floorf", "fl") == null);
 }
 
 test "函数名：全名、末尾几段、泛型实例不写实参" {

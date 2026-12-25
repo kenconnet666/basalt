@@ -460,7 +460,7 @@ fn value_type(name: []const u8) []const u8 {
 }
 
 // 显示出来的文字里的 len=：容器、切片写在开头（len=3 […]），字符串写在最后（"src" len=3）；指针带着的内容也认
-fn shown_len(text: []const u8) ?u64 {
+pub fn shown_len(text: []const u8) ?u64 {
     var t = text;
     if (t.index_of(" -> ")) |at| t = t[at + 4 ..];
     var from: usize = 4;

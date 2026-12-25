@@ -114,7 +114,9 @@ pub const Debug = struct {
                 .text = "invalid arguments for debug_step",
                 .failed = true
             };
-            if (args.until) |there| { // 跑到那里（临时的断点，停下就撤）
+            if (args.jump) |there| { // 把下一条要执行的语句挪到那里（不跑）
+                lines.push(fmt.alloc_print(a, $"jump {there}"));
+            } else if (args.until) |there| { // 跑到那里（临时的断点，停下就撤）
                 lines.push(fmt.alloc_print(a, $"until {there}"));
             } else {
                 const cmd = step_command(args.action ?? "next")
@@ -396,7 +398,12 @@ const StartArgs = struct {
     stdin: ?[]const u8 = null,
     stdin_open: bool = false
 };
-const StepArgs = struct { action: ?[]const u8 = null, count: ?u32 = null, until: ?[]const u8 = null };
+const StepArgs = struct {
+    action: ?[]const u8 = null,
+    count: ?u32 = null,
+    until: ?[]const u8 = null,
+    jump: ?[]const u8 = null
+};
 const EvalArgs = struct {
     expressions: ?[]const []const u8 = null,
     commands: ?[]const []const u8 = null,
@@ -463,6 +470,10 @@ test "MCP 的调试工具：编 .bsl、条件断点停下看形参和局部变�
     // until：跑到那一行停下（临时的断点，用完就撤：后面 continue 不再停在那）
     const there = d.call(al, "debug_step", "{\"until\":\"main.bsl:11\"}");
     try #expect(!there.failed and there.text.contains("main.main") and there.text.contains("total: u32 = 9"));
+    // jump：下一条语句挪回这一行（不跑）；别的函数里的行不行
+    const back = d.call(al, "debug_step", "{\"jump\":\"main.bsl:11\"}");
+    try #expect(!back.failed and back.text.contains("next: main.bsl:11 (main.main)"));
+    try #expect(d.call(al, "debug_step", "{\"jump\":\"4\"}").text.contains("another function"));
     const finished = d.call(al, "debug_step", "{\"action\":\"continue\"}");
     try #expect(finished.text.contains("exited with code 0") and finished.text.contains("total 9"));
     const after = d.call(al, "debug_step", "{}");

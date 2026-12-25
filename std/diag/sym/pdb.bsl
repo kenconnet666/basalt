@@ -973,6 +973,31 @@ pub const Pdb = struct {
     }
 
     // 全局变量（S_LDATA32 / S_GDATA32：类型 4、偏移 4、段 2、名字）：名字一样，或者是最后一段（"count" 对 "app.count"）；找不到是 null
+    /// 补全用：最后一段是 typed 开头的函数（frame.completes），名字抄进 a，不重复，最多 most 个
+    pub fn functions_like(
+        self: *const Pdb, a: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)
+    ) !void {
+        for m in self.modules {
+            if (m.stream == 0xffff) continue;
+            const ms = try self.cached_stream(m.stream);
+            if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
+            var at: usize = 4;
+            const sym_end = m.sym_bytes as usize;
+            while (at + 4 <= sym_end) {
+                const len = (try read_int(u16, ms, at)) as usize;
+                const kind = try read_int(u16, ms, at + 2);
+                if (len < 2 or at + 2 + len > sym_end) break;
+                if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+                    if (names.items.len >= most) return;
+                    if (frame.completes(mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35), typed)) |name| {
+                        if (!names.items.contains(name)) names.push(a, mem.dupe(a, u8, name));
+                    }
+                }
+                at += 2 + len;
+            }
+        }
+    }
+
     pub fn find_global(self: *Pdb, name: []const u8) !?DataSpot {
         if (self.sym_stream == 0xffff) return null;
         if (self.syms == null) self.syms = try self.msf.stream(self.a, self.sym_stream);

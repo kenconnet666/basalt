@@ -611,6 +611,15 @@ pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *
     for *addr in all.items[first..] { addr.* += d.base; }
 }
 
+// 最后一段是 typed 开头的函数的名字
+pub fn os_functions_like(
+    d: *Symbols, a: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)
+) !void {
+    if (posix.darwin) return error.unsupported;
+    if (d.dwarf == null) return error.no_symbols;
+    d.dwarf.functions_like(a, typed, most, names) catch return error.no_symbols;
+}
+
 // 入口在 entry 的函数的签名（name 在 PDB 那边用，这里按地址找就够）
 pub fn os_signature(d: *Symbols, out: mem.Allocator, name: []const u8, entry: u64) !?Signature {
     _ = name;
@@ -1037,7 +1046,12 @@ pub fn os_export_name(d: *Debugger, out: mem.Allocator, addr: u64) ?[]const u8 {
     return null; // ELF、Mach-O 的符号表在 os_locations 里看过了
 }
 
-// 改正在看的进程（observe 打开的）的几个字节
+/// 下一条要执行的指令换成 addr（选中的线程）
+pub fn os_set_pc(d: *Debugger, addr: u64) !void {
+    if (posix.darwin) return error.unsupported;
+    return set_rip(d, addr);
+}
+
 // 改选中线程的一个通用寄存器（下标照 StackFrame.regs：DWARF 的编号）
 pub fn os_set_reg(d: *Debugger, index: u8, value: u64) !void {
     if (posix.darwin) return error.unsupported;
@@ -1048,6 +1062,7 @@ pub fn os_set_reg(d: *Debugger, index: u8, value: u64) !void {
     if (ptrace(pt_setregs, d.tid as i32, 0, #int_from_ptr(&regs)) != 0) return error.system_error;
 }
 
+// 改正在看的进程（observe 打开的）的几个字节
 pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     var path: [64]u8 = undefined;
     const text = try fmt.buf_print(&path, $"/proc/{d.pid}/mem\x00");

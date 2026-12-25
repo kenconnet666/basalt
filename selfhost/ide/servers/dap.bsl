@@ -45,6 +45,10 @@ const Arguments = struct {
     granularity: []const u8 = "",
     name: []const u8 = "",
     value: []const u8 = "",
+    text: []const u8 = "", // completions：打了一半的那一行
+    line: u32 = 0,
+    column: u32 = 0,
+    target_id: u32 = 0,
 };
 
 const Picked = struct { target: ?debugger.LocalValue = null, frame: ?SavedFrame = null };
@@ -69,6 +73,17 @@ const Variable = struct {
     named_variables: ?u32 = null,
     indexed_variables: ?u32 = null
 };
+// completions 的一项（label、text、start……），或者 gotoTargets 的一处（id、label、line）
+const Target = struct {
+    label: []const u8,
+    text: ?[]const u8 = null,
+    detail: ?[]const u8 = null,
+    type_: ?[]const u8 = null,
+    start: ?u32 = null,
+    length: ?u32 = null,
+    id: ?u32 = null,
+    line: ?u32 = null
+};
 const Body = struct {
     supports_configuration_done_request: ?bool = null,
     supports_function_breakpoints: ?bool = null,
@@ -81,6 +96,10 @@ const Body = struct {
     supports_set_expression: ?bool = null,
     supports_data_breakpoints: ?bool = null,
     supports_exception_info_request: ?bool = null,
+    supports_goto_targets_request: ?bool = null,
+    supports_completions_request: ?bool = null,
+    completion_trigger_characters: ?[]const []const u8 = null,
+    targets: ?[]const Target = null,
     exception_id: ?[]const u8 = null,
     break_mode: ?[]const u8 = null,
     data_id: ?[]const u8 = null,
@@ -210,6 +229,7 @@ const Session = struct {
     value_base: u32 = 0x40000000, // 结构体的子字段和栈帧使用不同的编号区间
     values: RawList(debugger.ValueRef) = .{},
     saved_frames: RawList(SavedFrame) = .{},
+    places: RawList(u64) = .{}, // gotoTargets 给出去的几处（目标的 id 是第几个加一）；继续跑了就作废
     raised: ?debugger.Exception = null, // 这一次是停在异常上的（exceptionInfo 问的就是它）
 
     fn close(self: *Session) void {
@@ -222,6 +242,7 @@ const Session = struct {
         self.data.deinit(self.a);
         self.saved_frames.deinit(self.a);
         self.values.deinit(self.a);
+        self.places.deinit(self.a);
     }
 
     fn launch(self: *Session, req: Request, args: Arguments) void {
@@ -653,12 +674,75 @@ const Session = struct {
         };
     }
 
-    fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
-        const w = &self.wire;
+    // 停的地方变了：给出去的栈帧、展开的值、能挪去的地方都作废（编号接着往后排，旧的编号不会指到新的上）
+    fn forget(self: *Session) void {
         self.frame_base += #trunc(u32, self.saved_frames.items.len);
         self.saved_frames.clear();
         self.value_base += #trunc(u32, self.values.items.len);
         self.values.clear();
+        self.places.clear();
+    }
+
+    // 执行点能不能挪到那一行（编辑器的“跳到光标处”）：能的给一个目标，不能的（没有代码、在别的函数里）是空的
+    fn goto_targets(self: *Session, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        const source = args.source ?? return w.fail(req, "a source is required");
+        const place = d.jump_place(source.path, args.line) catch return w.reply(req, .{ .targets = &.{} });
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const f = d.locate(arena.allocator(), place) ?? return w.reply(req, .{ .targets = &.{} });
+        self.places.push(self.a, place);
+        w.reply(req, .{ .targets = &.{.{
+            .id = self.places.items.len as u32,
+            .label = fmt.alloc_print(arena.allocator(), $"{f.func}:{f.line}"),
+            .line = f.line
+        }} });
+    }
+
+    fn goto_target(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        if (args.target_id == 0 or args.target_id as usize > self.places.items.len)
+            return w.fail(req, "invalid or expired target");
+        if (args.thread_id != d.event_tid) return w.fail(req, "select the stopped thread");
+        _ = d.jump_to(t, self.places.items[args.target_id - 1])
+            catch |e| return w.fail(req, debugger.jump_problem(e));
+        self.forget();
+        self.raised = null;
+        w.reply(req, .{});
+        w.event("stopped", .{ .reason = "goto", .thread_id = d.event_tid, .all_threads_stopped = true });
+    }
+
+    // 调试控制台、监视里打了一半的式子能接成什么（std/diag/debugger/complete.bsl）。列从 1 数、按 UTF-16
+    fn completions(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const at = self.pick(t, d, req, args.frame_id ?? 0, false, "") ?? return;
+        var line = args.text; // 几行的话是第 line 行（从 1 数，没写是头一行）
+        for _ in [1..#max(args.line, 1)) {
+            const cut = line.index_of("\n") ?? break;
+            line = line[cut + 1 ..];
+        }
+        const previous = d.tid;
+        if (at.frame) |f| d.tid = f.tid;
+        defer d.tid = previous;
+        const locals: []const debugger.LocalValue =
+            (if (at.frame) |f| d.locals_at(t, f.state, f.physical, f.site) else d.locals(t)) catch &.{};
+        const c = d.complete(t, locals, line, from_units(line, args.column -| 1));
+        const typed = args.column -| 1 -| units(line[0..c.from]); // 换掉打了的这几个字
+        const targets = mem.alloc(t, Target, c.words.len);
+        for *o, x in targets, c.words {
+            o.* = .{
+                .label = x.name, .text = x.name, .detail = if (x.type_name.len != 0) x.type_name else null,
+                .start = args.column - typed, .length = typed,
+                .type_ = switch (x.kind) {
+                    .variable, .parameter => "variable", .field => "field", .method => "method", .function => "function"
+                }
+            };
+        }
+        self.wire.reply(req, .{ .targets });
+    }
+
+    fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
+        const w = &self.wire;
+        self.forget();
         self.stopped = false;
         self.raised = null;
         const ctrl = self.control;
@@ -758,7 +842,9 @@ const Session = struct {
                 .supports_hit_conditional_breakpoints = true, .supports_log_points = true,
                 .supports_evaluate_for_hovers = true,
                 .supports_terminate_request = true, .supports_set_variable = true, .supports_set_expression = true,
-                .supports_data_breakpoints = true, .supports_exception_info_request = true });
+                .supports_data_breakpoints = true, .supports_exception_info_request = true,
+                .supports_goto_targets_request = true,
+                .supports_completions_request = true, .completion_trigger_characters = &.{"."} });
             return;
         }
         if (cmd == "disconnect" or cmd == "terminate") {
@@ -800,6 +886,9 @@ const Session = struct {
         if (cmd == "scopes" or cmd == "variables" or cmd == "evaluate") { self.inspect(t, d, req, args); return; }
         if (cmd == "setVariable" or cmd == "setExpression") { self.set_value(t, d, req, args); return; }
         if (cmd == "dataBreakpointInfo") { self.data_info(t, d, req, args); return; }
+        if (cmd == "gotoTargets") { self.goto_targets(d, req, args); return; }
+        if (cmd == "goto") { self.goto_target(t, d, req, args); return; }
+        if (cmd == "completions") { self.completions(t, d, req, args); return; }
         if (cmd == "exceptionInfo") {
             if (self.raised == null) { w.fail(req, "not stopped on an exception"); return; }
             const x = self.raised_text(t, d);
@@ -818,6 +907,30 @@ const Session = struct {
         w.fail(req, "unsupported debug request");
     }
 };
+
+// 这段字有几个 UTF-16 单元（协议里的列按它数）
+fn units(s: []const u8) u32 {
+    var n: u32 = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const ch = text.decode(s[i..]);
+        n += if (ch.cp > 0xffff) 2 else 1;
+        i += ch.len;
+    }
+    return n;
+}
+
+// 第 n 个 UTF-16 单元在第几个字节；不够长是末尾
+fn from_units(s: []const u8, n: u32) usize {
+    var left = n;
+    var i: usize = 0;
+    while (i < s.len and left != 0) {
+        const ch = text.decode(s[i..]);
+        left -|= if (ch.cp > 0xffff) 2 else 1;
+        i += ch.len;
+    }
+    return i;
+}
 
 // 操作系统要求创建进程、等事件和继续必须在同一线程。调试线程取走整帧后独占会话，
 // 只在阻塞等事件时放锁，输入线程仍能响应 pause、terminate、disconnect 和 EOF。

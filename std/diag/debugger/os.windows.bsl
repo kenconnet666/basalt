@@ -605,6 +605,14 @@ pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *
     }
 }
 
+// 最后一段是 typed 开头的函数的名字
+pub fn os_functions_like(
+    d: *Symbols, a: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)
+) !void {
+    if (d.pdb == null) return error.no_symbols;
+    d.pdb.functions_like(a, typed, most, names) catch return error.no_symbols;
+}
+
 // 入口在 entry 的函数的签名；name 是找到它时用的名字（PDB 里按名字再走一遍，挑地址对得上的那个）
 pub fn os_signature(d: *Symbols, out: mem.Allocator, name: []const u8, entry: u64) !?Signature {
     if (d.pdb == null) return error.no_symbols;
@@ -1034,7 +1042,12 @@ fn watch_hit(d: *Debugger) ?u32 {
     return found;
 }
 
-// 改正在看的进程（observe 打开的）的几个字节：平时只开着读的权限，要写时另开
+/// 下一条要执行的指令换成 addr（选中的线程）
+pub fn os_set_pc(d: *Debugger, addr: u64) !void {
+    if (d.dump != null) return error.read_only;
+    return set_rip(d, thread_handle(d), addr, null);
+}
+
 // 改选中线程的一个通用寄存器（下标照 StackFrame.regs：CONTEXT 里 rax 起的先后）
 pub fn os_set_reg(d: *Debugger, index: u8, value: u64) !void {
     if (d.dump != null or index >= 16) return error.read_only;
@@ -1047,6 +1060,7 @@ pub fn os_set_reg(d: *Debugger, index: u8, value: u64) !void {
     if (SetThreadContext(h, ctx.ptr) == 0) return error.system_error;
 }
 
+// 改正在看的进程（observe 打开的）的几个字节：平时只开着读的权限，要写时另开
 pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     if (d.dump != null) return error.unsupported;
     const h = OpenProcess(0x0028, 0, d.pid); // VM_OPERATION、VM_WRITE

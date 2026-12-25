@@ -118,8 +118,8 @@ pub const Cli = struct {
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
-            self.putf("continue (c)   until FUNC|FILE:LINE (u)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
-            self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME");
+            self.putf("continue (c)   until FUNC|FILE:LINE (u)   jump [FILE:]LINE (run from there next)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
+            self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME   complete EXPR");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
         } else if (cmd == "breaks") {
             for b in self.d.points.items {
@@ -159,6 +159,10 @@ pub const Cli = struct {
             self.report(t, self.resumed(t));
         } else if (cmd == "until" or cmd == "u") {
             self.cmd_until(t, arg);
+        } else if (cmd == "jump") {
+            self.cmd_jump(t, arg);
+        } else if (cmd == "complete") {
+            self.cmd_complete(t, line[line.len - line[pos..].trim_start().len ..]); // 末尾的空格留着：“1 + ”后面要接
         } else if ((cmd == "step"
             or cmd == "s"
             or cmd == "next"
@@ -257,6 +261,38 @@ pub const Cli = struct {
         const n = self.set_break(t, arg, "until") ?? return;
         self.report(t, self.resumed(t));
         self.d.clear_break(n);
+    }
+
+    // 下一条语句挪到那一行；只写行号是现在这个文件的
+    fn cmd_jump(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        if (self.d.tid != self.d.event_tid)
+            return self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})"));
+        const colon = arg.last_index_of(":");
+        const line = fmt.parse_int(u32, if (colon) |at| arg[at + 1 ..] else arg, 10) catch {
+            return self.putf("error: jump LINE or jump FILE:LINE");
+        };
+        const now = self.d.location(t);
+        const file = if (colon) |at| arg[0..at] else if (now != null) now.file else "";
+        const to = self.d.jump(t, file, line) catch |e| return self.putf(fmt.alloc_print(
+            t, $"error: {jump_problem(e)}"
+        ));
+        self.frame = 0;
+        self.putf(fmt.alloc_print(t, $"next: {last_part(to.file)}:{to.line} ({to.func})"));
+        self.source(t);
+    }
+
+    fn cmd_complete(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        const frames = self.d.source_stack(t, 128) catch &.{};
+        const vars = (if (self.frame < frames.len) self.d.locals_at(
+            t, frames[self.frame].state, frames[self.frame].physical, frames[self.frame].site()
+        ) else self.d.locals(t)) catch &.{};
+        const c = self.d.complete(t, vars, arg, arg.len);
+        for w in c.words {
+            self.putf(fmt.alloc_print(
+                t, $"{arg[0..c.from]}{w.name}{if (w.type_name.len != 0) ": " else ""}{w.type_name}"
+            ));
+        }
+        if (c.words.len == 0) self.putf("nothing to complete");
     }
 
     // 往外（+1）、往里（-1）换一帧
@@ -559,6 +595,12 @@ pub const Cli = struct {
 
 const no_input = "error: the program's standard input isn't connected to the debugger (it reads the terminal itself, or it was closed with 'eof')";
 
+fn last_part(path: []const u8) []const u8 {
+    var from: usize = 0;
+    for ch, i in path, [0..) { if (ch == '/' or ch == '\\') from = i + 1; }
+    return path[from..];
+}
+
 fn next_word(s: []const u8, pos: *usize) []const u8 {
     var i = pos.*;
     while (i < s.len and s[i] == ' ') i += 1;
@@ -614,6 +656,8 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     // 形参、调用栈、线程
     try #expect(contains((cli.execute("locals")).text, "param x: u32 = 2"));
     try #expect(contains((cli.execute("p x")).text, "param x: u32 = 2"));
+    try #expect(contains((cli.execute("complete 1 + ")).text, "1 + x: u32"));
+    try #expect(contains((cli.execute("jump nope")).text, "error: jump LINE"));
     try #expect(contains((cli.execute("breaks")).text, "hits 1"));
     try #expect(contains((cli.execute("p (x + 2) * 3")).text, "i64 = 12"));
     try #expect(contains((cli.execute("p x % 2 == 0")).text, "bool = true"));

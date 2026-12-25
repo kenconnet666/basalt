@@ -397,6 +397,14 @@ pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *
 }
 
 // 全局变量：地址（进程里的）和类型号
+// 最后一段是 typed 开头的函数的名字
+pub fn os_functions_like(
+    d: *Symbols, a: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)
+) !void {
+    if (d.dwarf == null) return error.no_symbols;
+    d.dwarf.functions_like(a, typed, most, names) catch return error.no_symbols;
+}
+
 pub fn os_find_global(d: *Symbols, name: []const u8) !?DataAt {
     if (d.dwarf == null) return error.no_symbols;
     const v = (d.dwarf.find_global(name) catch return error.no_symbols) ?? return null;
@@ -514,6 +522,16 @@ pub fn os_state_at(r: CallReg) usize {
 
 pub fn os_state_for_call(state: []u8) void {
     _ = state;
+}
+
+/// 下一条要执行的指令换成 addr（选中的线程）
+pub fn os_set_pc(d: *Debugger, addr: u64) !void {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s = d.remote.!;
+    s.ok(a, fmt.alloc_print(a, $"Hg{d.tid:x}")) catch return error.system_error;
+    s.write_pc(a, 32, addr) catch return error.system_error;
 }
 
 // 改选中线程的一个通用寄存器：远程协议的 P 包。下标是 DWARF 的编号，arm64 上和 debugserver 报的次序一样

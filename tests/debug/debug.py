@@ -352,6 +352,19 @@ def native(basalt, hello, clang, probe):
           r'.*flags\.n: u\d+ = 3.*flags: values\.Flags = \{ a = false, b = true, n = 3 \}'  # 位域：旁边的两位没动
           r'.*node\.next\.color: values\.Color = \.green.*\n109 42 .*exited with code 0')
     # 改不了的说清楚为什么（脚本里出错就结束，所以这几条走交互的）
+    # jump：执行点挪回 36 行，37 行的断点又停一次，36 行的 counter += 1 多做了一遍；别的函数里的行不行
+    if sys.platform != 'darwin':  # macOS 上还没验证
+        out = session(['--exe', values], 'b values.bsl:37\nc\njump values.bsl:47\njump 36\nc\np counter\nbreaks\ndelete 1\nc\n')
+        check('把执行点挪到同一个函数的另一行', out,
+              r'breakpoint 1, values\.visit .*error: that line is in another function.*next: values\.bsl:36 \(values\.visit\).*-> 36 '
+              r'.*breakpoint 1, values\.visit .*values\.bsl:37.*counter: u32 = 5.*hits 2.*exited with code 0')
+    # complete：局部变量、形参，穿过指针的字段，联合现在装着的那一种，程序自己的函数
+    out = session(['--exe', values], 'b values.bsl:37\nc\ncomplete no\ncomplete node.\ncomplete 1 + node.next.co\ncomplete shape.\n'
+                                     'complete nums.l\ncomplete sha\ncomplete "no\ncomplete node.zz\nq\n')
+    check('打了一半的式子能接成什么', out,
+          r'node: \*(values\.)?Node\n.*none: \?i32\n.*node\.name: \[\]const u8\n.*node\.next: \?\*(values\.)?Node\n'
+          r'.*1 \+ node\.next\.color: (values\.)?Color\n.*shape\.rect: [^\n]*\n.*nums\.len: \w+\n.*shape: (values\.)?Shape\n.*shade\(\n'
+          r'.*nothing to complete\n.*nothing to complete')
     out = session(['--exe', values],
                   'b values.bsl:37\nc\nset flags.n = 64\nset color = .purple\nset shape = 1\nset nums[1] = 300000000000\nq\n')
     check('改不了的值：位域装不下、没有的枚举成员、联合、装不下', out,
@@ -542,6 +555,26 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
             assert request('setExpression', frameId=top['id'], expression='node.next.color', value='.red')['value'] == '.red'
             assert request('evaluate', frameId=top['id'], expression='node.next.color + maybe')['result'] == '5'
             assert kids(shown['node'])['weight']['value'] == '0.25'
+            # 补全：打了一半的那几个字从哪一列起、几个字
+            words = lambda s: {w['label']: w for w in request('completions', frameId=top['id'], text=s, column=len(s) + 1)['targets']}
+            assert set(words('node.')) == {'name', 'next', 'color', 'weight'}, words('node.')
+            half = words('seen + node.ne')
+            assert set(half) == {'next'} and (half['next']['start'], half['next']['length'], half['next']['type']) == (13, 2, 'field'), half
+            assert words('ma')['maybe']['type'] == 'variable' and words('shad')['shade(']['type'] == 'function'
+            if sys.platform != 'darwin':  # 执行点挪回上一行：停下的原因是 goto，原来的栈帧作废，接着跑又到断点（macOS 上没验证过）
+                assert request('gotoTargets', source=src, line=47)['targets'] == []  # 别的函数里
+                moved = request('gotoTargets', source=src, line=36)['targets']
+                assert [m['line'] for m in moved] == [36], moved
+                request('goto', threadId=tid, targetId=moved[0]['id'])
+                assert event('stopped')['reason'] == 'goto'
+                request('scopes', ok=False, frameId=top['id'])
+                assert request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]['line'] == 36
+                request('goto', ok=False, threadId=tid, targetId=moved[0]['id'])
+                request('continue', threadId=tid)
+                assert event('stopped')['reason'] == 'breakpoint'
+                top = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
+                assert top['line'] == 37, top
+                ref = request('scopes', frameId=top['id'])['scopes'][0]['variablesReference']
             request('setBreakpoints', source=src, breakpoints=[])
             if sys.platform != 'darwin':  # 数据断点：盯着 seen，这一行写完它就停（macOS 上没验证过）
                 info = request('dataBreakpointInfo', variablesReference=ref, name='seen')
