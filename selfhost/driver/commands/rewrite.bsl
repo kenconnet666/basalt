@@ -256,7 +256,7 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
         and self.within(p.units.items[unit].path);
     for d in p.diags.items { // 语法报的（缺的 ';'）
         const f = d.fix ?? continue;
-        if (!self.wants(d.code)) continue;
+        if (!self.wants(d.code) or (f.guess and !self.guesses)) continue;
         for u in p.units.items {
             if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external and self.within(u.path))
                 self.add(u.path, u.text, f.begin, f.end, f.text, f.title);
@@ -662,6 +662,61 @@ test "basalt fix --guesses：给模块里的 const 赋值、for 少了数下标�
     try #expect(fix_cmd(a, &.{file}) == 0); // 都是猜的：平时不套用
     try #expect((try io.read_file(io.blocking(), al, file)) == before);
     // .size 先补成 .{}，它缺的字段下一遍才报：套两遍
+    try #expect(fix_cmd(a, &.{ "--guesses", file }) == 0 and fix_cmd(a, &.{ "--guesses", file }) == 0);
+    try #expect((try io.read_file(io.blocking(), al, file)) == after);
+    try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
+}
+
+test "basalt fix：漏了的分号自己补，漏了的括号、全局初值前面的 comptime 是猜的，--guesses 才补" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const before =
+        \\import std.core.num;
+        \\const most = num.max_of(u8);
+        \\fn half(n: u8) u8 {
+        \\    if (n > 100) {
+        \\        return 50;
+        \\    return n / 2
+        \\}
+        \\pub fn main() void {
+        \\    _ = half(most);
+        \\}
+        \\
+    ;
+    const sure =
+        \\import std.core.num;
+        \\const most = num.max_of(u8);
+        \\fn half(n: u8) u8 {
+        \\    if (n > 100) {
+        \\        return 50;
+        \\    return n / 2;
+        \\}
+        \\pub fn main() void {
+        \\    _ = half(most);
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.core.num;
+        \\const most = comptime num.max_of(u8);
+        \\fn half(n: u8) u8 {
+        \\    if (n > 100) {
+        \\        return 50;
+        \\    }
+        \\    return n / 2;
+        \\}
+        \\pub fn main() void {
+        \\    _ = half(most);
+        \\}
+        \\
+    ;
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer io.blocking().delete_tree(al, dir) catch {};
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(io.blocking(), file, before);
+    try #expect(fix_cmd(a, &.{file}) == 0 and (try io.read_file(io.blocking(), al, file)) == sure);
     try #expect(fix_cmd(a, &.{ "--guesses", file }) == 0 and fix_cmd(a, &.{ "--guesses", file }) == 0);
     try #expect((try io.read_file(io.blocking(), al, file)) == after);
     try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);

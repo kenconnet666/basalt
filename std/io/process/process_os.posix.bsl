@@ -243,7 +243,12 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     defer _ = posix_spawn_file_actions_destroy(&actions);
     if (posix_spawnattr_init(&attr) != 0) return error.out_of_memory;
     defer _ = posix_spawnattr_destroy(&attr);
-    if (detached or cmd.terminal != null) { // POSIX_SPAWN_SETSID：自己一个会话（后台的不跟终端；伪终端里的拿它当控制终端）
+    if (cmd.terminal != null) { // POSIX_SPAWN_SETSID | SETSIGDEF：自己一个会话、伪终端当控制终端；按键来的信号恢复成默认
+        var set: [16]u64 = #zero([16]u64); // sigset_t（glibc、musl 是 128 字节）：第 n - 1 位是信号 n
+        for n in terminal_signals { set[0] |= 1 as u64 << (n - 1) as u6; }
+        _ = posix_spawnattr_setsigdefault(&attr, &set);
+        _ = posix_spawnattr_setflags(&attr, 0x84);
+    } else if (detached) { // 自己一个会话：后台的不跟终端
         _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80);
     } else {
         _ = posix_spawnattr_setflags(&attr, 2); // POSIX_SPAWN_SETPGROUP
@@ -265,6 +270,7 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     }
     var term: ?*Terminal = null;
     errdefer if (term) |t| t.end();
+    defer if (term) |t| t.let_go(); // 起完了：子进程自己开着了（没起成的也关掉）
     var term_name: [128]u8 = undefined;
     var term_in = File{ .handle = -1 };
     var term_out = File{ .handle = -1 };
@@ -317,8 +323,10 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         }
     }
     var pid: i32 = 0;
+    const dir: ?[*:0]const u8 = if (cmd.cwd != null) dir_z.items.ptr as [*:0]const u8 else null;
     const args_ptr = if (sh_argv.items.len != 0) sh_argv.items.ptr else argv.items.ptr;
-    var r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, envp);
+    var r = if (posix.darwin and term != null) fork_in_terminal(&pid, path, args_ptr, envp, dir, &term_name)
+        else posix_spawnp(&pid, path, &actions, &attr, args_ptr, envp);
     // ETXTBSY：刚写完的可执行文件还有人持着写的句柄——这个进程里别的线程正在起的子进程（fork 和 exec 之间）复制了写它的那个句柄，
     // exec 时才关（CLOEXEC 也一样）。编译器在进程内链接、几个用例同时跑时碰得上（同 Go 的 #22315）：稍等再试，累计不到一秒
     var tries: u32 = 0;
@@ -348,6 +356,77 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     return c;
 }
 
+// macOS 的伪终端里起一个，给 errno（0 是起来了）。posix_spawn 先做文件动作、后另起会话（xnu 的 kern_exec.c）：子进程打开它那头时还不是
+// 会话的头，拿不到控制终端，Ctrl+C、作业控制、/dev/tty 都没有。所以自己 fork（同 forkpty）；fork 和 exec 之间只调异步信号安全的
+fn fork_in_terminal(
+    pid: *i32, file: [*:0]const u8, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8, dir: ?[*:0]const u8,
+    tty: *[128]u8
+) i32 {
+    if (!posix.darwin) {
+        return 45; // 别的系统用 posix_spawn
+    } else {
+        const search = getenv("PATH") ?? "/usr/bin:/bin".ptr as [*:0]const u8;
+        var report: [2]i32 = .{ -1, -1 }; // exec 成了它自己关上（CLOEXEC），没成写回 errno
+        if (posix.pipe_cloexec(&report) != 0) return posix.errno();
+        const child = fork();
+        if (child == 0) {
+            _ = setsid();
+            for n in terminal_signals { _ = signal(n as i32, 0); } // SIG_DFL
+            const fd = posix.open(#ptr_from_int([*:0]const u8, #int_from_ptr(tty)), posix.o_rdwr, 0); // 会话的头打开的第一个终端
+            if (fd >= 0) {
+                for k in [0..3) { _ = dup2(fd, k as i32); }
+                if (fd > 2) _ = close(fd);
+                // 打开过 /dev/tty 的，退出时系统等它写的都被读走；不然没来得及读的就丢了（xnu 的 S_CTTYREF，同 pexpect、Ruby 的做法）
+                const own = posix.open("/dev/tty", posix.o_rdwr, 0);
+                if (own >= 0) _ = close(own);
+            }
+            if (fd >= 0 and (dir == null or chdir(dir) == 0)) {
+                _NSGetEnviron().* = envp;
+                _ = execvP(file, search, argv);
+            }
+            var why = posix.errno();
+            _ = write_all_of(report[1], &why);
+            sys_exit(127);
+        }
+        _ = close(report[1]);
+        defer _ = close(report[0]);
+        if (child < 0) return 35; // EAGAIN
+        var why: i32 = 0;
+        if (read_all_of(report[0], &why)) { // 没 exec 成：收掉它
+            var status: i32 = 0;
+            while (waitpid(child, &status, 0) < 0 and posix.errno() == 4) {}
+            return if (why == 0) 35 else why;
+        }
+        pid.* = child;
+        return 0;
+    }
+}
+
+// 四个字节一次就写完、读完（管道的原子大小以内）；被信号打断的重来
+fn write_all_of(fd: i32, v: *const i32) bool {
+    while (true) {
+        const n = write(fd, v, 4);
+        if (n == 4) return true;
+        if (n >= 0 or posix.errno() != 4) return false;
+    }
+}
+
+fn read_all_of(fd: i32, v: *i32) bool {
+    while (true) {
+        const n = read(fd, v, 4);
+        if (n == 4) return true;
+        if (n >= 0 or posix.errno() != 4) return false;
+    }
+}
+
+extern fn fork() i32;
+extern fn signal(n: i32, handler: usize) usize;
+extern fn setsid() i32;
+extern fn dup2(fd: i32, to: i32) i32;
+extern fn _NSGetEnviron() *?[*]?[*:0]const u8;
+extern fn execvP(file: [*:0]const u8, search: [*:0]const u8, argv: [*]?[*:0]const u8) i32;
+extern fn write(fd: i32, data: *const i32, n: usize) isize;
+extern fn read(fd: i32, data: *i32, n: usize) isize;
 extern fn posix_spawnp(
     pid: *i32, file: [*:0]const u8, actions: *[10]u64, attr: *[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8
 ) i32;
@@ -360,6 +439,7 @@ extern fn posix_spawn_file_actions_addchdir_np(fa: *[10]u64, path: [*:0]const u8
 extern fn posix_spawnattr_init(attr: *[42]u64) i32;
 extern fn posix_spawnattr_destroy(attr: *[42]u64) i32;
 extern fn posix_spawnattr_setflags(attr: *[42]u64, flags: i16) i32;
+extern fn posix_spawnattr_setsigdefault(attr: *[42]u64, set: *const [16]u64) i32;
 extern fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
@@ -385,9 +465,15 @@ pub fn os_child_id(c: *const Child) u32 {
 
 // 主端（我们这头）一个描述符复制成三份：写按键的、读输出的各归 Child 的 stdin / stdout，剩下一份换大小用。
 // Linux 直接开 /dev/ptmx、用 ioctl 解锁和问编号（glibc 的 posix_openpt、ptsname 也是这么做的；这样不链 C 库的程序也能用）；
-// macOS 经 C 库。
+// macOS 经 C 库，子进程自己 fork（fork_in_terminal）。
 pub const Terminal = struct {
     fd: i32, // 主端
+    held: i32 = -1, // macOS：子进程那头，起完以前替它开着
+
+    fn let_go(self: *Terminal) void {
+        if (self.held >= 0) _ = close(self.held);
+        self.held = -1;
+    }
 
     pub fn resize(self: *Terminal, size: TermSize) void {
         var w = WinSize{ .rows = size.rows, .cols = size.cols };
@@ -400,6 +486,10 @@ pub const Terminal = struct {
         mem.destroy(heap.gpa(), self);
     }
 };
+
+// 终端里的程序靠它们收 Ctrl+C、Ctrl+\、关窗口：我们是从忽略着它们的环境里起的（nohup、别的程序的后台任务）时，忽略会一路继承下去，
+// 里面按什么都没用——恢复成默认（同 alacritty）：HUP、INT、QUIT、PIPE、ALRM、TERM，编号哪个架构都一样
+const terminal_signals = [_]u32{ 1, 2, 3, 13, 14, 15 };
 
 // 开一个；子进程那头的路径写进 name，由子进程自己打开（它先另起会话，打开的第一个终端就成了控制终端）
 fn open_terminal(size: TermSize, name: *[128]u8) !*Terminal {
@@ -422,6 +512,11 @@ fn open_terminal(size: TermSize, name: *[128]u8) !*Terminal {
         }
         const t = mem.create(heap.gpa(), Terminal);
         t.* = .{ .fd };
+        if (posix.darwin) { // 那头还没人打开过时设不了大小（ENOTTY，子进程看到的是 0 行 0 列）：先替它开着
+            const path: [*:0]const u8 = #ptr_from_int([*:0]const u8, #int_from_ptr(name));
+            t.held = posix.open(path, flags, 0);
+            if (t.held >= 0) posix.set_cloexec(t.held);
+        }
         t.resize(size);
         return t;
     }

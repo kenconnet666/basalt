@@ -229,7 +229,7 @@ pub const Tools = struct {
             count += 1;
             errors += 1;
             out.add($"{self.where_file(a, an, d.file, d.begin)}: error[{d.code}]: {d.message}");
-            if (d.fix) |f| out.add($"  fix: {f.title} (basalt fix applies it)");
+            if (d.fix) |f| out.add($"  fix: {f.title} ({applies(f.guess)})");
         }
         for x in an.w.said_once(a) {
             const d = x.diag;
@@ -253,7 +253,7 @@ pub const Tools = struct {
                 if (an.known(n.span)) out.add($"  note: {self.where(a, an, n.span)}: {n.message}");
             }
             for f in d.fixes.items {
-                out.add($"  fix: {f.title} ({if (f.guess) "a guess: basalt fix --guesses applies it" else "basalt fix applies it"})");
+                out.add($"  fix: {f.title} ({applies(f.guess)})");
             }
             if (x.more.items.len == 0) continue;
             const at = mem.alloc(a, usize, x.more.items.len);
@@ -1433,6 +1433,11 @@ fn path_byte(c: u8) u8 {
 // path 在文件夹 dir 下面
 fn under(path: []const u8, dir: []const u8) bool {
     return path.len > dir.len and same_path(path[0..dir.len], dir) and path_byte(path[dir.len]) == '/';
+}
+
+// 改法后面说怎么套上
+fn applies(guess: bool) []const u8 {
+    return if (guess) "a guess: basalt fix --guesses applies it" else "basalt fix applies it";
 }
 
 fn abs_diff(x: u32, y: i64) i64 {

@@ -62,6 +62,7 @@ pub const Fix = struct {
     begin: u32,
     end: u32,
     text: []const u8,
+    guess: bool = false, // 猜的（漏的括号补在哪）：编辑器里给人挑，basalt fix 要 --guesses 才套
 };
 
 // 诊断表：前端各步往里记，deinit 连说法一起放

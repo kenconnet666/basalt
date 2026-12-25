@@ -175,7 +175,7 @@ pub fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
         if (d.fix) |f|
             out.append_slice(fmt.alloc_print(
                 al,
-                $",\"fixes\":[{{\"title\":{json.quote(al, f.title).!},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json.quote(al, f.text).!}}}]}}]"
+                $",\"fixes\":[{{\"title\":{json.quote(al, f.title).!},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json.quote(al, f.text).!}}}]{if (f.guess) ",\"guess\":true" else ""}}}]"
             ));
         out.push('}');
         io.eprintln(out.items);

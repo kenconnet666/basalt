@@ -221,7 +221,8 @@ pub const Program = struct {
                     .title = mem.dupe(a, u8, f.title),
                     .begin = f.begin,
                     .end = f.end,
-                    .text = mem.dupe(a, u8, f.text)
+                    .text = mem.dupe(a, u8, f.text),
+                    .guess = f.guess
                 };
             }
         }

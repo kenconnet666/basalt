@@ -227,6 +227,7 @@ const act_open: u32 = 2;
 const act_chdir: u32 = 3;
 const setpgroup: u64 = 2; // POSIX_SPAWN_SETPGROUP
 const setsid: u64 = 0x80; // POSIX_SPAWN_SETSID
+const setsigdef: u64 = 4; // POSIX_SPAWN_SETSIGDEF
 
 export fn posix_spawnattr_init(attr: *[42]usize) i32 {
     for i in [0..42) { attr[i] = 0; }
@@ -245,6 +246,12 @@ export fn posix_spawnattr_setflags(attr: *[42]usize, flags: i16) i32 {
 
 export fn posix_spawnattr_setpgroup(attr: *[42]usize, pgroup: i32) i32 {
     attr[1] = #bit_cast(u32, pgroup) as usize;
+    return 0;
+}
+
+// 只记头一个字：前 32 个信号够用
+export fn posix_spawnattr_setsigdefault(attr: *[42]usize, set: *const [16]u64) i32 {
+    attr[2] = #trunc(usize, set[0]);
     return 0;
 }
 
@@ -374,6 +381,15 @@ fn child_steps(job: *Spawn) i32 {
         }
         // 自己一个会话；要在文件动作前面：之后打开的第一个终端就是它的控制终端
         if (a[0] & setsid != 0) _ = raw(.setsid, 0, 0, 0);
+        if (a[0] & setsigdef != 0) {
+            const plain: [8]usize = #zero([8]usize); // struct sigaction：处理函数、标志、掩码都是 0（SIG_DFL）
+            var bits = a[2];
+            var n: usize = 1;
+            while (bits != 0) : (bits >>= 1) {
+                if (bits & 1 != 0) _ = raw6(Sys.rt_sigaction as usize, n, #int_from_ptr(&plain), 0, sigset_bytes, 0, 0);
+                n += 1;
+            }
+        }
     }
     if (job.actions) |fa| {
         const list = actions(fa);

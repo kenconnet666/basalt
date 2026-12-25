@@ -3290,12 +3290,19 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
                 "S019", c.at(val.span),
                 "a global's initial value is computed when compiling: to run a function then, write 'comptime f(…)'"
             );
+            run_when_compiling(c, val);
         } else {
             c.err("S019", c.at(val.span), "a global's initial value must be a compile-time constant");
         }
     }
     g.ty = t;
     g.init = e;
+}
+
+// 上面那条的改法：整个值前面加上 comptime（猜的：调的函数不一定能在编译期跑）
+fn run_when_compiling(c: *Checker, val: *const ast.Node) void {
+    const at = c.at(val.span);
+    c.guess("write 'comptime' in front", .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, "comptime ");
 }
 
 // 字段的默认值：编译期常量（写常量的名字、常量算出来的也行：折成它的值）
@@ -3308,6 +3315,7 @@ pub fn field_default(x: Ctx, f: *types.StructField, val: *ast.Node) void {
                 "S019", x.c.at(val.span),
                 "a field's default value is computed when compiling: to run a function then, write 'comptime f(…)'"
             );
+            run_when_compiling(x.c, val);
         } else {
             x.c.err("S019", x.c.at(val.span), "a field's default value must be a compile-time constant");
         }

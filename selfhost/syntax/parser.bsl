@@ -378,7 +378,10 @@ const Parser = struct {
         const found = if (self.cur() == .eof) "end of file" else fmt.alloc_print(self.a, $"'{self.cur_text()}'");
         self.remark(
             self.cur_span(), fmt.alloc_print(self.a, $"expected '{mark}', found {found}"),
-            .{ .title = fmt.alloc_print(self.a, $"add the missing '{mark}'"), .begin = at, .end = at, .text = mark }
+            .{
+                .title = fmt.alloc_print(self.a, $"add the missing '{mark}'"), .begin = at, .end = at, .text = mark,
+                .guess = mark == "," and !self.newline_before() and self.cur() != .dot // f(a b)：漏的也可能是别的
+            }
         );
     }
 

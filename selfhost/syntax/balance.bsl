@@ -329,7 +329,7 @@ pub const Balancer = struct {
                     da, $"this {found} closes nothing: one too many, or a '{tok_text(opener(r.kind))}' is missing above"
                 )
             );
-            diags.list.items[at].fix = .{
+            diags.list.items[at].fix = .{ .guess = true,
                 .title = fmt.alloc_print(self.a, $"remove this {found}"),
                 .begin = t.begin,
                 .end = t.end,
@@ -341,7 +341,7 @@ pub const Balancer = struct {
         const title = fmt.alloc_print(self.a, $"add the missing '{want}'");
         if (r.opener == none) { // 漏了 '{'
             diags.add("P001", t.begin, t.end, fmt.alloc_print(da, $"expected '{{', found {found}"));
-            diags.list.items[at].fix = .{ .title, .begin = end, .end, .text = " {" };
+            diags.list.items[at].fix = .{ .guess = true, .title, .begin = end, .end, .text = " {" };
             return;
         }
         const o = self.toks[r.opener];
@@ -350,7 +350,7 @@ pub const Balancer = struct {
         const why = if (line == self.line_of(end)) ""
             else fmt.alloc_print(self.a, $": the '{tok_text(opener(r.kind))}' on line {line} isn't closed");
         diags.add("P001", t.begin, t.end, fmt.alloc_print(da, $"expected '{want}', found {found}{why}"));
-        diags.list.items[at].fix = .{
+        diags.list.items[at].fix = .{ .guess = true,
             .title, .begin = end, .end,
             .text = if (own_line) fmt.alloc_print(self.a, $"\n{self.margin(r.opener)}{want}") else want
         };

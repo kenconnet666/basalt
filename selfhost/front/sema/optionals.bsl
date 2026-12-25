@@ -301,7 +301,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
         const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, parts.failure) })
             else branch(b, c.rhs);
         b.catch_depth -= 1;
-        if (payload.data != .void_ and !diverges(eb)) {
+        if (payload.data != .void_ and !diverges(eb) and !b.x.c.w.broken_within(b.at(c.rhs.span))) {
             rep(
                 b, "S002", c.rhs.span,
                 $"a branch used as a value must provide an expression or leave with return, break or continue"
@@ -430,7 +430,8 @@ pub fn branch_exit(b: *Body, n: *ast.Node, blk: ast.Block) *hir.Expr {
     const whole = hir.Stmt{ .span = b.at(n.span), .data = .{ .block = body } };
     if (diverges(&whole))
         return stmt_expr(b, b.tt().noreturn_t, n.span, body, mk(b, b.tt().noreturn_t, n.span, .undef));
-    rep(
+    // 里面有一句没读进来（break 值;）：那里已经报了
+    if (!b.x.c.w.broken_within(b.at(n.span))) rep(
         b, "S002", n.span,
         $"a branch used as a value must provide an expression or leave with return, break or continue"
     );

@@ -471,6 +471,9 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   `Child.stdin` 写进去的是按键、`Child.stdout` 读出来的是它画的（带转义序列，错误输出也在里面），`c.resize(size)` 换大小；它结束以后读到 0，两个系统一样
   （Windows 的 ConPTY 不会自己断，挂了个等子进程的回调去关；Linux 的主端给 EIO，当读到结尾）。Windows 是 `CreatePseudoConsole`，Linux 直接开 `/dev/ptmx`（不链 C 库的程序也能用），
   macOS 经 `posix_openpt`；子进程自己一个会话、拿它当控制终端。`TERM` 不替调的人设。解释转义序列不在标准库里（界面库的 `ui.term`）。
+  它是那里面的会话的头、终端是它的控制终端：Ctrl+C、作业控制、`/dev/tty` 都照常；按键来的信号（INT、QUIT、HUP 这些）恢复成默认——从忽略着它们的环境里
+  （nohup、后台任务）起来的程序，里面的终端按 Ctrl+C 一样有用。macOS 上自己 fork（同 forkpty）：那里的 `posix_spawn` 先打开文件、后另起会话，
+  拿不到控制终端；子进程那头没人打开过时设不了大小，所以先替它开着；另让它打开一下 `/dev/tty`，退出时系统才等没读走的输出被读完（都照 xnu 的源码核实的）。
   事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
   `io.stdin()` 直接读取文件描述符。`io.stdout()` 和 `io.stderr()` 与 C 共用 stdio 缓冲，写标准错误前先刷新标准输出。`io.redirect_output` 原子地发布进程回调和上下文，线程内的测试捕获优先于进程回调。回调可以更换自身，调用者应保证旧上下文存活到已进入的回调结束。热重载应答写入文件，不经过输出回调。

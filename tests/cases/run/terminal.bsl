@@ -1,5 +1,5 @@
 // 伪终端（std.md 第 3.3 节，Command.terminal）：子进程的三个标准流都是终端、知道多大；写按键它收到、画的读得到；
-// 换大小以后它看到新的；结束以后读到结尾、退出码对；起不来的不留东西。阻塞版和事件版各跑一遍
+// 换大小以后它看到新的；它是控制终端（Ctrl+C 打断得了）；结束以后读到结尾、退出码对；起不来的不留东西。阻塞版和事件版各跑一遍
 // #not: wasm32（没有子进程）
 // #test
 // #output: ok   阻塞版
@@ -44,6 +44,22 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     try keys.write_all(fs, if (builtin.os == .windows) "mode con\r" else "stty size\r");
     try #expect(try read_until(fs, screen, &seen, if (builtin.os == .windows) "73" else "19 73"));
     try #expect(c.try_wait() == null);
+    // 它也是子进程的控制终端：开得了 /dev/tty，Ctrl+C 打断前台的程序、回到提示符。每一句都等提示符出来再打（不然提示符插在中间）
+    if (builtin.os != .windows) {
+        seen.items = seen.items[0..0];
+        try keys.write_all(fs, "echo ow''ned > /dev/tty\r");
+        try #expect(try read_until(fs, screen, &seen, "owned\r\n> "));
+        // cat 把一行抄回来了才按：shell 正在起程序的那一刻来的 Ctrl+C 会被它自己吞掉。noflsh：不然内核发完信号会清掉终端的输出，
+        // shell 手快时新的提示符也在里面
+        try keys.write_all(fs, "stty noflsh; cat\r");
+        try keys.write_all(fs, "copied\r");
+        try #expect(try read_until(fs, screen, &seen, "copied\r\ncopied"));
+        seen.items = seen.items[0..0];
+        try keys.write_all(fs, "\x03");
+        try #expect(try read_until(fs, screen, &seen, ">")); // 新的提示符出来再打：跟在 Ctrl+C 后面的它会丢掉
+        try keys.write_all(fs, "echo ba''ck\r");
+        try #expect(try read_until(fs, screen, &seen, "back"));
+    }
     // 结束：剩下画的读得完、读到结尾，退出码是它的
     try keys.write_all(fs, if (builtin.os == .windows) "echo la^st& exit 5\r" else "echo la''st; exit 5\r");
     seen.items = seen.items[0..0];

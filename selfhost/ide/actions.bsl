@@ -265,7 +265,7 @@ pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
         out.push(a, .{
             .title = fix.title,
             .kind = "quickfix",
-            .preferred = true,
+            .preferred = !fix.guess,
             .edits = mem.dupe(a, RenameEdit, &edits)
         });
     }
@@ -297,6 +297,7 @@ pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32) []Fix {
         out.push(a, .{
             .at = .{ .unit, .begin = d.begin, .end = d.end },
             .title = fix.title,
+            .guess = fix.guess,
             .edits = mem.dupe(a, RenameEdit, &edits)
         });
     }
