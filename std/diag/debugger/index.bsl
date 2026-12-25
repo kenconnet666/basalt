@@ -44,16 +44,25 @@ pub const EhMod = struct {
 pub const WatchKind = enum { write, read_write };
 pub const Watch = struct { id: u32, slot: u8, addr: u64, len: u8, kind: WatchKind };
 
+/// 写进程序里的一条断点指令：一个地址一份（原来的那个字节记在 saved 里）。id 是落在这里的断点里的一个（事件里报它）
 pub const Breakpoint = struct {
     id: u32,
     addr: u64,
     saved: u8,
     inserted: bool,
-    secondary: bool = false, // 同一源码行的其他落点。命中计数和条件保存在主落点。
+};
+
+/// 一个断点（人看到的编号）：条件、前几次不停、到过几次。落在哪些地址记在 Debugger.places 里——一行拆成几段、泛型函数的
+/// 几个实例是一个断点的几处；几个断点也可以落在同一个地址（条件不一样的、日志断点、until 的临时断点），到了各判各的
+pub const Point = struct {
+    id: u32,
     condition: []const u8 = "",
     ignore: u32 = 0,
     hits: u32 = 0,
 };
+
+/// 断点 id 落在 addr 上；secondary：同一个断点的其他落点（主落点是下它时给的那一处）
+pub const Place = struct { id: u32, addr: u64, secondary: bool = false };
 
 pub const Event = union(enum) {
     breakpoint: u32, // 断点的编号
@@ -161,7 +170,10 @@ pub const Debugger = struct {
     eh_loaded: bool = false,
     pending_sig: u32 = 0, // Linux：上次停在这个信号上，继续时交还
     // 状态
-    bps: RawList(Breakpoint) = .{},
+    bps: RawList(Breakpoint) = .{}, // 写进程序里的断点指令，一个地址一份
+    points: RawList(Point) = .{}, // 断点（编号、条件、次数）
+    places: RawList(Place) = .{}, // 哪个断点落在哪个地址
+    passed: RawList(u32) = .{}, // 刚停下的这个地址上，条件成立、该停（或者该打日志）的那几个断点，编号从小到大
     watches: RawList(Watch) = .{},
     next_id: u32 = 1,
     at_bp: ?u64 = null, // 现在停在这个断点的地址上（继续前要先越过它）
@@ -195,9 +207,12 @@ pub const Debugger = struct {
             mem.destroy(lib.a, lib);
         }
         self.libraries.deinit(self.a);
-        for b in self.bps.items {
+        for b in self.points.items {
             if (b.condition.len != 0) mem.free(self.a, b.condition);
         }
+        self.points.deinit(self.a);
+        self.places.deinit(self.a);
+        self.passed.deinit(self.a);
         self.bps.deinit(self.a);
         self.watches.deinit(self.a);
         self.tids.deinit(self.a);
@@ -346,7 +361,7 @@ pub const Debugger = struct {
         for entry in all.items {
             const addr = if (body) (try os_body_addr(self.symbols(entry), entry)) ?? entry else entry;
             if (id) |main| {
-                if (self.break_at(addr) == null) (try self.insert_break(addr, main, true));
+                try self.attach(main, addr, true);
             } else {
                 id = try self.add_break(addr);
             }
@@ -357,15 +372,15 @@ pub const Debugger = struct {
     /// 这个断点落在几处（一行拆成几段、泛型函数的几个实例）
     pub fn break_places(self: *const Debugger, id: u32) u32 {
         var n: u32 = 0;
-        for b in self.bps.items { if (b.id == id) n += 1; }
+        for b in self.places.items { if (b.id == id) n += 1; }
         return n;
     }
 
     // 给断点加条件（写法见 values.bsl 的 condition：`n >= 10`、`x != 0`、`name == "mail"`、`color == .blue`）；条件不成立时 resume 自动继续
     pub fn set_condition(self: *Debugger, id: u32, text: []const u8) !void {
         _ = try condition(self, self.a, null, text);
-        for *b in self.bps.items {
-            if (b.id != id or b.secondary) continue;
+        for *b in self.points.items {
+            if (b.id != id) continue;
             const copy = mem.dupe(self.a, u8, text);
             if (b.condition.len != 0) mem.free(self.a, b.condition);
             b.condition = copy;
@@ -432,25 +447,23 @@ pub const Debugger = struct {
 
     // 前 n 次命中不停
     pub fn set_ignore(self: *Debugger, id: u32, n: u32) void {
-        for *b in self.bps.items {
-            if (b.id == id and !b.secondary) b.ignore = n;
+        for *b in self.points.items {
+            if (b.id == id) b.ignore = n;
         }
     }
 
-    /// 跑到 file 的第 line 行停下：下一个临时的断点、继续，停下以后（停在哪都算：别的断点、出错、退出）撤掉；
-    /// 那里本来就有断点的用它、不撤。那一行以后没有代码是 error.not_found
+    /// 跑到 file 的第 line 行停下：下一个临时的断点、继续，停下以后（停在哪都算：别的断点、出错、退出）撤掉。
+    /// 那里本来有别的断点也不相干（它的条件不成立、它是日志断点，到了照样停）。那一行以后没有代码是 error.not_found
     pub fn run_to_line(self: *Debugger, file: []const u8, line: u32) !Event {
-        const fresh = self.next_id; // 这以后的编号是这次新下的
         const id = try self.break_line(file, line);
-        defer { if (id >= fresh) self.clear_break(id); }
+        defer self.clear_break(id);
         return self.resume();
     }
 
     /// 同 run_to_line，跑到一个函数的开头
     pub fn run_to_function(self: *Debugger, name: []const u8) !Event {
-        const fresh = self.next_id;
         const id = try self.break_function(name);
-        defer { if (id >= fresh) self.clear_break(id); }
+        defer self.clear_break(id);
         return self.resume();
     }
 
@@ -461,13 +474,12 @@ pub const Debugger = struct {
         var all: RawList(u64) = .{};
         defer all.deinit(arena.allocator());
         const addr = try self.find_line(arena.allocator(), file, line, &all);
-        if (self.break_at(addr)) |id| return id;
         const id = try self.add_break(addr);
         errdefer self.clear_break(id);
         for other in all.items {
-            if (other == addr or self.break_at(other) != null) continue;
+            if (other == addr) continue;
             if (self.inside_call(arena.allocator(), other, all.items)) continue;
-            try self.insert_break(other, id, true);
+            try self.attach(id, other, true);
         }
         return id;
     }
@@ -491,21 +503,28 @@ pub const Debugger = struct {
         return false;
     }
 
+    /// 这个地址上写着断点指令的话，落在这里的断点里的一个
     pub fn break_at(self: *const Debugger, addr: u64) ?u32 {
         for b in self.bps.items { if (b.addr == addr) return b.id; }
         return null;
     }
 
-    fn insert_break(self: *Debugger, addr: u64, id: u32, secondary: bool) !void {
-        var bp = Breakpoint{ .id, .addr, .saved = 0, .inserted = false, .secondary };
-        try os_insert(self, &bp);
-        self.bps.push(self.a, bp);
+    // 断点 id 多一处落点：这个地址上还没写断点指令的写上；这个断点已经落在这里的不重复记
+    fn attach(self: *Debugger, id: u32, addr: u64, secondary: bool) !void {
+        for p in self.places.items { if (p.id == id and p.addr == addr) return; }
+        if (self.break_at(addr) == null) {
+            var bp = Breakpoint{ .id, .addr, .saved = 0, .inserted = false };
+            try os_insert(self, &bp);
+            self.bps.push(self.a, bp);
+        }
+        self.places.push(self.a, .{ .id, .addr, .secondary });
     }
 
+    // 新的一个断点，落在 addr（那里已经有别的断点也是新的一个：各有各的条件）
     fn add_break(self: *Debugger, addr: u64) !u32 {
-        if (self.break_at(addr)) |id| return id;
         const id = self.next_id;
-        try self.insert_break(addr, id, false);
+        try self.attach(id, addr, false);
+        self.points.push(self.a, .{ .id });
         self.next_id += 1;
         return id;
     }
@@ -514,32 +533,55 @@ pub const Debugger = struct {
     pub fn forget_range(self: *Debugger, lo: u64, hi: u64) void {
         // 同一映像内的多个落点可能一起失效，先把它们全部标为已卸载。
         for *b in self.bps.items { if (b.addr >= lo and b.addr < hi) b.inserted = false; }
+        // 有落点在这段里的断点整个撤掉（它别处的落点也撤）
         var i: usize = 0;
-        while (i < self.bps.items.len) {
-            const b = self.bps.items[i];
-            if (b.addr >= lo and b.addr < hi) {
-                self.clear_break(b.id);
+        while (i < self.places.items.len) {
+            const p = self.places.items[i];
+            if (p.addr >= lo and p.addr < hi) {
+                self.clear_break(p.id);
                 i = 0;
             } else i += 1;
         }
+        // 剩下的是没有断点认领的指令（不该有）：一并丢掉
+        i = 0;
+        while (i < self.bps.items.len) {
+            const b = self.bps.items[i];
+            if (b.addr >= lo and b.addr < hi) _ = self.bps.swap_remove(i) else i += 1;
+        }
     }
 
+    /// 撤掉一个断点：它的落点都不算了；一个地址上没有别的断点了才把那里的断点指令拿掉
     pub fn clear_break(self: *Debugger, id: u32) void {
         var i: usize = 0;
-        while (i < self.bps.items.len) {
-            const b = &self.bps.items[i];
-            if (b.id != id) {
+        while (i < self.places.items.len) {
+            if (self.places.items[i].id != id) {
                 i += 1;
                 continue;
             }
-            os_remove(self, b);
+            const addr = self.places.swap_remove(i).addr;
+            var heir: ?u32 = null; // 这个地址上剩下的断点里的一个
+            for p in self.places.items { if (p.addr == addr) heir = p.id; }
+            for *b, k in self.bps.items, [0..) {
+                if (b.addr != addr) continue;
+                if (heir) |other| {
+                    b.id = other;
+                } else {
+                    os_remove(self, b);
+                    _ = self.bps.swap_remove(k);
+                }
+                break;
+            }
+        }
+        for b, k in self.points.items, [0..) {
+            if (b.id != id) continue;
             if (b.condition.len != 0) mem.free(self.a, b.condition);
-            _ = self.bps.swap_remove(i);
+            _ = self.points.swap_remove(k);
+            break;
         }
     }
 
     pub fn break_addr(self: *const Debugger, id: u32) ?u64 {
-        for b in self.bps.items { if (b.id == id and !b.secondary) return b.addr; }
+        for b in self.places.items { if (b.id == id and !b.secondary) return b.addr; }
         return null;
     }
 
@@ -557,20 +599,47 @@ pub const Debugger = struct {
         while (true) {
             const ev = try self.advance(false);
             switch (ev) {
-                .breakpoint => |id| if (!(self.should_stop(id))) continue,
-                .watchpoint => {}, // 条件不成立 / 还在忽略的次数里：接着跑（os_resume 会先越过这个断点）
+                // 都不该停（条件不成立 / 还在忽略的次数里）：接着跑（os_resume 会先越过这个断点）
+                .breakpoint => |site| return .{ .breakpoint = self.decide(site) ?? continue },
+                .watchpoint => {},
                 else => {},
             }
             return ev;
         }
     }
 
+    // 停在一条断点指令上：落在这个地址的断点各判各的（次数、条件），该停的记进 passed（编号从小到大）、给最小的那个；
+    // 一个都不该停是 null。site 是系统那层报的编号（这个地址上的断点里的一个）
+    fn decide(self: *Debugger, site: u32) ?u32 {
+        self.passed.clear();
+        var at = self.at_bp;
+        if (at == null) {
+            for b in self.bps.items { if (b.id == site) at = b.addr; }
+        }
+        var here = RawList(u32){};
+        defer here.deinit(self.a);
+        if (at) |addr| {
+            for p in self.places.items { if (p.addr == addr) here.push(self.a, p.id); }
+        }
+        if (here.items.len == 0) return site; // 没有断点认领的指令：停下，让人看
+        for id in here.items {
+            if (!self.should_stop(id)) continue;
+            var k = self.passed.items.len;
+            self.passed.push(self.a, id);
+            while (k > 0 and self.passed.items[k - 1] > id) : (k -= 1) {
+                self.passed.items[k] = self.passed.items[k - 1];
+                self.passed.items[k - 1] = id;
+            }
+        }
+        return if (self.passed.items.len != 0) self.passed.items[0] else null;
+    }
+
     fn should_stop(self: *Debugger, id: u32) bool {
         var idx: ?usize = null;
-        for b, i in self.bps.items, [0..) {
-            if (b.id == id and !b.secondary) idx = i;
+        for b, i in self.points.items, [0..) {
+            if (b.id == id) idx = i;
         }
-        const bp = &self.bps.items[idx ?? return true];
+        const bp = &self.points.items[idx ?? return true];
         bp.hits += 1;
         if (bp.hits <= bp.ignore) return false;
         if (bp.condition.len == 0) return true;
@@ -597,8 +666,7 @@ pub const Debugger = struct {
 
     // 临时断点只由这次单步持有，途中碰到用户断点、观察点或异常时原样报告。
     fn run_to(self: *Debugger, addr: u64) !Event {
-        if (self.break_at(addr) != null) return self.resume();
-        const id = try self.add_break(addr);
+        const id = try self.add_break(addr); // 那里有用户的断点也另下一个：它的条件不成立时这一步照样要停在那里
         defer self.clear_break(id);
         const tid = self.event_tid;
         while (true) {
@@ -1274,6 +1342,42 @@ test "调试器：条件断点成立时停下，形参 x 就是 2（Windows、Li
         }
     }
     try #expect(got);
+}
+
+test "调试器：同一处的两个断点各有各的编号和条件——停在条件成立的那个上；撤掉它另一个还在、照它自己的条件（Windows、Linux）" {
+    if (posix.darwin) return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d = try launch(a, (try io.process.exe_path(a)).!, "debuggee target");
+    defer d.deinit();
+    const never = try d.break_function_body("debuggee_two");
+    const yes = try d.break_function_body("debuggee_two");
+    try #expect(never != yes);
+    try #expect(d.points.items.len == 2 and d.bps.items.len == d.break_places(never)); // 断点指令一个地址还是一份
+    try d.set_condition(never, "x == 99");
+    try d.set_condition(yes, "x >= 2");
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint and ev.breakpoint == yes);
+    try #expect(d.passed.items.len == 1 and d.passed.items[0] == yes);
+    d.clear_break(yes);
+    try #expect(d.break_addr(never) != null and d.points.items.len == 1 and d.bps.items.len == d.break_places(never));
+    try #expect((try d.resume()) == .exited);
+}
+
+test "调试器：跑到某处——那里已有的断点不该停（还在忽略的次数里）也照样停下；临时的那个撤掉、原来的还在（Windows、Linux）" {
+    if (posix.darwin) return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var d = try launch(a, (try io.process.exe_path(a)).!, "debuggee target");
+    defer d.deinit();
+    const quiet = try d.break_function("debuggee_two");
+    d.set_ignore(quiet, 5); // 这个函数只调一次：它自己不会停
+    const ev = try d.run_to_function("debuggee_two");
+    try #expect(ev == .breakpoint and ev.breakpoint != quiet);
+    try #expect(d.points.items.len == 1 and d.points.items[0].id == quiet and d.points.items[0].hits == 1);
+    try #expect((try d.resume()) == .exited);
 }
 
 test "调试器：忽略第一次命中，只调一次的函数就不停（Windows、Linux）" {

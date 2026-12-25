@@ -105,8 +105,14 @@ test "Mach-O：按 UUID 识别动态库，忽略残缺快照，移除同址换�
     for i in [0..16) { lib.macho_uuid[i] = i as u8; }
     try relocate_macho(lib, &loaded[0]);
     try #expect(lib.lo == 8192 and lib.hi == 9216 and lib.base == 8192);
-    d.bps.push(a, .{ .id = 1, .addr = 8192, .inserted = false, .saved = 0 });
-    d.bps.push(a, .{ .id = 2, .addr = 9216, .inserted = false, .saved = 0 });
+    // 手工摆两个断点（没有进程可写）：断点、它落在哪、那里的断点指令三处都记上
+    const spots = [_]u64{ 8192, 9216 };
+    for addr, i in spots, [0..) {
+        const id = (i + 1) as u32;
+        d.bps.push(a, .{ .id, .addr, .inserted = false, .saved = 0 });
+        d.points.push(a, .{ .id });
+        d.places.push(a, .{ .id, .addr });
+    }
     refresh_macho(&d, loaded);
     try #expect(d.libraries.items.len == 1 and d.bps.items.len == 2);
     refresh_macho(&d, &.{});

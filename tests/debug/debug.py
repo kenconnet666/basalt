@@ -272,6 +272,18 @@ def native(basalt, hello, clang, probe):
           r'breakpoint 1 at .*ok.*breakpoint 1 at .*, log area of \{q\.w\} x \{q\.h\}, \{nope\}'
           r'.*area of 2 x 3, \{nope\}.*exited with code 0')
     assert 'breakpoint 1, values.area' not in out, out
+    # 同一行的两个断点各管各的（各有编号、条件）：日志的那个打它的话，带条件的那个条件成立就停在它上
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:84\nlog 1 area of {q.w} x {q.h}\nb values.bsl:84\ncond 2 q.w == 2\nc\nbreaks\nc\n')
+    check('同一行一个日志断点、一个条件断点', out,
+          r'breakpoint 1 at .*breakpoint 2 at .*area of 2 x 3.*breakpoint 2, values\.area .*values\.bsl:84'
+          r'.*breakpoint 1 at .*, log area of .*breakpoint 2 at .*hits 1.*, if q\.w == 2.*exited with code 0')
+    # until 到一个已有断点的地方：那个断点的条件不成立也照样停（临时的另算一个），停下以后只剩原来的
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:84\ncond 1 q.w == 99\nuntil values.bsl:84\nbreaks\nc\n')
+    check('until 到条件不成立的断点那里照样停', out,
+          r'breakpoint 2, values\.area .*values\.bsl:84.*breakpoint 1 at .*hits 1.*, if q\.w == 99.*exited with code 0')
+    assert out.count('breakpoint 2 at') == 0, out
     out = session(['--batch', '--exe', values], 'b twice\nb check\ncond 2 n == 4\nc\np n\nc\nc\nc\n')
     check('泛型函数按名字下的断点落在每个实例上；条件断点', out,
           r'breakpoint 1 at 0x[0-9a-f]+ \(2 places\).*breakpoint 2, values\.check .*n: i32 = 4'
@@ -634,9 +646,14 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
         assert request('evaluate', frameId=parent['id'], expression='i')['result'] == '2'
         request('setFunctionBreakpoints', breakpoints=[])
         # 日志断点：到了不停，把那句话（{式子} 换成值，算不出来的原样）写到调试控制台，接着跑到退出
-        log = request('setBreakpoints', source=src,
-                      breakpoints=[{'line': 12, 'logMessage': 'total is {total}, i = {i}, {nope}'}])['breakpoints'][0]
-        assert log['verified'], log
+        # 同一行再下一个带条件的：两个各有编号、各管各的——日志的那个每次都打，条件成立的那次停在带条件的那个上
+        both = request('setBreakpoints', source=src, breakpoints=[
+            {'line': 12, 'logMessage': 'total is {total}, i = {i}, {nope}'}, {'line': 12, 'condition': 'i == 4'}
+        ])['breakpoints']
+        assert both[0]['verified'] and both[1]['verified'] and both[0]['id'] != both[1]['id'], both
+        request('continue', threadId=tid)
+        stop = event('stopped')
+        assert stop['reason'] == 'breakpoint' and stop['hitBreakpointIds'] == [both[1]['id']], (stop, both)
         request('continue', threadId=tid)
         assert event('exited')['exitCode'] == 0
         said = ''.join(output)

@@ -230,7 +230,7 @@ pub const Debug = struct {
             if (line == "@clear") {
                 var ids = List(u32).init(t);
                 defer ids.deinit();
-                for b in self.d.!.bps.items { if (!b.secondary) ids.push(b.id); }
+                for b in self.d.!.points.items { ids.push(b.id); }
                 for id in ids.items { self.d.!.clear_break(id); }
                 continue;
             }

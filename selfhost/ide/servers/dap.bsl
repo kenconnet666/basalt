@@ -274,24 +274,19 @@ const Session = struct {
             }
             const old = self.bindings.swap_remove(i);
             if (old.log.len != 0) mem.free(self.a, old.log);
-            if ((self.entry ?? 0) != old.id) d.clear_break(old.id);
+            d.clear_break(old.id);
         }
         const result = mem.alloc(t, Break, args.breakpoints.len);
         const key = mem.dupe(self.a, u8, file);
         for bp, j in args.breakpoints, [0..) {
             result[j] = .{ .message = "no executable code found" };
             if ((funcs and bp.name.len == 0) or (!funcs and bp.line == 0)) continue;
+            // 每个都是自己的一个断点（同一处下两个、和入口的那个落在同一条指令上都行：各有各的条件）
             const id = (if (funcs) d.break_function_body(bp.name) else d.break_line(file, bp.line)) catch continue;
-            var duplicate = false;
-            for other in self.bindings.items { duplicate = duplicate or other.id == id; }
-            if (duplicate) {
-                result[j].message = "this instruction already has a breakpoint";
-                continue;
-            }
             if (bp.condition) |cond| {
                 if (cond.len != 0) d.set_condition(id, cond) catch {
                     result[j].message = "expected a comparison between integer expressions";
-                    if ((self.entry ?? 0) != id) d.clear_break(id);
+                    d.clear_break(id);
                     continue;
                 };
             }
@@ -299,7 +294,7 @@ const Session = struct {
                 const n = fmt.parse_int(u32, hit, 10) catch 0;
                 if (n == 0) {
                     result[j].message = "expected a positive hit count";
-                    if ((self.entry ?? 0) != id) d.clear_break(id);
+                    d.clear_break(id);
                     continue;
                 }
                 d.set_ignore(id, n - 1);
@@ -692,10 +687,20 @@ const Session = struct {
                 return;
             };
             if (ctrl.adjust and ev == .paused) return;
-            // 日志断点：不停，把那句话写到调试控制台接着跑（单步走到它上面的照样停：人正一步步看）
-            if (going and ev == .breakpoint) {
-                if (self.log_of(ev.breakpoint)) |message| {
-                    w.event("output", .{ .category = "console", .output = d.log_text(t, message) });
+            // 日志断点：不停，把那句话写到调试控制台接着跑（单步走到它上面的照样停：人正一步步看）。
+            // 同一个地方另有该停的断点（条件成立的、入口的那个）就停在它上
+            if (going and ev == .breakpoint and d.passed.items.len != 0) {
+                var halt: ?u32 = null;
+                for id in d.passed.items {
+                    if (self.log_of(id)) |message| {
+                        w.event("output", .{ .category = "console", .output = d.log_text(t, message) });
+                    } else if (halt == null) {
+                        halt = id;
+                    }
+                }
+                if (halt) |id| {
+                    ev = .{ .breakpoint = id };
+                } else {
                     again = true;
                     continue;
                 }
@@ -715,9 +720,7 @@ const Session = struct {
             .breakpoint => |id| {
                 if ((self.entry ?? 0) == id) {
                     self.entry = null;
-                    var keep = false;
-                    for b in self.bindings.items { keep = keep or b.id == id; }
-                    if (!keep) d.clear_break(id);
+                    d.clear_break(id);
                     stop.reason = "entry";
                 } else {
                     stop.reason = "breakpoint";

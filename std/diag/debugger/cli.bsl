@@ -64,17 +64,21 @@ pub const Cli = struct {
         }
     }
 
-    // 接着跑；碰到日志断点打一句再接着跑，到别的地方停下才算完。stop_at：这个断点上一定停（until 要去的那里正好是个日志断点）
-    fn resumed(self: *Cli, t: mem.Allocator, stop_at: ?u32) !Event {
+    // 接着跑；到了日志断点打一句再接着跑，到别的地方停下才算完。同一个地方有几个断点的各管各的：
+    // 日志断点打它的那句，另有一个该停的（条件成立的、until 的临时断点）就停在它上
+    fn resumed(self: *Cli, t: mem.Allocator) !Event {
         while (true) {
             const ev = try self.d.resume();
-            if (ev == .breakpoint and (stop_at == null or stop_at != ev.breakpoint)) {
-                if (self.log_of(ev.breakpoint)) |message| {
+            if (ev != .breakpoint or self.d.passed.items.len == 0) return ev;
+            var stop: ?u32 = null;
+            for id in self.d.passed.items {
+                if (self.log_of(id)) |message| {
                     self.put(self.d.log_text(t, message)); // 末尾自带换行
-                    continue;
+                } else if (stop == null) {
+                    stop = id;
                 }
             }
-            return ev;
+            if (stop) |id| return .{ .breakpoint = id };
         }
     }
 
@@ -118,20 +122,19 @@ pub const Cli = struct {
             self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
         } else if (cmd == "breaks") {
-            for b in self.d.bps.items {
-                if (!b.secondary) {
-                    const when = if (b.condition.len != 0) fmt.alloc_print(t, $", if {b.condition}") else "";
-                    const says = if (self.log_of(b.id)) |m| fmt.alloc_print(t, $", log {m}") else "";
-                    self.putf(fmt.alloc_print(
-                        t,
-                        $"breakpoint {b.id} at 0x{b.addr:x}{self.place(t, b.addr)}, hits {b.hits}, ignore {b.ignore}{when}{says}"
-                    ));
-                }
+            for b in self.d.points.items {
+                const addr = self.d.break_addr(b.id) ?? continue;
+                const when = if (b.condition.len != 0) fmt.alloc_print(t, $", if {b.condition}") else "";
+                const says = if (self.log_of(b.id)) |m| fmt.alloc_print(t, $", log {m}") else "";
+                self.putf(fmt.alloc_print(
+                    t,
+                    $"breakpoint {b.id} at 0x{addr:x}{self.place(t, addr)}, hits {b.hits}, ignore {b.ignore}{when}{says}"
+                ));
             }
             for w in self.d.watches.items {
                 self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes"));
             }
-            if (self.d.bps.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
+            if (self.d.points.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
         } else if (cmd == "break" or cmd == "b") {
             self.cmd_break(t, arg);
         } else if (cmd == "cond") {
@@ -145,15 +148,15 @@ pub const Cli = struct {
             self.cmd_log(arg);
         } else if (cmd == "delete" or cmd == "d") {
             const id = fmt.parse_int(u32, arg, 10) catch 0;
-            const before = self.d.bps.items.len + self.d.watches.items.len;
+            const before = self.d.points.items.len + self.d.watches.items.len;
             self.d.clear_break(id);
             self.d.clear_watch(id);
             self.drop_log(id);
-            self.putf(if (before == self.d.bps.items.len
+            self.putf(if (before == self.d.points.items.len
                 + self.d.watches.items.len) "error: no such breakpoint or watchpoint"
                 else "ok");
         } else if (cmd == "continue" or cmd == "c") {
-            self.report(t, self.resumed(t, null));
+            self.report(t, self.resumed(t));
         } else if (cmd == "until" or cmd == "u") {
             self.cmd_until(t, arg);
         } else if ((cmd == "step"
@@ -248,12 +251,12 @@ pub const Cli = struct {
         self.putf(fmt.alloc_print(t, $"breakpoint {n} at 0x{addr:x}{more}{self.place(t, addr)}"));
     }
 
-    // 跑到那里：下一个临时的断点、继续，停下以后（停在哪都算）拿掉。那里本来就有断点的用它，不拿掉
+    // 跑到那里：下一个临时的断点、继续，停下以后（停在哪都算）拿掉。那里本来有别的断点也不相干：
+    // 它的条件不成立、它是日志断点，到了照样停
     fn cmd_until(self: *Cli, t: mem.Allocator, arg: []const u8) void {
-        const fresh = self.d.next_id; // 这以后的编号是这次新下的
         const n = self.set_break(t, arg, "until") ?? return;
-        self.report(t, self.resumed(t, n));
-        if (n >= fresh) self.d.clear_break(n);
+        self.report(t, self.resumed(t));
+        self.d.clear_break(n);
     }
 
     // 往外（+1）、往里（-1）换一帧
