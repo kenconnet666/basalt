@@ -105,6 +105,55 @@ const Contrib = struct { isect: u16, off: u32, size: u32, imod: u16 };
 // 段号:偏移
 pub const Spot = struct { isect: u16, off: u32 };
 
+// 一个过程记录（S_GPROC32 / S_LPROC32；带 _ID 的是新写法，类型号指到 IPI 里的 LF_FUNC_ID，再转一道）
+const Proc = struct {
+    name: []const u8,
+    seg: u16,
+    off: u32,
+    size: u32,
+    type_id: u32,
+    by_id: bool,
+    body: usize, // 里面的记录（变量、块、内联的调用点）从哪起、它的 S_END 在哪
+    end: usize,
+
+    fn covers(self: *const Proc, isect: u16, off: u32) bool {
+        return self.seg == isect and off >= self.off and off - self.off < self.size;
+    }
+};
+
+fn is_proc(kind: u16) bool {
+    return kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146;
+}
+
+// 一个模块的过程，一个个往下。s 是它的符号那一段：2 字节长度（不含自己）、2 字节种类、内容，一条接一条
+const Procs = struct {
+    s: []const u8,
+    at: usize = 4, // 开头 4 个字节是签名
+
+    fn next(self: *Procs) !?Proc {
+        const s = self.s;
+        while (self.at + 4 <= s.len) {
+            const at = self.at;
+            const len = (try read_int(u16, s, at)) as usize;
+            const kind = try read_int(u16, s, at + 2);
+            const body = at + 2 + len;
+            if (len < 2 or body > s.len) return null;
+            self.at = body;
+            if (!is_proc(kind)) continue;
+            if (len < 37) return error.bad_pdb;
+            const d = s[at + 4 .. body];
+            const end = (try read_int(u32, d, 4)) as usize;
+            if (end > body and end < s.len) self.at = end; // 里面的不用一条条看
+            return .{
+                .name = mem.cstr_at(d, 35), .seg = try read_int(u16, d, 32), .off = try read_int(u32, d, 28),
+                .size = try read_int(u32, d, 12), .type_id = try read_int(u32, d, 24),
+                .by_id = kind == 0x1147 or kind == 0x1146, .body, .end
+            };
+        }
+        return null;
+    }
+};
+
 const CachedStream = struct { index: usize, data: []u8 };
 
 @derive(.eq, .hash)
@@ -234,6 +283,21 @@ pub const Pdb = struct {
         return null;
     }
 
+    // 模块 m 的过程一个个来；没有符号的是空的
+    fn procs_of(self: *const Pdb, m: Module) !Procs {
+        if (m.stream == 0xffff) return .{ .s = "" };
+        const ms = try self.cached_stream(m.stream);
+        if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return .{ .s = "" };
+        return .{ .s = ms[0 .. m.sym_bytes as usize] };
+    }
+
+    /// 段号:偏移 所在的函数从哪到哪（段内偏移，[起, 止)）；没有调试信息的不知道，是 null
+    pub fn function_at(self: *const Pdb, isect: u16, off: u32) !?[2]u32 {
+        var it = try self.procs_of(self.module_at(isect, off) ?? return null);
+        while (try it.next()) |f| { if (f.covers(isect, off)) return .{ f.off, f.off + f.size }; }
+        return null;
+    }
+
     pub fn lookup_frames(self: *Pdb, out: mem.Allocator, isect: u16, off: u32, frames: *RawList(Frame)) !bool {
         const first = frames.items.len;
         var f = Frame{};
@@ -302,26 +366,12 @@ pub const Pdb = struct {
         const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return error.bad_pdb;
         const tables = try Tables.read(ms, m);
-        // 符号记录：2 字节长度（不含自己）、2 字节种类、内容
-        var at: usize = 4;
-        const sym_end = m.sym_bytes as usize;
-        while (at + 4 <= sym_end) {
-            const len = (try read_int(u16, ms, at)) as usize;
-            const kind = try read_int(u16, ms, at + 2);
-            if (len < 2 or at + 2 + len > sym_end) break;
-            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) { // S_GPROC32 / LPROC32（带 _ID 的是新写法）
-                if (len < 37) return error.bad_pdb;
-                const code_size = try read_int(u32, ms, at + 4 + 12);
-                const code_off = try read_int(u32, ms, at + 4 + 28);
-                const seg = try read_int(u16, ms, at + 4 + 32);
-                if (seg == isect and off >= code_off and off - code_off < code_size) {
-                    f.func = mem.dupe(out, u8, mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35));
-                    const end = (try read_int(u32, ms, at + 8)) as usize;
-                    try self.inline_frames(out, ms[0..sym_end], at + 2 + len, end, off - code_off, tables, frames);
-                    break;
-                }
-            }
-            at += 2 + len;
+        var it = try self.procs_of(m);
+        while (try it.next()) |p| {
+            if (!p.covers(isect, off)) continue;
+            f.func = mem.dupe(out, u8, p.name);
+            try self.inline_frames(out, it.s, p.body, p.end, off - p.off, tables, frames);
+            break;
         }
         try self.lines(out, ms, m, isect, off, f, tables.sums);
     }
@@ -393,7 +443,7 @@ pub const Pdb = struct {
             const kind = try read_int(u16, ms, at + 2);
             if (len < 2 or at + 2 + len > sym_end) break;
             const d = ms[at + 4 .. at + 2 + len];
-            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+            if (is_proc(kind)) {
                 if (in_proc) break; // 下一个函数了
                 if (d.len >= 35) {
                     const code_size = try read_int(u32, d, 12);
@@ -846,27 +896,13 @@ pub const Pdb = struct {
     pub fn functions_named(self: *const Pdb, a: mem.Allocator, name: []const u8, all: *RawList(Spot)) !void {
         var best = frame.NameMatch.none;
         for m in self.modules {
-            if (m.stream == 0xffff) continue;
-            const ms = try self.cached_stream(m.stream);
-            if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
-            var at: usize = 4;
-            const sym_end = m.sym_bytes as usize;
-            while (at + 4 <= sym_end) {
-                const len = (try read_int(u16, ms, at)) as usize;
-                const kind = try read_int(u16, ms, at + 2);
-                if (len < 2 or at + 2 + len > sym_end) break;
-                if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
-                    const how = frame.name_match(mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35), name);
-                    const k = how.keep(&best);
-                    if (k != .no) {
-                        if (k == .instead) all.clear();
-                        all.push(a, .{
-                            .isect = try read_int(u16, ms, at + 4 + 32),
-                            .off = try read_int(u32, ms, at + 4 + 28)
-                        });
-                    }
-                }
-                at += 2 + len;
+            var it = try self.procs_of(m);
+            while (try it.next()) |f| {
+                const how = frame.name_match(f.name, name);
+                const k = how.keep(&best);
+                if (k == .no) continue;
+                if (k == .instead) all.clear();
+                all.push(a, .{ .isect = f.seg, .off = f.off });
             }
         }
     }
@@ -874,23 +910,12 @@ pub const Pdb = struct {
     /// 入口在 spot 的函数的签名（调试器里调用它时用）。没有类型记录的（汇编写的、编译器自己造的转接）是 null
     pub fn signature_at(self: *Pdb, a: mem.Allocator, spot: Spot) !?frame.Signature {
         for m in self.modules {
-            if (m.stream == 0xffff) continue;
-            const ms = try self.cached_stream(m.stream);
-            if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
-            var at: usize = 4;
-            const sym_end = m.sym_bytes as usize;
-            while (at + 4 <= sym_end) {
-                const len = (try read_int(u16, ms, at)) as usize;
-                const kind = try read_int(u16, ms, at + 2);
-                if (len < 2 or at + 2 + len > sym_end) break;
-                const by_id = kind == 0x1147 or kind == 0x1146; // S_*PROC32_ID：类型号指到 IPI 里的 LF_FUNC_ID，再转一道
-                if ((by_id or kind == 0x1110 or kind == 0x110f)
-                        and (try read_int(u16, ms, at + 4 + 32)) == spot.isect
-                        and (try read_int(u32, ms, at + 4 + 28)) == spot.off) {
-                    const ti = try read_int(u32, ms, at + 4 + 24);
-                    return self.proc_signature(a, if (by_id) (try self.func_type(ti)) ?? return null else ti);
-                }
-                at += 2 + len;
+            var it = try self.procs_of(m);
+            while (try it.next()) |f| {
+                if (f.seg != spot.isect or f.off != spot.off) continue;
+                return self.proc_signature(
+                    a, if (f.by_id) (try self.func_type(f.type_id)) ?? return null else f.type_id
+                );
             }
         }
         return null;
@@ -939,65 +964,33 @@ pub const Pdb = struct {
     // 只要一个：一字不差的那个，不然第一个对得上的；找不到是 null
     pub fn find_function(self: *const Pdb, name: []const u8) !?Spot {
         var best: ?Spot = null;
-        var exact = false;
         for m in self.modules {
-            if (m.stream == 0xffff) continue;
-            const ms = try self.cached_stream(m.stream);
-            if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
-            var at: usize = 4;
-            const sym_end = m.sym_bytes as usize;
-            while (at + 4 <= sym_end) {
-                const len = (try read_int(u16, ms, at)) as usize;
-                const kind = try read_int(u16, ms, at + 2);
-                if (len < 2 or at + 2 + len > sym_end) break;
-                if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
-                    const nm = mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35);
-                    const is_exact = nm == name;
-                    if (is_exact
-                            or (!exact
-                                and nm.ends_with(name)
-                                and nm.len > name.len
-                                and nm[nm.len - name.len - 1] == '.')) {
-                        const spot = Spot{
-                            .isect = try read_int(u16, ms, at + 4 + 32),
-                            .off = try read_int(u32, ms, at + 4 + 28)
-                        };
-                        if (is_exact) return spot;
-                        if (best == null) best = spot;
-                    }
-                }
-                at += 2 + len;
+            var it = try self.procs_of(m);
+            while (try it.next()) |f| {
+                const spot = Spot{ .isect = f.seg, .off = f.off };
+                if (f.name == name) return spot;
+                if (best == null and f.name.ends_with(name) and f.name.len > name.len
+                    and f.name[f.name.len - name.len - 1] == '.') best = spot;
             }
         }
         return best;
     }
 
-    // 全局变量（S_LDATA32 / S_GDATA32：类型 4、偏移 4、段 2、名字）：名字一样，或者是最后一段（"count" 对 "app.count"）；找不到是 null
     /// 补全用：最后一段是 typed 开头的函数（frame.completes），名字抄进 a，不重复，最多 most 个
     pub fn functions_like(
         self: *const Pdb, a: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)
     ) !void {
         for m in self.modules {
-            if (m.stream == 0xffff) continue;
-            const ms = try self.cached_stream(m.stream);
-            if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
-            var at: usize = 4;
-            const sym_end = m.sym_bytes as usize;
-            while (at + 4 <= sym_end) {
-                const len = (try read_int(u16, ms, at)) as usize;
-                const kind = try read_int(u16, ms, at + 2);
-                if (len < 2 or at + 2 + len > sym_end) break;
-                if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
-                    if (names.items.len >= most) return;
-                    if (frame.completes(mem.cstr_at(ms[0 .. at + 2 + len], at + 4 + 35), typed)) |name| {
-                        if (!names.items.contains(name)) names.push(a, mem.dupe(a, u8, name));
-                    }
-                }
-                at += 2 + len;
+            var it = try self.procs_of(m);
+            while (try it.next()) |f| {
+                if (names.items.len >= most) return;
+                const name = frame.completes(f.name, typed) ?? continue;
+                if (!names.items.contains(name)) names.push(a, mem.dupe(a, u8, name));
             }
         }
     }
 
+    // 全局变量（S_LDATA32 / S_GDATA32：类型 4、偏移 4、段 2、名字）：名字一样，或者是最后一段（"count" 对 "app.count"）；找不到是 null
     pub fn find_global(self: *Pdb, name: []const u8) !?DataSpot {
         if (self.sym_stream == 0xffff) return null;
         if (self.syms == null) self.syms = try self.msf.stream(self.a, self.sym_stream);
@@ -1071,7 +1064,7 @@ pub const Pdb = struct {
             if (len < 2 or len + 2 > syms.len - at) break;
             const d = syms[at + 4 .. at + 2 + len];
             at += 2 + len;
-            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+            if (is_proc(kind)) {
                 if (d.len < 35) return error.bad_pdb;
                 proc_end = (try read_int(u32, d, 4)) as usize;
                 code = try read_int(u32, d, 28);

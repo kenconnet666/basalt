@@ -304,6 +304,13 @@ fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
     return pick_exported(m, units.items, name, at, "export");
 }
 
+/// 模块 unit 导出的名字在哪几个模块里：它自己，和它 pub import x.* 转出的（一层层下去，转圈的只走一遍）。补全、拼写建议列名字用
+pub fn exporting(w: *World, unit: u32, out: *RawList(u32)) void {
+    if (unit == no_unit or out.items.contains(unit)) return;
+    out.push(w.a, unit);
+    for g in w.mods[unit].globs.items { if (g.decl.is_pub) exporting(w, g.unit, out); }
+}
+
 // m（index.bsl）的 auto import
 fn auto_symbol(m: *Checker, name: []const u8) ?*Symbol {
     const i = m.auto_syms.get(name) ?? return null;
@@ -1298,6 +1305,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
         return x.error_t();
     }
     if (as_type_name(x, f.base)) |bt| {
+        if (code_index.probing(x.c, name)) code_index.probe_inner_types(x.c, bt); // x: Table.探针
         if (bt.named() != null) {
             if (type_member(x.c.w, bt, name)) |m| {
                 if (m.kind == .type) {

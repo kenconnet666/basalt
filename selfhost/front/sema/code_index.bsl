@@ -1565,9 +1565,7 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool, expected: ?*Type
     for s in c.src().siblings.items { probe_table(c, &c.w.mods[s], &c.w.mods[s].syms, true, true); }
     // index.bsl 的 auto import：这个文件夹的和上面各层的（同 lookup；以前只看了自己这个模块的表，别的文件里补不出来）
     for idx in c.src().index_chain.items { probe_table(c, &c.w.mods[idx], &c.w.mods[idx].auto_syms, false, false); }
-    for g in c.globs.items {
-        if (g.unit != checker.no_unit) probe_table(c, &c.w.mods[g.unit], &c.w.mods[g.unit].syms, true, false);
-    }
+    for g in c.globs.items { probe_exports(c, g.unit); }
 }
 
 // 模块.探针：它 pub 的声明（pub import 转出的也在里面）
@@ -1576,9 +1574,15 @@ pub fn probe_module(c: *Checker, m: *Symbol, types_only: bool) void {
     p.hit = true;
     p.member = true;
     if (types_only) p.types_only = true;
-    if (m.unit == checker.no_unit) return;
-    const mc = &c.w.mods[m.unit];
-    probe_table(c, mc, &mc.syms, true, false);
+    probe_exports(c, m.unit);
+}
+
+// 模块 unit 导出的名字：pub import x.* 转出的也在里面
+fn probe_exports(c: *Checker, unit: u32) void {
+    var from: RawList(u32) = .{};
+    defer from.deinit(c.w.a);
+    resolve.exporting(c.w, unit, &from);
+    for i in from.items { probe_table(c, &c.w.mods[i], &c.w.mods[i].syms, true, false); }
 }
 
 // 内建类型的方法（calls.bsl 的 builtin_method 同样的来处）：字节的切片是 std.core.text.str 和 std.core.collections.slice 的，
@@ -1678,6 +1682,20 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
         for *m in nd.members.items {
             probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m);
         }
+    }
+}
+
+// 类型的位置上 T.探针：T 里面写着的类型
+pub fn probe_inner_types(c: *Checker, t: *Type) void {
+    const p = c.w.opts.probe.!;
+    p.hit = true;
+    p.member = true;
+    p.types_only = true;
+    const nd = t.named() ?? return;
+    resolve.named_ready(c.w, t); // 还只是个对象的（正在查它自己的字段）：先把里面的声明登记上
+    for *m in nd.members.items {
+        if (m.state == .unresolved) _ = resolve.type_member(c.w, t, m.name); // 解析了才知道它是不是类型
+        probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m);
     }
 }
 

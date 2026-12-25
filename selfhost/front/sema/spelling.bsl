@@ -8,7 +8,7 @@
 *//
 
 import std.core.fmt;
-import std.core.collections.{HashMap};
+import std.core.collections.{HashMap, RawList};
 import std.core.text.{Nearest, same_loosely};
 import basalt.syntax.ast;
 import .types.{Type};
@@ -66,10 +66,7 @@ pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only
     for idx in u.index_chain.items {
         offer_table(&n, &c.w.mods[idx], &c.w.mods[idx].auto_syms, false, false, types_only);
     }
-    for g in c.globs.items {
-        if (g.unit != checker.no_unit)
-            offer_table(&n, &c.w.mods[g.unit], &c.w.mods[g.unit].syms, true, false, types_only);
-    }
+    for g in c.globs.items { offer_exports(&n, c.w, g.unit, types_only); }
     for t in builtin_types { n.offer(t); }
     return n.pick();
 }
@@ -220,8 +217,16 @@ pub fn of_field(t: *Type, name: []const u8) []const u8 {
 /// 模块.name：它 pub 的声明（pub import 转出的也在里面）
 pub fn of_export(m: *Checker, name: []const u8, types_only: bool) []const u8 {
     var n = near(name);
-    offer_table(&n, m, &m.syms, true, false, types_only);
+    offer_exports(&n, m.w, m.unit, types_only);
     return n.pick();
+}
+
+// 模块 unit 导出的名字：pub import x.* 转出的也在里面
+fn offer_exports(n: *Nearest, w: *checker.World, unit: u32, types_only: bool) void {
+    var from: RawList(u32) = .{};
+    defer from.deinit(w.a);
+    resolve.exporting(w, unit, &from);
+    for i in from.items { offer_table(n, &w.mods[i], &w.mods[i].syms, true, false, types_only); }
 }
 
 // 一个意思在各个语言、各个库里的叫法，一行一组：写了其中一个、那个位置没有它、有同组的另一个，就提那另一个。

@@ -848,10 +848,15 @@ pub fn os_function_range(d: *Debugger, addr: u64) ?[2]u64 {
     load_modules(d);
     for *m in d.mods.items {
         if (addr < m.base or addr - m.base >= m.size as u64) continue;
-        const r = unwind.function_at(m, (addr - m.base) as u32) ?? return null;
+        const r = unwind.function_at(m, (addr - m.base) as u32) ?? break;
         return .{ m.base + r[0], m.base + r[1] };
     }
-    return null;
+    // 不动栈、不调别人的（叶子函数）没有展开信息：照调试信息里写的
+    const s = d.symbols(addr);
+    if (s.image == null or s.pdb == null or addr < s.base or addr - s.base > 0xffffffff) return null;
+    const spot = s.image.locate(#trunc(u32, addr - s.base)) ?? return null;
+    const r = (s.pdb.function_at(spot.isect, spot.off) catch null) ?? return null;
+    return .{ addr - (spot.off - r[0]), addr + (r[1] - spot.off) };
 }
 
 // 没有符号的地址：导出它的 DLL 和函数名

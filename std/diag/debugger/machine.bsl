@@ -14,6 +14,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
 import ..debugger.{Debugger, LocalValue, StackFrame};
+import ..sym.frame.{Frame};
 
 pub const Register = struct {
     name: []const u8,
@@ -76,9 +77,12 @@ fn flag_names(out: mem.Allocator, flags: u64) []const u8 {
 /// 地址在哪个函数里：main + 0x12；不在函数里是 ""
 pub fn place_of(d: *Debugger, out: mem.Allocator, addr: u64) []const u8 {
     const range = function_range(d, addr) ?? return "";
-    const f = d.locate(out, range[0]) ?? return "";
-    if (f.func.len == 0) return "";
-    return if (addr == range[0]) f.func else fmt.alloc_print(out, $"{f.func} + 0x{addr - range[0]:x}");
+    var frames: RawList(Frame) = .{};
+    defer frames.deinit(out);
+    d.frames_of(out, range[0], &frames);
+    const name = if (frames.items.len == 0) "" else frames.items[^1].func; // 最外面的：开头就可能是贴进来的
+    if (name.len == 0) return "";
+    return if (addr == range[0]) name else fmt.alloc_print(out, $"{name} + 0x{addr - range[0]:x}");
 }
 
 /// addr 所在的函数从哪到哪（展开信息里写着的：没有调试信息的 DLL 也有）；不知道是 null

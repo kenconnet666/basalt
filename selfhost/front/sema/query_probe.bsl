@@ -54,10 +54,66 @@ const on_many = [_]Call{
     .{ .name = "all", .insert = "all(|${1:x}| => $0)", .docs = "every related row matches (true with none)" },
     .{ .name = "where", .insert = "where(|${1:x}| => $0)", .docs = "only the related rows that match" },
     .{ .name = "order_by", .insert = "order_by(|${1:x}| => $0)", .docs = "the related rows, sorted" },
+    .{
+        .name = "order_by_desc",
+        .insert = "order_by_desc(|${1:x}| => $0)",
+        .docs = "the related rows, sorted from the largest"
+    },
+    .{ .name = "take", .insert = "take(${1:1})", .docs = "only the first rows (a number written here)" },
+    .{ .name = "skip", .insert = "skip(${1:1})", .docs = "all but the first rows (a number written here)" },
+    .{
+        .name = "group_join",
+        .insert = "group_join()",
+        .docs = "one LEFT JOIN of a grouped subquery for all the aggregates that write it, instead of a subquery each"
+    },
     .{ .name = "select", .insert = "select(|${1:x}| => $0)", .docs = "the related rows as a list in the result" },
 };
 
-const date_parts = [_][]const u8{ "year", "month", "day", "hour", "minute", "second" };
+// 日期的列上能写的（query_expr 的 date_call、is_date_part 认的）；only：只有 Date、只有 DateTime 的列上有
+const DateKind = enum { both, date, time };
+const DatePart = struct { name: []const u8, only: DateKind = .both };
+const DateCall = struct { call: Call, only: DateKind = .both };
+const date_parts = [_]DatePart{
+    .{ .name = "year" }, .{ .name = "month" }, .{ .name = "day" }, .{ .name = "hour", .only = .time },
+    .{ .name = "minute", .only = .time }, .{ .name = "second", .only = .time }
+};
+const date_calls = [_]DateCall{
+    .{ .call = .{ .name = "add_days", .insert = "add_days(${1:1})", .docs = "that many days later" } },
+    .{ .call = .{ .name = "add_months", .insert = "add_months(${1:1})", .docs = "that many months later" } },
+    .{ .call = .{ .name = "add_years", .insert = "add_years(${1:1})", .docs = "that many years later" } },
+    .{
+        .call = .{ .name = "add_hours", .insert = "add_hours(${1:1})", .docs = "that many hours later" }, .only = .time
+    },
+    .{
+        .call = .{ .name = "add_minutes", .insert = "add_minutes(${1:1})", .docs = "that many minutes later" },
+        .only = .time
+    },
+    .{
+        .call = .{ .name = "add_seconds", .insert = "add_seconds(${1:1})", .docs = "that many seconds later" },
+        .only = .time
+    },
+    .{ .call = .{ .name = "day_of_year", .insert = "day_of_year()", .docs = "1 to 366" } },
+    .{ .call = .{ .name = "weekday", .insert = "weekday()", .docs = "the day of the week" } },
+    .{
+        .call = .{ .name = "to_days", .insert = "to_days()", .docs = "days since a fixed day: subtract two of them" },
+        .only = .date
+    },
+    .{
+        .call = .{
+            .name = "days_until",
+            .insert = "days_until(${1:other})",
+            .docs = "how many days to the other date"
+        },
+        .only = .date
+    },
+    .{
+        .call = .{
+            .name = "seconds_until", .insert = "seconds_until(${1:other})",
+            .docs = "how many seconds to the other time"
+        },
+        .only = .time
+    },
+};
 
 fn add_call(c: *Checker, x: *const Call, docs: []const u8) void {
     const p = c.w.opts.probe.!;
@@ -111,10 +167,15 @@ pub fn in_row(cx: *Cx, base: *ast.Node) void {
     if (is_date_type(t)) {
         p.hit = true;
         p.member = true;
-        for n in date_parts { add(c, n, .field, "this part of the date"); }
-        add(c, "add_days", .method, "the date that many days later");
+        const time = t.named().!.name == "std.core.time.DateTime";
+        for x in date_parts { if (time or x.only == .both) add(c, x.name, .field, "this part of the date"); }
+        for *x in date_calls {
+            if (x.only == .both or (x.only == .time) == time) add_call(c, &x.call, x.call.docs);
+        }
         return;
     }
+    // JSON 列里的一串结构体（o.body.items）：同对多关系
+    if (t.data == .slice and t.data.slice.elem.data == .struct_) return many_rows(c);
     probe_type(c, t, false);
     relations(cx, t);
 }

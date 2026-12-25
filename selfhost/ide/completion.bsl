@@ -22,10 +22,13 @@ import basalt.front.code_index.{SymbolKind, Probe, ProbeItem};
 import .analysis.{Session, Analysis};
 import .queries.{doc_of, FnFinder};
 import .import_paths;
+import .options;
 import .importing;
 import .lang_docs;
 
-const Place = union(enum) { none, attr, allow_kind, builtin, member, names, import_path: import_paths.ImportAt };
+const Place = union(enum) {
+    none, attr, options: []const options.Option, builtin, member, names, import_path: import_paths.ImportAt
+};
 
 // 写在合适位置的上下文关键字、基本类型、类型的位置上的关键字
 const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias", "auto", "is", "in", "not" };
@@ -84,11 +87,7 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     if (k > 0 and text[k - 1] == '@') return .attr;
     if (k > 0 and text[k - 1] == '#') return .builtin;
     if (k > 0 and text[k - 1] == '.' and !(k > 1 and text[k - 2] == '.')) {
-        var j = k - 1; // @allow(.unused, .探针)：补警告的种类
-        while (j > 0
-                and (ascii.is_ident(text[j - 1]) or text[j - 1] == ' ' or text[j - 1] == ',' or text[j - 1] == '.'))
-            j -= 1;
-        if (j > 0 and text[j - 1] == '(' and text[0 .. j - 1].trim_end().ends_with("@allow")) return .allow_kind;
+        if (options.at(a, text, toks, start, warning_kinds[0..])) |xs| return .{ .options = xs };
         return if (import_paths.import_at(a, text, toks, start)) |at| .{ .import_path = at } else .member;
     }
     return if (import_paths.import_at(a, text, toks, start)) |at| .{ .import_path = at } else .names;
@@ -509,8 +508,8 @@ pub fn completion(
         .attr => for n in attribute_names {
             out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}"), written(lang_docs.attributes[0..], n));
         },
-        .allow_kind => for n in warning_kinds {
-            out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}"), "");
+        .options => |xs| for x, i in xs, [0..) { // 照表里的先后：常用的在前
+            out.add(x.name, .enum_member, x.docs, fmt.alloc_print(a, $"1{i:02}"), "");
         },
         .builtin => for x in builtins {
             out.add(
@@ -863,6 +862,18 @@ test "LSP 的补全：index.bsl 的 auto import 带进来的名字别的文件�
     try #expect(in_lambda.contains(" outer_thing ") and !in_lambda.contains(" inner_x ")); // 按已经写的 o 筛过
     const bare = at("    });\n    i");
     try #expect(bare.contains(" io ") and !bare.contains(" outer_thing "));
+    // pub import .x.* 转出的（一层层下去，两个互相转出不绕圈）：模块名后面有，写错了也提得出来
+    try io.write_file(io.blocking(), tmp.file(a, "deep.bsl"), "pub import .hub.*;\npub fn dig() void {}\n");
+    try io.write_file(
+        io.blocking(), tmp.file(a, "hub.bsl"), "pub import .deep.*;\npub fn spin() void {}\nfn own() void {}\n"
+    );
+    const user = "import .hub;\npub fn main() void {\n    hub.\n}\n";
+    try io.write_file(io.blocking(), tmp.file(a, "user.bsl"), user);
+    var s2 = Session.init(ga);
+    defer s2.deinit();
+    const out = complete(&s2, a, tmp.file(a, "user.bsl"), user, (user.index_of("hub.\n").! + 4) as u32);
+    const given = fmt.alloc_print(a, $" {labels(a, out)}");
+    try #expect(given.contains(" dig ") and given.contains(" spin ") and !given.contains(" own "));
 }
 
 // 一份好的程序里改一处：needle 换成 half + rest，光标在两段中间，给那里的补全（前后各有一个空格）
@@ -967,6 +978,7 @@ test "LSP 的补全：SQL 查询里——数据源后面的子句（带 lambda �
     try #expect(at(line, "users.where(|u| => u.", ");") == " posts id name "); // 离得近的在前
     try #expect(at("u.id > 3", "u.na", "") == " name ");
     try #expect(at("u.id > 3", "u.posts.an", "()") == " any ");
+    try #expect(at("u.id > 3", "u.posts.gr", "") == " group_join ");
     try #expect(at("u.id > 3", "u.posts.any(|p| => p.", ")") == " id author title "
         or at("u.id > 3", "u.posts.any(|p| => p.", ")") == " id title author ");
     try #expect(at("u.id > 3", "u.name.sta", "(\"a\")").contains(" starts_with ")
@@ -997,6 +1009,10 @@ test "LSP 的补全：函数体以外的（顶层常量的初值、字段的类�
         \\}
         \\
         \\const Style = struct { width: u32 = 0, color: Color = .red };
+        \\const Sheet = struct {
+        \\    pub const Rule = struct { of: Style };
+        \\    all: ?Sheet.Rule = null,
+        \\};
         \\const Color = enum { red, green };
         \\
         \\fn css(comptime s: Style) u32 {
@@ -1013,7 +1029,7 @@ test "LSP 的补全：函数体以外的（顶层常量的初值、字段的类�
         \\pub fn main() void {
         \\    const id = comptime (Column(i32){}).named("id");
         \\    _ = comptime look(id);
-        \\    _ = show(undefined, .{}) + wide;
+        \\    _ = .{ show(undefined, .{}) + wide, Sheet{} };
         \\}
     ;
     var h = try Half.init("basalt-completion-outside", whole);
@@ -1024,6 +1040,9 @@ test "LSP 的补全：函数体以外的（顶层常量的初值、字段的类�
     try #expect(at("color: Color = .red", "color: Col", " = .red").contains(" Color "));
     try #expect(at("color: Color = .red", "color: Color = .", "") == " green red ");
     try #expect(at("at: Style", "at: Sty", "").contains(" Style "));
+    try #expect(at("all: ?Sheet.Rule", "all: ?Sheet.", " = null,") == " Rule "); // 类型里面的类型
+    try #expect(at("at: Style", "at: Sheet.", "") == " Rule ");
+    try #expect(at(".width = 3, .color = .green", ".width = 3, .color = if (true) .", "") == " red green "); // 还没写到 else
     try #expect(at("a: mem.Allocator", "a: mem.All", "").contains(" Allocator "));
     try #expect(at("c.name = n;", "c.un", "") == " unique ");
     try #expect(at("var c = self;", "var c = se", "").contains(" self "));

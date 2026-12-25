@@ -1601,7 +1601,9 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         rep(b, "S002", n.span, $"'if' used as a value needs an 'else'");
         var whole = i;
         whole.otherwise = new_node(b, n.span, .error_node);
-        skip_expr(b, new_node(b, n.span, .{ .if_expr = whole }));
+        const node = new_node(b, n.span, .{ .if_expr = whole });
+        mark_used_in(b, node);
+        shadow_typed(b, node, expected0); // .pos = if (on) .| ：前一支照要的类型补
         return error_expr(b, n.span);
     }
     const pre = new_block(b, n.span);

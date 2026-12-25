@@ -12,6 +12,9 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
     var recv: ?*ast.Node = null;
     var func: ?*hir.Function = null;
     const d = sql_fn_decl(cx, c.callee, &recv, &func) ?? return null;
+    if (cx.b.x.c.w.opts.probe) |p| { // 补全：实参多半还没写全，后面数个数就停了——先看探针在不在里面
+        for x in c.args { if (!p.hit and cx.uses_var(x)) _ = cx.ser(x); }
+    }
     if (fn_attr(d, "SqlCall")) |a| return sql_call(cx, c, d, a);
     const attr = fn_attr(d, "SqlFn") ?? return null;
     index_call(cx, c.callee);
