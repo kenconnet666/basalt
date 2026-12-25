@@ -834,6 +834,10 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             hb, "S002", at,
             $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) !void', or write ':?' to see what is in it)"
         );
+        // 猜的改法：洞里还没写格式（值后面紧跟着 }）时写上 :?
+        const src = hb.x.c.src().text; // 洞写在 hb 那个文件里（b 可能是贴进来的函数的）
+        if ((at.end as usize) < src.len and at.end > at.begin and src[at.end] == '}')
+            hb.x.c.guess("write ':?' (show what is in it)", hb.at(.{ .begin = at.end, .end = at.end }), ":?");
         return;
     }
     const fsig = f.ty ?? return;

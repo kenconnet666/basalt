@@ -1612,6 +1612,15 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                             b, "S006", value.span,
                             $"this literal has no type to land on; write it: 'var {v.name}: i32 = …'"
                         );
+                        // 猜的改法：整数的字面量写 i32、小数写 f64（多半要的是它；别的宽度人自己改）
+                        if ((value.data == .int_lit or value.data == .float_lit)
+                                and v.name_span.end > v.name_span.begin) {
+                            const ty = if (value.data == .float_lit) ": f64" else ": i32";
+                            b.x.c.guess(
+                                fmt.alloc_print(b.al(), $"write '{v.name}{ty}'"),
+                                b.at(.{ .begin = v.name_span.end, .end = v.name_span.end }), ty
+                            );
+                        }
                     }
                     it = b.tt().error_t;
                 }

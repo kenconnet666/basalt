@@ -497,6 +497,90 @@ test "basalt fix：拼错的名字的改法是猜的，平时不套用，--guess
     try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
 }
 
+test "basalt fix --guesses：switch 漏的分支补上（先写 #panic(\"todo\")，上一个分支没写逗号的补上）、没类型的字面量写上类型、错误联合的插值写 :?" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const before =
+        \\import std.io;
+        \\
+        \\const Color = enum { red, green, blue };
+        \\const Shape = union(enum) { none, circle: f32 };
+        \\
+        \\fn name(c: Color) []const u8 {
+        \\    return switch (c) {
+        \\        .red => "r"
+        \\    };
+        \\}
+        \\
+        \\fn area(s: Shape) f32 {
+        \\    switch (s) {
+        \\        .none => return 0,
+        \\    }
+        \\}
+        \\
+        \\fn load(n: i32) !i32 {
+        \\    if (n < 0) return error.negative;
+        \\    return n;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var n = 3;
+        \\    n += 1;
+        \\    var x = 1.5;
+        \\    x += 1;
+        \\    io.println($"{name(.red)} {area(.none)} {load(n)} {x}");
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\
+        \\const Color = enum { red, green, blue };
+        \\const Shape = union(enum) { none, circle: f32 };
+        \\
+        \\fn name(c: Color) []const u8 {
+        \\    return switch (c) {
+        \\        .red => "r",
+        \\        .green => #panic("todo"),
+        \\        .blue => #panic("todo"),
+        \\    };
+        \\}
+        \\
+        \\fn area(s: Shape) f32 {
+        \\    switch (s) {
+        \\        .none => return 0,
+        \\        .circle => #panic("todo"),
+        \\    }
+        \\}
+        \\
+        \\fn load(n: i32) !i32 {
+        \\    if (n < 0) return error.negative;
+        \\    return n;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    var n: i32 = 3;
+        \\    n += 1;
+        \\    var x: f64 = 1.5;
+        \\    x += 1;
+        \\    io.println($"{name(.red)} {area(.none)} {load(n):?} {x}");
+        \\}
+        \\
+    ;
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer io.blocking().delete_tree(al, dir) catch {};
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(io.blocking(), file, before);
+    try #expect(fix_cmd(a, &.{file}) == 0); // 都是猜的：平时不套用
+    try #expect((try io.read_file(io.blocking(), al, file)) == before);
+    // 插值那条要等前面的类型定了才报得出来：套两遍
+    try #expect(fix_cmd(a, &.{ "--guesses", file }) == 0 and fix_cmd(a, &.{ "--guesses", file }) == 0);
+    try #expect((try io.read_file(io.blocking(), al, file)) == after);
+    try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
+}
+
 // 意图明确的错误也带改法：改完这个文件就没有错了（缺 ';' 的放在单独的函数里：语法错恢复时同一个函数里后面的错可能要下一遍才报出来）
 test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|、没用的值、没有载荷的变体、接口值取地址、保留显式字段名）" {
     const a = testing.allocator();

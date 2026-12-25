@@ -387,20 +387,58 @@ const Lowering = struct {
             const members = if (self.s.ut) |ut| ut.tag.!.data.enum_.members.items else self.et.!.members.items;
             var missing = List(u8).init(b.al());
             defer missing.deinit();
+            var names = List([]const u8).init(b.al());
+            defer names.deinit();
             for m in members {
                 var hit = false;
                 for r in self.seen.items { hit = hit or (r.lo <= m.value and m.value <= r.hi); }
                 if (hit) continue;
                 if (missing.items.len != 0) missing.append_slice(", ");
                 missing.append_slice(m.name);
+                names.push(m.name);
             }
-            if (missing.items.len != 0)
+            if (missing.items.len != 0) {
                 rep(
                     b, "S021", at,
                     $"switch doesn't handle {missing.items} (or add an 'else' prong; guarded prongs don't count)"
                 );
+                offer_prongs(b, at, names.items, missing.items);
+            }
         } else if (!covers_all(b, self.seen.items, if (sty.data == .bool_) b.tt().int_t(1, false, false) else sty)) {
             rep(b, "S021", at, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
+        }
+    }
+
+    // S021 的改法（猜的：分支里先写 #panic("todo")，人再填）：缺的成员各补一个分支，放在收尾的 } 那一行前面；
+    // 上一个分支后面没写逗号的补上。一行写完的 switch（} 前面还有别的字）不给
+    fn offer_prongs(b: *Body, at: ast.Span, names: []const []const u8, listed: []const u8) void {
+        const text = b.x.c.src().text;
+        if (at.end == 0 or at.end as usize > text.len or text[at.end - 1] != '}') return;
+        const close = at.end - 1;
+        var bol = close;
+        while (bol > at.begin and text[bol - 1] != '\n') bol -= 1;
+        if (bol == at.begin) return;
+        for ch in text[bol..close] { if (ch != ' ' and ch != '\t') return; }
+        const indent = text[bol..close];
+        var added = List(u8).init(b.al());
+        for n in names { added.append_slice(fmt.alloc_print(b.al(), $"{indent}    .{n} => #panic(\"todo\"),\n")); }
+        const prongs = added.to_owned_slice(); // 改法留着这段字
+        var last = bol;
+        while (last > at.begin
+                and (text[last - 1] == ' '
+                    or text[last - 1] == '\t'
+                    or text[last - 1] == '\n'
+                    or text[last - 1] == '\r'))
+            last -= 1;
+        const title = fmt.alloc_print(b.al(), $"add prongs for {listed}");
+        const here = ast.Span{ .begin = bol, .end = bol };
+        if (text[last - 1] == ',' or text[last - 1] == '{') {
+            b.x.c.guess(title, b.at(here), prongs);
+        } else {
+            b.x.c.guess_all(title, &.{
+                .{ .span = b.at(.{ .begin = last, .end = last }), .text = "," },
+                .{ .span = b.at(here), .text = prongs }
+            });
         }
     }
 

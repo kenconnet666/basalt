@@ -546,6 +546,9 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `length` / `size` 之于 `len`、`dirname` 之于 `parent`、`extend` / `addAll` 之于 `append_slice`、`atoi` 之于 `parse_int`、`rfind` 之于 `last_index_of`，
   它比差一两个字的优先（`rfind` 不是 `find`）；表在检查器的 `sema/spelling.bsl`，同 rustc 的 `rustc_confusables`；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
   编辑器里列出来给人挑、不当首选，`basalt fix` 不套用，加 `--guesses` 才套（自己定的，同 rustc 的 MaybeIncorrect）。`basalt fix` 改完再查一遍、到没有可改的为止（最多 4 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来。
+  同样是猜的、给人挑的（r402）：`switch` 漏了成员（S021）——缺的各补一个分支，里面先写 `#panic("todo")`（上一个分支没写逗号的补上；
+  一行写完的 switch 不给）；`var n = 3;` 没有类型可落（S006）——整数写 `: i32`、小数写 `: f64`；错误联合、没有 `format` 的类型直接插值（S002）——
+  洞里写上 `:?`。这三条报错的话里本来就说了该怎么改，只是以前没挂成改法。
 - **差一步就对的说出那一步**（2026-12-23）：类型对不上（S002）时常见的几种在后面接半句——可空的值（`??`、`.!`、`if (x) |v|`）、
   可能出错的值（`try`、`catch`、`.!`）、该传地址（`&x`）、该解引用（`.*`）、切片当指针（`.ptr`）、数组当切片（`&x`）、
   只读的切片 / 指针不能变成可写的、bool / 枚举 / 整数之间写 `as`、条件里要 bool（`x != 0`）、单引号和双引号用错；

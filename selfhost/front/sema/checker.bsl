@@ -424,8 +424,13 @@ pub const Checker = struct {
 
     // 猜的改法：不一定对，给人挑
     pub fn guess(self: *Checker, title: []const u8, span: Span, text: []const u8) void {
+        self.guess_all(title, &.{.{ .span, .text }});
+    }
+
+    // 猜的改法，几处一起改
+    pub fn guess_all(self: *Checker, title: []const u8, edits: []const Edit) void {
         const i = self.w.last ?? return;
-        self.w.fix(title, &.{.{ .span, .text }});
+        self.w.fix(title, edits);
         const fixes = self.w.diags.items[i].fixes.items;
         fixes[fixes.len - 1].guess = true;
     }
