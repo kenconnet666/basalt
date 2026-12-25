@@ -312,13 +312,16 @@ def native(basalt, hello, clang, probe):
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\np maybe & 12\np 1 << flags.n\np maybe >> 1 | 16 ^ 3\np ~maybe\np maybe & 1 != 0\n'
                   'p shape is .rect\np shape is not .circle\np color is .red\np maybe.! + 1\np node\np node.next\n'
+                  'p #tag_name(shape)\np #tag_name(color)\np nums.len()\np node.name.len()\n'
                   'frame 1\np tally(nums.items)\nframe 0\nc\n')
-    check('算式里的位运算、移位、is / is not、.!；指针带着指的内容（一层）；切片只差 const 也能当参数', out,
+    check('算式里的位运算、移位、is / is not、.!；指针带着指的内容（一层）；没编进程序的 .len()、#tag_name；切片只差 const 也能当参数', out,
           r'maybe & 12: i64 = 8.*1 << flags\.n: i64 = 32.*maybe >> 1 \| 16 \^ 3: i64 = 23.*~maybe: i64 = -10'
           r'.*maybe & 1 != 0: bool = true.*shape is \.rect: bool = true.*shape is not \.circle: bool = true'
           r'.*color is \.red: bool = false.*maybe\.! \+ 1: i64 = 10'
           r'.*node: \*(values\.)?Node = 0x[0-9a-f]+ -> \{ name = "head" len=4, next = 0x[0-9a-f]+, color = \.green, weight = 1\.5 \}'
           r'.*node\.next: \?\*(values\.)?Node = 0x[0-9a-f]+ -> \{ name = "tail" len=4, next = null, color = \.blue, weight = 1\.5 \}'
+          r'.*#tag_name\(shape\): \[\]const u8 = "rect" len=4.*#tag_name\(color\): \[\]const u8 = "blue" len=4'
+          r'.*nums\.len\(\): usize = 2.*node\.name\.len\(\): usize = 4'
           r'.*tally\(nums\.items\): i32 = 9.*exited with code 0')
     # 改值：可空写上值和 null、枚举成员、浮点、经指针的字段、全局变量、局部变量；程序接着用改过的值算（109 = 100 + 0 + 0 + 7 + 2）
     out = session(['--batch', '--exe', values],

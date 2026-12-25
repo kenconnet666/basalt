@@ -396,6 +396,36 @@ fn written(out: mem.Allocator, input: []const u8) ?Written {
     return .{ .callee, .args = args.items };
 }
 
+/// 程序里没有这个函数（没人调过、没编进去）时调试器自己答得上来的：值.len()（容器、切片、字符串：就是显示出来的 len=），
+/// #tag_name(值)（枚举成员、联合现在装的那一种的名字）。不是这两种、答不上来是 null
+pub fn known_call(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) ?Evaluation {
+    const t = trim(input);
+    if (t.starts_with("#tag_name(") and t.ends_with(")")) {
+        const v = value_at(d, out, vars, trim(t[10 .. t.len - 1])) catch return null;
+        if (v.text.len < 2 or v.text[0] != '.') return null; // 枚举是 .名字，联合是 .名字 = …
+        var n: usize = 1;
+        while (n < v.text.len and v.text[n] != ' ') n += 1;
+        return .{ .text = fmt.alloc_print(out, $"\"{v.text[1..n]}\" len={n - 1}"), .type_name = "[]const u8" };
+    }
+    if (!t.ends_with(".len()")) return null;
+    const v = value_at(d, out, vars, t[0 .. t.len - 6]) catch return null;
+    const n = shown_len(v.text) ?? return null;
+    return .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "usize" };
+}
+
+// 显示出来的文字里的 len=：容器、切片写在开头（len=3 […]），字符串写在最后（"src" len=3）；指针带着的内容也认
+fn shown_len(text: []const u8) ?u64 {
+    var t = text;
+    if (t.index_of(" -> ")) |at| t = t[at + 4 ..];
+    var from: usize = 4;
+    const leading = t.starts_with("len=");
+    if (!leading) from = (t.last_index_of(" len=") ?? return null) + 5;
+    var end = from;
+    while (end < t.len and t[end] >= '0' and t[end] <= '9') end += 1;
+    if (end == from or (!leading and end != t.len)) return null;
+    return fmt.parse_int(u64, t[from..end], 10) catch null;
+}
+
 /// input 是不是一次调用的写法（不算、不找函数）：下断点条件、悬停这些自动算的地方拿它挡掉
 pub fn is_call(out: mem.Allocator, input: []const u8) bool {
     return written(out, input) != null;

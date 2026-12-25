@@ -360,6 +360,8 @@ const picked = try db.from(User)
 调程序里的函数时，能改的切片可以当只读切片的参数传（`p total(list.items)`：`[]T` 给 `[]const T`）。
 指针的变量（`*T`、`?*T`）指着结构体、联合时，地址后面带上它现在的内容：`node: *Node = 0x5ffe30 -> { name = "head" len=4, next = 0x5ffe58, … }`——
 只带一层（里面的指针还是只有地址，不顺着链表走），写到两百来个字就停；以前只有地址，要看内容得再 `p node.*`。
+程序里没有这个函数（没人调过、没编进去）时，调试器自己答得上来的两样：`p list.len()`（容器、切片、字符串：就是显示出来的 `len=`）、
+`p #tag_name(shape)`（枚举成员、联合现在装的那一种的名字）。
 算式里枚举、指针当整数用（`cond 1 color == 2`、`cond 1 next != null`），可空的数直接用（`cond 1 maybe == 9`）。条件不是 0 / false 就算成立。
 `==`、`!=` 的右边还可以是文字、枚举成员、错误的名字、`null`，按名字和内容比：`cond 1 field.name == "mail"`、`cond 1 node.color != .blue`、
 `cond 1 result == error.too_big`、`cond 1 shape == .rect`（联合只比变体）、`cond 1 maybe == null`；文字整段读出来比，不受显示长度的限制。

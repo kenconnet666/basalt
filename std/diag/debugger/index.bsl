@@ -876,7 +876,16 @@ pub const Debugger = struct {
     /// 人自己敲的式子（命令行的 p、编辑器调试控制台）：多认一种——调用被调试程序里的函数（call.bsl）。
     /// 自动算的地方（条件断点、监视、悬停）用 expression，不会去调函数
     pub fn typed(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
-        if (try call.call_text(self, out, vars, input)) |v| return v;
+        if (call.call_text(self, out, vars, input)) |found| {
+            if (found) |v| return v;
+        } else |e| {
+            // 程序里没有这个函数：容器的 .len() 这些调试器自己答（call.bsl 的 known_call）
+            if (e == error.not_found or e == error.ambiguous) {
+                if (call.known_call(self, out, vars, input)) |v| return v;
+            }
+            return e;
+        }
+        if (call.known_call(self, out, vars, input)) |v| return v; // #tag_name(…)：# 开头的不算函数调用的写法
         return self.expression(out, vars, input);
     }
 
