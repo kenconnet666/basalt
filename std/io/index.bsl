@@ -28,6 +28,7 @@ pub import .fs;
 pub import .process;
 pub import .path;
 pub import .event.locks.{Mutex, RwLock, Condition, Semaphore, Event, Barrier, Queue};
+pub import .fs.ignore.{Ignore, walk_unignored};
 pub import .fs.watch.{Watcher, Change, ChangeKind, WatchOptions};
 pub import .fs.file_cache.{FileCache};
 pub import .process.{Command, Child};

@@ -9,7 +9,7 @@
   一次调用的几处改动要么都做、要么都不做；写完顺手 check 改过的 .bsl。保留 CRLF 和 BOM。
 - grep 按文本（或正则）在文件、文件夹里找：每一处写出在哪个声明里；only 能只要代码里的、注释里的、字符串里的。
   文件夹里跳过 . 开头的、basalt-out、node_modules，还有里面没有直接放着 .bsl 的 build（编出来的东西；叫 build 的源码文件夹
-  照常找：2026-12-24 以前一律跳过，selfhost/driver/build 里的一直找不到），默认只看 .bsl（glob 换）。
+  照常找：2026-12-24 以前一律跳过，selfhost/driver/build 里的一直找不到）、.gitignore 忽略的，默认只看 .bsl（glob 换）。
 声明都从语法树上找（outline），不查类型：文件有错、写到一半时一样能用。symbols 工具的大纲也是它。
 *//
 
@@ -20,7 +20,7 @@ import std.core.fmt;
 import std.core.json;
 import std.core.text.ascii;
 import std.core.regex;
-import std.core.text.{LineIndex, Edits};
+import std.core.text.{LineIndex, Edits, glob_any};
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
@@ -770,7 +770,7 @@ pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void 
     var under: []const u8 = "";
     for root in roots.items {
         under = if (under.len == 0) t.shown(a, root) else fmt.alloc_print(a, $"{under}, {t.shown(a, root)}");
-        if (io.walk(t.fs, a, root, |e| => skip_folder(root, e))) |rels| {
+        if (io.walk_unignored(t.fs, a, root, |e| => skip_folder(root, e))) |rels| {
             for rel in rels { if (glob_any(args.glob, rel)) files.push(io.path.join(a, root, rel)); }
         } else |_| {
             // 不是文件夹：当文件
@@ -916,45 +916,6 @@ fn part_at(toks: []const lexer.Token, off: u32) Part {
         .string_lit, .ml_string_line, .istring_text, .char_lit => .strings,
         else => .code,
     };
-}
-
-// 相对路径对不对得上 globs（逗号隔开的几个；没有 / 的只看文件名）
-fn glob_any(globs: []const u8, rel: []const u8) bool {
-    var rest = globs;
-    while (rest.len != 0) {
-        const k = rest.index_of_byte(',') ?? rest.len;
-        const g = rest[0..k].trim();
-        rest = if (k < rest.len) rest[k + 1 ..] else rest[rest.len..];
-        if (g.len == 0) continue;
-        if (glob_match(g, if (g.index_of_byte('/') == null) io.path.file_name(rel) else rel)) return true;
-    }
-    return false;
-}
-
-// * 是任意一段、? 是一个字
-fn glob_match(pat: []const u8, s: []const u8) bool {
-    var p: usize = 0;
-    var i: usize = 0;
-    var star: ?usize = null;
-    var mark: usize = 0;
-    while (i < s.len) {
-        if (p < pat.len and (pat[p] == '?' or pat[p] == s[i])) {
-            p += 1;
-            i += 1;
-        } else if (p < pat.len and pat[p] == '*') {
-            star = p;
-            mark = i;
-            p += 1;
-        } else if (star) |st| {
-            p = st + 1;
-            mark += 1;
-            i = mark;
-        } else {
-            return false;
-        }
-    }
-    while (p < pat.len and pat[p] == '*') p += 1;
-    return p == pat.len;
 }
 
 // ---------------------------------------------------------------- 命令行
@@ -1272,7 +1233,7 @@ test "read 的名字不在这个文件、在同文件夹别的文件里：读那
     try #expect(kept == other);
 }
 
-test "grep 在文件夹里：叫 build 的源码文件夹照常找，编出来的 build（里面没有直接放着 .bsl）、basalt-out 跳过" {
+test "grep 在文件夹里：叫 build 的源码文件夹照常找，编出来的 build（里面没有直接放着 .bsl）、basalt-out、.gitignore 忽略的跳过" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -1287,6 +1248,8 @@ test "grep 在文件夹里：叫 build 的源码文件夹照常找，编出来�
     try io.write_file(fs, tmp.file(a, "driver/build/index.bsl"), "const needle = 1;\n");
     try io.write_file(fs, tmp.file(a, "build/win-debug/rc/copy.bsl"), "const needle = 2;\n");
     try io.write_file(fs, tmp.file(a, "basalt-out/scratch.bsl"), "const needle = 3;\n");
+    try io.write_file(fs, tmp.file(a, ".gitignore"), "/driver/*.tmp.bsl\n");
+    try io.write_file(fs, tmp.file(a, "driver/x.tmp.bsl"), "const needle = 4;\n");
     var out = Lines{ .a };
     grep_tool(&tools, a, .{ .pattern = "needle", .path = tmp.path }, &out);
     try #expect(out.text().contains("const needle = 1;") and out.text().contains("1 matching line(s) in 1 file(s)"));

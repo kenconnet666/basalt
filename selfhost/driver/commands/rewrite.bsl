@@ -291,9 +291,9 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     }
 }
 
-// 路径是文件就是它；是文件夹就递归找 .bsl（跳过产物、依赖、. 开头的文件夹）
+// 路径是文件就是它；是文件夹就递归找 .bsl（跳过产物、依赖、. 开头的文件夹、.gitignore 忽略的）
 fn collect(al: mem.Allocator, p: []const u8, out: *RawList([]const u8)) void {
-    const files = io.walk(io.blocking(), al, p, skip_in_tree) catch {
+    const files = io.walk_unignored(io.blocking(), al, p, skip_in_tree) catch {
         out.push(al, p); // 不是文件夹：当文件
         return;
     };

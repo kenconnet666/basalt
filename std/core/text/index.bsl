@@ -23,6 +23,7 @@
 pub import .edits.{Edits, Edit}; // 一批改动（照 magic-string）：text.Edits
 pub import .diff; // 差异（Myers、histogram）、统一格式：text.diff.lines / unified
 pub import .line_index.{LineIndex, line_starts}; // 行表：偏移和行、列互换
+pub import .glob.{glob, glob_any}; // 文件名的通配（*、**、?、[…]）：text.glob("src/**/*.bsl", path)
 pub import .ascii; // ASCII 的字节分类和大小写：text.ascii.is_digit(c)
 pub import .bidi; // 双向文字（阿拉伯文、希伯来文；UAX #9）：text.bidi.resolve(a, s, null)
 pub import .nearest.{Nearest, edit_distance, same_loosely}; // 最像的名字（拼错时的“是不是想写 …”）：text.Nearest.to(name)
