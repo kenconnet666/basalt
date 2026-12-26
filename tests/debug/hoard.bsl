@@ -23,6 +23,7 @@ fn burst(a: mem.Allocator) usize {
         xs.push(x);
         thread.sleep(time.Duration.from_ms(5));
     }
+    thread.sleep(time.Duration.from_ms(80)); // 占得最多的那一刻留一会儿：机器忙的时候也采得到
     return xs.items.len;
 }
 

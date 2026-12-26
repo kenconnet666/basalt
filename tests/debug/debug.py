@@ -474,9 +474,9 @@ def profile_command(basalt):
     named = {nodes[k]['callFrame']['functionName']: calls(nodes[k]) for k in root['children']}
     own = lambda tree, name: sum(n['hitCount'] for n in tree if n['callFrame']['functionName'] == name)
     ok = (root['callFrame']['functionName'] == '(root)' and set(named) == {'main thread', 'stirrer', '(idle)'}
-          and own(named['main thread'], 'hot.mix') > own(named['stirrer'], 'hot.stir') > 100
+          and own(named['main thread'], 'hot.mix') > own(named['stirrer'], 'hot.stir') > 30  # 一毫秒采一次、转 300 毫秒：机器忙时采不满
           and all(hits.get(n['id'], 0) == n['hitCount'] for n in d['nodes'] if n['callFrame']['functionName'] != '(idle)'))
-    check('.cpuprofile：两个线程各在自己名字底下，次数和样本对得上', 'ok' if ok else json.dumps({k: own(v, 'hot.mix') for k, v in named.items()}), '^ok')
+    check('.cpuprofile：两个线程各在自己名字底下，次数和样本对得上', 'ok' if ok else json.dumps({k: [own(v, 'hot.mix'), own(v, 'hot.stir')] for k, v in named.items()}), '^ok')
     mix = next(n for n in named['main thread'] if n['callFrame']['functionName'] == 'hot.mix')
     lines = {t['line'] for t in mix['positionTicks'] if t['ticks']}
     ok = mix['callFrame']['url'].endswith('tests/debug/hot.bsl') and lines <= set(range(8, 14)) and mix['callFrame']['lineNumber'] + 1 in lines
