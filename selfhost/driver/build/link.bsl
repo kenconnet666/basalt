@@ -209,7 +209,7 @@ fn run_lld(
     ext: ?*const emit.Ext
 ) bool {
     if (ext != null) {
-        if (lld_in_process(al, ext, cmd, placeholder, objs, exe, false)) |ok| return ok;
+        if (lld_in_process(al, ext, cmd, placeholder, objs)) |ok| return ok;
     }
     var text: RawList(u8) = .{};
     defer text.deinit(al);
@@ -248,8 +248,7 @@ fn lld_once(ext: *const emit.Ext, args: []const [*:0]const u8, out: *?[*:0]u8) ?
 }
 
 fn lld_in_process(
-    al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8,
-    exe: []const u8, retried: bool
+    al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8
 ) ?bool {
     if (ext.lld_link == null) return null;
     if (process.env_var(al, "BASALT_LLD_PROCESS") catch null) |v| {
@@ -267,13 +266,7 @@ fn lld_in_process(
     var out: ?[*:0]u8 = null;
     defer ext.free(out);
     if (lld_once(ext, args.items, &out) ?? return null) return true;
-    const said = if (out) |o| c.span(o) else "";
-    // 链的这一会儿里有人把旧的程序跑起来了（make_way 看的时候还没有）：让开、再链一次
-    if (builtin.os == .windows and !retried and said.contains("failed to write output")) {
-        make_way(al, exe);
-        return lld_in_process(al, ext, cmd, placeholder, objs, exe, true);
-    }
-    io.eprintln($"error: linking failed:\n{said}");
+    io.eprintln($"error: linking failed:\n{if (out) |o| c.span(o) else ""}");
     return false;
 }
 
@@ -570,6 +563,21 @@ pub fn windows_import_libs(al: mem.Allocator, tc: toolchain.Toolchain) []const [
     return out;
 }
 
+// 链到旁边的 next 换成 exe：旧的正被跑着就改名让开。这一会儿里又有人把旧的跑起来（换不上去）：再来，最多几次
+fn put_on(al: mem.Allocator, next: []const u8, exe: []const u8, linked: bool) bool {
+    const fs = io.blocking();
+    if (!linked) {
+        fs.delete(next) catch {};
+        return false;
+    }
+    for _ in [0..20) {
+        make_way(al, exe);
+        if (fs.rename(next, exe)) |_| return true else |_| thread.sleep(time.Duration.from_ms(25));
+    }
+    io.eprintln($"error: can't replace {exe}: something keeps it open (the new program is {next})");
+    return false;
+}
+
 // 要写的程序正被跑着：Windows 不让写、不让删正在跑的文件，但让改名——把它改个名让开（<程序>.old-<时刻>），跑着的进程照旧用改了名的那份，
 // 新的写到原来的名字上。用户重编一个正在跑的程序、编译器编自己（编辑器开着 basalt lsp）都会遇到；以前链接报写不进去，
 // build.ps1 一开头就把编译器改名让开（tools/toolchain/unlock_exe.cmake，名字的写法同它），编完以前的一两分钟没有编译器可用。
@@ -660,11 +668,21 @@ pub fn link(
         if (c.span(t.features()).len != 0)
             argv.append_slice(&.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}") });
     }
-    // 替身换回真的：占位的目标文件换成各个目标文件（run_lld 里），exe 的路径（含 PDB、导入库这些拼出来的）换回去
+    // 替身换回真的：占位的目标文件换成各个目标文件（run_lld 里），exe 的路径（含 PDB、导入库这些拼出来的）换回去。
+    // Windows 的程序先链到旁边（<程序>.next），链好了再换上去：带 ThinLTO 的要链一分钟，这期间旧的照样能起；没链成旧的还在。
+    // 动态库照旧直接写（它的名字链接器要写进导出表）
+    const swap = t.is_windows() and builtin.os == .windows and sfx == t.exe_suffix();
+    const next = if (swap) fmt.alloc_print(al, $"{exe}.next") else exe;
+    if (!swap) make_way(al, exe);
     var ok: bool = undefined;
-    if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd|
-        ok = run_lld(al, restore(al, cmd, stand_in, real_stem), placeholder, objs, exe, ext)
-    else {
+    if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| {
+        const real = restore(al, cmd, stand_in, real_stem);
+        const args = mem.alloc(al, []const u8, real.len);
+        for *x, i in args, [0..) { x.* = if (swap and i > 0 and real[i - 1] == "-o") next else real[i]; }
+        ok = run_lld(al, args, placeholder, objs, exe, ext);
+        if (swap) ok = put_on(al, next, exe, ok);
+    } else {
+        make_way(al, exe);
         var whole = List([]const u8).init(al);
         defer whole.deinit();
         for x in restore(al, argv.items, stand_in, real_stem) {
