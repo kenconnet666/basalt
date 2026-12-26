@@ -624,16 +624,11 @@ fn seq_loop(b: *Body, at: ast.Span, srcs: []ForSource, loop: *hir.While, outer: 
             one = mk_at(b, tt.usize_t(), seq.span, .{ .len = seq });
         } else if (s.lo) |lo| {
             if (s.hi) |hi| {
-                if (lo.ty != tt.usize_t() and !is_err(lo.ty)) {
-                    b.x.c.err(
-                        "S002", lo.span,
-                        fmt.alloc_print(al, $"a range beside other sequences counts in usize, found {tname(b, lo.ty)}")
-                    );
-                } else {
-                    one = mk_at(b, tt.usize_t(), hi.span, .{ .binary = .{ .op = .sub, .lhs = hi, .rhs = lo } });
+                if (lo.ty.is_int()) { // 长度：在区间自己的类型里减，再放宽成 usize
+                    const n = mk_at(b, lo.ty, hi.span, .{ .binary = .{ .op = .sub, .lhs = hi, .rhs = lo } });
+                    one = resized(b, n, tt.usize_t());
                 }
             }
-            s.lo = coerce(b, lo, tt.usize_t());
         }
         const x = one ?? continue;
         if (len) |l| {
@@ -670,8 +665,14 @@ fn element(b: *Body, c: *ast.Capture, s: ForSource, idx: *hir.Expr, counted: boo
     }
     const lo = s.lo ?? return null;
     if (c.by_ref) rep(b, "S016", c.span, $"a range element has no address");
-    return if (counted) idx
-        else mk(b, b.tt().usize_t(), c.span, .{ .binary = .{ .op = .add_wrap, .lhs = lo, .rhs = idx } });
+    if (counted or !lo.ty.is_int()) return idx;
+    // 和别的序列并排的区间：数的是它自己写的类型（[0 as u32..) 是 u32），数过了头照整数转换的规矩报
+    return mk(b, lo.ty, c.span, .{ .binary = .{ .op = .add_wrap, .lhs = lo, .rhs = resized(b, idx, lo.ty) } });
+}
+
+fn resized(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
+    return if (e.ty == to) e
+        else mk_at(b, to, e.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = true } });
 }
 
 // for x in it body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成

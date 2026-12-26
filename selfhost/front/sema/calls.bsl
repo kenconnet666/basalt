@@ -712,6 +712,28 @@ fn bind_count(b: *Body, name: []const u8, n: i128, env: *hir.Env, vars: []const 
         env.put(b.al(), name, .{ .int = .{ .v = n, .ty = b.tt().usize_t() } });
 }
 
+// 参数是 [$N]T、*const [$N]T，实参直接写 .{ … }、&.{ … }：T 是知道的，个数数得出来——先把 N 绑上，字面量就能照参数的类型查，
+// 里面的元素不用各自写类型（mirrored(&.{ .{ 0, 1 }, .{ 2, 3 } })）
+fn count_literal(b: *Body, pat0: ?*ast.Node, a0: *ast.Node, env: *hir.Env, vars: []const []const u8) bool {
+    var pat = pat0 ?? return false;
+    var a = a0;
+    if (pat.data is .ptr_type p and a.data is .unary u) {
+        if (p.many or u.op != .amp) return false;
+        pat = p.elem;
+        a = u.operand;
+    }
+    if (pat.data != .array_type or a.data != .anon_init) return false;
+    const x = pat.data.array_type;
+    if (x.len.data != .infer_type or has_infer(x.elem)) return false;
+    for it in a.data.anon_init {
+        if (it.name.len != 0 or it.spread) return false;
+    }
+    const name = x.len.data.infer_type;
+    if (env.contains(name)) return false; // 前面的实参定过了：照那个长度查，对不上在那里报
+    bind_count(b, name, a.data.anon_init.len as i128, env, vars);
+    return true;
+}
+
 // 推断：参数的类型模式（$T、*T、[]T、?T、[N]T、RawList($T)、Fn(A) $R、#Vector($N, $T)、#Matrix($R, $C, $T)）对上实参的类型，绑还没绑的推断变量
 pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []const u8) void {
     const pat = pat0 ?? return;
@@ -869,7 +891,8 @@ fn generic_call(
         // 参数的类型不靠这个实参推断（copy(dest: []$T, src: []const T) 的 src：T 由前面的实参定了）：照它查实参（&.{ 1, 2 }、.{ … }、
         // .red、null 要它落地）；类型里用到还不知道的编译期参数、解析不了时不给（报的错退回去）
         var want: ?*Type = null;
-        if (!has_infer(p.ty) and (p.is_comptime or a.data != .lambda)) {
+        const counted = !p.is_comptime and count_literal(b, p.ty, a, tpl_env, vars.items);
+        if ((!has_infer(p.ty) or counted) and (p.is_comptime or a.data != .lambda)) {
             while (known < i) : (known += 1) {
                 if (checked[known]) |e| infer(b, f.params[known].ty, e.ty, tpl_env, vars.items);
             }
