@@ -58,7 +58,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 ## 2. 工具链
 
 - **Windows 只用 llvm-mingw**（build.md 第 5 节）：`tools/toolchain/toolchain.ps1` 校验、解开本地的包（`-Zip` 或 `BASALT_TOOLCHAIN_ZIP`，不联网）——自己从 fork 编的包（llvm-mingw 20261202 的脚本编的，
-  kenconnet666/llvm-project 的 releases，装成 `%LOCALAPPDATA%\basalt\toolchain\basalt-llvm-23.1.7-2`，`BASALT_TOOLCHAIN_DIR` 能改）：clang、lld、带 Python 的 lldb、
+  kenconnet666/llvm-project 的 releases，装成 `%LOCALAPPDATA%\basalt\toolchain\basalt-llvm-23.1.7-3`，`BASALT_TOOLCHAIN_DIR` 能改）：clang、lld、带 Python 的 lldb、
   全部目标的 `libLLVM-23.dll`、`libclang.dll`、mingw-w64，还有薄层要的头文件、静态库、导入库、CMake 包，`build.ps1` 会自己调。用户的程序和编译器自己用同一套工具链。
 - **Linux**：`tools/toolchain/toolchain.sh` 下载、校验、解开 LLVM 23.1.7 的官方包（`LLVM-23.1.7-Linux-X64`，装到 `~/.local/share/basalt/toolchain/`）：clang、lld、lldb / lldb-dap、compiler-rt；
   包里没有 `libLLVM.so`：薄层 `libbasalt.so` 静态链 LLVM 的库，露出 basalt 要的 llvm-c 函数。官方的 lldb 是按 Python 3.14 编的、包里不带 libpython：

@@ -53,7 +53,7 @@ def strip_comments(t):
 
 def main():
     inc = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("LOCALAPPDATA", ""), "basalt", "toolchain",
-                                                             "basalt-llvm-23.1.7-2", "include")
+                                                             "basalt-llvm-23.1.7-3", "include")
     root = os.path.join(inc, "llvm-c")
     texts = []
     for h in HEADERS:
