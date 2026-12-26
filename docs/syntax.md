@@ -968,7 +968,7 @@ static float geo_area(geo_Shape s) {
 - 联合分支捕获多个变体的值时，编译器按每种载荷类型分别检查分支体。`.circle, .square => |shape| shape.area()` 可以调用两种形状各自的 `area`。`else => |*d| d.reader()` 处理其余变体。没有载荷的项要单独处理，同一处重复的诊断只报一次。
 - 被分的值编译期就知道（`switch (builtin.os)`、`switch (#type_kind(T))`、常量、联合的常量）时只查走到的那个分支，等价的 C 就是那个分支的体（第 16 节，用户 2026-12-14 要的）。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
-- `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不能改（`const` 的、参数、算出来的值）时 `r` 是 `*const T`，只看不拷（用户 2026-12-11 定；`if (opt) |*v|` 同样）。
+- `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不能改（`const` 的、参数、算出来的值）时 `r` 是 `*const T`，只看不拷（用户 2026-12-11 定；`if (opt) |*v|`、`if (可能出错的值) |*v| … else |e| …` 同样）。
 - 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig），期望 `!Color` 时同样落到 `Color` 再包（`return if (warm) .red else .green;`，第十三批补的）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
 - 读错变体：debug 档 `s.circle` 前查 `tag`（`BS_CHECK_TAG`）。
 

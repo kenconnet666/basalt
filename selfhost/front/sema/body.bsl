@@ -2067,6 +2067,7 @@ pub fn is_place(e: *hir.Expr) bool {
         .payload => |p| is_place(p.base),
         // 可以为空的指针（?*T）里面的值和它自己在同一个位置上；可以为空的函数指针不算（没人要它的地址）
         .opt_value => |o| o.opt.ty.data.optional.data != .function and is_place(o.opt),
+        .err_value => |eu| is_place(eu),
         .index => |ix| !types.elems_inline(ix.base.ty) or is_place(ix.base),
         .stmt_expr => |x| if (x.value) |v| through_pointer(v) else false, // f()[^1]：基底先存进隐藏变量，元素照样有地址
         else => false,
@@ -2107,6 +2108,7 @@ fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
             .field => |f| if (f.base.ty.data == .pointer) break else f.base,
             .payload => |p| p.base,
             .opt_value => |o| o.opt,
+            .err_value => |eu| eu,
             .index => |ix| if (ix.base.ty.data == .array) ix.base else break,
             else => break,
         };
@@ -2183,6 +2185,7 @@ pub fn is_mutable(e: *hir.Expr) bool {
         .field => |f| if (f.base.ty.data == .pointer) !f.base.ty.data.pointer.is_const else is_mutable(f.base),
         .payload => |p| is_mutable(p.base),
         .opt_value => |o| is_mutable(o.opt),
+        .err_value => |eu| is_mutable(eu),
         .index => |ix| switch (ix.base.ty.data) {
             .slice => |s| !s.is_const,
             .pointer => |p| !p.is_const,
@@ -2728,20 +2731,28 @@ pub fn cond_capture(
     if (o.ty.data is .error_union eu) {
         if (else_c == null)
             rep(b, "S002", cond.span, $"an 'if' on an error union needs 'else |e|' (or handle it with 'catch')");
-        const tmp = hidden_local(b, "__res", o.ty, cond.span);
-        pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
+        // |*x| 指着原来的那份（放在变量里的）；算出来的先放进临时的，指针只读（同可选的 |*v|）
+        const by_ref = c != null and c.by_ref;
+        var r = o;
+        if (!by_ref or !is_place(o)) {
+            const tmp = hidden_local(b, "__res", o.ty, cond.span);
+            pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
+            r = local_ref(b, tmp, cond.span);
+        }
         if (c != null) {
-            if (c.by_ref) {
-                rep(b, "S002", c.span, $"'|*x|' isn't supported on an error union; write '|x|'");
+            if (eu.payload.data == .void_) {
+                if (!c.destructure and c.name != "_")
+                    rep(b, "S002", c.span, $"{tname(b, o.ty)} carries no value to capture");
+            } else if (c.by_ref and eu.payload.data == .pointer) {
+                rep(b, "S002", c.span, $"the value of {tname(b, o.ty)} is already a pointer: write '|x|'");
                 if (b.x.c.text_before(b.at(c.span), "*")) |star| b.x.c.fix("drop the '*'", star, "");
-            } else if (eu.payload.data != .void_) {
-                payload.* = mk(b, eu.payload, c.span, .{ .err_value = local_ref(b, tmp, cond.span) });
-            } else if (!c.destructure and c.name != "_") {
-                rep(b, "S002", c.span, $"{tname(b, o.ty)} carries no value to capture");
+            } else {
+                const v = mk(b, eu.payload, c.span, .{ .err_value = r });
+                payload.* = if (c.by_ref) addr_of(b, v, c.span) else v;
             }
         }
-        err.* = mk(b, tt.any_error(), cond.span, .{ .err_code = local_ref(b, tmp, cond.span) });
-        const is_e = mk(b, tt.bool_t, cond.span, .{ .err_is_err = local_ref(b, tmp, cond.span) });
+        err.* = mk(b, tt.any_error(), cond.span, .{ .err_code = r });
+        const is_e = mk(b, tt.bool_t, cond.span, .{ .err_is_err = r });
         return mk(b, tt.bool_t, cond.span, .{ .unary = .{ .op = .not, .operand = is_e } });
     }
     if (else_c != null) {
