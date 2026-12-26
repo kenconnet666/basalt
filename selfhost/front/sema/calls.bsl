@@ -1365,13 +1365,22 @@ pub fn fn_instance(
             }
             var who: []const u8 = v;
             var literal: ?*hir.Expr = null;
+            var odd: ?*hir.Expr = null; // 有类型、但和参数的样子对不上的那个实参
+            var wanted: []const u8 = "";
             for p, i in f.params, [0..) {
                 var mine: RawList([]const u8) = .{};
                 defer mine.deinit(a);
                 infer_vars(p.ty, &mine, a);
                 if (!mine.items.contains(v)) continue;
                 who = p.name;
-                if (checked[i]) |c1| { if (c1.ty.is_untyped()) literal = c1; }
+                if (checked[i]) |c1| {
+                    if (c1.ty.is_untyped()) {
+                        literal = c1;
+                    } else if (odd == null) {
+                        odd = c1;
+                        if (p.ty) |pt| wanted = m.span_text(m.at(pt.span));
+                    }
+                }
                 // Box($T) 对上的不是 Box 的实例：别的类型，或者 Box 是类型函数、返回的是别处声明的类型
                 const callee = constructor_name(p.ty.!) ?? break;
                 var got = if (checked[i]) |c0| c0.ty else break;
@@ -1383,6 +1392,19 @@ pub fn fn_instance(
                     $"can't infer '{v}': {tname(b, got)} isn't an instance of '{callee}' (a type function's result keeps its arguments only when it returns its own 'struct {{ … }}')"
                 );
                 return null;
+            }
+            if (odd) |x| {
+                if (literal == null and wanted.len != 0) { // destroy(a, x.*)：要 *$T，给的是 Clip
+                    const hint = if (wanted.starts_with("*") and x.ty.data != .pointer) "; pass its address, with '&'"
+                        else if (wanted.starts_with("[]") and elements_field(x.ty) != null)
+                        fmt.alloc_print(a, $"; pass its '.{elements_field(x.ty).!}'")
+                        else "";
+                    rep(
+                        b, "S002", .{ .begin = x.span.begin, .end = x.span.end },
+                        $"'{who}' takes {wanted}, found {tname(b, x.ty)}{hint}"
+                    );
+                    return null;
+                }
             }
             // 照写的那个字面量举例：half(3.0) → 3.0 as f64
             const text = if (literal) |x| n_text(b, .{ .begin = x.span.begin, .end = x.span.end }) else "";
