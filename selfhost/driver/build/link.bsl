@@ -209,7 +209,7 @@ fn run_lld(
     ext: ?*const emit.Ext
 ) bool {
     if (ext != null) {
-        if (lld_in_process(al, ext, cmd, placeholder, objs)) |ok| return ok;
+        if (lld_in_process(al, ext, cmd, placeholder, objs, exe, false)) |ok| return ok;
     }
     var text: RawList(u8) = .{};
     defer text.deinit(al);
@@ -235,10 +235,23 @@ var lld_lock: sync.Mutex = .{};
 
 var lld_broken: bool = false;
 
+// 链一次：null 是用不了进程里的 lld（库里没编进、以前崩过）
+fn lld_once(ext: *const emit.Ext, args: []const [*:0]const u8, out: *?[*:0]u8) ?bool {
+    var g = lld_lock.lock();
+    defer g.deinit();
+    if (lld_broken) return null;
+    var again: i32 = 1;
+    const code = ext.lld_link.!(args.len as i32, args.ptr, out, &again);
+    if (code == -1 and out.* == null) return null; // 库里没编进 lld
+    if (again == 0) lld_broken = true;
+    return code == 0;
+}
+
 fn lld_in_process(
-    al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8
+    al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8,
+    exe: []const u8, retried: bool
 ) ?bool {
-    const f = ext.lld_link ?? return null;
+    if (ext.lld_link == null) return null;
     if (process.env_var(al, "BASALT_LLD_PROCESS") catch null) |v| {
         if (v.len != 0) return null;
     }
@@ -251,17 +264,16 @@ fn lld_in_process(
             args.push(c.dupe_z(al, x).ptr);
         }
     }
-    var g = lld_lock.lock();
-    defer g.deinit();
-    if (lld_broken) return null;
     var out: ?[*:0]u8 = null;
     defer ext.free(out);
-    var again: i32 = 1;
-    const code = f(args.items.len as i32, args.items.ptr, &out, &again);
-    if (code == -1 and out == null) return null; // 库里没编进 lld
-    if (again == 0) lld_broken = true;
-    if (code == 0) return true;
-    io.eprintln($"error: linking failed:\n{if (out) |o| c.span(o) else ""}");
+    if (lld_once(ext, args.items, &out) ?? return null) return true;
+    const said = if (out) |o| c.span(o) else "";
+    // 链的这一会儿里有人把旧的程序跑起来了（make_way 看的时候还没有）：让开、再链一次
+    if (builtin.os == .windows and !retried and said.contains("failed to write output")) {
+        make_way(al, exe);
+        return lld_in_process(al, ext, cmd, placeholder, objs, exe, true);
+    }
+    io.eprintln($"error: linking failed:\n{said}");
     return false;
 }
 

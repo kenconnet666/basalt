@@ -108,6 +108,13 @@ pub const List(T: type) = struct {
         self.append_slice(&raw);
     }
 
+    /// 长度变成 n：多出来的填 x，少了的截掉
+    pub fn resize(self: *Self, n: usize, x: T) void {
+        const from = self.items.len;
+        if (n <= from) return self.truncate(n);
+        self.add_many(n - from).fill(x);
+    }
+
     /// 末尾多出 n 个位置、给出那一段：里面的内容没定，交给别人填（C 函数、读文件）；填不满的用 truncate 截掉
     pub fn add_many(self: *Self, n: usize) []T {
         const from = self.items.len;
@@ -258,6 +265,13 @@ pub const RawList(T: type) = struct {
     pub fn append_int(self: *Self, a: mem.Allocator, I: type, v: I, comptime order: mem.Endian) void {
         const raw = mem.bytes_of(I, v, order);
         self.append_slice(a, &raw);
+    }
+
+    /// 长度变成 n：多出来的填 x，少了的截掉
+    pub fn resize(self: *Self, a: mem.Allocator, n: usize, x: T) void {
+        const from = self.items.len;
+        if (n <= from) return self.truncate(n);
+        self.add_many(a, n - from).fill(x);
     }
 
     /// 末尾多出 n 个位置、给出那一段：里面的内容没定，交给别人填（C 函数、读文件）；填不满的用 truncate 截掉
@@ -443,6 +457,19 @@ test "RawList 和 List 一样：插入、拿掉、拷一份、交出" {
     const owned = ys.to_owned_slice(a);
     defer mem.free(a, owned);
     try #expect(owned.len == 19 and owned[0] == 19 and ys.items.len == 0);
+}
+
+test "resize：变长的那截填给的值，变短截掉" {
+    var l = List(u8).from(testing.allocator(), "ab");
+    defer l.deinit();
+    l.resize(5, '.');
+    try #expect(l.items == "ab...");
+    l.resize(1, 'x');
+    try #expect(l.items == "a");
+    var r = RawList(i32){};
+    defer r.deinit(testing.allocator());
+    r.resize(testing.allocator(), 3, 7);
+    try #expect(r.items.eql(&.{ 7, 7, 7 }));
 }
 
 test "add_many：末尾多出一段给别人填，填不满的截掉" {

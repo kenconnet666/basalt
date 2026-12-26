@@ -170,7 +170,10 @@ pub fn on_gpu_module(site: *const Site) *hir.Expr {
     if (hook == null) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = "" }); // LSP 的分析：不编（计算核的文件自己按包的 "target" 查）
     const spv = hook.f(hook.ctx, path, gpu_target, b.x.c.w.a);
     if (spv == null) {
-        rep(b, "S004", args[0].span, $"the GPU module '{pe.data.str}' doesn't build (its errors are above)");
+        const w = b.x.c.w;
+        if (!w.gpu_failed)
+            rep(b, "S004", args[0].span, $"the GPU module '{pe.data.str}' doesn't build (its errors are above)");
+        w.gpu_failed = true;
         return error_expr(b, s);
     }
     b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, spv }); // 计算核改了，宿主跟着重新生成（同 #embed_file）
