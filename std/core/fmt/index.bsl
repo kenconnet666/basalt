@@ -10,6 +10,7 @@ f16 / bf16 / f80 / f128 走泛型的 write_float（float_wide.bsl：Ryu 的通�
 
 import builtin;
 import std.core.io;
+import std.core.text;
 
 pub import .print.{buf_print, alloc_print};
 pub import .parse.{parse_int, parse_float, parse_exponent, parse_enum};
@@ -55,6 +56,19 @@ pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) !void {
         i += n;
     }
     return fill(w, fill_char, gap - before);
+}
+
+/// {c:c}：一个字节照原样写（一段 UTF-8 逐个字节打出来还是那段）
+pub fn write_byte(w: io.Writer, b: u8, spec: Spec) !void {
+    const one = [1]u8{b};
+    return pad(w, "", one[0..], spec, false);
+}
+
+/// {ch:c}：一个码点写成它的 UTF-8（不合法的写 U+FFFD）
+pub fn write_char(w: io.Writer, ch: u32, spec: Spec) !void {
+    var buf: [4]u8 = undefined;
+    const n = text.encode(ch, &buf);
+    return pad(w, "", buf[0..n], spec, false);
 }
 
 pub fn write_bool(w: io.Writer, b: bool, spec: Spec) !void {

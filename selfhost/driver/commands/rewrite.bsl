@@ -2289,3 +2289,44 @@ test "basalt fix：自己包里别的文件夹的名字没 import——只有一
     _ = fix_cmd(a, &.{main});
     try #expect(!(try get("tools/near.bsl")).contains("import"));
 }
+
+test "basalt fix：插值里的 if 两支都是单个的字、json.stringify、math.max——x !in …，一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.{json, math, mem};
+        \\
+        \\const Item = struct { id: u32, done: bool };
+        \\
+        \\pub fn main() !void {
+        \\    const a = mem.c_allocator();
+        \\    const x = Item{ .id = 3, .done = true };
+        \\    io.println($"[{if (x.done) 'x' else ' '}] {math.max(x.id, 7)} {if (x.done) '"' else '\'':>3}");
+        \\    if (x.id !in .{ 1, 2 } and x.id!in .{4}) io.println("odd");
+        \\    const text = try json.stringify(a, x);
+        \\    defer mem.free(a, text);
+        \\    io.println(text);
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.{json, mem};
+        \\
+        \\const Item = struct { id: u32, done: bool };
+        \\
+        \\pub fn main() !void {
+        \\    const a = mem.c_allocator();
+        \\    const x = Item{ .id = 3, .done = true };
+        \\    io.println($"[{if (x.done) "x" else " "}] {#max(x.id, 7)} {if (x.done) "\"" else "'":>3}");
+        \\    if (x.id not in .{ 1, 2 } and x.id not in .{4}) io.println("odd");
+        \\    const text = try json.pretty(a, x);
+        \\    defer mem.free(a, text);
+        \\    io.println(text);
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

@@ -234,8 +234,13 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
         if (!quiet) {
             const like = spelling.of_export(m, name, false);
-            if (spelling.module_way(m.src().prefix, name)) |how| {
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
+            if (spelling.module_way(m.src().prefix, name)) |way| {
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {way.how}"));
+                if (way.to.len != 0)
+                    m.fix(
+                        fmt.alloc_print(m.al(), $"change to '{way.to}'"),
+                        .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, way.to
+                    );
             } else if (unexported_module(m, name)) |how| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
             } else if (spelling.limit_elsewhere(name, .module)) |how| {
@@ -246,6 +251,10 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                     "S012", at,
                     fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's the builtin '#{name}(…)'")
                 );
+                if (spelling.with_module(m, at, name)) |whole| {
+                    const write = fmt.alloc_print(m.al(), $"#{name}");
+                    m.fix(fmt.alloc_print(m.al(), $"write '{write}'"), whole, write);
+                }
             } else if (like.len == 0 and spelling.in_submodule(m, name) != null) { // thread.Mutex 在 std.thread.sync 里
                 m.err(
                     "S012", at,

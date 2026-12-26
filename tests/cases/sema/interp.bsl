@@ -16,6 +16,9 @@ fn uses() void {
     io.print($"{f:zz}"); // #error(S002): bad format 'zz'
     io.print($"{f:.}"); // #error(S002): bad format '.'
     io.print($"{f:>8?}"); // #error(S002): bad format '>8?'
+    io.print($"{f:c}"); // #error(S002): 'c' writes a byte (u8) or a code point (u21, u32) as a character, this is f32
+    io.print($"{'x'}"); // #error(S002): a character is a number here, so this prints the number: for text write it with double quotes, "x"
+    io.print($"{if (f > 1) 'x' else '\''}"); // #error(S002): for text write it with double quotes, if (f > 1) "x" else "'"
     const n: u32 = 1;
     io.print(n); // #error(S002): this takes a string or an interpolated string, found u32
     var m: u32 = 1; // 运行时才知道的

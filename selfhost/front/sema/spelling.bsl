@@ -309,7 +309,8 @@ const same_meaning = [_][]const []const u8{
 };
 
 // 标准库的模块里没有、别的语言在那里有的：在这里是另一个模块的，或者另一种写法。模块照平常叫的名字（路径的最后一段）
-const ModuleWay = struct { module: []const u8, names: []const []const u8, how: []const u8 };
+// to 不空：只差名字，直接换成它
+pub const ModuleWay = struct { module: []const u8, names: []const []const u8, how: []const u8, to: []const u8 = "" };
 const module_ways = [_]ModuleWay{
     .{
         .module = "time", .names = &.{ "sleep", "delay", "usleep", "nanosleep" },
@@ -337,7 +338,8 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "json", .names = &.{ "stringify", "dumps", "encode", "serialize", "marshal", "to_string" },
-        .how = "a value is written with 'json.pretty(a, value, 2)' (to text, indented) or 'json.write(writer, value)' (on one line)"
+        .how = "a value is written with 'json.pretty(a, value)' (to text, indented) or 'json.write(writer, value)' (on one line)",
+        .to = "pretty"
     },
     .{
         .module = "process", .names = &.{ "env", "getenv", "get_env", "environment", "env_get", "getenv_owned" },
@@ -415,14 +417,25 @@ pub fn in_submodule(m: *Checker, name: []const u8) ?[]const u8 {
 }
 
 /// 模块 prefix（std.core.fmt.json）里没有 name：别的语言里它在这儿、这里怎么写；没有话说是 null
-pub fn module_way(prefix: []const u8, name: []const u8) ?[]const u8 {
+pub fn module_way(prefix: []const u8, name: []const u8) ?*const ModuleWay {
     if (!prefix.starts_with("std.")) return null;
     const last = if (prefix.last_index_of(".")) |i| prefix[i + 1 ..] else prefix;
-    for w in module_ways {
+    for *w in &module_ways {
         if (w.module != last) continue;
-        for x in w.names { if (same_loosely(x, name)) return w.how; }
+        for x in w.names { if (same_loosely(x, name)) return w; }
     }
     return null;
+}
+
+/// at 的末尾是 模块.name 的 name：连模块名一起的那一段（math.max 换成 #max 用）；前面不是单独一个名字的是 null
+pub fn with_module(c: *Checker, at: Span, name: []const u8) ?Span {
+    const text = c.w.prog.units.items[at.unit].text;
+    const dot = at.end as usize - name.len;
+    if (dot == 0 or text[dot - 1] != '.') return null;
+    var i = dot - 1;
+    while (i > 0 and (ascii.is_alnum(text[i - 1]) or text[i - 1] == '_')) i -= 1;
+    if (i == dot - 1 or (i > 0 and text[i - 1] in .{ '.', ')', ']' })) return null;
+    return .{ .unit = at.unit, .begin = i as u32, .end = at.end };
 }
 
 // 没 import 就用了的标准库模块：平常叫的名字 → 路径（io.println 报 unknown name 'io' 时说 import 哪个、带改法）。
@@ -1135,7 +1148,9 @@ pub fn on_iterator(t: *Type, name: []const u8) ?[]const u8 {
     };
     for w in words {
         if (same_loosely(w, name))
-            return "an iterator is looped over ('while (it.next()) |x| { … }'); a chain starts from 'seq.of(it)': 'seq.of(it).filter(…).collect(a)' (import std.core.seq)";
+            return if (same_loosely("len", name) or same_loosely("count", name))
+                "an iterator doesn't know how many there are before it has gone through them: 'seq.of(it).count()' (import std.core.seq)"
+                else "an iterator is looped over ('while (it.next()) |x| { … }'); a chain starts from 'seq.of(it)': 'seq.of(it).filter(…).collect(a)' (import std.core.seq)";
     }
     return null;
 }

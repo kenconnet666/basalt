@@ -915,17 +915,13 @@ pub fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const
             out.append_slice(part.text);
             continue;
         }
+        if (char_in_hole(b, hole, part.spec)) return null;
         const e = ct_value(b, check(b, hole, null));
         if (is_err(e.ty)) return null;
-        switch (e.data) {
-            .str => |x| out.append_slice(x),
-            .int => |x| out.append_slice(fmt.alloc_print(b.al(), $"{x}")),
-            .bool_ => |x| out.append_slice(if (x) "true" else "false"),
-            .type_value => |t| out.append_slice(tname(b, t)),
-            else => {
-                rep(b, "S019", hole.span, $"{what} must be known at compile time, and this hole isn't");
-                return null;
-            },
+        const ps = parse_spec(b, part.spec, part.span) ?? return null;
+        if (!hole_text(b, e, ps, part.span, &out)) {
+            rep(b, "S019", hole.span, $"{what} must be known at compile time, and this hole isn't");
+            return null;
         }
     }
     return out.to_owned_slice();

@@ -6,6 +6,7 @@ import ..load;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
+import std.io;
 import basalt.syntax.ast;
 import .hir;
 import .types;
@@ -427,7 +428,7 @@ pub fn call_std(
     return mk_at(b, sig.ret, at, .{ .call = .{ .callee = inst, .args = xs.to_owned_slice() } });
 }
 
-// 洞的格式：[[填充]对齐][+][0][宽度][.精度][x X b o]
+// 洞的格式：[[填充]对齐][+][0][宽度][.精度][x X b o c]
 const FmtSpec = struct {
     fill: u32 = ' ',
     align: u8 = 0,
@@ -435,11 +436,11 @@ const FmtSpec = struct {
     zero: bool = false,
     width: u32 = 0,
     precision: i32 = -1,
-    radix: u8 = 0,
+    radix: u8 = 0, // x X b o，或者 c：一个字节、一个码点写成字
     debug: bool = false, // ?：照字面量的样子写（std.core.fmt.debug）
 };
 
-fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
+pub fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
     var out = FmtSpec{};
     if (s == "?") return .{ .debug = true };
     var i: usize = 0;
@@ -475,14 +476,14 @@ fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
             out.precision = out.precision * 10 + ((s[i] - '0') as i32);
         bad = i == from;
     }
-    if (i < s.len and (s[i] == 'x' or s[i] == 'X' or s[i] == 'b' or s[i] == 'o')) {
+    if (i < s.len and s[i] in .{ 'x', 'X', 'b', 'o', 'c' }) {
         out.radix = s[i];
         i += 1;
     }
     if (bad or i != s.len) {
         rep(
             b, "S002", at,
-            $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}'; '{{v:?}}' shows any value the way it is written"
+            $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
         );
         return null;
     }
@@ -714,6 +715,77 @@ fn debug_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, at: ast.Span) 
 }
 
 // hb 是洞所在的那一段（插值字符串写在调用处：报错、洞的节点的位置都按它的模块），b 是贴进来的体
+// 类型 t 的洞能不能用这个格式；不能的报了、给 false
+fn spec_fits(b: *Body, t: *Type, ps: FmtSpec, at: ast.Span) bool {
+    const hex = ps.radix == 'x' or ps.radix == 'X';
+    if (ps.radix == 'c') {
+        if (t.data == .untyped_int or (t.is_int() and !t.data.int.is_signed and t.data.int.bits <= 32)) return true;
+        rep(b, "S002", at, $"'c' writes a byte (u8) or a code point (u21, u32) as a character, this is {tname(b, t)}");
+        return false;
+    }
+    if (ps.radix != 0 and !t.is_int() and t.data != .untyped_int and !(hex and types.is_string(t))) {
+        const what = if (hex) "'x' formats integers and bytes ([]const u8, [N]u8)" else "'b', 'o' format integers";
+        rep(b, "S002", at, $"{what}, this is {tname(b, t)}");
+        return false;
+    }
+    if (ps.precision >= 0
+            and !t.is_float()
+            and !t.is_decimal()
+            and !t.is_fixed()
+            and t.data != .untyped_float
+            and !types.is_string(t)) {
+        const empty = if (t.data == .optional) ": it may be null, take the value out first ('x ?? 0')" else "";
+        rep(b, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}{empty}");
+        return false;
+    }
+    return true;
+}
+
+/// 洞里直接写着单个的字（{'x'}、{if (on) 'x' else ' '}）、又没说要哪种进制：它是数，打出来是 120。报错，改法是写成文字
+pub fn char_in_hole(b: *Body, hole: *ast.Node, spec: []const u8) bool {
+    if (spec.len != 0 and spec[^1] in .{ 'x', 'X', 'b', 'o', 'c', '?' }) return false;
+    const new = char_text(b, hole) ?? return false;
+    rep(
+        b, "S002", hole.span,
+        $"a character is a number here, so this prints the number: for text write it with double quotes, {new} (a character in a variable: '{{ch:c}}')"
+    );
+    b.x.c.fix("write it as text, with double quotes", b.at(hole.span), new);
+    return true;
+}
+
+/// 编译期就知道的洞照格式写成字，接在 out 后面（同运行时的 std.core.fmt）。不是编译期知道的给 false；格式不合适的报了、也给 true
+pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u8)) bool {
+    if (e.data not in .{ .str, .int, .bool_, .type_value }) return false;
+    if (e.data != .type_value and !spec_fits(b, e.ty, ps, at)) return true;
+    const spec = fmt.Spec{
+        .width = ps.width, .precision = if (ps.precision < 0) 0 else ps.precision as u32,
+        .has_precision = ps.precision >= 0, .fill = ps.fill as u8, .align = ps.align,
+        .base = if (ps.radix == 'x' or ps.radix == 'X') 16
+            else if (ps.radix == 'b') 2
+            else if (ps.radix == 'o') 8
+            else 0,
+        .upper = ps.radix == 'X', .plus = ps.plus, .zero = ps.zero
+    };
+    var buf: RawList(u8) = .{};
+    defer buf.deinit(b.al());
+    var lw = io.ListWriter{ .list = &buf, .a = b.al() };
+    const w = lw.writer();
+    switch (e.data) {
+        .str => |x| fmt.write_str(w, x, spec) catch {},
+        .bool_ => |x| fmt.write_bool(w, x, spec) catch {},
+        .type_value => |t| fmt.write_str(w, tname(b, t), spec) catch {},
+        .int => |x| {
+            if (ps.radix != 'c') fmt.write_int_wide(w, x, spec) catch {}
+            else if (e.ty.data == .untyped_int or e.ty.data.int.bits > 8)
+                fmt.write_char(w, if (x < 0 or x > 0x10FFFF) 0xFFFD else x as u32, spec) catch {}
+            else fmt.write_byte(w, x as u8, spec) catch {};
+        },
+        else => {},
+    }
+    out.append_slice(buf.items);
+    return true;
+}
+
 pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span) void {
     var v = v0;
     if (is_err(v.ty)) return;
@@ -749,23 +821,9 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         named_ready(b.x.c.w, t);
         custom = method_of(b.x.c.w, t, "format") != null;
     }
-    if (!custom and ps.radix != 0 and !t.is_int() and t.data != .untyped_int and !(hex and types.is_string(t))) {
-        const what = if (hex) "'x' formats integers and bytes ([]const u8, [N]u8)" else "'b', 'o' format integers";
-        rep(hb, "S002", at, $"{what}, this is {tname(b, t)}");
-        return;
-    }
-    if (!custom
-            and ps.precision >= 0
-            and !t.is_float()
-            and !t.is_decimal()
-            and !t.is_fixed()
-            and t.data != .untyped_float
-            and !types.is_string(t)) {
-        const empty = if (t.data == .optional) ": it may be null, take the value out first ('x ?? 0')" else "";
-        rep(hb, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}{empty}");
-        return;
-    }
-    if (t.data == .untyped_int)
+    if (!custom and !spec_fits(hb, t, ps, at)) return;
+    if (t.data == .untyped_int and ps.radix == 'c') v = coerce(b, v, tt.int_t(32, false, false));
+    if (v.ty.data == .untyped_int)
         v = coerce(
             b, v,
             if (fits(v.data.int, tt.int_t(64, true, false))) tt.int_t(64, true, false) else tt.int_t(64, false, false)
@@ -787,7 +845,10 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     var name: []const u8 = "";
     var module: []const u8 = "std.core.fmt";
     var arg_t = t;
-    if (t.is_int() and t.data.int.bits <= 64) {
+    if (t.is_int() and ps.radix == 'c') {
+        name = if (t.data.int.bits <= 8) "write_byte" else "write_char";
+        arg_t = tt.int_t(if (t.data.int.bits <= 8) 8 else 32, false, false);
+    } else if (t.is_int() and t.data.int.bits <= 64) {
         name = if (t.data.int.is_signed) "write_int" else "write_uint";
         arg_t = tt.int_t(64, t.data.int.is_signed, false);
     } else if (t.is_int() and t.data.int.bits <= 128) {
@@ -943,6 +1004,7 @@ pub fn write_interp(site: *const Site) *hir.Expr {
                 continue;
             }
             const home = arg.at ?? pf.!.caller;
+            if (char_in_hole(home, hole, part.spec)) continue;
             const ps = if (part.spec.len != 0) (parse_spec(home, part.spec, part.span) ?? continue) else FmtSpec{};
             // 洞在写插值字符串的那一处算（每次展开算一次）
             const v = check(home, hole, null);

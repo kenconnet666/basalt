@@ -856,6 +856,21 @@ const Parser = struct {
         return fmt.alloc_print(self.a, $"there are no macros here ('{name}!'): {how}");
     }
 
+    // x !in …、x !is T（Kotlin 的写法）：说这里怎么写，跳过那个 !、当没有它接着解析
+    fn bang_word(self: *Parser) bool {
+        const word = if (self.is_ident_at(1, "in")) "not in"
+            else if (self.is_ident_at(1, "is")) "is not"
+            else return false;
+        const at = self.cur_span().to(self.span_of(self.pos + 1));
+        const space = if (self.glued(self.pos - 1)) " " else "";
+        self.remark(
+            at, fmt.alloc_print(self.a, $"it's written with words: '{word}'"),
+            self.written(at, fmt.alloc_print(self.a, $"{space}{word}"))
+        );
+        _ = self.advance();
+        return true;
+    }
+
     // !T：错误集删了；报错以后当 !T 接着解析
     fn no_error_set(self: *Parser, start: usize) *Node {
         _ = self.advance();
@@ -2345,7 +2360,7 @@ const Parser = struct {
         // Fn(A) R 当值（const Task = Fn() !void;、List(Fn() !void)）：按类型解析，不然 Fn() 成了调用、后面的 !R 成了错误集
         var lhs = if (self.is_ident("Fn") and self.peek(1) == .l_paren) self.fn_type(true) else self.as_expr(flags);
         if (self.macro_call()) |how| return self.unsupported(start, how);
-        if (self.cur() == .bang and !self.newline_before()) lhs = self.no_error_set(start); // !T 当值
+        if (self.cur() == .bang and !self.newline_before() and !self.bang_word()) lhs = self.no_error_set(start); // !T 当值
         return self.binary_rest(lhs, start, min_prec, flags);
     }
 

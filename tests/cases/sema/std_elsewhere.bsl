@@ -7,7 +7,7 @@ import std.thread;
 
 pub fn main() void {
     const a = mem.c_allocator();
-    const s = json.stringify(a, 1); // #error(S012): a value is written with 'json.pretty(a, value, 2)'
+    const s = json.stringify(a, 1); // #error(S012): a value is written with 'json.pretty(a, value)'
     const p = json.loads("1"); // #error(S012): module 'json' has no 'loads'; did you mean 'parse'?
     time.sleep(1); // #error(S012): sleeping belongs to threads: 'thread.sleep(time.Duration.from_ms(5))' (import std.thread)
     const t = time.time(); // #error(S012): 'time.Instant.now()' measures how long something takes

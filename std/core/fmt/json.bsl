@@ -919,8 +919,8 @@ fn new_line(w: io.Writer, spaces: u32) !void {
     }
 }
 
-// 把 v 写成带缩进的 JSON（每层 n 个空格），一段新分配的文字：给人看的配置、复制出来的值
-pub fn pretty(a: mem.Allocator, v: $T, n: u32) ![]u8 {
+// 把 v 写成带缩进的 JSON（每层 n 个空格，不写是 2），一段新分配的文字：给人看的配置、复制出来的值
+pub fn pretty(a: mem.Allocator, v: $T, n: u32 = 2) ![]u8 {
     var flat: collections.RawList(u8) = .{};
     defer flat.deinit(a);
     var fw = io.ListWriter{ .list = &flat, .a };

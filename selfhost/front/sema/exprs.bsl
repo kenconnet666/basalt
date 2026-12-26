@@ -1248,6 +1248,25 @@ fn joined_elem(t: *Type) *Type {
     return if (t.data is .slice s) s.elem else t.data.array.elem;
 }
 
+/// n 是单个的字（'x'），或者两支都是的 if（if (on) 'x' else ' '）：改成文字怎么写（"x"、if (on) "x" else " "）；别的是 null。
+/// 单个的字是数，要文字的地方写了它时拿来当改法
+pub fn char_text(b: *Body, n: *const ast.Node) ?[]const u8 {
+    const text = b.x.c.w.prog.units.items[b.at(n.span).unit].text;
+    if (n.data == .char_lit) {
+        const inner = text[n.span.begin + 1 .. n.span.end - 1];
+        const same = if (inner == "\"") "\\\"" else if (inner == "\\'") "'" else inner;
+        return fmt.alloc_print(b.al(), $"\"{same}\"");
+    }
+    const i = if (n.data is .if_expr v) v else return null;
+    const other = i.otherwise ?? return null;
+    const x = char_text(b, i.then) ?? return null;
+    const y = char_text(b, other) ?? return null;
+    return fmt.alloc_print(
+        b.al(),
+        $"{text[n.span.begin..i.then.span.begin]}{x}{text[i.then.span.end..other.span.begin]}{y}{text[other.span.end..n.span.end]}"
+    );
+}
+
 // a and b、a or b。pre：if / while 的条件里 and 串着的几段，x is T 名字 的隐藏变量声明在它里面；别处是 null
 fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr {
     const is_and = bin.op == .kw_and;
@@ -1829,6 +1848,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         const chars = i.then.data == .char_lit and other.data == .char_lit;
         const how = if (chars) ": a character is a number here; for text write \"x\", with double quotes" else "";
         rep(b, "S006", n.span, $"both branches are literals; the 'if' needs a type to land on{how}");
+        if (char_text(b, n)) |new| b.x.c.guess("write them as text, with double quotes", b.at(n.span), new);
         return error_expr(b, n.span);
     }
     if (tb.stmts.items.len != 0) x = stmt_expr(b, x.ty, i.then.span, tb, x);
@@ -2762,7 +2782,9 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         },
         else => {},
     }
-    if (!through_pointer(b, t, name, name_span, false))
+    if (spelling.on_iterator(t, name)) |how| {
+        rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}': {how}");
+    } else if (!through_pointer(b, t, name, name_span, false))
         spelling.rep_like(
             b, "S012", name_span, $"{tname(b, t)} has no field '{name}'", name,
             spelling.of_member(b.x.c, t, name, false)

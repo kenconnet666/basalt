@@ -6,7 +6,7 @@ basalt 的）、给函数加文档注释的骨架；换个写法的重构（抽�
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, Set};
 import std.lsp.{Encoding};
 import basalt.syntax.ast;
 import basalt.syntax.doc;
@@ -115,16 +115,38 @@ fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag
     });
 }
 
-// 不认识的名字（S001）又没有确定的改法时，别的模块里有的话给“加上 import”，几个模块都有就给几条。都是猜的：挑哪个由人定
-fn import_fixes(an: *const Analysis, @arena a: mem.Allocator, d: *const Diag, kept: *Outlines) []Fix {
-    if (d.code != "S001" or !an.known(d.span)) return &.{};
-    for f in d.fixes.items { if (!f.guess) return &.{}; }
+// 这条诊断说的是不认识的名字（S001）、又没有确定的改法：给那个名字
+fn unknown_name(an: *const Analysis, d: *const Diag) ?[]const u8 {
+    if (d.code != "S001" or !an.known(d.span)) return null;
+    for f in d.fixes.items { if (!f.guess) return null; }
+    return an.span_text(d.span);
+}
+
+// [begin, end] 碰着的诊断里不认识的名字，在哪些模块里：一次找齐（一条诊断找一次的话，每条都要把标准库过一遍）
+fn importable(
+    an: *const Analysis, @arena a: mem.Allocator, unit: u32, begin: u32, end: u32, kept: ?*Outlines
+) []importing.Found {
+    const k = kept ?? return &.{};
+    var names: Set([]const u8) = .{};
+    for *d in an.w.diags.items {
+        if (d.span.unit != unit or d.span.end < begin or d.span.begin > end) continue;
+        if (unknown_name(an, d)) |name| _ = names.put(a, name);
+    }
+    if (names.len() == 0) return &.{};
+    return importing.find(a, &an.prog, unit, an.prog.units.items[unit].text, k, |n| => names.contains(n));
+}
+
+// 不认识的名字，别的模块里有的话给“加上 import”，几个模块都有就给几条。都是猜的：挑哪个由人定
+fn import_fixes(
+    an: *const Analysis, @arena a: mem.Allocator, d: *const Diag, found: []const importing.Found
+) []Fix {
+    const name = unknown_name(an, d) ?? return &.{};
     const u = &an.prog.units.items[d.span.unit];
-    const name = an.span_text(d.span);
     const dotted = u.text[d.span.end..].starts_with("."); // x.y 的 x：模块或者类型
     const called = u.text[d.span.end..].starts_with("(");
     var out: RawList(Fix) = .{};
-    for x in importing.find(a, &an.prog, d.span.unit, u.text, kept, |n| => n == name) {
+    for *x in found {
+        if (x.name != name) continue;
         if (if (dotted) x.kind == .function or x.kind == .constant or x.kind == .variable else x.kind == .module)
             continue;
         if (called and x.kind != .function and x.kind != .type) continue;
@@ -150,6 +172,7 @@ pub fn changes(
     move_action(an, a, unit, begin, &out);
     generate_action(an, a, unit, begin, &out);
     drop_param_action(an, a, unit, begin, &out);
+    const found = importable(an, a, unit, begin, end, kept);
     for *d in an.w.diags.items {
         if (d.span.unit != unit or d.span.end < begin or d.span.begin > end) continue;
         for fix in d.fixes.items {
@@ -165,10 +188,8 @@ pub fn changes(
                 .edits = edits.to_owned_slice()
             });
         }
-        if (kept) |k| {
-            for f in import_fixes(an, a, d, k) {
-                out.push(a, .{ .title = f.title, .kind = "quickfix", .diag = d, .edits = f.edits });
-            }
+        for f in import_fixes(an, a, d, found) {
+            out.push(a, .{ .title = f.title, .kind = "quickfix", .diag = d, .edits = f.edits });
         }
         allow_action(an, a, unit, d, &out); // 正经的改法在前面（isPreferred）
     }
@@ -211,6 +232,7 @@ pub const Fix = struct { at: Span, title: []const u8, guess: bool = false, edits
 /// 一次取回来、跟着诊断一起留着，光标到哪条上就给哪条的
 pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32, kept: ?*Outlines = null) []Fix {
     var out: RawList(Fix) = .{};
+    const found = importable(an, a, unit, 0, ~(0 as u32), kept);
     for *d in an.w.diags.items {
         if (d.span.unit != unit) continue;
         for fix in d.fixes.items {
@@ -220,7 +242,7 @@ pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32, kept: ?*Outlines 
             }
             out.push(a, .{ .at = d.span, .title = fix.title, .guess = fix.guess, .edits = edits.to_owned_slice() });
         }
-        if (kept) |k| out.append_slice(a, import_fixes(an, a, d, k));
+        out.append_slice(a, import_fixes(an, a, d, found));
     }
     const shown = an.prog.units.items[unit].path;
     for d in an.prog.diags.items {
