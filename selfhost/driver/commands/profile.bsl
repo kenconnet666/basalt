@@ -8,6 +8,7 @@ basalt profile：时间花在哪。每毫秒看一眼正在跑的程序在执行
     basalt profile … --lines                    // 按源码的行
     basalt profile … --tree [--min=1]           // 从 main 往下的调用树，占不到 --min% 的不列
     basalt profile … --folded=out.txt           // 火焰图的数据（一行一个栈和次数）：speedscope、flamegraph.pl、inferno 都能打开
+    basalt profile … --memory[=out.json]        // 顺带记内存：占用的线、占得最多的那一刻是谁要的（4 KB 以上的块）；IDE 的剖析那一页读它
     basalt profile … --cpuprofile=out.cpuprofile // 连时间一起：VS Code 直接打开（表和火焰图，点得到源码）、浏览器的开发者工具、speedscope
 
 按 Ctrl+C 就停下采、把采到的报出来（起的程序在同一个终端里，也收到它）。
@@ -38,6 +39,7 @@ const usage =
     \\       basalt profile [options] <pid>
     \\options: --seconds=N (5; until it ends for a program it starts) --every=µs (1000) --self | --lines | --tree [--min=percent]
     \\         --top=N (40) --folded=file (stacks for a flame graph) --cpuprofile=file (VS Code, browser devtools, speedscope)
+    \\         --memory[=file.json] (who held the memory when the program held the most of it)
     \\Ctrl+C stops looking and prints what it has.
 ;
 
@@ -53,6 +55,7 @@ const Options = struct {
     top: usize = 40,
     folded: []const u8 = "",
     cpuprofile: []const u8 = "",
+    memory: ?[]const u8 = null, // 写到哪；空的是只报出来
 };
 
 pub fn profile_cmd(a: mem.Allocator, args: []const []const u8) u8 {
@@ -99,6 +102,8 @@ fn parse(args: []const []const u8) ?Options {
         else if (number(x, "--top=")) |n| o.top = n as usize
         else if (x.starts_with("--folded=")) o.folded = x["--folded=".len..]
         else if (x.starts_with("--cpuprofile=")) o.cpuprofile = x["--cpuprofile=".len..]
+        else if (x == "--memory") o.memory = ""
+        else if (x.starts_with("--memory=")) o.memory = x["--memory=".len..]
         else if (x.ends_with(".bsl")) o.source = x
         else if (x == "--self") o.view = .own
         else if (x == "--lines") o.view = .lines
@@ -127,11 +132,17 @@ fn look(a: mem.Allocator, o: *const Options, pid: u32, stop: *Event) u8 {
     };
     defer d.deinit();
     const seconds: f64 = if (o.seconds != 0) o.seconds as f64 else if (o.run.len != 0) 1e6 else 5;
-    var p = profile.record(&d, a, .{ .seconds, .every_us = o.every, .stop }) catch |e| {
+    var p = profile.record(&d, a, .{ .seconds, .every_us = o.every, .stop, .memory = o.memory != null }) catch |e| {
         log.err($"reading process {pid} failed: {#error_name(e)}");
         return 1;
     };
     defer p.deinit();
+    if (o.memory) |path| {
+        report_memory(a, &d, &p, path) catch |e| {
+            log.err($"can't write {path}: {#error_name(e)}");
+            return 1;
+        };
+    }
     if (p.stacks.items.len == 0) {
         io.println("no thread used the processor");
         return 0;
@@ -158,6 +169,45 @@ fn look(a: mem.Allocator, o: *const Options, pid: u32, stop: *Event) u8 {
     }
     return 0;
 }
+
+// --memory：占得最多的那一刻是谁要的；path 给了的写成 JSON
+fn report_memory(a: mem.Allocator, d: *Debugger, p: *const Profile, path: []const u8) !void {
+    const m = if (p.memory) |*x| x else return io.println("no record of its memory: not a basalt program with symbols");
+    const best = m.best ?? return io.println("memory: no blocks of 4 KB and more to speak of");
+    const v = try debugger.describe_heap(d, a, &best);
+    const groups = grouped(a, &v, 5);
+    groups.sort_by(|x, y| => x.live > y.live);
+    io.println($"memory: {mb(best.held)} MB at the peak, {m.best_ms as f64 / 1000:.2} s in (blocks of 4 KB and more)");
+    for *g in groups[0..#min(groups.len, 8)] {
+        io.println($"{mb(g.live)} MB in {g.blocks} blocks");
+        print_frames(a, g.frames);
+    }
+    if (path.len == 0) return;
+    const line = mem.alloc(a, [2]u64, m.line.points.items.len);
+    for *y, x in line, m.line.points.items { y.* = .{ x.ms, x.held }; }
+    const sites = mem.alloc(a, SavedSite, v.sites.len);
+    for *y, *x in sites, v.sites {
+        const from = outside(a, x.frames);
+        const frames = mem.alloc(a, SavedFrame, x.frames.len - from);
+        for *g, *f in frames, x.frames[from..] {
+            g.* = .{ .name = named(a, f) };
+            if (f.loc) |*l| { g.file = l.file; g.line = l.line as u32; }
+        }
+        y.* = .{ .live = x.live, .blocks = x.blocks, .total = x.total, .frames };
+    }
+    @allow(.deinit) // 在区里
+    var out: RawList(u8) = .{};
+    var w = io.ListWriter{ .list = &out, .a };
+    try json.write(w.writer(), SavedMemory{
+        .ms = p.ms, .peak = .{ .ms = m.best_ms, .held = best.held, .missed = best.missed }, .held = line, .sites
+    });
+    try io.write_file(io.blocking(), path, out.items);
+}
+
+const SavedFrame = struct { name: []const u8, file: []const u8 = "", line: u32 = 0 };
+const SavedSite = struct { live: u64, blocks: u64, total: u64, frames: []const SavedFrame };
+const SavedPeak = struct { ms: u64, held: u64, missed: u64 };
+const SavedMemory = struct { ms: u64, peak: SavedPeak, held: []const [2]u64, sites: []const SavedSite };
 
 // 一个地址是哪几个函数（内联的也各算一层，最里层在前）：每个地址只查一次
 const Names = struct {

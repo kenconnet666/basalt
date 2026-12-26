@@ -440,6 +440,23 @@ def machine_cli(basalt, exe):
     check('外层看得到调用前后不变的寄存器、自己的数组', out, r'#1 machine\.main.*rbx    = 0x.*09 00 00 00 07 00 00 00  03 00 00 00 04 00 00 00')
 
 
+def memory_command(basalt):
+    """basalt profile --memory：占得最多的那一刻是谁要的；hoard.bsl 里 hold 一直占着 6 MB，burst 最多要 20 块 1 MB"""
+    path = os.path.join(OUT, 'hoard.json')
+    r = subprocess.run([basalt, 'profile', 'tests/debug/hoard.bsl', '--memory=' + path], capture_output=True, cwd=ROOT,
+                       text=True, encoding='utf-8', errors='replace', timeout=120)
+    check('说得出最多占多少、是谁要的', r.stdout, r'memory: 2\d(\.\d)? MB at the peak.*hoard\.burst')
+    with open(path, encoding='utf-8') as f:
+        d = json.load(f)
+    mb = 1 << 20
+    burst = sum(x['live'] for x in d['sites'] if x['frames'][0]['name'] == 'hoard.burst')
+    line = [v for _, v in d['held']]
+    ok = (20 * mb < d['peak']['held'] <= 27 * mb and burst >= 14 * mb and line[-1] < 8 * mb
+          and max(line) >= d['peak']['held'] and [t for t, _ in d['held']] == sorted(t for t, _ in d['held'])
+          and all(x['frames'][0]['file'].endswith('hoard.bsl') for x in d['sites'] if x['frames'][0]['name'].startswith('hoard.')))
+    check('写出来的占用线和那一刻的几处对得上', 'ok' if ok else json.dumps(d)[:600], '^ok')
+
+
 def profile_command(basalt):
     """basalt profile：源码编了就跑、采到结束；表、调用树、.cpuprofile（几个线程各在自己名字的节点底下，歇着的那段是 (idle)）"""
     path = os.path.join(OUT, 'hot.cpuprofile')
@@ -884,6 +901,7 @@ def main():
             exe = build(basalt, 'tests/debug/machine.bsl')
             machine_cli(basalt, exe)
             profile_command(basalt)
+            memory_command(basalt)
             dap(basalt, exe, machine=True)
         dap(basalt, probe, interrupt=True)
         if sys.platform != 'darwin':  # macOS 的调试接口还没接标准输入

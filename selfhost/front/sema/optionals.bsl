@@ -52,6 +52,12 @@ fn through_variant(e: *const hir.Expr) bool {
     };
 }
 
+// 缩小是因为判过空的才说 .! 多余；刚存了值的（x = v; x.!）2026-12-26 才缩小，种子还不认，等下一版种子再报
+fn was_checked(e: ?*hir.Expr) bool {
+    const x = e ?? return false;
+    return x.data == .opt_value and !x.data.opt_value.stored;
+}
+
 // x.!：!T 取值，出错就停（所有档都查，先打错误返回追踪）；?T 取值，没有值就停
 pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const kept = b.addr_of_unwrap; // &x.!：去掉 .! 就成了可空值自己的地址，不算多余；只管这一层，左边里面的照常
@@ -59,10 +65,10 @@ pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const a = check_optional(b, base);
     if (a.ty.data == .optional and kept) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } });
     if (a.ty.data == .optional) {
-        if (a.data == .local and b.narrowed(a.data.local, base.span) != null) { // 判过空了：.! 多余
+        if (a.data == .local and was_checked(b.narrowed(a.data.local, base.span))) { // 判过空了：.! 多余
             warn(b, "S116", n.span, $"'{a.data.local.name}' was already checked for null here, so '.!' isn't needed");
             fix(b, "drop the '.!'", .{ .begin = base.span.end, .end = n.span.end }, "");
-        } else if (base.data == .field and !through_variant(a) and b.narrowed_path(a, base.span) != null) {
+        } else if (base.data == .field and !through_variant(a) and was_checked(b.narrowed_path(a, base.span))) {
             // 只认以取字段结尾的路径：缩小就加在取字段的出口上（exprs.field），p.* 结尾的不缩小、p.*.! 不算多余——
             // 两边不一致的话 fix 会把 p.*.! 改成编不过的 p.*（清 selfhost 时 resolve.bsl、ast.bsl 三处被改坏过）
             // 判过空的字段路径（Body.narrowed_path）：.! 也多余，同局部变量的。头一版（r407）只是提示：那时的种子不认这个收窄，

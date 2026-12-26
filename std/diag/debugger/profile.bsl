@@ -23,6 +23,7 @@ pub const How = struct {
     every_us: u32 = 1000,
     depth: usize = 256, // 一个栈最多几层
     stop: ?*Event = null, // 来了就不采了，手上的照样给（Ctrl+C：process.catch_stop()）
+    memory: bool = false, // 顺带盯着大块内存（memory.bsl）：占用的线、占得最多的那一刻是谁要的
 };
 
 pub const Stack = struct { tid: u32, from: u32, len: u32, at_us: u64 = 0 }; // pcs[from .. from + len]；从开始采起过了多久
@@ -34,9 +35,11 @@ pub const Profile = struct {
     rounds: u32 = 0, // 看了几轮
     ms: u64 = 0,
     names: HashMap(u32, []const u8) = .{}, // 采到过的线程叫什么（thread.spawn 的 .name；没起名是空的）
+    memory: ?HeapTrace = null, // 盯不了的（不是 basalt 写的、没有符号）是空的
     exports: HashMap(u64, []const u8) = .{}, // 没有符号的地址（系统库）是哪个导出的函数：要读目标的内存，得在它退出以前查
 
     pub fn deinit(self: *Profile) void {
+        if (self.memory) |*m| m.deinit();
         self.arena.deinit();
     }
 
@@ -64,6 +67,7 @@ pub fn record(d: *Debugger, a: mem.Allocator, how: How) !Profile {
     }
     var each = mem.Arena.init(a);
     defer each.deinit();
+    if (how.memory) p.memory = HeapTrace.open(d, a) catch null;
     const start = time.Instant.now();
     const until = (how.seconds * 1e9) as u64;
     var listed: u64 = 0;
@@ -84,6 +88,7 @@ pub fn record(d: *Debugger, a: mem.Allocator, how: How) !Profile {
             os_find_modules(d) catch {};
         }
         p.rounds += 1;
+        if (p.memory) |*m| m.look(now / 1_000_000);
         for tid in d.tids.items {
             d.tid = tid;
             const n = os_busy(d) ?? continue;

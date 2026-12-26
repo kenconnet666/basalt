@@ -936,7 +936,7 @@ pub fn index_fn(c: *Checker, f: *ast.FnDecl, is_method: bool) void {
 // 只有签名的参数（接口的方法）：声明，悬停是源码里写的 名字: 类型
 // 接口的声明：关联常量（const Rows: type）、方法名登记成声明（悬停是 接口.名字），方法签名里的类型名登记（关联类型指到接口里的那一行；
 // 别的按类型解析，解析不了的不报）。原来接口里只有参数名有着色
-pub fn index_interface(x: resolve.Ctx, ie: ast.Interface, display: []const u8) void {
+pub fn index_interface(x: resolve.Ctx, ie: *const ast.Interface, display: []const u8) void {
     const c = x.c;
     const ix = c.w.opts.index ?? return;
     var assoc_at = RawList(Span){};
@@ -963,7 +963,7 @@ pub fn index_interface(x: resolve.Ctx, ie: ast.Interface, display: []const u8) v
 }
 
 // 接口方法签名里的类型：一层层拆到名字；是关联类型的指到它，别的按类型解析（报的错丢掉）
-fn iface_type_names(x: resolve.Ctx, ie: ast.Interface, assoc_at: []const Span, n0: ?*ast.Node) void {
+fn iface_type_names(x: resolve.Ctx, ie: *const ast.Interface, assoc_at: []const Span, n0: ?*ast.Node) void {
     const n = n0 ?? return;
     const c = x.c;
     switch (n.data) {

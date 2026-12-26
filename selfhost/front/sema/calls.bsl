@@ -669,8 +669,7 @@ fn unwrap_elsewhere(b: *Body, n: *ast.Node, base: *hir.Expr, f: ast.FieldExpr, c
 }
 
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a）。first：前面不用写的（self）有几个
-fn param_names(b: *Body, func: *const hir.Function, first: usize) []const u8 {
-    const ps = func.decl.params;
+fn param_names(b: *Body, ps: []const ast.Param, first: usize) []const u8 {
     if (ps.len <= first) return "";
     var names: []const u8 = "";
     for p in ps[first..] {
@@ -709,7 +708,7 @@ fn call_fn(
         const plural = if (want == 1) "" else "s";
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func, first)}"
+            $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func.decl.params, first)}"
         );
         skip_args(b, args, params[first..]);
         return error_expr(b, n.span);
@@ -933,6 +932,12 @@ fn generic_call(
         rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}");
         return call_failed(b, n, c);
     }
+    for p in f.params[#min(c.args.len + first, f.params.len)..] { // 少写了（没有默认值的）：不等到推不出类型再说
+        if (p.value != null) continue;
+        const names = param_names(b, f.params, first);
+        rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}{names}");
+        return call_failed(b, n, c);
+    }
     const m = &w.mods[unit];
     // 模板的绑定：所在类型实例的，加上前面已经给了的类型参数、编译期参数（mem.dupe(a, []const u8, &.{ x })：xs 的类型 []const T 知道了，
     // &.{ … } 照它查）
@@ -1022,7 +1027,7 @@ fn generic_call(
         }
     }
     // 没给的编译期参数：默认值照参数的类型在模板里算（模板所在的模块、带着前面的绑定和已经能从实参推出来的 $T：
-    // `comptime n: usize = #size_of(T)`）；没有默认值的报缺参数（以前不报，实例里读到的是没定的值）
+    // `comptime n: usize = #size_of(T)`）；没有默认值的上面报过缺参数了
     if (c.args.len + first < np) {
         for p, i in f.params, [0..) {
             if (checked[i]) |e| infer(b, p.ty, e.ty, tpl_env, vars.items);
@@ -1031,14 +1036,10 @@ fn generic_call(
     for i in [c.args.len + first .. np) {
         const p = f.params[i];
         if (!p.is_comptime) continue;
-        const dv = p.value ?? {
-            rep(b, "S010", n.span, $"'{f.name}' needs an argument for '{p.name}'");
-            return call_failed(b, n, c);
-        };
         const pt = resolve_type(tpl, p.ty);
         if (is_err(pt)) return call_failed(b, n, c);
-        const e = param_default(tpl, pt, dv) ?? return call_failed(b, n, c);
-        fixed[i] = comptime_arg(b, e, dv.span) ?? return call_failed(b, n, c);
+        const e = param_default(tpl, pt, p.value.!) ?? return call_failed(b, n, c);
+        fixed[i] = comptime_arg(b, e, p.value.!.span) ?? return call_failed(b, n, c);
         tpl_env.put(b.al(), p.name, fixed[i].!);
     }
     const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return call_failed(b, n, c);
@@ -1064,13 +1065,8 @@ fn generic_call(
             args.push(coerce(b, checked[i].!, pt));
         } else if (i >= first and i - first < c.args.len) {
             args.push(expr(b, c.args[i - first], pt));
-        } else if (p.value != null) {
-            const d = call_default(b, inst, rt, i, n.span);
-            if (d == null) return call_failed(b, n, c); // 默认值报过错
-            args.push(d);
         } else {
-            rep(b, "S010", n.span, $"'{f.name}' needs an argument for '{p.name}'");
-            return call_failed(b, n, c);
+            args.push(call_default(b, inst, rt, i, n.span) ?? return call_failed(b, n, c)); // 默认值报过错
         }
         rt += 1;
     }
@@ -1799,7 +1795,7 @@ pub fn fn_box(site: *const Site) *hir.Expr {
     const expected = site.expected;
     const s = site.n.span;
     const tt = b.tt();
-    if (bc.args.len != 2 or !bc.has_keep or bc.args[1].data != .lambda) {
+    if (bc.args.len != 2 or bc.keep == null or bc.args[1].data != .lambda) {
         rep(
             b, "S010", s,
             $"#fn_box takes an allocator and a lambda with the values it keeps: '#fn_box(a, [x, y] |e| => …)'"
@@ -1832,7 +1828,7 @@ pub fn fn_box(site: *const Site) *hir.Expr {
     defer keep.deinit();
     // lambda 的帧拷了一份
     var vals = List(*hir.Expr).init(b.al());
-    for k in bc.keep {
+    for k in bc.keep.names {
         const l = any_local(b, k.name);
         if (l == null) {
             rep(
@@ -2183,7 +2179,7 @@ pub fn paste_call(
         if (format_call(b, n, func, c)) return error_expr(b, n.span);
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}{param_names(b, func, self_n)}"
+            $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}{param_names(b, func.decl.params, self_n)}"
         );
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);

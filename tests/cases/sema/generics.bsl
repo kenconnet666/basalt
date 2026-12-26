@@ -60,7 +60,7 @@ fn needs_n(x: $T, comptime n: usize) usize {
 
 fn use_needs_n() usize {
     _ = late(2, 3);
-    return needs_n(1 as u8); // #error(S010): 'needs_n' needs an argument for 'n'
+    return needs_n(1 as u8); // #error(S010): 'needs_n' takes 2 arguments, got 1: its parameters are (x, n)
 }
 
 // 类型函数返回自己体里的 struct 时按参数推（run/infer_type_fn）；返回的是别处声明的类型，推不出来

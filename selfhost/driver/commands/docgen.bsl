@@ -88,7 +88,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
                 );
                 append_doc(al, &out, doc.doc_before(al, &lines, d.span.begin));
                 if (value != null) switch (value.data) {
-                    .container_type => |c| container(al, &out, text, &lines, v, &c),
+                    .container_type => |c| container(al, &out, text, &lines, v, c),
                     .interface_type => |i| {
                         for mn in i.methods {
                             const m = mn.data.fn_decl;

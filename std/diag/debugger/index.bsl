@@ -26,11 +26,11 @@ import .complete;
 pub import .complete.{Completion, Word, WordKind};
 pub import .machine;
 pub import .profile;
+pub import .memory.{HeapPoint, HeapShot, HeapSite, HeapTrace, HeapView, HeapWatch, describe_heap, heap_sites};
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
 import .values;
 pub import .call.{CallReg, call_problem, is_call};
 import ..minidump;
-import std.core.mem.owners;
 
 // 一个映像的地址范围和它的 .eh_frame
 pub const EhMod = struct {
@@ -1139,62 +1139,6 @@ pub fn thread_ids(d: *Debugger, out: mem.Allocator) ![]u32 {
     return mem.dupe(out, u32, d.tids.items);
 }
 
-/// 让正在跑的程序从现在起每要一大块都记下调用栈（不等占到 256 MB）：改它的 std.core.mem.owners.state.from
-pub fn heap_record(d: *Debugger) !void {
-    const g = d.find_global("std.core.mem.owners.state") ?? return error.not_found;
-    var word = #zero([#size_of(usize)]u8);
-    word[0] = 1; // 每块都记：用的人要细的（大端的机器上也就是个大数，照样能用）
-    try os_poke(d, g.at.address + #offset_of(owners.Owners, "step") as u64, &word);
-    word[0] = 0;
-    try os_poke(d, g.at.address + #offset_of(owners.Owners, "from") as u64, &word);
-}
-
-/// 一处占着内存的地方（std.core.mem.owners 记的）
-pub const HeapSite = struct { live: u64, blocks: u64, total: u64, frames: []SourceFrame };
-pub const HeapView = struct { held: u64, from: u64, missed: u64, sites: []HeapSite };
-
-/// 大块内存是谁要的：读那个进程自己记的表（占到 256 MB 以后才开始记）。
-/// 不是 basalt 写的、没有符号的，或者布局不是这一版的是 error.not_found
-pub fn heap_sites(d: *Debugger, out: mem.Allocator) !HeapView {
-    const g = d.find_global("std.core.mem.owners.state") ?? return error.not_found;
-    const s = &(try read_as(d, out, owners.Owners, g.at.address, 1))[0];
-    const mine = owners.Owners{};
-    if (s.magic != mine.magic or s.version != mine.version) return error.not_found;
-    @allow(.deinit) // 都在 out 里
-    var all = List(HeapSite).init(out);
-    if (s.sites) |at| {
-        for *x in try read_as(d, out, owners.Site, #int_from_ptr(at) as u64, owners.max_sites) {
-            if (x.live == 0) continue;
-            @allow(.deinit)
-            var pcs = List(StackFrame).init(out);
-            for pc, i in x.pcs[0..x.count], [0..) { // 全是返回地址：describe 不退第 0 帧，这里先退
-                pcs.push(.{ .pc = pc as u64 - (if (i == 0) 1 else 0), .rsp = 0, .rbp = 0 });
-            }
-            all.push(.{
-                .live = x.live as u64,
-                .blocks = x.blocks as u64,
-                .total = x.total as u64,
-                .frames = try d.describe(out, pcs.items, 64)
-            });
-        }
-    }
-    return .{
-        .held = s.held as u64,
-        .from = s.from as u64,
-        .missed = s.missed as u64,
-        .sites = all.items
-    };
-}
-
-// 那个进程 addr 起的 n 个 T（布局和我们的一样）
-fn read_as(d: *Debugger, out: mem.Allocator, T: type, addr: u64, n: usize) ![]T {
-    const items = mem.alloc(out, T, n);
-    const bytes = try d.read(out, addr, n * #size_of(T));
-    if (bytes.len != n * #size_of(T)) return error.not_found;
-    mem.copy((items.ptr as [*]u8)[0..bytes.len], bytes);
-    return items;
-}
-
 // 起一个程序，停在它第一次事件（进程建好）之后、还没跑到 main：符号已经读好，可以下断点
 pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) !Debugger {
     return start_session(a, exe, args, false);
@@ -1807,7 +1751,7 @@ test "调试器：从外面看正在跑的进程的调用栈、变量和全局�
         if (found) {
             try #expect((try d.evaluate(a, &.{}, "watched_total")).text == "78");
             try #expect(try seed_of(&d, a) == "4244"); // 参数：程序名、测试名
-            try heap_record(&d); // 从外面打开内存的记录
+            try (try HeapWatch.open(&d)).record(1); // 从外面打开内存的记录
             try #expect((try heap_sites(&d, a)).from == 0);
             break;
         }

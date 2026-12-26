@@ -2235,7 +2235,7 @@ fn byte_packable(t: *const Type) bool {
     };
 }
 
-fn container(t: *Type) ast.Container {
+fn container(t: *Type) *ast.Container {
     return t.named().!.decl.!.data.container_type;
 }
 
@@ -3084,7 +3084,7 @@ fn name_overloads(x: Ctx, t: *Type) void {
 // ---------------------------------------------------------------- 接口（syntax.md 第 12 节）
 
 // interface { … }：方法表（use 带进来的在前）、关联类型；默认实现留着语法树、用到时按具体的类型展开
-fn new_interface(x: Ctx, node: *ast.Node, ie: ast.Interface, name: []const u8) *Type {
+fn new_interface(x: Ctx, node: *ast.Node, ie: *const ast.Interface, name: []const u8) *Type {
     const t = x.tt().new_interface();
     const it = t.data.interface_;
     it.display = name;

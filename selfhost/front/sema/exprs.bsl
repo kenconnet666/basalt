@@ -969,8 +969,7 @@ fn piped(a: mem.Allocator, lhs: *ast.Node, rhs: *ast.Node, span: ast.Span) ?*ast
             .data = .{ .builtin_call = .{
                 .name = c.name,
                 .args = with_first(a, lhs, c.args),
-                .keep = c.keep,
-                .has_keep = c.has_keep
+                .keep = c.keep
             } }
         },
         .ident, .field => node.* = .{

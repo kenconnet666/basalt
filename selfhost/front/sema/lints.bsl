@@ -3,7 +3,7 @@
 只看写法、不等类型。检查声明的使用时另报 @deprecated（S105）。
 *//
 
-import std.core.collections.{List, HashMap, RawList, Set};
+import std.core.collections.{List, HashMap, Set};
 import std.core.text.{LineIndex};
 import std.core.fmt;
 import basalt.syntax.ast;
@@ -33,23 +33,22 @@ pub fn warn_imports(c: *Checker) void {
         if (d.severity == .error_ and d.span.unit == c.unit) return;
     }
     var named: Set([]const u8) = .{};
-    var nodes: RawList(*ast.Node) = .{};
-    for d in c.src().module.decls {
-        if (d.data != .import_decl) ast.walk(c.al(), d, &nodes);
-    }
     const attrs: Fn([]const ast.Attr) void = |xs| => { // 属性的名字不是名字节点：@SqlFn、@query.SqlFn（写在没用到的泛型函数上时没人查过它）
         for x in xs { _ = named.put(c.al(), x.name[0 .. x.name.index_of_byte('.') ?? x.name.len]); }
     };
-    for n in nodes.items {
-        switch (n.data) {
-            .ident => |x| _ = named.put(c.al(), x),
-            .fn_decl => |f| attrs(f.attrs),
-            .var_decl => |v| attrs(v.attrs),
-            .container_type => |t| {
-                for f in t.fields { attrs(f.attrs); }
-            },
-            else => {},
-        }
+    for d in c.src().module.decls {
+        if (d.data == .import_decl) continue;
+        ast.visit(c.al(), d, |n| => {
+            switch (n.data) {
+                .ident => |x| _ = named.put(c.al(), x),
+                .fn_decl => |f| attrs(f.attrs),
+                .var_decl => |v| attrs(v.attrs),
+                .container_type => |t| {
+                    for f in t.fields { attrs(f.attrs); }
+                },
+                else => {},
+            }
+        });
     }
     for *s in c.symbols.items {
         if (!s.is_import or s.used) continue;
@@ -78,7 +77,6 @@ pub fn warn_imports(c: *Checker) void {
         if (glob_node(c, g.decl)) |node| c.fix("remove the unused import", c.whole_lines(c.at(node.span)), "");
     }
     unused_items.deinit(c.al());
-    nodes.deinit(c.al());
     named.deinit(c.al());
 }
 
@@ -240,28 +238,28 @@ fn removed_forms(c: *Checker) void {
             );
         }
     }
-    var nodes: RawList(*ast.Node) = .{};
-    for d in u.module.decls { ast.walk(c.al(), d, &nodes); }
-    for n in nodes.items {
-        const params = switch (n.data) {
-            .fn_decl => |f| f.params,
-            .var_decl => |v| v.params,
-            else => continue,
-        };
-        for p in params {
-            if (!p.is_comptime or !is_type_kw(p.ty)) continue;
-            const kw = word_before(c, p.span, "comptime");
-            c.err(
-                "S115", c.at(kw ?? p.span),
-                fmt.alloc_print(
-                    c.al(),
-                    $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'"
-                )
-            );
-            if (kw != null) c.fix("drop 'comptime'", c.at(.{ .begin = kw.begin, .end = p.span.begin }), "");
-        }
+    for d in u.module.decls { ast.visit(c.al(), d, |n| => old_type_params(c, n)); }
+}
+
+// fn List(comptime T: type)：类型参数前面不写 comptime
+fn old_type_params(c: *Checker, n: *ast.Node) void {
+    const params = switch (n.data) {
+        .fn_decl => |f| f.params,
+        .var_decl => |v| v.params,
+        else => return,
+    };
+    for p in params {
+        if (!p.is_comptime or !is_type_kw(p.ty)) continue;
+        const kw = word_before(c, p.span, "comptime");
+        c.err(
+            "S115", c.at(kw ?? p.span),
+            fmt.alloc_print(
+                c.al(),
+                $"'comptime' on a type parameter was removed (a type is always known when compiling): write '{p.name}: type'"
+            )
+        );
+        if (kw != null) c.fix("drop 'comptime'", c.at(.{ .begin = kw.begin, .end = p.span.begin }), "");
     }
-    nodes.deinit(c.al());
 }
 
 // s 前面紧挨着（隔着空白）的 word：给出它的位置，不是给 null

@@ -72,7 +72,8 @@ const ChoiceFact = struct {
     variant: u32,
     matches: bool,
     dead: bool = false, // 之后又赋了可能为空的值
-    path: []const u32 = &.{}
+    path: []const u32 = &.{},
+    stored: bool = false // 不是判过，是刚存了非空的值（assume_stored）
 };
 
 const deref_step: u32 = 0xFFFF_FFFF; // 路径上的一步：经指针
@@ -139,6 +140,7 @@ pub const Body = struct {
     runtime_depth: u32 = 0, // 现在套在几层运行时的循环 / 分支里
     returns: ?*Returns = null, // 正在试查一个 lambda 的体：return 只记类型
     trial: ?*Returns = null, // 交给下一个查的 lambda 的 returns
+    loose: ?[]const []const u8 = null, // narrowable：这个函数里取过地址、在 lambda 里赋值的名字，要用时收一遍
     only_hint: ?*ast.Node = null, // 传给这个 if 的“要的类型”只是前一支的类型（else if）：可以给别的
     query_at: ?ast.Span = null, // 正在查一条 SQL 查询翻出来的调用：整条查询写在哪
     query_cmp: u32 = 0, // 现在在查询的 where 条件里：?T 和 T 比较时没有值算不成立（同 SQL 的 NULL，docs/query.md）
@@ -297,23 +299,18 @@ pub const Body = struct {
         if (!l.is_mut) return true;
         if (self.func == null) return false;
         const body = self.func.decl.body ?? return false;
-        var all: RawList(*ast.Node) = .{};
-        defer all.deinit(self.al());
-        ast.walk(self.al(), body, &all);
-        var names: RawList([]const u8) = .{};
-        defer names.deinit(self.al());
-        for x in all.items {
-            if (x.data is .unary u) {
-                if (u.op == .amp and u.operand.data == .ident) names.push(self.al(), u.operand.data.ident);
-            }
-            if (x.data == .lambda) {
-                const inside = x.data.lambda.body;
-                if (inside != null) assigned_names(self.al(), inside, &names);
-            }
+        if (self.loose == null) { // 取过地址的、在 lambda 里赋值的：整个函数体只看一遍
+            const a = self.al();
+            @allow(.deinit) // 和函数体一起放
+            var names: RawList([]const u8) = .{};
+            ast.visit(a, body, |x| => {
+                if (x.data is .unary u)
+                    if (u.op == .amp and u.operand.data == .ident) names.push(a, u.operand.data.ident);
+                if (x.data is .lambda f) if (f.body) |inside| assigned_names(a, inside, &names);
+            });
+            self.loose = names.items;
         }
-        for name in names.items {
-            if (name == l.name) return false;
-        }
+        for name in self.loose ?? &.{} { if (name == l.name) return false; }
         return true;
     }
 
@@ -353,18 +350,36 @@ pub const Body = struct {
         return fr.captured.items[read.data.field.index];
     }
 
+    // 知道 l 底下这条路径不是空的：是判过的，还是刚存了非空的值（两样都有的算判过）
+    fn present(self: *const Body, l: *const hir.Local, path: []const u32) ?ChoiceFact {
+        var got: ?ChoiceFact = null;
+        for f in self.facts.items {
+            if (f.local != l or f.dead or !f.matches or !f.path.eql(path)) continue;
+            if (got == null or got.stored) got = f;
+        }
+        return got;
+    }
+
+    /// 往 lhs（局部变量、字段路径）里存了非空的值：以后当非空用，到下次可能存空的为止（同 TypeScript）
+    fn assume_stored(self: *Body, lhs: *hir.Expr) void {
+        if (lhs.ty.data != .optional) return;
+        @allow(.deinit) // 交给事实表
+        var steps: RawList(u32) = .{};
+        const l = path_steps(self.al(), lhs, &steps) ?? return;
+        if (!self.narrowable(l)) return;
+        self.facts.push(self.al(), .{ .local = l, .variant = 1, .matches = true, .path = steps.items, .stored = true });
+    }
+
     pub fn narrowed(self: *Body, l: *hir.Local, span: ast.Span) ?*hir.Expr {
         if (self.facts.items.len == 0) return null;
         if (l.ty.data == .optional) { // 判过不是 null 的 ?T：当它的载荷
             if (self.keep_optional) return null;
-            for f in self.facts.items {
-                if (f.local == l and f.path.len == 0 and f.matches and !f.dead)
-                    return mk(self, l.ty.data.optional, span, .{ .opt_value = .{
-                        .opt = local_ref(self, l, span),
-                        .checked = false
-                    } });
-            }
-            return null;
+            const known = self.present(l, &.{}) ?? return null;
+            // defer 的体到离开时才跑：那时它可能又被设成空的了，取的时候查一下
+            const late = self.defer_depth > 0 and l.is_mut;
+            return mk(self, l.ty.data.optional, span, .{ .opt_value = .{
+                .opt = local_ref(self, l, span), .checked = late, .narrowed = late, .stored = known.stored
+            } });
         }
         if (l.ty.data != .union_ or !l.ty.data.union_.choice) return null;
         var remaining: ?u32 = null;
@@ -402,22 +417,14 @@ pub const Body = struct {
         var steps: RawList(u32) = .{};
         defer steps.deinit(self.al());
         const root = path_steps(self.al(), e, &steps) ?? return null;
-        for f in self.facts.items {
-            if (f.local != root or f.dead or !f.matches or f.path.len != steps.items.len or f.path.len == 0) continue;
-            var same = true;
-            var by_pointer = false;
-            for step, i in steps.items, [0..) {
-                same = same and step == f.path[i];
-                by_pointer = by_pointer or step == deref_step;
-            }
-            if (!same) continue;
-            return mk(self, e.ty.data.optional, span, .{ .opt_value = .{
-                .opt = e,
-                .checked = root.is_mut or by_pointer,
-                .narrowed = true
-            } });
-        }
-        return null;
+        if (steps.items.len == 0) return null;
+        const known = self.present(root, steps.items) ?? return null;
+        return mk(self, e.ty.data.optional, span, .{ .opt_value = .{
+            .opt = e,
+            .checked = root.is_mut or steps.items.contains(deref_step),
+            .narrowed = true,
+            .stored = known.stored
+        } });
     }
 
     // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型；use 是写着名字的地方（登记给 LSP）
@@ -1809,39 +1816,21 @@ fn surely_present(n: *const ast.Node) bool {
 }
 
 fn assigned_names(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
-    var all: RawList(*ast.Node) = .{};
-    defer all.deinit(a);
-    ast.walk(a, n, &all);
-    for x in all.items {
-        if (x.data != .assign) continue;
-        const s = x.data.assign;
-        if (s.op != .eq or surely_present(s.rhs)) continue;
-        if (s.lhs.data == .ident) out.push(a, s.lhs.data.ident);
-        if (s.lhs.data == .anon_init) {
-            var parts: RawList(*ast.Node) = .{};
-            defer parts.deinit(a);
-            ast.walk(a, s.lhs, &parts);
-            for p in parts.items {
-                if (p.data == .ident) out.push(a, p.data.ident);
-            }
+    ast.visit(a, n, |x| => {
+        if (x.data is .assign s) {
+            if (s.op == .eq and !surely_present(s.rhs) and (s.lhs.data == .ident or s.lhs.data == .anon_init))
+                idents_in(a, s.lhs, out);
         }
-    }
+    });
 }
 
 // n 里各个赋值（= 和复合的都算）的左边里出现的名字：b.count = …、b.* = …、xs[i].f = … 的 b、xs、i（多算的只是少缩小一点）
 fn assigned_roots(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
-    var all: RawList(*ast.Node) = .{};
-    defer all.deinit(a);
-    ast.walk(a, n, &all);
-    for x in all.items {
-        if (x.data != .assign) continue;
-        var parts: RawList(*ast.Node) = .{};
-        defer parts.deinit(a);
-        ast.walk(a, x.data.assign.lhs, &parts);
-        for p in parts.items {
-            if (p.data == .ident) out.push(a, p.data.ident);
-        }
-    }
+    ast.visit(a, n, |x| => { if (x.data is .assign s) idents_in(a, s.lhs, out); });
+}
+
+fn idents_in(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
+    ast.visit(a, n, |x| => { if (x.data is .ident name) out.push(a, name); });
 }
 
 fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
@@ -1915,6 +1904,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             }
         }
         note_borrow(b, lhs, rhs, a.rhs.span);
+        if (rhs.data == .opt_wrap) b.assume_stored(lhs);
         return st(b, n.span, .{ .assign = .{ .lhs, .rhs } });
     }
     if (lhs.ty.named() != null) {

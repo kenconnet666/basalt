@@ -26,6 +26,7 @@ pub const Change = struct {
     preferred: bool = false, // 诊断自己带的改法
     diag: ?*const Diag = null, // 修的是哪条（检查器的）诊断
     edits: []const RenameEdit,
+    fresh: []const u8 = "" // 新起的名字（抽成常量、函数）：编辑器套上以后接着让人改名
 };
 
 // 加文档注释（syntax.md 第 1.2 节）：光标在没有文档的函数的 fn 那行上时，上面加一段骨架——

@@ -84,7 +84,7 @@ const Finder = struct {
         if (was.data != .container_type) return;
         const t = self.made_from(was) ?? return;
         const x = Ctx.in_type(self.w, t);
-        const ct = &now.data.container_type;
+        const ct = now.data.container_type;
         if (ct.tag) |n| { if (self.has(n.span)) return self.type_at(x, n); }
         for f in ct.fields {
             if (f.ty) |n| { if (self.has(n.span)) return self.type_at(x, n); }

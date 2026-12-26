@@ -141,7 +141,7 @@ fn once(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
     }
 }
 
-fn print_frames(a: mem.Allocator, frames: []const SourceFrame) void {
+pub fn print_frames(a: mem.Allocator, frames: []const SourceFrame) void {
     for *f, i in frames, [0..) { io.println($"  #{i} {named(a, f)}{place(a, f)}"); }
     io.println("");
 }
@@ -187,7 +187,7 @@ fn print_values(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
 
 fn heap(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
     if (o.record) {
-        debugger.heap_record(d) catch |e| return if (e == error.not_found) no_record(d) else e;
+        start_record(d) catch |e| return if (e == error.not_found) no_record(d) else e;
         return io.println("from now on it records who asks for each block of 4 KB and more: run 'basalt heap' again in a while");
     }
     const now = debugger.heap_sites(d, a) catch |e| return if (d.dump != null or e == error.not_found) no_record(d)
@@ -216,6 +216,10 @@ fn heap(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
     }
 }
 
+fn start_record(d: *Debugger) !void {
+    try (try debugger.HeapWatch.open(d)).record(1);
+}
+
 fn no_record(d: *const Debugger) void {
     if (d.dump != null)
         io.println("the dump doesn't have it: save it with --full (or the program isn't basalt, or has no symbols)")
@@ -242,7 +246,8 @@ fn growth(a: mem.Allocator, before: *const debugger.HeapView, now: *const debugg
     if (shown == 0) io.println("nothing recorded grew");
 }
 
-const Group = struct {
+/// 一处要内存的：调用栈前几层一样的合在一起
+pub const Group = struct {
     key: []const u8,
     live: u64,
     blocks: u64,
@@ -252,14 +257,13 @@ const Group = struct {
 };
 
 // 去掉开头的分配器、列表这些自己，再往上数 depth 层一样的合在一起
-fn grouped(a: mem.Allocator, h: *const debugger.HeapView, depth: usize) []Group {
+pub fn grouped(a: mem.Allocator, h: *const debugger.HeapView, depth: usize) []Group {
     @allow(.deinit) // 在区里
     var groups = List(Group).init(a);
     @allow(.deinit)
     var by_key: HashMap([]const u8, usize) = .{};
     for *s in h.sites {
-        var from: usize = 0;
-        while (from + 1 < s.frames.len and in_allocator(named(a, &s.frames[from]))) from += 1;
+        const from = outside(a, s.frames);
         const frames = s.frames[from..#min(s.frames.len, from + depth)];
         @allow(.deinit)
         var key: RawList(u8) = .{};
@@ -280,6 +284,13 @@ fn grouped(a: mem.Allocator, h: *const debugger.HeapView, depth: usize) []Group 
     return groups.items;
 }
 
+/// 开头几层是分配器、列表这些自己的：第几层起是要内存的人
+pub fn outside(a: mem.Allocator, frames: []const SourceFrame) usize {
+    var from: usize = 0;
+    while (from + 1 < frames.len and in_allocator(named(a, &frames[from]))) from += 1;
+    return from;
+}
+
 fn in_allocator(name: []const u8) bool {
     const inside = [_][]const u8{
         "std.core.mem.", "std.heap.", "std.core.collections.", "std.core.io.", "std.core.fmt.", "std.diag.runtime.",
@@ -289,7 +300,7 @@ fn in_allocator(name: []const u8) bool {
     return name == "alloc_print" or name == "try_alloc_print";
 }
 
-fn mb(n: u64) f64 {
+pub fn mb(n: u64) f64 {
     return #round(n as f64 / 104857.6) / 10;
 }
 
@@ -299,7 +310,7 @@ fn same(x: []const SourceFrame, y: []const SourceFrame) bool {
     return true;
 }
 
-fn named(a: mem.Allocator, f: *const SourceFrame) []const u8 {
+pub fn named(a: mem.Allocator, f: *const SourceFrame) []const u8 {
     if (f.loc) |*l| if (l.func.len != 0) return l.func;
     return fmt.alloc_print(a, $"0x{f.state.pc:x}");
 }

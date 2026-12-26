@@ -156,7 +156,8 @@ pub const IndexExpr = struct { base: *Node, index: *Node, more: []*Node = &.{} }
 pub const SliceExpr = struct { base: *Node, lo: *Node, hi: ?*Node };
 pub const Catch = struct { lhs: *Node, rhs: *Node, capture: ?*Capture, op_span: Span };
 pub const Call = struct { callee: *Node, args: []*Node };
-pub const BuiltinCall = struct { name: []const u8, args: []*Node, keep: []NameSpan = &.{}, has_keep: bool = false };
+pub const BuiltinCall = struct { name: []const u8, args: []*Node, keep: ?*Keep = null };
+pub const Keep = struct { names: []NameSpan }; // #fn_box 第二个实参前面的 [x, y]
 pub const Binary = struct { op: Tok, op_span: Span, lhs: *Node, rhs: *Node };
 pub const IsBind = struct { is: *Node, name: *Capture }; // x is T 名字：is 是 x is T 那个 Binary
 pub const Unary = struct { op: Tok, operand: *Node };
@@ -336,8 +337,8 @@ pub const Data = union(enum) {
     slice_type: SliceType,
     array_type: ArrayType,
     optional_type: *Node,
-    container_type: Container,
-    interface_type: Interface,
+    container_type: *Container, // 大的几种放在外面：每个节点都按最大的那种占地方（2026-12-26 从 80 字节降到 56）
+    interface_type: *Interface,
     infer_type: []const u8,
     error_union_type: *Node, // !T
     var_decl: *VarDecl,
@@ -509,8 +510,13 @@ fn gather(T: type, a: mem.Allocator, x: *const T, out: *RawList(*Node)) void {
     }
 }
 
-// 先序遍历整棵子树（含 n 自己），一个个放进 out
+/// 先序遍历整棵子树（含 n 自己），一个个放进 out
 pub fn walk(a: mem.Allocator, n: *Node, out: *RawList(*Node)) void {
+    visit(a, n, |x| => out.push(a, x));
+}
+
+/// 先序遍历整棵子树（含 n 自己），每个交给 f：只看一遍的不用攒一张表
+pub fn visit(a: mem.Allocator, n: *Node, f: Fn(*Node) void) void {
     var stack: RawList(*Node) = .{};
     defer stack.deinit(a);
     var kids: RawList(*Node) = .{};
@@ -519,7 +525,7 @@ pub fn walk(a: mem.Allocator, n: *Node, out: *RawList(*Node)) void {
     while (stack.items.len > 0) {
         const x = stack.items[^1];
         stack.items = stack.items[0..^1];
-        out.push(a, x);
+        f(x);
         kids.clear();
         children(a, x, &kids);
         var i = kids.items.len;

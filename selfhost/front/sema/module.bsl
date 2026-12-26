@@ -70,9 +70,7 @@ pub fn collect_names(c: *Checker) void {
 // 连同上面的属性和文档注释。实参不对的在查属性时报（allow_attr）
 pub fn collect_allows(c: *Checker) void {
     var lines: ?LineIndex = null;
-    var nodes: RawList(*ast.Node) = .{};
-    for d in c.src().module.decls { ast.walk(c.al(), d, &nodes); }
-    for n in nodes.items {
+    const look: Fn(*ast.Node) void = |n| => {
         switch (n.data) {
             .fn_decl => |f| add_allow(c, &lines, f.attrs, n.span.begin, n.span.end),
             .var_decl => |v| add_allow(c, &lines, v.attrs, n.span.begin, n.span.end),
@@ -88,8 +86,8 @@ pub fn collect_allows(c: *Checker) void {
             },
             else => {},
         }
-    }
-    nodes.deinit(c.al());
+    };
+    for d in c.src().module.decls { ast.visit(c.al(), d, look); }
 }
 
 fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32, end: u32) void {

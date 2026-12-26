@@ -2735,30 +2735,26 @@ const Parser = struct {
         _ = self.advance(); // (
         var call_args = List(*Node).init(self.a);
         var keep = List(NameSpan).init(self.a);
-        var has_keep = false;
+        var kept: ?*Keep = null;
         if (self.cur() != .r_paren) call_args.push(self.expr(0));
         if (self.accept(.comma)) {
             if (self.accept(.l_bracket)) {
-                has_keep = true;
                 while (self.cur() != .r_bracket and self.cur() != .eof) {
                     var sp: Span = .{};
                     const k = self.expect_ident(&sp);
                     keep.push(.{ .name = k, .span = sp });
                     if (!self.accept(.comma)) break;
                 }
+                const names = mem.create(self.a, Keep);
+                names.* = .{ .names = keep.to_owned_slice() };
+                kept = names;
                 _ = self.expect(.r_bracket);
             }
             call_args.push(self.expr(0));
         }
         _ = self.expect(.r_paren);
         const arg_list = call_args.to_owned_slice();
-        const keep_list = keep.to_owned_slice();
-        return self.make(self.since(start), .{ .builtin_call = .{
-            .name,
-            .args = arg_list,
-            .keep = keep_list,
-            .has_keep
-        } });
+        return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = arg_list, .keep = kept } });
     }
 
     fn args(self: *Parser) []*Node {
@@ -3883,7 +3879,9 @@ const Parser = struct {
         const m = methods.to_owned_slice();
         const u = uses.to_owned_slice();
         const asc = assoc.to_owned_slice();
-        return self.make(self.since(start), .{ .interface_type = .{ .methods = m, .uses = u, .assoc = asc } });
+        const it = mem.create(self.a, Interface);
+        it.* = .{ .methods = m, .uses = u, .assoc = asc };
+        return self.make(self.since(start), .{ .interface_type = it });
     }
 
     // 现在在名字上：是别的语言的字段（int x;、x i32,）——两个名字连着，后面是 ; , } =
@@ -4012,14 +4010,9 @@ const Parser = struct {
         _ = self.expect(.r_brace);
         const fs = fields.to_owned_slice();
         const ds = decls.to_owned_slice();
-        return self.make(self.since(start), .{ .container_type = .{
-            .kind,
-            .tag,
-            .tag_enum,
-            .fields = fs,
-            .decls = ds,
-            .packed
-        } });
+        const ct = mem.create(self.a, Container);
+        ct.* = .{ .kind, .tag, .tag_enum, .fields = fs, .decls = ds, .packed };
+        return self.make(self.since(start), .{ .container_type = ct });
     }
 
     // switch (x) { 值, in [a..b] => |捕获| where (守卫) 体, else => 体 }

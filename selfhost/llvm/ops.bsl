@@ -119,7 +119,7 @@ pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, o: hir.OptValue, 
 
 // 取可空值里面的值没过时说的话。判过空的字段路径上替写的检查：代码里没有 .!，说它是判过以后被改掉的
 fn unwrap_message(o: hir.OptValue, pointer: bool) []const u8 {
-    if (o.narrowed) return "a field that was checked for null is null now (it was changed after the check)";
+    if (o.narrowed) return "a value that was checked for null is null now (it was changed after the check)";
     return if (pointer) "unwrapped a null pointer ('.!')" else "unwrapped an empty optional ('.!')";
 }
 

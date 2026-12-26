@@ -187,7 +187,7 @@ const Site = struct {
         out.push(a, .{
             .title = fmt.alloc_print(a, $"Extract into a constant '{name}'"),
             .kind = "refactor.extract",
-            .edits = edits.to_owned_slice()
+            .edits = edits.to_owned_slice(), .fresh = name
         });
     }
 
@@ -267,7 +267,8 @@ const Site = struct {
             a, $"\n\n{at.indent}fn {name}({params}) {bang}{result_type} {{\n{code}\n{at.indent}}}"
         ));
         out.push(a, .{
-            .title = fmt.alloc_print(a, $"Extract into a function '{name}'"), .kind = "refactor.extract", .edits
+            .title = fmt.alloc_print(a, $"Extract into a function '{name}'"), .kind = "refactor.extract", .edits,
+            .fresh = name
         });
     }
 
