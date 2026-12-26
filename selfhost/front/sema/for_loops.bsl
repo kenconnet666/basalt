@@ -262,16 +262,16 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         const iter = new_while(b); // continue 的去处
         iter.once = true;
         const body = new_block(b, f.body.span);
-        b.push_scope();
+        open_capture(b);
         for *cap, k in f.captures, [0..) {
             if (k >= seqs.len) break;
             if (bind_inline_capture(b, cap, seqs[k].items[i], body)) |l| caps[k].push(b.al(), l);
         }
-        b.loops.push(b.al(), .{ .label = f.label, .w = all, .iter });
+        b.loops.push(b.al(), .{ .label = f.label, .w = all, .iter, .outside = b.depth - 1 });
         const inner = branch(b, f.body);
-        const e = b.loops.pop().!;
-        b.pop_scope();
         body.stmts.push(b.al(), inner);
+        close_capture(b, body);
+        const e = b.loops.pop().!;
         used_break = used_break or e.used_break;
         if (e.used_cont) {
             iter.body = st(b, f.body.span, .{ .block = body });
@@ -451,16 +451,16 @@ pub fn for_loop(b: *Body, n: *ast.Node, written: *ast.For) ?*hir.Stmt {
     };
     // 体：先绑上捕获
     const body = new_block(b, f.body.span);
-    b.push_scope();
+    open_capture(b);
     for *c, k in f.captures, [0..) {
         if (k >= srcs.len) break;
         bind_capture(b, c, element(b, c, srcs[k], local_ref(b, counter, c.span), counted), body);
     }
-    b.loops.push(b.al(), .{ .label = f.label, .w = loop });
+    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .outside = b.depth - 1 });
     const inner = branch(b, f.body);
-    _ = b.loops.pop();
     body.stmts.push(b.al(), inner);
-    b.pop_scope();
+    close_capture(b, body);
+    _ = b.loops.pop();
     loop.body = st(b, f.body.span, .{ .block = body });
     return st(b, n.span, .{ .block = outer });
 }
@@ -744,7 +744,7 @@ fn iter_for(
             .otherwise = null
         } })
     );
-    b.push_scope();
+    open_capture(b);
     if (count) |lo| {
         const i = hidden_local(b, "__i", lo.ty, s);
         i.is_mut = true;
@@ -768,11 +768,11 @@ fn iter_for(
             body
         );
     }
-    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .owns_iterator });
+    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .owns_iterator, .outside = b.depth - 1 });
     const inner = branch(b, f.body);
-    _ = b.loops.pop();
     body.stmts.push(b.al(), inner);
-    b.pop_scope();
+    close_capture(b, body);
+    _ = b.loops.pop();
     loop.body = st(b, f.body.span, .{ .block = body });
     outer.stmts.push(b.al(), st(b, s, .{ .while_ = loop }));
     return done;

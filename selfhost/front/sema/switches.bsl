@@ -182,7 +182,7 @@ fn prong_body(
     const tt = b.tt();
     const body_span = if (pr.body) |x| x.span else pr.span;
     const body = new_block(b, body_span);
-    b.push_scope();
+    open_capture(b);
     const bound_from = body.stmts.items.len;
     for *c in pr.captures {
         if (s.tup and pr.items.len != 1) {
@@ -207,7 +207,7 @@ fn prong_body(
             inner.stmts.push(b.al(), x);
         }
     }
-    b.pop_scope();
+    close_capture(b, inner);
     return .{ .body, .inner, .guard };
 }
 

@@ -109,6 +109,62 @@ fn block_compound(c: bool) u32 {
     return zero;
 }
 
+const Job = struct { run: ?Fn(i32) i32 = null };
+
+fn call(j: Job) i32 {
+    const f = j.run ?? return 0;
+    return f(1);
+}
+
+// 不带花括号的一支：|f| 也是里层的，出了这一支闭包抓的 f 就没了
+fn no_braces(add: ?i32) i32 {
+    var j = Job{};
+    if (add) |n| j.run = |x| => x + n;
+    return call(j); // #error(S031): 'j' still holds a lambda
+}
+
+fn by_loop(xs: []const i32) i32 {
+    var j = Job{};
+    for x in xs { j.run = |y| => x + y; }
+    return call(j); // #error(S031): 'j' still holds a lambda
+}
+
+fn by_break(xs: []const i32) i32 {
+    var last: ?*const i32 = null;
+    for x in xs {
+        const twice = x * 2;
+        if (twice > 4) {
+            last = &twice;
+            break; // 走到循环后面：last 指着的已经没了
+        }
+    }
+    return (last ?? return 0).*; // #error(S031): 'last' still points into 'twice'
+}
+
+// 都对的：块里已经走掉了，后面的那句读到的不是它
+fn left_already(xs: []const ?i32) i32 {
+    var sum: i32 = 0;
+    for x in xs {
+        var j = Job{};
+        if (x) |n| {
+            j.run = |y| => y + n;
+            sum += call(j);
+            continue;
+        }
+        sum += call(j);
+    }
+    return sum;
+}
+
+fn returned(x: ?i32) i32 {
+    var j = Job{};
+    if (x) |n| {
+        j.run = |y| => y + n;
+        return call(j);
+    }
+    return call(j);
+}
+
 pub fn main() void {
     _ = block_write(true);
     _ = block_write_slice(1);
@@ -118,4 +174,9 @@ pub fn main() void {
     _ = block_field(2);
     _ = block_field_read(1);
     _ = block_ok(1);
+    _ = no_braces(1);
+    _ = by_loop(&.{1});
+    _ = by_break(&.{3});
+    _ = left_already(&.{1});
+    _ = returned(1);
 }

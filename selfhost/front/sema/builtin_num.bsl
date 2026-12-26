@@ -1,6 +1,6 @@
 // 整数、浮点、目标的 CPU 的内建（syntax.md 第 11 节；总表在 builtins.bsl）
 
-import std.core.collections.{List};
+import std.core.mem;
 import basalt.syntax.ast;
 import .hir;
 import .types;
@@ -330,52 +330,67 @@ pub fn on_trunc(site: *const Site) *hir.Expr {
 // 浮点的数学函数：第一个参数定类型（字面量当 f64），后面的落到它上面
 pub fn float_math(site: *const Site) *hir.Expr {
     const b = site.b;
-    const name = site.name;
     const args = site.args;
     const s = site.n.span;
     const op = site.op ?? hir.Intr.trunc; // #trunc(x)：表上两种写法是一项
     if (op == .fma) b.x.c.w.fma_needed = true; // 没有融合乘加指令的目标上调 fma / fmaf（不链 C 库时 std/crt/libm/quad.bsl 给）
-    var xs = List(*hir.Expr).init(b.al());
-    var ft: ?*Type = null;
-    for arg in args {
-        var x = check(b, arg, ft);
-        if (is_err(x.ty)) return error_expr(b, s);
-        if (ft == null) {
-            if (x.ty.data == .untyped_float or x.ty.data == .untyped_int) x = coerce(b, x, b.tt().f64_t());
-            if (!types.scalar_of(x.ty).is_float()) {
-                rep(b, "S002", arg.span, $"'#{name}' takes a float, found {tname(b, x.ty)} (convert with 'as f64')");
-                return error_expr(b, s);
-            }
-            // f128 的这些都是调 sqrtf128 / sinl 这类（LLVM 不自己展开）：不链 C 库时 std/crt/libm/quad.bsl 给（platform.Target.crt_quad_math），
-            // 链 C 库时要 C 库有（has_quad_math：glibc、bionic）。不链 C 库时 f80 的在 std/crt/libm/x87*.bsl（fmal 也是）
-            const t = b.x.c.w.opts.target;
-            const quad = if (b.x.c.w.opts.nocrt) t.crt_quad_math() else t.has_quad_math();
-            if (types.scalar_of(x.ty).data.float == .f128) {
-                if (!quad) {
-                    const instead = if (t.is_x86()) "f80 or f64" else "f64";
-                    rep(
-                        b, "S002", arg.span,
-                        $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}"
-                    );
-                    return error_expr(b, s);
-                }
-                b.x.c.w.quad_needed = true;
-            }
-            // f80 的（x87 自己有的 sqrt 以外）调 C 库的 floorl / sinl 这类：long double 不是 x87 的目标上（安卓 x86_64）算错
-            if (t.is_x86() and !t.x87_long_double() and types.scalar_of(x.ty).data.float == .f80 and name != "sqrt") {
-                rep(
-                    b, "S002", arg.span,
-                    $"'#{name}' on f80 calls the C library's {name}l, whose long double on {t.name()} is binary128, not x87's 80 bits; compute in f64 or f128"
-                );
-                return error_expr(b, s);
-            }
-            ft = x.ty;
-        }
-        x = if (ft.!.data == .vector) broadcast(b, x, ft.!) else coerce(b, x, ft.!); // 向量：逐个分量，标量广播
-        if (is_err(x.ty)) return error_expr(b, s);
-        xs.push(x);
+    const xs = mem.alloc(b.al(), *hir.Expr, args.len);
+    // 照头一个定了类型的实参来：#pow(0.5, x) 的 0.5 跟着 x 是 f32；都没定的是 f64
+    var done: usize = 0; // 前面这么多个查过了
+    var lead: usize = 0;
+    while (done < args.len) {
+        xs[done] = check(b, args[done], null);
+        done += 1;
+        if (is_err(xs[done - 1].ty)) return error_expr(b, s);
+        if (xs[done - 1].ty.is_untyped()) continue;
+        lead = done - 1;
+        break;
     }
-    return intrinsic(b, ft.!, s, op, xs.to_owned_slice());
+    if (xs[lead].ty.data == .untyped_float or xs[lead].ty.data == .untyped_int)
+        xs[lead] = coerce(b, xs[lead], b.tt().f64_t());
+    const ft = xs[lead].ty;
+    if (!float_fits(site, args[lead].span, ft)) return error_expr(b, s);
+    for *x, i in xs, [0..) {
+        if (i >= done) x.* = check(b, args[i], ft);
+        if (is_err(x.*.ty)) return error_expr(b, s);
+        x.* = if (ft.data == .vector) broadcast(b, x.*, ft) else coerce(b, x.*, ft); // 向量：逐个分量，标量广播
+        if (is_err(x.*.ty)) return error_expr(b, s);
+    }
+    return intrinsic(b, ft, s, op, xs);
+}
+
+// 这个内建在这个目标上算不算得了 ft；算不了的说为什么
+fn float_fits(site: *const Site, at: ast.Span, ft: *Type) bool {
+    const b = site.b;
+    const name = site.name;
+    if (!types.scalar_of(ft).is_float()) {
+        rep(b, "S002", at, $"'#{name}' takes a float, found {tname(b, ft)} (convert with 'as f64')");
+        return false;
+    }
+    // f128 的这些都是调 sqrtf128 / sinl 这类（LLVM 不自己展开）：不链 C 库时 std/crt/libm/quad.bsl 给（platform.Target.crt_quad_math），
+    // 链 C 库时要 C 库有（has_quad_math：glibc、bionic）。不链 C 库时 f80 的在 std/crt/libm/x87*.bsl（fmal 也是）
+    const t = b.x.c.w.opts.target;
+    const quad = if (b.x.c.w.opts.nocrt) t.crt_quad_math() else t.has_quad_math();
+    if (types.scalar_of(ft).data.float == .f128) {
+        if (!quad) {
+            const instead = if (t.is_x86()) "f80 or f64" else "f64";
+            rep(
+                b, "S002", at,
+                $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}"
+            );
+            return false;
+        }
+        b.x.c.w.quad_needed = true;
+    }
+    // f80 的（x87 自己有的 sqrt 以外）调 C 库的 floorl / sinl 这类：long double 不是 x87 的目标上（安卓 x86_64）算错
+    if (t.is_x86() and !t.x87_long_double() and types.scalar_of(ft).data.float == .f80 and name != "sqrt") {
+        rep(
+            b, "S002", at,
+            $"'#{name}' on f80 calls the C library's {name}l, whose long double on {t.name()} is binary128, not x87's 80 bits; compute in f64 or f128"
+        );
+        return false;
+    }
+    return true;
 }
 
 // 位运算一类内建的整数实参

@@ -11,7 +11,7 @@ big_int.bsl / big_rat.bsl / big_decimal.bsl / big_float.bsl（任意精度的 In
 约定（自己定的）：列主序（同 #Matrix、GLSL；m[r, c] 是第 r 行第 c 列），右手坐标系（看向 -z），投影把深度映射到 [0, 1]
 （Vulkan / D3D12 / Metal / WebGPU 的裁剪空间，同 GLM 的 perspectiveRH_ZO / orthoRH_ZO；Vulkan 要的 y 翻转由用的人自己乘），角度是弧度。
 求逆、行列式用部分选主元的高斯-若尔当消元（N 是编译期的；比 4×4 的余子式展开慢一点，但稳、哪种大小都一样写）；
-主元小到 1e-12（相对矩阵里最大的元素）就当奇异，给 null / 0。三角函数是 #sin / #cos / #tan（底下是 libm）。
+主元小到 1e-12（相对矩阵里最大的元素）就当奇异，给 null / 0。三角函数是 #sin / #cos / #tan（底下是 libm），双曲函数是这里的 sinh / cosh / tanh 和反过来的三个。
 四元数 Quat 是 Vec4 的 (x, y, z, w)（w 是实部，同 GLSL / glTF 的排法）；表示旋转时是单位长度的。
 f32 和 f64 是同一份（自己定的）：全部写在 Math(T) 里展开两次；模块里的名字是 f32 的（math.Vec3、math.dot……），
 f64 的在 math.F64 里（math.F64.Vec3、math.F64.dot……）。
@@ -46,6 +46,92 @@ pub fn hypot(x: $T, y: T) T {
 /// a 到 b 之间的 t 处：t 是 0 给 a、1 给 b，外面的照直线接着走（同着色器的 mix）
 pub fn lerp(a: $T, b: T, t: T) T {
     return a + (b - a) * t;
+}
+
+// ---------------------------------------------------------------- 双曲函数，和它们底下的两个
+// 都用 #exp、#log 和 Kahan 的那一步算（exp 舍入掉的误差正好被 log 抵掉），接近 0 也准到最后一两位；几种浮点、哪个平台都是这一份
+
+/// e 的 x 次方减 1：x 很小时也准（直接减会把有效数字减没）
+pub fn expm1(x: $T) T {
+    const u = #exp(x);
+    if (u == 1) return x;
+    if (u - 1 == -1 or u == inf as T) return u - 1;
+    return (u - 1) * x / #log(u);
+}
+
+/// ln(1 + x)：x 很小时也准
+pub fn log1p(x: $T) T {
+    const u = 1 + x;
+    if (u == 1 or u == inf as T) return x;
+    return #log(u) * x / (u - 1);
+}
+
+pub fn sinh(x: $T) T {
+    const a = #abs(x);
+    const half = #exp(a / 2); // e^a 会溢出、一半还不会的那一截
+    const y = if (a < 20) (expm1(a) + expm1(a) / (expm1(a) + 1)) / 2 else half / 2 * half;
+    return if (x < 0) -y else y;
+}
+
+pub fn cosh(x: $T) T {
+    const a = #abs(x);
+    const half = #exp(a / 2);
+    return if (a < 20) (#exp(a) + 1 / #exp(a)) / 2 else half / 2 * half;
+}
+
+/// 两头平到 -1、1 的 S 形：压得住的失真、神经网络的激活
+pub fn tanh(x: $T) T {
+    const a = #abs(x);
+    if (a > 45) return if (x < 0) -1 else 1; // f128 也早就到头了
+    const t = expm1(2 * a);
+    const y = t / (t + 2);
+    return if (x < 0) -y else y;
+}
+
+pub fn asinh(x: $T) T {
+    const a = #abs(x);
+    const y = if (a > 1e8) #log(a) + #log(2 as T) else log1p(a + a * a / (1 + #sqrt(a * a + 1)));
+    return if (x < 0) -y else y;
+}
+
+/// x 小于 1 的是 NaN
+pub fn acosh(x: $T) T {
+    if (x > 1e8) return #log(x) + #log(2 as T);
+    const t = x - 1;
+    return log1p(t + #sqrt(2 * t + t * t));
+}
+
+/// 正负 1 是无穷，外面的是 NaN
+pub fn atanh(x: $T) T {
+    const a = #abs(x);
+    const y = log1p(2 * a / (1 - a)) / 2;
+    return if (x < 0) -y else y;
+}
+
+test "双曲函数：对得上真值，小的数不丢精度，大的不提前溢出，正反来回一样" {
+    const close: Fn(f64, f64) bool = |a, b| => #abs(a - b) <= #abs(b) * 4e-15;
+    const one: f64 = 1;
+    try #expect(close(sinh(one), 1.1752011936438014568)
+        and close(cosh(one), 1.5430806348152437785)
+        and close(tanh(one), 0.76159415595576488812));
+    try #expect(close(asinh(one), 0.88137358701954302523)
+        and close(acosh(one * 2), 1.3169578969248167086)
+        and close(atanh(one / 2), 0.54930614433405484570));
+    const tiny: f64 = 1e-10;
+    try #expect(close(expm1(tiny), 1.00000000005e-10)
+        and close(log1p(tiny), 9.9999999995e-11)
+        and close(tanh(tiny), 1e-10)
+        and close(sinh(-tiny), -1e-10));
+    const far: f64 = 710;
+    try #expect(close(sinh(far), 1.1169973830808557e308)
+        and cosh(-far - 1) == inf
+        and tanh(-far) == -1
+        and tanh(inf) == 1
+        and tanh(one - 1) == 0);
+    try #expect(atanh(one) == inf and acosh(one / 2) != acosh(one / 2));
+    for x in [_]f32{ -3, -0.2, 0, 0.7, 5 } {
+        try #expect(#abs(asinh(sinh(x)) - x) < 1e-6 and #abs(atanh(tanh(x)) - x) < 2e-3);
+    }
 }
 
 test "hypot 不溢出，lerp 两头正好" {

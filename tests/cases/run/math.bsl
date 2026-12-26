@@ -11,6 +11,7 @@
 // #output: quat 0 1 | -1 0 | 0 1 | 0.707 0.707
 // #output: f64 1e-15 true 0.707106781187 inverse ok
 // #output: any length 5 5 5 [0.6000000000000001, 0.8] [0, 0]
+// #output: literal first f32 0.25 [2, 8] 0
 // #release
 import std.io;
 import std.core.math;
@@ -100,4 +101,9 @@ pub fn main() void {
     const f4 = math.Vec4{ 1, 2, 2, 4 };
     const d2 = #Vector(2, f64){ 3, 4 };
     io.println($"any length {math.dot(f4, .{ 1, 0, 0, 1 })} {math.length(f4)} {math.length(d2)} {math.normalize(d2):?} {math.normalize(#Vector(2, f32){ 0, 0 }):?}");
+
+    // 头一个是字面量：照后面定了类型的来（f32 的），向量的也是
+    const k: f32 = 2;
+    const e2 = #Vector(2, f32){ 1, 3 };
+    io.println($"literal first {#type_name(#TypeOf(#pow(0.5, k)))} {#pow(0.5, k)} {#pow(2, e2):?} {#atan2(0, k)}");
 }

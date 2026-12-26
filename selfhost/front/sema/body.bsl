@@ -57,6 +57,7 @@ const Loop = struct {
     dispatch: ?*hir.Local = null, // 带标签的 switch：continue :sw 值 写进它、再分派一次
     cont: ?*hir.While = null, // for x in (查询)：break 跳出整个（w），continue 到最里层的这一个循环
     used_break: bool = false,
+    outside: u32 = 0xffff_ffff, // 循环外面是第几层 { }：声明在更里层的变量，break / continue 以后就到头了
     used_cont: bool = false,
 };
 
@@ -959,7 +960,7 @@ fn note_shadowed(c: *Checker, s: *const Symbol) void {
 // （同 Zig；别的实例、平台上走得到，所以也不报 S104）：同不查的那支，里面用到的名字记成用过、给 LSP 试着查一遍
 pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
     b.depth += 1;
-    defer leave_block(b);
+    defer leave_block(b, blk);
     var dead = false;
     var broken = false; // 上一条里有错：条件认不出来的 while 看着像出不去，后面的别说走不到
     for s, k in stmts, [0..) {
@@ -980,21 +981,53 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
     note_release_hints(b, stmts); // 块里声明的变量还在作用域里
 }
 
-// 出了一层 { }：里面的局部变量、临时值的存储没了；外层还存着它们地址的变量记成悬空
-fn leave_block(b: *Body) void {
+// 带捕获的一支、循环的体：捕获是里层的变量，不带花括号的也一样（生成的代码里它们在自己的块里，出了块栈槽就交还）
+pub fn open_capture(b: *Body) void {
+    b.push_scope();
+    b.depth += 1;
+}
+
+pub fn close_capture(b: *Body, blk: *hir.Block) void {
+    leave_block(b, blk);
+    b.pop_scope();
+}
+
+// 出了一层 { }：里面的局部变量、临时值的存储没了；外层还存着它们地址的变量记成悬空。
+// 块里已经 return 了的，后面读不到；break / continue 走掉的，循环里声明的变量也到头了，只有循环外面的还读得到
+fn leave_block(b: *Body, blk: *hir.Block) void {
     b.depth -= 1;
+    if (b.borrows.items.len == 0) return;
+    var most = b.depth;
+    for s in blk.stmts.items {
+        if (terminates(s)) {
+            b.borrows.items = b.borrows.items[0..keep_borrows(b)];
+            return;
+        }
+        if (diverges(s) and b.loops.items.len != 0) most = #min(most, b.loops.items[^1].outside);
+    }
     var kept: usize = 0;
     for br in b.borrows.items {
         if (br.of.depth <= b.depth) {
             b.borrows.items[kept] = br;
             kept += 1;
-        } else if (br.holder.depth <= b.depth) { // 拿着地址的那个还在
+        } else if (br.holder.depth <= most) { // 拿着地址的那个还在
             br.holder.stale = br.of;
             br.holder.stale_field = br.field;
             br.holder.stale_at = br.at;
         }
     }
     b.borrows.items = b.borrows.items[0..kept];
+}
+
+// 只留下指着的还在的那些，给出留了几条
+fn keep_borrows(b: *Body) usize {
+    var kept: usize = 0;
+    for br in b.borrows.items {
+        if (br.of.depth > b.depth) continue;
+        b.borrows.items[kept] = br;
+        kept += 1;
+    }
+    return kept;
 }
 
 // 赋值 lhs = rhs：rhs 是里层块的局部变量、&.{ … } 的临时值的地址，lhs 是外层 { } 声明的变量（或者它的字段）时记下，
@@ -1291,7 +1324,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     const named = w.capture == null and names_in(w.cond);
     if (w.capture != null or named) {
         // while (opt) |v| body：每一轮先算一次 opt，没有值就停
-        b.loops.push(b.al(), .{ .label = w.label, .w = s });
+        b.loops.push(b.al(), .{ .label = w.label, .w = s, .outside = b.depth });
         const body = new_block(b, w.body.span);
         var payload: ?*hir.Expr = null;
         var bound: []Scoped = &.{};
@@ -1313,7 +1346,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
             body.stmts.push(b.al(), st(b, n.span, .{ .break_ = .{ .target = s } }));
         }
         const inner = new_block(b, w.body.span);
-        b.push_scope();
+        open_capture(b);
         if (w.capture) |cap| bind_capture(b, cap, payload, inner);
         b.names.append_slice(b.al(), bound);
         for x in bound { x.local.step_capture = true; }
@@ -1328,7 +1361,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         } else if (stmt(b, w.body)) |x| {
             inner.stmts.push(b.al(), x);
         }
-        b.pop_scope();
+        close_capture(b, inner);
         body.stmts.push(b.al(), st(b, w.body.span, .{ .block = inner }));
         s.body = st(b, w.body.span, .{ .block = body });
         _ = b.loops.pop();
@@ -1340,7 +1373,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     } else {
         s.cond = cond;
     }
-    b.loops.push(b.al(), .{ .label = w.label, .w = s });
+    b.loops.push(b.al(), .{ .label = w.label, .w = s, .outside = b.depth });
     if (w.cont) |c| {
         b.push_scope();
         s.cont = stmt(b, c);
@@ -2931,14 +2964,14 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
 
 pub fn capture_body(b: *Body, body: *ast.Node, c: *ast.Capture, payload: ?*hir.Expr) *hir.Block {
     const blk = new_block(b, body.span);
-    b.push_scope();
+    open_capture(b);
     bind_capture(b, c, payload, blk);
     if (body.data == .block) {
         push_stmts(b, blk, body.data.block.stmts);
     } else if (stmt(b, body)) |s| {
         blk.stmts.push(b.al(), s);
     }
-    b.pop_scope();
+    close_capture(b, blk);
     return blk;
 }
 

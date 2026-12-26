@@ -1046,6 +1046,10 @@ const builtins_elsewhere = [_]Otherwise{
     },
     .{ .on = .any, .names = &.{ "mod", "rem" }, .how = "the remainder is written 'a % b'" },
     .{
+        .on = .any, .names = &.{ "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "expm1", "log1p", "hypot" },
+        .how = "it's a function of std.core.math: 'math.tanh(x)', 'math.expm1(x)', 'math.hypot(x, y)'"
+    },
+    .{
         .on = .any, .names = &.{ "print", "println", "printf", "log_", "compile_log" },
         .how = "printing is 'io.println($\"{x}\")' (import std.io)"
     },

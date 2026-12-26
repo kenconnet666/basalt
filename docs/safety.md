@@ -73,8 +73,8 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 
 块的那一条（2026-12-23 自己定的：`&.{ 运行时的值 }` 活到所在的块结束，release 档块里的栈槽出了块就交还——调试适配器把断点编号
 存成 `stop.ids = &.{id}` 写在 switch 的一支里，Linux 上发出去的是 0，这类错运行时才看得出）：每个局部变量、临时值记着声明在第几层 `{ }`
-（`hir.Local.depth`，`push_stmts` 数的；不带花括号的一支、if 当值的两支不算一层，和生成代码时栈槽的生存期一致）；赋值时值指着的
-比目标深就记一笔（`Body.borrows`），那一层结束时记到目标上（`Local.stale`），之后读到它（`exprs.ident`、取字段）、
+（`hir.Local.depth`，`push_stmts` 数的；不带花括号的一支、if 当值的两支不算一层，但带捕获的一支、循环和 `switch` 分支的捕获自己算一层，和生成代码时栈槽的生存期一致）；赋值时值指着的
+比目标深就记一笔（`Body.borrows`），那一层结束时记到目标上（`Local.stale`；块里已经 `return` 走掉的不记，`break` / `continue` 走掉的只记循环外面声明的），之后读到它（`exprs.ident`、取字段）、
 经它写（`p.* = 1`、`ids[0] = 1`，`reach.reached_through`）报错，
 位置是读的地方，附一条说明指到存进去的地方。
 
