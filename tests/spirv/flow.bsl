@@ -8,6 +8,7 @@
 // SPIR-V 的函数带 no-jump-tables 不让并（selfhost/llvm/emit.bsl 的 common_attrs）。
 // “取低 8 位再分几支”被缩成 8 位的 switch：出之前放回 32 位（selfhost/llvm/target.bsl 的 widen_switches）；
 // 函数里的数组按算出来的下标取、下标被扩成 64 位：出完以后换回扩之前的值（selfhost/llvm/spirv.bsl 的 narrow_indices）。
+// 两支里各写向量的一个分量：优化器并成一次写、下标是 64 位的 OpPhi，出完以后连它一起换成 32 位的（同上）。引擎的板纹是这个写法。
 // 两个 16 位拼回一个 32 位、恰好是循环移位（(x << 16) | (x >> 16)）：SPIR-V 没有这条指令，后端补一个“对外可见”的辅助函数、
 // 模块声明 Linkage 的能力，Vulkan 不收——出完以后把那个修饰和能力去掉（selfhost/llvm/spirv.bsl 的 drop_linkage）。
 // 界面库画彩色字形的着色器是这两种写法。
@@ -158,6 +159,28 @@ fn walked(from: u32, steps: u32, first: F4) F4 {
     return acc;
 }
 
+// 一刀刀切开：每刀横着切还是竖着切，两支里各写一个分量；每一刀切多深由切到哪一块定
+fn carved(q: F2, seed: i32) F4 {
+    var lo = F2{ 0.0, 0.0 };
+    var hi = F2{ 2.6, 1.0 };
+    var id = seed;
+    for i in [0 as i32 .. 4) {
+        const h = signed((id * 31 + i) as f32);
+        if (h < 0.24 and i > 0) break;
+        const t = 0.30 + 0.40 * h;
+        if (hi.x - lo.x > (hi.y - lo.y) * 1.25) {
+            const cut = lo.x + (hi.x - lo.x) * t;
+            if (q.x < cut) { hi.x = cut; } else { lo.x = cut; }
+            id = id * 2 + (if (q.x < cut) 1 else 0);
+        } else {
+            const cut = lo.y + (hi.y - lo.y) * t;
+            if (q.y < cut) { hi.y = cut; } else { lo.y = cut; }
+            id = id * 2 + (if (q.y < cut) 1 else 0);
+        }
+    }
+    return F4{ hi.x - lo.x, hi.y - lo.y, #min(q.x - lo.x, hi.x - q.x), id as f32 };
+}
+
 @fragment
 pub fn fs(at: F2, index: u32) F4 {
     const q = items[index];
@@ -169,6 +192,7 @@ pub fn fs(at: F2, index: u32) F4 {
         const up = walk(base + n * 2, n, at[1], true);
         color = color * #splat(F4, #min(#abs(across), #abs(up)));
     }
+    if (q.a[3] > 3.5) color = color * carved(at, index as i32);
     if (q.a[3] > 2.5) color = walked(q.b[2] as u32, q.b[3] as u32, color);
     return color;
 }

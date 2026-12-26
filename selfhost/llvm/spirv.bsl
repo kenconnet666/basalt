@@ -11,7 +11,9 @@ LLVM 23 的 SPIR-V 后端把模块里所有的全局变量列进每个入口的�
 ——Vulkan 要设备开 shaderInt64 才收（校验层报 VUID-VkShaderModuleCreateInfo-pCode-08740；手机的显卡常常没有）。
 OpAccessChain / OpInBoundsAccessChain 的下标是 64 位的整数常量时换成一样值的 32 位常量（没有就补一个），换下来没人用的由下一遍收掉。
 下标不是常量、是从窄的整数扩成 64 位的（OpUConvert / OpSConvert：函数里一个数组按算出来的下标取），直接用扩之前的那个值；
-扩的那条指令没人用了也由下一遍收掉。别的不动（那是真用了 64 位的整数）。
+扩的那条指令没人用了也由下一遍收掉。写 / 读向量的第几个分量（OpVectorInsertDynamic / OpVectorExtractDynamic）的下标一样换。
+两支里各写一个分量（if (…) v.x = a; else v.y = a;）被优化器并成一次写、下标是 64 位常量的 OpPhi / OpSelect：这个值只当下标用的，
+连它一起换成 32 位的（index_picks）。别的不动（那是真用了 64 位的整数）。
 
 三、没人用的定义（drop_unused）。着色器资源的名字（llvm.spv.resource.handlefrombinding 的最后一个参数，一个 i8 的字符串，后端要它在）
 出完以后留成函数里一个没人碰的局部变量，模块于是声明 Int8 的能力——Vulkan 要设备开 shaderInt8 才收（校验层报 VUID-VkShaderModuleCreateInfo-pCode-08740）。
@@ -261,6 +263,8 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
         at += count;
     }
     if (wide.len() == 0) return mem.dupe(a, u8, bytes);
+    var picks = index_picks(al, words[first_function..], &wide, &small);
+    defer picks.deinit(al);
     // 第二遍：函数体里换下标；要补的类型和常量先攒着
     var widened: HashMap(u32, u32) = .{}; // 扩成 64 位的结果 → 扩之前的那个值
     defer widened.deinit(al);
@@ -275,8 +279,19 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
         if (count == 0 or at + count > n) return mem.dupe(a, u8, bytes);
         if ((op == 113 or op == 114) and count == 4 and wide.contains(words[at + 1])) // OpUConvert、OpSConvert：类型 结果 值
             widened.put(al, words[at + 2], words[at + 3]);
-        if (op == 65 or op == 66) { // OpAccessChain、OpInBoundsAccessChain：类型 结果 底下的 下标……
-            for *x in words[#min(at + 4, at + count) .. at + count] {
+        const pick = op == 245 or op == 169;
+        if (pick and count > 2 and picks.contains(words[at + 2])) {
+            if (uint == null) {
+                uint = bound;
+                bound += 1;
+                added.append_slice(&.{ (4 << 16) | 21, uint.!, 32, 0 });
+            }
+            words[at + 1] = uint.!;
+            changed = true;
+        }
+        if (index_from(op, pick and picks.contains(words[at + 2]))) |from| {
+            for *x, k in words[#min(at + from, at + count) .. at + count], [0..) {
+                if (op == 245 and k % 2 != 0) continue; // OpPhi：值、从哪个块来，一对一对的
                 if (widened.get(x.*)) |narrow| {
                     x.* = narrow;
                     changed = true;
@@ -316,6 +331,65 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
         to += 1;
     }
     return result;
+}
+
+// 这条指令从第几个字起是下标（pick：是 index_picks 找出来的 OpPhi / OpSelect）
+fn index_from(op: u32, pick: bool) ?usize {
+    return switch (op) {
+        65, 66, 77 => 4, // OpAccessChain、OpInBoundsAccessChain、OpVectorExtractDynamic：类型 结果 底下的 下标……
+        78 => 5, // OpVectorInsertDynamic：类型 结果 向量 分量 下标
+        245 => if (pick) 3 else null, // OpPhi：类型 结果 （值 块）……
+        169 => if (pick) 4 else null, // OpSelect：类型 结果 条件 值 值
+        else => null,
+    };
+}
+
+// 函数体里那些 64 位的 OpPhi / OpSelect：几个值都是小常量（或者又是这样的一个），结果只当下标用。
+// 先把像的都收进来，再把不合的一个个剔掉，剔到不变为止
+fn index_picks(al: mem.Allocator, words: []const u32, wide: *const Set(u32), small: *const HashMap(u32, u32)) Set(u32) {
+    var out: Set(u32) = .{};
+    var it = instructions(words);
+    while (it.next()) |w| {
+        const op = w[0] & 0xFFFF;
+        if ((op == 245 or op == 169) and w.len > 4 and wide.contains(w[1])) _ = out.put(al, w[2]);
+    }
+    var again = out.len() != 0;
+    while (again) {
+        again = false;
+        it = instructions(words);
+        while (it.next()) |w| {
+            const op = w[0] & 0xFFFF;
+            const mine = (op == 245 or op == 169) and w.len > 4 and out.contains(w[2]);
+            const from = index_from(op, mine) ?? w.len;
+            for x, k in w[#min(1, w.len)..], [1 as usize ..) {
+                const index = k >= from and !(op == 245 and (k - from) % 2 != 0);
+                if (mine and index and !small.contains(x) and !out.contains(x)) {
+                    again = out.remove(w[2]) or again;
+                    break;
+                }
+                if (!index and !(mine and k == 2) and out.contains(x)) again = out.remove(x) or again;
+            }
+        }
+    }
+    return out;
+}
+
+// 一条条指令（第一个字是“字数 << 16 | 操作码”）；坏的地方停下
+const Instructions = struct {
+    words: []const u32,
+    at: usize = 0,
+
+    fn next(self: *Instructions) ?[]const u32 {
+        if (self.at >= self.words.len) return null;
+        const count = (self.words[self.at] >> 16) as usize;
+        if (count == 0 or self.at + count > self.words.len) return null;
+        self.at += count;
+        return self.words[self.at - count .. self.at];
+    }
+};
+
+fn instructions(words: []const u32) Instructions {
+    return .{ .words };
 }
 
 // 没人用的定义删掉（文件头第三条）
