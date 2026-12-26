@@ -795,7 +795,7 @@ pub const Program = struct {
             const n = name_prefix(imp.path, family);
             if (n == 0 or n >= imp.path.len) continue;
             const want = imp.path[n];
-            const dir = self.packages.items[self.units.items[d.index].package].dir;
+            const dir = self.packages.items[d.index].dir;
             const there = io.path.join(a, io.path.parent(dir), want);
             if (!is_file(io.path.join(a, there, "package.jsonc"))) continue;
             const path = io.path.relative(a, pk.dir, there);
@@ -1494,6 +1494,36 @@ test "同一个包一条路经联接（符号链接）、一条路是原来的�
     var libs: usize = 0;
     for k in p.packages.items { if (k.name == "lib") libs += 1; }
     try #expect(libs == 1);
+}
+
+test "同一家的包没写进 deps：指出旁边的那个包和该加的那一行（依赖的号是第几个包，不是第几个文件）" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-family");
+    defer tmp.deinit();
+    const blk = io.blocking();
+    // 五个包，app 先装它们：包比文件先登记，号拿错了就越界
+    for n in [_][]const u8{ "one", "two", "three", "four", "five" } {
+        try blk.make_path(tmp.file(al, fmt.alloc_print(al, $"kin/{n}")));
+        try io.write_file(
+            blk, tmp.file(al, fmt.alloc_print(al, $"kin/{n}/package.jsonc")),
+            fmt.alloc_print(al, $"{{ \"name\": \"kin.{n}\" }}\n")
+        );
+        try io.write_file(blk, tmp.file(al, fmt.alloc_print(al, $"kin/{n}/index.bsl")), "pub const here = true;\n");
+    }
+    try blk.make_path(tmp.file(al, "app"));
+    try io.write_file(
+        blk, tmp.file(al, "app/package.jsonc"),
+        "{ \"name\": \"app\", \"deps\": { \"kin.one\": { \"path\": \"../kin/one\" }, \"kin.two\": { \"path\": \"../kin/two\" }, \"kin.three\": { \"path\": \"../kin/three\" }, \"kin.four\": { \"path\": \"../kin/four\" } } }\n"
+    );
+    try io.write_file(blk, tmp.file(al, "app/main.bsl"), "import kin.five;\n\npub fn main() void {}\n");
+    var p = Program.init(a);
+    defer p.deinit();
+    _ = p.load(tmp.file(al, "app/main.bsl"));
+    try #expect(p.diags.items.len == 1);
+    try #expect(p.diags.items[0].message.contains("add \"kin.five\": { \"path\": \"../kin/five\" }"));
 }
 
 test "几个线程提前读、解析：装出来的和一个个读的一样，语法错照报、报一次；没存盘的、装完以后的不提前读" {
