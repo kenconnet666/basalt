@@ -366,6 +366,8 @@ const Lexer = struct {
     out: RawList(Token) = .{},
     newline_before: bool = false,
     modes: RawList(ModeEntry) = .{},
+    skip_from: u32 = 0, // 合并冲突里不要的那一段（||||||| 或者 ======= 起）；0 是没有
+    skip_to: u32 = 0, // 到 >>>>>>> 那行后面
 
     fn run(self: *Lexer) void {
         self.modes.push(self.a, .{ .mode = .code });
@@ -943,13 +945,63 @@ const Lexer = struct {
     }
 
     // 代码里（含洞里）的一个记号
+    // 行首的 <<<<<<<、后面配得上 ======= 和 >>>>>>>：git 留下的没解决的合并冲突。只说这一句，照这边的（上面那一半）接着切，
+    // 原来那份（diff3 的 |||||||）和那边的都跳过——不然两边的代码搅在一起，一处冲突报出七八条不相干的错
+    fn conflict(self: *Lexer) bool {
+        const at = self.pos;
+        if (!self.marker(at, "<<<<<<<")) return false;
+        const mid = self.marker_after(at, "=======") ?? return false;
+        const end = self.marker_after(mid, ">>>>>>>") ?? return false;
+        const base = self.marker_after(at, "|||||||") ?? mid;
+        const line = self.line_end(at);
+        self.error_text(
+            "L012", at, line,
+            "a merge conflict that isn't settled: keep one of the two sides and delete the lines with <<<<<<<, ======= and >>>>>>>"
+        );
+        self.pos = line;
+        self.skip_from = #min(base, mid);
+        self.skip_to = self.line_end(end);
+        return true;
+    }
+
+    // at 是行首、那里写着这个标记（后面是空格，或者这一行就到头了）
+    fn marker(self: *const Lexer, at: u32, mark: []const u8) bool {
+        if ((at != 0 and self.s[at - 1] != '\n') or !self.s[at..].starts_with(mark)) return false;
+        const next = at + mark.len as u32;
+        return next >= self.len() or self.s[next] in .{ ' ', '\r', '\n' };
+    }
+
+    // at 那行后面头一个这种标记的开头
+    fn marker_after(self: *const Lexer, at: u32, mark: []const u8) ?u32 {
+        var i = self.line_end(at);
+        while (i < self.len()) {
+            i += 1;
+            if (i < self.len() and self.marker(i, mark)) return i;
+            i = self.line_end(i);
+        }
+        return null;
+    }
+
+    // at 所在行的换行符在哪（没有就是末尾）
+    fn line_end(self: *const Lexer, at: u32) u32 {
+        const rest = self.s[at..];
+        return if (rest.index_of_byte('\n')) |n| at + n as u32 else self.len();
+    }
+
     fn code_token(self: *Lexer) void {
         const in_hole = self.top().mode == .hole;
         self.skip_trivia(in_hole);
         if (self.pos >= self.len()) return;
         if (in_hole and self.top().mode != .hole) return; // 洞没配上，已经回到代码
+        if (self.skip_from != 0 and self.pos >= self.skip_from) {
+            self.pos = #max(self.pos, self.skip_to);
+            self.skip_from = 0;
+            self.newline_before = true;
+            return;
+        }
         const start = self.pos;
         const c = self.s[self.pos];
+        if (c == '<' and !in_hole and self.conflict()) return;
         if (in_hole) {
             const t = self.top();
             if (c == '}' and t.depth == 0) {

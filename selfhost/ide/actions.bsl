@@ -1,11 +1,10 @@
 //*
 快速修复和重构（LSP 的 codeAction、给代理的 actions / fix）：诊断自己带的改法（换成最像的名字、别的语言的写法换成
-basalt 的），和看语法树出的重构（给函数加文档注释的骨架、把选中的表达式抽成常量……）。结果是字节偏移的改动，
+basalt 的）、给函数加文档注释的骨架；换个写法的重构（抽成函数、就地展开……）在 refactor.bsl。结果是字节偏移的改动，
 换成 WorkspaceEdit 在 rename.bsl。别的查询在 queries.bsl。
 *//
 
 import std.core.mem;
-import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
 import std.lsp.{Encoding};
@@ -15,6 +14,7 @@ import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
 import .analysis.{Analysis, diagnostic};
 import .importing;
 import .importing.{Outlines};
+import .refactor.{line_indent, refactorings};
 import std.lsp.protocol;
 
 pub const Action = protocol.CodeAction;
@@ -27,19 +27,6 @@ pub const Change = struct {
     diag: ?*const Diag = null, // 修的是哪条（检查器的）诊断
     edits: []const RenameEdit,
 };
-
-// 位置所在行的开头；从行首到 at 是缩进（只有空白）时给出它
-const LineIndent = struct { bol: u32, indent: []const u8 };
-
-fn line_indent(text: []const u8, at: u32) ?LineIndent {
-    var bol = at;
-    while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
-    const indent = text[bol..at];
-    for c in indent {
-        if (c != ' ' and c != '\t') return null;
-    }
-    return .{ .bol, .indent };
-}
 
 // 加文档注释（syntax.md 第 1.2 节）：光标在没有文档的函数的 fn 那行上时，上面加一段骨架——
 // 概要一行、每个参数一行 @param（self 和 _ 不写）、有返回值时 @return
@@ -74,102 +61,6 @@ fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, 
         .title = "Add a doc comment",
         .kind = "refactor.rewrite",
         .edits = mem.dupe(a, RenameEdit, &edits)
-    });
-}
-
-// 能当一个值抽出去的表达式
-fn extractable(n: *const ast.Node) bool {
-    return switch (n.data) {
-        .ident, .int_lit, .float_lit, .char_lit, .string_lit, .istring, .bool_lit, .enum_lit, .anon_init, .typed_init,
-        .field, .index, .slice, .deref,
-        .unwrap_error, .error_lit, .catch_expr, .call, .builtin_call, .binary, .unary, .as_expr, .in_expr, .lambda,
-        .comptime_expr, .query, .if_expr, .switch_expr => true,
-        else => false,
-    };
-}
-
-// 从 n 往下找正好是 [begin, end) 的、能抽出去的最里面那个表达式：best 是从顶层声明到它的一串节点
-fn find_path(
-    a: mem.Allocator, n: *ast.Node, begin: u32, end: u32, path: *RawList(*ast.Node), best: *RawList(*ast.Node)
-) void {
-    if (n.span.begin > begin or n.span.end < end) return;
-    path.push(a, n);
-    if (n.span.begin == begin and n.span.end == end and extractable(n)) { // 同一段的取最里面的
-        best.clear();
-        best.append_slice(a, path.items);
-    }
-    var kids: RawList(*ast.Node) = .{};
-    ast.children(a, n, &kids);
-    for k in kids.items { find_path(a, k, begin, end, path, best); }
-    _ = path.pop();
-    kids.deinit(a);
-}
-
-// 抽成常量：选中的正好是一个表达式时，在它所在的语句前面加 const value = …;，原处换成 value。抽出去就是提前算一次，
-// 会改变行为的不抽：循环的条件 / 序列、短路的右边（and / or / ?? / catch）、if / switch 表达式的分支、表达式体的 lambda、
-// 查询里（每个元素算一次）、赋值的左边和取地址的操作数（抽出去就是另一个地方了）
-fn extract_action(
-    an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32, end0: u32, out: *RawList(Change)
-) void {
-    const text = an.text_of(unit).bytes;
-    var begin = begin0;
-    var end = #min(end0 as usize, text.len) as u32;
-    while (begin < end and ascii.is_space(text[begin])) begin += 1;
-    while (end > begin and ascii.is_space(text[end - 1])) end -= 1;
-    if (begin >= end) return;
-    var path: RawList(*ast.Node) = .{};
-    defer path.deinit(a);
-    var best: RawList(*ast.Node) = .{};
-    defer best.deinit(a);
-    for d in an.prog.units.items[unit].module.decls { find_path(a, d, begin, end, &path, &best); }
-    const nodes = best.items;
-    var stmt: usize = 0; // 最里面的「块里的一条语句」
-    for i in [1..nodes.len) {
-        if (nodes[i - 1].data == .block and nodes[i - 1].data.block.stmts.contains(nodes[i])) stmt = i;
-    }
-    if (stmt == 0 or stmt + 1 >= nodes.len) return; // 不在函数体里，或者选中的就是整条语句
-    const s = nodes[stmt];
-    switch (s.data) {
-        .while_loop, .for_loop => return,
-        else => {},
-    }
-    for k in [stmt .. nodes.len - 1) {
-        const p = nodes[k];
-        const c = nodes[k + 1];
-        switch (p.data) {
-            .binary => |b| if (c == b.rhs and (b.op == .kw_and or b.op == .kw_or or b.op == .question2)) return,
-            .catch_expr => |ct| if (c == ct.rhs) return,
-            .if_expr => |i| if (c != i.cond) return,
-            .switch_expr => |sw| if (c != sw.operand) return,
-            .lambda, .query, .while_loop, .for_loop => return,
-            .assign => |asg| if (c == asg.lhs) return,
-            .unary => |u| if (u.op == .amp) return,
-            else => {},
-        }
-    }
-    // 名字：value，所在的声明里已经有这个词就加个数
-    const scope = text[nodes[0].span.begin..nodes[0].span.end];
-    var name: []const u8 = "value";
-    var n: u32 = 2;
-    while (scope.contains_word(name)) : (n += 1) name = fmt.alloc_print(a, $"value{n}");
-    const expr_text = text[begin..end];
-    var edits = List(RenameEdit).init(a);
-    if (line_indent(text, s.span.begin)) |li| {
-        edits.push(.{
-            .at = .{ .unit, .begin = li.bol, .end = li.bol },
-            .text = fmt.alloc_print(a, $"{li.indent}const {name} = {expr_text};\n")
-        });
-    } else { // 语句前面同一行还有别的
-        edits.push(.{
-            .at = .{ .unit, .begin = s.span.begin, .end = s.span.begin },
-            .text = fmt.alloc_print(a, $"const {name} = {expr_text}; ")
-        });
-    }
-    edits.push(.{ .at = .{ .unit, .begin, .end }, .text = name });
-    out.push(a, .{
-        .title = fmt.alloc_print(a, $"Extract into a constant '{name}'"),
-        .kind = "refactor.extract",
-        .edits = edits.to_owned_slice()
     });
 }
 
@@ -253,7 +144,7 @@ pub fn changes(
 ) []Change {
     var out: RawList(Change) = .{};
     add_doc_action(an, a, unit, begin, &out);
-    extract_action(an, a, unit, begin, end, &out);
+    refactorings(an, a, unit, begin, end, &out);
     for *d in an.w.diags.items {
         if (d.span.unit != unit or d.span.end < begin or d.span.begin > end) continue;
         for fix in d.fixes.items {
@@ -436,6 +327,40 @@ test "LSP 的查询：别的语言的写法带快速修复（&& 换成 and、let
     try #expect(all[0].title == "write 'const'" and all[0].edits[0].text == "const" and !all[0].guess);
     try #expect(all[1].title == "write 'and'" and all[1].at.begin == at and all[1].at.end == at + 2);
     try #expect(all[2].title == "change to 'width'" and all[2].guess);
+}
+
+test "LSP 的查询：switch 漏了分支的快速修复——缺的各补一个，或者加 else；分行写的一个一行，一行写完的接在后面" {
+    const source =
+        \\const Kind = enum { a, b, c };
+        \\
+        \\pub fn main() void {
+        \\    const k = Kind.a;
+        \\    const n: u32 = switch (k) { .a => 1 };
+        \\    switch (k) {
+        \\        .a => {},
+        \\        .b => {}
+        \\    }
+        \\    const m: u32 = switch (n) { 0 => 1, };
+        \\    _ = m;
+        \\}
+        \\
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "queries-prongs", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    var got = List(u8).init(a);
+    defer got.deinit();
+    for x in fixes(f.an, a, f.unit("app.bsl")) {
+        got.append_slice(x.title);
+        for e in x.edits { got.append_slice(fmt.alloc_print(a, $" |{e.text}")); }
+        got.push('\n');
+    }
+    const todo = "#panic(\"todo\")";
+    try #expect(got.items == fmt.alloc_print(
+        a,
+        $"add prongs for b, c |, .b => {todo}, .c => {todo}\nadd an 'else' prong |, else => {todo}\nadd prongs for c |, |        .c => {todo},\n\nadd an 'else' prong |, |        else => {todo},\n\nadd an 'else' prong | else => {todo}\n"
+    ));
 }
 
 test "LSP 的查询：不认识的名字的快速修复——别的模块里有的给“加上 import”：类型点名、函数换成带模块名的写法；是猜的，不当首选" {

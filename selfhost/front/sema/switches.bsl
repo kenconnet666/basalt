@@ -5,21 +5,24 @@ switch 的检查和降级（syntax.md 第 7、11 节）：当语句和当值、�
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.text.ascii;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
 import .code_index.{index_guessed_member, index_builtin, probing, probe_errors, probe_tags};
 
-// switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就按第一个给值的分支）
+// switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就由几个分支合成：Landing）
 pub fn switch_value(b: *Body, n: *ast.Node, sw: ast.Switch, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
-    const untyped = expected == null or is_err(expected);
+    const soft = expected != null and b.only_hint == n; // 当一支的值：expected 是前一支的类型，只当提示（同 if_value）
+    const untyped = expected == null or is_err(expected) or soft;
     const res = hidden_local(b, "__switch", if (untyped) tt.error_t else expected.!, n.span);
     res.is_mut = true;
     const blk = new_block(b, n.span);
     blk.stmts.push(b.al(), var_stmt(b, n.span, res, null));
-    if (switch_lower(b, n, sw, res, untyped)) |s| blk.stmts.push(b.al(), s);
+    if (switch_lower(b, n, sw, res, .{ .free = untyped, .ty = if (untyped and !soft) null else expected })) |s|
+        blk.stmts.push(b.al(), s);
     return stmt_expr(b, res.ty, n.span, blk, local_ref(b, res, n.span));
 }
 
@@ -115,29 +118,60 @@ const Subject = struct { subj: *hir.Expr, sty: *Type, ut: ?*types.UnionInfo, usa
 // 一个分支查出来的：body 绑捕获、判守卫；有守卫时体在 inner 里（命中守卫才跑），没有时 inner 就是 body
 const ProngBody = struct { body: *hir.Block, inner: *hir.Block, guard: ?*hir.Expr };
 
-// 当值的 switch 的类型：没有期望的类型时由第一个有类型的分支定；在它前面的字面量（0 => 0）先记着，定了再落上去（同 if 的两支）
-const Landing = struct {
-    const Waiting = struct { give: *hir.Stmt, span: ast.Span };
+// 当值的 switch 的类型：没有期望的类型时由几个分支合成（同 if 的两支）——有类型的合成装得下它们的那个（peer_type：[]u8 和 []const u8
+// 是 []const u8），有一支是 null 就包成可选，字面量落到它上面。合成的要看完全部分支才知道，赋值都等 settle 再填
+pub const Landing = struct {
+    const Give = struct { stmt: *hir.Stmt, node: *ast.Node, value: ?*hir.Expr }; // 赋给 res 的那一句、写在哪、值（null 的没有）
 
-    typed: bool,
-    waiting: RawList(Waiting) = .{}, // 给字面量的赋值
+    free: bool = false, // 由分支定的（没有期望的类型）
+    ty: ?*Type = null, // 到现在合成的，不算 null；不是 free 的就是期望的
+    null_: bool = false, // 有一支是 null
+    gives: RawList(Give) = .{},
 
-    // 一个字面量也没等到类型的报 S006；都走不到后面的是 noreturn
-    fn settle(self: *Landing, b: *Body, res: *hir.Local) void {
-        for w in self.waiting.items {
-            const a = &w.give.data.assign;
-            if (!self.typed) {
-                rep(
-                    b, "S006", w.span,
-                    $"the switch gives a literal; it needs a type to land on: 'const x: T = switch …'"
-                );
-                res.ty = b.tt().error_t;
-                return;
-            }
-            a.lhs = local_ref(b, res, w.span);
-            a.rhs = coerce(b, a.rhs, res.ty);
+    // 一支的值：给出赋值的那一句（走不到末尾的直接是它自己）
+    fn take(self: *Landing, b: *Body, res: *hir.Local, node: *ast.Node) *hir.Stmt {
+        const span = node.span;
+        const give = st(b, span, .{ .assign = .{ .lhs = local_ref(b, res, span), .rhs = undefined } });
+        if (!self.free) {
+            const v = expr(b, node, res.ty);
+            give.data.assign.rhs = v;
+            return if (v.ty.data == .noreturn) st(b, span, .{ .expr = v }) else give;
         }
-        if (!self.typed) res.ty = b.tt().noreturn_t;
+        if (node.data == .null_lit) {
+            self.null_ = true;
+            self.gives.push(b.al(), .{ .stmt = give, .node, .value = null });
+            return give;
+        }
+        if (self.ty != null and node.data in .{ .if_expr, .switch_expr }) b.only_hint = node; // 前面的分支的类型只当提示
+        const v = check(b, node, self.ty);
+        if (v.ty.data == .noreturn) return st(b, span, .{ .expr = v });
+        self.gives.push(b.al(), .{ .stmt = give, .node, .value = v });
+        if (v.ty.is_untyped()) return give;
+        const old = self.ty ?? v.ty;
+        self.ty = if (old.data == .enum_literal) v.ty else peer_type(b, old, v.ty) ?? old; // 合不成的在 settle 里照头一个的类型报
+        res.ty = self.ty.!;
+        return give;
+    }
+
+    // 类型定了：每一支转过去。一个有类型的也没有（全是字面量）报 S006；都走不到后面的是 noreturn
+    fn settle(self: *Landing, b: *Body, res: *hir.Local) void {
+        if (!self.free) return;
+        if (self.gives.items.len == 0) { res.ty = b.tt().noreturn_t; return; }
+        const t = self.ty ?? {
+            rep(
+                b, "S006", self.gives.items[0].node.span,
+                $"the switch gives a literal; it needs a type to land on: 'const x: T = switch …'"
+            );
+            res.ty = b.tt().error_t;
+            return;
+        };
+        res.ty = if (self.null_) optional_of(b, t) else t;
+        for g in self.gives.items {
+            g.stmt.data.assign = .{
+                .lhs = local_ref(b, res, g.node.span),
+                .rhs = if (g.value) |v| coerce(b, v, res.ty) else expr(b, g.node, res.ty)
+            };
+        }
     }
 };
 
@@ -168,20 +202,7 @@ fn prong_body(
     const inner = if (guard != null) new_block(b, body_span) else body;
     if (pr.body) |pb| {
         if (result != null and !ends_flow(pb)) {
-            const res = result;
-            const val = if (landing.typed) expr(b, pb, res.ty) else check(b, pb, null);
-            if (val.ty.data == .noreturn) {
-                inner.stmts.push(b.al(), st(b, pb.span, .{ .expr = val }));
-            } else {
-                const literal = !landing.typed and val.ty.is_untyped();
-                if (!landing.typed and !literal) {
-                    res.ty = val.ty;
-                    landing.typed = true;
-                }
-                const give = st(b, pb.span, .{ .assign = .{ .lhs = local_ref(b, res, pb.span), .rhs = val } });
-                inner.stmts.push(b.al(), give);
-                if (literal) landing.waiting.push(b.al(), .{ .give, .span = pb.span });
-            }
+            inner.stmts.push(b.al(), landing.take(b, result, pb));
         } else if (stmt(b, pb)) |x| {
             inner.stmts.push(b.al(), x);
         }
@@ -392,15 +413,19 @@ const Lowering = struct {
         const at = self.n.span;
         const sty = self.s.sty;
         if (self.s.tup) {
-            if (!self.tuple_all)
-                rep(
-                    b, "S021", at,
-                    $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked"
-                );
+            if (self.tuple_all) return;
+            rep(
+                b, "S021", at,
+                $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked"
+            );
+            self.offer_else();
         } else if (self.is_str) {
             rep(b, "S021", at, $"a switch on strings needs an 'else' prong");
+            self.offer_else();
         } else if (self.is_err_set) { // 种类要等函数体都查完才推得出；认不出时在那时报“要 else”
-            if (b.func == null or self.ct != null) rep(b, "S021", at, $"switch on any error needs an 'else' prong");
+            if (b.func != null and self.ct == null) return;
+            rep(b, "S021", at, $"switch on any error needs an 'else' prong");
+            self.offer_else();
         } else if (self.s.ut != null or self.et != null) {
             const members = if (self.s.ut) |ut| ut.tag.!.data.enum_.members.items else self.et.!.members.items;
             var missing = List(u8).init(b.al());
@@ -413,51 +438,55 @@ const Lowering = struct {
                 if (hit) continue;
                 if (missing.items.len != 0) missing.append_slice(", ");
                 missing.append_slice(m.name);
-                names.push(m.name);
+                names.push(fmt.alloc_print(b.al(), $".{m.name}"));
             }
             if (missing.items.len != 0) {
                 rep(
                     b, "S021", at,
                     $"switch doesn't handle {missing.items} (or add an 'else' prong; guarded prongs don't count)"
                 );
-                offer_prongs(b, at, names.items, missing.items);
+                offer_prongs(b, at, fmt.alloc_print(b.al(), $"add prongs for {missing.items}"), names.items);
+                self.offer_else();
             }
         } else if (!covers_all(b, self.seen.items, if (sty.data == .bool_) b.tt().int_t(1, false, false) else sty)) {
             rep(b, "S021", at, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
+            self.offer_else();
         }
     }
 
-    // S021 的改法（猜的：分支里先写 #panic("todo")，人再填）：缺的成员各补一个分支，放在收尾的 } 那一行前面；
-    // 上一个分支后面没写逗号的补上。一行写完的 switch（} 前面还有别的字）不给
-    fn offer_prongs(b: *Body, at: ast.Span, names: []const []const u8, listed: []const u8) void {
+    // S021 的改法（猜的：分支里先写 #panic("todo")，人再填）：缺的几个分支各补一个，放在收尾的 } 前面——分行写的一个一行，
+    // 一行写完的接在后面；上一个分支后面没写逗号的补上
+    fn offer_prongs(b: *Body, at: ast.Span, title: []const u8, patterns: []const []const u8) void {
         const text = b.x.c.src().text;
         if (at.end == 0 or at.end as usize > text.len or text[at.end - 1] != '}') return;
         const close = at.end - 1;
-        var bol = close;
-        while (bol > at.begin and text[bol - 1] != '\n') bol -= 1;
-        if (bol == at.begin) return;
-        for ch in text[bol..close] { if (ch != ' ' and ch != '\t') return; }
-        const indent = text[bol..close];
+        var last = close; // 上一个分支（或者开头的 {）完了的地方
+        while (last > at.begin and ascii.is_space(text[last - 1])) last -= 1;
+        const comma = if (text[last - 1] in .{ ',', '{' }) "" else ",";
         var added = List(u8).init(b.al());
-        for n in names { added.append_slice(fmt.alloc_print(b.al(), $"{indent}    .{n} => #panic(\"todo\"),\n")); }
-        const prongs = added.to_owned_slice(); // 改法留着这段字
-        var last = bol;
-        while (last > at.begin
-                and (text[last - 1] == ' '
-                    or text[last - 1] == '\t'
-                    or text[last - 1] == '\n'
-                    or text[last - 1] == '\r'))
-            last -= 1;
-        const title = fmt.alloc_print(b.al(), $"add prongs for {listed}");
-        const here = ast.Span{ .begin = bol, .end = bol };
-        if (text[last - 1] == ',' or text[last - 1] == '{') {
-            b.x.c.guess(title, b.at(here), prongs);
-        } else {
-            b.x.c.guess_all(title, &.{
-                .{ .span = b.at(.{ .begin = last, .end = last }), .text = "," },
-                .{ .span = b.at(here), .text = prongs }
-            });
+        if (text[last..close].index_of_byte('\n') == null) {
+            added.append_slice(comma);
+            for x, i in patterns, [0..) {
+                added.append_slice(fmt.alloc_print(b.al(), $"{if (i == 0) " " else ", "}{x} => #panic(\"todo\")"));
+            }
+            if (last == close) added.push(' '); // {} 和 { .a => 1}
+            return b.x.c.guess(title, b.at(.{ .begin = last, .end = last }), added.to_owned_slice());
         }
+        var bol = close;
+        while (text[bol - 1] != '\n') bol -= 1;
+        const indent = text[bol..close];
+        for x in patterns { added.append_slice(fmt.alloc_print(b.al(), $"{indent}    {x} => #panic(\"todo\"),\n")); }
+        const here = ast.Span{ .begin = bol, .end = bol };
+        const prongs = added.to_owned_slice(); // 改法留着这段字
+        if (comma.len == 0) return b.x.c.guess(title, b.at(here), prongs);
+        b.x.c.guess_all(title, &.{
+            .{ .span = b.at(.{ .begin = last, .end = last }), .text = comma },
+            .{ .span = b.at(here), .text = prongs }
+        });
+    }
+
+    fn offer_else(self: *const Lowering) void {
+        offer_prongs(self.b, self.n.span, "add an 'else' prong", &.{"else"});
     }
 
     // 对错误的 switch：处理了哪些记一笔，推断完再核对。没有 else 的给一句兜底的——核对过就走不到，万一走到了停下报错，不当成不可达
@@ -520,9 +549,9 @@ fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
     return s;
 }
 
-// switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result；untyped 时 result 的类型由第一个有类型的分支定）。
+// switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result，类型怎么定看 value）。
 // 有守卫、按字符串或者元组分支时按顺序展开成一串 if（每个分支的匹配条件 + 守卫，命中的跑完跳出），不然是 LLVM 的 switch
-pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, untyped: bool) ?*hir.Stmt {
+pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, value: Landing) ?*hir.Stmt {
     const tt = b.tt();
     const w = b.x.c.w;
     b.runtime_depth += 1;
@@ -584,7 +613,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
     var otherwise: ?*hir.Stmt = null;
     var otherwise_hint: hir.Hint = .none;
     var has_else = false;
-    var landing = Landing{ .typed = !untyped };
+    var landing = value;
     const prongs = expand_prongs(b, sw, ut);
     var group_mark: usize = 0;
     for *xp, pi in prongs, [0..) {
@@ -709,7 +738,7 @@ fn ct_prong(
         // 当值的 switch、类型已经定了、体是一个式子（.float => .float）：照那个类型试查，写成 .名字 的成员才认得
         var as_value: ?*Type = null;
         if (result) |res| {
-            if (landing.typed and caps.len == 0 and body.data != .block) as_value = res.ty;
+            if (landing.ty != null and caps.len == 0 and body.data != .block) as_value = res.ty;
         }
         if (as_value) |want| shadow_typed(b, body, want) else shadow(b, body, true, caps, &.{}); // 捕获也登记上（LSP 的着色、跳转）
     }

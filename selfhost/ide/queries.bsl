@@ -16,11 +16,13 @@ import basalt.syntax.ast;
 import basalt.syntax.doc;
 import basalt.front.checker.{Span};
 import basalt.front.code_index.{Ref, Decl, SymbolKind};
+import basalt.front.code_index;
 import basalt.front.load;
 import basalt.front.types;
 import .analysis.{Analysis};
 import .lang_docs;
 import .keyword_docs;
+import .type_names.{type_here};
 
 import std.lsp.protocol;
 pub import .hover.{hover, hover_in_docs}; // 悬停在 hover.bsl；用的人照旧写 queries.hover
@@ -792,12 +794,26 @@ pub fn inlay_hints(
             out.push(a, .{
                 .position = an.position(unit, h.at.begin, enc),
                 .label = .{ .inlay_hint_label_part_array = type_label(an, a, h.ty, enc) },
-                .kind = .type_
+                .kind = .type_,
+                .text_edits = written_type(an, a, unit, h, enc)
             });
         }
     }
     param_hints(an, a, unit, begin, end, enc, &out);
     return out.to_owned_slice(a);
+}
+
+// 双击类型提示把它写进源码的改动：const x = … 才写得下类型（for、捕获的不行），类型照这个文件看得到的名字写
+fn written_type(
+    an: *const Analysis, a: mem.Allocator, unit: u32, h: code_index.Hint, enc: Encoding
+) ?[]protocol.TextEdit {
+    const rest = an.text_of(unit).bytes[h.at.begin..].trim_start();
+    if (!rest.starts_with("=") or rest.starts_with("==") or rest.starts_with("=>")) return null;
+    const ty = type_here(an, a, unit, #const_cast(h.ty)) ?? return null;
+    const at = an.position(unit, h.at.begin, enc);
+    const edits = mem.alloc(a, protocol.TextEdit, 1);
+    edits[0] = .{ .range = .{ .start = at, .end = at }, .new_text = fmt.alloc_print(a, $": {ty}") };
+    return edits;
 }
 
 // ---------------------------------------------------------------- 语义着色
@@ -1251,7 +1267,11 @@ pub const Fixture = struct {
         const al = arena.allocator();
         var tmp = try io.TempDir.create(a, fmt.alloc_print(al, $"basalt-{name}"));
         errdefer tmp.deinit();
-        for f in files { try io.write_file(io.blocking(), tmp.file(al, f[0]), f[1]); }
+        for f in files {
+            const path = tmp.file(al, f[0]);
+            try io.blocking().make_path(io.path.parent(path));
+            try io.write_file(io.blocking(), path, f[1]);
+        }
         var s = analysis.Session.init(a);
         defer s.deinit();
         return .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry)) };

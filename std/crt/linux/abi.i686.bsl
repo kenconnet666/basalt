@@ -43,8 +43,28 @@ pub fn sigset_out(k: SigSet, m: *LibcSigset) void {
 // 内核的 struct k_sigaction：handler、flags（unsigned long）、restorer、掩码，都按 4 字节
 pub const KernelAction = struct { handler: usize = 0, flags: usize = 0, restorer: usize = 0, mask: SigSet = .{ 0, 0 } };
 
+// 处理函数返回到哪要看有没有 SA_SIGINFO：带的，内核摆的是 rt 信号帧，走 rt_sigreturn（restorer）；不带的是老式的帧，只能走 sigreturn
+// （同 glibc 的 restore / restore_rt）——走错了寄存器全从错的位置取，返回就崩
 pub fn kernel_action(handler: usize, flags: u32, restorer: usize, mask: SigSet) KernelAction {
-    return .{ .handler, .flags = flags, .restorer, .mask };
+    const old_frame: *fn () void = restore;
+    return .{
+        .handler,
+        .flags = flags,
+        .restorer = if (flags & sa_siginfo != 0) restorer else #int_from_ptr(old_frame),
+        .mask
+    };
+}
+
+const sa_siginfo: u32 = 4;
+
+@naked
+fn restore() void {
+    #asm(
+        \\popl %eax
+        \\movl $119, %eax
+        \\int $0x80
+        \\hlt
+    );
 }
 
 pub fn action_flags(k: KernelAction) u32 {

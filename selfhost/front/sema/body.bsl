@@ -232,6 +232,7 @@ pub const Body = struct {
             }
             return;
         }
+        if (cond.data is .unary u and u.op == .not) return self.assume_choice(u.operand, !yes); // !(p != null and …)
         if (cond.data != .compare) return;
         const cmp = cond.data.compare;
         if (cmp.lhs.data == .opt_has and cmp.rhs.data == .bool_ and !cmp.rhs.data.bool_) { // x == null / x != null
@@ -1231,7 +1232,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         .switch_expr => |sw| {
             const k = enter_label(b, n, sw.label);
             defer b.labels.items = b.labels.items[0..k];
-            return switch_lower(b, n, sw, null, false);
+            return switch_lower(b, n, sw, null, .{});
         },
         .comptime_expr => |value| {
             if (value.data == .block) {
@@ -1401,7 +1402,7 @@ fn note_return(b: *Body, r: *Returns, value: ?*ast.Node) void {
     const t = check(b, v, r.first).ty; // 后面的字面量照第一个的类型落
     if (is_err(t) or t.is_untyped() or t.data == .noreturn) return;
     const old = r.first ?? { r.first = t; return; };
-    if (either_optional(old, t)) |both| r.first = both;
+    if (peer_type(b, old, t)) |both| r.first = both;
 }
 
 fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
@@ -2521,7 +2522,7 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
 // x is T name：x 是 ?T 时同 |name| 捕获（T 要是它的载荷类型）；是联合时先把 x 存下、比标签，name 是那一支的载荷
 pub fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr) ?*hir.Expr {
     const bin = cond.data.binary;
-    const value = check_optional(b, bin.lhs);
+    const value = before_narrowing(check_optional(b, bin.lhs));
     if (value.ty.data == .optional) {
         const want = resolve_type(b.ctx(), bin.rhs);
         if (want != value.ty.data.optional and !is_err(want))
@@ -3055,6 +3056,14 @@ pub fn fold(b: *Body, e: *hir.Expr, at: ast.Span) ?*hir.Expr {
 // 编译期就知道的值折成常量（常量、初值是常量的 const 局部变量、常量的全局、它们不调函数算出来的）；不知道的原样返回，不报错
 pub fn ct_value(b: *Body, e: *hir.Expr) *hir.Expr {
     if (is_constant(e) or !ct_leaves(b, e)) return e;
+    return ct_eval(b, e, e.span, true) ?? e;
+}
+
+// '++' 的一边：编译期就知道的切片切出来的一截也算出来（拼出来的是新的常量；别处不折它——切出来的要指着原来那份）
+pub fn ct_joined(b: *Body, e: *hir.Expr) *hir.Expr {
+    const s = if (e.data is .slice x) x else return ct_value(b, e);
+    if (!ct_leaves(b, s.base) or !ct_leaves(b, s.lo)) return e;
+    if (s.hi) |hi| if (!ct_leaves(b, hi)) return e;
     return ct_eval(b, e, e.span, true) ?? e;
 }
 

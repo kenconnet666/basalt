@@ -1142,18 +1142,20 @@ fn shl_checked(x: i512, n: u9) ?i512 {
     return if (r >> n == x) r else null;
 }
 
-// a ++ b：编译期拼字符串、数组（syntax.md 第 8 节，同 Zig）：两边都要编译期就知道，结果是常量；
+// a ++ b：编译期拼字符串、数组、切片（syntax.md 第 8 节，同 Zig）：两边都要编译期就知道，结果是常量；
 // 编译期跑的代码里（comptime { … }、类型函数）两边是字符串就行（属性里的值、comptime var：检查时还不是常量），交给解释器拼；
 // 运行时拼要分配，写 fmt.alloc_print / List（看得出在哪里分配）
 fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
-    const x = ct_value(b, check(b, bin.lhs, null));
-    const y = ct_value(b, check(b, bin.rhs, null));
+    const x = ct_joined(b, check(b, bin.lhs, null));
+    const y = ct_joined(b, check(b, bin.rhs, null));
     if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, n.span);
     if (x.data == .str and y.data == .str)
         return mk(b, x.ty, n.span, .{ .str = fmt.alloc_print(b.al(), $"{x.data.str}{y.data.str}") });
-    if (x.data == .array_init and y.data == .array_init and is_constant(x) and is_constant(y)) {
-        const ea = x.ty.data.array.elem;
-        if (ea != y.ty.data.array.elem) {
+    const xs = known_items(x);
+    const ys = known_items(y);
+    if (xs != null and ys != null) {
+        const ea = joined_elem(x.ty);
+        if (ea != joined_elem(y.ty)) {
             rep(
                 b, "S002", bin.op_span,
                 $"'++' joins arrays of the same element type: {tname(b, x.ty)} and {tname(b, y.ty)}"
@@ -1161,9 +1163,11 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
             return error_expr(b, n.span);
         }
         var items = List(*hir.Expr).init(b.al());
-        items.append_slice(x.data.array_init);
-        items.append_slice(y.data.array_init);
-        return mk(b, b.tt().array(ea, items.items.len), n.span, .{ .array_init = items.to_owned_slice() });
+        items.append_slice(xs);
+        items.append_slice(ys);
+        const all = mk(b, b.tt().array(ea, items.items.len), n.span, .{ .array_init = items.to_owned_slice() });
+        if (x.data == .array_init and y.data == .array_init) return all;
+        return mk(b, b.tt().slice(ea, true), n.span, .{ .const_slice = all }); // 有一边是切片：结果也是切片，指着只读数据
     }
     if ((b.ct_block_depth != 0 or in_type_fn(b)) and types.is_string(x.ty) and types.is_string(y.ty)) {
         const args = mem.dupe(b.al(), *hir.Expr, &.{ x, y });
@@ -1174,6 +1178,18 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)} (at run time it allocates: use fmt.alloc_print or a List)"
     );
     return error_expr(b, n.span);
+}
+
+// 编译期就知道的数组、指着这样的数组的切片（编译期跑出来的 []const T）里的每一个
+fn known_items(e: *hir.Expr) ?[]const *hir.Expr {
+    if (!is_constant(e)) return null;
+    if (e.data is .array_init xs) return xs;
+    if (e.data is .const_slice s) if (s.data is .array_init xs) return xs;
+    return null;
+}
+
+fn joined_elem(t: *Type) *Type {
+    return if (t.data is .slice s) s.elem else t.data.array.elem;
 }
 
 // a and b、a or b。pre：if / while 的条件里 and 串着的几段，x is T 名字 的隐藏变量声明在它里面；别处是 null
@@ -1279,7 +1295,7 @@ fn method_as_field(b: *Body, nd: *const types.Named, name: []const u8, name_span
 
 fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
-    if (k == .kw_is) return choice_test(b, n, check(b, bin.lhs, null), bin.rhs, .eq);
+    if (k == .kw_is) return choice_test(b, n, before_narrowing(check(b, bin.lhs, null)), bin.rhs, .eq);
     if (k == .question2) return coalesce_expr(b, n, bin);
     if (k == .kw_and and names_in(n)) return named_chain(b, n);
     if (k == .kw_and or k == .kw_or) return logical(b, n, bin, null);
@@ -1413,6 +1429,14 @@ pub fn tagged_variant(b: *Body, ty: *Type, item: *ast.Node, variant: *u32) ?*hir
     return mk(b, tag_t, item.span, .{ .int = tag_t.data.enum_.members.items[i].value as i512 });
 }
 
+/// 前面判过 is、已经缩小成那一支的 u8 | bool：再问一遍 is（x is not u8 and x is bool）、和 null 比，问的是整个联合
+pub fn before_narrowing(e: *hir.Expr) *hir.Expr {
+    if (e.data is .payload p) if (p.base.data is .local l) {
+        if (l.ty == p.base.ty and l.ty.data is .union_ u and u.choice) return p.base;
+    };
+    return e;
+}
+
 fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hir.CmpOp) *hir.Expr {
     if (value.ty.data == .union_
             and !value.ty.data.union_.choice
@@ -1444,7 +1468,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const false_ = mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     if (eq_ne and (bin.lhs.data == .null_lit or bin.rhs.data == .null_lit)) { // x == null 就是“没有值”
         const other = if (bin.lhs.data == .null_lit) bin.rhs else bin.lhs;
-        const o = check_optional(b, other);
+        const o = before_narrowing(check_optional(b, other));
         if (o.ty.data == .union_ and o.ty.data.union_.choice)
             return choice_test(b, n, o, if (bin.lhs.data == .null_lit) bin.lhs else bin.rhs, c);
         if (o.ty.data != .optional) {
@@ -1638,7 +1662,9 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
             return if (expected) |t| (if (soft) v else coerce(b, v, t)) else v;
         }
     }
-    if (soft and (i.then.data == .null_lit or other.data == .null_lit)) expected = optional_of(b, expected.!);
+    const hint = expected;
+    const has_null = i.then.data == .null_lit or other.data == .null_lit;
+    if (soft and has_null) expected = optional_of(b, expected.!);
     // then 的捕获只在 then 里，else 的只在 else 里
     const tb = new_block(b, i.then.span);
     const ebk = new_block(b, other.span);
@@ -1658,14 +1684,23 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
         const open = !is_err(x.ty) and (x.ty.is_untyped() or x.ty.data == .noreturn);
         if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);
-        if (other.data == .if_expr and (expected == null or soft)) b.only_hint = other;
+        if (other.data in .{ .if_expr, .switch_expr } and (expected == null or soft)) b.only_hint = other;
         y = if_branch(
             b, cond, false, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty,
             bound
         );
     }
-    if (expected == null) expected = either_optional(x.ty, y.ty)
-    else if (soft) expected = either_optional(expected, x.ty) ?? either_optional(expected, y.ty) ?? expected;
+    if (expected == null) expected = peer_type(b, x.ty, y.ty)
+    else if (soft and has_null) { // 另一支和前一支的类型合成以后再包成可选，null 照它重来
+        const v = if (i.then.data == .null_lit) y else x;
+        const t = optional_of(b, peer_type(b, hint.!, v.ty) ?? hint.!);
+        if (t != expected) {
+            if (i.then.data == .null_lit) x = check(b, i.then, t) else y = check(b, other, t);
+        }
+        expected = t;
+    } else if (soft) {
+        for v in [_]*hir.Expr{ x, y } { expected = peer_type(b, expected.!, v.ty) ?? expected; }
+    }
     if (expected) |t| {
         x = coerce(b, x, t);
         y = coerce(b, y, t);
@@ -1687,11 +1722,30 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     return with_pre(b, pre, res, n.span);
 }
 
-// 一支是 ?T、另一支是 T：给 ?T（同 Zig）；别的 null
-pub fn either_optional(x: *Type, y: *Type) ?*Type {
-    if (x.data == .optional and x.data.optional == y) return x;
-    if (y.data == .optional and y.data.optional == x) return y;
-    return null;
+/// 几支给的值合成一个类型（if / switch 当值、lambda 的几个 return）：两种类型里装得下另一种的那个，或者两种都装得下的——
+/// ?T 和 T 是 ?T，[]T 和 []const T 是 []const T，同符号的整数、小数取宽的。合不成的（字面量、distinct、不相干的）是 null
+pub fn peer_type(b: *Body, x: *Type, y: *Type) ?*Type {
+    if (x == y) return x;
+    if (x.distinct_name != null or y.distinct_name != null) return null;
+    if (x.data is .optional t) return if (y.data != .optional and peer_type(b, t, y) == t) x else null;
+    if (y.data is .optional t) return if (peer_type(b, x, t) == t) y else null;
+    switch (x.data) {
+        .slice => |p| {
+            const q = if (y.data is .slice s) s else return null;
+            return if (p.elem != q.elem) null
+                else b.tt().slice_z(p.elem, p.is_const or q.is_const, p.zero_end and q.zero_end);
+        },
+        .pointer => return if (types.can_requalify(x, y)) y else if (types.can_requalify(y, x)) x else null,
+        .int => |p| {
+            const q = if (y.data is .int i) i else return null;
+            return if (p.is_signed != q.is_signed) null else if (p.bits >= q.bits) x else y;
+        },
+        .float => |p| {
+            const q = if (y.data is .float f) f else return null;
+            return if (q.widens_to(p)) x else if (p.widens_to(q)) y else null;
+        },
+        else => return null,
+    }
 }
 
 // &.{ … }、.{}：自己说不出类型，要落到有类型的地方
@@ -1718,7 +1772,7 @@ fn if_branch(
 }
 
 // 包成可选（已经是可选的、走不到末尾的、没落地的照旧）
-fn optional_of(b: *Body, t: *Type) *Type {
+pub fn optional_of(b: *Body, t: *Type) *Type {
     if (is_err(t) or t.data == .noreturn or t.is_untyped() or t.data == .optional) return t;
     return b.tt().optional(t);
 }

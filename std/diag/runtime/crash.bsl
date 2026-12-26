@@ -199,9 +199,8 @@ const signals = [_]i32{ sig_segv, sig_bus, sig_ill, sig_fpe };
 const bus_adraln: i32 = 1;
 
 // SA_SIGINFO | SA_ONSTACK | SA_NODEFER（报的时候又出事要能再进来，见 on_signal）
-const action_flags: u32 = if (darwin) 0x40 | 0x1 | 0x10
-    else if (mips) 0x8 | 0x08000000 | 0x40000000
-    else 0x4 | 0x08000000 | 0x40000000;
+const action_flags: u32 = siginfo | (if (darwin) 0x1 | 0x10 else 0x08000000 | 0x40000000);
+const siginfo: u32 = if (darwin) 0x40 else if (mips) 0x8 else 0x4;
 
 const Handler = *fn (i32, *anyopaque, *anyopaque) void;
 
@@ -228,7 +227,7 @@ const has_signals = builtin.os == .linux or darwin;
 export fn bs_signal_set(sig: i32, handler: Handler, flags: u32, old: *Action) bool {
     if (!has_signals) return false;
     var act = Action{};
-    act.set(handler, flags);
+    act.set(handler, flags | siginfo); // 处理函数收三个参数
     if (sigaction(sig, &act, old) != 0) return false;
     return ((&old.words as [*]u8 + handler_offset) as *usize).* == 1; // SIG_IGN
 }

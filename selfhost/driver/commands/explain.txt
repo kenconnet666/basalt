@@ -57,6 +57,10 @@ inner '//*' line needs its own '*//' line:
     still inside
     *//
 
+@@ L012
+The file still has a merge conflict that git left in it: '<<<<<<<', '=======' and '>>>>>>>' lines around the two sides. Keep one side (or put
+the two together) and delete the marker lines. Until then the compiler reads the first side only, so the rest of the file is still checked.
+
 @@ P001
 Syntax error: the parser expected something else here.
 

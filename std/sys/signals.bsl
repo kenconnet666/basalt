@@ -14,7 +14,7 @@ pub const term: i32 = 15; // kill 默认发的
 
 const restart: u32 = if (darwin) 0x2 else 0x10000000; // SA_RESTART：被打断的系统调用接着做，不给 EINTR
 
-/// 处理函数只收信号的号；另两个参数是空的
+/// 处理函数：信号的号、siginfo_t、ucontext_t
 pub const Handler = *fn (i32, *anyopaque, *anyopaque) void;
 
 /// 原来的处理办法，restore 用

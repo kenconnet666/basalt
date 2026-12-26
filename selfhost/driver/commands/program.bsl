@@ -74,8 +74,26 @@ const Request = struct {
         const value: ?[]const u8 = if (eq) |k| x[k + 1 ..] else null;
         const known = if (value) |v| self.valued(key, v, x) else self.flag(x);
         return known ?? {
-            log.err($"unknown option {x}");
+            const hint = self.other_tools(key);
+            log.err($"unknown option {x}{if (hint.len != 0) "; " else ""}{hint}");
             return false;
+        };
+    }
+
+    // 别的工具链里这么写的，这里怎么写
+    fn other_tools(self: *const Request, key: []const u8) []const u8 {
+        return switch (key) {
+            "--filter", "--test-filter", "--name", "--only", "--grep", "--run", "-k", "-t" =>
+                if (self.verb == .test or self.verb == .bench)
+                "to run some of them, put part of their names after '--': basalt test file.bsl -- name"
+                else "",
+            "-O", "-O1", "-O2", "-O3", "-Os", "--optimize", "-Doptimize", "--opt-level" =>
+                "write --release for an optimized build (add --checks to keep the bounds and overflow checks)",
+            "-g", "--debug" => "debug info is always there, in release builds too",
+            "-j" => "write --jobs=n",
+            "-target" => "write --target=x86_64-linux",
+            "-v", "--verbose" => "write --time-trace to see where the time goes, --comptime-profile for the compile-time code",
+            else => "",
         };
     }
 
@@ -342,4 +360,13 @@ fn program(q: *const Request, r: build.Result) u8 {
     };
     if (q.opts.coverage) io.eprint(build.coverage_report(al, r));
     return code;
+}
+
+test "不认识的开关：照别的工具链写的，说这里怎么写；只对有这回事的命令说" {
+    var q = Request{ .a = testing.allocator(), .verb = .test, .opts = .{} };
+    defer q.deinit();
+    try #expect(q.other_tools("--filter").ends_with("basalt test file.bsl -- name"));
+    try #expect(q.other_tools("-O2").contains("--release") and q.other_tools("--nope").len == 0);
+    q.verb = .build;
+    try #expect(q.other_tools("--filter").len == 0);
 }
