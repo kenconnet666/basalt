@@ -102,7 +102,8 @@ pub fn gpu_load_builtin(site: *const Site) *hir.Expr {
 }
 
 // 图形着色器的内建（std.gpu 包着它们）：#gpu_vertex_index() / #gpu_instance_index() 是 u32（@vertex 里），#gpu_frag_coord() 是 #Vector(4, f32)
-//（@fragment 里：窗口坐标），#gpu_set_position(v) 写 @vertex 的裁剪空间位置（#Vector(4, f32)）
+//（@fragment 里：窗口坐标），#gpu_set_position(v) 写 @vertex 的裁剪空间位置（#Vector(4, f32)）；
+// #gpu_ddx(x) / #gpu_ddy(x)：x（浮点或浮点的向量）在右边、下边那个像素上差多少，#gpu_discard()：这个像素不画了（都在 @fragment 里）
 pub fn gpu_stage_builtin(site: *const Site) *hir.Expr {
     const b = site.b;
     const n = site.n;
@@ -115,7 +116,19 @@ pub fn gpu_stage_builtin(site: *const Site) *hir.Expr {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         return intrinsic(b, tt.void_t, s, .gpu_set_position, &.{expr(b, args[0], vec4)});
     }
+    if (name == "gpu_ddx" or name == "gpu_ddy") {
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const x = check(b, args[0], null);
+        if (is_err(x.ty)) return x;
+        const e = if (x.ty.data is .vector v) v.elem else x.ty;
+        if (!e.is_float()) {
+            rep(b, "S002", args[0].span, $"'#{name}' takes an f32 or a vector of f32, found {tname(b, x.ty)}");
+            return error_expr(b, s);
+        }
+        return intrinsic(b, x.ty, s, if (name == "gpu_ddx") .gpu_ddx else .gpu_ddy, &.{x});
+    }
     if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
+    if (name == "gpu_discard") return intrinsic(b, tt.void_t, s, .gpu_discard, &.{});
     if (name == "gpu_frag_coord") return intrinsic(b, vec4, s, .gpu_frag_coord, &.{});
     return intrinsic(
         b,

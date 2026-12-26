@@ -225,6 +225,9 @@ pub const builtins = [_]Builtin{
     .{ .name = "gpu_instance_index", .run = gpu_stage_builtin },
     .{ .name = "gpu_frag_coord", .run = gpu_stage_builtin },
     .{ .name = "gpu_set_position", .run = gpu_stage_builtin },
+    .{ .name = "gpu_ddx", .run = gpu_stage_builtin },
+    .{ .name = "gpu_ddy", .run = gpu_stage_builtin },
+    .{ .name = "gpu_discard", .run = gpu_stage_builtin },
 };
 
 pub fn builtin_named(name: []const u8) ?*const Builtin {

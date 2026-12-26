@@ -368,6 +368,7 @@ pub const Intr = enum {
     gpu_sample, gpu_sample_level, // 纹理采样（@fragment 里）
     gpu_load, // 纹理按整数坐标取像素（不用采样器；OpImageFetch / textureLoad）
     gpu_vertex_index, gpu_instance_index, gpu_frag_coord, gpu_set_position, // 图形着色器的内建输入、输出（@vertex / @fragment 里用）
+    gpu_ddx, gpu_ddy, gpu_discard, // 往右、往下一个像素差多少；这个像素不画了（@fragment 里）
     cpu_supports, read_mxcsr, write_mxcsr, read_fpcr, write_fpcr,
     wasm_memory_size, wasm_memory_grow, // WebAssembly 的线性内存（64 KiB 一页）：llvm.wasm.memory.size / grow
     black_box,

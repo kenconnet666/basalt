@@ -155,6 +155,23 @@ pub fn frag_coord() #Vector(4, f32) {
     return #gpu_frag_coord();
 }
 
+// x 在右边、下边那个像素上差多少（@fragment 里；四个像素一组算的，贴图选清晰度、从位置求面的朝向时用）：x 是 f32 或者它的向量
+@inline(.always)
+pub fn ddx(x: $T) T {
+    return #gpu_ddx(x);
+}
+
+@inline(.always)
+pub fn ddy(x: $T) T {
+    return #gpu_ddy(x);
+}
+
+// 这个像素不画了（@fragment 里）：颜色、深度都不写（镂空的叶子、头发）。SPIR-V 上到这里就结束，WebGPU 上后面的照样跑完、返回什么都不算
+@inline(.always)
+pub fn discard() void {
+    #gpu_discard();
+}
+
 @inline(.always)
 pub fn position(v: #Vector(4, f32)) void {
     #gpu_set_position(v);

@@ -2788,8 +2788,9 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
 | `@vertex` / `@fragment` `pub fn f(…) R` | 图形着色器的入口（一个模块里各一个以上都行），宿主按函数名建管线 |
 | `@binding(b)`、`@group(g)`（不写是 0 号组） | 模块里的资源变量（上面两行）在描述符集里的位置 |
 | `#GpuBuffer(T, 可写)` / `#GpuTexture(T, 维)` / `#GpuSampler()` | `std.gpu` 的 `Buffer` / `RwBuffer` / `Uniform` / `Texture2D`…… / `Sampler` 包着的类型，程序里写 `gpu.` 的名字 |
-| `#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` | `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成 |
+| `#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` / `#gpu_ddx(x)` / `#gpu_ddy(x)` / `#gpu_discard()` | `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成 |
 | `#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` | 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的 |
+| `gpu.ddx(x)` / `gpu.ddy(x)`、`gpu.discard()`（`@fragment` 里，2026-12-26） | `x`（f32 或它的向量）在右边、下边那个像素上差多少：`llvm.spv.ddx` / `ddy`（`OpDPdx`），WGSL 是 `dpdx` / `dpdy`。`discard` 这个像素的颜色、深度都不写（SPIR-V 上到这里就结束，WebGPU 上后面的照样跑完，别指望哪一种）：`llvm.spv.discard`（`OpKill`）、WGSL 的 `discard`。`tests/spirv/cutout.bsl` |
 | `gpu.global_id()` / `local_id()` / `group_id()` / `num_groups()` | `#Vector(3, u32)`：`llvm.spv.thread.id` / `thread.id.in.group` / `group.id` / `num.workgroups` |
 | `gpu.barrier()` | `llvm.spv.group.memory.barrier.with.group.sync`（执行和工作组内存一起） |
 | `#sqrt`、`#sin` 这些 | LLVM 照 GLSL.std.450 出 |

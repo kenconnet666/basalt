@@ -355,6 +355,8 @@ const Gen = struct {
             .gpu_vertex_index => return "vertex_index_v",
             .gpu_instance_index => return "instance_index_v",
             .gpu_frag_coord => return "frag_coord_v",
+            .gpu_ddx => return fmt.alloc_print(self.a, $"dpdx({self.expr(args[0])})"),
+            .gpu_ddy => return fmt.alloc_print(self.a, $"dpdy({self.expr(args[0])})"),
             .sqrt, .floor, .ceil, .trunc, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .abs, .min,
             .max, .atan2, .pow, .fma => {
                 const name: []const u8 = switch (n.op) {
@@ -446,6 +448,8 @@ const Gen = struct {
             .expr => |e| {
                 if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_barrier) {
                     self.line(depth, "workgroupBarrier();");
+                } else if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_discard) {
+                    self.line(depth, "discard;");
                 } else if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_set_position) {
                     self.line(depth, fmt.alloc_print(self.a, $"position_v = {self.expr(e.data.intrinsic.args[0])};"));
                 } else if (e.data == .call) {

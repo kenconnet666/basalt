@@ -227,6 +227,18 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
             }
             return .{ .a = e.call_intrinsic("llvm.spv.resource.sample", &tys, &.{ v[0].a, v[1].a, v[2].a, offset }) };
         },
+        .gpu_ddx, .gpu_ddy, .gpu_discard => { // OpDPdx / OpDPdy；OpKill
+            if (!e.opts.platform.is_gpu() or e.opts.platform.arch != .spirv) {
+                e.not_on_target("the graphics shader builtins (std.gpu) exist only in a SPIR-V GPU module (--target=spirv-vulkan)");
+                return if (c.op == .gpu_discard) .{} else .{ .a = api.get_poison(e.mem_type(c.ty)) };
+            }
+            if (c.op == .gpu_discard) {
+                _ = e.call_intrinsic("llvm.spv.discard", &.{}, &.{});
+                return .{};
+            }
+            const name = if (c.op == .gpu_ddx) "llvm.spv.ddx" else "llvm.spv.ddy";
+            return .{ .a = e.call_intrinsic(name, &.{api.type_of(a0)}, &.{a0}) };
+        },
         .gpu_load => { // llvm.spv.resource.load.level(纹理句柄, 整数坐标, lod, 偏移)：OpImageFetch；偏移全 0
             if (!e.opts.platform.is_gpu() or e.opts.platform.arch != .spirv) {
                 e.not_on_target("texture loads (std.gpu) exist only in a SPIR-V GPU module (--target=spirv-vulkan)");
