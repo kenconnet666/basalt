@@ -117,7 +117,7 @@ pub fn kind_index(name: []const u8) ?u32 {
 // ---------------------------------------------------------------- 符号
 
 // 读不懂的一段文字里像不像声明着 name：前面是 const、var、fn、as、|，后面是冒号，或者单独是一项（枚举的成员、import 的名字）
-fn declares(text: []const u8, name: []const u8) bool {
+pub fn declares(text: []const u8, name: []const u8) bool {
     var from: usize = 0;
     while (find_word(text, name, from)) |i| {
         from = i + name.len;

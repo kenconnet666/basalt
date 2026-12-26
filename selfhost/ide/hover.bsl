@@ -598,7 +598,7 @@ fn outline_regions(an: *const Analysis, a: mem.Allocator, decl: Span, out: *RawL
 const TypeLayout = struct { head: []const u8, fields: []const []const u8 };
 
 // 声明在 decl 的那个顶层的名字指的类型（const X = struct { … }、别名、类型函数造的）
-fn type_of_decl(an: *const Analysis, decl: Span) ?*types.Type {
+pub fn type_of_decl(an: *const Analysis, decl: Span) ?*types.Type {
     if (decl.unit >= an.w.mods.len or !an.known(decl)) return null;
     const m = &an.w.mods[decl.unit];
     const i = m.syms.get(an.span_text(decl)) ?? return null;

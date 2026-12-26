@@ -1,7 +1,7 @@
 //*
 basalt test-cases [--tags=…] [--slow] [路径里的一段…]（docs/compiler.md 第 5 节）：tests/cases 下一个 .bsl 一个用例，
 按子目录分——lex/、syntax/ 只切词 / 语法分析，诊断和 // #error 的期望一条条对上；sema/ 整个检查，同上（sema/cases.bsl）；
-run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器、--profile、覆盖率、fuzz、run --hot 的写法见 Spec）。
+run/ 先查一遍（没写 // #error 的诊断、警告都算没过），再编出来跑，退出码和输出对上（// #exit、// #output；消毒器、--profile、覆盖率、fuzz、run --hot 的写法见 Spec）。
 _ 开头的文件和目录是给别的用例 import 的，有 package.jsonc 的目录只有 main.bsl 是用例。
 按标签选（std.core.test_tags：// #tags: ci, net，每项开头的名字是标签、后面可以接说明；slow 的默认不跑；--tags=ci,!slow 选）；几个用例同时跑（线程数 BASALT_TEST_JOBS，不然逻辑核数），fuzz 和 --hot 的放在最后一个个跑，
 结果按名字的顺序打。--o2-again：只把 run/ 的按 release 编、每个模块优化完再过一遍 O2 不该再变小（llvm.md 第 7 节；不跑；
@@ -367,7 +367,12 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
         ok = r.ok;
         why.append_slice(al, r.why);
     } else if (category == "run") {
-        ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
+        if (cfg.target.eql(platform.host)) { // 先整个查一遍：没写在期望里的警告也算没过（别的目标上报的不一样，不比）
+            const r = cases.check_case(g, file, false);
+            ok = r.ok or !r.loaded; // 装不进来的编的时候会说
+            if (!ok) why.append_slice(al, r.why);
+        }
+        if (ok) ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
         if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
     } else if (category == "bare") {
         if (!cfg.no_run)

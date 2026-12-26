@@ -337,15 +337,16 @@ pub fn has_infer(n0: ?*ast.Node) bool {
     }
 }
 
-// member 其实是 unit（别的包的一个文件夹的 index.bsl）旁边的文件或子文件夹、index.bsl 没把它当模块转出：给那个文件夹的名字。
-// 这时说“member 是个声明”是错的
+// member 其实是 unit（别的包的一个文件夹的 index.bsl）旁边的文件或子文件夹、index.bsl 没把它当模块转出，或者 index.bsl 里根本没有它
+// （在更里面的文件夹里：basalt.front.regions 其实是 sema/regions.bsl）：给那个文件夹的名字。这时说“member 是个声明”是错的
 fn unexported_file(c: *Checker, unit: u32, member: []const u8) ?[]const u8 {
     if (unit == no_unit) return null;
     const u = &c.w.prog.units.items[unit];
     if (!u.is_index) return null;
     const here = c.w.prog.list_dir(io.path.parent(u.path));
-    if (!here.dirs.items.contains(member) and !here.files.items.contains(fmt.alloc_print(c.al(), $"{member}.bsl")))
-        return null;
+    const beside = here.dirs.items.contains(member)
+        or here.files.items.contains(fmt.alloc_print(c.al(), $"{member}.bsl"));
+    if (!beside and declares(u.text, member)) return null;
     return u.prefix;
 }
 

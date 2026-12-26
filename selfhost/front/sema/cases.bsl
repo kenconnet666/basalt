@@ -107,7 +107,10 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
     var tt = TypeTable.init(al);
     // 照 basalt check：没人用的泛型也查
     var w = World{
-        .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .target = p.target, .unused_generics = true }
+        .a = al, .prog = &p, .types = &tt,
+        .opts = .{
+            .tests = p.tests, .target = p.target, .unused_generics = true, .nocrt = p.target.own_crt() // 编用例时就是这样
+        }
     };
     w.setup();
     check_world(&w);
@@ -230,50 +233,6 @@ fn match(expects: []Expect, line: u32, code: []const u8, message: []const u8) bo
 import std.core.testing;
 import std.diag.log;
 
-const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, fns: u32 = 0 };
-
-fn run_cases(dir: []const u8, hints: bool) !Tally {
-    const a = testing.allocator();
-    var listing = mem.Arena.init(a);
-    defer listing.deinit();
-    const entries = try io.blocking().read_dir(listing.allocator(), dir);
-    // 目录项要用到整轮结束，源码、语法树和诊断只要活到当前用例打印完。
-    var scratch = mem.Arena.init(a);
-    const al = scratch.allocator();
-    var t = Tally{};
-    for e in entries {
-        scratch.reset();
-        if (e.name[0] == '_') continue;
-        const full = io.path.join(al, dir, e.name);
-        const path = if (e.is_dir) io.path.join(al, full, "main.bsl")
-            else if (e.name.ends_with(".bsl")) full
-            else continue;
-        if (load.other_platform(al, path)) continue; // // #only: 别的平台
-        const r = check_case(al, path, hints);
-        if (!r.loaded) continue;
-        t.cases += 1;
-        t.compared += r.compared;
-        t.fns += r.checked_fns;
-        if (!r.ok) {
-            t.bad += 1;
-            log.err($"{path}:\n{r.why}");
-        }
-    }
-    log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared; {t.fns} functions checked");
-    scratch.deinit();
-    return t;
-}
-
-test "检查的用例（sema/）报的诊断和用例里的期望一条条对得上" {
-    var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
-    const al = arena.allocator();
-    const root = io.path.join(al, io.path.parent(#src().file), "../../..");
-    const t = try run_cases(io.path.join(al, root, "tests/cases/sema"), true);
-    try #expect(t.bad == 0);
-    try #expect(t.cases > 30);
-}
-
 test "按测试模式加载快照和断言，检查回显服务的清理路径" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
@@ -314,14 +273,4 @@ test "--comptime-profile：编译期求值的步数记在函数和求值的地�
         own += e.value.own;
     }
     try #expect(own != 0 and own <= st.steps);
-}
-
-@tag(.slow) // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
-test "跑的用例（run/）查完没有意外的诊断" {
-    var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
-    const al = arena.allocator();
-    const root = io.path.join(al, io.path.parent(#src().file), "../../..");
-    const t = try run_cases(io.path.join(al, root, "tests/cases/run"), false);
-    try #expect(t.bad == 0);
 }

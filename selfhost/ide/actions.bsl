@@ -148,6 +148,7 @@ pub fn changes(
     add_doc_action(an, a, unit, begin, &out);
     refactorings(an, a, unit, begin, end, &out);
     move_action(an, a, unit, begin, &out);
+    generate_action(an, a, unit, begin, &out);
     drop_param_action(an, a, unit, begin, &out);
     for *d in an.w.diags.items {
         if (d.span.unit != unit or d.span.end < begin or d.span.begin > end) continue;

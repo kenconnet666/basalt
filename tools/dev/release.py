@@ -91,19 +91,40 @@ def debugger():
     return run([sys.executable, "-X", "utf8", "tests/debug/debug.py", FAST, lldb])
 
 
+def snapshot(name):
+    """旁边一个仓库提交好的那一版，拷到 basalt-out/neighbors/<名字>：发版的时候那边可以接着改。它按相对路径依赖 ../basalt，
+    那里是一个指着这个工作树的联接——连同新的标准库、编译器的源码一起验，不是装着的上一版"""
+    import io
+    import tarfile
+    place, at = ROOT.parent / name, ROOT / "basalt-out" / "neighbors"
+    at.mkdir(parents=True, exist_ok=True)
+    if not (at / "basalt").exists():
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(at / "basalt"), str(ROOT)], check=True, capture_output=True)
+    shutil.rmtree(at / name, ignore_errors=True)
+    packed = subprocess.run(["git", "archive", "HEAD"], cwd=place, check=True, capture_output=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(packed)) as tar:
+        tar.extractall(at / name, filter="data")
+    return at / name
+
+
 def neighbors():
-    """界面库、ORM、驱动都编得过：拿新的编译器查，报出来的就是误报"""
-    out = ""
+    """界面库、ORM、驱动都编得过：拿新的编译器查提交好的那一版，报出来的就是误报，或者改了它们用着的接口"""
+    jobs = []
     for name in NEIGHBORS:
-        place = ROOT.parent / name
-        if not place.is_dir():
+        if not (ROOT.parent / name).is_dir():
             continue
-        folders = ["dom", "kit", "ide", "lang", "view", "paint", "gpu", "text", "shell", "term", "icons", "image"] \
+        place = snapshot(name)
+        folders = ["ide", "kit", "dom", "lang", "view", "paint", "gpu", "text", "shell", "term", "icons", "image"] \
             if name == "basalt-ui" else [None]
-        for f in folders:
-            code, text = run([FAST, "check", *([f] if f else [])], home=MAIN, cwd=place)
-            if code:
-                out += f"-- {name} {f or ''}\n{text[-3000:]}"
+        jobs += [(name, f, place) for f in folders]
+
+    def one(job):
+        name, f, place = job
+        code, text = run([FAST, "check", *([f] if f else [])], home=ROOT, cwd=place)
+        return f"-- {name} {f or ''}\n{text[-3000:]}" if code else ""
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        out = "".join(pool.map(one, jobs))
     return (1 if out else 0), out
 
 
@@ -127,7 +148,6 @@ CHEAP = {
 # 组：名字 → （哪些文件改了要跑（开头，空的是总要跑）, 怎么跑）。大的排在前面：几组一起跑时先开始
 FRONT, BACK, STD = ["selfhost/front", "selfhost/syntax"], ["selfhost/llvm", "selfhost/abi", "std/diag/runtime"], ["std/"]
 GROUPS = {
-    "cases-front-slow": (FRONT, basalt("test", "selfhost/front/sema/cases.bsl", "--slow")),
     "codegen": (FRONT + BACK + STD, python("tests/codegen/check.py", FAST.as_posix())),
     "debug": (BACK + ["selfhost/link", "std/diag", "tests/debug", "tools/check/hot.py"], debugger),
     "cases-wasi": (STD + BACK, wasi),

@@ -121,7 +121,8 @@ fn only_memory(w: *World, t: *Type) bool {
     return true;
 }
 
-fn takes_allocator(d: *const ast.FnDecl) bool {
+/// 这个函数收不收分配器（照声明上写的认）
+pub fn takes_allocator(d: *const ast.FnDecl) bool {
     for p in d.params {
         const t = p.ty ?? continue;
         const name = switch (t.data) { .ident => |n| n, .field => |f| f.name, else => continue };

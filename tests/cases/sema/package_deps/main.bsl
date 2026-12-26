@@ -3,6 +3,7 @@ import lib.hidden; // #error(S012): module 'lib' has no 'hidden'
 import lib.hidden.h; // #error(S004): doesn't export a module 'hidden'
 import lib.{secret}; // #error(S017): 'secret' is not pub
 import lib.{shown};
+import lib.deeper.{thing}; // #error(S004): doesn't export a module 'deeper'
 import nope.x; // #error(S004): unknown package 'nope'
 
 pub fn main() void {
