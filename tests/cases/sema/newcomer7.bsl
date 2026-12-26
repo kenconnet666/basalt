@@ -9,7 +9,29 @@ fn inc(x: i32) i32 {
     return x + 1;
 }
 
+@layout(.c) // #error(S025): a struct is laid out like C's already: drop '@layout'
+const Header = struct { kind: u16, size: u32 };
+
+fn half(x: $T) T {
+    return x / 2;
+}
+
+fn a_number() i32 {
+    return 2;
+}
+
+fn pair_of(x: i32) .{ i32, bool } {
+    return .{ x + 1, x > 0 };
+}
+
 pub fn main() void {
+    io.println($"{half(3.0)}"); // #error(S026): can't infer the type of 'x': give the literal a type, e.g. '3.0 as f64'
+    const loud = 3 > a_number();
+    const gain = if (loud) 1.0 else 0.45; // #error(S006): both branches are literals, so 'gain' needs a type: 'const gain: f64 = …'
+    io.println($"{gain}");
+    const p = pair_of(3);
+    io.println($"{p[0]} {p.1}"); // #error(S002): a tuple's elements are taken with '.0', not '[…]'
+    io.println($"{Header{ .kind = 1, .size = 2 }.size}");
     const s = "角亢氐";
     for c in s.chars() { io.print($"{c}"); } // #error(S012): text is UTF-8 bytes: 'for c in text.chars(s)' goes by code points
     io.println($"{twice(&inc, 1)}"); // #error(S016): a function is already a value: write its name without the '&'

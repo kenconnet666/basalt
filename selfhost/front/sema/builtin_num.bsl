@@ -61,7 +61,8 @@ pub fn on_arith(site: *const Site) *hir.Expr {
     return intrinsic(b, tt.optional(a.ty), s, op, &.{ a, c });
 }
 
-fn branches_literal(n: *ast.Node) bool {
+/// 每一支都是字面量的 if（一层层套着也算）：自己没有类型，要写在外面
+pub fn branches_literal(n: *ast.Node) bool {
     if (n.data != .if_expr) return false;
     const i = n.data.if_expr;
     const other = i.otherwise ?? return false;

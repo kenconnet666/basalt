@@ -1364,12 +1364,14 @@ pub fn fn_instance(
                 if (types.has_error(c.ty)) return null;
             }
             var who: []const u8 = v;
+            var literal: ?*hir.Expr = null;
             for p, i in f.params, [0..) {
                 var mine: RawList([]const u8) = .{};
                 defer mine.deinit(a);
                 infer_vars(p.ty, &mine, a);
                 if (!mine.items.contains(v)) continue;
                 who = p.name;
+                if (checked[i]) |c1| { if (c1.ty.is_untyped()) literal = c1; }
                 // Box($T) 对上的不是 Box 的实例：别的类型，或者 Box 是类型函数、返回的是别处声明的类型
                 const callee = constructor_name(p.ty.!) ?? break;
                 var got = if (checked[i]) |c0| c0.ty else break;
@@ -1382,7 +1384,16 @@ pub fn fn_instance(
                 );
                 return null;
             }
-            rep(b, "S026", at, $"can't infer the type of '{who}': give the literal a type, e.g. '3 as i32'");
+            // 照写的那个字面量举例：half(3.0) → 3.0 as f64
+            const text = if (literal) |x| n_text(b, .{ .begin = x.span.begin, .end = x.span.end }) else "";
+            const ty: []const u8 = if (literal != null and literal.ty.data == .untyped_float) "f64" else "i32";
+            const shown = if (text.len == 0 or text.len > 24) "3" else text;
+            rep(b, "S026", at, $"can't infer the type of '{who}': give the literal a type, e.g. '{shown} as {ty}'");
+            if (literal != null and text.len != 0) {
+                const end = Span{ .unit = b.at(at).unit, .begin = literal.span.end, .end = literal.span.end };
+                const new = fmt.alloc_print(b.al(), $" as {ty}");
+                b.x.c.guess(fmt.alloc_print(b.al(), $"write '{text}{new}'"), end, new);
+            }
             return null;
         }
         key_args.push(bound_v);

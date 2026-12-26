@@ -1768,6 +1768,20 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             b.ct_values.put(b.al(), l, type_value(b, lt, value.span));
             return st(b, n.span, .{ .block = new_block(b, n.span) });
         } else {
+            if (t == null and branches_literal(value) and !n_text(b, value.span).contains("'")) {
+                // const k = if (on) 1.0 else 0.45;：说到底是这个名字要写类型
+                const ty: []const u8 = if (n_text(b, value.span).contains(".")) "f64" else "i32";
+                const word: []const u8 = if (v.is_const) "const" else "var";
+                rep(
+                    b, "S006", value.span,
+                    $"both branches are literals, so '{v.name}' needs a type: '{word} {v.name}: {ty} = …'"
+                );
+                const at = b.at(.{ .begin = v.name_span.end, .end = v.name_span.end });
+                const new = fmt.alloc_print(b.al(), $": {ty}");
+                b.x.c.guess(fmt.alloc_print(b.al(), $"write '{v.name}{new}'"), at, new);
+                declare_local(b, v.name, v.name_span, b.tt().error_t, false).used = true;
+                return null;
+            }
             const e = if (is_tuple_alias(b.x.c, v)) type_value(b, resolve_type(b.ctx(), value), value.span)
                 else expr(b, value, t);
             init = e;

@@ -2249,10 +2249,10 @@ fn layout_attr(x: Ctx, t: *Type, a: ast.Attr) void {
     const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
     const kind = el ?? "";
     if (kind != "packed" and kind != "std430" and kind != "std140" and kind != "scalar") {
-        report(
-            x, "S025", a.span,
-            $"'@layout' takes .packed (bytes without padding), .std430, .std140 or .scalar (laid out like a GPU buffer)"
-        );
+        const as_c = kind in .{ "c", "C", "extern", "extern_", "sequential", "Sequential" }; // repr(C)、StructLayout
+        const how = if (as_c) "a struct is laid out like C's already: drop '@layout'"
+            else "'@layout' takes .packed (bytes without padding), .std430, .std140 or .scalar (laid out like a GPU buffer)";
+        report(x, "S025", a.span, $"{how}");
         return;
     }
     if (t.data != .struct_ or container(t).packed) {

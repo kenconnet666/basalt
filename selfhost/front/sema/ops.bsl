@@ -403,7 +403,23 @@ pub fn elements_field(t: *const Type) ?[]const u8 {
 // 这个类型不能这么下标：说它该怎么写
 fn no_index(b: *Body, t: *Type, n: *ast.Node, ix: ast.IndexExpr) void {
     const nt = t.named().!;
-    if (nt.ops.contains("operator[]")) {
+    if (t.data == .struct_ and t.data.struct_.structural()) { // 元组：t[0] 写成 t.0（同一格的类型编译时就要知道，所以不是下标）
+        const at = if (ix.index.data == .int_lit) ix.index.data.int_lit else "0";
+        rep(
+            b, "S002", n.span,
+            $"a tuple's elements are taken with '.{at}', not '[…]' (or unpack it: 'const .{{ a, b }} = …')"
+        );
+        if (ix.index.data == .int_lit and ix.more.len == 0) {
+            const whole = b.at(n.span);
+            const base = b.at(ix.base.span);
+            const new = fmt.alloc_print(b.al(), $".{at}");
+            b.x.c.fix(
+                fmt.alloc_print(b.al(), $"write '{new}'"),
+                .{ .unit = whole.unit, .begin = base.end, .end = whole.end },
+                new
+            );
+        }
+    } else if (nt.ops.contains("operator[]")) {
         rep(b, "S012", n.span, $"{nt.display} has no 'operator[]' taking these indices");
     } else if (elements_field(t)) |in| { // List：下标写在它的 items 上
         rep(b, "S002", n.span, $"can't index {nt.display} itself: its elements are in '.{in}', write '.{in}[i]'");
