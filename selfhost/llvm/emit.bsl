@@ -734,10 +734,27 @@ pub const Emitter = struct {
     pub fn gpu_buffer_type(self: *Emitter, g: types.GpuBufferInfo) *llvm.Type {
         if (self.opts.platform.arch == .amdgcn) return self.api.pointer_type_in_context(self.ctx, 1); // AMD：global（addrspace(1)）里的地址
         // uniform 块：Uniform（2），内容是一个 T（[1 x T]：getpointer 下标 0 取它；std140 的布局由后端按成员对齐出）
-        var tps = [_]?*llvm.Type{self.api.array_type2(self.mem_type(g.elem), if (g.uniform) 1 else 0)};
+        var tps = [_]?*llvm.Type{self.api.array_type2(self.unnamed(self.mem_type(g.elem)), if (g.uniform) 1 else 0)};
         var ints = [_]u32{ if (g.uniform) 2 else 12, if (g.writable) 1 else 0 };
         const name = "spirv.VulkanBuffer";
         return self.api.target_ext_type_in_context(self.ctx, name.ptr, &tps, 1, &ints, 2);
+    }
+
+    // 去掉名字的同一个结构体。缓冲的句柄用它：LLVM 链接几个模块时把样子一样的两个具名结构体（两种都是三个 vec4 的）并成一个，
+    // 句柄的内建函数名里带着类型名，改名撞上就崩（IRMover，23.1.7；2026-12-26 引擎的着色器分成两个文件时撞到的）
+    fn unnamed(self: *Emitter, t: *llvm.Type) *llvm.Type {
+        const api = self.api;
+        switch (api.get_type_kind(t)) {
+            .array => return api.array_type2(self.unnamed(api.get_element_type(t).!), api.get_array_length2(t)),
+            .struct_ => {},
+            else => return t
+        }
+        var parts = List(?*llvm.Type).init(self.a);
+        defer parts.deinit();
+        for i in [0 as u32 .. api.count_struct_element_types(t)) {
+            parts.push(self.unnamed(api.struct_get_type_at_index(t, i)));
+        }
+        return api.struct_type_in_context(self.ctx, parts.items.ptr, parts.items.len as u32, api.is_packed_struct(t));
     }
 
     // 纹理、采样器的句柄类型：target("spirv.Image", float, 1（2D）, 2（深度未知）, 0, 0, 1（采样的）, 0) / target("spirv.Sampler")（同 clang 的 HLSL 的 Texture2D、SamplerState）

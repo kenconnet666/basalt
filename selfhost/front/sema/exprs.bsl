@@ -1501,11 +1501,11 @@ fn operand_hint(n: *ast.Node, hint: ?*Type) ?*Type {
     return if (t.is_float() and literal_tree(n)) null else t;
 }
 
-// 向量的另一边要什么类型：多半照向量（v * .{ 1, 2, 3 } 要它），两支都看得出是数的 if（v * (if (c) 1.0 else 0.5)）要一个分量的，
+// 向量的另一边要什么类型：多半照向量（v * .{ 1, 2, 3 } 要它），有一支看得出是数的 if（v * (if (c) shade(p) else 1.0)）要一个分量的，
 // 再广播——不然每一支都被要求是向量（2026-12-26，写着色器时撞到的）
 fn beside_vector(b: *Body, n: *ast.Node, vt: *Type) *Type {
     if (n.data is .if_expr x) if (x.otherwise) |other| {
-        if (scalar_side(b, x.then) and scalar_side(b, other)) return vt.data.vector.elem;
+        if (scalar_side(b, x.then) or scalar_side(b, other)) return vt.data.vector.elem;
     };
     return vt;
 }

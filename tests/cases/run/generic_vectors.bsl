@@ -4,6 +4,7 @@
 // #output: cells 6 2 3
 // #output: outer 3 8 12
 // #output: beside 0.5 1 1.5 -2 -4 -6 4 5 6
+// #output: half literal 32 64
 import std.io;
 
 fn lanes(v: #Vector($N, $T)) usize {
@@ -40,5 +41,7 @@ pub fn main() void {
     const dim = u * (if (k > 3) 1.0 else 0.5);
     const back = u * (if (k > 1) -k else k);
     const pick = u * 0 + (if (k > 1) w else u);
+    const lit = u * (if (k > 1) dot(u, w) else 1.0); // 一支是数、一支是调用
     io.println($"beside {dim.x} {dim.y} {dim.z} {back.x} {back.y} {back.z} {pick.x} {pick.y} {pick.z}");
+    io.println($"half literal {lit.x} {lit.y}");
 }

@@ -371,8 +371,9 @@ jobs:
         run: |
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/flow.bsl --target=spirv-vulkan --out-dir=basalt-out/fl
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/rays.bsl --target=spirv-vulkan --out-dir=basalt-out/ry
+          BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/alike.bsl --target=spirv-vulkan --out-dir=basalt-out/al
           sudo apt-get install -y -qq spirv-tools
-          for f in $(find basalt-out/spv basalt-out/ub basalt-out/tx basalt-out/qd basalt-out/fl basalt-out/ry -name '*.spv'); do
+          for f in $(find basalt-out/spv basalt-out/ub basalt-out/tx basalt-out/qd basalt-out/fl basalt-out/ry basalt-out/al -name '*.spv'); do
             spirv-val --target-env vulkan1.3 "$f"
             if spirv-dis "$f" | grep -q "OpCapability Int"; then echo "$f: declares Int8 / Int16 / Int64"; exit 1; fi
             echo "ok $f"
