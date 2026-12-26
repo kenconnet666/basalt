@@ -770,13 +770,21 @@ fn directly_equal(t: *const Type) bool {
         or types.is_string(t);
 }
 
+// 逐个比才知道的：向量（每个分量都一样）、数组、元组
+fn spread_out(t: *const Type) bool {
+    return t.data == .vector or t.data == .array or (t.data == .struct_ and t.data.struct_.structural());
+}
+
 // 可空里面的值能不能比：上面那些，或者类型自己写了 ==（@derive(.eq) 也算）
-fn payload_equal(t: *Type) bool {
-    return directly_equal(t) or op_type(t, &.{"operator=="}) != null;
+fn payload_equal(b: *Body, t: *Type, span: ast.Span) bool {
+    if (directly_equal(t) or op_type(t, &.{"operator=="}) != null) return true;
+    const probe = mk(b, t, span, .undef);
+    return spread_out(t) and value_eq(b, probe, probe, span) != null;
 }
 
 fn same_payload(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) *hir.Expr {
     if (directly_equal(x.ty)) return number_compare(b, .eq, x, y, span);
+    if (spread_out(x.ty)) return value_eq(b, x, y, span) ?? error_expr(b, span);
     // 类型有名字但没写 ==：照不带可空时那样报（以前不报、留下一个出错的表达式，生成的 IR 不合法）
     return overloaded_binary(b, "operator==", x, y, span, span) ?? no_op(b, x.ty, "operator==", span, y);
 }
@@ -789,7 +797,7 @@ fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.
     if (xo == plain_optional(y.ty)) return null;
     const payload = if (xo) x.ty.data.optional else y.ty.data.optional;
     const plain = if (xo) y else x;
-    if (!payload_equal(payload) or (plain.ty != payload and !plain.ty.is_untyped())) return null;
+    if (!payload_equal(b, payload, span) or (plain.ty != payload and !plain.ty.is_untyped())) return null;
     const tt = b.tt();
     const pre = new_block(b, span);
     const lhs = hoist(b, if (xo) x else coerce(b, x, payload), pre, "__left");
@@ -810,7 +818,7 @@ fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.
 
 fn both_optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
     const payload = x.ty.data.optional;
-    if (!payload_equal(payload)) return null;
+    if (!payload_equal(b, payload, span)) return null;
     const t = b.tt().bool_t;
     const pre = new_block(b, span);
     const lhs = hoist(b, x, pre, "__left");
@@ -1698,7 +1706,8 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         x = y;
         y = z;
     }
-    if (x.ty.data == .vector or y.ty.data == .vector) return vector_compare(b, c, x, y, n.span, bin.op_span); // 得到 bool 向量
+    if ((x.ty.data == .vector or y.ty.data == .vector) and !(eq_ne and (plain_optional(x.ty) or plain_optional(y.ty))))
+        return vector_compare(b, c, x, y, n.span, bin.op_span); // 得到 bool 向量（一边是可空的：下面，得到一个 bool）
     // ?*T 和 ?*T / *T 比地址：可选的指针就是可空的指针，没有值的是 null（同 Zig、C 里比两个指针）
     const o: ?*Type = if (x.ty.is_optional_pointer()) x.ty else if (y.ty.is_optional_pointer()) y.ty else null;
     if (eq_ne and o != null) {

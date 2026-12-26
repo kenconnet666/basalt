@@ -672,6 +672,15 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
         }
         return all ?? mk(b, tt.bool_t, span, .{ .bool_ = true });
     }
+    if (t.data == .vector) { // 每个分量都一样（矩阵当一串数比）
+        const v = t.data.vector;
+        if (!v.elem.is_numeric() and v.elem.data != .bool_) return null;
+        const flat = tt.vector(v.elem, v.len, 0);
+        const px = if (v.rows > 0) mk(b, flat, span, .{ .cast = .{ .kind = .reinterpret, .value = x } }) else x;
+        const py = if (v.rows > 0) mk(b, flat, span, .{ .cast = .{ .kind = .reinterpret, .value = y } }) else y;
+        const lanes = mk(b, tt.vector(tt.bool_t, v.len, 0), span, .{ .compare = .{ .op = .eq, .lhs = px, .rhs = py } });
+        return intrinsic(b, tt.bool_t, span, .reduce_and, &.{lanes});
+    }
     if (t.data == .slice) { // 一样长、逐个元素一样（字符串在上面）：元素比得了才行
         const probe = mk(b, t.data.slice.elem, span, .undef);
         if (value_eq(b, probe, probe, span) == null) return null;

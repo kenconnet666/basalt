@@ -252,8 +252,9 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                     fmt.alloc_print(m.al(), $"change to '{own}'"),
                     .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, own
                 );
-            } else if (builtin_loosely(name) != null and (like.len == 0 or ascii.is_upper(name[0]))) {
-                // math.max(a, b)、math.sqrt(x)、math.Sqrt(x)：别的语言里在库里、这里是内建
+            } else if (builtin_loosely(name) != null
+                    and (like.len == 0 or ascii.is_upper(name[0]) or builtin_loosely(name).!.name == name)) {
+                // math.max(a, b)、math.sqrt(x)、math.Sqrt(x)：别的语言里在库里、这里是内建；一模一样的（math.atan2）比模块里长得像的（atanh）准
                 const own = builtin_loosely(name).!.name;
                 m.err(
                     "S012", at,

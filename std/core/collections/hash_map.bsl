@@ -169,7 +169,7 @@ pub const HashMap(K: type, V: type) = struct {
             var m = match_byte(group, h2);
             while (m != 0) : (m &= m - 1) {
                 const i = (g << 3) + first(m);
-                if (self.slots[i].key == k) return i;
+                if (alike(self.slots[i].key, k)) return i;
             }
             if (match_empty(group) != 0) return null;
             step += 1;

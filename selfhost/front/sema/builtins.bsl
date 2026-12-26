@@ -1058,6 +1058,19 @@ pub fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Ex
         if (hash_of(b, mk(b, t.data.array.elem, span, .undef), span, new_block(b, span)) == null) return null;
         return hash_of(b, array_slice(b, steady(b, x, pre, "__hash"), span), span, pre);
     }
+    if (t.data == .vector) { // 逐个分量混在一起（F3 能当 HashMap 的键、放进 @derive(.hash) 的结构体）
+        const v = t.data.vector;
+        const base = hoist(b, x, pre, "__hash_vec");
+        var h: ?*hir.Expr = null;
+        for i in [0..v.len) {
+            const lane = mk(b, v.elem, span, .{ .index = .{
+                .base, .index = mk(b, tt.usize_t(), span, .{ .int = i as i512 }), .checked = false
+            } });
+            const one = hash_of(b, lane, span, pre) ?? return null;
+            h = if (h) |prev| mk(b, u64_t, span, .{ .hash = .{ .kind = .mix, .a = prev, .b = one } }) else one;
+        }
+        return h;
+    }
     if (t.data == .slice) { // 长度和逐个元素的混在一起
         if (hash_of(b, mk(b, t.data.slice.elem, span, .undef), span, new_block(b, span)) == null) return null;
         return slice_helper(b, "hash", &.{x}, span);

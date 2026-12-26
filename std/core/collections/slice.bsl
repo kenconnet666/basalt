@@ -32,7 +32,7 @@ pub fn index_of(xs: []const $T, x: T) ?usize {
         }
     }
     while (i < xs.len) : (i += 1) {
-        if (xs[i] == x) return i;
+        if (alike(xs[i], x)) return i;
     }
     return null;
 }
@@ -49,11 +49,21 @@ fn simd_width(T: type) usize {
     }
 }
 
+// 两个元素一不一样：向量是每个分量都一样（它的 == 给的是掩码），别的就是 ==
+@inline(.always)
+pub fn alike(x: $T, y: T) bool {
+    if (comptime #type_kind(T) == .vector) {
+        return #reduce_and(x == y);
+    } else {
+        return x == y;
+    }
+}
+
 pub fn last_index_of(xs: []const $T, x: T) ?usize {
     var i = xs.len;
     while (i > 0) {
         i -= 1;
-        if (xs[i] == x) return i;
+        if (alike(xs[i], x)) return i;
     }
     return null;
 }
@@ -69,7 +79,7 @@ pub fn count(xs: []const $T, x: T) usize {
         while (i + w <= xs.len) : (i += w) n += #pop_count(#bitmask(#load(V, xs[i..].ptr) == want));
     }
     while (i < xs.len) : (i += 1) {
-        if (xs[i] == x) n += 1;
+        if (alike(xs[i], x)) n += 1;
     }
     return n;
 }
@@ -78,7 +88,7 @@ pub fn count(xs: []const $T, x: T) usize {
 pub fn eql(xs: []const $T, ys: []const T) bool {
     if (xs.len != ys.len) return false;
     for x, y in xs, ys {
-        if (x != y) return false;
+        if (!alike(x, y)) return false;
     }
     return true;
 }
