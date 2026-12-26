@@ -2314,6 +2314,16 @@ fn literal_like(n: *ast.Node) bool {
     }
 }
 
+// 里面有没有这样的 if / switch：分支带着自己的类型（不全是字面量）
+fn typed_branches(n: *ast.Node) bool {
+    return switch (n.data) {
+        .if_expr, .switch_expr => !literal_like(n),
+        .unary => |u| typed_branches(u.operand),
+        .binary => |x| typed_branches(x.lhs) or typed_branches(x.rhs),
+        else => false,
+    };
+}
+
 fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     return convert(b, n.span, a.value, resolve_type(b.ctx(), a.ty));
 }
@@ -2321,12 +2331,12 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
 /// value 转换成 to（value as to）；span 是整个表达式
 pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr {
     // 数和向量：目标类型当期望，字面量落在它上（1 as u64、(if (c) 1 else 0) as i64）；
-    // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）
+    // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）；
+    // 夹在算式里的也算（((if (c) x else y * 2) * 255 + 0.5) as u8）
     const numeric = to.is_numeric() or to.data == .vector;
-    const branches = value.data == .if_expr or value.data == .switch_expr;
     const hinted = value.data == .anon_init or value.data == .enum_lit or value.data == .null_lit; // .{ .int = 5 } as Value、null as ?T
     if (hinted and !is_err(to)) return coerce(b, check(b, value, to), to);
-    const e = check(b, value, if (numeric and (!branches or literal_like(value))) to else null);
+    const e = check(b, value, if (numeric and !typed_branches(value)) to else null);
     const from = e.ty;
     if (is_err(to) or is_err(from)) return error_expr(b, span);
     if (from == to) return e;
@@ -2734,8 +2744,12 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
     }
     if (t.data == .pointer and !t.data.pointer.many) {
         const e = t.data.pointer.elem;
-        if (e.data == .struct_ or e.data == .union_ or e.data == .array or (e.data == .enum_ and e.data.enum_.flags)) {
-            base = mk_at(b, e, base.span, .{ .deref = base }); // 经指针取字段：自动解引用
+        if (e.data == .struct_
+                or e.data == .union_
+                or e.data == .array
+                or e.data == .vector
+                or (e.data == .enum_ and e.data.enum_.flags)) {
+            base = mk_at(b, e, base.span, .{ .deref = base }); // 经指针取字段、向量的分量：自动解引用
             t = e;
         }
     }
