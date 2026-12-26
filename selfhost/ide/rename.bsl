@@ -14,6 +14,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.front.checker.{Span};
 import basalt.front.code_index.{Ref, SymbolKind};
+import .move.{NewFile};
 import .analysis.{Analysis};
 import std.lsp.protocol;
 
@@ -294,6 +295,35 @@ pub fn workspace_edit(
         files.push(.{ .key = lsp.path_to_uri(a, an.path_of(u)).!, .value = .{ .array = list.to_owned_slice() } });
     }
     return .{ .changes = .{ .object = files.to_owned_slice() } };
+}
+
+/// 连着新建一个文件的：documentChanges——先建、写进字，再改别的（建了的在别的改动前面，撤销是一步）
+pub fn workspace_edit_with(
+    an: *const Analysis, a: mem.Allocator, f: *const NewFile, edits: []const RenameEdit, enc: Encoding
+) protocol.WorkspaceEdit {
+    const uri = lsp.path_to_uri(a, f.path).!;
+    var steps = List(protocol.WorkspaceEditDocumentChangesItem).init(a);
+    steps.push(.{ .create_file = .{ .uri } });
+    const start = protocol.Position{ .line = 0, .character = 0 };
+    const text = protocol.TextEdit{ .range = .{ .start, .end = start }, .new_text = f.text };
+    steps.push(.{ .text_document_edit = .{
+        .text_document = .{ .uri, .version = null },
+        .edits = mem.dupe(a, protocol.TextDocumentEditEditsItem, &.{.{ .text_edit = text }})
+    } });
+    var units = List(u32).init(a);
+    defer units.deinit();
+    for e in edits { if (!units.items.contains(e.at.unit)) units.push(e.at.unit); }
+    for u in units.items {
+        var list = List(protocol.TextDocumentEditEditsItem).init(a);
+        for e in edits {
+            if (e.at.unit == u) list.push(.{ .text_edit = .{ .range = an.range(e.at, enc), .new_text = e.text } });
+        }
+        steps.push(.{ .text_document_edit = .{
+            .text_document = .{ .uri = lsp.path_to_uri(a, an.path_of(u)).!, .version = null },
+            .edits = list.to_owned_slice()
+        } });
+    }
+    return .{ .document_changes = steps.to_owned_slice() };
 }
 
 // ---------------------------------------------------------------- 测试

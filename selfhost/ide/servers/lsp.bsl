@@ -113,6 +113,7 @@ pub const Server = struct {
     worker: ?thread.Thread(void) = null,
     srv: ?*lsp.Server = null,
     snippets: bool = false, // 客户端认补全里的片段（$1、${1:名字}）
+    creates: bool = false, // 客户端的改动里能新建文件
     watch: bool = false, // 客户端能动态注册 workspace/didChangeWatchedFiles
     // 文件都关了也留着的最近几份分析（table_lock 管；新的在后）：同一代里再打开它装着的文件直接用（关掉再打开、换着看文件、LSP 扫描）。
     // initializationOptions.keepAnalyses 改（0 是不留）；一份整个 std 的分析几百 MB 到 1 GB
@@ -208,6 +209,9 @@ pub const Server = struct {
     pub fn capabilities(self: *Server, p: *const lsp.protocol.InitializeParams) lsp.protocol.ServerCapabilities {
         if (p.capabilities.workspace) |w| {
             if (w.did_change_watched_files) |f| self.watch = f.dynamic_registration ?? false;
+            if (w.workspace_edit) |e| if (e.document_changes ?? false) {
+                for x in e.resource_operations ?? &.{} { if (x == "create") self.creates = true; }
+            };
         }
         if (p.capabilities.text_document) |t| if (t.completion) |k| if (k.completion_item) |i| {
             self.snippets = i.snippet_support ?? false;
@@ -498,7 +502,7 @@ pub const Server = struct {
             var g = self.session_lock.lock(self.fs); // 会话里留着没读进来的文件的名单（加上 import 用）
             const list = queries.code_actions(
                 an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc,
-                &self.session.outlines
+                &self.session.outlines, self.creates
             );
             g.deinit();
             req.reply(list) catch {};

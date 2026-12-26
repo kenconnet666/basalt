@@ -1179,6 +1179,11 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     return error_expr(b, n.span);
 }
 
+// 左边是能写的切片时，右边照只读的查：只是比一比（xs == (if (on) "a" else "b")），不管写不写得了
+fn readable(b: *Body, t: *Type) *Type {
+    return if (t.data is .slice s and !s.is_const) b.tt().slice(s.elem, true) else t;
+}
+
 // 整个写在 comptime 后面的（comptime base ++ css(…)）：两边的函数调用也现在就算，不用各写一个 comptime
 fn joined_side(b: *Body, n: *ast.Node) *hir.Expr {
     const e = ct_joined(b, check(b, n, null));
@@ -1551,7 +1556,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     }
     // ?T 和 .名字、字面量比：照 T 查
     const like = if (eq_ne and plain_optional(x.ty)) x.ty.data.optional else x.ty;
-    var y = check(b, second, if (x.ty.is_untyped()) null else like);
+    var y = check(b, second, if (x.ty.is_untyped()) null else readable(b, like));
     if (eq_ne and b.query_cmp == 0 and plain_optional(x.ty) and y.ty == x.ty.data.optional) { // ?T == T，T 写了 ==
         if (optional_equal(b, c, x, y, n.span)) |r| return r;
     }

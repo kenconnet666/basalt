@@ -715,6 +715,13 @@ pub const Tools = struct {
                 return;
             }
             const c = list[(k - 1) as usize];
+            if (c.create) |f| {
+                out.add($"new file {self.shown(a, f.path)}");
+                io.write_file(self.fs, f.path, f.text) catch {
+                    out.fail($"error: can't write {self.shown(a, f.path)}");
+                    return;
+                };
+            }
             for e in c.edits { out.add($"{self.where(a, an, e.at)}: {describe(an, a, e)}"); }
             self.apply_edits(a, an, c.edits, out);
             if (!out.failed) out.add($"applied: {c.title}");
@@ -722,6 +729,7 @@ pub const Tools = struct {
         }
         for c, i in list, [1..) {
             out.add($"{i}. [{c.kind}] {c.title}");
+            if (c.create) |f| out.add($"    new file {self.shown(a, f.path)}");
             for e in c.edits { out.add($"    {self.where(a, an, e.at)}: {describe(an, a, e)}"); }
         }
         if (list.len == 0) out.add($"(no fixes or refactorings here)");

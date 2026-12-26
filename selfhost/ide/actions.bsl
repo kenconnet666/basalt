@@ -14,7 +14,9 @@ import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
 import .analysis.{Analysis, diagnostic};
 import .importing;
 import .importing.{Outlines};
+import .move.{NewFile, move_action};
 import .refactor.{line_indent, refactorings};
+import .signature.{drop_param_action};
 import std.lsp.protocol;
 
 pub const Action = protocol.CodeAction;
@@ -22,10 +24,11 @@ pub const Action = protocol.CodeAction;
 // 一个快速修复 / 重构：字节偏移的改动（LSP 的 codeAction 换成 WorkspaceEdit；给代理的 actions 直接套上）
 pub const Change = struct {
     title: []const u8,
-    kind: []const u8, // quickfix、refactor.rewrite、refactor.extract
+    kind: []const u8, // quickfix、refactor.rewrite、refactor.extract、refactor.move
     preferred: bool = false, // 诊断自己带的改法
     diag: ?*const Diag = null, // 修的是哪条（检查器的）诊断
     edits: []const RenameEdit,
+    create: ?NewFile = null, // 另外新建一个文件：不会建的客户端不给这一项（只套 edits 会丢东西）
     fresh: []const u8 = "" // 新起的名字（抽成常量、函数）：编辑器套上以后接着让人改名
 };
 
@@ -146,6 +149,8 @@ pub fn changes(
     var out: RawList(Change) = .{};
     add_doc_action(an, a, unit, begin, &out);
     refactorings(an, a, unit, begin, end, &out);
+    move_action(an, a, unit, begin, &out);
+    drop_param_action(an, a, unit, begin, &out);
     for *d in an.w.diags.items {
         if (d.span.unit != unit or d.span.end < begin or d.span.begin > end) continue;
         for fix in d.fixes.items {
@@ -234,28 +239,30 @@ pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32, kept: ?*Outlines 
     return out.to_owned_slice(a);
 }
 
-// LSP 的 textDocument/codeAction：changes 换成协议的写法
+// LSP 的 textDocument/codeAction：changes 换成协议的写法。creates：客户端说会新建文件（workspaceEdit.resourceOperations 里有 create）
 pub fn code_actions(
-    an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding, kept: ?*Outlines = null
+    an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding, kept: ?*Outlines = null,
+    creates: bool = false
 ) []Action {
-    const list = changes(an, a, unit, begin, end, kept);
-    const out = mem.alloc(a, Action, list.len);
-    for c, i in list, [0..) {
+    var out = List(Action).init(a);
+    for c in changes(an, a, unit, begin, end, kept) {
+        if (c.create != null and !creates) continue;
         var diags: ?[]protocol.Diagnostic = null;
         if (c.diag) |d| {
             const ds = mem.alloc(a, protocol.Diagnostic, 1);
             ds[0] = diagnostic(an, a, d, enc).!;
             diags = ds;
         }
-        out[i] = .{
+        out.push(.{
             .title = c.title,
             .kind = c.kind,
             .is_preferred = if (c.preferred) true else null,
             .diagnostics = diags,
-            .edit = workspace_edit(an, a, c.edits, enc)
-        };
+            .edit = if (c.create) |f| workspace_edit_with(an, a, &f, c.edits, enc)
+                else workspace_edit(an, a, c.edits, enc)
+        });
     }
-    return out;
+    return out.to_owned_slice();
 }
 
 // ---------------------------------------------------------------- 测试
