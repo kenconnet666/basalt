@@ -869,6 +869,13 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
         rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}: {how}");
         return false;
     }
+    if (is_float and op == .rem) {
+        rep(
+            b, "S002", span,
+            $"'%' needs integers, found {tname(b, t)}: for floats write 'x.wrap(y)' (the result is in [0, y))"
+        );
+        return false;
+    }
     const unwrap = switch (t.data) { // 里面是数：差的是先把它取出来
         .optional => " (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')",
         .error_union => " (it may be an error: handle it with 'try', 'catch' or '.!')",

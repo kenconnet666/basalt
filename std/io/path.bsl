@@ -135,6 +135,30 @@ pub fn absolute(a: mem.Allocator, p: []const u8) ![]u8 {
     return normalize(a, whole);
 }
 
+// 从文件夹 from 走到 to 的相对路径（两个都是 absolute / normalize 规整过的），同一处是 "."；不在一个盘上没有相对路径，给 to 本身
+pub fn relative(a: mem.Allocator, from: []const u8, to: []const u8) []u8 {
+    // 一样的开头有多长：只在整段（分隔符、结尾）上断
+    var same: usize = 0;
+    for i in [0 .. #min(from.len, to.len) + 1) {
+        const at_from = i == from.len or is_sep(from[i]);
+        const at_to = i == to.len or is_sep(to[i]);
+        if (at_from and at_to) same = i;
+        if (i == from.len or i == to.len or from[i] != to[i]) break;
+    }
+    if (same == 0 and !(is_absolute(from) and is_absolute(to) and is_sep(from[0]) and is_sep(to[0]))) {
+        if (is_absolute(to)) return mem.dupe(a, u8, to);
+    }
+    var out = List(u8).init(a);
+    var parts = from[same..].split("/");
+    while (parts.next()) |seg| { if (seg.len != 0 and seg != ".") out.append_slice("../"); }
+    var down = to[same..];
+    while (down.len != 0 and is_sep(down[0])) down = down[1..];
+    if (down != ".") out.append_slice(down);
+    if (out.items.len == 0) (out.push('.'));
+    if (out.items.len > 1 and out.items[^1] == '/') _ = out.pop();
+    return out.to_owned_slice();
+}
+
 // key 在不在文件夹 dir 里（两个都是 absolute / normalize 规整过的）
 pub fn inside(key: []const u8, dir: []const u8) bool {
     if (!key.starts_with(dir)) return false;
@@ -208,6 +232,22 @@ pub fn display(a: mem.Allocator, p: []const u8) []u8 {
 }
 
 import std.core.testing;
+
+test "io.path.relative：往上几层再往下，一样的开头只在整段上断" {
+    const a = testing.allocator();
+    for q in [_][3][]const u8{
+        .{ "/p/shots", "/p/engine/wire", "../engine/wire" },
+        .{ "/p", "/p/a/b", "a/b" },
+        .{ "/p/a", "/p", ".." },
+        .{ "/p/a", "/p/a", "." },
+        .{ "/p/ab", "/p/abc", "../abc" },
+        .{ "/x", "/y", "../y" }
+    } {
+        const r = relative(a, q[0], q[1]);
+        defer mem.free(a, r);
+        try #expect(r == q[2]);
+    }
+}
 
 test "io.path：拆、接、规整" {
     const a = testing.allocator();

@@ -785,6 +785,28 @@ pub const Program = struct {
         return n;
     }
 
+    // import engine.wire，deps 里只有 engine.model：同一家的另一个包，多半就在旁边的文件夹里——找得到就把该加的那一行写出来
+    fn sister_package(self: *Program, pk: *const Package, imp: *const ast.Import) ?[]const u8 {
+        const a = self.al();
+        if (imp.path.len < 2) return null;
+        for d in pk.deps.items {
+            const dot = d.name.last_index_of(".") ?? continue;
+            const family = d.name[0..dot];
+            const n = name_prefix(imp.path, family);
+            if (n == 0 or n >= imp.path.len) continue;
+            const want = imp.path[n];
+            const dir = self.packages.items[self.units.items[d.index].package].dir;
+            const there = io.path.join(a, io.path.parent(dir), want);
+            if (!is_file(io.path.join(a, there, "package.jsonc"))) continue;
+            const path = io.path.relative(a, pk.dir, there);
+            return fmt.alloc_print(
+                a,
+                $"'{family}.{want}' isn't in \"deps\" of package.jsonc (it has '{d.name}'): add \"{family}.{want}\": {{ \"path\": \"{path}\" }}"
+            );
+        }
+        return null;
+    }
+
     // import 的路径 → 模块（和最后一段的声明）
     fn resolve(self: *Program, i: u32, imp: *ast.Import, file: []const u8) ImportTarget {
         const a = self.al();
@@ -849,6 +871,10 @@ pub const Program = struct {
                 const why: []const u8 = if (own_std) "a std package lists the std packages it uses in \"deps\" of package.jsonc, and only lower ones (docs/std.md 0.3)"
                     else std_package_hint(self, second);
                 self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why}"));
+                return t;
+            }
+            if (self.sister_package(&pk, imp)) |hint| {
+                self.err_at("S004", span, hint);
                 return t;
             }
             self.err_at(

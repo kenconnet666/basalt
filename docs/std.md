@@ -626,7 +626,7 @@ simd.each(8, xs, ys, |x, y| => {
 | 整数向量溢出 | 回绕（同标量的规矩）；要饱和的用 `#add_sat` / `#sub_sat`（`__builtin_elementwise_add_sat`） |
 | 机器没有 AVX2 | 默认构建要求 x86-64-v3；程序启动时查一次 `cpuid`，不支持就打一句话退出，不让它跑到一半崩 |
 
-`std.core.math`（第十三批做了第一版，`std/core/math/index.bsl`；`math/` 这个文件夹还放着 simd、decimal、time 和大数，用户 2026-12-12 定）：`Vec3` / `Vec4` / `Mat3` / `Mat4`（f32）、`dot` / `cross` / `length` / `normalize`、`radians` / `clamp` / `lerp`、
+`std.core.math`（第十三批做了第一版，`std/core/math/index.bsl`；`math/` 这个文件夹还放着 simd、decimal、time 和大数，用户 2026-12-12 定）：`Vec3` / `Vec4` / `Mat3` / `Mat4`（f32）、`dot` / `cross` / `length` / `normalize`、`radians` / `clamp` / `lerp` / `wrap`（浮点的取余，落在 `[0, by)`；`%` 只给整数）、
 `determinant4` / `determinant3` / `inverse4` / `inverse3`（奇异的给 null）和任意大小的 `invert(N, &a)` / `determinant(N, &a)`（部分选主元的高斯-若尔当，用 f64 算）、
 `translation` / `scaling` / `rotation`（轴角）、`perspective` / `orthographic` / `look_at`。约定（自己定的）：列主序、右手坐标系、投影的深度映射到 [0, 1]
 （Vulkan / D3D12 / Metal / WebGPU，同 GLM 的 `RH_ZO`）、角度是弧度。三角函数是语言的 `#sin` / `#cos` / `#tan`（syntax.md 第 11 节）。四元数 `Quat`（`Vec4` 的 x、y、z、w，同 GLSL / glTF）：`quat_axis_angle`、`quat_mul`、`quat_conjugate`、`quat_normalize`、`quat_rotate`、`quat_to_mat4`、`quat_slerp`（走短弧）。

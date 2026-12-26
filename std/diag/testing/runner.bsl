@@ -28,14 +28,31 @@ import ..runtime;
 import ..runtime.test_alloc;
 import std.core.co.{Stack};
 import std.core.context;
+import std.core.text.{first_invalid};
 
 // #expect 失败时打的子表达式的值（power assert，syntax.md 第 11 节）：检查器在失败的那一支里按算的先后调它（泛型：按值的类型展开）
 pub fn expect_note(text: []const u8, v: $T) void {
-    if (#type_kind(T) == .slice) {
-        io.println($"  {text} = \"{v}\"");
+    if (T == []const u8 or T == []u8) {
+        if (text_like(v)) {
+            io.println($"  {text} = \"{v}\"");
+            return;
+        }
+        // 不是文本的字节（图、压缩过的数据），或者太长：只打开头几个和一共多少
+        io.print($"  {text} = {v.len} bytes:");
+        for b in v[0..#min(v.len, 16)] { io.print($" {b:02x}"); }
+        io.println(if (v.len > 16) " …" else "");
+    } else if (#type_kind(T) == .slice) {
+        if (v.len <= 64) io.println($"  {text} = {v}") else io.println($"  {text} = {v.len} items: {v[0..16]} …");
     } else {
         io.println($"  {text} = {v}");
     }
+}
+
+// 看着像文本、也不太长：没有控制字符（换行、制表除外），UTF-8 是对的
+fn text_like(v: []const u8) bool {
+    if (v.len > 2000) return false;
+    for x in v { if (x < 32 and !(x in .{ '\n', '\r', '\t', 27 })) return false; }
+    return first_invalid(v) == null;
 }
 
 // ---------------------------------------------------------------- #expect_snapshot（docs/build.md 第 3 节）

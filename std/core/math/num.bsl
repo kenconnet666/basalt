@@ -78,7 +78,6 @@ pub fn sign(x: $T) T {
     }
 }
 
-// a 到 b 之间按 t 插值（浮点）
 // 四舍五入到小数点后 digits 位，正好一半的远离 0（同 #round）；digits 是负的往左数：-2 是到百位。
 // 十进制的是精确的；浮点的先乘再取整，2.675 这种存不准的按存下来的值算
 pub fn round_to(x: $T, digits: i32) T {
@@ -89,9 +88,17 @@ pub fn round_to(x: $T, digits: i32) T {
     return if (digits >= 0) #round(x * by) / by else #round(x / by) * by;
 }
 
+// a 到 b 之间按 t 插值（浮点）
 pub fn lerp(a: $T, b: T, t: T) T {
     float(T);
     return a + (b - a) * t;
+}
+
+// 浮点的取余：落在 [0, by) 里（by 是正的），负的数从另一头绕回来——角度、循环的时间、环形的坐标。整数用 '%' 和 div_floor
+pub fn wrap(x: $T, by: T) T {
+    float(T);
+    const r = x - #floor(x / by) * by;
+    return if (r >= by) 0 else r; // 很小的负数加上 by 会舍入成 by 本身
 }
 
 pub fn is_nan(x: $T) bool {

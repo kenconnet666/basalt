@@ -1,1 +1,1 @@
-{ "name": "user", "deps": { "lib": { "path": "../_deps/lib" } } }
+{ "name": "user", "deps": { "lib": { "path": "../_deps/lib" }, "fam.one": { "path": "../_deps/fam/one" } } }
