@@ -60,6 +60,13 @@ pub const ArrayHashMap(K: type, V: type) = struct {
         self.index.put(a, k, self.entries.items.len - 1);
     }
 
+    // 键对应的值的指针；没有就先放进 v（放在最后）。增删以后指针不能再用
+    pub fn get_or_put(self: *Self, a: mem.Allocator, k: K, v: V) *V {
+        const i = self.index.get_or_put(a, k, self.entries.items.len).*;
+        if (i == self.entries.items.len) self.entries.push(a, .{ .key = k, .value = v });
+        return &self.entries.items[i].value;
+    }
+
     // 拿掉，后面的往前挪（保序，O(n)）；返回它的值，没有是 null
     pub fn remove(self: *Self, k: K) ?V {
         const i = self.index.remove(k) ?? return null;
@@ -81,3 +88,15 @@ pub const ArrayHashMap(K: type, V: type) = struct {
         self.index.clear();
     }
 };
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+
+test "get_or_put：没有的放在最后，有的位置不变" {
+    const a = testing.allocator();
+    var m: ArrayHashMap([]const u8, u32) = .{};
+    defer m.deinit(a);
+    for w in ([_][]const u8{ "b", "a", "b", "c", "b" }) { m.get_or_put(a, w, 0).* += 1; }
+    try #expect(m.len() == 3 and m.items()[0].key == "b" and m.items()[0].value == 3 and m.items()[2].key == "c");
+}

@@ -186,7 +186,8 @@ fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
         .is_pub = v.is_pub
     };
     if (v.is_ctor) s.state = .done; // 模板：用到时按实参展开
-    const type_name = is_type or v.is_ctor or (v.is_const and v.ty == null and looks_like_type(c, v.value));
+    const type_name = is_type or v.is_ctor or (v.is_const and v.ty == null and looks_like_type(c, v.value))
+        or is_tuple_alias(c, v);
     const c_name = type_name and v.name.starts_with("c_"); // c_int、c_long：照 C 起名的类型别名，同 C 的名字不查
     if (!v.is_extern and !c_name and !named_by_value(v))
         check_name(
@@ -239,6 +240,16 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
         .if_expr => |i| return i.otherwise != null and looks_like_type(c, i.then) and looks_like_type(c, i.otherwise),
         else => return false,
     }
+}
+
+// const Row = .{ i32, []const u8 };：元组类型的别名。写法和“几个类型组成的元组值”一样（const kinds = .{ u8, u16 };），照名字分：
+// 大写开头的是类型（2026-12-26 自己定的，同命名约定）
+pub fn is_tuple_alias(c: *Checker, v: *const ast.VarDecl) bool {
+    if (!v.is_const or v.ty != null or !is_pascal(v.name)) return false;
+    const n = v.value ?? return false;
+    const items = if (n.data is .anon_init xs) xs else return false;
+    for x in items { if (x.name.len != 0 or x.spread or !looks_like_type(c, x.value)) return false; }
+    return items.len != 0;
 }
 
 // 命名约定（S107）

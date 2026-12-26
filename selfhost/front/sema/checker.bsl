@@ -551,6 +551,7 @@ pub const World = struct {
     // 增量构建（prog.editable，driver/build/live.bsl）：模块 → 体里有它的代码的别的函数；改过、还没重新生成的模块
     foreign: HashMap(u32, RawList(*hir.Function)) = .{},
     moved: Set(u32) = .{},
+    signing: ?*const hir.Function = null, // 正在定谁的签名：类型里写了它运行时的参数时说得出要 comptime
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
     // ifaces.std_module 问过的：名字 → 第几个模块，没有的记 no_std（没 import 的每次都把所有模块比两遍）；
     // std_mods_at 是记的时候有几个模块，变了（增量检查加了模块）就清掉重来

@@ -9,6 +9,7 @@
     // 用完后调用 ages.deinit(a)，提前返回也要释放。
     ages.put(a, "ada", 36);
     if (ages.get("ada")) |n| …
+    ages.get_or_put(a, "bob", 0).* += 1;      // 没有就先放进 0
     var it = ages.iter();
     while (it.next()) |e| … e.key … e.value …
 *//
@@ -103,8 +104,23 @@ pub const HashMap(K: type, V: type) = struct {
             return;
         }
         if (self.growth_left == 0) (try self.grow(a));
-        self.insert_new(k, v, h);
+        _ = self.insert_new(k, v, h);
         self.version +%= 1;
+    }
+
+    // 键对应的值的指针；没有就先放进 v。只找一遍：计数写 m.get_or_put(a, k, 0).* += 1，一个键一串写 m.get_or_put(a, k, .{}).push(a, x)。
+    // 键要拷一份才能留的，先 get_ptr 问一次。增删以后指针不能再用
+    pub fn get_or_put(self: *Self, a: mem.Allocator, k: K, v: V) *V {
+        return self.try_get_or_put(a, k, v) catch mem.out_of_memory();
+    }
+
+    pub fn try_get_or_put(self: *Self, a: mem.Allocator, k: K, v: V) !*V {
+        const h = #hash(k);
+        if (self.find(k, h)) |i| return &self.slots[i].value;
+        if (self.growth_left == 0) (try self.grow(a));
+        const i = self.insert_new(k, v, h);
+        self.version +%= 1;
+        return &self.slots[i].value;
     }
 
     // 拿掉键，返回它的值；没有是 null
@@ -162,12 +178,13 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     // 键还不在里面、有地方（growth_left > 0）
-    fn insert_new(self: *Self, k: K, v: V, h: u64) void {
+    fn insert_new(self: *Self, k: K, v: V, h: u64) usize {
         const i = self.free_slot(h);
         if (self.ctrl_at(i) == empty) self.growth_left -= 1;
         self.set_ctrl(i, #trunc(u8, h & 0x7f));
         self.slots[i] = .{ .key = k, .value = v };
         self.count += 1;
+        return i;
     }
 
     // 探查路上第一个空着或删过的格子（总有：最多装到 7/8）
@@ -211,7 +228,7 @@ pub const HashMap(K: type, V: type) = struct {
         self.count = 0;
         self.growth_left = max_load(want);
         for *e, i in old_slots, [0..) {
-            if (old_ctrl[i >> 3] >> ((i & 7) << 3) & 0x80 == 0) self.insert_new(e.key, e.value, #hash(e.key));
+            if (old_ctrl[i >> 3] >> ((i & 7) << 3) & 0x80 == 0) _ = self.insert_new(e.key, e.value, #hash(e.key));
         }
         mem.free(a, old_ctrl);
         mem.free(a, old_slots);
@@ -299,3 +316,22 @@ pub const SetIter(K: type) = struct {
 
 // 集合的值：什么也没有（C 里是空的结构体，不占地方）
 pub const Nothing = struct {};
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import .list.{RawList};
+
+test "get_or_put：有就给、没有先放进去，都是同一个地址；长大以后照样对" {
+    const a = testing.allocator();
+    var m: HashMap(u32, u64) = .{};
+    defer m.deinit(a);
+    for i in [0 as u32 .. 1000) { m.get_or_put(a, i % 37, 0).* += 1; }
+    try #expect(m.len() == 37 and m.get(0).! == 28 and m.get(36).! == 27);
+    const p = m.get_or_put(a, 5, 99);
+    try #expect(p == m.get_ptr(5).! and p.* == 27);
+    var lists: HashMap([]const u8, RawList(u8)) = .{};
+    defer { for e in lists { e.value.deinit(a); } lists.deinit(a); }
+    for w in ([_][]const u8{ "ada", "bob", "ann" }) { lists.get_or_put(a, w[0..1], .{}).push(a, w[1]); }
+    try #expect(lists.get_ptr("a").!.items == "dn" and lists.len() == 2);
+}

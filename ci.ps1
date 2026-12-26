@@ -93,6 +93,8 @@ if ($Worktree) {
     Write-Host '==== Windows'
     & .\build.ps1 -Test -Slow:$Slow
     if ($LASTEXITCODE) { $Failed += 'windows' }
+    python -X utf8 tools/check/snippets.py build/win-debug/basalt.exe # README、入门教程里的程序
+    if ($LASTEXITCODE) { $Failed += 'snippets' }
     $Timing += "windows 在第 $([int]((Get-Date) - $Started).TotalSeconds) 秒跑完"
 
     if ($linuxJob) {

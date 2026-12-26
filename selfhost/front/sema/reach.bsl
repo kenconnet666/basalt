@@ -25,8 +25,7 @@ const Walk = struct {
 fn note_foreign(k: *const Walk, s: Span) void {
     const f = k.owner ?? return;
     if (s.unit == f.unit or s.end == 0 or !k.w.prog.editable) return;
-    if (!k.w.foreign.contains(s.unit)) k.w.foreign.put(k.w.a, s.unit, .{});
-    const list = k.w.foreign.get_ptr(s.unit).!;
+    const list = k.w.foreign.get_or_put(k.w.a, s.unit, .{});
     if (list.items.len == 0 or list.items[^1] != f) list.push(k.w.a, f);
 }
 

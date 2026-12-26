@@ -1911,6 +1911,12 @@ pub const Emitter = struct {
         return p;
     }
 
+    pub fn add_incoming(self: *Emitter, merge: *llvm.Value, x: ?*llvm.Value, from: ?*llvm.BasicBlock) void {
+        var xs = [_]?*llvm.Value{x};
+        var bbs = [_]?*llvm.BasicBlock{from};
+        self.api.add_incoming(merge, &xs, &bbs, 1);
+    }
+
     // ------------------------------------------------------------ LLVM 的内建、运行时、检查
 
     // 调 LLVM 的内建（llvm.sadd.with.overflow 这些）：tys 是重载的类型

@@ -519,7 +519,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         .global => {
             const v = s.decl.!.data.var_decl;
             if (v.is_const and v.ty == null) {
-                const aliased = alias_type(x, v.value);
+                const aliased = const_alias(x, v);
                 if (named_by_value(v))
                     check_name(
                         c, v.name, c.at(v.name_span), if (aliased != null) "type" else "constant", aliased != null
@@ -710,6 +710,11 @@ fn place_made_fields(c: *Checker, t: *Type, name_span: ast.Span, init: *ast.Node
     nd.unit = c.unit;
     nd.span = name_span;
     nd.name_span = name_span;
+}
+
+// const Item = T;：是类型的别名就给出类型
+fn const_alias(x: Ctx, v: *const ast.VarDecl) ?*Type {
+    return if (is_tuple_alias(x.c, v)) resolve_type(x, v.value) else alias_type(x, v.value);
 }
 
 // 一个表达式写的是不是类型（类型别名 const Item = T; 的右边）：是就给出类型，不是给 null（不报错）
@@ -1204,7 +1209,11 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             const r = type_int(x, a.len, x.tt().usize_t());
             const v = r.v;
             if (v == null) {
-                if (!r.failed) report(x, "S019", a.len.span, $"an array length must be a compile-time constant");
+                if (!r.failed)
+                    report(
+                        x, "S019", a.len.span,
+                        $"an array length must be a compile-time constant (one known only when the program runs: 'mem.alloc(a, T, n)')"
+                    );
                 return x.error_t();
             }
             return x.tt().array(elem, v as u64);
@@ -2325,7 +2334,7 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
         code_index.index_decl(x.c, x.c.at(v.name_span), v.name, code_index.kind_of_type(nt), false);
         resolve_named(x.c, nt);
     } else {
-        const alias: ?*Type = if (v.is_const and v.ty == null) alias_type(x, v.value) else null;
+        const alias: ?*Type = if (v.is_const and v.ty == null) const_alias(x, v) else null;
         if (alias != null) {
             s.kind = .type;
             s.ty = alias;
@@ -3296,6 +3305,8 @@ fn result_type(x: Ctx, func: *hir.Function, r: *ast.Node) *Type {
 // 函数的签名：参数（编译期的参数在实例的绑定里、不传）、返回类型；在函数所在的模块里、带着它的绑定
 pub fn resolve_signature(w: *World, func: *hir.Function) void {
     const f = func.decl;
+    const outer = mem.replace(&w.signing, func);
+    defer w.signing = outer;
     const x = Ctx{ .c = &w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t };
     var params = List(*Type).init(x.al());
     var locals = List(*hir.Local).init(x.al());

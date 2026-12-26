@@ -258,6 +258,11 @@ const same_meaning = [_][]const []const u8{
     &.{ "deinit", "free", "destroy", "dispose", "drop" },
     &.{ "init", "new", "create" },
     &.{ "put", "set", "insert" },
+    &.{
+        "get_or_put", "get_or_insert", "get_or_insert_with", "get_or_add", "get_or_create", "setdefault", "or_insert",
+        "entry",
+        "compute_if_absent", "try_emplace"
+    },
     &.{ "dupe", "clone", "duplicate" },
     &.{ "sleep", "delay" },
     &.{ "append_slice", "extend", "push_all", "add_all", "append_all", "push_slice", "extend_from_slice", "add_range" },

@@ -347,7 +347,7 @@ pub fn drop_unused(a: mem.Allocator, bytes: []const u8) []u8 {
         if (op == op_function) body = true;
         if (removable(op, w, body)) |id| defs.put(al, id, at);
         refs_of(op, w, body, &used);
-        for id in used.items { refs.put(al, id, (refs.get(id) ?? 0) + 1); }
+        for id in used.items { refs.get_or_put(al, id, 0).* += 1; }
         if (op == op_function_end) body = false;
         at += count;
     }

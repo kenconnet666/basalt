@@ -327,6 +327,35 @@ const Body = struct {
         }
     }
 
+    // 每个元素都是 el（#zero、#splat 造的）：全 0、同一个字节的一次 memset，别的先算好一份、循环着放
+    fn fill_array(self: *Body, t: *Type, el: *hir.Expr, dst: *llvm.Value) void {
+        const e = self.e;
+        const elem = t.data.array.elem;
+        if (el.data == .undef) return;
+        if (zero_bits(el)) return e.fill(dst, 0, t);
+        if (elem.data == .int and elem.data.int.bits == 8)
+            if (hir.const_int(el)) |v| return e.fill(dst, #trunc(u8, v), t);
+        var one: Val = .{};
+        if (e.cat(elem) == .aggregate) {
+            const tmp = e.new_slot(elem, "fill");
+            self.into(el, tmp);
+            one.a = tmp;
+        } else one = self.emit(el);
+        if (!self.open()) return;
+        const before = e.api.get_insert_block(e.b);
+        const loop = e.new_block("fill");
+        const done = e.new_block("filled");
+        e.br(loop);
+        e.at_end(loop);
+        const i = e.phi(e.usize_t(), &.{e.usize_const(0)}, &.{before});
+        e.store(ops.array_element(e, t, dst, i, false, el.span), elem, one);
+        const next = e.api.build_nuw_add(e.b, i, e.usize_const(1), "");
+        const back = e.api.get_insert_block(e.b);
+        _ = e.cond_br(e.api.build_i_cmp(e.b, .ult, next, e.usize_const(t.data.array.len as usize), ""), loop, done);
+        e.add_incoming(i, next, back);
+        e.at_end(done);
+    }
+
     fn return_stmt(self: *Body, r: hir.Return) void {
         const e = self.e;
         self.exits += 1;
@@ -457,6 +486,7 @@ const Body = struct {
                 }
             },
             .array_init => |elems| {
+                if (all_same(elems)) return self.fill_array(x.ty, elems[0], dst);
                 for el, i in elems, [0..) {
                     if (el.data == .undef) continue;
                     self.into(el, ops.array_element(e, x.ty, dst, e.usize_const(i), false, x.span));
@@ -1097,6 +1127,28 @@ fn same_len(e: *Emitter, a: *llvm.Value, b: *llvm.Value, span: Span) void {
         const f = e.runtime("bs_panic_same_len", e.void_t(), &.{ e.usize_t(), e.usize_t(), p, e.int_t(32) }, true);
         _ = e.call_rt(f, &.{ a, b, e.file_name(span), e.i32_const(e.line(span)) });
     });
+}
+
+// 都是同一个节点，而且多到一条条放不划算
+fn all_same(xs: []const *hir.Expr) bool {
+    if (xs.len < 9) return false;
+    for x in xs { if (x != xs[0]) return false; }
+    return true;
+}
+
+// 每一位都是 0 的常量
+fn zero_bits(x: *const hir.Expr) bool {
+    return switch (x.data) {
+        .int => |v| v == 0,
+        .float => |v| #bit_cast(u64, v) == 0,
+        .bool_ => |v| !v,
+        .opt_none => true,
+        .struct_init, .array_init => |xs| {
+            for i in xs { if (!zero_bits(i)) return false; }
+            return true;
+        },
+        else => false,
+    };
 }
 
 fn err_trace(e: *Emitter, begin: bool, span: Span) void {

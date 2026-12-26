@@ -364,16 +364,35 @@ pub fn on_bitmask(site: *const Site) *hir.Expr {
     return intrinsic(b, tt.int_t(mv.len, false, false), s, .bitmask, &.{m});
 }
 
-// #splat(V, x)：x 落到分量的类型上
+// #splat(T, x)：T 的每个分量（元素）都是 x；#splat(x)：这里要什么类型就是什么类型的
 pub fn on_splat(site: *const Site) *hir.Expr {
     const b = site.b;
-    const name = site.name;
     const args = site.args;
     const s = site.n.span;
-    const vt = vec_type(b, name, args[0], -1) ?? return error_expr(b, s);
-    const x = expr(b, args[1], vt.data.vector.elem);
+    if (args.len != 1 and args.len != 2) return wrong_count(b, site.n, site.name, args.len, "1 or 2");
+    const t = if (args.len == 2) resolve_type(b.ctx(), args[0])
+        else site.expected ?? return untyped_fill(b, s, "#splat(x)", "#splat(T, x)");
+    if (is_err(t)) return error_expr(b, s);
+    if (t.data != .vector and t.data != .array) {
+        rep(
+            b, "S002", if (args.len == 2) args[0].span else s,
+            $"'#splat' takes a #Vector, #Matrix or array type, found {tname(b, t)}"
+        );
+        return error_expr(b, s);
+    }
+    if (t.data is .array a) {
+        const x = expr(b, args[^1], a.elem);
+        if (is_err(x.ty)) return error_expr(b, s);
+        if (is_constant(x)) return filled_array(b, x, t, s);
+        // 只算一次：先放进一个局部变量
+        const blk = new_block(b, s);
+        const saved = hidden_local(b, "__fill", a.elem, s);
+        blk.stmts.push(b.al(), var_stmt(b, s, saved, x));
+        return stmt_expr(b, t, s, blk, filled_array(b, local_ref(b, saved, s), t, s));
+    }
+    const x = expr(b, args[^1], t.data.vector.elem);
     if (is_err(x.ty)) return error_expr(b, s);
-    return splat_value(b, x, vt, s);
+    return splat_value(b, x, t, s);
 }
 
 // #load(V, xs[i..])、#load(M, xs, .{ .stride = n })

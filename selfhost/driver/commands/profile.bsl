@@ -451,7 +451,7 @@ fn write_folded(a: mem.Allocator, p: *const Profile, names: *Names, path: []cons
             for c in frames.items[i].func { line.push(a, if (c == ';') ',' else c); } // ; 是层和层的分隔
             if (i != 0) line.push(a, ';');
         }
-        counts.put(a, line.items, (counts.get(line.items) ?? 0) + 1);
+        counts.get_or_put(a, line.items, 0).* += 1;
     }
     @allow(.deinit)
     var out: RawList(u8) = .{};

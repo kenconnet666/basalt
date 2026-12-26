@@ -90,15 +90,13 @@ pub const CtStats = struct {
         self.runs += 1;
         self.steps += steps;
         const key = (at.unit as u64) << 32 | at.begin as u64;
-        if (!self.sites.contains(key)) self.sites.put(a, key, .{ .at });
-        const s = self.sites.get_ptr(key).!;
+        const s = self.sites.get_or_put(a, key, .{ .at });
         s.runs += 1;
         s.steps += steps;
     }
 
     fn called(self: *CtStats, a: mem.Allocator, f: *hir.Function, own: u64, total: u64) void {
-        if (!self.fns.contains(f)) self.fns.put(a, f, .{});
-        const s = self.fns.get_ptr(f).!;
+        const s = self.fns.get_or_put(a, f, .{});
         s.calls += 1;
         s.own += own;
         s.total += total;

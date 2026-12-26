@@ -1436,6 +1436,13 @@ const Parser = struct {
         } else if (self.accept(.dot2)) {
             d.dots = 2; // import ..util;
         }
+        const c_header = "a C header is named in package.jsonc ('\"c\": { \"modules\": { \"m\": { \"headers\": [\"m.h\"] } } }') and imported like any module, 'import m;'; for one or two functions declare them: 'extern fn strlen(s: [*:0]const u8) usize;'";
+        const quoted = self.cur() == .string_lit or self.cur() == .identifier and self.peek(1) == .string_lit; // import "m.h"、import c "m.h"
+        if (quoted and self.text(self.pos + (self.cur() == .identifier) as usize).ends_with(".h\"")) {
+            self.error_at(self.cur_span(), c_header);
+            self.recover_top(start);
+            return null;
+        }
         path.push(self.expect_ident(null));
         while (true) {
             if (self.accept(.dot_star)) { // import .geo.*;
@@ -1508,7 +1515,7 @@ const Parser = struct {
         const is_threadlocal = self.accept(.kw_threadlocal);
         const is_const = self.cur() == .kw_const;
         if (!self.accept(.kw_const) and !self.expect_what(.kw_var, "'const' or 'var'")) return null;
-        const foreign = self.foreign_pattern();
+        const foreign = self.foreign_pattern() ?? self.bare_pattern();
         if (self.cur() == .dot_brace or foreign != null) { // const .{ .x, .y } = p;：解构
             const pat = foreign ?? mem.create(self.a, Capture);
             if (foreign == null) {
@@ -1591,6 +1598,46 @@ const Parser = struct {
             c.span,
             if (by_name) "taking a struct apart is written '.{ .x, .y }': a dot in front, and one before each field"
                 else "taking a tuple or an array apart is written '.{ a, b }'",
+            self.written(c.span, fmt.alloc_print(self.a, $".{{ {text} }}"))
+        );
+        return c;
+    }
+
+    // const a, const b = f()（Zig）、const a, b = f()（Go、Python）：同上，没有括号的。右边也是几个值的（const a, b = 1, 2）
+    // 不是拆一个值：照旧说一个名字一句
+    fn bare_pattern(self: *Parser) ?*Capture {
+        if (self.cur() != .identifier or self.peek(1) != .comma) return null;
+        var end = self.pos + 1;
+        while (self.t[end].kind == .comma) {
+            end += 1;
+            if (self.t[end].kind == .kw_const or self.t[end].kind == .kw_var) end += 1;
+            if (self.t[end].kind != .identifier) return null;
+            end += 1;
+        }
+        if (self.t[end].kind != .eq) return null;
+        var depth: i32 = 0;
+        for x in self.t[end + 1 ..] {
+            if (depth == 0 and x.kind == .comma) return null;
+            if (x.kind == .semicolon or x.kind == .eof) break;
+            depth += bracket_delta(x.kind);
+        }
+        const start = self.pos;
+        const c = mem.create(self.a, Capture);
+        c.* = .{ .destructure = true, .positional = true };
+        var fields = List(PatField).init(self.a);
+        var text: []const u8 = "";
+        while (self.pos < end) {
+            if (self.cur() != .identifier) { _ = self.advance(); continue; }
+            const sub = mem.create(self.a, Capture);
+            sub.* = .{};
+            sub.name = self.expect_ident(&sub.span);
+            fields.push(.{ .span = sub.span, .sub });
+            text = fmt.alloc_print(self.a, $"{text}{if (text.len == 0) "" else ", "}{sub.name}");
+        }
+        c.fields = fields.to_owned_slice();
+        c.span = self.since(start);
+        self.remark(
+            c.span, "taking a tuple or an array apart is written '.{ a, b }'",
             self.written(c.span, fmt.alloc_print(self.a, $".{{ {text} }}"))
         );
         return c;
@@ -2041,6 +2088,16 @@ const Parser = struct {
                         }
                     }
                     return d;
+                }
+                if (k1 == .kw_for or k1 == .kw_while) { // comptime for f in #fields(T)（D、C++ 的 template for、Zig 的 inline for）
+                    const word = self.cur_span();
+                    _ = self.advance();
+                    self.remark(
+                        word,
+                        "a loop takes no 'comptime': one over reflection ('for f in #fields(T)') is unrolled anyway; work done only while compiling goes in 'comptime { … }'",
+                        self.written(.{ .begin = word.begin, .end = self.cur_span().begin }, "")
+                    );
+                    return self.stmt();
                 }
                 if (k1 == .l_brace) { // comptime { … }
                     _ = self.advance();
@@ -3995,6 +4052,21 @@ const Parser = struct {
     }
 
     // struct { 字段 } / enum(u8) { 成员 } / union(enum) { 变体 }；成员和方法、常量可以混着写
+    // 到合上的 } 为止只有用逗号隔开的类型：不是声明开头的，也没有冒号、分号、等号
+    fn types_only(self: *const Parser) bool {
+        if (self.cur() not in .{ .identifier, .l_bracket, .star, .question, .bang, .dot_brace }) return false;
+        var depth: i32 = 0;
+        for x in self.t[self.pos..] {
+            if (depth == 0) switch (x.kind) {
+                .r_brace => return true,
+                .colon, .semicolon, .eq, .eof => return false,
+                else => {},
+            };
+            depth += bracket_delta(x.kind);
+        }
+        return false;
+    }
+
     fn container_type(self: *Parser, kind: ContainerKind, packed: bool) *Node {
         const start = self.pos;
         _ = self.advance(); // struct / enum / union
@@ -4024,6 +4096,17 @@ const Parser = struct {
         }
         _ = self.inheritance(self.pos);
         const opened = self.expect(.l_brace);
+        if (opened and kind == .struct_ and !packed and self.types_only()) { // struct { i32, bool }（Zig、Rust 的 struct P(i32, bool)）
+            const from = self.cur_span().begin;
+            const its = self.init_items();
+            const inner = self.src[from..self.span_of(self.pos - 1).begin].trim_end(); // init_items 连 } 一起吃掉了
+            const whole = self.since(start);
+            self.remark(
+                whole, "a tuple's type is written '.{ A, B }'",
+                self.written(whole, fmt.alloc_print(self.a, $".{{ {inner} }}"))
+            );
+            return self.make(whole, .{ .anon_init = its });
+        }
         var fields = List(FieldDecl).init(self.a);
         var decls = List(*Node).init(self.a);
         while (opened and self.cur() != .r_brace and self.cur() != .eof) {

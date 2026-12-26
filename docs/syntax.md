@@ -594,7 +594,7 @@ typedef struct app_load_mesh_Args { bs_Allocator a; bs_slice_const_u8 path; } ap
 ```
 
 - 同样的元素类型是同一个元组类型（结构一样就相等，不分在哪个模块写的）：C 名字是 `bs_tuple_` 加各元素的类型（同泛型实例的写法），不属于哪个模块，用到它的文件各写一份、带守卫（自己定的：每个模块各起名字的话，两个模块的同一个元组在 C 里是两个类型，传不过去）。
-- 期望的类型已知时（`t = .{ 4, "x" }`、`t == .{ 4, "x" }`）元素按它查；不知道时元素要自己有类型（字面量写 `as`）。元组的类型写成 `.{ A, B }`（2026-12-22 自己定的，写法同值、同报错里打印的；从 Rust 转过来的签名里常有）：参数、结果、字段、类型实参（`List(.{ i32, u8 })`）都行，可选的是 `?.{ A, B }`。元素的意思看不出来的还是用具名的结构体。
+- 期望的类型已知时（`t = .{ 4, "x" }`、`t == .{ 4, "x" }`）元素按它查；不知道时元素要自己有类型（字面量写 `as`）。元组的类型写成 `.{ A, B }`（2026-12-22 自己定的，写法同值、同报错里打印的；从 Rust 转过来的签名里常有）：参数、结果、字段、类型实参（`List(.{ i32, u8 })`）都行，可选的是 `?.{ A, B }`。起名字照别的类型：`const Row = .{ i32, []const u8 };`——写法和几个类型组成的元组值一样，大写开头的是类型（2026-12-26 自己定的）。元素的意思看不出来的还是用具名的结构体。
 - `t.0` 拿元素（能赋值）；元素的元素写 `(t.0).1`（`t.0.1` 词法上是浮点数 `0.1`）。按位置解构个数要对上，`_` 不要那一个；可以套（第 3 节）。
 - 元组能 `==` / `!=`（逐个元素，规则同 `@derive(.eq)`：`(a.f0 == b.f0 && bs_str_eq(a.f1, b.f1))`）、能 `#hash`（逐个元素混，同 `@derive(.hash)`），所以能当 `HashMap` 的键。
 - 没有期望的类型时，带名字的 `.{ .n = 5 as i64, .id = x }`（和空的 `.{}`）是编译器造的结构体，规则同元组（自己定的，交给 `args: $A` 这种参数用，第 16.1 节）：字段名和类型一样的是同一个类型，C 名字 `bs_struct_n_i64_id_u32`（`.{}` 是 `bs_struct`），用到的文件各写一份、带守卫；字段要自己有类型、不能重名，名字要么都写要么都不写。
@@ -793,7 +793,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#assume_aligned(p, 64)` | 告诉优化器指针（或切片的 `.ptr`）按 n 字节对齐（n 是编译期的 2 的幂，最多 4096）：`llvm.assume` 的 `"align"` 绑定，debug 档查地址；用户 2026-12-11 同意 |
 | `#masked_load(F8, xs, mask[, fill])` / `#masked_store(ys, v, mask)` | `llvm.masked.load` / `store`：mask（`#Vector(N, bool)`）是的分量才读写，读时不是的取 fill（不写是 0）；处理尾巴上不满一个向量的部分；切片 debug 档只查 mask 是的分量没越界（第七批） |
 | `#gather(F8, xs, idx[, mask[, fill]])` / `#scatter(ys, idx, v[, mask])` | `llvm.masked.gather` / `scatter`：按下标向量（长度一样的整数向量）散着读写；切片 debug 档查 mask 是的下标没越界；这四个只收浮点和整字节的整数向量（第七批） |
-| `#splat(F8, 1.0)`、`#zero(F8)` | 广播（`insertelement` + `shufflevector`；常量的是常量向量） |
+| `#splat(F8, 1.0)`、`#zero(F8)` | 广播（`insertelement` + `shufflevector`；常量的是常量向量）；类型从要它的地方看得出来时不用写：`const one: F8 = #splat(1.0);`（2026-12-26 自己定的，同 Zig 的 `@splat`） |
 | `#shuffle(v, .{ 3, 2, 1, 0 })`、`#shuffle(a, b, .{ 0, 4, 1, 5 })` | `shufflevector`：下标是编译期的常量，两个向量时 b 的分量接在 a 后面编号；结果的长度是下标的个数 |
 | `#select(mask, a, b)` | 向量的 `select`；mask 是同样长的 bool 向量，a、b 是标量时广播 |
 | `#where (x < z) { y = -x; } else { y = x * 2; }` | 向量掩码上的分支（用户 2026-12-11 定，同 Fortran 的 `WHERE`）：两个块都跑，块里给向量的赋值只写掩码是 true（`else` 块里是 false）的分量——就是 `y = #select(m, 新的, y)`，复合赋值一样；套着的 `#where` 和外层的掩码与起来。块里只收给向量的赋值、局部常量和套着的 `#where`（每个分量都在跑，`return` / `break` 会把一部分分量甩下，S002）。等价的 C 是一串 `select` |
@@ -1523,7 +1523,8 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#union_init(T, 名字, 载荷)` / `#union_init(T, 名字)` | 按编译期的名字造带标签的联合的一个变体（同 Zig 的 `@unionInit`；没有载荷的不写第三个；第十三批加的，json 读联合用） | 就是 `.{ .名字 = 载荷 }` |
 | `#call(f, args)` | 拿元组里的字段按顺序当实参调 `f`（`Fn` / `*fn` 的值，同 Zig 的 `@call`；`thread.spawn`、`tasks` 的“函数 + 参数元组”靠它） | 元组放进一个局部变量、各字段当实参的一次调用（第六批） |
 | `#return_type(F)` | 函数类型（`Fn(…) R`、`*fn (…) R`）的 `R` | 编译期的类型（第六批） |
-| `#zero(T)` | 全 0 的值：整数 / 浮点的 0、`false`、`null`、有 0 这个成员的枚举、它们组成的结构体 / 数组，`void` 就是它唯一的值（泛型的字段默认值用；非空的指针、切片、联合、函数报错） | 常量（第六批）；`void` 的字段不占地方（IR 里是空结构体，导出 C 时不写）：按编译档选成 `void` 的字段（`std.thread.sync` 的锁的持有者）release 档不占内存 |
+| `#splat(T, x)` / `#splat(x)`（T 从要它的地方来） | 每个元素都是 x 的数组（向量也行，见 SIMD 那张表）；x 只算一次（2026-12-26 自己定的：`count: [n]u32 = #splat(0)`、`.{ 0xff }` 的重复） | 全 0、同一个字节的一次 `memset`，别的一个循环；常量的是常量数组 |
+| `#zero(T)` / `#zero`（T 从要它的地方来） | 全 0 的值：整数 / 浮点的 0、`false`、`null`、有 0 这个成员的枚举、它们组成的结构体 / 数组，`void` 就是它唯一的值（泛型的字段默认值用；非空的指针、切片、联合、函数报错） | 常量（第六批）；`void` 的字段不占地方（IR 里是空结构体，导出 C 时不写）：按编译档选成 `void` 的字段（`std.thread.sync` 的锁的持有者）release 档不占内存 |
 | `#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)` / `#atomic_cmpxchg_weak(…)`（可能无故失败，放在循环里用）/ `#fence(序)` / `#spin_hint()` | 原子操作（第 19 节） | `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause` |
 | `#size_of(T)` / `#align_of(T)` | C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算 | `sizeof(T)` / `alignof(T)` |
 | `#src()` | 写它的地方：`builtin.Src{ .file, .line, .func }`（类型在 `import builtin` 里，不 import 也能用） | 见上 |

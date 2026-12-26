@@ -63,6 +63,9 @@ jobs:
         run: bash tools/ci/fetch_toolchain.sh
       - name: 构建、测试
         run: bash build.sh debug --test
+      # README、入门教程里的程序编出来跑、核对打出来的字
+      - name: 文档里的例子
+        run: python3 tools/check/snippets.py build/linux-debug/basalt
 
   # 编译器编一次（同 linux-x64 的构建，不跑测试），打成制品给交叉的、裸机的、安卓、macOS 种子的 job 用
   linux-build:

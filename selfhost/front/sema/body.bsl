@@ -1695,7 +1695,8 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             b.ct_values.put(b.al(), l, type_value(b, lt, value.span));
             return st(b, n.span, .{ .block = new_block(b, n.span) });
         } else {
-            const e = expr(b, value, t);
+            const e = if (is_tuple_alias(b.x.c, v)) type_value(b, resolve_type(b.ctx(), value), value.span)
+                else expr(b, value, t);
             init = e;
             if (v.is_const) note_local_view(b, v.name_span, value);
             if (t == null) {

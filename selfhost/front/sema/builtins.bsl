@@ -55,7 +55,7 @@ pub const builtins = [_]Builtin{
     .{ .name = "elem", .run = on_elem, .args = 1 },
     .{ .name = "return_type", .run = on_return_type, .args = 1 },
     .{ .name = "is_constant", .run = on_is_constant, .args = 1 },
-    .{ .name = "zero", .run = on_zero, .args = 1 },
+    .{ .name = "zero", .run = on_zero },
     .{ .name = "tag_name", .run = on_name, .args = 1 },
     .{ .name = "tag", .run = on_tag, .args = 1 },
     .{ .name = "error_name", .run = on_name, .args = 1 },
@@ -192,7 +192,7 @@ pub const builtins = [_]Builtin{
     .{ .name = "fn_free", .run = fn_free },
     .{ .name = "hot_moves", .run = on_hot_moves, .args = 1 },
     // 向量和矩阵
-    .{ .name = "splat", .run = on_splat, .args = 2 },
+    .{ .name = "splat", .run = on_splat },
     .{ .name = "load", .run = on_vec_load },
     .{ .name = "load_aligned", .run = on_vec_load },
     .{ .name = "store", .run = on_vec_store },
@@ -293,11 +293,15 @@ fn on_size_of(site: *const Site) *hir.Expr {
     } });
 }
 
+// #zero(T)；#zero：这里要什么类型就是什么类型的
 fn on_zero(site: *const Site) *hir.Expr {
     const b = site.b;
     const args = site.args;
     const s = site.n.span;
-    return zero_value(b, resolve_type(b.ctx(), args[0]), s);
+    if (args.len > 1) return wrong_count(b, site.n, site.name, args.len, "0 or 1");
+    const t = if (args.len == 1) resolve_type(b.ctx(), args[0])
+        else site.expected ?? return untyped_fill(b, s, "#zero", "#zero(T)");
+    return zero_value(b, t, s);
 }
 
 // 打消息和调用栈、结束
@@ -778,6 +782,19 @@ pub fn takes(b: *Body, n: *ast.Node, name: []const u8, got: usize, want: usize) 
 }
 
 // #zero(T)：全 0 的值（结构体、数组、联合这些是那一步）
+// 每个元素都是 x 的数组：放的是同一个节点，生成时一次填完（llvm/body.bsl 的 fill_array）
+pub fn filled_array(b: *Body, x: *hir.Expr, t: *Type, s: ast.Span) *hir.Expr {
+    const es = mem.alloc(b.al(), *hir.Expr, t.data.array.len as usize);
+    for *e in es { e.* = x; }
+    return mk(b, t, s, .{ .array_init = es });
+}
+
+// #zero、#splat(x) 没写类型，这里又看不出要什么类型
+pub fn untyped_fill(b: *Body, s: ast.Span, short: []const u8, full: []const u8) *hir.Expr {
+    rep(b, "S002", s, $"'{short}' takes the type of the place it goes to, and there is none here: write '{full}'");
+    return error_expr(b, s);
+}
+
 pub fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
     switch (t.data) {
         .error_ => return error_expr(b, s),
@@ -808,12 +825,8 @@ pub fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
             return mk(b, t, s, .{ .struct_init = fs });
         },
         .array => |at| {
-            const es = mem.alloc(b.al(), *hir.Expr, at.len as usize);
-            for *e in es {
-                e.* = zero_value(b, at.elem, s);
-                if (is_err(e.*.ty)) return e.*;
-            }
-            return mk(b, t, s, .{ .array_init = es });
+            const z = zero_value(b, at.elem, s);
+            return if (is_err(z.ty)) z else filled_array(b, z, t, s);
         },
         .vector => |v| {
             const z = zero_value(b, v.elem, s);

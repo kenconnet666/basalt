@@ -487,6 +487,18 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
             return error_expr(b, n.span);
         }
     }
+    if (b.x.c.w.signing) |f| { // fn f(n: usize) [n]u8：签名里的类型只能用编译期参数
+        for p in f.decl.params {
+            if (p.name != name or f.unit != b.x.c.unit) continue;
+            rep(
+                b, "S001", n.span,
+                $"unknown name '{name}': the parameter has its value only when the program runs; one used in a type is written 'comptime {name}: …'"
+            );
+            const at = b.at(p.span);
+            b.x.c.fix("write 'comptime'", .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, "comptime ");
+            return error_expr(b, n.span);
+        }
+    }
     if (through_receiver(b, n, name)) return error_expr(b, n.span);
     if (spelling.name_elsewhere(name)) |how| {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
@@ -1605,7 +1617,8 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
                 or types.is_string(t)));
     if (!ok) {
         // 比不了的常见几种说怎么办：接口的值没有相等，切片、数组按内容比是 std 的 eql
-        const how = if (!eq_ne) ""
+        const how = if (!eq_ne) (if (types.is_string(t)) ": strings are put in order with 'a.compare(b) < 0' (byte by byte)"
+            else "")
             else if (t.data == .interface_)
             ": an interface value is a pointer and a method table and has no '=='; compare something kept next to it (an id)"
             else if (t.data == .slice) ": slices compare by content with 'xs.eql(ys)'"
@@ -1613,6 +1626,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             ": arrays compare by content as slices, 'a[0..].eql(b[0..])'"
             else "";
         rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{cmp_operator_text(c)}'{how}");
+        if (!eq_ne and types.is_string(t)) order_strings(b, n, bin);
         return false_;
     }
     if (t.is_untyped()) { // 两个没定类型的常量比较：落成 i64 / f64 再比（#expect 照样打出两边的值）；落不下精确值的
@@ -1817,6 +1831,17 @@ pub fn n_text(b: *Body, s: ast.Span) []const u8 {
     const text = b.x.c.src().text;
     if (s.begin > s.end or s.end > text.len) return ""; // 位置不在这个文件里（合成出来的代码）：给空文本，不去读界外
     return text[s.begin..s.end];
+}
+
+// 改法：a < b → a.compare(b) < 0（左边后面能直接接 .compare 的才给）
+fn order_strings(b: *Body, n: *ast.Node, bin: ast.Binary) void {
+    switch (bin.lhs.data) { .ident, .field, .index, .call, .string_lit, .slice => {}, else => return }
+    const cx = b.x.c;
+    const text = fmt.alloc_print(
+        b.al(),
+        $"{cx.span_text(b.at(bin.lhs.span))}.compare({cx.span_text(b.at(bin.rhs.span))}) {cx.span_text(b.at(bin.op_span))} 0"
+    );
+    cx.fix(fmt.alloc_print(b.al(), $"write '{text}'"), b.at(n.span), text);
 }
 
 fn cmp_operator_text(c: hir.CmpOp) []const u8 {

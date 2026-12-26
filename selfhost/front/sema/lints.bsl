@@ -61,7 +61,7 @@ pub fn warn_imports(c: *Checker) void {
     for s in c.symbols.items {
         if (!s.is_import or s.used) continue;
         const k = s.decl.!;
-        unused_items.put(c.al(), k, (unused_items.get(k) ?? 0) + 1);
+        unused_items.get_or_put(c.al(), k, 0).* += 1;
     }
     for s in c.symbols.items {
         if (!s.is_import or s.used) continue;
