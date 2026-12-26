@@ -62,6 +62,29 @@ pub fn Sampler() type {
     return #GpuSampler();
 }
 
+/// 光线打中了什么：t 是离多远（负的是没打中），u、v 是重心坐标（第二、第三个顶点各占几成），triangle 是实例的自定义号 + 图元号
+pub const Hit = struct { t: f32, u: f32, v: f32, triangle: u32 };
+
+// 编译器补体的两个（selfhost/llvm/spirv_rays.bsl）：第一个实参是加速结构的绑定号
+extern fn bs_ray_closest(
+    slot: u32, ox: f32, oy: f32, oz: f32, near: f32, dx: f32, dy: f32, dz: f32, far: f32
+) #Vector(4, f32);
+extern fn bs_ray_any(slot: u32, ox: f32, oy: f32, oz: f32, near: f32, dx: f32, dy: f32, dz: f32, far: f32) f32;
+
+/// 从 from 往 way 射一条光线，最先打中的是什么（VK_KHR_ray_query，显卡的光追硬件）。加速结构绑在描述符集 0 的第 slot 号；
+/// near、far 按 way 的长度算（way 是单位长的就是距离）。只有 Vulkan 的 SPIR-V 有；一个模块里只能用一个 slot
+@inline(.always)
+pub fn trace(comptime slot: u32, from: #Vector(3, f32), way: #Vector(3, f32), near: f32, far: f32) Hit {
+    const h = bs_ray_closest(slot, from.x, from.y, from.z, near, way.x, way.y, way.z, far);
+    return .{ .t = h.x, .u = h.y, .v = h.z, .triangle = #bit_cast(u32, h.w) };
+}
+
+/// 中间有没有东西挡着（影子、遮挡）：碰到头一个就停，比 trace 快
+@inline(.always)
+pub fn blocked(comptime slot: u32, from: #Vector(3, f32), way: #Vector(3, f32), near: f32, far: f32) bool {
+    return bs_ray_any(slot, from.x, from.y, from.z, near, way.x, way.y, way.z, far) > 0.5;
+}
+
 // 采样：隐式 LOD（@fragment 里），uv 是 0..1 的纹理坐标；结果是 RGBA
 @inline(.always)
 pub fn sample(tex: $Tex, samp: $S, uv: $C) #Vector(4, f32) {

@@ -38,9 +38,11 @@ const op_function_end: u32 = 56;
 const op_function_call: u32 = 57;
 const op_variable: u32 = 59;
 
-/// 四遍都做。修整过的字节从 a 分配，调用的人放；不像 SPIR-V 的原样拷一份
+/// 都做。修整过的字节从 a 分配，调用的人放；不像 SPIR-V 的原样拷一份
 pub fn tidy(a: mem.Allocator, bytes: []const u8) []u8 {
-    const one = trim_interfaces(a, bytes);
+    const zero = add_rays(a, bytes); // 光线查询：spirv_rays.bsl
+    defer mem.free(a, zero);
+    const one = trim_interfaces(a, zero);
     defer mem.free(a, one);
     const two = narrow_indices(a, one);
     defer mem.free(a, two);
