@@ -544,8 +544,14 @@ test "子进程的环境：改了的换掉、写两次的后面那个算、null 
         if (x == "BASALT_CHILD_ENV=a=b") found += 1;
         try #expect(!x.starts_with("PATH=") and !x.starts_with("Path=") and x != "BASALT_CHILD_ENV=1");
     }
-    const had_path = (try env_var(a, "PATH")) != null;
-    try #expect(found == 1 and all.len == mine.list.len + 1 - (if (had_path) 1 else 0));
+    try #expect(found == 1);
+    for x in mine.list { // 别的都在。不比个数：测试并行跑，别的测试会改 HOME、XDG_DATA_HOME（std/io/fs 的回收站）和 BASALT_ 开头的
+        const name = x[0 .. x.index_of_byte('=') ?? x.len];
+        if (name in .{ "PATH", "Path", "HOME", "XDG_DATA_HOME" } or name.starts_with("BASALT_")) continue;
+        var kept = false;
+        for y in all { kept = kept or x == y; }
+        try #expect(kept);
+    }
     for bad in [_]EnvVar{
         .{ .name = "", .value = null },
         .{ .name = "A=B", .value = "x" },
