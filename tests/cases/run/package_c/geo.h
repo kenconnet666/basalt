@@ -33,4 +33,5 @@ geo_vec geo_map(geo_vmap f, geo_vec v);
 geo_vmap geo_negator(void);
 double geo_box_call(geo_boxfn f, void *data);
 
+int geo_extra(void);
 static inline int geo_twice(int x) { return x * 2; }

@@ -37,6 +37,26 @@ pub const Duration = struct {
     pub fn add(self: Duration, o: Duration) Duration {
         return .{ .ns = self.ns +| o.ns };
     }
+
+    /// 给人看的：挑合适的单位、最多三位小数（同 Go、Rust 的 Debug）："1.25s"、"14.6ms"、"320us"、"45ns"，一分钟以上 "2m05s"、"1h02m05s"
+    pub fn format(self: Duration, w: io.Writer) !void {
+        const n = self.ns;
+        if (n >= 60_000_000_000) {
+            const s = n / 1_000_000_000;
+            if (s >= 3600) return w.print($"{s / 3600}h{s % 3600 / 60:02}m{s % 60:02}s");
+            return w.print($"{s / 60}m{s % 60:02}s");
+        }
+        const unit = if (n >= 1_000_000_000) 1_000_000_000 as u64
+            else if (n >= 1_000_000) 1_000_000
+            else if (n >= 1000) 1000
+            else 1;
+        const part = n % unit * 1000 / unit; // 千分之几
+        if (part == 0) try w.print($"{n / unit}")
+        else if (part % 100 == 0) try w.print($"{n / unit}.{part / 100}")
+        else if (part % 10 == 0) try w.print($"{n / unit}.{part / 10:02}")
+        else try w.print($"{n / unit}.{part:03}");
+        return w.write(if (unit == 1) "ns" else if (unit == 1000) "us" else if (unit == 1_000_000) "ms" else "s");
+    }
 };
 
 // 虚拟的时钟（io.SimIo 的 run 里指向模拟的时钟：Instant.now() 读它，看时间的代码在模拟里拿到确定的时间）；平常是空
@@ -811,6 +831,25 @@ fn unix_now() i64 {
 }
 
 import std.core.testing;
+
+test "时长直接打印：挑合适的单位，小数最多三位、末尾的 0 不写" {
+    const a = testing.allocator();
+    const Case = struct { ns: u64, want: []const u8 };
+    for x in [_]Case{
+        .{ .ns = 0, .want = "0ns" },
+        .{ .ns = 45, .want = "45ns" },
+        .{ .ns = 320_000, .want = "320us" },
+        .{ .ns = 14_600_000, .want = "14.6ms" },
+        .{ .ns = 1_250_000_000, .want = "1.25s" },
+        .{ .ns = 2_005_000_000, .want = "2.005s" },
+        .{ .ns = 125_000_000_000, .want = "2m05s" },
+        .{ .ns = 3_725_000_000_000, .want = "1h02m05s" }
+    } {
+        const got = fmt.alloc_print(a, $"{Duration.from_ns(x.ns)}");
+        defer mem.free(a, got);
+        try #expect(got == x.want);
+    }
+}
 
 test "时间能比先后：时刻不看偏移，日期、时长照字段" {
     const z = DateTime{ .year = 2000, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };

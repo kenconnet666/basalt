@@ -4,6 +4,7 @@
 
 import std.core.mem;
 import std.core.text.ascii;
+import std.core.text.{glob};
 import std.core.fmt;
 import std.io;
 import std.io.process;
@@ -504,7 +505,7 @@ fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
     }
     const dir = self.packages.items[id].dir;
     var cc = &self.packages.items[id].c;
-    cc.sources = c_strings(self, shown, c, "sources", dir);
+    cc.sources = c_sources(self, shown, c, dir);
     cc.include = c_strings(self, shown, c, "include", dir);
     cc.libs = c_strings(self, shown, c, "libs", "");
     cc.lib_dirs = c_strings(self, shown, c, "lib_dirs", dir);
@@ -539,6 +540,48 @@ fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
             .defines = c_defines(self, shown, m.value),
         });
     }
+}
+
+// "sources"：一个个写，或者用通配（"vendor/Jolt/**/*.cpp"，std.core.text.glob 的写法；"!…" 去掉前面配上的）——大的库一百多个源文件不用逐个列
+// （2026-12-26 自己定的）。文件夹经 read_dir 列：里面多一个文件，构建的记录就对不上、会重编。配不上任何文件的报 B001
+fn c_sources(self: *Program, shown: []const u8, obj: json.Value, dir: []const u8) [][]const u8 {
+    const a = self.al();
+    var rel = List([]const u8).init(a); // 相对包的目录
+    for one in c_strings(self, shown, obj, "sources", "") {
+        if (one.starts_with("!")) {
+            var kept = List([]const u8).init(a);
+            for s in rel.items { if (!glob(one[1..], s)) kept.push(s); }
+            rel = kept;
+        } else if (one.index_of_byte('*')) |star| {
+            const before = rel.items.len;
+            // 从头一个通配前面的那层文件夹开始找
+            const cut = one[0..star].last_index_of("/") ?? 0;
+            c_matching(a, &rel, dir, one[0..cut], one);
+            if (rel.items.len == before)
+                self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"sources\": nothing matches '{one}'"));
+        } else {
+            rel.push(one);
+        }
+    }
+    var out = List([]const u8).init(a);
+    for one in rel.items { out.push(io.path.absolute(a, io.path.join(a, dir, one)).!); }
+    return out.to_owned_slice();
+}
+
+fn c_matching(a: mem.Allocator, out: *List([]const u8), root: []const u8, under: []const u8, pattern: []const u8) void {
+    var names = List([]const u8).init(a);
+    defer names.deinit();
+    var dirs = List([]const u8).init(a);
+    defer dirs.deinit();
+    for e in read_dir(a, if (under.len == 0) root else io.path.join(a, root, under)) {
+        if (e.name.starts_with(".") or e.name == "basalt-out") continue;
+        const path = if (under.len == 0) e.name else fmt.alloc_print(a, $"{under}/{e.name}");
+        if (e.is_dir) dirs.push(path) else if (glob(pattern, path)) names.push(path);
+    }
+    names.items.sort(); // 次序跟着名字：换一台机器链出来的一样
+    dirs.items.sort();
+    for n in names.items { out.push(n); }
+    for n in dirs.items { c_matching(a, out, root, n, pattern); }
 }
 
 // "c" 里的一串字符串；dir 不空时是相对它的路径（规整成键）

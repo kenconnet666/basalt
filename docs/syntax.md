@@ -2309,6 +2309,8 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 }
 ```
 
+- `"sources"` 能写通配（2026-12-26 自己定的，`std.core.text.glob` 的写法）：`["vendor/Jolt/**/*.cpp", "!vendor/Jolt/Compute/**"]`，`!` 去掉前面配上的，按名字排；一个文件也配不上的报 B001。
+  文件夹里多了、少了文件会重编。
 - `strip_prefix`：basalt 里写 `sqlite.open`、`sqlite.OK`，链接的符号还是 `sqlite3_open`、`SQLITE_OK`（只是 basalt 这边的名字，C 一个字不改）。
 - 第三方库优先把源码放进 `"sources"`：只要我们的工具链就能编，调试信息齐全，按内容缓存只编一次。
 
@@ -2799,6 +2801,7 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
   值是 `[]const u8`；不用另跑一遍 `--target=spirv-vulkan`、不用在运行时找文件。`basalt check` 宿主时它按 `spirv-vulkan` 查那个模块（不编）。
   计算核放在自己的目录、自己一个包，`package.jsonc` 写 `"target": "spirv-vulkan"`（自己定的，build.md 第 2 节）：宿主的包 check / test 时不把它当宿主的代码查，
   LSP 打开计算核的文件按 GPU 的目标查（`@kernel`、`@shared` 不报错）。
+  入口只算要编的那个文件自己的（2026-12-26 自己定的）：同一个文件夹里几个着色器都叫 `vs` / `fs` 也不撞；那个文件自己没有入口时（只管把几个计算核凑到一起），带进来的每一个都算。
 - 宿主那边的 `std.gpu`（`std/gpu/host.bsl`：Vulkan 1.3 的计算——选设备、缓冲、按 `.spv` 建管线、描述符集、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调
   （`sys.Library` 运行时载，载不到时 `Device.init` 报 `error.no_vulkan`；绑定在 `std/gpu/vulkan.bsl`，照 Khronos 的 `vulkan_core.h` 手写计算用到的四十几个函数）：
 

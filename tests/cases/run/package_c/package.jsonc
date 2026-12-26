@@ -2,7 +2,8 @@
 {
   "name": "cpkg",
   "c": {
-    "sources": ["shim.c", "cxx.cpp", "geo.c"],
+    // 通配（按名字排）；"!" 去掉前面配上的
+    "sources": ["*.c", "*.cpp", "more/**/*.c", "!more/**/skipped.c"],
     "defines": { "SHIM_FACTOR": 2 },
     "modules": {
       "geo": { "headers": ["geo.h"], "strip_prefix": ["geo_", "GEO_"] }

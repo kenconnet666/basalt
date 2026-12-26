@@ -428,6 +428,10 @@ pub fn report_escapes(w: *World) void {
     w.escapes.items = w.escapes.items[0..0];
 }
 
+fn is_gpu_entry(f: *const hir.Function) bool {
+    return f.kernel != null or f.stage != 0;
+}
+
 // GPU 的模块（syntax.md 第 19.2 节）：生成只要从 @kernel 走得到的函数——std 里查过体的别的函数、全局变量不生成
 // （它们用的写法 Vulkan 的 SPIR-V 不收：字符串常量、threadlocal、调运行时）
 pub fn gpu_live(w: *World) void {
@@ -438,8 +442,18 @@ pub fn gpu_live(w: *World) void {
             work.push(f);
         }
     } };
+    // 要编的那个文件自己有入口时，只有它们是入口：同一个文件夹里别的着色器各编各的，名字一样（vs、fs）也不碍事。
+    // 自己没有入口的（只管把几个计算核凑到一起）照旧算上带进来的每一个（2026-12-26 自己定的）
+    var own = false;
+    for f in w.functions.items { own = own or (f.unit == 0 and is_gpu_entry(f)); }
     for f in w.functions.items {
-        if (f.kernel != null or f.stage != 0) walk.visit(f);
+        if (!is_gpu_entry(f)) continue;
+        if (own and f.unit != 0) {
+            f.kernel = null;
+            f.stage = 0;
+            continue;
+        }
+        walk.visit(f);
     }
     while (work.pop()) |f| {
         if (f.body) |bd| walk_block(&walk, bd);

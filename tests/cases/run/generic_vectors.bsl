@@ -3,6 +3,7 @@
 // #output: dot 32 14
 // #output: cells 6 2 3
 // #output: outer 3 8 12
+// #output: beside 0.5 1 1.5 -2 -4 -6 4 5 6
 import std.io;
 
 fn lanes(v: #Vector($N, $T)) usize {
@@ -34,4 +35,10 @@ pub fn main() void {
     io.println($"cells {s[0]} {s[1]} {s[2]}");
     const o = outer(u, #Vector(2, f32){ 3, 4 });
     io.println($"outer {o[0, 0]} {o[1, 1]} {o[2, 1]}");
+    // 向量乘一个 if：两支都是数的按数查、再广播；两支是向量的照旧
+    const k: f32 = 2;
+    const dim = u * (if (k > 3) 1.0 else 0.5);
+    const back = u * (if (k > 1) -k else k);
+    const pick = u * 0 + (if (k > 1) w else u);
+    io.println($"beside {dim.x} {dim.y} {dim.z} {back.x} {back.y} {back.z} {pick.x} {pick.y} {pick.z}");
 }

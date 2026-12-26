@@ -1426,7 +1426,8 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
-    if (x.ty.data == .vector) return vector_binary(b, op, x, check(b, bin.rhs, x.ty), n.span, bin.op_span); // 向量 / 矩阵：另一边是标量时广播
+    if (x.ty.data == .vector)
+        return vector_binary(b, op, x, check(b, bin.rhs, beside_vector(b, bin.rhs, x.ty)), n.span, bin.op_span); // 向量 / 矩阵：另一边是标量时广播
     if (flags_enum(x.ty)) { // 位标志：| & ^
         if (op != .bor and op != .band and op != .bxor) {
             rep(b, "S002", bin.op_span, $"'{tok_text(k)}' doesn't apply to flags (use | & ^)");
@@ -1483,6 +1484,32 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
 fn operand_hint(n: *ast.Node, hint: ?*Type) ?*Type {
     const t = hint ?? return null;
     return if (t.is_float() and literal_tree(n)) null else t;
+}
+
+// 向量的另一边要什么类型：多半照向量（v * .{ 1, 2, 3 } 要它），两支都看得出是数的 if（v * (if (c) 1.0 else 0.5)）要一个分量的，
+// 再广播——不然每一支都被要求是向量（2026-12-26，写着色器时撞到的）
+fn beside_vector(b: *Body, n: *ast.Node, vt: *Type) *Type {
+    if (n.data is .if_expr x) if (x.otherwise) |other| {
+        if (scalar_side(b, x.then) and scalar_side(b, other)) return vt.data.vector.elem;
+    };
+    return vt;
+}
+
+fn scalar_side(b: *Body, n: *ast.Node) bool {
+    return switch (n.data) {
+        .int_lit, .float_lit => true,
+        .unary => |u| scalar_side(b, u.operand),
+        .binary => |x| scalar_side(b, x.lhs) and scalar_side(b, x.rhs),
+        .if_expr => |x| {
+            const other = x.otherwise ?? return false;
+            return scalar_side(b, x.then) and scalar_side(b, other);
+        },
+        .ident => |name| {
+            const l = b.find_local(name) ?? return false;
+            return l.ty.is_float() or l.ty.is_int();
+        },
+        else => false,
+    };
 }
 
 pub fn literal_tree(n: *ast.Node) bool {

@@ -8,7 +8,7 @@
 // #output: world 7 11 4 6 15
 // #output: fnptr 2.0 4.0 -1.0 -2.0 box 20.0
 // #output: fields 7 1 9 719 12 2 1.5
-// #output: cxx 7012 -1
+// #output: cxx 7012 -1 5
 // #output: vectors 2.0 32.0 36 5.0
 import std.io;
 import geo; // package.jsonc 里起名的 C 头文件模块：strip_prefix 去掉了 geo_ / GEO_
@@ -82,7 +82,7 @@ pub fn main() void {
     var num: geo.num = undefined;
     num.set_f(1.5);
     io.println($"fields {fl.kind()} {fl.level()} {fl.rest()} {geo.flags_sum(&fl)} {geo.tight_size(t)} {t.c()} {num.f():.1}");
-    io.println($"cxx {cxx_words(4)} {cxx_words(-1)}");
+    io.println($"cxx {cxx_words(4)} {cxx_words(-1)} {geo.extra()}");
     const mix = shim_vmix(#Vector(4, f32){ 0, 10, 20, 30 }, #Vector(4, f32){ 4, 14, 24, 34 }, 0.5);
     const ones = #splat(#Vector(8, i32), 1);
     const iota = #Vector(8, i32){ 1, 2, 3, 4, 5, 6, 7, 8 };
