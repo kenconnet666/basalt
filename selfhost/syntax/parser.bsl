@@ -1031,6 +1031,26 @@ const Parser = struct {
 
     // ------------------------------------------------------------ 声明
 
+    // Zig 的内建 @sizeOf(T)：说这里怎么写，照着接着解析；不认识的名字是 null（照平常的报）
+    fn from_zig(self: *Parser, start: usize) ?*Node {
+        const at = self.cur_span();
+        const how = zig_builtin(self.cur_text()) ?? return null;
+        const word = self.cur_text();
+        const said = if (how.said.len != 0) fmt.alloc_print(self.a, $"'{word}' is written {how.said}")
+            else fmt.alloc_print(self.a, $"'{word}(…)' is written '{how.ours}(…)' here");
+        if (how.ours.len == 0) self.error_at(at, said) else self.remark(at, said, self.written(at, how.ours));
+        _ = self.advance();
+        const args: []*Node = if (self.cur() == .l_paren) self.args() else &.{};
+        if (how.ours.len != 0 and how.ours[0] == '#')
+            return self.make(self.since(start), .{ .builtin_call = .{ .name = how.ours[1..], .args } });
+        if (how.ours == "Self") return self.make(self.since(start), .self_type);
+        // @as(T, x)、@intCast(x)：当成里面的那个值，后面的照查
+        if (how.ours.len == 0 and args.len == 2 and how.cast)
+            return self.make(self.since(start), .{ .as_expr = .{ .value = args[1], .ty = args[0] } });
+        if (how.cast and args.len == 1) return args[0];
+        return self.make(self.since(start), .error_node);
+    }
+
     fn attrs(self: *Parser) []Attr {
         var out = List(Attr).init(self.a);
         while (self.cur() == .annotation) {
@@ -2007,6 +2027,11 @@ const Parser = struct {
                 }
             },
             .annotation => { // 局部变量、循环的属性：@align(64) var buf、@unroll(4) for (…)
+                if (zig_builtin(self.cur_text()) != null) { // @memcpy(a, b);
+                    const e = self.assign_expr();
+                    _ = self.expect(.semicolon);
+                    return e;
+                }
                 const at = self.attrs();
                 if (self.cur() == .kw_const or self.cur() == .kw_var) return self.var_decl(start, false, at, false);
                 const e = self.assign_expr();
@@ -3318,7 +3343,16 @@ const Parser = struct {
             return self.make(self.since(is), .{ .anon_init = elems.to_owned_slice() });
         }
         const item = self.expr(0);
-        if (self.cur() == .dot3) self.error_at(self.cur_span(), "write a closed interval as 'in [lo..hi]'");
+        if (self.cur() == .dot3) { // 1...5 =>（Zig、GNU C）：说怎么写、带改法，接着解析
+            const at = self.cur_span();
+            _ = self.advance();
+            const hi = self.expr(0);
+            const lo_text = self.src[item.span.begin..item.span.end];
+            const text = fmt.alloc_print(self.a, $"in [{lo_text}..{self.src[hi.span.begin..hi.span.end]}]");
+            self.remark(at, "write a closed interval as 'in [lo..hi]'", .{
+                .title = fmt.alloc_print(self.a, $"write '{text}'"), .begin = item.span.begin, .end = hi.span.end, .text
+            });
+        }
         return item;
     }
     // C 式的数数：for (var i = lo; i < hi; i += 1)，现在在 ( 上。认得出就给各段的记号下标；别的样子（两个变量、倒着数、步长不是 1）是 null
@@ -3720,6 +3754,9 @@ const Parser = struct {
                 const name = self.expect_ident(&ns);
                 if (name.len != 0) self.members.push(self.a, ns);
                 return self.make(self.since(start), .{ .enum_lit = name });
+            },
+            .annotation => {
+                if (self.from_zig(start)) |n| return n;
             },
             .builtin => {
                 const name = self.cur_text()[1..];
@@ -4286,3 +4323,40 @@ fn parse_from(a: mem.Allocator, text: []const u8, toks: []Token, diags: *Diags, 
 }
 
 // ---------------------------------------------------------------- 测试
+
+// 一个 Zig 的内建在这里怎么写：ours 是能直接换上的名字（'#size_of'、Self），没有的只说（said 里写着整个写法）；cast 是转换
+const FromZig = struct { said: []const u8, ours: []const u8 = "", cast: bool = false };
+
+fn zig_builtin(word: []const u8) ?FromZig {
+    const same = switch (word) {
+        "@TypeOf" => "#TypeOf", "@sizeOf" => "#size_of", "@alignOf" => "#align_of", "@offsetOf" => "#offset_of",
+        "@bitSizeOf" => "#bits", "@typeName" => "#type_name", "@tagName" => "#tag_name", "@errorName" => "#error_name",
+        "@field" => "#field", "@hasField" => "#has_field", "@hasDecl" => "#has_decl", "@unionInit" => "#union_init",
+        "@intFromPtr" => "#int_from_ptr", "@min" => "#min", "@max" => "#max", "@abs" => "#abs", "@sqrt" => "#sqrt",
+        "@sin" => "#sin", "@cos" => "#cos", "@tan" => "#tan", "@exp" => "#exp", "@exp2" => "#exp2", "@log" => "#log",
+        "@log2" => "#log2", "@log10" => "#log10", "@floor" => "#floor", "@ceil" => "#ceil", "@round" => "#round",
+        "@ctz" => "#ctz", "@clz" => "#clz", "@popCount" => "#pop_count", "@byteSwap" => "#byte_swap",
+        "@bitReverse" => "#bit_reverse", "@panic" => "#panic", "@trap" => "#trap", "@breakpoint" => "#breakpoint",
+        "@src" => "#src", "@returnAddress" => "#return_address", "@frameAddress" => "#frame_address",
+        "@embedFile" => "#embed_file", "@compileError" => "#compile_error", "@setEvalBranchQuota" => "#eval_quota",
+        "@This" => "Self",
+        else => ""
+    };
+    if (same.len != 0) return .{ .said = if (same == "Self") "'Self' here" else "", .ours = same }; // 只是换个名字的，说的时候再拼
+    return switch (word) {
+        "@as", "@intCast", "@floatCast", "@floatFromInt", "@intFromFloat", "@ptrCast", "@alignCast", "@enumFromInt",
+        "@intFromEnum", "@intFromBool" => .{
+            .said = "'x as T' here (debug builds check that the value fits)",
+            .cast = true
+        },
+        "@truncate" => .{ .said = "'#trunc(T, x)' here", .cast = true },
+        "@bitCast" => .{ .said = "'#bit_cast(T, x)' here", .cast = true },
+        "@constCast" => .{ .said = "'#const_cast(p)' here", .cast = true },
+        "@ptrFromInt" => .{ .said = "'#ptr_from_int(T, n)' here" },
+        "@memcpy" => .{ .said = "'mem.copy(to, from)' here" },
+        "@memset" => .{ .said = "'xs.fill(value)' here" },
+        "@divTrunc", "@divExact" => .{ .said = "'a / b' here (toward zero)" },
+        "@rem" => .{ .said = "'a % b' here (the sign of a)" },
+        else => null
+    };
+}

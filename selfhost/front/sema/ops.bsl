@@ -271,6 +271,13 @@ pub fn op_binary(
         rep(b, "S012", op_span, $"'<>' isn't 'not equal' here: write '!='");
         return error_expr(b, span);
     }
+    if (name == "operator**" and (x.ty.data == .array or types.is_string(x.ty))) { // Zig 的 [_]u8{0} ** 4、"ab" ** 3
+        rep(
+            b, "S012", op_span,
+            $"nothing repeats an array here: '#zero([4]T)' is all zeros, '#splat(V, x)' fills a vector, 'xs.fill(x)' a slice"
+        );
+        return error_expr(b, span);
+    }
     if (symbol_op(name[8..])) {
         rep(
             b, "S012", op_span,

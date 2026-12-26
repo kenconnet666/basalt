@@ -146,6 +146,8 @@ pub const HeapTrace = struct {
         if (!self.peak.worth(held, start)) return;
         var next = mem.Arena.init(self.line.a);
         const s = self.watch.shot(next.allocator()) catch { next.deinit(); return; };
+        // 占了多少是先读的，表有两兆：读到一半它放掉了的话，表里已经少了几块（跑 60 次碰到过 1 次，整张是空的）
+        if (self.best != null and (self.watch.held() ?? 0) < s.held) { next.deinit(); return; }
         self.room.deinit();
         self.room = next;
         self.best = s;
