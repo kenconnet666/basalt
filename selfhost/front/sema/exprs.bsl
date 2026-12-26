@@ -1728,6 +1728,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             return mk(b, tt.bool_t, n.span, .{ .bool_ = (x.data.type_value == y.data.type_value) == (c == .eq) });
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } }); // 类型函数里 type 的变量：解释器比
     }
+    if (eq_ne and t.data == .array) return array_eq(b, bin.op, x, y, n.span, bin.op_span);
     const ok = t.is_numeric()
         or (eq_ne
             and (t.data == .bool_
@@ -1746,15 +1747,11 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             else if (t.data == .interface_)
             ": an interface value is a pointer and a method table and has no '=='; compare something kept next to it (an id)"
             else if (t.data == .slice) ": slices compare by content with 'xs.eql(ys)'"
-            else if (t.data == .array)
-            ": arrays compare by content as slices, 'a[0..].eql(b[0..])'"
             else "";
         rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{cmp_operator_text(c)}'{how}");
         if (!eq_ne and types.is_string(t))
             rewrite_comparison(b, n, bin, ".compare(", fmt.alloc_print(b.al(), $") {cmp_operator_text(c)} 0"))
-        else if (eq_ne and t.data == .slice) rewrite_comparison(b, n, bin, ".eql(", ")")
-        else if (eq_ne and t.data == .array and is_operand(bin.rhs))
-            rewrite_comparison(b, n, bin, "[0..].eql(", "[0..])");
+        else if (eq_ne and t.data == .slice) rewrite_comparison(b, n, bin, ".eql(", ")");
         if (pointed) b.x.c.w.fix("compare what they point at", &.{
             .{ .span = b.at(.{ .begin = bin.lhs.span.end, .end = bin.lhs.span.end }), .text = ".*" },
             .{ .span = b.at(.{ .begin = bin.rhs.span.end, .end = bin.rhs.span.end }), .text = ".*" }

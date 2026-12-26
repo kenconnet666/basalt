@@ -52,7 +52,7 @@ pub const Options = struct {
     deny_warnings: bool = false, // --deny-warnings：有警告就失败
     output: []const u8 = "", // -o：产物放在这（默认 <out_dir>/bin/<档>/<名字>）
     quiet: bool = false, // 不打诊断（basalt fix 自己看诊断带的改法）
-    heard: ?*Heard = null, // GPU 模块的构建：宿主那边打过的不再打
+    heard: ?*Heard = null, // 已经打过的诊断：GPU 模块、一次给的几个路径用到同一个文件时，里面的错只打头一次
     on_checked: ?CheckedHook = null, // 装完模块、查完以后交给它（有错也交；装模块失败时 World 是空的）
     out_dir: []const u8 = "basalt-out/selfhost",
     cache_dir: []const u8 = "", // 按内容的缓存放哪（空的是 <out_dir>/cache；工作区的成员共用一个）
@@ -107,7 +107,7 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, target_name: []const u8, a
         .cache_dir = cache,
         .quiet = opts.quiet,
         .json_diags = opts.json_diags,
-        .heard = &self.heard
+        .heard = opts.heard ?? &self.heard
     };
     // 计算核自己的“整个构建没变”的记录：宿主的记录指着它；它留不了的，宿主也不留
     if (fresh.place(self.al(), path, &sub)) |record| self.subs.push(self.al(), record) else self.unsure = true;
@@ -131,7 +131,7 @@ pub const ModuleHook = struct {
     before_emit: ?*fn (*anyopaque, *const World, []const u8) bool = null,
 };
 
-/// 打过的诊断。几个 GPU 模块用到同一个文件，里面的错每编一个模块就碰到一次：只说头一次
+/// 打过的诊断。几个 GPU 模块、一次给的几个路径用到同一个文件，里面的错每编一个就碰到一次：只说头一次
 pub const Heard = struct {
     keys: Set([]const u8) = .{},
 
@@ -405,7 +405,7 @@ pub const Builder = struct {
         return true;
     }
 
-    // 这一条要不要打：GPU 模块的，别的 GPU 模块打过同一条就不打
+    // 这一条要不要打：这次运行里打过同一条就不打
     fn news(self: *Builder, path: []const u8, at: u32, code: []const u8, message: []const u8) bool {
         const heard = self.opts.heard ?? return true;
         return heard.first(self.a, path, at, code, message);

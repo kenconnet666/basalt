@@ -987,6 +987,11 @@ const written_otherwise = [_]Otherwise{
     },
     .{ .on = .seq, .names = &.{ "for_each", "each" }, .how = "loop over it with 'for x in xs { … }'" },
     .{
+        .on = .text,
+        .names = &.{ "chars", "runes", "code_points", "codepoints", "graphemes", "char_indices", "characters" },
+        .how = "text is UTF-8 bytes: 'for c in text.chars(s)' goes by code points, 'for g in text.graphemes(s)' by what reads as one character (import std.core.text)"
+    },
+    .{
         .on = .text, .names = &.{"concat"},
         .how = "text is put together inside a $\"…\" string: $\"{a}{b}\""
     },

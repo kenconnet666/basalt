@@ -2347,7 +2347,7 @@ test "basalt fix：插值里的 if 两支都是单个的字、json.stringify、m
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
 
-test "basalt fix：切片、数组用 == 比的改成 eql，字符串用 < 比的改成 compare" {
+test "basalt fix：切片用 == 比的改成 eql，字符串用 < 比的改成 compare；数组能直接比，不动" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -2368,8 +2368,8 @@ test "basalt fix：切片、数组用 == 比的改成 eql，字符串用 < 比�
         \\import std.io;
         \\
         \\fn check(xs: []const u32, a: [3]u32, b: [3]u32, s: []const u8) bool {
-        \\    if (xs.eql(&.{ 1, 2 }) or !xs[1..].eql(xs)) return a[0..].eql(b[0..]);
-        \\    return !a[0..].eql(b[0..]) and s.compare("m") < 0;
+        \\    if (xs.eql(&.{ 1, 2 }) or !xs[1..].eql(xs)) return a == b;
+        \\    return a != b and s.compare("m") < 0;
         \\}
         \\
         \\pub fn main() void {

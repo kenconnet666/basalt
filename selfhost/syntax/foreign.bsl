@@ -167,6 +167,11 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
                 and p.t[p.pos - 2].kind == .identifier
                 and type_word(p.text(p.pos - 2))) // xs: [i32]
             return "a slice type has empty brackets in front: '[]i32' (an array says how many: '[3]i32')";
+        if (before == .eq and p.cur_text() in .{ "@derive", "@layout", "@flags" }) // const P = @derive(.eq) struct { … }
+            return fmt.alloc_print(
+                p.a,
+                $"'{p.cur_text()}(…)' goes in front of the declaration: '{p.cur_text()}(…) const Name = struct {{ … }};'"
+            );
         if (p.cur_text() == "@import")
             return "a module is brought in with 'import' at the top of the file: 'import std.io;' (names from it: 'import std.io.{println};')";
         if (k == .plus_plus) return "there's no '++i' here: write 'i += 1' as its own statement";

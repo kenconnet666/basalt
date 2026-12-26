@@ -9,8 +9,10 @@ fn same_items(xs: []const i32, ys: []const i32) bool {
     return xs == ys; // #error(S002): can't compare []const i32 with '==': slices compare by content with 'xs.eql(ys)'
 }
 
-fn same_array(a: [3]i32, b: [3]i32) bool {
-    return a != b; // #error(S002): can't compare [3]i32 with '!=': arrays compare by content as slices, 'a[0..].eql(b[0..])'
+const Plain = struct { x: i32 };
+
+fn same_array(a: [3]Plain, b: [3]Plain) bool {
+    return a != b; // #error(S002): can't compare [3]Plain: its elements (Plain) have no ==
 }
 
 fn fine(xs: []const i32, a: [3]i32, b: [3]i32) bool {

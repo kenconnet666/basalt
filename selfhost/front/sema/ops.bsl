@@ -658,7 +658,9 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
         var bad: ?usize = null;
         return fields_eq(b, t, x, y, span, &bad);
     }
-    if (t.data == .array and t.data.array.len <= 64) { // 数组逐个元素（不大，展开写）
+    if (t.data == .array and t.data.array.len > 16)
+        return value_eq(b, array_slice(b, x, span), array_slice(b, y, span), span); // 大的当切片比：一个循环
+    if (t.data == .array) { // 小的逐个元素展开
         var all: ?*hir.Expr = null;
         for i in [0..t.data.array.len) {
             const idx = mk(b, tt.usize_t(), span, .{ .int = i as i512 });
@@ -694,6 +696,37 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
         }
     }
     return null;
+}
+
+// 数组的 == / !=（自己定的，2026-12-26：和元组、字符串一样按内容比；右边已经转成一样的类型了）
+pub fn array_eq(b: *Body, k: Tok, x0: *hir.Expr, y0: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
+    const pre = new_block(b, span);
+    const x = steady(b, x0, pre, "__eq");
+    const y = steady(b, y0, pre, "__eq");
+    var r = value_eq(b, x, y, span) ?? {
+        rep(
+            b, "S002", op_span,
+            $"can't compare {tname(b, x0.ty)}: its elements ({tname(b, x0.ty.data.array.elem)}) have no =="
+        );
+        return error_expr(b, span);
+    };
+    if (k == .bang_eq) r = mk(b, b.tt().bool_t, span, .{ .unary = .{ .op = .not, .operand = r } });
+    return with_pre(b, pre, r, span);
+}
+
+/// 要用好几次的一个大值：有地址的记住地址（不拷贝），没有的放进临时变量
+pub fn steady(b: *Body, e: *hir.Expr, pre: *hir.Block, name: []const u8) *hir.Expr {
+    if (e.data == .local or !is_place(e)) return hoist(b, e, pre, name);
+    const at = n_span(b, e);
+    const addr = addr_of(b, e, at);
+    const l = hidden_local(b, name, addr.ty, at);
+    pre.stmts.push(b.al(), var_stmt(b, at, l, addr));
+    return mk_at(b, e.ty, e.span, .{ .deref = local_ref(b, l, at) });
+}
+
+/// 数组的位置当只读的切片用
+pub fn array_slice(b: *Body, x: *hir.Expr, span: ast.Span) *hir.Expr {
+    return coerce(b, addr_of(b, x, span), b.tt().slice(x.ty.data.array.elem, true));
 }
 
 // 逐个字段比 ==：x、y 是 pure 的；字段不支持时 bad 记第几个、给 null

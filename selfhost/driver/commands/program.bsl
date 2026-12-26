@@ -229,7 +229,10 @@ pub fn run(a: mem.Allocator, v: Verb, rest: []const []const u8) u8 {
             log.err($"{#tag_name(v)}: which file? (there's no main.bsl here)");
             return 2;
         };
-    // 给了几个：一个个来（各编各的、各打各的结果），有一个不行就是不行
+    // 给了几个：一个个来（各编各的、各打各的结果），有一个不行就是不行。几个都用到的文件里的错只打头一次
+    var heard = build.Heard{};
+    defer heard.deinit(a);
+    q.opts.heard = &heard;
     var worst = one(a, &q, v, first, rest);
     for x in q.more.items { worst = #max(worst, one(a, &q, v, x, rest)); }
     return worst;
