@@ -45,6 +45,8 @@ const Open = struct {
     pub fn deinit(self: *Open) void { self.n = 0; } // 关着别的东西：不收分配器，也没标
 };
 
+fn fill(a: mem.Allocator, out: *RawList(u32)) void { out.push(a, 1); }
+
 pub fn main() !void {
     const heap = mem.c_allocator();
     var arena = mem.Arena.init(heap);
@@ -65,6 +67,18 @@ pub fn main() !void {
     direct.push(3);
     var plain = List(u32).init(heap); // #error(S106): 'plain' has a 'deinit' but is never released
     plain.push(4);
+
+    var inside: RawList(u32) = .{}; // 只在 lambda 里拿 a 要内存
+    const keep = |x: u32| => inside.push(a, x);
+    keep(1);
+    var leaky: RawList(u32) = .{}; // #error(S106): 'leaky' has a 'deinit' but is never released
+    const spill = |x: u32| => leaky.push(heap, x);
+    spill(1);
+
+    var filled: RawList(u32) = .{}; // 交给别的函数往里放
+    fill(a, &filled);
+    var half: RawList(u32) = .{}; // #error(S106): 'half' has a 'deinit' but is never released
+    fill(heap, &half);
 
     const c = Ctx{ .a, .heap };
     var zs: RawList(u32) = .{};

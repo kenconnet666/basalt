@@ -50,8 +50,15 @@ pub fn note_call(b: *Body, e: *hir.Expr) void {
     if (e.data != .call) return;
     const args = e.data.call.args;
     if (args.len < 2) return;
+    for x in args[1..] { // fill(al, &xs)：交出去让人往里放的，也是拿这次给的分配器要
+        if (x.data != .addr_of) continue;
+        const inner = x.data.addr_of;
+        const l = if (inner.data == .local) inner.data.local else b.captured_source(inner) ?? continue;
+        feed(b, l, args);
+    }
     const self = if (args[0].data is .addr_of x) x else args[0];
-    if (self.data == .local) feed(b, self.data.local, args[1..]);
+    const l = if (self.data == .local) self.data.local else b.captured_source(self) ?? return; // lambda 里用外面的
+    feed(b, l, args[1..]);
 }
 
 /// 查完一个局部变量的初值：List(T).init(a)、try process.args(a)、Doc{ .a = a }

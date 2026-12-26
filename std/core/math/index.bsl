@@ -33,6 +33,28 @@ pub const pi: f64 = 3.14159265358979323846;
 pub const inf: f64 = #bit_cast(f64, 0x7ff0_0000_0000_0000 as u64);
 pub const nan: f64 = #bit_cast(f64, 0x7ff8_0000_0000_0000 as u64);
 
+/// 直角边是 x、y 的斜边 √(x² + y²)：中间不溢出、也不会小得没了（同 C 的 hypot）。f32、f64 这些都行
+pub fn hypot(x: $T, y: T) T {
+    const a = #abs(x);
+    const b = #abs(y);
+    const big = #max(a, b);
+    if (big == 0 or big == inf as T) return big;
+    const small = #min(a, b) / big;
+    return big * #sqrt(1 + small * small);
+}
+
+/// a 到 b 之间的 t 处：t 是 0 给 a、1 给 b，外面的照直线接着走（同着色器的 mix）
+pub fn lerp(a: $T, b: T, t: T) T {
+    return a + (b - a) * t;
+}
+
+test "hypot 不溢出，lerp 两头正好" {
+    try #expect(hypot(3.0 as f64, 4) == 5 and hypot(0 as f32, 0) == 0);
+    const far = hypot(-3e200 as f64, 4e200) / 5e200; // 平方会溢出
+    try #expect(far > 0.999999 and far < 1.000001);
+    try #expect(hypot(inf, 1) == inf and lerp(10.0 as f64, 20, 0.25) == 12.5 and lerp(1.0 as f32, 3, 1) == 3);
+}
+
 // 一种精度的全部（T 是 f32 或 f64）
 pub const Math(T: type) = struct {
     pub const Vec3 = #Vector(3, T);

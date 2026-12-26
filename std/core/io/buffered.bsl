@@ -3,8 +3,7 @@
 
     var buf: [4096]u8 = undefined;
     var out = io.BufferedWriter.init(io.stdout(), &buf);
-    const w = out.writer();
-    try w.print($"{n} 项\n");
+    try out.print($"{n} 项\n");
     try out.flush();                       // 用完要 flush，不然缓冲里的不会写出去
 
     var lines = io.BufferedReader.init(io.stdin(), &buf);
@@ -13,6 +12,7 @@
 *//
 
 import std.core.io.{Writer, Reader};
+import std.core.fmt;
 import std.core.mem;
 
 pub const BufferedWriter = struct {
@@ -42,7 +42,12 @@ pub const BufferedWriter = struct {
         return self.inner.flush();
     }
 
-    // 当 Writer 用（w.print($"…")）
+    // out.print($"…")：同 Writer 的
+    pub fn print(self: *BufferedWriter, s: fmt.Interp) !void {
+        return #write(self, s);
+    }
+
+    // 当 Writer 用（交给收 io.Writer 的函数）
     pub fn writer(self: *BufferedWriter) Writer {
         return self as Writer;
     }

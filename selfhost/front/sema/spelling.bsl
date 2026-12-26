@@ -332,6 +332,10 @@ const module_ways = [_]ModuleWay{
         .how = "'io.TempDir.create(a, \"name\")' makes a folder of its own and removes it on 'deinit'"
     },
     .{
+        .module = "io", .names = &.{ "create", "create_file", "open", "open_file", "fopen", "open_read", "open_write" },
+        .how = "a file is opened by an Io: 'io.blocking().open(path, .{})' to read, '.{ .write = true, .create = true, .truncate = true }' to write a new one; whole files are 'io.read_file' and 'io.write_file'"
+    },
+    .{
         .module = "io",
         .names = &.{
             "delete_file", "remove_file", "unlink", "remove", "delete", "rename", "move", "mkdir", "make_dir",

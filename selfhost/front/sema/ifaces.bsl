@@ -70,6 +70,7 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
     }
     if (nd != null) named_ready(w, t); // @derive 合成的运算符
     for m in it.methods.items {
+        if (m.decl.body != null and takes_interp(m.decl)) continue; // 插值方法不进函数表：类型自己有个同名的，各是各的
         const want = iface_sig(w, it, m, t);
         var f: ?*hir.Function = null;
         if (nd != null and is_operator_name(m.name)) { // 运算符：在重载里找签名对得上的
@@ -321,6 +322,13 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         const other = spelling.module_function(b.x.c, b.at(f.name_span), m.owner_unit, f.name) ?? "";
         rep(b, "S010", n.span, $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}{other}");
         return error_expr(b, n.span);
+    }
+    // a.alloc(T, n)：接口的方法不收类型，要的是模块里带类型的那个（mem.alloc(a, T, n)）
+    if (args.len != 0 and as_type_name(b.x, args[0]) != null) {
+        if (spelling.module_function(b.x.c, b.at(f.name_span), m.owner_unit, f.name)) |other| {
+            rep(b, "S010", n.span, $"'{it.display}.{f.name}' doesn't take a type{other}");
+            return error_expr(b, n.span);
+        }
     }
     var out = List(*hir.Expr).init(b.al());
     for a, k in args, [0..) { out.push(expr(b, a, ps[k + 1])); }
