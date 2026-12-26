@@ -652,6 +652,7 @@ pub const Parser = struct {
         foreign_modifiers(self, false); // pub static const …
         if (preprocessor(self)) return null;
         if (named_type(self, start, is_pub, at)) |d| return d;
+        if (c_typedef(self) or c_function(self) or c_decl(self, start) != null) return null; // int add(int a, int b) {
         // type Id = i32;：别名就是常量
         if (self.is_ident("type") and self.peek(1) == .identifier and self.peek(2) == .eq) {
             self.remark(
@@ -985,7 +986,14 @@ pub const Parser = struct {
                 if (!self.another(self.param_ahead())) break;
                 continue;
             }
-            if (self.cur() == .identifier and self.peek(1) == .identifier) { // int a（C）、a i32（Go）：说这里怎么写，接着解析
+            if (self.cur() == .identifier and self.peek(1) in .{ .star, .l_bracket }) { // p *Point、xs []int（Go）
+                const at = self.cur_span();
+                self.remark(
+                    at, "a parameter is written 'NAME: TYPE'", self.written(.{ .begin = at.end, .end = at.end }, ":")
+                );
+                p.name = self.expect_ident(&p.span);
+                p.ty = self.declared_type();
+            } else if (self.cur() == .identifier and self.peek(1) == .identifier) { // int a（C）、a i32（Go）：说这里怎么写，接着解析
                 const first = self.cur_span();
                 const second = self.span_of(self.pos + 1);
                 const type_first = type_word(self.cur_text());
@@ -1115,7 +1123,7 @@ pub const Parser = struct {
                 );
                 _ = self.advance();
             }
-            f.ret = self.declared_type();
+            f.ret = go_result(self) ?? self.declared_type(); // (T, error)
             // 类型函数只在编译期跑：参数都是编译期的，不用每个写 comptime（2026-12-26 自己定的）
             if (f.ret) |r| if (is_type_name(r)) {
                 for *p in f.params { p.is_comptime = p.is_comptime or !is_type_name(p.ty); } // T: type 自己就是
@@ -1260,6 +1268,8 @@ pub const Parser = struct {
         self.stmt_from = start;
         defer self.stmt_from = outer;
         if (foreign_stmt(self, start)) |x| return x;
+        if (c_decl(self, start) ?? go_error(self, start)) |x| return x; // int *p = &x;、x, err := f()
+        if (self.cur() == .kw_return) if (go_return(self, start)) |x| return x; // return x, nil
         switch (self.cur()) {
             .kw_const, .kw_var => return self.var_decl(start, false, &.{}, false),
             .kw_defer, .kw_errdefer => {
@@ -1507,7 +1517,7 @@ pub const Parser = struct {
         return e;
     }
 
-    fn prefix(self: *Parser, flags: u32) *Node {
+    pub fn prefix(self: *Parser, flags: u32) *Node {
         const start = self.pos;
         switch (self.cur()) {
             .minus, .minus_percent, .bang, .tilde, .amp, .caret => { // ^n：从末尾数（只在下标里，语义层查）
@@ -1574,7 +1584,7 @@ pub const Parser = struct {
                     self.mend();
                     return list;
                 }
-                return self.postfix(self.type_prefix(), flags); // [3]u8{ … }
+                return self.postfix(counted_literal(self, self.type_prefix(), flags), flags); // [3]u8{ … }、[]int{ … }
             },
             else => return self.postfix(self.primary(flags), flags),
         }
@@ -2185,6 +2195,7 @@ pub const Parser = struct {
     }
 
     fn while_loop(self: *Parser, start: usize, label: []const u8) *Node {
+        if (count_down(self, start)) |x| return x; // while (n--) {
         _ = self.advance(); // while
         var cond = self.condition();
         const cap = self.cond_binding(&cond);
@@ -2381,6 +2392,7 @@ pub const Parser = struct {
     }
 
     fn for_loop(self: *Parser, start: usize, label: []const u8) *Node {
+        if (go_for(self, start)) |x| return x; // for i := 0; i < n; i++ {
         _ = self.advance(); // for
         var caps = List(Capture).init(self.a);
         var operands = List(*Node).init(self.a);
@@ -2570,16 +2582,8 @@ pub const Parser = struct {
                     );
                     return self.for_loop(start, "");
                 }
-                if (self.is_ident("do") and self.peek(1) == .l_brace) {
-                    self.error_at(
-                        self.cur_span(), "there's no 'do … while' here: write 'while (true) { …; if (!cond) break; }'"
-                    );
-                    _ = self.advance();
-                    self.skip_group(); // { … }
-                    if (self.accept(.kw_while)) self.skip_group(); // while (…)
-                    self.mend();
-                    return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
-                }
+                if (self.is_ident("do") and self.peek(1) == .l_brace) return do_while(self, start);
+                if (c_count(self, start)) |x| return x; // sizeof(xs) / sizeof(xs[0])
                 if (self.is_ident("unsafe") and self.peek(1) == .l_brace) { // Rust、C#：这里没有这一层，里面的照常解析
                     const open = self.span_of(self.pos + 1);
                     self.remark(
@@ -2695,6 +2699,7 @@ pub const Parser = struct {
                 return self.make(s, .self_type);
             },
             .l_paren => {
+                if (c_cast(self, start, flags)) |x| return x; // (double)total
                 _ = self.advance();
                 const e = self.expr(0);
                 if (self.cur() == .comma)
@@ -2982,6 +2987,7 @@ pub const Parser = struct {
             foreign_modifiers(self, true);
             const is_pub = self.accept(.kw_pub);
             foreign_modifiers(self, true);
+            if (kind == .struct_ and c_field(self)) continue; // char name[16];
             const k = self.cur();
             if (k == .kw_fn or k == .kw_export or k == .kw_extern) {
                 if (self.fn_decl(s, is_pub, at)) |f| decls.push(f);

@@ -369,6 +369,9 @@ fn utf8_len(s: []const u8) u32 {
     return if (d.ok) d.len as u32 else 0;
 }
 
+/// 代码里有制表符时的说法（格式化认这一条：换成空格接着排）
+pub const tabs_not_here = "tab characters are only allowed in comments and strings: indent with four spaces ('basalt fmt' changes them all)";
+
 const Lexer = struct {
     a: mem.Allocator,
     s: []const u8,
@@ -379,6 +382,8 @@ const Lexer = struct {
     modes: RawList(ModeEntry) = .{},
     skip_from: u32 = 0, // 合并冲突里不要的那一段（||||||| 或者 ======= 起）；0 是没有
     skip_to: u32 = 0, // 到 >>>>>>> 那行后面
+    tabs: RawList(u32) = .{}, // 代码里的制表符（注释、字符串里的不算）
+    tab_diag: usize = 0, // 说制表符的那条是第几条
 
     fn run(self: *Lexer) void {
         self.modes.push(self.a, .{ .mode = .code });
@@ -420,6 +425,24 @@ const Lexer = struct {
         }
         self.newline_before = true;
         self.emit(.eof, self.pos, self.pos);
+        self.tab_fix();
+    }
+
+    // 说制表符的那条挂上改法：头一个到最后一个之间，代码里的制表符各换成四个空格
+    fn tab_fix(self: *Lexer) void {
+        const at = self.tabs.items;
+        if (at.len == 0) return;
+        var out = RawList(u8){};
+        var from = at[0];
+        for t in at {
+            out.append_slice(self.a, self.s[from..t]);
+            out.append_slice(self.a, "    ");
+            from = t + 1;
+        }
+        self.diags.list.items[self.tab_diag].fix = Fix{
+            .title = "write four spaces for each tab", .begin = at[0], .end = from, .text = out.to_owned_slice(self.a)
+        };
+        self.tabs.deinit(self.a);
     }
 
     fn top(self: *Lexer) *ModeEntry {
@@ -822,10 +845,12 @@ const Lexer = struct {
             } else if (c == '\r') {
                 self.error_text("L001", self.pos, self.pos + 1, "lone carriage return; use LF or CRLF line endings");
                 self.pos += 1;
-            } else if (c == '\t') {
-                self.error_text(
-                    "L001", self.pos, self.pos + 1, "tab characters are only allowed in comments and strings"
-                );
+            } else if (c == '\t') { // 一个文件只说一次，改法一次换掉全部（tab_fix）
+                if (self.tabs.items.len == 0) {
+                    self.tab_diag = self.diags.list.items.len;
+                    self.error_text("L001", self.pos, self.pos + 1, tabs_not_here);
+                }
+                self.tabs.push(self.a, self.pos);
                 self.pos += 1;
             } else if (c == '/' and self.peek(1) == '/') {
                 // 注释不出记号。单独一行的 //* 开一个块注释，到配对的单独一行的 *// 为止（能嵌套）；别的 // 到行尾

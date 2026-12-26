@@ -16,6 +16,7 @@ import std.core.text.ascii;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
+import basalt.syntax.zig;
 import .hir;
 import .query_probe;
 import .types;
@@ -3286,8 +3287,31 @@ fn null_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     }
 }
 
+// if (flags & 8)、if (!n)（C 的写法）：整数当真假——换成和 0 比，前面有 ! 的是 == 0
+fn zero_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
+    const c = b.x.c;
+    if (to.data != .bool_ or !e.ty.is_int() or e.ty.is_untyped() or e.span.unit >= c.w.prog.units.items.len) return;
+    const text = c.w.prog.units.items[e.span.unit].text;
+    var at = e.span;
+    if (at.begin == 0 or at.end as usize >= text.len or at.end <= at.begin) return;
+    const value = zig.operand(b.al(), text[at.begin..at.end]);
+    if (at.begin >= 2 and text[at.begin - 1] == '(' and text[at.end] == ')' and text[at.begin - 2] == '!') { // !(flags & 8)
+        at.begin -= 1;
+        at.end += 1;
+    }
+    const not = text[at.begin - 1] == '!';
+    if (not) at.begin -= 1;
+    const new = fmt.alloc_print(b.al(), $"{value} {if (not) "==" else "!="} 0");
+    c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), at, new);
+}
+
 // 刚报的那条挂上“写成 .red”、“写成 'a'”的改法
 fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
+    zero_check_fix(b, e, to);
+    if (e.ty.is_int() and to.is_int() and !e.ty.is_untyped() and b.x.c.span_text(e.span).len != 0) {
+        const new = fmt.alloc_print(b.al(), $"{zig.operand(b.al(), b.x.c.span_text(e.span))} as {tname(b, to)}");
+        b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new); // 装不装得下由人看
+    }
     if (char_as_text(b, e, to)) |quoted| b.x.c.fix(fmt.alloc_print(b.al(), $"write {quoted}"), e.span, quoted);
     const name = member_as_text(e, to) ?? return;
     b.x.c.fix(fmt.alloc_print(b.al(), $"write '.{name}'"), e.span, fmt.alloc_print(b.al(), $".{name}"));

@@ -78,14 +78,16 @@ pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only
 // 别的语言的类型名、字面量在这里叫什么（名字正是左边的才算；前 elsewhere_types 项是类型）。
 // 前 elsewhere_same 项（类型名，null / true / false 的别的叫法）换过去意思不变：改法是确定的，basalt fix 直接套；
 // 后面的（this、print）要看上下文，只当猜测
-const elsewhere_types = 28;
-const elsewhere_same = 37;
+const elsewhere_types = 38;
+const elsewhere_same = 47;
 const elsewhere = [_][2][]const u8{
     .{ "int", "i32" }, .{ "uint", "u32" }, .{ "long", "i64" }, .{ "ulong", "u64" }, .{ "short", "i16" },
     .{ "ushort", "u16" }, .{ "float", "f32" }, .{ "double", "f64" }, .{ "char", "u8" }, .{ "byte", "u8" },
     .{ "sbyte", "i8" }, .{ "boolean", "bool" }, .{ "Bool", "bool" }, .{ "size_t", "usize" }, .{ "ssize_t", "isize" },
     .{ "int8_t", "i8" }, .{ "int16_t", "i16" }, .{ "int32_t", "i32" }, .{ "int64_t", "i64" }, .{ "uint8_t", "u8" },
     .{ "uint16_t", "u16" }, .{ "uint32_t", "u32" }, .{ "uint64_t", "u64" }, .{ "string", "[]const u8" },
+    .{ "float64", "f64" }, .{ "float32", "f32" }, .{ "int8", "i8" }, .{ "int16", "i16" }, .{ "int32", "i32" },
+    .{ "int64", "i64" }, .{ "uint8", "u8" }, .{ "uint16", "u16" }, .{ "uint32", "u32" }, .{ "uint64", "u64" },
     .{ "String", "[]const u8" }, .{ "str", "[]const u8" }, .{ "Void", "void" }, .{ "number", "f64" },
     .{ "nil", "null" }, .{ "None", "null" }, .{ "nullptr", "null" }, .{ "NULL", "null" }, .{ "Nil", "null" },
     .{ "True", "true" }, .{ "False", "false" }, .{ "TRUE", "true" }, .{ "FALSE", "false" }, .{ "this", "self" },

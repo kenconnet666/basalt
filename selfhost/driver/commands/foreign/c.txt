@@ -1,0 +1,54 @@
+// 照 C 写的：宏、typedef、指针和数组的声明、printf、do … while、强制转换
+#include <stdio.h>
+
+#define MAX 4
+
+typedef struct {
+    int id;
+    unsigned int hits;
+    char tag[MAX];
+    const char *name;
+} Item;
+
+typedef enum { idle, busy } State;
+
+typedef unsigned long long Count;
+
+int add(int a, int b);
+
+int add(int a, int b) {
+    return a + b;
+}
+
+static const char *title(const Item *it) {
+    if (it->hits == 0) return "none";
+    return it->name;
+}
+
+int main(int argc, char **argv) {
+    Item items[MAX];
+    int total = 0, extra = 2;
+    const char *none = NULL;
+    double avg;
+    for (int i = 0; i < 4; i++) {
+        items[i].hits = 0;
+        items[i].name = "it";
+    }
+    items[1].hits += 3;
+    total = add(items[1].hits > 2 ? 40 : 1, extra);
+    avg = (double)total / 5;
+    if (none == NULL && total) {
+        printf("%d %.2f %5d|%-4s|%04x %s\n", total, avg, extra, "ab", 255, title(&items[1]));
+    }
+    int arr[] = {1, 2, 3};
+    unsigned flags = 0;
+    flags |= 1u << 3;
+    if (!(flags & 4)) puts("no four");
+    do { total--; } while (total > 40);
+    switch (total) {
+        case 40: printf("forty %d\n", arr[2]); break;
+        default: printf("other\n");
+    }
+    fprintf(stdout, "%zu%%\n", sizeof(arr) / sizeof(arr[0]));
+    return 0;
+}

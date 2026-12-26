@@ -1,0 +1,714 @@
+//*
+C、C++、Go 里一整句都不一样的写法：类型在前、* 和 [] 贴着名字的声明（int *p = &x;、char name[16];、unsigned a = 1, b;）、
+函数的头（int add(int a, int b) {）、typedef、#define、(double)x、do … while、sizeof(a) / sizeof(a[0])；Go 的 for、(T, error)、if err != nil。
+和 foreign.bsl 一样说这里怎么写、带改法，只是这里一句一句地换成文字：那一句标成坏的（用到它声明的名字的地方不连带报），
+换完再查一遍时它就是这里的写法了。认不全的不换，照平常的报。
+*//
+
+import std.core.collections.{List};
+import std.core.fmt;
+import std.core.mem;
+import std.core.testing;
+import std.core.text.ascii;
+import .ast.{Node, Span};
+
+const name_first = "a declaration puts the name first: 'var NAME: TYPE = …;' ('const' when it doesn't change)";
+
+// ---------------------------------------------------------------- C 的声明
+
+// 一个 C 类型的头（unsigned int、const char、size_t、struct Item）换成这里的名字。next：后面那个记号；letters：char（指针是文本）；
+// plain：就一个词，没有 const（foreign_decl 认得的那种）
+const CBase = struct { text: []const u8, next: usize, is_const: bool, letters: bool, plain: bool };
+
+fn c_base(p: *const Parser, from: usize) ?CBase {
+    var i = from;
+    var is_const = false;
+    var signed = true;
+    var short = false;
+    var long = false;
+    var core: []const u8 = "";
+    var words: u32 = 0;
+    while (true) : (i += 1) {
+        const k = p.t[i].kind;
+        if (k == .kw_const) {
+            is_const = true;
+            continue;
+        }
+        if (k in .{ .kw_struct, .kw_enum, .kw_union }
+            and p.t[i + 1].kind == .identifier
+            and p.t[i + 2].kind in .{ .identifier, .star, .star_star }) continue; // struct Item *x
+        if (k != .identifier) break;
+        const w = p.text(i);
+        if (words == 0 and w in .{ "static", "register", "volatile", "inline" }) continue;
+        if (w == "unsigned" or w == "signed") {
+            signed = w == "signed";
+        } else if (w == "long") {
+            long = true;
+        } else if (w == "short") {
+            short = true;
+        } else if (core.len == 0 and w in .{ "int", "char", "double", "float", "bool", "_Bool", "void" }) {
+            core = w;
+        } else break;
+        words += 1;
+    }
+    var text: []const u8 = "";
+    if (words == 0) {
+        if (p.t[i].kind != .identifier) return null;
+        const w = p.text(i);
+        if (!type_word(w) and !w.ends_with("_t")) return null;
+        text = c_name(w);
+        i += 1;
+    } else {
+        text = switch (core) {
+            "char" => if (p.t[from].kind == .identifier and p.text(from) == "signed") "i8" else "u8",
+            "double" => "f64", "float" => "f32", "bool", "_Bool" => "bool", "void" => "void",
+            else => if (long) (if (signed) "i64" else "u64") else if (short) (if (signed) "i16" else "u16")
+                else if (signed) "i32" else "u32"
+        };
+    }
+    const plain = i == from + 1 and !is_const and p.text(from) not in .{ "unsigned", "signed" };
+    while (p.t[i].kind == .kw_const) { // char const *s
+        is_const = true;
+        i += 1;
+    }
+    return .{ .text, .next = i, .is_const, .letters = core == "char", .plain };
+}
+
+fn c_name(w: []const u8) []const u8 {
+    return switch (w) {
+        "size_t", "uintptr_t" => "usize", "ssize_t", "ptrdiff_t", "intptr_t" => "isize", "int8_t" => "i8",
+        "int16_t" => "i16", "int32_t" => "i32", "int64_t" => "i64", "uint8_t" => "u8", "uint16_t" => "u16",
+        "uint32_t" => "u32", "uint64_t" => "u64", "float64" => "f64", "float32" => "f32", else => w
+    };
+}
+
+// 声明的一个名字：*p = &x、name[16]、xs[] = {1, 2}（记号 [from, to)）
+const CName = struct { name: []const u8, ty: []const u8, dims: []const []const u8, value: []const u8 };
+
+fn c_declarator(p: *const Parser, b: *const CBase, from: usize, to: usize) ?CName {
+    var i = from;
+    var stars: u32 = 0;
+    while (i < to and p.t[i].kind in .{ .star, .star_star, .kw_const }) : (i += 1) {
+        if (p.t[i].kind != .kw_const) stars += if (p.t[i].kind == .star_star) 2 else 1;
+    }
+    if (i >= to or p.t[i].kind != .identifier) return null;
+    const name = p.text(i);
+    i += 1;
+    var dims = List([]const u8).init(p.a);
+    defer dims.deinit();
+    while (i < to and p.t[i].kind == .l_bracket) {
+        const close = closes_at(p, i);
+        dims.push(p.src[p.t[i].end..p.t[close].begin].trim());
+        i = close + 1;
+    }
+    var value: []const u8 = "";
+    if (i < to) {
+        if (p.t[i].kind != .eq or i + 1 >= to) return null;
+        value = between(p, i + 1, to - 1);
+    }
+    var ty = b.text;
+    var left = stars;
+    if (left > 0 and b.letters) { // char *：文本
+        ty = "[]const u8";
+        left -= 1;
+    } else if (left > 0 and b.text == "void") {
+        ty = "*anyopaque";
+        left -= 1;
+    }
+    while (left > 0) : (left -= 1) {
+        const first = left == stars and b.is_const;
+        ty = fmt.alloc_print(p.a, $"*{if (first) "const " else ""}{ty}");
+    }
+    if (stars > 0 and value in .{ "NULL", "nullptr", "0" }) {
+        ty = fmt.alloc_print(p.a, $"?{ty}");
+        value = "null";
+    }
+    return .{ .name, .ty, .dims = dims.to_owned_slice(), .value };
+}
+
+fn with_dims(p: *const Parser, x: *const CName) []const u8 {
+    var out: []const u8 = x.ty;
+    var i = x.dims.len;
+    while (i > 0) {
+        i -= 1;
+        out = fmt.alloc_print(p.a, $"[{x.dims[i]}]{out}");
+    }
+    return out;
+}
+
+// 一句声明的各个名字（记号 [from, to)，to 是分号）：每个写成一句；认不全是空
+fn c_vars(p: *const Parser, b: *const CBase, from: usize, to: usize) []const u8 {
+    var out = List(u8).init(p.a);
+    defer out.deinit();
+    var at = from;
+    while (at < to) {
+        const end = next_comma(p, at, to);
+        const x = c_declarator(p, b, at, end) ?? return "";
+        if (out.items.len != 0) out.push(' ');
+        out.append_slice(c_var(p, b, &x));
+        at = end + 1;
+    }
+    return out.to_owned_slice();
+}
+
+fn c_var(p: *const Parser, b: *const CBase, x: *const CName) []const u8 {
+    const word = if (b.is_const and !x.ty.starts_with("*") and !x.ty.starts_with("?")) "const" else "var";
+    if (x.dims.len == 0) {
+        const value = if (x.value.len == 0) "undefined" else x.value;
+        return fmt.alloc_print(p.a, $"{word} {x.name}: {x.ty} = {value};");
+    }
+    if (x.value.len == 0) return fmt.alloc_print(p.a, $"var {x.name}: {with_dims(p, x)} = undefined;");
+    if (x.value.starts_with("\"")) return fmt.alloc_print(p.a, $"const {x.name} = {x.value};"); // char s[] = "abc"
+    if (!x.value.starts_with("{")) return fmt.alloc_print(p.a, $"{word} {x.name} = {x.value};");
+    const inner = x.value[1 .. x.value.len - 1].trim();
+    if (inner in .{ "", "0" } and x.dims[0].len != 0)
+        return fmt.alloc_print(p.a, $"{word} {x.name} = #zero({with_dims(p, x)});");
+    const ty = with_dims(p, x);
+    return fmt.alloc_print(
+        p.a,
+        $"{word} {x.name} = {if (x.dims[0].len == 0) "[_]" else ""}{if (x.dims[0].len == 0) ty[2..] else ty}{{ {inner.replace(p.a, "{", ".{")} }};"
+    );
+}
+
+// 参数、字段：NAME: TYPE；int xs[] 当切片
+fn c_param(p: *const Parser, b: *const CBase, from: usize, to: usize, field: bool) []const u8 {
+    const x = c_declarator(p, b, from, to) ?? return "";
+    if (x.value.len != 0) return "";
+    if (!field and x.dims.len != 0)
+        return fmt.alloc_print(p.a, $"{x.name}: []{if (b.is_const) "const " else ""}{x.ty}");
+    return fmt.alloc_print(p.a, $"{x.name}: {with_dims(p, &x)}");
+}
+
+// 从第 from 个到第 last 个记号的原文；写到一半、还没有东西的（last 在 from 前面）是空
+fn between(p: *const Parser, from: usize, last: usize) []const u8 {
+    return if (from > last) "" else p.src[p.t[from].begin..p.t[last].end];
+}
+
+// [from, to) 里这一层的下一个逗号；没有是 to
+fn next_comma(p: *const Parser, from: usize, to: usize) usize {
+    var depth: i32 = 0;
+    for i in [from..to) {
+        if (depth == 0 and p.t[i].kind == .comma) return i;
+        depth += bracket_delta(p.t[i].kind);
+    }
+    return to;
+}
+
+// 从 from 起这一层的分号；碰到闭括号、文件末尾是 null
+fn next_semicolon(p: *const Parser, from: usize) ?usize {
+    var depth: i32 = 0;
+    var i = from;
+    while (p.t[i].kind != .eof) : (i += 1) {
+        if (depth == 0 and p.t[i].kind == .semicolon) return i;
+        depth += bracket_delta(p.t[i].kind);
+        if (depth < 0) return null;
+    }
+    return null;
+}
+
+/// 语句、顶层：int *p = &x;、const char *s = NULL;、int xs[] = {1, 2};、unsigned a = 1, b;。一个词的类型加一个名字的
+/// （int x = 1;）foreign_decl 认，它能照着接着解析
+pub fn c_decl(p: *Parser, start: usize) ?*Node {
+    const near = p.peek(1);
+    const like = switch (p.cur()) {
+        .kw_const => near in .{ .identifier, .kw_struct }
+            and p.peek(2) in .{ .identifier, .star, .star_star, .kw_const },
+        .identifier => near in .{ .identifier, .star, .star_star, .kw_const, .kw_struct },
+        .kw_struct => near == .identifier and p.peek(2) in .{ .identifier, .star, .star_star },
+        else => false,
+    };
+    if (!like) return null;
+    const b = c_base(p, p.pos) ?? return null;
+    var i = b.next;
+    while (p.t[i].kind in .{ .star, .star_star, .kw_const }) i += 1;
+    if (p.t[i].kind != .identifier) return null;
+    var after = i + 1;
+    while (p.t[after].kind == .l_bracket) after = closes_at(p, after) + 1;
+    if (p.t[after].kind not in .{ .eq, .semicolon, .comma }) return null;
+    const end = next_semicolon(p, after) ?? return null;
+    if (b.plain and i == b.next and after == i + 1 and next_comma(p, i, end) == end) return null;
+    const text = c_vars(p, &b, b.next, end);
+    if (text.len == 0) return null;
+    return replaced(p, start, end, name_first, text);
+}
+
+// 从现在到第 end 个记号整个换成 text：报一条，跳过去
+fn replaced(p: *Parser, start: usize, end: usize, said: []const u8, text: []const u8) *Node {
+    const whole = p.cur_span().to(p.span_of(end));
+    p.error_with(whole, said, p.written(whole, text));
+    p.pos = end + 1;
+    p.mend();
+    p.silenced = false;
+    return p.make(p.since(start), .{ .block = .{ .stmts = &.{} } });
+}
+
+// ---------------------------------------------------------------- C 的函数、类型、宏
+
+/// 顶层的 C 函数：int add(int a, int b) { …：头换成 fn add(a: i32, b: i32) i32 {，体下一遍再查；只有声明的（以 ; 结尾）去掉
+pub fn c_function(p: *Parser) bool {
+    if (p.cur() not in .{ .identifier, .kw_const, .kw_struct }) return false;
+    const b = c_base(p, p.pos) ?? return false;
+    var i = b.next;
+    var stars: usize = 0;
+    while (p.t[i].kind in .{ .star, .star_star }) : (i += 1) { stars += 1; }
+    if (p.t[i].kind != .identifier or p.t[i + 1].kind != .l_paren) return false;
+    const close = closes_at(p, i + 1);
+    const next = p.t[close + 1].kind;
+    if (next == .semicolon) {
+        const whole = p.cur_span().to(p.span_of(close + 1));
+        p.error_with(
+            whole, "a function needs no declaration ahead of it: it can be called before it's written",
+            .{ .title = "remove it", .begin = whole.begin, .end = whole.end, .text = "" }
+        );
+        p.pos = close + 2;
+        p.mend();
+        p.silenced = false;
+        return true;
+    }
+    if (next != .l_brace) return false;
+    const name = p.text(i);
+    var params = List(u8).init(p.a);
+    defer params.deinit();
+    var at = i + 2;
+    const only_void = close == i + 3 and p.text(at) == "void";
+    var known = true;
+    while (at < close and !only_void) {
+        const end = next_comma(p, at, close);
+        const pb = c_base(p, at);
+        const one = if (pb) |x| c_param(p, &x, x.next, end, false) else "";
+        known = known and one.len != 0;
+        if (params.items.len != 0) params.append_slice(", ");
+        params.append_slice(one);
+        at = end + 1;
+    }
+    var ret = b.text;
+    if (stars > 0)
+        ret = if (b.letters) "[]const u8" else fmt.alloc_print(p.a, $"*{if (b.is_const) "const " else ""}{b.text}");
+    const whole = p.cur_span().to(p.span_of(close));
+    const main = name == "main"; // 程序的入口：返回值是退出码，参数走 process.args
+    const text = if (main) (if (gives_value(p, close + 1)) "pub fn main() u8" else "pub fn main() void")
+        else fmt.alloc_print(p.a, $"fn {name}({params.items}) {ret}");
+    p.error_with(
+        whole, "a function is declared 'fn NAME(a: TYPE) RETURN_TYPE { … }': 'fn' first, the return type after the ')'",
+        if (known or main) p.written(whole, text) else null
+    );
+    p.pos = close + 1;
+    p.skip_group();
+    p.mend();
+    p.silenced = false;
+    return true;
+}
+
+// 从 open（{）起的体里有没有 return 值;
+fn gives_value(p: *const Parser, open: usize) bool {
+    for i in [open..closes_at(p, open)) {
+        if (p.t[i].kind == .kw_return and p.t[i + 1].kind != .semicolon) return true;
+    }
+    return false;
+}
+
+/// typedef struct { … } Item;、typedef enum { A, B } Color;、typedef unsigned int uint;（现在在 typedef 上）
+pub fn c_typedef(p: *Parser) bool {
+    if (!p.is_ident("typedef")) return false;
+    var i = p.pos + 1;
+    var text: []const u8 = "";
+    var end: usize = 0;
+    const word = p.t[i].kind;
+    if (word in .{ .kw_struct, .kw_enum, .kw_union }) {
+        if (p.t[i + 1].kind == .identifier) i += 1; // typedef struct Tag {
+        if (p.t[i + 1].kind == .l_brace) {
+            const close = closes_at(p, i + 1);
+            if (p.t[close + 1].kind == .identifier and p.t[close + 2].kind == .semicolon) {
+                end = close + 2;
+                text = fmt.alloc_print(
+                    p.a,
+                    $"const {p.text(close + 1)} = {p.text(p.pos + 1)} {between(p, i + 1, close)};"
+                );
+            }
+        }
+    } else if (c_base(p, i)) |b| {
+        const last = next_semicolon(p, i) ?? 0;
+        if (last != 0) if (c_declarator(p, &b, b.next, last)) |x| {
+            end = last;
+            text = fmt.alloc_print(p.a, $"const {x.name} = {with_dims(p, &x)};");
+        };
+    }
+    const said = "a type alias is a constant: 'const Count = i32;'";
+    if (text.len == 0) {
+        p.error_at(p.cur_span(), said);
+        _ = p.advance();
+        while (p.cur() not in .{ .eof, .semicolon }) { if (p.cur() == .l_brace) p.skip_group() else _ = p.advance(); }
+        _ = p.accept(.semicolon);
+        p.mend();
+        p.silenced = false;
+        return true;
+    }
+    _ = replaced(p, p.pos, end, said, text);
+    return true;
+}
+
+/// 结构体里 C 写的字段：char name[16];、const char *title;、unsigned int n;（int x; 这样一个词加一个名字的容器自己认）。
+/// 换成 name: [16]u8,；是的话跳过去
+pub fn c_field(p: *Parser) bool {
+    const near = p.peek(1);
+    if (p.cur() not in .{ .identifier, .kw_const, .kw_struct } or near == .colon) return false;
+    const b = c_base(p, p.pos) ?? return false;
+    const end = next_semicolon(p, b.next) ?? return false;
+    if (b.plain and p.t[b.next].kind == .identifier and end == b.next + 1) return false;
+    var out = List(u8).init(p.a);
+    defer out.deinit();
+    var at = b.next;
+    while (at < end) {
+        const stop = next_comma(p, at, end);
+        const one = c_param(p, &b, at, stop, true);
+        if (one.len == 0) return false;
+        if (out.items.len != 0) out.push(' ');
+        out.append_slice(one);
+        out.push(',');
+        at = stop + 1;
+    }
+    _ = replaced(p, p.pos, end, "a field is written 'NAME: TYPE'", out.to_owned_slice());
+    return true;
+}
+
+/// #include、#define、#pragma once（现在在这个词上）：整行换成什么；不知道怎么换是 null（空的是去掉）
+pub fn c_directive(p: *const Parser, word: []const u8, end: usize) ?[]const u8 {
+    const from = p.pos + 1;
+    const rest = if (end > from) between(p, from, end - 1) else "";
+    if (word == "#pragma") return if (rest == "once") "" else null;
+    if (word == "#include" or word == "#import") {
+        if (rest.starts_with("<")) return ""; // 用到的标准库各自 import
+        const file = rest.trim_chars("\"").strip_suffix(".h") ?? return null;
+        return if (rest.starts_with("\"")
+            and !file.contains(".")) fmt.alloc_print(p.a, $"import .{file.replace(p.a, "/", ".")};")
+            else null;
+    }
+    if (word != "#define" or p.t[from].kind != .identifier) return null;
+    if (end == from + 1) return ""; // #define UTIL_H
+    if (p.t[from + 1].kind == .l_paren and p.glued(from)) return null; // 带参数的宏
+    const value = between(p, from + 1, end - 1);
+    return fmt.alloc_print(p.a, $"const {p.text(from)} = {value};");
+}
+
+// ---------------------------------------------------------------- C 的表达式、语句
+
+/// (double)total、(int)(a + b)、(char *)p（现在在左括号上）：转换写在后面
+pub fn c_cast(p: *Parser, start: usize, flags: u32) ?*Node {
+    if (p.peek(1) not in .{ .identifier, .kw_const }) return null;
+    const b = c_base(p, p.pos + 1) ?? return null;
+    var i = b.next;
+    var ty = b.text;
+    const pointer = p.t[i].kind == .star;
+    if (pointer) {
+        ty = if (b.letters) "[]const u8" else if (b.text == "void") "*anyopaque"
+            else fmt.alloc_print(p.a, $"*{if (b.is_const) "const " else ""}{b.text}");
+        i += 1;
+    }
+    if (p.t[i].kind != .r_paren or p.t[i + 1].newline_before) return null;
+    if (!pointer and !c_word(p.text(i - 1))) return null; // (Foo)(x)、(count) - 1：括着的名字
+    if (p.t[i + 1].kind not in .{ .identifier, .int_lit, .float_lit, .char_lit, .l_paren, .minus, .star, .amp, .bang })
+        return null;
+    p.pos = i + 1;
+    const quiet = p.silenced;
+    p.silenced = true; // 里面还套着的下一遍再改
+    const value = p.prefix(flags);
+    p.silenced = quiet;
+    const whole = p.since(start);
+    const text = p.src[value.span.begin..value.span.end];
+    p.remark(
+        whole, "a conversion is written after the value: 'x as i32'",
+        p.written(whole, fmt.alloc_print(p.a, $"({operand(p.a, text)} as {ty})"))
+    );
+    return p.make(whole, .error_node);
+}
+
+// 转换里肯定是类型的词（不是括着的变量）
+fn c_word(w: []const u8) bool {
+    return w in .{ "int", "char", "double", "float", "bool", "long", "short", "unsigned", "signed", "void" }
+        or w.ends_with("_t");
+}
+
+/// sizeof(xs) / sizeof(xs[0])（现在在头一个 sizeof 上）：数组有几个
+pub fn c_count(p: *Parser, start: usize) ?*Node {
+    if (!p.is_ident("sizeof") or p.peek(1) != .l_paren) return null;
+    const close = closes_at(p, p.pos + 1);
+    if (p.t[close + 1].kind != .slash or p.t[close + 2].kind != .identifier or p.text(close + 2) != "sizeof")
+        return null;
+    if (p.t[close + 3].kind != .l_paren) return null;
+    const last = closes_at(p, close + 3);
+    const xs = p.src[p.t[p.pos + 1].end..p.t[close].begin].trim();
+    const one = p.src[p.t[close + 3].end..p.t[last].begin].trim();
+    if (one != fmt.alloc_print(p.a, $"{xs}[0]") and one != fmt.alloc_print(p.a, $"*{xs}")) return null;
+    p.pos = last + 1;
+    const whole = p.since(start);
+    p.remark(
+        whole, "how many an array or a slice has is its field 'len': write 'xs.len'",
+        p.written(whole, fmt.alloc_print(p.a, $"{xs}.len"))
+    );
+    return p.make(whole, .error_node);
+}
+
+/// do { … } while (cond);（现在在 do 上）
+pub fn do_while(p: *Parser, start: usize) *Node {
+    const open = p.pos + 1;
+    const close = closes_at(p, open);
+    const said = "there's no 'do … while' here: write 'while (true) { …; if (!cond) break; }'";
+    var end = close;
+    var text: []const u8 = "";
+    if (p.t[close + 1].kind == .kw_while and p.t[close + 2].kind == .l_paren) {
+        const shut = closes_at(p, close + 2);
+        end = if (p.t[shut + 1].kind == .semicolon) shut + 1 else shut;
+        var skips = false; // continue 会跳过末尾的判断：意思不一样，只说
+        for i in [open..close) { skips = skips or p.t[i].kind == .kw_continue; }
+        const body = p.src[p.t[open].end..p.t[close].begin];
+        const leave = fmt.alloc_print(p.a, $"if (!({p.src[p.t[close + 2].end..p.t[shut].begin]})) break;");
+        const pad = p.indent_at(p.pos);
+        if (!skips)
+            text = if (body.contains("\n")) fmt.alloc_print(
+                p.a, $"while (true) {{{body.trim_end()}\n{pad}    {leave}\n{pad}}}"
+            )
+                else fmt.alloc_print(p.a, $"while (true) {{ {body.trim()} {leave} }}");
+    }
+    if (text.len != 0) return replaced(p, start, end, said, text);
+    p.error_at(p.cur_span(), said);
+    p.pos = end + 1;
+    p.mend();
+    p.silenced = false;
+    return p.make(p.since(start), .{ .block = .{ .stmts = &.{} } });
+}
+
+/// while (n--) { …：先减再进（现在在 while 上）。最后 n 停在 0 而不是 -1，是猜的改法
+pub fn count_down(p: *Parser, start: usize) ?*Node {
+    const at = p.pos;
+    if (p.t[at + 1].kind != .l_paren or p.t[at + 2].kind != .identifier or p.t[at + 3].kind != .minus) return null;
+    if (p.t[at + 4].kind != .minus or p.t[at + 5].kind != .r_paren or p.t[at + 6].kind != .l_brace) return null;
+    const name = p.text(at + 2);
+    const pad = p.indent_at(at);
+    const text = fmt.alloc_print(
+        p.a,
+        $"({name} > 0) {{\n{pad}    {name} -= 1;{if (p.t[at + 7].newline_before) "" else fmt.alloc_print(p.a, $"\n{pad}   ")}"
+    );
+    const whole = p.span_of(at + 1).to(p.span_of(at + 6));
+    var fix = p.written(whole, text);
+    fix.guess = true;
+    p.error_with(
+        whole,
+        fmt.alloc_print(
+            p.a, $"nothing changes a value inside an expression here: write 'while ({name} > 0) {{ {name} -= 1; … }}'"
+        ),
+        fix
+    );
+    p.pos = at + 6;
+    p.skip_group();
+    p.mend();
+    p.silenced = false;
+    return p.make(p.since(start), .{ .block = .{ .stmts = &.{} } });
+}
+
+// ---------------------------------------------------------------- Go
+
+/// Go 的 for（现在在 for 上）：for i := 0; i < n; i++ {、for i, x := range xs {、for _, x := range xs {、for i := range xs {、
+/// for cond {、for {。换的是头，体下一遍再查；是的话跳过去、给那条语句
+pub fn go_for(p: *Parser, start: usize) ?*Node {
+    const at = p.pos + 1;
+    if (p.t[at].kind == .l_brace) return go_head(p, start, at, "while (true) ");
+    if (p.t[at].kind != .identifier) return null;
+    const one = go_assign(p, at + 1);
+    const two = p.t[at + 1].kind == .comma and p.t[at + 2].kind == .identifier and go_assign(p, at + 3);
+    const value = if (one) at + 3 else if (two) at + 5 else 0; // := 后面
+    const open = go_open(p, at) ?? return null;
+    if (value == 0) { // for n < 10 {：条件；for x in xs { 是这里的
+        for i in [at..open) {
+            if (p.t[i].kind in .{ .semicolon, .comma, .colon }) return null;
+            if (p.t[i].kind == .identifier and p.text(i) in .{ "in", "of" }) return null;
+        }
+        if (open == at + 1) return null;
+        return go_head(p, start, open, fmt.alloc_print(p.a, $"while ({between(p, at, open - 1)}) "));
+    }
+    const name = p.text(at);
+    if (value + 1 >= open) return null; // for i := {：还没写完
+    if (p.t[value].kind == .identifier and p.text(value) == "range") {
+        const xs = between(p, value + 1, open - 1);
+        if (one) return go_head(p, start, open, fmt.alloc_print(p.a, $"for {name} in [0..{xs}.len) "));
+        const x = p.text(at + 2);
+        if (x == "_") return go_head(p, start, open, fmt.alloc_print(p.a, $"for {name} in [0..{xs}.len) "));
+        if (name == "_") return go_head(p, start, open, fmt.alloc_print(p.a, $"for {x} in {xs} "));
+        return go_head(p, start, open, fmt.alloc_print(p.a, $"for {x}, {name} in {xs}, [0..) "));
+    }
+    if (!one) return null;
+    // i := lo; i < hi; i++
+    const first = next_semicolon(p, value) ?? return null;
+    const second = next_semicolon(p, first + 1) ?? return null;
+    const op = p.t[first + 2].kind;
+    if (second > open or p.text(first + 1) != name or op not in .{ .lt, .lt_eq }) return null;
+    if (p.text(second + 1) != name or p.t[second + 2].kind != .plus_plus or second + 3 != open) return null;
+    const lo = between(p, value, first - 1);
+    const hi = between(p, first + 3, second - 1);
+    if (lo.len == 0 or hi.len == 0) return null;
+    return go_head(p, start, open, fmt.alloc_print(p.a, $"for {name} in [{lo}..{hi}{if (op == .lt) ")" else "]"} "));
+}
+
+fn go_assign(p: *const Parser, i: usize) bool {
+    return p.t[i].kind == .colon and p.t[i + 1].kind == .eq and p.glued(i);
+}
+
+// 头上这一行的 {（不在括号里的头一个）；换行了、没有的是 null
+fn go_open(p: *const Parser, from: usize) ?usize {
+    var depth: i32 = 0;
+    var i = from;
+    while (p.t[i].kind != .eof) : (i += 1) {
+        if (i != from and p.t[i].newline_before) return null;
+        if (depth == 0 and p.t[i].kind == .l_brace) return i;
+        depth += bracket_delta(p.t[i].kind);
+    }
+    return null;
+}
+
+// for … { 的头换成 text（带着后面的空格），体跳过去
+fn go_head(p: *Parser, start: usize, open: usize, text: []const u8) *Node {
+    const whole = Span{ .begin = p.cur_span().begin, .end = p.t[open].begin };
+    p.error_with(
+        whole, "a loop is 'for x in xs { … }', 'for i in [lo..hi) { … }' or 'while (cond) { … }'",
+        p.written(whole, text)
+    );
+    p.pos = open;
+    p.skip_group();
+    p.mend();
+    p.silenced = false;
+    return p.make(p.since(start), .{ .block = .{ .stmts = &.{} } });
+}
+
+/// []int{ 1, 2, 3 }（Go 的切片字面量，t 是 []int、现在在 { 上）：数组，个数数出来
+pub fn counted_literal(p: *Parser, t: *Node, flags: u32) *Node {
+    if (t.data != .slice_type or p.cur() != .l_brace or p.newline_before() or flags != 0) return t;
+    const at = Span{ .begin = t.span.begin, .end = t.span.begin + 2 };
+    if (p.src[at.begin..at.end] != "[]") return t;
+    p.remark(
+        at, "a list of values is an array: '[_]T{ 1, 2, 3 }' counts them (take '&' of it for a slice)",
+        p.written(at, "[_]")
+    );
+    const len = p.make(at, .{ .ident = "_" });
+    return p.make(t.span, .{ .array_type = .{ .len, .elem = t.data.slice_type.elem } });
+}
+
+/// Go 的错误处理（现在在一句的开头）：
+///     x, err := f()                 → const x = try f();
+///     if err != nil { return …err }
+///     if err := f(); err != nil { return err } → try f();
+pub fn go_error(p: *Parser, start: usize) ?*Node {
+    const said = "a call that can fail is written 'try f()': the error goes to the caller by itself ('f() catch |e| { … }' handles it here)";
+    const at = p.pos;
+    if (p.cur() == .identifier
+            and p.t[at + 1].kind == .comma
+            and p.t[at + 2].kind == .identifier
+            and go_assign(p, at + 3)) {
+        const err = p.text(at + 2);
+        const from = at + 5;
+        var end = from + 1; // 值到行尾
+        while (p.t[end].kind != .eof and !p.t[end].newline_before) end += 1;
+        const last = go_returns(p, end, err) ?? return null;
+        const value = between(p, from, end - 1);
+        const name = p.text(at);
+        const text = if (name == "_") fmt.alloc_print(p.a, $"_ = try {value};")
+            else fmt.alloc_print(p.a, $"const {name} = try {value};");
+        return replaced(p, start, last, said, text);
+    }
+    if (p.cur() != .kw_if or p.t[at + 1].kind != .identifier or !go_assign(p, at + 2)) return null;
+    const semi = next_semicolon(p, at + 4) ?? return null;
+    const last = go_check(p, semi + 1, p.text(at + 1)) ?? return null;
+    return replaced(p, start, last, said, fmt.alloc_print(p.a, $"try {between(p, at + 4, semi - 1)};"));
+}
+
+// 从 i 起是 if err != nil { return …, err }：最后一个记号
+fn go_returns(p: *const Parser, i: usize, err: []const u8) ?usize {
+    return if (p.t[i].kind == .kw_if) go_check(p, i + 1, err) else null;
+}
+
+fn go_check(p: *const Parser, i: usize, err: []const u8) ?usize {
+    if (p.text(i) != err or p.t[i + 1].kind != .bang_eq or p.text(i + 2) != "nil" or p.t[i + 3].kind != .l_brace)
+        return null;
+    const close = closes_at(p, i + 3);
+    var last = close - 1;
+    if (p.t[last].kind == .semicolon) last -= 1;
+    if (p.t[i + 4].kind != .kw_return or p.text(last) != err) return null;
+    return close;
+}
+
+/// Go 的返回：return x, nil → return x;、return "", errors.New("no such user") → return error.no_such_user;（现在在 return 上）
+pub fn go_return(p: *Parser, start: usize) ?*Node {
+    const from = p.pos + 1;
+    var end = from;
+    while (p.t[end].kind not in .{ .eof, .semicolon, .r_brace } and (end == from or !p.t[end].newline_before)) end += 1;
+    if (end == from or p.t[from].newline_before) return null;
+    const comma = next_comma(p, from, end);
+    const tail = if (comma == end) from else comma + 1; // 错误那一半
+    const last = if (p.t[end].kind == .semicolon) end else end - 1;
+    const said = "a function returns one value: '!T' is a value or an error, 'return x;' or 'return error.not_found;'";
+    if (comma != end and next_comma(p, tail, end) == end and end == tail + 1 and p.text(tail) == "nil")
+        return replaced(
+            p, start, last, said, fmt.alloc_print(p.a, $"return {between(p, from, comma - 1)};")
+        );
+    if (tail >= end) return null; // return a,：还没写完
+    const made = between(p, tail, end - 1);
+    const words = made.strip_prefix("errors.New(\"") ?? made.strip_prefix("fmt.Errorf(\"") ?? return null;
+    const name = error_name(p, words[0 .. words.index_of("\"") ?? return null]);
+    if (name.len == 0) return null;
+    return replaced(p, start, last, said, fmt.alloc_print(p.a, $"return error.{name};"));
+}
+
+// 错误的话写成错误的名字：no such user → no_such_user；太长、带占位的是空
+fn error_name(p: *const Parser, words: []const u8) []const u8 {
+    if (words.len == 0 or words.len > 40) return "";
+    const out = mem.dupe(p.a, u8, words);
+    for *ch in out {
+        if (ch.* in .{ ' ', '-' }) ch.* = '_';
+        ch.* = ascii.to_lower(ch.*);
+        if (!ascii.is_ident(ch.*)) return "";
+    }
+    return if (ascii.is_digit(out[0])) "" else out;
+}
+
+/// Go 的返回类型 (T, error)、error（现在在类型的位置）：!T、!void
+pub fn go_result(p: *Parser) ?*Node {
+    const at = p.pos;
+    const said = "a function returns one value, and one that can fail says so in its type: '!T'";
+    // 体里有 nil、errors.New 的才是 Go 的；别的是在说错误值的类型（anyerror）、写错误集
+    if (p.cur_text() == "error" and p.peek(1) == .l_brace and go_body(p, at + 1)) return go_type(p, at, said, "!void");
+    if (p.cur() != .l_paren) return null;
+    const close = closes_at(p, at);
+    if (p.t[close + 1].kind != .l_brace or p.text(close - 1) != "error" or p.t[close - 2].kind != .comma) return null;
+    if (next_comma(p, at + 1, close) != close - 2) return null;
+    return go_type(p, close, said, fmt.alloc_print(p.a, $"!{between(p, at + 1, close - 3)}"));
+}
+
+fn go_body(p: *const Parser, open: usize) bool {
+    for i in [open..closes_at(p, open)) {
+        if (p.t[i].kind == .identifier and p.text(i) in .{ "nil", "errors" }) return true;
+    }
+    return false;
+}
+
+fn go_type(p: *Parser, last: usize, said: []const u8, text: []const u8) *Node {
+    const start = p.pos;
+    const whole = p.cur_span().to(p.span_of(last));
+    p.remark(whole, said, p.written(whole, text));
+    p.pos = last + 1;
+    return p.make(p.since(start), .error_node);
+}
+
+test "C、Go 的写法：在每个字符的地方截断（正在打字）都解析得下去" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const texts = [_][]const u8{
+        "int *p = &x, n[3] = {1, 2};\ntypedef struct { char a[4]; const char *b; } T;\nint f(int a, char *b) { do { a--; } while (a > 0); return (double)a / sizeof(q) / sizeof(q[0]); }\n",
+        "func f(p *P, xs []int) (string, error) {\n for i := 0; i < 3; i++ { }\n for i, x := range xs { }\n for n < 5 { }\n v, err := g(1)\n if err != nil { return 0, err }\n if err := h(); err != nil { return err }\n while (n--) { }\n return x, errors.New(\"no such\")\n}\n",
+        "#include <a.h>\n#define N 3\nfn f() void {\n unsigned a = 1, b;\n const char *s = NULL;\n x = []int{1, 2};\n return a, nil;\n}\n"
+    };
+    for text in texts {
+        for n in [0..text.len] {
+            arena.reset();
+            var diags = lexer.Diags{ .a = arena.allocator() };
+            _ = parser.parse(arena.allocator(), text[0..n], &diags);
+        }
+    }
+}

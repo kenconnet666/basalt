@@ -15,7 +15,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.io;
 import std.core.collections.{List, RawList};
-import std.core.text.{Nearest};
+import std.core.text.{Nearest, ascii};
 import basalt.syntax.ast;
 import .hir;
 import .types;
@@ -252,14 +252,15 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                     fmt.alloc_print(m.al(), $"change to '{own}'"),
                     .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, own
                 );
-            } else if (like.len == 0 and builtin_named(name) != null) {
-                // math.max(a, b)、math.sqrt(x)：别的语言里在库里、这里是内建
+            } else if (builtin_loosely(name) != null and (like.len == 0 or ascii.is_upper(name[0]))) {
+                // math.max(a, b)、math.sqrt(x)、math.Sqrt(x)：别的语言里在库里、这里是内建
+                const own = builtin_loosely(name).!.name;
                 m.err(
                     "S012", at,
-                    fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's the builtin '#{name}(…)'")
+                    fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's the builtin '#{own}(…)'")
                 );
                 if (spelling.with_module(m, at, name)) |whole| {
-                    const write = fmt.alloc_print(m.al(), $"#{name}");
+                    const write = fmt.alloc_print(m.al(), $"#{own}");
                     m.fix(fmt.alloc_print(m.al(), $"write '{write}'"), whole, write);
                 }
             } else if (like.len == 0 and spelling.in_submodule(m, name) != null) { // thread.Mutex 在 std.thread.sync 里

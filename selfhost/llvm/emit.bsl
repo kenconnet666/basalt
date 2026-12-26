@@ -1165,7 +1165,7 @@ pub const Emitter = struct {
 
     // ------------------------------------------------------------ 入口
 
-    // C 的 main：初始化运行时，调 basalt 的 main；main 返回了错误：打出错误名和错误返回追踪，退出码 1（运行时的 bs_report_error）。
+    // C 的 main：初始化运行时，调 basalt 的 main；返回 u8 的就是退出码（用户 2026-12-26 定）；main 返回了错误：打出错误名和错误返回追踪，退出码 1（运行时的 bs_report_error）。
     // 裸机（syntax.md 第 19.3 节）是 int bs_main(void)：没有命令行、没有 C 的运行时，std 的嵌入式包的复位处理拷好 .data、清好 .bss 以后调它，
     // bs_report_error 也是那个包给的
     // 生成的 C 的入口（main / bs_main）：入口模块里已经有同名的声明时（测 std.crt 本身：crt.windows.bsl 的 extern fn main
@@ -1199,15 +1199,19 @@ pub const Emitter = struct {
         const info = self.declare(main);
         const ret = main.ty.!.data.function.ret;
         const r = api.build_call2(self.b, info.ty, info.func, null, 0, "");
-        if (ret.data == .error_union) {
+        var status: ?*llvm.Value = if (ret.data == .int) r else null; // main 返回的退出码（u8）
+        if (ret.data is .error_union u) {
+            const pair = u.payload.data == .int; // !u8：{ 值, 错误编号 }；!void 就是错误编号
+            const code = if (pair) api.build_extract_value(self.b, r, 1, "") else r;
             const bad = self.new_block("error");
             const ok = self.new_block("ok");
-            _ = self.cond_br(api.build_i_cmp(self.b, .ne, r, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
+            _ = self.cond_br(api.build_i_cmp(self.b, .ne, code, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
             self.at_end(bad);
-            self.report_main_error(r, self.error_names());
+            self.report_main_error(code, self.error_names());
             self.at_end(ok);
+            if (pair) status = api.build_extract_value(self.b, r, 0, "");
         }
-        _ = api.build_ret(self.b, self.i32_const(0));
+        _ = api.build_ret(self.b, if (status) |v| api.build_z_ext(self.b, v, i32_t, "") else self.i32_const(0));
         debug.end_function(self);
         self.func = null;
     }

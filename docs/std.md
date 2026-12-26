@@ -489,7 +489,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   命令行参数：`var args = try io.process.args(a);`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
-  结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；`main` 只能是 `void` / `!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
+  结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；还没跑的 `defer` 不跑；要跑完再退的让 `main` 返回 `u8`；用例 `run/process_exit`）。
 - 协程用的锁和队列（`std/io/event/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
   `RwLock` / `Condition` / `Barrier` 还没做。

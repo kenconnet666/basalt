@@ -593,9 +593,12 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   可空的值、可能出错的值后面直接取成员、调方法（S002）——`?.` 和 `.!.` 各一条；`void` 的函数里 `return 值`（S002）——去掉值；
   结构体字面量缺字段（S002）——以前一个字段报一条、都指着同一处，现在合成一条（`missing fields 'h', 'deep' of 'Size'`），改法把缺的补在最后一项后面：
   数写 `0`、`bool` 写 `false`、可空的写 `null`、文本写 `""`、结构体写 `.{}`（它缺的下一遍再补），别的先写 `#panic("todo")`。
-  照 Zig / Rust 写的整个程序多半一次改对（2026-12-26，自己定的）：`std.mem.eql(u8, a, b)` → `a == b`、`@intCast(x)` → `x as T`、
+  照 Zig、Rust、C、Go 写的整个程序多半一次改对（2026-12-26，自己定的）：`std.mem.eql(u8, a, b)` → `a == b`、`@intCast(x)` → `x as T`、
   `const Allocator = std.mem.Allocator;` → `import`、`for (xs, 0..) |x, i|`、格式串加元组、`match`、`println!` 这些各有改法；
-  标准库的名字和函数在 `front/sema/from_zig.bsl`，内建在 `syntax/zig.bsl`，十个程序改之前、改之后的样子在 `driver/commands/foreign/`。
+  标准库的名字和函数在 `front/sema/from_zig.bsl`，内建在 `syntax/zig.bsl`，十二个程序改之前、改之后的样子在 `driver/commands/foreign/`。
+  C 的声明、函数头、`typedef`、`#define`、`(double)x`、`do … while`，Go 的 `for`、`(T, error)`、`if err != nil` 在 `syntax/foreign_c.bsl`；
+  `printf`、`fmt.Println`、`console.log` 这一族在 `front/sema/foreign_calls.bsl`，都换成一个插值串。整数变窄（`as i32`）只当猜的。
+  代码里的制表符一个文件只说一次，改法一次换完，`basalt fmt` 直接认。
   一条诊断上有几条改法时它们是几种里挑一种，`basalt fix --guesses` 只套排在前面的那条（以前都套、撞在同一处）。
   枚举没有这个成员、又没有长得像的名字时，成员不多（8 个以内）就列出来（`Mode has no member 'quick' (it has fast, slow)`）。
 - **差一步就对的说出那一步**（2026-12-23）：类型对不上（S002）时常见的几种在后面接半句——可空的值（`??`、`.!`、`if (x) |v|`）、
@@ -669,7 +672,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   切片 / 指针当条件（`xs.len != 0`、`?*T` 和 `!= null`）、`x in xs`（List：写 `xs.items`，带改法）。
   内建和 main（用例 `sema/other_languages19.bsl`）：不认识的 `#名字` 先看是不是只差大小写、下划线或者拼写相近的内建（`#sizeof`、`#bitCast`、`#embed`、`#sqr`），
   再看是不是别的语言里的内建（Zig 的 `@intCast` / `@enumFromInt` / `@truncate` / `@typeInfo` / `@addWithOverflow`、C 的 `assert` / `memcpy` / `__LINE__`、预处理的 `#define` 这些），说这里怎么写；
-  `main` 写了参数、返回整数的说命令行是 `process.args(a)`、退出码是 `process.exit(code)`。
+  `main` 写了参数的说命令行是 `process.args(a)`，返回别的整数的说退出码是 `u8`。
   类型的最大 / 最小值和无穷大（用例 `sema/other_languages20.bsl`）：`INT_MAX` / `SIZE_MAX` / `FLT_MAX`、`i32.max` / `u64.MAX` / `u64.max_value`、`math.maxInt(u8)`、`#max_value`
   说 `num.max_of(T)` / `num.min_of(T)`，`INFINITY` / `NaN` / `f64.infinity` 说 `math.inf` / `math.nan`（`spelling.limit_elsewhere`）；
   模块里没有、拼写也不像哪个导出的名字，但有同名的内建时说“it's the builtin '#max(…)'”（`math.max`、`math.sqrt`）。

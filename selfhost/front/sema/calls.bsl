@@ -112,6 +112,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     return call_failed(b, n, c);
                 }
                 if (spelling.missing_import(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
+                if (print_elsewhere(b, n, c)) return call_failed(b, n, c); // printf("%d\n", n)
                 if (spelling.function_elsewhere(b, n.span, c.callee.span, c.args, name)) return call_failed(b, n, c);
                 spelling.rep_like(
                     b, "S001", c.callee.span, $"unknown function '{name}'", name, spelling.of_name(b.x, b, name, false)
@@ -153,7 +154,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         .field => |f| {
             if (module_named(b.ctx(), f.base)) |m| { // geo.area(…)
                 const s = module_member(b.x, m, f.base, f.name, f.name_span, true) ?? {
-                    if (!from_zig.zig_call(b, n, c)) _ = module_member(b.x, m, f.base, f.name, f.name_span, false);
+                    if (!from_zig.zig_call(b, n, c) and !print_elsewhere(b, n, c))
+                        _ = module_member(b.x, m, f.base, f.name, f.name_span, false);
                     return call_failed(b, n, c);
                 };
                 if (s.kind == .type) {
@@ -174,6 +176,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             const path = n_text(b, c.callee.span); // std.mem.eql(u8, a, b)、fs.cwd().openFile(p, .{})
             if ((path.starts_with("std.") or path.starts_with("fs.cwd()")) and from_zig.zig_call(b, n, c))
                 return call_failed(b, n, c);
+            if (nowhere(b, c.callee) and print_elsewhere(b, n, c)) return call_failed(b, n, c); // console.log(x)
             if (as_type_name(b.ctx(), f.base)) |t| return static_call(b, n, t, f, c);
             const base = field_base(b, c.callee, f);
             if (is_err(base.ty)) {
@@ -258,6 +261,17 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         },
         else => return call_value(b, n, check(b, c.callee, null), c.args), // f(x)：Fn / *fn 的值
     }
+}
+
+// a.b.c 的 a 哪里都没有
+fn nowhere(b: *Body, n: *const ast.Node) bool {
+    return switch (n.data) {
+        .ident => |name| b.find_local(name) == null
+            and !has_outer(b, name)
+            and lookup(b.x.c, name, b.at(n.span)) == null,
+        .field => |f| nowhere(b, f.base),
+        else => false,
+    };
 }
 
 // 类型里按名字调的函数（从正在查的类型往外一层层找）：with_self 为假时只找不带 self 的，为真时只找带 self 的；没有给 null

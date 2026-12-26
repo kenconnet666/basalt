@@ -19,6 +19,7 @@
 
 import std.core.mem;
 import std.core.collections.{RawList};
+import std.core.fmt;
 import std.core.text.diff;
 import .lexer.{Tok, Token, Diags, block_mark, block_comment_end};
 import .ast.{Node, Capture, InitItem, Module};
@@ -1259,7 +1260,14 @@ pub fn format(a: mem.Allocator, text: []const u8) ?[]u8 {
     defer diags.deinit();
     const toks = lexer.lex(al, text, &diags);
     const m = parser.parse_tokens(al, text, toks, &diags);
-    if (diags.list.items.len > 0) return null; // 语法错的不格式化
+    if (diags.list.items.len > 0) { // 语法错的不格式化；用制表符缩进的先换成空格
+        for d in diags.list.items {
+            if (d.message != lexer.tabs_not_here) continue;
+            const x = d.fix ?? return null;
+            return format(a, fmt.alloc_print(al, $"{text[0..x.begin]}{x.text}{text[x.end..]}"));
+        }
+        return null;
+    }
     const role = mem.alloc(al, Role, toks.len + 1);
     for *r in role { r.* = .none; }
     const snug = mem.alloc(al, bool, toks.len + 1);
@@ -1473,4 +1481,11 @@ test "格式化：超过 120 列的行从外往里拆，拆完的再排一遍不
         defer mem.free(a, again);
         try #expect(again == got);
     }
+}
+
+test "格式化：制表符缩进的换成空格，注释和字符串里的不动" {
+    const a = testing.allocator();
+    const got = format(a, "fn f() void {\n\tif (true) {\n\t\tg(\"a\\tb\"); // x\ty\n\t}\n}\n").!;
+    defer mem.free(a, got);
+    try #expect(got == "fn f() void {\n    if (true) {\n        g(\"a\\tb\"); // x\ty\n    }\n}\n");
 }

@@ -620,8 +620,8 @@ pub const builtins = [_]Doc{
     .{
         .name = "expect_error",
         .line = 1278,
-        .column = 65,
-        .text = "`main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。测试里用 `#expect_error(error.missing, read())`。"
+        .column = 81,
+        .text = "`main` 可以返回 `u8`（退出码）、`!void`、`!u8`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。测试里用 `#expect_error(error.missing, read())`。"
     },
     .{
         .name = "expect_snapshot",

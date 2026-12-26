@@ -262,12 +262,14 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
         return p.written(name.to(p.cur_span()), fmt.alloc_print(p.a, $"[]{p.text(p.pos - 2)}"));
     }
     if (what == "an expression") {
-        if (before.kind == .plus_plus) return p.written(p.span_of(p.pos - 1), " += 1");
+        const step = p.cur() == .semicolon or (p.cur() == .r_paren and step_part(p)); // while (n--)、f(i++)：在式子里的换不了
+        if (before.kind == .plus_plus) return if (step) p.written(p.span_of(p.pos - 1), " += 1") else null;
         if (before.kind == .minus and p.cur() == .gt and p.glued(p.pos - 1))
             return p.written(p.span_of(p.pos - 1).to(p.cur_span()), ".");
         if (before.kind == .minus
                 and p.pos >= 2
                 and p.t[p.pos - 2].kind == .minus
+                and step
                 and p.glued(p.pos - 2))
             return p.written(p.span_of(p.pos - 2).to(p.span_of(p.pos - 1)), " -= 1");
         return null;
@@ -278,6 +280,19 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
     if (word == "not") return p.written(.{ .begin = before.begin, .end = p.cur_span().begin }, "!");
     if (word == "throw" or word == "raise") return p.written(p.span_of(p.pos - 1), "return");
     return null;
+}
+
+// 现在在右括号上：这一对括号是循环的步进——while (…) : (i++)、for (…; …; i++)
+fn step_part(p: *const Parser) bool {
+    var i = p.pos;
+    var depth: i32 = 0;
+    while (i > 0) {
+        i -= 1;
+        depth += bracket_delta(p.t[i].kind);
+        if (depth == 0 and p.t[i].kind == .semicolon) return true;
+        if (depth == 1) return i > 0 and p.t[i - 1].kind == .colon;
+    }
+    return false;
 }
 
 // 'hello'：单引号里不止一个字，词法报过了（L004）；里面没有要转义的就给它挂上换成双引号的改法
@@ -439,9 +454,14 @@ pub fn preprocessor(p: *Parser) bool {
     } else {
         return false;
     }
-    p.error_at(p.cur_span(), msg);
-    _ = p.advance();
-    while (p.cur() != .eof and !p.newline_before()) _ = p.advance();
+    var end = p.pos + 1; // 这一行到哪
+    while (p.t[end].kind != .eof and !p.t[end].newline_before) end += 1;
+    const whole = p.cur_span().to(p.span_of(end - 1));
+    const new = c_directive(p, word, end);
+    const fix: ?Fix = if (new) |x| if (x.len != 0) p.written(whole, x)
+        else Fix{ .title = "remove it", .begin = whole.begin, .end = whole.end, .text = "" } else null;
+    p.error_with(p.cur_span(), msg, fix);
+    p.pos = end;
     p.mend();
     p.silenced = false;
     return true;
@@ -680,7 +700,9 @@ pub fn foreign_decl(p: *Parser, start: usize) ?*Node {
         // 改法：let x → const x（mut 是 var）；int x → var x: int（类型名不认识的，检查器接着说它在这里叫什么）
         const both = p.span_of(p.pos).to(p.span_of(p.pos + 1));
         const fix = if (keyword) p.written(p.cur_span(), if (word == "mut") "var" else "const")
-            else p.written(both, fmt.alloc_print(p.a, $"var {second}: {word}"));
+            else p.written(
+                both, fmt.alloc_print(p.a, $"var {second}: {word}{if (p.peek(2) == .semicolon) " = undefined" else ""}")
+            );
         if (!said) p.remark(
             both,
             if (keyword) "a name is declared with 'const NAME = …' ('var' when it changes)"

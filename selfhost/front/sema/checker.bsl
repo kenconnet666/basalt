@@ -6,7 +6,7 @@
 *//
 
 import std.core.mem;
-import std.core.text.{LineIndex};
+import std.core.text.{LineIndex, ascii};
 import std.core.fmt;
 import std.core.collections.{RawList, HashMap, Set};
 import ..load;
@@ -15,6 +15,7 @@ import .code_index;
 import .eval;
 import .guesses;
 import basalt.syntax.ast;
+import basalt.syntax.foreign.{type_word};
 import basalt.syntax.lexer.{find_word};
 import .types;
 import .hir;
@@ -129,6 +130,11 @@ pub fn declares(text: []const u8, name: []const u8) bool {
         const opens = before.len == 0 or before[^1] == '{' or before[^1] == ',' or before[^1] == ';';
         const ends = after.len == 0 or after[0] == ',' or after[0] == '}' or after[0] == '=';
         if (opens and ends) return true;
+        // C 的声明：int *p = …、char name[16];、int add(…) {
+        var word = before.len;
+        while (word > 0 and ascii.is_ident(before[word - 1])) word -= 1;
+        const typed = before.ends_with("*") or type_word(before[word..]) or before.ends_with("_t");
+        if (typed and after.len != 0 and after[0] in .{ '=', ';', '[', ',', '(' }) return true;
     }
     return false;
 }
@@ -340,19 +346,22 @@ fn find_main(c: *Checker) void {
     const t = (f.ty ?? return).data.function;
     const ok_ret = switch (t.ret.data) {
         .void_, .noreturn, .error_ => true,
-        .error_union => |u| u.payload.data == .void_,
-        else => false,
+        .error_union => |u| u.payload.data == .void_ or u.payload == c.w.types.builtin("u8"),
+        else => t.ret == c.w.types.builtin("u8"), // 退出码
     };
     if (t.params.len != 0 or !ok_ret) {
         // 照 C / Rust / Go 写了参数、返回退出码的：说这里从哪拿
         const how = if (t.params.len != 0)
             ": the command line comes from 'process.args(a)' (import std.io.process; '.list[0]' is the program)"
             else if (t.ret.data == .int or (t.ret.data == .error_union and t.ret.data.error_union.payload.data == .int))
-            ": the exit code is set with 'process.exit(code)' (import std.io.process)"
+            ": an exit code is a 'u8' (0 to 255)"
             else "";
         c.w.add(
             .error_, "S002", c.at(f.decl.name_span),
-            fmt.alloc_print(c.w.a, $"main must be 'pub fn main() void' or 'pub fn main() !void'{how}")
+            fmt.alloc_print(
+                c.w.a,
+                $"main must be 'pub fn main() void', or return its exit code, 'pub fn main() u8' ('!void' and '!u8' when it can fail){how}"
+            )
         );
         return;
     }

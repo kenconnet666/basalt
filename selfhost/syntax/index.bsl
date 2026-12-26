@@ -2,6 +2,7 @@
 
 pub import .ast;
 pub import .doc;
+pub import .foreign;
 pub import .format;
 pub import .lexer;
 pub import .parser;

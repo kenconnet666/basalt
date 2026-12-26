@@ -1,0 +1,53 @@
+// 照 C 写的：宏、typedef、指针和数组的声明、printf、do … while、强制转换
+
+import std.io;
+
+const MAX = 4;
+
+const Item = struct {
+    id: i32,
+    hits: u32,
+    tag: [MAX]u8,
+    name: []const u8,
+};
+
+const State = enum { idle, busy };
+
+const Count = u64;
+
+fn add(a: i32, b: i32) i32 {
+    return a + b;
+}
+
+fn title(it: *const Item) []const u8 {
+    if (it.hits == 0) return "none";
+    return it.name;
+}
+
+pub fn main() u8 {
+    var items: [MAX]Item = undefined;
+    var total: i32 = 0; var extra: i32 = 2;
+    var none: ?[]const u8 = null;
+    var avg: f64 = undefined;
+    for i in [0..4) {
+        items[i].hits = 0;
+        items[i].name = "it";
+    }
+    items[1].hits += 3;
+    total = add(if (items[1].hits > 2) 40 else 1, extra);
+    avg = (total as f64) / 5;
+    if (none == null and total != 0) {
+        io.print($"{total} {avg:.2} {extra:>5}|{"ab":<4}|{255:0>4x} {title(&items[1])}\n");
+    }
+    var arr = [_]i32{ 1, 2, 3 };
+    var flags: u32 = 0;
+    flags |= 1 << 3;
+    if ((flags & 4) == 0) io.println("no four");
+    while (true) { total -= 1; if (!(total > 40)) break; }
+    switch (total) {
+        40 => io.print($"forty {arr[2]}\n"),
+        else => io.print("other\n"),
+    }
+    io.print($"{arr.len}%\n");
+    return 0;
+}

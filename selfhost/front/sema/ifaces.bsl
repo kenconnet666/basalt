@@ -928,6 +928,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             hb, "S002", at,
             $"can't format {tname(b, t)} in a string: as text it's a slice of it, 'x[0..]'; ':?' shows the numbers"
         );
+        b.x.c.guess("write '[0..]'", b.at(.{ .begin = at.end, .end = at.end }), "[0..]");
         return;
     }
     // 写了 format，可是写到哪是类型参数（w: $W，从别的语言的 anytype 来的）：插值里要一个定了的签名

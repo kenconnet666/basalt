@@ -1275,7 +1275,7 @@ if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
 - **`x.!`**：出错就停（用户 2026-12-11 定，同 Swift 的 `try!`）：所有档都查，先打错误返回追踪，再打 `'.!' got error.名字`、位置和调用栈，退出码 101。分配失败这种在这里处理不了、也不该往上交的用它。和 `catch #unreachable` 不同：那是“不会出错”，release 档不查。
 - **`defer` / `errdefer`**（照 Zig；不要 `finally`，也不要 `try (… using …)`）：离开所在块时倒着做，`errdefer` 只在出错返回时做；里面不许 `return`、`break`。
 - `#error_name(e)` 取错误的名字；`#error_code(e)` 是它在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`。
-- `main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。测试里用 `#expect_error(error.missing, read())`。
+- `main` 可以返回 `u8`（退出码）、`!void`、`!u8`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。测试里用 `#expect_error(error.missing, read())`。
 - 跨边界（用户 2026-12-16 定）：导出给 C 的函数（`export fn`）不能返回错误，函数里自己 `catch`，转成返回码或出参；任务池不在任务边界拦 panic，整个进程结束，要能接住的失败返回错误。
 - 对外传输时由服务显式映射业务标识（例如邮箱冲突映射为 HTTP 409 和稳定标识 `account.email-taken`），不要把错误编号或名字当协议。
 
@@ -1317,7 +1317,7 @@ counter.with_lock(|_| => { record_visit(); });
 
 首次返回错误时记录起点（各档都记，release 档也是：用户 2026-12-21 定）。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。
 
-入口可写 `pub fn main() !void`，成功时退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出：更早处理掉的、出错以后跑的 `defer` / `errdefer` 里处理掉的都不混进来（[用例](../tests/cases/run/error_trace_cleanup.bsl)）；函数算出来的错误（`return os_error(code)`）从交出去的那一行记起。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
+入口可写 `pub fn main() !void`，成功时退出码为 0；写 `pub fn main() u8` 或 `!u8` 时返回值就是退出码（用户 2026-12-26 定，同 Zig；`defer` 照常跑完）。错误到达入口时打印最终错误名并返回退出码 1。还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出：更早处理掉的、出错以后跑的 `defer` / `errdefer` 里处理掉的都不混进来（[用例](../tests/cases/run/error_trace_cleanup.bsl)）；函数算出来的错误（`return os_error(code)`）从交出去的那一行记起。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
 
 普通回调也按返回顺序记录。比如 `run(|| => allocate()) catch return error.unavailable`，分配失败后，lambda 把结果交给 `run`，`run` 返回给 `serve`，后者把错误改成 `unavailable`。不需要各层调用日志函数。输出中的 `serve.l1` 是 `serve` 内的第一个 lambda，两个位置可以在同一行。见[回调转交与就地恢复](../tests/codegen/error_callback.bsl)。
 

@@ -2512,10 +2512,12 @@ const foreign = [_][3][]const u8{
     .{ "cli", #embed_file("foreign/cli.txt"), #embed_file("foreign/cli.fixed.txt") },
     .{ "pq", #embed_file("foreign/pq.txt"), #embed_file("foreign/pq.fixed.txt") },
     .{ "tok", #embed_file("foreign/tok.txt"), #embed_file("foreign/tok.fixed.txt") },
-    .{ "list", #embed_file("foreign/list.txt"), #embed_file("foreign/list.fixed.txt") }
+    .{ "list", #embed_file("foreign/list.txt"), #embed_file("foreign/list.fixed.txt") },
+    .{ "c", #embed_file("foreign/c.txt"), #embed_file("foreign/c.fixed.txt") },
+    .{ "go", #embed_file("foreign/go.txt"), #embed_file("foreign/go.fixed.txt") }
 };
 
-test "basalt fix：照 Zig、Rust 写的十个程序（分组统计、虚拟机、矩阵、记账、线程、接口、命令行、排序、分词器、泛型链表），一次调用改到能编" {
+test "basalt fix：照 Zig、Rust、C、Go 写的十二个程序，一次调用改到能编" {
     const a = testing.allocator();
     for x in foreign {
         var arena = mem.Arena.init(a);

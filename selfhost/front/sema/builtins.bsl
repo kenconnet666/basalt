@@ -4,7 +4,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.text.{Nearest};
+import std.core.text.{Nearest, same_loosely};
 import std.io;
 import std.core.collections.{List};
 import basalt.syntax.ast;
@@ -231,6 +231,12 @@ pub fn builtin_named(name: []const u8) ?*const Builtin {
     for *x in builtins {
         if (x.name == name) return x;
     }
+    return null;
+}
+
+/// 同 builtin_named，只差大小写、下划线的也算（Sqrt、popCount）
+pub fn builtin_loosely(name: []const u8) ?*const Builtin {
+    for *x in builtins { if (same_loosely(x.name, name)) return x; }
     return null;
 }
 

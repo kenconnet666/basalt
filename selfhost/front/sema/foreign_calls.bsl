@@ -3,9 +3,9 @@
 能直接换的带改法。没有这个方法、个数对不上时才来问，合法的调用不经过这里。名字的对照表在 spelling.bsl、from_zig.bsl。
 *//
 
-import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
+import std.core.text.ascii;
 import basalt.syntax.ast;
 import .hir;
 import .spelling;
@@ -275,12 +275,20 @@ pub fn format_call(b: *Body, n: *ast.Node, func: *const hir.Function, c: ast.Cal
             given.push(it.value);
         }
     } else given.append_slice(c.args[k + 1 ..]);
-    const raw = cx.span_text(b.at(c.args[k].span));
-    if (raw.len < 2 or raw[0] != '"' or raw[^1] != '"') return true;
+    const new = interpolated(b, c.args[k], given.items) ?? return true;
+    const whole = ast.Span{ .begin = c.args[k].span.begin, .end = c.args[^1].span.end };
+    cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(whole), new);
+    return true;
+}
+
+// 格式串（format 是一个字符串字面量）和它的几个值写成一个插值串；占位和值对不上、认不出的是 null
+fn interpolated(b: *Body, format: *const ast.Node, given: []const *ast.Node) ?[]const u8 {
+    const cx = b.x.c;
+    const raw = cx.span_text(b.at(format.span));
+    if (raw.len < 2 or raw[0] != '"' or raw[^1] != '"') return null;
     const inner = raw[1 .. raw.len - 1];
     var out = List(u8).init(b.al());
     defer out.deinit();
-    out.append_slice(if (given.items.len == 0) "\"" else "$\"");
     var next: usize = 0;
     var i: usize = 0;
     while (i < inner.len) {
@@ -291,7 +299,12 @@ pub fn format_call(b: *Body, n: *ast.Node, func: *const hir.Function, c: ast.Cal
             continue;
         }
         if (rest.starts_with("{{") or rest.starts_with("}}")) { // 花括号自己；没有值的话不是插值，写一个就行
-            out.append_slice(rest[0..if (given.items.len == 0) 1 else 2]);
+            out.append_slice(rest[0..if (given.len == 0) 1 else 2]);
+            i += 2;
+            continue;
+        }
+        if (rest.starts_with("%%")) {
+            out.push('%');
             i += 2;
             continue;
         }
@@ -299,36 +312,99 @@ pub fn format_call(b: *Body, n: *ast.Node, func: *const hir.Function, c: ast.Cal
         var before: []const u8 = "";
         var width: usize = 0;
         if (rest[0] == '{') {
-            const end = rest.index_of("}") ?? return true;
-            if (!brace_spec(b, rest[1..end], &before, &spec)) return true;
+            const end = rest.index_of("}") ?? return null;
+            if (!brace_spec(b, rest[1..end], &before, &spec)) return null;
             width = end + 1;
         } else if (rest[0] == '%') {
-            width = format_spec(rest);
-            if (width == 0) return true;
+            width = format_spec(b, rest, &spec);
+            if (width == 0) return null;
         } else if (rest[0] == '}') {
-            return true;
+            return null;
         } else {
             out.push(rest[0]);
             i += 1;
             continue;
         }
-        if (next >= given.items.len) return true;
-        const value = given.items[next];
-        const text = cx.span_text(b.at(value.span));
+        if (next >= given.len) return null;
+        if (!put_value(b, &out, given[next], before, spec)) return null;
         next += 1;
         i += width;
-        const plain = value.data == .string_lit and spec.len == 0 and text.len >= 2 and text[0] == '"';
-        if (plain) { // 文本的值直接写进去（里面有要转义的、花括号的不敢动）
-            for x in text[1 .. text.len - 1] { if (x in .{ '\\', '{', '}', '"' }) return true; }
-            out.append_slice(text[1 .. text.len - 1]);
-        } else out.append_slice(fmt.alloc_print(b.al(), $"{before}{{{text}{if (spec.len == 0) "" else ":"}{spec}}}"));
     }
-    if (next != given.items.len) return true;
-    out.push('"');
-    const new = mem.dupe(b.al(), u8, out.items);
-    const whole = ast.Span{ .begin = c.args[k].span.begin, .end = c.args[^1].span.end };
-    cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(whole), new);
+    if (next != given.len) return null;
+    return fmt.alloc_print(b.al(), $"{if (given.len == 0) "" else "$"}\"{out.items}\"");
+}
+
+// 一个值写进插值串：文本的字面量直接写进去（里面有要转义的、花括号的不敢动，给 false），别的写成 {x:格式}
+fn put_value(b: *Body, out: *List(u8), value: *const ast.Node, before: []const u8, spec: []const u8) bool {
+    const text = b.x.c.span_text(b.at(value.span));
+    if (value.data == .string_lit and spec.len == 0 and text.len >= 2 and text[0] == '"') {
+        for x in text[1 .. text.len - 1] { if (x in .{ '\\', '{', '}', '"' }) return false; }
+        out.append_slice(text[1 .. text.len - 1]);
+        return true;
+    }
+    out.append_slice(fmt.alloc_print(b.al(), $"{before}{{{text}{if (spec.len == 0) "" else ":"}{spec}}}"));
     return true;
+}
+
+// 别的语言里往外写字的函数：整条路径 → 这里的哪个。format：头一个实参是格式串；不然几个值用空格隔开。
+// skip：前面有几个实参不是要写的（fprintf 的流）
+const Print = struct { names: []const []const u8, ours: []const u8, format: bool = false, skip: usize = 0 };
+const prints = [_]Print{
+    .{ .names = &.{ "printf", "fmt.Printf", "System.out.printf", "std.printf" }, .ours = "io.print", .format = true },
+    .{ .names = &.{ "fprintf", "fmt.Fprintf" }, .ours = "io.print", .format = true, .skip = 1 },
+    .{
+        .names = &.{
+            "print", "println", "puts", "echo", "fmt.Println", "console.log", "console.info", "System.out.println",
+            "Console.WriteLine"
+        },
+        .ours = "io.println"
+    },
+    .{ .names = &.{ "fmt.Print", "System.out.print", "Console.Write" }, .ours = "io.print" },
+    .{ .names = &.{ "console.error", "console.warn", "System.err.println", "eprintln" }, .ours = "io.eprintln" },
+    .{ .names = &.{"eprint"}, .ours = "io.eprint" },
+    .{ .names = &.{"fmt.Sprintf"}, .ours = "fmt.alloc_print", .format = true }
+};
+
+/// 没有的函数是别的语言里往外写字的（printf("%d\n", n)、fmt.Println(a, b)、console.log(x)）：说这里怎么写，
+/// 值对得上的带改法——都写成一个插值串。报了是 true
+pub fn print_elsewhere(b: *Body, n: *ast.Node, c: ast.Call) bool {
+    const path = n_text(b, c.callee.span);
+    for way in prints {
+        if (!way.names.contains(path)) continue;
+        const how = if (way.ours == "fmt.alloc_print") "text with values in it is 'fmt.alloc_print(a, $\"…{x}…\")' (import std.core.fmt)"
+            else "printing is 'io.println(…)' (import std.io); values go in an interpolated string, '$\"{x}\"'";
+        rep(b, "S001", c.callee.span, $"unknown function '{path}': {how}");
+        if (c.args.len < way.skip) return true;
+        const args = c.args[way.skip..];
+        var ours = way.ours;
+        if (way.skip == 1) ours = switch (n_text(b, c.args[0].span)) {
+            "stdout", "os.Stdout" => "io.print", "stderr", "os.Stderr" => "io.eprint", else => return true
+        };
+        var text: []const u8 = "\"\"";
+        if (way.format) {
+            if (args.len == 0 or args[0].data != .string_lit) return true;
+            text = interpolated(b, args[0], args[1..]) ?? return true;
+        } else if (args.len == 1 and args[0].data in .{ .string_lit, .istring }) {
+            text = n_text(b, args[0].span);
+        } else if (args.len != 0) {
+            var out = List(u8).init(b.al());
+            defer out.deinit();
+            for v, i in args, [0..) {
+                if (i != 0) out.push(' ');
+                if (!put_value(b, &out, v, "", "")) return true;
+            }
+            text = fmt.alloc_print(b.al(), $"$\"{out.items}\"");
+        }
+        if (ours == "fmt.alloc_print") {
+            const alloc = mem_allocator(b.x.c.w);
+            const who = (if (alloc) |a| visible_allocator(b, a) else null) ?? "mem.c_allocator()";
+            text = fmt.alloc_print(b.al(), $"{who}, {text}");
+        }
+        const new = fmt.alloc_print(b.al(), $"{ours}({text})");
+        b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+        return true;
+    }
+    return false;
 }
 
 // {} 里面写的：Zig 的 d、s、any、x、d:.2、x:0>8，Rust 的 :?、:>8、:#x。换成这里的格式，写在前面的 0x 另给；认不出的给 false
@@ -350,13 +426,36 @@ pub fn brace_spec(b: *Body, s: []const u8, before: *[]const u8, spec: *[]const u
     return true;
 }
 
-// s 以 % 开头：是 printf 的一个简单占位（%d %i %u %s %f %g %x %c %p，前面可以有 l、ll、z、h）时它占几个字节，不是给 0
-pub fn format_spec(s: []const u8) usize {
+// s 以 % 开头：printf 的一个占位（%d、%-8s、%05.2f、%lu、%x，Go 的 %v、%q）占几个字节，这里的格式放进 spec；认不出是 0
+fn format_spec(b: *Body, s: []const u8, spec: *[]const u8) usize {
     var i: usize = 1;
-    while (i < s.len and (s[i] == 'l' or s[i] == 'z' or s[i] == 'h')) i += 1;
+    var left = false;
+    var zero = false;
+    while (i < s.len and s[i] in .{ '-', '0', '+', '#', ' ' }) : (i += 1) {
+        left = left or s[i] == '-';
+        zero = zero or s[i] == '0';
+    }
+    const from = i;
+    while (i < s.len and ascii.is_digit(s[i])) i += 1;
+    const width = s[from..i];
+    var more: []const u8 = "";
+    if (i < s.len and s[i] == '.') {
+        const dot = i;
+        i += 1;
+        while (i < s.len and ascii.is_digit(s[i])) i += 1;
+        more = s[dot..i];
+    }
+    while (i < s.len and s[i] in .{ 'l', 'z', 'h', 'j', 't' }) i += 1;
     if (i >= s.len) return 0;
-    for ch in "diusfgxcp" { if (s[i] == ch) return i + 1; }
-    return 0;
+    const kind = switch (s[i]) {
+        'd', 'i', 'u', 's', 'g', 'v', 'p' => "", 'x' => "x", 'X' => "X", 'o' => "o", 'b' => "b", 'c' => "c", 'q' => "?",
+        'f', 'F' => "",
+        else => return 0
+    };
+    if (s[i] in .{ 'f', 'F' } and more.len == 0) more = ".6"; // C 的 %f 写六位小数
+    const pad = if (width.len == 0) "" else if (left) "<" else if (zero) "0>" else ">";
+    spec.* = fmt.alloc_print(b.al(), $"{pad}{width}{more}{kind}");
+    return i + 1;
 }
 
 // ---------------------------------------------------------------- 分配器

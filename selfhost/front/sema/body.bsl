@@ -1437,17 +1437,31 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     if (ret.data == .void_) { // return f();（f 也是 void，同 Zig、C++）：先算它再返回
         const e = expr(b, v, null);
         if (!is_err(e.ty) and e.ty.data != .void_ and e.ty.data != .noreturn) {
-            rep(b, "S002", v.span, $"'{func.display}' returns void; remove the value");
+            const main = func.display == "main"; // C 的 return 0;
+            rep(
+                b, "S002", v.span,
+                $"'{func.display}' returns void; remove the value{if (main) " (to give an exit code: 'pub fn main() u8')" else ""}"
+            );
             // 猜的改法：把值去掉（值里有调用的，要不要留成单独一句由人看）
             const after = n.span.begin + 6;
             if (v.span.begin >= after and b.x.c.span_text(b.at(.{ .begin = n.span.begin, .end = after })) == "return")
-                b.x.c.guess("remove the value", b.at(.{ .begin = after, .end = v.span.end }), "");
+                if (main and n_text(b, v.span) == "0") b.x.c.fix(
+                    "remove the value",
+                    b.at(.{ .begin = after, .end = v.span.end }),
+                    ""
+                )
+                else b.x.c.guess("remove the value", b.at(.{ .begin = after, .end = v.span.end }), "");
             return st(b, n.span, .{ .return_ = .{ .value = null } });
         }
         const blk = new_block(b, n.span);
         blk.stmts.push(b.al(), st(b, v.span, .{ .expr = e }));
         blk.stmts.push(b.al(), st(b, n.span, .{ .return_ = .{ .value = null } }));
         return st(b, n.span, .{ .block = blk });
+    }
+    if (v.data == .null_lit and ret.data == .error_union and ret.data.error_union.payload.data == .void_) { // Go 的 return nil
+        rep(b, "S002", v.span, $"'{func.display}' gives nothing back when it works: write 'return;'");
+        fix(b, "write 'return;'", .{ .begin = n.span.begin, .end = v.span.end }, "return");
+        return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
     if (v.data == .builtin_call and v.data.builtin_call.name == "tail")
         return tail_return(b, n, v, v.data.builtin_call);

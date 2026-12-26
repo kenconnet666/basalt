@@ -1,0 +1,62 @@
+// 照 Go 写的：:=、range、(T, error)、if err != nil、fmt.Println
+import std.io;
+
+const Point = struct { x: f64, y: f64 };
+
+func dist(a Point, b Point) float64 {
+	dx := a.x - b.x
+	dy := a.y - b.y
+	return math.Sqrt(dx*dx + dy*dy)
+}
+
+func parse(s string) (int, error) {
+	if len(s) == 0 {
+		return 0, errors.New("empty text")
+	}
+	return 3, nil
+}
+
+func check(s string) error {
+	if err := touch(s); err != nil {
+		return err
+	}
+	return nil
+}
+
+func touch(s string) error {
+	if s == "bad" {
+		return errors.New("bad name")
+	}
+	return nil
+}
+
+func both(s string) (int, error) {
+	n, err := parse(s)
+	if err != nil {
+		return 0, err
+	}
+	return n + 1, nil
+}
+
+pub fn main() !void {
+	p := Point{x: 1, y: 2}
+	q := Point{4, 6}
+	fmt.Println(dist(p, q))
+	for i := 0; i < 3; i++ {
+		fmt.Print(i, ";")
+	}
+	xs := []int{5, 6, 7}
+	for _, x := range xs {
+		if x%2 == 0 { continue }
+		fmt.Printf("%d %v\n", x, x)
+	}
+	for i, x := range xs {
+		fmt.Printf("%d=%d ", i, x)
+	}
+	n := both("abc") catch 0
+	fmt.Println("n", n)
+	try check("good")
+	for n < 5 {
+		break
+	}
+}
