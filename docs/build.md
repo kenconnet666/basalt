@@ -303,6 +303,7 @@ bench "解析一万个数" {
 | `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64、macOS ARM64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |
 | `basalt stacks <进程号 \| x.dmp> [--locals]` | 从外面抓一个正在跑的进程每个线程的调用栈，不停它；`--locals` 连每一层的变量 |
 | `basalt profile app.bsl`、`basalt profile <进程号>`、`basalt profile --run 程序 参数…` | 时间花在哪：每毫秒采一次样，按函数（`--self` 按自己花的）、按行（`--lines`）、调用树（`--tree`）看；`--cpuprofile=文件` VS Code 直接打开（火焰图、点得到源码），`--folded=文件` 给别的火焰图工具；`--memory[=文件]` 顺带看内存占得最多的那一刻是谁要的；Ctrl+C 停下来报 |
+| `basalt size <产物 \| x.bsl> [--functions \| --generics] [--top=N] [--json=文件]` | 产物里谁占多大（同 bloaty、cargo-bloat）：各节，再按模块、按函数，或者泛型的各个实例合起来；别的系统的产物也能看 |
 | `basalt print <进程号 \| x.dmp> 式子… [--frame=N]` | 正在跑的进程里全局变量现在的值；给 `--frame` 看那一层的局部变量 |
 | `basalt heap <进程号 \| x.dmp> [--over=秒 \| --since=旧.dmp \| --record] [--top=N]` | 一个 basalt 程序的大块内存是哪里要的，占得多的在前；`--over` / `--since` 看两个时刻之间谁涨得多 |
 | `basalt snapshot <进程号> [x.dmp] [--full]` | 给正在跑的进程存一份转储（Windows），`--full` 带上全部内存；上面两个命令能看它，WinDbg、LLDB 也能打开 |
@@ -444,7 +445,11 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
   256 KB 记一次），每一轮读一个数看占了多少，涨到新高（多出二十分之一）才把整张表拿回来；最后报占得最多的那一刻是哪几处要的，给了文件名就写成 JSON
   （占用跟着时间的线、那一刻的几处和调用栈），界面库的 IDE 画成线和矩形树图。拿它看编译器查自己：476 MB，其中语法树节点按最大的一种占地方、
   两个小检查各为走一遍语法树攒一张 12 MB 的表，改完 408 MB。
+  `--size=文件` 顺带写一份产物的大小（同 `basalt size --json=`），界面库的 IDE 一次剖析就有时间、内存、产物三样。
   按硬件事件采样（缓存没命中、分支猜错）要处理器的计数器：现在用 VTune，计划 Linux 接 `perf_event_open`、Windows 接 ETW（要管理员）。
+- `basalt size app.exe`（2026-12-26，`std/diag/sym/sizes.bsl`）：不用跑它，从调试信息里取每个函数的机器码多大——PE 照 RSDS 找同一次链接的 PDB
+  （旁边的、改了名的、链接时写下的路径，签名对得上才用），ELF 读自己的 DWARF，Mach-O 读旁边的 dSYM；内容一样、链接时合成一份的只算一次。
+  头一次看编译器自己就看出 `llvm.Api.load` 一个函数 130 KB（九百多个接口逐个写了取地址的代码），改成名字表加一个循环。
 - `basalt heap 1234`：4 KB 以上的块（区、变大的列表、分配器拿的页最后都是要一大块）加起来超过 256 MB 以后，程序自己每要够 256 KB 就记一次调用栈
   （`std/core/mem/owners.bsl`），这个命令把表读出来；去掉分配器、列表那几层以后，往上 5 层（`--depth=N`）一样的合在一起。没到这个数时只多一次原子加；想从头记就在程序里写 `mem.owners.record_from(0)`。
   `--over=30` 隔 30 秒看两次、`--since=旧.dmp` 和以前的转储比，涨得多的在前——找谁在漏；还没到 256 MB 的程序用 `--record` 从外面打开记录。

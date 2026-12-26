@@ -1717,1831 +1717,953 @@ pub const Api = struct {
     orc_lljit_get_ir_transform_layer: *fn (?*OrcLljit) *OrcIrTransformLayer,
     orc_lljit_get_data_layout_str: *fn (?*OrcLljit) ?[*:0]const u8,
 
-    // 从载进来的 libLLVM 里按名字取；缺哪个报 missing_symbol（名字记在 missing_symbol）
+    // 从载进来的 libLLVM 里按名字取；缺哪个报 missing_symbol（名字记在 missing_symbol）。字段全是函数指针，照 names 的先后填：
+    // 逐个写 .x = try need(…) 要 130 KB 机器码（2026-12-26，basalt size 看出来的）
     pub fn load(lib: *const sys.Library) !Api {
-        return .{
-            .shutdown = try need(lib, *fn () void, "LLVMShutdown"),
-            .get_version = try need(lib, *fn (?*u32, ?*u32, ?*u32) void, "LLVMGetVersion"),
-            .create_message = try need(lib, *fn (?[*:0]const u8) ?[*:0]u8, "LLVMCreateMessage"),
-            .dispose_message = try need(lib, *fn (?[*]u8) void, "LLVMDisposeMessage"),
-            .context_create = try need(lib, *fn () *Context, "LLVMContextCreate"),
-            .context_set_diagnostic_handler = try need(
-                lib, *fn (?*Context, ?*anyopaque, ?*anyopaque) void, "LLVMContextSetDiagnosticHandler"
-            ),
-            .context_get_diagnostic_handler = try need(
-                lib, *fn (?*Context) ?*anyopaque, "LLVMContextGetDiagnosticHandler"
-            ),
-            .context_get_diagnostic_context = try need(
-                lib, *fn (?*Context) ?*anyopaque, "LLVMContextGetDiagnosticContext"
-            ),
-            .context_set_yield_callback = try need(
-                lib, *fn (?*Context, ?*anyopaque, ?*anyopaque) void, "LLVMContextSetYieldCallback"
-            ),
-            .context_should_discard_value_names = try need(
-                lib, *fn (?*Context) i32, "LLVMContextShouldDiscardValueNames"
-            ),
-            .context_set_discard_value_names = try need(
-                lib, *fn (?*Context, i32) void, "LLVMContextSetDiscardValueNames"
-            ),
-            .context_dispose = try need(lib, *fn (?*Context) void, "LLVMContextDispose"),
-            .get_diag_info_description = try need(lib, *fn (?*DiagnosticInfo) ?[*:0]u8, "LLVMGetDiagInfoDescription"),
-            .get_diag_info_severity = try need(
-                lib, *fn (?*DiagnosticInfo) DiagnosticSeverity, "LLVMGetDiagInfoSeverity"
-            ),
-            .get_md_kind_id_in_context = try need(
-                lib, *fn (?*Context, ?[*]const u8, u32) u32, "LLVMGetMDKindIDInContext"
-            ),
-            .get_sync_scope_id = try need(lib, *fn (?*Context, ?[*]const u8, usize) u32, "LLVMGetSyncScopeID"),
-            .get_enum_attribute_kind_for_name = try need(
-                lib, *fn (?[*]const u8, usize) u32, "LLVMGetEnumAttributeKindForName"
-            ),
-            .get_last_enum_attribute_kind = try need(lib, *fn () u32, "LLVMGetLastEnumAttributeKind"),
-            .create_enum_attribute = try need(lib, *fn (?*Context, u32, u64) *Attribute, "LLVMCreateEnumAttribute"),
-            .get_enum_attribute_kind = try need(lib, *fn (?*Attribute) u32, "LLVMGetEnumAttributeKind"),
-            .get_enum_attribute_value = try need(lib, *fn (?*Attribute) u64, "LLVMGetEnumAttributeValue"),
-            .create_type_attribute = try need(lib, *fn (?*Context, u32, ?*Type) *Attribute, "LLVMCreateTypeAttribute"),
-            .get_type_attribute_value = try need(lib, *fn (?*Attribute) *Type, "LLVMGetTypeAttributeValue"),
-            .create_constant_range_attribute = try need(
-                lib, *fn (?*Context, u32, u32, ?[*]const u64, ?[*]const u64) *Attribute,
-                "LLVMCreateConstantRangeAttribute"
-            ),
-            .create_denormal_fp_env_attribute = try need(
-                lib, *fn (?*Context, DenormalModeKind, DenormalModeKind, DenormalModeKind, DenormalModeKind) *Attribute,
-                "LLVMCreateDenormalFPEnvAttribute"
-            ),
-            .create_string_attribute = try need(
-                lib, *fn (?*Context, ?[*]const u8, u32, ?[*]const u8, u32) *Attribute, "LLVMCreateStringAttribute"
-            ),
-            .get_string_attribute_kind = try need(
-                lib, *fn (?*Attribute, ?*u32) ?[*:0]const u8, "LLVMGetStringAttributeKind"
-            ),
-            .get_string_attribute_value = try need(
-                lib, *fn (?*Attribute, ?*u32) ?[*:0]const u8, "LLVMGetStringAttributeValue"
-            ),
-            .is_enum_attribute = try need(lib, *fn (?*Attribute) i32, "LLVMIsEnumAttribute"),
-            .is_string_attribute = try need(lib, *fn (?*Attribute) i32, "LLVMIsStringAttribute"),
-            .is_type_attribute = try need(lib, *fn (?*Attribute) i32, "LLVMIsTypeAttribute"),
-            .get_type_by_name2 = try need(lib, *fn (?*Context, ?[*:0]const u8) *Type, "LLVMGetTypeByName2"),
-            .module_create_with_name_in_context = try need(
-                lib, *fn (?[*:0]const u8, ?*Context) *Module, "LLVMModuleCreateWithNameInContext"
-            ),
-            .clone_module = try need(lib, *fn (?*Module) *Module, "LLVMCloneModule"),
-            .dispose_module = try need(lib, *fn (?*Module) void, "LLVMDisposeModule"),
-            .is_new_dbg_info_format = try need(lib, *fn (?*Module) i32, "LLVMIsNewDbgInfoFormat"),
-            .set_is_new_dbg_info_format = try need(lib, *fn (?*Module, i32) void, "LLVMSetIsNewDbgInfoFormat"),
-            .get_module_identifier = try need(lib, *fn (?*Module, ?*usize) ?[*:0]const u8, "LLVMGetModuleIdentifier"),
-            .set_module_identifier = try need(lib, *fn (?*Module, ?[*]const u8, usize) void, "LLVMSetModuleIdentifier"),
-            .get_source_file_name = try need(lib, *fn (?*Module, ?*usize) ?[*:0]const u8, "LLVMGetSourceFileName"),
-            .set_source_file_name = try need(lib, *fn (?*Module, ?[*]const u8, usize) void, "LLVMSetSourceFileName"),
-            .get_data_layout_str = try need(lib, *fn (?*Module) ?[*:0]const u8, "LLVMGetDataLayoutStr"),
-            .get_data_layout = try need(lib, *fn (?*Module) ?[*:0]const u8, "LLVMGetDataLayout"),
-            .set_data_layout = try need(lib, *fn (?*Module, ?[*:0]const u8) void, "LLVMSetDataLayout"),
-            .get_target = try need(lib, *fn (?*Module) ?[*:0]const u8, "LLVMGetTarget"),
-            .set_target = try need(lib, *fn (?*Module, ?[*:0]const u8) void, "LLVMSetTarget"),
-            .get_module_flag = try need(lib, *fn (?*Module, ?[*]const u8, usize) *Metadata, "LLVMGetModuleFlag"),
-            .add_module_flag = try need(
-                lib, *fn (?*Module, ModuleFlagBehavior, ?[*]const u8, usize, ?*Metadata) void, "LLVMAddModuleFlag"
-            ),
-            .dump_module = try need(lib, *fn (?*Module) void, "LLVMDumpModule"),
-            .print_module_to_file = try need(
-                lib, *fn (?*Module, ?[*:0]const u8, ?*?[*:0]u8) i32, "LLVMPrintModuleToFile"
-            ),
-            .print_module_to_string = try need(lib, *fn (?*Module) ?[*:0]u8, "LLVMPrintModuleToString"),
-            .get_module_inline_asm = try need(lib, *fn (?*Module, ?*usize) ?[*:0]const u8, "LLVMGetModuleInlineAsm"),
-            .set_module_inline_asm2 = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize) void, "LLVMSetModuleInlineAsm2"
-            ),
-            .append_module_inline_asm = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize) void, "LLVMAppendModuleInlineAsm"
-            ),
-            .get_inline_asm = try need(
-                lib, *fn (?*Type, ?[*]const u8, usize, ?[*]const u8, usize, i32, i32, InlineAsmDialect, i32) *Value,
-                "LLVMGetInlineAsm"
-            ),
-            .get_inline_asm_asm_string = try need(
-                lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetInlineAsmAsmString"
-            ),
-            .get_inline_asm_constraint_string = try need(
-                lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetInlineAsmConstraintString"
-            ),
-            .get_inline_asm_dialect = try need(lib, *fn (?*Value) InlineAsmDialect, "LLVMGetInlineAsmDialect"),
-            .get_inline_asm_function_type = try need(lib, *fn (?*Value) *Type, "LLVMGetInlineAsmFunctionType"),
-            .get_inline_asm_has_side_effects = try need(lib, *fn (?*Value) i32, "LLVMGetInlineAsmHasSideEffects"),
-            .get_inline_asm_needs_aligned_stack = try need(lib, *fn (?*Value) i32, "LLVMGetInlineAsmNeedsAlignedStack"),
-            .get_inline_asm_can_unwind = try need(lib, *fn (?*Value) i32, "LLVMGetInlineAsmCanUnwind"),
-            .get_module_context = try need(lib, *fn (?*Module) *Context, "LLVMGetModuleContext"),
-            .get_type_by_name = try need(lib, *fn (?*Module, ?[*:0]const u8) *Type, "LLVMGetTypeByName"),
-            .get_first_named_metadata = try need(lib, *fn (?*Module) ?*NamedMdNode, "LLVMGetFirstNamedMetadata"),
-            .get_last_named_metadata = try need(lib, *fn (?*Module) ?*NamedMdNode, "LLVMGetLastNamedMetadata"),
-            .get_next_named_metadata = try need(lib, *fn (?*NamedMdNode) ?*NamedMdNode, "LLVMGetNextNamedMetadata"),
-            .get_previous_named_metadata = try need(
-                lib, *fn (?*NamedMdNode) ?*NamedMdNode, "LLVMGetPreviousNamedMetadata"
-            ),
-            .get_named_metadata = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize) ?*NamedMdNode, "LLVMGetNamedMetadata"
-            ),
-            .get_or_insert_named_metadata = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize) *NamedMdNode, "LLVMGetOrInsertNamedMetadata"
-            ),
-            .get_named_metadata_name = try need(
-                lib, *fn (?*NamedMdNode, ?*usize) ?[*:0]const u8, "LLVMGetNamedMetadataName"
-            ),
-            .get_named_metadata_num_operands = try need(
-                lib, *fn (?*Module, ?[*:0]const u8) u32, "LLVMGetNamedMetadataNumOperands"
-            ),
-            .get_named_metadata_operands = try need(
-                lib, *fn (?*Module, ?[*:0]const u8, ?*?*Value) void, "LLVMGetNamedMetadataOperands"
-            ),
-            .add_named_metadata_operand = try need(
-                lib, *fn (?*Module, ?[*:0]const u8, ?*Value) void, "LLVMAddNamedMetadataOperand"
-            ),
-            .get_debug_loc_directory = try need(lib, *fn (?*Value, ?*u32) ?[*:0]const u8, "LLVMGetDebugLocDirectory"),
-            .get_debug_loc_filename = try need(lib, *fn (?*Value, ?*u32) ?[*:0]const u8, "LLVMGetDebugLocFilename"),
-            .get_debug_loc_line = try need(lib, *fn (?*Value) u32, "LLVMGetDebugLocLine"),
-            .get_debug_loc_column = try need(lib, *fn (?*Value) u32, "LLVMGetDebugLocColumn"),
-            .add_function = try need(lib, *fn (?*Module, ?[*:0]const u8, ?*Type) *Value, "LLVMAddFunction"),
-            .get_or_insert_function = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize, ?*Type) *Value, "LLVMGetOrInsertFunction"
-            ),
-            .get_named_function = try need(lib, *fn (?*Module, ?[*:0]const u8) ?*Value, "LLVMGetNamedFunction"),
-            .get_named_function_with_length = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedFunctionWithLength"
-            ),
-            .get_first_function = try need(lib, *fn (?*Module) ?*Value, "LLVMGetFirstFunction"),
-            .get_last_function = try need(lib, *fn (?*Module) ?*Value, "LLVMGetLastFunction"),
-            .get_next_function = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextFunction"),
-            .get_previous_function = try need(lib, *fn (?*Value) ?*Value, "LLVMGetPreviousFunction"),
-            .set_module_inline_asm = try need(lib, *fn (?*Module, ?[*:0]const u8) void, "LLVMSetModuleInlineAsm"),
-            .get_type_kind = try need(lib, *fn (?*Type) TypeKind, "LLVMGetTypeKind"),
-            .type_is_sized = try need(lib, *fn (?*Type) i32, "LLVMTypeIsSized"),
-            .get_type_context = try need(lib, *fn (?*Type) *Context, "LLVMGetTypeContext"),
-            .dump_type = try need(lib, *fn (?*Type) void, "LLVMDumpType"),
-            .print_type_to_string = try need(lib, *fn (?*Type) ?[*:0]u8, "LLVMPrintTypeToString"),
-            .byte_type_in_context = try need(lib, *fn (?*Context, u32) *Type, "LLVMByteTypeInContext"),
-            .get_byte_type_width = try need(lib, *fn (?*Type) u32, "LLVMGetByteTypeWidth"),
-            .int1_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMInt1TypeInContext"),
-            .int8_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMInt8TypeInContext"),
-            .int16_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMInt16TypeInContext"),
-            .int32_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMInt32TypeInContext"),
-            .int64_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMInt64TypeInContext"),
-            .int128_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMInt128TypeInContext"),
-            .int_type_in_context = try need(lib, *fn (?*Context, u32) *Type, "LLVMIntTypeInContext"),
-            .get_int_type_width = try need(lib, *fn (?*Type) u32, "LLVMGetIntTypeWidth"),
-            .half_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMHalfTypeInContext"),
-            .b_float_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMBFloatTypeInContext"),
-            .float_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMFloatTypeInContext"),
-            .double_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMDoubleTypeInContext"),
-            .x86_fp80_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMX86FP80TypeInContext"),
-            .fp128_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMFP128TypeInContext"),
-            .ppcfp128_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMPPCFP128TypeInContext"),
-            .function_type = try need(lib, *fn (?*Type, ?[*]?*Type, u32, i32) *Type, "LLVMFunctionType"),
-            .is_function_var_arg = try need(lib, *fn (?*Type) i32, "LLVMIsFunctionVarArg"),
-            .get_return_type = try need(lib, *fn (?*Type) *Type, "LLVMGetReturnType"),
-            .count_param_types = try need(lib, *fn (?*Type) u32, "LLVMCountParamTypes"),
-            .get_param_types = try need(lib, *fn (?*Type, ?*?*Type) void, "LLVMGetParamTypes"),
-            .struct_type_in_context = try need(
-                lib, *fn (?*Context, ?[*]?*Type, u32, i32) *Type, "LLVMStructTypeInContext"
-            ),
-            .struct_create_named = try need(lib, *fn (?*Context, ?[*:0]const u8) *Type, "LLVMStructCreateNamed"),
-            .get_struct_name = try need(lib, *fn (?*Type) ?[*:0]const u8, "LLVMGetStructName"),
-            .struct_set_body = try need(lib, *fn (?*Type, ?[*]?*Type, u32, i32) void, "LLVMStructSetBody"),
-            .count_struct_element_types = try need(lib, *fn (?*Type) u32, "LLVMCountStructElementTypes"),
-            .get_struct_element_types = try need(lib, *fn (?*Type, ?*?*Type) void, "LLVMGetStructElementTypes"),
-            .struct_get_type_at_index = try need(lib, *fn (?*Type, u32) *Type, "LLVMStructGetTypeAtIndex"),
-            .is_packed_struct = try need(lib, *fn (?*Type) i32, "LLVMIsPackedStruct"),
-            .is_opaque_struct = try need(lib, *fn (?*Type) i32, "LLVMIsOpaqueStruct"),
-            .is_literal_struct = try need(lib, *fn (?*Type) i32, "LLVMIsLiteralStruct"),
-            .get_element_type = try need(lib, *fn (?*Type) ?*Type, "LLVMGetElementType"),
-            .get_subtypes = try need(lib, *fn (?*Type, ?*?*Type) void, "LLVMGetSubtypes"),
-            .get_num_contained_types = try need(lib, *fn (?*Type) u32, "LLVMGetNumContainedTypes"),
-            .array_type = try need(lib, *fn (?*Type, u32) *Type, "LLVMArrayType"),
-            .array_type2 = try need(lib, *fn (?*Type, u64) *Type, "LLVMArrayType2"),
-            .get_array_length = try need(lib, *fn (?*Type) u32, "LLVMGetArrayLength"),
-            .get_array_length2 = try need(lib, *fn (?*Type) u64, "LLVMGetArrayLength2"),
-            .pointer_type = try need(lib, *fn (?*Type, u32) *Type, "LLVMPointerType"),
-            .pointer_type_is_opaque = try need(lib, *fn (?*Type) i32, "LLVMPointerTypeIsOpaque"),
-            .pointer_type_in_context = try need(lib, *fn (?*Context, u32) *Type, "LLVMPointerTypeInContext"),
-            .get_pointer_address_space = try need(lib, *fn (?*Type) u32, "LLVMGetPointerAddressSpace"),
-            .vector_type = try need(lib, *fn (?*Type, u32) *Type, "LLVMVectorType"),
-            .scalable_vector_type = try need(lib, *fn (?*Type, u32) *Type, "LLVMScalableVectorType"),
-            .get_vector_size = try need(lib, *fn (?*Type) u32, "LLVMGetVectorSize"),
-            .get_constant_ptr_auth_pointer = try need(lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthPointer"),
-            .get_constant_ptr_auth_key = try need(lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthKey"),
-            .get_constant_ptr_auth_discriminator = try need(
-                lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthDiscriminator"
-            ),
-            .get_constant_ptr_auth_addr_discriminator = try need(
-                lib, *fn (?*Value) *Value, "LLVMGetConstantPtrAuthAddrDiscriminator"
-            ),
-            .void_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMVoidTypeInContext"),
-            .label_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMLabelTypeInContext"),
-            .x86_amx_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMX86AMXTypeInContext"),
-            .token_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMTokenTypeInContext"),
-            .metadata_type_in_context = try need(lib, *fn (?*Context) *Type, "LLVMMetadataTypeInContext"),
-            .target_ext_type_in_context = try need(
-                lib, *fn (?*Context, ?[*]const u8, ?[*]?*Type, u32, ?[*]u32, u32) *Type, "LLVMTargetExtTypeInContext"
-            ),
-            .get_target_ext_type_name = try need(lib, *fn (?*Type) ?[*:0]const u8, "LLVMGetTargetExtTypeName"),
-            .get_target_ext_type_num_type_params = try need(lib, *fn (?*Type) u32, "LLVMGetTargetExtTypeNumTypeParams"),
-            .get_target_ext_type_type_param = try need(lib, *fn (?*Type, u32) *Type, "LLVMGetTargetExtTypeTypeParam"),
-            .get_target_ext_type_num_int_params = try need(lib, *fn (?*Type) u32, "LLVMGetTargetExtTypeNumIntParams"),
-            .get_target_ext_type_int_param = try need(lib, *fn (?*Type, u32) u32, "LLVMGetTargetExtTypeIntParam"),
-            .type_of = try need(lib, *fn (?*Value) *Type, "LLVMTypeOf"),
-            .get_value_kind = try need(lib, *fn (?*Value) ValueKind, "LLVMGetValueKind"),
-            .get_value_name2 = try need(lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetValueName2"),
-            .set_value_name2 = try need(lib, *fn (?*Value, ?[*]const u8, usize) void, "LLVMSetValueName2"),
-            .dump_value = try need(lib, *fn (?*Value) void, "LLVMDumpValue"),
-            .print_value_to_string = try need(lib, *fn (?*Value) ?[*:0]u8, "LLVMPrintValueToString"),
-            .get_value_context = try need(lib, *fn (?*Value) *Context, "LLVMGetValueContext"),
-            .print_dbg_record_to_string = try need(lib, *fn (?*DbgRecord) ?[*:0]u8, "LLVMPrintDbgRecordToString"),
-            .replace_all_uses_with = try need(lib, *fn (?*Value, ?*Value) void, "LLVMReplaceAllUsesWith"),
-            .is_constant = try need(lib, *fn (?*Value) i32, "LLVMIsConstant"),
-            .is_undef = try need(lib, *fn (?*Value) i32, "LLVMIsUndef"),
-            .is_poison = try need(lib, *fn (?*Value) i32, "LLVMIsPoison"),
-            .is_amd_node = try need(lib, *fn (?*Value) ?*Value, "LLVMIsAMDNode"),
-            .is_a_value_as_metadata = try need(lib, *fn (?*Value) ?*Value, "LLVMIsAValueAsMetadata"),
-            .is_amd_string = try need(lib, *fn (?*Value) ?*Value, "LLVMIsAMDString"),
-            .get_value_name = try need(lib, *fn (?*Value) ?[*:0]const u8, "LLVMGetValueName"),
-            .set_value_name = try need(lib, *fn (?*Value, ?[*:0]const u8) void, "LLVMSetValueName"),
-            .get_first_use = try need(lib, *fn (?*Value) ?*Use, "LLVMGetFirstUse"),
-            .get_next_use = try need(lib, *fn (?*Use) ?*Use, "LLVMGetNextUse"),
-            .get_user = try need(lib, *fn (?*Use) *Value, "LLVMGetUser"),
-            .get_used_value = try need(lib, *fn (?*Use) *Value, "LLVMGetUsedValue"),
-            .get_operand = try need(lib, *fn (?*Value, u32) *Value, "LLVMGetOperand"),
-            .get_operand_use = try need(lib, *fn (?*Value, u32) *Use, "LLVMGetOperandUse"),
-            .set_operand = try need(lib, *fn (?*Value, u32, ?*Value) void, "LLVMSetOperand"),
-            .get_num_operands = try need(lib, *fn (?*Value) i32, "LLVMGetNumOperands"),
-            .const_null = try need(lib, *fn (?*Type) *Value, "LLVMConstNull"),
-            .const_all_ones = try need(lib, *fn (?*Type) *Value, "LLVMConstAllOnes"),
-            .get_undef = try need(lib, *fn (?*Type) *Value, "LLVMGetUndef"),
-            .get_poison = try need(lib, *fn (?*Type) *Value, "LLVMGetPoison"),
-            .is_null = try need(lib, *fn (?*Value) i32, "LLVMIsNull"),
-            .const_pointer_null = try need(lib, *fn (?*Type) *Value, "LLVMConstPointerNull"),
-            .const_int = try need(lib, *fn (?*Type, u64, i32) *Value, "LLVMConstInt"),
-            .const_int_of_arbitrary_precision = try need(
-                lib, *fn (?*Type, u32, ?[*]const u64) *Value, "LLVMConstIntOfArbitraryPrecision"
-            ),
-            .const_int_of_string = try need(lib, *fn (?*Type, ?[*:0]const u8, u8) *Value, "LLVMConstIntOfString"),
-            .const_int_of_string_and_size = try need(
-                lib, *fn (?*Type, ?[*]const u8, u32, u8) *Value, "LLVMConstIntOfStringAndSize"
-            ),
-            .const_byte = try need(lib, *fn (?*Type, u64) *Value, "LLVMConstByte"),
-            .const_byte_of_arbitrary_precision = try need(
-                lib, *fn (?*Type, u32, ?[*]const u64) *Value, "LLVMConstByteOfArbitraryPrecision"
-            ),
-            .const_byte_of_string_and_size = try need(
-                lib, *fn (?*Type, ?[*]const u8, usize, u8) *Value, "LLVMConstByteOfStringAndSize"
-            ),
-            .const_real = try need(lib, *fn (?*Type, f64) *Value, "LLVMConstReal"),
-            .const_real_of_string = try need(lib, *fn (?*Type, ?[*:0]const u8) *Value, "LLVMConstRealOfString"),
-            .const_real_of_string_and_size = try need(
-                lib, *fn (?*Type, ?[*]const u8, u32) *Value, "LLVMConstRealOfStringAndSize"
-            ),
-            .const_fp_from_bits = try need(lib, *fn (?*Type, ?[*]const u64) *Value, "LLVMConstFPFromBits"),
-            .const_int_get_z_ext_value = try need(lib, *fn (?*Value) u64, "LLVMConstIntGetZExtValue"),
-            .const_int_get_s_ext_value = try need(lib, *fn (?*Value) i64, "LLVMConstIntGetSExtValue"),
-            .const_byte_get_z_ext_value = try need(lib, *fn (?*Value) u64, "LLVMConstByteGetZExtValue"),
-            .const_byte_get_s_ext_value = try need(lib, *fn (?*Value) i64, "LLVMConstByteGetSExtValue"),
-            .const_real_get_double = try need(lib, *fn (?*Value, ?*i32) f64, "LLVMConstRealGetDouble"),
-            .const_string_in_context = try need(
-                lib, *fn (?*Context, ?[*]const u8, u32, i32) *Value, "LLVMConstStringInContext"
-            ),
-            .const_string_in_context2 = try need(
-                lib, *fn (?*Context, ?[*]const u8, usize, i32) *Value, "LLVMConstStringInContext2"
-            ),
-            .is_constant_string = try need(lib, *fn (?*Value) i32, "LLVMIsConstantString"),
-            .get_as_string = try need(lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetAsString"),
-            .get_raw_data_values = try need(lib, *fn (?*Value, ?*usize) ?[*:0]const u8, "LLVMGetRawDataValues"),
-            .const_struct_in_context = try need(
-                lib, *fn (?*Context, ?[*]?*Value, u32, i32) *Value, "LLVMConstStructInContext"
-            ),
-            .const_array = try need(lib, *fn (?*Type, ?[*]?*Value, u32) *Value, "LLVMConstArray"),
-            .const_array2 = try need(lib, *fn (?*Type, ?[*]?*Value, u64) *Value, "LLVMConstArray2"),
-            .const_data_array = try need(lib, *fn (?*Type, ?[*]const u8, usize) *Value, "LLVMConstDataArray"),
-            .const_named_struct = try need(lib, *fn (?*Type, ?[*]?*Value, u32) *Value, "LLVMConstNamedStruct"),
-            .get_aggregate_element = try need(lib, *fn (?*Value, u32) *Value, "LLVMGetAggregateElement"),
-            .const_vector = try need(lib, *fn (?[*]?*Value, u32) *Value, "LLVMConstVector"),
-            .constant_ptr_auth = try need(lib, *fn (?*Value, ?*Value, ?*Value, ?*Value) *Value, "LLVMConstantPtrAuth"),
-            .get_const_opcode = try need(lib, *fn (?*Value) Opcode, "LLVMGetConstOpcode"),
-            .align_of = try need(lib, *fn (?*Type) *Value, "LLVMAlignOf"),
-            .size_of = try need(lib, *fn (?*Type) *Value, "LLVMSizeOf"),
-            .const_neg = try need(lib, *fn (?*Value) *Value, "LLVMConstNeg"),
-            .const_nsw_neg = try need(lib, *fn (?*Value) *Value, "LLVMConstNSWNeg"),
-            .const_not = try need(lib, *fn (?*Value) *Value, "LLVMConstNot"),
-            .const_add = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstAdd"),
-            .const_nsw_add = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstNSWAdd"),
-            .const_nuw_add = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstNUWAdd"),
-            .const_sub = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstSub"),
-            .const_nsw_sub = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstNSWSub"),
-            .const_nuw_sub = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstNUWSub"),
-            .const_xor = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstXor"),
-            .const_gep2 = try need(lib, *fn (?*Type, ?*Value, ?[*]?*Value, u32) *Value, "LLVMConstGEP2"),
-            .const_in_bounds_gep2 = try need(
-                lib, *fn (?*Type, ?*Value, ?[*]?*Value, u32) *Value, "LLVMConstInBoundsGEP2"
-            ),
-            .const_gep_with_no_wrap_flags = try need(
-                lib, *fn (?*Type, ?*Value, ?[*]?*Value, u32, u32) *Value, "LLVMConstGEPWithNoWrapFlags"
-            ),
-            .const_trunc = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstTrunc"),
-            .const_ptr_to_int = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstPtrToInt"),
-            .const_int_to_ptr = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstIntToPtr"),
-            .const_bit_cast = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstBitCast"),
-            .const_addr_space_cast = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstAddrSpaceCast"),
-            .const_trunc_or_bit_cast = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstTruncOrBitCast"),
-            .const_pointer_cast = try need(lib, *fn (?*Value, ?*Type) *Value, "LLVMConstPointerCast"),
-            .const_extract_element = try need(lib, *fn (?*Value, ?*Value) *Value, "LLVMConstExtractElement"),
-            .const_insert_element = try need(lib, *fn (?*Value, ?*Value, ?*Value) *Value, "LLVMConstInsertElement"),
-            .const_shuffle_vector = try need(lib, *fn (?*Value, ?*Value, ?*Value) *Value, "LLVMConstShuffleVector"),
-            .block_address = try need(lib, *fn (?*Value, ?*BasicBlock) *Value, "LLVMBlockAddress"),
-            .get_block_address_function = try need(lib, *fn (?*Value) *Value, "LLVMGetBlockAddressFunction"),
-            .get_block_address_basic_block = try need(lib, *fn (?*Value) *BasicBlock, "LLVMGetBlockAddressBasicBlock"),
-            .const_inline_asm = try need(
-                lib, *fn (?*Type, ?[*:0]const u8, ?[*:0]const u8, i32, i32) *Value, "LLVMConstInlineAsm"
-            ),
-            .get_global_parent = try need(lib, *fn (?*Value) *Module, "LLVMGetGlobalParent"),
-            .is_declaration = try need(lib, *fn (?*Value) i32, "LLVMIsDeclaration"),
-            .get_linkage = try need(lib, *fn (?*Value) Linkage, "LLVMGetLinkage"),
-            .set_linkage = try need(lib, *fn (?*Value, Linkage) void, "LLVMSetLinkage"),
-            .get_section = try need(lib, *fn (?*Value) ?[*:0]const u8, "LLVMGetSection"),
-            .set_section = try need(lib, *fn (?*Value, ?[*:0]const u8) void, "LLVMSetSection"),
-            .get_visibility = try need(lib, *fn (?*Value) Visibility, "LLVMGetVisibility"),
-            .set_visibility = try need(lib, *fn (?*Value, Visibility) void, "LLVMSetVisibility"),
-            .get_dll_storage_class = try need(lib, *fn (?*Value) DllStorageClass, "LLVMGetDLLStorageClass"),
-            .set_dll_storage_class = try need(lib, *fn (?*Value, DllStorageClass) void, "LLVMSetDLLStorageClass"),
-            .get_unnamed_address = try need(lib, *fn (?*Value) UnnamedAddr, "LLVMGetUnnamedAddress"),
-            .set_unnamed_address = try need(lib, *fn (?*Value, UnnamedAddr) void, "LLVMSetUnnamedAddress"),
-            .global_get_value_type = try need(lib, *fn (?*Value) *Type, "LLVMGlobalGetValueType"),
-            .has_unnamed_addr = try need(lib, *fn (?*Value) i32, "LLVMHasUnnamedAddr"),
-            .set_unnamed_addr = try need(lib, *fn (?*Value, i32) void, "LLVMSetUnnamedAddr"),
-            .get_alignment = try need(lib, *fn (?*Value) u32, "LLVMGetAlignment"),
-            .set_alignment = try need(lib, *fn (?*Value, u32) void, "LLVMSetAlignment"),
-            .global_set_metadata = try need(lib, *fn (?*Value, u32, ?*Metadata) void, "LLVMGlobalSetMetadata"),
-            .global_add_metadata = try need(lib, *fn (?*Value, u32, ?*Metadata) void, "LLVMGlobalAddMetadata"),
-            .global_erase_metadata = try need(lib, *fn (?*Value, u32) void, "LLVMGlobalEraseMetadata"),
-            .global_clear_metadata = try need(lib, *fn (?*Value) void, "LLVMGlobalClearMetadata"),
-            .global_add_debug_info = try need(lib, *fn (?*Value, ?*Metadata) void, "LLVMGlobalAddDebugInfo"),
-            .add_global = try need(lib, *fn (?*Module, ?*Type, ?[*:0]const u8) *Value, "LLVMAddGlobal"),
-            .add_global_in_address_space = try need(
-                lib, *fn (?*Module, ?*Type, ?[*]const u8, u32) *Value, "LLVMAddGlobalInAddressSpace"
-            ),
-            .get_named_global = try need(lib, *fn (?*Module, ?[*:0]const u8) ?*Value, "LLVMGetNamedGlobal"),
-            .get_named_global_with_length = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalWithLength"
-            ),
-            .get_first_global = try need(lib, *fn (?*Module) ?*Value, "LLVMGetFirstGlobal"),
-            .get_last_global = try need(lib, *fn (?*Module) ?*Value, "LLVMGetLastGlobal"),
-            .get_next_global = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextGlobal"),
-            .get_previous_global = try need(lib, *fn (?*Value) ?*Value, "LLVMGetPreviousGlobal"),
-            .delete_global = try need(lib, *fn (?*Value) void, "LLVMDeleteGlobal"),
-            .get_initializer = try need(lib, *fn (?*Value) ?*Value, "LLVMGetInitializer"),
-            .set_initializer = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetInitializer"),
-            .is_thread_local = try need(lib, *fn (?*Value) i32, "LLVMIsThreadLocal"),
-            .set_thread_local = try need(lib, *fn (?*Value, i32) void, "LLVMSetThreadLocal"),
-            .is_global_constant = try need(lib, *fn (?*Value) i32, "LLVMIsGlobalConstant"),
-            .set_global_constant = try need(lib, *fn (?*Value, i32) void, "LLVMSetGlobalConstant"),
-            .get_thread_local_mode = try need(lib, *fn (?*Value) ThreadLocalMode, "LLVMGetThreadLocalMode"),
-            .set_thread_local_mode = try need(lib, *fn (?*Value, ThreadLocalMode) void, "LLVMSetThreadLocalMode"),
-            .is_externally_initialized = try need(lib, *fn (?*Value) i32, "LLVMIsExternallyInitialized"),
-            .set_externally_initialized = try need(lib, *fn (?*Value, i32) void, "LLVMSetExternallyInitialized"),
-            .add_alias2 = try need(lib, *fn (?*Module, ?*Type, u32, ?*Value, ?[*:0]const u8) *Value, "LLVMAddAlias2"),
-            .get_named_global_alias = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalAlias"
-            ),
-            .get_first_global_alias = try need(lib, *fn (?*Module) ?*Value, "LLVMGetFirstGlobalAlias"),
-            .get_last_global_alias = try need(lib, *fn (?*Module) ?*Value, "LLVMGetLastGlobalAlias"),
-            .get_next_global_alias = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextGlobalAlias"),
-            .get_previous_global_alias = try need(lib, *fn (?*Value) ?*Value, "LLVMGetPreviousGlobalAlias"),
-            .alias_get_aliasee = try need(lib, *fn (?*Value) *Value, "LLVMAliasGetAliasee"),
-            .alias_set_aliasee = try need(lib, *fn (?*Value, ?*Value) void, "LLVMAliasSetAliasee"),
-            .delete_function = try need(lib, *fn (?*Value) void, "LLVMDeleteFunction"),
-            .has_personality_fn = try need(lib, *fn (?*Value) i32, "LLVMHasPersonalityFn"),
-            .get_personality_fn = try need(lib, *fn (?*Value) ?*Value, "LLVMGetPersonalityFn"),
-            .set_personality_fn = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetPersonalityFn"),
-            .lookup_intrinsic_id = try need(lib, *fn (?[*]const u8, usize) u32, "LLVMLookupIntrinsicID"),
-            .get_intrinsic_id = try need(lib, *fn (?*Value) u32, "LLVMGetIntrinsicID"),
-            .get_intrinsic_declaration = try need(
-                lib, *fn (?*Module, u32, ?[*]?*Type, usize) *Value, "LLVMGetIntrinsicDeclaration"
-            ),
-            .intrinsic_get_type = try need(lib, *fn (?*Context, u32, ?[*]?*Type, usize) *Type, "LLVMIntrinsicGetType"),
-            .intrinsic_get_name = try need(lib, *fn (u32, ?*usize) ?[*:0]const u8, "LLVMIntrinsicGetName"),
-            .intrinsic_copy_overloaded_name = try need(
-                lib, *fn (u32, ?[*]?*Type, usize, ?*usize) ?[*:0]u8, "LLVMIntrinsicCopyOverloadedName"
-            ),
-            .intrinsic_copy_overloaded_name2 = try need(
-                lib, *fn (?*Module, u32, ?[*]?*Type, usize, ?*usize) ?[*:0]u8, "LLVMIntrinsicCopyOverloadedName2"
-            ),
-            .intrinsic_is_overloaded = try need(lib, *fn (u32) i32, "LLVMIntrinsicIsOverloaded"),
-            .get_function_call_conv = try need(lib, *fn (?*Value) u32, "LLVMGetFunctionCallConv"),
-            .set_function_call_conv = try need(lib, *fn (?*Value, u32) void, "LLVMSetFunctionCallConv"),
-            .get_gc = try need(lib, *fn (?*Value) ?[*:0]const u8, "LLVMGetGC"),
-            .set_gc = try need(lib, *fn (?*Value, ?[*:0]const u8) void, "LLVMSetGC"),
-            .get_prefix_data = try need(lib, *fn (?*Value) *Value, "LLVMGetPrefixData"),
-            .has_prefix_data = try need(lib, *fn (?*Value) i32, "LLVMHasPrefixData"),
-            .set_prefix_data = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetPrefixData"),
-            .get_prologue_data = try need(lib, *fn (?*Value) *Value, "LLVMGetPrologueData"),
-            .has_prologue_data = try need(lib, *fn (?*Value) i32, "LLVMHasPrologueData"),
-            .set_prologue_data = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetPrologueData"),
-            .add_attribute_at_index = try need(lib, *fn (?*Value, u32, ?*Attribute) void, "LLVMAddAttributeAtIndex"),
-            .get_attribute_count_at_index = try need(lib, *fn (?*Value, u32) u32, "LLVMGetAttributeCountAtIndex"),
-            .get_attributes_at_index = try need(
-                lib, *fn (?*Value, u32, ?*?*Attribute) void, "LLVMGetAttributesAtIndex"
-            ),
-            .get_enum_attribute_at_index = try need(
-                lib, *fn (?*Value, u32, u32) ?*Attribute, "LLVMGetEnumAttributeAtIndex"
-            ),
-            .get_string_attribute_at_index = try need(
-                lib, *fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute, "LLVMGetStringAttributeAtIndex"
-            ),
-            .remove_enum_attribute_at_index = try need(
-                lib, *fn (?*Value, u32, u32) void, "LLVMRemoveEnumAttributeAtIndex"
-            ),
-            .remove_string_attribute_at_index = try need(
-                lib, *fn (?*Value, u32, ?[*]const u8, u32) void, "LLVMRemoveStringAttributeAtIndex"
-            ),
-            .add_target_dependent_function_attr = try need(
-                lib, *fn (?*Value, ?[*:0]const u8, ?[*:0]const u8) void, "LLVMAddTargetDependentFunctionAttr"
-            ),
-            .count_params = try need(lib, *fn (?*Value) u32, "LLVMCountParams"),
-            .get_params = try need(lib, *fn (?*Value, ?*?*Value) void, "LLVMGetParams"),
-            .get_param = try need(lib, *fn (?*Value, u32) *Value, "LLVMGetParam"),
-            .get_param_parent = try need(lib, *fn (?*Value) *Value, "LLVMGetParamParent"),
-            .get_first_param = try need(lib, *fn (?*Value) ?*Value, "LLVMGetFirstParam"),
-            .get_last_param = try need(lib, *fn (?*Value) ?*Value, "LLVMGetLastParam"),
-            .get_next_param = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextParam"),
-            .get_previous_param = try need(lib, *fn (?*Value) ?*Value, "LLVMGetPreviousParam"),
-            .set_param_alignment = try need(lib, *fn (?*Value, u32) void, "LLVMSetParamAlignment"),
-            .add_global_i_func = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize, ?*Type, u32, ?*Value) *Value, "LLVMAddGlobalIFunc"
-            ),
-            .get_named_global_i_func = try need(
-                lib, *fn (?*Module, ?[*]const u8, usize) ?*Value, "LLVMGetNamedGlobalIFunc"
-            ),
-            .get_first_global_i_func = try need(lib, *fn (?*Module) ?*Value, "LLVMGetFirstGlobalIFunc"),
-            .get_last_global_i_func = try need(lib, *fn (?*Module) ?*Value, "LLVMGetLastGlobalIFunc"),
-            .get_next_global_i_func = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextGlobalIFunc"),
-            .get_previous_global_i_func = try need(lib, *fn (?*Value) ?*Value, "LLVMGetPreviousGlobalIFunc"),
-            .get_global_i_func_resolver = try need(lib, *fn (?*Value) *Value, "LLVMGetGlobalIFuncResolver"),
-            .set_global_i_func_resolver = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetGlobalIFuncResolver"),
-            .erase_global_i_func = try need(lib, *fn (?*Value) void, "LLVMEraseGlobalIFunc"),
-            .remove_global_i_func = try need(lib, *fn (?*Value) void, "LLVMRemoveGlobalIFunc"),
-            .md_string_in_context2 = try need(
-                lib, *fn (?*Context, ?[*]const u8, usize) *Metadata, "LLVMMDStringInContext2"
-            ),
-            .md_node_in_context2 = try need(
-                lib, *fn (?*Context, ?[*]?*Metadata, usize) *Metadata, "LLVMMDNodeInContext2"
-            ),
-            .metadata_as_value = try need(lib, *fn (?*Context, ?*Metadata) *Value, "LLVMMetadataAsValue"),
-            .value_as_metadata = try need(lib, *fn (?*Value) *Metadata, "LLVMValueAsMetadata"),
-            .get_md_string = try need(lib, *fn (?*Value, ?*u32) ?[*:0]const u8, "LLVMGetMDString"),
-            .get_md_node_num_operands = try need(lib, *fn (?*Value) u32, "LLVMGetMDNodeNumOperands"),
-            .get_md_node_operands = try need(lib, *fn (?*Value, ?*?*Value) void, "LLVMGetMDNodeOperands"),
-            .replace_md_node_operand_with = try need(
-                lib, *fn (?*Value, u32, ?*Metadata) void, "LLVMReplaceMDNodeOperandWith"
-            ),
-            .md_string_in_context = try need(lib, *fn (?*Context, ?[*]const u8, u32) *Value, "LLVMMDStringInContext"),
-            .md_node_in_context = try need(lib, *fn (?*Context, ?[*]?*Value, u32) *Value, "LLVMMDNodeInContext"),
-            .create_operand_bundle = try need(
-                lib, *fn (?[*]const u8, usize, ?[*]?*Value, u32) *OperandBundle, "LLVMCreateOperandBundle"
-            ),
-            .dispose_operand_bundle = try need(lib, *fn (?*OperandBundle) void, "LLVMDisposeOperandBundle"),
-            .get_operand_bundle_tag = try need(
-                lib, *fn (?*OperandBundle, ?*usize) ?[*:0]const u8, "LLVMGetOperandBundleTag"
-            ),
-            .get_num_operand_bundle_args = try need(lib, *fn (?*OperandBundle) u32, "LLVMGetNumOperandBundleArgs"),
-            .get_operand_bundle_arg_at_index = try need(
-                lib, *fn (?*OperandBundle, u32) *Value, "LLVMGetOperandBundleArgAtIndex"
-            ),
-            .basic_block_as_value = try need(lib, *fn (?*BasicBlock) *Value, "LLVMBasicBlockAsValue"),
-            .value_is_basic_block = try need(lib, *fn (?*Value) i32, "LLVMValueIsBasicBlock"),
-            .value_as_basic_block = try need(lib, *fn (?*Value) *BasicBlock, "LLVMValueAsBasicBlock"),
-            .get_basic_block_name = try need(lib, *fn (?*BasicBlock) ?[*:0]const u8, "LLVMGetBasicBlockName"),
-            .get_basic_block_parent = try need(lib, *fn (?*BasicBlock) ?*Value, "LLVMGetBasicBlockParent"),
-            .get_basic_block_terminator = try need(lib, *fn (?*BasicBlock) ?*Value, "LLVMGetBasicBlockTerminator"),
-            .count_basic_blocks = try need(lib, *fn (?*Value) u32, "LLVMCountBasicBlocks"),
-            .get_basic_blocks = try need(lib, *fn (?*Value, ?*?*BasicBlock) void, "LLVMGetBasicBlocks"),
-            .get_first_basic_block = try need(lib, *fn (?*Value) ?*BasicBlock, "LLVMGetFirstBasicBlock"),
-            .get_last_basic_block = try need(lib, *fn (?*Value) ?*BasicBlock, "LLVMGetLastBasicBlock"),
-            .get_next_basic_block = try need(lib, *fn (?*BasicBlock) ?*BasicBlock, "LLVMGetNextBasicBlock"),
-            .get_previous_basic_block = try need(lib, *fn (?*BasicBlock) ?*BasicBlock, "LLVMGetPreviousBasicBlock"),
-            .get_entry_basic_block = try need(lib, *fn (?*Value) ?*BasicBlock, "LLVMGetEntryBasicBlock"),
-            .insert_existing_basic_block_after_insert_block = try need(
-                lib, *fn (?*Builder, ?*BasicBlock) void, "LLVMInsertExistingBasicBlockAfterInsertBlock"
-            ),
-            .append_existing_basic_block = try need(
-                lib, *fn (?*Value, ?*BasicBlock) void, "LLVMAppendExistingBasicBlock"
-            ),
-            .create_basic_block_in_context = try need(
-                lib, *fn (?*Context, ?[*:0]const u8) *BasicBlock, "LLVMCreateBasicBlockInContext"
-            ),
-            .append_basic_block_in_context = try need(
-                lib, *fn (?*Context, ?*Value, ?[*:0]const u8) *BasicBlock, "LLVMAppendBasicBlockInContext"
-            ),
-            .insert_basic_block_in_context = try need(
-                lib, *fn (?*Context, ?*BasicBlock, ?[*:0]const u8) *BasicBlock, "LLVMInsertBasicBlockInContext"
-            ),
-            .delete_basic_block = try need(lib, *fn (?*BasicBlock) void, "LLVMDeleteBasicBlock"),
-            .remove_basic_block_from_parent = try need(lib, *fn (?*BasicBlock) void, "LLVMRemoveBasicBlockFromParent"),
-            .move_basic_block_before = try need(lib, *fn (?*BasicBlock, ?*BasicBlock) void, "LLVMMoveBasicBlockBefore"),
-            .move_basic_block_after = try need(lib, *fn (?*BasicBlock, ?*BasicBlock) void, "LLVMMoveBasicBlockAfter"),
-            .get_first_instruction = try need(lib, *fn (?*BasicBlock) ?*Value, "LLVMGetFirstInstruction"),
-            .get_last_instruction = try need(lib, *fn (?*BasicBlock) ?*Value, "LLVMGetLastInstruction"),
-            .has_metadata = try need(lib, *fn (?*Value) i32, "LLVMHasMetadata"),
-            .get_metadata = try need(lib, *fn (?*Value, u32) ?*Value, "LLVMGetMetadata"),
-            .set_metadata = try need(lib, *fn (?*Value, u32, ?*Value) void, "LLVMSetMetadata"),
-            .get_instruction_parent = try need(lib, *fn (?*Value) ?*BasicBlock, "LLVMGetInstructionParent"),
-            .get_next_instruction = try need(lib, *fn (?*Value) ?*Value, "LLVMGetNextInstruction"),
-            .get_previous_instruction = try need(lib, *fn (?*Value) ?*Value, "LLVMGetPreviousInstruction"),
-            .instruction_remove_from_parent = try need(lib, *fn (?*Value) void, "LLVMInstructionRemoveFromParent"),
-            .instruction_erase_from_parent = try need(lib, *fn (?*Value) void, "LLVMInstructionEraseFromParent"),
-            .delete_instruction = try need(lib, *fn (?*Value) void, "LLVMDeleteInstruction"),
-            .get_instruction_opcode = try need(lib, *fn (?*Value) Opcode, "LLVMGetInstructionOpcode"),
-            .get_i_cmp_predicate = try need(lib, *fn (?*Value) IntPredicate, "LLVMGetICmpPredicate"),
-            .get_i_cmp_same_sign = try need(lib, *fn (?*Value) i32, "LLVMGetICmpSameSign"),
-            .set_i_cmp_same_sign = try need(lib, *fn (?*Value, i32) void, "LLVMSetICmpSameSign"),
-            .get_f_cmp_predicate = try need(lib, *fn (?*Value) RealPredicate, "LLVMGetFCmpPredicate"),
-            .instruction_clone = try need(lib, *fn (?*Value) *Value, "LLVMInstructionClone"),
-            .is_a_terminator_inst = try need(lib, *fn (?*Value) ?*Value, "LLVMIsATerminatorInst"),
-            .get_first_dbg_record = try need(lib, *fn (?*Value) ?*DbgRecord, "LLVMGetFirstDbgRecord"),
-            .get_last_dbg_record = try need(lib, *fn (?*Value) ?*DbgRecord, "LLVMGetLastDbgRecord"),
-            .get_next_dbg_record = try need(lib, *fn (?*DbgRecord) ?*DbgRecord, "LLVMGetNextDbgRecord"),
-            .get_previous_dbg_record = try need(lib, *fn (?*DbgRecord) ?*DbgRecord, "LLVMGetPreviousDbgRecord"),
-            .dbg_record_get_debug_loc = try need(lib, *fn (?*DbgRecord) *Metadata, "LLVMDbgRecordGetDebugLoc"),
-            .dbg_record_get_kind = try need(lib, *fn (?*DbgRecord) DbgRecordKind, "LLVMDbgRecordGetKind"),
-            .dbg_variable_record_get_value = try need(
-                lib, *fn (?*DbgRecord, u32) *Value, "LLVMDbgVariableRecordGetValue"
-            ),
-            .dbg_variable_record_get_variable = try need(
-                lib, *fn (?*DbgRecord) *Metadata, "LLVMDbgVariableRecordGetVariable"
-            ),
-            .dbg_variable_record_get_expression = try need(
-                lib, *fn (?*DbgRecord) *Metadata, "LLVMDbgVariableRecordGetExpression"
-            ),
-            .get_num_arg_operands = try need(lib, *fn (?*Value) u32, "LLVMGetNumArgOperands"),
-            .set_instruction_call_conv = try need(lib, *fn (?*Value, u32) void, "LLVMSetInstructionCallConv"),
-            .get_instruction_call_conv = try need(lib, *fn (?*Value) u32, "LLVMGetInstructionCallConv"),
-            .set_instr_param_alignment = try need(lib, *fn (?*Value, u32, u32) void, "LLVMSetInstrParamAlignment"),
-            .add_call_site_attribute = try need(lib, *fn (?*Value, u32, ?*Attribute) void, "LLVMAddCallSiteAttribute"),
-            .get_call_site_attribute_count = try need(lib, *fn (?*Value, u32) u32, "LLVMGetCallSiteAttributeCount"),
-            .get_call_site_attributes = try need(
-                lib, *fn (?*Value, u32, ?*?*Attribute) void, "LLVMGetCallSiteAttributes"
-            ),
-            .get_call_site_enum_attribute = try need(
-                lib, *fn (?*Value, u32, u32) ?*Attribute, "LLVMGetCallSiteEnumAttribute"
-            ),
-            .get_call_site_string_attribute = try need(
-                lib, *fn (?*Value, u32, ?[*]const u8, u32) ?*Attribute, "LLVMGetCallSiteStringAttribute"
-            ),
-            .remove_call_site_enum_attribute = try need(
-                lib, *fn (?*Value, u32, u32) void, "LLVMRemoveCallSiteEnumAttribute"
-            ),
-            .remove_call_site_string_attribute = try need(
-                lib, *fn (?*Value, u32, ?[*]const u8, u32) void, "LLVMRemoveCallSiteStringAttribute"
-            ),
-            .get_called_function_type = try need(lib, *fn (?*Value) *Type, "LLVMGetCalledFunctionType"),
-            .get_called_value = try need(lib, *fn (?*Value) *Value, "LLVMGetCalledValue"),
-            .get_num_operand_bundles = try need(lib, *fn (?*Value) u32, "LLVMGetNumOperandBundles"),
-            .get_operand_bundle_at_index = try need(
-                lib, *fn (?*Value, u32) *OperandBundle, "LLVMGetOperandBundleAtIndex"
-            ),
-            .is_tail_call = try need(lib, *fn (?*Value) i32, "LLVMIsTailCall"),
-            .set_tail_call = try need(lib, *fn (?*Value, i32) void, "LLVMSetTailCall"),
-            .get_tail_call_kind = try need(lib, *fn (?*Value) TailCallKind, "LLVMGetTailCallKind"),
-            .set_tail_call_kind = try need(lib, *fn (?*Value, TailCallKind) void, "LLVMSetTailCallKind"),
-            .get_normal_dest = try need(lib, *fn (?*Value) ?*BasicBlock, "LLVMGetNormalDest"),
-            .get_unwind_dest = try need(lib, *fn (?*Value) ?*BasicBlock, "LLVMGetUnwindDest"),
-            .set_normal_dest = try need(lib, *fn (?*Value, ?*BasicBlock) void, "LLVMSetNormalDest"),
-            .set_unwind_dest = try need(lib, *fn (?*Value, ?*BasicBlock) void, "LLVMSetUnwindDest"),
-            .get_call_br_default_dest = try need(lib, *fn (?*Value) *BasicBlock, "LLVMGetCallBrDefaultDest"),
-            .get_call_br_num_indirect_dests = try need(lib, *fn (?*Value) u32, "LLVMGetCallBrNumIndirectDests"),
-            .get_call_br_indirect_dest = try need(lib, *fn (?*Value, u32) *BasicBlock, "LLVMGetCallBrIndirectDest"),
-            .get_num_successors = try need(lib, *fn (?*Value) u32, "LLVMGetNumSuccessors"),
-            .get_successor = try need(lib, *fn (?*Value, u32) *BasicBlock, "LLVMGetSuccessor"),
-            .set_successor = try need(lib, *fn (?*Value, u32, ?*BasicBlock) void, "LLVMSetSuccessor"),
-            .is_conditional = try need(lib, *fn (?*Value) i32, "LLVMIsConditional"),
-            .get_condition = try need(lib, *fn (?*Value) *Value, "LLVMGetCondition"),
-            .set_condition = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetCondition"),
-            .get_switch_default_dest = try need(lib, *fn (?*Value) *BasicBlock, "LLVMGetSwitchDefaultDest"),
-            .get_switch_case_value = try need(lib, *fn (?*Value, u32) *Value, "LLVMGetSwitchCaseValue"),
-            .set_switch_case_value = try need(lib, *fn (?*Value, u32, ?*Value) void, "LLVMSetSwitchCaseValue"),
-            .get_allocated_type = try need(lib, *fn (?*Value) *Type, "LLVMGetAllocatedType"),
-            .is_in_bounds = try need(lib, *fn (?*Value) i32, "LLVMIsInBounds"),
-            .set_is_in_bounds = try need(lib, *fn (?*Value, i32) void, "LLVMSetIsInBounds"),
-            .get_gep_source_element_type = try need(lib, *fn (?*Value) *Type, "LLVMGetGEPSourceElementType"),
-            .gep_get_no_wrap_flags = try need(lib, *fn (?*Value) u32, "LLVMGEPGetNoWrapFlags"),
-            .gep_set_no_wrap_flags = try need(lib, *fn (?*Value, u32) void, "LLVMGEPSetNoWrapFlags"),
-            .add_incoming = try need(lib, *fn (?*Value, ?[*]?*Value, ?[*]?*BasicBlock, u32) void, "LLVMAddIncoming"),
-            .count_incoming = try need(lib, *fn (?*Value) u32, "LLVMCountIncoming"),
-            .get_incoming_value = try need(lib, *fn (?*Value, u32) *Value, "LLVMGetIncomingValue"),
-            .get_incoming_block = try need(lib, *fn (?*Value, u32) *BasicBlock, "LLVMGetIncomingBlock"),
-            .get_num_indices = try need(lib, *fn (?*Value) u32, "LLVMGetNumIndices"),
-            .get_indices = try need(lib, *fn (?*Value) ?[*]const u32, "LLVMGetIndices"),
-            .create_builder_in_context = try need(lib, *fn (?*Context) *Builder, "LLVMCreateBuilderInContext"),
-            .position_builder = try need(lib, *fn (?*Builder, ?*BasicBlock, ?*Value) void, "LLVMPositionBuilder"),
-            .position_builder_before_dbg_records = try need(
-                lib, *fn (?*Builder, ?*BasicBlock, ?*Value) void, "LLVMPositionBuilderBeforeDbgRecords"
-            ),
-            .position_builder_before = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMPositionBuilderBefore"),
-            .position_builder_before_instr_and_dbg_records = try need(
-                lib, *fn (?*Builder, ?*Value) void, "LLVMPositionBuilderBeforeInstrAndDbgRecords"
-            ),
-            .position_builder_at_end = try need(lib, *fn (?*Builder, ?*BasicBlock) void, "LLVMPositionBuilderAtEnd"),
-            .get_insert_block = try need(lib, *fn (?*Builder) ?*BasicBlock, "LLVMGetInsertBlock"),
-            .clear_insertion_position = try need(lib, *fn (?*Builder) void, "LLVMClearInsertionPosition"),
-            .insert_into_builder = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMInsertIntoBuilder"),
-            .insert_into_builder_with_name = try need(
-                lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) void, "LLVMInsertIntoBuilderWithName"
-            ),
-            .dispose_builder = try need(lib, *fn (?*Builder) void, "LLVMDisposeBuilder"),
-            .get_current_debug_location2 = try need(lib, *fn (?*Builder) ?*Metadata, "LLVMGetCurrentDebugLocation2"),
-            .set_current_debug_location2 = try need(
-                lib, *fn (?*Builder, ?*Metadata) void, "LLVMSetCurrentDebugLocation2"
-            ),
-            .set_inst_debug_location = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMSetInstDebugLocation"),
-            .add_metadata_to_inst = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMAddMetadataToInst"),
-            .builder_get_default_fp_math_tag = try need(
-                lib, *fn (?*Builder) *Metadata, "LLVMBuilderGetDefaultFPMathTag"
-            ),
-            .builder_set_default_fp_math_tag = try need(
-                lib, *fn (?*Builder, ?*Metadata) void, "LLVMBuilderSetDefaultFPMathTag"
-            ),
-            .get_builder_context = try need(lib, *fn (?*Builder) *Context, "LLVMGetBuilderContext"),
-            .set_current_debug_location = try need(lib, *fn (?*Builder, ?*Value) void, "LLVMSetCurrentDebugLocation"),
-            .get_current_debug_location = try need(lib, *fn (?*Builder) ?*Value, "LLVMGetCurrentDebugLocation"),
-            .build_ret_void = try need(lib, *fn (?*Builder) *Value, "LLVMBuildRetVoid"),
-            .build_ret = try need(lib, *fn (?*Builder, ?*Value) *Value, "LLVMBuildRet"),
-            .build_aggregate_ret = try need(lib, *fn (?*Builder, ?[*]?*Value, u32) *Value, "LLVMBuildAggregateRet"),
-            .build_br = try need(lib, *fn (?*Builder, ?*BasicBlock) *Value, "LLVMBuildBr"),
-            .build_cond_br = try need(
-                lib, *fn (?*Builder, ?*Value, ?*BasicBlock, ?*BasicBlock) *Value, "LLVMBuildCondBr"
-            ),
-            .build_switch = try need(lib, *fn (?*Builder, ?*Value, ?*BasicBlock, u32) *Value, "LLVMBuildSwitch"),
-            .build_indirect_br = try need(lib, *fn (?*Builder, ?*Value, u32) *Value, "LLVMBuildIndirectBr"),
-            .build_call_br = try need(
-                lib,
-                *fn (
-                    ?*Builder, ?*Type, ?*Value, ?*BasicBlock, ?[*]?*BasicBlock, u32, ?[*]?*Value, u32,
-                    ?[*]?*OperandBundle, u32, ?[*:0]const u8
-                ) *Value,
-                "LLVMBuildCallBr"
-            ),
-            .build_invoke2 = try need(
-                lib,
-                *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*:0]const u8) *Value,
-                "LLVMBuildInvoke2"
-            ),
-            .build_invoke_with_operand_bundles = try need(
-                lib,
-                *fn (
-                    ?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?*BasicBlock, ?*BasicBlock, ?[*]?*OperandBundle, u32,
-                    ?[*:0]const u8
-                ) *Value,
-                "LLVMBuildInvokeWithOperandBundles"
-            ),
-            .build_unreachable = try need(lib, *fn (?*Builder) *Value, "LLVMBuildUnreachable"),
-            .build_resume = try need(lib, *fn (?*Builder, ?*Value) *Value, "LLVMBuildResume"),
-            .build_landing_pad = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildLandingPad"
-            ),
-            .build_cleanup_ret = try need(lib, *fn (?*Builder, ?*Value, ?*BasicBlock) *Value, "LLVMBuildCleanupRet"),
-            .build_catch_ret = try need(lib, *fn (?*Builder, ?*Value, ?*BasicBlock) *Value, "LLVMBuildCatchRet"),
-            .build_catch_pad = try need(
-                lib, *fn (?*Builder, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCatchPad"
-            ),
-            .build_cleanup_pad = try need(
-                lib, *fn (?*Builder, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCleanupPad"
-            ),
-            .build_catch_switch = try need(
-                lib, *fn (?*Builder, ?*Value, ?*BasicBlock, u32, ?[*:0]const u8) *Value, "LLVMBuildCatchSwitch"
-            ),
-            .add_case = try need(lib, *fn (?*Value, ?*Value, ?*BasicBlock) void, "LLVMAddCase"),
-            .add_destination = try need(lib, *fn (?*Value, ?*BasicBlock) void, "LLVMAddDestination"),
-            .get_num_clauses = try need(lib, *fn (?*Value) u32, "LLVMGetNumClauses"),
-            .get_clause = try need(lib, *fn (?*Value, u32) *Value, "LLVMGetClause"),
-            .add_clause = try need(lib, *fn (?*Value, ?*Value) void, "LLVMAddClause"),
-            .is_cleanup = try need(lib, *fn (?*Value) i32, "LLVMIsCleanup"),
-            .set_cleanup = try need(lib, *fn (?*Value, i32) void, "LLVMSetCleanup"),
-            .add_handler = try need(lib, *fn (?*Value, ?*BasicBlock) void, "LLVMAddHandler"),
-            .get_num_handlers = try need(lib, *fn (?*Value) u32, "LLVMGetNumHandlers"),
-            .get_handlers = try need(lib, *fn (?*Value, ?*?*BasicBlock) void, "LLVMGetHandlers"),
-            .get_arg_operand = try need(lib, *fn (?*Value, u32) *Value, "LLVMGetArgOperand"),
-            .set_arg_operand = try need(lib, *fn (?*Value, u32, ?*Value) void, "LLVMSetArgOperand"),
-            .get_parent_catch_switch = try need(lib, *fn (?*Value) ?*Value, "LLVMGetParentCatchSwitch"),
-            .set_parent_catch_switch = try need(lib, *fn (?*Value, ?*Value) void, "LLVMSetParentCatchSwitch"),
-            .build_add = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildAdd"),
-            .build_nsw_add = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNSWAdd"),
-            .build_nuw_add = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNUWAdd"),
-            .build_f_add = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFAdd"),
-            .build_sub = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildSub"),
-            .build_nsw_sub = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNSWSub"),
-            .build_nuw_sub = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNUWSub"),
-            .build_f_sub = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFSub"),
-            .build_mul = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildMul"),
-            .build_nsw_mul = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNSWMul"),
-            .build_nuw_mul = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNUWMul"),
-            .build_f_mul = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFMul"),
-            .build_u_div = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildUDiv"),
-            .build_exact_u_div = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExactUDiv"
-            ),
-            .build_s_div = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildSDiv"),
-            .build_exact_s_div = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExactSDiv"
-            ),
-            .build_f_div = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFDiv"),
-            .build_u_rem = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildURem"),
-            .build_s_rem = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildSRem"),
-            .build_f_rem = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFRem"),
-            .build_shl = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildShl"),
-            .build_l_shr = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildLShr"),
-            .build_a_shr = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildAShr"),
-            .build_and = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildAnd"),
-            .build_or = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildOr"),
-            .build_xor = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildXor"),
-            .build_bin_op = try need(
-                lib, *fn (?*Builder, Opcode, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildBinOp"
-            ),
-            .build_neg = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNeg"),
-            .build_nsw_neg = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNSWNeg"),
-            .build_f_neg = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFNeg"),
-            .build_not = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildNot"),
-            .get_nuw = try need(lib, *fn (?*Value) i32, "LLVMGetNUW"),
-            .set_nuw = try need(lib, *fn (?*Value, i32) void, "LLVMSetNUW"),
-            .get_nsw = try need(lib, *fn (?*Value) i32, "LLVMGetNSW"),
-            .set_nsw = try need(lib, *fn (?*Value, i32) void, "LLVMSetNSW"),
-            .get_exact = try need(lib, *fn (?*Value) i32, "LLVMGetExact"),
-            .set_exact = try need(lib, *fn (?*Value, i32) void, "LLVMSetExact"),
-            .get_n_neg = try need(lib, *fn (?*Value) i32, "LLVMGetNNeg"),
-            .set_n_neg = try need(lib, *fn (?*Value, i32) void, "LLVMSetNNeg"),
-            .get_fast_math_flags = try need(lib, *fn (?*Value) u32, "LLVMGetFastMathFlags"),
-            .set_fast_math_flags = try need(lib, *fn (?*Value, u32) void, "LLVMSetFastMathFlags"),
-            .can_value_use_fast_math_flags = try need(lib, *fn (?*Value) i32, "LLVMCanValueUseFastMathFlags"),
-            .get_is_disjoint = try need(lib, *fn (?*Value) i32, "LLVMGetIsDisjoint"),
-            .set_is_disjoint = try need(lib, *fn (?*Value, i32) void, "LLVMSetIsDisjoint"),
-            .build_malloc = try need(lib, *fn (?*Builder, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildMalloc"),
-            .build_array_malloc = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildArrayMalloc"
-            ),
-            .build_mem_set = try need(lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, u32) *Value, "LLVMBuildMemSet"),
-            .build_mem_cpy = try need(
-                lib, *fn (?*Builder, ?*Value, u32, ?*Value, u32, ?*Value) *Value, "LLVMBuildMemCpy"
-            ),
-            .build_mem_move = try need(
-                lib, *fn (?*Builder, ?*Value, u32, ?*Value, u32, ?*Value) *Value, "LLVMBuildMemMove"
-            ),
-            .build_alloca = try need(lib, *fn (?*Builder, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildAlloca"),
-            .build_array_alloca = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildArrayAlloca"
-            ),
-            .build_free = try need(lib, *fn (?*Builder, ?*Value) *Value, "LLVMBuildFree"),
-            .build_load2 = try need(lib, *fn (?*Builder, ?*Type, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildLoad2"),
-            .build_store = try need(lib, *fn (?*Builder, ?*Value, ?*Value) *Value, "LLVMBuildStore"),
-            .build_gep2 = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildGEP2"
-            ),
-            .build_in_bounds_gep2 = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildInBoundsGEP2"
-            ),
-            .build_gep_with_no_wrap_flags = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8, u32) *Value,
-                "LLVMBuildGEPWithNoWrapFlags"
-            ),
-            .build_struct_gep2 = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildStructGEP2"
-            ),
-            .build_global_string = try need(
-                lib, *fn (?*Builder, ?[*:0]const u8, ?[*:0]const u8) *Value, "LLVMBuildGlobalString"
-            ),
-            .build_global_string_ptr = try need(
-                lib, *fn (?*Builder, ?[*:0]const u8, ?[*:0]const u8) *Value, "LLVMBuildGlobalStringPtr"
-            ),
-            .get_volatile = try need(lib, *fn (?*Value) i32, "LLVMGetVolatile"),
-            .set_volatile = try need(lib, *fn (?*Value, i32) void, "LLVMSetVolatile"),
-            .get_weak = try need(lib, *fn (?*Value) i32, "LLVMGetWeak"),
-            .set_weak = try need(lib, *fn (?*Value, i32) void, "LLVMSetWeak"),
-            .get_ordering = try need(lib, *fn (?*Value) AtomicOrdering, "LLVMGetOrdering"),
-            .set_ordering = try need(lib, *fn (?*Value, AtomicOrdering) void, "LLVMSetOrdering"),
-            .get_atomic_rmw_bin_op = try need(lib, *fn (?*Value) AtomicRmwBinOp, "LLVMGetAtomicRMWBinOp"),
-            .set_atomic_rmw_bin_op = try need(lib, *fn (?*Value, AtomicRmwBinOp) void, "LLVMSetAtomicRMWBinOp"),
-            .build_trunc = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildTrunc"),
-            .build_z_ext = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildZExt"),
-            .build_s_ext = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildSExt"),
-            .build_fp_to_ui = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPToUI"),
-            .build_fp_to_si = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPToSI"),
-            .build_ui_to_fp = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildUIToFP"),
-            .build_si_to_fp = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildSIToFP"),
-            .build_fp_trunc = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPTrunc"
-            ),
-            .build_fp_ext = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPExt"),
-            .build_ptr_to_int = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildPtrToInt"
-            ),
-            .build_int_to_ptr = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildIntToPtr"
-            ),
-            .build_bit_cast = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildBitCast"
-            ),
-            .build_addr_space_cast = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildAddrSpaceCast"
-            ),
-            .build_z_ext_or_bit_cast = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildZExtOrBitCast"
-            ),
-            .build_s_ext_or_bit_cast = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildSExtOrBitCast"
-            ),
-            .build_trunc_or_bit_cast = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildTruncOrBitCast"
-            ),
-            .build_cast = try need(
-                lib, *fn (?*Builder, Opcode, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildCast"
-            ),
-            .build_pointer_cast = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildPointerCast"
-            ),
-            .build_int_cast2 = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, i32, ?[*:0]const u8) *Value, "LLVMBuildIntCast2"
-            ),
-            .build_fp_cast = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildFPCast"),
-            .build_int_cast = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildIntCast"
-            ),
-            .get_cast_opcode = try need(lib, *fn (?*Value, i32, ?*Type, i32) Opcode, "LLVMGetCastOpcode"),
-            .build_i_cmp = try need(
-                lib, *fn (?*Builder, IntPredicate, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildICmp"
-            ),
-            .build_f_cmp = try need(
-                lib, *fn (?*Builder, RealPredicate, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFCmp"
-            ),
-            .build_phi = try need(lib, *fn (?*Builder, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildPhi"),
-            .build_call2 = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildCall2"
-            ),
-            .build_call_with_operand_bundles = try need(
-                lib,
-                *fn (?*Builder, ?*Type, ?*Value, ?[*]?*Value, u32, ?[*]?*OperandBundle, u32, ?[*:0]const u8) *Value,
-                "LLVMBuildCallWithOperandBundles"
-            ),
-            .build_select = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildSelect"
-            ),
-            .build_va_arg = try need(lib, *fn (?*Builder, ?*Value, ?*Type, ?[*:0]const u8) *Value, "LLVMBuildVAArg"),
-            .build_extract_element = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildExtractElement"
-            ),
-            .build_insert_element = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildInsertElement"
-            ),
-            .build_shuffle_vector = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildShuffleVector"
-            ),
-            .build_extract_value = try need(
-                lib, *fn (?*Builder, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildExtractValue"
-            ),
-            .build_insert_value = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, u32, ?[*:0]const u8) *Value, "LLVMBuildInsertValue"
-            ),
-            .build_freeze = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildFreeze"),
-            .build_is_null = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildIsNull"),
-            .build_is_not_null = try need(lib, *fn (?*Builder, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildIsNotNull"),
-            .build_ptr_diff2 = try need(
-                lib, *fn (?*Builder, ?*Type, ?*Value, ?*Value, ?[*:0]const u8) *Value, "LLVMBuildPtrDiff2"
-            ),
-            .build_fence = try need(lib, *fn (?*Builder, AtomicOrdering, i32, ?[*:0]const u8) *Value, "LLVMBuildFence"),
-            .build_fence_sync_scope = try need(
-                lib, *fn (?*Builder, AtomicOrdering, u32, ?[*:0]const u8) *Value, "LLVMBuildFenceSyncScope"
-            ),
-            .build_atomic_rmw = try need(
-                lib, *fn (?*Builder, AtomicRmwBinOp, ?*Value, ?*Value, AtomicOrdering, i32) *Value, "LLVMBuildAtomicRMW"
-            ),
-            .build_atomic_rmw_sync_scope = try need(
-                lib, *fn (?*Builder, AtomicRmwBinOp, ?*Value, ?*Value, AtomicOrdering, u32) *Value,
-                "LLVMBuildAtomicRMWSyncScope"
-            ),
-            .build_atomic_cmp_xchg = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, i32) *Value,
-                "LLVMBuildAtomicCmpXchg"
-            ),
-            .build_atomic_cmp_xchg_sync_scope = try need(
-                lib, *fn (?*Builder, ?*Value, ?*Value, ?*Value, AtomicOrdering, AtomicOrdering, u32) *Value,
-                "LLVMBuildAtomicCmpXchgSyncScope"
-            ),
-            .get_num_mask_elements = try need(lib, *fn (?*Value) u32, "LLVMGetNumMaskElements"),
-            .get_undef_mask_elem = try need(lib, *fn () i32, "LLVMGetUndefMaskElem"),
-            .get_mask_value = try need(lib, *fn (?*Value, u32) i32, "LLVMGetMaskValue"),
-            .is_atomic_single_thread = try need(lib, *fn (?*Value) i32, "LLVMIsAtomicSingleThread"),
-            .set_atomic_single_thread = try need(lib, *fn (?*Value, i32) void, "LLVMSetAtomicSingleThread"),
-            .is_atomic = try need(lib, *fn (?*Value) i32, "LLVMIsAtomic"),
-            .get_atomic_sync_scope_id = try need(lib, *fn (?*Value) u32, "LLVMGetAtomicSyncScopeID"),
-            .set_atomic_sync_scope_id = try need(lib, *fn (?*Value, u32) void, "LLVMSetAtomicSyncScopeID"),
-            .get_cmp_xchg_success_ordering = try need(
-                lib, *fn (?*Value) AtomicOrdering, "LLVMGetCmpXchgSuccessOrdering"
-            ),
-            .set_cmp_xchg_success_ordering = try need(
-                lib, *fn (?*Value, AtomicOrdering) void, "LLVMSetCmpXchgSuccessOrdering"
-            ),
-            .get_cmp_xchg_failure_ordering = try need(
-                lib, *fn (?*Value) AtomicOrdering, "LLVMGetCmpXchgFailureOrdering"
-            ),
-            .set_cmp_xchg_failure_ordering = try need(
-                lib, *fn (?*Value, AtomicOrdering) void, "LLVMSetCmpXchgFailureOrdering"
-            ),
-            .create_module_provider_for_existing_module = try need(
-                lib, *fn (?*Module) *ModuleProvider, "LLVMCreateModuleProviderForExistingModule"
-            ),
-            .dispose_module_provider = try need(lib, *fn (?*ModuleProvider) void, "LLVMDisposeModuleProvider"),
-            .create_memory_buffer_with_contents_of_file = try need(
-                lib, *fn (?[*:0]const u8, ?*?*MemoryBuffer, ?*?[*:0]u8) i32, "LLVMCreateMemoryBufferWithContentsOfFile"
-            ),
-            .create_memory_buffer_with_stdin = try need(
-                lib, *fn (?*?*MemoryBuffer, ?*?[*:0]u8) i32, "LLVMCreateMemoryBufferWithSTDIN"
-            ),
-            .create_memory_buffer_with_memory_range = try need(
-                lib, *fn (?[*]const u8, usize, ?[*:0]const u8, i32) *MemoryBuffer,
-                "LLVMCreateMemoryBufferWithMemoryRange"
-            ),
-            .create_memory_buffer_with_memory_range_copy = try need(
-                lib, *fn (?[*]const u8, usize, ?[*:0]const u8) *MemoryBuffer,
-                "LLVMCreateMemoryBufferWithMemoryRangeCopy"
-            ),
-            .get_buffer_start = try need(lib, *fn (?*MemoryBuffer) ?[*:0]const u8, "LLVMGetBufferStart"),
-            .get_buffer_size = try need(lib, *fn (?*MemoryBuffer) usize, "LLVMGetBufferSize"),
-            .dispose_memory_buffer = try need(lib, *fn (?*MemoryBuffer) void, "LLVMDisposeMemoryBuffer"),
-            .create_pass_manager = try need(lib, *fn () *PassManager, "LLVMCreatePassManager"),
-            .create_function_pass_manager_for_module = try need(
-                lib, *fn (?*Module) *PassManager, "LLVMCreateFunctionPassManagerForModule"
-            ),
-            .create_function_pass_manager = try need(
-                lib, *fn (?*ModuleProvider) *PassManager, "LLVMCreateFunctionPassManager"
-            ),
-            .run_pass_manager = try need(lib, *fn (?*PassManager, ?*Module) i32, "LLVMRunPassManager"),
-            .initialize_function_pass_manager = try need(
-                lib, *fn (?*PassManager) i32, "LLVMInitializeFunctionPassManager"
-            ),
-            .run_function_pass_manager = try need(lib, *fn (?*PassManager, ?*Value) i32, "LLVMRunFunctionPassManager"),
-            .finalize_function_pass_manager = try need(lib, *fn (?*PassManager) i32, "LLVMFinalizeFunctionPassManager"),
-            .dispose_pass_manager = try need(lib, *fn (?*PassManager) void, "LLVMDisposePassManager"),
-            .start_multithreaded = try need(lib, *fn () i32, "LLVMStartMultithreaded"),
-            .stop_multithreaded = try need(lib, *fn () void, "LLVMStopMultithreaded"),
-            .is_multithreaded = try need(lib, *fn () i32, "LLVMIsMultithreaded"),
-            .get_or_insert_comdat = try need(lib, *fn (?*Module, ?[*:0]const u8) *Comdat, "LLVMGetOrInsertComdat"),
-            .get_comdat = try need(lib, *fn (?*Value) ?*Comdat, "LLVMGetComdat"),
-            .set_comdat = try need(lib, *fn (?*Value, ?*Comdat) void, "LLVMSetComdat"),
-            .get_comdat_selection_kind = try need(
-                lib, *fn (?*Comdat) ComdatSelectionKind, "LLVMGetComdatSelectionKind"
-            ),
-            .set_comdat_selection_kind = try need(
-                lib, *fn (?*Comdat, ComdatSelectionKind) void, "LLVMSetComdatSelectionKind"
-            ),
-            .debug_metadata_version = try need(lib, *fn () u32, "LLVMDebugMetadataVersion"),
-            .get_module_debug_metadata_version = try need(lib, *fn (?*Module) u32, "LLVMGetModuleDebugMetadataVersion"),
-            .strip_module_debug_info = try need(lib, *fn (?*Module) i32, "LLVMStripModuleDebugInfo"),
-            .create_di_builder_disallow_unresolved = try need(
-                lib, *fn (?*Module) *DiBuilder, "LLVMCreateDIBuilderDisallowUnresolved"
-            ),
-            .create_di_builder = try need(lib, *fn (?*Module) *DiBuilder, "LLVMCreateDIBuilder"),
-            .dispose_di_builder = try need(lib, *fn (?*DiBuilder) void, "LLVMDisposeDIBuilder"),
-            .di_builder_finalize = try need(lib, *fn (?*DiBuilder) void, "LLVMDIBuilderFinalize"),
-            .di_builder_finalize_subprogram = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata) void, "LLVMDIBuilderFinalizeSubprogram"
-            ),
-            .di_builder_create_compile_unit = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, DwarfSourceLanguage, ?*Metadata, ?[*]const u8, usize, i32, ?[*]const u8, usize, u32,
-                    ?[*]const u8, usize, DwarfEmissionKind, u32, i32, i32, ?[*]const u8, usize, ?[*]const u8, usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateCompileUnit"
-            ),
-            .di_builder_create_file = try need(
-                lib, *fn (?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateFile"
-            ),
-            .di_builder_create_file_with_checksum = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?[*]const u8, usize, ?[*]const u8, usize, ChecksumKind, ?[*]const u8, usize,
-                    ?[*]const u8, usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateFileWithChecksum"
-            ),
-            .di_builder_create_module = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?[*]const u8, usize,
-                    ?[*]const u8, usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateModule"
-            ),
-            .di_builder_create_name_space = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, i32) *Metadata, "LLVMDIBuilderCreateNameSpace"
-            ),
-            .di_builder_create_function = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32,
-                    i32, u32, i32, i32
-                ) *Metadata,
-                "LLVMDIBuilderCreateFunction"
-            ),
-            .di_builder_create_lexical_block = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u32, u32) *Metadata, "LLVMDIBuilderCreateLexicalBlock"
-            ),
-            .di_builder_create_lexical_block_file = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u32) *Metadata, "LLVMDIBuilderCreateLexicalBlockFile"
-            ),
-            .di_builder_create_imported_module_from_namespace = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32) *Metadata,
-                "LLVMDIBuilderCreateImportedModuleFromNamespace"
-            ),
-            .di_builder_create_imported_module_from_alias = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32) *Metadata,
-                "LLVMDIBuilderCreateImportedModuleFromAlias"
-            ),
-            .di_builder_create_imported_module_from_module = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]?*Metadata, u32) *Metadata,
-                "LLVMDIBuilderCreateImportedModuleFromModule"
-            ),
-            .di_builder_create_imported_declaration = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?*Metadata, ?*Metadata, u32, ?[*]const u8, usize, ?[*]?*Metadata, u32
-                ) *Metadata,
-                "LLVMDIBuilderCreateImportedDeclaration"
-            ),
-            .di_builder_create_debug_location = try need(
-                lib, *fn (?*Context, u32, u32, ?*Metadata, ?*Metadata) *Metadata, "LLVMDIBuilderCreateDebugLocation"
-            ),
-            .di_location_get_line = try need(lib, *fn (?*Metadata) u32, "LLVMDILocationGetLine"),
-            .di_location_get_column = try need(lib, *fn (?*Metadata) u32, "LLVMDILocationGetColumn"),
-            .di_location_get_scope = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDILocationGetScope"),
-            .di_location_get_inlined_at = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDILocationGetInlinedAt"),
-            .di_scope_get_file = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDIScopeGetFile"),
-            .di_file_get_directory = try need(lib, *fn (?*Metadata, ?*u32) ?[*:0]const u8, "LLVMDIFileGetDirectory"),
-            .di_file_get_filename = try need(lib, *fn (?*Metadata, ?*u32) ?[*:0]const u8, "LLVMDIFileGetFilename"),
-            .di_file_get_source = try need(lib, *fn (?*Metadata, ?*u32) ?[*:0]const u8, "LLVMDIFileGetSource"),
-            .di_builder_get_or_create_type_array = try need(
-                lib, *fn (?*DiBuilder, ?[*]?*Metadata, usize) *Metadata, "LLVMDIBuilderGetOrCreateTypeArray"
-            ),
-            .di_builder_create_subroutine_type = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?[*]?*Metadata, u32, i32) *Metadata,
-                "LLVMDIBuilderCreateSubroutineType"
-            ),
-            .di_builder_create_macro = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, u32, DwarfMacinfoRecordType, ?[*]const u8, usize, ?[*]const u8, usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateMacro"
-            ),
-            .di_builder_create_temp_macro_file = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateTempMacroFile"
-            ),
-            .di_builder_create_enumerator = try need(
-                lib, *fn (?*DiBuilder, ?[*]const u8, usize, i64, i32) *Metadata, "LLVMDIBuilderCreateEnumerator"
-            ),
-            .di_builder_create_enumerator_of_arbitrary_precision = try need(
-                lib, *fn (?*DiBuilder, ?[*]const u8, usize, u64, ?[*]const u64, i32) *Metadata,
-                "LLVMDIBuilderCreateEnumeratorOfArbitraryPrecision"
-            ),
-            .di_builder_create_enumeration_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?[*]?*Metadata, u32,
-                    ?*Metadata
-                ) *Metadata,
-                "LLVMDIBuilderCreateEnumerationType"
-            ),
-            .di_builder_create_union_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?[*]?*Metadata, u32,
-                    u32, ?[*]const u8, usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateUnionType"
-            ),
-            .di_builder_create_array_type = try need(
-                lib, *fn (?*DiBuilder, u64, u32, ?*Metadata, ?[*]?*Metadata, u32) *Metadata,
-                "LLVMDIBuilderCreateArrayType"
-            ),
-            .di_builder_create_set_type = try need(
-                lib,
-                *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, ?*Metadata) *Metadata,
-                "LLVMDIBuilderCreateSetType"
-            ),
-            .di_builder_create_subrange_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, i32, ?*Metadata,
-                    ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata
-                ) *Metadata,
-                "LLVMDIBuilderCreateSubrangeType"
-            ),
-            .di_builder_create_dynamic_array_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u64, u32, ?*Metadata, ?[*]?*Metadata,
-                    u32, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata, ?*Metadata
-                ) *Metadata,
-                "LLVMDIBuilderCreateDynamicArrayType"
-            ),
-            .replace_arrays = try need(
-                lib, *fn (?*DiBuilder, ?[*]?*Metadata, ?[*]?*Metadata, u32) void, "LLVMReplaceArrays"
-            ),
-            .di_builder_create_vector_type = try need(
-                lib, *fn (?*DiBuilder, u64, u32, ?*Metadata, ?[*]?*Metadata, u32) *Metadata,
-                "LLVMDIBuilderCreateVectorType"
-            ),
-            .di_builder_create_unspecified_type = try need(
-                lib, *fn (?*DiBuilder, ?[*]const u8, usize) *Metadata, "LLVMDIBuilderCreateUnspecifiedType"
-            ),
-            .di_builder_create_basic_type = try need(
-                lib, *fn (?*DiBuilder, ?[*]const u8, usize, u64, u32, i32) *Metadata, "LLVMDIBuilderCreateBasicType"
-            ),
-            .di_builder_create_pointer_type = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, u64, u32, u32, ?[*]const u8, usize) *Metadata,
-                "LLVMDIBuilderCreatePointerType"
-            ),
-            .di_builder_create_struct_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, i32, ?*Metadata,
-                    ?[*]?*Metadata, u32, u32, ?*Metadata, ?[*]const u8, usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateStructType"
-            ),
-            .di_builder_create_member_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata
-                ) *Metadata,
-                "LLVMDIBuilderCreateMemberType"
-            ),
-            .di_builder_create_static_member_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, ?*Value, u32
-                ) *Metadata,
-                "LLVMDIBuilderCreateStaticMemberType"
-            ),
-            .di_builder_create_member_pointer_type = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u64, u32, i32) *Metadata,
-                "LLVMDIBuilderCreateMemberPointerType"
-            ),
-            .di_builder_create_obj_ci_var = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata, ?*Metadata
-                ) *Metadata,
-                "LLVMDIBuilderCreateObjCIVar"
-            ),
-            .di_builder_create_obj_c_property = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?[*]const u8, usize, ?*Metadata, u32, ?[*]const u8, usize, ?[*]const u8, usize, u32,
-                    ?*Metadata
-                ) *Metadata,
-                "LLVMDIBuilderCreateObjCProperty"
-            ),
-            .di_builder_create_object_pointer_type = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, i32) *Metadata, "LLVMDIBuilderCreateObjectPointerType"
-            ),
-            .di_builder_create_qualified_type = try need(
-                lib, *fn (?*DiBuilder, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateQualifiedType"
-            ),
-            .di_builder_create_reference_type = try need(
-                lib, *fn (?*DiBuilder, u32, ?*Metadata) *Metadata, "LLVMDIBuilderCreateReferenceType"
-            ),
-            .di_builder_create_null_ptr_type = try need(
-                lib, *fn (?*DiBuilder) *Metadata, "LLVMDIBuilderCreateNullPtrType"
-            ),
-            .di_builder_create_typedef = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, u32) *Metadata,
-                "LLVMDIBuilderCreateTypedef"
-            ),
-            .di_builder_create_inheritance = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, u64, u32, i32) *Metadata,
-                "LLVMDIBuilderCreateInheritance"
-            ),
-            .di_builder_create_forward_decl = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, ?[*]const u8,
-                    usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateForwardDecl"
-            ),
-            .di_builder_create_replaceable_composite_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, u32, ?[*]const u8, usize, ?*Metadata, ?*Metadata, u32, u32, u64, u32, i32,
-                    ?[*]const u8, usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateReplaceableCompositeType"
-            ),
-            .di_builder_create_bit_field_member_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u64, u64, i32, ?*Metadata
-                ) *Metadata,
-                "LLVMDIBuilderCreateBitFieldMemberType"
-            ),
-            .di_builder_create_class_type = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, u64, u32, u64, i32, ?*Metadata,
-                    ?[*]?*Metadata, u32, ?*Metadata, ?*Metadata, ?[*]const u8, usize
-                ) *Metadata,
-                "LLVMDIBuilderCreateClassType"
-            ),
-            .di_builder_create_artificial_type = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata) *Metadata, "LLVMDIBuilderCreateArtificialType"
-            ),
-            .di_type_get_name = try need(lib, *fn (?*Metadata, ?*usize) ?[*:0]const u8, "LLVMDITypeGetName"),
-            .di_type_get_size_in_bits = try need(lib, *fn (?*Metadata) u64, "LLVMDITypeGetSizeInBits"),
-            .di_type_get_offset_in_bits = try need(lib, *fn (?*Metadata) u64, "LLVMDITypeGetOffsetInBits"),
-            .di_type_get_align_in_bits = try need(lib, *fn (?*Metadata) u32, "LLVMDITypeGetAlignInBits"),
-            .di_type_get_line = try need(lib, *fn (?*Metadata) u32, "LLVMDITypeGetLine"),
-            .di_type_get_flags = try need(lib, *fn (?*Metadata) i32, "LLVMDITypeGetFlags"),
-            .di_builder_get_or_create_subrange = try need(
-                lib, *fn (?*DiBuilder, i64, i64) *Metadata, "LLVMDIBuilderGetOrCreateSubrange"
-            ),
-            .di_builder_get_or_create_array = try need(
-                lib, *fn (?*DiBuilder, ?[*]?*Metadata, usize) *Metadata, "LLVMDIBuilderGetOrCreateArray"
-            ),
-            .di_builder_create_expression = try need(
-                lib, *fn (?*DiBuilder, ?[*]u64, usize) *Metadata, "LLVMDIBuilderCreateExpression"
-            ),
-            .di_builder_create_constant_value_expression = try need(
-                lib, *fn (?*DiBuilder, u64) *Metadata, "LLVMDIBuilderCreateConstantValueExpression"
-            ),
-            .di_builder_create_global_variable_expression = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32,
-                    ?*Metadata, ?*Metadata, u32
-                ) *Metadata,
-                "LLVMDIBuilderCreateGlobalVariableExpression"
-            ),
-            .get_di_node_tag = try need(lib, *fn (?*Metadata) u16, "LLVMGetDINodeTag"),
-            .di_global_variable_expression_get_variable = try need(
-                lib, *fn (?*Metadata) *Metadata, "LLVMDIGlobalVariableExpressionGetVariable"
-            ),
-            .di_global_variable_expression_get_expression = try need(
-                lib, *fn (?*Metadata) *Metadata, "LLVMDIGlobalVariableExpressionGetExpression"
-            ),
-            .di_variable_get_file = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDIVariableGetFile"),
-            .di_variable_get_scope = try need(lib, *fn (?*Metadata) *Metadata, "LLVMDIVariableGetScope"),
-            .di_variable_get_line = try need(lib, *fn (?*Metadata) u32, "LLVMDIVariableGetLine"),
-            .temporary_md_node = try need(lib, *fn (?*Context, ?[*]?*Metadata, usize) *Metadata, "LLVMTemporaryMDNode"),
-            .dispose_temporary_md_node = try need(lib, *fn (?*Metadata) void, "LLVMDisposeTemporaryMDNode"),
-            .metadata_replace_all_uses_with = try need(
-                lib, *fn (?*Metadata, ?*Metadata) void, "LLVMMetadataReplaceAllUsesWith"
-            ),
-            .di_builder_create_temp_global_variable_fwd_decl = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32,
-                    ?*Metadata, u32
-                ) *Metadata,
-                "LLVMDIBuilderCreateTempGlobalVariableFwdDecl"
-            ),
-            .di_builder_insert_declare_record_before = try need(
-                lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord,
-                "LLVMDIBuilderInsertDeclareRecordBefore"
-            ),
-            .di_builder_insert_declare_record_at_end = try need(
-                lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord,
-                "LLVMDIBuilderInsertDeclareRecordAtEnd"
-            ),
-            .di_builder_insert_dbg_value_record_before = try need(
-                lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord,
-                "LLVMDIBuilderInsertDbgValueRecordBefore"
-            ),
-            .di_builder_insert_dbg_value_record_at_end = try need(
-                lib, *fn (?*DiBuilder, ?*Value, ?*Metadata, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord,
-                "LLVMDIBuilderInsertDbgValueRecordAtEnd"
-            ),
-            .di_builder_create_auto_variable = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, ?*Metadata, i32, i32, u32
-                ) *Metadata,
-                "LLVMDIBuilderCreateAutoVariable"
-            ),
-            .di_builder_create_parameter_variable = try need(
-                lib,
-                *fn (
-                    ?*DiBuilder, ?*Metadata, ?[*]const u8, usize, u32, ?*Metadata, u32, ?*Metadata, i32, i32
-                ) *Metadata,
-                "LLVMDIBuilderCreateParameterVariable"
-            ),
-            .get_subprogram = try need(lib, *fn (?*Value) ?*Metadata, "LLVMGetSubprogram"),
-            .set_subprogram = try need(lib, *fn (?*Value, ?*Metadata) void, "LLVMSetSubprogram"),
-            .di_subprogram_get_line = try need(lib, *fn (?*Metadata) u32, "LLVMDISubprogramGetLine"),
-            .di_subprogram_replace_type = try need(
-                lib, *fn (?*Metadata, ?*Metadata) void, "LLVMDISubprogramReplaceType"
-            ),
-            .instruction_get_debug_loc = try need(lib, *fn (?*Value) *Metadata, "LLVMInstructionGetDebugLoc"),
-            .instruction_set_debug_loc = try need(lib, *fn (?*Value, ?*Metadata) void, "LLVMInstructionSetDebugLoc"),
-            .di_builder_create_label = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?[*]const u8, usize, ?*Metadata, u32, i32) *Metadata,
-                "LLVMDIBuilderCreateLabel"
-            ),
-            .di_builder_insert_label_before = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*Value) *DbgRecord, "LLVMDIBuilderInsertLabelBefore"
-            ),
-            .di_builder_insert_label_at_end = try need(
-                lib, *fn (?*DiBuilder, ?*Metadata, ?*Metadata, ?*BasicBlock) *DbgRecord, "LLVMDIBuilderInsertLabelAtEnd"
-            ),
-            .get_metadata_kind = try need(lib, *fn (?*Metadata) u32, "LLVMGetMetadataKind"),
-            .get_module_data_layout = try need(lib, *fn (?*Module) *TargetData, "LLVMGetModuleDataLayout"),
-            .set_module_data_layout = try need(lib, *fn (?*Module, ?*TargetData) void, "LLVMSetModuleDataLayout"),
-            .create_target_data = try need(lib, *fn (?[*:0]const u8) *TargetData, "LLVMCreateTargetData"),
-            .dispose_target_data = try need(lib, *fn (?*TargetData) void, "LLVMDisposeTargetData"),
-            .add_target_library_info = try need(
-                lib, *fn (?*TargetLibraryInfo, ?*PassManager) void, "LLVMAddTargetLibraryInfo"
-            ),
-            .copy_string_rep_of_target_data = try need(
-                lib, *fn (?*TargetData) ?[*:0]u8, "LLVMCopyStringRepOfTargetData"
-            ),
-            .pointer_size = try need(lib, *fn (?*TargetData) u32, "LLVMPointerSize"),
-            .pointer_size_for_as = try need(lib, *fn (?*TargetData, u32) u32, "LLVMPointerSizeForAS"),
-            .int_ptr_type_in_context = try need(lib, *fn (?*Context, ?*TargetData) *Type, "LLVMIntPtrTypeInContext"),
-            .int_ptr_type_for_as_in_context = try need(
-                lib, *fn (?*Context, ?*TargetData, u32) *Type, "LLVMIntPtrTypeForASInContext"
-            ),
-            .size_of_type_in_bits = try need(lib, *fn (?*TargetData, ?*Type) u64, "LLVMSizeOfTypeInBits"),
-            .store_size_of_type = try need(lib, *fn (?*TargetData, ?*Type) u64, "LLVMStoreSizeOfType"),
-            .abi_size_of_type = try need(lib, *fn (?*TargetData, ?*Type) u64, "LLVMABISizeOfType"),
-            .abi_alignment_of_type = try need(lib, *fn (?*TargetData, ?*Type) u32, "LLVMABIAlignmentOfType"),
-            .call_frame_alignment_of_type = try need(
-                lib, *fn (?*TargetData, ?*Type) u32, "LLVMCallFrameAlignmentOfType"
-            ),
-            .preferred_alignment_of_type = try need(
-                lib, *fn (?*TargetData, ?*Type) u32, "LLVMPreferredAlignmentOfType"
-            ),
-            .preferred_alignment_of_global = try need(
-                lib, *fn (?*TargetData, ?*Value) u32, "LLVMPreferredAlignmentOfGlobal"
-            ),
-            .element_at_offset = try need(lib, *fn (?*TargetData, ?*Type, u64) u32, "LLVMElementAtOffset"),
-            .offset_of_element = try need(lib, *fn (?*TargetData, ?*Type, u32) u64, "LLVMOffsetOfElement"),
-            .get_first_target = try need(lib, *fn () ?*Target, "LLVMGetFirstTarget"),
-            .get_next_target = try need(lib, *fn (?*Target) ?*Target, "LLVMGetNextTarget"),
-            .get_target_from_name = try need(lib, *fn (?[*:0]const u8) ?*Target, "LLVMGetTargetFromName"),
-            .get_target_from_triple = try need(
-                lib, *fn (?[*:0]const u8, ?*?*Target, ?*?[*:0]u8) i32, "LLVMGetTargetFromTriple"
-            ),
-            .get_target_name = try need(lib, *fn (?*Target) ?[*:0]const u8, "LLVMGetTargetName"),
-            .get_target_description = try need(lib, *fn (?*Target) ?[*:0]const u8, "LLVMGetTargetDescription"),
-            .target_has_jit = try need(lib, *fn (?*Target) i32, "LLVMTargetHasJIT"),
-            .target_has_target_machine = try need(lib, *fn (?*Target) i32, "LLVMTargetHasTargetMachine"),
-            .target_has_asm_backend = try need(lib, *fn (?*Target) i32, "LLVMTargetHasAsmBackend"),
-            .create_target_machine_options = try need(
-                lib, *fn () *TargetMachineOptions, "LLVMCreateTargetMachineOptions"
-            ),
-            .dispose_target_machine_options = try need(
-                lib, *fn (?*TargetMachineOptions) void, "LLVMDisposeTargetMachineOptions"
-            ),
-            .target_machine_options_set_cpu = try need(
-                lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetCPU"
-            ),
-            .target_machine_options_set_features = try need(
-                lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetFeatures"
-            ),
-            .target_machine_options_set_abi = try need(
-                lib, *fn (?*TargetMachineOptions, ?[*:0]const u8) void, "LLVMTargetMachineOptionsSetABI"
-            ),
-            .target_machine_options_set_code_gen_opt_level = try need(
-                lib, *fn (?*TargetMachineOptions, CodeGenOptLevel) void, "LLVMTargetMachineOptionsSetCodeGenOptLevel"
-            ),
-            .target_machine_options_set_reloc_mode = try need(
-                lib, *fn (?*TargetMachineOptions, RelocMode) void, "LLVMTargetMachineOptionsSetRelocMode"
-            ),
-            .target_machine_options_set_code_model = try need(
-                lib, *fn (?*TargetMachineOptions, CodeModel) void, "LLVMTargetMachineOptionsSetCodeModel"
-            ),
-            .create_target_machine_with_options = try need(
-                lib, *fn (?*Target, ?[*:0]const u8, ?*TargetMachineOptions) *TargetMachine,
-                "LLVMCreateTargetMachineWithOptions"
-            ),
-            .create_target_machine = try need(
-                lib,
-                *fn (
-                    ?*Target, ?[*:0]const u8, ?[*:0]const u8, ?[*:0]const u8, CodeGenOptLevel, RelocMode, CodeModel
-                ) *TargetMachine,
-                "LLVMCreateTargetMachine"
-            ),
-            .dispose_target_machine = try need(lib, *fn (?*TargetMachine) void, "LLVMDisposeTargetMachine"),
-            .get_target_machine_target = try need(lib, *fn (?*TargetMachine) *Target, "LLVMGetTargetMachineTarget"),
-            .get_target_machine_triple = try need(lib, *fn (?*TargetMachine) ?[*:0]u8, "LLVMGetTargetMachineTriple"),
-            .get_target_machine_cpu = try need(lib, *fn (?*TargetMachine) ?[*:0]u8, "LLVMGetTargetMachineCPU"),
-            .get_target_machine_feature_string = try need(
-                lib, *fn (?*TargetMachine) ?[*:0]u8, "LLVMGetTargetMachineFeatureString"
-            ),
-            .create_target_data_layout = try need(lib, *fn (?*TargetMachine) *TargetData, "LLVMCreateTargetDataLayout"),
-            .set_target_machine_asm_verbosity = try need(
-                lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineAsmVerbosity"
-            ),
-            .set_target_machine_fast_i_sel = try need(
-                lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineFastISel"
-            ),
-            .set_target_machine_global_i_sel = try need(
-                lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineGlobalISel"
-            ),
-            .set_target_machine_global_i_sel_abort = try need(
-                lib, *fn (?*TargetMachine, GlobalISelAbortMode) void, "LLVMSetTargetMachineGlobalISelAbort"
-            ),
-            .set_target_machine_machine_outliner = try need(
-                lib, *fn (?*TargetMachine, i32) void, "LLVMSetTargetMachineMachineOutliner"
-            ),
-            .target_machine_emit_to_file = try need(
-                lib, *fn (?*TargetMachine, ?*Module, ?[*:0]const u8, CodeGenFileType, ?*?[*:0]u8) i32,
-                "LLVMTargetMachineEmitToFile"
-            ),
-            .target_machine_emit_to_memory_buffer = try need(
-                lib, *fn (?*TargetMachine, ?*Module, CodeGenFileType, ?*?[*:0]u8, ?*?*MemoryBuffer) i32,
-                "LLVMTargetMachineEmitToMemoryBuffer"
-            ),
-            .get_default_target_triple = try need(lib, *fn () ?[*:0]u8, "LLVMGetDefaultTargetTriple"),
-            .normalize_target_triple = try need(lib, *fn (?[*:0]const u8) ?[*:0]u8, "LLVMNormalizeTargetTriple"),
-            .get_host_cpu_name = try need(lib, *fn () ?[*:0]u8, "LLVMGetHostCPUName"),
-            .get_host_cpu_features = try need(lib, *fn () ?[*:0]u8, "LLVMGetHostCPUFeatures"),
-            .add_analysis_passes = try need(lib, *fn (?*TargetMachine, ?*PassManager) void, "LLVMAddAnalysisPasses"),
-            .verify_module = try need(lib, *fn (?*Module, VerifierFailureAction, ?*?[*:0]u8) i32, "LLVMVerifyModule"),
-            .verify_function = try need(lib, *fn (?*Value, VerifierFailureAction) i32, "LLVMVerifyFunction"),
-            .view_function_cfg = try need(lib, *fn (?*Value) void, "LLVMViewFunctionCFG"),
-            .view_function_cfg_only = try need(lib, *fn (?*Value) void, "LLVMViewFunctionCFGOnly"),
-            .write_bitcode_to_file = try need(lib, *fn (?*Module, ?[*:0]const u8) i32, "LLVMWriteBitcodeToFile"),
-            .write_bitcode_to_fd = try need(lib, *fn (?*Module, i32, i32, i32) i32, "LLVMWriteBitcodeToFD"),
-            .write_bitcode_to_file_handle = try need(lib, *fn (?*Module, i32) i32, "LLVMWriteBitcodeToFileHandle"),
-            .write_bitcode_to_memory_buffer = try need(
-                lib, *fn (?*Module) *MemoryBuffer, "LLVMWriteBitcodeToMemoryBuffer"
-            ),
-            .parse_bitcode_in_context = try need(
-                lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32, "LLVMParseBitcodeInContext"
-            ),
-            .parse_bitcode_in_context2 = try need(
-                lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32, "LLVMParseBitcodeInContext2"
-            ),
-            .get_bitcode_module_in_context = try need(
-                lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32, "LLVMGetBitcodeModuleInContext"
-            ),
-            .get_bitcode_module_in_context2 = try need(
-                lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32, "LLVMGetBitcodeModuleInContext2"
-            ),
-            .link_modules2 = try need(lib, *fn (?*Module, ?*Module) i32, "LLVMLinkModules2"),
-            .consume_error = try need(lib, *fn (?*Error) void, "LLVMConsumeError"),
-            .cant_fail = try need(lib, *fn (?*Error) void, "LLVMCantFail"),
-            .get_error_message = try need(lib, *fn (?*Error) ?[*:0]u8, "LLVMGetErrorMessage"),
-            .dispose_error_message = try need(lib, *fn (?[*]u8) void, "LLVMDisposeErrorMessage"),
-            .create_string_error = try need(lib, *fn (?[*:0]const u8) ?*Error, "LLVMCreateStringError"),
-            .load_library_permanently = try need(lib, *fn (?[*:0]const u8) i32, "LLVMLoadLibraryPermanently"),
-            .parse_command_line_options = try need(
-                lib, *fn (i32, ?*const ?[*:0]const u8, ?[*:0]const u8) void, "LLVMParseCommandLineOptions"
-            ),
-            .search_for_address_of_symbol = try need(
-                lib, *fn (?[*:0]const u8) ?*anyopaque, "LLVMSearchForAddressOfSymbol"
-            ),
-            .add_symbol = try need(lib, *fn (?[*:0]const u8, ?*anyopaque) void, "LLVMAddSymbol"),
-            .run_passes = try need(
-                lib, *fn (?*Module, ?[*:0]const u8, ?*TargetMachine, ?*PassBuilderOptions) ?*Error, "LLVMRunPasses"
-            ),
-            .run_passes_on_function = try need(
-                lib, *fn (?*Value, ?[*:0]const u8, ?*TargetMachine, ?*PassBuilderOptions) ?*Error,
-                "LLVMRunPassesOnFunction"
-            ),
-            .create_pass_builder_options = try need(lib, *fn () *PassBuilderOptions, "LLVMCreatePassBuilderOptions"),
-            .pass_builder_options_set_verify_each = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetVerifyEach"
-            ),
-            .pass_builder_options_set_debug_logging = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetDebugLogging"
-            ),
-            .pass_builder_options_set_aa_pipeline = try need(
-                lib, *fn (?*PassBuilderOptions, ?[*:0]const u8) void, "LLVMPassBuilderOptionsSetAAPipeline"
-            ),
-            .pass_builder_options_set_loop_interleaving = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopInterleaving"
-            ),
-            .pass_builder_options_set_loop_vectorization = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopVectorization"
-            ),
-            .pass_builder_options_set_slp_vectorization = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetSLPVectorization"
-            ),
-            .pass_builder_options_set_loop_unrolling = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetLoopUnrolling"
-            ),
-            .pass_builder_options_set_forget_all_scev_in_loop_unroll = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetForgetAllSCEVInLoopUnroll"
-            ),
-            .pass_builder_options_set_licm_mssa_opt_cap = try need(
-                lib, *fn (?*PassBuilderOptions, u32) void, "LLVMPassBuilderOptionsSetLicmMssaOptCap"
-            ),
-            .pass_builder_options_set_licm_mssa_no_acc_for_promotion_cap = try need(
-                lib, *fn (?*PassBuilderOptions, u32) void, "LLVMPassBuilderOptionsSetLicmMssaNoAccForPromotionCap"
-            ),
-            .pass_builder_options_set_call_graph_profile = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetCallGraphProfile"
-            ),
-            .pass_builder_options_set_merge_functions = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetMergeFunctions"
-            ),
-            .pass_builder_options_set_inliner_threshold = try need(
-                lib, *fn (?*PassBuilderOptions, i32) void, "LLVMPassBuilderOptionsSetInlinerThreshold"
-            ),
-            .dispose_pass_builder_options = try need(
-                lib, *fn (?*PassBuilderOptions) void, "LLVMDisposePassBuilderOptions"
-            ),
-            .orc_execution_session_set_error_reporter = try need(
-                lib, *fn (?*OrcExecutionSession, ?*anyopaque, ?*anyopaque) void,
-                "LLVMOrcExecutionSessionSetErrorReporter"
-            ),
-            .orc_execution_session_get_symbol_string_pool = try need(
-                lib, *fn (?*OrcExecutionSession) *OrcSymbolStringPool, "LLVMOrcExecutionSessionGetSymbolStringPool"
-            ),
-            .orc_symbol_string_pool_clear_dead_entries = try need(
-                lib, *fn (?*OrcSymbolStringPool) void, "LLVMOrcSymbolStringPoolClearDeadEntries"
-            ),
-            .orc_execution_session_intern = try need(
-                lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcSymbolStringPoolEntry,
-                "LLVMOrcExecutionSessionIntern"
-            ),
-            .orc_execution_session_lookup = try need(
-                lib,
-                *fn (
-                    ?*OrcExecutionSession, OrcLookupKind, ?[*]OrcCjitDylibSearchOrderElement, usize,
-                    ?[*]OrcCLookupSetElement, usize, ?*anyopaque, ?*anyopaque
-                ) void,
-                "LLVMOrcExecutionSessionLookup"
-            ),
-            .orc_retain_symbol_string_pool_entry = try need(
-                lib, *fn (?*OrcSymbolStringPoolEntry) void, "LLVMOrcRetainSymbolStringPoolEntry"
-            ),
-            .orc_release_symbol_string_pool_entry = try need(
-                lib, *fn (?*OrcSymbolStringPoolEntry) void, "LLVMOrcReleaseSymbolStringPoolEntry"
-            ),
-            .orc_symbol_string_pool_entry_str = try need(
-                lib, *fn (?*OrcSymbolStringPoolEntry) ?[*:0]const u8, "LLVMOrcSymbolStringPoolEntryStr"
-            ),
-            .orc_release_resource_tracker = try need(
-                lib, *fn (?*OrcResourceTracker) void, "LLVMOrcReleaseResourceTracker"
-            ),
-            .orc_resource_tracker_transfer_to = try need(
-                lib, *fn (?*OrcResourceTracker, ?*OrcResourceTracker) void, "LLVMOrcResourceTrackerTransferTo"
-            ),
-            .orc_resource_tracker_remove = try need(
-                lib, *fn (?*OrcResourceTracker) ?*Error, "LLVMOrcResourceTrackerRemove"
-            ),
-            .orc_dispose_definition_generator = try need(
-                lib, *fn (?*OrcDefinitionGenerator) void, "LLVMOrcDisposeDefinitionGenerator"
-            ),
-            .orc_dispose_materialization_unit = try need(
-                lib, *fn (?*OrcMaterializationUnit) void, "LLVMOrcDisposeMaterializationUnit"
-            ),
-            .orc_create_custom_materialization_unit = try need(
-                lib,
-                *fn (
-                    ?[*:0]const u8, ?*anyopaque, ?[*]OrcCSymbolFlagsMapPair, usize, ?*OrcSymbolStringPoolEntry,
-                    ?*anyopaque, ?*anyopaque, ?*anyopaque
-                ) *OrcMaterializationUnit,
-                "LLVMOrcCreateCustomMaterializationUnit"
-            ),
-            .orc_absolute_symbols = try need(
-                lib, *fn (?[*]OrcCSymbolMapPair, usize) *OrcMaterializationUnit, "LLVMOrcAbsoluteSymbols"
-            ),
-            .orc_lazy_reexports = try need(
-                lib,
-                *fn (
-                    ?*OrcLazyCallThroughManager, ?*OrcIndirectStubsManager, ?*OrcJitDylib, ?[*]OrcCSymbolAliasMapPair,
-                    usize
-                ) *OrcMaterializationUnit,
-                "LLVMOrcLazyReexports"
-            ),
-            .orc_dispose_materialization_responsibility = try need(
-                lib, *fn (?*OrcMaterializationResponsibility) void, "LLVMOrcDisposeMaterializationResponsibility"
-            ),
-            .orc_materialization_responsibility_get_target_dylib = try need(
-                lib, *fn (?*OrcMaterializationResponsibility) *OrcJitDylib,
-                "LLVMOrcMaterializationResponsibilityGetTargetDylib"
-            ),
-            .orc_materialization_responsibility_get_execution_session = try need(
-                lib, *fn (?*OrcMaterializationResponsibility) *OrcExecutionSession,
-                "LLVMOrcMaterializationResponsibilityGetExecutionSession"
-            ),
-            .orc_materialization_responsibility_get_symbols = try need(
-                lib, *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]OrcCSymbolFlagsMapPair,
-                "LLVMOrcMaterializationResponsibilityGetSymbols"
-            ),
-            .orc_dispose_c_symbol_flags_map = try need(
-                lib, *fn (?*OrcCSymbolFlagsMapPair) void, "LLVMOrcDisposeCSymbolFlagsMap"
-            ),
-            .orc_materialization_responsibility_get_initializer_symbol = try need(
-                lib, *fn (?*OrcMaterializationResponsibility) ?*OrcSymbolStringPoolEntry,
-                "LLVMOrcMaterializationResponsibilityGetInitializerSymbol"
-            ),
-            .orc_materialization_responsibility_get_requested_symbols = try need(
-                lib, *fn (?*OrcMaterializationResponsibility, ?*usize) ?[*]?*OrcSymbolStringPoolEntry,
-                "LLVMOrcMaterializationResponsibilityGetRequestedSymbols"
-            ),
-            .orc_dispose_symbols = try need(lib, *fn (?*?*OrcSymbolStringPoolEntry) void, "LLVMOrcDisposeSymbols"),
-            .orc_materialization_responsibility_notify_resolved = try need(
-                lib, *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolMapPair, usize) ?*Error,
-                "LLVMOrcMaterializationResponsibilityNotifyResolved"
-            ),
-            .orc_materialization_responsibility_define_materializing = try need(
-                lib, *fn (?*OrcMaterializationResponsibility, ?[*]OrcCSymbolFlagsMapPair, usize) ?*Error,
-                "LLVMOrcMaterializationResponsibilityDefineMaterializing"
-            ),
-            .orc_materialization_responsibility_fail_materialization = try need(
-                lib, *fn (?*OrcMaterializationResponsibility) void,
-                "LLVMOrcMaterializationResponsibilityFailMaterialization"
-            ),
-            .orc_materialization_responsibility_replace = try need(
-                lib, *fn (?*OrcMaterializationResponsibility, ?*OrcMaterializationUnit) ?*Error,
-                "LLVMOrcMaterializationResponsibilityReplace"
-            ),
-            .orc_materialization_responsibility_delegate = try need(
-                lib,
-                *fn (
-                    ?*OrcMaterializationResponsibility, ?[*]?*OrcSymbolStringPoolEntry, usize,
-                    ?*?*OrcMaterializationResponsibility
-                ) ?*Error,
-                "LLVMOrcMaterializationResponsibilityDelegate"
-            ),
-            .orc_execution_session_create_bare_jit_dylib = try need(
-                lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcJitDylib,
-                "LLVMOrcExecutionSessionCreateBareJITDylib"
-            ),
-            .orc_execution_session_create_jit_dylib = try need(
-                lib, *fn (?*OrcExecutionSession, ?*?*OrcJitDylib, ?[*:0]const u8) ?*Error,
-                "LLVMOrcExecutionSessionCreateJITDylib"
-            ),
-            .orc_execution_session_get_jit_dylib_by_name = try need(
-                lib, *fn (?*OrcExecutionSession, ?[*:0]const u8) *OrcJitDylib,
-                "LLVMOrcExecutionSessionGetJITDylibByName"
-            ),
-            .orc_jit_dylib_create_resource_tracker = try need(
-                lib, *fn (?*OrcJitDylib) *OrcResourceTracker, "LLVMOrcJITDylibCreateResourceTracker"
-            ),
-            .orc_jit_dylib_get_default_resource_tracker = try need(
-                lib, *fn (?*OrcJitDylib) *OrcResourceTracker, "LLVMOrcJITDylibGetDefaultResourceTracker"
-            ),
-            .orc_jit_dylib_define = try need(
-                lib, *fn (?*OrcJitDylib, ?*OrcMaterializationUnit) ?*Error, "LLVMOrcJITDylibDefine"
-            ),
-            .orc_jit_dylib_clear = try need(lib, *fn (?*OrcJitDylib) ?*Error, "LLVMOrcJITDylibClear"),
-            .orc_jit_dylib_add_generator = try need(
-                lib, *fn (?*OrcJitDylib, ?*OrcDefinitionGenerator) void, "LLVMOrcJITDylibAddGenerator"
-            ),
-            .orc_create_custom_capi_definition_generator = try need(
-                lib, *fn (?*anyopaque, ?*anyopaque, ?*anyopaque) *OrcDefinitionGenerator,
-                "LLVMOrcCreateCustomCAPIDefinitionGenerator"
-            ),
-            .orc_lookup_state_continue_lookup = try need(
-                lib, *fn (?*OrcLookupState, ?*Error) void, "LLVMOrcLookupStateContinueLookup"
-            ),
-            .orc_create_dynamic_library_search_generator_for_process = try need(
-                lib, *fn (?*?*OrcDefinitionGenerator, u8, ?*anyopaque, ?*anyopaque) ?*Error,
-                "LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess"
-            ),
-            .orc_create_dynamic_library_search_generator_for_path = try need(
-                lib, *fn (?*?*OrcDefinitionGenerator, ?[*:0]const u8, u8, ?*anyopaque, ?*anyopaque) ?*Error,
-                "LLVMOrcCreateDynamicLibrarySearchGeneratorForPath"
-            ),
-            .orc_create_static_library_search_generator_for_path = try need(
-                lib, *fn (?*?*OrcDefinitionGenerator, ?*OrcObjectLayer, ?[*:0]const u8) ?*Error,
-                "LLVMOrcCreateStaticLibrarySearchGeneratorForPath"
-            ),
-            .orc_create_new_thread_safe_context = try need(
-                lib, *fn () *OrcThreadSafeContext, "LLVMOrcCreateNewThreadSafeContext"
-            ),
-            .orc_create_new_thread_safe_context_from_llvm_context = try need(
-                lib, *fn (?*Context) *OrcThreadSafeContext, "LLVMOrcCreateNewThreadSafeContextFromLLVMContext"
-            ),
-            .orc_dispose_thread_safe_context = try need(
-                lib, *fn (?*OrcThreadSafeContext) void, "LLVMOrcDisposeThreadSafeContext"
-            ),
-            .orc_create_new_thread_safe_module = try need(
-                lib, *fn (?*Module, ?*OrcThreadSafeContext) *OrcThreadSafeModule, "LLVMOrcCreateNewThreadSafeModule"
-            ),
-            .orc_dispose_thread_safe_module = try need(
-                lib, *fn (?*OrcThreadSafeModule) void, "LLVMOrcDisposeThreadSafeModule"
-            ),
-            .orc_thread_safe_module_with_module_do = try need(
-                lib, *fn (?*OrcThreadSafeModule, ?*anyopaque, ?*anyopaque) ?*Error,
-                "LLVMOrcThreadSafeModuleWithModuleDo"
-            ),
-            .orc_jit_target_machine_builder_detect_host = try need(
-                lib, *fn (?*?*OrcJitTargetMachineBuilder) ?*Error, "LLVMOrcJITTargetMachineBuilderDetectHost"
-            ),
-            .orc_jit_target_machine_builder_create_from_target_machine = try need(
-                lib, *fn (?*TargetMachine) *OrcJitTargetMachineBuilder,
-                "LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine"
-            ),
-            .orc_dispose_jit_target_machine_builder = try need(
-                lib, *fn (?*OrcJitTargetMachineBuilder) void, "LLVMOrcDisposeJITTargetMachineBuilder"
-            ),
-            .orc_jit_target_machine_builder_get_target_triple = try need(
-                lib, *fn (?*OrcJitTargetMachineBuilder) ?[*:0]u8, "LLVMOrcJITTargetMachineBuilderGetTargetTriple"
-            ),
-            .orc_jit_target_machine_builder_set_target_triple = try need(
-                lib, *fn (?*OrcJitTargetMachineBuilder, ?[*:0]const u8) void,
-                "LLVMOrcJITTargetMachineBuilderSetTargetTriple"
-            ),
-            .orc_object_layer_add_object_file = try need(
-                lib, *fn (?*OrcObjectLayer, ?*OrcJitDylib, ?*MemoryBuffer) ?*Error, "LLVMOrcObjectLayerAddObjectFile"
-            ),
-            .orc_object_layer_add_object_file_with_rt = try need(
-                lib, *fn (?*OrcObjectLayer, ?*OrcResourceTracker, ?*MemoryBuffer) ?*Error,
-                "LLVMOrcObjectLayerAddObjectFileWithRT"
-            ),
-            .orc_object_layer_emit = try need(
-                lib, *fn (?*OrcObjectLayer, ?*OrcMaterializationResponsibility, ?*MemoryBuffer) void,
-                "LLVMOrcObjectLayerEmit"
-            ),
-            .orc_dispose_object_layer = try need(lib, *fn (?*OrcObjectLayer) void, "LLVMOrcDisposeObjectLayer"),
-            .orc_ir_transform_layer_emit = try need(
-                lib, *fn (?*OrcIrTransformLayer, ?*OrcMaterializationResponsibility, ?*OrcThreadSafeModule) void,
-                "LLVMOrcIRTransformLayerEmit"
-            ),
-            .orc_ir_transform_layer_set_transform = try need(
-                lib, *fn (?*OrcIrTransformLayer, ?*anyopaque, ?*anyopaque) void, "LLVMOrcIRTransformLayerSetTransform"
-            ),
-            .orc_object_transform_layer_set_transform = try need(
-                lib, *fn (?*OrcObjectTransformLayer, ?*anyopaque, ?*anyopaque) void,
-                "LLVMOrcObjectTransformLayerSetTransform"
-            ),
-            .orc_create_local_indirect_stubs_manager = try need(
-                lib, *fn (?[*:0]const u8) *OrcIndirectStubsManager, "LLVMOrcCreateLocalIndirectStubsManager"
-            ),
-            .orc_dispose_indirect_stubs_manager = try need(
-                lib, *fn (?*OrcIndirectStubsManager) void, "LLVMOrcDisposeIndirectStubsManager"
-            ),
-            .orc_create_local_lazy_call_through_manager = try need(
-                lib, *fn (?[*:0]const u8, ?*OrcExecutionSession, u64, ?*?*OrcLazyCallThroughManager) ?*Error,
-                "LLVMOrcCreateLocalLazyCallThroughManager"
-            ),
-            .orc_dispose_lazy_call_through_manager = try need(
-                lib, *fn (?*OrcLazyCallThroughManager) void, "LLVMOrcDisposeLazyCallThroughManager"
-            ),
-            .orc_create_dump_objects = try need(
-                lib, *fn (?[*:0]const u8, ?[*:0]const u8) *OrcDumpObjects, "LLVMOrcCreateDumpObjects"
-            ),
-            .orc_dispose_dump_objects = try need(lib, *fn (?*OrcDumpObjects) void, "LLVMOrcDisposeDumpObjects"),
-            .orc_dump_objects_call_operator = try need(
-                lib, *fn (?*OrcDumpObjects, ?*?*MemoryBuffer) ?*Error, "LLVMOrcDumpObjects_CallOperator"
-            ),
-            .orc_create_lljit_builder = try need(lib, *fn () *OrcLljitBuilder, "LLVMOrcCreateLLJITBuilder"),
-            .orc_dispose_lljit_builder = try need(lib, *fn (?*OrcLljitBuilder) void, "LLVMOrcDisposeLLJITBuilder"),
-            .orc_lljit_builder_set_jit_target_machine_builder = try need(
-                lib, *fn (?*OrcLljitBuilder, ?*OrcJitTargetMachineBuilder) void,
-                "LLVMOrcLLJITBuilderSetJITTargetMachineBuilder"
-            ),
-            .orc_lljit_builder_set_object_linking_layer_creator = try need(
-                lib, *fn (?*OrcLljitBuilder, ?*anyopaque, ?*anyopaque) void,
-                "LLVMOrcLLJITBuilderSetObjectLinkingLayerCreator"
-            ),
-            .orc_create_lljit = try need(lib, *fn (?*?*OrcLljit, ?*OrcLljitBuilder) ?*Error, "LLVMOrcCreateLLJIT"),
-            .orc_dispose_lljit = try need(lib, *fn (?*OrcLljit) ?*Error, "LLVMOrcDisposeLLJIT"),
-            .orc_lljit_get_execution_session = try need(
-                lib, *fn (?*OrcLljit) *OrcExecutionSession, "LLVMOrcLLJITGetExecutionSession"
-            ),
-            .orc_lljit_get_main_jit_dylib = try need(lib, *fn (?*OrcLljit) *OrcJitDylib, "LLVMOrcLLJITGetMainJITDylib"),
-            .orc_lljit_get_triple_string = try need(
-                lib, *fn (?*OrcLljit) ?[*:0]const u8, "LLVMOrcLLJITGetTripleString"
-            ),
-            .orc_lljit_get_global_prefix = try need(lib, *fn (?*OrcLljit) u8, "LLVMOrcLLJITGetGlobalPrefix"),
-            .orc_lljit_mangle_and_intern = try need(
-                lib, *fn (?*OrcLljit, ?[*:0]const u8) *OrcSymbolStringPoolEntry, "LLVMOrcLLJITMangleAndIntern"
-            ),
-            .orc_lljit_add_object_file = try need(
-                lib, *fn (?*OrcLljit, ?*OrcJitDylib, ?*MemoryBuffer) ?*Error, "LLVMOrcLLJITAddObjectFile"
-            ),
-            .orc_lljit_add_object_file_with_rt = try need(
-                lib, *fn (?*OrcLljit, ?*OrcResourceTracker, ?*MemoryBuffer) ?*Error, "LLVMOrcLLJITAddObjectFileWithRT"
-            ),
-            .orc_lljit_add_llvmir_module = try need(
-                lib, *fn (?*OrcLljit, ?*OrcJitDylib, ?*OrcThreadSafeModule) ?*Error, "LLVMOrcLLJITAddLLVMIRModule"
-            ),
-            .orc_lljit_add_llvmir_module_with_rt = try need(
-                lib, *fn (?*OrcLljit, ?*OrcResourceTracker, ?*OrcThreadSafeModule) ?*Error,
-                "LLVMOrcLLJITAddLLVMIRModuleWithRT"
-            ),
-            .orc_lljit_lookup = try need(lib, *fn (?*OrcLljit, ?*u64, ?[*:0]const u8) ?*Error, "LLVMOrcLLJITLookup"),
-            .orc_lljit_get_obj_linking_layer = try need(
-                lib, *fn (?*OrcLljit) *OrcObjectLayer, "LLVMOrcLLJITGetObjLinkingLayer"
-            ),
-            .orc_lljit_get_obj_transform_layer = try need(
-                lib, *fn (?*OrcLljit) *OrcObjectTransformLayer, "LLVMOrcLLJITGetObjTransformLayer"
-            ),
-            .orc_lljit_get_ir_transform_layer = try need(
-                lib, *fn (?*OrcLljit) *OrcIrTransformLayer, "LLVMOrcLLJITGetIRTransformLayer"
-            ),
-            .orc_lljit_get_data_layout_str = try need(
-                lib, *fn (?*OrcLljit) ?[*:0]const u8, "LLVMOrcLLJITGetDataLayoutStr"
-            ),
-        };
+        comptime {
+            if (#size_of(Api) != names.len * #size_of(usize)) #compile_error("Api has a field that isn't in names");
+        }
+        var out: Api = undefined;
+        const slots = (&out as [*]*anyopaque)[0..names.len];
+        for *slot, name in slots, names { slot.* = try need(lib, *anyopaque, name); }
+        return out;
     }
+
+    const names = [_][:0]const u8{
+        "LLVMShutdown",
+        "LLVMGetVersion",
+        "LLVMCreateMessage",
+        "LLVMDisposeMessage",
+        "LLVMContextCreate",
+        "LLVMContextSetDiagnosticHandler",
+        "LLVMContextGetDiagnosticHandler",
+        "LLVMContextGetDiagnosticContext",
+        "LLVMContextSetYieldCallback",
+        "LLVMContextShouldDiscardValueNames",
+        "LLVMContextSetDiscardValueNames",
+        "LLVMContextDispose",
+        "LLVMGetDiagInfoDescription",
+        "LLVMGetDiagInfoSeverity",
+        "LLVMGetMDKindIDInContext",
+        "LLVMGetSyncScopeID",
+        "LLVMGetEnumAttributeKindForName",
+        "LLVMGetLastEnumAttributeKind",
+        "LLVMCreateEnumAttribute",
+        "LLVMGetEnumAttributeKind",
+        "LLVMGetEnumAttributeValue",
+        "LLVMCreateTypeAttribute",
+        "LLVMGetTypeAttributeValue",
+        "LLVMCreateConstantRangeAttribute",
+        "LLVMCreateDenormalFPEnvAttribute",
+        "LLVMCreateStringAttribute",
+        "LLVMGetStringAttributeKind",
+        "LLVMGetStringAttributeValue",
+        "LLVMIsEnumAttribute",
+        "LLVMIsStringAttribute",
+        "LLVMIsTypeAttribute",
+        "LLVMGetTypeByName2",
+        "LLVMModuleCreateWithNameInContext",
+        "LLVMCloneModule",
+        "LLVMDisposeModule",
+        "LLVMIsNewDbgInfoFormat",
+        "LLVMSetIsNewDbgInfoFormat",
+        "LLVMGetModuleIdentifier",
+        "LLVMSetModuleIdentifier",
+        "LLVMGetSourceFileName",
+        "LLVMSetSourceFileName",
+        "LLVMGetDataLayoutStr",
+        "LLVMGetDataLayout",
+        "LLVMSetDataLayout",
+        "LLVMGetTarget",
+        "LLVMSetTarget",
+        "LLVMGetModuleFlag",
+        "LLVMAddModuleFlag",
+        "LLVMDumpModule",
+        "LLVMPrintModuleToFile",
+        "LLVMPrintModuleToString",
+        "LLVMGetModuleInlineAsm",
+        "LLVMSetModuleInlineAsm2",
+        "LLVMAppendModuleInlineAsm",
+        "LLVMGetInlineAsm",
+        "LLVMGetInlineAsmAsmString",
+        "LLVMGetInlineAsmConstraintString",
+        "LLVMGetInlineAsmDialect",
+        "LLVMGetInlineAsmFunctionType",
+        "LLVMGetInlineAsmHasSideEffects",
+        "LLVMGetInlineAsmNeedsAlignedStack",
+        "LLVMGetInlineAsmCanUnwind",
+        "LLVMGetModuleContext",
+        "LLVMGetTypeByName",
+        "LLVMGetFirstNamedMetadata",
+        "LLVMGetLastNamedMetadata",
+        "LLVMGetNextNamedMetadata",
+        "LLVMGetPreviousNamedMetadata",
+        "LLVMGetNamedMetadata",
+        "LLVMGetOrInsertNamedMetadata",
+        "LLVMGetNamedMetadataName",
+        "LLVMGetNamedMetadataNumOperands",
+        "LLVMGetNamedMetadataOperands",
+        "LLVMAddNamedMetadataOperand",
+        "LLVMGetDebugLocDirectory",
+        "LLVMGetDebugLocFilename",
+        "LLVMGetDebugLocLine",
+        "LLVMGetDebugLocColumn",
+        "LLVMAddFunction",
+        "LLVMGetOrInsertFunction",
+        "LLVMGetNamedFunction",
+        "LLVMGetNamedFunctionWithLength",
+        "LLVMGetFirstFunction",
+        "LLVMGetLastFunction",
+        "LLVMGetNextFunction",
+        "LLVMGetPreviousFunction",
+        "LLVMSetModuleInlineAsm",
+        "LLVMGetTypeKind",
+        "LLVMTypeIsSized",
+        "LLVMGetTypeContext",
+        "LLVMDumpType",
+        "LLVMPrintTypeToString",
+        "LLVMByteTypeInContext",
+        "LLVMGetByteTypeWidth",
+        "LLVMInt1TypeInContext",
+        "LLVMInt8TypeInContext",
+        "LLVMInt16TypeInContext",
+        "LLVMInt32TypeInContext",
+        "LLVMInt64TypeInContext",
+        "LLVMInt128TypeInContext",
+        "LLVMIntTypeInContext",
+        "LLVMGetIntTypeWidth",
+        "LLVMHalfTypeInContext",
+        "LLVMBFloatTypeInContext",
+        "LLVMFloatTypeInContext",
+        "LLVMDoubleTypeInContext",
+        "LLVMX86FP80TypeInContext",
+        "LLVMFP128TypeInContext",
+        "LLVMPPCFP128TypeInContext",
+        "LLVMFunctionType",
+        "LLVMIsFunctionVarArg",
+        "LLVMGetReturnType",
+        "LLVMCountParamTypes",
+        "LLVMGetParamTypes",
+        "LLVMStructTypeInContext",
+        "LLVMStructCreateNamed",
+        "LLVMGetStructName",
+        "LLVMStructSetBody",
+        "LLVMCountStructElementTypes",
+        "LLVMGetStructElementTypes",
+        "LLVMStructGetTypeAtIndex",
+        "LLVMIsPackedStruct",
+        "LLVMIsOpaqueStruct",
+        "LLVMIsLiteralStruct",
+        "LLVMGetElementType",
+        "LLVMGetSubtypes",
+        "LLVMGetNumContainedTypes",
+        "LLVMArrayType",
+        "LLVMArrayType2",
+        "LLVMGetArrayLength",
+        "LLVMGetArrayLength2",
+        "LLVMPointerType",
+        "LLVMPointerTypeIsOpaque",
+        "LLVMPointerTypeInContext",
+        "LLVMGetPointerAddressSpace",
+        "LLVMVectorType",
+        "LLVMScalableVectorType",
+        "LLVMGetVectorSize",
+        "LLVMGetConstantPtrAuthPointer",
+        "LLVMGetConstantPtrAuthKey",
+        "LLVMGetConstantPtrAuthDiscriminator",
+        "LLVMGetConstantPtrAuthAddrDiscriminator",
+        "LLVMVoidTypeInContext",
+        "LLVMLabelTypeInContext",
+        "LLVMX86AMXTypeInContext",
+        "LLVMTokenTypeInContext",
+        "LLVMMetadataTypeInContext",
+        "LLVMTargetExtTypeInContext",
+        "LLVMGetTargetExtTypeName",
+        "LLVMGetTargetExtTypeNumTypeParams",
+        "LLVMGetTargetExtTypeTypeParam",
+        "LLVMGetTargetExtTypeNumIntParams",
+        "LLVMGetTargetExtTypeIntParam",
+        "LLVMTypeOf",
+        "LLVMGetValueKind",
+        "LLVMGetValueName2",
+        "LLVMSetValueName2",
+        "LLVMDumpValue",
+        "LLVMPrintValueToString",
+        "LLVMGetValueContext",
+        "LLVMPrintDbgRecordToString",
+        "LLVMReplaceAllUsesWith",
+        "LLVMIsConstant",
+        "LLVMIsUndef",
+        "LLVMIsPoison",
+        "LLVMIsAMDNode",
+        "LLVMIsAValueAsMetadata",
+        "LLVMIsAMDString",
+        "LLVMGetValueName",
+        "LLVMSetValueName",
+        "LLVMGetFirstUse",
+        "LLVMGetNextUse",
+        "LLVMGetUser",
+        "LLVMGetUsedValue",
+        "LLVMGetOperand",
+        "LLVMGetOperandUse",
+        "LLVMSetOperand",
+        "LLVMGetNumOperands",
+        "LLVMConstNull",
+        "LLVMConstAllOnes",
+        "LLVMGetUndef",
+        "LLVMGetPoison",
+        "LLVMIsNull",
+        "LLVMConstPointerNull",
+        "LLVMConstInt",
+        "LLVMConstIntOfArbitraryPrecision",
+        "LLVMConstIntOfString",
+        "LLVMConstIntOfStringAndSize",
+        "LLVMConstByte",
+        "LLVMConstByteOfArbitraryPrecision",
+        "LLVMConstByteOfStringAndSize",
+        "LLVMConstReal",
+        "LLVMConstRealOfString",
+        "LLVMConstRealOfStringAndSize",
+        "LLVMConstFPFromBits",
+        "LLVMConstIntGetZExtValue",
+        "LLVMConstIntGetSExtValue",
+        "LLVMConstByteGetZExtValue",
+        "LLVMConstByteGetSExtValue",
+        "LLVMConstRealGetDouble",
+        "LLVMConstStringInContext",
+        "LLVMConstStringInContext2",
+        "LLVMIsConstantString",
+        "LLVMGetAsString",
+        "LLVMGetRawDataValues",
+        "LLVMConstStructInContext",
+        "LLVMConstArray",
+        "LLVMConstArray2",
+        "LLVMConstDataArray",
+        "LLVMConstNamedStruct",
+        "LLVMGetAggregateElement",
+        "LLVMConstVector",
+        "LLVMConstantPtrAuth",
+        "LLVMGetConstOpcode",
+        "LLVMAlignOf",
+        "LLVMSizeOf",
+        "LLVMConstNeg",
+        "LLVMConstNSWNeg",
+        "LLVMConstNot",
+        "LLVMConstAdd",
+        "LLVMConstNSWAdd",
+        "LLVMConstNUWAdd",
+        "LLVMConstSub",
+        "LLVMConstNSWSub",
+        "LLVMConstNUWSub",
+        "LLVMConstXor",
+        "LLVMConstGEP2",
+        "LLVMConstInBoundsGEP2",
+        "LLVMConstGEPWithNoWrapFlags",
+        "LLVMConstTrunc",
+        "LLVMConstPtrToInt",
+        "LLVMConstIntToPtr",
+        "LLVMConstBitCast",
+        "LLVMConstAddrSpaceCast",
+        "LLVMConstTruncOrBitCast",
+        "LLVMConstPointerCast",
+        "LLVMConstExtractElement",
+        "LLVMConstInsertElement",
+        "LLVMConstShuffleVector",
+        "LLVMBlockAddress",
+        "LLVMGetBlockAddressFunction",
+        "LLVMGetBlockAddressBasicBlock",
+        "LLVMConstInlineAsm",
+        "LLVMGetGlobalParent",
+        "LLVMIsDeclaration",
+        "LLVMGetLinkage",
+        "LLVMSetLinkage",
+        "LLVMGetSection",
+        "LLVMSetSection",
+        "LLVMGetVisibility",
+        "LLVMSetVisibility",
+        "LLVMGetDLLStorageClass",
+        "LLVMSetDLLStorageClass",
+        "LLVMGetUnnamedAddress",
+        "LLVMSetUnnamedAddress",
+        "LLVMGlobalGetValueType",
+        "LLVMHasUnnamedAddr",
+        "LLVMSetUnnamedAddr",
+        "LLVMGetAlignment",
+        "LLVMSetAlignment",
+        "LLVMGlobalSetMetadata",
+        "LLVMGlobalAddMetadata",
+        "LLVMGlobalEraseMetadata",
+        "LLVMGlobalClearMetadata",
+        "LLVMGlobalAddDebugInfo",
+        "LLVMAddGlobal",
+        "LLVMAddGlobalInAddressSpace",
+        "LLVMGetNamedGlobal",
+        "LLVMGetNamedGlobalWithLength",
+        "LLVMGetFirstGlobal",
+        "LLVMGetLastGlobal",
+        "LLVMGetNextGlobal",
+        "LLVMGetPreviousGlobal",
+        "LLVMDeleteGlobal",
+        "LLVMGetInitializer",
+        "LLVMSetInitializer",
+        "LLVMIsThreadLocal",
+        "LLVMSetThreadLocal",
+        "LLVMIsGlobalConstant",
+        "LLVMSetGlobalConstant",
+        "LLVMGetThreadLocalMode",
+        "LLVMSetThreadLocalMode",
+        "LLVMIsExternallyInitialized",
+        "LLVMSetExternallyInitialized",
+        "LLVMAddAlias2",
+        "LLVMGetNamedGlobalAlias",
+        "LLVMGetFirstGlobalAlias",
+        "LLVMGetLastGlobalAlias",
+        "LLVMGetNextGlobalAlias",
+        "LLVMGetPreviousGlobalAlias",
+        "LLVMAliasGetAliasee",
+        "LLVMAliasSetAliasee",
+        "LLVMDeleteFunction",
+        "LLVMHasPersonalityFn",
+        "LLVMGetPersonalityFn",
+        "LLVMSetPersonalityFn",
+        "LLVMLookupIntrinsicID",
+        "LLVMGetIntrinsicID",
+        "LLVMGetIntrinsicDeclaration",
+        "LLVMIntrinsicGetType",
+        "LLVMIntrinsicGetName",
+        "LLVMIntrinsicCopyOverloadedName",
+        "LLVMIntrinsicCopyOverloadedName2",
+        "LLVMIntrinsicIsOverloaded",
+        "LLVMGetFunctionCallConv",
+        "LLVMSetFunctionCallConv",
+        "LLVMGetGC",
+        "LLVMSetGC",
+        "LLVMGetPrefixData",
+        "LLVMHasPrefixData",
+        "LLVMSetPrefixData",
+        "LLVMGetPrologueData",
+        "LLVMHasPrologueData",
+        "LLVMSetPrologueData",
+        "LLVMAddAttributeAtIndex",
+        "LLVMGetAttributeCountAtIndex",
+        "LLVMGetAttributesAtIndex",
+        "LLVMGetEnumAttributeAtIndex",
+        "LLVMGetStringAttributeAtIndex",
+        "LLVMRemoveEnumAttributeAtIndex",
+        "LLVMRemoveStringAttributeAtIndex",
+        "LLVMAddTargetDependentFunctionAttr",
+        "LLVMCountParams",
+        "LLVMGetParams",
+        "LLVMGetParam",
+        "LLVMGetParamParent",
+        "LLVMGetFirstParam",
+        "LLVMGetLastParam",
+        "LLVMGetNextParam",
+        "LLVMGetPreviousParam",
+        "LLVMSetParamAlignment",
+        "LLVMAddGlobalIFunc",
+        "LLVMGetNamedGlobalIFunc",
+        "LLVMGetFirstGlobalIFunc",
+        "LLVMGetLastGlobalIFunc",
+        "LLVMGetNextGlobalIFunc",
+        "LLVMGetPreviousGlobalIFunc",
+        "LLVMGetGlobalIFuncResolver",
+        "LLVMSetGlobalIFuncResolver",
+        "LLVMEraseGlobalIFunc",
+        "LLVMRemoveGlobalIFunc",
+        "LLVMMDStringInContext2",
+        "LLVMMDNodeInContext2",
+        "LLVMMetadataAsValue",
+        "LLVMValueAsMetadata",
+        "LLVMGetMDString",
+        "LLVMGetMDNodeNumOperands",
+        "LLVMGetMDNodeOperands",
+        "LLVMReplaceMDNodeOperandWith",
+        "LLVMMDStringInContext",
+        "LLVMMDNodeInContext",
+        "LLVMCreateOperandBundle",
+        "LLVMDisposeOperandBundle",
+        "LLVMGetOperandBundleTag",
+        "LLVMGetNumOperandBundleArgs",
+        "LLVMGetOperandBundleArgAtIndex",
+        "LLVMBasicBlockAsValue",
+        "LLVMValueIsBasicBlock",
+        "LLVMValueAsBasicBlock",
+        "LLVMGetBasicBlockName",
+        "LLVMGetBasicBlockParent",
+        "LLVMGetBasicBlockTerminator",
+        "LLVMCountBasicBlocks",
+        "LLVMGetBasicBlocks",
+        "LLVMGetFirstBasicBlock",
+        "LLVMGetLastBasicBlock",
+        "LLVMGetNextBasicBlock",
+        "LLVMGetPreviousBasicBlock",
+        "LLVMGetEntryBasicBlock",
+        "LLVMInsertExistingBasicBlockAfterInsertBlock",
+        "LLVMAppendExistingBasicBlock",
+        "LLVMCreateBasicBlockInContext",
+        "LLVMAppendBasicBlockInContext",
+        "LLVMInsertBasicBlockInContext",
+        "LLVMDeleteBasicBlock",
+        "LLVMRemoveBasicBlockFromParent",
+        "LLVMMoveBasicBlockBefore",
+        "LLVMMoveBasicBlockAfter",
+        "LLVMGetFirstInstruction",
+        "LLVMGetLastInstruction",
+        "LLVMHasMetadata",
+        "LLVMGetMetadata",
+        "LLVMSetMetadata",
+        "LLVMGetInstructionParent",
+        "LLVMGetNextInstruction",
+        "LLVMGetPreviousInstruction",
+        "LLVMInstructionRemoveFromParent",
+        "LLVMInstructionEraseFromParent",
+        "LLVMDeleteInstruction",
+        "LLVMGetInstructionOpcode",
+        "LLVMGetICmpPredicate",
+        "LLVMGetICmpSameSign",
+        "LLVMSetICmpSameSign",
+        "LLVMGetFCmpPredicate",
+        "LLVMInstructionClone",
+        "LLVMIsATerminatorInst",
+        "LLVMGetFirstDbgRecord",
+        "LLVMGetLastDbgRecord",
+        "LLVMGetNextDbgRecord",
+        "LLVMGetPreviousDbgRecord",
+        "LLVMDbgRecordGetDebugLoc",
+        "LLVMDbgRecordGetKind",
+        "LLVMDbgVariableRecordGetValue",
+        "LLVMDbgVariableRecordGetVariable",
+        "LLVMDbgVariableRecordGetExpression",
+        "LLVMGetNumArgOperands",
+        "LLVMSetInstructionCallConv",
+        "LLVMGetInstructionCallConv",
+        "LLVMSetInstrParamAlignment",
+        "LLVMAddCallSiteAttribute",
+        "LLVMGetCallSiteAttributeCount",
+        "LLVMGetCallSiteAttributes",
+        "LLVMGetCallSiteEnumAttribute",
+        "LLVMGetCallSiteStringAttribute",
+        "LLVMRemoveCallSiteEnumAttribute",
+        "LLVMRemoveCallSiteStringAttribute",
+        "LLVMGetCalledFunctionType",
+        "LLVMGetCalledValue",
+        "LLVMGetNumOperandBundles",
+        "LLVMGetOperandBundleAtIndex",
+        "LLVMIsTailCall",
+        "LLVMSetTailCall",
+        "LLVMGetTailCallKind",
+        "LLVMSetTailCallKind",
+        "LLVMGetNormalDest",
+        "LLVMGetUnwindDest",
+        "LLVMSetNormalDest",
+        "LLVMSetUnwindDest",
+        "LLVMGetCallBrDefaultDest",
+        "LLVMGetCallBrNumIndirectDests",
+        "LLVMGetCallBrIndirectDest",
+        "LLVMGetNumSuccessors",
+        "LLVMGetSuccessor",
+        "LLVMSetSuccessor",
+        "LLVMIsConditional",
+        "LLVMGetCondition",
+        "LLVMSetCondition",
+        "LLVMGetSwitchDefaultDest",
+        "LLVMGetSwitchCaseValue",
+        "LLVMSetSwitchCaseValue",
+        "LLVMGetAllocatedType",
+        "LLVMIsInBounds",
+        "LLVMSetIsInBounds",
+        "LLVMGetGEPSourceElementType",
+        "LLVMGEPGetNoWrapFlags",
+        "LLVMGEPSetNoWrapFlags",
+        "LLVMAddIncoming",
+        "LLVMCountIncoming",
+        "LLVMGetIncomingValue",
+        "LLVMGetIncomingBlock",
+        "LLVMGetNumIndices",
+        "LLVMGetIndices",
+        "LLVMCreateBuilderInContext",
+        "LLVMPositionBuilder",
+        "LLVMPositionBuilderBeforeDbgRecords",
+        "LLVMPositionBuilderBefore",
+        "LLVMPositionBuilderBeforeInstrAndDbgRecords",
+        "LLVMPositionBuilderAtEnd",
+        "LLVMGetInsertBlock",
+        "LLVMClearInsertionPosition",
+        "LLVMInsertIntoBuilder",
+        "LLVMInsertIntoBuilderWithName",
+        "LLVMDisposeBuilder",
+        "LLVMGetCurrentDebugLocation2",
+        "LLVMSetCurrentDebugLocation2",
+        "LLVMSetInstDebugLocation",
+        "LLVMAddMetadataToInst",
+        "LLVMBuilderGetDefaultFPMathTag",
+        "LLVMBuilderSetDefaultFPMathTag",
+        "LLVMGetBuilderContext",
+        "LLVMSetCurrentDebugLocation",
+        "LLVMGetCurrentDebugLocation",
+        "LLVMBuildRetVoid",
+        "LLVMBuildRet",
+        "LLVMBuildAggregateRet",
+        "LLVMBuildBr",
+        "LLVMBuildCondBr",
+        "LLVMBuildSwitch",
+        "LLVMBuildIndirectBr",
+        "LLVMBuildCallBr",
+        "LLVMBuildInvoke2",
+        "LLVMBuildInvokeWithOperandBundles",
+        "LLVMBuildUnreachable",
+        "LLVMBuildResume",
+        "LLVMBuildLandingPad",
+        "LLVMBuildCleanupRet",
+        "LLVMBuildCatchRet",
+        "LLVMBuildCatchPad",
+        "LLVMBuildCleanupPad",
+        "LLVMBuildCatchSwitch",
+        "LLVMAddCase",
+        "LLVMAddDestination",
+        "LLVMGetNumClauses",
+        "LLVMGetClause",
+        "LLVMAddClause",
+        "LLVMIsCleanup",
+        "LLVMSetCleanup",
+        "LLVMAddHandler",
+        "LLVMGetNumHandlers",
+        "LLVMGetHandlers",
+        "LLVMGetArgOperand",
+        "LLVMSetArgOperand",
+        "LLVMGetParentCatchSwitch",
+        "LLVMSetParentCatchSwitch",
+        "LLVMBuildAdd",
+        "LLVMBuildNSWAdd",
+        "LLVMBuildNUWAdd",
+        "LLVMBuildFAdd",
+        "LLVMBuildSub",
+        "LLVMBuildNSWSub",
+        "LLVMBuildNUWSub",
+        "LLVMBuildFSub",
+        "LLVMBuildMul",
+        "LLVMBuildNSWMul",
+        "LLVMBuildNUWMul",
+        "LLVMBuildFMul",
+        "LLVMBuildUDiv",
+        "LLVMBuildExactUDiv",
+        "LLVMBuildSDiv",
+        "LLVMBuildExactSDiv",
+        "LLVMBuildFDiv",
+        "LLVMBuildURem",
+        "LLVMBuildSRem",
+        "LLVMBuildFRem",
+        "LLVMBuildShl",
+        "LLVMBuildLShr",
+        "LLVMBuildAShr",
+        "LLVMBuildAnd",
+        "LLVMBuildOr",
+        "LLVMBuildXor",
+        "LLVMBuildBinOp",
+        "LLVMBuildNeg",
+        "LLVMBuildNSWNeg",
+        "LLVMBuildFNeg",
+        "LLVMBuildNot",
+        "LLVMGetNUW",
+        "LLVMSetNUW",
+        "LLVMGetNSW",
+        "LLVMSetNSW",
+        "LLVMGetExact",
+        "LLVMSetExact",
+        "LLVMGetNNeg",
+        "LLVMSetNNeg",
+        "LLVMGetFastMathFlags",
+        "LLVMSetFastMathFlags",
+        "LLVMCanValueUseFastMathFlags",
+        "LLVMGetIsDisjoint",
+        "LLVMSetIsDisjoint",
+        "LLVMBuildMalloc",
+        "LLVMBuildArrayMalloc",
+        "LLVMBuildMemSet",
+        "LLVMBuildMemCpy",
+        "LLVMBuildMemMove",
+        "LLVMBuildAlloca",
+        "LLVMBuildArrayAlloca",
+        "LLVMBuildFree",
+        "LLVMBuildLoad2",
+        "LLVMBuildStore",
+        "LLVMBuildGEP2",
+        "LLVMBuildInBoundsGEP2",
+        "LLVMBuildGEPWithNoWrapFlags",
+        "LLVMBuildStructGEP2",
+        "LLVMBuildGlobalString",
+        "LLVMBuildGlobalStringPtr",
+        "LLVMGetVolatile",
+        "LLVMSetVolatile",
+        "LLVMGetWeak",
+        "LLVMSetWeak",
+        "LLVMGetOrdering",
+        "LLVMSetOrdering",
+        "LLVMGetAtomicRMWBinOp",
+        "LLVMSetAtomicRMWBinOp",
+        "LLVMBuildTrunc",
+        "LLVMBuildZExt",
+        "LLVMBuildSExt",
+        "LLVMBuildFPToUI",
+        "LLVMBuildFPToSI",
+        "LLVMBuildUIToFP",
+        "LLVMBuildSIToFP",
+        "LLVMBuildFPTrunc",
+        "LLVMBuildFPExt",
+        "LLVMBuildPtrToInt",
+        "LLVMBuildIntToPtr",
+        "LLVMBuildBitCast",
+        "LLVMBuildAddrSpaceCast",
+        "LLVMBuildZExtOrBitCast",
+        "LLVMBuildSExtOrBitCast",
+        "LLVMBuildTruncOrBitCast",
+        "LLVMBuildCast",
+        "LLVMBuildPointerCast",
+        "LLVMBuildIntCast2",
+        "LLVMBuildFPCast",
+        "LLVMBuildIntCast",
+        "LLVMGetCastOpcode",
+        "LLVMBuildICmp",
+        "LLVMBuildFCmp",
+        "LLVMBuildPhi",
+        "LLVMBuildCall2",
+        "LLVMBuildCallWithOperandBundles",
+        "LLVMBuildSelect",
+        "LLVMBuildVAArg",
+        "LLVMBuildExtractElement",
+        "LLVMBuildInsertElement",
+        "LLVMBuildShuffleVector",
+        "LLVMBuildExtractValue",
+        "LLVMBuildInsertValue",
+        "LLVMBuildFreeze",
+        "LLVMBuildIsNull",
+        "LLVMBuildIsNotNull",
+        "LLVMBuildPtrDiff2",
+        "LLVMBuildFence",
+        "LLVMBuildFenceSyncScope",
+        "LLVMBuildAtomicRMW",
+        "LLVMBuildAtomicRMWSyncScope",
+        "LLVMBuildAtomicCmpXchg",
+        "LLVMBuildAtomicCmpXchgSyncScope",
+        "LLVMGetNumMaskElements",
+        "LLVMGetUndefMaskElem",
+        "LLVMGetMaskValue",
+        "LLVMIsAtomicSingleThread",
+        "LLVMSetAtomicSingleThread",
+        "LLVMIsAtomic",
+        "LLVMGetAtomicSyncScopeID",
+        "LLVMSetAtomicSyncScopeID",
+        "LLVMGetCmpXchgSuccessOrdering",
+        "LLVMSetCmpXchgSuccessOrdering",
+        "LLVMGetCmpXchgFailureOrdering",
+        "LLVMSetCmpXchgFailureOrdering",
+        "LLVMCreateModuleProviderForExistingModule",
+        "LLVMDisposeModuleProvider",
+        "LLVMCreateMemoryBufferWithContentsOfFile",
+        "LLVMCreateMemoryBufferWithSTDIN",
+        "LLVMCreateMemoryBufferWithMemoryRange",
+        "LLVMCreateMemoryBufferWithMemoryRangeCopy",
+        "LLVMGetBufferStart",
+        "LLVMGetBufferSize",
+        "LLVMDisposeMemoryBuffer",
+        "LLVMCreatePassManager",
+        "LLVMCreateFunctionPassManagerForModule",
+        "LLVMCreateFunctionPassManager",
+        "LLVMRunPassManager",
+        "LLVMInitializeFunctionPassManager",
+        "LLVMRunFunctionPassManager",
+        "LLVMFinalizeFunctionPassManager",
+        "LLVMDisposePassManager",
+        "LLVMStartMultithreaded",
+        "LLVMStopMultithreaded",
+        "LLVMIsMultithreaded",
+        "LLVMGetOrInsertComdat",
+        "LLVMGetComdat",
+        "LLVMSetComdat",
+        "LLVMGetComdatSelectionKind",
+        "LLVMSetComdatSelectionKind",
+        "LLVMDebugMetadataVersion",
+        "LLVMGetModuleDebugMetadataVersion",
+        "LLVMStripModuleDebugInfo",
+        "LLVMCreateDIBuilderDisallowUnresolved",
+        "LLVMCreateDIBuilder",
+        "LLVMDisposeDIBuilder",
+        "LLVMDIBuilderFinalize",
+        "LLVMDIBuilderFinalizeSubprogram",
+        "LLVMDIBuilderCreateCompileUnit",
+        "LLVMDIBuilderCreateFile",
+        "LLVMDIBuilderCreateFileWithChecksum",
+        "LLVMDIBuilderCreateModule",
+        "LLVMDIBuilderCreateNameSpace",
+        "LLVMDIBuilderCreateFunction",
+        "LLVMDIBuilderCreateLexicalBlock",
+        "LLVMDIBuilderCreateLexicalBlockFile",
+        "LLVMDIBuilderCreateImportedModuleFromNamespace",
+        "LLVMDIBuilderCreateImportedModuleFromAlias",
+        "LLVMDIBuilderCreateImportedModuleFromModule",
+        "LLVMDIBuilderCreateImportedDeclaration",
+        "LLVMDIBuilderCreateDebugLocation",
+        "LLVMDILocationGetLine",
+        "LLVMDILocationGetColumn",
+        "LLVMDILocationGetScope",
+        "LLVMDILocationGetInlinedAt",
+        "LLVMDIScopeGetFile",
+        "LLVMDIFileGetDirectory",
+        "LLVMDIFileGetFilename",
+        "LLVMDIFileGetSource",
+        "LLVMDIBuilderGetOrCreateTypeArray",
+        "LLVMDIBuilderCreateSubroutineType",
+        "LLVMDIBuilderCreateMacro",
+        "LLVMDIBuilderCreateTempMacroFile",
+        "LLVMDIBuilderCreateEnumerator",
+        "LLVMDIBuilderCreateEnumeratorOfArbitraryPrecision",
+        "LLVMDIBuilderCreateEnumerationType",
+        "LLVMDIBuilderCreateUnionType",
+        "LLVMDIBuilderCreateArrayType",
+        "LLVMDIBuilderCreateSetType",
+        "LLVMDIBuilderCreateSubrangeType",
+        "LLVMDIBuilderCreateDynamicArrayType",
+        "LLVMReplaceArrays",
+        "LLVMDIBuilderCreateVectorType",
+        "LLVMDIBuilderCreateUnspecifiedType",
+        "LLVMDIBuilderCreateBasicType",
+        "LLVMDIBuilderCreatePointerType",
+        "LLVMDIBuilderCreateStructType",
+        "LLVMDIBuilderCreateMemberType",
+        "LLVMDIBuilderCreateStaticMemberType",
+        "LLVMDIBuilderCreateMemberPointerType",
+        "LLVMDIBuilderCreateObjCIVar",
+        "LLVMDIBuilderCreateObjCProperty",
+        "LLVMDIBuilderCreateObjectPointerType",
+        "LLVMDIBuilderCreateQualifiedType",
+        "LLVMDIBuilderCreateReferenceType",
+        "LLVMDIBuilderCreateNullPtrType",
+        "LLVMDIBuilderCreateTypedef",
+        "LLVMDIBuilderCreateInheritance",
+        "LLVMDIBuilderCreateForwardDecl",
+        "LLVMDIBuilderCreateReplaceableCompositeType",
+        "LLVMDIBuilderCreateBitFieldMemberType",
+        "LLVMDIBuilderCreateClassType",
+        "LLVMDIBuilderCreateArtificialType",
+        "LLVMDITypeGetName",
+        "LLVMDITypeGetSizeInBits",
+        "LLVMDITypeGetOffsetInBits",
+        "LLVMDITypeGetAlignInBits",
+        "LLVMDITypeGetLine",
+        "LLVMDITypeGetFlags",
+        "LLVMDIBuilderGetOrCreateSubrange",
+        "LLVMDIBuilderGetOrCreateArray",
+        "LLVMDIBuilderCreateExpression",
+        "LLVMDIBuilderCreateConstantValueExpression",
+        "LLVMDIBuilderCreateGlobalVariableExpression",
+        "LLVMGetDINodeTag",
+        "LLVMDIGlobalVariableExpressionGetVariable",
+        "LLVMDIGlobalVariableExpressionGetExpression",
+        "LLVMDIVariableGetFile",
+        "LLVMDIVariableGetScope",
+        "LLVMDIVariableGetLine",
+        "LLVMTemporaryMDNode",
+        "LLVMDisposeTemporaryMDNode",
+        "LLVMMetadataReplaceAllUsesWith",
+        "LLVMDIBuilderCreateTempGlobalVariableFwdDecl",
+        "LLVMDIBuilderInsertDeclareRecordBefore",
+        "LLVMDIBuilderInsertDeclareRecordAtEnd",
+        "LLVMDIBuilderInsertDbgValueRecordBefore",
+        "LLVMDIBuilderInsertDbgValueRecordAtEnd",
+        "LLVMDIBuilderCreateAutoVariable",
+        "LLVMDIBuilderCreateParameterVariable",
+        "LLVMGetSubprogram",
+        "LLVMSetSubprogram",
+        "LLVMDISubprogramGetLine",
+        "LLVMDISubprogramReplaceType",
+        "LLVMInstructionGetDebugLoc",
+        "LLVMInstructionSetDebugLoc",
+        "LLVMDIBuilderCreateLabel",
+        "LLVMDIBuilderInsertLabelBefore",
+        "LLVMDIBuilderInsertLabelAtEnd",
+        "LLVMGetMetadataKind",
+        "LLVMGetModuleDataLayout",
+        "LLVMSetModuleDataLayout",
+        "LLVMCreateTargetData",
+        "LLVMDisposeTargetData",
+        "LLVMAddTargetLibraryInfo",
+        "LLVMCopyStringRepOfTargetData",
+        "LLVMPointerSize",
+        "LLVMPointerSizeForAS",
+        "LLVMIntPtrTypeInContext",
+        "LLVMIntPtrTypeForASInContext",
+        "LLVMSizeOfTypeInBits",
+        "LLVMStoreSizeOfType",
+        "LLVMABISizeOfType",
+        "LLVMABIAlignmentOfType",
+        "LLVMCallFrameAlignmentOfType",
+        "LLVMPreferredAlignmentOfType",
+        "LLVMPreferredAlignmentOfGlobal",
+        "LLVMElementAtOffset",
+        "LLVMOffsetOfElement",
+        "LLVMGetFirstTarget",
+        "LLVMGetNextTarget",
+        "LLVMGetTargetFromName",
+        "LLVMGetTargetFromTriple",
+        "LLVMGetTargetName",
+        "LLVMGetTargetDescription",
+        "LLVMTargetHasJIT",
+        "LLVMTargetHasTargetMachine",
+        "LLVMTargetHasAsmBackend",
+        "LLVMCreateTargetMachineOptions",
+        "LLVMDisposeTargetMachineOptions",
+        "LLVMTargetMachineOptionsSetCPU",
+        "LLVMTargetMachineOptionsSetFeatures",
+        "LLVMTargetMachineOptionsSetABI",
+        "LLVMTargetMachineOptionsSetCodeGenOptLevel",
+        "LLVMTargetMachineOptionsSetRelocMode",
+        "LLVMTargetMachineOptionsSetCodeModel",
+        "LLVMCreateTargetMachineWithOptions",
+        "LLVMCreateTargetMachine",
+        "LLVMDisposeTargetMachine",
+        "LLVMGetTargetMachineTarget",
+        "LLVMGetTargetMachineTriple",
+        "LLVMGetTargetMachineCPU",
+        "LLVMGetTargetMachineFeatureString",
+        "LLVMCreateTargetDataLayout",
+        "LLVMSetTargetMachineAsmVerbosity",
+        "LLVMSetTargetMachineFastISel",
+        "LLVMSetTargetMachineGlobalISel",
+        "LLVMSetTargetMachineGlobalISelAbort",
+        "LLVMSetTargetMachineMachineOutliner",
+        "LLVMTargetMachineEmitToFile",
+        "LLVMTargetMachineEmitToMemoryBuffer",
+        "LLVMGetDefaultTargetTriple",
+        "LLVMNormalizeTargetTriple",
+        "LLVMGetHostCPUName",
+        "LLVMGetHostCPUFeatures",
+        "LLVMAddAnalysisPasses",
+        "LLVMVerifyModule",
+        "LLVMVerifyFunction",
+        "LLVMViewFunctionCFG",
+        "LLVMViewFunctionCFGOnly",
+        "LLVMWriteBitcodeToFile",
+        "LLVMWriteBitcodeToFD",
+        "LLVMWriteBitcodeToFileHandle",
+        "LLVMWriteBitcodeToMemoryBuffer",
+        "LLVMParseBitcodeInContext",
+        "LLVMParseBitcodeInContext2",
+        "LLVMGetBitcodeModuleInContext",
+        "LLVMGetBitcodeModuleInContext2",
+        "LLVMLinkModules2",
+        "LLVMConsumeError",
+        "LLVMCantFail",
+        "LLVMGetErrorMessage",
+        "LLVMDisposeErrorMessage",
+        "LLVMCreateStringError",
+        "LLVMLoadLibraryPermanently",
+        "LLVMParseCommandLineOptions",
+        "LLVMSearchForAddressOfSymbol",
+        "LLVMAddSymbol",
+        "LLVMRunPasses",
+        "LLVMRunPassesOnFunction",
+        "LLVMCreatePassBuilderOptions",
+        "LLVMPassBuilderOptionsSetVerifyEach",
+        "LLVMPassBuilderOptionsSetDebugLogging",
+        "LLVMPassBuilderOptionsSetAAPipeline",
+        "LLVMPassBuilderOptionsSetLoopInterleaving",
+        "LLVMPassBuilderOptionsSetLoopVectorization",
+        "LLVMPassBuilderOptionsSetSLPVectorization",
+        "LLVMPassBuilderOptionsSetLoopUnrolling",
+        "LLVMPassBuilderOptionsSetForgetAllSCEVInLoopUnroll",
+        "LLVMPassBuilderOptionsSetLicmMssaOptCap",
+        "LLVMPassBuilderOptionsSetLicmMssaNoAccForPromotionCap",
+        "LLVMPassBuilderOptionsSetCallGraphProfile",
+        "LLVMPassBuilderOptionsSetMergeFunctions",
+        "LLVMPassBuilderOptionsSetInlinerThreshold",
+        "LLVMDisposePassBuilderOptions",
+        "LLVMOrcExecutionSessionSetErrorReporter",
+        "LLVMOrcExecutionSessionGetSymbolStringPool",
+        "LLVMOrcSymbolStringPoolClearDeadEntries",
+        "LLVMOrcExecutionSessionIntern",
+        "LLVMOrcExecutionSessionLookup",
+        "LLVMOrcRetainSymbolStringPoolEntry",
+        "LLVMOrcReleaseSymbolStringPoolEntry",
+        "LLVMOrcSymbolStringPoolEntryStr",
+        "LLVMOrcReleaseResourceTracker",
+        "LLVMOrcResourceTrackerTransferTo",
+        "LLVMOrcResourceTrackerRemove",
+        "LLVMOrcDisposeDefinitionGenerator",
+        "LLVMOrcDisposeMaterializationUnit",
+        "LLVMOrcCreateCustomMaterializationUnit",
+        "LLVMOrcAbsoluteSymbols",
+        "LLVMOrcLazyReexports",
+        "LLVMOrcDisposeMaterializationResponsibility",
+        "LLVMOrcMaterializationResponsibilityGetTargetDylib",
+        "LLVMOrcMaterializationResponsibilityGetExecutionSession",
+        "LLVMOrcMaterializationResponsibilityGetSymbols",
+        "LLVMOrcDisposeCSymbolFlagsMap",
+        "LLVMOrcMaterializationResponsibilityGetInitializerSymbol",
+        "LLVMOrcMaterializationResponsibilityGetRequestedSymbols",
+        "LLVMOrcDisposeSymbols",
+        "LLVMOrcMaterializationResponsibilityNotifyResolved",
+        "LLVMOrcMaterializationResponsibilityDefineMaterializing",
+        "LLVMOrcMaterializationResponsibilityFailMaterialization",
+        "LLVMOrcMaterializationResponsibilityReplace",
+        "LLVMOrcMaterializationResponsibilityDelegate",
+        "LLVMOrcExecutionSessionCreateBareJITDylib",
+        "LLVMOrcExecutionSessionCreateJITDylib",
+        "LLVMOrcExecutionSessionGetJITDylibByName",
+        "LLVMOrcJITDylibCreateResourceTracker",
+        "LLVMOrcJITDylibGetDefaultResourceTracker",
+        "LLVMOrcJITDylibDefine",
+        "LLVMOrcJITDylibClear",
+        "LLVMOrcJITDylibAddGenerator",
+        "LLVMOrcCreateCustomCAPIDefinitionGenerator",
+        "LLVMOrcLookupStateContinueLookup",
+        "LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess",
+        "LLVMOrcCreateDynamicLibrarySearchGeneratorForPath",
+        "LLVMOrcCreateStaticLibrarySearchGeneratorForPath",
+        "LLVMOrcCreateNewThreadSafeContext",
+        "LLVMOrcCreateNewThreadSafeContextFromLLVMContext",
+        "LLVMOrcDisposeThreadSafeContext",
+        "LLVMOrcCreateNewThreadSafeModule",
+        "LLVMOrcDisposeThreadSafeModule",
+        "LLVMOrcThreadSafeModuleWithModuleDo",
+        "LLVMOrcJITTargetMachineBuilderDetectHost",
+        "LLVMOrcJITTargetMachineBuilderCreateFromTargetMachine",
+        "LLVMOrcDisposeJITTargetMachineBuilder",
+        "LLVMOrcJITTargetMachineBuilderGetTargetTriple",
+        "LLVMOrcJITTargetMachineBuilderSetTargetTriple",
+        "LLVMOrcObjectLayerAddObjectFile",
+        "LLVMOrcObjectLayerAddObjectFileWithRT",
+        "LLVMOrcObjectLayerEmit",
+        "LLVMOrcDisposeObjectLayer",
+        "LLVMOrcIRTransformLayerEmit",
+        "LLVMOrcIRTransformLayerSetTransform",
+        "LLVMOrcObjectTransformLayerSetTransform",
+        "LLVMOrcCreateLocalIndirectStubsManager",
+        "LLVMOrcDisposeIndirectStubsManager",
+        "LLVMOrcCreateLocalLazyCallThroughManager",
+        "LLVMOrcDisposeLazyCallThroughManager",
+        "LLVMOrcCreateDumpObjects",
+        "LLVMOrcDisposeDumpObjects",
+        "LLVMOrcDumpObjects_CallOperator",
+        "LLVMOrcCreateLLJITBuilder",
+        "LLVMOrcDisposeLLJITBuilder",
+        "LLVMOrcLLJITBuilderSetJITTargetMachineBuilder",
+        "LLVMOrcLLJITBuilderSetObjectLinkingLayerCreator",
+        "LLVMOrcCreateLLJIT",
+        "LLVMOrcDisposeLLJIT",
+        "LLVMOrcLLJITGetExecutionSession",
+        "LLVMOrcLLJITGetMainJITDylib",
+        "LLVMOrcLLJITGetTripleString",
+        "LLVMOrcLLJITGetGlobalPrefix",
+        "LLVMOrcLLJITMangleAndIntern",
+        "LLVMOrcLLJITAddObjectFile",
+        "LLVMOrcLLJITAddObjectFileWithRT",
+        "LLVMOrcLLJITAddLLVMIRModule",
+        "LLVMOrcLLJITAddLLVMIRModuleWithRT",
+        "LLVMOrcLLJITLookup",
+        "LLVMOrcLLJITGetObjLinkingLayer",
+        "LLVMOrcLLJITGetObjTransformLayer",
+        "LLVMOrcLLJITGetIRTransformLayer",
+        "LLVMOrcLLJITGetDataLayoutStr",
+    };
 };

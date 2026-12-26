@@ -1220,6 +1220,19 @@ pub const Dwarf = struct {
         }
     }
 
+    /// 每个函数一次：名字、映像里的地址、机器码多少字节
+    pub fn each_function(self: *const Dwarf, f: Fn([]const u8, u64, u64) void) !void {
+        for *u in self.units {
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (d.tag != tag_subprogram or !d.has_low) continue;
+                f(self.name_of(u, d, 0), d.low_pc, if (d.high_is_len) d.high_pc else d.high_pc -| d.low_pc);
+            }
+        }
+    }
+
     /// 补全用：最后一段是 typed 开头的函数（frame.completes），名字抄进 a，不重复，最多 most 个
     pub fn functions_like(
         self: *const Dwarf, a: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)

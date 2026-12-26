@@ -6,6 +6,7 @@ pub import .commands.cases;
 pub import .commands.debug;
 pub import .commands.inspect;
 pub import .commands.profile;
+pub import .commands.size;
 pub import .commands.docgen;
 pub import .commands.explain;
 pub import .commands.init;

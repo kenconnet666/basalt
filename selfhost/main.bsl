@@ -28,6 +28,7 @@ import basalt.driver.explain;
 import basalt.driver.debug as debugger;
 import basalt.driver.inspect;
 import basalt.driver.profile;
+import basalt.driver.size;
 import basalt.driver.program;
 import basalt.driver.init as init_package;
 import basalt.driver.rewrite;
@@ -77,6 +78,8 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     // 常驻的服务（语言服务、MCP、调试适配器）不按起它的目录定：它们查的文件可以在别的检出里，各按文件自己往上找（std_dir_for）。
     // 在主目录起的 MCP 查工作树里的文件时，这里要是把 BASALT_HOME 定成主目录，两份 std 就混在一起报 B004 / B005
     if (what != "lsp" and what != "mcp" and what != "dap" and what != "daemon") use_own_checkout(a, argv[2..]);
+    if (program.verb(what) != null or what == "lsp" or what == "mcp" or what == "daemon" or what == "dump")
+        load.start_readers(); // 只装一个程序的：文件几个线程一起读、一起解析
     // 转储：记号、语法树、诊断、C 头文件翻成的源码、LSP 的索引、LLVM IR
     if (what == "dump" and argv.len == 5 and argv[2] == "llvm" and argv[4] == "--release")
         return dump_llvm(a, argv[3], true);
@@ -108,6 +111,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (program.verb(what)) |v| return program.run(a, v, argv[2..]); // build / run / test / bench / fuzz / debug / check
     if (what == "explain" and argv.len == 3) return explain_cmd(a, argv[2]);
     if (what == "profile") return profile.profile_cmd(a, argv[2..]);
+    if (what == "size") return size.size_cmd(a, argv[2..]);
     if (what == "stacks" or what == "print" or what == "heap" or what == "snapshot")
         return inspect.inspect_cmd(a, what, argv[2..]);
     if (what == "dap" and argv.len == 2 and debugger.supported) return dap.run(a);
@@ -211,6 +215,7 @@ fn help(out: io.Writer, self_name: []const u8) void {
         \\  print <pid> <expression>... [--frame=N]     the global (or a frame's local) variables of a running process
         \\  heap <pid> [--top=N]                        which code holds the memory of a running basalt program (--over=30: what grew in 30 s)
         \\  snapshot <pid> [file.dmp] [--full]          save a dump of a running process (Windows); 'stacks file.dmp' and 'heap file.dmp' read it
+        \\  size <program | file.bsl> [--functions]     what the program's size is made of: sections, modules, functions, --generics
         \\  fuzz <file.bsl> [--time=seconds] [--minimize] [-- name-part]   run a fuzz block under libFuzzer
         \\  explain <code>                              what an error code means (S021, L004, …)
         \\  env                                         the toolchain's paths (JSON)

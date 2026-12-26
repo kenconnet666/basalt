@@ -33,6 +33,16 @@ pub const Elf = struct {
         return "";
     }
 
+    /// 每一节：名字、在文件里占多少、是不是放代码的
+    pub fn each_section(self: *const Elf, f: Fn([]const u8, u64, bool) void) !void {
+        for i in [0..self.shnum) {
+            const at = self.shoff + i * self.shentsize;
+            const sh = try self.header_fields(at);
+            if (sh.kind == 0 or sh.kind == 8) continue; // 空的；SHT_NOBITS 不占文件
+            f(mem.cstr_at(self.names, try self.read_int(u32, at)), sh.size as u64, sh.flags & 6 == 6);
+        }
+    }
+
     // 节在运行时的地址（sh_addr，没加载偏移）；没有这个节是 null
     pub fn section_addr(self: *const Elf, name: []const u8) !?u64 {
         for i in [0..self.shnum) {

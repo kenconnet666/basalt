@@ -17,6 +17,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.io;
 import std.io.process;
+import std.thread.tasks;
 import std.core.json;
 import basalt.platform.target as platform;
 import std.core.collections.{List, HashMap, RawList, Set};
@@ -114,6 +115,7 @@ const Dir = struct {
     real: HashMap([]const u8, []const u8) = .{}, // 逻辑名 → 挑中的变体的文件名（evented.bsl → evented.windows.bsl）
     variants: RawList(Variants) = .{}, // 有变体的模块（接口检查：check_variants）
     folded: bool = false,
+    ahead: bool = false, // 里面的文件已经一起读过了（read_ahead）
     runtime_root: bool = false, // 独立的宿主运行时目录只查本层，不沿 index 链把整个诊断包拉进来
     units: RawList(u32) = .{},
     chain: RawList(u32) = .{},
@@ -166,6 +168,9 @@ pub const Program = struct {
     editable: bool = false, // 要在上面增量改（sema/update.bsl）、改完还要生成代码：自己的包（不是 std、下载的）的模块的文字、语法树是自己的一份，不借共用的
     shared: ?*SharedParses = null, // 解析结果借共用的（LSP 的会话给；没给时用 parse_cache）；借的在 deinit 时还
     borrowed: RawList(*SharedParses.Entry) = .{},
+    ahead: HashMap([]const u8, *Ahead) = .{}, // 提前读好的文件（read_ahead）
+    early: RawList(*Ahead) = .{}, // 其中装进来了的：语法树、文字在它自己的那块里，跟着 Program 一起放
+    loading: bool = false, // 正在 load：只有这时候提前读
     c_wraps: RawList(CWrap) = .{},
     c_units: RawList(u32) = .{}, // C 头文件翻出来的模块
     // 装的时候用的
@@ -193,6 +198,7 @@ pub const Program = struct {
         if (self.shared) |sp| {
             for e in self.borrowed.items { sp.release(e); }
         }
+        for x in self.early.items { x.arena.deinit(); }
         self.arena.deinit(); // 全部从 Arena 分配
     }
 
@@ -254,6 +260,8 @@ pub const Program = struct {
             self.failure = fmt.alloc_print(a, $"can't read {input}: no such file");
             return false;
         }
+        self.loading = true;
+        defer self.drop_ahead();
         const before = self.error_count();
         load_packages(self, input);
         if (self.error_count() > before) return false; // 包和依赖有错时不读代码
@@ -478,7 +486,11 @@ pub const Program = struct {
         const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| mem.dupe(a, u8, t) as []const u8
             else null)
             else null;
-        const text = if (unsaved != null) unsaved else (read_source(a, file) catch |e| {
+        if (self.shared == null) self.shared = parse_cache;
+        const common = self.shared != null and !(self.editable and !self.packages.items[pkg].external); // 借共用的解析结果
+        if (unsaved == null and !self.packages.items[pkg].implicit) self.read_ahead(file, common); // 散文件旁边的不归它
+        const early = if (unsaved == null) self.ahead.get(key) else null;
+        const text = if (unsaved != null) unsaved else if (early) |x| x.text else (read_source(a, file) catch |e| {
             if (!entry)
                 self.err_at(
                     "S004", from, fmt.alloc_print(a, $"can't read {io.path.display(a, file)}: {#error_name(e)}")
@@ -491,14 +503,20 @@ pub const Program = struct {
         const shown = io.path.display(a, file);
         var m: ast.Module = undefined;
         var unit_text = text;
-        if (self.shared == null) self.shared = parse_cache;
-        if (self.shared != null and unsaved == null and !(self.editable and !self.packages.items[pkg].external)) { // 语法树指着条目自己的那份文字：单元的文字也用它
-            const sp = self.shared;
-            const e = sp.acquire(key, text);
+        if (early) |x| {
+            x.taken = true;
+            self.early.push(a, x);
+        }
+        if (common and unsaved == null) { // 语法树指着条目自己的那份文字：单元的文字也用它
+            const e = (if (early) |x| x.entry else null) ?? self.shared.!.acquire(key, text);
             self.borrowed.push(a, e);
             self.parse_diags(shown, &e.diags);
             m = e.module;
             unit_text = e.text;
+        } else if (early) |x| {
+            m = x.module;
+            unit_text = x.text;
+            self.parse_diags(shown, &x.diags);
         } else { // 没存盘的（编辑器里开着的）单独一份：增量检查要在上面换新的内容（sema/update.bsl）
             var diags = Diags{ .a };
             if (unsaved == null) unit_text = mem.dupe(a, u8, text); // text 可能归常驻进程的文件缓存
@@ -518,6 +536,45 @@ pub const Program = struct {
         });
         self.disk.push(a, file);
         return id;
+    }
+
+    // file 所在的文件夹里还没装的，几个线程一起读、一起解析：同文件夹的反正都要装（folder）。一个文件夹只做一次
+    fn read_ahead(self: *Program, file: []const u8, common: bool) void {
+        const pool = readers ?? return;
+        if (!self.loading) return;
+        const dir = io.path.parent(file);
+        const here = self.list_dir(dir);
+        if (here.ahead) return;
+        here.ahead = true;
+        const a = self.al();
+        var jobs: RawList(*Ahead) = .{};
+        defer jobs.deinit(a);
+        for n in here.bsl.items {
+            const path = io.path.join(a, dir, here.real.get(n) ?? n);
+            const key = self.key_of(path);
+            if (self.by_key.contains(key) or self.ahead.contains(key)) continue;
+            if (self.overlay) |o| if (o.contains(key)) continue;
+            const x = mem.create(a, Ahead);
+            x.* = .{ .path, .key, .arena = mem.Arena.init(pool.a) };
+            if (file_cache != null) x.text = read_source(a, path) catch "";
+            jobs.push(a, x);
+        }
+        const shared = if (common) self.shared else null;
+        const list = jobs.items;
+        tasks.parallel_for(pool, list.len, .{}, |r| => { for x in list[r.start..r.end] { x.run(shared); } });
+        for x in list { if (x.ok) self.ahead.put(a, x.key, x) else x.arena.deinit(); }
+    }
+
+    // 装完了：读好没用上的扔掉——语言服务里 Program 活很久，过后再装时它们已经过时
+    fn drop_ahead(self: *Program) void {
+        self.loading = false;
+        var it = self.ahead.iter();
+        while (it.next()) |x| {
+            if (x.value.taken) continue;
+            if (x.value.entry) |e| self.shared.!.release(e);
+            x.value.arena.deinit();
+        }
+        self.ahead = .{};
     }
 
     // 按目标换成该读的那份（build.md 第 1 节）：逻辑名（evented.bsl）换成挑中的变体；直接点名一个对不上目标的变体、
@@ -1322,4 +1379,51 @@ test "同一个包一条路经联接（符号链接）、一条路是原来的�
     var libs: usize = 0;
     for k in p.packages.items { if (k.name == "lib") libs += 1; }
     try #expect(libs == 1);
+}
+
+test "几个线程提前读、解析：装出来的和一个个读的一样，语法错照报、报一次；没存盘的、装完以后的不提前读" {
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-read-ahead");
+    defer tmp.deinit();
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    const fs = io.blocking();
+    try fs.make_path(tmp.file(al, "app"));
+    try io.write_file(fs, tmp.file(al, "app/package.jsonc"), "{ \"name\": \"app\" }");
+    for i in [0..12) {
+        try io.write_file(
+            fs, tmp.file(al, fmt.alloc_print(al, $"app/m{i}.bsl")), fmt.alloc_print(al, $"pub const n{i}: u32 = {i};\n")
+        );
+    }
+    try io.write_file(fs, tmp.file(al, "app/bad.bsl"), "pub const x = ;\n");
+    try io.write_file(fs, tmp.file(al, "app/main.bsl"), "import .m3.{n3};\npub fn main() void { _ = n3; }\n");
+    const told: Fn(bool, ?*const HashMap([]const u8, []u8)) []const u8 = |ahead, overlay| => {
+        var p = Program.init(testing.allocator());
+        defer p.deinit();
+        p.overlay = overlay;
+        p.loading = false;
+        if (ahead) start_readers();
+        _ = p.load(tmp.file(al, "app/main.bsl"));
+        @allow(.deinit) // 在区里
+        var out: RawList(u8) = .{};
+        for u in p.units.items {
+            if (u.package == 0)
+                out.append_slice(
+                    al, fmt.alloc_print(al, $"{io.path.file_name(u.path)} {u.text.len} {u.module.decls.len}\n")
+                );
+        }
+        for d in p.diags.items {
+            out.append_slice(al, fmt.alloc_print(al, $"{d.code} {io.path.file_name(d.file)}:{d.begin}\n"));
+        }
+        if (p.ahead.len() != 0) out.append_slice(al, "left over\n");
+        return out.items;
+    };
+    const plain = told(false, null);
+    try #expect(plain.count("P001 bad.bsl") == 1 and plain.contains("m11.bsl 25 1"));
+    try #expect(told(true, null) == plain);
+    var unsaved: HashMap([]const u8, []u8) = .{};
+    defer unsaved.deinit(al);
+    unsaved.put(al, io.path.absolute(al, tmp.file(al, "app/bad.bsl")).!, mem.dupe(al, u8, "pub const x = 1;\n"));
+    const fixed = told(true, &unsaved);
+    try #expect(!fixed.contains("P001") and fixed.contains("bad.bsl 17 1"));
 }

@@ -7,7 +7,9 @@ import std.core.testing;
 import std.core.text.ascii;
 import std.io;
 import std.core.collections.{HashMap};
+import std.thread;
 import std.thread.sync;
+import std.thread.tasks;
 import basalt.syntax.lexer.{Diags};
 import basalt.syntax.ast;
 import basalt.syntax.parser;
@@ -102,6 +104,44 @@ pub const Frozen = struct {
         if (table.get(path)) |old| return old;
         table.put(self.a, mem.dupe(self.a, u8, path), x);
         return x;
+    }
+};
+
+/// 命令行、常驻进程、语言服务设上：碰到一个文件夹时，里面的文件几个线程一起读、一起解析（Program.read_ahead）——
+/// 冷着查一遍编译器自己，四成时间在开文件、读、解析，全在一个线程上（2026-12-26 剖析的）。
+/// 一个进程里同时编很多个程序的（test-cases）不设：那边的核本来就占满了
+pub var readers: ?*tasks.Pool = null;
+
+/// 开着的不再开；线程没事做时睡着，进程结束时一起走
+pub fn start_readers() void {
+    if (readers != null) return;
+    const n = #min(thread.cpu_count() / 2, 8);
+    if (n > 1) readers = tasks.Pool.init(mem.c_allocator(), .{ .threads = n - 1 }) catch null;
+}
+
+/// 提前读好、解析好的一个文件；装它的时候拿走
+pub const Ahead = struct {
+    path: []const u8,
+    key: []const u8,
+    arena: mem.Arena, // 自己的一块：几个线程各写各的，跟着 Program 一起放
+    text: []const u8 = "", // 常驻进程的文件缓存只能在一个线程上读：开工前读好放这里
+    module: ast.Module = undefined,
+    diags: Diags = undefined,
+    entry: ?*SharedParses.Entry = null, // 借的共用的那份：语法树、报的错在它那里
+    ok: bool = false, // 没读到的装的时候照常再读，由那里报
+    taken: bool = false,
+
+    pub fn run(self: *Ahead, shared: ?*SharedParses) void {
+        const a = self.arena.allocator();
+        if (self.text.len == 0) self.text = read_source(a, self.path) catch return;
+        if (shared) |sp| {
+            self.entry = sp.acquire(self.key, self.text);
+        } else {
+            self.text = mem.dupe(a, u8, self.text);
+            self.diags = .{ .a };
+            self.module = parser.parse(a, self.text, &self.diags);
+        }
+        self.ok = true;
     }
 };
 

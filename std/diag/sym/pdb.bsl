@@ -907,6 +907,14 @@ pub const Pdb = struct {
         }
     }
 
+    /// 每个函数一次：名字、在哪、机器码多少字节
+    pub fn each_function(self: *const Pdb, f: Fn([]const u8, Spot, u32) void) !void {
+        for m in self.modules {
+            var it = try self.procs_of(m);
+            while (try it.next()) |p| f(p.name, .{ .isect = p.seg, .off = p.off }, p.size);
+        }
+    }
+
     /// 入口在 spot 的函数的签名（调试器里调用它时用）。没有类型记录的（汇编写的、编译器自己造的转接）是 null
     pub fn signature_at(self: *Pdb, a: mem.Allocator, spot: Spot) !?frame.Signature {
         for m in self.modules {

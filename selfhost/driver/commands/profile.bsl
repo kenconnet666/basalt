@@ -39,7 +39,7 @@ const usage =
     \\       basalt profile [options] <pid>
     \\options: --seconds=N (5; until it ends for a program it starts) --every=µs (1000) --self | --lines | --tree [--min=percent]
     \\         --top=N (40) --folded=file (stacks for a flame graph) --cpuprofile=file (VS Code, browser devtools, speedscope)
-    \\         --memory[=file.json] (who held the memory when the program held the most of it)
+    \\         --memory[=file.json] (who held the memory when the program held the most of it) --size=file.json (as 'basalt size')
     \\Ctrl+C stops looking and prints what it has.
 ;
 
@@ -56,6 +56,7 @@ const Options = struct {
     folded: []const u8 = "",
     cpuprofile: []const u8 = "",
     memory: ?[]const u8 = null, // 写到哪；空的是只报出来
+    size: []const u8 = "", // 顺带写一份产物的大小（size.bsl）
 };
 
 pub fn profile_cmd(a: mem.Allocator, args: []const []const u8) u8 {
@@ -85,6 +86,8 @@ pub fn profile_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     const code = look(al, &o, child.id(), stop);
     if (stop.is_set() or o.seconds != 0) child.kill(io.blocking()); // 不采了：不等它自己结束
     _ = child.wait(io.blocking());
+    if (o.size.len != 0)
+        save_sizes(al, o.run[0], o.size) catch |e| log.err($"can't write {o.size}: {#error_name(e)}");
     return code;
 }
 
@@ -104,6 +107,7 @@ fn parse(args: []const []const u8) ?Options {
         else if (x.starts_with("--cpuprofile=")) o.cpuprofile = x["--cpuprofile=".len..]
         else if (x == "--memory") o.memory = ""
         else if (x.starts_with("--memory=")) o.memory = x["--memory=".len..]
+        else if (x.starts_with("--size=")) o.size = x["--size=".len..]
         else if (x.ends_with(".bsl")) o.source = x
         else if (x == "--self") o.view = .own
         else if (x == "--lines") o.view = .lines
