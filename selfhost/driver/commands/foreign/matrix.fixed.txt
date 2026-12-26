@@ -1,0 +1,42 @@
+// 泛型矩阵：常量参数、运算符
+import std.io;
+
+fn Matrix(comptime R: usize, comptime C: usize) type {
+    return struct {
+        data: [R][C]f64 = #zero([R][C]f64),
+
+        pub fn identity() Self {
+            var m = Self{};
+            for i in [0..R) { m.data[i][i] = 1; }
+            return m;
+        }
+
+        pub fn mul(self: Self, comptime other: $T) Matrix(R, #TypeOf(other).cols) {
+            var out = Matrix(R, #TypeOf(other).cols){};
+            for i in [0..R) {
+                for j in [0..#TypeOf(other).cols) {
+                    var sum: f64 = 0;
+                    for k in [0..C) { sum += self.data[i][k] * other.data[k][j]; }
+                    out.data[i][j] = sum;
+                }
+            }
+            return out;
+        }
+
+        pub const cols = C;
+
+        pub fn print(self: *const Self) void {
+            for row in self.data {
+                for x in row { io.print($"{x:6.2} "); }
+                io.println("");
+            }
+        }
+    };
+}
+
+pub fn main() void {
+    var a = Matrix(2, 3){ .data = .{ .{ 1, 2, 3 }, .{ 4, 5, 6 } } };
+    const b = Matrix(3, 2){ .data = .{ .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } } };
+    a.mul(b).print();
+    Matrix(3, 3).identity().print();
+}

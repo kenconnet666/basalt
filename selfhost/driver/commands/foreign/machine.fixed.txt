@@ -1,0 +1,56 @@
+// 小虚拟机：带标签的联合、switch、栈
+import std.io;
+import std.core.mem;
+import std.core.collections.List;
+
+const Op = union(enum) {
+    push: i64,
+    add,
+    mul,
+    dup,
+    jump_if_zero: usize,
+    jump: usize,
+    print,
+    halt,
+};
+
+const Vm = struct {
+    stack: List(i64),
+    pc: usize = 0,
+
+    fn init(a: mem.Allocator) Vm {
+        return .{ .stack = List(i64).init(a) };
+    }
+
+    fn deinit(self: *Vm) void {
+        self.stack.deinit();
+    }
+
+    fn pop(self: *Vm) !i64 {
+        return self.stack.pop() ?? return error.StackUnderflow;
+    }
+
+    fn run(self: *Vm, code: []const Op) !void {
+        while (self.pc < code.len) {
+            const op = code[self.pc];
+            self.pc += 1;
+            switch (op) {
+                .push => |v| self.stack.push(v),
+                .add => { const b = try self.pop(); const a = try self.pop(); self.stack.push(a + b); },
+                .mul => { const b = try self.pop(); const a = try self.pop(); self.stack.push(a * b); },
+                .dup => { const t = try self.pop(); self.stack.push(t); self.stack.push(t); },
+                .jump_if_zero => |to| if (try self.pop() == 0) { self.pc = to; },
+                .jump => |to| self.pc = to,
+                .print => io.println($"{try self.pop()}"),
+                .halt => return,
+            }
+        }
+    }
+};
+
+pub fn main() !void {
+    var vm = Vm.init(mem.c_allocator());
+    defer vm.deinit();
+    const code = [_]Op{ .{ .push = 6 }, .{ .push = 7 }, .mul, .dup, .print, .{ .jump_if_zero = 8 }, .{ .push = 1 }, .print, .halt };
+    try vm.run(&code);
+}

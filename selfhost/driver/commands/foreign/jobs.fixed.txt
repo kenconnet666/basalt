@@ -1,0 +1,34 @@
+// 线程、锁、原子（C++ / Rust 的写法）
+import std.core.atomic;
+import std.io;
+import std.core.mem;
+import std.thread.sync;
+import std.thread;
+
+const N = 4;
+
+const Shared = struct {
+    mutex: sync.Mutex = .{},
+    total: u64 = 0,
+    done: atomic.Atomic(u32) = comptime .init(0),
+
+    fn add(self: *Shared, x: u64) void {
+        self.mutex.lock_raw();
+        defer self.mutex.unlock();
+        self.total += x;
+    }
+};
+
+fn worker(s: *Shared, id: usize) void {
+    var i: u64 = 0;
+    while (i < 1000) : (i += 1) s.add(id * i);
+    _ = s.done.fetch_add(1, .seq_cst);
+}
+
+pub fn main() !void {
+    var shared = Shared{};
+    var threads: [N]thread.Thread(void) = undefined;
+    for *t, i in &threads, [0..) { t.* = try thread.spawn(mem.c_allocator(), .{}, worker, .{ &shared, i }); }
+    for *t in threads { t.join(); }
+    io.println($"total {shared.total} done {shared.done.load(.seq_cst)}");
+}

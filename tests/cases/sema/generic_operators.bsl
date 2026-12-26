@@ -18,7 +18,7 @@ const Odd = struct {
     pub fn format(self: Odd) !void { _ = self; }
 };
 
-fn use(q: *sync.Channel(i32)) void { _ = q; } // #error(S018)
+fn use(q: *sync.Channel(i32)) void { _ = q; } // #error(S012): module 'sync' has no 'Channel': a bounded queue that can be closed is 'io.Queue(T)'
 
 pub fn main() void {
     const a = Mat(2, 3){};

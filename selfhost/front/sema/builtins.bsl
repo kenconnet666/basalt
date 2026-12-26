@@ -12,6 +12,7 @@ import .hir;
 import .types;
 import .code_index;
 import .spelling;
+import .from_zig;
 
 pub fn intrinsic(b: *Body, ty: *Type, span: ast.Span, op: hir.Intr, args: []const *hir.Expr) *hir.Expr {
     return mk(b, ty, span, .{ .intrinsic = .{ .op, .args = mem.dupe(b.al(), *hir.Expr, args) } });
@@ -263,6 +264,7 @@ fn offer_name(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, own: []const u8) void
 }
 
 fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
+    if (bc.name[0] == '@') return from_zig.zig_cast(b, n, bc, expected); // @intCast(x)
     const x = builtin_named(bc.name) ?? {
         // 拼写上像哪个内建（#sizeof、#bitCast、#embed）；不然看是不是别的语言里的内建，说这里怎么写
         var near = Nearest.to(bc.name);

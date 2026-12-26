@@ -7,6 +7,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
+import std.core.text.ascii;
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
 import .hir;
@@ -288,6 +289,7 @@ pub fn op_binary(
             b, "S012", op_span,
             $"nothing repeats an array here: '#zero([4]T)' is all zeros, '#splat(V, x)' fills a vector, 'xs.fill(x)' a slice"
         );
+        if (rhs) |r| zeros_fix(b, x, r, span);
         return error_expr(b, span);
     }
     if (symbol_op(name[8..])) {
@@ -414,9 +416,47 @@ fn no_index(b: *Body, t: *Type, n: *ast.Node, ix: ast.IndexExpr) void {
             b, "S002", n.span,
             $"can't index {nt.display}: look a key up with '.get(key)'{store} (it has no 'operator[]')"
         );
+        map_index_fix(b, n, ix, nt.display);
     } else {
         rep(b, "S002", n.span, $"can't index {nt.display} (only arrays, slices, [*]T and types with 'operator[]')");
     }
+}
+
+// m[k] = v; → m.put(a, k, v);，m[k] += 1; → m.get_or_put(a, k, 0).* += 1;（值是数的），取值的 m[k] → m.get(k).!（猜的：没有时停下来）
+fn map_index_fix(b: *Body, n: *ast.Node, ix: ast.IndexExpr, shown: []const u8) void {
+    if (!shown.starts_with("HashMap(") and !shown.starts_with("ArrayHashMap(")) return;
+    const c = b.x.c;
+    const at = b.at(n.span);
+    const text = c.w.prog.units.items[at.unit].text;
+    const m = c.span_text(b.at(ix.base.span));
+    const key = text[ix.base.span.end + 1 .. at.end - 1].trim();
+    const rest = text[at.end..];
+    const after = rest.trim_start();
+    const op = after[0 .. after.index_of("=") ?? 0];
+    const sets = op.len < 3 and after.len > op.len + 1 and after[op.len + 1] != '=' and op not in .{ "!", "<", ">" }
+        and (op.len != 0 or after.starts_with("="));
+    if (!sets)
+        return c.guess(
+            fmt.alloc_print(b.al(), $"write '{m}.get({key}).!'"), at, fmt.alloc_print(b.al(), $"{m}.get({key}).!")
+        );
+    const a = visible_allocator(b, mem_allocator(c.w) ?? return) ?? return;
+    if (op.len != 0) { // += 这些：先有一个 0
+        const value = shown[0 .. shown.len - 1];
+        const last = value[(value.last_index_of(", ") ?? return) + 2 ..];
+        if (last.len < 2 or last[0] not in .{ 'u', 'i', 'f' } or !ascii.is_digit(last[^1])) return;
+        const new = fmt.alloc_print(b.al(), $"{m}.get_or_put({a}, {key}, 0).*");
+        return c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), at, new);
+    }
+    // 到这一句的末尾：里面有文字的不猜（可能带分号）
+    const end = rest.index_of(";") ?? return;
+    const value = rest[rest.index_of("=").! + 1 .. end].trim();
+    if (value.count("\"") % 2 != 0 or (value.contains("{") and value.contains("\n"))) return;
+    const new = fmt.alloc_print(b.al(), $"{m}.put({a}, {key}, {value})");
+    c.fix(
+        fmt.alloc_print(b.al(), $"write '{new}'"),
+        .{ .unit = at.unit, .begin = at.begin, .end = at.end + end as u32 },
+        new
+    );
 }
 
 // a[i] / g[x, y]：operator[]，返回指针时解一层（能赋值、取地址）
@@ -454,8 +494,12 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
     if (se.hi == null and lenf == null) {
         rep(
             b, "S012", n.span,
-            $"'{n_text(b, se.base.span)}[lo..]' needs '{t.named().!.display}.len()' for the upper bound"
+            $"'{n_text(b, se.base.span)}[lo..]' needs '{t.named().!.display}.len()' for the upper bound{if (elements_field(t)) |in| fmt.alloc_print(b.al(), $": its elements are in '.{in}', write '{n_text(b, se.base.span)}.{in}[lo..]'") else ""}"
         );
+        if (elements_field(t)) |in| { // args[1..]：切的是里面那段
+            const at = b.at(.{ .begin = se.base.span.end, .end = se.base.span.end });
+            b.x.c.fix(fmt.alloc_print(b.al(), $"write '.{in}'"), at, fmt.alloc_print(b.al(), $".{in}"));
+        }
         return error_expr(b, n.span);
     }
     const pre = new_block(b, n.span);
@@ -556,6 +600,19 @@ fn store_back(b: *Body, n: *ast.Node, blk: *hir.Block, place: *hir.Expr, v: *hir
     if (blk.stmts.items.len == 0) return s;
     blk.stmts.push(b.al(), s);
     return st(b, n.span, .{ .block = blk });
+}
+
+// [_]T{0} ** n（Zig 的一串 0）：#zero([n]T)。里面的已经改过的（[_][4]T{#zero([4]T)} ** 3）也是
+fn zeros_fix(b: *Body, x: *const hir.Expr, count: *const ast.Node, span: ast.Span) void {
+    const c = b.x.c;
+    const text = c.span_text(x.span);
+    const rest = text.strip_prefix("[_]") ?? return;
+    const brace = rest.index_of("{") ?? return;
+    if (!rest.ends_with("}")) return;
+    const item = rest[brace + 1 .. rest.len - 1].trim();
+    if (item not in .{ "0", "0.0", "false" } and !(item.starts_with("#zero(") and item.ends_with(")"))) return;
+    const new = fmt.alloc_print(b.al(), $"#zero([{c.span_text(b.at(count.span))}]{rest[0..brace].trim()})");
+    c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(span), new);
 }
 
 // ---------------------------------------------------------------- 结构比较（@derive(.eq) / .order 和元组的 == 也用）

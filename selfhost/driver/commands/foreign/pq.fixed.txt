@@ -1,0 +1,47 @@
+// 排序、二分、优先队列、集合、泛型函数（Zig）
+
+import std.core.collections.{HashMap, Set};
+import std.core.mem;
+import std.io;
+
+fn lessThan(a: u32, b: u32) bool {
+    return a < b;
+}
+
+fn maxOf(T: type, items: []const T) ?T {
+    if (items.len == 0) return null;
+    var best = items[0];
+    for x in items[1..] { best = #max(best, x); }
+    return best;
+}
+
+pub fn main() !void {
+    const gpa = mem.c_allocator();
+    var xs = [_]u32{ 5, 1, 4, 2, 3 };
+    xs.sort_by(|a, b| => lessThan(a.*, b.*));
+    for x, i in xs, [0..) {
+        if (i > 0) io.eprint(" ");
+        io.eprint($"{x}");
+    }
+    io.eprint($"\n{maxOf(u32, &xs):?}\n");
+    var seen = Set(u32){};
+    var names = HashMap([]const u8, u32){};
+    defer names.deinit(gpa);
+    names.put(gpa, "a", 1);
+    defer seen.deinit(gpa);
+    for x in [_]u32{ 1, 2, 2, 3, 3, 3 } {
+        if (seen.contains(x)) continue;
+        io.eprint($"new {x}\n");
+    }
+    const big: u64 = 1 << 40;
+    const small: u8 = (big >> 36) as u8;
+    const f: f32 = small as f32;
+    io.eprint($"{small} {f / 3:.1} {#trunc(u8, big + 7)}\n");
+    const s = switch (small) {
+        in [0..9] => "digit",
+        10, 16 => "ten",
+        else => "more",
+    };
+    io.eprint($"{s} {#size_of(u64)}\n");
+    if (!(xs[0] == 1)) #panic("assertion failed");
+}

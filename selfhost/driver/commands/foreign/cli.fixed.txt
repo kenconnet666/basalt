@@ -1,0 +1,51 @@
+// 命令行：参数、环境变量、读写文件、目录（Go / Python 的直觉）
+import std.io;
+import std.io.process;
+import std.core.mem;
+import std.core.fmt;
+
+const Options = struct { verbose: bool = false, count: u32 = 1, files: []const []const u8 = &.{} };
+
+fn usage() noreturn {
+    io.eprint("usage: head [-v] [-n N] file...\n");
+    process.exit(2);
+}
+
+fn parse(a: mem.Allocator) !Options {
+    var opts = Options{};
+    const args = try process.args(a);
+    var i: usize = 1;
+    while (i < args.list.len) : (i += 1) {
+        const arg = args.list[i];
+        if (arg == "-v") {
+            opts.verbose = true;
+        } else if (arg == "-n") {
+            i += 1;
+            if (i >= args.list.len) usage();
+            opts.count = fmt.parse_int(u32, args.list[i], 10) catch usage();
+        } else if (arg.starts_with("-")) {
+            usage();
+        } else break;
+    }
+    opts.files = args.list[i..];
+    return opts;
+}
+
+pub fn main() !void {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const opts = try parse(a);
+    try io.write_file(io.blocking(), "demo.txt", "one\ntwo\nthree\n");
+    const text = try io.read_file(io.blocking(), a, "demo.txt");
+    var lines = text.split("\n");
+    var n: u32 = 0;
+    while (lines.next()) |line| {
+        if (n == opts.count + 1) break;
+        n += 1;
+        const upper = line.to_upper_ascii(a);
+        io.eprint($"{n}: {line} {upper}\n");
+    }
+    const joined = [_][]const u8{ "a", "b" }.join(a, ", ");
+    io.eprint($"{joined} {joined.index_of("b").!}\n");
+}

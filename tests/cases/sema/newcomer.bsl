@@ -26,7 +26,7 @@ pub fn main() void {
     io.println(row.1);
     if ("a" < "b") io.println(""); // #error(S002): can't compare []const u8 with '<': strings are put in order with 'a.compare(b) < 0'
     var m: HashMap([]const u8, u32) = .{};
-    m.entry(mem.c_allocator(), "a", 0).* += 1; // #error(S012): HashMap([]const u8, u32) has no method 'entry'; did you mean 'get_or_put'?
+    m.entry(mem.c_allocator(), "a", 0).* += 1; // #error(S012): HashMap([]const u8, u32) has no method 'entry': 'm.get_or_put(a, key, value)' gives a pointer to the value
     var n: usize = 3;
     n += 1;
     var buf: [n]u8 = undefined; // #error(S019): an array length must be a compile-time constant (one known only when the program runs: 'mem.alloc(a, T, n)')

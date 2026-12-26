@@ -53,7 +53,7 @@ pub fn main() void {
     // 解析不下去的：只报这一句，这条语句里别的（unknown name 'not' / 'new' / 'throw'）不报
     i++; // #error(P001): there's no 'i++' here: write 'i += 1'
     i--; // #error(P001): there's no 'i--' here: write 'i -= 1'
-    const d = yes ? 1 : 2; // #error(P001): there's no '?:' here: write 'if (cond) a else b'
+    const d: i32 = yes ? 1 : 2; // #error(P001): there's no '?:' here: write 'if (cond) a else b'
     if (not yes) i = 0; // #error(P001): 'not' is written '!' here ('!done'); only 'not in' and 'is not' use the word
     const q = new P(); // #error(P001): there's no 'new' here: write 'T{ .field = … }', or call the type's own function ('T.init(…)')
     throw error.bad; // #error(P001): there's no 'throw' here: an error is returned, 'return error.name;'

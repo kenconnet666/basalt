@@ -36,7 +36,7 @@ pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
 }
 
 // 变量、它的字段（m、self.map、p.a.b）是什么类型，指针看指着的；别的写法是 null。只看名字，不报错、不算用过
-fn path_type(b: *Body, n: *ast.Node) ?*Type {
+pub fn path_type(b: *Body, n: *ast.Node) ?*Type {
     var t: *Type = undefined;
     if (n.data is .ident name) {
         t = (b.find_local(name) ?? return null).ty;
@@ -50,13 +50,63 @@ fn path_type(b: *Body, n: *ast.Node) ?*Type {
     return if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t;
 }
 
+fn is_map(b: *Body, t: *Type) bool {
+    const name = tname(b, t);
+    return name.starts_with("HashMap(") or name.starts_with("ArrayHashMap(");
+}
+
+// for v in m.values()、for k in m.keys()、for k, v in m.items()（别的语言的写法）：说这里怎么写、带改法，给照这样改好的一个 for，
+// 里面的接着查；不是是 null
+fn over_map(b: *Body, f: *ast.For) ?*ast.For {
+    if (f.operands.len != 1 or f.captures.len == 0) return null;
+    const op = f.operands[0];
+    const call = if (op.data is .call x) x else return null;
+    const view = if (call.callee.data is .field x) x else return null;
+    const both = view.name in .{ "items", "entries", "iterator", "entry_set", "entrySet" };
+    const part = switch (view.name) { "values" => "value", "keys", "key_set", "keySet" => "key", else => "" };
+    if ((!both and part.len == 0) or call.args.len != 0 or !is_map(b, path_type(b, view.base) ?? return null))
+        return null;
+    if (f.captures.len > (if (both) 2 else 1)) return null;
+    for c in f.captures { if (c.by_ref or c.destructure) return null; }
+    const m = b.x.c.span_text(b.at(view.base.span));
+    rep(
+        b, "S012", view.name_span,
+        $"a map is looped over as it is, each item holds both: 'for e in {m} {{ … e.key … e.value … }}'"
+    );
+    const names: []const []const u8 = if (part.len != 0) &.{part} else &.{ "key", "value" };
+    const first = f.captures[0].span;
+    const last = f.captures[^1].span;
+    const rest = Edit{ .span = b.at(.{ .begin = view.base.span.end, .end = op.span.end }), .text = "" };
+    const out = mem.create(b.al(), ast.For);
+    out.* = f.*;
+    out.operands = mem.dupe(b.al(), *ast.Node, &.{view.base});
+    if (both and f.captures.len == 1) {
+        b.x.c.w.fix(fmt.alloc_print(b.al(), $"loop over '{m}'"), &.{rest});
+        return out;
+    }
+    const fields = mem.alloc(b.al(), ast.PatField, f.captures.len);
+    var text: []const u8 = "";
+    for *x, c, i in fields, f.captures, [0..) {
+        const sub = mem.create(b.al(), ast.Capture);
+        sub.* = c;
+        x.* = .{ .name = names[i], .span = c.span, .sub };
+        const one = if (c.name == names[i]) fmt.alloc_print(b.al(), $".{c.name}")
+            else fmt.alloc_print(b.al(), $".{names[i]} = {c.name}");
+        text = if (i == 0) one else fmt.alloc_print(b.al(), $"{text}, {one}");
+    }
+    out.captures = mem.dupe(b.al(), ast.Capture, &.{.{ .span = first.to(last), .destructure = true, .fields }});
+    b.x.c.w.fix(fmt.alloc_print(b.al(), $"take the item apart: '.{{ {text} }}'"), &.{
+        .{ .span = b.at(first.to(last)), .text = fmt.alloc_print(b.al(), $".{{ {text} }}") }, rest
+    });
+    return out;
+}
+
 // for k, v in m / for i, x in xs：一个序列、两个捕获时接在后面的半句。
 // m 是哈希表：一项里键和值都有；别的：下标从第二个序列来
 fn two_for_one(b: *Body, f: *ast.For) []const u8 {
     if (f.captures.len != 2 or f.operands.len != 1) return "";
     if (path_type(b, f.operands[0])) |t| {
-        const name = tname(b, t);
-        if (name.starts_with("HashMap(") or name.starts_with("ArrayHashMap(")) {
+        if (is_map(b, t)) {
             const m = b.x.c.span_text(b.at(f.operands[0].span));
             return fmt.alloc_print(
                 b.al(),
@@ -93,11 +143,10 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
         // k 也可能是一张表的键（类型认不出来的）：是猜的；叫 i、idx 的只会是下标
         if (first == "k") b.x.c.guess(title, at, "[0..), ") else b.x.c.fix(title, at, "[0..), ");
     } else {
-        b.x.c.guess(
-            "count the index with a second sequence: '…, [0..)'",
-            b.at(.{ .begin = op.span.end, .end = op.span.end }),
-            ", [0..)"
-        );
+        const title = "count the index with a second sequence: '…, [0..)'";
+        const at = b.at(.{ .begin = op.span.end, .end = op.span.end });
+        if (f.captures[1].name in .{ "i", "j", "idx", "ix", "index" }) b.x.c.fix(title, at, ", [0..)")
+        else b.x.c.guess(title, at, ", [0..)");
     }
 }
 
@@ -331,8 +380,9 @@ fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
 // for x, i in xs, [0..) body 拆成：
 //   { const __n = xs.len; var __i: usize = 0; while (__i < __n) : (__i +%= 1) { const x = xs[__i]; const i = 0 + __i; body } }
 // 只有一个区间时下标就是区间的类型：for k in [lo..hi) → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
-pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
+pub fn for_loop(b: *Body, n: *ast.Node, written: *ast.For) ?*hir.Stmt {
     b.forget_assigned(n);
+    const f = over_map(b, written) ?? written;
     if (f.comptime_source) return specialized_for(b, n, f);
     for src in f.operands {
         if (known_when_compiling(b, src)) return specialized_for(b, n, f);

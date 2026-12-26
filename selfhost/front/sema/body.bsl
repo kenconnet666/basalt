@@ -1645,6 +1645,21 @@ fn tail_value(b: *Body, e: *hir.Expr, span: ast.Span) bool {
     return true;
 }
 
+// m.lock(); … m.unlock();（别的语言的写法）：不要守卫、自己解锁的是 lock_raw
+fn by_hand_fix(b: *Body, callee: *const hir.Function, span: ast.Span) void {
+    const name = callee.decl.name;
+    const raw = fmt.alloc_print(b.al(), $"{name}_raw");
+    const owner = callee.owner ?? return;
+    if (method_of(b.x.c.w, owner, raw) == null) return;
+    const at = b.at(span);
+    const i = b.x.c.span_text(at).last_index_of(fmt.alloc_print(b.al(), $".{name}(")) ?? return;
+    const from = at.begin + i as u32 + 1;
+    b.x.c.fix(
+        fmt.alloc_print(b.al(), $"change to '{raw}' (unlock it by hand)"),
+        .{ .unit = at.unit, .begin = from, .end = from + name.len as u32 }, raw
+    );
+}
+
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     switch (e.ty.data) {
         .error_union => rep(
@@ -1660,6 +1675,7 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
                         b, "S113", span,
                         $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and call 'deinit' when done"
                     );
+                    by_hand_fix(b, callee, span);
                 } else {
                     warn(
                         b, "S101", span,
@@ -1736,16 +1752,15 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                     } else {
                         rep(
                             b, "S006", value.span,
-                            $"this literal has no type to land on; write it: 'var {v.name}: i32 = …'"
+                            $"this literal has no type to land on; write it: 'var {v.name}: {if (value.data == .float_lit) "f64" else "i32"} = …'"
                         );
-                        // 猜的改法：整数的字面量写 i32、小数写 f64（多半要的是它；别的宽度人自己改）
+                        // 小数写 f64（别的语言里也是它）；整数的宽度说不准，写 i32 是猜的
                         if ((value.data == .int_lit or value.data == .float_lit)
                                 and v.name_span.end > v.name_span.begin) {
                             const ty = if (value.data == .float_lit) ": f64" else ": i32";
-                            b.x.c.guess(
-                                fmt.alloc_print(b.al(), $"write '{v.name}{ty}'"),
-                                b.at(.{ .begin = v.name_span.end, .end = v.name_span.end }), ty
-                            );
+                            const title = fmt.alloc_print(b.al(), $"write '{v.name}{ty}'");
+                            const at = b.at(.{ .begin = v.name_span.end, .end = v.name_span.end });
+                            if (value.data == .float_lit) b.x.c.fix(title, at, ty) else b.x.c.guess(title, at, ty);
                         }
                     }
                     it = b.tt().error_t;
@@ -3404,7 +3419,7 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
                 "S019", c.at(val.span),
                 "a global's initial value is computed when compiling: to run a function then, write 'comptime f(…)'"
             );
-            run_when_compiling(c, val);
+            run_when_compiling(c, val, false); // 也可能是想在程序跑起来以后再算：猜的
         } else {
             c.err("S019", c.at(val.span), "a global's initial value must be a compile-time constant");
         }
@@ -3414,9 +3429,11 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
 }
 
 // 上面那条的改法：整个值前面加上 comptime（猜的：调的函数不一定能在编译期跑）
-fn run_when_compiling(c: *Checker, val: *const ast.Node) void {
+fn run_when_compiling(c: *Checker, val: *const ast.Node, sure: bool) void {
     const at = c.at(val.span);
-    c.guess("write 'comptime' in front", .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, "comptime ");
+    const where = Span{ .unit = at.unit, .begin = at.begin, .end = at.begin };
+    if (sure) c.fix("write 'comptime' in front", where, "comptime ")
+    else c.guess("write 'comptime' in front", where, "comptime ");
 }
 
 // 字段的默认值：编译期常量（写常量的名字、常量算出来的也行：折成它的值）
@@ -3429,7 +3446,7 @@ pub fn field_default(x: Ctx, f: *types.StructField, val: *ast.Node) void {
                 "S019", x.c.at(val.span),
                 "a field's default value is computed when compiling: to run a function then, write 'comptime f(…)'"
             );
-            run_when_compiling(x.c, val);
+            run_when_compiling(x.c, val, true);
         } else {
             x.c.err("S019", x.c.at(val.span), "a field's default value must be a compile-time constant");
         }

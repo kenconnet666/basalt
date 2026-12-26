@@ -1049,6 +1049,13 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         or (expected.data == .vector and types.scalar_of(expected).is_float())) expected
         else null)
         else null;
+    if (bin.lhs.data is .anon_init items) if (expected != null and expected.data == .array and items.len == 1) { // Zig 的 .{0} ** 40
+        rep(b, "S012", bin.op_span, $"nothing repeats an array here: '#zero({tname(b, expected)})' is all zeros");
+        const item = b.x.c.span_text(b.at(items[0].value.span));
+        const new = fmt.alloc_print(b.al(), $"#zero({tname(b, expected)})");
+        if (item in .{ "0", "0.0", "false" }) b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+        return error_expr(b, n.span);
+    };
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (is_err(x.ty)) {
         skip_expr(b, bin.rhs);
@@ -2223,7 +2230,7 @@ fn static_addr(b: *Body, v: *hir.Expr, at: ast.Span) *hir.Expr {
     return mk(b, tt.pointer(v.ty, true, false, false), at, .{ .cast = .{ .kind = .ptr_cast, .value = many } });
 }
 
-fn temporary_addr(b: *Body, v: *hir.Expr, read_only: bool, span: ast.Span, at: ast.Span) *hir.Expr {
+pub fn temporary_addr(b: *Body, v: *hir.Expr, read_only: bool, span: ast.Span, at: ast.Span) *hir.Expr {
     const pre = new_block(b, at);
     const tmp = hidden_local(b, "__lit", v.ty, span);
     tmp.is_mut = true;
@@ -2259,21 +2266,25 @@ fn literal_like(n: *ast.Node) bool {
 }
 
 fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
-    const to = resolve_type(b.ctx(), a.ty);
+    return convert(b, n.span, a.value, resolve_type(b.ctx(), a.ty));
+}
+
+/// value 转换成 to（value as to）；span 是整个表达式
+pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr {
     // 数和向量：目标类型当期望，字面量落在它上（1 as u64、(if (c) 1 else 0) as i64）；
     // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）
     const numeric = to.is_numeric() or to.data == .vector;
-    const branches = a.value.data == .if_expr or a.value.data == .switch_expr;
-    const hinted = a.value.data == .anon_init or a.value.data == .enum_lit or a.value.data == .null_lit; // .{ .int = 5 } as Value、null as ?T
-    if (hinted and !is_err(to)) return coerce(b, check(b, a.value, to), to);
-    const e = check(b, a.value, if (numeric and (!branches or literal_like(a.value))) to else null);
+    const branches = value.data == .if_expr or value.data == .switch_expr;
+    const hinted = value.data == .anon_init or value.data == .enum_lit or value.data == .null_lit; // .{ .int = 5 } as Value、null as ?T
+    if (hinted and !is_err(to)) return coerce(b, check(b, value, to), to);
+    const e = check(b, value, if (numeric and (!branches or literal_like(value))) to else null);
     const from = e.ty;
-    if (is_err(to) or is_err(from)) return error_expr(b, n.span);
+    if (is_err(to) or is_err(from)) return error_expr(b, span);
     if (from == to) return e;
-    if (to.data == .interface_) return make_iface(b, e, to, n.span, n_text(b, a.value.span)); // &x as Shape
-    if (to.is_fixed() or from.is_fixed()) return fixed_cast(b, e, to, n.span);
-    if (to.is_decimal() or from.is_decimal()) return decimal_cast(b, e, to, n.span);
-    if (from.data == .vector or to.data == .vector) return vector_cast(b, e, to, n.span);
+    if (to.data == .interface_) return make_iface(b, e, to, span, n_text(b, value.span)); // &x as Shape
+    if (to.is_fixed() or from.is_fixed()) return fixed_cast(b, e, to, span);
+    if (to.is_decimal() or from.is_decimal()) return decimal_cast(b, e, to, span);
+    if (from.data == .vector or to.data == .vector) return vector_cast(b, e, to, span);
     var e2 = e;
     var from2 = from;
     if (packed_struct(from)) { // f as u8：整个当整数
@@ -2281,41 +2292,41 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
         from2 = e2.ty;
         if (from2 == to) return e2;
         if (!to.is_int()) {
-            rep(b, "S002", n.span, $"a packed struct converts to an integer, not {tname(b, to)}");
-            return error_expr(b, n.span);
+            rep(b, "S002", span, $"a packed struct converts to an integer, not {tname(b, to)}");
+            return error_expr(b, span);
         }
-        return mk(b, to, n.span, .{ .cast = .{ .kind = .int_resize, .value = e2, .checked = !int_widens(from2, to) } });
+        return mk(b, to, span, .{ .cast = .{ .kind = .int_resize, .value = e2, .checked = !int_widens(from2, to) } });
     }
     if (packed_struct(to)) { // x as Flags
         if (!from.is_int() and from.data != .untyped_int) {
-            rep(b, "S002", n.span, $"a packed struct converts from an integer, not {tname(b, from)}");
-            return error_expr(b, n.span);
+            rep(b, "S002", span, $"a packed struct converts from an integer, not {tname(b, from)}");
+            return error_expr(b, span);
         }
         const w = b.tt().int_t(to.data.struct_.backing.!.data.int.bits, false, false);
         const x = if (from == w) e
             else if (from.data == .untyped_int) coerce(b, e, w)
-            else mk(b, w, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = true } });
-        return mk(b, to, n.span, .{ .cast = .{ .kind = .reinterpret, .value = x } });
+            else mk(b, w, span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = true } });
+        return mk(b, to, span, .{ .cast = .{ .kind = .reinterpret, .value = x } });
     }
     if (from.data == .untyped_float and to.is_int()) { // 浮点常量转整数：编译期向 0 取整（同运行时的 fptosi），装不下报 S007
         const v = rat_of(b, e).trunc().to(i512);
         if (v == null) {
-            rep(b, "S007", n.span, $"the constant doesn't fit in {tname(b, to)}");
-            return error_expr(b, n.span);
+            rep(b, "S007", span, $"the constant doesn't fit in {tname(b, to)}");
+            return error_expr(b, span);
         }
-        return coerce(b, mk(b, b.tt().untyped_int_t, n.span, .{ .int = v }), to);
+        return coerce(b, mk(b, b.tt().untyped_int_t, span, .{ .int = v }), to);
     }
     if (to.data == .enum_ and (from.is_int() or from.data == .untyped_int)) { // 整数 → 枚举：常量在编译期查是不是一个成员的值，别的 debug 档查
         const et = to.data.enum_;
         if (const_int(e)) |v| {
-            if (et.takes(v)) return mk(b, to, n.span, .{ .int = v });
-            rep(b, "S007", a.value.span, $"{v} is not a value of {et.named.display}");
-            return error_expr(b, n.span);
+            if (et.takes(v)) return mk(b, to, span, .{ .int = v });
+            rep(b, "S007", value.span, $"{v} is not a value of {et.named.display}");
+            return error_expr(b, span);
         }
-        return mk(b, to, n.span, .{ .cast = .{ .kind = .int_to_enum, .value = e, .checked = true } });
+        return mk(b, to, span, .{ .cast = .{ .kind = .int_to_enum, .value = e, .checked = true } });
     }
     if (from.data == .enum_ and to.is_int()) {
-        return mk(b, to, n.span, .{ .cast = .{
+        return mk(b, to, span, .{ .cast = .{
             .kind = .int_resize,
             .value = e,
             .checked = !int_widens(from.data.enum_.tag.!, to)
@@ -2323,34 +2334,34 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     }
     if (from.is_untyped()) return coerce(b, e, to);
     if (from.is_int() and to.is_int())
-        return mk(b, to, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(from, to) } });
-    if (from.is_int() and to.is_float()) return mk(b, to, n.span, .{ .cast = .{ .kind = .int_to_float, .value = e } });
-    if (from.is_float() and to.is_int()) return mk(b, to, n.span, .{ .cast = .{ .kind = .float_to_int, .value = e } });
+        return mk(b, to, span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(from, to) } });
+    if (from.is_int() and to.is_float()) return mk(b, to, span, .{ .cast = .{ .kind = .int_to_float, .value = e } });
+    if (from.is_float() and to.is_int()) return mk(b, to, span, .{ .cast = .{ .kind = .float_to_int, .value = e } });
     if (from.is_float() and to.is_float()) {
-        if (!float_resize_ok(b, from, to, b.at(n.span))) return error_expr(b, n.span);
-        return mk(b, to, n.span, .{ .cast = .{ .kind = .float_resize, .value = e } });
+        if (!float_resize_ok(b, from, to, b.at(span))) return error_expr(b, span);
+        return mk(b, to, span, .{ .cast = .{ .kind = .float_resize, .value = e } });
     }
     if (from.data == .bool_ and to.is_int())
-        return mk(b, to, n.span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
+        return mk(b, to, span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
     if (from.data == .pointer and to.data == .pointer) {
         if (from.data.pointer.is_const and !to.data.pointer.is_const) {
-            rep(b, "S002", n.span, $"'as' can't drop const from a pointer");
-            return error_expr(b, n.span);
+            rep(b, "S002", span, $"'as' can't drop const from a pointer");
+            return error_expr(b, span);
         }
         if (from.data.pointer.is_volatile and !to.data.pointer.is_volatile) {
-            rep(b, "S002", n.span, $"'as' can't drop volatile from a pointer");
-            return error_expr(b, n.span);
+            rep(b, "S002", span, $"'as' can't drop volatile from a pointer");
+            return error_expr(b, span);
         }
-        return mk(b, to, n.span, .{ .cast = .{ .kind = .ptr_cast, .value = e } });
+        return mk(b, to, span, .{ .cast = .{ .kind = .ptr_cast, .value = e } });
     }
     if (from.data == .slice and to.data == .slice) {
         const fs = from.data.slice;
         const ts = to.data.slice;
         if (ts.elem == fs.elem and (ts.is_const or !fs.is_const))
-            return mk(b, to, n.span, .{ .cast = .{ .kind = .slice_to_const, .value = e } });
+            return mk(b, to, span, .{ .cast = .{ .kind = .slice_to_const, .value = e } });
     }
     const c = coerce(b, e, to);
-    return if (c.ty == to) c else error_expr(b, n.span);
+    return if (c.ty == to) c else error_expr(b, span);
 }
 
 // ---------------------------------------------------------------- 字段、下标、切片
@@ -2736,6 +2747,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                     $"{si.named.display} has no field 'len': its elements are in '.{in}', write '.{in}.len'"
                 );
                 fix(b, fmt.alloc_print(b.al(), $"write '.{in}.len'"), name_span, fmt.alloc_print(b.al(), $"{in}.len"));
+            } else if (entry_pointer(b, t, name, name_span)) { // e.value_ptr.*
             } else {
                 spelling.rep_like(
                     b, "S012", name_span, $"{si.named.display} has no field \'{name}'", name,
@@ -2801,6 +2813,24 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         );
     index_guessed_member(b, name_span, t, name, .field);
     return error_expr(b, span);
+}
+
+// Zig 的 entry.value_ptr.*、entry.key_ptr.*（映射的一项）：这里一项里就是键和值自己。是的话报了、给 true
+fn entry_pointer(b: *Body, t: *Type, name: []const u8, name_span: ast.Span) bool {
+    if (name not in .{ "value_ptr", "key_ptr" }) return false;
+    const own = name[0 .. name.len - "_ptr".len];
+    if (t.data.struct_.field_index(own) == null) return false;
+    rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}': the item holds the {own} itself, 'e.{own}'");
+    const at = b.at(name_span);
+    const text = b.x.c.w.prog.units.items[at.unit].text[at.end..];
+    const rest = (text.strip_prefix(".*") ?? return true).trim_start();
+    const writes = rest.len > 1
+        and (rest[0] == '=' and rest[1] != '=' or rest[1] == '=' and rest[0] not in .{ '=', '!', '<', '>' });
+    if (!writes) // 要写进去的（value_ptr.* = 1）改了也写不到表里
+        b.x.c.fix(
+            fmt.alloc_print(b.al(), $"write '{own}'"), .{ .unit = at.unit, .begin = at.begin, .end = at.end + 2 }, own
+        );
+    return true;
 }
 
 // builtin.os 这些：编译这个程序的目标和设置
@@ -3158,7 +3188,21 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     member_fix(b, e, to);
     null_check_fix(b, e, to);
     interface_fix(b, e, to);
+    address_fix(b, e, to);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 要切片给了数组、要 *T 给了 T：前面加 &（是个能取地址的地方；要能写的，它也得能写）
+fn address_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    const writes = if (to.data is .slice s) (if (e.ty.data is .array x) (if (s.elem == x.elem) !s.is_const else return)
+        else return)
+        else if (to.data is .pointer p) (if (!p.many and p.elem == e.ty) !p.is_const else return)
+        else return;
+    if (!is_place(e) or b.x.c.span_text(e.span).len == 0) return;
+    const p = addr_of(b, e, .{ .begin = e.span.begin, .end = e.span.end });
+    if (p.ty.data != .pointer or (writes and p.ty.data.pointer.is_const)) return;
+    const at = Span{ .unit = e.span.unit, .begin = e.span.begin, .end = e.span.begin };
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '&{b.x.c.span_text(e.span)}'"), at, "&");
 }
 
 // 要接口的值、给了满足它的东西：&c → &c as Shape，c → &c as Shape。只在那个接口的名字这里看得见、写的是一个简单的式子时给
@@ -3578,6 +3622,23 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     return mismatch(b, e, to);
 }
 
+// total / n、1.5 * n：一边浮点（字面量也算）、一边是整数的变量——说把整数那边转成浮点，带改法；不是这样的给 false
+fn int_beside_float(b: *Body, x: *hir.Expr, y: *hir.Expr, op_span: ast.Span) bool {
+    const n = if (x.ty.is_int()) x else y;
+    const f = if (n == x) y.ty else x.ty;
+    if (!n.ty.is_int() or (!f.is_float() and f.data != .untyped_float)) return false;
+    const old = b.x.c.span_text(n.span);
+    const to = if (f.is_float()) tname(b, f) else "f64";
+    const new = if (old.index_of(" ") == null) fmt.alloc_print(b.al(), $"{old} as {to}")
+        else fmt.alloc_print(b.al(), $"({old}) as {to}");
+    rep(
+        b, "S002", op_span,
+        $"the two sides have different types: {tname(b, x.ty)} and {tname(b, y.ty)} (convert the integer: '{new}')"
+    );
+    if (old.len != 0) b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+    return true;
+}
+
 // 二元运算两边落到同一个类型上（字面量跟着另一边；同符号的窄的加宽）
 // p 是指向数组的指针（不是多个的），数组的元素和切片 s 的一样
 fn array_ptr_of(p: *Type, s: *Type) bool {
@@ -3607,6 +3668,8 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         }
         return true;
     }
+    if ((ta.data == .untyped_float or tb.data == .untyped_float) and int_beside_float(b, x.*, y.*, op_span))
+        return false; // 1.5 * n
     if (ta.is_untyped() or (ta.data == .enum_literal and tb.data != .enum_literal)) { // if (c) .r else prev：.r 照另一边的类型查
         x.* = coerce(b, x.*, tb);
         return !is_err(x.*.ty);
@@ -3687,20 +3750,7 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         member_fix(b, one, if (one == y.*) ta else tb);
         return false;
     }
-    if (ta.is_int() and tb.is_float() or ta.is_float() and tb.is_int()) { // total / n：整数那边转成浮点
-        const n = if (ta.is_int()) x.* else y.*;
-        const old = b.x.c.span_text(n.span);
-        const plain = old.index_of(" ") == null;
-        const new = fmt.alloc_print(
-            b.al(), $"{if (plain) "" else "("}{old}{if (plain) "" else ")"} as {tname(b, if (ta.is_int()) tb else ta)}"
-        );
-        rep(
-            b, "S002", op_span,
-            $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (convert the integer: '{new}')"
-        );
-        if (old.len != 0) b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
-        return false;
-    }
+    if (int_beside_float(b, x.*, y.*, op_span)) return false;
     rep(b, "S002", op_span, $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)}");
     return false;
 }

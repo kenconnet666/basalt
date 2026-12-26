@@ -1,0 +1,81 @@
+import std.core.mem.{Allocator};
+import std.core.collections.{List as ArrayList};
+import std.core.fmt;
+import std.core.mem;
+import std.core.testing;
+import std.core.text.ascii;
+import std.io;
+
+pub const Token = union(enum) {
+    number: f64,
+    ident: []const u8,
+    op: u8,
+    end,
+};
+
+const Tokenizer = struct {
+    src: []const u8,
+    pos: usize = 0,
+
+    pub fn init(src: []const u8) Self {
+        return Self{ .src = src };
+    }
+
+    pub fn next(self: *Self) !Token {
+        while (self.pos < self.src.len and ascii.is_space(self.src[self.pos])) : (self.pos += 1) {}
+        if (self.pos >= self.src.len) return .end;
+        const start = self.pos;
+        const c = self.src[self.pos];
+        switch (c) {
+            in ['0'..'9'] => {
+                while (self.pos < self.src.len and (ascii.is_digit(self.src[self.pos]) or self.src[self.pos] == '.')) self.pos += 1;
+                return Token{ .number = try fmt.parse_float(f64, self.src[start..self.pos]) };
+            },
+            in ['a'..'z'], in ['A'..'Z'], '_' => {
+                while (self.pos < self.src.len and ascii.is_alnum(self.src[self.pos])) self.pos += 1;
+                return .{ .ident = self.src[start..self.pos] };
+            },
+            '+', '-', '*', '/', '(', ')' => {
+                self.pos += 1;
+                return .{ .op = c };
+            },
+            else => return error.UnexpectedCharacter,
+        }
+    }
+};
+
+pub fn tokenize(allocator: Allocator, src: []const u8) ![]Token {
+    var list = ArrayList(Token).init(allocator);
+    errdefer list.deinit();
+    var t = Tokenizer.init(src);
+    while (true) {
+        const tok = try t.next();
+        list.push(tok);
+        if (tok == .end) break;
+    }
+    return list.to_owned_slice();
+}
+
+test "tokenize" {
+    const toks = try tokenize(testing.allocator(), "x1 + 2.5*(y)");
+    defer mem.free(testing.allocator(), toks);
+    try #expect(toks.len == 8 as usize);
+    try #expect(toks[0].ident == "x1");
+    try #expect(toks[2].number == 2.5);
+    try #expect_error(error.UnexpectedCharacter, tokenize(testing.allocator(), "a ? b"));
+}
+
+pub fn main() !void {
+    const allocator = mem.c_allocator();
+    const toks = try tokenize(allocator, "x1 + 2.5*(y)");
+    defer mem.free(allocator, toks);
+    if (!(toks.len == 8)) #panic("assertion failed");
+    for t in toks {
+        switch (t) {
+            .number => |n| io.eprint($"num {n}\n"),
+            .ident => |s| io.eprint($"id {s}\n"),
+            .op => |c| io.eprint($"op {c:c}\n"),
+            .end => {},
+        }
+    }
+}

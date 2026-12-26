@@ -193,6 +193,12 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
         else => {
             _ = tt;
             rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}");
+            const alloc = mem_allocator(b.x.c.w);
+            if (alloc == t) { // thread.spawn(.{}, f, …)（Zig 的写法）：少了前面的分配器
+                const name = visible_allocator(b, t) ?? "mem.c_allocator()";
+                const at = b.at(.{ .begin = n.span.begin, .end = n.span.begin });
+                b.x.c.fix(fmt.alloc_print(b.al(), $"pass '{name}' first"), at, fmt.alloc_print(b.al(), $"{name}, "));
+            }
             return error_expr(b, n.span);
         },
     }

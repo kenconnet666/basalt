@@ -1,0 +1,59 @@
+// 错误处理：抛、接、最后收尾（TypeScript / Java 的写法）
+import std.io;
+import std.core.collections.{HashMap};
+import std.core.mem;
+
+const BankError = error{ InsufficientFunds, UnknownAccount };
+
+const Bank = struct {
+    a: mem.Allocator,
+    accounts: HashMap([]const u8, i64) = .{},
+    log: std.ArrayList([]const u8),
+
+    pub fn init(a: mem.Allocator) Bank {
+        return Bank{ .a = a, .accounts = .{}, .log = std.ArrayList([]const u8).init(a) };
+    }
+
+    pub fn deinit(self: *Bank) void {
+        self.accounts.deinit(self.a);
+        self.log.deinit();
+    }
+
+    pub fn withdraw(self: *Bank, name: []const u8, amount: i64) BankError!i64 {
+        const have = self.accounts.get(name) orelse return error.UnknownAccount;
+        if (have < amount) return BankError.InsufficientFunds;
+        try self.accounts.put(name, have - amount);
+        try self.log.append(name);
+        return have - amount;
+    }
+
+    pub fn transfer(self: *Bank, from: []const u8, to: []const u8, amount: i64) !void {
+        _ = try self.withdraw(from, amount);
+        const have = self.accounts.get(to) orelse {
+            self.accounts.put(from, self.accounts.get(from).? + amount) catch unreachable;
+            return error.UnknownAccount;
+        };
+        try self.accounts.put(to, have + amount);
+    }
+};
+
+pub fn main() !void {
+    var bank = Bank.init(std.heap.page_allocator);
+    defer bank.deinit();
+    try bank.accounts.put("ann", 100);
+    try bank.accounts.put("bob", 20);
+    bank.transfer("ann", "bob", 30) catch |err| {
+        std.debug.print("failed: {s}\n", .{@errorName(err)});
+    };
+    if (bank.withdraw("bob", 500)) |left| {
+        std.debug.print("left {d}\n", .{left});
+    } else |err| switch (err) {
+        error.InsufficientFunds => std.debug.print("not enough\n", .{}),
+        error.UnknownAccount => std.debug.print("who?\n", .{}),
+    }
+    bank.transfer("ann", "zed", 1) catch |e| std.debug.print("{any}\n", .{e});
+    var it = bank.accounts.iterator();
+    var sum: i64 = 0;
+    while (it.next()) |entry| sum += entry.value_ptr.*;
+    std.debug.print("{d} {d}\n", .{ sum, bank.log.items.len });
+}

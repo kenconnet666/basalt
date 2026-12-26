@@ -15,6 +15,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.syntax.doc;
 import .code_index;
+import .from_zig;
 
 // 名字拆成词：下划线分开，小写 / 数字后面的大写开新词（parseJson），连着的大写后面跟小写时最后一个大写开新词（HTTPServer → HTTP Server）；
 // 数字跟着前面的词（Vec2、utf8）。词是 s 的切片
@@ -120,6 +121,10 @@ fn collect(c: *Checker) void {
                 if (v.is_test) c.test_spans.push(c.al(), n.span);
                 if (v.pattern != null) {
                     c.err("S005", c.at(n.span), "destructuring goes inside a function");
+                    continue;
+                }
+                if (from_zig.zig_alias(c, n, v)) { // const Allocator = std.mem.Allocator;：报过了，用它的地方不连着报
+                    add_symbol(c, false, v.name, c.at(v.name_span), .{ .name = v.name, .kind = .alias, .decl = n });
                     continue;
                 }
                 collect_var(c, n, v);

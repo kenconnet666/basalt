@@ -1,0 +1,57 @@
+// 错误处理：抛、接、最后收尾（TypeScript / Java 的写法）
+import std.io;
+import std.core.collections.{HashMap, List};
+import std.core.mem;
+
+const Bank = struct {
+    a: mem.Allocator,
+    accounts: HashMap([]const u8, i64) = .{},
+    log: List([]const u8),
+
+    pub fn init(a: mem.Allocator) Bank {
+        return Bank{ .a = a, .accounts = .{}, .log = List([]const u8).init(a) };
+    }
+
+    pub fn deinit(self: *Bank) void {
+        self.accounts.deinit(self.a);
+        self.log.deinit();
+    }
+
+    pub fn withdraw(self: *Bank, name: []const u8, amount: i64) !i64 {
+        const have = self.accounts.get(name) ?? return error.UnknownAccount;
+        if (have < amount) return error.InsufficientFunds;
+        self.accounts.put(self.a, name, have - amount);
+        self.log.push(name);
+        return have - amount;
+    }
+
+    pub fn transfer(self: *Bank, from: []const u8, to: []const u8, amount: i64) !void {
+        _ = try self.withdraw(from, amount);
+        const have = self.accounts.get(to) ?? {
+            self.accounts.put(self.a, from, self.accounts.get(from).! + amount);
+            return error.UnknownAccount;
+        };
+        self.accounts.put(self.a, to, have + amount);
+    }
+};
+
+pub fn main() !void {
+    var bank = Bank.init(mem.c_allocator());
+    defer bank.deinit();
+    bank.accounts.put(bank.a, "ann", 100);
+    bank.accounts.put(bank.a, "bob", 20);
+    bank.transfer("ann", "bob", 30) catch |err| {
+        io.eprint($"failed: {#error_name(err)}\n");
+    };
+    if (bank.withdraw("bob", 500)) |left| {
+        io.eprint($"left {left}\n");
+    } else |err| switch (err) {
+        error.InsufficientFunds => io.eprint("not enough\n"),
+        error.UnknownAccount => io.eprint("who?\n"),
+    }
+    bank.transfer("ann", "zed", 1) catch |e| io.eprint($"{e:?}\n");
+    var it = bank.accounts.iter();
+    var sum: i64 = 0;
+    while (it.next()) |entry| sum += entry.value;
+    io.eprint($"{sum} {bank.log.items.len}\n");
+}

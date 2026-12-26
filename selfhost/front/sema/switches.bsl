@@ -533,7 +533,7 @@ fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
         if (!is_err(sty))
             rep(
                 b, "S002", at,
-                $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them)"
+                $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them){if (sty.data == .optional) "; an optional is taken apart with 'if (x) |v| … else …'" else ""}"
             );
         s.usable = false;
     }

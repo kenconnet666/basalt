@@ -1,0 +1,44 @@
+// 排序、二分、优先队列、集合、泛型函数（Zig）
+const std = @import("std");
+
+fn lessThan(_: void, a: u32, b: u32) bool {
+    return a < b;
+}
+
+fn maxOf(comptime T: type, items: []const T) ?T {
+    if (items.len == 0) return null;
+    var best = items[0];
+    for (items[1..]) |x| best = @max(best, x);
+    return best;
+}
+
+pub fn main() !void {
+    const gpa = std.heap.page_allocator;
+    var xs = [_]u32{ 5, 1, 4, 2, 3 };
+    std.mem.sort(u32, &xs, {}, lessThan);
+    for (xs, 0..) |x, i| {
+        if (i > 0) std.debug.print(" ", .{});
+        std.debug.print("{}", .{x});
+    }
+    std.debug.print("\n{?}\n", .{maxOf(u32, &xs)});
+    var seen = std.AutoHashMap(u32, void).init(gpa);
+    var names = std.StringHashMap(u32).init(gpa);
+    defer names.deinit();
+    try names.put("a", 1);
+    defer seen.deinit();
+    for ([_]u32{ 1, 2, 2, 3, 3, 3 }) |x| {
+        if (seen.contains(x)) continue;
+        std.debug.print("new {}\n", .{x});
+    }
+    const big: u64 = 1 << 40;
+    const small: u8 = @intCast(big >> 36);
+    const f: f32 = @floatFromInt(small);
+    std.debug.print("{} {d:.1} {}\n", .{ small, f / 3, @as(u8, @truncate(big + 7)) });
+    const s = switch (small) {
+        0...9 => "digit",
+        10, 16 => "ten",
+        else => "more",
+    };
+    std.debug.print("{s} {}\n", .{ s, @sizeOf(u64) });
+    std.debug.assert(xs[0] == 1);
+}

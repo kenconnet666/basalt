@@ -1,0 +1,51 @@
+// 命令行：参数、环境变量、读写文件、目录（Go / Python 的直觉）
+import std.io;
+import std.io.process;
+import std.core.mem;
+import std.core.fmt;
+
+const Options = struct { verbose: bool = false, count: u32 = 1, files: []const []const u8 = &.{} };
+
+fn usage() noreturn {
+    std.debug.print("usage: head [-v] [-n N] file...\n", .{});
+    std.process.exit(2);
+}
+
+fn parse(a: mem.Allocator) !Options {
+    var opts = Options{};
+    const args = try std.process.argsAlloc(a);
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "-v")) {
+            opts.verbose = true;
+        } else if (std.mem.eql(u8, arg, "-n")) {
+            i += 1;
+            if (i >= args.len) usage();
+            opts.count = std.fmt.parseInt(u32, args[i], 10) catch usage();
+        } else if (std.mem.startsWith(u8, arg, "-")) {
+            usage();
+        } else break;
+    }
+    opts.files = args[i..];
+    return opts;
+}
+
+pub fn main() !void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const opts = try parse(a);
+    try std.fs.cwd().writeFile(.{ .sub_path = "demo.txt", .data = "one\ntwo\nthree\n" });
+    const text = try std.fs.cwd().readFileAlloc(a, "demo.txt", 1 << 20);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: u32 = 0;
+    while (lines.next()) |line| {
+        if (n == opts.count + 1) break;
+        n += 1;
+        const upper = try std.ascii.allocUpperString(a, line);
+        std.debug.print("{d}: {s} {s}\n", .{ n, line, upper });
+    }
+    const joined = try std.mem.join(a, ", ", &.{ "a", "b" });
+    std.debug.print("{s} {d}\n", .{ joined, std.mem.indexOf(u8, joined, "b").? });
+}

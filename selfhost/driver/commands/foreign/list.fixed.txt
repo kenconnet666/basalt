@@ -1,0 +1,55 @@
+import std.core.fmt;
+import std.core.mem.{Allocator};
+import std.core.mem;
+import std.io;
+
+pub fn LinkedList(T: type) type {
+    return struct {
+        pub const Node = struct { value: T, next: ?*Node = null };
+
+        head: ?*Node = null,
+        len: usize = 0,
+        allocator: Allocator,
+
+        pub fn init(allocator: Allocator) Self {
+            return .{ .allocator = allocator };
+        }
+
+        pub fn push(self: *Self, value: T) void {
+            const node = mem.create(self.allocator, Node);
+            node.* = .{ .value = value, .next = self.head };
+            self.head = node;
+            self.len += 1;
+        }
+
+        pub fn pop(self: *Self) ?T {
+            const node = self.head ?? return null;
+            defer mem.destroy(self.allocator, node);
+            self.head = node.next;
+            self.len -= 1;
+            return node.value;
+        }
+
+        pub fn deinit(self: *Self) void {
+            while (self.pop()) |_| {}
+        }
+    };
+}
+
+pub fn main() !void {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var list = LinkedList(u32).init(a);
+    defer list.deinit();
+    var i: u32 = 0;
+    while (i < 5) : (i += 1) list.push(i * i);
+    while (list.pop()) |v| io.eprint($"{v} ");
+    io.eprint($"len={list.len}\n");
+    const buf = mem.alloc(a, u8, 16);
+    buf.fill('x');
+    buf[0] = #trunc(u8, list.len + 65);
+    io.eprint($"{buf}\n");
+    const s = fmt.alloc_print(a, $"id-{7:0>3}");
+    io.eprint($"{s} {s == "id-007"}\n");
+}

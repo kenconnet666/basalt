@@ -17,6 +17,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
 import .balance;
+import .zig;
 import .lexer.{Tok, Token, Diags, Fix, tok_text};
 import .ast.{
     Span, Node, Data, Module, Attr, IStringPart, InitItem, PatField, Capture, LambdaParam, Prong,
@@ -134,6 +135,12 @@ fn bracket_delta(k: Tok) i32 {
 const ItemsFor = struct { name: usize, sep: usize, close: usize };
 
 // C 式数数的 for 各段的记号下标：名字；lo、hi 的头一个记号和结束的分号；右括号
+// 一串记号 [from, to)
+const TokenRange = struct { from: usize, to: usize };
+
+// Zig 的 for (xs, 0..) |x, i|：各个序列、两个 | 的下标
+const ZigFor = struct { items: []const TokenRange, bar: usize, end: usize };
+
 const CountingFor = struct {
     name: usize,
     lo: usize,
@@ -479,6 +486,20 @@ const Parser = struct {
             if (depth <= 0) break;
         }
         return depth == 0 and k < self.t.len and self.t[k].kind == .l_brace;
+    }
+
+    // match 值 { 模式 => … }（Rust），现在在 match 上：同一行里有 {，后面不远有 =>
+    fn match_ahead(self: *const Parser) bool {
+        var depth: i32 = 0;
+        var i = self.pos + 1;
+        while (self.t[i].kind not in .{ .eof, .semicolon }) : (i += 1) {
+            if (depth == 0 and self.t[i].kind == .l_brace) break;
+            if (self.t[i].newline_before) return false;
+            depth += bracket_delta(self.t[i].kind);
+        }
+        if (self.t[i].kind != .l_brace or i == self.pos + 1) return false;
+        for k in [i..#min(i + 16, self.t.len)) { if (self.t[k].kind == .fat_arrow) return true; }
+        return false;
     }
 
     // Rust 的 f(x)?（现在在 ? 上）：这条语句往后、这一层里没有配它的 ':'，就不是 ?: 的中间
@@ -914,6 +935,19 @@ const Parser = struct {
         return .{ .title = "remove the declaration", .begin, .end, .text = "" };
     }
 
+    // const Name = error{ … }; 不要了，文件里写着 Name.a 的地方改成 error.a（Name!T 的由 no_error_set 说）
+    fn error_set_uses(self: *Parser, name: []const u8) void {
+        for i in [1 .. self.t.len - 2) {
+            if (self.t[i].kind != .identifier or self.t[i + 1].kind != .dot or self.t[i + 2].kind != .identifier)
+                continue;
+            if (self.t[i - 1].kind == .dot or self.text(i) != name) continue;
+            self.remark(
+                self.span_of(i), "error sets are gone: an error is written 'error.name'",
+                self.written(self.span_of(i), "error")
+            );
+        }
+    }
+
     // error 后面不是 .name（error 已经读过）：当 anyerror 接着解析，后面的照常查
     fn lone_error(self: *Parser, start: usize) *Node {
         const gone = "error sets are gone: just 'return error.name;' and write the return type as '!T'";
@@ -923,7 +957,11 @@ const Parser = struct {
         const names = self.peek(1) == .identifier and (self.peek(2) == .comma or self.peek(2) == .r_brace);
         if (self.cur() == .l_brace and (names or self.glued(self.pos - 1) and self.peek(1) == .r_brace)) {
             self.skip_group(); // error{ a, b }：错误随写随有。后面接着 !T 的由 no_error_set 说
-            if (self.cur() != .bang) self.remark(self.since(start), gone, self.drop_declaration(start));
+            if (self.cur() != .bang) {
+                const drop = self.drop_declaration(start);
+                self.remark(self.since(start), gone, drop);
+                if (drop != null) self.error_set_uses(self.text(start - 2));
+            }
             return any;
         }
         // x is error：检查器说该怎么拆
@@ -1109,21 +1147,34 @@ const Parser = struct {
     // Zig 的内建 @sizeOf(T)：说这里怎么写，照着接着解析；不认识的名字是 null（照平常的报）
     fn from_zig(self: *Parser, start: usize) ?*Node {
         const at = self.cur_span();
-        const how = zig_builtin(self.cur_text()) ?? return null;
         const word = self.cur_text();
-        const said = if (how.said.len != 0) fmt.alloc_print(self.a, $"'{word}' is written {how.said}")
-            else fmt.alloc_print(self.a, $"'{word}(…)' is written '{how.ours}(…)' here");
-        if (how.ours.len == 0) self.error_at(at, said) else self.remark(at, said, self.written(at, how.ours));
+        const how = zig.builtin(word) ?? return null;
+        if (how.cast) { // @intCast(x)、@as(T, x)：换成什么要看目标的类型，检查时报（sema 的 from_zig.bsl）
+            _ = self.advance();
+            const args: []*Node = if (self.cur() == .l_paren) self.args() else &.{};
+            return self.make(self.since(start), .{ .builtin_call = .{ .name = word, .args } });
+        }
+        const said = fmt.alloc_print(
+            self.a,
+            $"'{word}({if (word == "@This") "" else "…"})' is written {if (how.said.len != 0) how.said else fmt.alloc_print(self.a, $"'{how.ours}(…)'")} here"
+        );
+        if (how.ours.len != 0) self.remark(at, said, self.written(at, how.ours));
         _ = self.advance();
+        const quiet = self.silenced;
+        if (how.write.len != 0) self.silenced = true; // 整个换掉的：里面还套着的下一遍再改
         const args: []*Node = if (self.cur() == .l_paren) self.args() else &.{};
+        self.silenced = quiet;
+        if (how.ours == "Self") return self.make(self.since(start), .self_type);
         if (how.ours.len != 0 and how.ours[0] == '#')
             return self.make(self.since(start), .{ .builtin_call = .{ .name = how.ours[1..], .args } });
-        if (how.ours == "Self") return self.make(self.since(start), .self_type);
-        // @as(T, x)、@intCast(x)：当成里面的那个值，后面的照查
-        if (how.ours.len == 0 and args.len == 2 and how.cast)
-            return self.make(self.since(start), .{ .as_expr = .{ .value = args[1], .ty = args[0] } });
-        if (how.cast and args.len == 1) return args[0];
-        return self.make(self.since(start), .error_node);
+        if (how.ours.len != 0) return self.make(self.since(start), .error_node); // mem.copy：换了名字再查
+        const whole = self.since(start);
+        const texts = mem.alloc(self.a, []const u8, args.len);
+        for x, i in args, [0..) { texts[i] = self.src[x.span.begin..x.span.end]; }
+        const new = zig.fill(self.a, how.write, texts);
+        if (how.write.len != 0 and new.len != 0) self.remark(whole, said, self.written(whole, new))
+        else self.error_at(at, said);
+        return self.make(whole, .error_node);
     }
 
     fn attrs(self: *Parser) []Attr {
@@ -1602,10 +1653,37 @@ const Parser = struct {
         d.is_threadlocal = is_threadlocal;
         d.attrs = at;
         if (self.accept(.colon)) d.ty = self.declared_type();
-        if (self.accept(.eq)) d.value = self.expr(0);
+        if (self.accept(.eq)) {
+            if (top and self.cur_text() == "@import") return self.zig_import(start, name);
+            d.value = self.expr(0);
+        }
         if (d.value) |v| self.needs.slices = self.needs.slices or derives_slices(at, v);
         _ = self.expect(.semicolon);
         return self.make(self.since(start), .{ .var_decl = d });
+    }
+
+    // const std = @import("std");、const util = @import("util.zig");、const Point = @import("geo.zig").Point;（Zig）：
+    // std 这一行去掉（用到的模块各自 import），别的换成 import
+    fn zig_import(self: *Parser, start: usize, name: []const u8) ?*Node {
+        const said = "a module is brought in with 'import' at the top of the file: 'import std.io;' (names from it: 'import std.io.{println};')";
+        const from = self.pos + 2; // 路径那个字符串
+        while (self.cur() not in .{ .semicolon, .eof } and (self.pos < from or !self.newline_before()))
+            _ = self.advance();
+        _ = self.accept(.semicolon);
+        const whole = self.since(start);
+        const path = if (from < self.pos and self.t[from].kind == .string_lit) self.text(from).trim_chars("\"") else "";
+        const rest = self.src[self.t[#min(from + 2, self.pos)].begin..whole.end].trim_end().strip_suffix(";") ?? ""; // .Point
+        const file = path.strip_suffix(".zig") ?? "";
+        var new = "";
+        if (file.len != 0 and !file.contains("..")) {
+            const module = file.replace(self.a, "/", ".");
+            const last = module[(if (module.last_index_of(".")) |i| i + 1 else 0)..];
+            if (rest.len == 0 and last == name) new = fmt.alloc_print(self.a, $"import .{module};");
+            if (rest.len > 1 and rest[1..] == name) new = fmt.alloc_print(self.a, $"import .{module}.{{{name}}};");
+        }
+        if (new.len != 0 or (path == "std" and rest.len == 0)) self.remark(whole, said, self.written(whole, new))
+        else self.error_at(whole, said);
+        return self.make(whole, .error_node);
     }
 
     // const { x, y: w } = p、const [a, b] = v（JS）、const (a, b) = t（Rust、Swift）：说解构在这里怎么写，照它的意思接着解析
@@ -1776,6 +1854,18 @@ const Parser = struct {
                 p.ty = self.declared_type();
             }
             if (self.accept(.eq)) p.value = self.expr(0);
+            if (p.ty) |t| {
+                if (t.data == .ident and t.data.ident == "void") { // fn less(_: void, a: u32, b: u32)（Zig 的比较函数）
+                    const comma = self.cur() == .comma;
+                    const end = if (comma) self.span_of(self.pos + 1).begin else t.span.end;
+                    self.remark(
+                        p.span.to(t.span), "a parameter of type 'void' carries nothing: leave it out",
+                        .{ .title = "remove it", .begin = p.span.begin, .end, .text = "" }
+                    );
+                    if (comma) _ = self.advance();
+                    continue;
+                }
+            }
             out.push(p);
             if (!self.another(self.param_ahead())) break;
         }
@@ -2178,7 +2268,7 @@ const Parser = struct {
                 }
             },
             .annotation => { // 局部变量、循环的属性：@align(64) var buf、@unroll(4) for (…)
-                if (zig_builtin(self.cur_text()) != null) { // @memcpy(a, b);
+                if (zig.builtin(self.cur_text()) != null) { // @memcpy(a, b);
                     const e = self.assign_expr();
                     _ = self.expect(.semicolon);
                     return e;
@@ -2289,7 +2379,77 @@ const Parser = struct {
     // ------------------------------------------------------------ 表达式
 
     fn expr(self: *Parser, flags: u32) *Node {
-        return self.binary(1, flags);
+        const start = self.pos;
+        const e = self.binary(1, flags);
+        return if (self.cur() == .question
+            and self.peek(1) != .colon
+            and !self.passes_up()) self.ternary(start, e, flags)
+            else e;
+    }
+
+    // c ? a : b（C、JavaScript 的写法），现在在 ? 上：报一条、带改法，照 if (c) a else b 接着解析
+    fn ternary(self: *Parser, start: usize, cond: *Node, flags: u32) *Node {
+        const test = self.src[self.t[start].begin..self.t[self.pos - 1].end];
+        const quiet = self.silenced;
+        _ = self.advance();
+        const from = self.pos;
+        self.silenced = true; // 里面还套着的一起改
+        const then = self.expr(flags);
+        const then_text = self.ternary_text(from, self.pos);
+        if (self.cur() != .colon) {
+            self.silenced = quiet;
+            self.error_at(self.span_of(from - 1), "there's no '?:' here: write 'if (cond) a else b'");
+            return cond;
+        }
+        _ = self.advance();
+        const to = self.pos;
+        const otherwise = self.expr(flags);
+        self.silenced = quiet;
+        const whole = Span{ .begin = self.t[start].begin, .end = self.t[self.pos - 1].end };
+        const wrapped = self.t[start].kind == .l_paren and self.closes_at(start) == from - 2;
+        const text = fmt.alloc_print(
+            self.a,
+            $"if {if (wrapped) "" else "("}{test}{if (wrapped) "" else ")"} {then_text} else {self.ternary_text(to, self.pos)}"
+        );
+        self.remark(whole, "there's no '?:' here: write 'if (cond) a else b'", self.written(whole, text));
+        return self.make(whole, .{ .if_expr = .{
+            .cond, .then, .otherwise, .capture = null, .else_capture = null
+        } });
+    }
+
+    // 记号 [from, to) 的文字；里面最外层还有 ?: 的也改过来
+    fn ternary_text(self: *const Parser, from: usize, to: usize) []const u8 {
+        const text = self.src[self.t[from].begin..self.t[to - 1].end];
+        var depth: i32 = 0;
+        var ask: usize = 0;
+        var open: usize = 0;
+        for i in [from..to) {
+            depth += bracket_delta(self.t[i].kind);
+            if (depth != 0) continue;
+            if (self.t[i].kind == .question) {
+                if (ask == 0) ask = i;
+                open += 1;
+            } else if (self.t[i].kind == .colon and ask != 0) {
+                open -= 1;
+                if (open == 0)
+                    return fmt.alloc_print(
+                        self.a,
+                        $"if ({self.src[self.t[from].begin..self.t[ask - 1].end]}) {self.ternary_text(ask + 1, i)} else {self.ternary_text(i + 1, to)}"
+                    );
+            }
+        }
+        return text;
+    }
+
+    // 第 i 个记号是左括号：配它的在第几个
+    fn closes_at(self: *const Parser, i: usize) usize {
+        var depth: i32 = 0;
+        var k = i;
+        while (self.t[k].kind != .eof) : (k += 1) {
+            depth += bracket_delta(self.t[k].kind);
+            if (depth == 0) return k;
+        }
+        return k;
     }
 
     // not 只在同一行的 not in 里当关键字。查询的 from … in 仍由 query 处理。
@@ -2359,7 +2519,18 @@ const Parser = struct {
         }
         // Fn(A) R 当值（const Task = Fn() !void;、List(Fn() !void)）：按类型解析，不然 Fn() 成了调用、后面的 !R 成了错误集
         var lhs = if (self.is_ident("Fn") and self.peek(1) == .l_paren) self.fn_type(true) else self.as_expr(flags);
-        if (self.macro_call()) |how| return self.unsupported(start, how);
+        if (self.macro_call()) |how| {
+            const name = self.text(self.pos - 1);
+            if (name in .{ "println", "print", "eprintln", "eprint" }) { // println!("{}", x)：换了名字，格式串由检查器接着改
+                const at = self.span_of(self.pos - 1).to(self.cur_span());
+                self.remark(at, how, self.written(at, fmt.alloc_print(self.a, $"io.{name}")));
+                self.silenced = true;
+                const n = self.unsupported(start, how);
+                self.silenced = false;
+                return self.make(n.span, .error_node);
+            }
+            return self.unsupported(start, how);
+        }
         if (self.cur() == .bang and !self.newline_before() and !self.bang_word()) lhs = self.no_error_set(start); // !T 当值
         return self.binary_rest(lhs, start, min_prec, flags);
     }
@@ -3501,6 +3672,7 @@ const Parser = struct {
     // for 的数据源：区间只能写明两端的括号（[lo..hi]、[lo..hi)、[lo..)），用户 2026-12-17 定；不带括号的 lo..hi 只是切片的下标
     fn loop_range(self: *Parser, flags: u32) *Node {
         if (self.interval_ahead()) return self.interval(false);
+        const from = self.pos;
         const lo = self.expr(flags);
         if (self.cur() != .dot2 and self.cur() != .dot2_eq) return lo;
         // 0..3、0..=3（别的语言的写法）：报一条、带改法，照 [0..3) / [0..3] 接着解析，循环体照常查
@@ -3508,14 +3680,18 @@ const Parser = struct {
         const takes_end = self.cur() == .dot2_eq;
         _ = self.advance();
         var hi: ?*Node = null;
+        const to = self.pos;
         if (self.cur() != .comma and self.cur() != .l_brace and self.cur() != .r_paren) hi = self.expr(flags);
         const inclusive = takes_end and hi != null;
-        const whole = Span{ .begin = lo.span.begin, .end = if (hi) |h| h.span.end else dots.end };
-        const hi_text = if (hi) |h| self.src[h.span.begin..h.span.end] else "";
+        // 照记号取：套着括号的（0..(n - 1)）节点的位置不带括号
+        const whole = Span{ .begin = self.t[from].begin, .end = self.t[self.pos - 1].end };
+        const hi_text = if (hi != null) self.src[self.t[to].begin..whole.end] else "";
         const close = if (inclusive) "]" else ")";
         self.remark(
             dots, "write the range with brackets: '[lo..hi)' leaves hi out, '[lo..hi]' takes it, '[lo..)' has no end",
-            self.written(whole, fmt.alloc_print(self.a, $"[{self.src[lo.span.begin..lo.span.end]}..{hi_text}{close}"))
+            self.written(
+                whole, fmt.alloc_print(self.a, $"[{self.src[whole.begin..dots.begin].trim()}..{hi_text}{close}")
+            )
         );
         return self.make(whole, .{ .range = .{ .lo, .hi, .open_left = false, .inclusive } });
     }
@@ -3643,6 +3819,58 @@ const Parser = struct {
         };
     }
 
+    // Zig 的 for (xs, 0..) |x, i|，现在在 ( 上：各个序列、后面的 | 在哪。序列和名字个数对不上的是 null
+    fn zig_for(self: *Parser) ?ZigFor {
+        @allow(.deinit) // 从 self.a（区）分配
+        var items = List(TokenRange).init(self.a);
+        var depth: i32 = 0;
+        var from = self.pos + 1;
+        var i = self.pos;
+        while (self.t[i].kind != .eof) : (i += 1) {
+            const k = self.t[i].kind;
+            if (k == .semicolon) return null;
+            depth += bracket_delta(k);
+            if (depth == 0 or (depth == 1 and k == .comma)) {
+                if (i > from) items.push(.{ .from, .to = i });
+                from = i + 1;
+            }
+            if (depth == 0) break;
+        }
+        const bar = i + 1;
+        if (items.items.len == 0 or bar >= self.t.len or self.t[bar].kind != .pipe) return null;
+        var names: usize = 1;
+        var end = bar + 1;
+        while (self.t[end].kind in .{ .identifier, .star, .comma }) : (end += 1) {
+            if (self.t[end].kind == .comma) names += 1;
+        }
+        if (self.t[end].kind != .pipe or end == bar + 1 or names != items.items.len) return null;
+        return .{ .items = items.items, .bar, .end };
+    }
+
+    // for (xs, 0..n) |x, i| 改成 x, i in xs, [0..n)
+    fn zig_for_text(self: *const Parser, z: ZigFor) []const u8 {
+        @allow(.deinit) // 同上
+        var out = List(u8).init(self.a);
+        out.append_slice(self.src[self.t[z.bar].end..self.t[z.end].begin].trim());
+        out.append_slice(" in ");
+        for x, n in z.items, [0..) {
+            if (n != 0) out.append_slice(", ");
+            const text = self.src[self.t[x.from].begin..self.t[x.to - 1].end];
+            var depth: i32 = 0;
+            var dots: usize = 0;
+            for i in [x.from..x.to) {
+                depth += bracket_delta(self.t[i].kind);
+                if (depth == 0 and self.t[i].kind == .dot2) dots = i;
+            }
+            if (dots == 0) { out.append_slice(text); continue; }
+            const hi = if (dots + 1 < x.to) self.src[self.t[dots + 1].begin..self.t[x.to - 1].end] else "";
+            out.append_slice(fmt.alloc_print(
+                self.a, $"[{self.src[self.t[x.from].begin..self.t[dots].begin].trim()}..{hi})"
+            ));
+        }
+        return out.items;
+    }
+
     fn is_one(self: *const Parser, at: usize) bool {
         return self.t[at].kind == .int_lit and self.text(at) == "1";
     }
@@ -3687,6 +3915,29 @@ const Parser = struct {
                     if (counted) "the index comes from a second sequence, side by side with the items: 'for x, i in xs, [0..) { … }'"
                     else "a loop takes one name per sequence, not a pair: a map gives one item holding both, 'for e in m { … e.key … e.value … }'; an index comes from a second sequence, 'for x, i in xs, [0..) { … }'"
                 );
+            }
+            if (self.zig_for()) |z| {
+                const old = self.silenced;
+                self.silenced = true; // 里面的 0..n 一起改掉了，不另报
+                for x in z.items {
+                    self.pos = x.from;
+                    operands.push(self.loop_range(0));
+                }
+                self.silenced = old;
+                self.pos = z.bar + 1;
+                while (self.cur() != .pipe) {
+                    var cap = Capture{};
+                    self.capture_item(&cap);
+                    caps.push(cap);
+                    if (!self.accept(.comma)) break;
+                }
+                const whole = self.span_of(start + 1).to(self.cur_span());
+                _ = self.advance();
+                self.remark(
+                    whole, "a loop is written 'for x in xs { … }', with an index 'for x, i in xs, [0..) { … }'",
+                    self.written(whole, self.zig_for_text(z))
+                );
+                return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), false);
             }
             const c = self.counting_for()
                 ?? return self.reject_block(
@@ -3888,7 +4139,7 @@ const Parser = struct {
                     return self.unsupported(
                         start, "'inline for' isn't part of basalt: iterate over the reflection result directly"
                     );
-                if (self.is_ident("match") and self.peek(1) == .l_paren and self.brace_after_group(self.pos + 1)) {
+                if (self.is_ident("match") and self.match_ahead()) { // 值没套括号的由 switch 的条件说
                     self.remark(s, "'match' is written 'switch' here", self.written(s, "switch")); // 照 switch 接着解析
                     self.t[self.pos].kind = .kw_switch;
                     return self.switch_expr(start, "");
@@ -4591,43 +4842,4 @@ pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *D
 fn parse_from(a: mem.Allocator, text: []const u8, toks: []Token, diags: *Diags, unbalanced: bool) Module {
     var p = Parser{ .a, .src = text, .t = toks, .diags, .unbalanced };
     return p.run();
-}
-
-// ---------------------------------------------------------------- 测试
-
-// 一个 Zig 的内建在这里怎么写：ours 是能直接换上的名字（'#size_of'、Self），没有的只说（said 里写着整个写法）；cast 是转换
-const FromZig = struct { said: []const u8, ours: []const u8 = "", cast: bool = false };
-
-fn zig_builtin(word: []const u8) ?FromZig {
-    const same = switch (word) {
-        "@TypeOf" => "#TypeOf", "@sizeOf" => "#size_of", "@alignOf" => "#align_of", "@offsetOf" => "#offset_of",
-        "@bitSizeOf" => "#bits", "@typeName" => "#type_name", "@tagName" => "#tag_name", "@errorName" => "#error_name",
-        "@field" => "#field", "@hasField" => "#has_field", "@hasDecl" => "#has_decl", "@unionInit" => "#union_init",
-        "@intFromPtr" => "#int_from_ptr", "@min" => "#min", "@max" => "#max", "@abs" => "#abs", "@sqrt" => "#sqrt",
-        "@sin" => "#sin", "@cos" => "#cos", "@tan" => "#tan", "@exp" => "#exp", "@exp2" => "#exp2", "@log" => "#log",
-        "@log2" => "#log2", "@log10" => "#log10", "@floor" => "#floor", "@ceil" => "#ceil", "@round" => "#round",
-        "@ctz" => "#ctz", "@clz" => "#clz", "@popCount" => "#pop_count", "@byteSwap" => "#byte_swap",
-        "@bitReverse" => "#bit_reverse", "@panic" => "#panic", "@trap" => "#trap", "@breakpoint" => "#breakpoint",
-        "@src" => "#src", "@returnAddress" => "#return_address", "@frameAddress" => "#frame_address",
-        "@embedFile" => "#embed_file", "@compileError" => "#compile_error", "@setEvalBranchQuota" => "#eval_quota",
-        "@This" => "Self",
-        else => ""
-    };
-    if (same.len != 0) return .{ .said = if (same == "Self") "'Self' here" else "", .ours = same }; // 只是换个名字的，说的时候再拼
-    return switch (word) {
-        "@as", "@intCast", "@floatCast", "@floatFromInt", "@intFromFloat", "@ptrCast", "@alignCast", "@enumFromInt",
-        "@intFromEnum", "@intFromBool" => .{
-            .said = "'x as T' here (debug builds check that the value fits)",
-            .cast = true
-        },
-        "@truncate" => .{ .said = "'#trunc(T, x)' here", .cast = true },
-        "@bitCast" => .{ .said = "'#bit_cast(T, x)' here", .cast = true },
-        "@constCast" => .{ .said = "'#const_cast(p)' here", .cast = true },
-        "@ptrFromInt" => .{ .said = "'#ptr_from_int(T, n)' here" },
-        "@memcpy" => .{ .said = "'mem.copy(to, from)' here" },
-        "@memset" => .{ .said = "'xs.fill(value)' here" },
-        "@divTrunc", "@divExact" => .{ .said = "'a / b' here (toward zero)" },
-        "@rem" => .{ .said = "'a % b' here (the sign of a)" },
-        else => null
-    };
 }

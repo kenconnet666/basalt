@@ -5,7 +5,7 @@ import std.core.mem;
 import std.core.collections.{List};
 
 fn macros(n: i32) void {
-    println!("n = {}", n); // #error(S005): there are no macros here ('println!'): printing is 'io.println($"n = {n}")' (import std.io)
+    println!("n = {}", n); // #error(P001): there are no macros here ('println!'): printing is 'io.println($"n = {n}")' (import std.io)
     const v = vec![1, 2, 3]; // #error(S005): there are no macros here ('vec!'): a list that grows is 'List(T).init(a)'
     assert!(n == 1); // #error(S005): there are no macros here ('assert!'): a check is 'if (!cond) #panic("…")' (in a test, 'try #expect(cond)')
     _ = v;

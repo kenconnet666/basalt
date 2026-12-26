@@ -122,13 +122,13 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         const pkg = load.package_dir_of(al, full);
         roots.push(al, if (pkg.len != 0) pkg else io.path.parent(full));
     }
-    // 改完再查一遍，到没有可改的为止（最多 8 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来；
+    // 改完再查一遍，到没有可改的为止（最多 16 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来；
     // 换了名字以后新露出来的也接着改（Map<string, int>：尖括号、Map、补 import、string 和 int 各要一遍）
     var done: RawList(Fixed) = .{};
     defer done.deinit(al);
     var failed = false;
     var round: usize = 0;
-    while (round < 8) : (round += 1) {
+    while (round < 16) : (round += 1) {
         var got = Fixes{ .al, .only = only.items, .guesses, .roots = roots.items };
         for p in paths.items {
             _ = build.build(a, p, .{
@@ -170,7 +170,7 @@ fn apply_fixes(al: mem.Allocator, got: *Fixes, check: bool, done: *RawList(Fixed
                 if (last.begin == e.begin and last.end == e.end and last.text == e.text) continue; // 同样的
                 if (e.begin < last.end) continue; // 和前一处重叠
             }
-            keep.push(e);
+            keep.push(if (e.text.len == 0) whole_line(f.text, e) else e);
         }
         if (keep.items.len == 0) continue;
         var ed = Edits.init(f.text); // 一次套上（排好、不重叠的）
@@ -197,6 +197,22 @@ fn apply_fixes(al: mem.Allocator, got: *Fixes, check: bool, done: *RawList(Fixed
         if (!seen) done.push(al, .{ .shown, .count = keep.items.len });
     }
     return applied;
+}
+
+// 去掉的正好是整行的内容：连这一行一起去掉；去掉以后上下都是空行的，去掉一条
+fn whole_line(text: []const u8, e: FileEdit) FileEdit {
+    var begin = e.begin;
+    while (begin > 0 and text[begin - 1] in .{ ' ', '\t' }) begin -= 1;
+    if (begin > 0 and text[begin - 1] != '\n') return e;
+    const end = e.end + text[e.end..].line_end(0);
+    if (text[e.end..end].trim().len != 0 or end >= text.len) return e;
+    var out = e;
+    out.begin = begin;
+    out.end = end + 1;
+    const after = text[out.end..];
+    const above = begin == 0 or text[0..begin].ends_with("\n\n");
+    if (above and after.starts_with("\n")) out.end += 1;
+    return out;
 }
 
 const FileEdit = struct { begin: usize, end: usize, text: []const u8, title: []const u8 };
@@ -819,7 +835,7 @@ test "basalt fix --guesses：switch 漏的分支补上（先写 #panic(\"todo\")
         \\pub fn main() void {
         \\    var n = 3;
         \\    n += 1;
-        \\    var x = 1.5;
+        \\    var x = 1;
         \\    x += 1;
         \\    io.println($"{name(.red)} {area(.none)} {load(n)} {x}");
         \\}
@@ -854,7 +870,7 @@ test "basalt fix --guesses：switch 漏的分支补上（先写 #panic(\"todo\")
         \\pub fn main() void {
         \\    var n: i32 = 3;
         \\    n += 1;
-        \\    var x: f64 = 1.5;
+        \\    var x: i32 = 1;
         \\    x += 1;
         \\    io.println($"{name(.red)} {area(.none)} {load(n):?} {x}");
         \\}
@@ -2362,4 +2378,151 @@ test "basalt fix：切片、数组用 == 比的改成 eql，字符串用 < 比�
         \\
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}
+
+test "basalt fix：照 Zig、Rust、Python 的习惯写的一个程序，一次调用改到能编——for (xs, 0..) |x, i|、格式串加元组、[_]T{0} ** n、match、m[k] += 1、m.items()、.iter().map、reduce" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{HashMap, List};
+        \\
+        \\const Entry = struct { word: []const u8, n: u32, share: f64 = 0 };
+        \\
+        \\fn Grid(comptime R: usize, comptime C: usize) type {
+        \\    return struct {
+        \\        cells: [R][C]f64 = [_][C]f64{[_]f64{0} ** C} ** R,
+        \\
+        \\        pub fn show(self: *const Self) void {
+        \\            for (self.cells) |row| {
+        \\                for (row, 0..) |x, i| io.print("{s}{d:.1}", .{ if (i == 0) "" else " ", x });
+        \\                io.println("", .{});
+        \\            }
+        \\        }
+        \\    };
+        \\}
+        \\
+        \\fn each(xs: []const u32, f: fn(u32) void) void {
+        \\    for (0..xs.len) |i| f(xs[i]);
+        \\}
+        \\
+        \\fn kind(n: u32) []const u8 {
+        \\    return match n % 3 { 0 => "fizz", _ => "other" };
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    const a = mem.page_allocator;
+        \\    var counts: HashMap([]const u8, u32) = .{};
+        \\    defer counts.deinit(a);
+        \\    for word in "to be or not to be".split(" ").collect(a) {
+        \\        counts[word] += 1;
+        \\    }
+        \\    counts["end"] = 5;
+        \\    var all = List(Entry).init(a);
+        \\    defer all.deinit();
+        \\    for k, v in counts.items() { all.push(.{ .word = k, .n = v }); }
+        \\    var total: usize = 0;
+        \\    for n in counts.values() { total += n; }
+        \\    all.items.sort(|x, y| => x.n > y.n);
+        \\    for e, i in all.items[0..1] { io.println("{}: {s} {d:>3} {d:.2}", .{ i, e.word, e.n, 1.5 * total }); }
+        \\    var g = Grid(2, 2){};
+        \\    g.cells[1][0] = 2.5;
+        \\    g.show();
+        \\    const xs = [_]u32{ 3, 4 };
+        \\    each(xs, |x| => io.print("{s} {x:0>4} {any}\n", .{ kind(x), x, x }));
+        \\    const sum = xs.iter().map(|x| => x * 2).reduce(0 as u32, |h, x| => h + x);
+        \\    var line: [4]u8 = .{0} ** 4;
+        \\    line[0] = 'a';
+        \\    io.println($"{sum:#x} {line[0]:c} {if (line[0].is_alphabetic()) "letter" else "?"}");
+        \\    for _ in 0..(xs.len - 1) { io.println("end"); }
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{HashMap, List};
+        \\import std.core.seq;
+        \\import std.core.text.ascii;
+        \\
+        \\const Entry = struct { word: []const u8, n: u32, share: f64 = 0 };
+        \\
+        \\fn Grid(comptime R: usize, comptime C: usize) type {
+        \\    return struct {
+        \\        cells: [R][C]f64 = #zero([R][C]f64),
+        \\
+        \\        pub fn show(self: *const Self) void {
+        \\            for row in self.cells {
+        \\                for x, i in row, [0..) { io.print($"{if (i == 0) "" else " "}{x:.1}"); }
+        \\                io.println("");
+        \\            }
+        \\        }
+        \\    };
+        \\}
+        \\
+        \\fn each(xs: []const u32, f: Fn(u32) void) void {
+        \\    for i in [0..xs.len) { f(xs[i]); }
+        \\}
+        \\
+        \\fn kind(n: u32) []const u8 {
+        \\    return switch (n % 3) { 0 => "fizz", else => "other" };
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    const a = mem.c_allocator();
+        \\    var counts: HashMap([]const u8, u32) = .{};
+        \\    defer counts.deinit(a);
+        \\    for word in seq.of("to be or not to be".split(" ")).collect(a).items {
+        \\        counts.get_or_put(a, word, 0).* += 1;
+        \\    }
+        \\    counts.put(a, "end", 5);
+        \\    var all = List(Entry).init(a);
+        \\    defer all.deinit();
+        \\    for .{ .key = k, .value = v } in counts { all.push(.{ .word = k, .n = v }); }
+        \\    var total: usize = 0;
+        \\    for .{ .value = n } in counts { total += n; }
+        \\    all.items.sort_by(|x, y| => x.n > y.n);
+        \\    for e, i in all.items[0..1], [0..) { io.println($"{i}: {e.word} {e.n:>3} {1.5 * total as f64:.2}"); }
+        \\    var g = Grid(2, 2){};
+        \\    g.cells[1][0] = 2.5;
+        \\    g.show();
+        \\    const xs = [_]u32{ 3, 4 };
+        \\    each(&xs, |x| => io.print($"{kind(x)} {x:0>4x} {x:?}\n"));
+        \\    const sum = seq.items(&xs).map(|x| => x * 2).fold(0 as u32, |h, x| => h + x);
+        \\    var line: [4]u8 = #zero([4]u8);
+        \\    line[0] = 'a';
+        \\    io.println($"0x{sum:x} {line[0]:c} {if (ascii.is_alpha(line[0])) "letter" else "?"}");
+        \\    for _ in [0..(xs.len - 1)) { io.println("end"); }
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}
+
+// 整个的程序：foreign/ 里改之前、改之后各一份（.txt：不当模块读）。改法变了就拿 basalt fix 重新跑一遍、看过再存
+const foreign = [_][3][]const u8{
+    .{ "csv", #embed_file("foreign/csv.txt"), #embed_file("foreign/csv.fixed.txt") },
+    .{ "machine", #embed_file("foreign/machine.txt"), #embed_file("foreign/machine.fixed.txt") },
+    .{ "matrix", #embed_file("foreign/matrix.txt"), #embed_file("foreign/matrix.fixed.txt") },
+    .{ "account", #embed_file("foreign/account.txt"), #embed_file("foreign/account.fixed.txt") },
+    .{ "jobs", #embed_file("foreign/jobs.txt"), #embed_file("foreign/jobs.fixed.txt") },
+    .{ "shapes", #embed_file("foreign/shapes.txt"), #embed_file("foreign/shapes.fixed.txt") },
+    .{ "cli", #embed_file("foreign/cli.txt"), #embed_file("foreign/cli.fixed.txt") },
+    .{ "pq", #embed_file("foreign/pq.txt"), #embed_file("foreign/pq.fixed.txt") },
+    .{ "tok", #embed_file("foreign/tok.txt"), #embed_file("foreign/tok.fixed.txt") },
+    .{ "list", #embed_file("foreign/list.txt"), #embed_file("foreign/list.fixed.txt") }
+};
+
+test "basalt fix：照 Zig、Rust 写的十个程序（分组统计、虚拟机、矩阵、记账、线程、接口、命令行、排序、分词器、泛型链表），一次调用改到能编" {
+    const a = testing.allocator();
+    for x in foreign {
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        const al = arena.allocator();
+        const got = try run_fix(a, al, x[1].replace(al, "\r\n", "\n"), true);
+        if (got != x[2].replace(al, "\r\n", "\n")) io.eprintln($"foreign/{x[0]}.txt:\n{got}");
+        try #expect(got == x[2].replace(al, "\r\n", "\n"));
+    }
 }

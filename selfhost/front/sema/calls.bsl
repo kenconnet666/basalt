@@ -11,6 +11,7 @@ import .hir;
 import .guesses;
 import .types;
 import .spelling;
+import .from_zig;
 import .code_index;
 
 // ---------------------------------------------------------------- 调用：函数、方法（经值的自动取地址）、参数的默认值
@@ -151,7 +152,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         },
         .field => |f| {
             if (module_named(b.ctx(), f.base)) |m| { // geo.area(…)
-                const s = module_member(b.x, m, f.base, f.name, f.name_span, false) ?? return call_failed(b, n, c);
+                const s = module_member(b.x, m, f.base, f.name, f.name_span, true) ?? {
+                    if (!from_zig.zig_call(b, n, c)) _ = module_member(b.x, m, f.base, f.name, f.name_span, false);
+                    return call_failed(b, n, c);
+                };
                 if (s.kind == .type) {
                     rep(
                         b, "S011", c.callee.span,
@@ -167,6 +171,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 const func = s.func ?? return call_failed(b, n, c);
                 return call_direct(b, n, func, null, c);
             }
+            const path = n_text(b, c.callee.span); // std.mem.eql(u8, a, b)、fs.cwd().openFile(p, .{})
+            if ((path.starts_with("std.") or path.starts_with("fs.cwd()")) and from_zig.zig_call(b, n, c))
+                return call_failed(b, n, c);
             if (as_type_name(b.ctx(), f.base)) |t| return static_call(b, n, t, f, c);
             const base = field_base(b, c.callee, f);
             if (is_err(base.ty)) {
@@ -222,55 +229,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                         return e;
                     }
                 }
-                // 切片上的方法来自 std（std.core.text.str、std.core.collections.slice）：程序一个 std.core 的模块都没 import 时它们不在
-                const no_std = (base.ty.data == .slice
-                    and std_decl(b.x.c.w, "std.core.collections.slice", "contains") == null) or
-                    ((base.ty.data == .int or base.ty.data == .float)
-                        and !base.ty.is_untyped()
-                        and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
-                const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)"
-                    else "";
-                if (unwrap_elsewhere(b, n, base, f, c)) { // unwrap()、unwrap_or(x)、is_some()……：这里是运算符
-                } else if (base.ty.data == .optional) { // 可空的值、可能出错的值上调方法：差的是先取出里面的值（同取字段时的说法）
-                    rep(
-                        b, "S002", f.name_span,
-                        $"this is {tname(b, base.ty)}: write '?.{f.name}(…)' (null when it's empty) or '.!.{f.name}(…)'"
-                    );
-                    offer_unwrap(b, base.ty, f.name, f.name_span);
-                } else if (base.ty.data == .error_union) {
-                    rep(b, "S002", f.name_span, $"{wrapped_error(b, base.ty, f.name)}");
-                    offer_unwrap(b, base.ty, f.name, f.name_span);
-                } else if (through_pointer(b, base.ty, f.name, f.name_span, true)) { // 指着切片、指针的指针：先写 .*
-                } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
-                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
-                    const at = b.at(f.name_span);
-                    if (how.starts_with("one byte") and c.args.len == 0) if (spelling.ascii_name(f.name)) |own| {
-                        // c.is_digit() → ascii.is_digit(c)
-                        const new = fmt.alloc_print(b.al(), $"ascii.{own}({b.x.c.span_text(b.at(f.base.span))})");
-                        fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
-                    };
-                    if (how.starts_with("the length") and c.args.len == 0) // xs.length() → xs.len
-                        b.x.c.fix(
-                            "write '.len'",
-                            .{ .unit = at.unit, .begin = at.begin, .end = b.at(n.span).end },
-                            "len"
-                        );
-                } else if (spelling.on_iterator(t, f.name)) |how| {
-                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
-                } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
-                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
-                } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |x| {
-                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {x.how}");
-                    var it = x;
-                    it.by_ref = x.by_ref and base.ty.data != .pointer; // 手里已经是指针的不用再取地址
-                    spelling.offer_function(b.x.c, n, &f, &it, c.args.len);
-                } else if (!on_items(b, t, f, true)) {
-                    const like = spelling.of_member(b.x.c, t, f.name, false);
-                    if (like.len != 0 or !on_items(b, t, f, false))
-                        spelling.rep_like(
-                            b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name, like
-                        );
-                }
+                no_method(b, n, c, f, base, t);
                 code_index.index_guessed_member(b, f.name_span, t, f.name, .method);
                 return call_failed(b, n, c);
             }
@@ -299,6 +258,91 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         },
         else => return call_value(b, n, check(b, c.callee, null), c.args), // f(x)：Fn / *fn 的值
     }
+}
+
+// base（类型 t，指针的是指着的那个）上没有方法 f：别的语言里的叫法、差的一层、拼错了……说清，能换的带改法
+fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *hir.Expr, t: *Type) void {
+    // 切片上的方法来自 std（std.core.text.str、std.core.collections.slice）：程序一个 std.core 的模块都没 import 时它们不在
+    const no_std = (base.ty.data == .slice
+        and std_decl(b.x.c.w, "std.core.collections.slice", "contains") == null) or
+        ((base.ty.data == .int or base.ty.data == .float)
+            and !base.ty.is_untyped()
+            and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
+    const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)"
+        else "";
+    if (called_later(b, base.ty, f)) { // testing.allocator.free(x)：少了调它的括号
+    } else if (unwrap_elsewhere(b, n, base, f, c)) { // unwrap()、unwrap_or(x)、is_some()……：这里是运算符
+    } else if (base.ty.data == .optional) { // 可空的值、可能出错的值上调方法：差的是先取出里面的值（同取字段时的说法）
+        rep(
+            b, "S002", f.name_span,
+            $"this is {tname(b, base.ty)}: write '?.{f.name}(…)' (null when it's empty) or '.!.{f.name}(…)'"
+        );
+        offer_unwrap(b, base.ty, f.name, f.name_span);
+    } else if (base.ty.data == .error_union) {
+        rep(b, "S002", f.name_span, $"{wrapped_error(b, base.ty, f.name)}");
+        offer_unwrap(b, base.ty, f.name, f.name_span);
+    } else if (through_pointer(b, base.ty, f.name, f.name_span, true)) { // 指着切片、指针的指针：先写 .*
+    } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
+        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
+        const at = b.at(f.name_span);
+        if (how.starts_with("one byte") and c.args.len == 0) if (spelling.ascii_name(f.name)) |own| {
+            // c.is_digit() → ascii.is_digit(c)
+            const new = fmt.alloc_print(b.al(), $"ascii.{own}({b.x.c.span_text(b.at(f.base.span))})");
+            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+        };
+        if (how.starts_with("chains start")) chain_from(b, &f, "seq.items(");
+        if (how.starts_with("math on a number") and builtin_named(f.name) != null) { // x.pow(2) → #pow(x, 2)
+            const rest = if (c.args.len == 0) ""
+                else fmt.alloc_print(
+                    b.al(),
+                    $", {b.x.c.span_text(b.at(.{ .begin = c.args[0].span.begin, .end = c.args[^1].span.end }))}"
+                );
+            const new = fmt.alloc_print(b.al(), $"#{f.name}({b.x.c.span_text(b.at(f.base.span))}{rest})");
+            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+        }
+        if (how.starts_with("loop over it as it is") and c.args.len == 0) drop_iter(b, n, &f);
+        if (how.starts_with("the length") and c.args.len == 0) // xs.length() → xs.len
+            b.x.c.fix(
+                "write '.len'",
+                .{ .unit = at.unit, .begin = at.begin, .end = b.at(n.span).end },
+                "len"
+            );
+    } else if (spelling.on_iterator(t, f.name)) |how| {
+        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
+        chain_from(b, &f, "seq.of(");
+    } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
+        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
+        entry_to_get_or_put(b, n, &f, c);
+        if (f.name == "iterator" and method_of_any(b, t, "iter"))
+            b.x.c.fix("change to 'iter'", b.at(f.name_span), "iter");
+    } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |x| {
+        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {x.how}");
+        var it = x;
+        it.by_ref = x.by_ref and base.ty.data != .pointer; // 手里已经是指针的不用再取地址
+        spelling.offer_function(b.x.c, n, &f, &it, c.args.len);
+    } else if (!on_items(b, t, f, true)) {
+        const like = spelling.of_member(b.x.c, t, f.name, false);
+        if (like.len != 0 or !on_items(b, t, f, false))
+            spelling.rep_like(
+                b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name, like
+            );
+    }
+}
+
+// 点前面的是个没有参数的函数（testing.allocator.free(x)、self.name.len()）：要的是它的结果，先调它
+fn called_later(b: *Body, t: *const Type, f: ast.FieldExpr) bool {
+    const sig = switch (t.data) {
+        .function => t,
+        .closure => |x| x,
+        .pointer => |p| if (p.elem.data == .function) p.elem as *const Type else return false,
+        else => return false,
+    };
+    if (sig.data.function.params.len != 0) return false;
+    const base = n_text(b, f.base.span);
+    rep(b, "S012", f.name_span, $"'{base}' is a function: call it first, '{base}().{f.name}'");
+    const at = b.at(.{ .begin = f.base.span.end, .end = f.base.span.end });
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{base}()'"), at, "()");
+    return true;
 }
 
 // 类型里按名字调的函数（从正在查的类型往外一层层找）：with_self 为假时只找不带 self 的，为真时只找带 self 的；没有给 null
@@ -363,8 +407,9 @@ pub fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
             return coerce(b, base, tt.slice(p.elem.data.array.elem, p.is_const));
         },
         .array => |a| {
-            if (!is_place(base)) return null;
-            const ptr = addr_of(b, base, at);
+            // [_][]const u8{ "a", "b" }.join(a, ", ")、f().contains(x)：放成临时值（活到所在的块结束），同 &T{ … }
+            if (!is_place(base) and b.func == null) return null;
+            const ptr = if (is_place(base)) addr_of(b, base, at) else temporary_addr(b, base, true, at, at);
             return coerce(b, ptr, tt.slice(a.elem, ptr.ty.data.pointer.is_const));
         },
         else => return null,
@@ -578,58 +623,97 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
     return call_fn(b, n, func, self_arg, c.args, self_n);
 }
 
-// io.println("%d items", n)、io.print("{} items", n)（别的语言的格式串）：这里的值写在文本里面。
-// 占位（%d、%s、%f……、{}）和后面的值一一对得上、文本里没有别的 % 和花括号时带改法
+// io.println("%d items", n)、io.print("{} items", .{n})（别的语言的格式串）：这里的值写在文本里面。
+// 占位（%d、%s、%f……、{}、{d:.2}、{:>8}）和后面的值一一对得上时带改法。值可以是一个个参数，也可以是 Zig 的一个元组
 fn format_call(b: *Body, n: *ast.Node, func: *const hir.Function, c: ast.Call) bool {
-    if (c.args.len < 2 or c.args[0].data != .string_lit) return false;
+    var k: usize = 0; // 格式串是第几个：fmt.alloc_print(a, "…", …) 前面还有分配器
+    while (k < c.args.len and c.args[k].data != .string_lit) k += 1;
+    if (k > 1 or c.args.len < k + 2) return false;
     const cx = b.x.c;
     rep(
         b, "S010", n.span,
         $"'{func.display}' takes one text, with the values written inside it: '$\"n = {{n}}\"' (not a format and its arguments)"
     );
-    const raw = cx.span_text(b.at(c.args[0].span));
-    if (raw.len < 2 or raw[0] != '"' or raw[raw.len - 1] != '"') return true;
+    var given = List(*ast.Node).init(b.al());
+    defer given.deinit();
+    if (c.args.len == k + 2 and c.args[k + 1].data is .anon_init items) {
+        for it in items {
+            if (it.name.len != 0) return true;
+            given.push(it.value);
+        }
+    } else given.append_slice(c.args[k + 1 ..]);
+    const raw = cx.span_text(b.at(c.args[k].span));
+    if (raw.len < 2 or raw[0] != '"' or raw[^1] != '"') return true;
     const inner = raw[1 .. raw.len - 1];
-    var out: []const u8 = "$\"";
-    var arg: usize = 1;
-    var from: usize = 0;
+    var out = List(u8).init(b.al());
+    defer out.deinit();
+    out.append_slice(if (given.items.len == 0) "\"" else "$\"");
+    var next: usize = 0;
     var i: usize = 0;
     while (i < inner.len) {
-        const ch = inner[i];
-        if (ch == '\\') { // 转义照原样留着
+        const rest = inner[i..];
+        if (rest[0] == '\\') { // 转义照原样留着
+            out.append_slice(rest[0..#min(2, rest.len)]);
             i += 2;
             continue;
         }
-        var width: usize = 0;
-        if (ch == '{' and i + 1 < inner.len and inner[i + 1] == '}') {
-            width = 2;
-        } else if (ch == '%') {
-            width = format_spec(inner[i..]);
-            if (width == 0) return true;
-        } else if (ch == '{' or ch == '}') {
-            return true;
+        if (rest.starts_with("{{") or rest.starts_with("}}")) { // 花括号自己；没有值的话不是插值，写一个就行
+            out.append_slice(rest[0..if (given.items.len == 0) 1 else 2]);
+            i += 2;
+            continue;
         }
-        if (width == 0) {
+        var spec: []const u8 = "";
+        var before: []const u8 = "";
+        var width: usize = 0;
+        if (rest[0] == '{') {
+            const end = rest.index_of("}") ?? return true;
+            if (!brace_spec(b, rest[1..end], &before, &spec)) return true;
+            width = end + 1;
+        } else if (rest[0] == '%') {
+            width = format_spec(rest);
+            if (width == 0) return true;
+        } else if (rest[0] == '}') {
+            return true;
+        } else {
+            out.push(rest[0]);
             i += 1;
             continue;
         }
-        if (arg >= c.args.len) return true;
-        const value = cx.span_text(b.at(c.args[arg].span));
-        if (c.args[arg].data == .string_lit) { // 文本的值直接写进去（里面有要转义的、花括号的不敢动）
-            if (value.len < 2 or value[0] != '"') return true;
-            for x in value[1 .. value.len - 1] { if (x == '\\' or x == '{' or x == '}' or x == '"') return true; }
-            out = fmt.alloc_print(b.al(), $"{out}{inner[from..i]}{value[1 .. value.len - 1]}");
-        } else {
-            out = fmt.alloc_print(b.al(), $"{out}{inner[from..i]}{{{value}}}");
-        }
-        arg += 1;
+        if (next >= given.items.len) return true;
+        const value = given.items[next];
+        const text = cx.span_text(b.at(value.span));
+        next += 1;
         i += width;
-        from = i;
+        const plain = value.data == .string_lit and spec.len == 0 and text.len >= 2 and text[0] == '"';
+        if (plain) { // 文本的值直接写进去（里面有要转义的、花括号的不敢动）
+            for x in text[1 .. text.len - 1] { if (x in .{ '\\', '{', '}', '"' }) return true; }
+            out.append_slice(text[1 .. text.len - 1]);
+        } else out.append_slice(fmt.alloc_print(b.al(), $"{before}{{{text}{if (spec.len == 0) "" else ":"}{spec}}}"));
     }
-    if (arg != c.args.len) return true;
-    out = fmt.alloc_print(b.al(), $"{out}{inner[#min(from, inner.len)..]}\"");
-    const whole = ast.Span{ .begin = c.args[0].span.begin, .end = c.args[c.args.len - 1].span.end };
-    cx.fix(fmt.alloc_print(b.al(), $"write '{out}'"), b.at(whole), out);
+    if (next != given.items.len) return true;
+    out.push('"');
+    const new = mem.dupe(b.al(), u8, out.items);
+    const whole = ast.Span{ .begin = c.args[k].span.begin, .end = c.args[^1].span.end };
+    cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(whole), new);
+    return true;
+}
+
+// {} 里面写的：Zig 的 d、s、any、x、d:.2、x:0>8，Rust 的 :?、:>8、:#x。换成这里的格式，写在前面的 0x 另给；认不出的给 false
+fn brace_spec(b: *Body, s: []const u8, before: *[]const u8, spec: *[]const u8) bool {
+    const colon = s.index_of(":");
+    const kind = if (colon) |k| s[0..k] else s;
+    var rest = if (colon) |k| s[k + 1 ..] else "";
+    const tail = switch (kind) {
+        "", "d", "s" => "", "any", "?" => "?", "x", "X", "b", "o", "c" => kind, "u" => "c",
+        else => return false
+    };
+    if (rest.index_of("#")) |k| { // {:#x}、{:#?}
+        if (k + 2 != rest.len or rest[^1] not in .{ 'x', 'X', 'b', 'o', '?' }) return false;
+        before.* = switch (rest[^1]) { 'b' => "0b", 'o' => "0o", '?' => "", else => "0x" };
+        rest = fmt.alloc_print(b.al(), $"{rest[0..k]}{rest[k + 1 ..]}");
+    }
+    if (tail == "?" and rest.len != 0) return false;
+    spec.* = fmt.alloc_print(b.al(), $"{rest}{tail}");
     return true;
 }
 
@@ -719,6 +803,19 @@ fn param_names(b: *Body, ps: []const ast.Param, first: usize, got: usize) []cons
     return fmt.alloc_print(b.al(), $": its parameters are ({names}){where}");
 }
 
+// seq.items(xs).reduce(0, f)、JavaScript 的 reduce(f, 0)：带初值的是 fold(0, f)
+fn reduce_to_fold(b: *Body, n: *ast.Node, func: *const hir.Function, args: []const *ast.Node) void {
+    if (func.decl.name != "reduce" or args.len != 2 or !func.display.starts_with("Seq(") or n.data != .call) return;
+    const callee = if (n.data.call.callee.data is .field x) x else return;
+    const first: usize = if (args[0].data == .lambda) 1 else 0; // 初值是哪个
+    const start = b.x.c.span_text(b.at(args[first].span));
+    const f = b.x.c.span_text(b.at(args[1 - first].span));
+    const new = fmt.alloc_print(b.al(), $"fold({start}, {f})");
+    fix(
+        b, fmt.alloc_print(b.al(), $"write '{new}'"), .{ .begin = callee.name_span.begin, .end = n.span.end }, new
+    );
+}
+
 // 个数差一个、差的是分配器（m.put("a", 1) 少了头一个；PriorityQueue(T).init(a, less) 多了头一个）：带上改法。
 // 少的从看得见的里挑：Allocator 类型的局部变量，或者 self 里这样的字段
 fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize, want: usize) void {
@@ -736,7 +833,7 @@ fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Nod
     if (n.data != .call or n.data.call.args.len != args.len) return;
     if (args.len == 0) { // q.deinit()：括号里填上
         if (want != 1 or params[first] != alloc) return;
-        const name = visible_allocator(b, alloc) ?? return;
+        const name = allocator_for(b, n, alloc) ?? return;
         return fix(
             b,
             fmt.alloc_print(b.al(), $"pass '{name}'"),
@@ -745,7 +842,7 @@ fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Nod
         );
     }
     if (args.len + 1 == want and params[first] == alloc) {
-        const name = visible_allocator(b, alloc) ?? return;
+        const name = allocator_for(b, n, alloc) ?? return;
         return fix(
             b, fmt.alloc_print(b.al(), $"pass '{name}' first"),
             .{ .begin = args[0].span.begin, .end = args[0].span.begin }, fmt.alloc_print(b.al(), $"{name}, ")
@@ -757,6 +854,23 @@ fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Nod
     for p in params[first..] { if (p == alloc) return; }
     const end = if (args.len > 1) args[1].span.begin else args[0].span.end;
     fix(b, "drop the allocator (it isn't taken here)", .{ .begin = args[0].span.begin, .end }, "");
+}
+
+// 调用 n 少了分配器：看得见的；没有的话看装着接收者的那个结构体里有没有（bank.accounts.put(k, v) 的 bank.a）
+fn allocator_for(b: *Body, n: *ast.Node, alloc: *Type) ?[]const u8 {
+    if (visible_allocator(b, alloc)) |x| return x;
+    const f = if (n.data is .call c) (if (c.callee.data is .field x) x else return null) else return null;
+    const held = if (f.base.data is .field x) x else return null;
+    const t = path_type(b, held.base) ?? return null;
+    if (t.data != .struct_) return null;
+    for x in t.data.struct_.fields.items {
+        if (x.ty == alloc) return fmt.alloc_print(b.al(), $"{b.x.c.span_text(b.at(held.base.span))}.{x.name}");
+    }
+    return null;
+}
+
+fn method_of_any(b: *Body, t: *Type, name: []const u8) bool {
+    return method_of(b.x.c.w, t, name) != null or (t.named() ?? return false).generic_fns.contains(name);
 }
 
 /// 这里看得见的分配器怎么写：Allocator 类型的局部变量，或者 self 里这样的字段；没有是 null
@@ -812,6 +926,7 @@ fn call_fn(
             $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func.decl.params, first, args.len)}"
         );
         offer_allocator(b, n, func, args, first, want);
+        reduce_to_fold(b, n, func, args);
         skip_args(b, args, params[first..]);
         return error_expr(b, n.span);
     }
@@ -1024,8 +1139,64 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
     }
 }
 
+// xs.map(…)、it.collect(a)：链从 seq.items(xs)、seq.of(it) 起（start 是哪个）；一串上没有这个方法的不改
+fn chain_from(b: *Body, f: *const ast.FieldExpr, start: []const u8) void {
+    const name = spelling.seq_method(f.name) ?? return;
+    const at = b.at(f.base.span);
+    const c = b.x.c;
+    if (name != f.name) {
+        c.w.fix(fmt.alloc_print(b.al(), $"write '{start}…).{name}'"), &.{
+            .{ .span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, .text = start },
+            .{ .span = .{ .unit = at.unit, .begin = at.end, .end = at.end }, .text = ")" },
+            .{ .span = b.at(f.name_span), .text = name }
+        });
+        return;
+    }
+    c.w.fix(fmt.alloc_print(b.al(), $"write '{start}…).{name}'"), &.{
+        .{ .span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, .text = start },
+        .{ .span = .{ .unit = at.unit, .begin = at.end, .end = at.end }, .text = ")" }
+    });
+}
+
+// 切片上的 .iter()：接着写链的从 seq.items(xs) 起，别的去掉就行
+fn drop_iter(b: *Body, n: *ast.Node, f: *const ast.FieldExpr) void {
+    const c = b.x.c;
+    const at = b.at(n.span);
+    const text = c.w.prog.units.items[at.unit].text;
+    const recv = c.span_text(b.at(f.base.span));
+    const new = if (text[at.end..].trim_start().starts_with(".")) fmt.alloc_print(b.al(), $"seq.items({recv})")
+        else recv;
+    c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), at, new);
+}
+
+// m.entry(k).or_insert(v)（现在在 m.entry(k) 上）：m.get_or_put(a, k, v)
+fn entry_to_get_or_put(b: *Body, n: *ast.Node, f: *const ast.FieldExpr, c: ast.Call) void {
+    if (f.name != "entry" or c.args.len != 1) return;
+    const cx = b.x.c;
+    const at = b.at(n.span);
+    const text = cx.w.prog.units.items[at.unit].text;
+    const rest = text[at.end..];
+    const from = if (rest.starts_with(".or_insert(")) ".or_insert(".len else return;
+    var depth: i32 = 1;
+    var i = from;
+    while (i < rest.len and depth != 0) : (i += 1) {
+        if (rest[i] in .{ '(', '[', '{' }) depth += 1;
+        if (rest[i] in .{ ')', ']', '}' }) depth -= 1;
+        if (rest[i] in .{ '"', '\'', ';' }) return; // 文字里可能有括号：不猜
+    }
+    if (depth != 0) return;
+    const alloc = visible_allocator(b, mem_allocator(cx.w) ?? return) ?? return;
+    const new = fmt.alloc_print(
+        b.al(), $"get_or_put({alloc}, {cx.span_text(b.at(c.args[0].span))}, {rest[from..i - 1]})"
+    );
+    cx.fix(
+        fmt.alloc_print(b.al(), $"write '{new}'"),
+        .{ .unit = at.unit, .begin = f.name_span.begin, .end = at.end + i as u32 }, new
+    );
+}
+
 // 多给了实参：旁边有个名字多一截（_by、_with）、正好收这么多的（xs.sort(|x, y| => …) 是 sort_by），说它
-fn taking(b: *Body, m: *Checker, owner: ?*Type, name: []const u8, n: usize) []const u8 {
+fn taking(b: *Body, m: *Checker, owner: ?*Type, name: []const u8, n: usize) ?[]const u8 {
     for tail in ([_][]const u8{ "_by", "_with" }) {
         const other = fmt.alloc_print(b.al(), $"{name}{tail}");
         const decl: ?*const ast.FnDecl = if (owner) |t| (if (method_of(b.x.c.w, t, other)) |x| x.decl
@@ -1033,9 +1204,9 @@ fn taking(b: *Body, m: *Checker, owner: ?*Type, name: []const u8, n: usize) []co
             else if (m.syms.get(other)) |i| (if (m.symbols.items[i].decl) |d| (if (d.data is .fn_decl f) f else null)
                 else null)
             else null;
-        if (decl) |d| if (d.params.len == n) return fmt.alloc_print(b.al(), $"; the one that takes them is '{other}'");
+        if (decl) |d| if (d.params.len == n) return other;
     }
-    return "";
+    return null;
 }
 
 // 泛型函数的调用：实参在这里查（字面量不落地、.{ … } 和 lambda 等实例的参数类型定了再查），推断和实例在模板所在的模块里；
@@ -1059,10 +1230,11 @@ fn generic_call(
     }
     const first: usize = if (self_arg != null) 1 else 0;
     if (c.args.len + first > f.params.len) {
-        rep(
-            b, "S010", n.span,
-            $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}{taking(b, &w.mods[unit], owner, f.name, c.args.len + first)}"
-        );
+        const other = taking(b, &w.mods[unit], owner, f.name, c.args.len + first);
+        const more = if (other) |x| fmt.alloc_print(b.al(), $"; the one that takes them is '{x}'") else "";
+        rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}{more}");
+        if (other) |x| if (c.callee.data is .field callee)
+            b.x.c.fix(fmt.alloc_print(b.al(), $"change to '{x}'"), b.at(callee.name_span), x);
         return call_failed(b, n, c);
     }
     for p in f.params[#min(c.args.len + first, f.params.len)..] { // 少写了（没有默认值的）：不等到推不出类型再说

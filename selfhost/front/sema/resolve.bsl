@@ -245,6 +245,13 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
             } else if (spelling.limit_elsewhere(name, .module)) |how| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}")); // math.maxInt(u8)
+            } else if (mod.ends_with("ascii") and like.len == 0 and spelling.ascii_name(name) != null) { // ascii.isWhitespace
+                const own = spelling.ascii_name(name).!;
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's '{own}' here"));
+                m.fix(
+                    fmt.alloc_print(m.al(), $"change to '{own}'"),
+                    .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, own
+                );
             } else if (like.len == 0 and builtin_named(name) != null) {
                 // math.max(a, b)、math.sqrt(x)：别的语言里在库里、这里是内建
                 m.err(
@@ -1163,7 +1170,11 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (spelling.std_path(x.c, x.c.at(n.span))) |path| {
                 report(x, "S001", call.callee.span, $"unknown name 'std': {path.how}");
                 path.offer(x.c);
-            } else report(x, "S018", n.span, $"a type was expected here");
+                return x.error_t();
+            }
+            const errors = x.c.w.errors;
+            if (call.callee.data is .field f) _ = field_type(x, call.callee, f); // atomic.Atomic(u32)：模块没 import、里面没有它
+            if (x.c.w.errors == errors) report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },
         .builtin_call => |b| {
@@ -1206,6 +1217,12 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     x, "S018", n.span,
                     $"a function type is written '*fn (…) R' (a C function pointer) or 'Fn(…) R' (a function with its context)"
                 );
+                if (x.c.span_text(.{ .unit = x.c.unit, .begin = n.span.begin, .end = n.span.begin + 2 }) == "fn") // 两种里收得多的那种
+                    x.c.fix(
+                        "write 'Fn(…)'",
+                        .{ .unit = x.c.unit, .begin = n.span.begin, .end = n.span.begin + 2 },
+                        "Fn"
+                    );
                 return x.error_t();
             }
             code_index.index_builtin(

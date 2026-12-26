@@ -3,8 +3,8 @@ fn legacy(items: []u8, n: u32) void {
     if n > 0 {} // #error(P001): enclose the condition in parentheses
     while n > 0 { break; } // #error(P001): enclose the condition in parentheses
     switch n { else => {} } // #error(P001): enclose the condition in parentheses
-    for (items) |x| { use(x); } // #error(P001): write 'for item in items
-    for (1..5) |i| { use(i); } // #error(P001): write 'for item in items
+    for (items) |x| { use(x); } // #error(P001): a loop is written 'for x in xs { … }'
+    for (1..5) |i| { use(i); } // #error(P001): a loop is written 'for x in xs { … }'
     _ = n in 0..5; // #error(P001): write an interval with explicit endpoints
     _ = n in 0..=5; // #error(P001): write an interval with explicit endpoints
     _ = n in [0..=5]; // #error(P001): the closing bracket says whether the end counts

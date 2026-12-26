@@ -12,14 +12,16 @@ import std.core.collections.{HashMap, RawList};
 import std.core.text.{Nearest, same_loosely, ascii};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
+import basalt.syntax.zig;
 import ..load;
 import .types.{InterfaceInfo, Type};
 import .checker;
 import .hir;
-import .checker.{Span, Checker, Symbol};
+import .checker.{Edit, Span, Checker, Symbol};
 import .resolve;
 import .ifaces;
 import .body.{Body};
+import .from_zig;
 
 /// 单独写的名字：局部变量（连 lambda 外层的）、泛型绑定、所在类型里的成员和函数、这个模块的声明和 import、
 /// 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的、内建类型。
@@ -387,10 +389,11 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "mem",
-        .names = &.{
-            "DebugAllocator", "GeneralPurposeAllocator", "GeneralPurpose", "LeakAllocator", "TestAllocator",
-            "page_allocator"
-        },
+        .names = &.{"page_allocator"}, .how = "the general one is 'mem.c_allocator()'", .to = "c_allocator()"
+    },
+    .{
+        .module = "mem",
+        .names = &.{ "DebugAllocator", "GeneralPurposeAllocator", "GeneralPurpose", "LeakAllocator", "TestAllocator" },
         .how = "the general one is 'mem.c_allocator()'; leaks are found by tests: what 'testing.allocator()' gave and never got back is listed, with where it was allocated"
     },
     .{
@@ -470,6 +473,7 @@ const std_names = [_][2][]const u8{
 const Rewrite = enum {
     none,
     builtin, // 名字前面加 #（to 不空时名字也换成 to）
+    check, // assert(x) → if (!(x)) #panic("assertion failed")
     len, // len(x) → x.len
     cast, // int(x) → x as to
     range, // range(n) → [0..n)、range(a, b) → [a..b)
@@ -568,22 +572,9 @@ const functions_elsewhere = [_]Elsewhere{
     },
     .{
         .names = &.{"assert"},
-        .how = "there's no assert: write 'if (!cond) #panic(\"…\")' (in a test, 'try #expect(cond)')"
+        .how = "there's no assert: write 'if (!cond) #panic(\"…\")' (in a test, 'try #expect(cond)')", .rewrite = .check
     },
 };
-
-// 实参的原文；最外层有空白或者运算符（a + b）的套上括号，好接 .len、as
-fn operand_text(c: *Checker, text: []const u8, at: Span) []const u8 {
-    const s = text[at.begin..at.end];
-    var depth: i32 = 0;
-    for ch in s {
-        if (ch == '(' or ch == '[' or ch == '{') depth += 1;
-        if (ch == ')' or ch == ']' or ch == '}') depth -= 1;
-        const word = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_';
-        if (depth == 0 and !word and ch != '.' and ch != ')' and ch != ']') return fmt.alloc_print(c.al(), $"({s})");
-    }
-    return s;
-}
 
 const printers = [_][]const u8{ "console", "System", "Console", "cout", "stdout", "stderr" };
 
@@ -592,6 +583,16 @@ pub fn std_path(c: *Checker, at: Span) ?StdPath {
     if (at.unit >= c.w.prog.units.items.len) return null;
     const text = c.w.prog.units.items[at.unit].text[at.begin..];
     if (!text.starts_with("std.")) return null;
+    if (from_zig.general_allocator(c, at)) |whole| return whole;
+    if (from_zig.name_at(c.al(), text)) |z| {
+        const n = z[0].len;
+        return .{
+            .how = fmt.alloc_print(
+                c.al(), $"in this standard library it's '{z[1].trim_end()}' ('import {z[2]};' or the name from it)"
+            ),
+            .at = .{ .unit = at.unit, .begin = at.begin, .end = at.begin + n as u32 }, .write = z[1]
+        };
+    }
     var end: usize = 0;
     var cut: usize = 0; // 最后一段从哪开始：第一个大写开头的（类型），没有就是最后一段
     while (end < text.len and (ascii.is_alnum(text[end]) or text[end] == '_' or text[end] == '.')) : (end += 1) {
@@ -603,10 +604,7 @@ pub fn std_path(c: *Checker, at: Span) ?StdPath {
     const last = text[cut..end];
     const whole = Span{ .unit = at.unit, .begin = at.begin, .end = at.begin + end as u32 };
     if (limit_elsewhere(last, .module)) |how| return .{ .how, .at = whole, .write = limit_name(last) ?? "" }; // std.math.maxInt（Zig）：这里不在那个模块里
-    if (module.count(".") == 1) { // std.math、std.fmt：这里多半在 std.core 底下
-        const deeper = fmt.alloc_print(c.al(), $"std.core.{module["std.".len..]}");
-        if (!c.w.prog.std_has(module) and c.w.prog.std_has(deeper)) module = deeper;
-    }
+    module = from_zig.std_module(c, module) ?? module;
     if (module == "std" or last.len == 0)
         return .{
             .how = "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'",
@@ -633,10 +631,12 @@ pub fn std_path(c: *Checker, at: Span) ?StdPath {
 /// 写成整条路径的：怎么说、那条路径在哪、换成什么（空的是没有改法）
 pub const StdPath = struct {
     how: []const u8, at: Span, write: []const u8 = "",
+    edits: []const Edit = &.{}, // 要一起改几处的
 
     /// 上一条报的带上改法
     pub fn offer(self: *const StdPath, c: *Checker) void {
-        if (self.write.len != 0) c.fix(fmt.alloc_print(c.al(), $"write '{self.write}'"), self.at, self.write);
+        if (self.edits.len != 0) c.w.fix(self.write, self.edits)
+        else if (self.write.len != 0) c.fix(fmt.alloc_print(c.al(), $"write '{self.write}'"), self.at, self.write);
     }
 };
 
@@ -676,13 +676,21 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
                 c.fix(fmt.alloc_print(c.al(), $"write '#{to}'"), at, fmt.alloc_print(c.al(), $"#{to}"));
             },
             .len => {
-                if (args.len == 1) new = fmt.alloc_print(c.al(), $"{operand_text(c, text, first)}.len");
+                if (args.len == 1)
+                    new = fmt.alloc_print(c.al(), $"{zig.operand(c.al(), text[first.begin..first.end])}.len");
             },
             .cast => {
-                if (args.len == 1) new = fmt.alloc_print(c.al(), $"{operand_text(c, text, first)} as {e.to}");
+                if (args.len == 1)
+                    new = fmt.alloc_print(c.al(), $"{zig.operand(c.al(), text[first.begin..first.end])} as {e.to}");
             },
             .arg => {
                 if (args.len == 1) new = text[first.begin..first.end];
+            },
+            .check => {
+                if (args.len != 0) new = fmt.alloc_print(
+                    c.al(),
+                    $"if (!{if (args[0].data in .{ .ident, .call, .field }) text[first.begin..first.end] else fmt.alloc_print(c.al(), $"({text[first.begin..first.end]})")}) #panic(\"assertion failed\")"
+                );
             },
             .not => {
                 if (args.len == 1) new = fmt.alloc_print(c.al(), $"!({text[first.begin..first.end]})");
@@ -690,7 +698,8 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
             .method => {
                 if (args.len == 1) { // sum(&xs)：方法自己取地址
                     const amp = text[first.begin] == '&';
-                    const recv = if (amp) text[first.begin + 1 .. first.end] else operand_text(c, text, first);
+                    const recv = if (amp) text[first.begin + 1 .. first.end]
+                        else zig.operand(c.al(), text[first.begin..first.end]);
                     new = fmt.alloc_print(c.al(), $"{recv}.{e.to}()");
                 }
             },
@@ -979,7 +988,7 @@ const written_otherwise = [_]Otherwise{
         .on = .byte,
         .names = &.{
             "is_digit", "is_ascii_digit", "is_numeric", "is_alpha", "is_ascii_alphabetic", "is_letter", "is_alnum",
-            "is_alphanumeric",
+            "is_alphanumeric", "is_alphabetic", "is_ascii_alphanumeric",
             "is_space", "is_whitespace", "is_ascii_whitespace", "is_upper", "is_uppercase", "is_lower", "is_lowercase",
             "is_hex",
             "is_hex_digit", "to_upper", "to_uppercase", "to_ascii_uppercase", "to_lower", "to_lowercase",
@@ -1095,6 +1104,14 @@ pub fn limit_elsewhere(name: []const u8, where: LimitAt) ?[]const u8 {
 /// 映射（HashMap、ArrayHashMap）上别的语言里是方法、这里是另一种写法的
 const on_maps = [_]Otherwise{
     .{
+        .on = .any, .names = &.{ "iterator", "entries_iterator" },
+        .how = "it's 'm.iter()' here ('while (it.next()) |e| { … e.key … e.value … }'); a loop goes over the map itself, 'for e in m { … }'"
+    },
+    .{
+        .on = .any, .names = &.{ "entry", "or_insert", "setdefault", "get_or_insert", "try_emplace" },
+        .how = "'m.get_or_put(a, key, value)' gives a pointer to the value, after putting this one in when there was none: 'm.get_or_put(a, key, 0).* += 1'"
+    },
+    .{
         .on = .any, .names = &.{ "keys", "values", "entries", "items", "iterator", "iter", "for_each", "each" },
         .how = "a map is looped over with 'for e in m { … e.key … e.value … }'"
     },
@@ -1136,6 +1153,7 @@ pub fn ascii_name(name: []const u8) ?[]const u8 {
     for m in ([_][2][]const u8{
         .{ "is_digit", "is_digit" }, .{ "is_ascii_digit", "is_digit" }, .{ "is_numeric", "is_digit" },
         .{ "is_alpha", "is_alpha" }, .{ "is_ascii_alphabetic", "is_alpha" }, .{ "is_letter", "is_alpha" },
+        .{ "is_alphabetic", "is_alpha" }, .{ "is_ascii_alphanumeric", "is_alnum" },
         .{ "is_alnum", "is_alnum" }, .{ "is_alphanumeric", "is_alnum" }, .{ "is_space", "is_space" },
         .{ "is_whitespace", "is_space" }, .{ "is_ascii_whitespace", "is_space" }, .{ "is_upper", "is_upper" },
         .{ "is_uppercase", "is_upper" }, .{ "is_lower", "is_lower" }, .{ "is_lowercase", "is_lower" },
@@ -1143,6 +1161,17 @@ pub fn ascii_name(name: []const u8) ?[]const u8 {
         .{ "to_lower", "to_lower" }, .{ "to_lowercase", "to_lower" }, .{ "to_ascii_lowercase", "to_lower" }
     }) { if (same_loosely(m[0], name)) return m[1]; }
     return null;
+}
+
+/// name 是 std.core.seq 的一串上的哪个方法（collect、to_vec 都是 to_list 的说法之一）；没有是 null
+pub fn seq_method(name: []const u8) ?[]const u8 {
+    for w in [_][]const u8{
+        "filter", "map", "take", "skip", "take_while", "skip_while", "enumerate", "zip", "chain", "filter_map",
+        "flat_map",
+        "step_by", "inspect", "scan", "group_by", "unique", "order_by", "to_list", "to_set", "collect", "count", "fold",
+        "reduce", "sum", "any", "all", "none", "find", "nth", "contains", "position", "min_by", "max_by", "partition"
+    } { if (same_loosely(w, name)) return w; }
+    return if (name in .{ "to_vec", "to_array", "toArray" }) "collect" else null;
 }
 
 /// t 是迭代器（有 next()），name 是接在一串值后面的那些（collect、map、filter……）：说怎么接
@@ -1193,6 +1222,8 @@ pub fn report(c: *Checker, code: []const u8, at: Span, message: []const u8, name
     for pair in elsewhere[0..elsewhere_same] { same = same or (pair[0] == name and pair[1] == like); }
     // 往列表后面加一个：各处的叫法不一样，意思只有一个
     same = same or (like == "push" and name in .{ "append", "push_back", "pushBack", "emplace_back" });
+    // 只差写法的（fetchAdd → fetch_add，都是小写开头）：就是它
+    same = same or (same_loosely(name, like) and name.len != 0 and ascii.is_lower(name[0]) and ascii.is_lower(like[0]));
     if (same) c.fix(title, where, like) else c.guess(title, where, like);
 }
 

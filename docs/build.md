@@ -583,7 +583,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   只差大小写、下划线的最像——`startsWith` 是 `starts_with`；再看是不是别的语言、别的库里的叫法——`append` 之于 `push`、
   `length` / `size` 之于 `len`、`dirname` 之于 `parent`、`extend` / `addAll` 之于 `append_slice`、`atoi` 之于 `parse_int`、`rfind` 之于 `last_index_of`，
   它比差一两个字的优先（`rfind` 不是 `find`）；表在检查器的 `sema/spelling.bsl`，同 rustc 的 `rustc_confusables`；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
-  编辑器里列出来给人挑、不当首选，`basalt fix` 不套用，加 `--guesses` 才套（自己定的，同 rustc 的 MaybeIncorrect）。`basalt fix` 改完再查一遍、到没有可改的为止（最多 4 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来。
+  编辑器里列出来给人挑、不当首选，`basalt fix` 不套用，加 `--guesses` 才套（自己定的，同 rustc 的 MaybeIncorrect）。`basalt fix` 改完再查一遍、到没有可改的为止（最多 16 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来。
   同样是猜的、给人挑的（r402）：`switch` 漏了成员（S021）——缺的各补一个分支，里面先写 `#panic("todo")`（上一个分支没写逗号的补上；
   一行写完的 switch 不给）；`var n = 3;` 没有类型可落（S006）——整数写 `: i32`、小数写 `: f64`；错误联合、没有 `format` 的类型直接插值（S002）——
   洞里写上 `:?`。这三条报错的话里本来就说了该怎么改，只是以前没挂成改法。
@@ -593,6 +593,9 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   可空的值、可能出错的值后面直接取成员、调方法（S002）——`?.` 和 `.!.` 各一条；`void` 的函数里 `return 值`（S002）——去掉值；
   结构体字面量缺字段（S002）——以前一个字段报一条、都指着同一处，现在合成一条（`missing fields 'h', 'deep' of 'Size'`），改法把缺的补在最后一项后面：
   数写 `0`、`bool` 写 `false`、可空的写 `null`、文本写 `""`、结构体写 `.{}`（它缺的下一遍再补），别的先写 `#panic("todo")`。
+  照 Zig / Rust 写的整个程序多半一次改对（2026-12-26，自己定的）：`std.mem.eql(u8, a, b)` → `a == b`、`@intCast(x)` → `x as T`、
+  `const Allocator = std.mem.Allocator;` → `import`、`for (xs, 0..) |x, i|`、格式串加元组、`match`、`println!` 这些各有改法；
+  标准库的名字和函数在 `front/sema/from_zig.bsl`，内建在 `syntax/zig.bsl`，十个程序改之前、改之后的样子在 `driver/commands/foreign/`。
   一条诊断上有几条改法时它们是几种里挑一种，`basalt fix --guesses` 只套排在前面的那条（以前都套、撞在同一处）。
   枚举没有这个成员、又没有长得像的名字时，成员不多（8 个以内）就列出来（`Mode has no member 'quick' (it has fast, slow)`）。
 - **差一步就对的说出那一步**（2026-12-23）：类型对不上（S002）时常见的几种在后面接半句——可空的值（`??`、`.!`、`if (x) |v|`）、

@@ -1,0 +1,39 @@
+// 接口、动态分派（Rust 的 trait 写法）
+import std.io;
+import std.core.mem;
+import std.core.math;
+
+const Shape = interface {
+    fn area(&self) f64;
+    fn name(&self) []const u8;
+};
+
+const Circle = struct {
+    r: f64,
+
+    pub fn area(&self) f64 { return math.pi * self.r.pow(2); }
+    pub fn name(&self) []const u8 { return "circle"; }
+};
+
+const Square = struct {
+    side: f64,
+
+    pub fn new(side: f64) Square { Square { side } }
+    pub fn area(self: *const Square) f64 { return self.side ** 2; }
+    pub fn name(self: *const Square) []const u8 { return "square"; }
+};
+
+fn total(shapes: &[Shape]) f64 {
+    let mut sum = 0.0;
+    for s in shapes { sum += s.area(); }
+    return sum;
+}
+
+pub fn main() void {
+    const c = Circle{ .r = 2 };
+    const s = Square.new(3);
+    const all = [_]Shape{ c, s };
+    for x in all { println!("{}: {:.2}", x.name(), x.area()); }
+    println!("total {:.3}", total(&all));
+    assert(total(&all) > 20);
+}

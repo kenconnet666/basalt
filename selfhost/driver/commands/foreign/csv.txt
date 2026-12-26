@@ -1,0 +1,39 @@
+// 读一段 CSV，按部门算平均工资，排序输出
+import std.io;
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{HashMap, List};
+
+const data =
+    \\name,dept,salary
+    \\ann,eng,1200.5
+    \\bob,ops,900
+    \\cat,eng,1500
+    \\dan,ops,1100
+    \\eve,hr,800
+;
+
+const Group = struct { name: []const u8, total: f64 = 0, count: usize = 0 };
+
+pub fn main() !void {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var groups = HashMap([]const u8, Group).init(a);
+    var lines = data.lines();
+    _ = lines.next();
+    while (lines.next()) |line| {
+        const cols = line.split(",").collect(a);
+        if (cols.len < 3) continue;
+        const salary = try fmt.parse_float(f64, cols[2].trim());
+        const entry = groups.entry(cols[1]).or_insert(Group{ .name = cols[1] });
+        entry.total += salary;
+        entry.count += 1;
+    }
+    var list = List(Group).init(a);
+    for (groups.values()) |g| list.push(g);
+    list.sort(|x, y| x.total / x.count > y.total / y.count);
+    for g in list.items {
+        io.println($"{g.name:<6} {g.total / g.count:>10.2}");
+    }
+}

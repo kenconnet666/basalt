@@ -1,0 +1,83 @@
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const ArrayList = std.ArrayList;
+const testing = std.testing;
+const assert = std.debug.assert;
+
+pub const Token = union(enum) {
+    number: f64,
+    ident: []const u8,
+    op: u8,
+    end,
+};
+
+const Tokenizer = struct {
+    src: []const u8,
+    pos: usize = 0,
+
+    const Self = @This();
+
+    pub fn init(src: []const u8) Self {
+        return Self{ .src = src };
+    }
+
+    pub fn next(self: *Self) !Token {
+        while (self.pos < self.src.len and std.ascii.isWhitespace(self.src[self.pos])) : (self.pos += 1) {}
+        if (self.pos >= self.src.len) return .end;
+        const start = self.pos;
+        const c = self.src[self.pos];
+        switch (c) {
+            '0'...'9' => {
+                while (self.pos < self.src.len and (std.ascii.isDigit(self.src[self.pos]) or self.src[self.pos] == '.')) self.pos += 1;
+                return Token{ .number = try std.fmt.parseFloat(f64, self.src[start..self.pos]) };
+            },
+            'a'...'z', 'A'...'Z', '_' => {
+                while (self.pos < self.src.len and std.ascii.isAlphanumeric(self.src[self.pos])) self.pos += 1;
+                return .{ .ident = self.src[start..self.pos] };
+            },
+            '+', '-', '*', '/', '(', ')' => {
+                self.pos += 1;
+                return .{ .op = c };
+            },
+            else => return error.UnexpectedCharacter,
+        }
+    }
+};
+
+pub fn tokenize(allocator: Allocator, src: []const u8) ![]Token {
+    var list = ArrayList(Token).init(allocator);
+    errdefer list.deinit();
+    var t = Tokenizer.init(src);
+    while (true) {
+        const tok = try t.next();
+        try list.append(tok);
+        if (tok == .end) break;
+    }
+    return list.toOwnedSlice();
+}
+
+test "tokenize" {
+    const toks = try tokenize(testing.allocator, "x1 + 2.5*(y)");
+    defer testing.allocator.free(toks);
+    try testing.expectEqual(@as(usize, 8), toks.len);
+    try testing.expectEqualStrings("x1", toks[0].ident);
+    try testing.expect(toks[2].number == 2.5);
+    try testing.expectError(error.UnexpectedCharacter, tokenize(testing.allocator, "a ? b"));
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const allocator = gpa.allocator();
+    const toks = try tokenize(allocator, "x1 + 2.5*(y)");
+    defer allocator.free(toks);
+    assert(toks.len == 8);
+    for (toks) |t| {
+        switch (t) {
+            .number => |n| std.debug.print("num {d}\n", .{n}),
+            .ident => |s| std.debug.print("id {s}\n", .{s}),
+            .op => |c| std.debug.print("op {c}\n", .{c}),
+            .end => {},
+        }
+    }
+}

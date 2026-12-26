@@ -5,3 +5,4 @@ pub import .doc;
 pub import .format;
 pub import .lexer;
 pub import .parser;
+pub import .zig;

@@ -481,6 +481,20 @@ pub fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
         i += 1;
     }
     if (bad or i != s.len) {
+        if (s.index_of("#")) |hash| if (hash + 2 == s.len and s[^1] in .{ 'x', 'X', 'b', 'o' }) { // {n:#x}（Rust、Python）
+            const start = if (s[^1] == 'b') "0b" else if (s[^1] == 'o') "0o" else "0x";
+            rep(b, "S002", at, $"the '{start}' in front is written in the text: '{start}{{n:{s[s.len - 1 ..]}}}'");
+            const whole = b.x.c.span_text(b.at(at)); // 式子:格式，外面是花括号
+            if (whole.ends_with(s) and at.begin != 0) {
+                const expr_text = whole[0 .. whole.len - s.len];
+                b.x.c.fix(
+                    fmt.alloc_print(b.al(), $"write '{start}' in the text"),
+                    b.at(.{ .begin = at.begin - 1, .end = at.end }),
+                    fmt.alloc_print(b.al(), $"{start}{{{expr_text}{s[0..hash]}{s[hash + 1 ..]}")
+                );
+            }
+            return null;
+        };
         rep(
             b, "S002", at,
             $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
