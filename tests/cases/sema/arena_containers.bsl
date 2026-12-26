@@ -88,12 +88,24 @@ pub fn main() !void {
     var hs: RawList(u32) = .{}; // #error(S106): 'hs' has a 'deinit' but is never released
     hs.push(c.heap, 1);
 
+    var kids: RawList(u32) = .{}; // 带着区的上下文和它一起交出去
+    walk(&c, &kids);
+    var held = Doc{}; // 经字段往里放的，算在它头上
+    held.rows.push(a, 1);
+    var mixed = Doc{}; // #error(S106): 'mixed' has a 'deinit' but is never released
+    mixed.rows.push(heap, 1);
+    io.println($"{kids.items.len} {held.rows.items.len} {mixed.rows.items.len}");
+
     var doc = Doc{};
     doc.add(a);
     const log = Log.init(a, undefined);
     const open = Open.init(a); // #error(S106): 'open' has a 'deinit' but is never released
     io.println($"{xs.items.len} {ys.items.len} {m.len()} {text.len} {both.items.len} {direct.items.len} {plain.items.len}");
     io.println($"{zs.items.len} {ws.items.len} {hs.items.len} {doc.rows.items.len} {log.rows.items.len} {open.n} {in_param(a, heap)}");
+}
+
+fn walk(c: *const Ctx, out: *RawList(u32)) void {
+    out.push(c.a, 1);
 }
 
 const Wrong = struct { @arena n: u32 }; // #error(S025): '@arena' goes on a mem.Allocator whose memory is all released together

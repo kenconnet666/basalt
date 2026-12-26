@@ -2153,3 +2153,65 @@ test "basalt fix：接口里的 self、给接口值的地方给了那个东西�
     try #expect((try io.read_file(io.blocking(), al, file)) == guessed);
     try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
 }
+
+test "basalt fix：一句的循环体没加花括号、c.is_digit()、List 的 append、少了 Io、有符号的下标——一次调用改完；json.parse 的选项、parse_int 的进制不写也行" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.fmt;
+        \\import std.core.json;
+        \\import std.core.collections.{List};
+        \\
+        \\const Item = struct { id: u32, text: []const u8 };
+        \\
+        \\fn digits(s: []const u8) u32 {
+        \\    var n: u32 = 0;
+        \\    for c in s if (c.is_digit()) n += 1;
+        \\    return n;
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    const a = mem.c_allocator();
+        \\    var xs = List(Item).init(a);
+        \\    defer xs.deinit();
+        \\    const text = io.read_file(a, "items.json") catch return;
+        \\    const all = try json.parse([]Item, a, text);
+        \\    for x in all xs.append(x);
+        \\    const at: i32 = 0;
+        \\    io.println($"{digits("a1")} {xs.items[at].id} {try fmt.parse_int(u32, "12")}");
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.fmt;
+        \\import std.core.json;
+        \\import std.core.collections.{List};
+        \\import std.core.text.ascii;
+        \\
+        \\const Item = struct { id: u32, text: []const u8 };
+        \\
+        \\fn digits(s: []const u8) u32 {
+        \\    var n: u32 = 0;
+        \\    for c in s { if (ascii.is_digit(c)) n += 1; }
+        \\    return n;
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    const a = mem.c_allocator();
+        \\    var xs = List(Item).init(a);
+        \\    defer xs.deinit();
+        \\    const text = io.read_file(io.blocking(), a, "items.json") catch return;
+        \\    const all = try json.parse([]Item, a, text);
+        \\    for x in all { xs.push(x); }
+        \\    const at: i32 = 0;
+        \\    io.println($"{digits("a1")} {xs.items[at as usize].id} {try fmt.parse_int(u32, "12")}");
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}

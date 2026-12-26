@@ -42,6 +42,13 @@ pub fn from_arena(b: *Body, e: *hir.Expr) bool {
     };
 }
 
+// 这个地方是哪个局部变量的（自己、它的字段 path.commands）；别的给 null
+fn local_of(b: *Body, e0: *hir.Expr) ?*hir.Local {
+    var e = e0;
+    while (e.data is .field f) e = f.base;
+    return if (e.data == .local) e.data.local else b.captured_source(e); // lambda 里用外面的
+}
+
 /// 查完一次调用：在一个局部变量上调的方法，拿哪种分配器给它要的内存
 pub fn note_call(b: *Body, e: *hir.Expr) void {
     if (e.data == .stmt_expr) {
@@ -54,13 +61,12 @@ pub fn note_call(b: *Body, e: *hir.Expr) void {
     if (args.len < 2) return;
     for x in args[1..] { // fill(al, &xs)：交出去让人往里放的，也是拿这次给的分配器要
         if (x.data != .addr_of) continue;
-        const inner = x.data.addr_of;
-        const l = if (inner.data == .local) inner.data.local else b.captured_source(inner) ?? continue;
+        const l = local_of(b, x.data.addr_of) ?? continue;
         feed(b, l, args);
         if (!l.fed_other) for y in args { l.fed_arena = l.fed_arena or carries_region(w, y.ty); }
     }
     const self = if (args[0].data is .addr_of x) x else args[0];
-    const l = if (self.data == .local) self.data.local else b.captured_source(self) ?? return; // lambda 里用外面的
+    const l = local_of(b, self) ?? return; // path.commands.push(al, …)：算在 path 头上
     feed(b, l, args[1..]);
 }
 

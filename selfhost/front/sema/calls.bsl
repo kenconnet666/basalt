@@ -244,6 +244,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
                     rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
                     const at = b.at(f.name_span);
+                    if (how.starts_with("one byte") and c.args.len == 0) if (spelling.ascii_name(f.name)) |own| {
+                        // c.is_digit() → ascii.is_digit(c)
+                        const new = fmt.alloc_print(b.al(), $"ascii.{own}({b.x.c.span_text(b.at(f.base.span))})");
+                        fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+                    };
                     if (how.starts_with("the length") and c.args.len == 0) // xs.length() → xs.len
                         b.x.c.fix(
                             "write '.len'",
@@ -717,6 +722,15 @@ fn param_names(b: *Body, ps: []const ast.Param, first: usize, got: usize) []cons
 // 个数差一个、差的是分配器（m.put("a", 1) 少了头一个；PriorityQueue(T).init(a, less) 多了头一个）：带上改法。
 // 少的从看得见的里挑：Allocator 类型的局部变量，或者 self 里这样的字段
 fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize, want: usize) void {
+    // io.read_file(a, path)：少的是最前面那个 Io
+    if (args.len + 1 == want and args.len != 0 and first < func.decl.params.len) if (func.decl.params[first].ty) |t| {
+        const word = switch (t.data) { .ident => |x| x, .field => |f| f.name, else => "" };
+        if (word == "Io")
+            return fix(
+                b, "pass 'io.blocking()' first", .{ .begin = args[0].span.begin, .end = args[0].span.begin },
+                "io.blocking(), "
+            );
+    };
     const alloc = mem_allocator(b.x.c.w) ?? return;
     const params = func.ty.!.data.function.params;
     if (n.data != .call or n.data.call.args.len != args.len) return;

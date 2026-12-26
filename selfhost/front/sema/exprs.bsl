@@ -1826,7 +1826,9 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     }
     const ty = if (x.ty.data == .noreturn) y.ty else x.ty;
     if (ty.is_untyped()) {
-        rep(b, "S006", n.span, $"both branches are literals; the 'if' needs a type to land on");
+        const chars = i.then.data == .char_lit and other.data == .char_lit;
+        const how = if (chars) ": a character is a number here; for text write \"x\", with double quotes" else "";
+        rep(b, "S006", n.span, $"both branches are literals; the 'if' needs a type to land on{how}");
         return error_expr(b, n.span);
     }
     if (tb.stmts.items.len != 0) x = stmt_expr(b, x.ty, i.then.span, tb, x);
@@ -3005,6 +3007,12 @@ pub fn usize_index(b: *Body, n: *ast.Node) *hir.Expr {
     const e = check(b, n, b.tt().usize_t());
     if (e.ty.is_int() and e.ty.data.int.is_signed) {
         rep(b, "S008", n.span, $"an index is unsigned (usize); convert {tname(b, e.ty)} with 'as'");
+        // 一个名字、字段直接接上（负的在 debug 档停下）；式子要套括号、多半想的是别的写法，只猜
+        const text = b.x.c.span_text(b.at(n.span));
+        if (n.data == .ident or n.data == .field)
+            fix(b, "convert it with 'as usize'", .{ .begin = n.span.end, .end = n.span.end }, " as usize")
+        else if (n.data == .binary)
+            b.x.c.guess("convert it with 'as usize'", b.at(n.span), fmt.alloc_print(b.al(), $"({text}) as usize"));
         return error_expr(b, n.span);
     }
     return coerce(b, e, b.tt().usize_t());

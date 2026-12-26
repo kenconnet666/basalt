@@ -26,21 +26,21 @@ test "名字 → 枚举的成员，不认识的是 null" {
 }
 
 // 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
-// base 是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
-pub fn parse_int(T: type, s: []const u8, base0: u8) !T {
+// base 不写是十进制；是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
+pub fn parse_int(T: type, s: []const u8, base: u8 = 10) !T {
     if (s.len == 0) return error.invalid_number;
     const negative = s[0] == '-';
     var digits = if (s[0] == '-' or s[0] == '+') s[1..] else s;
-    var base = base0;
-    if (base == 0) {
-        base = 10;
+    var radix = base;
+    if (radix == 0) {
+        radix = 10;
         if (digits.len > 2 and digits[0] == '0') {
             const p = digits[1] | 0x20; // 大小写都认
-            base = if (p == 'x') 16 else if (p == 'o') 8 else if (p == 'b') 2 else 10;
-            if (base != 10) digits = digits[2..];
+            radix = if (p == 'x') 16 else if (p == 'o') 8 else if (p == 'b') 2 else 10;
+            if (radix != 10) digits = digits[2..];
         }
     }
-    if (base < 2 or base > 36) return error.invalid_number;
+    if (radix < 2 or radix > 36) return error.invalid_number;
     if (digits.len == 0 or digits[0] == '_' or digits[^1] == '_') return error.invalid_number;
     const unsigned = ~(0 as T) > 0;
     var v: T = 0;
@@ -56,9 +56,9 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) !T {
             else if (c >= 'a' and c <= 'z') c - 'a' + 10
             else if (c >= 'A' and c <= 'Z') c - 'A' + 10
             else 36;
-        if (d >= base or (negative and unsigned and d != 0)) return error.invalid_number;
+        if (d >= radix or (negative and unsigned and d != 0)) return error.invalid_number;
         // 负数往下累加：最小值（-128）也装得下
-        v = #checked_mul(v, base as T) ?? return error.overflow;
+        v = #checked_mul(v, radix as T) ?? return error.overflow;
         v = (if (negative) #checked_sub(v, d as T) else #checked_add(v, d as T)) ?? return error.overflow;
     }
     return v;

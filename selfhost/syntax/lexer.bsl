@@ -80,6 +80,7 @@ pub const Diags = struct {
     a: mem.Allocator,
     list: RawList(Diag) = .{},
 
+    @arena // 只有内存：分配器是区的就不必放
     pub fn deinit(self: *Diags) void {
         for d in self.list.items { mem.free(self.a, d.message); }
         self.list.deinit(self.a);

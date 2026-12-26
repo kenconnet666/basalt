@@ -74,7 +74,7 @@ pub const Case = enum { exact, camel };
 pub const Enums = enum { names, numbers };
 
 // 解析整段文字成 T（后面只能有空白）
-pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) !T {
+pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options = .{}) !T {
     var p = Parser{ .s = text, .a, .opts };
     const v = try value(T, &p);
     if (p.peek() != 0) return p.fail(error.syntax);

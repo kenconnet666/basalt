@@ -11,7 +11,7 @@ fn legacy(items: []u8, n: u32) void {
     for i in 0..5 { use(i); } // #error(P001): write the range with brackets
     for i in 0..=5 { use(i); } // #error(P001): write the range with brackets
     switch (n) { [1..5] => {}, else => {} } // #error(P001): write 'in' before an interval
-    for x in items use(x); // #error(P001): a braced loop body
+    for x in items use(x); // #error(P001): the body of a 'for' is in braces
     for x in items { use(x); }
     for i in (1..5) { use(i); }
     for i in [1..5) { use(i); }

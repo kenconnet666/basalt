@@ -3716,15 +3716,32 @@ const Parser = struct {
         return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), comptime_source);
     }
 
+    // for x in xs f(x);（C、Zig 里一句的循环体不用花括号）：照一句的块接着解析，改法是加上花括号。后面不像一句话的是 null
+    fn bare_body(self: *Parser) ?*Node {
+        if (self.silenced or self.cur() in .{ .eof, .semicolon, .r_brace, .r_paren, .fat_arrow, .colon }) return null;
+        const from = self.pos;
+        const before = self.diags.list.items.len;
+        const one = self.stmt() ?? return null;
+        if (self.silenced or self.diags.list.items.len != before) return null; // 这句自己有错：先说那个
+        const at = self.since(from);
+        const text = self.src[at.begin..at.end];
+        self.remark(
+            .{ .begin = at.begin, .end = self.t[from].end }, "the body of a 'for' is in braces: 'for x in xs { … }'",
+            .{ .title = "put braces around it", .begin = at.begin, .end = at.end,
+                .text = fmt.alloc_print(self.a, $"{{ {text} }}") }
+        );
+        const stmts = mem.dupe(self.a, *Node, &.{one});
+        return self.make(at, .{ .block = .{ .stmts } });
+    }
+
     // for 的头解析完以后：循环体
     fn for_body(
         self: *Parser, start: usize, label: []const u8, captures: []Capture, operands: []*Node, comptime_source: bool
     ) *Node {
-        if (self.cur() != .l_brace) {
+        const body = if (self.cur() == .l_brace) self.block() else self.bare_body() ?? {
             _ = self.error_expected("a braced loop body");
             return self.make(self.since(start), .error_node);
-        }
-        const body = self.block();
+        };
         if (self.cur() == .kw_else) {
             return self.unsupported(
                 start, "'for … else' isn't part of basalt: use a function and return the result after the loop"

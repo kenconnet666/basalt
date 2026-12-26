@@ -1087,7 +1087,7 @@ test "LSP 的补全：还没 import 的名字也给，选了补上那条 import�
     try #expect(at(none, "RawL", "RawList") == "RawList | import std.core.collections.{RawList}; @ 0:0"); // 照字母排：在 std.io 前面
     const picked = "import std.core.collections.{List};\nimport std.core.fmt;\n\n";
     try #expect(at(picked, "RawL", "RawList") == "RawList | , RawList @ 0:33");
-    try #expect(at(picked, "parse_i", "parse_int") == "fmt.parse_int(${1:T}, ${2:s}, ${3:base0})"); // 模块已经在了
+    try #expect(at(picked, "parse_i", "parse_int") == "fmt.parse_int(${1:T}, ${2:s})"); // 模块已经在了
     try #expect(at(none, "help", "help") == "help()"
         and at(none, "helpe", "helper") == "helper | import .helper; @ 1:0");
     try #expect(at(none, "W", "Wheel") == "incomplete");

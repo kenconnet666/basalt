@@ -1080,6 +1080,20 @@ pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 一个字节上的方法（c.is_digit()、c.isAlpha()）是 std.core.text.ascii 里的哪个函数；不是是 null
+pub fn ascii_name(name: []const u8) ?[]const u8 {
+    for m in ([_][2][]const u8{
+        .{ "is_digit", "is_digit" }, .{ "is_ascii_digit", "is_digit" }, .{ "is_numeric", "is_digit" },
+        .{ "is_alpha", "is_alpha" }, .{ "is_ascii_alphabetic", "is_alpha" }, .{ "is_letter", "is_alpha" },
+        .{ "is_alnum", "is_alnum" }, .{ "is_alphanumeric", "is_alnum" }, .{ "is_space", "is_space" },
+        .{ "is_whitespace", "is_space" }, .{ "is_ascii_whitespace", "is_space" }, .{ "is_upper", "is_upper" },
+        .{ "is_uppercase", "is_upper" }, .{ "is_lower", "is_lower" }, .{ "is_lowercase", "is_lower" },
+        .{ "to_upper", "to_upper" }, .{ "to_uppercase", "to_upper" }, .{ "to_ascii_uppercase", "to_upper" },
+        .{ "to_lower", "to_lower" }, .{ "to_lowercase", "to_lower" }, .{ "to_ascii_lowercase", "to_lower" }
+    }) { if (same_loosely(m[0], name)) return m[1]; }
+    return null;
+}
+
 /// t 是迭代器（有 next()），name 是接在一串值后面的那些（collect、map、filter……）：说怎么接
 pub fn on_iterator(t: *Type, name: []const u8) ?[]const u8 {
     const nd = t.named() ?? return null;
@@ -1124,6 +1138,8 @@ pub fn report(c: *Checker, code: []const u8, at: Span, message: []const u8, name
     const where = Span{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end };
     var same = false;
     for pair in elsewhere[0..elsewhere_same] { same = same or (pair[0] == name and pair[1] == like); }
+    // 往列表后面加一个：各处的叫法不一样，意思只有一个
+    same = same or (like == "push" and name in .{ "append", "push_back", "pushBack", "emplace_back" });
     if (same) c.fix(title, where, like) else c.guess(title, where, like);
 }
 
