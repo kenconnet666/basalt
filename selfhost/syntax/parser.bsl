@@ -2335,6 +2335,22 @@ const Parser = struct {
             .minus, .minus_percent, .bang, .tilde, .amp, .caret => { // ^n：从末尾数（只在下标里，语义层查）
                 const op = self.cur();
                 _ = self.advance();
+                if (op == .amp and self.is_ident("mut") and !self.newline_before()) { // &mut x（Rust）：去掉 mut 接着解析
+                    const next = self.peek(1);
+                    if (next == .identifier or next == .l_bracket or next == .kw_self_type) {
+                        const at = self.cur_span();
+                        self.remark(
+                            at, "'&mut x' is written '&x' here: the pointer can write when 'x' is a 'var'",
+                            .{
+                                .title = "remove 'mut'",
+                                .begin = at.begin,
+                                .end = self.span_of(self.pos + 1).begin,
+                                .text = ""
+                            }
+                        );
+                        _ = self.advance();
+                    }
+                }
                 const e = self.prefix(flags);
                 return self.make(self.since(start), .{ .unary = .{ .op, .operand = e } });
             },
@@ -2885,6 +2901,20 @@ const Parser = struct {
                     if (self.field_value and self.peek(1) == .identifier and self.peek(2) == .eq) return e;
                     // 上一个分支后面漏了逗号，下一行的 .y => 不是取它的 y
                     if (self.newline_before() and self.peek(1) == .identifier and self.peek(2) == .fat_arrow) return e;
+                    // p.?、p.?.n（Zig）：报一条、带改法，照 p.! 接着解析（.?. 是 . 和 ?. 两个记号，后一个当成 .）
+                    if (self.peek(1) == .question or self.peek(1) == .question_dot) {
+                        const more = self.peek(1) == .question_dot;
+                        const whole = self.cur_span().to(self.span_of(self.pos + 1));
+                        self.remark(
+                            whole,
+                            "taking the value out of an optional is written '.!' ('x.!' panics when it's null; 'x ?? other' gives another value instead)",
+                            self.written(whole, if (more) ".!." else ".!")
+                        );
+                        _ = self.advance();
+                        if (more) self.t[self.pos].kind = .dot else _ = self.advance();
+                        e = self.make(from.to(self.span_of(start)), .{ .unwrap_error = e });
+                        continue;
+                    }
                     _ = self.advance();
                     var ns = self.cur_span();
                     var name: []const u8 = "";

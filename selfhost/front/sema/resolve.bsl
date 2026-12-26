@@ -233,7 +233,9 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
         if (!quiet) {
             const like = spelling.of_export(m, name, false);
-            if (unexported_module(m, name)) |how| {
+            if (spelling.module_way(m.src().prefix, name)) |how| {
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
+            } else if (unexported_module(m, name)) |how| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
             } else if (spelling.limit_elsewhere(name, .module)) |how| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}")); // math.maxInt(u8)

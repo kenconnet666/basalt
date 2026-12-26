@@ -46,6 +46,16 @@ pub const Token = struct {
 
 // 一条诊断（词法、语法报的都是错误）：编号（L001、P001……）、字节范围、说法，可能带一个改法
 // 别的语言里数字后面的类型后缀（1.5f、10L、10UL）
+// u32、_u64、f32 这样的后缀是哪个类型；不是是 null
+fn type_suffix(tail: []const u8) ?[]const u8 {
+    const t = tail.strip_prefix("_") ?? tail;
+    const known = [_][]const u8{
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "f32", "f64"
+    };
+    for w in known { if (w == t) return t; }
+    return null;
+}
+
 const number_suffixes = [_][]const u8{ "f", "F", "l", "L", "u", "U", "ul", "UL", "ll", "LL", "d", "D" };
 
 pub const Diag = struct {
@@ -589,6 +599,15 @@ const Lexer = struct {
                     "L003", bad, self.pos,
                     "a number takes no type suffix: write it bare ('1.5', '10'); its type comes from where it lands, or from 'x as f32'",
                     .{ .title = "remove the suffix", .begin = bad, .end = self.pos, .text = "" }
+                );
+            } else if (type_suffix(tail)) |ty| { // 0u32、1_000_u64、1.5f32（Rust）
+                self.error_fix(
+                    "L003", bad, self.pos,
+                    "a number takes no type suffix: write '1 as u32', or give the name a type ('var n: u32 = 1')",
+                    .{
+                        .title = fmt.alloc_print(self.a, $"write ' as {ty}'"), .begin = bad, .end = self.pos,
+                        .text = fmt.alloc_print(self.a, $" as {ty}")
+                    }
                 );
             } else {
                 self.error_text(

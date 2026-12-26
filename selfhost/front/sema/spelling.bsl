@@ -270,7 +270,47 @@ const same_meaning = [_][]const []const u8{
     &.{ "eql", "equals", "equal" },
     &.{ "split_once", "partition", "cut" },
     &.{ "alloc_print", "sprintf", "format" },
+    &.{ "parse", "loads", "decode", "deserialize" },
+    &.{ "spawn", "start", "launch" },
+    &.{ "copy", "memcpy", "memmove" },
 };
+
+// 标准库的模块里没有、别的语言在那里有的：在这里是另一个模块的，或者另一种写法。模块照平常叫的名字（路径的最后一段）
+const ModuleWay = struct { module: []const u8, names: []const []const u8, how: []const u8 };
+const module_ways = [_]ModuleWay{
+    .{
+        .module = "time", .names = &.{ "sleep", "delay", "usleep", "nanosleep" },
+        .how = "sleeping belongs to threads: 'thread.sleep(time.Duration.from_ms(5))' (import std.thread)"
+    },
+    .{
+        .module = "time", .names = &.{ "time", "now", "clock", "perf_counter", "monotonic", "timestamp" },
+        .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date"
+    },
+    .{
+        .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
+        .how = "lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'lines.read_line(&line)'"
+    },
+    .{
+        .module = "json", .names = &.{ "stringify", "dumps", "encode", "serialize", "marshal", "to_string" },
+        .how = "a value is written with 'json.pretty(a, value, 2)' (to text, indented) or 'json.write(writer, value)' (on one line)"
+    },
+    .{
+        .module = "mem",
+        .names = &.{"memset"},
+        .how = "bytes are filled with 'mem.set(bytes, value)', any slice with 'xs.fill(value)'"
+    },
+};
+
+/// 模块 prefix（std.core.fmt.json）里没有 name：别的语言里它在这儿、这里怎么写；没有话说是 null
+pub fn module_way(prefix: []const u8, name: []const u8) ?[]const u8 {
+    if (!prefix.starts_with("std.")) return null;
+    const last = if (prefix.last_index_of(".")) |i| prefix[i + 1 ..] else prefix;
+    for w in module_ways {
+        if (w.module != last) continue;
+        for x in w.names { if (same_loosely(x, name)) return w.how; }
+    }
+    return null;
+}
 
 // 没 import 就用了的标准库模块：平常叫的名字 → 路径（io.println 报 unknown name 'io' 时说 import 哪个、带改法）。
 // 只收名字不容易和局部变量撞的；路径都在不在由下面的测试核对
@@ -706,6 +746,10 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .seq, .names = &.{ "push", "append", "add", "push_back", "insert", "pop", "remove" },
         .how = "a slice has a fixed length: to add or remove items keep them in a List (std.core.collections)"
+    },
+    .{
+        .on = .seq, .names = &.{ "iter", "into_iter", "iter_mut", "stream", "entries", "iterator" },
+        .how = "loop over it as it is: 'for x in xs { … }' ('for *x in xs' to change the items); chains start from 'seq.items(xs)'"
     },
     .{ .on = .seq, .names = &.{ "for_each", "each" }, .how = "loop over it with 'for x in xs { … }'" },
     .{
