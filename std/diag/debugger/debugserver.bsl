@@ -121,7 +121,11 @@ pub const Session = struct {
     output: ?io.File = null, // DAP 独占标准输出，目标的输出交给它的读线程
     exited: bool = false,
 
-    pub fn launch(a: mem.Allocator, server: []const u8, exe: []const u8, args: []const []const u8) !Session {
+    // cwd、env 是给被调试的程序的：它从服务器那里继承
+    pub fn launch(
+        a: mem.Allocator, server: []const u8, exe: []const u8, args: []const []const u8, cwd: []const u8 = "",
+        env: []const process.EnvVar = &.{}
+    ) !Session {
         if (builtin.os != .linux and !posix.darwin) return error.unsupported;
         var fds: [2]i32 = undefined;
         if (socketpair(1, posix.sock_stream, 0, &fds) != 0) return error.launch_failed;
@@ -141,6 +145,8 @@ pub const Session = struct {
         argv.append_slice(args);
         var child = process.spawn(io.blocking(), .{
             .argv = argv.items,
+            .cwd = if (cwd.len == 0) null else cwd,
+            .env,
             .stdin = .ignore,
             .stdout = .ignore
         }) catch return error.launch_failed;

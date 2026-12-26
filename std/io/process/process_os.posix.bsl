@@ -211,6 +211,14 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
     }
 }
 
+// Windows 才有的那种环境表
+pub fn os_env_block(a: mem.Allocator, changes: []const EnvVar, out: *RawList(u16)) !void {
+    _ = a;
+    _ = changes;
+    _ = out;
+    return error.unsupported;
+}
+
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)：C 的 environ
 pub fn os_environ(a: mem.Allocator, bytes: *RawList(u8), ends: *RawList(usize)) !void {
     const env = posix.environment() ?? return;

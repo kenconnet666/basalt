@@ -1022,21 +1022,28 @@ pub fn local_address(d: *Debugger, base: u64, offset: i64, indirect: ?i64) ?u64 
 
 pub const Reg = enum { rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, rip, eflags };
 
-// 命令行和编辑器传入的是已经分开的参数。沿用进程库的引号规则，保留空参数、空格、引号和末尾反斜杠。
-pub fn launch_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8) !Debugger {
-    return start_argv(a, exe, args, false);
-}
+/// 怎么起被调试的程序
+pub const Launch = struct {
+    args: []const []const u8 = &.{}, // 已经分开的参数：空参数、空格、引号、末尾的反斜杠都照原样到
+    cwd: []const u8 = "", // 它的当前文件夹；空的跟着这个进程
+    env: []const io.process.EnvVar = &.{}, // 在这个进程的环境上改这几个；null 是不给它
+    // 它的标准输出、错误接到 output（继续之前要有人读走），标准输入也是管道（send_input 写、end_input 关）；管道随调试器一起关
+    capture: bool = false,
+};
 
-// 调用者在继续之前要读走 output 管道的数据；管道随调试器一起关。它的标准输入也是管道：send_input 写、end_input 关
-pub fn launch_captured(a: mem.Allocator, exe: []const u8, args: []const []const u8) !Debugger {
-    return start_argv(a, exe, args, true);
-}
-
-fn start_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8, capture: bool) !Debugger {
+pub fn launch_with(a: mem.Allocator, exe: []const u8, how: Launch) !Debugger {
     var line: RawList(u8) = .{};
     defer line.deinit(a);
-    io.process.append_command_line(a, args, &line) catch return error.launch_failed;
-    return start_session(a, exe, line.items, capture);
+    io.process.append_command_line(a, how.args, &line) catch return error.launch_failed;
+    return start_session(a, exe, line.items, &how);
+}
+
+pub fn launch_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8) !Debugger {
+    return launch_with(a, exe, .{ .args });
+}
+
+pub fn launch_captured(a: mem.Allocator, exe: []const u8, args: []const []const u8) !Debugger {
+    return launch_with(a, exe, .{ .args, .capture = true });
 }
 
 // 展开栈时读内存：先看拷出来的栈、缓存的代码页
@@ -1141,17 +1148,18 @@ pub fn thread_ids(d: *Debugger, out: mem.Allocator) ![]u32 {
 
 // 起一个程序，停在它第一次事件（进程建好）之后、还没跑到 main：符号已经读好，可以下断点
 pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) !Debugger {
-    return start_session(a, exe, args, false);
+    return start_session(a, exe, args, &.{});
 }
 
-fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, capture: bool) !Debugger {
-    var d = Debugger{ .a, .primary = .{ .a }, .capture };
+// args：写成一行的参数（how.args 不看）
+fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, how: *const Launch) !Debugger {
+    var d = Debugger{ .a, .primary = .{ .a }, .capture = how.capture };
     errdefer d.deinit();
     // 只有文件名的（当前文件夹里的 main.exe）系统不在当前文件夹找：换成完整的路径
     const full = io.path.absolute(a, exe) catch return error.launch_failed;
     defer mem.free(a, full);
     try os_load_symbols(&d.primary, full);
-    try os_launch(&d, full, args);
+    try os_launch(&d, full, args, how);
     d.event_tid = d.tid;
     return d;
 }

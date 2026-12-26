@@ -72,7 +72,7 @@ fn handshake(s: *remote_protocol.Session, a: mem.Allocator, packet: []const u8) 
     return reply;
 }
 
-pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8, how: *const Launch) !void {
     var scratch = mem.Arena.init(mem.c_allocator());
     defer scratch.deinit();
     const a = scratch.allocator();
@@ -82,7 +82,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     defer parsed.deinit(a);
     const s = mem.create(d.a, remote_protocol.Session);
     errdefer mem.destroy(d.a, s);
-    s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..]) catch |e| {
+    s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..], how.cwd, how.env) catch |e| {
         io.eprintln($"error: starting {tool}: {#error_name(e)}");
         return error.launch_failed;
     };

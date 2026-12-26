@@ -5,6 +5,7 @@ import std.core.text;
 import std.core.text.ascii;
 import ..sym.frame.{Frame, TypeInfo, Field, Signature};
 import std.core.collections.{List, RawList};
+import std.io.process;
 import ..sym.unwind;
 import ..sym.pe;
 import ..sym.pdb.{Pdb, Spot};
@@ -98,7 +99,7 @@ fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
 }
 
 // 命令行：带引号的程序路径 + 空格 + 参数
-pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8, how: *const Launch) !void {
     const a = d.a;
     var cmd = List(u8).init(a);
     defer cmd.deinit();
@@ -160,7 +161,19 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         wr64(&si, 104, #int_from_ptr(list.ptr));
         flags |= 0x80000;
     }
-    if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0)
+    const dir: ?[]u16 = if (how.cwd.len == 0) null else wide(a, how.cwd) ?? return error.launch_failed;
+    defer if (dir) |x| mem.free(a, x);
+    var env: RawList(u16) = .{};
+    defer env.deinit(a);
+    if (how.env.len != 0) {
+        process.env_block(a, how.env, &env) catch return error.launch_failed;
+        flags |= 0x400; // CREATE_UNICODE_ENVIRONMENT
+    }
+    if (CreateProcessW(
+        null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags,
+        if (env.items.len == 0) null else env.items.ptr as *anyopaque,
+        if (dir) |x| x.ptr else null, &si, &pi
+    ) == 0)
         return error.launch_failed;
     d.process = #bit_cast(isize, rd64(&pi, 0));
     d.thread = #bit_cast(isize, rd64(&pi, 8));

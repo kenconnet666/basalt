@@ -268,7 +268,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     if (cmd.program) |p| try append_wide(a, p, &app_w, true);
     var env_w: RawList(u16) = .{};
     defer env_w.deinit(a);
-    if (cmd.env.len != 0) try env_block(a, cmd.env, &env_w);
+    if (cmd.env.len != 0) try os_env_block(a, cmd.env, &env_w);
     var ends: [3]Ends = .{
         .{ .child = null, .parent = null },
         .{ .child = null, .parent = null },
@@ -401,7 +401,7 @@ fn end_attributes(a: mem.Allocator, list: []u8) void {
 }
 
 // 给 CreateProcessW 的环境：一项一个 "名字=值\0"，末尾再一个 0；要按名字排好、不分大小写（文档要求的）
-fn env_block(a: mem.Allocator, changes: []const EnvVar, out: *RawList(u16)) !void {
+pub fn os_env_block(a: mem.Allocator, changes: []const EnvVar, out: *RawList(u16)) !void {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const entries = try child_env(arena.allocator(), changes);

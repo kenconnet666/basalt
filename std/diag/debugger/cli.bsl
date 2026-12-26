@@ -696,7 +696,7 @@ fn rest(s: []const u8, pos: usize) []const u8 {
 import std.core.testing;
 import std.io;
 import std.sys.posix;
-import ..debugger.{launch, launch_captured};
+import ..debugger.{launch, launch_captured, launch_with};
 
 fn contains(text: []const u8, want: []const u8) bool {
     return text.contains(want);
@@ -793,4 +793,42 @@ test "调试器命令行：input 往程序的标准输入写一行、eof 关掉�
     var direct = Cli.init(a, &plain);
     defer direct.deinit();
     try #expect(contains((direct.execute("input x")).text, "isn't connected"));
+}
+
+// 下面那条测试起的目标：停在 placed 里看它在哪个文件夹、环境变量有几个字
+@inline(.never)
+test fn placed(here: u32, mark: u32) u32 {
+    return #black_box(here) + #black_box(mark);
+}
+
+test "看自己在哪的目标 placed marker fixture" {
+    const a = testing.allocator();
+    const dir = try io.process.cwd(a);
+    defer mem.free(a, dir);
+    const said = (try io.process.env_var(a, "BASALT_PLACED")) ?? "";
+    defer if (said.len != 0) mem.free(a, said);
+    _ = placed(dir.ends_with("placed-dir") as u32, said.len as u32);
+}
+
+test "起的时候给工作文件夹、环境变量；没给的跟着这个进程（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没做
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).!;
+    var tmp = try io.TempDir.create(a, "basalt-debug-placed");
+    defer tmp.deinit();
+    const dir = tmp.file(a, "placed-dir");
+    try io.blocking().make_path(dir);
+    var d = try launch_with(a, me, .{
+        .args = &.{"看自己在哪的目标 placed marker fixture"}, .cwd = dir,
+        .env = &.{.{ .name = "BASALT_PLACED", .value = "abc" }}
+    });
+    defer d.deinit();
+    var cli = Cli.init(a, &d);
+    defer cli.deinit();
+    try #expect(contains((cli.execute("b placed")).text, "breakpoint 1 at 0x"));
+    try #expect(contains((cli.execute("continue")).text, "placed"));
+    try #expect(contains((cli.execute("print here")).text, "1") and contains((cli.execute("print mark")).text, "3"));
+    if (launch_with(a, me, .{ .cwd = tmp.file(a, "nowhere") })) |_| return error.launched else |_| {}
 }

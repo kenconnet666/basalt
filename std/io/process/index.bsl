@@ -498,6 +498,12 @@ fn last_change(changes: []const EnvVar, name: []const u8) ?usize {
     return null;
 }
 
+// 子进程的环境写成 CreateProcess 要的那种表（UTF-16，按名字排好，两个 0 结尾）：不经 spawn、自己调系统接口起进程的用（调试器）。
+// 别的系统上是 error.unsupported
+pub fn env_block(a: mem.Allocator, changes: []const EnvVar, out: *RawList(u16)) !void {
+    return os_env_block(a, changes, out);
+}
+
 // 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。只想给某个子进程的用 Command.env。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
 pub fn set_env(name: []const u8, value: ?[]const u8) !void {
     if (!valid_env_name(name)) return error.invalid_argument;

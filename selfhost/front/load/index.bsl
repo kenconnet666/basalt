@@ -633,7 +633,7 @@ pub const Program = struct {
                     for s in mine {
                         const at = Span{ .file = u.path, .begin = s.begin, .end = s.end };
                         if (find_sig(theirs, s.name)) |t| {
-                            if (!(t.sig == s.sig))
+                            if (!t.same(&s))
                                 self.err_at(
                                     "B006", at,
                                     fmt.alloc_print(
@@ -1003,7 +1003,14 @@ pub const Program = struct {
 };
 
 // 一个 pub 声明：名字、签名的写法（空白合成一个空格）、位置
-const PubSig = struct { name: []const u8, sig: []const u8, begin: u32, end: u32 };
+const PubSig = struct {
+    name: []const u8, sig: []const u8, begin: u32, end: u32,
+    shape: []const u8 = "", // 函数的：不算参数的名字
+
+    fn same(self: *const PubSig, o: *const PubSig) bool {
+        return self.sig == o.sig or (self.shape.len != 0 and self.shape == o.shape);
+    }
+};
 
 // 模块里 pub 的函数、常量、变量、类型和转出的 import（接口检查比这些）
 fn pub_sigs(a: mem.Allocator, m: ast.Module, text: []const u8) []PubSig {
@@ -1016,6 +1023,7 @@ fn pub_sigs(a: mem.Allocator, m: ast.Module, text: []const u8) []PubSig {
                 out.push(.{
                     .name = f.name,
                     .sig = squash(a, fmt.alloc_print(a, $"fn {f.name}{text[f.name_span.end..end]}")),
+                    .shape = fn_shape(a, f, text),
                     .begin = f.name_span.begin,
                     .end = f.name_span.end
                 });
@@ -1035,6 +1043,21 @@ fn pub_sigs(a: mem.Allocator, m: ast.Module, text: []const u8) []PubSig {
         }
     }
     return out.to_owned_slice();
+}
+
+// 一个函数的签名，参数的名字不算（有的平台上用不到，写 _）：各参数的类型和默认值、返回类型
+fn fn_shape(a: mem.Allocator, f: *const ast.FnDecl, text: []const u8) []const u8 {
+    var out = List(u8).init(a);
+    defer out.deinit();
+    for p in f.params {
+        out.append_slice(if (p.is_comptime) "comptime " else "");
+        out.append_slice(if (p.ty) |t| text[t.span.begin..t.span.end] else p.name);
+        if (p.value) |v| { out.append_slice(" = "); out.append_slice(text[v.span.begin..v.span.end]); }
+        out.append_slice(", ");
+    }
+    out.append_slice(") ");
+    if (f.ret) |r| out.append_slice(text[r.span.begin..r.span.end]);
+    return squash(a, out.items);
 }
 
 fn find_sig(xs: []const PubSig, name: []const u8) ?PubSig {
@@ -1293,6 +1316,19 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
         if (d.code == "B006") b006 += 1;
     }
     try #expect(b006 == 2);
+    // 只有参数的名字不一样（这边用不到，写 _）：算一样
+    const other = "pub fn name(_: u32, b: []const u8 = \"\") []const u8 {\n    return b;\n}\n";
+    try io.write_file(blk, tmp.file(al, "backend.posix.bsl"), other);
+    try io.write_file(blk, tmp.file(al, "backend.bsl"), other);
+    try io.write_file(
+        blk, tmp.file(al, "backend.windows.bsl"),
+        "pub fn name(n: u32, b: []const u8 = \"\") []const u8 {\n    _ = n;\n    return b;\n}\n"
+    );
+    try io.write_file(blk, main, "import .backend;\n\npub fn main() void {\n    _ = backend.name(1);\n}\n");
+    var q = Program.init(a);
+    defer q.deinit();
+    q.target = platform.parse("x86_64-windows").!;
+    try #expect(q.load(main) and q.diags.items.len == 0);
 }
 
 test "分析用的 std：从要查的文件往上找到那份仓库自己的 std/core（环境变量指定了的照环境变量）" {

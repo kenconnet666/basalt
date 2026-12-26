@@ -3270,6 +3270,8 @@ pub fn mark_used_in(b: *Body, n: *ast.Node) void {
             } else if (hide_symbol(b.x.c, x.data.ident)) |s| {
                 s.used = true;
             }
+        } else if (x.data is .enum_lit name) { // .{ .env }：同名的简写
+            if (b.find_local(name)) |l| l.used = true;
         }
         kids.clear();
         ast.children(w.a, x, kids);

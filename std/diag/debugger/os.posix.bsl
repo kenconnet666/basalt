@@ -1,5 +1,5 @@
 // Linux x86_64 的 ptrace 后端。Apple ARM64 选用 debugger_os.macos.bsl。
-// 符号读 ELF 的 DWARF（sym/dwarf.bsl）；起程序用 fork + PTRACE_TRACEME + execv（关掉地址随机化）；断点是 int3；寄存器 PTRACE_GETREGS；内存读 /proc/<pid>/mem
+// 符号读 ELF 的 DWARF（sym/dwarf.bsl）；起程序用 fork + PTRACE_TRACEME + execve（关掉地址随机化）；断点是 int3；寄存器 PTRACE_GETREGS；内存读 /proc/<pid>/mem
 
 import builtin;
 import std.core.mem;
@@ -16,7 +16,8 @@ import ..sym.symbolizer_os.{os_read_file};
 
 extern fn dup2(fd: i32, target: i32) i32;
 extern fn fork() i32;
-extern fn execv(path: [*:0]const u8, argv: [*]const ?[*:0]const u8) i32;
+extern fn execve(path: [*:0]const u8, argv: [*]const ?[*:0]const u8, env: ?[*]const ?[*:0]const u8) i32;
+extern fn chdir(path: [*:0]const u8) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, n: usize) isize;
 // musl 没有独立的 tgkill 包装。系统调用号来自 x86_64 的 asm/unistd_64.h。
@@ -70,8 +71,8 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     d.elf_dyn = bytes.len > 17 and bytes[16] == 3; // ET_DYN（PIE）：加载偏移要看进程的映射
 }
 
-// 起程序：fork 出的子进程声明被跟踪、关地址随机化、execv；它在 exec 后收到 SIGTRAP 停下，父进程等到这一停
-pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
+// 起程序：fork 出的子进程声明被跟踪、关地址随机化、execve；它在 exec 后收到 SIGTRAP 停下，父进程等到这一停
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8, how: *const Launch) !void {
     if (!supported_host) return error.unsupported;
     const a = d.a;
     // launch 的字符串参数和 Windows 共用同一套引号规则；占位的程序名不参与普通参数的转义。
@@ -86,6 +87,15 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     argv[0] = path_z;
     for arg, k in parsed.list[1..], [1..) { argv[k] = dup_z(t, arg) ?? return error.out_of_memory; }
     argv[parsed.list.len] = null;
+    const dir: ?[*:0]const u8 = if (how.cwd.len == 0) null else dup_z(t, how.cwd) ?? return error.out_of_memory;
+    var envp = posix.environment();
+    if (how.env.len != 0) { // fork 以前拼好：子进程里不能分配
+        const all = io.process.child_env(t, how.env) catch return error.launch_failed;
+        const table = mem.alloc(t, ?[*:0]const u8, all.len + 1);
+        for x, k in all, [0..) { table[k] = dup_z(t, x) ?? return error.out_of_memory; }
+        table[all.len] = null;
+        envp = table.ptr;
+    }
     var fds: [2]i32 = .{ -1, -1 };
     var in_fds: [2]i32 = .{ -1, -1 }; // 它的标准输入：send_input 往 in_fds[1] 写
     if (d.capture) {
@@ -105,7 +115,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         _ = setpgid(0, 0); // 自己一个进程组：之后按组等（waitpid(-组号)）只收这个被调试程序的各个线程的事件，不会和同一个进程里别的调试器抢
         _ = ptrace(pt_traceme, 0, 0, 0);
         _ = personality(0x0040000); // ADDR_NO_RANDOMIZE
-        _ = execv(path_z, argv.ptr);
+        if (dir) |x| { if (chdir(x) != 0) _exit(127); }
+        _ = execve(path_z, argv.ptr, envp);
         _exit(127);
     }
     d.pid = pid as u32;
