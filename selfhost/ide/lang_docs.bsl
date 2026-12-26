@@ -27,7 +27,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "binding",
-        .line = 2778,
+        .line = 2780,
         .column = 5,
         .text = "`@binding(b)`、`@group(g)`（不写是 0 号组） —— 模块里的资源变量（上面两行）在描述符集里的位置"
     },
@@ -65,13 +65,13 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "fragment",
-        .line = 2777,
+        .line = 2779,
         .column = 17,
         .text = "`@vertex` / `@fragment` `pub fn f(…) R` —— 图形着色器的入口（一个模块里各一个以上都行），宿主按函数名建管线"
     },
     .{
         .name = "group",
-        .line = 2774,
+        .line = 2776,
         .column = 5,
         .text = "`@group(g) @binding(b) var x: gpu.Uniform(T) = undefined;`（模块里，图形着色器的 uniform 块，2026-12-20；`gpu.Buffer(T)` / `RwBuffer(T)` 也能这么写成模块变量，不只是计算核的参数） —— 资源变量不是内存里的变量：用到的地方现造句柄（`llvm.spv.resource.handlefrombinding(g, b, 1, 0)`）。uniform 是 `target(\"spirv.VulkanBuffer\", [1 x T], 2, 0)`，`x[0]` 取那一个 T（`llvm.spv.resource.getpointer`，addrspace(12)）；布局是 std140：成员对齐到 16、结构体大小补到 16 的倍数（所以示例里都用 `#Vector(4, f32)`）。WGSL 是 `@group(g) @binding(b) var<uniform> x: T;`，`x[0]` 就是 `x`。`tests/spirv/uniform.bsl`：SPIR-V 过 spirv-val，WGSL 在真 WebGPU 里画对"
     },
@@ -95,7 +95,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "kernel",
-        .line = 2766,
+        .line = 2768,
         .column = 5,
         .text = "`@kernel(x)` / `@kernel(x, y)` / `@kernel(x, y, z)` `pub fn f(…) void` —— 生成没有参数的入口 `void f()`，带 `\"hlsl.shader\"=\"compute\"`、`\"hlsl.numthreads\"=\"x,y,z\"`；参数在入口里造好（下面两行）再调体"
     },
@@ -125,7 +125,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "shared",
-        .line = 2776,
+        .line = 2778,
         .column = 5,
         .text = "`@shared var x: T = undefined;`（模块里，只在 GPU 的模块） —— addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址"
     },
@@ -155,7 +155,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "vertex",
-        .line = 2777,
+        .line = 2779,
         .column = 5,
         .text = "`@vertex` / `@fragment` `pub fn f(…) R` —— 图形着色器的入口（一个模块里各一个以上都行），宿主按函数名建管线"
     },
@@ -170,13 +170,13 @@ pub const attributes = [_]Doc{
 pub const builtins = [_]Doc{
     .{
         .name = "Decl",
-        .line = 2103,
+        .line = 2105,
         .column = 267,
         .text = "反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fi…"
     },
     .{
         .name = "DeclKind",
-        .line = 2103,
+        .line = 2105,
         .column = 326,
         .text = "反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fi…"
     },
@@ -200,25 +200,25 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "GpuBuffer",
-        .line = 2779,
+        .line = 2781,
         .column = 5,
         .text = "`#GpuBuffer(T, 可写)` / `#GpuTexture(T, 维)` / `#GpuSampler()` —— `std.gpu` 的 `Buffer` / `RwBuffer` / `Uniform` / `Texture2D`…… / `Sampler` 包着的类型，程序里写 `gpu.` 的名字"
     },
     .{
         .name = "GpuSampler",
-        .line = 2779,
+        .line = 2781,
         .column = 49,
         .text = "`#GpuBuffer(T, 可写)` / `#GpuTexture(T, 维)` / `#GpuSampler()` —— `std.gpu` 的 `Buffer` / `RwBuffer` / `Uniform` / `Texture2D`…… / `Sampler` 包着的类型，程序里写 `gpu.` 的名字"
     },
     .{
         .name = "GpuTexture",
-        .line = 2775,
+        .line = 2777,
         .column = 549,
         .text = "`@group(g) @binding(b) var t: gpu.Texture2D(f32) = undefined;`、`var s: gpu.Sampler() = undefined;`、`gpu.sample(t, s, uv)` / `gpu.sample_level(t, s, uv, lod)` / `gpu.load(t, coord, lod)`（纹理和采样器，图形着色器，2026-12-20；`load` 按整数坐标 `#Vector(2, i32)`（3D 和数组是 3 个分量）取一个像素、不用采样器，`OpImageFetch` / `textureLoad`，`tests/spirv/texture_load.bsl`）。纹理的分量类型：`f32`（能 `sample`）、`i32` / `u32`（整数纹理，只能 `gpu.load`，不插值；`load` 返回 `#Vector(4, 分量类型)`；SPIR-V：有符号的是 `spirv.SignedImage`，WGSL：`texture_2d<i32>` / `<u32>`；`tests/spirv/texture_int.bsl`）。1D 纹理 `gpu.Texture1D(T)`（`#GpuTexture(T, 3)`）：坐标是标量（采样 f32、`load` i32），SPIR-V 是 `…"
     },
     .{
         .name = "Int",
-        .line = 2111,
+        .line = 2113,
         .column = 18,
         .text = "反过来按位宽造整数类型写 `#Int(.unsigned, n)` / `#Int(.signed, n)`（自己定的，同 Zig 的 `@Int`；泛型里要两倍宽的中间值时 `#Int(.unsigned, 2 * #bits(T))`，十进制的实现要它）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。"
     },
@@ -236,13 +236,13 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "Param",
-        .line = 2103,
+        .line = 2105,
         .column = 458,
         .text = "反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fi…"
     },
     .{
         .name = "Part",
-        .line = 2044,
+        .line = 2046,
         .column = 104,
         .text = "富文本插值（第十六批，用户 2026-12-12 定做、不加语法；2026-12-13 做的，记录的样子自己定的）：同一个 `fmt.Interp` 参数，`#parts(s)` 是它编译期的段——`#Part` 的数组"
     },
@@ -254,25 +254,25 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "StructField",
-        .line = 2230,
+        .line = 2232,
         .column = 5,
         .text = "`#StructField` 的 `.default`：字段的默认值（`.{ .bg = .ACCENT }` 没写的字段用它）；按同一项的 `.type` 查（`.type` 检查时就知道的话，`null`、字面量直接落到那个类型），不写是没有默认值。`#fields(T)` 给的项还不带原来的默认值。"
     },
     .{
         .name = "TypeKind",
-        .line = 2106,
+        .line = 2108,
         .column = 84,
         .text = "类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、"
     },
     .{
         .name = "TypeOf",
-        .line = 1919,
+        .line = 1921,
         .column = 233,
         .text = "参数的类型都写了的 lambda（`|x: i32, s: []const u8| => …`）自己就有类型，不用外面给（体是语句块的照里面的 `return`：没有带值的是 `void`，2026-12-22 自己定的）：`const add = |x: i32, y: i32| => x + y;`、交给 `f: $F` 的参数（结果用 `#return_type(F)` 拿），捕获照常（自己定的：参数个数不定的回调靠它，查询连几张表就几个参数）。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。"
     },
     .{
         .name = "Union",
-        .line = 2231,
+        .line = 2233,
         .column = 5,
         .text = "`#Union(变体)`：带标签的联合，变体也是 `#StructField`（自己定的：`#fields` 拿联合的变体给的就是它，不另造 `#UnionField`），`.type = void` 是没有载荷；标签枚举跟着造（`ui_OneOf_ui_Value_Tag`）。`#Enum(成员)`：成员是 `#EnumField .{ .name, .value: i64 }`，值不能重；标签是放得下这些值的最小整数。`#fields(枚举)` 给 `[N]#EnumField`。"
     },
@@ -392,7 +392,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "atomic_rmw",
-        .line = 2772,
+        .line = 2774,
         .column = 5,
         .text = "`#atomic_rmw(&b[i], .add, 1, .relaxed)` 这些 —— `&b[i]` 直接交给原子内建；指令标 `syncscope(\"device\")`（不写是系统范围、SPIR-V 里的 CrossDevice，Vulkan 不认）。**临时的**：LLVM 23 的后端给 relaxed 的原子也带存储类的语义位，Vulkan 不认，GPU 上 relaxed 按 acquire / release / acq_rel 出（顺序更强，结果照样对），后端修了就撤"
     },
@@ -410,7 +410,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "attr_set",
-        .line = 2228,
+        .line = 2230,
         .column = 28,
         .text = "`#fields(T)` 抄来的照原样，或者 `#attr_set(.{ Pk{}, Column{ .name = n } })` 在编译期跑的代码里造（值按各项的类型落成常量；第二个参数给已有的一组时接在它后面，按条件一个个加）；`#Struct(字段, #attr_set(.{ … }))`"
     },
@@ -512,13 +512,13 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "compile_error",
-        .line = 2124,
+        .line = 2126,
         .column = 18,
         .text = "泛型的每个实例跑一次，`#compile_error` 跑到才报、附注指到造实例的地方（库查自己的编译期实参用：`fsm.Machine` 查转移表、`ecs.World` 查组件有没有写两遍）。不收 `pub`、属性；用例 `sema/type_comptime`。"
     },
     .{
         .name = "compile_error_at",
-        .line = 2179,
+        .line = 2181,
         .column = 34,
         .text = "写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029；`comptime { }` 块里和类型函数里的 `#compile_error` 是编译期跑到才报，"
     },
@@ -548,7 +548,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "decls",
-        .line = 2096,
+        .line = 2098,
         .column = 29,
         .text = "普通 `for` 直接遍历 `#fields`、`#decls`、`#parts`、`#params` 的反射结果以及异构元组。编译器按项检查循环体，`break` 退出整个循环，`continue` 进入下一项。普通数组、切片和区间仍按运行时循环处理。只有确实需要每个下标在编译期可用时，才标明数据源，例如 `for k in comptime [0..3) { … }`。这里编译时确定下标，循环体仍能处理运行时输入。"
     },
@@ -560,7 +560,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "doc",
-        .line = 2103,
+        .line = 2105,
         .column = 556,
         .text = "反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fi…"
     },
@@ -572,7 +572,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "embed_file",
-        .line = 2114,
+        .line = 2116,
         .column = 77,
         .text = "`#offset_of(T, \"字段\")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file(\"路径\")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。"
     },
@@ -620,7 +620,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "expect_snapshot",
-        .line = 2646,
+        .line = 2648,
         .column = 5,
         .text = "`#expect_snapshot(值)`：值写成文字（`{v}`），和测试文件旁边 `__snapshots__/<文件名>/<测试名>-<第几个>.txt` 里存着的比；不一样、还没有存过都算失败，看过没问题用 `basalt test --bless` 收下（build.md 第 3 节）。"
     },
@@ -662,13 +662,13 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "fn_box",
-        .line = 1951,
+        .line = 1953,
         .column = 5,
         .text = "`#fn_box(…)` 的结果是 `Fn(…)`，分配失败停下（同 `mem.create`，std.md 第 0.1 节）；它要知道是哪种 `Fn`（赋值的左边、变量的类型、参数）。"
     },
     .{
         .name = "fn_free",
-        .line = 1952,
+        .line = 1954,
         .column = 45,
         .text = "上下文前面放 16 个字节的头（大小、对齐，运行时的 `bs_fn_box`）：`#fn_free` 只拿到 `ctx` 也知道还多少（自己定的：分配器要给回大小）。"
     },
@@ -686,61 +686,61 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "gpu_barrier",
-        .line = 2780,
+        .line = 2782,
         .column = 54,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_frag_coord",
-        .line = 2780,
+        .line = 2782,
         .column = 123,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_id",
-        .line = 2780,
+        .line = 2782,
         .column = 5,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_instance_index",
-        .line = 2780,
+        .line = 2782,
         .column = 97,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_load",
-        .line = 2781,
+        .line = 2783,
         .column = 68,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_module",
-        .line = 2824,
+        .line = 2826,
         .column = 51,
         .text = "AMD 的 GPU 经 HIP（`std/gpu/hip.bsl`，2026-12-20）：`#gpu_module(\"k.bsl\", \"amdgcn-amdhsa\")` 编出 `.hsaco`，`gpu.HipDevice.init(a)`、`dev.buffer(T, n)`、`dev.kernel(#gpu_module(…), \"入口\", .{ 64, 1, 1 })`（工作组的大小在这里给）、`k.dispatch(.{ out, src, 3.0 as f32 }, .{ n / 64, 1, 1 })`：缓冲和数都按先后成为计算核的参数（没有 push constant），缓冲整份拷上去、跑完整份拷回来；载不到 HIP 运行时是 `error.no_hip`、没有 AMD 的卡是 `error.no_gpu`。"
     },
     .{
         .name = "gpu_sample",
-        .line = 2781,
+        .line = 2783,
         .column = 5,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_sample_level",
-        .line = 2781,
+        .line = 2783,
         .column = 31,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_set_position",
-        .line = 2780,
+        .line = 2782,
         .column = 145,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_vertex_index",
-        .line = 2780,
+        .line = 2782,
         .column = 73,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
@@ -776,7 +776,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "hole",
-        .line = 2045,
+        .line = 2047,
         .column = 99,
         .text = "`.{ .text, .hole, .spec }`（字面的一段 `.hole` 是 `false`；洞的 `.text` 是它的源码、`.spec` 是冒号后面的格式；空的字面段不算），`#hole(s, i)` 是第 `i` 段那个洞的值（`i` 编译期就知道，`for` 的下标）。"
     },
@@ -795,7 +795,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "is_anon",
-        .line = 2109,
+        .line = 2111,
         .column = 5,
         .text = "`#is_anon(T)`（2026-12-21，自己定的：ORM 解码查询的结果行时，select 里套着的对象 `.stats = .{ … }` 是没写类型的结构体、按列拆开读，具名的结构体是 JSON 列）：`T` 是编译器造的结构体（没写类型的结构体字面量、元组）时是 `true`。"
     },
@@ -807,13 +807,13 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "is_signed",
-        .line = 2108,
+        .line = 2110,
         .column = 33,
         .text = "`#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。"
     },
     .{
         .name = "is_tagged",
-        .line = 2110,
+        .line = 2112,
         .column = 5,
         .text = "`#is_tagged(T)`（2026-12-22，自己定的）：`T` 是带标签的联合（能用 `#tag_name`）时是 `true`，C 头文件里来的联合、别的类型是 `false`。"
     },
@@ -885,7 +885,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "offset_of",
-        .line = 2114,
+        .line = 2116,
         .column = 5,
         .text = "`#offset_of(T, \"字段\")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file(\"路径\")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。"
     },
@@ -897,13 +897,13 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "params",
-        .line = 2096,
+        .line = 2098,
         .column = 47,
         .text = "普通 `for` 直接遍历 `#fields`、`#decls`、`#parts`、`#params` 的反射结果以及异构元组。编译器按项检查循环体，`break` 退出整个循环，`continue` 进入下一项。普通数组、切片和区间仍按运行时循环处理。只有确实需要每个下标在编译期可用时，才标明数据源，例如 `for k in comptime [0..3) { … }`。这里编译时确定下标，循环体仍能处理运行时输入。"
     },
     .{
         .name = "parts",
-        .line = 2044,
+        .line = 2046,
         .column = 83,
         .text = "富文本插值（第十六批，用户 2026-12-12 定做、不加语法；2026-12-13 做的，记录的样子自己定的）：同一个 `fmt.Interp` 参数，`#parts(s)` 是它编译期的段——`#Part` 的数组"
     },
@@ -1163,7 +1163,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "write",
-        .line = 2049,
+        .line = 2051,
         .column = 5,
         .text = "`#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) !void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。"
     },

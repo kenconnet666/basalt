@@ -1866,6 +1866,8 @@ fn next_digit(mutex: *sync.Mutex, text: ?[]const u8) !u32 {
 ### 13.2 括号里的 lambda：单独的函数 + 上下文
 
 交给普通函数的 lambda 生成一个 `static` 函数（名字是"所在函数_l序号"）和一个栈上的上下文结构体；**捕获一律取地址**，所以改外面的变量看得见：
+写了类型的局部变量，初值的 lambda 里能用它自己（2026-12-26 自己定的）：`const walk: Fn(*Node) void = |n| => { … walk(kid); };`——捕获取的是地址，调到它的时候早就赋好了。
+没写类型的推不出来（要先知道它才查得了自己的体），报 S001 说该写什么。
 
 ```zig
 fn count_big(tree: *Node, limit: i32) usize {

@@ -103,6 +103,13 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     rep(b, "S011", c.callee.span, $"'{name}' is a type: convert with 'x as {name}'");
                     return call_failed(b, n, c);
                 }
+                if (names_itself(b, name)) { // const walk = |x| => … walk(…)：类型还没推出来
+                    rep(
+                        b, "S001", c.callee.span,
+                        $"a lambda that calls itself needs its type written: 'const {name}: Fn(…) … = |…| => …' ('void' when it returns nothing)"
+                    );
+                    return call_failed(b, n, c);
+                }
                 if (spelling.missing_import(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
                 if (spelling.function_elsewhere(b, n.span, c.callee.span, c.args, name)) return call_failed(b, n, c);
                 spelling.rep_like(
@@ -1578,6 +1585,16 @@ pub const Frame = struct {
     by_value: bool = false, // 查询当值的生成器：用到什么拷什么（上下文是按值传的结构体参数，字段就是值）
     boxed: bool = false, // #fn_box：只能用列出来的（一开始就在 captured 里，字段是拷来的值，改不了）
 };
+
+// 这个 lambda（或者包着它的）正是 const name = |…| => … 的初值，没写类型
+fn names_itself(b: *const Body, name: []const u8) bool {
+    var p: ?*const Body = b; // 推结果类型时体就在写它的那一段里试查（own_lambda_type）
+    while (p) |o| {
+        if (o.naming == name) return true;
+        p = o.parent;
+    }
+    return false;
+}
 
 // 外层（写这个 lambda 的那些段）有没有叫 name 的局部变量
 pub fn has_outer(b: *const Body, name: []const u8) bool {

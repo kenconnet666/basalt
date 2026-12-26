@@ -1,7 +1,8 @@
 """函数体生成的回归（llvm/body.bsl）：tests/codegen 下的样例按 debug、release 编、跑，核对输出、退出码、panic 的位置、错误追踪、
 调试器停下时的变量、生成的 IR 的要点和模块的增量缓存；几个样例另按别的目标只出目标文件。
 用法：python tests/codegen/check.py <basalt>（build.ps1 -Test、build.sh --test 跑）。以前是 BIR 和老路径的双路径对照（tests/bir），
-2026-12-19 去掉 BIR 以后只剩一条路，判据是各检查里写着的期望。"""
+2026-12-19 去掉 BIR 以后只剩一条路，判据是各检查里写着的期望。
+各检查互不相干，一起跑（2026-12-26：原来一个个跑，机器忙时要八分钟，是发版里最慢的一组），各在自己的文件夹里、编译缓存共用。"""
 import os
 import platform
 import random
@@ -10,7 +11,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 
+CACHE = Path()  # 各检查共用的编译缓存（按内容记，几个进程同时用没关系）；main 里定
 SOURCE = Path(__file__).with_name("integers.bsl").resolve()
 EXPECTED = """normal 42 42
 wrap -2147483648
@@ -75,7 +79,7 @@ def check(compiler, root, release):
     overflow = [i for i, line in enumerate(lines, 1) if line.strip() == "return a + b;"][:2]
     out = root / "direct"
     exe = root / (f"{mode}" + (".exe" if os.name == "nt" else ""))
-    cmd = [compiler, "build", SOURCE, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe]
+    cmd = [compiler, "build", SOURCE, *opts, f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe]
     log = run(*cmd, "--emit-llvm")
     check_ir(out / "obj" / mode / "integers.ll", release)
     output = run(exe)
@@ -103,7 +107,7 @@ def check_dynamic(compiler, root, release):
     exe = root / (f"dynamic-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     if not release:
         ir = (out / "obj" / mode / "dynamic.ll").read_text(encoding="utf-8")
         for name in (r"increment\.fn", r"uncaptured\.l\d+"):
@@ -125,7 +129,7 @@ def check_dynamic(compiler, root, release):
     resources = SOURCE.parents[1] / "cases/run/paired_resources.bsl"
     probe = exe.with_name("resources-" + exe.name)
     report = run(compiler, "build", resources, *opts, f"--out-dir={out}",
-                 f"--cache-dir={root / 'cache'}", "-o", probe)
+                 f"--cache-dir={CACHE}", "-o", probe)
     output = run(probe)
     require(output == "resources ok\n", output)
     print(f"codegen {mode}: {len(expected)} interface and closure functions, receivers and captures agree")
@@ -137,7 +141,7 @@ def check_calls(compiler, root, release):
     opts = ["--release"] if release else []
     out = root / "direct"
     exe = root / (f"calls-{mode}" + (".exe" if os.name == "nt" else ""))
-    cmd = [compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe]
+    cmd = [compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe]
     log = run(*cmd)
     result = run(exe)
     if not release:
@@ -164,7 +168,7 @@ def check_aggregates(compiler, root, release):
         out = root / "direct"
         exe = root / (f"{source.stem}-{mode}" + (".exe" if os.name == "nt" else ""))
         opts = (["--release"] if release else [])
-        log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
         result = run(exe)
         require(result == expected, result)
         if release or source.stem != "aggregates":
@@ -185,14 +189,14 @@ def check_error_trace(compiler, root, release):
     mode = "release" if release else "debug"
     exe = root / (f"error-trace-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = ["--release"] if release else []
-    run(compiler, "build", source, *opts, f"--out-dir={root / 'out'}", f"--cache-dir={root / 'cache'}", "-o", exe)
+    run(compiler, "build", source, *opts, f"--out-dir={root / 'out'}", f"--cache-dir={CACHE}", "-o", exe)
     require(run(exe) == "trace ok\n", "error trace")
 
     def check_chain(chain, frames, error_name="unavailable", origin=()):
         route = "direct"
         dest = root / (f"{chain.stem}-{mode}-{route}" + (".exe" if os.name == "nt" else ""))
         log = run(compiler, "build", chain, *opts, *[],
-                  f"--out-dir={root / route}", f"--cache-dir={root / 'cache'}", "-o", dest)
+                  f"--out-dir={root / route}", f"--cache-dir={CACHE}", "-o", dest)
         output = run(dest, code=1)
         lines = output.splitlines()
         expected = [*origin, *(f"{chain.name}:{number}  {name}" for number, name in frames)]
@@ -229,7 +233,7 @@ def check_expansion(compiler, root, release):
     exe = root / (f"expansion-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
-              f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--cache-dir={CACHE}", "-o", exe)
     require(run(exe) == "expansion ok\n", mode)
     if release:
         print(f"codegen {mode}: nested expansions, argument order, early exit and scope restoration agree")
@@ -269,7 +273,7 @@ def check_debugger(compiler, root):
     # 调试器测试程序调试自身。优化档覆盖只有一条行记录的函数和按地址切换的位置列表。
     exe = root / ("diag-tests.exe" if os.name == "nt" else "diag-tests")
     source = SOURCE.parents[2] / "std" / "diag"
-    run(compiler, "build", source, "--test", "--release", f"--out-dir={root / 'diag'}", f"--cache-dir={root / 'cache'}", "-o", exe)
+    run(compiler, "build", source, "--test", "--release", f"--out-dir={root / 'diag'}", f"--cache-dir={CACHE}", "-o", exe)
     # Windows 上程序参数受系统代码页影响，直接跑诊断包并核对两个目标测试确实执行。
     tests = run(exe, "--test-threads=1")
     require("ok   调试器：观察点" in tests and "ok   调试器命令行" in tests, tests[-800:])
@@ -285,7 +289,7 @@ def check_assertions(compiler, root, release):
         testing = name == "power_assert"
         exe = root / (f"{name}-{mode}" + (".exe" if os.name == "nt" else ""))
         opts = (["--release"] if release else []) + (["--test"] if testing else [])
-        log = run(compiler, "build", source, *opts, f"--out-dir={root / 'out'}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        log = run(compiler, "build", source, *opts, f"--out-dir={root / 'out'}", f"--cache-dir={CACHE}", "-o", exe)
         output = run(exe, "--test-threads=1", code=1) if testing else run(exe)
         for text in expected:
             require(text in output, (text, output[:1200]))
@@ -305,7 +309,7 @@ def check_flow(compiler, root, release):
     out = root / "direct"
     exe = root / (f"flow-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
-    log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+    log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     value = run(exe)
     require(value == "flow ok\n", value)
     for count, code in ((4, 37), (5, 38)):
@@ -345,7 +349,7 @@ def check_dispatch(compiler, root, release):
     exe = root / (f"dispatch-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     result = run(exe)
     require(result == "dispatch ok\n", result)
     if release:
@@ -376,7 +380,7 @@ def check_floating(compiler, root, release):
     exe = root / (f"floating-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     ir = (out / "obj" / mode / "floating.ll").read_text(encoding="utf-8")
     require(run(exe) == "floating ok\n", mode)
     if not release:
@@ -399,7 +403,7 @@ def check_arithmetic(compiler, root, release):
     out = root / "direct"
     exe = root / (f"arithmetic-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
-    log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+    log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     value = run(exe)
     require(value == "arithmetic ok\n", value)
     failures = [(2, "division by zero", "return x / y;")]
@@ -462,7 +466,7 @@ def check_target_ir(compiler, root):
             out = root / target / unit
             run(compiler, "build", SOURCE.with_name(f"{unit}.bsl"), "--emit-llvm",
                       f"--target={target}", f"--out-dir={out}", f"--objects={out / 'objects'}",
-                      f"--cache-dir={root / 'cache'}")
+                      f"--cache-dir={CACHE}")
             files = list((out / "obj").glob(f"*/{unit}.ll"))
             require(len(files) == 1, (target, unit, files))
             validate(files[0].read_text(encoding="utf-8"))
@@ -508,7 +512,7 @@ def check_wide_division(compiler, root, release):
     exe = root / (f"division-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
-              f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--cache-dir={CACHE}", "-o", exe)
     obj = out / "obj" / mode
     abi = (obj / "std.core.math.soft.soft_int_abi.ll").read_text(encoding="utf-8")
     body = (obj / "std.core.math.soft.soft_int.ll").read_text(encoding="utf-8")
@@ -534,7 +538,7 @@ def check_numeric(compiler, root, release):
     exe = root / (f"numeric-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     if not release:
         ir = (out / "obj" / mode / "numeric.ll").read_text(encoding="utf-8")
         for bits in (16, 32, 48, 64):
@@ -555,7 +559,7 @@ def check_hashing(compiler, root, release):
     exe = root / (f"hashing-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     if not release:
         ir = (out / "obj" / mode / "hashing.ll").read_text(encoding="utf-8")
         for token in ("load i64, ptr @bs_hash_seed", "call i64 @bs_hash_bytes"):
@@ -573,7 +577,7 @@ def check_atomics(compiler, root, release):
     exe = root / (f"atomics-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     if not release:
         ir = (out / "obj" / mode / "atomics.ll").read_text(encoding="utf-8")
         check_atomic_ir(ir)
@@ -590,7 +594,7 @@ def check_pointers(compiler, root, release):
     exe = root / (f"pointers-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
-              f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--cache-dir={CACHE}", "-o", exe)
     if not release:
         ir = (out / "obj" / mode / "pointers.ll").read_text(encoding="utf-8")
         check_pointer_ir(ir)
@@ -605,7 +609,7 @@ def check_storage(compiler, root, release):
     exe = root / (f"storage-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     if not release:
         # 取地址和最终读取都必须使用当前线程的地址，不能把它存入全局。
         ir = (out / "obj" / mode / "storage.reference.ll").read_text(encoding="utf-8")
@@ -623,7 +627,7 @@ def check_static_slices(compiler, root, release):
     exe = root / (f"static-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
-              f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--cache-dir={CACHE}", "-o", exe)
     if not release:
         ir = (out / "obj" / mode / "static_slices.ll").read_text(encoding="utf-8")
         for name in ("owner_slot", "readonly_slot"):
@@ -642,7 +646,7 @@ def check_initializers(compiler, root, release):
     exe = root / (f"initializers-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
-              f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--cache-dir={CACHE}", "-o", exe)
     if not release:
         ir = (out / "obj" / mode / "initializers.ll").read_text(encoding="utf-8")
         build = re.search(r"^define [^\n]*@initializers\.create\(.*?^\}", ir, re.M | re.S)
@@ -667,7 +671,7 @@ def check_slots(compiler, root, release):
     exe = root / (f"slots-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     result = run(exe)
     require(result == "slots ok\n", result)
     ir = (out / "obj" / mode / "slots.ll").read_text(encoding="utf-8")
@@ -709,7 +713,7 @@ def check_payloads(compiler, root, release):
     exe = root / (f"payloads-{mode}" + (".exe" if os.name == "nt" else ""))
     opts = (["--release"] if release else [])
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     output = run(exe)
     require(output == "payloads ok\n", output)
     fail = run(exe, "x", "x", code=101)
@@ -757,7 +761,7 @@ def check_memory(compiler, root, release):
     out = root / "direct"
     exe = root / (f"memory-{mode}" + (".exe" if os.name == "nt" else ""))
     log = run(compiler, "build", source, *opts, "--emit-llvm",
-              f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+              f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
     ir = (out / "obj" / mode / "memory.ll").read_text(encoding="utf-8")
     update = re.search(r"^define [^\n]*@memory\.update\(.*?^\}", ir, re.M | re.S)
     require(update, "missing update")
@@ -800,7 +804,7 @@ def check_memory(compiler, root, release):
 
 def check_incremental(compiler, root, release=False):
     """相同路径下逐次编辑。对照独立空缓存，避免只凭编译成功或耗时判断命中。"""
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     mode = "release" if release else "debug"
     opts = ["--release"] if release else []
     source = root / "probe.bsl"
@@ -872,32 +876,47 @@ pub fn value(x: usize) usize {{
     print(f"codegen {mode} incremental: unchanged 0, private 1, layout 2, embedded file 1, clean objects identical")
 
 
-if __name__ == "__main__":
+def every(compiler):
+    """(名字, 要跑的)：慢的放前面，免得最后等它"""
+    yield "debugger", lambda at: check_debugger(compiler, at)
+    yield "target-ir", lambda at: check_target_ir(compiler, at)
+    both = [check_incremental, check_wide_division, check_error_trace, check_expansion, check_assertions, check_calls, check,
+            check_aggregates, check_flow, check_dispatch, check_arithmetic, check_floating, check_dynamic, check_numeric,
+            check_hashing, check_atomics, check_pointers, check_storage, check_static_slices, check_initializers, check_slots,
+            check_payloads, check_memory]
+    for f in both:
+        for release in (True, False):
+            yield f"{f.__name__}-{'release' if release else 'debug'}", lambda at, f=f, release=release: f(compiler, at, release)
+
+
+def main():
+    global CACHE
     with tempfile.TemporaryDirectory(prefix="basalt-codegen-") as tmp:
-        check(sys.argv[1], Path(tmp), False)
-        check(sys.argv[1], Path(tmp), True)
-        check_target_ir(sys.argv[1], Path(tmp) / "cross")
-        check_debugger(sys.argv[1], Path(tmp))
-        for optimized in (False, True):
-            check_aggregates(sys.argv[1], Path(tmp), optimized)
-            check_error_trace(sys.argv[1], Path(tmp), optimized)
-            check_expansion(sys.argv[1], Path(tmp), optimized)
-            check_assertions(sys.argv[1], Path(tmp), optimized)
-            check_flow(sys.argv[1], Path(tmp), optimized)
-            check_dispatch(sys.argv[1], Path(tmp), optimized)
-            check_arithmetic(sys.argv[1], Path(tmp), optimized)
-            check_floating(sys.argv[1], Path(tmp), optimized)
-            check_dynamic(sys.argv[1], Path(tmp), optimized)
-            check_calls(sys.argv[1], Path(tmp), optimized)
-            check_numeric(sys.argv[1], Path(tmp), optimized)
-            check_wide_division(sys.argv[1], Path(tmp), optimized)
-            check_hashing(sys.argv[1], Path(tmp), optimized)
-            check_atomics(sys.argv[1], Path(tmp), optimized)
-            check_pointers(sys.argv[1], Path(tmp), optimized)
-            check_storage(sys.argv[1], Path(tmp), optimized)
-            check_static_slices(sys.argv[1], Path(tmp), optimized)
-            check_initializers(sys.argv[1], Path(tmp), optimized)
-            check_slots(sys.argv[1], Path(tmp), optimized)
-            check_payloads(sys.argv[1], Path(tmp), optimized)
-            check_memory(sys.argv[1], Path(tmp), optimized)
-            check_incremental(sys.argv[1], Path(tmp) / f"incremental-{optimized}", optimized)
+        root = Path(tmp)
+        CACHE = root / "cache"
+        took = []
+
+        def one(job):
+            name, body = job
+            at = root / name
+            at.mkdir()
+            start = time.monotonic()
+            try:
+                body(at)
+                return None
+            except Exception as e:  # 一条没过别的照跑，最后一起说
+                return f"{name}: {e}"
+            finally:
+                took.append((time.monotonic() - start, name))
+
+        with ThreadPoolExecutor(max_workers=max(2, min(12, (os.cpu_count() or 4) // 3))) as pool:
+            failed = [x for x in pool.map(one, list(every(sys.argv[1]))) if x]
+        took.sort(reverse=True)
+        print("slowest: " + ", ".join(f"{name} {s:.0f} s" for s, name in took[:5]))
+        for x in failed:
+            print("FAIL " + x)
+        return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -168,6 +168,7 @@ pub const Body = struct {
     shapes: RawList(Shape) = .{}, // LSP：这个函数里写的没写类型的结构体字面量（记在最外层的 Body 上；取它的字段时跳到字面量里那个名字）
     paste: ?*Paste = null, // 插值或泛型回调的调用处展开帧
     frame: ?*Frame = null, // lambda 的体：它的上下文
+    naming: []const u8 = "", // 正在查 const 名字 = |…| => … 的初值（没写类型）：里面用到这个名字时说该写类型
 
     // 在这个函数体里解析类型（类型里的长度能写局部常量）
     pub fn ctx(self: *Body) Ctx {
@@ -1679,6 +1680,11 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (v.pattern != null) return destructure_var(b, n, v);
     if (v.is_comptime and !in_type_fn(b) and b.ct_block_depth == 0) return comptime_local(b, n, v); // 类型函数、comptime { … } 里就是普通的变量（都在编译期跑）
     var t: ?*Type = if (v.ty) |tn| resolve_type(b.ctx(), tn) else null;
+    // const walk: Fn(*Node) void = |n| => { … walk(kid) … };：写了类型的先有名字，里面能自己调自己（捕获是取地址，调的时候早就赋好了）
+    const itself = v.value != null and v.value.data == .lambda;
+    const early: ?*hir.Local = if (itself and t != null and t.data == .closure) declare_var(b, v, t) else null;
+    if (itself and early == null) b.naming = v.name;
+    defer b.naming = "";
     var init: ?*hir.Expr = null;
     if (v.value) |value| {
         if (value.data == .undefined_lit) {
@@ -1762,7 +1768,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         );
         ty = b.tt().error_t;
     }
-    const l = declare_var(b, v, ty);
+    const l = early ?? declare_var(b, v, ty);
     // LSP 的行内提示：推出来的类型。初值上一眼看得出类型的不提（Size{ … }、x as T、List(i32).init(a)、文本和 bool 的字面量）
     if (v.ty == null and !(v.value != null and shows_type(b, v.value, ty)))
         code_index.index_hint(b.x.c, b.at(v.name_span), ty);
