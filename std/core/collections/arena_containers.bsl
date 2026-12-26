@@ -62,6 +62,10 @@ pub const ArenaList(T: type) = struct {
         return self.inner.swap_remove(i);
     }
 
+    pub fn retain(self: *Self, keep: Fn(T) bool) void {
+        self.inner.retain(keep);
+    }
+
     pub fn truncate(self: *Self, n: usize) void {
         self.inner.truncate(n);
     }

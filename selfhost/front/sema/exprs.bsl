@@ -1708,7 +1708,11 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             ": arrays compare by content as slices, 'a[0..].eql(b[0..])'"
             else "";
         rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{cmp_operator_text(c)}'{how}");
-        if (!eq_ne and types.is_string(t)) order_strings(b, n, bin);
+        if (!eq_ne and types.is_string(t))
+            rewrite_comparison(b, n, bin, ".compare(", fmt.alloc_print(b.al(), $") {cmp_operator_text(c)} 0"))
+        else if (eq_ne and t.data == .slice) rewrite_comparison(b, n, bin, ".eql(", ")")
+        else if (eq_ne and t.data == .array and is_operand(bin.rhs))
+            rewrite_comparison(b, n, bin, "[0..].eql(", "[0..])");
         if (pointed) b.x.c.w.fix("compare what they point at", &.{
             .{ .span = b.at(.{ .begin = bin.lhs.span.end, .end = bin.lhs.span.end }), .text = ".*" },
             .{ .span = b.at(.{ .begin = bin.rhs.span.end, .end = bin.rhs.span.end }), .text = ".*" }
@@ -1922,15 +1926,21 @@ pub fn n_text(b: *Body, s: ast.Span) []const u8 {
     return text[s.begin..s.end];
 }
 
-// 改法：a < b → a.compare(b) < 0（左边后面能直接接 .compare 的才给）
-fn order_strings(b: *Body, n: *ast.Node, bin: ast.Binary) void {
-    switch (bin.lhs.data) { .ident, .field, .index, .call, .string_lit, .slice => {}, else => return }
+// a < b 改写成调方法：a + between + b + after（a.compare(b) < 0、xs.eql(ys)、a[0..].eql(b[0..])）；!= 前面加 !
+fn rewrite_comparison(b: *Body, n: *ast.Node, bin: ast.Binary, between: []const u8, after: []const u8) void {
+    if (!is_operand(bin.lhs)) return;
     const cx = b.x.c;
+    const not = if (cx.span_text(b.at(bin.op_span)) == "!=") "!" else "";
     const text = fmt.alloc_print(
         b.al(),
-        $"{cx.span_text(b.at(bin.lhs.span))}.compare({cx.span_text(b.at(bin.rhs.span))}) {cx.span_text(b.at(bin.op_span))} 0"
+        $"{not}{cx.span_text(b.at(bin.lhs.span))}{between}{cx.span_text(b.at(bin.rhs.span))}{after}"
     );
     cx.fix(fmt.alloc_print(b.al(), $"write '{text}'"), b.at(n.span), text);
+}
+
+// 后面能直接接 .方法、[…] 的写法
+fn is_operand(n: *const ast.Node) bool {
+    return n.data in .{ .ident, .field, .index, .call, .string_lit, .slice };
 }
 
 fn cmp_operator_text(c: hir.CmpOp) []const u8 {

@@ -142,6 +142,11 @@ pub const List(T: type) = struct {
         return swap_remove_at(T, &self.items, i);
     }
 
+    // 只留 keep 说要的，先后不变（一遍走完；边走边 remove 是平方的）
+    pub fn retain(self: *Self, keep: Fn(T) bool) void {
+        retain_in(T, &self.items, keep);
+    }
+
     // 只留前 n 个（n 不能比长度大）
     pub fn truncate(self: *Self, n: usize) void {
         self.items = self.items[0..n];
@@ -281,6 +286,11 @@ pub const RawList(T: type) = struct {
         return swap_remove_at(T, &self.items, i);
     }
 
+    // 只留 keep 说要的，先后不变（一遍走完；边走边 remove 是平方的）
+    pub fn retain(self: *Self, keep: Fn(T) bool) void {
+        retain_in(T, &self.items, keep);
+    }
+
     // 只留前 n 个（n 不能比长度大）
     pub fn truncate(self: *Self, n: usize) void {
         self.items = self.items[0..n];
@@ -371,6 +381,16 @@ fn remove_at(T: type, items: *[]T, i: usize) T {
     return x;
 }
 
+fn retain_in(T: type, items: *[]T, keep: Fn(T) bool) void {
+    var n: usize = 0;
+    for x in items.* {
+        if (!keep(x)) continue;
+        items.*[n] = x;
+        n += 1;
+    }
+    items.* = items.*[0..n];
+}
+
 fn swap_remove_at(T: type, items: *[]T, i: usize) T {
     const x = items.*[i];
     const n = items.*.len;
@@ -407,6 +427,19 @@ test "RawList 和 List 一样：插入、拿掉、拷一份、交出" {
     const owned = ys.to_owned_slice(a);
     defer mem.free(a, owned);
     try #expect(owned.len == 19 and owned[0] == 19 and ys.items.len == 0);
+}
+
+test "retain：只留要的、先后不变；全要、全不要" {
+    const a = testing.allocator();
+    var xs = List(u32).init(a);
+    defer xs.deinit();
+    for i in [0..10) { xs.push(i as u32); }
+    xs.retain(|x| => x % 3 != 0);
+    try #expect(xs.items.eql(&.{ 1, 2, 4, 5, 7, 8 }));
+    xs.retain(|_| => true);
+    try #expect(xs.items.len == 6);
+    xs.retain(|_| => false);
+    try #expect(xs.items.len == 0);
 }
 
 test "try_ 版：固定大小的缓冲用完了交出 error.out_of_memory" {

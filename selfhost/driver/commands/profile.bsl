@@ -7,6 +7,7 @@ basalt profile：时间花在哪。每毫秒看一眼正在跑的程序在执行
     basalt profile … --self                     // 按函数自己花的排（默认连它调的一起算）
     basalt profile … --lines                    // 按源码的行
     basalt profile … --tree [--min=1]           // 从 main 往下的调用树，占不到 --min% 的不列
+    basalt profile … --under=View.update        // 只看经过它的（名字里带这几个字的函数），百分比按这一部分算；--not=… 是经过它的不看
     basalt profile … --folded=out.txt           // 火焰图的数据（一行一个栈和次数）：speedscope、flamegraph.pl、inferno 都能打开
     basalt profile … --memory[=out.json]        // 顺带记内存：占用的线、占得最多的那一刻是谁要的（4 KB 以上的块）；IDE 的剖析那一页读它
     basalt profile … --cpuprofile=out.cpuprofile // 连时间一起：VS Code 直接打开（表和火焰图，点得到源码）、浏览器的开发者工具、speedscope
@@ -38,6 +39,7 @@ const usage =
     \\       basalt profile [options] --run <program> [args...]
     \\       basalt profile [options] <pid>
     \\options: --seconds=N (5; until it ends for a program it starts) --every=µs (1000) --self | --lines | --tree [--min=percent]
+    \\         --under=function --not=function (only the stacks that go / don't go through it)
     \\         --top=N (40) --folded=file (stacks for a flame graph) --cpuprofile=file (VS Code, browser devtools, speedscope)
     \\         --memory[=file.json] (who held the memory when the program held the most of it) --size=file.json (as 'basalt size')
     \\Ctrl+C stops looking and prints what it has.
@@ -51,7 +53,9 @@ const Options = struct {
     seconds: u32 = 0,
     every: u32 = 1000,
     view: View = .functions,
-    min: u32 = 1,
+    min: f64 = 1,
+    under: []const u8 = "",
+    without: []const u8 = "",
     top: usize = 40,
     folded: []const u8 = "",
     cpuprofile: []const u8 = "",
@@ -101,7 +105,9 @@ fn parse(args: []const []const u8) ?Options {
         }
         if (number(x, "--seconds=")) |n| o.seconds = n
         else if (number(x, "--every=")) |n| o.every = #max(100, n)
-        else if (number(x, "--min=")) |n| o.min = n
+        else if (x.strip_prefix("--min=")) |s| o.min = fmt.parse_float(f64, s) catch return wrong(x)
+        else if (x.strip_prefix("--under=")) |s| o.under = s
+        else if (x.strip_prefix("--not=")) |s| o.without = s
         else if (number(x, "--top=")) |n| o.top = n as usize
         else if (x.starts_with("--folded=")) o.folded = x["--folded=".len..]
         else if (x.starts_with("--cpuprofile=")) o.cpuprofile = x["--cpuprofile=".len..]
@@ -112,9 +118,15 @@ fn parse(args: []const []const u8) ?Options {
         else if (x == "--self") o.view = .own
         else if (x == "--lines") o.view = .lines
         else if (x == "--tree") o.view = .tree
-        else o.pid = fmt.parse_int(u32, x, 10) catch return null;
+        else o.pid = fmt.parse_int(u32, x, 10) catch return wrong(x);
     }
     return if (o.pid == 0 and o.run.len == 0 and o.source.len == 0) null else o;
+}
+
+// 认不出来的选项，或者它的值不对：说是哪个
+fn wrong(x: []const u8) ?Options {
+    log.err($"don't understand '{x}'");
+    return null;
 }
 
 fn number(x: []const u8, name: []const u8) ?u32 {
@@ -152,6 +164,21 @@ fn look(a: mem.Allocator, o: *const Options, pid: u32, stop: *Event) u8 {
         return 0;
     }
     var names = Names{ .a, .d = &d, .p = &p };
+    if (o.under.len != 0 or o.without.len != 0) {
+        const all = p.stacks.items.len;
+        @allow(.deinit) // 在区里
+        var frames: RawList(*const Frame) = .{};
+        p.stacks.retain(|s| => {
+            names.stack(p.stack(s), &frames);
+            const has: Fn([]const u8) bool = |word| => {
+                for f in frames.items { if (f.func.contains(word)) return true; }
+                return false;
+            };
+            return (o.under.len == 0 or has(o.under)) and (o.without.len == 0 or !has(o.without));
+        });
+        io.println($"{p.stacks.items.len} of {all} stacks are the ones asked for");
+        if (p.stacks.items.len == 0) return 0;
+    }
     io.println($"{p.stacks.items.len} stacks of running threads in {p.ms as f64 / 1000:.1} s ({p.rounds} looks)");
     switch (o.view) {
         .functions, .own, .lines => table(a, &p, &names, o),
@@ -341,10 +368,10 @@ fn kid(a: mem.Allocator, n: *Node, name: []const u8, file: []const u8, count: *u
 }
 
 // 只有一个孩子、自己不花时间的一路连着写，不往右缩
-fn show(n: *Node, all: u32, depth: u32, min: u32) void {
+fn show(n: *Node, all: u32, depth: u32, min: f64) void {
     n.kids.items.sort_by(|x, y| => x.*.total > y.*.total);
     var big: usize = 0;
-    for k in n.kids.items { if (k.total as u64 * 100 >= all as u64 * min as u64) big += 1; }
+    for k in n.kids.items { if (k.total as f64 * 100 >= all as f64 * min) big += 1; }
     for k in n.kids.items[0..big] {
         const indent = "                                                                                ";
         const shown = indent[0..#min(depth as usize * 2, indent.len)];

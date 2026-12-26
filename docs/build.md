@@ -302,7 +302,7 @@ bench "解析一万个数" {
 | `basalt mcp` | 给 AI 代理的 MCP：检查、按行看类型、按名字和行找声明 / 引用、改名、编译 / 运行 / 测试、调试（daemon.md 第 1.3 节；仓库根的 `.mcp.json` 登记成项目级的） |
 | `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64、macOS ARM64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |
 | `basalt stacks <进程号 \| x.dmp> [--locals]` | 从外面抓一个正在跑的进程每个线程的调用栈，不停它；`--locals` 连每一层的变量 |
-| `basalt profile app.bsl`、`basalt profile <进程号>`、`basalt profile --run 程序 参数…` | 时间花在哪：每毫秒采一次样，按函数（`--self` 按自己花的）、按行（`--lines`）、调用树（`--tree`）看；`--cpuprofile=文件` VS Code 直接打开（火焰图、点得到源码），`--folded=文件` 给别的火焰图工具；`--memory[=文件]` 顺带看内存占得最多的那一刻是谁要的；Ctrl+C 停下来报 |
+| `basalt profile app.bsl`、`basalt profile <进程号>`、`basalt profile --run 程序 参数…` | 时间花在哪：每毫秒采一次样，按函数（`--self` 按自己花的）、按行（`--lines`）、调用树（`--tree`）看；`--cpuprofile=文件` VS Code 直接打开（火焰图、点得到源码），`--folded=文件` 给别的火焰图工具；`--under=函数`、`--not=函数` 只看（不看）经过它的；`--memory[=文件]` 顺带看内存占得最多的那一刻是谁要的；Ctrl+C 停下来报 |
 | `basalt size <产物 \| x.bsl> [--functions \| --generics] [--top=N] [--json=文件]` | 产物里谁占多大（同 bloaty、cargo-bloat）：各节，再按模块、按函数，或者泛型的各个实例合起来；别的系统的产物也能看 |
 | `basalt print <进程号 \| x.dmp> 式子… [--frame=N]` | 正在跑的进程里全局变量现在的值；给 `--frame` 看那一层的局部变量 |
 | `basalt heap <进程号 \| x.dmp> [--over=秒 \| --since=旧.dmp \| --record] [--top=N]` | 一个 basalt 程序的大块内存是哪里要的，占得多的在前；`--over` / `--since` 看两个时刻之间谁涨得多 |
