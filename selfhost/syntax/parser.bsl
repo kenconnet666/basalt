@@ -3384,7 +3384,13 @@ const Parser = struct {
         var cont: ?*Node = null;
         if (self.accept(.colon)) {
             _ = self.expect(.l_paren);
-            cont = self.assign_expr();
+            if (self.cur() == .l_brace) { // Zig 的 : ({ a; b; })
+                self.error_at(
+                    self.cur_span(),
+                    "the step of a 'while' is one statement ('i += 1'): with more to do, write them at the end of the body (a 'continue' skips them there)"
+                );
+                self.skip_group();
+            } else cont = self.assign_expr();
             _ = self.expect(.r_paren);
         }
         const body = self.branch();
@@ -4066,6 +4072,22 @@ const Parser = struct {
             },
             .kw_return => {
                 _ = self.advance();
+                if (self.cur() == .l_brace and !self.newline_before()) {
+                    if (self.peek(1) == .r_brace) { // Zig 的 return {};
+                        const at = self.cur_span().to(self.span_of(self.pos + 1));
+                        const from = self.t[self.pos - 1].end;
+                        self.remark(
+                            at, "there's nothing to return: just 'return;'",
+                            .{ .title = "remove the '{}'", .begin = from, .end = at.end, .text = "" }
+                        );
+                        self.skip_group();
+                        return self.make(self.since(start), .{ .return_expr = null });
+                    }
+                    return self.reject_block(
+                        start,
+                        "a block isn't a value to return; if this is the body of the loop ('for x in f() catch return { … }'), put what comes before it in a variable first"
+                    );
+                }
                 const v: ?*Node = if (self.can_start_expr()) self.expr(flags) else null;
                 return self.make(self.since(start), .{ .return_expr = v });
             },

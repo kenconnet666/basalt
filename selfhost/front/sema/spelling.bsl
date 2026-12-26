@@ -762,6 +762,7 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     var line: []const u8 = "";
     for m in std_modules {
         if (m[0] != name or at.end as usize >= text.len or text[at.end as usize] != '.') continue;
+        if (name.len == 1 and !in_c_module(text[at.end as usize + 1 ..])) continue; // c.a：多半是少了变量 c，不是要这个模块
         line = fmt.alloc_print(c.al(), $"import {m[1]};");
         c.err(
             "S001", at,
@@ -792,6 +793,13 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     const put = import_line(c.al(), text, line);
     c.fix(title, .{ .unit = at.unit, .begin = put.begin, .end = put.end }, put.text);
     return true;
+}
+
+// 点后面的是不是 std.core.c 里的名字
+fn in_c_module(rest: []const u8) bool {
+    if (rest.starts_with("c_")) return true;
+    for x in [_][]const u8{ "Timespec", "span", "dupe_z", "free_z" } { if (rest.starts_with(x)) return true; }
+    return false;
 }
 
 /// 一处改动：[begin, end) 换成 text

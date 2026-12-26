@@ -401,7 +401,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@float_mode(.fast)` / `@float_mode(.strict)` | 函数、循环 | 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意） |
 | `@tag(.ci, .net)` | 测试块 | 测试的标签，一个或几个（`basalt test --tags=ci,!slow` 按它选；运行器认 slow：默认不跑，serial：等并行的都跑完再一个个在主线程上跑；[build.md](build.md) 第 3 节） |
 | `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` / `@vectorize(.independent)` / `@vectorize(.require)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了）。`.independent`：写的人保证各轮互不依赖（同 OpenMP 的 `simd`），循环里读写内存的指令标上同一个访问组、`llvm.loop.parallel_accesses` 指着它，按下标散着读写的也能向量化（用户 2026-12-11 同意；保证错了是非法行为）。`.require`：一定要向量化——release 档优化完没有“向量化了”的备注就是错误 S032，附上 LLVM 说的原因（有这种循环的模块另外照一个模块一个目标文件的管线优化一遍收备注，ThinLTO 的构建在链接时才向量化；debug 档不向量化、不查；循环被整个算掉、展开没了的不算错）。注意：写了 `@vectorize`（要向量化）LLVM 就当作允许重排这个循环的浮点归约（同 clang 的 `vectorize(enable)`） |
-| `@derive(.eq, …)` | 结构体 | 第 5.2 节 |
+| `@derive(.eq, …)` | 结构体；带标签的联合（`.eq`、`.hash`） | 第 5.2 节 |
 | `@delegate(接口)` / `@delegate(.{ .名字 })` | 字段 | 生成转发到这个字段的方法，第 12.2 节 |
 | `@flags` | 枚举 | 位标志，第 7.1 节 |
 
@@ -573,6 +573,7 @@ const bool same = geo_Point_eq(a, b);
   字段的 `deinit` 要参数（分配器）时，生成的 `deinit` 也收同样的参数传下去。组合出来的类型不用手写释放，用的地方照第 10.1 节 用完调用 `x.deinit(…)`。
 - `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
   结构体 → 调它的 `hash` 方法（`geo_Point_hash(p)`）；`@derive(.hash)` 生成的函数就是 `bs_hash_mix(…, #hash(p.x))` 一路混下来。
+  带标签的联合也能 `@derive(.eq, .hash)`（2026-12-26，自己定的）：标签一样、这一支的内容一样才相等，没有内容的只看标签；能当结构体的字段、`HashMap` 的键（用例 `run/derive_union`）。
 
 ### 5.3 位置元组
 

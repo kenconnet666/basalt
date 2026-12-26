@@ -162,14 +162,17 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
 pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
     const nd = t.named().!;
     var b = Body{ .x };
-    if (t.data != .struct_) {
-        rep(&b, "S025", nd.span, $"'@derive' applies to structs");
+    const tagged = t.data == .union_ and t.data.union_.tag != null;
+    if (t.data != .struct_ and !tagged) {
+        rep(&b, "S025", nd.span, $"'@derive' applies to structs and tagged unions");
         return;
     }
     const tt = b.tt();
     for arg in a.args {
         const what: []const u8 = if (arg.data == .enum_lit) arg.data.enum_lit else "";
-        if (what == "eq") {
+        if (tagged and what in .{ "order", "format", "deinit" }) {
+            rep(&b, "S025", arg.span, $"'@derive' on a tagged union takes .eq and .hash");
+        } else if (what == "eq") {
             if (nd.ops.contains("operator==")) continue; // 手写了的用手写的
             const f = synth_fn(
                 &b,
@@ -179,7 +182,10 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
                 tt.bool_t
             );
             var bad: ?usize = null;
-            const r = fields_eq(&b, t, param_ref(&b, f, 0), param_ref(&b, f, 1), nd.span, &bad);
+            const one = param_ref(&b, f, 0);
+            const other = param_ref(&b, f, 1);
+            const r = if (tagged) variants_eq(&b, t, one, other, nd.span, &bad)
+                else fields_eq(&b, t, one, other, nd.span, &bad);
             if (bad) |i| field_bad(&b, t, "eq", i);
             set_body(&b, f, null, r);
             add_op(&b, t, "operator==", f);
@@ -202,7 +208,9 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
             const f = synth_fn(&b, t, "hash", &.{.{ .name = "self", .ty = t }}, tt.int_t(64, false, false));
             const pre = new_block(&b, nd.span);
             var bad: ?usize = null;
-            const h = fields_hash(&b, t, param_ref(&b, f, 0), nd.span, pre, &bad);
+            const self = param_ref(&b, f, 0);
+            const h = if (tagged) variants_hash(&b, t, self, nd.span, &bad)
+                else fields_hash(&b, t, self, nd.span, pre, &bad);
             if (bad) |i| field_bad(&b, t, "hash", i);
             set_body(&b, f, pre, h);
             nd.methods.put(b.al(), "hash", .{ .decl = f.decl, .func = f });
@@ -217,8 +225,70 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
 }
 
 fn field_bad(b: *Body, t: *Type, what: []const u8, i: usize) void {
+    if (t.data is .union_ u) {
+        const v = &u.variants.items[i];
+        return rep(b, "S002", v.span, $"@derive(.{what}) can't handle variant '{v.name}' ({tname(b, v.payload)})");
+    }
     const f = t.data.struct_.fields.items[i];
     rep(b, "S002", f.span, $"@derive(.{what}) can't handle field '{f.name}' ({tname(b, f.ty)})");
+}
+
+// 联合 x 现在是不是第 i 支
+fn on_variant(b: *Body, t: *Type, x: *hir.Expr, i: usize, span: ast.Span) *hir.Expr {
+    const u = t.data.union_;
+    const tag = u.tag.!;
+    var value = i as i512;
+    if (tag.data is .enum_ e) { for m in e.members.items { if (m.name == u.variants.items[i].name) value = m.value; } }
+    return mk(b, b.tt().bool_t, span, .{ .compare = .{
+        .op = .eq, .lhs = mk(b, tag, span, .{ .tag_of = x }), .rhs = mk(b, tag, span, .{ .int = value })
+    } });
+}
+
+// @derive(.eq)：标签一样，而且是哪一支、哪一支的内容就一样（没有内容的只看标签）
+fn variants_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span, bad: *?usize) ?*hir.Expr {
+    const u = t.data.union_;
+    const bool_t = b.tt().bool_t;
+    const tag = u.tag.!;
+    var all = mk(b, bool_t, span, .{ .compare = .{
+        .op = .eq, .lhs = mk(b, tag, span, .{ .tag_of = x }), .rhs = mk(b, tag, span, .{ .tag_of = y })
+    } });
+    for v, i in u.variants.items, [0..) {
+        if (v.payload.data == .void_) continue;
+        const px = mk(b, v.payload, span, .{ .payload = .{ .base = x, .variant = i as u32, .checked = false } });
+        const py = mk(b, v.payload, span, .{ .payload = .{ .base = y, .variant = i as u32, .checked = false } });
+        const same = value_eq(b, px, py, span) ?? {
+            if (bad.* == null) bad.* = i;
+            continue;
+        };
+        const other = mk(b, bool_t, span, .{ .unary = .{ .op = .not, .operand = on_variant(b, t, x, i, span) } });
+        all = mk(b, bool_t, span, .{ .logical = .{
+            .is_and = true, .lhs = all,
+            .rhs = mk(b, bool_t, span, .{ .logical = .{ .is_and = false, .lhs = other, .rhs = same } })
+        } });
+    }
+    return if (bad.* != null) null else all;
+}
+
+// @derive(.hash)：标签和这一支的内容混在一起
+fn variants_hash(b: *Body, t: *Type, x: *hir.Expr, span: ast.Span, bad: *?usize) ?*hir.Expr {
+    const u = t.data.union_;
+    const u64_t = b.tt().int_t(64, false, false);
+    var h = mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = mk(b, u.tag.!, span, .{ .tag_of = x }) } });
+    const tag = h;
+    for v, i in u.variants.items, [0..) {
+        if (v.payload.data == .void_) continue;
+        const inner = new_block(b, span);
+        const p = mk(b, v.payload, span, .{ .payload = .{ .base = x, .variant = i as u32, .checked = false } });
+        const own = hash_of(b, p, span, inner) ?? {
+            if (bad.* == null) bad.* = i;
+            continue;
+        };
+        const mixed = mk(b, u64_t, span, .{ .hash = .{ .kind = .mix, .a = tag, .b = own } });
+        h = mk(b, u64_t, span, .{ .if_expr = .{
+            .cond = on_variant(b, t, x, i, span), .then = with_pre(b, inner, mixed, span), .otherwise = h
+        } });
+    }
+    return if (bad.* != null) null else h;
 }
 
 fn add_op(b: *Body, t: *Type, name: []const u8, f: *hir.Function) void {

@@ -1028,7 +1028,7 @@ pub fn compile_error(site: *const Site) *hir.Expr {
 
 // #hash(x)：u64（syntax.md 第 5.2 节）——整数、bool、枚举、指针、错误按 64 位混，浮点按 f64，字符串按字节，
 // 元组和编译器造的结构体逐个字段混，具名类型调它的 hash(self) u64；别的给 null
-fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
+pub fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
     const tt = b.tt();
     const u64_t = tt.int_t(64, false, false);
     const t = x.ty;

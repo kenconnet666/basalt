@@ -27,7 +27,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "binding",
-        .line = 2782,
+        .line = 2783,
         .column = 5,
         .text = "`@binding(b)`、`@group(g)`（不写是 0 号组） —— 模块里的资源变量（上面两行）在描述符集里的位置"
     },
@@ -49,7 +49,12 @@ pub const attributes = [_]Doc{
         .column = 5,
         .text = "`@deprecated(\"改用 xxx\")` —— 任何声明 —— 用到时编译器警告"
     },
-    .{ .name = "derive", .line = 404, .column = 5, .text = "`@derive(.eq, …)` —— 结构体 —— 第 5.2 节" },
+    .{
+        .name = "derive",
+        .line = 404,
+        .column = 5,
+        .text = "`@derive(.eq, …)` —— 结构体；带标签的联合（`.eq`、`.hash`） —— 第 5.2 节"
+    },
     .{
         .name = "export",
         .line = 386,
@@ -65,13 +70,13 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "fragment",
-        .line = 2781,
+        .line = 2782,
         .column = 17,
         .text = "`@vertex` / `@fragment` `pub fn f(…) R` —— 图形着色器的入口（一个模块里各一个以上都行），宿主按函数名建管线"
     },
     .{
         .name = "group",
-        .line = 2778,
+        .line = 2779,
         .column = 5,
         .text = "`@group(g) @binding(b) var x: gpu.Uniform(T) = undefined;`（模块里，图形着色器的 uniform 块，2026-12-20；`gpu.Buffer(T)` / `RwBuffer(T)` 也能这么写成模块变量，不只是计算核的参数） —— 资源变量不是内存里的变量：用到的地方现造句柄（`llvm.spv.resource.handlefrombinding(g, b, 1, 0)`）。uniform 是 `target(\"spirv.VulkanBuffer\", [1 x T], 2, 0)`，`x[0]` 取那一个 T（`llvm.spv.resource.getpointer`，addrspace(12)）；布局是 std140：成员对齐到 16、结构体大小补到 16 的倍数（所以示例里都用 `#Vector(4, f32)`）。WGSL 是 `@group(g) @binding(b) var<uniform> x: T;`，`x[0]` 就是 `x`。`tests/spirv/uniform.bsl`：SPIR-V 过 spirv-val，WGSL 在真 WebGPU 里画对"
     },
@@ -95,7 +100,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "kernel",
-        .line = 2770,
+        .line = 2771,
         .column = 5,
         .text = "`@kernel(x)` / `@kernel(x, y)` / `@kernel(x, y, z)` `pub fn f(…) void` —— 生成没有参数的入口 `void f()`，带 `\"hlsl.shader\"=\"compute\"`、`\"hlsl.numthreads\"=\"x,y,z\"`；参数在入口里造好（下面两行）再调体"
     },
@@ -125,7 +130,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "shared",
-        .line = 2780,
+        .line = 2781,
         .column = 5,
         .text = "`@shared var x: T = undefined;`（模块里，只在 GPU 的模块） —— addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址"
     },
@@ -155,7 +160,7 @@ pub const attributes = [_]Doc{
     },
     .{
         .name = "vertex",
-        .line = 2781,
+        .line = 2782,
         .column = 5,
         .text = "`@vertex` / `@fragment` `pub fn f(…) R` —— 图形着色器的入口（一个模块里各一个以上都行），宿主按函数名建管线"
     },
@@ -170,19 +175,19 @@ pub const attributes = [_]Doc{
 pub const builtins = [_]Doc{
     .{
         .name = "Decl",
-        .line = 2107,
+        .line = 2108,
         .column = 267,
         .text = "反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fi…"
     },
     .{
         .name = "DeclKind",
-        .line = 2107,
+        .line = 2108,
         .column = 326,
         .text = "反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fi…"
     },
     .{
         .name = "Enum",
-        .line = 626,
+        .line = 627,
         .column = 28,
         .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.table(\"t\").fields(…)` 叫 `User`）。"
     },
@@ -200,85 +205,85 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "GpuBuffer",
-        .line = 2783,
+        .line = 2784,
         .column = 5,
         .text = "`#GpuBuffer(T, 可写)` / `#GpuTexture(T, 维)` / `#GpuSampler()` —— `std.gpu` 的 `Buffer` / `RwBuffer` / `Uniform` / `Texture2D`…… / `Sampler` 包着的类型，程序里写 `gpu.` 的名字"
     },
     .{
         .name = "GpuSampler",
-        .line = 2783,
+        .line = 2784,
         .column = 49,
         .text = "`#GpuBuffer(T, 可写)` / `#GpuTexture(T, 维)` / `#GpuSampler()` —— `std.gpu` 的 `Buffer` / `RwBuffer` / `Uniform` / `Texture2D`…… / `Sampler` 包着的类型，程序里写 `gpu.` 的名字"
     },
     .{
         .name = "GpuTexture",
-        .line = 2779,
+        .line = 2780,
         .column = 549,
         .text = "`@group(g) @binding(b) var t: gpu.Texture2D(f32) = undefined;`、`var s: gpu.Sampler() = undefined;`、`gpu.sample(t, s, uv)` / `gpu.sample_level(t, s, uv, lod)` / `gpu.load(t, coord, lod)`（纹理和采样器，图形着色器，2026-12-20；`load` 按整数坐标 `#Vector(2, i32)`（3D 和数组是 3 个分量）取一个像素、不用采样器，`OpImageFetch` / `textureLoad`，`tests/spirv/texture_load.bsl`）。纹理的分量类型：`f32`（能 `sample`）、`i32` / `u32`（整数纹理，只能 `gpu.load`，不插值；`load` 返回 `#Vector(4, 分量类型)`；SPIR-V：有符号的是 `spirv.SignedImage`，WGSL：`texture_2d<i32>` / `<u32>`；`tests/spirv/texture_int.bsl`）。1D 纹理 `gpu.Texture1D(T)`（`#GpuTexture(T, 3)`）：坐标是标量（采样 f32、`load` i32），SPIR-V 是 `…"
     },
     .{
         .name = "Int",
-        .line = 2115,
+        .line = 2116,
         .column = 18,
         .text = "反过来按位宽造整数类型写 `#Int(.unsigned, n)` / `#Int(.signed, n)`（自己定的，同 Zig 的 `@Int`；泛型里要两倍宽的中间值时 `#Int(.unsigned, 2 * #bits(T))`，十进制的实现要它）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。"
     },
     .{
         .name = "Item",
-        .line = 1525,
+        .line = 1526,
         .column = 5,
         .text = "`#Item(x)`（2026-12-20） —— 序列 / 迭代器 / 容器 / 查询值 / 计划的元素类型（x 是值或者类型）：切片、数组取元素，指针先解引用，类型自己写了 `pub const Item` 的用它（`co.Generator`、`Plan`、查询值），带 `next()` 的取 `?T` 里的 T，带 `iter()` 的先取迭代器，`List` / `RawList` 取 `items` 的元素；认不出是 S002 —— 同 `std.core.collections.seq.Item`"
     },
     .{
         .name = "Matrix",
-        .line = 846,
+        .line = 847,
         .column = 5,
         .text = "`#Matrix(4, 4, f32)` —— 内存里是按列主序的 `[16 x float]`（按分量对齐，放进结构体里和 C / GLSL 的布局一样）、值是 `<16 x float>`（同 clang 的 `matrix_type`）；分量是整数或浮点，最多 256 个"
     },
     .{
         .name = "Param",
-        .line = 2107,
+        .line = 2108,
         .column = 458,
         .text = "反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fi…"
     },
     .{
         .name = "Part",
-        .line = 2046,
+        .line = 2047,
         .column = 104,
         .text = "富文本插值（第十六批，用户 2026-12-12 定做、不加语法；2026-12-13 做的，记录的样子自己定的）：同一个 `fmt.Interp` 参数，`#parts(s)` 是它编译期的段——`#Part` 的数组"
     },
     .{
         .name = "Struct",
-        .line = 626,
+        .line = 627,
         .column = 5,
         .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.table(\"t\").fields(…)` 叫 `User`）。"
     },
     .{
         .name = "StructField",
-        .line = 2234,
+        .line = 2235,
         .column = 5,
         .text = "`#StructField` 的 `.default`：字段的默认值（`.{ .bg = .ACCENT }` 没写的字段用它）；按同一项的 `.type` 查（`.type` 检查时就知道的话，`null`、字面量直接落到那个类型），不写是没有默认值。`#fields(T)` 给的项还不带原来的默认值。"
     },
     .{
         .name = "TypeKind",
-        .line = 2110,
+        .line = 2111,
         .column = 84,
         .text = "类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、"
     },
     .{
         .name = "TypeOf",
-        .line = 1921,
+        .line = 1922,
         .column = 233,
         .text = "参数的类型都写了的 lambda（`|x: i32, s: []const u8| => …`）自己就有类型，不用外面给（体是语句块的照里面的 `return`：没有带值的是 `void`，2026-12-22 自己定的）：`const add = |x: i32, y: i32| => x + y;`、交给 `f: $F` 的参数（结果用 `#return_type(F)` 拿），捕获照常（自己定的：参数个数不定的回调靠它，查询连几张表就几个参数）。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。"
     },
     .{
         .name = "Union",
-        .line = 2235,
+        .line = 2236,
         .column = 5,
         .text = "`#Union(变体)`：带标签的联合，变体也是 `#StructField`（自己定的：`#fields` 拿联合的变体给的就是它，不另造 `#UnionField`），`.type = void` 是没有载荷；标签枚举跟着造（`ui_OneOf_ui_Value_Tag`）。`#Enum(成员)`：成员是 `#EnumField .{ .name, .value: i64 }`，值不能重；标签是放得下这些值的最小整数。`#fields(枚举)` 给 `[N]#EnumField`。"
     },
     .{
         .name = "Vector",
-        .line = 786,
+        .line = 787,
         .column = 5,
         .text = "`#Vector(8, f32)` —— `<8 x float>`（等价的 C 是 `float __attribute__((ext_vector_type(8)))`）；大小、对齐同 LLVM（`#Vector(3, f32)` 占 16、按 16 对齐）；分量是整数、浮点或 bool，1～256 个"
     },
@@ -290,55 +295,55 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "acos",
-        .line = 808,
+        .line = 809,
         .column = 34,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "aes_inv_last_round",
-        .line = 1552,
+        .line = 1553,
         .column = 65,
         .text = "`#aes_round(s, k)` / `#aes_last_round` / `#aes_inv_round` / `#aes_inv_last_round`、`#aes_inv_mix(k)`、`#aes_keygen_assist(k, rcon)` —— x86 的 AES-NI：一轮加密 / 最后一轮 / 解密的两种、逆 MixColumns、密钥扩展的辅助（`rcon` 是常量）；都是 `#Vector(2, u64)`（16 个字节按内存的顺序装）；只在运行时（第十三批 `std.crypto` 的 AES-GCM 加的，自己定的：LLVM 没有通用的 AES 内建，`immintrin.h` 的包装按 x86-64-v3 编、没有 AES；用的地方先 `#cpu_supports(\"aes\")`） —— `llvm.x86.aesni.aesenc` / `aesenclast` / `aesdec` / `aesdeclast` / `aesimc` / `aeskeygenassist`；用到的函数自动带上 `+aes`"
     },
     .{
         .name = "aes_inv_mix",
-        .line = 1552,
+        .line = 1553,
         .column = 87,
         .text = "`#aes_round(s, k)` / `#aes_last_round` / `#aes_inv_round` / `#aes_inv_last_round`、`#aes_inv_mix(k)`、`#aes_keygen_assist(k, rcon)` —— x86 的 AES-NI：一轮加密 / 最后一轮 / 解密的两种、逆 MixColumns、密钥扩展的辅助（`rcon` 是常量）；都是 `#Vector(2, u64)`（16 个字节按内存的顺序装）；只在运行时（第十三批 `std.crypto` 的 AES-GCM 加的，自己定的：LLVM 没有通用的 AES 内建，`immintrin.h` 的包装按 x86-64-v3 编、没有 AES；用的地方先 `#cpu_supports(\"aes\")`） —— `llvm.x86.aesni.aesenc` / `aesenclast` / `aesdec` / `aesdeclast` / `aesimc` / `aeskeygenassist`；用到的函数自动带上 `+aes`"
     },
     .{
         .name = "aes_inv_round",
-        .line = 1552,
+        .line = 1553,
         .column = 46,
         .text = "`#aes_round(s, k)` / `#aes_last_round` / `#aes_inv_round` / `#aes_inv_last_round`、`#aes_inv_mix(k)`、`#aes_keygen_assist(k, rcon)` —— x86 的 AES-NI：一轮加密 / 最后一轮 / 解密的两种、逆 MixColumns、密钥扩展的辅助（`rcon` 是常量）；都是 `#Vector(2, u64)`（16 个字节按内存的顺序装）；只在运行时（第十三批 `std.crypto` 的 AES-GCM 加的，自己定的：LLVM 没有通用的 AES 内建，`immintrin.h` 的包装按 x86-64-v3 编、没有 AES；用的地方先 `#cpu_supports(\"aes\")`） —— `llvm.x86.aesni.aesenc` / `aesenclast` / `aesdec` / `aesdeclast` / `aesimc` / `aeskeygenassist`；用到的函数自动带上 `+aes`"
     },
     .{
         .name = "aes_keygen_assist",
-        .line = 1552,
+        .line = 1553,
         .column = 105,
         .text = "`#aes_round(s, k)` / `#aes_last_round` / `#aes_inv_round` / `#aes_inv_last_round`、`#aes_inv_mix(k)`、`#aes_keygen_assist(k, rcon)` —— x86 的 AES-NI：一轮加密 / 最后一轮 / 解密的两种、逆 MixColumns、密钥扩展的辅助（`rcon` 是常量）；都是 `#Vector(2, u64)`（16 个字节按内存的顺序装）；只在运行时（第十三批 `std.crypto` 的 AES-GCM 加的，自己定的：LLVM 没有通用的 AES 内建，`immintrin.h` 的包装按 x86-64-v3 编、没有 AES；用的地方先 `#cpu_supports(\"aes\")`） —— `llvm.x86.aesni.aesenc` / `aesenclast` / `aesdec` / `aesdeclast` / `aesimc` / `aeskeygenassist`；用到的函数自动带上 `+aes`"
     },
     .{
         .name = "aes_last_round",
-        .line = 1552,
+        .line = 1553,
         .column = 26,
         .text = "`#aes_round(s, k)` / `#aes_last_round` / `#aes_inv_round` / `#aes_inv_last_round`、`#aes_inv_mix(k)`、`#aes_keygen_assist(k, rcon)` —— x86 的 AES-NI：一轮加密 / 最后一轮 / 解密的两种、逆 MixColumns、密钥扩展的辅助（`rcon` 是常量）；都是 `#Vector(2, u64)`（16 个字节按内存的顺序装）；只在运行时（第十三批 `std.crypto` 的 AES-GCM 加的，自己定的：LLVM 没有通用的 AES 内建，`immintrin.h` 的包装按 x86-64-v3 编、没有 AES；用的地方先 `#cpu_supports(\"aes\")`） —— `llvm.x86.aesni.aesenc` / `aesenclast` / `aesdec` / `aesdeclast` / `aesimc` / `aeskeygenassist`；用到的函数自动带上 `+aes`"
     },
     .{
         .name = "aes_round",
-        .line = 1552,
+        .line = 1553,
         .column = 5,
         .text = "`#aes_round(s, k)` / `#aes_last_round` / `#aes_inv_round` / `#aes_inv_last_round`、`#aes_inv_mix(k)`、`#aes_keygen_assist(k, rcon)` —— x86 的 AES-NI：一轮加密 / 最后一轮 / 解密的两种、逆 MixColumns、密钥扩展的辅助（`rcon` 是常量）；都是 `#Vector(2, u64)`（16 个字节按内存的顺序装）；只在运行时（第十三批 `std.crypto` 的 AES-GCM 加的，自己定的：LLVM 没有通用的 AES 内建，`immintrin.h` 的包装按 x86-64-v3 编、没有 AES；用的地方先 `#cpu_supports(\"aes\")`） —— `llvm.x86.aesni.aesenc` / `aesenclast` / `aesdec` / `aesdeclast` / `aesimc` / `aeskeygenassist`；用到的函数自动带上 `+aes`"
     },
     .{
         .name = "align_of",
-        .line = 1533,
+        .line = 1534,
         .column = 21,
         .text = "`#size_of(T)` / `#align_of(T)` —— C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算 —— `sizeof(T)` / `alignof(T)`"
     },
     .{
         .name = "asin",
-        .line = 808,
+        .line = 809,
         .column = 26,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
@@ -350,55 +355,55 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "assume",
-        .line = 1540,
+        .line = 1541,
         .column = 5,
         .text = "`#assume(c)` —— 告诉优化器 `c` 成立（debug 档查，不成立就 panic） —— `llvm.assume`"
     },
     .{
         .name = "assume_aligned",
-        .line = 796,
+        .line = 797,
         .column = 5,
         .text = "`#assume_aligned(p, 64)` —— 告诉优化器指针（或切片的 `.ptr`）按 n 字节对齐（n 是编译期的 2 的幂，最多 4096）：`llvm.assume` 的 `\"align\"` 绑定，debug 档查地址；用户 2026-12-11 同意"
     },
     .{
         .name = "atan",
-        .line = 808,
+        .line = 809,
         .column = 42,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "atan2",
-        .line = 808,
+        .line = 809,
         .column = 95,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "atomic_cmpxchg",
-        .line = 1532,
+        .line = 1533,
         .column = 86,
         .text = "`#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)` / `#atomic_cmpxchg_weak(…)`（可能无故失败，放在循环里用）/ `#fence(序)` / `#spin_hint()` —— 原子操作（第 19 节） —— `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause`"
     },
     .{
         .name = "atomic_cmpxchg_weak",
-        .line = 1532,
+        .line = 1533,
         .column = 128,
         .text = "`#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)` / `#atomic_cmpxchg_weak(…)`（可能无故失败，放在循环里用）/ `#fence(序)` / `#spin_hint()` —— 原子操作（第 19 节） —— `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause`"
     },
     .{
         .name = "atomic_load",
-        .line = 1532,
+        .line = 1533,
         .column = 5,
         .text = "`#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)` / `#atomic_cmpxchg_weak(…)`（可能无故失败，放在循环里用）/ `#fence(序)` / `#spin_hint()` —— 原子操作（第 19 节） —— `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause`"
     },
     .{
         .name = "atomic_rmw",
-        .line = 2776,
+        .line = 2777,
         .column = 5,
         .text = "`#atomic_rmw(&b[i], .add, 1, .relaxed)` 这些 —— `&b[i]` 直接交给原子内建；指令标 `syncscope(\"device\")`（不写是系统范围、SPIR-V 里的 CrossDevice，Vulkan 不认）。**临时的**：LLVM 23 的后端给 relaxed 的原子也带存储类的语义位，Vulkan 不认，GPU 上 relaxed 按 acquire / release / acq_rel 出（顺序更强，结果照样对），后端修了就撤"
     },
     .{
         .name = "atomic_store",
-        .line = 1532,
+        .line = 1533,
         .column = 28,
         .text = "`#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)` / `#atomic_cmpxchg_weak(…)`（可能无故失败，放在循环里用）/ `#fence(序)` / `#spin_hint()` —— 原子操作（第 19 节） —— `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause`"
     },
@@ -410,7 +415,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "attr_set",
-        .line = 2232,
+        .line = 2233,
         .column = 28,
         .text = "`#fields(T)` 抄来的照原样，或者 `#attr_set(.{ Pk{}, Column{ .name = n } })` 在编译期跑的代码里造（值按各项的类型落成常量；第二个参数给已有的一组时接在它后面，按条件一个个加）；`#Struct(字段, #attr_set(.{ … }))`"
     },
@@ -428,13 +433,13 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "bit_reverse",
-        .line = 1549,
+        .line = 1550,
         .column = 5,
         .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— `#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
     },
     .{
         .name = "bitmask",
-        .line = 803,
+        .line = 804,
         .column = 5,
         .text = "`#bitmask(m)` —— bool 向量（比较的结果）→ `uN`，第 i 个分量是第 i 位（`bitcast <N x i1>`，x86 上选成 `vpmovmskb` 这类；大端的目标上 bitcast 把第 0 个分量放在最高位，先把分量倒过来；同 Zig 把 `@Vector(N, bool)` `@bitCast` 成 `uN`；第十一批移植 rope 时加的）"
     },
@@ -446,37 +451,37 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "black_box",
-        .line = 815,
+        .line = 816,
         .column = 5,
         .text = "`#black_box(x)` —— 值原样给回，优化器看不见它（同 Rust 的 `std::hint::black_box`、Zig 的 `doNotOptimizeAway`）：存进一格、地址交给空的、有副作用的内联汇编（会改内存）、再读回来；基准测试、要真算一遍的地方用；编译期就是 `x`"
     },
     .{
         .name = "branch_hint",
-        .line = 1543,
+        .line = 1544,
         .column = 5,
         .text = "`#branch_hint(.likely / .unlikely / .cold / .unpredictable)` —— 分支体的第一句：这一支多半走 / 不太走 / 几乎不走 / 猜不准（第 11 节） —— 条件上的 `llvm.expect`、switch 的 `!prof` 权重"
     },
     .{
         .name = "breakpoint",
-        .line = 1548,
+        .line = 1549,
         .column = 17,
         .text = "`#trap()` / `#breakpoint()` —— 立刻终止 / 停在调试器里 —— `llvm.trap` / `llvm.debugtrap`"
     },
     .{
         .name = "byte_swap",
-        .line = 1549,
+        .line = 1550,
         .column = 25,
         .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— `#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
     },
     .{
         .name = "call",
-        .line = 1528,
+        .line = 1529,
         .column = 5,
         .text = "`#call(f, args)` —— 拿元组里的字段按顺序当实参调 `f`（`Fn` / `*fn` 的值，同 Zig 的 `@call`；`thread.spawn`、`tasks` 的“函数 + 参数元组”靠它） —— 元组放进一个局部变量、各字段当实参的一次调用（第六批）"
     },
     .{
         .name = "ceil",
-        .line = 807,
+        .line = 808,
         .column = 44,
         .text = "`#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` —— `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断）"
     },
@@ -500,25 +505,25 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "clmul",
-        .line = 1551,
+        .line = 1552,
         .column = 5,
         .text = "`#clmul(a, b)` —— 无进位乘（GF(2) 上的多项式乘法）的低位，无符号整数、两边同类型；要 64 × 64 的全部乘积先扩成 `u128`（`#clmul(a as u128, b as u128)`）；编译期也能算（第十三批 `std.crypto` 的 GHASH 加的，自己定的：同 `#deposit_bits` 对着 LLVM 通用的内建） —— `llvm.clmul`；128 位的用到它的函数自动带上 `+pclmul`，选成 `pclmulqdq`"
     },
     .{
         .name = "clz",
-        .line = 1521,
+        .line = 1522,
         .column = 17,
         .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
     },
     .{
         .name = "compile_error",
-        .line = 2128,
+        .line = 2129,
         .column = 18,
         .text = "泛型的每个实例跑一次，`#compile_error` 跑到才报、附注指到造实例的地方（库查自己的编译期实参用：`fsm.Machine` 查转移表、`ecs.World` 查组件有没有写两遍）。不收 `pub`、属性；用例 `sema/type_comptime`。"
     },
     .{
         .name = "compile_error_at",
-        .line = 2183,
+        .line = 2184,
         .column = 34,
         .text = "写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029；`comptime { }` 块里和类型函数里的 `#compile_error` 是编译期跑到才报，"
     },
@@ -530,241 +535,241 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "cos",
-        .line = 808,
+        .line = 809,
         .column = 12,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "cpu_supports",
-        .line = 809,
+        .line = 810,
         .column = 5,
         .text = "`#cpu_supports(\"avx512f\")` —— 这台机器有没有这个特性（第十三批，同 clang 的 `__builtin_cpu_supports`）：x86 读 compiler-rt / libgcc 启动时填的 `__cpu_model` / `__cpu_features2`（位按 `X86::getCpuSupportsMask`），aarch64 问运行时（`bs_cpu_has_arm`：Linux / 安卓读 `AT_HWCAP`，macOS 问 `sysctl`；2026-12-13 加的）；名字编译期按架构查（x86 是 `X86TargetParser.def` 里的特性和 `x86-64-v4` 这些级别，aarch64 是 LLVM 函数多版本的叫法：`neon`、`dotprod`、`sve2`、`i8mm`……）；`--cpu` 的档一定有的检查时就是 `true`（判断和另一支都消掉），配 `@target` 写的那份用"
     },
     .{
         .name = "ctz",
-        .line = 1521,
+        .line = 1522,
         .column = 5,
         .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
     },
     .{
         .name = "decls",
-        .line = 2100,
+        .line = 2101,
         .column = 29,
         .text = "普通 `for` 直接遍历 `#fields`、`#decls`、`#parts`、`#params` 的反射结果以及异构元组。编译器按项检查循环体，`break` 退出整个循环，`continue` 进入下一项。普通数组、切片和区间仍按运行时循环处理。只有确实需要每个下标在编译期可用时，才标明数据源，例如 `for k in comptime [0..3) { … }`。这里编译时确定下标，循环体仍能处理运行时输入。"
     },
     .{
         .name = "deposit_bits",
-        .line = 1550,
+        .line = 1551,
         .column = 5,
         .text = "`#deposit_bits(x, mask)` / `#extract_bits(x, mask)` —— x 的低位依次放进 mask 置位的地方 / 反过来把 mask 置位处的位收到低位（u32、u64；“第 n 个置位在哪”是 `#ctz(#deposit_bits(1 << n, m))`；第十一批移植 rope 时加的） —— LLVM 通用的 `llvm.pdep` / `llvm.pext`（x86-64-v3 上选成 BMI2 的 `pdep` / `pext`）"
     },
     .{
         .name = "doc",
-        .line = 2107,
+        .line = 2108,
         .column = 556,
         .text = "反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fi…"
     },
     .{
         .name = "elem",
-        .line = 679,
+        .line = 680,
         .column = 64,
         .text = "`#type_kind(T) == .slice and #elem(T) == u8` 在 `T` 不是切片时不查 `#elem`。"
     },
     .{
         .name = "embed_file",
-        .line = 2118,
+        .line = 2119,
         .column = 77,
         .text = "`#offset_of(T, \"字段\")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file(\"路径\")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。"
     },
     .{
         .name = "error_code",
-        .line = 1276,
+        .line = 1277,
         .column = 29,
         .text = "`#error_name(e)` 取错误的名字；`#error_code(e)` 是它在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`。"
     },
     .{
         .name = "error_name",
-        .line = 1276,
+        .line = 1277,
         .column = 5,
         .text = "`#error_name(e)` 取错误的名字；`#error_code(e)` 是它在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`。"
     },
     .{
         .name = "eval_quota",
-        .line = 1520,
+        .line = 1521,
         .column = 5,
         .text = "`#eval_quota(n)` —— 这次编译期求值（`comptime` 表达式、块）最多走 n 步，默认 500 万（防死循环），真要算很多的函数里写（同 Zig 的 `@setEvalBranchQuota`；2026-12-11 自己定的，`regex.compile_static` 编 `\\p{L}` 这种大字符类用）；n 要编译期就知道 —— 不生成"
     },
     .{
         .name = "exp",
-        .line = 808,
+        .line = 809,
         .column = 50,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "exp2",
-        .line = 808,
+        .line = 809,
         .column = 57,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "expect",
-        .line = 1541,
+        .line = 1542,
         .column = 5,
         .text = "`#expect(x, v)` / `#expect(x, v, p)` —— `x` 多半是 `v`（可以给概率）；`#likely` / `#unlikely` 是它的简写 —— `llvm.expect` / `expect.with.probability`"
     },
     .{
         .name = "expect_error",
-        .line = 1277,
+        .line = 1278,
         .column = 65,
         .text = "`main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。测试里用 `#expect_error(error.missing, read())`。"
     },
     .{
         .name = "expect_snapshot",
-        .line = 2650,
+        .line = 2651,
         .column = 5,
         .text = "`#expect_snapshot(值)`：值写成文字（`{v}`），和测试文件旁边 `__snapshots__/<文件名>/<测试名>-<第几个>.txt` 里存着的比；不一样、还没有存过都算失败，看过没问题用 `basalt test --bless` 收下（build.md 第 3 节）。"
     },
     .{
         .name = "extract_bits",
-        .line = 1550,
+        .line = 1551,
         .column = 32,
         .text = "`#deposit_bits(x, mask)` / `#extract_bits(x, mask)` —— x 的低位依次放进 mask 置位的地方 / 反过来把 mask 置位处的位收到低位（u32、u64；“第 n 个置位在哪”是 `#ctz(#deposit_bits(1 << n, m))`；第十一批移植 rope 时加的） —— LLVM 通用的 `llvm.pdep` / `llvm.pext`（x86-64-v3 上选成 BMI2 的 `pdep` / `pext`）"
     },
     .{
         .name = "fence",
-        .line = 1532,
+        .line = 1533,
         .column = 170,
         .text = "`#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)` / `#atomic_cmpxchg_weak(…)`（可能无故失败，放在循环里用）/ `#fence(序)` / `#spin_hint()` —— 原子操作（第 19 节） —— `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause`"
     },
     .{
         .name = "field",
-        .line = 1526,
+        .line = 1527,
         .column = 20,
         .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#has_default(T, 名字)`（字段写没写默认值）/ `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量"
     },
     .{
         .name = "fields",
-        .line = 1526,
+        .line = 1527,
         .column = 5,
         .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#has_default(T, 名字)`（字段写没写默认值）/ `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量"
     },
     .{
         .name = "floor",
-        .line = 807,
+        .line = 808,
         .column = 32,
         .text = "`#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` —— `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断）"
     },
     .{
         .name = "fma",
-        .line = 807,
+        .line = 808,
         .column = 16,
         .text = "`#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` —— `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断）"
     },
     .{
         .name = "fn_box",
-        .line = 1953,
+        .line = 1954,
         .column = 5,
         .text = "`#fn_box(…)` 的结果是 `Fn(…)`，分配失败停下（同 `mem.create`，std.md 第 0.1 节）；它要知道是哪种 `Fn`（赋值的左边、变量的类型、参数）。"
     },
     .{
         .name = "fn_free",
-        .line = 1954,
+        .line = 1955,
         .column = 45,
         .text = "上下文前面放 16 个字节的头（大小、对齐，运行时的 `bs_fn_box`）：`#fn_free` 只拿到 `ctx` 也知道还多少（自己定的：分配器要给回大小）。"
     },
     .{
         .name = "frame_address",
-        .line = 1547,
+        .line = 1548,
         .column = 27,
         .text = "`#return_address()` / `#frame_address()` —— 返回地址 / 帧地址 —— `llvm.returnaddress` / `frameaddress`"
     },
     .{
         .name = "gather",
-        .line = 798,
+        .line = 799,
         .column = 5,
         .text = "`#gather(F8, xs, idx[, mask[, fill]])` / `#scatter(ys, idx, v[, mask])` —— `llvm.masked.gather` / `scatter`：按下标向量（长度一样的整数向量）散着读写；切片 debug 档查 mask 是的下标没越界；这四个只收浮点和整字节的整数向量（第七批）"
     },
     .{
         .name = "gpu_barrier",
-        .line = 2784,
+        .line = 2785,
         .column = 54,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_frag_coord",
-        .line = 2784,
+        .line = 2785,
         .column = 123,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_id",
-        .line = 2784,
+        .line = 2785,
         .column = 5,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_instance_index",
-        .line = 2784,
+        .line = 2785,
         .column = 97,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_load",
-        .line = 2785,
+        .line = 2786,
         .column = 68,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_module",
-        .line = 2828,
+        .line = 2829,
         .column = 51,
         .text = "AMD 的 GPU 经 HIP（`std/gpu/hip.bsl`，2026-12-20）：`#gpu_module(\"k.bsl\", \"amdgcn-amdhsa\")` 编出 `.hsaco`，`gpu.HipDevice.init(a)`、`dev.buffer(T, n)`、`dev.kernel(#gpu_module(…), \"入口\", .{ 64, 1, 1 })`（工作组的大小在这里给）、`k.dispatch(.{ out, src, 3.0 as f32 }, .{ n / 64, 1, 1 })`：缓冲和数都按先后成为计算核的参数（没有 push constant），缓冲整份拷上去、跑完整份拷回来；载不到 HIP 运行时是 `error.no_hip`、没有 AMD 的卡是 `error.no_gpu`。"
     },
     .{
         .name = "gpu_sample",
-        .line = 2785,
+        .line = 2786,
         .column = 5,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_sample_level",
-        .line = 2785,
+        .line = 2786,
         .column = 31,
         .text = "`#gpu_sample(t, s, uv)` / `#gpu_sample_level(t, s, uv, lod)` / `#gpu_load(t, coord, lod)` —— 同上：`gpu.sample` / `gpu.sample_level` / `gpu.load` 包着的"
     },
     .{
         .name = "gpu_set_position",
-        .line = 2784,
+        .line = 2785,
         .column = 145,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "gpu_vertex_index",
-        .line = 2784,
+        .line = 2785,
         .column = 73,
         .text = "`#gpu_id(.global)`（`.local`、`.group`、`.groups`）/ `#gpu_barrier()` / `#gpu_vertex_index()` / `#gpu_instance_index()` / `#gpu_frag_coord()` / `#gpu_set_position(v)` —— `std.gpu` 同名函数包着的内建，程序里写 `gpu.` 的名字（下面几行）；只在 GPU 的目标上能生成"
     },
     .{
         .name = "has_decl",
-        .line = 1526,
+        .line = 1527,
         .column = 83,
         .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#has_default(T, 名字)`（字段写没写默认值）/ `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量"
     },
     .{
         .name = "has_default",
-        .line = 1526,
+        .line = 1527,
         .column = 104,
         .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#has_default(T, 名字)`（字段写没写默认值）/ `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量"
     },
     .{
         .name = "has_field",
-        .line = 1526,
+        .line = 1527,
         .column = 38,
         .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#has_default(T, 名字)`（字段写没写默认值）/ `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量"
     },
     .{
         .name = "has_method",
-        .line = 1526,
+        .line = 1527,
         .column = 60,
         .text = "`#fields(T)` / `#field(v, 名字)` / `#has_field(T, 名字)` / `#has_method(T, 名字)` / `#has_decl(T, 名字)` / `#has_default(T, 名字)`（字段写没写默认值）/ `#type_name(T)` —— 编译期的反射（第 16 节） —— 不留下调用：`#field` 就是 `v.名字`，别的是常量"
     },
@@ -776,17 +781,17 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "hole",
-        .line = 2047,
+        .line = 2048,
         .column = 99,
         .text = "`.{ .text, .hole, .spec }`（字面的一段 `.hole` 是 `false`；洞的 `.text` 是它的源码、`.spec` 是冒号后面的格式；空的字面段不算），`#hole(s, i)` 是第 `i` 段那个洞的值（`i` 编译期就知道，`for` 的下标）。"
     },
     .{
         .name = "hot_moves",
-        .line = 813,
+        .line = 814,
         .column = 5,
         .text = "`#hot_moves(T)` —— 热重载：`T` 的布局变了程序自己搬（第 20 节），不留下代码"
     },
-    .{ .name = "identity", .line = 851, .column = 5, .text = "`#identity(M4)` —— 常量" },
+    .{ .name = "identity", .line = 852, .column = 5, .text = "`#identity(M4)` —— 常量" },
     .{
         .name = "int_from_ptr",
         .line = 210,
@@ -795,79 +800,79 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "is_anon",
-        .line = 2113,
+        .line = 2114,
         .column = 5,
         .text = "`#is_anon(T)`（2026-12-21，自己定的：ORM 解码查询的结果行时，select 里套着的对象 `.stats = .{ … }` 是没写类型的结构体、按列拆开读，具名的结构体是 JSON 列）：`T` 是编译器造的结构体（没写类型的结构体字面量、元组）时是 `true`。"
     },
     .{
         .name = "is_constant",
-        .line = 1544,
+        .line = 1545,
         .column = 5,
         .text = "`#is_constant(x)` —— 优化以后 `x` 是不是常量（是就走快路径；两条路结果要一样） —— `llvm.is.constant`"
     },
     .{
         .name = "is_signed",
-        .line = 2112,
+        .line = 2113,
         .column = 33,
         .text = "`#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。"
     },
     .{
         .name = "is_tagged",
-        .line = 2114,
+        .line = 2115,
         .column = 5,
         .text = "`#is_tagged(T)`（2026-12-22，自己定的）：`T` 是带标签的联合（能用 `#tag_name`）时是 `true`，C 头文件里来的联合、别的类型是 `false`。"
     },
     .{
         .name = "lanes",
-        .line = 810,
+        .line = 811,
         .column = 5,
         .text = "`#lanes(T)` —— 正在查的函数的目标上一个向量寄存器装几个 `T`（编译期常量，第十五批）：默认的 x86-64-v3（AVX2）是 256 位，特性里有 `avx512f` 的是 512 位——`#lanes(f32)` 是 8 或 16；`T` 是 8 / 16 / 32 / 64 位的整数、浮点。配 `@target(.{ … })` 写一份体、每个版本按自己的宽度：`#splat(#Vector(#lanes(f32), f32), 0)`"
     },
     .{
         .name = "likely",
-        .line = 1484,
+        .line = 1485,
         .column = 17,
         .text = "`unreachable`、`#likely` / `#unlikely`、`#branch_hint`、`#unpredictable`、`#src()`："
     },
     .{
         .name = "load",
-        .line = 793,
+        .line = 794,
         .column = 5,
         .text = "`#load(F8, xs[i..])` / `#store(ys[i..], v)` —— `load <8 x float>` / `store`，按分量的对齐（不要求按向量对齐）；切片 debug 档查长度够不够，`[*]T` 不查"
     },
     .{
         .name = "load_aligned",
-        .line = 794,
+        .line = 795,
         .column = 5,
         .text = "`#load_aligned` / `#store_aligned` —— 按向量的大小取 2 的幂对齐（debug 档查地址）"
     },
     .{
         .name = "log",
-        .line = 808,
+        .line = 809,
         .column = 65,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "log10",
-        .line = 808,
+        .line = 809,
         .column = 80,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "log2",
-        .line = 808,
+        .line = 809,
         .column = 72,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "masked_load",
-        .line = 797,
+        .line = 798,
         .column = 5,
         .text = "`#masked_load(F8, xs, mask[, fill])` / `#masked_store(ys, v, mask)` —— `llvm.masked.load` / `store`：mask（`#Vector(N, bool)`）是的分量才读写，读时不是的取 fill（不写是 0）；处理尾巴上不满一个向量的部分；切片 debug 档只查 mask 是的分量没越界（第七批）"
     },
     .{
         .name = "masked_store",
-        .line = 797,
+        .line = 798,
         .column = 44,
         .text = "`#masked_load(F8, xs, mask[, fill])` / `#masked_store(ys, v, mask)` —— `llvm.masked.load` / `store`：mask（`#Vector(N, bool)`）是的分量才读写，读时不是的取 fill（不写是 0）；处理尾巴上不满一个向量的部分；切片 debug 档只查 mask 是的分量没越界（第七批）"
     },
@@ -879,49 +884,49 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "min",
-        .line = 1522,
+        .line = 1523,
         .column = 5,
         .text = "`#min(a, b)` / `#max(a, b)` —— 两个数落到同一个类型上取小 / 大（几支都是字面量的 `if` 照另一边的落：`#min(w, if (big) 48 else 96)`）；浮点有 NaN 时取不是 NaN 的那个 —— `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum`"
     },
     .{
         .name = "offset_of",
-        .line = 2118,
+        .line = 2119,
         .column = 5,
         .text = "`#offset_of(T, \"字段\")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file(\"路径\")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。"
     },
     .{
         .name = "panic",
-        .line = 1519,
+        .line = 1520,
         .column = 5,
         .text = "`#panic(msg)` —— 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn` —— `bs_panic_bytes(msg.ptr, msg.len, BS_HERE)`"
     },
     .{
         .name = "params",
-        .line = 2100,
+        .line = 2101,
         .column = 47,
         .text = "普通 `for` 直接遍历 `#fields`、`#decls`、`#parts`、`#params` 的反射结果以及异构元组。编译器按项检查循环体，`break` 退出整个循环，`continue` 进入下一项。普通数组、切片和区间仍按运行时循环处理。只有确实需要每个下标在编译期可用时，才标明数据源，例如 `for k in comptime [0..3) { … }`。这里编译时确定下标，循环体仍能处理运行时输入。"
     },
     .{
         .name = "parts",
-        .line = 2046,
+        .line = 2047,
         .column = 83,
         .text = "富文本插值（第十六批，用户 2026-12-12 定做、不加语法；2026-12-13 做的，记录的样子自己定的）：同一个 `fmt.Interp` 参数，`#parts(s)` 是它编译期的段——`#Part` 的数组"
     },
     .{
         .name = "pop_count",
-        .line = 1521,
+        .line = 1522,
         .column = 29,
         .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
     },
     .{
         .name = "pow",
-        .line = 808,
+        .line = 809,
         .column = 110,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "prefetch",
-        .line = 1545,
+        .line = 1546,
         .column = 5,
         .text = "`#prefetch(p, .{ .rw = .read, .locality = 3 })` —— 预取（只是提示；p 是指针，选项都可以不写：默认读、locality 3） —— `llvm.prefetch`"
     },
@@ -933,255 +938,255 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "read_fpcr",
-        .line = 812,
+        .line = 813,
         .column = 5,
         .text = "`#read_fpcr()` / `#write_fpcr(v)` —— aarch64 的 FPCR（舍入、FZ，按线程，`u64`）：`llvm.aarch64.get.fpcr` / `set.fpcr`；别的目标上报 S033"
     },
     .{
         .name = "read_mxcsr",
-        .line = 811,
+        .line = 812,
         .column = 5,
         .text = "`#read_mxcsr()` / `#write_mxcsr(v)` —— x86 的 MXCSR（舍入、FTZ / DAZ，按线程）：`llvm.x86.sse.stmxcsr` / `ldmxcsr`；`std.core.simd.set_flush_denormals` 用"
     },
     .{
         .name = "reduce_add",
-        .line = 804,
+        .line = 805,
         .column = 5,
         .text = "`#reduce_add` / `#reduce_mul` / `#reduce_min` / `#reduce_max` / `#reduce_and` / `#reduce_or` / `#reduce_xor` —— `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool"
     },
     .{
         .name = "reduce_and",
-        .line = 789,
+        .line = 790,
         .column = 81,
         .text = "`a < b`、`v == w` —— 得到 `#Vector(N, bool)`（掩码，`<N x i1>`），不是 bool；要“全部 / 任一”用 `#reduce_and` / `#reduce_or`；掩码之间 `& \\| ^ !`"
     },
     .{
         .name = "reduce_max",
-        .line = 804,
+        .line = 805,
         .column = 53,
         .text = "`#reduce_add` / `#reduce_mul` / `#reduce_min` / `#reduce_max` / `#reduce_and` / `#reduce_or` / `#reduce_xor` —— `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool"
     },
     .{
         .name = "reduce_min",
-        .line = 804,
+        .line = 805,
         .column = 37,
         .text = "`#reduce_add` / `#reduce_mul` / `#reduce_min` / `#reduce_max` / `#reduce_and` / `#reduce_or` / `#reduce_xor` —— `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool"
     },
     .{
         .name = "reduce_mul",
-        .line = 804,
+        .line = 805,
         .column = 21,
         .text = "`#reduce_add` / `#reduce_mul` / `#reduce_min` / `#reduce_max` / `#reduce_and` / `#reduce_or` / `#reduce_xor` —— `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool"
     },
     .{
         .name = "reduce_or",
-        .line = 789,
+        .line = 790,
         .column = 97,
         .text = "`a < b`、`v == w` —— 得到 `#Vector(N, bool)`（掩码，`<N x i1>`），不是 bool；要“全部 / 任一”用 `#reduce_and` / `#reduce_or`；掩码之间 `& \\| ^ !`"
     },
     .{
         .name = "reduce_xor",
-        .line = 804,
+        .line = 805,
         .column = 100,
         .text = "`#reduce_add` / `#reduce_mul` / `#reduce_min` / `#reduce_max` / `#reduce_and` / `#reduce_or` / `#reduce_xor` —— `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool"
     },
     .{
         .name = "return_address",
-        .line = 1547,
+        .line = 1548,
         .column = 5,
         .text = "`#return_address()` / `#frame_address()` —— 返回地址 / 帧地址 —— `llvm.returnaddress` / `frameaddress`"
     },
     .{
         .name = "return_type",
-        .line = 1529,
+        .line = 1530,
         .column = 5,
         .text = "`#return_type(F)` —— 函数类型（`Fn(…) R`、`*fn (…) R`）的 `R` —— 编译期的类型（第六批）"
     },
     .{
         .name = "rotl",
-        .line = 1549,
+        .line = 1550,
         .column = 43,
         .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— `#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
     },
     .{
         .name = "rotr",
-        .line = 1549,
+        .line = 1550,
         .column = 59,
         .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— `#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
     },
     .{
         .name = "round",
-        .line = 807,
+        .line = 808,
         .column = 67,
         .text = "`#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` —— `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断）"
     },
     .{
         .name = "scatter",
-        .line = 798,
+        .line = 799,
         .column = 46,
         .text = "`#gather(F8, xs, idx[, mask[, fill]])` / `#scatter(ys, idx, v[, mask])` —— `llvm.masked.gather` / `scatter`：按下标向量（长度一样的整数向量）散着读写；切片 debug 档查 mask 是的下标没越界；这四个只收浮点和整字节的整数向量（第七批）"
     },
     .{
         .name = "select",
-        .line = 801,
+        .line = 802,
         .column = 5,
         .text = "`#select(mask, a, b)` —— 向量的 `select`；mask 是同样长的 bool 向量，a、b 是标量时广播"
     },
     .{
         .name = "shuffle",
-        .line = 800,
+        .line = 801,
         .column = 5,
         .text = "`#shuffle(v, .{ 3, 2, 1, 0 })`、`#shuffle(a, b, .{ 0, 4, 1, 5 })` —— `shufflevector`：下标是编译期的常量，两个向量时 b 的分量接在 a 后面编号；结果的长度是下标的个数"
     },
     .{
         .name = "sin",
-        .line = 808,
+        .line = 809,
         .column = 5,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
     .{
         .name = "size_of",
-        .line = 1533,
+        .line = 1534,
         .column = 5,
         .text = "`#size_of(T)` / `#align_of(T)` —— C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算 —— `sizeof(T)` / `alignof(T)`"
     },
     .{
         .name = "spin_hint",
-        .line = 1532,
+        .line = 1533,
         .column = 184,
         .text = "`#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)` / `#atomic_cmpxchg_weak(…)`（可能无故失败，放在循环里用）/ `#fence(序)` / `#spin_hint()` —— 原子操作（第 19 节） —— `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause`"
     },
     .{
         .name = "splat",
-        .line = 799,
+        .line = 800,
         .column = 5,
         .text = "`#splat(F8, 1.0)`、`#zero(F8)` —— 广播（`insertelement` + `shufflevector`；常量的是常量向量）；类型从要它的地方看得出来时不用写：`const one: F8 = #splat(1.0);`（2026-12-26 自己定的，同 Zig 的 `@splat`）"
     },
     .{
         .name = "sqrt",
-        .line = 807,
+        .line = 808,
         .column = 5,
         .text = "`#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` —— `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断）"
     },
     .{
         .name = "src",
-        .line = 1534,
+        .line = 1535,
         .column = 5,
         .text = "`#src()` —— 写它的地方：`builtin.Src{ .file, .line, .func }`（类型在 `import builtin` 里，不 import 也能用） —— 见上"
     },
     .{
         .name = "store",
-        .line = 795,
+        .line = 796,
         .column = 5,
         .text = "`#store(ys[i..], v, .{ .nontemporal = true })` —— 非时序存储（`!nontemporal`，x86 上是 `movnt*`）：绕过缓存直接写，写了不马上读的大块用（上传到 GPU 的缓冲、大的清零）；用户 2026-12-11 同意"
     },
     .{
         .name = "store_aligned",
-        .line = 794,
+        .line = 795,
         .column = 23,
         .text = "`#load_aligned` / `#store_aligned` —— 按向量的大小取 2 的幂对齐（debug 档查地址）"
     },
     .{
         .name = "tag",
-        .line = 1523,
+        .line = 1524,
         .column = 5,
         .text = "`#tag(u)` —— 带标签的联合现在是哪个变体：一个枚举值（`#tag(c) as usize` 当表的下标，自己定的，同 Zig 的 `std.meta.activeTag`） —— `u.tag`"
     },
     .{
         .name = "tag_name",
-        .line = 1524,
+        .line = 1525,
         .column = 5,
         .text = "`#tag_name(v)` —— 枚举成员、联合标签的名字（`[]const u8`） —— `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`）"
     },
     .{
         .name = "tail",
-        .line = 1317,
+        .line = 1318,
         .column = 152,
         .text = "首次返回错误时记录起点（各档都记，release 档也是：用户 2026-12-21 定）。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。"
     },
     .{
         .name = "tan",
-        .line = 808,
+        .line = 809,
         .column = 19,
         .text = "`#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` —— `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算"
     },
-    .{ .name = "transpose", .line = 850, .column = 5, .text = "`#transpose(m)` —— `shufflevector`" },
+    .{ .name = "transpose", .line = 851, .column = 5, .text = "`#transpose(m)` —— `shufflevector`" },
     .{
         .name = "trap",
-        .line = 1548,
+        .line = 1549,
         .column = 5,
         .text = "`#trap()` / `#breakpoint()` —— 立刻终止 / 停在调试器里 —— `llvm.trap` / `llvm.debugtrap`"
     },
     .{ .name = "trunc", .line = 208, .column = 5, .text = "`#trunc(T, x)` —— 明确要截掉高位，不查 —— `(T)x`" },
     .{
         .name = "type_kind",
-        .line = 679,
+        .line = 680,
         .column = 5,
         .text = "`#type_kind(T) == .slice and #elem(T) == u8` 在 `T` 不是切片时不查 `#elem`。"
     },
     .{
         .name = "type_name",
-        .line = 626,
+        .line = 627,
         .column = 47,
         .text = "`#Struct` / `#Union` / `#Enum` 造的类型在报错、悬停、`#type_name` 里叫它的第一个别名（`const User = query.table(\"t\").fields(…)` 叫 `User`）。"
     },
     .{
         .name = "union_init",
-        .line = 1527,
+        .line = 1528,
         .column = 5,
         .text = "`#union_init(T, 名字, 载荷)` / `#union_init(T, 名字)` —— 按编译期的名字造带标签的联合的一个变体（同 Zig 的 `@unionInit`；没有载荷的不写第三个；第十三批加的，json 读联合用） —— 就是 `.{ .名字 = 载荷 }`"
     },
     .{
         .name = "unlikely",
-        .line = 1484,
+        .line = 1485,
         .column = 29,
         .text = "`unreachable`、`#likely` / `#unlikely`、`#branch_hint`、`#unpredictable`、`#src()`："
     },
     .{
         .name = "unpredictable",
-        .line = 1542,
+        .line = 1543,
         .column = 5,
         .text = "`#unpredictable(c)` —— `c` 走哪边猜不准：当分支的条件时后端少用跳转（第 11 节） —— 跳转上的 `!unpredictable`"
     },
     .{
         .name = "wasm_memory_grow",
-        .line = 814,
+        .line = 815,
         .column = 29,
         .text = "`#wasm_memory_size()` / `#wasm_memory_grow(n)` —— WebAssembly 的线性内存（64 KiB 一页）：现在几页、多要 n 页（返回原来的页数，要不到是 `usize` 的最大值）——`llvm.wasm.memory.size` / `grow`；不链 C 库时 `std/crt/wasi` 的堆用"
     },
     .{
         .name = "wasm_memory_size",
-        .line = 814,
+        .line = 815,
         .column = 5,
         .text = "`#wasm_memory_size()` / `#wasm_memory_grow(n)` —— WebAssembly 的线性内存（64 KiB 一页）：现在几页、多要 n 页（返回原来的页数，要不到是 `usize` 的最大值）——`llvm.wasm.memory.size` / `grow`；不链 C 库时 `std/crt/wasi` 的堆用"
     },
     .{
         .name = "where",
-        .line = 802,
+        .line = 803,
         .column = 5,
         .text = "`#where (x < z) { y = -x; } else { y = x * 2; }` —— 向量掩码上的分支（用户 2026-12-11 定，同 Fortran 的 `WHERE`）：两个块都跑，块里给向量的赋值只写掩码是 true（`else` 块里是 false）的分量——就是 `y = #select(m, 新的, y)`，复合赋值一样；套着的 `#where` 和外层的掩码与起来。块里只收给向量的赋值、局部常量和套着的 `#where`（每个分量都在跑，`return` / `break` 会把一部分分量甩下，S002）。等价的 C 是一串 `select`"
     },
     .{
         .name = "write",
-        .line = 2051,
+        .line = 2052,
         .column = 5,
         .text = "`#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) !void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。"
     },
     .{
         .name = "write_fpcr",
-        .line = 812,
+        .line = 813,
         .column = 22,
         .text = "`#read_fpcr()` / `#write_fpcr(v)` —— aarch64 的 FPCR（舍入、FZ，按线程，`u64`）：`llvm.aarch64.get.fpcr` / `set.fpcr`；别的目标上报 S033"
     },
     .{
         .name = "write_mxcsr",
-        .line = 811,
+        .line = 812,
         .column = 23,
         .text = "`#read_mxcsr()` / `#write_mxcsr(v)` —— x86 的 MXCSR（舍入、FTZ / DAZ，按线程）：`llvm.x86.sse.stmxcsr` / `ldmxcsr`；`std.core.simd.set_flush_denormals` 用"
     },
     .{
         .name = "zero",
-        .line = 1531,
+        .line = 1532,
         .column = 5,
         .text = "`#zero(T)` / `#zero`（T 从要它的地方来） —— 全 0 的值：整数 / 浮点的 0、`false`、`null`、有 0 这个成员的枚举、它们组成的结构体 / 数组，`void` 就是它唯一的值（泛型的字段默认值用；非空的指针、切片、联合、函数报错） —— 常量（第六批）；`void` 的字段不占地方（IR 里是空结构体，导出 C 时不写）：按编译档选成 `void` 的字段（`std.thread.sync` 的锁的持有者）release 档不占内存"
     },

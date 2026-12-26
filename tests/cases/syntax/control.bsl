@@ -17,3 +17,12 @@ fn legacy(items: []u8, n: u32) void {
     for i in [1..5) { use(i); }
     switch (n) { in [1..5] => {}, else => {} }
 }
+
+// Zig 的几种写法
+fn steps(items: []u8) void {
+    var a: usize = 0;
+    var b: usize = 9;
+    while (a < b) : ({ a += 1; b -= 1; }) { use(a); } // #error(P001): the step of a 'while' is one statement
+    if (a == 1) return {}; // #error(P001): there's nothing to return: just 'return;'
+    for x in find(items) catch return { use(x); } // #error(P001): if this is the body of the loop
+}

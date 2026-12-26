@@ -6,7 +6,7 @@ const A = struct { x: i32 };
 const B = struct { x: i32 }; // #error(S004): needs std.core.fmt: import std.io
 
 @derive(.eq)
-const C = enum { a, b }; // #error(S025): applies to structs
+const C = enum { a, b }; // #error(S025): applies to structs and tagged unions
 
 @derive(.eq)
 const D = struct {
@@ -17,6 +17,15 @@ const D = struct {
 @derive(.order)
 const F = struct {
     name: []const u8, // #error(S002): @derive(.order) can't handle field 'name' ([]const u8)
+};
+
+@derive(.eq, .order) // #error(S025): '@derive' on a tagged union takes .eq and .hash
+const G = union(enum) { a: i32, b };
+
+@derive(.eq)
+const H = union(enum) {
+    a,
+    big: [100]i32, // #error(S002): @derive(.eq) can't handle variant 'big' ([100]i32)
 };
 
 @flags
@@ -31,5 +40,9 @@ fn use(d: D) bool {
     _ = C.a;
     _ = E{ .x = 1 };
     _ = F{ .name = "" };
+    _ = G{ .a = 1 };
+    _ = H.a;
+    _ = c.a; // #error(S001): unknown name 'c'
+    _ = c.span; // #error(S001): the module 'std.core.c' isn't imported here
     return d == d;
 }
