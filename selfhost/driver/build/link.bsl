@@ -669,10 +669,13 @@ pub fn link(
             argv.append_slice(&.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}") });
     }
     // 替身换回真的：占位的目标文件换成各个目标文件（run_lld 里），exe 的路径（含 PDB、导入库这些拼出来的）换回去。
-    // Windows 的程序先链到旁边（<程序>.next），链好了再换上去：带 ThinLTO 的要链一分钟，这期间旧的照样能起；没链成旧的还在。
-    // 动态库照旧直接写（它的名字链接器要写进导出表）
+    // Windows 的程序先链到旁边一个临时的文件夹里，链好了再换上去：带 ThinLTO 的要链一分钟，这期间旧的照样能起；没链成旧的还在。
+    // 文件名不变：链接器把它写进导出表，热重载的补丁照这个名字找主程序（链成 <程序>.next 过，补丁载不进来，错误 126）
     const swap = t.is_windows() and builtin.os == .windows and sfx == t.exe_suffix();
-    const next = if (swap) fmt.alloc_print(al, $"{exe}.next") else exe;
+    const aside = io.path.sibling(al, exe, fmt.alloc_print(al, $".next-{time.Instant.now().ns}"));
+    const next = if (swap) io.path.join(al, aside, io.path.file_name(exe)) else exe;
+    if (swap) io.blocking().make_path(aside) catch {}; // 建不了的由链接报错
+    defer if (swap) io.blocking().delete_tree(al, aside) catch {}; // 没链成的半截也在里面
     if (!swap) make_way(al, exe);
     var ok: bool = undefined;
     if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| {

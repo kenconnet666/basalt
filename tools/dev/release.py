@@ -150,7 +150,7 @@ CHEAP = {
 FRONT, BACK, STD = ["selfhost/front", "selfhost/syntax"], ["selfhost/llvm", "selfhost/abi", "std/diag/runtime"], ["std/"]
 GROUPS = {
     "codegen": (FRONT + BACK + STD, python("tests/codegen/check.py", FAST.as_posix())),
-    "debug": (BACK + ["selfhost/link", "std/diag", "tests/debug", "tools/check/hot.py"], debugger),
+    "debug": (BACK + ["selfhost/link", "std/diag", "tests/debug"], debugger),
     "cases-wasi": (STD + BACK, wasi),
     "cases-run": ([], basalt("test-cases", "run")),
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
@@ -165,6 +165,7 @@ GROUPS = {
     "test-llvm": (BACK, basalt("test", "selfhost/llvm")),
     "test-driver": (["selfhost/driver", "selfhost/link", "selfhost/pkg", "selfhost/llvm"], basalt("test", "selfhost/driver")),
     "test-syntax": (["selfhost/syntax"], basalt("test", "selfhost/syntax")),
+    "hot": (["selfhost/driver", "selfhost/link", "selfhost/llvm", "std/diag/runtime", "tools/check/hot.py"], python("tools/check/hot.py", FAST.as_posix())),
     # 只在别的系统上才编到的代码，本机平时查不出
     "check-linux": ([], basalt("check", "--deny-warnings", "--target=x86_64-linux")),
     "check-macos": ([], basalt("check", "--deny-warnings", "--target=aarch64-macos")),

@@ -531,7 +531,15 @@ const Body = struct {
                 self.go(end);
                 e.at_end(end);
             },
-            .cast => |c| self.into(c.value, dst), // 放在内存里的值换个类型（![]u8 → ![]const u8、!T → !T……）：表示一样，照写进去
+            .cast => |c| {
+                // 向量写进数组：内容一样，对齐照数组的（32 位的机器上 [2]f64 只有 4 字节对齐，按向量的 16 写会崩）
+                if (c.kind == .array_vector) {
+                    const v = self.value(c.value);
+                    if (self.open()) e.store_vector(dst, c.value.ty, v.a.!, e.align_at(dst, x.ty));
+                    return;
+                }
+                self.into(c.value, dst); // 放在内存里的值换个类型（![]u8 → ![]const u8、!T → !T……）：表示一样，照写进去
+            },
             .undef => {}, // 不写：内存里是什么就是什么
             .intrinsic => |it| { // 放在内存里的结果（#bit_cast 成结构体、#checked_add 的 ?i128）
                 const v = self.intrinsic(x, it);
