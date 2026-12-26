@@ -11,7 +11,7 @@ import std.core.testing;
 import std.core.time;
 import std.thread;
 
-const Shared = struct { spins: u64 = 0, room: [4096]u8 = #zero([4096]u8) };
+const Shared = struct { spins: u32 = 0, room: [4096]u8 = #zero([4096]u8) };
 
 fn busy(s: *Shared) void {
     const start = time.Instant.now();
