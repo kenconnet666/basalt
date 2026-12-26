@@ -1213,6 +1213,14 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         b, "S002", bin.op_span,
         $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)} (at run time it allocates: use fmt.alloc_print or a List)"
     );
+    // 两边都是文字、看得见一个分配器：写成插值。猜的：结果多半要有人放
+    const alloc = mem_allocator(b.x.c.w);
+    if (alloc != null and types.is_string(x.ty) and types.is_string(y.ty)) if (visible_allocator(b, alloc)) |a| {
+        const left = b.x.c.span_text(b.at(bin.lhs.span));
+        const right = b.x.c.span_text(b.at(bin.rhs.span));
+        const new = fmt.alloc_print(b.al(), $"fmt.alloc_print({a}, $\"{{{left}}}{{{right}}}\")");
+        b.x.c.guess("build it with fmt.alloc_print", b.at(n.span), new);
+    };
     return error_expr(b, n.span);
 }
 
@@ -3109,7 +3117,21 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{mismatch_hint(b, e, to)}"));
     member_fix(b, e, to);
     null_check_fix(b, e, to);
+    interface_fix(b, e, to);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 要接口的值、给了满足它的东西：&c → &c as Shape，c → &c as Shape。只在那个接口的名字这里看得见、写的是一个简单的式子时给
+fn interface_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (to.data != .interface_) return;
+    const shown = tname(b, to);
+    const text = b.x.c.span_text(e.span);
+    if (text.len == 0 or text.index_of(" ") != null or lookup(b.x.c, shown, e.span) == null) return;
+    const from = if (e.ty.data == .pointer) e.ty.data.pointer.elem else e.ty;
+    if (from.named() == null or satisfies(b, from, to.data.interface_) != null) return;
+    if (e.ty.data != .pointer and !is_place(e)) return;
+    const new = fmt.alloc_print(b.al(), $"{if (e.ty.data == .pointer) "" else "&"}{text} as {shown}");
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
 }
 
 // "red" 用在要枚举的地方、这个枚举有叫这个的成员：成员的名字（差的是写法，.red）

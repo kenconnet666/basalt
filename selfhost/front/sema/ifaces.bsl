@@ -761,7 +761,8 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             and !t.is_fixed()
             and t.data != .untyped_float
             and !types.is_string(t)) {
-        rep(hb, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}");
+        const empty = if (t.data == .optional) ": it may be null, take the value out first ('x ?? 0')" else "";
+        rep(hb, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}{empty}");
         return;
     }
     if (t.data == .untyped_int)
@@ -852,6 +853,32 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             hb, "S002", at,
             $"can't format {tname(b, t)} in a string: as text it's a slice of it, 'x[0..]'; ':?' shows the numbers"
         );
+        return;
+    }
+    // 写了 format，可是写到哪是类型参数（w: $W，从别的语言的 anytype 来的）：插值里要一个定了的签名
+    if (f == null)
+        if (t.named()) |nd| if (nd.generic_fns.get("format")) |gf| if (gf.params.len >= 2) if (gf.params[1].ty) |w| {
+            if (w.data == .infer_type) {
+                rep(
+                    hb, "S002", at,
+                    $"can't format {tname(b, t)} in a string: its 'format' takes any type of writer; it's '{gf.params[1].name}: io.Writer' (import std.io)"
+                );
+                hb.x.c.fix(
+                    "take an 'io.Writer'",
+                    .{ .unit = nd.unit, .begin = w.span.begin, .end = w.span.end },
+                    "io.Writer"
+                );
+                return;
+            }
+        };
+    if (f == null and t.data == .optional) {
+        rep(
+            hb, "S002", at,
+            $"can't format {tname(b, t)} in a string: it may be null, so say what to show then ('{{x ?? …}}'), or write ':?' ('null' or the value)"
+        );
+        const src = hb.x.c.src().text;
+        if ((at.end as usize) < src.len and at.end > at.begin and src[at.end] == '}')
+            hb.x.c.guess("write ':?' ('null' or the value)", hb.at(.{ .begin = at.end, .end = at.end }), ":?");
         return;
     }
     if (f == null) {

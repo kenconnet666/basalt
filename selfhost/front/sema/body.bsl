@@ -3439,7 +3439,7 @@ pub fn field_default(x: Ctx, f: *types.StructField, val: *ast.Node) void {
 }
 
 // 参数的默认值：在调用处补上，要是编译期常量（自己报过错的不再报）；#src() 这类每次调用不一样的给 null（在调用处补）
-pub fn param_default(x: Ctx, t: *Type, val: *ast.Node) ?*hir.Expr {
+pub fn param_default(x: Ctx, t: ?*Type, val: *ast.Node) ?*hir.Expr {
     if (val.data == .builtin_call) return null;
     const before = x.c.w.errors;
     const e = ct_known(check_outside(x, val, t));

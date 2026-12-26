@@ -229,6 +229,27 @@ pub fn lines(s: []const u8) Lines {
     return .{ .rest = s };
 }
 
+// 一个个词（split_whitespace 返回的）：空白（空格、制表符、换行）隔开的，连着几个空白算一个，开头结尾的不出空的一段
+pub const SplitWhitespace = struct {
+    rest: []const u8,
+
+    pub fn next(self: *SplitWhitespace) ?[]const u8 {
+        var from: usize = 0;
+        while (from < self.rest.len and ascii.is_space(self.rest[from])) from += 1;
+        if (from == self.rest.len) { self.rest = ""; return null; }
+        var to = from;
+        while (to < self.rest.len and !ascii.is_space(self.rest[to])) to += 1;
+        const word = self.rest[from..to];
+        self.rest = self.rest[to..];
+        return word;
+    }
+};
+
+/// 按空白切成一个个词（只认 ASCII 的空白；按 Unicode 的规则分词是 text.words）
+pub fn split_whitespace(s: []const u8) SplitWhitespace {
+    return .{ .rest = s };
+}
+
 // 第一个分隔符前后的两段（split_once 返回的）
 pub const Pair = struct { head: []const u8, tail: []const u8 };
 
@@ -402,6 +423,14 @@ test "切开：按分隔符、行、切一次" {
     const kv = split_once("k=v=w", "=").!;
     try #expect(kv.head == "k" and kv.tail == "v=w");
     try #expect(split_once("kv", "=") == null);
+}
+
+test "按空白切成词：连着的空白算一个，开头结尾的不出空的一段；全是空白的一个也没有" {
+    var it = "  one\ttwo \r\n three ".split_whitespace();
+    try #expect(it.next().! == "one" and it.next().! == "two" and it.next().! == "three" and it.next() == null);
+    try #expect(it.next() == null);
+    var none = " \n ".split_whitespace();
+    try #expect(none.next() == null);
 }
 
 test "要分配的：大小写、替换、重复、接起来" {

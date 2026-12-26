@@ -14,6 +14,14 @@ fn first_big(m: HashMap(u32, u32)) u32 {
     return std.math.max_int(u32); // #error(S001): 'num.max_of(T)'
 }
 
+const Dot = struct {
+    x: i32,
+
+    pub fn format(self: Dot, w: $W) !void {
+        try w.print($"({self.x})");
+    }
+};
+
 pub fn main() void {
     const a = mem.c_allocator();
     const p = a.create(u32); // #error(S012): 'mem.create' is a function, not a method
@@ -25,5 +33,9 @@ pub fn main() void {
     while (q.missing()) |x| { // #error(S012): has no method 'missing'
         _ = x;
     }
+    const xs = [_]f64{ 1.5, 2.5 };
+    io.println($"{xs.max():.1}"); // #error(S002): it may be null, take the value out first ('x ?? 0')
+    io.println($"{"abc".index_of("c")}"); // #error(S002): it may be null, so say what to show then
+    io.println($"{Dot{ .x = 1 }}"); // #error(S002): its 'format' takes any type of writer; it's 'w: io.Writer'
     io.println("后面的走得到：条件报过错的循环不当成出不去"); // 不报 S104
 }

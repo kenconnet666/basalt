@@ -745,7 +745,8 @@ fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Nod
     fix(b, "drop the allocator (it isn't taken here)", .{ .begin = args[0].span.begin, .end }, "");
 }
 
-fn visible_allocator(b: *Body, alloc: *Type) ?[]const u8 {
+/// 这里看得见的分配器怎么写：Allocator 类型的局部变量，或者 self 里这样的字段；没有是 null
+pub fn visible_allocator(b: *Body, alloc: *Type) ?[]const u8 {
     var p: ?*Body = b;
     while (p) |o| {
         var i = o.names.items.len;
@@ -1159,6 +1160,14 @@ fn generic_call(
         const e = param_default(tpl, pt, p.value.!) ?? return call_failed(b, n, c);
         fixed[i] = comptime_arg(b, e, p.value.!.span) ?? return call_failed(b, n, c);
         tpl_env.put(b.al(), p.name, fixed[i].!);
+    }
+    // 没给的 args: $A = .{}（thread.spawn(a, .{}, f)）：$A 就是默认值的类型
+    for i in [c.args.len + first .. np) {
+        const p = f.params[i];
+        const t = p.ty ?? continue;
+        if (p.is_comptime or t.data != .infer_type or tpl_env.get(t.data.infer_type) != null) continue;
+        checked[i] = param_default(tpl, null, p.value ?? continue) ?? return call_failed(b, n, c);
+        if (is_err(checked[i].!.ty)) return call_failed(b, n, c);
     }
     const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return call_failed(b, n, c);
     const sig = inst.ty ?? return call_failed(b, n, c);

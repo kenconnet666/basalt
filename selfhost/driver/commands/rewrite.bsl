@@ -2053,3 +2053,103 @@ test "basalt fix：照 Zig 写的一整个程序——const Self、a.create / a.
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
+
+test "basalt fix：接口里的 self、给接口值的地方给了那个东西（&r、r）——一次调用改完；运行时的 ++ 写成 fmt.alloc_print 是猜的" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\
+        \\const Shape = interface {
+        \\    fn area(self) f64;
+        \\};
+        \\
+        \\const Rect = struct {
+        \\    w: f64,
+        \\    h: f64,
+        \\
+        \\    pub fn area(self: *const Rect) f64 { return self.w * self.h; }
+        \\};
+        \\
+        \\fn hello(a: mem.Allocator, name: []const u8) []const u8 {
+        \\    return "hi " ++ name;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const a = mem.c_allocator();
+        \\    const r = Rect{ .w = 2, .h = 3 };
+        \\    const all = [_]Shape{ &r, r };
+        \\    for s in all { io.println($"{s.area()}"); }
+        \\    io.println(hello(a, "you"));
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.mem;
+        \\
+        \\const Shape = interface {
+        \\    fn area(self: *const Self) f64;
+        \\};
+        \\
+        \\const Rect = struct {
+        \\    w: f64,
+        \\    h: f64,
+        \\
+        \\    pub fn area(self: *const Rect) f64 { return self.w * self.h; }
+        \\};
+        \\
+        \\fn hello(a: mem.Allocator, name: []const u8) []const u8 {
+        \\    return "hi " ++ name;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const a = mem.c_allocator();
+        \\    const r = Rect{ .w = 2, .h = 3 };
+        \\    const all = [_]Shape{ &r as Shape, &r as Shape };
+        \\    for s in all { io.println($"{s.area()}"); }
+        \\    io.println(hello(a, "you"));
+        \\}
+        \\
+    ;
+    const guessed =
+        \\import std.core.fmt;
+        \\import std.io;
+        \\import std.core.mem;
+        \\
+        \\const Shape = interface {
+        \\    fn area(self: *const Self) f64;
+        \\};
+        \\
+        \\const Rect = struct {
+        \\    w: f64,
+        \\    h: f64,
+        \\
+        \\    pub fn area(self: *const Rect) f64 { return self.w * self.h; }
+        \\};
+        \\
+        \\fn hello(a: mem.Allocator, name: []const u8) []const u8 {
+        \\    return fmt.alloc_print(a, $"{"hi "}{name}");
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const a = mem.c_allocator();
+        \\    const r = Rect{ .w = 2, .h = 3 };
+        \\    const all = [_]Shape{ &r as Shape, &r as Shape };
+        \\    for s in all { io.println($"{s.area()}"); }
+        \\    io.println(hello(a, "you"));
+        \\}
+        \\
+    ;
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer io.blocking().delete_tree(al, dir) catch {};
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(io.blocking(), file, before);
+    try #expect(fix_cmd(a, &.{file}) == 0 and (try io.read_file(io.blocking(), al, file)) == after);
+    try #expect(fix_cmd(a, &.{ "--guesses", file }) == 0);
+    try #expect((try io.read_file(io.blocking(), al, file)) == guessed);
+    try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
+}

@@ -23,6 +23,13 @@ pub const List(T: type) = struct {
         return .{ .a };
     }
 
+    /// 拿一份现成的抄进来：List(u8).from(a, "abc")
+    pub fn from(a: mem.Allocator, xs: []const T) Self {
+        var self = Self.init_capacity(a, xs.len);
+        self.append_slice(xs);
+        return self;
+    }
+
     // 先分配好 n 个的地方
     pub fn init_capacity(a: mem.Allocator, n: usize) Self {
         var self = Self.init(a);
@@ -156,6 +163,13 @@ pub const List(T: type) = struct {
 pub const RawList(T: type) = struct {
     items: []T = &.{},
     cap: usize = 0,
+
+    /// 拿一份现成的抄进来
+    pub fn from(a: mem.Allocator, xs: []const T) Self {
+        var self = Self.init_capacity(a, xs.len);
+        self.append_slice(a, xs);
+        return self;
+    }
 
     // 先分配好 n 个的地方
     pub fn init_capacity(a: mem.Allocator, n: usize) Self {

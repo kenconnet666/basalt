@@ -243,6 +243,7 @@ const Parser = struct {
     unbalanced: bool = false, // 括号配不上，也补不好
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
     in_type: bool = false, // 正在解析一个类型：后面的 ? 留给 foreign_suffix 说（T? 是别的语言的可空类型，不是 f()?）
+    in_interface: bool = false, // 在 interface { … } 里
     in_bars: bool = false, // 在 lambda 的 |参数| 里
     stmt_from: usize = 0, // 正在解析的语句 / 顶层声明从哪个记号起
     broken: RawList(Span) = .{}, // 同 Module.broken
@@ -1791,7 +1792,8 @@ const Parser = struct {
         if (self.t[i].kind != .identifier or self.text(i) != "self") return false;
         const after = self.t[i + 1].kind;
         if (after != .comma and after != .r_paren) return false;
-        const ty = if (mutable) "*Self" else if (amp) "*const Self" else "Self";
+        const by_pointer = amp or self.in_interface; // 接口的方法多半经指针实现（self: *const Self），照它接着查不连带报“对不上”
+        const ty = if (mutable) "*Self" else if (by_pointer) "*const Self" else "Self";
         const whole = self.span_of(start).to(self.span_of(i));
         self.remark(
             whole,
@@ -1801,7 +1803,8 @@ const Parser = struct {
         self.pos = i;
         p.name = self.expect_ident(&p.span);
         const me = self.make(p.span, .self_type);
-        p.ty = if (amp) self.make(whole, .{ .ptr_type = .{ .elem = me, .is_const = !mutable, .many = false } }) else me;
+        p.ty = if (by_pointer) self.make(whole, .{ .ptr_type = .{ .elem = me, .is_const = !mutable, .many = false } })
+            else me;
         return true;
     }
 
@@ -4067,6 +4070,9 @@ const Parser = struct {
 
     // interface { 方法（带体的是默认实现）、use Other;、const Item: type; }
     fn interface_type(self: *Parser) *Node {
+        const outer = self.in_interface;
+        self.in_interface = true;
+        defer self.in_interface = outer;
         const start = self.pos;
         _ = self.advance(); // interface
         const opened = self.expect(.l_brace);

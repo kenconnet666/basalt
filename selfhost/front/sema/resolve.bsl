@@ -3382,7 +3382,9 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         } else {
             t = resolve_type(x, p.ty);
         }
-        if (p.value) |dv| defaults[ci] = param_default(x, t, dv); // #src() 这类是空的：在调用处补
+        // #src() 这类是空的：在调用处补；args: $A = .{} 的 $A 可能是实参定的（和默认值不是一个类型），默认值在没给的那次调用里才查
+        const loose = if (p.ty) |pt| pt.data == .infer_type else false;
+        if (p.value) |dv| { if (!loose) defaults[ci] = param_default(x, t, dv); }
         if (!f.is_extern and func.env == null) check_name(x.c, p.name, x.c.at(p.span), "parameter", false);
         if (is_interp(t)) func.comptime_only = true; // 插值按调用处展开，签名已经给出所需信息
         if (t.data == .closure) {
