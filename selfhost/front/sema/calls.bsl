@@ -869,7 +869,7 @@ fn allocator_for(b: *Body, n: *ast.Node, alloc: *Type) ?[]const u8 {
     return null;
 }
 
-fn method_of_any(b: *Body, t: *Type, name: []const u8) bool {
+pub fn method_of_any(b: *Body, t: *Type, name: []const u8) bool {
     return method_of(b.x.c.w, t, name) != null or (t.named() ?? return false).generic_fns.contains(name);
 }
 

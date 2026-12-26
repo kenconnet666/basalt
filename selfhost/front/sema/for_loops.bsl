@@ -64,8 +64,9 @@ fn over_map(b: *Body, f: *ast.For) ?*ast.For {
     const view = if (call.callee.data is .field x) x else return null;
     const both = view.name in .{ "items", "entries", "iterator", "entry_set", "entrySet" };
     const part = switch (view.name) { "values" => "value", "keys", "key_set", "keySet" => "key", else => "" };
-    if ((!both and part.len == 0) or call.args.len != 0 or !is_map(b, path_type(b, view.base) ?? return null))
-        return null;
+    if ((!both and part.len == 0) or call.args.len != 0) return null;
+    const t = path_type(b, view.base) ?? return null;
+    if (!is_map(b, t) or method_of_any(b, t, view.name)) return null; // 自己有的（ArrayHashMap.items）照平常的来
     if (f.captures.len > (if (both) 2 else 1)) return null;
     for c in f.captures { if (c.by_ref or c.destructure) return null; }
     const m = b.x.c.span_text(b.at(view.base.span));

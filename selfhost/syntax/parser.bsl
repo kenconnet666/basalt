@@ -498,7 +498,14 @@ const Parser = struct {
             depth += bracket_delta(self.t[i].kind);
         }
         if (self.t[i].kind != .l_brace or i == self.pos + 1) return false;
-        for k in [i..#min(i + 16, self.t.len)) { if (self.t[k].kind == .fat_arrow) return true; }
+        // 花括号里头一个分支：一个模式，接着就是 =>（for x in match(s) { … } 里的 match 是函数）
+        depth = 0;
+        for k in [i + 1 .. #min(i + 16, self.t.len)) {
+            const kind = self.t[k].kind;
+            if (depth == 0 and kind == .fat_arrow) return true;
+            if (depth < 0 or kind in .{ .semicolon, .eq, .kw_const, .kw_var, .kw_return, .eof }) return false;
+            depth += bracket_delta(kind);
+        }
         return false;
     }
 

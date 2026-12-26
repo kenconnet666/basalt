@@ -114,8 +114,9 @@ def neighbors():
         if not (ROOT.parent / name).is_dir():
             continue
         place = snapshot(name)
-        folders = ["ide", "kit", "dom", "lang", "view", "paint", "gpu", "text", "shell", "term", "icons", "image"] \
-            if name == "basalt-ui" else [None]
+        # 工作区：每个成员查一遍（大的先开始）；单个的包整个查
+        folders = sorted((d.name for d in place.iterdir() if (d / "package.jsonc").is_file()),
+                         key=lambda n: -sum(1 for _ in (place / n).rglob("*.bsl"))) or [None]
         jobs += [(name, f, place) for f in folders]
 
     def one(job):
