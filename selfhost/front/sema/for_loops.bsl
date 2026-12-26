@@ -506,7 +506,7 @@ fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource 
     var s = ForSource{ .open_left = r.open_left, .inclusive = r.inclusive };
     var lo = check(b, start, null);
     if (r.hi) |end| {
-        var hi = check(b, end, null);
+        var hi = check(b, end, if (lo.ty.is_int()) lo.ty else null); // 只是提示：两边都是字面量的 if 照左端点的类型落地
         if (!unify(b, &lo, &hi, op.span)) {
             lo = mk(b, tt.error_t, op.span, .undef);
             hi = lo;

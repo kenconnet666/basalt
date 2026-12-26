@@ -3,6 +3,7 @@
 // #output: -1a 0b 1c
 // #output: 5a 6b 7c
 // #output: 3
+// #output: 0 1 2 | 0 1 2 3 4
 import std.io;
 
 fn show(i: u32, c: []const u8) void { io.print($"{i}{c}"); }
@@ -29,4 +30,9 @@ pub fn main() void {
     var n: usize = 0;
     for _, i in xs, [0..) { n = i + 1; }
     io.println($"{n}");
+    var near = xs.len == 3;
+    for i in [0 as u32..(if (near) 3 else 1)) { show(i, if (i < 2) " " else " | "); } // 右端点是两边都是字面量的 if：照左端点落地
+    near = false;
+    const wide: u64 = 5; // 右边更宽：照旧放宽
+    for i in [0 as u32..wide) { io.print($"{i}{if (i < 4) " " else "\n"}"); }
 }
