@@ -2154,6 +2154,14 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             if (!is_place(e)) {
                 if (b.func != null and computed(u.operand) and !e.ty.is_untyped() and !types.comptime_only(e.ty))
                     return temporary_addr(b, e, true, u.operand.span, n.span); // &f(x)：放进临时值，只读
+                const fn_like = e.ty.data == .function
+                    or e.ty.data == .closure
+                    or e.ty.data == .pointer and e.ty.data.pointer.elem.data == .function;
+                if (fn_like) { // C 的写法：回调传 &f
+                    rep(b, "S016", n.span, $"a function is already a value: write its name without the '&'");
+                    b.x.c.fix("remove the '&'", b.at(.{ .begin = n.span.begin, .end = u.operand.span.begin }), "");
+                    return error_expr(b, n.span);
+                }
                 rep(
                     b, "S016", u.operand.span,
                     $"can't take the address of this value: only of variables, fields and elements, or of what a call gives"

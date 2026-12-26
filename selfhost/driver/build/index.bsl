@@ -13,7 +13,7 @@ import std.heap;
 import std.core.fmt;
 import std.io;
 import std.io.process;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, Set};
 import basalt.wgsl as wgsl;
 import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
@@ -52,6 +52,7 @@ pub const Options = struct {
     deny_warnings: bool = false, // --deny-warnings：有警告就失败
     output: []const u8 = "", // -o：产物放在这（默认 <out_dir>/bin/<档>/<名字>）
     quiet: bool = false, // 不打诊断（basalt fix 自己看诊断带的改法）
+    heard: ?*Heard = null, // GPU 模块的构建：宿主那边打过的不再打
     on_checked: ?CheckedHook = null, // 装完模块、查完以后交给它（有错也交；装模块失败时 World 是空的）
     out_dir: []const u8 = "basalt-out/selfhost",
     cache_dir: []const u8 = "", // 按内容的缓存放哪（空的是 <out_dir>/cache；工作区的成员共用一个）
@@ -105,7 +106,8 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, target_name: []const u8, a
         .out_dir = opts.out_dir,
         .cache_dir = cache,
         .quiet = opts.quiet,
-        .json_diags = opts.json_diags
+        .json_diags = opts.json_diags,
+        .heard = &self.heard
     };
     // 计算核自己的“整个构建没变”的记录：宿主的记录指着它；它留不了的，宿主也不留
     if (fresh.place(self.al(), path, &sub)) |record| self.subs.push(self.al(), record) else self.unsure = true;
@@ -127,6 +129,29 @@ pub const ModuleHook = struct {
     f: *fn (*anyopaque, u32, *const emit.Llvm, *llvm.Module) bool,
     // 仅热重载使用。检查完成后、LLVM 加载前检查会话，补丁返回 false 时交回空对象列表。
     before_emit: ?*fn (*anyopaque, *const World, []const u8) bool = null,
+};
+
+/// 打过的诊断。几个 GPU 模块用到同一个文件，里面的错每编一个模块就碰到一次：只说头一次
+pub const Heard = struct {
+    keys: Set([]const u8) = .{},
+
+    pub fn first(
+        self: *Heard, a: mem.Allocator, path: []const u8, at: u32, code: []const u8, message: []const u8
+    ) bool {
+        const key = fmt.alloc_print(a, $"{path}:{at}:{code}:{message}");
+        if (self.keys.contains(key)) {
+            mem.free(a, key);
+            return false;
+        }
+        _ = self.keys.put(a, key);
+        return true;
+    }
+
+    pub fn deinit(self: *Heard, a: mem.Allocator) void {
+        var it = self.keys.iter();
+        while (it.next()) |k| { mem.free(a, k); }
+        self.keys.deinit(a);
+    }
 };
 
 pub const Result = struct {
@@ -226,6 +251,7 @@ pub const Builder = struct {
     said: u32 = 0, // 打了几条诊断（警告、要求打的提示）：打过的不留记录，下次照常查、照常打
     subs: RawList([]const u8) = .{}, // #gpu_module 的计算核各自的记录（比的时候连它们一起比）
     unsure: bool = false, // 有计算核的构建留不了记录：宿主也不留
+    heard: Heard = .{}, // 各个 GPU 模块打过的
 
     @arena
     pub fn al(self: *Builder) mem.Allocator {
@@ -289,6 +315,7 @@ pub const Builder = struct {
         self.p.deinit();
         if (self.tr.ext) |x| write_trace(self.al(), x, self.opts.out_dir);
         self.reader.deinit();
+        self.heard.deinit(self.a);
         self.arena.deinit();
     }
 
@@ -338,7 +365,7 @@ pub const Builder = struct {
         const loaded = p.load(self.input);
         self.tr.end();
         if (!loaded) {
-            if (!opts.quiet) for d in p.diags.items { print_load_diag(al, d, opts.json_diags); }
+            self.print_load();
             if (p.failure.len != 0) io.eprintln($"error: can't load {self.input}: {p.failure}"); // 没有说法的：诊断已经打过了
             if (opts.on_checked) |h| h.f(h.ctx, p, null);
             return false;
@@ -378,13 +405,26 @@ pub const Builder = struct {
         return true;
     }
 
+    // 这一条要不要打：GPU 模块的，别的 GPU 模块打过同一条就不打
+    fn news(self: *Builder, path: []const u8, at: u32, code: []const u8, message: []const u8) bool {
+        const heard = self.opts.heard ?? return true;
+        return heard.first(self.a, path, at, code, message);
+    }
+
+    fn print_load(self: *Builder) void {
+        if (self.opts.quiet) return;
+        for d in self.p.diags.items {
+            if (self.news(d.file, d.begin, d.code, d.message)) print_load_diag(self.al(), d, self.opts.json_diags);
+        }
+    }
+
     // 打诊断；有错、没有入口的给 false
     pub fn report(self: *Builder) bool {
         const al = self.al();
         const opts = self.opts;
         const p = &self.p;
         const w = &self.w;
-        if (!opts.quiet) for d in p.diags.items { print_load_diag(al, d, opts.json_diags); }
+        self.print_load();
         var lines = Lines.init(al, p);
         var errors: u32 = p.diags.items.len as u32; // 装模块时报的（import 找不到、语法错）都是错误
         var warnings: u32 = 0;
@@ -393,11 +433,17 @@ pub const Builder = struct {
             if (d.severity == .error_) errors += 1;
             if (d.severity == .warning) warnings += 1;
             self.said += 1;
-            if (!opts.quiet and opts.json_diags) io.eprintln(json_diag(al, &lines, &d));
+            if (!opts.quiet
+                    and opts.json_diags
+                    and self.news(p.units.items[d.span.unit].path, d.span.begin, d.code, d.message))
+                io.eprintln(json_diag(al, &lines, &d));
         }
         if (!opts.quiet and !opts.json_diags) for x in w.said_once(al) {
             const d = x.diag;
             if (d.severity == .hint and !opts.hints) continue;
+            if (d.span.unit < p.units.items.len
+                    and !self.news(p.units.items[d.span.unit].path, d.span.begin, d.code, d.message))
+                continue;
             print_diag(al, &lines, d.severity, d.code, d.span, d.message);
             for n in d.notes.items { print_diag(al, &lines, .note, "", n.span, n.message); }
             if (x.more.items.len == 0) continue;
@@ -1086,6 +1132,17 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
         defer res.deinit(al);
         try #expect(res.stdout == text);
     }
+}
+
+test "几个 GPU 模块用到同一个文件：里面的同一条错只打头一次，换个地方、换句话照打" {
+    const a = testing.allocator();
+    var h = Heard{};
+    defer h.deinit(a);
+    try #expect(h.first(a, "air.bsl", 10, "S001", "unknown name 'x'"));
+    try #expect(!h.first(a, "air.bsl", 10, "S001", "unknown name 'x'"));
+    try #expect(h.first(a, "air.bsl", 11, "S001", "unknown name 'x'"));
+    try #expect(h.first(a, "glow.bsl", 10, "S001", "unknown name 'x'"));
+    try #expect(h.first(a, "air.bsl", 10, "S001", "unknown name 'y'"));
 }
 
 test "构建：另一个程序用得上缓存里标准库的目标文件——入口文件的名字、位置不进别的模块的 IR" {

@@ -367,10 +367,7 @@ pub const Mat4 = F32.Mat4;
 pub const radians = F32.radians;
 pub const degrees = F32.degrees;
 pub const approx_eq = F32.approx_eq;
-pub const dot = F32.dot;
 pub const cross = F32.cross;
-pub const length = F32.length;
-pub const normalize = F32.normalize;
 pub const determinant4 = F32.determinant4;
 pub const determinant3 = F32.determinant3;
 pub const inverse4 = F32.inverse4;
@@ -390,6 +387,22 @@ pub const quat_normalize = F32.quat_normalize;
 pub const quat_rotate = F32.quat_rotate;
 pub const quat_to_mat4 = F32.quat_to_mat4;
 pub const quat_slerp = F32.quat_slerp;
+
+// 点乘、长度、单位向量：几个分量都行（2、3、4……），f32、f64 都行
+pub fn dot(a: #Vector($N, $T), b: #Vector(N, T)) T {
+    return #reduce_add(a * b);
+}
+
+pub fn length(a: #Vector($N, $T)) T {
+    return #sqrt(#reduce_add(a * a));
+}
+
+/// 单位长度的同方向向量；零向量原样给回
+pub fn normalize(a: #Vector($N, $T)) #Vector(N, T) {
+    const n = length(a);
+    if (n == 0) return a;
+    return a * #splat(#Vector(N, T), 1.0 / n);
+}
 
 // 带编译期参数的两个：转发给 f32 的那份
 pub fn invert(comptime N: usize, a: *[N * N]f32) bool {

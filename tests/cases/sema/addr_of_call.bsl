@@ -26,6 +26,7 @@ fn escape() *const Point {
 pub fn main() void {
     change(&point(2)); // #error(S002): expected *Point, found *const Point
     _ = &5; // #error(S016): or of what a call gives
+    _ = &point; // #error(S016): a function is already a value
     _ = escape();
     _ = point(3).twice(); // 只读的方法能接在临时值后面
     point(3).bump(); // #error(S016): the change would be lost

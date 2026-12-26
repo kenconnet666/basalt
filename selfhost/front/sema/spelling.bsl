@@ -152,6 +152,18 @@ const types_elsewhere = [_]TypeElsewhere{
     },
 };
 
+/// 从标准库里拿一个名字，这个名字是别的语言的（HashSet、Vec、Dictionary）：这里怎么写，和对应的名字（没有的是空的）
+pub fn type_from_std(name: []const u8) ?struct { how: []const u8, own: []const u8 } {
+    for e in types_elsewhere {
+        for w in e.names {
+            if (w != name) continue;
+            const paren = e.to.index_of("(") ?? return .{ .how = e.how, .own = "" };
+            return .{ .how = e.how, .own = e.to[0..paren] };
+        }
+    }
+    return null;
+}
+
 /// 没有这个类型、名字是别的语言的：说这里怎么写（at：名字；whole：连实参的整个类型）。说了是 true
 pub fn type_elsewhere(c: *Checker, at: Span, whole: Span, name: []const u8, args: []const *ast.Node) bool {
     // 这个包自己有叫这个的（自己写的 Box、Map）：是忘了 import，不是照别的语言写的

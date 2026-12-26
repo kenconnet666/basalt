@@ -263,6 +263,14 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                     const write = fmt.alloc_print(m.al(), $"#{own}");
                     m.fix(fmt.alloc_print(m.al(), $"write '{write}'"), whole, write);
                 }
+            } else if (like.len == 0 and m.src().prefix.starts_with("std") and spelling.type_from_std(name) != null) { // import std.core.collections.{HashSet}
+                const other = spelling.type_from_std(name).!;
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {other.how}"));
+                if (other.own.len != 0 and hide_symbol(m, other.own) != null)
+                    m.fix(
+                        fmt.alloc_print(m.al(), $"change to '{other.own}'"),
+                        .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, other.own
+                    );
             } else if (like.len == 0 and spelling.in_submodule(m, name) != null) { // thread.Mutex 在 std.thread.sync 里
                 m.err(
                     "S012", at,

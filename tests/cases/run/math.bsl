@@ -10,6 +10,7 @@
 // #output: look_at 0 0 0 | 0 0 -5
 // #output: quat 0 1 | -1 0 | 0 1 | 0.707 0.707
 // #output: f64 1e-15 true 0.707106781187 inverse ok
+// #output: any length 5 5 5 [0.6000000000000001, 0.8] [0, 0]
 // #release
 import std.io;
 import std.core.math;
@@ -94,4 +95,9 @@ pub fn main() void {
     const dinv = D.inverse4(dm).!;
     const round_trip = dm * dinv;
     io.println($"f64 {#round(tiny * 1e15) * 1e-15} {tiny > 0} {dhalf.x:.12} inverse {if (D.approx_eq(round_trip[0, 0], 1, 1e-12) and D.approx_eq(round_trip[3, 0], 0, 1e-12)) "ok" else "bad"}");
+
+    // 点乘、长度、单位向量：几个分量都行，类型照给的来
+    const f4 = math.Vec4{ 1, 2, 2, 4 };
+    const d2 = #Vector(2, f64){ 3, 4 };
+    io.println($"any length {math.dot(f4, .{ 1, 0, 0, 1 })} {math.length(f4)} {math.length(d2)} {math.normalize(d2):?} {math.normalize(#Vector(2, f32){ 0, 0 }):?}");
 }
