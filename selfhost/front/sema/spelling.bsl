@@ -11,6 +11,7 @@ import std.core.fmt;
 import std.core.collections.{HashMap, RawList};
 import std.core.text.{Nearest, same_loosely, ascii};
 import basalt.syntax.ast;
+import basalt.syntax.lexer;
 import .types.{InterfaceInfo, Type};
 import .checker;
 import .hir;
@@ -153,6 +154,14 @@ pub fn type_elsewhere(c: *Checker, at: Span, whole: Span, name: []const u8, args
         for w in e.names { found = found or w == name; }
         if (!found) continue;
         c.err("S001", at, fmt.alloc_print(c.al(), $"unknown type '{name}': {e.how}"));
+        if (name == "anytype") { // 每处一个新的类型参数：这个文件里没用过的字母
+            const text = c.src().text;
+            for w in [_][]const u8{ "T", "U", "W", "V", "S" } {
+                if (lexer.find_word(text, w, 0) != null) continue;
+                c.fix(fmt.alloc_print(c.al(), $"write '${w}'"), whole, fmt.alloc_print(c.al(), $"${w}"));
+                break;
+            }
+        }
         if (e.to.len == 0 or args.len != e.args) return true;
         var text: []const u8 = "";
         var i: usize = 0;
@@ -369,6 +378,14 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "mem",
+        .names = &.{
+            "DebugAllocator", "GeneralPurposeAllocator", "GeneralPurpose", "LeakAllocator", "TestAllocator",
+            "page_allocator"
+        },
+        .how = "the general one is 'mem.c_allocator()'; leaks are found by tests: what 'testing.allocator()' gave and never got back is listed, with where it was allocated"
+    },
+    .{
+        .module = "mem",
         .names = &.{"memset"},
         .how = "bytes are filled with 'mem.set(bytes, value)', any slice with 'xs.fill(value)'"
     },
@@ -406,16 +423,16 @@ pub fn module_way(prefix: []const u8, name: []const u8) ?[]const u8 {
 const std_modules = [_][2][]const u8{
     .{ "io", "std.io" }, .{ "fmt", "std.core.fmt" }, .{ "mem", "std.core.mem" }, .{ "math", "std.core.math" },
     .{ "time", "std.core.time" }, .{ "testing", "std.core.testing" }, .{ "thread", "std.thread" },
-    .{ "process", "std.io.process" },
-    .{ "net", "std.io.net" },
-    .{ "fs", "std.io.fs" },
-    .{ "ascii", "std.core.text.ascii" },
-    .{ "regex", "std.core.text.regex" }, .{ "base64", "std.core.text.base64" }, .{ "hash", "std.core.hash" },
-    .{ "atomic", "std.core.atomic" },
-    .{ "collections", "std.core.collections" },
-    .{ "seq", "std.core.seq" },
-    .{ "crypto", "std.crypto" },
-    .{ "http", "std.http" }, .{ "compress", "std.compress" },
+    .{ "process", "std.io.process" }, .{ "net", "std.io.net" }, .{ "fs", "std.io.fs" }, .{ "sync", "std.thread.sync" },
+    .{ "text", "std.core.text" }, .{ "ascii", "std.core.text.ascii" }, .{ "str", "std.core.str" },
+    .{ "regex", "std.core.regex" }, .{ "base64", "std.core.base64" }, .{ "hash", "std.core.hash" },
+    .{ "json", "std.core.json" }, .{ "schema", "std.core.schema" }, .{ "bytes", "std.core.bytes" },
+    .{ "num", "std.core.num" }, .{ "random", "std.core.random" }, .{ "simd", "std.core.simd" },
+    .{ "decimal", "std.core.decimal" }, .{ "fixed", "std.core.fixed" }, .{ "atomic", "std.core.atomic" },
+    .{ "collections", "std.core.collections" }, .{ "sort", "std.core.sort" }, .{ "slice", "std.core.slice" },
+    .{ "seq", "std.core.seq" }, .{ "fsm", "std.core.fsm" }, .{ "ecs", "std.core.ecs" }, .{ "c", "std.core.c" },
+    .{ "co", "std.core.co" }, .{ "context", "std.core.context" }, .{ "prof", "std.core.prof" }, .{ "heap", "std.heap" },
+    .{ "crypto", "std.crypto" }, .{ "http", "std.http" }, .{ "compress", "std.compress" }, .{ "gpu", "std.gpu" },
 };
 
 // 标准库里常用、要 import 才有的名字（容器）：名字 → 在哪个模块
@@ -551,7 +568,7 @@ fn operand_text(c: *Checker, text: []const u8, at: Span) []const u8 {
 const printers = [_][]const u8{ "console", "System", "Console", "cout", "stdout", "stderr" };
 
 /// 从 at 起写的是标准库的整条路径（std.core.collections.List(i32)、std.io.println）：该 import 什么、然后怎么写；不是就是 null
-pub fn std_path(c: *Checker, at: Span) ?[]const u8 {
+pub fn std_path(c: *Checker, at: Span) ?StdPath {
     if (at.unit >= c.w.prog.units.items.len) return null;
     const text = c.w.prog.units.items[at.unit].text[at.begin..];
     if (!text.starts_with("std.")) return null;
@@ -562,20 +579,46 @@ pub fn std_path(c: *Checker, at: Span) ?[]const u8 {
         if (cut > 0 and ascii.is_upper(text[cut])) break;
         cut = end + 1;
     }
-    const module = text[0 .. #max(cut, 1) - 1];
+    var module = text[0 .. #max(cut, 1) - 1];
     const last = text[cut..end];
+    const whole = Span{ .unit = at.unit, .begin = at.begin, .end = at.begin + end as u32 };
+    if (limit_elsewhere(last, .module)) |how| return .{ .how, .at = whole, .write = limit_name(last) ?? "" }; // std.math.maxInt（Zig）：这里不在那个模块里
+    if (module.count(".") == 1) { // std.math、std.fmt：这里多半在 std.core 底下
+        const deeper = fmt.alloc_print(c.al(), $"std.core.{module["std.".len..]}");
+        if (!c.w.prog.std_has(module) and c.w.prog.std_has(deeper)) module = deeper;
+    }
     if (module == "std" or last.len == 0)
-        return "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'";
+        return .{
+            .how = "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'",
+            .at = whole
+        };
+    // 改成短的写法就行：该补的那条 import 是下一遍的事（“不认识的名字”带着它的改法）
     if (ascii.is_upper(last[0]))
-        return fmt.alloc_print(
-            c.al(),
-            $"names aren't written with their whole path: 'import {module}.{{{last}}};' at the top, then '{last}'"
-        );
+        return .{
+            .how = fmt.alloc_print(
+                c.al(),
+                $"names aren't written with their whole path: 'import {module}.{{{last}}};' at the top, then '{last}'"
+            ),
+            .at = whole, .write = last
+        };
     const short = module[module.last_index_of(".").! + 1 ..];
-    return fmt.alloc_print(
-        c.al(), $"names aren't written with their whole path: 'import {module};' at the top, then '{short}.{last}'"
-    );
+    return .{
+        .how = fmt.alloc_print(
+            c.al(), $"names aren't written with their whole path: 'import {module};' at the top, then '{short}.{last}'"
+        ),
+        .at = whole, .write = fmt.alloc_print(c.al(), $"{short}.{last}")
+    };
 }
+
+/// 写成整条路径的：怎么说、那条路径在哪、换成什么（空的是没有改法）
+pub const StdPath = struct {
+    how: []const u8, at: Span, write: []const u8 = "",
+
+    /// 上一条报的带上改法
+    pub fn offer(self: *const StdPath, c: *Checker) void {
+        if (self.write.len != 0) c.fix(fmt.alloc_print(c.al(), $"write '{self.write}'"), self.at, self.write);
+    }
+};
 
 /// 不认识的名字是别的语言里现成的对象（console.log、System.out、Math.sqrt）：这里怎么写；不是就是 null
 pub fn name_elsewhere(name: []const u8) ?[]const u8 {
@@ -965,6 +1008,17 @@ pub fn builtin_elsewhere(name: []const u8) ?[]const u8 {
 }
 
 const limits_how = "the largest / smallest value of an integer type is 'num.max_of(T)' / 'num.min_of(T)' (import std.core.num); infinity is 'math.inf' (import std.core.math)";
+/// 别的语言里“这个整数类型的最大 / 最小值”的叫法（max_int、maxValue）：这里是哪个函数；不是就是 null
+pub fn limit_name(name: []const u8) ?[]const u8 {
+    for w in [_][]const u8{ "max_value", "max_int", "int_max", "max_of" } {
+        if (same_loosely(w, name)) return "num.max_of";
+    }
+    for w in [_][]const u8{ "min_value", "min_int", "int_min", "min_of" } {
+        if (same_loosely(w, name)) return "num.min_of";
+    }
+    return null;
+}
+
 const not_finite_how = "write 'math.inf' / 'math.nan' (import std.core.math)";
 const limit_names = [_][]const u8{
     "max_value", "min_value", "max_int", "min_int", "int_max", "int_min", "max_of", "min_of", "limits"
@@ -1111,7 +1165,7 @@ fn takes_first(d: *const ast.FnDecl, t: *Type) bool {
 
 /// t 上没有方法 name，但这个文件 import 的模块里（或者点名 import 的、这个文件自己的）有同名的函数、第一个参数正是这个类型：
 /// 它是函数不是方法（io.read_file(io, …) 写成了 io.read_file 的接收者 .read_file(…)）——说怎么调。没有是 null
-pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?[]const u8 {
+pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?NotMethod {
     // 先看不带模块名就能调的（点名 import 的、这个文件自己的），再看经模块名调的
     for modules in ([_]bool{ false, true }) {
         for *s in c.symbols.items {
@@ -1132,36 +1186,70 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?[
             if (f == null and s.kind == .module) { // 泛型的（mem.create(a, T)）：照写的第一个参数的类型名认
                 const g = resolve.exports(&c.w.mods[s.unit], name) ?? continue;
                 if (g.kind != .fn_ or !g.generic or !g.is_pub or !takes_first(g.decl.!.data.fn_decl, t)) continue;
-                return fmt.alloc_print(
-                    c.al(),
-                    $"'{shown}' is a function, not a method: write '{shown}(x, …)' with the value as its first argument"
-                );
+                return .{ .shown, .how = not_method(c, shown) };
             }
             const sig = (f ?? continue).ty ?? continue;
             if (sig.data != .function or sig.data.function.params.len == 0) continue;
             const first = sig.data.function.params[0];
             if (first != t and !(first.data == .pointer and first.data.pointer.elem == t)) continue;
-            return fmt.alloc_print(
-                c.al(),
-                $"'{shown}' is a function, not a method: write '{shown}(x, …)' with the value as its first argument"
-            );
+            return .{ .shown, .how = not_method(c, shown), .by_ref = first != t };
         }
     }
     return null;
 }
 
+fn not_method(c: *Checker, shown: []const u8) []const u8 {
+    return fmt.alloc_print(
+        c.al(), $"'{shown}' is a function, not a method: write '{shown}(x, …)' with the value as its first argument"
+    );
+}
+
+/// 写成了方法调用的函数：怎么说、在这个文件里叫什么（mem.create）、第一个参数收不收指针
+pub const NotMethod = struct { how: []const u8, shown: []const u8, by_ref: bool = false };
+
+/// 上一条报的那句带上改法：a.create(T) → mem.create(a, T)。n 是整个调用，f 是它的被调的 a.create
+pub fn offer_function(c: *Checker, n: *const ast.Node, f: *const ast.FieldExpr, x: *const NotMethod, args: usize) void {
+    const base = c.span_text(c.at(f.base.span));
+    const text = fmt.alloc_print(
+        c.al(), $"{x.shown}({if (x.by_ref) "&" else ""}{base}{if (args == 0) "" else ", "}"
+    );
+    const whole = c.span_text(c.at(n.span));
+    const from = f.name_span.end - n.span.begin; // 名字后面的 (
+    if (from as usize >= whole.len or whole[from] != '(') return;
+    c.fix(
+        fmt.alloc_print(c.al(), $"write '{x.shown}({if (x.by_ref) "&" else ""}{base}, …)'"),
+        c.at(.{ .begin = n.span.begin, .end = f.name_span.end + 1 }), text
+    );
+}
+
+/// 泛型的类型怎么写：Thread(R)、HashMap(K, V)——照声明里参数的名字
+pub fn with_params(c: *Checker, name: []const u8, decl: ?*const ast.Node) []const u8 {
+    const params: []const ast.Param = if (decl) |d| (switch (d.data) {
+        .var_decl => |v| v.params,
+        .fn_decl => |f| f.params,
+        else => &.{},
+    }) else &.{};
+    if (params.len == 0) return fmt.alloc_print(c.al(), $"{name}(…)");
+    var out: []const u8 = "";
+    for p in params {
+        out = fmt.alloc_print(c.al(), $"{out}{if (out.len == 0) "" else ", "}{if (p.name.len == 0) "…" else p.name}");
+    }
+    return fmt.alloc_print(c.al(), $"{name}({out})");
+}
+
 /// 接口的方法调错了个数（a.free(xs)：mem.Allocator 的 free 是底下的接口，收指针、大小、对齐）：声明这个接口的模块里
 /// 另有同名的函数（带类型的那个，mem.free(a, xs)）时说它；这个文件 import 了那个模块才说（说得出怎么写）
-pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8) ?[]const u8 {
+pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8) ?NotMethod {
     for *s in c.symbols.items {
         if (s.kind != .module or s.unit == checker.no_unit) continue;
         const m = &c.w.mods[s.unit];
         if (s.unit != declared_in and m.src().package != c.w.mods[declared_in].src().package) continue;
         if (!resolve.exports_fn(m, name, at)) continue;
-        return fmt.alloc_print(
+        const shown = fmt.alloc_print(c.al(), $"{s.name}.{name}");
+        return .{ .shown, .how = fmt.alloc_print(
             c.al(),
-            $"; the function '{s.name}.{name}' of that module is likely what's meant: '{s.name}.{name}(x, …)' with the value as its first argument"
-        );
+            $"; the function '{shown}' of that module is likely what's meant: '{shown}(x, …)' with the value as its first argument"
+        ) };
     }
     return null;
 }
@@ -1257,6 +1345,19 @@ test "补 import 的表：每个模块的路径在标准库里都在、每个名
         // 不是文件夹也不是文件：上一层的 index.bsl 再导出的（std.core.seq 是 std/core/index.bsl 里的 pub import .collections.seq;）
         const up = try io.read_file(io.blocking(), al, io.path.join(al, io.path.parent(dir), "index.bsl"));
         try #expect(up.contains(fmt.alloc_print(al, $".{io.path.file_name(dir)};")) and up.contains("pub import ."));
+    }
+    // 反过来：核心包转出的模块表里都有（新加了模块忘了加进来，没 import 时就不会说该 import 哪个）
+    const core = try io.read_file(io.blocking(), al, io.path.join(al, std_dir, "core/index.bsl"));
+    var lines = core.lines();
+    while (lines.next()) |line| {
+        const path = line.strip_prefix("pub import .") ?? continue;
+        const one = path[0 .. path.index_of(";") ?? continue];
+        if (one.contains("{")) continue;
+        const name = one[(if (one.last_index_of(".")) |k| k + 1 else 0)..];
+        var known = false;
+        for m in std_modules { known = known or m[0] == name; }
+        if (!known) io.println($"std_modules lacks '{name}'");
+        try #expect(known);
     }
     for m in std_names { // 文件夹看它的 index.bsl 转出的，文件看它自己声明的
         const at = io.path.join(al, std_dir, m[1]["std.".len..].replace(al, ".", "/"));

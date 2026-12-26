@@ -18,7 +18,7 @@ fn empty() void {
 
 fn count(m: *const HashMap([]const u8, i32), xs: []const i32) i32 {
     var total: i32 = 0;
-    for k, v in m { total += v + (k.len as i32); } // #error(S010): for has 1 sequences but 2 captures: a map gives one item holding both, 'for e in m { … e.key … e.value … }'
+    for k, v in m { total += v + (k.len as i32); } // #error(S010): for has 1 sequences but 2 captures: a map gives one item holding both: 'for .{ .key = k, .value = v } in m', or 'for e in m { … e.key … e.value … }'
     for i, x in xs { total += x + (i as i32); } // #error(S010): for has 1 sequences but 2 captures: an index comes from a second sequence, 'for x, i in xs, [0..)'
     return total;
 }

@@ -610,8 +610,8 @@ test "basalt fix --guesses：给模块里的 const 赋值、for 少了数下标�
         \\const limit = Size{ .w = 1, .h = 2 };
         \\
         \\fn show(xs: []const i32, p: ?Point) void {
-        \\    for i, x in xs {
-        \\        io.println($"{i} {x}");
+        \\    for k, x in xs {
+        \\        io.println($"{k} {x}");
         \\    }
         \\    for x, at in xs {
         \\        io.println($"{at} {x}");
@@ -637,8 +637,8 @@ test "basalt fix --guesses：给模块里的 const 赋值、for 少了数下标�
         \\var limit = Size{ .w = 1, .h = 2 };
         \\
         \\fn show(xs: []const i32, p: ?Point) void {
-        \\    for i, x in [0..), xs {
-        \\        io.println($"{i} {x}");
+        \\    for k, x in [0..), xs {
+        \\        io.println($"{k} {x}");
         \\    }
         \\    for x, at in xs, [0..) {
         \\        io.println($"{at} {x}");
@@ -659,7 +659,7 @@ test "basalt fix --guesses：给模块里的 const 赋值、for 少了数下标�
     defer io.blocking().delete_tree(al, dir) catch {};
     const file = fmt.alloc_print(al, $"{dir}/app.bsl");
     try io.write_file(io.blocking(), file, before);
-    try #expect(fix_cmd(a, &.{file}) == 0); // 都是猜的：平时不套用
+    try #expect(fix_cmd(a, &.{file}) == 0); // 都是猜的（k 也可能是一张表的键）：平时不套用
     try #expect((try io.read_file(io.blocking(), al, file)) == before);
     // .size 先补成 .{}，它缺的字段下一遍才报：套两遍
     try #expect(fix_cmd(a, &.{ "--guesses", file }) == 0 and fix_cmd(a, &.{ "--guesses", file }) == 0);
@@ -1953,6 +1953,101 @@ test "basalt fix：List 上该写在 .items 上的方法、写成文本的一个
         \\    if (xs.items.contains(3) and s[0] == 'a' and s[2] == c) {
         \\        io.println($"{xs.items[0]} {xs.len()}");
         \\    }
+        \\}
+        \\
+    ;
+    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}
+
+test "basalt fix：照 Zig 写的一整个程序——const Self、a.create / a.free、字段当方法调、错误集、anytype、?? 错误、std.math.maxInt、下标在前的 for、少传多传分配器——一次调用改完" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{HashMap, PriorityQueue};
+        \\
+        \\const Error = error{ missing, full };
+        \\
+        \\fn Cache(V: type) type {
+        \\    return struct {
+        \\        const Self = Cache(V);
+        \\        a: mem.Allocator,
+        \\        map: HashMap(u32, V) = .{},
+        \\
+        \\        fn put(self: *Self, k: u32, v: V) Error!void {
+        \\            if (self.map.count() == 2) return error.full;
+        \\            self.map.put(k, v);
+        \\        }
+        \\
+        \\        fn get(self: *Self, k: u32) Error!V {
+        \\            return self.map.get(k) ?? error.missing;
+        \\        }
+        \\
+        \\        fn show(self: *Self, w: anytype) !void {
+        \\            for k, v in self.map { try w.print($"{k}={v}\\n"); }
+        \\        }
+        \\    };
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    const a = mem.c_allocator();
+        \\    var c = Cache(u32){ .a };
+        \\    defer c.map.deinit();
+        \\    try c.put(1, 10);
+        \\    try c.show(io.stdout());
+        \\    var q = PriorityQueue(u32).init(a, |x, y| => x < y);
+        \\    defer q.deinit();
+        \\    const p = a.create(u32);
+        \\    defer a.destroy(p);
+        \\    p.* = std.math.maxInt(u32);
+        \\    const xs = try a.alloc(u32, 3);
+        \\    defer a.free(xs);
+        \\    for i, x in xs { io.println($"{i} {x} {p.*} {try c.get(1)}"); }
+        \\}
+        \\
+    ;
+    const after =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{HashMap, PriorityQueue};
+        \\import std.core.num;
+        \\
+        \\fn Cache(V: type) type {
+        \\    return struct {
+        \\        a: mem.Allocator,
+        \\        map: HashMap(u32, V) = .{},
+        \\
+        \\        fn put(self: *Self, k: u32, v: V) !void {
+        \\            if (self.map.count == 2) return error.full;
+        \\            self.map.put(self.a, k, v);
+        \\        }
+        \\
+        \\        fn get(self: *Self, k: u32) !V {
+        \\            return self.map.get(k) ?? return error.missing;
+        \\        }
+        \\
+        \\        fn show(self: *Self, w: $T) !void {
+        \\            for .{ .key = k, .value = v } in self.map { try w.print($"{k}={v}\\n"); }
+        \\        }
+        \\    };
+        \\}
+        \\
+        \\pub fn main() !void {
+        \\    const a = mem.c_allocator();
+        \\    var c = Cache(u32){ .a };
+        \\    defer c.map.deinit(a);
+        \\    try c.put(1, 10);
+        \\    try c.show(io.stdout());
+        \\    var q = PriorityQueue(u32).init(|x, y| => x.* < y.*);
+        \\    defer q.deinit(a);
+        \\    const p = mem.create(a, u32);
+        \\    defer mem.destroy(a, p);
+        \\    p.* = num.max_of(u32);
+        \\    const xs = mem.alloc(a, u32, 3);
+        \\    defer mem.free(a, xs);
+        \\    for i, x in [0..), xs { io.println($"{i} {x} {p.*} {try c.get(1)}"); }
         \\}
         \\
     ;

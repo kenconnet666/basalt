@@ -1107,7 +1107,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     return s.ty ?? x.error_t();
                 },
                 .alias => return x.error_t(), // 指不到的 import（报过了）
-                .ctor => report(x, "S026", n.span, $"'{name}' is generic: give its parameters, e.g. '{name}(…)'"),
+                .ctor => report(
+                    x, "S026", n.span,
+                    $"'{name}' is generic: give its parameters, '{spelling.with_params(x.c, name, s.decl)}'"
+                ),
                 else => report(x, "S018", n.span, $"'{name}' is not a type"),
             }
             return x.error_t();
@@ -1148,8 +1151,9 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     return x.error_t();
                 }
             }
-            if (spelling.std_path(x.c, x.c.at(n.span))) |how| {
-                report(x, "S001", call.callee.span, $"unknown name 'std': {how}");
+            if (spelling.std_path(x.c, x.c.at(n.span))) |path| {
+                report(x, "S001", call.callee.span, $"unknown name 'std': {path.how}");
+                path.offer(x.c);
             } else report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },
@@ -1317,7 +1321,10 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
             }
         }
         if (s.kind == .ctor) {
-            report(x, "S026", n.span, $"'{name}' is generic: give its parameters, e.g. '{name}(…)'");
+            report(
+                x, "S026", n.span,
+                $"'{name}' is generic: give its parameters, '{spelling.with_params(x.c, name, s.decl)}'"
+            );
         } else {
             report(x, "S018", n.span, $"'{name}' is not a type");
         }

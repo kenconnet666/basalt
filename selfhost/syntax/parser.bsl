@@ -449,6 +449,7 @@ const Parser = struct {
         self.mark_broken();
         const d = self.report(self.cur_span(), msg) ?? return null;
         if (self.foreign_fix(what)) |fix| self.diags.list.items[d].fix = fix
+        else if (self.cur() == .kw_self_type and keyword) self.diags.list.items[d].fix = self.drop_self()
         else if (keyword and self.cur() != .kw_self_type) self.diags.list.items[d].fix = self.written(
             self.cur_span(), fmt.alloc_print(self.a, $"`{self.cur_text()}`")
         );
@@ -858,8 +859,43 @@ const Parser = struct {
     fn no_error_set(self: *Parser, start: usize) *Node {
         _ = self.advance();
         const payload = self.type_expr();
-        self.error_at(self.since(start), "error sets are gone: write '!T' (which errors can come out is inferred)");
+        const set = Span{ .begin = self.t[start].begin, .end = payload.span.begin };
+        self.remark(
+            self.since(start), "error sets are gone: write '!T' (which errors can come out is inferred)",
+            .{ .title = "write '!T'", .begin = set.begin, .end = set.end, .text = "!" }
+        );
         return self.make(self.since(start), .{ .error_union_type = payload });
+    }
+
+    // const Self = Lru(K, V);（Zig 的泛型里常写；现在在 Self 上）：Self 本来就是这个意思，这一行不要就行
+    fn drop_self(self: *const Parser) ?Fix {
+        if (self.pos == 0 or self.t[self.pos - 1].kind != .kw_const or self.peek(1) != .eq) return null;
+        var begin = self.t[self.pos - 1].begin;
+        while (begin > 0 and self.src[begin - 1] == ' ') begin -= 1;
+        if (begin > 0 and self.src[begin - 1] != '\n') return null;
+        const line = self.src[begin..];
+        const end = line.index_of("\n") ?? return null;
+        if (!line[0..end].trim_end().ends_with(";")) return null; // 写了几行的不动
+        return .{
+            .title = "remove it ('Self' already means this type)", .begin, .end = begin + end as u32 + 1, .text = ""
+        };
+    }
+
+    // const Name = 后面（start 起）到 ; 的这条声明整个不要了：正好占着整行的才给改法
+    fn drop_declaration(self: *Parser, start: usize) ?Fix {
+        if (start < 3 or self.cur() != .semicolon or self.t[start - 1].kind != .eq) return null;
+        if (self.t[start - 2].kind != .identifier or self.t[start - 3].kind != .kw_const) return null;
+        var first = start - 3;
+        if (first > 0 and self.t[first - 1].kind == .kw_pub) first -= 1;
+        var begin = self.t[first].begin;
+        while (begin > 0 and self.src[begin - 1] == ' ') begin -= 1;
+        var end = self.cur_span().end;
+        if (begin > 0 and self.src[begin - 1] != '\n') return null;
+        if (end as usize < self.src.len and self.src[end] == '\n') end += 1 else return null;
+        // 前后都空着一行的：带走一行空行，不留两行
+        const blank_before = begin < 2 or self.src[begin - 2] == '\n';
+        if (blank_before and end as usize < self.src.len and self.src[end] == '\n') end += 1;
+        return .{ .title = "remove the declaration", .begin, .end, .text = "" };
     }
 
     // error 后面不是 .name（error 已经读过）：当 anyerror 接着解析，后面的照常查
@@ -871,7 +907,7 @@ const Parser = struct {
         const names = self.peek(1) == .identifier and (self.peek(2) == .comma or self.peek(2) == .r_brace);
         if (self.cur() == .l_brace and (names or self.glued(self.pos - 1) and self.peek(1) == .r_brace)) {
             self.skip_group(); // error{ a, b }：错误随写随有。后面接着 !T 的由 no_error_set 说
-            if (self.cur() != .bang) self.remark(self.since(start), gone, null);
+            if (self.cur() != .bang) self.remark(self.since(start), gone, self.drop_declaration(start));
             return any;
         }
         // x is error：检查器说该怎么拆

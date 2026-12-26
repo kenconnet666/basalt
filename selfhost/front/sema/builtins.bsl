@@ -256,6 +256,12 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
     return e;
 }
 
+// 上一条报的内建换个名字（连 # 一起）：只差名字、实参照旧的
+fn offer_name(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, own: []const u8) void {
+    const end = n.span.begin + bc.name.len as u32 + 1;
+    fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), .{ .begin = n.span.begin, .end }, own);
+}
+
 fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
     const x = builtin_named(bc.name) ?? {
         // 拼写上像哪个内建（#sizeof、#bitCast、#embed）；不然看是不是别的语言里的内建，说这里怎么写
@@ -264,8 +270,10 @@ fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *h
         const like = near.pick();
         if (like.len != 0 and near.distance == 0) {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
+            offer_name(b, n, bc, fmt.alloc_print(b.al(), $"#{like}"));
         } else if (spelling.builtin_elsewhere(bc.name)) |how| {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}': {how}");
+            if (spelling.limit_name(bc.name)) |own| offer_name(b, n, bc, own); // #max_int(u32) → num.max_of(u32)
         } else if (like.len != 0) {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
         } else {

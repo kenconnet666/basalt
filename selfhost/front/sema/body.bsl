@@ -961,12 +961,15 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
     b.depth += 1;
     defer leave_block(b);
     var dead = false;
+    var broken = false; // 上一条里有错：条件认不出来的 while 看着像出不去，后面的别说走不到
     for s, k in stmts, [0..) {
         if (!dead and blk.stmts.items.len != 0 and diverges(blk.stmts.items[^1])) {
-            warn(b, "S104", s.span, $"this code is never reached");
+            if (!broken) warn(b, "S104", s.span, $"this code is never reached");
             dead = true;
         }
+        const errors = b.x.c.w.errors;
         const h = stmt(b, s) ?? continue;
+        broken = b.x.c.w.errors != errors;
         blk.stmts.push(b.al(), h);
         if (k + 1 < stmts.len and !diverges(h) and diverges_here(h)) {
             skip_stmts(b, stmts[k + 1 ..]);
@@ -1306,6 +1309,8 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
                     .otherwise = null
                 } })
             );
+        } else { // 条件报过错：不知道停不停得下来，当会停（不然后面的都成了“走不到”）
+            body.stmts.push(b.al(), st(b, n.span, .{ .break_ = .{ .target = s } }));
         }
         const inner = new_block(b, w.body.span);
         b.push_scope();

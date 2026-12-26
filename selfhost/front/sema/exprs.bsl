@@ -465,7 +465,10 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
                 deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(n.span));
                 return global_ref(b, g, n.span, n.span);
             },
-            .ctor => rep(b, "S026", n.span, $"'{name}' is generic: give its parameters, e.g. '{name}(…)'"),
+            .ctor => rep(
+                b, "S026", n.span,
+                $"'{name}' is generic: give its parameters, '{spelling.with_params(b.x.c, name, s.decl)}'"
+            ),
             .fn_ => {
                 if (s.generic) {
                     rep(b, "S026", n.span, $"'{name}' is generic and can't be used as a value; call it");
@@ -515,7 +518,12 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         }
     }
     if (through_receiver(b, n, name)) return error_expr(b, n.span);
-    if (spelling.std_path(b.x.c, b.at(n.span)) ?? spelling.name_elsewhere(name)) |how| {
+    if (spelling.std_path(b.x.c, b.at(n.span))) |path| {
+        rep(b, "S001", n.span, $"unknown name '{name}': {path.how}");
+        path.offer(b.x.c);
+        return error_expr(b, n.span);
+    }
+    if (spelling.name_elsewhere(name)) |how| {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
         return error_expr(b, n.span);
     }
@@ -1660,7 +1668,11 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
                 or types.is_string(t)));
     if (!ok) {
         // 比不了的常见几种说怎么办：接口的值没有相等，切片、数组按内容比是 std 的 eql
+        // 指着数的两个指针（PriorityQueue、sort 的比较函数收的）：要比的是指着的
+        const pointed = !eq_ne and t.data == .pointer and !t.data.pointer.many
+            and (t.data.pointer.elem.is_int() or t.data.pointer.elem.is_float());
         const how = if (!eq_ne) (if (types.is_string(t)) ": strings are put in order with 'a.compare(b) < 0' (byte by byte)"
+            else if (pointed) ": these are pointers; compare what they point at, 'a.* < b.*'"
             else "")
             else if (t.data == .interface_)
             ": an interface value is a pointer and a method table and has no '=='; compare something kept next to it (an id)"
@@ -1670,6 +1682,10 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             else "";
         rep(b, "S002", bin.op_span, $"can't compare {tname(b, t)} with '{cmp_operator_text(c)}'{how}");
         if (!eq_ne and types.is_string(t)) order_strings(b, n, bin);
+        if (pointed) b.x.c.w.fix("compare what they point at", &.{
+            .{ .span = b.at(.{ .begin = bin.lhs.span.end, .end = bin.lhs.span.end }), .text = ".*" },
+            .{ .span = b.at(.{ .begin = bin.rhs.span.end, .end = bin.rhs.span.end }), .text = ".*" }
+        });
         return false_;
     }
     if (t.is_untyped()) { // 两个没定类型的常量比较：落成 i64 / f64 再比（#expect 照样打出两边的值）；落不下精确值的

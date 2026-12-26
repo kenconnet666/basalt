@@ -374,6 +374,15 @@ pub fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const tmp = hidden_local(b, "__opt", ot, bin.lhs.span);
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, a));
+    if (bin.rhs.data == .error_lit and ot.data.optional.data != .error_set and ot.data.optional.data != .error_union) {
+        // x ?? error.name（Zig 的 orelse error.name 靠返回类型落地）：这里要写明是返回它
+        rep(
+            b, "S002", bin.rhs.span,
+            $"an error isn't a value to use instead: to fail here, return it — '?? return error.{bin.rhs.data.error_lit}'"
+        );
+        fix(b, "return the error", .{ .begin = bin.rhs.span.begin, .end = bin.rhs.span.begin }, "return ");
+        return mk(b, ot.data.optional, n.span, .undef);
+    }
     const hint = branch_hint(b, bin.rhs); // ?? 的块第一句的 #branch_hint：没有值那边
     var y = check(b, bin.rhs, ot.data.optional);
     const has = hinted(

@@ -35,42 +35,63 @@ pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
     );
 }
 
+// 变量、它的字段（m、self.map、p.a.b）是什么类型，指针看指着的；别的写法是 null。只看名字，不报错、不算用过
+fn path_type(b: *Body, n: *ast.Node) ?*Type {
+    var t: *Type = undefined;
+    if (n.data is .ident name) {
+        t = (b.find_local(name) ?? return null).ty;
+    } else if (n.data is .field f) {
+        const of = path_type(b, f.base) ?? return null;
+        if (of.data != .struct_) return null;
+        var found: ?*Type = null;
+        for x in of.data.struct_.fields.items { if (x.name == f.name) found = x.ty; }
+        t = found ?? return null;
+    } else return null;
+    return if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t;
+}
+
 // for k, v in m / for i, x in xs：一个序列、两个捕获时接在后面的半句。
-// m 是哈希表（局部变量、参数）：一项里键和值都有；别的：下标从第二个序列来
+// m 是哈希表：一项里键和值都有；别的：下标从第二个序列来
 fn two_for_one(b: *Body, f: *ast.For) []const u8 {
     if (f.captures.len != 2 or f.operands.len != 1) return "";
-    const op = f.operands[0];
-    if (op.data == .ident) {
-        if (b.find_local(op.data.ident)) |l| {
-            var t = l.ty;
-            if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
-            const name = tname(b, t);
-            if (name.starts_with("HashMap(") or name.starts_with("ArrayHashMap("))
-                return fmt.alloc_print(
-                    b.al(),
-                    $": a map gives one item holding both, 'for e in {op.data.ident} {{ … e.key … e.value … }}'"
-                );
+    if (path_type(b, f.operands[0])) |t| {
+        const name = tname(b, t);
+        if (name.starts_with("HashMap(") or name.starts_with("ArrayHashMap(")) {
+            const m = b.x.c.span_text(b.at(f.operands[0].span));
+            return fmt.alloc_print(
+                b.al(),
+                $": a map gives one item holding both: 'for .{{ .key = {f.captures[0].name}, .value = {f.captures[1].name} }} in {m}', or 'for e in {m} {{ … e.key … e.value … }}'"
+            );
         }
     }
     return ": an index comes from a second sequence, 'for x, i in xs, [0..)'";
 }
 
 // 捕获和序列的个数对不上：报出来。一个序列、两个捕获（不是哈希表）的带一条猜的改法：补上数下标的那个序列——
-// 第一个捕获叫 i、idx、index 这类名字的（别的语言里下标在前）补在前面，别的补在后面
+// 第一个捕获叫 i、idx、index 这类名字的（别的语言里下标在前）补在前面、是确定的，别的补在后面
 fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
     const hint = two_for_one(b, f);
     rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures{hint}");
+    if (hint.starts_with(": a map")) { // for k, v in m：拆开一项就是
+        const k = &f.captures[0];
+        const v = &f.captures[1];
+        const part = |field: []const u8, name: []const u8| => if (name == field) fmt.alloc_print(b.al(), $".{field}")
+            else fmt.alloc_print(b.al(), $".{field} = {name}");
+        b.x.c.fix(
+            "take the item apart", b.at(.{ .begin = k.span.begin, .end = v.span.end }),
+            fmt.alloc_print(b.al(), $".{{ {part("key", k.name)}, {part("value", v.name)} }}")
+        );
+    }
     if (!hint.starts_with(": an index")) return;
     const op = f.operands[0];
     const first = f.captures[0].name;
     const index_first = first == "i" or first == "j" or first == "k" or first == "idx" or first == "ix"
         or first == "index";
     if (index_first) {
-        b.x.c.guess(
-            "count the index with a sequence before it: '[0..), …'",
-            b.at(.{ .begin = op.span.begin, .end = op.span.begin }),
-            "[0..), "
-        );
+        const title = "count the index with a sequence before it: '[0..), …'";
+        const at = b.at(.{ .begin = op.span.begin, .end = op.span.begin });
+        // k 也可能是一张表的键（类型认不出来的）：是猜的；叫 i、idx 的只会是下标
+        if (first == "k") b.x.c.guess(title, at, "[0..), ") else b.x.c.fix(title, at, "[0..), ");
     } else {
         b.x.c.guess(
             "count the index with a second sequence: '…, [0..)'",

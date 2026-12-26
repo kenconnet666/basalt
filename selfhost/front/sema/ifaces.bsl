@@ -293,8 +293,9 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     const it = it_t.data.interface_;
     const i = it.method_index(f.name);
     if (i == null) {
-        if (spelling.function_not_method(b.x.c, b.at(f.name_span), it_t, f.name)) |how| {
-            rep(b, "S012", f.name_span, $"{it.display} has no method \'{f.name}': {how}");
+        if (spelling.function_not_method(b.x.c, b.at(f.name_span), it_t, f.name)) |x| {
+            rep(b, "S012", f.name_span, $"{it.display} has no method '{f.name}': {x.how}");
+            spelling.offer_function(b.x.c, n, &f, &x, args.len);
         } else spelling.rep_like(
             b, "S012", f.name_span, $"{it.display} has no method '{f.name}'", f.name, spelling.of_interface(it, f.name)
         );
@@ -319,14 +320,19 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     const sig = iface_slot_sig(b.x.c.w, it, i);
     const ps = sig.data.function.params;
     if (args.len + 1 != ps.len) {
-        const other = spelling.module_function(b.x.c, b.at(f.name_span), m.owner_unit, f.name) ?? "";
-        rep(b, "S010", n.span, $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}{other}");
+        const other = spelling.module_function(b.x.c, b.at(f.name_span), m.owner_unit, f.name);
+        rep(
+            b, "S010", n.span,
+            $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}{if (other) |x| x.how else ""}"
+        );
+        if (other) |*x| spelling.offer_function(b.x.c, n, &f, x, args.len);
         return error_expr(b, n.span);
     }
     // a.alloc(T, n)：接口的方法不收类型，要的是模块里带类型的那个（mem.alloc(a, T, n)）
     if (args.len != 0 and as_type_name(b.x, args[0]) != null) {
         if (spelling.module_function(b.x.c, b.at(f.name_span), m.owner_unit, f.name)) |other| {
-            rep(b, "S010", n.span, $"'{it.display}.{f.name}' doesn't take a type{other}");
+            rep(b, "S010", n.span, $"'{it.display}.{f.name}' doesn't take a type{other.how}");
+            spelling.offer_function(b.x.c, n, &f, &other, args.len);
             return error_expr(b, n.span);
         }
     }

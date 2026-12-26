@@ -254,8 +254,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
                 } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
                     rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
-                } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |how| {
-                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
+                } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |x| {
+                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {x.how}");
+                    var it = x;
+                    it.by_ref = x.by_ref and base.ty.data != .pointer; // 手里已经是指针的不用再取地址
+                    spelling.offer_function(b.x.c, n, &f, &it, c.args.len);
                 } else if (!on_items(b, t, f, true)) {
                     const like = spelling.of_member(b.x.c, t, f.name, false);
                     if (like.len != 0 or !on_items(b, t, f, false))
@@ -437,6 +440,7 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 b, "S012", f.name_span,
                 $"{tname(b, t)} has no function '{f.name}': every field has a default, so start from '{tname(b, t)}{{}}' (or '.{{}}' where the type is known)"
             );
+            fix(b, "write '{}'", .{ .begin = f.base.span.end, .end = n.span.end }, "{}");
         } else if (t.data == .union_ and t.data.union_.variant_index(f.name) != null) {
             // Shape.circle(2.0)（别的语言里造联合体的值）：这里是字面量
             rep(
@@ -710,6 +714,57 @@ fn param_names(b: *Body, ps: []const ast.Param, first: usize, got: usize) []cons
     return fmt.alloc_print(b.al(), $": its parameters are ({names}){where}");
 }
 
+// 个数差一个、差的是分配器（m.put("a", 1) 少了头一个；PriorityQueue(T).init(a, less) 多了头一个）：带上改法。
+// 少的从看得见的里挑：Allocator 类型的局部变量，或者 self 里这样的字段
+fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize, want: usize) void {
+    const alloc = mem_allocator(b.x.c.w) ?? return;
+    const params = func.ty.!.data.function.params;
+    if (n.data != .call or n.data.call.args.len != args.len) return;
+    if (args.len == 0) { // q.deinit()：括号里填上
+        if (want != 1 or params[first] != alloc) return;
+        const name = visible_allocator(b, alloc) ?? return;
+        return fix(
+            b,
+            fmt.alloc_print(b.al(), $"pass '{name}'"),
+            .{ .begin = n.span.end - 1, .end = n.span.end - 1 },
+            name
+        );
+    }
+    if (args.len + 1 == want and params[first] == alloc) {
+        const name = visible_allocator(b, alloc) ?? return;
+        return fix(
+            b, fmt.alloc_print(b.al(), $"pass '{name}' first"),
+            .{ .begin = args[0].span.begin, .end = args[0].span.begin }, fmt.alloc_print(b.al(), $"{name}, ")
+        );
+    }
+    if (args.len != want + 1 or args[0].data != .ident) return;
+    const l = any_local(b, args[0].data.ident) ?? return;
+    if (l.ty != alloc) return;
+    for p in params[first..] { if (p == alloc) return; }
+    const end = if (args.len > 1) args[1].span.begin else args[0].span.end;
+    fix(b, "drop the allocator (it isn't taken here)", .{ .begin = args[0].span.begin, .end }, "");
+}
+
+fn visible_allocator(b: *Body, alloc: *Type) ?[]const u8 {
+    var p: ?*Body = b;
+    while (p) |o| {
+        var i = o.names.items.len;
+        while (i > 0) {
+            i -= 1;
+            const l = o.names.items[i].local;
+            if (l.hidden) continue;
+            if (l.ty == alloc) return l.name;
+            const of = if (l.ty.data is .pointer x) x.elem else l.ty;
+            if (l.name != "self" or of.data != .struct_) continue;
+            for f in of.data.struct_.fields.items {
+                if (f.ty == alloc) return fmt.alloc_print(b.al(), $"self.{f.name}");
+            }
+        }
+        p = o.parent;
+    }
+    return null;
+}
+
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
 fn call_fn(
     b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize
@@ -741,6 +796,7 @@ fn call_fn(
             b, "S010", n.span,
             $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func.decl.params, first, args.len)}"
         );
+        offer_allocator(b, n, func, args, first, want);
         skip_args(b, args, params[first..]);
         return error_expr(b, n.span);
     }
@@ -2156,6 +2212,16 @@ fn call_value(b: *Body, n: *ast.Node, callee: *hir.Expr, args: []*ast.Node) *hir
     }
     const s = sig;
     if (s == null) {
+        const field = n.data == .call and n.data.call.callee.data == .field;
+        if (field and args.len == 0) { // xs.count()：是字段，去掉括号就对
+            const f = &n.data.call.callee.data.field;
+            rep(
+                b, "S011", n.data.call.callee.span,
+                $"'{f.name}' is a field ({tname(b, callee.ty)}), not a method: read it without the '()'"
+            );
+            b.x.c.fix("drop the '()'", b.at(.{ .begin = f.name_span.end, .end = n.span.end }), "");
+            return callee;
+        }
         b.x.c.err(
             "S011", callee.span,
             fmt.alloc_print(b.al(), $"this is {tname(b, callee.ty)}, not a function, so it can't be called")

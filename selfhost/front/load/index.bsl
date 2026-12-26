@@ -886,6 +886,15 @@ pub const Program = struct {
         return self.std_root.len > 0 and io.path.inside(dir, self.std_root) and dir.len > self.std_root.len;
     }
 
+    /// 标准库里有没有叫这个的模块（std.core.math）；报错时猜人想写哪个用
+    pub fn std_has(self: *Program, name: []const u8) bool {
+        if (self.std_root.len == 0) return false;
+        const at = io.path.join(self.al(), self.std_root, name["std.".len..].replace(self.al(), ".", "/"));
+        const d = self.list_dir(io.path.parent(at));
+        const last = io.path.file_name(at);
+        return d.dirs.items.contains(last) or d.files.items.contains(fmt.alloc_print(self.al(), $"{last}.bsl"));
+    }
+
     // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明
     fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
         const a = self.al();
