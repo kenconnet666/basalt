@@ -29,6 +29,9 @@ jobs:
       PKG: basalt-seed-linux-x86_64${{ matrix.cpu == 'x86-64-v4' && '-v4' || '' }}.tar.gz
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5 # 裸的 wasm64 的用例经 Node 跑，要 26（用到函数指针表的要 table64，机器自带的 22 不认；同 ci.yml）
+        with:
+          node-version: 26
       - name: CPU 有没有 AVX-512（只有 v4 那一档查）
         if: matrix.cpu == 'x86-64-v4'
         run: |
@@ -72,6 +75,9 @@ jobs:
       PKG: basalt-seed-windows-x86_64${{ matrix.cpu == 'x86-64-v4' && '-v4' || '' }}.zip
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v5 # 裸的 wasm64 的用例经 Node 跑，要 26（用到函数指针表的要 table64，机器自带的 22 不认；同 ci.yml）
+        with:
+          node-version: 26
       - name: CPU 有没有 AVX-512（只有 v4 那一档查）
         if: matrix.cpu == 'x86-64-v4'
         shell: pwsh
