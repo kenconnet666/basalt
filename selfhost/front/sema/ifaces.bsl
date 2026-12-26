@@ -833,6 +833,13 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     if (t.named() != null) named_ready(b.x.c.w, t); // 它的 @derive(.format) 先生成
     const fmt_fn = if (t.named() != null) method_of(b.x.c.w, t, "format") else null;
     const f = fmt_fn;
+    if (f == null and t.data == .array and types.is_string(b.tt().slice(t.data.array.elem, true))) { // [4]u8
+        rep(
+            hb, "S002", at,
+            $"can't format {tname(b, t)} in a string: as text it's a slice of it, 'x[0..]'; ':?' shows the numbers"
+        );
+        return;
+    }
     if (f == null) {
         rep(
             hb, "S002", at,

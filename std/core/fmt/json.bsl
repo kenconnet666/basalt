@@ -17,6 +17,7 @@ json.Raw 原样留下一个值的文字（先解析外层、知道类型以后�
 （同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
 自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) !T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) !void
 时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
+类型写了 pub const json_text = true; 的在 JSON 里是一个字符串：写用它的 format，读用它的 parse（time.Date、time.DateTime 是这样："2026-12-31"）。
 出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。jsonc = true 时认 // 和 /* */ 注释、数组和对象最后多一个逗号
 （package.jsonc、VS Code 的设置这种；C++ 引擎的 core/data/jsonc 移植过来的就是这一块，按类型读、出错的路径和行列本来就有）。读字符串时普通的字节一次看一个向量寄存器（#lanes(u8) 个，至少 16；#Vector + #bitmask 找引号、反斜杠、
 控制字符）、整段拷（13 MB 都是字符串的数组 43 ms → 13 ms）。
@@ -515,6 +516,10 @@ fn float_value(p: *Parser, tok: []const u8) !Value {
 fn value(T: type, p: *Parser) !T {
     if (comptime #has_method(T, "json_parse")) {
         return T.json_parse(p);
+    } else if (comptime #has_decl(T, "json_text")) {
+        const s = try p.string();
+        defer mem.free(p.a, s);
+        return T.parse(s) catch return p.fail(error.invalid_string);
     } else if (T == Value) {
         return try any(p);
     } else if (T == Raw) {
@@ -710,6 +715,11 @@ pub fn write(w: io.Writer, v: $T) !void {
 pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     if (comptime #has_method(T, "json_write")) {
         return v.json_write(w, opts);
+    } else if (comptime #has_decl(T, "json_text")) {
+        try w.write("\"");
+        var inner = Escaping{ .w };
+        try (&inner as io.Writer).print($"{v}");
+        return w.write("\"");
     } else if (T == Raw) {
         return w.write(v.text);
     } else if (T == Value) {
@@ -818,6 +828,20 @@ fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !vo
 // 一个 JSON 字符串（带引号，转义 " \ 和控制字符）
 pub fn write_string(w: io.Writer, s: []const u8) !void {
     try w.write("\"");
+    try escape(w, s);
+    return w.write("\"");
+}
+
+// 写进来的都当字符串里面的那段转义好再往下写
+const Escaping = struct {
+    w: io.Writer,
+
+    pub fn write(self: *Escaping, bytes: []const u8) !void {
+        return escape(self.w, bytes);
+    }
+};
+
+fn escape(w: io.Writer, s: []const u8) !void {
     var start: usize = 0;
     for c, i in s, [0..) {
         if (c != '"' and c != '\\' and c >= 0x20) continue;
@@ -833,7 +857,6 @@ pub fn write_string(w: io.Writer, s: []const u8) !void {
         start = i + 1;
     }
     if (start < s.len) (try w.write(s[start..]));
-    return w.write("\"");
 }
 
 // 把一段 JSON 排成带缩进的：每层 n 个空格，成员各占一行，冒号后面一个空格；空的 [] 和 {} 不拆开。
@@ -1217,6 +1240,35 @@ pub fn read(a: mem.Allocator, text: []const u8, f: Fn(Reader) $R) !R {
 import std.core.testing;
 
 // 十进制（d64 … d512；#type_kind 没有单独的一类）
+import std.core.time;
+
+test const Tag = struct {
+    pub const json_text = true;
+
+    name: []const u8,
+
+    pub fn parse(s: []const u8) !Tag { return if (s == "bad") error.bad else .{ .name = "read" }; }
+    pub fn format(self: Tag, w: io.Writer, _: fmt.Spec) !void { return w.print($"<\"{self.name}\">"); }
+};
+
+test "在 JSON 里是字符串的类型：日期、时间读得回写得出；自己的类型写 json_text，里面的引号转义；不对的说在哪" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Doc = struct { due: ?time.Date = null, at: time.DateTime, tag: ?Tag = null };
+    const text = "{\"due\":\"2026-12-31\",\"at\":\"2026-12-26T09:30:00+08:00\",\"tag\":\"x\"}";
+    const doc = try parse(Doc, a, text, .{});
+    try #expect(doc.due.!.day == 31 and doc.at.hour == 9 and doc.at.offset == 28800 and doc.tag.!.name == "read");
+    const out = try pretty(a, Doc{ .due = doc.due, .at = doc.at, .tag = .{ .name = "q" } }, 0);
+    try #expect(out.contains("\"2026-12-31\"")
+        and out.contains("\"2026-12-26T09:30:00+08:00\"")
+        and out.contains("<\\\"q\\\">"));
+    var d: Diagnostic = .{};
+    if (parse_diag(Doc, a, "{\"at\":\"tomorrow\"}", .{}, &d)) |_| #panic("parsed")
+    else |e| try #expect(e == error.invalid_string);
+    try #expect(d.path() == "$.at");
+}
+
 test "json.parse：十进制按数的文本原样读（不经过二进制浮点）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();

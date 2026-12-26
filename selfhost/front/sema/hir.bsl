@@ -145,6 +145,7 @@ pub const Function = struct {
     making: bool = false, // 类型函数的实例正在跑（又要自己的结果：type_made 有了就给它，没有是错）
     type_made: ?*Type = null, // 正在跑的类型函数 return struct { … } 建出来的那个：里面写 Node(T) 就是它
     self_used: bool = false, // 里面真的拿 type_made 当自己用了：最后返回的要是它
+    arena: bool = false, // 返回的分配器是区的：里面的一起放（regions.bsl；@arena，和 mem.Arena.allocator 这几个）
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
     captured: []*Local = &.{}, // lambda 抓到的外层变量（上下文的第 j 个字段对应第 j 个）：调试器里按原名看
     captured_by_value: bool = false, // #fn_box：上下文的字段就是值（不是地址）
@@ -209,6 +210,9 @@ pub const Local = struct {
     released: bool = false,
     copied: bool = false,
     reassigned: bool = false,
+    arena: bool = false, // 是区的分配器（regions.bsl）；有 deinit 的：拿区的 / 别的分配器要过内存（S106）
+    fed_arena: bool = false,
+    fed_other: bool = false,
     // const x = comptime …：明写了编译期算的常量。&x 取的是一份常量的地址（不在这个函数的栈上），能带出函数
     comptime_init: bool = false,
     points_to: ?*const Local = null, // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走

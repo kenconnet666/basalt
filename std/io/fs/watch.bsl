@@ -47,7 +47,7 @@ pub const Watcher = struct {
     root: []u8, // Linux：监视的目录（递归时补监视用）
     dirs: HashMap(i32, []u8), // Linux：监视号 → 相对的目录（根是空的）
 
-    pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions) !Watcher {
+    pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions = .{}) !Watcher {
         const buf = mem.alloc(a, u64, 8192); // 64 KB
         errdefer mem.free(a, buf);
         const root = mem.dupe(a, u8, dir);

@@ -31,6 +31,7 @@ pub const StructField = struct {
     span: ast.Span = .{},
     deprecated: ?[]const u8 = null, // @deprecated("…")：用到时警告 S105
     align: u32 = 0, // @align(n)：至少按 n 对齐（0 是按类型自己的）
+    arena: bool = false, // @arena：里面的分配器是区的（regions.bsl）
     default: ?*hir.Expr = null, // 默认值（编译期常量）；要用时经 resolve.default_of 读
     late: u32 = 0, // 默认值还在排队：是 World.late_defaults 的第几个（从 1 起）
     udas: []*hir.Expr = &.{}, // 库定义的属性的值（编译期常量，#attr / #attrs 读）

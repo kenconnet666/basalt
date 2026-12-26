@@ -376,15 +376,26 @@ pub fn items_field(t: *const Type) bool {
     return si.fields.items[i].ty.data == .slice;
 }
 
+/// 元素放在哪个字段里：items（List 这样的）、list（process.Args）……一看就是装元素的名字、是切片；不是装元素的给 null
+pub fn elements_field(t: *const Type) ?[]const u8 {
+    if (t.data != .struct_) return null;
+    for name in ([_][]const u8{ "items", "list", "entries", "elements", "values", "rows" }) {
+        const i = t.data.struct_.field_index(name) ?? continue;
+        if (t.data.struct_.fields.items[i].ty.data == .slice) return name;
+    }
+    return null;
+}
+
 // 这个类型不能这么下标：说它该怎么写
 fn no_index(b: *Body, t: *Type, n: *ast.Node, ix: ast.IndexExpr) void {
     const nt = t.named().!;
     if (nt.ops.contains("operator[]")) {
         rep(b, "S012", n.span, $"{nt.display} has no 'operator[]' taking these indices");
-    } else if (items_field(t)) { // List：下标写在它的 items 上
-        rep(b, "S002", n.span, $"can't index {nt.display} itself: its elements are in '.items', write '.items[i]'");
+    } else if (elements_field(t)) |in| { // List：下标写在它的 items 上
+        rep(b, "S002", n.span, $"can't index {nt.display} itself: its elements are in '.{in}', write '.{in}[i]'");
         const at = b.at(ix.base.span);
-        b.x.c.fix("write '.items'", .{ .unit = at.unit, .begin = at.end, .end = at.end }, ".items");
+        const new = fmt.alloc_print(b.al(), $".{in}");
+        b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), .{ .unit = at.unit, .begin = at.end, .end = at.end }, new);
     } else if (nt.methods.contains("get")) { // HashMap：查用 get、放用 put
         const store = if (nt.methods.contains("put")) ", store one with '.put(a, key, value)'" else "";
         rep(

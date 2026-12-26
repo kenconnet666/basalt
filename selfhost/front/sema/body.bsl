@@ -11,6 +11,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
 import .hir;
 import .types;
+import .regions;
 import .spelling;
 import .code_index;
 import .eval;
@@ -340,7 +341,7 @@ pub const Body = struct {
     }
 
     // o 是经闭包上下文读的外层变量时，它是哪一个
-    fn captured_source(self: *Body, o: *hir.Expr) ?*hir.Local {
+    pub fn captured_source(self: *Body, o: *hir.Expr) ?*hir.Local {
         const fr = self.frame ?? return null;
         const read = if (o.data == .deref) o.data.deref else o;
         if (read.data != .field) return null;
@@ -869,7 +870,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     for l in b.locals.items { unused(b, l, ""); }
     warn_release_hints(b);
     for l in b.owned.items {
-        if (!l.used or l.released) continue;
+        if (!l.used or l.released or regions.in_region(b, l)) continue;
         b.x.c.warn(
             "S106", l.span,
             fmt.alloc_print(
@@ -1778,8 +1779,9 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             );
         } else {
             b.owned.push(b.al(), l); // S106 要看它释放了没有
+            if (init) |e| regions.note_init(b, l, e);
         }
-    }
+    } else if (v.is_const and init != null and ty.data == .interface_) l.arena = regions.from_arena(b, init);
     if (v.is_const and init != null) { // const plan = comptime …、const b = 1 << k（k 是 反射循环 的下标）：编译期也能读
         const k = ct_value(b, init); // 常量和由它们不调函数算出来的折成常量；算不了的原样（运行时才知道）
         if (is_constant(k)) b.const_inits.put(b.al(), l, k);
@@ -1999,7 +2001,7 @@ fn through_pointer(e: *hir.Expr) bool {
 // 写不了的地方：是这个函数里一个 const 的局部变量（或者它的字段、元素）时说出名字，带上“声明处的 const 换成 var”的改法；
 // 参数说出是参数；别的（经只读的指针、切片，捕获）照旧
 // at 处的名字是不是 for 的项（for x, i in …）：往前只隔着别的项的名字、逗号、*，就是这一行开头的 for
-fn loop_item(c: *const Checker, at: Span) bool {
+pub fn loop_item(c: *const Checker, at: Span) bool {
     if (at.unit >= c.w.prog.units.items.len) return false;
     const text = c.w.prog.units.items[at.unit].text;
     var i = #min(at.begin as usize, text.len);

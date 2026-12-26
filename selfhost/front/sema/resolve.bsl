@@ -245,6 +245,11 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                     "S012", at,
                     fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's the builtin '#{name}(…)'")
                 );
+            } else if (like.len == 0 and spelling.in_submodule(m, name) != null) { // thread.Mutex 在 std.thread.sync 里
+                m.err(
+                    "S012", at,
+                    fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {spelling.in_submodule(m, name).!}")
+                );
             } else if (like.len == 0 and near_file(m, name) != null) {
                 // 导出的名字里没有像的，文件夹里有名字差不多的文件 / 子文件夹（lst 对 list.bsl）：说它，连同它为什么够不着
                 const x = near_file(m, name).!;
@@ -2414,6 +2419,8 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
                 sf.deprecated = deprecation(x, a);
             } else if (a.name == "align") {
                 sf.align = attr_align(x, a);
+            } else if (a.name == "arena") {
+                sf.arena = arena_goes_on(x, a.span, sf.ty);
             } else if (a.name != "delegate") { // @delegate 在类型解析完时生成（derive.bsl）
                 if (user_attr(x, a, "a field")) |v| udas.push(v);
             }
@@ -3195,7 +3202,7 @@ fn symbol_name(c: *Checker, name: []const u8, owner: ?*Type) []const u8 {
     return prefixed(c, name);
 }
 
-fn has_attr(attrs: []ast.Attr, name: []const u8) bool {
+pub fn has_attr(attrs: []ast.Attr, name: []const u8) bool {
     for a in attrs {
         if (a.name == name) return true;
     }
@@ -3269,6 +3276,7 @@ fn make_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type) *hir.Function {
         .is_extern = f.is_extern,
         .is_export = f.is_export,
         .variadic = f.is_variadic,
+        .arena = has_attr(f.attrs, "arena") or f.name == "allocator" and owner != null and region_type(c.w, owner),
         .releases = has_attr(f.attrs, "releases"),
         .site = if (owner != null) (if (owner.named()) |nd| nd.site else .{}) else .{}, // 泛型类型实例的方法：指到类型造出来的地方
     };
@@ -3315,8 +3323,9 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     var seen_default = false;
     for p, ci in f.params, [0..) {
         for a in p.attrs {
+            if (a.name == "arena") continue; // 查完类型再看（下面）
             if (a.name != "like") {
-                report(x, "S025", a.span, $"the only attribute for a parameter is '@like(T)'");
+                report(x, "S025", a.span, $"the attributes for a parameter are '@like(T)' and '@arena'");
             } else if (a.args.len != 1 or p.ty == null or p.ty.data != .infer_type) {
                 report(
                     x, "S025", a.span,
@@ -3366,7 +3375,8 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             .ty = t,
             .span = x.c.at(p.span),
             .is_param = true,
-            .param_index = params.items.len as u32
+            .param_index = params.items.len as u32,
+            .arena = has_attr(p.attrs, "arena") and arena_goes_on(x, p.span, t)
         };
         locals.push(l);
         params.push(t);
@@ -3479,6 +3489,16 @@ fn attr_section(x: Ctx, a: ast.Attr) ?[]const u8 {
 }
 
 // 函数声明上的属性
+// @arena 标的是 mem.Allocator（字段、参数、函数返回的）
+fn arena_goes_on(x: Ctx, at: ast.Span, t: *Type) bool {
+    if (is_error(t) or t == mem_allocator(x.c.w)) return true;
+    report(
+        x, "S025", at,
+        $"'@arena' goes on a mem.Allocator whose memory is all released together (or on a 'deinit' that only frees memory), found {x.name(t)}"
+    );
+    return false;
+}
+
 fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
     var udas = List(*hir.Expr).init(x.al());
     for a in f.attrs {
@@ -3492,6 +3512,9 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             } else {
                 report(x, "S025", a.span, $"'@inline' takes .always or .never");
             }
+        } else if (n == "arena") { // 返回区的分配器；deinit 上的：只放内存（regions.bsl）
+            if (a.args.len != 0) report(x, "S025", a.span, $"'@arena' takes no arguments");
+            if (f.name != "deinit") _ = arena_goes_on(x, a.span, func.ty.!.data.function.ret);
         } else if (n == "releases") {
             if (a.args.len != 0) report(x, "S025", a.span, $"'@releases' takes no arguments");
             if (func.owner == null)

@@ -62,6 +62,8 @@ pub const Instant = struct {
 
 // UTC 或者带偏移的日历时间；插值里写成 RFC 3339（2000-02-29T12:30:00Z、2000-02-29T20:30:00+08:00）
 pub const DateTime = struct {
+    pub const json_text = true; // JSON 里是字符串："2026-12-26T09:30:00+08:00"
+
     year: i32,
     month: u8,
     day: u8,
@@ -319,6 +321,8 @@ fn push_two(out: *List(u8), n: u32) void {
 // 只有日期（没有时分秒和时区）：数据库的 date 列、生日、账期。format 写成 2024-05-06；parse 只认 YYYY-MM-DD
 @derive(.eq, .order, .hash)
 pub const Date = struct {
+    pub const json_text = true; // JSON 里是字符串："2026-12-31"
+
     year: i32,
     month: u8,
     day: u8,

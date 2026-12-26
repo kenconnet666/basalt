@@ -64,10 +64,8 @@ pub const Group = struct {
     // 有句柄的（事件版）：还没跑，记下它在哪一格（单线程，不会和它自己清那一格撞上）；记不下就取消不了它，照样跑。给出格子的下标（票）
     fn record(self: *Group, unit: ?*anyopaque, slot: *usize) ?usize {
         const u = unit ?? return null;
-        var recorded = true;
         self.units.push(self.a, u);
         if (self.canceled) self.io.cancel(u);
-        if (!recorded) return null;
         const at = self.units.items.len - 1;
         slot.* = at;
         return at;
@@ -99,7 +97,13 @@ pub const Group = struct {
 
     // 一个做完了：不再取消它（事件版，同一个线程）；计数减到 0 时叫醒 wait 的
     fn finished(self: *Group, slot: usize) void {
-        if (slot != no_slot) self.units.items[slot] = null;
+        if (slot != no_slot) {
+            self.units.items[slot] = null;
+            // 一直开着的服务：末尾空出来的格子去掉，别越攒越长
+            var n = self.units.items.len;
+            while (n != 0 and self.units.items[n - 1] == null) n -= 1;
+            self.units.items = self.units.items[0..n];
+        }
         const io = self.io; // 计数减到 0 以后组可能马上就没了：先拿出来
         if (#atomic_rmw(&self.pending, .sub, 1, .acq_rel) == 1) io.futex_wake(&self.pending, true);
     }

@@ -1456,8 +1456,26 @@ const Interp = struct {
                 if (r.room == no_room) r.room = r.len;
                 return .{ .ptr = r };
             },
-            .slice_to_const, .ptr_cast, .const_cast, .error_set, .array_vector => return v,
+            .ptr_cast => return self.array_behind(v, from, to, s) ?? v,
+            .slice_to_const, .const_cast, .error_set, .array_vector => return v,
         }
+    }
+
+    // [*]T → *[N]T（xs[0..4].*）：一个数组就是一个格子，里面是原来那几个格子（改得到原来的）；别的转换给 null
+    fn array_behind(self: *Interp, v: Val, from: *Type, to: *Type, s: Span) ?Val {
+        if (v != .ptr or to.data != .pointer or to.data.pointer.many or to.data.pointer.elem.data != .array)
+            return null;
+        const a = to.data.pointer.elem.data.array;
+        if (from.data != .pointer or !from.data.pointer.many or from.data.pointer.elem != a.elem) return null;
+        const at = v.ptr.at ?? return null;
+        const n = a.len as usize;
+        if (v.ptr.room != no_room and v.ptr.room < n) {
+            self.fail(s, fmt.alloc_print(self.a, $"the array has {n} elements, and only {v.ptr.room} are left here"));
+            return .undef;
+        }
+        const one = self.cells(1);
+        one[0] = .{ .agg = at[0..n] };
+        return .{ .ptr = .{ .at = one.ptr, .len = 1, .room = 1 } };
     }
 
     // ------------------------------------------------------------ 内建：算得了的照生成时的意思算，碰外部的（指针、地址、trap）报 S028

@@ -1,0 +1,112 @@
+//*
+区里的内存（safety.md 的 S106）：从一起放掉的分配器（mem.Arena、mem.FixedBuffer）要来的，不用一个个 deinit——容器全用它要内存、自己又只有内存
+要放的，不报“有 deinit 却没放”。
+
+    var arena = mem.Arena.init(a);   defer arena.deinit();
+    const al = arena.allocator();
+    var xs: RawList(u32) = .{};      // 没有 deinit 也不报：下面只用 al
+    xs.push(al, 1);
+
+认得出是区里的：Arena / FixedBuffer 的 allocator()，存着它的 const，标了 @arena 的字段、参数、返回分配器的函数。
+同一个变量也拿别的分配器要过内存、或者类型里还有不是内存的（文件、线程）：照旧报。
+*//
+import basalt.syntax.ast;
+import .hir;
+import .types.{Type};
+import .resolve.{has_attr};
+import .body.{Body};
+import .calls.{mem_allocator};
+import .checker.{World};
+
+/// 类型的声明是不是标准库里那几个“一起放掉的”：它们的 allocator() 给的是区的分配器
+pub fn region_type(w: *const World, t: *Type) bool {
+    const nd = t.named() ?? return false;
+    return nd.display in .{ "Arena", "FixedBuffer" } and w.prog.units.items[nd.unit].prefix.starts_with("std.core.mem");
+}
+
+/// 这个表达式给的分配器是不是区的
+pub fn from_arena(b: *Body, e: *hir.Expr) bool {
+    const w = b.x.c.w;
+    return switch (e.data) {
+        .local => |l| l.arena,
+        .call => |c| c.callee.arena,
+        .cast => |c| from_arena(b, c.value),
+        .deref => if (b.captured_source(e)) |l| l.arena else false, // lambda 里用外面的
+        .field => |f| {
+            const t = if (f.base.ty.data == .pointer) f.base.ty.data.pointer.elem else f.base.ty;
+            return t.data == .struct_ and t.data.struct_.fields.items[f.index as usize].arena;
+        },
+        .make_iface => |m| m.ptr.ty.data == .pointer and region_type(w, m.ptr.ty.data.pointer.elem), // &arena as Allocator
+        else => false,
+    };
+}
+
+/// 查完一次调用：在一个局部变量上调的方法，拿哪种分配器给它要的内存
+pub fn note_call(b: *Body, e: *hir.Expr) void {
+    if (e.data == .stmt_expr) {
+        if (e.data.stmt_expr.value) |v| note_call(b, v);
+        return;
+    }
+    if (e.data != .call) return;
+    const args = e.data.call.args;
+    if (args.len < 2) return;
+    const self = if (args[0].data is .addr_of x) x else args[0];
+    if (self.data == .local) feed(b, self.data.local, args[1..]);
+}
+
+/// 查完一个局部变量的初值：List(T).init(a)、try process.args(a)、Doc{ .a = a }
+pub fn note_init(b: *Body, l: *hir.Local, init: *hir.Expr) void {
+    switch (init.data) {
+        .call => |c| feed(b, l, c.args),
+        .struct_init => |xs| feed(b, l, xs),
+        .cast => |c| note_init(b, l, c.value),
+        .stmt_expr => |x| { // try f(…)、f(…) catch …：先存进一个隐藏的变量
+            if (x.body.stmts.items.len == 0) return;
+            const first = x.body.stmts.items[0];
+            if (first.data == .var_) if (first.data.var_.init) |i| note_init(b, l, i);
+        },
+        else => {},
+    }
+}
+
+fn feed(b: *Body, l: *hir.Local, xs: []const *hir.Expr) void {
+    const w = b.x.c.w;
+    const want = mem_allocator(w) ?? return;
+    for x in xs {
+        if (x.ty != want) continue;
+        if (from_arena(b, x)) l.fed_arena = true else l.fed_other = true;
+    }
+}
+
+/// 有 deinit 的局部变量没放也不要紧：内存全在区里，也只有内存要放
+pub fn in_region(b: *Body, l: *const hir.Local) bool {
+    return l.fed_arena and !l.fed_other and only_memory(b.x.c.w, l.ty);
+}
+
+// 放它就是放内存：std.core 里的（容器、文本、JSON……，那里没有系统的句柄），deinit 收分配器的，deinit 上标了 @arena 的；
+// 按值放在里面的也都要是这样
+fn only_memory(w: *World, t: *Type) bool {
+    switch (t.data) {
+        .optional => |x| return only_memory(w, x),
+        .array => |x| return only_memory(w, x.elem),
+        .struct_ => {},
+        else => return true,
+    }
+    const nd = t.named() ?? return true;
+    if (w.prog.units.items[nd.unit].prefix.starts_with("std.core.")) return true;
+    if (nd.methods.get("deinit")) |f| {
+        if (has_attr(f.decl.attrs, "arena")) return true;
+        if (!takes_allocator(f.decl)) return false;
+    }
+    for f in t.data.struct_.fields.items { if (!only_memory(w, f.ty)) return false; }
+    return true;
+}
+
+fn takes_allocator(d: *const ast.FnDecl) bool {
+    for p in d.params {
+        const t = p.ty ?? continue;
+        const name = switch (t.data) { .ident => |n| n, .field => |f| f.name, else => continue };
+        if (name == "Allocator") return true;
+    }
+    return false;
+}

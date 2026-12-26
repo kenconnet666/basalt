@@ -23,6 +23,8 @@ import std.core.collections.{List, RawList};
 import .head.{Head, Header, parse_request, reason, status_has_body, check_header, http_date};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 import std.core.base64;
+import std.core.json;
+import std.core.text.ascii;
 import .websocket.{WebSocket, accept_key};
 
 pub const Options = struct {
@@ -99,12 +101,56 @@ pub const Server = struct {
 pub const Request = struct {
     srv: *Server,
     head: *const Head,
+    fs: io.Io = undefined, // 这个连接跑在哪个 Io 上（http.serve 给）
     body: BodyReader,
     keep_alive: bool,
     responded: bool = false,
     continue_sent: bool = false,
     stream: BodyWriter = undefined, // respond_stream 的
     streaming: bool = false,
+
+    /// 路径（问号前面的），原样：%20 这种没有解
+    pub fn path(self: *const Request) []const u8 {
+        const t = self.head.target;
+        return if (t.index_of_byte('?')) |i| t[0..i] else t;
+    }
+
+    /// 查询里叫 name 的那一项，%xx 和 + 解好（从 a 分配）；没有是 null
+    pub fn query(self: *const Request, a: mem.Allocator, name: []const u8) !?[]u8 {
+        const t = self.head.target;
+        const from = t.index_of_byte('?') ?? return null;
+        var it = t[from + 1 ..].split("&");
+        while (it.next()) |pair| {
+            const eq = pair.index_of_byte('=') ?? pair.len;
+            if (pair[0..eq] == name) return try form_decode(a, pair[#min(eq + 1, pair.len)..]);
+        }
+        return null;
+    }
+
+    /// 正文当 JSON 读成 T（字从 a 分配）；超过 limit 是 body_too_large
+    pub fn read_json(self: *Request, T: type, a: mem.Allocator, limit: usize) !T {
+        const body = try self.read_all(a, limit);
+        defer mem.free(a, body);
+        return json.parse(T, a, body, .{});
+    }
+
+    /// 回一段文字、一页 HTML、一个 JSON
+    pub fn respond_text(self: *Request, status: u16, s: []const u8) !void {
+        return self.respond(status, &.{.{ .name = "Content-Type", .value = "text/plain; charset=utf-8" }}, s);
+    }
+
+    pub fn respond_html(self: *Request, status: u16, s: []const u8) !void {
+        return self.respond(status, &.{.{ .name = "Content-Type", .value = "text/html; charset=utf-8" }}, s);
+    }
+
+    pub fn respond_json(self: *Request, status: u16, v: $T) !void {
+        const a = self.srv.a;
+        var out: RawList(u8) = .{};
+        defer out.deinit(a);
+        var w = io.ListWriter{ .list = &out, .a };
+        try json.write(w.writer(), v);
+        return self.respond(status, &.{.{ .name = "Content-Type", .value = "application/json" }}, out.items);
+    }
 
     // 正文当 io.Reader 读
     pub fn reader(self: *Request) io.Reader {
@@ -232,6 +278,23 @@ pub const Request = struct {
         if (self.keep_alive and !self.body.drain(self.srv.opts.drain_limit)) self.keep_alive = false;
     }
 };
+
+// 查询、表单里的一段：%xx 换回那个字节，+ 是空格；写坏的 % 是 bad_query
+fn form_decode(a: mem.Allocator, s: []const u8) ![]u8 {
+    var out: RawList(u8) = .{};
+    errdefer out.deinit(a);
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        if (s[i] == '+') { out.push(a, ' '); continue; }
+        if (s[i] != '%') { out.push(a, s[i]); continue; }
+        if (i + 2 >= s.len) return error.bad_query;
+        const hi = ascii.hex_value(s[i + 1]) ?? return error.bad_query;
+        const lo = ascii.hex_value(s[i + 2]) ?? return error.bad_query;
+        out.push(a, hi << 4 | lo);
+        i += 2;
+    }
+    return out.to_owned_slice(a);
+}
 
 // ---------------------------------------------------------------- 测试
 

@@ -245,6 +245,7 @@ const same_meaning = [_][]const []const u8{
     &.{ "contains", "includes", "has", "contains_key", "has_key" },
     &.{ "index_of", "find", "position", "find_index" },
     &.{ "remove", "delete", "erase" },
+    &.{ "match", "find", "exec", "search" }, // 正则：找到的那一处和它的几组
     &.{ "is_empty", "empty" },
     &.{ "starts_with", "has_prefix" },
     &.{ "ends_with", "has_suffix" },
@@ -307,11 +308,63 @@ const module_ways = [_]ModuleWay{
         .how = "a value is written with 'json.pretty(a, value, 2)' (to text, indented) or 'json.write(writer, value)' (on one line)"
     },
     .{
+        .module = "process", .names = &.{ "env", "getenv", "get_env", "environment", "env_get", "getenv_owned" },
+        .how = "an environment variable is 'process.env_var(a, \"PATH\")' (null when it isn't set)"
+    },
+    .{
+        .module = "io", .names = &.{ "temp_dir", "tmp_dir", "tempfile", "temp_file", "mkdtemp", "mkstemp" },
+        .how = "'io.TempDir.create(a, \"name\")' makes a folder of its own and removes it on 'deinit'"
+    },
+    .{
+        .module = "io",
+        .names = &.{
+            "delete_file", "remove_file", "unlink", "remove", "delete", "rename", "move", "mkdir", "make_dir",
+            "create_dir", "stat",
+            "copy_file", "list_dir", "read_dir"
+        },
+        .how = "work on files is a method of an Io: 'io.blocking().delete(path)', '.rename(from, to)', '.make_path(path)', '.stat(path)'"
+    },
+    .{
+        .module = "random", .names = &.{ "init", "new", "rand", "random", "seed", "Rng", "default_prng", "thread_rng" },
+        .how = "'random.Random.init(seed)' makes one; then 'rng.int(u32)', 'rng.range(i32, 0, 10)', 'rng.float()', 'rng.shuffle(xs)'"
+    },
+    .{
+        .module = "text", .names = &.{ "Builder", "StringBuilder", "StringBuffer", "Buffer", "String", "StringWriter" },
+        .how = "text that grows is a 'List(u8)' (import std.core.collections): 'out.append_slice(s)', then 'out.items'; one piece with values in it is 'fmt.alloc_print(a, $\"…\")'"
+    },
+    .{
+        .module = "text", .names = &.{ "join", "concat" },
+        .how = "joining is a method of the list of texts: 'parts.join(a, \", \")'"
+    },
+    .{
+        .module = "mem",
+        .names = &.{
+            "read_int", "write_int", "read_int_le", "read_u16", "read_u32", "read_u64", "from_le_bytes", "from_be_bytes"
+        },
+        .how = "a number in bytes is read with 'mem.int_at(u16, bytes, offset, .little)' and written with 'mem.write(u16, bytes.ptr + offset, x, .little)'"
+    },
+    .{
         .module = "mem",
         .names = &.{"memset"},
         .how = "bytes are filled with 'mem.set(bytes, value)', any slice with 'xs.fill(value)'"
     },
 };
+
+/// 模块 m 里没有、它下面的一个模块里有：在哪个里（thread.Mutex 在 std.thread.sync）；没有是 null
+pub fn in_submodule(m: *Checker, name: []const u8) ?[]const u8 {
+    const units = m.w.prog.units.items;
+    const top = m.src().prefix;
+    for *x, i in m.w.mods, [0..) {
+        if (i >= units.len or units[i].is_c) continue;
+        const path = units[i].prefix;
+        if (path.len <= top.len + 1 or !path.starts_with(top) or path[top.len] != '.') continue;
+        const s = resolve.exports(x, name) ?? continue;
+        if (!s.is_pub or s.kind == .alias or s.kind == .module or s.kind == .builtin_module) continue;
+        const last = path[(path.last_index_of(".").! + 1) ..];
+        return fmt.alloc_print(m.al(), $"it's in '{path}': 'import {path};', then '{last}.{name}'");
+    }
+    return null;
+}
 
 /// 模块 prefix（std.core.fmt.json）里没有 name：别的语言里它在这儿、这里怎么写；没有话说是 null
 pub fn module_way(prefix: []const u8, name: []const u8) ?[]const u8 {
@@ -769,7 +822,7 @@ const written_otherwise = [_]Otherwise{
         .how = "text is put together inside a $\"…\" string: $\"{a}{b}\""
     },
     .{
-        .on = .text, .names = &.{ "to_int", "parse_int", "to_integer", "to_i32", "to_i64" },
+        .on = .text, .names = &.{ "to_int", "parse_int", "to_integer", "to_i32", "to_i64", "parse" },
         .how = "write 'fmt.parse_int(i32, s, 10)' (import std.core.fmt)"
     },
     .{
@@ -908,6 +961,22 @@ pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// t 是迭代器（有 next()），name 是接在一串值后面的那些（collect、map、filter……）：说怎么接
+pub fn on_iterator(t: *Type, name: []const u8) ?[]const u8 {
+    const nd = t.named() ?? return null;
+    if (!nd.methods.contains("next")) return null;
+    const words = [_][]const u8{
+        "collect", "to_list", "to_array", "to_vec", "map", "filter", "reduce", "fold", "count", "sum", "enumerate",
+        "zip",
+        "take", "skip", "any", "all", "for_each", "each", "join", "len", "last", "nth"
+    };
+    for w in words {
+        if (same_loosely(w, name))
+            return "an iterator is looped over ('while (it.next()) |x| { … }'); a chain starts from 'seq.of(it)': 'seq.of(it).filter(…).collect(a)' (import std.core.seq)";
+    }
+    return null;
+}
+
 fn near(name: []const u8) Nearest {
     var n = Nearest.to(name);
     for group in same_meaning {
@@ -967,6 +1036,14 @@ fn exported_by(c: *Checker, name: []const u8) void {
     }
 }
 
+// 写的第一个参数是不是 t 这个名字的类型
+fn takes_first(d: *const ast.FnDecl, t: *Type) bool {
+    if (d.params.len == 0) return false;
+    const p = d.params[0].ty ?? return false;
+    const word = switch (p.data) { .ident => |n| n, .field => |x| x.name, else => return false };
+    return word == (if (t.data is .interface_ i) i.display else if (t.named()) |nd| nd.display else return false);
+}
+
 /// t 上没有方法 name，但这个文件 import 的模块里（或者点名 import 的、这个文件自己的）有同名的函数、第一个参数正是这个类型：
 /// 它是函数不是方法（io.read_file(io, …) 写成了 io.read_file 的接收者 .read_file(…)）——说怎么调。没有是 null
 pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?[]const u8 {
@@ -987,6 +1064,14 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?[
                 resolve.resolve(c, s);
                 f = s.func;
             } else continue;
+            if (f == null and s.kind == .module) { // 泛型的（mem.create(a, T)）：照写的第一个参数的类型名认
+                const g = resolve.exports(&c.w.mods[s.unit], name) ?? continue;
+                if (g.kind != .fn_ or !g.generic or !g.is_pub or !takes_first(g.decl.!.data.fn_decl, t)) continue;
+                return fmt.alloc_print(
+                    c.al(),
+                    $"'{shown}' is a function, not a method: write '{shown}(x, …)' with the value as its first argument"
+                );
+            }
             const sig = (f ?? continue).ty ?? continue;
             if (sig.data != .function or sig.data.function.params.len == 0) continue;
             const first = sig.data.function.params[0];

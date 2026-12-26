@@ -163,7 +163,9 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
                 elems.push(expr(b, v, arr.elem));
             }
             if (elems.items.len != arr.len) {
-                rep(b, "S002", n.span, $"{tname(b, t)} needs {arr.len} elements, got {elems.items.len}");
+                const zeros = if (elems.items.len == 0) " (all zeros are written '#zero', the same value everywhere '#splat(x)')"
+                    else "";
+                rep(b, "S002", n.span, $"{tname(b, t)} needs {arr.len} elements, got {elems.items.len}{zeros}");
                 return error_expr(b, n.span);
             }
             return mk(b, t, n.span, .{ .array_init = elems.to_owned_slice() });
@@ -205,7 +207,9 @@ pub fn by_field_name(b: *Body, t: *Type, values: []const *ast.Node) ?[]const u8 
     var out: []const u8 = "";
     for f, i in fields, [0..) {
         const v = b.x.c.span_text(b.at(values[i].span));
-        out = fmt.alloc_print(b.al(), $"{out}{if (i == 0) "" else ", "}.{f.name} = {v}");
+        const gap = if (i == 0) "" else ", ";
+        out = if (v == f.name) fmt.alloc_print(b.al(), $"{out}{gap}.{f.name}") // Row{ name, pay } → .{ .name, .pay }
+            else fmt.alloc_print(b.al(), $"{out}{gap}.{f.name} = {v}");
     }
     return out;
 }
@@ -483,7 +487,8 @@ pub fn anon_like(b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type) *
             const what = if (named) "give the field a type" else "give the tuple element a type";
             if (v.ty.is_untyped()) {
                 const as_t = if (v.ty.data == .untyped_float) "f64" else "i32";
-                rep(b, "S006", value.span, $"{what}: write '{n_text(b, value.span)} as {as_t}'");
+                const whole = if (named) "" else ", or put a type in front of the whole list ('[_]T{ … }')";
+                rep(b, "S006", value.span, $"{what}: write '{n_text(b, value.span)} as {as_t}'{whole}");
             } else {
                 rep(b, "S006", value.span, $"{what}");
             }

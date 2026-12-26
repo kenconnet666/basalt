@@ -210,7 +210,10 @@ pub fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir
             const v = check(b, value, expected);
             const choice = v.ty.data == .union_ and v.ty.data.union_.choice; // 普通的联合：不是错误，也不能隐式传出去
             if (!is_err(v.ty) and v.ty.data != .error_union and !choice) { // 不会出错的值：try 多余（给改法），值照常用
-                rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, v.ty)}");
+                rep(
+                    b, "S002", n.span,
+                    $"'try' needs an error union, found {tname(b, v.ty)}: this can't fail, drop the 'try'"
+                );
                 fix(b, "drop the 'try' (this can't fail)", .{ .begin = n.span.begin, .end = value.span.begin }, "");
                 return v;
             }
@@ -254,7 +257,14 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
                 else if (tried) ": the 'try' before it already returned the error; write one of the two, 'f() catch other' to handle it here"
                 else "";
             const is_try = c.op_span.begin == n.span.begin and c.op_span.end == n.span.end; // try x 就是 x catch |err| return err
-            if (is_try) {
+            if (is_try and hint.len == 0) { // 不会出错的：try 多余，值照常用
+                rep(
+                    b, "S002", n.span,
+                    $"'try' needs an error union, found {tname(b, a.ty)}: this can't fail, drop the 'try'"
+                );
+                fix(b, "drop the 'try' (this can't fail)", .{ .begin = n.span.begin, .end = c.lhs.span.begin }, "");
+                return a;
+            } else if (is_try) {
                 rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}{hint}");
             } else {
                 rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
@@ -310,7 +320,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
         if (payload.data != .void_ and !diverges(eb) and !b.x.c.w.broken_within(b.at(c.rhs.span))) {
             rep(
                 b, "S002", c.rhs.span,
-                $"a branch used as a value must provide an expression or leave with return, break or continue"
+                $"a branch used as a value must provide an expression or leave with return, break or continue (a block has no value of its own: set a 'var' inside it)"
             );
         }
         pre.stmts.push(
@@ -439,7 +449,7 @@ pub fn branch_exit(b: *Body, n: *ast.Node, blk: ast.Block) *hir.Expr {
     // 里面有一句没读进来（break 值;）：那里已经报了
     if (!b.x.c.w.broken_within(b.at(n.span))) rep(
         b, "S002", n.span,
-        $"a branch used as a value must provide an expression or leave with return, break or continue"
+        $"a branch used as a value must provide an expression or leave with return, break or continue (a block has no value of its own: set a 'var' inside it)"
     );
     return error_expr(b, n.span);
 }

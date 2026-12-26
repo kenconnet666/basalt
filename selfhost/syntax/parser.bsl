@@ -3224,6 +3224,13 @@ const Parser = struct {
         if (self.declares_in_condition()) return self.make(self.cur_span(), .error_node);
         if (self.accept(.l_paren)) {
             const cond = self.expr(0);
+            if (self.cur() == .comma and self.pos >= 2) { // switch (s, e)
+                self.error_at(
+                    self.cur_span(),
+                    "several values are matched together as a tuple: 'switch (.{ a, b }) { .{ .x, .y } => …, .{ .x, _ } => … }'"
+                );
+                while (self.cur() != .r_paren and self.cur() != .l_brace and self.cur() != .eof) _ = self.advance();
+            }
             _ = self.expect(.r_paren);
             return cond;
         }

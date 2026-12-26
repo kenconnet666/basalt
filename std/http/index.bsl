@@ -8,6 +8,7 @@ pub import .head.{
 };
 pub import .body.{Input, Framing, BodyReader, BodyWriter};
 pub import .server.{Server, Request, Options};
+pub import .serve.{ServeOptions, serve, serve_on};
 pub import .client.{Client, Response, FetchOptions, Url, parse_url, Pool};
 pub import .websocket.{WebSocket, Message, accept_key};
 pub import .websocket;

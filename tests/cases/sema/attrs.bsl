@@ -100,7 +100,7 @@ fn types(a: Bad, b: Short, c: Bits, d: BadWire, e: Loose, x: Placed, ab: Aligned
     _ = x;
 }
 
-fn h(@cold x: u32) void { // #error(S025): the only attribute for a parameter is '@like(T)'
+fn h(@cold x: u32) void { // #error(S025): the attributes for a parameter are '@like(T)' and '@arena'
     _ = x;
 }
 

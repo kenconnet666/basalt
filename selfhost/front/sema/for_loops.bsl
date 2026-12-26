@@ -120,7 +120,9 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                 ok = false;
                 continue;
             }
-            const t = if (f.operands.len == 1 and !lo.ty.is_untyped()) lo.ty else tt.usize_t();
+            const t = if (f.operands.len != 1) tt.usize_t()
+                else if (lo.ty.is_untyped()) untyped_range(b, lo, hi)
+                else lo.ty;
             elem_types[k] = t;
             if (!t.is_int()) {
                 rep(b, "S002", op.span, $"a range needs integers, found {tname(b, t)}");
@@ -400,7 +402,13 @@ fn is_iterator(b: *Body, t: *Type) bool {
     return nd.methods.contains("next") or nd.methods.contains("iter");
 }
 
-// 区间：两端落到同一个整数类型上（字面量是 usize）；写错的报了、给 null
+// 两端都是没写类型的常量的区间走什么类型：usize（多半当下标用）；有负的是 i32（for dy in [-1..1]，2026-12-26 自己定的）
+fn untyped_range(b: *Body, lo: *hir.Expr, hi: ?*hir.Expr) *Type {
+    const below = (hir.const_int(lo) ?? 0) < 0 or hi != null and (hir.const_int(hi) ?? 0) < 0;
+    return if (below) b.tt().int_t(32, true, false) else b.tt().usize_t();
+}
+
+// 区间：两端落到同一个整数类型上（字面量是 usize，有负的是 i32）；写错的报了、给 null
 fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource {
     const tt = b.tt();
     const start = r.lo ?? {
@@ -422,8 +430,9 @@ fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource 
         s.hi = hi;
     }
     if (lo.ty.data == .untyped_int) {
-        lo = coerce(b, lo, tt.usize_t());
-        if (s.hi) |hi| s.hi = coerce(b, hi, tt.usize_t());
+        const t = untyped_range(b, lo, s.hi);
+        lo = coerce(b, lo, t);
+        if (s.hi) |hi| s.hi = coerce(b, hi, t);
     } else if (!lo.ty.is_int() and !is_err(lo.ty)) {
         rep(b, "S002", op.span, $"a range needs integers, found {tname(b, lo.ty)}");
     }

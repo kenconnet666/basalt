@@ -13,12 +13,13 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.math;
 import std.core.text.ascii;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
 import .hir;
 import .query_probe;
 import .types;
+import .regions;
 import .spelling;
 pub import .types.{fits};
 
@@ -143,8 +144,15 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .deref => |base| {
             const ptr = check(b, base, null);
             if (is_err(ptr.ty)) return error_expr(b, n.span);
+            if (expected == null or expected.data != .vector)
+                if (fixed_slice(ptr)) |len| return array_from(b, ptr, len, n.span);
             if (ptr.ty.data != .pointer or ptr.ty.data.pointer.many) {
-                rep(b, "S002", n.span, $"'.*' needs a single-item pointer, found {tname(b, ptr.ty)}");
+                const load = if (expected != null and expected.data == .vector and ptr.ty.data == .slice)
+                    fmt.alloc_print(
+                        b.al(), $" (a vector is read from a slice with '#load({tname(b, expected)}, xs[i..])')"
+                    )
+                    else "";
+                rep(b, "S002", n.span, $"'.*' needs a single-item pointer, found {tname(b, ptr.ty)}{load}");
                 return error_expr(b, n.span);
             }
             return mk(b, ptr.ty.data.pointer.elem, n.span, .{ .deref = ptr });
@@ -210,7 +218,11 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         },
         .unary => |u| return unary(b, n, u, expected),
         .as_expr => |a| return as_expr(b, n, a),
-        .call => |c| return call(b, n, c, expected),
+        .call => |c| {
+            const e = call(b, n, c, expected);
+            regions.note_call(b, e);
+            return e;
+        },
         .field => |f| return field(b, n, f, expected),
         .index => |ix| return index(b, n, ix),
         .enum_lit => |name| {
@@ -850,7 +862,9 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
         .error_union => " (it may be an error: handle it with 'try', 'catch' or '.!')",
         else => "",
     };
-    rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}{unwrap}");
+    const flags = if (t.data == .enum_ and name in .{ "|", "&", "^", "~" })
+        ": an enum whose members combine is declared with '@flags' in front" else "";
+    rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}{unwrap}{flags}");
     return false;
 }
 
@@ -1970,7 +1984,12 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                     if (!v.ty.is_untyped() and !types.comptime_only(v.ty))
                         return temporary_addr(b, v, true, u.operand.span, n.span);
                 }
-                if (want == null or !is_err(want)) rep(
+                if (want != null and want.data == .struct_) { // run(io, a, &.{ "git" })：要的是个结构体
+                    rep(
+                        b, "S002", n.span,
+                        $"expected {tname(b, want)}, found '&.{{ … }}': a struct's fields are given by name, '.{{ .{first_needed(want)} = … }}'"
+                    );
+                } else if (want == null or !is_err(want)) rep(
                     b, "S006", u.operand.span,
                     $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'"
                 );
@@ -2627,6 +2646,13 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             }
             if (si.named.methods.contains(name) or si.named.generic_fns.contains(name)) {
                 method_as_field(b, &si.named, name, name_span);
+            } else if (name == "len" and elements_field(t) != null) { // args.len → args.list.len
+                const in = elements_field(t).!;
+                rep(
+                    b, "S012", name_span,
+                    $"{si.named.display} has no field 'len': its elements are in '.{in}', write '.{in}.len'"
+                );
+                fix(b, fmt.alloc_print(b.al(), $"write '.{in}.len'"), name_span, fmt.alloc_print(b.al(), $"{in}.len"));
             } else {
                 spelling.rep_like(
                     b, "S012", name_span, $"{si.named.display} has no field \'{name}'", name,
@@ -2842,6 +2868,30 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
 }
 
 // xs[lo..hi]：数组（要是位置）、切片、[*]T（要写 hi）
+// xs[0..4]、xs[i..][0..4]：长度编译期就知道的切片有多长；不知道是 null
+fn fixed_slice(e: *hir.Expr) ?u64 {
+    if (e.ty.data != .slice or e.data != .slice) return null;
+    const lo = hir.const_int(e.data.slice.lo) ?? return null;
+    const hi = hir.const_int(e.data.slice.hi ?? return null) ?? return null;
+    return if (hi < lo) null else (hi - lo) as u64;
+}
+
+// xs[0..4].*：拷出来当数组（2026-12-26 自己定的，同 Zig）；切的时候照常查界
+fn array_from(b: *Body, s: *hir.Expr, len: u64, at: ast.Span) *hir.Expr {
+    const tt = b.tt();
+    const st = s.ty.data.slice;
+    const first = mk(b, tt.pointer(st.elem, st.is_const, true, false), at, .{ .cast = .{
+        .kind = .slice_ptr,
+        .value = s
+    } });
+    const arr = tt.array(st.elem, len);
+    const whole = mk(b, tt.pointer(arr, st.is_const, false, false), at, .{ .cast = .{
+        .kind = .ptr_cast,
+        .value = first
+    } });
+    return mk(b, arr, at, .{ .deref = whole });
+}
+
 fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
     var base = check(b, se.base, null);
     if (is_err(base.ty)) {
@@ -2987,6 +3037,30 @@ fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
     return mk_at(b, to, e.span, .{ .float_bits = bits });
 }
 
+// 结构体里第一个一定要给的字段（没有默认值的）；都有默认值就是第一个
+fn first_needed(t: *const Type) []const u8 {
+    const fields = t.data.struct_.fields.items;
+    for *f in fields { if (f.default == null and f.late == 0) return f.name; }
+    return if (fields.len == 0) "x" else fields[0].name;
+}
+
+// t 上从数造出一个来的函数：.from_ms(…)、.from_secs(…)；没有是空的
+fn made_from(b: *Body, t: *Type) []const u8 {
+    const nd = t.named() ?? return "";
+    var names: RawList([]const u8) = .{};
+    defer names.deinit(b.al());
+    for e in nd.methods {
+        if (e.key.starts_with("from_") and !ast.receives(e.value.decl, nd.display)) names.push(b.al(), e.key);
+    }
+    if (names.items.len == 0) return "";
+    names.items.sort();
+    var out: []const u8 = "";
+    for n in names.items[0..#min(3, names.items.len)] {
+        out = fmt.alloc_print(b.al(), $"{out}{if (out.len == 0) "" else ", "}'.{n}(…)'");
+    }
+    return fmt.alloc_print(b.al(), $" (make one with {out})");
+}
+
 pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     const ns = tname_pair(b, to, e.ty);
     b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{mismatch_hint(b, e, to)}"));
@@ -3077,6 +3151,12 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
     if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
     if (from.is_numeric() and to.is_numeric()) return " (convert with 'as')";
+    if (from.is_numeric() and to.data == .struct_) return made_from(b, to); // thread.sleep(10)
+    if (to.data == .array and from.data == .slice and to.data.array.elem == from.data.slice.elem) // .magic = bytes[0..4]
+        return fmt.alloc_print(
+            b.al(),
+            $" (a slice whose length is known is copied into an array with '.*': 'xs[0..{to.data.array.len}].*')"
+        );
     const text = b.x.c.span_text(e.span);
     // 要接口的值、给了满足它的东西：转成接口值要显式写 as，而且是从指针转（接口值指着那个东西，不存一份）；不满足的说差在哪
     if (to.data == .interface_) {
@@ -3302,6 +3382,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             return mk_at(b, to, e.span, .{ .err_wrap_ok = inner });
         },
         .optional => |elem| {
+            if (from == elem) return mk_at(b, to, e.span, .{ .opt_wrap = e }); // ?T → ??T（容器里放可选的值：RawList(?T).pop）
             if (from.data == .optional) { // ?*T → ?*const T、?[]u8 → ?[]const u8（表示一样）
                 if (types.can_requalify(from.data.optional, elem)) return cast_to(b, e, to, .slice_to_const);
                 return mismatch(b, e, to);
@@ -3499,6 +3580,20 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
             $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (one character is written with single quotes: {quoted}; double quotes are a string)"
         );
         member_fix(b, one, if (one == y.*) ta else tb);
+        return false;
+    }
+    if (ta.is_int() and tb.is_float() or ta.is_float() and tb.is_int()) { // total / n：整数那边转成浮点
+        const n = if (ta.is_int()) x.* else y.*;
+        const old = b.x.c.span_text(n.span);
+        const plain = old.index_of(" ") == null;
+        const new = fmt.alloc_print(
+            b.al(), $"{if (plain) "" else "("}{old}{if (plain) "" else ")"} as {tname(b, if (ta.is_int()) tb else ta)}"
+        );
+        rep(
+            b, "S002", op_span,
+            $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (convert the integer: '{new}')"
+        );
+        if (old.len != 0) b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         return false;
     }
     rep(b, "S002", op_span, $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)}");

@@ -303,6 +303,7 @@ float h = size.h;
 ```
 
 - 只解构结构体的具名字段；没写的字段不管。`..rest`（剩下的字段成一个新类型）要在解构的地方造类型，不做；真要那个类型，写类型函数 `Omit(T, …)`（第 16.2 节）。
+- 长度编译期就知道的切片后面写 `.*` 拷成数组：`const magic: [4]u8 = bytes[0..4].*;`、`xs[i..][0..4].*`（2026-12-26 自己定的，同 Zig；切的时候照常查界）。
 - 位置元组按位置解构：`const .{ n, name } = pair;`（不带点，第 5.3 节）；长度写在类型里的数组一样（2026-12-26 自己定的，同 Zig）：
   `const .{ x, y, w, h } = rect;`（`[4]f32`）、`for .{ lo, hi } in ranges`，个数要对上，`_` 不要那一个。
 - 可以套：`const .{ .pos = .{ .x, .y }, .size } = rect;`。右边是变量（和它的字段、元素）时直接读，别的先存进临时变量（只算一次）。
@@ -391,6 +392,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@allow(.unused, .naming)` | 任何声明、import、test、字段、局部变量、循环 | 它管的那一段不报这几种警告（种类同 `package.jsonc` 的 `"warnings"`，[build.md](build.md) 第 4.5 节）；不生成东西 |
 | `@align(64)` | 结构体、字段（写在类型后面：`b: u32 @align(64)`）、变量 | 变量是 `align 64`；字段、结构体同 C 的 `alignas`（前面补到对齐、整个按它对齐、大小补到它的倍数），IR 里在那个字段（或结构体的最前面）放一个零长的 `[0 x <64 x i8>]`——大小 0、对齐 64，LLVM 自己的布局就对上了（第六批，自己定的；目标的 DataLayout 给那个长度的向量写了别的对齐时换成没写明的 `<3n/4 x i8>`：s390x 的 128 位向量按 8）；参数是编译期算得出的 2 的幂，泛型里可以按实参写（`@align(#size_of(T))`：8 字节的原子要 8 对齐，i386 上 u64 照 C 只按 4）；和 packed struct、`@layout(.packed)` 不混 |
 | `@like(T)` | `$T` 的参数（写在名字前面：`@like(User) sets: $S`） | 交给它的 `.{ … }` 照 `T` 的同名字段定类型：`db.from(User).where(…).set(.{ .age = 7, .mode = .off, .note = null })` 不用写 `7 as u8`；`T` 里没有的字段在调用处报 S012。`$S` 还是只有写了的那几个字段的结构体，套着的 `.{ … }` 也一样（`.addr = .{ .city = "z" }` 只带 `city`；要整个的写 `Addr{ … }`）；`T` 能用类型的参数和前面的实参；交变量时照变量的类型（2026-12-22，自己定的：ORM 的 `set`、库里“只给一部分字段”的参数要它）。用例 `run/like_param` |
+| `@arena` | 类型是 `mem.Allocator` 的字段、参数，返回它的函数；只放内存的 `deinit` | 说这个分配器要的内存最后一起放（区）：全用它要内存的容器没 `deinit` 不报 S106（2026-12-26 自己定的；`mem.Arena`、`mem.FixedBuffer` 的 `allocator()` 不用标） |
 | `@releases` | 方法 | 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算） |
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
 | `@layout(.std430)` / `@layout(.std140)` / `@layout(.scalar)` | 结构体 | 按 GPU 缓冲的规则排（同 GLSL；用户 2026-12-11 点名要修“`Vec3` 加 `f32` 我们这边 32 字节、着色器那边 16 字节”）：标量按自己的大小对齐，两个分量的向量按 2 倍、三四个分量的按 4 倍，`Vec3` 只占 12 字节、后面的 `f32` 接上；矩阵按列向量排、数组的步长是元素按对齐取整，std140 另把数组和结构体的对齐取整到 16。我们这边的样子要和 GPU 上的一样才收（`bool` 写 `u32`、std140 的数组写 `#Vector(4, …)`、三行的矩阵写四行；套的结构体也要同样的 `@layout`），所以整块拷给 GPU 就对上。IR 里是带补齐字节的结构体，三个分量的向量按 `[3 x T]` 放。`.scalar`（`VK_EXT_scalar_block_layout`）没做：它的对齐比 LLVM 的自然对齐小，要另一套读写。`.scalar` 是 Vulkan 的标量块布局（`VK_EXT_scalar_block_layout`，1.2 起是核心特性；Slang 的 `-fvk-use-scalar-layout`）：向量、矩阵只按分量对齐、紧排（`Vec4` 也能接在 4 字节处），IR 里这些字段按分量的数组放 |

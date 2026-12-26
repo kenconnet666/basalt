@@ -243,6 +243,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                             .{ .unit = at.unit, .begin = at.begin, .end = b.at(n.span).end },
                             "len"
                         );
+                } else if (spelling.on_iterator(t, f.name)) |how| {
+                    rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
                 } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
                     rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
                 } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |how| {
@@ -329,7 +331,9 @@ pub fn call_builtin_method(
     const sf = s.func ?? return call_failed(b, n, c);
     const ssig = sf.ty ?? return call_failed(b, n, c);
     if (ssig.data.function.params.len == 0) return call_failed(b, n, c);
-    return call_direct(b, n, sf, coerce(b, recv, ssig.data.function.params[0]), c);
+    const self = coerce(b, recv, ssig.data.function.params[0]);
+    if (is_err(self.ty)) return call_failed(b, n, c); // 说过了（只读的切片上调要改它的）：别再接着说结果的类型不对
+    return call_direct(b, n, sf, self, c);
 }
 
 // 内建类型的方法的接收者：切片原样；指向数组的指针、能取地址的数组变成整个数组的切片；别的不是
@@ -520,6 +524,18 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
         return null;
     }
     if (!sp.is_const and !is_mutable(base)) {
+        if (base.data == .local and loop_item(b.x.c, base.data.local.span)) { // for t in xs { t.join(); }：t 是那一项的拷贝
+            const l = base.data.local;
+            rep(
+                b, "S009", at,
+                $"'{what}' changes self (takes *{shown}), and '{l.name}' is the loop's item (a copy): loop over pointers, 'for *{l.name} in …'"
+            );
+            b.x.c.fix(
+                fmt.alloc_print(b.al(), $"write 'for *{l.name} in'"),
+                .{ .unit = l.span.unit, .begin = l.span.begin, .end = l.span.begin }, "*"
+            );
+            return null;
+        }
         rep(b, "S009", at, $"'{what}' changes self (takes *{shown}); declare the variable with 'var'");
         return null;
     }
@@ -669,14 +685,22 @@ fn unwrap_elsewhere(b: *Body, n: *ast.Node, base: *hir.Expr, f: ast.FieldExpr, c
 }
 
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a）。first：前面不用写的（self）有几个
-fn param_names(b: *Body, ps: []const ast.Param, first: usize) []const u8 {
+fn param_names(b: *Body, ps: []const ast.Param, first: usize, got: usize) []const u8 {
     if (ps.len <= first) return "";
+    // io.read_file(a, path)、process.run(a, …)：少的多半是最前面那个 Io
+    const t = ps[first].ty;
+    const io_first = if (t) |x| (switch (x.data) { .ident => |n| n, .field => |f| f.name, else => "" }) == "Io"
+        else false;
+    var needed: usize = 0;
+    for p in ps[first..] { if (p.value == null) needed += 1; }
+    const where = if (io_first and got < needed)
+        fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first") else "";
     var names: []const u8 = "";
     for p in ps[first..] {
         if (p.name.len == 0) return "";
         names = if (names.len == 0) p.name else fmt.alloc_print(b.al(), $"{names}, {p.name}");
     }
-    return fmt.alloc_print(b.al(), $": its parameters are ({names})");
+    return fmt.alloc_print(b.al(), $": its parameters are ({names}){where}");
 }
 
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
@@ -708,7 +732,7 @@ fn call_fn(
         const plural = if (want == 1) "" else "s";
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func.decl.params, first)}"
+            $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func.decl.params, first, args.len)}"
         );
         skip_args(b, args, params[first..]);
         return error_expr(b, n.span);
@@ -908,6 +932,20 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
     }
 }
 
+// 多给了实参：旁边有个名字多一截（_by、_with）、正好收这么多的（xs.sort(|x, y| => …) 是 sort_by），说它
+fn taking(b: *Body, m: *Checker, owner: ?*Type, name: []const u8, n: usize) []const u8 {
+    for tail in ([_][]const u8{ "_by", "_with" }) {
+        const other = fmt.alloc_print(b.al(), $"{name}{tail}");
+        const decl: ?*const ast.FnDecl = if (owner) |t| (if (method_of(b.x.c.w, t, other)) |x| x.decl
+            else if (t.named()) |nd| nd.generic_fns.get(other) else null)
+            else if (m.syms.get(other)) |i| (if (m.symbols.items[i].decl) |d| (if (d.data is .fn_decl f) f else null)
+                else null)
+            else null;
+        if (decl) |d| if (d.params.len == n) return fmt.alloc_print(b.al(), $"; the one that takes them is '{other}'");
+    }
+    return "";
+}
+
 // 泛型函数的调用：实参在这里查（字面量不落地、.{ … } 和 lambda 等实例的参数类型定了再查），推断和实例在模板所在的模块里；
 // owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x
 fn generic_call(
@@ -929,12 +967,15 @@ fn generic_call(
     }
     const first: usize = if (self_arg != null) 1 else 0;
     if (c.args.len + first > f.params.len) {
-        rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}");
+        rep(
+            b, "S010", n.span,
+            $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}{taking(b, &w.mods[unit], owner, f.name, c.args.len + first)}"
+        );
         return call_failed(b, n, c);
     }
     for p in f.params[#min(c.args.len + first, f.params.len)..] { // 少写了（没有默认值的）：不等到推不出类型再说
         if (p.value != null) continue;
-        const names = param_names(b, f.params, first);
+        const names = param_names(b, f.params, first, c.args.len);
         rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}{names}");
         return call_failed(b, n, c);
     }
@@ -1770,7 +1811,7 @@ fn lambda_with(
 // ---------------------------------------------------------------- #fn_box / #fn_free（syntax.md 第 13.3 节）
 
 // std.core.mem 的 Allocator（接口）；没 import 时是空的
-fn mem_allocator(w: *World) ?*Type {
+pub fn mem_allocator(w: *World) ?*Type {
     const s = std_decl(w, "std.core.mem", "Allocator") ?? return null;
     const t = s.ty ?? return null;
     return if (s.kind == .type and t.data == .interface_) t else null;
@@ -2177,9 +2218,11 @@ pub fn paste_call(
     for p in f.params[#min(total, f.params.len)..] { missing_ok = missing_ok and p.value != null; }
     if (!missing_ok) {
         if (format_call(b, n, func, c)) return error_expr(b, n.span);
+        const empty = if (total == self_n and rparams.items.len == self_n + 1 and func.comptime_only)
+            fmt.alloc_print(b.al(), $"; with nothing to say it's '{f.name}(\"\")'") else ""; // io.println()
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}{param_names(b, func.decl.params, self_n)}"
+            $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}{param_names(b, func.decl.params, self_n, total - self_n)}{empty}"
         );
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);
@@ -2238,6 +2281,17 @@ pub fn paste_call(
                         .{ .span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, .text = "$\"{" },
                         .{ .span = .{ .unit = at.unit, .begin = at.end, .end = at.end }, .text = "}\"" }
                     });
+                } else if (v.ty.data == .error_union and types.is_string(v.ty.data.error_union.payload)) { // io.println(json.pretty(…))
+                    rep(
+                        b, "S002", a.span,
+                        $"this takes a string or an interpolated string, found {tname(b, v.ty)}: it may be an error, so put 'try' in front (hands the error on) or handle it with 'catch'"
+                    );
+                    const at = b.at(a.span);
+                    b.x.c.guess(
+                        "write 'try' in front",
+                        .{ .unit = at.unit, .begin = at.begin, .end = at.begin },
+                        "try "
+                    );
                 } else {
                     rep(b, "S002", a.span, $"this takes a string or an interpolated string, found {tname(b, v.ty)}");
                 }

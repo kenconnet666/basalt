@@ -72,8 +72,10 @@ pub const Random = struct {
         return #trunc(u64, m >> 64);
     }
 
-    /// [lo, hi) 里均匀的一个整数（不超过 64 位）；hi <= lo 时给 lo
+    /// [lo, hi) 里均匀的一个数：整数（不超过 64 位）、浮点；整数 hi <= lo 时给 lo
     pub fn range(self: *Random, T: type, lo: T, hi: T) T {
+        if (comptime #type_kind(T) == .float) // [lo, hi)：浮点的
+            return lo + (if (T == f64) self.float() else self.float32() as T) * (hi - lo);
         const bits = comptime #bits(T);
         if (comptime bits > 64) #compile_error("Random.range: at most 64 bits (take two 'int(u64)' for more)");
         if (hi <= lo) return lo;
@@ -221,6 +223,17 @@ test "浮点：[0, 1)，平均在一半上下；正态的均值、方差对得�
     }
     try #expect(#abs(mean / 20000) < 0.03 and #abs(square / 20000 - 1) < 0.05);
     try #expect(!r.chance(0) and r.chance(1));
+}
+
+test "浮点的范围：落在 [lo, hi) 里，平均在中间" {
+    var r = Random.init(3);
+    var sum: f64 = 0;
+    for _ in [0..4000) {
+        const x = r.range(f32, -2, 6);
+        try #expect(x >= -2 and x < 6);
+        sum += x;
+    }
+    try #expect(#abs(sum / 4000 - 2) < 0.2 and r.range(f64, 1, 2) >= 1);
 }
 
 test "打乱、挑一个、填字节、分出不重叠的一串" {
