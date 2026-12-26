@@ -179,7 +179,9 @@ export fn bs_test_invoke(
     context.context_switch(&r.back, r.sp.!);
     running = null;
     if (context.context_limit(r.sp)) |limit| stack.limit = limit; // Windows：用到哪提交到哪
-    bs_stack_free(&stack);
+    // panic 了的跳过了清理：它起的线程可能还在跑、用着这个栈上的东西，栈就留着（同它没还的内存块，test_alloc.bsl）。
+    // 收走的话那些线程踩空、整个进程跟着崩，别的测试的结果也没了（2026-12-26 界面库的 IDE 测试撞上）。模糊测试一个输入一次，照收
+    if (!r.panicked or data != null) bs_stack_free(&stack);
     if (r.panicked) bs_co_after_panic(); // 那个协程没跑完（跳过了清理）：当前协程清掉
     err.* = r.err;
     return r.panicked;
@@ -194,9 +196,26 @@ fn test_abort() void {
     context.context_switch(&dead, r.back.!);
 }
 
-// 这个线程上正在跑的测试的名字（崩溃处理打出来）
+var active: ?*Runner = null; // 正在跑的运行器：崩在别的线程上时列出跑着的几个
+var running_list: [512]u8 = #zero([512]u8);
+
+// 这个线程上正在跑的测试的名字（崩溃处理打出来）。崩的是测试起的线程、后台的线程：说不准是谁起的，跑着的几个都列出来
 fn test_name() ?[*:0]const u8 {
-    return running_name;
+    if (running_name) |name| return name;
+    const r = active ?? return null;
+    var n: usize = 0;
+    for *j in r.jobs { // 正在出事，不拿锁：名字从头到尾都在，读到刚跑完的只是多列一个
+        if (#atomic_load(&j.started, .acquire) == 0 or j.done) continue;
+        const sep = if (n == 0) "" else "\" or \"";
+        if (n + sep.len + j.name.len >= running_list.len) break;
+        mem.copy(running_list[n..][0..sep.len], sep);
+        n += sep.len;
+        mem.copy(running_list[n..][0..j.name.len], j.name);
+        n += j.name.len;
+    }
+    if (n == 0) return null;
+    running_list[n] = 0;
+    return &running_list as [*:0]const u8;
 }
 
 // 保留 BsTest 的 ABI 和两个状态位。异常跨过了测试体的清理，回收剩余块但不再报泄漏。
@@ -586,6 +605,8 @@ export fn bs_test_main(
         .error_names,
         .timeout_s
     };
+    active = &r;
+    defer active = null;
     const debugging = bs_debugger_present();
     if (debugging) threads = 1; // 调试器挂着：断点、单步都在主线程上
     var dog: ?thread.Thread(void) = if (debugging) null

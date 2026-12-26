@@ -1503,7 +1503,33 @@ fn not_a_union(b: *Body, n: *ast.Node, t: *Type, item: *ast.Node) void {
     b.x.c.fix(fmt.alloc_print(b.al(), $"write '{op}'"), gap, fmt.alloc_print(b.al(), $" {op} "));
 }
 
+/// 带标签的联合（union(enum)，不是 A | B）
+pub fn tagged_union(t: *Type) bool {
+    return t.data == .union_ and !t.data.union_.choice and t.data.union_.tag != null;
+}
+
+/// “?U 的 o 有值”：写成 != null 那样，后面的收窄（assume_choice）认得
+pub fn has_value(b: *Body, o: *hir.Expr, span: ast.Span) *hir.Expr {
+    const bool_t = b.tt().bool_t;
+    return mk(b, bool_t, span, .{ .compare = .{
+        .op = .ne,
+        .lhs = mk(b, bool_t, span, .{ .opt_has = o }),
+        .rhs = mk(b, bool_t, span, .{ .bool_ = false })
+    } });
+}
+
 fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hir.CmpOp) *hir.Expr {
+    if (value.ty.data == .optional and item.data == .enum_lit and tagged_union(value.ty.data.optional)) { // ?U：没有值的不是
+        const pre = new_block(b, n.span);
+        const o = hoist(b, value, pre, "__opt");
+        const v = mk_at(b, value.ty.data.optional, value.span, .{ .opt_value = .{ .opt = o, .checked = false } });
+        const same = choice_test(b, n, v, item, op);
+        if (is_err(same.ty)) return same;
+        const both = mk(b, b.tt().bool_t, n.span, .{ .logical = .{
+            .is_and = true, .lhs = has_value(b, o, n.span), .rhs = same
+        } });
+        return if (pre.stmts.items.len == 0) both else with_pre(b, pre, both, n.span);
+    }
     if (value.ty.data == .union_
             and !value.ty.data.union_.choice
             and value.ty.data.union_.tag != null

@@ -243,6 +243,7 @@ const Parser = struct {
     unbalanced: bool = false, // 括号配不上，也补不好
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
     in_type: bool = false, // 正在解析一个类型：后面的 ? 留给 foreign_suffix 说（T? 是别的语言的可空类型，不是 f()?）
+    in_bars: bool = false, // 在 lambda 的 |参数| 里
     stmt_from: usize = 0, // 正在解析的语句 / 顶层声明从哪个记号起
     broken: RawList(Span) = .{}, // 同 Module.broken
     keywords: RawList(Span) = .{},
@@ -2672,7 +2673,9 @@ const Parser = struct {
     // Fn(A, B) R / fn (A, B) R
     fn fn_type(self: *Parser, closure: bool) *Node {
         const start = self.pos;
+        const bars = self.in_bars;
         _ = self.advance(); // Fn / fn
+        self.in_bars = false; // 括号里的 | 照旧是“几种之一”
         var ps = List(*Node).init(self.a);
         _ = self.expect(.l_paren);
         while (self.cur() != .r_paren and self.cur() != .eof) {
@@ -2680,6 +2683,7 @@ const Parser = struct {
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_paren);
+        self.in_bars = bars;
         const ptypes = ps.to_owned_slice();
         if (self.cur() == .minus and self.peek(1) == .gt and self.glued(self.pos)) { // Fn(i32) -> i32
             const arrow = self.pos;
@@ -2691,7 +2695,7 @@ const Parser = struct {
                 .{ .title = "remove the '->'", .begin = self.t[arrow].begin, .end = self.cur_span().begin, .text = "" }
             );
         }
-        const ret = self.declared_type();
+        const ret = if (self.in_bars) self.type_expr() else self.declared_type(); // |f: *fn (A) R| 的 | 是参数写完了，不是 R | …
         return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure } });
     }
 
@@ -2733,6 +2737,9 @@ const Parser = struct {
     fn lambda_params(self: *Parser) []LambdaParam {
         var ps = List(LambdaParam).init(self.a);
         if (self.accept(.pipe2)) return &.{};
+        const outer = self.in_bars;
+        self.in_bars = true;
+        defer self.in_bars = outer;
         _ = self.expect(.pipe);
         while (self.cur() != .pipe and self.cur() != .eof) {
             const c = mem.create(self.a, Capture);

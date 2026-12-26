@@ -8,6 +8,7 @@
     xs.push(al, 1);
 
 认得出是区里的：Arena / FixedBuffer 的 allocator()，存着它的 const，标了 @arena 的字段、参数、返回分配器的函数。
+带着一个 @arena 分配器的上下文（界面库的 Cx）和 &xs 一起交出去，也算拿区里的（2026-12-26）：walk(c, tree, &xs)。
 同一个变量也拿别的分配器要过内存、或者类型里还有不是内存的（文件、线程）：照旧报。
 *//
 import basalt.syntax.ast;
@@ -48,6 +49,7 @@ pub fn note_call(b: *Body, e: *hir.Expr) void {
         return;
     }
     if (e.data != .call) return;
+    const w = b.x.c.w;
     const args = e.data.call.args;
     if (args.len < 2) return;
     for x in args[1..] { // fill(al, &xs)：交出去让人往里放的，也是拿这次给的分配器要
@@ -55,6 +57,7 @@ pub fn note_call(b: *Body, e: *hir.Expr) void {
         const inner = x.data.addr_of;
         const l = if (inner.data == .local) inner.data.local else b.captured_source(inner) ?? continue;
         feed(b, l, args);
+        if (!l.fed_other) for y in args { l.fed_arena = l.fed_arena or carries_region(w, y.ty); }
     }
     const self = if (args[0].data is .addr_of x) x else args[0];
     const l = if (self.data == .local) self.data.local else b.captured_source(self) ?? return; // lambda 里用外面的
@@ -74,6 +77,15 @@ pub fn note_init(b: *Body, l: *hir.Local, init: *hir.Expr) void {
         },
         else => {},
     }
+}
+
+// 带着区的分配器的上下文：（指向）一个结构体，里面有标了 @arena 的分配器字段
+fn carries_region(w: *World, t: *Type) bool {
+    const own = if (t.data is .pointer p) p.elem else t;
+    if (own.data != .struct_) return false;
+    const want = mem_allocator(w);
+    for f in own.data.struct_.fields.items { if (f.arena and f.ty == want) return true; }
+    return false;
 }
 
 fn feed(b: *Body, l: *hir.Local, xs: []const *hir.Expr) void {

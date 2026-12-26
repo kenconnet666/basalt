@@ -2518,6 +2518,31 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
 pub fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr) ?*hir.Expr {
     const bin = cond.data.binary;
     const value = before_narrowing(check_optional(b, bin.lhs));
+    if (value.ty.data == .optional and bin.rhs.data == .enum_lit and tagged_union(value.ty.data.optional)) {
+        // ?U：v is .名字 x，没有值的不是
+        const ty = value.ty.data.optional;
+        var at: u32 = 0;
+        const which = tagged_variant(b, ty, bin.rhs, &at) ?? return null;
+        const u = ty.data.union_;
+        if (u.variants.items[at].payload.data == .void_) {
+            rep(b, "S002", c.span, $"'.{bin.rhs.data.enum_lit}' carries no value to bind");
+            return null;
+        }
+        const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
+        pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value));
+        const inner = || => mk(b, ty, bin.lhs.span, .{ .opt_value = .{
+            .opt = local_ref(b, tmp, bin.lhs.span), .checked = false
+        } });
+        payload.* = mk(b, u.variants.items[at].payload, c.span, .{ .payload = .{
+            .base = inner(), .variant = at, .checked = false
+        } });
+        const tag = mk(b, u.tag.!, bin.lhs.span, .{ .tag_of = inner() });
+        return mk(b, b.tt().bool_t, cond.span, .{ .logical = .{
+            .is_and = true,
+            .lhs = has_value(b, local_ref(b, tmp, bin.lhs.span), cond.span),
+            .rhs = mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } })
+        } });
+    }
     if (value.ty.data == .optional) {
         const want = resolve_type(b.ctx(), bin.rhs);
         if (want != value.ty.data.optional and !is_err(want))
