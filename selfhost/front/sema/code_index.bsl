@@ -671,7 +671,7 @@ pub fn is_placeholder_type(t: *Type) bool {
     return placeholder_named(t);
 }
 
-fn placeholder_named(t: *const Type) bool {
+pub fn placeholder_named(t: *const Type) bool {
     if (t.distinct_name) |d| return d.name.index_of(".<") != null;
     if (t.data != .struct_) return false;
     const name = t.data.struct_.named.name;
@@ -701,10 +701,10 @@ pub fn index_guessed_local(b: *Body, use: ast.Span, l: *hir.Local) void {
 }
 
 // 占位的类型实例里算不出来的常量（pub const Entity = S.Entity;，S 是占位的）写在类型的位置上：暂定登记到它的声明。
-// 只在给没人用的泛型造占位实例的那几轮里（World.guessing）；登记了是 true
+// 只在给没人用的泛型造占位实例的那几轮里（World.guessing）；是这种是 true
 pub fn index_guessed_alias(c: *Checker, use: Span, s: *Symbol) bool {
-    const ix = c.w.opts.index ?? return false;
     if (!c.w.guessing or s.kind == .type or s.kind == .ctor or s.span.end <= s.span.begin) return false;
+    const ix = c.w.opts.index ?? return true;
     const was = ix.tentative;
     ix.tentative = true;
     defer ix.tentative = was;
@@ -1849,7 +1849,7 @@ fn members_of(m: *Checker, t: *Type, depth: u32) void {
 // 编译期的整数给 1、布尔给 false、枚举给第一个成员、字符串给空的，别的类型给它的 undefined 常量。
 // 照 rust-analyzer 拿占位类型查泛型体的做法；不同的是 basalt 的泛型不写约束，
 // 占位的类型参数（显示成参数名 K、V）只能猜它的样子：泛型函数各造两份——没有字段的结构体（#type_kind(T) == .struct_ 那一支、存取拷贝）
-// 和数（#bits(T)、比较、算术那一支），索引取两份的并集。用到猜不中的地方必然报错，这些实例里报的错 check_world 都丢掉，只要索引
+// 和数（#bits(T)、比较、算术那一支），索引取两份的并集。用到猜不中的地方必然报错，这些实例里报的错只留跟类型参数无关的（guesses.bsl）
 
 // 占位的类型参数的样子
 const Shape = enum { struct_, number };
@@ -1857,6 +1857,7 @@ const both_shapes = [_]Shape{ .struct_, .number };
 
 fn placeholder_type(c: *Checker, name: []const u8, shape: Shape) *Type {
     c.placeholders += 1;
+    _ = c.w.guess_names.put(c.al(), name);
     const full = fmt.alloc_print(c.al(), $"{c.src().prefix}.<{name}#{c.placeholders}>");
     if (shape == .number) return c.w.types.make_distinct(c.w.types.int_t(64, true, false), full, name);
     const t = c.w.types.new_struct();
@@ -1890,7 +1891,7 @@ fn placeholder_value(x: resolve.Ctx, p: ast.Param, shape: Shape) ?hir.Value {
             .v = en.members.items[0].value as i128,
             .ty = t
         } }
-            else null, // comptime order: Order：给第一个成员
+            else undef_value(x, t), // comptime order: Order：给第一个成员；一个都没有（占位的类型的 Field(P)）也要认得这个名字
         .slice => |sl| if (sl.elem.data == .int) hir.Value{ .str = .{ .text = "" } } else undef_value(x, t),
         else => undef_value(x, t),
     };
@@ -1948,6 +1949,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
         if (env.contains(v) or ints.items.contains(v)) continue;
         if (nums.items.contains(v)) {
             m.placeholders += 1;
+            _ = m.w.guess_names.put(a, v);
             env.put(a, v, .{ .ty = m.w.types.make_distinct(
                 m.w.types.f32_t(), fmt.alloc_print(a, $"{m.src().prefix}.<{v}#{m.placeholders}>"), v
             ) });

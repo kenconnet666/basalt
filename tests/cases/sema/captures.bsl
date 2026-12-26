@@ -35,7 +35,7 @@ fn apply(v: Vec2, g: Fn(Vec2) i32) i32 {
 
 // 模式：捕获、lambda 的参数和解构同一套检查
 fn patterns(ps: []const Vec2) void {
-    for .{ a, b } in ps { // #error(S002): '.{ a, b }' destructures a tuple, found Vec2
+    for .{ a, b } in ps { // #error(S002): '.{ a, b }' destructures a tuple or an array, found Vec2
         _ = a + b;
     }
     for .{ .x, .w }, i in ps, [0..) { // #error(S012): has no field 'w'

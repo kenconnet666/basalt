@@ -251,8 +251,8 @@ def check_expansion(compiler, root, release):
     frames = re.split(r"breakpoint \d+, ", stop)[1:]
     require(len(frames) == 2 and "exited with code 0" in stop, stop)
     nested, resumed = frames
-    require(re.search(rf"#0 sum_parts .*reference\.bsl:{stop_at} \[inlined\]\n"
-                      rf"#1 pass_parts .*reference\.bsl:{inner} \[inlined\]\n"
+    require(re.search(rf"#0 expansion\.reference\.sum_parts .*reference\.bsl:{stop_at} \[inlined\]\n"
+                      rf"#1 expansion\.reference\.pass_parts .*reference\.bsl:{inner} \[inlined\]\n"
                       rf"#2 expansion\.expanded .*expansion\.bsl:{sites[0]}\b", nested), nested)
     require(nested.count("local seed: u32 = 11") == 2 and "param seed: u32 = 10" in nested, nested)
     require("local first:" not in nested and "local a:" not in nested, nested)

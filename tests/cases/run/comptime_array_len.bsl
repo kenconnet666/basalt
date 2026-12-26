@@ -4,7 +4,7 @@
 import std.io;
 
 const Pk = struct {};
-const UR = struct { @Pk user_id: i64, @Pk role_id: i64, x: i32 };
+const Ur = struct { @Pk user_id: i64, @Pk role_id: i64, x: i32 };
 
 fn count_pk(E: type) usize {
     var n: usize = 0;
@@ -39,5 +39,5 @@ fn outer(E: type, key: KeyOf(E)) i64 {
 }
 
 pub fn main() void {
-    io.println($"{outer(UR, .{ .user_id = 1, .role_id = 2 })}");
+    io.println($"{outer(Ur, .{ .user_id = 1, .role_id = 2 })}");
 }

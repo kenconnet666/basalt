@@ -105,7 +105,10 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
     var expects: RawList(Expect) = .{};
     parse_expects(al, text, &expects);
     var tt = TypeTable.init(al);
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .target = p.target } };
+    // 照 basalt check：没人用的泛型也查
+    var w = World{
+        .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .target = p.target, .unused_generics = true }
+    };
     w.setup();
     check_world(&w);
     w.settle_diags();

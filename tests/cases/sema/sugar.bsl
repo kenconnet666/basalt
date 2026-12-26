@@ -64,7 +64,7 @@ const Holder = struct {
 
 fn g(p: P, o: Opts, n: u32) void {
     const .{ .x, .z } = p; // #error(S012): has no field 'z'
-    const .{ a, b } = p; // #error(S002): destructures a tuple, found P
+    const .{ a, b } = p; // #error(S002): destructures a tuple or an array, found P
     const .{ .gap } = n; // #error(S002): only a struct can be destructured
     const q: P = .{ .x = 1, ..p }; // #error(S002): goes first
     const r: P = .{ ..o, .x = 1 }; // #error(S002): must be the same type

@@ -13,6 +13,7 @@ import ..load;
 import basalt.platform.target as platform;
 import .code_index;
 import .eval;
+import .guesses;
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word};
 import .types;
@@ -203,6 +204,7 @@ pub const Options = struct {
     cpu: ?platform.Cpu = null, // --cpu= 的档（空的是目标的默认档）：#lanes 的宽度、#cpu_supports 在检查时就知道的那些
     index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
     probe: ?*code_index.Probe = null, // LSP 的补全：记下探针处能写的名字
+    unused_generics: bool = false, // basalt check：没人实例化的泛型也查一遍，报跟类型参数无关的错（guesses.bsl；LSP 总查）
     // LSP：别的线程置上时尽早停下（文档又改了：这份分析作废，用的人看 World.cancelled 别装它）。同 rust-analyzer 的取消
     cancel: ?*const bool = null,
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
@@ -274,9 +276,9 @@ pub fn check_world(w: *World) void {
     // 有错误（语法的也算）时不查：坏掉的函数体里“没有会出错的地方”是假的，沿着调用还会带到别的函数；
     // 这条警告带改法（去掉 !），basalt fix 会照着把对的签名改坏
     if (w.errors == 0 and w.prog.diags.items.len == 0) check_infallible(w);
-    // LSP：没人实例化的泛型按占位的类型参数再查一遍（code_index.bsl 的 instantiate_unused），只要索引，报的错丢掉。
-    // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
-    if (w.opts.index != null or w.opts.probe != null) {
+    // LSP、basalt check：没人实例化的泛型按占位的类型参数再查一遍（code_index.bsl 的 instantiate_unused），要索引和跟类型参数无关的错
+    //（guesses.bsl 挑），别的错丢掉。一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
+    if (w.opts.index != null or w.opts.probe != null or w.opts.unused_generics) {
         const mark = w.mark();
         for *m in w.mods { code_index.resolve_unused_members(m); } // 类型里没人用到的 const / var 也解析（声明处着色、悬停）
         drain(w);
@@ -294,10 +296,12 @@ pub fn check_world(w: *World) void {
             }
             drain(w);
         }
-        code_index.index_impls(w); // 接口的实现（LSP 的“转到实现”）：这里报的错同上面一样丢掉
+        guesses.keep_names(w, mark.diags);
+        code_index.index_impls(w); // 接口的实现（LSP 的“转到实现”）：这里报的错都丢掉
         if (w.opts.index) |ix| ix.settle_tentative(); // 占位实例里推不出类型的暂定登记：位置上还空着的补上
         w.rewind(mark);
     }
+    guesses.report(w);
     for *m in w.mods { finish_module(m); } // 没用到的 import、文档注释的标签、删掉的写法
     if (w.mods.len != 0) find_main(&w.mods[0]);
     if (w.opts.target.is_gpu()) gpu_live(w);
@@ -578,7 +582,10 @@ pub const World = struct {
     //（const Env = HashMap(K, Value) 写在前面、Value 经 *Expr 指回 ?*Env 时不再误报 S015）
     pending_named: RawList(*Type) = .{},
     unknown_t: ?*Type = null, // 占位实例里算不出来的类型实参（code_index.bsl 的 unknown_type）
-    guessing: bool = false, // LSP：在给没人用的泛型造占位实例的那几轮里（这时造的函数报的错都丢掉）
+    guessing: bool = false, // 在给没人用的泛型造占位实例的那几轮里（这时造的函数报的错，guesses.bsl 挑过的才留）
+    guess_names: Set([]const u8) = .{}, // 造过的占位类型显示成什么（T、K、?）：报错里提到它们的不算数
+    sure: RawList(Diag) = .{}, // 上面挑出来的，等着报
+    shadowing: u32 = 0, // 正试查走不到的分支（body.shadow_as），套了几层
     guesses_left: ?usize = null, // 那几轮里还能查几个函数体；用完就不猜了（兜底：别拖垮编辑器所在的机器）
     edits: u32 = 0, // 增量检查改过几次（update.bsl）
     borrowed: Set(u64) = .{}, // 体被调的地方读过的函数（声明的地址）：贴进去的、内联的、翻成 SQL 的——改了它，调的地方也要重查

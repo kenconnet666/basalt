@@ -1154,7 +1154,7 @@ const Handshake = struct {
         c.write_enc = true;
         const vd = finished12(H, &master, "client finished", self.transcript.items);
         var fin: [16]u8 = undefined;
-        mem.copy(fin[0..4], &.{ 20, 0, 0, 12 });
+        mem.copy(fin[0..4], &[_]u8{ 20, 0, 0, 12 });
         mem.copy(fin[4..16], &vd);
         try self.send_handshake(&fin);
         // 对面的 ChangeCipherSpec（read_record 里开读的加密）、Finished

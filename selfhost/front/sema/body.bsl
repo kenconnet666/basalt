@@ -14,6 +14,7 @@ import .types;
 import .spelling;
 import .code_index;
 import .eval;
+import .guesses;
 
 // break 和 continue 的目标是循环或带标签的 switch。
 
@@ -428,11 +429,11 @@ pub const Body = struct {
         return e.data.type_value;
     }
 
-    // 占位实例里推不出的局部（const Child = S.Entity;，S 是占位的类型）写在类型的位置上（List(Child)）：名字照样认——暂定登记到
-    // 那个局部上，类型当成错的（不另报错）。不是这种情况是 false
+    // 推不出类型的局部（占位实例里的 const Child = S.Entity;，S 是占位的类型；走不到的分支里的；初值写错了的）写在类型的位置上
+    //（List(Child)）：名字照样认——暂定登记到那个局部上，类型当成错的（不另报错）。不是这种情况是 false
     pub fn guessed_type(self: *Body, name: []const u8, use: ast.Span) bool {
         const l = self.find_local(name) ?? return false;
-        if (!l.guessed) return false;
+        if (!l.guessed and !is_err(l.ty)) return false;
         l.used = true;
         code_index.index_guessed_local(self, use, l);
         return true;
@@ -549,11 +550,13 @@ pub fn in_body(w: *World, on: bool) bool {
 }
 
 pub fn check_one(c: *Checker, func: *hir.Function) void {
+    const from = c.w.diags.items.len;
     if (c.w.guessing) func.guessed = true;
     if (c.w.guesses_left) |n| c.w.guesses_left = n -| 1;
     const was = in_body(c.w, true);
     defer _ = in_body(c.w, was);
     if (func.test_decl) |t| check_test(c, func, t) else check_body(c, func);
+    if (c.w.guessing) guesses.keep(c.w, func, from);
     reach(c.w, func); // 它用到的（依赖包里还没查的）排进各自的队列
 }
 
@@ -891,9 +894,9 @@ fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
         );
 }
 
-// const / var 声明的局部；LSP 的占位实例里推不出类型的登记成暂定的（hir.Local.guessed、CodeIndex.tentative）
+// const / var 声明的局部；占位实例（和它带出来的实例）里推不出类型的登记成暂定的（hir.Local.guessed、CodeIndex.tentative）
 fn declare_var(b: *Body, v: *ast.VarDecl, ty: *Type) *hir.Local {
-    const guessed = is_err(ty) and in_placeholder(b);
+    const guessed = is_err(ty) and (b.x.c.w.guessing or in_placeholder(b));
     const was_t = if (guessed) code_index.set_tentative(b.x.c, true) else false;
     const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
     if (guessed) _ = code_index.set_tentative(b.x.c, was_t);
@@ -2670,20 +2673,41 @@ fn declare_failed(b: *Body, c: *ast.Capture) void {
     }
 }
 
+// 按位置拆的有几个：元组、长度写在类型里的数组；别的是 null
+fn positions(t: *Type) ?usize {
+    return switch (t.data) {
+        .array => |x| x.len as usize,
+        .struct_ => |x| if (x.shape == .tuple) x.fields.items.len else null,
+        else => null,
+    };
+}
+
+// base（结构体、元组、数组）的第 i 个
+fn part_of(b: *Body, base: *hir.Expr, i: usize, span: ast.Span) *hir.Expr {
+    if (base.ty.data == .array) {
+        const at = mk(b, b.tt().usize_t(), span, .{ .int = i as i512 });
+        return mk(b, base.ty.data.array.elem, span, .{ .index = .{ .base, .index = at, .checked = false } });
+    }
+    return mk(b, base.ty.data.struct_.fields.items[i].ty, span, .{ .field = .{ .base, .index = i as u32 } });
+}
+
+// 指着结构体、数组的：拆它指的那个
+fn pointed(b: *Body, v: *hir.Expr) *hir.Expr {
+    if (v.ty.data != .pointer or v.ty.data.pointer.many) return v;
+    const to = v.ty.data.pointer.elem;
+    return if (to.data == .struct_ or to.data == .array) mk_at(b, to, v.span, .{ .deref = v }) else v;
+}
+
 // .{ .x, .y = w, .z = .{ … } }：值先存进隐藏变量（只算一次），再按字段一个个绑；经指针的也能拆
-// .{ a, b }（元组）：按位置一个个绑，个数要对上，_ 不要那一个；mut：var 的解构，拆出来的变量能改
+// .{ a, b }（元组、数组）：按位置一个个绑，个数要对上，_ 不要那一个；mut：var 的解构，拆出来的变量能改
 pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, mut: bool) void {
     if (c.by_ref) rep(b, "S002", c.span, $"'*' can't take a destructuring '.{{ … }}'; take '|*x|' and use 'x.field'");
     if (v == null or is_err(v.ty) or c.by_ref) {
         declare_failed(b, c);
         return;
     }
-    var base = v;
-    var t = base.ty;
-    if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .struct_) {
-        base = mk_at(b, t.data.pointer.elem, base.span, .{ .deref = base });
-        t = t.data.pointer.elem;
-    }
+    var base = pointed(b, v);
+    const t = base.ty;
     const is_struct = t.data == .struct_;
     if (c.positional) {
         var named = false;
@@ -2695,17 +2719,14 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
             declare_failed(b, c);
             return;
         }
-        if (!is_struct or t.data.struct_.shape != .tuple) {
+        const n = positions(t) ?? {
             const hint = if (is_struct) " (name the fields: '.{ .x, .y }')" else "";
-            rep(b, "S002", c.span, $"'.{{ a, b }}' destructures a tuple, found {tname(b, t)}{hint}");
+            rep(b, "S002", c.span, $"'.{{ a, b }}' destructures a tuple or an array, found {tname(b, t)}{hint}");
             declare_failed(b, c);
             return;
-        }
-        if (c.fields.len != t.data.struct_.fields.items.len) {
-            rep(
-                b, "S002", c.span,
-                $"{tname(b, t)} has {t.data.struct_.fields.items.len} elements, the pattern has {c.fields.len}"
-            );
+        };
+        if (c.fields.len != n) {
+            rep(b, "S002", c.span, $"{tname(b, t)} has {n} elements, the pattern has {c.fields.len}");
             declare_failed(b, c);
             return;
         }
@@ -2717,7 +2738,6 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
         declare_failed(b, c);
         return;
     }
-    const info = t.data.struct_;
     if (!is_place(base)) {
         const tmp = hidden_local(b, "__pat", t, c.span);
         into.stmts.push(b.al(), var_stmt(b, c.span, tmp, base));
@@ -2726,7 +2746,7 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
     for f, k in c.fields, [0..) {
         var i = k;
         if (!c.positional) {
-            const found_i = info.field_index(f.name);
+            const found_i = t.data.struct_.field_index(f.name);
             if (found_i == null) {
                 spelling.rep_like(
                     b, "S012", f.span, $"{tname(b, t)} has no field \'{f.name}'", f.name, spelling.of_field(t, f.name)
@@ -2736,7 +2756,7 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
             }
             i = found_i;
         }
-        const fv = mk(b, info.fields.items[i].ty, f.span, .{ .field = .{ .base, .index = i as u32 } });
+        const fv = part_of(b, base, i, f.span);
         if (!c.positional) member_use(b, f.span, t, f.name, f.sub == null); // .x：字段，也是绑的同名变量
         if (f.sub) |sub| {
             bind_pattern(b, sub, fv, into, mut);
@@ -2768,24 +2788,21 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     const pat = a.lhs.data.anon_init;
     var rhs = check(b, a.rhs, null);
     if (is_err(rhs.ty)) return null;
-    var t = rhs.ty;
-    if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .struct_) {
-        rhs = mk_at(b, t.data.pointer.elem, rhs.span, .{ .deref = rhs });
-        t = t.data.pointer.elem;
-    }
+    rhs = pointed(b, rhs);
+    const t = rhs.ty;
     var positional = false;
     for it in pat { positional = positional or (it.name.len == 0 and it.value.data != .enum_lit); }
-    if (t.data != .struct_ or (positional and t.data.struct_.shape != .tuple)) {
-        const what = if (positional) "'.{ a, b } = …' destructures a tuple"
+    const count = if (positional) positions(t) else null;
+    if (if (positional) count == null else t.data != .struct_) {
+        const what = if (positional) "'.{ a, b } = …' destructures a tuple or an array"
             else "'.{ .x, .y } = …' destructures a struct";
         rep(b, "S002", a.lhs.span, $"{what}, found {tname(b, t)}");
         return null;
     }
-    const info = t.data.struct_;
-    if (positional and pat.len != info.fields.items.len) {
-        rep(b, "S002", a.lhs.span, $"{tname(b, t)} has {info.fields.items.len} elements, the pattern has {pat.len}");
+    if (count) |k| if (pat.len != k) {
+        rep(b, "S002", a.lhs.span, $"{tname(b, t)} has {k} elements, the pattern has {pat.len}");
         return null;
-    }
+    };
     const blk = new_block(b, n.span);
     const tmp = hidden_local(b, "__rhs", t, a.rhs.span);
     blk.stmts.push(b.al(), var_stmt(b, a.rhs.span, tmp, rhs));
@@ -2794,7 +2811,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         var i = k;
         if (!positional) { // .lo（赋给同名的变量）、.lo = x
             const name = if (it.name.len == 0) target.data.enum_lit else it.name;
-            const found_i2 = info.field_index(name);
+            const found_i2 = t.data.struct_.field_index(name);
             if (found_i2 == null) {
                 spelling.rep_like(
                     b, "S012", target.span, $"{tname(b, t)} has no field \'{name}'", name, spelling.of_field(t, name)
@@ -2810,10 +2827,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
                 }
                 l.used = true;
                 if (!l.is_mut) rep(b, "S009", target.span, $"can't assign to '{name}': declare it with 'var'");
-                const fv = mk(b, info.fields.items[i].ty, target.span, .{ .field = .{
-                    .base = local_ref(b, tmp, a.rhs.span),
-                    .index = i as u32
-                } });
+                const fv = part_of(b, local_ref(b, tmp, a.rhs.span), i, target.span);
                 blk.stmts.push(
                     b.al(),
                     st(b, target.span, .{ .assign = .{
@@ -2833,10 +2847,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             );
             continue;
         }
-        const fv = mk(b, info.fields.items[i].ty, target.span, .{ .field = .{
-            .base = local_ref(b, tmp, a.rhs.span),
-            .index = i as u32
-        } });
+        const fv = part_of(b, local_ref(b, tmp, a.rhs.span), i, target.span);
         blk.stmts.push(b.al(), st(b, target.span, .{ .assign = .{ .lhs, .rhs = coerce(b, fv, lhs.ty) } }));
     }
     return st(b, n.span, .{ .block = blk });
@@ -3109,7 +3120,7 @@ fn shadow_as(
 ) void {
     const w = b.x.c.w;
     if (b.func) |f| f.pruned = true;
-    if (w.opts.index == null and w.opts.probe == null) return;
+    if (w.opts.index == null and w.opts.probe == null and !w.opts.unused_generics) return;
     // 依赖包里的不管（同 instantiate_unused）：看它的文件时以那个文件当入口另查一份。std 的泛型每个实例都把剪掉的分支重查一遍很费
     if (b.x.c.src().lazy) return;
     // 这里记的索引是“试查的”（CodeIndex.trial）：泛型的另一个实例、编译期循环的另一转里这段可能真走到，那一次查出来的才对
@@ -3121,7 +3132,9 @@ fn shadow_as(
     var trial = Trial.begin(w);
     const ct_mark = b.ct_error_mark; // 里面记的位置在去掉的诊断里：照原样恢复
     const locals = b.locals.items.len;
+    w.shadowing += 1;
     defer {
+        w.shadowing -= 1;
         b.ct_error_mark = ct_mark;
         b.locals.items = b.locals.items[0..locals];
         if (ix) |i| i.trial = was_trial;
@@ -3142,6 +3155,7 @@ fn shadow_as(
         _ = check(b, n, expected);
     }
     b.pop_scope();
+    guesses.keep_names(w, trial.mark.diags); // 走不到的那支里不认识的名字：换个平台才编到，照样是错
     trial.end(b.at(n.span));
     b.runtime_depth -= 1;
 }

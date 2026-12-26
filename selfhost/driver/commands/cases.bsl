@@ -313,7 +313,7 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     const rel = rel_of(root, file);
     const text = io.read_file(io.blocking(), al, file)
         catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: can't read it\n") };
-    const sp = parse_spec(al, text, cfg.target);
+    const sp = parse_spec(al, text, cfg.target, cfg.runner.len != 0);
     if (!cfg.by_tag.selects(sp.tags.items)) return .{ .kind = .skip, .text = &.{} }; // 标签没选上（slow 的默认不跑）
     if (sp.skip != null) return .{ .kind = .skip, .text = &.{} }; // 别的平台的、TSan 只在 Linux 上、交叉编译还跑不了的
     // GPU 的用例（// #tags: gpu）要能用的 Vulkan 设备：建不起来的机器上跳过（CI 的 Linux 装 Mesa 的 lavapipe；GitHub 的 Windows 机器
@@ -417,8 +417,8 @@ const Spec = struct {
 };
 
 // #only: / #not: 后面的一个或者几个词（逗号隔开，之后是说明）：系统（windows / linux / macos / android）、架构（x86_64 / aarch64……）、
-// 目标的短名字（aarch64-linux）；有一个对上就算对上（#only 对上才跑，#not 对上就不跑）
-fn on_platform(t: platform.Target, text: []const u8) bool {
+// 目标的短名字（aarch64-linux）、runner（程序经 --runner 起的：模拟器里自己起不了自己）；有一个对上就算对上（#only 对上才跑，#not 对上就不跑）
+fn on_platform(t: platform.Target, runner: bool, text: []const u8) bool {
     const arch = t.arch_name();
     var rest = text;
     while (true) {
@@ -426,7 +426,8 @@ fn on_platform(t: platform.Target, text: []const u8) bool {
         var n: usize = 0;
         while (n < rest.len and (ascii.is_ident(rest[n]) or rest[n] == '-')) n += 1;
         const w = rest[0..n];
-        if (w.len != 0 and (w == #tag_name(t.os) or w == arch or w == t.name() or (w == "musl" and t.is_musl())))
+        if (w.len != 0 and (w == #tag_name(t.os) or w == arch or w == t.name() or (w == "musl" and t.is_musl())
+            or (runner and w == "runner")))
             return true;
         rest = rest[n..].trim_start();
         if (rest.len == 0 or rest[0] != ',') return false;
@@ -434,7 +435,7 @@ fn on_platform(t: platform.Target, text: []const u8) bool {
     }
 }
 
-fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec {
+fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target, runner: bool) Spec {
     var sp = Spec{};
     var lines = text.lines();
     while (lines.next()) |raw| {
@@ -472,9 +473,9 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
                 if (x.trim().len != 0) sp.targets.push(al, x.trim());
             }
         } else if (d.starts_with("only:")) {
-            if (!on_platform(target, d[5..].trim())) sp.skip = "only on another platform";
+            if (!on_platform(target, runner, d[5..].trim())) sp.skip = "only on another platform";
         } else if (d.starts_with("not:")) { // // #not: 同 #only 的写法，对上的平台上不跑（之后写原因）
-            if (on_platform(target, d[4..].trim())) sp.skip = "not on this platform";
+            if (on_platform(target, runner, d[4..].trim())) sp.skip = "not on this platform";
         } else if (d == "test") {
             sp.tests = true;
         } else if (d.starts_with("args:")) {

@@ -745,6 +745,43 @@ test "增量检查：体外只动空白和注释也走得通、位置跟着挪�
     try #expect(!an.edit(path, other, null));
 }
 
+test "没人实例化的泛型：跟类型参数无关的错也报，改了体照新的算、改好了就没了" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-unused-generic-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text =
+        \\pub fn Box(T: type) type {
+        \\    return struct {
+        \\        items: []const T,
+        \\        pub fn size(self: *const Box(T)) usize { return self.items.len; }
+        \\    };
+        \\}
+        \\pub fn keep(x: $T) T { return x; }
+    ;
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    s.set_file(path, text);
+    const an = s.analyze(path);
+    defer an.release();
+    try #expect(an.w.diags.items.len == 0);
+    const wrong = fmt.alloc_print(
+        a, $"{text[0..text.index_of("self.items.len").!]}self.items.leng{text[text.index_of("; }\n    };").!..]}"
+    );
+    try #expect(an.edit(path, wrong, null));
+    try #expect(an.w.diags.items.len == 1 and an.w.diags.items[0].code == "S012"); // 切片有什么跟 T 无关
+    const at = text.index_of("return x").!;
+    const lost = fmt.alloc_print(a, $"{text[0..at]}return y{text[at + "return x".len ..]}");
+    try #expect(an.edit(path, lost, null));
+    try #expect(an.w.diags.items.len == 1 and an.w.diags.items[0].code == "S001" and an.w.errors == 1);
+    try #expect(an.edit(path, text, null));
+    try #expect(an.w.diags.items.len == 0 and an.w.errors == 0);
+}
+
 // 一份索引里根包的引用、声明写成一行行、排好：位置、指到哪、种类、别名
 fn index_lines(a: mem.Allocator, an: *const Analysis) []const []const u8 {
     @allow(.deinit) // 交出去

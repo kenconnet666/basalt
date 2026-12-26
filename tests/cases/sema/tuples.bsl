@@ -3,7 +3,7 @@ fn use() void {
     const a = .{ 3, "x" }; // #error(S006): give the tuple element a type
     const b = .{ 1 as i32, 2 as i32 };
     const .{ x } = b; // #error(S002): has 2 elements, the pattern has 1
-    const .{ y, z } = 5 as i32; // #error(S002): destructures a tuple, found i32
+    const .{ y, z } = 5 as i32; // #error(S002): destructures a tuple or an array, found i32
     _ = b.5; // #error(S012): has no field '5'
     const e = .{ .n = 1 }; // #error(S006): give the field a type
     const f = .{ .n = 1 as u8, .n = 2 as u8 }; // #error(S003): field 'n' is given twice

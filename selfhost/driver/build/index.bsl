@@ -361,7 +361,7 @@ pub const Builder = struct {
                 .ct_profile = opts.comptime_profile,
                 .nocrt = p.nocrt,
                 .target = opts.target,
-                .cpu = self.cpu
+                .cpu = self.cpu, .unused_generics = opts.check_only
             }
         };
         // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块

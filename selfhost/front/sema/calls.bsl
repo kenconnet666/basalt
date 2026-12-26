@@ -8,6 +8,7 @@ import std.core.fmt;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
+import .guesses;
 import .types;
 import .spelling;
 import .code_index;
@@ -896,11 +897,11 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
         },
         .call => |c| { // RawList($T)：实参是同一个构造器的实例，按位置对它的绑定
             const nd = t.named() ?? return;
-            const ctor = nd.ctor ?? return;
+            const params = if (nd.ctor) |x| x.params else if (nd.maker) |x| x.params else return;
             const te = nd.env ?? return;
             for a, i in c.args, [0..) {
-                if (i >= ctor.params.len) break;
-                const v = te.get(ctor.params[i].name) ?? continue;
+                if (i >= params.len) break;
+                const v = te.get(params[i].name) ?? continue;
                 if (v == .ty) infer(b, a, v.ty, env, vars);
             }
         },
@@ -966,6 +967,10 @@ fn generic_call(
             checked[0] = s;
         }
     }
+    var vars: RawList([]const u8) = .{};
+    defer vars.deinit(b.al());
+    for p in f.params { infer_vars(p.ty, &vars, b.al()); }
+    var known: usize = 0; // 前几个实参的类型对过了：能推出来的 $T 在 tpl_env 里
     for a, k in c.args, [0..) {
         const i = k + first;
         const p = f.params[i];
@@ -975,9 +980,13 @@ fn generic_call(
             continue;
         }
         if (a.data == .lambda) lams[i] = a;
-        // 参数的类型不靠推断：照它查实参（.{ … }、.red、null 要它落地）；类型里用到别的编译期参数解析不了时不给（报的错退回去）
+        // 参数的类型不靠这个实参推断（copy(dest: []$T, src: []const T) 的 src：T 由前面的实参定了）：照它查实参（&.{ 1, 2 }、.{ … }、
+        // .red、null 要它落地）；类型里用到还不知道的编译期参数、解析不了时不给（报的错退回去）
         var want: ?*Type = null;
         if (!has_infer(p.ty) and (p.is_comptime or a.data != .lambda)) {
+            while (known < i) : (known += 1) {
+                if (checked[known]) |e| infer(b, f.params[known].ty, e.ty, tpl_env, vars.items);
+            }
             const mark = w.mark();
             const t = resolve_type(tpl, p.ty);
             if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
@@ -1015,9 +1024,6 @@ fn generic_call(
     // 没给的编译期参数：默认值照参数的类型在模板里算（模板所在的模块、带着前面的绑定和已经能从实参推出来的 $T：
     // `comptime n: usize = #size_of(T)`）；没有默认值的报缺参数（以前不报，实例里读到的是没定的值）
     if (c.args.len + first < np) {
-        var vars: RawList([]const u8) = .{};
-        defer vars.deinit(b.al());
-        for p in f.params { infer_vars(p.ty, &vars, b.al()); }
         for p, i in f.params, [0..) {
             if (checked[i]) |e| infer(b, p.ty, e.ty, tpl_env, vars.items);
         }
@@ -1289,9 +1295,13 @@ fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
     inst.comptime_only = true;
     const tt = b.tt();
     const run = mk(b, tt.meta_t, at, .{ .call = .{ .callee = inst, .args = &.{} } });
+    const first = b.x.c.w.diags.items.len;
     const r = ct_eval(b, run, b.at(at), false);
     inst.making = false;
     const t = if (r != null and r.data == .type_value) r.data.type_value else tt.error_t;
+    if (!is_err(t)) guesses.keep_made(b.x.c.w, first);
+    // 返回的就是它体里写的那个 struct { … }：是这个函数的一个实例，推断时按参数对（fn f(x: Tabs($T))）；返回别处的类型的不算
+    if (inst.type_made != null and inst.type_made == t) { if (t.named()) |nd| nd.maker = inst.decl; }
     if (inst.type_made != null and inst.type_made != t and !is_err(t)) { // 里面当成自己用了，返回的却是另一个
         if (inst.self_used)
             rep(
@@ -1335,18 +1345,19 @@ pub fn fn_instance(
     defer vars.deinit(scratch);
     for p in f.params { infer_vars(p.ty, &vars, scratch); }
     const tpl = Ctx{ .c = m, .owner, .env };
-    for p, i in f.params, [0..) {
-        const v = fixed[i] ?? continue;
-        var x = v;
-        if (x == .int) x = .{ .int = .{ .v = x.int.v, .ty = resolve_type(tpl, p.ty) } }; // 落到参数的类型上
-        env.put(a, p.name, x);
-    }
     for p, i in f.params, [0..) { // 按位置推；第一个实参推不出时后面写 T 的实参也能推
         if (checked[i]) |c| {
             infer(b, p.ty, c.ty, env, vars.items);
         } else if (fixed[i]) |v| {
             if (v == .expr) infer(b, p.ty, v.expr.ty, env, vars.items); // comptime s: $S：按常量的类型推
         }
+    }
+    for p, i in f.params, [0..) {
+        const v = fixed[i] ?? continue;
+        var x = v;
+        // 落到参数的类型上；类型里可以有推断变量（parents: []const $P, comptime key: Field(P)），所以在推完以后
+        if (x == .int) x = .{ .int = .{ .v = x.int.v, .ty = resolve_type(tpl, p.ty) } };
+        env.put(a, p.name, x);
     }
     // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
     for p, i in f.params, [0..) {
@@ -1451,15 +1462,15 @@ pub fn fn_instance(
                 infer_vars(p.ty, &mine, a);
                 if (!mine.items.contains(v)) continue;
                 who = p.name;
-                // Box($T) 对上的不是 Box 的实例：多半 Box 是返回类型的函数，它造的类型不记参数
+                // Box($T) 对上的不是 Box 的实例：别的类型，或者 Box 是类型函数、返回的是别处声明的类型
                 const callee = constructor_name(p.ty.!) ?? break;
                 var got = if (checked[i]) |c0| c0.ty else break;
                 if (got.data == .pointer) got = got.data.pointer.elem;
                 const nd = got.named() ?? break;
-                if (nd.ctor != null) break;
+                if (nd.ctor != null or nd.maker != null) break;
                 rep(
                     b, "S026", at,
-                    $"can't infer '{v}': {tname(b, got)} isn't an instance of a generic struct '{callee}' (a type made by a 'fn {callee}(…) type' doesn't keep its arguments; declare 'const {callee}(…) = struct {{ … }}')"
+                    $"can't infer '{v}': {tname(b, got)} isn't an instance of '{callee}' (a type function's result keeps its arguments only when it returns its own 'struct {{ … }}')"
                 );
                 return null;
             }
@@ -1496,6 +1507,8 @@ pub fn fn_instance(
     func.inst_key = key;
     func.inst_mod = m.unit;
     const first_diag = m.w.diags.items.len;
+    // 编译期参数不在签名里（comptime key: Field(T)）：类型在这里算一遍，写错了要报——查实参时是试着算的，报的错退掉了
+    for p in f.params { if (p.is_comptime and !has_infer(p.ty)) _ = resolve_type(tpl, p.ty); }
     resolve_signature(m.w, func);
     if (m.w.diags.items.len > first_diag) { // 签名里的错也指到调用处
         m.w.note_since(first_diag, func.site, fmt.alloc_print(a, $"in the instance '{func.display}' made here"));

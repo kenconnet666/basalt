@@ -1,6 +1,6 @@
 // 前台跑一个程序（process.run_foreground，std.md 第 3.3 节）：终端整个给它——读得到打的字，Ctrl+C 归它管，包着它的不死、拿得到退出码。
 // 起在伪终端里自己包自己：outer 前台跑 inner；inner 读一行、抄回来，再等 Ctrl+C 自己收尾
-// #not: wasm32（没有子进程）
+// #not: wasm32, runner（wasm 没有子进程；模拟器里自己起不了自己）
 // #output: outer: inner ended with 5
 import std.io;
 import std.io.process;

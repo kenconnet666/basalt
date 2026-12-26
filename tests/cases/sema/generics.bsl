@@ -63,16 +63,19 @@ fn use_needs_n() usize {
     return needs_n(1 as u8); // #error(S010): 'needs_n' needs an argument for 'n'
 }
 
-// 返回类型的函数造的类型不记参数：推断不出来时说清要写成泛型结构体
+// 类型函数返回自己体里的 struct 时按参数推（run/infer_type_fn）；返回的是别处声明的类型，推不出来
+const Plain = struct { value: u8 = 0 };
+
 fn Made(E: type) type {
-    return struct { value: E };
+    _ = E;
+    return Plain;
 }
 
-fn first_of(m: Made($E)) E {
+fn first_of(m: Made($E), _: E) u8 {
     return m.value;
 }
 
 fn use_made() u8 {
     const m = Made(u8){ .value = 1 };
-    return first_of(m); // #error(S026): isn't an instance of a generic struct 'Made'
+    return first_of(m, .{}); // #error(S026): Plain isn't an instance of 'Made'
 }

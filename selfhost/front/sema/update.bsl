@@ -18,6 +18,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.syntax.lexer.{Diags};
 import .eval;
+import .guesses;
 import .hir;
 import .lints;
 import .errsets;
@@ -468,10 +469,12 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         const mark = w.mark();
         w.guessing = f.guessed; // 占位实例：同头一次查它时，算不出的类型实参拿“不知道”顶上
         body.check_one(c, f);
-        if (f.guessed) { // LSP 的占位实例（和它带出来的）：只要索引，报的错丢掉
+        if (f.guessed) { // LSP 的占位实例（和它带出来的）：报的错只留挑出来的
             drain(w);
+            guesses.keep_names(w, mark.diags);
             w.rewind(mark);
         }
+        guesses.report(w);
         w.guessing = false;
         if (w.cancelled()) return;
     }

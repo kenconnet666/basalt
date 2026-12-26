@@ -275,9 +275,9 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 return error_expr(b, n.span);
             }
             const t = local_type(with_consts(b, n), n, f.display, f.symbol, f.decl.name_span, f.owner, f, &.{}); // 名字的位置是类型函数的名字（不是整个 struct { … }：LSP 里它会盖住里面所有的名字）
-            // LSP 的占位实例：返回的类型里没人用的方法也查（着色、悬停、跳转）。只管占位实例自己，不管它里面用到的别的实例：
+            // 占位实例：返回的类型里没人用的方法也查（LSP 的着色、悬停、跳转，basalt check 的错）。只管占位实例自己，不管它里面用到的别的实例：
             // 方法又返回这个函数的别的实例时（Bound(Q) 里 fn paged(self) Bound(Paged(Q))），个个都查就没有尽头，内存一直涨（12-22 出过）
-            if (f.placeholder and b.x.c.w.opts.index != null) force_type_members(b.x.c.w, t);
+            if (f.placeholder and b.x.c.w.opts.probe == null) force_type_members(b.x.c.w, t);
             return type_value(b, t, n.span);
         },
         .range, .switch_range => {

@@ -223,8 +223,8 @@ pub fn cstr_at(b: []const u8, off: usize) []const u8 {
     return b[off..e];
 }
 
-// 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）
-pub fn copy(dest: []u8, src: []const u8) void {
+// 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）；什么元素都行。重叠时从前往后一个个挪（同 copy_forwards）
+pub fn copy(dest: []$T, src: []const T) void {
     _ = dest[0..src.len];
     for b, i in src, [0..) { dest[i] = b; }
 }

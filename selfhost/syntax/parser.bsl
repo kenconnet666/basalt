@@ -1466,10 +1466,13 @@ const Parser = struct {
         const is_threadlocal = self.accept(.kw_threadlocal);
         const is_const = self.cur() == .kw_const;
         if (!self.accept(.kw_const) and !self.expect_what(.kw_var, "'const' or 'var'")) return null;
-        if (self.cur() == .dot_brace) { // const .{ .x, .y } = p;：解构
-            const pat = mem.create(self.a, Capture);
-            pat.* = .{};
-            self.capture_item(pat);
+        const foreign = self.foreign_pattern();
+        if (self.cur() == .dot_brace or foreign != null) { // const .{ .x, .y } = p;：解构
+            const pat = foreign ?? mem.create(self.a, Capture);
+            if (foreign == null) {
+                pat.* = .{};
+                self.capture_item(pat);
+            }
             const d = mem.create(self.a, VarDecl);
             d.* = .{ .name = "", .name_span = pat.span, .pattern = pat, .is_const, .is_pub, .attrs = at };
             if (self.accept(.colon)) d.ty = self.declared_type(); // 检查报：类型从值来
@@ -1494,6 +1497,61 @@ const Parser = struct {
         if (d.value) |v| self.needs.slices = self.needs.slices or derives_slices(at, v);
         _ = self.expect(.semicolon);
         return self.make(self.since(start), .{ .var_decl = d });
+    }
+
+    // const { x, y: w } = p、const [a, b] = v（JS）、const (a, b) = t（Rust、Swift）：说解构在这里怎么写，照它的意思接着解析
+    fn foreign_pattern(self: *Parser) ?*Capture {
+        const by_name = self.cur() == .l_brace;
+        const close: Tok = switch (self.cur()) {
+            .l_brace => .r_brace,
+            .l_bracket => .r_bracket,
+            .l_paren => .r_paren,
+            else => return null,
+        };
+        var end = self.pos + 1;
+        while (self.t[end].kind == .identifier or self.t[end].kind == .comma
+            or (by_name and self.t[end].kind == .colon)) end += 1;
+        if (self.t[end].kind != close or self.t[end + 1].kind != .eq) return null; // 不是一串名字：照旧报
+        const start = self.pos;
+        const c = mem.create(self.a, Capture);
+        c.* = .{ .destructure = true, .positional = !by_name };
+        var fields = List(PatField).init(self.a);
+        var text: []const u8 = "";
+        _ = self.advance();
+        while (self.cur() == .identifier) {
+            const sub = mem.create(self.a, Capture);
+            sub.* = .{};
+            var f = PatField{};
+            const name = self.expect_ident(&f.span);
+            const gap = if (fields.items.len == 0) "" else ", ";
+            if (by_name and self.accept(.colon)) { // { x: a }：字段 x 叫成 a
+                sub.name = self.expect_ident(&sub.span);
+                f.name = name;
+                f.sub = sub;
+                text = fmt.alloc_print(self.a, $"{text}{gap}.{name} = {sub.name}");
+            } else if (by_name) {
+                f.name = name;
+                text = fmt.alloc_print(self.a, $"{text}{gap}.{name}");
+            } else {
+                sub.name = name;
+                sub.span = f.span;
+                f.sub = sub;
+                text = fmt.alloc_print(self.a, $"{text}{gap}{name}");
+            }
+            fields.push(f);
+            if (!self.accept(.comma)) break;
+        }
+        while (self.cur() != close and self.cur() != .eof) _ = self.advance();
+        _ = self.advance();
+        c.fields = fields.to_owned_slice();
+        c.span = self.since(start);
+        self.remark(
+            c.span,
+            if (by_name) "taking a struct apart is written '.{ .x, .y }': a dot in front, and one before each field"
+                else "taking a tuple or an array apart is written '.{ a, b }'",
+            self.written(c.span, fmt.alloc_print(self.a, $".{{ {text} }}"))
+        );
+        return c;
     }
 
     // (a: T, comptime n: usize, b: T = 1)：函数和类型构造器的参数

@@ -46,13 +46,13 @@ fn sum_u32(s: S) u32 {
     return total;
 }
 
-// 常量上的 switch：没走到的分支里引用的名字不管；联合的常量也按标签挑，捕获照绑
+// 常量上的 switch：没走到的分支不查（没有的成员不管；不认识的名字 basalt check 报，sema/dead_branches）；联合的常量也按标签挑，捕获照绑
 const mode: u32 = 2;
 const shape = Shape{ .rect = 5.0 };
 
 fn pick() u32 {
     switch (mode) {
-        1 => return nowhere(),
+        1 => return shape.nowhere(),
         2 => return 20,
         else => unreachable,
     }
