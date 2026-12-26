@@ -1145,8 +1145,8 @@ fn shl_checked(x: i512, n: u9) ?i512 {
 // 编译期跑的代码里（comptime { … }、类型函数）两边是字符串就行（属性里的值、comptime var：检查时还不是常量），交给解释器拼；
 // 运行时拼要分配，写 fmt.alloc_print / List（看得出在哪里分配）
 fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
-    const x = ct_joined(b, check(b, bin.lhs, null));
-    const y = ct_joined(b, check(b, bin.rhs, null));
+    const x = joined_side(b, bin.lhs);
+    const y = joined_side(b, bin.rhs);
     if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, n.span);
     if (x.data == .str and y.data == .str)
         return mk(b, x.ty, n.span, .{ .str = fmt.alloc_print(b.al(), $"{x.data.str}{y.data.str}") });
@@ -1177,6 +1177,13 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)} (at run time it allocates: use fmt.alloc_print or a List)"
     );
     return error_expr(b, n.span);
+}
+
+// 整个写在 comptime 后面的（comptime base ++ css(…)）：两边的函数调用也现在就算，不用各写一个 comptime
+fn joined_side(b: *Body, n: *ast.Node) *hir.Expr {
+    const e = ct_joined(b, check(b, n, null));
+    if (!b.computing or is_constant(e) or is_err(e.ty) or b.ct_block_depth != 0 or in_type_fn(b)) return e;
+    return ct_eval(b, e, b.at(n.span), false) ?? error_expr(b, n.span);
 }
 
 // 编译期就知道的数组、指着这样的数组的切片（编译期跑出来的 []const T）里的每一个
@@ -1436,6 +1443,32 @@ pub fn before_narrowing(e: *hir.Expr) *hir.Expr {
     return e;
 }
 
+// is 用在不是联合的东西上：说该写什么。能直接比的（空值、枚举、错误、数）带改法：is 换成 ==、is not 换成 !=
+fn not_a_union(b: *Body, n: *ast.Node, t: *Type, item: *ast.Node) void {
+    if (t.data == .error_union) {
+        rep(
+            b, "S002", n.span,
+            $"a {tname(b, t)} holds a value or an error: take it apart with 'if (x) |v| {{ … }} else |err| {{ … }}' (then 'err == error.name')"
+        );
+        return;
+    }
+    const compared = switch (t.data) {
+        .optional => item.data == .null_lit,
+        .struct_, .array, .slice, .vector => false,
+        else => true
+    };
+    const why = if (compared) "compare with '=='"
+        else if (t.data == .optional) "'!= null' asks whether it holds a value, 'if (x) |v|' names it"
+        else "'is' asks which variant a union holds; values are compared with '=='";
+    rep(b, "S002", n.span, $"'is' needs a union, found {tname(b, t)} ({why})");
+    if (!compared) return;
+    const gap = b.at(.{ .begin = n.data.binary.lhs.span.end, .end = item.span.begin });
+    const text = b.x.c.w.prog.units.items[gap.unit].text[gap.begin..gap.end];
+    if (!text.trim().starts_with("is")) return; // 有括号的不猜
+    const op = if (text.contains("not")) "!=" else "==";
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{op}'"), gap, fmt.alloc_print(b.al(), $" {op} "));
+}
+
 fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hir.CmpOp) *hir.Expr {
     if (value.ty.data == .union_
             and !value.ty.data.union_.choice
@@ -1447,10 +1480,9 @@ fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hi
         return mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op, .lhs = tag, .rhs = v } });
     }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
-        const what = if (value.ty.data == .union_) "write the variant as .name:" else "'is' needs a union, found";
-        const how = if (value.ty.data == .union_) ""
-            else " ('is' asks which variant a union holds; values are compared with '==')";
-        if (!is_err(value.ty)) rep(b, "S002", n.span, $"{what} {tname(b, value.ty)}{how}");
+        if (is_err(value.ty)) return error_expr(b, n.span);
+        if (value.ty.data == .union_) rep(b, "S002", n.span, $"write the variant as .name: {tname(b, value.ty)}")
+        else not_a_union(b, n, value.ty, item);
         return error_expr(b, n.span);
     }
     const u = value.ty.data.union_;

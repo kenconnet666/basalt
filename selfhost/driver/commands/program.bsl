@@ -91,6 +91,7 @@ const Request = struct {
                 "write --release for an optimized build (add --checks to keep the bounds and overflow checks)",
             "-g", "--debug" => "debug info is always there, in release builds too",
             "-j" => "write --jobs=n",
+            "--fix" => "'basalt fix' applies the fixes the diagnostics carry (--check only lists them)",
             "-target" => "write --target=x86_64-linux",
             "-v", "--verbose" => "write --time-trace to see where the time goes, --comptime-profile for the compile-time code",
             else => "",

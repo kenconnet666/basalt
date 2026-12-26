@@ -2926,7 +2926,14 @@ const Parser = struct {
                 .l_bracket => {
                     if (self.newline_before()) return e; // 下一行开头的 [ 不是下标
                     _ = self.advance();
-                    const idx = self.expr(0);
+                    const at = self.cur_span();
+                    const bare = self.cur() == .dot2 or self.cur() == .colon;
+                    if (bare) { // s[..3]（Rust）、s[:3]（Python、Go）：照 s[0..3] 接着解析
+                        self.remark(at, "a slice says where it starts: 's[0..hi]'", self.written(at, "0.."));
+                        self.t[self.pos].kind = .dot2;
+                    }
+                    const idx = if (bare) self.make(.{ .begin = at.begin, .end = at.begin }, .{ .int_lit = "0" })
+                        else self.expr(0);
                     if (self.cur() == .colon) { // s[1:3]（Python、Go）：报一条、带改法，照 s[1..3] 接着解析
                         self.remark(
                             self.cur_span(), "a slice is written with '..': 's[lo..hi]' (hi left out)",

@@ -295,6 +295,28 @@ fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, sectio
     api.delete_global(table);
 }
 
+// 每个函数、每份常量单独一段（同 clang 的 -ffunction-sections -fdata-sections；C 接口没有这两个开关，用不合并的 COMDAT，COFF、ELF 都认）：
+// 不进 ThinLTO 的模块（C 运行时、数学函数）里没人引用的，链接时 --gc-sections 才丢得掉。写明了段的、本来就有 COMDAT 的不动
+pub fn split_sections(api: *const llvm.Api, m: *llvm.Module) void {
+    var f = api.get_first_function(m);
+    while (f) |x| : (f = api.get_next_function(x)) own_section(api, m, x);
+    var g = api.get_first_global(m);
+    while (g) |x| : (g = api.get_next_global(x)) { if (api.is_global_constant(x) != 0) own_section(api, m, x); }
+}
+
+fn own_section(api: *const llvm.Api, m: *llvm.Module, x: *llvm.Value) void {
+    if (api.is_declaration(x) != 0 or api.get_comdat(x) != null) return;
+    if (api.get_section(x)) |s| { if (s[0] != 0) return; }
+    const linkage = api.get_linkage(x);
+    if (linkage == .private or linkage == .available_externally) return; // private 的不进符号表，COFF 的 COMDAT 要一个符号
+    var n: usize = 0;
+    const name = api.get_value_name2(x, &n).!;
+    if (n == 0 or name[0..n].starts_with("llvm.")) return;
+    const own = api.get_or_insert_comdat(m, name);
+    api.set_comdat_selection_kind(own, .no_deduplicate);
+    api.set_comdat(x, own);
+}
+
 // 出目标文件（.o），放进 a 分配的内存
 pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) ![]u8 {
     var why: ?[*:0]u8 = null;

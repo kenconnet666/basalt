@@ -363,6 +363,7 @@ fn compile_module(
             return null;
         };
     }
+    if (!thin and work.thin and opts.target.os != .macos) target.split_sections(api, m); // 链接时丢掉没人引用的；Mach-O 本来就按符号切
     if (opts.emit_llvm) write_ll(a, api, m, obj);
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
     work.tr.begin(al, "emit object", "");

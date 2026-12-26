@@ -2,6 +2,7 @@
 // #output: hello, world! 17
 // #output: 1 2 3 4 5 (5)
 // #output: thin 1,thick 4,round 2 / 3 2 0
+// #output: 5 thin round! 3
 import std.io;
 
 const greeting = "hello, " ++ "world";
@@ -19,6 +20,11 @@ const base: []const Rule = comptime rules(true);
 const more = base ++ comptime rules(false);
 const mixed = base[0..1] ++ [_]Rule{.{ .name = "x", .n = 0 }}; // 切片接数组
 const none: []const Rule = &.{};
+// 一个 comptime 管整个式子：里面调的函数也是编译期算
+const chained = comptime rules(true) ++ rules(false) ++ base;
+fn label(comptime r: Rule) []const u8 {
+    return r.name ++ "!";
+}
 
 pub fn main() void {
     io.println($"{banner} {banner.len + 4}");
@@ -26,4 +32,6 @@ pub fn main() void {
     io.println($"({all.len})");
     for r, i in more, [0..) { io.print($"{if (i != 0) "," else ""}{r.name} {r.n}"); }
     io.println($" / {(more).len} {mixed.len} {(none ++ none).len}");
+    const tail = comptime rules(true)[1..] ++ rules(false);
+    io.println($"{chained.len} {chained[0].name} {comptime label(chained[2]) ++ " "}{tail.len + 1}");
 }

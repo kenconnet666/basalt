@@ -191,6 +191,7 @@ pub fn c_side(
     defer headers.deinit();
     defer base.deinit(al);
     base.append_slice(al, &.{ "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-fms-extensions" });
+    if (opts.release) base.append_slice(al, &.{ "-ffunction-sections", "-fdata-sections" }); // 链接时丢掉没人引用的
     target_args(al, tc, opts.target, resolve_cpu(heap.gpa(), opts) ?? platform.default_cpu(opts.target), &base);
     if (san_flag(opts.sanitize)) |f| base.push(al, f); // 消毒时包里的 C 也插桩
     if (opts.profile) base.push(al, "-DBS_PROFILE=1"); // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）

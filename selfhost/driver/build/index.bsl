@@ -704,6 +704,9 @@ pub const Builder = struct {
             });
         } else if (self.thin) {
             link_args.push(al, fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={lto_dir}"));
+            // 没人引用的函数不要：C 的数学函数、memcpy 这些名字后端随时可能生成调用，LTO 不敢删，要等链接器看过机器码才知道
+            // （2026-12-26：打印一句话的程序 160 → 81 KB，编译器自己 8.55 → 8.10 MB）。热重载的符号都导出，丢不掉也不能丢
+            if (!opts.hot) link_args.push(al, "-Wl,--gc-sections");
         }
         const exe = exe_path;
         io.blocking().make_path(io.path.parent(exe)) catch {};

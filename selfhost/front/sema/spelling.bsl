@@ -701,7 +701,7 @@ const written_otherwise = [_]Otherwise{
     },
     .{
         .on = .seq, .names = &.{ "slice", "substring", "substr", "sub_slice", "subarray", "sublist" },
-        .how = "a part of it is written 'xs[from..to]' (also 'xs[from..]' and 'xs[..to]')"
+        .how = "a part of it is written 'xs[from..to]' ('xs[from..]' runs to the end, 'xs[0..to]' starts at the front)"
     },
     .{
         .on = .seq, .names = &.{ "push", "append", "add", "push_back", "insert", "pop", "remove" },

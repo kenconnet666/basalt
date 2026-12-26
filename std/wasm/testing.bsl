@@ -143,7 +143,7 @@ export fn bs_expect_bool(ok: bool, code: u16, text: Z, left: bool, op: Z, right:
     return code;
 }
 
-export fn bs_expect_f64(ok: bool, code: u16, text: Z, left: f64, op: Z, right: f64, file: Z, line: i32) u16 {
+export fn bs_expect_f64(ok: bool, code: u16, text: Z, _left: f64, op: Z, _right: f64, file: Z, line: i32) u16 {
     if (ok) return 0;
     var out = Buffer{};
     start(&out, text, file, line, "#expect");

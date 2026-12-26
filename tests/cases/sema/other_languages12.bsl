@@ -45,13 +45,40 @@ fn calls() void {
     const c = Color::red; // #error(P001): '::' is written '.' here ('Color.red', 'io.println')
     _ = add(1, b = 2); // #error(P001): arguments go by position: there are no named arguments (options by name go in a struct: 'f(.{ .b = … })')
     _ = add(1, b: 2); // #error(P001): arguments go by position: there are no named arguments
+    const head = "abc"[..2]; // #error(P001): a slice says where it starts: 's[0..hi]'
+    const first = "abc"[:2]; // #error(P001): a slice says where it starts: 's[0..hi]'
+    _ = .{ head, first };
     let mut n = 1 as i32; // #error(P001): a name is declared with 'const NAME = …' ('var' when it changes)
     n += 1;
     if (not(n == 2)) {} // #error(S001): unknown function 'not': 'not' is written '!' here ('!done')
-    if (n is 3) {} // #error(S002): 'is' needs a union, found i32 ('is' asks which variant a union holds; values are compared with '==')
+    if (n is 3) {} // #error(S002): 'is' needs a union, found i32 (compare with '==')
+    is_on_values(null, .red, add(1, 2)) catch {};
     io.println(typeof(n)); // #error(S001): unknown function 'typeof': the type of a value is '#TypeOf(x)' (its name as text: '#type_name(#TypeOf(x))')
     const f = n.to_f64(); // #error(S012): i32 has no method 'to_f64': a number converts with 'as': 'x as i32'
     _ = .{ c, f };
+}
+
+const Hue = enum { red, green };
+
+fn parsed(n: u32) !u32 {
+    if (n == 0) return error.zero;
+    return n;
+}
+
+// is 只问联合是哪一支；别的说该写什么
+fn is_on_values(x: ?u32, h: Hue, p: i32) !void {
+    if (x is null) return; // #error(S002): 'is' needs a union, found ?u32 (compare with '==')
+    if (x is not null) return; // #error(S002): 'is' needs a union, found ?u32 (compare with '==')
+    if (x is u32) return; // #error(S002): 'is' needs a union, found ?u32 ('!= null' asks whether it holds a value, 'if (x) |v|' names it)
+    if (h is .red) return; // #error(S002): 'is' needs a union, found Hue (compare with '==')
+    const r = parsed(0);
+    if (r is error) return; // #error(S002): a !u32 holds a value or an error: take it apart
+    if (r is error.zero) return; // #error(S002): a !u32 holds a value or an error: take it apart with 'if (x) |v| { … } else |err| { … }' (then 'err == error.name')
+    if (r) |_| {} else |err| {
+        if (err is error.zero) return; // #error(S002): 'is' needs a union, found anyerror (compare with '==')
+    }
+    const at = Point2{ .x = p, .y = 0 };
+    if (at is Point2) return; // #error(S002): 'is' needs a union, found Point2 ('is' asks which variant a union holds; values are compared with '==')
 }
 
 // 上面教的写法

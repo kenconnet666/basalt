@@ -5,10 +5,11 @@
     try (try HeapWatch.open(d)).record(1);             // 让它从现在起每块都记（平时占到 256 MB 才开始）
     profile.record(d, a, .{ .memory = true });         // 采样时顺带盯着：占用跟着时间怎么走、占得最多的那一刻是谁要的
 
-占了多少只读一个数，随时能看；整张表有两兆，一两毫秒，涨到新高才拿。
+占了多少只读一个数，随时能看；整张表有两兆，一两毫秒，涨到新高才拿（什么时候拿见 Peak）。
 *//
 import std.core.mem;
 import std.core.mem.owners;
+import std.core.time;
 import std.core.collections.{List, RawList};
 
 /// 一处占着内存的地方
@@ -116,6 +117,7 @@ pub const HeapTrace = struct {
     line: HeapLine,
     room: mem.Arena, // 最近一次的表
     best: ?HeapShot = null,
+    peak: Peak = .{},
     best_ms: u64 = 0,
     step: usize = 1,
 
@@ -140,14 +142,36 @@ pub const HeapTrace = struct {
             self.step = step;
             self.watch.set("step", step) catch {};
         }
-        const old = if (self.best) |x| x.held else 0;
-        if (held <= old + old / 20 + (64 << 10)) return; // 拿一次表一两毫秒：多出二十分之一才拿
+        const start = time.Instant.now().ns;
+        if (!self.peak.worth(held, start)) return;
         var next = mem.Arena.init(self.line.a);
         const s = self.watch.shot(next.allocator()) catch { next.deinit(); return; };
         self.room.deinit();
         self.room = next;
         self.best = s;
         self.best_ms = ms;
+        self.peak.took(held, start, time.Instant.now().ns);
+    }
+};
+
+// 什么时候值得拿一次表：一路涨的时候多出二十分之一才拿；停在新高上了（连着两眼一样多）差一点也拿，
+// 不然最高的那一刻常常差着最后几块。两次之间歇够上次花的两倍，不耽误采样
+const Peak = struct {
+    held: u64 = 0, // 拿到的那张表
+    last: u64 = 0, // 上一眼
+    rest_until: u64 = 0, // 纳秒
+
+    fn worth(self: *Peak, held: u64, now: u64) bool {
+        const settled = held == self.last;
+        self.last = held;
+        if (held <= self.held) return false;
+        if (held > self.held + self.held / 20 + (64 << 10)) return true;
+        return settled and now >= self.rest_until;
+    }
+
+    fn took(self: *Peak, held: u64, from: u64, to: u64) void {
+        self.held = held;
+        self.rest_until = to + (to - from) * 2;
     }
 };
 
@@ -210,4 +234,17 @@ test "占用的线：一毫秒里留最多的；满了两点并一点，最高�
     const n = line.points.items.len;
     for ms in [20000..21000) { line.add(ms, 50); }
     try #expect(line.points.items.len == n + 2 and line.points.items[^1].ms > 20990); // 一直没变的只留两头
+}
+
+test "什么时候拿表：涨得多就拿；停在新高上，差一点也拿，刚拿过的先歇着；没到新高的不拿" {
+    var p = Peak{};
+    const mb: u64 = 1 << 20;
+    try #expect(p.worth(25 * mb, 100));
+    p.took(25 * mb, 100, 110);
+    try #expect(!p.worth(26 * mb, 120)); // 还在涨
+    try #expect(!p.worth(26 * mb, 125)); // 停了，还没歇够
+    try #expect(p.worth(26 * mb, 150));
+    p.took(26 * mb, 150, 160);
+    try #expect(!p.worth(26 * mb, 900) and !p.worth(6 * mb, 910) and !p.worth(6 * mb, 920));
+    try #expect(p.worth(40 * mb, 930)); // 一下多出很多：不等
 }
