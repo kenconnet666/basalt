@@ -11,7 +11,7 @@ import std.core.fmt;
 import std.core.collections.{HashMap, RawList};
 import std.core.text.{Nearest, same_loosely};
 import basalt.syntax.ast;
-import .types.{Type};
+import .types.{InterfaceInfo, Type};
 import .checker;
 import .hir;
 import .checker.{Span, Checker, Symbol};
@@ -201,6 +201,13 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
     if (on_type) {
         for *m in nd.members.items { offer_plain(&n, m.name); }
     }
+    return n.pick();
+}
+
+/// 接口的值、接口名后面的 .name：它要的方法
+pub fn of_interface(it: *const InterfaceInfo, name: []const u8) []const u8 {
+    var n = near(name);
+    for m in it.methods.items { n.offer(m.name); }
     return n.pick();
 }
 

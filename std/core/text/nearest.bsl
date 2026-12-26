@@ -24,6 +24,7 @@ TypeScript 的 getSpellingSuggestion）。
 多了、少了几个词：上面两样都没有时，候选里要是有“name 去掉 / 添上开头或结尾的几个词”的（last_index_of_byte 之于
 last_index_of、sort 之于 sort_by），给它——名字是照着别的库猜的，词都拼对了，编辑距离却差得远。共同的那一段要有两个词
 或者 4 个字以上（get 之于 get_or_put 这种太泛的不提）；有好几个时取共同的那段最长的，一样长的开头相同的优先。
+拼写上要改三个字以上才像的也排在它后面：delete_file 是 delete，不是整个换了一个词的 delete_tree。
 *//
 
 import .ascii;
@@ -143,10 +144,11 @@ pub const Nearest = struct {
     }
 
     /// 只差大小写、下划线的那个；没有就给候选里那个别的叫法（rfind 是 last_index_of，不是只差一个字的 find）；
-    /// 再没有给拼写上最像的，然后是只差开头或结尾几个词的；都没有是 ""
+    /// 再没有给拼写上最像的（只差一两个字），然后是只差开头或结尾几个词的，然后是差得更多的；都没有是 ""
     pub fn pick(self: *const Nearest) []const u8 {
         if (self.distance == 0 and self.best.len != 0) return self.best;
         if (self.other.len != 0) return self.other;
+        if (self.part.len != 0 and self.distance >= 3) return self.part;
         return if (self.best.len != 0) self.best else self.part;
     }
 };
@@ -295,6 +297,9 @@ test "最像的名字：只差开头或结尾几个词的排在拼写、别的�
     var spelled = Nearest.to("index_of_bite"); // 拼写上有像的：还是它
     for c in ([_][]const u8{ "index_of", "index_of_byte" }) { spelled.offer(c); }
     try #expect(spelled.pick() == "index_of_byte");
+    var whole = Nearest.to("delete_file"); // 整个换了一个词的（差 3 个字）排在后面
+    for c in ([_][]const u8{ "delete_tree", "delete" }) { whole.offer(c); }
+    try #expect(whole.pick() == "delete" and whole.found().! == "delete_tree");
     var glued = Nearest.to("pushing"); // 不在词的边界上断开的不算
     glued.offer("push");
     try #expect(glued.pick() == "");

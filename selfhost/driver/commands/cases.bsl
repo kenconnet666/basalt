@@ -395,6 +395,7 @@ fn has_gpu() bool {
 // 一个用例的期望：// #output: …（可以几行）、// #exit: N、// #release（release 档也跑）、// #test（按测试构建编）、// #args: a b
 const Spec = struct {
     outputs: RawList([]const u8) = .{},
+    absent: RawList([]const u8) = .{}, // // #not-output: …：输出里不该有的一段（可以几行）
     exit_code: u32 = 0,
     release: bool = false,
     checks: bool = false, // // #checks：release 那一遍带 --checks
@@ -444,6 +445,8 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target, runn
         const d = ln[at + 4 ..];
         if (d.starts_with("output:")) {
             sp.outputs.push(al, d[7..].trim());
+        } else if (d.starts_with("not-output:")) {
+            sp.absent.push(al, d["not-output:".len..].trim());
         } else if (d.starts_with("exit:")) {
             sp.exit_code = fmt.parse_int(u32, d[5..].trim(), 10) catch 0;
         } else if (d == "release") {
@@ -662,14 +665,26 @@ fn expect_output(
         ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n"));
     }
+    return right_text(al, sp, kind, text, why, ok);
+}
+
+// 该有的都有、不该有的都没有；ok 是前面查过的（退出码），有一样不对就把输出整个贴上
+fn right_text(
+    al: mem.Allocator, sp: *const Spec, kind: []const u8, text: []const u8, why: *RawList(u8), ok: bool
+) bool {
+    var right = ok;
     for want in sp.outputs.items {
-        if (text.index_of(want) == null) {
-            ok = false;
-            why.append_slice(al, fmt.alloc_print(al, $"  {kind}: output lacks: {want}\n"));
-        }
+        if (text.index_of(want) != null) continue;
+        right = false;
+        why.append_slice(al, fmt.alloc_print(al, $"  {kind}: output lacks: {want}\n"));
     }
-    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{text}  --------------\n"));
-    return ok;
+    for bad in sp.absent.items {
+        if (text.index_of(bad) == null) continue;
+        right = false;
+        why.append_slice(al, fmt.alloc_print(al, $"  {kind}: output must not have: {bad}\n"));
+    }
+    if (!right) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{text}  --------------\n"));
+    return right;
 }
 
 // bare/ 的用例（syntax.md 第 19.3 节）：有 package.jsonc 的目录（Cortex-M 的写 "memory"），// #targets: 列的每个裸机目标各编一遍，
@@ -842,14 +857,7 @@ fn run_hot_case(
             )
         );
     }
-    for want in sp.outputs.items {
-        if (got.index_of(want) == null) {
-            ok = false;
-            why.append_slice(al, fmt.alloc_print(al, $"  hot: output lacks: {want}\n"));
-        }
-    }
-    if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{got}  --------------\n"));
-    return ok;
+    return right_text(al, sp, "hot", got, why, ok);
 }
 
 // 改一处：第一个不在 // #hot 那几行里的“旧”

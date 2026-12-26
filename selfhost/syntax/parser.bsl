@@ -861,6 +861,28 @@ const Parser = struct {
         return self.make(self.since(start), .{ .error_union_type = payload });
     }
 
+    // error 后面不是 .name（error 已经读过）：当 anyerror 接着解析，后面的照常查
+    fn lone_error(self: *Parser, start: usize) *Node {
+        const gone = "error sets are gone: just 'return error.name;' and write the return type as '!T'";
+        if (self.cur() == .l_paren) return self.unsupported(start, gone); // error("…")
+        const word = self.since(start);
+        const any = self.make(word, .{ .ident = "anyerror" });
+        const names = self.peek(1) == .identifier and (self.peek(2) == .comma or self.peek(2) == .r_brace);
+        if (self.cur() == .l_brace and (names or self.glued(self.pos - 1) and self.peek(1) == .r_brace)) {
+            self.skip_group(); // error{ a, b }：错误随写随有。后面接着 !T 的由 no_error_set 说
+            if (self.cur() != .bang) self.remark(self.since(start), gone, null);
+            return any;
+        }
+        // x is error：检查器说该怎么拆
+        const asked = start > 0 and (self.text(start - 1) == "is" or self.text(start - 1) == "not");
+        if (!asked)
+            self.remark(
+                word, "the type of an error value is 'anyerror' (one error is 'error.name')",
+                self.written(word, "anyerror")
+            );
+        return any;
+    }
+
     fn error_at(self: *Parser, s: Span, msg: []const u8) void {
         self.error_with(s, msg, null);
     }
@@ -3826,10 +3848,7 @@ const Parser = struct {
                     const name = self.expect_ident(&ns);
                     return self.make(self.since(start), .{ .error_lit = name });
                 }
-                // error { a, b }：错误集删了，错误随写随有
-                return self.unsupported(
-                    start, "error sets are gone: just 'return error.name;' and write the return type as '!T'"
-                );
+                return self.lone_error(start);
             },
             .kw_distinct => {
                 _ = self.advance();

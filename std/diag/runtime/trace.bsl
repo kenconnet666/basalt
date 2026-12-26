@@ -3,17 +3,20 @@
 import .output.{Buffer};
 import .streams;
 
-const Entry = struct { file: [*:0]const u8, line: i32, func: [*:0]const u8 };
+// at：是第几处（从 1 起，0 是没写过的格子）——打印时对不上的就是被后来的盖掉了
+const Entry = struct { file: [*:0]const u8, func: [*:0]const u8, line: i32, at: u32 };
 const capacity = 32;
 const History = struct {
     entries: [capacity]Entry = undefined,
-    count: u64 = 0,
+    base: u32 = 0, // 现在这条路从第几处起（bs_trace_hold）
+    count: u32 = 0,
     printing: bool = false,
 };
 
 threadlocal var history: History = .{};
 
 export fn bs_trace_reset() void {
+    history.base = 0;
     history.count = 0;
     history.printing = false;
 }
@@ -23,9 +26,27 @@ export fn bs_trace_reset() void {
 export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]const u8) void {
     // 输出重定向的回调也可能返回错误，不让回调改写正在输出的路径。
     if (history.printing) return;
-    if (begin) history.count = 0;
-    history.entries[(history.count % capacity) as usize] = .{ .file, .line, .func };
-    history.count += 1;
+    if (begin) history.count = history.base;
+    const at = history.count +% 1;
+    history.entries[history.count % capacity] = .{ .file, .func, .line, .at };
+    history.count = at;
+}
+
+// 出错以后跑 defer / errdefer 的前后各叫一次（selfhost/llvm/body.bsl 的 return_stmt）：清理里处理掉的错误另起一条路记，
+// 跑完回到原来那条——不然打出来的来路里混着清理时的，或者整个被它换掉。都在出错的冷路上。
+@cold
+@inline(.never)
+export fn bs_trace_hold() u64 {
+    const was = (history.base as u64) << 32 | history.count;
+    history.base = history.count;
+    return was;
+}
+
+@cold
+@inline(.never)
+export fn bs_trace_release(was: u64) void {
+    history.base = #trunc(u32, was >> 32);
+    history.count = #trunc(u32, was);
 }
 
 // e 为空时只打印路径（.! 的错误名交给 panic），否则先输出名称或数字编号。
@@ -44,16 +65,17 @@ pub fn print(e: ?u16, names: ?[*]const [*:0]const u8) void {
         out.text("\n");
         out.flush();
     }
-    const skipped = history.count -| capacity;
-    if (skipped != 0) {
+    // 盖掉的总是最早的几处
+    var i = history.base;
+    while (i != history.count and history.entries[i % capacity].at != i +% 1) i +%= 1;
+    if (i != history.base) {
         out.text("  … (");
-        out.number(skipped);
+        out.number(i -% history.base);
         out.text(" earlier)\n");
         out.flush();
     }
-    var i = skipped;
-    while (i < history.count) : (i += 1) {
-        const entry = history.entries[(i % capacity) as usize];
+    while (i != history.count) : (i +%= 1) {
+        const entry = history.entries[i % capacity];
         out.text("  ");
         out.string(entry.file);
         out.text(":");

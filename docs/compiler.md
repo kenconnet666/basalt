@@ -138,7 +138,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 | 种类 | 在哪 | 怎么写 | 怎么跑 |
 |---|---|---|---|
-| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例（run/ 的不许有警告，查警告的放 sema/）；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`、`// #release`（release 档再跑一遍）、`// #checks`（那一遍带 `--checks`）、`// #test`（按测试构建查 / 编）、`// #tags: slow`、`// #only: windows`、`// #bench`、`// #fuzz` | `build.ps1 -Test`；`basalt test-cases [--tags=…] [路径里的一段]`。并行跑（用户 2026-12-11 定）：线程池里一个用例一个任务（`BASALT_TEST_JOBS`），结果按名字的顺序打；用例各用各的输出目录、共用按内容的缓存；模糊测试和热重载的放最后一个一个跑 |
+| 用例语料 | `tests/cases/` | 一个 `.bsl` 一个用例（run/ 的不许有警告，查警告的放 sema/）；期望写在注释里：`// #error(S007): 消息里的一段`（警告也用它）、`// #exit: 101`、`// #output: 55`（输出里有这一段；`// #not-output: …` 是不该有的）、`// #release`（release 档再跑一遍）、`// #checks`（那一遍带 `--checks`）、`// #test`（按测试构建查 / 编）、`// #tags: slow`、`// #only: windows`、`// #bench`、`// #fuzz` | `build.ps1 -Test`；`basalt test-cases [--tags=…] [路径里的一段]`。并行跑（用户 2026-12-11 定）：线程池里一个用例一个任务（`BASALT_TEST_JOBS`），结果按名字的顺序打；用例各用各的输出目录、共用按内容的缓存；模糊测试和热重载的放最后一个一个跑 |
 | 包的测试 | `std/` 下的包、`selfhost/` 里各文件的末尾 | `test "…" { … }`（`@tag(.slow, .serial, …)`） | `build.ps1 -Test`；仓库根目录 `basalt test` 跑工作区全部成员 |
 | 生成的检查 | `selfhost/llvm/emit.bsl` 的末尾 | LLJIT 在进程里把生成的模块编成机器码、按名字取函数直接调（`TestJit`），也看 IR 里有没有某段 | 同上 |
 | 调试信息 | `tests/debug/` | lldb 脚本：在 `.bsl` 的某行断下、单步、进函数、看变量和调用栈、panic 时的调用栈 | `ci.ps1` 两个平台都跑 |

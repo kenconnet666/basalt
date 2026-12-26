@@ -80,6 +80,9 @@ void bs_print_frames(void *const *pcs, uint32_t n, bool expand_inline);
 // 错误返回追踪（第 10.2 节）：出错离开时记下位置（begin：error.x 的起点，重新记）；main 返回了错误时打出错误名和整条路径，返回退出码 1
 void bs_trace_reset(void); // std.diag.runtime.trace：复用测试线程前清掉上个测试的记录
 void bs_err_trace(bool begin, const char *file, int line, const char *func);
+// 出错以后跑清理的前后各叫一次：清理里处理掉的错误不混进这次的来路
+uint64_t bs_trace_hold(void);
+void bs_trace_release(uint64_t was);
 int bs_report_error(bs_err e, const char *const *names);
 
 // ---------------------------------------------------------------- basalt test / bench / fuzz（build.md 第 3 节）

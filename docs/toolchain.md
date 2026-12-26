@@ -152,7 +152,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 热重载 | `bs_hot_start` | —/— | —/— | `basalt run --hot` 的构建才读进 `diag.hot`（`builtin.hot`），`sys.startup` 调：起等补丁的线程，按名字改函数入口的补丁位（页保护、原子地改跳转） |
 | 线程 | `bs_thread_init`、`bs_thread_exit` | D/D | D/D | 主线程、`thread` 和 C 钩子 → `sys.startup`，线程注册与备用栈释放 |
 | 环境 | `bs_environ` | D/D | D/D | `sys.startup`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
-| 诊断 | `bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程和重新进入的输出回调 |
+| 诊断 | `bs_trace_reset`、`bs_err_trace`、`bs_trace_hold`、`bs_trace_release`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程和重新进入的输出回调 |
 | 抓栈 | `bs_capture_stack` | D/D | D/D | `diag.runtime.frames` 直接调用 Windows 的 `RtlCaptureStackBackTrace` 或平台展开器，ARMv7 用 EHABI，采集不初始化符号库 |
 | 失败报告 | `bs_panic_header`、`bs_crash_header`、`bs_print_frames` | D/D | D/D | C → `diag.runtime`，先写头部，再展开内联或合并崩溃栈中的连续重复帧 |
 | 单帧查询 | `bs_symbolize` | D/D | D/D | `diag.runtime.frames` 提供兼容入口，异步帧及泄漏位置共用 |

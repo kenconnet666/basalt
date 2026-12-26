@@ -1313,7 +1313,7 @@ counter.with_lock(|_| => { record_visit(); });
 
 首次返回错误时记录起点（各档都记，release 档也是：用户 2026-12-21 定）。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。
 
-入口可写 `pub fn main() !void`，成功时退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
+入口可写 `pub fn main() !void`，成功时退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出：更早处理掉的、出错以后跑的 `defer` / `errdefer` 里处理掉的都不混进来（[用例](../tests/cases/run/error_trace_cleanup.bsl)）；函数算出来的错误（`return os_error(code)`）从交出去的那一行记起。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
 
 普通回调也按返回顺序记录。比如 `run(|| => allocate()) catch return error.unavailable`，分配失败后，lambda 把结果交给 `run`，`run` 返回给 `serve`，后者把错误改成 `unavailable`。不需要各层调用日志函数。输出中的 `serve.l1` 是 `serve` 内的第一个 lambda，两个位置可以在同一行。见[回调转交与就地恢复](../tests/codegen/error_callback.bsl)。
 

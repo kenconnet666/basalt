@@ -198,7 +198,9 @@ pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: as
     const name = if (only_default) f.name[0 .. f.name.len - "_default".len] else f.name;
     const i = it.method_index(name);
     if (i == null) {
-        rep(b, "S012", f.name_span, $"{it.display} has no method \'{name}'");
+        spelling.rep_like(
+            b, "S012", f.name_span, $"{it.display} has no method '{name}'", f.name, spelling.of_interface(it, name)
+        );
         return error_expr(b, n.span);
     }
     const m = it.methods.items[i];
@@ -292,7 +294,9 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     if (i == null) {
         if (spelling.function_not_method(b.x.c, b.at(f.name_span), it_t, f.name)) |how| {
             rep(b, "S012", f.name_span, $"{it.display} has no method \'{f.name}': {how}");
-        } else rep(b, "S012", f.name_span, $"{it.display} has no method \'{f.name}'");
+        } else spelling.rep_like(
+            b, "S012", f.name_span, $"{it.display} has no method '{f.name}'", f.name, spelling.of_interface(it, f.name)
+        );
         return error_expr(b, n.span);
     }
     const m = it.methods.items[i];

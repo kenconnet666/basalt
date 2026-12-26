@@ -350,13 +350,50 @@ const Body = struct {
             if (e.cat(x.ty) == .aggregate) self.into(x, e.sret.!) else v = self.emit(x);
         }
         if (!self.open()) return;
+        const held = self.hold_trace(r.errors);
         self.run_cleanups(0, r.errors);
         if (!self.open()) return;
+        if (held) |was| self.release_trace(r.errors, was);
         const rt = e.cur.!.ty.!.data.function.ret;
         if (v.a == null and (e.cat(rt) == .scalar or e.cat(rt) == .pair)) v = ops.poison(e, rt);
         // 按地址返回的标量、成对的值（宽整数、Windows 上的 128 位整数和它们的可选值）：写进调用方给的 sret
         if (e.sret) |dst| if (e.cat(rt) != .aggregate and v.a != null) e.store(dst, rt, v);
         return_value(e, rt, v);
+    }
+
+    // 出错返回、有清理要跑：清理里处理掉的错误不混进这次的来路（std.diag.runtime.trace 的 bs_trace_hold）。给的是跑完要还回去的；
+    // 运行时才知道是不是出错的，不是就不叫
+    fn hold_trace(self: *Body, errors: hir.ErrExit) ?*llvm.Value {
+        const e = self.e;
+        if (errors == .no or self.cleanups.items.len == 0 or !e.opts.err_trace) return null;
+        const f = e.runtime("bs_trace_hold", e.int_t(64), &.{}, false);
+        if (errors == .yes) return e.call_rt(f, &.{});
+        const failed = self.value(errors.when).a.!;
+        const from = e.api.get_insert_block(e.b);
+        const bad = e.new_block("trace.hold");
+        const next = e.new_block("trace.held");
+        _ = e.cond_br(failed, bad, next);
+        e.at_end(bad);
+        const was = e.call_rt(f, &.{});
+        self.go(next);
+        e.at_end(next);
+        return e.phi(e.int_t(64), &.{ e.int_const(e.int_t(64), 0), was }, &.{ from, bad });
+    }
+
+    fn release_trace(self: *Body, errors: hir.ErrExit, was: *llvm.Value) void {
+        const e = self.e;
+        const f = e.runtime("bs_trace_release", e.void_t(), &.{e.int_t(64)}, false);
+        if (errors == .yes) {
+            _ = e.call_rt(f, &.{was});
+            return;
+        }
+        const bad = e.new_block("trace.release");
+        const next = e.new_block("trace.released");
+        _ = e.cond_br(self.value(errors.when).a.!, bad, next);
+        e.at_end(bad);
+        _ = e.call_rt(f, &.{was});
+        self.go(next);
+        e.at_end(next);
     }
 
     fn switch_stmt(self: *Body, span: Span, sw: hir.Switch) void {

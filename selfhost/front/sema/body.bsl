@@ -1577,12 +1577,16 @@ fn c_plain(t0: *Type) bool {
     return t.is_int() and (t.data.int.bits == 32 or t.data.int.bits == 64);
 }
 
-// 常量错误开启新路径。错误处理分支中的重新映射沿用被处理错误的来源。
+// 交出去的错误是现造的（常量、函数算出来的：return os_error(code)）开启新路径，是存着的（catch |err| 的 err、变量）接着记。
+// 错误处理分支中的重新映射沿用被处理错误的来源（make_return 看 catch_depth）。
 fn trace_origin(v: *hir.Expr) ?bool {
     if (v.data == .err_wrap_err) {
         var code = v.data.err_wrap_err;
         while (code.data == .cast) code = code.data.cast.value;
-        return code.data == .error_const;
+        return switch (code.data) {
+            .local, .global, .field, .index, .deref, .payload, .err_value, .err_code => false,
+            else => true,
+        };
     }
     return null;
 }
@@ -1605,7 +1609,7 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
         const failed = failure_test(b, ref);
         const append = st(b, span, .{ .err_trace = false });
         blk.stmts.push(b.al(), st(b, span, .{ .if_ = .{ .cond = failed, .then = append, .otherwise = null } }));
-        const errors: hir.ErrExit = if (b.live_errdefers > 0) .{ .when = failure_test(b, ref) } else .no;
+        const errors: hir.ErrExit = if (b.live_defers > 0) .{ .when = failure_test(b, ref) } else .no;
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = ref, .errors } }));
         return st(b, span, .{ .block = blk });
     }
