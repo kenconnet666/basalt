@@ -72,6 +72,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 .\build.ps1                 # 编薄层，种子编 selfhost/ 出 build\win-debug\basalt-stage1.exe，它再编自己出 build\win-debug\basalt-core.exe 和小客户端 basalt.exe
 .\build.ps1 -Test           # 构建后跑用例、工作区的检查和测试、调试信息测试（-Filter 子串：只跑路径里有它的用例）
 .\build.ps1 -Test -Slow     # 另外跑慢的自查（test-cases --o2-again），平时和 CI 都不跑；ci.ps1、build.sh 同样有 -Slow / --slow
+python -X utf8 tools/dev/release.py r442 说明.msg   # 发一版（在工作树里跑）：便宜的几步先过，按改动挑组同时跑，提交、推送、装到主检出；--dry 只预检
 .\build.ps1 release         # 薄层按 release 编
 .\build.ps1 -Linux -Test    # 在 WSL 里构建、测试（build.sh）
 .\ci.ps1 -Worktree -Snapshot      # 提交前：没提交的改动做成快照提交（refs/ci/snapshot），Windows 在工作树 ..\basalt-ci、

@@ -5,14 +5,14 @@
     python -X utf8 tools/dev/release.py --groups                            看这次的改动会挑中哪几组
 
 - 便宜的几步（种子、排版、文档、文档里的例子、检查）先同时跑，有一步不过就停；
-- 再按改动的文件挑组，同时跑；没过的最后单独重跑一次（机器满载时偶尔超时），两次都不过才算失败；
+- 再按改动的文件挑组，同时跑；没过的当场重跑一次（机器满载时偶尔超时），两次都不过就把别的也停掉，不白等；
 - 全量不在本机跑：推上去以后 GitHub 的 CI 跑（用户 2026-12-25 定：“并行并且全量交给github”）。只在本机的几个仓库 CI 够不到，
   装好以后用语言服务把它们打开一遍；
 - 结尾打出 master 上最近一次 CI 的结果：红了的下一版先修。
 
 跑着的时候别改 selfhost / std / tests / docs：提交的是整个工作树（git add -A）。
 """
-import argparse, json, os, shutil, subprocess, sys, time
+import argparse, json, os, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -32,11 +32,27 @@ def env(home=ROOT, **more):
     return e
 
 
+running = set()  # 正跑着的子进程：有一步定了不过时都停掉
+stopped = threading.Event()
+
+
 def run(cmd, home=ROOT, cwd=ROOT, **more):
     """跑一条命令，返回（退出码, 输出）"""
-    p = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env(home, **more), stdin=subprocess.DEVNULL,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    return p.returncode, p.stdout.decode("utf-8", "replace")
+    if stopped.is_set():
+        return 1, "stopped"
+    p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env(home, **more), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    running.add(p)
+    out = p.communicate()[0]
+    running.discard(p)
+    return p.returncode, out.decode("utf-8", "replace")
+
+
+def stop_all():
+    """停掉还在跑的（连它们起的子进程）"""
+    stopped.set()
+    for p in list(running):
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def git(*args, cwd=ROOT):
@@ -149,6 +165,8 @@ def pick(files):
 def step(name, work):
     t = time.time()
     code, out = work()
+    if stopped.is_set():
+        return name, 0  # 别的先定了不过：这一步没跑完，不算它的
     (OUT / f"{name}.txt").write_text(out, encoding="utf-8")
     lines = [x for x in out.splitlines() if x.strip() and not x.startswith(("ok ", "slow "))]
     say(f"{'ok  ' if code == 0 else 'FAIL'} {name:<17} {time.time() - t:4.0f} s  {lines[-1][:120] if lines else ''}")
@@ -158,8 +176,30 @@ def step(name, work):
 def together(works):
     """同时跑几步，返回没过的"""
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        done = [pool.submit(step, n, w) for n, w in works.items()]
-        return [n for n, code in (d.result() for d in done) if code]
+        done = {n: pool.submit(step, n, w) for n, w in works.items()}
+        return [n for n, d in done.items() if isinstance(d.exception(), Failed) or d.result()[1]]
+
+
+def twice(name):
+    """跑一组；没过就当场再跑一次，还不过就把别的都停掉"""
+    work = GROUPS[name][1]
+    code, out = work()
+    if code == 0 or stopped.is_set():
+        return code, out
+    (OUT / f"{name}.first.txt").write_text(out, encoding="utf-8")
+    say(f"again {name}")
+    code, out = work()
+    if code == 0:
+        say(f"FLAKY {name} (the first output is in basalt-out/release/{name}.first.txt)")
+    elif not stopped.is_set():
+        (OUT / f"{name}.txt").write_text(out, encoding="utf-8")
+        stop_all()
+        raise Failed(name)
+    return code, out
+
+
+class Failed(Exception):
+    pass
 
 
 def show(name):
@@ -180,14 +220,7 @@ def precheck():
         sys.exit(f"PRECHECK FAILED: {', '.join(bad)}")
     groups = pick(changed())
     say(f"groups: {' '.join(groups)}")
-    bad = together({n: GROUPS[n][1] for n in groups})
-    still = []
-    for n in bad:  # 别的都停了再单独跑一次
-        shutil.copy(OUT / f"{n}.txt", OUT / f"{n}.first.txt")
-        if step(n, GROUPS[n][1])[1]:
-            still.append(n)
-        else:
-            say(f"FLAKY {n} (the first output is in basalt-out/release/{n}.first.txt)")
+    still = together({n: lambda n=n: twice(n) for n in groups})
     if still:
         for n in still:
             show(n)

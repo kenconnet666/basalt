@@ -751,11 +751,12 @@ pub const World = struct {
                     }
                 }
             }
+            if (x.code == "S029") self.blame_user(&x);
             if (d.notes.items.len != 0 or d.severity == .error_) {
                 // 错误只看位置和编号：各个实例的说法里带着自己的类型名（'Sliding(i32, 1).thumb' 和 '…(f32, 1).thumb'）。
                 // #compile_error 写在库里同一个地方，每处用错的说的是不同的事
                 const said = if (d.severity == .error_ and d.code != "S029") "" else d.message;
-                const key = fmt.alloc_print(self.a, $"{d.span.unit}:{d.span.begin}:{d.span.end}:{d.code}:{said}");
+                const key = fmt.alloc_print(self.a, $"{x.span.unit}:{x.span.begin}:{x.span.end}:{d.code}:{said}");
                 if (seen.get_ptr(key)) |r| {
                     r.more += 1;
                     continue;
@@ -773,6 +774,22 @@ pub const World = struct {
             });
         }
         self.diags = kept;
+    }
+
+    // 别的包（std、库）里的 #compile_error 说的是用错了：报在用的人写的那一处（附注里第一个不在库里的），库里的那句改成附注
+    fn blame_user(self: *World, d: *Diag) void {
+        if (!self.in_library(d.span.unit)) return;
+        for *n in d.notes.items {
+            if (n.span.unit == no_unit or self.in_library(n.span.unit)) continue;
+            const check = d.span;
+            d.span = n.span;
+            n.* = .{ .span = check, .message = "the library checks it here" };
+            return;
+        }
+    }
+
+    fn in_library(self: *const World, unit: u32) bool {
+        return unit != no_unit and self.prog.packages.items[self.prog.units.items[unit].package].external;
     }
 
     /// 给人一条条念的（命令行、MCP）：同一个文件里说法一模一样的只说第一条，附上后面还有哪几处——一个名字忘了 import、

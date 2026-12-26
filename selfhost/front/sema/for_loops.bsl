@@ -349,7 +349,19 @@ pub fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
             },
             else => {
                 const e = check(b, op, null);
-                if (f.operands.len == 1 and is_iterator(b, e.ty)) return iter_for(b, n, f, e, outer);
+                if (is_iterator(b, e.ty)) {
+                    if (f.operands.len == 1) return iter_for(b, n, f, e, 0, null, outer);
+                    const beside = f.operands[if (i == 0) 1 else 0];
+                    if (f.operands.len == 2 and beside.data == .range and beside.data.range.hi == null) {
+                        const count = if (i == 1) srcs[0].lo
+                            else (range_source(b, beside, beside.data.range, true) ?? ForSource{}).lo;
+                        if (count == null) {
+                            shadow_loop(b, f.body, f.captures);
+                            return null;
+                        }
+                        return iter_for(b, n, f, e, i, count, outer);
+                    }
+                }
                 s = seq_source(b, op, e, outer);
             },
         }
@@ -456,7 +468,13 @@ fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSou
             const at = b.at(op.span);
             b.x.c.fix("write '.items'", .{ .unit = at.unit, .begin = at.end, .end = at.end }, ".items");
         } else {
-            rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}");
+            const alone = is_iterator(b, e.ty); // 迭代器不知道有几个，和别的序列对不齐
+            if (alone)
+                rep(
+                    b, "S002", op.span,
+                    $"an iterator ({tname(b, e.ty)}) goes alone or with one count: 'for x, i in it, [0..)'"
+                )
+            else rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}");
         }
         return null;
     }
@@ -587,8 +605,11 @@ fn element(b: *Body, c: *ast.Capture, s: ForSource, idx: *hir.Expr, counted: boo
 // for x in it body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成
 //   { var __it = it; while (true) { const __next = __it.next(); if (__next == null) break; const x = __next.!; body } }
 // 临时的迭代器（count(10)、xs.iter()）归这个循环：有 deinit 的在循环结束时调（生成器的帧放掉）；
-// 变量里的经它的地址走，不动它的主人。只有一个操作数；捕获按值（迭代器给的是值）
-fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Block) ?*hir.Stmt {
+// 变量里的经它的地址走，不动它的主人。捕获按值（迭代器给的是值）。
+// 旁边可以有一个数数的 [lo..)（for x, i in it, [0..)）：count 是它的 lo，每转一圈加一；item 是迭代器在第几个操作数上
+fn iter_for(
+    b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, item: usize, count: ?*hir.Expr, outer: *hir.Block
+) ?*hir.Stmt {
     const s = n.span;
     const tt = b.tt();
     var src = src0;
@@ -651,10 +672,21 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
         } })
     );
     b.push_scope();
-    if (f.captures.len > 1 and f.operands.len != 1) // 一个序列的在前面说过了（two_for_one）
-        rep(b, "S010", s, $"a for over an iterator has one capture: 'for x in it'");
+    if (count) |lo| {
+        const i = hidden_local(b, "__i", lo.ty, s);
+        i.is_mut = true;
+        outer.stmts.push(b.al(), var_stmt(b, s, i, lo));
+        loop.cont = st(b, s, .{ .compound_assign = .{
+            .op = .add_wrap, .lhs = local_ref(b, i, s), .rhs = mk(b, lo.ty, s, .{ .int = 1 })
+        } });
+        if (f.captures.len != 0) {
+            const c = &f.captures[1 - item];
+            if (c.by_ref) rep(b, "S016", c.span, $"a range element has no address");
+            bind_capture(b, c, local_ref(b, i, c.span), body);
+        }
+    }
     if (f.captures.len != 0) {
-        const c = &f.captures[0];
+        const c = &f.captures[item];
         if (c.by_ref) rep(b, "S016", c.span, $"an iterator gives values; '|*x|' needs a slice or an array");
         bind_capture(
             b,

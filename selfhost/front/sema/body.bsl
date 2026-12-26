@@ -2696,6 +2696,21 @@ fn pointed(b: *Body, v: *hir.Expr) *hir.Expr {
     return if (to.data == .struct_ or to.data == .array) mk_at(b, to, v.span, .{ .deref = v }) else v;
 }
 
+// 结构体要按字段名拆：照它真的字段写一遍（s.split_once(…) 拆成 .{ .head = key, .tail = value }）
+fn field_pattern(b: *Body, t: *Type, c: *const ast.Capture) []const u8 {
+    const a = b.al();
+    var text: []const u8 = "";
+    const fs = t.data.struct_.fields.items;
+    for f, i in c.fields, [0..) {
+        if (i >= fs.len) break;
+        const bound = if (f.sub) |s| s.name else f.name;
+        const as_it_is = bound.len == 0 or bound == "_" or bound == fs[i].name;
+        const one = if (as_it_is) fs[i].name else fmt.alloc_print(a, $"{fs[i].name} = {bound}");
+        text = fmt.alloc_print(a, $"{text}{if (i == 0) "" else ", "}.{one}");
+    }
+    return fmt.alloc_print(a, $": name the fields, '.{{ {text} }}'");
+}
+
 // .{ .x, .y = w, .z = .{ … } }：值先存进隐藏变量（只算一次），再按字段一个个绑；经指针的也能拆
 // .{ a, b }（元组、数组）：按位置一个个绑，个数要对上，_ 不要那一个；mut：var 的解构，拆出来的变量能改
 pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, mut: bool) void {
@@ -2718,7 +2733,7 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
             return;
         }
         const n = positions(t) ?? {
-            const hint = if (is_struct) " (name the fields: '.{ .x, .y }')" else "";
+            const hint = if (is_struct) field_pattern(b, t, c) else "";
             rep(b, "S002", c.span, $"'.{{ a, b }}' destructures a tuple or an array, found {tname(b, t)}{hint}");
             declare_failed(b, c);
             return;

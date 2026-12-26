@@ -267,6 +267,10 @@ const same_meaning = [_][]const []const u8{
     &.{ "dupe", "clone", "duplicate" },
     &.{ "sleep", "delay" },
     &.{ "append_slice", "extend", "push_all", "add_all", "append_all", "push_slice", "extend_from_slice", "add_range" },
+    &.{
+        "replace_range", "insert_slice", "insert_all", "insert_many", "splice", "remove_range", "delete_range",
+        "erase_range"
+    },
     &.{ "to_owned_slice", "to_array", "to_vec", "to_list", "to_slice" },
     &.{ "ensure_capacity", "reserve" },
     &.{ "parse_int", "atoi", "stoi", "strtol", "to_int" },
@@ -302,6 +306,18 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
         .how = "lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'lines.read_line(&line)'"
+    },
+    .{
+        .module = "testing",
+        .names = &.{
+            "expect_equal", "expect_eq", "assert_equal", "assert_eq", "equal", "expect_equal_strings",
+            "expect_equal_slices"
+        },
+        .how = "write the comparison itself, 'try #expect(a == b)' (it shows both sides when it fails; 'a.eql(b)' for slices)"
+    },
+    .{
+        .module = "mem", .names = &.{ "span", "from_cstr", "len_z", "slice_to" },
+        .how = "a C string becomes a slice with 'c.span(p)' (import std.core.c)"
     },
     .{
         .module = "json", .names = &.{ "stringify", "dumps", "encode", "serialize", "marshal", "to_string" },
@@ -404,6 +420,9 @@ const std_names = [_][2][]const u8{
     .{ "Set", "std.core.collections" }, .{ "Deque", "std.core.collections" },
     .{ "PriorityQueue", "std.core.collections" }, .{ "BitSet", "std.core.collections" },
     .{ "SmallList", "std.core.collections" }, .{ "ArrayHashMap", "std.core.collections" },
+    .{ "c_int", "std.core.c" }, .{ "c_uint", "std.core.c" }, .{ "c_long", "std.core.c" }, .{ "c_ulong", "std.core.c" },
+    .{ "c_char", "std.core.c" }, .{ "c_short", "std.core.c" }, .{ "c_ushort", "std.core.c" },
+    .{ "c_longlong", "std.core.c" }, .{ "c_ulonglong", "std.core.c" },
 };
 
 // 别的语言里随手就调的函数，这里是另一种写法。rewrite：写法能直接换时怎么换（实参的个数对不上就只说、不带改法）
@@ -1219,7 +1238,7 @@ import std.core.mem;
 import std.core.testing;
 import std.io;
 
-test "补 import 的表：每个模块的路径在标准库里都在、容器的名字都是那个模块导出的" {
+test "补 import 的表：每个模块的路径在标准库里都在、每个名字都是那个模块导出的" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -1235,11 +1254,15 @@ test "补 import 的表：每个模块的路径在标准库里都在、容器的
         const up = try io.read_file(io.blocking(), al, io.path.join(al, io.path.parent(dir), "index.bsl"));
         try #expect(up.contains(fmt.alloc_print(al, $".{io.path.file_name(dir)};")) and up.contains("pub import ."));
     }
-    const index = try io.read_file(io.blocking(), al, io.path.join(al, std_dir, "core/collections/index.bsl"));
-    for m in std_names {
-        try #expect(m[1] == "std.core.collections");
-        try #expect(index.contains(fmt.alloc_print(al, $"{m[0]},"))
-            or index.contains(fmt.alloc_print(al, $"{m[0]}}}")));
+    for m in std_names { // 文件夹看它的 index.bsl 转出的，文件看它自己声明的
+        const at = io.path.join(al, std_dir, m[1]["std.".len..].replace(al, ".", "/"));
+        const folder = io.exists(io.blocking(), at);
+        const text = try io.read_file(
+            io.blocking(), al, fmt.alloc_print(al, $"{at}{if (folder) "/index" else ""}.bsl")
+        );
+        try #expect(if (folder) text.contains(fmt.alloc_print(al, $"{m[0]},"))
+            or text.contains(fmt.alloc_print(al, $"{m[0]}}}"))
+            else text.contains(fmt.alloc_print(al, $"pub const {m[0]} =")));
     }
 }
 
