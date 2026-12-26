@@ -40,7 +40,7 @@ fn converts(b: *Body, e: *hir.Expr, to: *Type) bool {
 }
 
 // 在 t 的重载里按实参挑：先找每个实参的类型都一模一样的（参数是 *T、实参是 T 也算，自动取地址），再找都能不丢信息落过去的
-fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr) ?*hir.Function {
+fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
     const fs = t.named().!.ops.get_ptr(name) ?? return null;
     var best: ?*hir.Function = null;
     var best_score: usize = 0;
@@ -51,7 +51,13 @@ fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr) ?*hir.
             best_score = sc;
         }
     }
-    return best;
+    if (best) |f| return f;
+    const nd = t.named().!;
+    for f in nd.generic_ops.items { // 再找泛型的（b: Mat(C, $K)）
+        if (f.name != name or !generic_fits(b, f, nd.unit, t, args)) continue;
+        return instance_of(b, f, nd.unit, t, args, at);
+    }
+    return null;
 }
 
 // f 收得下这些实参时，一模一样的有几个（参数是 *T、实参是 T 也算一模一样，自动取地址）；别的都要能不丢信息落过去，不然是 null。
@@ -103,8 +109,10 @@ fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr
         return cd.sym.func;
     }
     for cd in cands.items { // 再找泛型的
-        if (!cd.sym.generic or !generic_fits(b, cd.sym, args)) continue;
-        const f = instantiate(b, cd.sym, args, at) ?? continue;
+        if (!cd.sym.generic) continue;
+        const d = cd.sym.decl.!.data.fn_decl;
+        if (!generic_fits(b, d, cd.sym.owner, null, args)) continue;
+        const f = instance_of(b, d, cd.sym.owner, null, args, at) ?? continue;
         if (cd.via) |v| v.used = true;
         return f;
     }
@@ -130,9 +138,8 @@ fn gather_ops(w: *World, m: *Checker, i: u32, via: ?*Symbol, out: *RawList(OpCan
 }
 
 // 泛型的候选收不收得下这些实参：按实参推出类型变量（都要推得出），参数的类型照它们定下来、实参能落过去；不造实例
-fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
+fn generic_fits(b: *Body, f: *ast.FnDecl, unit: u32, owner: ?*Type, args: []const *hir.Expr) bool {
     const w = b.x.c.w;
-    const f = s.decl.!.data.fn_decl;
     if (f.params.len != args.len) return false;
     const a = b.al();
     var vars: RawList([]const u8) = .{};
@@ -143,11 +150,12 @@ fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
     }
     const env = mem.create(a, hir.Env);
     env.* = .{};
+    if (owner) |t| if (t.named().!.env) |te| env.add(a, te);
     for p, i in f.params, [0..) { infer(b, p.ty, args[i].ty, env, vars.items); }
     for v in vars.items {
         if (!env.contains(v)) return false;
     }
-    const tpl = Ctx{ .c = &w.mods[s.owner], .env };
+    const tpl = Ctx{ .c = &w.mods[unit], .owner, .env };
     const m = w.mark();
     var ok = true;
     for p, i in f.params, [0..) {
@@ -162,8 +170,12 @@ fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
 
 // 挑中的泛型候选按实参展开（同调泛型函数：签名、体里的错照常报，指到这里）
 fn instantiate(b: *Body, s: *Symbol, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
-    const w = b.x.c.w;
-    const f = s.decl.!.data.fn_decl;
+    return instance_of(b, s.decl.!.data.fn_decl, s.owner, null, args, at);
+}
+
+fn instance_of(
+    b: *Body, f: *ast.FnDecl, unit: u32, owner: ?*Type, args: []const *hir.Expr, at: ast.Span
+) ?*hir.Function {
     const np = f.params.len;
     const al = b.al();
     const fixed = mem.alloc(al, ?hir.Value, np);
@@ -174,7 +186,7 @@ fn instantiate(b: *Body, s: *Symbol, args: []const *hir.Expr, at: ast.Span) ?*hi
         checked[k] = args[k];
         lams[k] = null;
     }
-    return fn_instance(b, &w.mods[s.owner], f, null, fixed, checked, lams, at);
+    return fn_instance(b, &b.x.c.w.mods[unit], f, owner, fixed, checked, lams, at);
 }
 
 // 只有一份 n 个参数的重载时它第 i 个参数的类型（.{ … }、.名字 这种要类型的实参按它查）
@@ -235,11 +247,11 @@ pub fn overloaded_binary(
 ) ?*hir.Expr {
     const lt = op_type(x.ty, &.{name});
     if (lt != null) {
-        if (pick_op(b, lt, name, &.{ x, y })) |f| return call_op(b, f, &.{ x, y }, span);
+        if (pick_op(b, lt, name, &.{ x, y }, op_span)) |f| return call_op(b, f, &.{ x, y }, span);
     }
     const rt = op_type(y.ty, &.{name});
     if (rt != null) {
-        if (pick_op(b, rt, name, &.{ x, y })) |f| {
+        if (pick_op(b, rt, name, &.{ x, y }, op_span)) |f| {
             const p1 = f.ty.!.data.function.params[1];
             if (p1 == rt or ptr_to(p1, rt)) return call_op(b, f, &.{ x, y }, span);
         }
@@ -326,7 +338,7 @@ pub fn op_compare(
         x = y;
         y = z;
     }
-    const f = pick_op(b, t, base, &.{ x, y });
+    const f = pick_op(b, t, base, &.{ x, y }, op_span);
     if (f == null or f.ty.!.data.function.ret.data != .bool_) {
         if (f != null) {
             rep(
@@ -363,7 +375,7 @@ fn hoist_op(b: *Body, e: *hir.Expr, pre: *hir.Block) *hir.Expr {
 
 // -a、~a
 pub fn op_unary(b: *Body, name: []const u8, t: *Type, e: *hir.Expr, span: ast.Span) *hir.Expr {
-    if (pick_op(b, t, name, &.{e})) |f| return call_op(b, f, &.{e}, span);
+    if (pick_op(b, t, name, &.{e}, span)) |f| return call_op(b, f, &.{e}, span);
     rep(b, "S012", span, $"{t.named().!.display} has no '{name}' with one parameter");
     return error_expr(b, span);
 }
@@ -424,7 +436,7 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
     for x in args.items {
         if (is_err(x.ty)) return error_expr(b, n.span);
     }
-    const f = pick_op(b, t, "operator[]", args.items);
+    const f = pick_op(b, t, "operator[]", args.items, n.span);
     if (f == null) {
         no_index(b, t, n, ix);
         return error_expr(b, n.span);
@@ -481,7 +493,7 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
         hi = mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = lf, .args = xs } });
     }
     if (is_err(lo.ty) or is_err(hi.ty)) return error_expr(b, n.span);
-    const f = pick_op(b, t, "operator[..]", &.{ base, lo, hi });
+    const f = pick_op(b, t, "operator[..]", &.{ base, lo, hi }, n.span);
     if (f == null) {
         if (t.named().!.ops.contains("operator[..]")) {
             rep(b, "S012", n.span, $"{t.named().!.display} has no 'operator[..]' taking these bounds");
@@ -505,7 +517,7 @@ pub fn op_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr, t: *Type
     if (t.named().!.ops.contains(in_place)) {
         const y = op_operand(b, a.rhs, t, in_place, 2, 1);
         if (is_err(y.ty)) return null;
-        const f = pick_op(b, t, in_place, &.{ lhs, y });
+        const f = pick_op(b, t, in_place, &.{ lhs, y }, n.span);
         if (f == null) {
             _ = no_op(b, t, in_place, n.span, y);
             return null;
@@ -620,7 +632,7 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
     }
     if (t.named() != null) {
         named_ready(b.x.c.w, t); // 它的 @derive 先生成
-        if (pick_op(b, t, "operator==", &.{ x, y })) |f| {
+        if (pick_op(b, t, "operator==", &.{ x, y }, span)) |f| {
             if (f.ty.!.data.function.ret.data == .bool_) return call_op(b, f, &.{ x, y }, span);
         }
     }
@@ -653,7 +665,7 @@ pub fn value_lt(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
         return number_compare(b, .lt, x, y, span);
     if (t.named() != null) {
         named_ready(b.x.c.w, t);
-        if (pick_op(b, t, "operator<", &.{ x, y })) |f| {
+        if (pick_op(b, t, "operator<", &.{ x, y }, span)) |f| {
             if (f.ty.!.data.function.ret.data == .bool_) return call_op(b, f, &.{ x, y }, span);
         }
     }

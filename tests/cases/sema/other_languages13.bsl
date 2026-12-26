@@ -19,7 +19,7 @@ fn library() void {
     const f = sorted(ys); // #error(S001): unknown function 'sorted': sorting is done in place, 'xs.sort()': to keep the original, copy it first ('mem.dupe(a, T, xs)')
     const x: f64 = 2.5;
     const g = x.floor(); // #error(S012): f64 has no method 'floor': math on a number is a builtin, written with '#': '#floor(x)', '#abs(x)', '#pow(x, 2)'
-    std.io.println("x"); // #error(S001): unknown name 'std': a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'
+    std.io.println("x"); // #error(S001): unknown name 'std': names aren't written with their whole path: 'import std.io;' at the top, then 'io.println'
     _ = .{ xs, a, b, c, d, e, f, g };
 }
 

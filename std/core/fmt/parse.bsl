@@ -11,6 +11,20 @@ import .float_decimal;
 
 // 出错时：error.invalid_number 不是这个写法，error.overflow 装不下
 
+// 名字 → 枚举的成员（"red" → Color.red）；没有这个名字是 null。反过来是 #tag_name(x)
+pub fn parse_enum(E: type, name: []const u8) ?E {
+    for m in #fields(E) {
+        if (name == m.name) return m.value as E;
+    }
+    return null;
+}
+
+test "名字 → 枚举的成员，不认识的是 null" {
+    const Color = enum { red, green = 5 };
+    try #expect(parse_enum(Color, "green") == Color.green);
+    try #expect(parse_enum(Color, "blue") == null);
+}
+
 // 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
 // base 是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
 pub fn parse_int(T: type, s: []const u8, base0: u8) !T {

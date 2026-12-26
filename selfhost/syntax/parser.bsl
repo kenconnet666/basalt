@@ -1643,6 +1643,12 @@ const Parser = struct {
         return c;
     }
 
+    // 写的就是 type（T: type、返回 type 的函数）
+    fn is_type_name(n: ?*Node) bool {
+        const t = n ?? return false;
+        return t.data == .ident and t.data.ident == "type";
+    }
+
     // (a: T, comptime n: usize, b: T = 1)：函数和类型构造器的参数
     fn params(self: *Parser, variadic: ?*bool) []Param {
         var out = List(Param).init(self.a);
@@ -1841,6 +1847,10 @@ const Parser = struct {
                 _ = self.advance();
             }
             f.ret = self.declared_type();
+            // 类型函数只在编译期跑：参数都是编译期的，不用每个写 comptime（2026-12-26 自己定的）
+            if (f.ret) |r| if (is_type_name(r)) {
+                for *p in f.params { p.is_comptime = p.is_comptime or !is_type_name(p.ty); } // T: type 自己就是
+            }
         }
         if (self.is_ident("where")) { // where T: Shape, W: io.Writer；where T: Hash + Eq 拆成同一个 T 的几项
             self.keyword();
@@ -3027,6 +3037,7 @@ const Parser = struct {
                         else => false,
                     };
                     if (self.newline_before() or !ends) return e;
+                    if (next == .star and self.glued(self.pos) and self.glued(self.pos + 1)) return e; // E!*T：错误集的写法
                     const whole = if (two) self.cur_span().to(self.span_of(self.pos + 1)) else self.cur_span();
                     self.remark(
                         whole,
@@ -3459,17 +3470,28 @@ const Parser = struct {
             return self.make(self.since(is), .{ .anon_init = elems.to_owned_slice() });
         }
         const item = self.expr(0);
-        if (self.cur() == .dot3) { // 1...5 =>（Zig、GNU C）：说怎么写、带改法，接着解析
-            const at = self.cur_span();
-            _ = self.advance();
-            const hi = self.expr(0);
-            const lo_text = self.src[item.span.begin..item.span.end];
-            const text = fmt.alloc_print(self.a, $"in [{lo_text}..{self.src[hi.span.begin..hi.span.end]}]");
-            self.remark(at, "write a closed interval as 'in [lo..hi]'", .{
-                .title = fmt.alloc_print(self.a, $"write '{text}'"), .begin = item.span.begin, .end = hi.span.end, .text
-            });
-        }
-        return item;
+        const k = self.cur();
+        if (k != .dot3 and k != .dot2_eq and k != .dot2) return item;
+        // 1...5 =>（Zig、GNU C）、1..=5 =>（Rust）、1..5 =>：说怎么写、带改法，照区间接着解析
+        const at = self.cur_span();
+        _ = self.advance();
+        const hi = self.expr(0);
+        const lo_text = self.src[item.span.begin..item.span.end];
+        const close = if (k == .dot2) ")" else "]";
+        const text = fmt.alloc_print(self.a, $"in [{lo_text}..{self.src[hi.span.begin..hi.span.end]}{close}");
+        self.remark(
+            at, if (k == .dot2) "a range in a switch prong is 'in [lo..hi)', or 'in [lo..hi]' to take hi too"
+                else "write a closed interval as 'in [lo..hi]'",
+            .{
+                .title = fmt.alloc_print(self.a, $"write '{text}'"),
+                .begin = item.span.begin,
+                .end = hi.span.end,
+                .text
+            }
+        );
+        return self.make(self.since(is), .{
+            .switch_range = .{ .lo = item, .hi, .open_left = false, .inclusive = k != .dot2 }
+        });
     }
     // C 式的数数：for (var i = lo; i < hi; i += 1)，现在在 ( 上。认得出就给各段的记号下标；别的样子（两个变量、倒着数、步长不是 1）是 null
     fn counting_for(self: *const Parser) ?CountingFor {

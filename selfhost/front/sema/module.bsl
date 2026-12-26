@@ -312,7 +312,7 @@ pub fn has_infer(n0: ?*ast.Node) bool {
         .infer_type => return true,
         .ptr_type => |p| return has_infer(p.elem),
         .slice_type => |x| return has_infer(x.elem),
-        .array_type => |x| return has_infer(x.elem),
+        .array_type => |x| return has_infer(x.len) or has_infer(x.elem),
         .optional_type, .error_union_type => |e| return has_infer(e),
         .call => |x| {
             for a in x.args {

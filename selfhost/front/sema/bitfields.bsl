@@ -196,10 +196,3 @@ pub fn flags_value(b: *Body, t: *Type, items: []ast.InitItem, s: ast.Span) *hir.
     }
     return mk(b, t, s, .{ .int = v });
 }
-
-// 所有成员的位（~a 只留定义了的位）
-pub fn all_flags(t: *Type) i512 {
-    var all: i512 = 0;
-    for m in t.data.enum_.members.items { all |= m.value as i512; }
-    return all;
-}

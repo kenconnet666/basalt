@@ -9,7 +9,7 @@
 
 import std.core.fmt;
 import std.core.collections.{HashMap, RawList};
-import std.core.text.{Nearest, same_loosely};
+import std.core.text.{Nearest, same_loosely, ascii};
 import basalt.syntax.ast;
 import .types.{InterfaceInfo, Type};
 import .checker;
@@ -325,6 +325,10 @@ const module_ways = [_]ModuleWay{
         .how = "work on files is a method of an Io: 'io.blocking().delete(path)', '.rename(from, to)', '.make_path(path)', '.stat(path)'"
     },
     .{
+        .module = "sync", .names = &.{ "Channel", "channel", "Chan", "BlockingQueue", "Queue", "mpsc", "BoundedQueue" },
+        .how = "a bounded queue that can be closed is 'io.Queue(T)': 'var q = io.Queue(T).init(a, 16);', 'try q.put(io.blocking(), x)', 'while (q.get(io.blocking())) |x| { … }', 'q.close(io.blocking())'"
+    },
+    .{
         .module = "random", .names = &.{ "init", "new", "rand", "random", "seed", "Rng", "default_prng", "thread_rng" },
         .how = "'random.Random.init(seed)' makes one; then 'rng.int(u32)', 'rng.range(i32, 0, 10)', 'rng.float()', 'rng.shuffle(xs)'"
     },
@@ -523,6 +527,33 @@ fn operand_text(c: *Checker, text: []const u8, at: Span) []const u8 {
 
 const printers = [_][]const u8{ "console", "System", "Console", "cout", "stdout", "stderr" };
 
+/// 从 at 起写的是标准库的整条路径（std.core.collections.List(i32)、std.io.println）：该 import 什么、然后怎么写；不是就是 null
+pub fn std_path(c: *Checker, at: Span) ?[]const u8 {
+    if (at.unit >= c.w.prog.units.items.len) return null;
+    const text = c.w.prog.units.items[at.unit].text[at.begin..];
+    if (!text.starts_with("std.")) return null;
+    var end: usize = 0;
+    var cut: usize = 0; // 最后一段从哪开始：第一个大写开头的（类型），没有就是最后一段
+    while (end < text.len and (ascii.is_alnum(text[end]) or text[end] == '_' or text[end] == '.')) : (end += 1) {
+        if (text[end] != '.') continue;
+        if (cut > 0 and ascii.is_upper(text[cut])) break;
+        cut = end + 1;
+    }
+    const module = text[0 .. #max(cut, 1) - 1];
+    const last = text[cut..end];
+    if (module == "std" or last.len == 0)
+        return "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'";
+    if (ascii.is_upper(last[0]))
+        return fmt.alloc_print(
+            c.al(),
+            $"names aren't written with their whole path: 'import {module}.{{{last}}};' at the top, then '{last}'"
+        );
+    const short = module[module.last_index_of(".").! + 1 ..];
+    return fmt.alloc_print(
+        c.al(), $"names aren't written with their whole path: 'import {module};' at the top, then '{short}.{last}'"
+    );
+}
+
 /// 不认识的名字是别的语言里现成的对象（console.log、System.out、Math.sqrt）：这里怎么写；不是就是 null
 pub fn name_elsewhere(name: []const u8) ?[]const u8 {
     for word in printers {
@@ -530,8 +561,6 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
     }
     if (name == "Math")
         return "math is the builtins ('#sqrt(x)', '#min(a, b)', '#abs(x)', …) and the module std.core.math";
-    if (name == "std")
-        return "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'";
     if (name == "Integer" or name == "Double" or name == "Float" or name == "Number") return parsing_int;
     return limit_elsewhere(name, .name);
 }
@@ -762,7 +791,7 @@ pub fn import_place(text: []const u8) u32 {
 
 /// 内建的类型（数、切片、数组、字符串）上：别的语言里是个方法、这里是另一种写法的。on：哪些接收者上才说
 const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const u8 };
-const Receiver = enum { any, seq, text, number };
+const Receiver = enum { any, seq, text, number, byte };
 const written_otherwise = [_]Otherwise{
     .{
         .on = .any, .names = &.{ "to_string", "to_str", "str", "to_text", "stringify" },
@@ -828,6 +857,18 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .text, .names = &.{ "to_float", "parse_float", "to_double", "to_f64" },
         .how = "write 'fmt.parse_float(f64, s)' (import std.core.fmt)"
+    },
+    .{
+        .on = .byte,
+        .names = &.{
+            "is_digit", "is_ascii_digit", "is_numeric", "is_alpha", "is_ascii_alphabetic", "is_letter", "is_alnum",
+            "is_alphanumeric",
+            "is_space", "is_whitespace", "is_ascii_whitespace", "is_upper", "is_uppercase", "is_lower", "is_lowercase",
+            "is_hex",
+            "is_hex_digit", "to_upper", "to_uppercase", "to_ascii_uppercase", "to_lower", "to_lowercase",
+            "to_ascii_lowercase"
+        },
+        .how = "one byte of text is looked at with the functions of std.core.text.ascii: 'ascii.is_digit(c)', 'ascii.is_alpha(c)', 'ascii.is_space(c)', 'ascii.to_upper(c)'"
     },
 };
 
@@ -954,6 +995,7 @@ pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
     for o in written_otherwise {
         if ((o.on == .seq and elem == null) or (o.on == .text and !bytes)) continue;
         if (o.on == .number and t.data != .int and t.data != .float) continue;
+        if (o.on == .byte and (t.data != .int or t.data.int.bits != 8)) continue;
         for word in o.names {
             if (same_loosely(word, name)) return o.how;
         }

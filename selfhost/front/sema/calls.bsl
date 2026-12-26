@@ -835,7 +835,10 @@ pub fn infer_vars(n0: ?*ast.Node, out: *RawList([]const u8), a: mem.Allocator) v
         },
         .ptr_type => |p| infer_vars(p.elem, out, a),
         .slice_type => |s| infer_vars(s.elem, out, a),
-        .array_type => |x| infer_vars(x.elem, out, a),
+        .array_type => |x| {
+            infer_vars(x.len, out, a);
+            infer_vars(x.elem, out, a);
+        },
         .optional_type, .error_union_type => |e| infer_vars(e, out, a),
         .call => |c| {
             for x in c.args { infer_vars(x, out, a); }
@@ -864,6 +867,12 @@ fn constructor_name(n: *ast.Node) ?[]const u8 {
     };
 }
 
+// 推断出来的个数（[$N]T 的 N）：编译期的 usize
+fn bind_count(b: *Body, name: []const u8, n: i128, env: *hir.Env, vars: []const []const u8) void {
+    if (vars.contains(name) and !env.contains(name))
+        env.put(b.al(), name, .{ .int = .{ .v = n, .ty = b.tt().usize_t() } });
+}
+
 // 推断：参数的类型模式（$T、*T、[]T、?T、[N]T、RawList($T)、Fn(A) $R、#Vector($N, $T)、#Matrix($R, $C, $T)）对上实参的类型，绑还没绑的推断变量
 pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []const u8) void {
     const pat = pat0 ?? return;
@@ -889,7 +898,9 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
             else => {},
         },
         .array_type => |x| {
-            if (t.data == .array) infer(b, x.elem, t.data.array.elem, env, vars);
+            if (t.data != .array) return;
+            if (x.len.data == .infer_type) bind_count(b, x.len.data.infer_type, t.data.array.len as i128, env, vars);
+            infer(b, x.elem, t.data.array.elem, env, vars);
         },
         .error_union_type => |e| if (t.data == .error_union) infer(b, e, t.data.error_union.payload, env, vars),
         .optional_type => |e| infer(b, e, if (t.data == .optional) t.data.optional else t, env, vars),
@@ -912,9 +923,7 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
             for i in [0..dims) {
                 const arg = c.args[i];
                 if (arg.data != .infer_type) continue; // 写的是常量、已经绑了的名字：造实例时照常查
-                const name = arg.data.infer_type;
-                if (vars.contains(name) and !env.contains(name))
-                    env.put(b.al(), name, .{ .int = .{ .v = lens[i] as i128, .ty = b.tt().usize_t() } });
+                bind_count(b, arg.data.infer_type, lens[i] as i128, env, vars);
             }
             infer(b, c.args[dims], v.elem, env, vars);
         },
@@ -925,7 +934,12 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
             for a, i in c.args, [0..) {
                 if (i >= params.len) break;
                 const v = te.get(params[i].name) ?? continue;
-                if (v == .ty) infer(b, a, v.ty, env, vars);
+                if (v == .ty) {
+                    infer(b, a, v.ty, env, vars);
+                } else if (a.data == .infer_type) { // Mat($R, $C)：个数这类值照样绑
+                    const name = a.data.infer_type;
+                    if (vars.contains(name) and !env.contains(name)) env.put(b.al(), name, v);
+                }
             }
         },
         else => {},

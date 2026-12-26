@@ -1944,7 +1944,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
     var nums: RawList([]const u8) = .{}; // 向量、矩阵的元素（#Vector($N, $T) 的 T）：空结构体当不了元素，给显示成 T 的 distinct f32
     defer ints.deinit(a);
     defer nums.deinit(a);
-    for p in f.params { value_vars(p.ty, &ints, &nums, a); }
+    for p in f.params { value_vars(m, p.ty, &ints, &nums, a); }
     for v in vars.items {
         if (env.contains(v) or ints.items.contains(v)) continue;
         if (nums.items.contains(v)) {
@@ -1983,9 +1983,29 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
     resolve.resolve_signature(m.w, func);
 }
 
+// 类型构造器、类型函数的参数（按名字在这个模块里找，import 进来的跟过去）；找不到是空的
+fn made_params(m: *Checker, callee: *ast.Node) []ast.Param {
+    if (callee.data != .ident) return &.{};
+    const i = m.syms.get(callee.data.ident) ?? return &.{};
+    var s = &m.symbols.items[i];
+    if (s.kind == .alias) {
+        if (s.unit >= m.w.mods.len) return &.{};
+        const o = &m.w.mods[s.unit];
+        s = &o.symbols.items[o.syms.get(s.member) ?? return &.{}];
+    }
+    const d = s.decl ?? return &.{};
+    return switch (d.data) {
+        .fn_decl => |f| f.params,
+        .var_decl => |v| v.params,
+        else => &.{},
+    };
+}
+
 // 类型模式里的推断变量按位置分：整数位置上的（#Vector($N, $T) 的 N、#Matrix($R, $C, $T) 的 R、C、[$N]T 的 N）进 ints，
 // 向量、矩阵的元素（那个 T）进 nums
-fn value_vars(n0: ?*ast.Node, ints: *RawList([]const u8), nums: *RawList([]const u8), a: mem.Allocator) void {
+fn value_vars(
+    m: *Checker, n0: ?*ast.Node, ints: *RawList([]const u8), nums: *RawList([]const u8), a: mem.Allocator
+) void {
     const n = n0 ?? return;
     switch (n.data) {
         .builtin_call => |c| {
@@ -1994,19 +2014,23 @@ fn value_vars(n0: ?*ast.Node, ints: *RawList([]const u8), nums: *RawList([]const
                 if (dims != 0 and x.data == .infer_type) {
                     if (i < dims) ints.push(a, x.data.infer_type) else nums.push(a, x.data.infer_type);
                 } else {
-                    value_vars(x, ints, nums, a);
+                    value_vars(m, x, ints, nums, a);
                 }
             }
         },
         .array_type => |x| {
             if (x.len.data == .infer_type) ints.push(a, x.len.data.infer_type);
-            value_vars(x.elem, ints, nums, a);
+            value_vars(m, x.elem, ints, nums, a);
         },
-        .ptr_type => |p| value_vars(p.elem, ints, nums, a),
-        .slice_type => |sl| value_vars(sl.elem, ints, nums, a),
-        .optional_type, .error_union_type => |e| value_vars(e, ints, nums, a),
+        .ptr_type => |p| value_vars(m, p.elem, ints, nums, a),
+        .slice_type => |sl| value_vars(m, sl.elem, ints, nums, a),
+        .optional_type, .error_union_type => |e| value_vars(m, e, ints, nums, a),
         .call => |c| {
-            for x in c.args { value_vars(x, ints, nums, a); }
+            const ps = made_params(m, c.callee); // Mat($R, $C)：R、C 是个数
+            for x, i in c.args, [0..) {
+                const count = i < ps.len and x.data == .infer_type and !module.is_type_kw(ps[i].ty);
+                if (count) ints.push(a, x.data.infer_type) else value_vars(m, x, ints, nums, a);
+            }
         },
         else => {},
     }
@@ -2028,9 +2052,9 @@ fn placeholder_generics(w: *checker.World, t: *Type, depth: u32) bool {
     if (nd.unit >= w.mods.len) return false;
     const m = &w.mods[nd.unit];
     var made = false;
-    var gi = nd.generic_fns.iter();
-    while (gi.next()) |e| {
-        const f = e.value;
+    var gs = generic_decls(nd, m.al());
+    defer gs.deinit(m.al());
+    for f in gs.items {
         if (f.body == null or m.placeholder_done.put(m.al(), #int_from_ptr(f))) continue;
         placeholder_fn(m, f, t);
         made = true;
@@ -2042,6 +2066,15 @@ fn placeholder_generics(w: *checker.World, t: *Type, depth: u32) bool {
         if (ind.outer == t and placeholder_generics(w, inner, depth + 1)) made = true;
     }
     return made;
+}
+
+// 类型上要等实参的方法和运算符
+fn generic_decls(nd: *types.Named, a: mem.Allocator) RawList(*ast.FnDecl) {
+    var out: RawList(*ast.FnDecl) = .{};
+    var it = nd.generic_fns.iter();
+    while (it.next()) |e| out.push(a, e.value);
+    for f in nd.generic_ops.items { out.push(a, f); }
+    return out;
 }
 
 // 占位的类型实例：方法都定下签名（之后查体），套着的类型（它的方法）也一样
@@ -2257,9 +2290,9 @@ pub fn instantiate_unused(m: *Checker) bool {
         // 位置才对得上（用这个模块的会按这个文件的文本切位置，越界）
         if (nd.unit >= m.w.mods.len) continue;
         const om = &m.w.mods[nd.unit];
-        var gi = nd.generic_fns.iter();
-        while (gi.next()) |e| {
-            const f = e.value;
+        var gs = generic_decls(nd, om.al());
+        defer gs.deinit(om.al());
+        for f in gs.items {
             if (f.body == null or made.contains(#int_from_ptr(f))) continue;
             if (om.placeholder_done.put(om.al(), #int_from_ptr(f))) continue;
             placeholder_fn(om, f, t);
@@ -2270,7 +2303,10 @@ pub fn instantiate_unused(m: *Checker) bool {
             const inner = mb.ty ?? continue;
             const ind = inner.named() ?? continue;
             // 真造了新的才算（原来每轮都算：Adapter 里套着 Ops 的包，占位的几轮永远停不下来，LSP 卡死、内存涨到几十 GB）
-            if (ind.outer == t and ind.generic_fns.len() > 0 and placeholder_generics(m.w, inner, 1)) any = true;
+            if (ind.outer == t
+                    and (ind.generic_fns.len() > 0 or ind.generic_ops.items.len > 0)
+                    and placeholder_generics(m.w, inner, 1))
+                any = true;
         }
     }
     return any;

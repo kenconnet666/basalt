@@ -303,7 +303,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             rep(b, "S002", n.span, $"a loop isn't a value; use a variable or return the result from a function");
             return error_expr(b, n.span);
         },
-        .infer_type => {
+        .infer_type => |name| {
+            if (bound(b.x, name)) |v| { // Mat($R, $C)、[$N]T：推出来的个数
+                if (v.* != .ty) return ident(b, n, name, expected);
+            }
             rep(b, "S005", n.span, $"'$T' names a type to infer: it only goes in a parameter's type");
             return error_expr(b, n.span);
         },
@@ -512,7 +515,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         }
     }
     if (through_receiver(b, n, name)) return error_expr(b, n.span);
-    if (spelling.name_elsewhere(name)) |how| {
+    if (spelling.std_path(b.x.c, b.at(n.span)) ?? spelling.name_elsewhere(name)) |how| {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
         return error_expr(b, n.span);
     }
@@ -1958,7 +1961,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return mk(b, e.ty, n.span, .{ .binary = .{
                     .op = .band,
                     .lhs = inv,
-                    .rhs = mk(b, e.ty, n.span, .{ .int = all_flags(e.ty) })
+                    .rhs = mk(b, e.ty, n.span, .{ .int = e.ty.data.enum_.all_bits() })
                 } });
             }
             if (!e.ty.is_int()) {
@@ -2223,9 +2226,7 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     if (to.data == .enum_ and (from.is_int() or from.data == .untyped_int)) { // 整数 → 枚举：常量在编译期查是不是一个成员的值，别的 debug 档查
         const et = to.data.enum_;
         if (const_int(e)) |v| {
-            for m in et.members.items {
-                if (m.value as i512 == v) return mk(b, to, n.span, .{ .int = v });
-            }
+            if (et.takes(v)) return mk(b, to, n.span, .{ .int = v });
             rep(b, "S007", a.value.span, $"{v} is not a value of {et.named.display}");
             return error_expr(b, n.span);
         }

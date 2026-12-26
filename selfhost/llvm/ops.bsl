@@ -672,7 +672,11 @@ pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, chec
     const et = to.data.enum_;
     if (checked and e.opts.checks) {
         var ok = e.bool_const(false);
-        for m in et.members.items {
+        if (et.flags) { // 位标志是组合：只要没有定义以外的位
+            const outside = ~et.all_bits() & (((1 as i512) << (source.data.int.bits as u9)) - 1);
+            const rest = api.build_and(e.b, operand, e.int_const(api.type_of(operand), outside), "");
+            ok = api.build_i_cmp(e.b, .eq, rest, e.int_const(api.type_of(operand), 0), "");
+        } else for m in et.members.items {
             if (!types.fits(m.value, source)) continue;
             const member = e.int_const(api.type_of(operand), m.value);
             ok = api.build_or(e.b, ok, api.build_i_cmp(e.b, .eq, operand, member, ""), "");

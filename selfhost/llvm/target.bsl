@@ -44,6 +44,7 @@ pub fn register(lib: *const sys.Library, api: *const llvm.Api) void {
     // SPIR-V 的后端里“把选择式认成 FaceForward”的那条合并规则（LLVM 23 的 SPIRVCombinerHelper::matchSelectToFaceForward）有两处错：
     // 把别处还在用的指令一起删了（出来的模块里有没定义的 id，spirv-val 报 has not been defined，显卡驱动当场崩）；
     // 选中的那边是取负的那个时符号反了。if (x < 0) -y else y（x 是个乘积）这种平常的写法就碰上，所以关掉它。
+    // 上游 2026-12-08 的 #248912 把这两处都修了（主干有、23.x 没有）：工具链换到带它的 LLVM 时去掉这一段。
     // 发布版的 LLVM 里规则只认序号：1 是 SPIRVCombine.td 里的第二条；换 LLVM 的版本时由 tests/spirv/flow.bsl 守着
     if (lib.symbol(*fn () void, "LLVMInitializeSPIRVTarget") != null) {
         const args = [_]?[*:0]const u8{ "basalt", "--spirvprelegalizercombiner-disable-rule=1" };

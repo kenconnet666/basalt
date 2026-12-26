@@ -12,7 +12,7 @@ import builtin;
 import std.core.io;
 
 pub import .print.{buf_print, alloc_print};
-pub import .parse.{parse_int, parse_float, parse_exponent};
+pub import .parse.{parse_int, parse_float, parse_exponent, parse_enum};
 pub import .debug.{write_debug};
 import .ryu;
 import .float_wide as wide;

@@ -1400,15 +1400,9 @@ const Interp = struct {
                     return .undef;
                 }
                 const z = wrap(exact, bits, sg);
-                if (c.kind == .int_to_enum and c.checked and to.data == .enum_) {
-                    var found = false;
-                    for m in to.data.enum_.members.items { found = found or fit(m.value as i512, to) == z; }
-                    if (!found) {
-                        self.failf(
-                            s, fmt.alloc_print(self.a, $"{exact} isn't a value of a member of {self.tname(to)}")
-                        );
-                        return .undef;
-                    }
+                if (c.kind == .int_to_enum and c.checked and to.data == .enum_ and !to.data.enum_.takes(exact)) {
+                    self.failf(s, fmt.alloc_print(self.a, $"{exact} isn't a value of a member of {self.tname(to)}"));
+                    return .undef;
                 }
                 return self.int(z);
             },

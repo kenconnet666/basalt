@@ -56,8 +56,13 @@ pub fn write_debug(w: io.Writer, v: *const $T) !void {
     }
 }
 
+// 类型自己写的 format：格式说明那个参数可以不收
+fn write_own(w: io.Writer, v: *const $T) !void {
+    if (comptime #params(T.format).len == 2) return v.format(w) else return v.format(w, .{});
+}
+
 fn write_struct(w: io.Writer, v: *const $T) !void {
-    if (comptime #has_method(T, "format")) return v.format(w, .{});
+    if (comptime #has_method(T, "format")) return write_own(w, v);
     if (comptime #has_method(T, "as_slice")) {
         const xs = v.as_slice();
         return write_debug(w, &xs);
@@ -81,7 +86,7 @@ fn write_struct(w: io.Writer, v: *const $T) !void {
 }
 
 fn write_union(w: io.Writer, v: *const $T) !void {
-    if (comptime #has_method(T, "format")) return v.format(w, .{});
+    if (comptime #has_method(T, "format")) return write_own(w, v);
     if (!#is_tagged(T)) return w.write(#type_name(T)); // 不带标签的：不知道现在是哪个
     try w.write(#type_name(T));
     try w.write("{ .");

@@ -843,7 +843,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     if (f == null) {
         rep(
             hb, "S002", at,
-            $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) !void', or write ':?' to see what is in it)"
+            $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer) !void', or write ':?' to see what is in it)"
         );
         // 猜的改法：洞里还没写格式（值后面紧跟着 }）时写上 :?
         const src = hb.x.c.src().text; // 洞写在 hb 那个文件里（b 可能是贴进来的函数的）
@@ -852,15 +852,19 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         return;
     }
     const fsig = f.ty ?? return;
-    if (fsig.data.function.params.len != 3) {
-        rep(hb, "S002", at, $"'{f.display}' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) !void'");
+    const takes_spec = fsig.data.function.params.len == 3; // 不管宽度、精度的不用收 spec
+    if (!takes_spec and fsig.data.function.params.len != 2) {
+        rep(
+            hb, "S002", at,
+            $"'{f.display}' should be 'fn format(self, w: io.Writer) !void', with 'spec: fmt.Spec' after 'w' when it uses the width or the precision"
+        );
         return;
     }
     const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at, "format") ?? return;
     var args = List(*hir.Expr).init(b.al());
     args.push(self_arg);
     args.push(coerce(b, chain_writer(b, c), fsig.data.function.params[1]));
-    args.push(coerce(b, spec, fsig.data.function.params[2]));
+    if (takes_spec) args.push(coerce(b, spec, fsig.data.function.params[2]));
     chain_step(b, c, mk(hb, fsig.data.function.ret, at, .{ .call = .{ .callee = f, .args = args.to_owned_slice() } }));
 }
 

@@ -1,0 +1,289 @@
+"""发一版：预检 → 提交 → 编 → 推送 → 装到主检出。在工作树（平时改代码的那份）里跑，主检出是旁边的 ../basalt。
+
+    python -X utf8 tools/dev/release.py r441 basalt-out/r441.msg            提交说明写在文件里
+    python -X utf8 tools/dev/release.py r441 basalt-out/r441.msg --dry      只预检，不提交、不推送
+    python -X utf8 tools/dev/release.py --groups                            看这次的改动会挑中哪几组
+
+- 便宜的几步（种子、排版、文档、文档里的例子、检查）先同时跑，有一步不过就停；
+- 再按改动的文件挑组，同时跑；没过的最后单独重跑一次（机器满载时偶尔超时），两次都不过才算失败；
+- 全量不在本机跑：推上去以后 GitHub 的 CI 跑（用户 2026-12-25 定：“并行并且全量交给github”）。只在本机的几个仓库 CI 够不到，
+  装好以后用语言服务把它们打开一遍；
+- 结尾打出 master 上最近一次 CI 的结果：红了的下一版先修。
+
+跑着的时候别改 selfhost / std / tests / docs：提交的是整个工作树（git add -A）。
+"""
+import argparse, json, os, shutil, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MAIN = ROOT.parent / "basalt"  # 主检出：master 在它那里，编辑器和别的仓库用它编好的 basalt
+BIN = ROOT / "build" / "win-debug"
+OUT = ROOT / "basalt-out" / "release"
+FAST = BIN / "basalt-b3.exe"  # 不带 --release 的，几秒编完：预检用
+AT_ONCE = 6  # 同时跑几组：每组自己也开线程，再多只会互相拖慢
+WASI = Path("C:/code/refs/wasi")  # CI 的 wasm 作业用的那两份（sysroot、wasmtime）；没有就跳过那一组
+NEIGHBORS = ["basalt-ui", "basalt-query", "basalt-sql-drive"]
+
+
+def env(home=ROOT, **more):
+    e = dict(os.environ, BASALT_DAEMON="0", BASALT_HOME=home.as_posix(), PYTHONUTF8="1")
+    e.update(more)
+    return e
+
+
+def run(cmd, home=ROOT, cwd=ROOT, **more):
+    """跑一条命令，返回（退出码, 输出）"""
+    p = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env(home, **more), stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return p.returncode, p.stdout.decode("utf-8", "replace")
+
+
+def git(*args, cwd=ROOT):
+    code, out = run(["git", *args], cwd=cwd)
+    if code:
+        sys.exit(f"NOT PUSHED: git {' '.join(args)}\n{out}")
+    return out.strip()
+
+
+def say(text):
+    print(f"{time.strftime('%H:%M:%S')} {text}", flush=True)
+
+
+# ---------------------------------------------------------------- 各步
+
+def seed():
+    """种子（发布的上一版）查 selfhost：master 从头编、CI 都是它编第一级，selfhost 里不能有它不认的写法"""
+    code, out = run(["pwsh", "-NoProfile", "-File", "tools/toolchain/seed.ps1", "-Print"])
+    if code:
+        return code, out
+    exe = Path(out.strip().splitlines()[-1]) / "basalt.exe"
+    return run([exe, "check", "selfhost/main.bsl"], BASALT_STD=(ROOT / "std" / "core").as_posix())
+
+
+def basalt(*args):
+    return lambda: run([FAST, *args])
+
+
+def python(*args):
+    return lambda: run([sys.executable, "-X", "utf8", *args])
+
+
+def debugger():
+    tools = Path(os.environ["LOCALAPPDATA"]) / "basalt" / "toolchain"
+    lldb = sorted(tools.glob("*/bin/lldb.exe"))[-1]
+    return run([sys.executable, "-X", "utf8", "tests/debug/debug.py", FAST, lldb])
+
+
+def neighbors():
+    """界面库、ORM、驱动都编得过：拿新的编译器查，报出来的就是误报"""
+    out = ""
+    for name in NEIGHBORS:
+        place = ROOT.parent / name
+        if not place.is_dir():
+            continue
+        folders = ["dom", "kit", "ide", "lang", "view", "paint", "gpu", "text", "shell", "term", "icons", "image"] \
+            if name == "basalt-ui" else [None]
+        for f in folders:
+            code, text = run([FAST, "check", *([f] if f else [])], home=MAIN, cwd=place)
+            if code:
+                out += f"-- {name} {f or ''}\n{text[-3000:]}"
+    return (1 if out else 0), out
+
+
+def wasi():
+    if not WASI.is_dir():
+        return 0, "skipped: no wasi sysroot here"
+    sysroot = next(WASI.glob("wasi-sysroot-*"))
+    runner = next(WASI.glob("wasmtime-*/wasmtime.exe"))
+    return run([FAST, "test-cases", "--target=wasm32-wasi", f"--runner={runner.as_posix()} run --dir=."],
+               BASALT_WASI_SYSROOT=sysroot.as_posix())
+
+
+CHEAP = {
+    "seed": seed,
+    "fmt": basalt("fmt", "--check", "selfhost", "std"),
+    "docs": python("tools/check/docs.py"),
+    "snippets": python("tools/check/snippets.py", FAST.as_posix()),
+    "check": basalt("check", "--deny-warnings"),
+}
+
+# 组：名字 → （哪些文件改了要跑（开头，空的是总要跑）, 怎么跑）。大的排在前面：几组一起跑时先开始
+FRONT, BACK, STD = ["selfhost/front", "selfhost/syntax"], ["selfhost/llvm", "selfhost/abi", "std/diag/runtime"], ["std/"]
+GROUPS = {
+    "cases-front-slow": (FRONT, basalt("test", "selfhost/front/sema/cases.bsl", "--slow")),
+    "codegen": (FRONT + BACK + STD, python("tests/codegen/check.py", FAST.as_posix())),
+    "debug": (BACK + ["selfhost/link", "std/diag", "tests/debug", "tools/check/hot.py"], debugger),
+    "cases-wasi": (STD + BACK, wasi),
+    "cases-run": ([], basalt("test-cases", "run")),
+    "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
+    "neighbors": (FRONT + STD, neighbors),
+    "test-front": ([], basalt("test", "selfhost/front")),
+    "test-ide": (FRONT + ["selfhost/ide", "std/lsp", "docs/syntax.md"], basalt("test", "selfhost/ide")),
+    "test-core": (STD + BACK, basalt("test", "std/core")),
+    "test-wasm": (["std/core"] + BACK, basalt("test", "std/core", "--target=wasm64-none")),
+    "test-io": (["std/io", "std/core"], basalt("test", "std/io")),
+    "test-http": (["std/http", "std/io"], basalt("test", "std/http")),
+    "test-diag": (["std/diag", "selfhost/llvm"], basalt("test", "std/diag")),
+    "test-llvm": (BACK, basalt("test", "selfhost/llvm")),
+    "test-driver": (["selfhost/driver", "selfhost/link", "selfhost/pkg", "selfhost/llvm"], basalt("test", "selfhost/driver")),
+    "test-syntax": (["selfhost/syntax"], basalt("test", "selfhost/syntax")),
+    # 只在别的系统上才编到的代码，本机平时查不出
+    "check-linux": ([], basalt("check", "--deny-warnings", "--target=x86_64-linux")),
+    "check-macos": ([], basalt("check", "--deny-warnings", "--target=aarch64-macos")),
+    "check-32bit": (STD, basalt("check", "--deny-warnings", "--target=i686-linux")),
+}
+
+
+def changed():
+    """和 master 比改了哪些文件（没提交的、新加的都算）"""
+    files = git("diff", "--name-only", "origin/master").splitlines()
+    files += git("ls-files", "--others", "--exclude-standard").splitlines()
+    return files
+
+
+def pick(files):
+    return [n for n, (starts, _) in GROUPS.items() if not starts or any(f.startswith(tuple(starts)) for f in files)]
+
+
+def step(name, work):
+    t = time.time()
+    code, out = work()
+    (OUT / f"{name}.txt").write_text(out, encoding="utf-8")
+    lines = [x for x in out.splitlines() if x.strip() and not x.startswith(("ok ", "slow "))]
+    say(f"{'ok  ' if code == 0 else 'FAIL'} {name:<17} {time.time() - t:4.0f} s  {lines[-1][:120] if lines else ''}")
+    return name, code
+
+
+def together(works):
+    """同时跑几步，返回没过的"""
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        done = [pool.submit(step, n, w) for n, w in works.items()]
+        return [n for n, code in (d.result() for d in done) if code]
+
+
+def show(name):
+    lines = (OUT / f"{name}.txt").read_text(encoding="utf-8").splitlines()
+    bad = [i for i, x in enumerate(lines) if x.startswith("FAIL") or "error[" in x or "warning[" in x or "Traceback" in x]
+    first = bad[0] if bad else max(0, len(lines) - 25)
+    print(f"---- {name}\n" + "\n".join(x[:240] for x in lines[first:first + 25]), flush=True)
+
+
+def precheck():
+    code, out = run(["powershell", "-NoProfile", "-File", "tools/dev/fast.ps1", "-Name", "b3"])
+    if code or not FAST.exists():
+        sys.exit(f"PRECHECK FAILED: the fast compiler doesn't build\n{out[-3000:]}")
+    bad = together(CHEAP)
+    if bad:
+        for n in bad:
+            show(n)
+        sys.exit(f"PRECHECK FAILED: {', '.join(bad)}")
+    groups = pick(changed())
+    say(f"groups: {' '.join(groups)}")
+    bad = together({n: GROUPS[n][1] for n in groups})
+    still = []
+    for n in bad:  # 别的都停了再单独跑一次
+        shutil.copy(OUT / f"{n}.txt", OUT / f"{n}.first.txt")
+        if step(n, GROUPS[n][1])[1]:
+            still.append(n)
+        else:
+            say(f"FLAKY {n} (the first output is in basalt-out/release/{n}.first.txt)")
+    if still:
+        for n in still:
+            show(n)
+        sys.exit(f"PRECHECK FAILED: {', '.join(still)}")
+
+
+# ---------------------------------------------------------------- 编、推送、装
+
+def swap(src, dst):
+    """换掉正跑着的 exe：能改名、不能覆盖。旧的改名留着，上一份旧的还被占着就换个名字"""
+    old = dst.with_name(f"{dst.stem}.old.exe")
+    for name in (old, dst.with_name(f"{dst.stem}.old-{int(time.time())}.exe")):
+        try:
+            if dst.exists():
+                os.replace(dst, name)
+            break
+        except OSError:
+            continue
+    shutil.copy2(src, dst)
+
+
+def release(version, message):
+    say("commit")
+    git("add", "-A")
+    git("commit", "-q", "-F", message)
+    git("fetch", "-q", "origin")
+    git("merge", "-q", "--no-edit", "origin/master")  # 别处推的先合进来
+    exe = BIN / f"basalt-{version}.exe"
+    code, out = run([BIN / "basalt-core.exe", "build", "selfhost/main.bsl", "--release", "--checks", "-o", exe,
+                     "--out-dir=build/win-debug/rc"], BASALT_FRESH="0")
+    if code:
+        sys.exit(f"NOT PUSHED: the release compiler doesn't build\n{out[-3000:]}")
+    code, out = run([exe, "test-cases", "sema", "run/for", "run/error"])  # 优化过的那份也跑得对
+    if code:
+        sys.exit(f"NOT PUSHED: the release compiler fails\n{out[-3000:]}")
+    branch = git("branch", "--show-current")
+    git("merge", "-q", "--ff-only", branch, cwd=MAIN)
+    git("push", "-q", "origin", "master", cwd=MAIN)
+    head = git("rev-parse", "HEAD")
+    if git("ls-remote", "origin", "refs/heads/master")[:40] != head:
+        sys.exit("NOT PUSHED: remote differs")
+    say(f"PUSHED {head[:8]}")
+
+    e = {k: v for k, v in os.environ.items() if k not in ("BASALT_HOME", "BASALT_DAEMON")}
+    p = subprocess.run(["powershell", "-NoProfile", "-File", str(MAIN / "build.ps1")], cwd=MAIN, env=e,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if p.returncode:
+        sys.exit(f"NOT INSTALLED\n{p.stdout.decode('utf-8', 'replace')[-3000:]}")
+    built = MAIN / "build" / "win-debug"
+    for name in ("basalt-core.exe", "basalt.exe", "basalt-stage1.exe"):  # 编辑器在这个工作树里起的是这里的；fast.ps1 用第一级
+        swap(built / name, BIN / name)
+    say("installed")
+
+
+def open_neighbors():
+    """语言服务把旁边的仓库都打开一遍：给泛型造占位实例的路，命令行的 check 走不到"""
+    def one(name):
+        place = ROOT.parent / name
+        dirty = bool(git("status", "--porcelain", cwd=place))  # 正改到一半的：诊断不算，崩了才算
+        code, out = run([sys.executable, "-X", "utf8", "tools/check/lsp_open.py", place.as_posix(), "--exe",
+                         (MAIN / "build/win-debug/basalt.exe").as_posix()], home=MAIN)
+        return code, f"{'(uncommitted changes there) ' if dirty else ''}{out}"
+    together({f"open-{n}": lambda n=n: one(n) for n in NEIGHBORS if (ROOT.parent / n).is_dir()})
+
+
+def ci():
+    code, out = run(["gh", "run", "list", "--workflow", "ci.yml", "--branch", "master", "--limit", "6",
+                     "--json", "conclusion,status,headSha,url"])
+    if code:
+        return say("CI: can't ask GitHub")
+    done = [r for r in json.loads(out) if r["status"] == "completed" and r["conclusion"] != "cancelled"]
+    if done:
+        say(f"CI on master, the last finished one: {done[0]['conclusion']} {done[0]['headSha'][:8]} {done[0]['url']}")
+
+
+def main():
+    a = argparse.ArgumentParser()
+    a.add_argument("version", nargs="?")
+    a.add_argument("message", nargs="?")
+    a.add_argument("--dry", action="store_true")
+    a.add_argument("--groups", action="store_true")
+    a = a.parse_args()
+    if a.groups:
+        return print("\n".join(pick(changed())))
+    if not a.dry and (not a.version or not a.message or not Path(a.message).is_file()):
+        sys.exit("give the version and a file with the commit message")
+    OUT.mkdir(parents=True, exist_ok=True)
+    git("fetch", "-q", "origin")
+    precheck()
+    say("precheck passed")
+    if a.dry:
+        return
+    release(a.version, a.message)
+    open_neighbors()
+    ci()
+
+
+if __name__ == "__main__":
+    main()

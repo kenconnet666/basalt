@@ -1147,7 +1147,9 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     return x.error_t();
                 }
             }
-            report(x, "S018", n.span, $"a type was expected here");
+            if (spelling.std_path(x.c, x.c.at(n.span))) |how| {
+                report(x, "S001", call.callee.span, $"unknown name 'std': {how}");
+            } else report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
         },
         .builtin_call => |b| {
@@ -3040,6 +3042,17 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
             else if (want == 1) "1 parameter"
             else fmt.alloc_print(x.al(), $"{want} parameters");
         report(x, "S010", f.name_span, $"'{f.name}' takes {what}");
+        return;
+    }
+    for p in f.params {
+        if (!compile_time_param(p)) continue;
+        report(x, "S005", p.span, $"an operator can't take a compile-time parameter: nothing passes it in 'a {op} b'");
+        return;
+    }
+    for p in f.params {
+        if (!has_infer(p.ty)) continue;
+        if (nd.ops.get_ptr(f.name) == null) nd.ops.put(x.al(), f.name, .{});
+        nd.generic_ops.push(x.al(), f);
         return;
     }
     const func = new_function(x, f, t, true);

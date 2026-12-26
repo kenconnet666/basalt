@@ -668,6 +668,7 @@ static geo_Vec3 geo_step(geo_Vec3 p, geo_Vec3 v, float dt) {
 ```
 
 - 同一个运算符按右边的类型写几份时，名字带参数的类型：`operator*(a: Mat4, b: Vec4)` → 符号 `geo.Mat4.operator*(geo.Mat4,geo.Vec4)`（只有一份的不带，就是 `geo.Mat4.operator*`；全部参数都带是因为左边是标量的那份和两边都是自己的那份右边一样，2026-12-10 实现时自己定的）；按实参的类型选，先找一模一样的、再找不丢信息能转过去的（按声明的先后）；参数类型一样的写两次是 S003。`.{ … }`、`.名字` 这种要类型的右边，只有一份重载时按它的参数类型查。
+- 参数里能有推断变量（`operator*(a: Self, b: Mat(C, $K)) Mat(R, K)`，2026-12-25 自己定的）：先挑没有推断变量的，都收不了再按实参造；编译期的参数没处传，不能写（S005）。
 - 只写了返回 `bool` 的 `==` / `<` 时，别的比较由它们推出：`!=` 是 `!(a == b)`，`>` 是 `<` 两边换，`<=` / `>=` 同理；写了的就用写了的。返回别的类型的不推，用到哪个写哪个。
   两边换的时候先按从左到右把两边存进临时变量（变量本身不用存），求值顺序照旧。
 - 运算符看左边的类型；`operator` 函数要写在结构体、联合、枚举里（写在外面是 S005）。第一个参数是指针（`self: *Grid`）时自动取地址，同方法。枚举本来就有 `==`，写了 `operator<` 就能比大小（没写的运算符照枚举自己的规矩）。不能重载的写法（`operator()`、`operator.`、`operator=`……）是 S005，参数个数不对是 S010。
@@ -1001,7 +1002,7 @@ static void app_on_key(app_Mods m) {
 - `m.ctrl` 读一位（`bool`，`(m & app_Mods_ctrl) != 0`）、`x.alt = true` / `false` 改一位；值不是字面量时 `if (v) x |= app_Mods_alt; else x &= (app_Mods)~app_Mods_alt;`（左边不简单的先取地址）；
   经指针也行（`p.alt = true` → `*p |= app_Mods_alt`）；一位没有地址（`&m.ctrl` 报错）。
 - 还能 `a | b`、`a & b`、`a ^ b`、`|=` `&=` `^=`、`==`；`~a` 只留定义了的位：`(app_Mods)(~a & 0x7)`（紧跟着又 `&` 的 `a & ~b`、`x &= ~b` 不用截：`(app_Mods)~b`）；
-  `Mods{}` 和 `.{}` 是全不选（`0`）；`switch` 不收位标志（值是组合，不是一个成员）；`m as u8` 拿到整数。
+  `Mods{}` 和 `.{}` 是全不选（`0`）；`switch` 不收位标志（值是组合，不是一个成员）；`m as u8` 拿到整数，`x as Mods` 转回来：成员的哪种组合都行，有定义以外的位和别的枚举一样（常量是编译错误，带检查的档当场停）。
 - 成员最多是标签类型的位数（`u8` 的 8 个；不写标签时按个数选 `u8` / `u16` / `u32` / `u64`），标签要是无符号的；成员不能写值（位置就是第几位，第 32 位起写 `1ull << i`）。
   C 头文件里的标志照旧是整数常量。
 
@@ -1603,9 +1604,10 @@ static bs_err geo_demo(bs_Allocator a) {
 - 实例名：符号就是 basalt 的写法 `std.HashMap([]const u8, u32).put`（等价的 C 里写成 `std_HashMap_bs_slice_const_u8_u32_put`），调试器里认得出来。
 - 默认类型参数（用户 2026-12-09 按建议加）：`pub const HashMap(K: type, V: type, Ctx: type = AutoContext(K)) = struct { … };`，`HashMap([]const u8, u32)` 用默认的 `Ctx`；默认值能用前面的参数。
 - `comptime n: usize` 的参数也展开：`fill(4, …)` → `geo_fill_4(…)`。
-- 推断（自己定的）：`$T` 在第一次出现的地方声明，后面的参数、返回类型、函数体里写 `T`；按位置对实参的类型（`$T`、`[]$T`、`*const $T`、`?$T`、`[N]$T`、`List($T)` 都认；`#Vector($N, $T)`、`#Matrix($R, $C, $T)` 的分量个数绑成编译期的 `usize`、元素绑成类型，2026-12-14 加的，用例 `run/generic_vectors`），
+- 推断（自己定的）：`$T` 在第一次出现的地方声明，后面的参数、返回类型、函数体里写 `T`；按位置对实参的类型（`$T`、`[]$T`、`*const $T`、`?$T`、`[N]$T`、`List($T)` 都认；`#Vector($N, $T)`、`#Matrix($R, $C, $T)` 的分量个数绑成编译期的 `usize`、元素绑成类型，2026-12-14 加的，用例 `run/generic_vectors`；
+  `[$N]T` 的长度、类型函数的实例里不是类型的参数（`Mat($R, $C)`、`Mat(C, $K)`）一样绑，2026-12-25 自己定的，用例 `run/matrix_type`），
   第一个实参推不出时后面写 `T` 的实参也能推（`max(3, x)`）；参数的类型不靠推断时（`d: time.Duration`）实参照它查（`.from_ms(30)`、`.{ … }`、`null` 能落地，第七批）；只有没类型的字面量、哪个实参都推不出时报 S026（写 `3 as i32`）。`comptime` 的实参要是编译期的整数、`bool`、字符串（第 16.1 节）或者类型，可以是常量算出来的。
-  类型构造器的参数（`List(T: type)`）都是编译期的；函数的参数写 `T: type`（类型只能在编译期给；以前也能写 `comptime T: type`，第十五批删了）。
+  类型构造器的参数（`List(T: type)`）、返回 `type` 的函数的参数（`fn Mat(R: usize, C: usize) type`，2026-12-25 自己定的）都是编译期的，不用写 `comptime`；函数的参数写 `T: type`（类型只能在编译期给；以前也能写 `comptime T: type`，第十五批删了）。
   类型构造器的 `comptime` 参数（2026-12-13 放开的，自己定的：`std.core.fsm` 的转移表、`ecs.World` 的类型元组要它）同函数的：整数、`bool`、字符串，或者由它们（和类型、枚举成员）组成的结构体、元组、数组、切片；
   参数写了类型时照它查实参（`comptime edges: []const Edge(S, E)` 里 `.closed` 落到 `S`，类型里能用前面的参数），写 `comptime t: $T` 的按常量的类型绑 `T`；
   一样的值是同一个实例（按渲染出的键分），实例名里复合的写成 `.{…}` / `&.{…}`（`Machine(Door, DoorEvent, &.{…}, &.{…})`）；实参里有报过错的不造实例。用例 `run/type_ctor_values`。泛型函数的参数能有默认值（`fn bump(x: $T, by: T = 1)`，实例化以后按实例的类型查）；`comptime` 参数也能（2026-12-18 补的：`fn width(x: $T, comptime n: usize = #size_of(T) * 2)`，在调用处按实例的绑定算，能用从前面的实参推出来的 `T`；没给又没有默认值的报 S010），有默认值的参数（编译期的也算）排在最后（S024，模板用到才查）。
@@ -2045,7 +2047,7 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
   错误（第 `i` 段是文字、没有第 `i` 段、下标不是编译期的）贴进来时报，报在调用处；用例 `run/interp_parts`、`sema/interp_parts`。
 - `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) !void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
 - 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `catch`、`??` 这类要的前置语句也跟着它放在那一句的前面。
-- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
+- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它（不管宽度、精度的可以不收 `spec`，2026-12-25 自己定的）；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
 - `{v:?}`（2026-12-22 自己定的，同 Rust 的 `{:?}`）：什么值都能写，照字面量的样子——`P{ .x = 3, .name = "ab" }`、`U{ .circle = 2 }`、`.red`、`[1, 2]`、`null`、`error.odd`，套着的照样展开；字符串带引号和转义。
   写了 `format` 的照它自己的；`List`、`Deque`、`Set` 写里面的元素，`HashMap` 写 `{"a": 1}`；指针只写地址。`?` 不能和别的格式一起写。实现是普通的库代码 `std.core.fmt.debug`（按类型展开一份），用例 `run/debug_print`。
 - 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节）。

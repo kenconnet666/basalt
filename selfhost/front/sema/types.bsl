@@ -87,6 +87,7 @@ pub const Named = struct {
     generic_fns: HashMap([]const u8, *ast.FnDecl) = .{}, // 泛型的方法：调用时按实参造
     methods: HashMap([]const u8, Method) = .{},
     ops: HashMap([]const u8, RawList(*hir.Function)) = .{}, // operator+ 这些：同一个运算符按参数的类型能有几份
+    generic_ops: RawList(*ast.FnDecl) = .{}, // 参数里有推断变量的运算符（operator*(a: Self, b: Mat(C, $K))）：用到时按实参造；ops 里有它的名字
 };
 
 /// 类型上的一个方法。泛型类型的实例上，func 用到才造（resolve.method_of）：一个实例几十上百个方法，多半没人调，
@@ -123,6 +124,20 @@ pub const EnumInfo = struct {
     tag: ?*Type = null, // 标签的整数类型
     members: RawList(EnumMember) = .{},
     flags: bool = false, // @flags
+
+    /// v 是不是这个枚举的值：某个成员的；位标志的是成员的组合（没有定义以外的位）
+    pub fn takes(self: *const EnumInfo, v: i512) bool {
+        if (self.flags) return v >= 0 and (v & ~self.all_bits()) == 0;
+        for m in self.members.items { if (m.value as i512 == v) return true; }
+        return false;
+    }
+
+    /// 位标志定义了的位
+    pub fn all_bits(self: *const EnumInfo) i512 {
+        var out: i512 = 0;
+        for m in self.members.items { out |= m.value as i512; }
+        return out;
+    }
 
     pub fn member_index(self: *const EnumInfo, n: []const u8) ?usize {
         for m, i in self.members.items, [0..) {
