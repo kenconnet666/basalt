@@ -20,7 +20,7 @@ fn count(n: u32) !u32 {
 }
 
 test "协程里 panic" {
-    var c = try co.spawn(.{}, boom, .{});
+    var c = try co.spawn(.{}, boom);
     c.resume();
     c.deinit();
 }

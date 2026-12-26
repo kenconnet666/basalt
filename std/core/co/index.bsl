@@ -251,7 +251,7 @@ pub const Coroutine(R: type) = struct {
 };
 
 // 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
-pub fn spawn(opts: Options, f: $F, args: $A) !Coroutine(#return_type(F)) {
+pub fn spawn(opts: Options, f: $F, args: $A = .{}) !Coroutine(#return_type(F)) {
     const block_size = #size_of(Block(F, A, #return_type(F)));
     const overhead = #checked_add(block_size, 64) ?? return error.out_of_memory;
     const size = #checked_add(opts.stack_size, overhead) ?? return error.out_of_memory;
@@ -362,7 +362,7 @@ const GenBody(T: type, F: type, A: type) = struct {
 };
 
 // 起一个生成器跑 f(y, args…)：f 是 fn (y: *Yielder(T), …) !void
-pub fn generator(T: type, opts: Options, f: $F, args: $A) Generator(T) {
+pub fn generator(T: type, opts: Options, f: $F, args: $A = .{}) Generator(T) {
     const c = spawn(opts, GenBody(T, F, A).run, .{ f, args }) catch mem.out_of_memory();
     return .{ .c };
 }

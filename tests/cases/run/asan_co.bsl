@@ -43,7 +43,7 @@ pub fn main() !void {
         rounds += 1;
     }
     io.println($"depth 30 sum {sum} rounds {rounds}");
-    var bad = try co.spawn(.{}, overflow, .{});
+    var bad = try co.spawn(.{}, overflow);
     bad.resume();
     bad.resume();
     bad.deinit();

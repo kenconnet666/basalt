@@ -17,7 +17,7 @@ import std.core.fmt as f;                // 起别名
 import std.core.mem.{copy as copy_bytes, eql};   // 列表里的某一个起别名：只在这个文件里叫这个名字
 import std.core.*;                       // 带进 std/core/index.bsl 导出的全部（用到才解析）
 import .lexer;                      // 这个文件所在的文件夹里的 lexer.bsl
-import ..util.text;                 // 往上一层
+import ..util.text;                 // 往上一层（最多一层；再远的写包的全名：import app.util.text;）
 import engine.render.{Mesh};        // 依赖的包
 pub import .os.{Handle, open};      // 转出：别的模块 import 这个模块时也看得见
 pub import .shapes.*;               // 转出 shapes 导出的全部

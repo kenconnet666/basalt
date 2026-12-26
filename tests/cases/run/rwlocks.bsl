@@ -120,15 +120,15 @@ pub fn main() !void {
     try check(sync.UpgradableRwLock, "UpgradableRwLock", a);
     try check(sync.ShardedRwLock, "ShardedRwLock", a);
 
-    var w = try thread.spawn(a, .{}, seq_writer, .{});
+    var w = try thread.spawn(a, .{}, seq_writer);
     var rs: [3]thread.Thread(void) = undefined;
-    for *t in &rs { t.* = try thread.spawn(a, .{}, seq_reader, .{}); }
+    for *t in &rs { t.* = try thread.spawn(a, .{}, seq_reader); }
     w.join();
     for *t in &rs { t.join(); }
     io.println($"seqlock torn {seq_torn} last {seq.load().x}");
 
     var ls: [4]thread.Thread(void) = undefined;
-    for *t in &ls { t.* = try thread.spawn(a, .{}, lazy_user, .{}); }
+    for *t in &ls { t.* = try thread.spawn(a, .{}, lazy_user); }
     for *t in &ls { t.join(); }
     io.println($"lazy {lazy_sum / 4} made {made}");
 

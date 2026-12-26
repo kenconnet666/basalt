@@ -143,7 +143,7 @@ fn pinned_flag() void {
 // 池子的线程上跑：起一个钉在主线程上的任务、等它（主线程在等外面的组时把它跑了）
 fn worker_asks_main(pool: *tasks.Pool) void {
     tasks.group(pool, |g| => {
-        const f = g.spawn_with(.{ .on = .main }, pinned_flag, .{}) catch return;
+        const f = g.spawn_with(.{ .on = .main }, pinned_flag) catch return;
         f.wait();
     }) catch {};
 }

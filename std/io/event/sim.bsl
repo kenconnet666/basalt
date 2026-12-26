@@ -147,7 +147,7 @@ pub const SimIo = struct {
     }
 
     // 在一个协程里跑 f(args…) 到它返回（同 Evented.run）；期间 time.Instant.now() 读虚拟的时钟
-    pub fn run(self: *SimIo, f: $F, args: $A) #return_type(F) {
+    pub fn run(self: *SimIo, f: $F, args: $A = .{}) #return_type(F) {
         var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
         defer main.deinit();
         const outer = running;

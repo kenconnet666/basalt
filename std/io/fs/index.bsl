@@ -418,7 +418,7 @@ pub fn canceled_res(req: Req) Res {
 
 // 在另一个线程上跑 f(args…) 拿它的返回值：事件版让出协程等它（调 SQLite 这类阻塞的 C 库、DNS 不卡事件循环），阻塞版就地跑。
 // 参数拷进去；等的时候不响应取消（另一个线程上的函数打不断）
-pub fn run_blocking(io: Io, f: $F, args: $A) #return_type(F) {
+pub fn run_blocking(io: Io, f: $F, args: $A = .{}) #return_type(F) {
     var job = Blocked(F, A){ .f, .args, .result = undefined };
     io.call_blocking(Blocked(F, A).entry, &job);
     return job.result;

@@ -10,11 +10,11 @@ fn get() u32 {
 }
 
 pub fn main() void {
-    var first = co.spawn(.{}, get, .{}) catch unreachable;
+    var first = co.spawn(.{}, get) catch unreachable;
     first.resume();
     if (first.result() != 42) unreachable;
     first.deinit();
-    var second = co.spawn(.{}, get, .{}) catch unreachable;
+    var second = co.spawn(.{}, get) catch unreachable;
     second.cancel();
     _ = second.result();
     second.deinit();

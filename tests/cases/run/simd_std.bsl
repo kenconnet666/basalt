@@ -35,9 +35,9 @@ pub fn main() void {
     io.println($"denormal before {keep} flushed {gone} after {back}");
     // MXCSR 按线程、不继承：thread.spawn 的选项里开（主线程这时没开）
     simd.set_flush_denormals(true);
-    var t1 = thread.spawn(mem.c_allocator(), .{ .flush_denormals = true }, ftz_now, .{}) catch return;
+    var t1 = thread.spawn(mem.c_allocator(), .{ .flush_denormals = true }, ftz_now) catch return;
     const with_opt = t1.join();
-    var t2 = thread.spawn(mem.c_allocator(), .{}, ftz_now, .{}) catch return;
+    var t2 = thread.spawn(mem.c_allocator(), .{}, ftz_now) catch return;
     const without = t2.join();
     simd.set_flush_denormals(false);
     io.println($"thread option flushed {with_opt} default {without}");

@@ -97,7 +97,7 @@ pub fn main() !void {
     io.print($" done={b.is_done()}\n");
 
     io.print("nested:");
-    var o = try co.spawn(.{}, outer, .{});
+    var o = try co.spawn(.{}, outer);
     defer o.deinit();
     o.resume();
     o.resume();
@@ -105,7 +105,7 @@ pub fn main() !void {
 
     // 取消：正在等的让出返回 error.canceled，显式清理
     io.print("cancel:");
-    var t = try co.spawn(.{}, ticker, .{});
+    var t = try co.spawn(.{}, ticker);
     t.resume();
     t.resume();
     t.deinit();
@@ -114,7 +114,7 @@ pub fn main() !void {
     var r = try co.spawn(.{}, script, .{ "", 0 as u32 });
     defer r.deinit();
     r.resume();
-    var big = try co.spawn(.{ .stack_size = 256 * 1024 }, deep, .{});
+    var big = try co.spawn(.{ .stack_size = 256 * 1024 }, deep);
     defer big.deinit();
     big.resume();
     io.print($"result: {(try r.result()) + 42} | deep: {big.result()}\n");

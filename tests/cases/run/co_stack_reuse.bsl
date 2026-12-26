@@ -41,7 +41,7 @@ fn exercise() void {
 }
 
 pub fn main() void {
-    var t = thread.spawn(mem.c_allocator(), .{}, exercise, .{}) catch unreachable;
+    var t = thread.spawn(mem.c_allocator(), .{}, exercise) catch unreachable;
     exercise();
     t.join();
     io.println("stack reuse ok");

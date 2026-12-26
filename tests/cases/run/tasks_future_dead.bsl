@@ -14,7 +14,7 @@ pub fn main() !void {
     defer pool.deinit();
     var kept: ?*tasks.Future(#TypeOf(forty_two), #TypeOf(.{})) = null;
     try tasks.group(pool, |g| => {
-        kept = try g.spawn(forty_two, .{});
+        kept = try g.spawn(forty_two);
     });
     _ = kept.!.wait();
 }

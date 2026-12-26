@@ -14,7 +14,7 @@ fn worker() i32 {
 
 pub fn main() !void {
     try #expect(check_stack() == 0);
-    var t = try thread.spawn(mem.c_allocator(), .{}, worker, .{});
+    var t = try thread.spawn(mem.c_allocator(), .{}, worker);
     try #expect(t.join() == 0);
     if (builtin.os != .windows) (try #expect(check_native_thread() == 0));
     io.println("thread stacks ok");

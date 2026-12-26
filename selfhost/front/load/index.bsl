@@ -805,7 +805,7 @@ pub const Program = struct {
                     );
                     return t;
                 }
-                _ = self.walk(pk.dir, imp.path[own..], span, pkg, &t);
+                _ = self.walk(pk.dir, imp, own, span, pkg, &t);
                 return t;
             }
             if (head == "std" and imp.path.len >= 2 and imp.path[1] == "core") { // 标准库的核心包：只看得见 std/core/index.bsl 导出的
@@ -872,7 +872,7 @@ pub const Program = struct {
             );
             return t;
         }
-        _ = self.walk(dir, imp.path, span, pkg, &t);
+        _ = self.walk(dir, imp, 0, span, pkg, &t);
         return t;
     }
 
@@ -956,10 +956,14 @@ pub const Program = struct {
         return true;
     }
 
-    // 从 dir 起按文件走：一段段是文件夹、文件（.bsl 或者文件夹的 index.bsl）；文件后面最多还有一段，是它里面的声明；
+    // 从 dir 起按文件走（imp 的路径从第 skip 段起）：一段段是文件夹、文件（.bsl 或者文件夹的 index.bsl）；文件后面最多还有一段，是它里面的声明；
     // 文件夹后面的最后一段不是文件、子文件夹时，是文件夹 index.bsl 里的声明
-    fn walk(self: *Program, start_dir: []const u8, parts: [][]const u8, span: Span, pkg: u32, out: *ImportTarget) bool {
+    fn walk(
+        self: *Program, start_dir: []const u8, imp: *const ast.Import, skip: usize, span: Span, pkg: u32,
+        out: *ImportTarget
+    ) bool {
         const a = self.al();
+        const parts = imp.path[skip..];
         var dir = start_dir;
         for part, i in parts, [0..) {
             const name = fmt.alloc_print(a, $"{part}.bsl");
@@ -1002,6 +1006,10 @@ pub const Program = struct {
                 dir = sub;
                 continue;
             }
+            if (exact_dir) {
+                self.no_index(imp, sub, span);
+                return false;
+            }
             const alt = if (has_dir) "" else fmt.alloc_print(a, $" or {io.path.display(a, sub_index)}");
             self.err_at(
                 "S004", span, fmt.alloc_print(a, $"can't find module '{part}': no {io.path.display(a, file)}{alt}")
@@ -1009,6 +1017,41 @@ pub const Program = struct {
             return false;
         }
         return false;
+    }
+
+    // import 的是一个没有 index.bsl 的文件夹（dir）：它自己没有东西可以给，要写到里面的模块。点名的正好都是里面的模块就改成一条条的
+    fn no_index(self: *Program, imp: *const ast.Import, dir: []const u8, span: Span) void {
+        const a = self.al();
+        const inside = self.list_dir(dir);
+        const has: Fn([]const u8) bool = |name| => inside.dirs.items.contains(name)
+            or inside.files.items.contains(fmt.alloc_print(a, $"{name}.bsl"));
+        const dots = if (imp.dots == 0) "" else if (imp.dots == 1) "." else "..";
+        const base = fmt.alloc_print(a, $"{dots}{imp.path.join(a, ".")}");
+        var all = imp.items.len != 0;
+        for x in imp.items { all = all and has(x.name); }
+        const name = if (all) imp.items[0].name
+            else if (inside.bsl.items.len != 0) inside.bsl.items[0].strip_suffix(".bsl") ?? "…"
+            else "…";
+        self.err_at(
+            "S004", span,
+            fmt.alloc_print(
+                a,
+                $"the folder '{imp.path[^1]}' has no index.bsl, so it has no names of its own; import its modules one by one: 'import {base}.{name};'"
+            )
+        );
+        if (!all) return;
+        var out = List(u8).init(a);
+        for x, i in imp.items, [0..) {
+            if (i != 0) out.append_slice(if (imp.is_pub) ";\npub import " else ";\nimport ");
+            out.append_slice(fmt.alloc_print(a, $"{base}.{x.name}{if (x.alias.len == 0) "" else " as "}{x.alias}"));
+        }
+        const last = &self.diags.items[^1];
+        last.fix = .{
+            .title = "import the modules one by one",
+            .begin = span.begin,
+            .end = span.end,
+            .text = out.items
+        };
     }
 };
 

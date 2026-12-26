@@ -113,7 +113,7 @@
 ### 2.1 线程 `std.thread`
 
 ```zig
-var t = try thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths });
+var t = try thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths }); // 函数没有参数时最后这个不写
 t.deinit(); // 等线程做完。要返回值则改用 t.join()，不等则改用 t.detach()。
 
 thread.sleep(.ms(5));                // .ms(5)：Duration.ms(5)（syntax.md 第 5.4 节的"声明字面量"）

@@ -61,7 +61,7 @@ pub fn main() !void {
     var large: [8193]u8 = undefined;
     mem.set(&large, 'x');
     io.print(&large);
-    var child = try thread.spawn(mem.c_allocator(), .{}, send, .{});
+    var child = try thread.spawn(mem.c_allocator(), .{}, send);
     child.join();
     var n: usize = 0;
     const data = bs_capture_end(&n);
@@ -77,7 +77,7 @@ pub fn main() !void {
     bs_capture_begin();
     try #expect(bs_capture_end(&n) == null and n == 0);
 
-    var t = try thread.spawn(mem.c_allocator(), .{}, alternate, .{});
+    var t = try thread.spawn(mem.c_allocator(), .{}, alternate);
     for _ in [0..2000) { send(); }
     t.join();
     io.redirect_output(null, null);

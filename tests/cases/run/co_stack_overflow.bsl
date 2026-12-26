@@ -19,7 +19,7 @@ fn work() void {
 }
 
 pub fn main() void {
-    var c = co.spawn(.{}, work, .{}) catch return;
+    var c = co.spawn(.{}, work) catch return;
     c.resume();
     c.deinit();
 }

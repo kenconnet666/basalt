@@ -176,7 +176,7 @@ pub const Evented = struct {
     }
 
     // 在一个协程（1 MB 的栈）里跑 f(args…) 到它返回：期间它和它起的协程等 IO 时让出给循环；返回 f 的返回值
-    pub fn run(self: *Evented, f: $F, args: $A) #return_type(F) {
+    pub fn run(self: *Evented, f: $F, args: $A = .{}) #return_type(F) {
         var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
         defer main.deinit();
         const outer = current_loop;

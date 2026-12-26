@@ -20,8 +20,8 @@ pub fn main() !void {
     defer pool.deinit();
     var total: u32 = 0;
     try tasks.group(pool, |g| => {
-        const a = try g.spawn(slow, .{});
-        const b = try g.spawn(slow, .{});
+        const a = try g.spawn(slow);
+        const b = try g.spawn(slow);
         total = a.wait() + b.wait(); // 第二个也慢：只警告一次
     });
     io.println($"done {total}");

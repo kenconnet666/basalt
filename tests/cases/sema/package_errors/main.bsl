@@ -1,8 +1,9 @@
 // 包里的 import 的编译期检查（build.md 第 1 节）：出不了包、找不到、不是 pub、auto import 写错地方、兄弟文件撞名、
 // 从声明里再选名字、普通文件里的 import x.*（删了，S115）
-import ...outside; // #error(P001): expected a name
+import ...outside; // #error(P001): goes up one folder at most
 import ..outside; // #error(S004): goes outside the package
 import .missing; // #error(S004): can't find module 'missing'
+import .bare; // #error(S004): the folder 'bare' has no index.bsl, so it has no names of its own; import its modules one by one: 'import .bare.one;'
 import .lib.{hidden}; // #error(S017): 'hidden' is not pub
 import .lib.{shown};
 import .lib.shown.{x}; // #error(S004): 'shown' is a declaration

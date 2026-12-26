@@ -2269,11 +2269,12 @@ test "basalt fix：自己包里别的文件夹的名字没 import——只有一
     );
     try put(
         "main.bsl",
-        "import .shapes.box;\nimport .tools.near;\nimport .tools.some;\nimport .tools.whole;\nimport .tools.deep.use;\n\npub fn main() void {\n    const b: box.Box = .{};\n    _ = use.wide(b, .{}, b) + near.w(b) + whole.w(b, .{}) + some.w(b, .{});\n}\n"
+        "import .shapes.box;\nimport .tools.{near, some as other, whole};\nimport .tools.deep.use;\n\npub fn main() void {\n    const b: box.Box = .{};\n    _ = use.wide(b, .{}, b) + near.w(b) + whole.w(b, .{}) + other.w(b, .{});\n}\n"
     );
     const main = fmt.alloc_print(al, $"{dir}/main.bsl");
     try #expect(fix_cmd(a, &.{main}) == 0);
     try #expect(build.build(a, main, .{ .check_only = true, .quiet = true }).ok);
+    try #expect((try get("main.bsl")).contains("import .tools.near;\nimport .tools.some as other;\nimport .tools.whole;\n")); // tools 没有 index.bsl
     try #expect((try get("tools/deep/use.bsl")).starts_with("import app.shapes.box.{Box, Ring};\n\npub fn wide("));
     try #expect((try get("tools/near.bsl")).starts_with("import ..shapes.box.{Box};\n\npub fn w("));
     try #expect((try get("tools/whole.bsl")).contains("w(b: box.Box, r: box.Ring)"));

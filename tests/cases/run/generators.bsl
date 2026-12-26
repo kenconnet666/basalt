@@ -98,7 +98,7 @@ pub fn main() void {
 
     io.print("fib");
     var n: u32 = 0;
-    for x in co.generator(u64, .{}, fib, .{}) {
+    for x in co.generator(u64, .{}, fib) {
         io.print($" {x}");
         n += 1;
         if (n == 10) break;
@@ -106,7 +106,7 @@ pub fn main() void {
     io.println("");
 
     io.print("early");
-    for x in co.generator(u32, .{}, guarded, .{}) {
+    for x in co.generator(u32, .{}, guarded) {
         if (x > 2) break;
         io.print($" {x}");
     }
@@ -114,7 +114,7 @@ pub fn main() void {
 
     io.print("points");
     for p in co.generator(Point, .{}, line, .{3 as i32}) { io.print($" ({p.x},{p.y})"); }
-    var l = co.generator(u32, .{}, lazy, .{});
+    var l = co.generator(u32, .{}, lazy);
     io.println($" | lazy {started}");
     l.deinit();
 
@@ -126,7 +126,7 @@ pub fn main() void {
     io.println("");
     w.deinit();
 
-    var f = co.generator(u32, .{}, failing, .{});
+    var f = co.generator(u32, .{}, failing);
     io.print("failed");
     while (f.next()) |x| io.print($" {x}");
     const e = f.err() ?? error.none;

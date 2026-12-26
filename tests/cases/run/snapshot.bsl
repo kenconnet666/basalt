@@ -37,7 +37,7 @@ fn reader() void {
 pub fn main() !void {
     const a = mem.c_allocator();
     var ts: [3]thread.Thread(void) = undefined;
-    for *t in &ts { t.* = try thread.spawn(a, .{}, reader, .{}); }
+    for *t in &ts { t.* = try thread.spawn(a, .{}, reader); }
     for i in [1..2001) {
         var t = Table{ .a = i as i64, .b = -(i as i64), .data = undefined };
         for *d in &t.data { d.* = (i & 0xFF) as u8; }

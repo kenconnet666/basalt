@@ -19,7 +19,7 @@ pub fn main() !void {
             return error.bad_size;
         }
     }
-    if (co.spawn(.{ .stack_size = max }, noop, .{})) |value| {
+    if (co.spawn(.{ .stack_size = max }, noop)) |value| {
         var unexpected = value;
         unexpected.deinit();
         return error.wrapped_size;

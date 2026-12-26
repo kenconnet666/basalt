@@ -1473,6 +1473,13 @@ const Parser = struct {
             d.dots = 1; // import .lexer;
         } else if (self.accept(.dot2)) {
             d.dots = 2; // import ..util;
+        } else if (self.cur() == .dot3) {
+            self.error_at(
+                self.cur_span(),
+                "an import goes up one folder at most ('import ..util;'); for a module farther away write its full name, starting with the package's name from package.jsonc: 'import app.shapes.box;'"
+            );
+            self.recover_top(start);
+            return null;
         }
         const c_header = "a C header is named in package.jsonc ('\"c\": { \"modules\": { \"m\": { \"headers\": [\"m.h\"] } } }') and imported like any module, 'import m;'; for one or two functions declare them: 'extern fn strlen(s: [*:0]const u8) usize;'";
         const quoted = self.cur() == .string_lit or self.cur() == .identifier and self.peek(1) == .string_lit; // import "m.h"、import c "m.h"
