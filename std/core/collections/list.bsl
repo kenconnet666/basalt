@@ -108,6 +108,14 @@ pub const List(T: type) = struct {
         self.append_slice(&raw);
     }
 
+    /// 末尾多出 n 个位置、给出那一段：里面的内容没定，交给别人填（C 函数、读文件）；填不满的用 truncate 截掉
+    pub fn add_many(self: *Self, n: usize) []T {
+        const from = self.items.len;
+        self.ensure_capacity(from + n);
+        self.items = self.items.ptr[0 .. from + n];
+        return self.items[from..];
+    }
+
     pub fn try_append_slice(self: *Self, xs: []const T) !void {
         try self.try_ensure_capacity(self.items.len + xs.len);
         put_all(T, &self.items, xs);
@@ -250,6 +258,14 @@ pub const RawList(T: type) = struct {
     pub fn append_int(self: *Self, a: mem.Allocator, I: type, v: I, comptime order: mem.Endian) void {
         const raw = mem.bytes_of(I, v, order);
         self.append_slice(a, &raw);
+    }
+
+    /// 末尾多出 n 个位置、给出那一段：里面的内容没定，交给别人填（C 函数、读文件）；填不满的用 truncate 截掉
+    pub fn add_many(self: *Self, a: mem.Allocator, n: usize) []T {
+        const from = self.items.len;
+        self.ensure_capacity(a, from + n);
+        self.items = self.items.ptr[0 .. from + n];
+        return self.items[from..];
     }
 
     pub fn try_append_slice(self: *Self, a: mem.Allocator, xs: []const T) !void {
@@ -427,6 +443,19 @@ test "RawList 和 List 一样：插入、拿掉、拷一份、交出" {
     const owned = ys.to_owned_slice(a);
     defer mem.free(a, owned);
     try #expect(owned.len == 19 and owned[0] == 19 and ys.items.len == 0);
+}
+
+test "add_many：末尾多出一段给别人填，填不满的截掉" {
+    var xs = List(u8).init(testing.allocator());
+    defer xs.deinit();
+    xs.append_slice("ab");
+    mem.copy(xs.add_many(5), "cdefg");
+    xs.truncate(4);
+    try #expect(xs.items == "abcd" and xs.add_many(0).len == 0);
+    var raw = RawList(u32){};
+    defer raw.deinit(testing.allocator());
+    for *x, i in raw.add_many(testing.allocator(), 100), [0..) { x.* = i as u32; }
+    try #expect(raw.items.len == 100 and raw.items[99] == 99);
 }
 
 test "retain：只留要的、先后不变；全要、全不要" {

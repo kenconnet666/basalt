@@ -3217,7 +3217,29 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     null_check_fix(b, e, to);
     interface_fix(b, e, to);
     address_fix(b, e, to);
+    first_item_fix(b, e, to);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 要指向一项的指针（C 的 T * 参数都是它）、给了指着一串的（xs.ptr）或者切片：转一下写 as
+fn first_item(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
+    const one = if (to.data == .optional) to.data.optional else to;
+    if (one.data != .pointer or one.data.pointer.many) return null;
+    const p = one.data.pointer;
+    const elem = if (e.ty.data is .pointer q) (if (q.many) q.elem else return null)
+        else if (e.ty.data is .slice s) s.elem
+        else return null;
+    if (elem != p.elem) return null;
+    return fmt.alloc_print(b.al(), $"{if (e.ty.data == .slice) ".ptr" else ""} as {tname(b, one)}");
+}
+
+fn first_item_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    const more = first_item(b, e, to) ?? return;
+    const text = b.x.c.span_text(e.span);
+    if (text.len == 0 or text.len > 60 or text.index_of("\n") != null) return;
+    const simple = is_place(e) or text.ends_with(".ptr");
+    const new = if (simple) fmt.alloc_print(b.al(), $"{text}{more}") else fmt.alloc_print(b.al(), $"({text}){more}");
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
 }
 
 // 要切片给了数组、要 *T 给了 T：前面加 &（是个能取地址的地方；要能写的，它也得能写）
@@ -3395,6 +3417,11 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             b.al(), $" (this points at the whole array; a pointer to its first item is written '{shown}[0]')"
         );
     }
+    if (first_item(b, e, to)) |more|
+        return fmt.alloc_print(
+            b.al(),
+            $" (that points to one item, as a C 'T *' does here: write '{if (text.len != 0 and text.len <= 40) text else "xs"}{more}')"
+        );
     // 引号用错了：'a' 是一个字（整数），"a" 是字符串
     if (from.data == .untyped_int and text.starts_with("'") and to.data == .slice)
         return " (a string is written with double quotes; single quotes are one character, an integer)";

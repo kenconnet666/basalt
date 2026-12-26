@@ -2507,7 +2507,7 @@ extern "C" void jolt_use_basalt(void) {
     JPH::Allocate = bs_c_malloc;                          // Jolt 留的钩子就是几个全局函数指针
     JPH::Reallocate = [](void *p, size_t, size_t n) { return bs_c_realloc(p, n); };
     JPH::Free = bs_c_free;
-    JPH::AlignedAllocate = [](size_t n, size_t a) { return bs_c_aligned_alloc(n, a); };
+    JPH::AlignedAllocate = [](size_t n, size_t a) { return bs_c_aligned_alloc(a, n); }; // 先对齐、后大小，同 C11
     JPH::AlignedFree = bs_c_aligned_free;
 }
 

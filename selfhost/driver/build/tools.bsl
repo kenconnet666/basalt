@@ -200,6 +200,8 @@ pub fn c_side(
     io.blocking().make_path(c_cache) catch {};
     prune_cache(al, c_cache);
     var cxx = false;
+    var jobs: RawList(CJob) = .{}; // 各个包的源文件凑成一批
+    defer jobs.deinit(al);
     for pk in p.packages.items {
         if (pk.c.sources.len == 0 and pk.c.libs.len == 0 and pk.c_modules.items.len == 0) continue;
         io.blocking().make_path(c_dir) catch {};
@@ -216,14 +218,10 @@ pub fn c_side(
                 or src.ends_with(".c++");
             cxx = cxx or is_cxx;
             var argv = List([]const u8).init(al);
-            defer argv.deinit();
             argv.push(tc.clang);
             argv.append_slice(flags.items);
             if (is_cxx) argv.items[2] = "-std=gnu++23";
-            objs.push(al, c_object(al, c_cache, argv.items, src, fmt.alloc_print(al, $"compiling {src}")) ?? {
-                flags.deinit();
-                return false;
-            });
+            jobs.push(al, .{ .argv = argv.to_owned_slice(), .src });
         }
         for x in pk.c.lib_dirs { link_args.push(al, fmt.alloc_print(al, $"-L{x}")); }
         for x in pk.c.libs { link_args.push(al, fmt.alloc_print(al, $"-l{x}")); }
@@ -231,6 +229,10 @@ pub fn c_side(
             for x in m.link { link_args.push(al, fmt.alloc_print(al, $"-l{x}")); }
         }
         flags.deinit();
+    }
+    if (jobs.items.len != 0) {
+        if (!c_objects(al, c_cache, jobs.items, opts.jobs as usize)) return false;
+        for *j in jobs.items { objs.push(al, j.obj.!); }
     }
     if (cxx) link_args.append_slice(al, cxx_link_args(opts.target));
     // C 头文件模块的 static inline / 字段读写的包装：写成 .c 再编
@@ -259,6 +261,11 @@ pub fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) b
         return false;
     }
     if (clang_in_process(al, argv, what)) |ok| return ok;
+    return run_process(al, argv, what);
+}
+
+/// 起一个进程跑它，跑不成的报出来（连它自己说的）
+pub fn run_process(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool {
     var res = process.run(io.blocking(), al, .{ .argv, .stdout = .pipe, .stderr = .pipe }) catch |err| {
         io.eprintln($"error: {what}: can't run {argv[0]} ({err})");
         return false;

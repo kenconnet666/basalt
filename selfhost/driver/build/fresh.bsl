@@ -95,6 +95,8 @@ fn still_within(al: mem.Allocator, record: []const u8, depth: u32) ?[]const u8 {
     if ((it.next() ?? return null) != version) return null;
     const exe = it.next() ?? return null;
     if (exe.len == 0) return null;
+    var seen = SeenFiles.init(); // 包里的 C / C++ 读过的头文件大多是同一批
+    defer seen.deinit();
     var whole = false; // 最后一行是 end：写到一半断电留下的不认
     while (it.next()) |line| {
         if (line.len == 0) continue;
@@ -109,7 +111,7 @@ fn still_within(al: mem.Allocator, record: []const u8, depth: u32) ?[]const u8 {
         } else if (line.starts_with("C ")) { // C 清单 那时读过的文件合起来的哈希
             const cut = line.last_index_of(" ") ?? return null;
             if (cut < 2) return null;
-            if (old_deps(al, line[2..cut])) |now| same = now == line[cut + 1 ..];
+            if (old_deps(al, line[2..cut], &seen)) |now| same = now == line[cut + 1 ..];
         } else {
             same = load.line_same(al, line);
         }
@@ -181,6 +183,8 @@ fn recorded(b: *Builder, exe: []const u8, read_at: i64) ?[]const u8 {
     }
     // 包里的 C / C++ 的目标文件（<键>-<读过的文件的哈希>.o）：指到它的清单；没有清单的（不是 clang 编的）不留记录
     const c_dir = c_cache_dir(al, b.cache_root);
+    var asked = SeenFiles.init();
+    defer asked.deinit();
     for obj in b.objs.items {
         if (!obj.starts_with(c_dir)) continue;
         const name = io.path.file_name(obj);
@@ -188,7 +192,7 @@ fn recorded(b: *Builder, exe: []const u8, read_at: i64) ?[]const u8 {
         if (!name.ends_with(".o") or cut + 3 > name.len) return null;
         const list = fmt.alloc_print(al, $"{c_dir}/{name[0..cut]}.deps");
         const found = name[cut + 1 .. name.len - 2];
-        if ((old_deps(al, list) ?? return null) != found) return null;
+        if ((old_deps(al, list, &asked) ?? return null) != found) return null;
         out.append_slice(fmt.alloc_print(al, $"C {list} {found}\n"));
     }
     for sub in b.subs.items {

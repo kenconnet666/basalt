@@ -7,13 +7,14 @@ import std.core.mem;
 import std.core.fmt;
 import std.io;
 import std.io.process;
-import std.core.collections.{List, RawList, Set};
+import std.core.collections.{HashMap, List, RawList, Set};
 import basalt.front.load;
 import basalt.platform.target as platform;
 import basalt.front.checker.{World};
 import basalt.llvm.llvm;
 import basalt.platform.toolchain;
 import std.core.hash;
+import std.heap;
 import std.core.time;
 import std.core.testing;
 import std.thread;
@@ -314,21 +315,42 @@ pub fn c_cache_dir(al: mem.Allocator, cache_root: []const u8) []const u8 {
 pub fn c_object(
     al: mem.Allocator, dir: []const u8, argv: []const []const u8, src: []const u8, what: []const u8
 ) ?[]const u8 {
+    var seen = SeenFiles.init();
+    defer seen.deinit();
+    return c_cached(al, dir, argv, src, &seen) ?? c_compile(al, dir, argv, src, what, false, &seen);
+}
+
+// 它在缓存里的键：参数、源文件的路径
+fn c_key(al: mem.Allocator, argv: []const []const u8, src: []const u8) []const u8 {
     var h = hash.Blake3.init();
     h.update("basalt c object 1");
     h.update(toolchain_stamp(al));
     for x in argv { h.update(x); h.update("\x00"); }
     h.update(src);
-    const key = hex16(al, &h);
+    return hex16(al, &h);
+}
+
+// 以前编过、读过的文件都没变的那个目标文件
+fn c_cached(
+    al: mem.Allocator, dir: []const u8, argv: []const []const u8, src: []const u8, seen: *SeenFiles
+) ?[]const u8 {
+    const key = c_key(al, argv, src);
     const list = fmt.alloc_print(al, $"{dir}/{key}.deps");
-    if (old_deps(al, list)) |found| {
-        const obj = fmt.alloc_print(al, $"{dir}/{key}-{found}.o");
-        if (cache_entry_ok(obj)) {
-            io.blocking().touch(obj) catch {}; // 清理时按最近用到的算
-            io.blocking().touch(list) catch {};
-            return obj;
-        }
-    }
+    const found = old_deps(al, list, seen) ?? return null;
+    const obj = fmt.alloc_print(al, $"{dir}/{key}-{found}.o");
+    if (!cache_entry_ok(obj)) return null;
+    io.blocking().touch(obj) catch {}; // 清理时按最近用到的算
+    io.blocking().touch(list) catch {};
+    return obj;
+}
+
+// alone：clang 起成单独的进程（几个一起编时：进程内的 clang 同时只能跑一个）
+fn c_compile(
+    al: mem.Allocator, dir: []const u8, argv: []const []const u8, src: []const u8, what: []const u8, alone: bool,
+    seen: *SeenFiles
+) ?[]const u8 {
+    const key = c_key(al, argv, src);
+    const list = fmt.alloc_print(al, $"{dir}/{key}.deps");
     io.blocking().make_path(dir) catch {};
     const tmp = fmt.alloc_print(al, $"{dir}/{key}.{time.Instant.now().ns}-{thread.current_id()}");
     const made = fmt.alloc_print(al, $"{tmp}.o");
@@ -338,12 +360,71 @@ pub fn c_object(
     defer args.deinit(al);
     args.append_slice(al, argv);
     args.append_slice(al, &.{ "-MD", "-MF", dep, "-c", src, "-o", made });
-    if (!run_tool(al, args.items, what)) return null;
+    if (!(if (alone) run_process(al, args.items, what) else run_tool(al, args.items, what))) return null;
     const text = io.read_file(io.blocking(), al, dep) catch return made; // 没有清单（不是 clang）：用这一次的，不留给以后
-    const all = write_deps(al, list, depfile(al, text)) ?? return made;
+    const all = write_deps(al, list, depfile(al, text), seen) ?? return made;
     const obj = fmt.alloc_print(al, $"{dir}/{key}-{all}.o");
     io.blocking().rename(made, obj) catch return if (cache_entry_ok(obj)) obj else made; // 别的构建已经放好了一样的
     return obj;
+}
+
+/// 一个要编的 C / C++ 源文件
+pub const CJob = struct { argv: []const []const u8, src: []const u8, obj: ?[]const u8 = null };
+
+const CWork = struct {
+    dir: []const u8,
+    jobs: []*CJob,
+    next: usize = 0,
+    failed: bool = false,
+    alone: bool,
+    seen: *SeenFiles
+};
+
+// 一批 C / C++ 源文件。以前编过、没变的先挑出来（一个线程、每个头文件只问一次）；剩下的少就一个个在进程内编，
+// 多（接一个大的 C++ 库）就几个一起编，各起各的 clang 进程——进程内的 clang 有全局状态，同时只能跑一个
+// （Jolt 的一百四十个源文件原来排着队，六分钟，现在三十秒；2026-12-26）。threads 是 0 时照 CPU 的核数。有编不成的给 false（报过了）
+pub fn c_objects(al: mem.Allocator, dir: []const u8, jobs: []CJob, threads: usize) bool {
+    var seen = SeenFiles.init();
+    defer seen.deinit();
+    var left: RawList(*CJob) = .{};
+    defer left.deinit(al);
+    for *j in jobs {
+        j.obj = c_cached(al, dir, j.argv, j.src, &seen);
+        if (j.obj == null) left.push(al, j);
+    }
+    if (left.items.len == 0) return true;
+    const want = if (threads != 0) threads else #min(thread.cpu_count(), 32);
+    const alone = left.items.len >= 4 and want > 1 and io.exists(io.blocking(), left.items[0].argv[0]);
+    var work = CWork{ .dir, .jobs = left.items, .alone, .seen = &seen };
+    var list = List(thread.Thread(void)).init(al);
+    defer list.deinit();
+    if (alone) {
+        for _ in [1..#min(want, left.items.len)) {
+            list.push(thread.spawn(heap.gpa(), .{ .name = "c" }, c_loop, .{&work}) catch break);
+        }
+    }
+    c_loop(&work);
+    for *t in list.items { t.join(); }
+    for j in left.items { if (j.obj) |x| { j.obj = mem.dupe(al, u8, x); mem.free(heap.gpa(), x); } }
+    return !work.failed;
+}
+
+fn c_loop(work: *CWork) void {
+    while (true) {
+        const i = #atomic_rmw(&work.next, .add, 1, .relaxed);
+        if (i >= work.jobs.len or #atomic_load(&work.failed, .acquire)) return;
+        const j = work.jobs[i];
+        var arena = mem.Arena.init(heap.gpa()); // 每个线程用自己的：外面那个区不能几个线程一起用
+        defer arena.deinit();
+        const al = arena.allocator();
+        if (c_compile(
+            al, work.dir, j.argv, j.src, fmt.alloc_print(al, $"compiling {j.src}"), work.alone, work.seen
+        )) |obj| {
+            j.obj = mem.dupe(heap.gpa(), u8, obj);
+        } else {
+            #atomic_store(&work.failed, true, .release);
+        }
+    }
 }
 
 fn hex16(al: mem.Allocator, h: *hash.Blake3) []const u8 {
@@ -354,10 +435,70 @@ fn hex16(al: mem.Allocator, h: *hash.Blake3) []const u8 {
     return out.to_owned_slice();
 }
 
+/// 一次核对里问过的文件：几百个源文件 include 同一批头文件，每个文件只问一次系统、只读一次（Jolt 的一百四十个源文件各读四百个头文件，
+/// 原来每次构建问五万多遍，十秒；2026-12-26）。几个线程一起用；别留到下一次构建——文件会变
+pub const SeenFiles = struct {
+    lock: sync.Mutex = .{},
+    arena: mem.Arena,
+    stats: HashMap([]const u8, ?io.Stat) = .{},
+    hashes: HashMap([]const u8, Hashed) = .{},
+
+    const Hashed = struct { size: u64, modified: i64, hash: []const u8 };
+
+    pub fn init() SeenFiles {
+        return .{ .arena = mem.Arena.init(heap.gpa()) };
+    }
+
+    pub fn deinit(self: *SeenFiles) void {
+        self.arena.deinit();
+    }
+
+    // 没有这个文件是 null。问系统的时候不占着锁；两个线程同时问同一个也只是多问一遍
+    fn stat(self: *SeenFiles, path: []const u8) ?io.Stat {
+        var st: ?io.Stat = null;
+        if (self.asked(path, &st)) return st;
+        st = io.blocking().stat(path) catch null;
+        var g = self.lock.lock();
+        defer g.deinit();
+        const a = self.arena.allocator();
+        if (!self.stats.contains(path)) self.stats.put(a, mem.dupe(a, u8, path), st);
+        return st;
+    }
+
+    fn asked(self: *SeenFiles, path: []const u8, out: *?io.Stat) bool {
+        var g = self.lock.lock();
+        defer g.deinit();
+        out.* = self.stats.get(path) ?? return false;
+        return true;
+    }
+
+    // 内容的哈希；大小、修改时间是 st 那样时读过的不重读
+    fn hash(self: *SeenFiles, al: mem.Allocator, path: []const u8, st: io.Stat) ?[]const u8 {
+        if (self.hashed(path, st)) |x| return x;
+        const x = file_hash(al, path) ?? return null;
+        var g = self.lock.lock();
+        defer g.deinit();
+        const a = self.arena.allocator();
+        self.hashes.put(a, mem.dupe(a, u8, path), .{
+            .size = st.size,
+            .modified = st.modified_ns,
+            .hash = mem.dupe(a, u8, x)
+        });
+        return x;
+    }
+
+    fn hashed(self: *SeenFiles, path: []const u8, st: io.Stat) ?[]const u8 {
+        var g = self.lock.lock();
+        defer g.deinit();
+        const x = self.hashes.get(path) ?? return null;
+        return if (x.size == st.size and x.modified == st.modified_ns) x.hash else null;
+    }
+};
+
 // 一个文件一行：“大小 修改时间 内容的哈希 路径”。大小、修改时间都没变就信记着的哈希，不然重读
 //（构建每次都重写生成的头文件，内容一样时修改时间也变）。给出全部内容合起来的哈希；有文件没了是 null。
 // “整个构建没变”的记录（fresh.bsl）也拿它比包里的 C 读过的文件
-pub fn old_deps(al: mem.Allocator, list: []const u8) ?[]const u8 {
+pub fn old_deps(al: mem.Allocator, list: []const u8, seen: *SeenFiles) ?[]const u8 {
     const text = io.read_file(io.blocking(), al, list) catch return null;
     var h = hash.Blake3.init();
     var it = text.split("\n");
@@ -369,21 +510,22 @@ pub fn old_deps(al: mem.Allocator, list: []const u8) ?[]const u8 {
         const modified = fmt.parse_int(i64, part.next() ?? return null, 10) catch return null;
         const old = part.next() ?? return null;
         const path = part.rest ?? return null; // 剩下的都是路径（里面可以有空格）
-        const st = io.blocking().stat(path) catch return null;
+        const st = seen.stat(path) ?? return null;
         h.update(path);
-        h.update(if (st.size == size and st.modified_ns == modified) old else file_hash(al, path) ?? return null);
+        h.update(if (st.size == size and st.modified_ns == modified) old else seen.hash(al, path, st) ?? return null);
         any = true;
     }
     return if (any) hex16(al, &h) else null;
 }
 
-fn write_deps(al: mem.Allocator, list: []const u8, paths: []const []const u8) ?[]const u8 {
+// 刚编完：大小、修改时间现问（编的这会儿里改过的要认得出来），内容的哈希问过一样的就不重读
+fn write_deps(al: mem.Allocator, list: []const u8, paths: []const []const u8, seen: *SeenFiles) ?[]const u8 {
     var h = hash.Blake3.init();
     var out = List(u8).init(al);
     defer out.deinit();
     for p in paths {
         const st = io.blocking().stat(p) catch return null;
-        const x = file_hash(al, p) ?? return null;
+        const x = seen.hash(al, p, st) ?? return null;
         h.update(p);
         h.update(x);
         out.append_slice(fmt.alloc_print(al, $"{st.size} {st.modified_ns} {x} {p}\n"));
