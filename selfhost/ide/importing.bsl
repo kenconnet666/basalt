@@ -112,15 +112,13 @@ pub const Outlines = struct {
 };
 
 // keep：名单要比语法树活得长，指着它的都抄一份
-fn entries_of(a: mem.Allocator, m: *const ast.Module, keep: bool) []const Entry {
+fn entries_of(@arena a: mem.Allocator, m: *const ast.Module, keep: bool) []const Entry {
     const own: Fn([]const u8) []const u8 = |s| => if (keep) mem.dupe(a, u8, s) else s;
-    @allow(.deinit) // 从 a 分配，归它收
     var out: RawList(Entry) = .{};
     for d in m.decls {
         switch (d.data) {
             .fn_decl => |f| {
                 if (!f.is_pub) continue;
-                @allow(.deinit)
                 var ps: RawList([]const u8) = .{};
                 for p in f.params {
                     if (p.value != null) break;

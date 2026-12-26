@@ -227,6 +227,7 @@ pub const Builder = struct {
     subs: RawList([]const u8) = .{}, // #gpu_module 的计算核各自的记录（比的时候连它们一起比）
     unsure: bool = false, // 有计算核的构建留不了记录：宿主也不留
 
+    @arena
     pub fn al(self: *Builder) mem.Allocator {
         return self.arena.allocator();
     }

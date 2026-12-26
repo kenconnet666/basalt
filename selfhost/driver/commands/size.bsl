@@ -82,15 +82,13 @@ fn parse(args: []const []const u8) ?Options {
 
 const Row = struct { name: []const u8, size: u64 = 0, count: u32 = 0 };
 
-fn report(a: mem.Allocator, s: *const sizes.Sizes, path: []const u8, o: *const Options) void {
+fn report(@arena a: mem.Allocator, s: *const sizes.Sizes, path: []const u8, o: *const Options) void {
     io.println($"{path}: {kb(a, s.file)}");
     for p in s.parts { if (p.size != 0) io.println($"  {kb(a, p.size):>10}  {p.name}"); }
     var known: u64 = 0;
     for f in s.functions { known += f.size; }
     io.println($"{s.functions.len} functions, {kb(a, known)} of the {kb(a, s.code)} of code");
-    @allow(.deinit) // 在区里
     var rows: RawList(Row) = .{};
-    @allow(.deinit)
     var at: HashMap([]const u8, usize) = .{};
     for f in s.functions {
         const key = switch (o.view) {

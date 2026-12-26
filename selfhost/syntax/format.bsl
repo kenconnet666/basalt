@@ -1225,7 +1225,6 @@ pub fn format_edits(a: mem.Allocator, text: []const u8, rows: ?[2]usize) ?[]cons
     const all = diff.edits(t, text, whole, .histogram) catch return null;
     @allow(.deinit) // 交出去
     var out: RawList(FormatEdit) = .{};
-    @allow(.deinit) // 在区里
     var part: RawList(u8) = .{}; // 只套挑出来的那几处
     var from: usize = 0;
     var row: usize = 0; // text[0..seen] 有几行

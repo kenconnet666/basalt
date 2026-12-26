@@ -18,7 +18,7 @@ const Timespec32 = struct { sec: i64 = 0, nsec: i32 = 0, reserved: u32 = 0 };
 const Timespec64 = struct { sec: i64 = 0, nsec: i64 = 0 };
 pub const Timespec = if (#size_of(usize) == 4) Timespec32 else Timespec64;
 
-fn CLong(comptime signed: bool) type {
+fn CLong(signed: bool) type {
     if (builtin.os == .windows or #size_of(usize) == 4) {
         return if (signed) i32 else u32;
     } else {

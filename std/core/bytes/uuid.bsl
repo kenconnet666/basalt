@@ -8,7 +8,6 @@ parse 认带横线的 36 个字符、不带横线的 32 个字符（大小写都
 *//
 
 import std.core.io;
-import std.core.fmt;
 import std.core.mem;
 import .hex;
 
@@ -124,8 +123,7 @@ pub const Uuid = struct {
         return buf[0..36];
     }
 
-    pub fn format(self: Uuid, w: io.Writer, spec: fmt.Spec) !void {
-        _ = spec;
+    pub fn format(self: Uuid, w: io.Writer) !void {
         var buf: [36]u8 = undefined;
         try w.write(self.text(&buf));
     }

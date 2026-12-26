@@ -202,6 +202,7 @@ pub const Program = struct {
         self.arena.deinit(); // 全部从 Arena 分配
     }
 
+    @arena
     pub fn al(self: *Program) mem.Allocator {
         return self.arena.allocator();
     }
@@ -1440,7 +1441,6 @@ test "几个线程提前读、解析：装出来的和一个个读的一样，�
         p.loading = false;
         if (ahead) start_readers();
         _ = p.load(tmp.file(al, "app/main.bsl"));
-        @allow(.deinit) // 在区里
         var out: RawList(u8) = .{};
         for u in p.units.items {
             if (u.package == 0)

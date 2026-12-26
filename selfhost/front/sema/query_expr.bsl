@@ -78,6 +78,7 @@ pub const Cx = struct {
     nested_outer: usize = 0, // vars 里这个下标以前的是外层的（后面的是条件里 any 的 lambda 参数）
     clauses: []const ast.QueryClause = &.{}, // 范围变量的声明处（from p / join o 里的名字）：用处登记给 LSP 时指过去
 
+    @arena
     pub fn al(self: *Cx) mem.Allocator {
         return self.b.al();
     }

@@ -72,14 +72,14 @@ pub const Store(C: type) = struct {
 };
 
 // 每种组件一个 Store，字段名同元组的 "0"、"1"……
-fn Stores(comptime cs: $T) type {
+fn Stores(cs: $T) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
     for f, i in #fields(T), [0..) { fs[i] = .{ .name = f.name, .type = Store(#field(cs, f.name)), .default = .{} }; }
     return #Struct(&fs);
 }
 
 // 查询的一行：和查询一样样子的元组
-fn Row(comptime q: $Q) type {
+fn Row(q: $Q) type {
     comptime var fs: [#fields(Q).len]#StructField = undefined;
     for f, i in #fields(Q), [0..) { fs[i] = .{ .name = f.name, .type = #field(q, f.name) }; }
     return #Struct(&fs);

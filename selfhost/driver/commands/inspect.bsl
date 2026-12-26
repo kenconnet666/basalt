@@ -257,15 +257,12 @@ pub const Group = struct {
 };
 
 // 去掉开头的分配器、列表这些自己，再往上数 depth 层一样的合在一起
-pub fn grouped(a: mem.Allocator, h: *const debugger.HeapView, depth: usize) []Group {
-    @allow(.deinit) // 在区里
+pub fn grouped(@arena a: mem.Allocator, h: *const debugger.HeapView, depth: usize) []Group {
     var groups = List(Group).init(a);
-    @allow(.deinit)
     var by_key: HashMap([]const u8, usize) = .{};
     for *s in h.sites {
         const from = outside(a, s.frames);
         const frames = s.frames[from..#min(s.frames.len, from + depth)];
-        @allow(.deinit)
         var key: RawList(u8) = .{};
         for *f in frames {
             key.append_slice(a, named(a, f));

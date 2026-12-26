@@ -227,8 +227,7 @@ pub const DateTime = struct {
         return d;
     }
 
-    pub fn format(self: DateTime, w: io.Writer, spec: fmt.Spec) !void {
-        _ = spec;
+    pub fn format(self: DateTime, w: io.Writer) !void {
         try w.print($"{self.year:04}-{self.month:02}-{self.day:02}T{self.hour:02}:{self.minute:02}:{self.second:02}");
         if (self.offset == 0) return w.write("Z");
         const a = if (self.offset < 0) -self.offset else self.offset;
@@ -386,8 +385,7 @@ pub const Date = struct {
         return .{ .year = d.year, .month = d.month, .day = d.day };
     }
 
-    pub fn format(self: Date, w: io.Writer, spec: fmt.Spec) !void {
-        _ = spec;
+    pub fn format(self: Date, w: io.Writer) !void {
         try w.print($"{self.year:04}-{self.month:02}-{self.day:02}");
     }
 

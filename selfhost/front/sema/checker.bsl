@@ -411,6 +411,7 @@ pub const Checker = struct {
         return self.w.prog.packages.items[self.src().package].external;
     }
 
+    @arena
     pub fn al(self: *const Checker) mem.Allocator {
         return self.w.a;
     }
@@ -794,10 +795,8 @@ pub const World = struct {
 
     /// 给人一条条念的（命令行、MCP）：同一个文件里说法一模一样的只说第一条，附上后面还有哪几处——一个名字忘了 import、
     /// 用了十几处，就是一件事。编辑器每一处都要标，不用这个。a 用区
-    pub fn said_once(self: *const World, a: mem.Allocator) []Said {
-        @allow(.deinit) // 在区里
+    pub fn said_once(self: *const World, @arena a: mem.Allocator) []Said {
         var out: RawList(Said) = .{};
-        @allow(.deinit)
         var first: HashMap([]const u8, usize) = .{};
         for *d in self.diags.items {
             const key = fmt.alloc_print(a, $"{d.span.unit}:{d.severity as u8}:{d.code}:{d.message}");

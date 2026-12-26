@@ -20,7 +20,7 @@ pub fn Columns(T: type) type {
 }
 
 // 名字是 name 的那一列的切片类型
-pub fn Column(T: type, comptime name: []const u8) type {
+pub fn Column(T: type, name: []const u8) type {
     for f in #fields(T) {
         if (f.name == name) return []f.type;
     }

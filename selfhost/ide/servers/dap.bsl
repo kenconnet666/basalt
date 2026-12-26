@@ -769,7 +769,7 @@ const Session = struct {
 
     // 从 memoryReference 那条起往后 instructionOffset 条（负的是往前）开始、一共 instructionCount 条。往前要从函数的开头数起：
     // 指令长短不一，倒着读不出来；函数前面的没有，标成 invalid 补够个数（协议要求）
-    fn disassemble(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+    fn disassemble(self: *Session, @arena t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
         const at = address(args.memory_reference, args.offset) ?? return w.fail(req, "expected a 0x… memory reference");
         if (self.disassembler == null) self.disassembler = debug_command.disassembler(d);
@@ -777,7 +777,6 @@ const Session = struct {
         const count = #min(args.instruction_count, 4096);
         const before: usize = if (args.instruction_offset < 0) #abs(args.instruction_offset) as usize else 0;
         const after: usize = if (args.instruction_offset > 0) args.instruction_offset as usize else 0;
-        @allow(.deinit) // 在这次请求的区里
         var code: RawList(machine.Instruction) = .{};
         if (before != 0) if (machine.function_range(d, at)) |r| {
             const head = machine.disassemble(d, t, &how, r[0], (at - r[0]) as usize); // 一条至少一个字节：够数到 at
@@ -803,7 +802,6 @@ const Session = struct {
                 continue;
             }
             const x = &code.items[i - missing];
-            @allow(.deinit) // 在这次请求的区里
             var hex: RawList(u8) = .{};
             for b in x.bytes { hex.append_slice(t, fmt.alloc_print(t, $"{b:02x} ")); }
             o.* = .{

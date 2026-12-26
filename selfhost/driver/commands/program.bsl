@@ -285,7 +285,6 @@ fn tiers(a: mem.Allocator, q: *const Request, file: []const u8) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    @allow(.deinit) // 在区里
     var seen: RawList([]const u8) = .{};
     var worst: u8 = 0;
     var it = q.opts.cpu.split(",");

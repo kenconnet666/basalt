@@ -241,10 +241,8 @@ const Names = struct {
 
 const Row = struct { name: []const u8, own: u32 = 0, total: u32 = 0, last: u32 = 0 };
 
-fn table(a: mem.Allocator, p: *const Profile, names: *Names, o: *const Options) void {
-    @allow(.deinit) // 都在区里
+fn table(@arena a: mem.Allocator, p: *const Profile, names: *Names, o: *const Options) void {
     var rows: HashMap([]const u8, *Row) = .{};
-    @allow(.deinit)
     var list = List(*Row).init(a);
     @allow(.deinit)
     var frames: RawList(*const Frame) = .{};
@@ -376,7 +374,7 @@ const CpuProfile = struct {
     time_deltas: []const u64
 };
 
-fn write_cpuprofile(a: mem.Allocator, p: *const Profile, names: *Names, every_us: u32, path: []const u8) !void {
+fn write_cpuprofile(@arena a: mem.Allocator, p: *const Profile, names: *Names, every_us: u32, path: []const u8) !void {
     const leaves = mem.alloc(a, *Node, p.stacks.items.len);
     const root = grow(a, p, names, true, leaves);
     var last: u32 = 1;
@@ -384,9 +382,7 @@ fn write_cpuprofile(a: mem.Allocator, p: *const Profile, names: *Names, every_us
     const idle = mem.create(a, Node);
     idle.* = .{ .name = "(idle)", .id = last + 1 };
     root.kids.push(a, idle);
-    @allow(.deinit) // 都在区里
     var samples: RawList(u32) = .{};
-    @allow(.deinit)
     var deltas: RawList(u64) = .{};
     var at: u64 = 0;
     const step: Fn(u32, u64) void = |id, t| => {
@@ -399,7 +395,6 @@ fn write_cpuprofile(a: mem.Allocator, p: *const Profile, names: *Names, every_us
         if (s.at_us > at + every_us as u64 * 4) step(idle.id, if (samples.items.len == 0) 0 else at + every_us as u64);
         step(x.id, #max(at, s.at_us));
     }
-    @allow(.deinit)
     var nodes: RawList(Saved) = .{};
     save(a, root, &nodes);
     @allow(.deinit)
@@ -436,14 +431,12 @@ fn save(a: mem.Allocator, n: *const Node, out: *RawList(Saved)) void {
     for k in n.kids.items { save(a, k, out); }
 }
 
-fn write_folded(a: mem.Allocator, p: *const Profile, names: *Names, path: []const u8) !void {
-    @allow(.deinit) // 都在区里
+fn write_folded(@arena a: mem.Allocator, p: *const Profile, names: *Names, path: []const u8) !void {
     var counts: HashMap([]const u8, u32) = .{};
     @allow(.deinit)
     var frames: RawList(*const Frame) = .{};
     for s in p.stacks.items {
         names.stack(p.stack(s), &frames);
-        @allow(.deinit)
         var line: RawList(u8) = .{};
         var i = frames.items.len;
         while (i > 0) {
@@ -453,7 +446,6 @@ fn write_folded(a: mem.Allocator, p: *const Profile, names: *Names, path: []cons
         }
         counts.get_or_put(a, line.items, 0).* += 1;
     }
-    @allow(.deinit)
     var out: RawList(u8) = .{};
     for e in counts { out.append_slice(a, fmt.alloc_print(a, $"{e.key} {e.value}\n")); }
     try io.write_file(io.blocking(), path, out.items);

@@ -208,7 +208,7 @@ pub const CrossJoin(I: type, U: type) = struct {
 };
 
 // join 给的 .b：left_join 的是 ?U
-pub fn JoinB(U: type, comptime left: bool) type {
+pub fn JoinB(U: type, left: bool) type {
     if (comptime left) {
         return ?U;
     } else {

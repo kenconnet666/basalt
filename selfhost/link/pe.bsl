@@ -349,6 +349,7 @@ const Linker = struct {
         return error.unsupported;
     }
 
+    @arena
     fn al(self: *Linker) mem.Allocator {
         return self.arena.allocator();
     }

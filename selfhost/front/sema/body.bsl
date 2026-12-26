@@ -176,6 +176,7 @@ pub const Body = struct {
         return x;
     }
 
+    @arena
     pub fn al(self: *const Body) mem.Allocator {
         return self.x.c.al();
     }
@@ -250,7 +251,6 @@ pub const Body = struct {
                 if (holds) self.facts.push(self.al(), .{ .local = l, .variant = 1, .matches = true });
             }
             if (has and l == null) { // x.f != null：记在这条字段路径上（narrowed_path）
-                @allow(.deinit) // 交给事实表（和表一样从这个函数体的分配器分）
                 var steps: RawList(u32) = .{};
                 if (path_steps(self.al(), o, &steps)) |root| {
                     if (steps.items.len != 0)
@@ -302,7 +302,6 @@ pub const Body = struct {
         const body = self.func.decl.body ?? return false;
         if (self.loose == null) { // 取过地址的、在 lambda 里赋值的：整个函数体只看一遍
             const a = self.al();
-            @allow(.deinit) // 和函数体一起放
             var names: RawList([]const u8) = .{};
             ast.visit(a, body, |x| => {
                 if (x.data is .unary u)
@@ -364,7 +363,6 @@ pub const Body = struct {
     /// 往 lhs（局部变量、字段路径）里存了非空的值：以后当非空用，到下次可能存空的为止（同 TypeScript）
     fn assume_stored(self: *Body, lhs: *hir.Expr) void {
         if (lhs.ty.data != .optional) return;
-        @allow(.deinit) // 交给事实表
         var steps: RawList(u32) = .{};
         const l = path_steps(self.al(), lhs, &steps) ?? return;
         if (!self.narrowable(l)) return;

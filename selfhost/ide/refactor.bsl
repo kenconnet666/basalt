@@ -674,7 +674,6 @@ test fn refactored(a: mem.Allocator, source: []const u8, title: []const u8) ![]c
     var f = try Fixture.init(testing.allocator(), "refactorings", files[0..], "app.bsl");
     defer f.deinit();
     if (f.an.w.errors != 0) return "the source has errors";
-    @allow(.deinit) // 在 f 的区里
     var out: RawList(Change) = .{};
     refactorings(f.an, f.arena.allocator(), f.unit("app.bsl"), from as u32, to as u32, &out);
     for x in out.items {

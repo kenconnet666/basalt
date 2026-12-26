@@ -643,6 +643,7 @@ pub const TypeTable = struct {
         self.arena.deinit();
     }
 
+    @arena
     fn al(self: *TypeTable) mem.Allocator {
         return self.arena.allocator();
     }

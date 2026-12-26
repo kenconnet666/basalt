@@ -96,6 +96,7 @@ const Parser = struct {
     item_pos: ArenaList(usize), // items 各项开头的词的下标（和宏定义排先后）
     nesting: u32 = 0, // 在结构体的字段、参数里：这里第一次出现的 struct / enum 名字 libclang 怎么列不确定，不认
 
+    @arena
     fn al(self: *Parser) mem.Allocator {
         return self.arena.allocator();
     }

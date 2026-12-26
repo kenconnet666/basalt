@@ -44,6 +44,7 @@ pub const Ctx = struct {
         return self.c.w.types;
     }
 
+    @arena
     fn al(self: Ctx) mem.Allocator {
         return self.c.al();
     }

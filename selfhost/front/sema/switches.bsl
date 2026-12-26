@@ -381,7 +381,6 @@ const Lowering = struct {
 
     // LSP 的补全：别的分支已经写了的名字（不带守卫的），不再给
     fn written(self: *const Lowering) [][]const u8 {
-        @allow(.deinit) // 从函数的区分配
         var out: RawList([]const u8) = .{};
         for pr in self.n.data.switch_expr.prongs {
             if (pr.guard != null) continue;

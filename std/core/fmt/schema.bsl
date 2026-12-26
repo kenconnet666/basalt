@@ -27,7 +27,6 @@ parse 是 std.core.json 按描述的类型解析、再 check。
 *//
 
 import std.core.io;
-import std.core.fmt;
 import std.core.mem;
 import std.core.fmt.json;
 import std.core.text.count as count_chars;
@@ -46,8 +45,7 @@ pub const Path = struct {
         return self.steps[0..#min(self.n, self.steps.len)];
     }
 
-    pub fn format(self: Path, w: io.Writer, spec: fmt.Spec) !void {
-        _ = spec;
+    pub fn format(self: Path, w: io.Writer) !void {
         for x, i in self.all(), [0..) {
             if (x.name.len == 0) { try w.print($"[{x.index}]"); continue; }
             if (i != 0) try w.write(".");
@@ -458,7 +456,7 @@ fn Merged(F: type, G: type) type {
 }
 
 // schema 描述的类型
-pub fn Infer(comptime s: $S) type {
+pub fn Infer(s: $S) type {
     _ = s;
     return OutOf(S);
 }

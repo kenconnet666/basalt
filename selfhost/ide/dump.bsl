@@ -290,9 +290,7 @@ pub fn dump_links(a: mem.Allocator, given: []const u8) u8 {
         io.eprintln($"{path} isn't a module of the analysis");
         return 1;
     };
-    @allow(.deinit) // 在区里
     var bad: HashMap([]const u8, Dead) = .{};
-    @allow(.deinit)
     var asked: HashMap([]const u8, bool) = .{}; // 链接的去处：能不能打开
     var hovers: u32 = 0;
     var links: u32 = 0;

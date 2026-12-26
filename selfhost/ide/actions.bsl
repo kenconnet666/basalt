@@ -116,20 +116,18 @@ fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag
 }
 
 // 不认识的名字（S001）又没有确定的改法时，别的模块里有的话给“加上 import”，几个模块都有就给几条。都是猜的：挑哪个由人定
-fn import_fixes(an: *const Analysis, a: mem.Allocator, d: *const Diag, kept: *Outlines) []Fix {
+fn import_fixes(an: *const Analysis, @arena a: mem.Allocator, d: *const Diag, kept: *Outlines) []Fix {
     if (d.code != "S001" or !an.known(d.span)) return &.{};
     for f in d.fixes.items { if (!f.guess) return &.{}; }
     const u = &an.prog.units.items[d.span.unit];
     const name = an.span_text(d.span);
     const dotted = u.text[d.span.end..].starts_with("."); // x.y 的 x：模块或者类型
     const called = u.text[d.span.end..].starts_with("(");
-    @allow(.deinit) // 从 a 分配
     var out: RawList(Fix) = .{};
     for x in importing.find(a, &an.prog, d.span.unit, u.text, kept, |n| => n == name) {
         if (if (dotted) x.kind == .function or x.kind == .constant or x.kind == .variable else x.kind == .module)
             continue;
         if (called and x.kind != .function and x.kind != .type) continue;
-        @allow(.deinit)
         var edits: RawList(RenameEdit) = .{};
         if (x.edit) |e|
             edits.push(a, .{ .at = .{ .unit = d.span.unit, .begin = e.begin, .end = e.end }, .text = e.text });

@@ -42,6 +42,7 @@ pub const Pre = struct {
     builtin_headers: ArenaList([]const u8), // 认的系统头文件（<stddef.h> 这些）读到了哪几个
     depth: u32 = 0,
 
+    @arena
     fn al(self: *Pre) mem.Allocator {
         return self.arena.allocator();
     }

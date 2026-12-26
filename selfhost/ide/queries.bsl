@@ -509,7 +509,7 @@ fn typed_signature(
 // 字段、写了类型的常量变量是类型，没写类型的常量是它的值（只要字面量）
 const Outliner = struct {
     an: *const Analysis,
-    a: mem.Allocator,
+    @arena a: mem.Allocator,
     unit: u32,
     enc: Encoding,
     text: []const u8,
@@ -533,7 +533,6 @@ const Outliner = struct {
     // 源码里的一段写成一行：注释不要，空白和换行并成一个空格；太长的截断
     fn line(self: *const Outliner, begin: u32, end: u32) []const u8 {
         const most = 160;
-        @allow(.deinit) // 从 a 分配（调的人给的区）
         var out: RawList(u8) = .{};
         const s = self.text[begin..#max(begin, end)];
         var i: usize = 0;
@@ -572,7 +571,6 @@ const Outliner = struct {
     }
 
     fn decls(self: *const Outliner, all: []*ast.Node, in_type: bool) []protocol.DocumentSymbol {
-        @allow(.deinit) // 同上
         var out: RawList(protocol.DocumentSymbol) = .{};
         for n in all {
             switch (n.data) {
@@ -593,7 +591,6 @@ const Outliner = struct {
         const val = v.value ?? return self.one(
             v.name, if (v.is_const) .constant else .variable, n.span, v.name_span, self.typed(v.ty, null)
         );
-        @allow(.deinit) // 同上
         var kids: RawList(protocol.DocumentSymbol) = .{};
         switch (val.data) {
             .container_type => |c| {
