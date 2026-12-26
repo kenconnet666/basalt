@@ -209,7 +209,7 @@ const Finder = struct {
             if (i == self.unit as usize or u.package != here.package or u.is_c) continue;
             const file = self.prog.key_of(self.prog.disk.items[i]);
             if (io.path.stem(file).ends_with("_test")) continue;
-            const from = module_path(self.a, pk, dir, file, u.is_index) ?? continue;
+            const from = spelling.module_path(self.a, pk, dir, file, u.is_index) ?? continue;
             self.module(from, file, u.text);
             if (here.siblings.items.contains(i as u32)) continue;
             self.names(.{ .from, .file, .pkg = here.package }, .own);
@@ -346,28 +346,6 @@ const Finder = struct {
         f.edit = self.line($"import {from};");
     }
 };
-
-// 从文件夹 dir 里的文件 import 自己包的 file 怎么写：同一个文件夹、它下面的写 .x，上一层的写 ..x，别处的写全名。
-// 文件夹的 index.bsl 就是那个文件夹；包最外层的 index.bsl 没有名字能写，是 null
-fn module_path(
-    a: mem.Allocator, pk: *const load.Package, dir: []const u8, file: []const u8, is_index: bool
-) ?[]const u8 {
-    const tag = load.variant_tag(io.path.file_name(file)); // sock.windows.bsl：平台的变体，import 写 .sock
-    const tail = ".bsl".len + (if (tag) |t| t.len + 1 else 0);
-    const whole = if (is_index) io.path.parent(file) else file[0 .. file.len - tail];
-    if (whole.len <= pk.dir.len) return null;
-    const up = io.path.parent(dir);
-    const top = if (io.path.inside(whole, dir)) dir
-        else if (dir.len > pk.dir.len and io.path.inside(whole, up)) up
-        else pk.dir;
-    if (whole.len <= top.len) return null; // 上一层文件夹自己
-    const head = if (top.len == dir.len) "."
-        else if (top.len == up.len and dir.len > pk.dir.len) ".."
-        else fmt.alloc_print(a, $"{pk.name}.");
-    const out = fmt.alloc_print(a, $"{head}{whole[top.len + 1 ..]}");
-    for *ch in out { if (ch.* == '/' or ch.* == '\\') ch.* = '.'; }
-    return out;
-}
 
 /// 从 unit 这个文件够得着、还没 import 的名字里 want 要的。text 是文件现在的文字（改动的位置照它）。
 /// 调的人拿着会话的锁：装模块那层的缓存（列过的文件夹、路径的键）、kept 会添东西

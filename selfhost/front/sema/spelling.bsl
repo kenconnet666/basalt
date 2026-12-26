@@ -12,6 +12,7 @@ import std.core.collections.{HashMap, RawList};
 import std.core.text.{Nearest, same_loosely, ascii};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
+import ..load;
 import .types.{InterfaceInfo, Type};
 import .checker;
 import .hir;
@@ -149,6 +150,12 @@ const types_elsewhere = [_]TypeElsewhere{
 
 /// 没有这个类型、名字是别的语言的：说这里怎么写（at：名字；whole：连实参的整个类型）。说了是 true
 pub fn type_elsewhere(c: *Checker, at: Span, whole: Span, name: []const u8, args: []const *ast.Node) bool {
+    // 这个包自己有叫这个的（自己写的 Box、Map）：是忘了 import，不是照别的语言写的
+    const units = c.w.prog.units.items;
+    for *m, i in c.w.mods, [0..) {
+        if (i >= units.len or units[i].is_c or units[i].package != units[c.unit].package) continue;
+        if (resolve.exports(m, name) != null) return false;
+    }
     for e in types_elsewhere {
         var found = false;
         for w in e.names { found = found or w == name; }
@@ -792,6 +799,29 @@ pub fn import_line(a: mem.Allocator, text: []const u8, line: []const u8) Put {
     };
 }
 
+/// 从文件夹 dir 里的文件 import 自己包的 file 怎么写：同一个文件夹、它下面的写 .x，上一层的写 ..x，别处的写全名。
+/// 文件夹的 index.bsl 就是那个文件夹；包最外层的 index.bsl 没有名字能写，是 null
+pub fn module_path(
+    a: mem.Allocator, pk: *const load.Package, dir: []const u8, file: []const u8, is_index: bool
+) ?[]const u8 {
+    const tag = load.variant_tag(io.path.file_name(file)); // sock.windows.bsl：平台的变体，import 写 .sock
+    const tail = ".bsl".len + (if (tag) |t| t.len + 1 else 0);
+    const whole = if (is_index) io.path.parent(file) else file[0 .. file.len - tail];
+    if (whole.len <= pk.dir.len) return null;
+    const up = io.path.parent(dir);
+    const top = if (io.path.inside(whole, dir)) dir
+        else if (dir.len > pk.dir.len and io.path.inside(whole, up)) up
+        else pk.dir;
+    if (whole.len <= top.len) return null; // 上一层文件夹自己
+    const head = if (top.len == dir.len) "."
+        else if (top.len == up.len and dir.len > pk.dir.len) ".."
+        else if (pk.implicit) return null // 没有包描述的文件夹：没有全名
+        else fmt.alloc_print(a, $"{pk.name}.");
+    const out = fmt.alloc_print(a, $"{head}{whole[top.len + 1 ..]}");
+    for *ch in out { if (ch.* == '/' or ch.* == '\\') ch.* = '.'; }
+    return out;
+}
+
 // import x.{a, b} 的花括号里再加一个名字插在哪：from（花括号里面）之后那个 } 前面最后一个名字的后面
 // （} 自己占一行、末尾带逗号的也接在名字后面，不落到下一行去）；没有 } 是 null
 pub fn list_end(text: []const u8, from: u32) ?u32 {
@@ -1128,11 +1158,11 @@ fn near(name: []const u8) Nearest {
 pub fn report(c: *Checker, code: []const u8, at: Span, message: []const u8, name: []const u8, like: []const u8) void {
     if (like.len == 0) {
         c.err(code, at, message);
-        if (code == "S001") exported_by(c, name);
+        if (code == "S001") exported_by(c, at, name);
         return;
     }
     c.err(code, at, fmt.alloc_print(c.al(), $"{message}; did you mean '{like}'?"));
-    if (code == "S001") exported_by(c, name);
+    if (code == "S001") exported_by(c, at, name);
     if (!c.span_text(at).ends_with(name)) return;
     const title = fmt.alloc_print(c.al(), $"change to '{like}'");
     const where = Span{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end };
@@ -1145,7 +1175,7 @@ pub fn report(c: *Checker, code: []const u8, at: Span, message: []const u8, name
 
 // 刚报了“不认识的名字 name”：装进来的别的模块里正好有导出这个名字的（多半是忘了 import），各挂一条备注指到那个声明。
 // 同一个包里指声明它的那个文件；别的包的指它的 index.bsl（别的包只看得到 index.bsl 导出的）。到处都有的名字（init、Error）不说
-fn exported_by(c: *Checker, name: []const u8) void {
+fn exported_by(c: *Checker, at: Span, name: []const u8) void {
     const units = c.w.prog.units.items;
     const here = &units[c.unit];
     var found: [3]*Symbol = undefined;
@@ -1169,6 +1199,41 @@ fn exported_by(c: *Checker, name: []const u8) void {
             fmt.alloc_print(c.al(), $"the module '{units[from[k]].prefix}' exports '{name}' (not imported here)")
         );
     }
+    // 只有一处才改；自己包里的都算，别的包的只补类型（函数、常量照习惯带着模块名用，不点名）
+    if (n != 1 or name.len == 0) return;
+    if (units[from[0]].package != here.package and !ascii.is_upper(name[0])) return;
+    import_it(c, .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, name, from[0]);
+}
+
+// 名字 name（在 at）只有模块 to 导出：已经整个 import 了的带上模块名，点名 import 过别的并进那个花括号，都没有就加一条
+fn import_it(c: *Checker, at: Span, name: []const u8, to: u32) void {
+    const units = c.w.prog.units.items;
+    const here = &units[c.unit];
+    for e in here.imports.items {
+        if (e.target.unit != to or e.target.member.len != 0 or e.decl.glob) continue;
+        if (e.decl.items.len == 0) {
+            const bound = if (e.decl.alias.len != 0) e.decl.alias else e.decl.path[^1];
+            const write = fmt.alloc_print(c.al(), $"{bound}.{name}");
+            c.fix(fmt.alloc_print(c.al(), $"change to '{write}'"), at, write);
+            return;
+        }
+        const end = list_end(here.text, e.decl.items[^1].span.end) ?? continue;
+        c.fix(
+            fmt.alloc_print(c.al(), $"import '{name}' too"), .{ .unit = c.unit, .begin = end, .end = end },
+            fmt.alloc_print(c.al(), $", {name}")
+        );
+        return;
+    }
+    const u = &units[to];
+    const path = if (u.package != here.package) u.prefix
+        else module_path(
+            c.al(), &c.w.prog.packages.items[u.package], io.path.parent(here.key), u.key, u.is_index
+        ) ?? return;
+    const line = fmt.alloc_print(c.al(), $"import {path}.{{{name}}};");
+    const put = import_line(c.al(), here.text, line);
+    c.fix(
+        fmt.alloc_print(c.al(), $"add '{line}'"), .{ .unit = c.unit, .begin = put.begin, .end = put.end }, put.text
+    );
 }
 
 // 写的第一个参数是不是 t 这个名字的类型

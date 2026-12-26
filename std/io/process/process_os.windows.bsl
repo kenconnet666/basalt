@@ -259,7 +259,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     const a = heap.gpa();
     var line: RawList(u16) = .{};
     defer line.deinit(a);
-    try command_line(a, cmd.argv, &line);
+    try command_line(a, cmd, &line);
     var dir_w: RawList(u16) = .{};
     defer dir_w.deinit(a);
     if (cmd.cwd) |d| try append_wide(a, d, &dir_w, true);
@@ -505,10 +505,19 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
     return n;
 }
 
-fn command_line(a: mem.Allocator, argv: []const []const u8, out: *RawList(u16)) !void {
+// 没另外给 program 时系统从这一行的头一个词找程序，tools/x.exe 这种正斜杠的相对路径它不认（./tools/x.exe、tools\x.exe 都认）：换成反斜杠
+fn command_line(a: mem.Allocator, cmd: *const Command, out: *RawList(u16)) !void {
     var line: RawList(u8) = .{};
     defer line.deinit(a);
-    try append_command_line(a, argv, &line);
+    var first: usize = 0;
+    if (cmd.program == null and cmd.argv.len != 0) {
+        const name = cmd.argv[0].replace(a, "/", "\\");
+        defer mem.free(a, name);
+        try append_command_line(a, &.{name}, &line);
+        first = 1;
+        if (cmd.argv.len > 1) line.push(a, ' ');
+    }
+    try append_command_line(a, cmd.argv[first..], &line);
     try append_wide(a, line.items, out, true);
 }
 

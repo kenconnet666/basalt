@@ -238,6 +238,13 @@ const Fixes = struct {
         self: *Fixes, path: []const u8, text: []const u8, begin: u32, end: u32, with: []const u8, title: []const u8
     ) void {
         const f = self.file(path, text);
+        for *e in f.edits.items { // 从同一个模块缺了几个名字：并成一条 import
+            if (e.begin != begin or e.end != end) continue;
+            const both = join_import(self.al, e.text, with) ?? continue;
+            e.text = both;
+            e.title = fmt.alloc_print(self.al, $"add '{both.trim()}'");
+            return;
+        }
         f.edits.push(self.al, .{
             .begin,
             .end,
@@ -246,6 +253,26 @@ const Fixes = struct {
         });
     }
 };
+
+// 两条要加的 import 点名的是同一个模块（import .x.{A}; 和 import .x.{B};）：并成 import .x.{A, B};，名字照字母排。
+// 不是是 null
+fn join_import(al: mem.Allocator, one: []const u8, more: []const u8) ?[]const u8 {
+    if (!one.trim().starts_with("import ")) return null;
+    const open = (one.index_of(".{") ?? return null) + 2;
+    if (!more.starts_with(one[0..open])) return null;
+    const close = one.index_of("}") ?? return null;
+    const name = more[open .. more.index_of("}") ?? return null];
+    var at = close; // 插在头一个该在它后面的名字前面
+    var pos = open;
+    var names = one[open..close].split(", ");
+    while (names.next()) |x| {
+        if (x == name) return mem.dupe(al, u8, one);
+        if (at == close and mem.less(name, x)) at = pos;
+        pos += x.len + ", ".len;
+    }
+    if (at == close) return fmt.alloc_print(al, $"{one[0..close]}, {name}{one[close..]}");
+    return fmt.alloc_print(al, $"{one[0..at]}{name}, {one[at..]}");
+}
 
 // build 查完时调：用户自己的包里的文件上的改法收下来（一个改法的几处改动都在用户的文件里才收）
 fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
@@ -2214,4 +2241,50 @@ test "basalt fix：一句的循环体没加花括号、c.is_digit()、List 的 a
         \\
     ;
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+}
+
+test "basalt fix：自己包里别的文件夹的名字没 import——只有一处导出它就补上（缺几个并成一条，import 过那个模块的接着用）；两处都有的不猜；改完能过" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer io.blocking().delete_tree(al, dir) catch {};
+    const fs = io.blocking();
+    const put: Fn([]const u8, []const u8) !void = |name, text| => {
+        const path = fmt.alloc_print(al, $"{dir}/{name}");
+        try fs.make_path(io.path.parent(path));
+        try io.write_file(fs, path, text);
+    };
+    const get: Fn([]const u8) ![]const u8 = |name| => try io.read_file(fs, al, fmt.alloc_print(al, $"{dir}/{name}"));
+    try put("package.jsonc", "{ \"name\": \"app\", \"version\": \"0.1.0\" }\n");
+    try put("shapes/box.bsl", "pub const Box = struct { w: i32 = 0 };\npub const Ring = struct { r: i32 = 0 };\n");
+    try put("tools/deep/use.bsl", "pub fn wide(b: Box, r: Ring, _: Box) i32 {\n    return b.w + r.r;\n}\n"); // 隔着两层：写全名
+    try put("tools/near.bsl", "pub fn w(b: Box) i32 {\n    return b.w;\n}\n"); // 上一层底下的：两个点
+    try put(
+        "tools/whole.bsl", "import ..shapes.box;\n\npub fn w(b: Box, r: box.Ring) i32 {\n    return b.w + r.r;\n}\n"
+    );
+    try put(
+        "tools/some.bsl", "import ..shapes.box.{Ring};\n\npub fn w(b: Box, r: Ring) i32 {\n    return b.w + r.r;\n}\n"
+    );
+    try put(
+        "main.bsl",
+        "import .shapes.box;\nimport .tools.near;\nimport .tools.some;\nimport .tools.whole;\nimport .tools.deep.use;\n\npub fn main() void {\n    const b: box.Box = .{};\n    _ = use.wide(b, .{}, b) + near.w(b) + whole.w(b, .{}) + some.w(b, .{});\n}\n"
+    );
+    const main = fmt.alloc_print(al, $"{dir}/main.bsl");
+    try #expect(fix_cmd(a, &.{main}) == 0);
+    try #expect(build.build(a, main, .{ .check_only = true, .quiet = true }).ok);
+    try #expect((try get("tools/deep/use.bsl")).starts_with("import app.shapes.box.{Box, Ring};\n\npub fn wide("));
+    try #expect((try get("tools/near.bsl")).starts_with("import ..shapes.box.{Box};\n\npub fn w("));
+    try #expect((try get("tools/whole.bsl")).contains("w(b: box.Box, r: box.Ring)"));
+    try #expect((try get("tools/some.bsl")).starts_with("import ..shapes.box.{Ring, Box};\n"));
+
+    try put("other.bsl", "pub const Box = struct {};\n");
+    try put("tools/near.bsl", "pub fn w(b: Box) i32 {\n    return b.w;\n}\n");
+    try put(
+        "main.bsl",
+        "import .shapes.box;\nimport .other;\nimport .tools.near;\n\npub fn main() void {\n    _ = near.w(.{});\n    _ = box.Box{};\n    _ = other.Box{};\n}\n"
+    );
+    _ = fix_cmd(a, &.{main});
+    try #expect(!(try get("tools/near.bsl")).contains("import"));
 }
