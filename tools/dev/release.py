@@ -163,7 +163,8 @@ GROUPS = {
     "test-http": (["std/http", "std/io"], basalt("test", "std/http")),
     "test-diag": (["std/diag", "selfhost/llvm"], basalt("test", "std/diag")),
     "test-llvm": (BACK, basalt("test", "selfhost/llvm")),
-    "test-driver": (["selfhost/driver", "selfhost/link", "selfhost/pkg", "selfhost/llvm"], basalt("test", "selfhost/driver")),
+    # basalt fix 靠检查器给的改法：前端、标准库动了它也会跟着变（r505 改了一条报错，这里红了四版才发现）
+    "test-driver": (FRONT + STD + ["selfhost/driver", "selfhost/link", "selfhost/pkg", "selfhost/llvm"], basalt("test", "selfhost/driver")),
     "test-syntax": (["selfhost/syntax"], basalt("test", "selfhost/syntax")),
     "hot": (["selfhost/driver", "selfhost/link", "selfhost/llvm", "std/diag/runtime", "tools/check/hot.py"], python("tools/check/hot.py", FAST.as_posix())),
     # 只在别的系统上才编到的代码，本机平时查不出

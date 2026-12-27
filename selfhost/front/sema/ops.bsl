@@ -285,11 +285,14 @@ pub fn op_binary(
         return error_expr(b, span);
     }
     if (name == "operator**" and (x.ty.data == .array or types.is_string(x.ty))) { // Zig 的 [_]u8{0} ** 4、"ab" ** 3
-        rep(
+        const new = if (rhs) |r| repeated(b, x, r) else null;
+        if (new) |w| {
+            rep(b, "S012", op_span, $"nothing repeats an array here: the same value everywhere is '{w}'");
+            b.x.c.fix(fmt.alloc_print(b.al(), $"write '{w}'"), b.at(span), w);
+        } else rep(
             b, "S012", op_span,
-            $"nothing repeats an array here: '#zero([4]T)' is all zeros, '#splat(V, x)' fills a vector, 'xs.fill(x)' a slice"
+            $"nothing repeats an array here: the same value everywhere is '#splat([n]T, x)' ('#zero([n]T)' for zeros); a pattern goes in with a loop, 'for *x, i in &a, [0..) {{ x.* = pattern[i % pattern.len]; }}'"
         );
-        if (rhs) |r| zeros_fix(b, x, r, span);
         return error_expr(b, span);
     }
     if (symbol_op(name[8..])) {
@@ -629,17 +632,23 @@ fn store_back(b: *Body, n: *ast.Node, blk: *hir.Block, place: *hir.Expr, v: *hir
     return st(b, n.span, .{ .block = blk });
 }
 
-// [_]T{0} ** n（Zig 的一串 0）：#zero([n]T)。里面的已经改过的（[_][4]T{#zero([4]T)} ** 3）也是
-fn zeros_fix(b: *Body, x: *const hir.Expr, count: *const ast.Node, span: ast.Span) void {
+// n 个一样的值 item 的数组 [n]T 写成什么：0 是 #zero([n]T)，别的是 #splat([n]T, x)
+pub fn all_same(b: *Body, array: []const u8, item: []const u8) []const u8 {
+    const zero = item in .{ "0", "0.0", "false" } or (item.starts_with("#zero(") and item.ends_with(")"));
+    return if (zero) fmt.alloc_print(b.al(), $"#zero({array})")
+        else fmt.alloc_print(b.al(), $"#splat({array}, {item})");
+}
+
+// [_]T{x} ** n（Zig 的一串一样的值）该写成什么；里面不止一个值的、又套着一层重复的、不是数组字面量的是 null
+fn repeated(b: *Body, x: *const hir.Expr, count: *const ast.Node) ?[]const u8 {
+    if (x.ty.data != .array or x.ty.data.array.len != 1) return null;
     const c = b.x.c;
-    const text = c.span_text(x.span);
-    const rest = text.strip_prefix("[_]") ?? return;
-    const brace = rest.index_of("{") ?? return;
-    if (!rest.ends_with("}")) return;
+    const rest = c.span_text(x.span).strip_prefix("[_]") ?? return null;
+    const brace = rest.index_of("{") ?? return null;
+    if (!rest.ends_with("}")) return null;
+    const array = fmt.alloc_print(b.al(), $"[{c.span_text(b.at(count.span))}]{rest[0..brace].trim()}");
     const item = rest[brace + 1 .. rest.len - 1].trim();
-    if (item not in .{ "0", "0.0", "false" } and !(item.starts_with("#zero(") and item.ends_with(")"))) return;
-    const new = fmt.alloc_print(b.al(), $"#zero([{c.span_text(b.at(count.span))}]{rest[0..brace].trim()})");
-    c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(span), new);
+    return if (item.contains("**")) null else all_same(b, array, item); // 套着的：里面的先改好
 }
 
 // ---------------------------------------------------------------- 结构比较（@derive(.eq) / .order 和元组的 == 也用）

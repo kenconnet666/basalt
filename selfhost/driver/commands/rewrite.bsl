@@ -557,7 +557,10 @@ fn fix_in_dir(a: mem.Allocator, al: mem.Allocator, dir: []const u8, before: []co
     try #expect(fix_cmd(a, &.{file}) == 0);
     const after = try io.read_file(io.blocking(), al, file);
     try #expect(fix_cmd(a, &.{ "--check", file }) == 0); // 改完没有要改的了
-    if (clean) (try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok));
+    if (clean and !build.build(a, file, .{ .check_only = true, .quiet = true }).ok) {
+        _ = build.build(a, file, .{ .check_only = true }); // 还剩什么错：打出来看
+        return error.fixed_file_has_errors;
+    }
     return after;
 }
 

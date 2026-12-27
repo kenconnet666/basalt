@@ -131,7 +131,8 @@ pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: usize, chains: bool)
         );
         const new = fmt.alloc_print(b.al(), $"items.{name}");
         const title = fmt.alloc_print(b.al(), $"write '.{new}'");
-        if (name == f.name) fix(b, title, f.name_span, new) else b.x.c.guess(title, b.at(f.name_span), new);
+        const sure = name == f.name or f.name == "sort"; // sort 带着比较的 lambda：就是 sort_by
+        if (sure) fix(b, title, f.name_span, new) else b.x.c.guess(title, b.at(f.name_span), new);
         return true;
     }
     const h = how ?? return false;

@@ -28,6 +28,8 @@ fn sorts(x: u32) u32 {
 }
 
 pub fn main() void {
-    const zeros = [_]u8{0} ** 4; // #error(S012): nothing repeats an array here: '#zero([4]T)' is all zeros
+    const zeros = [_]u8{0} ** 4; // #error(S012): nothing repeats an array here: the same value everywhere is '#zero([4]u8)'
+    _ = [_]f32{1.5} ** 8; // #error(S012): nothing repeats an array here: the same value everywhere is '#splat([8]f32, 1.5)'
+    _ = [_]u8{ 1, 2 } ** 4; // #error(S012): a pattern goes in with a loop
     io.println($"{sorts(2)} {zeros.len}");
 }
