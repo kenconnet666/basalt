@@ -413,6 +413,14 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 );
                 cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
             }
+        } else if ((t.is_int() or t.is_float()) and spelling.parses(f.name)) { // f64.parse(s)、i32.from_str(s)
+            const ty = tname(b, t);
+            const cx = b.x.c;
+            const arg = if (c.args.len != 0) cx.span_text(b.at(c.args[0].span)) else "s";
+            const new = if (t.is_int()) fmt.alloc_print(b.al(), $"fmt.parse_int({ty}, {arg}, 10)")
+                else fmt.alloc_print(b.al(), $"fmt.parse_float({ty}, {arg})");
+            rep(b, "S012", f.name_span, $"{ty} has no function '{f.name}': write 'try {new}' (import std.core.fmt)");
+            if (c.args.len == 1) cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
         } else {
             spelling.no_member(
                 b, "S012", f.name_span, $"{tname(b, t)} has no function \'{f.name}'", t, f.name, true
@@ -657,6 +665,12 @@ fn in_order(b: *Body, args: []const *ast.Node) ?[]const u8 {
 
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
 // first：前面不用写的（self）有几个
+// 少写的那个参数是枚举（total.load() 少了内存序）：列出有哪几个可写
+fn choices(b: *Body, p: *const ast.Param, unit: u32) []const u8 {
+    const names = spelling.members_of(b.x.c.w, unit, p.ty ?? return "") ?? return "";
+    return fmt.alloc_print(b.al(), $"; '{p.name}' is one of {names}");
+}
+
 fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first0: usize, args0: []*ast.Node) []const u8 {
     if (ps.len <= first0) return "";
     // json.parse(Note, text)：头一个是类型、已经写对了，少的在它后面
@@ -691,7 +705,8 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first0: usize, args0:
         )
         else if (is_type_kw(ps[first].ty) and got + 1 == needed) fmt.alloc_print( // rng.range(1, 30)
             b.al(), $"; '{ps[first].name}' is a type, write it first: '(u32{if (needed == 1) "" else ", …"})'"
-        ) else "";
+        )
+        else if (got < needed) choices(b, &ps[first + got], unit) else "";
     var names: []const u8 = "";
     for p in ps[first0..] {
         if (p.name.len == 0) return "";

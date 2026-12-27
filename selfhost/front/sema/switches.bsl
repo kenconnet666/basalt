@@ -510,6 +510,11 @@ const Lowering = struct {
     }
 };
 
+// 指着的是能分的（枚举、联合体、数）
+fn pointed(t: *Type) bool {
+    return t.data == .union_ or t.data == .enum_ or t.is_int() or t.data == .bool_;
+}
+
 // 被 switch 的值能不能分；不能的报了，类型换成 error
 fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
     const sty = subj.ty;
@@ -531,7 +536,11 @@ fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
             and sty.data != .error_set
             and !types.is_string(sty)
             and !tup) {
-        if (!is_err(sty))
+        if (sty.data == .pointer and !sty.data.pointer.many and pointed(sty.data.pointer.elem)) {
+            rep(b, "S002", at, $"can't switch on {tname(b, sty)}: switch on what it points to, with '.*'");
+            const end = b.at(at).end;
+            b.x.c.fix("add '.*'", .{ .unit = b.x.c.unit, .begin = end, .end = end }, ".*");
+        } else if (!is_err(sty))
             rep(
                 b, "S002", at,
                 $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them){if (sty.data == .optional) "; an optional is taken apart with 'if (x) |v| … else …'" else ""}"

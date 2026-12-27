@@ -429,6 +429,32 @@ fn made_by(w: *checker.World, units: []const u32, ty: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 从字符串读出一个数，别的语言里各叫什么
+pub fn parses(name: []const u8) bool {
+    return name in .{
+        "parse", "from_str", "from_string", "parse_int", "parse_float", "parse_from_str", "try_parse", "TryParse",
+        "Parse", "valueOf", "value_of", "parseInt", "parseFloat"
+    };
+}
+
+/// 参数的类型写作 ty（unit 里的声明）是个成员不多的枚举：它的成员，写成 .a, .b, .c；不是的给 null。只看写法，不解析
+pub fn members_of(w: *checker.World, unit: u32, ty: *const ast.Node) ?[]const u8 {
+    if (ty.data != .ident) return null;
+    const m = &w.mods[unit];
+    const s = declared(w, &m.symbols.items[m.syms.get(ty.data.ident) ?? return null]);
+    const decl = s.decl ?? return null;
+    if (decl.data != .var_decl) return null;
+    const value = decl.data.var_decl.value ?? return null;
+    if (value.data != .container_type) return null;
+    const t = value.data.container_type;
+    if (t.kind != .enum_ or t.fields.len == 0 or t.fields.len > 8) return null;
+    var out: []const u8 = "";
+    for *f in t.fields {
+        out = if (out.len == 0) fmt.alloc_print(w.a, $".{f.name}") else fmt.alloc_print(w.a, $"{out}, .{f.name}");
+    }
+    return out;
+}
+
 // 类型的声明 decl（const X = struct { … }、interface { … }）里叫 name、或者登记了别处叫 name 的方法；on_type：不收 self 的那些
 fn method_named(decl: *const ast.Node, name: []const u8, on_type: bool) ?*const ast.FnDecl {
     if (decl.data != .var_decl) return null;
@@ -534,6 +560,18 @@ const same_meaning = [_][]const []const u8{
 // to 不空：只差名字，直接换成它
 pub const ModuleWay = struct { module: []const u8, names: []const []const u8, how: []const u8, to: []const u8 = "" };
 const module_ways = [_]ModuleWay{
+    .{
+        .module = "heap", .names = &.{ "ArenaAllocator", "Arena", "arena", "FixedBufferAllocator", "ArenaAlloc" },
+        .how = "an arena is in std.core.mem: 'var arena = mem.Arena.init(heap.gpa());', 'defer arena.deinit();', then 'arena.allocator()'"
+    },
+    .{
+        .module = "heap",
+        .names = &.{
+            "page_allocator", "c_allocator", "smp_allocator", "raw_c_allocator", "malloc", "GeneralPurposeAllocator",
+            "DebugAllocator", "general_purpose_allocator", "default_allocator", "allocator", "global_allocator"
+        },
+        .how = "the general-purpose allocator is 'heap.gpa()' (a debug build reports what was never freed)", .to = "gpa"
+    },
     .{
         .module = "time", .names = &.{ "sleep", "delay", "usleep", "nanosleep" },
         .how = "sleeping belongs to threads: 'thread.sleep(time.Duration.from_ms(5))' (import std.thread)"

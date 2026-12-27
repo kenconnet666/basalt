@@ -1404,7 +1404,12 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
                 }
             }
         }
-        if (!is_error(bt)) report(x, "S018", n.span, $"'{x.name(bt)}' has no type named '{name}'");
+        if (bt.data == .union_ and bt.data.union_.variant_index(name) != null) { // Expr.binary{ … }
+            report(
+                x, "S018", n.span,
+                $"'{name}' is a variant of {x.name(bt)}, not a type: a value of it is written '{x.name(bt)}{{ .{name} = … }}' (or '.{{ .{name} = … }}' where the type is known)"
+            );
+        } else if (!is_error(bt)) report(x, "S018", n.span, $"'{x.name(bt)}' has no type named '{name}'");
         code_index.index_guessed_type(x.c, x.c.at(f.name_span), bt, name);
         return x.error_t();
     }

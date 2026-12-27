@@ -516,11 +516,12 @@ fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource 
         }
         s.hi = hi;
     }
+    if (is_err(lo.ty)) return null; // 端点报过错了：循环变量也不知道是什么，别当成 usize 接着报
     if (lo.ty.data == .untyped_int) {
         const t = untyped_range(b, lo, s.hi);
         lo = coerce(b, lo, t);
         if (s.hi) |hi| s.hi = coerce(b, hi, t);
-    } else if (!lo.ty.is_int() and !is_err(lo.ty)) {
+    } else if (!lo.ty.is_int()) {
         rep(b, "S002", op.span, $"a range needs integers, found {tname(b, lo.ty)}");
     }
     s.lo = lo;

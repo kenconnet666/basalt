@@ -39,6 +39,7 @@ pub const Mutex = struct {
         }
     };
 
+    @also_called("acquire", "enter")
     pub fn lock(self: *Mutex, io: Io) Guard {
         lockhooks.pre_lock(self, 0);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
@@ -60,6 +61,7 @@ pub const Mutex = struct {
     }
 
     // 放锁（一般经守卫的 deinit）
+    @also_called("release", "leave", "exit")
     pub fn unlock(self: *Mutex, io: Io) void {
         lockhooks.pre_unlock(self, 0);
         const was = #atomic_rmw(&self.state, .xchg, unlocked, .release);
@@ -260,6 +262,7 @@ pub const Queue(T: type) = struct {
     }
 
     // 放进去：满了等有空位；关了是 error.closed
+    @also_called("push", "send", "enqueue", "add", "offer")
     pub fn put(self: *Self, io: Io, x: T) !void {
         var g = self.m.lock(io);
         while (self.len == self.items.len and !self.closed) {
@@ -280,6 +283,7 @@ pub const Queue(T: type) = struct {
     }
 
     // 不等：满了或者关了返回 false
+    @also_called("try_push", "try_send")
     pub fn try_put(self: *Self, io: Io, x: T) bool {
         var g = self.m.lock(io);
         if (self.len == self.items.len or self.closed) {
@@ -295,6 +299,7 @@ pub const Queue(T: type) = struct {
     }
 
     // 取一个：空了等；关了而且取完了是 null
+    @also_called("pop", "recv", "receive", "take", "dequeue", "next", "poll")
     pub fn get(self: *Self, io: Io) ?T {
         var g = self.m.lock(io);
         while (self.len == 0 and !self.closed) {

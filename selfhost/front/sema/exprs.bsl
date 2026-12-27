@@ -723,6 +723,13 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
         and yields(f.ty.data.function.ret, t)
         and (f.unit == b.x.c.unit or f.decl.is_pub);
     if (!ok) {
+        if (t.data == .union_ and t.data.union_.variant_index(name) != null) { // .negate(x)：别的语言里造联合体的值
+            rep(
+                b, "S012", n.span,
+                $"'{name}' is a variant of {tname(b, t)}, not a function: with its value it's written '.{{ .{name} = … }}'"
+            );
+            return null;
+        }
         rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub function '{name}' returning {tname(b, t)}");
         return null;
     }

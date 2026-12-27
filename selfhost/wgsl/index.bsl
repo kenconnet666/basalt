@@ -337,6 +337,8 @@ const Gen = struct {
 
     fn intrinsic(self: *Gen, e: *hir.Expr, n: hir.Intrinsic) []const u8 {
         const args = n.args;
+        if (n.op in .{ .reduce_and, .reduce_or } and args[0].ty.data.vector.elem.data == .bool_) // 比较出来的一串真假
+            return fmt.alloc_print(self.a, $"{if (n.op == .reduce_and) "all" else "any"}({self.expr(args[0])})");
         switch (n.op) {
             .gpu_sample => return fmt.alloc_print(
                 self.a, $"textureSample({self.expr(args[0])}, {self.expr(args[1])}, {self.tex_coord(args[0], args[2])})"
@@ -390,6 +392,9 @@ const Gen = struct {
                 return fmt.alloc_print(self.a, $"{name}({list.items})");
             },
             .splat => return fmt.alloc_print(self.a, $"{self.ty(e.ty)}({self.expr(args[0])})"),
+            .reduce_add => return fmt.alloc_print(
+                self.a, $"dot({self.expr(args[0])}, {self.ty(args[0].ty)}(1))"
+            ),
             .atomic_load => return fmt.alloc_print(self.a, $"atomicLoad({self.atomic_target(args[0])})"),
             .atomic_store => {
                 self.fail("a bare atomic store expression (use it as a statement)");

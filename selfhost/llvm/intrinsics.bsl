@@ -823,6 +823,7 @@ fn vector_op(e: *Emitter, c: Call, v: []Val) Val {
     const vt = api.type_of(a);
     const fl = et.data == .float;
     const sg = signed_int(et);
+    if (e.opts.platform.arch == .spirv) return .{ .a = fold(e, c.op, a, fl, sg) };
     if (fl and (c.op == .reduce_add or c.op == .reduce_mul)) {
         const st = api.get_element_type(vt).!;
         const start = api.const_real(st, if (c.op == .reduce_add) -0.0 else 1.0);
@@ -852,6 +853,30 @@ fn vector_op(e: *Emitter, c: Call, v: []Val) Val {
 }
 
 const allow_reassoc: u32 = 1; // LLVMFastMathAllowReassoc
+
+// 着色器里的 #reduce_*：一个个分量合起来。SPIR-V 的后端（LLVM 23）收拾不了 llvm.vector.reduce.*，三个分量的直接崩；着色器的向量最多四个
+fn fold(e: *Emitter, op: hir.Intr, v: *llvm.Value, fl: bool, sg: bool) *llvm.Value {
+    const api = e.api;
+    const st = api.get_element_type(api.type_of(v)).!;
+    var all = api.build_extract_element(e.b, v, e.i32_const(0), "");
+    for i in [1 as u32 .. api.get_vector_size(api.type_of(v))) {
+        const x = api.build_extract_element(e.b, v, e.i32_const(i), "");
+        all = switch (op) {
+            .reduce_add => if (fl) api.build_f_add(e.b, all, x, "") else api.build_add(e.b, all, x, ""),
+            .reduce_mul => if (fl) api.build_f_mul(e.b, all, x, "") else api.build_mul(e.b, all, x, ""),
+            .reduce_min => e.call_intrinsic(
+                if (fl) "llvm.minnum" else if (sg) "llvm.smin" else "llvm.umin", &.{st}, &.{ all, x }
+            ),
+            .reduce_max => e.call_intrinsic(
+                if (fl) "llvm.maxnum" else if (sg) "llvm.smax" else "llvm.umax", &.{st}, &.{ all, x }
+            ),
+            .reduce_and => api.build_and(e.b, all, x, ""),
+            .reduce_or => api.build_or(e.b, all, x, ""),
+            else => api.build_xor(e.b, all, x, "")
+        };
+    }
+    return all;
+}
 
 fn pow2_ceil(n: u64) u32 {
     var p: u64 = 1;

@@ -22,37 +22,44 @@ pub const Atomic(T: type) = struct {
     }
 
     @inline(.always)
+    @also_called("get", "read")
     pub fn load(self: *const Self, comptime order: Order) T {
         return #atomic_load(&self.raw, order);
     }
 
     @inline(.always)
+    @also_called("set", "write")
     pub fn store(self: *Self, v: T, comptime order: Order) void {
         #atomic_store(&self.raw, v, order);
     }
 
     // 换成 v，给旧值
     @inline(.always)
+    @also_called("exchange", "get_and_set")
     pub fn swap(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .xchg, v, order);
     }
 
     @inline(.always)
+    @also_called("add", "increment", "inc")
     pub fn fetch_add(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .add, v, order);
     }
 
     @inline(.always)
+    @also_called("sub", "decrement", "dec")
     pub fn fetch_sub(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .sub, v, order);
     }
 
     @inline(.always)
+    @also_called("and")
     pub fn fetch_and(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .and_, v, order);
     }
 
     @inline(.always)
+    @also_called("or")
     pub fn fetch_or(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .or_, v, order);
     }
@@ -74,12 +81,16 @@ pub const Atomic(T: type) = struct {
 
     // 是 expected 就换成 new：成功给 null，失败给当前的值
     @inline(.always)
+    @also_called(
+        "compare_exchange", "compare_exchange_strong", "compare_and_swap", "compare_and_set", "cas", "cmpxchg_strong"
+    )
     pub fn cmpxchg(self: *Self, expected: T, new: T, comptime success: Order, comptime failure: Order) ?T {
         return #atomic_cmpxchg(&self.raw, expected, new, success, failure);
     }
 
     // 同 cmpxchg，但可能无故失败（放在重试的循环里用，有的平台上更快）
     @inline(.always)
+    @also_called("compare_exchange_weak")
     pub fn cmpxchg_weak(self: *Self, expected: T, new: T, comptime success: Order, comptime failure: Order) ?T {
         return #atomic_cmpxchg_weak(&self.raw, expected, new, success, failure);
     }
