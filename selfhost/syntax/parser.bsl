@@ -2484,12 +2484,14 @@ pub const Parser = struct {
                 } })
             );
         } else {
+            const head = self.pos; // 名字从哪开始
             while (true) {
                 var cap = Capture{};
                 self.capture_item(&cap);
                 caps.push(cap);
                 if (!self.accept(.comma)) break;
             }
+            const names = self.pos;
             if (self.is_ident("in")) {
                 self.keyword();
             } else if (self.is_ident("of")) { // for x of xs（JavaScript）
@@ -2502,10 +2504,35 @@ pub const Parser = struct {
                 _ = self.error_expected("'in' after the loop variable");
             }
             comptime_source = self.accept(.kw_comptime);
+            // for a in xs, b in ys（一个名字跟着一个序列）：说名字写在一起，照改好的接着解析
+            var more_names: []const u8 = "";
             while (true) {
                 const item = self.loop_range(no_init | array_init);
                 operands.push(item);
                 if (!self.accept(.comma)) break;
+                if (!self.is_ident_at(1, "in") and !(self.cur() == .star and self.is_ident_at(2, "in"))) continue;
+                const at = self.pos;
+                var cap = Capture{};
+                self.capture_item(&cap);
+                caps.push(cap);
+                more_names = fmt.alloc_print(
+                    self.a, $"{more_names}, {self.src[self.span_of(at).begin..self.span_of(self.pos - 1).end]}"
+                );
+                _ = self.advance(); // in
+            }
+            if (more_names.len != 0) {
+                const whole = self.span_of(head).to(self.span_of(self.pos - 1));
+                const first = self.src[self.span_of(head).begin..self.span_of(names - 1).end];
+                var texts: []const u8 = "";
+                for x, i in operands.items, [0..) {
+                    texts = fmt.alloc_print(
+                        self.a, $"{texts}{if (i != 0) ", " else ""}{self.src[x.span.begin..x.span.end]}"
+                    );
+                }
+                self.remark(
+                    whole, "the names come first, then a sequence for each: 'for a, b in xs, ys { … }'",
+                    self.written(whole, fmt.alloc_print(self.a, $"{first}{more_names} in {texts}"))
+                );
             }
         }
         return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), comptime_source);

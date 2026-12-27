@@ -358,6 +358,12 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
 
 // a ?? b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
 pub fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
+    return coalesce(b, n, bin, null);
+}
+
+// 给了 pointed 的是 &(x ?? …)：x 是放得住的位置、右边离开（return、break……）时，给出指着 x 里面那个值的指针，pointed 记成真；
+// 别的照常给值（再取地址的是一份临时的拷贝）
+pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.Expr {
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     const tt = b.tt();
@@ -371,6 +377,28 @@ pub fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         return error_expr(b, n.span);
     }
     const ot = a.ty;
+    if (pointed) |p| if (leaves(bin.rhs) and is_place(a) and ot.data.optional.data != .function) {
+        p.* = true;
+        const pre = new_block(b, n.span);
+        const at = addr_of(b, a, bin.lhs.span);
+        const l = hidden_local(b, "__place", at.ty, bin.lhs.span);
+        pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, l, at));
+        const x = mk(b, ot, bin.lhs.span, .{ .deref = local_ref(b, l, bin.lhs.span) });
+        const hint = branch_hint(b, bin.rhs);
+        const y = check(b, bin.rhs, ot.data.optional);
+        const has = hinted(b, mk(b, tt.bool_t, n.span, .{ .opt_has = x }), .none, hint, bin.op_span);
+        const none = mk(b, tt.bool_t, n.span, .{ .unary = .{ .op = .not, .operand = has } });
+        pre.stmts.push(
+            b.al(),
+            st(b, n.span, .{ .if_ = .{ .cond = none, .then = st(b, n.span, .{ .expr = y }), .otherwise = null } })
+        );
+        const v = addr_of(
+            b,
+            mk(b, ot.data.optional, n.span, .{ .opt_value = .{ .opt = x, .checked = false } }),
+            n.span
+        );
+        return stmt_expr(b, v.ty, n.span, pre, v);
+    };
     const tmp = hidden_local(b, "__opt", ot, bin.lhs.span);
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, a));
@@ -413,6 +441,15 @@ pub fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = has, .then = v, .otherwise = y } });
     }
     return stmt_expr(b, res.ty, n.span, pre, res);
+}
+
+// 右边一定离开的写法：return、break、continue、unreachable（块里最后一句也算）
+fn leaves(n: *const ast.Node) bool {
+    return switch (n.data) {
+        .return_expr, .break_expr, .continue_expr, .unreachable_lit => true,
+        .block => |blk| blk.stmts.len != 0 and leaves(blk.stmts[^1]),
+        else => false,
+    };
 }
 
 // error.x：随写随有，全程序一张表里的编号；类型是 anyerror

@@ -2132,6 +2132,13 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             // &x 取的是变量自己的地址：x 是判过不空的可空值时也按它声明的类型（*?T），不按收窄以后的读法
             // （要里面那个值的地址写 &x.!）。给 C 传 &handle 就是这样：C 那边的参数是指向可空指针的指针
             // &x.!、&b.inner.!：要的是里面那个值的地址，这里的 .! 去不得（去了就成了可空值自己的地址）：判过空也不报“多余”
+            if (u.operand.data is .binary bin) if (bin.op == .question2) { // &(x ?? return)：指着 x 里面的值，不是拷贝
+                var pointed = false;
+                const p = coalesce(b, u.operand, bin, &pointed);
+                if (pointed or is_err(p.ty)) return p;
+                if (p.ty.is_untyped() or types.comptime_only(p.ty)) return p;
+                return temporary_addr(b, p, true, u.operand.span, n.span);
+            };
             const direct = b.addr_of_unwrap;
             b.addr_of_unwrap = u.operand.data == .unwrap_error;
             const e = check_optional(b, u.operand);
