@@ -5,6 +5,7 @@
 // #output: comptime 6 not -6 255
 // #output: ptr 15 none 12
 // #output: switch ten one other
+// #output: lambda 10 c 2 box 5
 import std.io;
 
 const ten: u32 = 10;
@@ -73,4 +74,15 @@ pub fn main() void {
 
     io.println($"ptr {total(&.{ .n = 13 })} {if (maybe(null) == 0) "none" else "?"} {maybe(&.{ .n = 3, .m = 4 })}");
     io.println($"switch {name(10)} {name(1)} {name(5)}");
+
+    // lambda 里也认得外面函数的局部类型：造值、枚举值、套一层 lambda 里的、当泛型的参数、挑出来抓的
+    const make: Fn(i32) i32 = |x| => {
+        const inner: Fn() Local = || => Local{ .x = x + 1 };
+        const one: Local = inner();
+        return one.twice() - 1;
+    };
+    const pick: Fn(bool) Color = |yes| => if (yes) Color.c else .red;
+    const wide: Fn() usize = || => #size_of(Id) / 2 + (id as usize - 7);
+    const boxed: Fn(u16) u16 = |v| => (B{ .v = v }).get();
+    io.println($"lambda {make(4)} {#tag_name(pick(true))} {wide()} box {boxed(5)}");
 }

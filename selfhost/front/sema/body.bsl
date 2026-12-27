@@ -429,9 +429,10 @@ pub const Body = struct {
         } });
     }
 
-    // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型；use 是写着名字的地方（登记给 LSP）
+    // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型；use 是写着名字的地方（登记给 LSP）。
+    // 写在 lambda 里的也看得见外面函数的（类型不占地方，不算带进来的变量）
     pub fn local_type(self: *Body, name: []const u8, use: ast.Span) ?*Type {
-        const l = self.find_local(name) ?? return null;
+        const l = self.outer_local(name) ?? return null;
         const e = const_init(self, l) ?? return null;
         if (e.data != .type_value) return null;
         l.used = true;
@@ -442,11 +443,20 @@ pub const Body = struct {
     // 推不出类型的局部（占位实例里的 const Child = S.Entity;，S 是占位的类型；走不到的分支里的；初值写错了的）写在类型的位置上
     //（List(Child)）：名字照样认——暂定登记到那个局部上，类型当成错的（不另报错）。不是这种情况是 false
     pub fn guessed_type(self: *Body, name: []const u8, use: ast.Span) bool {
-        const l = self.find_local(name) ?? return false;
+        const l = self.outer_local(name) ?? return false;
         if (!l.guessed and !is_err(l.ty)) return false;
         l.used = true;
         code_index.index_guessed_local(self, use, l);
         return true;
+    }
+
+    // 同 find_local，这一层没有就往外面的函数找
+    fn outer_local(self: *const Body, name: []const u8) ?*hir.Local {
+        var at: ?*const Body = self;
+        while (at) |x| : (at = x.parent) {
+            if (x.find_local(name)) |l| return l;
+        }
+        return null;
     }
 
     pub fn find_local(self: *const Body, name: []const u8) ?*hir.Local {
