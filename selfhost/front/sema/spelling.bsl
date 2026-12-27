@@ -337,6 +337,15 @@ const module_ways = [_]ModuleWay{
         .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date"
     },
     .{
+        .module = "time",
+        .names = &.{
+            "ms", "millis", "milliseconds", "millisecond", "from_ms", "from_millis", "secs", "seconds", "second",
+            "from_secs",
+            "from_seconds", "ns", "nanos", "nanoseconds", "us", "micros", "microseconds", "minutes", "minute", "hours"
+        },
+        .how = "a length of time is made with 'time.Duration.from_ms(10)' ('from_secs', 'from_ns' too)"
+    },
+    .{
         .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
         .how = "lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'lines.read_line(&line)'"
     },

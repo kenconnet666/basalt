@@ -55,9 +55,19 @@ pub fn main() void {
     found.bump(); // #error(S002): this is ?*P: write '?.bump(…)' (null when it's empty) or '.!.bump(…)'
     _ = risky_p(1).x; // #error(S002): this is !P, it may be an error: handle that first ('try', 'catch'), or write '.!.x' (panics on an error)
     risky_p(1).bump(); // #error(S002): this is !P, it may be an error: handle that first ('try', 'catch'), or write '.!.bump' (panics on an error)
+    // 没写类型的 .{ … } 存进变量：它已经有自己的类型了，该在写它的地方写上
+    const spot = .{ .x = 1 as i32 };
+    _ = takes_val(spot); // #error(S002): expected P, found .{ .x: i32 } (a '.{ … }' kept in a variable has a type of its own; give it this one where it's written: 'spot = P{ … }')
+    _ = reads_ptr(&spot); // #error(S002): expected *const P, found *const .{ .x: i32 } (a '.{ … }' kept in a variable has a type of its own; give it this one where it's written: 'spot = P{ … }')
+    const list = .{ 1 as i32, 2 as i32 };
+    _ = takes_slice(&list); // #error(S002): expected []const i32, found *const .{ i32, i32 } (a '.{ … }' kept in a variable has a type of its own; give it this one where it's written: 'list = [_]i32{ … }')
     io.println($"{a} {b} {flag} {n} {c == .red} {k} {t} {u} {narrow} {other.x}");
 }
 
 fn takes_one(p: *const i32) i32 {
     return p.*;
+}
+
+fn reads_ptr(p: *const P) i32 {
+    return p.x;
 }

@@ -389,6 +389,9 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 $"{tname(b, t)} has no function '{f.name}': every field has a default, so start from '{tname(b, t)}{{}}' (or '.{{}}' where the type is known)"
             );
             fix(b, "write '{}'", .{ .begin = f.base.span.end, .end = n.span.end }, "{}");
+            code_index.index_guessed_member(b, f.name_span, t, f.name, .function);
+            for x in c.args { skip_expr(b, x); }
+            return mk(b, t, n.span, .undef); // 要的就是一个 T：照它接着查
         } else if (t.data == .union_ and t.data.union_.variant_index(f.name) != null) {
             // Shape.circle(2.0)（别的语言里造联合体的值）：这里是字面量
             rep(

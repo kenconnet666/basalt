@@ -1744,6 +1744,16 @@ pub fn resource_type(t: *Type) bool {
     return nd.methods.contains("deinit");
 }
 
+// var jobs = [Job{ … }, Job{ … }]：别的语言的数组，语法错已经报了、照元组读进来的。每项类型一样的当数组接着查，
+// 后面的 jobs[0]、for j in jobs 不跟着报一串
+fn bracket_list(b: *Body, span: ast.Span, t: *Type) ?*Type {
+    if (t.data != .struct_ or t.data.struct_.shape != .tuple or t.data.struct_.fields.items.len == 0) return null;
+    if (!b.x.c.span_text(b.at(span)).starts_with("[")) return null;
+    const one = t.data.struct_.fields.items[0].ty;
+    for f in t.data.struct_.fields.items { if (f.ty != one) return null; }
+    return b.tt().array(one, t.data.struct_.fields.items.len);
+}
+
 fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (v.pattern != null) return destructure_var(b, n, v);
     if (v.is_comptime and !in_type_fn(b) and b.ct_block_depth == 0) return comptime_local(b, n, v); // 类型函数、comptime { … } 里就是普通的变量（都在编译期跑）
@@ -1825,6 +1835,10 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                         }
                     }
                     it = b.tt().error_t;
+                }
+                if (bracket_list(b, value.span, it)) |array| {
+                    it = array;
+                    init = mk(b, array, value.span, .undef);
                 }
                 t = it;
             }

@@ -2818,6 +2818,8 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 );
                 fix(b, fmt.alloc_print(b.al(), $"write '.{in}.len'"), name_span, fmt.alloc_print(b.al(), $"{in}.len"));
             } else if (entry_pointer(b, t, name, name_span)) { // e.value_ptr.*
+            } else if (spelling.on_iterator(t, name)) |how| { // line.split(",").len
+                rep(b, "S012", name_span, $"{si.named.display} has no field '{name}': {how}");
             } else {
                 spelling.rep_like(
                     b, "S012", name_span, $"{si.named.display} has no field \'{name}'", name,
@@ -3528,7 +3530,31 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     }
     if (to.data == .pointer and !to.data.pointer.many and to.data.pointer.elem == from)
         return " (pass its address: '&x')";
-    return "";
+    return untyped_literal(b, e, to) ?? "";
+}
+
+// const paint = .{ .main = … }; 再把 paint 交给要 Colors 的地方：没写类型的 .{ … } 存下来时已经定成它自己的一种类型，
+// 该在写它的地方写上类型。x 本身、x 的地址都算
+fn untyped_literal(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
+    const pointed = e.ty.data == .pointer and !e.ty.data.pointer.many;
+    const from = if (pointed) e.ty.data.pointer.elem else e.ty;
+    if (from.data != .struct_ or from.data.struct_.shape == .declared) return null;
+    var want = if (to.data == .optional) to.data.optional else to;
+    if (pointed) want = switch (want.data) {
+        .pointer => |p| p.elem,
+        .slice => |s| s.elem,
+        else => return null
+    };
+    const many = pointed and to.data == .slice;
+    if (!many and (want.data != .struct_ or want.data.struct_.shape != .declared)) return null;
+    var text = b.x.c.span_text(e.span);
+    if (text.starts_with("&")) text = text[1..];
+    const short = text.len != 0 and text.len <= 40 and text.index_of("\n") == null and !text.starts_with(".{");
+    const typed = if (many) fmt.alloc_print(b.al(), $"[_]{tname(b, want)}") else tname(b, want);
+    return fmt.alloc_print(
+        b.al(),
+        $" (a '.{{ … }}' kept in a variable has a type of its own; give it this one where it's written: '{if (short) text else "x"} = {typed}{{ … }}')"
+    );
 }
 
 fn cast_to(b: *Body, e: *hir.Expr, to: *Type, kind: hir.CastKind) *hir.Expr {

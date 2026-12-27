@@ -427,12 +427,23 @@ fn no_index(b: *Body, t: *Type, n: *ast.Node, ix: ast.IndexExpr) void {
         const new = fmt.alloc_print(b.al(), $".{in}");
         b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), .{ .unit = at.unit, .begin = at.end, .end = at.end }, new);
     } else if (nt.methods.contains("get")) { // HashMap：查用 get、放用 put
-        const store = if (nt.methods.contains("put")) ", store one with '.put(a, key, value)'" else "";
+        const end = b.at(n.span);
+        const after = b.x.c.w.prog.units.items[end.unit].text[end.end..].trim_start();
+        const adds = after.len > 1 and after[1] == '=' and after[0] in .{ '+', '-', '*', '/', '|' };
+        const store = if (adds and nt.methods.contains("get_or_put"))
+            ", change one in place with '.get_or_put(a, key, 0).* += …' (it starts at 0 when there's none)"
+            else if (nt.methods.contains("put")) ", store one with '.put(a, key, value)'"
+            else "";
         rep(
             b, "S002", n.span,
             $"can't index {nt.display}: look a key up with '.get(key)'{store} (it has no 'operator[]')"
         );
         map_index_fix(b, n, ix, nt.display);
+    } else if (nt.methods.contains("next")) { // line.split(",")[0]
+        rep(
+            b, "S002", n.span,
+            $"can't index {nt.display}: it gives its items one at a time, in order; take the next one with '.next()' (null after the last), or gather them all first: 'seq.of(it).collect(a)' (import std.core.seq)"
+        );
     } else {
         rep(b, "S002", n.span, $"can't index {nt.display} (only arrays, slices, [*]T and types with 'operator[]')");
     }
