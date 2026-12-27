@@ -15,3 +15,8 @@ pub fn main() void {
     io.println($"{c in s} {'z' as u8 in s} {"ob" in s} {c not in "xyz"}");
     io.println($"{indexes(&.{ 1, 2, 3 })}");
 }
+
+fn addresses(s: []const u8, n: usize) void {
+    _ = s.ptr as usize; // #error(S002): an address as a number is '#int_from_ptr(p)' (a usize), not 'as'
+    _ = n as *u8; // #error(S002): a pointer from an address is '#ptr_from_int(*u8, n)', not 'as'
+}

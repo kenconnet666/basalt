@@ -9,6 +9,7 @@ pub import .commands.profile;
 pub import .commands.size;
 pub import .commands.docgen;
 pub import .commands.explain;
+pub import .commands.help;
 pub import .commands.init;
 pub import .commands.program;
 pub import .commands.rewrite;

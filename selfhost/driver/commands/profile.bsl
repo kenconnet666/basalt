@@ -33,6 +33,7 @@ import std.diag.debugger.{Debugger};
 import std.diag.debugger.profile;
 import std.diag.debugger.profile.{Profile};
 import basalt.driver.build;
+import .help;
 
 const usage =
     \\usage: basalt profile [options] <file.bsl> [-- args...]     build it with --release and run it
@@ -125,7 +126,13 @@ fn parse(args: []const []const u8) ?Options {
 
 // 认不出来的选项，或者它的值不对：说是哪个
 fn wrong(x: []const u8) ?Options {
-    log.err($"don't understand '{x}'");
+    const key = x[0 .. x.index_of("=") ?? x.len];
+    const near = switch (key) {
+        "--time", "--duration", "--sec", "--for" => "--seconds",
+        "--interval", "--rate", "--freq" => "--every",
+        else => help.near_option(key, usage),
+    };
+    log.err($"don't understand '{x}'{if (near.len != 0) "; did you mean " else ""}{near}");
     return null;
 }
 

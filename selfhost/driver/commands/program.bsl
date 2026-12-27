@@ -16,6 +16,7 @@ import ..fuzz;
 import ..hot;
 import basalt.platform.target as platform;
 import .debug as debugger;
+import .help;
 import .wasm_test;
 
 pub const Verb = enum { build, run, test, bench, fuzz, debug, check };
@@ -79,7 +80,8 @@ const Request = struct {
         const known = if (value) |v| self.valued(key, v, x) else self.flag(x);
         return known ?? {
             const hint = self.other_tools(key);
-            log.err($"unknown option {x}{if (hint.len != 0) "; " else ""}{hint}");
+            const near = if (hint.len == 0) help.near_option(key, help.commands) else "";
+            log.err($"unknown option {x}{if (hint.len != 0) "; " else if (near.len != 0) "; did you mean " else ""}{hint}{near}");
             return false;
         };
     }

@@ -2438,6 +2438,17 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
         if (ts.elem == fs.elem and (ts.is_const or !fs.is_const))
             return mk(b, to, span, .{ .cast = .{ .kind = .slice_to_const, .value = e } });
     }
+    // s.ptr as usize；没人用的泛型里 T 是猜的（正好猜成整数），不算
+    if (from.data == .pointer and to.is_int() and !b.x.c.w.guessing) {
+        rep(b, "S002", span, $"an address as a number is '#int_from_ptr(p)' (a usize), not 'as'");
+        const whole = fmt.alloc_print(b.al(), $"#int_from_ptr({b.x.c.span_text(b.at(value.span))})");
+        fix(b, "write '#int_from_ptr(…)'", span, whole);
+        return error_expr(b, span);
+    }
+    if (from.is_int() and to.data == .pointer and !b.x.c.w.guessing) {
+        rep(b, "S002", span, $"a pointer from an address is '#ptr_from_int({tname(b, to)}, n)', not 'as'");
+        return error_expr(b, span);
+    }
     const c = coerce(b, e, to);
     return if (c.ty == to) c else error_expr(b, span);
 }
