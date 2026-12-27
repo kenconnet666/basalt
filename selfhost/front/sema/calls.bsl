@@ -600,29 +600,51 @@ fn how_many(b: *Body, ps: []const ast.Param, first: usize) []const u8 {
         else fmt.alloc_print(b.al(), $"{least} to {most} argument{plural}");
 }
 
-// 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a）。first：前面不用写的（self）有几个
-fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, got: usize) []const u8 {
+// 参数类型写出来的名字的最后一段（Io、mem.Allocator 的 Allocator）
+fn param_kind(p: *const ast.Param) []const u8 {
+    const t = p.ty ?? return "";
+    return switch (t.data) { .ident => |n| n, .field => |f| f.name, else => "" };
+}
+
+// 这个实参写的是不是怎么等（io.blocking()、self.io、一个类型是 Io 的变量）
+fn gives_io(b: *Body, x: *ast.Node) bool {
+    const text = n_text(b, x.span);
+    if (text.ends_with("blocking()") or text.ends_with(".io")) return true;
+    if (x.data != .ident) return false;
+    const l = b.find_local(text) ?? return false;
+    return tname(b, l.ty).ends_with("Io");
+}
+
+// 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
+// first：前面不用写的（self）有几个
+fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: []*ast.Node) []const u8 {
     if (ps.len <= first) return "";
-    // io.read_file(a, path)、process.run(a, …)：少的多半是最前面那个 Io；m.put(k, v)、m.deinit()：少的是分配器
-    const t = ps[first].ty;
-    const kind = if (t) |x| (switch (x.data) { .ident => |n| n, .field => |f| f.name, else => "" }) else "";
-    const io_first = kind == "Io";
+    const got = args.len;
     var needed: usize = 0;
     for p in ps[first..] { if (p.value == null) needed += 1; }
-    const alloc = if (kind == "Allocator" and got + 1 == needed) (if (mem_allocator(b.x.c.w)) |at| visible_allocator(
-        b, at
+    // io.read_file(a, path)、process.run(a, …)：少的多半是最前面那个 Io；m.put(k, v)、m.deinit()：少的是分配器。
+    // io.read_file(io.blocking(), path)：Io 写了，少的是它后面的分配器；两个都没写的一次说全
+    const io_first = param_kind(&ps[first]) == "Io";
+    const after_io = io_first and first + 1 < ps.len and param_kind(&ps[first + 1]) == "Allocator";
+    const has_io = io_first and got > 0 and gives_io(b, args[0]);
+    const lacks_alloc = got + 1 == needed and (param_kind(&ps[first]) == "Allocator" or after_io and has_io);
+    const seen = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
+    const alloc_name = ps[if (io_first and first + 1 < ps.len) first + 1 else first].name;
+    const lead = if (has_io) fmt.alloc_print(b.al(), $"{n_text(b, args[0].span)}, ") else "";
+    const where = if (io_first and !has_io and got < needed) if (after_io and got + 2 == needed) fmt.alloc_print(
+        b.al(),
+        $"; '{ps[first].name}' says how it waits and '{alloc_name}' is where its memory comes from: '(io.blocking(), {seen ?? "mem.c_allocator()"}, …)'"
     )
-        else null) else null;
-    const where = if (io_first and got < needed)
-        fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first")
-        else if (alloc) |x| fmt.alloc_print(
-            b.al(), $"; it doesn't keep the allocator, pass one first: '{x}{if (needed == 1) "" else ", …"}'"
-        )
-        else if (kind == "Allocator" and got + 1 == needed) fmt.alloc_print(
+        else fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first")
+        else if (lacks_alloc and seen != null) fmt.alloc_print(
             b.al(),
-            $"; '{ps[first].name}' is where its memory comes from: 'mem.c_allocator()' in a small program (import std.core.mem)"
+            $"; it doesn't keep the allocator, pass one {if (has_io) "after it" else "first"}: '{lead}{seen}{if (needed == 1) "" else ", …"}'"
         )
-        else if (is_type_kw(t) and got + 1 == needed) fmt.alloc_print( // rng.range(1, 30)
+        else if (lacks_alloc) fmt.alloc_print(
+            b.al(),
+            $"; '{alloc_name}' is where its memory comes from: 'mem.c_allocator()' in a small program (import std.core.mem)"
+        )
+        else if (is_type_kw(ps[first].ty) and got + 1 == needed) fmt.alloc_print( // rng.range(1, 30)
             b.al(), $"; '{ps[first].name}' is a type, write it first: '(u32{if (needed == 1) "" else ", …"})'"
         ) else "";
     var names: []const u8 = "";
@@ -664,7 +686,7 @@ fn call_fn(
             else how_many(b, func.decl.params, first);
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args.len)}"
+            $"'{func.display}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args)}"
         );
         offer_allocator(b, n, func, args, first, want);
         reduce_to_fold(b, n, func, args);
@@ -933,7 +955,7 @@ fn generic_call(
     }
     for p in f.params[#min(c.args.len + first, f.params.len)..] { // 少写了（没有默认值的）：不等到推不出类型再说
         if (p.value != null) continue;
-        const names = param_names(b, f.params, unit, first, c.args.len);
+        const names = param_names(b, f.params, unit, first, c.args);
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{names}");
         return call_failed(b, n, c);
     }
@@ -2258,7 +2280,7 @@ pub fn paste_call(
             fmt.alloc_print(b.al(), $"; with nothing to say it's '{f.name}(\"\")'") else ""; // io.println()
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {how_many(b, f.params, self_n)}, got {total - self_n}{param_names(b, func.decl.params, func.unit, self_n, total - self_n)}{empty}"
+            $"'{func.display}' takes {how_many(b, f.params, self_n)}, got {total - self_n}{param_names(b, func.decl.params, func.unit, self_n, c.args)}{empty}"
         );
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);

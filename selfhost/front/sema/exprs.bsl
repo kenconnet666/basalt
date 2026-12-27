@@ -1310,6 +1310,7 @@ fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr 
     b.assume_choice(x, is_and);
     const y = if (is_err(x.ty) and !is_and) expr(b, bin.rhs, null) else condition_part(b, bin.rhs, pre);
     b.facts.items = b.facts.items[0..saved];
+    if (is_err(x.ty) and !is_and) return error_expr(b, n.span); // m.get(w) or 0：说过该写 ??，整个不再当 bool 报一遍
     return mk(b, b.tt().bool_t, n.span, .{ .logical = .{ .is_and, .lhs = x, .rhs = y } });
 }
 
@@ -2644,7 +2645,7 @@ fn static_array_base(e: *hir.Expr) bool {
     };
 }
 
-// "n = {n}"：普通的字符串里写了 {名字}，名字又是这里的局部变量——多半忘了前面的 $（照原样打出来，不会换成值）
+// "n = {n}"、"{s.name}"、"{x:.2}"：普通的字符串里写了 {名字}，名字又是这里的局部变量——多半忘了前面的 $（照原样打出来，不会换成值）
 fn braces_without_dollar(b: *Body, n: *ast.Node, s: []const u8) void {
     if (b.own_braces) return;
     var i: usize = 0;
@@ -2653,13 +2654,18 @@ fn braces_without_dollar(b: *Body, n: *ast.Node, s: []const u8) void {
         var end = from;
         while (end < s.len and (ascii.is_alnum(s[end]) or s[end] == '_')) end += 1;
         i = end;
-        if (end == from or end >= s.len or s[end] != '}') continue;
+        if (end == from) continue;
         const name = s[from..end];
+        var close = end; // 后面还能是 .字段…、:格式
+        while (close < s.len and (ascii.is_alnum(s[close]) or s[close] == '_' or s[close] == '.')) close += 1;
+        if (close < s.len and s[close] == ':')
+            while (close < s.len and s[close] != '}' and s[close] != ' ' and s[close] != '{') close += 1;
+        if (close >= s.len or s[close] != '}' or s[close - 1] == '.') continue;
         const local = b.find_local(name) ?? continue;
         local.used = true; // 补上 $ 就用到它了：不再报“没用到”（两条的改法会撞）
         warn(
             b, "S118", n.span,
-            $"this text has '{{{name}}}' in it, and '{name}' is a variable here: without a '$' in front it's printed as written (the value goes in with $\"…\")"
+            $"this text has '{{{s[from..close]}}}' in it, and '{name}' is a variable here: without a '$' in front it's printed as written (the value goes in with $\"…\")"
         );
         const at = b.at(n.span);
         if (b.x.c.span_text(at).starts_with("\""))

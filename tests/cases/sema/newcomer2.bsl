@@ -23,7 +23,8 @@ pub fn main() !void {
     for t in ts { t.join(); } // #error(S009): 'join' changes self (takes *Thread(void)), and 't' is the loop's item (a copy): loop over pointers, 'for *t in …'
     _ = &ts;
     _ = text.Builder.init(a); // #error(S012): module 'text' has no 'Builder': text that grows is a 'List(u8)'
-    _ = "42".parse(i32); // #error(S012): write 'fmt.parse_int(i32, s, 10)'
+    _ = "42".parse(i32); // #error(S012): write 'fmt.parse_int(i32, "42")' (import std.core.fmt)
+    _ = "4.2"[0..].parse(f32); // #error(S012): write 'fmt.parse_float(f32, "4.2"[0..])' (import std.core.fmt)
     _ = "a,b".split(",").collect(a); // #error(S012): a chain starts from 'seq.of(it)'
     const n = if (xs.items.len == 0) 1 else { io.println("x"); }; // #error(S002): a block has no value of its own
     _ = n;

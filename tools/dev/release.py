@@ -323,7 +323,17 @@ def ci():
         say(f"CI on master, the last finished one: {done[0]['conclusion']} {done[0]['headSha'][:8]} {done[0]['url']}")
 
 
+def step_aside():
+    """低一档的优先级（子进程跟着继承）：几十个测试把核占满时，出片、IDE、人手头的活照样跑得动"""
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass(ctypes.c_void_p(k.GetCurrentProcess()), subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+
+
 def main():
+    step_aside()
     a = argparse.ArgumentParser()
     a.add_argument("version", nargs="?")
     a.add_argument("message", nargs="?")

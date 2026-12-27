@@ -33,6 +33,11 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         rep(b, "S002", f.name_span, $"{wrapped_error(b, base.ty, f.name)}");
         offer_unwrap(b, base.ty, f.name, f.name_span);
     } else if (through_pointer(b, base.ty, f.name, f.name_span, true)) { // 指着切片、指针的指针：先写 .*
+    } else if (parsed_as(b, t, &f, c)) |own| { // line.parse(f32)：要什么类型写着呢，整句给出来
+        rep(
+            b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}' (import std.core.fmt)"
+        );
+        fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
     } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         const at = b.at(f.name_span);
@@ -71,9 +76,9 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         var it = x;
         it.by_ref = x.by_ref and base.ty.data != .pointer; // 手里已经是指针的不用再取地址
         spelling.offer_function(b.x.c, n, &f, &it, c.args.len);
-    } else if (!on_items(b, t, f, true)) {
+    } else if (!on_items(b, t, f, c.args.len, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
-        if (like.len != 0 or !on_items(b, t, f, false))
+        if (like.len != 0 or !on_items(b, t, f, c.args.len, false))
             spelling.rep_like(
                 b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name, like
             );
@@ -96,10 +101,19 @@ pub fn called_later(b: *Body, t: *const Type, f: ast.FieldExpr) bool {
     return true;
 }
 
+// s.parse(f32)、s.parse(u16)：这里写 fmt.parse_float(f32, s)、fmt.parse_int(u16, s)；不是这种写法的是 null
+fn parsed_as(b: *Body, t: *const Type, f: *const ast.FieldExpr, c: ast.Call) ?[]const u8 {
+    if (f.name != "parse" or c.args.len != 1 or t.data != .slice or c.args[0].data != .ident) return null;
+    const want = n_text(b, c.args[0].span);
+    if (want.len < 2 or !ascii.is_digit(want[1]) and want[1..] != "size") return null;
+    const how = switch (want[0]) { 'f' => "parse_float", 'i', 'u' => "parse_int", else => return null };
+    return fmt.alloc_print(b.al(), $"fmt.{how}({want}, {n_text(b, f.base.span)})");
+}
+
 // List 这样把元素放在 items（一段切片）里的类型上没有方法 f、切片上有（xs.contains(1)、xs.sort()）或者另有写法（xs.first()）：
 // 说写在 .items 上；名字对得上的带改法。chains：只认链式的那几个名字（map、filter……），它们排在“这个类型上最像的名字”前面——
 // xs.map(…) 原来说 did you mean 'cap'
-pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, chains: bool) bool {
+pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: usize, chains: bool) bool {
     if (!items_field(t)) return false;
     const si = t.data.struct_;
     const items = si.fields.items[si.field_index("items").!].ty;
@@ -109,6 +123,7 @@ pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, chains: bool) bool {
     if (chains and !chain) return false;
     var name = if (chain) "" else f.name;
     if (!chain and builtin_method(b, items, name) == null) name = spelling.of_member(b.x.c, items, f.name, false);
+    if (name == "sort" and args != 0) name = "sort_by"; // all.sort(|x, y| => x.n > y.n)
     if (name.len != 0 and builtin_method(b, items, name) != null) {
         rep(
             b, "S012", f.name_span,
