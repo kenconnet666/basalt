@@ -73,6 +73,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     }
 
     // 拿掉，后面的往前挪（保序，O(n)）；返回它的值，没有是 null
+    @discardable
     pub fn remove(self: *Self, k: K) ?V {
         const i = self.index.remove(k) ?? return null;
         const e = self.entries.remove(i);
@@ -81,6 +82,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     }
 
     // 拿掉，最后一个填过来（不保序，O(1)）；返回它的值，没有是 null
+    @discardable
     pub fn swap_remove(self: *Self, k: K) ?V {
         const i = self.index.remove(k) ?? return null;
         const e = self.entries.swap_remove(i);

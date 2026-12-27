@@ -359,10 +359,10 @@ pub const SimIo = struct {
         if (h.lock != null) self.unlock_file(f);
         const n = h.node;
         mem.free(self.a, h.path);
-        _ = self.handles.remove(f.handle);
+        self.handles.remove(f.handle);
         for o, i in self.orphans.items, [0..) { // 删掉了的：最后一个句柄关了就放
             if (o != n or self.open_somewhere(n)) continue;
-            _ = self.orphans.swap_remove(i);
+            self.orphans.swap_remove(i);
             self.free_node(n);
             break;
         }

@@ -1861,7 +1861,7 @@ const both_shapes = [_]Shape{ .struct_, .number };
 
 fn placeholder_type(c: *Checker, name: []const u8, shape: Shape) *Type {
     c.placeholders += 1;
-    _ = c.w.guess_names.put(c.al(), name);
+    c.w.guess_names.put(c.al(), name);
     const full = fmt.alloc_print(c.al(), $"{c.src().prefix}.<{name}#{c.placeholders}>");
     if (shape == .number) return c.w.types.make_distinct(c.w.types.int_t(64, true, false), full, name);
     const t = c.w.types.new_struct();
@@ -1953,7 +1953,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
         if (env.contains(v) or ints.items.contains(v)) continue;
         if (nums.items.contains(v)) {
             m.placeholders += 1;
-            _ = m.w.guess_names.put(a, v);
+            m.w.guess_names.put(a, v);
             env.put(a, v, .{ .ty = m.w.types.make_distinct(
                 m.w.types.f32_t(), fmt.alloc_print(a, $"{m.src().prefix}.<{v}#{m.placeholders}>"), v
             ) });
@@ -2172,7 +2172,7 @@ pub fn index_impls(w: *checker.World) void {
                 const key = (k as u64) << 48 | (ty_at.unit as u64) << 32 | ty_at.begin as u64;
                 if (seen.contains(key)) continue;
                 if (ifaces.satisfies(&b, t, f.it) != null) continue;
-                _ = seen.put(w.a, key);
+                seen.put(w.a, key);
                 ix.impls.push(ix.heap, .{ .iface = f.at, .ty = ty_at });
                 for meth in f.it.methods.items {
                     const g = resolve.method_of(w, t, meth.name) ?? continue;

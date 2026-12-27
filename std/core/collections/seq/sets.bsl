@@ -33,7 +33,7 @@ pub const Within(I: type, comptime want: bool) = struct {
 // 另一边（切片、序列、带 next() 的）收成集合
 pub fn set_of(a: mem.Allocator, T: type, other: $J) Set(T) {
     var out = Set(T){};
-    for x in other { _ = out.put(a, x); }
+    for x in other { out.put(a, x); }
     return out;
 }
 

@@ -71,7 +71,7 @@ pub fn refresh_macho(d: *Debugger, loaded: []const remote_protocol.LoadedImage) 
             continue;
         }
         d.forget_range(lib.lo, lib.hi);
-        _ = d.libraries.swap_remove(i);
+        d.libraries.swap_remove(i);
         lib.deinit();
         mem.destroy(lib.a, lib);
     }

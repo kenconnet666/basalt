@@ -280,7 +280,7 @@ pub const Endpoint = struct {
                     req.ticket = t;
                     handed = true;
                 } else |e| {
-                    _ = self.running.remove(id.text);
+                    self.running.remove(id.text);
                     mem.destroy(self.a, req);
                     return if (e == error.out_of_memory) error.out_of_memory else error.system_resources;
                 }
@@ -322,7 +322,7 @@ pub const Endpoint = struct {
 
     fn forget(self: *Endpoint, req: *Request) void {
         var g = self.state_lock.lock(self.fs);
-        _ = self.running.remove(req.id.text);
+        self.running.remove(req.id.text);
         g.deinit();
     }
 

@@ -630,12 +630,12 @@ pub const World = struct {
 
     // 调的地方要看 f 的体（贴进去、内联、翻成 SQL）：看以前调它
     pub fn borrow(self: *World, f: *const ast.FnDecl) void {
-        _ = self.borrowed.put(self.a, #int_from_ptr(f));
+        self.borrowed.put(self.a, #int_from_ptr(f));
     }
 
     // 记下用到的错误名（error.x、错误集里列的、switch 的分支、#expect 的 expect_failed）
     pub fn note_error(self: *World, name: []const u8) void {
-        _ = self.error_names.put(self.a, name);
+        self.error_names.put(self.a, name);
     }
 
     // 按编号排的错误名：用到的名字排好序从 1 起（[0] 空着，0 是没错）。两个后端生成时各取一份

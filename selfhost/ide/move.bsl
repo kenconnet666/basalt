@@ -90,7 +90,7 @@ const Move = struct {
             }
             if (r.use.begin > 0 and self.text[r.use.begin - 1] == '.') continue; // 点后面的不是从 import 来的
             const word = self.text[r.use.begin..r.use.end];
-            if (inside) { _ = used.put(a, word); } else if (!self.in_import(r.use.begin)) { _ = kept.put(a, word); }
+            if (inside) { used.put(a, word); } else if (!self.in_import(r.use.begin)) { kept.put(a, word); }
         }
         @allow(.deinit) // 交出去
         var edits: RawList(RenameEdit) = .{};

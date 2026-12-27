@@ -7,7 +7,7 @@
     // 用完后调用 meshes.deinit(a)，提前返回也要释放。
     const h = try meshes.insert(a, mesh);
     if (meshes.get(h)) |m| …
-    _ = meshes.remove(h);
+    meshes.remove(h);
 *//
 
 import std.core.mem;
@@ -73,6 +73,7 @@ pub const SlotMap(T: type) = struct {
     }
 
     // 拿掉，给回它的值；失效了是 null。之后这个句柄（和它的拷贝）都失效
+    @discardable
     pub fn remove(self: *Self, h: Handle) ?T {
         const s = self.slot(h) ?? return null;
         const x = s.value;

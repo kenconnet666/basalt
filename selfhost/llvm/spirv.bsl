@@ -128,7 +128,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) []u8 {
                 if (globals.contains(id)) _ = uses.get(f).!.put(al, id);
             }
         } else if (op == op_variable and count >= 4) {
-            _ = globals.put(al, w[2]);
+            globals.put(al, w[2]);
         }
         at += count;
     }

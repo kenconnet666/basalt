@@ -70,7 +70,7 @@ pub const Ignore = struct {
         if (self.entered.contains(dir)) return;
         const al = self.arena.allocator();
         const own = mem.dupe(al, u8, dir);
-        _ = self.entered.put(al, own);
+        self.entered.put(al, own);
         const at: []const u8 = if (self.inside.len == 0) own
             else if (own.len == 0) self.inside
             else path.join(al, self.inside, own);

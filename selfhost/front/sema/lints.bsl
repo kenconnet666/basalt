@@ -34,7 +34,7 @@ pub fn warn_imports(c: *Checker) void {
     }
     var named: Set([]const u8) = .{};
     const attrs: Fn([]const ast.Attr) void = |xs| => { // 属性的名字不是名字节点：@SqlFn、@query.SqlFn（写在没用到的泛型函数上时没人查过它）
-        for x in xs { _ = named.put(c.al(), x.name[0 .. x.name.index_of_byte('.') ?? x.name.len]); }
+        for x in xs { named.put(c.al(), x.name[0 .. x.name.index_of_byte('.') ?? x.name.len]); }
     };
     for d in c.src().module.decls {
         if (d.data == .import_decl) continue;

@@ -128,7 +128,7 @@ pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) !File {
 }
 
 pub fn ev_forget(b: *Backend, h: i64) void {
-    _ = b.files.remove(h);
+    b.files.remove(h);
 }
 
 pub fn ev_owns_file(b: *const Backend, h: i64) bool {
@@ -142,7 +142,7 @@ pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) !void {
 }
 
 pub fn ev_forget_socket(b: *Backend, h: i64) void {
-    _ = b.socks.remove(h);
+    b.socks.remove(h);
 }
 
 // 循环建的套接字不要了（没接上、连不上）

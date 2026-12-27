@@ -423,7 +423,7 @@ pub const Debugger = struct {
         for w, i in self.watches.items, [0..) {
             if (w.id != id) continue;
             os_set_watch(self, w, false) catch {};
-            _ = self.watches.swap_remove(i);
+            self.watches.swap_remove(i);
             return;
         }
     }
@@ -635,7 +635,7 @@ pub const Debugger = struct {
                     b.id = other;
                 } else {
                     os_remove(self, b);
-                    _ = self.bps.swap_remove(k);
+                    self.bps.swap_remove(k);
                 }
                 break;
             }
@@ -643,7 +643,7 @@ pub const Debugger = struct {
         for b, k in self.points.items, [0..) {
             if (b.id != id) continue;
             if (b.condition.len != 0) mem.free(self.a, b.condition);
-            _ = self.points.swap_remove(k);
+            self.points.swap_remove(k);
             break;
         }
     }

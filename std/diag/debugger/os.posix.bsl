@@ -398,7 +398,7 @@ pub fn os_interrupt(d: *Debugger) bool {
 fn remove_tid(ids: *RawList(u32), tid: u32) bool {
     for id, i in ids.items, [0..) {
         if (id == tid) {
-            _ = ids.swap_remove(i);
+            ids.swap_remove(i);
             return true;
         }
     }
@@ -441,7 +441,7 @@ fn park_peers(d: *Debugger) !void {
         if (got < 0 or (status & 0xff) != 0x7f) {
             _ = remove_tid(&d.fresh_tids, id);
             _ = remove_tid(&d.stop_sent, id);
-            _ = d.tids.swap_remove(i);
+            d.tids.swap_remove(i);
             continue;
         }
         if ((status >> 8) & 0xff == 19) {
@@ -521,7 +521,7 @@ fn wait_event(d: *Debugger, single: bool) !Event {
         if (sig_here == 19) { // clone 事件先到过的新线程，它初始的 SIGSTOP 现在才到：放行
             for t, i in d.fresh_tids.items, [0..) {
                 if (t == tid as u32) {
-                    _ = d.fresh_tids.swap_remove(i);
+                    d.fresh_tids.swap_remove(i);
                     for w in d.watches.items { (try set_watch_thread(tid, w, true)); }
                     _ = ptrace(pt_cont, tid, 0, 0);
                     continue :wait;
@@ -738,7 +738,7 @@ pub fn os_refresh(d: *Debugger) void {
         d.forget_range(old.lo, old.hi);
         for lib, j in d.libraries.items, [0..) {
             if (lib.lo == old.lo) {
-                _ = d.libraries.swap_remove(j);
+                d.libraries.swap_remove(j);
                 lib.deinit();
                 mem.destroy(a, lib);
                 break;

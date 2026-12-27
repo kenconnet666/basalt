@@ -504,8 +504,8 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
                 const tid = rd32(&ev, 8);
                 for t, i in d.tids.items, [0..) {
                     if (t == tid) {
-                        _ = d.tids.swap_remove(i);
-                        _ = d.thandles.swap_remove(i);
+                        d.tids.swap_remove(i);
+                        d.thandles.swap_remove(i);
                         break;
                     }
                 }
@@ -558,7 +558,7 @@ fn add_library(d: *Debugger, path: []const u8, base: u64) void {
 fn unload_dll(d: *Debugger, base: u64) void {
     for b, i in d.module_bases.items, [0..) {
         if (b != base) continue;
-        _ = d.module_bases.remove(i);
+        d.module_bases.remove(i);
         if (i < d.mods.items.len) {
             var m = d.mods.remove(i);
             m.deinit(d.a);
@@ -568,7 +568,7 @@ fn unload_dll(d: *Debugger, base: u64) void {
     for lib, i in d.libraries.items, [0..) {
         if (lib.base != base) continue;
         d.forget_range(lib.lo, lib.hi);
-        _ = d.libraries.swap_remove(i);
+        d.libraries.swap_remove(i);
         const a = lib.a;
         lib.deinit();
         mem.destroy(a, lib);

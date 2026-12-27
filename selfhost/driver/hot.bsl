@@ -339,7 +339,7 @@ const Session = struct {
     fn take_sources(self: *Session, r: build.Result) void {
         const w = &self.changes;
         var cs: Set([]const u8) = .{};
-        for path in r.c_sources { _ = cs.put(self.a, path); }
+        for path in r.c_sources { cs.put(self.a, path); }
         const files = mem.alloc(self.a, Stamp, r.watched.len);
         var old: HashMap([]const u8, Stamp) = .{};
         w.mu.lock_raw();

@@ -266,7 +266,7 @@ pub const Inputs = struct {
         }
         for path in old.items {
             const x = self.files.get(path).!;
-            _ = self.files.remove(path); // 名字也在它的 arena 里：先从表里拿掉
+            self.files.remove(path); // 名字也在它的 arena 里：先从表里拿掉
             self.drop(x);
         }
     }
@@ -279,7 +279,7 @@ pub const Inputs = struct {
                 x.round = self.round;
                 return x;
             }
-            _ = self.files.remove(path);
+            self.files.remove(path);
             self.drop(x);
         }
         const x = mem.create(self.a, Input);

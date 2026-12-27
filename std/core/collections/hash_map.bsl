@@ -124,12 +124,14 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     // 拿掉键，返回它的值；没有是 null
+    @discardable
     pub fn remove(self: *Self, k: K) ?V {
         const e = self.remove_entry(k) ?? return null;
         return e.value;
     }
 
     // 拿掉键，返回表里存的键和值（键是表自己的一份时用它放掉）；没有是 null
+    @discardable
     pub fn remove_entry(self: *Self, k: K) ?Entry(K, V) {
         const i = self.find(k, #hash(k)) ?? return null;
         const e = self.slots[i];
@@ -275,6 +277,7 @@ pub const Set(K: type) = struct {
     }
 
     // 放进去；返回原来有没有（分配失败停下，要接住用 try_put）
+    @discardable
     pub fn put(self: *Self, a: mem.Allocator, k: K) bool {
         return self.try_put(a, k) catch mem.out_of_memory();
     }
@@ -286,6 +289,7 @@ pub const Set(K: type) = struct {
     }
 
     // 拿掉；返回原来有没有
+    @discardable
     pub fn remove(self: *Self, k: K) bool {
         return self.map.remove(k) != null;
     }

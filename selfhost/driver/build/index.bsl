@@ -143,7 +143,7 @@ pub const Heard = struct {
             mem.free(a, key);
             return false;
         }
-        _ = self.keys.put(a, key);
+        self.keys.put(a, key);
         return true;
     }
 

@@ -112,7 +112,7 @@ pub const Balancer = struct {
                 if (d.begin >= from and (d.begin <= t.begin or (extra and d.begin as usize < line_end))) {
                     if (extra and d.begin as usize >= line) {
                         mem.free(diags.a, d.message);
-                        _ = diags.list.remove(i);
+                        diags.list.remove(i);
                         last -= 1;
                         continue;
                     }

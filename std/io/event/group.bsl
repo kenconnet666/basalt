@@ -37,12 +37,14 @@ pub const Group = struct {
     }
 
     // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void
+    @runs_later
     pub fn spawn(self: *Group, f: $F, args: $A = .{}) !void {
         _ = try self.spawn_unit(f, args);
     }
 
     // 同 spawn，另外给出这个单元的票：cancel_unit 只取消它（JSON-RPC 的 $/cancelRequest 取消一个请求）。
     // 阻塞版没有能取消的句柄（线程里的阻塞调用打不断）、记不下的，票是 null
+    @runs_later
     pub fn spawn_unit(self: *Group, f: $F, args: $A = .{}) !?usize {
         if (#return_type(F) != void)
             #compile_error("io.Group.spawn: the function must return void (results and errors: Future)");
@@ -194,6 +196,7 @@ pub const Future(F: type, A: type) = struct {
 };
 
 // 起一个并发的 f(args…)（阻塞版一个线程、事件版一个协程），返回它的 Future（从 a 分配，wait 时放）
+@runs_later
 pub fn future(io: Io, a: mem.Allocator, f: $F, args: $A = .{}) !*Future(F, A) {
     const fut = mem.create(a, Future(F, A));
     fut.f = f;

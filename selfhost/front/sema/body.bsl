@@ -2574,7 +2574,7 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
         const v = b.ct_values.get(e.key) ?? continue;
         if (b.find_local(e.key.name) == e.key) vars.push(.{ .local = e.key, .value = v });
     }
-    for x in vars.items { _ = b.ct_values.remove(x.local); }
+    for x in vars.items { b.ct_values.remove(x.local); }
     const floor = b.loop_floor; // 块里的 break / continue 只找块里的循环
     b.loop_floor = b.loops.items.len;
     b.ct_block_depth += 1;

@@ -321,7 +321,7 @@ pub fn uses_of(an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: 
     defer seen.deinit(a);
     if (include_decl) {
         out.push(decl);
-        _ = seen.put(a, span_key(decl));
+        seen.put(a, span_key(decl));
     }
     for r in an.index.refs.items {
         if (r.decl.unit == decl.unit and r.decl.begin == decl.begin and !seen.put(a, span_key(r.use))) out.push(r.use); // put 给的是原来有没有

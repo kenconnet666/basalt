@@ -66,7 +66,7 @@ pub const Cli = struct {
         for x, i in self.logs.items, [0..) {
             if (x.id != id) continue;
             mem.free(self.a, x.text);
-            _ = self.logs.swap_remove(i);
+            self.logs.swap_remove(i);
             return;
         }
     }

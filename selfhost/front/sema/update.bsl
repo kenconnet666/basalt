@@ -219,7 +219,7 @@ fn touched(w: *World, slots: []const Slot) ?RawList(*hir.Function) {
         if (!s.changed) continue;
         const key: u64 = switch (s.old) { .func => |f| #int_from_ptr(f), .block => |t| #int_from_ptr(t) };
         if (w.borrowed.contains(key)) return null;
-        _ = decls.put(w.a, key);
+        decls.put(w.a, key);
     }
     var out: RawList(*hir.Function) = .{};
     for f in w.functions.items {
@@ -315,7 +315,7 @@ fn move_types(w: *World, m: *const Moves) void {
 fn move_bodies(w: *World, m: *const Moves, changed: []const *hir.Function) void {
     var again: Set(*hir.Function) = .{};
     defer again.deinit(w.a);
-    for f in changed { _ = again.put(w.a, f); }
+    for f in changed { again.put(w.a, f); }
     var s = Shift{ .w, .moves = m };
     defer s.seen.deinit(w.a);
     for f in w.functions.items {
@@ -337,7 +337,7 @@ const Shift = struct {
 
     fn first(self: *Shift, p: usize) bool {
         if (self.seen.contains(p)) return false;
-        _ = self.seen.put(self.w.a, p);
+        self.seen.put(self.w.a, p);
         return true;
     }
 };
@@ -420,7 +420,7 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     }
     if (w.prog.editable) {
         move_bodies(w, &m, funcs.items);
-        _ = w.moved.put(w.a, unit);
+        w.moved.put(w.a, unit);
     }
     var ei = w.error_decls.iter();
     while (ei.next()) |e| m.move_whole(&e.value);
@@ -431,7 +431,7 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     u.module.keywords = fresh.keywords;
     u.module.members = fresh.members;
     u.module.init_names = fresh.init_names;
-    _ = w.doc_lines.remove(unit);
+    w.doc_lines.remove(unit);
     w.allows[unit].clear();
     module.collect_allows(c);
     recheck(w, c, funcs.items);
@@ -454,7 +454,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         f.body = null;
         f.has_errors = false;
         f.pruned = false;
-        _ = w.reached.remove(f);
+        w.reached.remove(f);
         for p in f.params {
             p.* = .{
                 .name = p.name,

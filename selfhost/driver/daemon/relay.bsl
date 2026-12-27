@@ -367,7 +367,7 @@ const Link = struct {
         for x, i in self.asked.items, [0..) {
             if (x != id) continue;
             mem.free(self.r.a, x);
-            _ = self.asked.swap_remove(i);
+            self.asked.swap_remove(i);
             return;
         }
     }

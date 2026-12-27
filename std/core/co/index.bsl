@@ -251,6 +251,7 @@ pub const Coroutine(R: type) = struct {
 };
 
 // 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
+@runs_later
 pub fn spawn(opts: Options, f: $F, args: $A = .{}) !Coroutine(#return_type(F)) {
     const block_size = #size_of(Block(F, A, #return_type(F)));
     const overhead = #checked_add(block_size, 64) ?? return error.out_of_memory;

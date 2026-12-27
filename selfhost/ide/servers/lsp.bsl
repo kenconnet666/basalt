@@ -60,8 +60,8 @@ const TraceFile = struct {
                     if (st.modified_ns < old.items[k].modified_ns) k = i;
                 }
                 io.blocking().delete(paths.items[k]) catch {};
-                _ = old.swap_remove(k);
-                _ = paths.swap_remove(k);
+                old.swap_remove(k);
+                paths.swap_remove(k);
             }
             paths.deinit();
             old.deinit();
@@ -754,7 +754,7 @@ pub const Server = struct {
             var it = self.analyses.iter();
             while (it.next()) |e| {
                 if (!affects(e.value.an, a, path, x.type_, now)) continue;
-                _ = hit.put(a, e.value);
+                hit.put(a, e.value);
                 used = true;
             }
             for an in self.kept.items { used = used or affects(an, a, path, x.type_, now); }
@@ -1045,8 +1045,8 @@ pub const Server = struct {
             if (now -| #atomic_load(&e.value.used, .relaxed) >= self.idle_ms * 1_000_000) gone.push(self.a, e.value);
         }
         for e in gone.items {
-            _ = self.idle.put(self.a, mem.dupe(self.a, u8, e.path));
-            _ = self.analyses.remove(e.path);
+            self.idle.put(self.a, mem.dupe(self.a, u8, e.path));
+            self.analyses.remove(e.path);
             if (#atomic_rmw(&e.refs, .sub, 1, .acq_rel) == 1) self.free_entry(e);
         }
         if (gone.items.len != 0 and self.analyses.len() == 0) {
@@ -1560,7 +1560,7 @@ const Diagnostics = struct {
         if (!empty) slot.* = mem.dupe(self.a, u8, items);
         const uri = try lsp.path_to_uri(tmp, path);
         if (f.found == null and f.remarks == null) {
-            _ = self.files.remove(path);
+            self.files.remove(path);
             self.free_file(f);
             try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } });
             return;

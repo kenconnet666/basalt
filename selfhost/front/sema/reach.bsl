@@ -56,12 +56,12 @@ pub fn reach(w: *World, f: *hir.Function) void {
         if (g.body_pending) {
             want(w, g);
         } else if (g.body != null and !w.reached.contains(g)) {
-            _ = w.reached.put(w.a, g);
+            w.reached.put(w.a, g);
             work.push(g);
         }
     }, .globals = true, .edges = true };
     if (f.body == null or w.reached.contains(f)) return;
-    _ = w.reached.put(w.a, f);
+    w.reached.put(w.a, f);
     work.push(f);
     while (work.pop()) |g| {
         walk.from = hir.emit_unit(g);
@@ -77,7 +77,7 @@ pub fn reach_globals(w: *World) void {
     while (i < w.globals.items.len) : (i += 1) { // 走的时候可能造出新的：按下标
         const g = w.globals.items[i];
         if (w.reached_globals.contains(g)) continue;
-        _ = w.reached_globals.put(w.a, g);
+        w.reached_globals.put(w.a, g);
         if (g.init) |e| {
             const walk = Walk{
                 .w,
@@ -166,7 +166,7 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
                 if (g.unit != u) g.used_outside = true;
             }
             if (k.globals and !k.w.reached_globals.contains(g)) { // 常量里可能放着函数的地址
-                _ = k.w.reached_globals.put(k.w.a, g);
+                k.w.reached_globals.put(k.w.a, g);
                 if (g.init) |x| {
                     var own = k.*; // 初值是那个全局变量所在的模块的代码
                     own.from = g.unit;
@@ -464,7 +464,7 @@ pub fn gpu_live(w: *World) void {
     var work = List(*hir.Function).init(w.a);
     const walk = Walk{ .w, .visit = |f| => {
         if (!w.gpu_live.contains(f)) {
-            _ = w.gpu_live.put(w.a, f);
+            w.gpu_live.put(w.a, f);
             work.push(f);
         }
     } };

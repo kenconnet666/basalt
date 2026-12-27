@@ -67,6 +67,7 @@ pub const SoA(T: type) = struct {
     }
 
     // 拿走第 i 个，最后一个挪过来补上（不保持先后，O(1)）
+    @discardable
     pub fn swap_remove(self: *Self, i: usize) T {
         const v = self.get(i);
         self.set(i, self.get(self.len - 1));

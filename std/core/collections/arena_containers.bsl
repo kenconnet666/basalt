@@ -54,10 +54,12 @@ pub const ArenaList(T: type) = struct {
         return self.inner.pop();
     }
 
+    @discardable
     pub fn remove(self: *Self, i: usize) T {
         return self.inner.remove(i);
     }
 
+    @discardable
     pub fn swap_remove(self: *Self, i: usize) T {
         return self.inner.swap_remove(i);
     }
@@ -99,6 +101,7 @@ pub const ArenaMap(K: type, V: type) = struct {
         self.inner.put(self.arena.allocator(), k, v);
     }
 
+    @discardable
     pub fn remove(self: *Self, k: K) ?V {
         return self.inner.remove(k);
     }

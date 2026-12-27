@@ -2495,7 +2495,7 @@ fn opt_chain(b: *Body, n: *ast.Node, link: *ast.Node) *hir.Expr {
         }
         b.chain_base.put(b.al(), link, error_expr(b, lf.base.span)); // 报过了：链接着查、不连着报
         const r = check(b, n, null);
-        _ = b.chain_base.remove(link);
+        b.chain_base.remove(link);
         return r;
     }
     const tmp = hidden_local(b, "__opt", o.ty, lf.base.span);
@@ -2508,7 +2508,7 @@ fn opt_chain(b: *Body, n: *ast.Node, link: *ast.Node) *hir.Expr {
         } })
     );
     var r = check(b, n, null);
-    _ = b.chain_base.remove(link);
+    b.chain_base.remove(link);
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, lf.base.span, tmp, o));
     const has = mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, lf.base.span) });

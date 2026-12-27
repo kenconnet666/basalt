@@ -611,7 +611,7 @@ const Tr = struct {
         }
         // 布局不自然的（packed、aligned、位域、联合）：大小、对齐都对的一块，字段经 C 包装读写（x() / set_x(v)）：偏移、位域由 clang 算，
         // 这边不重新推布局；按值进出 C 函数时也经 C 包装（by_value_unsafe）
-        _ = self.blobs.put(a, k);
+        self.blobs.put(a, k);
         const unit = if (align >= 16) "u128"
             else if (align >= 8) "u64"
             else if (align >= 4) "u32"

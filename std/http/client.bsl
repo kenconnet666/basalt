@@ -343,7 +343,7 @@ pub const Pool = struct {
             i -= 1;
             const r = self.idle.items[i];
             if (r.https == https and r.port == port and text.ascii.eql_ignore_case(r.host_buf[0..r.host_len], host)) {
-                _ = self.idle.remove(i);
+                self.idle.remove(i);
                 return r;
             }
         }

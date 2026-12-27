@@ -122,7 +122,7 @@ pub const Pre = struct {
                 try self.define(rest, fi);
             } else if (d == "undef") {
                 if (rest.len == 0) return error.unsupported;
-                _ = self.macros.remove(rest[0].text);
+                self.macros.remove(rest[0].text);
             } else if (d == "include") {
                 try self.include(rest, path);
             } else if (d == "pragma") {
@@ -395,7 +395,7 @@ pub fn run(arena: *mem.Arena, o: Options) !*Pre {
             if (ls.len() != 1) return error.unsupported;
             try p.define(ls.items()[0], 0);
         } else if (f.starts_with("-U") and f.len > 2) {
-            _ = p.macros.remove(f[2..]);
+            p.macros.remove(f[2..]);
         } else if (f == "-w") {
             // 不影响
         } else return error.unsupported;

@@ -148,11 +148,13 @@ pub const List(T: type) = struct {
     }
 
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
+    @discardable
     pub fn remove(self: *Self, i: usize) T {
         return remove_at(T, &self.items, i);
     }
 
     // 拿掉第 i 个，最后一个填过来（不保序，O(1)）
+    @discardable
     pub fn swap_remove(self: *Self, i: usize) T {
         return swap_remove_at(T, &self.items, i);
     }
@@ -307,11 +309,13 @@ pub const RawList(T: type) = struct {
     }
 
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
+    @discardable
     pub fn remove(self: *Self, i: usize) T {
         return remove_at(T, &self.items, i);
     }
 
     // 拿掉第 i 个，最后一个填过来（不保序，O(1)）
+    @discardable
     pub fn swap_remove(self: *Self, i: usize) T {
         return swap_remove_at(T, &self.items, i);
     }

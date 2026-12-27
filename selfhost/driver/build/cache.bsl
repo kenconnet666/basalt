@@ -160,7 +160,7 @@ pub fn begin_making(path: []const u8) bool {
 }
 
 pub fn end_making(path: []const u8) void {
-    making.lock.with_lock(|| => { _ = making.paths.remove(path); });
+    making.lock.with_lock(|| => { making.paths.remove(path); });
     making.done.broadcast();
 }
 
