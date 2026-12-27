@@ -160,6 +160,7 @@ pub const Body = struct {
     keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
     addr_of_unwrap: bool = false, // 正查的 x.! 是 & 的操作数（&x.!）：那里的 .! 不算多余（unwrap_error 不报 S116）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
+    joining: ?*ast.Node = null, // 正在查的 a ++ b ++ c 最外面那个（报错时整条说怎么写）
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
     lambda_params: HashMap(*ast.Node, []const *Type) = .{}, // 编译器知道参数类型的 lambda（SQL 查询的范围变量）：没有写出来，也不用外面给函数类型；记在最外层的 Body 上
@@ -2969,7 +2970,7 @@ fn field_pattern(b: *Body, t: *Type, c: *const ast.Capture) []const u8 {
         const one = if (as_it_is) fs[i].name else fmt.alloc_print(a, $"{fs[i].name} = {bound}");
         text = fmt.alloc_print(a, $"{text}{if (i == 0) "" else ", "}.{one}");
     }
-    return fmt.alloc_print(a, $": name the fields, '.{{ {text} }}'");
+    return fmt.alloc_print(a, $".{{ {text} }}");
 }
 
 // .{ .x, .y = w, .z = .{ … } }：值先存进隐藏变量（只算一次），再按字段一个个绑；经指针的也能拆
@@ -2994,8 +2995,15 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
             return;
         }
         const n = positions(t) ?? {
-            const hint = if (is_struct) field_pattern(b, t, c) else "";
+            const own = if (is_struct) field_pattern(b, t, c) else "";
+            const hint = if (is_struct) fmt.alloc_print(b.al(), $": name the fields, '{own}'") else "";
             rep(b, "S002", c.span, $"'.{{ a, b }}' destructures a tuple or an array, found {tname(b, t)}{hint}");
+            const src = n_text(b, c.span);
+            if (is_struct
+                    and src.starts_with(".{")
+                    and src.ends_with("}")
+                    and c.fields.len == t.data.struct_.fields.items.len)
+                fix(b, "name the fields", c.span, own);
             declare_failed(b, c);
             return;
         };

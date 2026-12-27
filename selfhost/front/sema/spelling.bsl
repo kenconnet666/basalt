@@ -535,7 +535,7 @@ const same_meaning = [_][]const []const u8{
         "entry",
         "compute_if_absent", "try_emplace"
     },
-    &.{ "dupe", "clone", "duplicate" },
+    &.{ "dupe", "clone", "duplicate", "copy", "to_owned", "copied" },
     &.{ "sleep", "delay" },
     &.{ "now_local", "now_utc", "now", "today" }, // DateTime：要说清是哪儿的时间
     &.{ "append_slice", "extend", "push_all", "add_all", "append_all", "push_slice", "extend_from_slice", "add_range" },
@@ -543,7 +543,7 @@ const same_meaning = [_][]const []const u8{
         "replace_range", "insert_slice", "insert_all", "insert_many", "splice", "remove_range", "delete_range",
         "erase_range"
     },
-    &.{ "to_owned_slice", "to_array", "to_vec", "to_list", "to_slice" },
+    &.{ "to_owned_slice", "to_array", "to_vec", "to_list", "to_slice", "dupe" },
     &.{ "ensure_capacity", "reserve" },
     &.{ "parse_int", "atoi", "stoi", "strtol", "to_int" },
     &.{ "parse_float", "atof", "stod", "strtod", "to_float" },
@@ -566,11 +566,15 @@ const same_meaning = [_][]const []const u8{
 
 // 标准库的模块里没有、别的语言在那里有的：在这里是另一个模块的，或者另一种写法。模块照平常叫的名字（路径的最后一段）
 // to 不空：只差名字，直接换成它
-pub const ModuleWay = struct { module: []const u8, names: []const []const u8, how: []const u8, to: []const u8 = "" };
+// path 不空：是另一个标准库模块里的这个名字（mem.Arena），连模块名一起换掉、没 import 的补上
+pub const ModuleWay = struct {
+    module: []const u8, names: []const []const u8, how: []const u8, to: []const u8 = "", path: []const u8 = ""
+};
 const module_ways = [_]ModuleWay{
     .{
         .module = "heap", .names = &.{ "ArenaAllocator", "Arena", "arena", "FixedBufferAllocator", "ArenaAlloc" },
-        .how = "an arena is in std.core.mem: 'var arena = mem.Arena.init(heap.gpa());', 'defer arena.deinit();', then 'arena.allocator()'"
+        .how = "an arena is in std.core.mem: 'var arena = mem.Arena.init(heap.gpa());', 'defer arena.deinit();', then 'arena.allocator()'",
+        .path = "std.core.mem.Arena"
     },
     .{
         .module = "heap",
@@ -724,6 +728,23 @@ pub fn module_way(prefix: []const u8, name: []const u8) ?*const ModuleWay {
         for x in w.names { if (same_loosely(x, name)) return w; }
     }
     return null;
+}
+
+/// heap.Arena 换成 mem.Arena，那个模块没 import 的一起补上。at 的末尾是 name
+pub fn move_fix(from: *Checker, at: Span, name: []const u8, path: []const u8) void {
+    const c = &from.w.mods[at.unit]; // from 是 heap 那个模块，要改的是写它的文件
+    const whole = with_module(c, at, name) ?? return;
+    const module = path[0..path.last_index_of(".").!];
+    const last = module[module.last_index_of(".").! + 1 ..];
+    const write = fmt.alloc_print(c.al(), $"{last}.{path[module.len + 1 ..]}");
+    const title = fmt.alloc_print(c.al(), $"change to '{write}'");
+    const here = &c.w.prog.units.items[c.unit];
+    for *s in c.symbols.items { if (s.kind == .module and s.name == last) return c.fix(title, whole, write); }
+    const put = import_line(c.al(), here.text, fmt.alloc_print(c.al(), $"import {module};"));
+    c.w.fix(title, &.{
+        .{ .span = whole, .text = write },
+        .{ .span = .{ .unit = c.unit, .begin = put.begin, .end = put.end }, .text = put.text }
+    });
 }
 
 /// at 的末尾是 模块.name 的 name：连模块名一起的那一段（math.max 换成 #max 用）；前面不是单独一个名字的是 null

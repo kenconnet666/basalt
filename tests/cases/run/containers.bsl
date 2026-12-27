@@ -47,6 +47,10 @@ test "priority queue" {
         n += 1;
     }
     try #expect(n == 8 and q.is_empty());
+    var small = PriorityQueue(u32).init(); // 不给比较函数：小的先出
+    defer small.deinit(a);
+    for x in [_]u32{ 4, 1, 3 } { small.push(a, x); }
+    try #expect(small.pop() == 1 and small.pop() == 3 and small.pop() == 4 and small.pop() == null);
 }
 
 test "bit set" {

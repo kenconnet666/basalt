@@ -154,6 +154,14 @@
                 "2": { "name": "constant.other.format-spec.basalt" }
               }
             },
+            {
+              "comment": "格式里还有算出来的宽度、精度：{s:<{w}}",
+              "match": "(:)([^\\w\\s{}\"']?[<>^]?[+0-9.]*)(?=\\{)",
+              "captures": {
+                "1": { "name": "punctuation.separator.format.basalt" },
+                "2": { "name": "constant.other.format-spec.basalt" }
+              }
+            },
             { "include": "#nested-braces" },
             { "include": "$self" }
           ]

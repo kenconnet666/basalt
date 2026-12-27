@@ -901,12 +901,13 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
     if (op == .add and types.is_string(t)) { // "a" + "b"：别的语言里拼文本的写法
         rep(
             b, "S002", span,
-            $"'+' needs numbers, found {tname(b, t)}: text isn't joined with '+' ('++' joins text known when compiling; at run time it allocates: use fmt.alloc_print or a List)"
+            $"'+' needs numbers, found {tname(b, t)}{if (as_text(b, true) != null) joined_text(b, true) else ": text isn't joined with '+' ('++' joins text known when compiling; at run time it allocates: use fmt.alloc_print or a List)"}"
         );
+        joined_fix(b, true);
         return false;
     }
     if (types.is_string(t) and (op == .mul or op == .rem)) { // "ab" * 3、"%d items" % n：别的语言里重复、格式化文本的写法
-        const how = if (op == .mul) "to repeat text write 's.repeat(a, n)' (it allocates)"
+        const how = if (op == .mul) "to repeat text write 's.repeat(a, n)' (it allocates); to print a line of dashes give a width and what fills it: $\"{\"\":-<40}\""
             else "values go into text inside a $\"…\" string: $\"{n} items\"";
         rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}: {how}");
         return false;
@@ -1267,17 +1268,70 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     }
     rep(
         b, "S002", bin.op_span,
-        $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)} (at run time it allocates: use fmt.alloc_print or a List)"
+        $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)}{joined_text(b, types.is_string(x.ty) and types.is_string(y.ty))}"
     );
-    // 两边都是文字、看得见一个分配器：写成插值。猜的：结果多半要有人放
-    const alloc = mem_allocator(b.x.c.w);
-    if (alloc != null and types.is_string(x.ty) and types.is_string(y.ty)) if (visible_allocator(b, alloc)) |a| {
-        const left = b.x.c.span_text(b.at(bin.lhs.span));
-        const right = b.x.c.span_text(b.at(bin.rhs.span));
-        const new = fmt.alloc_print(b.al(), $"fmt.alloc_print({a}, $\"{{{left}}}{{{right}}}\")");
-        b.x.c.guess("build it with fmt.alloc_print", b.at(n.span), new);
-    };
+    joined_fix(b, types.is_string(x.ty) and types.is_string(y.ty));
     return error_expr(b, n.span);
+}
+
+// n 是不是正在查的那条 a ++ b ++ c 里的一环（左边一层层套着的）
+fn in_chain(top: ?*ast.Node, n: *ast.Node) bool {
+    var at = top ?? return false;
+    for _ in [0..64) {
+        if (at == n) return true;
+        const x = if (at.data is .binary q) q else return false;
+        if (x.op != .plus_plus and x.op != .plus) return false;
+        at = x.lhs;
+    }
+    return false;
+}
+
+// "worker " ++ id ++ " done" 整条写成插值 worker {id} done（引号里的样子）；both：两边都是文字，没有一段是引号里写的也算
+fn as_text(b: *Body, both: bool) ?[]const u8 {
+    var out = List(u8).init(b.al());
+    var quoted = both;
+    const Walk = struct {
+        fn add(b: *Body, n: *ast.Node, out: *List(u8), quoted: *bool) bool {
+            if (n.data is .binary x)
+                if (x.op == .plus_plus or x.op == .plus) return add(b, x.lhs, out, quoted)
+                    and add(b, x.rhs, out, quoted);
+            const src = b.x.c.span_text(b.at(n.span));
+            if (n.data != .string_lit and n.data != .istring) {
+                out.append_slice(fmt.alloc_print(b.al(), $"{{{src}}}"));
+                return !src.contains("\n");
+            }
+            const from: usize = if (src.starts_with("$")) 2 else 1;
+            if (src.len < from + 1 or src[from - 1] != '"') return false; // 多行的
+            quoted.* = true;
+            const inner = src[from .. src.len - 1];
+            out.append_slice(if (from == 2) inner else inner.replace(b.al(), "{", "{{").replace(b.al(), "}", "}}"));
+            return true;
+        }
+    };
+    if (!Walk.add(b, b.joining ?? return null, &out, &quoted) or !quoted) return null;
+    return out.items;
+}
+
+fn joined_text(b: *Body, both: bool) []const u8 {
+    const text = as_text(b, both) ?? "";
+    if (text.len == 0 or text.len > 60) return " (at run time it allocates: use fmt.alloc_print or a List)";
+    return fmt.alloc_print(
+        b.al(), $": values go inside the text, '$\"{text}\"' (to keep the result, 'fmt.alloc_print(a, $\"…\")')"
+    );
+}
+
+// 正写在 println( 里的直接换；别处的结果多半要留着，看得见分配器的写 fmt.alloc_print：是猜的
+fn joined_fix(b: *Body, both: bool) void {
+    const text = as_text(b, both) ?? return;
+    const whole = b.at(b.joining.!.span);
+    const c = b.x.c;
+    const before = c.w.prog.units.items[whole.unit].text[0 .. whole.begin as usize].trim_end();
+    const new = fmt.alloc_print(b.al(), $"$\"{text}\"");
+    if (before.ends_with("print(") or before.ends_with("println(") or before.ends_with("#panic("))
+        return c.fix("put the values inside the text", whole, new);
+    const alloc = mem_allocator(c.w) ?? return;
+    const a = visible_allocator(b, alloc) ?? return;
+    c.guess("build it with fmt.alloc_print", whole, fmt.alloc_print(b.al(), $"fmt.alloc_print({a}, {new})"));
 }
 
 // 左边是能写的切片时，右边照只读的查：只是比一比（xs == (if (on) "a" else "b")），不管写不写得了
@@ -1464,6 +1518,9 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
             .rhs = shift_amount(b, y, x.ty, sop == .shl_sat)
         } });
     }
+    const chain = b.joining;
+    if ((k == .plus_plus or k == .plus) and !in_chain(chain, n)) b.joining = n;
+    defer b.joining = chain;
     if (k == .plus_plus) return concat(b, n, bin);
     if (k == .pipe_gt) return pipe(b, n, bin, expected);
     if (k == .star_star) return power(b, n, bin, expected);
@@ -1513,6 +1570,10 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span); // 2 * v
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_binary(b, op, x, y, n.span, bin.op_span); // 十进制：调 std.core.decimal
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_binary(b, op, x, y, n.span, bin.op_span); // 定点：raw 上的整数运算、smul.fix / sdiv.fix
+    if (op == .add and types.is_string(y.ty) and !is_err(x.ty)) { // count + " items"
+        _ = arith_ok(b, op, y.ty, bin.op_span);
+        return error_expr(b, n.span);
+    }
     if (!unify(b, &x, &y, bin.op_span)) return error_expr(b, n.span);
     if (!arith_ok(b, op, x.ty, bin.op_span)) return error_expr(b, n.span);
     if (x.ty.data == .untyped_int) return fold_untyped(b, op, x.data.int, y.data.int, n.span);
@@ -3251,6 +3312,11 @@ pub fn usize_index(b: *Body, n: *ast.Node) *hir.Expr {
 
 // 下标、切片的一头；^n 从末尾数：长度 - n（切片有副作用的先存进 pre 里的隐藏变量，只算一次）
 fn index_bound(b: *Body, n: *ast.Node, base: **hir.Expr, pre: *hir.Block) *hir.Expr {
+    if (n.data is .unary u) if (u.op == .minus and u.operand.data is .int_lit k) { // s[1..-1]：Python 里从末尾数的
+        rep(b, "S007", n.span, $"an index can't be negative: counting from the end is '^{k}'");
+        fix(b, fmt.alloc_print(b.al(), $"write '^{k}'"), n.span, fmt.alloc_print(b.al(), $"^{k}"));
+        return error_expr(b, n.span);
+    };
     if (n.data != .unary or n.data.unary.op != .caret) return usize_index(b, n);
     const k = usize_index(b, n.data.unary.operand);
     const t = base.*.ty;

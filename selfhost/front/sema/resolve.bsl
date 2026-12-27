@@ -267,6 +267,7 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
             } else if (spelling.module_way(m.src().prefix, name)) |way| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {way.how}"));
+                if (way.path.len != 0) spelling.move_fix(m, at, name, way.path);
                 if (way.to.len != 0)
                     m.fix(
                         fmt.alloc_print(m.al(), $"change to '{way.to}'"),
@@ -342,6 +343,7 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                 )
             );
             m.note(s.span, "declared here");
+            if (way) |x| if (x.path.len != 0) spelling.move_fix(m, at, name, x.path);
         }
         return null;
     }

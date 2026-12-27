@@ -2178,7 +2178,7 @@ test "basalt fix：接口里的 self、给接口值的地方给了那个东西�
         \\};
         \\
         \\fn hello(a: mem.Allocator, name: []const u8) []const u8 {
-        \\    return fmt.alloc_print(a, $"{"hi "}{name}");
+        \\    return fmt.alloc_print(a, $"hi {name}");
         \\}
         \\
         \\pub fn main() void {

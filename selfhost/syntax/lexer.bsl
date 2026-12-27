@@ -327,6 +327,7 @@ const ModeEntry = struct {
     mode: Mode,
     depth: u32 = 0,
     hole_owner: Mode = .code, // 洞属于哪种字符串（单行 / 多行）
+    in_spec: bool = false, // 洞里已经过了 ':'，在格式里（格式里还能有洞：{s:<{w}}）
 };
 
 /// text 里从 from 起第一处单独的一个词 name（前后不是名字里的字符）在哪
@@ -1035,8 +1036,31 @@ const Lexer = struct {
         return if (rest.index_of_byte('\n')) |n| at + n as u32 else self.len();
     }
 
+    // 格式的一段文字，到洞结束或者格式里的洞（{s:<{w}}）为止；first：紧跟着 ':' 的
+    fn format_spec(self: *Lexer, first: bool) void {
+        const start = self.pos;
+        while (self.pos < self.len()) : (self.pos += 1) {
+            const c = self.s[self.pos];
+            if (c == '}' or c == '\n') break;
+            if (c == '{' and !(first and self.pos == start and self.peek(1) in .{ '<', '>', '^' })) { // {s:{<9} 拿 '{' 当填的
+                if (self.pos > start) self.emit(.format_spec, start, self.pos);
+                self.emit(.hole_begin, self.pos, self.pos + 1);
+                self.pos += 1;
+                self.push_mode(.hole);
+                return;
+            }
+        }
+        if (first or self.pos > start) self.emit(.format_spec, start, self.pos);
+        self.top().in_spec = false;
+    }
+
     fn code_token(self: *Lexer) void {
         const in_hole = self.top().mode == .hole;
+        if (in_hole and self.top().in_spec) { // 格式里的洞刚结束：后面还有就接着切，紧跟着 '}' 的往下走
+            const before = self.pos;
+            self.format_spec(false);
+            if (self.pos != before) return;
+        }
         self.skip_trivia(in_hole);
         if (self.pos >= self.len()) return;
         if (in_hole and self.top().mode != .hole) return; // 洞没配上，已经回到代码
@@ -1059,10 +1083,8 @@ const Lexer = struct {
             }
             if (c == ':' and t.depth == 0) { // 格式：到洞结束都原样交给格式化
                 self.pos += 1;
-                const spec = self.pos;
-                while (self.pos < self.len() and self.s[self.pos] != '}' and self.s[self.pos] != '\n') self.pos += 1;
-                self.emit(.format_spec, spec, self.pos);
-                return;
+                t.in_spec = true;
+                return self.format_spec(true);
             }
             if (c == '(' or c == '[' or c == '{' or (c == '.' and self.peek(1) == '{')) {
                 t.depth += 1; // .{ 是一个记号（结构体字面量），也开一层

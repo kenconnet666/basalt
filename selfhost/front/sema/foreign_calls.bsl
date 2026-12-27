@@ -7,6 +7,7 @@ import std.core.fmt;
 import std.core.collections.{List};
 import std.core.text.ascii;
 import basalt.syntax.ast;
+import basalt.syntax.zig;
 import .hir;
 import .spelling;
 // ---------------------------------------------------------------- 方法
@@ -46,7 +47,10 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             const new = fmt.alloc_print(b.al(), $"ascii.{own}({b.x.c.span_text(b.at(f.base.span))})");
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         };
-        if (how.starts_with("chains start")) chain_from(b, &f, "seq.items(");
+        if (how.starts_with("chains start")
+                or how.starts_with("it's in std.core.seq") and c.args.len == 1 and c.args[0].data == .lambda)
+            chain_from(b, &f, "seq.items(");
+        if (indexed(b, n, &f, c.args, how)) |x| fix(b, fmt.alloc_print(b.al(), $"write '{x.1}'"), x.0, x.1);
         if (how.starts_with("math on a number") and builtin_named(f.name) != null) { // x.pow(2) → #pow(x, 2)
             const rest = if (c.args.len == 0) ""
                 else fmt.alloc_print(
@@ -111,6 +115,28 @@ fn parsed_as(b: *Body, t: *const Type, f: *const ast.FieldExpr, c: ast.Call) ?[]
     if (want.len < 2 or !ascii.is_digit(want[1]) and want[1..] != "size") return null;
     const how = switch (want[0]) { 'f' => "parse_float", 'i', 'u' => "parse_int", else => return null };
     return fmt.alloc_print(b.al(), $"fmt.{how}({want}, {n_text(b, f.base.span)})");
+}
+
+// 直接换得过去的：s.is_empty() → s.len == 0（前面有 ! 的一起换成 !=）、xs.first() → xs[0]、xs.get(i) → xs[i]、xs.slice(a, b) → xs[a..b]
+fn indexed(
+    b: *Body, n: *ast.Node, f: *const ast.FieldExpr, args: []const *ast.Node, how: []const u8
+) ?.{ ast.Span, []const u8 } {
+    const al = b.al();
+    const xs = zig.operand(al, n_text(b, f.base.span));
+    const arg: Fn(usize) []const u8 = |i| => n_text(b, args[i].span);
+    if (how == "write 'xs.len == 0'" and args.len == 0) {
+        const at = b.at(n.span);
+        const not = at.begin > 0 and b.x.c.w.prog.units.items[at.unit].text[at.begin as usize - 1] == '!';
+        const whole = ast.Span{ .begin = n.span.begin - (if (not) 1 else 0) as u32, .end = n.span.end };
+        return .{ whole, fmt.alloc_print(al, $"{xs}.len {if (not) "!=" else "=="} 0") };
+    }
+    if (how.starts_with("the first one is") and args.len == 0) return .{ n.span, fmt.alloc_print(al, $"{xs}[0]") };
+    if (how.starts_with("the last one is") and args.len == 0) return .{ n.span, fmt.alloc_print(al, $"{xs}[^1]") };
+    if (how.starts_with("the i-th one is") and args.len == 1)
+        return .{ n.span, fmt.alloc_print(al, $"{xs}[{arg(0)}]") };
+    if (how.starts_with("a part of it is written") and f.name != "substr" and args.len in .{ 1, 2 })
+        return .{ n.span, fmt.alloc_print(al, $"{xs}[{arg(0)}..{if (args.len == 2) arg(1) else ""}]") };
+    return null;
 }
 
 // List 这样把元素放在 items（一段切片）里的类型上没有方法 f、切片上有（xs.contains(1)、xs.sort()）或者另有写法（xs.first()）：
@@ -575,7 +601,7 @@ pub fn method_of_any(b: *Body, t: *Type, name: []const u8) bool {
 
 // 多给了实参：旁边有个名字多一截（_by、_with）、正好收这么多的（xs.sort(|x, y| => …) 是 sort_by），说它
 pub fn taking(b: *Body, m: *Checker, owner: ?*Type, name: []const u8, n: usize) ?[]const u8 {
-    for tail in ([_][]const u8{ "_by", "_with" }) {
+    for tail in ([_][]const u8{ "_by", "_with", "_text" }) {
         const other = fmt.alloc_print(b.al(), $"{name}{tail}");
         const decl: ?*const ast.FnDecl = if (owner) |t| (if (method_of(b.x.c.w, t, other)) |x| x.decl
             else if (t.named()) |nd| nd.generic_fns.get(other) else null)

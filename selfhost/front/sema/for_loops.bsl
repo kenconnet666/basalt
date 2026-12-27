@@ -153,7 +153,8 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
     } else {
         const title = "count the index with a second sequence: '…, [0..)'";
         const at = b.at(.{ .begin = op.span.end, .end = op.span.end });
-        if (f.captures[1].name in .{ "i", "j", "idx", "ix", "index" }) b.x.c.fix(title, at, ", [0..)")
+        if (f.captures[1].name in .{ "i", "j", "n", "no", "num", "idx", "ix", "index", "line_no" })
+            b.x.c.fix(title, at, ", [0..)")
         else b.x.c.guess(title, at, ", [0..)");
     }
 }

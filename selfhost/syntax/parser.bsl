@@ -2501,11 +2501,20 @@ pub const Parser = struct {
                 while (self.peek(k) != .eof and !self.t[self.pos + k].newline_before and k < 64) : (k += 1) {
                     counted = counted or self.is_ident_at(k, "enumerate"); // 看到这一行的末尾
                 }
-                return self.reject_block(
+                if (counted) return self.reject_block(
                     start,
-                    if (counted) "the index comes from a second sequence, side by side with the items: 'for x, i in xs, [0..) { … }'"
-                    else "a loop takes one name per sequence, not a pair: a map gives one item holding both, 'for e in m { … e.key … e.value … }'; an index comes from a second sequence, 'for x, i in xs, [0..) { … }'"
+                    "the index comes from a second sequence, side by side with the items: 'for x, i in xs, [0..) { … }'"
                 );
+                // 去掉括号接着读：是映射还是别的、该怎么拆，检查时知道类型再说（for_loops.captures_mismatch）
+                const whole = Span{ .begin = self.t[self.pos].begin, .end = self.t[self.pos + 4].end };
+                const names = self.src[self.t[self.pos + 1].begin..self.t[self.pos + 3].end];
+                self.error_with(
+                    whole, fmt.alloc_print(self.a, $"a loop's names go without parentheses: 'for {names} in …'"),
+                    self.written(whole, names)
+                );
+                self.recover_stmt(self.pos);
+                self.silenced = true;
+                return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
             }
             if (zig_for(self)) |z| {
                 const old = self.silenced;
@@ -2649,6 +2658,29 @@ pub const Parser = struct {
         return self.make(self.since(start), .{ .for_loop = f });
     }
 
+    // {x:…} 的格式：文字，中间能夹算出来的宽度、精度（{s:<{w}}、{x:.{n}}）
+    fn format_spec(self: *Parser, p: *IStringPart) void {
+        if (self.cur() != .format_spec and self.cur() != .hole_begin) return;
+        if (self.cur() == .format_spec and self.peek(1) != .hole_begin) {
+            p.spec = self.cur_text();
+            _ = self.advance();
+            return;
+        }
+        var text = List(u8).init(self.a);
+        while (true) {
+            if (self.cur() == .format_spec) {
+                text.append_slice(self.cur_text());
+                _ = self.advance();
+            } else if (self.accept(.hole_begin)) {
+                const e = self.expr(0);
+                if (text.items.len != 0 and text.items[^1] == '.') p.digits = e else p.wide = e;
+                text.append_slice("{}");
+                if (!self.expect(.hole_end)) break;
+            } else break;
+        }
+        p.spec = text.to_owned_slice();
+    }
+
     fn istring(self: *Parser) *Node {
         const start = self.pos;
         _ = self.advance(); // $"
@@ -2660,10 +2692,7 @@ pub const Parser = struct {
             } else if (self.accept(.hole_begin)) {
                 const s = self.pos;
                 var p = IStringPart{ .expr = self.expr(0) };
-                if (self.cur() == .format_spec) {
-                    p.spec = self.cur_text();
-                    _ = self.advance();
-                }
+                self.format_spec(&p);
                 p.span = self.since(s);
                 _ = self.expect(.hole_end);
                 parts.push(p);

@@ -1067,12 +1067,32 @@ fn generic_call(
     }
     for p in f.params[#min(c.args.len + first, f.params.len)..] { // 少写了（没有默认值的）：不等到推不出类型再说
         if (p.value != null) continue;
-        const names = param_names(b, f.params, unit, first, c.args);
+        const other = if (f.name == "join") taking(b, &w.mods[unit], owner, f.name, c.args.len + first) else null; // 一串文字接起来：join_text
+        const names = if (other) |x| fmt.alloc_print(b.al(), $"; the one that puts texts together is '{x}'")
+            else param_names(b, f.params, unit, first, c.args);
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{names}");
         doc_note(b, f, unit);
+        if (other) |x|
+            if (c.callee.data is .field callee) fix(
+                b, fmt.alloc_print(b.al(), $"change to '{x}'"), callee.name_span, x
+            );
         return call_failed(b, n, c);
     }
     const m = &w.mods[unit];
+    if (f.name == "create"
+            and c.args.len == 2
+            and c.args[1].data is .typed_init l
+            and m.src().prefix == "std.core.mem") {
+        // mem.create(a, Node{ … })：要的是装着这个值的一个，叫 new
+        rep(
+            b, "S018", n.span,
+            $"'create' takes just the type and leaves it unfilled; one that holds this value is 'mem.new(a, {n_text(b, l.ty.span)}{{ … }})'"
+        );
+        const at = if (c.callee.data is .field fl) fl.name_span else c.callee.span;
+        fix(b, "change to 'new'", at, "new");
+        _ = check(b, c.args[1], null);
+        return error_expr(b, n.span);
+    }
     // 模板的绑定：所在类型实例的，加上前面已经给了的类型参数、编译期参数（mem.dupe(a, []const u8, &.{ x })：xs 的类型 []const T 知道了，
     // &.{ … } 照它查）
     const tpl_env = mem.create(b.al(), hir.Env);
@@ -1143,8 +1163,13 @@ fn generic_call(
             while (known < i) : (known += 1) { // T 是前面推出来的（f: $F, @like(F) args: $A）
                 if (checked[known]) |e| infer(b, f.params[known].ty, e.ty, tpl_env, vars.items);
             }
+            const mark = w.mark();
             const t = resolve_type(tpl, p.attrs[0].args[0]);
-            if (is_err(t)) return call_failed(b, n, c);
+            if (is_err(t)) { // 前面给的是没写参数类型的 lambda：F 还不知道，下面查到它时说
+                if (w.errors != mark.errors) w.rewind(mark);
+                checked[i] = check(b, a, null);
+                continue;
+            }
             named_ready(w, t);
             if (signature_of(t)) |sig| { // 函数的：元组按位置照它的参数
                 const who = if (i > 0 and checked[i - 1] != null) b.x.c.span_text(checked[i - 1].!.span) else "";

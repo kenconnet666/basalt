@@ -32,7 +32,9 @@ pub const Attr = struct {
 pub const IStringPart = struct {
     text: []const u8 = "",
     expr: ?*Node = null,
-    spec: []const u8 = "",
+    spec: []const u8 = "", // 格式；宽度、精度是算出来的（{s:<{w}}、{x:.{n}}）在这里写作 {}
+    wide: ?*Node = null, // {s:<{w}} 的 w
+    digits: ?*Node = null, // {x:.{n}} 的 n
     span: Span = .{},
 };
 

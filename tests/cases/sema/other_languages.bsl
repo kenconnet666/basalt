@@ -67,7 +67,7 @@ pub fn main() void {
     const t = True; // #error(S001): unknown name 'True'; did you mean 'true'?
     const f = flase; // #error(S001): unknown name 'flase'; did you mean 'false'?
     if (i <> 1) i = 0; // #error(S012): '<>' isn't 'not equal' here: write '!='
-    const s = "a" + "b"; // #error(S002): '+' needs numbers, found []const u8: text isn't joined with '+' ('++' joins text known when compiling; at run time it allocates: use fmt.alloc_print or a List)
+    const s = "a" + "b"; // #error(S002): '+' needs numbers, found []const u8: values go inside the text, '$"ab"'
     io.println($"{i} {o == null} {t} {f} {s} {text("x")}");
     kinds(1, "x", 2.0, true);
 }

@@ -40,7 +40,8 @@
 |---|---|---|
 | `init` / `deinit` | 值在调用方手里（栈上、字段里），要分配时用传进来的分配器；用完调用 `x.deinit(…)` | `List(T).init(a)`、`list.deinit()`（`List` 记住分配器；`RawList`、`HashMap` 不记，方法收 `a`：`raw.deinit(a)`） |
 | `create` / `destroy` | 在分配器里造一个、返回指针；`destroy` 连内存一起放 | `Node.create(a)`、`node.destroy(a)` |
-| `dupe` | 拷一份到分配器里 | `mem.dupe(a, u8, s)` |
+| `dupe` | 拷一份到分配器里 | `mem.dupe(a, u8, s)`，或者 `xs.dupe(a)` |
+| `new` | 分配一个、里面就是给的值（`create` 只分配、不填） | `mem.new(a, Node{ .key = 1 })` |
 | `clone` | 连里面拥有的东西一起深拷 | `list.clone(a)` |
 | `get` / `get_ptr` | 取值 / 取指针，找不到是 `null` | `map.get(k)` |
 | `put` / `remove` | 放进去（已有就覆盖）/ 拿掉，`remove` 返回被拿掉的值（`?T`）；键是表自己的一份时用 `remove_entry`（`Set` 是 `take`）拿回存的键放掉 | `map.put(a, k, v)` |

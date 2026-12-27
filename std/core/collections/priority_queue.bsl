@@ -1,6 +1,6 @@
 //*
 优先队列（docs/std.md 第 1、5 节）：二叉堆，less(a, b) 为真的 a 先出来（less 是 "<" 就是小的先出）。
-放、拿 O(log n)，看最前面的 O(1)。比较函数在 init 时给；要分配的方法收分配器。只给一个线程用。
+放、拿 O(log n)，看最前面的 O(1)。比较函数在 init 时给，不给就是小的先出；要分配的方法收分配器。只给一个线程用。
 
     var q = PriorityQueue(Job).init(by_deadline);   // fn by_deadline(a: *const Job, b: *const Job) bool
     // 用完后调用 q.deinit(a)，提前返回也要释放。
@@ -10,14 +10,14 @@
 
 import std.core.mem;
 
-/// less 说该在前面的先出来，比较函数给 init：PriorityQueue(Job).init(by_deadline)，小的数先出是 PriorityQueue(u32).init(|a, b| => a.* < b.*)
+/// less 说该在前面的先出来，比较函数给 init：PriorityQueue(Job).init(by_deadline)；不给是小的先出，PriorityQueue(u32).init()，大的先出是 init(|a, b| => a.* > b.*)
 pub const PriorityQueue(T: type) = struct {
     items: []T = &.{},
     cap: usize = 0,
     less: *fn (*const T, *const T) bool,
 
-    /// less(a, b) 为真的 a 先出来
-    pub fn init(less: *fn (*const T, *const T) bool) Self {
+    /// less(a, b) 为真的 a 先出来；不给就用 <（T 得能比大小）
+    pub fn init(less: *fn (*const T, *const T) bool = |a, b| => a.* < b.*) Self {
         return .{ .less };
     }
 

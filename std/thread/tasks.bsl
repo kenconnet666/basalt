@@ -448,13 +448,13 @@ pub const Group = struct {
 
     // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 wait）
     @runs_later
-    pub fn spawn(self: *Group, f: $F, args: $A = .{}) !*Future(F, A) {
+    pub fn spawn(self: *Group, f: $F, @like(F) args: $A = .{}) !*Future(F, A) {
         return self.spawn_with(.{}, f, args);
     }
 
     // 同 spawn，带选项（优先级）
     @runs_later
-    pub fn spawn_with(self: *Group, opts: SpawnOptions, f: $F, args: $A = .{}) !*Future(F, A) {
+    pub fn spawn_with(self: *Group, opts: SpawnOptions, f: $F, @like(F) args: $A = .{}) !*Future(F, A) {
         const a = self.pool.a;
         const fut = mem.create(a, Future(F, A));
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）

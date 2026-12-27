@@ -445,6 +445,8 @@ const FmtSpec = struct {
     precision: i32 = -1,
     radix: u8 = 0, // x X b o，或者 c：一个字节、一个码点写成字
     debug: bool = false, // ?：照字面量的样子写（std.core.fmt.debug）
+    wide: ?*hir.Expr = null, // 运行时才知道的宽度、精度
+    digits: ?*hir.Expr = null,
 };
 
 // 直接写在洞里的向量，写了格式的一串数（{xs:.2}）：里面一个数的类型。没写格式的数组、切片不算：打整串要写 ':?'
@@ -452,11 +454,33 @@ fn numbers_in(t: *Type, ps: *const FmtSpec) ?*Type {
     if (ps.debug or ps.radix == 'c') return null;
     if (t.data is .vector v) return if (v.rows == 0) v.elem else null;
     const elem = if (t.data is .array x) x.elem else if (t.data is .slice s) s.elem else return null;
-    const plain = ps.width == 0 and ps.precision < 0 and ps.radix == 0 and !ps.plus and !ps.zero;
+    const plain = ps.width == 0 and ps.wide == null and ps.precision < 0 and ps.radix == 0 and !ps.plus and !ps.zero;
     return if (!plain and !types.is_string(t) and (elem.is_int() or elem.is_float())) elem else null;
 }
 
-pub fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
+// 格式里算出来的宽度、精度：u32
+fn spec_count(b: *Body, n: *ast.Node, what: []const u8) ?*hir.Expr {
+    const v = check(b, n, b.tt().usize_t());
+    if (is_err(v.ty)) return null;
+    if (v.ty.data == .untyped_int or v.ty.is_int() and !v.ty.data.int.is_signed) return convert_count(b, v);
+    if (v.ty.is_int()) {
+        rep(b, "S002", n.span, $"a {what} can't be negative, and {tname(b, v.ty)} can: 'n as u32'");
+        fix(b, "add 'as u32'", .{ .begin = n.span.end, .end = n.span.end }, " as u32");
+        return null;
+    }
+    rep(b, "S002", n.span, $"a {what} is a whole number, found {tname(b, v.ty)}");
+    return null;
+}
+
+fn convert_count(b: *Body, v: *hir.Expr) *hir.Expr {
+    const u32_t = b.tt().int_t(32, false, false);
+    if (v.data == .int) return mk_at(b, u32_t, v.span, .{ .int = #min(#max(v.data.int, 0), 100000) });
+    return mk_at(b, u32_t, v.span, .{ .cast = .{ .kind = .int_resize, .value = v } });
+}
+
+pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
+    const s = part.spec;
+    const at = part.span;
     var out = FmtSpec{};
     if (s == "?") return .{ .debug = true };
     var i: usize = 0;
@@ -481,6 +505,10 @@ pub fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
         out.zero = true;
         i += 1;
     }
+    if (part.wide != null and s[i..].starts_with("{}")) {
+        out.wide = spec_count(b, part.wide, "width") ?? return null;
+        i += 2;
+    }
     while (i < s.len and s[i] >= '0' and s[i] <= '9' and out.width < 100000) : (i += 1)
         out.width = out.width * 10 + (s[i] - '0');
     var bad = false;
@@ -488,6 +516,10 @@ pub fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
         out.precision = 0;
         i += 1;
         const from = i;
+        if (part.digits != null and s[i..].starts_with("{}")) {
+            out.digits = spec_count(b, part.digits, "precision") ?? return null;
+            i += 2;
+        }
         while (i < s.len and s[i] >= '0' and s[i] <= '9' and out.precision < 100000) : (i += 1)
             out.precision = out.precision * 10 + ((s[i] - '0') as i32);
         bad = i == from;
@@ -554,6 +586,8 @@ fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
     if (t.data != .struct_) return error_expr(b, at);
     var fields = List(*hir.Expr).init(b.al());
     for f, i in t.data.struct_.fields.items, [0..) {
+        const given = if (f.name == "width") ps.wide else if (f.name == "precision") ps.digits else null;
+        if (given) |x| { fields.push(x); continue; }
         const v: hir.ExprData = if (f.name == "width") .{ .int = ps.width as i512 }
             else if (f.name == "precision") .{ .int = if (ps.precision < 0) 0 else ps.precision as i512 }
             else if (f.name == "has_precision") .{ .bool_ = ps.precision >= 0 }
@@ -808,7 +842,7 @@ pub fn char_in_hole(b: *Body, hole: *ast.Node, spec: []const u8) bool {
 
 /// 编译期就知道的洞照格式写成字，接在 out 后面（同运行时的 std.core.fmt）。不是编译期知道的给 false；格式不合适的报了、也给 true
 pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u8)) bool {
-    if (e.data not in .{ .str, .int, .bool_, .type_value }) return false;
+    if (e.data not in .{ .str, .int, .bool_, .type_value } or ps.wide != null or ps.digits != null) return false;
     if (e.data != .type_value and !spec_fits(b, e.ty, ps, at)) return true;
     const spec = fmt.Spec{
         .width = ps.width, .precision = if (ps.precision < 0) 0 else ps.precision as u32,
@@ -1081,7 +1115,7 @@ pub fn write_interp(site: *const Site) *hir.Expr {
             }
             const home = arg.at ?? pf.!.caller;
             if (char_in_hole(home, hole, part.spec)) continue;
-            const ps = if (part.spec.len != 0) (parse_spec(home, part.spec, part.span) ?? continue) else FmtSpec{};
+            const ps = if (part.spec.len != 0) (parse_spec(home, &part) ?? continue) else FmtSpec{};
             // 洞在写插值字符串的那一处算（每次展开算一次）
             const outer = home.in_hole;
             home.in_hole = true;

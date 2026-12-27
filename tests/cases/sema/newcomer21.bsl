@@ -39,7 +39,7 @@ pub fn main() !void {
     defer q.deinit(a);
     var t = try thread.spawn(work, .{3}); // #error(S010): 'opts' can be '.{}': '(a, .{}, work, …)'
     t.join();
-    const n = mem.create(a, Node{ .value = 1 }); // #error(S018): this makes a value of it: write 'Node' and fill what comes back
+    const n = mem.create(a, Node{ .value = 1 }); // #error(S018): 'create' takes just the type and leaves it unfilled; one that holds this value is 'mem.new(a, Node{ … })'
     var head: ?*Node = null;
     head.* = .{ .value = 2 }; // #error(S002): which may be null: write 'head.!.*'
     var files = try io.walk(io.blocking(), a, ".");

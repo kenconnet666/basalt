@@ -84,6 +84,11 @@ pub fn count(xs: []const $T, x: T) usize {
     return n;
 }
 
+/// 拷一份（从 a 分配，用完 mem.free）。要接着往里放的是 List(T).from(a, xs)
+pub fn dupe(xs: []const $T, a: mem.Allocator) []T {
+    return mem.dupe(a, T, xs);
+}
+
 // 一样长、每个元素 ==
 pub fn eql(xs: []const $T, ys: []const T) bool {
     if (xs.len != ys.len) return false;

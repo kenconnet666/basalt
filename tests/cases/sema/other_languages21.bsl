@@ -26,9 +26,9 @@ fn plain(n: i32) void {
     if (n > 3) { io.println("big") } // #error(P001): expected ';', found '}'
 }
 
-// for (k, v) in m：圆括号里一对名字——没写 enumerate 的多半是映射的键和值，两种写法都说
+// for (k, v) in m：圆括号里一对名字——先去括号，是映射还是要下标等知道类型再说
 fn pairs(m: []const i32) void {
-    for (k, v) in m { // #error(P001): a loop takes one name per sequence, not a pair: a map gives one item holding both, 'for e in m { … e.key … e.value … }'; an index comes from a second sequence, 'for x, i in xs, [0..) { … }'
+    for (k, v) in m { // #error(P001): a loop's names go without parentheses: 'for k, v in …'
         _ = k + v;
     }
     _ = m;

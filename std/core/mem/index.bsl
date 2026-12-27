@@ -33,11 +33,11 @@ const CAllocator = struct {
         _ = self;
         return system_memory.system_alloc(size, align);
     }
-    pub fn resize(self: *CAllocator, p: [*]u8, old: usize, new: usize, align: usize) bool {
+    pub fn resize(self: *CAllocator, p: [*]u8, old: usize, size: usize, align: usize) bool {
         _ = self;
         _ = p;
         _ = align;
-        return new <= old;
+        return size <= old;
     }
     pub fn free(self: *CAllocator, p: [*]u8, size: usize, align: usize) void {
         _ = self;
@@ -95,7 +95,14 @@ pub fn try_create(a: Allocator, T: type) !*T {
     return p as *T;
 }
 
-// 放掉 create 拿到的
+/// 一个 T，里面就是 value：mem.new(a, Node{ .key = 1 })；用完 destroy
+pub fn new(a: Allocator, value: $T) *T {
+    const p = create(a, T);
+    p.* = value;
+    return p;
+}
+
+// 放掉 create、new 拿到的
 pub fn destroy(a: Allocator, p: *const $T) void {
     if (#size_of(T) == 0) return;
     a.free(#const_cast(p) as [*]u8, #size_of(T), #align_of(T));

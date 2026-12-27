@@ -255,7 +255,13 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
             }
             if (count != x.named.len) count = 0;
         }
-        var new = if (c.args.len == x.args) zig.fill(al, write, texts[0..count]) else "";
+        // 头一个是类型、这里用不着的（math.pow(f64, x, y)）：没写也认（别的语言的 math.pow(x, y)）
+        const typeless = c.args.len + 1 == x.args and write.index_of("0") == null;
+        if (typeless) {
+            for i in [0..c.args.len) { texts[c.args.len - i] = texts[c.args.len - i - 1]; }
+            count = x.args;
+        }
+        var new = if (c.args.len == x.args or typeless) zig.fill(al, write, texts[0..count]) else "";
         if (x.args == 4 and new.len != 0) new = ordered(al, texts[1], texts[3]) ?? new;
         var whole = b.at(n.span);
         const text = b.x.c.w.prog.units.items[whole.unit].text;
@@ -266,7 +272,10 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         const dot = name.last_index_of(".").!;
         const known = spelling.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]); // 别的语言共用的那张表里有话的照它说
         const how = if (x.how.len != 0) x.how else if (known) |w| w.how
-            else fmt.alloc_print(al, $"it's written '{if (new.len != 0) new else write}'");
+            else fmt.alloc_print(
+                al,
+                $"it's written '{if (new.len != 0) new else zig.fill(al, write, if (write.index_of("0") != null) &.{ "a", "b", "c", "d" } else &.{ "", "a", "b", "c" })}'"
+            );
         rep(b, "S012", c.callee.span, $"there's no '{name}' here: {how}");
         if (new.len != 0) b.x.c.fix(fmt.alloc_print(al, $"write '{new}'"), whole, new);
         return true;
