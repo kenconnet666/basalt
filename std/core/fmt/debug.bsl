@@ -27,6 +27,7 @@ pub fn write_debug(w: io.Writer, v: *const $T) !void {
     } else if (kind == .float or kind == .decimal or kind == .fixed) {
         try w.print($"{v.*}");
     } else if (kind == .enum_) {
+        if (#has_method(T, "has_all")) return write_flags(w, v.*);
         try w.write(".");
         try w.write(#tag_name(v.*));
     } else if (kind == .error_set) {
@@ -54,6 +55,18 @@ pub fn write_debug(w: io.Writer, v: *const $T) !void {
     } else {
         try w.write(#type_name(T));
     }
+}
+
+// 位标志：选了哪几位，照字面量写（.{ .bold, .italic }）；一位没选是 .{}
+fn write_flags(w: io.Writer, v: $T) !void {
+    var many: u32 = 0;
+    for f in #fields(T) {
+        if (v as u64 & f.value as u64 == 0) continue;
+        try w.write(if (many == 0) ".{ ." else ", .");
+        try w.write(f.name);
+        many += 1;
+    }
+    try w.write(if (many == 0) ".{}" else " }");
 }
 
 // 类型自己写的 format：格式说明那个参数可以不收

@@ -931,6 +931,24 @@ pub const Parser = struct {
         if (self.accept(.colon)) d.ty = self.declared_type();
         if (self.accept(.eq)) {
             if (top and self.cur_text() == "@import") return zig_import(self, start, name);
+            if (self.cur_text() in .{ "@derive", "@layout", "@flags" }) { // const F = @flags enum(u8) { … }：挪到前面，照挪过的接着查
+                const from = self.cur_span();
+                const late = self.attrs();
+                const all = self.span_of(start).to(self.span_of(self.pos - 1));
+                const text = self.src[from.begin..all.end];
+                self.remark(
+                    from,
+                    fmt.alloc_print(
+                        self.diags.a,
+                        $"'{self.src[from.begin..from.end]}(…)' goes in front of the declaration: '{self.src[from.begin..from.end]}(…) const Name = struct {{ … }};'"
+                    ),
+                    self.written(all, fmt.alloc_print(self.a, $"{text} {self.src[all.begin..from.begin].trim()}"))
+                );
+                var both = List(Attr).init(self.a);
+                both.append_slice(at);
+                both.append_slice(late);
+                d.attrs = both.to_owned_slice();
+            }
             d.value = self.expr(0);
         }
         if (d.value) |v| self.needs.slices = self.needs.slices or derives_slices(at, v);
@@ -1135,6 +1153,14 @@ pub const Parser = struct {
             while (true) {
                 const s = self.pos;
                 const subject = self.postfix(self.primary(no_init), no_init);
+                if (self.cur() == .l_brace and self.t[s].kind == .l_paren) { // where (R == C)：值之间的条件
+                    self.remark(
+                        subject.span,
+                        "'where' says what a type must have ('where T: Shape'); a condition between values goes first in the body: 'if (R != C) #compile_error(\"…\");'",
+                        null
+                    );
+                    break;
+                }
                 _ = self.expect(.colon);
                 while (true) {
                     const iface = self.type_expr();
@@ -1667,10 +1693,40 @@ pub const Parser = struct {
         return true;
     }
 
+    // |x| !void => …、|x| -> i32 { … }：别的语言里 lambda 能写返回类型。说一句、跳过去
+    fn result_written(self: *Parser) void {
+        if (self.cur() in .{ .fat_arrow, .l_brace, .eof }) return;
+        const rust = self.cur() == .minus and self.peek(1) == .gt;
+        var i = self.pos;
+        var depth: i32 = 0;
+        while (i < self.t.len and i < self.pos + 24) : (i += 1) {
+            const k = self.t[i].kind;
+            if (depth == 0 and (k == .fat_arrow or (rust and k == .l_brace))) break;
+            if (k in .{ .semicolon, .eof, .l_brace }) return;
+            depth += bracket_delta(k);
+            if (depth < 0 or (depth == 0 and k == .comma)) return;
+        }
+        if (i >= self.t.len or i >= self.pos + 24) return;
+        const whole = self.cur_span().to(self.span_of(i - 1));
+        self.remark(
+            whole, "a lambda's result type isn't written: it comes from its body, or from what takes the lambda",
+            self.written(
+                .{ .begin = whole.begin, .end = self.t[i].begin },
+                if (rust and self.t[i].kind == .l_brace) "=> " else ""
+            )
+        );
+        self.pos = i;
+        if (rust and self.t[i].kind == .l_brace) { // 接着是体：当写了箭头
+            self.pos = i - 1;
+            self.t[self.pos].kind = .fat_arrow;
+        }
+    }
+
     // lambda 在参数后统一写箭头，循环和条件里的捕获没有箭头。
     fn lambda(self: *Parser) *Node {
         const start = self.pos;
         const lparams = self.lambda_params();
+        self.result_written();
         if (!self.accept(.fat_arrow)) {
             // 在参数末尾补上箭头，继续分析原函数体，供编辑器和 basalt fix 批量迁移。
             const at = self.t[self.pos - 1].end;

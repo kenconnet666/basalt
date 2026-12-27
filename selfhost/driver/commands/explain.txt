@@ -317,6 +317,17 @@ Warning: an ordinary string has '{name}' in it and 'name' is a variable in scope
 
 If the braces are meant literally, silence it with @allow(.style) on the function.
 
+@@ S119
+Warning: a lambda handed to a function that runs it later (a thread, a task) looks at a variable of the loop the call is in.
+A lambda captures by address: by the time it runs, the loop has moved on, and every one of them sees the same, last value.
+Hand the value over as an argument, each then has its own; 'basalt fix' does that when it is the only one.
+
+    for job in jobs {
+        _ = try g.spawn(|j: Job| => work(j), .{job});      // not '|| => work(job)'
+    }
+
+Not reported when the turn waits for it itself: a group declared inside the loop, or 'var t = try thread.spawn(…); t.join();'.
+
 @@ S117
 Warning: the function's return type is '!T', but nothing in it can fail (every error source was inferred away, e.g. it only
 allocated, and allocation failure now stops the program). Drop the '!'; callers then drop their 'try'. 'basalt fix' does both.

@@ -208,6 +208,10 @@ pub fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir
         const ret = f.ty.!.data.function.ret;
         if (ret.data != .error_union) {
             const v = check(b, value, expected);
+            if (b.returns != null and v.ty.data == .error_union) { // 试查 lambda 的体、推它的结果类型：有 try 的是 !T
+                b.returns.fails = true;
+                return mk(b, v.ty.data.error_union.payload, n.span, .undef);
+            }
             const choice = v.ty.data == .union_ and v.ty.data.union_.choice; // 普通的联合：不是错误，也不能隐式传出去
             if (!is_err(v.ty) and v.ty.data != .error_union and !choice) { // 不会出错的值：try 多余（给改法），值照常用
                 rep(

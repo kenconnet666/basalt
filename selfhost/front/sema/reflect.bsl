@@ -693,6 +693,7 @@ pub fn on_has_method(site: *const Site) *hir.Expr {
     if (t.named()) |nd| {
         has = method_of(b.x.c.w, t, nm) != null or nd.generic_fns.contains(nm);
     }
+    if (flags_enum(t) and nm in .{ "has_all", "has_any" }) has = true; // 位标志自带的：库里认出位标志靠它
     return mk(b, tt.bool_t, s, .{ .bool_ = has });
 }
 

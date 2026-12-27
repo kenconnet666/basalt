@@ -1160,6 +1160,14 @@ const on_maps = [_]Otherwise{
 
 /// 类型名是 type_name 的映射上没有方法 name：这里怎么写
 pub fn written_on_map(type_name: []const u8, name: []const u8) ?[]const u8 {
+    if (type_name.starts_with("Set(") or type_name.starts_with("ArraySet(")) {
+        // 返回的意思和 Rust、Java、C# 的反着（那边“是新的”才是 true），光说“叫 put”会写出反着的程序
+        for word in [_][]const u8{ "add", "insert", "append", "push" } {
+            if (same_loosely(word, name))
+                return "'s.put(a, x)' puts it in and says whether it was there already: the new ones are 'if (!s.put(a, x))'";
+        }
+        return null;
+    }
     if (!type_name.starts_with("HashMap(") and !type_name.starts_with("ArrayHashMap(")) return null;
     for o in on_maps {
         for word in o.names {

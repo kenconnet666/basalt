@@ -1924,7 +1924,7 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 - **结果类型从 lambda 推出来**（用户 2026-12-09 按建议定）：泛型函数的参数写 `f: Fn(T) $R` 时，`R` 从传进来的 lambda 的体推（`q.select(|u| => .{ u.id, u.name })` 的结果是那个编译器造的结构体），体是语句块时照里面的 `return` 推（几个里有一个可空、有 `null` 就是可空的）；
   ORM、查询、方法链都靠它。做法（自己定的）：别的参数先推，推出 `T` 以后在调用处按 `T` 试着查一遍 lambda 的体得到 `R`（试查报的错不留，之后按 `Fn(T) R` 再正式查）；
   只对表达式体的 lambda，块体的（`|x| => { … return y; }`）不推，给变量写上 `Fn(…) R`。
-  参数的类型都写了的 lambda（`|x: i32, s: []const u8| => …`）自己就有类型，不用外面给（体是语句块的照里面的 `return`：没有带值的是 `void`，2026-12-22 自己定的）：`const add = |x: i32, y: i32| => x + y;`、交给 `f: $F` 的参数（结果用 `#return_type(F)` 拿），捕获照常（自己定的：参数个数不定的回调靠它，查询连几张表就几个参数）。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。
+  参数的类型都写了的 lambda（`|x: i32, s: []const u8| => …`）自己就有类型，不用外面给（体是语句块的照里面的 `return`：没有带值的是 `void`，2026-12-22 自己定的；体里有 `try`、`return error.名字` 的是 `!T`，2026-12-26 自己定的——返回类型没处写，不推出来就没法用 `try`）：`const add = |x: i32, y: i32| => x + y;`、交给 `f: $F` 的参数（结果用 `#return_type(F)` 拿），捕获照常（自己定的：参数个数不定的回调靠它，查询连几张表就几个参数）。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。
 - IR 要点：捕获的变量在调试器里照原名看得到：lambda 的入口给每个捕获一个放它地址的栈槽，调试信息的变量记成“在这个地址指着的地方”，看到、改到的是外层的变量本身。
   Linux（DWARF）是 `DW_OP_deref`；Windows（CodeView）记成引用 `T&` 放在那一格上（第十二批改的：deref 在 CodeView 里是 `S_DEFRANGE_REGISTER_REL_INDIR`，
   CLion 带的 LLDB 9 不认、把地址当成值；引用谁都认，调试器显示 `(int &) sum = 0x… (&sum = 1)`、变量窗口里顺着看到值）。
@@ -2056,7 +2056,7 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
   错误（第 `i` 段是文字、没有第 `i` 段、下标不是编译期的）贴进来时报，报在调用处；用例 `run/interp_parts`、`sema/interp_parts`。
 - `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) !void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
 - 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；洞里的 `catch`、`??` 这类要的前置语句也跟着它放在那一句的前面。
-- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它（不管宽度、精度的可以不收 `spec`，2026-12-25 自己定的）；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
+- 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它（不管宽度、精度的可以不收 `spec`，2026-12-25 自己定的）、指着这样的结构体的指针也一样（`{e.l}` 就是 `e.l.format(w)`，2026-12-26；指着数的写 `{p.*}`）；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
 - `{v:?}`（2026-12-22 自己定的，同 Rust 的 `{:?}`）：什么值都能写，照字面量的样子——`P{ .x = 3, .name = "ab" }`、`U{ .circle = 2 }`、`.red`、`[1, 2]`、`null`、`error.odd`，套着的照样展开；字符串带引号和转义。
   写了 `format` 的照它自己的；`List`、`Deque`、`Set` 写里面的元素，`HashMap` 写 `{"a": 1}`；指针只写地址。`?` 不能和别的格式一起写。实现是普通的库代码 `std.core.fmt.debug`（按类型展开一份），用例 `run/debug_print`。
 - 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o c]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节）。

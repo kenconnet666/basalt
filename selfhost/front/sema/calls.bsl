@@ -1224,8 +1224,9 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type) ?*Type {
         b.trial = null;
         b.x.c.lambda_count = count;
         drop_trial(b, mark, fns);
-        const t = got.first ?? return if (got.null_) null else b.tt().void_t;
-        return if (got.null_ and t.data != .optional and t.data != .void_) b.tt().optional(t) else t;
+        var t = got.first ?? if (got.null_) return null else b.tt().void_t;
+        if (got.null_ and t.data != .optional and t.data != .void_) t = b.tt().optional(t);
+        return if (got.fails and t.data != .error_union) b.tt().error_union(t) else t;
     }
     b.push_scope();
     for lp, i in lam.params, [0..) {
@@ -1316,6 +1317,11 @@ pub fn with_ctx(b: *Body, sig: *Type) *Type {
 }
 
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
+fn untyped_param(l: ast.Lambda) ?*const ast.LambdaParam {
+    for *p in l.params { if (p.ty == null) return p; }
+    return null;
+}
+
 pub fn fn_instance(
     b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?hir.Value, checked: []?*hir.Expr,
     lams: []?*ast.Node, at: ast.Span
@@ -1453,6 +1459,15 @@ pub fn fn_instance(
                 infer_vars(p.ty, &mine, a);
                 if (!mine.items.contains(v)) continue;
                 who = p.name;
+                if (lams[i]) |l| { // co.generator(u32, .{}, |y, n: u32| => …)：y 的类型没处来
+                    if (l.data == .lambda) if (untyped_param(l.data.lambda)) |x| {
+                        rep(
+                            b, "S026", x.pattern.span,
+                            $"nothing says what type '{x.pattern.name}' has: '{f.name}' takes any function here, so its parameters are written with their types, '|{x.pattern.name}: T| => …'"
+                        );
+                        return null;
+                    };
+                }
                 if (checked[i]) |c1| {
                     if (c1.ty.is_untyped()) {
                         literal = c1;

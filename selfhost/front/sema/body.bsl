@@ -1440,12 +1440,18 @@ fn return_outside(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
 }
 
 /// 试查 lambda 的语句块时碰到的 return（calls.bsl 的 block_result）
-pub const Returns = struct { first: ?*Type = null, null_: bool = false };
+pub const Returns = struct {
+    first: ?*Type = null,
+    null_: bool = false,
+    fails: bool = false // 有 try、return error.名字：结果是 !T
+};
 
 fn note_return(b: *Body, r: *Returns, value: ?*ast.Node) void {
     const v = value ?? { r.first = r.first ?? b.tt().void_t; return; };
     if (v.data == .null_lit) { r.null_ = true; return; }
+    if (v.data == .error_lit) { r.fails = true; return; }
     const t = check(b, v, r.first).ty; // 后面的字面量照第一个的类型落
+    if (t.data == .error_set) { r.fails = true; return; } // catch |e| return e
     if (is_err(t) or t.is_untyped() or t.data == .noreturn) return;
     const old = r.first ?? { r.first = t; return; };
     if (peer_type(b, old, t)) |both| r.first = both;
@@ -1466,6 +1472,10 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
         if (empty_return(b, ret, n.span)) |ok| return st(b, n.span, .{ .return_ = .{ .value = ok } });
         if (ret.data != .void_ and !is_err(ret))
             rep(b, "S002", n.span, $"'{func.display}' returns {tname(b, ret)}; 'return' needs a value");
+        return st(b, n.span, .{ .return_ = .{ .value = null } });
+    }
+    if (is_err(ret) and branches_literal(v)) { // 返回类型没认出来（报过了）：两支字面量落不到哪去，不跟着报
+        skip_expr(b, v);
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
     if (ret.data == .void_) { // return f();（f 也是 void，同 Zig、C++）：先算它再返回

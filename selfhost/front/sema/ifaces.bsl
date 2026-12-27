@@ -829,6 +829,15 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         v = coerce(hb, v, bytes_t);
         t = v.ty;
     }
+    // {e.l}，e.l 是 *Expr、Expr 写了 format：和 e.l.format(w) 一样穿过指针（2026-12-26；树形的东西的 format 里都是这么写）
+    if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.named() != null) {
+        const of = t.data.pointer.elem;
+        named_ready(b.x.c.w, of);
+        if (method_of(b.x.c.w, of, "format") != null) {
+            v = mk(hb, of, at, .{ .deref = v });
+            t = of;
+        }
+    }
     // 写了 format 的类型自己解释格式（math.IntBig 的 {n:x}、{r:.10}）：这里不查进制和精度
     var custom = false;
     if (t.named() != null) {
@@ -955,6 +964,14 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         const src = hb.x.c.src().text;
         if ((at.end as usize) < src.len and at.end > at.begin and src[at.end] == '}')
             hb.x.c.guess("write ':?' ('null' or the value)", hb.at(.{ .begin = at.end, .end = at.end }), ":?");
+        return;
+    }
+    if (f == null and t.data == .pointer and !t.data.pointer.many) { // 指着数的：打它指着的
+        rep(
+            hb, "S002", at,
+            $"can't format {tname(b, t)} in a string: it's a pointer, what it points at is '{{p.*}}' (or write ':?')"
+        );
+        hb.x.c.guess("write '.*'", hb.at(.{ .begin = at.end, .end = at.end }), ".*");
         return;
     }
     if (f == null) {
