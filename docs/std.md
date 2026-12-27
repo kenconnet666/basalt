@@ -723,6 +723,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   （`$XDG_DATA_HOME/Trash/files`，`info` 里先记从哪来、几时删的，同名的加序号）；macOS 挪进 `~/.Trash`。path 要绝对路径；
   做不到的（没有家目录、不在同一个盘、没有回收站）是 `error.unsupported`，调用方决定要不要永久删。真进 Windows 回收站的测试标了 `.slow`。
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
+  `List`、`RawList` 就是数组（2026-12-27）：配置的结构体里能直接放它们，读进来的元素从给的分配器要内存；以前写成 `{"items": …}`、`List` 说读不了 `Allocator`。
   联合（第十三批）：默认不带标签——写只写载荷，读按声明的先后挨个试、第一个读得成的（同 serde 的 untagged）；类型写了 `pub fn json_tag() []const u8` 时带标签（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。读字符串有 SIMD 的快速路径（一次看一个向量寄存器的字节：AVX2 32 个、SSE / NEON 16 个，13 MB 都是字符串的数组 43 ms → 13 ms）。
   `jsonc = true` 时认 `//` 和 `/* */` 注释、数组和对象最后多一个逗号（package.jsonc、VS Code 的设置这种；C++ 引擎的 `core/data/jsonc` 移植过来要的就是这一块——
   按类型读、出错的路径和行列 `parse_diag` 本来就有；用例 `run/json_jsonc`）。

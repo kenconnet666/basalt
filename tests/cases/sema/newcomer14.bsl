@@ -46,3 +46,15 @@ fn forgot_dollar(c: Cell, x: f32) void {
     io.println("x = {x:.2}"); // #error(S118): this text has '{x:.2}' in it, and 'x' is a variable here
     io.println("{ x: 1 } {y.z} {c.}"); // 不是：花括号里有空格、没有这个名字、没写完
 }
+
+const Todo = struct {
+    items: RawList(u32) = .{},
+
+    fn add(self: Todo, a: mem.Allocator, x: u32) void {
+        self.items.push(a, x); // #error(S009): 'push' changes a part of self, and 'self: Todo' is a copy of the caller's: write 'self: *Todo'
+    }
+};
+
+fn fill(a: mem.Allocator, xs: RawList(u32)) void {
+    xs.push(a, 1); // #error(S009): and 'xs' is a parameter, a copy: take a pointer ('xs: *RawList(u32)'), or copy it into a 'var'
+}

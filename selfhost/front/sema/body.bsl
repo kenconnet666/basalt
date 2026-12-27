@@ -2187,7 +2187,8 @@ pub fn loop_item(c: *const Checker, at: Span) bool {
     return before == "for" or before.starts_with("for ");
 }
 
-fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
+// 这个位置最外面是哪个变量：todo.items[0].done 的 todo（经过指针、切片的不算：改的不是它自己）
+pub fn root_of(lhs: *hir.Expr) *hir.Expr {
     var root = lhs;
     while (true) {
         root = switch (root.data) {
@@ -2199,6 +2200,11 @@ fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
             else => break,
         };
     }
+    return root;
+}
+
+fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
+    const root = root_of(lhs);
     if (root.data == .local and !root.data.local.is_mut and !root.data.local.hidden) {
         const l = root.data.local;
         const c = b.x.c;

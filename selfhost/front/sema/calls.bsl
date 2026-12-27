@@ -501,6 +501,21 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
             );
             return null;
         }
+        const root = root_of(base);
+        if (root.data == .local and root.data.local.is_param) { // fn add(self: Todo, …) { self.items.push(x); }：参数是一份拷贝
+            const l = root.data.local;
+            const own = tname(b, l.ty);
+            if (l.name == "self")
+                rep(
+                    b, "S009", at,
+                    $"'{what}' changes a part of self, and 'self: {own}' is a copy of the caller's: write 'self: *{own}'"
+                )
+            else rep(
+                b, "S009", at,
+                $"'{what}' changes what it's called on (takes *{shown}), and '{l.name}' is a parameter, a copy: take a pointer ('{l.name}: *{own}'), or copy it into a 'var'"
+            );
+            return null;
+        }
         rep(b, "S009", at, $"'{what}' changes self (takes *{shown}); declare the variable with 'var'");
         return null;
     }

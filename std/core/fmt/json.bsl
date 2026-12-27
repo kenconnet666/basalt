@@ -13,6 +13,8 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
 json.Raw 原样留下一个值的文字（先解析外层、知道类型以后再 json.parse 里面那段；写的时候原样写出去）。
 选项（Options，读写共用；第十三批，LSP 要的）：case = .camel 时字段 text_document 对应键 "textDocument"；enums = .numbers 时枚举写成它的值
 （读时数和成员名都认）；omit_null 时写结构体跳过是 null 的可选字段（写用 write_with(w, v, opts)）。
+List、RawList 就是数组（读进来的元素从给的分配器要内存），嵌在结构体里也一样。
+
 联合（第十三批改的）：默认不带标签——写的时候只写载荷（没有载荷的变体写 null），读的时候按声明的先后挨个试、第一个读得成的就是
 （同 serde 的 untagged；对象当载荷的变体字段要能区分开，不然前面的先接住）。类型写了 pub fn json_tag() []const u8 { return "type"; } 时带标签
 （同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
@@ -514,6 +516,32 @@ fn float_value(p: *Parser, tok: []const u8) !Value {
     return .{ .float = fmt.parse_float(f64, tok) catch return p.fail(error.invalid_number) };
 }
 
+// List、RawList 这样把元素放在 items（一段切片）里、能 push 的：JSON 里就是一个数组，不是 {"items": …}
+fn is_list(T: type) bool {
+    if (#type_kind(T) != .struct_ or !#has_method(T, "push")) return false;
+    for f in #fields(T) { if (f.name == "items") return #type_kind(f.type) == .slice; }
+    return false;
+}
+
+fn ItemsOf(T: type) type {
+    for f in #fields(T) { if (f.name == "items") return f.type; }
+    unreachable;
+}
+
+// 读进一个 List / RawList：元素从 p.a 要内存
+fn read_list(T: type, p: *Parser) !T {
+    const xs = try value(ItemsOf(T), p);
+    defer mem.free(p.a, xs);
+    if (comptime #has_method(T, "init")) {
+        var out = T.init(p.a);
+        out.append_slice(xs);
+        return out;
+    }
+    var out: T = .{};
+    out.append_slice(p.a, xs);
+    return out;
+}
+
 // 一个值按 T 解析（按类型分开写成 if / else if 的一串：条件编译期就知道，只查走得到的那支，最后的 else 是不支持的类型）
 fn value(T: type, p: *Parser) !T {
     if (comptime #has_method(T, "json_parse")) {
@@ -602,6 +630,8 @@ fn value(T: type, p: *Parser) !T {
             if (s == m.name) return m.value as T;
         }
         return p.fail(error.wrong_type);
+    } else if (comptime is_list(T)) {
+        return read_list(T, p);
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
         var seen: [#fields(T).len]bool = undefined;
@@ -782,6 +812,8 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
             try write_with(w, x, opts);
         }
         return w.write("]");
+    } else if (comptime is_list(T)) {
+        return write_with(w, v.items, opts);
     } else if (#type_kind(T) == .struct_) {
         try w.write("{");
         try write_fields(w, v, opts, true);
@@ -832,6 +864,7 @@ fn fingerprint(v: $T, opts: Options) !u64 {
     return f.sum;
 }
 
+@allow(.deinit) // usual 是字段的默认值，编译期的常量，没有要放的
 fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
     var first = first_in;
     for f in #fields(T) {
@@ -1490,4 +1523,26 @@ test "omit_default：和默认值一样的字段不写（没有默认值的照�
         \\  }
         \\]
     );
+}
+
+test const Cart = struct { name: []const u8, items: collections.List(Spot), marks: collections.RawList(u32) = .{} };
+
+test "List、RawList 是数组：写得出、读得回，嵌着也行；空的是 []" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const got = try parse(
+        Cart,
+        arena.allocator(),
+        "{\"name\":\"x\",\"items\":[{\"name\":\"a\"},{\"name\":\"b\",\"size\":3}],\"marks\":[7,8,9]}",
+        .{}
+    );
+    try #expect(got.items.len() == 2 and got.items.items[1].size == 3 and got.marks.items[2] == 9);
+    const text = try pretty(arena.allocator(), got, 0, .{ .omit_default = true });
+    try #expect(text.contains("\"items\": [") and text.contains("\"marks\": [7, 8, 9]"));
+    var one = try parse(collections.List(u32), a, "[1, 2, 3]", .{});
+    defer one.deinit();
+    one.push(4);
+    try #expect(one.items.eql(&.{ 1, 2, 3, 4 }));
+    try #expect(try pretty(arena.allocator(), collections.RawList(u8){}, 0) == "\"\"");
 }
