@@ -52,6 +52,10 @@ const Request = struct {
                 self.opts.output = rest[i];
             } else if (!x.starts_with("-")) {
                 if (self.input) |first| {
+                    if (self.verb == .run) { // basalt run x.bsl 甲 乙：文件后面头一个不是选项的起，都是程序的参数（同 go run）
+                        self.pass.append_slice(self.a, rest[i..]);
+                        break;
+                    }
                     if (self.verb != .test and self.verb != .check) {
                         log.err($"more than one file: {first} and {x} ('test' and 'check' take several)");
                         return false;
@@ -363,6 +367,20 @@ fn program(q: *const Request, r: build.Result) u8 {
     };
     if (q.opts.coverage) io.eprint(build.coverage_report(al, r));
     return code;
+}
+
+test "run 后面的参数：文件之后头一个不是选项的起，都给程序；-- 后面的也是" {
+    const a = testing.allocator();
+    var r = Request{ .a, .verb = .run, .opts = .{} };
+    defer r.deinit();
+    try #expect(r.parse(&.{ "x.bsl", "out/cut", "film", "--fast" }));
+    try #expect(r.input.! == "x.bsl" and r.pass.items.len == 3 and r.pass.items[2] == "--fast");
+    var q = Request{ .a, .verb = .run, .opts = .{} };
+    defer q.deinit();
+    try #expect(q.parse(&.{ "x.bsl", "--", "-n" }) and q.pass.items.len == 1);
+    var t = Request{ .a, .verb = .check, .opts = .{} };
+    defer t.deinit();
+    try #expect(t.parse(&.{ "a.bsl", "b.bsl" }) and t.more.items.len == 1);
 }
 
 test "不认识的开关：照别的工具链写的，说这里怎么写；只对有这回事的命令说" {

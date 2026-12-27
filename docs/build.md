@@ -285,7 +285,7 @@ bench "解析一万个数" {
 | 命令 | 做什么 |
 |---|---|
 | `basalt build` | 编根包，出可执行文件或库，标准输出打产物的路径；`--tests` 只编测试程序不跑（编辑器里调试测试用）；`--release --remarks` 打出优化备注（内联、向量化、循环展开做了 / 没做什么、为什么，位置在 `.bsl`，只有用户自己的包里的；llvm.md 第 5 节） |
-| `basalt run [x.bsl] [-- 参数]` | 编完就跑；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
+| `basalt run [x.bsl] [参数]` | 编完就跑，文件后面的参数交给程序（同 `go run`；以 `-` 开头的、没写文件的放在 `--` 后面）；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节）；`--minimize` 只精简语料（libFuzzer 的 `-merge`） |
 | `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 和 macOS ARM64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。路径是已经编好的带符号程序（PE、ELF、Mach-O）时直接打开它，不编（`--exe` 是不看开头、一律当程序）。 |
