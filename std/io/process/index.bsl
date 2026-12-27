@@ -83,6 +83,7 @@ pub const Child = struct {
     }
 
     // 等它结束，返回退出码；先关掉 stdin 的管道；stdout / stderr 的管道要自己关（读完以后）
+    @also_called("join", "wait_for_exit")
     pub fn wait(self: *Child, io: Io) u32 {
         if (self.stdin) |f| {
             io.close(f);
@@ -92,6 +93,7 @@ pub const Child = struct {
     }
 
     // 不等：结束了给退出码（句柄收掉了，之后不再 wait），还在跑是 null（同 Rust 的 try_wait）；stdin 的管道照旧归调用方
+    @also_called("poll")
     pub fn try_wait(self: *Child) ?u32 {
         return os_try_wait(self);
     }
@@ -102,12 +104,14 @@ pub const Child = struct {
     }
 
     // 结束它和它起的进程（不等：之后还要 wait 收尾）
+    @also_called("terminate", "stop")
     pub fn kill(self: *Child, io: Io) void {
         io.process_kill(self);
     }
 };
 
 // 起一个子进程
+@also_called("start", "popen", "create_process")
 pub fn spawn(io: Io, cmd: Command) !Child {
     return io.process_spawn(&cmd);
 }
@@ -143,6 +147,7 @@ pub const Output = struct {
 };
 
 // 起一个子进程、收齐它的标准输出和标准错误（两个管道一起读：一个满了不会卡住另一个）、等它结束
+@also_called("exec", "system", "check_output", "output")
 pub fn run(io: Io, a: mem.Allocator, cmd: Command) !Output {
     return run_with(io, a, cmd, .{});
 }
@@ -244,6 +249,7 @@ pub const Args = struct {
 
 // 这个进程的命令行参数（UTF-8）。Windows 把 GetCommandLineW 按 MSVC 运行时的规矩分开（和 spawn 拼的正好反过来；
 // 不用 CommandLineToArgvW：它在 shell32 里，链接了每个程序启动时都要载）；Linux 是 main 拿到的 argv
+@also_called("argv", "get_args", "command_line", "args_alloc")
 pub fn args(a: mem.Allocator) !Args {
     return os_args(a);
 }
@@ -362,23 +368,26 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) !Args {
 }
 
 // 当前目录（新分配的一份，用完 mem.free；分隔符是系统的）
+@also_called("getcwd", "get_cwd", "current_dir", "current_directory")
 pub fn cwd(a: mem.Allocator) ![]u8 {
     return os_cwd(a);
 }
 
 // 换这个进程的当前目录（整个进程的：别的线程同时按相对路径开文件时不安全，同 C 的 chdir）；不是文件夹、没有都是 not_found
+@also_called("chdir", "set_current_dir", "change_dir")
 pub fn set_cwd(path: []const u8) !void {
     return os_set_cwd(path);
 }
 
 // 放临时文件的文件夹（新分配的一份，用完 mem.free；同 Go 的 os.TempDir、Rust 的 env::temp_dir，2026-12-13 从编译器的测试里收拢来的）：
 // Windows 的 GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后，去掉结尾的 \）；别的系统看 TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
+@also_called("tmpdir", "temp_path", "get_temp_path")
 pub fn temp_dir(a: mem.Allocator) ![]u8 {
     return os_temp_dir(a);
 }
 
-// 正在跑的这个程序的可执行文件的全路径（新分配的一份，用完 mem.free；同 Zig 的 selfExePath）：Windows 的 GetModuleFileNameW、
 // 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
+@also_called("which", "look_path", "find_executable")
 pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) !?[]u8 {
     const all = (try env_var(a, "PATH")) ?? return null;
     defer mem.free(a, all);
@@ -392,13 +401,22 @@ pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) !?[]u8 {
     return null;
 }
 
+// 正在跑的这个程序的可执行文件的全路径（新分配的一份，用完 mem.free；同 Zig 的 selfExePath）：Windows 的 GetModuleFileNameW、
 // Linux 读 /proc/self/exe 这个链接。找放在程序旁边的文件（库、配置）用；拿不到是 null
+@also_called("current_exe", "executable", "self_exe_path")
 pub fn exe_path(a: mem.Allocator) !?[]u8 {
     return os_exe_path(a);
 }
 
+// 正在跑的这个进程的号（日志里、锁文件里写着是谁）；WASI 没有进程，总是 1
+@also_called("pid", "getpid", "get_pid", "current_id")
+pub fn id() u32 {
+    return os_id();
+}
+
 // 结束整个进程、退出码是 code（C 的 exit：atexit 登记的和 C 的缓冲照常收尾；不会返回调用方继续清理，同 Zig 的 process.exit）
 // main 只能是 void / !void：要别的退出码就收尾以后调它
+@also_called("quit", "terminate", "abort")
 pub fn exit(code: u8) noreturn {
     c_exit(code as i32);
 }
@@ -505,6 +523,7 @@ pub fn env_block(a: mem.Allocator, changes: []const EnvVar, out: *RawList(u16)) 
 }
 
 // 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。只想给某个子进程的用 Command.env。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
+@also_called("setenv", "putenv", "set_var")
 pub fn set_env(name: []const u8, value: ?[]const u8) !void {
     if (!valid_env_name(name)) return error.invalid_argument;
     if (value != null) {

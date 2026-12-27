@@ -39,7 +39,7 @@ pub fn main() void {
     _ = (count + 1) * pay; // #error(S002): (convert the integer: '(count + 1) as f64')
     _ = io.read_file(a, "x"); // #error(S010): its parameters are (io, a, path); 'io' says how it waits: pass 'io.blocking()' first
     _ = process.env("PATH"); // #error(S012): an environment variable is 'process.env_var(a, "PATH")'
-    io.delete_file("x"); // #error(S012): work on files is a method of an Io: 'io.blocking().delete(path)'
+    io.delete_file("x"); // #error(S012): module 'io' has no 'delete_file': it's a method of Io: 'io.blocking().delete(…)'
     _ = random.init(1); // #error(S012): 'random.Random.init(seed)' makes one
     var re = regex.compile(a, "x") catch return;
     defer re.deinit();

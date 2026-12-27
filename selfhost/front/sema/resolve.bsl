@@ -269,6 +269,8 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                     );
             } else if (unexported_module(m, name)) |how| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
+            } else if (spelling.method_of_export(m, name, true)) |how| { // fs.mkdir：Io 的 make_dir
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
             } else if (spelling.limit_elsewhere(name, .module)) |how| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}")); // math.maxInt(u8)
             } else if (mod.ends_with("ascii") and like.len == 0 and spelling.ascii_name(name) != null) { // ascii.isWhitespace
@@ -290,6 +292,8 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                     const write = fmt.alloc_print(m.al(), $"#{own}");
                     m.fix(fmt.alloc_print(m.al(), $"write '{write}'"), whole, write);
                 }
+            } else if (spelling.method_of_export(m, name, false)) |how| { // time.parse：DateTime.parse
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
             } else if (like.len == 0 and m.src().prefix.starts_with("std") and spelling.type_from_std(name) != null) { // import std.core.collections.{HashSet}
                 const other = spelling.type_from_std(name).!;
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {other.how}"));

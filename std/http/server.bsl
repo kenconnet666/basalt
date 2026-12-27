@@ -119,17 +119,20 @@ pub const Request = struct {
     }
 
     /// 叫 name 的头字段（不分大小写）；没有是 null
+    @also_called("get_header")
     pub fn header(self: *const Request, name: []const u8) ?[]const u8 {
         return self.head.get(name);
     }
 
     /// 路径（问号前面的），原样：%20 这种没有解
+    @also_called("url", "uri")
     pub fn path(self: *const Request) []const u8 {
         const t = self.head.target;
         return if (t.index_of_byte('?')) |i| t[0..i] else t;
     }
 
     /// 查询里叫 name 的那一项，%xx 和 + 解好（从 a 分配）；没有是 null
+    @also_called("query_param", "get_query", "param", "search_param")
     pub fn query(self: *const Request, a: mem.Allocator, name: []const u8) !?[]u8 {
         const t = self.head.target;
         const from = t.index_of_byte('?') ?? return null;
@@ -143,6 +146,7 @@ pub const Request = struct {
 
     /// 正文当 JSON 读成 T（字从 a 分配）；超过 limit 是 body_too_large，写得不对是 bad_request。
     /// 这两种处理函数照样往外抛就行：serve 回 413、400，400 的正文说是哪个字段、哪一行
+    @also_called("json", "body_json", "parse_json", "get_json")
     pub fn read_json(self: *Request, T: type, a: mem.Allocator, limit: usize) !T {
         const body = try self.read_all(a, limit);
         defer mem.free(a, body);
@@ -154,14 +158,17 @@ pub const Request = struct {
     }
 
     /// 回一段文字、一页 HTML、一个 JSON
+    @also_called("text", "send_text", "write_text")
     pub fn respond_text(self: *Request, status: u16, s: []const u8) !void {
         return self.respond(status, &.{.{ .name = "Content-Type", .value = "text/plain; charset=utf-8" }}, s);
     }
 
+    @also_called("send_html", "write_html", "render")
     pub fn respond_html(self: *Request, status: u16, s: []const u8) !void {
         return self.respond(status, &.{.{ .name = "Content-Type", .value = "text/html; charset=utf-8" }}, s);
     }
 
+    @also_called("send_json", "write_json", "reply_json")
     pub fn respond_json(self: *Request, status: u16, v: $T) !void {
         const a = self.srv.a;
         var out: RawList(u8) = .{};
@@ -182,6 +189,7 @@ pub const Request = struct {
     }
 
     // 正文全读进来（超过 limit 是 body_too_large）
+    @also_called("read_body", "body_text")
     pub fn read_all(self: *Request, a: mem.Allocator, limit: usize) ![]u8 {
         self.send_continue() catch return error.write_failed;
         return self.body.read_all(a, limit);
@@ -195,6 +203,7 @@ pub const Request = struct {
     }
 
     // 回一个整个的响应（自动加 Date、Content-Length；HEAD 只回头）
+    @also_called("reply", "send", "send_response")
     pub fn respond(self: *Request, status: u16, headers: []const Header, data: []const u8) !void {
         try self.start(status, headers, if (status_has_body(status)) .length else .none, data.len);
         if (status_has_body(status) and self.head.method != .head)
@@ -203,6 +212,7 @@ pub const Request = struct {
     }
 
     // 回响应头，正文边写边发：HTTP/1.1 分块、1.0 写完关连接；写完调 finish（不调的话 next 替它调）
+    @also_called("send_stream", "start_stream")
     pub fn respond_stream(self: *Request, status: u16, headers: []const Header) !*BodyWriter {
         const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none
             else if (self.head.version == .http11) .chunked
@@ -254,6 +264,7 @@ pub const Request = struct {
 
     // 升级成 WebSocket（RFC 6455 第 4.2 节）：查握手、回 101（protocol 是选中的子协议）；之后这个连接归 WebSocket，next 给 null。
     // 不是合法的握手：回 400（版本不对回 426 带上 13）、报 bad_header
+    @also_called("upgrade", "accept_websocket")
     pub fn websocket(self: *Request, protocol: ?[]const u8) !WebSocket {
         if (!self.is_websocket() or self.responded) {
             try self.respond(400, &.{}, "");

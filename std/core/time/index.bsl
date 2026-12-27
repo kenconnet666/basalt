@@ -19,21 +19,27 @@ pub const Duration = struct {
     pub fn from_ns(n: u64) Duration {
         return .{ .ns = n };
     }
+    @also_called("milliseconds", "from_millis")
     pub fn from_ms(n: u64) Duration {
         return .{ .ns = n *| 1000000 };
     }
+    @also_called("seconds", "from_seconds")
     pub fn from_secs(n: u64) Duration {
         return .{ .ns = n *| 1000000000 };
     }
+    @also_called("microseconds", "micros", "as_micros")
     pub fn us(self: Duration) u64 {
         return self.ns / 1000;
     }
+    @also_called("milliseconds", "millis", "as_millis", "to_ms", "total_milliseconds")
     pub fn ms(self: Duration) u64 {
         return self.ns / 1000000;
     }
+    @also_called("seconds", "as_secs", "as_seconds", "as_secs_f64", "total_seconds", "to_seconds")
     pub fn secs(self: Duration) f64 {
         return (self.ns as f64) / 1000000000.0;
     }
+    @also_called("plus")
     pub fn add(self: Duration, o: Duration) Duration {
         return .{ .ns = self.ns +| o.ns };
     }
@@ -72,9 +78,11 @@ pub const Instant = struct {
         return .{ .ns = monotonic_ns() };
     }
     // 从 earlier 到 self 过了多久（earlier 更晚时是 0）
+    @also_called("duration_since")
     pub fn since(self: Instant, earlier: Instant) Duration {
         return .{ .ns = if (self.ns > earlier.ns) self.ns - earlier.ns else 0 };
     }
+    @also_called("read", "lap")
     pub fn elapsed(self: Instant) Duration {
         return Instant.now().since(self);
     }
@@ -92,17 +100,20 @@ pub const DateTime = struct {
     second: u8,
     offset: i32 = 0, // 比 UTC 早几秒（东八区是 28800）；上面几个是这个偏移下的
 
+    @also_called("utc_now", "utcnow")
     pub fn now_utc() DateTime {
         return DateTime.from_unix(unix_now());
     }
 
     // 现在的本地时间（偏移按系统的时区设置，含夏令时）
+    @also_called("now")
     pub fn now_local() DateTime {
         const t = unix_now();
         return DateTime.from_unix(t).in_offset(local_offset(t));
     }
 
     // Unix 时间（1970-01-01 起的秒，可以是负的）→ UTC 的日历时间（Howard Hinnant 的 civil_from_days）
+    @also_called("from_timestamp")
     pub fn from_unix(t: i64) DateTime {
         const days = floor_div(t, 86400);
         const secs = t - days * 86400;
@@ -126,6 +137,7 @@ pub const DateTime = struct {
     }
 
     // → Unix 时间（days_from_civil，减去偏移）
+    @also_called("timestamp", "unix")
     pub fn to_unix(self: DateTime) i64 {
         const y = (self.year as i64) - (if (self.month <= 2) 1 else 0) as i64;
         const era = floor_div(y, 400);
@@ -186,6 +198,7 @@ pub const DateTime = struct {
     }
 
     /// 到 later 过了几秒（later 在前面时是负的）
+    @also_called("diff")
     pub fn seconds_until(self: DateTime, later: DateTime) i64 {
         return later.to_unix() - self.to_unix();
     }
@@ -207,6 +220,7 @@ pub const DateTime = struct {
 
     // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
     // 日期之间的 T 也认空格；偏移写 ±HH:MM 或 ±HH（PG 的）。月日时分秒超范围、格式不对是 error.syntax
+    @also_called("strptime", "from_iso_format")
     pub fn parse(s: []const u8) !DateTime {
         var p = DateParser{ .s };
         var d = DateTime{ .year = 0, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };
@@ -256,6 +270,7 @@ pub const DateTime = struct {
     }
 
     /// 按格式写成文字：`try t.to_text(a, "yyyy-MM-dd HH:mm")`、"yyyy年MM月dd日"；写的是它自己的墙上时间（不换时区）。格式见 DatePart
+    @also_called("strftime", "to_string")
     pub fn to_text(self: DateTime, a: mem.Allocator, pattern: []const u8) ![]const u8 {
         return text_of(a, self, pattern, true);
     }
@@ -394,6 +409,7 @@ pub const Date = struct {
         return (self.to_days() - Date{ .year = self.year, .month = 1, .day = 1 }.to_days() + 1) as u16;
     }
 
+    @also_called("today", "now")
     pub fn today_utc() Date {
         return Date.from_days(floor_div(unix_now(), 86400));
     }

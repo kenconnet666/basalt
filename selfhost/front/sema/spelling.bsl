@@ -317,7 +317,10 @@ pub fn declared_note(b: *Body, d: *const ast.FnDecl, unit: u32) void {
 /// 接口的值、接口名后面的 .name：它要的方法
 pub fn of_interface(it: *const InterfaceInfo, name: []const u8) []const u8 {
     var n = near(name);
-    for m in it.methods.items { n.offer(m.name); }
+    for m in it.methods.items {
+        if (called(m.decl.attrs, name)) return m.name;
+        n.offer(m.name);
+    }
     return n.pick();
 }
 
@@ -379,14 +382,81 @@ fn exported_as(m: *Checker, name: []const u8) ?[]const u8 {
     defer from.deinit(m.w.a);
     resolve.exporting(m.w, m.unit, &from);
     for i in from.items {
-        const own = &m.w.mods[i];
-        var it = own.syms.iter();
-        while (it.next()) |e| {
-            const s = &own.symbols.items[e.value];
-            if (s.is_pub and called(declared_attrs(s.decl), name)) return e.key;
+        for *s in m.w.mods[i].symbols.items { // 照声明的先后，不走名字表：几个都合适时每次给同一个
+            if (s.is_pub and called(declared_attrs(declared(m.w, s).decl), name)) return s.name;
         }
     }
     return null;
+}
+
+/// 模块 m 没有 name，它导出的某个类型有这个方法（fs.mkdir 对 Io 的 make_dir，按登记的叫法认；time.parse 对 DateTime.parse）：
+/// 说在谁身上、怎么调；没有是 null。只看声明的写法，不解析。sure：只要有把握的——登记过这个叫法的、那个类型的值现成拿得到的；
+/// 碰巧同名的（math.sqrt 对 Complex.sqrt）让内建先说
+pub fn method_of_export(m: *Checker, name: []const u8, sure: bool) ?[]const u8 {
+    if (name in .{ "init", "deinit", "format", "hash" } or exported_as(m, name) != null)
+        return null; // 哪个类型都有的说不出是谁；有登记着这个叫法的函数：说那个
+    var from: RawList(u32) = .{};
+    defer from.deinit(m.w.a);
+    resolve.exporting(m.w, m.unit, &from);
+    const prefix = m.src().prefix;
+    const mod = if (prefix.last_index_of(".")) |k| prefix[k + 1 ..] else prefix;
+    for on_type in [_]bool{ false, true } { for i in from.items { // 对着一个值调的在前
+        for *s in m.w.mods[i].symbols.items { // 照声明的先后，不走名字表：几个都合适时每次给同一个
+            if (!s.is_pub) continue;
+            const decl = declared(m.w, s).decl ?? continue;
+            const d = method_named(decl, name, on_type) ?? continue;
+            const maker = if (on_type) null else made_by(m.w, from.items, s.name);
+            if (sure and maker == null and d.name == name) continue;
+            if (on_type) return fmt.alloc_print(m.al(), $"it's a function of {s.name}: '{mod}.{s.name}.{d.name}(…)'");
+            return if (maker) |f|
+                fmt.alloc_print(m.al(), $"it's a method of {s.name}: '{mod}.{f}().{d.name}(…)'")
+                else fmt.alloc_print(m.al(), $"it's a method of {s.name}, called on one: 'x.{d.name}(…)'");
+        }
+    } }
+    return null;
+}
+
+// 这几个模块里不带参数、直接给一个 ty 的函数（blocking() Io）；没有是 null
+fn made_by(w: *checker.World, units: []const u32, ty: []const u8) ?[]const u8 {
+    for i in units {
+        for *s in w.mods[i].symbols.items {
+            const decl = if (s.is_pub) declared(w, s).decl ?? continue else continue;
+            if (decl.data != .fn_decl or decl.data.fn_decl.params.len != 0) continue;
+            const ret = decl.data.fn_decl.ret ?? continue;
+            if (ret.data == .ident and ret.data.ident == ty) return s.name;
+        }
+    }
+    return null;
+}
+
+// 类型的声明 decl（const X = struct { … }、interface { … }）里叫 name、或者登记了别处叫 name 的方法；on_type：不收 self 的那些
+fn method_named(decl: *const ast.Node, name: []const u8, on_type: bool) ?*const ast.FnDecl {
+    if (decl.data != .var_decl) return null;
+    const v = decl.data.var_decl;
+    const value = v.value ?? return null;
+    const inside = switch (value.data) {
+        .interface_type => |x| x.methods,
+        .container_type => |x| x.decls,
+        else => return null
+    };
+    for n in inside {
+        if (n.data != .fn_decl) continue;
+        const d = n.data.fn_decl;
+        if ((d.name == name or called(d.attrs, name)) and ast.receives(d, v.name) != on_type
+            and (d.is_pub or value.data == .interface_type)) return d;
+    }
+    return null;
+}
+
+// pub import .serve.{serve} 转出来的：走到真正的声明。只看名字，不解析；转了好几道的也走到底，找不到的停在半路
+fn declared(w: *checker.World, s0: *const Symbol) *const Symbol {
+    var s = s0;
+    for _ in [0..8) {
+        if (s.kind != .alias or s.unit == checker.no_unit) break;
+        const m = &w.mods[s.unit];
+        s = &m.symbols.items[m.syms.get(if (s.member.len != 0) s.member else s.name) ?? break];
+    }
+    return s;
 }
 
 /// 函数、全局的声明上写着的属性
@@ -523,13 +593,8 @@ const module_ways = [_]ModuleWay{
         .how = "a file is opened by an Io: 'io.blocking().open(path, .{})' to read, '.{ .write = true, .create = true, .truncate = true }' to write a new one; whole files are 'io.read_file' and 'io.write_file'"
     },
     .{
-        .module = "io",
-        .names = &.{
-            "delete_file", "remove_file", "unlink", "remove", "delete", "rename", "move", "mkdir", "make_dir",
-            "create_dir", "stat",
-            "copy_file", "list_dir", "read_dir"
-        },
-        .how = "work on files is a method of an Io: 'io.blocking().delete(path)', '.rename(from, to)', '.make_path(path)', '.stat(path)', '.read_dir(a, path)'"
+        .module = "fs", .names = &.{ "append", "append_file", "append_to_file", "open_append" },
+        .how = "writing at the end is a way of opening: 'const f = try io.blocking().open(path, .{ .read = false, .write = true, .create = true, .append = true });', then 'try f.print(io.blocking(), $\"…\\n\")'"
     },
     .{
         .module = "fs",

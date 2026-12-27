@@ -141,6 +141,10 @@ fn long_form(w: []u16, out: *[1024]u16) []const u16 {
     return out[0..n];
 }
 
+pub fn os_id() u32 {
+    return GetCurrentProcessId();
+}
+
 pub fn os_set_cwd(path: []const u8) !void {
     const a = heap.gpa();
     var w: RawList(u16) = .{};

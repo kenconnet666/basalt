@@ -63,6 +63,7 @@ pub const File = struct {
     }
 
     /// 写一段带插值的文字：try f.print(io, $"{n} done\n");（一次的缓冲在栈上，写完就出去）
+    @also_called("println", "printf")
     pub fn print(self: File, io: Io, s: fmt.Interp) !void {
         var buf: [1024]u8 = undefined;
         var out = self.writer(io, &buf);
@@ -80,6 +81,7 @@ pub const File = struct {
         return io.read(self, buf);
     }
 
+    @also_called("write")
     pub fn write_all(self: File, io: Io, data: []const u8) !void {
         var done: usize = 0;
         while (done < data.len) done += (try io.write(self, data[done..]));
@@ -199,36 +201,43 @@ pub const Io = interface {
     // ---- 没有异步的系统接口的几样：接口的方法，默认事件版交给常驻线程（run_blocking）、阻塞版就地做；
     // io.SimIo 换成内存里的文件系统（所以要经接口，不直接调系统）
 
+    @also_called("metadata", "file_info", "lstat")
     fn stat(self: *Self, path: []const u8) !Stat {
         return run_blocking(self as Io, stat_path, .{path});
     }
 
     // 删文件或空目录（目录不空是 not_empty）
+    @also_called("unlink", "remove", "remove_file", "delete_file", "rmdir", "remove_dir")
     fn delete(self: *Self, path: []const u8) !void {
         return run_blocking(self as Io, delete_path, .{path});
     }
 
     // 修改时间改成现在（不改内容；按用到的先后清缓存的那类用）
+    @also_called("utime")
     fn touch(self: *Self, path: []const u8) !void {
         return run_blocking(self as Io, touch_path, .{path});
     }
 
     // 改名（目标已经有了就换掉）
+    @also_called("move", "replace")
     fn rename(self: *Self, from: []const u8, to: []const u8) !void {
         return run_blocking(self as Io, rename_path, .{ from, to });
     }
 
+    @also_called("mkdir", "create_dir")
     fn make_dir(self: *Self, path: []const u8) !void {
         return run_blocking(self as Io, make_dir_path, .{path});
     }
 
     // 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
+    @also_called("listdir", "list_dir", "scandir", "readdir")
     fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) ![]DirEntry {
         return run_blocking(self as Io, read_dir_path, .{ a, path });
     }
 
     // 路径实际指到哪：符号链接、Windows 的联接走到头，. 和 .. 去掉，分隔符是 /；从 a 分配。路径不在是 error.not_found。
     // 判断两个路径是不是同一个文件、同一个文件夹用（io.path.absolute 只按文字规整）
+    @also_called("canonicalize", "resolve")
     fn real_path(self: *Self, a: mem.Allocator, path: []const u8) ![]u8 {
         return run_blocking(self as Io, real_path_of, .{ a, path });
     }
@@ -245,6 +254,7 @@ pub const Io = interface {
     }
 
     // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
+    @also_called("makedirs", "mkdir_all", "create_dir_all")
     pub fn make_path(self: *Self, path: []const u8) !void {
         for i in [0 .. path.len + 1) {
             if (i == 0 or !(i == path.len or path[i] == '/' or path[i] == '\\')) continue;
@@ -256,6 +266,7 @@ pub const Io = interface {
     }
 
     // 删掉整个目录树（文件也行）；不在了不算错（同 rm -rf、Zig 的 deleteTree）。a 只在读目录时临时用
+    @also_called("rmtree", "remove_all", "remove_dir_all")
     pub fn delete_tree(self: *Self, a: mem.Allocator, path: []const u8) !void {
         const entries = self.read_dir(a, path) catch |e| {
             if (e == error.not_found) return;
@@ -484,6 +495,7 @@ const Blocked(F: type, A: type) = struct {
 };
 
 // 整个文件读进来（从 a 分配）
+@also_called("read_to_string", "read_all", "read_text", "read_bytes")
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
     const f = try io.open(path, .{});
     defer io.close(f);
@@ -499,6 +511,7 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
 }
 
 // 写整个文件（没有就建、有就清空）
+@also_called("write_text", "write_bytes")
 pub fn write_file(io: Io, path: []const u8, data: []const u8) !void {
     return write_whole(io, path, data, false);
 }
@@ -507,6 +520,21 @@ fn write_whole(io: Io, path: []const u8, data: []const u8, executable: bool) !vo
     const f = try io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true, .executable });
     defer io.close(f);
     return f.write_all(io, data);
+}
+
+// 拷一个文件（目标没有就建、有就换掉）：一段段地拷，多大的文件都不全读进来
+@also_called("copy", "copyfile", "copy_to")
+pub fn copy_file(io: Io, from: []const u8, to: []const u8) !void {
+    const src = try io.open(from, .{});
+    defer io.close(src);
+    const dest = try io.open(to, .{ .read = false, .write = true, .create = true, .truncate = true });
+    defer io.close(dest);
+    var buf: [65536]u8 = undefined;
+    while (true) {
+        const n = try io.read(src, &buf);
+        if (n == 0) return;
+        try dest.write_all(io, buf[0..n]);
+    }
 }
 
 // 路径在不在 / 是不是目录 / 是不是文件：stat 不出来的都当不在（要分清没有和没权限、读不了的直接用 io.stat）
@@ -946,6 +974,27 @@ pub fn errno() i32 {
 }
 
 import std.core.testing;
+
+test "copy_file：拷大的一段段来，目标有了就换掉；没有的报 not_found" {
+    const a = testing.allocator();
+    const fs = blocking();
+    var dir = try TempDir.create(a, "copy");
+    defer dir.deinit();
+    const from = dir.file(a, "a");
+    defer mem.free(a, from);
+    const to = dir.file(a, "b");
+    defer mem.free(a, to);
+    const big = mem.alloc(a, u8, 200_000); // 比一次拷的多
+    defer mem.free(a, big);
+    for *b, i in big, [0..) { b.* = #trunc(u8, i *% 31); }
+    try write_file(fs, from, big);
+    try write_file(fs, to, "old");
+    try copy_file(fs, from, to);
+    const back = try read_file(fs, a, to);
+    defer mem.free(a, back);
+    try #expect(back == big);
+    try #expect_error(error.not_found, copy_file(fs, "no such file", from));
+}
 
 test "回收站：没有的文件报 not_found，相对路径报 invalid_path（都不碰回收站）" {
     const a = testing.allocator();

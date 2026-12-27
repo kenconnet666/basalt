@@ -101,6 +101,7 @@ pub const Client = struct {
     pool: ?*Pool = null, // 给了就复用连接（keep-alive）；不给是一个请求一个连接
 
     // 发一个请求，返回响应（头读完了，正文还在连接上）；用完 deinit
+    @also_called("request", "post", "put", "patch", "delete", "head", "do", "execute")
     pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions) !*Response {
         var url = try parse_url(url_text);
         var method = opts.method;
@@ -166,6 +167,7 @@ pub const Client = struct {
     }
 
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
+    @also_called("download", "get_text")
     pub fn get(self: *const Client, url: []const u8, limit: usize) ![]u8 {
         const resp = try self.fetch(url, .{});
         defer resp.deinit();
@@ -430,6 +432,7 @@ pub const Response = struct {
     }
 
     // 正文整个读进来（超过 limit 是 body_too_large）
+    @also_called("text", "body", "content", "read_body")
     pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) ![]u8 {
         if (self.decomp == null) return self.body.read_all(a, limit);
         const d = self.decomp.reader();

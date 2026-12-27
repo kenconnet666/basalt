@@ -147,6 +147,10 @@ pub fn os_args(a: mem.Allocator) !Args {
     return .{ .list, .bytes };
 }
 
+pub fn os_id() u32 {
+    return if (posix.wasi) 1 else getpid() as u32;
+}
+
 pub fn os_cwd(a: mem.Allocator) ![]u8 {
     var buf: [4096]u8 = undefined;
     const p = getcwd(&buf, buf.len) ?? return mem.dupe(a, u8, ".");
@@ -495,6 +499,7 @@ extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: i32) i32;
 extern fn unsetenv(name: [*:0]const u8) i32;
 extern fn getenv(name: [*]const u8) ?[*:0]const u8;
 extern fn getcwd(buf: [*]u8, size: usize) ?[*:0]const u8;
+extern fn getpid() i32;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 extern fn bs_rt_args(argc: *i32) ?[*][*:0]const u8;
 

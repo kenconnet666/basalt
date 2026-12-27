@@ -14,7 +14,8 @@ import std.sys;
 
 pub import std.core.io.{Writer, Reader, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter};
 pub import .fs.{
-    Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, read_file, write_file, write_atomic,
+    Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, copy_file, read_file, write_file,
+    write_atomic,
     write_executable, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking
 };
 pub import .fs.{Op, Req, Res, no_offset};
