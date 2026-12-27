@@ -709,7 +709,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
         body.stmts.push(b.al(), st(b, n.span, .{ .break_ = .{ .target = dl } })); // 分支走完：出去
         dl.body = st(b, n.span, .{ .block = body });
         dispatch = st(b, n.span, .{ .while_ = dl });
-        _ = b.loops.pop();
+        b.loops.pop();
     }
     outer.stmts.push(b.al(), dispatch);
     return st(b, n.span, .{ .block = outer });

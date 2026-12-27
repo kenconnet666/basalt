@@ -370,7 +370,7 @@ fn park_thread(d: *Debugger, id: u32, h: isize) !void {
     d.parked.push(d.a, id);
     if (SuspendThread(h) == 0xffffffff) {
         const last = GetLastError();
-        _ = d.parked.pop();
+        d.parked.pop();
         // 调试事件给的句柄自带挂起权限。线程已进入退出流程、EXIT_THREAD 还在排队时系统也会报拒绝访问。
         if (last == 5) return;
         return error.system_error;

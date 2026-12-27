@@ -57,10 +57,9 @@ fn takes(p: struct { x: i32 }) void { // 只有字段的可以就地写
 }
 
 // 报错里说的是写的那种类型，不都叫 struct
-const Holder = struct {
-    state: enum { idle, busy }, // #error(S005): an enum type has a name
-    payload: union { a: i32, b: f32 } // #error(S005): 'const Name = union
-};
+fn state_of(n: enum { idle, busy }) bool { // #error(S005): an enum type has a name
+    return n == .busy;
+}
 
 fn g(p: P, o: Opts, n: u32) void {
     const .{ .x, .z } = p; // #error(S012): has no field 'z'

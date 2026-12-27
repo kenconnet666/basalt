@@ -59,6 +59,7 @@ pub const SoA(T: type) = struct {
         self.set(self.len - 1, v);
     }
 
+    @discardable
     pub fn pop(self: *Self) ?T {
         if (self.len == 0) return null;
         const v = self.get(self.len - 1);

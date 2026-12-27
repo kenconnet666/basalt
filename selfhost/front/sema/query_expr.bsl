@@ -686,7 +686,7 @@ pub const Cx = struct {
         } else {
             self.bad(qn.span, "a subquery used as a value needs a select(|p| => …)");
         }
-        _ = self.lambda_vars.pop();
+        self.lambda_vars.pop();
         self.vars.items = self.vars.items[0..vi];
         self.scalars.push(self.al(), self.item("", self.anon(&.{
             self.item("owner", self.int(from.node)),
@@ -1449,7 +1449,7 @@ pub const Cx = struct {
                         }
                         filter = self.ser(all) + 1;
                     }
-                    _ = self.lambda_vars.pop();
+                    self.lambda_vars.pop();
                     self.vars.items = self.vars.items[0..vi];
                 }
                 if (filter == 0 and (rows.q != null or rows.limit != null or rows.offset != null)) {
@@ -1482,7 +1482,7 @@ pub const Cx = struct {
                     if (cap.span.end > cap.span.begin) index_local_at(self.b, cap.span, cap.span, cap.name, target);
                     cond = self.ser(lam.body) + 1;
                     if (is_all) cond = self.push_node("not", &.{self.item("a", self.int(cond - 1))}) + 1;
-                    _ = self.lambda_vars.pop();
+                    self.lambda_vars.pop();
                 } else {
                     self.vars.push(self.al(), "");
                 }

@@ -101,7 +101,7 @@ pub fn normalize(a: mem.Allocator, p: []const u8) ![]u8 {
         if (seg.len == 0 or seg == ".") continue;
         if (seg == "..") {
             if (parts.items.len != 0 and parts.items[^1] != "..") {
-                _ = parts.pop();
+                parts.pop();
                 continue;
             }
             if (abs) continue; // 根上的 .. 就是根

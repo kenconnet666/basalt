@@ -308,7 +308,7 @@ pub fn where_mask(site: *const Site) *hir.Expr {
         pre.stmts.push(b.al(), var_stmt(b, s, l, mk_e));
         b.masks.push(b.al(), .{ .local = l, .ty = mt });
         pre.stmts.push(b.al(), branch(b, blk));
-        _ = b.masks.pop();
+        b.masks.pop();
     }
     return stmt_expr(b, b.tt().void_t, s, pre, mk(b, b.tt().void_t, s, .undef));
 }

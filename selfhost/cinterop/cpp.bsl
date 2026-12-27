@@ -111,7 +111,7 @@ pub const Pre = struct {
             }
             if (d == "endif") {
                 if (conds.len() == 0) return error.unsupported;
-                _ = conds.pop();
+                conds.pop();
                 continue;
             }
             if (!active) continue;
@@ -310,7 +310,7 @@ pub const Pre = struct {
             for b in body { placed.push(.{ .kind = b.kind, .text = b.text, .file = t.file }); }
             hidden.push(t.text);
             try self.expand(placed.items(), out, hidden);
-            _ = hidden.pop();
+            hidden.pop();
         }
     }
 };

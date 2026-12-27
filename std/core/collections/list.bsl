@@ -129,6 +129,7 @@ pub const List(T: type) = struct {
     }
 
     // 拿掉最后一个；空的是 null
+    @discardable
     pub fn pop(self: *Self) ?T {
         return pop_last(T, &self.items);
     }
@@ -290,6 +291,7 @@ pub const RawList(T: type) = struct {
     }
 
     // 拿掉最后一个；空的是 null
+    @discardable
     pub fn pop(self: *Self) ?T {
         return pop_last(T, &self.items);
     }

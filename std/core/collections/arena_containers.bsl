@@ -50,6 +50,7 @@ pub const ArenaList(T: type) = struct {
         return self.inner.last();
     }
 
+    @discardable
     pub fn pop(self: *Self) ?T {
         return self.inner.pop();
     }

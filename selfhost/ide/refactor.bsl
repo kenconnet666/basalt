@@ -134,7 +134,7 @@ const Site = struct {
         var kids: RawList(*ast.Node) = .{};
         ast.children(self.a, n, &kids);
         for k in kids.items { self.find_path(k, begin, end, path, best); }
-        _ = path.pop();
+        path.pop();
         kids.deinit(self.a);
     }
 

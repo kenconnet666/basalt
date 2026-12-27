@@ -1368,7 +1368,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         close_capture(b, inner);
         body.stmts.push(b.al(), st(b, w.body.span, .{ .block = inner }));
         s.body = st(b, w.body.span, .{ .block = body });
-        _ = b.loops.pop();
+        b.loops.pop();
         return st(b, n.span, .{ .while_ = s });
     }
     var cond = expr(b, w.cond, b.tt().bool_t);
@@ -1389,7 +1389,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     b.assume_choice(cond, true);
     s.body = branch(b, w.body);
     b.pop_scope();
-    _ = b.loops.pop();
+    b.loops.pop();
     return st(b, n.span, .{ .while_ = s });
 }
 

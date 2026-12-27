@@ -1865,7 +1865,7 @@ const Interp = struct {
             defer self.stack = was;
             const next = take_stack() ?? {
                 self.fail(s, "out of memory for the compile-time call stack");
-                _ = self.frames.pop();
+                self.frames.pop();
                 return .undef;
             };
             next.ip = self;
@@ -1882,7 +1882,7 @@ const Interp = struct {
             const fs = self.frames.items;
             if (fs.len >= 2) fs[^2].inner += total;
         }
-        _ = self.frames.pop();
+        self.frames.pop();
         if (self.failed) return .undef;
         return r;
     }

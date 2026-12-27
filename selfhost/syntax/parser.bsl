@@ -1630,6 +1630,12 @@ pub const Parser = struct {
 
     pub fn declared_type(self: *Parser) *Node {
         const start = self.pos;
+        if (self.cur() == .l_brace and self.peek(1) == .identifier and self.peek(2) == .colon) { // pos: { x: f32 }（TypeScript）
+            const at = self.cur_span();
+            self.remark(at, "a type made of fields is written 'struct { … }'", self.written(at, "struct {"));
+            self.pos -= 1; // container_type 从 struct 这个词算起，{ 前面那个记号代替它
+            return self.container_type(.struct_, false);
+        }
         var lhs = foreign_suffix(self, start, self.type_expr());
         while (self.cur() == .pipe) {
             const op_span = self.cur_span();
@@ -2828,6 +2834,23 @@ pub const Parser = struct {
                 var ns: Span = .{};
                 const name = self.expect_ident(&ns);
                 if (name.len != 0) self.members.push(self.a, ns);
+                // .walking{ .speed = 2 }、.hit{ 3 }：带负载的变体整个写在 .{ … } 里
+                if (flags & no_init == 0
+                        and self.cur() == .l_brace
+                        and !self.newline_before()
+                        and self.cur_span().begin == ns.end) {
+                    const from = self.cur_span().begin;
+                    _ = self.advance();
+                    const inside = self.make(self.since(start), .{ .anon_init = self.init_items() });
+                    const whole = self.since(start);
+                    self.remark(
+                        whole, "a variant with a payload is written '.{ .NAME = PAYLOAD }'",
+                        self.written(whole, fmt.alloc_print(self.a, $".{{ .{name} = .{self.src[from..whole.end]} }}"))
+                    );
+                    const items = mem.alloc(self.a, InitItem, 1);
+                    items[0] = .{ .name, .name_span = ns, .value = inside };
+                    return self.make(self.since(start), .{ .anon_init = items });
+                }
                 return self.make(self.since(start), .{ .enum_lit = name });
             },
             .annotation => {

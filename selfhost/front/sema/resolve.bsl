@@ -2468,7 +2468,7 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             continue;
         }
         check_name(x.c, f.name, x.c.at(f.span), "field", false);
-        var sf = types.StructField{ .name = f.name, .ty = resolve_type(x, f.ty), .span = f.span };
+        var sf = types.StructField{ .name = f.name, .ty = type_of_field(x, t, f, f.ty), .span = f.span };
         if (contains_by_value(sf.ty, t)) {
             report(
                 x, "S015", f.span, $"'{nd.display}' contains itself by value through field '{f.name}'; use a pointer"
@@ -2799,6 +2799,32 @@ fn empty_init_node(x: Ctx, span: ast.Span) *ast.Node {
     return node_at(x, span, .{ .anon_init = &.{} });
 }
 
+// 字段、变体里就地写的类型归它自己：叫 外面的类型.字段（Save.pos）
+fn own_type(x: Ctx, t: *Type, f: ast.FieldDecl, n: *ast.Node) *Type {
+    const own = new_named(x.c, n, fmt.alloc_print(x.al(), $"{t.named().!.display}.{f.name}"), f.span);
+    own.named().!.env = x.env; // 自己定的：泛型实例里的也能用实例的绑定
+    own.named().!.outer = t;
+    resolve_named(x.c, own);
+    return own;
+}
+
+// 字段的类型：state: enum { idle, busy }、pos: struct { x: f32 = 0 }（外面可以包着 ?）是这个字段自己的类型；
+// 只有字段的结构体照结构算（struct_in_place）
+fn type_of_field(x: Ctx, t: *Type, f: ast.FieldDecl, n: ?*ast.Node) *Type {
+    const ty = n ?? return resolve_type(x, n);
+    if (ty.data is .optional_type inner and inner.data == .container_type)
+        return x.tt().optional(type_of_field(x, t, f, inner));
+    if (ty.data is .container_type c and !only_fields(c)) return own_type(x, t, f, ty);
+    return resolve_type(x, ty);
+}
+
+// 只有字段的 struct { … }：没有缺省值、属性、方法
+fn only_fields(c: *const ast.Container) bool {
+    if (c.kind != .struct_ or c.packed or c.decls.len != 0) return false;
+    for *f in c.fields { if (f.value != null or f.attrs.len != 0) return false; }
+    return true;
+}
+
 // union(enum) { circle: f32, none }：变体的载荷类型（没有的是 void）；标签是编译器造的枚举，或者 union(E) 给的枚举（变体和成员一一对应）
 fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
     const nd = t.named().!;
@@ -2834,14 +2860,8 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         }
         var pt = x.tt().void_t;
         if (f.ty) |ft| {
-            if (ft.data == .container_type) { // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
-                pt = new_named(x.c, ft, fmt.alloc_print(x.al(), $"{nd.display}.{f.name}"), f.span);
-                pt.named().!.env = x.env; // 自己定的：泛型实例里的载荷也能用实例的绑定
-                pt.named().!.outer = t;
-                resolve_named(x.c, pt);
-            } else {
-                pt = resolve_type(x, ft);
-            }
+            // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
+            pt = if (ft.data == .container_type) own_type(x, t, f, ft) else resolve_type(x, ft);
         }
         if (contains_by_value(pt, t)) {
             report(
@@ -3392,32 +3412,30 @@ fn struct_in_place(x: Ctx, n: *ast.Node, c: *ast.Container) *Type {
     if (c.kind != .struct_) {
         report(
             x, "S005", n.span,
-            $"{if (c.kind == .enum_) "an" else "a"} {word} type has a name: 'const Name = {word} {{ … }};' (only a 'struct' of plain fields can be written in place)"
+            $"{if (c.kind == .enum_) "an" else "a"} {word} type has a name: 'const Name = {word} {{ … }};' (written in place it goes on a field: 'state: {word} {{ … }}')"
         );
         return x.error_t();
     }
     const names = mem.alloc(x.al(), []const u8, c.fields.len);
     const tys = mem.alloc(x.al(), *Type, c.fields.len);
-    var plain = !c.packed and c.decls.len == 0;
     for *f, i in c.fields, [0..) {
         names[i] = f.name;
         tys[i] = resolve_type(x, f.ty);
         if (is_error(tys[i])) return tys[i];
-        if (f.value != null or f.attrs.len != 0) plain = false;
         for earlier in names[0..i] {
             if (earlier != f.name) continue;
             report(x, "S003", f.span, $"field '{f.name}' is declared twice");
             return x.error_t();
         }
     }
-    if (plain) {
+    if (only_fields(c)) {
         const t = x.tt().anon_struct(names, tys);
         if (x.c.w.opts.index != null) index_in_place(x, t, c.fields);
         return t;
     }
     report(
         x, "S005", n.span,
-        $"a struct written in place has plain fields only ('NAME: TYPE'); with default values, methods or attributes it needs a name: 'const Name = struct {{ … }};'"
+        $"a struct written here has plain fields only ('NAME: TYPE'); with default values, methods or attributes it needs a name (or goes on a field): 'const Name = struct {{ … }};'"
     );
     return x.error_t();
 }

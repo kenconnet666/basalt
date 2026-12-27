@@ -309,7 +309,7 @@ const Body = struct {
                 if (md) |m| set_loop(e, back, m);
             } else self.go(head);
         }
-        _ = self.loops.pop();
+        self.loops.pop();
         e.at_end(end);
         debug.artificial(e);
     }

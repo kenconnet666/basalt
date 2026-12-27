@@ -178,7 +178,7 @@ pub const SimIo = struct {
             if (first.deadline > self.now_ns) self.now_ns = first.deadline;
             while (self.timers.peek()) |t| {
                 if (t.deadline > self.now_ns) break;
-                _ = self.timers.pop();
+                self.timers.pop();
                 if (self.dead_timers.remove(t.seq) != null) continue; // 被取消时已经叫醒了
                 self.wake(t.op);
             }
@@ -689,7 +689,7 @@ fn norm(a: mem.Allocator, path: []const u8) []u8 {
         start = i + 1;
         if (s.len == 0 or s == ".") continue;
         if (s == ".." and parts.items.len > 0 and parts.items[^1] != "..") {
-            _ = parts.pop();
+            parts.pop();
             continue;
         }
         parts.push(s);

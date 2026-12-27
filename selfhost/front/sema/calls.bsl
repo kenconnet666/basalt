@@ -617,6 +617,10 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, got: us
         fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first")
         else if (alloc) |x| fmt.alloc_print(
             b.al(), $"; it doesn't keep the allocator, pass one first: '{x}{if (needed == 1) "" else ", …"}'"
+        )
+        else if (kind == "Allocator" and got + 1 == needed) fmt.alloc_print(
+            b.al(),
+            $"; '{ps[first].name}' is where its memory comes from: 'mem.c_allocator()' in a small program (import std.core.mem)"
         ) else "";
     var names: []const u8 = "";
     for p in ps[first..] {

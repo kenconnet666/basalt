@@ -57,6 +57,7 @@ pub const SmallList(T: type, comptime n: usize) = struct {
         self.count += 1;
     }
 
+    @discardable
     pub fn pop(self: *Self) ?T {
         if (self.count == 0) return null;
         self.count -= 1;

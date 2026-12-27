@@ -365,7 +365,7 @@ const Resolver = struct {
                     } else if (overflow_embeddings > 0) {
                         overflow_embeddings -= 1;
                     } else if (last.status != .isolate and stack.len() >= 2) {
-                        _ = stack.pop();
+                        stack.pop();
                     }
                     level = stack.last().!.level;
                     now = .bn;

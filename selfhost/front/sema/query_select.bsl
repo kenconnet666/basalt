@@ -111,8 +111,8 @@ fn body_stand_in(cx: *Cx, name: []const u8, src: *ast.Node, ty: ?*Type, body: *a
     cx.extra.push(cx.al(), .{ .name, .idx = 0, .src }); // idx 不用：这里只换替身，不翻成节点
     cx.lambda_vars.push(cx.al(), .{ .name, .span = cx.synth(), .ty });
     const out = select_stand_in(cx, body);
-    _ = cx.lambda_vars.pop();
-    _ = cx.extra.pop();
+    cx.lambda_vars.pop();
+    cx.extra.pop();
     return out;
 }
 

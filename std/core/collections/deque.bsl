@@ -66,6 +66,7 @@ pub const Deque(T: type) = struct {
         self.count += 1;
     }
 
+    @discardable
     pub fn pop_front(self: *Self) ?T {
         if (self.count == 0) return null;
         const x = self.buf[self.head];
@@ -74,6 +75,7 @@ pub const Deque(T: type) = struct {
         return x;
     }
 
+    @discardable
     pub fn pop_back(self: *Self) ?T {
         if (self.count == 0) return null;
         self.count -= 1;

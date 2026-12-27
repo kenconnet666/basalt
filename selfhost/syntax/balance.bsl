@@ -58,7 +58,7 @@ fn matches(a: mem.Allocator, toks: []const Token) bool {
             stack.push(a, .{ .kind = t.kind });
         } else if (is_closer(t.kind)) {
             if (stack.items.len == 0 or !stack.items[^1].closed_by(t.kind)) return false;
-            _ = stack.pop();
+            stack.pop();
         } else if (t.kind == .dot2 and stack.items.len != 0) {
             stack.items[^1].range = true;
         }
@@ -232,7 +232,7 @@ pub const Balancer = struct {
             }
             if (same) {
                 if (top.line != line) own = #min(own, top.indent);
-                _ = stack.pop();
+                stack.pop();
                 continue;
             }
             if (outer(stack.items, t.kind, indent, line)) |deep| {

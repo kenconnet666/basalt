@@ -463,7 +463,7 @@ pub fn for_loop(b: *Body, n: *ast.Node, written: *ast.For) ?*hir.Stmt {
     const inner = branch(b, f.body);
     body.stmts.push(b.al(), inner);
     close_capture(b, body);
-    _ = b.loops.pop();
+    b.loops.pop();
     loop.body = st(b, f.body.span, .{ .block = body });
     return st(b, n.span, .{ .block = outer });
 }
@@ -775,7 +775,7 @@ fn iter_for(
     const inner = branch(b, f.body);
     body.stmts.push(b.al(), inner);
     close_capture(b, body);
-    _ = b.loops.pop();
+    b.loops.pop();
     loop.body = st(b, f.body.span, .{ .block = body });
     outer.stmts.push(b.al(), st(b, s, .{ .while_ = loop }));
     return done;

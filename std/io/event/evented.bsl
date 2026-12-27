@@ -210,7 +210,7 @@ pub const Evented = struct {
             const now = time.Instant.now().ns;
             while (self.timers.peek()) |t| {
                 if (t.deadline > now) break;
-                _ = self.timers.pop();
+                self.timers.pop();
                 if (self.dead_timers.remove(t.seq) != null) continue; // 被取消时已经叫醒了（可能都做完了）
                 if (t.op.kind == .os) { // 限时的收到时间了：撤掉，系统交回来时报 timed_out
                     t.op.expired = true;
@@ -386,7 +386,7 @@ pub const Evented = struct {
         self.dead_timers.put(self.a, e.seq, true);
         while (self.timers.peek()) |t| {
             if (self.dead_timers.remove(t.seq) == null) break;
-            _ = self.timers.pop();
+            self.timers.pop();
         }
     }
 
