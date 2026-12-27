@@ -20,6 +20,7 @@ import basalt.syntax.ast;
 import .hir;
 import .types;
 import .spelling;
+import .reflect;
 import ..load;
 import .code_index;
 import basalt.platform.target as platform;
@@ -46,7 +47,7 @@ pub const Ctx = struct {
     }
 
     @arena
-    fn al(self: Ctx) mem.Allocator {
+    pub fn al(self: Ctx) mem.Allocator {
         return self.c.al();
     }
 
@@ -1359,6 +1360,14 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         },
         .error_node => return x.error_t(),
         .field => |f| return field_type(x, n, f),
+        .typed_init => |l| { // mem.create(a, Node{ … })
+            const shown = x.c.span_text(x.c.at(l.ty.span));
+            report(
+                x, "S018", n.span,
+                $"a type was expected here, this makes a value of it: write '{shown}' and fill what comes back, 'p.* = .{{ … }}'"
+            );
+            return x.error_t();
+        },
         else => {
             report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();
@@ -1786,6 +1795,9 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     const v = s.decl.!.data.var_decl;
     if (args.len > v.params.len) {
         report(x, "S010", at, $"{takes_types(x.al(), v)}, got {args.len}");
+        const unit = x.c.w.mods[s.owner].unit;
+        if (reflect.doc_at(x, unit, v.name_span.begin)) |says|
+            x.c.note(x.c.at_unit(unit, v.name_span), fmt.alloc_print(x.al(), $"'{v.name}': {says.headline()}"));
         return x.error_t();
     }
     var given: RawList(hir.Value) = .{};
@@ -3548,7 +3560,9 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         t = resolve_type(x, p.ty);
         // #src() 这类是空的：在调用处补；args: $A = .{} 的 $A 可能是实参定的（和默认值不是一个类型），默认值在没给的那次调用里才查
         const loose = if (p.ty) |pt| pt.data == .infer_type else false;
-        if (p.value) |dv| { if (!loose) defaults[ci] = param_default(x, t, dv); }
+        // 泛型类型的方法拿 lambda 当默认值（PriorityQueue.init 的 a < b）：不是每个 T 都写得出来，哪次调用没给才查（calls.call_default）
+        const late = func.env != null and p.value != null and p.value.data == .lambda;
+        if (p.value) |dv| { if (!loose and !late) defaults[ci] = param_default(x, t, dv); }
         if (!f.is_extern and func.env == null) check_name(x.c, p.name, x.c.at(p.span), "parameter", false);
         if (is_interp(t)) func.comptime_only = true; // 插值按调用处展开，签名已经给出所需信息
         if (t.data == .closure) {

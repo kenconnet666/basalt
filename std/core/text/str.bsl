@@ -250,6 +250,29 @@ pub fn split_whitespace(s: []const u8) SplitWhitespace {
     return .{ .rest = s };
 }
 
+// 一组字节里的任何一个都算分隔符（split_any 返回的）
+pub const SplitAny = struct {
+    rest: ?[]const u8,
+    set: []const u8,
+
+    pub fn next(self: *SplitAny) ?[]const u8 {
+        const s = self.rest ?? return null;
+        for c, i in s, [0..) {
+            if (index_of_byte(self.set, c) == null) continue;
+            self.rest = s[i + 1 ..];
+            return s[0..i];
+        }
+        self.rest = null;
+        return s;
+    }
+};
+
+/// 遇到 set 里的哪个字节都切开："a, b".split_any(", ") 是 "a"、""、"b"。挨着的分隔符中间是空的一段，不要的跳过：if (w.len == 0) continue
+@also_called("tokenize_any", "tokenize", "split_set", "splitAny", "split_chars")
+pub fn split_any(s: []const u8, set: []const u8) SplitAny {
+    return .{ .rest = s, .set };
+}
+
 // 第一个分隔符前后的两段（split_once 返回的）
 pub const Pair = struct { head: []const u8, tail: []const u8 };
 

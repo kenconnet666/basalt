@@ -1235,7 +1235,19 @@ const written_otherwise = [_]Otherwise{
         },
         .how = "math on a number is a builtin, written with '#': '#floor(x)', '#abs(x)', '#pow(x, 2)'"
     },
+    .{
+        .on = .number, .names = &.{ "compare", "cmp", "compare_to", "order", "partial_cmp", "total_cmp", "less_than" },
+        .how = "numbers are compared with '<' and '=='; a sort by two things is written 'if (x.a != y.a) x.a < y.a else x.b < y.b'"
+    },
     .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
+    .{
+        .on = .seq, .names = &.{ "next", "has_next" },
+        .how = "it's a slice, all of it is already there: loop over it with 'for x in xs { … }'"
+    },
+    .{
+        .on = .seq, .names = &.{ "deinit", "free", "destroy", "release" },
+        .how = "a slice is given back to the allocator it came from: 'mem.free(a, xs)' (import std.core.mem)"
+    },
     .{
         .on = .text, .names = &.{ "equals", "equal", "is_equal", "equals_ignore_case", "compare_to" },
         .how = "text is compared with '==' ('a == b')"

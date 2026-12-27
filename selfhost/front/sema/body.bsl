@@ -1743,6 +1743,13 @@ fn tried_discardable(e: *const hir.Expr) bool {
     return made.data == .call and made.data.call.callee.discardable;
 }
 
+// “, 'var x = m.lock(); defer x.deinit();'”：短的把整句写出来
+fn kept_as(b: *Body, span: ast.Span) []const u8 {
+    const text = b.x.c.span_text(b.at(span));
+    if (text.len == 0 or text.len > 60 or text.contains("\n")) return "";
+    return fmt.alloc_print(b.al(), $", 'var x = {text}; defer x.deinit();'");
+}
+
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     switch (e.ty.data) {
         .error_union => rep(
@@ -1756,7 +1763,7 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
                 if (resource_type(e.ty)) {
                     warn(
                         b, "S113", span,
-                        $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and call 'deinit' when done"
+                        $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and call 'deinit' when done{kept_as(b, span)}"
                     );
                     by_hand_fix(b, callee, span);
                 } else if (!callee.discardable) {

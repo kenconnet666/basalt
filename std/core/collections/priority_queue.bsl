@@ -4,17 +4,19 @@
 
     var q = PriorityQueue(Job).init(by_deadline);   // fn by_deadline(a: *const Job, b: *const Job) bool
     // 用完后调用 q.deinit(a)，提前返回也要释放。
-    try q.push(a, job);
+    q.push(a, job);
     while (q.pop()) |j| …
 *//
 
 import std.core.mem;
 
+/// less 说该在前面的先出来，比较函数给 init：PriorityQueue(Job).init(by_deadline)，小的数先出是 PriorityQueue(u32).init(|a, b| => a.* < b.*)
 pub const PriorityQueue(T: type) = struct {
     items: []T = &.{},
     cap: usize = 0,
     less: *fn (*const T, *const T) bool,
 
+    /// less(a, b) 为真的 a 先出来
     pub fn init(less: *fn (*const T, *const T) bool) Self {
         return .{ .less };
     }

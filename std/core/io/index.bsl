@@ -27,6 +27,13 @@ pub const Writer = interface {
     pub fn print(self: *const Self, s: fmt.Interp) !void {
         return #write(self.*, s);
     }
+
+    /// 只写一个字节：w.write_byte('\n')
+    @also_called("put_char", "putc", "write_char", "write_u8")
+    pub fn write_byte(self: *Self, c: u8) !void {
+        const one = [1]u8{c};
+        return self.write(&one);
+    }
 };
 
 // 能从里面读字节的东西：有这个方法的类型都算，&x as Reader 转成接口值

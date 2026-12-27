@@ -698,13 +698,21 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first0: usize, args0:
     const has_io = io_first and got > 0 and gives_io(b, args[0]);
     const lacks_alloc = got + 1 == needed and (param_kind(&ps[first]) == "Allocator" or after_io and has_io);
     const seen = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
+    // thread.spawn(f, .{ … })：分配器和选项两个都没写
+    const no_opts = param_kind(&ps[first]) == "Allocator" and first + 1 < ps.len and got != 0
+        and param_kind(&ps[first + 1]).ends_with("Options") and args[0].data != .anon_init
+        and args[0].data != .typed_init and n_text(b, args[0].span) != (seen ?? "");
     const alloc_name = ps[if (io_first and first + 1 < ps.len) first + 1 else first].name;
     const kind = if (typed) fmt.alloc_print(b.al(), $"{n_text(b, args0[0].span)}, ") else "";
     const lead = if (has_io) fmt.alloc_print(b.al(), $"{kind}{n_text(b, args[0].span)}, ") else kind;
-    const where = if (io_first and !has_io and got < needed) if (after_io and got + 2 == needed) fmt.alloc_print(
+    const where = if (no_opts) fmt.alloc_print(
         b.al(),
-        $"; '{ps[first].name}' says how it waits and '{alloc_name}' is where its memory comes from: '(io.blocking(), {seen ?? "mem.c_allocator()"}, …)'"
+        $"; '{ps[first].name}' is where its memory comes from and '{ps[first + 1].name}' can be '.{{}}': '({seen ?? "mem.c_allocator()"}, .{{}}, {n_text(b, args[0].span)}{if (got == 1) "" else ", …"})'"
     )
+        else if (io_first and !has_io and got < needed) if (after_io and got + 2 == needed) fmt.alloc_print(
+            b.al(),
+            $"; '{ps[first].name}' says how it waits and '{alloc_name}' is where its memory comes from: '(io.blocking(), {seen ?? "mem.c_allocator()"}, …)'"
+        )
         else fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first")
         else if (lacks_alloc and seen != null) fmt.alloc_print(
             b.al(),
@@ -854,7 +862,19 @@ fn c_vararg(b: *Body, n: *ast.Node) *hir.Expr {
 fn call_default(b: *Body, func: *hir.Function, ri: usize, di: usize, at: ast.Span) ?*hir.Expr {
     const dv = func.decl.params[di].value ?? return null;
     if (is_src_call(dv)) return src_value(b, at);
-    return if (ri < func.defaults.len) func.defaults[ri] else null;
+    if (ri >= func.defaults.len) return null;
+    if (func.defaults[ri] == null and func.env != null and dv.data == .lambda) {
+        const w = b.x.c.w;
+        const x = Ctx{ .c = &w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t };
+        const errors = w.errors;
+        func.defaults[ri] = param_default(x, func.ty.!.data.function.params[ri], dv);
+        if (w.errors != errors)
+            w.note(
+                b.at(at),
+                fmt.alloc_print(b.al(), $"'{func.decl.params[di].name}' isn't given here, so its default is used")
+            );
+    }
+    return func.defaults[ri];
 }
 
 // ---------------------------------------------------------------- 泛型函数的调用和实例（syntax.md 第 12 节）
@@ -2141,14 +2161,20 @@ pub fn fn_value_of(b: *Body, f: *hir.Function, name: []const u8, span: ast.Span,
         if (is_err(t)) return error_expr(b, span);
         if (t.data == .closure) {
             if (t.data.closure != sig) {
-                rep(b, "S002", span, $"expected {tname(b, t)}, found '{name}' of type {tname(b, sig)}");
+                rep(
+                    b, "S002", span,
+                    $"expected {tname(b, t)}, found '{name}' of type {tname(b, sig)}{by_pointer(b, sig, t) ?? ""}"
+                );
                 return error_expr(b, span);
             }
             return mk(b, t, span, .{ .make_closure = .{ .func = thunk_for(b, f), .ctx = null } });
         }
         if (t.data == .pointer and t.data.pointer.elem.data == .function) {
             if (t.data.pointer.elem != sig) {
-                rep(b, "S002", span, $"expected {tname(b, t)}, found '{name}' of type {tname(b, sig)}");
+                rep(
+                    b, "S002", span,
+                    $"expected {tname(b, t)}, found '{name}' of type {tname(b, sig)}{by_pointer(b, sig, t) ?? ""}"
+                );
                 return error_expr(b, span);
             }
             return mk(b, t, span, .{ .fn_ref = f });

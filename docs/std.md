@@ -552,7 +552,7 @@ fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
 
 - **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，每层负责自己的资源。
 - **超时**：`io.with_timeout(fs, a, duration, f, args)`：超过时取消 `f`（它等的操作返回 `error.canceled`）、等它退出，返回 `error.timed_out`；先做完时取消计时器马上返回。阻塞版打不断线程，等函数做完、超过了照样报 `timed_out`。
-- **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节）。`Writer.flush()`
+- **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节），`w.write_byte('\n')` 只写一个字节。`Writer.flush()`
   把缓冲着的一路推到底（默认什么都不做；`BufferedWriter` 写给里面的再让里面的 flush；标准输出经 C 的 stdio，接到管道、文件时
   整块缓冲，flush 调 `fflush`）：交互的协议每条消息写完要 flush（`jsonrpc.framing.write` 自己做了），不然对面一直等。
 

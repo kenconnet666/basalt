@@ -155,7 +155,11 @@ fn doc_text(b: *Body, unit: u32, begin: u32) []const u8 {
 }
 
 pub fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
-    const w = b.x.c.w;
+    return doc_at(b.x, unit, begin);
+}
+
+pub fn doc_at(x: Ctx, unit: u32, begin: u32) ?doc.DocComment {
+    const w = x.c.w;
     if (unit >= w.prog.units.items.len) return null;
     var lines: LineIndex = undefined;
     if (w.doc_lines.get(unit)) |existing| lines = existing else {
@@ -163,7 +167,7 @@ pub fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
         w.doc_lines.put(w.a, unit, l);
         lines = l;
     }
-    return doc.doc_before(b.al(), &lines, begin);
+    return doc.doc_before(x.al(), &lines, begin);
 }
 
 // #decls：类型里的声明按写的次序；模块的照它的名字表（别的模块只给 pub 的）

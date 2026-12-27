@@ -570,7 +570,7 @@ pub const WalkEntry = struct {
 // 给相对 root 的路径（分隔符是 /），按字节的字典序排好；skip 给 true 的不要（文件夹就整个不进去），它是闭包：要看别的
 // （根在哪、文件夹里有什么）就写 |e| => … 带进来，不要记在全局变量里（几个线程同时走会串）。root 读不了是错误，
 // 里面读不了的文件夹跳过。结果和每个路径都从 a 分配（free_walk 放）
-pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool) ![][]u8 {
+pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool = null) ![][]u8 {
     var out: collections.RawList([]u8) = .{};
     walk_into(io, a, root, "", skip, &out) catch |err| {
         discard_walk(a, &out);

@@ -169,6 +169,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                     fmt.alloc_print(
                         b.al(), $" (a vector is read from a slice with '#load({tname(b, expected)}, xs[i..])')"
                     )
+                    else if (ptr.ty.data == .optional and ptr.ty.data.optional.data == .pointer) fmt.alloc_print(
+                        b.al(),
+                        $", which may be null: write '{text_of(b, ptr)}.!.*' when you know it isn't, or 'if ({text_of(b, ptr)}) |p| …'"
+                    )
                     else "";
                 rep(b, "S002", n.span, $"'.*' needs a single-item pointer, found {tname(b, ptr.ty)}{load}");
                 return error_expr(b, n.span);
@@ -3549,10 +3553,40 @@ fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     b.x.c.fix(fmt.alloc_print(b.al(), $"write '.{name}'"), e.span, fmt.alloc_print(b.al(), $".{name}"));
 }
 
+// 要的函数按指针收、给的按值收（PriorityQueue 的比较函数，fn less(a: Item, b: Item)）：参数该怎么写
+pub fn by_pointer(b: *Body, from: *const Type, to: *const Type) ?[]const u8 {
+    const have = signature_of(from) ?? return null;
+    const want = signature_of(to) ?? return null;
+    if (have.params.len != want.params.len or have.ret != want.ret) return null;
+    var differs = false;
+    for x, i in have.params, [0..) {
+        const w = want.params[i];
+        if (x == w) continue;
+        if (w.data != .pointer or w.data.pointer.many or w.data.pointer.elem != x) return null;
+        differs = true;
+    }
+    if (!differs) return null;
+    var list: []const u8 = "";
+    for w, i in want.params, [0..) { list = fmt.alloc_print(b.al(), $"{list}{if (i == 0) "" else ", "}{tname(b, w)}"); }
+    return fmt.alloc_print(
+        b.al(), $" (it's called with addresses: its parameters are to be ({list}), and '.*' or '.field' reads them)"
+    );
+}
+
+fn signature_of(t: *const Type) ?types.FnInfo {
+    return switch (t.data) {
+        .function => |f| f,
+        .pointer => |p| if (p.elem.data == .function) p.elem.data.function else null,
+        .closure => |c| c.data.function,
+        else => null
+    };
+}
+
 // 类型对不上时常见的几种：差一步就对了的，说出那一步（“expected i32, found ?i32”后面接的半句）
 fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (as_function(b, e, to)) |new| return fmt.alloc_print(b.al(), $": it wants a function, '{new}'");
     const from = e.ty;
+    if (by_pointer(b, from, to)) |how| return how;
     if (member_as_text(e, to)) |name|
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
     if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
@@ -3626,7 +3660,9 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     const from_number = from.is_int() or from.data == .untyped_int;
     const to_number = to.is_int() or to.data == .untyped_int;
     if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";
-    if (to.data == .bool_ and from.is_int()) return " (a bool is needed here: compare it, e.g. 'x != 0')";
+    if (to.data == .bool_ and from.is_int()) return if (text.contains(".compare("))
+        " (a bool is needed here: 'x.compare(y) < 0' is whether x comes first)"
+        else " (a bool is needed here: compare it, e.g. 'x != 0')";
     if (to.data == .bool_ and from.data == .slice)
         return " (a slice isn't true or false: whether it has anything in it is 'xs.len != 0')";
     if (to.data == .bool_ and from.data == .pointer)
