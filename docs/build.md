@@ -686,7 +686,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   把模块里的函数当成方法调（用例 `sema/function_not_method.bsl`）：`io.blocking().read_file(a, path)`——接收者上没有这个方法，
   但这个文件 import 的模块里（或者点名 import 的、这个文件自己的）有同名的函数、第一个参数正是这个类型，说“'io.read_file' is a function, not a method”
   和怎么调（值写在第一个实参）；接口类型和普通类型都说（`spelling.function_not_method`）。
-  要名字的地方写了关键字（用例 `syntax/keyword_as_name.bsl`）：字段叫 `error`、变量叫 `defer`——说它是关键字、带上反引号就是名字（`` `error` ``），带改法；
+  要名字的地方写了关键字（用例 `syntax/keyword_as_name.bsl`）：变量、函数叫 `defer`——说它是关键字、带上反引号就是名字（`` `defer` ``），带改法；字段、枚举和联合的成员可以直接叫 `error`、`if`（见 syntax.md 第 1.1 节）；
   `const Self = …` 单独说 Self 不能声明。名字没读出来的声明不再连带报 S019。
   遮住模块里的名字（S003）挂一条备注指到被遮的那个（函数、类型、别的声明，import 进来的指到那条 import）。
   用 `==` 比不了的（用例 `sema/compare_hints.bsl`）：接口的值说它没有相等、比旁边留的 id；切片、数组说按内容比是 `xs.eql(ys)`。

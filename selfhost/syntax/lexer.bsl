@@ -755,7 +755,13 @@ const Lexer = struct {
     fn identifier(self: *Lexer) void {
         const start = self.pos;
         while (self.pos < self.len() and is_ident_char(self.s[self.pos])) self.pos += 1;
-        self.emit(keyword_kind(self.s[start..self.pos]), start, self.pos);
+        var kind = keyword_kind(self.s[start..self.pos]);
+        // x.error、.{ .error = … }、.null：紧跟在点后面的只能是名字，关键字也当名字
+        if (kind != .identifier and kind != .kw_self_type and self.out.items.len != 0) {
+            const last = &self.out.items[^1];
+            if (last.end == start and (last.kind == .dot or last.kind == .question_dot)) kind = .identifier;
+        }
+        self.emit(kind, start, self.pos);
     }
 
     // 带前缀的名字 @x、#x、$x：前缀后面必须紧跟名字

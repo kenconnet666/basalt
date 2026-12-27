@@ -3099,6 +3099,11 @@ pub const Parser = struct {
             const is_pub = self.accept(.kw_pub);
             foreign_modifiers(self, true);
             if (kind == .struct_ and c_field(self)) continue; // char name[16];
+            // error: []const u8、enum { defer, other }：成员的位置上，后面跟着冒号（枚举、联合还有逗号、等号）的关键字是名字
+            const after = self.peek(1);
+            if (self.cur() != .kw_self_type and #tag_name(self.cur()).starts_with("kw_")
+                    and (after == .colon or (kind != .struct_ and after in .{ .comma, .r_brace, .eq })))
+                self.t[self.pos].kind = .identifier;
             const k = self.cur();
             if (k == .kw_fn or k == .kw_export or k == .kw_extern) {
                 if (self.fn_decl(s, is_pub, at)) |f| decls.push(f);

@@ -1189,8 +1189,12 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, brk: []const bool, y
     var ky: RawList(u8) = .{};
     defer ky.deinit(a);
     for i in [0..tx.len) {
-        if (tx[i].kind != ty[i].kind or (tx[i].newline_before != ty[i].newline_before and !brk[i])) return false; // 换行只能多在自己拆的地方
-        if (!(xt[tx[i].begin..tx[i].end] == yt[ty[i].begin..ty[i].end])) return false;
+        const word = xt[tx[i].begin..tx[i].end];
+        // 当成员名字的关键字（error: i32）：解析器把种类改成了名字，刚切出来的还是关键字
+        if (tx[i].kind != ty[i].kind and !(tx[i].kind == .identifier and lexer.keyword_kind(word) == ty[i].kind))
+            return false;
+        if (tx[i].newline_before != ty[i].newline_before and !brk[i]) return false; // 换行只能多在自己拆的地方
+        if (word != yt[ty[i].begin..ty[i].end]) return false;
         cx.clear();
         cy.clear();
         var ax: u32 = 0;
@@ -1313,6 +1317,10 @@ test "格式化：记号之间的空格、缩进、空行、注释、幂等" {
             "fn f() void { use(|n| => n.xx, || => 1, |_| => { return; }); mask |= 2; }\n"
         },
         .{ "const   x=1+2*-3;", "const x = 1 + 2 * -3;\n" },
+        .{
+            "const R=struct{error:i32=0};const K=enum{defer,null};const x=R{.error=r.error+2};",
+            "const R = struct { error: i32 = 0 }; const K = enum { defer, null }; const x = R{ .error = r.error + 2 };\n"
+        },
         .{ "fn f( a:u32,b : []const u8 )!void{return;}", "fn f(a: u32, b: []const u8) !void { return; }\n" },
         .{
             "const p=Point{.x=1,.y=2};const q=.{1,2};const z=.{};const o=.{x};",

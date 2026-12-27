@@ -125,7 +125,12 @@ def scan_code(s, i, end, ln, out):
             rest = s[i + 4:].lstrip()
             test_kw = w == 'test' and (rest.startswith('"') or re.match(r'(?:const|var|fn|threadlocal)\b', rest) is not None)
             test_kw = test_kw or (w == 'is' and s[i + 2:i + 3] == ' ' and s[i + 3:].lstrip().startswith('.'))  # x is .vector v：判别的运算符
-            if not (w in KEYWORDS or w in BUILTIN_TYPES or int_type or test_kw or w == '_' or (i > 0 and (s[i - 1].isdigit() or s[i - 1] == '\\'))):
+            # r.error、.{ .if = … }、error: i32：点后面的、成员声明里跟着冒号的关键字是名字（x ? a else: 没有这种写法；`..` 后面的不算）
+            after_dot = i > 0 and s[i - 1] == '.' and s[i - 2:i] != '..'
+            member = w in KEYWORDS and w != 'Self' and (after_dot or re.match(r'\s*:(?![:=])', s[i + len(w):]) is not None)
+            if member:
+                out.append((ln, utf16(s[:i]), w))
+            elif not (w in KEYWORDS or w in BUILTIN_TYPES or int_type or test_kw or w == '_' or (i > 0 and (s[i - 1].isdigit() or s[i - 1] == '\\'))):
                 out.append((ln, utf16(s[:i]), w))
             i += len(w)
             continue
