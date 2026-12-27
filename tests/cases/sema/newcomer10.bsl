@@ -3,6 +3,7 @@ import std.io;
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{HashMap, List, PriorityQueue};
+test import std.core.testing; // #error(P001): tests use the file's own imports: just 'import …;' at the top (no 'test')
 
 const Token = union(enum) { number: f64, op: u8, end };
 

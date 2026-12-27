@@ -717,6 +717,18 @@ pub const Parser = struct {
                 } else if (self.cur() == .identifier and self.is_ident("auto") and self.peek(1) == .kw_import) { // auto import …;
                     self.keyword();
                     n = self.import_decl(start, is_pub, true);
+                } else if (self.is_ident("test") and self.peek(1) == .kw_import) { // test import std.core.testing;
+                    self.remark(
+                        self.cur_span(), "tests use the file's own imports: just 'import …;' at the top (no 'test')",
+                        .{
+                            .title = "remove 'test'",
+                            .begin = self.cur_span().begin,
+                            .end = self.t[self.pos + 1].begin,
+                            .text = ""
+                        }
+                    );
+                    _ = self.advance();
+                    n = self.import_decl(start, is_pub, false);
                 } else {
                     _ = self.error_expected("a declaration (const, var, fn, import)");
                     self.recover_top(start);
