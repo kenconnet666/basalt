@@ -1848,17 +1848,20 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                             $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: i32 = …'"
                         );
                     } else {
+                        // 小数写 f64（别的语言里也是它）；整数看后面拿它当不当下标：当的写 usize，不然写 i32 是猜的
+                        const index = value.data == .int_lit and used_as_index(b, v.name, v.name_span.end);
+                        const kind = if (value.data == .float_lit) "f64" else if (index) "usize" else "i32";
                         rep(
                             b, "S006", value.span,
-                            $"this literal has no type to land on; write it: 'var {v.name}: {if (value.data == .float_lit) "f64" else "i32"} = …'"
+                            $"this literal has no type to land on; write it: 'var {v.name}: {kind} = …'{if (index) " (it's used as an index)" else ""}"
                         );
-                        // 小数写 f64（别的语言里也是它）；整数的宽度说不准，写 i32 是猜的
                         if ((value.data == .int_lit or value.data == .float_lit)
                                 and v.name_span.end > v.name_span.begin) {
-                            const ty = if (value.data == .float_lit) ": f64" else ": i32";
+                            const ty = fmt.alloc_print(b.al(), $": {kind}");
                             const title = fmt.alloc_print(b.al(), $"write '{v.name}{ty}'");
                             const at = b.at(.{ .begin = v.name_span.end, .end = v.name_span.end });
-                            if (value.data == .float_lit) b.x.c.fix(title, at, ty) else b.x.c.guess(title, at, ty);
+                            if (value.data == .float_lit or index) b.x.c.fix(title, at, ty)
+                            else b.x.c.guess(title, at, ty);
                         }
                     }
                     it = b.tt().error_t;
@@ -3410,6 +3413,25 @@ const Trial = struct {
         mem.free(w.a, self.queued);
     }
 };
+
+// from 往后（到这个函数结束，至多几千个字）有没有拿 name 当下标：xs[name]、xs[name + 1]、xs[0..name]。只看字面，给提示用
+fn used_as_index(b: *Body, name: []const u8, from: u32) bool {
+    const text = b.x.c.src().text;
+    const end = #min(
+        if (b.func) |f| (if (f.decl.body) |x| x.span.end as usize else text.len) else text.len,
+        #min(from as usize + 6000, text.len)
+    );
+    var at = from as usize;
+    while (text[at..end].index_of(name)) |i| {
+        const lo = at + i;
+        const hi = lo + name.len;
+        at = hi;
+        if (hi >= end or lo == 0) break;
+        const open = text[lo - 1] == '[' or (lo >= 2 and text[lo - 2] == '.' and text[lo - 1] == '.');
+        if (open and (text[hi] == ']' or text[hi] == ' ' or text[hi] == '.')) return true;
+    }
+    return false;
+}
 
 /// 拿 func 的一份影子、换上 decl（测试块是 test_block）的体试查一遍（补全放了探针的那份，glimpse.bsl）：func 不变
 pub fn trial_body(c: *Checker, func: *const hir.Function, decl: *ast.FnDecl, test_block: ?*ast.TestDecl) void {

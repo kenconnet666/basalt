@@ -1,6 +1,7 @@
 // 覆盖求值顺序、区间短路、命名容器、内建切片方法和上下文关键字。
 // #release
 // #output: ok
+// #output: byte true false true
 import std.io;
 
 var value: i32 = 5;
@@ -84,4 +85,9 @@ pub fn main() void {
     value = 5;
     if (value ∉ changed() or calls != 2) #panic("symbol order");
     io.println("ok");
+
+    // 左边是一个字节：查有没有这一个；左边是一段：查子串
+    const word: []const u8 = "bob";
+    const b: u8 = 'o';
+    io.println($"byte {b in word} {'x' as u8 in word} {"ob" in word}");
 }

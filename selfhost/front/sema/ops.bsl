@@ -870,7 +870,7 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     const args = mem.alloc(b.al(), *ast.Node, 1);
     args[0] = ie.value;
     const c = ast.Call{ .callee = ie.set, .args };
-    const result = contains_call(b, n, ie, set, c);
+    const result = one_byte(b, n, ie, set) ?? contains_call(b, n, ie, set, c);
     if (result.data != .call or result.data.call.args.len != 2 or is_err(result.ty)) return result;
     // 普通调用先读接收者。这里按源码顺序先读 x，再算容器，即使后者会改写 x 也一样。
     const pre = new_block(b, n.span);
@@ -918,6 +918,24 @@ fn membership_value(b: *Body, pre: *hir.Block, x: *hir.Expr, span: ast.Span) *hi
     const saved = hidden_local(b, "__in", x.ty, span);
     pre.stmts.push(b.al(), var_stmt(b, span, saved, x));
     return local_ref(b, saved, span);
+}
+
+// c in "abc"，c 是一个 u8：在字节里找这一个（字节切片的 contains 收的是一段，不用它）；不是这样写的是 null
+fn one_byte(b: *Body, n: *ast.Node, ie: ast.InExpr, set: *hir.Expr) ?*hir.Expr {
+    const recv = builtin_receiver(b, set, ie.set.span) ?? return null;
+    if (recv.ty.data != .slice or !is_byte(recv.ty.data.slice.elem)) return null;
+    const w = b.x.c.w;
+    const mark = w.mark();
+    const x = check(b, ie.value, null);
+    if (!is_byte(x.ty)) { // 是一段：照普通的 contains 再查，这一遍报的不要
+        w.rewind(mark);
+        return null;
+    }
+    return slice_helper(b, "contains", &.{ recv, x }, n.span);
+}
+
+fn is_byte(t: *const Type) bool {
+    return t.data == .int and t.data.int.bits == 8 and !t.data.int.is_signed;
 }
 
 fn contains_call(b: *Body, n: *ast.Node, ie: ast.InExpr, set: *hir.Expr, c: ast.Call) *hir.Expr {

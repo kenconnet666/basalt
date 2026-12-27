@@ -67,6 +67,8 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         return "'::' is written '.' here ('Color.red', 'io.println')";
     if (k == .kw_if and what == "';'" and !p.newline_before())
         return "a conditional value puts the condition first: 'if (cond) a else b'";
+    if (k == .dot2 and what == "';'") // const r = 0..3;
+        return "a range isn't a value: write it where it's used, 'for i in [0..3)' or 'xs[0..3]' (to keep one, keep its two ends)";
     if (typeless_var(p, what)) return "the type follows a colon: 'var NAME: TYPE = …'";
     if (k == .lt and what == "'('")
         return "type parameters are ordinary parameters here: 'fn first(T: type, xs: []const T) T'; or name one where it's first used, with a '$' ('xs: []const $T')";
