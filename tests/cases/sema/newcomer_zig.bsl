@@ -25,7 +25,7 @@ const Dot = struct {
 pub fn main() void {
     const a = mem.c_allocator();
     const p = a.create(u32); // #error(S012): 'mem.create' is a function, not a method
-    a.free(p); // #error(S010): the function 'mem.free' of that module is likely what's meant
+    a.free(p); // #error(S010): with types it's a function of that module: 'mem.free(a, p)'
     var threads: [2]thread.Thread = undefined; // #error(S026): give its parameters, 'Thread(R)'
     _ = &threads;
     var q = PriorityQueue(u32).init(|x, y| => x < y); // #error(S002): these are pointers; compare what they point at, 'a.* < b.*'

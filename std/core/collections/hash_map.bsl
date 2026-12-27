@@ -155,6 +155,17 @@ pub const HashMap(K: type, V: type) = struct {
         self.version +%= 1;
     }
 
+    /// 每一项抄成一个切片，从 a 分配（要排序、交出去时用：xs.sort_by(|x, y| => x.value > y.value)）
+    pub fn to_slice(self: *const Self, a: mem.Allocator) []Entry(K, V) {
+        const out = mem.alloc(a, Entry(K, V), self.len());
+        var i: usize = 0;
+        for e in self.* {
+            out[i] = e.*;
+            i += 1;
+        }
+        return out;
+    }
+
     // 遍历（顺序不定）：while (it.next()) |e| …；遍历时增删会 panic
     pub fn iter(self: *const Self) MapIter(K, V) {
         return .{ .map = self, .version = self.version };
@@ -302,6 +313,17 @@ pub const Set(K: type) = struct {
 
     pub fn clear(self: *Self) void {
         self.map.clear();
+    }
+
+    /// 每一个抄成一个切片，从 a 分配
+    pub fn to_slice(self: *const Self, a: mem.Allocator) []K {
+        const out = mem.alloc(a, K, self.len());
+        var i: usize = 0;
+        for x in self.* {
+            out[i] = x;
+            i += 1;
+        }
+        return out;
     }
 
     pub fn iter(self: *const Self) SetIter(K) {

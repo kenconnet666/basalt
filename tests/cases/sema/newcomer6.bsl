@@ -4,7 +4,7 @@ import std.core.mem;
 
 pub fn main() !void {
     const a = mem.c_allocator();
-    const xs = a.alloc(u32, 4); // #error(S010): 'Allocator.alloc' doesn't take a type; the function 'mem.alloc' of that module is likely what's meant
+    const xs = a.alloc(u32, 4); // #error(S010): 'Allocator.alloc' doesn't take a type; with types it's a function of that module: 'mem.alloc(a, u32, 4)'
     _ = xs;
     const f = try io.create("x.txt"); // #error(S012): a file is opened by an Io: 'io.blocking().open(path, .{})' to read
     _ = f;

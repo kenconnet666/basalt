@@ -36,7 +36,7 @@ fn pairs(m: []const i32) void {
 
 // a.free(xs)（Zig 的习惯）：Allocator 的 free 是底下的接口（指针、大小、对齐），带类型的是 mem.free(a, xs)
 fn drop(a: mem.Allocator, xs: []u32) void {
-    a.free(xs); // #error(S010): 'Allocator.free' takes 3 arguments, got 1; the function 'mem.free' of that module is likely what's meant: 'mem.free(x, …)'
+    a.free(xs); // #error(S010): 'Allocator.free' takes 3 arguments, got 1; with types it's a function of that module: 'mem.free(a, xs)'
 }
 
 // struct(T) { … }（想写带类型参数的结构体）、anytype（Zig 的）：说这里怎么写

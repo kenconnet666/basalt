@@ -869,7 +869,7 @@ pub const Program = struct {
                     return t;
                 }
                 const why: []const u8 = if (own_std) "a std package lists the std packages it uses in \"deps\" of package.jsonc, and only lower ones (docs/std.md 0.3)"
-                    else std_package_hint(self, second);
+                    else std_package_hint(self, imp.path);
                 self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why}"));
                 return t;
             }

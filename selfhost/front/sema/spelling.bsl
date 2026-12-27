@@ -372,6 +372,10 @@ const module_ways = [_]ModuleWay{
         .to = "pretty"
     },
     .{
+        .module = "http", .names = &.{ "get", "post", "put", "request", "fetch", "download" },
+        .how = "requests go through a client, 'const c = http.Client{ .io = io.blocking(), .a = a };': 'try c.get(url, 1 << 20)' gives the body, 'try c.fetch(url, .{ .method = .post, .body = text })' the status, the headers and a reader"
+    },
+    .{
         .module = "process", .names = &.{ "env", "getenv", "get_env", "environment", "env_get", "getenv_owned" },
         .how = "an environment variable is 'process.env_var(a, \"PATH\")' (null when it isn't set)"
     },
@@ -1163,6 +1167,10 @@ const on_maps = [_]Otherwise{
         .how = "a map is looped over with 'for e in m { … e.key … e.value … }'"
     },
     .{
+        .on = .any, .names = &.{ "to_list", "to_vec", "to_array", "collect", "sorted", "sort", "sort_by" },
+        .how = "'m.to_slice(a)' copies the entries into a slice, to sort or hand over: 'xs.sort_by(|x, y| => x.value > y.value)'"
+    },
+    .{
         .on = .any, .names = &.{ "get_or_default", "get_or", "get_or_else", "value_or", "get_value_or_default" },
         .how = "a default for a missing key is written 'm.get(key) ?? other'"
     },
@@ -1428,8 +1436,8 @@ pub fn with_params(c: *Checker, name: []const u8, decl: ?*const ast.Node) []cons
 }
 
 /// 接口的方法调错了个数（a.free(xs)：mem.Allocator 的 free 是底下的接口，收指针、大小、对齐）：声明这个接口的模块里
-/// 另有同名的函数（带类型的那个，mem.free(a, xs)）时说它；这个文件 import 了那个模块才说（说得出怎么写）
-pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8) ?NotMethod {
+/// 另有同名的函数（带类型的那个，mem.free(a, xs)）时说它，given 是照那边的写法该给的（接口的值放第一个）；这个文件 import 了那个模块才说（说得出怎么写）
+pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8, given: []const u8) ?NotMethod {
     for *s in c.symbols.items {
         if (s.kind != .module or s.unit == checker.no_unit) continue;
         const m = &c.w.mods[s.unit];
@@ -1438,7 +1446,7 @@ pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8
         const shown = fmt.alloc_print(c.al(), $"{s.name}.{name}");
         return .{ .shown, .how = fmt.alloc_print(
             c.al(),
-            $"; the function '{shown}' of that module is likely what's meant: '{shown}(x, …)' with the value as its first argument"
+            $"; with types it's a function of that module: '{shown}({given})'"
         ) };
     }
     return null;

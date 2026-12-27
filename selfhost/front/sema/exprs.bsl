@@ -1754,6 +1754,10 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             and (t.data.pointer.elem.is_int() or t.data.pointer.elem.is_float());
         const how = if (!eq_ne) (if (types.is_string(t)) ": strings are put in order with 'a.compare(b) < 0' (byte by byte)"
             else if (pointed) ": these are pointers; compare what they point at, 'a.* < b.*'"
+            else if (t.data == .enum_) fmt.alloc_print(
+                b.al(),
+                $": an enum's members have no order of their own; compare their numbers, '{b.x.c.span_text(x.span)} as i32 {cmp_operator_text(c)} {b.x.c.span_text(y.span)} as i32'"
+            )
             else "")
             else if (t.data == .interface_)
             ": an interface value is a pointer and a method table and has no '=='; compare something kept next to it (an id)"

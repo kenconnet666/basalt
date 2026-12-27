@@ -321,7 +321,9 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     const sig = iface_slot_sig(b.x.c.w, it, i);
     const ps = sig.data.function.params;
     if (args.len + 1 != ps.len) {
-        const other = spelling.module_function(b.x.c, b.at(f.name_span), m.owner_unit, f.name);
+        const other = spelling.module_function(
+            b.x.c, b.at(f.name_span), m.owner_unit, f.name, first_given(b, f.base, args)
+        );
         rep(
             b, "S010", n.span,
             $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}{if (other) |x| x.how else ""}"
@@ -331,7 +333,9 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     }
     // a.alloc(T, n)：接口的方法不收类型，要的是模块里带类型的那个（mem.alloc(a, T, n)）
     if (args.len != 0 and as_type_name(b.x, args[0]) != null) {
-        if (spelling.module_function(b.x.c, b.at(f.name_span), m.owner_unit, f.name)) |other| {
+        if (spelling.module_function(
+            b.x.c, b.at(f.name_span), m.owner_unit, f.name, first_given(b, f.base, args)
+        )) |other| {
             rep(b, "S010", n.span, $"'{it.display}.{f.name}' doesn't take a type{other.how}");
             spelling.offer_function(b.x.c, n, &f, &other, args.len);
             return error_expr(b, n.span);
@@ -503,6 +507,18 @@ pub fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
                 b.x.c.fix(
                     fmt.alloc_print(b.al(), $"write ':{right}'"),
                     .{ .unit = whole.unit, .begin = whole.end - s.len as u32, .end = whole.end }, right
+                );
+            return null;
+        }
+        // {avg:.3f}、{n:5d}、{s:>8s}：C、Python 的类型字母，这里照值自己的类型来
+        if (s.len > 1 and s[^1] in .{ 'f', 'd', 'i', 's', 'u', 'l', 'g' } and s[^2] in ['0'..'9']) {
+            const right = s[0..^1];
+            rep(b, "S002", at, $"there's no letter for the type here, the value's own type decides: ':{right}'");
+            const whole = b.at(at);
+            if (b.x.c.span_text(whole).ends_with(s))
+                b.x.c.fix(
+                    fmt.alloc_print(b.al(), $"write ':{right}'"),
+                    .{ .unit = whole.unit, .begin = whole.end - 1, .end = whole.end }, ""
                 );
             return null;
         }
@@ -1175,4 +1191,11 @@ pub fn close_chain(b: *Body, c: *WriteChain, span: ast.Span) *hir.Expr {
 // 写一段字面的文字
 pub fn chain_text(b: *Body, c: *WriteChain, text: []const u8, span: ast.Span) void {
     chain_bytes(b, c, mk(b, b.tt().slice(b.tt().u8_t(), true), span, .{ .str = text }));
+}
+
+// a.free(xs) → a, xs：换成模块里那个函数时括号里写什么
+fn first_given(b: *Body, base: *ast.Node, args: []const *ast.Node) []const u8 {
+    var out = b.x.c.span_text(b.at(base.span));
+    for a in args { out = fmt.alloc_print(b.al(), $"{out}, {b.x.c.span_text(b.at(a.span))}"); }
+    return out;
 }

@@ -57,6 +57,25 @@ fn lock_os(f: File, kind: LockKind, wait: bool) bool {
 pub const File = struct {
     handle: i64,
 
+    /// 同 io.open(path, opts)
+    pub fn open(io: Io, path: []const u8, opts: OpenOptions) !File {
+        return io.open(path, opts);
+    }
+
+    /// 写一段带插值的文字：try f.print(io, $"{n} done\n");（一次的缓冲在栈上，写完就出去）
+    pub fn print(self: File, io: Io, s: fmt.Interp) !void {
+        var buf: [1024]u8 = undefined;
+        var out = self.writer(io, &buf);
+        try #write(&out, s);
+        return out.flush();
+    }
+
+    /// 一段段地写：var out = f.writer(io, &buf); try out.print($"…"); … try out.flush();（buf 空着就不缓冲）。
+    /// 交给收 io.Writer 的函数写 &out as io.Writer
+    pub fn writer(self: File, io: Io, buf: []u8 = &.{}) FileWriter {
+        return .{ .file = self, .io, .buf };
+    }
+
     pub fn read(self: File, io: Io, buf: []u8) !usize {
         return io.read(self, buf);
     }
@@ -83,6 +102,31 @@ pub const File = struct {
 
     pub fn close(self: File, io: Io) void {
         io.close(self);
+    }
+};
+
+/// 往文件里写的 Writer（File.writer 给的）：缓冲满了、flush 时写出去
+pub const FileWriter = struct {
+    file: File,
+    io: Io,
+    buf: []u8,
+    len: usize = 0,
+
+    pub fn write(self: *FileWriter, bytes: []const u8) !void {
+        if (self.len + bytes.len > self.buf.len) try self.flush();
+        if (bytes.len >= self.buf.len) return self.file.write_all(self.io, bytes);
+        mem.copy(self.buf[self.len..], bytes);
+        self.len += bytes.len;
+    }
+
+    pub fn flush(self: *FileWriter) !void {
+        const n = self.len;
+        self.len = 0;
+        if (n > 0) try self.file.write_all(self.io, self.buf[0..n]);
+    }
+
+    pub fn print(self: *FileWriter, s: fmt.Interp) !void {
+        return #write(self, s);
     }
 };
 
