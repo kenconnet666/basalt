@@ -1994,6 +1994,20 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             if (a.lhs.data == .ident) {
                 if (b.find_local(a.lhs.data.ident)) |l| said = declared_const(b, l, a.lhs.span);
             }
+            // m.get_or_put(a, k, 0) += 1：调用给的是指着那个值的指针，要改的是它指着的
+            const to = if (lhs.ty.data is .pointer p and !p.many and !p.is_const) lhs.data == .call
+                or lhs.data == .stmt_expr
+                else false;
+            if (!said and to) {
+                const text = b.x.c.span_text(b.at(a.lhs.span));
+                rep(
+                    b, "S009", a.lhs.span,
+                    $"this gives a pointer to the value: write '{text}.*' to change what it points at"
+                );
+                b.x.c.fix("write '.*'", b.at(.{ .begin = a.lhs.span.end, .end = a.lhs.span.end }), ".*");
+                _ = check(b, a.rhs, lhs.ty.data.pointer.elem);
+                return null;
+            }
             if (!said) rep(b, "S009", a.lhs.span, $"{not_a_place(lhs)}");
         } else if (!is_mutable(lhs)) {
             constant_target(b, lhs, a.lhs.span);

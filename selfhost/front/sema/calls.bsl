@@ -600,14 +600,21 @@ fn how_many(b: *Body, ps: []const ast.Param, first: usize) []const u8 {
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a）。first：前面不用写的（self）有几个
 fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, got: usize) []const u8 {
     if (ps.len <= first) return "";
-    // io.read_file(a, path)、process.run(a, …)：少的多半是最前面那个 Io
+    // io.read_file(a, path)、process.run(a, …)：少的多半是最前面那个 Io；m.put(k, v)、m.deinit()：少的是分配器
     const t = ps[first].ty;
-    const io_first = if (t) |x| (switch (x.data) { .ident => |n| n, .field => |f| f.name, else => "" }) == "Io"
-        else false;
+    const kind = if (t) |x| (switch (x.data) { .ident => |n| n, .field => |f| f.name, else => "" }) else "";
+    const io_first = kind == "Io";
     var needed: usize = 0;
     for p in ps[first..] { if (p.value == null) needed += 1; }
+    const alloc = if (kind == "Allocator" and got + 1 == needed) (if (mem_allocator(b.x.c.w)) |at| visible_allocator(
+        b, at
+    )
+        else null) else null;
     const where = if (io_first and got < needed)
-        fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first") else "";
+        fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first")
+        else if (alloc) |x| fmt.alloc_print(
+            b.al(), $"; it doesn't keep the allocator, pass one first: '{x}{if (needed == 1) "" else ", …"}'"
+        ) else "";
     var names: []const u8 = "";
     for p in ps[first..] {
         if (p.name.len == 0) return "";

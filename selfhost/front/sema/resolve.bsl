@@ -1742,11 +1742,20 @@ fn parse_int(s: []const u8) ?i128 {
 
 // ---------------------------------------------------------------- 泛型类型的实例
 
+// “'PriorityQueue' takes 1 parameter (T)”
+fn takes_types(a: mem.Allocator, v: *const ast.VarDecl) []const u8 {
+    var names: []const u8 = "";
+    for p in v.params { names = fmt.alloc_print(a, $"{names}{if (names.len == 0) "" else ", "}{p.name}"); }
+    return fmt.alloc_print(
+        a, $"'{v.name}' takes {v.params.len} parameter{if (v.params.len == 1) "" else "s"} ({names})"
+    );
+}
+
 // RawList(u32)、geo.Pair(i32, u8)：实参在调用方这里算，实例在模板所在的模块里造
 pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Type {
     const v = s.decl.!.data.var_decl;
     if (args.len > v.params.len) {
-        report(x, "S010", at, $"'{v.name}' takes {v.params.len} parameters, got {args.len}");
+        report(x, "S010", at, $"{takes_types(x.al(), v)}, got {args.len}");
         return x.error_t();
     }
     var given: RawList(hir.Value) = .{};
@@ -1893,7 +1902,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
             if (dv == null) {
                 m.err(
                     "S010", at,
-                    fmt.alloc_print(m.al(), $"'{v.name}' takes {v.params.len} parameters, got {given.items.len}")
+                    fmt.alloc_print(m.al(), $"{takes_types(m.al(), v)}, got {given.items.len}")
                 );
                 return tt.error_t;
             }

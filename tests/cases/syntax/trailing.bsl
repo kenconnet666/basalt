@@ -14,7 +14,7 @@ inline fn removed() void {} // #error(P001): 'inline fn' isn't part of basalt
 fn legacy_value(x: u32) u32 => x; // #error(P001): a named function needs a body
 fn legacy() void {
     call(|x| x + 1); // #error(P001): expected '=>' after lambda parameters
-    call(|| { run(); }); // #error(P001): expected '=>' after lambda parameters
+    call(|| { run(); }); // #error(P001): a lambda's body comes after '=>': '|x| => { … }'
     f() do |x| { use(x); } // #error(P001): pass the callback inside parentheses
     g() { run(); } // #error(P001): pass the callback inside parentheses
 }

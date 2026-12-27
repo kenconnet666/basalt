@@ -3,6 +3,7 @@
 // #output: 1 2 3 4 5 (5)
 // #output: thin 1,thick 4,round 2 / 3 2 0
 // #output: 5 thin round! 3
+// #output: 15 7
 import std.io;
 
 const greeting = "hello, " ++ "world";
@@ -26,6 +27,16 @@ fn label(comptime r: Rule) []const u8 {
     return r.name ++ "!";
 }
 
+// &(xs ++ ys)：和 &.{ … } 一样指着只读的一份，能交给收切片的、能带出函数
+fn total(xs: []const u32) u32 {
+    var sum: u32 = 0;
+    for x in xs { sum += x; }
+    return sum;
+}
+fn four() []const u32 {
+    return &(lows ++ [_]u32{4});
+}
+
 pub fn main() void {
     io.println($"{banner} {banner.len + 4}");
     for x in all { io.print($"{x} "); }
@@ -34,4 +45,5 @@ pub fn main() void {
     io.println($" / {(more).len} {mixed.len} {(none ++ none).len}");
     const tail = comptime rules(true)[1..] ++ rules(false);
     io.println($"{chained.len} {chained[0].name} {comptime label(chained[2]) ++ " "}{tail.len + 1}");
+    io.println($"{total(&(lows ++ [_]u32{ 3, 4, 5 }))} {total(four())}");
 }

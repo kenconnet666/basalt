@@ -765,6 +765,7 @@ pub fn error_set_uses(p: *Parser, name: []const u8) void {
             p.span_of(i), "error sets are gone: an error is written 'error.name'",
             p.written(p.span_of(i), "error")
         );
+        p.t[i].kind = .kw_error; // 照 error.a 接着解析：后面不再说“anyerror 没有这个成员”
     }
 }
 

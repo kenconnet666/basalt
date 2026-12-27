@@ -122,7 +122,10 @@ fn two_for_one(b: *Body, f: *ast.For) []const u8 {
 // 第一个捕获叫 i、idx、index 这类名字的（别的语言里下标在前）补在前面、是确定的，别的补在后面
 fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
     const hint = two_for_one(b, f);
-    rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures{hint}");
+    rep(
+        b, "S010", n.span,
+        $"for has {f.operands.len} sequence{if (f.operands.len == 1) "" else "s"} but {f.captures.len} captures{hint}"
+    );
     if (hint.starts_with(": a map")) { // for k, v in m：拆开一项就是
         const k = &f.captures[0];
         const v = &f.captures[1];

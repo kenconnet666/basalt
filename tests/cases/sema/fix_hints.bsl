@@ -21,7 +21,7 @@ fn literals() void {
 }
 
 fn loops(xs: []const i32, p: ?Size) void {
-    for x, i in xs { // #error(S010): for has 1 sequences but 2 captures: an index comes from a second sequence
+    for x, i in xs { // #error(S010): for has 1 sequence but 2 captures: an index comes from a second sequence
         _ = x;
         _ = i;
     }

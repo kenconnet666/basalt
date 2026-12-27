@@ -62,7 +62,7 @@ fn containers(a: mem.Allocator) void {
 fn members() void {
     const o = Opts.init(); // #error(S012): Opts has no function 'init': every field has a default, so start from 'Opts{}' (or '.{}' where the type is known)
     const p = Opts{};
-    _ = p.size; // #error(S012): 'size' is a method; call it: 'size(…)'
+    _ = p.size; // #error(S012): 'size' is a method; call it: 'size()'
     _ = p.deeper; // #error(S012): 'deeper' is a method; call it: 'deeper(…)'
     const q = Needs.init(); // #error(S012): Needs has no function 'init'
     _ = .{ o, q };

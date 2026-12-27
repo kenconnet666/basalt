@@ -1380,8 +1380,10 @@ fn is_named(b: *Body, n: *ast.Node, x: ast.IsBind, pre: *hir.Block) *hir.Expr {
 
 // x.len 没带括号、len 是方法：只收接收者的带改法（补上 ()）
 fn method_as_field(b: *Body, nd: *const types.Named, name: []const u8, name_span: ast.Span) void {
-    rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}(…)'");
-    const m = nd.methods.get(name) ?? return;
+    const known = nd.methods.get(name);
+    const inside = if (known != null and known.decl.params.len == 1) "" else "…";
+    rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}({inside})'");
+    const m = known ?? return;
     if (m.decl.params.len != 1) return;
     const at = b.at(name_span);
     b.x.c.fix(
@@ -2165,6 +2167,9 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return error_expr(b, n.span);
             }
             if (!is_place(e)) {
+                // &(xs ++ ys)：编译时拼好的数组，和 &.{ … } 一样指着一份只读的
+                if (u.operand.data is .binary bin and bin.op == .plus_plus and is_constant(e))
+                    return static_addr(b, e, n.span);
                 if (b.func != null and computed(u.operand) and !e.ty.is_untyped() and !types.comptime_only(e.ty))
                     return temporary_addr(b, e, true, u.operand.span, n.span); // &f(x)：放进临时值，只读
                 const fn_like = e.ty.data == .function
@@ -3902,6 +3907,14 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         return false;
     }
     if (int_beside_float(b, x.*, y.*, op_span)) return false;
+    if ((ta.data == .error_union and tb.data == .error_set) or (tb.data == .error_union and ta.data == .error_set)) {
+        const whole = if (ta.data == .error_union) ta else tb;
+        rep(
+            b, "S002", op_span,
+            $"a {tname(b, whole)} holds a value or an error, take it apart first: 'if (x) |v| {{ … }} else |e| {{ … e == error.name … }}' (in a test: 'try #expect_error(error.name, f())')"
+        );
+        return false;
+    }
     rep(b, "S002", op_span, $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)}");
     return false;
 }

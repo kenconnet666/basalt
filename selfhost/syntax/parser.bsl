@@ -1732,7 +1732,8 @@ pub const Parser = struct {
             const at = self.t[self.pos - 1].end;
             const text = if (at == self.cur_span().begin) " => " else " =>";
             self.remark(
-                self.cur_span(), "expected '=>' after lambda parameters",
+                self.cur_span(), if (self.cur() == .l_brace) "a lambda's body comes after '=>': '|x| => { … }'"
+                    else "expected '=>' after lambda parameters",
                 .{ .title = "add '=>' after lambda parameters", .begin = at, .end = at, .text }
             );
         }
@@ -2708,6 +2709,18 @@ pub const Parser = struct {
                     return self.unsupported(
                         start, "'inline for' isn't part of basalt: iterate over the reflection result directly"
                     );
+                if (self.is_ident("loop") and self.peek(1) == .l_brace) { // Rust 的 loop { … }
+                    self.remark(
+                        s, "there's no 'loop' here: write 'while (true) { … }'", self.written(s, "while (true)")
+                    );
+                    _ = self.advance();
+                    const w = mem.create(self.a, While);
+                    w.* = .{
+                        .cond = self.make(s, .{ .bool_lit = true }), .cont = null, .body = self.branch(), .label = "",
+                        .capture = null
+                    };
+                    return self.make(self.since(start), .{ .while_loop = w });
+                }
                 if (self.is_ident("match") and match_ahead(self)) { // 值没套括号的由 switch 的条件说
                     self.remark(s, "'match' is written 'switch' here", self.written(s, "switch")); // 照 switch 接着解析
                     self.t[self.pos].kind = .kw_switch;
@@ -3171,13 +3184,37 @@ pub const Parser = struct {
         return false;
     }
 
-    // Rust / Swift 的 .circle(r) =>：这里取里面的值写在箭头后面，.circle => |r|。报一条、带改法，照这里的写法接着解析
+    // Rust / Swift 的 .circle(r) =>：这里取里面的值写在箭头后面，.circle => |r|；里面是个字面量的（.op('+') =>）是取出来再比。
+    // 报一条、带改法，照这里的写法接着解析
     fn payload_pattern(self: *Parser, pr: *Prong) void {
-        if (pr.items.len != 1 or self.cur() != .fat_arrow or pr.items[0].data != .call) return;
+        if (pr.items.len != 1) return;
+        if (self.cur() == .kw_if) return self.guard_before_arrow(pr);
+        if (self.cur() != .fat_arrow or pr.items[0].data != .call) return;
         const call = pr.items[0].data.call;
-        if (call.callee.data != .enum_lit or call.args.len != 1 or call.args[0].data != .ident) return;
+        if (call.callee.data != .enum_lit or call.args.len != 1) return;
         const variant = call.callee.data.enum_lit;
         const inner = call.args[0];
+        if (is_literal(inner)) {
+            const value = self.src[inner.span.begin..inner.span.end];
+            const text = fmt.alloc_print(self.a, $".{variant} => |v| where (v == {value})");
+            self.remark(
+                pr.items[0].span,
+                fmt.alloc_print(
+                    self.a, $"a prong names the variant; what's inside it is compared after the arrow: '{text} …'"
+                ),
+                self.written(pr.items[0].span.to(self.cur_span()), text)
+            );
+            const cap = mem.alloc(self.a, Capture, 1);
+            cap[0] = .{ .name = "v", .span = inner.span };
+            const v = self.make(inner.span, .{ .ident = "v" });
+            pr.items[0] = call.callee;
+            pr.captures = cap;
+            pr.guard = self.make(
+                inner.span, .{ .binary = .{ .op = .eq_eq, .op_span = inner.span, .lhs = v, .rhs = inner } }
+            );
+            return;
+        }
+        if (inner.data != .ident) return;
         const text = fmt.alloc_print(self.a, $".{variant} => |{inner.data.ident}|");
         self.remark(
             pr.items[0].span,
@@ -3188,6 +3225,31 @@ pub const Parser = struct {
         cap[0] = .{ .name = inner.data.ident, .span = inner.span };
         pr.items[0] = call.callee;
         pr.captures = cap;
+    }
+
+    // 分支里能直接拿来比的：数、字符、文字、真假、.名字、前面带负号的数
+    fn is_literal(n: *const Node) bool {
+        return switch (n.data) {
+            .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .enum_lit => true,
+            .unary => |u| u.op == .minus and is_literal(u.operand),
+            else => false,
+        };
+    }
+
+    // Rust 的 .circle if big =>：条件写在箭头后面，.circle => where (big)
+    fn guard_before_arrow(self: *Parser, pr: *Prong) void {
+        const at = self.cur_span();
+        _ = self.advance();
+        const cond = self.expr(0);
+        if (self.cur() != .fat_arrow or self.silenced) return;
+        const raw = self.src[cond.span.begin..cond.span.end];
+        const text = if (raw.starts_with("(") and raw.ends_with(")")) fmt.alloc_print(self.a, $"=> where {raw}")
+            else fmt.alloc_print(self.a, $"=> where ({raw})");
+        self.remark(
+            at, fmt.alloc_print(self.a, $"a prong's condition goes after the arrow: '{text} …'"),
+            self.written(at.to(self.cur_span()), text)
+        );
+        pr.guard = cond;
     }
 
     // 又是一个分支的开头：上一个后面漏了逗号

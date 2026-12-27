@@ -637,7 +637,9 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
         const hint = branch_hint(b, pr.body); // 分支体第一句的 #branch_hint：整数的 switch 生成时出权重，按一串 if 比的换算到条件上
         const pb = prong_body(b, pr, s, m.variants.items, m.tuple_variants.items, result, &landing);
         if (chain) {
-            pb.inner.stmts.push(b.al(), st(b, pr.span, .{ .break_ = .{ .target = once } }));
+            // 分支自己返回了的不补 break：补了就看不出每条路都返回（S014）
+            if (!terminates(st(b, body_span, .{ .block = pb.inner })))
+                pb.inner.stmts.push(b.al(), st(b, pr.span, .{ .break_ = .{ .target = once } }));
             if (pb.guard) |g|
                 pb.body.stmts.push(
                     b.al(),

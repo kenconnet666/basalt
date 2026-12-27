@@ -495,6 +495,17 @@ pub fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
             }
             return null;
         };
+        if (s.len > 1 and s[0] == '-' and s[1] in ['0'..'9']) { // C 的 %-20s
+            const right = fmt.alloc_print(b.al(), $"<{s[1..]}");
+            rep(b, "S002", at, $"left-aligned is '<' here: ':{right}'");
+            const whole = b.at(at);
+            if (b.x.c.span_text(whole).ends_with(s))
+                b.x.c.fix(
+                    fmt.alloc_print(b.al(), $"write ':{right}'"),
+                    .{ .unit = whole.unit, .begin = whole.end - s.len as u32, .end = whole.end }, right
+                );
+            return null;
+        }
         rep(
             b, "S002", at,
             $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"

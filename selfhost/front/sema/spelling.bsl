@@ -298,6 +298,7 @@ const same_meaning = [_][]const []const u8{
     },
     &.{ "dupe", "clone", "duplicate" },
     &.{ "sleep", "delay" },
+    &.{ "now_local", "now_utc", "now", "today" }, // DateTime：要说清是哪儿的时间
     &.{ "append_slice", "extend", "push_all", "add_all", "append_all", "push_slice", "extend_from_slice", "add_range" },
     &.{
         "replace_range", "insert_slice", "insert_all", "insert_many", "splice", "remove_range", "delete_range",
@@ -331,6 +332,10 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "time", .names = &.{ "sleep", "delay", "usleep", "nanosleep" },
         .how = "sleeping belongs to threads: 'thread.sleep(time.Duration.from_ms(5))' (import std.thread)"
+    },
+    .{
+        .module = "time", .names = &.{ "since", "elapsed", "diff", "duration_since", "time_since" },
+        .how = "how long it has been is asked of the start: 'const start = time.Instant.now();' … 'start.elapsed()'"
     },
     .{
         .module = "time", .names = &.{ "time", "now", "clock", "perf_counter", "monotonic", "timestamp" },
@@ -597,6 +602,11 @@ const functions_elsewhere = [_]Elsewhere{
     .{
         .names = &.{ "strcmp", "strncmp", "memcmp", "strcasecmp" },
         .how = "text and slices are compared with '==' (the same bytes); which sorts first is 'mem.less(a, b)' (import std.core.mem)"
+    },
+    .{
+        .names = &.{ "expectError", "expect_error", "assert_error", "assertError" },
+        .how = "a test checks which error comes out with 'try #expect_error(error.name, f())'", .rewrite = .builtin,
+        .to = "expect_error"
     },
     .{
         .names = &.{"assert"},
