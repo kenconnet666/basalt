@@ -295,7 +295,10 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     const i = it.method_index(f.name);
     if (i == null) {
         if (spelling.function_not_method(b.x.c, b.at(f.name_span), it_t, f.name)) |x| {
-            rep(b, "S012", f.name_span, $"{it.display} has no method '{f.name}': {x.how}");
+            rep(
+                b, "S012", f.name_span,
+                $"{it.display} has no method '{f.name}': {spelling.not_method(b.x.c, n, &f, &x)}"
+            );
             spelling.offer_function(b.x.c, n, &f, &x, args.len);
         } else spelling.rep_like(
             b, "S012", f.name_span, $"{it.display} has no method '{f.name}'", f.name, spelling.of_interface(it, f.name)

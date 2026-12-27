@@ -29,7 +29,7 @@ pub fn main() void {
     var g: [2][3]bool = .{}; // #error(S002): [2][3]bool needs 2 elements, got 0 (all zeros are written '#zero', the same value everywhere '#splat(x)')
     _ = &g;
     for p in .{ .{ 1, 0 as i32 } } { _ = p; } // #error(S006): give the tuple element a type: write '1 as i32', or put a type in front of the whole list ('[_]T{ … }')
-    const x = a.create(Row); // #error(S012): Allocator has no method 'create': 'mem.create' is a function, not a method: write 'mem.create(x, …)' with the value as its first argument
+    const x = a.create(Row); // #error(S012): Allocator has no method 'create': 'mem.create' is a function, not a method: write 'mem.create(a, Row)'
     a.destroy(x); // #error(S012): Allocator has no method 'destroy': 'mem.destroy' is a function
     var m: HashMap(u32, u32) = .{};
     defer m.deinit(a);
@@ -51,7 +51,7 @@ pub fn main() void {
     var out = process.run(io.blocking(), a, &.{ "git", "--version" }) catch return; // #error(S002): expected Command, found '&.{ … }': a struct's fields are given by name, '.{ .argv = … }'
     defer out.deinit(a);
     const hit = re.find("x") ?? return;
-    _ = hit[1]; // #error(S002): can't index Match (only arrays
+    _ = hit[1]; // 第几组直接取（2026-12-27 起）
     const bytes: []const u8 = "BSLT....";
     _ = Head{ .magic = bytes[0..4] }; // #error(S002): expected [4]u8, found []const u8 (a slice whose length is known is copied into an array with '.*': 'xs[0..4].*')
     const ok = Head{ .magic = bytes[0..4].* };

@@ -978,7 +978,8 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
     var broken = false; // 上一条里有错：条件认不出来的 while 看着像出不去，后面的别说走不到
     for s, k in stmts, [0..) {
         if (!dead and blk.stmts.items.len != 0 and diverges(blk.stmts.items[^1])) {
-            if (!broken) warn(b, "S104", s.span, $"this code is never reached");
+            const said = s.data == .unreachable_lit; // 自己写着走不到的，不用再说
+            if (!broken and !said) warn(b, "S104", s.span, $"this code is never reached");
             dead = true;
         }
         const errors = b.x.c.w.errors;
@@ -2043,13 +2044,19 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             // xs[1..4] = true：一段一起改是 fill（一个值）、mem.copy（另一段）
             if (!said and a.lhs.data == .slice and lhs.ty.data == .slice) {
                 const text = b.x.c.span_text(b.at(a.lhs.span));
-                const one = check(b, a.rhs, null);
+                const value = b.x.c.span_text(b.at(a.rhs.span));
+                const list = a.rhs.data is .anon_init xs and (xs.len != 1 or lhs.ty.data.slice.elem.data != .struct_);
+                const one = check(
+                    b, a.rhs, if (list) b.tt().array(lhs.ty.data.slice.elem, a.rhs.data.anon_init.len as u64) else null
+                );
                 if (is_err(one.ty)) return null;
-                if (one.ty.data == .slice or one.ty.data == .array) {
-                    rep(b, "S009", a.lhs.span, $"part of an array is copied over with 'mem.copy({text}, …)'");
+                if (list or one.ty.data == .slice or one.ty.data == .array) {
+                    const from = if (list) fmt.alloc_print(b.al(), $"&{value}") else value;
+                    const new = fmt.alloc_print(b.al(), $"mem.copy({text}, {from})");
+                    rep(b, "S009", a.lhs.span, $"part of an array is copied over: '{new}'");
+                    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(a.lhs.span.to(a.rhs.span)), new);
                     return null;
                 }
-                const value = b.x.c.span_text(b.at(a.rhs.span));
                 rep(b, "S009", a.lhs.span, $"to set a whole part at once write '{text}.fill({value})'");
                 b.x.c.fix(
                     fmt.alloc_print(b.al(), $"write '{text}.fill({value})'"), b.at(a.lhs.span.to(a.rhs.span)),
@@ -2795,6 +2802,12 @@ pub fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, p
     return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
 }
 
+// x == .name
+fn variant_test(cond: *const ast.Node) ?ast.Binary {
+    const t = if (cond.data is .binary x) x else return null;
+    return if (t.op == .eq_eq and t.rhs.data == .enum_lit) t else null;
+}
+
 fn capture_subject(
     b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr
 ) ?*hir.Expr {
@@ -2802,7 +2815,13 @@ fn capture_subject(
     var o = o0;
     const tt = b.tt();
     if (o.ty.data != .optional) {
-        if (!is_err(o.ty)) rep(b, "S002", cond.span, $"a capture '|x|' needs an optional here, found {tname(b, o.ty)}");
+        if (is_err(o.ty)) {
+        } else if (variant_test(cond)) |test| { // if (s == .finished) |bytes|（Zig、Rust 的样子）
+            const lhs = b.x.c.span_text(b.at(test.lhs.span));
+            const name = if (c.name.len != 0) c.name else "x";
+            const new = fmt.alloc_print(b.al(), $"{lhs} is .{test.rhs.data.enum_lit} {name}");
+            rep(b, "S002", cond.span, $"what a variant holds is taken with 'is': 'if ({new}) …'");
+        } else rep(b, "S002", cond.span, $"a capture '|x|' needs an optional here, found {tname(b, o.ty)}");
         return null;
     }
     const elem = o.ty.data.optional;

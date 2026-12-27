@@ -72,13 +72,16 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         if (f.name == "iterator" and method_of_any(b, t, "iter"))
             b.x.c.fix("change to 'iter'", b.at(f.name_span), "iter");
     } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |x| {
-        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {x.how}");
         var it = x;
         it.by_ref = x.by_ref and base.ty.data != .pointer; // 手里已经是指针的不用再取地址
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method '{f.name}': {spelling.not_method(b.x.c, n, &f, &it)}"
+        );
         spelling.offer_function(b.x.c, n, &f, &it, c.args.len);
-    } else if (!on_items(b, t, f, c.args.len, true)) {
+    } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
-        if (like.len != 0 or !on_items(b, t, f, c.args.len, false))
+        if (like.len != 0 or !on_items(b, t, f, c.args, false))
             spelling.no_member(
                 b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", t, f.name, false
             );
@@ -113,17 +116,33 @@ fn parsed_as(b: *Body, t: *const Type, f: *const ast.FieldExpr, c: ast.Call) ?[]
 // List 这样把元素放在 items（一段切片）里的类型上没有方法 f、切片上有（xs.contains(1)、xs.sort()）或者另有写法（xs.first()）：
 // 说写在 .items 上；名字对得上的带改法。chains：只认链式的那几个名字（map、filter……），它们排在“这个类型上最像的名字”前面——
 // xs.map(…) 原来说 did you mean 'cap'
-pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: usize, chains: bool) bool {
+pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: []const *ast.Node, chains: bool) bool {
     if (!items_field(t)) return false;
     const si = t.data.struct_;
     const items = si.fields.items[si.field_index("items").!].ty;
     const how = spelling.written_here(items, f.name);
     var chain = false;
     if (how) |h| chain = h.starts_with("chains") and builtin_method(b, items, f.name) == null;
+    // 带着条件的 count(|x| => …)、any、all：接在一串后面的
+    if (args.len == 1 and args[0].data == .lambda and f.name in .{
+        "count", "count_if", "any", "some", "all", "every", "none"
+    }) {
+        const own = switch (f.name) {
+            "count", "count_if" => "filter(…).count()",
+            "any", "some" => "any(…)",
+            "none" => "none(…)",
+            else => "all(…)"
+        };
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, t)} has no method '{f.name}': write 'seq.items({n_text(b, f.base.span)}.items).{own}' (import std.core.seq)"
+        );
+        return true;
+    }
     if (chains and !chain) return false;
     var name = if (chain) "" else f.name;
     if (!chain and builtin_method(b, items, name) == null) name = spelling.of_member(b.x.c, items, f.name, false);
-    if (name == "sort" and args != 0) name = "sort_by"; // all.sort(|x, y| => x.n > y.n)
+    if (name == "sort" and args.len != 0) name = "sort_by"; // all.sort(|x, y| => x.n > y.n)
     if (name.len != 0 and builtin_method(b, items, name) != null) {
         rep(
             b, "S012", f.name_span,

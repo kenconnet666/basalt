@@ -332,7 +332,14 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
     }
     if (!s.is_pub) {
         if (!quiet) {
-            m.err("S017", at, fmt.alloc_print(m.al(), $"'{name}' is not pub in module '{mod}'"));
+            const way = spelling.module_way(m.src().prefix, name); // heap.Arena：要的是 mem.Arena
+            m.err(
+                "S017", at,
+                fmt.alloc_print(
+                    m.al(),
+                    $"'{name}' is not pub in module '{mod}'{if (way != null) ": " else ""}{if (way) |x| x.how else ""}"
+                )
+            );
             m.note(s.span, "declared here");
         }
         return null;
@@ -3697,8 +3704,6 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             if (f.name != "deinit") _ = arena_goes_on(x, a.span, func.ty.!.data.function.ret);
         } else if (n == "releases") {
             if (a.args.len != 0) report(x, "S025", a.span, $"'@releases' takes no arguments");
-            if (func.owner == null)
-                report(x, "S025", a.span, $"'@releases' goes on a method (calling it releases the receiver)");
             func.releases = true;
         } else if (n == "runs_later") {
             if (a.args.len != 0) report(x, "S025", a.span, $"'@runs_later' takes no arguments");

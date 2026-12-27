@@ -53,5 +53,5 @@ pub fn main() void {
     _ = time.DateTime.now(); // #error(S012): DateTime has no function 'now'; did you mean 'now_local'?
     var row = #zero([8]bool);
     row[1..4] = true; // #error(S009): to set a whole part at once write 'row[1..4].fill(true)'
-    row[4..8] = row[0..4]; // #error(S009): part of an array is copied over with 'mem.copy(row[4..8], …)'
+    row[4..8] = row[0..4]; // #error(S009): part of an array is copied over: 'mem.copy(row[4..8], row[0..4])'
 }

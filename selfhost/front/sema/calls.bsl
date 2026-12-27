@@ -381,6 +381,12 @@ fn all_defaults(t: *const Type) bool {
     return true;
 }
 
+// @releases 的函数（json.free(T, a, v)）：交给它的局部变量算放掉了，S106 不管它们了
+fn given_away(func: *const hir.Function, args: []*hir.Expr) []*hir.Expr {
+    if (func.releases and func.owner == null) for x in args { if (x.data is .local l) l.released = true; };
+    return args;
+}
+
 // 类型上的函数 Vec2.len(…)：self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
 fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
     if (t.data == .interface_) return iface_static_call(b, n, t.data.interface_, f, c);
@@ -421,6 +427,11 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 else fmt.alloc_print(b.al(), $"fmt.parse_float({ty}, {arg})");
             rep(b, "S012", f.name_span, $"{ty} has no function '{f.name}': write 'try {new}' (import std.core.fmt)");
             if (c.args.len == 1) cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+        } else if (spelling.beside_type(b.x.c, b.at(f.name_span), t, f.name)) |own| { // Regex.compile(…)：是它那个模块的函数
+            rep(
+                b, "S012", f.name_span,
+                $"{tname(b, t)} has no function '{f.name}': it's a function of its module, '{own}(…)'"
+            );
         } else {
             spelling.no_member(
                 b, "S012", f.name_span, $"{tname(b, t)} has no function \'{f.name}'", t, f.name, true
@@ -772,7 +783,11 @@ fn call_fn(
     return ct_only_result(
         b,
         keeps_queries(
-            b, mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice() } })
+            b,
+            mk(b, sig.data.function.ret, n.span, .{ .call = .{
+                .callee = func,
+                .args = given_away(func, out.to_owned_slice())
+            } })
         ),
         n.span
     );
@@ -1174,7 +1189,11 @@ fn generic_call(
     return ct_only_result(
         b,
         keeps_queries(
-            b, mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice() } })
+            b,
+            mk(b, sig.data.function.ret, n.span, .{ .call = .{
+                .callee = inst,
+                .args = given_away(inst, args.to_owned_slice())
+            } })
         ),
         n.span
     );

@@ -206,6 +206,23 @@ pub fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
     }
 }
 
+/// 一个值在内存里的那几个字节（本机的字节序）：结构体整个写进文件 'try out.write(mem.as_bytes(&header));'。
+/// 结构体要是按字节紧排的（@layout(.packed)）或者本来没有填充，不然填充里的字节也写出去了
+@also_called("to_bytes", "bytes_as_slice", "value_as_bytes", "struct_bytes")
+pub fn as_bytes(p: *const $T) []const u8 {
+    return (p as [*]const u8)[0..#size_of(T)];
+}
+
+/// 从一段字节里拷出一个 T（本机的字节序、地址不用对齐）：读文件头 'const h = mem.from_bytes(Header, bytes[0..14]);'。
+/// 长度要正好是 #size_of(T)，不是的 panic；T 里不要有指针、bool、枚举这些不是什么位都合法的
+@also_called("bytes_as_value", "bytes_to_value", "read_struct")
+pub fn from_bytes(T: type, bytes: []const u8) T {
+    if (bytes.len != #size_of(T)) #panic("mem.from_bytes: the slice isn't exactly as long as the type");
+    var out: T = undefined;
+    copy((&out as [*]u8)[0..#size_of(T)], bytes);
+    return out;
+}
+
 // x 按 order 排成的 #bits(T) / 8 个字节：往字节列表里追加整数 'const raw = mem.bytes_of(u32, v, .little); out.append_slice(&raw);'
 // （目标文件、调试信息、转储的写出都用它，不再各自写 put32 / dword）
 @inline(.always)

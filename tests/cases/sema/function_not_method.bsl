@@ -14,10 +14,10 @@ fn area(p: Point) i32 {
 }
 
 pub fn main() !void {
-    const text = try io.blocking().read_file(mem.c_allocator(), "x.txt"); // #error(S012): Io has no method 'read_file': 'io.read_file' is a function, not a method: write 'io.read_file(x, …)' with the value as its first argument
+    const text = try io.blocking().read_file(mem.c_allocator(), "x.txt"); // #error(S012): Io has no method 'read_file': 'io.read_file' is a function, not a method: write 'io.read_file(io.blocking(), mem.c_allocator(), "x.txt")'
     _ = text;
     var p = Point{ .x = 1 };
-    p.shift(2); // #error(S012): Point has no method 'shift': 'shift' is a function, not a method: write 'shift(x, …)' with the value as its first argument
+    p.shift(2); // #error(S012): Point has no method 'shift': 'shift' is a function, not a method: write 'shift(
     _ = p.area(); // #error(S012): Point has no method 'area': 'area' is a function, not a method
     _ = p.twice(); // #error(S012): Point has no method 'twice'
     p.nothing(); // #error(S012): Point has no method 'nothing'

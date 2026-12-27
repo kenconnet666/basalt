@@ -1,0 +1,54 @@
+// 照直觉写二进制的文件头、日志分析撞到的（2026-12-27）：文字正好那么长的直接当定长的字节、结构体和字节互转、
+// 日期相减、时长相加、匹配的第几组直接取、往字节列表里直接写带值的文字、JSON 里键不固定的对象是 HashMap
+// #output: BM 14 7
+// #output: P K
+// #output: 2h30m00s 2.5 150
+// #output: 2026-12-27T10:45:02Z 2026-12-27T07:45:02Z 0ns
+// #output: 1.5s 0ns
+// #output: /api/users 12.5 [] true
+// #output: n = 3, --- ok
+// #output: {"cpu":4,"memory":512} 516
+import std.core.collections.{HashMap, List};
+import std.core.json;
+import std.core.mem;
+import std.core.regex;
+import std.core.time.{DateTime, Duration};
+import std.heap;
+import std.io;
+
+@layout(.packed)
+const Header = struct { magic: [2]u8 = "BM", size: u32, reserved: u32 = 0, offset: u32 = 54 };
+
+const sig: [2]u8 = "PK".*;
+
+pub fn main() !void {
+    const a = heap.gpa();
+    const h = Header{ .size = 7 };
+    const raw = mem.as_bytes(&h);
+    const back = mem.from_bytes(Header, raw);
+    io.println($"{back.magic[0..]} {raw.len} {back.size}");
+    io.println($"{sig[0..1]} {sig[1..2]}");
+    const from = try DateTime.parse("2026-12-27T08:15:02Z");
+    const to = try DateTime.parse("2026-12-27T10:45:02Z");
+    const took = to - from;
+    io.println($"{took} {took.hours()} {took.minutes()}");
+    io.println($"{from + took} {from - Duration.from_secs(1800)} {from - to}");
+    io.println($"{Duration.from_ms(500) + Duration.from_secs(1)} {Duration.from_ms(1) - Duration.from_secs(1)}");
+    var re = try regex.compile(a, "path=(\\S+) took=([\\d.]+)ms( slow)?");
+    defer re.deinit();
+    const m = re.find("GET path=/api/users took=12.5ms") ?? return error.no_match;
+    io.println($"{m[1]} {m[2]} [{m[3]}] {m.get(3) == null}");
+    var out = List(u8).init(a);
+    defer out.deinit();
+    out.print($"n = {3}, ");
+    out.push_n('-', 3);
+    out.print($" {"ok"}");
+    io.println(out.items);
+    const Limits = HashMap([]const u8, i64);
+    const limits = try json.parse(Limits, a, "{ \"memory\": 512, \"cpu\": 4 }");
+    defer json.free(Limits, a, limits);
+    var total: i64 = 0;
+    for e in limits { total += e.value; }
+    try json.write(io.stdout(), limits);
+    io.println($" {total}");
+}

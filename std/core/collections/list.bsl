@@ -12,7 +12,21 @@ items 是装着的那些（直接下标、for），cap 是分配了多少。分�
     for x in xs.items { … }
 *//
 
+import std.core.fmt;
 import std.core.mem;
+
+// print 写到哪：接在字节列表的末尾
+const Appender = struct {
+    items: *[]u8,
+    cap: *usize,
+    a: mem.Allocator,
+
+    pub fn write(self: *Appender, bytes: []const u8) !void {
+        const n = self.items.*.len + bytes.len;
+        if (n > self.cap.*) try grow(u8, self.a, self.items, self.cap, n);
+        put_all(u8, self.items, bytes);
+    }
+};
 
 pub const List(T: type) = struct {
     items: []T = &.{},
@@ -102,6 +116,14 @@ pub const List(T: type) = struct {
         put_all(T, &self.items, xs);
     }
 
+    /// 接一段带值的文字：out.print($"{name} = {n}\n");（只有 List(u8) 有）
+    @also_called("printf", "write_fmt", "append_fmt", "format")
+    pub fn print(self: *Self, s: fmt.Interp) void {
+        if (comptime T != u8) #compile_error("only a List(u8) takes text");
+        var w = Appender{ .items = &self.items, .cap = &self.cap, .a = self.a };
+        #write(&w, s) catch mem.out_of_memory();
+    }
+
     // 按 order 追加一个整数的 #bits(I) / 8 个字节（只对字节的列表：目标文件、调试信息、转储的写出；同 Zig 的 writer().writeInt）
     pub fn append_int(self: *Self, I: type, v: I, comptime order: mem.Endian) void {
         const raw = mem.bytes_of(I, v, order);
@@ -109,10 +131,17 @@ pub const List(T: type) = struct {
     }
 
     /// 长度变成 n：多出来的填 x，少了的截掉
+    @also_called("grow_to")
     pub fn resize(self: *Self, n: usize, x: T) void {
         const from = self.items.len;
         if (n <= from) return self.truncate(n);
         self.add_many(n - from).fill(x);
+    }
+
+    /// 放 n 个一样的到最后
+    @also_called("append_n", "append_times", "extend_with", "insert_n")
+    pub fn push_n(self: *Self, x: T, n: usize) void {
+        self.resize(self.items.len + n, x);
     }
 
     /// 末尾多出 n 个位置、给出那一段：里面的内容没定，交给别人填（C 函数、读文件）；填不满的用 truncate 截掉
@@ -264,6 +293,14 @@ pub const RawList(T: type) = struct {
         put_all(T, &self.items, xs);
     }
 
+    /// 接一段带值的文字：out.print(a, $"{name} = {n}\n");（只有 RawList(u8) 有）
+    @also_called("printf", "write_fmt", "append_fmt", "format")
+    pub fn print(self: *Self, a: mem.Allocator, s: fmt.Interp) void {
+        if (comptime T != u8) #compile_error("only a RawList(u8) takes text");
+        var w = Appender{ .items = &self.items, .cap = &self.cap, .a };
+        #write(&w, s) catch mem.out_of_memory();
+    }
+
     // 按 order 追加一个整数的 #bits(I) / 8 个字节（只对字节的列表：目标文件、调试信息、转储的写出；同 Zig 的 writer().writeInt）
     pub fn append_int(self: *Self, a: mem.Allocator, I: type, v: I, comptime order: mem.Endian) void {
         const raw = mem.bytes_of(I, v, order);
@@ -275,6 +312,12 @@ pub const RawList(T: type) = struct {
         const from = self.items.len;
         if (n <= from) return self.truncate(n);
         self.add_many(a, n - from).fill(x);
+    }
+
+    /// 放 n 个一样的到最后
+    @also_called("append_n", "append_times", "extend_with", "insert_n")
+    pub fn push_n(self: *Self, a: mem.Allocator, x: T, n: usize) void {
+        self.resize(a, self.items.len + n, x);
     }
 
     /// 末尾多出 n 个位置、给出那一段：里面的内容没定，交给别人填（C 函数、读文件）；填不满的用 truncate 截掉

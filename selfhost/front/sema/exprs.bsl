@@ -549,6 +549,10 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
         return error_expr(b, n.span);
     }
+    if (ascii.is_upper(name[0])) if (spelling.type_from_std(name)) |x| { // StringBuilder.init(a)、Vec.new()
+        rep(b, "S001", n.span, $"unknown name '{name}': {x.how}");
+        return error_expr(b, n.span);
+    };
     spelling.rep_like(b, "S001", n.span, $"unknown name '{name}'", name, spelling.of_name(b.x, b, name, false));
     return error_expr(b, n.span);
 }
@@ -3145,6 +3149,7 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
 // xs[lo..hi]：数组（要是位置）、切片、[*]T（要写 hi）
 // xs[0..4]、xs[i..][0..4]：长度编译期就知道的切片有多长；不知道是 null
 fn fixed_slice(e: *hir.Expr) ?u64 {
+    if (e.data is .str text) return text.len; // "BM".*
     if (e.ty.data != .slice or e.data != .slice) return null;
     const lo = hir.const_int(e.data.slice.lo) ?? return null;
     const hi = hir.const_int(e.data.slice.hi ?? return null) ?? return null;
@@ -3738,6 +3743,18 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const to = to0 ?? return e;
     const from = e.ty;
     if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
+    // .magic = "BM"：文字正好那么长的，直接是一段定长的字节（2026-12-27 自己定的，同 C；多了少了都报）
+    if (e.data is .str text) if (to.data is .array want) {
+        if (want.elem == b.tt().u8_t() and want.len == text.len)
+            return array_from(b, e, want.len, .{ .begin = e.span.begin, .end = e.span.end });
+        if (want.elem == b.tt().u8_t()) {
+            b.x.c.err(
+                "S002", e.span,
+                fmt.alloc_print(b.al(), $"this text is {text.len} bytes, {tname(b, to)} holds {want.len}")
+            );
+            return mk_at(b, b.tt().error_t, e.span, .undef);
+        }
+    };
     if (to.data == .union_ and to.data.union_.choice) {
         if (from.data == .union_ and from.data.union_.choice) return widen_choice(b, e, to);
         var match: ?u32 = null;

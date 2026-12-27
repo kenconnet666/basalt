@@ -216,7 +216,7 @@ const calls = [_]Call{
     .{ .name = "fs.cwd().openFile", .args = 2, .write = "io.blocking().open($0, .{})" },
     .{
         .name = "fs.cwd().createFile", .args = 2,
-        .write = "io.blocking().open($0, .{ .write = true, .create = true, .truncate = true })"
+        .write = "io.blocking().create($0)"
     },
     .{ .name = "fs.cwd().makePath", .args = 1, .write = "io.blocking().make_path($0)" },
     .{ .name = "fs.cwd().makeDir", .args = 1, .write = "io.blocking().make_path($0)" },

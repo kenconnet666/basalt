@@ -3,7 +3,7 @@
 
     var re = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
     // 用完后调用 re.deinit()，提前返回也要释放。
-    if (re.find(text)) |m| io.println($"{m.group(text, 1)}");
+    if (re.find(text)) |m| io.println($"{m[1]} 在 {m[2]}");   // m[0] 是整个；第几组没参与匹配的是空的（分得清的写 m.get(1)）
 
 写法（按 UTF-8 的码点，同 RE2）：字面（含非 ASCII 的）、.（除了 \n 的任何码点）、[abc] [^a-z] [α-ω]、
 \d \w \s \D \W \S（只算 ASCII，同 RE2；[] 里也能写）、\p{L} \p{Lu} \pL \p{Greek} \p{Any} \P{…}（一般类别、文字的名字，[] 里也行）、
@@ -32,13 +32,24 @@ const max_inst: usize = 100000;
 
 const Range = text.Range;
 
-// 一次匹配：整个的 [start, end)，group(s, i) 拿第 i 组（0 是整个；没参与匹配的组是 null）。
+// 一次匹配：整个的 [start, end)，m[i] 是第 i 组的文字（0 是整个；没参与匹配的组是空的），m.get(i) 没参与匹配的是 null。
 // slots 指着 Regex 里的内存：同一个 Regex 下一次匹配以前有效
 pub const Match = struct {
     start: usize,
     end: usize,
     slots: []const usize, // 每组两个：开始、结束（没有是 none）
+    text: []const u8 = "", // 在哪段文字里找的
 
+    pub fn operator[](self: Match, i: usize) []const u8 {
+        return self.get(i) ?? "";
+    }
+
+    @also_called("capture", "captures")
+    pub fn get(self: Match, i: usize) ?[]const u8 {
+        return self.group(self.text, i);
+    }
+
+    /// 同 get，文字自己给（s 是当初找的那段，或者它的一份拷贝）
     pub fn group(self: Match, s: []const u8, i: usize) ?[]const u8 {
         if (2 * i + 1 >= self.slots.len) return null;
         const a = self.slots[2 * i];
@@ -158,7 +169,7 @@ pub const Regex = struct {
         if (self.groups == 1) {
             self.best[0] = start;
             self.best[1] = end;
-            return Match{ .start, .end, .slots = self.best[0..2] };
+            return Match{ .start, .end, .slots = self.best[0..2], .text = s };
         }
         return self.run(s, start, true, false); // 有捕获组：只在 [start, …) 上跑 Pike VM
     }
@@ -209,7 +220,7 @@ pub const Regex = struct {
             if (ncur == 0 and (found or anchored)) break;
         }
         if (!found) return null;
-        return Match{ .start = self.best[0], .end = self.best[1], .slots = self.best[0..ns] };
+        return Match{ .start = self.best[0], .end = self.best[1], .slots = self.best[0..ns], .text = s };
     }
 
     // 把从 pc 开始的线程加进表（顺着 jmp / split / save / 断言走到消耗字节或 match 的指令，用显式的栈）

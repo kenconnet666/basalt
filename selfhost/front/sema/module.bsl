@@ -202,15 +202,20 @@ fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
     add_symbol(c, false, v.name, c.at(v.name_span), s);
 }
 
+// vk.SUCCESS、vk.A_BIT | vk.B_BIT：别的模块里全大写的名字，或者几个用 | 连着的
+fn all_caps(n: *const ast.Node) bool {
+    if (n.data is .binary b) return b.op == .pipe and all_caps(b.lhs) and all_caps(b.rhs);
+    const f = if (n.data is .field x) x else return false;
+    for ch in f.name { if (ascii.is_lower(ch)) return false; }
+    return true;
+}
+
 // const Topic = table("t_topic").fields(.{ … });：链的末尾可能返回类型；const ok = vk.SUCCESS、const F32 = math.F32：全大写的可能是
 // C 的常量、也可能是类型。看写法分不出，解析到它、知道了再查名字
 pub fn named_by_value(v: *const ast.VarDecl) bool {
     if (!v.is_const or v.ty != null) return false;
     const n = v.value ?? return false;
-    if (n.data is .field f) {
-        for ch in f.name { if (ascii.is_lower(ch)) return false; }
-        return true;
-    }
+    if (all_caps(n)) return true;
     if (n.data != .call or n.data.call.callee.data != .field) return false;
     return !is_pascal(n.data.call.callee.data.field.name);
 }

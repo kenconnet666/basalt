@@ -39,10 +39,21 @@ pub const Duration = struct {
     pub fn secs(self: Duration) f64 {
         return (self.ns as f64) / 1000000000.0;
     }
+    @also_called("mins", "as_minutes", "total_minutes", "to_minutes")
+    pub fn minutes(self: Duration) f64 {
+        return self.secs() / 60;
+    }
+    @also_called("as_hours", "total_hours", "to_hours")
+    pub fn hours(self: Duration) f64 {
+        return self.secs() / 3600;
+    }
     @also_called("plus")
     pub fn add(self: Duration, o: Duration) Duration {
         return .{ .ns = self.ns +| o.ns };
     }
+    pub fn operator+(a: Duration, b: Duration) Duration { return a.add(b); }
+    /// 不会是负的：小的减大的是 0
+    pub fn operator-(a: Duration, b: Duration) Duration { return .{ .ns = a.ns -| b.ns }; }
 
     /// 给人看的：挑合适的单位、最多三位小数（同 Go、Rust 的 Debug）："1.25s"、"14.6ms"、"320us"、"45ns"，一分钟以上 "2m05s"、"1h02m05s"
     pub fn format(self: Duration, w: io.Writer) !void {
@@ -157,6 +168,16 @@ pub const DateTime = struct {
     pub fn operator==(a: DateTime, b: DateTime) bool { return a.to_unix() == b.to_unix(); }
     pub fn operator<(a: DateTime, b: DateTime) bool { return a.to_unix() < b.to_unix(); }
     pub fn hash(self: DateTime) u64 { return #hash(self.to_unix()); }
+
+    /// 晚的减早的，隔了多久。时长没有负的：反过来减是 0，要带正负号的用 seconds_until
+    pub fn operator-(later: DateTime, earlier: DateTime) Duration {
+        return Duration.from_secs(#max(earlier.seconds_until(later), 0) as u64);
+    }
+    /// 往后、往前挪一段（只到秒），偏移照旧
+    pub fn operator+(self: DateTime, d: Duration) DateTime { return self.add_seconds((d.ns / 1_000_000_000) as i64); }
+    pub fn operator-(self: DateTime, d: Duration) DateTime {
+        return self.add_seconds(-((d.ns / 1_000_000_000) as i64));
+    }
 
     // 同一个时刻换成别的偏移下的写法
     pub fn in_offset(self: DateTime, offset: i32) DateTime {

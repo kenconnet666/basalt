@@ -147,6 +147,14 @@ const types_elsewhere = [_]TypeElsewhere{
         .how = "a result that may be an error is written '!T' (the function returns the error: 'return error.name;')"
     },
     .{
+        .names = &.{ "char", "Char", "Character", "rune", "wchar_t" },
+        .how = "a character is a number here: a code point is a 'u32' ('text.chars(s)' walks them, import std.core.text), a byte is a 'u8'"
+    },
+    .{
+        .names = &.{ "StringBuilder", "StringBuffer", "StringWriter", "StringIO" },
+        .how = "text that grows is a 'List(u8)' (import std.core.collections.{List}): 'out.print($\"…\")', 'out.append_slice(s)', then 'out.items'"
+    },
+    .{
         .names = &.{ "auto", "var", "let" },
         .how = "leave the type out and it's taken from the value: 'const x = 1;'"
     },
@@ -628,7 +636,11 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "io", .names = &.{ "create", "create_file", "open", "open_file", "fopen", "open_read", "open_write" },
-        .how = "a file is opened by an Io: 'io.blocking().open(path, .{})' to read, '.{ .write = true, .create = true, .truncate = true }' to write a new one; whole files are 'io.read_file' and 'io.write_file'"
+        .how = "a file is opened by an Io: 'io.blocking().open(path, .{})' to read, 'io.blocking().create(path)' to write a new one; whole files are 'io.read_file' and 'io.write_file'"
+    },
+    .{
+        .module = "fs", .names = &.{ "create", "create_file", "open", "open_file", "fopen", "open_read", "open_write" },
+        .how = "a file is opened by an Io: 'io.blocking().open(path, .{})' to read, 'io.blocking().create(path)' to write a new one; whole files are 'io.read_file' and 'io.write_file'"
     },
     .{
         .module = "fs", .names = &.{ "append", "append_file", "append_to_file", "open_append" },
@@ -650,6 +662,10 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "text", .names = &.{ "Builder", "StringBuilder", "StringBuffer", "Buffer", "String", "StringWriter" },
         .how = "text that grows is a 'List(u8)' (import std.core.collections): 'out.append_slice(s)', then 'out.items'; one piece with values in it is 'fmt.alloc_print(a, $\"…\")'"
+    },
+    .{
+        .module = "text", .names = &.{ "unicode", "utf8", "grapheme", "unicode_width", "wcwidth" },
+        .how = "Unicode is in this module itself: 'text.chars(s)', 'text.width(s)' (columns on a terminal), 'text.graphemes(s)', 'text.words(s)', 'text.category(cp)'"
     },
     .{
         .module = "text", .names = &.{ "join", "concat" },
@@ -1638,26 +1654,46 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
             if (f == null and s.kind == .module) { // 泛型的（mem.create(a, T)）：照写的第一个参数的类型名认
                 const g = resolve.exports(&c.w.mods[s.unit], name) ?? continue;
                 if (g.kind != .fn_ or !g.generic or !g.is_pub or !takes_first(g.decl.!.data.fn_decl, t)) continue;
-                return .{ .shown, .how = not_method(c, shown) };
+                return .{ .shown };
             }
             const sig = (f ?? continue).ty ?? continue;
             if (sig.data != .function or sig.data.function.params.len == 0) continue;
             const first = sig.data.function.params[0];
             if (first != t and !(first.data == .pointer and first.data.pointer.elem == t)) continue;
-            return .{ .shown, .how = not_method(c, shown), .by_ref = first != t };
+            return .{ .shown, .by_ref = first != t };
         }
     }
-    return null;
+    // 声明这个类型的模块没 import：a.create(T) 是 std.core.mem 的
+    const unit = if (t.data is .interface_ i) (if (i.methods.items.len != 0) i.methods.items[0].owner_unit
+        else return null)
+        else if (t.named()) |nd| nd.unit else return null;
+    const m = &c.w.mods[unit];
+    if (!m.src().prefix.starts_with("std.")) return null;
+    const g = resolve.exports(m, name) ?? return null;
+    if (g.kind != .fn_ or !g.is_pub or !takes_first(g.decl.!.data.fn_decl, t)) return null;
+    const prefix = m.src().prefix;
+    return .{
+        .shown = fmt.alloc_print(c.al(), $"{prefix[(prefix.last_index_of(".") ?? 0) + 1 ..]}.{name}"),
+        .how = fmt.alloc_print(c.al(), $" (import {prefix})")
+    };
 }
 
-fn not_method(c: *Checker, shown: []const u8) []const u8 {
+/// n 是那个调用（a.create(T)），f 是它的被调的：整个怎么写短的直接写出来，长的、跨行的只写头一个参数
+pub fn not_method(c: *Checker, n: *const ast.Node, f: *const ast.FieldExpr, x: *const NotMethod) []const u8 {
+    const whole = c.span_text(c.at(n.span));
+    const from = (f.name_span.end - n.span.begin) as usize; // 名字后面的 (
+    const base = c.span_text(c.at(f.base.span));
+    const plain = from < whole.len and whole[from] == '(' and whole.len < 80 and whole.index_of("\n") == null;
+    const rest = if (plain) whole[from + 1 ..] else "…)";
+    const start = if (plain) fmt.alloc_print(c.al(), $"{if (x.by_ref) "&" else ""}{base}") else "x";
     return fmt.alloc_print(
-        c.al(), $"'{shown}' is a function, not a method: write '{shown}(x, …)' with the value as its first argument"
+        c.al(),
+        $"'{x.shown}' is a function, not a method: write '{x.shown}({start}{if (rest == ")") "" else ", "}{rest}'{x.how}"
     );
 }
 
 /// 写成了方法调用的函数：怎么说、在这个文件里叫什么（mem.create）、第一个参数收不收指针
-pub const NotMethod = struct { how: []const u8, shown: []const u8, by_ref: bool = false };
+pub const NotMethod = struct { shown: []const u8, how: []const u8 = "", by_ref: bool = false };
 
 /// 上一条报的那句带上改法：a.create(T) → mem.create(a, T)。n 是整个调用，f 是它的被调的 a.create
 pub fn offer_function(c: *Checker, n: *const ast.Node, f: *const ast.FieldExpr, x: *const NotMethod, args: usize) void {
@@ -1689,13 +1725,27 @@ pub fn with_params(c: *Checker, name: []const u8, decl: ?*const ast.Node) []cons
     return fmt.alloc_print(c.al(), $"{name}({out})");
 }
 
+/// 类型 t 上没有函数 name，声明它的那个模块里有（Regex.compile：regex.compile）：这个文件里怎么叫；没 import 的带上要 import 什么
+pub fn beside_type(c: *Checker, at: Span, t: *Type, name: []const u8) ?[]const u8 {
+    const nd = t.named() ?? return null;
+    const m = &c.w.mods[nd.unit];
+    if (nd.unit == c.unit) return if (hide_symbol(c, name)) |s| (if (s.kind == .fn_) name else null) else null;
+    if (!resolve.exports_fn(m, name, at)) return null;
+    for *s in c.symbols.items {
+        if (s.kind == .module and s.unit == nd.unit) return fmt.alloc_print(c.al(), $"{s.name}.{name}");
+    }
+    const prefix = m.src().prefix;
+    const last = if (prefix.last_index_of(".")) |dot| prefix[dot + 1 ..] else prefix;
+    return fmt.alloc_print(c.al(), $"{last}.{name}");
+}
+
 /// 接口的方法调错了个数（a.free(xs)：mem.Allocator 的 free 是底下的接口，收指针、大小、对齐）：声明这个接口的模块里
 /// 另有同名的函数（带类型的那个，mem.free(a, xs)）时说它，given 是照那边的写法该给的（接口的值放第一个）；这个文件 import 了那个模块才说（说得出怎么写）
 pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8, given: []const u8) ?NotMethod {
     for *s in c.symbols.items {
         if (s.kind != .module or s.unit == checker.no_unit) continue;
         const m = &c.w.mods[s.unit];
-        if (s.unit != declared_in and m.src().package != c.w.mods[declared_in].src().package) continue;
+        if (s.unit != declared_in) continue; // 同一个包里别的模块也有叫 free 的（json.free）：不是它
         if (!resolve.exports_fn(m, name, at)) continue;
         const shown = fmt.alloc_print(c.al(), $"{s.name}.{name}");
         return .{ .shown, .how = fmt.alloc_print(
@@ -1703,7 +1753,13 @@ pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8
             $"; with types it's a function of that module: '{shown}({given})'"
         ) };
     }
-    return null;
+    const m = &c.w.mods[declared_in]; // 没 import：照它的全名说
+    if (!m.src().prefix.starts_with("std.") or !resolve.exports_fn(m, name, at)) return null;
+    const last = m.src().prefix[(m.src().prefix.last_index_of(".") ?? 0) + 1 ..];
+    const shown = fmt.alloc_print(c.al(), $"{last}.{name}");
+    return .{ .shown, .how = fmt.alloc_print(
+        c.al(), $"; with types it's a function of that module: '{shown}({given})' (import {m.src().prefix})"
+    ) };
 }
 
 /// 函数体里报：同 body.rep

@@ -13,7 +13,8 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
 json.Raw 原样留下一个值的文字（先解析外层、知道类型以后再 json.parse 里面那段；写的时候原样写出去）。
 选项（Options，读写共用；第十三批，LSP 要的）：case = .camel 时字段 text_document 对应键 "textDocument"；enums = .numbers 时枚举写成它的值
 （读时数和成员名都认）；omit_null 时写结构体跳过是 null 的可选字段（写用 write_with(w, v, opts)）。
-List、RawList 就是数组（读进来的元素从给的分配器要内存），嵌在结构体里也一样。
+List、RawList 就是数组（读进来的元素从给的分配器要内存），嵌在结构体里也一样。键是字符串的 HashMap 是对象（键事先不知道的那种：
+"limits": { "cpu": 4 }），写的时候照键排好（表自己的次序每次运行都不一样，写出来要一样）；Set 是数组，也排好。
 
 联合（第十三批改的）：默认不带标签——写的时候只写载荷（没有载荷的变体写 null），读的时候按声明的先后挨个试、第一个读得成的就是
 （同 serde 的 untagged；对象当载荷的变体字段要能区分开，不然前面的先接住）。类型写了 pub fn json_tag() []const u8 { return "type"; } 时带标签
@@ -139,6 +140,7 @@ pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d:
 }
 
 // 放掉 parse 分配的字符串和切片
+@releases
 pub fn free(T: type, a: mem.Allocator, v: T) void {
     if (T == Value) {
         switch (v) {
@@ -166,6 +168,14 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
         mem.destroy(a, v);
     } else if (#type_kind(T) == .array) {
         for x in v { free(#elem(T), a, x); }
+    } else if (comptime is_map(T)) {
+        var it = v.iter();
+        while (it.next()) |e| {
+            free(KeyOf(T), a, e.key);
+            free(PartOf(T, "value"), a, e.value);
+        }
+        var map = v;
+        map.deinit(a);
     } else if (#type_kind(T) == .struct_) {
         for f in #fields(T) { free(f.type, a, #field(v, f.name)); }
     }
@@ -528,6 +538,104 @@ fn ItemsOf(T: type) type {
     unreachable;
 }
 
+// HashMap：键是字符串的，JSON 里是对象。Set 是包着一张表的
+fn is_map(T: type) bool {
+    return #type_kind(T) == .struct_ and #has_method(T, "get_or_put") and #has_method(T, "remove_entry");
+}
+
+fn is_set(T: type) bool {
+    if (#type_kind(T) != .struct_ or !#has_method(T, "take") or #fields(T).len != 1) return false;
+    return is_map(#fields(T)[0].type);
+}
+
+// 表里一项的两半
+fn KeyOf(T: type) type {
+    return comptime PartOf(T, "key");
+}
+
+fn PartOf(T: type, comptime name: []const u8) type {
+    for f in #fields(T) {
+        if (f.name != "slots") continue;
+        for g in #fields(#elem(f.type)) { if (g.name == name) return g.type; }
+    }
+    unreachable;
+}
+
+fn is_text(T: type) bool {
+    return #type_kind(T) == .slice and #elem(T) == u8;
+}
+
+fn read_map(T: type, p: *Parser) !T {
+    const V = PartOf(T, "value");
+    if (comptime !is_text(KeyOf(T)))
+        #compile_error($"json: the keys of an object are strings, those of {#type_name(T)} are {#type_name(KeyOf(T))}");
+    var out: T = .{};
+    try p.expect('{');
+    try p.enter();
+    if (!p.eat('}')) {
+        while (true) {
+            const key = try p.string();
+            try p.expect(':');
+            const at = p.push_key(key);
+            const v = try value(V, p);
+            p.pop(at);
+            if (out.get_ptr(key)) |old| { // 重复的键取最后一个
+                free(V, p.a, old.*);
+                old.* = v;
+                mem.free(p.a, key);
+            } else out.put(p.a, key, v);
+            if (try p.next('}')) continue;
+            break;
+        }
+    }
+    p.depth -= 1;
+    return out;
+}
+
+fn read_set(T: type, p: *Parser) !T {
+    const K = KeyOf(#fields(T)[0].type);
+    const xs = try value([]K, p);
+    defer mem.free(p.a, xs);
+    var out: T = .{};
+    for x in xs { if (out.contains(x)) free(K, p.a, x) else _ = out.put(p.a, x); }
+    return out;
+}
+
+// 表照键的次序一项项给 each：不分配内存——一趟挑出剩下的里最小的 64 个，排好写掉，再来一趟
+fn in_order(map: $T, each: Fn(*const #elem(PartsOf(T)), usize) !void) !void {
+    const Item = #elem(PartsOf(T));
+    var page: [64]*const Item = undefined;
+    var last: ?*const Item = null;
+    var done: usize = 0;
+    while (done < map.len()) {
+        var n: usize = 0;
+        var it = map.iter();
+        while (it.next()) |e| {
+            if (last) |x| { if (!before(x.key, e.key)) continue; }
+            if (n == page.len) {
+                if (!before(e.key, page[^1].key)) continue;
+                n -= 1;
+            }
+            var i = n;
+            while (i > 0 and before(e.key, page[i - 1].key)) : (i -= 1) page[i] = page[i - 1];
+            page[i] = e;
+            n += 1;
+        }
+        for e, i in page[0..n], [0..) { try each(e, done + i); }
+        done += n;
+        last = page[n - 1];
+    }
+}
+
+fn PartsOf(T: type) type {
+    for f in #fields(T) { if (f.name == "slots") return f.type; }
+    unreachable;
+}
+
+fn before(a: $K, b: K) bool {
+    return if (comptime is_text(K)) a.compare(b) < 0 else a < b;
+}
+
 // 读进一个 List / RawList：元素从 p.a 要内存
 fn read_list(T: type, p: *Parser) !T {
     const xs = try value(ItemsOf(T), p);
@@ -632,6 +740,10 @@ fn value(T: type, p: *Parser) !T {
         return p.fail(error.wrong_type);
     } else if (comptime is_list(T)) {
         return read_list(T, p);
+    } else if (comptime is_map(T)) {
+        return read_map(T, p);
+    } else if (comptime is_set(T)) {
+        return read_set(T, p);
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
         var seen: [#fields(T).len]bool = undefined;
@@ -814,6 +926,24 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
         return w.write("]");
     } else if (comptime is_list(T)) {
         return write_with(w, v.items, opts);
+    } else if (comptime is_map(T)) {
+        if (comptime !is_text(KeyOf(T)))
+            #compile_error($"json: the keys of an object are strings, those of {#type_name(T)} are {#type_name(KeyOf(T))}");
+        try w.write("{");
+        try in_order(v, |e, i| => {
+            if (i > 0) (try w.write(","));
+            try write_string(w, e.key);
+            try w.write(":");
+            try write_with(w, e.value, opts);
+        });
+        return w.write("}");
+    } else if (comptime is_set(T)) {
+        try w.write("[");
+        try in_order(#field(v, #fields(T)[0].name), |e, i| => {
+            if (i > 0) (try w.write(","));
+            try write_with(w, e.key, opts);
+        });
+        return w.write("]");
     } else if (#type_kind(T) == .struct_) {
         try w.write("{");
         try write_fields(w, v, opts, true);
@@ -1378,6 +1508,34 @@ test const Tag = struct {
     pub fn parse(s: []const u8) !Tag { return if (s == "bad") error.bad else .{ .name = "read" }; }
     pub fn format(self: Tag, w: io.Writer, _: fmt.Spec) !void { return w.print($"<\"{self.name}\">"); }
 };
+
+test "HashMap 是对象、Set 是数组：读进来放得干净，写出去照键排好；重复的键取最后一个" {
+    const a = testing.allocator();
+    const Limits = struct { limits: collections.HashMap([]const u8, []const u32), tags: collections.Set([]const u8) };
+    const text = "{\"limits\":{\"memory\":[1,2],\"cpu\":[4],\"cpu\":[5]},\"tags\":[\"b\",\"a\",\"b\"]}";
+    const v = try parse(Limits, a, text);
+    defer free(Limits, a, v);
+    try #expect(v.limits.len() == 2 and v.limits.get("cpu").![0] == 5 and v.tags.contains("a"));
+    var out: collections.RawList(u8) = .{};
+    defer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    try write(w.writer(), v);
+    try #expect(out.items == "{\"limits\":{\"cpu\":[5],\"memory\":[1,2]},\"tags\":[\"a\",\"b\"]}");
+    // 比一页多的也照次序
+    var many: collections.HashMap([]const u8, u32) = .{};
+    defer many.deinit(a);
+    var names: [300][3]u8 = undefined;
+    for *n, i in &names, [0 as u32 ..) {
+        n.* = .{ '0' + (i / 100) as u8, '0' + (i / 10 % 10) as u8, '0' + (i % 10) as u8 };
+        many.put(a, n, i);
+    }
+    out.clear();
+    try write(w.writer(), many);
+    const back = try parse(Value, a, out.items);
+    defer free(Value, a, back);
+    try #expect(back.object.len == 300);
+    for m, i in back.object, [0..) { try #expect(m.value.integer == i as i64); }
+}
 
 test "在 JSON 里是字符串的类型：日期、时间读得回写得出；自己的类型写 json_text，里面的引号转义；不对的说在哪" {
     var arena = mem.Arena.init(testing.allocator());

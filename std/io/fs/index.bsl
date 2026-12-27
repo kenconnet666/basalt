@@ -253,6 +253,12 @@ pub const Io = interface {
         os_unlock_file(f);
     }
 
+    /// 打开一个文件从头写：没有就建，有了就清空。整个写完的用 io.write_file；要读、接着写的用 open
+    @also_called("create_file", "open_write")
+    pub fn create(self: *Self, path: []const u8) !File {
+        return self.open(path, .{ .read = false, .write = true, .create = true, .truncate = true });
+    }
+
     // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
     @also_called("makedirs", "mkdir_all", "create_dir_all")
     pub fn make_path(self: *Self, path: []const u8) !void {
@@ -527,7 +533,7 @@ fn write_whole(io: Io, path: []const u8, data: []const u8, executable: bool) !vo
 pub fn copy_file(io: Io, from: []const u8, to: []const u8) !void {
     const src = try io.open(from, .{});
     defer io.close(src);
-    const dest = try io.open(to, .{ .read = false, .write = true, .create = true, .truncate = true });
+    const dest = try io.create(to);
     defer io.close(dest);
     var buf: [65536]u8 = undefined;
     while (true) {
