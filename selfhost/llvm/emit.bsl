@@ -1877,10 +1877,38 @@ pub const Emitter = struct {
     }
 
     pub fn copy(self: *Emitter, dst: *llvm.Value, src: *llvm.Value, t: *Type) void {
+        if (self.opts.platform.arch == .spirv and !self.vol and small_parts(t) <= 256)
+            return self.copy_parts(dst, src, t);
         const call = self.api.build_mem_cpy(
             self.b, dst, self.align_at(dst, t), src, self.align_at(src, t), self.usize_const(self.size_of(t))
         );
         if (self.vol) self.api.set_operand(call, 3, self.bool_const(true)); // llvm.memcpy 的第 4 个参数 isvolatile
+    }
+
+    // SPIR-V：结构体、数组一个个字段、元素地拷。整块的 memcpy 优化以后会拆成几个字节一条的小拷贝（结构里有数组时），
+    // 后端选不出指令——着色器里 fn f(x: Frame)，Frame 有 [N]Vec4 就编不出来（2026-12-27）
+    fn copy_parts(self: *Emitter, dst: *llvm.Value, src: *llvm.Value, t: *Type) void {
+        switch (t.data) {
+            .struct_ => |st| for *f, i in st.fields.items, [0..) {
+                if (self.size_of(f.ty) == 0) continue;
+                self.copy_part(self.field_addr(t, dst, i), self.field_addr(t, src, i), f.ty);
+            },
+            .array => |x| for i in [0..x.len) {
+                const part: Fn(*llvm.Value) *llvm.Value = |base| => {
+                    var at = [_]?*llvm.Value{ self.i32_const(0), self.i32_const(i as u32) }; // 不用 usize：显卡不一定有 64 位整数
+                    const p = self.api.build_in_bounds_gep2(self.b, self.mem_type(t), base, &at, 2, "");
+                    if (self.low_align.get(base)) |low| self.low_align.put(self.a, p, low);
+                    return p;
+                };
+                self.copy_part(part(dst), part(src), x.elem);
+            },
+            else => unreachable,
+        }
+    }
+
+    fn copy_part(self: *Emitter, dst: *llvm.Value, src: *llvm.Value, t: *Type) void {
+        if (self.cat(t) == .aggregate) return self.copy(dst, src, t);
+        self.store(dst, t, self.load(src, t));
     }
 
     pub fn fill(self: *Emitter, dst: *llvm.Value, byte: u8, t: *Type) void {
@@ -2367,6 +2395,21 @@ fn contains_union(t: *Type) bool {
         },
         else => false,
     };
+}
+
+// 逐字段拷要拷几块；里头有联合、可选这些不好拆的，给一个大数
+fn small_parts(t: *Type) usize {
+    const no: usize = 1 << 20;
+    switch (t.data) {
+        .struct_ => |st| {
+            var sum: usize = 0;
+            for *f in st.fields.items { sum += small_parts(f.ty); }
+            return #min(sum, no);
+        },
+        .array => |x| return if (x.len > 4096) no else #min(x.len as usize * small_parts(x.elem), no),
+        .int, .float, .bool_, .vector, .enum_, .pointer => return 1,
+        else => return no,
+    }
 }
 
 import std.core.testing;

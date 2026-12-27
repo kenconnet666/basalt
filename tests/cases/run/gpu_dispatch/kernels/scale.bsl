@@ -48,3 +48,37 @@ pub fn histogram(counts: gpu.RwBuffer(u32), src: gpu.Buffer(f32)) void {
     const bucket = (src[i] as u32) % 16;
     _ = #atomic_rmw(&counts[bucket], .add, 1, .relaxed);
 }
+
+// 按值传的结构里有数组：几层函数都按值接着往下传，按下标取（后端以前选不出拆碎了的整块拷贝）
+const Vec4 = #Vector(4, f32);
+
+@layout(.std430)
+pub const Lamps = struct { eye: Vec4, spots: [6]Vec4, tint: [4]Vec4, look: Vec4 };
+
+fn nearest(f: Lamps, x: f32) f32 {
+    var most: f32 = 0.0;
+    for i in [0 as u32 .. 6) {
+        const b = f.spots[i];
+        if (b.w <= 0.0) continue;
+        const d = x - b.x;
+        most = #max(most, b.w - d * d);
+    }
+    return most;
+}
+
+fn lit(f: Lamps, x: f32) f32 {
+    var sum: f32 = 0.0;
+    for k in [0 as u32 .. 3) {
+        const at = x + k as f32;
+        if (nearest(f, at) <= 0.0) continue;
+        sum += nearest(f, at) * f.tint[k].y + nearest(f, at + 1.0) * f.look.x;
+    }
+    return sum + f.eye.x;
+}
+
+@kernel(64)
+pub fn light(out: gpu.RwBuffer(f32), lamps: gpu.Buffer(Lamps)) void {
+    const i = gpu.global_id().x;
+    const f = lamps[0];
+    out[i] = lit(f, i as f32) + lit(f, i as f32 * 0.5);
+}
