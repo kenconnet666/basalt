@@ -124,7 +124,7 @@ pub const Cli = struct {
         if (cmd.len == 0) return .{ .text = "" };
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
-            self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
+            self.putf("break FUNC|FILE:LINE [if NAME >= N] (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
             self.putf("continue (c)   until FUNC|FILE:LINE (u)   jump [FILE:]LINE (run from there next)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME   complete EXPR");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
@@ -257,8 +257,17 @@ pub const Cli = struct {
         self.putf("ok");
     }
 
-    fn cmd_break(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+    // break 位置，或者一句写完 break 位置 if 条件
+    fn cmd_break(self: *Cli, t: mem.Allocator, arg0: []const u8) void {
+        const split = arg0.index_of(" if ");
+        const arg = if (split) |i| arg0[0..i].trim() else arg0;
         const n = self.set_break(t, arg, "break") ?? return;
+        if (split) |i| if (self.d.set_condition(n, arg0[i + 4 ..].trim())) |_| {} else |_| {
+            self.d.clear_break(n);
+            return self.putf(fmt.alloc_print(
+                t, $"error: bad condition '{arg0[i + 4 ..].trim()}' (write: break FILE:LINE if name >= 5)"
+            ));
+        };
         const places = self.d.break_places(n);
         const more = if (places > 1) fmt.alloc_print(t, $" ({places} places)") else "";
         // 落在哪一行写出来：给的那一行没有代码时断点下在后面最近的有代码的一行

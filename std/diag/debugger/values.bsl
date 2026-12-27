@@ -302,7 +302,10 @@ fn array_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo) ?ArrayInfo {
     if (ti.kind != .array or ti.target == 0 or ti.size == 0) return null;
     const element = os_type_info(symbols, out, ti.target) catch return null;
     if (element.size == 0 or ti.size % element.size != 0) return null;
-    return .{ .element, .count = ti.size / element.size };
+    return .{
+        .element,
+        .count = if (ti.count != 0) #min(ti.count, ti.size / element.size) else ti.size / element.size
+    };
 }
 
 // 数组在调试信息里没有名字：照语言的写法拼（[2][3]u8）
@@ -741,7 +744,7 @@ fn indexed(d: *Debugger, out: mem.Allocator, parent: ValueRef) !Indexed {
     if (parent.count == 0) return error.not_found;
     if (parent.element != 0) {
         const ty = try os_type_info(parent.symbols, out, parent.element);
-        if (ty.size == 0 or parent.size % ty.size != 0 or parent.size / ty.size != parent.count)
+        if (ty.size == 0 or parent.size % ty.size != 0 or parent.size / ty.size < parent.count) // 三维的向量占四个那么大
             return error.no_symbols;
         return .{ .address = parent.address, .element = parent.element, .ty };
     }
@@ -844,6 +847,10 @@ fn member(d: *Debugger, out: mem.Allocator, parent: LocalValue, name: []const u8
         if (cur.ref.element == 0) {
             const own = fields_of(d, out, cur.ref) catch &.{};
             for f in own { if (f.name == name) return f; }
+        }
+        // 向量的分量：v.x、v.w（调试信息里向量就是数组，短的一串数都这样认）
+        if (cur.ref.element != 0 and cur.ref.count <= 4 and name.len == 1) {
+            if ("xyzw".index_of(name)) |lane| if (lane < cur.ref.count as usize) return at_index(d, out, cur, lane);
         }
         const next = inner(d, out, cur.name, cur.ref) ?? return error.not_found;
         // 联合里的值叫变体的名字：shape.rect.w 和 shape.w 都行（别的几层往里走时名字不变）

@@ -28,7 +28,8 @@ pub import .big.big_float.{FloatBig}; // 任意精度的二进制浮点（big_fl
 pub import .soft.soft_float;
 pub import .soft.soft_int;
 
-pub const pi: f64 = 3.14159265358979323846;
+// 没定类型的常量：给 f32 的地方直接写 math.pi / 2，不用转
+pub const pi = 3.14159265358979323846;
 // 无穷和安静的 NaN（f64；隐式变成 f80 / f128，别的写 as）。没定类型的常量是精确的有理数，1.0 / 0.0 是编译错误（syntax.md 第 2 节）
 pub const inf: f64 = #bit_cast(f64, 0x7ff0_0000_0000_0000 as u64);
 pub const nan: f64 = #bit_cast(f64, 0x7ff8_0000_0000_0000 as u64);

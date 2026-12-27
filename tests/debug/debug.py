@@ -248,6 +248,15 @@ def native(basalt, hello, clang, probe):
     check('调用者那一帧里的数组和列表', out,
           r'grid\[1\]: \[3\]u8 = \[4, 5, 6\].*head\.next\.color: values\.Color = \.blue.*nums\.items\[0\]: i32 = 4.*exited with code 0')
     # switch 的分支捕获：断点下在分支那一行时捕获的值已经有了（赋值记在 switch 那一行上）
+    # vectors.bsl：向量的分量和算式；条件跟断点写在一句里；函数外面写的 lambda
+    vectors = build(basalt, 'tests/debug/vectors.bsl')
+    out = session(['--batch', '--exe', vectors], 'b vectors.bsl:14 if dt == 2\nb vectors.bsl:8\nc\np next.y\np p + v\n'
+                  'p (next - p) / dt == v\np -v * 2\np v.x as i32\nc\nlocals\nc\n')
+    check('a breakpoint takes its condition on the same line', out, r'next\.y: f32 = 6')
+    check('vectors add, divide and compare lane by lane', out, r'p \+ v: \[3\]f64 = \[2, 4, 6\]')
+    check('a vector compares as a whole', out, r'== v: bool = true')
+    check('a vector scales by a number', out, r'-v \* 2: \[3\]f64 = \[-2, -4, -6\]')
+    check('a lambda written outside functions stops at a breakpoint', out, r'local sum: i32 = 7')
     out = session(['--batch', '--exe', values], 'b values.bsl:84\nc\np q\np q.w * q.h\nc\n')
     check('断在 switch 的分支那一行：捕获的变量已经有值', out,
           r'breakpoint 1, values\.area .*values\.bsl:84.*q: .* = \{ w = 2, h = 3 \}.*q\.w \* q\.h: f64 = 6.*exited with code 0')

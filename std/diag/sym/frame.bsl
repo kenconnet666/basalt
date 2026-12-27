@@ -73,7 +73,8 @@ pub const TypeInfo = struct {
     size: u32,
     kind: TypeKind,
     target: u32 = 0,
-    is_reference: bool = false
+    is_reference: bool = false,
+    count: u32 = 0 // 数组有几个元素：调试信息里写着的（三维的向量占四个那么大）；0 是没写，照大小算
 };
 pub const EnumMember = struct { name: []const u8, value: u64 };
 /// 函数的签名：返回值的类型号（没有返回值是 null）、各个参数的。都是语言里的类型，怎么传由调用的人照约定分

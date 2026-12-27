@@ -7,21 +7,35 @@
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.math;
 import std.core.collections.{List};
 
 const CondOp = enum { eq, ne, lt, le, gt, ge };
+
+// 向量、短的一串数（[3]f32）：整个参加运算，逐个分量算；和一个数算时那个数用在每个分量上
+const Lanes = struct {
+    at: [16]f64 = #zero([16]f64),
+    len: usize = 0,
+
+    fn map(self: *const Lanes, f: Fn(f64) f64) Lanes {
+        var out = self.*;
+        for *x in out.at[0..out.len] { x.* = f(x.*); }
+        return out;
+    }
+};
 
 // 算式里的一个数。枚举、指针当整数用
 pub const Num = union(enum) {
     int: i64,
     float: f64,
     bool_: bool,
+    lanes: Lanes,
 
     pub fn whole(self: Num) ?i64 {
         return switch (self) {
             .int => |n| n,
             .bool_ => |yes| if (yes) 1 else 0,
-            .float => null,
+            .float, .lanes => null,
         };
     }
 
@@ -30,6 +44,7 @@ pub const Num = union(enum) {
             .int => |n| n as f64,
             .bool_ => |yes| if (yes) 1.0 else 0.0,
             .float => |x| x,
+            .lanes => math.nan,
         };
     }
 
@@ -38,6 +53,7 @@ pub const Num = union(enum) {
             .int => |n| n != 0,
             .bool_ => |yes| yes,
             .float => |x| x != 0,
+            .lanes => false,
         };
     }
 };
@@ -143,6 +159,10 @@ pub const Expression = struct {
                 got = if (v.type_name == "bool") Num{ .bool_ = n != 0 } else Num{ .int = n };
                 break;
             }
+            if (lanes_of(self.d, self.a, v)) |many| {
+                got = .{ .lanes = many };
+                break;
+            }
             if (v.text == "null") break;
             if (v.text.starts_with("error.")) {
                 failed = true;
@@ -192,6 +212,7 @@ pub const Expression = struct {
         if (self.take("-")) {
             const x = try self.unary(depth + 1);
             if (x == .float) return .{ .float = -x.float };
+            if (x is .lanes many) return .{ .lanes = many.map(|n| => -n) };
             return .{ .int = #checked_sub(0 as i64, x.whole().!) ?? return error.bad_state };
         }
         if (self.take("+")) return self.unary(depth + 1);
@@ -310,6 +331,11 @@ pub const Expression = struct {
             else if (self.take(">")) CondOp.gt
             else return x;
         const y = try self.bits(depth, 2);
+        if (x is .lanes l) if (y is .lanes r) if (op == .eq or op == .ne) { // 两个向量：每个分量都一样才算等
+            const same = l.at[0..l.len].eql(r.at[0..r.len]);
+            return .{ .bool_ = same == (op == .eq) };
+        };
+        if (x == .lanes or y == .lanes) return if (self.vars == null) x else error.bad_state;
         if (x == .float or y == .float) {
             const l = x.real();
             const r = y.real();
@@ -360,7 +386,31 @@ pub const Expression = struct {
     }
 };
 
+// 一个值是不是一串数（[3]f32、[4]i32……最多十六个）：读出来。别的是 null
+fn lanes_of(d: *Debugger, a: mem.Allocator, v: LocalValue) ?Lanes {
+    if (v.ref.element == 0 or v.ref.count < 2 or v.ref.count > 16 or !v.type_name.starts_with("[")) return null;
+    if (v.type_name.starts_with("[]") or v.type_name.contains("][")) return null; // 切片、一行行的
+    var out = Lanes{ .len = v.ref.count as usize };
+    const all = value_elements(d, a, v.ref, 0, out.len) catch return null;
+    if (all.len != out.len) return null;
+    for x, *to in all, out.at[0..out.len] { to.* = float_of(d, x) ?? (x.number ?? return null) as f64; }
+    return out;
+}
+
+fn lane(x: *const Num, i: usize) f64 {
+    return if (x.* is .lanes many) many.at[i] else x.real();
+}
+
 fn arith(op: u8, x: Num, y: Num) !Num {
+    if (x == .lanes or y == .lanes) {
+        const n = if (x is .lanes l) l.len else y.lanes.len;
+        if (y is .lanes r) if (r.len != n) return error.bad_state;
+        var out = Lanes{ .len = n };
+        for *to, i in out.at[0..n], [0..) {
+            to.* = (try arith(op, .{ .float = lane(&x, i) }, .{ .float = lane(&y, i) })).float;
+        }
+        return .{ .lanes = out };
+    }
     if (x == .float or y == .float) {
         const l = x.real();
         const r = y.real();
@@ -386,6 +436,7 @@ fn arith(op: u8, x: Num, y: Num) !Num {
 
 // x as 类型：小数的两种、各种宽度的整数（照那个宽度截、带不带符号）、bool
 fn cast(x: Num, name: []const u8) !Num {
+    if (x == .lanes) return error.bad_state;
     if (name == "f64") return .{ .float = x.real() };
     if (name == "f32") return .{ .float = (x.real() as f32) as f64 };
     if (name == "bool") return .{ .bool_ = x.truthy() };
@@ -500,6 +551,10 @@ pub fn evaluate(
         .int => |n| .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "i64" },
         .float => |x| .{ .text = fmt.alloc_print(out, $"{x}"), .type_name = "f64" },
         .bool_ => |yes| .{ .text = if (yes) "true" else "false", .type_name = "bool" },
+        .lanes => |many| .{
+            .text = fmt.alloc_print(out, $"{many.at[0..many.len]:?}"),
+            .type_name = fmt.alloc_print(out, $"[{many.len}]f64")
+        },
     };
 }
 

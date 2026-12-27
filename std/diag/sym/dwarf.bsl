@@ -1021,6 +1021,16 @@ pub const Dwarf = struct {
         return 0;
     }
 
+    // 数组的 DIE 刚读完：只有一维、写了几个的给个数，别的是 0
+    fn one_dimension(self: *const Dwarf, unit: *const Unit, cur: *Cursor) u32 {
+        const range = self.read_die(unit, cur);
+        if (cur.bad or range.tag != 0x21 or range.children or range.lower != 0) return 0;
+        const after = self.read_die(unit, cur);
+        if (cur.bad or after.tag != 0) return 0;
+        const n = range.count ?? (#checked_add(range.upper ?? return 0, 1) ?? return 0);
+        return if (n <= 0xffff_ffff) n as u32 else 0;
+    }
+
     // 类型 DIE（.debug_info 里的绝对偏移）→ 名字、大小、种类；typedef / const / volatile 跟到底下的类型
     pub fn type_info(self: *const Dwarf, out: mem.Allocator, off: u32) !frame.TypeInfo {
         var at = off as usize;
@@ -1080,7 +1090,8 @@ pub const Dwarf = struct {
                     .name = "array",
                     .size = try self.array_bytes(at),
                     .kind = .array,
-                    .target = if (d.type_ref) |t| #trunc(u32, t) else 0
+                    .target = if (d.type_ref) |t| #trunc(u32, t) else 0,
+                    .count = if (d.children) self.one_dimension(u, &cur) else 0
                 },
                 else => break,
             }
