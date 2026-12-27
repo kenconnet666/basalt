@@ -2152,7 +2152,8 @@ pub const Parser = struct {
         return if (self.starts_capture()) self.capture() else null;
     }
 
-    fn if_expr(self: *Parser) *Node {
+    // flags：在 for、switch 的头里（no_init）时，else 那一支后面的 { 是循环体，不接成 T{ … }、回调
+    fn if_expr(self: *Parser, flags: u32) *Node {
         const start = self.pos;
         _ = self.advance(); // if
         var cond = self.condition();
@@ -2174,7 +2175,9 @@ pub const Parser = struct {
         var else_cap: ?*Capture = null;
         if (self.accept(.kw_else)) {
             if (self.starts_capture()) else_cap = self.capture();
-            otherwise = if (self.cur() == .kw_if) self.if_expr() else self.if_branch();
+            otherwise = if (self.cur() == .kw_if) self.if_expr(flags)
+                else if (flags & no_init != 0) self.expr(flags)
+                else self.if_branch();
         } else if (self.peek(1) == .l_paren
                 and (self.is_ident("elif") or self.is_ident("elsif") or self.is_ident("elseif"))) {
             // 别的语言的 elif：说这里怎么写，照 else if 接着解析
@@ -2183,7 +2186,7 @@ pub const Parser = struct {
                 fmt.alloc_print(self.a, $"'{self.cur_text()}' is written 'else if' here"),
                 self.written(self.cur_span(), "else if")
             );
-            otherwise = self.if_expr();
+            otherwise = self.if_expr(flags);
         }
         return self.make(self.since(start), .{ .if_expr = .{
             .cond,
@@ -2775,7 +2778,7 @@ pub const Parser = struct {
                 _ = self.advance();
                 return self.make(self.since(start), .{ .infer_type = name });
             },
-            .kw_if => return self.if_expr(),
+            .kw_if => return self.if_expr(flags),
             .kw_while => return self.while_loop(start, ""),
             .kw_for => return self.for_loop(start, ""),
             .l_brace => {

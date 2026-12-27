@@ -396,6 +396,38 @@ pub const Math(T: type) = struct {
         return q * #splat(Quat, 1.0 / n);
     }
 
+    // 把 a 的方向转到 b 的方向、转得最少的那一下（两个都不用是单位长度）；正好相反时绕随便一根垂直的轴转半圈
+    pub fn quat_between(a: Vec3, b: Vec3) Quat {
+        const x = normalize(a);
+        const y = normalize(b);
+        const d = dot(x, y);
+        if (d < -0.999999) {
+            const side = cross(x, if (#abs(x.x) < 0.9) Vec3{ 1, 0, 0 } else Vec3{ 0, 1, 0 });
+            return quat_axis_angle(side, pi as T);
+        }
+        const c = cross(x, y);
+        return quat_normalize(.{ c.x, c.y, c.z, 1 + d });
+    }
+
+    // 三根轴（互相垂直的单位向量，右手的）各转到了哪 → 四元数：旋转矩阵的三列
+    pub fn quat_from_axes(x: Vec3, y: Vec3, z: Vec3) Quat {
+        const t = x.x + y.y + z.z;
+        if (t > 0) {
+            const s = #sqrt(t + 1) * 2;
+            return .{ (y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, s / 4 };
+        }
+        if (x.x > y.y and x.x > z.z) {
+            const s = #sqrt(1 + x.x - y.y - z.z) * 2;
+            return .{ s / 4, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s };
+        }
+        if (y.y > z.z) {
+            const s = #sqrt(1 + y.y - x.x - z.z) * 2;
+            return .{ (y.x + x.y) / s, s / 4, (z.y + y.z) / s, (z.x - x.z) / s };
+        }
+        const s = #sqrt(1 + z.z - x.x - y.y) * 2;
+        return .{ (z.x + x.z) / s, (z.y + y.z) / s, s / 4, (x.y - y.x) / s };
+    }
+
     // 用单位四元数转一个向量：v' = q v q*（展开成 t = 2 (u × v)，v' = v + w t + u × t）
     pub fn quat_rotate(q: Quat, v: Vec3) Vec3 {
         const u = Vec3{ q.x, q.y, q.z };
@@ -473,6 +505,8 @@ pub const quat_normalize = F32.quat_normalize;
 pub const quat_rotate = F32.quat_rotate;
 pub const quat_to_mat4 = F32.quat_to_mat4;
 pub const quat_slerp = F32.quat_slerp;
+pub const quat_between = F32.quat_between;
+pub const quat_from_axes = F32.quat_from_axes;
 
 // 点乘、长度、单位向量：几个分量都行（2、3、4……），f32、f64 都行
 pub fn dot(a: #Vector($N, $T), b: #Vector(N, T)) T {
