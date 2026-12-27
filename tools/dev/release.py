@@ -298,14 +298,19 @@ def release(version, message):
 
 
 def open_neighbors():
-    """语言服务把旁边的仓库都打开一遍：给泛型造占位实例的路，命令行的 check 走不到"""
+    """语言服务把旁边的仓库都打开一遍：给泛型造占位实例的路，命令行的 check 走不到；再跑一遍界面库的测试"""
     def one(name):
         place = ROOT.parent / name
         dirty = bool(git("status", "--porcelain", cwd=place))  # 正改到一半的：诊断不算，崩了才算
         code, out = run([sys.executable, "-X", "utf8", "tools/check/lsp_open.py", place.as_posix(), "--exe",
                          (MAIN / "build/win-debug/basalt.exe").as_posix()], home=MAIN)
         return code, f"{'(uncommitted changes there) ' if dirty else ''}{out}"
-    together({f"open-{n}": lambda n=n: one(n) for n in NEIGHBORS if (ROOT.parent / n).is_dir()})
+    jobs = {f"open-{n}": lambda n=n: one(n) for n in NEIGHBORS if (ROOT.parent / n).is_dir()}
+    ui = ROOT.parent / "basalt-ui"
+    if ui.is_dir():  # 标准库改了行为（JSON 怎么排），编得过、测试才看得出来：四百来条，半分钟
+        jobs["test-basalt-ui"] = lambda: run(
+            [MAIN / "build/win-debug/basalt.exe", "test", "dom", "kit", "view"], home=MAIN, cwd=ui)
+    together(jobs)
 
 
 def ci():

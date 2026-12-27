@@ -987,9 +987,25 @@ const written_otherwise = [_]Otherwise{
         .how = "text is compared with '==' ('a == b')"
     },
     .{
+        .on = .seq, .names = &.{ "any", "some", "exists", "contains_where" },
+        .how = "it's in std.core.seq: 'seq.items(xs).any(|x| => …)' ('xs.contains(x)' when it's one value you look for)"
+    },
+    .{
+        .on = .seq, .names = &.{ "all", "every", "none" },
+        .how = "it's in std.core.seq: 'seq.items(xs).all(|x| => …)'"
+    },
+    .{
+        .on = .seq, .names = &.{ "find", "find_if", "first_where", "detect", "position" },
+        .how = "it's in std.core.seq: 'seq.items(xs).find(|x| => …)' gives the first one that fits, null when none does ('xs.index_of(x)' for the place of a value)"
+    },
+    .{
+        .on = .seq, .names = &.{ "max_by", "min_by", "max_by_key", "min_by_key", "max_element", "min_element" },
+        .how = "it's in std.core.seq: 'seq.items(xs).max_by(|x| => key)' (and min_by), null when there are none"
+    },
+    .{
         .on = .seq,
         .names = &.{
-            "map", "filter", "select", "where", "reduce", "fold", "flat_map", "any", "all", "none", "find", "sum",
+            "map", "filter", "select", "where", "reduce", "fold", "flat_map", "sum",
             "take",
             "skip", "zip", "group_by", "enumerate", "collect"
         },

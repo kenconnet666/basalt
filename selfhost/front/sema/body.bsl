@@ -2033,6 +2033,14 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             }
             if (!said) rep(b, "S009", a.lhs.span, $"{not_a_place(lhs)}");
         } else if (!is_mutable(lhs)) {
+            // for *p in xs { p = …; }：p 指着那一项，写的是 p.*
+            if (lhs.data == .local and lhs.ty.data == .pointer and loop_item(b.x.c, lhs.data.local.span)) {
+                const text = b.x.c.span_text(b.at(a.lhs.span));
+                rep(b, "S009", a.lhs.span, $"'{text}' points at the loop's item: write '{text}.* = …' to change it");
+                b.x.c.fix("write '.*'", b.at(.{ .begin = a.lhs.span.end, .end = a.lhs.span.end }), ".*");
+                _ = check(b, a.rhs, lhs.ty.data.pointer.elem);
+                return null;
+            }
             constant_target(b, lhs, a.lhs.span);
         }
     }

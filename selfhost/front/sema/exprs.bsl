@@ -1066,7 +1066,10 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         else null)
         else null;
     if (bin.lhs.data is .anon_init items) if (expected != null and expected.data == .array and items.len == 1) { // Zig 的 .{0} ** 40
-        rep(b, "S012", bin.op_span, $"nothing repeats an array here: '#zero({tname(b, expected)})' is all zeros");
+        rep(
+            b, "S012", bin.op_span,
+            $"nothing repeats an array here: '#zero({tname(b, expected)})' is all zeros; any other value goes in after: 'var a: {tname(b, expected)} = undefined;' then 'a.fill(x);'"
+        );
         const item = b.x.c.span_text(b.at(items[0].value.span));
         const new = fmt.alloc_print(b.al(), $"#zero({tname(b, expected)})");
         if (item in .{ "0", "0.0", "false" }) b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
