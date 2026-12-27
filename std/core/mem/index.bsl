@@ -145,7 +145,7 @@ pub fn realloc_bytes(a: Allocator, old: [*]u8, len: usize, n: usize, elem: usize
     if (old_size == 0) return a.alloc(size, align);
     if (a.resize(old, old_size, size, align)) return old;
     const out = a.alloc(size, align) ?? return null;
-    copy(out[0..#min(size, old_size)], old[0..#min(size, old_size)]);
+    copy_disjoint(out[0..#min(size, old_size)], old[0..#min(size, old_size)]);
     a.free(old, old_size, align);
     return out;
 }

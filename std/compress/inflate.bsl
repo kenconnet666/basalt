@@ -715,15 +715,21 @@ pub const Decompressor = struct {
     }
 };
 
-// 一次解完：data 整个是压缩的流，结果从 a 分配
-pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) ![]u8 {
+/// 一次解完：data 整个是压缩的流，结果从 a 分配。expect：知道解开有多大的话写上，一次分配够、不用边解边搬家（猜错了也对）；
+/// gzip 的末尾自己写着
+pub fn decompress(a: mem.Allocator, data: []const u8, container: Container, expect: usize = 0) ![]u8 {
     var src = io.BytesReader.init(data);
     var d = Decompressor.init(a, src.reader(), container);
     defer d.deinit();
     var out: RawList(u8) = .{};
     errdefer out.deinit(a);
+    // 压缩比最多一千来倍：末尾写得离谱的不信
+    const told = if (container == .gzip and data.len > 18) mem.read(u32, data[data.len - 4 ..].ptr, .little) as usize
+        else 0;
+    const size = #max(expect, #min(told, data.len *| 1032));
+    if (size != 0) out.ensure_capacity(a, size + 1); // 多一个字节：读到头时不用再扩
     while (true) {
-        out.ensure_capacity(a, out.items.len + 64 * 1024);
+        if (out.cap == out.items.len) out.ensure_capacity(a, out.items.len + 64 * 1024);
         const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure ?? error.out_of_memory;
         if (n == 0) break;
         out.items = out.items.ptr[0 .. out.items.len + n];

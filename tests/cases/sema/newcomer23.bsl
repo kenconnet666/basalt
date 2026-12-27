@@ -18,6 +18,7 @@ const Saved = struct {
 };
 
 pub fn main() void {
+    fn twice(n: u32) u32 { return n * 2; } // #error(P001): a function isn't declared inside another one: put 'twice' outside, or make it a lambda, 'const twice = |x: T| => …;'
     const a = heap.gpa();
     const x: usize = 3;
     const width: usize = 320;

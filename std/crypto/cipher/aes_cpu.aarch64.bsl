@@ -4,6 +4,9 @@
 // 这个架构有 AES 的指令（见 aes_cpu.x86_64.bsl 的 aes_hw）
 pub const aes_hw = true;
 
+// 编译时要的特性：用到这些指令的函数都标上，互相才能内联
+pub const aes_features = "aes";
+
 pub fn aes_require_cpu() void {
     if (!#cpu_supports("aes") or !#cpu_supports("pmull"))
         #panic("std.crypto: AES-GCM needs the ARMv8 AES and PMULL instructions");

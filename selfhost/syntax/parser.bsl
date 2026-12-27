@@ -1371,6 +1371,20 @@ pub const Parser = struct {
             },
             else => {},
         }
+        if (self.cur() == .kw_fn and self.peek(1) == .identifier) { // 函数里面声明函数：整个读过去，说放哪
+            const at = self.span_of(self.pos + 1);
+            const name = self.src[at.begin..at.end];
+            _ = self.fn_decl(start, false, &.{});
+            self.remark(
+                at,
+                fmt.alloc_print(
+                    self.a,
+                    $"a function isn't declared inside another one: put '{name}' outside, or make it a lambda, 'const {name} = |x: T| => …;'"
+                ),
+                null
+            );
+            return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+        }
         if (self.is_ident("static") and (self.peek(1) == .kw_var or self.peek(1) == .kw_const)) {
             const word = self.cur_span();
             self.remark(

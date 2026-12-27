@@ -9,6 +9,7 @@ x86-64-v3 的机器（Haswell / Zen 起）、Apple M1 起和 Neoverse 都有，�
     try Aes128Gcm.decrypt(pt, ct, tag, ad, nonce, key);    // 标签不对是 error.authentication_failed
 *//
 
+import std.core.mem;
 import ..kdf.{timing_safe_eql};
 
 const V2 = #Vector(2, u64);
@@ -105,6 +106,8 @@ pub const AesKey = struct {
     }
 
     // 8 块一起（互不依赖，AES 单元的流水线能排满）
+    @target(aes_features)
+    @inline(.always)
     fn encrypt8(self: *const AesKey, blocks: *[8]V2) void {
         if (!aes_hw) no_aes();
         for j in [0..8) { blocks[j] ^= self.rk[0]; }
@@ -119,54 +122,89 @@ pub const AesKey = struct {
 
 // ---------------------------------------------------------------- GHASH
 
-// GCM 的块按位倒过来就是 GF(2^128) 里普通的多项式（第 i 位是 x^i 的系数）：大端读、整个按位反转
-fn to_poly(b: []const u8) u128 {
-    var x: u128 = 0;
-    for i in [0..16) { x = x << 8 | (b[i] as u128); }
-    return #bit_reverse(x);
-}
+// GCM 的块里位是反着编号的。照 RFC 8452 附录 A 换成 POLYVAL 算：块按大端读成一个数就行、不用按位倒；密钥先乘一次 x。
+// 域是模 x^128 + x^127 + x^126 + x^121 + 1，乘一次还带着一个 x^-128（同 Montgomery），约起来只要两次 64 位的无进位乘
+const poly: u64 = 0xc200000000000000;
 
-fn from_poly(out: []u8, p: u128) void {
-    const x = #bit_reverse(p);
-    for i in [0..16) { out[i] = #trunc(u8, x >> ((120 - 8 * i) as u7)); }
-}
-
+@target(aes_features)
+@inline(.always)
 fn clmul64(a: u64, b: u64) u128 {
     return #clmul(a as u128, b as u128);
 }
 
-// a·b mod x^128 + x^7 + x^2 + x + 1：Karatsuba 三次 64 × 64 的无进位乘，高 128 位按 x^128 = x^7 + x^2 + x + 1 折回来
-fn gf_mul(a: u128, b: u128) u128 {
-    const a0 = #trunc(u64, a);
-    const a1 = #trunc(u64, a >> 64);
-    const b0 = #trunc(u64, b);
-    const b1 = #trunc(u64, b >> 64);
-    var lo = clmul64(a0, b0);
-    var hi = clmul64(a1, b1);
-    const mid = clmul64(a0 ^ a1, b0 ^ b1) ^ lo ^ hi;
-    lo ^= mid << 64;
-    hi ^= mid >> 64;
-    const t0 = clmul64(#trunc(u64, hi), 0x87);
-    const t1 = clmul64(#trunc(u64, hi >> 64), 0x87);
-    const over = #trunc(u64, t1 >> 64); // 超出 128 位的最多 7 位，再折一次
-    return lo ^ t0 ^ (t1 << 64) ^ clmul64(over, 0x87);
+// 十六个字节按大端读成一个数（用到 AES 指令的机器都是小端）
+@inline(.always)
+fn big(b: []const u8) u128 {
+    return #byte_swap(#bit_cast(u128, #load(V16, b)));
 }
 
+// 还没约的乘积：几块的能先异或起来，最后一起约
+const Product = struct {
+    lo: u128 = 0,
+    mid: u128 = 0,
+    hi: u128 = 0,
+
+    // Karatsuba：三次 64 × 64 的乘
+    @target(aes_features)
+    @inline(.always)
+    fn add(self: *Product, a: u128, b: u128) void {
+        const a0 = #trunc(u64, a);
+        const a1 = #trunc(u64, a >> 64);
+        const b0 = #trunc(u64, b);
+        const b1 = #trunc(u64, b >> 64);
+        self.lo ^= clmul64(a0, b0);
+        self.hi ^= clmul64(a1, b1);
+        self.mid ^= clmul64(a0 ^ a1, b0 ^ b1);
+    }
+
+    @target(aes_features)
+    @inline(.always)
+    fn reduce(self: *const Product) u128 {
+        const mid = self.mid ^ self.lo ^ self.hi;
+        var lo = self.lo ^ mid << 64;
+        for _ in [0..2) { lo = (lo << 64 | lo >> 64) ^ clmul64(#trunc(u64, lo), poly); }
+        return self.hi ^ mid >> 64 ^ lo;
+    }
+};
+
 const Ghash = struct {
-    h: u128,
+    h: [8]u128, // 密钥的一次方到八次方
     y: u128 = 0,
 
-    // 一段数据（最后不满 16 字节的补 0）
+    @target(aes_features)
+    fn init(key: *const [16]u8) Ghash {
+        const k = big(key);
+        var out = Ghash{ .h = undefined };
+        out.h[0] = k << 1 ^ (if (k >> 127 != 0) poly as u128 << 64 | 1 else 0);
+        for i in [1..8) {
+            var p = Product{};
+            p.add(out.h[i - 1], out.h[0]);
+            out.h[i] = p.reduce();
+        }
+        return out;
+    }
+
+    // 一段数据（最后不满 16 字节的补 0）。八块一起：y·h^8 + x1·h^7…，乘积加在一起约一次
+    @target(aes_features)
     fn update(self: *Ghash, data: []const u8) void {
         var p = data;
-        while (p.len >= 16) {
-            self.y = gf_mul(self.y ^ to_poly(p[0..16]), self.h);
-            p = p[16..];
+        while (p.len >= 128) {
+            var sum = Product{};
+            for i in [0..8) {
+                const x = big(p[i * 16 ..]);
+                sum.add(if (i == 0) x ^ self.y else x, self.h[7 - i]);
+            }
+            self.y = sum.reduce();
+            p = p[128..];
         }
-        if (p.len > 0) {
-            var last = #zero([16]u8);
-            for i in [0..p.len) { last[i] = p[i]; }
-            self.y = gf_mul(self.y ^ to_poly(&last), self.h);
+        while (p.len > 0) {
+            var block = #zero([16]u8);
+            const n = #min(p.len, 16);
+            mem.copy(&block, p[0..n]);
+            var one = Product{};
+            one.add(self.y ^ big(&block), self.h[0]);
+            self.y = one.reduce();
+            p = p[n..];
         }
     }
 };
@@ -196,35 +234,34 @@ pub const AesGcm(K: type) = struct {
     pub const tag_len: usize = 16;
 
     // 计数器模式：out = in 异或 E(J0 + 1)、E(J0 + 2)……（计数器是最后 32 位，大端）
+    @target(aes_features)
     fn ctr(aes: *const AesKey, out: []u8, in: []const u8, nonce: [12]u8) void {
+        var first = #zero([16]u8);
+        mem.copy(&first, &nonce);
+        const base = load_block(&first);
         var counter: u32 = 2;
-        var block: [16]u8 = undefined;
-        for i in [0..12) { block[i] = nonce[i]; }
         var i: usize = 0;
         var ks: [8]V2 = undefined;
-        while (i < in.len) {
-            for j in [0..8) {
-                const c = counter +% (j as u32);
-                block[12] = #trunc(u8, c >> 24);
-                block[13] = #trunc(u8, c >> 16);
-                block[14] = #trunc(u8, c >> 8);
-                block[15] = #trunc(u8, c);
-                ks[j] = load_block(&block);
-            }
+        while (i < in.len) : (i += 128) {
+            for *k, j in &ks, [0 as u32 ..) { k.* = base | V2{ 0, mem.be(counter +% j) as u64 << 32 }; }
             aes.encrypt8(&ks);
             counter +%= 8;
+            if (i + 128 <= in.len) {
+                for k, j in ks, [0..) {
+                    store_block(out[i + 16 * j ..][0..16], load_block(in[i + 16 * j ..][0..16]) ^ k);
+                }
+                continue;
+            }
             var stream: [128]u8 = undefined;
-            for j in [0..8) { store_block(stream[16 * j .. 16 * j + 16], ks[j]); }
-            const n = #min(128, in.len - i);
-            for k in [0..n) { out[i + k] = in[i + k] ^ stream[k]; }
-            i += n;
+            for k, j in ks, [0..) { store_block(stream[16 * j ..][0..16], k); }
+            for x, y, *o in in[i..], stream[0 .. in.len - i], out[i..in.len] { o.* = x ^ y; }
         }
     }
 
     fn tag_of(aes: *const AesKey, ct: []const u8, ad: []const u8, nonce: [12]u8) [16]u8 {
         var hb: [16]u8 = undefined;
         store_block(&hb, aes.encrypt_block(#zero(V2)));
-        var g = Ghash{ .h = to_poly(&hb) };
+        var g = Ghash.init(&hb);
         g.update(ad);
         g.update(ct);
         var lens: [16]u8 = undefined;
@@ -242,7 +279,7 @@ pub const AesGcm(K: type) = struct {
         j0[14] = 0;
         j0[15] = 1;
         var s: [16]u8 = undefined;
-        from_poly(&s, g.y);
+        mem.write(u128, &s, g.y, .big);
         var ek: [16]u8 = undefined;
         store_block(&ek, aes.encrypt_block(load_block(&j0)));
         var tag: [16]u8 = undefined;
