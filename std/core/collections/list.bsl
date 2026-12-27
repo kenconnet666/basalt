@@ -177,6 +177,13 @@ pub const List(T: type) = struct {
         replace(T, &self.items, start, n, xs);
     }
 
+    /// 拿掉从第 i 个起的 n 个，后面的往前挪（一次挪完，比一个个 remove 快）；收进来的字节处理掉前面一段就用它
+    @also_called("drain", "erase", "remove_many", "delete_range", "remove_n", "remove_slice")
+    pub fn remove_range(self: *Self, i: usize, n: usize) void {
+        _ = self.items[i .. i + n]; // 范围在里面（debug 档查）
+        replace(T, &self.items, i, n, &.{});
+    }
+
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
     @discardable
     pub fn remove(self: *Self, i: usize) T {
@@ -351,6 +358,13 @@ pub const RawList(T: type) = struct {
         _ = self.items[start .. start + n]; // 范围在里面（debug 档查）
         if (xs.len > n) self.ensure_capacity(a, self.items.len - n + xs.len);
         replace(T, &self.items, start, n, xs);
+    }
+
+    /// 拿掉从第 i 个起的 n 个，后面的往前挪（一次挪完，比一个个 remove 快）；收进来的字节处理掉前面一段就用它
+    @also_called("drain", "erase", "remove_many", "delete_range", "remove_n", "remove_slice")
+    pub fn remove_range(self: *Self, i: usize, n: usize) void {
+        _ = self.items[i .. i + n]; // 范围在里面（debug 档查）
+        replace(T, &self.items, i, n, &.{});
     }
 
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）

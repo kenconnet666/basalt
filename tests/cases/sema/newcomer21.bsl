@@ -52,10 +52,16 @@ pub fn main() !void {
     _ = Least(Item).init();
     _ = n;
     _ = http.Server.listen(a, 80); // #error(S012): it's a function of its module, 'http.serve(…)'
+    _ = try thread.spawn_many(a, 4, work); // #error(S012): 'const pool = try tasks.Pool.init(a, .{});'
+    _ = given(work, .{ 3, 4 }); // #error(S010): work takes 1 argument, this tuple has 2
     var ready = thread.Event{}; // #error(S012): 'import std.thread.sync;', then 'sync.Event'
     seen(|| => { ready.set(); }); // 类型已经错了的变量：闭包里用到不再报，也不能崩
 }
 
 fn seen(f: Fn() void) void {
     f();
+}
+
+fn given(f: $F, @like(F) args: $A) void {
+    #call(f, args);
 }

@@ -11,6 +11,7 @@
 // #output: {"cpu":4,"memory":512} 516
 // #output: a||b|c|| 12 1 9
 // #output: end
+// #output: cd 5 true
 import std.core.collections.{HashMap, List};
 import std.core.json;
 import std.core.mem;
@@ -71,4 +72,8 @@ pub fn main() !void {
     io.println($" {mem.as_bytes(xs[0..]).len} {up.of(&xs)} {up.of(&xs, |p, q| => p.* > q.*)}");
     const w = io.stdout();
     for c in [_]u8{ 'e', 'n', 'd', '\n' } { try w.write_byte(c); }
+    var some = List(u8).from(a, "abcd");
+    defer some.deinit();
+    some.remove_range(0, 2);
+    io.println($"{some.items} {"a.b.c.d".index_of_from(".", 4) ?? 0} {"abc".index_of_from("a", 1) == null}");
 }

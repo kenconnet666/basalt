@@ -381,6 +381,20 @@ fn all_defaults(t: *const Type) bool {
     return true;
 }
 
+// 交给 @like(F) 的 .{ a, 10 }：元素照函数 F 的参数定类型，10 不用写 as u32。who 是给 f 的那个实参怎么写的（报错时说）
+fn like_params(b: *Body, a: *ast.Node, params: []*Type, who: []const u8) *hir.Expr {
+    const items = a.data.anon_init;
+    for it in items { if (it.name.len != 0 or it.spread) return check(b, a, null); }
+    if (items.len != params.len) {
+        rep(
+            b, "S010", a.span,
+            $"{if (who.len > 0 and who.len < 40) who else "the function"} takes {params.len} argument{if (params.len == 1) "" else "s"}, this tuple has {items.len}"
+        );
+        return error_expr(b, a.span);
+    }
+    return anon_like(b, a, items, null, params);
+}
+
 // @releases 的函数（json.free(T, a, v)）：交给它的局部变量算放掉了，S106 不管它们了
 fn given_away(func: *const hir.Function, args: []*hir.Expr) []*hir.Expr {
     if (func.releases and func.owner == null) for x in args { if (x.data is .local l) l.released = true; };
@@ -1126,11 +1140,20 @@ fn generic_call(
         if (want) |t| {
             checked[i] = check(b, a, t);
         } else if (a.data == .anon_init and p.attrs.len == 1 and p.attrs[0].args.len == 1) { // @like(T) sets: $S
+            while (known < i) : (known += 1) { // T 是前面推出来的（f: $F, @like(F) args: $A）
+                if (checked[known]) |e| infer(b, f.params[known].ty, e.ty, tpl_env, vars.items);
+            }
             const t = resolve_type(tpl, p.attrs[0].args[0]);
             if (is_err(t)) return call_failed(b, n, c);
             named_ready(w, t);
+            if (signature_of(t)) |sig| { // 函数的：元组按位置照它的参数
+                const who = if (i > 0 and checked[i - 1] != null) b.x.c.span_text(checked[i - 1].!.span) else "";
+                checked[i] = if (a.data.anon_init.len == 0) check(b, a, null) else like_params(b, a, sig.params, who);
+                if (is_err(checked[i].!.ty)) return call_failed(b, n, c);
+                continue;
+            }
             if (t.data != .struct_) {
-                rep(b, "S002", a.span, $"'@like' needs a struct, found {tname(b, t)}");
+                rep(b, "S002", a.span, $"'@like' needs a struct or a function, found {tname(b, t)}");
                 return call_failed(b, n, c);
             }
             checked[i] = anon_like(b, a, a.data.anon_init, t);

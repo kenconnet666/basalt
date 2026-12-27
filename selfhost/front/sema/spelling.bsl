@@ -602,6 +602,11 @@ const module_ways = [_]ModuleWay{
         .how = "a length of time is made with 'time.Duration.from_ms(10)' ('from_secs', 'from_ns' too)"
     },
     .{
+        .module = "thread",
+        .names = &.{ "spawn_many", "pool", "thread_pool", "scope", "scoped", "parallel", "parallel_for", "run_all" },
+        .how = "several threads working together are a pool: 'const pool = try tasks.Pool.init(a, .{});' (import std.thread.tasks), then 'tasks.parallel_for(pool, n, .{}, |r| => { for i in [r.start..r.end) { … } })' for pieces of a loop, 'tasks.group(pool, |g| => …)' for different jobs"
+    },
+    .{
         .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
         .how = "lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'lines.read_line(&line)'"
     },
@@ -1252,8 +1257,16 @@ const written_otherwise = [_]Otherwise{
         .how = "a slice is given back to the allocator it came from: 'mem.free(a, xs)' (import std.core.mem)"
     },
     .{
-        .on = .text, .names = &.{ "equals", "equal", "is_equal", "equals_ignore_case", "compare_to" },
+        .on = .text, .names = &.{ "equals", "equal", "is_equal", "compare_to" },
         .how = "text is compared with '==' ('a == b')"
+    },
+    .{
+        .on = .text,
+        .names = &.{
+            "equals_ignore_case", "eq_ignore_case", "eql_ignore_case", "eq_ignore_ascii_case", "is_equal_ignore_case",
+            "equal_fold", "casecmp"
+        },
+        .how = "without minding upper and lower case it's 'ascii.eql_ignore_case(a, b)' (import std.core.text.ascii)"
     },
     .{
         .on = .seq, .names = &.{ "any", "some", "exists", "contains_where" },

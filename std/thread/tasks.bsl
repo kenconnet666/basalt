@@ -1,13 +1,13 @@
 //*
 任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
 
-    var pool = try tasks.Pool.init(a, .{});
+    const pool = try tasks.Pool.init(a, .{}); // 给的就是指针
     defer pool.deinit();
-    try tasks.group(&pool, |g| => {
-        const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;
-        lv.mesh = mesh.wait() catch |err| return err;
+    try tasks.group(pool, |g| => {
+        const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });
+        lv.mesh = try mesh.wait();
     });
-    tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| => {
+    tasks.parallel_for(pool, pixels.len, .{ .min_range = 1024 }, |r| => {
         for i in [r.start..r.end) { pixels[i] = shade(i); }
     });
 
@@ -437,7 +437,7 @@ const Owned = struct {
 
 threadlocal var current_group: ?*Group = null; // 这个线程正在跑的任务属于哪个组（没有是 null）
 
-// 结构化的任务组：group(&pool) |g| { … } 结束时等组里的全部做完、放掉它们的 Future
+// 结构化的任务组：group(pool, |g| => { … }) 结束时等组里的全部做完、放掉它们的 Future
 pub const Group = struct {
     pool: *Pool,
     parent: ?*Group = null, // 任务里起的组：那个任务所在的组（取消往里传）

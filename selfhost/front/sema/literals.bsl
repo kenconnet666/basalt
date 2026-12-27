@@ -458,8 +458,10 @@ fn anon_literal(b: *Body, n: *ast.Node, items: []ast.InitItem) *hir.Expr {
 }
 
 /// 同上；like（参数写了 @like(T)）：字段照 T 的同名字段定类型，T 里没有的报错。结果还是只有写了的那几个字段的结构体，
-/// 套着的 .{ … } 也一样（只改值对象的一个字段）；要整个的写 Addr{ … }
-pub fn anon_like(b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type) *hir.Expr {
+/// 套着的 .{ … } 也一样（只改值对象的一个字段）；要整个的写 Addr{ … }。place 是按位置的（元组）每个元素的类型
+pub fn anon_like(
+    b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type, place: []*Type = &.{}
+) *hir.Expr {
     const items = shorthand(b, items0); // .{ .n, .id }：没有期望的类型时，单独的 .名字 不会是枚举字面量（它没有类型）
     const named = items.len == 0 or items[0].name.len != 0;
     var tys = List(*Type).init(b.al());
@@ -467,7 +469,7 @@ pub fn anon_like(b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type) *
     var written: RawList(ast.Span) = .{};
     var vals = List(*hir.Expr).init(b.al());
     var bad = false;
-    for it in items {
+    for it, at in items, [0..) {
         if (it.spread) {
             rep(
                 b, "S006", it.name_span,
@@ -491,12 +493,12 @@ pub fn anon_like(b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type) *
                 continue;
             }
         }
-        const want = if (like) |t| field_type(b, t, it) else null;
+        const want = if (like) |t| field_type(b, t, it) else if (at < place.len) place[at] else null;
         if (like != null and want == null) {
             bad = true;
             continue;
         }
-        const v = if (want != null and part_of(b, want) != null and value.data == .anon_init)
+        const v = if (like != null and want != null and part_of(b, want) != null and value.data == .anon_init)
             anon_like(b, value, value.data.anon_init, part_of(b, want))
             else expr(b, value, want);
         if (is_err(v.ty)) {

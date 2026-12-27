@@ -107,6 +107,13 @@ pub fn line_end(s: []const u8, from: usize) usize {
     return from + (index_of_byte(s[from..], '\n') ?? s.len - from);
 }
 
+/// 从第 from 个字节起找，给的还是在整个 s 里的位置；from 过了末尾是 null
+@also_called("index_of_pos", "find_from", "index_of_after", "indexOfPos")
+pub fn index_of_from(s: []const u8, needle: []const u8, from: usize) ?usize {
+    if (from > s.len) return null;
+    return from + (index_of(s[from..], needle) ?? return null);
+}
+
 // 最后一次出现的位置（空的一段在 s.len）：同 index_of 首尾一起筛，从后往前一次看 scan 个开始的位置
 pub fn last_index_of(s: []const u8, needle: []const u8) ?usize {
     if (needle.len > s.len) return null;

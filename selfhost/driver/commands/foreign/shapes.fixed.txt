@@ -11,7 +11,7 @@ const Circle = struct {
     r: f64,
 
     pub fn area(self: *const Self) f64 { return math.pi * #pow(self.r, 2); }
-    pub fn name(_self: *const Self) []const u8 { return "circle"; }
+    pub fn name(self: *const Self) []const u8 { return "circle"; }
 };
 
 const Square = struct {
@@ -19,7 +19,7 @@ const Square = struct {
 
     pub fn new(side: f64) Square { return Square { .side }; }
     pub fn area(self: *const Square) f64 { return self.side ** 2; }
-    pub fn name(_self: *const Square) []const u8 { return "square"; }
+    pub fn name(self: *const Square) []const u8 { return "square"; }
 };
 
 fn total(shapes: []const Shape) f64 {

@@ -3573,7 +3573,7 @@ pub fn by_pointer(b: *Body, from: *const Type, to: *const Type) ?[]const u8 {
     );
 }
 
-fn signature_of(t: *const Type) ?types.FnInfo {
+pub fn signature_of(t: *const Type) ?types.FnInfo {
     return switch (t.data) {
         .function => |f| f,
         .pointer => |p| if (p.elem.data == .function) p.elem.data.function else null,

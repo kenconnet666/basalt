@@ -306,33 +306,30 @@ typedef struct { alignas(64) std_atomic_Atomic_u32 value; } std_atomic_CachePadd
 
 ```zig
 fn start(a: mem.Allocator) !void {
-var pool = try tasks.Pool.init(a, .{});   // 核数减一个线程，主线程也干活
-const result = render(&pool);
-pool.deinit();
-return result;
+    const pool = try tasks.Pool.init(a, .{}); // 核数减一个线程，主线程也干活；给的就是指针
+    defer pool.deinit();
+    return render(pool);
 }
 
 fn render(pool: *tasks.Pool) !void {
-
-// 结构化的任务组：块结束时全部做完；一个出错就取消其余的、返回第一个错误
-tasks.group(pool, |g| => {
-    const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });     // 函数 + 参数元组，参数拷进组里
-    const tex  = try g.spawn(load_texture, .{ a, "level.png" });
-    lv.mesh = try mesh.wait();
-    lv.tex = try tex.wait();
-}) catch |err| return err;
-
-// 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
-tasks.parallel_for(pool, pixels.len, .{ .min_range = 1024 }, |r| => {
-    for i in [r.start..r.end) { pixels[i] = shade(i); }
-}) catch |err| return err;
+    // 结构化的任务组：块结束时全部做完；一个出错就取消其余的、返回第一个错误
+    try tasks.group(pool, |g| => {
+        const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" }); // 函数 + 参数元组，参数拷进组里
+        const tex = try g.spawn(load_texture, .{ a, "level.png" });
+        lv.mesh = try mesh.wait();
+        lv.tex = try tex.wait();
+    });
+    // 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
+    tasks.parallel_for(pool, pixels.len, .{ .min_range = 1024 }, |r| => {
+        for i in [r.start..r.end) { pixels[i] = shade(i); }
+    });
 }
 ```
 
 ```c
 /* parallel_for：lambda 生成 static 函数 + 栈上的上下文（parallel_for 等全部做完才返回，所以放栈上没问题） */
 static void app_render_l1(void *ctx_, std_tasks_Range r) { /* for (i = r.start; i < r.end; i++) … */ }
-std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1024 }, (bs_fn_std_tasks_Range_void){ app_render_l1, &l1 });
+std_tasks_parallel_for(pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1024 }, (bs_fn_std_tasks_Range_void){ app_render_l1, &l1 });
 /* 里面：按 min_range 切块、推进当前线程的双端队列、等待时自己也跑 */
 ```
 

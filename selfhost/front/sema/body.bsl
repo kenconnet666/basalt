@@ -896,6 +896,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
 
 fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
     if (l.used or l.hidden or l.name.len == 0 or l.name[0] == '_' or is_err(l.ty)) return;
+    if (l.is_param and l.name == "self") return; // 接口要的方法不一定看得着自己：名字改不了，不提醒
     b.x.c.warn(
         "S103", l.span,
         fmt.alloc_print(

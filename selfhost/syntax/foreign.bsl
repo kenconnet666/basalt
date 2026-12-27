@@ -218,7 +218,7 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
             and (word == "unsigned" or word == "signed" or word == "long" or word == "short"))
         return "C's 'unsigned int', 'long long' and the like are sized types here: u8, u16, u32, u64, i8, i16, i32, i64 (usize for a size)";
     if (k == .dot3)
-        return "there are no variadic parameters here: take a slice ('xs: []const T'; the caller passes '&.{ a, b }')";
+        return "nothing is spread with '...' here: a tuple's elements become the arguments with '#call(f, args)'; a function that takes any number of them takes a slice, 'xs: []const T', and is given '&.{ a, b }'";
     if (word == "throw" or word == "raise")
         return "there's no 'throw' here: an error is returned, 'return error.name;'";
     if (word == "new")
