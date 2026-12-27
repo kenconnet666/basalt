@@ -3530,6 +3530,11 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     }
     if (to.data == .pointer and !to.data.pointer.many and to.data.pointer.elem == from)
         return " (pass its address: '&x')";
+    if (from.data == .function or from.data == .closure) { // testing.allocator：函数本身，没调
+        const f = if (from.data == .closure) from.data.closure.data.function else from.data.function;
+        if (f.params.len == 0 and f.ret == to)
+            return fmt.alloc_print(b.al(), $" (this is the function itself: call it, '{text}()')");
+    }
     return untyped_literal(b, e, to) ?? "";
 }
 

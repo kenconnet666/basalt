@@ -3161,6 +3161,17 @@ pub const Parser = struct {
                 if (self.silenced) self.recover_item(ps);
                 continue;
             }
+            if (self.is_ident("inline") and self.peek(1) in .{ .dot, .kw_else, .int_lit, .string_lit, .identifier }) { // Zig 的 inline 分支
+                self.remark(
+                    self.cur_span(),
+                    "prongs aren't written 'inline': inside one, the value switched on is still there, look at it again",
+                    self.written(
+                        self.cur_span().to(self.span_of(self.pos + 1)),
+                        self.src[self.t[self.pos + 1].begin..self.t[self.pos + 1].end]
+                    )
+                );
+                _ = self.advance();
+            }
             if (self.accept(.kw_else)) {
                 pr.is_else = true;
             } else if ((self.is_ident("_") or self.is_ident("default")) and self.peek(1) == .fat_arrow) {

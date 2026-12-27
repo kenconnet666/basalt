@@ -5,8 +5,10 @@
 import std.core.collections.{HashMap};
 import std.core.mem;
 import std.core.seq;
+import std.core.testing;
 import std.core.time;
 import std.io;
+import std.io.fs;
 import std.thread;
 
 const Job = struct { id: i32, done: bool = false };
@@ -21,6 +23,24 @@ fn totals(a: mem.Allocator) void {
     var m = HashMap(u32, f64).init(a); // #error(S012): HashMap(u32, f64) has no function 'init': every field has a default, so start from 'HashMap(u32, f64){}' (or '.{}' where the type is known)
     m[3] += 1.5; // #error(S002): can't index HashMap(u32, f64): look a key up with '.get(key)', change one in place with '.get_or_put(a, key, 0).* += …' (it starts at 0 when there's none) (it has no 'operator[]')
     for k, v in m { io.println($"{k} {v}"); } // #error(S010): for has 1 sequences but 2 captures: a map gives one item holding both: 'for .{ .key = k, .value = v } in m', or 'for e in m { … e.key … e.value … }'
+}
+
+const Op = enum { add, sub, halt };
+
+fn picks(op: Op) i32 {
+    return switch (op) {
+        inline .add, .sub => op as i32, // #error(P001): prongs aren't written 'inline': inside one, the value switched on is still there, look at it again
+        else => 0
+    };
+}
+
+fn needs(a: mem.Allocator) void { _ = a; }
+
+fn borrows() !void {
+    const a = testing.allocator;
+    needs(a); // #error(S002): expected Allocator, found Fn() Allocator (this is the function itself: call it, 'a()')
+    _ = try thread.spawn(|| => picks(.add)); // #error(S010): 'spawn' takes 3 to 4 arguments, got 1: its parameters are (a, opts, f, args = .{})
+    _ = try fs.list_dir(io.blocking(), "."); // #error(S012): module 'fs' has no 'list_dir': what's in one folder is 'io.blocking().read_dir(a, path)' (given back with 'fs.free_dir(a, entries)'); every file below one is 'fs.walk(io.blocking(), a, path, null)' (with 'fs.free_walk')
 }
 
 pub fn main() void {

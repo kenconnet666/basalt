@@ -123,6 +123,7 @@ pub const Body = struct {
     names: RawList(Scoped) = .{}, // 作用域里的名字：往外找就是从后往前
     marks: RawList(ScopeMark) = .{},
     facts: RawList(ChoiceFact) = .{},
+    binding: bool = false, // 正在查循环里一个局部变量的初值（var t = try thread.spawn(…)）：S119 不管
     own_braces: bool = false, // 正在查的字符串里 {…} 是它自己的语法（#asm 的模板）：不报 S118
     tail_said: bool = false, // 函数体最后一句是个值、已经说过“要写 return”：不再报走到末尾没有 return
     locals: RawList(*hir.Local) = .{}, // 声明过的局部变量（S103）
@@ -1792,8 +1793,11 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                 declare_local(b, v.name, v.name_span, b.tt().error_t, false).used = true;
                 return null;
             }
+            const outer = b.binding;
+            b.binding = true;
             const e = if (is_tuple_alias(b.x.c, v)) type_value(b, resolve_type(b.ctx(), value), value.span)
                 else expr(b, value, t);
+            b.binding = outer;
             init = e;
             if (v.is_const) note_local_view(b, v.name_span, value);
             if (t == null) {

@@ -946,7 +946,10 @@ fn capture_payload(
 ) *hir.Expr {
     const u = ut;
     if (u == null) {
-        if (usable) rep(b, "S002", c.span, $"only a union's variant carries a value to capture");
+        if (usable) rep(
+            b, "S002", c.span,
+            $"only a union's variant carries a value to capture; here the value is the one switched on, '{b.x.c.span_text(subj.span)}'"
+        );
         return error_expr(b, c.span);
     }
     if (variants.len == 0) {

@@ -119,6 +119,13 @@
             "error",
             "off"
           ]
+        },
+        "loop_capture": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
         }
       },
       "additionalProperties": false

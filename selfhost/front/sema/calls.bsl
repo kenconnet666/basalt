@@ -524,8 +524,81 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
     return call_fn(b, n, func, self_arg, c.args, self_n);
 }
 
+// for x in xs { g.spawn(|| => work(x)); }：lambda 捕获的是 x 的地址，跑起来的时候循环已经走到后面几轮（或者走完了），几个任务看见的
+// 是同一个、末尾的那个 x。收 lambda 的函数标着 @runs_later（返回以后才跑）、x 声明在循环里，就报 S119。
+// 这一轮里自己等完的不报：组（接收者）声明在循环里，或者结果放进循环里的变量（var t = try thread.spawn(…); t.join();）
+fn loop_captures(
+    b: *Body, n: *ast.Node, func: *hir.Function, args: []const *hir.Expr, written: []const *ast.Node
+) void {
+    if (b.binding or b.loops.items.len == 0) return;
+    const outside = b.loops.items[^1].outside;
+    if (func.owner != null and args.len != 0) {
+        const of = if (args[0].data == .addr_of) args[0].data.addr_of else args[0];
+        if (place_local(of)) |l| { if (l.depth > outside) return; }
+    }
+    for e in args {
+        const made = closure_in(e) ?? continue;
+        for l in made.func.captured {
+            if (l.depth <= outside or !owns(b, l) or l.name.starts_with("__")) continue; // 外层函数的：这个循环走多少轮它都在
+            const typed = fmt.alloc_print(b.al(), $"{l.name}: {tname(b, l.ty)}");
+            warn(
+                b, "S119", n.span,
+                $"this lambda runs after '{func.decl.name}' returns and looks at '{l.name}' itself, which the next turn of the loop has changed by then: hand it over as an argument, '|{typed}| => …, .{{{l.name}}}'"
+            );
+            // || => …、后面没写参数的：补上就行（只捕获了这一个的）
+            const lam = lambda_in(written) ?? return;
+            if (lam.data.lambda.params.len != 0 or written[^1] != lam or captured_in_loop(b, made.func, outside) != 1)
+                return;
+            const at = b.at(lam.span);
+            const text = b.x.c.span_text(at);
+            if (!text.starts_with("||")) return;
+            b.x.c.w.fix(fmt.alloc_print(b.al(), $"hand '{l.name}' over as an argument"), &.{
+                .{
+                    .span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin + 2 },
+                    .text = fmt.alloc_print(b.al(), $"|{typed}|")
+                },
+                .{
+                    .span = .{ .unit = at.unit, .begin = at.end, .end = at.end },
+                    .text = fmt.alloc_print(b.al(), $", .{{{l.name}}}")
+                }
+            });
+            return;
+        }
+    }
+}
+
+fn captured_in_loop(b: *Body, f: *const hir.Function, outside: u32) u32 {
+    var n: u32 = 0;
+    for l in f.captured { if (l.depth > outside and owns(b, l)) n += 1; }
+    return n;
+}
+
+fn closure_in(e: *hir.Expr) ?hir.MakeClosure {
+    return switch (e.data) {
+        .make_closure => |m| m,
+        .stmt_expr => |x| if (x.value) |v| closure_in(v) else null,
+        .cast => |c| closure_in(c.value),
+        else => null
+    };
+}
+
+fn lambda_in(written: []const *ast.Node) ?*ast.Node {
+    for a in written { if (a.data == .lambda) return a; }
+    return null;
+}
+
+// “3 arguments”、“3 to 4 arguments”（后面的有默认值）。first：前面不用写的（self）有几个
+fn how_many(b: *Body, ps: []const ast.Param, first: usize) []const u8 {
+    const most = ps.len - first;
+    var least = most;
+    while (least > 0 and ps[first + least - 1].value != null) least -= 1;
+    const plural = if (most == 1) "" else "s";
+    return if (least == most) fmt.alloc_print(b.al(), $"{most} argument{plural}")
+        else fmt.alloc_print(b.al(), $"{least} to {most} argument{plural}");
+}
+
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a）。first：前面不用写的（self）有几个
-fn param_names(b: *Body, ps: []const ast.Param, first: usize, got: usize) []const u8 {
+fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, got: usize) []const u8 {
     if (ps.len <= first) return "";
     // io.read_file(a, path)、process.run(a, …)：少的多半是最前面那个 Io
     const t = ps[first].ty;
@@ -538,7 +611,11 @@ fn param_names(b: *Body, ps: []const ast.Param, first: usize, got: usize) []cons
     var names: []const u8 = "";
     for p in ps[first..] {
         if (p.name.len == 0) return "";
-        names = if (names.len == 0) p.name else fmt.alloc_print(b.al(), $"{names}, {p.name}");
+        const one = if (p.value) |v| fmt.alloc_print(
+            b.al(), $"{p.name} = {b.x.c.span_text(.{ .unit = unit, .begin = v.span.begin, .end = v.span.end })}"
+        )
+            else p.name; // 有默认值的连着写：能不给
+        names = if (names.len == 0) one else fmt.alloc_print(b.al(), $"{names}, {one}");
     }
     return fmt.alloc_print(b.al(), $": its parameters are ({names}){where}");
 }
@@ -566,13 +643,11 @@ fn call_fn(
     while (need > 0 and need + first - 1 < func.decl.params.len and func.decl.params[need + first - 1].value != null)
         need -= 1;
     if ((args.len > want and !func.variadic) or args.len < need) {
-        const range = if (need == want) fmt.alloc_print(b.al(), $"{want}")
-            else fmt.alloc_print(b.al(), $"{need} to {want}");
-        const more = if (func.variadic) " or more" else "";
-        const plural = if (want == 1) "" else "s";
+        const range = if (func.variadic) fmt.alloc_print(b.al(), $"{want} or more argument{if (want == 1) "" else "s"}")
+            else how_many(b, func.decl.params, first);
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {range}{more} argument{plural}, got {args.len}{param_names(b, func.decl.params, first, args.len)}"
+            $"'{func.display}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args.len)}"
         );
         offer_allocator(b, n, func, args, first, want);
         reduce_to_fold(b, n, func, args);
@@ -593,6 +668,7 @@ fn call_fn(
         if (d == null) return error_expr(b, n.span); // 默认值报过错
         out.push(d);
     }
+    if (func.runs_later) loop_captures(b, n, func, out.items, args);
     return ct_only_result(
         b,
         keeps_queries(
@@ -833,15 +909,15 @@ fn generic_call(
     if (c.args.len + first > f.params.len) {
         const other = taking(b, &w.mods[unit], owner, f.name, c.args.len + first);
         const more = if (other) |x| fmt.alloc_print(b.al(), $"; the one that takes them is '{x}'") else "";
-        rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}{more}");
+        rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{more}");
         if (other) |x| if (c.callee.data is .field callee)
             b.x.c.fix(fmt.alloc_print(b.al(), $"change to '{x}'"), b.at(callee.name_span), x);
         return call_failed(b, n, c);
     }
     for p in f.params[#min(c.args.len + first, f.params.len)..] { // 少写了（没有默认值的）：不等到推不出类型再说
         if (p.value != null) continue;
-        const names = param_names(b, f.params, first, c.args.len);
-        rep(b, "S010", n.span, $"'{f.name}' takes {f.params.len - first} arguments, got {c.args.len}{names}");
+        const names = param_names(b, f.params, unit, first, c.args.len);
+        rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{names}");
         return call_failed(b, n, c);
     }
     const m = &w.mods[unit];
@@ -985,6 +1061,7 @@ fn generic_call(
         }
         rt += 1;
     }
+    if (inst.runs_later) loop_captures(b, n, inst, args.items, c.args);
     if (args.items.len == 0) {
         if (constant_inline(b, inst)) |k| {
             index_callee(b, c, inst); // 折成常量：没有调用的 HIR
@@ -2149,7 +2226,7 @@ pub fn paste_call(
             fmt.alloc_print(b.al(), $"; with nothing to say it's '{f.name}(\"\")'") else ""; // io.println()
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}{param_names(b, func.decl.params, self_n, total - self_n)}{empty}"
+            $"'{func.display}' takes {how_many(b, f.params, self_n)}, got {total - self_n}{param_names(b, func.decl.params, func.unit, self_n, total - self_n)}{empty}"
         );
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);

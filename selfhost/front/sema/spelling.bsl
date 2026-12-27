@@ -385,7 +385,12 @@ const module_ways = [_]ModuleWay{
             "create_dir", "stat",
             "copy_file", "list_dir", "read_dir"
         },
-        .how = "work on files is a method of an Io: 'io.blocking().delete(path)', '.rename(from, to)', '.make_path(path)', '.stat(path)'"
+        .how = "work on files is a method of an Io: 'io.blocking().delete(path)', '.rename(from, to)', '.make_path(path)', '.stat(path)', '.read_dir(a, path)'"
+    },
+    .{
+        .module = "fs",
+        .names = &.{ "list_dir", "read_dir", "listdir", "readdir", "scandir", "list_files", "entries", "glob" },
+        .how = "what's in one folder is 'io.blocking().read_dir(a, path)' (given back with 'fs.free_dir(a, entries)'); every file below one is 'fs.walk(io.blocking(), a, path, null)' (with 'fs.free_walk')"
     },
     .{
         .module = "sync", .names = &.{ "Channel", "channel", "Chan", "BlockingQueue", "Queue", "mpsc", "BoundedQueue" },

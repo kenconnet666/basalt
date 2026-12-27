@@ -22,7 +22,7 @@ pub fn main() void {
     const a = mem.c_allocator();
     var n: i32 = 0;
     for dy in [-1..1] { for dx in (-1..2) { n += dy * dx; } } // 有负的区间是 i32
-    io.println(); // #error(S010): 'println' takes 1 arguments, got 0: its parameters are (s); with nothing to say it's 'println("")'
+    io.println(); // #error(S010): 'println' takes 1 argument, got 0: its parameters are (s); with nothing to say it's 'println("")'
     const name: []const u8 = "x";
     const pay: f64 = 1;
     _ = Row{ name, pay }; // #error(S002): 'Row' is initialized by field name: '.{ .name, .pay }'

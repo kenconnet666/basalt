@@ -67,7 +67,8 @@ pub const Diag = struct {
 
 // 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类
 pub const warning_kinds = [_][]const u8{
-    "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style"
+    "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style",
+    "loop_capture"
 };
 
 const CodeKind = struct {
@@ -86,7 +87,7 @@ const warning_codes = [_]CodeKind{
     .{ .code = "S108", .kind = 7 },
     .{ .code = "S110", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
     .{ .code = "S114", .kind = 8 }, .{ .code = "S116", .kind = 8 }, .{ .code = "S117", .kind = 8 },
-    .{ .code = "S118", .kind = 8 },
+    .{ .code = "S118", .kind = 8 }, .{ .code = "S119", .kind = 9 },
 };
 
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null
@@ -103,7 +104,8 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 // 编译器认的属性
 pub const attribute_names = [_][]const u8{
     "allow",  "arena", "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
-    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "tag", "kernel", "vertex",
+    "releases", "runs_later", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "tag",
+    "kernel", "vertex",
     "fragment", "group", "binding", "shared", "interrupt", "naked", "wasm_import",
 };
 
