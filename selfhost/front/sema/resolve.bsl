@@ -3368,6 +3368,7 @@ fn make_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type) *hir.Function {
         .variadic = f.is_variadic,
         .arena = has_attr(f.attrs, "arena") or f.name == "allocator" and owner != null and region_type(c.w, owner),
         .releases = has_attr(f.attrs, "releases"),
+        .discardable = has_attr(f.attrs, "discardable"),
         .runs_later = has_attr(f.attrs, "runs_later") or std_runs_later(c.src().prefix, f.name),
         .site = if (owner != null) (if (owner.named()) |nd| nd.site else .{}) else .{}, // 泛型类型实例的方法：指到类型造出来的地方
     };
@@ -3616,6 +3617,13 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         } else if (n == "runs_later") {
             if (a.args.len != 0) report(x, "S025", a.span, $"'@runs_later' takes no arguments");
             func.runs_later = true;
+        } else if (n == "discardable") {
+            if (a.args.len != 0) report(x, "S025", a.span, $"'@discardable' takes no arguments");
+            if (func.ty.!.data.function.ret.data == .void_)
+                report(
+                    x, "S025", a.span,
+                    $"'@discardable' says the result may be left unused, but '{f.name}' returns nothing"
+                );
         } else if (n == "cold" or n == "hot") {
             if (a.args.len != 0) report(x, "S025", a.span, $"'@{n}' takes no arguments");
             if (n == "cold") func.cold = true else func.hot = true;

@@ -51,4 +51,7 @@ pub fn main() void {
     expectError(error.odd, half(3)); // #error(S001): unknown function 'expectError': a test checks which error comes out with 'try #expect_error(error.name, f())'
     each(xs.items, |x| { io.println($"{x}"); }); // #error(P001): a lambda's body comes after '=>': '|x| => { … }'
     _ = time.DateTime.now(); // #error(S012): DateTime has no function 'now'; did you mean 'now_local'?
+    var row = #zero([8]bool);
+    row[1..4] = true; // #error(S009): to set a whole part at once write 'row[1..4].fill(true)'
+    row[4..8] = row[0..4]; // #error(S009): part of an array is copied over with 'mem.copy(row[4..8], …)'
 }

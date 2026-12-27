@@ -146,6 +146,7 @@ pub const Function = struct {
     type_made: ?*Type = null, // 正在跑的类型函数 return struct { … } 建出来的那个：里面写 Node(T) 就是它
     self_used: bool = false, // 里面真的拿 type_made 当自己用了：最后返回的要是它
     arena: bool = false, // 返回的分配器是区的：里面的一起放（regions.bsl；@arena，和 mem.Arena.allocator 这几个）
+    discardable: bool = false, // @discardable：返回值可以不接（S101 不报）
     runs_later: bool = false, // @runs_later：收进来的 lambda 在它返回以后才跑（开线程、起任务；S119 看捕获）
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
     captured: []*Local = &.{}, // lambda 抓到的外层变量（上下文的第 j 个字段对应第 j 个）：调试器里按原名看

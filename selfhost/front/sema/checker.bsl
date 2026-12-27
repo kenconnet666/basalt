@@ -104,7 +104,8 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 // 编译器认的属性
 pub const attribute_names = [_][]const u8{
     "allow",  "arena", "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
-    "releases", "runs_later", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "tag",
+    "releases", "runs_later", "discardable", "target", "float_mode", "unroll", "vectorize", "derive", "delegate",
+    "flags", "tag",
     "kernel", "vertex",
     "fragment", "group", "binding", "shared", "interrupt", "naked", "wasm_import",
 };

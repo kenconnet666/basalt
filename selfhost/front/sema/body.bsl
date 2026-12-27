@@ -1734,7 +1734,7 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
                         $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and call 'deinit' when done"
                     );
                     by_hand_fix(b, callee, span);
-                } else {
+                } else if (!callee.discardable) {
                     warn(
                         b, "S101", span,
                         $"the return value of '{callee.display}' ({tname(b, e.ty)}) is not used; write '_ = …' to discard it"
@@ -2006,6 +2006,23 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
                 );
                 b.x.c.fix("write '.*'", b.at(.{ .begin = a.lhs.span.end, .end = a.lhs.span.end }), ".*");
                 _ = check(b, a.rhs, lhs.ty.data.pointer.elem);
+                return null;
+            }
+            // xs[1..4] = true：一段一起改是 fill（一个值）、mem.copy（另一段）
+            if (!said and a.lhs.data == .slice and lhs.ty.data == .slice) {
+                const text = b.x.c.span_text(b.at(a.lhs.span));
+                const one = check(b, a.rhs, null);
+                if (is_err(one.ty)) return null;
+                if (one.ty.data == .slice or one.ty.data == .array) {
+                    rep(b, "S009", a.lhs.span, $"part of an array is copied over with 'mem.copy({text}, …)'");
+                    return null;
+                }
+                const value = b.x.c.span_text(b.at(a.rhs.span));
+                rep(b, "S009", a.lhs.span, $"to set a whole part at once write '{text}.fill({value})'");
+                b.x.c.fix(
+                    fmt.alloc_print(b.al(), $"write '{text}.fill({value})'"), b.at(a.lhs.span.to(a.rhs.span)),
+                    fmt.alloc_print(b.al(), $"{text}.fill({value})")
+                );
                 return null;
             }
             if (!said) rep(b, "S009", a.lhs.span, $"{not_a_place(lhs)}");
