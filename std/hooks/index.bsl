@@ -269,11 +269,8 @@ var pool_once = sync.Once{};
 // 进程的任务池：第一次用时建，cpu_count - 1 个线程（等的线程自己也干活）；建不起来时是没有线程的池子（就地按顺序跑）
 export fn bs_tasks_default() *anyopaque {
     pool_once.call(|| => {
-        const n = thread.cpu_count();
-        if (tasks.Pool.init(heap.gpa(), .{ .threads = if (n > 1) n - 1 else 0 })) |p| {
-            default_pool = p;
-        } else |_| {
-            if (tasks.Pool.init(heap.gpa(), .{})) |p| default_pool = p else |_| {}
+        if (tasks.Pool.init(heap.gpa(), .{})) |p| default_pool = p else |_| {
+            if (tasks.Pool.init(heap.gpa(), .{ .threads = 0 })) |p| default_pool = p else |_| {}
         }
     });
     return default_pool ?? #panic("hooks: can't create the task pool");

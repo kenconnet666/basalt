@@ -1,7 +1,7 @@
 //*
 任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
 
-    var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });
+    var pool = try tasks.Pool.init(a, .{});
     defer pool.deinit();
     try tasks.group(&pool, |g| => {
         const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;
@@ -45,7 +45,7 @@ pub const SpawnOptions = struct {
 };
 
 pub const Options = struct {
-    threads: usize = 0, // 池子自己的线程数（调用 wait / 等组的线程另外也干活）
+    threads: ?usize = null, // 池子自己的线程数（调用 wait / 等组的线程另外也干活）：不写是核数减一，0 是就在调用的线程上按顺序跑
     queue_size: usize = 1024, // 每个线程的队列能放几个（满了就在 spawn 的线程上直接跑）
     slow_task_ms: u64 = 1000, // debug 档：一个任务跑这么久不让出就警告一次（多半是在任务里阻塞地等 IO）；0 是不查
 };
@@ -144,8 +144,9 @@ pub const Pool = struct {
     pub fn init(a: mem.Allocator, opts: Options) !*Pool {
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
-        const workers = mem.alloc(a, Worker, opts.threads);
-        const threads = mem.alloc(a, thread.Thread(void), opts.threads);
+        const n = opts.threads ?? thread.cpu_count() -| 1;
+        const workers = mem.alloc(a, Worker, n);
+        const threads = mem.alloc(a, thread.Thread(void), n);
         const self = mem.create(a, Pool);
         self.* = .{
             .a,

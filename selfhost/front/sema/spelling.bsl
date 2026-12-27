@@ -288,7 +288,7 @@ const same_meaning = [_][]const []const u8{
     &.{ "file_name", "basename", "base_name" },
     &.{ "extension", "ext", "extname" },
     &.{ "println", "puts", "writeln", "print_line" },
-    &.{ "deinit", "free", "destroy", "dispose", "drop" },
+    &.{ "deinit", "free", "destroy", "dispose", "drop", "unlock", "release", "close" }, // 锁的 Guard 也是 deinit
     &.{ "init", "new", "create" },
     &.{ "put", "set", "insert" },
     &.{

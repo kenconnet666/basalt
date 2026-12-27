@@ -174,6 +174,11 @@ fn display_of(w: *World, unit: u32) []const u8 {
     return if (u.path.len != 0) u.path else u.prefix;
 }
 
+// 模块路径的最后一段：import 以后叫的名字
+fn name_of(prefix: []const u8) []const u8 {
+    return prefix[if (prefix.last_index_of(".")) |i| i + 1 else 0..];
+}
+
 // m 是文件夹的 index.bsl、要的 name 它没导出，可是文件夹里正有这个文件 / 子文件夹（别的包只看得见 index.bsl 导出的）：说它在、
 // 没导出；包最上面的 index.bsl 把它转出了的话，说从哪 import（std.core.collections.slice → std.core.slice）。
 // name 是 index：文件夹的 index.bsl 就是文件夹自己
@@ -205,6 +210,15 @@ fn unexported_module(m: *Checker, name: []const u8) ?[]const u8 {
             if (m.w.prog.units.items[e.target.unit].path != path) continue;
             via = fmt.alloc_print(a, $"{u.prefix}.{if (imp.alias.len != 0) imp.alias else imp.path[^1]}");
         }
+    }
+    // index.bsl 写了 pub import .thread.*：文件里的名字就在文件夹自己身上
+    for e in me.imports.items {
+        if (!e.decl.is_pub or !e.decl.glob or e.target.unit == no_unit) continue;
+        if (m.w.prog.units.items[e.target.unit].path != path) continue;
+        return fmt.alloc_print(
+            a,
+            $"the names in {what} belong to '{me.prefix}' itself: 'import {me.prefix};', then '{name_of(me.prefix)}.…'"
+        );
     }
     if (via.len != 0)
         return fmt.alloc_print(

@@ -12,6 +12,7 @@
 // #output: main-thread 10 on main 10 in order true from worker true run_main 3
 import std.io;
 import std.core.mem;
+import std.thread;
 import std.thread.tasks;
 import std.core.atomic;
 import std.thread.sync;
@@ -85,6 +86,9 @@ pub fn main() !void {
     });
     io.println($"parallel {touched.load(.seq_cst)} {total.load(.seq_cst)}");
 
+    var usual = try tasks.Pool.init(a, .{}); // 不写线程数：核数减一（原来是 0，写了线程池却一直是一个线程在干）
+    defer usual.deinit();
+    if (usual.workers.len + 1 != #max(thread.cpu_count(), 1)) return error.wrong_threads;
     var solo = try tasks.Pool.init(a, .{ .threads = 0 }); // 就地按 spawn 的顺序跑
     defer solo.deinit();
     try tasks.group(solo, |g| => {
