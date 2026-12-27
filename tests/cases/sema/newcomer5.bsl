@@ -8,7 +8,7 @@ extern "c" fn abs(x: c_int) i32; // #error(S001): c_int
 pub fn main() void {
     var xs = List(u8).init(mem.c_allocator());
     defer xs.deinit();
-    xs.insert_slice(0, "ab"); // #error(S012): did you mean 'replace_range'
+    xs.insert_slice(0, "ab");
     xs.remove_range(0, 1);
     io.println($"{mem.span("x")}"); // #error(S012): a C string becomes a slice with 'c.span(p)'
 }

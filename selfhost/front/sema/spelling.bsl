@@ -540,8 +540,7 @@ const same_meaning = [_][]const []const u8{
     &.{ "now_local", "now_utc", "now", "today" }, // DateTime：要说清是哪儿的时间
     &.{ "append_slice", "extend", "push_all", "add_all", "append_all", "push_slice", "extend_from_slice", "add_range" },
     &.{
-        "replace_range", "insert_slice", "insert_all", "insert_many", "splice", "remove_range", "delete_range",
-        "erase_range"
+        "replace_range", "remove_range", "delete_range", "erase_range"
     },
     &.{ "to_owned_slice", "to_array", "to_vec", "to_list", "to_slice", "dupe" },
     &.{ "ensure_capacity", "reserve" },

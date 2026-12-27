@@ -296,8 +296,8 @@ pub fn replace(p: *$T, v: T) T {
     return old;
 }
 
-// 每个字节都设成 value
-pub fn set(dest: []u8, value: u8) void {
+// 每一个都设成 value（同 dest.fill(value)）
+pub fn set(dest: []$T, value: T) void {
     for i in [0..dest.len) { dest[i] = value; }
 }
 

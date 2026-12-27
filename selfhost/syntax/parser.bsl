@@ -2370,11 +2370,13 @@ pub const Parser = struct {
         _ = self.advance();
         const lo: ?*Node = if (self.cur() == .dot2 or self.cur() == .dot2_eq) null else self.expr(0);
         if (self.cur() == .dot2_eq) {
-            self.error_at(
-                self.cur_span(),
-                "write '..': the closing bracket says whether the end counts, '[lo..hi]' takes it and '[lo..hi)' leaves it out"
-            );
+            const eq = self.cur_span();
             _ = self.advance();
+            self.remark(
+                eq,
+                "write '..': the closing bracket says whether the end counts, '[lo..hi]' takes it and '[lo..hi)' leaves it out",
+                self.written(eq, "..")
+            );
         } else {
             _ = self.expect(.dot2);
         }

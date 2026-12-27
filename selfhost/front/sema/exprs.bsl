@@ -212,6 +212,14 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                         b, expected.data.error_union.payload, n.span, .opt_none
                     ) });
                 }
+                if (expected.data == .slice) { // var xs: []u8 = null
+                    rep(
+                        b, "S002", n.span,
+                        $"'null' needs an optional type ('?T'), but {tname(b, expected)} is expected: an empty one is '&.{{}}'"
+                    );
+                    b.x.c.guess("write '&.{}'", b.at(n.span), "&.{}");
+                    return error_expr(b, n.span);
+                }
                 rep(b, "S002", n.span, $"'null' needs an optional type ('?T'), but {tname(b, expected)} is expected");
             } else {
                 rep(b, "S006", n.span, $"'null' needs a type to land on: give the variable an optional type ('?T')");
@@ -3428,13 +3436,48 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     null_check_fix(b, e, to);
     interface_fix(b, e, to);
     address_fix(b, e, to);
+    quote_fix(b, e, to);
+    if (its_items(b, e, to) != null)
+        b.x.c.fix("write '.items'", .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end }, ".items");
     first_item_fix(b, e, to);
+    number_fix(b, e, to);
     if (e.ty.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) {
         const new = fmt.alloc_print(b.al(), $"#splat({text_of(b, e)})");
         b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     }
     if (as_function(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 要切片、给了 List（有 items 字段、正好是那种切片）：怎么写
+fn its_items(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
+    if (to.data != .slice or e.ty.data != .struct_ or text_of(b, e).len == 0) return null;
+    const st = e.ty.data.struct_;
+    const f = &st.fields.items[st.field_index("items") ?? return null];
+    if (f.ty.data != .slice or f.ty.data.slice.elem != to.data.slice.elem) return null;
+    return fmt.alloc_print(b.al(), $" (its items are a slice: '{text_of(b, e)}.items')");
+}
+
+// 要文字、给了单引号里的字（split('\\n')）：换成双引号
+fn quote_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    const src = b.x.c.span_text(e.span);
+    if (e.ty.data != .untyped_int or !types.is_string(to) or src.len < 3 or src[0] != '\'' or src[^1] != '\'') return;
+    const inner = src[1..^1];
+    const new = if (inner == "\"") "\"\\\"\""
+        else if (inner == "\\'") "\"'\""
+        else fmt.alloc_print(b.al(), $"\"{inner}\"");
+    b.x.c.fix("write it with double quotes", e.span, new);
+}
+
+// 数和数对不上：写上 as。猜的——会不会装不下、丢不丢小数，写的人才知道；先除后转的那种是确定的
+fn number_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (!to.is_int() and !to.is_float()) return;
+    const src = b.x.c.span_text(e.span);
+    if (e.ty.data == .untyped_int and to.data != .slice or src.len == 0) return;
+    if (!e.ty.is_int() and !e.ty.is_float()) return;
+    if (e.ty.is_int() and to.is_float()) if (before_division(b, e)) |end| return convert_there(b, e, end, tname(b, to));
+    const new = fmt.alloc_print(b.al(), $"{zig.operand(b.al(), src)} as {tname(b, to)}");
+    b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
 }
 
 // 这个值在源码里怎么写的（报错里引用）；太长、分几行的是空的
@@ -3653,9 +3696,14 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (as_function(b, e, to)) |new| return fmt.alloc_print(b.al(), $": it wants a function, '{new}'");
     const from = e.ty;
     if (by_pointer(b, from, to)) |how| return how;
+    if (its_items(b, e, to)) |how| return how;
     if (member_as_text(e, to)) |name|
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
     if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
+    if (from.is_int() and to.is_float()) if (before_division(b, e)) |end|
+        return fmt.alloc_print(
+            b.al(), $" (an integer division drops the rest, so convert before it: '{with_as(b, e, end, tname(b, to))}')"
+        );
     if (from.is_numeric() and to.is_numeric()) return " (convert with 'as')";
     if (from.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) // num.clamp(p, 0, hi)
         return fmt.alloc_print(b.al(), $" (the same in every lane is '#splat({text_of(b, e)})')");
@@ -4029,6 +4077,46 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     return mismatch(b, e, to);
 }
 
+// 里面有整数除法的整数算式（x / w * 2）：该转成小数的是除法左边最前头的那个，给出它在哪儿结束；没有除法是 null
+fn before_division(b: *Body, e: *const hir.Expr) ?u32 {
+    var at = e;
+    var found: ?*const hir.Expr = null;
+    while (at.data is .binary q) {
+        if (q.op == .div and at.ty.is_int()) found = at;
+        at = q.lhs;
+    }
+    var l: *const hir.Expr = (found ?? return null).data.binary.lhs;
+    while (l.data is .binary q) {
+        if (q.op != .mul and q.op != .div) break;
+        l = q.lhs;
+    }
+    if (l.data == .int and l.ty.is_untyped()) return null;
+    // 括号不在 HIR 的位置里：(a + b) / 2 转在括号后面
+    const text = b.x.c.w.prog.units.items[l.span.unit].text;
+    var end = l.span.end;
+    var begin = l.span.begin;
+    while (begin > 0 and text[begin as usize - 1] == '(' and end as usize < text.len and text[end as usize] == ')'
+            and begin > e.span.begin) {
+        begin -= 1;
+        end += 1;
+    }
+    return if (end <= e.span.end) end else null;
+}
+
+// e 的源码，在 end 那儿插上 as to
+fn with_as(b: *Body, e: *const hir.Expr, end: u32, to: []const u8) []const u8 {
+    const text = b.x.c.span_text(e.span);
+    const at = (end - e.span.begin) as usize;
+    return fmt.alloc_print(b.al(), $"{text[0..at]} as {to}{text[at..]}");
+}
+
+fn convert_there(b: *Body, e: *const hir.Expr, end: u32, to: []const u8) void {
+    b.x.c.fix(
+        "convert before dividing", .{ .unit = e.span.unit, .begin = end, .end = end },
+        fmt.alloc_print(b.al(), $" as {to}")
+    );
+}
+
 // total / n、1.5 * n：一边浮点（字面量也算）、一边是整数的变量——说把整数那边转成浮点，带改法；不是这样的给 false
 fn int_beside_float(b: *Body, x: *hir.Expr, y: *hir.Expr, op_span: ast.Span) bool {
     const n = if (x.ty.is_int()) x else y;
@@ -4036,6 +4124,14 @@ fn int_beside_float(b: *Body, x: *hir.Expr, y: *hir.Expr, op_span: ast.Span) boo
     if (!n.ty.is_int() or (!f.is_float() and f.data != .untyped_float)) return false;
     const old = b.x.c.span_text(n.span);
     const to = if (f.is_float()) tname(b, f) else "f64";
+    if (before_division(b, n)) |end| { // x / w * 3.5：(x / w) as f64 已经丢了余数
+        rep(
+            b, "S002", op_span,
+            $"the two sides have different types: {tname(b, x.ty)} and {tname(b, y.ty)} (an integer division drops the rest, so convert before it: '{with_as(b, n, end, to)}')"
+        );
+        convert_there(b, n, end, to);
+        return true;
+    }
     const new = if (old.index_of(" ") == null) fmt.alloc_print(b.al(), $"{old} as {to}")
         else fmt.alloc_print(b.al(), $"({old}) as {to}");
     rep(

@@ -555,6 +555,7 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
             return null;
         }
         rep(b, "S009", at, $"'{what}' changes self (takes *{shown}); declare the variable with 'var'");
+        if (root.data == .local) var_fix(b, root.data.local);
         return null;
     }
     if (unaligned_place(base)) {
@@ -566,6 +567,15 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
     }
     if (base.data == .local) base.data.local.used = true;
     return mk_at(b, self_t, base.span, .{ .addr_of = base });
+}
+
+// 里面是一段文字的（List(u8)）：有 items 字段、它是字节的切片
+fn text_items(b: *Body, t: *Type) bool {
+    if (t.data != .struct_) return false;
+    const st = t.data.struct_;
+    const i = st.field_index("items") ?? return false;
+    return st.fields.items[i].ty.data == .slice
+        and types.is_string(b.tt().slice(st.fields.items[i].ty.data.slice.elem, true));
 }
 
 // 直接调一个函数：fn 带回调、表达式 lambda 时贴进来，别的照普通的调
@@ -2522,6 +2532,12 @@ pub fn paste_call(
                         $"this takes a string or an interpolated string, found {tname(b, v.ty)}: as text it's a slice of it, '{n_text(b, a.span)}[0..]'"
                     );
                     fix(b, "write '[0..]'", .{ .begin = a.span.end, .end = a.span.end }, "[0..]");
+                } else if (text_items(b, v.ty)) { // io.println(out)，out 是 List(u8)
+                    rep(
+                        b, "S002", a.span,
+                        $"this takes a string or an interpolated string, found {tname(b, v.ty)}: its text is '{n_text(b, a.span)}.items'"
+                    );
+                    fix(b, "write '.items'", .{ .begin = a.span.end, .end = a.span.end }, ".items");
                 } else {
                     rep(b, "S002", a.span, $"this takes a string or an interpolated string, found {tname(b, v.ty)}");
                 }

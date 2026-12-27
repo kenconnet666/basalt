@@ -335,7 +335,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         return error_expr(b, n.span);
     }
     // a.alloc(T, n)：接口的方法不收类型，要的是模块里带类型的那个（mem.alloc(a, T, n)）
-    if (args.len != 0 and as_type_name(b.x, args[0]) != null) {
+    if (args.len != 0 and (as_type_name(b.x, args[0]) != null or looks_like_type(b.x.c, args[0]))) {
         if (spelling.module_function(
             b.x.c, b.at(f.name_span), m.owner_unit, f.name, first_given(b, f.base, args)
         )) |other| {

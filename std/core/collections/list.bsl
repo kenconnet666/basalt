@@ -184,6 +184,12 @@ pub const List(T: type) = struct {
         replace(T, &self.items, i, n, &.{});
     }
 
+    /// 在第 i 个前面插一段
+    @also_called("insert_all", "insert_many", "insert_range", "splice")
+    pub fn insert_slice(self: *Self, i: usize, xs: []const T) void {
+        self.replace_range(i, 0, xs);
+    }
+
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
     @discardable
     pub fn remove(self: *Self, i: usize) T {
@@ -365,6 +371,12 @@ pub const RawList(T: type) = struct {
     pub fn remove_range(self: *Self, i: usize, n: usize) void {
         _ = self.items[i .. i + n]; // 范围在里面（debug 档查）
         replace(T, &self.items, i, n, &.{});
+    }
+
+    /// 在第 i 个前面插一段
+    @also_called("insert_all", "insert_many", "insert_range", "splice")
+    pub fn insert_slice(self: *Self, a: mem.Allocator, i: usize, xs: []const T) void {
+        self.replace_range(a, i, 0, xs);
     }
 
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）

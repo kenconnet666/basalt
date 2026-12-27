@@ -2286,6 +2286,13 @@ fn const_keyword(c: *Checker, name_at: Span, name: []const u8) ?Span {
     return if (c.span_text(keyword) == "const") keyword else null;
 }
 
+/// l 是 const 声明的：带上换成 var 的改法
+pub fn var_fix(b: *Body, l: *const hir.Local) void {
+    if (l.is_mut or l.is_param or l.hidden) return;
+    const keyword = const_keyword(b.x.c, l.span, l.name) ?? return;
+    b.x.c.fix(fmt.alloc_print(b.al(), $"declare '{l.name}' with 'var'"), keyword, "var");
+}
+
 // 给 const 的局部变量赋值：报出来、带上把 const 换成 var 的改法。不是这种声明的返回 false（别的说法由调用的地方报）
 fn declared_const(b: *Body, l: *hir.Local, span: ast.Span) bool {
     if (l.is_mut or l.is_param or l.hidden) return false;
