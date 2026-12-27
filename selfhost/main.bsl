@@ -74,7 +74,10 @@ fn use_own_checkout(a: mem.Allocator, rest: []const []const u8) void {
 
 // 跑一条命令（argv[0] 是程序名），给退出码（资源都在这里收尾）：命令行里直接跑、常驻进程收到的请求（driver/daemon/server.bsl）都走这里
 fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
-    if (argv.len < 2) return usage(argv[0]);
+    if (argv.len < 2) {
+        io.stdout().write(help.short) catch {};
+        return 0;
+    }
     const what: []const u8 = argv[1];
     // 常驻的服务（语言服务、MCP、调试适配器）不按起它的目录定：它们查的文件可以在别的检出里，各按文件自己往上找（std_dir_for）。
     // 在主目录起的 MCP 查工作树里的文件时，这里要是把 BASALT_HOME 定成主目录，两份 std 就混在一起报 B004 / B005
@@ -106,7 +109,11 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
         return usage(argv[0]);
     }
     if (what == "help" and argv.len == 2 or what == "--help" or what == "-h") {
-        help.all(io.stdout(), argv[0]);
+        io.stdout().write(help.short) catch {};
+        return 0;
+    }
+    if (what == "help" and argv.len == 3 and argv[2] == "all") {
+        help.all(io.stdout(), "basalt");
         return 0;
     }
     if (argv.len == 3 and (argv[2] == "--help" or argv[2] == "-h") and help.of(io.stdout(), what)) return 0; // basalt build --help
@@ -136,7 +143,10 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what == "test-cases") return test_cases.test_cases_cmd(a, argv[2..]);
     if (what == "daemon") return daemon_cmd(a, argv[2..]);
     if (mcp_server.is_command(what)) return mcp_server.cli(a, what, argv[2..]); // 给代理的：同 MCP 的工具
-    if (what != "lsp" and what != "mcp") return usage(argv[0]);
+    if (what != "lsp" and what != "mcp") {
+        help.unknown(io.stderr(), what);
+        return 2;
+    }
     if (what == "lsp") {
         var server = lsp_server.Server.init(io.blocking(), a);
         defer server.deinit();

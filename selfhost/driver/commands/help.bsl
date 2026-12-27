@@ -1,9 +1,63 @@
-// 命令行的用法：总的、单个命令的（basalt build --help）；写错的选项最像哪一个
+// 命令行的用法：常用的几条（basalt help）、全部的（basalt help all）、单个命令的（basalt build --help）；写错的命令、选项最像哪一个
 import std.core.mem;
 import std.core.testing;
 import std.core.text.{Nearest};
 import std.core.text.ascii;
 import std.io;
+
+/// 常用的命令：不带参数、basalt help 打这个
+pub const short =
+    \\usage: basalt <command> [options]
+    \\
+    \\  init [folder]          start a package: package.jsonc, main.bsl with a test, .gitignore
+    \\  run [file.bsl]         build and run (--release: optimized; --hot: patch functions while it runs)
+    \\  build [file.bsl]       build; prints the program's path (-o output)
+    \\  test [file | folder]   run the test blocks
+    \\  check [path…]          check without building
+    \\  fmt, fix               format; apply the fixes the diagnostics carry
+    \\  add, update, deps      packages: add one by its url, move them to the latest release, show the tree
+    \\  debug, stacks          the debugger; the call stacks of a running process
+    \\  profile, heap, size    where the time, the memory and the program's size go
+    \\  explain <code>         what an error code means (S021, L004, …)
+    \\
+    \\'basalt help <command>' says more about one, 'basalt help all' lists everything
+    \\
+;
+
+// 别的工具里的叫法 → 这里的
+const elsewhere = [_][2][]const u8{
+    .{ "new", "init" }, .{ "create", "init" }, .{ "install", "add" }, .{ "get", "add" }, .{ "require", "add" },
+    .{ "fetch", "add" }, .{ "upgrade", "update" }, .{ "start", "run" }, .{ "exec", "run" }, .{ "compile", "build" },
+    .{ "make", "build" }, .{ "format", "fmt" }, .{ "lint", "check" }, .{ "vet", "check" }, .{ "clippy", "check" },
+    .{ "docs", "doc" }, .{ "tree", "deps" }, .{ "perf", "profile" }, .{ "gdb", "debug" }, .{ "why", "explain" }
+};
+
+/// 没有 what 这个命令：说一声，有像的（别的工具里的叫法、拼错的）指过去
+pub fn unknown(out: io.Writer, what: []const u8) void {
+    if (what.ends_with(".bsl")) { // basalt main.bsl
+        out.print($"error: say what to do with it: 'basalt run {what}' ('basalt help' lists the commands)\n") catch {};
+        return;
+    }
+    var like: []const u8 = "";
+    for x in elsewhere { if (x[0] == what) like = x[1]; }
+    if (like.len == 0) {
+        var near = Nearest.to(what);
+        for line in commands.lines() {
+            if (line.starts_with("options:")) break;
+            if (!line.starts_with("  ") or line.starts_with("     ")) continue;
+            const head = line[2..];
+            for word in head[0 .. (head.index_of("  ") ?? head.len)].split(" ") {
+                if (word.len == 0 or word == "|") continue;
+                if (!ascii.is_alpha(word[0])) break;
+                near.offer(word);
+            }
+        }
+        like = near.pick();
+    }
+    out.print($"error: there's no command '{what}'") catch {};
+    if (like.len != 0) out.print($"; did you mean 'basalt {like}'?") catch {};
+    out.write(" ('basalt help' lists them)\n") catch {};
+}
 
 /// 总的用法
 pub fn all(out: io.Writer, self_name: []const u8) void {
@@ -121,6 +175,19 @@ test "单个命令的用法：几个名字写在一行的都认；没有的命�
     try #expect(of(out.writer(), "refs") and out.written().contains("rename") and !out.written().contains("options:"));
     try #expect(of(out.writer(), "build") and out.written().contains("options:"));
     try #expect(!of(out.writer(), "nope") and !of(out.writer(), "<pid>"));
+}
+
+test "没有的命令：别的工具里的叫法、拼错的指过去，不像的只说没有" {
+    var bytes: [512]u8 = undefined;
+    for x in [_][2][]const u8{
+        .{ "new", "did you mean 'basalt init'?" }, .{ "buidl", "did you mean 'basalt build'?" },
+        .{ "tset", "did you mean 'basalt test'?" },
+        .{ "zzzzzz", "there's no command 'zzzzzz' ('basalt help' lists them)" }
+    } {
+        var out = io.FixedWriter.init(&bytes);
+        unknown(out.writer(), x[0]);
+        try #expect(out.written().contains(x[1]));
+    }
 }
 
 test "写错的选项：差一两个字的给最像的，差得远的不给" {

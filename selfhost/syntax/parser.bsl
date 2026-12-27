@@ -345,9 +345,12 @@ pub const Parser = struct {
     // 上一个记号后面漏了一个 ';' ','：报一句（带改法），当它有、接着解析——后面的照常查，不把下一句也当坏的
     fn missing(self: *Parser, mark: []const u8) void {
         const at = if (self.pos > 0) self.t[self.pos - 1].end else 0;
-        const found = if (self.cur() == .eof) "end of file" else fmt.alloc_print(self.a, $"'{self.cur_text()}'");
+        // 漏在一行的末尾：指着那一行的最后一个字，不指下一行的开头
+        const line_end = at > 0 and (self.newline_before() or self.cur() == .eof);
+        const msg = if (line_end) fmt.alloc_print(self.a, $"expected '{mark}' at the end of this line")
+            else fmt.alloc_print(self.a, $"expected '{mark}', found '{self.cur_text()}'");
         self.remark(
-            self.cur_span(), fmt.alloc_print(self.a, $"expected '{mark}', found {found}"),
+            if (line_end) Span{ .begin = at - 1, .end = at } else self.cur_span(), msg,
             .{
                 .title = fmt.alloc_print(self.a, $"add the missing '{mark}'"), .begin = at, .end = at, .text = mark,
                 .guess = mark == "," and !self.newline_before() and self.cur() != .dot // f(a b)：漏的也可能是别的

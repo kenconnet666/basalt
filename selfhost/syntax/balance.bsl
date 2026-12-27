@@ -516,8 +516,8 @@ test "漏了、多了一个括号：只说那一处，后面的照常解析" {
             .says = "2: expected an expression, found '}'\n" },
         // 漏了逗号、分号：当它有
         .{ .text = "const E = enum { a, b c, d };\nfn f(a: i32 b: i32) void {\n    g(a b)\n    k();\n}\n",
-            .says = "1: expected ',', found 'c'\n2: expected ',', found 'b'\n3: expected ',', found 'b'\n4: expected ';', found 'k'\n" },
-        .{ .text = "const p = P{\n    .x = q\n    .y = 2\n};\n", .says = "3: expected ',', found '.'\n" },
+            .says = "1: expected ',', found 'c'\n2: expected ',', found 'b'\n3: expected ',', found 'b'\n3: expected ';' at the end of this line\n" },
+        .{ .text = "const p = P{\n    .x = q\n    .y = 2\n};\n", .says = "2: expected ',' at the end of this line\n" },
     } {
         const got = said_of(a, x.text);
         if (got != x.says) io.eprintln($"{x.text}\n说的是：\n{got}该是：\n{x.says}");

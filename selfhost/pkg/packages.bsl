@@ -144,6 +144,13 @@ fn download(al: mem.Allocator, url0: []const u8, why: *[]const u8) ?[]const u8 {
             return null;
         };
     }
+    if (url.index_of("://") == null) { // basalt add foo
+        why.* = fmt.alloc_print(
+            al,
+            $"'{url0}' isn't a url: a package is added by its archive, 'basalt add https://github.com/owner/name/archive/refs/tags/v1.0.0.tar.gz'"
+        );
+        return null;
+    }
     var headers = List(http.Header).init(al);
     defer headers.deinit();
     if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {

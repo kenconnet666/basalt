@@ -300,7 +300,8 @@ pub const Program = struct {
         if (folder) {
             if (self.packages.items[0].implicit) {
                 self.failure = fmt.alloc_print(
-                    a, $"{input} isn't in a package (a folder with package.jsonc, or below one)"
+                    a,
+                    $"{input} isn't in a package (a folder with package.jsonc, or below one; 'basalt init' makes one)"
                 );
                 return false;
             }

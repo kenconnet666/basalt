@@ -74,7 +74,7 @@ The name isn't a local, a declaration of this module, a pub declaration of a fil
 an 'auto import' of an index.bsl above, a name brought in with 'import x.*', or a package name.
 Check the spelling, or import the module it lives in:
 
-    import std.core.io;
+    import std.io;
     io.println("hi");
 
 @@ S002

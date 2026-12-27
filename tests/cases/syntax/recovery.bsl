@@ -8,8 +8,8 @@ fn b() void {
     return 1 +; // #error(P001): expected an expression
 }
 
-const c = 3
-fn d() void {} // #error(P001): expected ';'
+const c = 3 // #error(P001): expected ';' at the end of this line
+fn d() void {}
 
 const e = x < y < z; // #error(P001): cannot be chained
 const a1 = x < y in 0..5; // #error(P001): cannot be chained
