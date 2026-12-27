@@ -5,6 +5,7 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
     try json.write(w, cfg);                              // w 是 io.Writer
 
 类型对应：bool、整数（装不下报 overflow）、浮点、[]const u8（字符串，转义、\u 和代理对都认）、切片 / 数组（JSON 的数组）、
+向量（数组：math.Vec3 是 [1, 2, 3]，个数要对）、位标志（成员名的数组：["bold", "italic"]）、
 ?T（null）、*const T（读时从 a 分配一个，递归的结构用）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
 字段名撞上关键字时后面加 _（error_、type_，同读 C 头文件的规矩），对应的 JSON 键去掉这个 _。
 边界：重复的键取最后一个；嵌套默认最多 512 层；出错时 Parser.at 是出错的字节位置；解析到一半出错时已经分配的不收回（要干净就用 Arena）。
@@ -67,6 +68,7 @@ pub const Options = struct {
     case: Case = .exact,   // 字段名和键：.camel 时 text_document ↔ "textDocument"
     enums: Enums = .names, // 枚举：.numbers 时写成值（读时数和名字都认）
     omit_null: bool = false, // 写：跳过是 null 的可选字段
+    omit_default: bool = false, // 写：跳过和默认值一样的字段（人要改的配置、场景：只看得见写了的）
     jsonc: bool = false, // 读：认 // 和 /* */ 注释、数组和对象最后的逗号
 };
 
@@ -579,8 +581,13 @@ fn value(T: type, p: *Parser) !T {
         try p.expect(']');
         p.depth -= 1;
         return out;
+    } else if (#type_kind(T) == .vector) {
+        var out: T = undefined;
+        try read_vector(p, &out);
+        return out;
     } else if (#type_kind(T) == .enum_) {
         p.ws();
+        if (#has_method(T, "has_all")) return read_flags(T, p);
         if (p.i < p.s.len and (ascii.is_digit(p.s[p.i]) or p.s[p.i] == '-')) { // 写成值的（enums = .numbers）
             const tok = try p.number();
             const n = fmt.parse_int(i64, tok, 10) catch return p.fail(error.invalid_number);
@@ -763,7 +770,10 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
                 if (v == m.value as T) return w.print($"{m.value}");
             }
         }
+        if (#has_method(T, "has_all")) return write_flags(w, v);
         return write_string(w, #tag_name(v));
+    } else if (#type_kind(T) == .vector) {
+        return write_vector(w, v, opts);
     } else if (#type_kind(T) == .slice or #type_kind(T) == .array) {
         if (#elem(T) == u8) return write_string(w, v);
         try w.write("[");
@@ -807,12 +817,33 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
 }
 
 // 结构体的字段（不带花括号）；first 是 false 时前面已经写过东西了、先写逗号
+// 写出来的 JSON 的指纹：两个值写出来一样不一样，不用真存下来比（切片、联合套多深都行）
+const Fingerprint = struct {
+    sum: u64 = 0xcbf2_9ce4_8422_2325,
+
+    pub fn write(self: *Fingerprint, bytes: []const u8) !void {
+        for b in bytes { self.sum = (self.sum ^ b) *% 0x100_0000_01b3; }
+    }
+};
+
+fn fingerprint(v: $T, opts: Options) !u64 {
+    var f = Fingerprint{};
+    try write_with(&f as io.Writer, v, opts);
+    return f.sum;
+}
+
 fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
     var first = first_in;
     for f in #fields(T) {
         var emit = true;
         if (comptime #type_kind(f.type) == .optional) {
             if (opts.omit_null and #field(v, f.name) == null) emit = false;
+        }
+        if (comptime #has_default(T, f.name)) {
+            if (opts.omit_default) {
+                const usual: f.type = f.default;
+                if (try fingerprint(#field(v, f.name), opts) == try fingerprint(usual, opts)) emit = false;
+            }
         }
         if (emit) {
             if (!first) (try w.write(","));
@@ -823,6 +854,44 @@ fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !vo
             try write_with(w, #field(v, f.name), opts);
         }
     }
+}
+
+fn read_vector(p: *Parser, out: *#Vector($N, $E)) !void {
+    out.* = try value([N]E, p) as #Vector(N, E);
+}
+
+fn write_vector(w: io.Writer, v: #Vector($N, $E), opts: Options) !void {
+    const xs = v as [N]E;
+    return write_with(w, xs, opts);
+}
+
+// 位标志：选了的成员名排成数组
+fn read_flags(T: type, p: *Parser) !T {
+    const names = try value([]const []const u8, p);
+    defer free([]const []const u8, p.a, names);
+    var out: u64 = 0;
+    for n in names {
+        var known = false;
+        for m in #fields(T) {
+            if (n != m.name) continue;
+            out |= m.value as u64;
+            known = true;
+        }
+        if (!known) return p.fail(error.wrong_type);
+    }
+    return out as T;
+}
+
+fn write_flags(w: io.Writer, v: $T) !void {
+    try w.write("[");
+    var many: u32 = 0;
+    for m in #fields(T) {
+        if (v as u64 & m.value as u64 == 0) continue;
+        if (many > 0) try w.write(",");
+        try write_string(w, m.name);
+        many += 1;
+    }
+    try w.write("]");
 }
 
 // 一个 JSON 字符串（带引号，转义 " \ 和控制字符）
@@ -859,7 +928,7 @@ fn escape(w: io.Writer, s: []const u8) !void {
     if (start < s.len) (try w.write(s[start..]));
 }
 
-// 把一段 JSON 排成带缩进的：每层 n 个空格，成员各占一行，冒号后面一个空格；空的 [] 和 {} 不拆开。
+// 把一段 JSON 排成带缩进的：每层 n 个空格，成员各占一行，冒号后面一个空格；空的 [] 和 {} 不拆开，不长的一串数（坐标、颜色）写在一行里。
 // 只挪字符串外面的空白（原来有的先去掉），不查它对不对：写出来的紧凑 JSON、别处来的一行 JSON 都能排（做法同 Go 的 json.Indent）
 pub fn indent(w: io.Writer, text: []const u8, n: u32) !void {
     var depth: u32 = 0;
@@ -891,6 +960,12 @@ pub fn indent(w: io.Writer, text: []const u8, n: u32) !void {
                 start = i;
                 continue;
             }
+            if (c == '[') if (numbers_end(text, i)) |end| {
+                try write_row(w, text[i..end]);
+                i = end + 1;
+                start = i;
+                continue;
+            };
             depth += 1;
             try w.write(if (c == '{') "{" else "[");
             try new_line(w, depth * n);
@@ -908,6 +983,26 @@ pub fn indent(w: io.Writer, text: []const u8, n: u32) !void {
     if (start < text.len) (try w.write(text[start..]));
 }
 
+// from 是 [ 后面：里面全是数、不长的，] 在哪；别的是 null
+fn numbers_end(text: []const u8, from: usize) ?usize {
+    for c, k in text[from..#min(from + 96, text.len)], [from..) {
+        if (c == ']') return k;
+        if (!ascii.is_digit(c) and c not in .{ '-', '+', '.', 'e', 'E', ',', ' ', '\t', '\n', '\r' }) return null;
+    }
+    return null;
+}
+
+fn write_row(w: io.Writer, inside: []const u8) !void {
+    try w.write("[");
+    var many: u32 = 0;
+    for x in inside.split(",") {
+        if (many > 0) try w.write(", ");
+        try w.write(x.trim());
+        many += 1;
+    }
+    try w.write("]");
+}
+
 fn new_line(w: io.Writer, spaces: u32) !void {
     const blank = "                                                                ";
     try w.write("\n");
@@ -920,11 +1015,11 @@ fn new_line(w: io.Writer, spaces: u32) !void {
 }
 
 // 把 v 写成带缩进的 JSON（每层 n 个空格，不写是 2），一段新分配的文字：给人看的配置、复制出来的值
-pub fn pretty(a: mem.Allocator, v: $T, n: u32 = 2) ![]u8 {
+pub fn pretty(a: mem.Allocator, v: $T, n: u32 = 2, opts: Options = .{}) ![]u8 {
     var flat: collections.RawList(u8) = .{};
     defer flat.deinit(a);
     var fw = io.ListWriter{ .list = &flat, .a };
-    write(fw.writer(), v) catch return error.out_of_memory;
+    write_with(fw.writer(), v, opts) catch return error.out_of_memory;
     var out: collections.RawList(u8) = .{};
     errdefer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
@@ -1317,7 +1412,7 @@ fn read_failed(r: $R) bool {
     return false;
 }
 
-test "json.indent / json.pretty：成员各占一行、冒号后一个空格，空的不拆开，字符串里的括号逗号不动，原来的空白先去掉" {
+test "json.indent / json.pretty：成员各占一行、冒号后一个空格，空的不拆开、一串数在一行里，字符串里的括号逗号不动，原来的空白先去掉" {
     const a = testing.allocator();
     const v = Value{ .object = &.{
         .{ .key = "name", .value = .{ .string = "a,b{c}\\\"[" } },
@@ -1343,5 +1438,56 @@ test "json.indent / json.pretty：成员各占一行、冒号后一个空格，�
     defer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
     try indent(w.writer(), "{ \"a\" :\n [ 1 ,2 ] , \"b\":{ } }", 4);
-    try #expect(out.items == "{\n    \"a\": [\n        1,\n        2\n    ],\n    \"b\": {}\n}");
+    try #expect(out.items == "{\n    \"a\": [1, 2],\n    \"b\": {}\n}");
+}
+
+@flags
+test const Style = enum(u8) { bold, italic, underline };
+
+test const Marked = struct { at: #Vector(3, f32), style: Style = .{} };
+
+test "向量是数组、位标志是成员名的数组：写得出、读得回；个数、名字不对的说在哪" {
+    const a = testing.allocator();
+    const text = try pretty(a, Marked{ .at = .{ 1, 2.5, -3 }, .style = .{ .bold, .underline } }, 0);
+    defer mem.free(a, text);
+    var d = Diagnostic{};
+    const v = try parse(Marked, a, text);
+    try #expect(v.at.x == 1 and v.at.y == 2.5 and v.at.z == -3 and v.style == Style{ .bold, .underline });
+    const e = try parse(Marked, a, "{\"at\": [0, 0, 1]}");
+    try #expect(e.at.z == 1 and e.style == Style{});
+    try #expect_error(error.syntax, parse_diag(Marked, a, "{\"at\": [0, 0]}", .{}, &d));
+    try #expect_error(error.wrong_type, parse(Marked, a, "{\"at\": [0, 0, 1], \"style\": [\"bald\"]}"));
+}
+
+test const Spot = struct {
+    name: []const u8,
+    at: #Vector(3, f32) = .{ 0, 0, 0 },
+    tags: []const []const u8 = &.{"a"},
+    size: f32 = 1
+};
+
+test "omit_default：和默认值一样的字段不写（没有默认值的照写），读回来一样" {
+    const a = testing.allocator();
+    const text = try pretty(
+        a,
+        [_]Spot{ .{ .name = "x" }, .{ .name = "", .at = .{ 0, 2, 0 }, .tags = &.{ "a", "b" } } },
+        2,
+        .{ .omit_default = true }
+    );
+    defer mem.free(a, text);
+    try #expect(text ==
+        \\[
+        \\  {
+        \\    "name": "x"
+        \\  },
+        \\  {
+        \\    "name": "",
+        \\    "at": [0, 2, 0],
+        \\    "tags": [
+        \\      "a",
+        \\      "b"
+        \\    ]
+        \\  }
+        \\]
+    );
 }

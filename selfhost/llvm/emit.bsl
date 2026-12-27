@@ -1546,7 +1546,8 @@ pub const Emitter = struct {
     fn put_part(self: *Emitter, parts: *RawList(?*llvm.Value), at: *u64, off: u64, part: *llvm.Value) void {
         if (off > at.*) parts.push(self.a, self.api.const_null(self.api.array_type2(self.int_t(8), off - at.*)));
         parts.push(self.a, part);
-        at.* = off + self.api.store_size_of_type(self.dl, self.api.type_of(part));
+        // 占多少，不是写多少：紧凑的结构体里 LLVM 照样给 <3 x float> 留 16 字节（写 12）、给 x86_fp80 留 16（写 10）
+        at.* = off + self.api.abi_size_of_type(self.dl, self.api.type_of(part));
     }
 
     // 浮点运算标 fast（@float_mode(.fast) 的函数、循环里）
