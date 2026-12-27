@@ -20,6 +20,7 @@ import basalt.syntax.ast;
 import .hir;
 import .types;
 import .spelling;
+import ..load;
 import .code_index;
 import basalt.platform.target as platform;
 import basalt.platform.cpu_features.{cpu_feature_known, llvm_feature};
@@ -260,7 +261,10 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
         if (!quiet) {
             const like = spelling.of_export(m, name, false);
-            if (spelling.module_way(m.src().prefix, name)) |way| {
+            const c_why = if (m.src().is_c) load.c_missing(m.al(), m.src().text, name) else null;
+            if (c_why) |how| { // C 头文件的模块：没翻的、在别的头文件里的
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
+            } else if (spelling.module_way(m.src().prefix, name)) |way| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {way.how}"));
                 if (way.to.len != 0)
                     m.fix(

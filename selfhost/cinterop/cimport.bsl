@@ -20,6 +20,7 @@ import std.core.num;
 import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList, Set};
+import basalt.front.load;
 import basalt.platform.llvm_registry;
 import basalt.syntax.lexer;
 import .clang;
@@ -87,7 +88,11 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     defer macros.deinit(a);
     for d in top {
         if (d.kind == K.macro_definition) {
-            if (!tr.in_module(d) or api.cursor_is_macro_builtin(d) != 0) continue;
+            if (api.cursor_is_macro_builtin(d) != 0) continue;
+            if (!tr.in_module(d)) {
+                tr.note_outside(d);
+                continue;
+            }
             const n = tr.spelling(d);
             if (n.starts_with("__")) continue;
             if (api.cursor_is_macro_function_like(d) != 0) {
@@ -120,12 +125,30 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
         probes.deinit();
     }
     if (tr.skipped.items.len != 0) {
-        tr.emit("\n// 跳过的（要用就在包里写几行 C 包成对得上的函数，syntax.md 第 17.2 节）：");
+        tr.emit(load.c_skipped_title);
         for x in tr.skipped.items { tr.emit(fmt.alloc_print(a, $"//   {x}")); }
     }
+    for line in outside_lines(a, tr.outside.items, |n| => tr.used.contains(n)) { tr.emit(line); }
     out.source = tr.out.to_owned_slice(a);
     out.wrappers = tr.wrappers.to_owned_slice(a);
     return out;
+}
+
+// 在模块没写的头文件里声明的一个名字；header 是写进 "headers" 的写法
+pub const Outside = struct { name: []const u8, header: []const u8 };
+
+/// 生成的源码末尾的那张单子（load.c_missing 照它报错）：照名字排，翻过来了的（translated）不列
+pub fn outside_lines(a: mem.Allocator, all: []Outside, translated: Fn([]const u8) bool) []const []const u8 {
+    all.sort_by(|x, y| => x.name.compare(y.name) < 0);
+    var out: RawList([]const u8) = .{};
+    var last: []const u8 = "";
+    for x in all {
+        if (x.name == last or translated(x.name)) continue;
+        if (out.items.len == 0) out.push(a, load.c_outside_title);
+        last = x.name;
+        out.push(a, fmt.alloc_print(a, $"//   {x.name}: \"{x.header}\""));
+    }
+    return out.to_owned_slice(a);
 }
 
 fn z(a: mem.Allocator, s: []const u8) [*:0]const u8 {
@@ -340,6 +363,7 @@ const Tr = struct {
     wrappers: RawList(u8) = .{},
     extern_fns: RawList(u8) = .{}, // 字段读写、按指针转交的 C 包装的声明（不 pub）
     skipped: RawList([]const u8) = .{},
+    outside: RawList(Outside) = .{}, // 在模块没写的头文件里的名字
     used: Set([]const u8) = .{},
     records: HashMap(usize, []const u8) = .{},
     typedefs: HashMap(usize, []const u8) = .{}, // 空的：翻的过程中又用到自己，或者翻不了
@@ -948,7 +972,13 @@ const Tr = struct {
             return;
         }
         if (api.cursor_get_storage_class(vd) == clang.sc_static) {
-            self.skip(cn, "a static variable (each C file has its own)");
+            const n = self.name_of(cn);
+            const line = if (self.fixed(vd)) self.evaluated(vd, n) else null;
+            if (line == null or !self.claim(n)) {
+                self.skip(cn, "a static variable (each C file has its own)");
+                return;
+            }
+            self.emit(line);
             return;
         }
         var why: []const u8 = "";
@@ -966,12 +996,42 @@ const Tr = struct {
         self.emit(fmt.alloc_print(a, $"{attr}pub extern var {name}: {t};"));
     }
 
+    // static const 的一个数、一段字符串（C 里代替宏的写法）：值变不了，每个 C 文件各有一份也不要紧，当常量
+    fn fixed(self: *Tr, vd: Cursor) bool {
+        const api = self.api;
+        const t = api.get_canonical_type(api.get_cursor_type(vd));
+        if (t.kind == T.constant_array or t.kind == T.incomplete_array) {
+            const e = api.get_array_element_type(t); // 规范的类型里 const 挂在数组上，不在元素上
+            return (api.is_const_qualified_type(t) != 0 or api.is_const_qualified_type(e) != 0)
+                and (e.kind == T.char_s or e.kind == T.char_u);
+        }
+        if (api.is_const_qualified_type(t) == 0) return false;
+        if (t.kind != T.pointer) return t.kind != T.record;
+        const e = api.get_canonical_type(api.get_pointee_type(t));
+        return e.kind == T.char_s or e.kind == T.char_u;
+    }
+
+    // 不在这个模块、在包给的文件夹里的头文件：记下它声明了哪些名字
+    fn note_outside(self: *Tr, d: Cursor) void {
+        const api = self.api;
+        var f: ?*anyopaque = null;
+        api.get_expansion_location(api.get_cursor_location(d), &f, null, null, null);
+        if (f == null) return;
+        const header = self.own.beside(slashes(self.a, api.take(self.a, api.get_file_name(f)))) ?? return;
+        if (!self.unnamed(d)) self.outside.push(self.a, .{ .name = self.name_of(self.spelling(d)), .header });
+        if (d.kind != K.enum_decl) return;
+        for x in children(self.a, api, d) {
+            if (x.kind == K.enum_constant_decl)
+                self.outside.push(self.a, .{ .name = self.name_of(self.spelling(x)), .header });
+        }
+    }
+
     pub fn top(self: *Tr, d: Cursor) void {
         if (d.kind == K.linkage_spec) { // extern "C" { … }
             for x in children(self.a, self.api, d) { self.top(x); }
             return;
         }
-        if (!self.in_module(d)) return;
+        if (!self.in_module(d)) return self.note_outside(d);
         const anonymous = self.unnamed(d);
         switch (d.kind) {
             K.function_decl => self.function(d),
@@ -999,7 +1059,6 @@ const Tr = struct {
     // 第二趟的 __bs_m_X：算得出的成了常量
     pub fn macros(self: *Tr, decls: []const Cursor) void {
         const api = self.api;
-        const a = self.a;
         for vd in decls {
             if (vd.kind != K.var_decl) continue;
             const vn = self.spelling(vd);
@@ -1011,40 +1070,41 @@ const Tr = struct {
                 self.skip(cn, "a macro that isn't a constant");
                 continue;
             }
-            var line: ?[]const u8 = null;
-            const r = api.cursor_evaluate(vd);
-            if (self.string_in(vd)) |str| { // 字符串：__auto_type 让它退化成了指针，整个变量求不出来，看初值里的字面量
-                if (string_lit(a, str)) |lit| line = fmt.alloc_print(a, $"pub const {name} = {lit};");
-            } else if (r != null) {
-                const kind = api.eval_result_get_kind(r);
-                var why: []const u8 = "";
-                const t = self.ty(api.get_cursor_type(vd), &why);
-                if (kind == clang.eval_int and t != null and t != "bool") {
-                    const v = if (api.eval_result_is_unsigned_int(r) != 0) fmt.alloc_print(
-                        a, $"{api.eval_result_get_as_unsigned(r)}"
-                    )
-                        else fmt.alloc_print(a, $"{api.eval_result_get_as_long_long(r)}");
-                    line = fmt.alloc_print(a, $"pub const {name}: {t} = {v};");
-                } else if (kind == clang.eval_float and t != null and (t == "f32" or t == "f64")) {
-                    const f = api.eval_result_get_as_double(r);
-                    if (f == f and f - f == 0) { // 不是 nan / inf
-                        var lit = fmt.alloc_print(a, $"{f}");
-                        if (lit.index_of(".") == null and lit.index_of("e") == null)
-                            lit = fmt.alloc_print(a, $"{lit}.0");
-                        line = fmt.alloc_print(a, $"pub const {name}: {t} = {lit};");
-                    }
-                }
-            }
-            const l = line;
-            if (l == null) {
+            const l = self.evaluated(vd, name) ?? {
                 self.skip(cn, "a macro that isn't a number or a string");
-                if (r != null) api.eval_result_dispose(r);
                 continue;
-            }
+            };
             _ = self.claim(name);
             self.emit(l);
-            if (r != null) api.eval_result_dispose(r);
         }
+    }
+
+    // 初值求得出来的变量写成一行常量；不是整数、浮点、字符串的是 null
+    fn evaluated(self: *Tr, vd: Cursor, name: []const u8) ?[]const u8 {
+        const api = self.api;
+        const a = self.a;
+        if (self.string_in(vd)) |str| { // 字符串：__auto_type 让它退化成了指针，整个变量求不出来，看初值里的字面量
+            return fmt.alloc_print(a, $"pub const {name} = {string_lit(a, str) ?? return null};");
+        }
+        const r = api.cursor_evaluate(vd);
+        if (r == null) return null;
+        defer api.eval_result_dispose(r);
+        var why: []const u8 = "";
+        const t = self.ty(api.get_unqualified_type(api.get_cursor_type(vd)), &why) ?? return null;
+        const kind = api.eval_result_get_kind(r);
+        if (kind == clang.eval_int and t != "bool") {
+            const v = if (api.eval_result_is_unsigned_int(r) != 0) fmt.alloc_print(
+                a, $"{api.eval_result_get_as_unsigned(r)}"
+            )
+                else fmt.alloc_print(a, $"{api.eval_result_get_as_long_long(r)}");
+            return fmt.alloc_print(a, $"pub const {name}: {t} = {v};");
+        }
+        if (kind != clang.eval_float or (t != "f32" and t != "f64")) return null;
+        const f = api.eval_result_get_as_double(r);
+        if (f != f or f - f != 0) return null; // nan / inf
+        var lit = fmt.alloc_print(a, $"{f}");
+        if (lit.index_of(".") == null and lit.index_of("e") == null) lit = fmt.alloc_print(a, $"{lit}.0");
+        return fmt.alloc_print(a, $"pub const {name}: {t} = {lit};");
     }
 };
 
@@ -1103,6 +1163,11 @@ test "读 C 头文件：package_c 的 geo.h 翻出来的样子（结构体、枚
         "pub const NAME = \"geo\";",
         "pub const SCALE: f64 = 2.5;",
         "pub const VERSION: i32 = 3;",
+        "pub const BIG: u64 = 4294967296;",
+        "pub const HALF: f64 = 0.5;",
+        "pub const TITLE = \"geometry\";",
+        "pub const CODE = \"g1\";",
+        "//   geo_calls: a static variable (each C file has its own)",
     };
     var missing: u32 = 0;
     for w in want {

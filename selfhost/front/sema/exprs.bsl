@@ -1952,6 +1952,14 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     } else if (!unify(b, &x, &y, n.span)) {
         return error_expr(b, n.span);
     }
+    if (b.in_hole
+            and x.ty.is_untyped()
+            and y.ty.is_untyped()
+            and !(i.then.data == .char_lit and other.data == .char_lit)) {
+        const t = if (x.ty.data == .untyped_int) b.tt().int_t(64, true, false) else b.tt().f64_t();
+        x = coerce(b, x, t);
+        y = coerce(b, y, t);
+    }
     const ty = if (x.ty.data == .noreturn) y.ty else x.ty;
     if (ty.is_untyped()) {
         const chars = i.then.data == .char_lit and other.data == .char_lit;

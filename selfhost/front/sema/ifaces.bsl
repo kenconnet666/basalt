@@ -1080,7 +1080,10 @@ pub fn write_interp(site: *const Site) *hir.Expr {
             if (char_in_hole(home, hole, part.spec)) continue;
             const ps = if (part.spec.len != 0) (parse_spec(home, part.spec, part.span) ?? continue) else FmtSpec{};
             // 洞在写插值字符串的那一处算（每次展开算一次）
+            const outer = home.in_hole;
+            home.in_hole = true;
             const v = check(home, hole, null);
+            home.in_hole = outer;
             chain_hole(b, home, &c, v, ps, part.span);
         }
     } else {

@@ -34,4 +34,11 @@ geo_vmap geo_negator(void);
 double geo_box_call(geo_boxfn f, void *data);
 
 int geo_extra(void);
+// 代替宏的写法：值变不了的 static，翻成常量；会变的不翻
+static const unsigned long long GEO_BIG = 0x100000000ull;
+static const double GEO_HALF = 0.5;
+static const char *const GEO_TITLE = "geometry";
+static const char GEO_CODE[] = "g1";
+static int geo_calls;
+
 static inline int geo_twice(int x) { return x * 2; }

@@ -417,6 +417,7 @@ pub fn run(arena: *mem.Arena, o: Options) !*Pre {
 pub const ModuleFiles = struct {
     headers: [][]const u8,
     dirs: []const []const u8,
+    roots: []const []const u8 = &.{}, // 包给的 -I 文件夹
 
     // files：读到的全部文件
     pub fn init(
@@ -438,7 +439,21 @@ pub const ModuleFiles = struct {
                 }
             }
         }
-        return .{ .headers = hs, .dirs = dirs.to_owned_slice(al) };
+        var roots: RawList([]const u8) = .{};
+        for x in flags { if (x.starts_with("-I")) roots.push(al, slashes(al, x[2..])); }
+        return .{ .headers = hs, .dirs = dirs.to_owned_slice(al), .roots = roots.to_owned_slice(al) };
+    }
+
+    // 不算这个模块的、在包给的 -I 文件夹里的头文件（被带进来的）：写进 "headers" 时该怎么写；系统的、算这个模块的是 null
+    pub fn beside(self: *const ModuleFiles, file: []const u8) ?[]const u8 {
+        if (self.has(file)) return null;
+        var best: ?[]const u8 = null; // 几个 -I 套着时取最里面的
+        for r in self.roots {
+            if (r.len == 0 or !file.starts_with(r) or file.len <= r.len + 1 or file[r.len] != '/') continue;
+            const rest = file[r.len + 1 ..];
+            if (best == null or rest.len < best.len) best = rest;
+        }
+        return best;
     }
 
     // file 的斜杠是 /

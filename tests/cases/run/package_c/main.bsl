@@ -10,6 +10,7 @@
 // #output: fields 7 1 9 719 12 2 1.5
 // #output: cxx 7012 -1 5
 // #output: vectors 2.0 32.0 36 5.0
+// #output: static const 4294967296 0.5 geometry g1
 import std.io;
 import geo; // package.jsonc 里起名的 C 头文件模块：strip_prefix 去掉了 geo_ / GEO_
 
@@ -53,6 +54,8 @@ extern fn shim_vdot8(a: #Vector(8, i32), b: #Vector(8, i32)) i32;
 extern fn shim_vcall() f32;
 extern fn cxx_words(n: i32) i32; // cxx.cpp：C++ 的源文件，经 extern "C" 的接口
 
+const big = geo.BIG; // 头文件里 static const 的（代替宏的写法）；全大写的是常量，不提醒改成类型的名字
+
 pub fn main() void {
     const r = shim_twice(.{ .x = 1.5, .y = 4 });
     io.println($"twice {r.x:.1} {r.y:.1}");
@@ -87,4 +90,5 @@ pub fn main() void {
     const ones = #splat(#Vector(8, i32), 1);
     const iota = #Vector(8, i32){ 1, 2, 3, 4, 5, 6, 7, 8 };
     io.println($"vectors {mix.x:.1} {mix.w:.1} {shim_vdot8(ones, iota)} {shim_vcall():.1}");
+    io.println($"static const {big} {geo.HALF} {geo.TITLE} {geo.CODE}");
 }

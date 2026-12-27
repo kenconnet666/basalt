@@ -56,6 +56,35 @@ pub const CRequest = struct {
     strip_prefix: []const []const u8,
 };
 
+// 翻出来的源码末尾的两张单子：没翻的（名字: 为什么）、在模块没写的头文件里的（名字: "头文件"）
+pub const c_skipped_title = "\n// 跳过的（要用就在包里写几行 C 包成对得上的函数，syntax.md 第 17.2 节）：";
+pub const c_outside_title = "\n// 在这个模块没写的头文件里（要用就把头文件加进 package.jsonc 的 \"headers\"）：";
+
+/// C 头文件的模块里没有 name：照末尾的两张单子说为什么；单子里也没有的是 null。a 要是区
+pub fn c_missing(a: mem.Allocator, source: []const u8, name: []const u8) ?[]const u8 {
+    const others = source.index_of(c_outside_title) ?? source.len;
+    const at = source.index_of(c_skipped_title) ?? others;
+    var lines = source[at..].split("\n");
+    var outside = false;
+    while (lines.next()) |line| {
+        if (line == c_outside_title[1..]) outside = true;
+        if (!line.starts_with("//   ")) continue;
+        const colon = line.index_of(": ") ?? continue;
+        const own = line[5..colon];
+        const cut = own.ends_with(name) and own.len > name.len and own[own.len - name.len - 1] == '_'; // 去掉了 strip_prefix 的
+        if (own != name and !cut) continue;
+        const rest = line[colon + 2 ..];
+        return if (outside)
+            fmt.alloc_print(
+                a, $"it's in {rest}, a header this module doesn't list (add it to \"headers\" in package.jsonc)"
+            )
+            else fmt.alloc_print(
+                a, $"C's '{own}' isn't translated ({rest}); wrap it in a small C function in the package"
+            );
+    }
+    return null;
+}
+
 pub const CResult = struct {
     source: []const u8 = "", // basalt 源码
     wrappers: []const u8 = "", // C 包装（static inline 的、字段读写的），和包里的 C 源文件一起编
@@ -1188,6 +1217,24 @@ pub const Span = struct {
 };
 
 // ---------------------------------------------------------------- 对照的测试用的入口
+
+test "C 头文件的模块里没有的名字：照生成的源码末尾的两张单子说为什么" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const source = fmt.alloc_print(
+        a,
+        $"pub const A: i32 = 1;\n{c_skipped_title}\n//   VK_MAX: a function-like macro\n{c_outside_title}\n//   Codec: \"video/codec.h\"\n"
+    );
+    try #expect(c_missing(
+        a, source, "MAX"
+    ) ?? "" == "C's 'VK_MAX' isn't translated (a function-like macro); wrap it in a small C function in the package");
+    try #expect((c_missing(
+        a, source, "Codec"
+    ) ?? "").starts_with("it's in \"video/codec.h\", a header this module doesn't list"));
+    try #expect(c_missing(a, source, "AX") == null);
+    try #expect(c_missing(a, "pub const A: i32 = 1;\n", "A") == null);
+}
 
 test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模块" {
     const a = testing.allocator();

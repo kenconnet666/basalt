@@ -202,10 +202,15 @@ fn collect_var(c: *Checker, n: *ast.Node, v: *ast.VarDecl) void {
     add_symbol(c, false, v.name, c.at(v.name_span), s);
 }
 
-// const Topic = table("t_topic").fields(.{ … });：链的末尾可能返回类型，看写法分不出，解析到它、知道了再查名字
+// const Topic = table("t_topic").fields(.{ … });：链的末尾可能返回类型；const ok = vk.SUCCESS、const F32 = math.F32：全大写的可能是
+// C 的常量、也可能是类型。看写法分不出，解析到它、知道了再查名字
 pub fn named_by_value(v: *const ast.VarDecl) bool {
     if (!v.is_const or v.ty != null) return false;
     const n = v.value ?? return false;
+    if (n.data is .field f) {
+        for ch in f.name { if (ascii.is_lower(ch)) return false; }
+        return true;
+    }
     if (n.data != .call or n.data.call.callee.data != .field) return false;
     return !is_pascal(n.data.call.callee.data.field.name);
 }

@@ -8,6 +8,7 @@ cimport.bsl 照 libclang 翻的（同一个头文件两边翻出来逐字一样�
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaList, ArenaMap};
+import basalt.front.load;
 import .cpp;
 import .cimport;
 
@@ -843,6 +844,9 @@ const Tr = struct {
     used: ArenaMap([]const u8, bool),
     seen: ArenaMap([]const u8, bool),
     skipped: ArenaList([]const u8),
+    files: []const []const u8,
+    own: cpp.ModuleFiles,
+    outside: ArenaList(cimport.Outside), // 在模块没写的头文件里的名字
     anon: u32 = 0,
 
     fn emit(self: *Tr, text: []const u8) void {
@@ -858,6 +862,13 @@ const Tr = struct {
         if (self.used.contains(n)) return false;
         self.used.put(n, true);
         return true;
+    }
+
+    // 不在这个模块、在包给的文件夹里的头文件：记下它声明的名字
+    fn note_outside(self: *Tr, file: u32, name: []const u8) void {
+        if (name.len == 0 or file >= self.files.len) return;
+        const header = self.own.beside(cpp.slashes(self.a, self.files[file])) ?? return;
+        self.outside.push(.{ .name = self.name_of(name), .header });
     }
 
     fn in_module(self: *Tr, file: u32) bool {
@@ -1172,7 +1183,10 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
         .out = arena.list(u8),
         .used = arena.map([]const u8, bool),
         .seen = arena.map([]const u8, bool),
-        .skipped = arena.list([]const u8)
+        .skipped = arena.list([]const u8),
+        .files = pre.files.items(),
+        .own = cpp.ModuleFiles.init(a, pre.files.items(), s.headers, s.flags),
+        .outside = arena.list(cimport.Outside)
     };
     tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ")}"));
     // 第一趟：声明和宏定义按先后（函数式的宏在这里跳过），记下模块里的对象式宏
@@ -1191,21 +1205,26 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
         switch (it) {
             // 结构体：有名字的（typedef 起的名字 libclang 也当成它的名字）在这里翻；枚举都在这里翻
             .record => |r| {
-                if ((r.tag.len != 0 or r.typedef_name.len != 0) and tr.in_module(item_file(&p, pos)))
-                    _ = try tr.record(r);
+                const name = if (r.tag.len != 0) r.tag else r.typedef_name;
+                if (name.len == 0) continue;
+                if (tr.in_module(item_file(&p, pos))) _ = try tr.record(r)
+                else tr.note_outside(item_file(&p, pos), name);
             },
             .enumeration => |e| if (tr.in_module(e.file)) {
                 _ = tr.enum_decl(e, "");
+            } else {
+                tr.note_outside(e.file, if (e.tag.len != 0) e.tag else e.typedef_name);
+                for x in e.consts { tr.note_outside(e.file, x.name); }
             },
             .typedef => |td| if (tr.in_module(td.file)) {
                 _ = try tr.typedef_decl(td);
-            },
+            } else tr.note_outside(td.file, td.name),
             .func => |f| if (tr.in_module(f.file)) {
                 try tr.function(f);
-            },
+            } else tr.note_outside(f.file, f.name),
             .variable => |v| if (tr.in_module(v.file)) {
                 try tr.variable(v);
-            },
+            } else tr.note_outside(v.file, v.name),
         }
     }
     while (mi < ms.len) : (mi += 1) {
@@ -1214,9 +1233,10 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
     // 第二趟：对象式的宏求值
     for cn in consts.items() { try tr.macro(cn); }
     if (tr.skipped.len() != 0) {
-        tr.emit("\n// 跳过的（要用就在包里写几行 C 包成对得上的函数，syntax.md 第 17.2 节）：");
+        tr.emit(load.c_skipped_title);
         for x in tr.skipped.items() { tr.emit(fmt.alloc_print(a, $"//   {x}")); }
     }
+    for line in cimport.outside_lines(a, tr.outside.items(), |n| => tr.used.contains(n)) { tr.emit(line); }
     var read = arena.list([]const u8);
     for f, i in pre.files.items(), [0..) {
         if (i != 0) read.push(f);
@@ -1230,7 +1250,8 @@ fn item_file(p: *Parser, pos: usize) u32 {
 
 fn first_pass_macro(tr: *Tr, m: cpp.Macro, consts: *ArenaList([]const u8)) void {
     const name = m.name;
-    if (!tr.in_module(m.file) or name.starts_with("__")) return;
+    if (!tr.in_module(m.file)) return tr.note_outside(m.file, name);
+    if (name.starts_with("__")) return;
     if (m.params != null) {
         tr.skip(name, "a function-like macro");
         return;
@@ -1270,7 +1291,8 @@ test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字�
         });
         try #expect(want.failure == null);
         if (k.header == "decls.h") // 同一个文件夹里带进来的算这个模块的，别的文件夹里的不算
-            try #expect(want.source.contains("fn more_count") and !want.source.contains("dep_open"));
+            try #expect(want.source.contains("fn more_count") and !want.source.contains("fn dep_open")
+                and want.source.contains("//   dep_open: \"dep/decls_dep.h\""));
         const got = import_module(&arena, .{
             .triple,
             .headers = &headers,
