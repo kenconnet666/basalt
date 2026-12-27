@@ -31,6 +31,9 @@ fn skip_args(b: *Body, args: []const *ast.Node, params: []const *Type) void {
 }
 
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
+    const quiet = b.quiet_stale;
+    defer b.quiet_stale = quiet;
+    if (c.callee.data is .field f and f.name in .{ "free", "destroy" }) b.quiet_stale = true; // 放掉：不读里面存的
     // LSP 的补全：x.探针(…)——方法、模块的函数的名字后面已经有括号（改一个现成的调用、编辑器先补了括号）。
     // 按取成员探一遍（能写的名字都在那边列），再照常查这个调用
     if (c.callee.data == .field and code_index.probing(b.x.c, c.callee.data.field.name))

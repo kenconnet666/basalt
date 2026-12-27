@@ -658,10 +658,13 @@ pub fn index_untyped_local(b: *Body, span: ast.Span, l: *hir.Local, ty: *Type) v
 // 它的用处没有 hir.Local 可指（query_sql.bsl 用）
 // 匿名结构体字面量（.{ .user = 1 }）里的字段名：它自己就是声明（字段没有别处声明），登记成字段、悬停写 名字: 类型
 pub fn index_field_here(b: *Body, name_span: ast.Span, name: []const u8, ty: *Type, shorthand: bool) void {
-    const c = b.x.c;
+    if (name_span.end > name_span.begin) index_field_at(b.x.c, b.at(name_span), name, ty, shorthand);
+}
+
+/// 同上，不在函数体里的（就地写的 struct { a: i32 }）
+pub fn index_field_at(c: *Checker, at: Span, name: []const u8, ty: *Type, shorthand: bool) void {
     const ix = c.w.opts.index ?? return;
-    if (name_span.end <= name_span.begin) return;
-    ix.ref(b.at(name_span), b.at(name_span), .{ .lead = "field ", .name, .ty }, .field, false, shorthand);
+    ix.ref(at, at, .{ .lead = "field ", .name, .ty }, .field, false, shorthand);
 }
 
 // LSP 的占位实例里取类型参数的成员（鸭子类型的 backend.ensure_history()、q.Row）：占位的类型没有它，实例里才知道。
@@ -785,8 +788,9 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
     const unit = info_unit(t);
     // 照着别的类型造的（类型函数里的 #Struct、#Enum、#Union）：跳到原来那个字段、成员；
     // 编译器造的类型（builtin.Os、#StructField）的成员没有写在源码里：只着色、悬停，没有跳过去的地方
-    const where: Fn(Span, ast.Span) Span = |origin, sp| => if (origin.end != 0) origin
-        else if (sp.end == 0) written else c.at_unit(unit, sp);
+    const where: Fn(Span, ast.Span) Span = |origin, sp| => if (written.end != 0) written
+        else if (origin.end != 0) origin
+        else if (sp.end == 0) .{} else c.at_unit(unit, sp);
     switch (t.data) {
         .struct_ => |info| {
             const i = info.field_index(name) ?? return;

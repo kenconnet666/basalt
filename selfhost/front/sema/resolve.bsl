@@ -1305,14 +1305,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             return x.tt().tuple(elems);
         },
-        .container_type => |c| {
-            const word = container_word(c.kind);
-            report(
-                x, "S005", n.span,
-                $"an anonymous {word} type is only allowed as a function's return type (or a union variant's payload); declare it: 'const Name = {word} {{ … }};'"
-            );
-            return x.error_t();
-        },
+        .container_type => |c| return struct_in_place(x, n, c),
         .distinct_type => {
             report(x, "S005", n.span, $"'distinct' declares a type: write 'const Name = distinct T;'");
             return x.error_t();
@@ -3402,6 +3395,55 @@ fn result_type(x: Ctx, func: *hir.Function, r: *ast.Node) *Type {
     return resolve_type(x, r);
 }
 
+// 就地写的 struct { q: u32, far: f32 }（List(struct { … })、Fn(F3) struct { … }、字段、参数）：只有字段的照结构算，字段名和类型一样
+// 就是同一个类型（自己定的，2026-12-26；没写类型的 .{ .q = … } 也是这种）。带缺省值、方法的要有名字：每处都是新的类型就对不上了
+fn struct_in_place(x: Ctx, n: *ast.Node, c: *ast.Container) *Type {
+    const word = container_word(c.kind);
+    if (c.kind != .struct_) {
+        report(
+            x, "S005", n.span,
+            $"{if (c.kind == .enum_) "an" else "a"} {word} type has a name: 'const Name = {word} {{ … }};' (only a 'struct' of plain fields can be written in place)"
+        );
+        return x.error_t();
+    }
+    const names = mem.alloc(x.al(), []const u8, c.fields.len);
+    const tys = mem.alloc(x.al(), *Type, c.fields.len);
+    var plain = !c.packed and c.decls.len == 0;
+    for *f, i in c.fields, [0..) {
+        names[i] = f.name;
+        tys[i] = resolve_type(x, f.ty);
+        if (is_error(tys[i])) return tys[i];
+        if (f.value != null or f.attrs.len != 0) plain = false;
+        for earlier in names[0..i] {
+            if (earlier != f.name) continue;
+            report(x, "S003", f.span, $"field '{f.name}' is declared twice");
+            return x.error_t();
+        }
+    }
+    if (plain) {
+        const t = x.tt().anon_struct(names, tys);
+        if (x.c.w.opts.index != null) index_in_place(x, t, c.fields);
+        return t;
+    }
+    report(
+        x, "S005", n.span,
+        $"a struct written in place has plain fields only ('NAME: TYPE'); with default values, methods or attributes it needs a name: 'const Name = struct {{ … }};'"
+    );
+    return x.error_t();
+}
+
+// LSP：就地写的字段在这里着色；用它的地方跳过来——写在函数体里的只有这个函数里的跳（note_shape），签名、字段里的记在类型上
+fn index_in_place(x: Ctx, t: *Type, fields: []ast.FieldDecl) void {
+    const spans = mem.alloc(x.al(), ast.Span, fields.len);
+    for *f, i in fields, [0..) {
+        spans[i] = f.span;
+        const own = &t.data.struct_.fields.items[i];
+        index_field_at(x.c, x.c.at(f.span), f.name, own.ty, false);
+        if (x.scope == null and own.origin.end == 0) own.origin = x.c.at(f.span);
+    }
+    if (x.scope) |b| note_shape(b, t, spans);
+}
+
 // 函数的签名：参数（编译期的参数在实例的绑定里、不传）、返回类型；在函数所在的模块里、带着它的绑定
 pub fn resolve_signature(w: *World, func: *hir.Function) void {
     const f = func.decl;
@@ -3444,15 +3486,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             continue;
         }
         var t = x.error_t();
-        if (p.ty != null and p.ty.data == .container_type) {
-            const word = container_word(p.ty.data.container_type.kind);
-            report(
-                x, "S005", p.ty.span,
-                $"an anonymous {word} type is only allowed as a function's return type; declare it: 'const Name = {word} {{ … }};'"
-            );
-        } else {
-            t = resolve_type(x, p.ty);
-        }
+        t = resolve_type(x, p.ty);
         // #src() 这类是空的：在调用处补；args: $A = .{} 的 $A 可能是实参定的（和默认值不是一个类型），默认值在没给的那次调用里才查
         const loose = if (p.ty) |pt| pt.data == .infer_type else false;
         if (p.value) |dv| { if (!loose) defaults[ci] = param_default(x, t, dv); }

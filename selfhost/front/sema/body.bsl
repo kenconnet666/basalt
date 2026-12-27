@@ -1034,9 +1034,11 @@ fn keep_borrows(b: *Body) usize {
 // 赋值 lhs = rhs：rhs 是里层块的局部变量、&.{ … } 的临时值的地址，lhs 是外层 { } 声明的变量（或者它的字段）时记下，
 // 出了那个块它就悬空（safety.md 第 2 节）。这个位置重新存了值，原来记的就不算了
 fn note_borrow(b: *Body, lhs: *hir.Expr, rhs: *hir.Expr, at: ast.Span) void {
-    const holder = place_local(lhs) ?? return; // 经指针、切片到的地方：不跟
+    // 切片的元素（xs[i]、for *r in xs 的 r.*）记在拿着切片的那个变量上；别的经指针到的地方不跟
+    const holder = place_local(lhs) ?? held_by(lhs) ?? return;
     const field: i32 = if (lhs.data == .local) -1
         else if (lhs.data == .field and lhs.data.field.base.data == .local) lhs.data.field.index as i32
+        else if (lhs.data is .index i and i.base.data is .field f and f.base.data == .local) f.index as i32 // list.items[i]
         else -2;
     var kept: usize = 0;
     for br in b.borrows.items {
@@ -1075,7 +1077,8 @@ pub fn report_stale(b: *Body, l: *hir.Local, at: ast.Span) void {
         .at = b.at(at),
         .decl = l.stale_at,
         .message = fmt.alloc_print(
-            w.a, $"{what}: its storage is gone; declare the value in the outer block, next to '{l.name}'"
+            w.a,
+            $"{what}: its storage is gone; {if (of.hidden and !temp) "declare what it captures" else "declare the value"} in the outer block, next to '{l.name}'{if (of.hidden and !temp and b.loops.items.len == 0) " (one per turn when it was made in a loop), or pass it as an argument" else ""}"
         ),
         .name = l.name,
         .note = "the address was stored here"
@@ -1900,7 +1903,10 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         if (is_constant(k)) b.const_inits.put(b.al(), l, k);
         if (v.value) |value| l.comptime_init = value.data == .comptime_expr and is_constant(k);
     }
-    if (init) |e| l.points_to = escaping_local(e); // const p = &x; return p;（S031）
+    if (init) |e| { // const p = &x; return p;（S031）
+        l.points_to = escaping_local(e);
+        l.element_of = element_holder(e);
+    }
     return st(b, n.span, .{ .var_ = .{ .local = l, .init } });
 }
 
@@ -2836,7 +2842,10 @@ fn bind_pattern(b: *Body, c: *ast.Capture, payload: ?*hir.Expr, into: *hir.Block
     const ok = payload != null and !is_err(payload.ty);
     const l = declare_local(b, c.name, c.span, if (ok) payload.!.ty else b.tt().error_t, mut);
     l.used = c.quiet;
-    if (ok) into.stmts.push(b.al(), var_stmt(b, c.span, l, payload));
+    if (ok) {
+        l.element_of = element_holder(payload.!);
+        into.stmts.push(b.al(), var_stmt(b, c.span, l, payload));
+    }
 }
 
 // 模式里的名字都登记成出过错的（报过错以后，体里用到它们不接着报）

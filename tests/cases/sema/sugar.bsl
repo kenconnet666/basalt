@@ -52,13 +52,13 @@ fn f(cmd: []const u8) u32 {
 
 const P = struct { x: i32, y: i32 };
 
-fn takes(p: struct { x: i32 }) void { // #error(S005): only allowed as a function's return type
+fn takes(p: struct { x: i32 }) void { // 只有字段的可以就地写
     _ = p;
 }
 
 // 报错里说的是写的那种类型，不都叫 struct
 const Holder = struct {
-    state: enum { idle, busy }, // #error(S005): an anonymous enum type
+    state: enum { idle, busy }, // #error(S005): an enum type has a name
     payload: union { a: i32, b: f32 } // #error(S005): 'const Name = union
 };
 

@@ -254,6 +254,32 @@ pub fn place_local(p: *hir.Expr) ?*hir.Local {
     };
 }
 
+/// 位置在哪个局部变量拿着的切片里（xs[i]、list.items[i].f，经 for *r in xs、const r = &xs[i] 的 r 到的也算）：存进去的地址，
+/// 之后从那个变量读得到。参数不算（存进去的那一处就查了，check_escape）
+pub fn held_by(p: *hir.Expr) ?*hir.Local {
+    const l = switch (p.data) {
+        .field => |f| if (f.base.ty.data == .pointer) element_holder(f.base) else held_by(f.base),
+        .index => |i| if (i.base.ty.data == .array or i.base.ty.data == .vector) held_by(i.base)
+            else if (i.base.ty.data == .slice) place_local(i.base)
+            else null,
+        .payload => |pl| held_by(pl.base),
+        .opt_value => |o| held_by(o.opt),
+        .deref => |d| element_holder(d),
+        else => null,
+    } ?? return null;
+    return if (l.is_param) null else l;
+}
+
+/// 指针指着的是哪个局部变量拿着的切片的元素
+pub fn element_holder(p: *hir.Expr) ?*hir.Local {
+    return switch (p.data) {
+        .local => |l| l.element_of,
+        .addr_of => |x| held_by(x),
+        .cast => |c| element_holder(c.value),
+        else => null,
+    };
+}
+
 /// 位置是经哪个局部变量里存着的地址到的（p.* = …、ids[0] = …、h.p.* = …）：那个变量，和读的是它的哪个字段
 /// （-1 变量自己，≥0 直接的字段，-2 更里面的）；写的是变量自己的存储、或者说不清的是 null
 pub const Through = struct { l: *hir.Local, field: i32 };

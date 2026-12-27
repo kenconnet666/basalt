@@ -1,4 +1,6 @@
 // 地址逃逸（S031，safety.md 第 2 节）：里层 { } 的局部变量、&.{ … } 的临时值的地址存进外层的变量，出了那个块再读它就悬空
+import std.core.mem;
+
 const Holder = struct {
     p: ?*const u32 = null,
     ids: []const u32 = &.{},
@@ -48,6 +50,36 @@ fn block_field_read(n: u32) u32 {
         h.ids = &.{ n, n };
     }
     return h.ids[0]; // #error(S031): 'h' still points at a temporary
+}
+
+// 存在切片的元素里：循环里的闭包抓着这一轮的变量，出了循环再用那个切片就悬空（2026-12-26：引擎的碎裂这么崩过）
+const Ram = struct { half: i32 = 0, at: Fn(i32) i32 };
+
+fn run_all(rams: []const Ram) i32 {
+    var sum: i32 = 0;
+    for *r in rams { sum += r.at(10); }
+    return sum;
+}
+
+fn block_element(a: mem.Allocator) i32 {
+    const rams = mem.alloc(a, Ram, 3);
+    defer mem.free(a, rams);
+    for *r, q in rams, [0 as i32 ..) {
+        r.* = .{ .half = q, .at = |t| => t * q };
+    }
+    return run_all(rams); // #error(S031): 'rams' still holds a lambda whose context was on the stack of a block that has ended
+}
+
+fn block_index(a: mem.Allocator) usize {
+    const rams = mem.alloc(a, Ram, 3);
+    for i in [0..rams.len) {
+        const k = i as i32;
+        rams[i].at = |t| => t + k;
+        _ = rams[i].at(1); // 还在块里：好的
+    }
+    const n = rams.len; // 只看长度、放掉：好的
+    mem.free(a, rams);
+    return n;
 }
 
 // 不报的：块里用完；出了块先存了别的值；同一层的变量；常量的 &.{ … } 是只读数据
