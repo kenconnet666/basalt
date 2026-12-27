@@ -2,7 +2,7 @@
 import std.io;
 import std.core.mem;
 import std.core.collections.{List};
-import std.core.text.nearest.{Nearest}; // #error(S004): 'std.core.text' doesn't export a module 'nearest' (other packages only see what its index.bsl exports): pick the names from 'std.core.text' itself
+import std.core.text.nearest.{Nearest}; // #error(S004): 'std.core.text' doesn't export a module 'nearest' (other packages only see what its index.bsl exports): write 'std.core.text.{ … }'
 
 const P = struct {
     x: i32,

@@ -621,6 +621,9 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, got: us
         else if (kind == "Allocator" and got + 1 == needed) fmt.alloc_print(
             b.al(),
             $"; '{ps[first].name}' is where its memory comes from: 'mem.c_allocator()' in a small program (import std.core.mem)"
+        )
+        else if (is_type_kw(t) and got + 1 == needed) fmt.alloc_print( // rng.range(1, 30)
+            b.al(), $"; '{ps[first].name}' is a type, write it first: '(u32{if (needed == 1) "" else ", …"})'"
         ) else "";
     var names: []const u8 = "";
     for p in ps[first..] {

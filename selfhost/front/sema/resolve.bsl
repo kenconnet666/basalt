@@ -229,6 +229,18 @@ fn unexported_module(m: *Checker, name: []const u8) ?[]const u8 {
     );
 }
 
+// m 在标准库里，name 是 std 底下另一个包（std.core 没有 heap，有 std.heap）
+fn std_package(m: *Checker, name: []const u8) ?[]const u8 {
+    const me = m.src();
+    if (!me.prefix.starts_with("std.")) return null;
+    var root = io.path.parent(me.path);
+    for _ in [0 .. me.prefix.count(".") - (if (me.is_index) 0 else 1)) { root = io.path.parent(root); }
+    const here = m.w.prog.list_dir(root);
+    if (!here.dirs.items.contains(name) and !here.files.items.contains(fmt.alloc_print(m.al(), $"{name}.bsl")))
+        return null;
+    return fmt.alloc_print(m.al(), $"std.{name}");
+}
+
 // m 是 index.bsl：它的文件夹里名字和 name 最像的文件（不带 .bsl）/ 子文件夹
 fn near_file(m: *Checker, name: []const u8) ?[]const u8 {
     const me = m.src();
@@ -291,6 +303,11 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
                     "S012", at,
                     fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {spelling.in_submodule(m, name).!}")
                 );
+            } else if (like.len == 0 and std_package(m, name) != null) { // import std.core.heap：它在 std 底下
+                const own = std_package(m, name).!;
+                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's 'import {own}'"));
+                if (at.end - at.begin == (mod.len + 1 + name.len) as u32)
+                    m.fix(fmt.alloc_print(m.al(), $"import '{own}'"), at, own);
             } else if (like.len == 0 and near_file(m, name) != null) {
                 // 导出的名字里没有像的，文件夹里有名字差不多的文件 / 子文件夹（lst 对 list.bsl）：说它，连同它为什么够不着
                 const x = near_file(m, name).!;

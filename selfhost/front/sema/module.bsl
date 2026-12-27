@@ -355,6 +355,26 @@ fn unexported_file(c: *Checker, unit: u32, member: []const u8) ?[]const u8 {
     return u.prefix;
 }
 
+// import std.core.math.random.{Random} 该从哪拿：上一级自己就有这些名字（std.core.math）；
+// 或者上面哪一级把这个模块转出了（std.core 里写着 pub import .math.random; → std.core.random）
+fn who_exports(c: *Checker, unit: u32, imp: *const ast.Import) ?[]const u8 {
+    const near = &c.w.prog.units.items[unit];
+    var all = true;
+    for x in imp.items { all = all and declares(near.text, x.name); }
+    if (all) return near.prefix;
+    const n = imp.path.len;
+    for k in [1 as usize .. n - 1) {
+        const up = (imp.path[0..k]).join(c.al(), ".");
+        const rest = (imp.path[k..]).join(c.al(), ".");
+        const line = fmt.alloc_print(c.al(), $"pub import .{rest};");
+        for *u in c.w.prog.units.items {
+            if (u.is_index and u.prefix == up and u.text.contains(line))
+                return fmt.alloc_print(c.al(), $"{up}.{imp.path[^1]}");
+        }
+    }
+    return null;
+}
+
 // import 的一条（build.md 第 1 节）：绑一个模块、模块里的声明（别名），或者记下 x.*；auto import 绑进这个文件夹的自动导入
 // （只在 index.bsl 里），pub import 是转出
 fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
@@ -411,15 +431,22 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     }
     if (imp.items.len != 0) {
         if (member.len != 0) {
-            c.err(
-                "S004", c.at(imp.path_span),
-                if (unexported_file(c, target.unit, member)) |from|
-                    fmt.alloc_print(
-                        c.al(),
-                        $"'{from}' doesn't export a module '{member}' (other packages only see what its index.bsl exports): pick the names from '{from}' itself"
-                    )
-                else fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module")
+            const from = unexported_file(c, target.unit, member) ?? {
+                c.err(
+                    "S004", c.at(imp.path_span),
+                    fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module")
+                );
+                return;
+            };
+            const said = fmt.alloc_print(
+                c.al(),
+                $"'{from}' doesn't export a module '{member}' (other packages only see what its index.bsl exports)"
             );
+            const where = who_exports(c, target.unit, imp);
+            c.err("S004", c.at(imp.path_span), if (where) |w|
+                fmt.alloc_print(c.al(), $"{said}: write '{w}.{{ … }}'")
+                else fmt.alloc_print(c.al(), $"{said}: pick the names from '{from}' itself"));
+            if (where) |w| c.fix(fmt.alloc_print(c.al(), $"import from '{w}'"), c.at(imp.path_span), w);
             return;
         }
         for item in imp.items {

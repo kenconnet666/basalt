@@ -750,6 +750,8 @@ pub const World = struct {
         var kept: RawList(Diag) = .{};
         var seen: HashMap([]const u8, Repeated) = .{}; // 一处写错、泛型的每个实例都报一遍的：只留第一条，注明还有几个
         defer seen.deinit(self.a);
+        var told: Set(u64) = .{};
+        defer told.deinit(self.a);
         for d in self.diags.items {
             var x = d;
             if (d.severity == .warning or d.severity == .hint) {
@@ -765,11 +767,15 @@ pub const World = struct {
                     }
                 }
             }
-            if (x.code == "S029") self.blame_user(&x);
+            const blamed = d.severity == .error_ and self.blame_user(&x);
+            if (blamed) { // 库已经用一句话说清了哪里用错（#compile_error）：同一处连带的不再念
+                const at = x.span.unit as u64 << 32 | x.span.begin as u64;
+                if (x.code == "S029") told.put(self.a, at) else if (told.contains(at)) continue;
+            }
             if (d.notes.items.len != 0 or d.severity == .error_) {
                 // 错误只看位置和编号：各个实例的说法里带着自己的类型名（'Sliding(i32, 1).thumb' 和 '…(f32, 1).thumb'）。
-                // #compile_error 写在库里同一个地方，每处用错的说的是不同的事
-                const said = if (d.severity == .error_ and d.code != "S029") "" else d.message;
+                // 指回用的人那一处的（blame_user）照说法分：同一行上可能不止一件事
+                const said = if (d.severity == .error_ and !blamed) "" else d.message;
                 const key = fmt.alloc_print(self.a, $"{x.span.unit}:{x.span.begin}:{x.span.end}:{d.code}:{said}");
                 if (seen.get_ptr(key)) |r| {
                     r.more += 1;
@@ -790,16 +796,21 @@ pub const World = struct {
         self.diags = kept;
     }
 
-    // 别的包（std、库）里的 #compile_error 说的是用错了：报在用的人写的那一处（附注里第一个不在库里的），库里的那句改成附注
-    fn blame_user(self: *World, d: *Diag) void {
-        if (!self.in_library(d.span.unit)) return;
+    // 别的包（std、库）的泛型实例里报的错，是用的人给的类型不合适（键没有 hash、交给它的没有 next()）：报在用的人写的那一处
+    // （附注里第一个不在库里的“在这里实例化 / 调用”），库里的那句改成附注。返回挪没挪
+    fn blame_user(self: *World, d: *Diag) bool {
+        if (!self.in_library(d.span.unit)) return false;
         for *n in d.notes.items {
-            if (n.span.unit == no_unit or self.in_library(n.span.unit)) continue;
+            if (n.span.unit == no_unit or self.in_library(n.span.unit) or !n.message.starts_with("in ")) continue;
             const check = d.span;
             d.span = n.span;
-            n.* = .{ .span = check, .message = "the library checks it here" };
-            return;
+            n.* = .{
+                .span = check,
+                .message = if (d.code == "S029") "the library checks it here" else "the library needs it here"
+            };
+            return true;
         }
+        return false;
     }
 
     fn in_library(self: *const World, unit: u32) bool {

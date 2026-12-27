@@ -48,6 +48,11 @@ pub fn Item(S: type) type {
 
 // 把迭代器包成序列：生成器、容器的 iter()、查询当值、自己写的带 next() 的结构体
 pub fn of(it: $I) Seq(I) {
+    if (comptime !#has_method(I, "next") and #type_kind(I) != .pointer) {
+        if (comptime #has_method(I, "iter"))
+            #compile_error($"seq.of takes an iterator: for a {#type_name(I)} write seq.of(x.iter())");
+        #compile_error($"seq.of takes an iterator (something with next()), found {#type_name(I)}; for a slice write seq.items(xs)");
+    }
     return .{ .inner = it };
 }
 
