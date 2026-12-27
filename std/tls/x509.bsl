@@ -341,43 +341,9 @@ fn eql_ascii_nocase(a: []const u8, b: []const u8) bool {
 
 // "1.2.3.4" → 4 个字节；"::1" 这样的 IPv6 → 16 个字节；不是 IP 是 0
 fn parse_ip(s: []const u8, out: *[16]u8) usize {
-    if (s.index_of_byte(':') != null) {
-        var tmp: [64]u8 = undefined;
-        if (s.len + 4 > tmp.len) return 0;
-        tmp[0] = '[';
-        for i in [0..s.len) { tmp[1 + i] = s[i]; }
-        tmp[1 + s.len] = ']';
-        tmp[2 + s.len] = ':';
-        tmp[3 + s.len] = '1';
-        const a = std_addr(tmp[0 .. s.len + 4]) ?? return 0;
-        out.* = a.ip;
-        return 16;
-    }
-    var parts: u32 = 0;
-    var v: u32 = 0;
-    var have = false;
-    for c in s {
-        if (c == '.') {
-            if (!have or parts == 3) return 0;
-            out[parts] = v as u8;
-            parts += 1;
-            v = 0;
-            have = false;
-        } else if (c >= '0' and c <= '9') {
-            v = v * 10 + (c - '0');
-            if (v > 255) return 0;
-            have = true;
-        } else {
-            return 0;
-        }
-    }
-    if (!have or parts != 3) return 0;
-    out[3] = v as u8;
-    return 4;
-}
-
-fn std_addr(s: []const u8) ?io.Address {
-    return io.Address.parse(s);
+    const a = io.Address.parse(s) ?? return 0;
+    out.* = a.ip;
+    return if (a.v6) 16 else 4;
 }
 
 // 签名算法用的哈希算出来放进 buf

@@ -45,29 +45,32 @@ pub const Address = struct {
         return ip4(127, 0, 0, 1, port);
     }
 
-    // "1.2.3.4:80"、"[::1]:80"（IPv6 写在方括号里、:: 能省）；写错是 null
+    /// "1.2.3.4:80"、"[::1]:80"，也认光是 IP 的 "1.2.3.4"、"::1"、"[::1]"（端口是 0）；:: 能省写。写错是 null。
+    /// 名字（localhost、example.com）不认：查它用 lookup
     pub fn parse(s: []const u8) ?Address {
-        if (s.len > 0 and s[0] == '[') {
-            var close: usize = 1;
-            while (close < s.len and s[close] != ']') close += 1;
-            if (close >= s.len or close + 1 >= s.len or s[close + 1] != ':') return null;
-            const port = parse_port(s[close + 2 ..]) ?? return null;
-            var a = Address{ .v6 = true, .ip = #zero([16]u8), .port };
-            if (!parse_ip6(s[1..close], &a.ip)) return null;
-            return a;
+        if (s.starts_with("[")) {
+            const close = s.index_of_byte(']') ?? return null;
+            const rest = s[close + 1 ..];
+            if (rest.len != 0 and rest[0] != ':') return null;
+            const port = if (rest.len == 0) 0 as u16 else parse_port(rest[1..]) ?? return null;
+            return parse_v6(s[1..close], port);
         }
-        var colon = s.len;
-        while (colon > 0) {
-            colon -= 1;
-            if (s[colon] == ':') break;
-        }
-        if (colon == 0 or s[colon] != ':') return null;
-        const port = parse_port(s[colon + 1 ..]) ?? return null;
+        const colon = s.index_of_byte(':') ?? return parse_v4(s, 0);
+        if (s[colon + 1 ..].index_of_byte(':') != null) return parse_v6(s, 0); // 几个冒号又没有方括号：光是 IPv6
+        return parse_v4(s[0..colon], parse_port(s[colon + 1 ..]) ?? return null);
+    }
+
+    fn parse_v6(s: []const u8, port: u16) ?Address {
+        var a = Address{ .v6 = true, .ip = #zero([16]u8), .port };
+        return if (parse_ip6(s, &a.ip)) a else null;
+    }
+
+    fn parse_v4(s: []const u8, port: u16) ?Address {
         var a = Address{ .v6 = false, .ip = #zero([16]u8), .port };
         var part: usize = 0;
         var value: u32 = 0;
         var digits: u32 = 0;
-        for c in s[0..colon] {
+        for c in s {
             if (c == '.') {
                 if (digits == 0 or part >= 3) return null;
                 a.ip[part] = value as u8;

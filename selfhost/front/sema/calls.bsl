@@ -638,10 +638,23 @@ fn doc_note(b: *Body, d: *const ast.FnDecl, unit: u32) void {
     if (unit != b.x.c.unit) spelling.declared_note(b, d, unit);
 }
 
+// 这个实参写的是不是一个类型：Note、[]const u8、struct { … }、List(u8)
+fn names_type(b: *Body, n: *ast.Node) bool {
+    return switch (n.data) {
+        .container_type, .slice_type, .ptr_type, .array_type, .optional_type, .error_union_type => true,
+        .ident, .field, .call => as_type_name(b.ctx(), n) != null,
+        else => false,
+    };
+}
+
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
 // first：前面不用写的（self）有几个
-fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: []*ast.Node) []const u8 {
-    if (ps.len <= first) return "";
+fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first0: usize, args0: []*ast.Node) []const u8 {
+    if (ps.len <= first0) return "";
+    // json.parse(Note, text)：头一个是类型、已经写对了，少的在它后面
+    const typed = is_type_kw(ps[first0].ty) and ps.len > first0 + 1 and args0.len != 0 and names_type(b, args0[0]);
+    const first = if (typed) first0 + 1 else first0;
+    const args = if (typed) args0[1..] else args0;
     const got = args.len;
     var needed: usize = 0;
     for p in ps[first..] { if (p.value == null) needed += 1; }
@@ -653,7 +666,8 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: [
     const lacks_alloc = got + 1 == needed and (param_kind(&ps[first]) == "Allocator" or after_io and has_io);
     const seen = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
     const alloc_name = ps[if (io_first and first + 1 < ps.len) first + 1 else first].name;
-    const lead = if (has_io) fmt.alloc_print(b.al(), $"{n_text(b, args[0].span)}, ") else "";
+    const kind = if (typed) fmt.alloc_print(b.al(), $"{n_text(b, args0[0].span)}, ") else "";
+    const lead = if (has_io) fmt.alloc_print(b.al(), $"{kind}{n_text(b, args[0].span)}, ") else kind;
     const where = if (io_first and !has_io and got < needed) if (after_io and got + 2 == needed) fmt.alloc_print(
         b.al(),
         $"; '{ps[first].name}' says how it waits and '{alloc_name}' is where its memory comes from: '(io.blocking(), {seen ?? "mem.c_allocator()"}, …)'"
@@ -661,7 +675,7 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: [
         else fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first")
         else if (lacks_alloc and seen != null) fmt.alloc_print(
             b.al(),
-            $"; it doesn't keep the allocator, pass one {if (has_io) "after it" else "first"}: '{lead}{seen}{if (needed == 1) "" else ", …"}'"
+            $"; it doesn't keep the allocator, pass one {if (has_io or typed) "after it" else "first"}: '{lead}{seen}{if (needed == 1) "" else ", …"}'"
         )
         else if (lacks_alloc) fmt.alloc_print(
             b.al(),
@@ -671,7 +685,7 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: [
             b.al(), $"; '{ps[first].name}' is a type, write it first: '(u32{if (needed == 1) "" else ", …"})'"
         ) else "";
     var names: []const u8 = "";
-    for p in ps[first..] {
+    for p in ps[first0..] {
         if (p.name.len == 0) return "";
         const one = if (p.value) |v| fmt.alloc_print(
             b.al(), $"{p.name} = {b.x.c.span_text(.{ .unit = unit, .begin = v.span.begin, .end = v.span.end })}"
@@ -1752,8 +1766,9 @@ fn lambda_with(
     if (expected.data == .pointer and expected.data.pointer.elem.data == .function) sig = expected.data.pointer.elem;
     const outer_fn = b.func; // 没有的是写在函数外面的（全局的初值、字段的默认值）：没有东西可抓，是个普通的函数
     const s = sig;
-    if (s == null) {
-        rep(b, "S006", n.span, $"a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
+    if (s == null) { // 要的不是函数（界面的处理函数要 c.on(…) 造的）
+        rep(b, "S002", n.span, $"expected {tname(b, expected0 ?? expected)}, found a lambda");
+        spelling.type_note(b, expected);
         return lambda_untyped(b, n, lam);
     }
     const want = s.data.function;

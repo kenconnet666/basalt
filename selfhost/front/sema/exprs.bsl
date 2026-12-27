@@ -36,6 +36,23 @@ pub fn expr(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     return coerce(b, e, expected);
 }
 
+// for x in xs { … } 写在值的位置上（界面里一串孩子）：手边有个东西带着 each(一串, |x| => …) 方法的，说用它
+fn each_way(b: *Body, f: ast.For) ?[]const u8 {
+    if (f.operands.len != 1 or f.captures.len != 1) return null;
+    var i = b.names.items.len;
+    while (i > 0) {
+        i -= 1;
+        const l = b.names.items[i].local;
+        const t = if (l.ty.data is .pointer p) p.elem else l.ty;
+        const nd = t.named() ?? continue;
+        const d = nd.generic_fns.get("each") ?? continue;
+        if (!ast.receives(d, nd.display)) continue;
+        const from = b.x.c.span_text(b.at(f.operands[0].span));
+        return fmt.alloc_print(b.al(), $"make one for each: '{l.name}.each({from}, |{f.captures[0].name}| => …)'");
+    }
+    return null;
+}
+
 // n 是 of（if / switch，可以套着）的一个分支
 fn is_branch(of: ?*ast.Node, n: *ast.Node) bool {
     const x = of ?? return false;
@@ -301,7 +318,11 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             return error_expr(b, n.span);
         },
         .while_loop, .for_loop => {
-            rep(b, "S002", n.span, $"a loop isn't a value; use a variable or return the result from a function");
+            const how = if (n.data is .for_loop f) each_way(b, f.*) else null;
+            rep(
+                b, "S002", n.span,
+                $"a loop isn't a value; {how ?? "use a variable or return the result from a function"}"
+            );
             return error_expr(b, n.span);
         },
         .infer_type => |name| {
@@ -1549,7 +1570,7 @@ pub fn tagged_variant(b: *Body, ty: *Type, item: *ast.Node, variant: *u32) ?*hir
     if (probing(b.x.c, name)) probe_tags(b.x.c, ty, &.{});
     const i = ut.variant_index(name);
     if (i == null) {
-        rep(b, "S012", item.span, $"'{ut.named.display}' has no variant '{name}'");
+        spelling.no_variant(b, item.span, ty, name);
         return null;
     }
     if (name_span_at_end(b, item.span, name)) |at| member_use(b, at, ty, name, false);
@@ -1671,7 +1692,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         if (probing(b.x.c, name)) probe_tags(b.x.c, x.ty, &.{}); // LSP 的补全：带载荷的变体也能比标签
         const i = ut.variant_index(name);
         if (i == null) {
-            rep(b, "S012", second.span, $"'{ut.named.display}' has no variant '{name}'");
+            spelling.no_variant(b, second.span, x.ty, name);
             return false_;
         }
         if (name_span_at_end(b, second.span, name)) |at| member_use(b, at, x.ty, name, false);
@@ -1828,7 +1849,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     const soft = expected != null and b.only_hint == n; // else if：expected 是前一支的类型，字面量照它落，不硬转
     const other = i.otherwise;
     if (other == null) { // 正在写的一行多半还没写到 else：条件和前一支照样试查（补全、着色）
-        rep(b, "S002", n.span, $"'if' used as a value needs an 'else'");
+        rep(b, "S002", n.span, $"'if' used as a value needs an 'else' (where nothing is fine too: 'else null')");
         var whole = i;
         whole.otherwise = new_node(b, n.span, .error_node);
         const node = new_node(b, n.span, .{ .if_expr = whole });
@@ -2817,7 +2838,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             if (ut.named.methods.contains(name)) {
                 method_as_field(b, &ut.named, name, name_span);
             } else {
-                rep(b, "S012", name_span, $"'{ut.named.display}' has no variant '{name}'");
+                spelling.no_variant(b, name_span, t, name);
             }
             return error_expr(b, span);
         },
@@ -2971,25 +2992,11 @@ pub fn type_value(b: *Body, t: ?*Type, span: ast.Span) *hir.Expr {
     return mk(b, b.tt().meta_t, span, .{ .type_value = ty });
 }
 
-// “(it has a, b, c)”：枚举的成员挨个列出来，接在“没有这个成员”后面
-fn members_listed(b: *Body, t: *Type) []const u8 {
-    var out = List(u8).init(b.al());
-    for m in t.data.enum_.members.items {
-        out.append_slice(if (out.items.len == 0) " (it has " else ", ");
-        out.append_slice(m.name);
-    }
-    if (out.items.len != 0) out.append_slice(")");
-    return out.to_owned_slice();
-}
-
 pub fn enum_member(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Expr {
     const et = t.data.enum_;
     const i = et.member_index(name);
     if (i == null) {
-        // 没有长得像的：成员不多就列出来（多半是记错了叫什么）
-        const like = spelling.of_field(t, name);
-        const listed = if (like.len == 0 and et.members.items.len <= 8) members_listed(b, t) else "";
-        spelling.rep_like(b, "S012", span, $"{et.named.display} has no member \'{name}'{listed}", name, like);
+        spelling.no_variant(b, span, t, name);
         return error_expr(b, span);
     }
     deprecated_use(b.x.c, et.members.items[i].deprecated, name, b.at(span));
@@ -3002,7 +3009,7 @@ fn union_void(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Expr {
     const ut = t.data.union_;
     const i = ut.variant_index(name);
     if (i == null) {
-        rep(b, "S012", span, $"'{ut.named.display}' has no variant '{name}'");
+        spelling.no_variant(b, span, t, name);
         return error_expr(b, span);
     }
     if (name_span_at_end(b, span, name)) |at| member_use(b, at, t, name, false);
@@ -3277,7 +3284,11 @@ fn made_from(b: *Body, t: *Type) []const u8 {
 
 pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     const ns = tname_pair(b, to, e.ty);
-    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{mismatch_hint(b, e, to)}"));
+    var hint = mismatch_hint(b, e, to);
+    const in_variant = if (hint.len == 0) variant_for(b, e, to) else "";
+    if (in_variant.len != 0) hint = fmt.alloc_print(b.al(), $" (say which one it is: {in_variant})");
+    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{hint}"));
+    if (hint.len == 0) spelling.type_note(b, to);
     member_fix(b, e, to);
     null_check_fix(b, e, to);
     interface_fix(b, e, to);
@@ -3285,6 +3296,25 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     first_item_fix(b, e, to);
     if (as_function(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 要联合、给了一个数或者一段文字（.gap = 8）：装得下它的变体写出来，最多三个；没有是空的
+fn variant_for(b: *Body, e: *const hir.Expr, to: *const Type) []const u8 {
+    if (to.data != .union_ or !(e.ty.is_numeric() or e.ty.data == .slice)) return "";
+    const text = b.x.c.span_text(e.span);
+    if (text.len == 0 or text.len > 40 or text.index_of("\n") != null) return "";
+    var out: []const u8 = "";
+    var n: usize = 0;
+    for v in to.data.union_.variants.items {
+        const fits_in = v.payload == e.ty
+            or (e.data == .int and v.payload.is_numeric())
+            or (e.data == .float and v.payload.is_float());
+        if (!fits_in) continue;
+        n += 1;
+        if (n > 3) return fmt.alloc_print(b.al(), $"{out}, …");
+        out = fmt.alloc_print(b.al(), $"{out}{if (n == 1) "" else ", "}'.{{ .{v.name} = {text} }}'");
+    }
+    return out;
 }
 
 // 要的是没有参数的函数、给的是它该返回的值（col.int().default(0)）：|| => 0

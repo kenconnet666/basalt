@@ -3,6 +3,7 @@
 // io.run_blocking 在另一个线程上跑阻塞的调用，事件版的循环照跑别的协程
 // #tags: slow：睡 100 ms 时别的协程得跑起来（看时间），不进 CI
 // #output: parse 127.0.0.1:8080 true | [::1]:443 true | bad false false false
+// #output: true true true true | names false false
 // #output: blocking: 3 clients echoed 18 bytes | refused
 // #output: blocking: localhost true | .invalid true | run_blocking 5, others ran true
 // #output: blocking: udp ping from a | pong from b | truncated 4
@@ -157,7 +158,10 @@ pub fn main() !void {
     const p1 = io.Address.parse("127.0.0.1:8080");
     const p2 = io.Address.parse("[::1]:443");
     io.print($"parse 127.0.0.1:8080 {p1 != null and p1.port == 8080 and p1.ip[3] == 1} | [::1]:443 {p2 != null and p2.v6 and p2.ip[15] == 1}");
-    io.print($" | bad {io.Address.parse("1.2.3:80") != null} {io.Address.parse("1.2.3.4:99999") != null} {io.Address.parse("[::1]") != null}\n");
+    io.print($" | bad {io.Address.parse("1.2.3:80") != null} {io.Address.parse("1.2.3.4:99999") != null} {io.Address.parse("[::1") != null}\n");
+    const bare = [_][]const u8{ "127.0.0.1", "::1", "[::1]", "fe80::1:2" }; // 光是 IP：端口是 0
+    for s in bare { io.print($"{if (io.Address.parse(s)) |x| x.port == 0 else false} "); }
+    io.println($"| names {io.Address.parse("localhost") != null} {io.Address.parse("") != null}");
 
     const a = mem.c_allocator();
     try exercise(io.blocking(), a, "blocking");

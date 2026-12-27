@@ -119,7 +119,7 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             const it = items[0];
             const i = ut.variant_index(it.name);
             if (i == null) {
-                rep(b, "S012", it.name_span, $"'{ut.named.display}' has no variant '{it.name}'");
+                spelling.no_variant(b, it.name_span, t, it.name);
                 return error_expr(b, n.span);
             }
             member_use(b, it.name_span, t, it.name, false);

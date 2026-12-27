@@ -20,7 +20,7 @@ import std.core.mem;
 import std.core.time;
 import std.core.text;
 import std.core.collections.{List, RawList};
-import .head.{Head, Header, parse_request, reason, status_has_body, check_header, http_date};
+import .head.{Head, Header, Method, parse_request, reason, status_has_body, check_header, http_date};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 import std.core.base64;
 import std.core.json;
@@ -98,6 +98,9 @@ pub const Server = struct {
     }
 };
 
+/// 正文的 JSON 读不成：哪种错、在哪（路径、行列）
+pub const WrongJson = struct { err: anyerror, at: json.Diagnostic };
+
 pub const Request = struct {
     srv: *Server,
     head: *const Head,
@@ -108,6 +111,17 @@ pub const Request = struct {
     continue_sent: bool = false,
     stream: BodyWriter = undefined, // respond_stream 的
     streaming: bool = false,
+    wrong: ?WrongJson = null, // read_json 读不成时：为什么、在哪
+
+    /// 方法：.get、.post……（别的方法是 .other，原样的在 head.method_text）
+    pub fn method(self: *const Request) Method {
+        return self.head.method;
+    }
+
+    /// 叫 name 的头字段（不分大小写）；没有是 null
+    pub fn header(self: *const Request, name: []const u8) ?[]const u8 {
+        return self.head.get(name);
+    }
 
     /// 路径（问号前面的），原样：%20 这种没有解
     pub fn path(self: *const Request) []const u8 {
@@ -127,11 +141,16 @@ pub const Request = struct {
         return null;
     }
 
-    /// 正文当 JSON 读成 T（字从 a 分配）；超过 limit 是 body_too_large
+    /// 正文当 JSON 读成 T（字从 a 分配）；超过 limit 是 body_too_large，写得不对是 bad_request。
+    /// 这两种处理函数照样往外抛就行：serve 回 413、400，400 的正文说是哪个字段、哪一行
     pub fn read_json(self: *Request, T: type, a: mem.Allocator, limit: usize) !T {
         const body = try self.read_all(a, limit);
         defer mem.free(a, body);
-        return json.parse(T, a, body, .{});
+        var d: json.Diagnostic = .{};
+        return json.parse_diag(T, a, body, .{}, &d) catch |e| {
+            self.wrong = .{ .err = e, .at = d };
+            return error.bad_request;
+        };
     }
 
     /// 回一段文字、一页 HTML、一个 JSON

@@ -293,6 +293,21 @@ fn lacks(
     if (d) |x| declared_note(b, x, nd.!.unit);
 }
 
+/// 刚报的那条（要 t、给了别的）挂一条备注：t（? 里面的、指着的）在哪、它的说明的头一句——别处声明的、写了说明的才挂
+pub fn type_note(b: *Body, t0: *Type) void {
+    var t = t0;
+    if (t.data == .optional) t = t.data.optional;
+    if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
+    const nd = t.named() ?? return;
+    if (nd.unit == b.x.c.unit or nd.unit == checker.no_unit) return;
+    const says = (reflect.doc_comment(b, nd.unit, nd.name_span.begin) ?? return).headline();
+    if (says.len == 0) return;
+    b.x.c.note(
+        b.x.c.at_unit(nd.unit, nd.name_span),
+        fmt.alloc_print(b.al(), $"{types.brief(b.al(), types.type_name(b.al(), t))}: {says}")
+    );
+}
+
 /// 刚报的那条挂一条备注：函数 d（在模块 unit 里）在哪、它的说明的头一句；没写说明的不挂
 pub fn declared_note(b: *Body, d: *const ast.FnDecl, unit: u32) void {
     const says = (reflect.doc_comment(b, unit, d.name_span.begin) ?? return).headline();
@@ -314,6 +329,40 @@ pub fn of_field(t: *Type, name: []const u8) []const u8 {
         for m in t.data.enum_.members.items { n.offer(m.name); }
     }
     return n.pick();
+}
+
+/// 枚举没有这个成员、联合没有这个变体：有像的给 did you mean，没有的、一共不多就全列出来；多的只列开头一个词一样的
+/// （写了 ._text_subtle：有 ._text、._text_muted……），多半是记错了叫什么
+pub fn no_variant(b: *Body, span: ast.Span, t: *Type, name: []const u8) void {
+    var names: RawList([]const u8) = .{};
+    defer names.deinit(b.al());
+    if (t.data == .enum_) { for m in t.data.enum_.members.items { names.push(b.al(), m.name); } }
+    else { for v in t.data.union_.variants.items { names.push(b.al(), v.name); } }
+    const like = of_field(t, name);
+    const all = like.len == 0 and names.items.len <= 8;
+    const word = first_word(name);
+    var listed: []const u8 = "";
+    var n: usize = 0;
+    for x in names.items {
+        if (!all and first_word(x) != word) continue;
+        n += 1;
+        if (n <= 8) listed = if (n == 1) x else fmt.alloc_print(b.al(), $"{listed}, {x}");
+    }
+    if (n > 8) listed = fmt.alloc_print(b.al(), $"{listed}, …");
+    // 有像的时候，同一个词开头的不止它一个才列
+    listed = if (n > 1 or n == 1 and like.len == 0) fmt.alloc_print(b.al(), $" (it has {listed})") else "";
+    const what = if (t.data == .enum_) "member" else "variant";
+    rep_like(
+        b, "S012", span, $"{types.brief(b.al(), t.named().!.display)} has no {what} \'{name}'{listed}", name, like
+    );
+}
+
+// 开头那个词（连着前面的下划线）：_text_muted 的 _text
+fn first_word(name: []const u8) []const u8 {
+    var i: usize = 0;
+    while (i < name.len and name[i] == '_') i += 1;
+    while (i < name.len and name[i] != '_') i += 1;
+    return name[0..i];
 }
 
 /// 模块.name：它 pub 的声明（pub import 转出的也在里面）

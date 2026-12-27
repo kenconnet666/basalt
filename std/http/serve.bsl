@@ -10,13 +10,15 @@
 自己定的：
 - 默认只听本机（127.0.0.1）；给别的机器用写 .host = "0.0.0.0"。
 - 都在叫 serve 的这个线程上跑：handle 里等 IO 的用 req.fs（让出给别的连接）；算得久的交给任务池，不然别的连接跟着等。
-- handle 返回错误：还没回的回 500，往标准错误记一行（.on_error 换成自己的）；连接断了这种不记。
+- 请求的 JSON 写错、正文太大（read_json 抛出来的）：回 400（正文说是哪个字段、哪一行）、413，不算服务出错。
+- handle 返回别的错误：还没回的回 500，往标准错误记一行（.on_error 换成自己的）；连接断了这种不记。
 - 一直跑到出错。要停的自己起事件循环，在一个 Group 里跑 serve_on，取消那个 Group。
 要自己管连接的用 Server（server.bsl）。
 *//
 
 import std.io;
 import std.core.mem;
+import std.core.fmt;
 import .server.{Options, Request, Server};
 import .head.{method_name};
 
@@ -37,12 +39,23 @@ pub fn serve(opts: ServeOptions, handle: Fn(*Request) !void) !void {
 }
 
 fn listen(fs: io.Io, a: mem.Allocator, opts: ServeOptions, handle: Fn(*Request) !void) !void {
-    var addr = io.Address.parse(opts.host) ?? return error.bad_address;
-    addr.port = opts.port;
-    const l = try io.TcpListener.listen(fs, addr);
+    const l = try io.TcpListener.listen(fs, try address_of(fs, a, opts.host, opts.port));
     defer l.close(fs);
     if (opts.on_listen) |f| f(try l.port());
     return serve_on(fs, a, l, opts, handle);
+}
+
+// 听哪个地址：IP 直接用；名字（localhost）查，有 IPv4 的先用它——localhost 常常先给 ::1，连 127.0.0.1 的就连不上
+fn address_of(fs: io.Io, a: mem.Allocator, host: []const u8, port: u16) !io.Address {
+    if (io.Address.parse(host)) |ip| {
+        var addr = ip;
+        addr.port = port;
+        return addr;
+    }
+    const all = try io.lookup(fs, a, host, port);
+    defer mem.free(a, all);
+    for x in all { if (!x.v6) return x; }
+    return if (all.len != 0) all[0] else error.address_not_available;
 }
 
 /// 在现成的 Io 上、现成的监听上服务，到取消或者出错；返回以前等开着的连接都退出
@@ -71,6 +84,7 @@ fn serve_conn(
         req.fs = fs;
         handle(req) catch |e| {
             if (e in .{ error.write_failed, error.read_failed, error.canceled, error.connection_reset }) return;
+            if (told_client(req, e)) continue; // 请求不对，不是服务出了错：不记
             if (opts.on_error) |f| f(req, e)
             else io.eprintln($"{method_name(req.head.method)} {req.head.target}: error.{e}");
             if (!req.responded) req.respond_text(500, "internal server error\n") catch return;
@@ -78,10 +92,25 @@ fn serve_conn(
     }
 }
 
+// 客户端给的东西不对（JSON 写错、正文太大）：回 400 / 413、说清楚。不是这种的、已经回了的给 false
+fn told_client(req: *Request, e: anyerror) bool {
+    if (req.responded) return false;
+    if (e == error.body_too_large) {
+        req.respond_text(413, "the body is too large\n") catch return true;
+        return true;
+    }
+    const w = if (e == error.bad_request) req.wrong ?? return false else return false;
+    var buf: [320]u8 = undefined;
+    const why = fmt.buf_print(
+        &buf, $"bad JSON: {w.err} at {w.at.path()} (line {w.at.line}, column {w.at.column})\n"
+    ) catch "bad JSON\n";
+    req.respond_text(400, why) catch return true;
+    return true;
+}
+
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import std.core.fmt;
 import .client.{Client};
 
 test const Item = struct { id: u32, name: []const u8 };
@@ -141,6 +170,10 @@ test fn exercise(fs: io.Io, a: mem.Allocator) !void {
     });
     defer r.deinit();
     try #expect(r.head.status == 201 and try r.read_all(al, 100) == "{\"id\":7,\"name\":\"x\"}");
+    const bad = try c.fetch(fmt.alloc_print(al, $"{root}/echo"), .{ .method = .post, .body = "{\"id\":7}" });
+    defer bad.deinit();
+    try #expect(bad.head.status == 400);
+    try #expect(try bad.read_all(al, 100) == "bad JSON: missing_field at $.name (line 1, column 9)\n" and oops == 1);
 }
 
 test "serve：一个连接一个协程；路径、查询、JSON 进出；处理函数出错回 500、接着服务；取消就停" {
@@ -148,4 +181,32 @@ test "serve：一个连接一个协程；路径、查询、JSON 进出；处理�
     var ev = try io.Evented.init(a, .{});
     defer ev.deinit();
     try ev.run(exercise, .{ ev.io(), a });
+}
+
+// 和 serve 走同一条路（它自己停不了：一直听到出错）
+test fn whole(fs: io.Io, a: mem.Allocator, host: []const u8) !void {
+    var port: u16 = 0;
+    var g = io.Group.init(fs, a);
+    defer {
+        g.cancel();
+        g.wait();
+    }
+    try g.spawn(|f: io.Io, al: mem.Allocator, opts: ServeOptions| => { listen(f, al, opts, answer) catch {}; }, .{
+        fs, a, ServeOptions{ .host, .port = 0, .on_listen = |p| => { port = p; } }
+    });
+    while (port == 0) try fs.sleep(.from_ms(1));
+    const c = Client{ .io = fs, .a };
+    const got = try c.get(fmt.alloc_print(a, $"http://127.0.0.1:{port}/"), 100);
+    defer mem.free(a, got);
+    try #expect(got == "hello");
+}
+
+test "serve：照默认的地址听得起来；host 写名字也行" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    var ev = try io.Evented.init(testing.allocator(), .{});
+    defer ev.deinit();
+    for host in [_][]const u8{ (ServeOptions{}).host, "0.0.0.0", "localhost" } {
+        try ev.run(whole, .{ ev.io(), arena.allocator(), host });
+    }
 }

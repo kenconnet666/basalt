@@ -402,7 +402,56 @@ x = 3
 y = 4
 ```
 
-## 12. 一个项目
+## 12. 一个网页服务
+
+一行开起来，一个连接一个协程，每个请求叫一次处理函数。客户端的 JSON 写错时回 400，说是哪个字段；处理函数抛出别的错误回 500、记一行：
+
+```zig check
+import std.core.mem;
+import std.core.collections.{List};
+import std.io;
+import std.http;
+
+const Note = struct { id: u32, text: []const u8 };
+
+const App = struct {
+    a: mem.Allocator,
+    notes: List(Note),
+    next: u32 = 1,
+};
+
+fn handle(app: *App, req: *http.Request) !void {
+    switch (req.path()) {
+        "/notes" => switch (req.method()) {
+            .get => try req.respond_json(200, app.notes.items),
+            .post => {
+                const input = try req.read_json(struct { text: []const u8 }, app.a, 1 << 16);
+                app.notes.push(.{ .id = app.next, .text = input.text });
+                app.next += 1;
+                try req.respond_json(201, app.notes.items[^1]);
+            },
+            else => try req.respond_text(405, "method not allowed"),
+        },
+        else => try req.respond_text(404, "not found"),
+    }
+}
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    var app = App{ .a, .notes = List(Note).init(a) };
+    defer app.notes.deinit();
+    try http.serve(.{ .port = 8080, .on_listen = |p| => io.println($"http://127.0.0.1:{p}") }, |req| => handle(&app, req));
+}
+```
+
+```powershell
+curl -X POST -d '{"text":"买菜"}' http://127.0.0.1:8080/notes     # {"id":1,"text":"买菜"}
+curl -X POST -d '{"txt":1}' http://127.0.0.1:8080/notes           # bad JSON: missing_field at $.text (line 1, column 10)
+```
+
+存进数据库用 [basalt-query](https://github.com/kenconnet666/basalt-query)（SQLite、PostgreSQL、MySQL）。
+
+## 13. 一个项目
 
 ```powershell
 basalt init hello        # package.jsonc、main.bsl、.gitignore

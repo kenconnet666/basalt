@@ -692,9 +692,8 @@ const Handshake = struct {
         var ext: RawList(u8) = .{};
         defer ext.deinit(a);
         // server_name（是 IP 时不发）
-        var ipb: [16]u8 = undefined;
         const host = self.opts.host;
-        if (io.Address.parse(host) == null and !is_ip4(host, &ipb)) {
+        if (io.Address.parse(host) == null) {
             put_int(&ext, a, 0, 2);
             put_int(&ext, a, host.len + 5, 2);
             put_int(&ext, a, host.len + 3, 2);
@@ -1166,15 +1165,6 @@ const Handshake = struct {
         if (self.msg_pos < self.msgs.items.len) return error.unexpected_message;
     }
 };
-
-fn is_ip4(s: []const u8, out: *[16]u8) bool {
-    _ = out;
-    var dots: u32 = 0;
-    for c in s {
-        if (c == '.') dots += 1 else if (c < '0' or c > '9') return false;
-    }
-    return dots == 3;
-}
 
 // CertificateVerify：签的是 64 个空格 || "TLS 1.3, server CertificateVerify" || 0 || 到 Certificate 为止的哈希
 fn verify_certificate_verify(msg: []const u8, hash: []const u8, algo: x509.KeyAlgo, key: []const u8) !void {

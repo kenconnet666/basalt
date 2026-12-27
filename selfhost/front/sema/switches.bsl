@@ -10,6 +10,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
+import .spelling;
 import .code_index.{index_guessed_member, index_builtin, probing, probe_errors, probe_tags};
 
 // switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就由几个分支合成：Landing）
@@ -398,7 +399,7 @@ const Lowering = struct {
         const name = it.data.enum_lit;
         if (probing(b.x.c, name)) probe_tags(b.x.c, self.s.sty, self.written());
         const i = ut.variant_index(name) ?? {
-            rep(b, "S012", it.span, $"'{ut.named.display}' has no variant '{name}'");
+            spelling.no_variant(b, it.span, self.s.sty, name);
             return null;
         };
         member_use(b, .{ .begin = it.span.end - name.len as u32, .end = it.span.end }, self.s.sty, name, false);
@@ -837,8 +838,7 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
         if (et.data is .union_ u) {
             const k: ?usize = if (p.data == .enum_lit) u.variant_index(p.data.enum_lit) else null;
             if (k == null) {
-                if (p.data == .enum_lit)
-                    rep(b, "S012", p.span, $"'{u.named.display}' has no variant '{p.data.enum_lit}'")
+                if (p.data == .enum_lit) spelling.no_variant(b, p.span, et, p.data.enum_lit)
                 else rep(b, "S002", p.span, $"a union's position names a variant: '.name' (or '_')");
                 return null;
             }
