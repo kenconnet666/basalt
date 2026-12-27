@@ -170,12 +170,11 @@ pub fn sort(xs: []$T) void {
     quick(T, Natural(T), xs, .{}, depth_limit(xs.len));
 }
 
-// 原地排好（按 less；不稳定、不分配）
-pub fn sort_by(xs: []$T, less: *fn (*const T, *const T) bool) void {
+// 原地排好（按 less；不稳定、不分配）。less 可以用外面的变量：order.sort_by(|a, b| => far[a.*] < far[b.*])
+pub fn sort_by(xs: []$T, less: Fn(*const T, *const T) bool) void {
     quick(T, ByFn(T), xs, .{ .f = less }, depth_limit(xs.len));
 }
 
-// 稳定地排好（相等的保持原来的先后）：归并，要一块和 xs 一样大的缓冲，从 a 分配
 // 几段字符串用 sep 接起来：parts.join(a, ", ")；结果从 a 分配（以前是 str.join(a, sep, parts)，分配器在前当不了方法）
 pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) []u8 {
     var n: usize = 0;
@@ -193,6 +192,7 @@ pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) []u8 {
     return out;
 }
 
+// 稳定地排好（相等的保持原来的先后）：归并，要一块和 xs 一样大的缓冲，从 a 分配
 pub fn sort_stable(xs: []$T, a: mem.Allocator, less: Fn(*const T, *const T) bool) void {
     return merge.sort_by(a, xs, less);
 }
@@ -221,7 +221,7 @@ const Natural(T: type) = struct {
 };
 
 const ByFn(T: type) = struct {
-    f: *fn (*const T, *const T) bool,
+    f: Fn(*const T, *const T) bool,
 
     fn less(self: Self, x: *const T, y: *const T) bool {
         return self.f(x, y);
@@ -365,6 +365,13 @@ test "原地改：反过来、填、排好" {
     sort(&names);
     try #expect(names[0] == "apple" and names[1] == "apples" and names[3] == "pear" and is_sorted(&names));
     try #expect(binary_search(&names, "fig").! == 2 and min(&names).! == "apple" and max(&names).! == "pear");
+}
+
+test "sort_by 的比较函数能用外面的变量：照另一张表排下标" {
+    const far = [_]f32{ 3, 1, 2 };
+    var order = [3]usize{ 0, 1, 2 };
+    order.sort_by(|a, b| => far[a.*] < far[b.*]);
+    try #expect(order == .{ 1, 2, 0 });
 }
 
 test "排序：大的、全一样的、已经排好的、倒着的（走到快排、九数取中、换堆排序）" {
