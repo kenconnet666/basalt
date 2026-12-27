@@ -11,6 +11,7 @@
 import std.core.mem;
 import std.core.fmt;
 import basalt.syntax.ast;
+import .query_chain;
 import .code_index.{SymbolKind, probe_type};
 
 // 能接着写的一个调用：填进去的片段、一句说明
@@ -115,16 +116,16 @@ const date_calls = [_]DateCall{
     },
 };
 
-fn add_call(c: *Checker, x: *const Call, docs: []const u8) void {
+fn add_call(c: *Checker, x: *const Call, docs: []const u8, also: []const []const u8 = &.{}) void {
     const p = c.w.opts.probe.!;
     for it in p.items.items { if (it.label == x.name) return; }
-    p.items.push(p.a, .{ .label = x.name, .kind = .method, .insert = x.insert, .docs });
+    p.items.push(p.a, .{ .label = x.name, .kind = .method, .insert = x.insert, .docs, .also });
 }
 
 /// 类型是 t 的值后面取成员：是数据源、查询的话，还能接子句
 pub fn after_source(b: *Body, t: *Type) void {
     if (is_err(t) or !(is_sql_source(b, t) or is_query_type(b, t))) return;
-    for *x in clauses { add_call(b.x.c, x, clause_doc(x.name)); }
+    for *x in clauses { add_call(b.x.c, x, clause_doc(x.name), query_chain.other_names(x.name)); }
 }
 
 /// 翻成 SQL 的表达式里的 base.探针

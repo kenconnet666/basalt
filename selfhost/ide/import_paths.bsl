@@ -156,14 +156,10 @@ pub fn find(a: mem.Allocator, prog: *load.Program, pkg: u32, file: []const u8, d
     }
     if (path.len == 0) return null;
     const pk = &prog.packages.items[pkg];
-    if (!pk.implicit) {
-        const own = load.Program.name_prefix(path, pk.name);
-        if (own > 0) return walk(a, prog, pk.dir, path[own..]);
-    }
-    for d in pk.deps.items {
-        const n = load.Program.name_prefix(path, d.name);
-        if (n > 0) return exports(a, prog, d.index, prog.packages.items[d.index].dir, path[n..]);
-    }
+    const own = if (pk.implicit) 0 else load.Program.name_prefix(path, pk.name);
+    const dep = load.Program.longest_dep(pk, path);
+    if (dep.long > own) return exports(a, prog, dep.index, prog.packages.items[dep.index].dir, path[dep.long..]);
+    if (own > 0) return walk(a, prog, pk.dir, path[own..]);
     if (path[0] != "std" or path.len < 2 or prog.std_root.len == 0) return null;
     return exports(a, prog, load.no_unit, io.path.join(a, prog.std_root, path[1]), path[2..]);
 }

@@ -591,9 +591,7 @@ pub fn type_member_value(
             return error_expr(b, span);
         }
     }
-    spelling.rep_like(
-        b, "S012", name_span, $"{tname(b, t)} has no member \'{name}'", name, spelling.of_member(b.x.c, t, name, true)
-    );
+    spelling.no_member(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}'", t, name, true);
     if (is_placeholder_type(t)) index_guessed_member(b, name_span, t, name, .field); // Ops.dialect、Q.Row 当值：类型参数的成员
     return error_expr(b, span);
 }
@@ -2850,10 +2848,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             } else if (spelling.on_iterator(t, name)) |how| { // line.split(",").len
                 rep(b, "S012", name_span, $"{si.named.display} has no field '{name}': {how}");
             } else {
-                spelling.rep_like(
-                    b, "S012", name_span, $"{si.named.display} has no field \'{name}'", name,
-                    spelling.of_member(b.x.c, t, name, false)
-                );
+                spelling.no_member(b, "S012", name_span, $"{tname(b, t)} has no field \'{name}'", t, name, false);
                 index_guessed_member(b, name_span, t, name, .field);
             }
             return error_expr(b, span);
@@ -2908,10 +2903,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
     if (spelling.on_iterator(t, name)) |how| {
         rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}': {how}");
     } else if (!through_pointer(b, t, name, name_span, false))
-        spelling.rep_like(
-            b, "S012", name_span, $"{tname(b, t)} has no field '{name}'", name,
-            spelling.of_member(b.x.c, t, name, false)
-        );
+        spelling.no_member(b, "S012", name_span, $"{tname(b, t)} has no field '{name}'", t, name, false);
     index_guessed_member(b, name_span, t, name, .field);
     return error_expr(b, span);
 }
@@ -3291,7 +3283,20 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     interface_fix(b, e, to);
     address_fix(b, e, to);
     first_item_fix(b, e, to);
+    if (as_function(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 要的是没有参数的函数、给的是它该返回的值（col.int().default(0)）：|| => 0
+fn as_function(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
+    const f = if (to.data == .closure) to.data.closure
+        else if (to.data == .pointer) to.data.pointer.elem
+        else return null;
+    if (f.data != .function or f.data.function.params.len != 0) return null;
+    const ret = f.data.function.ret;
+    const same = e.ty == ret or (e.data == .int and ret.is_int()) or (e.data == .float and ret.is_float());
+    const text = b.x.c.span_text(e.span);
+    return if (same and text.len != 0 and text.len <= 60) fmt.alloc_print(b.al(), $"|| => {text}") else null;
 }
 
 // 要指向一项的指针（C 的 T * 参数都是它）、给了指着一串的（xs.ptr）或者切片：转一下写 as
@@ -3441,6 +3446,7 @@ fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
 
 // 类型对不上时常见的几种：差一步就对了的，说出那一步（“expected i32, found ?i32”后面接的半句）
 fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
+    if (as_function(b, e, to)) |new| return fmt.alloc_print(b.al(), $": it wants a function, '{new}'");
     const from = e.ty;
     if (member_as_text(e, to)) |name|
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");

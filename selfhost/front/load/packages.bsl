@@ -165,6 +165,8 @@ pub fn load_packages(self: *Program, entry: []const u8) void {
     const dir = package_dir_of(a, entry);
     if (dir.len > 0) {
         _ = load_package(self, dir, true, .{});
+        const shared = workspace_dir_of(a, dir);
+        self.home = self.key_of(if (shared.len != 0) shared else dir);
     } else { // 散文件：只有它自己的隐式包
         const n = name_part(a, io.path.stem(entry));
         self.packages.push(a, .{

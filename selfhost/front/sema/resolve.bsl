@@ -1823,8 +1823,9 @@ fn index_rest(x: Ctx, params: []const ast.Param, args: []*ast.Node, from: usize)
 // 编译期的式子都行；函数体里能用局部常量）。复合的按渲染出的键分实例（同函数的 comptime 参数，fsm.Machine 的转移表、ecs.World 的类型元组）
 fn comptime_value(x: Ctx, n: *ast.Node, want: ?*Type) ?hir.Value {
     switch (n.data) {
-        .bool_lit => |b| return .{ .bool_ = b },
-        .string_lit => |s| return .{ .str = .{ .text = s, .at = x.c.at(n.span) } },
+        .bool_lit => |b| if (want == null or want.data == .bool_) return .{ .bool_ = b },
+        .string_lit => |s| if (want == null or want.data == .slice)
+            return .{ .str = .{ .text = s, .at = x.c.at(n.span) } },
         else => {},
     }
     if (want == null or want.is_int()) {
@@ -2205,6 +2206,8 @@ fn apply_type_attrs(x: Ctx, t: *Type) void {
             layout_attr(x, t, a);
         } else if (a.name == "deprecated") {
             // 用到时警告（S105）：那一步
+        } else if (a.name == "also_called") {
+            also_called(x, a);
         } else if (a.name == "align") {
             if (t.data != .struct_) report(x, "S025", a.span, $"'@align' on a type applies to structs");
         } else if (user_attr(x, a, "a type")) |v| {
@@ -2720,6 +2723,17 @@ pub fn attr_align(x: Ctx, a: ast.Attr) u32 {
         $"'@align' takes a power of two from 1 to 65536 known at compile time: '@align(64)', '@align(#size_of(T))'"
     );
     return 0;
+}
+
+// 属性 @also_called("include", "populate")：只查写法，用在写错名字的提示和补全里（spelling.bsl 的 called）
+fn also_called(x: Ctx, a: ast.Attr) void {
+    var ok = a.args.len != 0;
+    for arg in a.args { ok = ok and arg.data == .string_lit and arg.data.string_lit.len != 0; }
+    if (!ok)
+        report(
+            x, "S025", a.span,
+            $"'@also_called' takes the names other libraries give this: '@also_called(\"append\", \"add\")'"
+        );
 }
 
 // 属性 @deprecated / @deprecated("改用 xxx") 的说明（没写的是空的）
@@ -3788,6 +3802,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             }
         } else if (n == "deprecated") {
             _ = deprecation(x, a); // 用到时警告 S105（lints.bsl）；这里查写法
+        } else if (n == "also_called") {
+            also_called(x, a);
         } else if (n == "kernel") {
             kernel_attr(x, func, f, a);
         } else if (n == "vertex" or n == "fragment") {

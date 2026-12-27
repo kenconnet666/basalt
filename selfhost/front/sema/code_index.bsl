@@ -1430,6 +1430,7 @@ pub const ProbeItem = struct {
     decl: Span = .{}, // 声明在哪（补全里显示它的文档；内建的、编译器造的没有）
     insert: []const u8 = "", // 填进去的片段（查询的子句带着 lambda 的骨架）；空的照名字、签名
     docs: []const u8 = "", // 没有声明的说明
+    also: []const []const u8 = &.{}, // 别处的叫法（@also_called）：打这些名字的开头也找得到
 };
 
 pub const Probe = struct {
@@ -1455,7 +1456,9 @@ pub fn probing(c: *const Checker, name: []const u8) bool {
     return !p.hit and name == p.name;
 }
 
-fn probe_add(c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u8, at: Span) void {
+fn probe_add(
+    c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u8, at: Span, attrs: []const ast.Attr = &.{}
+) void {
     const p = c.w.opts.probe.!;
     // 探针自己、运算符方法（写不出 x.operator+）、编译器造的（名字里有 . 或 $）不列
     if (label.len == 0
@@ -1467,7 +1470,18 @@ fn probe_add(c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u
     for it in p.items.items {
         if (it.label == label) return; // 里层的先加：同名的外层被遮住
     }
-    p.items.push(p.a, .{ .label = mem.dupe(p.a, u8, label), .kind, .detail = mem.dupe(p.a, u8, detail), .decl = at });
+    @allow(.deinit) // 从 p.a 分配，同名字、说明一起放
+    var also: RawList([]const u8) = .{};
+    for x in spelling.other_names(attrs) {
+        if (x.data == .string_lit) also.push(p.a, mem.dupe(p.a, u8, x.data.string_lit));
+    }
+    p.items.push(p.a, .{
+        .label = mem.dupe(p.a, u8, label),
+        .kind,
+        .detail = mem.dupe(p.a, u8, detail),
+        .decl = at,
+        .also = also.items
+    });
 }
 
 // 期望的类型怎么显示：?T、!T 上写 T 也行，照 T 说。bool 不算（条件多半从一个别的类型的值写起：if (n == …)）
@@ -1495,12 +1509,14 @@ fn probe_symbol(c: *Checker, name: []const u8, s0: *Symbol) void {
     }
     switch (s.kind) {
         .type => probe_add(
-            c, name, if (s.ty) |t| kind_of_type(t) else .type, if (s.ty) |t| tname(c, t) else "", s.span
+            c, name, if (s.ty) |t| kind_of_type(t) else .type, if (s.ty) |t| tname(c, t) else "", s.span,
+            spelling.declared_attrs(s.decl)
         ),
         .ctor => probe_add(c, name, .type, fmt.alloc_print(c.al(), $"{name}(…)"), s.span),
         .fn_ => probe_add(
             c, name, if (makes_type(s)) .type else .function, // Act(T)：类型函数，写在类型的位置上
-            if (s.func) |f| (if (f.ty) |t| tname(c, t) else "") else if (s.generic) "generic" else "", s.span
+            if (s.func) |f| (if (f.ty) |t| tname(c, t) else "") else if (s.generic) "generic" else "", s.span,
+            spelling.declared_attrs(s.decl)
         ),
         .global => probe_add(
             c, name, if (s.global) |g| (if (g.is_mut) .variable else .constant) else .constant,
@@ -1674,13 +1690,13 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
         if (on_type or ast.receives(f.decl, nd.display))
             probe_add(
                 c, e.key, .method, if (f.func) |g| (if (g.ty) |ft| tname(c, ft) else "") else "",
-                c.at_unit(nd.unit, f.decl.name_span)
+                c.at_unit(nd.unit, f.decl.name_span), f.decl.attrs
             );
     }
     var gi = nd.generic_fns.iter();
     while (gi.next()) |e| {
         if (on_type or ast.receives(e.value, nd.display))
-            probe_add(c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span));
+            probe_add(c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span), e.value.attrs);
     }
     if (on_type) {
         for *m in nd.members.items {
@@ -1820,6 +1836,7 @@ fn init_name(it: ast.InitItem) []const u8 {
 import std.core.collections.{HashMap, Set};
 import .checker;
 import .resolve;
+import .spelling;
 import .reach;
 
 // ---------------------------------------------------------------- 没人用到的类型成员

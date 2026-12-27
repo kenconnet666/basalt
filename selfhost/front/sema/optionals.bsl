@@ -6,6 +6,7 @@
 import .code_index.{index_builtin, probing, probe_errors};
 import std.core.mem;
 import std.core.fmt;
+import std.core.seq;
 import std.core.collections.{List};
 import basalt.syntax.ast;
 import .hir;
@@ -416,7 +417,7 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
         return mk(b, ot.data.optional, n.span, .undef);
     }
     const hint = branch_hint(b, bin.rhs); // ?? 的块第一句的 #branch_hint：没有值那边
-    var y = check(b, bin.rhs, ot.data.optional);
+    var y = check(b, bin.rhs, if (gives_null(bin.rhs)) ot else ot.data.optional);
     const has = hinted(
         b,
         mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, bin.lhs.span) }),
@@ -445,6 +446,16 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
         res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = has, .then = v, .otherwise = y } });
     }
     return stmt_expr(b, res.ty, n.span, pre, res);
+}
+
+// 当值用时有一支写着 null（a ?? if (c) v else null）：?? 的右边是这种的，结果还是 ?T
+fn gives_null(n: *const ast.Node) bool {
+    return switch (n.data) {
+        .null_lit => true,
+        .if_expr => |i| gives_null(i.then) or (if (i.otherwise) |e| gives_null(e) else false),
+        .switch_expr => |s| seq.items(s.prongs).any(|p| => if (p.body) |x| gives_null(x) else false),
+        else => false,
+    };
 }
 
 // 右边一定离开的写法：return、break、continue、unreachable（块里最后一句也算）

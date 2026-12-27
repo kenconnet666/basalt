@@ -399,6 +399,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@arena` | 类型是 `mem.Allocator` 的字段、参数，返回它的函数；只放内存的 `deinit` | 说这个分配器要的内存最后一起放（区）：全用它要内存的容器没 `deinit` 不报 S106（2026-12-26 自己定的；`mem.Arena`、`mem.FixedBuffer` 的 `allocator()` 不用标） |
 | `@runs_later` | 函数、方法 | 收进来的 lambda 在它返回以后才跑（开线程、起任务、`Group.spawn`）：在循环里调、lambda 捕获了这个循环里的变量时报 S119（safety.md 第 2.2 节；2026-12-26 自己定的） |
 | `@discardable` | 函数、方法 | 返回值可以不接：不写 `_ = f();` 也不报 S101（同 Swift 的 `@discardableResult`）。给“做事为主、顺便告诉你一声”的：`set.put(a, x)` 返回原来有没有、`map.remove(k)` 返回拿掉的那个。返回 `!T` 的错误照旧要处理，返回要 `deinit` 的照旧报（2026-12-26 自己定的） |
+| `@also_called("include", "populate")` | 函数、方法、类型 | 别的库、别的语言里管它叫这些（同 Rust 的 `#[doc(alias)]`）：写了这些名字、这里又没有时报错直接说该用哪个，并带上它文档的头一句；补全里打这些名字也找得到它。调用还是只认本名（2026-12-27 自己定的） |
 | `@releases` | 方法 | 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算） |
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
 | `@layout(.std430)` / `@layout(.std140)` / `@layout(.scalar)` | 结构体 | 按 GPU 缓冲的规则排（同 GLSL；用户 2026-12-11 点名要修“`Vec3` 加 `f32` 我们这边 32 字节、着色器那边 16 字节”）：标量按自己的大小对齐，两个分量的向量按 2 倍、三四个分量的按 4 倍，`Vec3` 只占 12 字节、后面的 `f32` 接上；矩阵按列向量排、数组的步长是元素按对齐取整，std140 另把数组和结构体的对齐取整到 16。我们这边的样子要和 GPU 上的一样才收（`bool` 写 `u32`、std140 的数组写 `#Vector(4, …)`、三行的矩阵写四行；套的结构体也要同样的 `@layout`），所以整块拷给 GPU 就对上。IR 里是带补齐字节的结构体，三个分量的向量按 `[3 x T]` 放。`.scalar`（`VK_EXT_scalar_block_layout`）没做：它的对齐比 LLVM 的自然对齐小，要另一套读写。`.scalar` 是 Vulkan 的标量块布局（`VK_EXT_scalar_block_layout`，1.2 起是核心特性；Slang 的 `-fvk-use-scalar-layout`）：向量、矩阵只按分量对齐、紧排（`Vec4` 也能接在 4 字节处），IR 里这些字段按分量的数组放 |
@@ -1162,7 +1163,7 @@ static size_t geo_use(bs_slice_const_i32 xs) {
 ```
 
 - `?T`（不是指针的）→ `bs_opt_T { bool has; T value; }`；`?*T` 就是可以为空的指针。`T | null` 就是 `?T`。
-- **`a ?? b`**：`a` 没有值时取 `b`，`a` 只算一次。`b` 可以是值、同样的 `?T`，或者离开语句：`?? return`、`?? return null`、`?? continue`、`?? break`、`?? { …; return; }`。取地址 `&(a ?? return)`：`a` 是放得住的位置（变量、字段、元素）、右边离开时，指着 `a` 里面的那个值，不是拷贝（2026-12-26 自己定的：以前指着临时的一份，存下来就悬空了）；右边是值的照旧是一份只读的临时值。
+- **`a ?? b`**：`a` 没有值时取 `b`，`a` 只算一次。`b` 可以是值、同样的 `?T`（有一支写着 `null` 的也是：`a ?? if (c) v else null`，结果还是 `?T`），或者离开语句：`?? return`、`?? return null`、`?? continue`、`?? break`、`?? { …; return; }`。取地址 `&(a ?? return)`：`a` 是放得住的位置（变量、字段、元素）、右边离开时，指着 `a` 里面的那个值，不是拷贝（2026-12-26 自己定的：以前指着临时的一份，存下来就悬空了）；右边是值的照旧是一份只读的临时值。
 - **捕获**：`if (x) |v| … else …`、`while (next()) |v| …`，`|*v|` 拿指针改原值。
 - **判空以后缩小**：判过 `x != null`（或 `x == null` 的分支离开了）以后，`x` 就当 `T` 用。写在 `!( … )` 里的反过来算（`if (!(p != null and p.on)) return;` 以后 `p` 非空，2026-12-26）。存了非空的值以后也是（`x = make();` 以后 `x` 当 `T` 用，字段路径 `a.next = b;` 一样；同 TypeScript，2026-12-26 自己定的），到下次可能存空的为止。`defer` 的体里用判过空的 `var`，取的时候再查一次——它到离开时才跑，那时可能又是空的（以前不查，直接崩）。`const`、形参和 `var` 都行，`and`、`or` 两边也算。`var` 赋了可能为空的值以后失效，循环里赋过的进循环前就失效；`while` 的条件判过空的，循环体里到给它赋值之前都算判过（条件每一轮重新判；步进语句 `: (…)` 不算，用户 2026-12-17 定）；对它取过地址、闭包里给它赋值、或经闭包读外层的 `var`，不缩小。
   **字段路径也缩小**（用户 2026-12-25 定，取代“字段不缩小”；同 TypeScript 对属性路径的做法）：判过 `b.inner != null`（或者 `== null` 的分支离开了）以后，`b.inner` 读起来就是里面的值，
@@ -1810,6 +1811,14 @@ for n in items {
 }
 ```
 
+函数外面也能写 lambda（全局的初值、常量表里的一项、字段的默认值、编译期的参数）：没有局部变量可抓，就是个普通的函数，给 `Fn` 和 `*fn` 都行
+（2026-12-27 自己定的，以前报 S005；用例 `run/lambda_global`）：
+
+```zig
+const ops = [_]Op{ .{ .name = "add", .run = |a, b| => a + b } };
+const Post = query.table("posts").fields(.{ .likes = col.int().default(|| => 0) });
+```
+
 `|| =>` 声明零个参数，`|_| =>` 声明一个未使用的参数。参数个数必须与函数类型相符。循环、条件、分支中的变量绑定和模糊测试输入仍用原来的竖线写法。格式化器会将紧凑的 `|n|=>n.xx` 写成 `|n| => n.xx`。旧 lambda 缺少箭头时会收到 P001 诊断，编辑器或 `basalt fix --only=P001` 可补上箭头。
 
 ### 13.1 返回边界
@@ -2239,6 +2248,7 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 - `#Struct(字段)`：字段是 `#StructField` 的切片（或者指向数组的指针），每项 `.{ .name, .type }`；字段名正好是 `"0"`…`"n-1"`、都没有默认值时造出来的是元组（照着 `#fields(元组)` 抄的就是这样；能按位置解构，元素一样就是同一个类型，`std.core.io.all` 的结果靠它；自己定的）；造出来的类型名是类型函数的实例名（`Partial(Style)`，C 里 `ui_Partial_ui_Style`，同泛型实例在用到的文件里带守卫定义）。一个类型函数的实例只造一个；字段名重名、不合法、没填是编译错误（S028）。
 - 编译期参数（`comptime spec: $S`）的实参调了函数时（构建链 `table("t").fields(.{ .id = Cols.i64_().primary() })`），交给编译期的解释器算成常量
   （2026-12-21，自己定的，同 Zig 的 comptime 参数；用例 `run/comptime_builder`）；算出来要是整数、bool、字符串或者由它们组成的结构体、数组。
+  参数写了类型的，实参照它查（2026-12-27 修的：以前要函数的地方写 `0` 也收下，跑起来跳到空地址）；参数是函数的（`comptime f: *const fn () T`）体里直接调 `f()`（用例 `run/comptime_fn_param`）。
 - 属性（2026-12-21，自己定的：ORM 的实体改成构建链以后，链在编译期变成属性，读属性的代码不用改）：`#StructField` 的 `.attrs` 收一组库定义的属性的编号——
   `#fields(T)` 抄来的照原样，或者 `#attr_set(.{ Pk{}, Column{ .name = n } })` 在编译期跑的代码里造（值按各项的类型落成常量；第二个参数给已有的一组时接在它后面，按条件一个个加）；`#Struct(字段, #attr_set(.{ … }))`
   的第二个参数是类型上的属性。`#attr(f, T)` / `#attr(类型, T)` 照常读（用例 `run/struct_attrs_built`）。

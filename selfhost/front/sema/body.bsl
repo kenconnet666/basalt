@@ -482,12 +482,12 @@ pub fn fix(b: *Body, title: []const u8, span: ast.Span, text: []const u8) void {
     b.x.c.fix(title, b.at(span), text);
 }
 
-pub fn tname(b: *Body, t: *const Type) []u8 {
-    return types.type_name(b.al(), t);
+pub fn tname(b: *Body, t: *const Type) []const u8 {
+    return types.brief(b.al(), types.type_name(b.al(), t));
 }
 
 // “要 A、给的是 B”的两个名字：写出来一样时（两个模块里同名的类型）换成带模块的全名，不然报错看不出差在哪
-pub fn tname_pair(b: *Body, want: *const Type, got: *const Type) [2][]u8 {
+pub fn tname_pair(b: *Body, want: *const Type, got: *const Type) [2][]const u8 {
     const p = tname(b, want);
     const q = tname(b, got);
     if (p != q) return .{ p, q };
@@ -877,6 +877,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         }
     }
     if (b.x.c.w.errors > errors) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
+    if (is_err(ret) or (ret.data == .error_union and is_err(ret.data.error_union.payload))) return; // 返回类型就出了错：体里也查不全
     if (!func.naked) for p in func.params { unused(b, p, "parameter "); } // 裸函数的参数由汇编照约定读
     for l in b.locals.items { unused(b, l, ""); }
     warn_release_hints(b);
@@ -1731,6 +1732,15 @@ fn by_hand_fix(b: *Body, callee: *const hir.Function, span: ast.Span) void {
     );
 }
 
+// try f(…)、f(…) catch return …：先把 f 的结果存进隐藏的变量再取值；f 标了 @discardable 的，取出来的值也可以不接
+fn tried_discardable(e: *const hir.Expr) bool {
+    if (e.data != .stmt_expr) return false;
+    const body = e.data.stmt_expr.body.stmts.items;
+    if (body.len == 0 or body[0].data != .var_ or !body[0].data.var_.local.hidden) return false;
+    const made = body[0].data.var_.init ?? return false;
+    return made.data == .call and made.data.call.callee.discardable;
+}
+
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     switch (e.ty.data) {
         .error_union => rep(
@@ -1754,7 +1764,7 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
                     );
                     fix(b, "discard the value with '_ = '", .{ .begin = span.begin, .end = span.begin }, "_ = ");
                 }
-            } else {
+            } else if (!tried_discardable(e)) {
                 rep(b, "S002", span, $"the value ({tname(b, e.ty)}) is not used; write '_ = …' to discard it");
                 fix(b, "discard the value with '_ = '", .{ .begin = span.begin, .end = span.begin }, "_ = ");
             }

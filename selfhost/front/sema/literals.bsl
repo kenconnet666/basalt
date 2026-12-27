@@ -190,8 +190,26 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}");
             return error_expr(b, n.span);
         },
+        .slice => { // rows: []const User 上写 .{ .name = "ada" }、xs: []const u32 上写 .{ 1, 2 }
+            const one = items.len != 0 and items[0].name.len != 0;
+            const how: []const u8 = if (one) "it takes several values: one of them alone is '&.{ .{ … } }'"
+                else "a slice points at the values: write '&.{ … }'";
+            rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}; {how}");
+            const text = b.x.c.span_text(b.at(n.span));
+            const new = if (one) fmt.alloc_print(b.al(), $"&.{{ {text} }}") else fmt.alloc_print(b.al(), $"&{text}");
+            if (text.starts_with("."))
+                fix(b, if (one) "write '&.{ … }' around it" else "write '&' before it", n.span, new);
+            return error_expr(b, n.span);
+        },
         else => {
             _ = tt;
+            const scalar = t.data == .int or t.data == .float or t.data == .bool_;
+            if (scalar and items.len == 1 and !items[0].spread) { // db.find(User, .{ .id = 3 })
+                const v = b.x.c.span_text(b.at(items[0].value.span));
+                rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}: it's one value, write '{v}'");
+                fix(b, fmt.alloc_print(b.al(), $"write '{v}'"), n.span, v);
+                return error_expr(b, n.span);
+            }
             rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}");
             const alloc = mem_allocator(b.x.c.w);
             if (alloc == t) { // thread.spawn(.{}, f, …)（Zig 的写法）：少了前面的分配器

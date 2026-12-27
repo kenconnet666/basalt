@@ -347,10 +347,6 @@ pub fn has_word(text: []const u8, name: []const u8) bool {
     return find_word(text, name, 0) != null;
 }
 
-fn is_ident_start(c: u8) bool {
-    return ascii.is_alpha(c) or c == '_';
-}
-
 fn is_ident_char(c: u8) bool {
     return ascii.is_ident(c);
 }
@@ -768,7 +764,7 @@ const Lexer = struct {
     fn prefixed(self: *Lexer, kind: Tok, prefix: u8) void {
         const start = self.pos;
         self.pos += 1;
-        if (!is_ident_start(self.peek(0))) {
+        if (!ascii.is_ident_start(self.peek(0))) {
             const p = [_]u8{prefix};
             self.error_at(
                 "L002", start, start + 1,
@@ -1074,7 +1070,7 @@ const Lexer = struct {
                 t.depth -= 1;
             }
         }
-        if (is_ident_start(c)) { self.identifier(); return; }
+        if (ascii.is_ident_start(c)) { self.identifier(); return; }
         if (c >= '0' and c <= '9') { self.number(); return; }
         if (c == '"') { self.string_lit(); return; }
         if (c == '\'') { self.char_lit(); return; }

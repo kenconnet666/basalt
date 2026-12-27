@@ -15,7 +15,9 @@ fn bare(f: fn (i32) i32) void { // #error(S018): a function type is written '*fn
     _ = f;
 }
 
-const global_f: Fn(i32) i32 = |x| => x; // #error(S005): a lambda goes inside a function
+const global_f: Fn(i32) i32 = |x| => x; // 函数外面也能写：没有东西可抓，就是个普通的函数
+const global_bad: Fn(i32) i32 = |x| => x + nowhere; // #error(S001): unknown name 'nowhere'
+const global_loose = |x| => x; // #error(S006): a lambda needs to know its function type here
 
 fn uses() void {
     const zero: Fn() i32 = |_| => 1; // #error(S010): this lambda takes 1 parameter, but here it must take 0

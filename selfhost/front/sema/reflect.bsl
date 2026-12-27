@@ -154,7 +154,7 @@ fn doc_text(b: *Body, unit: u32, begin: u32) []const u8 {
     return if (d.body.len == 0) d.summary else fmt.alloc_print(b.al(), $"{d.summary}\n\n{d.body}");
 }
 
-fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
+pub fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
     const w = b.x.c.w;
     if (unit >= w.prog.units.items.len) return null;
     var lines: LineIndex = undefined;

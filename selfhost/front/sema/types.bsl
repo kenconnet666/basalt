@@ -14,6 +14,7 @@ import std.core.num;
 import std.core.math;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
+import std.core.text.{ascii};
 import std.core.hash;
 import basalt.syntax.ast;
 import basalt.platform.target as platform;
@@ -1274,6 +1275,56 @@ pub fn shown(a: mem.Allocator, text: []const u8) []const u8 {
     return fmt.alloc_print(a, $"{text[0..cut]}…");
 }
 
+/// 报错里用的短名：泛型实例里面又是泛型实例的只留最里面那一个（Adapter(Db).SessionOf(App).Insert(User) → Insert(User)），
+/// 外面几层是库怎么搭出来的，不是写的人要看的。只有一层的不动（List(u32).Iter）；括号对不上的原样还
+pub fn brief(a: mem.Allocator, text: []const u8) []const u8 {
+    if (text.index_of(").") == null) return text;
+    @allow(.deinit) // 从 a 分配，切片就是结果
+    var out: RawList(u8) = .{};
+    var i: usize = 0;
+    while (i < text.len) {
+        if (!ascii.is_ident_start(text[i])) {
+            out.push(a, text[i]);
+            i += 1;
+            continue;
+        }
+        var from = i; // 留下的从哪起
+        var made = false; // 前面有过带括号的一段
+        while (true) {
+            const part = i;
+            while (i < text.len and ascii.is_ident(text[i])) i += 1;
+            if (i < text.len and text[i] == '(') {
+                if (made) from = part;
+                made = true;
+                i = closing(text, i) ?? return text;
+            }
+            if (i + 1 >= text.len or text[i] != '.' or !ascii.is_ident_start(text[i + 1])) break;
+            i += 1;
+        }
+        const kept = text[from..i];
+        const open = kept.index_of("(") ?? kept.len;
+        out.append_slice(a, kept[0..open]);
+        if (open == kept.len) continue;
+        const end = closing(kept, open) ?? return text;
+        out.push(a, '(');
+        out.append_slice(a, brief(a, kept[open + 1 .. end - 1]));
+        out.append_slice(a, kept[end - 1 ..]);
+    }
+    return out.items;
+}
+
+// text[open] 是左括号：和它配的右括号后面一个的位置
+fn closing(text: []const u8, open: usize) ?usize {
+    var depth: usize = 0;
+    for ch, k in text[open..], [0..) {
+        if (ch == '(') depth += 1;
+        if (ch != ')') continue;
+        depth -= 1;
+        if (depth == 0) return open + k + 1;
+    }
+    return null;
+}
+
 /// 类型里最多套着几层泛型实例
 pub fn instance_depth(t: *const Type) u32 {
     return switch (t.data) {
@@ -1796,6 +1847,9 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     try #expect(type_name(n, t.optional(t.usize_t())) == "?usize");
     try #expect(type_name(n, t.error_union(i32_t)) == "!i32" and t.error_union(i32_t) == t.error_union(i32_t));
     try #expect(type_name(n, t.any_error()) == "anyerror");
+    try #expect(brief(n, "[]const Adapter(Db, .{…}).SessionOf(App).Insert(User)") == "[]const Insert(User)");
+    try #expect(brief(n, "A(X(1).Y(2)).B(P(1).Q(X(3).Z(4)), i32).c") == "B(Q(Z(4)), i32).c");
+    try #expect(brief(n, "List(u32).Iter") == "List(u32).Iter" and brief(n, "f(a).b(") == "f(a).b(");
     const ib = [2]*Type{ i32_t, t.bool_t };
     const f = t.function(&ib, t.void_t);
     try #expect(f == t.function(&ib, t.void_t));

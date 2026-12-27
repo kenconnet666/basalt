@@ -22,6 +22,10 @@ import .resolve;
 import .ifaces;
 import .body.{Body};
 import .from_zig;
+import .reflect;
+import .query_chain;
+import .query_sql;
+import .types;
 
 /// 单独写的名字：局部变量（连 lambda 外层的）、泛型绑定、所在类型里的成员和函数、这个模块的声明和 import、
 /// 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的、内建类型。
@@ -222,6 +226,7 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
     offer_fields(&n, t, on_type);
     if (!on_type) offer_builtin_methods(&n, c, t);
     const nd = t.named() ?? return n.pick();
+    if (known_as(nd, name, on_type)) |d| return d.name;
     var it = nd.methods.iter();
     while (it.next()) |e| {
         if (on_type or ast.receives(e.value.decl, nd.display)) offer_plain(&n, e.key);
@@ -234,6 +239,64 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
         for *m in nd.members.items { offer_plain(&n, m.name); }
     }
     return n.pick();
+}
+
+/// @also_called("include", "populate") 里登记的别处的叫法；没写是空的
+pub fn other_names(attrs: []const ast.Attr) []const *ast.Node {
+    for a in attrs { if (a.name == "also_called") return a.args; }
+    return &.{};
+}
+
+fn called(attrs: []const ast.Attr, name: []const u8) bool {
+    for x in other_names(attrs) { if (x.data == .string_lit and same_loosely(x.data.string_lit, name)) return true; }
+    return false;
+}
+
+// 类型里登记了“别处叫 name”的那个方法
+fn known_as(nd: *const types.Named, name: []const u8, on_type: bool) ?*const ast.FnDecl {
+    var it = nd.methods.iter();
+    while (it.next()) |e| {
+        const d = e.value.decl;
+        if (called(d.attrs, name) and (on_type or ast.receives(d, nd.display))) return d;
+    }
+    var gi = nd.generic_fns.iter();
+    while (gi.next()) |e| {
+        const d = e.value;
+        if (called(d.attrs, name) and (on_type or ast.receives(d, nd.display))) return d;
+    }
+    return null;
+}
+
+/// 类型 t0 上没有 name：报 message。按 @also_called 认出来的另挂一条备注：那个方法在哪、它的说明的头一句——
+/// 名字不一样的多半写法也不一样（别处的 include，这里在 select 里取关系）
+pub fn no_member(
+    b: *Body, code: []const u8, span: ast.Span, message: fmt.Interp, t0: *Type, name: []const u8, on_type: bool
+) void {
+    lacks(b, code, span, fmt.alloc_print(b.al(), message), t0, name, on_type);
+}
+
+fn lacks(
+    b: *Body, code: []const u8, span: ast.Span, message: []const u8, t0: *Type, name: []const u8, on_type: bool
+) void {
+    const t = if (t0.data == .pointer and !t0.data.pointer.many) t0.data.pointer.elem else t0;
+    const nd = t.named();
+    const d = if (nd) |x| known_as(x, name, on_type) else null;
+    if (d == null and !on_type and query_sql.is_sql_source(b, t)) { // 查询的子句是编译器认的，类型里没有声明
+        if (query_chain.clause_for(name)) |x| {
+            b.x.c.err(code, b.at(span), fmt.alloc_print(b.al(), $"{message}; here it's {x.how}"));
+            if (x.fix.len != 0)
+                b.x.c.guess(fmt.alloc_print(b.al(), $"change to '{x.fix}'"), b.at(span), x.fix);
+            return;
+        }
+    }
+    report(b.x.c, code, b.at(span), message, name, of_member(b.x.c, t0, name, on_type));
+    if (d) |x| declared_note(b, x, nd.!.unit);
+}
+
+/// 刚报的那条挂一条备注：函数 d（在模块 unit 里）在哪、它的说明的头一句；没写说明的不挂
+pub fn declared_note(b: *Body, d: *const ast.FnDecl, unit: u32) void {
+    const says = (reflect.doc_comment(b, unit, d.name_span.begin) ?? return).headline();
+    if (says.len != 0) b.x.c.note(b.x.c.at_unit(unit, d.name_span), fmt.alloc_print(b.al(), $"'{d.name}': {says}"));
 }
 
 /// 接口的值、接口名后面的 .name：它要的方法
@@ -256,8 +319,31 @@ pub fn of_field(t: *Type, name: []const u8) []const u8 {
 /// 模块.name：它 pub 的声明（pub import 转出的也在里面）
 pub fn of_export(m: *Checker, name: []const u8, types_only: bool) []const u8 {
     var n = near(name);
+    if (exported_as(m, name)) |own| return own;
     offer_exports(&n, m.w, m.unit, types_only);
     return n.pick();
+}
+
+// 模块导出的里面登记了“别处叫 name”的那一个（@also_called）
+fn exported_as(m: *Checker, name: []const u8) ?[]const u8 {
+    var from: RawList(u32) = .{};
+    defer from.deinit(m.w.a);
+    resolve.exporting(m.w, m.unit, &from);
+    for i in from.items {
+        const own = &m.w.mods[i];
+        var it = own.syms.iter();
+        while (it.next()) |e| {
+            const s = &own.symbols.items[e.value];
+            if (s.is_pub and called(declared_attrs(s.decl), name)) return e.key;
+        }
+    }
+    return null;
+}
+
+/// 函数、全局的声明上写着的属性
+pub fn declared_attrs(decl: ?*const ast.Node) []const ast.Attr {
+    const d = decl ?? return &.{};
+    return switch (d.data) { .fn_decl => |f| f.attrs, .var_decl => |v| v.attrs, else => &.{} };
 }
 
 // 模块 unit 导出的名字：pub import x.* 转出的也在里面

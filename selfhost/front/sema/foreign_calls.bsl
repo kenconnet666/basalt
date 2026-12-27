@@ -79,8 +79,8 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     } else if (!on_items(b, t, f, c.args.len, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
         if (like.len != 0 or !on_items(b, t, f, c.args.len, false))
-            spelling.rep_like(
-                b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", f.name, like
+            spelling.no_member(
+                b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", t, f.name, false
             );
     }
 }

@@ -83,6 +83,14 @@ pub const DocComment = struct {
         return out.to_owned_slice(a);
     }
 
+    /// 说明的头一句（报错的备注里用）：到第一个句号、分号或者换行；一行写满了还没完的也只取这一行
+    pub fn headline(self: *const DocComment) []const u8 {
+        var s = self.summary;
+        if (s.index_of("\n")) |i| s = s[0..i];
+        for stop in [_][]const u8{ "。", "；", ". " } { if (s.index_of(stop)) |i| s = s[0..i]; }
+        return s.trim_end();
+    }
+
     fn list(
         self: *const DocComment, a: mem.Allocator, out: *RawList(u8), tag: []const u8, title: []const u8,
         prefix: []const u8

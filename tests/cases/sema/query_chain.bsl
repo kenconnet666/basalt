@@ -31,3 +31,27 @@ fn uses() void {
     _ = a;
     _ = c;
 }
+
+// 查出来的还是查询（ORM 里的都是这样）
+fn Rows(T: type) type {
+    return struct {
+        pub const Entity = T;
+        pub const Row = T;
+        pub fn param(self: Rows(T), v: $V) i64 {
+            _ = .{ self, v };
+            return 0;
+        }
+        pub fn run_query(self: Rows(T), tree: $Tr, params: $P, f: Fn(T) $R) Rows(R) {
+            _ = .{ self, tree, params, f };
+            return .{};
+        }
+    };
+}
+
+fn from_other_orms() void { // 从别的 ORM 过来的写法：说这里叫什么
+    const people = Rows(Person){};
+    _ = people.filter(|p| => p.id > 1); // #error(S012): Rows(Person) has no method 'filter'; here it's where(|x| => condition): keep the rows that match
+    _ = people.orderBy(|p| => p.id); // #error(S012): Rows(Person) has no method 'orderBy'; here it's order_by(|x| => key)
+    _ = people.include(|p| => p.id); // #error(S012): has no method 'include'; here it's related rows come along in the projection, 'select(
+    _ = people.where(.{ .id = 3, .name = "ada" }); // #error(S002): 'where' takes a condition on the row: 'where(|x| => x.id == 3 and x.name == "ada")'
+}

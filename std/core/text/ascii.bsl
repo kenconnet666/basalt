@@ -33,6 +33,11 @@ pub fn is_alnum(c: u8) bool {
     return is_alpha(c) or is_digit(c);
 }
 
+// 名字开头的字节：字母、_
+pub fn is_ident_start(c: u8) bool {
+    return is_alpha(c) or c == '_';
+}
+
 // 名字里的字节：字母、数字、_（C 和 basalt 的标识符、正则的 \w）
 pub fn is_ident(c: u8) bool {
     return is_alnum(c) or c == '_';

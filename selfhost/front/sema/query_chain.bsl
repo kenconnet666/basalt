@@ -21,6 +21,7 @@ db.from(P).take(10).where(…) 是先取十行再筛（派生表），和内存�
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList, HashMap};
+import std.core.text.{Nearest, same_loosely};
 import basalt.syntax.ast;
 import .code_index.{index_builtin, index_decl};
 import .hir;
@@ -58,6 +59,52 @@ pub fn clause_doc(name: []const u8) []const u8 {
     if (name == "cross_join")
         return "cross_join(source): every pair of rows (CROSS JOIN); the next lambda takes one more parameter";
     return "group_by(|x| => key): group the rows by a key (GROUP BY); later lambdas take the group: g.key, g.count(), g.sum(|x| => …)";
+}
+
+// 别的查询库里管这些子句叫什么（EF Core、Prisma、Drizzle、SQLAlchemy、Django、Knex、jOOQ）
+const Elsewhere = struct { clause: []const u8, names: []const []const u8 };
+const elsewhere = [_]Elsewhere{
+    .{ .clause = "where", .names = &.{ "filter", "filter_by", "having", "find_all", "and_where", "matching" } },
+    .{ .clause = "select", .names = &.{ "map", "project", "projection", "pluck", "columns", "values", "select_from" } },
+    .{ .clause = "order_by", .names = &.{ "sort", "sort_by", "order", "order_by_asc", "order_by_ascending" } },
+    .{
+        .clause = "order_by_desc",
+        .names = &.{ "order_by_descending", "sort_desc", "sort_by_desc", "sort_descending" }
+    },
+    .{ .clause = "then_by", .names = &.{ "then_order_by", "add_order_by", "then_by_ascending" } },
+    .{ .clause = "then_by_desc", .names = &.{ "then_by_descending", "then_order_by_desc" } },
+    .{ .clause = "join", .names = &.{ "inner_join", "join_on" } },
+    .{ .clause = "left_join", .names = &.{ "left_outer_join", "outer_join" } },
+    .{ .clause = "right_join", .names = &.{"right_outer_join"} },
+    .{ .clause = "group_by", .names = &.{ "group", "group_on" } },
+};
+const relation_loaders = [_][]const u8{
+    "include", "populate", "preload", "with", "then_include", "select_related", "prefetch_related", "joinedload",
+    "eager_load", "fetch_join", "left_join_and_select", "with_relations"
+};
+
+/// 子句 clause 的别的叫法（补全里打这些名字也找得到它）；带关系的那些都是 select
+pub fn other_names(clause: []const u8) []const []const u8 {
+    for e in elsewhere { if (e.clause == clause) return e.names; }
+    return &.{};
+}
+
+/// 查询上没有 name：是某个子句的别的叫法、写法时说这里怎么写，fix 是换成哪个名字（换了名字还得改写法的是空的）。
+/// 不像哪个子句是 null
+pub fn clause_for(name: []const u8) ?struct { how: []const u8, fix: []const u8 } {
+    for x in relation_loaders {
+        if (same_loosely(x, name)) return .{
+            .how = "related rows come along in the projection, 'select(|u| => .{ .name = u.name, .posts = u.posts })'",
+            .fix = ""
+        };
+    }
+    var n = Nearest.to(name);
+    for e in elsewhere {
+        for x in e.names { if (same_loosely(x, name)) return .{ .how = clause_doc(e.clause), .fix = e.clause }; }
+        n.offer(e.clause);
+    }
+    const like = n.pick();
+    return if (like.len == 0) null else .{ .how = clause_doc(like), .fix = like };
 }
 
 /// 查询值上的运行时修饰里能挪到最后的：写在子句中间也行，收起来接到最后（挪了意思会变的见 cuts_before）。
@@ -295,6 +342,18 @@ fn ends_in_select(n0: *ast.Node) bool {
     }
 }
 
+// .{ .id = 3, .name = "x" }（Prisma、Sequelize 的写法）→ |x| => x.id == 3 and x.name == "x"；不是只有名字的字面量是 null
+fn as_condition(b: *Body, n: *const ast.Node) ?[]const u8 {
+    if (n.data != .anon_init or n.data.anon_init.len == 0) return null;
+    var out: []const u8 = "|x| =>";
+    for it, i in n.data.anon_init, [0..) {
+        if (it.name.len == 0 or it.spread) return null;
+        const v = b.x.c.span_text(b.at(it.value.span));
+        out = fmt.alloc_print(b.al(), $"{out}{if (i == 0) "" else " and"} x.{it.name} == {v}");
+    }
+    return out;
+}
+
 // 根是 SQL 数据源（类型带 Entity 和 run_query：db.from(User)、局部变量里的 query.Source(User){}、它们的字段）。
 // 先看写法再查类型：模块里的函数（query.select(…)）、类型的名字不当根（查成值会报错）
 fn is_sql_root(b: *Body, root: *ast.Node) bool {
@@ -389,6 +448,13 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         var given = l.args;
         if (l.name == "select" and given.len == 1 and (given[0].data == .ident or given[0].data == .field)) {
             given = mem.dupe(b.al(), *ast.Node, &.{view_select(b, given[0], names.items)}); // select(post_card)
+        }
+        if (l.name == "where" and given.len == 1 and as_condition(b, given[0]) != null) { // where(.{ .id = 3 })
+            const how = as_condition(b, given[0]).!;
+            rep(b, "S002", given[0].span, $"'where' takes a condition on the row: 'where({how})'");
+            b.x.c.fix(fmt.alloc_print(b.al(), $"write '{how}'"), b.at(given[0].span), how);
+            failed = true;
+            break;
         }
         if (given.len != want_args or given[want_args - 1].data != .lambda) {
             const shape = if (is_join) "(another source, |a, b| => a.x == b.y)"

@@ -139,6 +139,7 @@ pub const Program = struct {
     diags: RawList(Diag) = .{},
     std_package: i32 = -1,
     std_root: []const u8 = "", // 工具链里 std 的文件夹（std.core 的上一级）：下面一个子目录一个 std. 包（std.md 第 0.3 节）
+    home: []const u8 = "", // 根包所在的工作区（没有工作区的是根包自己）的文件夹，file_key 过的；散文件是空的
     hooks: bool = false,
     // 装之前由调用方设
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
@@ -292,6 +293,12 @@ pub const Program = struct {
     }
 
     // ------------------------------------------------------------ 读模块
+
+    /// 文件 unit 在拿来用的包里（下载的、std、工作区外面的），不是写程序的人正在写的
+    pub fn in_library(self: *const Program, unit: u32) bool {
+        const p = &self.packages.items[self.units.items[unit].package];
+        return p.external or (self.home.len != 0 and !p.implicit and !io.path.inside(p.dir, self.home));
+    }
 
     pub fn key_of(self: *Program, p: []const u8) []const u8 {
         if (self.keys.get(p)) |k| return k;
@@ -785,6 +792,19 @@ pub const Program = struct {
         return n;
     }
 
+    /// 这个 import 是哪个依赖的：名字对得上的里面最长的（query 和 query.sqlite 都依赖了，query.sqlite.{…} 是后一个），占路径几段；没有是 0
+    pub fn longest_dep(pk: *const Package, path: [][]const u8) struct { long: usize, index: u32 } {
+        var long: usize = 0;
+        var index = no_unit;
+        for d in pk.deps.items {
+            const n = name_prefix(path, d.name);
+            if (n <= long) continue;
+            long = n;
+            index = d.index;
+        }
+        return .{ .long, .index };
+    }
+
     // import engine.wire，deps 里只有 engine.model：同一家的另一个包，多半就在旁边的文件夹里——找得到就把该加的那一行写出来
     fn sister_package(self: *Program, pk: *const Package, imp: *const ast.Import) ?[]const u8 {
         const a = self.al();
@@ -819,6 +839,11 @@ pub const Program = struct {
             const head = imp.path[0];
             if (head == "builtin" and imp.path.len == 1) return t; // 编译器给的
             const own = if (pk.implicit) 0 else name_prefix(imp.path, pk.name);
+            const dep = longest_dep(&pk, imp.path);
+            if (dep.long > own) { // 依赖的包：只看得见它的 index.bsl 导出的
+                _ = self.exports(dep.index, imp.path[dep.long..], span, &t);
+                return t;
+            }
             if (own > 0) { // 自己的包名：从包的根目录按文件走
                 if (imp.path.len <= own) {
                     self.err_at(
@@ -851,13 +876,6 @@ pub const Program = struct {
                     t.unit = self.c_module(pkg, cm, span);
                 }
                 return t;
-            }
-            for d in pk.deps.items { // 依赖的包：只看得见它的 index.bsl 导出的
-                const n = name_prefix(imp.path, d.name);
-                if (n > 0) {
-                    _ = self.exports(d.index, imp.path[n..], span, &t);
-                    return t;
-                }
             }
             if (head == "std") {
                 // 工具链里 std 的包不写 deps 也认（std.md 第 0.3 节）；std 自己的包只能往下依赖，要写在 deps 里（依赖图查得出环）
@@ -1494,6 +1512,45 @@ test "同一个包一条路经联接（符号链接）、一条路是原来的�
     var libs: usize = 0;
     for k in p.packages.items { if (k.name == "lib") libs += 1; }
     try #expect(libs == 1);
+}
+
+test "依赖的名字一个是另一个的开头（query 和 query.sqlite）：认最长的那个，写在前面还是后面都一样；短的照样认" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-longest");
+    defer tmp.deinit();
+    const blk = io.blocking();
+    for name, dir in [_][]const u8{ "q", "q.lite" }, [_][]const u8{ "q", "lite" } {
+        try blk.make_path(tmp.file(al, dir));
+        try io.write_file(
+            blk, tmp.file(al, fmt.alloc_print(al, $"{dir}/package.jsonc")),
+            fmt.alloc_print(al, $"{{ \"name\": \"{name}\" }}\n")
+        );
+        try io.write_file(
+            blk, tmp.file(al, fmt.alloc_print(al, $"{dir}/index.bsl")),
+            fmt.alloc_print(al, $"pub const in_{dir}: u32 = 1;\n")
+        );
+    }
+    for deps in [_][]const u8{
+        "\"q\": { \"path\": \"../q\" }, \"q.lite\": { \"path\": \"../lite\" }",
+        "\"q.lite\": { \"path\": \"../lite\" }, \"q\": { \"path\": \"../q\" }"
+    } {
+        try blk.make_path(tmp.file(al, "app"));
+        try io.write_file(
+            blk, tmp.file(al, "app/package.jsonc"),
+            fmt.alloc_print(al, $"{{ \"name\": \"app\", \"deps\": {{ {deps} }} }}\n")
+        );
+        try io.write_file(
+            blk, tmp.file(al, "app/main.bsl"),
+            "import q.{in_q};\nimport q.lite.{in_lite};\n\npub fn main() void { _ = in_q + in_lite; }\n"
+        );
+        var p = Program.init(testing.allocator());
+        defer p.deinit();
+        _ = p.load(tmp.file(al, "app/main.bsl"));
+        for d in p.diags.items { io.eprintln(d.message); }
+        try #expect(p.diags.items.len == 0);
+    }
 }
 
 test "同一家的包没写进 deps：指出旁边的那个包和该加的那一行（依赖的号是第几个包，不是第几个文件）" {

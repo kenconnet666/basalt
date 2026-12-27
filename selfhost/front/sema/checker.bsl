@@ -104,7 +104,8 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 // 编译器认的属性
 pub const attribute_names = [_][]const u8{
     "allow",  "arena", "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
-    "releases", "runs_later", "discardable", "target", "float_mode", "unroll", "vectorize", "derive", "delegate",
+    "releases", "runs_later", "discardable", "also_called", "target", "float_mode", "unroll", "vectorize", "derive",
+    "delegate",
     "flags", "tag",
     "kernel", "vertex",
     "fragment", "group", "binding", "shared", "interrupt", "naked", "wasm_import",
@@ -814,7 +815,7 @@ pub const World = struct {
     }
 
     fn in_library(self: *const World, unit: u32) bool {
-        return unit != no_unit and self.prog.packages.items[self.prog.units.items[unit].package].external;
+        return unit != no_unit and self.prog.in_library(unit);
     }
 
     /// 给人一条条念的（命令行、MCP）：同一个文件里说法一模一样的只说第一条，附上后面还有哪几处——一个名字忘了 import、

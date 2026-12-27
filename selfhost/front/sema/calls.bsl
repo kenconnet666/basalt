@@ -82,7 +82,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     if (find_pasted(pf, name)) |pb| return paste_body(b, n, pf, pb, c.args);
                 }
             }
-            if (bound(b.x, name)) |v| { // 泛型的绑定（类型、编译期的值）不能调
+            if (bound(b.x, name)) |v| { // 泛型的绑定：编译期的参数是函数的（comptime f: *const fn () T）能调，类型和别的值不能
+                if (v.* != .ty) {
+                    const f = check(b, c.callee, null);
+                    if (callable(f.ty)) return call_value(b, n, f, c.args);
+                }
                 const what = if (v.* == .ty) "a type: build it with 'T{ … }' or convert with 'x as T'"
                     else "a compile-time value, not a function";
                 rep(b, "S011", c.callee.span, $"'{name}' is {what}");
@@ -409,9 +413,8 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
             }
         } else {
-            spelling.rep_like(
-                b, "S012", f.name_span, $"{tname(b, t)} has no function \'{f.name}'", f.name,
-                spelling.of_member(b.x.c, t, f.name, true)
+            spelling.no_member(
+                b, "S012", f.name_span, $"{tname(b, t)} has no function \'{f.name}'", t, f.name, true
             );
         }
         code_index.index_guessed_member(b, f.name_span, t, f.name, .function); // Ops.rows(…)：类型参数上的函数
@@ -630,6 +633,11 @@ fn gives_io(b: *Body, x: *ast.Node) bool {
     return tname(b, l.ty).ends_with("Io");
 }
 
+// 别的模块里的函数用错了（个数不对）：它在哪、说明的头一句。没写说明的不挂
+fn doc_note(b: *Body, d: *const ast.FnDecl, unit: u32) void {
+    if (unit != b.x.c.unit) spelling.declared_note(b, d, unit);
+}
+
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
 // first：前面不用写的（self）有几个
 fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: []*ast.Node) []const u8 {
@@ -687,7 +695,7 @@ fn call_fn(
     if (ct_param) {
         rep(
             b, "S005", n.span,
-            $"'{func.display}' takes compile-time arguments: call it by its name ('{func.decl.name}(…)'), not through a value"
+            $"'{types.brief(b.al(), func.display)}' takes compile-time arguments: call it by its name ('{func.decl.name}(…)'), not through a value"
         );
         for x in args { skip_expr(b, x); }
         return error_expr(b, n.span);
@@ -701,8 +709,9 @@ fn call_fn(
             else how_many(b, func.decl.params, first);
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args)}"
+            $"'{types.brief(b.al(), func.display)}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args)}"
         );
+        doc_note(b, func.decl, func.unit);
         offer_allocator(b, n, func, args, first, want);
         reduce_to_fold(b, n, func, args);
         skip_args(b, args, params[first..]);
@@ -964,6 +973,7 @@ fn generic_call(
         const other = taking(b, &w.mods[unit], owner, f.name, c.args.len + first);
         const more = if (other) |x| fmt.alloc_print(b.al(), $"; the one that takes them is '{x}'") else "";
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{more}");
+        doc_note(b, f, unit);
         if (other) |x| if (c.callee.data is .field callee)
             b.x.c.fix(fmt.alloc_print(b.al(), $"change to '{x}'"), b.at(callee.name_span), x);
         return call_failed(b, n, c);
@@ -972,6 +982,7 @@ fn generic_call(
         if (p.value != null) continue;
         const names = param_names(b, f.params, unit, first, c.args);
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{names}");
+        doc_note(b, f, unit);
         return call_failed(b, n, c);
     }
     const m = &w.mods[unit];
@@ -1034,7 +1045,8 @@ fn generic_call(
             if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
         }
         if (p.is_comptime) {
-            fixed[i] = comptime_arg(b, ct_value(b, check(b, a, want)), a.span) ?? return call_failed(b, n, c);
+            const v = coerce(b, check(b, a, want), want); // 写错类型的（要函数，给了 0）在这里就报，不带进实例
+            fixed[i] = comptime_arg(b, ct_value(b, v), a.span) ?? return call_failed(b, n, c);
             tpl_env.put(b.al(), p.name, fixed[i].!);
             continue;
         }
@@ -1738,11 +1750,7 @@ fn lambda_with(
     var sig: ?*Type = null;
     if (expected.data == .closure) sig = expected.data.closure;
     if (expected.data == .pointer and expected.data.pointer.elem.data == .function) sig = expected.data.pointer.elem;
-    const outer_fn = b.func;
-    if (outer_fn == null) {
-        rep(b, "S005", n.span, $"a lambda goes inside a function");
-        return error_expr(b, n.span);
-    }
+    const outer_fn = b.func; // 没有的是写在函数外面的（全局的初值、字段的默认值）：没有东西可抓，是个普通的函数
     const s = sig;
     if (s == null) {
         rep(b, "S006", n.span, $"a lambda needs to know its function type here: give the variable a type ('Fn(…) R')");
@@ -1763,14 +1771,16 @@ fn lambda_with(
     c.lambda_count += 1;
     const id = c.lambda_count;
     const decl = mem.create(b.al(), ast.FnDecl);
-    decl.* = .{ .name = fmt.alloc_print(b.al(), $"{outer_fn.display}.l{id}"), .name_span = n.span, .body = lam.body };
+    const outer = if (outer_fn) |f| f.display else c.src().prefix;
+    const outer_symbol = if (outer_fn) |f| f.symbol else fmt.alloc_print(b.al(), $"{c.src().prefix}.$top");
+    decl.* = .{ .name = fmt.alloc_print(b.al(), $"{outer}.l{id}"), .name_span = n.span, .body = lam.body };
     const func = mem.create(b.al(), hir.Function);
     func.* = .{
         .decl,
         .display = decl.name,
-        .symbol = fmt.alloc_print(b.al(), $"{outer_fn.symbol}.l{id}"),
+        .symbol = fmt.alloc_print(b.al(), $"{outer_symbol}.l{id}"),
         .unit = c.unit,
-        .home = outer_fn.home
+        .home = if (outer_fn) |f| f.home else null
     }; // 跟着所在的函数生成
     var frame = Frame{ .ctx = null, .ctx_type = null };
     var params = List(*hir.Local).init(b.al());
@@ -2175,6 +2185,10 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
 }
 
 // 调一个值：Fn（上下文排在实参前面）或者 *fn（C 的函数指针）
+fn callable(t: *const Type) bool {
+    return t.data == .closure or (t.data == .pointer and t.data.pointer.elem.data == .function);
+}
+
 fn call_value(b: *Body, n: *ast.Node, callee: *hir.Expr, args: []*ast.Node) *hir.Expr {
     if (is_err(callee.ty)) return error_expr(b, n.span);
     const tt = b.tt();
@@ -2295,8 +2309,9 @@ pub fn paste_call(
             fmt.alloc_print(b.al(), $"; with nothing to say it's '{f.name}(\"\")'") else ""; // io.println()
         rep(
             b, "S010", n.span,
-            $"'{func.display}' takes {how_many(b, f.params, self_n)}, got {total - self_n}{param_names(b, func.decl.params, func.unit, self_n, c.args)}{empty}"
+            $"'{types.brief(b.al(), func.display)}' takes {how_many(b, f.params, self_n)}, got {total - self_n}{param_names(b, func.decl.params, func.unit, self_n, c.args)}{empty}"
         );
+        doc_note(b, func.decl, func.unit);
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);
     }

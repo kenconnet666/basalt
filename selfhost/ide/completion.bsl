@@ -229,20 +229,30 @@ const Items = struct {
     seen: Set([]const u8) = .{},
     list: RawList(protocol.CompletionItem) = .{},
 
+    fn begins(self: *const Items, name: []const u8) bool {
+        return name.len >= self.prefix.len and ascii.eql_ignore_case(name[0..self.prefix.len], self.prefix);
+    }
+
     fn add(
         self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, order: []const u8,
-        docs: []const u8, snippet: ?[]const u8 = null
+        docs: []const u8, snippet: ?[]const u8 = null, also: []const []const u8 = &.{}
     ) void {
-        const whole = label.len >= self.prefix.len and ascii.eql_ignore_case(label[0..self.prefix.len], self.prefix);
-        if (!whole and !abbreviates(self.prefix, label)) return;
+        const whole = self.begins(label);
+        var by: ?[]const u8 = null; // 打的是别处的叫法（@also_called）：编辑器照它筛，填进去的还是这里的名字
+        if (!whole and !abbreviates(self.prefix, label)) {
+            for x in also { if (by == null and self.begins(x)) by = x; }
+            if (by == null) return;
+        }
         if (self.seen.put(self.a, label)) return; // 原来就有
         self.list.push(self.a, .{
             .label,
             .kind,
             .sort_text = if (whole) order else fmt.alloc_print(self.a, $"b{order}"), // 缩写对上的排在开头就是的后面
+            .label_details = if (by) |x| .{ .detail = fmt.alloc_print(self.a, $" ({x})") } else null,
+            .filter_text = by,
             .detail = if (detail.len == 0) null else detail,
             .documentation = if (docs.len == 0) null else .{ .markup_content = .{ .kind = "markdown", .value = docs } },
-            .insert_text = snippet,
+            .insert_text = if (snippet == null and by != null) label else snippet,
             .insert_text_format = if (snippet != null) .snippet else null,
         });
     }
@@ -572,7 +582,9 @@ pub fn completion(
                     if (it.insert.len != 0) snippet = it.insert
                     else if (fns) |*x| snippet = x.call(it.decl, it.label, probe.member and !probe.on_type);
                 }
-                out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet);
+                out.add(
+                    it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet, it.also
+                );
             }
             if (place == .names and !probe.member) {
                 if (!probe.types_only) {
@@ -730,6 +742,24 @@ test "LSP 的补全：方法按第一个参数的类型认（不一定叫 self�
     try #expect(list.contains("push ") and list.contains("items ") and !list.contains(" init "));
     const num = labels(a, complete(&s, a, path, text, at(".ee")));
     try #expect(num.contains("clamp ") and !num.contains("len "));
+}
+
+test "LSP 的补全：打别处的叫法（@also_called）也找得到，填进去的是这里的名字；自己就对得上的照旧" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-completion-also");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "const Q = struct {\n    @also_called(\"limit\", \"top\")\n    pub fn take(self: Q, n: u32) Q {\n        _ = n;\n        return self;\n    }\n};\nfn use(q: Q) void {\n    q.lim;\n    q.ta;\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(testing.allocator());
+    defer s.deinit();
+    const by = complete(&s, a, path, text, text.index_of("q.lim").! as u32 + 5).items;
+    try #expect(by.len == 1 and by[0].label == "take" and by[0].insert_text.!.starts_with("take"));
+    try #expect(by[0].filter_text.! == "limit" and by[0].label_details.!.detail.! == " (limit)");
+    const own = complete(&s, a, path, text, text.index_of("q.ta").! as u32 + 4).items;
+    try #expect(own.len == 1 and own[0].label == "take" and own[0].filter_text == null);
 }
 
 test "LSP 的补全：函数带着参数的片段，接收者和有默认值的不写；后面有括号的只换名字；一句开头有骨架" {
@@ -975,6 +1005,7 @@ test "LSP 的补全：SQL 查询里——数据源后面的子句（带 lambda �
     const at: Fn([]const u8, []const u8, []const u8) []const u8 = |needle, half, rest| => h.at(needle, half, rest);
     const line = "users.where(|u| => u.id > 3).select(|u| => u.id).take(3);";
     try #expect(at(line, "users.wh", "") == " where ");
+    try #expect(at(line, "users.filt", "") == " where "); // 别的库里的叫法
     try #expect(at(line, "users.where(|u| => u.", ");") == " posts id name "); // 离得近的在前
     try #expect(at("u.id > 3", "u.na", "") == " name ");
     try #expect(at("u.id > 3", "u.posts.an", "()") == " any ");
