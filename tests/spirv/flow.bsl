@@ -12,6 +12,8 @@
 // 两个 16 位拼回一个 32 位、恰好是循环移位（(x << 16) | (x >> 16)）：SPIR-V 没有这条指令，后端补一个“对外可见”的辅助函数、
 // 模块声明 Linkage 的能力，Vulkan 不收——出完以后把那个修饰和能力去掉（selfhost/llvm/spirv.bsl 的 drop_linkage）。
 // 界面库画彩色字形的着色器是这两种写法。
+// 循环里改的 bool、交给没内联的函数的 bool：内存里原来是 i8，优化完还是 i8 的 OpPhi，模块要 Int8 的能力——着色器里改成 1 位
+// （selfhost/llvm/emit.bsl 的 bool_mem_t）。引擎里弯着走的光线是这个写法。
 //     basalt build tests/spirv/flow.bsl --target=spirv-vulkan
 //     spirv-val --target-env vulkan1.3 basalt-out/bin/spirv-vulkan-debug/flow.spv
 import std.gpu;
@@ -181,6 +183,27 @@ fn carved(q: F2, seed: i32) F4 {
     return F4{ hi.x - lo.x, hi.y - lo.y, #min(q.x - lo.x, hi.x - q.x), id as f32 };
 }
 
+// 一段段往前走：过了零才算到了那边，找着了就不再找
+fn marched(from: f32, step: f32, through: bool) f32 {
+    var on = false;
+    var found = false;
+    var last: f32 = 0.0;
+    var sum: f32 = 0.0;
+    for i in [0 as u32 .. 28) {
+        sum += #abs(step) * signed(from + step * i as f32);
+        if (!through or found) continue;
+        const now = from + step * (i as f32 + 1.0);
+        if (now <= 0.0 or (i % 4 != 3 and on)) continue;
+        if (on and words[i] > 7) {
+            sum = last;
+            found = true;
+        }
+        last = now;
+        on = true;
+    }
+    return if (found) sum else -sum;
+}
+
 @fragment
 pub fn fs(at: F2, index: u32) F4 {
     const q = items[index];
@@ -192,6 +215,7 @@ pub fn fs(at: F2, index: u32) F4 {
         const up = walk(base + n * 2, n, at[1], true);
         color = color * #splat(F4, #min(#abs(across), #abs(up)));
     }
+    if (q.a[3] > 4.5) color = color * #splat(F4, marched(at[0], at[1], q.b[0] > 0.0));
     if (q.a[3] > 3.5) color = color * carved(at, index as i32);
     if (q.a[3] > 2.5) color = walked(q.b[2] as u32, q.b[3] as u32, color);
     return color;

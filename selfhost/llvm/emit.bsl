@@ -706,10 +706,16 @@ pub const Emitter = struct {
         };
     }
 
+    // 内存里的 bool：i8。着色器里是 i1（占的大小一样）：8 位的整数要声明 Int8 的能力，Vulkan 要设备开了才收——
+    // 循环里改的 bool 局部变量优化完还是 i8 的 phi，没法事后删掉
+    fn bool_mem_t(self: *Emitter) *llvm.Type {
+        return self.int_t(if (self.opts.platform.arch == .spirv) 1 else 8);
+    }
+
     // 内存里的类型：bool 是 i8，u3 这种扩成整字节（同 clang 的 _BitInt）
     pub fn mem_type(self: *Emitter, t: *Type) *llvm.Type {
         return switch (t.data) {
-            .bool_ => self.int_t(8),
+            .bool_ => self.bool_mem_t(),
             .int, .enum_ => self.int_t((types.int_repr(t).!.data.int.bits + 7) / 8 * 8),
             .float, .pointer, .decimal => self.value_type(t),
             .fixed => |f| self.mem_type(f.int),
@@ -720,7 +726,7 @@ pub const Emitter = struct {
                 else self.api.vector_type(self.mem_type(v.elem), v.len),
             .struct_ => |s| if (s.backing) |bt| self.mem_type(bt) else self.struct_type(t),
             .union_ => self.union_type(t),
-            .optional => |e| if (e.data == .pointer) self.ptr_t() else self.pair2(self.mem_type(e), self.int_t(8)), // { T, 有没有 }
+            .optional => |e| if (e.data == .pointer) self.ptr_t() else self.pair2(self.mem_type(e), self.bool_mem_t()), // { T, 有没有 }
             .error_set => self.int_t(16),
             .error_union => |u| if (u.payload.data == .void_) self.int_t(16)
                 else self.pair2(self.mem_type(u.payload), self.int_t(16)), // { T, 错误编号 }
@@ -804,7 +810,7 @@ pub const Emitter = struct {
 
     // ?T 里的“有没有”：内存里 i8、值是 i1
     pub fn has_part(self: *Emitter) Part {
-        return .{ .mem = self.int_t(8), .val = self.int_t(1), .is_bool = true };
+        return .{ .mem = self.bool_mem_t(), .val = self.int_t(1), .is_bool = true };
     }
 
     fn part_of(self: *Emitter, t: *Type) Part {
@@ -1056,7 +1062,7 @@ pub const Emitter = struct {
             .float => |v| return self.api.const_real(self.mem_type(t), v),
             .float_bits => |v| return self.const_float_bits(self.mem_type(t), v),
             .rat => |r| return self.api.const_real(self.mem_type(t), Emitter.rat_to_f64(r)),
-            .bool_ => |v| return self.api.const_int(self.int_t(8), if (v) 1 else 0, 0),
+            .bool_ => |v| return self.api.const_int(self.bool_mem_t(), if (v) 1 else 0, 0),
             .str => |s| {
                 var xs = [_]?*llvm.Value{ self.string_global(s), self.usize_const(s.len) };
                 return self.const_struct(&xs);
@@ -1069,7 +1075,7 @@ pub const Emitter = struct {
             .opt_wrap => |x| {
                 const inner = self.constant(x, t.data.optional);
                 if (t.data.optional.data == .pointer) return inner;
-                var xs = [_]?*llvm.Value{ inner, self.api.const_int(self.int_t(8), 1, 0) };
+                var xs = [_]?*llvm.Value{ inner, self.api.const_int(self.bool_mem_t(), 1, 0) };
                 return self.const_struct(&xs);
             },
             .fn_ref => |f| { // 全局的 *fn：按 C 约定的转接函数的地址
@@ -1517,7 +1523,7 @@ pub const Emitter = struct {
                     self.put_part(&parts, &at, 0, self.laid_out(x.data.opt_wrap, o));
                     self.put_part(
                         &parts, &at, api.offset_of_element(self.dl, self.mem_type(t), 1),
-                        api.const_int(self.int_t(8), 1, 0)
+                        api.const_int(self.bool_mem_t(), 1, 0)
                     );
                 }
             },
