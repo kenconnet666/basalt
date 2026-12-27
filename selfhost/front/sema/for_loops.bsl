@@ -66,7 +66,11 @@ fn over_map(b: *Body, f: *ast.For) ?*ast.For {
     const part = switch (view.name) { "values" => "value", "keys", "key_set", "keySet" => "key", else => "" };
     if ((!both and part.len == 0) or call.args.len != 0) return null;
     const t = path_type(b, view.base) ?? return null;
-    if (!is_map(b, t) or method_of_any(b, t, view.name)) return null; // 自己有的（ArrayHashMap.items）照平常的来
+    if (!is_map(b, t)) return null;
+    if (method_of_any(b, t, view.name)) { // 自己有的（ArrayHashMap.items）照平常的来；要分配器才抄得出来的（HashMap.keys(a)），这样写的还是要遍历
+        const own = method_of(b.x.c.w, t, view.name);
+        if (own == null or own.decl.params.len < 2) return null;
+    }
     if (f.captures.len > (if (both) 2 else 1)) return null;
     for c in f.captures { if (c.by_ref or c.destructure) return null; }
     const m = b.x.c.span_text(b.at(view.base.span));

@@ -139,6 +139,29 @@ pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d:
     return v;
 }
 
+/// v 连着里面的字符串、切片另存一份，都从 a 分配；放的时候 free(T, a, …)
+pub fn copy(T: type, a: mem.Allocator, v: T) T {
+    if (comptime #type_kind(T) == .slice) {
+        const out = mem.alloc(a, #elem(T), v.len);
+        for *x, y in out, v { x.* = copy(#elem(T), a, y); }
+        return out;
+    } else if (comptime #type_kind(T) == .optional) {
+        return if (v) |x| copy(#elem(T), a, x) else null;
+    } else if (comptime #type_kind(T) == .pointer) {
+        const out = mem.create(a, #elem(T));
+        out.* = copy(#elem(T), a, v.*);
+        return out;
+    } else if (comptime #type_kind(T) == .array) {
+        var out = v;
+        for *x in &out { x.* = copy(#elem(T), a, x.*); }
+        return out;
+    } else if (comptime #type_kind(T) == .struct_ and !is_list(T) and !is_map(T)) {
+        var out = v;
+        for f in #fields(T) { #field(out, f.name) = copy(f.type, a, #field(v, f.name)); }
+        return out;
+    } else return v;
+}
+
 // 放掉 parse 分配的字符串和切片
 @releases
 pub fn free(T: type, a: mem.Allocator, v: T) void {
@@ -780,7 +803,7 @@ fn value(T: type, p: *Parser) !T {
         for f, i in #fields(T), [0..) {
             if (!seen[i]) {
                 if (#has_default(T, f.name)) {
-                    #field(out, f.name) = f.default;
+                    #field(out, f.name) = copy(f.type, p.a, f.default); // 默认值里的文字也另存一份：free 不用分哪些是写死的
                 } else if (#type_kind(f.type) == .optional) {
                     #field(out, f.name) = null;
                 } else {
@@ -1508,6 +1531,15 @@ test const Tag = struct {
     pub fn parse(s: []const u8) !Tag { return if (s == "bad") error.bad else .{ .name = "read" }; }
     pub fn format(self: Tag, w: io.Writer, _: fmt.Spec) !void { return w.print($"<\"{self.name}\">"); }
 };
+
+test "没写的字段用默认值，里面的文字也是另存的：放得掉" {
+    const a = testing.allocator();
+    const Inner = struct { path: []const u8 = "/", tags: []const []const u8 = &.{ "a", "b" } };
+    const Config = struct { name: []const u8 = "demo", inner: Inner = .{}, note: ?[]const u8 = "n", n: u32 };
+    const c = try parse(Config, a, "{\"n\":3}");
+    defer free(Config, a, c);
+    try #expect(c.name == "demo" and c.inner.tags.len == 2 and c.inner.tags[1] == "b" and c.note.! == "n");
+}
 
 test "HashMap 是对象、Set 是数组：读进来放得干净，写出去照键排好；重复的键取最后一个" {
     const a = testing.allocator();

@@ -740,7 +740,10 @@ const std_modules = [_][2][]const u8{
     .{ "process", "std.io.process" }, .{ "net", "std.io.net" }, .{ "fs", "std.io.fs" }, .{ "sync", "std.thread.sync" },
     .{ "text", "std.core.text" }, .{ "ascii", "std.core.text.ascii" }, .{ "str", "std.core.str" },
     .{ "regex", "std.core.regex" }, .{ "base64", "std.core.base64" }, .{ "hash", "std.core.hash" },
-    .{ "json", "std.core.json" }, .{ "schema", "std.core.schema" }, .{ "bytes", "std.core.bytes" },
+    .{ "json", "std.core.json" },
+    .{ "csv", "std.core.csv" },
+    .{ "schema", "std.core.schema" },
+    .{ "bytes", "std.core.bytes" },
     .{ "num", "std.core.num" }, .{ "random", "std.core.random" }, .{ "simd", "std.core.simd" },
     .{ "decimal", "std.core.decimal" }, .{ "fixed", "std.core.fixed" }, .{ "atomic", "std.core.atomic" },
     .{ "collections", "std.core.collections" }, .{ "sort", "std.core.sort" }, .{ "slice", "std.core.slice" },
@@ -1749,6 +1752,18 @@ pub fn beside_type(c: *Checker, at: Span, t: *Type, name: []const u8) ?[]const u
     const prefix = m.src().prefix;
     const last = if (prefix.last_index_of(".")) |dot| prefix[dot + 1 ..] else prefix;
     return fmt.alloc_print(c.al(), $"{last}.{name}");
+}
+
+/// http.Server.listen(…)：类型上没有，写它时经过的那个模块里登记着这个叫法（http.serve 登记了 listen）
+pub fn beside_named(c: *Checker, base: *const ast.Node, name: []const u8) ?[]const u8 {
+    if (base.data != .field or base.data.field.base.data != .ident) return null;
+    const mod = base.data.field.base.data.ident;
+    for *s in c.symbols.items {
+        if (s.kind != .module or s.name != mod or s.unit == checker.no_unit) continue;
+        const own = exported_as(&c.w.mods[s.unit], name) ?? return null;
+        return fmt.alloc_print(c.al(), $"{mod}.{own}");
+    }
+    return null;
 }
 
 /// 接口的方法调错了个数（a.free(xs)：mem.Allocator 的 free 是底下的接口，收指针、大小、对齐）：声明这个接口的模块里

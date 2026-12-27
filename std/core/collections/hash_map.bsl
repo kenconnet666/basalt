@@ -166,6 +166,28 @@ pub const HashMap(K: type, V: type) = struct {
         return out;
     }
 
+    /// 键抄成一个切片，从 a 分配；次序不定，要排好的接着 xs.sort()
+    pub fn keys(self: *const Self, a: mem.Allocator) []K {
+        const out = mem.alloc(a, K, self.len());
+        var i: usize = 0;
+        for e in self.* {
+            out[i] = e.key;
+            i += 1;
+        }
+        return out;
+    }
+
+    /// 值抄成一个切片，和 keys 给的次序一样
+    pub fn values(self: *const Self, a: mem.Allocator) []V {
+        const out = mem.alloc(a, V, self.len());
+        var i: usize = 0;
+        for e in self.* {
+            out[i] = e.value;
+            i += 1;
+        }
+        return out;
+    }
+
     // 遍历（顺序不定）：while (it.next()) |e| …；遍历时增删会 panic
     pub fn iter(self: *const Self) MapIter(K, V) {
         return .{ .map = self, .version = self.version };

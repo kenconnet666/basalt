@@ -3,6 +3,7 @@
 import std.core.collections.{PriorityQueue};
 import std.core.mem;
 import std.heap;
+import std.http;
 import std.io;
 import std.thread;
 
@@ -50,4 +51,11 @@ pub fn main() !void {
     _ = Least(Item).init(|p, r| => p.dist < r.dist);
     _ = Least(Item).init();
     _ = n;
+    _ = http.Server.listen(a, 80); // #error(S012): it's a function of its module, 'http.serve(…)'
+    var ready = thread.Event{}; // #error(S012): 'import std.thread.sync;', then 'sync.Event'
+    seen(|| => { ready.set(); }); // 类型已经错了的变量：闭包里用到不再报，也不能崩
+}
+
+fn seen(f: Fn() void) void {
+    f();
 }

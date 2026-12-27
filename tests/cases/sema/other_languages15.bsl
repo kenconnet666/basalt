@@ -19,7 +19,7 @@ fn lists(a: mem.Allocator) void {
 fn maps(a: mem.Allocator) void {
     var m = HashMap([]const u8, i32){};
     defer m.deinit(a);
-    const keys = m.keys(); // #error(S012): HashMap([]const u8, i32) has no method 'keys': a map is looped over with 'for e in m { … e.key … e.value … }'
+    const keys = m.keys(); // #error(S010): 'HashMap([]const u8, i32).keys' takes 1 argument, got 0: its parameters are (a)
     const n = m.getOrDefault("a", 0); // #error(S012): HashMap([]const u8, i32) has no method 'getOrDefault': a default for a missing key is written 'm.get(key) ?? other'
     _ = .{ keys, n };
 }

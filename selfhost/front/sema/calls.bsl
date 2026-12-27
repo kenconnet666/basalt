@@ -427,7 +427,8 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 else fmt.alloc_print(b.al(), $"fmt.parse_float({ty}, {arg})");
             rep(b, "S012", f.name_span, $"{ty} has no function '{f.name}': write 'try {new}' (import std.core.fmt)");
             if (c.args.len == 1) cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
-        } else if (spelling.beside_type(b.x.c, b.at(f.name_span), t, f.name)) |own| { // Regex.compile(…)：是它那个模块的函数
+        } else if (spelling.beside_type(b.x.c, b.at(f.name_span), t, f.name)
+                ?? spelling.beside_named(b.x.c, f.base, f.name)) |own| { // Regex.compile(…)、http.Server.listen(…)：是它那个模块的函数
             rep(
                 b, "S012", f.name_span,
                 $"{tname(b, t)} has no function '{f.name}': it's a function of its module, '{own}(…)'"
@@ -1752,6 +1753,10 @@ pub fn outer_local(b: *Body, name: []const u8, span: ast.Span) ?*hir.Expr {
 pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     if (owns(b, l) or b.frame == null) return local_ref(b, l, span);
     code_index.index_captured(b, span, l); // 经上下文拿的：结果不是 .local，登记时认不出，这里按原来的变量登记
+    if (is_err(l.ty)) { // 声明它的那句已经报过错：没有类型，抓不了
+        l.used = true;
+        return error_expr(b, span);
+    }
     const fr = b.frame;
     const ctx = fr.ctx;
     if (ctx == null) {
