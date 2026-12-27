@@ -8,7 +8,9 @@
 *//
 
 import std.core.io;
-import .index.{write_int, write_uint, write_int_wide, write_uint_wide};
+import .index.{
+    Spec, write_bool, write_f32, write_f64, write_float, write_int, write_uint, write_int_wide, write_uint_wide
+};
 
 pub fn write_debug(w: io.Writer, v: *const $T) !void {
     const kind = #type_kind(T);
@@ -55,6 +57,29 @@ pub fn write_debug(w: io.Writer, v: *const $T) !void {
     } else {
         try w.write(#type_name(T));
     }
+}
+
+/// {v}、{v:.2}：v 是向量，或者写了格式的一串数（数组、切片）——[1.00, 2.50]，每个数都照 spec 写
+pub fn write_numbers(w: io.Writer, v: $T, spec: Spec) !void {
+    if (comptime #type_kind(T) == .vector) return write_numbers(w, lanes_of(v), spec);
+    try w.write("[");
+    for x, i in v, [0..) {
+        if (i > 0) try w.write(", ");
+        const E = #TypeOf(x);
+        if (E == f32) try write_f32(w, x, spec)
+        else if (E == f64) try write_f64(w, x, spec)
+        else if (E == bool) try write_bool(w, x, spec)
+        else if (#type_kind(E) == .float) try write_float(w, x, spec)
+        else if (#bits(E) > 64) {
+            if (#is_signed(E)) try write_int_wide(w, x, spec) else try write_uint_wide(w, x, spec);
+        } else if (#is_signed(E)) try write_int(w, x, spec)
+        else try write_uint(w, x, spec);
+    }
+    try w.write("]");
+}
+
+fn lanes_of(v: #Vector($N, $E)) [N]E {
+    return v as [N]E;
 }
 
 // 位标志：选了哪几位，照字面量写（.{ .bold, .italic }）；一位没选是 .{}

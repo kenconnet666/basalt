@@ -10,24 +10,24 @@
 
 import .decimal;
 
-// 夹在 [lo, hi] 里
+// 夹在 [lo, hi] 里。这几个（clamp、abs、min、max）也收向量，逐个分量做
 pub fn clamp(x: $T, lo: T, hi: T) T {
-    numeric(T);
+    per_lane(T);
     return #min(#max(x, lo), hi);
 }
 
 pub fn abs(x: $T) T {
-    numeric(T);
+    per_lane(T);
     return #abs(x);
 }
 
 pub fn min(x: $T, y: T) T {
-    numeric(T);
+    per_lane(T);
     return #min(x, y);
 }
 
 pub fn max(x: $T, y: T) T {
-    numeric(T);
+    per_lane(T);
     return #max(x, y);
 }
 
@@ -214,6 +214,10 @@ fn integer(T: type) void {
 fn numeric(T: type) void {
     if (comptime (#type_kind(T) != .int and #type_kind(T) != .float and !decimal.is_decimal(T)))
         #compile_error("number methods take an integer, a float or a decimal");
+}
+
+fn per_lane(T: type) void {
+    if (#type_kind(T) != .vector) numeric(T);
 }
 
 fn unsigned(T: type) void {

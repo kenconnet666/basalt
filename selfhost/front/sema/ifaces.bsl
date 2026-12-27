@@ -444,6 +444,15 @@ const FmtSpec = struct {
     debug: bool = false, // ?：照字面量的样子写（std.core.fmt.debug）
 };
 
+// 直接写在洞里的向量，写了格式的一串数（{xs:.2}）：里面一个数的类型。没写格式的数组、切片不算：打整串要写 ':?'
+fn numbers_in(t: *Type, ps: *const FmtSpec) ?*Type {
+    if (ps.debug or ps.radix == 'c') return null;
+    if (t.data is .vector v) return if (v.rows == 0) v.elem else null;
+    const elem = if (t.data is .array x) x.elem else if (t.data is .slice s) s.elem else return null;
+    const plain = ps.width == 0 and ps.precision < 0 and ps.radix == 0 and !ps.plus and !ps.zero;
+    return if (!plain and !types.is_string(t) and (elem.is_int() or elem.is_float())) elem else null;
+}
+
 pub fn parse_spec(b: *Body, s: []const u8, at: ast.Span) ?FmtSpec {
     var out = FmtSpec{};
     if (s == "?") return .{ .debug = true };
@@ -871,7 +880,8 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         named_ready(b.x.c.w, t);
         custom = method_of(b.x.c.w, t, "format") != null;
     }
-    if (!custom and !spec_fits(hb, t, ps, at)) return;
+    const each = if (custom) null else numbers_in(t, &ps); // {v}、{v:.2}：向量、一串数，格式管里面每一个
+    if (!custom and !spec_fits(hb, each ?? t, ps, at)) return;
     if (t.data == .untyped_int and ps.radix == 'c') v = coerce(b, v, tt.int_t(32, false, false));
     if (v.ty.data == .untyped_int)
         v = coerce(
@@ -920,6 +930,10 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     } else if (types.is_string(t)) {
         name = "write_str";
         arg_t = tt.slice(tt.u8_t(), true);
+    }
+    if (each != null) {
+        name = "write_numbers";
+        module = "std.core.fmt.debug";
     }
     const spec = spec_value(hb, ps, at);
     if (is_err(spec.ty)) return;

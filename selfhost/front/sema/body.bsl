@@ -1885,6 +1885,8 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         }
     } else if (v.name.len != 0) { // 名字都没读出来的（const defer = …）：语法错已经报了
         rep(b, "S019", v.name_span, $"a local needs an initial value (write '= undefined' to leave it uninitialized)");
+        if (v.ty) |x|
+            b.x.c.guess("write '= undefined'", b.at(.{ .begin = x.span.end, .end = x.span.end }), " = undefined");
     }
     var ty = t ?? b.tt().error_t;
     if (ty.data == .void_ or ty.data == .noreturn) {
@@ -2066,6 +2068,11 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             }
             constant_target(b, lhs, a.lhs.span);
         }
+    }
+    // 左边报过错：右边要靠它定类型的（.{ … }、.名字、各支是字面量的 switch）别再报一条“没有类型”
+    if (is_err(lhs.ty) and a.rhs.data in .{ .switch_expr, .if_expr, .anon_init, .enum_lit, .lambda }) {
+        shadow_expr(b, a.rhs);
+        return null;
     }
     if (b.masks.items.len > 0 and !is_err(lhs.ty)) return masked_assign(b, n, a, lhs);
     if (a.op == .eq) {

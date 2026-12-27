@@ -1452,6 +1452,14 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (k == .plus_plus) return concat(b, n, bin);
     if (k == .pipe_gt) return pipe(b, n, bin, expected);
     if (k == .star_star) return power(b, n, bin, expected);
+    if (bin.rhs.data is .as_expr a) if (enum_cast(b, a.ty)) { // i % 3 as Color：as 先结合，成了 i % (3 as Color)
+        const all = b.x.c.span_text(b.at(bin.lhs.span.to(a.value.span)));
+        const new = fmt.alloc_print(b.al(), $"({all}) as {n_text(b, a.ty.span)}");
+        rep(b, "S002", bin.rhs.span, $"'as' binds tighter than '{tok_text(k)}': write '{new}'");
+        b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+        shadow_expr(b, bin.lhs);
+        return error_expr(b, n.span);
+    };
     const op = arith_op(k);
     if (op == null) return symbol_binary(b, n, bin); // 比较、逻辑、移位、++、?? 上面都处理了，剩下的是算术和新符号
     const hint: ?*Type = if (expected != null) (if (expected.is_int()
@@ -2675,18 +2683,42 @@ fn braces_without_dollar(b: *Body, n: *ast.Node, s: []const u8) void {
         while (close < s.len and (ascii.is_alnum(s[close]) or s[close] == '_' or s[close] == '.')) close += 1;
         if (close < s.len and s[close] == ':')
             while (close < s.len and s[close] != '}' and s[close] != ' ' and s[close] != '{') close += 1;
+        const calls = s[end..].starts_with("("); // {max_speed(balls)}：到配上的右括号
+        if (calls) {
+            var depth: usize = 0;
+            while (close < s.len) : (close += 1) {
+                if (s[close] == '(') depth += 1;
+                if (s[close] != ')') continue;
+                depth -= 1;
+                if (depth == 0) break;
+            }
+            close += 1;
+        }
         if (close >= s.len or s[close] != '}' or s[close - 1] == '.') continue;
-        const local = b.find_local(name) ?? continue;
-        local.used = true; // 补上 $ 就用到它了：不再报“没用到”（两条的改法会撞）
+        var what: []const u8 = "variable";
+        if (b.find_local(name)) |l| l.used = true // 补上 $ 就用到它了：不再报“没用到”（两条的改法会撞）
+        else {
+            const sym = lookup(b.x.c, name, b.at(n.span)) ?? continue;
+            what = if (calls and sym.kind == .fn_) "function"
+                else if (!calls and sym.kind == .global) "constant"
+                else continue;
+        }
         warn(
             b, "S118", n.span,
-            $"this text has '{{{s[from..close]}}}' in it, and '{name}' is a variable here: without a '$' in front it's printed as written (the value goes in with $\"…\")"
+            $"this text has '{{{s[from..close]}}}' in it, and '{name}' is a {what} here: without a '$' in front it's printed as written (the value goes in with $\"…\")"
         );
         const at = b.at(n.span);
         if (b.x.c.span_text(at).starts_with("\""))
             b.x.c.fix("put a '$' in front", .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, "$");
         return;
     }
+}
+
+// 类型的位置上写着的是个枚举（不是位标志：那个能和数一起做位运算）
+fn enum_cast(b: *Body, ty: *ast.Node) bool {
+    if (ty.data != .ident and ty.data != .field) return false;
+    const t = as_type_name(b.ctx(), ty) ?? return false;
+    return t.data == .enum_ and !t.data.enum_.flags;
 }
 
 // 方法里的 this、直接写的字段名（别的语言里 this 可以省）：这里接收者是参数 self，字段经它取。是的话报一条、给 true
@@ -3290,8 +3322,18 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     interface_fix(b, e, to);
     address_fix(b, e, to);
     first_item_fix(b, e, to);
+    if (e.ty.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) {
+        const new = fmt.alloc_print(b.al(), $"#splat({text_of(b, e)})");
+        b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+    }
     if (as_function(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 这个值在源码里怎么写的（报错里引用）；太长、分几行的是空的
+fn text_of(b: *Body, e: *const hir.Expr) []const u8 {
+    const text = b.x.c.span_text(e.span);
+    return if (text.len <= 40 and text.index_of("\n") == null) text else "";
 }
 
 // 要联合、给了一个数或者一段文字（.gap = 8）：装得下它的变体写出来，最多三个；没有是空的
@@ -3478,6 +3520,8 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
     if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
     if (from.is_numeric() and to.is_numeric()) return " (convert with 'as')";
+    if (from.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) // num.clamp(p, 0, hi)
+        return fmt.alloc_print(b.al(), $" (the same in every lane is '#splat({text_of(b, e)})')");
     if (from.is_numeric() and to.data == .struct_) return made_from(b, to); // thread.sleep(10)
     if (to.data == .array and from.data == .slice and to.data.array.elem == from.data.slice.elem) // .magic = bytes[0..4]
         return fmt.alloc_print(

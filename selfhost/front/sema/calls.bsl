@@ -133,7 +133,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             if (s.kind == .type) {
                 // Size(1, 2)（别的语言里的构造）：个数和字段对得上的说出配上字段名的样子，带改法
                 const t = as_type_name(b.ctx(), c.callee);
-                const inner = if (t) |x| by_field_name(b, x, c.args) else null;
+                const inner = if (t) |x| (if (x.data == .vector) in_order(b, c.args) else by_field_name(b, x, c.args))
+                    else null;
                 if (t != null and t.data == .enum_ and c.args.len == 1) { // Color(1)：数变成枚举写 as
                     const arg = b.x.c.span_text(b.at(c.args[0].span));
                     const new = fmt.alloc_print(b.al(), $"{arg} as {name}");
@@ -645,6 +646,13 @@ fn names_type(b: *Body, n: *ast.Node) bool {
         .ident, .field, .call => as_type_name(b.ctx(), n) != null,
         else => false,
     };
+}
+
+// 实参照写的次序排开：Vec2(x, y) → Vec2{ x, y }
+fn in_order(b: *Body, args: []const *ast.Node) ?[]const u8 {
+    if (args.len == 0) return null;
+    const c = b.x.c;
+    return c.span_text(b.at(args[0].span.to(args[^1].span)));
 }
 
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
@@ -2395,6 +2403,12 @@ pub fn paste_call(
                         .{ .unit = at.unit, .begin = at.begin, .end = at.begin },
                         "try "
                     );
+                } else if (v.ty.data == .array and types.is_string(tt.slice(v.ty.data.array.elem, true))) { // [40]u8
+                    rep(
+                        b, "S002", a.span,
+                        $"this takes a string or an interpolated string, found {tname(b, v.ty)}: as text it's a slice of it, '{n_text(b, a.span)}[0..]'"
+                    );
+                    fix(b, "write '[0..]'", .{ .begin = a.span.end, .end = a.span.end }, "[0..]");
                 } else {
                     rep(b, "S002", a.span, $"this takes a string or an interpolated string, found {tname(b, v.ty)}");
                 }

@@ -299,6 +299,11 @@ pub fn zig_cast(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, want: ?*Type) *hir.
 
 fn cast_to(b: *Body, whole: ast.Span, bc: ast.BuiltinCall, want: ?*Type, shown: []const u8) *hir.Expr {
     const word = fmt.alloc_print(b.al(), $"{bc.name}(x)");
+    if (bc.args.len == 2 and as_type_name(b.ctx(), bc.args[0]) != null) { // 老写法 @intFromFloat(usize, x)：类型写在前面
+        const t = resolve_type(b.ctx(), bc.args[0]);
+        const only = ast.BuiltinCall{ .name = bc.name, .args = bc.args[1..] };
+        return cast_to(b, whole, only, t, n_text(b, bc.args[0].span));
+    }
     if (bc.args.len != 1) {
         rep(b, "S001", whole, $"'{word}' is written 'x as T' here");
         return error_expr(b, whole);
