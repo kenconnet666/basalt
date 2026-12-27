@@ -1475,6 +1475,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         else null)
         else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
+    if (bin.lhs.data == .anon_init) return literal_first(b, n, bin, op, opname, expected);
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
     if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
     if (x.ty.data == .vector)
@@ -1535,6 +1536,22 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
 fn operand_hint(n: *ast.Node, hint: ?*Type) ?*Type {
     const t = hint ?? return null;
     return if (t.is_float() and literal_tree(n)) null else t;
+}
+
+// .{ 1, 2, 3 } + v：字面量写在左边的照右边认；右边是个数的（.{ 1, 2, 3 } * k）照外面要的向量认
+fn literal_first(
+    b: *Body, n: *ast.Node, bin: ast.Binary, op: hir.BinOp, opname: []const u8, expected: ?*Type
+) *hir.Expr {
+    const want = if (expected) |t| (if (t.data == .vector) t else null) else null;
+    const y = check(b, bin.rhs, if (want) |t| beside_vector(b, bin.rhs, t) else null);
+    const own = op_type(y.ty, &.{opname}) != null;
+    const like = if (y.ty.data == .vector or own) y.ty else want;
+    const x = check(b, bin.lhs, like);
+    if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, n.span);
+    if (own) return op_binary(b, opname, x, null, y, n.span, bin.op_span);
+    if (x.ty.data == .vector) return vector_binary(b, op, x, y, n.span, bin.op_span);
+    _ = arith_ok(b, op, x.ty, bin.op_span);
+    return error_expr(b, n.span);
 }
 
 // 向量的另一边要什么类型：多半照向量（v * .{ 1, 2, 3 } 要它），有一支看得出是数的 if（v * (if (c) shade(p) else 1.0)）要一个分量的，

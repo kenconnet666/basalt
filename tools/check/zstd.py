@@ -39,13 +39,13 @@ pub fn main() !void {
 }
 
 fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) !void {
-    const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt") catch |err| return err) catch |err| return err;
+    const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt")) catch |err| return err;
     var start: usize = 0;
     for ch, i in list, [0..) {
         if (ch != '\n') continue;
         const name = list[start..i];
         start = i + 1;
-        const z = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/{name}.zst") catch |err| return err) catch |err| return err;
+        const z = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/{name}.zst")) catch |err| return err;
         if (name == "bench") {
             const t0 = time.Instant.now();
             var size: usize = 0;

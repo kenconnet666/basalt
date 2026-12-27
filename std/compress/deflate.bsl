@@ -8,7 +8,8 @@
     try c.writer().print($"…");
     try c.finish();
 
-做法照 zlib（自己写的）：哈希链找匹配（窗口 32 KiB，级别 1～3 贪心、4～9 惰性求值，各级的参数同 zlib 的表）；
+做法照 zlib、找匹配照 libdeflate（自己写的）：四个字节一样的串成链、走几步挑最长的，只有三个字节一样的另记最近的那一个
+（窗口 32 KiB，级别 1～3 贪心、4～9 惰性求值，各级的参数同 zlib 的表）；
 符号攒满一块（16K 个）出一块：动态码、固定码、不压缩三种算出位数挑最短的；码长限到 15 位（码长的码 7 位）用 miniz 的调整法。
 级别 0 只出不压缩的块。
 *//
@@ -17,6 +18,7 @@ import std.io;
 import std.core.mem;
 import std.core.hash;
 import std.core.collections.{RawList};
+import std.thread.tasks.{parallel_for, Pool};
 import .format.{
     Container, window_len, min_match, max_match, end_of_block, length_base, length_extra, dist_base, dist_extra,
     precode_order, fixed_litlen_lens
@@ -25,6 +27,7 @@ import .format.{
 pub const Options = struct {
     level: u8 = 6, // 0（不压缩）～ 9（最慢、最小）
     container: Container = .raw,
+    pool: ?*Pool = null, // compress 用：大的切成几段一起压。每段带着前一段最后的 32 KiB 当历史，只大千分之一左右
 };
 
 // 各级的参数（同 zlib 的 configuration_table）：比这个长就少找一些、比这个短才试下一个位置更好、找到这么长就停、链最多走几步
@@ -48,8 +51,8 @@ const half: u16 = 32768; // 滑窗时位置减掉的
 const min_lookahead: usize = max_match + min_match + 1; // 找匹配要往后看这么多
 const max_dist: usize = window_len - min_lookahead; // 再远的不找（滑窗以后还在窗口里）
 const win_cap: usize = 2 * window_len;
-const hash_bits: u32 = 15;
-const hash_size: usize = 1 << 15;
+const hash_bits: u32 = 16;
+const near_bits: u32 = 15; // 三个字节的那张
 const too_far: usize = 4096; // 长 3 的匹配比这还远就不如字面量
 const max_syms: usize = 16384 - 1; // 一块最多这么多个符号
 const pending_cap: usize = 64 * 1024;
@@ -78,6 +81,16 @@ fn dist_code(d: u32) u32 {
     return 2 * n + ((d >> ((n - 1) as u5)) & 1);
 }
 
+// 从头起有几个字节一样，最多数到 most（会往后多读几个）
+fn same(x: [*]const u8, y: [*]const u8, most: u32) u32 {
+    var n: u32 = 0;
+    while (n < most) : (n += 8) {
+        const d = mem.read(u64, x + n, .little) ^ mem.read(u64, y + n, .little); // 按小端：第一个不同的字节在低位
+        if (d != 0) return #min(n + (#ctz(d) / 8) as u32, most);
+    }
+    return most;
+}
+
 pub const Compressor = struct {
     a: mem.Allocator,
     dst: io.Writer,
@@ -93,7 +106,8 @@ pub const Compressor = struct {
     strstart: usize = 0,
     lookahead: usize = 0,
     block_start: i64 = 0, // 这一块的输入从窗口里这一位开始（滑窗以后可能是负的：不能出不压缩的块了）
-    head: []u16, // 哈希 → 最近的位置（0 是没有）
+    head: []u16, // 四个字节的哈希 → 最近的位置（0 是没有）
+    near: []u16, // 三个字节的哈希 → 最近的位置，不串链
     prev: []u16, // 位置 → 同一个哈希的前一个位置
     // 惰性求值的状态
     match_len: u32 = min_match - 1,
@@ -113,24 +127,36 @@ pub const Compressor = struct {
     pub fn init(a: mem.Allocator, dst: io.Writer, opts: Options) Compressor {
         const level = #min(opts.level, 9);
         const win = mem.alloc(a, u8, win_cap + win_slack); // 找匹配时会读过头（见 win_slack）
-        const head = mem.alloc(a, u16, hash_size);
+        const head = mem.alloc(a, u16, (1 as usize) << hash_bits);
+        const near = mem.alloc(a, u16, (1 as usize) << near_bits);
         const prev = mem.alloc(a, u16, window_len);
         const syms = mem.alloc(a, u32, max_syms + 1);
         const pending = mem.alloc(a, u8, pending_cap);
-        for *h in head { h.* = 0; }
+        for t in [_][]u16{ head, near } { for *p in t { p.* = 0; } }
         mem.set(win, 0);
         return .{
             .a, .dst, .level, .cfg = configs[level], .container = opts.container,
-            .check = if (opts.container == .zlib) 1 else 0, .win, .head, .prev, .syms, .pending,
+            .check = if (opts.container == .zlib) 1 else 0, .win, .head, .near, .prev, .syms, .pending,
         };
     }
 
     pub fn deinit(self: *Compressor) void {
         mem.free(self.a, self.win);
         mem.free(self.a, self.head);
+        mem.free(self.a, self.near);
         mem.free(self.a, self.prev);
         mem.free(self.a, self.syms);
         mem.free(self.a, self.pending);
+    }
+
+    // 先给一段历史（前面已经出现过的，只看最后 32 KiB）：不写出去，后面的可以往回指。只能在第一次写之前
+    fn prime(self: *Compressor, past: []const u8) void {
+        const n = #min(past.len, window_len);
+        mem.copy(self.win[0..n], past[past.len - n ..]);
+        self.strstart = n;
+        self.block_start = n as i64;
+        if (self.level == 0) return;
+        for i in [0 .. n -| 3) { _ = self.insert(i); }
     }
 
     // 当 io.Writer 用
@@ -178,6 +204,14 @@ pub const Compressor = struct {
         try self.process(true);
         try self.flush_block(true);
         self.align_byte();
+        try self.trailer();
+        try self.drain();
+        try self.dst.flush();
+        self.finished = true;
+    }
+
+    // 容器的尾：校验和、原来多长
+    fn trailer(self: *Compressor) !void {
         switch (self.container) {
             .raw => {},
             .zlib => {
@@ -188,9 +222,6 @@ pub const Compressor = struct {
                 try self.put(#trunc(u32, self.total_in), 32);
             },
         }
-        try self.drain();
-        try self.dst.flush();
-        self.finished = true;
     }
 
     // 容器的头（第一次写的时候）
@@ -227,57 +258,58 @@ pub const Compressor = struct {
         self.strstart -= window_len;
         self.match_start -|= window_len;
         self.block_start -= window_len as i64;
-        for *h in self.head { h.* = if (h.* >= half) h.* - half else 0; }
-        for *p in self.prev { p.* = if (p.* >= half) p.* - half else 0; }
+        for t in [_][]u16{ self.head, self.near, self.prev } { for *p in t { p.* -|= half; } }
     }
 
-    fn hash_at(self: *const Compressor, p: usize) usize {
-        const w = mem.read(u32, self.win.ptr + p, .little) & 0xffffff; // 前 3 个字节
-        return ((w *% 0x9e3779b1) >> (32 - hash_bits)) as usize;
+    // 同一个开头的前一个位置（0 是没有）：四个字节一样的那条链的头，三个字节一样的最近一个
+    const Seen = struct { chain: usize, near: usize };
+
+    // 把位置 p 记进两张表，返回原来记着的
+    fn insert(self: *Compressor, p: usize) Seen {
+        const w = mem.read(u32, self.win.ptr + p, .little);
+        const h = &self.head[((w *% 0x9e3779b1) >> (32 - hash_bits)) as usize];
+        const n = &self.near[(((w << 8) *% 0x9e3779b1) >> (32 - near_bits)) as usize];
+        const seen = Seen{ .chain = h.*, .near = n.* };
+        self.prev[p & wmask] = h.*;
+        h.* = p as u16;
+        n.* = p as u16;
+        return seen;
     }
 
-    // 把位置 p 插进它的哈希链，返回链上前一个位置（0 是没有）
-    fn insert(self: *Compressor, p: usize) usize {
-        const h = self.hash_at(p);
-        const before = self.head[h];
-        self.prev[p & wmask] = before;
-        self.head[h] = p as u16;
-        return before;
-    }
-
-    // 从 cur 起沿链找最长的匹配（比 best 长才算）：长度，起点放在 match_start
-    fn longest(self: *Compressor, cur_in: usize, best_in: u32) u32 {
-        var cur = cur_in;
-        var best = best_in;
-        var chain = self.cfg.chain;
-        if (best >= self.cfg.good) chain >>= 2;
+    // 找比 best 长的匹配里最长的：长度，起点放在 match_start。先看三个字节一样的那个（远的不如字面量），再沿链走。
+    // 走一步先比四个字节：比当前最好的长一个的那个匹配，末尾这四个一定一样，绝大多数在这里就跳过了
+    fn longest(self: *Compressor, seen: Seen, best_in: u32) u32 {
+        const s = self.strstart;
+        const w: [*]const u8 = self.win.ptr;
+        const prev: [*]const u16 = self.prev.ptr;
         const nice = #min(self.cfg.nice, self.lookahead as u32);
         const most = #min(max_match, self.lookahead as u32);
-        const limit = if (self.strstart > max_dist) self.strstart - max_dist else 0;
-        const w: [*]const u8 = self.win.ptr;
-        const s = self.strstart;
-        while (true) {
-            // 先看最后一个字节：比当前最好的长不了的跳过
-            if (w[cur + best] == w[s + best] and w[cur] == w[s] and w[cur + 1] == w[s + 1]) {
-                var len: u32 = 0;
-                while (len < most) {
-                    const x = mem.read(u64, w + cur + len, .little) ^ mem.read(u64, w + s + len, .little); // 按小端：第一个不同的字节在低位
-                    if (x != 0) {
-                        len += (#ctz(x) / 8) as u32;
-                        break;
-                    }
-                    len += 8;
-                }
-                if (len > most) len = most;
+        const limit = if (s > max_dist) s - max_dist else 0;
+        var best = best_in;
+        if (best < min_match and seen.near != 0 and s - seen.near <= too_far) {
+            const len = same(w + seen.near, w + s, most);
+            if (len >= min_match) {
+                self.match_start = seen.near;
+                best = len;
+                if (len >= nice) return best;
+            }
+        }
+        var chain = if (best_in >= self.cfg.good) self.cfg.chain >> 2 else self.cfg.chain;
+        var cur = seen.chain;
+        var from = (best -| 3) as usize; // 比哪四个：到第 best 个为止
+        var tail = mem.read(u32, w + s + from, .little);
+        while (cur > limit and chain != 0) : (chain -= 1) {
+            if (mem.read(u32, w + cur + from, .little) == tail) {
+                const len = same(w + cur, w + s, most);
                 if (len > best) {
                     self.match_start = cur;
                     best = len;
                     if (len >= nice) break;
+                    from = (best -| 3) as usize;
+                    tail = mem.read(u32, w + s + from, .little);
                 }
             }
-            cur = self.prev[cur & wmask];
-            chain -= 1;
-            if (cur <= limit or chain == 0) break;
+            cur = prev[cur & wmask];
         }
         return best;
     }
@@ -301,10 +333,8 @@ pub const Compressor = struct {
             if (self.lookahead < min_lookahead) {
                 if (!all or self.lookahead == 0) return;
             }
-            var head: usize = 0;
-            if (self.lookahead >= min_match) head = self.insert(self.strstart);
-            var len: u32 = 0;
-            if (head != 0 and self.strstart - head <= max_dist) len = self.longest(head, min_match - 1);
+            const seen = if (self.lookahead >= min_match) self.insert(self.strstart) else Seen{ .chain = 0, .near = 0 };
+            const len = self.longest(seen, min_match - 1);
             var full = false;
             if (len >= min_match) {
                 full = self.tally_match((self.strstart - self.match_start) as u32, len);
@@ -333,16 +363,11 @@ pub const Compressor = struct {
             if (self.lookahead < min_lookahead) {
                 if (!all or self.lookahead == 0) break;
             }
-            var head: usize = 0;
-            if (self.lookahead >= min_match) head = self.insert(self.strstart);
+            const seen = if (self.lookahead >= min_match) self.insert(self.strstart) else Seen{ .chain = 0, .near = 0 };
             const prev_len = self.match_len;
             const prev_start = self.match_start;
             self.match_len = min_match - 1;
-            if (head != 0 and prev_len < self.cfg.lazy and self.strstart - head <= max_dist) {
-                self.match_len = self.longest(head, prev_len);
-                if (self.match_len == min_match and self.strstart - self.match_start > too_far)
-                    self.match_len = min_match - 1;
-            }
+            if (prev_len < self.cfg.lazy) self.match_len = self.longest(seen, prev_len);
             if (prev_len >= min_match and self.match_len <= prev_len) {
                 // 前一个位置的匹配更好：用它，它覆盖的位置都插进链
                 const max_insert = self.strstart + self.lookahead - min_match;
@@ -733,8 +758,11 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
     }
 }
 
-// 一次压完：结果从 a 分配
+const piece: usize = 256 * 1024; // 并行时一段多大
+
+/// 一次压完：结果从 a 分配。给了 pool、有两段以上的分段一起压，解出来一样
 pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
+    if (opts.pool) |pool| { if (data.len >= 2 * piece) return compress_on(pool, a, data, opts); }
     var out: RawList(u8) = .{};
     errdefer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
@@ -745,10 +773,69 @@ pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
     return out.to_owned_slice(a);
 }
 
+// 分段压：每段是一截不带容器的流，前面的几段用 flush 收在字节边界上，首尾相接就是一条完整的
+fn compress_on(pool: *Pool, a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
+    const parts = mem.try_alloc(a, RawList(u8), data.len.div_ceil(piece)) catch return error.out_of_memory;
+    defer mem.free(a, parts);
+    for *p in parts { p.* = .{}; }
+    defer { for *p in parts { p.deinit(a); } }
+    var failed: u32 = 0;
+    parallel_for(pool, parts.len + 1, .{}, |r| => {
+        for i in [r.start..r.end) {
+            if (i == parts.len) continue;
+            const from = i * piece;
+            var w = io.ListWriter{ .list = &parts[i], .a };
+            var c = Compressor.init(a, w.writer(), .{ .level = opts.level });
+            defer c.deinit();
+            c.prime(data[0..from]);
+            const last = i + 1 == parts.len;
+            c.write(data[from..#min(from + piece, data.len)]) catch { #atomic_store(&failed, 1, .relaxed); };
+            (if (last) c.finish() else c.flush()) catch { #atomic_store(&failed, 1, .relaxed); };
+        }
+    });
+    if (failed != 0) return error.out_of_memory;
+    // 容器的头和尾：借一个不写内容的 Compressor
+    var out: RawList(u8) = .{};
+    errdefer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    var c = Compressor.init(a, w.writer(), opts);
+    defer c.deinit();
+    c.start() catch return error.out_of_memory;
+    c.drain() catch return error.out_of_memory;
+    for *p in parts { out.append_slice(a, p.items); }
+    c.check = switch (opts.container) {
+        .raw => 0, .zlib => hash.adler32_update(1, data), .gzip => hash.crc32_update(0, data)
+    };
+    c.total_in = data.len;
+    c.trailer() catch return error.out_of_memory;
+    c.drain() catch return error.out_of_memory;
+    return out.to_owned_slice(a);
+}
+
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
 import .inflate.{decompress, Decompressor};
+
+test "分段并行压的解出来一样，只大一点点" {
+    const a = testing.allocator();
+    const pool = try Pool.init(a, .{ .threads = 4 });
+    defer pool.deinit();
+    const data = words(a, 3 * piece + 12345, 7);
+    defer mem.free(a, data);
+    for container in [_]Container{ .raw, .zlib, .gzip } {
+        for level in [_]u8{ 0, 1, 6 } {
+            const one = try compress(a, data, .{ .level, .container });
+            defer mem.free(a, one);
+            const many = try compress(a, data, .{ .level, .container, .pool });
+            defer mem.free(a, many);
+            const back = try decompress(a, many, container);
+            defer mem.free(a, back);
+            try #expect(back == data);
+            try #expect(many.len < one.len + one.len / 50 + 64);
+        }
+    }
+}
 
 // 像文字的数据：小词表里按 LCG 挑词（重复多、远近都有），n 个字节
 fn words(a: mem.Allocator, n: usize, seed: u64) []u8 {

@@ -10,10 +10,12 @@ pub fn order_of(b: *Body, n: *ast.Node, builtin_name: []const u8) ?u8 {
     for field, i in #fields(Order), [0..) {
         if (field.name == nm) return i as u8;
     }
+    const llvm = nm == "monotonic" or nm == "unordered"; // LLVM、Zig 的叫法
     rep(
         b, "S002", n.span,
-        $"a memory order is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst (known at compile time)"
+        $"a memory order is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst (known at compile time){if (llvm) "; '.monotonic' is .relaxed here" else ""}"
     );
+    if (llvm) b.x.c.fix("write '.relaxed'", b.at(n.span), ".relaxed");
     return null;
 }
 

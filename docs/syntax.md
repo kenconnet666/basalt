@@ -795,7 +795,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 |---|---|
 | `#Vector(8, f32)` | `<8 x float>`（等价的 C 是 `float __attribute__((ext_vector_type(8)))`）；大小、对齐同 LLVM（`#Vector(3, f32)` 占 16、按 16 对齐）；分量是整数、浮点或 bool，1～256 个 |
 | `const F8 = #Vector(8, f32);`、`F8{ 1, 2, … }`、`#Vector(4, i32){ … }`、`.{ … }` | 类型的别名、按位置初始化（常量的是常量向量，别的是一串 `insertelement`） |
-| `a * b + c`、`v * 2.0`、`2.0 * v`、`v +% w`、`v << 3`、`-v`、`v += w` | 逐个分量的 `fmul` / `fadd` / `add` / `shl`……（另一边是标量时广播）；规则和标量一样：整数 `+ - *` debug 档查溢出（哪个分量溢出都停）、除以 0 都查；移位的位数是和分量一样宽的无符号数（或这样的向量） |
+| `a * b + c`、`v * 2.0`、`2.0 * v`、`v +% w`、`v << 3`、`-v`、`v += w` | 逐个分量的 `fmul` / `fadd` / `add` / `shl`……（另一边是标量时广播；字面量写在哪一边都行：`v + .{ 1, 0, 0 }`、`.{ 1, 0, 0 } + v`，照另一边认类型）；规则和标量一样：整数 `+ - *` debug 档查溢出（哪个分量溢出都停）、除以 0 都查；移位的位数是和分量一样宽的无符号数（或这样的向量） |
 | `a < b`、`v == w` | 得到 `#Vector(N, bool)`（掩码，`<N x i1>`），不是 bool；要“全部 / 任一”用 `#reduce_and` / `#reduce_or`；掩码之间 `& \| ^ !` |
 | `v.x`、`v.xy`、`v.zyx`、`v.x = 1` | 分量（用户 2026-12-11 同意，同 HLSL / GLSL / Odin）：按 `x y z w` 编号，一个字母是那个分量（能赋值，就是 `v[0]`），几个是 `shufflevector` 出来的新向量（只读）；超出向量的分量是 S012。可直接使用常量下标 `v[0]` |
 | `v[i]`、`v[i] = x` | 一个分量（按分量的大小算地址，SROA 换成 `extractelement` / `insertelement`）；常量下标编译期查，运行时的 debug 档查 |

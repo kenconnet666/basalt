@@ -30,6 +30,7 @@ pub import .soft.soft_int;
 
 // 没定类型的常量：给 f32 的地方直接写 math.pi / 2，不用转
 pub const pi = 3.14159265358979323846;
+pub const tau = 6.28318530717958647692; // 一整圈
 // 无穷和安静的 NaN（f64；隐式变成 f80 / f128，别的写 as）。没定类型的常量是精确的有理数，1.0 / 0.0 是编译错误（syntax.md 第 2 节）
 pub const inf: f64 = #bit_cast(f64, 0x7ff0_0000_0000_0000 as u64);
 pub const nan: f64 = #bit_cast(f64, 0x7ff8_0000_0000_0000 as u64);
@@ -47,6 +48,30 @@ pub fn hypot(x: $T, y: T) T {
 /// a 到 b 之间的 t 处：t 是 0 给 a、1 给 b，外面的照直线接着走（同着色器的 mix）
 pub fn lerp(a: $T, b: T, t: T) T {
     return a + (b - a) * t;
+}
+
+/// t 从 a 走到 b 时从 0 缓缓起步、缓缓停到 1，外面的停在两头（同着色器的 smoothstep）。a 比 b 大的是反过来，从 1 到 0
+pub fn smoothstep(a: $T, b: T, t: T) T {
+    const u = #min(#max((t - a) / (b - a), 0), 1);
+    return u * u * (3 - 2 * u);
+}
+
+/// 最大公约数。有一个是 0 的给另一个，都是 0 的给 0；有符号的照绝对值算
+pub fn gcd(a: $T, b: T) T {
+    var x = #abs(a);
+    var y = #abs(b);
+    while (y != 0) {
+        const rest = x % y;
+        x = y;
+        y = rest;
+    }
+    return x as T;
+}
+
+/// 最小公倍数；有一个是 0 的给 0
+pub fn lcm(a: $T, b: T) T {
+    if (a == 0 or b == 0) return 0;
+    return #abs(a / gcd(a, b) * b) as T;
 }
 
 // ---------------------------------------------------------------- 双曲函数，和它们底下的两个
