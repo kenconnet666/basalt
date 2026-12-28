@@ -1243,6 +1243,62 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     return true;
 }
 
+/// 不认识的名字 name 就在手边的另一个文件里：整个 import 了的模块导出它（import .geo; … alpha()，要写 geo.alpha()），
+/// 或者没有 package.jsonc 的几个文件里旁边那个有。专门登记过的说法（missing_import、function_elsewhere）都没有了再问它
+pub fn another_file(c: *Checker, at: Span, name: []const u8, what: []const u8) bool {
+    if (at.unit != c.unit) return false;
+    for e in c.src().imports.items {
+        const imp = e.decl;
+        if (imp.items.len != 0 or imp.glob or imp.path.len == 0 or e.target.member.len != 0
+            or e.target.unit == checker.no_unit) continue;
+        const m = &c.w.mods[e.target.unit];
+        const there = resolve.exports(m, name) ?? continue;
+        if (m.src().is_c or there.kind == .module) continue;
+        const whole = fmt.alloc_print(c.al(), $"{if (imp.alias.len != 0) imp.alias else imp.path[^1]}.{name}");
+        c.err(
+            "S001", at,
+            fmt.alloc_print(c.al(), $"unknown {what} '{name}': it's in a module imported here, write '{whole}'")
+        );
+        if (c.span_text(at) == name) c.fix(fmt.alloc_print(c.al(), $"change to '{whole}'"), at, whole);
+        return true;
+    }
+    const file = loose_file(c, at.unit, name) ?? return false;
+    const line = fmt.alloc_print(c.al(), $"import .{file};");
+    const then = if (file == name) "" else fmt.alloc_print(c.al(), $" and write '{file}.{name}'");
+    c.err(
+        "S001", at,
+        fmt.alloc_print(c.al(), $"unknown {what} '{name}': it's in the file next to this one, add '{line}'{then}")
+    );
+    const put = import_line(c.al(), c.src().text, line);
+    c.fix(fmt.alloc_print(c.al(), $"add '{line}'"), .{ .unit = at.unit, .begin = put.begin, .end = put.end }, put.text);
+    return true;
+}
+
+// 没有 package.jsonc 的几个文件（basalt run main.bsl）各看各的：旁边哪个文件叫 name、或者 pub 了 name，给出它的名字。
+// 只在报错时看一眼磁盘；一堆不相干的脚本放在一起的文件夹（文件多）不看
+fn loose_file(c: *Checker, unit: u32, name: []const u8) ?[]const u8 {
+    const prog = c.w.prog;
+    const u = &prog.units.items[unit];
+    if (!prog.packages.items[u.package].implicit or u.is_c) return null;
+    const dir = io.path.parent(u.path);
+    const files = prog.list_dir(dir).bsl.items;
+    if (files.len > 32) return null;
+    const own = io.path.file_name(u.path);
+    for f in files { if (f != own and f[0 .. f.len - ".bsl".len] == name) return name; }
+    for f in files {
+        if (f == own) continue;
+        const text = io.read_file(io.blocking(), c.al(), io.path.join(c.al(), dir, f)) catch continue;
+        for word in [_][]const u8{ "fn", "const", "var" } {
+            const from = fmt.alloc_print(c.al(), $"\npub {word} {name}");
+            const at = if (text.starts_with(from[1..])) from.len - 1
+                else (text.index_of(from) ?? continue) + from.len;
+            if (at < text.len and (ascii.is_alnum(text[at]) or text[at] == '_')) continue;
+            return f[0 .. f.len - ".bsl".len];
+        }
+    }
+    return null;
+}
+
 // 点后面的是不是 std.core.c 里的名字
 fn in_c_module(rest: []const u8) bool {
     if (rest.starts_with("c_")) return true;

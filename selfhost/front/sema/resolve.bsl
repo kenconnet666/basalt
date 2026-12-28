@@ -270,86 +270,86 @@ fn near_file(m: *Checker, name: []const u8) ?[]const u8 {
     return near.found();
 }
 
+// 别的模块要 m 的 name，没有：说它在哪、这里叫什么，拿得准的给改法。
+// 从最准的说起：专门登记过的、文件夹里真有的，再到内建和别处同名的，最后才是长得像的
+fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
+    const a = m.al();
+    const prefix = m.src().prefix;
+    const lead = fmt.alloc_print(a, $"module '{mod}' has no '{name}'");
+    const word: Span = .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end };
+    const say = |how: []const u8| => m.err("S012", at, fmt.alloc_print(a, $"{lead}: {how}"));
+    const change = |to: []const u8| => m.fix(fmt.alloc_print(a, $"change to '{to}'"), word, to);
+
+    if (m.src().is_c) if (load.c_missing(a, m.src().text, name)) |how| return say(how); // 没翻的、在别的头文件里的
+    if (spelling.module_way(prefix, name)) |way| {
+        say(way.how);
+        if (way.path.len != 0) spelling.move_fix(m, at, name, way.path);
+        if (way.to.len == 0) return;
+        // 换成的是个调用（mem.page_allocator → c_allocator()），本来就带着括号的不再添一对
+        const next = m.span_text(.{ .unit = at.unit, .begin = at.end, .end = at.end + 1 });
+        return change(if (next == "(") way.to.strip_suffix("()") ?? way.to else way.to);
+    }
+    if (unexported_module(m, name)) |how| return say(how);
+    if (spelling.method_of_export(m, name, true)) |how| return say(how); // fs.mkdir：Io 的 make_dir
+    if (spelling.limit_elsewhere(name, .module)) |how| return say(how); // math.maxInt(u8)
+
+    const like = spelling.of_export(m, name, false);
+    if (mod.ends_with("ascii") and like.len == 0) if (spelling.ascii_name(name)) |own| { // ascii.isWhitespace
+        say(fmt.alloc_print(a, $"it's '{own}' here"));
+        return change(own);
+    };
+    // math.max(a, b)、math.sqrt(x)、math.Sqrt(x)：别的语言里在库里、这里是内建；一模一样的（math.atan2）比模块里长得像的（atanh）准
+    if (builtin_loosely(name)) |x| if (like.len == 0 or ascii.is_upper(name[0]) or x.name == name) {
+        say(fmt.alloc_print(a, $"it's the builtin '#{x.name}(…)'"));
+        const whole = spelling.with_module(m, at, name) ?? return;
+        const write = fmt.alloc_print(a, $"#{x.name}");
+        return m.fix(fmt.alloc_print(a, $"write '{write}'"), whole, write);
+    };
+    if (beside(m, name)) |how| return say(how);
+    if (spelling.method_of_export(m, name, false)) |how| return say(how); // time.parse：DateTime.parse
+    if (like.len == 0) {
+        if (prefix.starts_with("std")) if (spelling.type_from_std(name)) |other| { // import std.core.collections.{HashSet}
+            say(other.how);
+            if (other.own.len != 0 and hide_symbol(m, other.own) != null) change(other.own);
+            return;
+        };
+        if (spelling.in_submodule(m, name)) |how| return say(how); // thread.Mutex 在 std.thread.sync 里
+        if (std_package(m, name)) |own| { // import std.core.heap：它在 std 底下
+            say(fmt.alloc_print(a, $"it's 'import {own}'"));
+            if (at.end - at.begin == (mod.len + 1 + name.len) as u32)
+                m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
+            return;
+        }
+        // 导出的名字里没有像的，文件夹里有名字差不多的文件 / 子文件夹（lst 对 list.bsl）：说它，连同它为什么够不着
+        if (near_file(m, name)) |x| {
+            const how = unexported_module(m, x) ?? "";
+            return m.err("S012", at, fmt.alloc_print(a, $"{lead}; did you mean '{x}'? {how}").trim_end());
+        }
+    }
+    spelling.report(m, "S012", at, lead, name, like);
+}
+
+// 同一个文件夹的另一个文件里 pub 着的（import .exprs.{coerce}，它在 coerce.bsl 里）：说在哪个文件、怎么 import；没有是 null
+fn beside(m: *Checker, name: []const u8) ?[]const u8 {
+    if (m.src().is_index) return null; // 文件夹自己的：没转出的由 unexported_module、in_submodule 说
+    for i in m.src().siblings.items {
+        if (i == no_unit) continue;
+        const other = &m.w.mods[i];
+        const s = exports(other, name) ?? continue;
+        if (s.kind == .alias or s.kind == .module or s.kind == .builtin_module) continue;
+        const path = other.src().prefix;
+        return fmt.alloc_print(m.al(), $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'");
+    }
+    return null;
+}
+
 // 别的模块要 m 的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在 m 里解析；quiet 时不报错（只是看看有没有）
 fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []const u8) ?*Symbol {
     const mod = if (shown.len != 0) shown else m.src().prefix;
     const s = hide_symbol(m, name);
     if (s == null) {
         if (glob_export(m, name, at)) |g| return g; // pub import .x.*：x 导出的也转出
-        if (!quiet) {
-            const like = spelling.of_export(m, name, false);
-            const c_why = if (m.src().is_c) load.c_missing(m.al(), m.src().text, name) else null;
-            if (c_why) |how| { // C 头文件的模块：没翻的、在别的头文件里的
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
-            } else if (spelling.module_way(m.src().prefix, name)) |way| {
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {way.how}"));
-                if (way.path.len != 0) spelling.move_fix(m, at, name, way.path);
-                if (way.to.len != 0) {
-                    // 换成的是个调用（mem.page_allocator → c_allocator()），本来就带着括号的不再添一对
-                    const next = m.span_text(.{ .unit = at.unit, .begin = at.end, .end = at.end + 1 });
-                    const to = if (next == "(") way.to.strip_suffix("()") ?? way.to else way.to;
-                    m.fix(
-                        fmt.alloc_print(m.al(), $"change to '{to}'"),
-                        .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, to
-                    );
-                }
-            } else if (unexported_module(m, name)) |how| {
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
-            } else if (spelling.method_of_export(m, name, true)) |how| { // fs.mkdir：Io 的 make_dir
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
-            } else if (spelling.limit_elsewhere(name, .module)) |how| {
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}")); // math.maxInt(u8)
-            } else if (mod.ends_with("ascii") and like.len == 0 and spelling.ascii_name(name) != null) { // ascii.isWhitespace
-                const own = spelling.ascii_name(name).!;
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's '{own}' here"));
-                m.fix(
-                    fmt.alloc_print(m.al(), $"change to '{own}'"),
-                    .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, own
-                );
-            } else if (builtin_loosely(name) != null
-                    and (like.len == 0 or ascii.is_upper(name[0]) or builtin_loosely(name).!.name == name)) {
-                // math.max(a, b)、math.sqrt(x)、math.Sqrt(x)：别的语言里在库里、这里是内建；一模一样的（math.atan2）比模块里长得像的（atanh）准
-                const own = builtin_loosely(name).!.name;
-                m.err(
-                    "S012", at,
-                    fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's the builtin '#{own}(…)'")
-                );
-                if (spelling.with_module(m, at, name)) |whole| {
-                    const write = fmt.alloc_print(m.al(), $"#{own}");
-                    m.fix(fmt.alloc_print(m.al(), $"write '{write}'"), whole, write);
-                }
-            } else if (spelling.method_of_export(m, name, false)) |how| { // time.parse：DateTime.parse
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
-            } else if (like.len == 0 and m.src().prefix.starts_with("std") and spelling.type_from_std(name) != null) { // import std.core.collections.{HashSet}
-                const other = spelling.type_from_std(name).!;
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {other.how}"));
-                if (other.own.len != 0 and hide_symbol(m, other.own) != null)
-                    m.fix(
-                        fmt.alloc_print(m.al(), $"change to '{other.own}'"),
-                        .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, other.own
-                    );
-            } else if (like.len == 0 and spelling.in_submodule(m, name) != null) { // thread.Mutex 在 std.thread.sync 里
-                m.err(
-                    "S012", at,
-                    fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {spelling.in_submodule(m, name).!}")
-                );
-            } else if (like.len == 0 and std_package(m, name) != null) { // import std.core.heap：它在 std 底下
-                const own = std_package(m, name).!;
-                m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': it's 'import {own}'"));
-                if (at.end - at.begin == (mod.len + 1 + name.len) as u32)
-                    m.fix(fmt.alloc_print(m.al(), $"import '{own}'"), at, own);
-            } else if (like.len == 0 and near_file(m, name) != null) {
-                // 导出的名字里没有像的，文件夹里有名字差不多的文件 / 子文件夹（lst 对 list.bsl）：说它，连同它为什么够不着
-                const x = near_file(m, name).!;
-                const how = unexported_module(m, x) ?? "";
-                m.err(
-                    "S012", at,
-                    fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'; did you mean '{x}'? {how}").trim_end()
-                );
-            } else {
-                spelling.report(m, "S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}'"), name, like);
-            }
-        }
+        if (!quiet) no_export(m, mod, name, at);
         return null;
     }
     if (!s.is_pub) {
@@ -1188,6 +1188,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (s == null) {
                 if (spelling.missing_import(x.c, x.c.at(n.span), name, "type")) return x.error_t();
                 if (spelling.type_elsewhere(x.c, x.c.at(n.span), x.c.at(n.span), name, &.{})) return x.error_t();
+                if (spelling.another_file(x.c, x.c.at(n.span), name, "type")) return x.error_t();
                 spelling.report(
                     x.c, "S001", x.c.at(n.span), fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
                     spelling.of_name(x, null, name, true)
@@ -1242,6 +1243,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 if (s == null) {
                     if (spelling.missing_import(x.c, at, name, "type")) return x.error_t();
                     if (spelling.type_elsewhere(x.c, at, x.c.at(n.span), name, call.args)) return x.error_t();
+                    if (spelling.another_file(x.c, at, name, "type")) return x.error_t();
                     spelling.report(
                         x.c, "S001", at, fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
                         spelling.of_name(x, null, name, true)

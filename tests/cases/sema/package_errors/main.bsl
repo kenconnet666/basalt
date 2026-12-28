@@ -7,6 +7,7 @@ import .bare; // #error(S004): the folder 'bare' has no index.bsl, so it has no 
 import .lib.{hidden}; // #error(S017): 'hidden' is not pub
 import .lib.{shown};
 import .lib.shown.{x}; // #error(S004): 'shown' is a declaration
+import .lib.{only_here}; // #error(S012): module 'errs.lib' has no 'only_here': it's in 'errs.beside', the file next to it: 'import errs.beside.{only_here};'
 import .inner.*; // #error(S115): 'import x.*' was removed outside a folder's index.bsl
 import .inner;
 auto import std.io; // #error(S023): 'auto import' goes in a folder's index.bsl

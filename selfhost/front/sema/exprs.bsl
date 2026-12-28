@@ -573,6 +573,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         rep(b, "S001", n.span, $"unknown name '{name}': {x.how}");
         return error_expr(b, n.span);
     };
+    if (spelling.another_file(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
     spelling.rep_like(b, "S001", n.span, $"unknown name '{name}'", name, spelling.of_name(b.x, b, name, false));
     return error_expr(b, n.span);
 }
