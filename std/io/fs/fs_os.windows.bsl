@@ -169,8 +169,35 @@ pub fn os_rename_path(from: []const u8, to: []const u8) !void {
     const b = try wide_path(to, &wt);
     // REPLACE_EXISTING（同 Rust 的 fs::rename、C 版的 os_rename）。不加 WRITE_THROUGH：它等改名落到磁盘才返回，一次几十毫秒
     // （2026-12-14 量的：编译器把每个模块的目标文件换进缓存时一个多 40 ms）；POSIX 的 rename 也不刷盘，要落盘的另外 sync
-    if (MoveFileExW(a, b, 1) == 0) return win_error();
+    if (MoveFileExW(a, b, 1) != 0) return;
+    const e = GetLastError();
+    if ((e == 5 or e == 32) and replace_open(a, b)) return; // ACCESS_DENIED / SHARING_VIOLATION：多半是有人开着 to
+    return win_error_code(e);
 }
+
+// to 正被别人开着（开的时候都带着 FILE_SHARE_DELETE）时 MoveFileExW 换不上去，十次有九次报没权限；照 POSIX 的语义再换一次
+// （FileRenameInfoEx，Windows 10 1709 起的 NTFS；Rust 的 fs::rename 也是这样）：开着旧的接着读旧的，之后打开的是新的
+fn replace_open(from: [*]const u16, to: [*]const u16) bool {
+    // DELETE，共享读写删，OPEN_EXISTING，OPEN_REPARSE_POINT（符号链接改它自己的名字）| BACKUP_SEMANTICS（目录也行）
+    const h = CreateFileW(from, 0x0001_0000, 7, null, 3, 0x0220_0000, null) ?? return false;
+    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return false;
+    defer _ = CloseHandle(h);
+    var info: RenameInfo = undefined;
+    info.flags = 1 | 2; // REPLACE_IF_EXISTS | POSIX_SEMANTICS；只读的文件照旧换不掉
+    info.root = null;
+    var n: usize = 0;
+    while (to[n] != 0) {
+        if (n + 1 == info.name.len) return false;
+        info.name[n] = to[n];
+        n += 1;
+    }
+    info.name[n] = 0;
+    info.len = (n * 2) as u32;
+    return SetFileInformationByHandle(h, 22, &info, #size_of(RenameInfo) as u32) != 0; // FileRenameInfoEx
+}
+
+// FILE_RENAME_INFO；名字有多长以 len 为准
+const RenameInfo = struct { flags: u32, root: ?*anyopaque, len: u32, name: WidePath };
 
 // 移进回收站：shell32 的 SHFileOperationW（FO_DELETE 加 FOF_ALLOWUNDO）。shell32 用到时才载：链进来的话每个程序启动都要载它。
 // 不弹确认、不弹进度、出错不弹框。要完整的路径、不带 \\?\ 前缀，后面两个 0（它收的是一串路径）

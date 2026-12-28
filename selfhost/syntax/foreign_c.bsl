@@ -512,14 +512,17 @@ pub fn count_down(p: *Parser, start: usize) ?*Node {
 // ---------------------------------------------------------------- Go
 
 /// Go 的 for（现在在 for 上）：for i := 0; i < n; i++ {、for i, x := range xs {、for _, x := range xs {、for i := range xs {、
-/// for cond {、for {。换的是头，体下一遍再查；是的话跳过去、给那条语句
+/// for cond {、for {、for var i = 0; i < n; i++ {。换的是头，体下一遍再查；是的话跳过去、给那条语句
 pub fn go_for(p: *Parser, start: usize) ?*Node {
-    const at = p.pos + 1;
+    var at = p.pos + 1;
     if (p.kind_at(at) == .l_brace) return go_head(p, start, at, "while (true) ");
+    // for var i = 0; i < n; i += 2 {：没写括号的三段式
+    const bare = (p.kind_at(at) in .{ .kw_var, .kw_const } or p.text(at) == "let") and p.kind_at(at + 2) == .eq;
+    if (bare) at += 1;
     if (p.kind_at(at) != .identifier) return null;
     const one = go_assign(p, at + 1);
     const two = p.kind_at(at + 1) == .comma and p.kind_at(at + 2) == .identifier and go_assign(p, at + 3);
-    const value = if (one) at + 3 else if (two) at + 5 else 0; // := 后面
+    const value = if (bare) at + 2 else if (one) at + 3 else if (two) at + 5 else 0; // := 后面
     const open = go_open(p, at) ?? return null;
     if (value == 0) { // for n < 10 {：条件；for x in xs { 是这里的
         for i in [at..open) {
@@ -539,13 +542,15 @@ pub fn go_for(p: *Parser, start: usize) ?*Node {
         if (name == "_") return go_head(p, start, open, fmt.alloc_print(p.a, $"for {x} in {xs} "));
         return go_head(p, start, open, fmt.alloc_print(p.a, $"for {x}, {name} in {xs}, [0..) "));
     }
-    if (!one) return null;
+    if (!one and !bare) return null;
     // i := lo; i < hi; i++
     const first = next_semicolon(p, value) ?? return null;
     const second = next_semicolon(p, first + 1) ?? return null;
     const op = p.kind_at(first + 2);
-    if (second > open or p.text(first + 1) != name or op not in .{ .lt, .lt_eq }) return null;
-    if (p.text(second + 1) != name or p.kind_at(second + 2) != .plus_plus or second + 3 != open) return null;
+    if (second > open) return null;
+    if (p.text(first + 1) != name or op not in .{ .lt, .lt_eq }
+            or p.text(second + 1) != name or p.kind_at(second + 2) != .plus_plus or second + 3 != open)
+        return stepping_head(p, start, p.pos, at, value, open, open);
     const lo = between(p, value, first - 1);
     const hi = between(p, first + 3, second - 1);
     if (lo.len == 0 or hi.len == 0) return null;
@@ -571,10 +576,83 @@ fn go_open(p: *const Parser, from: usize) ?usize {
 // for … { 的头换成 text（带着后面的空格），体跳过去
 fn go_head(p: *Parser, start: usize, open: usize, text: []const u8) *Node {
     const whole = Span{ .begin = p.cur_span().begin, .end = p.t[open].begin };
-    p.error_with(
-        whole, "a loop is 'for x in xs { … }', 'for i in [lo..hi) { … }' or 'while (cond) { … }'",
+    return other_head(
+        p, start, open, whole, "a loop is 'for x in xs { … }', 'for i in [lo..hi) { … }' or 'while (cond) { … }'",
         p.written(whole, text)
     );
+}
+
+/// for (int i = 10; i > 0; i--) {、for (var i = 0; i < n; i += 2) {：数法别的样子（现在在 ( 上）
+pub fn stepping_for(p: *Parser, start: usize) ?*Node {
+    const close = closes_at(p, p.pos);
+    if (p.kind_at(close + 1) != .l_brace) return null;
+    var eq = p.pos + 1;
+    while (p.kind_at(eq) != .eq) : (eq += 1) { if (p.kind_at(eq) in .{ .eof, .semicolon }) return null; }
+    var name = eq - 1;
+    for i in [p.pos + 1 .. eq) { if (p.kind_at(i) == .colon) name = i - 1; }
+    if (p.kind_at(name) != .identifier) return null;
+    return stepping_head(p, start, p.pos - 1, name, eq + 1, close, close + 1);
+}
+
+// 倒着数、步长不是 1 的：名字提到外面，每圈的一步写在 while 上。name 后面是 value，头到 stop 为止，体从 open 起。
+// 两个这样的循环提到外面的名字会重，算猜的改法
+fn stepping_head(
+    p: *Parser, start: usize, from: usize, name: usize, value: usize, stop: usize, open: usize
+) ?*Node {
+    const first = next_semicolon(p, value) ?? return null;
+    const second = next_semicolon(p, first + 1) ?? return null;
+    if (second >= stop or first == value or second == first + 1) return null;
+    const step = step_text(p, second + 1, stop) ?? return null;
+    const word = p.text(name - 1);
+    const own = plain_type(word); // int i、size_t i；let i、auto i 不是类型
+    const typed = if (p.kind_at(name + 1) == .colon and p.kind_at(name + 2) != .eq) between(p, name + 1, value - 2)
+        else if (p.kind_at(name - 1) == .identifier
+            and (own != word or word == "usize")) fmt.alloc_print(p.a, $": {own}")
+        else if (first == value + 1 and p.kind_at(value) == .int_lit) ": i32"
+        else "";
+    const cond = between(p, first + 1, second - 1);
+    const whole = Span{ .begin = p.t[from].begin, .end = p.t[open].begin };
+    var fix = p.written(
+        whole,
+        fmt.alloc_print(
+            p.a,
+            $"var {p.text(name)}{typed} = {between(p, value, first - 1)};\n{p.indent_at(from)}while ({cond}) : ({step}) "
+        )
+    );
+    fix.title = fmt.alloc_print(p.a, $"write 'while ({cond}) : ({step})'");
+    fix.guess = true;
+    const said = fmt.alloc_print(
+        p.a,
+        $"'for' goes up by one ('for i in [lo..hi)'); a loop that counts another way is a 'while' with its step: 'while ({cond}) : ({step}) {{ … }}'"
+    );
+    return other_head(p, start, open, whole, said, fix);
+}
+
+// 三段式的末一段 [from, to)：i++、--i 换成 i += 1；i += 2、i = i / 2 照写。别的是 null
+fn step_text(p: *const Parser, from: usize, to: usize) ?[]const u8 {
+    const n = to - from;
+    if (n < 2) return null;
+    if (p.kind_at(from) == .identifier) {
+        if (n == 2 and p.kind_at(from + 1) == .plus_plus) return fmt.alloc_print(p.a, $"{p.text(from)} += 1");
+        if (n == 3 and p.kind_at(from + 1) == .minus and p.kind_at(from + 2) == .minus)
+            return fmt.alloc_print(p.a, $"{p.text(from)} -= 1");
+    }
+    const last = to - 1;
+    if (p.kind_at(last) == .identifier) {
+        if (n == 2 and p.kind_at(from) == .plus_plus) return fmt.alloc_print(p.a, $"{p.text(last)} += 1");
+        if (n == 3 and p.kind_at(from) == .minus and p.kind_at(from + 1) == .minus)
+            return fmt.alloc_print(p.a, $"{p.text(last)} -= 1");
+    }
+    var sets = false;
+    for i in [from..to) {
+        if (p.kind_at(i) in .{ .comma, .plus_plus }) return null;
+        sets = sets or p.text(i) in .{ "=", "+=", "-=", "*=", "/=", ">>=", "<<=" };
+    }
+    return if (sets) between(p, from, last) else null;
+}
+
+fn other_head(p: *Parser, start: usize, open: usize, whole: Span, said: []const u8, fix: Fix) *Node {
+    p.error_with(whole, said, fix);
     p.go(open);
     p.skip_group();
     p.mend();

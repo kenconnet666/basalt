@@ -54,17 +54,12 @@ pub const CountingFor = struct {
 
 // 别的语言的写法：解析不下去时（要报“expected what”了）认得出来的，说这里怎么写，代替那句泛泛的。
 // 只看当前记号和它前面一两个；别处顺着解析下去的几种（&&、||、elif、->、case）在各自的地方（logic_word、if_expr、fn_decl、switch_expr）
-fn extern_type(p: *const Parser, what: []const u8) bool {
-    return what == "an expression" and p.cur() == .kw_extern and (p.peek(1) == .kw_struct or p.peek(1) == .kw_union);
-}
-
 pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
     const k = p.cur();
     if (k == .question and p.peek(1) == .colon and p.glued(p.pos)) // a ?: b（Kotlin、C 的扩展）
         return "a value to use when it's null is written with '??': 'x ?? other'";
     if (k == .question and p.pos > 0 and p.kind_at(p.pos - 1) == .dot and p.glued(p.pos - 1)) // a.?（Zig）
         return "taking the value out of an optional is written '.!' ('x.!' panics when it's null; 'x ?? other' gives another value instead)";
-    if (extern_type(p, what)) return "a struct is laid out the way C does it already: leave 'extern' out"; // extern struct { … }（Zig）
     if (k == .question) return "there's no '?:' here: write 'if (cond) a else b'";
     if (k == .colon and p.peek(1) == .eq and p.glued(p.pos))
         return "there's no ':=' here: declare a name with 'const NAME = …' ('var' when it changes)";
@@ -267,7 +262,6 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
     const before = p.t[p.pos - 1];
     if (p.cur() == .colon and p.peek(1) == .colon and p.glued(p.pos))
         return p.written(p.cur_span().to(p.span_of(p.pos + 1)), ".");
-    if (extern_type(p, what)) return p.written(.{ .begin = p.cur_span().begin, .end = p.span_of(p.pos + 1).begin }, "");
     if (typeless_var(p, what)) return p.written(.{ .begin = before.end, .end = before.end }, ":");
     if (p.cur() == .lt and what == "'('") return generic_header(p);
     if (what == "';'" and p.cur() == .comma) return several_at_once(p);

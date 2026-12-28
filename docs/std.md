@@ -445,7 +445,7 @@ Windows 开句柄问 `GetFinalPathNameByHandleW`（大小写照磁盘上的）�
 POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时释放已经复制的名字并返回相应的 `FsError`，不跟随目录项中的符号链接。
 `FsError` 加了 `not_empty`（删不空的目录：以前 Windows 给 `access_denied`、Linux 给 `is_dir`，现在两边一样）。
 
-`File` 上按位置的和落盘的（2026-12-27 加的，自己定的）：`read_all(io, a)`、`read_at(io, buf, off)` / `write_at(io, data, off)`（不动顺序读写的位置；Windows 的系统接口会挪它，做完放回去，同 Go）、
+`File` 上按位置的和落盘的（2026-12-27 加的，自己定的）：`read_all(io, a)`、`read_at(io, buf, off)`（可能少读）、`read_exact_at`（读满，不够是 `end_of_stream`） / `write_at(io, data, off)`（不动顺序读写的位置；Windows 的系统接口会挪它，做完放回去，同 Go）、
 `len(io)`、`set_len(io, n)`、`sync(io)`（Linux 的 fsync、macOS 的 F_FULLFSYNC、Windows 的 FlushFileBuffers，经 `run_blocking`）。接口上对应 `file_len` / `set_file_len` / `sync_file`，自己写的 Io 能换掉。
 
 第七批做了的（`std/io/fs/index.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）。事件版的后端按目标挑实现（2026-12-14 拆的）：
@@ -574,7 +574,7 @@ fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
 | | 大小写、符号链接 | 不替你规范大小写；符号链接默认跟随，`.no_follow` 不跟 |
 | | 绝对路径里的 `.` / `..`、混着写的 `/` 和 `\` | Windows 上加了 `\\?\` 以后系统不再规范化：std 自己把分隔符换成 `\`、去掉 `.` 段、`..` 退掉前一段（退不过盘符；同 Rust 的 `GetFullPathNameW`、Zig 的 `wToPrefixedFileW`，第十三批修的，用例 `run/files`）；Linux 交给内核 |
 | 文件 | 往里写带插值的文字 | `f.print(io, $"…")` 一句出去一次（缓冲在栈上）；一段段地写用 `var out = f.writer(io, &buf);`、`out.print`、最后 `out.flush()`，交给收 `io.Writer` 的写 `&out as io.Writer`（2026-12-26 自己定的） |
-| 文件 | 写到一半被别人读到（编辑器、热重载） | `io.write_atomic(fs, a, path, data, durable)`：同目录写临时文件，再改名替换（Windows `MoveFileExW`）；`durable` 时换名以前先落盘（`File.sync`），断电后要么是旧的、要么是整个新的 |
+| 文件 | 写到一半被别人读到（编辑器、热重载） | `io.write_atomic(fs, a, path, data, durable)`：同目录写临时文件，再改名替换（Windows `MoveFileExW`；目标正被别人开着时它换不上，再照 POSIX 的语义换一次（`FileRenameInfoEx`，2026-12-28）：开着旧的接着读旧的）；`durable` 时换名以前先落盘（`File.sync`），断电后要么是旧的、要么是整个新的 |
 | | 文件锁 | `f.lock(io, .exclusive / .shared)`、`f.try_lock(io, .…)`（拿不到给 false）、`f.unlock(io)`，锁整个文件（经 `Io` 的 `lock_file` / `unlock_file`）（第十三批做了，用例 `run/file_lock`）；Windows 是 `LockFileEx`（锁是强制的、按句柄），Linux 是 `flock`（建议性的、按打开的那一份：同一个进程里两次 `open` 也互斥）；等的时候经 `run_blocking`，事件版不占事件循环 |
 | 文件监视 | 编辑器存盘是"写临时文件再改名"，监视单个文件会丢 | 监视的是目录、按名字过滤；同一个文件短时间的多次变化合成一次（默认 50 ms） |
 | | 子目录 | 递归监视：Linux 的 inotify 不递归，自己逐个目录加；事件太多溢出时给一个"全部重扫"的事件 |

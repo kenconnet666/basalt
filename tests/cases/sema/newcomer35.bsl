@@ -19,3 +19,10 @@ fn sums(a: *[3]i32, b: [3]i32, most: ?i32) i32 {
     a.* += b; // #error(S002): an array is worked on element by element, 'for *x, y in &a, b { x.* += y; }'
     return #max(most, 1); // #error(S002): it may be null: give a default with '??'
 }
+
+const Head = extern struct { sum: u32, key: u32 }; // #error(P001): a struct is laid out the way C does it already: leave 'extern' out
+
+fn head_size(m: *HashMap([]const u8, u32)) usize {
+    if (m.fetch_remove("a")) |e| _ = e; // #error(S012): 'remove_entry'
+    return #size_of(Head);
+}

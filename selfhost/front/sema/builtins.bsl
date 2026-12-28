@@ -329,8 +329,15 @@ fn on_panic(site: *const Site) *hir.Expr {
     const args = site.args;
     const s = site.n.span;
     const tt = b.tt();
-    const msg = expr(b, args[0], tt.slice(tt.u8_t(), true));
+    const msg = if (args[0].data == .istring) panic_words(b, args[0]) else expr(b, args[0], tt.slice(tt.u8_t(), true));
     return intrinsic(b, tt.noreturn_t, s, .panic, &.{msg});
+}
+
+// #panic($"… {v}")：洞都是编译期知道的就是一个常量；有运行时的，停下的那一刻写进 std.core.fmt 给每个线程留的一小块（不分配）
+fn panic_words(b: *Body, n: *ast.Node) *hir.Expr {
+    const writes = if (std_decl(b.x.c.w, "std.core.fmt.print", "panic_text")) |s| s.func else null;
+    if (writes == null or checks_clean(b, n)) return expr(b, n, b.tt().slice(b.tt().u8_t(), true));
+    return paste_call(b, n, writes, null, .{ .callee = n, .args = mem.dupe(b.al(), *ast.Node, &.{n}) }, &.{});
 }
 
 // #tag(v)：带标签的联合现在是哪个变体，一个枚举值（能比、能当下标的 as usize）

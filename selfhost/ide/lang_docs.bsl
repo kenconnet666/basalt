@@ -940,7 +940,7 @@ pub const builtins = [_]Doc{
         .name = "panic",
         .line = 1540,
         .column = 5,
-        .text = "`#panic(msg)` —— 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn` —— `bs_panic_bytes(msg.ptr, msg.len, BS_HERE)`"
+        .text = "`#panic(msg)` —— 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn`。消息能直接带运行时的值：`#panic($\"bad port {port}\")`，停下的时候写进这个线程自己的一小块（1024 字节，太长的截掉），不分配（2026-12-28 自己定的） —— `bs_panic_bytes(msg.ptr, msg.len, BS_HERE)`"
     },
     .{
         .name = "params",

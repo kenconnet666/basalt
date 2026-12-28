@@ -580,6 +580,10 @@ pub const Parser = struct {
                 _ = self.advance();
                 break;
             }
+            // 行尾没写 ;（Go、JavaScript、Python）：下一行明摆着是另一句的，不跟着跳掉
+            if (depth == 0 and !commas and self.pos > from and self.newline_before()
+                    and k in .{ .kw_const, .kw_var, .kw_for, .kw_while, .kw_defer, .kw_errdefer })
+                break;
             if (depth == 0 and k == .r_brace) break;
             depth += bracket_delta(k);
             if (depth < 0) {
@@ -2783,7 +2787,7 @@ pub const Parser = struct {
                 return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), false);
             }
             const c = counting_for(self)
-                ?? return self.reject_block(
+                ?? return stepping_for(self, start) ?? self.reject_block(
                     start,
                     "write 'for item in items { ... }' or 'for i in [lo..hi) { ... }'; a loop that counts another way is a 'while'"
                 );
@@ -3172,6 +3176,8 @@ pub const Parser = struct {
                 const bargs: []*Node = if (self.cur() == .l_paren) self.args() else &.{};
                 if ((name == "expect" and bargs.len == 1) or name == "expect_error") self.note_assertion();
                 if (self.test_context and name == "expect_snapshot") self.needs.test_snapshots = true;
+                if (name == "panic" and bargs.len == 1 and bargs[0].data == .istring)
+                    for part in bargs[0].data.istring { if (part.expr != null) self.needs.panic_text = true; }
                 if (name == "where" and self.cur() == .l_brace and !self.newline_before()) {
                     // #where (m) { … } else { … }：向量掩码上的分支，两个块接在实参后面
                     var all = List(*Node).init(self.a);
@@ -3181,6 +3187,14 @@ pub const Parser = struct {
                     return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = all.to_owned_slice() } });
                 }
                 return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = bargs } });
+            },
+            .kw_extern => if (self.peek(1) == .kw_struct or self.peek(1) == .kw_union) { // extern struct { … }（Zig）
+                self.remark(
+                    self.cur_span(), "a struct is laid out the way C does it already: leave 'extern' out",
+                    self.written(.{ .begin = self.cur_span().begin, .end = self.span_of(self.pos + 1).begin }, "")
+                );
+                _ = self.advance();
+                return self.primary(flags);
             },
             .kw_struct => return self.container_type(.struct_, false),
             .kw_enum => return data_enum(self) ?? self.container_type(.enum_, false),

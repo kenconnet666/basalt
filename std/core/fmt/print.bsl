@@ -12,6 +12,25 @@ pub fn buf_print(buf: []u8, s: Interp) ![]u8 {
     return w.written();
 }
 
+// #panic($"… {v}") 的文字（编译器调它）：写进这个线程自己的一小块里，放不下的截掉——停下的时候不分配
+threadlocal var last_words: [1024]u8 = #zero([1024]u8);
+
+const LastWords = struct {
+    len: usize = 0,
+
+    pub fn write(self: *LastWords, bytes: []const u8) !void {
+        const n = #min(bytes.len, last_words.len - self.len);
+        mem.copy(last_words[self.len..], bytes[0..n]);
+        self.len += n;
+    }
+};
+
+pub fn panic_text(s: Interp) []const u8 {
+    var w = LastWords{};
+    #write(&w, s) catch {};
+    return last_words[0..w.len];
+}
+
 // 写进新分配的字符串（调用方 mem.free）：const name = fmt.alloc_print(a, $"{base}_{i}.png");
 // 分配失败停下（mem.out_of_memory），要接住用 try_alloc_print
 pub fn alloc_print(a: mem.Allocator, s: Interp) []u8 {

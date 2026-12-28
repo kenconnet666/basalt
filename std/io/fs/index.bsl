@@ -107,6 +107,17 @@ pub const File = struct {
         return io.read_at(self, buf, offset);
     }
 
+    /// 从 offset 起读满 buf；还没读满文件就完了是 error.end_of_stream：定长的记录、文件头用它
+    @also_called("read_all_at", "read_full_at", "pread_all", "read_exactly_at")
+    pub fn read_exact_at(self: File, io: Io, buf: []u8, offset: u64) !void {
+        var done: usize = 0;
+        while (done < buf.len) {
+            const n = try io.read_at(self, buf[done..], offset + done);
+            if (n == 0) return error.end_of_stream;
+            done += n;
+        }
+    }
+
     /// 写在 offset 处，写完为止；不动顺序读写的位置
     @also_called("pwrite", "write_all_at", "seek_write")
     pub fn write_at(self: File, io: Io, data: []const u8, offset: u64) !void {

@@ -370,6 +370,7 @@ pub const ModuleNeeds = struct {
     fuzz_input: bool = false, // fuzz 块
     test_assertions: bool = false, // test、bench、fuzz 块或 test fn 里的断言
     test_snapshots: bool = false, // 检查快照调用要解析 std.diag.runner.expect_snapshot
+    panic_text: bool = false, // #panic($"… {v}")：文字要运行时写
     assertions: bool = false, // 普通函数里的 #expect / #expect_error 或断言入口的外部声明
 };
 

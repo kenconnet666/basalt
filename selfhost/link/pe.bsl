@@ -17,6 +17,7 @@ import std.io;
 import std.io.process;
 import std.core.time;
 import std.core.hash;
+import .archive.{read_input};
 import .archive;
 import .pdb;
 
@@ -273,7 +274,7 @@ pub const Inputs = struct {
 
     // 读不了、认不了的给 null（why 从 al 分配；空的是读不了）
     fn get(self: *Inputs, al: mem.Allocator, path: []const u8, why: *[]const u8) ?*Input {
-        const st = io.blocking().stat(path) catch return null;
+        const st = io.blocking().stat(path) catch io.Stat{ .size = 0, .is_dir = false, .modified_ns = 0 }; // 读的时候再说为什么
         if (self.files.get(path)) |x| {
             if (x.size == st.size and x.modified_ns == st.modified_ns) {
                 x.round = self.round;
@@ -293,7 +294,8 @@ pub const Inputs = struct {
         };
         const xa = x.arena.allocator();
         const own = mem.dupe(xa, u8, path);
-        const data = io.read_file(io.blocking(), xa, own) catch {
+        const data = read_input(xa, own, why) ?? {
+            why.* = mem.dupe(al, u8, why.*);
             self.drop(x);
             return null;
         };
@@ -569,8 +571,8 @@ const Linker = struct {
         while (k < self.dll_paths.len) : (k += 1) {
             if (k == self.dlls_read.len()) { // 用到才读：多数程序只要前面几个
                 const path = self.dll_paths[k];
-                const data = io.read_file(io.blocking(), al, path)
-                    catch return self.unsupported(fmt.alloc_print(al, $"can't read {path}"));
+                var trouble: []const u8 = "";
+                const data = read_input(al, path, &trouble) ?? return self.unsupported(trouble);
                 self.dlls_read.push(archive.Dll.parse(self.arena, io.path.file_name(path).to_lower_ascii(al), data)
                     ?? return self.unsupported(fmt.alloc_print(al, $"{path}: no export table")));
             }
@@ -1277,8 +1279,8 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     inputs.round += 1;
     for path in objs {
         var what: []const u8 = "";
-        const x = inputs.get(al, path, &what) ?? return if (what.len != 0) l.unsupported(what)
-            else l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        const x = inputs.get(al, path, &what) ?? return if (what.starts_with("can't read ")) l.fail(what)
+            else l.unsupported(what);
         // GUID 按输入的内容算：一样的输入一样的 GUID（可重现的构建：编译器自己编自己，第二级、第三级的字节一样）。
         // 用固定的种子（#hash 的种子每个进程随机，以前每次链出来的 GUID 都不一样）
         h1 = #rotl(h1 ^ x.hash, 29) *% 0x9e3779b97f4a7c15;
@@ -1289,8 +1291,8 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
     mem.write(u64, l.guid[0..].ptr, h1, .little);
     mem.write(u64, l.guid[8..].ptr, h2, .little);
     for path in opts.libs {
-        const data = io.read_file(io.blocking(), al, path)
-            catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        var trouble: []const u8 = "";
+        const data = read_input(al, path, &trouble) ?? return l.fail(trouble);
         l.libs.push(archive.Archive.parse(&arena, data) ?? return l.unsupported(fmt.alloc_print(
             al, $"{path}: not an archive"
         )));

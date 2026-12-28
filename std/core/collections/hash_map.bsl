@@ -131,6 +131,7 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     // 拿掉键，返回表里存的键和值（键是表自己的一份时用它放掉）；没有是 null
+    @also_called("fetch_remove", "remove_fetch")
     @discardable
     pub fn remove_entry(self: *Self, k: K) ?Entry(K, V) {
         const i = self.find(k, #hash(k)) ?? return null;

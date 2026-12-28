@@ -3735,6 +3735,14 @@ pub fn glimpse_type(b: *Body, n: *ast.Node) ?*Type {
     return if (is_err(ty)) null else ty;
 }
 
+/// 悄悄查一遍 n 当值用行不行：不留诊断，也不留它排上的函数体
+pub fn checks_clean(b: *Body, n: *ast.Node) bool {
+    var trial = Trial.begin(b.x.c.w);
+    const ty = expr(b, n, null).ty;
+    trial.end(b.at(n.span));
+    return !is_err(ty);
+}
+
 // 前面出了错、这一段表达式不查了：里面用到的变量照样算用过（不连带报“没用过”）；LSP 时照样试查一遍（里面的名字着色、能跳）
 pub fn skip_expr(b: *Body, n: *ast.Node) void {
     mark_used_in(b, n);

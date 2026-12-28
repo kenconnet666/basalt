@@ -4266,7 +4266,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         .span = v.name_span,
         .unit = c.unit,
         .is_mut = !v.is_const,
-        .is_threadlocal = v.is_threadlocal,
+        .is_threadlocal = v.is_threadlocal and !c.w.opts.target.is_bare(), // 裸机没有线程，也没人备好线程指针：就是全局变量
         .is_extern = v.is_extern,
     };
     s.global = g;

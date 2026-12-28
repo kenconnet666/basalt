@@ -377,7 +377,7 @@ fn compile_module(
     defer mem.free(a, bytes);
     if (diag.errors != 0) return null;
     io.write_atomic(io.blocking(), al, cached, bytes) catch { // 同目录写临时文件再换掉：几个构建同时跑也读不到写了一半的
-        // 换不上：别的构建同时放了同样的内容（键按内容算），它正被链接器打开着（Windows 上换不掉打开着的文件）——用那份
+        // 换不上，可是已经有了：别的构建同时放了同样的内容（键按内容算）——用那份
         if (opts.on_module == null and io.exists(io.blocking(), cached)) return cached;
         io.eprintln($"error: can't write {cached}");
         return null;

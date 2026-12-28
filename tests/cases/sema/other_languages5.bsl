@@ -54,7 +54,7 @@ fn loops(xs: []const i32) i32 {
 }
 
 fn countdown() void {
-    for (var i = 10; i > 0; i -= 1) { // #error(P001): write 'for item in items { ... }' or 'for i in [lo..hi) { ... }'; a loop that counts another way is a 'while'
+    for (var i = 10; i > 0; i -= 1) { // #error(P001): 'while (i > 0) : (i -= 1) { … }'
     }
 }
 

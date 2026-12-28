@@ -14,6 +14,7 @@ import std.core.collections.{ArenaList, ArenaMap};
 import std.io;
 import std.io.process;
 import std.core.time;
+import .archive;
 import .eh_frame;
 import .dynamic;
 import std.core.io.{BytesWriter};
@@ -131,8 +132,8 @@ pub const Linker = struct {
         };
         var archs = self.arena.list(Arch);
         for path in paths {
-            const data = io.read_file(io.blocking(), al, path)
-                catch return self.fail(fmt.alloc_print(al, $"can't read {path}"));
+            var trouble: []const u8 = "";
+            const data = archive.read_input(al, path, &trouble) ?? return self.fail(trouble);
             if (data.len < 8 or data[0..8] != "!<arch>\n")
                 return self.unsupported(fmt.alloc_print(al, $"{path}: not an ar archive"));
             var index = self.arena.map([]const u8, u32);
@@ -936,15 +937,15 @@ pub fn link(a: mem.Allocator, objs: []const []const u8, out: []const u8, opts: O
         t = now;
     };
     for path in objs {
-        const data = io.read_file(io.blocking(), al, path)
-            catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+        var trouble: []const u8 = "";
+        const data = archive.read_input(al, path, &trouble) ?? return l.fail(trouble);
         try l.read(path, data);
     }
     if (opts.libs.len != 0) {
         const datas = mem.alloc(al, []const u8, opts.libs.len);
         for path, i in opts.libs, [0..) {
-            datas[i] = io.read_file(io.blocking(), al, path)
-                catch return l.fail(fmt.alloc_print(al, $"can't read {path}"));
+            var trouble: []const u8 = "";
+            datas[i] = archive.read_input(al, path, &trouble) ?? return l.fail(trouble);
         }
         l.dyn = try dynamic.start(&l, opts.libs, datas, opts.interp, opts.libc_start);
     }

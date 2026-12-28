@@ -8,8 +8,22 @@ import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{ArenaMap};
+import std.core.time;
 import std.io;
 import std.io.process;
+
+/// 链接器的一个输入整个读进来；读不到时 why 是带着原因的一句话。几个构建共用缓存，别人正换着、杀毒软件正看着的那一会儿
+/// 打不开（Windows 上见过，全测时千百次里一次）：隔一会儿再试几次，文件不在的不等
+pub fn read_input(al: mem.Allocator, path: []const u8, why: *[]const u8) ?[]u8 {
+    for round in [0..5) {
+        if (io.read_file(io.blocking(), al, path)) |data| return data else |e| {
+            why.* = fmt.alloc_print(al, $"can't read {path}: {#error_name(e)}");
+            if (e == error.not_found and round > 0) return null;
+        }
+        io.blocking().sleep(time.Duration.from_ms(20 << round)) catch {};
+    }
+    return null;
+}
 
 pub const Archive = struct {
     data: []const u8,
