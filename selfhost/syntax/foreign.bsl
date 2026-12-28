@@ -98,6 +98,12 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         const word = p.cur_text();
         if (word == "constructor" or word == "__init__" or word == "destructor")
             return "there's no constructor: a value is made with 'T{ .field = … }', or by a function of the type that returns one ('pub fn init(x: i32) Self { return .{ .x = x }; }')";
+        // find(name: string): User { … }、async load() { … }、get size() { … }
+        const n: usize = if (p.peek(1) == .identifier) 1 else 0;
+        if (p.peek(n + 1) == .l_paren) return fmt.alloc_print(
+            p.a,
+            $"a method starts with 'fn' and takes the value it's called on first: 'fn {p.text(p.pos + n)}(self: *Self, …) RETURN_TYPE {{ … }}'"
+        );
     }
     if (what.starts_with("a declaration")) {
         const word = p.cur_text();
@@ -118,6 +124,9 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         for w in ([_][]const u8{ "function", "func", "def", "fun" }) {
             if (word == w) return "a function is declared with 'fn': 'fn name(a: i32) i32 { … }'";
         }
+        if ((k == .identifier and (p.peek(1) == .l_paren or p.peek(1) == .dot))
+                or k in .{ .kw_if, .kw_for, .kw_while, .kw_return, .kw_switch, .l_brace })
+            return "statements go inside a function; the program starts in 'pub fn main() void { … }'";
         if (word == "typedef") return "a type alias is a constant: 'const Count = i32;'";
         if (word == "impl") return "there's no 'impl' here: a type's methods are written inside its braces";
         for w in ([_][]const u8{ "class", "struct", "enum", "union", "interface", "type" }) {
@@ -491,7 +500,8 @@ pub fn named_type(p: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
     if (p.peek(1) != .identifier) return null;
     const open = clause_end(p, p.pos + 2); // class Q extends P {：{ 在子句后面
     if (p.t[open].kind != .l_brace) return null;
-    const word = if (class) "struct" else if (face) "interface" else p.cur_text();
+    const record = k == .kw_interface and lists_fields(p, open + 1); // interface User { id: number; }（TS）：是一份数据
+    const word = if (class or record) "struct" else if (face) "interface" else p.cur_text();
     const name_span = p.span_of(p.pos + 1);
     const name = p.text(p.pos + 1);
     var close = open;
@@ -514,13 +524,18 @@ pub fn named_type(p: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
         };
     }
     p.remark(
-        head, fmt.alloc_print(p.a, $"a type is declared as a value: 'const {name} = {word} {{ … }};'"), fix
+        head,
+        if (record) fmt.alloc_print(
+            p.a, $"a type with fields is a struct: 'const {name} = struct {{ … }};' (an interface has only functions)"
+        )
+            else fmt.alloc_print(p.a, $"a type is declared as a value: 'const {name} = {word} {{ … }};'"),
+        fix
     );
     _ = p.advance();
     _ = inheritance(p, p.pos + 1);
     if (p.cur() == .l_brace) p.pos -= 1; // 跳过了子句：停在 { 前面那个记号上
     // { 前面那个记号当 struct（trait 当 interface）：后面照 struct { … } 解析
-    p.t[p.pos].kind = if (class) Tok.kw_struct else if (face) Tok.kw_interface else k;
+    p.t[p.pos].kind = if (class or record) Tok.kw_struct else if (face) Tok.kw_interface else k;
     const d = mem.create(p.a, VarDecl);
     d.* = .{ .name, .name_span };
     d.is_const = true;
@@ -530,6 +545,130 @@ pub fn named_type(p: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
     if (d.value) |v| p.needs.slices = p.needs.slices or Parser.derives_slices(at, v);
     _ = p.accept(.semicolon);
     return p.make(p.since(start), .{ .var_decl = d });
+}
+
+// 从 i 起头一样是不是字段：id: number、email?: string、readonly id: number
+fn lists_fields(p: *const Parser, i0: usize) bool {
+    const i = if (p.t[i0].kind == .identifier and p.t[i0 + 1].kind == .identifier) i0 + 1 else i0;
+    if (p.t[i].kind != .identifier) return false;
+    return p.t[i + 1].kind == .colon or (p.t[i + 1].kind == .question and p.t[i + 2].kind == .colon);
+}
+
+// export class Store、export const x、export default function f（JS、TS）：别的文件看得见的是 pub。
+// 换成 pub 接着解析；export fn（导出给 C）照旧不管
+pub fn foreign_export(p: *Parser) void {
+    if (p.cur() != .kw_export) return;
+    const default = p.is_ident_at(1, "default");
+    const n: usize = if (default) 2 else 1;
+    const word = p.text(p.pos + n);
+    if (p.peek(n) not in .{ .kw_const, .kw_var, .kw_interface, .kw_enum, .kw_struct, .kw_union }
+        and word not in .{ "class", "function", "type", "abstract", "async", "let" }) return;
+    const at = if (default) p.cur_span().to(p.span_of(p.pos + 1)) else p.cur_span();
+    p.remark(
+        at, "what other files may use is marked 'pub' ('export fn' makes a function C can call)", p.written(at, "pub")
+    );
+    if (default) _ = p.advance();
+    p.t[p.pos].kind = .kw_pub;
+}
+
+// 值的位置上的 List<u8>：一对尖括号配得上，后面跟的又不像还有一个操作数——是类型参数，不是比大小
+pub fn angles_ahead(p: *const Parser) bool {
+    const close = angle_close(p);
+    if (close == 0) return false;
+    const next = if (p.t[close].kind == .shr and p.t[close + 1].kind == .shr) close else close + 1;
+    return p.t[next].kind in .{ .r_paren, .comma, .dot, .l_paren, .l_brace, .semicolon, .r_brace, .gt, .shr };
+}
+
+// 类型后面的尖括号：Map<string, User>。说写圆括号，照它的意思接着解析
+pub fn angle_arguments(p: *Parser, start: usize, t: *Node) *Node {
+    if (p.cur() != .lt) return t;
+    const close = angle_close(p);
+    if (close == 0) return t;
+    // 最里头的一层只用 >> 的头一个 >，剩下的留给外面那层
+    var half = p.t[close].kind == .shr;
+    for t0 in p.t[p.pos + 1 .. close] { half = half and t0.kind != .lt; }
+    const end = if (half) p.t[close].begin + 1 else p.t[close].end;
+    const whole: Span = .{ .begin = p.cur_span().begin, .end };
+    const name = p.text(p.pos - 1);
+    const maybe = name in .{ "Option", "Optional", "Maybe" };
+    const fails = name in .{ "Result", "Expected" };
+    const later = name in .{ "Promise", "Future", "Task" };
+    if (maybe or fails or later) {
+        const first = p.src[p.cur_span().end..p.t[first_end(p, close)].begin]; // Result<T, E> 只要 T
+        p.remark(
+            .{ .begin = p.t[start].begin, .end },
+            if (maybe) "a value that may be missing has the type '?T' ('null' when there is none)"
+                else if (fails) "a result that may be an error is written '!T' (the function returns the error: 'return error.name;')"
+                else "a function just runs and gives back its value: the return type is the value's own",
+            .{
+                .title = "write the type itself", .begin = p.t[start].begin, .end,
+                .text = fmt.alloc_print(p.a, $"{if (maybe) "?" else if (fails) "!" else ""}{first}")
+            }
+        );
+    } else p.remark(
+        whole, "type arguments go in parentheses: 'List(i32)'",
+        p.written(whole, fmt.alloc_print(p.a, $"({p.src[p.cur_span().end .. end - 1]})"))
+    );
+    _ = p.advance();
+    var args = List(*Node).init(p.a);
+    while (p.pos < close) {
+        args.push(p.declared_type());
+        if (!p.accept(.comma)) break;
+    }
+    p.pos = close;
+    if (half) {
+        p.t[close].kind = .gt;
+        p.t[close].begin += 1;
+    } else _ = p.advance();
+    const xs = args.to_owned_slice();
+    if (xs.len == 0) return t;
+    if (maybe) return p.make(p.since(start), .{ .optional_type = xs[0] });
+    if (fails) return p.make(p.since(start), .error_node); // 错误是哪些不知道：用到它的地方不接着报
+    if (later) return xs[0];
+    return p.make(p.since(start), .{ .call = .{ .callee = t, .args = xs } });
+}
+
+// 现在在 < 上：头一个类型参数到哪个记号为止
+fn first_end(p: *const Parser, close: usize) usize {
+    var depth: i32 = 0;
+    for i in [p.pos + 1 .. close) {
+        const k = p.t[i].kind;
+        if (k == .comma and depth == 0) return i;
+        depth += if (k == .lt) 1 else if (k == .gt) -1 else if (k == .shr) -2 else 0;
+    }
+    return close;
+}
+
+// email?: string（TS）的 ?：说可以空的写在类型上，跳过它，给 true
+pub fn optional_mark(p: *Parser, what: []const u8) bool {
+    if (p.cur() != .question or p.peek(1) != .colon) return false;
+    p.remark(
+        p.cur_span().to(p.span_of(p.pos + 1)),
+        fmt.alloc_print(p.a, $"{what} that may be missing has an optional type: 'NAME: ?TYPE = null'"),
+        .{ .title = "write ': ?'", .begin = p.cur_span().begin, .end = p.t[p.pos + 2].begin, .text = ": ?" }
+    );
+    _ = p.advance();
+    return true;
+}
+
+// 参数只写了默认值（greeting = "Hello"）：说类型也要写，照默认值猜一个
+pub fn type_from_default(p: *Parser, name: []const u8, at: Span) *Node {
+    const ty: []const u8 = switch (p.peek(1)) {
+        .string_lit, .istring_begin => "[]const u8",
+        .int_lit => "i32",
+        .float_lit => "f64",
+        .kw_true, .kw_false => "bool",
+        else => "TYPE"
+    };
+    const fix = Fix{
+        .title = fmt.alloc_print(p.a, $"write its type, '{ty}'"), .begin = at.end, .end = at.end,
+        .text = fmt.alloc_print(p.a, $": {ty}")
+    };
+    p.remark(
+        at, fmt.alloc_print(p.a, $"a parameter has its type written, default or not: '{name}: {ty} = …'"),
+        if (ty == "TYPE") null else fix
+    );
+    return p.make(at, .error_node);
 }
 
 // struct extends Base {、class Q : Base {、class Q(Base) {、class Q implements A, B {——from 是名字后面那个记号。
@@ -1011,7 +1150,8 @@ pub fn angle_close(p: *const Parser) usize {
             .identifier, .comma, .dot, .star, .question, .l_bracket, .r_bracket, .kw_const => {},
             else => return 0,
         }
-        if (depth <= 0) return if (depth == 0 and i > p.pos + 1) i else 0;
+        const shared = depth == -1 and p.t[i].kind == .shr; // Map<K, List<V>>：最后两个 > 连成一个记号，里头的用一半
+        if (depth <= 0) return if ((depth == 0 or shared) and i > p.pos + 1) i else 0;
         i += 1;
     }
     return 0;

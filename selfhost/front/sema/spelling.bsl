@@ -1585,6 +1585,10 @@ const builtins_elsewhere = [_]Otherwise{
         },
         .how = "a conversion is written 'x as T' (a value that doesn't fit stops a debug build; '#trunc(T, x)' cuts the high bits, '#bit_cast(T, x)' keeps the bits)"
     },
+    .{
+        .on = .any, .names = &.{ "all", "any", "every", "some" },
+        .how = "whether a mask (a vector of bools, 'v < w') is true in every place is '#reduce_and(m)', in any of them '#reduce_or(m)'"
+    },
     .{ .on = .any, .names = &.{"truncate"}, .how = "cutting the high bits off is '#trunc(T, x)'" },
     .{
         .on = .any,
@@ -1743,6 +1747,33 @@ pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
         }
     }
     return null;
+}
+
+/// 向量上的方法（v.length()、v.dot(w)）这里怎么写：v、args 是照写的原文。不是这种的、实参个数对不上的是 null
+pub fn on_vector(a: mem.Allocator, name: []const u8, v: []const u8, args: []const []const u8) ?[]const u8 {
+    const own = switch (args.len) {
+        0 => switch (name) {
+            "length", "len", "magnitude", "mag", "norm" => "math.length",
+            "normalize", "normalized", "unit", "normalize_or_zero" => "math.normalize",
+            "abs" => "#abs",
+            else => return null
+        },
+        1 => switch (name) {
+            "dot" => "math.dot",
+            "cross" => "math.cross",
+            "min" => "#min",
+            "max" => "#max",
+            "distance", "distance_to", "dist" => return fmt.alloc_print(a, $"math.length({v} - {args[0]})"),
+            "eql", "equals", "eq" => return fmt.alloc_print(a, $"#reduce_and({v} == {args[0]})"),
+            "scale", "mul_scalar", "scaled" => return fmt.alloc_print(a, $"{v} * #splat({args[0]})"),
+            "add" => return fmt.alloc_print(a, $"{v} + {args[0]}"),
+            "sub" => return fmt.alloc_print(a, $"{v} - {args[0]}"),
+            else => return null
+        },
+        else => return if (args.len == 2 and name in .{ "lerp", "mix" })
+            fmt.alloc_print(a, $"{v} + ({args[0]} - {v}) * #splat({args[1]})") else null
+    };
+    return fmt.alloc_print(a, $"{own}({v}{if (args.len == 1) ", " else ""}{if (args.len == 1) args[0] else ""})");
 }
 
 /// 一个字节上的方法（c.is_digit()、c.isAlpha()）是 std.core.text.ascii 里的哪个函数；不是是 null

@@ -40,6 +40,10 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}' (import std.core.fmt)"
         );
         fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
+    } else if (vector_math(b, t, &f, c.args)) |own| { // v.dot(w) → math.dot(v, w)
+        const from = if (own.starts_with("math.")) " (import std.core.math)" else "";
+        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}'{from}");
+        fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
     } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         const at = b.at(f.name_span);
@@ -102,6 +106,14 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
                 b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", t, f.name, false
             );
     }
+}
+
+// 向量上照别的语言写的方法，整个换成什么
+fn vector_math(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
+    if (t.data != .vector or args.len > 2) return null;
+    var texts: [2][]const u8 = .{ "", "" };
+    for x, i in args, [0..) { texts[i] = n_text(b, x.span); }
+    return spelling.on_vector(b.al(), f.name, n_text(b, f.base.span), texts[0..args.len]);
 }
 
 // 写出来的一段文本：字面量、插值，或者拿加号接起来的；一个字符串变量、它的一截

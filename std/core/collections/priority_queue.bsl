@@ -66,6 +66,11 @@ pub const PriorityQueue(T: type) = struct {
         return top;
     }
 
+    // 全拿掉；分配的留着接着用
+    pub fn clear(self: *Self) void {
+        self.items = self.items[0..0];
+    }
+
     fn sift_up(self: *Self, start: usize) void {
         var i = start;
         while (i > 0) {

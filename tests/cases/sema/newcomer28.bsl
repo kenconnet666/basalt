@@ -58,3 +58,15 @@ fn join(a: mem.Allocator, src: []const u8, last: bool) Lines { // 往后面接�
         .raw = List([]const u8).init(a) // #error(S002): a RawList doesn't keep an allocator: 'x.to_raw()' gives it the same memory
     };
 }
+
+const F3 = #Vector(3, f32);
+
+fn vectors(p: F3, q: F3, t: f32) f32 { // 向量照别的语言写的方法、当一个 bool 比
+    if (p == q) return 0; // #error(S002): '#reduce_and(v == w)' is whether all of them are true
+    if (p != q) return 0; // #error(S002): '#reduce_or(v != w)' is whether any of them differs
+    if (#all(p == q)) return 1; // #error(S001): whether a mask (a vector of bools, 'v < w') is true in every place is '#reduce_and(m)'
+    const n = p.normalized(); // #error(S012): write 'math.normalize(p)' (import std.core.math)
+    const m = p.lerp(q, t); // #error(S012): write 'p + (q - p) * #splat(t)'
+    _ = #max(t); // #error(S010): '#max' takes two values or more, got 1
+    return p.distance(q); // #error(S012): write 'math.length(p - q)' (import std.core.math)
+}

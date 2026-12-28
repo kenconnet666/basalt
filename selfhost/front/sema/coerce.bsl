@@ -84,6 +84,7 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
         b.x.c.fix("write '.items'", .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end }, ".items");
     first_item_fix(b, e, to);
     list_fix(b, e, to);
+    mask_fix(b, e, to);
     if (random_of(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new)
     else number_fix(b, e, to);
     if (e.ty.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) {
@@ -196,6 +197,16 @@ fn list_pair(b: *Body, from: *Type, to: *Type) ?[]const u8 {
     const y = tname(b, to);
     if (x.starts_with("RawList(") and x[3..] == y) return "with_allocator";
     return if (y.starts_with("RawList(") and y[3..] == x) "to_raw" else null;
+}
+
+// if (v == w)：向量一格一格地比，套上 #reduce_and；!= 是 #reduce_or
+fn mask_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (to.data != .bool_ or e.ty.data != .vector) return;
+    const text = b.x.c.span_text(e.span);
+    const equal = text.contains(" == ");
+    if (equal == text.contains(" != ") or text.contains("\n")) return;
+    const new = fmt.alloc_print(b.al(), $"{if (equal) "#reduce_and" else "#reduce_or"}({text})");
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
 }
 
 fn list_fix(b: *Body, e: *hir.Expr, to: *Type) void {
@@ -474,6 +485,10 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (to.data == .bool_ and from.is_int()) return if (text.contains(".compare("))
         " (a bool is needed here: 'x.compare(y) < 0' is whether x comes first)"
         else " (a bool is needed here: compare it, e.g. 'x != 0')";
+    if (to.data == .bool_ and from.data is .vector v) if (v.elem.data == .bool_)
+        return if (text.contains("!="))
+        " (comparing vectors gives one bool for each component: '#reduce_or(v != w)' is whether any of them differs)"
+        else " (comparing vectors gives one bool for each component: '#reduce_and(v == w)' is whether all of them are true)";
     if (to.data == .bool_ and from.data == .slice)
         return " (a slice isn't true or false: whether it has anything in it is 'xs.len != 0')";
     if (to.data == .bool_ and from.data == .pointer)

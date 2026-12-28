@@ -2701,11 +2701,21 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
             if (f.value) |fv| report(x, "S002", fv.span, $"a '@flags' member has no value: its position is its bit");
             v = (1 as i128) << (#min(et.members.items.len, 126) as u7);
         } else if (f.value) |dv| {
-            const r = const_int_of(x, dv, null);
-            if (r.v) |cv| {
-                v = cv as i128;
-            } else if (!r.failed) {
-                report(x, "S019", dv.span, $"an enum member's value must be a compile-time integer");
+            if (dv.data is .string_lit s) { // Admin = "admin"（TS）：成员的名字就是它的文字
+                const same = ascii.eql_ignore_case(s, f.name); // Admin 照规矩也该写成 admin
+                const own = if (same) "leave the value out" else "its text comes from a function with a switch";
+                report(
+                    x, "S019", dv.span,
+                    $"an enum member's value is an integer, not text; '#tag_name(x)' and '{{x}}' already give the name '{f.name}' as text: {own}"
+                );
+                if (same) x.c.fix("remove the value", x.c.at(.{ .begin = f.span.end, .end = dv.span.end }), "");
+            } else {
+                const r = const_int_of(x, dv, null);
+                if (r.v) |cv| {
+                    v = cv as i128;
+                } else if (!r.failed) {
+                    report(x, "S019", dv.span, $"an enum member's value must be a compile-time integer");
+                }
             }
         }
         if (et.member_index(f.name) != null) {

@@ -15,6 +15,19 @@ pub fn on_arith(site: *const Site) *hir.Expr {
     const s = site.n.span;
     const tt = b.tt();
     const floats = name == "min" or name == "max";
+    if (floats and args.len != 2) { // #max(x, y, z) 是 #max(#max(x, y), z)
+        if (args.len < 2) {
+            rep(b, "S010", s, $"'#{name}' takes two values or more, got {args.len}");
+            return error_expr(b, s);
+        }
+        const inner = mem.new(b.al(), ast.Node{
+            .span = .{ .begin = s.begin, .end = args[args.len - 2].span.end },
+            .data = .{ .builtin_call = .{ .name, .args = args[0 .. args.len - 1] } }
+        });
+        const pair = mem.dupe(b.al(), *ast.Node, &.{ inner, args[args.len - 1] });
+        const outer = Site{ .b, .n, .bc = site.bc, .name, .args = pair, .expected = site.expected, .op = site.op };
+        return on_arith(&outer);
+    }
     if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
     // 几支都是字面量的 if（#min(w, if (big) 48 else 96)）自己没有类型：先查另一边，照它的落
     const late = branches_literal(args[0]) and !branches_literal(args[1]);

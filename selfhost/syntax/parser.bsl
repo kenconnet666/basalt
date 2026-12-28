@@ -658,6 +658,7 @@ pub const Parser = struct {
             return d;
         }
         foreign_modifiers(self, false);
+        foreign_export(self);
         const is_pub = self.accept(.kw_pub);
         foreign_modifiers(self, false); // pub static const …
         if (preprocessor(self)) return null;
@@ -1091,9 +1092,14 @@ pub const Parser = struct {
                 }
             } else {
                 p.name = self.expect_ident(&p.span);
-                _ = self.expect(.colon);
-                if (self.cur() == .dot3) self.error_at(self.cur_span(), no_variadics); // xs: ...i32
-                p.ty = self.declared_type();
+                const maybe = optional_mark(self, "a parameter");
+                if (self.cur() == .eq) p.ty = type_from_default(self, p.name, p.span) // greeting = "Hello"（TS、Python）
+                else {
+                    _ = self.expect(.colon);
+                    if (self.cur() == .dot3) self.error_at(self.cur_span(), no_variadics); // xs: ...i32
+                    p.ty = self.declared_type();
+                }
+                if (maybe) if (p.ty) |t| { p.ty = self.make(t.span, .{ .optional_type = t }); }
             }
             if (self.accept(.eq)) p.value = self.expr(0);
             if (p.ty) |t| {
@@ -1746,7 +1752,7 @@ pub const Parser = struct {
                 const start = self.pos;
                 const outer = self.in_type;
                 self.in_type = true;
-                const t = self.postfix(self.primary(no_init), no_init);
+                const t = angle_arguments(self, start, self.postfix(self.primary(no_init), no_init)); // Map<string, User>
                 self.in_type = outer;
                 if (self.cur() == .bang and !self.newline_before()) return no_error_set(self, start); // !T
                 return t;
@@ -2086,6 +2092,10 @@ pub const Parser = struct {
             const start = self.pos;
             const from = e.span;
             switch (self.cur()) {
+                .lt => { // HashMap(u32, List<u8>)、List<u8>.init(a)：不是比大小
+                    if (!angles_ahead(self)) return e;
+                    e = angle_arguments(self, start - 1, e);
+                },
                 .dot => {
                     // .x = f(a) 后面漏了逗号，接着 .y = b：不是取 f(a) 的 y
                     if (self.field_value and self.peek(1) == .identifier and self.peek(2) == .eq) return e;
@@ -3294,7 +3304,9 @@ pub const Parser = struct {
                 const target = self.type_expr();
                 _ = self.expect(.semicolon);
                 decls.push(self.make(self.since(s), .{ .use_decl = target }));
-            } else if (k == .identifier and (self.peek(1) == .colon or kind != .struct_ or foreign_member(self))) {
+            } else if (k == .identifier and (self.peek(1) == .colon
+                or (self.peek(1) == .question and self.peek(2) == .colon)
+                or kind != .struct_ or foreign_member(self))) {
                 // 字段 / 变体：名字 [: 类型] [= 值]；结构体的字段一定有类型，枚举的成员没有
                 var f = FieldDecl{};
                 if (kind == .struct_ and self.peek(1) == .identifier) { // int x;（C）、x i32（Go）：说这里怎么写，接着解析
@@ -3317,7 +3329,9 @@ pub const Parser = struct {
                     }
                 } else {
                     f.name = self.expect_ident(&f.span);
+                    const maybe = optional_mark(self, "a field");
                     if (self.accept(.colon)) f.ty = self.declared_type();
+                    if (maybe) if (f.ty) |t| { f.ty = self.make(t.span, .{ .optional_type = t }); }
                 }
                 var fat = List(Attr).init(self.a);
                 fat.append_slice(at);
