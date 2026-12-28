@@ -13,7 +13,8 @@ import .hir;
 import .types;
 import .body.{Body, mk, mk_at, rep, tname, error_expr, is_err};
 import .ifaces.{call_std};
-import .exprs.{coerce, rat_of};
+import .coerce.{coerce};
+import .exprs.{rat_of};
 import .checker.{Span};
 
 const Type = types.Type;

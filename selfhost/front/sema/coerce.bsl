@@ -1,0 +1,946 @@
+//*
+落地：一个值放到要的类型上（coerce）——哪些不用写 as 就能过去、过不去时怎么说、能不能给出改法（mismatch 和它底下的一串），
+以及两边的类型统一（unify）。
+*//
+
+import std.core.fmt;
+import std.core.math;
+import std.core.collections.{RawList};
+import basalt.syntax.ast;
+import basalt.syntax.zig;
+import .hir;
+import .types;
+import .spelling;
+
+// 不丢信息的整数加宽：同符号变宽；无符号到更宽的有符号
+pub fn int_widens(from: *Type, to: *Type) bool {
+    const f = from.data.int;
+    const t = to.data.int;
+    if (f.is_signed == t.is_signed) return t.bits >= f.bits;
+    return !f.is_signed and t.is_signed and t.bits > f.bits;
+}
+
+// 整数能不能不丢精度地变成这种浮点（有效位数）
+fn int_fits_float(from: *Type, to: *Type) bool {
+    const f = from.data.int;
+    return (if (f.is_signed) f.bits - 1 else f.bits) <= to.data.float.precision();
+}
+
+// 没定类型的常量落到浮点类型上：精确值按它的格式舍入一次（就近、一样近取偶，math.RatBig.to_float_bits）；
+// 舍入成无穷（f16 最大 65504）报 S007。f80 / f128 的值 f64 装不下时记位模式（float_bits）
+pub fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
+    const k = to.data.float;
+    const bits = r.to_float_bits(k.format());
+    const v = types.float_from_bits(bits, k);
+    if (v != null and v - v != 0) { // 无穷
+        const p = k.precision() as i32;
+        const emax: i32 = (1 << ((k.exponent_bits() - 1) as u5)) - 1;
+        const largest = if (k.fits_f64()) (2.0 - types.pow2(1 - p)) * types.pow2(emax) else 0;
+        const hint = if (largest > 0) fmt.alloc_print(b.al(), $" (its largest value is {largest})") else "";
+        b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit in {tname(b, to)}{hint}"));
+        return mk_at(b, b.tt().error_t, e.span, .undef);
+    }
+    if (v != null) return mk_at(b, to, e.span, .{ .float = v });
+    return mk_at(b, to, e.span, .{ .float_bits = bits });
+}
+
+// 结构体里第一个一定要给的字段（没有默认值的）；都有默认值就是第一个
+pub fn first_needed(t: *const Type) []const u8 {
+    const fields = t.data.struct_.fields.items;
+    for *f in fields { if (f.default == null and f.late == 0) return f.name; }
+    return if (fields.len == 0) "x" else fields[0].name;
+}
+
+// t 上从数造出一个来的函数：.from_ms(…)、.from_secs(…)；没有是空的
+fn made_from(b: *Body, t: *Type) []const u8 {
+    const nd = t.named() ?? return "";
+    var names: RawList([]const u8) = .{};
+    defer names.deinit(b.al());
+    for e in nd.methods {
+        if (e.key.starts_with("from_") and !ast.receives(e.value.decl, nd.display)) names.push(b.al(), e.key);
+    }
+    if (names.items.len == 0) return "";
+    names.items.sort();
+    var out: []const u8 = "";
+    for n in names.items[0..#min(3, names.items.len)] {
+        out = fmt.alloc_print(b.al(), $"{out}{if (out.len == 0) "" else ", "}'.{n}(…)'");
+    }
+    return fmt.alloc_print(b.al(), $" (make one with {out})");
+}
+
+pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
+    const ns = tname_pair(b, to, e.ty);
+    var hint = mismatch_hint(b, e, to);
+    const in_variant = if (hint.len == 0) variant_for(b, e, to) else "";
+    if (in_variant.len != 0) hint = fmt.alloc_print(b.al(), $" (say which one it is: {in_variant})");
+    b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{hint}"));
+    if (hint.len == 0) spelling.type_note(b, to);
+    member_fix(b, e, to);
+    null_check_fix(b, e, to);
+    interface_fix(b, e, to);
+    address_fix(b, e, to);
+    quote_fix(b, e, to);
+    if (its_items(b, e, to) != null)
+        b.x.c.fix("write '.items'", .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end }, ".items");
+    first_item_fix(b, e, to);
+    if (random_of(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new)
+    else number_fix(b, e, to);
+    if (e.ty.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) {
+        const new = fmt.alloc_print(b.al(), $"#splat({text_of(b, e)})");
+        b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+    }
+    if (as_function(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+    return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 要窄的整数、给了 rng.next()、rng.below(n)（u64）：直接要那种类型的。写成 as u32 过得了检查，跑起来几乎每次都放不下
+fn random_of(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
+    if (e.data != .call or !to.is_int()) return null;
+    const f = e.data.call.callee;
+    if (b.x.c.w.prog.units.items[f.unit].prefix != "std.core.math.random") return null;
+    const text = text_of(b, e);
+    const cut = text.last_index_of(fmt.alloc_print(b.al(), $".{f.decl.name}(")) ?? return null;
+    const args = text[cut + f.decl.name.len + 2 .. text.len - 1];
+    return switch (f.decl.name) {
+        "next" => fmt.alloc_print(b.al(), $"{text[0..cut]}.int({tname(b, to)})"),
+        "below" => fmt.alloc_print(b.al(), $"{text[0..cut]}.range({tname(b, to)}, 0, {args})"),
+        else => null
+    };
+}
+
+// 要切片、给了 List（有 items 字段、正好是那种切片）：怎么写
+fn its_items(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
+    if (to.data != .slice or e.ty.data != .struct_ or text_of(b, e).len == 0) return null;
+    const st = e.ty.data.struct_;
+    const f = &st.fields.items[st.field_index("items") ?? return null];
+    if (f.ty.data != .slice or f.ty.data.slice.elem != to.data.slice.elem) return null;
+    return fmt.alloc_print(b.al(), $" (its items are a slice: '{text_of(b, e)}.items')");
+}
+
+// 要文字、给了单引号里的字（split('\\n')）：换成双引号
+fn quote_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    const src = b.x.c.span_text(e.span);
+    if (e.ty.data != .untyped_int or !types.is_string(to) or src.len < 3 or src[0] != '\'' or src[^1] != '\'') return;
+    const inner = src[1..^1];
+    const new = if (inner == "\"") "\"\\\"\""
+        else if (inner == "\\'") "\"'\""
+        else fmt.alloc_print(b.al(), $"\"{inner}\"");
+    b.x.c.fix("write it with double quotes", e.span, new);
+}
+
+// 数和数对不上：写上 as。猜的——会不会装不下、丢不丢小数，写的人才知道；先除后转的那种是确定的
+fn number_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (!to.is_int() and !to.is_float()) return;
+    const src = b.x.c.span_text(e.span);
+    if (e.ty.data == .untyped_int and to.data != .slice or src.len == 0) return;
+    if (!e.ty.is_int() and !e.ty.is_float()) return;
+    if (e.ty.is_int() and to.is_float()) if (before_division(b, e)) |end| return convert_there(b, e, end, tname(b, to));
+    const new = fmt.alloc_print(b.al(), $"{zig.operand(b.al(), src)} as {tname(b, to)}");
+    b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+}
+
+// 这个值在源码里怎么写的（报错里引用）；太长、分几行的是空的
+pub fn text_of(b: *Body, e: *const hir.Expr) []const u8 {
+    const text = b.x.c.span_text(e.span);
+    return if (text.len <= 40 and text.index_of("\n") == null) text else "";
+}
+
+// 要联合、给了一个数或者一段文字（.gap = 8）：装得下它的变体写出来，最多三个；没有是空的
+fn variant_for(b: *Body, e: *const hir.Expr, to: *const Type) []const u8 {
+    if (to.data != .union_ or !(e.ty.is_numeric() or e.ty.data == .slice)) return "";
+    const text = b.x.c.span_text(e.span);
+    if (text.len == 0 or text.len > 40 or text.index_of("\n") != null) return "";
+    var out: []const u8 = "";
+    var n: usize = 0;
+    for v in to.data.union_.variants.items {
+        const fits_in = v.payload == e.ty
+            or (e.data == .int and v.payload.is_numeric())
+            or (e.data == .float and v.payload.is_float());
+        if (!fits_in) continue;
+        n += 1;
+        if (n > 3) return fmt.alloc_print(b.al(), $"{out}, …");
+        out = fmt.alloc_print(b.al(), $"{out}{if (n == 1) "" else ", "}'.{{ .{v.name} = {text} }}'");
+    }
+    return out;
+}
+
+// 要的是没有参数的函数、给的是它该返回的值（col.int().default(0)）：|| => 0
+fn as_function(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
+    const f = if (to.data == .closure) to.data.closure
+        else if (to.data == .pointer) to.data.pointer.elem
+        else return null;
+    if (f.data != .function or f.data.function.params.len != 0) return null;
+    const ret = f.data.function.ret;
+    const same = e.ty == ret or (e.data == .int and ret.is_int()) or (e.data == .float and ret.is_float());
+    const text = b.x.c.span_text(e.span);
+    return if (same and text.len != 0 and text.len <= 60) fmt.alloc_print(b.al(), $"|| => {text}") else null;
+}
+
+// 要指向一项的指针（C 的 T * 参数都是它）、给了指着一串的（xs.ptr）或者切片：转一下写 as
+fn first_item(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
+    const one = if (to.data == .optional) to.data.optional else to;
+    if (one.data != .pointer or one.data.pointer.many) return null;
+    const p = one.data.pointer;
+    const elem = if (e.ty.data is .pointer q) (if (q.many) q.elem else return null)
+        else if (e.ty.data is .slice s) s.elem
+        else return null;
+    if (elem != p.elem) return null;
+    return fmt.alloc_print(b.al(), $"{if (e.ty.data == .slice) ".ptr" else ""} as {tname(b, one)}");
+}
+
+fn first_item_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    const more = first_item(b, e, to) ?? return;
+    const text = b.x.c.span_text(e.span);
+    if (text.len == 0 or text.len > 60 or text.index_of("\n") != null) return;
+    const simple = is_place(e) or text.ends_with(".ptr");
+    const new = if (simple) fmt.alloc_print(b.al(), $"{text}{more}") else fmt.alloc_print(b.al(), $"({text}){more}");
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+}
+
+// 要切片给了数组、要 *T 给了 T：前面加 &（是个能取地址的地方；要能写的，它也得能写）
+fn address_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    const writes = if (to.data is .slice s) (if (e.ty.data is .array x) (if (s.elem == x.elem) !s.is_const else return)
+        else return)
+        else if (to.data is .pointer p) (if (!p.many and p.elem == e.ty) !p.is_const else return)
+        else return;
+    if (!is_place(e) or b.x.c.span_text(e.span).len == 0) return;
+    const p = addr_of(b, e, .{ .begin = e.span.begin, .end = e.span.end });
+    if (p.ty.data != .pointer or (writes and p.ty.data.pointer.is_const)) return;
+    const at = Span{ .unit = e.span.unit, .begin = e.span.begin, .end = e.span.begin };
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '&{b.x.c.span_text(e.span)}'"), at, "&");
+}
+
+// 要接口的值、给了满足它的东西：&c → &c as Shape，c → &c as Shape。只在那个接口的名字这里看得见、写的是一个简单的式子时给
+fn interface_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (to.data != .interface_) return;
+    const shown = tname(b, to);
+    const text = b.x.c.span_text(e.span);
+    if (text.len == 0 or text.index_of(" ") != null or lookup(b.x.c, shown, e.span) == null) return;
+    const from = if (e.ty.data == .pointer) e.ty.data.pointer.elem else e.ty;
+    if (from.named() == null or satisfies(b, from, to.data.interface_) != null) return;
+    if (e.ty.data != .pointer and !is_place(e)) return;
+    const new = fmt.alloc_print(b.al(), $"{if (e.ty.data == .pointer) "" else "&"}{text} as {shown}");
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+}
+
+// "red" 用在要枚举的地方、这个枚举有叫这个的成员：成员的名字（差的是写法，.red）
+fn member_as_text(e: *const hir.Expr, to: *const Type) ?[]const u8 {
+    const et = if (to.data == .optional) to.data.optional else to;
+    if (e.data != .str or et.data != .enum_ or et.data.enum_.member_index(e.data.str) == null) return null;
+    return e.data.str;
+}
+
+// "a" 用在要一个字符的地方：别的语言里字符和文本一个写法。给出单引号的写法；不是这种情况是 null
+fn char_as_text(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
+    if (e.data != .str or e.data.str.len != 1) return null;
+    // 字符的类型：u8（字节）、u21 / u32（码点）
+    const bits = if (to.data == .int and !to.data.int.is_signed) to.data.int.bits else 0;
+    if (bits != 8 and bits != 21 and bits != 32) return null;
+    const src = b.x.c.span_text(e.span);
+    if (src.len < 3 or src[0] != '"' or src[src.len - 1] != '"') return null;
+    const inner = src[1 .. src.len - 1];
+    if (inner == "'") return "'\\''";
+    if (inner == "\\\"") return "'\"'";
+    return fmt.alloc_print(b.al(), $"'{inner}'");
+}
+
+// e 后面紧跟着的 or（别的语言里 x or 默认值、x || 默认值）的位置
+fn or_after(b: *Body, e: *const hir.Expr) ?Span {
+    const c = b.x.c;
+    if (e.span.unit >= c.w.prog.units.items.len or e.span.end <= e.span.begin) return null;
+    const text = c.w.prog.units.items[e.span.unit].text;
+    var i = e.span.end as usize;
+    while (i < text.len and text[i] == ' ') i += 1;
+    const rest = text[i..];
+    if (!rest.starts_with("or ") and !rest.starts_with("|| ")) return null;
+    return .{ .unit = e.span.unit, .begin = i as u32, .end = i as u32 + 2 };
+}
+
+// if (v)、while (v)、if (!v)：v 是可空的、整个条件就是它（两边紧挨着括号）——换成和 null 比；v or 默认值：换成 ?? / catch
+fn null_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
+    if (to.data != .bool_) return;
+    if (e.ty.data == .optional or e.ty.data == .error_union) {
+        if (or_after(b, e)) |at| {
+            // 后面是字面量的（x or 0、x or "none"）一定是要默认值；别的也可能是在问“有没有”，只当猜测
+            const word = if (e.ty.data == .optional) "??" else "catch";
+            const text = b.x.c.w.prog.units.items[at.unit].text;
+            var i = at.end as usize;
+            while (i < text.len and text[i] == ' ') i += 1;
+            const literal = i < text.len
+                and ((text[i] >= '0' and text[i] <= '9') or text[i] == '"' or text[i] == '\'' or text[i] == '-');
+            const title = fmt.alloc_print(b.al(), $"write '{word}'");
+            if (literal) b.x.c.fix(title, at, word) else b.x.c.guess(title, at, word);
+            return;
+        }
+    }
+    if (e.ty.data != .optional) return;
+    const c = b.x.c;
+    if (e.span.unit >= c.w.prog.units.items.len) return;
+    const text = c.w.prog.units.items[e.span.unit].text;
+    if (e.span.begin == 0 or e.span.end as usize >= text.len or e.span.end <= e.span.begin) return;
+    if (text[e.span.end] != ')') return;
+    if (text[e.span.begin - 1] == '(') {
+        c.fix("compare it with null", .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end }, " != null");
+    } else if (e.span.begin >= 2 and text[e.span.begin - 1] == '!' and text[e.span.begin - 2] == '(') { // if (!v)
+        const name = text[e.span.begin..e.span.end];
+        c.fix(
+            "compare it with null",
+            .{ .unit = e.span.unit, .begin = e.span.begin - 1, .end = e.span.end },
+            fmt.alloc_print(b.al(), $"{name} == null")
+        );
+    }
+}
+
+// if (flags & 8)、if (!n)（C 的写法）：整数当真假——换成和 0 比，前面有 ! 的是 == 0
+fn zero_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
+    const c = b.x.c;
+    if (to.data != .bool_ or !e.ty.is_int() or e.ty.is_untyped() or e.span.unit >= c.w.prog.units.items.len) return;
+    const text = c.w.prog.units.items[e.span.unit].text;
+    var at = e.span;
+    if (at.begin == 0 or at.end as usize >= text.len or at.end <= at.begin) return;
+    const value = zig.operand(b.al(), text[at.begin..at.end]);
+    if (at.begin >= 2 and text[at.begin - 1] == '(' and text[at.end] == ')' and text[at.begin - 2] == '!') { // !(flags & 8)
+        at.begin -= 1;
+        at.end += 1;
+    }
+    const not = text[at.begin - 1] == '!';
+    if (not) at.begin -= 1;
+    const new = fmt.alloc_print(b.al(), $"{value} {if (not) "==" else "!="} 0");
+    c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), at, new);
+}
+
+// 刚报的那条挂上“写成 .red”、“写成 'a'”的改法
+fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
+    zero_check_fix(b, e, to);
+    if (random_of(b, e, to) != null) return; // 有更准的改法
+    if (e.ty.is_int() and to.is_int() and !e.ty.is_untyped() and b.x.c.span_text(e.span).len != 0) {
+        const new = fmt.alloc_print(b.al(), $"{zig.operand(b.al(), b.x.c.span_text(e.span))} as {tname(b, to)}");
+        b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new); // 装不装得下由人看
+    }
+    if (char_as_text(b, e, to)) |quoted| b.x.c.fix(fmt.alloc_print(b.al(), $"write {quoted}"), e.span, quoted);
+    const name = member_as_text(e, to) ?? return;
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '.{name}'"), e.span, fmt.alloc_print(b.al(), $".{name}"));
+}
+
+// 要的函数按指针收、给的按值收（PriorityQueue 的比较函数，fn less(a: Item, b: Item)）：参数该怎么写
+pub fn by_pointer(b: *Body, from: *const Type, to: *const Type) ?[]const u8 {
+    const have = signature_of(from) ?? return null;
+    const want = signature_of(to) ?? return null;
+    if (have.params.len != want.params.len or have.ret != want.ret) return null;
+    var differs = false;
+    for x, i in have.params, [0..) {
+        const w = want.params[i];
+        if (x == w) continue;
+        if (w.data != .pointer or w.data.pointer.many or w.data.pointer.elem != x) return null;
+        differs = true;
+    }
+    if (!differs) return null;
+    var list: []const u8 = "";
+    for w, i in want.params, [0..) { list = fmt.alloc_print(b.al(), $"{list}{if (i == 0) "" else ", "}{tname(b, w)}"); }
+    return fmt.alloc_print(
+        b.al(), $" (it's called with addresses: its parameters are to be ({list}), and '.*' or '.field' reads them)"
+    );
+}
+
+pub fn signature_of(t: *const Type) ?types.FnInfo {
+    return switch (t.data) {
+        .function => |f| f,
+        .pointer => |p| if (p.elem.data == .function) p.elem.data.function else null,
+        .closure => |c| c.data.function,
+        else => null
+    };
+}
+
+// 类型对不上时常见的几种：差一步就对了的，说出那一步（“expected i32, found ?i32”后面接的半句）
+fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
+    if (as_function(b, e, to)) |new| return fmt.alloc_print(b.al(), $": it wants a function, '{new}'");
+    const from = e.ty;
+    if (by_pointer(b, from, to)) |how| return how;
+    if (its_items(b, e, to)) |how| return how;
+    if (member_as_text(e, to)) |name|
+        return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
+    if (random_of(b, e, to)) |new|
+        return fmt.alloc_print(
+            b.al(), $" (a random {tname(b, to)} is '{new}': 'as' panics on the ones that don't fit)"
+        );
+    if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
+    if (from.is_int() and to.is_float()) if (before_division(b, e)) |end|
+        return fmt.alloc_print(
+            b.al(), $" (an integer division drops the rest, so convert before it: '{with_as(b, e, end, tname(b, to))}')"
+        );
+    if (from.is_numeric() and to.is_numeric()) return " (convert with 'as')";
+    if (from.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) // num.clamp(p, 0, hi)
+        return fmt.alloc_print(b.al(), $" (the same in every lane is '#splat({text_of(b, e)})')");
+    if (from.is_numeric() and to.data == .struct_) return made_from(b, to); // thread.sleep(10)
+    if (to.data == .array and from.data == .slice and to.data.array.elem == from.data.slice.elem) // .magic = bytes[0..4]
+        return fmt.alloc_print(
+            b.al(),
+            $" (a slice whose length is known is copied into an array with '.*': 'xs[0..{to.data.array.len}].*')"
+        );
+    const text = b.x.c.span_text(e.span);
+    // vars.get(n) ?? error.unknown：算到一半要放弃，是 return
+    if (from.data == .error_set and text.starts_with("error.") and to.data != .error_union)
+        return fmt.alloc_print(b.al(), $" (to give up with that error from here, write 'return {text}')");
+    // 要接口的值、给了满足它的东西：转成接口值要显式写 as，而且是从指针转（接口值指着那个东西，不存一份）；不满足的说差在哪
+    if (to.data == .interface_) {
+        const it = to.data.interface_;
+        const shown = tname(b, to);
+        const short = text.len != 0 and text.len <= 40 and text.index_of("\n") == null;
+        if (from.data == .pointer) {
+            if (satisfies(b, from.data.pointer.elem, it)) |why| return fmt.alloc_print(b.al(), $": {why}");
+            return fmt.alloc_print(
+                b.al(), $": an interface value is made with 'as', write '{if (short) text else "p"} as {shown}'"
+            );
+        }
+        if (from.named() != null) {
+            if (satisfies(b, from, it)) |why| return fmt.alloc_print(b.al(), $": {why}");
+            if (short and is_place(e))
+                return fmt.alloc_print(
+                    b.al(),
+                    $": an interface value points at the thing (it holds no copy) and is made with 'as', write '&{text} as {shown}'"
+                );
+            return fmt.alloc_print(
+                b.al(),
+                $": an interface value points at the thing (it holds no copy): keep this in a variable and write '&x as {shown}'"
+            );
+        }
+    }
+    // 要指向一项的指针、给了数组的地址（C 的函数的 T* 参数常这样）：指向第一项的写 &a[0]
+    const one = if (to.data == .optional) to.data.optional else to;
+    if (one.data == .pointer
+            and !one.data.pointer.many
+            and from.data == .pointer
+            and !from.data.pointer.many
+            and from.data.pointer.elem.data == .array
+            and from.data.pointer.elem.data.array.elem == one.data.pointer.elem) {
+        const shown = if (text.starts_with("&") and text.len <= 40 and text.index_of("\n") == null) text else "&a";
+        return fmt.alloc_print(
+            b.al(), $" (this points at the whole array; a pointer to its first item is written '{shown}[0]')"
+        );
+    }
+    if (first_item(b, e, to)) |more|
+        return fmt.alloc_print(
+            b.al(),
+            $" (that points to one item, as a C 'T *' does here: write '{if (text.len != 0 and text.len <= 40) text else "xs"}{more}')"
+        );
+    // 引号用错了：'a' 是一个字（整数），"a" 是字符串
+    if (from.data == .untyped_int and text.starts_with("'") and to.data == .slice)
+        return " (a string is written with double quotes; single quotes are one character, an integer)";
+    // 字符的类型：u8（字节）、u21 / u32（码点）；别的整数要的多半是个数，不提引号
+    const bits = if (to.data == .int and !to.data.int.is_signed) to.data.int.bits else 0;
+    const char_like = bits == 8 or bits == 21 or bits == 32;
+    if (e.data == .str and char_like) {
+        if (bits == 8 and e.data.str.len > 1) // out.push("abc")
+            return " (that's a piece of text, a u8 is one byte: on the end of a List(u8) text goes with 'append_slice(s)')";
+        const quoted = char_as_text(b, e, to) ?? "'a'";
+        return fmt.alloc_print(
+            b.al(), $" (one character is written with single quotes: {quoted}; double quotes are a string)"
+        );
+    }
+    // s.find("b")：这些方法要的是编译好的正则
+    if (e.data == .str and to.data == .pointer and tname(b, to.data.pointer.elem).ends_with("Regex"))
+        return " (this takes a compiled pattern, 'regex.compile(a, \"…\")' from std.core.text.regex; plain text is looked for with 's.index_of(\"…\")' (its position, or null) or 's.contains(\"…\")')";
+    if (from.data == .untyped_int and text.starts_with("'") and to.data == .pointer
+            and tname(b, to.data.pointer.elem).ends_with("Regex"))
+        return " (this takes a compiled pattern; one character is looked for with 's.index_of_byte(c)': its position, or null)";
+    const from_number = from.is_int() or from.data == .untyped_int;
+    const to_number = to.is_int() or to.data == .untyped_int;
+    if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";
+    if (to.data == .bool_ and from.is_int()) return if (text.contains(".compare("))
+        " (a bool is needed here: 'x.compare(y) < 0' is whether x comes first)"
+        else " (a bool is needed here: compare it, e.g. 'x != 0')";
+    if (to.data == .bool_ and from.data == .slice)
+        return " (a slice isn't true or false: whether it has anything in it is 'xs.len != 0')";
+    if (to.data == .bool_ and from.data == .pointer)
+        return " (a pointer isn't true or false, and a plain one is never null: one that may be missing has the type '?*T' and is compared, 'p != null')";
+    if (to.data == .bool_ and from.data == .optional) {
+        if (or_after(b, e) != null)
+            return ": 'or' joins bools; a value to use when it's null is written 'x ?? other' (whether it has one is 'x != null')";
+        return " (an optional isn't a bool: compare it, 'x != null'; 'x ?? other' gives a value to use when it's null)";
+    }
+    if (to.data == .bool_ and from.data == .error_union) {
+        if (or_after(b, e) != null)
+            return ": 'or' joins bools; a value to use instead of the error is written 'f() catch other'";
+        return " (it may be an error, not a bool: 'f() catch other' gives a value to use instead; 'if (f()) |v| { … } else |e| { … }' takes both ways)";
+    }
+    if ((from.data == .bool_ and to_number)
+            or (from.data == .enum_ and to_number)
+            or (from_number and to.data == .enum_))
+        return " (bool, enums and integers don't convert on their own: write 'as')";
+    switch (from.data) {
+        .optional => |inner| {
+            if (inner == to)
+                return " (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')";
+        },
+        .error_union => |eu| {
+            if (eu.payload == to) return " (it may be an error: handle it with 'try', 'catch' or '.!')";
+        },
+        .pointer => |p| {
+            if (!p.many and p.elem == to) return " (it's a pointer: read what it points at with '.*')";
+            // &cart，cart 是 const
+            if (p.is_const and !p.many and p.elem.data is .array arr and to.data is .slice s and s.elem == arr.elem)
+                return " (the array is const, and a '[]T' can write to its items: take a '[]const T' where they're only read, or declare the array with 'var')";
+            if (to.data == .pointer and to.data.pointer.elem == p.elem and to.data.pointer.many == p.many
+                    and p.is_const and !to.data.pointer.is_const)
+                return " (it points at read-only data: a '*const' pointer can't become a writable one)";
+        },
+        .slice => |s| {
+            if (to.data == .pointer and to.data.pointer.many and to.data.pointer.elem == s.elem)
+                return " (a slice's pointer is its '.ptr')";
+            if (to.data == .slice and to.data.slice.elem == s.elem and s.is_const and !to.data.slice.is_const)
+                return " (it's read-only: a '[]const' slice can't become a writable one)";
+        },
+        .array => |arr| {
+            if (to.data == .slice and to.data.slice.elem == arr.elem) return " (take a slice of the array: '&x')";
+        },
+        else => {},
+    }
+    if (to.data == .pointer and !to.data.pointer.many and to.data.pointer.elem == from)
+        return " (pass its address: '&x')";
+    if (from.data == .function or from.data == .closure) { // testing.allocator：函数本身，没调
+        const f = if (from.data == .closure) from.data.closure.data.function else from.data.function;
+        if (f.params.len == 0 and f.ret == to)
+            return fmt.alloc_print(b.al(), $" (this is the function itself: call it, '{text}()')");
+    }
+    return untyped_literal(b, e, to) ?? "";
+}
+
+// const paint = .{ .main = … }; 再把 paint 交给要 Colors 的地方：没写类型的 .{ … } 存下来时已经定成它自己的一种类型，
+// 该在写它的地方写上类型。x 本身、x 的地址都算
+fn untyped_literal(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
+    const pointed = e.ty.data == .pointer and !e.ty.data.pointer.many;
+    const from = if (pointed) e.ty.data.pointer.elem else e.ty;
+    if (from.data != .struct_ or from.data.struct_.shape == .declared) return null;
+    var want = if (to.data == .optional) to.data.optional else to;
+    if (pointed) want = switch (want.data) {
+        .pointer => |p| p.elem,
+        .slice => |s| s.elem,
+        else => return null
+    };
+    const many = pointed and to.data == .slice;
+    if (!many and (want.data != .struct_ or want.data.struct_.shape != .declared)) return null;
+    var text = b.x.c.span_text(e.span);
+    if (text.starts_with("&")) text = text[1..];
+    const short = text.len != 0 and text.len <= 40 and text.index_of("\n") == null and !text.starts_with(".{");
+    const typed = if (many) fmt.alloc_print(b.al(), $"[_]{tname(b, want)}") else tname(b, want);
+    return fmt.alloc_print(
+        b.al(),
+        $" (a '.{{ … }}' kept in a variable has a type of its own; give it this one where it's written: '{if (short) text else "x"} = {typed}{{ … }}')"
+    );
+}
+
+fn cast_to(b: *Body, e: *hir.Expr, to: *Type, kind: hir.CastKind) *hir.Expr {
+    return mk_at(b, to, e.span, .{ .cast = .{ .kind, .value = e } });
+}
+
+// 隐式的转换（syntax.md 第 2.2 节）：不丢信息的才行；不行时报 S002 / S007
+// f80 和 f128 互转调 compiler-rt 的 __extendxftf2 / __trunctfxf2：long double 不是 x87 的目标（安卓 x86_64，NDK 的 compiler-rt）没有，报错
+pub fn float_resize_ok(b: *Body, from: *Type, to: *Type, at: Span) bool {
+    const t = b.x.c.w.opts.target;
+    if (!t.is_x86() or t.x87_long_double()) return true;
+    const f = types.scalar_of(from).data.float;
+    const g = types.scalar_of(to).data.float;
+    if (!((f == .f80 and g == .f128) or (f == .f128 and g == .f80))) return true;
+    b.x.c.err(
+        "S002", at,
+        fmt.alloc_print(
+            b.al(),
+            $"converting between f80 and f128 calls compiler-rt's __extendxftf2 / __trunctfxf2, which {t.name()} doesn't have (its long double is binary128, not x87's); convert through f64"
+        )
+    );
+    return false;
+}
+
+// to 是不是 from 包了几层 ? / ! 的样子（?D、!D、!?D）
+fn wraps(to: *Type, from: *Type) bool {
+    var t = to;
+    while (true) {
+        t = switch (t.data) {
+            .optional => |x| x,
+            .error_union => |eu| eu.payload,
+            else => return false,
+        };
+        if (t == from) return true;
+    }
+}
+
+pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
+    const to = to0 ?? return e;
+    const from = e.ty;
+    if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
+    // .magic = "BM"：文字正好那么长的，直接是一段定长的字节（2026-12-27 自己定的，同 C；多了少了都报）
+    // 要 *const [4]u8 的（chunk(&out, "IHDR", …)）就指着那段文字：它是常量，一直在
+    const by_address = to.data == .pointer and !to.data.pointer.many and to.data.pointer.is_const;
+    const lands = if (by_address) to.data.pointer.elem else to;
+    if (e.data is .str text) if (lands.data is .array want) {
+        if (want.elem == b.tt().u8_t() and want.len == text.len)
+            return if (by_address) cast_to(b, e, to, .slice_ptr)
+                else array_from(b, e, want.len, .{ .begin = e.span.begin, .end = e.span.end });
+        if (want.elem == b.tt().u8_t()) {
+            b.x.c.err(
+                "S002", e.span,
+                fmt.alloc_print(b.al(), $"this text is {text.len} bytes, {tname(b, lands)} holds {want.len}")
+            );
+            return mk_at(b, b.tt().error_t, e.span, .undef);
+        }
+    };
+    if (to.data == .union_ and to.data.union_.choice) {
+        if (from.data == .union_ and from.data.union_.choice) return widen_choice(b, e, to);
+        var match: ?u32 = null;
+        for v, i in to.data.union_.variants.items, [0..) {
+            if (v.name == "null" or v.payload.data == .void_) continue;
+            if (v.payload != from
+                    and !(from.data == .untyped_int and v.payload.is_int())
+                    and !(from.data == .untyped_float and v.payload.is_float()))
+                continue;
+            if (match != null) {
+                b.x.c.err(
+                    "S002", e.span,
+                    fmt.alloc_print(
+                        b.al(),
+                        $"multiple alternatives of {tname(b, to)} accept this literal; use 'as' to select its type"
+                    )
+                );
+                return mk_at(b, b.tt().error_t, e.span, .undef);
+            }
+            match = i as u32;
+        }
+        const which = match ?? return mismatch(b, e, to);
+        const payload = coerce(b, e, to.data.union_.variants.items[which].payload);
+        if (is_err(payload.ty)) return payload;
+        return mk_at(b, to, e.span, .{ .union_init = .{ .variant = which, .payload } });
+    }
+    // distinct 的值包成它自己的 ?D / !D / !?D：照常（下面的 switch 包），不算混用
+    const wraps_self = wraps(to, from);
+    if ((from.distinct_name != null or to.distinct_name != null) and !from.is_untyped() and !wraps_self) {
+        const ns = tname_pair(b, to, from);
+        b.x.c.err(
+            "S002", e.span,
+            fmt.alloc_print(
+                b.al(), $"expected {ns[0]}, found {ns[1]}: a distinct type doesn't mix with others (convert with 'as')"
+            )
+        );
+        return mk_at(b, b.tt().error_t, e.span, .undef);
+    }
+    if (to.is_decimal()) { // 十进制：字面量精确落地、窄的十进制、装得下的整数（sema/decimals.bsl）
+        if (to_decimal(b, e, to)) |r| return r;
+    }
+    if (to.is_fixed()) { // 定点：只有字面量（舍入到最近的一格，sema/fixed_point.bsl）
+        if (to_fixed(b, e, to)) |r| return r;
+    }
+    if (from.data == .enum_literal and e.data == .if_expr and to.data != .enum_literal) { // if (c) .a else .b：两支各自落下去
+        const f = e.data.if_expr;
+        const then = coerce(b, f.then, to);
+        const otherwise = coerce(b, f.otherwise, to);
+        if (is_err(then.ty) or is_err(otherwise.ty)) return mk_at(b, b.tt().error_t, e.span, .undef);
+        return mk_at(b, to, e.span, .{ .if_expr = .{ .cond = f.cond, .then, .otherwise } });
+    }
+    // 枚举字面量碰到有类型的地方：照那个类型重新查 .名字。要的就是包着枚举字面量的（?T、!T，T 是 comptime x: $T 收的 .left）：
+    // 没有可查的成员，照常包（下面的 switch）——再去查会回到这里，没完没了
+    if (from.data == .enum_literal and e.data == .str and !wraps_self) {
+        if (to.data == .enum_literal) return e;
+        var node = ast.Node{
+            .span = .{ .begin = e.span.begin, .end = e.span.end },
+            .data = .{ .enum_lit = e.data.str }
+        };
+        return enum_lit(b, &node, e.data.str, to);
+    }
+    switch (to.data) {
+        .error_union => |tu| {
+            if (from.data == .error_union) { // ![]u8 → ![]const u8：表示一样
+                if (types.can_requalify(from.data.error_union.payload, tu.payload))
+                    return cast_to(b, e, to, .error_set);
+                return mismatch(b, e, to);
+            }
+            if (from.data == .error_set) return mk_at(b, to, e.span, .{ .err_wrap_err = e }); // return error.x
+            const inner = coerce(b, e, tu.payload); // T → !T
+            if (is_err(inner.ty)) return inner;
+            if (tu.payload.data == .void_) { // !void 没有值：右边是调用这类有副作用的要先算（return list.push(a, x); 以前被丢掉）
+                const ok = mk_at(b, to, e.span, .{ .err_wrap_ok = null });
+                if (inner.data == .undef) return ok;
+                const pre = new_block(b, .{ .begin = e.span.begin, .end = e.span.end });
+                pre.stmts.push(b.al(), st(b, .{ .begin = e.span.begin, .end = e.span.end }, .{ .expr = inner }));
+                return mk_at(b, to, e.span, .{ .stmt_expr = .{ .body = pre, .value = ok } });
+            }
+            return mk_at(b, to, e.span, .{ .err_wrap_ok = inner });
+        },
+        .optional => |elem| {
+            if (from == elem) return mk_at(b, to, e.span, .{ .opt_wrap = e }); // ?T → ??T（容器里放可选的值：RawList(?T).pop）
+            if (from.data == .optional) { // ?*T → ?*const T、?[]u8 → ?[]const u8（表示一样）
+                if (types.can_requalify(from.data.optional, elem)) return cast_to(b, e, to, .slice_to_const);
+                return mismatch(b, e, to);
+            }
+            const inner = coerce(b, e, elem); // T → ?T：先落到 T 上再包
+            if (is_err(inner.ty)) return inner;
+            return mk_at(b, to, e.span, .{ .opt_wrap = inner });
+        },
+        else => {},
+    }
+    if (e.data == .str
+            and to.data == .pointer
+            and to.data.pointer.many
+            and to.data.pointer.is_const
+            and to.data.pointer.elem == b.tt().u8_t())
+        return cast_to(b, e, to, .slice_ptr);
+    if (e.data == .str
+            and to.data == .slice
+            and to.data.slice.zero_end
+            and to.data.slice.is_const
+            and to.data.slice.elem == b.tt().u8_t())
+        return cast_to(b, e, to, .slice_to_const);
+    if (from.data == .untyped_int) {
+        if (e.data != .int) { // 没定类型的整数总是检查时折好的常量；折不出来的是前面报过错的
+            return mk_at(b, b.tt().error_t, e.span, .undef);
+        }
+        const v = e.data.int;
+        if (to.is_int()) {
+            if (!fits(v, to)) {
+                b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant {v} doesn't fit in {tname(b, to)}"));
+                return mk_at(b, b.tt().error_t, e.span, .{ .int = v });
+            }
+            return mk_at(b, to, e.span, .{ .int = v });
+        }
+        if (to.is_float()) return land_rat(b, e, to, rat_of(b, e));
+    }
+    if (from.data == .untyped_float and to.is_float()) {
+        if (e.data != .rat) { // 同上：没定类型的小数是折好的有理数
+            return mk_at(b, b.tt().error_t, e.span, .undef);
+        }
+        return land_rat(b, e, to, e.data.rat.*);
+    }
+    if (from.is_int()) {
+        if (to.is_int() and int_widens(from, to)) return cast_to(b, e, to, .int_resize);
+        if (to.is_float() and int_fits_float(from, to)) return cast_to(b, e, to, .int_to_float);
+    }
+    if (from.is_float()
+            and to.is_float()
+            and from.data.float != to.data.float
+            and from.data.float.widens_to(to.data.float)) {
+        if (!float_resize_ok(b, from, to, e.span)) return mk_at(b, b.tt().error_t, e.span, .undef);
+        return cast_to(b, e, to, .float_resize);
+    }
+    switch (from.data) {
+        .pointer => |fp| {
+            switch (to.data) {
+                .pointer => |tp| {
+                    if (tp.many
+                            and !fp.many
+                            and fp.elem.data == .array
+                            and fp.elem.data.array.elem == tp.elem
+                            and (tp.is_const or !fp.is_const)
+                            and (tp.is_volatile or !fp.is_volatile))
+                        return cast_to(b, e, to, .ptr_cast);
+                    if (types.can_requalify(from, to)) return cast_to(b, e, to, .slice_to_const);
+                    if (!tp.many
+                            and !fp.many
+                            and tp.elem == b.tt().anyopaque()
+                            and (tp.is_const or !fp.is_const)
+                            and (tp.is_volatile or !fp.is_volatile)
+                            and fp.elem.data != .function)
+                        return cast_to(b, e, to, .ptr_cast);
+                },
+                .slice => |ts| {
+                    if (!fp.many
+                            and !fp.is_volatile
+                            and fp.elem.data == .array
+                            and fp.elem.data.array.elem == ts.elem
+                            and (ts.is_const or !fp.is_const))
+                        return cast_to(b, e, to, .array_ptr_to_slice);
+                },
+                else => {},
+            }
+        },
+        .slice => if (types.can_requalify(from, to)) return cast_to(b, e, to, .slice_to_const),
+        else => {},
+    }
+    return mismatch(b, e, to);
+}
+
+// 里面有整数除法的整数算式（x / w * 2）：该转成小数的是除法左边最前头的那个，给出它在哪儿结束；没有除法是 null
+fn before_division(b: *Body, e: *const hir.Expr) ?u32 {
+    var at = e;
+    var found: ?*const hir.Expr = null;
+    while (at.data is .binary q) {
+        if (q.op == .div and at.ty.is_int()) found = at;
+        at = q.lhs;
+    }
+    var l: *const hir.Expr = (found ?? return null).data.binary.lhs;
+    while (l.data is .binary q) {
+        if (q.op != .mul and q.op != .div) break;
+        l = q.lhs;
+    }
+    if (l.data == .int and l.ty.is_untyped()) return null;
+    // 括号不在 HIR 的位置里：(a + b) / 2 转在括号后面
+    const text = b.x.c.w.prog.units.items[l.span.unit].text;
+    var end = l.span.end;
+    var begin = l.span.begin;
+    while (begin > 0 and text[begin as usize - 1] == '(' and end as usize < text.len and text[end as usize] == ')'
+            and begin > e.span.begin) {
+        begin -= 1;
+        end += 1;
+    }
+    return if (end <= e.span.end) end else null;
+}
+
+// e 的源码，在 end 那儿插上 as to
+fn with_as(b: *Body, e: *const hir.Expr, end: u32, to: []const u8) []const u8 {
+    const text = b.x.c.span_text(e.span);
+    const at = (end - e.span.begin) as usize;
+    return fmt.alloc_print(b.al(), $"{text[0..at]} as {to}{text[at..]}");
+}
+
+fn convert_there(b: *Body, e: *const hir.Expr, end: u32, to: []const u8) void {
+    b.x.c.fix(
+        "convert before dividing", .{ .unit = e.span.unit, .begin = end, .end = end },
+        fmt.alloc_print(b.al(), $" as {to}")
+    );
+}
+
+// total / n、1.5 * n：一边浮点（字面量也算）、一边是整数的变量——说把整数那边转成浮点，带改法；不是这样的给 false
+fn int_beside_float(b: *Body, x: *hir.Expr, y: *hir.Expr, op_span: ast.Span) bool {
+    const n = if (x.ty.is_int()) x else y;
+    const f = if (n == x) y.ty else x.ty;
+    if (!n.ty.is_int() or (!f.is_float() and f.data != .untyped_float)) return false;
+    const old = b.x.c.span_text(n.span);
+    const to = if (f.is_float()) tname(b, f) else "f64";
+    if (before_division(b, n)) |end| { // x / w * 3.5：(x / w) as f64 已经丢了余数
+        rep(
+            b, "S002", op_span,
+            $"the two sides have different types: {tname(b, x.ty)} and {tname(b, y.ty)} (an integer division drops the rest, so convert before it: '{with_as(b, n, end, to)}')"
+        );
+        convert_there(b, n, end, to);
+        return true;
+    }
+    const new = if (old.index_of(" ") == null) fmt.alloc_print(b.al(), $"{old} as {to}")
+        else fmt.alloc_print(b.al(), $"({old}) as {to}");
+    rep(
+        b, "S002", op_span,
+        $"the two sides have different types: {tname(b, x.ty)} and {tname(b, y.ty)} (convert the integer: '{new}')"
+    );
+    if (old.len != 0) b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+    return true;
+}
+
+// 二元运算两边落到同一个类型上（字面量跟着另一边；同符号的窄的加宽）
+// p 是指向数组的指针（不是多个的），数组的元素和切片 s 的一样
+fn array_ptr_of(p: *Type, s: *Type) bool {
+    if (p.data != .pointer or p.data.pointer.many) return false;
+    const e = p.data.pointer.elem;
+    return e.data == .array and e.data.array.elem == s.data.slice.elem;
+}
+
+pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
+    const ta = x.*.ty;
+    const tb = y.*.ty;
+    if (is_err(ta) or is_err(tb)) return false;
+    if (ta == tb) return true;
+    if (ta.data == .noreturn or tb.data == .noreturn) return true;
+    if ((ta.distinct_name != null or tb.distinct_name != null) and !ta.is_untyped() and !tb.is_untyped()) {
+        rep(
+            b, "S002", op_span,
+            $"this mixes {tname(b, ta)} and {tname(b, tb)} (a distinct type doesn't mix with others; convert one with 'as')"
+        );
+        return false;
+    }
+    if (ta.is_untyped() and tb.is_untyped()) { // 一个整数一个小数：整数变成（精确的）小数
+        if (ta.data == .untyped_int) {
+            x.* = rat_expr(b, x.*.span, rat_of(b, x.*));
+        } else {
+            y.* = rat_expr(b, y.*.span, rat_of(b, y.*));
+        }
+        return true;
+    }
+    if ((ta.data == .untyped_float or tb.data == .untyped_float) and int_beside_float(b, x.*, y.*, op_span))
+        return false; // 1.5 * n
+    if (ta.is_untyped() or (ta.data == .enum_literal and tb.data != .enum_literal)) { // if (c) .r else prev：.r 照另一边的类型查
+        x.* = coerce(b, x.*, tb);
+        return !is_err(x.*.ty);
+    }
+    if (tb.is_untyped() or (tb.data == .enum_literal and ta.data != .enum_literal)) {
+        y.* = coerce(b, y.*, ta);
+        return !is_err(y.*.ty);
+    }
+    if (ta.data == .slice and tb.data == .slice and ta.data.slice.elem == tb.data.slice.elem) {
+        // 两边都变成装得下它们的那一种：有一边只读就只读，有一边不带结尾的 0 就不带（z == s 和 s == z 一样能写）
+        const sa = ta.data.slice;
+        const sb = tb.data.slice;
+        const both = b.tt().slice_z(sa.elem, sa.is_const or sb.is_const, sa.zero_end and sb.zero_end);
+        if (ta != both) x.* = coerce(b, x.*, both);
+        if (tb != both) y.* = coerce(b, y.*, both);
+        return true;
+    }
+    if (ta.data == .pointer and tb.data == .pointer) {
+        const pa = ta.data.pointer;
+        const pb = tb.data.pointer;
+        if (pa.elem == pb.elem and pa.many == pb.many and pa.is_const != pb.is_const) {
+            if (pa.is_const) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);
+            return !is_err(x.*.ty) and !is_err(y.*.ty);
+        }
+    }
+    if (ta.is_int() and tb.is_int()) {
+        if (ta.data.int.is_signed != tb.data.int.is_signed) {
+            rep(
+                b, "S008", op_span,
+                $"signed and unsigned integers don't mix ({tname(b, ta)} and {tname(b, tb)}); convert one side with 'as'"
+            );
+            return false;
+        }
+        if (ta.data.int.bits >= tb.data.int.bits) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);
+        return true;
+    }
+    if (ta.is_float() and tb.is_float()) { // 往不丢信息的一边变；f16 和 bf16 谁也装不下谁
+        if (tb.data.float.widens_to(ta.data.float)) {
+            y.* = coerce(b, y.*, ta);
+        } else if (ta.data.float.widens_to(tb.data.float)) {
+            x.* = coerce(b, x.*, tb);
+        } else {
+            rep(
+                b, "S008", op_span,
+                $"{tname(b, ta)} and {tname(b, tb)} don't mix (neither holds every value of the other); convert one side with 'as'"
+            );
+            return false;
+        }
+        return true;
+    }
+    // 切片和指向数组的指针（word == &buf）：指针转成切片（同传参）
+    if (ta.data == .slice and array_ptr_of(tb, ta)) {
+        y.* = coerce(b, y.*, ta);
+        return !is_err(y.*.ty);
+    }
+    if (tb.data == .slice and array_ptr_of(ta, tb)) {
+        x.* = coerce(b, x.*, tb);
+        return !is_err(x.*.ty);
+    }
+    // c == "red"：枚举和写成文本的成员名
+    const text = if (member_as_text(y.*, ta) != null) y.* else x.*;
+    const enum_t = if (text == y.*) ta else tb;
+    if (member_as_text(text, enum_t)) |name| {
+        rep(
+            b, "S002", op_span,
+            $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (a member is written with a dot: '.{name}')"
+        );
+        member_fix(b, text, enum_t);
+        return false;
+    }
+    // s[0] == "a"：一个字节和写成文本的一个字符
+    const one = if (char_as_text(b, y.*, ta) != null) y.* else x.*;
+    if (char_as_text(b, one, if (one == y.*) ta else tb)) |quoted| {
+        rep(
+            b, "S002", op_span,
+            $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (one character is written with single quotes: {quoted}; double quotes are a string)"
+        );
+        member_fix(b, one, if (one == y.*) ta else tb);
+        return false;
+    }
+    if (int_beside_float(b, x.*, y.*, op_span)) return false;
+    if ((ta.data == .error_union and tb.data == .error_set) or (tb.data == .error_union and ta.data == .error_set)) {
+        const whole = if (ta.data == .error_union) ta else tb;
+        rep(
+            b, "S002", op_span,
+            $"a {tname(b, whole)} holds a value or an error, take it apart first: 'if (x) |v| {{ … }} else |e| {{ … e == error.name … }}' (in a test: 'try #expect_error(error.name, f())')"
+        );
+        return false;
+    }
+    rep(b, "S002", op_span, $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)}");
+    return false;
+}
