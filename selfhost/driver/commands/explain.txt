@@ -336,6 +336,13 @@ allocated, and allocation failure now stops the program). Drop the '!'; callers 
         return fmt.alloc_print(a, $"#{n}");
     }
 
+@@ S120
+Warning: '??' binds looser than '+', so 'count ?? 0 + 1' is 'count ?? (0 + 1)': the 1 is added to the default only, and a
+value that is there comes out unchanged. Write '(count ?? 0) + 1'; put the parentheses on the right when the default really
+is a sum.
+
+    seen.put(word, (seen.get(word) ?? 0) + 1);
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

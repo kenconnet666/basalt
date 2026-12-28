@@ -36,7 +36,7 @@ pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
 }
 
 // 变量、它的字段（m、self.map、p.a.b）是什么类型，指针看指着的；别的写法是 null。只看名字，不报错、不算用过
-pub fn path_type(b: *Body, n: *ast.Node) ?*Type {
+pub fn path_type(b: *Body, n: *const ast.Node) ?*Type {
     var t: *Type = undefined;
     if (n.data is .ident name) {
         t = (b.find_local(name) ?? return null).ty;
@@ -119,7 +119,28 @@ fn two_for_one(b: *Body, f: *ast.For) []const u8 {
             );
         }
     }
+    if (pairs(b, f.operands[0]))
+        return fmt.alloc_print(
+            b.al(),
+            $": an item is taken apart with '.{{ … }}': 'for .{{ {f.captures[0].name}, {f.captures[1].name} }} in …'"
+        );
     return ": an index comes from a second sequence, 'for x, i in xs, [0..)'";
+}
+
+// 一项自己就是两个值：[_][2]i32{ .{ 1, 2 }, … }，元素是两个元素的元组、数组的变量
+fn pairs(b: *Body, n: *const ast.Node) bool {
+    if (n.data is .typed_init t) {
+        const rows = if (t.ty.data is .array_type a) a.elem else return false;
+        const inner = if (rows.data is .array_type a) a.len else return false;
+        return b.x.c.span_text(b.at(inner.span)) == "2";
+    }
+    const t = path_type(b, n) ?? return false;
+    const item = switch (t.data) {
+        .array => |a| a.elem, .slice => |s| s.elem, else => return false
+    };
+    return switch (item.data) {
+        .array => |a| a.len == 2, .struct_ => |s| s.shape == .tuple and s.fields.items.len == 2, else => false,
+    };
 }
 
 // 捕获和序列的个数对不上：报出来。一个序列、两个捕获（不是哈希表）的带一条猜的改法：补上数下标的那个序列——
@@ -138,6 +159,13 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
         b.x.c.fix(
             "take the item apart", b.at(.{ .begin = k.span.begin, .end = v.span.end }),
             fmt.alloc_print(b.al(), $".{{ {part("key", k.name)}, {part("value", v.name)} }}")
+        );
+    }
+    if (hint.starts_with(": an item")) {
+        const both = f.captures[0].span.to(f.captures[1].span);
+        b.x.c.fix(
+            "take each item apart", b.at(both),
+            fmt.alloc_print(b.al(), $".{{ {f.captures[0].name}, {f.captures[1].name} }}")
         );
     }
     if (!hint.starts_with(": an index")) return;

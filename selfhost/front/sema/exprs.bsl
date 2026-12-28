@@ -1492,7 +1492,10 @@ fn method_as_field(b: *Body, nd: *const types.Named, name: []const u8, name_span
 fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
     if (k == .kw_is) return choice_test(b, n, before_narrowing(check(b, bin.lhs, null)), bin.rhs, .eq);
-    if (k == .question2) return coalesce_expr(b, n, bin);
+    if (k == .question2) {
+        loose_default(b, bin);
+        return coalesce_expr(b, n, bin);
+    }
     if (k == .kw_and and names_in(n)) return named_chain(b, n);
     if (k == .kw_and or k == .kw_or) return logical(b, n, bin, null);
     if (cmp_op(k)) |c| return compare(b, n, bin, c);
@@ -2823,6 +2826,26 @@ fn braces_without_dollar(b: *Body, n: *ast.Node, s: []const u8) void {
     }
 }
 
+// seen.get(w) ?? 0 + 1：?? 比 + 松，1 只加在默认值上，原来有的不加。只报 0 +、0 -、1 *：单看就没意义，一定是漏了括号（数单词的都这么写）；
+// life ?? 0.3 + 0.1 * slow 是真要算一个默认值
+fn loose_default(b: *Body, bin: ast.Binary) void {
+    const sum = if (bin.rhs.data is .binary x) x else return;
+    const nothing: []const u8 = if (sum.op == .plus or sum.op == .minus) "0" else if (sum.op == .star) "1" else return;
+    if (sum.lhs.data not in .{ .int_lit, .float_lit }) return;
+    const between = b.x.c.span_text(b.at(.{ .begin = bin.op_span.end, .end = sum.lhs.span.begin }));
+    if (between.index_of("(") != null) return; // 自己加了括号：就是要先算默认值
+    const op = tok_text(sum.op);
+    const zero = b.x.c.span_text(b.at(sum.lhs.span));
+    if (zero != nothing and (zero.strip_suffix(".0") ?? "") != nothing) return;
+    warn(
+        b, "S120", bin.op_span,
+        $"'??' binds looser than '{op}', so this is '… ?? ({zero} {op} …)' and a value that is there comes out unchanged: write '(… ?? {zero}) {op} …'"
+    );
+    const from = b.at(.{ .begin = bin.lhs.span.begin, .end = bin.lhs.span.begin });
+    const to = b.at(.{ .begin = sum.lhs.span.end, .end = sum.lhs.span.end });
+    b.x.c.w.fix("put the default in parentheses", &.{ .{ .span = from, .text = "(" }, .{ .span = to, .text = ")" } });
+}
+
 // 类型的位置上写着的是个枚举（不是位标志：那个能和数一起做位运算）
 fn enum_cast(b: *Body, ty: *ast.Node) bool {
     if (ty.data != .ident and ty.data != .field) return false;
@@ -3805,6 +3828,9 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         },
         .pointer => |p| {
             if (!p.many and p.elem == to) return " (it's a pointer: read what it points at with '.*')";
+            // &cart，cart 是 const
+            if (p.is_const and !p.many and p.elem.data is .array arr and to.data is .slice s and s.elem == arr.elem)
+                return " (the array is const, and a '[]T' can write to its items: take a '[]const T' where they're only read, or declare the array with 'var')";
             if (to.data == .pointer and to.data.pointer.elem == p.elem and to.data.pointer.many == p.many
                     and p.is_const and !to.data.pointer.is_const)
                 return " (it points at read-only data: a '*const' pointer can't become a writable one)";

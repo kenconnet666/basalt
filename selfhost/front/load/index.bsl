@@ -916,9 +916,17 @@ pub const Program = struct {
                     _ = self.exports(d, imp.path[2..], span, &t);
                     return t;
                 }
+                var inside: []const u8 = "";
                 const why: []const u8 = if (own_std) "a std package lists the std packages it uses in \"deps\" of package.jsonc, and only lower ones (docs/std.md 0.3)"
-                    else std_package_hint(self, imp.path);
+                    else std_package_hint(self, imp.path, &inside);
                 self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why}"));
+                if (inside.len != 0) { // std.mem → std.core.mem
+                    const at = span.begin + "std.".len as u32;
+                    self.diags.items[^1].fix = .{
+                        .title = fmt.alloc_print(a, $"import 'std.{inside}.{second}'"), .begin = at, .end = at,
+                        .text = fmt.alloc_print(a, $"{inside}.")
+                    };
+                }
                 return t;
             }
             if (self.sister_package(&pk, imp)) |hint| {

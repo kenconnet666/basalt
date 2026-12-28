@@ -2136,6 +2136,14 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         return st(b, n.span, .{ .compound_assign = .{ .op = vop, .lhs, .rhs = bin.data.binary.rhs } });
     }
     const op = compound_op(a.op).!;
+    if (op == .add and lhs.ty.data == .slice and !types.is_string(lhs.ty)) { // xs += x、xs += [x]：别的语言里往列表里加
+        shadow_expr(b, a.rhs);
+        rep(
+            b, "S002", n.span,
+            $"a slice has a fixed length, so '+=' can't add to it: a list that grows is 'List(T)' ('var xs = List(T).init(a);', then 'xs.push(x)' or 'xs.append_slice(more)'; import std.core.collections.{{List}})"
+        );
+        return null;
+    }
     if (lhs.ty.is_decimal() or lhs.ty.is_fixed()) return number_assign(b, n, a, lhs, op);
     if (flags_enum(lhs.ty)) { // x |= .ctrl：位标志只有 | & ^
         if (op != .bor and op != .band and op != .bxor) {

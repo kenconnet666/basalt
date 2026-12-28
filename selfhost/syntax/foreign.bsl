@@ -1617,6 +1617,49 @@ pub fn list_in_brackets(p: *const Parser) ?usize {
     return null;
 }
 
+/// 一串字面量是哪一种：都是数、都是文字的给那一种（整数和小数混着算小数），别的是 null
+pub fn same_kind(before: ?Tok, k: Tok) ?Tok {
+    if (k not in .{ Tok.int_lit, Tok.float_lit, Tok.string_lit }) return null;
+    const old = before ?? return k;
+    if (old == k) return k;
+    return if (old == .string_lit or k == .string_lit) null else .float_lit;
+}
+
+/// [(1, 2), (3, 4)]、[[1, 2], [3, 4]]：每一项都是一样长的一行同一种字面量，给出照这里写的样子（带类型）；不是是 null。close 是收尾的 ]
+pub fn rows_in_brackets(p: *const Parser, close: usize) ?[]const u8 {
+    var out = List(u8).init(p.a);
+    defer out.deinit();
+    var kind: ?Tok = null;
+    var wide: usize = 0;
+    var i = p.pos + 1;
+    while (i < close) {
+        const end = if (p.t[i].kind == .l_paren) Tok.r_paren else if (p.t[i].kind == .l_bracket) Tok.r_bracket
+            else return null;
+        var n: usize = 0;
+        i += 1;
+        out.append_slice(if (out.items.len == 0) ".{ " else ", .{ ");
+        while (true) {
+            kind = same_kind(kind, p.t[i].kind) ?? return null;
+            if (n != 0) out.append_slice(", ");
+            out.append_slice(p.text(i));
+            n += 1;
+            i += 1;
+            if (p.t[i].kind == .comma) i += 1;
+            if (p.t[i].kind == end) break;
+        }
+        if (wide != 0 and n != wide) return null;
+        wide = n;
+        out.append_slice(" }");
+        i += 1;
+        if (i < close and p.t[i].kind != .comma) return null;
+        i += 1;
+    }
+    const elem = switch (kind ?? return null) {
+        .int_lit => "i32", .float_lit => "f64", else => "[]const u8"
+    };
+    return fmt.alloc_print(p.a, $"[_][{wide}]{elem}{{ {out.items} }}");
+}
+
 // 现在在 { 上、是一个值的位置（= ( , return 后面）：C 的 {1, 2, 3}、别的语言的 {"a": 1}。里面有分号的是块，不算
 pub fn braces_as_value(p: *const Parser) bool {
     if (p.pos == 0) return false;

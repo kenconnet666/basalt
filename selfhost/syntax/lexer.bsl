@@ -14,7 +14,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.{decode, first_invalid};
 import std.core.fmt;
-import std.core.collections.{RawList};
+import std.core.collections.{List, RawList};
 
 // 记号的种类：转储用标签的名字（#tag_name）
 pub const Tok = enum(u8) {
@@ -681,6 +681,7 @@ const Lexer = struct {
 
     fn string_lit(self: *Lexer) void {
         const start = self.pos;
+        if (self.s[start..].starts_with("\"\"\"")) return self.text_block();
         self.pos += 1;
         var ok = true;
         while (self.pos < self.len() and self.s[self.pos] != '"' and self.s[self.pos] != '\n') {
@@ -699,6 +700,50 @@ const Lexer = struct {
         }
         self.pos += 1;
         self.emit(if (ok) .string_lit else .invalid, start, self.pos);
+    }
+
+    // 三个引号的多行文本（Python、Swift、Kotlin、Java）：这里一行一个 \\。改法照那几种语言去掉公共的缩进；
+    // 里面有反斜杠的是猜的（\\ 后面的照原样，不认转义）
+    fn text_block(self: *Lexer) void {
+        const start = self.pos;
+        const rest = self.s[start + 3 ..];
+        const inside = if (rest.index_of("\"\"\"")) |n| rest[0..n] else rest;
+        self.pos = #min(start as usize + 6 + inside.len, self.s.len) as u32;
+        const line = if (self.s[0..start].last_index_of("\n")) |i| i + 1 else 0;
+        var pad: usize = 0;
+        while (line + pad < start and self.s[line + pad] == ' ') pad += 1;
+        const body = inside.strip_prefix("\r\n") ?? inside.strip_prefix("\n") ?? inside;
+        var common: usize = 1000;
+        var lines = body.lines();
+        while (lines.next()) |x| if (x.trim().len != 0) {
+            common = #min(common, x.len - x.trim_start().len);
+        };
+        var out = List(u8).init(self.a);
+        lines = body.lines();
+        var blank: usize = 0; // 收尾的引号前面只有空白的那一行不算
+        while (lines.next()) |x| {
+            if (x.trim().len == 0) {
+                blank += 1;
+                continue;
+            }
+            for i in [0 .. blank + 1) {
+                out.push('\n');
+                for _ in [0 .. pad + 4) { out.push(' '); }
+                out.append_slice("\\\\");
+                if (i == blank) out.append_slice(x[common..].trim_end());
+            }
+            blank = 0;
+        }
+        out.push('\n');
+        for _ in [0..pad) { out.push(' '); }
+        self.error_fix(
+            "L004", start, start + 3, "text over several lines is written with '\\\\' in front of each one (no quotes)",
+            .{
+                .title = "write each line with '\\\\'", .begin = start, .end = self.pos, .text = out.to_owned_slice(),
+                .guess = inside.index_of("\\") != null
+            }
+        );
+        self.emit(.invalid, start, self.pos);
     }
 
     // 插值字符串里的一段文字，直到引号、洞、换行（单行的到行尾是错误，多行的到行尾就结束）

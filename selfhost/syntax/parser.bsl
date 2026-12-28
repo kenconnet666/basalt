@@ -201,6 +201,11 @@ fn is_vector_type(n: *const Node) bool {
     };
 }
 
+// 一个 Rust 写法的 [x; n]：从哪开始、照这里写是什么类型、值怎么写、报在第几条诊断
+const Repeat = struct {
+    at: ?u32 = null, ty: []const u8 = "", value: []const u8 = "", node: ?*Node = null, diag: usize = 0
+};
+
 pub const Parser = struct {
     a: mem.Allocator, // 树的（Arena）
     src: []const u8,
@@ -218,6 +223,8 @@ pub const Parser = struct {
     keywords: RawList(Span) = .{},
     members: RawList(Span) = .{}, // 同 Module.members
     init_names: RawList(Span) = .{},
+    bare_at: ?u32 = null, // 没写类型的 const / var，值从哪开始（[0; 8] 要把类型写全，见 repeated）
+    repeat: Repeat = .{}, // 刚读完的 [0; 8]
     needs: ast.ModuleNeeds = .{},
     test_context: bool = false,
 
@@ -964,11 +971,49 @@ pub const Parser = struct {
                 both.append_slice(late);
                 d.attrs = both.to_owned_slice();
             }
+            if (d.ty == null) self.bare_at = self.cur_span().begin;
             d.value = self.expr(0);
         }
         if (d.value) |v| self.needs.slices = self.needs.slices or derives_slices(at, v);
         _ = self.expect(.semicolon);
         return self.make(self.since(start), .{ .var_decl = d });
+    }
+
+    // Rust 的 [false; 8]：每个元素都一样的数组，照 #splat 接着解析。套着的合成一条改法；const / var 没写类型的，长度和元素的类型写出来
+    fn repeated(self: *Parser, whole: Span, elem: *Node, count: *Node) *Node {
+        const text: Fn(*const Node) []const u8 = |n| => self.src[n.span.begin..n.span.end];
+        const kind: []const u8 = switch (elem.data) {
+            .bool_lit => "bool", .float_lit => "f64", .string_lit => "[]const u8", .char_lit => "u8", else => "i32",
+        };
+        const inner = self.repeat;
+        const nested = elem.data == .builtin_call and inner.at == elem.span.begin;
+        const r = Repeat{
+            .at = whole.begin,
+            .ty = fmt.alloc_print(self.a, $"[{text(count)}]{if (nested) inner.ty else kind}"),
+            .value = if (nested) fmt.alloc_print(self.a, $"#splat({inner.value})") else text(elem),
+            .node = self.make(whole, .{ .array_type = .{
+                .len = count,
+                .elem = if (nested) inner.node.! else if (elem.data == .string_lit) self.make(whole, .{
+                    .slice_type = .{ .elem = self.make(whole, .{ .ident = "u8" }), .is_const = true, .zero_end = false }
+                }) else self.make(whole, .{ .ident = kind })
+            } }),
+            .diag = self.diags.list.items.len
+        };
+        if (nested and inner.diag + 1 == r.diag) { // 里面那条并进来
+            mem.free(self.diags.a, self.diags.list.items[inner.diag].message);
+            self.diags.list.truncate(inner.diag);
+        }
+        self.repeat = r;
+        self.repeat.diag = self.diags.list.items.len;
+        const bare = self.bare_at == whole.begin and elem.data != .anon_init;
+        self.remark(
+            whole,
+            "an array with every element the same is '#splat(x)', or '#splat([8]T, x)' where nothing else says its type",
+            self.written(whole, if (bare) fmt.alloc_print(self.a, $"#splat({r.ty}, {r.value})")
+                else fmt.alloc_print(self.a, $"#splat({r.value})"))
+        );
+        const args = if (bare) mem.dupe(self.a, *Node, &.{ r.node.!, elem }) else mem.dupe(self.a, *Node, &.{elem});
+        return self.make(whole, .{ .builtin_call = .{ .name = "splat", .args } });
     }
 
     // 写的就是 type（T: type、返回 type 的函数）
@@ -1610,22 +1655,37 @@ pub const Parser = struct {
             },
             .star, .star_star, .question, .question2 => return self.type_prefix(),
             .l_bracket => {
+                if (self.peek(1) == .r_bracket and self.peek(2) in .{
+                    Tok.comma, Tok.semicolon, Tok.r_paren, Tok.r_brace, Tok.eof
+                }) { // = []：别的语言的空列表
+                    const whole = self.cur_span().to(self.span_of(self.pos + 1));
+                    self.remark(
+                        whole, "an empty array or slice is '&.{}' here (a List that grows is 'List(T).init(a)')",
+                        self.written(whole, "&.{}")
+                    );
+                    self.pos += 2;
+                    const none = self.make(whole, .{ .anon_init = &.{} });
+                    return self.make(whole, .{ .unary = .{ .op = .amp, .operand = none } });
+                }
                 if (list_in_brackets(self)) |close| { // [1, 2, 3]（别的语言的数组）：报一条、带改法，照 .{ 1, 2, 3 } 接着解析
                     const whole = self.cur_span().to(self.span_of(close));
                     const inner = self.src[self.cur_span().end..self.t[close].begin];
                     // 元素都是同一种字面量的，改法带上类型（[_]i32{ … }）；别的写 .{ … }
-                    const first = self.peek(1);
-                    var same = first == .int_lit or first == .float_lit or first == .string_lit;
+                    var first = same_kind(null, self.peek(1));
                     var i = self.pos + 1;
-                    while (i < close) {
-                        same = same and self.t[i].kind == (if (i % 2 == self.pos % 2) Tok.comma else first);
-                        i += 1;
+                    while (i < close and first != null) : (i += 1) {
+                        if (i % 2 != self.pos % 2) first = same_kind(first, self.t[i].kind)
+                        else if (self.t[i].kind != .comma) first = null;
                     }
-                    const elem = if (!same) ""
-                        else if (first == .int_lit) "i32"
-                        else if (first == .float_lit) "f64"
-                        else "[]const u8";
-                    const text = if (same) fmt.alloc_print(self.a, $"[_]{elem}{{ {inner.trim()} }}")
+                    const same = first != null;
+                    const elem = if (first == .int_lit) "i32" else if (first == .float_lit) "f64" else "[]const u8";
+                    const rows = rows_in_brackets(self, close);
+                    if (rows != null) for *t in self.t[self.pos + 1 .. close] { // 里面的一行行也照 .{ … } 读，不再各报一条
+                        if (t.kind == .l_paren or t.kind == .l_bracket) t.kind = .dot_brace
+                        else if (t.kind == .r_paren or t.kind == .r_bracket) t.kind = .r_brace;
+                    };
+                    const text = if (rows) |r| r
+                        else if (same) fmt.alloc_print(self.a, $"[_]{elem}{{ {inner.trim()} }}")
                         else fmt.alloc_print(self.a, $".{{ {inner.trim()} }}");
                     self.remark(
                         whole,
@@ -1893,6 +1953,8 @@ pub const Parser = struct {
                     const count = self.expr(0);
                     _ = self.expect(.r_bracket);
                     const whole = self.since(start);
+                    if (is_literal(len) or len.data == .anon_init or self.repeat.at == len.span.begin)
+                        return self.repeated(whole, len, count); // 当值用的 [0; 3]
                     const elem_text = self.src[len.span.begin..len.span.end];
                     const count_text = self.src[count.span.begin..count.span.end];
                     self.remark(
@@ -2527,7 +2589,13 @@ pub const Parser = struct {
                 // 去掉括号接着读：是映射还是别的、该怎么拆，检查时知道类型再说（for_loops.captures_mismatch）
                 const whole = Span{ .begin = self.t[self.pos].begin, .end = self.t[self.pos + 4].end };
                 const names = self.src[self.t[self.pos + 1].begin..self.t[self.pos + 3].end];
-                self.error_with(
+                // for (y, x) in [(1, 2), (2, 3)]：一项自己就是一对，拆开它
+                if (self.peek(6) == .l_bracket and self.peek(7) in .{ Tok.l_paren, Tok.l_bracket }) self.error_with(
+                    whole,
+                    fmt.alloc_print(self.a, $"an item is taken apart with '.{{ … }}': 'for .{{ {names} }} in …'"),
+                    self.written(whole, fmt.alloc_print(self.a, $".{{ {names} }}"))
+                )
+                else self.error_with(
                     whole, fmt.alloc_print(self.a, $"a loop's names go without parentheses: 'for {names} in …'"),
                     self.written(whole, names)
                 );
@@ -2867,10 +2935,22 @@ pub const Parser = struct {
                 if (c_cast(self, start, flags)) |x| return x; // (double)total
                 _ = self.advance();
                 const e = self.expr(0);
-                if (self.cur() == .comma)
-                    self.error_at(self.cur_span(), "a tuple is written '.{ a, b }' here (parentheses only group)");
+                if (self.cur() != .comma) {
+                    _ = self.expect(.r_paren);
+                    return e;
+                }
+                var all = List(InitItem).init(self.a); // (1, 2)
+                all.push(.{ .value = e });
+                while (self.accept(.comma) and self.cur() != .r_paren) all.push(.{ .value = self.expr(0) });
                 _ = self.expect(.r_paren);
-                return e;
+                const whole = self.since(start);
+                const inside = self.src[whole.begin + 1 .. whole.end - 1].trim();
+                self.remark(
+                    whole, "a tuple is written '.{ a, b }' here (parentheses only group)",
+                    self.written(whole, fmt.alloc_print(self.a, $".{{ {inside} }}"))
+                );
+                self.mark_broken(); // 元素的类型多半落不上：这条语句里连带的不报
+                return self.make(whole, .{ .anon_init = all.to_owned_slice() });
             },
             .dot_brace => {
                 _ = self.advance();

@@ -270,8 +270,8 @@ pub fn std_package_of(self: *Program, name: []const u8, from: Span) u32 {
 }
 
 // import std.x 而 std 里没有 x 这个包：x 是别的包转出的模块（import std.mem → std.core.mem）说在哪个包里，
-// 只是名字写差了一点（std.cor）说最像的那个包。看的是各包 index.bsl 里 pub import 的那几行，不为了一句提示把包都装进来
-pub fn std_package_hint(self: *Program, path: []const []const u8) []const u8 {
+// 只是名字写差了一点（std.cor）说最像的那个包。inside 填所在的包（改法用）。看的是各包 index.bsl 里 pub import 的那几行，不为了一句提示把包都装进来
+pub fn std_package_hint(self: *Program, path: []const []const u8, inside: *[]const u8) []const u8 {
     const a = self.al();
     const plain: []const u8 = "not a package of the toolchain's std";
     const name = if (path.len > 1) path[1] else "";
@@ -286,6 +286,7 @@ pub fn std_package_hint(self: *Program, path: []const []const u8) []const u8 {
         const dir = io.path.join(a, self.std_root, pkg);
         if (!is_file(io.path.join(a, dir, "package.jsonc"))) continue;
         near.offer(pkg);
+        inside.* = pkg;
         if (is_file(io.path.join(a, io.path.join(a, dir, name), "index.bsl"))) // std.net → std.io.net
             return fmt.alloc_print(a, $"'{name}' is a module of the package std.{pkg}, import 'std.{pkg}.{name}'");
         const text = io.read_file(io.blocking(), a, io.path.join(a, dir, "index.bsl")) catch continue;
@@ -298,6 +299,7 @@ pub fn std_package_hint(self: *Program, path: []const []const u8) []const u8 {
                 );
         }
     }
+    inside.* = "";
     if (near.found()) |x| return fmt.alloc_print(a, $"{plain}; did you mean 'std.{x}'?");
     return plain;
 }

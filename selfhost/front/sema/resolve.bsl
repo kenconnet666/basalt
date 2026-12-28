@@ -268,11 +268,15 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
             } else if (spelling.module_way(m.src().prefix, name)) |way| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {way.how}"));
                 if (way.path.len != 0) spelling.move_fix(m, at, name, way.path);
-                if (way.to.len != 0)
+                if (way.to.len != 0) {
+                    // 换成的是个调用（mem.page_allocator → c_allocator()），本来就带着括号的不再添一对
+                    const next = m.span_text(.{ .unit = at.unit, .begin = at.end, .end = at.end + 1 });
+                    const to = if (next == "(") way.to.strip_suffix("()") ?? way.to else way.to;
                     m.fix(
-                        fmt.alloc_print(m.al(), $"change to '{way.to}'"),
-                        .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, way.to
+                        fmt.alloc_print(m.al(), $"change to '{to}'"),
+                        .{ .unit = at.unit, .begin = at.end - (name.len as u32), .end = at.end }, to
                     );
+                }
             } else if (unexported_module(m, name)) |how| {
                 m.err("S012", at, fmt.alloc_print(m.al(), $"module '{mod}' has no '{name}': {how}"));
             } else if (spelling.method_of_export(m, name, true)) |how| { // fs.mkdir：Io 的 make_dir

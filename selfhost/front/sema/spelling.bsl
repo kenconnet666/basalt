@@ -523,6 +523,7 @@ const same_meaning = [_][]const []const u8{
     &.{ "to_lower", "to_lower_ascii", "lower", "lowercase", "to_lowercase" },
     &.{ "to_upper", "to_upper_ascii", "upper", "uppercase", "to_uppercase" },
     &.{ "trim", "strip" },
+    &.{ "trim_chars", "trim_matches", "strip_chars", "trim_any", "trim_set" },
     &.{ "parent", "dirname", "dir_name" },
     &.{ "file_name", "basename", "base_name" },
     &.{ "extension", "ext", "extname" },
@@ -688,7 +689,16 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "mem",
-        .names = &.{"page_allocator"}, .how = "the general one is 'mem.c_allocator()'", .to = "c_allocator()"
+        .names = &.{
+            "page_allocator", "default_allocator", "general_allocator", "general_purpose_allocator", "global_allocator",
+            "heap_allocator", "system_allocator", "malloc_allocator", "gpa"
+        },
+        .how = "the general one is 'mem.c_allocator()'", .to = "c_allocator()"
+    },
+    .{
+        .module = "mem", .names = &.{ "ArenaAllocator", "arena", "ArenaAlloc", "Bump", "BumpAllocator" },
+        .how = "an arena is 'mem.Arena': 'var arena = mem.Arena.init(mem.c_allocator());', 'defer arena.deinit();', then 'arena.allocator()'",
+        .to = "Arena"
     },
     .{
         .module = "mem",

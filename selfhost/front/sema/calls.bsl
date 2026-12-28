@@ -7,6 +7,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
+import basalt.syntax.lexer.{find_word};
 import .hir;
 import .guesses;
 import .types;
@@ -1691,14 +1692,22 @@ pub fn fn_instance(
             }
             if (odd) |x| {
                 if (literal == null and wanted.len != 0) { // destroy(a, x.*)：要 *$T，给的是 Clip
+                    const one = f.name == "free" and x.ty.data == .pointer and !x.ty.data.pointer.many;
                     const hint = if (wanted.starts_with("*") and x.ty.data != .pointer) "; pass its address, with '&'"
+                        else if (one) ": one object made by 'mem.new' or 'mem.create' goes back with 'mem.destroy(a, p)'"
                         else if (wanted.starts_with("[]") and elements_field(x.ty) != null)
                         fmt.alloc_print(a, $"; pass its '.{elements_field(x.ty).!}'")
                         else "";
                     rep(
                         b, "S002", .{ .begin = x.span.begin, .end = x.span.end },
-                        $"'{who}' takes {wanted}, found {tname(b, x.ty)}{hint}"
+                        $"'{f.name}' takes {wanted} for '{who}', found {tname(b, x.ty)}{hint}"
                     );
+                    if (one) if (n_text(b, at).index_of("free")) |k| {
+                        const from = at.begin + k as u32;
+                        b.x.c.fix(
+                            "give one object back with 'destroy'", b.at(.{ .begin = from, .end = from + 4 }), "destroy"
+                        );
+                    };
                     return null;
                 }
             }
@@ -1870,6 +1879,31 @@ pub fn lambda(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type) *hir.E
     return lambda_with(b, n, lam, expected0, null, null);
 }
 
+// xs.sort_by(|t| => t.priority)：别的语言里给一个键，这里要的是“前一个排不排在后一个前面”。给出照键比的写法；不是这种情形是 null
+fn before_lambda(b: *Body, lam: ast.Lambda, params: []const *Type, ret: *Type) ?[]const u8 {
+    if (lam.params.len != 1 or params.len != 2 or params[0] != params[1] or ret.data != .bool_) return null;
+    const body = lam.body ?? return null;
+    if (body.data is .block) return null;
+    const it = lam.params[0].pattern.name;
+    if (it.len == 0) return null;
+    const key = b.x.c.span_text(b.at(body.span));
+    const names: [2][]const u8 = if (b.find_local("a") == null and b.find_local("b") == null) .{ "a", "b" }
+        else .{ "x", "y" };
+    var out: [2][]const u8 = undefined;
+    for *to, name in &out, names {
+        var text = List(u8).init(b.al());
+        var from: usize = 0;
+        while (find_word(key, it, from)) |i| {
+            text.append_slice(key[from..i]);
+            text.append_slice(name);
+            from = i + it.len;
+        }
+        text.append_slice(key[from..]);
+        to.* = text.to_owned_slice();
+    }
+    return fmt.alloc_print(b.al(), $"|{names[0]}, {names[1]}| => {out[0]} < {out[1]}");
+}
+
 // boxed：#fn_box 列出来的局部变量——上下文按值放它们（类型交给 box_ctx），结果的 make_closure 不带上下文，由 #fn_box 接上
 fn lambda_with(
     b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed: ?[]const *hir.Local, box_ctx: ?**Type
@@ -1900,10 +1934,14 @@ fn lambda_with(
     const in_query = top_body(b).lambda_params.contains(n); // 查询里收全部范围变量的 lambda：没全用上不报
     if (lam.params.len != want.params.len) {
         const plural = if (lam.params.len == 1) "" else "s";
+        const both = before_lambda(b, lam, want.params, want.ret);
+        const more = if (both) |x| fmt.alloc_print(b.al(), $" (whether the first goes before the second): '{x}'")
+            else "";
         rep(
             b, "S010", n.span,
-            $"this lambda takes {lam.params.len} parameter{plural}, but here it must take {want.params.len}"
+            $"this lambda takes {lam.params.len} parameter{plural}, but here it must take {want.params.len}{more}"
         );
+        if (both) |x| b.x.c.fix("compare the two", b.at(n.span), x);
         return error_expr(b, n.span);
     }
     const c_ptr = expected.data != .closure;

@@ -572,10 +572,18 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
         if (t.named().!.ops.contains("operator[..]")) {
             rep(b, "S012", n.span, $"{t.named().!.display} has no 'operator[..]' taking these bounds");
         } else {
+            const inside = elements_field(t); // xs[0..3]，xs 是 List：元素在 .items 里
             rep(
                 b, "S002", n.span,
-                $"can't slice {t.named().!.display} (only arrays, slices and types with 'operator[..]')"
+                $"can't slice {t.named().!.display}{if (inside) |x| fmt.alloc_print(b.al(), $": its elements are in '.{x}', a slice") else " (only arrays, slices and types with 'operator[..]')"}"
             );
+            if (inside) |x| {
+                const end = se.base.span.end;
+                b.x.c.fix(
+                    fmt.alloc_print(b.al(), $"slice its '.{x}'"), b.at(.{ .begin = end, .end = end }),
+                    fmt.alloc_print(b.al(), $".{x}")
+                );
+            }
         }
         return error_expr(b, n.span);
     }
