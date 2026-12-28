@@ -123,7 +123,8 @@ pub const Body = struct {
     names: RawList(Scoped) = .{}, // 作用域里的名字：往外找就是从后往前
     marks: RawList(ScopeMark) = .{},
     facts: RawList(ChoiceFact) = .{},
-    binding: bool = false, // 正在查循环里一个局部变量的初值（var t = try thread.spawn(…)）：S119 不管
+    binding: bool = false, // 正在查循环里一个局部变量的初值（var t = try thread.spawn(…)）：S119 先记在 later 里
+    later: ?*const hir.LaterWarning = null,
     own_braces: bool = false, // 正在查的字符串里 {…} 是它自己的语法（#asm 的模板）：不报 S118
     tail_said: bool = false, // 函数体最后一句是个值、已经说过“要写 return”：不再报走到末尾没有 return
     locals: RawList(*hir.Local) = .{}, // 声明过的局部变量（S103）
@@ -473,6 +474,12 @@ pub const Body = struct {
 
 pub fn rep(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
     b.x.c.err(code, b.at(span), fmt.alloc_print(b.al(), s));
+}
+
+/// 起线程、起任务的毛病（S119、S121）：结果正放进一个局部变量的先记着（它 detach 了、交出去了才报），不然当场报
+pub fn warn_unless_waited(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
+    if (b.binding) b.later = mem.new(b.al(), hir.LaterWarning{ .code, .at = span, .text = fmt.alloc_print(b.al(), s) })
+    else warn(b, code, span, s);
 }
 
 pub fn warn(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
@@ -881,7 +888,10 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     if (b.x.c.w.errors > errors) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
     if (is_err(ret) or (ret.data == .error_union and is_err(ret.data.error_union.payload))) return; // 返回类型就出了错：体里也查不全
     if (!func.naked) for p in func.params { unused(b, p, "parameter "); } // 裸函数的参数由汇编照约定读
-    for l in b.locals.items { unused(b, l, ""); }
+    for l in b.locals.items {
+        unused(b, l, "");
+        if (l.later) |x| { if (l.let_go or l.copied) warn(b, x.code, x.at, $"{x.text}"); }
+    }
     warn_release_hints(b);
     for l in b.owned.items {
         if (!l.used or l.released or regions.in_region(b, l)) continue;
@@ -1810,6 +1820,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (itself and early == null) b.naming = v.name;
     defer b.naming = "";
     var init: ?*hir.Expr = null;
+    var later: ?*const hir.LaterWarning = null;
     if (v.value) |value| {
         if (value.data == .undefined_lit) {
             if (t == null) rep(b, "S006", value.span, $"'undefined' needs a type: write 'var x: T = undefined;'");
@@ -1843,6 +1854,8 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             const e = if (is_tuple_alias(b.x.c, v)) type_value(b, resolve_type(b.ctx(), value), value.span)
                 else expr(b, value, t);
             b.binding = outer;
+            later = b.later;
+            b.later = null;
             init = e;
             if (v.is_const) note_local_view(b, v.name_span, value);
             if (t == null) {
@@ -1918,6 +1931,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         ty = b.tt().error_t;
     }
     const l = early ?? declare_var(b, v, ty);
+    l.later = later;
     // LSP 的行内提示：推出来的类型。初值上一眼看得出类型的不提（Size{ … }、x as T、List(i32).init(a)、文本和 bool 的字面量）
     if (v.ty == null and !(v.value != null and shows_type(b, v.value, ty)))
         code_index.index_hint(b.x.c, b.at(v.name_span), ty);

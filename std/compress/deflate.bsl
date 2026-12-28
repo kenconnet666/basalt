@@ -761,6 +761,7 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
 const piece: usize = 256 * 1024; // 并行时一段多大
 
 /// 一次压完：结果从 a 分配。给了 pool、有两段以上的分段一起压，解出来一样
+@also_called("zlib", "gzip", "deflate", "gz_compress")
 pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
     if (opts.pool) |pool| { if (data.len >= 2 * piece) return compress_on(pool, a, data, opts); }
     var out: RawList(u8) = .{};

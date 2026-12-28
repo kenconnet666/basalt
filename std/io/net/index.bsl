@@ -207,7 +207,8 @@ pub const Socket = struct { handle: i64 };
 pub const TcpListener = struct {
     sock: Socket,
 
-    // 在 addr 上监听（端口给 0 时系统挑一个）
+    /// 在 addr 上监听（端口给 0 时系统挑一个）
+    @also_called("bind", "create", "open")
     pub fn listen(io: Io, addr: Address) !TcpListener {
         return .{ .sock = try io.tcp_listen(addr) };
     }
@@ -258,6 +259,12 @@ pub const LocalListener = struct {
 
 pub const LocalStream = struct {
     sock: Socket,
+
+    /// 当字节流用（BufferedReader、print、TLS 要的 Reader / Writer）：var st = s.stream(io); … st.reader()、st.writer()
+    @also_called("reader", "writer", "get_reader", "get_writer")
+    pub fn stream(self: LocalStream, io: Io) Stream(LocalStream) {
+        return .{ .s = self, .io };
+    }
 
     pub fn connect(io: Io, path: []const u8) !LocalStream {
         return .{ .sock = try io.local_connect(path) };
@@ -360,6 +367,12 @@ pub const UdpSocket = struct {
 
 pub const TcpStream = struct {
     sock: Socket,
+
+    /// 当字节流用（BufferedReader、print、TLS 要的 Reader / Writer）：var st = s.stream(io); … st.reader()、st.writer()
+    @also_called("reader", "writer", "get_reader", "get_writer")
+    pub fn stream(self: TcpStream, io: Io) Stream(TcpStream) {
+        return .{ .s = self, .io };
+    }
 
     pub fn connect(io: Io, addr: Address) !TcpStream {
         return .{ .sock = try io.tcp_connect(addr) };

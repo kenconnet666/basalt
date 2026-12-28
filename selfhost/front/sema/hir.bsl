@@ -227,7 +227,13 @@ pub const Local = struct {
     stale_at: Span = .{},
     param_index: u32 = 0,
     align: u32 = 0, // @align(64)；0 是类型自己的
+    // var t = try thread.spawn(a, .{}, serve, .{&s})：这一轮里自己等完（t.join()）就没事，t.detach()、交出去就是 S119 / S121——
+    // 先记在 t 上，函数查完再定
+    let_go: bool = false, // detach 过
+    later: ?*const LaterWarning = null,
 };
+
+pub const LaterWarning = struct { code: []const u8, at: ast.Span, text: []const u8 };
 
 // ---------------------------------------------------------------- 表达式
 

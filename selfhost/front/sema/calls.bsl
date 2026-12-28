@@ -257,6 +257,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             if (f.name == "deinit" or func.releases) { // x.deinit()、@releases 的方法（t.join()）：S106 不管它了
                 if (base.data == .local) base.data.local.released = true;
             }
+            if (f.name == "detach" and base.data == .local) base.data.local.let_go = true;
             const self_arg = self_value(
                 b, base, sig.data.function.params[0], t, f.name_span, f.name
             ) ?? return call_failed(b, n, c);
@@ -626,21 +627,29 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
 fn loop_captures(
     b: *Body, n: *ast.Node, func: *hir.Function, args: []const *hir.Expr, written: []const *ast.Node
 ) void {
-    if (b.binding or b.loops.items.len == 0) return;
+    if (b.loops.items.len == 0) return;
     const outside = b.loops.items[^1].outside;
     if (func.owner != null and args.len != 0) {
         const of = if (args[0].data == .addr_of) args[0].data.addr_of else args[0];
         if (place_local(of)) |l| { if (l.depth > outside) return; }
     }
     for e in args {
+        if (address_in_loop(b, e, outside)) |l| { // spawn(a, .{}, serve, .{ room, &s })：s 是这一轮的，线程跑起来时它已经没了
+            warn_unless_waited(
+                b, "S119", n.span,
+                $"'&{l.name}' points at a variable of this turn of the loop, and what '{func.decl.name}' starts goes on after the turn is over: hand over the value, or a copy of its own ('mem.new(a, {l.name})')"
+            );
+            return;
+        }
         const made = closure_in(e) ?? continue;
         for l in made.func.captured {
             if (l.depth <= outside or !owns(b, l) or l.name.starts_with("__")) continue; // 外层函数的：这个循环走多少轮它都在
             const typed = fmt.alloc_print(b.al(), $"{l.name}: {tname(b, l.ty)}");
-            warn(
+            warn_unless_waited(
                 b, "S119", n.span,
                 $"this lambda runs after '{func.decl.name}' returns and looks at '{l.name}' itself, which the next turn of the loop has changed by then: hand it over as an argument, '|{typed}| => …, .{{{l.name}}}'"
             );
+            if (b.binding) return;
             // || => …、后面没写参数的：补上就行（只捕获了这一个的）
             const lam = lambda_in(written) ?? return;
             if (lam.data.lambda.params.len != 0 or written[^1] != lam or captured_in_loop(b, made.func, outside) != 1)
@@ -660,6 +669,22 @@ fn loop_captures(
             });
             return;
         }
+    }
+}
+
+// 当参数交过去的一组（.{ room, &s }）里，指着这个循环里的局部变量的那个
+fn address_in_loop(b: *Body, e: *hir.Expr, outside: u32) ?*hir.Local {
+    switch (e.data) {
+        .cast => |c| return address_in_loop(b, c.value, outside),
+        .struct_init => |xs| {
+            for x in xs { if (address_in_loop(b, x, outside)) |l| return l; }
+            return null;
+        },
+        .addr_of => |x| {
+            const l = place_local(x) ?? return null;
+            return if (l.depth > outside and owns(b, l) and !l.name.starts_with("__")) l else null;
+        },
+        else => return null
     }
 }
 
@@ -2791,7 +2816,10 @@ pub fn paste_return(b: *Body, pf: *Paste, n: *ast.Node, value: ?*ast.Node) *hir.
     var v: ?*hir.Expr = null;
     if (value != null) {
         if (ret.data == .void_) {
-            rep(b, "S002", value.span, $"'{pf.func.display}' returns void; remove the value");
+            const e = expr(b, value, null); // return f();（f 也是 void）：先算它再跳出去，同普通的函数
+            if (is_err(e.ty) or e.ty.data == .void_ or e.ty.data == .noreturn)
+                blk.stmts.push(b.al(), st(b, value.span, .{ .expr = e }))
+            else rep(b, "S002", value.span, $"'{pf.func.display}' returns void; remove the value");
         } else {
             v = expr(b, value, ret);
         }

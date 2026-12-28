@@ -7,6 +7,7 @@ import std.io;
 import std.thread;
 import std.thread.tasks;
 
+fn look(n: *u32) void { io.println($"{n.*}"); }
 fn work(n: u32) void { io.println($"{n}"); }
 
 pub fn main() !void {
@@ -19,10 +20,25 @@ pub fn main() !void {
         all.push(try thread.spawn(a, .{}, |n: u32| => work(n), .{i})); // 当参数交过去：各有各的一份
         all.push(try thread.spawn(a, .{}, || => work(base))); // 循环外面的：循环完了它还在
     }
+    var kept: [4]u32 = .{ 0, 1, 2, 3 };
+    for i in [0 as u32..4) {
+        var own = i * 2;
+        own += 1;
+        all.push(try thread.spawn(a, .{}, look, .{&own})); // #error(S119): '&own' points at a variable of this turn of the loop
+        all.push(try thread.spawn(a, .{}, look, .{&kept[i]})); // 循环外面的
+    }
     for *t in all.items { t.join(); }
     for i in [0 as u32..2) { // 这一轮里自己等完
         var t = try thread.spawn(a, .{}, || => work(i));
         t.join();
+    }
+    for i in [0 as u32..2) { // 放进变量也没等：放手了、交到外面去了
+        var own = i;
+        own += 1;
+        var t = try thread.spawn(a, .{}, look, .{&own}); // #error(S119): '&own' points at a variable of this turn of the loop
+        t.detach();
+        const u = try thread.spawn(a, .{}, || => work(own)); // #error(S119): this lambda runs after 'spawn' returns and looks at 'own' itself
+        all.push(u);
     }
     const pool = try tasks.Pool.init(a, .{});
     defer pool.deinit();

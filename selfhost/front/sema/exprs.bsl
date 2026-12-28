@@ -3966,13 +3966,17 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const from = e.ty;
     if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
     // .magic = "BM"：文字正好那么长的，直接是一段定长的字节（2026-12-27 自己定的，同 C；多了少了都报）
-    if (e.data is .str text) if (to.data is .array want) {
+    // 要 *const [4]u8 的（chunk(&out, "IHDR", …)）就指着那段文字：它是常量，一直在
+    const by_address = to.data == .pointer and !to.data.pointer.many and to.data.pointer.is_const;
+    const lands = if (by_address) to.data.pointer.elem else to;
+    if (e.data is .str text) if (lands.data is .array want) {
         if (want.elem == b.tt().u8_t() and want.len == text.len)
-            return array_from(b, e, want.len, .{ .begin = e.span.begin, .end = e.span.end });
+            return if (by_address) cast_to(b, e, to, .slice_ptr)
+                else array_from(b, e, want.len, .{ .begin = e.span.begin, .end = e.span.end });
         if (want.elem == b.tt().u8_t()) {
             b.x.c.err(
                 "S002", e.span,
-                fmt.alloc_print(b.al(), $"this text is {text.len} bytes, {tname(b, to)} holds {want.len}")
+                fmt.alloc_print(b.al(), $"this text is {text.len} bytes, {tname(b, lands)} holds {want.len}")
             );
             return mk_at(b, b.tt().error_t, e.span, .undef);
         }

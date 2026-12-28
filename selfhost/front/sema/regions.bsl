@@ -109,7 +109,7 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
     const w = b.x.c.w;
     if (!w.prog.units.items[func.unit].prefix.starts_with("std.thread")) return;
     const all_at_once = func.decl.name.starts_with("parallel_");
-    if (!all_at_once and (!func.runs_later or b.binding or b.loops.items.len == 0)) return;
+    if (!all_at_once and (!func.runs_later or b.loops.items.len == 0)) return;
     const outside: u32 = if (all_at_once) 0xffff_ffff else b.loops.items[^1].outside;
     if (!all_at_once and func.owner != null and args.len != 0) { // 组是这一轮的：这一轮就等完，没有同时
         if (local_of(b, if (args[0].data is .addr_of x) x else args[0])) |g| { if (g.depth > outside) return; }
@@ -118,7 +118,7 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
         if (e.ty == mem_allocator(w)) continue; // spawn 自己要内存的那个：在这边用，不交过去
         const l = region_in(b, e, outside) ?? continue;
         const each = if (all_at_once) "the threads this runs on" else "every thread this loop starts";
-        warn(
+        warn_unless_waited(
             b, "S121", at,
             $"'{l.name}' is one arena's memory handed to {each}, and an Arena has no lock (two of them allocating at once get the same bytes): make one per thread, 'var own = mem.Arena.init(heap.gpa());' inside, or hand over 'heap.gpa()'"
         );

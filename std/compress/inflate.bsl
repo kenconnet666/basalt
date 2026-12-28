@@ -717,6 +717,7 @@ pub const Decompressor = struct {
 
 /// 一次解完：data 整个是压缩的流，结果从 a 分配。expect：知道解开有多大的话写上，一次分配够、不用边解边搬家（猜错了也对）；
 /// gzip 的末尾自己写着
+@also_called("inflate", "gunzip", "uncompress")
 pub fn decompress(a: mem.Allocator, data: []const u8, container: Container, expect: usize = 0) ![]u8 {
     var src = io.BytesReader.init(data);
     var d = Decompressor.init(a, src.reader(), container);
