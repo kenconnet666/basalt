@@ -268,6 +268,22 @@ fn called(attrs: []const ast.Attr, name: []const u8) bool {
     return false;
 }
 
+// 类型（造它的类型函数）上的 @instead("where", "set", "db.from(T).where(…)")：没有 name、整个是另一种写法的，说怎么写
+fn instead_of(nd: *const types.Named, name: []const u8) ?[]const u8 {
+    const made = if (nd.maker) |f| f.attrs else &.{};
+    for attrs in [_][]const ast.Attr{ nd.attrs, made } {
+        for a in attrs {
+            if (a.name != "instead" or a.args.len < 2) continue;
+            const how = a.args[^1];
+            for x in a.args[0..^1] {
+                if (x.data == .string_lit and how.data == .string_lit and same_loosely(x.data.string_lit, name))
+                    return how.data.string_lit;
+            }
+        }
+    }
+    return null;
+}
+
 // 类型里登记了“别处叫 name”的那个方法
 fn known_as(nd: *const types.Named, name: []const u8, on_type: bool) ?*const ast.FnDecl {
     var it = nd.methods.iter();
@@ -360,6 +376,8 @@ fn lacks(
 ) void {
     const t = if (t0.data == .pointer and !t0.data.pointer.many) t0.data.pointer.elem else t0;
     const nd = t.named();
+    if (nd) |x| if (instead_of(x, name)) |how|
+        return b.x.c.err(code, b.at(span), fmt.alloc_print(b.al(), $"{message}: here it's written '{how}'"));
     const d = if (nd) |x| known_as(x, name, on_type) else null;
     if (d == null and !on_type and query_sql.is_sql_source(b, t)) { // 查询的子句是编译器认的，类型里没有声明
         if (query_chain.clause_for(name)) |x| {

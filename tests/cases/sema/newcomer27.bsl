@@ -37,6 +37,22 @@ fn gather(a: mem.Allocator, xs: []const u32) void {
     mem.free(a, big); // #error(S002): it gives its memory back itself, 'big.deinit(a)'
 }
 
+// 库自己说：这里没有这个名字，是另一种写法
+@instead("where", "filter", "db.from(T).where(…).delete()")
+fn Delete(T: type) type {
+    return struct { rows: []const T = &.{} };
+}
+
+@instead("commit", "tx.end(true)")
+const Tx = struct { on: bool = true };
+
+fn erase() void {
+    const d = Delete(u32){};
+    d.where(1); // #error(S012): here it's written 'db.from(T).where(…).delete()'
+    const t = Tx{};
+    t.commit(); // #error(S012): Tx has no method 'commit': here it's written 'tx.end(true)'
+}
+
 const Kind = enum { food, home, fun };
 const Align = enum { normal, start, center, end };
 const Column = struct { alignment: Align = .normal, width: u32 = 0 };
@@ -58,6 +74,7 @@ fn page() void {
 
 pub fn main() void {
     page();
+    erase();
     var p = Parser{ .a = mem.c_allocator() };
     _ = p.fail();
     _ = p.all();

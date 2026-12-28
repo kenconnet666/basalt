@@ -3115,6 +3115,12 @@ pub const Parser = struct {
             },
             else => {},
         }
+        if (self.cur() == .invalid) { // 词法报过的一个记号（写坏的数、没收尾的字）：当一个值，后面的照常解析
+            self.mark_broken();
+            quote_fix(self);
+            _ = self.advance();
+            return self.make(s, .error_node);
+        }
         _ = self.error_expected("an expression");
         return self.make(s, .error_node);
     }

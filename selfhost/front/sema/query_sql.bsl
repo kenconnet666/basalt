@@ -143,8 +143,10 @@ const Plan = struct {
         }
         const node = if (keys.items.len != 0) keys.items[0] else cx.ser(key);
         if (keys.items.len == 0) cx.group_ints.push(al, cx.is_int(node));
+        // g.key 的类型从键的 lambda 来：走关系的（l.order.who）内存里没有，换成同类型的替身（同 select 的体）。在范围变量换成 g 以前换
+        const typed = select_stand_in(cx, key);
         self.group = .{
-            .key = c.key_l.!,
+            .key = if (mode == null) typed else with_arg(cx, c.key_l.!, typed),
             .node = node + 1,
             .keys = keys.to_owned_slice(al),
             .mode,
@@ -157,6 +159,14 @@ const Plan = struct {
         cx.nullable = self.nullable.items;
         cx.vars.items = cx.vars.items[0..1];
         cx.vars.items[0] = c.name; // 从这里起范围变量叫 g（也是 select 的 lambda 的参数名）
+    }
+
+    // f(x) 换成 f(arg)
+    fn with_arg(cx: *Cx, call: *ast.Node, arg: *ast.Node) *ast.Node {
+        const n = mem.create(cx.al(), ast.Node);
+        n.* = call.*;
+        n.data = .{ .call = .{ .callee = call.data.call.callee, .args = mem.dupe(cx.al(), *ast.Node, &.{arg}) } };
+        return n;
     }
 
     fn select_as(self: *Plan, written: *ast.Node) void {

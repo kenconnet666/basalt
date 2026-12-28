@@ -2265,6 +2265,8 @@ fn apply_type_attrs(x: Ctx, t: *Type) void {
             // 用到时警告（S105）：那一步
         } else if (a.name == "also_called") {
             also_called(x, a);
+        } else if (a.name == "instead") {
+            written_instead(x, a);
         } else if (a.name == "align") {
             if (t.data != .struct_) report(x, "S025", a.span, $"'@align' on a type applies to structs");
         } else if (user_attr(x, a, "a type")) |v| {
@@ -2790,6 +2792,17 @@ fn also_called(x: Ctx, a: ast.Attr) void {
         report(
             x, "S025", a.span,
             $"'@also_called' takes the names other libraries give this: '@also_called(\"append\", \"add\")'"
+        );
+}
+
+// 属性 @instead("where", "set", "db.from(T).where(…)")：最后一段是怎么写，前面的是这个类型上没有、别人会写的名字
+fn written_instead(x: Ctx, a: ast.Attr) void {
+    var ok = a.args.len >= 2;
+    for arg in a.args { ok = ok and arg.data == .string_lit and arg.data.string_lit.len != 0; }
+    if (!ok)
+        report(
+            x, "S025", a.span,
+            $"'@instead' takes the names people look for here, then what to write: '@instead(\"where\", \"db.from(T).where(…)\")'"
         );
 }
 
@@ -3861,6 +3874,9 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             _ = deprecation(x, a); // 用到时警告 S105（lints.bsl）；这里查写法
         } else if (n == "also_called") {
             also_called(x, a);
+        } else if (n == "instead") {
+            if (is_type_kw(f.ret)) written_instead(x, a)
+            else report(x, "S025", a.span, $"'@instead' applies to types, and to functions that make one");
         } else if (n == "kernel") {
             kernel_attr(x, func, f, a);
         } else if (n == "vertex" or n == "fragment") {

@@ -1730,6 +1730,7 @@ pub fn fn_instance(
                             b, "S026", x.pattern.span,
                             $"nothing says what type '{x.pattern.name}' has: '{f.name}' takes any function here, so its parameters are written with their types, '|{x.pattern.name}: T| => …'"
                         );
+                        doc_note(b, f, m.unit); // 它的说明里常写着这时该怎么写
                         return null;
                     };
                 }
