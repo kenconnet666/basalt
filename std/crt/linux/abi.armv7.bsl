@@ -90,6 +90,10 @@ pub fn pwrite(fd: usize, buf: usize, n: usize, off: i64) isize {
     return raw6(Sys.pwrite64 as usize, fd, buf, n, 0, lo(off), hi(off));
 }
 
+pub fn ftruncate(fd: usize, n: i64) isize {
+    return raw6(Sys.ftruncate as usize, fd, 0, lo(n), hi(n), 0, 0);
+}
+
 // mmap2 的偏移按 4096 字节的页
 pub fn mmap(addr: usize, len: usize, prot: usize, flags: usize, fd: usize, off: i64) isize {
     if (off & 4095 != 0) return -22; // EINVAL

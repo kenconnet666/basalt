@@ -1206,6 +1206,23 @@ const Lexer = struct {
             self.emit(o.kind, start, self.pos);
             return;
         }
+        // $"{ages.get(\"ada\")}"：洞里是普通的代码，引号照写。整段文字合成一条，两个反斜杠一起去掉
+        if (c == '\\' and self.peek(1) == '"' and in_hole) {
+            const line = self.s[start + 2 .. self.s.line_end(start)];
+            const inner = line[0 .. line.index_of("\\\"") ?? 0];
+            const end = if (inner.len != 0) start + 4 + (inner.len as u32) else start + 2;
+            self.error_fix(
+                "L001", start, end,
+                "a quote inside '{…}' is written plainly, without the '\\': the hole is ordinary code",
+                .{
+                    .title = "remove the '\\'", .begin = start, .end,
+                    .text = if (inner.len != 0) fmt.alloc_print(self.diags.a, $"\"{inner}\"") else "\""
+                }
+            );
+            self.pos = end;
+            self.emit(.invalid, start, end);
+            return;
+        }
         // 别的字符：多半是全角标点或者写在代码里的中文；连着的非 ASCII 字符合成一条错误
         const n = utf8_len(self.s[self.pos..]);
         if (n > 1) {

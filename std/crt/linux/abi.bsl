@@ -66,6 +66,10 @@ pub fn pwrite(fd: usize, buf: usize, n: usize, off: i64) isize {
     return raw6(Sys.pwrite64 as usize, fd, buf, n, #bit_cast(usize, off), 0, 0);
 }
 
+pub fn ftruncate(fd: usize, n: i64) isize {
+    return raw6(Sys.ftruncate as usize, fd, #bit_cast(usize, n), 0, 0, 0, 0);
+}
+
 pub fn mmap(addr: usize, len: usize, prot: usize, flags: usize, fd: usize, off: i64) isize {
     return raw6(Sys.mmap as usize, addr, len, prot, flags, fd, #bit_cast(usize, off));
 }

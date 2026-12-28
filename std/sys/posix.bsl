@@ -125,14 +125,18 @@ fn StatType() type {
 const NativeStat = StatType();
 
 export fn bs_stat_path(path: [*:0]const u8, out: *Stat) i32 {
+    return stat_at(at_fdcwd, path, 0, out);
+}
+
+fn stat_at(dir: i32, path: [*:0]const u8, flags: i32, out: *Stat) i32 {
     if (libc_posix) {
         var st: NativeStat = undefined;
-        const rc = if (wasi) fstatat(at_fdcwd, path, &st, 0)
-            else if (darwin_inode64) fstatat_inode64(at_fdcwd, path, &st, 0)
-            else if (mips_stat64) fstatat64(at_fdcwd, path, &st, 0)
-            else if (glibc32) __fstatat64_time64(at_fdcwd, path, &st, 0)
-            else if (#size_of(usize) == 4) __fstatat_time64(at_fdcwd, path, &st, 0)
-            else fstatat(at_fdcwd, path, &st, 0);
+        const rc = if (wasi) fstatat(dir, path, &st, flags)
+            else if (darwin_inode64) fstatat_inode64(dir, path, &st, flags)
+            else if (mips_stat64) fstatat64(dir, path, &st, flags)
+            else if (glibc32) __fstatat64_time64(dir, path, &st, flags)
+            else if (#size_of(usize) == 4) __fstatat_time64(dir, path, &st, flags)
+            else fstatat(dir, path, &st, flags);
         if (rc != 0) return -1;
         out.* = .{ .size = st.size, .mtime_ns = timestamp_ns(st.mtime), .mode = st.mode };
         return 0;
@@ -240,6 +244,31 @@ pub fn lseek(fd: i32, off: i64, whence: i32) i64 {
     return -1;
 }
 
+/// 打开的文件多长，-1 是错（看 errno）。Linux 按 fd 问（AT_EMPTY_PATH）；macOS、WASI 没有这个，挪到末尾看一眼再挪回来
+pub fn file_len(fd: i32) i64 {
+    if (linux) {
+        var st: Stat = undefined;
+        return if (stat_at(fd, "", 0x1000, &st) != 0) -1 else st.size as i64;
+    }
+    const at = lseek(fd, 0, 1); // SEEK_CUR
+    if (at < 0) return -1;
+    const end = lseek(fd, 0, 2); // SEEK_END
+    return if (lseek(fd, at, 0) < 0) -1 else end;
+}
+
+/// 改成 n 字节长：短了截掉，长了后面是 0
+pub fn set_file_len(fd: i32, n: i64) i32 {
+    if (libc_posix) return if (glibc32) ftruncate64(fd, n) else native_ftruncate(fd, n);
+    return -1;
+}
+
+/// 写过的都落到盘上（断电也在）。macOS 的 fsync 只交给盘的缓存，要 F_FULLFSYNC；文件系统不认它时退回 fsync
+pub fn sync_file(fd: i32) i32 {
+    if (darwin) if (fcntl(fd, 51) == 0) return 0;
+    if (libc_posix) return fsync(fd);
+    return -1;
+}
+
 // 和已有的运行时 ABI 共用实现，保留 errno 供调用者决定如何处理 EINTR。
 pub const pread = bs_pread;
 pub const pwrite = bs_pwrite;
@@ -265,6 +294,9 @@ pub const munmap = pages.munmap;
 @link_name("lseek") extern fn native_lseek(fd: i32, off: i64, whence: i32) i64;
 @link_name("pread") extern fn native_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 @link_name("pwrite") extern fn native_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
+@link_name("ftruncate") extern fn native_ftruncate(fd: i32, n: i64) i32;
+extern fn ftruncate64(fd: i32, n: i64) i32;
+extern fn fsync(fd: i32) i32;
 extern fn lseek64(fd: i32, off: i64, whence: i32) i64;
 extern fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 extern fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize;

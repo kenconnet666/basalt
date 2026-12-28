@@ -98,7 +98,7 @@
 | `std.core.seq` | 内存里的数据处理（2026-12-21 去掉查询写法以后唯一的写法）：`seq.items(xs).filter(…).map(…).collect(a)`；不分配的一节、要分配的一节（order_by / then_by、group_by、unique、join / left_join，分配器写在调用处）、出口（to_list / to_set / to_map / partition / join_text / avg / min_by / single ……；syntax.md 第 14.1 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Java Stream、Kotlin Sequence、Rust 的 `Iterator`、C# 的方法语法） | — |
 | `std.core.fsm` | 有限状态机（含层次的）：`fsm.Machine(State, Event, &.{ .{ .closed, .open, .opened }, … }, &.{ .{ 子, 父 } })`，转移表编译期查好、`fire` 查一次表（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 Boost.SML、QP 的状态层次） | — |
 | `std.core.ecs` | 实体组件系统：`ecs.World(.{ Position, Velocity })`，每种组件一个稀疏集合、实体是下标加代数，`for .{ p, v } in (w.query(.{ *Position, Velocity }))` 编译期展开（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 EnTT 的稀疏集合、Bevy 的查询写法） | — |
-| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、图形表情（`text.pictographic`）、文字的四字母代码（`text.script_code`：`Latn`，字体和语言标签用）、按字素 / 词切、换行的位置、一般类别和文字；`text.combining_class`（规范合并类）、`text.compose(a, b)` / `text.decompose_once(cp)`（合成、拆一步，整形一步一步试要它；拆到底是 `normalize`）、`text.mirrored(cp)`（从右往左排时的镜像字）；`text.glob("src/**/*.bsl", path)`（文件名的通配：`*`、`**/`、`?`、`[…]`、`\` 转义）；`text.Edits`（一批改动按原文的位置记下、一次应用、位置换算，照 magic-string，第十五批）；`text.diff`（按行 / 按记号的差异：histogram（默认，同 git）和 Myers，`unified` 写成 `diff -u` 的段——测试运行器的快照不一样时打它；2026-12-14 从引擎挪来）；切片的 `s.contains_word(w)`（完整的词，前后不连着名字里的字）；`text.LineIndex` / `line_starts`（行表：偏移和行、列互换，行列从 1 数、列按码点；不带 deinit 的看的东西，`std.lsp.Text` 也用它；2026-12-13 从编译器里抽出来的）；`text.ascii`（单个字节的分类和大小写：`is_digit` / `is_hex` / `is_alpha` / `is_alnum` / `is_ident` / `is_space` / `to_upper` / `to_lower` / `hex_value`，和 `eql_ignore_case`；照 Zig 的 `std.ascii`，2026-12-13 把编译器和 std 里十几处自己写的收拢来）；按字节的字符串操作在 `std.core.str`（写方法 `s.trim()`；2026-12-21 加了 `compare` / `dupe` / `pad_start` / `pad_end`）；拥有的字符串 `text.String`（带分配器、能长：`from` / `append` / `print($"…")` / `push_char` / `str()` / `to_owned()` / `deinit`，对照 Rust 的 String；2026-12-21，用户同意的建议） | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
+| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、图形表情（`text.pictographic`）、文字的四字母代码（`text.script_code`：`Latn`，字体和语言标签用）、按字素 / 词切、换行的位置、一般类别和文字；`text.combining_class`（规范合并类）、`text.compose(a, b)` / `text.decompose_once(cp)`（合成、拆一步，整形一步一步试要它；拆到底是 `normalize`）、`text.mirrored(cp)`（从右往左排时的镜像字）；`std.core.base64`、`std.core.hex`（`encode(buf, bytes)`、`decode(buf, text)`；只打印的写 `{bytes:x}`）；`text.glob("src/**/*.bsl", path)`（文件名的通配：`*`、`**/`、`?`、`[…]`、`\` 转义）；`text.Edits`（一批改动按原文的位置记下、一次应用、位置换算，照 magic-string，第十五批）；`text.diff`（按行 / 按记号的差异：histogram（默认，同 git）和 Myers，`unified` 写成 `diff -u` 的段——测试运行器的快照不一样时打它；2026-12-14 从引擎挪来）；切片的 `s.contains_word(w)`（完整的词，前后不连着名字里的字）；`text.LineIndex` / `line_starts`（行表：偏移和行、列互换，行列从 1 数、列按码点；不带 deinit 的看的东西，`std.lsp.Text` 也用它；2026-12-13 从编译器里抽出来的）；`text.ascii`（单个字节的分类和大小写：`is_digit` / `is_hex` / `is_alpha` / `is_alnum` / `is_ident` / `is_space` / `to_upper` / `to_lower` / `hex_value`，和 `eql_ignore_case`；照 Zig 的 `std.ascii`，2026-12-13 把编译器和 std 里十几处自己写的收拢来）；按字节的字符串操作在 `std.core.str`（写方法 `s.trim()`；2026-12-21 加了 `compare` / `dupe` / `pad_start` / `pad_end`）；拥有的字符串 `text.String`（带分配器、能长：`from` / `append` / `print($"…")` / `push_char` / `str()` / `to_owned()` / `deinit`，对照 Rust 的 String；2026-12-21，用户同意的建议） | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
 | `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数与浮点解析共用精确整数运算） | — |
 | `std.core.hash` | rapidhash（默认）、CRC32（一次 8 个字节查 8 张表，表在编译期算好）、Adler-32（zlib 流的校验）、XXH64（zstd 帧的校验；一次算完或者接着算）、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（`rapid.bsl` 实现 V3，`#hash` 与显式种子共用，可在编译期计算） | — |
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、`(?m)`、`(?s)`、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`find` 给的匹配直接取第几组 `m[1]`，分得清“没参与”的写 `m.get(1)`；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
@@ -431,7 +431,9 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 **文件在内存里**（用户 2026-12-12 定，直接改公共接口）：`open` / 读写 / `stat` / `delete` / `touch` / `rename` / `make_dir` / `read_dir` / 文件锁都经 `Io` 落到模拟的一棵树上、不碰磁盘；
 `put_file(path, data)` 先放好要读的（缺的上层目录一起建）、`file_data(path)` 看写了什么；路径里 `/` 和 `\` 一样、`.` 和 `..` 规范化，相对路径从根算；`read_dir` 按名字排；
 删掉还开着的文件照样能读写，关最后一个句柄时才放（同 Linux）；文件锁的 exclusive / shared 同真的，`lock` 等的时候在节点上让出（别的单元放掉时叫醒）。
-注入的故障能挑 `.open` / `.read` / `.write` / `.stat` / `.delete` / `.rename` / `.make_dir` / `.read_dir` / `.lock` / `.any`。`run_blocking` 交来的就地跑，子进程照阻塞版（管道是真的句柄、照阻塞版读写）。
+注入的故障能挑 `.open` / `.read` / `.write` / `.stat` / `.delete` / `.rename` / `.make_dir` / `.read_dir` / `.lock` / `.sync` / `.any`。
+**断电**：`sim.power_loss()` 把每个文件退回上次 `File.sync` 时的内容、句柄全作废，再打开就是重启后的样子（用例 `run/power_loss`；目录的改动算马上落盘的，2026-12-27 自己定的）。
+`run_blocking` 交来的就地跑，子进程照阻塞版（管道是真的句柄、照阻塞版读写）。
 计划写的是 `testing.SimIo`，放进 io 是因为它是 `Io` 的一种实现、和别的两种在一起（`testing` 只 import mem）。**还没做**：网络（连接、收发返回 `net_failed`）、文件监视。
 
 接口跟着改了（2026-12-12）：`stat` / `delete` / `touch` / `rename` / `make_dir` / `read_dir` 从接口上直接调系统的普通函数改成**接口的方法**（默认实现照旧：阻塞版就地做、
@@ -442,6 +444,9 @@ POSIX 的 `stat` 跟随符号链接，`modified_ns` 在 `i64` 纳秒边界饱和
 Windows 开句柄问 `GetFinalPathNameByHandleW`（大小写照磁盘上的），`io.SimIo` 里没有链接、给规整过的；WASI 没有（给错误）。
 POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时释放已经复制的名字并返回相应的 `FsError`，不跟随目录项中的符号链接。
 `FsError` 加了 `not_empty`（删不空的目录：以前 Windows 给 `access_denied`、Linux 给 `is_dir`，现在两边一样）。
+
+`File` 上按位置的和落盘的（2026-12-27 加的，自己定的）：`read_all(io, a)`、`read_at(io, buf, off)` / `write_at(io, data, off)`（不动顺序读写的位置；Windows 的系统接口会挪它，做完放回去，同 Go）、
+`len(io)`、`set_len(io, n)`、`sync(io)`（Linux 的 fsync、macOS 的 F_FULLFSYNC、Windows 的 FlushFileBuffers，经 `run_blocking`）。接口上对应 `file_len` / `set_file_len` / `sync_file`，自己写的 Io 能换掉。
 
 第七批做了的（`std/io/fs/index.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）。事件版的后端按目标挑实现（2026-12-14 拆的）：
 核心（调度、计时器、futex 的等待表、常驻线程、别的线程叫醒）在 `evented.bsl`，系统给的异步 IO 在 `evented_os.windows.bsl`（IOCP）/
@@ -569,7 +574,7 @@ fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
 | | 大小写、符号链接 | 不替你规范大小写；符号链接默认跟随，`.no_follow` 不跟 |
 | | 绝对路径里的 `.` / `..`、混着写的 `/` 和 `\` | Windows 上加了 `\\?\` 以后系统不再规范化：std 自己把分隔符换成 `\`、去掉 `.` 段、`..` 退掉前一段（退不过盘符；同 Rust 的 `GetFullPathNameW`、Zig 的 `wToPrefixedFileW`，第十三批修的，用例 `run/files`）；Linux 交给内核 |
 | 文件 | 往里写带插值的文字 | `f.print(io, $"…")` 一句出去一次（缓冲在栈上）；一段段地写用 `var out = f.writer(io, &buf);`、`out.print`、最后 `out.flush()`，交给收 `io.Writer` 的写 `&out as io.Writer`（2026-12-26 自己定的） |
-| 文件 | 写到一半被别人读到（编辑器、热重载） | `fs.write_atomic(path, data)`：同目录写临时文件、刷盘、再改名替换（Windows `ReplaceFileW`） |
+| 文件 | 写到一半被别人读到（编辑器、热重载） | `io.write_atomic(fs, a, path, data, durable)`：同目录写临时文件，再改名替换（Windows `MoveFileExW`）；`durable` 时换名以前先落盘（`File.sync`），断电后要么是旧的、要么是整个新的 |
 | | 文件锁 | `f.lock(io, .exclusive / .shared)`、`f.try_lock(io, .…)`（拿不到给 false）、`f.unlock(io)`，锁整个文件（经 `Io` 的 `lock_file` / `unlock_file`）（第十三批做了，用例 `run/file_lock`）；Windows 是 `LockFileEx`（锁是强制的、按句柄），Linux 是 `flock`（建议性的、按打开的那一份：同一个进程里两次 `open` 也互斥）；等的时候经 `run_blocking`，事件版不占事件循环 |
 | 文件监视 | 编辑器存盘是"写临时文件再改名"，监视单个文件会丢 | 监视的是目录、按名字过滤；同一个文件短时间的多次变化合成一次（默认 50 ms） |
 | | 子目录 | 递归监视：Linux 的 inotify 不递归，自己逐个目录加；事件太多溢出时给一个"全部重扫"的事件 |

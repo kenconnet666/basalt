@@ -129,9 +129,13 @@ pub fn called_later(b: *Body, t: *const Type, f: ast.FieldExpr) bool {
     return true;
 }
 
-// s.parse(f32)、s.parse(u16)：这里写 fmt.parse_float(f32, s)、fmt.parse_int(u16, s)；不是这种写法的是 null
+// s.parse(f32)、s.parse_int(u16)：这里写 fmt.parse_float(f32, s)、fmt.parse_int(u16, s)；不是这种写法的是 null
 fn parsed_as(b: *Body, t: *const Type, f: *const ast.FieldExpr, c: ast.Call) ?[]const u8 {
-    if (f.name != "parse" or c.args.len != 1 or t.data != .slice or c.args[0].data != .ident) return null;
+    if (!(f.name in .{ "parse", "parse_int", "parse_float", "to_int", "to_float" })
+            or c.args.len != 1
+            or t.data != .slice
+            or c.args[0].data != .ident)
+        return null;
     const want = n_text(b, c.args[0].span);
     if (want.len < 2 or !ascii.is_digit(want[1]) and want[1..] != "size") return null;
     const how = switch (want[0]) { 'f' => "parse_float", 'i', 'u' => "parse_int", else => return null };

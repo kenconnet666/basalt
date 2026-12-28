@@ -78,6 +78,16 @@ export fn lseek(fd: i32, off: i64, whence: i32) i64 {
     return if (e != 0) fail(e) as i64 else #bit_cast(i64, at);
 }
 
+export fn fsync(fd: i32) i32 {
+    const e = wasi.fd_sync(#bit_cast(u32, fd));
+    return if (e != 0) fail(e) as i32 else 0;
+}
+
+export fn ftruncate(fd: i32, n: i64) i32 {
+    const e = wasi.fd_filestat_set_size(#bit_cast(u32, fd), #bit_cast(u64, n));
+    return if (e != 0) fail(e) as i32 else 0;
+}
+
 export fn lseek64(fd: i32, off: i64, whence: i32) i64 {
     return lseek(fd, off, whence);
 }

@@ -675,6 +675,29 @@ pub const ModuleWay = struct {
 };
 const module_ways = [_]ModuleWay{
     .{
+        .module = "crypto", .names = &.{ "sha256", "sha_256", "sha256sum" },
+        .how = "the digest in one call is 'crypto.Sha256.hash(data)' (piece by piece: 'var h = crypto.Sha256.init(); h.update(x); …')",
+        .to = "Sha256.hash"
+    },
+    .{
+        .module = "crypto",
+        .names = &.{"sha512"},
+        .how = "the digest in one call is 'crypto.Sha512.hash(data)'",
+        .to = "Sha512.hash"
+    },
+    .{
+        .module = "crypto",
+        .names = &.{"sha1"},
+        .how = "the digest in one call is 'crypto.Sha1.hash(data)'",
+        .to = "Sha1.hash"
+    },
+    .{
+        .module = "crypto",
+        .names = &.{"md5"},
+        .how = "the digest in one call is 'crypto.Md5.hash(data)'",
+        .to = "Md5.hash"
+    },
+    .{
         .module = "heap", .names = &.{ "ArenaAllocator", "Arena", "arena", "FixedBufferAllocator", "ArenaAlloc" },
         .how = "an arena is in std.core.mem: 'var arena = mem.Arena.init(heap.gpa());', 'defer arena.deinit();', then 'arena.allocator()'",
         .path = "std.core.mem.Arena"
@@ -877,7 +900,10 @@ const std_modules = [_][2][]const u8{
     .{ "time", "std.core.time" }, .{ "testing", "std.core.testing" }, .{ "thread", "std.thread" },
     .{ "process", "std.io.process" }, .{ "net", "std.io.net" }, .{ "fs", "std.io.fs" }, .{ "sync", "std.thread.sync" },
     .{ "text", "std.core.text" }, .{ "ascii", "std.core.text.ascii" }, .{ "str", "std.core.str" },
-    .{ "regex", "std.core.regex" }, .{ "base64", "std.core.base64" }, .{ "hash", "std.core.hash" },
+    .{ "regex", "std.core.regex" },
+    .{ "base64", "std.core.base64" },
+    .{ "hex", "std.core.hex" },
+    .{ "hash", "std.core.hash" },
     .{ "json", "std.core.json" },
     .{ "csv", "std.core.csv" },
     .{ "schema", "std.core.schema" },

@@ -269,16 +269,160 @@ pub fn std_package_of(self: *Program, name: []const u8, from: Span) u32 {
     return id;
 }
 
+// 别的语言标准库里的包名：这里在哪、怎么用。to 是那个模块（改法把 import 换成它），没有对应的模块就是空的
+const StdElsewhere = struct { names: []const []const u8, how: []const u8, to: []const u8 = "" };
+const std_elsewhere = [_]StdElsewhere{
+    .{
+        .names = &.{ "os", "env", "args", "argv", "exec", "subprocess", "child_process", "environ", "platform" },
+        .how = "arguments, environment variables, exit codes and child processes are in 'std.io.process' (process.args(a), process.env_var(a, \"HOME\"), process.exit(1)); files are in 'std.io'",
+        .to = "std.io.process"
+    },
+    .{
+        .names = &.{
+            "file", "files", "dir", "stdio", "stdin", "stdout", "console", "term", "terminal", "print", "bufio",
+            "iostream"
+        },
+        .how = "the console and files are in 'std.io': io.println($\"…\"), io.read_file(io.blocking(), a, path)",
+        .to = "std.io"
+    },
+    .{
+        .names = &.{ "socket", "sockets", "tcp", "udp" },
+        .how = "sockets are in 'std.io': io.TcpStream, io.TcpListener, io.UdpSocket", .to = "std.io"
+    },
+    .{ .names = &.{ "filepath", "pathlib" }, .how = "paths are in 'std.io.path'", .to = "std.io.path" },
+    .{
+        .names = &.{ "string", "strings", "unicode", "utf8", "unicodedata" },
+        .how = "text is '[]const u8' and has its methods with no import (s.split(\",\"), s.trim(), s.index_of(x)); Unicode is in 'std.core.text', text that grows is a 'List(u8)'",
+        .to = "std.core.text"
+    },
+    .{
+        .names = &.{ "url", "uri", "urllib" },
+        .how = "URLs are in 'std.core.text': text.url.parse(s)",
+        .to = "std.core.text"
+    },
+    .{ .names = &.{"rand"}, .how = "random numbers are in 'std.core.random'", .to = "std.core.random" },
+    .{
+        .names = &.{ "date", "datetime", "chrono", "calendar", "clock" },
+        .how = "dates, times and durations are in 'std.core.time'", .to = "std.core.time"
+    },
+    .{
+        .names = &.{
+            "list", "map", "set", "vector", "vec", "array", "arraylist", "hashmap", "hashset", "dict", "queue", "deque",
+            "stack",
+            "heapq", "containers", "linked_list"
+        },
+        .how = "containers are in 'std.core.collections': import std.core.collections.{List, HashMap, Set, Deque}; (an array is '[4]u32', part of the language)",
+        .to = "std.core.collections"
+    },
+    .{
+        .names = &.{"buffer"}, .how = "bytes that grow are a 'List(u8)', of 'std.core.collections'",
+        .to = "std.core.collections"
+    },
+    .{
+        .names = &.{ "iter", "itertools", "functional", "functools", "algorithm", "algorithms", "linq" },
+        .how = "chains over slices (seq.items(xs).filter(…).map(…)) are in 'std.core.seq'", .to = "std.core.seq"
+    },
+    .{
+        .names = &.{ "memory", "alloc", "allocator", "allocators", "arena" },
+        .how = "allocators and arenas are in 'std.core.mem', the general-purpose one is 'heap.gpa()' of 'std.heap'",
+        .to = "std.core.mem"
+    },
+    .{
+        .names = &.{ "mutex", "rwlock", "condvar", "semaphore" },
+        .how = "locks between threads are in 'std.thread.sync' (sync.Mutex)", .to = "std.thread.sync"
+    },
+    .{
+        .names = &.{ "channel", "channels", "mpsc", "threads", "threading", "concurrency", "concurrent" },
+        .how = "threads and channels are in 'std.thread' (thread.spawn, thread.Channel(T)), locks in 'std.thread.sync', a pool of workers in 'std.thread.tasks'",
+        .to = "std.thread"
+    },
+    .{
+        .names = &.{ "async", "asyncio", "coroutine", "coroutines", "future", "futures" },
+        .how = "coroutines are in 'std.core.co' (co.spawn); waiting for several things at once is 'io.Group' of 'std.io'",
+        .to = "std.core.co"
+    },
+    .{
+        .names = &.{ "logging", "logger", "slog" }, .how = "logging is in 'std.diag.log': log.info($\"…\")",
+        .to = "std.diag.log"
+    },
+    .{ .names = &.{ "format", "printf" }, .how = "formatting is in 'std.core.fmt'", .to = "std.core.fmt" },
+    .{
+        .names = &.{ "hashing", "hashlib" },
+        .how = "fast hashes are in 'std.core.hash', cryptographic ones in 'std.crypto'",
+        .to = "std.core.hash"
+    },
+    .{
+        .names = &.{ "sha256", "sha1", "md5", "hmac", "aes", "secrets" },
+        .how = "it's in 'std.crypto' (crypto.Sha256.hash(data))", .to = "std.crypto"
+    },
+    .{
+        .names = &.{ "gzip", "zlib", "zip", "tar", "zstd", "archive" },
+        .how = "it's in 'std.compress' (compress.compress(a, data, .{ .container = .gzip }), compress.decompress(…))",
+        .to = "std.compress"
+    },
+    .{
+        .names = &.{ "complex", "bigint", "big", "rational" },
+        .how = "it's in 'std.core.math': math.Complex(f64), math.IntBig, math.RatBig, math.DecimalBig",
+        .to = "std.core.math"
+    },
+    .{
+        .names = &.{"uuid"},
+        .how = "a new UUID is 'crypto.uuid_v4()' or 'crypto.uuid_v7()' of 'std.crypto'",
+        .to = "std.crypto"
+    },
+    .{
+        .names = &.{ "signal", "signals" },
+        .how = "Ctrl+C and being asked to stop are 'process.catch_stop()' of 'std.io.process': an event to wait for",
+        .to = "std.io.process"
+    },
+    .{
+        .names = &.{ "hex", "binascii" },
+        .how = "hexadecimal is in 'std.core.hex' (hex.encode(buf, bytes), hex.decode(buf, text)); just to print bytes: $\"{bytes:x}\"",
+        .to = "std.core.hex"
+    },
+    .{
+        .names = &.{ "option", "optional", "result", "error", "errors", "expected" },
+        .how = "there's nothing to import: a value that may be missing is '?T', a result that can fail is '!T', an error is written 'error.not_found'"
+    },
+    .{
+        .names = &.{ "reflect", "reflection", "meta", "traits", "types", "typing", "type_traits", "inspect" },
+        .how = "there's nothing to import: types are looked at with builtins ('#TypeOf(x)', '#fields(T)', '#type_name(T)'); a '$T' parameter takes any type"
+    },
+    .{
+        .names = &.{ "rc", "arc", "smart_ptr", "shared_ptr", "smart" },
+        .how = "there are no counted pointers: one owner frees it ('defer x.deinit()'), and what lives and dies together goes in one arena ('std.core.mem')"
+    },
+    .{
+        .names = &.{ "test", "tests", "unittest", "bench", "benchmark" },
+        .how = "there's nothing to import: a test is 'test \"what it checks\" { … }' in the file it tests, run with 'basalt test'"
+    },
+    .{
+        .names = &.{ "debug", "dbg", "pdb" },
+        .how = "to look at a value while debugging: io.eprintln($\"{x}\") of 'std.io'; a check that stops the program is 'if (x == 0) #panic(…)'"
+    },
+    .{
+        .names = &.{ "yaml", "toml", "xml", "html", "template", "ini" },
+        .how = "the standard library has no module for it; what it reads and writes is JSON ('std.core.json') and CSV ('std.core.csv')"
+    },
+    .{
+        .names = &.{ "db", "sql", "sqlite", "sqlite3", "database", "postgres", "mysql" },
+        .how = "databases aren't part of the standard library: a driver is a package of its own, listed in \"deps\" of package.jsonc"
+    }
+};
+
+/// 没有这个包的那句提示。inside：它是哪个包里的模块（std.mem → std.core.mem，改法插一段）；to：改成 import 哪个
+pub const StdHint = struct { how: []const u8, inside: []const u8 = "", to: []const u8 = "" };
+
 // import std.x 而 std 里没有 x 这个包：x 是别的包转出的模块（import std.mem → std.core.mem）说在哪个包里，
 // 只是名字写差了一点（std.cor）说最像的那个包。inside 填所在的包（改法用）。看的是各包 index.bsl 里 pub import 的那几行，不为了一句提示把包都装进来
-pub fn std_package_hint(self: *Program, path: []const []const u8, inside: *[]const u8) []const u8 {
+pub fn std_package_hint(self: *Program, path: []const []const u8) StdHint {
     const a = self.al();
     const plain: []const u8 = "not a package of the toolchain's std";
     const name = if (path.len > 1) path[1] else "";
-    if (self.std_root.len == 0 or name.len == 0) return plain;
+    if (self.std_root.len == 0 or name.len == 0) return .{ .how = plain };
     // std.net.http（Go 的 net/http）：后面那一段自己就是一个包
     if (path.len > 2 and is_file(io.path.join(a, io.path.join(a, self.std_root, path[2]), "package.jsonc")))
-        return fmt.alloc_print(a, $"'{path[2]}' is a package of its own, import 'std.{path[2]}'");
+        return .{ .how = fmt.alloc_print(a, $"'{path[2]}' is a package of its own, import 'std.{path[2]}'") };
     var near = Nearest.to(name);
     const tail = fmt.alloc_print(a, $".{name};");
     const whole = fmt.alloc_print(a, $"pub import .{name};");
@@ -286,27 +430,27 @@ pub fn std_package_hint(self: *Program, path: []const []const u8, inside: *[]con
         const dir = io.path.join(a, self.std_root, pkg);
         if (!is_file(io.path.join(a, dir, "package.jsonc"))) continue;
         near.offer(pkg);
-        inside.* = pkg;
-        if (is_file(io.path.join(a, io.path.join(a, dir, name), "index.bsl"))) // std.net → std.io.net
-            return fmt.alloc_print(a, $"'{name}' is a module of the package std.{pkg}, import 'std.{pkg}.{name}'");
+        const how = fmt.alloc_print(a, $"'{name}' is a module of the package std.{pkg}, import 'std.{pkg}.{name}'");
+        if (is_file(io.path.join(a, io.path.join(a, dir, name), "index.bsl"))) return .{ .how, .inside = pkg }; // std.net → std.io.net
         const text = io.read_file(io.blocking(), a, io.path.join(a, dir, "index.bsl")) catch continue;
         var lines = text.lines();
         while (lines.next()) |raw| {
             const line = raw.trim();
             if (line == whole or (line.starts_with("pub import .") and line.ends_with(tail)))
-                return fmt.alloc_print(
-                    a, $"'{name}' is a module of the package std.{pkg}, import 'std.{pkg}.{name}'"
-                );
+                return .{ .how, .inside = pkg };
         }
     }
-    inside.* = "";
-    if (near.found()) |x| return fmt.alloc_print(a, $"{plain}; did you mean 'std.{x}'?");
+    for x in std_elsewhere { if (x.names.contains(name)) return .{ .how = x.how, .to = x.to }; }
+    if (near.found()) |x|
+        return .{
+            .how = fmt.alloc_print(a, $"{plain}; did you mean 'std.{x}'?"),
+            .to = fmt.alloc_print(a, $"std.{x}")
+        };
     if (path.len > 2) { // std.encoding.json：前面那段是别的语言的，最后那段在这里是谁的模块
-        var other: []const u8 = "";
-        const last = std_package_hint(self, &.{ path[0], path[^1] }, &other);
-        if (other.len != 0) return last;
+        const last = std_package_hint(self, &.{ path[0], path[^1] });
+        if (last.inside.len != 0) return .{ .how = last.how };
     }
-    return plain;
+    return .{ .how = plain };
 }
 
 // 不链 C 库（std.crt）：包里有 C / C++（源码、库、C 头文件的模块、钩子）、直接用 C 库的（"libc"）、Linux 上运行时载动态库的（"dlopen"）

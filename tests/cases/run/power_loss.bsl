@@ -1,0 +1,150 @@
+// 断电的模拟（io.SimIo.power_loss）：一个追加写日志的键值库，每条带校验；落过盘（File.sync）的断电后还在，没落的、写了半条的丢掉
+// #test
+// #output: 4 passed, 0 failed
+// #not: wasm32（模拟的 Io 要切栈，wasm 没有）
+import std.io;
+import std.core.mem;
+import std.core.testing;
+import std.core.hash.{crc32};
+import std.core.collections.{HashMap, List};
+
+const Store = struct {
+    a: mem.Allocator,
+    fs: io.Io,
+    file: io.File,
+    map: HashMap([]const u8, []const u8) = .{},
+    end: usize = 0, // 日志里好的部分到哪
+
+    fn open(a: mem.Allocator, fs: io.Io, path: []const u8) !Store {
+        const file = try io.File.open(fs, path, .{ .write = true, .create = true });
+        errdefer file.close(fs);
+        var s = Store{ .a, .fs, .file };
+        const all = try file.read_all(fs, a);
+        defer mem.free(a, all);
+        while (s.record(all[s.end..])) |n| s.end += n;
+        try file.set_len(fs, s.end); // 断电时写了半条的
+        return s;
+    }
+
+    fn close(self: *Store) void {
+        var it = self.map.iter();
+        while (it.next()) |e| {
+            mem.free(self.a, e.key);
+            mem.free(self.a, e.value);
+        }
+        self.map.deinit(self.a);
+        self.file.close(self.fs);
+    }
+
+    // 开头的一条（校验、键长、值长、键、值）放进表里，返回它多长；不完整、校验不对的是 null
+    fn record(self: *Store, log: []const u8) ?usize {
+        if (log.len < 12) return null;
+        const k = mem.int_at(u32, log, 4, .little) as usize;
+        const n = 12 + k + mem.int_at(u32, log, 8, .little);
+        if (n > log.len or crc32(log[4..n]) != mem.int_at(u32, log, 0, .little)) return null;
+        self.keep(log[12 .. 12 + k], log[12 + k .. n]);
+        return n;
+    }
+
+    fn keep(self: *Store, k: []const u8, v: []const u8) void {
+        const value = mem.dupe(self.a, u8, v);
+        if (self.map.get_ptr(k)) |old| {
+            mem.free(self.a, old.*);
+            old.* = value;
+        } else self.map.put(self.a, mem.dupe(self.a, u8, k), value);
+    }
+
+    fn put(self: *Store, k: []const u8, v: []const u8) !void {
+        var rec = List(u8).init(self.a);
+        defer rec.deinit();
+        rec.append_int(u32, 0, .little);
+        rec.append_int(u32, k.len as u32, .little);
+        rec.append_int(u32, v.len as u32, .little);
+        rec.append_slice(k);
+        rec.append_slice(v);
+        mem.write(u32, rec.items.ptr, crc32(rec.items[4..]), .little);
+        try self.file.write_at(self.fs, rec.items, self.end);
+        self.end += rec.items.len;
+        self.keep(k, v);
+    }
+};
+
+fn lose_unsynced(sim: *io.SimIo, a: mem.Allocator) !void {
+    const fs = sim.io();
+    var s = try Store.open(a, fs, "kv.log");
+    try s.put("ada", "36");
+    try s.put("bob", "41");
+    try s.file.sync(fs);
+    try s.put("ada", "37"); // 没落盘
+    try #expect(s.map.get("ada").! == "37");
+    s.close();
+    sim.power_loss();
+
+    var t = try Store.open(a, fs, "kv.log");
+    defer t.close();
+    try #expect(t.map.len() == 2 and t.map.get("ada").! == "36" and t.map.get("bob").! == "41");
+}
+
+test "落过盘的断电后还在，之后写的丢掉" {
+    const a = testing.allocator();
+    var sim = io.SimIo.init(a, .{});
+    defer sim.deinit();
+    try sim.run(lose_unsynced, .{ &sim, a });
+}
+
+fn half_record(fs: io.Io, a: mem.Allocator) !void {
+    var s = try Store.open(a, fs, "kv.log");
+    try s.put("ada", "36");
+    const good = s.end;
+    try s.put("bob", "41");
+    try s.file.set_len(fs, s.end - 1); // 只写进去一部分
+    s.close();
+    var t = try Store.open(a, fs, "kv.log");
+    defer t.close();
+    try #expect(t.map.len() == 1 and t.end == good and try t.file.len(fs) == good);
+    try t.put("eve", "9"); // 接着写，再打开都在
+    var u = try Store.open(a, fs, "kv.log");
+    defer u.close();
+    try #expect(u.map.len() == 2 and u.map.get("eve").! == "9");
+}
+
+test "写了半条的截掉，接着能写" {
+    const a = testing.allocator();
+    var sim = io.SimIo.init(a, .{});
+    defer sim.deinit();
+    try sim.run(half_record, .{ sim.io(), a });
+}
+
+fn full_disk(sim: *io.SimIo, a: mem.Allocator) !void {
+    const fs = sim.io();
+    var s = try Store.open(a, fs, "kv.log");
+    defer s.close();
+    sim.inject(.{ .op = .sync, .path = "kv", .err = error.no_space });
+    try #expect_error(error.no_space, s.file.sync(fs));
+    try s.file.sync(fs); // 只失败一次
+}
+
+fn replaced(sim: *io.SimIo, a: mem.Allocator) !void {
+    const fs = sim.io();
+    try io.write_atomic(fs, a, "safe.txt", "old", true);
+    try io.write_atomic(fs, a, "safe.txt", "new", true);
+    try io.write_atomic(fs, a, "fast.txt", "old", true);
+    try io.write_atomic(fs, a, "fast.txt", "new"); // 换上去了，内容还没到盘上
+    sim.power_loss();
+    try #expect(sim.file_data("safe.txt").! == "new");
+    try #expect(sim.file_data("fast.txt").! == "");
+}
+
+test "write_atomic 要先落盘才经得住断电" {
+    const a = testing.allocator();
+    var sim = io.SimIo.init(a, .{});
+    defer sim.deinit();
+    try sim.run(replaced, .{ &sim, a });
+}
+
+test "落盘会失败：故障能注入" {
+    const a = testing.allocator();
+    var sim = io.SimIo.init(a, .{});
+    defer sim.deinit();
+    try sim.run(full_disk, .{ &sim, a });
+}

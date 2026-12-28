@@ -49,6 +49,10 @@ pub const errno_notcapable: Errno = 76;
     "wasi_snapshot_preview1", "fd_fdstat_set_flags"
 ) pub extern fn fd_fdstat_set_flags(fd: u32, flags: u16) Errno;
 @wasm_import("wasi_snapshot_preview1", "fd_filestat_get") pub extern fn fd_filestat_get(fd: u32, out: *Filestat) Errno;
+@wasm_import(
+    "wasi_snapshot_preview1", "fd_filestat_set_size"
+) pub extern fn fd_filestat_set_size(fd: u32, size: u64) Errno;
+@wasm_import("wasi_snapshot_preview1", "fd_sync") pub extern fn fd_sync(fd: u32) Errno;
 @wasm_import("wasi_snapshot_preview1", "fd_prestat_get") pub extern fn fd_prestat_get(fd: u32, out: *Prestat) Errno;
 @wasm_import(
     "wasi_snapshot_preview1", "fd_prestat_dir_name"

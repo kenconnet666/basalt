@@ -764,6 +764,30 @@ fn in_order(b: *Body, args: []const *ast.Node) ?[]const u8 {
     return c.span_text(b.at(args[0].span.to(args[^1].span)));
 }
 
+// mem.dupe(a, v)、mem.alloc(a, n)：分配器后面少写了元素的类型。at 是补在哪，text 是补什么（看不出来的是 T）
+const MissingType = struct { at: ast.Span, text: []const u8, known: bool };
+fn missing_type(b: *Body, ps: []const ast.Param, first: usize, args: []*ast.Node) ?MissingType {
+    if (first + 2 >= ps.len or args.len == 0 or !is_type_kw(ps[first + 1].ty)) return null;
+    var needed: usize = 0;
+    for p in ps[first..] { if (p.value == null) needed += 1; }
+    if (args.len + 1 != needed) return null;
+    const seen = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
+    if (!gives_allocator(b, args[0], seen)) return null;
+    if (args.len > 1 and names_type(b, args[1])) return null; // 类型写了，少的是后面的
+    const at: ast.Span = .{ .begin = args[0].span.end, .end = args[0].span.end };
+    const unknown = MissingType{ .at, .text = ps[first + 1].name, .known = false };
+    if (args.len < 2) return unknown;
+    const want = ps[first + 2].ty ?? return unknown;
+    var ty = glimpse_type(b, args[1]) ?? return unknown;
+    if (want.data == .slice_type) ty = switch (ty.data) {
+        .slice => |x| x.elem,
+        .array => |x| x.elem,
+        .pointer => |x| if (x.elem.data is .array y) y.elem else return unknown,
+        else => return unknown,
+    };
+    return if (ty.is_untyped()) unknown else .{ .at, .text = tname(b, ty), .known = true };
+}
+
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
 // first：前面不用写的（self）有几个
 // 少写的那个参数是枚举（total.load() 少了内存序）：列出有哪几个可写
@@ -814,6 +838,10 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first0: usize, args0:
         else if (lacks_alloc) fmt.alloc_print(
             b.al(),
             $"; '{alloc_name}' is where its memory comes from: 'mem.c_allocator()' in a small program (import std.core.mem)"
+        )
+        else if (missing_type(b, ps, first, args)) |x| fmt.alloc_print(
+            b.al(),
+            $"; '{ps[first + 1].name}' is the type of an element, write it after the allocator: '({n_text(b, args[0].span)}, {x.text}, …)'"
         )
         else if (is_type_kw(ps[first].ty) and got + 1 == needed) fmt.alloc_print( // rng.range(1, 30)
             b.al(), $"; '{ps[first].name}' is a type, write it first: '(u32{if (needed == 1) "" else ", …"})'"
@@ -1169,8 +1197,11 @@ fn generic_call(
         const other = if (f.name == "join") taking(b, &w.mods[unit], owner, f.name, c.args.len + first) else null; // 一串文字接起来：join_text
         const names = if (other) |x| fmt.alloc_print(b.al(), $"; the one that puts texts together is '{x}'")
             else param_names(b, f.params, unit, first, c.args);
+        const lacks = missing_type(b, f.params, first, c.args); // 它要试查实参，得在报之前（改法挂在刚报的那条上）
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{names}");
         doc_note(b, f, unit);
+        if (lacks) |x| if (x.known)
+            fix(b, fmt.alloc_print(b.al(), $"write the type '{x.text}'"), x.at, fmt.alloc_print(b.al(), $", {x.text}"));
         if (other) |x|
             if (c.callee.data is .field callee) fix(
                 b, fmt.alloc_print(b.al(), $"change to '{x}'"), callee.name_span, x

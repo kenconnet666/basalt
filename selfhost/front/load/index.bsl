@@ -916,11 +916,18 @@ pub const Program = struct {
                     _ = self.exports(d, imp.path[2..], span, &t);
                     return t;
                 }
-                var inside: []const u8 = "";
-                const why: []const u8 = if (own_std) "a std package lists the std packages it uses in \"deps\" of package.jsonc, and only lower ones (docs/std.md 0.3)"
-                    else std_package_hint(self, imp.path, &inside);
-                self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why}"));
-                if (inside.len != 0) { // std.mem → std.core.mem
+                const why: StdHint = if (own_std) .{
+                    .how = "a std package lists the std packages it uses in \"deps\" of package.jsonc, and only lower ones (docs/std.md 0.3)"
+                }
+                    else std_package_hint(self, imp.path);
+                self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why.how}"));
+                const inside = why.inside;
+                if (why.to.len != 0 and imp.path.len == 2 and imp.items.len == 0) {
+                    self.diags.items[^1].fix = .{
+                        .title = fmt.alloc_print(a, $"import '{why.to}'"), .begin = span.begin, .end = span.end,
+                        .text = why.to
+                    };
+                } else if (inside.len != 0) { // std.mem → std.core.mem
                     const at = span.begin + "std.".len as u32;
                     self.diags.items[^1].fix = .{
                         .title = fmt.alloc_print(a, $"import 'std.{inside}.{second}'"), .begin = at, .end = at,

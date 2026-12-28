@@ -16,6 +16,22 @@ pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
     return GetOverlappedResult(h, &ov, &n, 1) != 0;
 }
 
+pub fn os_sync_file(f: File) !void {
+    if (FlushFileBuffers(#ptr_from_int(*anyopaque, f.handle as usize)) == 0) return win_write_error();
+}
+
+pub fn os_file_len(f: File) !u64 {
+    var n: i64 = 0;
+    if (GetFileSizeEx(#ptr_from_int(*anyopaque, f.handle as usize), &n) == 0) return win_error();
+    return n as u64;
+}
+
+pub fn os_set_file_len(f: File, n: u64) !void {
+    const end = n as i64;
+    if (SetFileInformationByHandle(#ptr_from_int(*anyopaque, f.handle as usize), 6, &end, 8) == 0) // FileEndOfFileInfo
+        return win_write_error();
+}
+
 pub fn os_sleep_thread(d: time.Duration) void {
     Sleep(((d.ns + 999999) / 1000000) as u32);
 }
@@ -41,7 +57,19 @@ pub fn os_write_sync(f: File, data: []const u8) !usize {
     return put as usize;
 }
 
+// 同步打开的句柄，按位置读写会把顺序读写的位置挪到读写完的地方（Linux 的 pread / pwrite 不动它）：记下来，做完放回去（同 Go）
+fn position(f: File) i64 {
+    var at: i64 = 0;
+    return if (SetFilePointerEx(#ptr_from_int(*anyopaque, f.handle as usize), 0, &at, 1) == 0) -1 else at;
+}
+
+fn put_back(f: File, at: i64) void {
+    if (at >= 0) _ = SetFilePointerEx(#ptr_from_int(*anyopaque, f.handle as usize), at, null, 0);
+}
+
 pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
+    const at = position(f);
+    defer put_back(f, at);
     var ov = Overlapped{
         .internal = 0,
         .internal_high = 0,
@@ -59,6 +87,8 @@ pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
 }
 
 pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) !usize {
+    const at = position(f);
+    defer put_back(f, at);
     var ov = Overlapped{
         .internal = 0,
         .internal_high = 0,
@@ -406,6 +436,10 @@ extern fn GetSystemTimeAsFileTime(out: *u64) void;
 extern fn SetFileTime(h: ?*anyopaque, created: ?*const u64, accessed: ?*const u64, written: ?*const u64) i32;
 extern fn ReadFile(h: ?*anyopaque, buf: [*]u8, n: u32, got: *u32, ov: ?*Overlapped) i32;
 extern fn WriteFile(h: ?*anyopaque, data: [*]const u8, n: u32, put: *u32, ov: ?*Overlapped) i32;
+extern fn SetFilePointerEx(h: ?*anyopaque, off: i64, out: ?*i64, from: u32) i32;
+extern fn FlushFileBuffers(h: ?*anyopaque) i32;
+extern fn GetFileSizeEx(h: ?*anyopaque, size: *i64) i32;
+extern fn SetFileInformationByHandle(h: ?*anyopaque, class: i32, info: *const anyopaque, size: u32) i32;
 extern fn GetLastError() u32;
 extern fn GetFileAttributesW(path: [*]const u16) u32;
 extern fn GetFileAttributesExW(name: [*]const u16, level: i32, out: *FileAttributeData) i32;

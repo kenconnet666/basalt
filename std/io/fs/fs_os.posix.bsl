@@ -14,6 +14,22 @@ pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
     }
 }
 
+pub fn os_sync_file(f: File) !void {
+    while (posix.sync_file(f.handle as i32) != 0) {
+        const e = errno();
+        if (e != posix.eintr) return if (e == posix.enospc) error.no_space else error.write_failed;
+    }
+}
+
+pub fn os_file_len(f: File) !u64 {
+    const n = posix.file_len(f.handle as i32);
+    return if (n < 0) posix_error(errno()) else n as u64;
+}
+
+pub fn os_set_file_len(f: File, n: u64) !void {
+    if (posix.set_file_len(f.handle as i32, n as i64) != 0) return posix_error(errno());
+}
+
 pub fn os_sleep_thread(d: time.Duration) void {
     posix.sleep_ns(d.ns);
 }

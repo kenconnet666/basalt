@@ -87,6 +87,51 @@ pub const File = struct {
         while (done < data.len) done += (try io.write(self, data[done..]));
     }
 
+    /// 从现在的位置读到末尾（刚打开的就是整个文件），从 a 分配：const text = try f.read_all(io, a); defer mem.free(a, text);
+    @also_called("read_to_end", "read_to_end_alloc", "read_to_string", "readall", "slurp")
+    pub fn read_all(self: File, io: Io, a: mem.Allocator) ![]u8 {
+        var out = collections.List(u8).init(a);
+        errdefer out.deinit();
+        var buf: [65536]u8 = undefined;
+        while (true) {
+            const n = try io.read(self, &buf);
+            if (n == 0) return out.to_owned_slice();
+            out.append_slice(buf[0..n]);
+        }
+    }
+
+    /// 从 offset 起读进 buf，返回读了几个（到末尾了是 0）；不动顺序读写的位置，几个线程能同时读一个文件的各处
+    /// （Windows 上读的那一会儿会挪它：别的线程正顺序读写同一个 File 的，各开各的）
+    @also_called("pread", "read_from", "seek_read")
+    pub fn read_at(self: File, io: Io, buf: []u8, offset: u64) !usize {
+        return io.read_at(self, buf, offset);
+    }
+
+    /// 写在 offset 处，写完为止；不动顺序读写的位置
+    @also_called("pwrite", "write_all_at", "seek_write")
+    pub fn write_at(self: File, io: Io, data: []const u8, offset: u64) !void {
+        var done: usize = 0;
+        while (done < data.len) done += (try io.write_at(self, data[done..], offset + done));
+    }
+
+    /// 现在多长（字节）
+    @also_called("size", "length", "get_end_pos", "metadata", "stat")
+    pub fn len(self: File, io: Io) !u64 {
+        return io.file_len(self);
+    }
+
+    /// 改成 n 字节长：短了截掉，长了后面补 0
+    @also_called("truncate", "set_end_pos", "resize", "set_size")
+    pub fn set_len(self: File, io: Io, n: u64) !void {
+        return io.set_file_len(self, n);
+    }
+
+    /// 写过的都落到盘上才返回（断电也在；fsync、FlushFileBuffers）。write 只交给了系统，日志、数据库这样的要它。很慢：攒一批调一次
+    @also_called("fsync", "flush", "sync_all", "sync_data", "datasync")
+    pub fn sync(self: File, io: Io) !void {
+        return io.sync_file(self);
+    }
+
     // 整个文件的建议锁（advisory：别的也调 lock 的才挡得住）：exclusive 只有一个，shared 能有几个。等的时候经 run_blocking
     //（事件版不占事件循环）。Windows 是 LockFileEx（按句柄），Linux 是 flock（按打开的那一份；同一个进程里两次 open 也互斥）
     pub fn lock(self: File, io: Io, kind: LockKind) !void {
@@ -230,7 +275,7 @@ pub const Io = interface {
     }
 
     // 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
-    @also_called("listdir", "list_dir", "scandir", "readdir")
+    @also_called("listdir", "list_dir", "scandir", "readdir", "open_dir", "iterate_dir", "entries")
     fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) ![]DirEntry {
         return run_blocking(self as Io, read_dir_path, .{ a, path });
     }
@@ -246,6 +291,20 @@ pub const Io = interface {
     fn lock_file(self: *Self, f: File, kind: LockKind, wait: bool) bool {
         if (!wait) return lock_os(f, kind, false);
         return run_blocking(self as Io, lock_os, .{ f, kind, true });
+    }
+
+    // File.len / set_len / sync 经它们（落盘要等盘，事件版不占循环）
+    fn file_len(self: *Self, f: File) !u64 {
+        _ = self;
+        return os_file_len(f);
+    }
+
+    fn set_file_len(self: *Self, f: File, n: u64) !void {
+        return run_blocking(self as Io, os_set_file_len, .{ f, n });
+    }
+
+    fn sync_file(self: *Self, f: File) !void {
+        return run_blocking(self as Io, os_sync_file, .{f});
     }
 
     fn unlock_file(self: *Self, f: File) void {
@@ -505,27 +564,22 @@ const Blocked(F: type, A: type) = struct {
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
     const f = try io.open(path, .{});
     defer io.close(f);
-    var out = collections.List(u8).init(a);
-    errdefer out.deinit();
-    var buf: [65536]u8 = undefined;
-    while (true) {
-        const n = try io.read(f, &buf);
-        if (n == 0) break;
-        out.append_slice(buf[0..n]);
-    }
-    return out.to_owned_slice();
+    return f.read_all(io, a);
 }
 
 // 写整个文件（没有就建、有就清空）
 @also_called("write_text", "write_bytes")
 pub fn write_file(io: Io, path: []const u8, data: []const u8) !void {
-    return write_whole(io, path, data, false);
+    return write_whole(io, path, data, .{});
 }
 
-fn write_whole(io: Io, path: []const u8, data: []const u8, executable: bool) !void {
-    const f = try io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true, .executable });
+fn write_whole(io: Io, path: []const u8, data: []const u8, how: Replace) !void {
+    const f = try io.open(
+        path, .{ .read = false, .write = true, .create = true, .truncate = true, .executable = how.executable }
+    );
     defer io.close(f);
-    return f.write_all(io, data);
+    try f.write_all(io, data);
+    if (how.durable) try f.sync(io);
 }
 
 // 拷一个文件（目标没有就建、有就换掉）：一段段地拷，多大的文件都不全读进来
@@ -637,20 +691,23 @@ fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
     return out;
 }
 
-// 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）
 // 临时文件的编号：几个线程 / 进程同时写同一个文件时各用各的临时文件（只差在换上去的先后）
 var tmp_serial: u64 = 0;
 
-pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8) !void {
-    return write_replacing(io, a, path, data, false);
+/// 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）。
+/// durable：换上去以前先落盘，断电以后要么是旧的、要么是整个新的（配置、存档要它；慢，编译的产物不用）
+pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8, durable: bool = false) !void {
+    return write_replacing(io, a, path, data, .{ .durable });
 }
 
 // 写一个可执行文件（链接器的产物）：同 write_atomic，先写临时文件再换上去——正在跑的程序不能就地改写（Linux 报 ETXTBSY）
 pub fn write_executable(io: Io, a: mem.Allocator, path: []const u8, data: []const u8) !void {
-    return write_replacing(io, a, path, data, true);
+    return write_replacing(io, a, path, data, .{ .executable = true });
 }
 
-fn write_replacing(io: Io, a: mem.Allocator, path: []const u8, data: []const u8, executable: bool) !void {
+const Replace = struct { executable: bool = false, durable: bool = false };
+
+fn write_replacing(io: Io, a: mem.Allocator, path: []const u8, data: []const u8, how: Replace) !void {
     // 临时文件名：路径.bs-tmp-<时间和编号的十六进制>（同一个路径几个写的同时写也不撞）
     const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
     const suffix = ".bs-tmp-";
@@ -661,15 +718,9 @@ fn write_replacing(io: Io, a: mem.Allocator, path: []const u8, data: []const u8,
     for k in [0..16) {
         tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize];
     }
-    return replace_file(io, tmp, path, data, executable);
-}
-
-fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8, executable: bool) !void {
-    try write_whole(io, tmp_path, data, executable);
-    io.rename(tmp_path, path) catch |e| {
-        io.delete(tmp_path) catch {};
-        return e;
-    };
+    errdefer io.delete(tmp) catch {};
+    try write_whole(io, tmp, data, how);
+    return io.rename(tmp, path);
 }
 
 // 放掉 read_dir 给的
@@ -980,6 +1031,32 @@ pub fn errno() i32 {
 }
 
 import std.core.testing;
+
+test "按位置读写、整个读、改长度、落盘；不动顺序读写的位置" {
+    const a = testing.allocator();
+    const fs = blocking();
+    var dir = try TempDir.create(a, "at");
+    defer dir.deinit();
+    const path = dir.file(a, "log");
+    defer mem.free(a, path);
+    const f = try File.open(fs, path, .{ .write = true, .create = true });
+    defer f.close(fs);
+    try f.write_all(fs, "hello world");
+    try f.write_at(fs, "W", 6);
+    try f.write_all(fs, "!"); // 接着顺序的位置（Windows 的系统接口会挪它，做完放了回去）
+    try f.sync(fs);
+    try #expect(try f.len(fs) == 12);
+    var buf: [5]u8 = undefined;
+    try #expect(buf[0..try f.read_at(fs, &buf, 6)] == "World");
+    try #expect(try f.read_at(fs, &buf, 100) == 0);
+    try f.set_len(fs, 5);
+    try f.set_len(fs, 7);
+    const g = try File.open(fs, path, .{});
+    defer g.close(fs);
+    const all = try g.read_all(fs, a);
+    defer mem.free(a, all);
+    try #expect(all == "hello\0\0");
+}
 
 test "copy_file：拷大的一段段来，目标有了就换掉；没有的报 not_found" {
     const a = testing.allocator();

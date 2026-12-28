@@ -3567,6 +3567,23 @@ fn drop_trial(list: *RawList(*hir.Function), from: usize, trial: Span, queue: bo
     list.items = list.items[0..kept];
 }
 
+/// 悄悄看一眼 n 这个值是什么类型（报错的说法用）：不留诊断；查不出来、写法不简单的（里面有调用、lambda）是 null
+pub fn glimpse_type(b: *Body, n: *ast.Node) ?*Type {
+    var x = n;
+    while (true) x = switch (x.data) {
+        .field => |f| f.base,
+        .index => |i| i.base,
+        .slice => |s| s.base,
+        .unary => |u| if (u.op == .amp) u.operand else return null,
+        .ident, .string_lit => break,
+        else => return null,
+    };
+    var trial = Trial.begin(b.x.c.w);
+    const ty = expr(b, n, null).ty;
+    trial.end(b.at(n.span));
+    return if (is_err(ty)) null else ty;
+}
+
 // 前面出了错、这一段表达式不查了：里面用到的变量照样算用过（不连带报“没用过”）；LSP 时照样试查一遍（里面的名字着色、能跳）
 pub fn skip_expr(b: *Body, n: *ast.Node) void {
     mark_used_in(b, n);

@@ -155,6 +155,18 @@ export fn ioctl(fd: i32, request: usize, arg: usize) i32 {
     return int(call(.ioctl, s(fd), request, arg));
 }
 
+export fn fsync(fd: i32) i32 {
+    return int(call(.fsync, s(fd), 0, 0));
+}
+
+export fn ftruncate(fd: i32, n: i64) i32 {
+    return int(check(abi.ftruncate(s(fd), n)));
+}
+
+export fn ftruncate64(fd: i32, n: i64) i32 {
+    return ftruncate(fd, n);
+}
+
 export fn flock(fd: i32, op: i32) i32 {
     return int(call(.flock, s(fd), s(op), 0));
 }

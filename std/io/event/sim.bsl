@@ -54,7 +54,7 @@ fn sim_op(op: *Op) *SimOp {
 }
 
 // 注入的故障匹配哪种操作
-pub const FaultOp = enum { open, read, write, stat, delete, rename, make_dir, read_dir, lock, any };
+pub const FaultOp = enum { open, read, write, stat, delete, rename, make_dir, read_dir, lock, sync, any };
 
 pub const Fault = struct {
     op: FaultOp,
@@ -375,6 +375,7 @@ pub const SimIo = struct {
 
     fn free_node(self: *SimIo, n: *Node) void {
         n.data.deinit(self.a);
+        n.synced.deinit(self.a);
         mem.destroy(self.a, n);
     }
 
@@ -481,6 +482,44 @@ pub const SimIo = struct {
         }
         out.items.sort_by(|x, y| => mem.less(x.name, y.name));
         return out.to_owned_slice();
+    }
+
+    pub fn file_len(self: *SimIo, f: File) !u64 {
+        const h = self.handle(f) ?? return blocking().file_len(f);
+        return h.node.data.items.len as u64;
+    }
+
+    pub fn set_file_len(self: *SimIo, f: File, n: u64) !void {
+        const h = self.handle(f) ?? return blocking().set_file_len(f, n);
+        if (!h.write) return error.access_denied;
+        if (self.fault(.write, h.path)) |e| return e;
+        const d = &h.node.data;
+        if (n as usize < d.items.len) d.truncate(n as usize) else d.resize(self.a, n as usize, 0);
+        h.node.modified_ns = self.stamp();
+    }
+
+    pub fn sync_file(self: *SimIo, f: File) !void {
+        const h = self.handle(f) ?? return blocking().sync_file(f);
+        if (self.fault(.sync, h.path)) |e| return e;
+        h.node.synced.clear();
+        h.node.synced.append_slice(self.a, h.node.data.items);
+    }
+
+    /// 断电：每个文件退回上次 File.sync 时的内容（没落过盘的是空的），开着的句柄全作废。之后照重新启动的程序那样再打开，
+    /// 看它恢复得对不对。文件的建、删、改名算是马上落盘的（真的系统上还要落目录，这里不模拟）
+    pub fn power_loss(self: *SimIo) void {
+        var open_ones = List(i64).init(self.a);
+        defer open_ones.deinit();
+        var hs = self.handles.iter();
+        while (hs.next()) |e| open_ones.push(e.key);
+        for h in open_ones.items { self.close(.{ .handle = h }); }
+        var it = self.nodes.iter();
+        while (it.next()) |e| {
+            const n = e.value;
+            if (n.is_dir) continue;
+            n.data.clear();
+            n.data.append_slice(self.a, n.synced.items);
+        }
     }
 
     // 文件锁：同一个文件上 exclusive 只有一个、shared 能有几个；wait 时在节点的字上等（futex，别的单元解锁时叫醒）
@@ -658,6 +697,7 @@ pub const SimIo = struct {
 const Node = struct {
     is_dir: bool,
     data: RawList(u8) = .{},
+    synced: RawList(u8) = .{}, // 上次落盘（File.sync）时的内容：power_loss 退回到它
     modified_ns: i64,
     exclusive: bool = false, // 文件锁
     shared: u32 = 0,
