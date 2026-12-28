@@ -767,18 +767,18 @@ fn in_order(b: *Body, args: []const *ast.Node) ?[]const u8 {
 
 // mem.dupe(a, v)、mem.alloc(a, n)：分配器后面少写了元素的类型。at 是补在哪，text 是补什么（看不出来的是 T）
 const MissingType = struct { at: ast.Span, text: []const u8, known: bool };
-fn missing_type(b: *Body, ps: []const ast.Param, first: usize, args: []*ast.Node) ?MissingType {
-    if (first + 2 >= ps.len or args.len == 0 or !is_type_kw(ps[first + 1].ty)) return null;
+fn missing_type(b: *Body, ps: []const ast.Param, args: []*ast.Node) ?MissingType {
+    if (ps.len < 3 or args.len == 0 or !is_type_kw(ps[1].ty)) return null;
     var needed: usize = 0;
-    for p in ps[first..] { if (p.value == null) needed += 1; }
+    for p in ps { if (p.value == null) needed += 1; }
     if (args.len + 1 != needed) return null;
     const seen = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
     if (!gives_allocator(b, args[0], seen)) return null;
     if (args.len > 1 and names_type(b, args[1])) return null; // 类型写了，少的是后面的
     const at: ast.Span = .{ .begin = args[0].span.end, .end = args[0].span.end };
-    const unknown = MissingType{ .at, .text = ps[first + 1].name, .known = false };
+    const unknown = MissingType{ .at, .text = ps[1].name, .known = false };
     if (args.len < 2) return unknown;
-    const want = ps[first + 2].ty ?? return unknown;
+    const want = ps[2].ty ?? return unknown;
     var ty = glimpse_type(b, args[1]) ?? return unknown;
     if (want.data == .slice_type) ty = switch (ty.data) {
         .slice => |x| x.elem,
@@ -789,75 +789,88 @@ fn missing_type(b: *Body, ps: []const ast.Param, first: usize, args: []*ast.Node
     return if (ty.is_untyped()) unknown else .{ .at, .text = tname(b, ty), .known = true };
 }
 
-// 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
-// first：前面不用写的（self）有几个
 // 少写的那个参数是枚举（total.load() 少了内存序）：列出有哪几个可写
 fn choices(b: *Body, p: *const ast.Param, unit: u32) []const u8 {
     const names = spelling.members_of(b.x.c.w, unit, p.ty ?? return "") ?? return "";
-    return fmt.alloc_print(b.al(), $"; '{p.name}' is one of {names}");
+    return fmt.alloc_print(b.al(), $"'{p.name}' is one of {names}");
 }
 
-fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first0: usize, args0: []*ast.Node) []const u8 {
-    if (ps.len <= first0) return "";
+// 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
+// first：前面不用写的（self）有几个
+fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: []*ast.Node) []const u8 {
+    if (ps.len <= first) return "";
+    const al = b.al();
+    var names: []const u8 = "";
+    for p in ps[first..] {
+        if (p.name.len == 0) return "";
+        const text: Fn(ast.Span) []const u8 = |s| => b.x.c.span_text(.{ .unit = unit, .begin = s.begin, .end = s.end });
+        const one = if (p.value) |v| fmt.alloc_print(al, $"{p.name} = {text(v.span)}") else p.name; // 有默认值的连着写：能不给
+        names = if (names.len == 0) one else fmt.alloc_print(al, $"{names}, {one}");
+    }
+    const what = lacking(b, ps, unit, first, args);
+    return fmt.alloc_print(al, $": its parameters are ({names}){if (what.len == 0) "" else "; "}{what}");
+}
+
+// 少的多半是哪个、写什么；说不准的是空的
+fn lacking(b: *Body, ps0: []const ast.Param, unit: u32, first: usize, args0: []*ast.Node) []const u8 {
+    const al = b.al();
     // json.parse(Note, text)：头一个是类型、已经写对了，少的在它后面
-    const typed = is_type_kw(ps[first0].ty) and ps.len > first0 + 1 and args0.len != 0 and names_type(b, args0[0]);
-    const first = if (typed) first0 + 1 else first0;
+    const typed = is_type_kw(ps0[first].ty) and ps0.len > first + 1 and args0.len != 0 and names_type(b, args0[0]);
+    const ps = ps0[first + (if (typed) 1 else 0) ..];
     const args = if (typed) args0[1..] else args0;
     const got = args.len;
     var needed: usize = 0;
-    for p in ps[first..] { if (p.value == null) needed += 1; }
-    // io.read_file(a, path)、process.run(a, …)：少的多半是最前面那个 Io；m.put(k, v)、m.deinit()：少的是分配器。
-    // io.read_file(io.blocking(), path)：Io 写了，少的是它后面的分配器；两个都没写的一次说全
-    const io_first = param_kind(&ps[first]) == "Io";
-    const after_io = io_first and first + 1 < ps.len and param_kind(&ps[first + 1]) == "Allocator";
-    const has_io = io_first and got > 0 and gives_io(b, args[0]);
+    for p in ps { if (p.value == null) needed += 1; }
+    const kind = param_kind(&ps[0]);
+    const next_kind = if (ps.len > 1) param_kind(&ps[1]) else "";
     const seen = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
-    // 分配器已经给了、少的是后面的（path.join(a, .{ x, y }) 把两段写成了一列）：别再说先给一个分配器
-    const given = got > (if (has_io) 1 else 0) and gives_allocator(b, args[if (has_io) 1 else 0], seen);
-    const lacks_alloc = got + 1 == needed and !given
-        and (param_kind(&ps[first]) == "Allocator" or after_io and has_io);
+    const any_alloc = seen ?? "mem.c_allocator()";
+
     // thread.spawn(f, .{ … })：分配器和选项两个都没写
-    const no_opts = param_kind(&ps[first]) == "Allocator" and first + 1 < ps.len and got != 0
-        and param_kind(&ps[first + 1]).ends_with("Options") and args[0].data != .anon_init
-        and args[0].data != .typed_init and n_text(b, args[0].span) != (seen ?? "");
-    const alloc_name = ps[if (io_first and first + 1 < ps.len) first + 1 else first].name;
-    const kind = if (typed) fmt.alloc_print(b.al(), $"{n_text(b, args0[0].span)}, ") else "";
-    const lead = if (has_io) fmt.alloc_print(b.al(), $"{kind}{n_text(b, args[0].span)}, ") else kind;
-    const where = if (no_opts) fmt.alloc_print(
-        b.al(),
-        $"; '{ps[first].name}' is where its memory comes from and '{ps[first + 1].name}' can be '.{{}}': '({seen ?? "mem.c_allocator()"}, .{{}}, {n_text(b, args[0].span)}{if (got == 1) "" else ", …"})'"
-    )
-        else if (io_first and !has_io and got < needed) if (after_io and got + 2 == needed) fmt.alloc_print(
-            b.al(),
-            $"; '{ps[first].name}' says how it waits and '{alloc_name}' is where its memory comes from: '(io.blocking(), {seen ?? "mem.c_allocator()"}, …)'"
-        )
-        else fmt.alloc_print(b.al(), $"; '{ps[first].name}' says how it waits: pass 'io.blocking()' first")
-        else if (lacks_alloc and seen != null) fmt.alloc_print(
-            b.al(),
-            $"; it doesn't keep the allocator, pass one {if (has_io or typed) "after it" else "first"}: '{lead}{seen}{if (needed == 1) "" else ", …"}'"
-        )
-        else if (lacks_alloc) fmt.alloc_print(
-            b.al(),
-            $"; '{alloc_name}' is where its memory comes from: 'mem.c_allocator()' in a small program (import std.core.mem)"
-        )
-        else if (missing_type(b, ps, first, args)) |x| fmt.alloc_print(
-            b.al(),
-            $"; '{ps[first + 1].name}' is the type of an element, write it after the allocator: '({n_text(b, args[0].span)}, {x.text}, …)'"
-        )
-        else if (is_type_kw(ps[first].ty) and got + 1 == needed) fmt.alloc_print( // rng.range(1, 30)
-            b.al(), $"; '{ps[first].name}' is a type, write it first: '(u32{if (needed == 1) "" else ", …"})'"
-        )
-        else if (got < needed) choices(b, &ps[first + got], unit) else "";
-    var names: []const u8 = "";
-    for p in ps[first0..] {
-        if (p.name.len == 0) return "";
-        const one = if (p.value) |v| fmt.alloc_print(
-            b.al(), $"{p.name} = {b.x.c.span_text(.{ .unit = unit, .begin = v.span.begin, .end = v.span.end })}"
-        )
-            else p.name; // 有默认值的连着写：能不给
-        names = if (names.len == 0) one else fmt.alloc_print(b.al(), $"{names}, {one}");
+    if (kind == "Allocator" and next_kind.ends_with("Options") and got != 0 and args[0].data != .anon_init
+            and args[0].data != .typed_init and n_text(b, args[0].span) != (seen ?? "")) {
+        const given = fmt.alloc_print(al, $"{n_text(b, args[0].span)}{if (got == 1) "" else ", …"}");
+        return fmt.alloc_print(
+            al,
+            $"'{ps[0].name}' is where its memory comes from and '{ps[1].name}' can be '.{{}}': '({any_alloc}, .{{}}, {given})'"
+        );
     }
-    return fmt.alloc_print(b.al(), $": its parameters are ({names}){where}");
+    // io.read_file(a, path)、process.run(a, …)：少的是最前面那个 Io；它后面的分配器也没写的一次说全
+    const has_io = kind == "Io" and got > 0 and gives_io(b, args[0]);
+    if (kind == "Io" and !has_io and got < needed) {
+        if (next_kind != "Allocator" or got + 2 != needed)
+            return fmt.alloc_print(al, $"'{ps[0].name}' says how it waits: pass 'io.blocking()' first");
+        return fmt.alloc_print(
+            al,
+            $"'{ps[0].name}' says how it waits and '{ps[1].name}' is where its memory comes from: '(io.blocking(), {any_alloc}, …)'"
+        );
+    }
+    // m.put(k, v)、m.deinit()、io.read_file(io.blocking(), path)：少的是分配器。已经给了的
+    //（path.join(a, .{ x, y }) 把两段写成了一列）不说
+    const at: usize = if (has_io) 1 else 0;
+    if (got + 1 == needed and (if (has_io) next_kind else kind) == "Allocator"
+            and !(got > at and gives_allocator(b, args[at], seen))) {
+        if (seen == null) return fmt.alloc_print(
+            al,
+            $"'{ps[at].name}' is where its memory comes from: 'mem.c_allocator()' in a small program (import std.core.mem)"
+        );
+        const before = |on: bool, n: *ast.Node| => if (on) fmt.alloc_print(al, $"{n_text(b, n.span)}, ") else "";
+        const lead = if (args0.len == 0) ""
+            else fmt.alloc_print(al, $"{before(typed, args0[0])}{if (has_io) before(true, args[0]) else ""}");
+        return fmt.alloc_print(
+            al,
+            $"it doesn't keep the allocator, pass one {if (has_io or typed) "after it" else "first"}: '{lead}{seen}{if (needed == 1) "" else ", …"}'"
+        );
+    }
+    if (missing_type(b, ps, args)) |x| return fmt.alloc_print(
+        al,
+        $"'{ps[1].name}' is the type of an element, write it after the allocator: '({n_text(b, args[0].span)}, {x.text}, …)'"
+    );
+    if (is_type_kw(ps[0].ty) and got + 1 == needed) // rng.range(1, 30)
+        return fmt.alloc_print(
+            al, $"'{ps[0].name}' is a type, write it first: '(u32{if (needed == 1) "" else ", …"})'"
+        );
+    return if (got < needed) choices(b, &ps[got], unit) else "";
 }
 
 // 实参多给了：同一个模块里有没有名字接着往下写、正好收这么多个的（s.index_of(x, from) → index_of_from）。没有是空的
@@ -1198,7 +1211,7 @@ fn generic_call(
         const other = if (f.name == "join") taking(b, &w.mods[unit], owner, f.name, c.args.len + first) else null; // 一串文字接起来：join_text
         const names = if (other) |x| fmt.alloc_print(b.al(), $"; the one that puts texts together is '{x}'")
             else param_names(b, f.params, unit, first, c.args);
-        const lacks = missing_type(b, f.params, first, c.args); // 它要试查实参，得在报之前（改法挂在刚报的那条上）
+        const lacks = missing_type(b, f.params[first..], c.args); // 它要试查实参，得在报之前（改法挂在刚报的那条上）
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{names}");
         doc_note(b, f, unit);
         if (lacks) |x| if (x.known)
