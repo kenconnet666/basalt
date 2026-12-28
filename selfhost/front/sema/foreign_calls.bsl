@@ -614,6 +614,8 @@ pub fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast
         );
     }
     if (args.len + 1 == want and params[first] == alloc) {
+        // m.get_or_put(a, k)：分配器给了，少的是后面的；类型报过错的（mem 没 import）也不猜
+        if (args[0].data is .ident own) if (any_local(b, own)) |l| { if (l.ty == alloc or is_err(l.ty)) return; }
         const name = allocator_for(b, n, alloc) ?? return;
         return fix(
             b, fmt.alloc_print(b.al(), $"pass '{name}' first"),

@@ -933,7 +933,7 @@ pub const Program = struct {
                     else std_package_hint(self, imp.path);
                 self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why.how}"));
                 const inside = why.inside;
-                if (why.to.len != 0 and imp.path.len == 2 and imp.items.len == 0) {
+                if (why.to.len != 0 and imp.path.len == why.parts and imp.items.len == 0) {
                     self.diags.items[^1].fix = .{
                         .title = fmt.alloc_print(a, $"import '{why.to}'"), .begin = span.begin, .end = span.end,
                         .text = why.to

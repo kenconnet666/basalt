@@ -1602,8 +1602,14 @@ pub const Parser = struct {
                 if (not) self.keyword();
                 const rhs = self.type_expr();
                 lhs = self.make(self.since(start), .{ .binary = .{ .op = .kw_is, .op_span, .lhs, .rhs } });
-                if (not) lhs = self.make(self.since(start), .{ .unary = .{ .op = .bang, .operand = lhs } }) // x is not T 就是 !(x is T)
-                else if (self.cur() == .identifier
+                if (not) {
+                    if (self.cur() == .identifier and self.peek(1) in .{ .r_paren, .kw_or } and !self.newline_before())
+                        self.error_at(
+                            self.cur_span(),
+                            "'is not' has nothing to give a name to; the value is taken out with 'if (x is T name) { … }', or 'const name = if (x is T v) v else return;'"
+                        );
+                    lhs = self.make(self.since(start), .{ .unary = .{ .op = .bang, .operand = lhs } }); // x is not T 就是 !(x is T)
+                } else if (self.cur() == .identifier
                         and !self.newline_before()
                         and !self.at_membership()
                         and !self.is_ident("is")) {

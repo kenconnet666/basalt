@@ -411,7 +411,8 @@ const std_elsewhere = [_]StdElsewhere{
 };
 
 /// 没有这个包的那句提示。inside：它是哪个包里的模块（std.mem → std.core.mem，改法插一段）；to：改成 import 哪个
-pub const StdHint = struct { how: []const u8, inside: []const u8 = "", to: []const u8 = "" };
+/// parts：写的那条路径正好几段时 to 才当改法
+pub const StdHint = struct { how: []const u8, inside: []const u8 = "", to: []const u8 = "", parts: usize = 2 };
 
 // import std.x 而 std 里没有 x 这个包：x 是别的包转出的模块（import std.mem → std.core.mem）说在哪个包里，
 // 只是名字写差了一点（std.cor）说最像的那个包。inside 填所在的包（改法用）。看的是各包 index.bsl 里 pub import 的那几行，不为了一句提示把包都装进来
@@ -422,7 +423,11 @@ pub fn std_package_hint(self: *Program, path: []const []const u8) StdHint {
     if (self.std_root.len == 0 or name.len == 0) return .{ .how = plain };
     // std.net.http（Go 的 net/http）：后面那一段自己就是一个包
     if (path.len > 2 and is_file(io.path.join(a, io.path.join(a, self.std_root, path[2]), "package.jsonc")))
-        return .{ .how = fmt.alloc_print(a, $"'{path[2]}' is a package of its own, import 'std.{path[2]}'") };
+        return .{
+            .how = fmt.alloc_print(a, $"'{path[2]}' is a package of its own, import 'std.{path[2]}'"),
+            .to = fmt.alloc_print(a, $"std.{path[2]}"),
+            .parts = 3
+        };
     var near = Nearest.to(name);
     const tail = fmt.alloc_print(a, $".{name};");
     const whole = fmt.alloc_print(a, $"pub import .{name};");

@@ -147,6 +147,21 @@ const types_elsewhere = [_]TypeElsewhere{
         .how = "a thread is started with 'thread.spawn(a, .{}, f, .{ args })' (import std.thread); what comes back is a 'thread.Thread(R)', R being what f returns"
     },
     .{
+        .names = &.{
+            "CondVar", "Condvar", "Cond", "ConditionVariable", "condition_variable", "ResetEvent", "pthread_cond_t"
+        },
+        .how = "it's 'Condition' (import std.thread.sync.{Condition}): 'c.wait(&held)' with the guard of the lock, 'c.signal()' wakes one, 'c.broadcast()' all",
+        .to = "Condition",
+        .args = 0
+    },
+    .{
+        .names = &.{
+            "AtomicInteger", "AtomicLong", "AtomicBoolean", "AtomicI32", "AtomicU32", "AtomicI64", "AtomicU64",
+            "AtomicUsize", "AtomicBool"
+        },
+        .how = "it's 'Atomic(T)' (import std.core.atomic.{Atomic}): 'Atomic(u32).init(0)', 'n.fetch_add(1, .relaxed)'"
+    },
+    .{
         .names = &.{ "chan", "mpsc", "Sender", "Receiver", "SyncSender", "BlockingQueue", "ArrayBlockingQueue" },
         .how = "threads hand values to each other through a 'thread.Channel(T)' (import std.thread): 'send', 'recv' (null when it's closed and empty), 'close'"
     },
@@ -177,8 +192,9 @@ pub fn type_from_std(name: []const u8) ?struct { how: []const u8, own: []const u
     for e in types_elsewhere {
         for w in e.names {
             if (w != name) continue;
-            const paren = e.to.index_of("(") ?? return .{ .how = e.how, .own = "" };
-            return .{ .how = e.how, .own = e.to[0..paren] };
+            // Set({0}) 的 Set、Condition；?{0} 这种不是名字
+            const own = e.to[0 .. e.to.index_of("(") ?? e.to.len];
+            return .{ .how = e.how, .own = if (own.len != 0 and ascii.is_alpha(own[0])) own else "" };
         }
     }
     return null;
@@ -629,7 +645,10 @@ const same_meaning = [_][]const []const u8{
     &.{ "pop", "pop_back", "remove_last" },
     &.{ "len", "length", "size", "count" },
     &.{ "contains", "includes", "has", "contains_key", "has_key" },
-    &.{ "index_of", "find", "position", "find_index" },
+    &.{ "index_of", "find" },
+    &.{ "index_where", "position", "find_index", "first_index", "index_of_first", "find_if" },
+    &.{ "signal", "notify_one", "notify", "wake_one", "pulse" }, // 条件变量
+    &.{ "broadcast", "notify_all", "signal_all", "wake_all", "pulse_all" },
     &.{ "remove", "delete", "erase" },
     &.{ "match", "find", "exec", "search" }, // 正则：找到的那一处和它的几组
     &.{ "is_empty", "empty" },
@@ -946,6 +965,7 @@ const std_names = [_][2][]const u8{
     .{ "PriorityQueue", "std.core.collections" }, .{ "BitSet", "std.core.collections" },
     .{ "SmallList", "std.core.collections" }, .{ "ArrayHashMap", "std.core.collections" },
     .{ "Channel", "std.thread" }, .{ "Mutex", "std.thread.sync" }, .{ "RwLock", "std.thread.sync" },
+    .{ "Atomic", "std.core.atomic" },
     .{ "Condition", "std.thread.sync" }, .{ "Semaphore", "std.thread.sync" }, .{ "WaitGroup", "std.thread.sync" },
     .{ "c_int", "std.core.c" }, .{ "c_uint", "std.core.c" }, .{ "c_long", "std.core.c" }, .{ "c_ulong", "std.core.c" },
     .{ "c_char", "std.core.c" }, .{ "c_short", "std.core.c" }, .{ "c_ushort", "std.core.c" },
@@ -1609,8 +1629,8 @@ const written_otherwise = [_]Otherwise{
         .how = "it's in std.core.seq: 'seq.items(xs).all(|x| => …)'"
     },
     .{
-        .on = .seq, .names = &.{ "find", "find_if", "first_where", "detect", "position" },
-        .how = "it's in std.core.seq: 'seq.items(xs).find(|x| => …)' gives the first one that fits, null when none does ('xs.index_of(x)' for the place of a value)"
+        .on = .seq, .names = &.{ "find", "first_where", "detect" },
+        .how = "it's in std.core.seq: 'seq.items(xs).find(|x| => …)' gives the first one that fits, null when none does ('xs.index_where(|x| => …)' says which one it is)"
     },
     .{
         .on = .seq, .names = &.{ "max_by", "min_by", "max_by_key", "min_by_key", "max_element", "min_element" },
@@ -1906,6 +1926,36 @@ pub fn on_vector(a: mem.Allocator, name: []const u8, v: []const u8, args: []cons
     return fmt.alloc_print(a, $"{own}({v}{if (args.len == 1) ", " else ""}{if (args.len == 1) args[0] else ""})");
 }
 
+/// 向量、矩阵类型上的函数（Mat4.identity()、Mat3.from_cols(x, y, z)、Vec3.splat(1)）这里怎么写：t 是照写的类型名；
+/// square 是方阵的边长（向量是 0）。不是这种的、实参个数对不上的是 null
+pub fn on_vector_type(
+    a: mem.Allocator, name0: []const u8, t: []const u8, square: usize, args: []const []const u8
+) ?[]const u8 {
+    const all = args.join(a, ", ");
+    const name = name0.strip_suffix("_rh") ?? name0.strip_suffix("_RH") ?? name0;
+    const one: Fn([]const u8, usize) bool = |own, n| => args.len == n and same_loosely(own, name);
+    if (one("splat", 1) or one("all", 1) or one("filled", 1)) return fmt.alloc_print(a, $"#splat({t}, {all})");
+    if (one("zero", 0) or one("zeros", 0) or one("zeroes", 0)) return fmt.alloc_print(a, $"#zero({t})");
+    if (one("one", 0) or one("ones", 0)) return fmt.alloc_print(a, $"#splat({t}, 1)");
+    if (square == 0)
+        return if (args.len > 1 and name in .{ "new", "init", "of", "from" }) fmt.alloc_print(a, $"{t}{{ {all} }}")
+            else null;
+    if (one("identity", 0) or one("eye", 0) or one("ident", 0)) return fmt.alloc_print(a, $"#identity({t})");
+    if (square in .{ 3, 4 } and args.len == square) for own in [_][]const u8{
+        "from_cols", "from_columns", "columns", "cols", "from_axes", "from_basis"
+    } { if (same_loosely(own, name)) return fmt.alloc_print(a, $"math.mat{square}_from_cols({all})"); }
+    if (square != 4) return null;
+    for m in [_].{ []const u8, []const u8, usize }{
+        .{ "from_translation", "translation", 1 },
+        .{ "translate", "translation", 1 },
+        .{ "translation", "translation", 1 },
+        .{ "from_scale", "scaling", 1 }, .{ "scale", "scaling", 1 }, .{ "scaling", "scaling", 1 },
+        .{ "from_axis_angle", "rotation", 2 }, .{ "rotation", "rotation", 2 }, .{ "from_quat", "quat_to_mat4", 1 },
+        .{ "perspective", "perspective", 4 }, .{ "orthographic", "orthographic", 6 }, .{ "look_at", "look_at", 3 }
+    } { if (one(m.0, m.2)) return fmt.alloc_print(a, $"math.{m.1}({all})"); }
+    return null;
+}
+
 /// 一个字节上的方法（c.is_digit()、c.isAlpha()）是 std.core.text.ascii 里的哪个函数；不是是 null
 pub fn ascii_name(name: []const u8) ?[]const u8 {
     for m in ([_][2][]const u8{
@@ -2150,6 +2200,23 @@ pub fn with_params(c: *Checker, name: []const u8, decl: ?*const ast.Node) []cons
     return fmt.alloc_print(c.al(), $"{name}({out})");
 }
 
+/// 泛型的类型没写参数（List(thread.Thread)）：要写哪几个；别的文件里的带上它的说明（R 是线程函数的返回值）
+pub fn needs_params(c: *Checker, at: Span, name: []const u8, s: *const Symbol) void {
+    c.err(
+        "S026", at,
+        fmt.alloc_print(c.al(), $"'{name}' is generic: give its parameters, '{with_params(c, name, s.decl)}'")
+    );
+    const d = s.decl ?? return;
+    if (s.owner == checker.no_unit or s.owner == c.unit) return;
+    const begin = switch (d.data) {
+        .var_decl => |v| v.name_span,
+        .fn_decl => |f| f.name_span,
+        else => return,
+    };
+    const says = (reflect.doc_at(resolve.Ctx{ .c }, s.owner, begin.begin) ?? return).headline();
+    if (says.len != 0) c.note(c.at_unit(s.owner, begin), fmt.alloc_print(c.al(), $"'{name}': {says}"));
+}
+
 /// 类型 t 上没有函数 name，声明它的那个模块里有（Regex.compile：regex.compile）：这个文件里怎么叫；没 import 的带上要 import 什么
 pub fn beside_type(c: *Checker, at: Span, t: *Type, name: []const u8) ?[]const u8 {
     const nd = t.named() ?? return null;
@@ -2312,7 +2379,8 @@ test "补 import 的表：每个模块的路径在标准库里都在、每个名
         );
         try #expect(if (folder) text.contains(fmt.alloc_print(al, $"{m[0]},"))
             or text.contains(fmt.alloc_print(al, $"{m[0]}}}"))
-            else text.contains(fmt.alloc_print(al, $"pub const {m[0]} =")));
+            else text.contains(fmt.alloc_print(al, $"pub const {m[0]} =")) // 泛型的：pub const Atomic(T: type) =
+            or text.contains(fmt.alloc_print(al, $"pub const {m[0]}(")));
     }
 }
 

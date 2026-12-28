@@ -1784,11 +1784,17 @@ fn kept_as(b: *Body, span: ast.Span) []const u8 {
     return fmt.alloc_print(b.al(), $", 'var x = {text}; defer x.deinit();'");
 }
 
+// 可能出的错没人管。这个函数自己也会出错的先说 try：是交出去还是当场处理，写的人才知道，改法是猜的
+fn ignored_error(b: *Body, span: ast.Span, what: []const u8) void {
+    const up = b.plain_defer_depth == 0 and (if (b.func) |f| can_fail(f.ty.!.data.function.ret) else false);
+    const first = if (up) "hand it on with 'try' in front, or " else "";
+    rep(b, "S002", span, $"{what}: {first}handle it with 'catch' or 'if ... else |err|'");
+    if (up) b.x.c.guess("write 'try' in front", b.at(.{ .begin = span.begin, .end = span.begin }), "try ");
+}
+
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     switch (e.ty.data) {
-        .error_union => rep(
-            b, "S002", span, $"the error of this call is ignored: handle it with 'catch' or 'if ... else |err|'"
-        ),
+        .error_union => ignored_error(b, span, "the error of this call is ignored"),
         .void_, .noreturn, .error_ => {},
         else => {
             if (tail_value(b, e, span)) {
@@ -2037,10 +2043,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (a.lhs.data == .ident and a.lhs.data.ident == "_" and a.op == .eq) {
         var e = check(b, a.rhs, null);
         if (e.ty.data == .error_union) {
-            rep(
-                b, "S002", a.rhs.span,
-                $"cannot discard {tname(b, e.ty)} with '_ =': handle the error with 'catch' or 'if ... else |err|'"
-            );
+            ignored_error(b, a.rhs.span, fmt.alloc_print(b.al(), $"cannot discard {tname(b, e.ty)} with '_ ='"));
         }
         if (resource_type(e.ty) and copied_from(e) == null) {
             warn(

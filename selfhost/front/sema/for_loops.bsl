@@ -115,7 +115,7 @@ fn two_for_one(b: *Body, f: *ast.For) []const u8 {
             const m = b.x.c.span_text(b.at(f.operands[0].span));
             return fmt.alloc_print(
                 b.al(),
-                $": a map gives one item holding both: 'for .{{ .key = {f.captures[0].name}, .value = {f.captures[1].name} }} in {m}', or 'for e in {m} {{ … e.key … e.value … }}'"
+                $": a map gives one item holding both: 'for {item_taken(b, f)} in {m}', or 'for e in {m} {{ … e.key … e.value … }}'"
             );
         }
     }
@@ -143,9 +143,28 @@ fn pairs(b: *Body, n: *const ast.Node) bool {
     };
 }
 
+// for k, v in m 换成拆开一项：'.{ .key = k, .value = *v }'；写了 _ 的那半边不用列
+fn item_taken(b: *Body, f: *const ast.For) []const u8 {
+    const k = &f.captures[0];
+    const v = &f.captures[1];
+    if (k.name == "_") return fmt.alloc_print(b.al(), $".{{ {item_part(b, "value", v)} }}");
+    if (v.name == "_") return fmt.alloc_print(b.al(), $".{{ {item_part(b, "key", k)} }}");
+    return fmt.alloc_print(b.al(), $".{{ {item_part(b, "key", k)}, {item_part(b, "value", v)} }}");
+}
+
+// 其中的一格：.key、.key = k、.value = *v
+fn item_part(b: *Body, field: []const u8, c: *const ast.Capture) []const u8 {
+    if (c.by_ref) return fmt.alloc_print(b.al(), $".{field} = *{c.name}");
+    return if (c.name == field) fmt.alloc_print(b.al(), $".{field}")
+        else fmt.alloc_print(b.al(), $".{field} = {c.name}");
+}
+
 // 捕获和序列的个数对不上：报出来。一个序列、两个捕获（不是哈希表）的带一条猜的改法：补上数下标的那个序列——
 // 第一个捕获叫 i、idx、index 这类名字的（别的语言里下标在前）补在前面、是确定的，别的补在后面
 fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
+    if (f.operands.len == 1) { // 序列的类型在别处报过错：是不是表都不知道，不跟着说
+        if (path_type(b, f.operands[0])) |t| { if (is_err(t)) return; }
+    }
     const hint = two_for_one(b, f);
     rep(
         b, "S010", n.span,
@@ -154,11 +173,9 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
     if (hint.starts_with(": a map")) { // for k, v in m：拆开一项就是
         const k = &f.captures[0];
         const v = &f.captures[1];
-        const part = |field: []const u8, name: []const u8| => if (name == field) fmt.alloc_print(b.al(), $".{field}")
-            else fmt.alloc_print(b.al(), $".{field} = {name}");
         b.x.c.fix(
             "take the item apart", b.at(.{ .begin = k.span.begin, .end = v.span.end }),
-            fmt.alloc_print(b.al(), $".{{ {part("key", k.name)}, {part("value", v.name)} }}")
+            item_taken(b, f)
         );
     }
     if (hint.starts_with(": an item")) {

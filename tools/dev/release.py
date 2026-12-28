@@ -260,7 +260,27 @@ def show(name):
     print(f"---- {name}\n" + "\n".join(x[:240] for x in lines[first:first + 25]), flush=True)
 
 
-def precheck():
+def overwritten(files, said):
+    """已有的用例、测试文件被整个换掉了（写新用例时撞了名字，2026-12-26、28 两次）：原来的行剩下不到一半的列出来。
+    真要重写的，在提交说明里提一句文件名"""
+    bad = []
+    for f in files:
+        at = ROOT / f
+        if not (f.startswith("tests/cases/") or f.endswith("_test.bsl")) or not at.is_file():
+            continue
+        code, text = run(["git", "show", f"origin/master:{f}"])
+        old = [x.strip() for x in text.splitlines() if x.strip()] if code == 0 else []  # 新文件没有旧的
+        new = set(x.strip() for x in at.read_text(encoding="utf-8").splitlines())
+        if len(old) > 5 and sum(x in new for x in old) * 2 < len(old) and at.name not in said:
+            bad.append(f)
+    return bad
+
+
+def precheck(said=""):
+    lost = overwritten(changed(), said)
+    if lost:
+        sys.exit(f"PRECHECK FAILED: most of what was in {', '.join(lost)} is gone: "
+                 "a new test written over an old one? (name the file in the commit message if it's meant)")
     code, out = run(["powershell", "-NoProfile", "-File", "tools/dev/fast.ps1", "-Name", "b3"])
     if code or not FAST.exists():
         sys.exit(f"PRECHECK FAILED: the fast compiler doesn't build\n{out[-3000:]}")
@@ -383,7 +403,7 @@ def main():
         sys.exit("give the version and a file with the commit message")
     OUT.mkdir(parents=True, exist_ok=True)
     git("fetch", "-q", "origin")
-    precheck()
+    precheck(Path(a.message).read_text(encoding="utf-8") if a.message else "")
     say("precheck passed")
     if a.dry:
         return

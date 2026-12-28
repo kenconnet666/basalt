@@ -421,6 +421,15 @@ fn given_away(func: *const hir.Function, args: []*hir.Expr) []*hir.Expr {
     return args;
 }
 
+// 向量、矩阵没有自己的函数：照写的那句在这里怎么写
+fn vector_function(b: *Body, t: *Type, f: ast.FieldExpr, c: ast.Call) ?[]const u8 {
+    const v = if (t.data is .vector x) x else return null;
+    const texts = mem.alloc(b.al(), []const u8, c.args.len);
+    for *out, x in texts, c.args { out.* = n_text(b, x.span); }
+    const square: usize = if (v.rows == 0 or v.rows * v.rows != v.len) 0 else v.rows as usize;
+    return spelling.on_vector_type(b.al(), f.name, n_text(b, f.base.span), square, texts);
+}
+
 // 类型上的函数 Vec2.len(…)：self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
 fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
     if (t.data == .interface_) return iface_static_call(b, n, t.data.interface_, f, c);
@@ -460,6 +469,18 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
             const new = if (t.is_int()) fmt.alloc_print(b.al(), $"fmt.parse_int({ty}, {arg}, 10)")
                 else fmt.alloc_print(b.al(), $"fmt.parse_float({ty}, {arg})");
             rep(b, "S012", f.name_span, $"{ty} has no function '{f.name}': write 'try {new}' (import std.core.fmt)");
+            if (c.args.len == 1) cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+        } else if (vector_function(b, t, f, c)) |new| { // Mat4.identity()、Mat3.from_cols(x, y, z)
+            rep(b, "S012", f.name_span, $"{tname(b, t)} has no function '{f.name}': write '{new}'");
+            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+        } else if (t.data == .enum_ and spelling.parses(f.name)) { // Color.parse(s)
+            const cx = b.x.c;
+            const arg = if (c.args.len != 0) cx.span_text(b.at(c.args[0].span)) else "s";
+            const new = fmt.alloc_print(b.al(), $"fmt.parse_enum({cx.span_text(b.at(f.base.span))}, {arg})");
+            rep(
+                b, "S012", f.name_span,
+                $"{tname(b, t)} has no function '{f.name}': '{new}' finds the member with this name, null when there's none (import std.core.fmt)"
+            );
             if (c.args.len == 1) cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
         } else if (spelling.beside_type(b.x.c, b.at(f.name_span), t, f.name)
                 ?? spelling.beside_named(b.x.c, f.base, f.name)) |own| { // Regex.compile(…)、http.Server.listen(…)：是它那个模块的函数
@@ -740,7 +761,7 @@ fn gives_allocator(b: *Body, x: *ast.Node, seen: ?[]const u8) bool {
     if (text == (seen ?? "") or text.ends_with("allocator()") or text.ends_with("gpa()")) return true;
     if (x.data != .ident) return false;
     const l = b.find_local(text) ?? return false;
-    return tname(b, l.ty).ends_with("Allocator");
+    return is_err(l.ty) or tname(b, l.ty).ends_with("Allocator"); // 类型报过错的（mem 没 import）不猜它不是
 }
 
 // 这个实参写的是不是怎么等（io.blocking()、self.io、一个类型是 Io 的变量）
@@ -899,6 +920,25 @@ fn longer_one(b: *Body, func: *const hir.Function, first: usize, got: usize) []c
     if (func.decl.name == "find" and got == 2 and exports(m, "index_of_from") != null) // s.find("x", from)：别的语言找一段文本的写法
         return "; plain text is looked for with 'index_of_from(needle, from)'";
     return "";
+}
+
+// xs.index_of(|x| => x.id == 3)、xs.contains(|x| …)、xs.count(|x| …)：这几个找的是一个值，按条件找的是另外几个。说了是 true
+fn value_wanted(b: *Body, n: *ast.Node, name: []const u8, c: ast.Call) bool {
+    if (c.args.len != 1 or c.args[0].data != .lambda or name not in .{ "index_of", "contains", "count" }) return false;
+    const f = if (c.callee.data is .field x) x else return false;
+    const args = c.args;
+    const xs = n_text(b, f.base.span);
+    const test = n_text(b, args[0].span);
+    const al = b.al();
+    const new = switch (name) {
+        "index_of" => fmt.alloc_print(al, $"{xs}.index_where({test})"),
+        "contains" => fmt.alloc_print(al, $"seq.items({xs}).any({test})"),
+        else => fmt.alloc_print(al, $"seq.items({xs}).filter({test}).count()"),
+    };
+    rep(b, "S002", args[0].span, $"'{name}' looks for one value; the ones that fit a test: '{new}'");
+    if (!new.contains("\n")) fix(b, fmt.alloc_print(al, $"write '{new}'"), n.span, new);
+    _ = lambda_untyped(b, args[0], args[0].data.lambda);
+    return true;
 }
 
 // 第 k 个参数收到的实参 a。整个的类型不对时附一句是哪个参数：光说“要 u32、给了 bool”，几个参数的数不清是哪个
@@ -1221,6 +1261,7 @@ fn generic_call(
         _ = code_index.set_tentative(b.x.c, was_t);
     }
     const first: usize = if (self_arg != null) 1 else 0;
+    if (first == 1 and owner == null and value_wanted(b, n, f.name, c)) return error_expr(b, n.span);
     if (c.args.len + first > f.params.len) {
         const other = taking(b, &w.mods[unit], owner, f.name, c.args.len + first);
         const more = if (other) |x| fmt.alloc_print(b.al(), $"; the one that takes them is '{x}'") else "";

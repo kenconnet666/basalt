@@ -86,7 +86,7 @@ const Block(F: type, A: type, R: type) = struct {
     }
 };
 
-// 一个线程；R 是线程函数的返回值
+// 一个线程，R 是线程函数的返回值（没有返回值的写 Thread(void)）
 pub const Thread(R: type) = struct {
     handle: usize, // Windows 的 HANDLE、Linux 的 pthread_t
     block: ?*anyopaque, // 交接的那一块；join / detach 以后是 null

@@ -228,6 +228,7 @@ const calls = [_]Call{
     .{ .name = "mem.zeroes", .args = 1, .write = "#zero($0)" },
     .{ .name = "mem.reverse", .args = 2, .write = "$r1.reverse()" },
     .{ .name = "mem.sort", .args = 4, .write = "$r1.sort_by(|a, b| => $3(a.*, b.*))" },
+    .{ .name = "sort.sort", .args = 2, .write = "$r0.sort_by($1)" }, // 不是 Zig 的：照模块名猜的
     .{ .name = "sort.block", .args = 4, .write = "$r1.sort_by(|a, b| => $3(a.*, b.*))" },
     .{ .name = "sort.pdq", .args = 4, .write = "$r1.sort_by(|a, b| => $3(a.*, b.*))" },
     .{ .name = "sort.heap", .args = 4, .write = "$r1.sort_by(|a, b| => $3(a.*, b.*))" },

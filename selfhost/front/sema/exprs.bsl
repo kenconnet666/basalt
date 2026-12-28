@@ -508,10 +508,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
                 deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(n.span));
                 return global_ref(b, g, n.span, n.span);
             },
-            .ctor => rep(
-                b, "S026", n.span,
-                $"'{name}' is generic: give its parameters, '{spelling.with_params(b.x.c, name, s.decl)}'"
-            ),
+            .ctor => spelling.needs_params(b.x.c, b.at(n.span), name, s),
             .fn_ => {
                 if (s.generic) {
                     rep(b, "S026", n.span, $"'{name}' is generic and can't be used as a value; call it");
@@ -3073,6 +3070,11 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 );
                 fix(b, fmt.alloc_print(b.al(), $"write '.{in}.len'"), name_span, fmt.alloc_print(b.al(), $"{in}.len"));
             } else if (entry_pointer(b, t, name, name_span)) { // e.value_ptr.*
+            } else if (name in .{ "found_existing", "value_ptr", "key_ptr" }) { // Zig 的 getOrPut 给的那一项
+                rep(
+                    b, "S012", name_span,
+                    $"{tname(b, t)} has no field '{name}': 'm.get_or_put(a, k, v)' gives a pointer to the value itself, the one that was there or else the v just put in; there's nothing left to fill"
+                );
             } else if (spelling.on_iterator(t, name)) |how| { // line.split(",").len
                 rep(b, "S012", name_span, $"{si.named.display} has no field '{name}': {how}");
             } else {

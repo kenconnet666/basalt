@@ -37,6 +37,13 @@ pub fn index_of(xs: []const $T, x: T) ?usize {
     return null;
 }
 
+// 第一个合条件的在第几位，没有是 null：users.index_where(|u| => u.id == id)。要那个值本身写 seq.items(xs).find(…)
+@also_called("find_index", "position", "first_index", "index_of_first", "find_if")
+pub fn index_where(xs: []const $T, fits: Fn(T) bool) ?usize {
+    for x, i in xs, [0..) { if (fits(x)) return i; }
+    return null;
+}
+
 // 按向量比时一次几个：数按目标的向量宽度，别的类型（结构体、指针……）、太窄的是 1（一个个比）
 // （写成 if / else 的链：种子还不认编译期的 if 提前 return 以后不查后面的写法，换种子以后可以改，plan.md）
 fn simd_width(T: type) usize {
@@ -377,6 +384,13 @@ test "sort_by 的比较函数能用外面的变量：照另一张表排下标" {
     var order = [3]usize{ 0, 1, 2 };
     order.sort_by(|a, b| => far[a.*] < far[b.*]);
     try #expect(order == .{ 1, 2, 0 });
+}
+
+test "找第一个合条件的" {
+    const xs = [_]i32{ 4, 9, 12, 9 };
+    try #expect(xs.index_where(|x| => x > 8) == 1 and xs.index_where(|x| => x > 20) == null);
+    const none: []const i32 = &.{};
+    try #expect(none.index_where(|_| => true) == null);
 }
 
 test "排序：大的、全一样的、已经排好的、倒着的（走到快排、九数取中、换堆排序）" {

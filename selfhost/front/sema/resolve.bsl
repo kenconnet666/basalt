@@ -1237,13 +1237,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     return s.ty ?? x.error_t();
                 },
                 .alias => return x.error_t(), // 指不到的 import（报过了）
-                .ctor, .fn_ => if (s.kind == .fn_ and !makes_type(s.decl)) report(
-                    x, "S018", n.span, $"'{name}' is not a type"
-                )
-                else report(
-                    x, "S026", n.span,
-                    $"'{name}' is generic: give its parameters, '{spelling.with_params(x.c, name, s.decl)}'"
-                ),
+                .ctor, .fn_ => {
+                    if (s.kind == .fn_ and !makes_type(s.decl)) report(x, "S018", n.span, $"'{name}' is not a type")
+                    else spelling.needs_params(x.c, x.c.at(n.span), name, s);
+                },
                 else => report(x, "S018", n.span, $"'{name}' is not a type"),
             }
             return x.error_t();
@@ -1486,10 +1483,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
             }
         }
         if (s.kind == .ctor or s.kind == .fn_ and makes_type(s.decl)) {
-            report(
-                x, "S026", n.span,
-                $"'{name}' is generic: give its parameters, '{spelling.with_params(x.c, name, s.decl)}'"
-            );
+            spelling.needs_params(x.c, x.c.at(n.span), name, s);
         } else {
             report(x, "S018", n.span, $"'{name}' is not a type");
         }

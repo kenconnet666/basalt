@@ -160,6 +160,13 @@ test "双曲函数：对得上真值，小的数不丢精度，大的不提前�
     }
 }
 
+test "几列拼成矩阵：乘上去就是在那套坐标架里走" {
+    const m = mat3_from_cols(.{ 0, 1, 0 }, .{ -1, 0, 0 }, .{ 0, 0, 1 }); // 绕 z 转 90 度
+    try #expect(m[1, 0] == 1 and m[0, 1] == -1 and #reduce_and(m * (Vec3{ 2, 3, 4 }) == Vec3{ -3, 2, 4 }));
+    const t = mat4_from_cols(.{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 }, .{ 5, 6, 7, 1 });
+    try #expect(#reduce_and(t * (Vec4{ 0, 0, 0, 1 }) == Vec4{ 5, 6, 7, 1 }));
+}
+
 test "hypot 不溢出，lerp 两头正好" {
     try #expect(hypot(3.0 as f64, 4) == 5 and hypot(0 as f32, 0) == 0);
     const far = hypot(-3e200 as f64, 4e200) / 5e200; // 平方会溢出
@@ -224,6 +231,17 @@ pub const Math(T: type) = struct {
         var a: [9]T = undefined;
         #store(a[0..], m);
         return determinant(3, &a);
+    }
+
+    // 几列拼成一个矩阵：一套坐标架（右、前、上各朝哪）拼起来就是把东西摆成那样的旋转
+    @also_called("from_cols", "from_columns", "mat3_from_axes", "make_float3x3")
+    pub fn mat3_from_cols(x: Vec3, y: Vec3, z: Vec3) Mat3 {
+        return .{ x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z };
+    }
+
+    @also_called("mat4_from_axes", "make_float4x4")
+    pub fn mat4_from_cols(x: Vec4, y: Vec4, z: Vec4, w: Vec4) Mat4 {
+        return .{ x.x, x.y, x.z, x.w, y.x, y.y, y.z, y.w, z.x, z.y, z.z, z.w, w.x, w.y, w.z, w.w };
     }
 
     // 逆矩阵；奇异（行列式是 0）的给 null
@@ -514,6 +532,8 @@ pub const approx_eq = F32.approx_eq;
 pub const cross = F32.cross;
 pub const determinant4 = F32.determinant4;
 pub const determinant3 = F32.determinant3;
+pub const mat3_from_cols = F32.mat3_from_cols;
+pub const mat4_from_cols = F32.mat4_from_cols;
 pub const inverse4 = F32.inverse4;
 pub const inverse3 = F32.inverse3;
 pub const translation = F32.translation;

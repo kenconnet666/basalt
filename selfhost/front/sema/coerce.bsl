@@ -82,8 +82,14 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     interface_fix(b, e, to);
     address_fix(b, e, to);
     quote_fix(b, e, to);
-    if (its_items(b, e, to) != null)
-        b.x.c.fix("write '.items'", .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end }, ".items");
+    if (its_items(b, e, to)) |field| {
+        const more = fmt.alloc_print(b.al(), $".{field}");
+        b.x.c.fix(
+            fmt.alloc_print(b.al(), $"write '{more}'"),
+            .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end },
+            more
+        );
+    }
     first_item_fix(b, e, to);
     list_fix(b, e, to);
     mask_fix(b, e, to);
@@ -132,13 +138,16 @@ fn const_behind(b: *Body, e: *hir.Expr) ?*hir.Local {
     return if (l.is_mut or l.is_param or l.hidden or const_keyword(b.x.c, l.span, l.name) == null) null else l;
 }
 
-// 要切片、给了 List（有 items 字段、正好是那种切片）：怎么写
+// 要切片、给了装着它的结构体（List 的 items、process.Args 的 list）：是哪个字段。正好一个字段是那种切片的才说
 fn its_items(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
     if (to.data != .slice or e.ty.data != .struct_ or text_of(b, e).len == 0) return null;
-    const st = e.ty.data.struct_;
-    const f = &st.fields.items[st.field_index("items") ?? return null];
-    if (f.ty.data != .slice or f.ty.data.slice.elem != to.data.slice.elem) return null;
-    return fmt.alloc_print(b.al(), $" (its items are a slice: '{text_of(b, e)}.items')");
+    var found: ?[]const u8 = null;
+    for *f in e.ty.data.struct_.fields.items {
+        if (f.ty.data != .slice or f.ty.data.slice.elem != to.data.slice.elem) continue;
+        if (found != null) return null;
+        found = f.name;
+    }
+    return found;
 }
 
 // 要文字、给了单引号里的字（split('\\n')）：换成双引号
@@ -419,7 +428,11 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (as_function(b, e, to)) |new| return fmt.alloc_print(b.al(), $": it wants a function, '{new}'");
     const from = e.ty;
     if (by_pointer(b, from, to)) |how| return how;
-    if (its_items(b, e, to)) |how| return how;
+    if (its_items(b, e, to)) |field| {
+        const whole = fmt.alloc_print(b.al(), $"{text_of(b, e)}.{field}");
+        return if (field == "items") fmt.alloc_print(b.al(), $" (its items are a slice: '{whole}')")
+            else fmt.alloc_print(b.al(), $" (its field '{field}' is one: '{whole}')");
+    }
     if (one_by_one(b, from, to)) |how| return how;
     if (member_as_text(e, to)) |name|
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");

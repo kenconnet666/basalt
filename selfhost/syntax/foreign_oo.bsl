@@ -169,6 +169,7 @@ pub fn trailing_closure(p: *Parser) bool {
 /// 语句开头：std::vector<int> v = {1, 2, 3};、Map<String, Integer> m = new HashMap<>();、std::string s = "hi";、std::cout << x;、
 /// guard let x = f() else { return }、synchronized (x) { … }、when (x) { 1 -> … }
 pub fn oo_stmt(p: *Parser, start: usize) ?*Node {
+    if (p.cur() == .kw_if) return named_is_not(p, start);
     if (p.cur() == .identifier) {
         if (stream_out(p, start) ?? guard_let(p, start) ?? keyword_block(p, start)) |x| return x;
     }
@@ -326,6 +327,40 @@ fn guard_let(p: *Parser, start: usize) ?*Node {
     );
 }
 
+// if (shape is not .circle c) return;、if (x is not .slice s or s.len == 0) continue;（C# 的写法：不是就走，名字给后面用）：
+// 取出来和走是一句，or 后面的另写一句
+fn named_is_not(p: *Parser, start: usize) ?*Node {
+    if (p.kind_at(p.pos + 1) != .l_paren) return null;
+    const close = closes_at(p, p.pos + 1);
+    var word = p.pos + 2;
+    while (word < close and !(p.kind_at(word) == .identifier and p.text(word) == "is")) : (word += 1) {
+        if (p.kind_at(word) in .{ .kw_and, .kw_or, .l_brace }) return null; // 前面还有别的条件的不好拆
+    }
+    if (word + 3 >= close or p.text(word + 1) != "not") return null;
+    // 名字：接在类型后面、后面就是 ) 或者 or
+    var at = word + 3;
+    while (at < close) : (at += 1) {
+        if (p.kind_at(at) == .identifier and p.kind_at(at - 1) in .{ .identifier, .r_paren, .r_bracket }) break;
+    }
+    if (at >= close or at + 1 != close and p.kind_at(at + 1) != .kw_or) return null;
+    const braces = p.kind_at(close + 1) == .l_brace;
+    var end = close + 1;
+    if (braces) end = closes_at(p, end) else while (p.kind_at(end) not in .{ .semicolon, .eof }) end += 1;
+    if (p.kind_at(end + 1) == .kw_else) return null;
+    const leave = p.text_of(if (braces) close + 2 else close + 1, end).trim_chars("; \n");
+    var words = leave.split(" ");
+    if (leave.contains(";") or (words.next() ?? "") not in .{ "return", "break", "continue" }) return null;
+    const name = p.text(at);
+    const more = if (at + 1 == close) "" else fmt.alloc_print(p.a, $" if ({p.text_of(at + 2, close)}) {leave};");
+    return replaced(
+        p, start, end, "'is not' has nothing to give a name to: take the value out, and leave when it's something else",
+        fmt.alloc_print(
+            p.a,
+            $"const {name} = if ({p.text_of(p.pos + 2, word + 1)} {p.text_of(word + 2, at + 1)}) {name} else {leave};{more}"
+        )
+    );
+}
+
 // synchronized (x) { … }、lock (x) { … }、when (x) { … }、using (…) { … }：说一句，整块跳过
 fn keyword_block(p: *Parser, start: usize) ?*Node {
     const word = p.cur_text();
@@ -464,7 +499,13 @@ test "C++、Java 的一句声明整句换成这里的写法" {
         .{ "std::cout << \"size \" << v.size() << std::endl;", "io.println($\"size {v.size()}\");" },
         .{ "std::cerr << \"bad\\n\";", "io.eprintln(\"bad\");" },
         .{ "guard let age = ages.get(\"a\") else { return }", "const age = ages.get(\"a\") ?? return;" },
-        .{ "guard n > 0 else { return }", "if (!(n > 0)) { return; }" }
+        .{ "guard n > 0 else { return }", "if (!(n > 0)) { return; }" },
+        .{ "if (s is not .circle c) return;", "const c = if (s is .circle c) c else return;" },
+        .{ "if (self.top() is not Node n) { return; }", "const n = if (self.top() is Node n) n else return;" },
+        .{
+            "if (f.ty is not .slice s or s.len == 0) continue;",
+            "const s = if (f.ty is .slice s) s else continue; if (s.len == 0) continue;"
+        }
     };
     for .{ from, to } in cases {
         const text = fmt.alloc_print(a, $"fn f() void {{\n    {from}\n    const after = 1;\n}}\n");
