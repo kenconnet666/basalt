@@ -1079,6 +1079,10 @@ pub const Emitter = struct {
                 return self.const_struct(&xs);
             },
             .fn_ref => |f| { // 全局的 *fn：按 C 约定的转接函数的地址
+                if (e.ty.data == .closure) { // Fn 是一对：函数、空的上下文
+                    var xs = [_]?*llvm.Value{ self.declare(f).func, self.null_ptr() };
+                    return self.const_struct(&xs);
+                }
                 if (fn_sig(e.ty)) |sig| return cabi.c_fn_ptr(self, f, sig);
                 return self.declare(f).func;
             },

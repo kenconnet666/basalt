@@ -815,6 +815,7 @@ const Body = struct {
                 .b = if (m.ctx) |cx| self.value(cx).a else e.null_ptr()
             },
             .fn_ref => |f| { // *fn 按 C 的约定：basalt 的函数取转接函数的地址
+                if (x.ty.data == .closure) return .{ .a = e.declare(f).func, .b = e.null_ptr() }; // 编译期算出来的 Fn：没有上下文
                 if (fn_sig(x.ty)) |sig| return .{ .a = cabi.c_fn_ptr(e, f, sig) };
                 return .{ .a = e.declare(f).func };
             },

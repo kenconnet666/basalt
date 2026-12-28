@@ -37,3 +37,9 @@ fn picks(a: mem.Allocator, xs: []const i32) bool {
 }
 
 fn fill(xs: *const List(i32)) void { _ = xs; }
+
+fn far(arena: *mem.Arena) f32 {
+    const p = arena.create(Args); // #error(S012): here it's written 'mem.new(arena.allocator(), value)' ('mem.create(arena.allocator(), T)' leaves it unset)
+    _ = p;
+    return std.math.inf(f32); // #error(S001): it's 'math.inf' here, an f64: for an f32 write 'math.inf as f32'
+}

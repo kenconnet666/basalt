@@ -220,8 +220,11 @@ pub fn type_elsewhere(c: *Checker, at: Span, whole: Span, name: []const u8, args
         c.err("S001", at, fmt.alloc_print(c.al(), $"unknown type '{name}': {e.how}"));
         if (name == "anytype") { // 每处一个新的类型参数：这个文件里没用过的字母
             const text = c.src().text;
-            for w in [_][]const u8{ "T", "U", "W", "V", "S" } {
+            const ahead = text[0 .. at.begin as usize];
+            var before = ahead[ahead.last_index_of("fn ") ?? 0 ..].count("anytype"); // 同一个函数里前面还有几个：各用各的字母
+            for w in [_][]const u8{ "T", "U", "W", "V", "S", "A", "B" } {
                 if (lexer.find_word(text, w, 0) != null) continue;
+                if (before > 0) { before -= 1; continue; }
                 c.fix(fmt.alloc_print(c.al(), $"write '${w}'"), whole, fmt.alloc_print(c.al(), $"${w}"));
                 break;
             }
@@ -298,6 +301,22 @@ const std_instead = [_]struct { module: []const u8, of: []const u8, names: []con
     .{
         .module = "std.http", .of = "Response", .names = &.{ "send", "write", "end", "set_status", "send_status" },
         .how = "req.respond_text(200, s)"
+    },
+    .{ // 区自己不分配：要它的分配器
+        .module = "std.core.mem", .of = "Arena", .names = &.{ "create", "new", "make", "push" },
+        .how = "mem.new(arena.allocator(), value)' ('mem.create(arena.allocator(), T)' leaves it unset"
+    },
+    .{
+        .module = "std.core.mem", .of = "Arena", .names = &.{ "alloc", "allocate", "alloc_slice", "push_array" },
+        .how = "mem.alloc(arena.allocator(), T, n)"
+    },
+    .{
+        .module = "std.core.mem", .of = "Arena", .names = &.{ "dupe", "dup", "copy", "strdup", "clone" },
+        .how = "mem.dupe(arena.allocator(), T, xs)"
+    },
+    .{
+        .module = "std.core.mem", .of = "Arena", .names = &.{ "alloc_print", "print", "format", "sprintf" },
+        .how = "fmt.alloc_print(arena.allocator(), $\"…\")"
     },
     .{ // Express 的 res.json(v) 是回，fetch 的 res.json() 是读
         .module = "std.http", .of = "Response", .names = &.{"json"},
@@ -1269,6 +1288,18 @@ pub fn std_path(c: *Checker, at: Span) ?StdPath {
     var module = text[0 .. #max(cut, 1) - 1];
     const last = text[cut..end];
     const whole = Span{ .unit = at.unit, .begin = at.begin, .end = at.begin + end as u32 };
+    for kind in [_][]const u8{ "f16", "f32", "f64" } { // std.math.inf(f32)（Zig）
+        const call = fmt.alloc_print(c.al(), $"({kind})");
+        if (last not in .{ "inf", "nan" } or !text[end..].starts_with(call)) continue;
+        return .{
+            .how = fmt.alloc_print(
+                c.al(), $"it's 'math.{last}' here, an f64: for an f32 write 'math.{last} as f32' (import std.core.math)"
+            ),
+            .at = .{ .unit = at.unit, .begin = at.begin, .end = whole.end + call.len as u32 },
+            .write = if (kind == "f64") fmt.alloc_print(c.al(), $"math.{last}")
+                else fmt.alloc_print(c.al(), $"(math.{last} as {kind})")
+        };
+    }
     if (limit_elsewhere(last, .module)) |how| return .{ .how, .at = whole, .write = limit_name(last) ?? "" }; // std.math.maxInt（Zig）：这里不在那个模块里
     const written = module;
     module = from_zig.std_module(c, module) ?? module;
