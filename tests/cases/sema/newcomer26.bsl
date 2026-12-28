@@ -2,6 +2,7 @@
 import std.core.mem;
 import std.core.collections.list; // #error(S012): is given out by the folder: 'import std.core.collections.{List, RawList};'
 import std.core.collections.{HashMap, List};
+import std.http;
 
 const Pair = struct { left: i32, right: i32 };
 
@@ -27,7 +28,15 @@ fn text(m: usize) void {
     _ = out.toString(); // #error(S012): the text is 'out.items'
 }
 
+// 找错了类型：方法在旁边那个类型上，造它是照字段写
+fn web(r: *http.Response) void {
+    r.json(1); // #error(S012): *Response has no method 'json'; what's next to it in the same folder: 'Request.read_json', 'Request.respond_json'
+    _ = r.status; // #error(S012): Response has no field 'status': it's in 'head', '.head.status'
+    _ = http.Client.init(mem.c_allocator()); // #error(S012): Client has no function 'init': it's made of its fields, 'Client{ .io = …, .a = … }'
+}
+
 pub fn main() void {
+    _ = web;
     const p = Pair{ .left = 1, .right = 2 };
     _ = p.after; // #error(S012): it has 'left', 'right'
     var m: HashMap([]const u8, i32) = .init(mem.c_allocator()); // #error(S012): it starts empty, '= .{};'

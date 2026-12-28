@@ -1,5 +1,5 @@
 // 插值的 :c（syntax.md 第 15 节）：一个字节照原样写，一个码点写成 UTF-8；能带宽度、对齐。编译期就算好的插值照同样的格式
-// #output: [b] [  b] [b  ] [中] [ 中]
+// #output: [b] [  b] [b  ] [中] [  中]
 // #output: a b c 中
 // #output: h.i
 // #output: [ff] [00007] [   ab] [ab.] [true ] [x] [😀] [i32]

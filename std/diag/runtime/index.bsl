@@ -4,6 +4,7 @@ import builtin;
 import .output.{Buffer};
 import .streams;
 import .trace;
+import .turn;
 import .crash;
 
 extern fn bs_debugger_present() bool;
@@ -40,12 +41,13 @@ var panic_message: ?[*:0]const u8 = null;
 
 // panic：消息和位置、调用栈，调试器挂着就停；在跑测试切回运行器，不然把攒着的输出写出去，退出码 101
 export fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn {
+    turn.take();
     panic_message = msg;
     bs_panic_header(msg, file, line);
     crash.panic_stack();
     streams.flush_stderr();
     bs_stop_in_debugger();
-    if (test_abort) |back| back();
+    if (test_abort) |back| { turn.pass(); back(); }
     streams.dump_capture();
     if (fuzz_abort) |stop| stop();
     exit_now(101);

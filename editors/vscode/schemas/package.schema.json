@@ -126,6 +126,13 @@
             "error",
             "off"
           ]
+        },
+        "shared_arena": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
         }
       },
       "additionalProperties": false

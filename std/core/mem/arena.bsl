@@ -1,12 +1,14 @@
 //*
 Arena（docs/std.md 第 5 节）：从后备分配器一大块一大块地要（每块至少是上一块的两倍，到 max_chunk 为止），按顺序切给调用方。
-单个的 free / resize 只对最后一块起作用（别的什么也不做）；reset 全部收回、合成一块留着下次用；deinit 都还给后备分配器。只给一个线程用。
+单个的 free / resize 只对最后一块起作用（别的什么也不做）；reset 全部收回、合成一块留着下次用；deinit 都还给后备分配器。只给一个线程用
+（不加锁：起几个线程时各有各的一块，或者用 heap.gpa()；交错了编译时警告 S121，调试版跑着时撞上会停下来说）。
 
     var arena = mem.Arena.init(mem.c_allocator());
     // 用完后调用 arena.deinit()，提前返回也要释放。
     const a = arena.allocator();
 *//
 
+import builtin;
 import std.core.collections.arena_containers.{ArenaList, ArenaMap}; // arena.list(T)、arena.map(K, V) 造的
 
 // 块的头：放在每块的开头，块串成链表（最新的在前）
@@ -25,6 +27,7 @@ pub const Arena = struct {
     backing: Allocator,
     chunks: ?*Chunk = null,
     end: usize = 0, // 最新那块用到哪（从块的开头算，含头）
+    busy: bool = false, // 调试版：正在切一段出来（enter）
 
     pub fn init(backing: Allocator) Arena {
         return .{ .backing };
@@ -74,6 +77,25 @@ pub const Arena = struct {
     }
 
     pub fn alloc(self: *Arena, size: usize, align: usize) ?[*]u8 {
+        self.enter();
+        defer self.leave();
+        return self.take(size, align);
+    }
+
+    // 调试版：正在切的时候又有人来要，就是两个线程在同时用——当场停下来说。不说的话两份数据叠在同一段上，崩在不相干的地方。
+    // 不加锁、不保证每次都抓得到（刚好错开就没抓到，也没坏）；看得出来的，编译时已经警告过了（S121）
+    fn enter(self: *Arena) void {
+        if (builtin.mode != .debug) return;
+        if (#atomic_load(&self.busy, .relaxed))
+            #panic("two threads are allocating from one mem.Arena at the same time: an Arena has no lock, give each thread its own");
+        #atomic_store(&self.busy, true, .relaxed);
+    }
+
+    fn leave(self: *Arena) void {
+        if (builtin.mode == .debug) #atomic_store(&self.busy, false, .relaxed);
+    }
+
+    fn take(self: *Arena, size: usize, align: usize) ?[*]u8 {
         if (self.chunks) |chunk| {
             const base = #int_from_ptr(chunk);
             const start = align_forward(base + self.end, align) - base;
@@ -96,7 +118,7 @@ pub const Arena = struct {
             want = first_chunk;
         }
         if (!self.add_chunk(want)) return null;
-        return self.alloc(size, align);
+        return self.take(size, align);
     }
 
     fn add_chunk(self: *Arena, size: usize) bool {
@@ -110,6 +132,8 @@ pub const Arena = struct {
 
     pub fn resize(self: *Arena, p: [*]u8, old: usize, new: usize, align: usize) bool {
         _ = align;
+        self.enter();
+        defer self.leave();
         const chunk = self.chunks ?? return false;
         if (!self.is_last(p, old)) return new <= old; // 中间的块：变小就当变了（多出来的不收回）
         const start = self.end - old;
@@ -120,6 +144,8 @@ pub const Arena = struct {
 
     pub fn free(self: *Arena, p: [*]u8, size: usize, align: usize) void {
         _ = align;
+        self.enter();
+        defer self.leave();
         if (self.is_last(p, size)) self.end -= size;
     }
 

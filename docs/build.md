@@ -762,6 +762,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 新取得的资源没有释放（S106，`deinit`） | 显式释放或交给其他使用者 |
 | 命名不合约定（S107，`naming`，syntax.md 第 1.1 节） | 照 C 起名的写 `@allow(.naming)`；整个包都这样就在包里关掉这一种 |
 | 函数的返回值没用（S101，`unused_result`） | `_ = f();` |
+| 几个线程同时用一块 `Arena`（S121，`shared_arena`，safety.md 第 2.2 节） | 每个线程自己 `var own = mem.Arena.init(heap.gpa());`，或者交 `heap.gpa()` |
 | 循环里起的线程、任务看着循环变量本身（S119，`loop_capture`，safety.md 第 2.2 节） | 当参数交过去：`g.spawn(\|x: T\| => …, .{x})` |
 | 文档注释的块标签不对（S108，`doc`，syntax.md 第 1.2 节） | 改对标签 |
 | 提前返回可能跳过资源释放（S110，`deinit`） | 声明后紧跟 `defer` / `errdefer` |

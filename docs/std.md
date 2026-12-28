@@ -26,11 +26,13 @@
 - **分配失败直接停**（用户 2026-12-17 定，取代“分配失败返回 `error.out_of_memory`”）：`mem.alloc` / `create` / `dupe` / `realloc`、`fmt.alloc_print`、容器的 `push` / `put` 这些内存不够就 panic（`mem.out_of_memory`，打出调用栈）——桌面程序从这里恢复不了，也不该层层往上交；真要接住的（嵌入式、固定大小的缓冲、按预算的分配器）用 `try_` 开头的那几个（`mem.try_alloc`、`list.try_push`、`map.try_put`……），它们返回 `error.out_of_memory`。
 - **别的错误都显式**：被取消、超时返回 `error.canceled`、`error.timeout`；系统错误映射成有名字的错误，原始错误码留在诊断里。
 - **全 0 就是能用的初始状态**：锁、原子、`Once`、空容器都能写 `= .{}`，不用 `init`；全局变量、热重载的状态块里直接放。要分配资源的才有 `init` / `deinit`。
-- **线程安全写在类型的文档里**：每个类型标"线程安全"或"只给一个线程用"；只给一个线程用的（`Arena`、`List`……）在 debug 档记下拥有它的线程，别的线程碰到就 panic。
+- **线程安全写在类型的文档里**：每个类型标"线程安全"或"只给一个线程用"；只给一个线程用的里，`Arena` 在 debug 档记着有人正在切内存，另一个线程同时来要就 panic（整块交给别的线程用是可以的，所以不认线程；2026-12-27）；看得出来的编译时就警告（S121，safety.md 第 2.2 节）。
 - **结构体的布局不随编译档变**（自己定的）：生成的头文件给 C / C++ 直接 include，开发档和 release 档、按包改了 `optimize` 的，同一个类型都得一样大；debug 档才有的检查不往结构体里加字段（要记的东西放在旁边的表里，或者所有档都留着那个字段）。
 - **debug 档多查、release 档编没**：越界、用了已释放的、锁用错（第 2.2.6 节）、协程里拿着线程锁等待……都在 debug 档查，查到就 panic 并打出 `.bsl` 的位置。
 - **panic 的处理**：程序里 panic 打出消息、线程名、调用栈（`.bsl` 的行）后结束进程，没有"中毒"一类的恢复机制；测试里测试线程上的 panic 只算这个测试失败（build.md 第 3 节），
-  别的线程上的 panic 照样打出来并结束（`longjmp` 跨不了线程）。
+  别的线程上的 panic 照样打出来并结束（`longjmp` 跨不了线程）。几个线程一起出事时一次只让一个写报告（2026-12-27：原来几份调用栈一行行混在一起），
+  先到的写完进程就退（`std/diag/runtime/turn.bsl`）。
+  Windows 的堆损坏（写过了头、放了两次；退出码 0xC0000374）系统默认不声不响就结束进程，运行时经向量化异常处理截下来照崩溃报（用例 `run/heap_corruption`）。
 - **调用栈的源码位置**由 `std.diag.sym` 读取。Linux 的 ELF 主程序和动态库先查 DWARF。独立调试文件按 `.gnu_debuglink` 在映像目录、其 `.debug` 子目录和 `/usr/lib/debug` 对应目录查找并核对 CRC，也能按 GNU build-id 查找并核对标识。只有函数符号时显示函数名，无法确定行号就留空。共享库按当前加载表查询，卸载后旧地址不再命中自研缓存。
 - **栈溢出、访问违例**：运行时装一个崩溃处理（Windows 的向量化异常处理、Linux 的 `sigaltstack` + 信号），打出是哪个线程 / 协程、调用栈，然后结束。
 
@@ -684,7 +686,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   - 按元素拷：`mem.copy_forwards(dest, src)` / `copy_backwards`（泛型、能重叠：同一个数组里往前挪用前者、往后挪用后者，同 Zig 的 copyForwards / copyBackwards；第十一批移植 sum_tree 时加的）。
   - 两串不重叠时用 `mem.copy_disjoint(dest, src)`（2026-12-24；`dest` 是 `noalias`，调用方保证不重叠、不查）：编译器能当成一次整段的
     拷贝，不用照着方向一个个挪。`List` 往后接一段用的就是它（尾部的空位和来源不重叠）。
-  - 边界：分配 0 字节不调分配器，给一个按对齐的、不能解引用的非空指针（不是 `null`）；对齐最多到页大小，更大的用 `mem.alloc_pages`；`Arena` 只给一个线程用（debug 档查）；
+  - 边界：分配 0 字节不调分配器，给一个按对齐的、不能解引用的非空指针（不是 `null`）；对齐最多到页大小，更大的用 `mem.alloc_pages`；`Arena` 不加锁，同时只给一个线程用（debug 档查）；
     `resize` 原地扩不了就返回 `false`，由调用方决定要不要拷（`mem.realloc` 就是先试 `resize`、不行再分配拷贝）。
 - **`std.core.collections`**：全是 basalt 写的泛型（C 库的泛型容器要么是宏要么是 `void *`，都不如自己展开）；`HashMap` 用 Swiss table + rapidhash：控制字节 8 个一组放进 `u64`、一次比完一组（SWAR，第六批有了 SIMD 换成 16 个一组），按组探查，最多装到 7/8；
   `m.get_or_put(a, k, v)`（2026-12-26）：有就给值的地址、没有先放进 v，只找一遍——计数 `m.get_or_put(a, w, 0).* += 1`，一个键一串 `m.get_or_put(a, k, .{}).push(a, x)`。

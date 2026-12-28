@@ -10,6 +10,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word};
 import .hir;
 import .guesses;
+import .regions;
 import .types;
 import .spelling;
 import .from_zig;
@@ -375,6 +376,20 @@ pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
     return null;
 }
 
+// 造一个 t 要写的字段：'.io = …, .a = …'。没有默认值的多于三个的给空的——那样的多半不是给人直接写的
+fn needed_fields(b: *Body, t: *const Type) []const u8 {
+    if (t.data != .struct_) return "";
+    var out: []const u8 = "";
+    var many: usize = 0;
+    for f in t.data.struct_.fields.items {
+        if (f.default != null or f.late != 0) continue;
+        many += 1;
+        out = if (many == 1) fmt.alloc_print(b.al(), $".{f.name} = …")
+            else fmt.alloc_print(b.al(), $"{out}, .{f.name} = …");
+    }
+    return if (many > 3) "" else out;
+}
+
 // 结构体的字段都有默认值（T{} 就能写）
 pub fn all_defaults(t: *const Type) bool {
     if (t.data != .struct_) return false;
@@ -447,6 +462,12 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
             rep(
                 b, "S012", f.name_span,
                 $"{tname(b, t)} has no function '{f.name}': it's a function of its module, '{own}(…)'"
+            );
+        } else if (f.name in .{ "init", "new", "create" } and needed_fields(b, t).len != 0) {
+            // Client.init(a)：没有造它的函数，照字段写
+            rep(
+                b, "S012", f.name_span,
+                $"{tname(b, t)} has no function '{f.name}': it's made of its fields, '{tname(b, t)}{{ {needed_fields(b, t)} }}'"
             );
         } else {
             spelling.no_member(
@@ -846,6 +867,7 @@ fn call_fn(
         out.push(d);
     }
     if (func.runs_later) loop_captures(b, n, func, out.items, args);
+    regions.shared_between_threads(b, func, out.items, n.span);
     return ct_only_result(
         b,
         keeps_queries(
@@ -1292,6 +1314,7 @@ fn generic_call(
         rt += 1;
     }
     if (inst.runs_later) loop_captures(b, n, inst, args.items, c.args);
+    regions.shared_between_threads(b, inst, args.items, n.span);
     if (args.items.len == 0) {
         if (constant_inline(b, inst)) |k| {
             index_callee(b, c, inst); // 折成常量：没有调用的 HIR

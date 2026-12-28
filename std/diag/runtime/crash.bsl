@@ -11,6 +11,7 @@ import builtin;
 import .output.{Buffer};
 import .streams;
 import .frames;
+import .turn;
 
 extern fn bs_crash_header(what: [*:0]const u8, running: ?[*:0]const u8) void;
 extern fn bs_current_test() ?[*:0]const u8;
@@ -27,6 +28,7 @@ export fn bs_crash_install() void {
     bs_thread_init(); // 主线程的处理栈（Windows 是栈溢出时留的余量，POSIX 是备用栈）；别的线程起来时 std 调它
     if (builtin.os == .windows) {
         _ = SetUnhandledExceptionFilter(on_exception);
+        _ = AddVectoredExceptionHandler(1, on_first_chance);
     } else {
         var act = Action{};
         act.set(on_signal, action_flags);
@@ -105,7 +107,23 @@ const ExceptionPointers = struct { record: *ExceptionRecord, context: *Context }
 // 在报告线程上：出事的线程的异常和它正在跑的测试（测试名是按线程的）
 const Crash = struct { info: *ExceptionPointers, running: ?[*:0]const u8 };
 
+// 堆损坏（写过了头、放了两次）：Windows 自己发现时不经未处理异常的那条路，默认一声不吭就把进程结束了——退出码是 0xC0000374，
+// 什么都没打。向量化的处理排在最前面，截得到（同 Chromium 的 Crashpad）；别的异常不管，照旧往下走
+fn on_first_chance(info: *ExceptionPointers) i32 {
+    if (info.record.code != heap_corruption) return 0; // EXCEPTION_CONTINUE_SEARCH
+    turn.take();
+    streams.dump_capture();
+    // 在这个线程上报，不另起线程：它多半正拿着堆的锁，新线程一要内存就卡住；栈是够的（不是栈溢出）
+    var crash = Crash{ .info, .running = bs_current_test() };
+    _ = report(&crash);
+    _ = TerminateProcess(GetCurrentProcess(), 102);
+    return 1;
+}
+
+const heap_corruption: u32 = 0xc0000374;
+
 fn on_exception(info: *ExceptionPointers) i32 {
+    turn.take();
     streams.dump_capture(); // 这个测试到出事为止的输出
     var crash = Crash{ .info, .running = bs_current_test() };
     const thread = CreateThread(null, 1 << 20, report, &crash, 0, null);
@@ -130,6 +148,9 @@ fn report(crash: *Crash) u32 {
             what.hex(rec.info[1]);
         },
         0xc000001d => what.text("illegal instruction"),
+        heap_corruption => what.text(
+            "heap corruption (something wrote past its memory or freed it twice, maybe long before this)"
+        ),
         else => {
             what.text("exception ");
             what.hex(rec.code);
@@ -172,6 +193,7 @@ fn walk_context(ctx: *Context, pcs: []usize) u32 {
 }
 
 extern fn SetUnhandledExceptionFilter(filter: *fn (*ExceptionPointers) i32) ?*anyopaque;
+extern fn AddVectoredExceptionHandler(first: u32, handler: *fn (*ExceptionPointers) i32) ?*anyopaque;
 extern fn CreateThread(
     attrs: ?*anyopaque, stack: usize, start: *fn (*Crash) u32, arg: *Crash, flags: u32, id: ?*u32
 ) ?*anyopaque;
@@ -359,6 +381,7 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
     // 报的时候又出事（栈不够、读调试信息出错）：SA_NODEFER 让它再进来，直接按崩溃退出——打了的那部分留着，退出码还是 102（不然内核杀掉是 139）
     if (in_crash) _exit(102);
     in_crash = true;
+    turn.take();
     const bytes = info as [*]const u8;
     const code = ((bytes + code_offset) as *const i32).*;
     const addr = ((bytes + addr_offset) as *const usize).*;

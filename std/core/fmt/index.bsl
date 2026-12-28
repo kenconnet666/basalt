@@ -34,10 +34,14 @@ pub const Spec = struct {
     zero: bool = false, // 数的前面补 0（在正负号后面）
 };
 
-// 字符串；精度是最多写几个字节。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
+// 字符串；宽度照终端里占的列数补，精度是最多写几个字节（不把一个字切成两半）。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
 pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) !void {
-    const body = if (spec.has_precision and spec.precision < s.len) s[0..spec.precision] else s;
-    if (spec.base != 16) return pad(w, "", body, spec, false);
+    var end = if (spec.has_precision) #min(spec.precision as usize, s.len) else s.len;
+    if (spec.base != 16) {
+        while (end > 0 and end < s.len and s[end] & 0xC0 == 0x80) end -= 1;
+        return pad(w, "", s[0..end], spec, false);
+    }
+    const body = s[0..end];
     const width = body.len * 2;
     const gap = if (spec.width > width) spec.width - width else 0;
     const fill_char: u8 = if (spec.fill == 0) ' ' else spec.fill;
@@ -321,7 +325,7 @@ pub fn write_numeric(w: io.Writer, sign: []const u8, body: []const u8, spec: Spe
 
 // 前缀（正负号）+ 正文，按宽度补齐：数默认右对齐、补 0 的补在正负号后面；字符串默认左对齐
 fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bool) !void {
-    const len = sign.len + body.len;
+    const len = if (spec.width == 0) 0 as usize else sign.len + (if (numeric) body.len else columns(body));
     if (spec.width <= len) {
         if (sign.len > 0) (try w.write(sign));
         return w.write(body);
@@ -339,6 +343,12 @@ fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bo
     if (sign.len > 0) (try w.write(sign));
     try w.write(body);
     return fill(w, fill_char, gap - before);
+}
+
+// 在终端里占几列：汉字、全角的两列，叠在前一个字上的不占（照字节数补，中文的表格就对不齐）。全是 ASCII 的不查表
+fn columns(s: []const u8) usize {
+    for c in s { if (c >= 0x80) return text.width(s); }
+    return s.len;
 }
 
 fn fill(w: io.Writer, c: u8, n: usize) !void {

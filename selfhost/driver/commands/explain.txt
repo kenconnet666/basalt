@@ -343,6 +343,20 @@ is a sum.
 
     seen.put(word, (seen.get(word) ?? 0) + 1);
 
+@@ S121
+Warning: several threads get memory from one mem.Arena at the same time: its allocator is handed to every thread a loop
+starts, or used inside a 'parallel_for' body. An Arena has no lock; two threads allocating at once get the same bytes, and
+the program goes wrong somewhere else entirely. Give each thread its own, or hand over 'heap.gpa()', which is safe to share.
+
+    fn work(job: Job) void {
+        var arena = mem.Arena.init(heap.gpa());      // one per thread
+        defer arena.deinit();
+        ...
+    }
+
+Not reported for one thread that gets the whole arena, or when the turn waits for it itself. Silence it with
+@allow(.shared_arena). A debug build also stops when it sees two threads inside one Arena.
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

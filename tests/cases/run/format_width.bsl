@@ -6,6 +6,11 @@
 // #output: 0000ff          5 {x} a{{{{
 // #output:     x     .
 // #output: 7 [1, 2, 3]
+// #output: |买牛奶  |  买牛奶|买|
+// #output: |read    |    read|read|
+// #output: |café    |    café|cafe|
+// #output: |ＡＢ    |    ＡＢ|Ａ|
+// #output: |  水电  |
 import std.core.fmt;
 import std.core.mem;
 import std.heap;
@@ -32,4 +37,9 @@ pub fn main() void {
     const xs = ([_]u32{ 1, 2, 3 }).dupe(a);
     defer mem.free(a, xs);
     io.println($"{n.key} {xs:?}");
+
+    // 照终端里占的列数补：汉字两列，叠在前一个字上的不占；截短时不把一个字切成两半
+    for name in [_][]const u8{ "买牛奶", "read", "cafe\u{301}", "ＡＢ" } { io.println($"|{name:<8}|{name:>8}|{name:.4}|"); }
+    const fixed = $"|{"水电":^8}|";
+    io.println(fixed);
 }

@@ -103,6 +103,60 @@ fn feed(b: *Body, l: *hir.Local, xs: []const *hir.Expr) void {
     }
 }
 
+/// 交给好几个线程同时用的区（S121）：Arena 不加锁，两个线程一起要内存会切到同一段。看得准的两种——循环里起线程、起任务，
+/// 循环外面那块区当参数、当捕获交过去；parallel_for 的 lambda 里用外面那块区。一个线程拿着自己的一块区不管
+pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
+    const w = b.x.c.w;
+    if (!w.prog.units.items[func.unit].prefix.starts_with("std.thread")) return;
+    const all_at_once = func.decl.name.starts_with("parallel_");
+    if (!all_at_once and (!func.runs_later or b.binding or b.loops.items.len == 0)) return;
+    const outside: u32 = if (all_at_once) 0xffff_ffff else b.loops.items[^1].outside;
+    if (!all_at_once and func.owner != null and args.len != 0) { // 组是这一轮的：这一轮就等完，没有同时
+        if (local_of(b, if (args[0].data is .addr_of x) x else args[0])) |g| { if (g.depth > outside) return; }
+    }
+    for e in args {
+        if (e.ty == mem_allocator(w)) continue; // spawn 自己要内存的那个：在这边用，不交过去
+        const l = region_in(b, e, outside) ?? continue;
+        const each = if (all_at_once) "the threads this runs on" else "every thread this loop starts";
+        warn(
+            b, "S121", at,
+            $"'{l.name}' is one arena's memory handed to {each}, and an Arena has no lock (two of them allocating at once get the same bytes): make one per thread, 'var own = mem.Arena.init(heap.gpa());' inside, or hand over 'heap.gpa()'"
+        );
+        return;
+    }
+}
+
+// e 里（.{ a, x } 的一项、lambda 捕获的）声明在第 outside 层以外的区：给拿着它的那个局部变量
+fn region_in(b: *Body, e: *hir.Expr, outside: u32) ?*hir.Local {
+    switch (e.data) {
+        .cast => |c| return region_in(b, c.value, outside),
+        .stmt_expr => |x| return if (x.value) |v| region_in(b, v, outside) else null,
+        .struct_init => |xs| {
+            for x in xs {
+                if (x.data != .struct_init and x.ty != mem_allocator(b.x.c.w)) continue;
+                if (region_in(b, x, outside)) |l| return l;
+            }
+            return null;
+        },
+        .make_closure => |m| {
+            for l in m.func.captured {
+                if (l.depth <= outside and (l.arena or region_type(b.x.c.w, l.ty))) return l;
+            }
+            return null;
+        },
+        .call => |c| { // arena.allocator() 直接写在里面
+            if (!c.callee.arena or c.args.len == 0) return null;
+            const l = local_of(b, if (c.args[0].data is .addr_of x) x else c.args[0]) ?? return null;
+            return if (l.depth <= outside) l else null;
+        },
+        else => {
+            if (!from_arena(b, e)) return null;
+            const l = local_of(b, e) ?? return null;
+            return if (l.depth <= outside) l else null;
+        }
+    }
+}
+
 /// 有 deinit 的局部变量没放也不要紧：内存全在区里，也只有内存要放
 pub fn in_region(b: *Body, l: *const hir.Local) bool {
     return l.fed_arena and !l.fed_other and only_memory(b.x.c.w, l.ty);

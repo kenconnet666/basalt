@@ -301,6 +301,11 @@ pub fn std_package_hint(self: *Program, path: []const []const u8, inside: *[]con
     }
     inside.* = "";
     if (near.found()) |x| return fmt.alloc_print(a, $"{plain}; did you mean 'std.{x}'?");
+    if (path.len > 2) { // std.encoding.json：前面那段是别的语言的，最后那段在这里是谁的模块
+        var other: []const u8 = "";
+        const last = std_package_hint(self, &.{ path[0], path[^1] }, &other);
+        if (other.len != 0) return last;
+    }
     return plain;
 }
 

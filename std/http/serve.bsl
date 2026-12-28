@@ -31,7 +31,7 @@ pub const ServeOptions = struct {
 };
 
 /// 听着，一直跑到出错（地址被占着：error.address_in_use）
-@also_called("listen", "listen_and_serve", "create_server", "start_server")
+@also_called("listen", "listen_and_serve", "create_server", "start_server", "run", "start")
 pub fn serve(opts: ServeOptions, handle: Fn(*Request) !void) !void {
     const a = mem.c_allocator();
     var ev = try io.Evented.init(a, .{});

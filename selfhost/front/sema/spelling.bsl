@@ -291,6 +291,57 @@ pub fn no_member(
     lacks(b, code, span, fmt.alloc_print(b.al(), message), t0, name, on_type);
 }
 
+// 同一个文件夹里别的类型有这个方法（response.json(v)：是 Request.respond_json）：名字一样、登记过别的语言里叫这个的，
+// 或者名字是它的一段（respond_json 的 json）。至多说两个
+fn on_neighbor(b: *Body, of: *const types.Named, name: []const u8) []const u8 {
+    const units = b.x.c.w.prog.units.items;
+    if (of.unit >= units.len or name.len < 3) return "";
+    var out: []const u8 = "";
+    var many: usize = 0;
+    const whole = [1]u32{of.unit};
+    for group in [_][]const u32{ &whole, units[of.unit].siblings.items } {
+        for u in group {
+            for decl in units[u].module.decls {
+                if (decl.data is .fn_decl d) { // server.run()：是模块的函数 serve(…)
+                    if (many == 2 or !d.is_pub or !(d.name == name or called(d.attrs, name))) continue;
+                    many += 1;
+                    out = fmt.alloc_print(b.al(), $"{out}{if (many == 1) "'" else ", '"}{d.name}(…)'");
+                    continue;
+                }
+                if (decl.data != .var_decl) continue;
+                const v = decl.data.var_decl;
+                const value = v.value ?? continue;
+                if (!v.is_pub or v.name == of.display or value.data != .container_type) continue;
+                for n in value.data.container_type.decls {
+                    if (n.data != .fn_decl or many == 2) continue;
+                    const d = n.data.fn_decl;
+                    if (!d.is_pub or !ast.receives(d, v.name)) continue;
+                    if (d.name != name
+                            and !called(d.attrs, name)
+                            and !d.name.ends_with(fmt.alloc_print(b.al(), $"_{name}")))
+                        continue;
+                    many += 1;
+                    out = fmt.alloc_print(b.al(), $"{out}{if (many == 1) "'" else ", '"}{v.name}.{d.name}'");
+                }
+            }
+        }
+    }
+    return if (many == 0) "" else fmt.alloc_print(b.al(), $"; what's next to it in the same folder: {out}");
+}
+
+// 名字在里面一层的结构体里（response.status 是 response.head.status）：给装着它的那个字段；没有、不止一个的是空的
+fn field_inside(t: *const Type, name: []const u8) []const u8 {
+    if (t.data != .struct_) return "";
+    var in: []const u8 = "";
+    for f in t.data.struct_.fields.items {
+        const of = if (f.ty.data == .pointer and !f.ty.data.pointer.many) f.ty.data.pointer.elem else f.ty;
+        if (of.data != .struct_ or of.data.struct_.field_index(name) == null) continue;
+        if (in.len != 0) return "";
+        in = f.name;
+    }
+    return in;
+}
+
 // 一个结构体的字段：'left', 'right'；没有、多于八个的是空的
 fn field_names(b: *Body, t: *const Type) []const u8 {
     if (t.data != .struct_) return "";
@@ -319,12 +370,18 @@ fn lacks(
         }
     }
     const like = of_member(b.x.c, t0, name, on_type);
-    // 没有名字像的：字段少的（自己写的小结构体）把有的列出来
-    const own = if (like.len == 0 and d == null and !on_type and message.contains(" has no field ")) field_names(b, t)
-        else "";
+    // 没有名字像的：字段少的（自己写的小结构体）把有的列出来；方法在旁边那个类型上的，说在谁那里
+    var more: []const u8 = "";
+    if (like.len == 0 and d == null and !on_type) {
+        if (message.contains(" has no field ")) {
+            const own = field_names(b, t);
+            const inner = field_inside(t, name);
+            if (inner.len != 0) more = fmt.alloc_print(b.al(), $": it's in '{inner}', '.{inner}.{name}'")
+            else if (own.len != 0) more = fmt.alloc_print(b.al(), $": it has {own}");
+        } else if (nd) |x| more = on_neighbor(b, x, name);
+    }
     report(
-        b.x.c, code, b.at(span), if (own.len == 0) message else fmt.alloc_print(b.al(), $"{message}: it has {own}"),
-        name, like
+        b.x.c, code, b.at(span), if (more.len == 0) message else fmt.alloc_print(b.al(), $"{message}{more}"), name, like
     );
     if (d) |x| declared_note(b, x, nd.!.unit);
 }
