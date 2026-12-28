@@ -61,6 +61,11 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         if (how.starts_with("chains start")
                 or how.starts_with("it's in std.core.seq") and c.args.len == 1 and c.args[0].data == .lambda)
             chain_from(b, &f, "seq.items(");
+        if (how.starts_with("it's a function of std.core.seq") and c.args.len == 1) { // xs.chunks(3) → seq.chunks(xs, 3)
+            const own = if (f.name in .{ "chunks", "chunked" }) "chunks" else "windows";
+            const new = fmt.alloc_print(b.al(), $"seq.{own}({n_text(b, f.base.span)}, {n_text(b, c.args[0].span)})");
+            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+        }
         if (indexed(b, n, &f, c.args, how)) |x| fix(b, fmt.alloc_print(b.al(), $"write '{x.1}'"), x.0, x.1);
         if (how.starts_with("math on a number") and builtin_named(f.name) != null) { // x.pow(2) → #pow(x, 2)
             const rest = if (c.args.len == 0) ""

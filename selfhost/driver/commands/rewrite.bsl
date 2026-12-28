@@ -709,8 +709,10 @@ test "basalt fix --guesses：给模块里的 const 赋值、for 少了数下标�
     defer io.blocking().delete_tree(al, dir) catch {};
     const file = fmt.alloc_print(al, $"{dir}/app.bsl");
     try io.write_file(io.blocking(), file, before);
-    try #expect(fix_cmd(a, &.{file}) == 0); // 都是猜的（k 也可能是一张表的键）：平时不套用
-    try #expect((try io.read_file(io.blocking(), al, file)) == before);
+    // 平时只套确定的：xs 是一串，另一个名字只会是下标。别的都是猜的
+    const sure = before.replace(al, "for k, x in xs {", "for k, x in [0..), xs {")
+        .replace(al, "for x, at in xs {", "for x, at in xs, [0..) {");
+    try #expect(fix_cmd(a, &.{file}) == 0 and (try io.read_file(io.blocking(), al, file)) == sure);
     // .size 先补成 .{}，它缺的字段下一遍才报：套两遍
     try #expect(fix_cmd(a, &.{ "--guesses", file }) == 0 and fix_cmd(a, &.{ "--guesses", file }) == 0);
     try #expect((try io.read_file(io.blocking(), al, file)) == after);

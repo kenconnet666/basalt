@@ -1848,6 +1848,10 @@ const written_otherwise = [_]Otherwise{
         },
         .how = "chains start from 'seq.items(xs)': 'seq.items(xs).filter(…).map(…)' (import std.core.seq)"
     },
+    .{
+        .on = .seq, .names = &.{ "chunks", "chunked", "windows", "sliding" },
+        .how = "it's a function of std.core.seq: 'seq.chunks(xs, 3)' (pieces of three), 'seq.windows(xs, 2)' (each one with the next)"
+    },
     .{ .on = .seq, .names = &.{ "first", "front", "head" }, .how = "the first one is 'xs[0]'" },
     .{ .on = .seq, .names = &.{ "last", "back" }, .how = "the last one is 'xs[^1]'" },
     .{

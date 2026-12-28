@@ -544,6 +544,7 @@ fn on_hash(site: *const Site) *hir.Expr {
             b, "S002", args[0].span,
             $"'#hash' can't hash {tname(b, x.ty)} (give it a 'hash' method or '@derive(.hash)')"
         );
+        if (x.ty.data == .struct_) derive_fix(b, x.ty, ".hash"); // HashMap 的键：相等的那条另报
         return error_expr(b, s);
     }
     return with_pre(b, pre, h, s);

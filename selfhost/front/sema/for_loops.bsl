@@ -166,6 +166,12 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
         if (path_type(b, f.operands[0])) |t| { if (is_err(t)) return; }
     }
     const hint = two_for_one(b, f);
+    // 知道是一串（一项也不是两个值）的：另一个只会是下标。模块里的常量要试查才知道类型，得在报之前（试查完“刚报的那条”就没了）
+    const seen: ?*Type = if (hint.starts_with(": an index")) path_type(
+        b, f.operands[0]
+    ) ?? glimpse_type(b, f.operands[0])
+        else null;
+    const list = if (seen) |t| t.data in .{ .array, .slice } else false;
     rep(
         b, "S010", n.span,
         $"for has {f.operands.len} sequence{if (f.operands.len == 1) "" else "s"} but {f.captures.len} captures{hint}"
@@ -193,12 +199,12 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
     if (index_first) {
         const title = "count the index with a sequence before it: '[0..), …'";
         const at = b.at(.{ .begin = op.span.begin, .end = op.span.begin });
-        // k 也可能是一张表的键（类型认不出来的）：是猜的；叫 i、idx 的只会是下标
-        if (first == "k") b.x.c.guess(title, at, "[0..), ") else b.x.c.fix(title, at, "[0..), ");
+        // k 也可能是一张表的键（类型认不出来的）：是猜的；知道是一串的、叫 i、idx 的只会是下标
+        if (first == "k" and !list) b.x.c.guess(title, at, "[0..), ") else b.x.c.fix(title, at, "[0..), ");
     } else {
         const title = "count the index with a second sequence: '…, [0..)'";
         const at = b.at(.{ .begin = op.span.end, .end = op.span.end });
-        if (f.captures[1].name in .{ "i", "j", "n", "no", "num", "idx", "ix", "index", "line_no" })
+        if (list or f.captures[1].name in .{ "i", "j", "n", "no", "num", "idx", "ix", "index", "line_no" })
             b.x.c.fix(title, at, ", [0..)")
         else b.x.c.guess(title, at, ", [0..)");
     }

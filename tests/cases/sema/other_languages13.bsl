@@ -27,7 +27,7 @@ fn swap() void {
     var a: i32 = 1;
     var b: i32 = 2;
     _ = b;
-    a, b = b, a; // #error(P001): one assignment sets one name: there's no 'a, b = b, a' (swap through a third, 'const t = a; a = b; b = t;')
+    a, b = b, a; // #error(P001): several names are set at once in braces: '.{ a, b } = .{ b, a };'
 }
 
 fn two() void {

@@ -163,12 +163,14 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         return "a conversion is written after the value: 'x as i32'";
     if (what == "';'" and p.comment_ends_line())
         return "expected ';' before the comment: '//' starts a comment here (dividing whole numbers is '/')";
+    if (what == "']'" and k == .kw_for) // [x * x for x in xs if x > 2]
+        return "a list isn't built with a 'for' inside brackets: 'seq.items(xs).filter(|x| => x > 2).map(|x| => x * x).collect(a)' (import std.core.seq), or push in a loop";
     if (what == "';'" and k == .comma) { // a, b = b, a;、const a = 1, b = 2;
         const first = p.kind_at(p.stmt_from);
         if (first == .kw_const or first == .kw_var)
             return "each name gets its own declaration: 'const a = 1; const b = 2;'";
         if (first == .identifier)
-            return "one assignment sets one name: there's no 'a, b = b, a' (swap through a third, 'const t = a; a = b; b = t;')";
+            return "several names are set at once in braces: '.{ a, b } = .{ b, a };'";
     }
     if (what == "an expression") {
         if (k == .gt and before == .shr and p.glued(p.pos - 1))
@@ -234,6 +236,8 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         return "C's 'unsigned int', 'long long' and the like are sized types here: u8, u16, u32, u64, i8, i16, i32, i64 (usize for a size)";
     if (k == .dot3)
         return "nothing is spread with '...' here: a tuple's elements become the arguments with '#call(f, args)'; a function that takes any number of them takes a slice, 'xs: []const T', and is given '&.{ a, b }'";
+    if (word == "yield")
+        return no_yield;
     if (word == "throw" or word == "raise")
         return "there's no 'throw' here: an error is returned, 'return error.name;'";
     if (word == "new")
@@ -266,6 +270,7 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
     if (extern_type(p, what)) return p.written(.{ .begin = p.cur_span().begin, .end = p.span_of(p.pos + 1).begin }, "");
     if (typeless_var(p, what)) return p.written(.{ .begin = before.end, .end = before.end }, ":");
     if (p.cur() == .lt and what == "'('") return generic_header(p);
+    if (what == "';'" and p.cur() == .comma) return several_at_once(p);
     if (p.cur() == .lt and what != "'('" and angle_close(p) != 0) {
         // List<i32>、Map<K, List<V>>：尖括号都换成圆括号（里面只有类型的记号）
         const close = angle_close(p);
@@ -850,6 +855,13 @@ pub fn foreign_decl(p: *Parser, start: usize) ?*Node {
     if (p.peek(1) == .identifier
             and (p.peek(2) == .eq or p.peek(2) == .colon or p.peek(2) == .semicolon)) {
         const word = p.cur_text();
+        if (word == "yield") { // yield i;：不是“类型 名字;”
+            p.error_at(p.cur_span(), no_yield);
+            _ = p.advance();
+            const value = p.expr(0);
+            _ = p.expect(.semicolon);
+            return value;
+        }
         var keyword = false;
         for w in ([_][]const u8{ "let", "val", "auto", "final", "mut", "local", "dim" }) {
             keyword = keyword or word == w;
@@ -1141,6 +1153,35 @@ pub fn foreign_const(p: *Parser) *Node {
         fix
     );
     return p.make(p.since(start), .error_node);
+}
+
+const no_yield =
+    "there's no 'yield': values given one at a time come from a struct with 'pub fn next(self: *Self) ?T' (a 'for' loops over it), or go to a callback, 'fn each(f: Fn(T) void) void'";
+
+// a, b = b, a + b;（Python、Go、Lua）→ .{ a, b } = .{ b, a + b };。两边的个数对不上、带声明的是 null
+fn several_at_once(p: *Parser) ?Fix {
+    const from = p.stmt_from;
+    if (p.kind_at(from) != .identifier) return null;
+    var depth: i32 = 0;
+    var eq: usize = 0;
+    var left: usize = 1;
+    var right: usize = 1;
+    var i = from;
+    while (true) : (i += 1) {
+        const k = p.kind_at(i);
+        if (k == .eof or k == .l_brace or k == .r_brace) return null;
+        if (k in .{ .l_paren, .l_bracket }) depth += 1;
+        if (k in .{ .r_paren, .r_bracket }) depth -= 1;
+        if (depth != 0) continue;
+        if (k == .semicolon) break;
+        if (k == .comma) { if (eq == 0) left += 1 else right += 1; }
+        if (k == .eq) { if (eq != 0) return null; eq = i; }
+    }
+    if (eq == 0 or left != right) return null;
+    const text = fmt.alloc_print(
+        p.a, $".{{ {p.cut(p.t[from].begin, p.t[eq - 1].end)} }} = .{{ {p.cut(p.t[eq + 1].begin, p.t[i - 1].end)} }}"
+    );
+    return p.written(.{ .begin = p.t[from].begin, .end = p.t[i - 1].end }, text);
 }
 
 // 别的语言里人人都写的约束（Rust 的 trait、Java 和 C# 的接口）：这里不用写，用到时才查

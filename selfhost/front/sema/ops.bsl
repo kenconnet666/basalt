@@ -227,15 +227,16 @@ fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) 
     return mk(b, sig.ret, span, .{ .call = .{ .callee = f, .args = xs } });
 }
 
-// 自己包里的类型：声明上面加一行 @derive(.eq)，已经有 @derive 的并进去
-fn derive_fix(b: *Body, t: *Type, what: []const u8) void {
+/// 自己包里的类型：声明上面加一行 @derive(.eq)，已经有 @derive 的并进去
+pub fn derive_fix(b: *Body, t: *Type, what: []const u8) void {
     const nd = t.named() ?? return;
     const units = b.x.c.w.prog.units.items;
     if (nd.env != null
             or nd.unit >= units.len
             or units[nd.unit].is_c
-            or units[nd.unit].package != units[b.x.c.unit].package)
-        return;
+            or units[nd.unit].lazy
+            or units[nd.unit].prefix.starts_with("std"))
+        return; // 用户自己包里的才改；报的地方可以在 std 的实例里（HashMap 要键能散列）
     const title = fmt.alloc_print(b.al(), $"add '@derive({what})' to {nd.display}");
     const text = units[nd.unit].text;
     for a in nd.attrs {
