@@ -430,7 +430,12 @@ pub const Date = struct {
         return (self.to_days() - Date{ .year = self.year, .month = 1, .day = 1 }.to_days() + 1) as u16;
     }
 
-    @also_called("today", "now")
+    /// 今天（本地的日期，时区照系统的）
+    @also_called("now")
+    pub fn today() Date {
+        return DateTime.now_local().date();
+    }
+
     pub fn today_utc() Date {
         return Date.from_days(floor_div(unix_now(), 86400));
     }

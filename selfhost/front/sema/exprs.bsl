@@ -3480,13 +3480,29 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     if (its_items(b, e, to) != null)
         b.x.c.fix("write '.items'", .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end }, ".items");
     first_item_fix(b, e, to);
-    number_fix(b, e, to);
+    if (random_of(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new)
+    else number_fix(b, e, to);
     if (e.ty.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) {
         const new = fmt.alloc_print(b.al(), $"#splat({text_of(b, e)})");
         b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     }
     if (as_function(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     return mk_at(b, b.tt().error_t, e.span, .undef);
+}
+
+// 要窄的整数、给了 rng.next()、rng.below(n)（u64）：直接要那种类型的。写成 as u32 过得了检查，跑起来几乎每次都放不下
+fn random_of(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
+    if (e.data != .call or !to.is_int()) return null;
+    const f = e.data.call.callee;
+    if (b.x.c.w.prog.units.items[f.unit].prefix != "std.core.math.random") return null;
+    const text = text_of(b, e);
+    const cut = text.last_index_of(fmt.alloc_print(b.al(), $".{f.decl.name}(")) ?? return null;
+    const args = text[cut + f.decl.name.len + 2 .. text.len - 1];
+    return switch (f.decl.name) {
+        "next" => fmt.alloc_print(b.al(), $"{text[0..cut]}.int({tname(b, to)})"),
+        "below" => fmt.alloc_print(b.al(), $"{text[0..cut]}.range({tname(b, to)}, 0, {args})"),
+        else => null
+    };
 }
 
 // 要切片、给了 List（有 items 字段、正好是那种切片）：怎么写
@@ -3693,6 +3709,7 @@ fn zero_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
 // 刚报的那条挂上“写成 .red”、“写成 'a'”的改法
 fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     zero_check_fix(b, e, to);
+    if (random_of(b, e, to) != null) return; // 有更准的改法
     if (e.ty.is_int() and to.is_int() and !e.ty.is_untyped() and b.x.c.span_text(e.span).len != 0) {
         const new = fmt.alloc_print(b.al(), $"{zig.operand(b.al(), b.x.c.span_text(e.span))} as {tname(b, to)}");
         b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new); // 装不装得下由人看
@@ -3739,6 +3756,10 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (its_items(b, e, to)) |how| return how;
     if (member_as_text(e, to)) |name|
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
+    if (random_of(b, e, to)) |new|
+        return fmt.alloc_print(
+            b.al(), $" (a random {tname(b, to)} is '{new}': 'as' panics on the ones that don't fit)"
+        );
     if (from.is_int() and to.is_int()) return " (narrowing or changing the sign needs 'as')";
     if (from.is_int() and to.is_float()) if (before_division(b, e)) |end|
         return fmt.alloc_print(
@@ -3754,6 +3775,9 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             $" (a slice whose length is known is copied into an array with '.*': 'xs[0..{to.data.array.len}].*')"
         );
     const text = b.x.c.span_text(e.span);
+    // vars.get(n) ?? error.unknown：算到一半要放弃，是 return
+    if (from.data == .error_set and text.starts_with("error.") and to.data != .error_union)
+        return fmt.alloc_print(b.al(), $" (to give up with that error from here, write 'return {text}')");
     // 要接口的值、给了满足它的东西：转成接口值要显式写 as，而且是从指针转（接口值指着那个东西，不存一份）；不满足的说差在哪
     if (to.data == .interface_) {
         const it = to.data.interface_;

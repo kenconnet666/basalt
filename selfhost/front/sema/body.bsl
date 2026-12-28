@@ -885,11 +885,12 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     warn_release_hints(b);
     for l in b.owned.items {
         if (!l.used or l.released or regions.in_region(b, l)) continue;
+        const handed = method_of(b.x.c.w, l.ty, "to_owned_slice") != null; // 列表：里面的东西交得出去
         b.x.c.warn(
             "S106", l.span,
             fmt.alloc_print(
                 b.al(),
-                $"'{l.name}' has a 'deinit' but is never released: call '{l.name}.deinit(…)' on every exit, or hand it over"
+                $"'{l.name}' has a 'deinit' but is never released: call '{l.name}.deinit(…)' on every exit, or hand it over{if (handed) fmt.alloc_print(b.al(), $" ('{l.name}.to_owned_slice()' hands over what's in it)") else ""}"
             )
         );
     }

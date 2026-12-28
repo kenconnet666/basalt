@@ -788,7 +788,14 @@ pub fn lone_error(p: *Parser, start: usize) *Node {
         p.skip_group(); // error{ a, b }：错误随写随有。后面接着 !T 的由 no_error_set 说
         if (p.cur() != .bang) {
             const drop = drop_declaration(p, start);
-            p.remark(p.since(start), gone, drop);
+            const whole = p.since(start);
+            // fn fail(…) error{ syntax }：只给错误的函数，返回类型就是 anyerror
+            if (start > 0 and p.t[start - 1].kind == .eq) p.remark(whole, gone, drop)
+            else p.remark(
+                whole,
+                "error sets are gone: the type of an error is 'anyerror'; what may fail and gives a T otherwise is '!T'",
+                p.written(whole, "anyerror")
+            );
             if (drop != null) error_set_uses(p, p.text(start - 2));
         }
         return any;

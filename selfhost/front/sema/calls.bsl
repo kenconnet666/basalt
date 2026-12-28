@@ -463,6 +463,14 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 b, "S012", f.name_span,
                 $"{tname(b, t)} has no function '{f.name}': it's a function of its module, '{own}(…)'"
             );
+        } else if (t.data == .enum_ and c.args.len == 0
+                and f.name in .{ "values", "all", "iter", "members", "variants", "entries", "items", "get_values" }) {
+            const new = fmt.alloc_print(b.al(), $"enum_values({b.x.c.span_text(b.at(f.base.span))})");
+            rep(
+                b, "S012", f.name_span,
+                $"{tname(b, t)} has no function '{f.name}': its members, in order, are '{new}' (import std.core.collections.{{enum_values}})"
+            );
+            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         } else if (f.name in .{ "init", "new", "create" } and needed_fields(b, t).len != 0) {
             // Client.init(a)：没有造它的函数，照字段写
             rep(
@@ -1748,14 +1756,30 @@ pub fn fn_instance(
             if (odd) |x| {
                 if (literal == null and wanted.len != 0) { // destroy(a, x.*)：要 *$T，给的是 Clip
                     const one = f.name == "free" and x.ty.data == .pointer and !x.ty.data.pointer.many;
+                    // free(a, xs)，xs 是列表：它占的多半比 .items 长，照 .items 放大小就不对——自己放
+                    const drop = if (f.name == "free") method_of(b.x.c.w, x.ty, "deinit") else null;
+                    const wrote: Fn(*const hir.Expr) []const u8 = |e| => n_text(b, .{
+                        .begin = e.span.begin,
+                        .end = e.span.end
+                    });
+                    const with = if (drop) |d| (if (d.decl.params.len > 1) (if (checked[0]) |c| wrote(c) else "a")
+                        else "")
+                        else "";
+                    const gives_back = if (drop == null) "" else fmt.alloc_print(a, $"{wrote(x)}.deinit({with})");
                     const hint = if (wanted.starts_with("*") and x.ty.data != .pointer) "; pass its address, with '&'"
                         else if (one) ": one object made by 'mem.new' or 'mem.create' goes back with 'mem.destroy(a, p)'"
+                        else if (gives_back.len != 0) fmt.alloc_print(
+                            a, $": it gives its memory back itself, '{gives_back}'"
+                        )
                         else if (wanted.starts_with("[]") and elements_field(x.ty) != null)
                         fmt.alloc_print(a, $"; pass its '.{elements_field(x.ty).!}'")
                         else "";
                     rep(
                         b, "S002", .{ .begin = x.span.begin, .end = x.span.end },
                         $"'{f.name}' takes {wanted} for '{who}', found {tname(b, x.ty)}{hint}"
+                    );
+                    if (gives_back.len != 0 and n_text(b, at).starts_with("mem.free(")) b.x.c.fix(
+                        fmt.alloc_print(a, $"write '{gives_back}'"), b.at(at), gives_back
                     );
                     if (one) if (n_text(b, at).index_of("free")) |k| {
                         const from = at.begin + k as u32;

@@ -149,6 +149,19 @@ pub const BitIter = struct {
     }
 };
 
+/// 枚举 E 的全部成员，按声明的顺序：for k in enum_values(Kind) { … }
+@also_called("values", "enum_members", "all_values", "get_values", "variants")
+pub fn enum_values(E: type) []const E {
+    const all = comptime every(E);
+    return &all;
+}
+
+fn every(E: type) [#fields(E).len]E {
+    var out: [#fields(E).len]E = undefined;
+    for f, i in #fields(E), [0..) { out[i] = #field(E, f.name); }
+    return out;
+}
+
 /// 枚举 E 的成员的集合：值，改动都给一个新的（with）或者原地改（set）
 pub fn EnumSet(E: type) type {
     const members = #fields(E);
@@ -240,6 +253,14 @@ pub fn EnumIter(E: type) type {
             return null;
         }
     };
+}
+
+test "enum_values：全部成员，按声明的顺序；是运行时的普通切片" {
+    const Kind = enum(u8) { food = 3, home = 1, fun = 9 };
+    try #expect(enum_values(Kind).len == 3);
+    var sum: u32 = 0;
+    for k, i in enum_values(Kind), [0..) { sum += (k as u32) * (i as u32 + 1); }
+    try #expect(sum == 3 + 2 + 27);
 }
 
 test "EnumSet：值不挨着的也行；加、去、并、交、子集；按声明的次序给" {

@@ -181,6 +181,12 @@ fn name_of(prefix: []const u8) []const u8 {
     return prefix[if (prefix.last_index_of(".")) |i| i + 1 else 0..];
 }
 
+// 返回类型写着 type 的函数（NumberField(T)）：当类型用时差的是括号里的参数
+fn makes_type(decl: ?*const ast.Node) bool {
+    const d = if (decl) |x| (if (x.data is .fn_decl f) f else return false) else return false;
+    return is_type_kw(d.ret);
+}
+
 // m 是文件夹的 index.bsl、要的 name 它没导出，可是文件夹里正有这个文件 / 子文件夹（别的包只看得见 index.bsl 导出的）：说它在、
 // 没导出；包最上面的 index.bsl 把它转出了的话，说从哪 import（std.core.collections.slice → std.core.slice）。
 // name 是 index：文件夹的 index.bsl 就是文件夹自己
@@ -1196,7 +1202,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     return s.ty ?? x.error_t();
                 },
                 .alias => return x.error_t(), // 指不到的 import（报过了）
-                .ctor => report(
+                .ctor, .fn_ => if (s.kind == .fn_ and !makes_type(s.decl)) report(
+                    x, "S018", n.span, $"'{name}' is not a type"
+                )
+                else report(
                     x, "S026", n.span,
                     $"'{name}' is generic: give its parameters, '{spelling.with_params(x.c, name, s.decl)}'"
                 ),
@@ -1420,7 +1429,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
                 return t;
             }
         }
-        if (s.kind == .ctor) {
+        if (s.kind == .ctor or s.kind == .fn_ and makes_type(s.decl)) {
             report(
                 x, "S026", n.span,
                 $"'{name}' is generic: give its parameters, '{spelling.with_params(x.c, name, s.decl)}'"

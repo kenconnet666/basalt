@@ -18,6 +18,7 @@ const Chunk = struct {
 };
 
 const first_chunk: usize = 4096;
+const in_use: u32 = 0x7573_6564; // Arena.busy
 // 再大就不翻倍了：最后一块平均空着一半，翻倍的话几百 MB 的 arena 要多占几百 MB（申请了就算进程的，哪怕一个字节没写；
 // 2026-12-21 编译器的语言服务量的：用了 383 MB、占着 734 MB）。4 MB 一块时块的开销看不见
 const max_chunk: usize = 4 << 20;
@@ -27,7 +28,7 @@ pub const Arena = struct {
     backing: Allocator,
     chunks: ?*Chunk = null,
     end: usize = 0, // 最新那块用到哪（从块的开头算，含头）
-    busy: bool = false, // 调试版：正在切一段出来（enter）
+    busy: u32 = 0, // 调试版：正在切一段出来时是 in_use（enter）
 
     pub fn init(backing: Allocator) Arena {
         return .{ .backing };
@@ -83,16 +84,21 @@ pub const Arena = struct {
     }
 
     // 调试版：正在切的时候又有人来要，就是两个线程在同时用——当场停下来说。不说的话两份数据叠在同一段上，崩在不相干的地方。
-    // 不加锁、不保证每次都抓得到（刚好错开就没抓到，也没坏）；看得出来的，编译时已经警告过了（S121）
+    // 不加锁、不保证每次都抓得到（刚好错开就没抓到，也没坏）；看得出来的，编译时已经警告过了（S121）。
+    // 读到的既不是闲着也不是在用，就是这里早不是那块 Arena 了：allocator() 给的是指着它的接口值，它跟着外面的结构体被搬走
+    // （按值返回、放进列表）或者放掉了，手里还拿着旧地址（2026-12-27：界面库的字体这样悄悄用了很久）
     fn enter(self: *Arena) void {
         if (builtin.mode != .debug) return;
-        if (#atomic_load(&self.busy, .relaxed))
+        const now = #atomic_load(&self.busy, .relaxed);
+        if (now == in_use)
             #panic("two threads are allocating from one mem.Arena at the same time: an Arena has no lock, give each thread its own");
-        #atomic_store(&self.busy, true, .relaxed);
+        if (now != 0)
+            #panic("there's no mem.Arena here any more: it was moved (returned by value, put in a list) or freed after 'allocator()' was handed out");
+        #atomic_store(&self.busy, in_use, .relaxed);
     }
 
     fn leave(self: *Arena) void {
-        if (builtin.mode == .debug) #atomic_store(&self.busy, false, .relaxed);
+        if (builtin.mode == .debug) #atomic_store(&self.busy, 0, .relaxed);
     }
 
     fn take(self: *Arena, size: usize, align: usize) ?[*]u8 {

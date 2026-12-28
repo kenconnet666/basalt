@@ -16,7 +16,7 @@ pub fn main() !void {
     try io.blocking().unlink("a"); // #error(S012): Io has no method 'unlink'; did you mean 'delete'?
     try fs.copy(io.blocking(), "a", "b"); // #error(S012): module 'fs' has no 'copy'; did you mean 'copy_file'?
     fs.append("a", "b"); // #error(S012): writing at the end is a way of opening
-    const day = time.today(); // #error(S012): module 'time' has no 'today': it's a function of Date: 'time.Date.today_utc(…)'
+    const day = time.today(); // #error(S012): module 'time' has no 'today': it's a function of Date: 'time.Date.today(…)'
     const at = time.strptime("2026-12-27"); // #error(S012): it's a function of DateTime: 'time.DateTime.parse(…)'
     const me = process.getpid(); // #error(S012): module 'process' has no 'getpid'; did you mean 'id'?
     http.listen(8080, page); // #error(S012): module 'http' has no 'listen'; did you mean 'serve'?

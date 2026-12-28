@@ -1361,6 +1361,10 @@ const written_otherwise = [_]Otherwise{
         .how = "math on a number is a builtin, written with '#': '#floor(x)', '#abs(x)', '#pow(x, 2)'"
     },
     .{
+        .on = .number, .names = &.{ "mod", "fmod", "rem", "modulo", "remainder", "rem_euclid" },
+        .how = "the remainder of integers is written 'a % b', of floats 'a.wrap(b)' (in [0, b))"
+    },
+    .{
         .on = .number, .names = &.{ "compare", "cmp", "compare_to", "order", "partial_cmp", "total_cmp", "less_than" },
         .how = "numbers are compared with '<' and '=='; a sort by two things is written 'if (x.a != y.a) x.a < y.a else x.b < y.b'"
     },
@@ -1485,6 +1489,10 @@ const builtins_elsewhere = [_]Otherwise{
     },
     .{ .on = .any, .names = &.{"this"}, .how = "the type being declared is 'Self'" },
     .{
+        .on = .any, .names = &.{ "values", "enum_values", "members", "enum_fields", "variants", "tags" },
+        .how = "every member of an enum, in order, is 'enum_values(E)' (import std.core.collections.{enum_values}): 'for k in enum_values(E) { … }'"
+    },
+    .{
         .on = .any, .names = &.{ "memcpy", "memmove", "memset" },
         .how = "write 'mem.copy(dst, src)' / 'xs.fill(v)' (import std.core.mem)"
     },
@@ -1492,7 +1500,10 @@ const builtins_elsewhere = [_]Otherwise{
         .on = .any, .names = &.{ "add_with_overflow", "sub_with_overflow", "mul_with_overflow" },
         .how = "write '#checked_add(a, b)' / '#checked_sub' / '#checked_mul': null when it overflows ('+%' wraps)"
     },
-    .{ .on = .any, .names = &.{ "mod", "rem" }, .how = "the remainder is written 'a % b'" },
+    .{
+        .on = .any, .names = &.{ "mod", "rem" },
+        .how = "the remainder of integers is written 'a % b', of floats 'a.wrap(b)' (in [0, b))"
+    },
     .{
         .on = .any, .names = &.{ "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "expm1", "log1p", "hypot" },
         .how = "it's a function of std.core.math: 'math.tanh(x)', 'math.expm1(x)', 'math.hypot(x, y)'"

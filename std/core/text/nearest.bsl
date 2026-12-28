@@ -154,18 +154,20 @@ pub const Nearest = struct {
 };
 
 // x、y 一个是另一个去掉开头或结尾的几个词（词之间是下划线）：共同的是开头那段给 true，是结尾那段给 false；不是给 null。
-// 共同的那段（短的那个）要有两个词或者 4 个字以上
+// 共同的那段（短的那个）要有两个词或者 4 个字以上。x 是写的那个
 fn words_apart(x: []const u8, y: []const u8) ?bool {
     const short = if (x.len < y.len) x else y;
     const long = if (x.len < y.len) y else x;
     if (short.len + 2 > long.len or short.len > longest) return null;
     var words: usize = 1;
     for c in short { if (c == '_') words += 1; }
+    const from = long.len - short.len;
+    const last = long[from - 1] == '_' and long[from..] == short;
+    if (last and short.len == 3 and short.ptr == y.ptr) return false; // 前面多写了词（CSS 的 flex-end 是 end）：三个字的也认
     if (short.len < 4 and words < 2) return null;
     if (long[short.len] == '_' and long[0..short.len] == short) return true;
-    const from = long.len - short.len;
-    if (long[from - 1] == '_' and long[from..] == short) return false;
-    return null;
+    if (last) return false;
+    return if (short.ptr == x.ptr and long[0..short.len] == short) true else null; // 写的是简写：align 是 alignment
 }
 
 /// 不管大小写和下划线是不是一个名字（startsWith、starts_with、STARTS_WITH）
@@ -303,4 +305,13 @@ test "最像的名字：只差开头或结尾几个词的排在拼写、别的�
     var glued = Nearest.to("pushing"); // 不在词的边界上断开的不算
     glued.offer("push");
     try #expect(glued.pick() == "");
+}
+
+test "最像的名字：简写的给全称（align 是 alignment）；前面多写了词、剩下三个字的也认（flex_end 是 end）" {
+    var a = Nearest.to("align");
+    for x in [_][]const u8{ "width", "alignment", "title" } { a.offer(x); }
+    try #expect(a.pick() == "alignment");
+    var e = Nearest.to("flex_end");
+    for x in [_][]const u8{ "start", "center", "end" } { e.offer(x); }
+    try #expect(e.pick() == "end");
 }
