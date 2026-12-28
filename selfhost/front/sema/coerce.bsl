@@ -848,6 +848,14 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     }
     switch (to.data) {
         .error_union => |tu| {
+            // !noreturn（只会失败的函数）→ 任意 !T：把那个错误接着往外给（return self.fail(…)）
+            if (from.data == .error_union and from.data.error_union.payload.data == .noreturn)
+                return mk_at(b, to, e.span, .{ .err_wrap_err = mk_at(
+                    b,
+                    b.tt().any_error(),
+                    e.span,
+                    .{ .err_code = e }
+                ) });
             if (from.data == .error_union) { // ![]u8 → ![]const u8：表示一样
                 if (types.can_requalify(from.data.error_union.payload, tu.payload))
                     return cast_to(b, e, to, .error_set);
@@ -1111,6 +1119,27 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     if (tb.data == .slice and array_ptr_of(ta, tb)) {
         x.* = coerce(b, x.*, tb);
         return !is_err(x.*.ty);
+    }
+    // xs == [_]u32{ 1, 2 }：切片和数组（不是它的地址）
+    const side = if (ta.data == .slice) tb else ta;
+    const seen = if (ta.data == .slice) ta else tb;
+    if (seen.data == .slice and side.data == .array and side.data.array.elem == seen.data.slice.elem) {
+        const xs = if (ta.data == .slice) x.* else y.*;
+        const ys = if (ta.data == .slice) y.* else x.*;
+        const how = fmt.alloc_print(b.al(), $"{text_of(b, xs)}.eql(&{text_of(b, ys)})");
+        const both = text_of(b, xs).len != 0 and text_of(b, ys).len != 0;
+        rep(
+            b, "S002", op_span,
+            $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)} (compare what's in them with 'eql', the array by its address: '{if (both) how else "xs.eql(&ys)"}')"
+        );
+        if (both and b.x.c.span_text(b.at(op_span)) in .{ "==", "!=" }) {
+            const new = fmt.alloc_print(b.al(), $"{if (b.x.c.span_text(b.at(op_span)) == "!=") "!" else ""}{how}");
+            b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), .{
+                .unit = x.*.span.unit, .begin = #min(x.*.span.begin, y.*.span.begin),
+                .end = #max(x.*.span.end, y.*.span.end)
+            }, new);
+        }
+        return false;
     }
     // c == "red"：枚举和写成文本的成员名
     const text = if (member_as_text(y.*, ta) != null) y.* else x.*;

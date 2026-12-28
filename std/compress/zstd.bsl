@@ -5,6 +5,7 @@ Decompressor 包在一个 io.Reader 外面、自己也是 io.Reader：一次解�
 窗口最大 128 MiB（同 zstd 命令行默认的上限），再大的报 window_too_large。
 
     const data = try zstd.decompress(a, bytes);
+    const packed = try zstd.compress(a, data, .{ .level = 3 });      // 压缩在 zstd_pack.bsl
 *//
 
 import std.io;
@@ -12,6 +13,7 @@ import std.core.mem;
 import std.core.hash;
 import std.core.collections.{List, RawList};
 import .lz.{copy_match, copy_wild};
+pub import .zstd_pack.{compress, PackOptions}; // 压缩
 
 // 会返回的错误：
 //   error.bad_magic
@@ -24,9 +26,9 @@ import .lz.{copy_match, copy_wild};
 //   error.read_failed
 //   error.out_of_memory
 
-const magic: u32 = 0xfd2fb528;
+pub const magic: u32 = 0xfd2fb528;
 const max_window: u64 = 1 << 27;
-const max_block: usize = 128 * 1024;
+pub const max_block: usize = 128 * 1024;
 
 // ---------------------------------------------------------------- 位
 
@@ -227,30 +229,30 @@ fn fse_rle(t: *Fse, symbol: u8) void {
 }
 
 // 预设的分布（RFC 8878 第 3.1.1.3.2.2 节）
-const ll_default = [36]i16{
+pub const ll_default = [36]i16{
     4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1
 };
-const ml_default = [53]i16{
+pub const ml_default = [53]i16{
     1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1
 };
-const of_default = [29]i16{
+pub const of_default = [29]i16{
     1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1
 };
 
 // 长度码的基数和额外位数
-const ll_base = [36]u32{
+pub const ll_base = [36]u32{
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024,
     2048, 4096, 8192, 16384, 32768, 65536
 };
-const ll_bits = [36]u8{
+pub const ll_bits = [36]u8{
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
 };
-const ml_base = [53]u32{
+pub const ml_base = [53]u32{
     3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
     34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539
 };
-const ml_bits = [53]u8{
+pub const ml_bits = [53]u8{
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3,
     3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
 };

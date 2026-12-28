@@ -17,6 +17,7 @@ import std.io;
 import std.core.collections.{List, RawList};
 import std.core.text.{Nearest, ascii};
 import basalt.syntax.ast;
+import basalt.syntax.lexer.{find_word};
 import .hir;
 import .types;
 import .from_zig;
@@ -307,6 +308,25 @@ fn elsewhere(m: *Checker, at: Span, lead: []const u8, x: *const spelling.Placed)
     if (x.same) m.fix(title, whole, x.write) else m.guess(title, whole, x.write);
 }
 
+// at 是 import x.{a, b} 花括号里的一项：连着逗号删掉的那一段，只有它一项时是整条 import；不是的给 null
+fn in_braces(m: *Checker, at: Span) ?Span {
+    const text = m.w.prog.units.items[at.unit].text;
+    var from = at.begin as usize;
+    var to = at.end as usize;
+    while (from > 0 and text[from - 1] == ' ') from -= 1;
+    while (to < text.len and text[to] == ' ') to += 1;
+    if (from == 0 or to >= text.len or !(text[from - 1] in .{ '{', ',' }) or !(text[to] in .{ '}', ',' })) return null;
+    if (text[to] == ',') { // 后面还有：删到下一项的开头
+        to += 1;
+        while (to < text.len and text[to] == ' ') to += 1;
+        return .{ .unit = at.unit, .begin = at.begin, .end = to as u32 };
+    }
+    if (text[from - 1] == ',') return .{ .unit = at.unit, .begin = (from - 1) as u32, .end = at.end };
+    const line = (text[0..from].last_index_of("import ")) ?? return null;
+    const end = text[to..].index_of("\n") ?? return null;
+    return .{ .unit = at.unit, .begin = line as u32, .end = (to + end + 1) as u32 };
+}
+
 // 别的模块要 m 的 name，没有：说它在哪、这里叫什么，拿得准的给改法。
 // 从最准的说起：专门登记过的、文件夹里真有的，再到内建和别处同名的，最后才是长得像的
 fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
@@ -340,6 +360,15 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         say(fmt.alloc_print(a, $"it's '{own}' (import std.core.num)"));
         const whole = spelling.with_module(m, at, name) ?? return;
         return m.fix(fmt.alloc_print(a, $"write '{own}'"), whole, own);
+    }
+
+    if (m.w.types.builtin(name) != null) { // import std.core.math.{d64}、math.f32
+        say(fmt.alloc_print(
+            a, $"'{name}' is a type of the language, there everywhere: write '{name}', with nothing to import"
+        ));
+        if (in_braces(m, at)) |x| return m.fix("take it out of the import", x, "");
+        const whole = spelling.with_module(m, at, name) ?? return;
+        return m.fix(fmt.alloc_print(a, $"write '{name}'"), whole, name);
     }
 
     const like = spelling.of_export(m, name, false);
@@ -390,6 +419,16 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             return m.err("S012", at, fmt.alloc_print(a, $"{lead}; did you mean '{x}'? {how}").trim_end());
         }
     }
+    // import x.{Session, session}：最像的那个已经在花括号里了，换过去就重了
+    if (like.len != 0) if (in_braces(m, at)) |own| {
+        const text = m.w.prog.units.items[at.unit].text;
+        const from = text[0 .. at.begin as usize].last_index_of("{") ?? 0;
+        const to = at.begin as usize + (text[at.begin as usize ..].index_of("}") ?? 0);
+        if (find_word(text[from..to], like, 0) != null) {
+            m.err("S012", at, fmt.alloc_print(a, $"{lead} (it has '{like}', which is imported here already)"));
+            return m.guess("take it out of the import", own, "");
+        }
+    };
     spelling.report(m, "S012", at, lead, name, like);
 }
 
@@ -1647,10 +1686,10 @@ fn choice_type(x: Ctx, n: *ast.Node) *Type {
         else x.tt().choice(parts.values.items, parts.nullable);
 }
 
-// !T：要么是 T，要么是一个错误
+// !T：要么是 T，要么是一个错误；!noreturn：只会失败的（同 Zig）
 pub fn error_union_of(x: Ctx, base: *Type, span: ast.Span) *Type {
     if (is_error(base)) return base;
-    if (base.data == .noreturn or base.data == .error_union or base.data == .error_set) {
+    if (base.data == .error_union or base.data == .error_set) {
         report(x, "S002", span, $"'!{x.name(base)}' isn't a type: an error union carries a value (or void)");
         return x.error_t();
     }

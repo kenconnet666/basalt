@@ -88,6 +88,9 @@ pub fn compile_time_sig(f: *const Function) bool {
     return false;
 }
 
+/// lambda 里用到的外面一个结构体的字段
+pub const FieldUse = struct { t: *Type, index: u32, at: Span };
+
 pub const Function = struct {
     decl: *ast.FnDecl,
     owner: ?*Type = null, // 方法：所属的类型
@@ -102,6 +105,7 @@ pub const Function = struct {
     iface: ?*InterfaceInfo = null, // 接口默认实现的实例：哪个接口（关联类型按它查）
     bounds: []const Bound = &.{}, // 泛型实例：where 约束的接口（T 自己没有的方法用接口的默认实现）
     udas: []*Expr = &.{}, // 库定义的属性的值（#attr / #attrs 读）
+    outer_fields: RawList(FieldUse) = .{}, // lambda：里面拿外面哪些字段的分配器要过内存（regions.bsl 的 S121）
     is_extern: bool = false,
     is_export: bool = false,
     variadic: bool = false,
@@ -223,8 +227,10 @@ pub const Local = struct {
     depth: u32 = 0, // 声明在第几层 { } 里（函数体是 1，参数是 0）
     // 它里面还存着 stale 的地址，而 stale 所在的块已经结束了（之后再读它报 S031）：存在哪个字段里（-1 整个值，-2 更里面）、在哪存的
     stale: ?*const Local = null,
+    long: bool = false, // 编译器造的、SQL 查询的参数放在里面的：存储活到函数结束（循环里的到这一轮结束），不跟着写它的那个块
     stale_field: i32 = -1,
     stale_at: Span = .{},
+    stale_named: ?*const Local = null, // stale 是编译器造的临时的时，里头写着的哪个变量也没了
     param_index: u32 = 0,
     align: u32 = 0, // @align(64)；0 是类型自己的
     // var t = try thread.spawn(a, .{}, serve, .{&s})：这一轮里自己等完（t.join()）就没事，t.detach()、交出去就是 S119 / S121——

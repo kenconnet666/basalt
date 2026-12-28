@@ -619,7 +619,7 @@ pub const Emitter = struct {
             .void_, .noreturn, .error_ => .none,
             .slice, .interface_, .closure => .pair, // 接口值：（上下文, 函数表）；Fn：（函数, 上下文）
             .optional => |e| if (e.data == .pointer) .scalar else if (self.cat(e) == .scalar) .pair else .aggregate, // ?*T 是可以为空的指针
-            .error_union => |u| if (u.payload.data == .void_) .scalar
+            .error_union => |u| if (u.payload.data in .{ .void_, .noreturn }) .scalar
                 else if (self.cat(u.payload) == .scalar) .pair
                 else .aggregate, // !void 就是错误编号
             .struct_ => |s| if (s.backing != null) .scalar else .aggregate, // packed struct：就是它底下的整数
@@ -728,7 +728,7 @@ pub const Emitter = struct {
             .union_ => self.union_type(t),
             .optional => |e| if (e.data == .pointer) self.ptr_t() else self.pair2(self.mem_type(e), self.bool_mem_t()), // { T, 有没有 }
             .error_set => self.int_t(16),
-            .error_union => |u| if (u.payload.data == .void_) self.int_t(16)
+            .error_union => |u| if (u.payload.data in .{ .void_, .noreturn }) self.int_t(16)
                 else self.pair2(self.mem_type(u.payload), self.int_t(16)), // { T, 错误编号 }
             .gpu_buffer => |g| self.gpu_buffer_type(g),
             .gpu_tex => |g| self.gpu_tex_type(g),

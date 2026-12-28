@@ -982,8 +982,8 @@ fn moved_to_trash(from: []const u8, to: []const u8) !void {
 // 2026-12-14 以前各个测试写固定的名字）。deinit 连里面的一起删掉；path 的分隔符是 /（放进 JSON、URI 不用再转）
 //
 //     var tmp = try io.TempDir.create(a, "lsp-test");
-//     tmp.deinit();
-//     const f = try tmp.file(al, "main.bsl");
+//     defer tmp.deinit();
+//     const path = tmp.file(al, "main.bsl");
 pub const TempDir = struct {
     a: mem.Allocator,
     path: []u8,

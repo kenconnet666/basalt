@@ -90,7 +90,12 @@ pub const List(T: type) = struct {
         return self.items;
     }
 
-    // 最后一个；空的是 null
+    // 头一个、最后一个；空的是 null
+    pub fn first(self: *const Self) ?T {
+        if (self.items.len == 0) return null;
+        return self.items[0];
+    }
+
     pub fn last(self: *const Self) ?T {
         if (self.items.len == 0) return null;
         return self.items[^1];
@@ -288,7 +293,12 @@ pub const RawList(T: type) = struct {
         return self.items;
     }
 
-    // 最后一个；空的是 null
+    // 头一个、最后一个；空的是 null
+    pub fn first(self: *const Self) ?T {
+        if (self.items.len == 0) return null;
+        return self.items[0];
+    }
+
     pub fn last(self: *const Self) ?T {
         if (self.items.len == 0) return null;
         return self.items[^1];

@@ -3,7 +3,10 @@
 // #release
 // #exit: 1
 // #output: error.not_found: 'no/such/second.txt'
+// #output: no/such/first.txt
+// #output: unique: 自己附的一句，四十个字节装
 // #output: 127.0.0.1:80 10.0.0.1 [::1]:8080 fe80::1 2001:db8:0:1::ff 1:0:3:4:5:6:7:8 ::
+import std.diag;
 import std.io;
 import std.io.{Address};
 
@@ -17,6 +20,11 @@ fn open_it() !void {
     io.blocking().close(f);
 }
 
+fn named() !void {
+    errdefer diag.error_about("自己附的一句，四十个字节装不下");
+    return error.unique;
+}
+
 pub fn main() !void {
     for s in [_][]const u8{
         "127.0.0.1:80", "10.0.0.1", "[::1]:8080", "fe80:0:0:0:0:0:0:1", "2001:db8:0:1:0:0:0:ff", "1:0:3:4:5:6:7:8", "::"
@@ -25,5 +33,8 @@ pub fn main() !void {
     }
     io.println("");
     quiet();
+    var buf: [40]u8 = undefined;
+    if (io.blocking().stat("no/such/first.txt")) |_| {} else |_| io.println(diag.error_said(&buf));
+    named() catch |e| io.println($"{e}: {diag.error_said(&buf)}");
     try open_it();
 }

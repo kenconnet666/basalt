@@ -11,8 +11,8 @@ fn on_builtin(s: []const u8, ys: []i32, n: i32) void {
     _ = ys.size(); // #error(S012): []i32 has no method 'size': the length is the field 'len', without '()'
     _ = ys.isEmpty(); // #error(S012): []i32 has no method 'isEmpty': write 'xs.len == 0'
     _ = s.charAt(1); // #error(S012): the i-th one is 'xs[i]'
-    _ = ys.first(); // #error(S012): the first one is 'xs[0]'
-    _ = ys.last(); // #error(S012): the last one is 'xs[^1]'
+    _ = ys.front(); // #error(S012): the first one is 'xs[0]'
+    _ = ys.back(); // #error(S012): the last one is 'xs[^1]'
     _ = s.substring(0, 1); // #error(S012): a part of it is written 'xs[from..to]' ('xs[from..]' runs to the end, 'xs[0..to]' starts at the front)
     _ = n.toString(); // #error(S012): i32 has no method 'toString': a value turns into text inside a $"…" string: $"{x}"
     _ = s.to_string(); // #error(S012): a value turns into text inside a $"…" string

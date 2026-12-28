@@ -970,6 +970,15 @@ const module_ways = [_]ModuleWay{
         .how = "an environment variable is 'process.env_var(a, \"PATH\")' (null when it isn't set)"
     },
     .{
+        .module = "hex",
+        .names = &.{ "encode_alloc", "encode_to_string", "to_string", "hexlify", "bytes_to_hex", "to_hex" },
+        .how = "bytes are written in hex with ':x': 'fmt.alloc_print(a, $\"{bytes:x}\")' (import std.core.fmt), or 'hex.encode(&buf, bytes)' into a buffer"
+    },
+    .{
+        .module = "testing", .names = &.{ "tmp_dir", "temp_dir", "tmpdir", "TempDir", "tmp_path" },
+        .how = "'var tmp = try io.TempDir.create(a, \"name\")' (std.io) makes a folder of its own, 'tmp.file(a, \"x.txt\")' is a path in it, 'defer tmp.deinit()' removes it"
+    },
+    .{
         .module = "io", .names = &.{ "temp_dir", "tmp_dir", "tempfile", "temp_file", "mkdtemp", "mkstemp" },
         .how = "'io.TempDir.create(a, \"name\")' makes a folder of its own and removes it on 'deinit'"
     },
@@ -1945,8 +1954,16 @@ const written_otherwise = [_]Otherwise{
         .on = .seq, .names = &.{ "chunks", "chunked", "windows", "sliding" },
         .how = "it's a function of std.core.seq: 'seq.chunks(xs, 3)' (pieces of three), 'seq.windows(xs, 2)' (each one with the next)"
     },
-    .{ .on = .seq, .names = &.{ "first", "front", "head" }, .how = "the first one is 'xs[0]'" },
-    .{ .on = .seq, .names = &.{ "last", "back" }, .how = "the last one is 'xs[^1]'" },
+    .{
+        .on = .seq,
+        .names = &.{ "first", "front", "head" },
+        .how = "the first one is 'xs[0]' ('xs.first()': null when there's none)"
+    },
+    .{
+        .on = .seq,
+        .names = &.{ "last", "back" },
+        .how = "the last one is 'xs[^1]' ('xs.last()': null when there's none)"
+    },
     .{
         .on = .seq, .names = &.{ "at", "get", "nth", "char_at", "char_code_at", "element_at" },
         .how = "the i-th one is 'xs[i]'"

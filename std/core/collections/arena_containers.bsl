@@ -46,6 +46,10 @@ pub const ArenaList(T: type) = struct {
         self.inner.insert(self.arena.allocator(), i, x);
     }
 
+    pub fn first(self: *const Self) ?T {
+        return self.inner.first();
+    }
+
     pub fn last(self: *const Self) ?T {
         return self.inner.last();
     }

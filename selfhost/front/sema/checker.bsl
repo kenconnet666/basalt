@@ -19,6 +19,7 @@ import basalt.syntax.foreign.{type_word};
 import basalt.syntax.lexer.{find_word};
 import .types;
 import .hir;
+import .regions;
 
 pub const no_unit = load.no_unit;
 
@@ -88,7 +89,7 @@ const warning_codes = [_]CodeKind{
     .{ .code = "S110", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
     .{ .code = "S114", .kind = 8 }, .{ .code = "S116", .kind = 8 }, .{ .code = "S117", .kind = 8 },
     .{ .code = "S118", .kind = 8 }, .{ .code = "S119", .kind = 9 }, .{ .code = "S120", .kind = 8 },
-    .{ .code = "S121", .kind = 10 }, .{ .code = "S122", .kind = 11 },
+    .{ .code = "S121", .kind = 10 }, .{ .code = "S122", .kind = 11 }, .{ .code = "S123", .kind = 8 },
 };
 
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null
@@ -295,6 +296,7 @@ pub fn check_world(w: *World) void {
     if (w.cancelled()) return;
     report_escapes(w); // S031：只报运行时走得到的函数里的
     check_error_switches(w);
+    regions.check_shared_fields(w);
     // 有错误（语法的也算）时不查：坏掉的函数体里“没有会出错的地方”是假的，沿着调用还会带到别的函数；
     // 这条警告带改法（去掉 !），basalt fix 会照着把对的签名改坏
     if (w.errors == 0 and w.prog.diags.items.len == 0) check_infallible(w);
@@ -568,6 +570,7 @@ pub const World = struct {
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error.x 的名字整个程序只查一次）
     error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（numbered_errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
+    parallel_fields: RawList(hir.FieldUse) = .{}, // 几个线程一起跑的 lambda 里拿外面哪个字段的分配器要内存（regions.bsl）
     error_switches: RawList(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
     main: ?*hir.Function = null, // 入口模块的 main（测试构建里没有：main 是生成的）

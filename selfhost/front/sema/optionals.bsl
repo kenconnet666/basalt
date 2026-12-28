@@ -15,6 +15,13 @@ import .hir;
 pub fn hidden_local(b: *Body, name: []const u8, ty: *Type, span: ast.Span) *hir.Local {
     const l = mem.create(b.al(), hir.Local);
     l.* = .{ .name, .ty, .span = b.at(span), .hidden = true, .depth = b.depth };
+    // SQL 查询的参数（值都拷在里面）：查询值拿着它的地址，常常在里层的块里拼、外面用——
+    //     if (req.query("q")) |word| { q = q.where(|e| => e.note.contains(word)); }
+    // 存储提到函数这一层；循环里的每一轮用同一处，只能到循环体这一层
+    if (b.in_query != 0 and (name == "__lit" or name == "__elems")) {
+        l.long = true;
+        l.depth = #min(l.depth, if (b.loops.items.len == 0) 1 else b.loops.items[^1].outside + 1);
+    }
     return l;
 }
 
@@ -192,7 +199,9 @@ fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
     return .{
         .failed = failure_test(b, ref),
         .failure = mk_at(b, b.tt().any_error(), ref.span, .{ .err_code = ref }),
-        .success = mk_at(b, eu.payload, ref.span, if (eu.payload.data == .void_) .undef else .{ .err_value = ref }),
+        .success = mk_at(
+            b, eu.payload, ref.span, if (eu.payload.data in .{ .void_, .noreturn }) .undef else .{ .err_value = ref }
+        ),
     };
 }
 
@@ -257,6 +266,8 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     const tt = b.tt();
+    const dropped = b.dropping == n; // _ = f() catch |e| { … }：值反正不要，块不用给
+    b.dropping = null;
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
     const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
     const parts = catch_parts(b, local_ref(b, tmp, c.lhs.span));
@@ -321,7 +332,10 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     }
     const payload = parts.success.ty;
     const pre = new_block(b, n.span);
+    if (payload.data == .noreturn and gives_error(a))
+        pre.stmts.push(b.al(), st(b, c.lhs.span, .{ .err_trace = b.catch_depth == 0 }));
     pre.stmts.push(b.al(), var_stmt(b, c.lhs.span, tmp, a));
+    if (payload.data == .noreturn) return only_fails(b, n, c, pre, parts.failure, expected);
     // 显式返回的失败支没有合流值。照语句检查捕获和 return，成功支只读一次临时结果。
     const exits = c.rhs.data == .return_expr;
     const hint: hir.Hint = if (exits and c.capture != null) .unlikely else branch_hint(b, c.rhs);
@@ -330,7 +344,8 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
         const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, parts.failure) })
             else branch(b, c.rhs);
         b.catch_depth -= 1;
-        if (payload.data != .void_ and !diverges(eb) and !b.x.c.w.broken_within(b.at(c.rhs.span))) {
+        const unused = dropped and payload.data != .void_ and !resource_type(payload); // 有 deinit 的丢了就漏了：照旧报
+        if (payload.data != .void_ and !unused and !diverges(eb) and !b.x.c.w.broken_within(b.at(c.rhs.span))) {
             rep(
                 b, "S002", c.rhs.span,
                 $"a branch used as a value must provide an expression or leave with return, break or continue (a block has no value of its own: set a 'var' inside it)"
@@ -344,6 +359,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
                 .otherwise = null
             } })
         );
+        if (unused) return stmt_expr(b, tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
         const value = parts.success;
         return stmt_expr(b, payload, n.span, pre, value);
     }
@@ -367,6 +383,47 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
         .otherwise = val
     } });
     return stmt_expr(b, res_t, n.span, pre, res);
+}
+
+// self.fail(error.bad_digit)：给只会失败的函数一个写明的错误——这个错误就是从这里开始的，来路从这一行记起
+// （里面只是 return e，看不出是新的还是接着往外交的）
+pub fn gives_error(e: *const hir.Expr) bool {
+    if (e.data is .call c) for x in c.args { if (x.data == .error_const) return true; }
+    return false;
+}
+
+// 左边是 !noreturn（只会失败）：右边总要跑，没有成功的那一支。try fail() 以后走不到，所以能放在要值的地方
+fn only_fails(
+    b: *Body,
+    n: *ast.Node,
+    c: ast.Catch,
+    pre: *hir.Block,
+    failure: *hir.Expr,
+    expected: ?*Type
+) *hir.Expr {
+    const tt = b.tt();
+    b.catch_depth += 1;
+    defer b.catch_depth -= 1;
+    if (c.rhs.data != .return_expr and c.rhs.data != .block) { // fail() catch 0：就是右边的值
+        b.push_scope();
+        defer b.pop_scope();
+        if (c.capture) |cap| bind_capture(b, cap, failure, pre);
+        var v = check(b, c.rhs, expected);
+        if (expected) |t| v = coerce(b, v, t) else if (v.ty.is_untyped()) { // 没有成功的那一支给类型
+            const as_t = if (v.ty.data == .untyped_int) "i32" else "f64";
+            rep(
+                b, "S006", c.rhs.span,
+                $"the left side only fails, so this number has no type to land on: give the variable one, or write '@as({as_t}, …)'"
+            );
+            return error_expr(b, n.span);
+        }
+        return stmt_expr(b, v.ty, n.span, pre, v);
+    }
+    const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, failure) })
+        else branch(b, c.rhs);
+    pre.stmts.push(b.al(), eb);
+    const t = if (diverges(eb)) tt.noreturn_t else tt.void_t;
+    return stmt_expr(b, t, n.span, pre, mk(b, t, n.span, .undef));
 }
 
 // a ?? b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次

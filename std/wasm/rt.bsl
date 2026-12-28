@@ -113,6 +113,12 @@ export fn bs_error_about(text: [*]const u8, n: usize) void {
     _ = n;
 }
 
+export fn bs_error_said(out: [*]u8, room: usize) usize {
+    _ = out;
+    _ = room;
+    return 0;
+}
+
 // 跑清理前后叫的（见 std.diag.runtime.trace）：没有记，就没有要留的
 export fn bs_trace_hold() u64 { return 0; }
 

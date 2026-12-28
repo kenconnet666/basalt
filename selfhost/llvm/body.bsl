@@ -141,21 +141,17 @@ const Body = struct {
         self.cleanups.items = self.cleanups.items[0..self.scopes.pop().!];
     }
 
-    // if / while / switch 的体：自己一层作用域
+    // if / switch 的一支：自己一层作用域。不带花括号的一条语句，里面的临时值（&.{ … }）照语言规定活到外面那个 }：
+    // if (c) p = &.{ … }; 之后还用得着 p，栈槽不在这里交还（2026-12-28 以前交还了，release 档读到的是别的东西）
     fn scoped(self: *Body, s: *hir.Stmt) void {
         if (s.data == .block) {
             self.stmt(s);
             return;
         }
-        const e = self.e;
-        const from = e.live.items.len;
-        e.nested += 1;
         self.push_scope();
         self.stmt(s);
         if (self.open()) self.run_cleanups(self.scopes.items.len - 1, .no);
         self.pop_scope();
-        e.nested -= 1;
-        e.end_life(from, self.open());
     }
 
     // 按离开作用域的次序倒着做 defer / errdefer（每个出口各抄一份）；errdefer 只在出错返回时做
@@ -189,7 +185,10 @@ const Body = struct {
             .expr => |x| _ = self.emit(x),
             .var_ => |v| {
                 const l = v.local;
+                const nested = e.nested;
+                if (l.long) e.nested = 0; // 活到函数结束：不标生存期（检查器的 hidden_local）
                 const slot = e.new_slot(l.ty, l.name);
+                e.nested = nested;
                 if (l.align > e.align_of(l.ty)) e.api.set_alignment(slot, l.align); // @align(64)
                 e.locals.put(e.a, l, slot);
                 const before = if (e.dbg) |d| d.call_count else 0;
@@ -766,7 +765,7 @@ const Body = struct {
             },
             .error_const => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
             .err_wrap_ok => |v| {
-                if (x.ty.data.error_union.payload.data == .void_) {
+                if (x.ty.data.error_union.payload.data in .{ .void_, .noreturn }) {
                     if (v) |item| _ = self.emit(item);
                     return .{ .a = e.api.const_int(e.int_t(16), 0, 0) };
                 }
@@ -774,7 +773,7 @@ const Body = struct {
                 return .{ .a = self.place_or_temp(x) };
             },
             .err_wrap_err => |code| {
-                if (x.ty.data.error_union.payload.data == .void_) return self.value(code);
+                if (x.ty.data.error_union.payload.data in .{ .void_, .noreturn }) return self.value(code);
                 if (e.cat(x.ty) == .pair)
                     return .{ .a = e.api.const_null(e.pair_parts(x.ty)[0].val), .b = self.value(code).a };
                 return .{ .a = self.place_or_temp(x) };
@@ -853,6 +852,10 @@ const Body = struct {
 
     // 读一个位置（放在内存里的类型给它的地址）
     fn load(self: *Body, x: *hir.Expr) Val {
+        if (self.e.cat(x.ty) == .none) { // void 的变量、字段：没有内容，没给它留地方
+            if (x.data is .field f and !is_place(f.base)) _ = self.emit(f.base);
+            return .{};
+        }
         const e = self.e;
         const addr = self.place(x);
         if (e.cat(x.ty) == .aggregate) return .{ .a = addr };

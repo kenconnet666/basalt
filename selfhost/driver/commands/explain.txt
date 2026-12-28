@@ -368,6 +368,15 @@ smaller, so the function stops with a stack overflow as soon as it is entered. A
 
 Silence it with @allow(.big_local) (a thread started with a stack that is large enough).
 
+@@ S123
+Warning: a '+' or '-' right next to a '<<' or '>>', without parentheses. The sum goes first, as in C, which is rarely what
+was meant:
+
+    const low = off - (1 as u32) << n;       // (off - 1) << n
+    const low = off - ((1 as u32) << n);     // this one, or the first with its own parentheses
+
+The fix writes the parentheses for what it means now; move them if that isn't it. Silence it with @allow(.style).
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

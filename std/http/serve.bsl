@@ -15,6 +15,15 @@
         return req.respond_text(404, "not found");
     });
 
+一个请求用的内存在 req.arena 里要，处理完一起收回（查询、正文的 JSON 默认就放在那里），不用自己还：
+
+    fn create(app: *App, req: *http.Request) !void {
+        const body = try req.read_json(struct { name: []const u8 });           // 要留下的：mem.dupe(app.a, u8, body.name)
+        const page = req.query_int("page", u32) ?? 1;
+        const id = p.int("id", i64) ?? return req.respond_text(400, "not a number");
+        return req.respond(204);
+    }
+
 自己定的：
 - 默认只听本机（127.0.0.1）；给别的机器用写 .host = "0.0.0.0"。
 - 都在叫 serve 的这个线程上跑：handle 里等 IO 的用 req.fs（让出给别的连接）；算得久的交给任务池，不然别的连接跟着等。
@@ -113,14 +122,18 @@ fn serve_conn(
     while (srv.next() catch null) |req| {
         req.fs = fs;
         handle(req) catch |e| {
+            var text: [200]u8 = undefined;
+            const why = text[0..bs_error_said(&text, text.len)]; // 哪个文件、数据库的说明：别的错误出来以前先抄下
             if (e in .{ error.write_failed, error.read_failed, error.canceled, error.connection_reset }) return;
             if (told_client(req, e)) continue; // 请求不对，不是服务出了错：不记
             if (opts.on_error) |f| f(req, e)
-            else io.eprintln($"{method_name(req.head.method)} {req.head.target}: error.{e}");
+            else io.eprintln($"{method_name(req.head.method)} {req.head.target}: error.{e}{if (why.len != 0) ": " else ""}{why}");
             if (!req.responded) req.respond_text(500, "internal server error\n") catch return;
         };
     }
 }
+
+extern fn bs_error_said(out: [*]u8, room: usize) usize; // std.diag 的 error_said（http 在它下面，不依赖它）
 
 // 客户端给的东西不对（JSON 写错、正文太大）：回 400 / 413、说清楚。不是这种的、已经回了的给 false
 fn told_client(req: *Request, e: anyerror) bool {
@@ -147,16 +160,14 @@ test const Item = struct { id: u32, name: []const u8 };
 
 test fn echo(req: *Request) !void {
     const a = testing.allocator();
-    const x = try req.read_json(Item, a, 1024);
+    const x = try req.read_json(Item, a, 1024); // 要留下的字放到自己的地方
     defer mem.free(a, x.name);
     return req.respond_json(201, x);
 }
 
 test fn find(req: *Request) !void {
-    const a = testing.allocator();
-    const q = try req.query(a, "q") ?? return req.respond_text(200, "none");
-    defer mem.free(a, q);
-    return req.respond_text(200, q);
+    const q = req.query("q") ?? return req.respond_text(200, "none");
+    return req.respond_text(200, fmt.alloc_print(req.arena, $"{q}{req.query_int("n", u8) ?? 0}"));
 }
 
 test fn answer(req: *Request) !void {
@@ -192,7 +203,8 @@ test fn exercise(fs: io.Io, a: mem.Allocator) !void {
     const get: Fn([]const u8) ![]u8 = |path| => c.get(fmt.alloc_print(al, $"{root}{path}"), 4096);
     try #expect(try get("/") == "hello" and try get("/?x=1") == "hello" and try get("/none") == "<p>no</p>");
     try #expect(try get("/items") == "[{\"id\":1,\"name\":\"p\\\"n\"},{\"id\":2,\"name\":\"ink\"}]");
-    try #expect(try get("/find?a=1&q=a%20b%2Bc+d") == "a b+c d" and try get("/find?a=1") == "none");
+    try #expect(try get("/find?a=1&q=a%20b%2Bc+d") == "a b+c d0" and try get("/find?a=1") == "none");
+    try #expect(try get("/find?q=x&n=7") == "x7" and try get("/find?q=x&n=700") == "x0");
     try #expect(try get("/bad") == "internal server error\n" and oops == 1);
     const r = try c.fetch(fmt.alloc_print(al, $"{root}/echo"), .{
         .method = .post,

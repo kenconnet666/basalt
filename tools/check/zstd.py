@@ -1,6 +1,7 @@
-"""std.compress.zstd 和 libzstd（Python 3.14 起的 compression.zstd）对照（不进 CI，改了 zstd 的解压以后手动跑）：
+"""std.compress.zstd 和 libzstd（Python 3.14 起的 compression.zstd）对照（不进 CI，改了 zstd 的压缩、解压以后手动跑）：
 随机的数据按随机的级别（含负的快速级别和 22）、带不带校验、带不带内容长度、流式压缩中间 flush、几个帧连着（含 skippable 帧）压，
 basalt 解出来要一样；三分之一改坏，两边要么都报错、要么都解出一样的；最后量一下大数据上解压的速度。
+反过来：同样那些数据 basalt 按随机的级别压，libzstd 解出来要一样；几个大文件上比一比压得多小、多快。
 
     python tools/check/zstd.py [--cases 1500] [--seed 1]
 """
@@ -45,6 +46,16 @@ fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) !void {
         if (ch != '\n') continue;
         const name = list[start..i];
         start = i + 1;
+        if (name.starts_with("r")) { // r3-7：把 r3-7.raw 按第 7 级压成 r3-7.out
+            const raw = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/{name}.raw")) catch |err| return err;
+            const level = fmt.parse_int(u32, name[name.index_of("-").! + 1 ..], 10) catch 3;
+            const t0 = time.Instant.now();
+            const packed = try compress.zstd.compress(a, raw, .{ .level });
+            const ns = t0.elapsed().ns;
+            io.write_file(fs, fmt.alloc_print(a, $"{dir}/{name}.out"), packed) catch |err| return err;
+            io.println($"{name} packed {packed.len} {ns}");
+            continue;
+        }
         const z = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/{name}.zst")) catch |err| return err;
         if (name == "bench") {
             const t0 = time.Instant.now();
@@ -181,6 +192,25 @@ def main():
             with open(os.path.join(data_dir, name + '.zst'), 'wb') as f:
                 f.write(z)
             names.append(name)
+        raws = {}
+        for i in range(args.cases):
+            data = make_data(rnd)
+            name = f'r{i}-{rnd.randint(1, 12)}'
+            raws[name] = data
+        for k, path in enumerate(['selfhost/front/sema', 'std/crt', 'build/win-debug/basalt.exe']):
+            full = os.path.join(ROOT, path)
+            if os.path.isdir(full):
+                data = b''.join(open(os.path.join(d, f), 'rb').read() for d, _, fs in sorted(os.walk(full)) for f in sorted(fs))
+            elif os.path.exists(full):
+                data = open(full, 'rb').read(8_000_000)
+            else:
+                continue
+            for level in (1, 3, 6, 9, 12):
+                raws[f'r_{k}-{level}'] = data
+        for name, data in raws.items():
+            with open(os.path.join(data_dir, name + '.raw'), 'wb') as f:
+                f.write(data)
+            names.append(name)
         # 量速度：几 MB 像文字的数据，3 级
         words = [bytes(rnd.choice(b'abcdefghijklmnopqrstuvwxyz') for _ in range(rnd.randint(2, 9))) for _ in range(3000)]
         big = bytearray()
@@ -216,6 +246,22 @@ def main():
                 print(f'bench {n / 1e6:.1f} MB: basalt {n / (ns / 1e9) / 1e6:.0f} MB/s, libzstd {n / py / 1e6:.0f} MB/s')
                 continue
             name = parts[0]
+            if parts[1] == 'packed':
+                with open(os.path.join(data_dir, name + '.out'), 'rb') as f:
+                    out = f.read()
+                data = raws[name]
+                stats['packed'] = stats.get('packed', 0) + 1
+                if py_decompress(out) != data:
+                    bad += 1
+                    print(f'{name}: libzstd reads something else from what basalt packed ({len(data)} bytes)')
+                if name.startswith('r_'):
+                    level = int(name.split('-')[1])
+                    t0 = time.perf_counter()
+                    theirs = zstd.compress(data, level)
+                    py = time.perf_counter() - t0
+                    mb = len(data) / 1e6
+                    print(f'pack {mb:5.1f} MB, level {level:2}: basalt {len(out):9} {mb / (int(parts[3]) / 1e9):4.0f} MB/s, libzstd {len(theirs):9} {mb / py:4.0f} MB/s')
+                continue
             w = want[name]
             if parts[1] == 'ok':
                 if w is None or int(parts[2]) != len(w) or int(parts[3]) != zlib.crc32(w):

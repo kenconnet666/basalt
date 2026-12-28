@@ -11,6 +11,7 @@
 带着一个 @arena 分配器的上下文（界面库的 Cx）和 &xs 一起交出去，也算拿区里的（2026-12-26）：walk(c, tree, &xs)。
 同一个变量也拿别的分配器要过内存、或者类型里还有不是内存的（文件、线程）：照旧报。
 *//
+import std.core.fmt;
 import basalt.syntax.ast;
 import .hir;
 import .types.{Type};
@@ -58,6 +59,13 @@ pub fn note_call(b: *Body, e: *hir.Expr) void {
     if (e.data != .call) return;
     const w = b.x.c.w;
     const args = e.data.call.args;
+    if (b.frame != null and b.func != null) for x in args { // lambda 里拿外面一个结构体的字段要内存：mem.dupe(s.a, …)
+        if (x.ty != mem_allocator(w) or x.data != .field) continue;
+        const base = x.data.field.base;
+        const t = if (base.ty.data is .pointer p) p.elem else base.ty;
+        if (t.data == .struct_ and reaches_out(b, base))
+            b.func.outer_fields.push(b.al(), .{ .t, .index = x.data.field.index, .at = x.span });
+    };
     if (args.len < 2) return;
     for x in args[1..] { // fill(al, &xs)：交出去让人往里放的，也是拿这次给的分配器要
         if (x.data != .addr_of) continue;
@@ -103,6 +111,43 @@ fn feed(b: *Body, l: *hir.Local, xs: []const *hir.Expr) void {
     }
 }
 
+// 从 lambda 捕获的变量走到的地方：s.a、(*s).x[i].y
+fn reaches_out(b: *Body, e0: *hir.Expr) bool {
+    var e = e0;
+    while (true) {
+        if (b.captured_source(e) != null) return true;
+        e = switch (e.data) { .field => |f| f.base, .deref => |x| x, .index => |x| x.base, else => return false };
+    }
+}
+
+/// 结构体的字段里放了区的分配器：记在字段上
+pub fn note_fields(b: *Body, t: *Type, values: []const *hir.Expr) void {
+    const want = mem_allocator(b.x.c.w) ?? return;
+    for v, i in values, [0..) {
+        if (v.ty != want or i >= t.data.struct_.fields.items.len) continue;
+        const f = &t.data.struct_.fields.items[i];
+        if (f.fed == null and !f.arena and from_arena(b, v)) f.fed = v.span;
+    }
+}
+
+/// parallel_for 的 lambda 里拿 s.a 要内存，而 s.a 在别处放的是区的分配器（S121）。放进去的、拿来用的常常在两个函数里，
+/// 哪个先查不一定：都查完了再对
+pub fn check_shared_fields(w: *World) void {
+    for u in w.parallel_fields.items {
+        const f = &u.t.data.struct_.fields.items[u.index as usize];
+        const c = &w.mods[u.at.unit];
+        const from = if (f.arena) null else f.fed ?? continue;
+        c.warn(
+            "S121", u.at,
+            fmt.alloc_print(
+                w.a,
+                $"'{c.span_text(u.at)}' is one arena's memory used by all the threads this runs on, and an Arena has no lock (two of them allocating at once get the same bytes): use an arena of the thread's own, or a 'heap.gpa()'"
+            )
+        );
+        if (from) |at| c.note(at, "the arena is put in here");
+    }
+}
+
 /// 交给好几个线程同时用的区（S121）：Arena 不加锁，两个线程一起要内存会切到同一段。看得准的两种——循环里起线程、起任务，
 /// 循环外面那块区当参数、当捕获交过去；parallel_for 的 lambda 里用外面那块区。一个线程拿着自己的一块区不管
 pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
@@ -114,6 +159,10 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
     if (!all_at_once and func.owner != null and args.len != 0) { // 组是这一轮的：这一轮就等完，没有同时
         if (local_of(b, if (args[0].data is .addr_of x) x else args[0])) |g| { if (g.depth > outside) return; }
     }
+    if (all_at_once) for e in args {
+        const m = closure_in(e) ?? continue;
+        for u in m.outer_fields.items { w.parallel_fields.push(w.a, u); }
+    };
     for e in args {
         if (e.ty == mem_allocator(w)) continue; // spawn 自己要内存的那个：在这边用，不交过去
         const l = region_in(b, e, outside) ?? continue;
@@ -124,6 +173,16 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
         );
         return;
     }
+}
+
+// 实参是一个 lambda（可能先把捕获的存好）：它的函数
+fn closure_in(e: *hir.Expr) ?*hir.Function {
+    return switch (e.data) {
+        .make_closure => |m| m.func,
+        .cast => |c| closure_in(c.value),
+        .stmt_expr => |x| if (x.value) |v| closure_in(v) else null,
+        else => null,
+    };
 }
 
 // e 里（.{ a, x } 的一项、lambda 捕获的）声明在第 outside 层以外的区：给拿着它的那个局部变量

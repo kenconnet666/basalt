@@ -9,7 +9,7 @@ import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
 import std.core.text.ascii;
 import basalt.syntax.ast;
-import basalt.syntax.lexer.{Tok, tok_text};
+import basalt.syntax.lexer.{find_word, Tok, tok_text};
 import .hir;
 import .types;
 import .regions;
@@ -112,7 +112,14 @@ fn path_steps(a: mem.Allocator, e: *hir.Expr, steps: *RawList(u32)) ?*hir.Local 
     }
 }
 const ScopeMark = struct { names: usize, facts: usize, defers: u32, errdefers: u32, restores: usize };
-const Borrow = struct { holder: *hir.Local, of: *const hir.Local, field: i32, at: Span };
+// named：of 是编译器造的临时的（.{ … }、lambda 的上下文）时，里头写着的、和它同一个块里的变量——报错时说它的名字
+const Borrow = struct {
+    holder: *hir.Local,
+    of: *const hir.Local,
+    field: i32,
+    at: Span,
+    named: ?*const hir.Local = null
+};
 
 // 查一段代码（函数体；以后还有全局变量的初值、默认值）时的状态
 /// 一个 .{ .x = …, .y = … }：造出来的类型、各字段的名字写在哪（按字段的顺序）
@@ -163,6 +170,8 @@ pub const Body = struct {
     keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
     addr_of_unwrap: bool = false, // 正查的 x.! 是 & 的操作数（&x.!）：那里的 .! 不算多余（unwrap_error 不报 S116）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
+    dropping: ?*ast.Node = null, // 正在查 _ = 右边的这一个：值不要
+    in_query: u32 = 0, // 正在查 SQL 查询翻出来的树：参数放的临时变量活得久（hidden_local）
     joining: ?*ast.Node = null, // 正在查的 a ++ b ++ c 最外面那个（报错时整条说怎么写）
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
@@ -1090,6 +1099,7 @@ fn leave_block(b: *Body, blk: *hir.Block) void {
             br.holder.stale = br.of;
             br.holder.stale_field = br.field;
             br.holder.stale_at = br.at;
+            br.holder.stale_named = br.named;
         }
     }
     b.borrows.items = b.borrows.items[0..kept];
@@ -1126,7 +1136,19 @@ fn note_borrow(b: *Body, lhs: *hir.Expr, rhs: *hir.Expr, at: ast.Span) void {
     if (b.paste != null or b.ct_block_depth > 0) return;
     const of = escaping_local(rhs) ?? return;
     if (of.is_param or of == holder or of.depth <= holder.depth) return;
-    b.borrows.push(b.al(), .{ .holder, .of, .field, .at = b.at(at) });
+    b.borrows.push(b.al(), .{
+        .holder, .of, .field, .at = b.at(at), .named = if (of.hidden) inner_name(b, b.at(at), holder.depth) else null
+    });
+}
+
+// 这段代码里写到的、声明得比第 depth 层深的变量（q = q.where(|e| => e.on >= d) 的 d）
+fn inner_name(b: *Body, at: Span, depth: u32) ?*const hir.Local {
+    const text = b.x.c.span_text(at);
+    for x in b.names.items {
+        if (x.local.hidden or x.local.depth <= depth or x.name.len == 0) continue;
+        if (find_word(text, x.name, 0) != null) return x.local;
+    }
+    return null;
 }
 
 const temp_note = "('&.{ … }' with runtime values and '&T{ … }' live until the '}' of the block they are written in)";
@@ -1139,9 +1161,13 @@ pub fn report_stale(b: *Body, l: *hir.Local, at: ast.Span) void {
     const func = b.func ?? return;
     if (b.paste != null or b.ct_block_depth > 0 or in_type_fn(b) or w.escapes_reported) return;
     const temp = of.hidden and (of.name == "__lit" or of.name == "__elems");
-    const what = if (temp) fmt.alloc_print(
-        w.a, $"'{l.name}' still points at a temporary of a block that has ended {temp_note}"
+    const inner = if (temp) l.stale_named else null;
+    const what = if (inner) |x| fmt.alloc_print(
+        w.a, $"'{l.name}' still points into '{x.name}', a variable of a block that has ended"
     )
+        else if (temp) fmt.alloc_print(
+            w.a, $"'{l.name}' still points at a temporary of a block that has ended {temp_note}"
+        )
         else if (of.hidden) fmt.alloc_print(
             w.a, $"'{l.name}' still holds a lambda whose context was on the stack of a block that has ended"
         )
@@ -1153,7 +1179,7 @@ pub fn report_stale(b: *Body, l: *hir.Local, at: ast.Span) void {
         .decl = l.stale_at,
         .message = fmt.alloc_print(
             w.a,
-            $"{what}: its storage is gone; {if (of.hidden and !temp) "declare what it captures" else "declare the value"} in the outer block, next to '{l.name}'{if (of.hidden and !temp and b.loops.items.len == 0) " (one per turn when it was made in a loop), or pass it as an argument" else ""}"
+            $"{what}: its storage is gone; {if (inner) |x| fmt.alloc_print(w.a, $"declare '{x.name}'") else if (of.hidden and !temp) "declare what it captures" else "declare the value"} in the outer block, next to '{l.name}'{if (inner == null and of.hidden and !temp and b.loops.items.len == 0) " (one per turn when it was made in a loop), or pass it as an argument" else ""}"
         ),
         .name = l.name,
         .note = "the address was stored here"
@@ -1462,7 +1488,14 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     // 步进语句在体后面跑、体里可能已经赋过，所以它不算
     b.push_scope();
     b.assume_choice(cond, true);
-    s.body = branch(b, w.body);
+    if (w.body.data == .block) s.body = branch(b, w.body) else {
+        // 不带花括号的也是自己一层：这一轮的临时值（&.{ … }）到这一轮结束，下一轮盖在同一处
+        const blk = new_block(b, w.body.span);
+        open_capture(b);
+        if (stmt(b, w.body)) |x| blk.stmts.push(b.al(), x);
+        close_capture(b, blk);
+        s.body = st(b, w.body.span, .{ .block = blk });
+    }
     b.pop_scope();
     b.loops.pop();
     return st(b, n.span, .{ .while_ = s });
@@ -1732,8 +1765,27 @@ fn trace_origin(v: *hir.Expr) ?bool {
     return null;
 }
 
+// v 是 !noreturn 的调用换成这里的 !T（coerce）：给那个调用
+fn only_failure(v: *hir.Expr) ?*hir.Expr {
+    if (v.data != .err_wrap_err or v.data.err_wrap_err.data != .err_code) return null;
+    const from = v.data.err_wrap_err.data.err_code;
+    const u = from.ty.data;
+    return if (u == .error_union and u.error_union.payload.data == .noreturn) from else null;
+}
+
 pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     check_escape(b, v, span, null);
+    if (only_failure(v)) |call| { // return self.fail(…)：先调（它自己记它的），再接上这一行
+        const blk = new_block(b, span);
+        if (gives_error(call)) blk.stmts.push(b.al(), st(b, span, .{ .err_trace = b.catch_depth == 0 }));
+        const saved = hidden_local(b, "__returned", call.ty, span);
+        blk.stmts.push(b.al(), var_stmt(b, span, saved, call));
+        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = false }));
+        const code = mk(b, b.tt().any_error(), span, .{ .err_code = local_ref(b, saved, span) });
+        const back = mk(b, v.ty, span, .{ .err_wrap_err = code });
+        blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = back, .errors = .yes } }));
+        return st(b, span, .{ .block = blk });
+    }
     if (trace_origin(v)) |begin| {
         const blk = new_block(b, span);
         blk.stmts.push(b.al(), st(b, span, .{ .err_trace = begin and b.catch_depth == 0 }));
@@ -2098,7 +2150,9 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (a.lhs.data == .anon_init and a.op == .eq) return destructure_assign(b, n, a);
     if (ct_var_of(b, a.lhs)) |cv| return comptime_assign(b, n, a, cv);
     if (a.lhs.data == .ident and a.lhs.data.ident == "_" and a.op == .eq) {
+        b.dropping = a.rhs;
         var e = check(b, a.rhs, null);
+        b.dropping = null;
         if (e.ty.data == .error_union) {
             ignored_error(b, a.rhs.span, fmt.alloc_print(b.al(), $"cannot discard {tname(b, e.ty)} with '_ ='"));
         }

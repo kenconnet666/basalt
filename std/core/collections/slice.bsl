@@ -172,6 +172,15 @@ pub fn swap(xs: []$T, i: usize, j: usize) void {
     xs[j] = t;
 }
 
+/// 头一个、最后一个；空的是 null（肯定不空的直接写 xs[0]、xs[^1]）
+pub fn first(xs: []const $T) ?T {
+    return if (xs.len == 0) null else xs[0];
+}
+
+pub fn last(xs: []const $T) ?T {
+    return if (xs.len == 0) null else xs[xs.len - 1];
+}
+
 // 最小、最大的（空的给 null；浮点按 <，有 NaN 时结果看它在哪）
 pub fn min(xs: []const $T) ?T {
     if (xs.len == 0) return null;

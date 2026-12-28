@@ -36,7 +36,11 @@ pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             // posts.select(…).where(…)：内层查询的值（basalt-query 的 Query）也带 Entity 和 run_query，当派生表
             if (is_source_expr(e) or (e.data == .query and is_sql_query(b, e))) {
                 const t = check(b, e, null).ty;
-                if (!is_err(t) and is_sql_source(b, t)) return query_sql(b, n, q);
+                if (!is_err(t) and is_sql_source(b, t)) {
+                    b.in_query += 1;
+                    defer b.in_query -= 1;
+                    return query_sql(b, n, q);
+                }
             }
         }
     }

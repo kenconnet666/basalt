@@ -23,6 +23,7 @@ import std.core.collections.{List, RawList};
 import .head.{Head, Header, Method, parse_request, reason, status_has_body, check_header, http_date};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 import std.core.base64;
+import std.core.fmt;
 import std.core.json;
 import std.core.text.ascii;
 import .websocket.{WebSocket, accept_key};
@@ -42,15 +43,17 @@ pub const Server = struct {
     active: bool = false, // req 是一个还没收尾的请求
     closed: bool = false,
     scratch: RawList(u8) = .{}, // 拼响应头
+    own: mem.Arena, // 这一个请求的内存（Request.arena）：下一个请求来时收回
 
     pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) Server {
         const buf = mem.alloc(a, u8, opts.max_head);
-        return .{ .a, .in = .{ .r, .buf }, .out = w, .opts };
+        return .{ .a, .in = .{ .r, .buf }, .out = w, .opts, .own = mem.Arena.init(a) };
     }
 
     pub fn deinit(self: *Server) void {
         mem.free(self.a, self.in.buf);
         self.scratch.deinit(self.a);
+        self.own.deinit();
     }
 
     // 下一个请求；连接关了（或者该关了）是 null。返回的请求到下一次 next 之前有效
@@ -60,6 +63,7 @@ pub const Server = struct {
             try self.req.wrap_up();
             if (!self.req.keep_alive) self.closed = true;
         }
+        self.own.reset();
         if (self.closed) return null;
         const text_opt = self.in.read_head() catch |e| {
             self.closed = true;
@@ -81,7 +85,7 @@ pub const Server = struct {
             else if (self.head.content_length != null) .length
             else .none;
         self.req = .{
-            .srv = self,
+            .srv = self, .arena = self.own.allocator(),
             .head = &self.head,
             .body = BodyReader.init(&self.in, framing, self.head.content_length ?? 0),
             .keep_alive = self.head.keep_alive,
@@ -111,6 +115,11 @@ pub const Params = struct {
     pub fn get(self: *const Params, name: []const u8) ?[]const u8 {
         for x, i in self.names[0..self.n], [0..) { if (x == name) return self.values[i]; }
         return null;
+    }
+
+    /// 读成整数；没有这一段、不是数、装不下是 null：const id = p.int("id", i64) ?? return req.respond_text(400, "…")
+    pub fn int(self: *const Params, name: []const u8, T: type) ?T {
+        return fmt.parse_int(T, self.get(name) ?? return null, 10) catch null;
     }
 
     /// 模式里没写这个名字的停下
@@ -153,6 +162,7 @@ test "路径对模式：一段、剩下的全部、末尾的 /、多一段少一
 
 pub const Request = struct {
     srv: *Server,
+    @arena arena: mem.Allocator, // 这个请求用的内存：处理完一起收回，不用还。要留到以后的（放进列表、缓存）从别处分配
     head: *const Head,
     fs: io.Io = undefined, // 这个连接跑在哪个 Io 上（http.serve 给）
     body: BodyReader,
@@ -188,27 +198,31 @@ pub const Request = struct {
         return if (self.method() == of) path_matches(self.path(), pattern) else null;
     }
 
-    /// 查询里叫 name 的那一项，%xx 和 + 解好（从 a 分配）；没有是 null
+    /// 查询里叫 name 的那一项，%xx 和 + 解好（% 后面不对的照原样）；没有是 null。这个请求处理完就没了
     @also_called("query_param", "get_query", "param", "search_param")
-    pub fn query(self: *const Request, a: mem.Allocator, name: []const u8) !?[]u8 {
+    pub fn query(self: *const Request, name: []const u8) ?[]const u8 {
         const t = self.head.target;
         const from = t.index_of_byte('?') ?? return null;
         var it = t[from + 1 ..].split("&");
         while (it.next()) |pair| {
             const eq = pair.index_of_byte('=') ?? pair.len;
-            if (pair[0..eq] == name) return try form_decode(a, pair[#min(eq + 1, pair.len)..]);
+            if (pair[0..eq] == name) return form_decode(self.arena, pair[#min(eq + 1, pair.len)..]);
         }
         return null;
     }
 
-    /// 正文当 JSON 读成 T（字从 a 分配）；超过 limit 是 body_too_large，写得不对是 bad_request。
-    /// 这两种处理函数照样往外抛就行：serve 回 413、400，400 的正文说是哪个字段、哪一行
+    /// 同 query，读成整数：req.query_int("page", u32) ?? 1。没有、不是数、装不下是 null
+    pub fn query_int(self: *const Request, name: []const u8, T: type) ?T {
+        return fmt.parse_int(T, self.query(name) ?? return null, 10) catch null;
+    }
+
+    /// 正文当 JSON 读成 T；字放在这个请求的内存里，要留到以后的给一个分配器。超过 limit 是 body_too_large，写得不对是
+    /// bad_request，这两种处理函数照样往外抛就行：serve 回 413、400，400 的正文说是哪个字段、哪一行
     @also_called("json", "body_json", "parse_json", "get_json")
-    pub fn read_json(self: *Request, T: type, a: mem.Allocator, limit: usize) !T {
-        const body = try self.read_all(a, limit);
-        defer mem.free(a, body);
+    pub fn read_json(self: *Request, T: type, a: ?mem.Allocator = null, limit: usize = 1 << 20) !T {
+        const body = try self.read_all(self.arena, limit);
         var d: json.Diagnostic = .{};
-        return json.parse_diag(T, a, body, .{}, &d) catch |e| {
+        return json.parse_diag(T, a ?? self.arena, body, .{}, &d) catch |e| {
             self.wrong = .{ .err = e, .at = d };
             return error.bad_request;
         };
@@ -245,9 +259,9 @@ pub const Request = struct {
         return self.body.read(out);
     }
 
-    // 正文全读进来（超过 limit 是 body_too_large）
+    // 正文全读进来（超过 limit 是 body_too_large）：req.read_all(req.arena)
     @also_called("read_body", "body_text")
-    pub fn read_all(self: *Request, a: mem.Allocator, limit: usize) ![]u8 {
+    pub fn read_all(self: *Request, a: mem.Allocator, limit: usize = 1 << 20) ![]u8 {
         self.send_continue() catch return error.write_failed;
         return self.body.read_all(a, limit);
     }
@@ -261,7 +275,7 @@ pub const Request = struct {
 
     // 回一个整个的响应（自动加 Date、Content-Length；HEAD 只回头）
     @also_called("reply", "send", "send_response")
-    pub fn respond(self: *Request, status: u16, headers: []const Header, data: []const u8) !void {
+    pub fn respond(self: *Request, status: u16, headers: []const Header = &.{}, data: []const u8 = "") !void {
         try self.start(status, headers, if (status_has_body(status)) .length else .none, data.len);
         if (status_has_body(status) and self.head.method != .head)
             self.srv.out.write(data) catch return error.write_failed;
@@ -367,20 +381,31 @@ pub const Request = struct {
 };
 
 // 查询、表单里的一段：%xx 换回那个字节，+ 是空格；写坏的 % 是 bad_query
-fn form_decode(a: mem.Allocator, s: []const u8) ![]u8 {
+fn form_decode(@arena a: mem.Allocator, s: []const u8) []const u8 {
+    if (s.index_of_byte('%') == null and s.index_of_byte('+') == null) return s; // 大多没有要解的
     var out: RawList(u8) = .{};
-    errdefer out.deinit(a);
     var i: usize = 0;
     while (i < s.len) : (i += 1) {
         if (s[i] == '+') { out.push(a, ' '); continue; }
-        if (s[i] != '%') { out.push(a, s[i]); continue; }
-        if (i + 2 >= s.len) return error.bad_query;
-        const hi = ascii.hex_value(s[i + 1]) ?? return error.bad_query;
-        const lo = ascii.hex_value(s[i + 2]) ?? return error.bad_query;
-        out.push(a, hi << 4 | lo);
-        i += 2;
+        const code = if (s[i] == '%' and i + 2 < s.len) s[i + 1 .. i + 3] else "";
+        const byte = if (code.len == 2
+            and ascii.is_hex(code[0])
+            and ascii.is_hex(code[1])) fmt.parse_int(u8, code, 16) catch null
+            else null;
+        out.push(a, byte ?? s[i]);
+        if (byte != null) i += 2;
     }
-    return out.to_owned_slice(a);
+    return out.items;
+}
+
+test "查询的一项：%xx 和 + 解好，写得不对的照原样" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    try #expect(form_decode(a, "abc") == "abc" and form_decode(a, "a+b%20%e4%bd%a0%E5%A5%BD") == "a b 你好");
+    try #expect(form_decode(a, "100%") == "100%"
+        and form_decode(a, "%zz%4") == "%zz%4"
+        and form_decode(a, "%41") == "A");
 }
 
 // ---------------------------------------------------------------- 测试

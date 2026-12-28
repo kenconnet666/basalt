@@ -39,7 +39,7 @@ fn units(us: *List(Unit)) void {
     us.removeIf(|u| => u.hp < 3); // #error(S012): 'retain(|u| => !(u.hp < 3))'
     const k = us.items[0].kind;
     io.println(k.to_string()); // #error(S012): its name is '#tag_name(k)'
-    io.println($"{us.first().hp}"); // #error(S012): where the first one is 'xs[0]'
+    io.println($"{us.front().hp}"); // #error(S012): where the first one is 'xs[0]'
     const one = Unit.new(.goblin, 3); // #error(S012): it's made of its fields, 'Unit{ .kind = …, .hp = … }'
     us.extend(.{ us.items[0], us.items[1] }); // #error(S012): several go on the end with 'append_slice(&.{ us.items[0], us.items[1] })'
     _ = one;

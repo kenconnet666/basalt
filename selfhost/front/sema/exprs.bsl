@@ -996,6 +996,13 @@ fn text_columns(s: []const u8) usize {
     return n;
 }
 
+// n + try self.fail(…)、n + return 0：右边走掉了，运算没有结果；左边照样先算
+fn never_reached(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) *hir.Expr {
+    const pre = new_block(b, span);
+    if (!x.ty.is_untyped()) pre.stmts.push(b.al(), st(b, span, .{ .expr = x }));
+    return stmt_expr(b, y.ty, span, pre, y);
+}
+
 pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
     if (is_err(t)) return false;
     const is_int = t.is_int() or t.data == .untyped_int;
@@ -1641,6 +1648,32 @@ fn method_as_field(b: *Body, nd: *const types.Named, name: []const u8, name_span
     );
 }
 
+// a - b << n、1 << n + 1：先算加减（同 C），十有八九不是想的那样（clang 默认也警告）。改法照现在的意思加上括号
+fn sum_beside_shift(b: *Body, bin: ast.Binary) void {
+    const text = b.x.c.w.prog.units.items[b.x.c.unit].text;
+    for side in [_]*ast.Node{ bin.lhs, bin.rhs } {
+        const inner = if (side.data is .binary x) x else continue;
+        if (!(inner.op in .{ .plus, .minus, .plus_percent, .minus_percent })) continue;
+        const at = b.at(side.span);
+        if (at.unit != b.x.c.unit) continue;
+        // 写了括号的不说：和 << 之间有个收的，或者前面紧挨着一个开的
+        const closed = if (side == bin.lhs) text[side.span.end as usize .. bin.op_span.begin as usize].contains(")")
+            else text[bin.op_span.end as usize .. side.span.begin as usize].contains("(");
+        const own = b.x.c.span_text(at);
+        if (closed or own.starts_with("(") and own.ends_with(")")) continue;
+        const word = b.x.c.span_text(b.at(bin.op_span));
+        warn(
+            b, "S123", side.span,
+            $"'{b.x.c.span_text(b.at(inner.op_span))}' goes before '{word}': this is '({own})', then '{word}'; write the parentheses you mean"
+        );
+        fix(
+            b, fmt.alloc_print(b.al(), $"write '({own})' (what it means now)"), side.span,
+            fmt.alloc_print(b.al(), $"({own})")
+        );
+        return;
+    }
+}
+
 fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
     if (k == .kw_is) return choice_test(b, n, before_narrowing(check(b, bin.lhs, null)), bin.rhs, .eq);
@@ -1654,6 +1687,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (k == .shl or k == .shr or k == .shl_pipe) {
         const sop: hir.BinOp = if (k == .shl) .shl else if (k == .shl_pipe) .shl_sat else .shr;
         const sname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
+        sum_beside_shift(b, bin);
         var x = check(b, bin.lhs, null);
         if (op_type(x.ty, &.{sname}) != null) return op_binary(b, sname, x, bin.rhs, null, n.span, bin.op_span);
         const y = check(b, bin.rhs, null);
@@ -1737,6 +1771,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span); // 2 * v
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_binary(b, op, x, y, n.span, bin.op_span); // 十进制：调 std.core.decimal
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_binary(b, op, x, y, n.span, bin.op_span); // 定点：raw 上的整数运算、smul.fix / sdiv.fix
+    if (y.ty.data == .noreturn) return never_reached(b, x, y, n.span);
     if (op == .add and types.is_string(y.ty) and !is_err(x.ty)) { // count + " items"
         _ = arith_ok(b, op, y.ty, bin.op_span);
         return error_expr(b, n.span);
@@ -2036,6 +2071,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     } else if (eq_ne) {
         if (optional_equal(b, c, x, y, n.span)) |r| return r;
     }
+    if (y.ty.data == .noreturn) return never_reached(b, x, y, n.span);
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);
     if (!unify(b, &x, &y, bin.op_span)) return false_;
@@ -3292,6 +3328,10 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         },
         .vector => |v| {
             if (v.rows == 0) {
+                if (name == "len" and static_array_base(base)) { // 几个分量：类型里写着的，编译期就知道
+                    index_builtin(b.x.c, b.at(name_span), "len: usize", .field, .{});
+                    return mk(b, b.tt().usize_t(), span, .{ .int = v.len as i512 });
+                }
                 if (swizzle(b, base, t, name, name_span, span)) |sw| return sw;
             }
         },

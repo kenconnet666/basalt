@@ -45,10 +45,20 @@ export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]c
 @inline(.never)
 export fn bs_error_about(text: [*]const u8, n: usize) void {
     if (history.printing or history.about_len != 0) return; // 里层已经说过了
-    const skip = if (n > history.about.len) n - history.about.len else 0;
+    var skip = if (n > history.about.len) n - history.about.len else 0;
+    while (skip < n and skip != 0 and text[skip] & 0xc0 == 0x80) skip += 1; // 不从一个字的中间开始
     for i in [0 .. n - skip) { history.about[i] = text[skip + i]; }
     history.about_len = #trunc(u32, n - skip);
     history.about_base = history.base;
+}
+
+/// 刚出的错说的是什么（bs_error_about 记的）抄进 out，给写了几个字节；没有是 0
+export fn bs_error_said(out: [*]u8, room: usize) usize {
+    const all = history.about_len as usize;
+    var n = #min(all, room);
+    while (n != 0 and n < all and history.about[n] & 0xc0 == 0x80) n -= 1; // 装不下的，不留半个字
+    for i in [0..n) { out[i] = history.about[i]; }
+    return n;
 }
 
 // 出错以后跑 defer / errdefer 的前后各叫一次（selfhost/llvm/body.bsl 的 return_stmt）：清理里处理掉的错误另起一条路记，

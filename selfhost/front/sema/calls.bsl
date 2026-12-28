@@ -9,6 +9,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word};
 import .hir;
+import .query_chain;
 import .guesses;
 import .regions;
 import .types;
@@ -1027,6 +1028,20 @@ fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usi
     return e;
 }
 
+// q.any(|x| => …)、q.sum(|x| => x.n)（EF、别的 ORM 的写法），而 q 是一步步接下去的查询（有 where 和 select）：
+// 条件、取哪一列在这里自己占一步：q.where(…).any()、q.select(…).sum()。不是的给 null
+fn step_before(b: *Body, n: *ast.Node, t0: *Type, args: []*ast.Node) ?[]const u8 {
+    if (args.len != 1 or args[0].data != .lambda or n.data != .call) return null;
+    const f = if (n.data.call.callee.data is .field x) x else return null;
+    const test = f.name in .{ "any", "count", "first", "single", "to_list", "exists" };
+    if (!test and !(f.name in .{ "sum", "avg", "min", "max" })) return null;
+    if (!query_chain.is_query_type(b, t0)) return null;
+    return fmt.alloc_print(
+        b.al(),
+        $"{n_text(b, f.base.span)}.{if (test) "where" else "select"}({n_text(b, args[0].span)}).{f.name}()"
+    );
+}
+
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
 fn call_fn(
     b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize
@@ -1051,12 +1066,14 @@ fn call_fn(
         need -= 1;
     if ((args.len > want and !func.variadic) or args.len < need) {
         if (several_paths(b, n, func, args)) return error_expr(b, n.span);
+        const moved = if (self_arg) |x| step_before(b, n, x.ty, args) else null;
         const range = if (func.variadic) fmt.alloc_print(b.al(), $"{want} or more argument{if (want == 1) "" else "s"}")
             else how_many(b, func.decl.params, first);
         rep(
             b, "S010", n.span,
-            $"'{types.brief(b.al(), func.display)}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args)}{if (args.len > want) longer_one(b, func, first, args.len) else ""}"
+            $"'{types.brief(b.al(), func.display)}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args)}{if (moved) |x| fmt.alloc_print(b.al(), $": it goes in a step of its own, '{x}'") else if (args.len > want) longer_one(b, func, first, args.len) else ""}"
         );
+        if (moved) |x| fix(b, "give it a step of its own", n.span, x);
         doc_note(b, func.decl, func.unit);
         offer_allocator(b, n, func, args, first, want);
         get_or(b, n, func, args, want);

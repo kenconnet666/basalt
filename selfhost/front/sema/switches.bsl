@@ -638,8 +638,17 @@ fn held_by(pr: *const ast.Prong) ?Held {
     return null;
 }
 
+// [5]u8、*[5]u8
+fn byte_array(t: *const Type) bool {
+    const inner = if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t;
+    return inner.data == .array and inner.data.array.elem.data is .int i and i.bits == 8;
+}
+
 // 被 switch 的值能不能分；不能的报了，类型换成 error
-fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
+fn switchable(b: *Body, sw: ast.Switch, subj0: *hir.Expr) Subject {
+    // 能改的 []u8 也按文字分（分支里写的 "…" 是只读的）：先当成 []const u8 看
+    const text = b.tt().slice(b.tt().u8_t(), true);
+    const subj = if (types.is_string(subj0.ty)) coerce(b, subj0, text) else subj0;
     const sty = subj.ty;
     const ut: ?*types.UnionInfo = if (sty.data == .union_) sty.data.union_ else null;
     const tup = sty.data == .struct_ and sty.data.struct_.shape == .tuple; // switch (.{ a, b })：元组上逐个元素匹配
@@ -666,7 +675,7 @@ fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
         } else if (!is_err(sty))
             rep(
                 b, "S002", at,
-                $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them){if (sty.data == .optional) "; an optional is taken apart with 'if (x) |v| … else …'" else ""}"
+                $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them){if (sty.data == .optional) "; an optional is taken apart with 'if (x) |v| … else …'" else if (byte_array(sty)) "; for its bytes as text slice it: '[0..]'" else ""}"
             );
         s.usable = false;
     }

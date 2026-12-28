@@ -524,7 +524,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
             els.deinit();
         },
         .error_union => |u| {
-            if (u.payload.data == .void_) { // 只有 err：调试器按名字开头的 ! 认，显示 ok 或者错误的名字
+            if (u.payload.data in .{ .void_, .noreturn }) { // 只有 err：调试器按名字开头的 ! 认，显示 ok 或者错误的名字
                 var els = [_]?*Md{member(e, f0, "err", 16, 16, 0, di_type(e, e.w.types.any_error()))};
                 md = struct_md(e, name, nowhere, 0, t, &els);
             } else {

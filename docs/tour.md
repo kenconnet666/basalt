@@ -425,7 +425,7 @@ fn handle(app: *App, req: *http.Request) !void {
         "/notes" => switch (req.method()) {
             .get => try req.respond_json(200, app.notes.items),
             .post => {
-                const input = try req.read_json(struct { text: []const u8 }, app.a, 1 << 16);
+                const input = try req.read_json(struct { text: []const u8 }, app.a); // 要留下来：字放到 app.a 里
                 app.notes.push(.{ .id = app.next, .text = input.text });
                 app.next += 1;
                 try req.respond_json(201, app.notes.items[^1]);
@@ -448,6 +448,10 @@ pub fn main() !void {
 curl -X POST -d '{"text":"买菜"}' http://127.0.0.1:8080/notes     # {"id":1,"text":"买菜"}
 curl -X POST -d '{"txt":1}' http://127.0.0.1:8080/notes           # bad JSON: missing_field at $.text (line 1, column 10)
 ```
+
+只在这个请求里用的东西从 `req.arena` 要，处理完一起收回：`fmt.alloc_print(req.arena, …)`；`req.read_json(T)` 不给分配器就放在那里。
+路径里带着编号的：`if (req.matches(.delete, "/notes/:id")) |p| { const id = p.int("id", u32) ?? return req.respond_text(400, "…"); … }`，
+查询用 `req.query("q")`、`req.query_int("page", u32) ?? 1`。
 
 存进数据库用 [basalt-query](https://github.com/kenconnet666/basalt-query)（SQLite、PostgreSQL、MySQL）。
 

@@ -675,7 +675,7 @@ const Header = struct {
 // 霍夫曼码长（不超过 max_len）：用到的符号按频率排好，两个队列建树（叶子一个、合并出来的一个，都是从小到大），
 // 量出深度，超长的按 miniz 的办法调整（截到 max_len 再从短的里挪出码空间）。没有用到的符号码长是 0；
 // 只用了一个符号（或者一个都没有，距离码）时给它长 1（解压的两边都认这种不完整的码）
-fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
+pub fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
     for *l in lens { l.* = 0; }
     var syms: [288]u16 = undefined;
     var n: usize = 0;

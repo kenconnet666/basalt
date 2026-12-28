@@ -7,7 +7,7 @@ fn lists(a: mem.Allocator) void {
     var xs = List(i32).init(a);
     defer xs.deinit();
     xs.push(2);
-    const first = xs.first(); // #error(S012): List(i32) has no method 'first': its elements are in '.items' (a slice 'xs'), where the first one is 'xs[0]'
+    const first = xs.front(); // #error(S012): List(i32) has no method 'front': its elements are in '.items' (a slice 'xs'), where the first one is 'xs[0]'
     const got = xs.get(0); // #error(S012): List(i32) has no method 'get': its elements are in '.items' (a slice 'xs'), where the i-th one is 'xs[i]'
     const has = xs.contains(1); // #error(S012): List(i32) has no method 'contains': its elements are in '.items' (a slice), write '.items.contains(…)'
     const at = xs.indexOf(1); // #error(S012): List(i32) has no method 'indexOf': its elements are in '.items' (a slice), write '.items.index_of(…)'

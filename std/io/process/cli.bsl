@@ -64,6 +64,17 @@ pub fn parse(T: type) T {
     };
 }
 
+/// 读出来了、自己又查出哪里不对（两个选项不能一起写、少了一个目录）：照 parse 写错时的样子说一句，退出（2）
+@also_called("error", "bail", "usage_error", "die")
+pub fn fail(said: fmt.Interp) noreturn {
+    @allow(.deinit) const words = process.args(mem.c_allocator()) catch process.exit(2); // 马上就退出了
+    const program = path.stem(words.list[0]);
+    io.eprint($"{program}: ");
+    io.eprint(said);
+    io.eprintln($" (see '{program} --help')");
+    process.exit(2);
+}
+
 /// words 读成 T（测试、自己的命令行里用）。要的内存从 a 分配，文字指着 words 里的；出错时 trouble.text 是哪里不对，
 /// 写了 --help 是 error.help、trouble.text 是用法
 pub fn read(T: type, a: mem.Allocator, words: []const []const u8, trouble: *Trouble) !T {

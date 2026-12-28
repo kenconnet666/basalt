@@ -8,6 +8,7 @@ import std.core.fmt;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
+import .regions;
 import .types;
 import .spelling;
 import .code_index;
@@ -90,8 +91,9 @@ pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
         t = resolve_type(b.ctx(), ti.ty);
     }
     if (is_err(t)) {
+        const items = shorthand(b, ti.items);
+        for it in items { mark_used_in(b, it.value); } // 类型没找到（报过了）：里面用到的名字照样算用过
         if (b.x.c.w.opts.index != null) { // LSP：值里的名字照样试查（.x 的简写先展开成 .x = x），字段名暂定登记
-            const items = shorthand(b, ti.items);
             for it in items { shadow_expr(b, it.value); }
             guess_fields(b, items);
         }
@@ -212,6 +214,11 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             const new = if (one) fmt.alloc_print(b.al(), $"&.{{ {text} }}") else fmt.alloc_print(b.al(), $"&{text}");
             if (text.starts_with("."))
                 fix(b, if (one) "write '&.{ … }' around it" else "write '&' before it", n.span, new);
+            return error_expr(b, n.span);
+        },
+        .void_ => { // 没有内容的值写 .{}：m.put(a, k, .{})，m 是 HashMap(K, void)
+            if (items.len == 0) return mk(b, t, n.span, .undef);
+            rep(b, "S002", n.span, "nothing goes in a void: it's written '.{}'");
             return error_expr(b, n.span);
         },
         else => {
@@ -376,6 +383,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         out.push(error_expr(b, n.span));
     }
     if (missing.items.len != 0) missing_fields(b, n, t, items, missing.items);
+    regions.note_fields(b, t, out.items);
     if (si.backing != null) return with_pre(b, pre, packed_value(b, t, out.items, n.span), n.span); // packed struct：一个整数
     return with_pre(b, pre, mk(b, t, n.span, .{ .struct_init = out.to_owned_slice() }), n.span);
 }
