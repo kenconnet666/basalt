@@ -588,6 +588,9 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
             );
             return null;
         }
+        if (root.data == .local and copied_out(
+            b, root.data.local, at, fmt.alloc_print(b.al(), $"'{what}' changes self (takes *{shown}), and")
+        )) return null;
         rep(b, "S009", at, $"'{what}' changes self (takes *{shown}); declare the variable with 'var'");
         if (root.data == .local) var_fix(b, root.data.local);
         return null;
@@ -894,6 +897,22 @@ fn longer_one(b: *Body, func: *const hir.Function, first: usize, got: usize) []c
     return "";
 }
 
+// 第 k 个参数收到的实参 a。整个的类型不对时附一句是哪个参数：光说“要 u32、给了 bool”，几个参数的数不清是哪个
+fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usize) *hir.Expr {
+    const w = b.x.c.w;
+    const mark = w.diags.items.len;
+    const e = expr(b, a, pt);
+    if (w.diags.items.len != mark + 1 or k >= func.decl.params.len) return e;
+    const d = &w.diags.items[mark];
+    const p = &func.decl.params[k];
+    if (d.code != "S002" or d.span.begin != a.span.begin or d.span.end != a.span.end or p.name.len == 0) return e;
+    b.x.c.note(
+        .{ .unit = func.unit, .begin = p.span.begin, .end = p.span.end },
+        fmt.alloc_print(b.al(), $"it's for the parameter '{p.name}' of '{types.brief(b.al(), func.display)}'")
+    );
+    return e;
+}
+
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
 fn call_fn(
     b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize
@@ -936,7 +955,7 @@ fn call_fn(
             out.push(c_vararg(b, a));
             continue;
         }
-        out.push(expr(b, a, params[first + i]));
+        out.push(argument(b, a, params[first + i], func, first + i));
     }
     for i in [first + args.len .. params.len) {
         const d = call_default(b, func, i, i, n.span);
@@ -1387,7 +1406,7 @@ fn generic_call(
         if (checked[i] != null and !recheck[i]) {
             args.push(coerce(b, checked[i].!, pt));
         } else if (i >= first and i - first < c.args.len) {
-            args.push(expr(b, c.args[i - first], pt));
+            args.push(argument(b, c.args[i - first], pt, inst, i));
         } else {
             args.push(call_default(b, inst, rt, i, n.span) ?? return call_failed(b, n, c)); // 默认值报过错
         }

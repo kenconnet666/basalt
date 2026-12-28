@@ -796,7 +796,7 @@ def check_memory(compiler, root, release):
             ("slice [3..6] is out of bounds for length 5", "return items[lo..hi];"),
             ("unwrapped an empty optional", "return x.!;"),
             ("unwrapped a null pointer", "return x.!.*;"),
-            ("integer cast doesn't fit", "return x as u8;")), 1):
+            ("doesn't fit in u8 ('#trunc(T, x)' cuts the high bits)", "return x as u8;")), 1):
         panic = run(exe, *(["x"] * count), code=101)
         require(message in panic and line(stmt, "at" if count == 1 else None) in panic, panic)
     print(f"codegen {mode}: {len(expected)} memory functions, slice ABI, optional values and errors agree")

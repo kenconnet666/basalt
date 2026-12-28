@@ -768,6 +768,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 命名不合约定（S107，`naming`，syntax.md 第 1.1 节） | 照 C 起名的写 `@allow(.naming)`；整个包都这样就在包里关掉这一种 |
 | 函数的返回值没用（S101，`unused_result`） | `_ = f();` |
 | 几个线程同时用一块 `Arena`（S121，`shared_arena`，safety.md 第 2.2 节） | 每个线程自己 `var own = mem.Arena.init(heap.gpa());`，或者交 `heap.gpa()` |
+| 局部变量有 1 MB 以上，一进函数栈就用完（S122，`big_local`，2026-12-28 自己定的） | `const xs = mem.alloc(a, u64, n);`，或者放到模块级的 `var` |
 | 循环里起的线程、任务看着循环变量本身（S119，`loop_capture`，safety.md 第 2.2 节） | 当参数交过去：`g.spawn(\|x: T\| => …, .{x})` |
 | 文档注释的块标签不对（S108，`doc`，syntax.md 第 1.2 节） | 改对标签 |
 | 提前返回可能跳过资源释放（S110，`deinit`） | 声明后紧跟 `defer` / `errdefer` |

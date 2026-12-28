@@ -714,6 +714,14 @@ fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
             and m.global.ty == t
             and (m.is_pub or m.owner == b.x.c.unit))
         return global_ref(b, m.global, n.span, n.span);
+    if (name == "empty" or name == "init" or name == "default" or name == "new") { // Zig 的 .empty：空的怎么写照这个类型说
+        const made = if (all_defaults(t)) ".{}" else if (method_of(b.x.c.w, t, "init") != null) ".init(a)" else "";
+        if (made.len != 0) {
+            rep(b, "S012", n.span, $"{tname(b, t)} has no '{name}': an empty one is '{made}'");
+            if (made == ".{}") b.x.c.fix("write '.{}'", b.at(n.span), made);
+            return error_expr(b, n.span);
+        }
+    }
     rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub constant '{name}' of type {tname(b, t)}");
     return error_expr(b, n.span);
 }
@@ -2769,7 +2777,9 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
         return type_member_value(b, t, name, n.span, f.name_span, expected);
     }
     if (probe) {
-        probe_type(b.x.c, base.ty, false);
+        b.x.c.w.opts.probe.!.can_try = if (b.func) |g| g.ty != null and g.ty.data.function.ret.data == .error_union
+            else true;
+        probe_type(b.x.c, base.ty, false, f.base.span);
         probe_defaults(b, base.ty);
         query_probe.after_source(b, base.ty);
     }

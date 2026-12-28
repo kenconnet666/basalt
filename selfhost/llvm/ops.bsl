@@ -310,6 +310,32 @@ fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *ll
     return r2;
 }
 
+// 算出来的、转过去的整数放不下：连同当时的数一起说（250 + 10 doesn't fit in u8）。how 是 + - *、n（取负）、c（转换）；
+// 比 64 位宽的、向量、没有宿主运行时的目标只说 plain 那句
+fn too_big(
+    e: *Emitter, how: u8, a: *llvm.Value, c: *llvm.Value, from: *Type, to: *Type, plain: []const u8, s: Span
+) void {
+    const f = types.int_repr(from) ?? return e.panic(plain, s);
+    const t = types.int_repr(to) ?? return e.panic(plain, s);
+    const fi = f.data.int;
+    const ti = t.data.int;
+    const p = e.opts.platform;
+    if (fi.bits > 64 or ti.bits > 64 or p.is_gpu() or p.is_bare()) return e.panic(plain, s);
+    debug.at(e, s);
+    const wide = e.int_t(64);
+    const sign: i32 = if (fi.is_signed) 1 else 0;
+    const kind = how as u32
+        | (fi.is_signed as u32) << 8
+        | (ti.is_signed as u32) << 9
+        | (ti.is_size as u32) << 10
+        | ti.bits << 16;
+    const rt = e.runtime("bs_panic_too_big", e.void_t(), &.{ wide, wide, e.int_t(32), e.ptr_t(), e.int_t(32) }, true);
+    _ = e.call_rt(rt, &.{
+        e.api.build_int_cast2(e.b, a, wide, sign, ""), e.api.build_int_cast2(e.b, c, wide, sign, ""), e.i32_const(kind),
+        e.file_name(s), e.i32_const(e.line(s))
+    });
+}
+
 pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Value, rhs_t: *Type, s: Span) *llvm.Value {
     const t = types.scalar_of(vt);
     no_decimal(t);
@@ -343,7 +369,16 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
                 };
                 const r = e.call_intrinsic(name, &.{at}, &.{ a, c });
                 e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""), || => {
-                    e.panic("integer overflow", s);
+                    too_big(
+                        e,
+                        switch (op) { .add => '+', .sub => '-', else => '*' },
+                        a,
+                        c,
+                        vt,
+                        vt,
+                        "integer overflow",
+                        s
+                    );
                 });
                 return api.build_extract_value(e.b, r, 0, "");
             }
@@ -440,7 +475,7 @@ pub fn unary(e: *Emitter, op: hir.UnOp, ty: *Type, v: *llvm.Value, span: Span) *
                     api.const_null(api.type_of(v)), v
                 });
                 e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""), || => {
-                    e.panic("integer overflow", span);
+                    too_big(e, 'n', v, v, ty, ty, "integer overflow", span);
                 });
                 return api.build_extract_value(e.b, r, 0, "");
             }
@@ -517,7 +552,7 @@ pub fn resize(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type, check
         }
         if (ok) |o| {
             e.require(o, || => {
-                e.panic("integer cast doesn't fit", span);
+                too_big(e, 'c', xv, xv, from, to, "integer cast doesn't fit", span);
             });
         }
     }

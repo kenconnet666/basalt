@@ -1443,6 +1443,8 @@ pub const Probe = struct {
     member: bool = false, // 在 . 后面：只给成员
     types_only: bool = false, // 类型的位置（x: 探针）
     on_type: bool = false, // . 前面是类型（Box.探针）：方法要自己给接收者
+    through_error: ?ast.Span = null, // . 前面的值会出错（!T）：给的是里面那个的成员，这是它那一段（要先 try）
+    can_try: bool = false, // 那里能写 try：所在的函数能往外交错误
     through_optional: bool = false, // . 前面的值可能没有（?T）：给的是里面那个的成员，写进去要是 ?.
     wanted: []const u8 = "", // 那里要什么类型（显示的名字）；不知道是空的。对得上的排在前面
     items: RawList(ProbeItem) = .{}, // 里层的先；同名的只留第一个
@@ -1606,6 +1608,21 @@ fn probe_exports(c: *Checker, unit: u32) void {
     for i in from.items { probe_table(c, &c.w.mods[i], &c.w.mods[i].syms, true, false); }
 }
 
+// std.core.math.num 的方法体头一句说只收哪种数（float(T)、unsigned(T)、integer(T)）：t 不是那种的不列
+fn takes_number(d: *const ast.FnDecl, t: *const Type) bool {
+    const code = d.body ?? return true;
+    if (code.data != .block or code.data.block.stmts.len == 0) return true;
+    const first = code.data.block.stmts[0];
+    if (first.data != .call or first.data.call.callee.data != .ident) return true;
+    const int = t.data == .int;
+    return switch (first.data.call.callee.data.ident) {
+        "float" => t.data == .float,
+        "integer" => int,
+        "unsigned" => int and !t.data.int.is_signed,
+        else => true,
+    };
+}
+
 // 内建类型的方法（calls.bsl 的 builtin_method 同样的来处）：字节的切片是 std.core.text.str 和 std.core.collections.slice 的，
 // 别的切片、数组只有后者，数是 std.core.math.num 的；要是 pub 的函数，第一个参数是接收者
 fn probe_builtin_methods(c: *Checker, t: *Type) void {
@@ -1624,13 +1641,14 @@ fn probe_builtin_methods(c: *Checker, t: *Type) void {
             if (d.params.len == 0) continue;
             const p = d.params[0].ty ?? continue;
             if (num != (p.data != .slice_type)) continue;
+            if (num and !takes_number(d, t)) continue;
             probe_add(c, e.key, .method, if (s.func) |f| (if (f.ty) |ft| tname(c, ft) else "") else "", s.span);
         }
     }
 }
 
 // x.探针（on_type 为假：值的字段、变体、方法）、T.探针 / .探针（on_type：枚举的成员、没有载荷的变体、类型里的常量、所有方法）
-pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
+pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null) void {
     const p = c.w.opts.probe.!;
     p.on_type = on_type;
     p.member = true;
@@ -1644,6 +1662,9 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     } else if (t.data == .optional) {
         p.through_optional = true;
         t = t.data.optional;
+    } else if (t.data == .error_union and base != null) {
+        p.through_error = base;
+        t = t.data.error_union.payload;
     }
     if (t.data == .pointer and !t.data.pointer.many and !on_type) t = t.data.pointer.elem; // 经指针取字段：自动解引用
     const unit = info_unit(t);

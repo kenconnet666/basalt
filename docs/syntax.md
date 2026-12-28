@@ -171,7 +171,7 @@ pub fn perimeter(w: u32) u32 { … }
   - 调试器：十进制在两种调试信息里都是叫 `d64` 的 `{ w0, w1, … }`（64 位一段），basalt 的 lldb 格式化器写成 `12.50`。
   - 调试器：DWARF 里 `bf16` / `f80` 是指向 `__bf16` / `long double` 的 typedef（lldb 只按这两个名字认它们的格式）；PDB 里 `f80` 记 10 字节（Float80），
     `bf16` 记成 `{ bits: u16 }`（PDB 没有 bfloat）；`bf16` 的值两边都由 basalt 的 lldb 格式化器解开（lldb 只会把 `__bf16` 打成十六进制）。
-- 整数溢出是非法行为：debug 档查、release 档当成不会发生；要回绕写 `a +% b`，要查写 `#checked_add(a, b)` / `#checked_sub` / `#checked_mul`（`?T`，溢出是 `null`），要饱和写 `a +| b`；窄整数、混符号、移位、除法的规则见第 2.2 节。
+- 整数溢出是非法行为：debug 档查（停下时说出当时的数：`250 + 10 doesn't fit in u8`，`as` 转不下的也一样）、release 档当成不会发生；要回绕写 `a +% b`，要查写 `#checked_add(a, b)` / `#checked_sub` / `#checked_mul`（`?T`，溢出是 `null`），要饱和写 `a +| b`；窄整数、混符号、移位、除法的规则见第 2.2 节。
 
 `distinct` 造一个"同样的表示、不能混用"的类型（单位、编号）：
 
@@ -309,6 +309,8 @@ float h = size.h;
 - 位置元组按位置解构：`const .{ n, name } = pair;`（不带点，第 5.3 节）；长度写在类型里的数组一样（2026-12-26 自己定的，同 Zig）：
   `const .{ x, y, w, h } = rect;`（`[4]f32`）、`for .{ lo, hi } in ranges`，个数要对上，`_` 不要那一个。
 - 可以套：`const .{ .pos = .{ .x, .y }, .size } = rect;`。右边是变量（和它的字段、元素）时直接读，别的先存进临时变量（只算一次）。
+- 要改原来那份时名字前面写 `*`，得到指着那个字段、元素的指针（同捕获的 `|*x|`；2026-12-28 自己定的，以前收下了却照旧给拷贝）：
+  `for .{ .key = k, .value = *s } in map { s.count += 1; }`、`const .{ *first, _ } = pair;`。右边是临时的值时只能看（`*const T`）。
 - 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for .{ k, v } in pairs`、lambda 的 `|.{ .x, .y }| => x + y`（要拆开的参数先进临时变量，体前面拆）。
 - 解构也能赋给已有的变量（自己提的，用户 2026-12-09 同意）：`.{ a, b } = .{ b, a };`（交换）、`.{ .lo, .hi } = bounds(xs);`——右边先整个算出来放进临时变量，再逐个赋。
 - `undefined` 的变量：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值。把没初始化的值传进函数是非法行为

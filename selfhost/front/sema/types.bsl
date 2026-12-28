@@ -1695,6 +1695,9 @@ pub fn gpu_layout(s: *const StructInfo, index: ?usize) GpuLayout {
     return .{ .size = round_up(off, al), .align = al, .offset = at };
 }
 
+// 装不进任何地址空间的大小：再大也只算到这里（几个这么大的相加、对齐都不溢出）
+pub const too_big: u64 = 1 << 56;
+
 pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
     switch (t.data) {
         .void_, .noreturn, .error_, .untyped_int, .untyped_float, .enum_literal, .function, .meta, .anyval => return 0,
@@ -1706,7 +1709,10 @@ pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
         .fixed => |f| return type_size(lay, f.int),
         .pointer, .gpu_buffer, .gpu_tex => return lay.ptr, // 缓冲、纹理、采样器：句柄（不进内存，按指针算）
         .slice, .closure => return 2 * lay.ptr,
-        .array => |r| return type_size(lay, r.elem) * r.len,
+        .array => |r| {
+            const one = type_size(lay, r.elem);
+            return if (one != 0 and r.len > too_big / one) too_big else one * r.len;
+        },
         .vector => |v| { // 向量同 LLVM（<3 x float> 占 16）；矩阵内存里就是按列主序的数组
             const raw = type_size(lay, v.elem) * v.len;
             return if (v.rows > 0) raw else round_up(raw, type_align(lay, t));
@@ -1717,7 +1723,9 @@ pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
             if (s.backing) |b| return type_size(lay, b);
             if (s.gpu != 0) return gpu_layout(s, null).size;
             var off: u64 = 0;
-            for f, i in s.fields.items, [0..) { off = round_up(off, field_align(lay, s, i)) + type_size(lay, f.ty); }
+            for f, i in s.fields.items, [0..) {
+                off = #min(round_up(off, field_align(lay, s, i)) + type_size(lay, f.ty), too_big);
+            }
             return round_up(off, type_align(lay, t));
         },
         .union_ => |u| {

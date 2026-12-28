@@ -125,6 +125,28 @@ export fn bs_panic_index(i: usize, len: usize, file: [*:0]const u8, line: i32) n
     bs_panic(msg.end_z(), file, line);
 }
 
+// 250 + 10 放不进 u8、300 as u8：编译器给两个数（扩到 64 位）和怎么算的（selfhost/llvm/ops.bsl 的 too_big）
+export fn bs_panic_too_big(a: u64, b: u64, kind: u32, file: [*:0]const u8, line: i32) noreturn {
+    var msg: Buffer = .{};
+    const how = #trunc(u8, kind);
+    const one: Fn(u64) void = |x| => if (kind & 0x100 != 0) msg.signed_number(#bit_cast(i64, x)) else msg.number(x);
+    msg.text(if (how == 'c') "integer cast: " else "integer overflow: ");
+    if (how == 'n') msg.text("-(");
+    one(a);
+    if (how == 'n') msg.byte(')');
+    if (how != 'n' and how != 'c') {
+        msg.byte(' ');
+        msg.byte(how);
+        msg.byte(' ');
+        one(b);
+    }
+    msg.text(" doesn't fit in ");
+    msg.byte(if (kind & 0x200 != 0) 'i' else 'u');
+    if (kind & 0x400 != 0) msg.text("size") else msg.number(kind >> 16);
+    if (how == 'c') msg.text(" ('#trunc(T, x)' cuts the high bits)");
+    bs_panic(msg.end_z(), file, line);
+}
+
 // xs[^n]、xs[^n..]：n 比长度大
 export fn bs_panic_from_end(n: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {
     var msg: Buffer = .{};

@@ -1325,6 +1325,17 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         },
         .slice_type => |s| return x.tt().slice_z(pointee(x, s.elem), s.is_const, s.zero_end),
         .array_type => |a| {
+            var most = a.elem; // [0] ** 24、[0] * 24：Python、Zig 里重复几遍的列表，这里先当成了 [0]*T
+            while (most.data is .ptr_type p) most = p.elem;
+            if (most != a.elem and most.data == .int_lit) {
+                const each = x.c.span_text(x.c.at(a.len.span));
+                const many = x.c.span_text(x.c.at(most.span));
+                report(
+                    x, "S018", n.span,
+                    $"nothing repeats a list here: {many} times the same value is '#splat([{many}]T, {each})' ('#zero([{many}]T)' for zeros), T the element's type"
+                );
+                return x.error_t();
+            }
             const elem = resolve_type(x, a.elem);
             if (a.len.data == .ident and a.len.data.ident == "_") {
                 report(
@@ -1347,7 +1358,12 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 report(x, "S007", a.len.span, $"{v} can't be the length of an array");
                 return x.error_t();
             }
-            return x.tt().array(elem, v as u64);
+            const whole = x.tt().array(elem, v as u64);
+            if (!is_error(elem) and types.type_size(&x.tt().layout, whole) >= types.too_big) {
+                report(x, "S007", n.span, $"an array of {v} {x.name(elem)} is larger than any memory");
+                return x.error_t();
+            }
+            return whole;
         },
         .optional_type => |inner| {
             const e = resolve_type(x, inner);

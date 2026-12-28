@@ -273,6 +273,30 @@ fn question_mark(a: mem.Allocator, text: []const u8, start: u32, enc: Encoding) 
     return one;
 }
 
+// 会出错的调用后面打了 .：base 是它那一段。选了哪个成员都把它补成 (try f()).（已经写了 try 的只补括号）；
+// 所在的函数不能往外交错误时补成 f().!.
+fn passed_up(
+    a: mem.Allocator, text: []const u8, base: ast.Span, can_try: bool, enc: Encoding
+) ?[]const protocol.TextEdit {
+    if (base.end as usize > text.len) return null;
+    const doc = Text.init(a, text);
+    const put: Fn(u32, []const u8) protocol.TextEdit = |at, new_text| => {
+        const p = doc.position_of(at, enc);
+        return .{ .range = .{ .start = p, .end = p }, .new_text };
+    };
+    const before = text[0..base.begin].trim_end();
+    const tried = before.ends_with("try") and (before.len == 3 or !ascii.is_ident(before[^4]));
+    if (!can_try and !tried) {
+        const one = mem.alloc(a, protocol.TextEdit, 1);
+        one[0] = put(base.end, ".!");
+        return one;
+    }
+    const two = mem.alloc(a, protocol.TextEdit, 2);
+    two[0] = if (tried) put((before.len - 3) as u32, "(") else put(base.begin, "(try ");
+    two[1] = put(base.end, ")");
+    return two;
+}
+
 // 光标在 at 处：只要解析它所在的那一个顶层声明，几千行的文件不用整篇来——现成的分析（文字还是这一份）里知道它从哪到哪。
 // 没有分析、不在哪个声明里的是整篇。换掉的那个名字算在里面，别处的错误两种写法都有，不影响比
 fn around(live: ?*Analysis, a: mem.Allocator, path: []const u8, text: []const u8, at: u32) [2]u32 {
@@ -412,6 +436,66 @@ pub const Options = struct { enc: Encoding = .utf8, snippets: bool = true, typed
 
 const enough = 100; // 还没 import 的最多给几个
 
+// 列一个还没 import 的名字：选了连那条 import 一起补上，函数带着要填的参数
+fn with_import(
+    a: mem.Allocator, doc: *const Text, f: *const importing.Found, out: *Items, called: bool, opts: Options,
+    order: []const u8
+) void {
+    var insert = f.write;
+    const snippet = opts.snippets and !called and f.params != null;
+    if (snippet) {
+        var call = List(u8).init(a);
+        call.append_slice(fmt.alloc_print(a, $"{f.write}("));
+        for p, k in f.params.!, [1..) {
+            call.append_slice(fmt.alloc_print(a, $"{if (k > 1) ", " else ""}${{{k}:{p}}}"));
+        }
+        call.push(')');
+        insert = call.to_owned_slice();
+    }
+    var edits: ?[]const protocol.TextEdit = null;
+    if (f.edit) |e| {
+        const one = mem.alloc(a, protocol.TextEdit, 1);
+        one[0] = .{
+            .range = .{ .start = doc.position_of(e.begin, opts.enc), .end = doc.position_of(e.end, opts.enc) },
+            .new_text = e.text
+        };
+        edits = one;
+    }
+    out.list.push(a, .{
+        .label = f.name,
+        .label_details = .{ .description = f.module },
+        .kind = item_kind(f.kind),
+        .detail = if (f.edit != null) fmt.alloc_print(a, $"import {f.module}") else f.module,
+        .documentation = if (f.docs.len == 0) null else .{ .markup_content = .{ .kind = "markdown", .value = f.docs } },
+        .sort_text = order,
+        .insert_text = if (insert == f.name) null else insert,
+        .insert_text_format = if (snippet) .snippet else null,
+        .additional_text_edits = edits
+    });
+}
+
+// 正写着 fmt.，fmt 还没 import（自己也没有叫这个的）：给那个模块里的名字，选了补上 import（Go 的编辑器这样做）
+fn unimported(
+    s: *Session, a: mem.Allocator, an: *Analysis, path: []const u8, text: []const u8, start: u32, called: bool,
+    out: *Items, opts: Options
+) void {
+    const dot = text[0..start].trim_end().len;
+    if (dot == 0 or text[dot - 1] != '.') return;
+    var from = dot - 1;
+    while (from > 0 and ascii.is_ident(text[from - 1])) from -= 1;
+    const name = text[from .. dot - 1];
+    if (name.len == 0 or (from > 0 and (text[from - 1] == '.' or text[from - 1] == '@' or text[from - 1] == '#')))
+        return;
+    var own = Probe{ .a, .name = "" };
+    defer own.deinit();
+    syntactic_names(a, text, start, &own);
+    for it in own.items.items { if (it.label == name) return; } // 自己的一个变量，只是类型还算不出
+    const doc = Text.init(a, text);
+    for *f, i in importing.inside(a, &an.prog, an.unit_of(a, path) ?? return, text, &s.outlines, name), [0..) {
+        if (out.begins(f.name)) with_import(a, &doc, f, out, called, opts, fmt.alloc_print(a, $"0{i:05}"));
+    }
+}
+
 // 还没 import 的名字（别的模块里 pub 的，importing.bsl）：选了连那条 import 一起补上。排在这里能写的、关键字后面；
 // 这个文件已经从那里 import 过别的在前，再是自己包里的，标准库和依赖的包在后。types：类型的位置，只要类型和模块。给的不全是 true
 fn elsewhere(
@@ -426,43 +510,12 @@ fn elsewhere(
         }
     );
     const doc = Text.init(a, text);
-    for f, i in found, [0..) {
+    for *f, i in found, [0..) {
         if (i == enough) return true;
         if (types and !is_type_kind(f.kind)) continue;
-        var insert = f.write;
-        const snippet = opts.snippets and !called and f.params != null;
-        if (snippet) {
-            var call = List(u8).init(a);
-            call.append_slice(fmt.alloc_print(a, $"{f.write}("));
-            for p, k in f.params.!, [1..) {
-                call.append_slice(fmt.alloc_print(a, $"{if (k > 1) ", " else ""}${{{k}:{p}}}"));
-            }
-            call.push(')');
-            insert = call.to_owned_slice();
-        }
-        var edits: ?[]const protocol.TextEdit = null;
-        if (f.edit) |e| {
-            const one = mem.alloc(a, protocol.TextEdit, 1);
-            one[0] = .{
-                .range = .{ .start = doc.position_of(e.begin, opts.enc), .end = doc.position_of(e.end, opts.enc) },
-                .new_text = e.text
-            };
-            edits = one;
-        }
         // 这个文件已经在用的模块在前，再是自己包里的
         const near: u8 = if (f.name == typed) 0 else if (f.used) 1 else if (f.own) 2 else 3; // 正好打全了的最前
-        out.list.push(a, .{
-            .label = f.name,
-            .label_details = .{ .description = f.module },
-            .kind = item_kind(f.kind),
-            .detail = if (f.edit != null) fmt.alloc_print(a, $"import {f.module}") else f.module,
-            .documentation = if (f.docs.len == 0) null
-                else .{ .markup_content = .{ .kind = "markdown", .value = f.docs } },
-            .sort_text = fmt.alloc_print(a, $"a{near}{f.name}{f.module}"),
-            .insert_text = if (insert == f.name) null else insert,
-            .insert_text_format = if (snippet) .snippet else null,
-            .additional_text_edits = edits
-        });
+        with_import(a, &doc, f, out, called, opts, fmt.alloc_print(a, $"a{near}{f.name}{f.module}"));
     }
     return false;
 }
@@ -622,6 +675,7 @@ pub fn completion(
                 probe.types_only = false;
                 probe.on_type = false;
                 probe.through_optional = false;
+                probe.through_error = null;
                 if (live) |x| {
                     if (x.glimpse(path, probed, start, &probe)) { // 只查光标所在的那一小段
                         an = x;
@@ -639,6 +693,7 @@ pub fn completion(
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
             var fns: ?FnFinder = if (an) |x| .{ .an = x, .a } else null;
             if (probe.through_optional) out.edits = question_mark(a, text, start, opts.enc);
+            if (probe.through_error) |b| out.edits = passed_up(a, text, b, probe.can_try, opts.enc);
             const rest = text[end..].trim_start();
             const called = rest.len != 0 and rest[0] == '('; // 后面已经有括号：只换名字
             // 值的成员：声明在别的文件里、除了那个文件没人写过
@@ -665,6 +720,9 @@ pub fn completion(
                 out.add(
                     it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet, it.also
                 );
+            }
+            if (place == .member and out.list.items.len == 0) {
+                if (an) |x| unimported(s, a, x, path, text, start, called, &out, opts);
             }
             if (place == .names and !probe.member) {
                 if (!probe.types_only) {
@@ -1234,6 +1292,53 @@ test "LSP 的补全：可能没有的值后面打 .，给里面那个的成员�
         #panic("no such member");
     };
     try #expect(place("get") < place("ctrl") and place("put") < place("growth_left"));
+}
+
+test "LSP 的补全：没 import 的模块后面打 . 给它的名字、补上 import；会出错的调用后面给里面那个的成员、补成 (try …)" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-through");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    try io.write_file(io.blocking(), path, "");
+    var s = Session.init(ga);
+    defer s.deinit();
+    // body 放在 main 里，光标在它末尾；给出叫 label 的那一项选了以后整行变成什么（连别处的改动一起算）
+    const after: Fn([]const u8, []const u8, []const u8) []const u8 = |ret, body, label| => {
+        const text = fmt.alloc_print(
+            a,
+            $"import std.core.mem;\n\nconst Point = struct {{ x: f32, y: f32 }};\nfn find(n: u32) !Point {{\n    if (n == 0) return error.none;\n    return .{{ .x = 1, .y = 2 }};\n}}\nfn work() {ret} {{\n    {body}\n}}\n"
+        );
+        const at = (text.len - 3) as u32;
+        const doc = Text.init(a, text);
+        for it in complete(&s, a, path, text, at).items {
+            if (it.label != label) continue;
+            var out = List(u8).init(a);
+            var from: usize = 0;
+            for e in it.additional_text_edits ?? &.{} {
+                const k = doc.offset_of(e.range.start, .utf8) as usize;
+                out.append_slice(text[from..k]);
+                out.append_slice(e.new_text);
+                from = k;
+            }
+            out.append_slice(text[from..at]);
+            out.append_slice(it.insert_text ?? label);
+            return out.to_owned_slice();
+        }
+        return "missing";
+    };
+    try #expect(after("!void", "const p = find(1).", "x").ends_with("    const p = (try find(1)).x"));
+    try #expect(after("!void", "const p = try find(1).", "x").ends_with("    const p = (try find(1)).x"));
+    try #expect(after("void", "const p = find(1).", "y").ends_with("    const p = find(1).!.y"));
+    const printed = after("void", "const t = fmt.", "alloc_print");
+    try #expect(printed.starts_with("import std.core.fmt;\nimport std.core.mem;\n")
+        and printed.contains("const t = fmt.alloc_print("));
+    try #expect(after("void", "const fmt2 = 1; const t = fmt2.", "alloc_print") == "missing");
+    try #expect(after("void", "const n: u32 = 3; const t = n.", "is_nan") == "missing"); // 只有浮点能用
+    try #expect(after("void", "const n: u32 = 3; const t = n.", "div_ceil") != "missing");
+    try #expect(after("void", "const n: f32 = 3; const t = n.", "is_nan") != "missing");
 }
 
 test "LSP 的补全：写到一半的代码不把服务弄崩——单写一个 std.、.{ . 后面没名字、函数还没名字、括号里空着" {

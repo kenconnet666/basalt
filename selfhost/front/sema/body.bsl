@@ -891,6 +891,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     for l in b.locals.items {
         unused(b, l, "");
         if (l.later) |x| { if (l.let_go or l.copied) warn(b, x.code, x.at, $"{x.text}"); }
+        big_local(b, l);
     }
     warn_release_hints(b);
     for l in b.owned.items {
@@ -904,6 +905,26 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
             )
         );
     }
+}
+
+// var buf: [100_000_000]u64 = undefined;：整个放在栈上，一进这个函数就把栈用完（只在编译期跑的函数不管）
+fn big_local(b: *Body, l: *hir.Local) void {
+    const most: u64 = 1 << 20;
+    if (is_err(l.ty) or (if (b.func) |f| f.comptime_only else true)) return;
+    const size = types.type_size(&b.tt().layout, l.ty);
+    if (size < most) return;
+    const shown = if (size >> 30 != 0) fmt.alloc_print(b.al(), $"{size as f64 / (1 << 30) as f64:.1} GB")
+        else fmt.alloc_print(b.al(), $"{size as f64 / (1 << 20) as f64:.1} MB");
+    const elem = if (l.ty.data is .array x) x else null;
+    const how = if (elem) |x| fmt.alloc_print(b.al(), $"'mem.alloc(a, {tname(b, x.elem)}, {x.len})'")
+        else fmt.alloc_print(b.al(), $"'mem.create(a, {tname(b, l.ty)})'");
+    b.x.c.warn(
+        "S122", l.span,
+        fmt.alloc_print(
+            b.al(),
+            $"'{l.name}' puts {shown} on the stack, and a stack holds a few MB at most: allocate it ({how}), or make it a 'var' of the module"
+        )
+    );
 }
 
 fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
@@ -2244,6 +2265,31 @@ pub fn loop_item(c: *const Checker, at: Span) bool {
     return before == "for" or before.starts_with("for ");
 }
 
+/// l 是捕获、解构拿出来的一份拷贝，改它改不到原来那份：报（so 是前半句）、带上“名字前面加 *”的猜的改法。不是的是 false
+pub fn copied_out(b: *Body, l: *const hir.Local, at: ast.Span, so: []const u8) bool {
+    const c = b.x.c;
+    if (l.is_mut or l.is_param or l.hidden or l.span.unit >= c.w.prog.units.items.len) return false;
+    const text = c.w.prog.units.items[l.span.unit].text;
+    const line = text[(if (text[0..l.span.begin].last_index_of("\n")) |k| k + 1 else 0)..l.span.begin].trim_end();
+    const captured = line.ends_with("|") or (line.ends_with(",") and line.count("|") % 2 == 1);
+    const taken = line.ends_with("=") and line.last_index_of(".{") != null; // for .{ .value = s } in m：拆出来的
+    if (!captured and !taken) return false;
+    const how = if (captured)
+        fmt.alloc_print(
+            b.al(),
+            $"the capture took out: capture a pointer, '|*{l.name}|' (from a map: 'm.get_ptr(k)' instead of 'm.get(k)')"
+        )
+        else fmt.alloc_print(
+            b.al(), $"the pattern took out: take a pointer, '{line[line.last_index_of(".").!..]} *{l.name}'"
+        );
+    rep(b, "S009", at, $"{so} '{l.name}' is a copy {how}");
+    c.guess(
+        fmt.alloc_print(b.al(), $"write '*{l.name}'"),
+        .{ .unit = l.span.unit, .begin = l.span.begin, .end = l.span.begin }, "*"
+    );
+    return true;
+}
+
 // 这个位置最外面是哪个变量：todo.items[0].done 的 todo（经过指针、切片的不算：改的不是它自己）
 pub fn root_of(lhs: *hir.Expr) *hir.Expr {
     var root = lhs;
@@ -2275,6 +2321,7 @@ fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
                 b, "S009", span,
                 $"'{l.name}' is the loop's item (a copy) and can't be changed: to change the elements loop over pointers, 'for *{l.name} in …', and write '{l.name}.* = …'"
             );
+        if (copied_out(b, l, span, "this can't be changed:")) return;
         if (declared_const(b, l, span)) return;
     }
     if (root.data == .global and !root.data.global.is_mut) { // 模块里的 const：同上，名字说出来
@@ -3068,7 +3115,10 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
             }
             i = found_i;
         }
-        const fv = part_of(b, base, i, f.span);
+        // .value = *s、.{ *a, b }：指着那个字段、元素的指针，同捕获的 |*x|（存进临时变量的只能看）
+        const part = part_of(b, base, i, f.span);
+        const by_ref = f.sub != null and f.sub.by_ref and !f.sub.destructure;
+        const fv = if (by_ref and !is_err(part.ty)) addr_of(b, part, f.span) else part;
         if (!c.positional) member_use(b, f.span, t, f.name, f.sub == null); // .x：字段，也是绑的同名变量
         if (f.sub) |sub| {
             bind_pattern(b, sub, fv, into, mut);

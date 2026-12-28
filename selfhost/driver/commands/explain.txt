@@ -359,6 +359,15 @@ the program goes wrong somewhere else entirely. Give each thread its own, or han
 Not reported for one thread that gets the whole arena, or when the turn waits for it itself. Silence it with
 @allow(.shared_arena). A debug build also stops when it sees two threads inside one Arena.
 
+@@ S122
+Warning: a local variable of 1 MB or more. A local lives on the stack; a program's main stack is 8 MB and a thread's can be
+smaller, so the function stops with a stack overflow as soon as it is entered. Allocate it, or keep one in the module:
+
+    const xs = mem.alloc(a, u64, 100_000_000);
+    defer mem.free(a, xs);
+
+Silence it with @allow(.big_local) (a thread started with a stack that is large enough).
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

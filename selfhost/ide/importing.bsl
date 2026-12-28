@@ -40,6 +40,7 @@ pub const Found = struct {
     docs: []const u8,
     used: bool = false, // 这个文件已经从那个模块 import 着别的
     own: bool = false, // 在自己的包里
+    file: []const u8 = "", // 模块：它是哪个文件
 };
 
 // 模块里 pub 的一个名字
@@ -316,7 +317,7 @@ const Finder = struct {
         const docs = if (doc.module_doc(self.a, &lines)) |d| d.markdown(self.a) else "";
         self.out.push(self.a, .{
             .name, .kind = .module, .module = from, .write = name, .edit = self.line($"import {from};"), .params = null,
-            .docs
+            .docs, .file
         });
     }
 
@@ -353,6 +354,38 @@ pub fn find(
     a: mem.Allocator, program: *const load.Program, unit: u32, text: []const u8, kept: *Outlines,
     want: Fn([]const u8) bool
 ) []Found {
+    var f = searching(a, program, unit, text, kept, want);
+    f.own_package();
+    f.others();
+    return f.out.items;
+}
+
+/// 正写着 fmt.，fmt 还没 import：叫 name 的那个模块里 pub 的名字，写的就是名字自己、补的都是 import 那个模块的一条。
+/// 几个包里都有叫这个的，自己包的在前、std.core 的在标准库别处的前面；没有这样的模块是空的
+pub fn inside(
+    a: mem.Allocator, program: *const load.Program, unit: u32, text: []const u8, kept: *Outlines, name: []const u8
+) []Found {
+    var best: ?Found = null;
+    const rank: Fn(*const Found) u32 = |f| => if (f.own) 0 else if (f.module.starts_with("std.core.")) 1 else 2;
+    for *m in find(a, program, unit, text, kept, |n| => n == name) {
+        if (m.kind != .module or m.file.len == 0) continue;
+        if (best) |*b| { if (rank(m) >= rank(b)) continue; }
+        best = m.*;
+    }
+    const at = best ?? return &.{};
+    var f = searching(a, program, unit, text, kept, |_| => true);
+    f.names(.{ .from = at.module, .file = at.file, .pkg = f.prog.units.items[unit].package }, .own);
+    for *x in f.out.items {
+        x.write = x.name;
+        x.edit = at.edit;
+    }
+    return f.out.items;
+}
+
+fn searching(
+    a: mem.Allocator, program: *const load.Program, unit: u32, text: []const u8, kept: *Outlines,
+    want: Fn([]const u8) bool
+) Finder {
     const prog = #const_cast(program); // 只添缓存
     const u = &prog.units.items[unit];
     @allow(.deinit) // 从 a 分配
@@ -365,8 +398,5 @@ pub fn find(
         const to = import_paths.find(a, prog, u.package, prog.disk.items[unit], imp.dots, imp.path) ?? continue;
         if (to.file.len != 0) have.push(a, .{ .imp, .file = prog.key_of(to.file) });
     }
-    var f = Finder{ .a, .prog, .unit, .text, .kept, .want, .have = have.items };
-    f.own_package();
-    f.others();
-    return f.out.items;
+    return .{ .a, .prog, .unit, .text, .kept, .want, .have = have.items };
 }
