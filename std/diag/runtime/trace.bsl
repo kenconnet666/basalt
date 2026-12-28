@@ -11,6 +11,10 @@ const History = struct {
     base: u32 = 0, // 现在这条路从第几处起（bs_trace_hold）
     count: u32 = 0,
     printing: bool = false,
+    // 出错时在碰什么（打不开的那个文件、起不来的那个程序）：标准库记的，和错误名一起打
+    about: [200]u8 = undefined,
+    about_len: u32 = 0,
+    about_base: u32 = 0, // 是哪条路上记的
 };
 
 threadlocal var history: History = .{};
@@ -18,6 +22,7 @@ threadlocal var history: History = .{};
 export fn bs_trace_reset() void {
     history.base = 0;
     history.count = 0;
+    history.about_len = 0;
     history.printing = false;
 }
 
@@ -26,10 +31,24 @@ export fn bs_trace_reset() void {
 export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]const u8) void {
     // 输出重定向的回调也可能返回错误，不让回调改写正在输出的路径。
     if (history.printing) return;
-    if (begin) history.count = history.base;
+    if (begin) {
+        history.count = history.base;
+        if (history.about_base >= history.base) history.about_len = 0; // 上一个错误说的是别的东西
+    }
     const at = history.count +% 1;
     history.entries[history.count % capacity] = .{ .file, .func, .line, .at };
     history.count = at;
+}
+
+/// 刚出的错说的是 text（路径、程序名、地址）：标准库在 errdefer 里叫，main 带着错误退出、.! 落空时打出来。太长的留末尾（文件名在那头）
+@cold
+@inline(.never)
+export fn bs_error_about(text: [*]const u8, n: usize) void {
+    if (history.printing or history.about_len != 0) return; // 里层已经说过了
+    const skip = if (n > history.about.len) n - history.about.len else 0;
+    for i in [0 .. n - skip) { history.about[i] = text[skip + i]; }
+    history.about_len = #trunc(u32, n - skip);
+    history.about_base = history.base;
 }
 
 // 出错以后跑 defer / errdefer 的前后各叫一次（selfhost/llvm/body.bsl 的 return_stmt）：清理里处理掉的错误另起一条路记，
@@ -45,6 +64,7 @@ export fn bs_trace_hold() u64 {
 @cold
 @inline(.never)
 export fn bs_trace_release(was: u64) void {
+    if (history.about_base > history.base) history.about_len = 0; // 清理里处理掉的那个错误说的
     history.base = #trunc(u32, was >> 32);
     history.count = #trunc(u32, was);
 }
@@ -62,6 +82,13 @@ pub fn print(e: ?u16, names: ?[*]const [*:0]const u8) void {
             out.text("error #");
             out.number(e);
         }
+    }
+    if (history.about_len != 0) {
+        out.text(if (e != null) ": '" else "  about '");
+        out.text(history.about[0 .. history.about_len as usize]);
+        out.text("'");
+    }
+    if (e != null or history.about_len != 0) {
         out.text("\n");
         out.flush();
     }

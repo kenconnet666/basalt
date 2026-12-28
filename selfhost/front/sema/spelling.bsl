@@ -32,6 +32,7 @@ import .types;
 /// 同文件夹别的文件 pub 的、index.bsl 的 auto import、import x.* 带进来的、内建类型。
 /// types_only：写类型的位置，只给能当类型的。没有像的给 ""
 pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only: bool) []const u8 {
+    if (name == "String" and grows_text(x.c.src().text)) return "text.String";
     for pair in elsewhere[0..if (types_only) elsewhere_types else elsewhere.len] {
         if (pair[0] == name) return pair[1];
     }
@@ -78,6 +79,21 @@ pub fn of_name(x: resolve.Ctx, scope: ?*const Body, name: []const u8, types_only
     for g in c.globs.items { offer_exports(&n, c.w, g.unit, types_only); }
     for t in builtin_types { n.offer(t); }
     return n.pick();
+}
+
+// 这份源码里的 String 是能长的那种（Rust 的、C++ 的 std::string）：新建一个、按指针传进去往后接。只拿来读的（Java、Swift 的参数）是 []const u8
+fn grows_text(src: []const u8) bool {
+    for w in [_][]const u8{
+        "*String", "String = .", "String.new(", "String.init(", "String.from(", "String.with_capacity(", "String{"
+    } {
+        if (src.contains(w)) return true;
+    }
+    return false;
+}
+
+// 只拿来读的 String（Java、Swift 的）是 []const u8：不往 std.core.text 的 String 上引
+fn read_only_string(c: *Checker, name: []const u8) bool {
+    return name == "String" and !grows_text(c.src().text);
 }
 
 // 别的语言的类型名、字面量在这里叫什么（名字正是左边的才算；前 elsewhere_types 项是类型）。
@@ -750,6 +766,7 @@ fn offer_exports(n: *Nearest, w: *checker.World, unit: u32, types_only: bool) vo
 // 一个意思在各个语言、各个库里的叫法，一行一组：写了其中一个、那个位置没有它、有同组的另一个，就提那另一个。
 // 只收意思确实一样的（每组开头是这里 std 的叫法，候选里有好几个时给靠前的；别的语言的名字往后放）；一个名字只进一组
 const same_meaning = [_][]const []const u8{
+    &.{ "str", "items", "as_str", "view" }, // text.String 的内容
     &.{ "push", "append", "add", "push_back", "emplace_back" },
     &.{ "pop", "pop_back", "remove_last" },
     &.{ "len", "length", "size", "count" },
@@ -1549,6 +1566,7 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
 /// 或者这个文件已经点名 import 的某个模块也导出它（import ui.dom.{Cx, Node}; 里漏了 button）：
 /// 说 import 哪个，带补上那条 import（并进花括号）的改法。报了是 true。what：name / function / type（报错里的叫法）
 pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8) bool {
+    if (read_only_string(c, name)) return false;
     if (at.unit >= c.w.prog.units.items.len) return false;
     const text = c.w.prog.units.items[at.unit].text;
     if (at.unit == c.unit) {
@@ -2332,6 +2350,7 @@ pub fn report(c: *Checker, code: []const u8, at: Span, message: []const u8, name
 // 刚报了“不认识的名字 name”：装进来的别的模块里正好有导出这个名字的（多半是忘了 import），各挂一条备注指到那个声明。
 // 同一个包里指声明它的那个文件；别的包的指它的 index.bsl（别的包只看得到 index.bsl 导出的）。到处都有的名字（init、Error）不说
 fn exported_by(c: *Checker, at: Span, name: []const u8) void {
+    if (read_only_string(c, name)) return;
     const units = c.w.prog.units.items;
     const here = &units[c.unit];
     var found: [3]*Symbol = undefined;

@@ -1,0 +1,29 @@
+// 带着错误退出时说清是哪个文件、哪个程序、哪个地址；处理掉的错误说的不带到后面去
+// #not: wasm32（wasm 上不记）
+// #release
+// #exit: 1
+// #output: error.not_found: 'no/such/second.txt'
+// #output: 127.0.0.1:80 10.0.0.1 [::1]:8080 fe80::1 2001:db8:0:1::ff 1:0:3:4:5:6:7:8 ::
+import std.io;
+import std.io.{Address};
+
+fn quiet() void {
+    _ = io.blocking().stat("no/such/first.txt") catch return;
+}
+
+fn open_it() !void {
+    errdefer quiet(); // 清理里又出了一次错、处理掉了：不盖掉原来那个
+    const f = try io.blocking().open("no/such/second.txt", .{});
+    io.blocking().close(f);
+}
+
+pub fn main() !void {
+    for s in [_][]const u8{
+        "127.0.0.1:80", "10.0.0.1", "[::1]:8080", "fe80:0:0:0:0:0:0:1", "2001:db8:0:1:0:0:0:ff", "1:0:3:4:5:6:7:8", "::"
+    } {
+        io.print($"{if (s == "127.0.0.1:80") "" else " "}{Address.parse(s).!}");
+    }
+    io.println("");
+    quiet();
+    try open_it();
+}

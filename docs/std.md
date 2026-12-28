@@ -509,6 +509,9 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 - `io.run_blocking(io, f, args)`：在另一个线程上跑阻塞的调用、拿返回值，事件版让出协程等它（`Io.call_blocking`；做完时从那个线程叫醒循环：
   Windows 投完成包、Linux 写一个挂在 io_uring 里的 eventfd）；自己定的：一次起一个线程（DNS、阻塞的 C 库本来就是毫秒级），要大量时再接线程池。
   DNS 搭在它上面：`io.lookup(io, a, host, port)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。
+  `Address` 直接打就是 `1.2.3.4:80`、`[::1]:80`（`Address.parse` 认的样子，IPv6 照 RFC 5952 省 0；2026-12-28）。
+  打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`）：`main` 带着错误退出打
+  `error.not_found: 'posts/b.md'`，`.!` 落空时在来路前面打一行（2026-12-28 自己定的：光说 not_found，谁都得回去加打印）。
 - UDP：`io.UdpSocket.bind / send_to / recv_from`（`Datagram` 带发来的地址，缓冲小了只收前面那截）；事件版 Windows 是 WSASendTo / WSARecvFrom、
   Linux 是 io_uring 的 SENDMSG / RECVMSG；Windows 上关掉了“发给没开的端口以后下一次收报错”（`SIO_UDP_CONNRESET`，和 Linux 一样不报）。
 - 文件监视（`std/io/fs/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，

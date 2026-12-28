@@ -85,7 +85,11 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     quote_fix(b, e, to);
     if (its_items(b, e, to)) |field| {
         const more = fmt.alloc_print(b.al(), $".{field}");
-        b.x.c.fix(
+        const src = b.x.c.span_text(e.span);
+        if (src.starts_with("&")) {
+            const new = fmt.alloc_print(b.al(), $"{src[1..]}{more}");
+            b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+        } else b.x.c.fix(
             fmt.alloc_print(b.al(), $"write '{more}'"),
             .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end },
             more
@@ -183,14 +187,45 @@ fn const_behind(b: *Body, e: *hir.Expr) ?*hir.Local {
 
 // 要切片、给了装着它的结构体（List 的 items、process.Args 的 list）：是哪个字段。正好一个字段是那种切片的才说
 fn its_items(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
-    if (to.data != .slice or e.ty.data != .struct_ or text_of(b, e).len == 0) return null;
+    const src = b.x.c.span_text(e.span);
+    if (to.data != .slice or !one_piece(src)) return null;
+    // 给的是列表的地址（sum(&out)）：也说
+    const t = if (e.ty.data is .pointer p and !p.many and src.starts_with("&")) p.elem else e.ty;
+    if (t.data != .struct_) return null;
+    if (types.is_string(to) and method_of(b.x.c.w, t, "str") != null) { // text.String：借来看的 str()，交出去的 to_owned()
+        const text = b.x.c.w.prog.units.items[e.span.unit].text;
+        const leaves = text[0 .. e.span.begin as usize].trim_end().ends_with("return");
+        return if (leaves and method_of(b.x.c.w, t, "to_owned") != null) "to_owned()" else "str()";
+    }
     var found: ?[]const u8 = null;
-    for *f in e.ty.data.struct_.fields.items {
+    for *f in t.data.struct_.fields.items {
         if (f.ty.data != .slice or f.ty.data.slice.elem != to.data.slice.elem) continue;
         if (found != null) return null;
         found = f.name;
     }
     return found;
+}
+
+// 后面直接接得上 .x 的一段：名字、调用、一条链（括号外面没有空格；链分几行写的算）
+fn one_piece(src: []const u8) bool {
+    var depth: usize = 0;
+    var i: usize = 0;
+    while (i < src.len) {
+        const c = src[i];
+        if (c in .{ '(', '[', '{' }) depth += 1;
+        if (c in .{ ')', ']', '}' }) {
+            if (depth == 0) return false;
+            depth -= 1;
+        }
+        if (depth == 0 and c in .{ ' ', '\n', '\t', '\r' }) {
+            const next = src[i..].trim_start();
+            if (next.len == 0 or next[0] != '.') return false;
+            i = src.len - next.len;
+            continue;
+        }
+        i += 1;
+    }
+    return src.len != 0 and depth == 0;
 }
 
 // 要文字、给了单引号里的字（split('\\n')）：换成双引号
@@ -497,8 +532,12 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     const from = e.ty;
     if (by_pointer(b, from, to)) |how| return how;
     if (its_items(b, e, to)) |field| {
-        const whole = fmt.alloc_print(b.al(), $"{text_of(b, e)}.{field}");
+        const text = text_of(b, e);
+        const own = if (text.starts_with("&")) text[1..] else text;
+        const whole = fmt.alloc_print(b.al(), $"{if (own.len != 0) own else "….collect(…)"}.{field}");
         return if (field == "items") fmt.alloc_print(b.al(), $" (its items are a slice: '{whole}')")
+            else if (field == "str()") fmt.alloc_print(b.al(), $" (the text in it is '{whole}')")
+            else if (field == "to_owned()") fmt.alloc_print(b.al(), $" (hand over the text in it: '{whole}')")
             else fmt.alloc_print(b.al(), $" (its field '{field}' is one: '{whole}')");
     }
     if (one_by_one(b, from, to)) |how| return how;

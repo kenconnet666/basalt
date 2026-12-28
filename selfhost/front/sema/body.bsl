@@ -923,9 +923,12 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
                 p.span,
                 fmt.alloc_print(
                     b.al(),
-                    $"when '{p.name}' is always an arena's, take the arena itself, 'arena: *mem.Arena', and 'const {p.name} = arena.allocator();': what's made from it goes all at once, with nothing to call"
+                    $"when '{p.name}' is always an arena's, say so, '@arena {p.name}: …' (or take the arena itself, 'arena: *mem.Arena'): what's made from it goes all at once, with nothing to call"
                 )
             );
+            // 是不是区的只有写的人知道：猜的
+            if (!b.x.c.span_text(p.span).starts_with("@"))
+                b.x.c.guess("mark the parameter '@arena'", .{ ..p.span, .end = p.span.begin }, "@arena ");
             break;
         }
     }

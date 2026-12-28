@@ -853,24 +853,36 @@ pub fn write_at_sync(f: File, data: []const u8, offset: u64) !usize {
     return os_write_at_sync(f, data, offset);
 }
 
+extern fn bs_error_about(text: [*]const u8, n: usize) void;
+
+// 出了错记下碰的是哪个路径：main 带着 error.not_found 退出时说得出是哪个文件
+fn about(path: []const u8) void {
+    bs_error_about(path.ptr, path.len);
+}
+
 // 打开：overlapped 是 Windows 的 FILE_FLAG_OVERLAPPED（事件版接 IOCP；这样的句柄没有文件位置，读写都要给偏移）
 pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File {
+    errdefer about(path);
     return os_open_file(path, opts, overlapped);
 }
 
 pub fn stat_path(path: []const u8) !Stat {
+    errdefer about(path);
     return os_stat_path(path);
 }
 
 pub fn touch_path(path: []const u8) !void {
+    errdefer about(path);
     return os_touch_path(path);
 }
 
 pub fn delete_path(path: []const u8) !void {
+    errdefer about(path);
     return os_delete_path(path);
 }
 
 pub fn rename_path(from: []const u8, to: []const u8) !void {
+    errdefer about(from);
     return os_rename_path(from, to);
 }
 
@@ -1005,6 +1017,7 @@ pub const TempDir = struct {
 };
 
 pub fn make_dir_path(path: []const u8) !void {
+    errdefer about(path);
     return os_make_dir_path(path);
 }
 
@@ -1031,6 +1044,7 @@ pub fn real_path_of(a: mem.Allocator, path: []const u8) ![]u8 {
 }
 
 pub fn read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
+    errdefer about(path);
     return os_read_dir_path(a, path);
 }
 

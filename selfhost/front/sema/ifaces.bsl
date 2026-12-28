@@ -344,6 +344,11 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
                 b, "S012", f.name_span,
                 $"an Allocator only gives memory: text made in it is 'fmt.alloc_print({own}, $\"…{{x}}…\")' (import std.core.fmt)"
             );
+            if (args.len != 0 and args[0].data == .istring) b.x.c.guess(
+                fmt.alloc_print(b.al(), $"write 'fmt.alloc_print({own}, …)'"),
+                b.at(.{ .begin = f.base.span.begin, .end = args[0].span.begin }),
+                fmt.alloc_print(b.al(), $"fmt.alloc_print({own}, ")
+            );
             return error_expr(b, n.span);
         }
         if (spelling.function_not_method(b.x.c, b.at(f.name_span), it_t, f.name)) |x| {

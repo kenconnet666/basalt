@@ -278,11 +278,31 @@ fn near_file(m: *Checker, name: []const u8) ?[]const u8 {
     return near.found();
 }
 
+// at 后面的括号里第一个实参像是一个 Io（io、io_、self.io、rt……，后面还有别的实参）：它怎么写的
+fn io_given(m: *Checker, at: Span) ?[]const u8 {
+    const text = m.w.prog.units.items[at.unit].text;
+    const rest = (text[at.end as usize ..].strip_prefix("(")) ?? return null;
+    var n: usize = 0;
+    while (n < rest.len and (ascii.is_ident(rest[n]) or rest[n] == '.')) n += 1;
+    if (n == 0 or !rest[n..].starts_with(",")) return null;
+    const own = rest[0..n];
+    const last = if (own.last_index_of(".")) |k| own[k + 1 ..] else own;
+    return if (last in .{ "io", "io_", "_io", "rt", "sys", "dev", "the_io", "ioh" }) own else null;
+}
+
 // 要的是某个类型上的方法：说在哪，写得出来的带改法——名字一样的是确定的，换了名字的（open_dir → read_dir）是猜的
 fn elsewhere(m: *Checker, at: Span, lead: []const u8, x: *const spelling.Placed) void {
     m.err("S012", at, fmt.alloc_print(m.al(), $"{lead}: {x.how}"));
     if (x.write.len == 0) return;
-    const whole = spelling.with_path(&m.w.mods[at.unit], at) ?? return;
+    var whole = spelling.with_path(&m.w.mods[at.unit], at) ?? return;
+    if (x.write.strip_prefix("io.blocking().")) |method| if (io_given(m, at)) |own| {
+        // io.make_dirs(dev, path)：Io 已经给在第一个实参里了，方法就在它上面调
+        const text = m.w.prog.units.items[at.unit].text;
+        whole.end = at.end + 1 + own.len as u32;
+        while (text[whole.end as usize] in .{ ' ', ',' }) whole.end += 1;
+        const new = fmt.alloc_print(m.al(), $"{own}.{method}(");
+        return m.guess(fmt.alloc_print(m.al(), $"write '{new}…)'"), whole, new);
+    }
     const title = fmt.alloc_print(m.al(), $"write '{x.write}'");
     if (x.same) m.fix(title, whole, x.write) else m.guess(title, whole, x.write);
 }

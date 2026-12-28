@@ -15,7 +15,7 @@
 
 import std.core.mem;
 import std.core.io;
-import std.core.fmt.{Interp};
+import std.core.fmt;
 import .index.{encode};
 import std.core.collections.list.{RawList};
 
@@ -48,6 +48,11 @@ pub const String = struct {
         return self.buf.items;
     }
 
+    /// 能直接打、写进文字里：$"{s}"
+    pub fn format(self: String, w: io.Writer) !void {
+        try w.write(self.buf.items);
+    }
+
     /// 字节数
     pub fn len(self: *const String) usize {
         return self.buf.items.len;
@@ -74,7 +79,7 @@ pub const String = struct {
     }
 
     /// 接着写一个插值字符串：s.print($"{n} 个")
-    pub fn print(self: *String, s: Interp) void {
+    pub fn print(self: *String, s: fmt.Interp) void {
         var w = io.ListWriter{ .list = &self.buf, .a = self.a };
         #write(&w, s) catch mem.out_of_memory();
     }
@@ -90,6 +95,7 @@ pub const String = struct {
     }
 
     /// 交出内容（[]u8，调用的人 mem.free）；自己变回空的
+    @releases
     pub fn to_owned(self: *String) []u8 {
         return self.buf.to_owned_slice(self.a);
     }
@@ -111,6 +117,8 @@ test "String：拼、写插值、加码点、交出" {
     s.push(' ');
     try #expect(s.str() == "用户 ada，30 岁！ ");
     try #expect(s.eql("用户 ada，30 岁！ ") and !s.is_empty() and s.len() == 23);
+    var buf: [64]u8 = undefined;
+    try #expect((try fmt.buf_print(&buf, $"<{s}>")) == "<用户 ada，30 岁！ >");
     const owned = s.to_owned();
     defer mem.free(testing.allocator(), owned);
     try #expect(owned == "用户 ada，30 岁！ " and s.is_empty());

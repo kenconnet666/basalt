@@ -459,6 +459,9 @@ fn push_two(out: *List(u8), n: u32) void {
 @derive(.eq, .order, .hash)
 pub const Date = struct {
     pub const json_text = true; // JSON 里是字符串："2026-12-31"
+    /// 排在所有写得出来的日子前面、后面的两天（四位的年份）：没有日期的排最前、最后，写 x.date ?? time.Date.min
+    pub const min = Date{ .year = 1, .month = 1, .day = 1 };
+    pub const max = Date{ .year = 9999, .month = 12, .day = 31 };
 
     year: i32,
     month: u8,

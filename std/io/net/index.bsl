@@ -17,6 +17,7 @@ UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo 
 还没做：IPv4 / IPv6 双栈监听、shutdown、组播和广播。
 *//
 
+import std.core.fmt;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.time;
@@ -60,6 +61,42 @@ pub const Address = struct {
         return parse_v4(s[0..colon], parse_port(s[colon + 1 ..]) ?? return null);
     }
 
+    /// 写成 parse 认的样子：1.2.3.4:80、[::1]:80；端口是 0 的只写 IP。IPv6 照 RFC 5952：小写、最长的一串 0 省成 ::
+    pub fn format(self: Address, w: Writer) !void {
+        if (!self.v6) {
+            try w.print($"{self.ip[0]}.{self.ip[1]}.{self.ip[2]}.{self.ip[3]}");
+            if (self.port != 0) try w.print($":{self.port}");
+            return;
+        }
+        var groups: [8]u16 = undefined;
+        for *g, k in &groups, [0..) { g.* = (self.ip[k * 2] as u16) << 8 | self.ip[k * 2 + 1]; }
+        var gap: usize = 8; // 省掉的那一串 0 从第几组起、几组（一组的不省）
+        var long: usize = 1;
+        var k: usize = 0;
+        while (k < 8) {
+            var n: usize = 0;
+            while (k + n < 8 and groups[k + n] == 0) n += 1;
+            if (n > long) {
+                gap = k;
+                long = n;
+            }
+            k += n + 1;
+        }
+        if (self.port != 0) try w.write("[");
+        k = 0;
+        while (k < 8) {
+            if (k == gap) {
+                try w.write("::");
+                k += long;
+                continue;
+            }
+            if (k != 0 and k != gap + long) try w.write(":");
+            try w.print($"{groups[k]:x}");
+            k += 1;
+        }
+        if (self.port != 0) try w.print($"]:{self.port}");
+    }
+
     fn parse_v6(s: []const u8, port: u16) ?Address {
         var a = Address{ .v6 = true, .ip = #zero([16]u8), .port };
         return if (parse_ip6(s, &a.ip)) a else null;
@@ -90,6 +127,8 @@ pub const Address = struct {
         return a;
     }
 };
+
+extern fn bs_error_about(text: [*]const u8, n: usize) void;
 
 fn parse_port(s: []const u8) ?u16 {
     if (s.len == 0 or s.len > 5) return null;
@@ -164,6 +203,7 @@ pub fn lookup(io: Io, a: mem.Allocator, host: []const u8, port: u16) ![]Address 
 
 // 同 lookup，在调用的线程上查
 pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) ![]Address {
+    errdefer bs_error_about(host.ptr, host.len); // 查不到：说是哪个名字
     if (host.len == 0 or host.len >= 256) return error.address_not_available;
     var name: [256]u8 = undefined;
     for c, i in host, [0..) {
@@ -375,6 +415,10 @@ pub const TcpStream = struct {
     }
 
     pub fn connect(io: Io, addr: Address) !TcpStream {
+        errdefer {
+            var buf: [80]u8 = undefined;
+            if (fmt.buf_print(&buf, $"{addr}")) |s| bs_error_about(s.ptr, s.len) else |_| {} // 连不上：说是哪个
+        }
         return .{ .sock = try io.tcp_connect(addr) };
     }
 

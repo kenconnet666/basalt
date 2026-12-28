@@ -829,9 +829,30 @@ pub const World = struct {
                 .span = check,
                 .message = if (d.code == "S029") "the library checks it here" else "the library needs it here"
             };
+            if (d.code == "S029") self.use_other(d);
             return true;
         }
         return false;
+    }
+
+    // 库的话以“use 某个方法”收尾的（HashMap.get gives a copy, …: use get_ptr）：调用的那一处带上换过去的改法。
+    // 换过去给的是指针，后面怎么用要看写的人，只当猜测
+    fn use_other(self: *World, d: *Diag) void {
+        const k = d.message.last_index_of(": use ") ?? return;
+        const other = d.message[k + 6 ..];
+        for c in other { if (!ascii.is_ident(c)) return; }
+        const dot = d.message.index_of(".") ?? return;
+        const end = d.message[dot..].index_of(" ") ?? return;
+        const called = fmt.alloc_print(self.a, $"{d.message[dot .. dot + end]}(");
+        const text = self.prog.units.items[d.span.unit].text[d.span.begin as usize .. d.span.end as usize];
+        const at = d.span.begin + (text.last_index_of(called) ?? return) as u32 + 1;
+        d.fixes.push(self.a, .{
+            .title = fmt.alloc_print(self.a, $"call '{other}'"),
+            .edits = mem.dupe(self.a, Edit, &.{Edit{
+                .span = .{ .unit = d.span.unit, .begin = at, .end = at + called.len as u32 - 2 }, .text = other
+            }}),
+            .guess = true
+        });
     }
 
     fn in_library(self: *const World, unit: u32) bool {

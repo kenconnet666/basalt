@@ -52,6 +52,10 @@ pub fn warn_imports(c: *Checker) void {
     }
     for *s in c.symbols.items {
         if (!s.is_import or s.used) continue;
+        if (s.unit == no_unit and s.kind != .builtin_module) { // 没找到的模块（报过了）：用没用到说不准，别把名字删了
+            s.used = true;
+            continue;
+        }
         const imp = s.decl.!.data.import_decl;
         const name = if (imp.items.len == 0) bound_name(imp) else s.name; // 列表里的：起了别名的是别名
         s.used = named.contains(name) or w.allowed("S102", s.span);

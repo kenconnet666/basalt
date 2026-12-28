@@ -275,10 +275,10 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
     for b in name {
         if (b >= 0x80) return;
     }
-    // 撞上关键字、基本类型名的后面加 _（error_、type_）
+    // 撞上关键字、基本类型名、这个模块里的名字（import std.io 以后一个 Io 叫 io_）的后面加 _（error_、type_）
     if (name.len > 1 and name[^1] == '_') {
         const base = name[0..^1];
-        if (lexer.keyword_kind(base) != .identifier or c.w.types.builtin(base) != null) return;
+        if (lexer.keyword_kind(base) != .identifier or c.w.types.builtin(base) != null or c.syms.contains(base)) return;
     }
     if (clearly_conventional(name, want_pascal)) return; // 泛型的每个实例都来一遍，几乎都对：不分配
     const want = conventional_name(c.al(), name, want_pascal);
@@ -464,7 +464,23 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
             c.err("S004", c.at(imp.path_span), if (where) |w|
                 fmt.alloc_print(c.al(), $"{said}: write '{w}.{{ … }}'")
                 else fmt.alloc_print(c.al(), $"{said}: pick the names from '{from}' itself"));
-            if (where) |w| c.fix(fmt.alloc_print(c.al(), $"import from '{w}'"), c.at(imp.path_span), w);
+            if (where) |w| {
+                var path = c.at(imp.path_span); // 连着后面的 .{ … }：只换路径，名字留着
+                if (c.span_text(path).index_of(".{")) |k| path.end = path.begin + k as u32;
+                c.fix(fmt.alloc_print(c.al(), $"import from '{w}'"), path, w);
+            }
+            // 名字照样记下（哪个模块不知道）：用到的地方不再一处处报“没有这个名字”
+            for item in imp.items { if (is_operator_name(item.name)) continue; add_symbol(c,
+                in_auto,
+                item.bound(),
+                c.at(item.span),
+                .{
+                    ..base,
+                    .kind = .alias,
+                    .unit = load.no_unit,
+                    .member = item.name,
+                    .span = c.at(item.span)
+                }); }
             return;
         }
         for item in imp.items {

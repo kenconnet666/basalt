@@ -173,6 +173,11 @@ export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]c
     _ = func;
 }
 
+export fn bs_error_about(text: [*]const u8, n: usize) void {
+    _ = text;
+    _ = n;
+}
+
 // 跑清理前后叫的（见 std.diag.runtime.trace）：没有记，就没有要留的
 export fn bs_trace_hold() u64 { return 0; }
 

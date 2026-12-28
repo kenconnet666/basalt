@@ -220,9 +220,12 @@ fn drain(io: Io, a: mem.Allocator, f: File, into: *RawList(u8), failed: *bool) v
 // ---------------------------------------------------------------- 两个版本共用：起进程、阻塞地等、结束
 // （按系统的实现在 process_os.windows.bsl / process_os.posix.bsl：os_spawn、os_wait 这些，build.md 第 1 节的按目标挑实现）
 
+extern fn bs_error_about(text: [*]const u8, n: usize) void;
+
 // 起子进程；overlapped：Windows 上父进程这头的管道是 overlapped 的（事件版接完成端口）
 pub fn spawn_child(cmd: *const Command, overlapped: bool) !Child {
     if (cmd.argv.len == 0) return error.invalid_argument;
+    errdefer bs_error_about(cmd.argv[0].ptr, cmd.argv[0].len); // 起不来：说是哪个程序
     return os_spawn(cmd, overlapped, false);
 }
 
