@@ -64,6 +64,16 @@ pub fn saturate(x: $S, T: type) T {
     return if ((x as W) > (max_of(T) as W)) max_of(T) else x as T;
 }
 
+/// 整数 x 放得进 T 就是它，放不下是 null：外面来的数（文件里的长度、脚本给的编号）收窄以前先问。放不下就是程序错了的写 `x as T`（调试档停下），
+/// 要封顶的写 saturate
+@also_called("try_from", "try_into", "try_cast", "cast", "in_range", "int_cast", "narrow", "as_checked")
+pub fn checked_cast(x: $S, T: type) ?T {
+    integer(S);
+    integer(T);
+    const W = #Int(.signed, comptime #max(#bits(S), #bits(T)) + 1); // 两边都装得下
+    return if (x as W < min_of(T) as W or x as W > max_of(T) as W) null else x as T;
+}
+
 // -1、0、1（无符号的只有 0、1；浮点的 NaN 给 NaN 本身）
 pub fn sign(x: $T) T {
     numeric(T);
@@ -295,4 +305,11 @@ test "数的方法：clamp / abs / min / max / sign / lerp / is_nan / is_finite"
     const zero: f64 = 0.0;
     const n = zero / zero;
     try #expect(n.is_nan() and !n.is_finite() and f.is_finite());
+}
+
+test "checked_cast：放得下给数、放不下是 null，正负、宽窄、64 位的两头" {
+    try #expect(checked_cast(200 as i64, u8).! == 200 and checked_cast(256 as i64, u8) == null);
+    try #expect(checked_cast(-1 as i32, u32) == null and checked_cast(-128 as i32, i8).! == -128);
+    try #expect(checked_cast(max_of(u64), i64) == null and checked_cast(max_of(i64), u64).! == max_of(i64) as u64);
+    try #expect(checked_cast(7 as u8, i64).! == 7 and checked_cast(min_of(i64), i32) == null);
 }

@@ -2,6 +2,7 @@
 // #release
 // #output: 2 true false
 // #output: 4 2
+// #output: 4 42
 import std.core.collections.{HashMap};
 import std.heap;
 import std.io;
@@ -13,6 +14,17 @@ fn put(k: i32, v: $V, n: i32) i32 {
     const q = p;
     return q.k + n;
 }
+
+// 泛型里存下调用的结果，结果是 void 也行
+fn keep(f: $F, args: $A) #return_type(F) {
+    const r = #call(f, args);
+    if (#TypeOf(r) == void) return;
+    return r;
+}
+
+var pings: i32 = 0;
+fn ping(n: i32) void { pings += n; }
+fn twice(n: i32) i32 { return n * 2; }
 
 fn odd(x: u32) !u32 { return if (x % 2 == 0) error.even else x; }
 
@@ -27,4 +39,6 @@ pub fn main() void {
     var bad: u32 = 0;
     for x in [0 as u32 .. 4) { _ = odd(x) catch |e| { if (e == error.even) bad += 1; }; }
     io.println($"{put(1, .{} as void, 3)} {bad}");
+    keep(ping, .{4 as i32});
+    io.println($"{pings} {keep(twice, .{21 as i32})}");
 }

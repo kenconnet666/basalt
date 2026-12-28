@@ -2147,7 +2147,7 @@ static void geo_print_fields(geo_Point p) {
   （用户 2026-12-14 要的，同 Zig）：`if (#type_kind(T) != .int) return 1;` 后面直接写只对整数成立的代码，和写成 `if` / `else` 链一样；
   别的实例、平台上它们走得到，所以不报走不到（S104），里面用到的参数、import 算用过。只有这种 `if` / `switch` 和 `return` 的标了 `@inline(.always)` 的小函数
   （`if (#type_kind(T) == .int) return true; return false;`）实例是常量时，调用处在检查时就是那个常量（第 6.2 节的 `simd.has` 一样）。
-- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#parts(s)` / `#hole(s, i)`（插值字符串的段和洞，第 15 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。
+- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`；给函数的类型——泛型里从 `$F` 来的——只有 `.type`，配 `#Struct` 造出参数的元组、再 `#call(f, args)`，2026-12-28）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#parts(s)` / `#hole(s, i)`（插值字符串的段和洞，第 15 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。
   `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
   `#has_decl(T, 名字)`（2026-12-20，ORM 要按实体写没写 `relations` 分开处理）：类型里有没有这个常量 / 类型声明（`pub const 名字 = …`），不是具名类型就是 `false`；写成 `if (!#has_decl(T, "x")) return …;` 的形式时后面的代码按它剪枝（同 `#type_kind`）。
   类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
@@ -2397,6 +2397,7 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
   常猜错（Zig 的 translate-c 也只认一部分）；在包里写几行 C 包成有类型的函数最可靠。它们列在跳过的里。
 - `static const` 的一个数、一段字符串（代替宏的写法：Vulkan 的 64 位标志）值变不了，也成了常量；别的 `static` 变量每个 C 文件各有一份，不翻。
 - 用到没翻过来的名字时报错说为什么、怎么办：函数式的宏叫你包一层 C 函数；声明在模块没写的头文件里（只是被带进来）的，说是哪个头文件、加进 `"headers"`。
+- 去掉前缀以后撞名的，先声明的用短的、后来的用全名：Lua 的 `lua_error` 是 `c.error_`，`luaL_error` 照旧叫 `c.luaL_error`（2026-12-28 自己定的，以前后来的那个没了）。
 - C 的标签和普通的名字撞上时（`struct stat` 和 `stat()`）标签叫 `struct_stat`；和 basalt 的关键字、基本类型名撞的后面加 `_`。
 - 翻不了的写在生成的源码末尾（名字 + 原因）；`basalt dump c-import 入口.bsl` 打出程序 import 到的 C 模块翻成的源码和 C 包装。
 - 读头文件翻成的模块同样按读到的头文件缓存（第十二批，build.md 第 4.3 节）：头文件没变就不再让 clang 读一遍。

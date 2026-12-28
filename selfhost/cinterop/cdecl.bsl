@@ -887,6 +887,14 @@ const Tr = struct {
         return n;
     }
 
+    // C 的名字 cn 在这边叫什么，占下来：去掉前缀的；去了以后撞上别的就用原来的全名（lua_error 是 error_、luaL_error 照旧叫 luaL_error）。
+    // 两个都占了是 null
+    fn own_name(self: *Tr, cn: []const u8) ?[]const u8 {
+        const n = self.name_of(cn);
+        if (self.claim(n)) return n;
+        return if (n != cn and !cimport.reserved(cn) and self.claim(cn)) cn else null;
+    }
+
     fn ty(self: *Tr, q: Qual, why: *[]const u8) !?[]const u8 {
         const a = self.a;
         switch (q.ty.*) {
@@ -1040,11 +1048,10 @@ const Tr = struct {
         }
         e.emitted = name;
         for c in e.consts {
-            const n = self.name_of(c.name);
-            if (!self.claim(n)) {
-                self.skip(c.name, fmt.alloc_print(a, $"the name '{n}' is taken"));
+            const n = self.own_name(c.name) ?? {
+                self.skip(c.name, fmt.alloc_print(a, $"the name '{self.name_of(c.name)}' is taken"));
                 continue;
-            }
+            };
             const v = if (e.int.signed) fmt.alloc_print(a, $"{c.value}")
                 else fmt.alloc_print(a, $"{#bit_cast(u64, c.value) & 0xffffffff}");
             self.emit(fmt.alloc_print(a, $"pub const {n}: {name} = {v};"));
@@ -1079,11 +1086,10 @@ const Tr = struct {
             pnames.put(pn, true);
             params.append_slice(fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{pn}: {t}"));
         }
-        const name = self.name_of(cname);
-        if (!self.claim(name)) {
-            self.skip(cname, fmt.alloc_print(a, $"the name '{name}' is taken"));
+        const name = self.own_name(cname) ?? {
+            self.skip(cname, fmt.alloc_print(a, $"the name '{self.name_of(cname)}' is taken"));
             return;
-        }
+        };
         if (d.ty.variadic) params.append_slice(if (d.ty.params.len == 0) "..." else ", ...");
         const attr = if (cname != name) fmt.alloc_print(a, $"@link_name(\"{cname}\") ") else "";
         self.emit(fmt.alloc_print(a, $"{attr}pub extern fn {name}({params.items()}) {ret};"));
@@ -1103,11 +1109,10 @@ const Tr = struct {
             self.skip(cn, why);
             return;
         };
-        const name = self.name_of(cn);
-        if (!self.claim(name)) {
-            self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken"));
+        const name = self.own_name(cn) ?? {
+            self.skip(cn, fmt.alloc_print(a, $"the name '{self.name_of(cn)}' is taken"));
             return;
-        }
+        };
         const attr = if (cn != name) fmt.alloc_print(a, $"@link_name(\"{cn}\") ") else "";
         self.emit(fmt.alloc_print(a, $"{attr}pub extern var {name}: {t};"));
     }

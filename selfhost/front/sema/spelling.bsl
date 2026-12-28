@@ -2021,6 +2021,10 @@ const written_otherwise = [_]Otherwise{
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
     .{
+        .on = .any, .names = &.{ "try_as", "try_cast", "checked_cast", "try_from", "try_into" },
+        .how = "'num.checked_cast(x, T)' gives null when the number doesn't fit (import std.core.num)"
+    },
+    .{
         .on = .any,
         .names = &.{ "enum_name", "enum_to_string", "name_of", "nameof", "to_string" },
         .how = "the name of an enum member is '#tag_name(x)', of an error '#error_name(e)'; inside a $\"…\" string the value itself prints its name"

@@ -1624,7 +1624,49 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     }
     if (v.data == .builtin_call and v.data.builtin_call.name == "tail")
         return tail_return(b, n, v, v.data.builtin_call);
+    if (ret.data == .error_union and v.data != .error_lit and picks_error(v)) {
+        if (stmt(b, returns_inside(b, v))) |s| return s;
+    }
     return make_return(b, n.span, expr(b, v, ret));
+}
+
+// if / switch 的哪一支直接写着 error.x
+fn picks_error(n: *const ast.Node) bool {
+    switch (n.data) {
+        .error_lit => return true,
+        .if_expr => |i| return i.otherwise != null and (picks_error(i.then) or picks_error(i.otherwise)),
+        .switch_expr => |s| {
+            for p in s.prongs { if (p.body) |x| if (picks_error(x)) return true; }
+            return false;
+        },
+        else => return false,
+    }
+}
+
+// return switch (code) { 1 => error.a, else => error.b }：换成每一支自己 return——错误是在那一支里新出的，来路从那一行记起，
+// 附着的话（bs_error_about）跟着换。合成一个值再返回就看不出是新的还是转交的（2026-12-28：驱动里这样写的，说明停在上一次的）
+fn returns_inside(b: *Body, v: *const ast.Node) *ast.Node {
+    const al = b.al();
+    const back = |x: *ast.Node| => {
+        const r = mem.create(al, ast.Node);
+        r.* = .{ .span = x.span, .data = .{ .return_expr = x } };
+        return r;
+    };
+    const n = mem.create(al, ast.Node);
+    n.* = v.*;
+    switch (v.data) {
+        .if_expr => |i| {
+            n.data.if_expr.then = back(i.then);
+            n.data.if_expr.otherwise = back(i.otherwise.!);
+        },
+        .switch_expr => |s| {
+            const prongs = mem.dupe(al, ast.Prong, s.prongs);
+            for *p in prongs { if (p.body) |x| if (x.data != .block and x.data != .return_expr) p.body = back(x); }
+            n.data.switch_expr.prongs = prongs;
+        },
+        else => {},
+    }
+    return n;
 }
 
 // return #tail f(x)：一定是尾调用（LLVM 的 musttail）：被调的收一样的参数、返回一样的类型；
@@ -2051,7 +2093,8 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             b.x.c.guess("write '= undefined'", b.at(.{ .begin = x.span.end, .end = x.span.end }), " = undefined");
     }
     var ty = t ?? b.tt().error_t;
-    if (ty.data == .void_ or ty.data == .noreturn) {
+    // 泛型的实例里 const r = f(); 碰上不给东西的 f：留着（同 Zig），后面的 if (R == void)、return r 照样对
+    if (ty.data == .noreturn or (ty.data == .void_ and b.x.env == null)) {
         const gives = if (v.value) |x| (if (x.data is .call c and ty.data == .void_) n_text(b, c.callee.span) else "")
             else "";
         const how = if (gives.len == 0 or gives.len > 40) ""

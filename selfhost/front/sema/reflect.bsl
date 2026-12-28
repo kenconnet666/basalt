@@ -255,6 +255,23 @@ fn decl_item(
 // #params(f)：f 是函数（名字、类型上的函数、函数值）
 pub fn params_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
     const tt = b.tt();
+    // #params(F)，F 是函数的类型（泛型里从 $F 来的，同 #return_type(F)）：只有类型，没有名字、默认值
+    if (e.data is .type_value t) {
+        const of = if (t.data is .closure x) x else if (t.data is .pointer p) p.elem else t;
+        if (of.data is .function sig) {
+            const pt = tt.param_t();
+            var items = List(*hir.Expr).init(b.al());
+            for p in sig.params {
+                const xs = mem.alloc(b.al(), *hir.Expr, 4);
+                xs[0] = str_value(b, "", s);
+                xs[1] = type_value(b, p, s);
+                xs[2] = mk(b, tt.anyval_t, s, .undef);
+                xs[3] = str_value(b, "", s);
+                items.push(mk(b, pt, s, .{ .struct_init = xs }));
+            }
+            return mk(b, tt.array(pt, items.items.len), s, .{ .array_init = items.to_owned_slice() });
+        }
+    }
     const f: *hir.Function = switch (e.data) {
         .fn_ref => |x| x,
         .make_closure => |m| m.func,

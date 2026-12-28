@@ -433,6 +433,14 @@ const Tr = struct {
         return n;
     }
 
+    // C 的名字 cn 在这边叫什么，占下来：去掉前缀的；去了以后撞上别的就用原来的全名（lua_error 是 error_、luaL_error 照旧叫 luaL_error）。
+    // 两个都占了是 null
+    fn own_name(self: *Tr, cn: []const u8) ?[]const u8 {
+        const n = self.name_of(cn);
+        if (self.claim(n)) return n;
+        return if (n != cn and !reserved(cn) and self.claim(cn)) cn else null;
+    }
+
     // typedef struct { … } Foo; 这类：匿名的结构体 / 枚举先记下给它起名的 typedef
     fn scan_typedef_names(self: *Tr, decls: []const Cursor) void {
         for d in decls {
@@ -508,7 +516,7 @@ const Tr = struct {
                     const plain = pc.kind == T.char_s or pc.kind == T.char_u;
                     return fmt.alloc_print(a, $"{if (plain and cq.len != 0) "?[*:0]" else "?[*]"}{cq}u8");
                 }
-                if (pc.kind == T.function_proto) return self.fn_ptr(pc, why);
+                if (pc.kind == T.function_proto) return self.fn_ptr(pe, why); // 照写的（不展开 typedef）：参数里的 size_t 是 usize
                 if (pc.kind == T.function_no_proto) {
                     why.* = "a function pointer without a prototype";
                     return null;
@@ -776,11 +784,10 @@ const Tr = struct {
         for cc in children(a, api, ed) {
             if (cc.kind != K.enum_constant_decl) continue;
             const ccn = self.spelling(cc);
-            const n = self.name_of(ccn);
-            if (!self.claim(n)) {
-                self.skip(ccn, fmt.alloc_print(a, $"the name '{n}' is taken"));
+            const n = self.own_name(ccn) ?? {
+                self.skip(ccn, fmt.alloc_print(a, $"the name '{self.name_of(ccn)}' is taken"));
                 continue;
-            }
+            };
             const v = if (it.starts_with("u")) fmt.alloc_print(a, $"{api.get_enum_constant_decl_unsigned_value(cc)}")
                 else fmt.alloc_print(a, $"{api.get_enum_constant_decl_value(cc)}");
             self.emit(fmt.alloc_print(a, $"pub const {n}: {name} = {v};"));
@@ -869,13 +876,12 @@ const Tr = struct {
             ps.deinit();
             return;
         }
-        const name = self.name_of(cname);
-        if (!self.claim(name)) {
-            self.skip(cname, fmt.alloc_print(a, $"the name '{name}' is taken"));
+        const name = self.own_name(cname) ?? {
+            self.skip(cname, fmt.alloc_print(a, $"the name '{self.name_of(cname)}' is taken"));
             pnames.deinit(a);
             ps.deinit();
             return;
-        }
+        };
         if (!inline_def and !by_ptr) { // 直接调
             var params = List(u8).init(a);
             for p, i in ps.items, [0..) {
@@ -987,11 +993,10 @@ const Tr = struct {
             self.skip(cn, why);
             return;
         }
-        const name = self.name_of(cn);
-        if (!self.claim(name)) {
-            self.skip(cn, fmt.alloc_print(a, $"the name '{name}' is taken"));
+        const name = self.own_name(cn) ?? {
+            self.skip(cn, fmt.alloc_print(a, $"the name '{self.name_of(cn)}' is taken"));
             return;
-        }
+        };
         const attr = if (cn != name) fmt.alloc_print(a, $"@link_name(\"{cn}\") ") else "";
         self.emit(fmt.alloc_print(a, $"{attr}pub extern var {name}: {t};"));
     }
@@ -1154,6 +1159,8 @@ test "读 C 头文件：package_c 的 geo.h 翻出来的样子（结构体、枚
         "pub const vmap = ?*fn (vec) vec;",
         "@link_name(\"geo_counter\") pub extern var counter: i32;",
         "@link_name(\"geo_len\") pub extern fn len(s: ?[*:0]const u8) usize;",
+        "pub extern fn GEO_len(s: ?[*:0]const u8) i32;",
+        "pub const grow = ?*fn (?*anyopaque, usize) ?*anyopaque;",
         "@link_name(\"geo_world_new\") pub extern fn world_new() ?*world;",
         "@link_name(\"geo_sum\") pub extern fn sum(n: i32, ...) i32;",
         "pub fn tight_size(t: tight) i32 { var v0 = t; return __bs_v_geo_tight_size(&v0); }",

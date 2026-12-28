@@ -18,11 +18,13 @@ typedef int (*geo_cb)(int);
 typedef geo_vec (*geo_vmap)(geo_vec);
 typedef struct geo_box { double a, b, c, d; } geo_box; // 32 字节：SysV 按值压栈（byval）、Win64 传地址
 typedef double (*geo_boxfn)(geo_box, void *);
+typedef void *(*geo_grow)(void *, size_t); // 参数里的 size_t 也是 usize
 
 extern int geo_counter;
 
 geo_vec geo_add(geo_vec a, geo_vec b);
 size_t geo_len(const char *s);
+int GEO_len(const char *s); // 去掉前缀以后和 geo_len 撞名：用全名
 int geo_apply(geo_cb f, int x);
 geo_world *geo_world_new(void);
 int geo_world_count(const geo_world *w);

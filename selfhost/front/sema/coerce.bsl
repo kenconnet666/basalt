@@ -76,6 +76,10 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     if (in_variant.len != 0) hint = fmt.alloc_print(b.al(), $" (say which one it is: {in_variant})");
     b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{hint}"));
     if (hint.len == 0) spelling.type_note(b, to);
+    if (in_variant.starts_with("'")) if (in_variant[1..].index_of("'")) |end| { // .margin = 0 → .{ .px = 0 }：先写第一种，是猜的
+        const first = in_variant[1 .. end + 1];
+        b.x.c.guess(fmt.alloc_print(b.al(), $"write '{first}'"), e.span, first);
+    };
     if (e.ty.data == .pointer and to.data == .pointer and !to.data.pointer.is_const)
         if (const_behind(b, e)) |l| var_fix(b, l);
     member_fix(b, e, to);
