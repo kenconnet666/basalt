@@ -1398,7 +1398,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         },
         .comptime_expr => |value| {
             if (value.data == .block) {
-                if (b.ct_block_depth != 0 or in_type_fn(b))
+                if (at_compile_time(b))
                     return st(b, n.span, .{ .block = block(b, value, value.data.block.stmts) }); // 已经在编译期跑了
                 return comptime_block(b, value, n.span);
             }
@@ -1999,7 +1999,7 @@ fn bracket_list(b: *Body, span: ast.Span, t: *Type) ?*Type {
 
 fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (v.pattern != null) return destructure_var(b, n, v);
-    if (v.is_comptime and !in_type_fn(b) and b.ct_block_depth == 0) return comptime_local(b, n, v); // 类型函数、comptime { … } 里就是普通的变量（都在编译期跑）
+    if (v.is_comptime and !at_compile_time(b)) return comptime_local(b, n, v); // 类型函数、comptime { … } 里就是普通的变量（都在编译期跑）
     var t: ?*Type = if (v.ty) |tn| resolve_type(b.ctx(), tn) else null;
     // const walk: Fn(*Node) void = |n| => { … walk(kid) … };：写了类型的先有名字，里面能自己调自己（捕获是取地址，调的时候早就赋好了）
     const itself = v.value != null and v.value.data == .lambda;
@@ -2113,7 +2113,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         ty = b.tt().error_t;
     }
     // 类型函数、comptime { … }、签名里只有编译期类型的函数（只在编译期调）整块在编译期跑：只在编译期有的值也能放进变量
-    const at_ct = in_type_fn(b) or b.ct_block_depth != 0 or (b.func != null and compile_time_sig(b.func));
+    const at_ct = at_compile_time(b);
     if (ty.data == .enum_literal and !at_ct) { // 没写类型的 .名字：原来是 S006（要有可落的类型）
         rep(b, "S006", v.name_span, $"'{v.name}' needs a type for its enum literal: 'const {v.name}: E = .name;'");
         ty = b.tt().error_t;
@@ -2398,6 +2398,8 @@ fn not_a_place(e: *hir.Expr) []const u8 {
             else => break,
         };
     }
+    if (e.data == .call and e.data.call.callee.decl.name == "operator[]")
+        return "can't assign to this: its 'operator[]' gives a value; one that gives a pointer ('fn operator[](self: *Self, …) *T') can be assigned through (keep the one with 'self: *const Self' for reading)";
     if (root != e and root.data == .call)
         return "can't assign into the value a call returned (it's a temporary, the change would be lost): store it in a 'var' first";
     return "can't assign to this: only variables, fields and elements can be assigned";
@@ -3590,6 +3592,13 @@ pub fn in_type_fn(b: *const Body) bool {
     const f = b.func ?? return false;
     const t = f.ty ?? return false;
     return t.data.function.ret.data == .meta;
+}
+
+/// 正在查的这段代码只在编译期跑：comptime { … }、类型函数、签名里有只在编译期有的类型的函数（返回 type、#StructField……）。
+/// 这里文字能随便拼、comptime var 就是普通的变量、#compile_error 跑到才报
+pub fn at_compile_time(b: *const Body) bool {
+    if (b.ct_block_depth != 0) return true;
+    return if (b.func) |f| hir.compile_time_sig(f) else false;
 }
 
 // 当类型用的值（类型函数的结果、编译期就知道条件的 if 选的类型）：要检查时就知道

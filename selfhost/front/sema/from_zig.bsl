@@ -283,6 +283,7 @@ const calls = [_]Call{
         .write = "#expect($o2 == $o1)",
         .other = "#expect($r2.eql($1))"
     },
+    .{ .name = "testing.expectApproxEqAbs", .args = 3, .write = "#expect(math.approx_eq($1, $0, $2))" },
     .{ .name = "testing.expectError", .args = 2, .write = "#expect_error($0, $1)" }
 };
 

@@ -472,7 +472,7 @@ pub fn on_attr_set(site: *const Site) *hir.Expr {
     const s = site.n.span;
     const tt = b.tt();
     if (args.len != 2 and !takes(b, n, name, args.len, 1)) return error_expr(b, s);
-    if (!in_type_fn(b) and b.ct_block_depth == 0) {
+    if (!at_compile_time(b)) {
         rep(b, "S019", s, $"#attr_set only works in code run while compiling (type functions, comptime {{ … }})");
         return error_expr(b, s);
     }
@@ -564,6 +564,15 @@ pub fn on_type_of(site: *const Site) *hir.Expr {
         rep(b, "S010", s, $"'#TypeOf' takes one expression");
         return error_expr(b, s);
     }
+    // #TypeOf(Command.serve)：联合的一种写在类型上不是值，要的是它带着的类型
+    if (args[0].data is .field f) if (as_type_name(b.ctx(), f.base)) |t| if (t.data is .union_ u) {
+        if (u.variant_index(f.name)) |i| if (u.variants.items[i].payload.data != .void_) {
+            const new = fmt.alloc_print(b.al(), $"types.FieldType({n_text(b, f.base.span)}, \"{f.name}\")");
+            rep(b, "S002", s, $"what '.{f.name}' carries is the type '{new}' (import std.core.types)");
+            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), s, new);
+            return error_expr(b, s);
+        };
+    };
     const e = check(b, args[0], null);
     if (is_err(e.ty)) return error_expr(b, s);
     if (e.ty.is_untyped()) {

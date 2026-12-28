@@ -16,7 +16,7 @@ pub fn operator⊗(a: #Vector($R, $T), b: #Vector($C, T)) #Matrix(R, C, T) {
 }
 
 // 近似相等：照 Julia 的 isapprox——差不超过两边里大的那个乘相对误差 √ε（f32 约 3.5e-4、f64 约 1.5e-8）；
-// 一样的值（含一样的无穷）算相等，NaN 不等；向量按欧氏范数比。接近 0 的值比相对误差没意义：用 Math(T).approx_eq 给绝对的误差
+// 一样的值（含一样的无穷）算相等，NaN 不等；向量按欧氏范数比。接近 0 的值比相对误差没意义：用 math.approx_eq 给绝对的误差
 pub fn operator≈(a: f64, b: f64) bool {
     return close(f64, a, b);
 }

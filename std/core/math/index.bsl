@@ -45,6 +45,11 @@ pub fn hypot(x: $T, y: T) T {
     return big * #sqrt(1 + small * small);
 }
 
+/// 差在 eps 以内（绝对的）。f32、f64 都行
+pub fn approx_eq(a: $T, b: T, eps: T) bool {
+    return #abs(a - b) <= eps;
+}
+
 /// a 到 b 之间的 t 处：t 是 0 给 a、1 给 b，外面的照直线接着走（同着色器的 mix）
 pub fn lerp(a: $T, b: T, t: T) T {
     return a + (b - a) * t;
@@ -193,11 +198,6 @@ pub const Math(T: type) = struct {
     }
 
     // clamp、lerp 是数的方法：x.clamp(lo, hi)、a.lerp(b, t)（std.core.math.num）
-
-    // 差在 eps 以内（绝对的；比较接近 0 的值用它）
-    pub fn approx_eq(a: T, b: T, eps: T) bool {
-        return #abs(a - b) <= eps;
-    }
 
     // ---------------------------------------------------------------- 向量
 
@@ -530,7 +530,6 @@ pub const Mat3 = F32.Mat3;
 pub const Mat4 = F32.Mat4;
 pub const radians = F32.radians;
 pub const degrees = F32.degrees;
-pub const approx_eq = F32.approx_eq;
 pub const cross = F32.cross;
 pub const determinant4 = F32.determinant4;
 pub const determinant3 = F32.determinant3;

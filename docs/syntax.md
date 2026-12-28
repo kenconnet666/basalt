@@ -700,15 +700,16 @@ static geo_Vec3 geo_step(geo_Vec3 p, geo_Vec3 v, float dt) {
 ```zig
 pub const Vec3 = struct {
     x: f32, y: f32, z: f32,
-    pub fn operator*(a: Vec3, k: f32) Vec3 => .{ .x = a.x * k, .y = a.y * k, .z = a.z * k };
-    pub fn operator*(k: f32, a: Vec3) Vec3 => a * k;              // 左边是标量：2 * v
+    pub fn operator*(a: Vec3, k: f32) Vec3 { return .{ .x = a.x * k, .y = a.y * k, .z = a.z * k }; }
+    pub fn operator*(k: f32, a: Vec3) Vec3 { return a * k; }      // 左边是标量：2 * v
     pub fn operator+=(a: *Vec3, b: Vec3) void { a.x += b.x; a.y += b.y; a.z += b.z; }   // 原地改，不拷
 };
 
 pub const Grid = struct {
     cells: []f32, w: usize,
-    pub fn operator[](g: *Grid, x: usize, y: usize) *f32 => &g.cells[y * g.w + x];   // g[x, y]
-    pub fn operator[..](g: *Grid, lo: usize, hi: usize) []f32 => g.cells[lo..hi];    // g[lo..hi]
+    pub fn operator[](g: *Grid, x: usize, y: usize) *f32 { return &g.cells[y * g.w + x]; }        // g[x, y]
+    pub fn operator[](g: *const Grid, x: usize, y: usize) f32 { return g.cells[y * g.w + x]; }    // 只读的 g
+    pub fn operator[..](g: *Grid, lo: usize, hi: usize) []f32 { return g.cells[lo..hi]; }         // g[lo..hi]
 };
 
 const p = 2 * v + w;
@@ -719,6 +720,7 @@ acc += v;
 - **左边是基本类型**（`2 * v`）：左边的类型没有这个运算符时，到右边的类型里找第二个参数是它自己的 `operator`（不自动交换两边，要交换就写一行转过去）。
 - **复合赋值单独重载**：写了 `operator+=`（第一个参数是 `*T`、返回 `void`，不是这个样子报 S002）就用它，矩阵、大向量、字符串拼接不用拷；没写就照旧 `a = a + b`（左边不是变量时先取地址存进隐藏的变量，只算一次）。
 - **多个下标**：`operator[]` 可以收几个参数，`g[x, y]`（图像、网格、矩阵）；返回指针时能赋值、取地址，同一个下标。
+  可写的（`*Self` → `*T`）和只读的（`*const Self` → `T`）能写在一起：改得了的用前一种，`const` 的、经 `*const` 拿着的用后一种（2026-12-28 自己定的，同 C++）。
 - **切片**：`operator[..]` 让容器也能写 `xs[lo..hi]`、`xs[lo..]`（缺的那一边传 `0` / 长度，长度取容器的 `len()`）。
 - **成员判断 `in` / `not in`**（用户 2026-12-15 同意）：`x in xs` 调 `xs.contains(x)`。有地址的数组、指向数组的指针和切片沿用普通方法查找，字节切片优先用字符串的 `contains` 查子串；左边是一个 `u8` 时查有没有这个字节（`c in "abc"`，2026-12-27 自己定的）。先保存左操作数的值，再算容器，各一次。区间 `x in [lo..hi)` 先取一次 `x`，再算下界，满足下界才算上界；`[lo..hi)` 不含上界，`[lo..hi]` 含上界。`x not in xs` 等价于 `!(x in xs)`，区间同理。右边直接列出几个值 `x in .{ a, b, c }` 等于 `x == a or x == b or x == c`（自己定的，移植时到处要写）：`x` 只算一次，列出的按 `x` 的类型查（枚举写 `.red`），`x` 是没有自己的 `==` 的联合时比标签，类型也能列（`T in .{ u8, u16 }`，编译期就知道），对上了后面的就不算。两个词同左操作数的结尾写在一行，按上下文识别，`not` 和 `in` 仍能用作名字。两种成员判断和比较同一级，不能连写。
 - 不加的：`operator()`（看不出调了什么，用方法）、`operator.`（同理）、三路比较 `<=>`（`==` + `<` 和 `@derive(.order)` 够用）、赋值 `=` 重载、隐式转换运算符。
@@ -2225,7 +2227,7 @@ static const std_regex_Regex app_re = { .states = { app_re_states, 9 } };
 
 - `comptime` 参数收字符串：每个不同的字符串一个实例，名字带序号（`_s1`），按检查的先后编号（同源码顺序；产物稳定、缓存命中）。整数、bool 的 `comptime` 实参也可以是常量算出来的。
 - 解析的函数是普通的函数，在编译期跑（第 16 节）；结果里的切片做成常量数组再切（C 里是复合字面量）。`const plan = comptime …` 这种初值是常量的 `const` 局部变量编译期也能读：`plan.params` 能交给 `for`、`if (plan.bad_at != none)` 编译期就知道，只查走得到的那支。
-- 写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029；`comptime { }` 块里和类型函数里的 `#compile_error` 是编译期跑到才报，
+- 写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029；`comptime { }` 块里和只在编译期跑的函数里——返回 `type`、签名里有 `#StructField` 这些的——`#compile_error` 是编译期跑到才报，
 - 编译期求值能通过函数指针调用具名函数（`*const fn`，结构体字段里的也行；2026-12-20）；闭包（捕获变量的 `Fn`）和接口值的调用不行，那类报 S028。
   条件要调函数才知道的 `if (a.starts_with(b)) #compile_error(…)` 也能写），`_at` 指到调用处那个字面量的第几个字节（中间有转义时会偏）；消息是字符串，或者洞都是编译期就知道的插值字符串。报了以后这个函数后面连带的错不再报（同 Zig 的 `@compileError`）。（自己定的：解析的函数先查过一遍、在编译期是解释着跑，里面写 `#compile_error` 不管走不走得到都会报，所以写错的地方由解析的函数当值返回，调它的泛型函数用编译期就知道的 `if` 报。）
 - 只产生值和展开的调用，不造类型。
@@ -2282,8 +2284,9 @@ static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
 - 只造数据（字段、变体），不造方法：要方法就让类型函数返回一个写好方法的 `struct { … }`（普通的泛型），或者写对它们通用的函数（上面的 `apply`）。
 - 字段的顺序就是列表的顺序（C 的布局确定）；重名、不合法的名字是编译错误。同样的参数得到同一个类型（按"类型函数 + 参数"缓存）。
 - 能做的：`Partial(T)`、`Pick(T, …)`、`Omit(T, …)`、ORM 的列代理 `Cols(User)`、`io.select` 的结果联合、从结构体推出校验和序列化。
-- **std 的一套类型函数**（用户 2026-12-09 按建议定，照 TS 那套）：`Partial` / `Required` / `Pick` / `Omit` / `Readonly` / `Merge(A, B)` / `KeyOf(T)`（字段名的枚举）/
-  `FieldType(T, "name")` / `ReturnType(f)` / `Params(f)`；条件类型就是类型函数里的编译期 `if`。
+- **std 的一套类型函数**（用户 2026-12-09 按建议定，照 TS 那套；2026-12-28 做进 `std.core.types`）：`Partial(T)` / `Required(T)` / `Pick(T, &.{ "id", "name" })` / `Omit(T, &.{ … })` /
+  `Merge(A, B)`（同名的用 B 的）/ `KeyOf(T)`（字段名的枚举）/ `FieldType(T, "name")`（联合的是那一种带着的）/ `ArgsOf(F)`（参数的元组，配 `#call`）；字段的默认值跟着走，名字写错是编译错误、说有哪些。
+  返回类型是内建的 `#return_type(F)`；条件类型就是类型函数里的编译期 `if`。没做 `Readonly`：字段没有只读这一说，不想让人改的给 `*const T`。
 
 ### 16.3 从值推类型：schema
 

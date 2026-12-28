@@ -61,16 +61,20 @@ fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr, at: as
     return null;
 }
 
-// f 收得下这些实参时，一模一样的有几个（参数是 *T、实参是 T 也算一模一样，自动取地址）；别的都要能不丢信息落过去，不然是 null。
-// 挑重载按它从大到小，一样多的按写的先后
+// f 收得下这些实参时合不合：一模一样的一个记 4（参数是 *T、实参是 T 也算，自动取地址）；别的都要能不丢信息落过去，不然是 null。
+// 挑重载按它从大到小，一样多的按写的先后。只读的、可写的两种 operator[]（self: *const T 给值，self: *T 给指针）写在一起时：
+// 改得了的用可写的，改不了的用只读的——可写的那种还留着（记 1），只有它时好说清为什么用不了
 fn match_score(b: *Body, f: *hir.Function, args: []const *hir.Expr) ?usize {
     const sig = f.ty ?? return null;
     const ps = sig.data.function.params;
     if (ps.len != args.len) return null;
     var n: usize = 0;
     for a, i in args, [0..) {
-        if (ps[i] == a.ty or ptr_to(ps[i], a.ty)) {
-            n += 1;
+        if (ps[i] == a.ty) {
+            n += 4;
+        } else if (ptr_to(ps[i], a.ty)) {
+            const changes = !ps[i].data.pointer.is_const;
+            n += if (is_place(a) and is_mutable(a)) (if (changes) 4 else 3) else if (changes) 1 else 4;
         } else if (!converts(b, a, ps[i])) {
             return null;
         }

@@ -949,6 +949,10 @@ const module_ways = [_]ModuleWay{
         .how = "numbers that are only nearly equal: 'try #expect(math.approx_eq(a, b, 0.001))' (import std.core.math)"
     },
     .{
+        .module = "mem", .names = &.{ "max", "min", "index_of_max", "index_of_min", "sum", "sort", "reverse" },
+        .how = "it's a method of the slice: 'xs.max()', 'xs.index_of_max()', 'xs.sum()', 'xs.sort()', 'xs.reverse()' (null from the first two when there's nothing in it; of two values it's '#max(a, b)')"
+    },
+    .{
         .module = "mem", .names = &.{ "span", "from_cstr", "len_z", "slice_to" },
         .how = "a C string becomes a slice with 'c.span(p)' (import std.core.c)"
     },
@@ -1136,7 +1140,11 @@ const std_modules = [_][2][]const u8{
     .{ "num", "std.core.num" }, .{ "random", "std.core.random" }, .{ "simd", "std.core.simd" },
     .{ "decimal", "std.core.decimal" }, .{ "fixed", "std.core.fixed" }, .{ "atomic", "std.core.atomic" },
     .{ "collections", "std.core.collections" }, .{ "sort", "std.core.sort" }, .{ "slice", "std.core.slice" },
-    .{ "seq", "std.core.seq" }, .{ "fsm", "std.core.fsm" }, .{ "ecs", "std.core.ecs" }, .{ "c", "std.core.c" },
+    .{ "seq", "std.core.seq" },
+    .{ "types", "std.core.types" },
+    .{ "fsm", "std.core.fsm" },
+    .{ "ecs", "std.core.ecs" },
+    .{ "c", "std.core.c" },
     .{ "co", "std.core.co" }, .{ "context", "std.core.context" }, .{ "prof", "std.core.prof" }, .{ "heap", "std.heap" },
     .{ "crypto", "std.crypto" }, .{ "http", "std.http" }, .{ "compress", "std.compress" }, .{ "gpu", "std.gpu" },
 };
@@ -2023,6 +2031,11 @@ const builtins_elsewhere = [_]Otherwise{
     .{
         .on = .any, .names = &.{ "try_as", "try_cast", "checked_cast", "try_from", "try_into" },
         .how = "'num.checked_cast(x, T)' gives null when the number doesn't fit (import std.core.num)"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "expect_approx_eq", "expect_approx_eq_abs", "expect_approx", "expect_near", "expect_close" },
+        .how = "numbers that are only nearly equal: 'try #expect(math.approx_eq(a, b, 0.001))' (import std.core.math)"
     },
     .{
         .on = .any,

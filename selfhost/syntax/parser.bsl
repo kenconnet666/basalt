@@ -1239,6 +1239,13 @@ pub const Parser = struct {
             }
             name = fmt.alloc_print(self.a, $"operator{op}");
             name_span = self.since(s);
+            if (op == "[]" and self.cur() == .eq) { // operator[]=(self, i, v)（C#、Swift、D 分开写的那种）
+                self.error_at(
+                    name_span.to(self.cur_span()),
+                    "there's no 'operator[]=': let 'operator[]' give a pointer, 'fn operator[](self: *Self, i: usize) *T { return &…; }', and both 'a[i]' and 'a[i] = v' work"
+                );
+                _ = self.advance();
+            }
         } else {
             name = self.expect_ident(&name_span);
         }
@@ -1488,6 +1495,16 @@ pub const Parser = struct {
                     self.remark(
                         word,
                         "a loop takes no 'comptime': one over reflection ('for f in #fields(T)') is unrolled anyway; work done only while compiling goes in 'comptime { … }'",
+                        self.written(.{ .begin = word.begin, .end = self.cur_span().begin }, "")
+                    );
+                    return self.stmt();
+                }
+                if (k1 == .kw_if) { // comptime if (…) …;（C++ 的 if constexpr、Zig 的 comptime if）
+                    const word = self.cur_span();
+                    _ = self.advance();
+                    self.remark(
+                        word,
+                        "an 'if' takes no 'comptime': when its condition is known while compiling only the branch it picks is compiled anyway",
                         self.written(.{ .begin = word.begin, .end = self.cur_span().begin }, "")
                     );
                     return self.stmt();

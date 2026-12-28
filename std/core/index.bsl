@@ -15,6 +15,7 @@ pub import .collections.{
 pub import .hash;
 pub import .testing;
 pub import .prof;
+pub import .types;
 pub import .atomic;
 pub import .co;
 pub import .co.context; // 切栈的底层（有栈协程、测试运行器让测试跑在自己的栈上）

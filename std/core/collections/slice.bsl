@@ -200,6 +200,23 @@ pub fn max(xs: []const $T) ?T {
     return m;
 }
 
+// 最小、最大的在第几位（一样大的给前面那个；空的给 null）
+@also_called("argmin", "arg_min", "min_index", "position_min")
+pub fn index_of_min(xs: []const $T) ?usize {
+    if (xs.len == 0) return null;
+    var at: usize = 0;
+    for x, i in xs, [0..) { if (before(x, xs[at])) at = i; }
+    return at;
+}
+
+@also_called("argmax", "arg_max", "max_index", "position_max")
+pub fn index_of_max(xs: []const $T) ?usize {
+    if (xs.len == 0) return null;
+    var at: usize = 0;
+    for x, i in xs, [0..) { if (before(xs[at], x)) at = i; }
+    return at;
+}
+
 // 加起来（空的是 0；整数溢出同 +）
 pub fn sum(xs: []const $T) T {
     var s: T = 0;
@@ -405,6 +422,12 @@ test "找、数、比" {
     try #expect(min(&xs).! == 1 and max(&xs).! == 5 and sum(&xs) == 14);
     const empty: []const u32 = &.{};
     try #expect(min(empty) == null);
+}
+
+test "最大最小的在第几位" {
+    const xs = [_]f32{ 2, 9, -1, 9 };
+    try #expect(xs[0..].index_of_max() == 1 and xs[0..].index_of_min() == 2);
+    try #expect(xs[0..0].index_of_max() == null);
 }
 
 test "原地改：反过来、填、排好" {

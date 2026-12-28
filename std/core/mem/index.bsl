@@ -214,14 +214,26 @@ pub fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
 }
 
 /// 一个值在内存里的那几个字节（本机的字节序）：结构体整个写进文件 'try out.write(mem.as_bytes(&header));'；
-/// 一段的也行，'mem.as_bytes(samples)' 是 []const f32 的全部字节。
+/// 一段的也行，'mem.as_bytes(samples)' 是 []const f32 的全部字节。给的是能改的（*T、[]T），给回来的也能改：
+/// 'try f.read_exact(mem.as_bytes(&header))' 直接读进去。
 /// 结构体要是按字节紧排的（@layout(.packed)）或者本来没有填充，不然填充里的字节也写出去了
-@also_called("to_bytes", "bytes_as_slice", "value_as_bytes", "struct_bytes", "slice_as_bytes", "slice_bytes")
-pub fn as_bytes(p: $P) []const u8 {
-    if (comptime #type_kind(P) == .slice) return (p.ptr as [*]const u8)[0 .. p.len * #size_of(#elem(P))]
-    else if (comptime #type_kind(P) == .pointer) return (p as [*]const u8)[0..#size_of(#elem(P))]
+@also_called(
+    "to_bytes", "bytes_as_slice", "value_as_bytes", "struct_bytes", "slice_as_bytes", "slice_bytes", "as_bytes_mut",
+    "as_writable_bytes"
+)
+pub fn as_bytes(p: $P) BytesLike(P) {
+    if (comptime #type_kind(P) == .slice) return (p.ptr as BytePointer(P))[0 .. p.len * #size_of(#elem(P))]
+    else if (comptime #type_kind(P) == .pointer) return (p as BytePointer(P))[0..#size_of(#elem(P))]
     else #compile_error($"mem.as_bytes takes the address or a slice, not a {#type_name(P)}: write 'mem.as_bytes(&x)'");
 }
+
+// 指着能改的东西吗（*T、[]T，不是带 const 的）
+fn changes(P: type) bool {
+    return switch (#type_kind(P)) { .slice => P == []#elem(P), .pointer => P == *#elem(P), else => false };
+}
+
+fn BytesLike(P: type) type { return if (changes(P)) []u8 else []const u8; }
+fn BytePointer(P: type) type { return if (changes(P)) [*]u8 else [*]const u8; }
 
 /// 从一段字节里拷出一个 T（本机的字节序、地址不用对齐）：读文件头 'const h = mem.from_bytes(Header, bytes[0..14]);'。
 /// 长度要正好是 #size_of(T)，不是的 panic；T 里不要有指针、bool、枚举这些不是什么位都合法的

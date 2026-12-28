@@ -185,7 +185,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 );
                 return error_expr(b, n.span);
             };
-            if (b.ct_block_depth != 0 or in_type_fn(b)) return ct_text(b, n, parts); // 编译期跑的代码里：洞要跑到才知道
+            if (at_compile_time(b)) return ct_text(b, n, parts); // 编译期跑的代码里：洞要跑到才知道
             // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
             const v = ct_istring(
                 b, parts,
@@ -1368,7 +1368,7 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         if (x.data == .array_init and y.data == .array_init) return all;
         return mk(b, b.tt().slice(ea, true), n.span, .{ .const_slice = all }); // 有一边是切片：结果也是切片，指着只读数据
     }
-    if ((b.ct_block_depth != 0 or in_type_fn(b)) and types.is_string(x.ty) and types.is_string(y.ty)) {
+    if (at_compile_time(b) and types.is_string(x.ty) and types.is_string(y.ty)) {
         const args = mem.dupe(b.al(), *hir.Expr, &.{ x, y });
         return mk(b, b.tt().slice(b.tt().u8_t(), true), n.span, .{ .intrinsic = .{ .op = .str_concat, .args = args } });
     }
@@ -1490,7 +1490,7 @@ fn readable(b: *Body, t: *Type) *Type {
 // 整个写在 comptime 后面的（comptime base ++ css(…)）：两边的函数调用也现在就算，不用各写一个 comptime
 fn joined_side(b: *Body, n: *ast.Node) *hir.Expr {
     const e = ct_joined(b, check(b, n, null));
-    if (!b.computing or is_constant(e) or is_err(e.ty) or b.ct_block_depth != 0 or in_type_fn(b)) return e;
+    if (!b.computing or is_constant(e) or is_err(e.ty) or at_compile_time(b)) return e;
     return ct_eval(b, e, b.at(n.span), false) ?? error_expr(b, n.span);
 }
 

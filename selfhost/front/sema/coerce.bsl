@@ -675,7 +675,8 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             if (inside_fits(eu.payload, to)) return " (it may be an error: handle it with 'try', 'catch' or '.!')";
         },
         .pointer => |p| {
-            if (!p.many and p.elem == to) return " (it's a pointer: read what it points at with '.*')";
+            if (!p.many and p.elem == to) return if (to.data == .pointer and e.data == .addr_of)
+                " (it's a pointer already: drop the '&')" else " (it's a pointer: read what it points at with '.*')";
             // &cart，cart 是 const
             if (p.is_const and !p.many and p.elem.data is .array arr and to.data is .slice s and s.elem == arr.elem)
                 return " (the array is const, and a '[]T' can write to its items: take a '[]const T' where they're only read, or declare the array with 'var')";

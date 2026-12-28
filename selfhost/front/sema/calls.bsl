@@ -1093,9 +1093,14 @@ fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usi
     const d = &w.diags.items[mark];
     const p = &func.decl.params[k];
     if (d.code != "S002" or d.span.begin != a.span.begin or d.span.end != a.span.end or p.name.len == 0) return e;
+    // math.degrees(x)，x 是 f64：模块里直接的名字是 f32 的那一份
+    const shown = types.brief(b.al(), func.display);
+    const wide = if (shown.starts_with("Math(f32).") and d.message.contains("f64"))
+        fmt.alloc_print(b.al(), $" (math's own names are the f32 ones; for f64 it's 'math.F64.{func.decl.name}')")
+        else "";
     b.x.c.note(
         .{ .unit = func.unit, .begin = p.span.begin, .end = p.span.end },
-        fmt.alloc_print(b.al(), $"it's for the parameter '{p.name}' of '{types.brief(b.al(), func.display)}'")
+        fmt.alloc_print(b.al(), $"it's for the parameter '{p.name}' of '{shown}'{wide}")
     );
     return e;
 }
@@ -1148,6 +1153,18 @@ fn call_fn(
     };
     if (bad_count) {
         if (several_paths(b, n, func, args)) return error_expr(b, n.span);
+        if (want == 0 and args.len == 1 and n.data == .call and names_type(b, args[0])) { // r.float(f32)（Zig）：给的是哪种数写在后面
+            const ret = sig.data.function.ret;
+            const t = as_type_name(b.ctx(), args[0]);
+            if (t != null and t.is_numeric() and ret.is_numeric()) {
+                const callee = n_text(b, n.data.call.callee.span);
+                const new = if (t == ret) fmt.alloc_print(b.al(), $"{callee}()")
+                    else fmt.alloc_print(b.al(), $"({callee}() as {tname(b, t)})");
+                rep(b, "S010", n.span, $"'{func.decl.name}' takes no type, it gives {tname(b, ret)}: write '{new}'");
+                fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+                return error_expr(b, n.span);
+            }
+        }
         const moved = if (self_arg) |x| step_before(b, n, x.ty, args) else null;
         const range = if (func.variadic) fmt.alloc_print(b.al(), $"{want} or more argument{if (want == 1) "" else "s"}")
             else how_many(b, func.decl.params, first);
@@ -1196,11 +1213,7 @@ fn call_fn(
 // 返回只在编译期有的类型（type、含 type 字段的结构体、#fields 的项……）的函数不生成机器码：运行时的代码里调它，
 // 这一次调用就在编译期算（同写了 comptime f(…)），算不了报错——不然生成的代码引用一个不存在的函数
 fn ct_only_result(b: *Body, e: *hir.Expr, at: ast.Span) *hir.Expr {
-    if (!types.comptime_only(e.ty)
-            or in_type_fn(b)
-            or b.ct_block_depth != 0
-            or (b.func != null and hir.compile_time_sig(b.func)))
-        return e;
+    if (!types.comptime_only(e.ty) or at_compile_time(b)) return e;
     return ct_eval(b, e, b.at(at), false) ?? error_expr(b, at);
 }
 
