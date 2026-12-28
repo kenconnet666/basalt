@@ -1093,6 +1093,21 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             hb.x.c.guess("write ':?' ('null' or the value)", hb.at(.{ .begin = at.end, .end = at.end }), ":?");
         return;
     }
+    if (f == null and t.data == .error_union) { // $"{grade(85)}"，grade 给的是 !T
+        rep(
+            hb, "S002", at,
+            $"can't format {tname(b, t)} in a string: it may be an error, so put 'try' in front (hands the error on), or say what to show then ('{{x catch …}}')"
+        );
+        const ret = if (hb.func) |own| (if (own.ty) |x| x.data.function.ret else null) else null;
+        const put = hb.at(.{ .begin = at.begin, .end = at.begin });
+        if (ret != null and ret.data == .error_union) hb.x.c.fix("write 'try' in front", put, "try ")
+        else {
+            const src = hb.x.c.src().text;
+            if ((at.end as usize) < src.len and at.end > at.begin and src[at.end] == '}')
+                hb.x.c.guess("write ':?' (the value or the error)", hb.at(.{ .begin = at.end, .end = at.end }), ":?");
+        }
+        return;
+    }
     if (f == null and t.data == .pointer and !t.data.pointer.many) { // 指着数的：打它指着的
         rep(
             hb, "S002", at,

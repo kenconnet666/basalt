@@ -1059,6 +1059,7 @@ fn call_fn(
         );
         doc_note(b, func.decl, func.unit);
         offer_allocator(b, n, func, args, first, want);
+        get_or(b, n, func, args, want);
         memory_order_fix(b, n, func.decl.params[#min(first, func.decl.params.len)..], func.unit, args.len);
         reduce_to_fold(b, n, func, args);
         skip_args(b, args, params[first..]);
@@ -2822,6 +2823,7 @@ pub fn paste_call(
         if (empty.len != 0) fix(b, "print an empty line", .{ .begin = n.span.end - 1, .end = n.span.end - 1 }, "\"\"");
         memory_order_fix(b, n, func.decl.params[#min(self_n, func.decl.params.len)..], func.unit, c.args.len);
         _ = offer_io(b, n, func, c.args, self_n, f.params.len - self_n);
+        get_or(b, n, func, c.args, f.params.len - self_n);
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);
     }

@@ -414,10 +414,12 @@ fn null_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     }
 }
 
-// if (flags & 8)、if (!n)（C 的写法）：整数当真假——换成和 0 比，前面有 ! 的是 == 0
+// if (flags & 8)、if (!n)（C 的写法）、if (!line)（Python）：整数、切片当真假——换成和 0 比（切片比 len），前面有 ! 的是 == 0
 fn zero_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     const c = b.x.c;
-    if (to.data != .bool_ or !e.ty.is_int() or e.ty.is_untyped() or e.span.unit >= c.w.prog.units.items.len) return;
+    const many = e.ty.data == .slice;
+    if (to.data != .bool_ or !(e.ty.is_int() or many) or e.ty.is_untyped() or e.span.unit >= c.w.prog.units.items.len)
+        return;
     const text = c.w.prog.units.items[e.span.unit].text;
     var at = e.span;
     if (at.begin == 0 or at.end as usize >= text.len or at.end <= at.begin) return;
@@ -428,7 +430,7 @@ fn zero_check_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     }
     const not = text[at.begin - 1] == '!';
     if (not) at.begin -= 1;
-    const new = fmt.alloc_print(b.al(), $"{value} {if (not) "==" else "!="} 0");
+    const new = fmt.alloc_print(b.al(), $"{value}{if (many) ".len" else ""} {if (not) "==" else "!="} 0");
     c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), at, new);
 }
 

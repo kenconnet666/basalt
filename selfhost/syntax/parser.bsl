@@ -3777,6 +3777,7 @@ pub fn parse(a: mem.Allocator, text: []const u8, diags: *Diags) Module {
 
 /// 只解析 text 的 [from, to) 这一段（几个完整的顶层声明）；位置都是在整篇 text 里的
 pub fn parse_part(a: mem.Allocator, text: []const u8, from: u32, to: u32, diags: *Diags) Module {
+    if (from == 0 and to as usize == text.len) if (python_file(a, text, diags)) |m| return m; // 整份照 Python 写的
     const before = diags.list.items.len;
     const toks = lexer.lex(a, text[from..to], diags);
     if (from != 0) {

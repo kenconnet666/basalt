@@ -743,6 +743,19 @@ pub fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast
     fix(b, "drop the allocator (it isn't taken here)", .{ .begin = args[0].span.begin, .end }, "");
 }
 
+/// m.get(k, 0)（Python、Java 的 getOrDefault）：没有时给什么写在 ?? 后面，(m.get(k) ?? 0)
+pub fn get_or(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, want: usize) void {
+    const sig = func.ty ?? return;
+    if (func.decl.name != "get" or args.len != want + 1 or want == 0 or n.data != .call
+            or sig.data.function.ret.data != .optional)
+        return;
+    const callee = n_text(b, n.data.call.callee.span);
+    const new = fmt.alloc_print(
+        b.al(), $"({callee}({n_text(b, args[0].span.to(args[want - 1].span))}) ?? {n_text(b, args[want].span)})"
+    );
+    fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+}
+
 // 参数的类型最后那个词：mem.Allocator 是 Allocator
 fn kind_word(ty: ?*ast.Node) []const u8 {
     const t = ty ?? return "";
