@@ -397,7 +397,7 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
             m.note(s.span, "declared here");
             if (way) |x| if (x.path.len != 0) spelling.move_fix(m, at, name, x.path);
             if (way == null and at.unit < m.w.prog.units.items.len
-                and m.w.prog.units.items[at.unit].package == m.src().package) spelling.pub_fix(m, s);
+                and m.w.prog.units.items[at.unit].package == m.src().package) spelling.pub_fix(m, name, s.span);
         }
         return null;
     }
@@ -2571,7 +2571,12 @@ fn run_late_defaults(w: *World) void {
     }
 }
 
+// 定签名会算参数的默认值（names: *const Names = &english），那里又可能解析类型、走回这里：不套着跑，外面那层会接着拿。
+// 全局的初值查到一半时也不跑：等着的签名里可能正好拿它当默认值，那会儿它还不知道自己的类型，会误报“自己依赖自己”
 fn run_late_signatures(w: *World) void {
+    if (w.settling_sigs or w.initing > 0) return;
+    w.settling_sigs = true;
+    defer w.settling_sigs = false;
     var i: usize = 0;
     while (i < w.late_signatures.items.len) : (i += 1) settle_signature(w, w.late_signatures.items[i]); // 定的时候可能又排上新的
     w.late_signatures.clear();
@@ -4218,5 +4223,23 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         check_resource(x, g, v);
         return;
     }
+    // const english = Names{ … }：类型写在值前面，不用等值查完——同写了类型的，别处已经能取它的地址
+    if (t == null and val.data is .typed_init l and plain_name(l.ty)) {
+        const mark = c.w.mark();
+        const named = resolve_type(x, l.ty);
+        if (is_error(named)) c.w.rewind(mark) else g.ty = named; // 有错的由查初值那边报
+    }
+    c.w.initing += 1;
     global_init(x, g, v, val, t);
+    c.w.initing -= 1;
+    if (c.w.resolving_types == 0) run_late_signatures(c.w);
+}
+
+// 名字、模块.名字：写在字面量前面的类型一眼就定了（[_]T{ … } 的长度、?T{ … } 这些要看值）
+fn plain_name(n: *const ast.Node) bool {
+    return switch (n.data) {
+        .ident => true,
+        .field => |f| plain_name(f.base),
+        else => false,
+    };
 }

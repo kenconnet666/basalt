@@ -526,6 +526,10 @@ fn note_first_call(b: *Body, func: *hir.Function, at: ast.Span) void {
 fn not_pub(b: *Body, at: ast.Span, display: []const u8, unit: u32, decl: ast.Span) void {
     rep(b, "S017", at, $"'{display}' is not pub");
     b.x.c.note(.{ .unit, .begin = decl.begin, .end = decl.end }, "declared here");
+    const units = b.x.c.w.prog.units.items;
+    if (unit >= units.len or units[unit].package != b.x.c.src().package) return;
+    const name = if (display.last_index_of(".")) |i| display[i + 1 ..] else display;
+    spelling.pub_fix(b.x.c, name, .{ .unit, .begin = decl.begin, .end = decl.end });
 }
 
 fn has_self(d: *const ast.FnDecl) bool {

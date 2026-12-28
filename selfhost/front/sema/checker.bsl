@@ -604,6 +604,8 @@ pub const World = struct {
     name_origins: HashMap(*const hir.Expr, Span) = .{}, // LSP：#fields 给出的名字是哪个字段的（#Struct 造字段时认回来，StructField.origin）
     late_signatures: RawList(*hir.Function) = .{}, // 同样等着的方法签名（用到时当场定）
     settling: bool = false, // 正在算排队的默认值
+    settling_sigs: bool = false, // 正在定排队的方法签名
+    initing: u32 = 0, // 正在查几个全局的初值（套着的）
     type_blocks: RawList(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
     type_blocks_run: usize = 0, // 前面这么多个跑过了
     // 泛型的类型实参（实例按名字分）、指针指着的只要类型对象：解析它们时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段

@@ -5,6 +5,7 @@ std.core.random：伪随机数（自己定的，2026-12-23）。给了种子就�
 
     var rng = random.Random.init(42);
     const roll = rng.range(i32, 1, 7);        // 1 到 6
+    const one = xs[rng.index(xs.len)];        // 随便一项（xs 可能是空的用 pick）
     const t = rng.float();                    // [0, 1)
     rng.shuffle(cards);
     const who = rng.pick(names) ?? "nobody";
@@ -72,6 +73,12 @@ pub const Random = struct {
         return #trunc(u64, m >> 64);
     }
 
+    /// 一个下标：[0, n) 里均匀的一个，xs[rng.index(xs.len)]；n 是 0 时给 0（只要那一项的用 pick）
+    @also_called("gen_index", "random_index", "next_index")
+    pub fn index(self: *Random, n: usize) usize {
+        return self.below(n as u64) as usize;
+    }
+
     /// [lo, hi) 里均匀的一个数：整数（不超过 64 位）、浮点；整数 hi <= lo 时给 lo
     pub fn range(self: *Random, T: type, lo: T, hi: T) T {
         if (comptime #type_kind(T) == .float) // [lo, hi)：浮点的
@@ -128,7 +135,7 @@ pub const Random = struct {
         var i = xs.len;
         while (i > 1) {
             i -= 1;
-            const j = self.below(i as u64 + 1) as usize;
+            const j = self.index(i + 1);
             const t = xs[i];
             xs[i] = xs[j];
             xs[j] = t;
@@ -138,7 +145,7 @@ pub const Random = struct {
     /// 随便挑一个；空的给 null
     pub fn pick(self: *Random, xs: []const $T) ?T {
         if (xs.len == 0) return null;
-        return xs[self.below(xs.len as u64) as usize];
+        return xs[self.index(xs.len)];
     }
 
     /// 分出一串不重叠的：给回现在这一串的一份，自己往前跳 2^128 步（够分 2^128 次、每份 2^128 个数）。
@@ -186,7 +193,11 @@ test "有范围的整数：同一个种子同一串；都落在范围里，每�
         seen[(v + 2) as usize] += 1;
     }
     for n in seen { try #expect(n > 800 and n < 1200); } // 每个 1000 上下
-    try #expect(r.range(i8, 5, 5) == 5 and r.range(u8, 9, 3) == 9 and r.below(0) == 0);
+    try #expect(r.range(i8, 5, 5) == 5
+        and r.range(u8, 9, 3) == 9
+        and r.below(0) == 0
+        and r.index(0) == 0
+        and r.index(3) < 3);
     // 整个范围的：两头都到得了（-128..127 铺满的窄类型）
     var lo: i8 = 0;
     var hi: i8 = 0;

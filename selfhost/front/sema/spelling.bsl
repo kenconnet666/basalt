@@ -1326,14 +1326,23 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     return true;
 }
 
-/// 上一条报的带上改法：声明 s 的那一行前面加 pub。改的是别的文件，算猜的
-pub fn pub_fix(c: *Checker, s: *const Symbol) void {
-    if (s.decl == null or s.owner >= c.w.prog.units.items.len or s.is_import) return;
-    const text = c.w.prog.units.items[s.owner].text;
-    if (s.span.begin == 0 or s.span.begin >= text.len) return;
-    const line = if (text[0..s.span.begin].last_index_of("\n")) |i| i as u32 + 1 else 0;
-    if (text[line] == '@' or ascii.is_space(text[line])) return; // 标注写在同一行的、写在里面的：不替它找地方
-    c.guess(fmt.alloc_print(c.al(), $"mark '{s.name}' pub"), .{ .unit = s.owner, .begin = line, .end = line }, "pub ");
+/// 上一条报的带上改法：name 的声明（名字写在 at）前面加 pub。改的是别的文件，算猜的
+pub fn pub_fix(c: *Checker, name: []const u8, at: Span) void {
+    if (at.unit >= c.w.prog.units.items.len or at.begin == 0) return;
+    const text = c.w.prog.units.items[at.unit].text;
+    if (at.begin >= text.len) return;
+    const line = if (text[0..at.begin].last_index_of("\n")) |i| i + 1 else 0;
+    const before = text[line..at.begin]; // “    @inline fn ”
+    for word in [_][]const u8{ "extern ", "fn ", "const ", "var " } {
+        const k = before.index_of(word) ?? continue;
+        if (k != 0 and before[k - 1] != ' ') continue;
+        const put = (line + k) as u32;
+        return c.guess(
+            fmt.alloc_print(c.al(), $"mark '{name}' pub"),
+            .{ .unit = at.unit, .begin = put, .end = put },
+            "pub "
+        );
+    }
 }
 
 // 同一个文件夹（同一个包）的另一个文件里有，只是没写 pub
@@ -1347,7 +1356,7 @@ fn hidden_nearby(c: *Checker, at: Span, name: []const u8, what: []const u8) bool
             c.al(),
             $"unknown {what} '{name}': '{io.path.file_name(m.src().path)}' has one, for itself only; mark it 'pub' there to use it here"
         ));
-        pub_fix(c, s);
+        pub_fix(c, name, s.span);
         return true;
     }
     return false;

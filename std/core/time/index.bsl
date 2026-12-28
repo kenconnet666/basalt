@@ -291,15 +291,65 @@ pub const DateTime = struct {
     }
 
     /// 按格式写成文字：`try t.to_text(a, "yyyy-MM-dd HH:mm")`、"yyyy年MM月dd日"；写的是它自己的墙上时间（不换时区）。格式见 DatePart
+    /// names：月份、星期、上午下午叫什么（"MMMM d, EEEE" 这种格式才用到），默认英文，中文给 &time.chinese
     @also_called("strftime", "to_string")
-    pub fn to_text(self: DateTime, a: mem.Allocator, pattern: []const u8) ![]const u8 {
-        return text_of(a, self, pattern, true);
+    pub fn to_text(
+        self: DateTime, a: mem.Allocator, pattern: []const u8, names: *const DateNames = &english
+    ) ![]const u8 {
+        return text_of(a, self, pattern, true, names);
     }
 };
 
 /// 日期写成文字的格式（to_text）：yyyy、MM、dd、HH、mm、ss 是年、月、日、时（0–23）、分、秒，都补零；别的字原样写，
-/// 只是 ASCII 字母要放在单引号里（yyyy-MM-dd'T'HH:mm:ss；'' 是一个单引号）——写错的字母是错误，不会悄悄原样出来
-pub const DatePart = union(enum) { year, month, day, hour, minute, second, text: []const u8 };
+/// 只是 ASCII 字母要放在单引号里（yyyy-MM-dd'T'HH:mm:ss；'' 是一个单引号）——写错的字母是错误，不会悄悄原样出来。
+/// 给人看的还有（写法同 Java、.NET 的）：yy 两位的年，M、d、H、m、s 不补零，hh、h 是 12 小时的时、a 是上午下午，
+/// MMM、MMMM 是月份的短名、全名（Mar、March），EEE、EEEE 是星期的短名、全名（Wed、Wednesday）
+pub const DatePart = union(enum) {
+    year, month, day, hour, minute, second, text: []const u8, // 这几样别处也认（SQL 的日期函数、一格格填的日期框）
+    short_year, bare_month, bare_day, bare_hour, bare_minute, bare_second, half_hour, bare_half_hour, half, month_short,
+    month_name, weekday_short, weekday_name,
+
+    // 只有 to_text 认的
+    fn for_people(self: *const DatePart) bool {
+        return self.* not in .{ .year, .month, .day, .hour, .minute, .second } and self.* is not .text;
+    }
+
+    fn of_day(self: *const DatePart) bool {
+        return self.* in .{
+            .hour, .minute, .second, .bare_hour, .bare_minute, .bare_second, .half_hour, .bare_half_hour, .half
+        };
+    }
+};
+
+/// 月份、星期叫什么：星期从星期一起（同 weekday）
+pub const DateNames = struct {
+    months: [12][]const u8,
+    months_short: [12][]const u8,
+    weekdays: [7][]const u8,
+    weekdays_short: [7][]const u8,
+    halves: [2][]const u8 // 上午、下午
+};
+
+pub const english = DateNames{
+    .months = .{
+        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+        "December"
+    },
+    .months_short = .{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" },
+    .weekdays = .{ "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" },
+    .weekdays_short = .{ "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" },
+    .halves = .{ "AM", "PM" }
+};
+
+pub const chinese = DateNames{
+    .months = .{
+        "一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月", "十二月"
+    },
+    .months_short = .{ "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月" },
+    .weekdays = .{ "星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日" },
+    .weekdays_short = .{ "周一", "周二", "周三", "周四", "周五", "周六", "周日" },
+    .halves = .{ "上午", "下午" }
+};
 
 /// 一段一段拆格式（to_text 用；别处要把同一个格式翻成自己的写法也用它，比如 SQL 的日期函数）
 pub const DatePattern = struct {
@@ -326,6 +376,19 @@ pub const DatePattern = struct {
                 "HH" => .hour,
                 "mm" => .minute,
                 "ss" => .second,
+                "yy" => .short_year,
+                "M" => .bare_month,
+                "MMM" => .month_short,
+                "MMMM" => .month_name,
+                "d" => .bare_day,
+                "EEE" => .weekday_short,
+                "EEEE" => .weekday_name,
+                "H" => .bare_hour,
+                "hh" => .half_hour,
+                "h" => .bare_half_hour,
+                "m" => .bare_minute,
+                "s" => .bare_second,
+                "a" => .half,
                 else => error.bad_date_format,
             };
         }
@@ -335,18 +398,21 @@ pub const DatePattern = struct {
         return .{ .text = s[0..end] };
     }
 
-    /// 格式写得对不对（编译期也能调：comptime 里先查一遍）；has_time：给的是 DateTime，能写时分秒
-    pub fn valid(pattern: []const u8, has_time: bool) bool {
+    /// 格式写得对不对（编译期也能调：comptime 里先查一遍）；has_time：给的是 DateTime，能写时分秒。
+    /// for_people：能写给人看的那些（不补零的、名字）；不写只认补零的六样——要翻成 SQL、要一格格填的认不了别的
+    pub fn valid(pattern: []const u8, has_time: bool, for_people: bool = false) bool {
         var it = DatePattern{ .rest = pattern };
         while (true) {
             const p = (it.next() catch return false) ?? return true;
-            if (!has_time and (p == .hour or p == .minute or p == .second)) return false;
+            if (!has_time and p.of_day() or !for_people and p.for_people()) return false;
         }
     }
 };
 
-fn text_of(a: mem.Allocator, d: DateTime, pattern: []const u8, has_time: bool) ![]const u8 {
-    if (!DatePattern.valid(pattern, has_time)) return error.bad_date_format;
+fn text_of(
+    a: mem.Allocator, d: DateTime, pattern: []const u8, has_time: bool, names: *const DateNames
+) ![]const u8 {
+    if (!DatePattern.valid(pattern, has_time, true)) return error.bad_date_format;
     var out = List(u8).init(a);
     var it = DatePattern{ .rest = pattern };
     while (try it.next()) |p| {
@@ -362,6 +428,19 @@ fn text_of(a: mem.Allocator, d: DateTime, pattern: []const u8, has_time: bool) !
             .hour => push_two(&out, d.hour),
             .minute => push_two(&out, d.minute),
             .second => push_two(&out, d.second),
+            .short_year => push_two(&out, #abs(d.year) as u32 % 100),
+            .bare_month => out.print($"{d.month}"),
+            .bare_day => out.print($"{d.day}"),
+            .bare_hour => out.print($"{d.hour}"),
+            .bare_minute => out.print($"{d.minute}"),
+            .bare_second => out.print($"{d.second}"),
+            .half_hour => push_two(&out, (d.hour + 11) % 12 + 1),
+            .bare_half_hour => out.print($"{(d.hour + 11) % 12 + 1}"),
+            .half => out.append_slice(names.halves[if (d.hour < 12) 0 else 1]),
+            .month_short => out.append_slice(names.months_short[d.month - 1]),
+            .month_name => out.append_slice(names.months[d.month - 1]),
+            .weekday_short => out.append_slice(names.weekdays_short[d.weekday()]),
+            .weekday_name => out.append_slice(names.weekdays[d.weekday()]),
             .text => |t| out.append_slice(t),
         }
     }
@@ -452,12 +531,13 @@ pub const Date = struct {
     }
 
     /// 按格式写成文字："yyyy/MM/dd"、"yyyy-MM"；格式里有时分秒是错误。格式见 DatePart
-    pub fn to_text(self: Date, a: mem.Allocator, pattern: []const u8) ![]const u8 {
+    pub fn to_text(self: Date, a: mem.Allocator, pattern: []const u8, names: *const DateNames = &english) ![]const u8 {
         return text_of(
             a,
             .{ .year = self.year, .month = self.month, .day = self.day, .hour = 0, .minute = 0, .second = 0 },
             pattern,
-            false
+            false,
+            names
         );
     }
 };
@@ -987,12 +1067,36 @@ test "日期按格式写成文字：补零、引号里的原样、写错的字�
     const s = try d.to_text(a, "yyyy/MM/dd");
     defer mem.free(a, s);
     try #expect(s == "2026/12/22");
-    const bad = [_][]const u8{ "yyyy-mM", "yy", "yyyy-MM-ddTHH", "'open" };
+    const bad = [_][]const u8{ "%Y-%m", "y", "MMMMM", "yyyy-MM-ddTHH", "'open" };
     for b in bad {
         if (t.to_text(a, b)) |_| try #expect(false) else |e| try #expect(e == error.bad_date_format);
     }
     if (d.to_text(a, "yyyy HH")) |_| try #expect(false) else |e| try #expect(e == error.bad_date_format);
     try #expect(!DatePattern.valid("HH", false) and comptime DatePattern.valid("yyyy-MM", false));
+}
+
+test "日期按格式写成文字：不补零的、12 小时的、月份和星期的名字，中英文；翻成别处写法的那几样照旧只认补零的" {
+    const a = testing.allocator();
+    const t = DateTime{ .year = 2026, .month = 3, .day = 4, .hour = 15, .minute = 6, .second = 7 }; // 星期三
+    const cases = [_]struct { pattern: []const u8, names: *const DateNames, want: []const u8 }{
+        .{ .pattern = "EEEE, MMMM d, yyyy", .names = &english, .want = "Wednesday, March 4, 2026" },
+        .{ .pattern = "EEE MMM dd h:mm a", .names = &english, .want = "Wed Mar 04 3:06 PM" },
+        .{ .pattern = "yyyy年M月d日 EEEE ahh:mm", .names = &chinese, .want = "2026年3月4日 星期三 下午03:06" },
+        .{ .pattern = "M/d/yy H:m:s", .names = &chinese, .want = "3/4/26 15:6:7" },
+        .{ .pattern = "MMMM EEE", .names = &chinese, .want = "三月 周三" }
+    };
+    for x in cases {
+        const s = try t.to_text(a, x.pattern, x.names);
+        defer mem.free(a, s);
+        try #expect(s == x.want);
+    }
+    for x in [_][2]u8{ .{ 0, 12 }, .{ 12, 12 }, .{ 13, 1 }, .{ 11, 11 } } {
+        const s = try (DateTime{ ..t, .hour = x[0] }).to_text(a, "h");
+        defer mem.free(a, s);
+        try #expect(try fmt.parse_int(u8, s, 10) == x[1]);
+    }
+    try #expect(!DatePattern.valid("yyyy-M", false) and DatePattern.valid("yyyy-M", false, true));
+    try #expect(!DatePattern.valid("h", false, true));
 }
 
 test "日期的加减：月底取月底、跨年；差；星期；一年里第几天" {

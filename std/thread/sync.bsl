@@ -93,10 +93,10 @@ const unlocked: u32 = 0;
 const locked: u32 = 1;
 const contended: u32 = 2; // 拿着、还有人在等（放的时候要叫醒）
 
-fn run_locked(m: *$L, body: Fn() void) void {
+fn run_locked(m: *$L, body: Fn() $R) R {
     var guard = m.lock();
-    body();
-    guard.deinit();
+    defer guard.deinit();
+    return body();
 }
 
 // 互斥锁（4 字节）：先原子地抢，抢不到自旋一小会儿，再睡（Zig 的 Mutex、parking_lot 一路的做法）
@@ -112,9 +112,9 @@ pub const Mutex = struct {
         }
     };
 
-    // 回调提前返回时也会在调用方继续执行前解锁。
-    pub fn with_lock(self: *Mutex, body: Fn() void) void {
-        run_locked(self, body);
+    // 回调提前返回时也会在调用方继续执行前解锁；回调的返回值带出来：const n = lock.with_lock(|| => list.len);
+    pub fn with_lock(self: *Mutex, body: Fn() $R) R {
+        return run_locked(self, body);
     }
 
     pub fn lock(self: *Mutex) Guard {
@@ -210,8 +210,8 @@ pub const SpinLock = struct {
     };
 
     // 回调提前返回时也会在调用方继续执行前解锁。
-    pub fn with_lock(self: *SpinLock, body: Fn() void) void {
-        run_locked(self, body);
+    pub fn with_lock(self: *SpinLock, body: Fn() $R) R {
+        return run_locked(self, body);
     }
 
     pub fn lock(self: *SpinLock) Guard {
@@ -264,8 +264,8 @@ pub const TicketLock = struct {
     };
 
     // 回调提前返回时也会在调用方继续执行前解锁。
-    pub fn with_lock(self: *TicketLock, body: Fn() void) void {
-        run_locked(self, body);
+    pub fn with_lock(self: *TicketLock, body: Fn() $R) R {
+        return run_locked(self, body);
     }
 
     pub fn lock(self: *TicketLock) Guard {
@@ -319,8 +319,8 @@ pub const RecursiveMutex = struct {
     };
 
     // 回调提前返回时也会在调用方继续执行前解锁。
-    pub fn with_lock(self: *RecursiveMutex, body: Fn() void) void {
-        run_locked(self, body);
+    pub fn with_lock(self: *RecursiveMutex, body: Fn() $R) R {
+        return run_locked(self, body);
     }
 
     pub fn lock(self: *RecursiveMutex) Guard {
@@ -421,8 +421,8 @@ pub const ByteLock = struct {
     };
 
     // 回调提前返回时也会在调用方继续执行前解锁。
-    pub fn with_lock(self: *ByteLock, body: Fn() void) void {
-        run_locked(self, body);
+    pub fn with_lock(self: *ByteLock, body: Fn() $R) R {
+        return run_locked(self, body);
     }
 
     pub fn lock(self: *ByteLock) Guard {
@@ -505,10 +505,10 @@ pub const BitLock(T: type, bit: u8) = struct {
         }
     };
 
-    pub fn with_lock(word: *T, body: Fn() void) void {
+    pub fn with_lock(word: *T, body: Fn() $R) R {
         var guard = lock(word);
-        body();
-        guard.deinit();
+        defer guard.deinit();
+        return body();
     }
 
     pub fn lock(word: *T) Guard {
@@ -584,11 +584,11 @@ pub const QueueLock = struct {
     };
 
     // 节点的地址在持锁期间保持不变。
-    pub fn with_lock(self: *QueueLock, body: Fn() void) void {
+    pub fn with_lock(self: *QueueLock, body: Fn() $R) R {
         var node = Node{};
         var guard = self.lock(&node);
-        body();
-        guard.deinit();
+        defer guard.deinit();
+        return body();
     }
 
     pub fn lock(self: *QueueLock, n: *Node) Guard {
@@ -1549,11 +1549,11 @@ pub const Locked(T: type, L: type = Mutex) = struct {
         }
     };
 
-    // 只把数据指针交给回调，守卫留在这里。
-    pub fn with_lock(self: *Self, body: Fn(*T) void) void {
+    // 只把数据指针交给回调，守卫留在这里；回调的返回值带出来（别把那个指针带出来：锁已经放了）。
+    pub fn with_lock(self: *Self, body: Fn(*T) $R) R {
         var guard = self.lock();
-        body(guard.value);
-        guard.deinit();
+        defer guard.deinit();
+        return body(guard.value);
     }
 
     pub fn lock(self: *Self) Guard {
@@ -1584,16 +1584,16 @@ pub const RwLocked(T: type, L: type = RwLock) = struct {
         }
     };
 
-    pub fn with_read(self: *Self, body: Fn(*const T) void) void {
+    pub fn with_read(self: *Self, body: Fn(*const T) $R) R {
         var guard = self.read();
-        body(guard.value);
-        guard.deinit();
+        defer guard.deinit();
+        return body(guard.value);
     }
 
-    pub fn with_write(self: *Self, body: Fn(*T) void) void {
+    pub fn with_write(self: *Self, body: Fn(*T) $R) R {
         var guard = self.write();
-        body(guard.value);
-        guard.deinit();
+        defer guard.deinit();
+        return body(guard.value);
     }
 
     pub fn read(self: *Self) ReadGuard {

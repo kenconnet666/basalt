@@ -821,7 +821,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
                     if (!fp.many
                             and !fp.is_volatile
                             and fp.elem.data == .array
-                            and fp.elem.data.array.elem == ts.elem
+                            and types.behind_ok(fp.elem.data.array.elem, ts.elem, ts.is_const)
                             and (ts.is_const or !fp.is_const))
                         return cast_to(b, e, to, .array_ptr_to_slice);
                 },

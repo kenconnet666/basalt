@@ -153,7 +153,7 @@ std_thread_Thread_deinit(&t);        /* 等待线程退出 */
 
 ### 2.2 锁 `std.thread.sync`
 
-锁按用途分四族，默认值 `.{ }` 表示未上锁。用 `mutex.with_lock(|| => { … });` 限定临界区，正常返回和提前返回都由库解锁。需要手动控制时，`lock()` 返回的守卫用 `guard.deinit()` 释放。
+锁按用途分四族，默认值 `.{ }` 表示未上锁。用 `mutex.with_lock(|| => { … });` 限定临界区，正常返回和提前返回都由库解锁；回调的返回值带出来（`const n = m.with_lock(|| => list.len);`，2026-12-28）。需要手动控制时，`lock()` 返回的守卫用 `guard.deinit()` 释放。
 慢路径都建在 `WaitOnAddress`（Windows，能等 1 / 2 / 4 / 8 字节）和 futex（Linux，只认 4 字节）上，不用 `SRWLOCK` 和 `pthread_mutex`：
 它们不保证偏向、不能放 1 字节、也接不上我们的调试检查和 Tracy。
 
@@ -709,7 +709,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   `shuffle(xs)` / `pick(xs)` / `split()`（分一串不重叠的给别的线程）。算法 xoshiro256++、种子经 splitmix64 铺开（同 Zig 的 DefaultPrng、Rust 的 SmallRng；
   和作者的参考实现对过数），有范围的整数用 Lemire 的乘法取法（没有取模的偏）。同一个种子在哪都是同一串；不碰系统，要每次不一样用
   `io.random_seed()` 当种子；不是密码学安全的（密钥、令牌用 `io.random_bytes`）。没做：别的分布（指数、泊松……）、带权重的挑选。
-- **`std.core.time.Date`**（2026-12-20）：只有日期（年月日），`parse` 只认 `YYYY-MM-DD`、`from_days` / `to_days` / `weekday` / `add_days`；按格式写成文字是 `to_text(a, "yyyy年MM月dd日")`（`DateTime` 同样，可以有 HH mm ss；只有补零的这六样，别的 ASCII 字母要放在单引号里、不然是 `error.bad_date_format`；`DatePattern` 把格式拆成段，翻成 SQL 的日期函数时共用）；`DateTime.parse` 的时区偏移认 `±HH:MM` 和 `±HH`（PostgreSQL 的 `+00`），`±HHMM` 仍是语法错误（RFC 3339）。数据库层（basalt-sql-drive 的 `sql.parse_text`）对带 `parse` 方法的类型（`Date` / `DateTime` / `Uuid`）自动按文本解析。
+- **`std.core.time.Date`**（2026-12-20）：只有日期（年月日），`parse` 只认 `YYYY-MM-DD`、`from_days` / `to_days` / `weekday` / `add_days`；按格式写成文字是 `to_text(a, "yyyy年MM月dd日")`（`DateTime` 同样，可以有 HH mm ss；别的 ASCII 字母要放在单引号里、不然是 `error.bad_date_format`；`DatePattern` 把格式拆成段，翻成 SQL 的日期函数时共用，那边只认补零的这六样）。给人看的写法（2026-12-28，字母同 Java、.NET）：`M`、`d`、`H`、`m`、`s` 不补零，`yy`，`hh` / `h` 加 `a` 是 12 小时的，`MMM` / `MMMM`、`EEE` / `EEEE` 是月份、星期的名字——默认英文，`t.to_text(a, "M月d日 EEEE", &time.chinese)` 是“3月4日 星期三”，别的语言自己给一份 `DateNames`；`DateTime.parse` 的时区偏移认 `±HH:MM` 和 `±HH`（PostgreSQL 的 `+00`），`±HHMM` 仍是语法错误（RFC 3339）。数据库层（basalt-sql-drive 的 `sql.parse_text`）对带 `parse` 方法的类型（`Date` / `DateTime` / `Uuid`）自动按文本解析。
 - **`std.core.ecs`**（`collections/ecs.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：`ecs.World(.{ Position, Velocity, Health })`——组件的种类是类型构造器的编译期实参（一个类型的元组，写了两遍是编译错误），每种组件一个稀疏集合（密的组件数组 + 实体下标到位置的表，同 EnTT）；实体是下标加代数（`despawn` 以后下标重用、代数加一，旧的句柄 `alive()` 是 `false`）；`spawn(a, .{ 组件… })`、`add` / `remove` / `get` / `has` / `count`；查询是编译期展开的循环：`for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }`——一行是和查询一样样子的元组（`*C` 给指针、`C` 给拷贝、`ecs.Entity` 给句柄），开始时挑查的几种里最少的那列走、别的按表查有没有，`query_without(q, .{ Frozen })` 排除；用了不是这个 World 的组件是编译错误。遍历时别增删正在查的那几种组件（删一个会把最后一个挪过来）；只给一个线程用。
 - **`std.core.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.words(s)`（词边界，UAX #29；`is_word` 筛出词）、
   `text.line_breaks(s)`（能换行的地方和必须换行的，UAX #14 的默认规则，不分配：往前的上下文记在状态里、往后最多看两个单位；`line_breaks_with(s, .{ .cj_loose = true, .keep_hangul = true })` 按语言定制：小假名前面能断（CSS 的 line-break: loose）、韩文只在空格断（word-break: keep-all））、`text.width(s)`（终端显示宽度）、大小写（完整的映射、词尾的 Σ；

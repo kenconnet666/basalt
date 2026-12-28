@@ -442,7 +442,7 @@ pub fn can_requalify(from: *Type, to: *Type) bool {
     if (from.data == .pointer and to.data == .pointer) {
         const a = from.data.pointer;
         const b = to.data.pointer;
-        return a.elem == b.elem
+        return behind_ok(a.elem, b.elem, b.is_const)
             and a.many == b.many
             and (b.is_const or !a.is_const)
             and (b.is_volatile or !a.is_volatile)
@@ -451,9 +451,15 @@ pub fn can_requalify(from: *Type, to: *Type) bool {
     if (from.data == .slice and to.data == .slice) {
         const a = from.data.slice;
         const b = to.data.slice;
-        return a.elem == b.elem and (b.is_const or !a.is_const) and (a.zero_end or !b.zero_end);
+        return behind_ok(a.elem, b.elem, b.is_const) and (b.is_const or !a.is_const) and (a.zero_end or !b.zero_end);
     }
     return false;
+}
+
+/// 指着的东西 a 当 b 看行不行：一样；或者外面这层只读时里面也能变成只读的——[][]u8 当 []const []const u8、*[]u8 当 *const []const u8。
+/// 外面能写的不行（同 C++ 的 T** 不能当 const T**）：经它放进去一个只读的，原来那边就能写它了
+pub fn behind_ok(a: *Type, b: *Type, read_only: bool) bool {
+    return a == b or (read_only and can_requalify(a, b));
 }
 
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
