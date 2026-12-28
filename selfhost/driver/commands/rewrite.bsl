@@ -842,7 +842,7 @@ test "basalt fix --guesses：switch 漏的分支补上（先写 #panic(\"todo\")
         \\pub fn main() void {
         \\    var n = 3;
         \\    n += 1;
-        \\    var x = 1;
+        \\    var x: i32 = 1;
         \\    x += 1;
         \\    io.println($"{name(.red)} {area(.none)} {load(n)} {x}");
         \\}
@@ -2104,7 +2104,7 @@ test "basalt fix：照 Zig 写的一整个程序——const Self、a.create / a.
     try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
 }
 
-test "basalt fix：接口里的 self、给接口值的地方给了那个东西（&r、r）——一次调用改完；运行时的 ++ 写成 fmt.alloc_print 是猜的" {
+test "basalt fix：接口里的 self、给接口值的地方给了那个东西（&r、r）、运行时的 ++ 写成 fmt.alloc_print——一次调用改完" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -2138,34 +2138,6 @@ test "basalt fix：接口里的 self、给接口值的地方给了那个东西�
         \\
     ;
     const after =
-        \\import std.io;
-        \\import std.core.mem;
-        \\
-        \\const Shape = interface {
-        \\    fn area(self: *const Self) f64;
-        \\};
-        \\
-        \\const Rect = struct {
-        \\    w: f64,
-        \\    h: f64,
-        \\
-        \\    pub fn area(self: *const Rect) f64 { return self.w * self.h; }
-        \\};
-        \\
-        \\fn hello(a: mem.Allocator, name: []const u8) []const u8 {
-        \\    return "hi " ++ name;
-        \\}
-        \\
-        \\pub fn main() void {
-        \\    const a = mem.c_allocator();
-        \\    const r = Rect{ .w = 2, .h = 3 };
-        \\    const all = [_]Shape{ &r as Shape, &r as Shape };
-        \\    for s in all { io.println($"{s.area()}"); }
-        \\    io.println(hello(a, "you"));
-        \\}
-        \\
-    ;
-    const guessed =
         \\import std.core.fmt;
         \\import std.io;
         \\import std.core.mem;
@@ -2199,8 +2171,6 @@ test "basalt fix：接口里的 self、给接口值的地方给了那个东西�
     const file = fmt.alloc_print(al, $"{dir}/app.bsl");
     try io.write_file(io.blocking(), file, before);
     try #expect(fix_cmd(a, &.{file}) == 0 and (try io.read_file(io.blocking(), al, file)) == after);
-    try #expect(fix_cmd(a, &.{ "--guesses", file }) == 0);
-    try #expect((try io.read_file(io.blocking(), al, file)) == guessed);
     try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
 }
 
@@ -2608,4 +2578,111 @@ test "basalt fix：箭头前面的名字、写在括号外面的 lambda、const 
     const got = try run_fix(a, arena.allocator(), before, false);
     try #expect(got.contains(".px => |v| v, .em => |v| v * 14, else => 0"));
     try #expect(got.contains("    var c = Counter{};\n") and got.contains(".any(|it| => it > c.n);\n"));
+}
+
+test "basalt fix：尖括号里的类型参数、接口的方法按值收 self、断言、正好缺一层字段" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.core.mem;
+        \\import std.io;
+        \\import std.io.process;
+        \\
+        \\interface Shape {
+        \\    fn area(self) f64;
+        \\}
+        \\
+        \\const Circle = struct {
+        \\    r: f64,
+        \\    pub fn area(self: Circle) f64 { return self.r * self.r * 3; }
+        \\};
+        \\
+        \\pub fn total<T: Shape>(items: []const T) f64 {
+        \\    var sum = 0.0;
+        \\    for x in items { sum += x.area(); }
+        \\    return sum;
+        \\}
+        \\
+        \\pub fn pick<T, K: Copy>(a: T, b: T, key: K) T {
+        \\    _ = key;
+        \\    return if (a < b) a else b;
+        \\}
+        \\
+        \\pub fn both(c: *const Circle, a: mem.Allocator, argv: []const []const u8) !f64 {
+        \\    const out = try process.run(io.blocking(), a, argv);
+        \\    _ = out;
+        \\    const list = [_]Circle{c.*};
+        \\    return (c as Shape).area() + total(&list) + pick(1.0 as f64, 2, 3 as i32);
+        \\}
+        \\
+        \\test "面积" {
+        \\    const c = Circle{ .r = 1 };
+        \\    assert_eq(c.area(), 3);
+        \\    expect(c.area()).toEqual(3);
+        \\}
+        \\
+    ;
+    const got = try run_fix(a, arena.allocator(), before, false);
+    try #expect(got.contains("pub fn total(items: []const $T) f64 where T: Shape {"));
+    try #expect(got.contains("pub fn pick(a: $T, b: T, key: $K) T {"));
+    try #expect(got.contains("pub fn area(self: *const Circle) f64"));
+    try #expect(got.contains("process.run(io.blocking(), a, .{ .argv = argv })"));
+    try #expect(got.contains("    try #expect(c.area() == 3);\n    try #expect(c.area() == 3);\n"));
+}
+
+test "basalt fix：登记过的叫法个数对得上就换、只数数的变量是 i32、拼出来要留着的文字、横线、比较写在类型里的优先队列、Zig 的 SIMD" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.random;
+        \\import std.core.collections.{PriorityQueue, Set, List};
+        \\
+        \\const Point = struct { x: i32, y: i32 };
+        \\const Job = struct { at: u32, p: Point };
+        \\
+        \\pub fn center(a: mem.Allocator, s: []const u8, width: usize) []const u8 {
+        \\    const pad = width - s.len;
+        \\    return " ".repeat(pad / 2) + s;
+        \\}
+        \\
+        \\pub fn board(a: mem.Allocator, words: []const u8, width: usize) void {
+        \\    io.println($"├{"─" * width}┤");
+        \\    var count = 0;
+        \\    for ch in words { if (ch in "aeiou") count++; }
+        \\    io.println($"{count} vowels, {words.split(" ").len()} words {words.to_upper()}");
+        \\    var seen: Set(i32) = .{};
+        \\    defer seen.deinit(a);
+        \\    seen.add(3);
+        \\    if (seen.has(3) and seen.size() == 1) io.println("one");
+        \\}
+        \\
+        \\pub fn soonest(a: mem.Allocator, me: Point) bool {
+        \\    var rng = random.Random.init(7);
+        \\    var q = PriorityQueue(Job, |x, y| => x.at < y.at).init(a);
+        \\    defer q.deinit(a);
+        \\    q.push(a, .{ .at = u32.MAX, .p = .{ .x = rng.range(0, 9), .y = 2 } });
+        \\    const first = q.pop() ?? return false;
+        \\    return first.p == me;
+        \\}
+        \\
+        \\pub fn sum(xs: []const f32) f32 {
+        \\    const v: @Vector(8, f32) = xs[0..][0..8].*;
+        \\    return @reduce(.Add, v);
+        \\}
+        \\
+    ;
+    const got = try run_fix(a, arena.allocator(), before, false);
+    for want in [_][]const u8{
+        "return fmt.alloc_print(a, $\"{\" \".repeat(a, pad / 2)}{s}\");", "io.println($\"├{\"\":─<{width}}┤\");",
+        "var count: i32 = 0;", "{seq.of(words.split(\" \")).count()} words {words.to_upper_ascii(a)}",
+        "seen.put(a, 3);", "if (seen.contains(3) and seen.len() == 1)",
+        "PriorityQueue(Job).init(|x, y| => x.at < y.at);",
+        ".at = num.max_of(u32), .p = .{ .x = rng.range(i32, 0, 9), .y = 2 }",
+        "@derive(.eq)\nconst Point = struct", "const v: #Vector(8, f32) = #load(#Vector(8, f32), xs[0..]);",
+        "return #reduce_add(v);"
+    } { if (!got.contains(want)) { io.println($"missing: {want}\n{got}"); try #expect(false); } }
 }

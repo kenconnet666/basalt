@@ -26,7 +26,7 @@ pub const Spec = struct {
     width: u32 = 0,
     precision: u32 = 0,
     has_precision: bool = false,
-    fill: u8 = 0, // 0 是空格
+    fill: u32 = 0, // 填的那个字的码点（─、█、・ 都行）；0 是空格
     align: u8 = 0, // '<' '>' '^'；0 是数右对齐、别的左对齐
     base: u8 = 0, // 2 / 8 / 16；0 是十进制
     upper: bool = false,
@@ -44,7 +44,7 @@ pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) !void {
     const body = s[0..end];
     const width = body.len * 2;
     const gap = if (spec.width > width) spec.width - width else 0;
-    const fill_char: u8 = if (spec.fill == 0) ' ' else spec.fill;
+    const fill_char: u32 = if (spec.fill == 0) ' ' else spec.fill;
     const before: usize = if (spec.align == '>') gap else if (spec.align == '^') gap / 2 else 0;
     try fill(w, fill_char, before);
     const digits = if (spec.upper) "0123456789ABCDEF" else "0123456789abcdef";
@@ -336,7 +336,7 @@ fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bo
         try fill(w, '0', gap);
         return w.write(body);
     }
-    const fill_char: u8 = if (spec.fill == 0) ' ' else spec.fill;
+    const fill_char: u32 = if (spec.fill == 0) ' ' else spec.fill;
     const align: u8 = if (spec.align != 0) spec.align else if (numeric) '>' else '<';
     const before: usize = if (align == '<') 0 else if (align == '^') gap / 2 else gap;
     try fill(w, fill_char, before);
@@ -351,13 +351,17 @@ fn columns(s: []const u8) usize {
     return s.len;
 }
 
-fn fill(w: io.Writer, c: u8, n: usize) !void {
-    var chunk: [16]u8 = undefined;
-    for i in [0..chunk.len) { chunk[i] = c; }
-    var left = n;
+fn fill(w: io.Writer, c: u32, n: usize) !void {
+    var one: [4]u8 = undefined;
+    const size = text.encode(c, &one);
+    var chunk: [48]u8 = undefined; // 1、2、3、4 都除得尽
+    if (size == 1) { for *x in &chunk { x.* = one[0]; } } else for *x, i in &chunk, [0..) { x.* = one[i % size]; };
+    const takes = columns(one[0..size]); // 汉字、全角的占两列：填到放不下为止，剩的一列空着
+    var left = if (takes > 1) n / takes else n;
     while (left > 0) {
-        const k = if (left < chunk.len) left else chunk.len;
-        try w.write(chunk[0..k]);
+        const k = #min(left, chunk.len / size);
+        try w.write(chunk[0 .. k * size]);
         left -= k;
     }
+    if (takes > 1 and n % takes != 0) try w.write(" ");
 }

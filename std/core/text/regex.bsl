@@ -44,13 +44,13 @@ pub const Match = struct {
         return self.get(i) ?? "";
     }
 
-    @also_called("capture", "captures")
+    @also_called("capture", "captures", "group")
     pub fn get(self: Match, i: usize) ?[]const u8 {
-        return self.group(self.text, i);
+        return self.get_in(self.text, i);
     }
 
     /// 同 get，文字自己给（s 是当初找的那段，或者它的一份拷贝）
-    pub fn group(self: Match, s: []const u8, i: usize) ?[]const u8 {
+    pub fn get_in(self: Match, s: []const u8, i: usize) ?[]const u8 {
         if (2 * i + 1 >= self.slots.len) return null;
         const a = self.slots[2 * i];
         const b = self.slots[2 * i + 1];
@@ -135,7 +135,7 @@ pub const Regex = struct {
         mem.free(a, self.slots);
     }
 
-    // 命名的分组是第几组（m.group(s, i) 用）；没有这个名字是 null
+    // 命名的分组是第几组（m.get(i) 用）；没有这个名字是 null
     pub fn group_index(self: *const Regex, name: []const u8) ?usize {
         for n in self.names {
             if (n.name == name) return n.index as usize;

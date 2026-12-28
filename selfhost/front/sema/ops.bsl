@@ -227,6 +227,35 @@ fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) 
     return mk(b, sig.ret, span, .{ .call = .{ .callee = f, .args = xs } });
 }
 
+// 自己包里的类型：声明上面加一行 @derive(.eq)，已经有 @derive 的并进去
+fn derive_fix(b: *Body, t: *Type, what: []const u8) void {
+    const nd = t.named() ?? return;
+    const units = b.x.c.w.prog.units.items;
+    if (nd.env != null
+            or nd.unit >= units.len
+            or units[nd.unit].is_c
+            or units[nd.unit].package != units[b.x.c.unit].package)
+        return;
+    const title = fmt.alloc_print(b.al(), $"add '@derive({what})' to {nd.display}");
+    const text = units[nd.unit].text;
+    for a in nd.attrs {
+        if (a.name != "derive") continue;
+        const at = a.span.begin + "@derive(".len as u32;
+        if (!text[a.span.begin as usize ..].starts_with("@derive(")) return;
+        return b.x.c.fix(title, .{ .unit = nd.unit, .begin = at, .end = at }, fmt.alloc_print(b.al(), $"{what}, "));
+    }
+    var line = nd.name_span.begin as usize;
+    while (line > 0 and text[line - 1] != '\n') line -= 1;
+    var at = line;
+    while (at < text.len and text[at] == ' ') at += 1;
+    const head = text[at .. nd.name_span.begin as usize];
+    if (head not in .{ "const ", "pub const " }) return; // 前面还有别的（一行里几个声明、匿名的）
+    b.x.c.fix(
+        title, .{ .unit = nd.unit, .begin = at as u32, .end = at as u32 },
+        fmt.alloc_print(b.al(), $"@derive({what})\n{text[line..at]}")
+    );
+}
+
 // 没有这个重载时的报错：整个运算符都没写、写了但收不了这个类型
 pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) *hir.Expr {
     const display = t.named().!.display;
@@ -234,8 +263,10 @@ pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Ex
         rep(b, "S012", at, $"{display} has no '{name}' taking {tname(b, other.ty)}");
     } else if (name == "operator==" or name == "operator!=") {
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.eq)' or write 'operator=='");
+        derive_fix(b, t, ".eq");
     } else if (name == "operator<" or name == "operator>" or name == "operator<=" or name == "operator>=") {
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.order)' or write 'operator<'");
+        derive_fix(b, t, ".order");
     } else {
         // 自己的类型照什么样子写；别的包里的写不进去
         const how = if (other) |o| (if (is_err(o.ty) or t.named().!.unit != b.x.c.unit) "" else fmt.alloc_print(

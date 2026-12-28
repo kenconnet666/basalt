@@ -60,7 +60,7 @@ pub fn type_suffix(after: []const u8) ?[]const u8 {
 }
 
 // 100ms、2s：这个单位的时长是哪个函数造的；不是是 null
-fn duration(tail: []const u8) ?[]const u8 {
+pub fn duration(tail: []const u8) ?[]const u8 {
     return switch (tail) {
         "ns" => "from_ns", "ms" => "from_ms", "s", "sec", "secs" => "from_secs",
         else => null

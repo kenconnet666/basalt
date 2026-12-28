@@ -7,6 +7,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
+import std.core.text.ascii;
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
 import .hir;
@@ -158,6 +159,7 @@ pub const Body = struct {
     depth: u32 = 0, // 现在在第几层 { } 里（push_stmts）
     borrows: RawList(Borrow) = .{}, // 外层的变量里存着里层块的局部变量 / 临时值的地址：那个块结束时记到变量上（Local.stale）
     quiet_stale: bool = false, // 正在查赋值的目标、取字段的左边：读到悬空的变量先不报（由它们自己判）
+    wants: ?*Type = null, // 正在查的这个调用，外面要什么类型（少写了类型参数时照它补）
     keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
     addr_of_unwrap: bool = false, // 正查的 x.! 是 & 的操作数（&x.!）：那里的 .! 不算多余（unwrap_error 不报 S116）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
@@ -1922,7 +1924,8 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                             const ty = fmt.alloc_print(b.al(), $": {kind}");
                             const title = fmt.alloc_print(b.al(), $"write '{v.name}{ty}'");
                             const at = b.at(.{ .begin = v.name_span.end, .end = v.name_span.end });
-                            if (value.data == .float_lit or index) b.x.c.fix(title, at, ty)
+                            if (value.data == .float_lit or index or only_counts(b, v.name, v.name_span.end))
+                                b.x.c.fix(title, at, ty)
                             else b.x.c.guess(title, at, ty);
                         }
                     }
@@ -1942,7 +1945,11 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     }
     var ty = t ?? b.tt().error_t;
     if (ty.data == .void_ or ty.data == .noreturn) {
-        rep(b, "S002", v.name_span, $"a variable can't have type {tname(b, ty)}");
+        const gives = if (v.value) |x| (if (x.data is .call c and ty.data == .void_) n_text(b, c.callee.span) else "")
+            else "";
+        const how = if (gives.len == 0 or gives.len > 40) ""
+            else fmt.alloc_print(b.al(), $": '{gives}' gives nothing back, call it on a line of its own");
+        rep(b, "S002", v.name_span, $"a variable can't have type {tname(b, ty)}{how}");
         ty = b.tt().error_t;
     }
     // 类型函数、comptime { … }、签名里只有编译期类型的函数（只在编译期调）整块在编译期跑：只在编译期有的值也能放进变量
@@ -3596,6 +3603,30 @@ fn used_as_index(b: *Body, name: []const u8, from: u32) bool {
         if (open and (text[hi] == ']' or text[hi] == ' ' or text[hi] == '.')) return true;
     }
     return false;
+}
+
+// from 往后 name 只是数数：加减字面量、和字面量比、写进文字里——写成 i32 不会和谁对不上。只看字面
+fn only_counts(b: *Body, name: []const u8, from: u32) bool {
+    const text = b.x.c.src().text;
+    const f = b.func ?? return false;
+    const end = (f.decl.body ?? return false).span.end as usize;
+    var at = from as usize;
+    while (at < end) {
+        const lo = at + (text[at..end].index_of(name) ?? break);
+        const hi = lo + name.len;
+        at = hi;
+        if (hi >= end or ascii.is_ident(text[lo - 1]) or ascii.is_ident(text[hi])) continue;
+        if (text[lo - 1] == '.') continue; // 别的东西的同名字段
+        const rest = text[hi..end].trim_start();
+        const before = text[from as usize .. lo].trim_end();
+        if (before.ends_with("{") and (rest.starts_with("}") or rest.starts_with(":"))) continue; // $"{n}"
+        var tail: []const u8 = "";
+        for op in [_][]const u8{ "+= ", "-= ", "== ", "!= ", "<= ", ">= ", "< ", "> ", "% ", "= " } {
+            if (tail.len == 0) tail = rest.strip_prefix(op) ?? "";
+        }
+        if (tail.len == 0 or !ascii.is_digit(tail[0])) return false;
+    }
+    return true;
 }
 
 /// 拿 func 的一份影子、换上 decl（测试块是 test_block）的体试查一遍（补全放了探针的那份，glimpse.bsl）：func 不变

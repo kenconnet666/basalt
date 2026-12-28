@@ -46,7 +46,7 @@ fn use(c: Circle, s: Square) void {
     const cs = [_]Circle{c};
     const ss = [_]Square{s};
     _ = total(cs[0..]);
-    _ = total(ss[0..]); // #error(S027): Square doesn't satisfy Shape: it has no method 'area' of type fn (*const Square) f32
+    _ = total(ss[0..]); // #error(S027): Square doesn't satisfy Shape: its 'area' is fn (*const Square) f64, the interface has fn (*const Square) f32
     _ = smallest(1 as i32, 2); // 数满足只有比较运算符的接口
     _ = smallest(c, c); // #error(S027): Circle doesn't satisfy Ord
     _ = &c as Ord; // #error(S027): Ord can't be a runtime interface value

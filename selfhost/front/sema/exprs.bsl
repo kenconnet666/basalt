@@ -16,7 +16,7 @@ import std.core.math;
 import std.core.text.ascii;
 import std.core.collections.{List};
 import basalt.syntax.ast;
-import basalt.syntax.lexer.{Tok, tok_text};
+import basalt.syntax.lexer.{Tok, duration, tok_text};
 import .hir;
 import .query_probe;
 import .types;
@@ -175,6 +175,13 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                     )
                     else "";
                 rep(b, "S002", n.span, $"'.*' needs a single-item pointer, found {tname(b, ptr.ty)}{load}");
+                if (load.contains("#load(")) { // xs[i..][0..8].* → #load(#Vector(8, f32), xs[i..])
+                    var from = text_of(b, ptr);
+                    if (from.last_index_of("[0..")) |k|
+                        if (from[k..].index_of("]") == from.len - k - 1) from = from[0..k];
+                    const new = fmt.alloc_print(b.al(), $"#load({tname(b, expected.!)}, {from})");
+                    if (from.len != 0) b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+                }
                 return error_expr(b, n.span);
             }
             return mk(b, ptr.ty.data.pointer.elem, n.span, .{ .deref = ptr });
@@ -641,6 +648,8 @@ pub fn type_member_value(
     if (t.is_int() or t.is_float()) {
         if (spelling.limit_elsewhere(name, .type)) |how| {
             rep(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}': {how}");
+            if (spelling.type_limit(b.al(), name, tname(b, t))) |own|
+                fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), span, own);
             return error_expr(b, span);
         }
     }
@@ -937,15 +946,38 @@ fn cmp_op(k: Tok) ?hir.CmpOp {
 
 const op_names = [_][]const u8{ "+", "-", "*", "/", "%", "+%", "-%", "*%", "&", "|", "^", "<<", ">>" };
 
-// "=" * 20（Python 打一条横线）→ $"{"":=<20}"：一个字符、次数写死的才写得出来
-fn rule_line(b: *Body, span: ast.Span) ?[]const u8 {
-    const text = b.x.c.span_text(b.at(span));
-    const star = text.index_of("*") ?? return null;
-    const left = text[0..star].trim();
-    const times = text[star + 1 ..].trim();
-    if (left.len != 3 or left[0] != '"' or left[2] != '"' or times.len == 0 or left[1] in "{}\\") return null;
-    for c in times { if (!ascii.is_digit(c)) return null; }
-    return fmt.alloc_print(b.al(), $"$\"{{\"\":{left[1..2]}<{times}}}\"");
+// "=" * 20、"─" * width（Python 打一条横线）→ $"{"":=<20}"、$"{"":─<{width}}"：一个字、次数是个数或者一个名字的才写得出来。
+// star 是乘号；at 是整句在哪
+fn rule_line(b: *Body, star: ast.Span) ?Edit {
+    const op = b.at(star);
+    const src = b.x.c.w.prog.units.items[op.unit].text;
+    const left = src[0 .. op.begin as usize].trim_end();
+    if (left.len < 3 or left[^1] != '"') return null;
+    const open = left[0..^1].last_index_of("\"") ?? return null;
+    const mark = left[open + 1 .. left.len - 1];
+    if (text_columns(mark) != 1 or mark[0] in "{}\\") return null;
+    const after = src[op.end as usize ..];
+    const skip = after.len - after.trim_start().len;
+    var n: usize = 0;
+    var digits = true;
+    while (skip + n < after.len and (ascii.is_ident(after[skip + n]) or after[skip + n] == '.')) : (n += 1) {
+        digits = digits and ascii.is_digit(after[skip + n]);
+    }
+    if (n == 0) return null;
+    const times = after[skip .. skip + n];
+    const end = op.end as usize + skip + n;
+    const wide = if (digits) times else fmt.alloc_print(b.al(), $"{{{times}}}"); // 宽度是个变量的写 {…}
+    const spec = fmt.alloc_print(b.al(), $"\"\":{mark}<{wide}");
+    const at = Span{ .unit = op.unit, .begin = open as u32, .end = end as u32 };
+    const hole = open > 0 and src[open - 1] == '{' and src[end] == '}'; // 本来就在 $"…{"─" * n}…" 的洞里：只换洞里的
+    return .{ .span = at, .text = if (hole) spec else fmt.alloc_print(b.al(), $"$\"{{{spec}}}\"") };
+}
+
+// 有几个字（按码点数）
+fn text_columns(s: []const u8) usize {
+    var n: usize = 0;
+    for c in s { if (c & 0xC0 != 0x80) n += 1; }
+    return n;
 }
 
 pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
@@ -970,7 +1002,14 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
             else "values go into text inside a $\"…\" string: $\"{n} items\"";
         rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}: {how}");
         if (op == .mul)
-            if (rule_line(b, span)) |new| b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(span), new);
+            if (rule_line(b, span)) |x| {
+                const title = fmt.alloc_print(b.al(), $"write '{x.text}'");
+                const before = b.x.c.w.prog.units.items[x.span.unit].text[0 .. x.span.begin as usize].trim_end();
+                // 正写在要打出来的地方（洞里、println 里）就是它；别处（const line = "=" * 20）要的可能是留着的一段
+                if (!x.text.starts_with("$") or before.ends_with("print(") or before.ends_with("println("))
+                    b.x.c.fix(title, x.span, x.text)
+                else b.x.c.guess(title, x.span, x.text);
+            }
         return false;
     }
     if (is_float and op == .rem) {
@@ -1392,7 +1431,10 @@ fn joined_fix(b: *Body, both: bool) void {
         return c.fix("put the values inside the text", whole, new);
     const alloc = mem_allocator(c.w) ?? return;
     const a = visible_allocator(b, alloc) ?? return;
-    c.guess("build it with fmt.alloc_print", whole, fmt.alloc_print(b.al(), $"fmt.alloc_print({a}, {new})"));
+    const built = fmt.alloc_print(b.al(), $"fmt.alloc_print({a}, {new})");
+    const keeps = before.ends_with("return") or before.ends_with(" ="); // 要留着的：只能从分配器来
+    if (keeps) c.fix("build it with fmt.alloc_print", whole, built)
+    else c.guess("build it with fmt.alloc_print", whole, built);
 }
 
 // 左边是能写的切片时，右边照只读的查：只是比一比（xs == (if (on) "a" else "b")），不管写不写得了
@@ -2970,6 +3012,27 @@ pub fn offer_unwrap(b: *Body, t: *Type, name: []const u8, name_span: ast.Span) v
     }
 }
 
+// var head = q.front(); 后面一路当有值的用（没拿它和 null 比过）：在声明那里就取出来
+fn unwrap_at_declaration(b: *Body, l: *const hir.Local) void {
+    if (l.is_param or l.hidden or l.span.unit != b.x.c.unit) return;
+    const text = b.x.c.src().text;
+    const rest = text[l.span.end as usize ..];
+    const line = rest[0 .. rest.index_of("\n") ?? rest.len];
+    if (!line.starts_with(" = ") or !line.ends_with(";") or line.contains("|")) return;
+    const body = (b.func ?? return).decl.body ?? return;
+    const from = l.span.end as usize + line.len;
+    const after = text[from..#max(from, body.span.end as usize)];
+    if (after.contains(fmt.alloc_print(b.al(), $"({l.name})"))) return; // if (head) |h|
+    for tail in [_][]const u8{ " ??", " ==", " !=", " is " } {
+        if (after.contains(fmt.alloc_print(b.al(), $"{l.name}{tail}"))) return;
+    }
+    const at = l.span.end + (line.len - 1) as u32;
+    b.x.c.guess(
+        fmt.alloc_print(b.al(), $"take the value out where '{l.name}' is declared: '{line[3..line.len - 1]}.!'"),
+        .{ .unit = l.span.unit, .begin = at, .end = at }, ".!"
+    );
+}
+
 /// 取成员只经一层指针、而且指着的得是有字段的类型：指着切片的指针（`for *x in names` 的 x）、指着指针的指针要先写 `.*`。
 /// 指着的那个有叫 name 的成员（method：方法）时说清楚、带改法，返回 true；原来是在指针上猜一个像的名字（x.len → 'count'）
 pub fn through_pointer(b: *Body, t: *Type, name: []const u8, name_span: ast.Span, method: bool) bool {
@@ -3006,6 +3069,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
     }
     if (t.data == .optional) {
         rep(b, "S002", name_span, $"this is {tname(b, t)}: write '?.{name}' (null when it's empty) or '.!.{name}'");
+        if (base.data == .local) unwrap_at_declaration(b, base.data.local);
         offer_unwrap(b, t, name, name_span);
         return error_expr(b, span);
     }
@@ -3145,6 +3209,10 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
     }
     if (spelling.on_iterator(t, name)) |how| {
         rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}': {how}");
+    } else if (t.is_untyped() and duration(name) != null) { // 5.ms
+        const new = fmt.alloc_print(b.al(), $".{duration(name).!}({b.x.c.span_text(base.span)})");
+        rep(b, "S012", name_span, $"a length of time is made with '{new}' (a 'time.Duration')");
+        fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), span, new);
     } else if (!through_pointer(b, t, name, name_span, false))
         spelling.no_member(b, "S012", name_span, $"{tname(b, t)} has no field '{name}'", t, name, false);
     index_guessed_member(b, name_span, t, name, .field);

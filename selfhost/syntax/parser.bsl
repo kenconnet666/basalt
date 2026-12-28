@@ -1761,13 +1761,15 @@ pub const Parser = struct {
                 if (self.peek(1) == .r_bracket and self.peek(2) in .{
                     Tok.comma, Tok.semicolon, Tok.r_paren, Tok.r_brace, Tok.eof
                 }) { // = []：别的语言的空列表
+                    const amp = self.pos > 0 and self.kind_at(self.pos - 1) == .amp; // &[]：前面的 & 已经有了
                     const whole = self.cur_span().to(self.span_of(self.pos + 1));
                     self.remark(
                         whole, "an empty array or slice is '&.{}' here (a List that grows is 'List(T).init(a)')",
-                        self.written(whole, "&.{}")
+                        self.written(whole, if (amp) ".{}" else "&.{}")
                     );
                     self.pos += 2;
                     const none = self.make(whole, .{ .anon_init = &.{} });
+                    if (amp) return none;
                     return self.make(whole, .{ .unary = .{ .op = .amp, .operand = none } });
                 }
                 if (list_in_brackets(self)) |close| { // [1, 2, 3]（别的语言的数组）：报一条、带改法，照 .{ 1, 2, 3 } 接着解析

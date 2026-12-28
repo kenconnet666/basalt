@@ -504,6 +504,11 @@ pub const Date = struct {
         return later.to_days() - self.to_days();
     }
 
+    /// 日期相减是隔了几天、加减一个整数是往后往前几天（同 PostgreSQL 的 date）
+    pub fn operator-(later: Date, earlier: Date) i64 { return earlier.days_until(later); }
+    pub fn operator+(self: Date, days: i64) Date { return self.add_days(days); }
+    pub fn operator-(self: Date, days: i64) Date { return self.add_days(-days); }
+
     /// 一年里的第几天（1 月 1 日是 1）
     pub fn day_of_year(self: Date) u16 {
         return (self.to_days() - Date{ .year = self.year, .month = 1, .day = 1 }.to_days() + 1) as u16;

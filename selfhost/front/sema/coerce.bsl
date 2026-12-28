@@ -102,6 +102,7 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
         b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     }
     if (as_function(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+    if (in_its_field(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
     return mk_at(b, b.tt().error_t, e.span, .undef);
 }
 
@@ -118,6 +119,26 @@ fn random_of(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
         "below" => fmt.alloc_print(b.al(), $"{text[0..cut]}.range({tname(b, to)}, 0, {args})"),
         else => null
     };
+}
+
+// 要一个结构体、给的正好是它唯一必填的字段（process.run(io, a, &.{ "git" }) 的 Command{ .argv }）：写成 .{ .argv = … }
+fn in_its_field(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
+    const text = text_of(b, e);
+    if (to.data != .struct_ or text.len == 0 or text.len > 60 or text.contains("\n")) return null;
+    var needed: ?*const types.StructField = null;
+    for *f in to.data.struct_.fields.items {
+        if (f.default != null) continue;
+        if (needed != null) return null;
+        needed = f;
+    }
+    const f = needed ?? return null;
+    const from = e.ty;
+    if (f.ty == from) return fmt.alloc_print(b.al(), $".{{ .{f.name} = {text} }}");
+    // 数组：切片要它的地址
+    if (f.ty.data != .slice or !f.ty.data.slice.is_const) return null;
+    const array = if (from.data == .pointer) from.data.pointer.elem else from;
+    if (array.data != .array or array.data.array.elem != f.ty.data.slice.elem) return null;
+    return fmt.alloc_print(b.al(), $".{{ .{f.name} = {if (from.data == .pointer) "" else "&"}{text} }}");
 }
 
 // 要切片、给了一个个出的（s.split("\\n")）：它的 next 给的正好是那种元素
@@ -169,7 +190,9 @@ fn number_fix(b: *Body, e: *hir.Expr, to: *Type) void {
     if (!e.ty.is_int() and !e.ty.is_float()) return;
     if (e.ty.is_int() and to.is_float()) if (before_division(b, e)) |end| return convert_there(b, e, end, tname(b, to));
     const new = fmt.alloc_print(b.al(), $"{zig.operand(b.al(), src)} as {tname(b, to)}");
-    b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
+    const title = fmt.alloc_print(b.al(), $"write '{new}'");
+    if (e.ty.is_float() and to.is_float() and src.ends_with(".float()")) b.x.c.fix(title, e.span, new) // rng.float()：[0, 1) 里的一个数，少几位没关系
+    else b.x.c.guess(title, e.span, new);
 }
 
 // 这个值在源码里怎么写的（报错里引用）；太长、分几行的是空的
@@ -289,7 +312,8 @@ fn interface_fix(b: *Body, e: *hir.Expr, to: *Type) void {
     const text = b.x.c.span_text(e.span);
     if (text.len == 0 or text.index_of(" ") != null or lookup(b.x.c, shown, e.span) == null) return;
     const from = if (e.ty.data == .pointer) e.ty.data.pointer.elem else e.ty;
-    if (from.named() == null or satisfies(b, from, to.data.interface_) != null) return;
+    if (from.named() == null) return;
+    if (satisfies(b, from, to.data.interface_) != null) return receiver_fix(b, from, to.data.interface_);
     if (e.ty.data != .pointer and !is_place(e)) return;
     const new = fmt.alloc_print(b.al(), $"{if (e.ty.data == .pointer) "" else "&"}{text} as {shown}");
     b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new);
@@ -449,6 +473,7 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (from.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) // num.clamp(p, 0, hi)
         return fmt.alloc_print(b.al(), $" (the same in every lane is '#splat({text_of(b, e)})')");
     if (from.is_numeric() and to.data == .struct_) return made_from(b, to); // thread.sleep(10)
+    if (in_its_field(b, e, to)) |new| return fmt.alloc_print(b.al(), $" (it's made of its fields: '{new}')");
     if (to.data == .array and from.data == .slice and to.data.array.elem == from.data.slice.elem) // .magic = bytes[0..4]
         return fmt.alloc_print(
             b.al(),

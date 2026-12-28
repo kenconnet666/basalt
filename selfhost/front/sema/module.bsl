@@ -239,6 +239,7 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
         .container_type, .interface_type, .distinct_type => return true,
         .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return true,
         .call => |x| {
+            for a in x.args { if (a.data == .float_lit or a.data is .unary u and u.op == .minus) return false; } // Vec3(0, -9.8, 0)：想的是一个值
             return switch (x.callee.data) {
                 .ident => |name| is_pascal(name),
                 .field => |f| is_pascal(f.name),

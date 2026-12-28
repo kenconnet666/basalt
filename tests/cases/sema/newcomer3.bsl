@@ -57,6 +57,6 @@ pub fn main() void {
     const ok = Head{ .magic = bytes[0..4].* };
     io.println($"{ok.magic}"); // #error(S002): can't format [4]u8 in a string: as text it's a slice of it, 'x[0..]'
     _ = Flag.read | Flag.write; // #error(S002): '|' needs integers, found Flag: an enum whose members combine is declared with '@flags' in front
-    _ = mem.read_int(u16, bytes, .little); // #error(S012): 'mem.int_at(u16, bytes, offset, .little)'
+    _ = mem.read_int(u16, bytes, .little); // #error(S012): it's written 'mem.int_at(u16, bytes, 0, .little)'
     io.println($"{n}");
 }

@@ -23,6 +23,7 @@ import .ifaces;
 import .body.{Body};
 import .from_zig;
 import .reflect;
+import .calls;
 import .query_chain;
 import .query_sql;
 import .types;
@@ -313,6 +314,43 @@ fn known_as(nd: *const types.Named, name: []const u8, on_type: bool) ?*const ast
         if (called(d.attrs, name) and (on_type or ast.receives(d, nd.display))) return d;
     }
     return null;
+}
+
+/// 刚猜了“change to 'contains'”（has → contains）：这两个叫法登记着是一个意思、实参的个数也对得上（少一个分配器的下一轮会补），
+/// 那就是它，不算猜的
+pub fn sure_when_fits(b: *Body, t0: *Type, name: []const u8, args: usize) void {
+    const t = if (t0.data == .pointer and !t0.data.pointer.many) t0.data.pointer.elem else t0;
+    const w = b.x.c.w;
+    const diag = &w.diags.items[w.last ?? return];
+    if (diag.fixes.items.len == 0) return;
+    const f = &diag.fixes.items[^1];
+    if (f.edits.len != 1) return;
+    const like = f.edits[0].text;
+    const d = method_decl(b, t, like) ?? return;
+    if (!called(d.attrs, name) and !mean_the_same(name, like) or d.params.len == 0) return;
+    const ps = d.params[1..];
+    var needed: usize = 0;
+    for p in ps { if (p.value == null) needed += 1; }
+    if ((args >= needed and args <= ps.len) or (needed > 0 and args + 1 == needed and ps[0].name == "a"))
+        f.guess = false;
+}
+
+fn method_decl(b: *Body, t: *Type, name: []const u8) ?*const ast.FnDecl {
+    if (t.named()) |nd| {
+        if (nd.methods.get(name)) |m| return m.decl;
+        return nd.generic_fns.get(name);
+    }
+    const decl = (calls.builtin_method(b, t, name) ?? return null).decl ?? return null;
+    return if (decl.data == .fn_decl) decl.data.fn_decl else null;
+}
+
+fn mean_the_same(x: []const u8, y: []const u8) bool {
+    for group in same_meaning {
+        var hits: usize = 0;
+        for w in group { if (same_loosely(w, x) or w == y) hits += 1; }
+        if (hits >= 2) return true;
+    }
+    return false;
 }
 
 /// 类型 t0 上没有 name：报 message。按 @also_called 认出来的另挂一条备注：那个方法在哪、它的说明的头一句——
@@ -731,6 +769,16 @@ pub const ModuleWay = struct {
 };
 const module_ways = [_]ModuleWay{
     .{
+        .module = "core", .names = &.{ "strings", "string", "strconv" },
+        .how = "text has these as methods ('s.split(\",\")', 's.trim()', 's.replace(a, old, new)'); Unicode is in 'std.core.text', numbers are read with 'std.core.fmt'"
+    },
+    .{
+        .module = "testing",
+        .names = &.{"Allocator"},
+        .how = "the type is 'mem.Allocator'",
+        .path = "std.core.mem.Allocator"
+    },
+    .{
         .module = "crypto", .names = &.{ "sha256", "sha_256", "sha256sum" },
         .how = "the digest in one call is 'crypto.Sha256.hash(data)' (piece by piece: 'var h = crypto.Sha256.init(); h.update(x); …')",
         .to = "Sha256.hash"
@@ -873,7 +921,7 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "mem",
         .names = &.{
-            "read_int", "write_int", "read_int_le", "read_u16", "read_u32", "read_u64", "from_le_bytes", "from_be_bytes"
+            "write_int", "read_int_le", "read_u16", "read_u32", "read_u64", "from_le_bytes", "from_be_bytes"
         },
         .how = "a number in bytes is read with 'mem.int_at(u16, bytes, offset, .little)' and written with 'mem.write(u16, bytes.ptr + offset, x, .little)'"
     },
@@ -1227,6 +1275,89 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
     return limit_elsewhere(name, .name);
 }
 
+// 测试框架里的断言（assert_eq(a, b)、ASSERT_TRUE(x)、Jest 的 expect(a).toBe(b)）：测试里是 try #expect(…)，
+// 别处是 if (…) #panic(…)。报了是 true
+fn test_check(b: *Body, call: ast.Span, at: Span, args: []*ast.Node, name: []const u8) bool {
+    const c = b.x.c;
+    const Kind = enum { equal, differ, yes, no };
+    const kind: Kind = switch (name) {
+        "assert_eq", "assertEq", "assertEqual", "assertEquals", "assert_equal", "assert_equals", "ASSERT_EQ",
+        "EXPECT_EQ", "expect_eq", "expectEqual", "debug_assert_eq" => .equal,
+        "assert_ne", "assertNotEqual", "assertNotEquals", "assert_not_equal", "ASSERT_NE", "EXPECT_NE", "expect_ne" => .differ,
+        "assertTrue", "assert_true", "ASSERT_TRUE", "EXPECT_TRUE", "expectTrue", "expect", "assertThat" => .yes,
+        "assertFalse", "assert_false", "ASSERT_FALSE", "EXPECT_FALSE", "expectFalse" => .no,
+        else => return false
+    };
+    const text = c.w.prog.units.items[at.unit].text;
+    var whole = b.at(call);
+    const part: Fn(usize) []const u8 = |i| => n_text(b, args[i].span);
+    var good: []const u8 = "";
+    var flipped: []const u8 = "";
+    if (kind in .{ .equal, .differ }) {
+        if (args.len >= 2) {
+            const l = zig.operand(c.al(), part(0));
+            const r = zig.operand(c.al(), part(1));
+            good = fmt.alloc_print(c.al(), $"{l} {if (kind == .equal) "==" else "!="} {r}");
+            flipped = fmt.alloc_print(c.al(), $"{l} {if (kind == .equal) "!=" else "=="} {r}");
+        }
+    } else if (args.len >= 1) {
+        good = part(0);
+        flipped = if (good.contains(" ")) fmt.alloc_print(c.al(), $"!({good})")
+            else fmt.alloc_print(c.al(), $"!{good}");
+        for m in [_][]const u8{
+            ".toBe(", ".toEqual(", ".toStrictEqual(", ".to_be(", ".to_equal(", ".isEqualTo(", ".is_equal_to("
+        } {
+            if (!text[whole.end as usize ..].starts_with(m)) continue;
+            const from = whole.end as usize + m.len;
+            const end = closed_at(text, from) ?? return false;
+            const l = zig.operand(c.al(), part(0));
+            const r = zig.operand(c.al(), text[from..end]);
+            good = fmt.alloc_print(c.al(), $"{l} == {r}");
+            flipped = fmt.alloc_print(c.al(), $"{l} != {r}");
+            whole.end = end as u32 + 1;
+        }
+        if (kind == .no) .{ good, flipped } = .{ flipped, good };;
+    }
+    const tests = resolve.in_test_code(c, at);
+    const shown = if (good.len != 0) good else "a == b";
+    const new = if (tests) fmt.alloc_print(c.al(), $"try #expect({shown})")
+        else fmt.alloc_print(
+            c.al(),
+            $"if ({if (flipped.len != 0) flipped else "a != b"}) #panic(\"expected {if (shown.contains("\"")) "something else" else shown}\")"
+        );
+    const how = if (tests) "a test checks with" else "there's no assert; write";
+    c.err(
+        "S001", at,
+        fmt.alloc_print(
+            c.al(),
+            $"unknown function '{name}': {how} '{new}'{if (tests) " (it shows both sides when it fails)" else ""}"
+        )
+    );
+    if (good.len == 0) return true;
+    const before = text[0 .. whole.begin as usize].trim_end();
+    const tried = tests
+        and (before == "try" or before.ends_with(" try") or before.ends_with("\ntry") or before.ends_with("\ttry"));
+    c.fix(fmt.alloc_print(c.al(), $"write '{new}'"), whole, if (tried) new["try ".len..] else new);
+    return true;
+}
+
+// text[from] 前面是个左括号：配它的右括号在哪；字符串里的不算
+fn closed_at(text: []const u8, from: usize) ?usize {
+    var depth: usize = 1;
+    var quoted = false;
+    var i = from;
+    while (i < text.len) : (i += 1) {
+        const ch = text[i];
+        if (quoted) { if (ch == '\\') i += 1 else if (ch == '"') quoted = false; continue; }
+        if (ch == '"') quoted = true;
+        if (ch in .{ '(', '[', '{' }) depth += 1;
+        if (ch not in .{ ')', ']', '}' }) continue;
+        depth -= 1;
+        if (depth == 0) return i;
+    }
+    return null;
+}
+
 /// 没有的函数 name 是别的语言里随手就调的（len(xs)、sizeof(T)、int(x)、str(x)、range(n)、sqrt、printf、malloc……）：
 /// 说这里怎么写，写法能直接换的带改法。报了是 true。call：整个调用；callee：函数的名字；args：实参
 pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*ast.Node, name: []const u8) bool {
@@ -1234,6 +1365,7 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
     const at = b.at(callee);
     if (at.unit >= c.w.prog.units.items.len) return false;
     const text = c.w.prog.units.items[at.unit].text;
+    if (test_check(b, call, at, args, name)) return true;
     for e in functions_elsewhere {
         var listed = false;
         for word in e.names { listed = listed or word == name; }
@@ -1699,6 +1831,10 @@ const written_otherwise = [_]Otherwise{
     },
     .{ .on = .seq, .names = &.{ "for_each", "each" }, .how = "loop over it with 'for x in xs { … }'" },
     .{
+        .on = .seq, .names = &.{ "to_list", "to_array", "to_slice", "as_slice", "as_list" },
+        .how = "it's a slice already, side by side in memory: use it as it is ('xs.dupe(a)' makes a copy)"
+    },
+    .{
         .on = .text,
         .names = &.{ "chars", "runes", "code_points", "codepoints", "graphemes", "char_indices", "characters" },
         .how = "text is UTF-8 bytes: 'for c in text.chars(s)' goes by code points, 'for g in text.graphemes(s)' by what reads as one character (import std.core.text)"
@@ -1836,6 +1972,14 @@ pub fn limit_name(name: []const u8) ?[]const u8 {
         if (same_loosely(w, name)) return "num.min_of";
     }
     return null;
+}
+
+/// u32.MAX、i64.min_value 写成 num.max_of(u32)、num.min_of(i64)；不是最大最小的是 null
+pub fn type_limit(a: mem.Allocator, name: []const u8, ty: []const u8) ?[]const u8 {
+    const own = limit_name(name) ?? if (same_loosely("max", name)) "num.max_of"
+        else if (same_loosely("min", name)) "num.min_of"
+        else return null;
+    return fmt.alloc_print(a, $"{own}({ty})");
 }
 
 const not_finite_how = "write 'math.inf' / 'math.nan' (import std.core.math)";

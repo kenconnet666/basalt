@@ -35,6 +35,7 @@ fn skip_args(b: *Body, args: []const *ast.Node, params: []const *Type) void {
 pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     const quiet = b.quiet_stale;
     defer b.quiet_stale = quiet;
+    b.wants = expected;
     if (c.callee.data is .field f and f.name in .{ "free", "destroy" }) b.quiet_stale = true; // 放掉：不读里面存的
     // LSP 的补全：x.探针(…)——方法、模块的函数的名字后面已经有括号（改一个现成的调用、编辑器先补了括号）。
     // 按取成员探一遍（能写的名字都在那边列），再照常查这个调用
@@ -501,6 +502,7 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 b, "S012", f.name_span,
                 $"{tname(b, t)} has no function '{f.name}': it's a function of its module, '{own}(…)'"
             );
+            fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), c.callee.span, own);
         } else if (t.data == .enum_ and c.args.len == 0
                 and f.name in .{ "values", "all", "iter", "members", "variants", "entries", "items", "get_values" }) {
             const new = fmt.alloc_print(b.al(), $"enum_values({b.x.c.span_text(b.at(f.base.span))})");
@@ -831,6 +833,24 @@ fn missing_type(b: *Body, ps: []const ast.Param, args: []*ast.Node) ?MissingType
         else => return unknown,
     };
     return if (ty.is_untyped()) unknown else .{ .at, .text = tname(b, ty), .known = true };
+}
+
+// rng.range(0, n)：头一个参数是类型、没写。照别的实参的类型（n），都是字面量的照这个调用要的类型；看不出来是 null
+fn leading_type(b: *Body, ps: []const ast.Param, args: []*ast.Node) ?*Type {
+    if (ps.len < 2 or args.len == 0 or !is_type_kw(ps[0].ty) or names_type(b, args[0])) return null;
+    var needed: usize = 0;
+    for p in ps { if (p.value == null) needed += 1; }
+    if (args.len + 1 != needed) return null;
+    var takes = false; // 后面有参数就是这个类型的
+    for p, i in ps[1..], [0..) {
+        const ty = p.ty ?? continue;
+        if (i >= args.len or ty.data != .ident or ty.data.ident != ps[0].name) continue;
+        takes = true;
+        const seen = glimpse_type(b, args[i]) ?? continue;
+        if (seen.is_numeric() and !seen.is_untyped()) return seen;
+    }
+    const want = b.wants ?? return null;
+    return if (takes and want.is_numeric() and !want.is_untyped()) want else null;
 }
 
 // 少写的那个参数是枚举（total.load() 少了内存序）：列出有哪几个可写
@@ -1321,11 +1341,22 @@ fn generic_call(
         const other = if (f.name == "join") taking(b, &w.mods[unit], owner, f.name, c.args.len + first) else null; // 一串文字接起来：join_text
         const names = if (other) |x| fmt.alloc_print(b.al(), $"; the one that puts texts together is '{x}'")
             else param_names(b, f.params, unit, first, c.args);
+        const lead = leading_type(b, f.params[first..], c.args);
         const lacks = missing_type(b, f.params[first..], c.args); // 它要试查实参，得在报之前（改法挂在刚报的那条上）
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{names}");
         doc_note(b, f, unit);
         if (lacks) |x| if (x.known)
             fix(b, fmt.alloc_print(b.al(), $"write the type '{x.text}'"), x.at, fmt.alloc_print(b.al(), $", {x.text}"));
+        if (lead) |x| {
+            const at = c.args[0].span.begin;
+            const ty = tname(b, x);
+            fix(
+                b,
+                fmt.alloc_print(b.al(), $"write the type '{ty}'"),
+                .{ .begin = at, .end = at },
+                fmt.alloc_print(b.al(), $"{ty}, ")
+            );
+        }
         if (other) |x|
             if (c.callee.data is .field callee) fix(
                 b, fmt.alloc_print(b.al(), $"change to '{x}'"), callee.name_span, x
@@ -1852,6 +1883,7 @@ pub fn fn_instance(
         if (!is_err(st)) {
             if (satisfies(b, st, it_t.data.interface_)) |why| {
                 rep(b, "S027", at, $"{why}");
+                receiver_fix(b, st, it_t.data.interface_);
                 return null;
             }
         }
@@ -2640,7 +2672,10 @@ fn callable(t: *const Type) bool {
 }
 
 fn call_value(b: *Body, n: *ast.Node, callee: *hir.Expr, args: []*ast.Node) *hir.Expr {
-    if (is_err(callee.ty)) return error_expr(b, n.span);
+    if (is_err(callee.ty)) {
+        for x in args { skip_expr(b, x); } // 实参里用到的变量照样算用过
+        return error_expr(b, n.span);
+    }
     const tt = b.tt();
     var sig: ?*Type = null;
     var closure = false;

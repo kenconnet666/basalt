@@ -570,6 +570,18 @@ pub fn normalize(a: #Vector($N, $T)) #Vector(N, T) {
     return a * #splat(#Vector(N, T), 1.0 / n);
 }
 
+/// 去掉 v 沿着 n 的那一截，剩下的躺在以 n 为法线的平面里（n 是单位向量）：贴着墙滑、把“上”摆正
+@also_called("project_on_plane", "perp", "reject", "slide")
+pub fn on_plane(v: #Vector($N, $T), n: #Vector(N, T)) #Vector(N, T) {
+    return v - n * #splat(#Vector(N, T), dot(v, n));
+}
+
+/// v 撞上法线是 n 的面，弹开以后往哪去（n 是单位向量，v 多长还是多长）
+@also_called("bounce")
+pub fn reflect(v: #Vector($N, $T), n: #Vector(N, T)) #Vector(N, T) {
+    return v - n * #splat(#Vector(N, T), 2 * dot(v, n));
+}
+
 // 带编译期参数的两个：转发给 f32 的那份
 pub fn invert(comptime N: usize, a: *[N * N]f32) bool {
     return F32.invert(N, a);

@@ -196,6 +196,9 @@ const Call = struct {
 };
 const calls = [_]Call{
     .{ .name = "mem.eql", .args = 3, .write = "$o1 == $o2", .other = "$r1.eql($2)" },
+    .{ .name = "mem.indexOfPos", .args = 4, .write = "$r1.index_of_from($3, $2)" },
+    .{ .name = "mem.swap", .args = 3, .write = ".{ $r1, $r2 } = .{ $r2, $r1 }" },
+    .{ .name = "mem.readInt", .args = 3, .write = "mem.int_at($0, $1, 0, $2)" },
     .{ .name = "mem.startsWith", .args = 3, .write = "$r1.starts_with($2)" },
     .{ .name = "mem.endsWith", .args = 3, .write = "$r1.ends_with($2)" },
     .{ .name = "mem.indexOf", .args = 3, .write = "$r1.index_of($2)" },
@@ -283,6 +286,19 @@ const calls = [_]Call{
     .{ .name = "testing.expectError", .args = 2, .write = "#expect_error($0, $1)" }
 };
 
+// readInt(u32, data[4..8], .little)：从那一段的头上读，偏移写成单独的一项
+fn int_there(a: mem.Allocator, x: []const []const u8) []const u8 {
+    const from = x[1].strip_prefix("&") ?? x[1];
+    if (from.ends_with("]")) if (from.last_index_of("[")) |open| {
+        const inside = from[open + 1 .. from.len - 1];
+        if (inside.index_of("..")) |dots|
+            return fmt.alloc_print(
+                a, $"mem.int_at({x[0]}, {from[0..open]}, {if (dots == 0) "0" else inside[0..dots].trim()}, {x[2]})"
+            );
+    };
+    return fmt.alloc_print(a, $"mem.int_at({x[0]}, {from}, 0, {x[2]})");
+}
+
 /// 调的是 Zig 标准库里的函数（callee 是整条路径 std.mem.eql，或者 import 了的模块里的 mem.eql，这里的模块里没有它）：
 /// 说这里怎么写、带改法。报了是 true
 pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
@@ -314,6 +330,7 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         }
         var new = if (c.args.len == x.args or typeless) zig.fill(al, write, texts[0..count]) else "";
         if (x.args == 4 and new.len != 0) new = ordered(al, texts[1], texts[3]) ?? new;
+        if (x.name == "mem.readInt" and new.len != 0) new = int_there(al, texts[0..3]);
         var whole = b.at(n.span);
         const text = b.x.c.w.prog.units.items[whole.unit].text;
         if (write.contains(" == ") and new.len != 0 and whole.begin > 0 and text[whole.begin as usize - 1] == '!') {

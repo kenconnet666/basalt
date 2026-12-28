@@ -11,6 +11,8 @@
 // #output: |café    |    café|cafe|
 // #output: |ＡＢ    |    ＡＢ|Ａ|
 // #output: |  水电  |
+// #output: ├───────────────────────┤
+// #output: ▉▉▉▉▉····· 问问问问  水 |7・・|
 import std.core.fmt;
 import std.core.mem;
 import std.heap;
@@ -42,4 +44,7 @@ pub fn main() void {
     for name in [_][]const u8{ "买牛奶", "read", "cafe\u{301}", "ＡＢ" } { io.println($"|{name:<8}|{name:>8}|{name:.4}|"); }
     const fixed = $"|{"水电":^8}|";
     io.println(fixed);
+    // 填充是任意一个字：一条横线、一根条；占两列的字填到放不下为止
+    io.println($"├{"":─<{w + 13}}┤");
+    io.println($"{"":▉<{5}}{"":·<5} {"":问<9} {"水":问<2} |{7:・<5}|");
 }

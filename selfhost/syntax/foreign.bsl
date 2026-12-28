@@ -265,6 +265,7 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
         return p.written(p.cur_span().to(p.span_of(p.pos + 1)), ".");
     if (extern_type(p, what)) return p.written(.{ .begin = p.cur_span().begin, .end = p.span_of(p.pos + 1).begin }, "");
     if (typeless_var(p, what)) return p.written(.{ .begin = before.end, .end = before.end }, ":");
+    if (p.cur() == .lt and what == "'('") return generic_header(p);
     if (p.cur() == .lt and what != "'('" and angle_close(p) != 0) {
         // List<i32>、Map<K, List<V>>：尖括号都换成圆括号（里面只有类型的记号）
         const close = angle_close(p);
@@ -1140,6 +1141,88 @@ pub fn foreign_const(p: *Parser) *Node {
         fix
     );
     return p.make(p.since(start), .error_node);
+}
+
+// 别的语言里人人都写的约束（Rust 的 trait、Java 和 C# 的接口）：这里不用写，用到时才查
+const everyday_bounds = [_][]const u8{
+    "PartialOrd", "Ord", "PartialEq", "Eq", "Copy", "Clone", "Debug", "Display", "Hash", "Default", "Send", "Sync",
+    "Sized",
+    "Comparable", "IComparable", "Equatable", "Hashable", "Any", "any", "comparable", "class", "unknown", "object",
+    "Object"
+};
+
+// fn first<T, S: Shape>(xs: []const T, s: S) T { 现在在 < 上：类型参数去掉，第一次用到的地方写 $T，参数里没用到的写成 T: type，
+// 约束挪到后面写 where S: Shape。认不全的（带默认值、约束里又有尖括号）是 null
+fn generic_header(p: *Parser) ?Fix {
+    const One = struct { name: []const u8, bound: []const u8 };
+    var all = List(One).init(p.a);
+    defer all.deinit();
+    var i = p.pos + 1;
+    while (true) {
+        if (p.kind_at(i) != .identifier) return null;
+        const name = p.text(i);
+        i += 1;
+        const bounded = p.kind_at(i) == .colon or p.kind_at(i) == .identifier and p.text(i) == "extends";
+        var bound: []const u8 = "";
+        if (bounded) {
+            i += 1;
+            while (p.kind_at(i) in .{ .identifier, .dot, .plus, .amp }) : (i += 1) {
+                if (p.kind_at(i) != .identifier) continue;
+                var last = p.text(i);
+                while (p.kind_at(i + 1) == .dot and p.kind_at(i + 2) == .identifier) {
+                    i += 2;
+                    last = fmt.alloc_print(p.a, $"{last}.{p.text(i)}");
+                }
+                if (everyday_bounds[0..].contains(last)) continue;
+                bound = if (bound.len == 0) last else fmt.alloc_print(p.a, $"{bound} + {last}");
+            }
+        }
+        all.push(.{ .name, .bound });
+        if (p.kind_at(i) == .gt) break;
+        if (p.kind_at(i) != .comma) return null;
+        i += 1;
+    }
+    if (p.kind_at(i + 1) != .l_paren) return null;
+    const open = i + 1;
+    const close = closes_at(p, open);
+    if (p.kind_at(close) != .r_paren) return null;
+    var out = List(u8).init(p.a);
+    defer out.deinit();
+    out.push('(');
+    var where: []const u8 = "";
+    for x in all.items {
+        var used = false;
+        for k in [open..close) { used = used or p.kind_at(k) == .identifier and p.text(k) == x.name; }
+        if (!used) out.print($"{x.name}: type{if (close == open + 1) "" else ", "}");
+        if (x.bound.len == 0) continue;
+        where = fmt.alloc_print(p.a, $"{where}{if (where.len == 0) " where " else ", "}{x.name}: {x.bound}");
+    }
+    var from = p.t[open].end;
+    for k in [open..close) {
+        if (p.kind_at(k) != .identifier) continue;
+        for x in all.items {
+            if (x.name != p.text(k)) continue;
+            var first = true;
+            for j in [open..k) { if (p.kind_at(j) == .identifier and p.text(j) == x.name) first = false; }
+            if (!first) continue;
+            out.append_slice(p.cut(from, p.t[k].begin));
+            out.push('$');
+            from = p.t[k].begin;
+        }
+    }
+    out.append_slice(p.cut(from, p.t[close].end));
+    var end = p.t[close].end;
+    if (where.len != 0) { // 约束写在返回类型后面、花括号前面
+        var k = close + 1;
+        while (p.kind_at(k) not in .{ .l_brace, .semicolon, .eof }) : (k += 1) {
+            if (p.kind_at(k) == .identifier and p.text(k) == "where") return null;
+        }
+        const before = p.t[k - 1].end;
+        out.append_slice(p.cut(end, before));
+        out.append_slice(where);
+        end = before;
+    }
+    return p.written(.{ .begin = p.cur_span().begin, .end }, mem.dupe(p.a, u8, out.items));
 }
 
 // 现在在 < 上、前面是个大写开头的名字：配它的 > 的下标（中间只有类型的记号）；不像类型参数是 0

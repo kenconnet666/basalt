@@ -6,6 +6,7 @@
 // #output: 2h30m00s 2.5 150
 // #output: 2026-12-27T10:45:02Z 2026-12-27T07:45:02Z 0ns
 // #output: 1.5s 0ns
+// #output: 361 -361 2027-01-04 2026-12-31
 // #output: /api/users 12.5 [] true
 // #output: n = 3, --- ok
 // #output: {"cpu":4,"memory":512} 516
@@ -16,7 +17,7 @@ import std.core.collections.{HashMap, List};
 import std.core.json;
 import std.core.mem;
 import std.core.regex;
-import std.core.time.{DateTime, Duration};
+import std.core.time.{Date, DateTime, Duration};
 import std.heap;
 import std.io;
 
@@ -48,6 +49,9 @@ pub fn main() !void {
     io.println($"{took} {took.hours()} {took.minutes()}");
     io.println($"{from + took} {from - Duration.from_secs(1800)} {from - to}");
     io.println($"{Duration.from_ms(500) + Duration.from_secs(1)} {Duration.from_ms(1) - Duration.from_secs(1)}");
+    const first = Date{ .year = 2026, .month = 1, .day = 1 };
+    const last = Date{ .year = 2026, .month = 12, .day = 28 };
+    io.println($"{last - first} {first - last} {last + 7} {first - 1 + 365}");
     var re = try regex.compile(a, "path=(\\S+) took=([\\d.]+)ms( slow)?");
     defer re.deinit();
     const m = re.find("GET path=/api/users took=12.5ms") ?? return error.no_match;

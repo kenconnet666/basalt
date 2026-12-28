@@ -5,6 +5,7 @@
 import ..load;
 import std.core.mem;
 import std.core.fmt;
+import std.core.text.{decode};
 import std.core.collections.{List, RawList};
 import std.io;
 import basalt.syntax.ast;
@@ -94,11 +95,52 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
                 b.al(), $"{f.display} doesn't match the default in {it.display}: it should be {tname(b, want)}"
             );
         }
+        if (f != null and f.ty != null) return apart(b, t, it, f, want);
         return fmt.alloc_print(
             b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: it has no method '{m.name}' of type {tname(b, want)}"
         );
     }
     return null;
+}
+
+// 方法有，签名和接口要的不一样：差在哪。最常见的是 self 按值收——接口是经指针调的
+fn apart(b: *Body, t: *Type, it: *const types.InterfaceInfo, f: *const hir.Function, want: *Type) []const u8 {
+    const lead = fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: its '{f.decl.name}'");
+    if (copies_self(f, t, want)) return fmt.alloc_print(
+        b.al(),
+        $"{lead} takes a copy of self, and an interface calls it through a pointer: write 'self: {tname(b, want.data.function.params[0])}'"
+    );
+    return fmt.alloc_print(b.al(), $"{lead} is {tname(b, f.ty.!)}, the interface has {tname(b, want)}");
+}
+
+// 只差在 self：这里按值收，接口要指针
+fn copies_self(f: *const hir.Function, t: *const Type, want: *const Type) bool {
+    const have = f.ty.!.data.function;
+    const w = want.data.function;
+    return have.params.len == w.params.len
+        and have.params.len != 0
+        and have.params[0] == t
+        and w.params[0].data == .pointer
+        and w.params[0].data.pointer.elem == t;
+}
+
+/// 刚报的“不满足接口”：差的是 self 按值收的，几个方法一起改成收指针
+pub fn receiver_fix(b: *Body, t: *Type, it: *types.InterfaceInfo) void {
+    const w = b.x.c.w;
+    if (t.named() == null) return;
+    for a in it.assoc.items { if (type_member(w, t, a) == null) return; } // 签名里要用的关联类型还没有
+    var edits = RawList(Edit){};
+    for m in it.methods.items {
+        const f = method_of(w, t, m.name) ?? continue;
+        const want = iface_sig(w, it, m, t);
+        if (f.ty == null or !copies_self(f, t, want) or w.prog.units.items[f.unit].prefix.starts_with("std.")) continue;
+        const at = f.decl.params[0].ty.!.span.begin;
+        edits.push(b.al(), .{
+            .span = .{ .unit = f.unit, .begin = at, .end = at },
+            .text = if (want.data.function.params[0].data.pointer.is_const) "*const " else "*"
+        });
+    }
+    if (edits.items.len != 0) w.fix("take self through a pointer", edits.items);
 }
 
 fn mentions_self(n0: ?*ast.Node) bool {
@@ -221,6 +263,7 @@ pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: as
     if (recv.data == .pointer and !recv.data.pointer.many) recv = recv.data.pointer.elem;
     if (satisfies(b, recv, it)) |why| {
         rep(b, "S027", c.args[0].span, $"{why}");
+        receiver_fix(b, recv, it);
         return error_expr(b, n.span);
     }
     const own: ?*hir.Function = if (recv.named() != null and !only_default) method_of(b.x.c.w, recv, m.name) else null;
@@ -253,6 +296,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
     const t = pt.elem;
     if (satisfies(b, t, it)) |why| {
         rep(b, "S027", span, $"{why}");
+        receiver_fix(b, t, it);
         return error_expr(b, span);
     }
     var slots = List(?*hir.Function).init(b.al());
@@ -494,13 +538,9 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
     var i: usize = 0;
     const cl: usize = if (s.len == 0) 0 else if (s[0] < 0x80) 1 else if (s[0] < 0xe0) 2 else if (s[0] < 0xf0) 3 else 4;
     if (cl != 0 and cl < s.len and (s[cl] == '<' or s[cl] == '>' or s[cl] == '^')) {
-        if (cl != 1) {
-            rep(b, "S002", at, $"the fill of a format is one ASCII character");
-            return null;
-        }
-        out.fill = s[0];
-        out.align = s[1];
-        i = 2;
+        out.fill = decode(s[0..cl]).cp;
+        out.align = s[cl];
+        i = cl + 1;
     } else if (s.len != 0 and (s[0] == '<' or s[0] == '>' or s[0] == '^')) {
         out.align = s[0];
         i = 1;
@@ -855,7 +895,7 @@ pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u
     if (e.data != .type_value and !spec_fits(b, e.ty, ps, at)) return true;
     const spec = fmt.Spec{
         .width = ps.width, .precision = if (ps.precision < 0) 0 else ps.precision as u32,
-        .has_precision = ps.precision >= 0, .fill = ps.fill as u8, .align = ps.align,
+        .has_precision = ps.precision >= 0, .fill = ps.fill, .align = ps.align,
         .base = if (ps.radix == 'x' or ps.radix == 'X') 16
             else if (ps.radix == 'b') 2
             else if (ps.radix == 'o') 8

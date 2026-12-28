@@ -36,13 +36,18 @@ pub fn builtin(word: []const u8) ?Builtin {
         "@memset" => .{ .said = "'xs.fill(value)'", .write = "$r0.fill($1)" },
         "@divTrunc", "@divExact" => .{ .said = "'a / b' (toward zero)", .write = "($o0 / $o1)" },
         "@divFloor" => .{ .said = "'num.div_floor(a, b)' (import std.core.num)", .write = "num.div_floor($0, $1)" },
+        "@reduce" => .{
+            .said = "'#reduce_add(v)', '#reduce_min(v)', '#reduce_max(v)', …: the operation is in the name",
+            .write = "#reduce_$n0($1)"
+        },
         "@rem" => .{ .said = "'a % b' (the sign of a)", .write = "($o0 % $o1)" },
         else => null
     };
 }
 
 /// 模板里的 $0…$9 换成实参的原文。前面带一个字母的：$r0 当方法的接收者（去掉前面的 &，&.{ … } 写成 [_][]const u8{ … }，
-/// 该套括号的套上），$o0 当运算数（该套括号的套上），$s0 单个的字符写成字符串（',' → ","）。实参不够是空
+/// 该套括号的套上），$o0 当运算数（该套括号的套上），$s0 单个的字符写成字符串（',' → ","），$n0 枚举成员的名字（.Add → add）。
+/// 实参不够是空
 pub fn fill(a: mem.Allocator, template: []const u8, args: []const []const u8) []const u8 {
     var out = List(u8).init(a);
     defer out.deinit();
@@ -68,6 +73,7 @@ pub fn fill(a: mem.Allocator, template: []const u8, args: []const []const u8) []
                 );
             },
             'o' => out.append_slice(operand(a, text)),
+            'n' => for ch in text { if (ch != '.') out.push(ascii.to_lower(ch)); }, // .Add → add
             's' => {
                 if (text == "'\"'") {
                     out.append_slice("\"\\\"\"");

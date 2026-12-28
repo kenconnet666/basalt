@@ -135,6 +135,7 @@ pub const List(T: type) = struct {
     }
 
     // 按 order 追加一个整数的 #bits(I) / 8 个字节（只对字节的列表：目标文件、调试信息、转储的写出；同 Zig 的 writer().writeInt）
+    @also_called("write_int", "put_int", "push_int", "pack")
     pub fn append_int(self: *Self, I: type, v: I, comptime order: mem.Endian) void {
         const raw = mem.bytes_of(I, v, order);
         self.append_slice(&raw);
@@ -332,6 +333,7 @@ pub const RawList(T: type) = struct {
     }
 
     // 按 order 追加一个整数的 #bits(I) / 8 个字节（只对字节的列表：目标文件、调试信息、转储的写出；同 Zig 的 writer().writeInt）
+    @also_called("write_int", "put_int", "push_int", "pack")
     pub fn append_int(self: *Self, a: mem.Allocator, I: type, v: I, comptime order: mem.Endian) void {
         const raw = mem.bytes_of(I, v, order);
         self.append_slice(a, &raw);

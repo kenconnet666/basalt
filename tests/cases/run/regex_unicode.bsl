@@ -92,7 +92,7 @@ pub fn main() !void {
     const addr = "to: ünïcode@cödé.com";
     const m = mail.find(addr);
     if (m == null) return error.no_match;
-    io.println($"groups {m.group(addr, 1) ?? "?"} {m.group(addr, 2) ?? "?"}");
+    io.println($"groups {m.get(1) ?? "?"} {m.get(2) ?? "?"}");
 
     var tail = try regex.compile(a, "\\d+$");
     defer tail.deinit();
@@ -134,7 +134,7 @@ pub fn main() !void {
     const id = "id: ωμέγα-42!";
     const sm = st.find(id);
     if (sm == null) return error.no_match;
-    io.println($"static {sm.group(id, 1) ?? "?"} {sm.group(id, 2) ?? "?"} {st.is_match("α-1")}");
+    io.println($"static {sm.get(1) ?? "?"} {sm.get(2) ?? "?"} {st.is_match("α-1")}");
 
     // (?i)：一对一的大小写折叠（k 也认开尔文符号 U+212A，σ 也认 ς Σ），字符类、取反的也一样；只管到所在的组结尾
     var ci = try regex.compile(a, "(?i)straße|k[a-c]+|σ");
@@ -153,12 +153,12 @@ pub fn main() !void {
     const contact = "mail bob@example.org now";
     const nm = named.find(contact);
     if (nm == null) return error.no_match;
-    io.println($"named {nm.group(contact, named.group_index("user").!) ?? "?"} {nm.group(contact, named.group_index("host").!) ?? "?"} {named.group_index("nope") == null}");
+    io.println($"named {nm.get(named.group_index("user").!) ?? "?"} {nm.get(named.group_index("host").!) ?? "?"} {named.group_index("nope") == null}");
     io.println($"named errors {err_name("(?<a>x)(?<a>y)")} {err_name("(?<=a)b")} {err_name("(?<1x>a)")} {err_name("(?i")}");
     var sn = regex.compile_static(a, "(?i)(?<word>héllo)");
     defer sn.deinit();
     const hi = "say HÉLLO";
     const snm = sn.find(hi);
     if (snm == null) return error.no_match;
-    io.println($"static named {snm.group(hi, sn.group_index("word").!) ?? "?"}");
+    io.println($"static named {snm.get(sn.group_index("word").!) ?? "?"}");
 }

@@ -7,6 +7,7 @@ import std.core.fmt;
 import std.core.collections.{List};
 import std.core.text.ascii;
 import basalt.syntax.ast;
+import basalt.syntax.lexer.{duration};
 import basalt.syntax.zig;
 import .from_zig;
 import .hir;
@@ -45,14 +46,18 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         const from = if (own.starts_with("math.")) " (import std.core.math)" else "";
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}'{from}");
         fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
+    } else if (on_literal(b, t, &f, c.args)) |own| { // 10.min(x) → #min(10, x)
+        rep(b, "S012", f.name_span, $"a literal has no type yet, so no methods either: write '{own}'");
+        fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
+    } else if (byte_test(b, t, &f, c.args)) |own| { // ch.is_alphanumeric() → ascii.is_alnum(ch)
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method '{f.name}': write '{own}' (import std.core.text.ascii)"
+        );
+        fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
     } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         const at = b.at(f.name_span);
-        if (how.starts_with("one byte") and c.args.len == 0) if (spelling.ascii_name(f.name)) |own| {
-            // c.is_digit() → ascii.is_digit(c)
-            const new = fmt.alloc_print(b.al(), $"ascii.{own}({b.x.c.span_text(b.at(f.base.span))})");
-            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
-        };
         if (how.starts_with("chains start")
                 or how.starts_with("it's in std.core.seq") and c.args.len == 1 and c.args[0].data == .lambda)
             chain_from(b, &f, "seq.items(");
@@ -66,7 +71,9 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             const new = fmt.alloc_print(b.al(), $"#{f.name}({b.x.c.span_text(b.at(f.base.span))}{rest})");
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         }
-        if ((how.starts_with("loop over it as it is") or how.starts_with("text is its bytes")) and c.args.len == 0)
+        if ((how.starts_with("loop over it as it is")
+            or how.starts_with("text is its bytes")
+            or how.starts_with("it's a slice already")) and c.args.len == 0)
             drop_iter(b, n, &f);
         if (how.starts_with("the length") and c.args.len == 0) // xs.length() → xs.len
             b.x.c.fix(
@@ -76,10 +83,15 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             );
     } else if (spelling.on_iterator(t, f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
-        chain_from(b, &f, "seq.of(");
+        if (how.starts_with("an iterator doesn't know") and c.args.len == 0) { // s.split(" ").len()
+            const new = fmt.alloc_print(b.al(), $"seq.of({n_text(b, f.base.span)}).count()");
+            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+        } else chain_from(b, &f, "seq.of(");
     } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         entry_to_get_or_put(b, n, &f, c);
+        if (how.starts_with("'s.put(a, x)' puts it in") and stands_alone(b, n)) // seen.add(3); 不看结果：换个名字就行
+            fix(b, "change to 'put'", f.name_span, "put");
         if (f.name == "iterator" and method_of_any(b, t, "iter"))
             b.x.c.fix("change to 'iter'", b.at(f.name_span), "iter");
     } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |x| {
@@ -113,11 +125,42 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     } else if (from_zig.random_call(b, n, t, f, c.args)) {
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
-        if (like.len != 0 or !on_items(b, t, f, c.args, false))
+        if (like.len != 0 or !on_items(b, t, f, c.args, false)) {
             spelling.no_member(
                 b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", t, f.name, false
             );
+            spelling.sure_when_fits(b, t, f.name, c.args.len);
+        }
     }
+}
+
+// 这个调用自己是一句（不看它的结果）
+fn stands_alone(b: *Body, n: *const ast.Node) bool {
+    const at = b.at(n.span);
+    const text = b.x.c.w.prog.units.items[at.unit].text;
+    const before = text[0 .. at.begin as usize].trim_end();
+    return text[at.end as usize ..].starts_with(";") and before.len != 0 and before[^1] in .{ ';', '{', '}' };
+}
+
+// 字面量上的方法（10.min(x)、2.pow(8)、5.ms()）整个换成什么：内建里有的写内建，时长写 .from_ms(5)，别的给它一个类型
+fn on_literal(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
+    if (!t.is_untyped()) return null;
+    const x = n_text(b, f.base.span);
+    if (args.len == 0) if (duration(f.name)) |make| return fmt.alloc_print(b.al(), $".{make}({x})");
+    const all = if (args.len == 0) ""
+        else fmt.alloc_print(b.al(), $"{n_text(b, .{ .begin = args[0].span.begin, .end = args[^1].span.end })}");
+    if (f.name in .{ "min", "max", "pow", "abs", "sqrt", "sin", "cos" })
+        return fmt.alloc_print(b.al(), $"#{f.name}({x}{if (args.len == 0) "" else ", "}{all})");
+    const real = f.base.data == .float_lit;
+    if (builtin_method(b, if (real) b.tt().float_t(.f64) else b.tt().int_t(32, true, false), f.name) == null)
+        return null;
+    return fmt.alloc_print(b.al(), $"({x} as {if (real) "f64" else "i32"}).{f.name}({all})");
+}
+
+// 一个字节上的 is_digit()、to_upper()：std.core.text.ascii 里对应的函数，整个换成什么
+fn byte_test(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
+    if (t.data != .int or t.data.int.bits != 8 or args.len != 0) return null;
+    return fmt.alloc_print(b.al(), $"ascii.{spelling.ascii_name(f.name) ?? return null}({n_text(b, f.base.span)})");
 }
 
 // 向量上照别的语言写的方法，整个换成什么

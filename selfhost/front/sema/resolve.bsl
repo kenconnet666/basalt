@@ -136,7 +136,7 @@ fn test_only(s: *const Symbol) bool {
 }
 
 // 这个位置在测试代码里：测试块、test 声明（连同它的方法、初值）
-fn in_test_code(c: *const Checker, at: Span) bool {
+pub fn in_test_code(c: *const Checker, at: Span) bool {
     if (at.unit != c.unit) return true; // 别处的位置（展开的代码）不在这里管
     for t in c.test_spans.items {
         if (at.begin >= t.begin and at.end <= t.end) return true;
@@ -1875,11 +1875,30 @@ fn takes_types(a: mem.Allocator, v: *const ast.VarDecl) []const u8 {
     );
 }
 
+// PriorityQueue(Job, less).init(a)（Zig、C++ 把比较写在类型里）：比较是给 init 的，PriorityQueue(Job).init(less)
+fn order_to_init(x: Ctx, args: []*ast.Node) void {
+    const c = x.c;
+    const text = c.w.prog.units.items[c.unit].text;
+    const first = args[0].span;
+    const less = text[args[1].span.begin as usize .. args[1].span.end as usize];
+    const rest = text[args[1].span.end as usize ..];
+    const tail = rest.strip_prefix(").init(") ?? return;
+    const close = tail.index_of(")") ?? return;
+    if (tail[0..close].contains("(") or less.contains("\n")) return;
+    const end = args[1].span.end + (").init(".len + close + 1) as u32;
+    const new = fmt.alloc_print(c.al(), $").init({less})");
+    c.fix(
+        fmt.alloc_print(c.al(), $"give the comparison to init: '{new[1..]}'"),
+        .{ .unit = c.unit, .begin = first.end, .end }, new
+    );
+}
+
 // RawList(u32)、geo.Pair(i32, u8)：实参在调用方这里算，实例在模板所在的模块里造
 pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Type {
     const v = s.decl.!.data.var_decl;
     if (args.len > v.params.len) {
         report(x, "S010", at, $"{takes_types(x.al(), v)}, got {args.len}");
+        if (v.name == "PriorityQueue" and args.len == 2) order_to_init(x, args);
         const unit = x.c.w.mods[s.owner].unit;
         if (reflect.doc_at(x, unit, v.name_span.begin)) |says|
             x.c.note(x.c.at_unit(unit, v.name_span), fmt.alloc_print(x.al(), $"'{v.name}': {says.headline()}"));

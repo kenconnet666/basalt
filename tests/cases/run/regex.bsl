@@ -32,7 +32,7 @@ pub fn main() !void {
     const text = "mail: bob@example.com!";
     const m = email.find(text);
     if (m == null) return error.no_match;
-    io.println($"email {m.group(text, 1) ?? "?"} {m.group(text, 2) ?? "?"}");
+    io.println($"email {m.get(1) ?? "?"} {m.get_in(text, 2) ?? "?"}");
 
     var full = try regex.compile(a, "a|ab");
     defer full.deinit();
