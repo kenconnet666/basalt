@@ -333,6 +333,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         }
         fields[i] = expr(b, value, ft);
     }
+    keep_written_order(b, items, si, fields, pre);
     var out = List(*hir.Expr).init(b.al());
     var missing = List(u32).init(b.al()); // 没写、也没有默认值的字段：攒起来报一条
     defer missing.deinit();
@@ -377,6 +378,35 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
     if (missing.items.len != 0) missing_fields(b, n, t, items, missing.items);
     if (si.backing != null) return with_pre(b, pre, packed_value(b, t, out.items, n.span), n.span); // packed struct：一个整数
     return with_pre(b, pre, mk(b, t, n.span, .{ .struct_init = out.to_owned_slice() }), n.span);
+}
+
+// 字段的值照写的先后算（syntax.md 的“求值顺序”），生成代码是照声明的先后一个个放的：两个先后不一样、换过来又会算出别的结果时，
+// 得抢在前面的那几个先存进 pre 里的隐藏变量。
+// 以前没管：return .{ .bones = mem.dupe(al, …), .arena }，arena 声明在最前面，拷走的是分配之前的那块区，
+// 以后再从它切内存就盖掉前面的（2026-12-28 给骨架写测试时撞到的）
+fn keep_written_order(
+    b: *Body, items: []const ast.InitItem, si: *types.StructInfo, fields: []?*hir.Expr, pre: *hir.Block
+) void {
+    var order = RawList(usize){}; // 照写的先后，各是第几个字段；先后不影响结果的不列
+    defer order.deinit(b.al());
+    for it in items {
+        if (it.spread or it.name.len == 0 or it.value.data == .lambda) continue;
+        const i = si.field_index(it.name) ?? continue;
+        const e = fields[i] ?? continue;
+        const settled = is_err(e.ty) or is_constant(e) or e.data == .undef or e.data == .addr_of
+            or (e.data == .local and !e.data.local.is_mut);
+        if (!settled and !order.items.contains(i)) order.push(b.al(), i);
+    }
+    var first: usize = 0; // 前几个要先算
+    for i, k in order.items, [0..) {
+        for j in order.items[k + 1 ..] { if (j < i and !(pure(fields[i].!) and pure(fields[j].!))) first = k + 1; }
+    }
+    for i in order.items[0..first] {
+        const e = fields[i].!;
+        const l = hidden_local(b, "__field", e.ty, n_span(b, e));
+        pre.stmts.push(b.al(), var_stmt(b, n_span(b, e), l, e));
+        fields[i] = local_ref(b, l, n_span(b, e));
+    }
 }
 
 // .{ .x }：字段同名的简写（语法上是枚举字面量的元组）换成 .{ .x = x }
