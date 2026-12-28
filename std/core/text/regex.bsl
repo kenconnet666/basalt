@@ -290,6 +290,34 @@ fn copy_slots(dst: []usize, src: []const usize) void {
     for x, i in src, [0..) { dst[i] = x; }
 }
 
+/// 写法哪里不对：第几个字节、是什么
+pub const Wrong = struct { at: usize, what: []const u8 };
+
+/// 人写的正则编不过（compile 给 error.syntax）时问它：哪里不对、是什么，好照样说给人听；写得对的是 null
+///     var re = regex.compile(a, text) catch { const w = regex.problem(text).!; cli.fail($"{text}: {w.what} (at {w.at})"); };
+@also_called("explain", "diagnose", "validate", "error_message")
+pub fn problem(pattern: []const u8) ?Wrong {
+    var b = Builder.init(mem.c_allocator());
+    defer b.deinit();
+    b.build(pattern) catch |e| return if (e == error.too_big) .{
+        .at = 0,
+        .what = "too big: it compiles to more than 100000 steps"
+    }
+        else .{ .at = b.parser.at, .what = b.parser.what };
+    return null;
+}
+
+/// 一段字照原样找：里面的 . * ( 这些都加上反斜杠。从 a 分配
+@also_called("quote", "quote_meta", "escape_literal")
+pub fn escape(a: mem.Allocator, s: []const u8) []u8 {
+    var out = collections.RawList(u8){};
+    for c in s {
+        if (c in "\\.+*?()|[]{}^$#&-~") out.push(a, '\\');
+        out.push(a, c);
+    }
+    return out.to_owned_slice(a);
+}
+
 // 编译一个正则；用完 deinit
 pub fn compile(a: mem.Allocator, pattern: []const u8) !Regex {
     var b = Builder.init(a);
@@ -322,7 +350,7 @@ pub fn compile_static(a: mem.Allocator, comptime pattern: []const u8) Regex {
         #compile_error_at(
             pattern, sp.bad_at,
             if (sp.too_big) "regex: too big to compile at compile time (use regex.compile)"
-                else "regex: bad pattern here"
+                else comptime $"regex: {sp.what}"
         );
     return from_program(a, sp.prog, sp.rprog, sp.classes, sp.names, sp.groups, false);
 }
@@ -335,6 +363,7 @@ const Static = struct {
     names: []const GroupName,
     groups: u32,
     bad_at: usize,
+    what: []const u8 = "",
     too_big: bool,
 };
 
@@ -373,7 +402,7 @@ fn static_program(pattern: []const u8) Static {
         .leaves = Vec(u32).fixed(leaves[0..]),
     };
     b.build(pattern) catch |e| {
-        const at = if (b.parser.i < pattern.len) b.parser.i else if (pattern.len > 0) pattern.len - 1 else 0;
+        const at = if (e == error.too_big) 0 else #min(b.parser.at, pattern.len -| 1);
         return .{
             .prog = &.{},
             .rprog = &.{},
@@ -381,6 +410,7 @@ fn static_program(pattern: []const u8) Static {
             .names = &.{},
             .groups = 0,
             .bad_at = at,
+            .what = b.parser.what,
             .too_big = e == error.too_big
         };
     };
@@ -542,7 +572,7 @@ const Builder = struct {
     fn build(self: *Builder, pattern: []const u8) !void {
         self.parser.p = pattern;
         const root = try self.parser.alt();
-        if (self.parser.i != pattern.len) return error.syntax;
+        if (self.parser.i != pattern.len) return self.parser.bad(self.parser.i, "this ')' has no '(' before it");
         try self.emit_program(root, false, &self.prog);
         try self.emit_program(root, true, &self.rprog);
     }
@@ -589,6 +619,14 @@ const Parser = struct {
     set: Vec(Range), // \p{…} 查出来的区间（取反前）
     names: Vec(GroupName), // 命名的分组（名字指着写法）
     on: Flags = .{},
+    what: []const u8 = "", // 写法错：是什么、在第几个字节（bad 记的）
+    at: usize = 0,
+
+    fn bad(self: *Parser, at: usize, what: []const u8) anyerror {
+        self.at = at;
+        self.what = what;
+        return error.syntax;
+    }
 
     fn deinit(self: *Parser) void {
         self.nodes.deinit();
@@ -700,9 +738,10 @@ const Parser = struct {
     }
 
     fn atom(self: *Parser) !u32 {
-        if (self.i >= self.p.len) return error.syntax;
+        if (self.i >= self.p.len) return self.bad(self.i, "something is missing at the end");
         const c = self.p[self.i];
         if (c == '(') {
+            const open = self.i;
             self.i += 1;
             var g: u32 = 0;
             const outer = self.on; // 组里的标志只管到组的结尾
@@ -720,7 +759,7 @@ const Parser = struct {
                     while (self.i < self.p.len) : (self.i += 1) {
                         switch (self.p[self.i]) {
                             '-' => {
-                                if (!on) return error.syntax;
+                                if (!on) return self.bad(self.i, "only one '-' in the flags");
                                 on = false;
                                 any = false; // - 后面得有
                                 continue;
@@ -732,14 +771,20 @@ const Parser = struct {
                         }
                         any = true;
                     }
-                    if (self.i >= self.p.len or (!on and !any)) return error.syntax;
+                    if (self.i >= self.p.len) return self.bad(open, "this '(' is never closed");
+                    if (self.p[self.i] in "=!<")
+                        return self.bad(
+                            open, "looking ahead or behind isn't supported (the search is always linear in time)"
+                        );
+                    if (!on and !any) return self.bad(self.i, "a flag goes after the '-' (i, m, s)");
                     if (self.p[self.i] == ')') { // (?i)：管到所在的组结尾
-                        if (!any) return error.syntax;
+                        if (!any) return self.bad(open, "'(?)' says nothing: flags go in it, '(?i)'");
                         self.i += 1;
                         self.on = flags;
                         return self.node(.{ .kind = .empty });
                     }
-                    if (self.p[self.i] != ':') return error.syntax;
+                    if (self.p[self.i] != ':')
+                        return self.bad(self.i, "not a flag: 'i', 'm' and 's' are the ones there are");
                     self.i += 1;
                     self.on = flags;
                 }
@@ -749,11 +794,15 @@ const Parser = struct {
             }
             const inner = try self.alt();
             self.on = outer;
-            if (self.i >= self.p.len or self.p[self.i] != ')') return error.syntax;
+            if (self.i >= self.p.len or self.p[self.i] != ')') return self.bad(open, "this '(' is never closed");
             self.i += 1;
             return self.node(.{ .kind = .group, .a = inner, .b = g });
         }
-        if (c == '*' or c == '+' or c == '?' or c == ')') return error.syntax;
+        if (c == ')') return self.bad(self.i, "this ')' has no '(' before it, or nothing comes between them");
+        if (c == '*' or c == '+' or c == '?')
+            return self.bad(
+                self.i, "there's nothing in front to repeat (a plain '*', '+' or '?' is written '\\*', '\\+', '\\?')"
+            );
         self.i += 1;
         if (c == '.') { // 除了 \n 的码点；(?s) 时全部
             self.tmp.truncate(0);
@@ -795,11 +844,14 @@ const Parser = struct {
         j += 1;
         const start = j;
         while (j < self.p.len and is_word(self.p[j])) : (j += 1) {}
-        if (j == start or j >= self.p.len or self.p[j] != '>' or (self.p[start] >= '0' and self.p[start] <= '9'))
-            return error.syntax;
+        if (j == start or j >= self.p.len or self.p[j] != '>' or (self.p[start] >= '0' and self.p[start] <= '9')) {
+            if (j < self.p.len and self.p[j] in "=!")
+                return self.bad(self.i, "looking behind isn't supported (the search is always linear in time)");
+            return self.bad(start, "a group's name is letters, digits and '_', then '>'");
+        }
         const name = self.p[start..j];
         for n in self.names.items {
-            if (n.name == name) return error.syntax; // 重名
+            if (n.name == name) return self.bad(start, "another group has this name already");
         }
         self.i = j + 1;
         return name;
@@ -807,14 +859,14 @@ const Parser = struct {
 
     fn next_cp(self: *Parser) !u32 {
         const d = text.decode(self.p[self.i..]);
-        if (!d.ok) return error.syntax;
+        if (!d.ok) return self.bad(self.i, "not valid UTF-8");
         self.i += d.len;
         return d.cp;
     }
 
     // \ 后面（\b、字符类的转义、单个字符的转义）
     fn escape(self: *Parser) !u32 {
-        if (self.i >= self.p.len) return error.syntax;
+        if (self.i >= self.p.len) return self.bad(self.i - 1, "nothing goes after this '\\' (a plain one is '\\\\')");
         if (self.p[self.i] == 'b') {
             self.i += 1;
             return self.node(.{ .kind = .word_b });
@@ -856,12 +908,14 @@ const Parser = struct {
 
     // \p{名字} 或者 \p 加一个字母：一般类别（L、Lu……）、文字（Greek、Han……，不分大小写）、Any
     fn unicode_class(self: *Parser, neg: bool) !void {
-        if (self.i >= self.p.len) return error.syntax;
+        const from = self.i;
+        if (self.i >= self.p.len)
+            return self.bad(from - 1, "'\\p' takes a category or a script: '\\p{L}', '\\p{Greek}'");
         var name: []const u8 = self.p[self.i .. self.i + 1];
         if (self.p[self.i] == '{') {
             var j = self.i + 1;
             while (j < self.p.len and self.p[j] != '}') : (j += 1) {}
-            if (j >= self.p.len) return error.syntax;
+            if (j >= self.p.len) return self.bad(from, "this '{' is never closed");
             name = self.p[self.i + 1 .. j];
             self.i = j + 1;
         } else {
@@ -881,7 +935,7 @@ const Parser = struct {
         } else if (text.ascii.eql_ignore_case(name, "any")) {
             try self.set.push(.{ .lo = 0, .hi = max_cp });
         } else {
-            const id = text.script_id(name) ?? return error.syntax;
+            const id = text.script_id(name) ?? return self.bad(from, "no Unicode category or script has this name");
             var it = text.script_table();
             while (it.next()) |r| {
                 if (r.value == id) (try add_merged(&self.set, r.lo, r.hi));
@@ -901,37 +955,43 @@ const Parser = struct {
             self.i += 1;
             return self.hex();
         }
-        if ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9')) return error.syntax;
+        if (c >= '0' and c <= '9')
+            return self.bad(self.i, "referring back to a group isn't supported (the search is always linear in time)");
+        if ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z'))
+            return self.bad(self.i, "not an escape: there's '\\d \\w \\s \\b \\n \\t \\r \\xHH \\p{…}'");
         return self.next_cp();
     }
 
     fn hex(self: *Parser) !u32 {
+        const from = self.i;
+        const said = "two hex digits go after '\\x', or a code point in braces, '\\x{1F600}'";
         var v: u32 = 0;
         if (self.i < self.p.len and self.p[self.i] == '{') {
             self.i += 1;
             var digits: u32 = 0;
             while (self.i < self.p.len and self.p[self.i] != '}') : (self.i += 1) {
-                const d = (text.ascii.hex_value(self.p[self.i]) ?? return error.syntax) as u32;
+                const d = (text.ascii.hex_value(self.p[self.i]) ?? return self.bad(from, said)) as u32;
                 digits += 1;
-                if (digits > 6) return error.syntax;
+                if (digits > 6) return self.bad(from, said);
                 v = v * 16 + d;
             }
-            if (self.i >= self.p.len or digits == 0) return error.syntax;
+            if (self.i >= self.p.len or digits == 0) return self.bad(from, said);
             self.i += 1;
         } else {
             for _ in [0..2) {
-                if (self.i >= self.p.len) return error.syntax;
-                const d = (text.ascii.hex_value(self.p[self.i]) ?? return error.syntax) as u32;
+                if (self.i >= self.p.len) return self.bad(from, said);
+                const d = (text.ascii.hex_value(self.p[self.i]) ?? return self.bad(from, said)) as u32;
                 v = v * 16 + d;
                 self.i += 1;
             }
         }
-        if (v > max_cp or (v >= 0xD800 and v <= 0xDFFF)) return error.syntax;
+        if (v > max_cp or (v >= 0xD800 and v <= 0xDFFF)) return self.bad(from, said);
         return v;
     }
 
     // [abc] [^a-z] [\d_] [α-ω] [\p{Greek}]
     fn bracket(self: *Parser) !u32 {
+        const open = self.i - 1;
         self.tmp.truncate(0);
         var neg = false;
         if (self.i < self.p.len and self.p[self.i] == '^') {
@@ -940,13 +1000,13 @@ const Parser = struct {
         }
         var first = true;
         while (true) {
-            if (self.i >= self.p.len) return error.syntax;
+            if (self.i >= self.p.len) return self.bad(open, "this '[' is never closed (a plain one is '\\[')");
             if (self.p[self.i] == ']' and !first) break;
             first = false;
             var lo: u32 = 0;
             if (self.p[self.i] == '\\') {
                 self.i += 1;
-                if (self.i >= self.p.len) return error.syntax;
+                if (self.i >= self.p.len) return self.bad(open, "this '[' is never closed");
                 if (try self.class_escape()) continue;
                 lo = try self.char_escape();
             } else {
@@ -957,12 +1017,12 @@ const Parser = struct {
                 self.i += 1;
                 if (self.p[self.i] == '\\') {
                     self.i += 1;
-                    if (self.i >= self.p.len) return error.syntax;
+                    if (self.i >= self.p.len) return self.bad(open, "this '[' is never closed");
                     hi = try self.char_escape();
                 } else {
                     hi = try self.next_cp();
                 }
-                if (hi < lo) return error.syntax;
+                if (hi < lo) return self.bad(self.i - 1, "this range runs backwards: the smaller one goes first");
             }
             try self.tmp.push(.{ .lo, .hi });
         }
@@ -1656,3 +1716,29 @@ const Dfa = struct {
         return self.intern(a, self.saved.items, st.flags);
     }
 };
+
+import std.core.testing;
+
+test "写法错说得出哪里、是什么；一段字照原样找" {
+    const cases = [_].{ []const u8, usize, []const u8 }{
+        .{ "ab(c", 2, "never closed" }, .{ "a)", 1, "no '('" }, .{ "*a", 0, "nothing in front to repeat" },
+        .{ "a|+", 2, "nothing in front" }, .{ "[a-", 0, "never closed" }, .{ "[z-a]", 3, "backwards" },
+        .{ "a\\", 1, "nothing goes after" }, .{ "a\\q", 2, "not an escape" }, .{ "(a)\\1", 4, "referring back" },
+        .{ "(?=a)", 0, "looking ahead" },
+        .{ "(?<=a)b", 2, "looking behind" },
+        .{ "\\p{Nope}", 2, "no Unicode category" },
+        .{ "\\xZZ", 2, "two hex digits" }, .{ "(?z)a", 2, "flag" }, .{ "(?<n>a)(?<n>b)", 10, "this name already" }
+    };
+    for c in cases {
+        const w = problem(c.0) ?? return error.should_fail;
+        try #expect(w.at == c.1);
+        try #expect(w.what.contains(c.2));
+    }
+    try #expect(problem("a(b|c)*[^x-z]{2,3}?") == null);
+    const a = testing.allocator();
+    const plain = escape(a, "a.b(c)*[1]\\");
+    defer mem.free(a, plain);
+    var re = try compile(a, plain);
+    defer re.deinit();
+    try #expect(re.matches("a.b(c)*[1]\\") and !re.is_match("axb(c)*[1]\\"));
+}

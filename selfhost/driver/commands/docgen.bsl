@@ -111,6 +111,30 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
     return out.to_owned_slice(al);
 }
 
+// 别的包里怎么 import 这个模块：文件夹里的文件由包的 index.bsl 转出来时名字短一截（std/core/text/regex.bsl 是 import std.core.regex）。
+// 就叫自己的前缀、没转出来的是空的
+fn import_name(al: mem.Allocator, u: *const load.Unit) []const u8 {
+    var dir = io.path.parent(u.path);
+    var within = io.path.stem(u.path); // 相对包的根，用 . 隔开：text.regex
+    while (!io.is_file(io.blocking(), io.path.join(al, dir, "package.jsonc"))) {
+        const up = io.path.parent(dir);
+        if (up.len == dir.len or up.len == 0) return "";
+        within = fmt.alloc_print(al, $"{io.path.file_name(dir)}.{within}");
+        dir = up;
+    }
+    if (!u.prefix.ends_with(fmt.alloc_print(al, $".{within}"))) return "";
+    const root = u.prefix[0 .. u.prefix.len - within.len - 1];
+    const index = io.read_file(io.blocking(), al, io.path.join(al, dir, "index.bsl")) catch return "";
+    for line in index.lines() {
+        const what = (line.strip_prefix("pub import .") ?? continue).strip_prefix(within) ?? continue;
+        const last = within[(within.last_index_of(".") ?? return "") + 1 ..];
+        if (what.starts_with(";")) return fmt.alloc_print(al, $"{root}.{last}");
+        const alias = what.strip_prefix(" as ") ?? continue;
+        return fmt.alloc_print(al, $"{root}.{alias[0 .. alias.index_of(";") ?? alias.len]}");
+    }
+    return "";
+}
+
 // 一个模块对外的接口，给代理看的轮廓（MCP 的 api、basalt api；同 gopls 的 go_package_api）：第一行是模块名、路径、说明的第一句；
 // 下面一项一行——pub import 转出的、函数的签名、类型（字段 / 成员 / 变体和 pub 的方法、常量缩进在下面）、常量和全局变量，
 // 有文档的接上第一句。比 basalt doc 的 Markdown 紧：一屏看得完一个模块
@@ -119,7 +143,9 @@ pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
     const lines = LineIndex.init(al, text);
     var out: RawList(u8) = .{};
     const m = one_line(al, doc.module_doc(al, &lines));
-    out.append_slice(al, fmt.alloc_print(al, $"module {u.prefix} ({u.path}){dash(al, m)}\n"));
+    const way = import_name(al, u);
+    const how = if (way.len == 0) "" else fmt.alloc_print(al, $" — import {way}");
+    out.append_slice(al, fmt.alloc_print(al, $"module {u.prefix}{how} ({u.path}){dash(al, m)}\n"));
     for d in u.module.decls {
         switch (d.data) {
             .import_decl => |im| {

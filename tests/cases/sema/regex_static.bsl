@@ -6,6 +6,6 @@ import std.core.regex;
 pub fn main() !void {
     var ok = regex.compile_static(heap.gpa(), "[a-z]+");
     ok.deinit();
-    var bad = regex.compile_static(heap.gpa(), "ab(c"); // #error(S029): regex: bad pattern here
+    var bad = regex.compile_static(heap.gpa(), "ab(c"); // #error(S029): regex: this '(' is never closed
     bad.deinit();
 }
