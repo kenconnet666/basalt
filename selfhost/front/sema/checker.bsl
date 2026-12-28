@@ -297,6 +297,7 @@ pub fn check_world(w: *World) void {
     report_escapes(w); // S031：只报运行时走得到的函数里的
     check_error_switches(w);
     regions.check_shared_fields(w);
+    check_lost_writes(w);
     // 有错误（语法的也算）时不查：坏掉的函数体里“没有会出错的地方”是假的，沿着调用还会带到别的函数；
     // 这条警告带改法（去掉 !），basalt fix 会照着把对的签名改坏
     if (w.errors == 0 and w.prog.diags.items.len == 0) check_infallible(w);
@@ -570,6 +571,7 @@ pub const World = struct {
     named_errors: Set([]const u8) = .{}, // 查过命名约定的错误名（error.x 的名字整个程序只查一次）
     error_names: Set([]const u8) = .{}, // 整个程序用到的错误名：编号是按名字排好序从 1 起（numbered_errors）
     errors: u32 = 0, // 报了几个错误（警告不算）
+    stale_adds: RawList(hir.StaleAdd) = .{}, // x.f += 调用(x)（lost_writes.bsl）
     parallel_fields: RawList(hir.FieldUse) = .{}, // 几个线程一起跑的 lambda 里拿外面哪个字段的分配器要内存（regions.bsl）
     error_switches: RawList(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）

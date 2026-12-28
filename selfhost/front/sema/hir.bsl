@@ -90,6 +90,8 @@ pub fn compile_time_sig(f: *const Function) bool {
 
 /// lambda 里用到的外面一个结构体的字段
 pub const FieldUse = struct { t: *Type, index: u32, at: Span };
+// x.f += 调用(x)：右边改了 x.f 的话那次改动会丢（lost_writes.bsl）
+pub const StaleAdd = struct { lhs: *Expr, rhs: *Expr };
 
 pub const Function = struct {
     decl: *ast.FnDecl,

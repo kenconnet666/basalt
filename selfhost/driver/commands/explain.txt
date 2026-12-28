@@ -377,6 +377,15 @@ was meant:
 
 The fix writes the parentheses for what it means now; move them if that isn't it. Silence it with @allow(.style).
 
+@@ S124
+Warning: 'x.f += g(x)', where g changes x.f itself. The left side is read first, so what g wrote is overwritten:
+
+    f.ip += self.wide(f);       // wide() moves f.ip past its two bytes: lost, the jump lands two bytes short
+    const n = self.wide(f);     // call first
+    f.ip += n;
+
+It is only said when the function (or one it calls) writes that same field through the same pointer.
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

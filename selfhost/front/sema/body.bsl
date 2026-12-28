@@ -2321,6 +2321,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     } else {
         rhs = expr(b, a.rhs, lhs.ty);
         if (!arith_ok(b, op, lhs.ty, n.span)) return null;
+        note_add(b, lhs, rhs);
     }
     return st(b, n.span, .{ .compound_assign = .{ .op, .lhs, .rhs } });
 }
@@ -3964,11 +3965,17 @@ pub fn field_default(x: Ctx, f: *types.StructField, val: *ast.Node) void {
     if (is_err(e.ty)) return;
     if (!is_constant(e)) {
         if (calls_function(e)) {
-            x.c.err(
+            var b = Body{ .x };
+            if (ct_eval(&b, e, x.c.at(val.span), true) != null) { // done: Atomic(u32) = .init(0)
+                x.c.err(
+                    "S019", x.c.at(val.span),
+                    "a field's default value is computed when compiling: to run a function then, write 'comptime f(…)'"
+                );
+                run_when_compiling(x.c, val, true);
+            } else x.c.err( // started: Instant = Instant.now()
                 "S019", x.c.at(val.span),
-                "a field's default value is computed when compiling: to run a function then, write 'comptime f(…)'"
+                "a field's default value is computed when compiling, and this can only run in the program: give it where the value is made"
             );
-            run_when_compiling(x.c, val, true);
         } else {
             x.c.err("S019", x.c.at(val.span), "a field's default value must be a compile-time constant");
         }

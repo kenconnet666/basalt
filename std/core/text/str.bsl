@@ -160,6 +160,53 @@ pub fn contains(s: []const u8, needle: []const u8) bool {
     return index_of(s, needle) != null;
 }
 
+/// 两段字一不一样，英文字母不分大小写（别的照原样比；各种语言的大小写折叠在 std.core.text.case）
+@also_called(
+    "equals_ignore_case", "eq_ignore_case", "eq_ignore_ascii_case", "is_equal_ignore_case", "equal_fold", "casecmp"
+)
+pub fn eql_ignore_case(s: []const u8, other: []const u8) bool {
+    return ascii.eql_ignore_case(s, other);
+}
+
+/// 同 contains，英文字母不分大小写：搜索框里打的字
+@also_called("icontains", "contains_ignoring_case", "localized_case_insensitive_contains")
+pub fn contains_ignore_case(s: []const u8, needle: []const u8) bool {
+    return index_of_ignore_case(s, needle) != null;
+}
+
+/// 同 index_of，英文字母不分大小写
+@also_called("ifind", "stristr", "find_ignore_case")
+pub fn index_of_ignore_case(s: []const u8, needle: []const u8) ?usize {
+    if (needle.len == 0) return 0;
+    if (needle.len > s.len) return null;
+    const last = s.len - needle.len;
+    const k = needle.len - 1;
+    var i: usize = 0;
+    if (scan_on) { // 首尾两个字节一起筛：字母先都变成小写（大小写差的那一位补上）再比
+        const head_bit = #splat(ScanV, case_bit(needle[0]));
+        const tail_bit = #splat(ScanV, case_bit(needle[k]));
+        const head = #splat(ScanV, needle[0] | case_bit(needle[0]));
+        const tail = #splat(ScanV, needle[k] | case_bit(needle[k]));
+        while (i + scan - 1 <= last) : (i += scan) {
+            const front = (#load(ScanV, s[i..].ptr) | head_bit) == head;
+            const back = (#load(ScanV, s[i + k ..].ptr) | tail_bit) == tail;
+            var m = #bitmask(front & back) as u64;
+            while (m != 0) {
+                const j = i + #ctz(m);
+                if (ascii.eql_ignore_case(s[j .. j + needle.len], needle)) return j;
+                m &= m - 1;
+            }
+        }
+    }
+    while (i <= last) : (i += 1) { if (ascii.eql_ignore_case(s[i .. i + needle.len], needle)) return i; }
+    return null;
+}
+
+// 英文字母大小写差的那一位；别的字节没有大小写，是 0
+fn case_bit(c: u8) u8 {
+    return if (ascii.is_alpha(c)) 0x20 else 0;
+}
+
 // 有没有 w 这个完整的词：前后不连着名字里的字（字母、数字、_、非 ASCII 的字节）。"a d64 b".contains_word("d64") 是真，"d640" 里没有
 pub fn contains_word(s: []const u8, w: []const u8) bool {
     if (w.len == 0) return false;
@@ -427,6 +474,19 @@ test "找一段：按向量筛和逐个比一样" {
         }
     }
     try #expect(last_index_of("abc", "").! == 3);
+    // 不分大小写的：和两边都变成小写再找一样
+    for *c, i in &text, [0..) { if (i % 3 == 0) c.* = ascii.to_upper(c.*); }
+    var low: [700]u8 = undefined;
+    for c, i in text, [0..) { low[i] = ascii.to_lower(c); }
+    for nd in needles {
+        for n in ([_]usize{ 0, 1, 15, 16, 17, 31, 33, 63, 65, 200, 700 }) {
+            const found = index_of_ignore_case(text[700 - n ..], nd);
+            try #expect((found ?? 9999) == (index_of(low[700 - n ..], nd) ?? 9999));
+        }
+    }
+    try #expect("Connection Reset".contains_ignore_case("RESET") and !"a[b".contains_ignore_case("A{B"));
+    try #expect("Größe".index_of_ignore_case("SSE") == null and "ab@x".index_of_ignore_case("`") == null);
+    try #expect("Content-Type".eql_ignore_case("content-type"));
     try #expect(line_end("ab\ncd", 0) == 2
         and line_end("ab\ncd", 3) == 5
         and line_end("ab\n", 2) == 2

@@ -7,7 +7,7 @@
         pub const about = "a small note board";
 
         /// where to listen
-        @cli.Short(.{ .key = 'p' })
+        @cli.Short('p')
         port: u16 = 8080,                 // --port 80、--port=80、-p 80、-p80
         /// say less
         quiet: bool = false,              // --quiet；默认是 true 的写 --no-quiet 关掉
@@ -15,7 +15,7 @@
         tag: []const []const u8 = &.{},   // 能写几次：--tag a --tag b
         out_dir: ?[]const u8,             // --out-dir x；不写是 null
         /// the notes file
-        file: []const u8,                 // 没有默认值的按位置给，一定要有
+        file: []const u8,                 // 没有默认值的按位置给，一定要有；能不写的写 @cli.Place file: ?[]const u8 = null
         more: []const []const u8,         // 最后一个是切片的收下剩的，可以一个没有
     };
     const args = cli.parse(Args);         // --help 打出用法；写错了说哪里不对，退出码 2
@@ -38,8 +38,11 @@ import .index as process;
 import ..index as io;
 import ..path;
 
-/// 选项的单个字母的写法：@cli.Short(.{ .key = 'p' }) 是 -p
+/// 选项的单个字母的写法：@cli.Short('p') 是 -p
 pub const Short = struct { key: u8 };
+
+/// 按位置给、又能不写的：@cli.Place file: ?[]const u8 = null 是 [file]
+pub const Place = struct {};
 
 /// 哪里不对、是哪个（子）命令：read 出错时看它
 pub const Trouble = struct { text: []const u8 = "", program: []const u8 = "" };
@@ -135,7 +138,7 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
         var k: usize = 0;
         var taken = false;
         for f, at in #fields(T), [0..) {
-            if (comptime is_named(T, f.name, f.type)) continue;
+            if (comptime is_named(T, f)) continue;
             defer k += 1;
             if (taken or k != place) continue;
             taken = true;
@@ -151,18 +154,30 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
             }
         }
         if (!taken) {
-            trouble.text = fmt.alloc_print(a, $"one too many: '{w}'");
+            trouble.text = fmt.alloc_print(a, $"one too many: '{w}'{meant(T, a, w)}");
             return error.too_many_arguments;
         }
     }
     for f, at in #fields(T), [0..) {
-        if (comptime is_named(T, f.name, f.type) or is_many(f.type)) continue;
-        if (seen[at]) continue;
+        if (comptime is_named(T, f) or is_many(f.type)) continue;
+        if (seen[at] or comptime can_miss(T, f)) continue;
         if (comptime #type_kind(f.type) == .union_) _ = try read_command(f.type, a, &.{}, trouble); // 说少了命令
         trouble.text = fmt.alloc_print(a, $"<{dashed(a, f.name)}> is missing");
         return error.missing_argument;
     }
     return out;
+}
+
+// 一个按位置的也没有、多出来一个词：多半是给哪个收文字的选项的（logs server.log，file 有默认值就成了 --file）
+fn meant(T: type, a: mem.Allocator, w: []const u8) []const u8 {
+    for f in #fields(T) { if (comptime !is_named(T, f)) return ""; }
+    for f in #fields(T) {
+        if (comptime f.type != []const u8 and f.type != ?[]const u8) continue;
+        return fmt.alloc_print(
+            a, $" (nothing goes by its place here; to give --{dashed(a, f.name)} write '--{dashed(a, f.name)} {w}')"
+        );
+    }
+    return "";
 }
 
 // words[i] 是一个选项：存好，返回另外用掉了几个词（值写在后面的是 1）
@@ -179,7 +194,7 @@ fn read_option(
         else if (w[2] == '=') w[3..]
         else w[2..];
     for f, at in #fields(T), [0..) {
-        if (comptime !is_named(T, f.name, f.type)) continue;
+        if (comptime !is_named(T, f)) continue;
         const key: u8 = comptime if (#attr(f, Short)) |s| s.key else 0;
         const off = long and name.starts_with("no-") and same_name(name[3..], f.name) and comptime f.type == bool;
         if (!off and !(if (long) same_name(name, f.name) else key != 0 and name[0] == key)) continue;
@@ -213,7 +228,7 @@ fn read_option(
         }
     }
     if (long) for f in #fields(T) { // --file=x：按位置给的，不写名字
-        if (comptime is_named(T, f.name, f.type)) continue;
+        if (comptime is_named(T, f)) continue;
         if (!same_name(name, f.name)) continue;
         trouble.text = fmt.alloc_print(
             a, $"<{dashed(a, f.name)}> is given by its place, without '--{name}': write '{given ?? "…"}' on its own"
@@ -221,7 +236,7 @@ fn read_option(
         return error.unknown_option;
     }
     var near = Nearest.to(name);
-    for f in #fields(T) { if (comptime is_named(T, f.name, f.type)) near.offer(dashed(a, f.name)); }
+    for f in #fields(T) { if (comptime is_named(T, f)) near.offer(dashed(a, f.name)); }
     trouble.text = fmt.alloc_print(
         a,
         $"unknown option '{if (long) w[0 .. eq ?? w.len] else w[0..2]}'{did_you_mean(a, if (long) near.pick() else "", "--")}"
@@ -265,9 +280,13 @@ fn member(E: type, text: []const u8) ?E {
 
 // ---------------------------------------------------------------- 名字
 
-// 不带默认值、又不是 ?T 的按位置给；别的是选项
-fn is_named(T: type, comptime name: []const u8, F: type) bool {
-    return #has_default(T, name) or #type_kind(F) == .optional or F == bool;
+// 不带默认值、又不是 ?T 的按位置给，写了 @Place 的也是；别的是选项
+fn is_named(T: type, comptime f: #StructField) bool {
+    return #attr(f, Place) == null and (can_miss(T, f) or f.type == bool);
+}
+
+fn can_miss(T: type, comptime f: #StructField) bool {
+    return #has_default(T, f.name) or #type_kind(f.type) == .optional;
 }
 
 fn is_many(F: type) bool {
@@ -356,12 +375,15 @@ pub fn usage(T: type, a: mem.Allocator, program: []const u8) []const u8 {
     if (comptime #type_kind(T) == .union_) out.print($" <command> …")
     else {
         for f in #fields(T) {
-            if (comptime is_named(T, f.name, f.type))
+            if (comptime is_named(T, f))
                 options.push(option_row(
                     T, f.name, f.type, a, f.doc, comptime if (#attr(f, Short)) |s| s.key else 0,
                     comptime if (#has_default(T, f.name)) (f.default as ?f.type) else null
                 ))
-            else places.push(.{ .left = place_text(f.type, a, f.name), .right = one_line(a, f.doc) });
+            else places.push(.{
+                .left = place_text(f.type, a, f.name, comptime can_miss(T, f)),
+                .right = one_line(a, f.doc)
+            });
         }
         if (options.len() > 0) out.print($" [options]");
         for p in places.items { out.print($" {p.left}"); }
@@ -386,7 +408,8 @@ fn commands(T: type, a: mem.Allocator, out: *List(u8)) void {
         left.print($"{dashed(a, f.name)}");
         if (comptime #type_kind(f.type) == .struct_) {
             for g in #fields(f.type) {
-                if (comptime !is_named(f.type, g.name, g.type)) left.print($" {place_text(g.type, a, g.name)}");
+                if (comptime !is_named(f.type, g))
+                    left.print($" {place_text(g.type, a, g.name, comptime can_miss(f.type, g))}");
             }
         }
         list.push(.{ .left = left.to_owned_slice(), .right = one_line(a, f.doc) });
@@ -394,9 +417,10 @@ fn commands(T: type, a: mem.Allocator, out: *List(u8)) void {
     rows(out, "commands:", list.items);
 }
 
-fn place_text(F: type, a: mem.Allocator, name: []const u8) []const u8 {
+fn place_text(F: type, a: mem.Allocator, name: []const u8, can_be_left_out: bool) []const u8 {
     if (comptime #type_kind(F) == .union_) return "<command> …"
     else return if (comptime is_many(F)) fmt.alloc_print(a, $"[{dashed(a, name)}…]")
+        else if (can_be_left_out) fmt.alloc_print(a, $"[{dashed(a, name)}]")
         else fmt.alloc_print(a, $"<{dashed(a, name)}>");
 }
 
@@ -499,6 +523,21 @@ test "命令行：选项的几种写法、按位置的、剩下的" {
     try #expect(x.more.len == 2 and x.more[0] == -5 and x.more[1] == 7 and x.ratio == 0.5);
     const y = try read(Demo, a, &.{ "-p9000", "f" }, &t);
     try #expect(y.port == 9000 and y.out_dir == null and y.color and y.more.len == 0);
+}
+
+test "命令行：按位置给、能不写的（@Place）；一个按位置的也没有时说写成哪个选项" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var t = Trouble{ .program = "logs" };
+    const Logs = struct { @Place file: ?[]const u8 = null, @Place rows: u32 = 20, find: []const u8 = "" };
+    const x = try read(Logs, a, &.{ "a.log", "--find", "x" }, &t);
+    try #expect(x.file.! == "a.log" and x.rows == 20 and x.find == "x");
+    try #expect((try read(Logs, a, &.{}, &t)).file == null and (try read(Logs, a, &.{ "a", "7" }, &t)).rows == 7);
+    try #expect(usage(Logs, a, "logs").starts_with("usage: logs [options] [file] [rows]\n"));
+    const Only = struct { stats: bool = false, file: ?[]const u8 = null };
+    try #expect_error(error.too_many_arguments, read(Only, a, &.{"a.log"}, &t));
+    try #expect(t.text == "one too many: 'a.log' (nothing goes by its place here; to give --file write '--file a.log')");
 }
 
 test "命令行：写错了说清楚" {

@@ -135,6 +135,21 @@ pub const HashMap(K: type, V: type) = struct {
     @discardable
     pub fn remove_entry(self: *Self, k: K) ?Entry(K, V) {
         const i = self.find(k, #hash(k)) ?? return null;
+        self.version +%= 1;
+        return self.take_out(i);
+    }
+
+    /// 只留 keep 说要的，一遍走完：m.retain(|k, v| => v.used)。键、值是表自己的一份时，在 keep 里放掉不要的那份再给 false
+    @also_called("filter_in_place", "keep_if")
+    pub fn retain(self: *Self, keep: Fn(K, V) bool) void {
+        self.version +%= 1;
+        for i in [0..self.slots.len) {
+            if (self.ctrl_at(i) & 0x80 == 0 and !keep(self.slots[i].key, self.slots[i].value)) _ = self.take_out(i);
+        }
+    }
+
+    // 拿掉第 i 格
+    fn take_out(self: *Self, i: usize) Entry(K, V) {
         const e = self.slots[i];
         // 这组里还有空的：探查到这组本来就会停，直接设成空；不然设成删过（后面的探查要接着往下走）
         if (match_empty(self.ctrl[i >> 3]) != 0) {
@@ -144,7 +159,6 @@ pub const HashMap(K: type, V: type) = struct {
             self.set_ctrl(i, deleted);
         }
         self.count -= 1;
-        self.version +%= 1;
         return e;
     }
 
@@ -328,6 +342,12 @@ pub const Set(K: type) = struct {
         return self.map.remove(k) != null;
     }
 
+    /// 只留 keep 说要的
+    @also_called("filter_in_place", "keep_if")
+    pub fn retain(self: *Self, keep: Fn(K) bool) void {
+        self.map.retain(|k, _| => keep(k));
+    }
+
     // 拿掉，返回集合里存的那个键（键是集合自己的一份时用它放掉）；没有是 null
     pub fn take(self: *Self, k: K) ?K {
         const e = self.map.remove_entry(k) ?? return null;
@@ -383,4 +403,22 @@ test "get_or_put：有就给、没有先放进去，都是同一个地址；长�
     defer { for e in lists { e.value.deinit(a); } lists.deinit(a); }
     for w in ([_][]const u8{ "ada", "bob", "ann" }) { lists.get_or_put(a, w[0..1], .{}).push(a, w[1]); }
     try #expect(lists.get_ptr("a").!.items == "dn" and lists.len() == 2);
+}
+
+test "retain：只留说要的，拿掉的再放得回来；集合一样" {
+    const a = testing.allocator();
+    var m: HashMap(u32, u32) = .{};
+    defer m.deinit(a);
+    for i in [0 as u32 .. 500) { m.put(a, i, i * 2); }
+    m.retain(|k, v| => k % 3 == 0 and v < 600);
+    try #expect(m.len() == 100 and m.get(297).! == 594 and m.get(300) == null and m.get(1) == null);
+    for i in [0 as u32 .. 500) { m.put(a, i, i); }
+    try #expect(m.len() == 500 and m.get(299).! == 299);
+    m.retain(|_, _| => false);
+    try #expect(m.len() == 0 and m.get(0) == null);
+    var s: Set(u32) = .{};
+    defer s.deinit(a);
+    for i in [0 as u32 .. 40) { s.put(a, i); }
+    s.retain(|x| => x >= 30);
+    try #expect(s.len() == 10 and s.contains(30) and !s.contains(29));
 }

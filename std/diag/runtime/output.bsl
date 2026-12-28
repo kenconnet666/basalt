@@ -46,6 +46,16 @@ pub const Buffer = struct {
         self.text(digits[i..]);
     }
 
+    /// 数（size 个字节的）是 debug 档填的记号时接着说一句：0xdd 是放掉了的内存（std.heap 放回的块），0xaa 是还没给过值的。
+    /// 指针、长度这样 8 个字节的只看高的 4 个：常常是加了个偏移才用的
+    pub fn mark(self: *Buffer, value: u64, size: usize) void {
+        if (size == 0 or size > 8) return;
+        const top = if (size == 8) value >> 32 else value;
+        const ones: u64 = 0x0101_0101_0101_0101 >> (64 - #min(size, 4) * 8) as u6;
+        if (top == ones * 0xdd) self.text(" (0xdd…: read from memory that was already freed)")
+        else if (top == ones * 0xaa) self.text(" (0xaa…: read from memory nothing was put in yet, 'undefined')");
+    }
+
     pub fn hex(self: *Buffer, value: u64) void {
         self.text("0x");
         var digits: [16]u8 = undefined;

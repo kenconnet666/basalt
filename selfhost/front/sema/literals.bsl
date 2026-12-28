@@ -210,6 +210,7 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             const how: []const u8 = if (one) "it takes several values: one of them alone is '&.{ .{ … } }'"
                 else "a slice points at the values: write '&.{ … }'";
             rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}; {how}");
+            spelling.type_note(b, t.data.slice.elem); // 界面库的 Node 说一串孩子怎么写
             const text = b.x.c.span_text(b.at(n.span));
             const new = if (one) fmt.alloc_print(b.al(), $"&.{{ {text} }}") else fmt.alloc_print(b.al(), $"&{text}");
             if (text.starts_with("."))

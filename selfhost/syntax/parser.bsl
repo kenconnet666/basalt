@@ -2704,10 +2704,13 @@ pub const Parser = struct {
         _ = self.advance();
         const hi = self.expr(0);
         const lo_text = self.cut(item.span.begin, item.span.end);
-        const close = if (k == .dot2) ")" else "]";
+        // '0'..'9'、'a'..'z'：一段字写出来的末尾总是要算上的（少了 9、z 编得过、悄悄错）
+        const chars = item.data == .char_lit and hi.data == .char_lit;
+        const closed = k != .dot2 or chars;
+        const close = if (closed) "]" else ")";
         const text = fmt.alloc_print(self.a, $"in [{lo_text}..{self.cut(hi.span.begin, hi.span.end)}{close}");
         self.remark(
-            at, if (k == .dot2) "a range in a switch prong is 'in [lo..hi)', or 'in [lo..hi]' to take hi too"
+            at, if (!closed) "a range in a switch prong is 'in [lo..hi)', or 'in [lo..hi]' to take hi too"
                 else "write a closed interval as 'in [lo..hi]'",
             .{
                 .title = fmt.alloc_print(self.a, $"write '{text}'"),
@@ -2717,7 +2720,7 @@ pub const Parser = struct {
             }
         );
         return self.make(self.since(is), .{
-            .switch_range = .{ .lo = item, .hi, .open_left = false, .inclusive = k != .dot2 }
+            .switch_range = .{ .lo = item, .hi, .open_left = false, .inclusive = closed }
         });
     }
 

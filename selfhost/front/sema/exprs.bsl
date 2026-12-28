@@ -2695,7 +2695,8 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
     const numeric = to.is_numeric() or to.data == .vector;
     const hinted = value.data in .{ .anon_init, .enum_lit, .null_lit, .undefined_lit }; // .{ .int = 5 } as Value、null as ?T、undefined as *T
     if (hinted and !is_err(to)) return coerce(b, check(b, value, to), to);
-    const e = check(b, value, if (numeric and !typed_branches(value)) to else null);
+    const fn_ptr = to.data == .pointer and to.data.pointer.elem.data == .function; // f as *fn () void：同存进这个类型的 const
+    const e = check(b, value, if (fn_ptr or (numeric and !typed_branches(value))) to else null);
     const from = e.ty;
     if (is_err(to) or is_err(from)) return error_expr(b, span);
     if (from == to) return e;

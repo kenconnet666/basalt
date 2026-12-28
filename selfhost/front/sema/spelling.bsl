@@ -1884,6 +1884,11 @@ const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const
 const Receiver = enum { any, seq, text, number, byte };
 const written_otherwise = [_]Otherwise{
     .{
+        .on = .seq,
+        .names = &.{ "remove_if", "erase_if", "delete_if", "remove_all", "remove_where", "drain_filter" },
+        .how = "it's 'retain(|x| => …)' on a List, which keeps the ones it's true for"
+    },
+    .{
         .on = .any, .names = &.{ "to_string", "to_str", "str", "to_text", "stringify" },
         .how = "a value turns into text inside a $\"…\" string: $\"{x}\""
     },
@@ -1923,14 +1928,6 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .text, .names = &.{ "equals", "equal", "is_equal", "compare_to" },
         .how = "text is compared with '==' ('a == b')"
-    },
-    .{
-        .on = .text,
-        .names = &.{
-            "equals_ignore_case", "eq_ignore_case", "eql_ignore_case", "eq_ignore_ascii_case", "is_equal_ignore_case",
-            "equal_fold", "casecmp"
-        },
-        .how = "without minding upper and lower case it's 'ascii.eql_ignore_case(a, b)' (import std.core.text.ascii)"
     },
     .{ .on = .seq, .names = &.{ "none", "none_of" }, .how = "it's '!xs.any(|x| => …)' here" },
     .{
@@ -2023,6 +2020,11 @@ const written_otherwise = [_]Otherwise{
 /// 别的语言里是内建（Zig 的 @intCast、C 的 sizeof 这类）、这里是另一种写法的：#名字 不认识时说这里怎么写。
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
+    .{
+        .on = .any,
+        .names = &.{ "enum_name", "enum_to_string", "name_of", "nameof", "to_string" },
+        .how = "the name of an enum member is '#tag_name(x)', of an error '#error_name(e)'; inside a $\"…\" string the value itself prints its name"
+    },
     .{
         .on = .any,
         .names = &.{
@@ -2172,6 +2174,10 @@ pub fn go_limit(a: mem.Allocator, name: []const u8) ?[]const u8 {
 /// 映射（HashMap、ArrayHashMap）上别的语言里是方法、这里是另一种写法的
 const on_maps = [_]Otherwise{
     .{
+        .on = .any, .names = &.{ "remove_if", "erase_if", "delete_if", "drain_filter", "extract_if" },
+        .how = "it's 'm.retain(|k, v| => …)' here, which keeps the ones it's true for"
+    },
+    .{
         .on = .any, .names = &.{ "iterator", "entries_iterator" },
         .how = "it's 'm.iter()' here ('while (it.next()) |e| { … e.key … e.value … }'); a loop goes over the map itself, 'for e in m { … }'"
     },
@@ -2200,6 +2206,9 @@ pub fn written_on_map(type_name: []const u8, name: []const u8) ?[]const u8 {
         for word in [_][]const u8{ "add", "insert", "append", "push" } {
             if (same_loosely(word, name))
                 return "'s.put(a, x)' puts it in and says whether it was there already: the new ones are 'if (!s.put(a, x))'";
+        }
+        for word in on_maps[0].names {
+            if (same_loosely(word, name)) return "it's 's.retain(|x| => …)' here, which keeps the ones it's true for";
         }
         return null;
     }
@@ -2295,6 +2304,7 @@ pub fn ascii_name(name: []const u8) ?[]const u8 {
         .{ "is_whitespace", "is_space" }, .{ "is_ascii_whitespace", "is_space" }, .{ "is_upper", "is_upper" },
         .{ "is_uppercase", "is_upper" }, .{ "is_lower", "is_lower" }, .{ "is_lowercase", "is_lower" },
         .{ "to_upper", "to_upper" }, .{ "to_uppercase", "to_upper" }, .{ "to_ascii_uppercase", "to_upper" },
+        .{ "is_ident", "is_ident" }, .{ "is_hex", "is_hex" }, .{ "is_xdigit", "is_hex" }, .{ "is_hex_digit", "is_hex" },
         .{ "to_lower", "to_lower" }, .{ "to_lowercase", "to_lower" }, .{ "to_ascii_lowercase", "to_lower" }
     }) { if (same_loosely(m[0], name)) return m[1]; }
     return null;

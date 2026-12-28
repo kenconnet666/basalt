@@ -134,8 +134,22 @@ export fn bs_panic_index(i: usize, len: usize, file: [*:0]const u8, line: i32) n
     var msg: Buffer = .{};
     msg.text("index ");
     msg.number(i);
+    msg.mark(i, #size_of(usize));
     msg.text(" is out of bounds for length ");
     msg.number(len);
+    msg.mark(len, #size_of(usize));
+    bs_panic(msg.end_z(), file, line);
+}
+
+// x as Op，x 不是哪个成员的值。size：x 几个字节；is_signed 的按有符号的写
+export fn bs_panic_enum(
+    x: u64, size: u32, is_signed: bool, name: [*:0]const u8, file: [*:0]const u8, line: i32
+) noreturn {
+    var msg: Buffer = .{};
+    if (is_signed) msg.signed_number(#bit_cast(i64, x)) else msg.number(x);
+    msg.mark(x, size);
+    msg.text(" is not a value of the enum ");
+    msg.string(name);
     bs_panic(msg.end_z(), file, line);
 }
 

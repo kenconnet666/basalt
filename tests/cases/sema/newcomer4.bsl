@@ -12,7 +12,7 @@ pub fn main() void {
     switch (c) {
         '0'...'9' => io.println("digit"), // #error(P001): write a closed interval as 'in [lo..hi]'
         'a'..='z' => io.println("lower"), // #error(P001): write a closed interval as 'in [lo..hi]'
-        'A'..'Z' => io.println("upper"), // #error(P001): a range in a switch prong is 'in [lo..hi)'
+        'A'..'Z' => io.println("upper"), // #error(P001): write a closed interval as 'in [lo..hi]'
         else => {},
     }
 }

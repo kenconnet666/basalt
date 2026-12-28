@@ -72,6 +72,12 @@ fn print_crash_frames(pcs: []usize) void {
     in_stack_trace = false;
 }
 
+// debug 档填的记号（放掉的内存 0xdd、没给过值的 0xaa）当指针用了：高的 4 个字节看得出来，低的常加了偏移
+fn is_mark(x: u64) bool {
+    const top = x >> 32;
+    return top == 0xdddd_dddd or top == 0xaaaa_aaaa;
+}
+
 // ---------------------------------------------------------------- Windows
 
 // CONTEXT：整块按字节存（x64 1232 字节、ARM64 912 字节，16 对齐），只读写下面几个寄存器
@@ -109,7 +115,11 @@ const Crash = struct { info: *ExceptionPointers, running: ?[*:0]const u8 };
 
 // 堆损坏（写过了头、放了两次）：Windows 自己发现时不经未处理异常的那条路，默认一声不吭就把进程结束了——退出码是 0xC0000374，
 // 什么都没打。向量化的处理排在最前面，截得到（同 Chromium 的 Crashpad）；别的异常不管，照旧往下走
+// 跳到了不是代码的地方也在这里报（坏的函数指针；发布档里坏的枚举值走进 switch 的跳转表）：系统沿着栈找谁接时，这一层认不出来就走歪了，
+// 到不了“没人接”那一步，进程一声不吭地没了（2026-12-28 写小解释器时碰到的）。这样的谁也接不住，不用等
 fn on_first_chance(info: *ExceptionPointers) i32 {
+    if (walking) _ = TerminateProcess(GetCurrentProcess(), 102); // 走栈时读到了栈的外面：说了是什么、栈就打到这里
+    if (info.record.code == access_violation and info.record.info[0] == 8) return on_exception(info);
     if (info.record.code != heap_corruption) return 0; // EXCEPTION_CONTINUE_SEARCH
     turn.take();
     streams.dump_capture();
@@ -120,6 +130,7 @@ fn on_first_chance(info: *ExceptionPointers) i32 {
     return 1;
 }
 
+const access_violation: u32 = 0xc0000005;
 const heap_corruption: u32 = 0xc0000374;
 
 fn on_exception(info: *ExceptionPointers) i32 {
@@ -132,12 +143,14 @@ fn on_exception(info: *ExceptionPointers) i32 {
     return 1; // EXCEPTION_EXECUTE_HANDLER（到不了）
 }
 
+threadlocal var walking = false; // 正在走一个对不上的栈（first_return）
+
 fn report(crash: *Crash) u32 {
     const rec = crash.info.record;
     var what: Buffer = .{};
     switch (rec.code) {
         0xc00000fd => what.text("stack overflow"),
-        0xc0000005 => {
+        access_violation => {
             what.text("access violation ");
             what.text(switch (rec.info[0]) {
                 1 => "writing",
@@ -146,6 +159,16 @@ fn report(crash: *Crash) u32 {
             });
             what.text(" address ");
             what.hex(rec.info[1]);
+            what.mark(rec.info[1], #size_of(usize));
+            if (rec.info[0] == 8)
+                what.text(" (a bad function pointer, or a switch over a value its enum doesn't have)");
+            // 不成样子的地址 CPU 不给出来（报 0xffffffffffffffff）：看寄存器里有没有记号
+            if (rec.info[1] == ~(0 as usize)) for i in [0 as usize .. 16) {
+                const held = crash.info.context.reg((if (arm64) 8 else 0x78) + i * 8).*;
+                if (!is_mark(held)) continue;
+                what.mark(held, 8);
+                break;
+            }
         },
         0xc000001d => what.text("illegal instruction"),
         heap_corruption => what.text(
@@ -183,6 +206,13 @@ fn walk_context(ctx: *Context, pcs: []usize) u32 {
         } else if (arm64) {
             ctx.pc().* = ctx.lr().*; // 叶函数：返回地址在 LR
             ctx.lr().* = 0;
+        } else if (n == 1) { // 跳到了不是代码的地方：调过去的返回地址就在栈顶，switch 的跳转表跳过去的要往上找
+            walking = true;
+            const found = first_return(ctx);
+            walking = false;
+            const at = found ?? break;
+            ctx.pc().* = #ptr_from_int(*const u64, at as usize).*;
+            ctx.sp().* = at + 8;
         } else {
             ctx.pc().* = #ptr_from_int(*const u64, sp as usize).*; // 叶函数：返回地址在栈顶
             ctx.sp().* = sp + 8;
@@ -190,6 +220,61 @@ fn walk_context(ctx: *Context, pcs: []usize) u32 {
         if (ctx.sp().* < sp) break; // 栈只往高处退；对不上就停
     }
     return n;
+}
+
+// 栈上从 ctx 的 sp 起第一个真的返回地址放在哪：从它往外一层层退得到线程的开头才算——这一层自己的地方里留着以前调用剩下的旧地址，
+// 光看像不像会认错。读到栈的外面不出事：经系统读
+fn first_return(ctx: *const Context) ?u64 {
+    var from = ctx.*;
+    const sp = from.sp().*;
+    var words: [4096]u64 = undefined; // 报告在另起的线程上跑，栈有 1 MB
+    var size: usize = 0;
+    while (size < #size_of([4096]u64)) { // 一页页读，读到栈底为止
+        const step = #min(4096 - (sp + size) % 4096, #size_of([4096]u64) - size) as usize;
+        var got: usize = 0;
+        if (ReadProcessMemory(GetCurrentProcess(), sp + size, words[size / 8 ..].ptr, step, &got) == 0) break;
+        size += step;
+    }
+    for x, i in words[0 .. size / 8], [0..) {
+        const at = sp + i * 8;
+        var base: u64 = 0;
+        const entry = RtlLookupFunctionEntry(x, &base, null) ?? continue;
+        if (base + (entry as *const u32).* == x) continue; // 正好是函数的开头：是个函数指针，不是返回地址
+        var trial = ctx.*;
+        trial.pc().* = x;
+        trial.sp().* = at + 8;
+        if (leads_home(&trial)) return at;
+    }
+    return null;
+}
+
+// 最外面一层是线程的开头（RtlUserThreadStart），或者协程的开头（在程序自己里）
+fn leads_home(ctx: *Context) bool {
+    var last: ?*anyopaque = null;
+    var last_base: u64 = 0;
+    for depth in [0..64) {
+        const pc = ctx.pc().*;
+        if (pc == 0) {
+            const own: *fn (*Crash) u32 = report;
+            var base: u64 = 0;
+            // 直接写它的名字拿到的是自己程序里跳过去的那一小段，要问系统
+            const outermost = GetProcAddress(GetModuleHandleA("ntdll.dll") ?? return false, "RtlUserThreadStart")
+                ?? return false;
+            if (last == RtlLookupFunctionEntry(#int_from_ptr(outermost), &base, null)) return last != null;
+            _ = RtlLookupFunctionEntry(#int_from_ptr(own), &base, null);
+            return last_base == base and depth > 1;
+        }
+        const sp = ctx.sp().*;
+        var base: u64 = 0;
+        const entry = RtlLookupFunctionEntry(pc, &base, null) ?? return false;
+        last = entry;
+        last_base = base;
+        var data: ?*anyopaque = null;
+        var frame: u64 = 0;
+        _ = RtlVirtualUnwind(0, base, pc, entry, ctx, &data, &frame, null);
+        if (ctx.sp().* <= sp) return false;
+    }
+    return true; // 很深：对得上六十多层，不会是碰巧
 }
 
 extern fn SetUnhandledExceptionFilter(filter: *fn (*ExceptionPointers) i32) ?*anyopaque;
@@ -200,6 +285,9 @@ extern fn CreateThread(
 extern fn WaitForSingleObject(handle: *anyopaque, ms: u32) u32;
 extern fn TerminateProcess(process: *anyopaque, code: u32) i32;
 extern fn GetCurrentProcess() *anyopaque;
+extern fn ReadProcessMemory(process: *anyopaque, from: u64, into: [*]u64, size: usize, got: *usize) i32;
+extern fn GetModuleHandleA(name: [*:0]const u8) ?*anyopaque;
+extern fn GetProcAddress(module: *anyopaque, name: [*:0]const u8) ?*anyopaque;
 extern fn RtlCaptureContext(ctx: *Context) void;
 extern fn RtlLookupFunctionEntry(pc: u64, base: *u64, history: ?*anyopaque) ?*anyopaque;
 extern fn RtlVirtualUnwind(
@@ -397,6 +485,14 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
     } else if (sig == sig_segv) {
         what.text("access violation at address ");
         what.hex(addr);
+        what.mark(addr, #size_of(usize));
+        // 不成样子的地址内核不给出来（x86-64 报 0）：看寄存器里有没有记号
+        if (addr == 0 and builtin.arch == "x86_64" and !darwin) for i in [0..16) {
+            const held = read_reg(uc, 40 + i as isize * 8);
+            if (!is_mark(held)) continue;
+            what.mark(held, 8);
+            break;
+        }
     } else if (sig == sig_bus) {
         what.text("bus error at address ");
         what.hex(addr);

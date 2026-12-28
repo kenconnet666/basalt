@@ -359,8 +359,8 @@ def check_dispatch(compiler, root, release):
     fn = re.search(r"^define [^\n]*@dispatch\.range\(.*?^\}", ir, re.M | re.S)
     require(fn and all(op in fn[0] for op in ("switch i32", "icmp sge", "icmp sle", "!prof")), "range IR")
     for count, (fragment, reason) in enumerate((
-            ("return n as Unsigned;", "the integer is not a value of the enum"),
-            ("return n as Signed;", "the integer is not a value of the enum"),
+            ("return n as Unsigned;", "is not a value of the enum"),
+            ("return n as Signed;", "is not a value of the enum"),
             ("return switch (k)", "switch got a value it doesn't handle")), 1):
         panic = run(exe, *(["x"] * count), code=101)
         require(reason in panic and f"dispatch.bsl:{line(fragment)}\n" in panic, panic)

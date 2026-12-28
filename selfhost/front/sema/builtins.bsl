@@ -8,6 +8,7 @@ import std.core.text.{Nearest, same_loosely};
 import std.io;
 import std.core.collections.{List};
 import basalt.syntax.ast;
+import basalt.syntax.zig;
 import .hir;
 import .types;
 import .code_index;
@@ -285,6 +286,13 @@ fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *h
         } else if (spelling.builtin_elsewhere(bc.name)) |how| {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}': {how}");
             if (spelling.limit_name(bc.name)) |own| offer_name(b, n, bc, own); // #max_int(u32) → num.max_of(u32)
+            if (bc.args.len == 2 and how.starts_with("a conversion is written") and names_type(b, bc.args[0])) {
+                // #enum_from_int(Op, x)、#int_cast(u8, x) → (x as Op)
+                const new = fmt.alloc_print(
+                    b.al(), $"({zig.operand(b.al(), n_text(b, bc.args[1].span))} as {n_text(b, bc.args[0].span)})"
+                );
+                fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+            }
         } else if (like.len != 0) {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
         } else {
@@ -421,7 +429,9 @@ fn on_int_from_ptr(site: *const Site) *hir.Expr {
     const a = check(b, args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
     if (a.ty.data != .pointer) {
-        rep(b, "S002", args[0].span, $"'#int_from_ptr' takes a pointer, found {tname(b, a.ty)}");
+        const how: []const u8 = if (a.data == .fn_ref) ": a function's address is its function pointer's, 'f as *fn (…) …'"
+            else "";
+        rep(b, "S002", args[0].span, $"'#int_from_ptr' takes a pointer, found {tname(b, a.ty)}{how}");
         return error_expr(b, s);
     }
     return intrinsic(b, tt.usize_t(), s, .int_from_ptr, &.{a});

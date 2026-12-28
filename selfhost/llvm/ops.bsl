@@ -718,7 +718,22 @@ pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, chec
             ok = api.build_or(e.b, ok, api.build_i_cmp(e.b, .eq, operand, member, ""), "");
         }
         e.require(ok, || => {
-            e.panic("the integer is not a value of the enum ('as' to an enum)", span);
+            const p = e.opts.platform;
+            const int = source.data.int;
+            if (int.bits > 64 or p.is_gpu() or p.is_bare())
+                return e.panic("the integer is not a value of the enum ('as' to an enum)", span);
+            debug.at(e, span);
+            const wide = e.int_t(64);
+            const t32 = e.int_t(32);
+            const rt = e.runtime(
+                "bs_panic_enum", e.void_t(), &.{ wide, t32, e.int_t(1), e.ptr_t(), e.ptr_t(), t32 }, true
+            );
+            const v = api.build_int_cast2(e.b, operand, wide, if (int.is_signed) 1 else 0, "");
+            _ = e.call_rt(rt, &.{
+                v, e.i32_const((int.bits + 7) / 8), e.bool_const(int.is_signed),
+                e.string_global(types.brief(e.names.allocator(), types.type_name(e.names.allocator(), to))),
+                e.file_name(span), e.i32_const(e.line(span))
+            });
         });
     }
     return resize(e, .{ .a = operand }, source, et.tag.!, e.value_type(to), false, span);

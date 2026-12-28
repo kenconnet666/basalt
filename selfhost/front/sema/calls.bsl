@@ -779,7 +779,7 @@ fn doc_note(b: *Body, d: *const ast.FnDecl, unit: u32) void {
 }
 
 // 这个实参写的是不是一个类型：Note、[]const u8、struct { … }、List(u8)
-fn names_type(b: *Body, n: *ast.Node) bool {
+pub fn names_type(b: *Body, n: *ast.Node) bool {
     return switch (n.data) {
         .container_type, .slice_type, .ptr_type, .array_type, .optional_type, .error_union_type => true,
         .ident, .field, .call => as_type_name(b.ctx(), n) != null,

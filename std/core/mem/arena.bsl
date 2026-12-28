@@ -49,6 +49,8 @@ pub const Arena = struct {
     // 每一轮差不多大的（界面的一帧）以后不再向后备分配器要
     pub fn reset(self: *Arena) void {
         const first = self.chunks ?? return;
+        // 调试版：收回的填上记号（同 std.heap 放回的块）——谁还拿着上一轮的，读到的是 0xdd，panic 和崩溃时会说出来
+        if (builtin.mode == .debug) (first as [*]u8)[#size_of(Chunk)..self.end].fill(0xDD);
         self.end = #size_of(Chunk);
         if (first.next == null) return;
         var total: usize = 0;

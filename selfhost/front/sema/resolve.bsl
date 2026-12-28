@@ -3069,7 +3069,7 @@ fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
         report(x, "S025", a.span, $"'@{a.name}' takes one value: '@{a.name}(.{{ … }})'");
         return null;
     }
-    const arg = if (a.args.len == 1) a.args[0] else empty_init_node(x, a.span);
+    const arg = if (a.args.len == 1) only_field(x, t, a.args[0]) else empty_init_node(x, a.span);
     const e = ct_known(check_outside(x, arg, t));
     if (is_error(e.ty)) return null;
     if (!is_constant(e)) {
@@ -3077,6 +3077,21 @@ fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
         return null;
     }
     return e;
+}
+
+// @cli.Short('p')、@ui.Label("音量")：只有一个字段的属性，字面量直接当那个字段的值（2026-12-28 自己定的），同写 .{ .key = 'p' }
+fn only_field(x: Ctx, t: *Type, arg: *ast.Node) *ast.Node {
+    switch (arg.data) {
+        .int_lit, .float_lit, .string_lit, .char_lit, .bool_lit, .enum_lit => {},
+        else => return arg,
+    }
+    const fields = t.data.struct_.fields.items;
+    if (fields.len != 1) return arg;
+    const items = mem.alloc(x.al(), ast.InitItem, 1);
+    items[0] = .{ .name = fields[0].name, .value = arg };
+    const n = mem.create(x.al(), ast.Node);
+    n.* = .{ .span = arg.span, .data = .{ .anon_init = items } };
+    return n;
 }
 
 // 属性名指的类型：名字一段段照类型的写法找（ui.Range 是 ui 这个模块里的 Range）；第一段找不到是 null（不认识的属性）

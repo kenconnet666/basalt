@@ -35,6 +35,10 @@
   Windows 的堆损坏（写过了头、放了两次；退出码 0xC0000374）系统默认不声不响就结束进程，运行时经向量化异常处理截下来照崩溃报（用例 `run/heap_corruption`）。
 - **调用栈的源码位置**由 `std.diag.sym` 读取。Linux 的 ELF 主程序和动态库先查 DWARF。独立调试文件按 `.gnu_debuglink` 在映像目录、其 `.debug` 子目录和 `/usr/lib/debug` 对应目录查找并核对 CRC，也能按 GNU build-id 查找并核对标识。只有函数符号时显示函数名，无法确定行号就留空。共享库按当前加载表查询，卸载后旧地址不再命中自研缓存。
 - **栈溢出、访问违例**：运行时装一个崩溃处理（Windows 的向量化异常处理、Linux 的 `sigaltstack` + 信号），打出是哪个线程 / 协程、调用栈，然后结束。
+  跳到了不是代码的地方（坏的函数指针；发布档里坏的枚举值进了 switch 的跳转表）系统沿栈找处理函数时会走歪、一声不吭地结束，也在向量化的那一步报，
+  栈从第一个退得到线程开头的返回地址起打（2026-12-28 自己定的；用例 `run/release_bad_jump`）。
+- **放掉的、没给过值的内存**：debug 档 `heap.gpa()` 放回的块、`Arena.reset` 收回的填 `0xDD`，`undefined` 填 `0xAA`；panic 的数、崩溃的地址（x86-64 上不成样子的地址
+  CPU 不给，看寄存器）是这两个记号时接着说一句“已经放掉了” / “还没给过值”（2026-12-28 自己定的；用例 `run/freed_marks`）。
 
 ### 0.2 动词约定（用户 2026-12-09 定）
 
@@ -497,8 +501,8 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   整屏的程序 `var t = try terminal.open(.{}); defer t.deinit();`——`t.page` 是格子（`print(列, 行, 样子, $"…")`、`put`、`fill`），`t.show()` 只写变了的，`t.next(等多久)` 给一个键 / 一段粘贴 / 鼠标 / 换了大小，
   键按名字认 `k.is("ctrl+c")`（名字写错是编译错误）。panic、崩溃时先还原终端再打报告。Windows 用虚拟终端输入，别处用 termios，解析同一份。用例 `run/terminal_screen`（在伪终端里起自己）。
   命令行读成一个结构体（`std.io.process.cli`，2026-12-28 自己定的）：`const args = cli.parse(Args);`——字段就是选项（`out_dir` 是 `--out-dir`），类型管怎么读，
-  有默认值、是 `?T` 的可以不写，没有默认值的按位置给，最后一个是切片的收下剩的；子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
-  单字母写 `@cli.Short(.{ .key = 'p' })`；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
+  有默认值、是 `?T` 的可以不写，没有默认值的按位置给（能不写的标 `@cli.Place`：`[file]`），最后一个是切片的收下剩的；子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
+  单字母写 `@cli.Short('p')`；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
   命令行参数：`var args = try io.process.args(a);`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
