@@ -5,11 +5,12 @@
 *//
 
 import std.core.fmt;
+import std.core.mem;
 
 pub import .buffered.{BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, BytesWriter, FixedWriter, ListWriter};
 
-// write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；no_space：写进固定的缓冲放不下；
+// write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；too_large：比说好的多；no_space：写进固定的缓冲放不下；
 // out_of_memory：写进要分配的地方（ListWriter）要不到内存
 
 // 能往里写字节的东西：有这个方法的类型都算（按结构满足），&x as Writer 转成接口值
@@ -48,6 +49,22 @@ pub const Reader = interface {
             const n = try self.read(buf[got..]);
             if (n == 0) return error.end_of_stream;
             got += n;
+        }
+    }
+
+    /// 一直读到完，从 a 分配：const text = try io.stdin().read_all(a); defer mem.free(a, text);
+    /// 多过 limit 个字节是 error.too_large（来的是多少自己管不着的，写上）
+    @also_called("read_to_end", "read_to_string", "read_to_end_alloc", "readall", "slurp", "read_alloc")
+    pub fn read_all(self: *Self, a: mem.Allocator, limit: usize = ~(0 as usize)) ![]u8 {
+        var room = mem.alloc(a, u8, 4096);
+        errdefer mem.free(a, room);
+        var got: usize = 0;
+        while (true) {
+            if (got == room.len) room = mem.realloc(a, room, room.len * 2);
+            const n = try self.read(room[got..]);
+            if (n == 0) return mem.realloc(a, room, got);
+            got += n;
+            if (got > limit) return error.too_large;
         }
     }
 };

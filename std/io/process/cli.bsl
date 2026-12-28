@@ -33,7 +33,7 @@ import std.core.fmt;
 import std.core.num;
 import std.core.mem;
 import std.core.testing;
-import std.core.text.{Nearest};
+import std.core.text.{Nearest, width};
 import .index as process;
 import ..index as io;
 import ..path;
@@ -420,12 +420,12 @@ fn rows(out: *List(u8), title: []const u8, list: []const Row) void {
     out.print($"\n");
     if (title.len != 0) out.print($"{title}\n");
     var wide: usize = 0;
-    for r in list { if (r.left.len <= 32) wide = #max(wide, r.left.len); }
+    for r in list { if (width(r.left) <= 32) wide = #max(wide, width(r.left)); }
     for r in list {
         out.print($"  {r.left}");
         if (r.right.len != 0) {
-            if (r.left.len > wide) out.print($"\n  {fmt.repeated(" ", wide)}")
-            else out.print($"{fmt.repeated(" ", wide - r.left.len)}");
+            if (width(r.left) > wide) out.print($"\n  {fmt.repeated(" ", wide)}")
+            else out.print($"{fmt.repeated(" ", wide - width(r.left))}");
             out.print($"   {r.right}");
         }
         out.print($"\n");

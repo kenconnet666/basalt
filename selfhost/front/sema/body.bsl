@@ -905,6 +905,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         big_local(b, l);
     }
     warn_release_hints(b);
+    var told = false; // 分配器是参数收来的：它要是个区的，怎么写就不用还（一个函数说一次）
     for l in b.owned.items {
         if (!l.used or l.released or regions.in_region(b, l)) continue;
         const handed = method_of(b.x.c.w, l.ty, "to_owned_slice") != null; // 列表：里面的东西交得出去
@@ -915,6 +916,18 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
                 $"'{l.name}' has a 'deinit' but is never released: call '{l.name}.deinit(…)' on every exit, or hand it over{if (handed) fmt.alloc_print(b.al(), $" ('{l.name}.to_owned_slice()' hands over what's in it)") else ""}"
             )
         );
+        if (!told) for p in func.params {
+            if (p.ty.data != .interface_ or p.ty.data.interface_.display != "Allocator") continue;
+            told = true;
+            b.x.c.note(
+                p.span,
+                fmt.alloc_print(
+                    b.al(),
+                    $"when '{p.name}' is always an arena's, take the arena itself, 'arena: *mem.Arena', and 'const {p.name} = arena.allocator();': what's made from it goes all at once, with nothing to call"
+                )
+            );
+            break;
+        }
     }
 }
 

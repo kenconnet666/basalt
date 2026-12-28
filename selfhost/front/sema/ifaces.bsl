@@ -375,13 +375,15 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     }
     const sig = iface_slot_sig(b.x.c.w, it, i);
     const ps = sig.data.function.params;
-    if (args.len + 1 != ps.len) {
+    var least = ps.len; // 末尾写了默认值的能不给
+    while (least > 1 and least <= m.decl.params.len and m.decl.params[least - 1].value != null) least -= 1;
+    if (args.len + 1 > ps.len or args.len + 1 < least) {
         const other = spelling.module_function(
             b.x.c, b.at(f.name_span), m.owner_unit, f.name, first_given(b, f.base, args)
         );
         rep(
             b, "S010", n.span,
-            $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}{if (other) |x| x.how else ""}"
+            $"'{it.display}.{f.name}' takes {how_many(b, m.decl.params, 1)}, got {args.len}{if (other) |x| x.how else ""}"
         );
         if (other) |*x| spelling.offer_function(b.x.c, n, &f, x, args.len);
         return error_expr(b, n.span);
@@ -398,6 +400,13 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     }
     var out = List(*hir.Expr).init(b.al());
     for a, k in args, [0..) { out.push(expr(b, a, ps[k + 1])); }
+    for k in [args.len + 1 .. ps.len) { // 没给的照默认值，在调用处补（同 calls.call_default）
+        const dv = m.decl.params[k].value.!;
+        out.push(
+            if (is_src_call(dv)) src_value(b, n.span)
+                else param_default(Ctx{ .c = &b.x.c.w.mods[m.owner_unit] }, ps[k], dv) ?? return error_expr(b, n.span)
+        );
+    }
     const ic = mem.create(b.al(), hir.IfaceCall);
     ic.* = .{ .iface = v, .slot = i as u32, .sig, .args = out.to_owned_slice() };
     return mk(b, sig.data.function.ret, n.span, .{ .iface_call = ic });

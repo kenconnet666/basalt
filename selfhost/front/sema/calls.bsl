@@ -739,7 +739,7 @@ fn lambda_in(written: []const *ast.Node) ?*ast.Node {
 }
 
 // “3 arguments”、“3 to 4 arguments”（后面的有默认值）。first：前面不用写的（self）有几个
-fn how_many(b: *Body, ps: []const ast.Param, first: usize) []const u8 {
+pub fn how_many(b: *Body, ps: []const ast.Param, first: usize) []const u8 {
     const most = ps.len - first;
     var least = most;
     while (least > 0 and ps[first + least - 1].value != null) least -= 1;

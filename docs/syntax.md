@@ -376,6 +376,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 16, ui_Color_white);
 ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 ```
 
+- 接口的方法一样能写默认值，经接口值调用时在调用处补（2026-12-28）。
 - 默认值必须是编译期常量（补进 C 里就是字面量）；写 `#src()` 的（`at: builtin.Src = #src()`）补的是调用处的位置和调用方的函数（用户 2026-12-11 定，同 C# 的 `CallerLineNumber`、Swift 的 `#line`；日志、断言的辅助函数、分配器查泄漏用）；有默认值的参数放最后。没有具名参数：选项多的写成一个选项结构体（`opts: ButtonOpts = .{}`）。
 - 不返回的函数写返回类型 `noreturn`（`pub fn fail(msg: []const u8) noreturn`）→ `[[noreturn]] void app_fail(…)`；调用它之后的代码编译器知道走不到。
 - 函数的别名（同 Zig；第十三批加的）：模块里不写类型的 `const` 的值是一个函数时，这个名字就是那个函数（不是函数指针的变量）：

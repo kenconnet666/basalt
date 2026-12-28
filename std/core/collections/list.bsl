@@ -218,9 +218,9 @@ pub const List(T: type) = struct {
         retain_in(T, &self.items, keep);
     }
 
-    // 只留前 n 个（n 不能比长度大）
+    // 至多留前 n 个；本来就没这么多的不动
     pub fn truncate(self: *Self, n: usize) void {
-        self.items = self.items[0..n];
+        self.items = self.items[0..#min(n, self.items.len)];
     }
 
     // 清空（留着分配的）
@@ -415,9 +415,9 @@ pub const RawList(T: type) = struct {
         retain_in(T, &self.items, keep);
     }
 
-    // 只留前 n 个（n 不能比长度大）
+    // 至多留前 n 个；本来就没这么多的不动
     pub fn truncate(self: *Self, n: usize) void {
-        self.items = self.items[0..n];
+        self.items = self.items[0..#min(n, self.items.len)];
     }
 
     // 清空（留着分配的）
