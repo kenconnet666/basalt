@@ -2033,6 +2033,8 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         if (is_err(y.ty) or (!y.ty.is_untyped() and y.ty.data != .noreturn)) expected = optional_of(b, y.ty);
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
     } else {
+        // else if (…) (if (…) s else "x")：前一支的类型到里面那个 if 也还只是提示
+        if (soft and i.then.data in .{ .if_expr, .switch_expr }) b.only_hint = i.then;
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
         const open = !is_err(x.ty) and (x.ty.is_untyped() or x.ty.data == .noreturn);
         if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);

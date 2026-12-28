@@ -98,7 +98,7 @@ fn c_declarator(p: *const Parser, b: *const CBase, from: usize, to: usize) ?CNam
     defer dims.deinit();
     while (i < to and p.kind_at(i) == .l_bracket) {
         const close = closes_at(p, i);
-        dims.push(p.src[p.t[i].end..p.t[close].begin].trim());
+        dims.push(p.cut(p.t[i].end, p.t[close].begin).trim());
         i = close + 1;
     }
     var value: []const u8 = "";
@@ -181,11 +181,11 @@ fn c_param(p: *const Parser, b: *const CBase, from: usize, to: usize, field: boo
 
 // 从第 from 个到第 last 个记号的原文；写到一半、还没有东西的（last 在 from 前面）是空
 fn between(p: *const Parser, from: usize, last: usize) []const u8 {
-    return if (from > last) "" else p.src[p.t[from].begin..p.t[last].end];
+    return if (from > last) "" else p.cut(p.t[from].begin, p.t[last].end);
 }
 
 // [from, to) 里这一层的下一个逗号；没有是 to
-fn next_comma(p: *const Parser, from: usize, to: usize) usize {
+pub fn next_comma(p: *const Parser, from: usize, to: usize) usize {
     var depth: i32 = 0;
     for i in [from..to) {
         if (depth == 0 and p.kind_at(i) == .comma) return i;
@@ -195,7 +195,7 @@ fn next_comma(p: *const Parser, from: usize, to: usize) usize {
 }
 
 // 从 from 起这一层的分号；碰到闭括号、文件末尾是 null
-fn next_semicolon(p: *const Parser, from: usize) ?usize {
+pub fn next_semicolon(p: *const Parser, from: usize) ?usize {
     var depth: i32 = 0;
     var i = from;
     while (p.kind_at(i) != .eof) : (i += 1) {
@@ -233,10 +233,10 @@ pub fn c_decl(p: *Parser, start: usize) ?*Node {
 }
 
 // 从现在到第 end 个记号整个换成 text：报一条，跳过去
-fn replaced(p: *Parser, start: usize, end: usize, said: []const u8, text: []const u8) *Node {
+pub fn replaced(p: *Parser, start: usize, end: usize, said: []const u8, text: []const u8) *Node {
     const whole = p.cur_span().to(p.span_of(end));
     p.error_with(whole, said, p.written(whole, text));
-    p.pos = end + 1;
+    p.go(end + 1);
     p.mend();
     p.silenced = false;
     return p.make(p.since(start), .{ .block = .{ .stmts = &.{} } });
@@ -260,7 +260,7 @@ pub fn c_function(p: *Parser) bool {
             whole, "a function needs no declaration ahead of it: it can be called before it's written",
             .{ .title = "remove it", .begin = whole.begin, .end = whole.end, .text = "" }
         );
-        p.pos = close + 2;
+        p.go(close + 2);
         p.mend();
         p.silenced = false;
         return true;
@@ -292,7 +292,7 @@ pub fn c_function(p: *Parser) bool {
         whole, "a function is declared 'fn NAME(a: TYPE) RETURN_TYPE { … }': 'fn' first, the return type after the ')'",
         if (known or main) p.written(whole, text) else null
     );
-    p.pos = close + 1;
+    p.go(close + 1);
     p.skip_group();
     p.mend();
     p.silenced = false;
@@ -408,13 +408,13 @@ pub fn c_cast(p: *Parser, start: usize, flags: u32) ?*Node {
     if (!pointer and !c_word(p.text(i - 1))) return null; // (Foo)(x)、(count) - 1：括着的名字
     if (p.kind_at(i + 1) not in .{ .identifier, .int_lit, .float_lit, .char_lit, .l_paren, .minus, .star, .amp, .bang })
         return null;
-    p.pos = i + 1;
+    p.go(i + 1);
     const quiet = p.silenced;
     p.silenced = true; // 里面还套着的下一遍再改
     const value = p.prefix(flags);
     p.silenced = quiet;
     const whole = p.since(start);
-    const text = p.src[value.span.begin..value.span.end];
+    const text = p.cut(value.span.begin, value.span.end);
     p.remark(
         whole, "a conversion is written after the value: 'x as i32'",
         p.written(whole, fmt.alloc_print(p.a, $"({operand(p.a, text)} as {ty})"))
@@ -436,10 +436,10 @@ pub fn c_count(p: *Parser, start: usize) ?*Node {
         return null;
     if (p.kind_at(close + 3) != .l_paren) return null;
     const last = closes_at(p, close + 3);
-    const xs = p.src[p.t[p.pos + 1].end..p.t[close].begin].trim();
-    const one = p.src[p.t[close + 3].end..p.t[last].begin].trim();
+    const xs = p.cut(p.t[p.pos + 1].end, p.t[close].begin).trim();
+    const one = p.cut(p.t[close + 3].end, p.t[last].begin).trim();
     if (one != fmt.alloc_print(p.a, $"{xs}[0]") and one != fmt.alloc_print(p.a, $"*{xs}")) return null;
-    p.pos = last + 1;
+    p.go(last + 1);
     const whole = p.since(start);
     p.remark(
         whole, "how many an array or a slice has is its field 'len': write 'xs.len'",
@@ -452,6 +452,10 @@ pub fn c_count(p: *Parser, start: usize) ?*Node {
 pub fn do_while(p: *Parser, start: usize) *Node {
     const open = p.pos + 1;
     const close = closes_at(p, open);
+    if (p.kind_at(close + 1) == .kw_catch) { // do { try f() } catch { … }（Swift）
+        _ = p.advance();
+        return try_block(p, start);
+    }
     const said = "there's no 'do … while' here: write 'while (true) { …; if (!cond) break; }'";
     var end = close;
     var text: []const u8 = "";
@@ -460,8 +464,8 @@ pub fn do_while(p: *Parser, start: usize) *Node {
         end = if (p.kind_at(shut + 1) == .semicolon) shut + 1 else shut;
         var skips = false; // continue 会跳过末尾的判断：意思不一样，只说
         for i in [open..close) { skips = skips or p.kind_at(i) == .kw_continue; }
-        const body = p.src[p.t[open].end..p.t[close].begin];
-        const leave = fmt.alloc_print(p.a, $"if (!({p.src[p.t[close + 2].end..p.t[shut].begin]})) break;");
+        const body = p.cut(p.t[open].end, p.t[close].begin);
+        const leave = fmt.alloc_print(p.a, $"if (!({p.cut(p.t[close + 2].end, p.t[shut].begin)})) break;");
         const pad = p.indent_at(p.pos);
         if (!skips)
             text = if (body.contains("\n")) fmt.alloc_print(
@@ -471,7 +475,7 @@ pub fn do_while(p: *Parser, start: usize) *Node {
     }
     if (text.len != 0) return replaced(p, start, end, said, text);
     p.error_at(p.cur_span(), said);
-    p.pos = end + 1;
+    p.go(end + 1);
     p.mend();
     p.silenced = false;
     return p.make(p.since(start), .{ .block = .{ .stmts = &.{} } });
@@ -498,7 +502,7 @@ pub fn count_down(p: *Parser, start: usize) ?*Node {
         ),
         fix
     );
-    p.pos = at + 6;
+    p.go(at + 6);
     p.skip_group();
     p.mend();
     p.silenced = false;
@@ -571,7 +575,7 @@ fn go_head(p: *Parser, start: usize, open: usize, text: []const u8) *Node {
         whole, "a loop is 'for x in xs { … }', 'for i in [lo..hi) { … }' or 'while (cond) { … }'",
         p.written(whole, text)
     );
-    p.pos = open;
+    p.go(open);
     p.skip_group();
     p.mend();
     p.silenced = false;
@@ -582,7 +586,7 @@ fn go_head(p: *Parser, start: usize, open: usize, text: []const u8) *Node {
 pub fn counted_literal(p: *Parser, t: *Node, flags: u32) *Node {
     if (t.data != .slice_type or p.cur() != .l_brace or p.newline_before() or flags != 0) return t;
     const at = Span{ .begin = t.span.begin, .end = t.span.begin + 2 };
-    if (p.src[at.begin..at.end] != "[]") return t;
+    if (p.cut(at.begin, at.end) != "[]") return t;
     p.remark(
         at, "a list of values is an array: '[_]T{ 1, 2, 3 }' counts them (take '&' of it for a slice)",
         p.written(at, "[_]")
@@ -649,9 +653,9 @@ pub fn deferred_func(p: *Parser) ?*Node {
         whole, "what runs on the way out goes right into the braces: 'defer { … }'",
         p.written(whole, between(p, at + 3, close))
     );
-    p.pos = at + 3;
+    p.go(at + 3);
     const body = p.block();
-    p.pos = last + 1;
+    p.go(last + 1);
     p.mend();
     p.silenced = false;
     return body;
@@ -716,7 +720,7 @@ fn go_type(p: *Parser, last: usize, said: []const u8, text: []const u8) *Node {
     const start = p.pos;
     const whole = p.cur_span().to(p.span_of(last));
     p.remark(whole, said, p.written(whole, text));
-    p.pos = last + 1;
+    p.go(last + 1);
     return p.make(p.since(start), .error_node);
 }
 

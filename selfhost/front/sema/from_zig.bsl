@@ -41,6 +41,14 @@ const names = [_][3][]const u8{
     .{ "std.Thread.Mutex", "sync.Mutex", "std.thread.sync" },
     .{ "std.Thread.Condition", "sync.Condition", "std.thread.sync" },
     .{ "std.Thread.RwLock", "sync.RwLock", "std.thread.sync" }, .{ "std.Thread.spawn", "thread.spawn", "std.thread" },
+    .{ "std.time.milliTimestamp", "time.Instant.now", "std.core.time" },
+    .{ "std.time.microTimestamp", "time.Instant.now", "std.core.time" },
+    .{ "std.time.nanoTimestamp", "time.Instant.now", "std.core.time" },
+    .{ "std.time.Timer.start", "time.Instant.now", "std.core.time" },
+    .{ "std.time.timestamp", "time.DateTime.now_utc().to_unix", "std.core.time" },
+    .{ "std.time.sleep", "thread.sleep", "std.thread" },
+    .{ "std.rand.DefaultPrng", "random.Random", "std.core.random" },
+    .{ "std.Random.DefaultPrng", "random.Random", "std.core.random" },
     .{ "std.Thread.sleep", "thread.sleep", "std.thread" }, .{ "std.Thread", "thread.Thread(void)", "std.thread" },
     .{ "std.atomic.Value", "atomic.Atomic", "std.core.atomic" }
 };
@@ -64,12 +72,15 @@ pub fn name_at(a: mem.Allocator, text: []const u8) ?[3][]const u8 {
     return null;
 }
 
-/// std.math、std.fmt 这样的路径在这里是哪个模块（多半在 std.core 底下）；没有是 null
+/// std.math、std.process 这样的路径在这里是哪个模块（多半在 std.core 底下）；没有是 null
 pub fn std_module(c: *Checker, path: []const u8) ?[]const u8 {
     if (c.w.prog.std_has(path)) return path;
     if (path.count(".") != 1) return null;
-    const deeper = fmt.alloc_print(c.al(), $"std.core.{path["std.".len..]}");
-    return if (c.w.prog.std_has(deeper)) deeper else null;
+    for pkg in [_][]const u8{ "core", "io", "diag", "core.text" } { // std.math、std.process、std.log、std.ascii
+        const deeper = fmt.alloc_print(c.al(), $"std.{pkg}.{path["std.".len..]}");
+        if (c.w.prog.std_has(deeper)) return deeper;
+    }
+    return null;
 }
 
 /// 顶层的 const Allocator = std.mem.Allocator;、const mem = std.mem;：给标准库里的名字、模块起的别名，这里是 import。
@@ -206,6 +217,20 @@ const calls = [_]Call{
     .{ .name = "math.powi", .args = 3, .write = "#pow($1, $2)" },
     .{ .name = "math.clamp", .args = 3, .write = "num.clamp($0, $1, $2)" },
     .{ .name = "fmt.parseUnsigned", .args = 3, .write = "fmt.parse_int($0, $1, $2)" },
+    .{ .name = "json.stringify", .args = 3, .write = "json.write($2, $0)" }, // 值、选项、写到哪
+    .{ .name = "json.stringifyAlloc", .args = 3, .write = "json.pretty($0, $1)" },
+    .{ .name = "json.parseFromSlice", .args = 4, .write = "json.parse($0, $1, $2)" },
+    .{ .name = "json.parseFromSliceLeaky", .args = 4, .write = "json.parse($0, $1, $2)" },
+    .{ .name = "meta.stringToEnum", .args = 2, .write = "fmt.parse_enum($0, $1)" },
+    .{ .name = "meta.fields", .args = 1, .write = "#fields($0)" },
+    .{
+        .name = "meta.fieldNames",
+        .args = 1,
+        .write = "",
+        .how = "the names come from '#fields(T)': 'for f in #fields(T) { … f.name … }'"
+    },
+    .{ .name = "hash.Wyhash.hash", .args = 2, .write = "hash.rapidhash($1, $0)" },
+    .{ .name = "hash.Crc32.hash", .args = 1, .write = "hash.crc32($0)" },
     .{ .name = "process.argsAlloc", .args = 1, .write = "process.args($0)" },
     .{ .name = "process.getEnvVarOwned", .args = 2, .write = "process.env_var($0, $1)" },
     .{ .name = "fs.cwd().readFileAlloc", .args = 3, .write = "io.read_file(io.blocking(), $0, $1)" },
@@ -270,6 +295,9 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
             new = new.replace(al, " == ", " != ");
         }
         const dot = name.last_index_of(".").!;
+        // 个数和 Zig 的对不上、别的语言共用的那张表里有话的（JS、Python 的 json.stringify(a, x)）：不是它，交给那边
+        if (new.len == 0 and c.args.len != x.args and x.how.len == 0
+            and spelling.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]) != null) return false;
         const known = spelling.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]); // 别的语言共用的那张表里有话的照它说
         const how = if (x.how.len != 0) x.how else if (known) |w| w.how
             else fmt.alloc_print(

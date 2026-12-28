@@ -975,6 +975,11 @@ pub const Program = struct {
         return self.std_root.len > 0 and io.path.inside(dir, self.std_root) and dir.len > self.std_root.len;
     }
 
+    /// 标准库里没有 std.x 时说它在哪、最像哪个（path 是一段段的名字）
+    pub fn std_hint(self: *Program, path: []const []const u8) []const u8 {
+        return std_package_hint(self, path).how;
+    }
+
     /// 标准库里有没有叫这个的模块（std.core.math）；报错时猜人想写哪个用
     pub fn std_has(self: *Program, name: []const u8) bool {
         const rest = name.strip_prefix("std.") ?? return false; // 只写了 std 的（正打着 std.）不是模块

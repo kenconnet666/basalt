@@ -282,6 +282,11 @@ pub const Parser = struct {
         return if (self.pos + n < self.t.len) self.kind_at(self.pos + n) else .eof;
     }
 
+    // 跳到第 i 个记号；过了末尾的（括号没合上，跳到配它的那个后面）停在文件末尾
+    pub fn go(self: *Parser, i: usize) void {
+        self.pos = #min(i, self.t.len - 1);
+    }
+
     // 第 i 个记号是什么；过了末尾（往后看的、括号没配上的）当是文件末尾
     pub fn kind_at(self: *const Parser, i: usize) Tok {
         return if (i < self.t.len) self.t[i].kind else .eof;
@@ -290,7 +295,7 @@ pub const Parser = struct {
     pub fn text(self: *const Parser, i: usize) []const u8 {
         const t = self.t[i];
         if (t.begin == t.end and t.kind != .eof) return tok_text(t.kind); // 补进去的括号
-        return self.src[t.begin..t.end];
+        return self.cut(t.begin, t.end);
     }
 
     pub fn cur_text(self: *const Parser) []const u8 {
@@ -306,9 +311,14 @@ pub const Parser = struct {
         return self.span_of(self.pos);
     }
 
+    // 原文的 [begin, end)；倒着的（正写到一半：区间还没写上界）是空的
+    pub fn cut(self: *const Parser, begin: usize, end: usize) []const u8 {
+        return if (begin < end) self.src[begin..end] else "";
+    }
+
     // 记号 [from, to) 的文字；一个也没有（正写到一半：? 前后空着）是空的
     pub fn text_of(self: *const Parser, from: usize, to: usize) []const u8 {
-        return if (from < to) self.src[self.t[from].begin..self.t[to - 1].end] else "";
+        return if (from < to) self.cut(self.t[from].begin, self.t[to - 1].end) else "";
     }
 
     // 从记号 start 到刚吃掉的那个记号
@@ -653,7 +663,7 @@ pub const Parser = struct {
                 _ = self.advance();
             }
             const sp = self.since(start);
-            var at = Attr{ .name = self.src[sp.begin + 1 .. sp.end], .span = sp };
+            var at = Attr{ .name = self.cut(sp.begin + 1, sp.end), .span = sp };
             if (self.cur() == .l_paren and !self.newline_before()) at.args = self.args();
             for x in at.args {
                 if (x.data != .enum_lit) continue;
@@ -701,7 +711,16 @@ pub const Parser = struct {
         foreign_export(self);
         const is_pub = self.accept(.kw_pub);
         foreign_modifiers(self, false); // pub static const …
-        if (preprocessor(self)) return null;
+        if (preprocessor(self) or oo_decl(self)) return null; // #define、template <typename T>、record Point(int x)
+        if (self.peek(1) == .identifier and self.peek(2) == .eq and self.cur_text() in .{
+            "auto", "let", "val", "final"
+        }) {
+            self.remark(
+                self.cur_span(), "a name is declared with 'const NAME = …' ('var' when it changes)",
+                self.written(self.cur_span(), "const")
+            );
+            self.t[self.pos].kind = .kw_const;
+        }
         if (named_type(self, start, is_pub, at)) |d| return d;
         if (c_typedef(self) or c_function(self) or c_decl(self, start) != null) return null; // int add(int a, int b) {
         // type Id = i32;：别名就是常量
@@ -998,14 +1017,14 @@ pub const Parser = struct {
                 const from = self.cur_span();
                 const late = self.attrs();
                 const all = self.span_of(start).to(self.span_of(self.pos - 1));
-                const text = self.src[from.begin..all.end];
+                const text = self.cut(from.begin, all.end);
                 self.remark(
                     from,
                     fmt.alloc_print(
                         self.diags.a,
-                        $"'{self.src[from.begin..from.end]}(…)' goes in front of the declaration: '{self.src[from.begin..from.end]}(…) const Name = struct {{ … }};'"
+                        $"'{self.cut(from.begin, from.end)}(…)' goes in front of the declaration: '{self.cut(from.begin, from.end)}(…) const Name = struct {{ … }};'"
                     ),
-                    self.written(all, fmt.alloc_print(self.a, $"{text} {self.src[all.begin..from.begin].trim()}"))
+                    self.written(all, fmt.alloc_print(self.a, $"{text} {self.cut(all.begin, from.begin).trim()}"))
                 );
                 var both = List(Attr).init(self.a);
                 both.append_slice(at);
@@ -1022,7 +1041,7 @@ pub const Parser = struct {
 
     // Rust 的 [false; 8]：每个元素都一样的数组，照 #splat 接着解析。套着的合成一条改法；const / var 没写类型的，长度和元素的类型写出来
     fn repeated(self: *Parser, whole: Span, elem: *Node, count: *Node) *Node {
-        const text: Fn(*const Node) []const u8 = |n| => self.src[n.span.begin..n.span.end];
+        const text: Fn(*const Node) []const u8 = |n| => self.cut(n.span.begin, n.span.end);
         const kind: []const u8 = switch (elem.data) {
             .bool_lit => "bool", .float_lit => "f64", .string_lit => "[]const u8", .char_lit => "u8", else => "i32",
         };
@@ -1285,7 +1304,7 @@ pub const Parser = struct {
             if (self.expect(.semicolon)) {
                 var fix: ?Fix = null;
                 if (f.ret) |ret| {
-                    const body = self.src[arrow.end..end.end];
+                    const body = self.cut(arrow.end, end.end);
                     const prefix = if (ret.data == .ident and ret.data.ident == "void") "{ " else "{ return ";
                     const text = fmt.alloc_print(self.diags.a, $"{prefix}{body.trim_start()} }}");
                     fix = .{
@@ -1412,7 +1431,7 @@ pub const Parser = struct {
         self.stmt_from = start;
         defer self.stmt_from = outer;
         if (foreign_stmt(self, start)) |x| return x;
-        if (c_decl(self, start) ?? go_error(self, start)) |x| return x; // int *p = &x;、x, err := f()
+        if (oo_stmt(self, start) ?? c_decl(self, start) ?? go_error(self, start)) |x| return x; // std::vector<int> v;、int *p = &x;、x, err := f()
         if (self.cur() == .kw_return) if (go_return(self, start)) |x| return x; // return x, nil
         switch (self.cur()) {
             .kw_const, .kw_var => return self.var_decl(start, false, &.{}, false),
@@ -1479,7 +1498,7 @@ pub const Parser = struct {
         }
         if (self.cur() == .kw_fn and self.peek(1) == .identifier) { // 函数里面声明函数：整个读过去，说放哪
             const at = self.span_of(self.pos + 1);
-            const name = self.src[at.begin..at.end];
+            const name = self.cut(at.begin, at.end);
             _ = self.fn_decl(start, false, &.{});
             self.remark(
                 at,
@@ -1619,7 +1638,7 @@ pub const Parser = struct {
                 const here = if (word == .kw_and) "and" else if (word == .kw_or) "or" else "??";
                 self.remark(
                     op_span,
-                    fmt.alloc_print(self.a, $"'{self.src[op_span.begin..op_span.end]}' is written '{here}' here"),
+                    fmt.alloc_print(self.a, $"'{self.cut(op_span.begin, op_span.end)}' is written '{here}' here"),
                     self.written(op_span, here)
                 );
                 const rhs = if (word == .question2 and self.cur() == .l_brace) self.block()
@@ -1727,7 +1746,7 @@ pub const Parser = struct {
                 }
                 if (list_in_brackets(self)) |close| { // [1, 2, 3]（别的语言的数组）：报一条、带改法，照 .{ 1, 2, 3 } 接着解析
                     const whole = self.cur_span().to(self.span_of(close));
-                    const inner = self.src[self.cur_span().end..self.t[close].begin];
+                    const inner = self.cut(self.cur_span().end, self.t[close].begin);
                     // 元素都是同一种字面量的，改法带上类型（[_]i32{ … }）；别的写 .{ … }
                     var first = same_kind(null, self.peek(1));
                     var i = self.pos + 1;
@@ -2013,8 +2032,8 @@ pub const Parser = struct {
                     const whole = self.since(start);
                     if (is_literal(len) or len.data == .anon_init or self.repeat.at == len.span.begin)
                         return self.repeated(whole, len, count); // 当值用的 [0; 3]
-                    const elem_text = self.src[len.span.begin..len.span.end];
-                    const count_text = self.src[count.span.begin..count.span.end];
+                    const elem_text = self.cut(len.span.begin, len.span.end);
+                    const count_text = self.cut(count.span.begin, count.span.end);
                     self.remark(
                         whole,
                         "an array type is written '[3]T': the length in the brackets, the element type after",
@@ -2203,7 +2222,7 @@ pub const Parser = struct {
                     // f(x)?（Rust）：报一条、带改法，照 try f(x) 接着解析（后面用到这个值时类型是对的）
                     if (self.in_type or !passes_up(self)) return e;
                     var fix = self.written(
-                        from.to(self.cur_span()), fmt.alloc_print(self.a, $"try {self.src[from.begin..from.end]}")
+                        from.to(self.cur_span()), fmt.alloc_print(self.a, $"try {self.cut(from.begin, from.end)}")
                     );
                     fix.title = "write 'try' in front";
                     self.remark(
@@ -2350,7 +2369,7 @@ pub const Parser = struct {
         const cond = self.expr(no_init);
         if (!self.silenced) {
             const span = self.since(start);
-            const text = fmt.alloc_print(self.diags.a, $"({self.src[span.begin..span.end]})");
+            const text = fmt.alloc_print(self.diags.a, $"({self.cut(span.begin, span.end)})");
             self.remark(
                 span, "enclose the condition in parentheses",
                 .{ .title = "add parentheses around the condition", .begin = span.begin, .end = span.end, .text }
@@ -2553,12 +2572,12 @@ pub const Parser = struct {
         const inclusive = takes_end and hi != null;
         // 照记号取：套着括号的（0..(n - 1)）节点的位置不带括号
         const whole = Span{ .begin = self.t[from].begin, .end = self.t[self.pos - 1].end };
-        const hi_text = if (hi != null) self.src[self.t[to].begin..whole.end] else "";
+        const hi_text = if (hi != null) self.cut(self.t[to].begin, whole.end) else "";
         const close = if (inclusive) "]" else ")";
         self.remark(
             dots, "write the range with brackets: '[lo..hi)' leaves hi out, '[lo..hi]' takes it, '[lo..)' has no end",
             self.written(
-                whole, fmt.alloc_print(self.a, $"[{self.src[whole.begin..dots.begin].trim()}..{hi_text}{close}")
+                whole, fmt.alloc_print(self.a, $"[{self.cut(whole.begin, dots.begin).trim()}..{hi_text}{close}")
             )
         );
         return self.make(whole, .{ .range = .{ .lo, .hi, .open_left = false, .inclusive } });
@@ -2594,9 +2613,9 @@ pub const Parser = struct {
         const at = self.cur_span();
         _ = self.advance();
         const hi = self.expr(0);
-        const lo_text = self.src[item.span.begin..item.span.end];
+        const lo_text = self.cut(item.span.begin, item.span.end);
         const close = if (k == .dot2) ")" else "]";
-        const text = fmt.alloc_print(self.a, $"in [{lo_text}..{self.src[hi.span.begin..hi.span.end]}{close}");
+        const text = fmt.alloc_print(self.a, $"in [{lo_text}..{self.cut(hi.span.begin, hi.span.end)}{close}");
         self.remark(
             at, if (k == .dot2) "a range in a switch prong is 'in [lo..hi)', or 'in [lo..hi]' to take hi too"
                 else "write a closed interval as 'in [lo..hi]'",
@@ -2627,9 +2646,9 @@ pub const Parser = struct {
                     self.written(whole, fmt.alloc_print(self.a, $"{self.text(it.name)} in {items}"))
                 );
                 caps.push(.{ .name = self.text(it.name), .span = self.span_of(it.name) });
-                self.pos = it.sep + 1;
+                self.go(it.sep + 1);
                 operands.push(self.loop_range(0));
-                self.pos = it.close + 1;
+                self.go(it.close + 1);
                 return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), false);
             }
             // for (i, x) in xs.enumerate()（Rust、Python 的写法）：下标是并排的第二个序列
@@ -2650,7 +2669,7 @@ pub const Parser = struct {
                 );
                 // 去掉括号接着读：是映射还是别的、该怎么拆，检查时知道类型再说（for_loops.captures_mismatch）
                 const whole = Span{ .begin = self.t[self.pos].begin, .end = self.t[self.pos + 4].end };
-                const names = self.src[self.t[self.pos + 1].begin..self.t[self.pos + 3].end];
+                const names = self.cut(self.t[self.pos + 1].begin, self.t[self.pos + 3].end);
                 // for (y, x) in [(1, 2), (2, 3)]：一项自己就是一对，拆开它
                 if (self.peek(6) == .l_bracket and self.peek(7) in .{ Tok.l_paren, Tok.l_bracket }) self.error_with(
                     whole,
@@ -2673,7 +2692,7 @@ pub const Parser = struct {
                     operands.push(self.loop_range(0));
                 }
                 self.silenced = old;
-                self.pos = z.bar + 1;
+                self.go(z.bar + 1);
                 while (self.cur() != .pipe) {
                     var cap = Capture{};
                     self.capture_item(&cap);
@@ -2694,8 +2713,8 @@ pub const Parser = struct {
                     "write 'for item in items { ... }' or 'for i in [lo..hi) { ... }'; a loop that counts another way is a 'while'"
                 );
             const whole = self.cur_span().to(self.span_of(c.close));
-            const lo_text = self.src[self.span_of(c.lo).begin..self.span_of(c.lo_end - 1).end];
-            const hi_text = self.src[self.span_of(c.hi).begin..self.span_of(c.hi_end - 1).end];
+            const lo_text = self.cut(self.span_of(c.lo).begin, self.span_of(c.lo_end - 1).end);
+            const hi_text = self.cut(self.span_of(c.hi).begin, self.span_of(c.hi_end - 1).end);
             const close = if (c.inclusive) "]" else ")";
             // hi 是名字、数、取字段时循环里多半不变，改法直接给；别的（调函数……）每圈都重算，换成区间只算一次，不带改法
             const fix: ?Fix = if (c.steady)
@@ -2706,7 +2725,7 @@ pub const Parser = struct {
             const lo = self.expr(0);
             self.pos = c.hi;
             const hi = self.expr(0);
-            self.pos = c.close + 1;
+            self.go(c.close + 1);
             caps.push(.{ .name = self.text(c.name), .span = self.span_of(c.name), .quiet = !c.steady });
             operands.push(
                 self.make(lo.span.to(hi.span), .{ .range = .{
@@ -2749,17 +2768,17 @@ pub const Parser = struct {
                 self.capture_item(&cap);
                 caps.push(cap);
                 more_names = fmt.alloc_print(
-                    self.a, $"{more_names}, {self.src[self.span_of(at).begin..self.span_of(self.pos - 1).end]}"
+                    self.a, $"{more_names}, {self.cut(self.span_of(at).begin, self.span_of(self.pos - 1).end)}"
                 );
                 _ = self.advance(); // in
             }
             if (more_names.len != 0) {
                 const whole = self.span_of(head).to(self.span_of(self.pos - 1));
-                const first = self.src[self.span_of(head).begin..self.span_of(names - 1).end];
+                const first = self.cut(self.span_of(head).begin, self.span_of(names - 1).end);
                 var texts: []const u8 = "";
                 for x, i in operands.items, [0..) {
                     texts = fmt.alloc_print(
-                        self.a, $"{texts}{if (i != 0) ", " else ""}{self.src[x.span.begin..x.span.end]}"
+                        self.a, $"{texts}{if (i != 0) ", " else ""}{self.cut(x.span.begin, x.span.end)}"
                     );
                 }
                 self.remark(
@@ -2779,7 +2798,7 @@ pub const Parser = struct {
         const one = self.stmt() ?? return null;
         if (self.silenced or self.diags.list.items.len != before) return null; // 这句自己有错：先说那个
         const at = self.since(from);
-        const text = self.src[at.begin..at.end];
+        const text = self.cut(at.begin, at.end);
         self.remark(
             .{ .begin = at.begin, .end = self.t[from].end }, "the body of a 'for' is in braces: 'for x in xs { … }'",
             .{ .title = "put braces around it", .begin = at.begin, .end = at.end,
@@ -3006,7 +3025,7 @@ pub const Parser = struct {
                 while (self.accept(.comma) and self.cur() != .r_paren) all.push(.{ .value = self.expr(0) });
                 _ = self.expect(.r_paren);
                 const whole = self.since(start);
-                const inside = self.src[whole.begin + 1 .. whole.end - 1].trim();
+                const inside = self.cut(whole.begin + 1, whole.end - 1).trim();
                 self.remark(
                     whole, "a tuple is written '.{ a, b }' here (parentheses only group)",
                     self.written(whole, fmt.alloc_print(self.a, $".{{ {inside} }}"))
@@ -3035,7 +3054,7 @@ pub const Parser = struct {
                     const whole = self.since(start);
                     self.remark(
                         whole, "a variant with a payload is written '.{ .NAME = PAYLOAD }'",
-                        self.written(whole, fmt.alloc_print(self.a, $".{{ .{name} = .{self.src[from..whole.end]} }}"))
+                        self.written(whole, fmt.alloc_print(self.a, $".{{ .{name} = .{self.cut(from, whole.end)} }}"))
                     );
                     const items = mem.alloc(self.a, InitItem, 1);
                     items[0] = .{ .name, .name_span = ns, .value = inside };
@@ -3300,7 +3319,7 @@ pub const Parser = struct {
         if (opened and kind == .struct_ and !packed and self.types_only()) { // struct { i32, bool }（Zig、Rust 的 struct P(i32, bool)）
             const from = self.cur_span().begin;
             const its = self.init_items();
-            const inner = self.src[from..self.span_of(self.pos - 1).begin].trim_end(); // init_items 连 } 一起吃掉了
+            const inner = self.cut(from, self.span_of(self.pos - 1).begin).trim_end(); // init_items 连 } 一起吃掉了
             const whole = self.since(start);
             self.remark(
                 whole, "a tuple's type is written '.{ A, B }'",
@@ -3318,10 +3337,19 @@ pub const Parser = struct {
                 self.error_at(self.cur_span(), "'test' declarations go at the top level of a file");
                 _ = self.advance();
             }
+            if (access_section(self)) continue; // public:（C++）
             foreign_modifiers(self, true);
             const is_pub = self.accept(.kw_pub);
             foreign_modifiers(self, true);
-            if (kind == .struct_ and c_field(self)) continue; // char name[16];
+            if (kind == .struct_ and !self.silenced and c_field(self)) continue; // char name[16];
+            if (self.peek(1) == .identifier and self.peek(2) == .l_paren
+                    and self.cur() == .identifier and self.cur_text() in .{ "func", "fun", "function", "def" }) {
+                self.remark(
+                    self.cur_span(), "a function is declared with 'fn': 'fn name(a: i32) i32 { … }'",
+                    self.written(self.cur_span(), "fn")
+                );
+                self.t[self.pos].kind = .kw_fn;
+            }
             // error: []const u8、enum { defer, other }：成员的位置上，后面跟着冒号（枚举、联合还有逗号、等号）的关键字是名字
             const after = self.peek(1);
             if (self.cur() != .kw_self_type and #tag_name(self.cur()).starts_with("kw_")
@@ -3439,7 +3467,7 @@ pub const Parser = struct {
         const variant = call.callee.data.enum_lit;
         const inner = call.args[0];
         if (is_literal(inner)) {
-            const value = self.src[inner.span.begin..inner.span.end];
+            const value = self.cut(inner.span.begin, inner.span.end);
             const text = fmt.alloc_print(self.a, $".{variant} => |v| where (v == {value})");
             self.remark(
                 pr.items[0].span,
@@ -3486,7 +3514,7 @@ pub const Parser = struct {
         _ = self.advance();
         const cond = self.expr(0);
         if (self.cur() != .fat_arrow or self.silenced) return;
-        const raw = self.src[cond.span.begin..cond.span.end];
+        const raw = self.cut(cond.span.begin, cond.span.end);
         const text = if (raw.starts_with("(") and raw.ends_with(")")) fmt.alloc_print(self.a, $"=> where {raw}")
             else fmt.alloc_print(self.a, $"=> where ({raw})");
         self.remark(
@@ -3529,7 +3557,7 @@ pub const Parser = struct {
                     "prongs aren't written 'inline': inside one, the value switched on is still there, look at it again",
                     self.written(
                         self.cur_span().to(self.span_of(self.pos + 1)),
-                        self.src[self.t[self.pos + 1].begin..self.t[self.pos + 1].end]
+                        self.cut(self.t[self.pos + 1].begin, self.t[self.pos + 1].end)
                     )
                 );
                 _ = self.advance();

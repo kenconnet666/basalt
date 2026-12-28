@@ -30,6 +30,7 @@ pub fn builtin(word: []const u8) ?Builtin {
     return switch (word) {
         "@as", "@intCast", "@floatCast", "@floatFromInt", "@intFromFloat", "@ptrCast", "@alignCast", "@enumFromInt",
         "@intFromEnum", "@intFromBool", "@truncate", "@bitCast", "@ptrFromInt" => .{ .said = "", .cast = true },
+        "@typeInfo" => .{ .said = "asked a piece at a time: '#type_kind(T)', '#fields(T)', '#elem(T)', '#params(F)'" },
         "@memcpy" => .{ .said = "'mem.copy(to, from)'", .ours = "mem.copy" },
         "@memmove" => .{ .said = "'mem.copy(to, from)'", .ours = "mem.copy" },
         "@memset" => .{ .said = "'xs.fill(value)'", .write = "$r0.fill($1)" },

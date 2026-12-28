@@ -604,6 +604,8 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `const Allocator = std.mem.Allocator;` → `import`、`for (xs, 0..) |x, i|`、格式串加元组、`match`、`println!` 这些各有改法；
   标准库的名字和函数在 `front/sema/from_zig.bsl`，内建在 `syntax/zig.bsl`，十二个程序改之前、改之后的样子在 `driver/commands/foreign/`。
   C 的声明、函数头、`typedef`、`#define`、`(double)x`、`do … while`，Go 的 `for`、`(T, error)`、`if err != nil` 在 `syntax/foreign_c.bsl`；
+  C++、Java、C#、Swift、Kotlin 的（2026-12-28）——`std::vector<int> v = {1, 2};`、`Map<String, Integer> m = new HashMap<>();`、`int[] xs = new int[10];`、
+  `std::cout << …`、`record Point(int x)`、`guard let`、`when`——在 `syntax/foreign_oo.bsl`，整句换成这里的写法；
   `printf`、`fmt.Println`、`console.log` 这一族在 `front/sema/foreign_calls.bsl`，都换成一个插值串。整数变窄（`as i32`）只当猜的。
   代码里的制表符一个文件只说一次，改法一次换完，`basalt fmt` 直接认。
   一条诊断上有几条改法时它们是几种里挑一种，`basalt fix --guesses` 只套排在前面的那条（以前都套、撞在同一处）。

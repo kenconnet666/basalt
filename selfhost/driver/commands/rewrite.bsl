@@ -159,9 +159,10 @@ fn apply_fixes(al: mem.Allocator, got: *Fixes, check: bool, done: *RawList(Fixed
     var applied: usize = 0;
     var blk = io.blocking();
     for *f in got.files.items {
-        // 按位置排、同样的只留一处；和前一处重叠的不改
+        // 按位置排、同样的只留一处；和前一处重叠的不改。从同一处开始的，长的先来：外面整句换掉的（String s → var s: String）
+        // 比里面一个词的（String → []const u8）要紧，词的那条下一遍再说
         f.edits.items.sort_by(|x, y| => x.begin < y.begin
-            or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
+            or (x.begin == y.begin and (x.end > y.end or (x.end == y.end and mem.less(x.text, y.text)))));
         var keep = List(FileEdit).init(al);
         defer keep.deinit();
         for e in f.edits.items {
@@ -2549,4 +2550,29 @@ test "basalt fix：两条改法挨着的（外面整句换成 put、里头 len �
     ;
     const got = try run_fix(a, arena.allocator(), before, true);
     try #expect(got.contains("    left.put(a, 1, needs.len());\n"));
+}
+
+test "basalt fix：照 Java 写的几句声明，换成这里的写法以后能编" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\import std.core.mem;
+        \\import std.core.collections.{List, HashMap};
+        \\
+        \\pub fn total(a: mem.Allocator) i32 {
+        \\    List<Integer> xs = new ArrayList<>();
+        \\    xs.push(3);
+        \\    final int k = 3;
+        \\    int[] ys = {1, 2};
+        \\    String s = "x";
+        \\    io.println(s);
+        \\    return k + ys[0] + xs.items[0];
+        \\}
+        \\
+    ;
+    const got = try run_fix(a, arena.allocator(), before, false);
+    try #expect(got.contains("    var xs = List(i32).init(a);\n") and got.contains("    const k: i32 = 3;\n"));
+    try #expect(got.contains("ys = [_]i32{ 1, 2 };\n") and got.contains("s: []const u8 = \"x\";\n"));
 }

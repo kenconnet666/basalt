@@ -19,6 +19,8 @@ test const pieces =
     \\const var fn pub if else for while switch return break continue defer errdefer try catch comptime inline struct enum union interface error
     \\import test extern export type opaque and or not in is as where undefined null true Self self u32 []const u8 anyopaque Fn( test "t" { fuzz
     \\#define #include typedef int char func let mut def class public static void new function async await match impl use package std. // //* *// \\
+    \\template <typename std::vector<int> std::cout << std::endl List<String> Map<K, V>> record P( data extension guard let when ( synchronized (
+    \\public: virtual func fun final mutating instanceof :: 0..< $0 \\( val auto new
     \\void { fn f() void { const x = if (a) else for i in [0.. switch (x) { .a => struct { a: u32, enum { a, b } import std.core.{ pub fn f(
 ;
 

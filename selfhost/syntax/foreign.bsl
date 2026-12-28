@@ -72,6 +72,12 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         return "'::' is written '.' here ('Color.red', 'io.println')";
     if (k == .kw_if and what == "';'" and !p.newline_before())
         return "a conditional value puts the condition first: 'if (cond) a else b'";
+    if (k == .lt and p.pos > 0 and p.kind_at(p.pos - 1) == .dot2 and p.glued(p.pos - 1)) // 0..<10（Swift、Kotlin）
+        return "a range that leaves its end out closes with ')': 'for i in [0..10)'";
+    if (k == .colon and what == "']'") // [String: Int]（Swift）
+        return "a map's type is 'HashMap([]const u8, i32)' (import std.core.collections.{HashMap})";
+    if (k == .identifier and what == "';'" and p.cur_text() == "instanceof")
+        return "a value's type is known when compiling; which variant a union holds is asked with 'is': 'x is .dog'";
     if (k == .dot2 and what == "';'") // const r = 0..3;
         return "a range isn't a value: write it where it's used, 'for i in [0..3)' or 'xs[0..3]' (to keep one, keep its two ends)";
     if (typeless_var(p, what)) return "the type follows a colon: 'var NAME: TYPE = …'";
@@ -94,7 +100,7 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
     if (k == .fat_arrow and bare_lambda(p) != p.pos)
         return "a lambda's parameters go between bars: '|x| => x + 1'";
     if (assign_in_condition(p, what)) return "'=' assigns: to compare write '==' (a condition can't assign)";
-    if (what.starts_with("a field") and k == .identifier) { // 类型体里
+    if ((what.starts_with("a field") or what.starts_with("a method, 'use'")) and k == .identifier) { // 类型体里
         const word = p.cur_text();
         if (word == "constructor" or word == "__init__" or word == "destructor")
             return "there's no constructor: a value is made with 'T{ .field = … }', or by a function of the type that returns one ('pub fn init(x: i32) Self { return .{ .x = x }; }')";
@@ -262,7 +268,7 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
     if (p.cur() == .lt and what != "'('" and angle_close(p) != 0) {
         // List<i32>、Map<K, List<V>>：尖括号都换成圆括号（里面只有类型的记号）
         const close = angle_close(p);
-        const text = mem.dupe(p.a, u8, p.src[p.cur_span().begin..p.t[close].end]);
+        const text = mem.dupe(p.a, u8, p.cut(p.cur_span().begin, p.t[close].end));
         for *ch in text {
             if (ch.* == '<') ch.* = '(';
             if (ch.* == '>') ch.* = ')';
@@ -272,8 +278,8 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
     if (p.cur() == .fat_arrow and bare_lambda(p) != p.pos) {
         // x => …、(x, y) => …：参数放进两条竖线里
         const from = bare_lambda(p);
-        const inner = if (p.kind_at(from) == .l_paren) p.src[p.t[from].end..before.begin]
-            else p.src[p.t[from].begin..before.end];
+        const inner = if (p.kind_at(from) == .l_paren) p.cut(p.t[from].end, before.begin)
+            else p.cut(p.t[from].begin, before.end);
         return p.written(
             p.span_of(from).to(p.span_of(p.pos - 1)), fmt.alloc_print(p.a, $"|{inner}|")
         );
@@ -434,17 +440,30 @@ pub fn brace_after_group(p: *const Parser, i: usize) bool {
 pub fn foreign_modifiers(p: *Parser, in_type: bool) void {
     while (p.cur() == .identifier) {
         const next = p.peek(1);
-        if (next != .kw_fn and next != .kw_const and next != .kw_var and next != .kw_pub and next != .identifier)
-            return;
         const word = p.cur_text();
+        if (next not in .{ .kw_fn, .kw_const, .kw_var, .kw_pub, .identifier }
+                and !(next == .tilde and word == "virtual"))
+            return;
         if (word == "public") {
             p.remark(p.cur_span(), "'public' is written 'pub' here", p.written(p.cur_span(), "pub"));
             p.t[p.pos].kind = .kw_pub;
             return;
         }
-        if (word != "private" and word != "static" and word != "internal" and word != "async") return;
+        if (word == "virtual" or word == "abstract") { // virtual double area() const = 0;：整个成员就这一句
+            p.error_at(
+                p.cur_span(),
+                "what several types share is an interface: 'const Shape = interface { fn area(self: *const Self) f64; };'"
+            );
+            return;
+        }
+        const changes = in_type and word in .{ "final", "readonly", "mutating", "override", "protected" };
+        if (word != "private" and word != "static" and word != "internal" and word != "async" and !changes) return;
         const why = if (word == "async")
             "a function just runs and its caller waits (to run things side by side, start threads: std.thread)"
+            else if (word == "mutating") "a method that changes the value takes a pointer to it, 'self: *Self'"
+            else if (word == "override") "a method an interface asks for is just written, with the same name and types"
+            else if (word == "final" or word == "readonly")
+            "a field changes when the whole value can (a 'const' written in a type belongs to the type)"
             else if (in_type and word == "static")
             "a function in a type that takes no 'self' is called on the type, and a 'const' or 'var' in it belongs to the type"
             else "a declaration without 'pub' is private to its file";
@@ -483,7 +502,7 @@ pub fn preprocessor(p: *Parser) bool {
     const fix: ?Fix = if (new) |x| if (x.len != 0) p.written(whole, x)
         else Fix{ .title = "remove it", .begin = whole.begin, .end = whole.end, .text = "" } else null;
     p.error_with(p.cur_span(), msg, fix);
-    p.pos = end;
+    p.go(end);
     p.mend();
     p.silenced = false;
     return true;
@@ -515,7 +534,7 @@ pub fn named_type(p: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
     var fix: ?Fix = null;
     if (p.kind_at(close) == .r_brace and open == p.pos + 2) { // 带着继承子句的不给改法：去掉它不是一回事
         const last = if (p.kind_at(close + 1) == .semicolon) close + 1 else close; // C 的 struct P { … };
-        const body = p.src[p.t[open].begin..p.t[close].end];
+        const body = p.cut(p.t[open].begin, p.t[close].end);
         fix = .{
             .title = fmt.alloc_print(p.a, $"write 'const {name} = {word} {{ … }};'"),
             .begin = head.begin,
@@ -594,7 +613,7 @@ pub fn angle_arguments(p: *Parser, start: usize, t: *Node) *Node {
     const fails = name in .{ "Result", "Expected" };
     const later = name in .{ "Promise", "Future", "Task" };
     if (maybe or fails or later) {
-        const first = p.src[p.cur_span().end..p.t[first_end(p, close)].begin]; // Result<T, E> 只要 T
+        const first = p.cut(p.cur_span().end, p.t[first_end(p, close)].begin); // Result<T, E> 只要 T
         p.remark(
             .{ .begin = p.t[start].begin, .end },
             if (maybe) "a value that may be missing has the type '?T' ('null' when there is none)"
@@ -615,7 +634,7 @@ pub fn angle_arguments(p: *Parser, start: usize, t: *Node) *Node {
         args.push(p.declared_type());
         if (!p.accept(.comma)) break;
     }
-    p.pos = close;
+    p.go(close);
     if (half) {
         p.t[close].kind = .gt;
         p.t[close].begin += 1;
@@ -712,7 +731,7 @@ pub fn zig_import(p: *Parser, start: usize, name: []const u8) ?*Node {
     _ = p.accept(.semicolon);
     const whole = p.since(start);
     const path = if (from < p.pos and p.kind_at(from) == .string_lit) p.text(from).trim_chars("\"") else "";
-    const rest = p.src[p.t[#min(from + 2, p.pos)].begin..whole.end].trim_end().strip_suffix(";") ?? ""; // .Point
+    const rest = p.cut(p.t[#min(from + 2, p.pos)].begin, whole.end).trim_end().strip_suffix(";") ?? ""; // .Point
     const file = path.strip_suffix(".zig") ?? "";
     var new = "";
     if (file.len != 0 and !file.contains("..")) {
@@ -999,7 +1018,7 @@ pub fn receiver(p: *Parser, param: *Param) bool {
         "the receiver has its type written out: 'self: Self' (a copy), 'self: *const Self', or 'self: *Self' to change it",
         p.written(whole, fmt.alloc_print(p.a, $"self: {ty}"))
     );
-    p.pos = i;
+    p.go(i);
     param.name = p.expect_ident(&param.span);
     const me = p.make(param.span, .self_type);
     param.ty = if (by_pointer) p.make(whole, .{ .ptr_type = .{ .elem = me, .is_const = !mutable, .many = false } })
@@ -1035,8 +1054,8 @@ pub fn foreign_suffix(p: *Parser, start: usize, t0: *Node) *Node {
             return t;
         }
         const whole = p.since(start);
-        const elem = p.src[ix.base.span.begin..ix.base.span.end];
-        const len = p.src[ix.index.span.begin..ix.index.span.end];
+        const elem = p.cut(ix.base.span.begin, ix.base.span.end);
+        const len = p.cut(ix.index.span.begin, ix.index.span.end);
         p.remark(
             whole,
             "an array type has its length in front: '[5]i32'",
@@ -1047,7 +1066,7 @@ pub fn foreign_suffix(p: *Parser, start: usize, t0: *Node) *Node {
     while (!p.newline_before()) {
         const k = p.cur();
         const before = p.since(start);
-        const text = p.src[before.begin..before.end];
+        const text = p.cut(before.begin, before.end);
         if (k == .star) {
             const whole = before.to(p.cur_span());
             // void*：不知道指着什么的指针是 *anyopaque
@@ -1230,7 +1249,7 @@ pub fn foreign_stmt(p: *Parser, start: usize) ?*Node {
             close += 1;
         }
         const here = if (word == "unless") "if" else "while";
-        const cond = p.src[p.t[p.pos + 1].end..p.t[close].begin];
+        const cond = p.cut(p.t[p.pos + 1].end, p.t[close].begin);
         const whole = p.cur_span().to(p.span_of(close));
         p.error_with(
             whole,
@@ -1571,7 +1590,7 @@ pub fn zig_for(p: *Parser) ?ZigFor {
 pub fn zig_for_text(p: *const Parser, z: ZigFor) []const u8 {
     @allow(.deinit) // 同上
     var out = List(u8).init(p.a);
-    out.append_slice(p.src[p.t[z.bar].end..p.t[z.end].begin].trim());
+    out.append_slice(p.cut(p.t[z.bar].end, p.t[z.end].begin).trim());
     out.append_slice(" in ");
     for x, n in z.items, [0..) {
         if (n != 0) out.append_slice(", ");
@@ -1585,7 +1604,7 @@ pub fn zig_for_text(p: *const Parser, z: ZigFor) []const u8 {
         if (dots == 0) { out.append_slice(text); continue; }
         const hi = if (dots + 1 < x.to) p.text_of(dots + 1, x.to) else "";
         out.append_slice(fmt.alloc_print(
-            p.a, $"[{p.src[p.t[x.from].begin..p.t[dots].begin].trim()}..{hi})"
+            p.a, $"[{p.cut(p.t[x.from].begin, p.t[dots].begin).trim()}..{hi})"
         ));
     }
     return out.items;
@@ -1619,7 +1638,7 @@ pub fn from_zig(p: *Parser, start: usize) ?*Node {
     if (how.ours.len != 0) return p.make(p.since(start), .error_node); // mem.copy：换了名字再查
     const whole = p.since(start);
     const texts = mem.alloc(p.a, []const u8, args.len);
-    for x, i in args, [0..) { texts[i] = p.src[x.span.begin..x.span.end]; }
+    for x, i in args, [0..) { texts[i] = p.cut(x.span.begin, x.span.end); }
     const new = zig.fill(p.a, how.write, texts);
     if (how.write.len != 0 and new.len != 0) p.remark(whole, said, p.written(whole, new))
     else p.error_at(at, said);
@@ -1734,7 +1753,8 @@ pub fn bare_lambda(p: *const Parser) usize {
 // f(y = 2)、f(y: 2)、f(.y = 2)：别的语言的命名参数。报一条，名字跳过、值照常解析
 pub fn named_argument(p: *Parser) void {
     const dotted = p.cur() == .dot and p.peek(1) == .identifier and p.peek(2) == .eq;
-    const plain = p.cur() == .identifier and (p.peek(1) == .eq or p.peek(1) == .colon);
+    const plain = p.cur() == .identifier
+        and (p.peek(1) == .eq or p.peek(1) == .colon and p.peek(2) != .colon); // String::length 不是
     if (!dotted and !plain) return;
     const name = p.text(if (dotted) p.pos + 1 else p.pos);
     const upto = if (dotted) p.pos + 2 else p.pos + 1;
@@ -1835,7 +1855,7 @@ pub fn reject_chained_comparison(p: *Parser) void {
         const first = p.text(p.pos - 3)[0];
         if (first >= 'A' and first <= 'Z') {
             const whole = p.span_of(p.pos - 2).to(p.cur_span());
-            const inner = p.src[p.t[p.pos - 2].end..p.cur_span().begin];
+            const inner = p.cut(p.t[p.pos - 2].end, p.cur_span().begin);
             p.error_with(
                 whole,
                 "type arguments go in parentheses: 'List(i32)'",

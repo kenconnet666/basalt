@@ -543,7 +543,12 @@ const Lexer = struct {
                 const shown: u8 = if (c != 0) c else ' ';
                 const one = [_]u8{shown};
                 self.error_at(
-                    "L005", start, start + 2, fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'")
+                    "L005", start, start + 2,
+                    if (c == '(') mem.dupe(
+                        self.diags.a, u8,
+                        "a value inside text goes in braces, in a string that starts with '$': '$\"n = {n}\"'"
+                    )
+                    else fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'")
                 );
                 self.pos += if (c != 0) 2 else 1;
                 return false;
@@ -814,7 +819,9 @@ const Lexer = struct {
             const p = [_]u8{prefix};
             self.error_at(
                 "L002", start, start + 1,
-                fmt.alloc_print(self.diags.a, $"'{p[0..]}' must be followed directly by a name")
+                if (prefix == '$' and ascii.is_digit(self.peek(0))) // $0、$1（Swift 的闭包）
+                    mem.dupe(self.diags.a, u8, "a lambda names its parameters: '|x| => x + 1'")
+                else fmt.alloc_print(self.diags.a, $"'{p[0..]}' must be followed directly by a name")
             );
             self.emit(.invalid, start, self.pos);
             return;

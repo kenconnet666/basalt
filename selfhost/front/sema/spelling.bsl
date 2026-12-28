@@ -1074,7 +1074,8 @@ pub fn std_path(c: *Checker, at: Span) ?StdPath {
         const n = z[0].len;
         return .{
             .how = fmt.alloc_print(
-                c.al(), $"in this standard library it's '{z[1].trim_end()}' ('import {z[2]};' or the name from it)"
+                c.al(),
+                $"in this standard library it's '{z[1].trim_end()}{if (z[1].ends_with(", ")) " V)" else ""}' ('import {z[2]};' or the name from it)"
             ),
             .at = .{ .unit = at.unit, .begin = at.begin, .end = at.begin + n as u32 }, .write = z[1]
         };
@@ -1090,7 +1091,16 @@ pub fn std_path(c: *Checker, at: Span) ?StdPath {
     const last = text[cut..end];
     const whole = Span{ .unit = at.unit, .begin = at.begin, .end = at.begin + end as u32 };
     if (limit_elsewhere(last, .module)) |how| return .{ .how, .at = whole, .write = limit_name(last) ?? "" }; // std.math.maxInt（Zig）：这里不在那个模块里
+    const written = module;
     module = from_zig.std_module(c, module) ?? module;
+    if (module != "std" and last.len != 0 and !c.w.prog.std_has(module)) { // 这里没有那个模块：别让人去 import 它
+        var parts = RawList([]const u8){};
+        for x in written.split(".") { parts.push(c.al(), x); }
+        return .{
+            .how = fmt.alloc_print(c.al(), $"no module '{written}': {c.w.prog.std_hint(parts.items)}"),
+            .at = whole
+        };
+    }
     if (module == "std" or last.len == 0)
         return .{
             .how = "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'",
