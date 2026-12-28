@@ -273,6 +273,30 @@ fn offer_name(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, own: []const u8) void
     fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), .{ .begin = n.span.begin, .end }, own);
 }
 
+// 原子地加、减、或……：这里都是 #atomic_rmw(p, .add, v, 序)。说了是 true
+fn atomic_alias(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) bool {
+    var op = bc.name.strip_prefix("atomic_") ?? return false;
+    op = op.strip_prefix("fetch_") ?? op;
+    const own = switch (op) {
+        "add", "sub", "xor", "min", "max", "nand" => op,
+        "or" => "or_",
+        "and" => "and_",
+        "xchg", "swap", "exchange" => "xchg",
+        "inc", "increment" => "add",
+        "dec", "decrement" => "sub",
+        else => return false,
+    };
+    const one = op.starts_with("inc") or op.starts_with("dec"); // 没有加多少
+    const al = b.al();
+    const part: Fn(usize, []const u8) []const u8 = |i, other| =>
+        if (i < bc.args.len) n_text(b, bc.args[i].span) else other;
+    const order = part(if (one) 1 else 2, ".seq_cst");
+    const new = fmt.alloc_print(al, $"#atomic_rmw({part(0, "p")}, .{own}, {if (one) "1" else part(1, "v")}, {order})");
+    rep(b, "S001", n.span, $"unknown builtin '#{bc.name}': write '{new}' (it gives the value from before)");
+    if (bc.args.len != 0) fix(b, fmt.alloc_print(al, $"write '{new}'"), n.span, new);
+    return true;
+}
+
 fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
     if (bc.name[0] == '@') return from_zig.zig_cast(b, n, bc, expected); // @intCast(x)
     const x = builtin_named(bc.name) ?? {
@@ -280,7 +304,8 @@ fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *h
         var near = Nearest.to(bc.name);
         for *known in builtins { near.offer(known.name); }
         const like = near.pick();
-        if (like.len != 0 and near.distance == 0) {
+        if (atomic_alias(b, n, bc)) { // #atomic_add(&n, 1, .release)（Zig、C 的 atomic_fetch_add）
+        } else if (like.len != 0 and near.distance == 0) {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
             offer_name(b, n, bc, fmt.alloc_print(b.al(), $"#{like}"));
         } else if (spelling.builtin_elsewhere(bc.name)) |how| {

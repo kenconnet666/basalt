@@ -372,6 +372,16 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     b.catch_depth += 1;
     const bv = check(b, c.rhs, if (to_opt) tt.optional(payload) else payload);
     b.catch_depth -= 1;
+    if (dropped and bv.ty.data == .void_ and !resource_type(payload)) { // _ = f() catch |e| log(e)：值反正不要，右边做一件事就行
+        b.pop_scope();
+        eb.stmts.push(b.al(), st(b, c.rhs.span, .{ .expr = bv }));
+        const cond = hinted(b, parts.failed, hint, .none, c.op_span);
+        pre.stmts.push(
+            b.al(),
+            st(b, n.span, .{ .if_ = .{ .cond, .then = st(b, c.rhs.span, .{ .block = eb }), .otherwise = null } })
+        );
+        return stmt_expr(b, tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
+    }
     const res_t = if (to_opt) tt.optional(payload) else peer_slice(b, payload, bv);
     var r = coerce(b, bv, res_t);
     b.pop_scope();

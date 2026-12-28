@@ -154,7 +154,8 @@ fn told_client(req: *Request, e: anyerror) bool {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import .client.{Client};
+import .client.{Client, Response};
+import .head.{Header};
 
 test const Item = struct { id: u32, name: []const u8 };
 
@@ -255,4 +256,81 @@ test "serve：照默认的地址听得起来；host 写名字也行" {
     for host in [_][]const u8{ (ServeOptions{}).host, "0.0.0.0", "localhost" } {
         try ev.run(whole, .{ ev.io(), arena.allocator(), host });
     }
+}
+
+test fn files(req: *Request) !void {
+    if (req.path() == "/events") {
+        const ev = try req.respond_events();
+        try ev.send("one");
+        try ev.send("two\nlines", "note");
+        return;
+    }
+    return req.respond_dir("basalt-out/http-files");
+}
+
+test fn browse(fs: io.Io, a: mem.Allocator) !void {
+    const l = try io.TcpListener.listen(fs, io.Address.parse("127.0.0.1:0").!);
+    defer l.close(fs);
+    var g = io.Group.init(fs, a);
+    defer {
+        g.cancel();
+        g.wait();
+    }
+    try g.spawn(|f: io.Io, al: mem.Allocator, x: io.TcpListener| => { serve_on(f, al, x, .{}, files) catch {}; }, .{
+        fs, a, l
+    });
+    const root = fmt.alloc_print(a, $"http://127.0.0.1:{try l.port()}");
+    const c = Client{ .io = fs, .a };
+    const ask: Fn([]const u8, []const Header) !*Response = |url, headers| =>
+        c.fetch(fmt.alloc_print(a, $"{root}{url}"), .{ .headers });
+    // 类型、ETag、没变是 304
+    const page = try ask("/a%20b.html", &.{});
+    defer page.deinit();
+    try #expect(page.head.status == 200 and page.head.get("content-type") == "text/html; charset=utf-8");
+    try #expect(try page.read_all(a, 100) == "<p>hi</p>");
+    const again = try ask("/a%20b.html", &.{.{ .name = "If-None-Match", .value = page.head.get("etag").! }});
+    defer again.deinit();
+    try #expect(again.head.status == 304);
+    // 一段；要到文件外面去的
+    const part = try ask("/big.bin", &.{.{ .name = "Range", .value = "bytes=100000-100003" }});
+    defer part.deinit();
+    try #expect(part.head.status == 206 and part.head.get("content-range") == "bytes 100000-100003/200000");
+    try #expect(try part.read_all(a, 100) == "abcd");
+    const far = try ask("/big.bin", &.{.{ .name = "Range", .value = "bytes=200000-" }});
+    defer far.deinit();
+    try #expect(far.head.status == 416);
+    const all = try ask("/big.bin", &.{});
+    defer all.deinit();
+    try #expect((try all.read_all(a, 1 << 20)).len == 200000);
+    // 文件夹给 index.html；少了末尾的 / 的换过去；没有的、想跑出去的 404
+    try #expect(try c.get(fmt.alloc_print(a, $"{root}/sub/"), 100) == "index");
+    const moved = try c.fetch(fmt.alloc_print(a, $"{root}/sub"), .{ .max_redirects = 0 });
+    defer moved.deinit();
+    try #expect(moved.head.status == 301 and moved.head.get("location") == "/sub/");
+    for url in [_][]const u8{ "/nope", "/../serve.bsl", "/%2e%2e/x", "/sub/nope/" } {
+        const r = try ask(url, &.{});
+        defer r.deinit();
+        try #expect(r.head.status == 404);
+    }
+    const ev = try ask("/events", &.{});
+    defer ev.deinit();
+    try #expect(ev.head.get("content-type") == "text/event-stream");
+    try #expect(try ev.read_all(a, 1000) == "data: one\n\nevent: note\ndata: two\ndata: lines\n\n");
+}
+
+test "静态文件和 SSE：类型、ETag、Range、文件夹、跑不到外面去" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fs = io.blocking();
+    try fs.make_path("basalt-out/http-files/sub");
+    defer fs.delete_tree(a, "basalt-out/http-files") catch {};
+    try io.write_file(fs, "basalt-out/http-files/a b.html", "<p>hi</p>");
+    try io.write_file(fs, "basalt-out/http-files/sub/index.html", "index");
+    const big = mem.alloc(a, u8, 200000);
+    for *x, i in big, [0..) { x.* = 'a' + (i % 100000 % 26) as u8; }
+    try io.write_file(fs, "basalt-out/http-files/big.bin", big);
+    var ev = try io.Evented.init(testing.allocator(), .{});
+    defer ev.deinit();
+    try ev.run(browse, .{ ev.io(), a });
 }

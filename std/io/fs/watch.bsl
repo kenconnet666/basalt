@@ -9,9 +9,9 @@
         else reload(c.path);                       // 相对监视的目录，用 / 分隔；下一次 next 以前有效
     }
 
-按系统解析事件的部分在 watch_events.windows.bsl / watch_events.linux.bsl（macOS 还没做：watch_events.bsl 报 unsupported）。
+按系统的部分在 watch_events.windows.bsl / watch_events.posix.bsl（Linux、安卓）/ watch_events.macos.bsl。
 Windows：ReadDirectoryChangesW（事件版 overlapped、接完成端口）；Linux：inotify（递归时给每个子目录加监视，新建的目录也补上；
-事件版用 io_uring 读）。同一批里连着的同一个文件的同一种变化只报一次（Windows 写一次文件常报好几个 modified）。
+事件版用 io_uring 读）。macOS：FSEvents（一份管整棵子树，系统在自己的线程上报，经管道交过来）。同一批里连着的同一个文件的同一种变化只报一次（Windows 写一次文件常报好几个 modified）。
 边界（自己定的）：修改在 Linux 上按 IN_MODIFY 报（写的中途也会报，要等写完的话看 IN_CLOSE_WRITE 以后再加）；
 系统的缓冲满了报一次 .overflow（之前的变化丢了，要重新扫）；被监视的目录本身被删、改名报 .deleted / 不再有事件。
 *//
@@ -46,6 +46,7 @@ pub const Watcher = struct {
     last_path: RawList(u8), // 这一批里上一个报过的（去重）
     root: []u8, // Linux：监视的目录（递归时补监视用）
     dirs: HashMap(i32, []u8), // Linux：监视号 → 相对的目录（根是空的）
+    os: usize = 0, // macOS：FSEvents 的那一份（watch_events.macos.bsl 的 Stream）
 
     pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions = .{}) !Watcher {
         const buf = mem.alloc(a, u64, 8192); // 64 KB
@@ -79,6 +80,7 @@ pub const Watcher = struct {
     // 关掉句柄、放掉 buf 和 root 以外的（init 出错时 buf、root 由它们自己的 errdefer 放）
     fn release(self: *Watcher, io: Io) void {
         io.close(File{ .handle = self.handle });
+        watch_stop(self);
         self.path.deinit(self.a);
         self.last_path.deinit(self.a);
         var it = self.dirs.iter();
@@ -120,7 +122,7 @@ pub const Watcher = struct {
 };
 
 test "注册监视以后、第一次 next 以前的变化也报" {
-    if (builtin.os != .windows and builtin.os != .linux) return;
+    if (builtin.os != .windows and builtin.os != .linux and builtin.os != .macos) return;
     const a = testing.allocator();
     const fs = blocking();
     const tmp = try temp_dir(a);
@@ -137,4 +139,39 @@ test "注册监视以后、第一次 next 以前的变化也报" {
     thread.sleep(.from_ms(30));
     const first = try w.next(fs);
     try #expect(first.kind == .created and first.path == "early.txt");
+}
+
+test "连子目录一起看：新建、改名、删，路径相对监视的目录" {
+    if (builtin.os != .windows and builtin.os != .linux and builtin.os != .macos) return;
+    const a = testing.allocator();
+    const fs = blocking();
+    const tmp = try temp_dir(a);
+    defer mem.free(a, tmp);
+    const dir = fmt.alloc_print(a, $"{tmp}/basalt-watch-deep-{time.Instant.now().ns}");
+    defer mem.free(a, dir);
+    const sub = fmt.alloc_print(a, $"{dir}/sub");
+    defer mem.free(a, sub);
+    try fs.make_path(sub);
+    defer fs.delete_tree(a, dir) catch {};
+    var w = try Watcher.init(fs, a, dir, .{ .recursive = true });
+    defer w.deinit(fs);
+    const from = fmt.alloc_print(a, $"{sub}/a.txt");
+    defer mem.free(a, from);
+    const to = fmt.alloc_print(a, $"{sub}/b.txt");
+    defer mem.free(a, to);
+    try write_file(fs, from, "x");
+    try wait_for(&w, fs, .created, "sub/a.txt");
+    try fs.rename(from, to);
+    try wait_for(&w, fs, .renamed_to, "sub/b.txt");
+    try fs.delete(to);
+    try wait_for(&w, fs, .deleted, "sub/b.txt");
+}
+
+// 等到这一条（中间别的变化——modified、renamed_from、目录自己的——各系统不一样，跳过）
+test fn wait_for(w: *Watcher, fs: Io, kind: ChangeKind, path: []const u8) !void {
+    for _ in [0..50) {
+        const c = try w.next(fs);
+        if (c.kind == kind and c.path == path) return;
+    }
+    return error.not_seen;
 }

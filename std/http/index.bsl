@@ -7,7 +7,8 @@ pub import .head.{
     Method, Version, Header, Encoding, Head, parse_request, parse_response, reason, http_date, method_name
 };
 pub import .body.{Input, Framing, BodyReader, BodyWriter};
-pub import .server.{Server, Request, Params, Options};
+pub import .server.{Server, Request, Params, Options, EventWriter};
+pub import .files.{mime_type};
 pub import .serve.{ServeOptions, serve, serve_on};
 pub import .client.{Client, Response, FetchOptions, Url, parse_url, Pool};
 pub import .websocket.{WebSocket, Message, accept_key};

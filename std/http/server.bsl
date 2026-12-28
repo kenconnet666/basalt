@@ -26,6 +26,7 @@ import std.core.base64;
 import std.core.fmt;
 import std.core.json;
 import std.core.text.ascii;
+import .files.{Range, asked_range, mime_type, under};
 import .websocket.{WebSocket, accept_key};
 
 pub const Options = struct {
@@ -160,6 +161,34 @@ test "路径对模式：一段、剩下的全部、末尾的 /、多一段少一
     try #expect(p["kind"] == "files" and p["path"] == "a/b.txt" and p.get("id") == null);
 }
 
+/// SSE 的写的那头（Request.respond_events）
+pub const EventWriter = struct {
+    w: *BodyWriter,
+
+    /// 推一条：data 能有好几行；event 是哪种（那边 addEventListener 的名字），不写是 message
+    pub fn send(self: *const EventWriter, data: []const u8, event: []const u8 = "") !void {
+        if (event.len != 0) {
+            try self.w.write("event: ");
+            try self.w.write(event);
+            try self.w.write("\n");
+        }
+        var it = data.split("\n");
+        while (it.next()) |line| {
+            try self.w.write("data: ");
+            try self.w.write(line);
+            try self.w.write("\n");
+        }
+        try self.w.write("\n");
+        try self.w.flush();
+    }
+
+    /// 没东西也写一点：对面走了没有，写了才知道（隔十几秒一次，路上的代理也不会当它断了）
+    pub fn ping(self: *const EventWriter) !void {
+        try self.w.write(":\n\n");
+        try self.w.flush();
+    }
+};
+
 pub const Request = struct {
     srv: *Server,
     @arena arena: mem.Allocator, // 这个请求用的内存：处理完一起收回，不用还。要留到以后的（放进列表、缓存）从别处分配
@@ -293,6 +322,74 @@ pub const Request = struct {
         self.stream = .{ .w = self.srv.out, .framing };
         self.streaming = true;
         return &self.stream;
+    }
+
+    /// 回一个文件：按扩展名定 Content-Type，边读边发；ETag 对得上回 304，带了 Range 的给那一段（视频能拖）。没有这个文件回 404。
+    /// 路径是自己定的；网址里来的用 respond_dir
+    @also_called("send_file", "serve_file", "file", "respond_path")
+    pub fn respond_file(self: *Request, file: []const u8) !void {
+        const st = self.fs.stat(file) catch return self.respond_text(404, "not found\n");
+        if (st.is_dir) return self.respond_text(404, "not found\n");
+        const a = self.arena;
+        const tag = fmt.alloc_print(a, $"\"{st.size:x}-{st.modified_ns:x}\"");
+        var hs = List(Header).init(a);
+        hs.push(.{ .name = "ETag", .value = tag });
+        hs.push(.{ .name = "Cache-Control", .value = "no-cache" }); // 每次来问一声，没变就是 304
+        hs.push(.{ .name = "Accept-Ranges", .value = "bytes" });
+        if (self.header("if-none-match")) |seen|
+            if (seen.contains(tag) or seen == "*") return self.respond(304, hs.items);
+        hs.push(.{ .name = "Content-Type", .value = mime_type(file) });
+        const asked = if (self.head.method in .{ .get, .head }) asked_range(self.header("range"), st.size) else .all;
+        if (asked == .outside) {
+            hs.push(.{ .name = "Content-Range", .value = fmt.alloc_print(a, $"bytes */{st.size}") });
+            return self.respond(416, hs.items);
+        }
+        var part = Range{ .from = 0, .to = st.size };
+        if (asked is .part p) {
+            part = p;
+            const span = fmt.alloc_print(a, $"bytes {p.from}-{p.to - 1}/{st.size}");
+            hs.push(.{ .name = "Content-Range", .value = span });
+        }
+        const f = self.fs.open(file, .{}) catch return self.respond_text(404, "not found\n");
+        defer self.fs.close(f);
+        try self.start(if (asked == .part) 206 else 200, hs.items, .length, (part.to - part.from) as usize);
+        if (self.head.method != .head) {
+            const buf = mem.alloc(a, u8, 64 * 1024);
+            while (part.from < part.to) {
+                const room = #min(buf.len as u64, part.to - part.from) as usize;
+                const n = self.fs.read_at(f, buf[0..room], part.from) catch 0;
+                if (n == 0) { // 读到一半没了（被改短了）：说好的长度给不够，只能断开
+                    self.keep_alive = false;
+                    return error.write_failed;
+                }
+                self.srv.out.write(buf[0..n]) catch return error.write_failed;
+                part.from += n as u64;
+            }
+        }
+        self.srv.out.flush() catch return error.write_failed;
+    }
+
+    /// 网址的路径当 dir 底下的文件回（静态网站）：文件夹给它的 index.html，%xx 解开，.. 这些跑到 dir 外面去的回 404
+    ///     try http.serve(.{ .port = 8000 }, |req| => req.respond_dir("public"));
+    @also_called("serve_dir", "serve_static", "static_files", "static", "send_dir", "file_server")
+    pub fn respond_dir(self: *Request, dir: []const u8) !void {
+        const url = self.path();
+        const file = under(self.arena, dir, url) ?? return self.respond_text(404, "not found\n");
+        const st = self.fs.stat(file) catch return self.respond_text(404, "not found\n");
+        if (!st.is_dir) return self.respond_file(file);
+        if (url.ends_with("/")) return self.respond_file(fmt.alloc_print(self.arena, $"{file}/index.html"));
+        const to = fmt.alloc_print(self.arena, $"{url}/"); // 少了末尾的 /：里面的相对地址会算错，让浏览器带上再来
+        return self.respond(301, &.{.{ .name = "Location", .value = to }});
+    }
+
+    /// 一直开着的回应，服务器往浏览器推（SSE，那边是 new EventSource(url)）：推一条 events.send("…")，对面走了 send 出错
+    @also_called("event_stream", "sse", "events", "server_sent_events")
+    pub fn respond_events(self: *Request) !EventWriter {
+        const w = try self.respond_stream(200, &.{
+            .{ .name = "Content-Type", .value = "text/event-stream" }, .{ .name = "Cache-Control", .value = "no-cache" }
+        });
+        try w.flush(); // 头先到：那边的 onopen 才来
+        return .{ .w };
     }
 
     // 写状态行和头

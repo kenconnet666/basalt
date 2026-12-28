@@ -139,10 +139,13 @@ pub fn os_make_dir_path(path: []const u8) !void {
 }
 
 pub fn os_watch_open_path(path: []const u8) !i64 {
-    _ = path;
-    if (posix.darwin) {
-        return error.unsupported; // macOS 的文件监视（kqueue / FSEvents）还没做
+    if (posix.darwin) { // FSEvents：管道的读端在 watch_events.macos.bsl 里建，这里只看它是不是个目录
+        var z: ZPath = undefined;
+        const d = posix.dir_open(try z_path(path, &z)) ?? return posix_error(errno());
+        posix.dir_close(d);
+        return -1;
     } else {
+        _ = path;
         const fd = inotify_init1(0x80000); // IN_CLOEXEC
         if (fd < 0) return posix_error(errno());
         return fd as i64;

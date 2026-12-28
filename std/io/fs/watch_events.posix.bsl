@@ -9,6 +9,9 @@ pub fn watch_start(w: *Watcher) !void {
     try add_dir(w, "");
 }
 
+// 只有 macOS 要（FSEvents 的那一份）
+pub fn watch_stop(w: *Watcher) void { _ = w; }
+
 // 从 w.buf 里解析一个 inotify_event：路径放进 w.path，给出哪种变化；不报的给 null
 pub fn watch_take(w: *Watcher) !?ChangeKind {
     const bytes = #ptr_from_int([*]u8, #int_from_ptr(w.buf.ptr));

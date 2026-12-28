@@ -144,6 +144,12 @@ fn two_for_one(b: *Body, f: *ast.For) []const u8 {
 
 // 一项自己就是两个值：[_][2]i32{ .{ 1, 2 }, … }，元素是两个元素的元组、数组的变量
 fn pairs(b: *Body, n: *const ast.Node) bool {
+    if (n.data is .anon_init rows) { // .{ .{ "title", "Home" }, .{ "date", "" } }
+        for r in rows {
+            if (r.name.len != 0 or r.value.data != .anon_init or r.value.data.anon_init.len != 2) return false;
+        }
+        return rows.len != 0;
+    }
     if (n.data is .typed_init t) {
         const rows = if (t.ty.data is .array_type a) a.elem else return false;
         const inner = if (rows.data is .array_type a) a.len else return false;
@@ -209,6 +215,10 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const outer = new_block(b, n.span);
     if (f.captures.len != f.operands.len and f.captures.len != 0) {
         captures_mismatch(b, n, f);
+        b.push_scope();
+        shadow_loop(b, f.body, f.captures); // 同普通的循环：体照占位的类型查，不连带报
+        b.pop_scope();
+        return null;
     }
     const seqs = mem.alloc(b.al(), RawList(*hir.Expr), f.operands.len);
     const open = mem.alloc(b.al(), ?i512, f.operands.len);

@@ -771,6 +771,22 @@ fn gives_io(b: *Body, x: *ast.Node) bool {
     return tname(b, t).ends_with("Io");
 }
 
+// 名字里带着这个字段名的方法：stream → respond_stream、count → count_all。没有、不止一个是空的
+fn method_around(b: *Body, f: *const ast.FieldExpr) []const u8 {
+    const t = path_type(b, f.base) ?? return "";
+    const nd = t.named() ?? return "";
+    const tail = fmt.alloc_print(b.al(), $"_{f.name}");
+    const head = fmt.alloc_print(b.al(), $"{f.name}_");
+    var found: []const u8 = "";
+    for m in nd.methods {
+        const name = m.key;
+        if (!name.ends_with(tail) and !name.starts_with(head)) continue;
+        if (found.len != 0) return "";
+        found = name;
+    }
+    return found;
+}
+
 /// 最前面的“怎么等”（Io）、“内存从哪来”（分配器）没写，补上以后个数就对的：补什么、补在第几个实参前面
 pub const Lead = struct {
     text: []const u8, // io.blocking()、a，两个都少的是 io.blocking(), a
@@ -2832,10 +2848,17 @@ fn call_value(b: *Body, n: *ast.Node, callee: *hir.Expr, args: []*ast.Node) *hir
             b.x.c.fix("drop the '()'", b.at(.{ .begin = f.name_span.end, .end = n.span.end }), "");
             return callee;
         }
+        // req.stream(200, …)：stream 是字段，方法叫 respond_stream
+        const near = if (field) method_around(b, &n.data.call.callee.data.field) else "";
+        const more = if (near.len == 0) "" else fmt.alloc_print(b.al(), $"; the method is '{near}'");
         b.x.c.err(
             "S011", callee.span,
-            fmt.alloc_print(b.al(), $"this is {tname(b, callee.ty)}, not a function, so it can't be called")
+            fmt.alloc_print(b.al(), $"this is {tname(b, callee.ty)}, not a function, so it can't be called{more}")
         );
+        if (near.len != 0)
+            b.x.c.guess(
+                fmt.alloc_print(b.al(), $"write '{near}'"), b.at(n.data.call.callee.data.field.name_span), near
+            );
         return error_expr(b, n.span);
     }
     const want = s.data.function;

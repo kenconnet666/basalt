@@ -2781,10 +2781,18 @@ pub const Parser = struct {
                 while (self.peek(k) != .eof and !self.t[self.pos + k].newline_before and k < 64) : (k += 1) {
                     counted = counted or self.is_ident_at(k, "enumerate"); // 看到这一行的末尾
                 }
-                if (counted) return self.reject_block(
-                    start,
-                    "the index comes from a second sequence, side by side with the items: 'for x, i in xs, [0..) { … }'"
-                );
+                if (counted) {
+                    const said = "the index comes from a second sequence, side by side with the items: 'for x, i in xs, [0..) { … }'";
+                    const call = self.enumerated() ?? return self.reject_block(start, said);
+                    const at = Span{ .begin = self.t[self.pos].begin, .end = self.t[call.end].end };
+                    const new = fmt.alloc_print(
+                        self.a, $"{self.text(self.pos + 3)}, {self.text(self.pos + 1)} in {call.items}, [0..)"
+                    );
+                    self.error_with(self.cur_span().to(self.span_of(self.pos + 4)), said, self.written(at, new));
+                    self.recover_stmt(self.pos);
+                    self.silenced = true;
+                    return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+                }
                 // 去掉括号接着读：是映射还是别的、该怎么拆，检查时知道类型再说（for_loops.captures_mismatch）
                 const whole = Span{ .begin = self.t[self.pos].begin, .end = self.t[self.pos + 4].end };
                 const names = self.cut(self.t[self.pos + 1].begin, self.t[self.pos + 3].end);
@@ -2958,6 +2966,24 @@ pub const Parser = struct {
             }
         }
         return false;
+    }
+
+    // for (i, x) in xs.enumerate() {、for (i, x) in xs.iter().enumerate() {、for (i, x) in enumerate(xs) {：xs 的字、那个 ) 的下标
+    fn enumerated(self: *const Parser) ?struct { items: []const u8, end: usize } {
+        const from = self.pos + 6;
+        var i = from;
+        while (i < self.t.len and self.t[i].kind != .l_brace and self.t[i].kind != .eof) i += 1;
+        if (i < from + 4 or i >= self.t.len or self.t[i].kind != .l_brace or self.t[i - 1].kind != .r_paren)
+            return null;
+        const end = i - 1;
+        if (self.t[from].kind == .identifier and self.text(from) == "enumerate" and self.t[from + 1].kind == .l_paren)
+            return .{ .items = self.cut(self.t[from + 2].begin, self.t[end].begin), .end };
+        if (self.t[end - 1].kind != .l_paren or self.text(end - 2) != "enumerate") return null;
+        var items = self.cut(self.t[from].begin, self.t[end - 3].begin);
+        for tail in [_][]const u8{ ".iter()", ".iter_mut()", ".into_iter()" } {
+            items = items.strip_suffix(tail) ?? items;
+        }
+        return .{ .items, .end };
     }
 
     // for 的头解析完以后：循环体

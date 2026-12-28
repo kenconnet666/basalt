@@ -25,7 +25,8 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
     const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)"
         else "";
-    if (called_later(b, base.ty, f)) { // testing.allocator.free(x)：少了调它的括号
+    if (text_inside(b, t, f)) { // out.ends_with("-")，out 是 String：文本的方法写在 .str() 上
+    } else if (called_later(b, base.ty, f)) { // testing.allocator.free(x)：少了调它的括号
     } else if (unwrap_elsewhere(b, n, base, f, c)) { // unwrap()、unwrap_or(x)、is_some()……：这里是运算符
     } else if (base.ty.data == .optional) { // 可空的值、可能出错的值上调方法：差的是先取出里面的值（同取字段时的说法）
         rep(
@@ -271,6 +272,27 @@ fn indexed(
     if (how.starts_with("a part of it is written") and f.name != "substr" and args.len in .{ 1, 2 })
         return .{ n.span, fmt.alloc_print(al, $"{xs}[{arg(0)}..{if (args.len == 2) arg(1) else ""}]") };
     return null;
+}
+
+// 有 str() 给出里面文本的类型（std.core.text.String）上没有方法 f、文本上有：说写在 .str() 上，带改法
+fn text_inside(b: *Body, t: *Type, f: ast.FieldExpr) bool {
+    const own = method_of(b.x.c.w, t, "str") ?? return false;
+    const sig = own.ty ?? return false;
+    if (sig.data.function.params.len != 1 or !types.is_string(sig.data.function.ret)) return false;
+    if (spelling.of_member(b.x.c, t, f.name, false).len != 0) return false; // 它自己有个拼写像的
+    const text = sig.data.function.ret;
+    const name = if (builtin_method(b, text, f.name) != null) f.name
+        else spelling.of_member(b.x.c, text, f.name, false);
+    if (name.len == 0 or builtin_method(b, text, name) == null) return false;
+    const base = n_text(b, f.base.span);
+    rep(
+        b, "S012", f.name_span,
+        $"{tname(b, t)} has no method '{f.name}': its text is '{base}.str()', write '{base}.str().{name}(…)'"
+    );
+    const new = fmt.alloc_print(b.al(), $"str().{name}");
+    const title = fmt.alloc_print(b.al(), $"write '.{new}'");
+    if (name == f.name) fix(b, title, f.name_span, new) else b.x.c.guess(title, b.at(f.name_span), new);
+    return true;
 }
 
 // List 这样把元素放在 items（一段切片）里的类型上没有方法 f、切片上有（xs.contains(1)、xs.sort()）或者另有写法（xs.first()）：
