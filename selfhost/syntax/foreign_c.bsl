@@ -29,14 +29,14 @@ fn c_base(p: *const Parser, from: usize) ?CBase {
     var core: []const u8 = "";
     var words: u32 = 0;
     while (true) : (i += 1) {
-        const k = p.t[i].kind;
+        const k = p.kind_at(i);
         if (k == .kw_const) {
             is_const = true;
             continue;
         }
         if (k in .{ .kw_struct, .kw_enum, .kw_union }
-            and p.t[i + 1].kind == .identifier
-            and p.t[i + 2].kind in .{ .identifier, .star, .star_star }) continue; // struct Item *x
+            and p.kind_at(i + 1) == .identifier
+            and p.kind_at(i + 2) in .{ .identifier, .star, .star_star }) continue; // struct Item *x
         if (k != .identifier) break;
         const w = p.text(i);
         if (words == 0 and w in .{ "static", "register", "volatile", "inline" }) continue;
@@ -53,21 +53,21 @@ fn c_base(p: *const Parser, from: usize) ?CBase {
     }
     var text: []const u8 = "";
     if (words == 0) {
-        if (p.t[i].kind != .identifier) return null;
+        if (p.kind_at(i) != .identifier) return null;
         const w = p.text(i);
         if (!type_word(w) and !w.ends_with("_t")) return null;
         text = c_name(w);
         i += 1;
     } else {
         text = switch (core) {
-            "char" => if (p.t[from].kind == .identifier and p.text(from) == "signed") "i8" else "u8",
+            "char" => if (p.kind_at(from) == .identifier and p.text(from) == "signed") "i8" else "u8",
             "double" => "f64", "float" => "f32", "bool", "_Bool" => "bool", "void" => "void",
             else => if (long) (if (signed) "i64" else "u64") else if (short) (if (signed) "i16" else "u16")
                 else if (signed) "i32" else "u32"
         };
     }
     const plain = i == from + 1 and !is_const and p.text(from) not in .{ "unsigned", "signed" };
-    while (p.t[i].kind == .kw_const) { // char const *s
+    while (p.kind_at(i) == .kw_const) { // char const *s
         is_const = true;
         i += 1;
     }
@@ -88,22 +88,22 @@ const CName = struct { name: []const u8, ty: []const u8, dims: []const []const u
 fn c_declarator(p: *const Parser, b: *const CBase, from: usize, to: usize) ?CName {
     var i = from;
     var stars: u32 = 0;
-    while (i < to and p.t[i].kind in .{ .star, .star_star, .kw_const }) : (i += 1) {
-        if (p.t[i].kind != .kw_const) stars += if (p.t[i].kind == .star_star) 2 else 1;
+    while (i < to and p.kind_at(i) in .{ .star, .star_star, .kw_const }) : (i += 1) {
+        if (p.kind_at(i) != .kw_const) stars += if (p.kind_at(i) == .star_star) 2 else 1;
     }
-    if (i >= to or p.t[i].kind != .identifier) return null;
+    if (i >= to or p.kind_at(i) != .identifier) return null;
     const name = p.text(i);
     i += 1;
     var dims = List([]const u8).init(p.a);
     defer dims.deinit();
-    while (i < to and p.t[i].kind == .l_bracket) {
+    while (i < to and p.kind_at(i) == .l_bracket) {
         const close = closes_at(p, i);
         dims.push(p.src[p.t[i].end..p.t[close].begin].trim());
         i = close + 1;
     }
     var value: []const u8 = "";
     if (i < to) {
-        if (p.t[i].kind != .eq or i + 1 >= to) return null;
+        if (p.kind_at(i) != .eq or i + 1 >= to) return null;
         value = between(p, i + 1, to - 1);
     }
     var ty = b.text;
@@ -188,8 +188,8 @@ fn between(p: *const Parser, from: usize, last: usize) []const u8 {
 fn next_comma(p: *const Parser, from: usize, to: usize) usize {
     var depth: i32 = 0;
     for i in [from..to) {
-        if (depth == 0 and p.t[i].kind == .comma) return i;
-        depth += bracket_delta(p.t[i].kind);
+        if (depth == 0 and p.kind_at(i) == .comma) return i;
+        depth += bracket_delta(p.kind_at(i));
     }
     return to;
 }
@@ -198,9 +198,9 @@ fn next_comma(p: *const Parser, from: usize, to: usize) usize {
 fn next_semicolon(p: *const Parser, from: usize) ?usize {
     var depth: i32 = 0;
     var i = from;
-    while (p.t[i].kind != .eof) : (i += 1) {
-        if (depth == 0 and p.t[i].kind == .semicolon) return i;
-        depth += bracket_delta(p.t[i].kind);
+    while (p.kind_at(i) != .eof) : (i += 1) {
+        if (depth == 0 and p.kind_at(i) == .semicolon) return i;
+        depth += bracket_delta(p.kind_at(i));
         if (depth < 0) return null;
     }
     return null;
@@ -220,11 +220,11 @@ pub fn c_decl(p: *Parser, start: usize) ?*Node {
     if (!like) return null;
     const b = c_base(p, p.pos) ?? return null;
     var i = b.next;
-    while (p.t[i].kind in .{ .star, .star_star, .kw_const }) i += 1;
-    if (p.t[i].kind != .identifier) return null;
+    while (p.kind_at(i) in .{ .star, .star_star, .kw_const }) i += 1;
+    if (p.kind_at(i) != .identifier) return null;
     var after = i + 1;
-    while (p.t[after].kind == .l_bracket) after = closes_at(p, after) + 1;
-    if (p.t[after].kind not in .{ .eq, .semicolon, .comma }) return null;
+    while (p.kind_at(after) == .l_bracket) after = closes_at(p, after) + 1;
+    if (p.kind_at(after) not in .{ .eq, .semicolon, .comma }) return null;
     const end = next_semicolon(p, after) ?? return null;
     if (b.plain and i == b.next and after == i + 1 and next_comma(p, i, end) == end) return null;
     const text = c_vars(p, &b, b.next, end);
@@ -250,10 +250,10 @@ pub fn c_function(p: *Parser) bool {
     const b = c_base(p, p.pos) ?? return false;
     var i = b.next;
     var stars: usize = 0;
-    while (p.t[i].kind in .{ .star, .star_star }) : (i += 1) { stars += 1; }
-    if (p.t[i].kind != .identifier or p.t[i + 1].kind != .l_paren) return false;
+    while (p.kind_at(i) in .{ .star, .star_star }) : (i += 1) { stars += 1; }
+    if (p.kind_at(i) != .identifier or p.kind_at(i + 1) != .l_paren) return false;
     const close = closes_at(p, i + 1);
-    const next = p.t[close + 1].kind;
+    const next = p.kind_at(close + 1);
     if (next == .semicolon) {
         const whole = p.cur_span().to(p.span_of(close + 1));
         p.error_with(
@@ -302,7 +302,7 @@ pub fn c_function(p: *Parser) bool {
 // 从 open（{）起的体里有没有 return 值;
 fn gives_value(p: *const Parser, open: usize) bool {
     for i in [open..closes_at(p, open)) {
-        if (p.t[i].kind == .kw_return and p.t[i + 1].kind != .semicolon) return true;
+        if (p.kind_at(i) == .kw_return and p.kind_at(i + 1) != .semicolon) return true;
     }
     return false;
 }
@@ -313,12 +313,12 @@ pub fn c_typedef(p: *Parser) bool {
     var i = p.pos + 1;
     var text: []const u8 = "";
     var end: usize = 0;
-    const word = p.t[i].kind;
+    const word = p.kind_at(i);
     if (word in .{ .kw_struct, .kw_enum, .kw_union }) {
-        if (p.t[i + 1].kind == .identifier) i += 1; // typedef struct Tag {
-        if (p.t[i + 1].kind == .l_brace) {
+        if (p.kind_at(i + 1) == .identifier) i += 1; // typedef struct Tag {
+        if (p.kind_at(i + 1) == .l_brace) {
             const close = closes_at(p, i + 1);
-            if (p.t[close + 1].kind == .identifier and p.t[close + 2].kind == .semicolon) {
+            if (p.kind_at(close + 1) == .identifier and p.kind_at(close + 2) == .semicolon) {
                 end = close + 2;
                 text = fmt.alloc_print(
                     p.a,
@@ -354,7 +354,7 @@ pub fn c_field(p: *Parser) bool {
     if (p.cur() not in .{ .identifier, .kw_const, .kw_struct } or near == .colon) return false;
     const b = c_base(p, p.pos) ?? return false;
     const end = next_semicolon(p, b.next) ?? return false;
-    if (b.plain and p.t[b.next].kind == .identifier and end == b.next + 1) return false;
+    if (b.plain and p.kind_at(b.next) == .identifier and end == b.next + 1) return false;
     var out = List(u8).init(p.a);
     defer out.deinit();
     var at = b.next;
@@ -383,9 +383,9 @@ pub fn c_directive(p: *const Parser, word: []const u8, end: usize) ?[]const u8 {
             and !file.contains(".")) fmt.alloc_print(p.a, $"import .{file.replace(p.a, "/", ".")};")
             else null;
     }
-    if (word != "#define" or p.t[from].kind != .identifier) return null;
+    if (word != "#define" or p.kind_at(from) != .identifier) return null;
     if (end == from + 1) return ""; // #define UTIL_H
-    if (p.t[from + 1].kind == .l_paren and p.glued(from)) return null; // 带参数的宏
+    if (p.kind_at(from + 1) == .l_paren and p.glued(from)) return null; // 带参数的宏
     const value = between(p, from + 1, end - 1);
     return fmt.alloc_print(p.a, $"const {p.text(from)} = {value};");
 }
@@ -398,15 +398,15 @@ pub fn c_cast(p: *Parser, start: usize, flags: u32) ?*Node {
     const b = c_base(p, p.pos + 1) ?? return null;
     var i = b.next;
     var ty = b.text;
-    const pointer = p.t[i].kind == .star;
+    const pointer = p.kind_at(i) == .star;
     if (pointer) {
         ty = if (b.letters) "[]const u8" else if (b.text == "void") "*anyopaque"
             else fmt.alloc_print(p.a, $"*{if (b.is_const) "const " else ""}{b.text}");
         i += 1;
     }
-    if (p.t[i].kind != .r_paren or p.t[i + 1].newline_before) return null;
+    if (p.kind_at(i) != .r_paren or p.t[i + 1].newline_before) return null;
     if (!pointer and !c_word(p.text(i - 1))) return null; // (Foo)(x)、(count) - 1：括着的名字
-    if (p.t[i + 1].kind not in .{ .identifier, .int_lit, .float_lit, .char_lit, .l_paren, .minus, .star, .amp, .bang })
+    if (p.kind_at(i + 1) not in .{ .identifier, .int_lit, .float_lit, .char_lit, .l_paren, .minus, .star, .amp, .bang })
         return null;
     p.pos = i + 1;
     const quiet = p.silenced;
@@ -432,9 +432,9 @@ fn c_word(w: []const u8) bool {
 pub fn c_count(p: *Parser, start: usize) ?*Node {
     if (!p.is_ident("sizeof") or p.peek(1) != .l_paren) return null;
     const close = closes_at(p, p.pos + 1);
-    if (p.t[close + 1].kind != .slash or p.t[close + 2].kind != .identifier or p.text(close + 2) != "sizeof")
+    if (p.kind_at(close + 1) != .slash or p.kind_at(close + 2) != .identifier or p.text(close + 2) != "sizeof")
         return null;
-    if (p.t[close + 3].kind != .l_paren) return null;
+    if (p.kind_at(close + 3) != .l_paren) return null;
     const last = closes_at(p, close + 3);
     const xs = p.src[p.t[p.pos + 1].end..p.t[close].begin].trim();
     const one = p.src[p.t[close + 3].end..p.t[last].begin].trim();
@@ -455,11 +455,11 @@ pub fn do_while(p: *Parser, start: usize) *Node {
     const said = "there's no 'do … while' here: write 'while (true) { …; if (!cond) break; }'";
     var end = close;
     var text: []const u8 = "";
-    if (p.t[close + 1].kind == .kw_while and p.t[close + 2].kind == .l_paren) {
+    if (p.kind_at(close + 1) == .kw_while and p.kind_at(close + 2) == .l_paren) {
         const shut = closes_at(p, close + 2);
-        end = if (p.t[shut + 1].kind == .semicolon) shut + 1 else shut;
+        end = if (p.kind_at(shut + 1) == .semicolon) shut + 1 else shut;
         var skips = false; // continue 会跳过末尾的判断：意思不一样，只说
-        for i in [open..close) { skips = skips or p.t[i].kind == .kw_continue; }
+        for i in [open..close) { skips = skips or p.kind_at(i) == .kw_continue; }
         const body = p.src[p.t[open].end..p.t[close].begin];
         const leave = fmt.alloc_print(p.a, $"if (!({p.src[p.t[close + 2].end..p.t[shut].begin]})) break;");
         const pad = p.indent_at(p.pos);
@@ -480,8 +480,8 @@ pub fn do_while(p: *Parser, start: usize) *Node {
 /// while (n--) { …：先减再进（现在在 while 上）。最后 n 停在 0 而不是 -1，是猜的改法
 pub fn count_down(p: *Parser, start: usize) ?*Node {
     const at = p.pos;
-    if (p.t[at + 1].kind != .l_paren or p.t[at + 2].kind != .identifier or p.t[at + 3].kind != .minus) return null;
-    if (p.t[at + 4].kind != .minus or p.t[at + 5].kind != .r_paren or p.t[at + 6].kind != .l_brace) return null;
+    if (p.kind_at(at + 1) != .l_paren or p.kind_at(at + 2) != .identifier or p.kind_at(at + 3) != .minus) return null;
+    if (p.kind_at(at + 4) != .minus or p.kind_at(at + 5) != .r_paren or p.kind_at(at + 6) != .l_brace) return null;
     const name = p.text(at + 2);
     const pad = p.indent_at(at);
     const text = fmt.alloc_print(
@@ -511,23 +511,23 @@ pub fn count_down(p: *Parser, start: usize) ?*Node {
 /// for cond {、for {。换的是头，体下一遍再查；是的话跳过去、给那条语句
 pub fn go_for(p: *Parser, start: usize) ?*Node {
     const at = p.pos + 1;
-    if (p.t[at].kind == .l_brace) return go_head(p, start, at, "while (true) ");
-    if (p.t[at].kind != .identifier) return null;
+    if (p.kind_at(at) == .l_brace) return go_head(p, start, at, "while (true) ");
+    if (p.kind_at(at) != .identifier) return null;
     const one = go_assign(p, at + 1);
-    const two = p.t[at + 1].kind == .comma and p.t[at + 2].kind == .identifier and go_assign(p, at + 3);
+    const two = p.kind_at(at + 1) == .comma and p.kind_at(at + 2) == .identifier and go_assign(p, at + 3);
     const value = if (one) at + 3 else if (two) at + 5 else 0; // := 后面
     const open = go_open(p, at) ?? return null;
     if (value == 0) { // for n < 10 {：条件；for x in xs { 是这里的
         for i in [at..open) {
-            if (p.t[i].kind in .{ .semicolon, .comma, .colon }) return null;
-            if (p.t[i].kind == .identifier and p.text(i) in .{ "in", "of" }) return null;
+            if (p.kind_at(i) in .{ .semicolon, .comma, .colon }) return null;
+            if (p.kind_at(i) == .identifier and p.text(i) in .{ "in", "of" }) return null;
         }
         if (open == at + 1) return null;
         return go_head(p, start, open, fmt.alloc_print(p.a, $"while ({between(p, at, open - 1)}) "));
     }
     const name = p.text(at);
     if (value + 1 >= open) return null; // for i := {：还没写完
-    if (p.t[value].kind == .identifier and p.text(value) == "range") {
+    if (p.kind_at(value) == .identifier and p.text(value) == "range") {
         const xs = between(p, value + 1, open - 1);
         if (one) return go_head(p, start, open, fmt.alloc_print(p.a, $"for {name} in [0..{xs}.len) "));
         const x = p.text(at + 2);
@@ -539,9 +539,9 @@ pub fn go_for(p: *Parser, start: usize) ?*Node {
     // i := lo; i < hi; i++
     const first = next_semicolon(p, value) ?? return null;
     const second = next_semicolon(p, first + 1) ?? return null;
-    const op = p.t[first + 2].kind;
+    const op = p.kind_at(first + 2);
     if (second > open or p.text(first + 1) != name or op not in .{ .lt, .lt_eq }) return null;
-    if (p.text(second + 1) != name or p.t[second + 2].kind != .plus_plus or second + 3 != open) return null;
+    if (p.text(second + 1) != name or p.kind_at(second + 2) != .plus_plus or second + 3 != open) return null;
     const lo = between(p, value, first - 1);
     const hi = between(p, first + 3, second - 1);
     if (lo.len == 0 or hi.len == 0) return null;
@@ -549,17 +549,17 @@ pub fn go_for(p: *Parser, start: usize) ?*Node {
 }
 
 fn go_assign(p: *const Parser, i: usize) bool {
-    return p.t[i].kind == .colon and p.t[i + 1].kind == .eq and p.glued(i);
+    return p.kind_at(i) == .colon and p.kind_at(i + 1) == .eq and p.glued(i);
 }
 
 // 头上这一行的 {（不在括号里的头一个）；换行了、没有的是 null
 fn go_open(p: *const Parser, from: usize) ?usize {
     var depth: i32 = 0;
     var i = from;
-    while (p.t[i].kind != .eof) : (i += 1) {
+    while (p.kind_at(i) != .eof) : (i += 1) {
         if (i != from and p.t[i].newline_before) return null;
-        if (depth == 0 and p.t[i].kind == .l_brace) return i;
-        depth += bracket_delta(p.t[i].kind);
+        if (depth == 0 and p.kind_at(i) == .l_brace) return i;
+        depth += bracket_delta(p.kind_at(i));
     }
     return null;
 }
@@ -599,21 +599,21 @@ pub fn go_error(p: *Parser, start: usize) ?*Node {
     const said = "a call that can fail is written 'try f()': the error goes to the caller by itself ('f() catch |e| { … }' handles it here)";
     const at = p.pos;
     if (p.cur() == .identifier
-            and p.t[at + 1].kind == .comma
-            and p.t[at + 2].kind == .identifier
+            and p.kind_at(at + 1) == .comma
+            and p.kind_at(at + 2) == .identifier
             and go_assign(p, at + 3)) {
         const err = p.text(at + 2);
         const from = at + 5;
         var end = from + 1; // 值到行尾
-        while (p.t[end].kind != .eof and !p.t[end].newline_before) end += 1;
+        while (p.kind_at(end) != .eof and !p.t[end].newline_before) end += 1;
         const last = go_returns(p, end, err) ?? return null;
-        const value = between(p, from, if (p.t[end - 1].kind == .semicolon) end - 2 else end - 1);
+        const value = between(p, from, if (p.kind_at(end - 1) == .semicolon) end - 2 else end - 1);
         const name = p.text(at);
         const text = if (name == "_") fmt.alloc_print(p.a, $"_ = try {value};")
             else fmt.alloc_print(p.a, $"const {name} = try {value};");
         return replaced(p, start, last, said, text);
     }
-    if (p.cur() != .kw_if or p.t[at + 1].kind != .identifier or !go_assign(p, at + 2)) return null;
+    if (p.cur() != .kw_if or p.kind_at(at + 1) != .identifier or !go_assign(p, at + 2)) return null;
     const semi = next_semicolon(p, at + 4) ?? return null;
     const last = go_check(p, semi + 1, p.text(at + 1)) ?? return null;
     return replaced(p, start, last, said, fmt.alloc_print(p.a, $"try {between(p, at + 4, semi - 1)};"));
@@ -621,27 +621,29 @@ pub fn go_error(p: *Parser, start: usize) ?*Node {
 
 // 从 i 起是 if err != nil { return …, err }：最后一个记号
 fn go_returns(p: *const Parser, i: usize, err: []const u8) ?usize {
-    return if (p.t[i].kind == .kw_if) go_check(p, i + 1, err) else null;
+    return if (p.kind_at(i) == .kw_if) go_check(p, i + 1, err) else null;
 }
 
 fn go_check(p: *const Parser, i: usize, err: []const u8) ?usize {
-    if (p.text(i) != err or p.t[i + 1].kind != .bang_eq or p.text(i + 2) != "nil" or p.t[i + 3].kind != .l_brace)
+    if (p.text(i) != err or p.kind_at(i + 1) != .bang_eq or p.text(i + 2) != "nil" or p.kind_at(i + 3) != .l_brace)
         return null;
     const close = closes_at(p, i + 3);
     var last = close - 1;
-    if (p.t[last].kind == .semicolon) last -= 1;
-    if (p.t[i + 4].kind != .kw_return or p.text(last) != err) return null;
+    if (p.kind_at(last) == .semicolon) last -= 1;
+    if (p.kind_at(i + 4) != .kw_return or p.text(last) != err) return null;
     return close;
 }
 
 /// defer func() { … }()（Go，现在在 func 上）：defer { … }，照它的意思接着解析
 pub fn deferred_func(p: *Parser) ?*Node {
     const at = p.pos;
-    if (!(p.is_ident("func") or p.is_ident("function")) or p.t[at + 1].kind != .l_paren or p.t[at + 2].kind != .r_paren
-        or p.t[at + 3].kind != .l_brace) return null;
+    if (!(p.is_ident("func") or p.is_ident("function"))
+        or p.kind_at(at + 1) != .l_paren
+        or p.kind_at(at + 2) != .r_paren
+        or p.kind_at(at + 3) != .l_brace) return null;
     const close = closes_at(p, at + 3);
-    if (p.t[close + 1].kind != .l_paren or p.t[close + 2].kind != .r_paren) return null;
-    const last = if (p.t[close + 3].kind == .semicolon) close + 3 else close + 2;
+    if (p.kind_at(close + 1) != .l_paren or p.kind_at(close + 2) != .r_paren) return null;
+    const last = if (p.kind_at(close + 3) == .semicolon) close + 3 else close + 2;
     const whole = p.cur_span().to(p.span_of(last));
     p.remark(
         whole, "what runs on the way out goes right into the braces: 'defer { … }'",
@@ -659,11 +661,12 @@ pub fn deferred_func(p: *Parser) ?*Node {
 pub fn go_return(p: *Parser, start: usize) ?*Node {
     const from = p.pos + 1;
     var end = from;
-    while (p.t[end].kind not in .{ .eof, .semicolon, .r_brace } and (end == from or !p.t[end].newline_before)) end += 1;
+    while (p.kind_at(end) not in .{ .eof, .semicolon, .r_brace } and (end == from or !p.t[end].newline_before))
+        end += 1;
     if (end == from or p.t[from].newline_before) return null;
     const comma = next_comma(p, from, end);
     const tail = if (comma == end) from else comma + 1; // 错误那一半
-    const last = if (p.t[end].kind == .semicolon) end else end - 1;
+    const last = if (p.kind_at(end) == .semicolon) end else end - 1;
     const said = "a function returns one value: '!T' is a value or an error, 'return x;' or 'return error.not_found;'";
     if (comma != end and next_comma(p, tail, end) == end and end == tail + 1 and p.text(tail) == "nil")
         return replaced(
@@ -697,14 +700,14 @@ pub fn go_result(p: *Parser) ?*Node {
     if (p.cur_text() == "error" and p.peek(1) == .l_brace and go_body(p, at + 1)) return go_type(p, at, said, "!void");
     if (p.cur() != .l_paren) return null;
     const close = closes_at(p, at);
-    if (p.t[close + 1].kind != .l_brace or p.text(close - 1) != "error" or p.t[close - 2].kind != .comma) return null;
+    if (p.kind_at(close + 1) != .l_brace or p.text(close - 1) != "error" or p.kind_at(close - 2) != .comma) return null;
     if (next_comma(p, at + 1, close) != close - 2) return null;
     return go_type(p, close, said, fmt.alloc_print(p.a, $"!{between(p, at + 1, close - 3)}"));
 }
 
 fn go_body(p: *const Parser, open: usize) bool {
     for i in [open..closes_at(p, open)) {
-        if (p.t[i].kind == .identifier and p.text(i) in .{ "nil", "errors" }) return true;
+        if (p.kind_at(i) == .identifier and p.text(i) in .{ "nil", "errors" }) return true;
     }
     return false;
 }

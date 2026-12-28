@@ -1443,6 +1443,7 @@ pub const Probe = struct {
     member: bool = false, // 在 . 后面：只给成员
     types_only: bool = false, // 类型的位置（x: 探针）
     on_type: bool = false, // . 前面是类型（Box.探针）：方法要自己给接收者
+    through_optional: bool = false, // . 前面的值可能没有（?T）：给的是里面那个的成员，写进去要是 ?.
     wanted: []const u8 = "", // 那里要什么类型（显示的名字）；不知道是空的。对得上的排在前面
     items: RawList(ProbeItem) = .{}, // 里层的先；同名的只留第一个
 
@@ -1640,6 +1641,9 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     if (on_type) { // .探针：?E、!T 上的落到里面
         if (t.data == .optional) t = t.data.optional;
         if (t.data == .error_union) t = t.data.error_union.payload;
+    } else if (t.data == .optional) {
+        p.through_optional = true;
+        t = t.data.optional;
     }
     if (t.data == .pointer and !t.data.pointer.many and !on_type) t = t.data.pointer.elem; // 经指针取字段：自动解引用
     const unit = info_unit(t);

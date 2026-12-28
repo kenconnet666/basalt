@@ -549,6 +549,19 @@ fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource 
         }
         s.hi = hi;
     }
+    // for i in [10..0)：写着两个数、反的，一圈也不走。算出来的不管（泛型的 [1..n) 有 n 是 0 的实例）
+    if (r.hi != null and start.data is .int_lit and r.hi.data is .int_lit) {
+        const x = const_int(lo) ?? 0;
+        const y = const_int(s.hi.!) ?? x;
+        if (x > y) {
+            const from = if (r.inclusive) y else y + 1; // [10..0) 倒着走是 10…1
+            rep(
+                b, "S007", op.span,
+                $"a range counts up, so from {x} to {y} it's empty: to go down, count up and subtract, 'for k in [0..{x - from}] {{ const i = {x} - k; … }}'"
+            );
+            return null;
+        }
+    }
     if (is_err(lo.ty)) return null; // 端点报过错了：循环变量也不知道是什么，别当成 usize 接着报
     if (lo.ty.data == .untyped_int) {
         const t = untyped_range(b, lo, s.hi);

@@ -446,6 +446,7 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
 }
 
 fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
+    if (name.len == 0) return error_expr(b, n.span); // .{ . 后面还没写名字：语法分析报过了
     if (probing(b.x.c, name)) probe_names(b.ctx(), b, false, expected); // LSP 的补全
     if (b.find_local(name)) |l| {
         l.used = true;
@@ -3334,6 +3335,10 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
         },
     }
     if (is_err(lo.ty) or (hi != null and is_err(hi.ty))) return error_expr(b, n.span);
+    if (hi) |h| if (const_int(lo)) |x| if (const_int(h)) |y| if (x > y) { // 两头都是常量：跑起来一定停的现在就报
+        rep(b, "S007", n.span, $"this slice ends at {y}, before it starts at {x}");
+        return error_expr(b, n.span);
+    };
     return with_pre(b, pre, mk(b, result, n.span, .{ .slice = .{ .base, .lo, .hi } }), n.span);
 }
 

@@ -15,9 +15,9 @@ pub const Span = struct {
     begin: u32 = 0,
     end: u32 = 0,
 
-    // 从 self 的开头到 other 的结尾
+    // 从 self 的开头到 other 的结尾。other 在前面（少了东西、位置照前一个记号算的）时是空的一段，不倒着
     pub fn to(self: Span, other: Span) Span {
-        return .{ .begin = self.begin, .end = other.end };
+        return .{ .begin = self.begin, .end = #max(self.begin, other.end) };
     }
 };
 

@@ -117,6 +117,8 @@ A literal doesn't fit, or a constant expression divides by zero / shifts too far
 
     const b: u8 = 300;   // doesn't fit in u8
 
+Also: a slice or a range written with two numbers the wrong way round ("abc"[2..1], for i in [10..0)): ranges count up.
+
 @@ S008
 Signed and unsigned integers don't mix (syntax.md section 2.2). Convert one side with 'as'.
 

@@ -1343,6 +1343,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     );
                 return x.error_t();
             }
+            if (!types.fits(v, x.tt().usize_t())) {
+                report(x, "S007", a.len.span, $"{v} can't be the length of an array");
+                return x.error_t();
+            }
             return x.tt().array(elem, v as u64);
         },
         .optional_type => |inner| {
@@ -1922,6 +1926,7 @@ fn type_int(x: Ctx, n: *ast.Node, want: *Type) ConstInt {
 // 2026-12-21 量的）、实参写出来最长多少（越来越长的常量）
 const max_instance_key = 16384;
 const max_instance_depth = 64;
+pub const max_made_depth = 24; // 类型函数：一层要在解释器里跑一遍，栈用得多
 
 // 一个实参里最多套着几层泛型实例（编译期常量里放着的类型也算）
 fn value_depth(v: hir.Value) u32 {
@@ -1948,10 +1953,30 @@ fn const_depth(e: *const hir.Expr) u32 {
     return d;
 }
 
-fn env_depth(env: *const hir.Env) u32 {
+pub fn env_depth(env: *const hir.Env) u32 {
     var d: u32 = 0;
     for *kv in env.items { d = #max(d, value_depth(kv.value)); }
     return d + 1;
+}
+
+// 套了 deep 层、实参写出来 long 个字符的实例还造不造：太深、太长是没完没了地造自己，报一条，是 true
+pub fn keeps_growing(
+    m: *Checker, name: []const u8, deep: u32, long: usize, at: Span, most: u32 = max_instance_depth
+) bool {
+    if (deep <= most and long <= max_instance_key) return false;
+    for *d in m.w.diags.items { // 停下来往回走的时候又碰到同一处（F(F(T)) 的里头、外头那个）
+        if (d.code == "S028" and d.span.unit == at.unit and d.span.begin < at.end and at.begin < d.span.end)
+            return true;
+    }
+    const how = if (deep > most) fmt.alloc_print(m.al(), $"{deep} generics deep")
+        else fmt.alloc_print(m.al(), $"{long} characters");
+    m.err(
+        "S028", at,
+        fmt.alloc_print(
+            m.al(), $"the arguments of '{name}' keep growing ({how}): a generic that instantiates itself without end?"
+        )
+    );
+    return true;
 }
 
 // 按实参造（或者找到造过的）类型的实例：少了的参数用默认值（能用前面的参数）
@@ -2011,19 +2036,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
     for b in given.items {
         depth = #max(depth, value_depth(b) + 1);
     }
-    const deep = #max(depth, m.w.instancing + 1);
-    if (deep > max_instance_depth or full.len > max_instance_key) {
-        const how = if (deep > max_instance_depth) fmt.alloc_print(m.al(), $"{deep} generics deep")
-            else fmt.alloc_print(m.al(), $"{full.len} characters");
-        m.err(
-            "S028", at,
-            fmt.alloc_print(
-                m.al(),
-                $"the arguments of '{v.name}' keep growing ({how}): a generic that instantiates itself without end?"
-            )
-        );
-        return tt.error_t;
-    }
+    if (keeps_growing(m, v.name, #max(depth, m.w.instancing + 1), full.len, at)) return tt.error_t;
     const key_args = types.bounded(ta, full);
     const addr: u64 = #int_from_ptr(v);
     const looked = fmt.alloc_print(ta, $"{addr}{key_args}");

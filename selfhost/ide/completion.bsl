@@ -9,6 +9,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{HashMap, List, RawList, Set};
+import std.core.hash;
 import std.core.sort;
 import std.lsp.protocol;
 import std.lsp.{Text, Encoding};
@@ -19,6 +20,8 @@ import basalt.syntax.parser;
 import basalt.front.checker.{warning_kinds, attribute_names};
 import basalt.front.builtins.{builtins};
 import basalt.front.code_index.{SymbolKind, Probe, ProbeItem};
+import basalt.front.load;
+import std.thread.sync;
 import .analysis.{Session, Analysis};
 import .queries.{doc_of, FnFinder};
 import .import_paths;
@@ -228,6 +231,7 @@ const Items = struct {
     prefix: []const u8,
     seen: Set([]const u8) = .{},
     list: RawList(protocol.CompletionItem) = .{},
+    edits: ?[]const protocol.TextEdit = null, // 选了哪一项都要一起改的（?T 的值后面的 . 写成 ?.）
 
     fn begins(self: *const Items, name: []const u8) bool {
         return name.len >= self.prefix.len and ascii.eql_ignore_case(name[0..self.prefix.len], self.prefix);
@@ -254,9 +258,20 @@ const Items = struct {
             .documentation = if (docs.len == 0) null else .{ .markup_content = .{ .kind = "markdown", .value = docs } },
             .insert_text = if (snippet == null and by != null) label else snippet,
             .insert_text_format = if (snippet != null) .snippet else null,
+            .additional_text_edits = self.edits
         });
     }
 };
+
+// 可能没有的值后面打了 .：选了哪个成员都把它补成 ?.（TypeScript 的编辑器这样做）。start 是成员名字开头
+fn question_mark(a: mem.Allocator, text: []const u8, start: u32, enc: Encoding) ?[]const protocol.TextEdit {
+    const dot = text[0..start].trim_end().len;
+    if (dot == 0 or text[dot - 1] != '.') return null;
+    const at = Text.init(a, text).position_of((dot - 1) as u32, enc);
+    const one = mem.alloc(a, protocol.TextEdit, 1);
+    one[0] = .{ .range = .{ .start = at, .end = at }, .new_text = "?" };
+    return one;
+}
 
 // 光标在 at 处：只要解析它所在的那一个顶层声明，几千行的文件不用整篇来——现成的分析（文字还是这一份）里知道它从哪到哪。
 // 没有分析、不在哪个声明里的是整篇。换掉的那个名字算在里面，别处的错误两种写法都有，不影响比
@@ -452,10 +467,64 @@ fn elsewhere(
     return false;
 }
 
+// 整个程序里哪些名字写在 . 后面过，写在哪个文件里：只在声明它的那个文件里写过的成员，外面的人多半用不着。
+// 照字节找（注释、字符串里的也算），只拿来排先后；会话里留着一份，装进来的文件多了少了再数
+pub const Dotted = struct {
+    a: mem.Allocator,
+    lock: sync.Mutex = .{},
+    files: usize = 0, // 数的时候程序有几个文件
+    names: HashMap([]const u8, u64) = .{}, // 名字 → 写过它的文件（键的散列）；不止一个是 many
+
+    const many: u64 = 0;
+
+    pub fn deinit(self: *Dotted) void {
+        self.clear();
+        self.names.deinit(self.a);
+    }
+
+    fn clear(self: *Dotted) void {
+        var it = self.names.iter();
+        while (it.next()) |e| mem.free(self.a, e.key);
+        self.names.clear();
+    }
+
+    fn refresh(self: *Dotted, prog: *const load.Program) void {
+        var held = self.lock.lock();
+        defer held.deinit();
+        if (self.files == prog.units.items.len) return;
+        self.files = prog.units.items.len;
+        self.clear();
+        for u in prog.units.items {
+            const file = hash.rapidhash(u.key, 0) | 1; // 不和 many 撞
+            var rest = u.text;
+            while (rest.index_of_byte('.')) |dot| {
+                rest = rest[dot + 1 ..];
+                var n: usize = 0;
+                while (n < rest.len and ascii.is_ident(rest[n])) n += 1;
+                if (n == 0) continue;
+                if (self.names.get_ptr(rest[0..n])) |x| {
+                    if (x.* != file) x.* = many;
+                } else self.names.put(self.a, mem.dupe(self.a, u8, rest[0..n]), file);
+                rest = rest[n..];
+            }
+        }
+    }
+
+    // .name 在 home 以外的文件里写过
+    fn used_outside(self: *Dotted, home: []const u8, name: []const u8) bool {
+        var held = self.lock.lock();
+        defer held.deinit();
+        const at = self.names.get(name) ?? return false;
+        return at != (hash.rapidhash(home, 0) | 1);
+    }
+};
+
 // 照先后排好的下标：离光标近的地方写过的、这个文件里用得多的在前（写的多半是刚写过的那几个），类型正是那里要的再往前；
-// 都一样时照探针记的先后（里层的先、照声明的先后）。几样的轻重是拿真实代码里的名字试出来的（tools/check/lsp_complete.py）
+// 除了声明它的那个文件没人写过的成员（HashMap 的 ctrl、slots）往后放；都一样时照探针记的先后（里层的先、照声明的先后）。
+// 几样的轻重是拿真实代码里的名字试出来的（tools/check/lsp_complete.py）
 fn ranks(
-    a: mem.Allocator, text: []const u8, start: u32, items: []const ProbeItem, member: bool, wanted: []const u8
+    a: mem.Allocator, text: []const u8, start: u32, items: []const ProbeItem, member: bool, wanted: []const u8,
+    inner: Fn(*const ProbeItem) bool
 ) []const u32 {
     const Use = struct { n: u32 = 0, near: u32 = 1_000_000 }; // 用了几次、最近的隔几行
     var uses: HashMap([]const u8, Use) = .{};
@@ -478,9 +547,10 @@ fn ranks(
         u.near = #min(u.near, #abs(line - here) as u32);
     }
     const score = mem.alloc(a, f32, items.len);
-    for *s, it, i in score, items, [0..) {
+    for *s, *it, i in score, items, [0..) {
         const u = uses.get(it.label) ?? Use{};
         s.* = #log(1.0 + u.n as f32) + 2.0 / (1.0 + u.near as f32 / 10.0) - 0.04 * i as f32;
+        if (u.n == 0 and inner(it)) s.* -= 0.8;
         if (wanted.len != 0 and gives(it.detail, wanted)) s.* += 4.0;
     }
     const by = mem.alloc(a, u32, items.len);
@@ -551,6 +621,7 @@ pub fn completion(
                 probe.member = false;
                 probe.types_only = false;
                 probe.on_type = false;
+                probe.through_optional = false;
                 if (live) |x| {
                     if (x.glimpse(path, probed, start, &probe)) { // 只查光标所在的那一小段
                         an = x;
@@ -567,9 +638,18 @@ pub fn completion(
             }
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
             var fns: ?FnFinder = if (an) |x| .{ .an = x, .a } else null;
+            if (probe.through_optional) out.edits = question_mark(a, text, start, opts.enc);
             const rest = text[end..].trim_start();
             const called = rest.len != 0 and rest[0] == '('; // 后面已经有括号：只换名字
-            const order = ranks(a, text, start, probe.items.items, place == .member, probe.wanted);
+            // 值的成员：声明在别的文件里、除了那个文件没人写过
+            if (an) |x| s.dotted.refresh(&x.prog);
+            const here = if (an) |x| x.unit_of(a, path) else null;
+            const inner: Fn(*const ProbeItem) bool = |it| => {
+                const x = an ?? return false;
+                if (!probe.member or probe.on_type or !x.known(it.decl) or it.decl.unit == here) return false;
+                return !s.dotted.used_outside(x.prog.units.items[it.decl.unit].key, it.label);
+            };
+            const order = ranks(a, text, start, probe.items.items, place == .member, probe.wanted, inner);
             for k, i in order, [0..) {
                 const it = &probe.items.items[k];
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
@@ -1126,6 +1206,56 @@ test "LSP 的补全：还没 import 的名字也给，选了补上那条 import�
     const small = "import std.core.mem;\n\n";
     try #expect(at(small, "ListW", "ListWriter").starts_with("ListWriter | import std."));
     try #expect(at(small, "TcpLis", "TcpListener") == "TcpListener | import std.io.{TcpListener}; @ 1:0");
+}
+
+test "LSP 的补全：可能没有的值后面打 .，给里面那个的成员，选了连 . 一起改成 ?.；没用过的类型，大家常用的成员在它自己才用的前面" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-optional");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "import std.core.collections.{HashMap};\nconst Node = struct { next: ?*Node = null, size: u32 = 1 };\nfn use(n: *Node, m: *HashMap(u32, u32)) void {\n    n.next.;\n    n.next.?.;\n    m.;\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const items: Fn([]const u8) []const protocol.CompletionItem = |needle| => {
+        return complete(&s, a, path, text, (text.index_of(needle).! + needle.len) as u32).items;
+    };
+    for it in items("n.next.") {
+        const e = it.additional_text_edits.![0]; // 插在 . 前面的一个 ?
+        try #expect(e.new_text == "?" and e.range.start.character == 10 and e.range.end.character == 10);
+    }
+    try #expect(items("n.next.").len == 2 and items("n.next.?.").len == 2);
+    for it in items("n.next.?.") { try #expect(it.additional_text_edits == null); }
+    const place: Fn([]const u8) usize = |label| => {
+        for it, i in items("    m."), [0..) { if (it.label == label) return i; }
+        #panic("no such member");
+    };
+    try #expect(place("get") < place("ctrl") and place("put") < place("growth_left"));
+}
+
+test "LSP 的补全：写到一半的代码不把服务弄崩——单写一个 std.、.{ . 后面没名字、函数还没名字、括号里空着" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-half");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    try io.write_file(io.blocking(), path, "");
+    var s = Session.init(ga);
+    defer s.deinit();
+    const halves = [_][]const u8{
+        "    std.", "    const x = .{ .", "    const x = .{ .a = 1, . };", "    use(.{.", "}\npub fn <T>", "}\npub fn",
+        "}\nfn (",
+        "}\nconst = struct {", "    for", "    switch () { ."
+    };
+    for half in halves {
+        const text = fmt.alloc_print(a, $"fn use(x: u32) void {{\n    _ = x;\n}}\npub fn main() void {{\n{half}\n}}\n");
+        _ = complete(&s, a, path, text, (text.len - 3) as u32); // 光标在写了一半的那一行末尾：走得完就行
+    }
 }
 
 test fn try_write(fs: io.Io, path: []const u8, text: []const u8) void {

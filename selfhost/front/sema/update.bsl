@@ -427,10 +427,7 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     for *s in c.test_spans.items { m.move(s); }
     for n, i in u.module.decls, [0..) { ast.overwrite(n, fresh.decls[i]); } // 声明一一对上了（pair_up）
     u.text = text;
-    u.module.needs = fresh.needs;
-    u.module.keywords = fresh.keywords;
-    u.module.members = fresh.members;
-    u.module.init_names = fresh.init_names;
+    u.module = .{ ..fresh.*, .decls = u.module.decls }; // 别的（坏掉的那几句、着色用的位置……）都是新的：记的是新文字里的位置
     w.doc_lines.remove(unit);
     w.allows[unit].clear();
     module.collect_allows(c);

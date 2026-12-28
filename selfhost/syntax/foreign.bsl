@@ -62,7 +62,7 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
     const k = p.cur();
     if (k == .question and p.peek(1) == .colon and p.glued(p.pos)) // a ?: b（Kotlin、C 的扩展）
         return "a value to use when it's null is written with '??': 'x ?? other'";
-    if (k == .question and p.pos > 0 and p.t[p.pos - 1].kind == .dot and p.glued(p.pos - 1)) // a.?（Zig）
+    if (k == .question and p.pos > 0 and p.kind_at(p.pos - 1) == .dot and p.glued(p.pos - 1)) // a.?（Zig）
         return "taking the value out of an optional is written '.!' ('x.!' panics when it's null; 'x ?? other' gives another value instead)";
     if (extern_type(p, what)) return "a struct is laid out the way C does it already: leave 'extern' out"; // extern struct { … }（Zig）
     if (k == .question) return "there's no '?:' here: write 'if (cond) a else b'";
@@ -78,8 +78,8 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
     if (k == .lt and what == "'('")
         return "type parameters are ordinary parameters here: 'fn first(T: type, xs: []const T) T'; or name one where it's first used, with a '$' ('xs: []const $T')";
     if (k == .lt and p.pos > 0) { // const Box<T> = …、struct<T> { … }：带类型参数的类型
-        const prev = p.t[p.pos - 1].kind;
-        const after_const = prev == .identifier and p.pos >= 2 and p.t[p.pos - 2].kind == .kw_const;
+        const prev = p.kind_at(p.pos - 1);
+        const after_const = prev == .identifier and p.pos >= 2 and p.kind_at(p.pos - 2) == .kw_const;
         if (after_const or prev == .kw_struct or prev == .kw_enum or prev == .kw_union or prev == .kw_interface)
             return "a type with type parameters takes them in parentheses after its name, like a function: 'const Box(T: type) = struct { v: T };'";
     }
@@ -136,7 +136,7 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         return null;
     }
     if (p.pos == 0) return null;
-    const before = p.t[p.pos - 1].kind;
+    const before = p.kind_at(p.pos - 1);
     if (what == "a name" and before == .kw_import and k == .string_lit)
         return "'import' takes a module path, not a file name in quotes: 'import std.io;'";
     // (a: i32) => …：别的语言的 lambda
@@ -144,21 +144,21 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
             and k == .colon
             and before == .identifier
             and p.pos >= 2
-            and p.t[p.pos - 2].kind == .l_paren)
+            and p.kind_at(p.pos - 2) == .l_paren)
         return "a lambda's parameters go between bars: '|a: i32| => a + 1'";
     // (i32)x：C 的转换
     if (what == "';'"
             and before == .r_paren
             and p.pos >= 3
-            and p.t[p.pos - 3].kind == .l_paren
-            and p.t[p.pos - 2].kind == .identifier
+            and p.kind_at(p.pos - 3) == .l_paren
+            and p.kind_at(p.pos - 2) == .identifier
             and type_word(p.text(p.pos - 2))
             and (k == .identifier or k == .int_lit or k == .float_lit or k == .l_paren))
         return "a conversion is written after the value: 'x as i32'";
     if (what == "';'" and p.comment_ends_line())
         return "expected ';' before the comment: '//' starts a comment here (dividing whole numbers is '/')";
     if (what == "';'" and k == .comma) { // a, b = b, a;、const a = 1, b = 2;
-        const first = p.t[p.stmt_from].kind;
+        const first = p.kind_at(p.stmt_from);
         if (first == .kw_const or first == .kw_var)
             return "each name gets its own declaration: 'const a = 1; const b = 2;'";
         if (first == .identifier)
@@ -179,8 +179,8 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         if (brackets_after_type(p)) return "a slice type has the brackets in front: '[]i32'";
         if (before == .r_bracket
                 and p.pos >= 3
-                and p.t[p.pos - 3].kind == .l_bracket
-                and p.t[p.pos - 2].kind == .identifier
+                and p.kind_at(p.pos - 3) == .l_bracket
+                and p.kind_at(p.pos - 2) == .identifier
                 and type_word(p.text(p.pos - 2))) // xs: [i32]
             return "a slice type has empty brackets in front: '[]i32' (an array says how many: '[3]i32')";
         if (before == .eq and p.cur_text() in .{ "@derive", "@layout", "@flags" }) // const P = @derive(.eq) struct { … }
@@ -192,7 +192,7 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
             return "a module is brought in with 'import' at the top of the file: 'import std.io;' (names from it: 'import std.io.{println};')";
         if (k == .plus_plus) return "there's no '++i' here: write 'i += 1' as its own statement";
         if (before == .plus_plus) return "there's no 'i++' here: write 'i += 1'";
-        if (before == .minus and p.pos >= 2 and p.t[p.pos - 2].kind == .minus and p.glued(p.pos - 2))
+        if (before == .minus and p.pos >= 2 and p.kind_at(p.pos - 2) == .minus and p.glued(p.pos - 2))
             return "there's no 'i--' here: write 'i -= 1'";
         if (before == .minus and k == .gt and p.glued(p.pos - 1))
             return "there's no '->' here: a pointer's fields are reached with '.' ('p.x')";
@@ -242,7 +242,7 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         if (word == w) return "a name is declared with 'const NAME = …' ('var' when it changes)";
     }
     // 类型 名字 = …;（C 的声明）：前面那个名字是一条语句的开头，后面跟着名字再跟 = 或 ;
-    const starts = p.pos < 2 or switch (p.t[p.pos - 2].kind) {
+    const starts = p.pos < 2 or switch (p.kind_at(p.pos - 2)) {
         .semicolon, .l_brace, .r_brace => true,
         else => false,
     };
@@ -272,7 +272,7 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
     if (p.cur() == .fat_arrow and bare_lambda(p) != p.pos) {
         // x => …、(x, y) => …：参数放进两条竖线里
         const from = bare_lambda(p);
-        const inner = if (p.t[from].kind == .l_paren) p.src[p.t[from].end..before.begin]
+        const inner = if (p.kind_at(from) == .l_paren) p.src[p.t[from].end..before.begin]
             else p.src[p.t[from].begin..before.end];
         return p.written(
             p.span_of(from).to(p.span_of(p.pos - 1)), fmt.alloc_print(p.a, $"|{inner}|")
@@ -290,7 +290,7 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
             return p.written(p.span_of(p.pos - 1).to(p.cur_span()), ".");
         if (before.kind == .minus
                 and p.pos >= 2
-                and p.t[p.pos - 2].kind == .minus
+                and p.kind_at(p.pos - 2) == .minus
                 and step
                 and p.glued(p.pos - 2))
             return p.written(p.span_of(p.pos - 2).to(p.span_of(p.pos - 1)), " -= 1");
@@ -310,9 +310,9 @@ fn step_part(p: *const Parser) bool {
     var depth: i32 = 0;
     while (i > 0) {
         i -= 1;
-        depth += bracket_delta(p.t[i].kind);
-        if (depth == 0 and p.t[i].kind == .semicolon) return true;
-        if (depth == 1) return i > 0 and p.t[i - 1].kind == .colon;
+        depth += bracket_delta(p.kind_at(i));
+        if (depth == 0 and p.kind_at(i) == .semicolon) return true;
+        if (depth == 1) return i > 0 and p.kind_at(i - 1) == .colon;
     }
     return false;
 }
@@ -336,8 +336,8 @@ pub fn assign_in_condition(p: *const Parser, what: []const u8) bool {
     var i = p.pos;
     while (i > 0) {
         i -= 1;
-        depth += bracket_delta(p.t[i].kind);
-        if (depth > 0) return i > 0 and (p.t[i - 1].kind == .kw_if or p.t[i - 1].kind == .kw_while);
+        depth += bracket_delta(p.kind_at(i));
+        if (depth > 0) return i > 0 and (p.kind_at(i - 1) == .kw_if or p.kind_at(i - 1) == .kw_while);
     }
     return false;
 }
@@ -346,16 +346,16 @@ pub fn assign_in_condition(p: *const Parser, what: []const u8) bool {
 pub fn brackets_after_type(p: *const Parser) bool {
     return p.cur() == .r_bracket
         and p.pos >= 2
-        and p.t[p.pos - 1].kind == .l_bracket
-        and p.t[p.pos - 2].kind == .identifier
+        and p.kind_at(p.pos - 1) == .l_bracket
+        and p.kind_at(p.pos - 2) == .identifier
         and type_word(p.text(p.pos - 2));
 }
 
 // var x i32 = 1：var / const、名字、后面直接跟着类型（少了冒号）；正要报“expected ';'”
 pub fn typeless_var(p: *const Parser, what: []const u8) bool {
     if (what != "';'" or p.pos < 2 or p.newline_before()) return false;
-    const lead = p.t[p.pos - 2].kind;
-    if ((lead != .kw_var and lead != .kw_const) or p.t[p.pos - 1].kind != .identifier) return false;
+    const lead = p.kind_at(p.pos - 2);
+    if ((lead != .kw_var and lead != .kw_const) or p.kind_at(p.pos - 1) != .identifier) return false;
     return switch (p.cur()) {
         .identifier, .star, .question, .l_bracket => true,
         else => false,
@@ -364,7 +364,7 @@ pub fn typeless_var(p: *const Parser, what: []const u8) bool {
 
 // println!("…")、vec![1, 2]（Rust 的宏；现在在 ! 上，前面是小写开头的名字、后面紧跟着括号）：这里怎么写
 pub fn macro_call(p: *const Parser) ?[]const u8 {
-    if (p.cur() != .bang or p.pos == 0 or p.t[p.pos - 1].kind != .identifier) return null;
+    if (p.cur() != .bang or p.pos == 0 or p.kind_at(p.pos - 1) != .identifier) return null;
     if (!p.glued(p.pos - 1) or !p.glued(p.pos)) return null;
     if (p.peek(1) != .l_paren and p.peek(1) != .l_bracket) return null;
     const name = p.text(p.pos - 1);
@@ -419,12 +419,12 @@ pub fn logic_word(p: *const Parser, count: *usize) ?Tok {
 pub fn brace_after_group(p: *const Parser, i: usize) bool {
     var depth: i32 = 0;
     var k = i;
-    while (k < p.t.len and p.t[k].kind != .eof) {
-        depth += bracket_delta(p.t[k].kind);
+    while (k < p.t.len and p.kind_at(k) != .eof) {
+        depth += bracket_delta(p.kind_at(k));
         k += 1;
         if (depth <= 0) break;
     }
-    return depth == 0 and k < p.t.len and p.t[k].kind == .l_brace;
+    return depth == 0 and k < p.t.len and p.kind_at(k) == .l_brace;
 }
 
 // ---------------------------------------------------------------- 声明
@@ -477,7 +477,7 @@ pub fn preprocessor(p: *Parser) bool {
         return false;
     }
     var end = p.pos + 1; // 这一行到哪
-    while (p.t[end].kind != .eof and !p.t[end].newline_before) end += 1;
+    while (p.kind_at(end) != .eof and !p.t[end].newline_before) end += 1;
     const whole = p.cur_span().to(p.span_of(end - 1));
     const new = c_directive(p, word, end);
     const fix: ?Fix = if (new) |x| if (x.len != 0) p.written(whole, x)
@@ -499,22 +499,22 @@ pub fn named_type(p: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
         return null;
     if (p.peek(1) != .identifier) return null;
     const open = clause_end(p, p.pos + 2); // class Q extends P {：{ 在子句后面
-    if (p.t[open].kind != .l_brace) return null;
+    if (p.kind_at(open) != .l_brace) return null;
     const record = k == .kw_interface and lists_fields(p, open + 1); // interface User { id: number; }（TS）：是一份数据
     const word = if (class or record) "struct" else if (face) "interface" else p.cur_text();
     const name_span = p.span_of(p.pos + 1);
     const name = p.text(p.pos + 1);
     var close = open;
     var depth: i32 = 0;
-    while (p.t[close].kind != .eof) {
-        depth += bracket_delta(p.t[close].kind);
+    while (p.kind_at(close) != .eof) {
+        depth += bracket_delta(p.kind_at(close));
         if (depth == 0) break;
         close += 1;
     }
     const head = p.cur_span().to(name_span);
     var fix: ?Fix = null;
-    if (p.t[close].kind == .r_brace and open == p.pos + 2) { // 带着继承子句的不给改法：去掉它不是一回事
-        const last = if (p.t[close + 1].kind == .semicolon) close + 1 else close; // C 的 struct P { … };
+    if (p.kind_at(close) == .r_brace and open == p.pos + 2) { // 带着继承子句的不给改法：去掉它不是一回事
+        const last = if (p.kind_at(close + 1) == .semicolon) close + 1 else close; // C 的 struct P { … };
         const body = p.src[p.t[open].begin..p.t[close].end];
         fix = .{
             .title = fmt.alloc_print(p.a, $"write 'const {name} = {word} {{ … }};'"),
@@ -549,9 +549,9 @@ pub fn named_type(p: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
 
 // 从 i 起头一样是不是字段：id: number、email?: string、readonly id: number
 fn lists_fields(p: *const Parser, i0: usize) bool {
-    const i = if (p.t[i0].kind == .identifier and p.t[i0 + 1].kind == .identifier) i0 + 1 else i0;
-    if (p.t[i].kind != .identifier) return false;
-    return p.t[i + 1].kind == .colon or (p.t[i + 1].kind == .question and p.t[i + 2].kind == .colon);
+    const i = if (p.kind_at(i0) == .identifier and p.kind_at(i0 + 1) == .identifier) i0 + 1 else i0;
+    if (p.kind_at(i) != .identifier) return false;
+    return p.kind_at(i + 1) == .colon or (p.kind_at(i + 1) == .question and p.kind_at(i + 2) == .colon);
 }
 
 // export class Store、export const x、export default function f（JS、TS）：别的文件看得见的是 pub。
@@ -575,8 +575,8 @@ pub fn foreign_export(p: *Parser) void {
 pub fn angles_ahead(p: *const Parser) bool {
     const close = angle_close(p);
     if (close == 0) return false;
-    const next = if (p.t[close].kind == .shr and p.t[close + 1].kind == .shr) close else close + 1;
-    return p.t[next].kind in .{ .r_paren, .comma, .dot, .l_paren, .l_brace, .semicolon, .r_brace, .gt, .shr };
+    const next = if (p.kind_at(close) == .shr and p.kind_at(close + 1) == .shr) close else close + 1;
+    return p.kind_at(next) in .{ .r_paren, .comma, .dot, .l_paren, .l_brace, .semicolon, .r_brace, .gt, .shr };
 }
 
 // 类型后面的尖括号：Map<string, User>。说写圆括号，照它的意思接着解析
@@ -585,7 +585,7 @@ pub fn angle_arguments(p: *Parser, start: usize, t: *Node) *Node {
     const close = angle_close(p);
     if (close == 0) return t;
     // 最里头的一层只用 >> 的头一个 >，剩下的留给外面那层
-    var half = p.t[close].kind == .shr;
+    var half = p.kind_at(close) == .shr;
     for t0 in p.t[p.pos + 1 .. close] { half = half and t0.kind != .lt; }
     const end = if (half) p.t[close].begin + 1 else p.t[close].end;
     const whole: Span = .{ .begin = p.cur_span().begin, .end };
@@ -632,7 +632,7 @@ pub fn angle_arguments(p: *Parser, start: usize, t: *Node) *Node {
 fn first_end(p: *const Parser, close: usize) usize {
     var depth: i32 = 0;
     for i in [p.pos + 1 .. close) {
-        const k = p.t[i].kind;
+        const k = p.kind_at(i);
         if (k == .comma and depth == 0) return i;
         depth += if (k == .lt) 1 else if (k == .gt) -1 else if (k == .shr) -2 else 0;
     }
@@ -687,13 +687,13 @@ pub fn inheritance(p: *Parser, from: usize) bool {
 
 // 从 from 起的继承子句（extends A、: public A, B、(A)、implements A）后面那个 { 的位置；不是子句就是 from
 pub fn clause_end(p: *const Parser, from: usize) usize {
-    const k = p.t[from].kind;
+    const k = p.kind_at(from);
     const word = k == .identifier and (p.text(from) == "extends" or p.text(from) == "implements");
-    const base = (k == .colon or k == .l_paren) and p.t[from + 1].kind == .identifier;
+    const base = (k == .colon or k == .l_paren) and p.kind_at(from + 1) == .identifier;
     if (!word and !base) return from;
     var i = from + 1;
     while (i < from + 16) : (i += 1) {
-        switch (p.t[i].kind) {
+        switch (p.kind_at(i)) {
             .identifier, .comma, .dot, .r_paren => {},
             .l_brace => return i,
             else => return from,
@@ -711,7 +711,7 @@ pub fn zig_import(p: *Parser, start: usize, name: []const u8) ?*Node {
         _ = p.advance();
     _ = p.accept(.semicolon);
     const whole = p.since(start);
-    const path = if (from < p.pos and p.t[from].kind == .string_lit) p.text(from).trim_chars("\"") else "";
+    const path = if (from < p.pos and p.kind_at(from) == .string_lit) p.text(from).trim_chars("\"") else "";
     const rest = p.src[p.t[#min(from + 2, p.pos)].begin..whole.end].trim_end().strip_suffix(";") ?? ""; // .Point
     const file = path.strip_suffix(".zig") ?? "";
     var new = "";
@@ -736,9 +736,9 @@ pub fn foreign_pattern(p: *Parser) ?*Capture {
         else => return null,
     };
     var end = p.pos + 1;
-    while (p.t[end].kind == .identifier or p.t[end].kind == .comma
-        or (by_name and p.t[end].kind == .colon)) end += 1;
-    if (p.t[end].kind != close or p.t[end + 1].kind != .eq) return null; // 不是一串名字：照旧报
+    while (p.kind_at(end) == .identifier or p.kind_at(end) == .comma
+        or (by_name and p.kind_at(end) == .colon)) end += 1;
+    if (p.kind_at(end) != close or p.kind_at(end + 1) != .eq) return null; // 不是一串名字：照旧报
     const start = p.pos;
     const c = mem.create(p.a, Capture);
     c.* = .{ .destructure = true, .positional = !by_name };
@@ -786,13 +786,13 @@ pub fn foreign_pattern(p: *Parser) ?*Capture {
 pub fn bare_pattern(p: *Parser) ?*Capture {
     if (p.cur() != .identifier or p.peek(1) != .comma) return null;
     var end = p.pos + 1;
-    while (p.t[end].kind == .comma) {
+    while (p.kind_at(end) == .comma) {
         end += 1;
-        if (p.t[end].kind == .kw_const or p.t[end].kind == .kw_var) end += 1;
-        if (p.t[end].kind != .identifier) return null;
+        if (p.kind_at(end) == .kw_const or p.kind_at(end) == .kw_var) end += 1;
+        if (p.kind_at(end) != .identifier) return null;
         end += 1;
     }
-    if (p.t[end].kind != .eq) return null;
+    if (p.kind_at(end) != .eq) return null;
     var depth: i32 = 0;
     for x in p.t[end + 1 ..] {
         if (depth == 0 and x.kind == .comma) return null;
@@ -905,9 +905,9 @@ pub fn no_error_set(p: *Parser, start: usize) *Node {
 // const Name = error{ … }; 不要了，文件里写着 Name.a 的地方改成 error.a（Name!T 的由 no_error_set 说）
 pub fn error_set_uses(p: *Parser, name: []const u8) void {
     for i in [1 .. p.t.len - 2) {
-        if (p.t[i].kind != .identifier or p.t[i + 1].kind != .dot or p.t[i + 2].kind != .identifier)
+        if (p.kind_at(i) != .identifier or p.kind_at(i + 1) != .dot or p.kind_at(i + 2) != .identifier)
             continue;
-        if (p.t[i - 1].kind == .dot or p.text(i) != name) continue;
+        if (p.kind_at(i - 1) == .dot or p.text(i) != name) continue;
         p.remark(
             p.span_of(i), "error sets are gone: an error is written 'error.name'",
             p.written(p.span_of(i), "error")
@@ -929,7 +929,7 @@ pub fn lone_error(p: *Parser, start: usize) *Node {
             const drop = drop_declaration(p, start);
             const whole = p.since(start);
             // fn fail(…) error{ syntax }：只给错误的函数，返回类型就是 anyerror
-            if (start > 0 and p.t[start - 1].kind == .eq) p.remark(whole, gone, drop)
+            if (start > 0 and p.kind_at(start - 1) == .eq) p.remark(whole, gone, drop)
             else p.remark(
                 whole,
                 "error sets are gone: the type of an error is 'anyerror'; what may fail and gives a T otherwise is '!T'",
@@ -951,7 +951,7 @@ pub fn lone_error(p: *Parser, start: usize) *Node {
 
 // const Self = Lru(K, V);（Zig 的泛型里常写；现在在 Self 上）：Self 本来就是这个意思，这一行不要就行
 pub fn drop_self(p: *const Parser) ?Fix {
-    if (p.pos == 0 or p.t[p.pos - 1].kind != .kw_const or p.peek(1) != .eq) return null;
+    if (p.pos == 0 or p.kind_at(p.pos - 1) != .kw_const or p.peek(1) != .eq) return null;
     var begin = p.t[p.pos - 1].begin;
     while (begin > 0 and p.src[begin - 1] == ' ') begin -= 1;
     if (begin > 0 and p.src[begin - 1] != '\n') return null;
@@ -965,10 +965,10 @@ pub fn drop_self(p: *const Parser) ?Fix {
 
 // const Name = 后面（start 起）到 ; 的这条声明整个不要了：正好占着整行的才给改法
 pub fn drop_declaration(p: *Parser, start: usize) ?Fix {
-    if (start < 3 or p.cur() != .semicolon or p.t[start - 1].kind != .eq) return null;
-    if (p.t[start - 2].kind != .identifier or p.t[start - 3].kind != .kw_const) return null;
+    if (start < 3 or p.cur() != .semicolon or p.kind_at(start - 1) != .eq) return null;
+    if (p.kind_at(start - 2) != .identifier or p.kind_at(start - 3) != .kw_const) return null;
     var first = start - 3;
-    if (first > 0 and p.t[first - 1].kind == .kw_pub) first -= 1;
+    if (first > 0 and p.kind_at(first - 1) == .kw_pub) first -= 1;
     var begin = p.t[first].begin;
     while (begin > 0 and p.src[begin - 1] == ' ') begin -= 1;
     var end = p.cur_span().end;
@@ -984,12 +984,12 @@ pub fn drop_declaration(p: *Parser, start: usize) ?Fix {
 pub fn receiver(p: *Parser, param: *Param) bool {
     const start = p.pos;
     var i = p.pos;
-    const amp = p.t[i].kind == .amp;
+    const amp = p.kind_at(i) == .amp;
     if (amp) i += 1;
-    const mutable = amp and p.t[i].kind == .identifier and p.text(i) == "mut";
+    const mutable = amp and p.kind_at(i) == .identifier and p.text(i) == "mut";
     if (mutable) i += 1;
-    if (p.t[i].kind != .identifier or p.text(i) != "self") return false;
-    const after = p.t[i + 1].kind;
+    if (p.kind_at(i) != .identifier or p.text(i) != "self") return false;
+    const after = p.kind_at(i + 1);
     if (after != .comma and after != .r_paren) return false;
     const by_pointer = amp or p.in_interface; // 接口的方法多半经指针实现（self: *const Self），照它接着查不连带报“对不上”
     const ty = if (mutable) "*Self" else if (by_pointer) "*const Self" else "Self";
@@ -1011,10 +1011,10 @@ pub fn receiver(p: *Parser, param: *Param) bool {
 pub fn returns_value(p: *const Parser) bool {
     var depth: i32 = 0;
     var i = p.pos;
-    while (p.t[i].kind != .eof) : (i += 1) {
-        depth += bracket_delta(p.t[i].kind);
+    while (p.kind_at(i) != .eof) : (i += 1) {
+        depth += bracket_delta(p.kind_at(i));
         if (depth == 0) break;
-        if (p.t[i].kind == .kw_return and p.t[i + 1].kind != .semicolon) return true;
+        if (p.kind_at(i) == .kw_return and p.kind_at(i + 1) != .semicolon) return true;
     }
     return false;
 }
@@ -1086,21 +1086,21 @@ pub fn foreign_suffix(p: *Parser, start: usize, t0: *Node) *Node {
 pub fn foreign_reference(p: *Parser) *Node {
     const start = p.pos;
     var i = p.pos + 1;
-    const mutable = p.t[i].kind == .identifier and p.text(i) == "mut";
+    const mutable = p.kind_at(i) == .identifier and p.text(i) == "mut";
     if (mutable) i += 1;
     const c = if (mutable) "" else "const ";
     var fix: ?Fix = null;
-    if (p.t[i].kind == .identifier) {
-        const after = p.t[i + 1].kind;
+    if (p.kind_at(i) == .identifier) {
+        const after = p.kind_at(i + 1);
         if (after == .comma or after == .r_paren or after == .eq or after == .semicolon or after == .l_brace) {
             const name = p.text(i);
             const text = if (name == "str") fmt.alloc_print(p.a, $"[]{c}u8")
                 else fmt.alloc_print(p.a, $"*{c}{name}");
             fix = p.written(p.cur_span().to(p.span_of(i)), text);
         }
-    } else if (p.t[i].kind == .l_bracket
-            and p.t[i + 1].kind == .identifier
-            and p.t[i + 2].kind == .r_bracket) {
+    } else if (p.kind_at(i) == .l_bracket
+            and p.kind_at(i + 1) == .identifier
+            and p.kind_at(i + 2) == .r_bracket) {
         fix = p.written(
             p.cur_span().to(p.span_of(i + 2)), fmt.alloc_print(p.a, $"[]{c}{p.text(i + 1)}")
         );
@@ -1137,20 +1137,20 @@ pub fn foreign_const(p: *Parser) *Node {
 
 // 现在在 < 上、前面是个大写开头的名字：配它的 > 的下标（中间只有类型的记号）；不像类型参数是 0
 pub fn angle_close(p: *const Parser) usize {
-    if (p.pos == 0 or p.t[p.pos - 1].kind != .identifier) return 0;
+    if (p.pos == 0 or p.kind_at(p.pos - 1) != .identifier) return 0;
     const first = p.text(p.pos - 1)[0];
     if (first < 'A' or first > 'Z') return 0;
     var depth: i32 = 0;
     var i = p.pos;
     while (i < p.t.len) {
-        switch (p.t[i].kind) {
+        switch (p.kind_at(i)) {
             .lt => depth += 1,
             .gt => depth -= 1,
             .shr => depth -= 2,
             .identifier, .comma, .dot, .star, .question, .l_bracket, .r_bracket, .kw_const => {},
             else => return 0,
         }
-        const shared = depth == -1 and p.t[i].kind == .shr; // Map<K, List<V>>：最后两个 > 连成一个记号，里头的用一半
+        const shared = depth == -1 and p.kind_at(i) == .shr; // Map<K, List<V>>：最后两个 > 连成一个记号，里头的用一半
         if (depth <= 0) return if ((depth == 0 or shared) and i > p.pos + 1) i else 0;
         i += 1;
     }
@@ -1181,11 +1181,11 @@ pub fn foreign_stmt(p: *Parser, start: usize) ?*Node {
     if (inc or dec) {
         var name = p.pos + 1;
         if (dec) name += 1;
-        if (p.t[name].kind != .identifier) return null;
+        if (p.kind_at(name) != .identifier) return null;
         var end = name + 1; // 名字后面一路 .字段，然后是 ;
-        while (p.t[end].kind == .dot and p.t[end + 1].kind == .identifier) end += 2;
-        if (p.t[end].kind != .semicolon) return null;
-        const target = p.src[p.t[name].begin..p.t[end - 1].end];
+        while (p.kind_at(end) == .dot and p.kind_at(end + 1) == .identifier) end += 2;
+        if (p.kind_at(end) != .semicolon) return null;
+        const target = p.text_of(name, end);
         const whole = p.cur_span().to(p.span_of(end - 1));
         const op = if (inc) "+=" else "-=";
         const sign = if (inc) "++" else "--";
@@ -1224,8 +1224,8 @@ pub fn foreign_stmt(p: *Parser, start: usize) ?*Node {
             and brace_after_group(p, p.pos + 1)) {
         var close = p.pos + 1;
         var depth: i32 = 0;
-        while (p.t[close].kind != .eof) {
-            depth += bracket_delta(p.t[close].kind);
+        while (p.kind_at(close) != .eof) {
+            depth += bracket_delta(p.kind_at(close));
             if (depth == 0) break;
             close += 1;
         }
@@ -1278,16 +1278,16 @@ pub fn try_block(p: *Parser, start: usize) *Node {
 pub fn match_ahead(p: *const Parser) bool {
     var depth: i32 = 0;
     var i = p.pos + 1;
-    while (p.t[i].kind not in .{ .eof, .semicolon }) : (i += 1) {
-        if (depth == 0 and p.t[i].kind == .l_brace) break;
+    while (p.kind_at(i) not in .{ .eof, .semicolon }) : (i += 1) {
+        if (depth == 0 and p.kind_at(i) == .l_brace) break;
         if (p.t[i].newline_before) return false;
-        depth += bracket_delta(p.t[i].kind);
+        depth += bracket_delta(p.kind_at(i));
     }
-    if (p.t[i].kind != .l_brace or i == p.pos + 1) return false;
+    if (p.kind_at(i) != .l_brace or i == p.pos + 1) return false;
     // 花括号里头一个分支：一个模式，接着就是 =>（for x in match(s) { … } 里的 match 是函数）
     depth = 0;
     for k in [i + 1 .. #min(i + 16, p.t.len)) {
-        const kind = p.t[k].kind;
+        const kind = p.kind_at(k);
         if (depth == 0 and kind == .fat_arrow) return true;
         if (depth < 0 or kind in .{ .semicolon, .eq, .kw_const, .kw_var, .kw_return, .eof }) return false;
         depth += bracket_delta(kind);
@@ -1325,7 +1325,7 @@ pub fn c_prong(p: *Parser, ps: usize) Prong {
                 if (!p.accept(.comma)) break;
             }
             if (p.pos > from) {
-                const values = p.src[p.t[from].begin..p.t[p.pos - 1].end];
+                const values = p.text_of(from, p.pos);
                 head = if (head.len == 0) values else fmt.alloc_print(p.a, $"{head}, {values}");
             }
         }
@@ -1361,13 +1361,13 @@ pub fn c_prong(p: *Parser, ps: usize) Prong {
     pr.span = p.since(ps);
     // 改法：值, 值 => 语句,（几条语句的套上 { }）
     var last = body_end;
-    while (last > body_from and (p.t[last - 1].kind == .semicolon or p.t[last - 1].kind == .comma)) last -= 1;
+    while (last > body_from and (p.kind_at(last - 1) == .semicolon or p.kind_at(last - 1) == .comma)) last -= 1;
     const one = stmts.items.len == 1;
     const body = if (last == body_from) "{}"
-        else if (one) p.src[p.t[body_from].begin..p.t[last - 1].end]
+        else if (one) p.text_of(body_from, last)
         else fmt.alloc_print(
             p.a,
-            $"{{\n{p.indent_at(ps)}    {p.src[p.t[body_from].begin..p.t[body_end - 1].end]}\n{p.indent_at(ps)}}}"
+            $"{{\n{p.indent_at(ps)}    {p.text_of(body_from, body_end)}\n{p.indent_at(ps)}}}"
         );
     const whole = p.span_of(ps).to(p.span_of(p.pos - 1));
     const fix: ?Fix = if (p.diags.list.items.len != errors) null
@@ -1388,35 +1388,35 @@ pub fn declares_in_condition(p: *Parser) bool {
     const paren = p.cur() == .l_paren;
     var i = p.pos;
     if (paren) i += 1;
-    const k = p.t[i].kind;
+    const k = p.kind_at(i);
     const word = k == .identifier and (p.text(i) == "let" or p.text(i) == "auto");
     if (k != .kw_const and k != .kw_var and !word) return false;
     // 形状：关键字 (Some ( NAME ) | NAME) = 值，后面是 {（没括号的）或配对的 )
     var fix: ?Fix = null;
     var j = i + 1;
     var name: []const u8 = "";
-    if (p.t[j].kind == .identifier and p.t[j + 1].kind == .eq) {
+    if (p.kind_at(j) == .identifier and p.kind_at(j + 1) == .eq) {
         name = p.text(j);
         j += 2;
-    } else if (p.t[j].kind == .identifier
-            and p.t[j + 1].kind == .l_paren
-            and p.t[j + 2].kind == .identifier
-            and p.t[j + 3].kind == .r_paren
-            and p.t[j + 4].kind == .eq) {
+    } else if (p.kind_at(j) == .identifier
+            and p.kind_at(j + 1) == .l_paren
+            and p.kind_at(j + 2) == .identifier
+            and p.kind_at(j + 3) == .r_paren
+            and p.kind_at(j + 4) == .eq) {
         name = p.text(j + 2);
         j += 5;
     }
     if (name.len != 0) {
         var end = j;
         var depth: i32 = 0;
-        while (p.t[end].kind != .eof) : (end += 1) {
-            const e = p.t[end].kind;
+        while (p.kind_at(end) != .eof) : (end += 1) {
+            const e = p.kind_at(end);
             if (depth == 0 and (e == .l_brace or e == .r_paren or e == .semicolon)) break;
             depth += bracket_delta(e);
         }
-        const closes = if (paren) p.t[end].kind == .r_paren else p.t[end].kind == .l_brace;
+        const closes = if (paren) p.kind_at(end) == .r_paren else p.kind_at(end) == .l_brace;
         if (closes and end > j) {
-            const value = p.src[p.t[j].begin..p.t[end - 1].end];
+            const value = p.text_of(j, end);
             const last = if (paren) end else end - 1;
             fix = p.written(
                 p.cur_span().to(p.span_of(last)), fmt.alloc_print(p.a, $"({value}) |{name}|")
@@ -1441,8 +1441,8 @@ pub fn counting_for(p: *const Parser) ?CountingFor {
     var close: usize = 0;
     var depth: i32 = 0;
     var i = open;
-    while (i < p.t.len and p.t[i].kind != .eof) {
-        const k = p.t[i].kind;
+    while (i < p.t.len and p.kind_at(i) != .eof) {
+        const k = p.kind_at(i);
         if (k == .l_brace or k == .r_brace) return null;
         depth += bracket_delta(k);
         if (depth == 0) {
@@ -1459,33 +1459,33 @@ pub fn counting_for(p: *const Parser) ?CountingFor {
     if (close == 0 or found != 2) return null;
     // 头一段：[var / let / int] 名字 [: 类型] = lo
     var eq = open + 1;
-    while (eq < semis[0] and p.t[eq].kind != .eq) eq += 1;
+    while (eq < semis[0] and p.kind_at(eq) != .eq) eq += 1;
     if (eq + 1 >= semis[0]) return null;
     var name = eq - 1;
     var j = open + 1;
     while (j < eq) {
-        if (p.t[j].kind == .colon) {
+        if (p.kind_at(j) == .colon) {
             name = j - 1;
             break;
         }
         j += 1;
     }
-    if (name <= open or p.t[name].kind != .identifier or name - open > 3) return null;
+    if (name <= open or p.kind_at(name) != .identifier or name - open > 3) return null;
     // 第二段：名字 < hi 或者 名字 <= hi
     const cond = semis[0] + 1;
     if (cond + 2 >= semis[1] or !same_name(p, cond, name)) return null;
-    const cmp = p.t[cond + 1].kind;
+    const cmp = p.kind_at(cond + 1);
     if (cmp != .lt and cmp != .lt_eq) return null;
     // 第三段：i++、++i、i += 1、i = i + 1
     const step = semis[1] + 1;
     const stepped = switch (close - step) {
-        2 => (same_name(p, step, name) and p.t[step + 1].kind == .plus_plus)
-            or (p.t[step].kind == .plus_plus and same_name(p, step + 1, name)),
-        3 => same_name(p, step, name) and p.t[step + 1].kind == .plus_eq and is_one(p, step + 2),
+        2 => (same_name(p, step, name) and p.kind_at(step + 1) == .plus_plus)
+            or (p.kind_at(step) == .plus_plus and same_name(p, step + 1, name)),
+        3 => same_name(p, step, name) and p.kind_at(step + 1) == .plus_eq and is_one(p, step + 2),
         5 => same_name(p, step, name)
-            and p.t[step + 1].kind == .eq
+            and p.kind_at(step + 1) == .eq
             and same_name(p, step + 2, name)
-            and p.t[step + 3].kind == .plus
+            and p.kind_at(step + 3) == .plus
             and is_one(p, step + 4),
         else => false,
     };
@@ -1493,7 +1493,7 @@ pub fn counting_for(p: *const Parser) ?CountingFor {
     var steady = true;
     var h = cond + 2;
     while (h < semis[1]) {
-        const k = p.t[h].kind;
+        const k = p.kind_at(h);
         if (k != .identifier and k != .int_lit and k != .dot) steady = false;
         h += 1;
     }
@@ -1510,11 +1510,11 @@ pub fn counting_for(p: *const Parser) ?CountingFor {
 }
 
 pub fn is_one(p: *const Parser, at: usize) bool {
-    return p.t[at].kind == .int_lit and p.text(at) == "1";
+    return p.kind_at(at) == .int_lit and p.text(at) == "1";
 }
 
 pub fn same_name(p: *const Parser, at: usize, name: usize) bool {
-    return p.t[at].kind == .identifier and p.text(at) == p.text(name);
+    return p.kind_at(at) == .identifier and p.text(at) == p.text(name);
 }
 
 // 带括号的逐项循环（现在在 ( 上）：for (x in xs)、for (const x of xs)、for (auto x : xs)、for (T x : xs)。
@@ -1523,8 +1523,8 @@ pub fn items_for(p: *const Parser) ?ItemsFor {
     var depth: i32 = 0;
     var sep: usize = 0;
     var i = p.pos;
-    while (i < p.t.len and p.t[i].kind != .eof) {
-        const k = p.t[i].kind;
+    while (i < p.t.len and p.kind_at(i) != .eof) {
+        const k = p.kind_at(i);
         if (k == .semicolon or k == .l_brace or k == .r_brace) return null;
         depth += bracket_delta(k);
         if (depth == 0) break;
@@ -1533,7 +1533,7 @@ pub fn items_for(p: *const Parser) ?ItemsFor {
         i += 1;
     }
     const name = sep -| 1;
-    if (sep == 0 or i >= p.t.len or sep + 1 >= i or name <= p.pos or p.t[name].kind != .identifier)
+    if (sep == 0 or i >= p.t.len or sep + 1 >= i or name <= p.pos or p.kind_at(name) != .identifier)
         return null;
     if (name - p.pos > 3) return null; // 名字前面最多两个词（const、类型）
     return .{ .name, .sep, .close = i };
@@ -1546,8 +1546,8 @@ pub fn zig_for(p: *Parser) ?ZigFor {
     var depth: i32 = 0;
     var from = p.pos + 1;
     var i = p.pos;
-    while (p.t[i].kind != .eof) : (i += 1) {
-        const k = p.t[i].kind;
+    while (p.kind_at(i) != .eof) : (i += 1) {
+        const k = p.kind_at(i);
         if (k == .semicolon) return null;
         depth += bracket_delta(k);
         if (depth == 0 or (depth == 1 and k == .comma)) {
@@ -1557,13 +1557,13 @@ pub fn zig_for(p: *Parser) ?ZigFor {
         if (depth == 0) break;
     }
     const bar = i + 1;
-    if (items.items.len == 0 or bar >= p.t.len or p.t[bar].kind != .pipe) return null;
+    if (items.items.len == 0 or bar >= p.t.len or p.kind_at(bar) != .pipe) return null;
     var names: usize = 1;
     var end = bar + 1;
-    while (p.t[end].kind in .{ .identifier, .star, .comma }) : (end += 1) {
-        if (p.t[end].kind == .comma) names += 1;
+    while (p.kind_at(end) in .{ .identifier, .star, .comma }) : (end += 1) {
+        if (p.kind_at(end) == .comma) names += 1;
     }
-    if (p.t[end].kind != .pipe or end == bar + 1 or names != items.items.len) return null;
+    if (p.kind_at(end) != .pipe or end == bar + 1 or names != items.items.len) return null;
     return .{ .items = items.items, .bar, .end };
 }
 
@@ -1575,15 +1575,15 @@ pub fn zig_for_text(p: *const Parser, z: ZigFor) []const u8 {
     out.append_slice(" in ");
     for x, n in z.items, [0..) {
         if (n != 0) out.append_slice(", ");
-        const text = p.src[p.t[x.from].begin..p.t[x.to - 1].end];
+        const text = p.text_of(x.from, x.to);
         var depth: i32 = 0;
         var dots: usize = 0;
         for i in [x.from..x.to) {
-            depth += bracket_delta(p.t[i].kind);
-            if (depth == 0 and p.t[i].kind == .dot2) dots = i;
+            depth += bracket_delta(p.kind_at(i));
+            if (depth == 0 and p.kind_at(i) == .dot2) dots = i;
         }
         if (dots == 0) { out.append_slice(text); continue; }
-        const hi = if (dots + 1 < x.to) p.src[p.t[dots + 1].begin..p.t[x.to - 1].end] else "";
+        const hi = if (dots + 1 < x.to) p.text_of(dots + 1, x.to) else "";
         out.append_slice(fmt.alloc_print(
             p.a, $"[{p.src[p.t[x.from].begin..p.t[dots].begin].trim()}..{hi})"
         ));
@@ -1628,7 +1628,7 @@ pub fn from_zig(p: *Parser, start: usize) ?*Node {
 
 // c ? a : b（C、JavaScript 的写法），现在在 ? 上：报一条、带改法，照 if (c) a else b 接着解析
 pub fn ternary(p: *Parser, start: usize, cond: *Node, flags: u32) *Node {
-    const test = p.src[p.t[start].begin..p.t[p.pos - 1].end];
+    const test = p.text_of(start, p.pos);
     const quiet = p.silenced;
     _ = p.advance();
     const from = p.pos;
@@ -1645,7 +1645,7 @@ pub fn ternary(p: *Parser, start: usize, cond: *Node, flags: u32) *Node {
     const otherwise = p.expr(flags);
     p.silenced = quiet;
     const whole = Span{ .begin = p.t[start].begin, .end = p.t[p.pos - 1].end };
-    const wrapped = p.t[start].kind == .l_paren and closes_at(p, start) == from - 2;
+    const wrapped = p.kind_at(start) == .l_paren and closes_at(p, start) == from - 2;
     const text = fmt.alloc_print(
         p.a,
         $"if {if (wrapped) "" else "("}{test}{if (wrapped) "" else ")"} {then_text} else {ternary_text(p, to, p.pos)}"
@@ -1658,22 +1658,22 @@ pub fn ternary(p: *Parser, start: usize, cond: *Node, flags: u32) *Node {
 
 // 记号 [from, to) 的文字；里面最外层还有 ?: 的也改过来
 pub fn ternary_text(p: *const Parser, from: usize, to: usize) []const u8 {
-    const text = p.src[p.t[from].begin..p.t[to - 1].end];
+    const text = p.text_of(from, to);
     var depth: i32 = 0;
     var ask: usize = 0;
     var open: usize = 0;
     for i in [from..to) {
-        depth += bracket_delta(p.t[i].kind);
+        depth += bracket_delta(p.kind_at(i));
         if (depth != 0) continue;
-        if (p.t[i].kind == .question) {
+        if (p.kind_at(i) == .question) {
             if (ask == 0) ask = i;
             open += 1;
-        } else if (p.t[i].kind == .colon and ask != 0) {
+        } else if (p.kind_at(i) == .colon and ask != 0) {
             open -= 1;
             if (open == 0)
                 return fmt.alloc_print(
                     p.a,
-                    $"if ({p.src[p.t[from].begin..p.t[ask - 1].end]}) {ternary_text(p, ask + 1, i)} else {ternary_text(p, i + 1, to)}"
+                    $"if ({p.text_of(from, ask)}) {ternary_text(p, ask + 1, i)} else {ternary_text(p, i + 1, to)}"
                 );
         }
     }
@@ -1684,8 +1684,8 @@ pub fn ternary_text(p: *const Parser, from: usize, to: usize) []const u8 {
 pub fn closes_at(p: *const Parser, i: usize) usize {
     var depth: i32 = 0;
     var k = i;
-    while (p.t[k].kind != .eof) : (k += 1) {
-        depth += bracket_delta(p.t[k].kind);
+    while (p.kind_at(k) != .eof) : (k += 1) {
+        depth += bracket_delta(p.kind_at(k));
         if (depth == 0) return k;
     }
     return k;
@@ -1696,7 +1696,7 @@ pub fn passes_up(p: *const Parser) bool {
     var depth: i32 = 0;
     var i = p.pos + 1;
     while (i < p.t.len) {
-        const k = p.t[i].kind;
+        const k = p.kind_at(i);
         if (k == .eof or (depth == 0 and (k == .semicolon or k == .l_brace))) return true;
         depth += bracket_delta(k);
         if (depth < 0) return true;
@@ -1710,11 +1710,11 @@ pub fn passes_up(p: *const Parser) bool {
 // 不是就是 p.pos
 pub fn bare_lambda(p: *const Parser) usize {
     if (p.pos == 0) return p.pos;
-    const before = p.t[p.pos - 1].kind;
+    const before = p.kind_at(p.pos - 1);
     if (before == .identifier) {
         // 名字前面得是一个值开始的地方（= ( , return）：a.b => 这些不算
         if (p.pos < 2) return p.pos;
-        const lead = p.t[p.pos - 2].kind;
+        const lead = p.kind_at(p.pos - 2);
         return if (lead == .eq or lead == .l_paren or lead == .comma or lead == .kw_return) p.pos - 1
             else p.pos;
     }
@@ -1722,7 +1722,7 @@ pub fn bare_lambda(p: *const Parser) usize {
     var i = p.pos - 1;
     while (i > 0) {
         i -= 1;
-        switch (p.t[i].kind) {
+        switch (p.kind_at(i)) {
             .l_paren => return i,
             .identifier, .comma, .colon, .star, .question, .l_bracket, .r_bracket, .kw_const, .dot => {},
             else => return p.pos,
@@ -1753,8 +1753,8 @@ pub fn list_in_brackets(p: *const Parser) ?usize {
     var depth: i32 = 0;
     var commas = false;
     var i = p.pos;
-    while (i < p.t.len and p.t[i].kind != .eof) {
-        const k = p.t[i].kind;
+    while (i < p.t.len and p.kind_at(i) != .eof) {
+        const k = p.kind_at(i);
         if (k == .semicolon) return null;
         depth += bracket_delta(k);
         if (depth == 0) return if (commas) i else null;
@@ -1780,25 +1780,25 @@ pub fn rows_in_brackets(p: *const Parser, close: usize) ?[]const u8 {
     var wide: usize = 0;
     var i = p.pos + 1;
     while (i < close) {
-        const end = if (p.t[i].kind == .l_paren) Tok.r_paren else if (p.t[i].kind == .l_bracket) Tok.r_bracket
+        const end = if (p.kind_at(i) == .l_paren) Tok.r_paren else if (p.kind_at(i) == .l_bracket) Tok.r_bracket
             else return null;
         var n: usize = 0;
         i += 1;
         out.append_slice(if (out.items.len == 0) ".{ " else ", .{ ");
         while (true) {
-            kind = same_kind(kind, p.t[i].kind) ?? return null;
+            kind = same_kind(kind, p.kind_at(i)) ?? return null;
             if (n != 0) out.append_slice(", ");
             out.append_slice(p.text(i));
             n += 1;
             i += 1;
-            if (p.t[i].kind == .comma) i += 1;
-            if (p.t[i].kind == end) break;
+            if (p.kind_at(i) == .comma) i += 1;
+            if (p.kind_at(i) == end) break;
         }
         if (wide != 0 and n != wide) return null;
         wide = n;
         out.append_slice(" }");
         i += 1;
-        if (i < close and p.t[i].kind != .comma) return null;
+        if (i < close and p.kind_at(i) != .comma) return null;
         i += 1;
     }
     const elem = switch (kind ?? return null) {
@@ -1810,12 +1810,12 @@ pub fn rows_in_brackets(p: *const Parser, close: usize) ?[]const u8 {
 // 现在在 { 上、是一个值的位置（= ( , return 后面）：C 的 {1, 2, 3}、别的语言的 {"a": 1}。里面有分号的是块，不算
 pub fn braces_as_value(p: *const Parser) bool {
     if (p.pos == 0) return false;
-    const lead = p.t[p.pos - 1].kind;
+    const lead = p.kind_at(p.pos - 1);
     if (lead != .eq and lead != .l_paren and lead != .comma and lead != .kw_return) return false;
     var depth: i32 = 0;
     var i = p.pos;
-    while (i < p.t.len and p.t[i].kind != .eof) {
-        const k = p.t[i].kind;
+    while (i < p.t.len and p.kind_at(i) != .eof) {
+        const k = p.kind_at(i);
         if (k == .semicolon) return false;
         depth += bracket_delta(k);
         if (depth == 0) return true;
@@ -1829,8 +1829,8 @@ pub fn reject_chained_comparison(p: *Parser) void {
     if (!p.silenced
             and p.cur() == .gt
             and p.pos >= 3
-            and p.t[p.pos - 2].kind == .lt
-            and p.t[p.pos - 3].kind == .identifier
+            and p.kind_at(p.pos - 2) == .lt
+            and p.kind_at(p.pos - 3) == .identifier
             and (p.peek(1) == .dot or p.peek(1) == .l_paren or p.peek(1) == .l_brace)) {
         const first = p.text(p.pos - 3)[0];
         if (first >= 'A' and first <= 'Z') {
@@ -1848,9 +1848,9 @@ pub fn reject_chained_comparison(p: *Parser) void {
     if (!p.silenced
             and p.cur() == .gt
             and p.pos >= 3
-            and p.t[p.pos - 2].kind == .lt
-            and p.t[p.pos - 3].kind == .identifier
-            and p.t[p.pos - 1].kind == .identifier
+            and p.kind_at(p.pos - 2) == .lt
+            and p.kind_at(p.pos - 3) == .identifier
+            and p.kind_at(p.pos - 1) == .identifier
             and type_word(p.text(p.pos - 1))
             and p.peek(1) == .l_paren) {
         const whole = p.span_of(p.pos - 2).to(p.span_of(p.pos + 1));

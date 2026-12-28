@@ -279,7 +279,12 @@ pub const Parser = struct {
     }
 
     pub fn peek(self: *const Parser, n: usize) Tok {
-        return if (self.pos + n < self.t.len) self.t[self.pos + n].kind else .eof;
+        return if (self.pos + n < self.t.len) self.kind_at(self.pos + n) else .eof;
+    }
+
+    // 第 i 个记号是什么；过了末尾（往后看的、括号没配上的）当是文件末尾
+    pub fn kind_at(self: *const Parser, i: usize) Tok {
+        return if (i < self.t.len) self.t[i].kind else .eof;
     }
 
     pub fn text(self: *const Parser, i: usize) []const u8 {
@@ -293,11 +298,17 @@ pub const Parser = struct {
     }
 
     pub fn span_of(self: *const Parser, i: usize) Span {
-        return .{ .begin = self.t[i].begin, .end = self.t[i].end };
+        const t = &self.t[#min(i, self.t.len - 1)]; // 过了末尾的（括号没配上）是文件末尾那个
+        return .{ .begin = t.begin, .end = t.end };
     }
 
     pub fn cur_span(self: *const Parser) Span {
         return self.span_of(self.pos);
+    }
+
+    // 记号 [from, to) 的文字；一个也没有（正写到一半：? 前后空着）是空的
+    pub fn text_of(self: *const Parser, from: usize, to: usize) []const u8 {
+        return if (from < to) self.src[self.t[from].begin..self.t[to - 1].end] else "";
     }
 
     // 从记号 start 到刚吃掉的那个记号
@@ -395,7 +406,7 @@ pub const Parser = struct {
             return null;
         }
         const at = self.diags.list.items.len;
-        self.diags.add("P001", s.begin, s.end, msg);
+        self.diags.add("P001", s.begin, #max(s.begin, s.end), msg);
         if (self.diags.enough("P001", s.end)) self.pos = self.t.len - 1;
         return at;
     }
@@ -495,8 +506,33 @@ pub const Parser = struct {
             if (name.len >= 2 and name[0] == '`') name = name[1..^1]; // `error` 这种带反引号的名字
             return name;
         }
+        // 没写的名字是一个空的位置，挨着前一个记号：声明的结尾不会在它前面（照这两个位置切文字的地方很多）
+        const end = if (self.pos > 0) self.t[self.pos - 1].end else self.t[self.pos].begin;
+        if (span != null) span.* = .{ .begin = end, .end = end };
         _ = self.error_expected("a name");
         return "";
+    }
+
+    // . 后面的名字，和 . 在一行上（换行接着写的链，. 在下一行开头）：行尾单剩一个 . 是还没写完的一句——正打着字，
+    // 下一行是另一句，不拿它的头一个词当名字
+    fn name_after_dot(self: *Parser, span: *Span) []const u8 {
+        if (!self.newline_before()) return self.expect_ident(span);
+        const dot = self.span_of(self.pos - 1);
+        span.* = .{ .begin = dot.end, .end = dot.end };
+        self.error_at(
+            dot, "expected a name after this '.' (a chain that goes on on the next line starts that line with the '.')"
+        );
+        return "";
+    }
+
+    // 停在一行的开头，看着是另一条语句：前面那条没写完（行尾的 .、=、+），从这里接着分析，不跳掉这一行
+    fn at_new_stmt(self: *const Parser) bool {
+        if (!self.newline_before()) return false;
+        return switch (self.cur()) {
+            .identifier, .builtin, .kw_const, .kw_var, .kw_if, .kw_for, .kw_while, .kw_switch, .kw_return,
+            .kw_defer, .kw_errdefer, .kw_break, .kw_continue, .kw_try => true,
+            else => false,
+        };
     }
 
     // 跳到这一层的 ; 之后（或者这一层的 } 之前）：语句出错以后接着分析下一条
@@ -519,6 +555,10 @@ pub const Parser = struct {
             const ended = last == .semicolon or (commas and last == .comma)
                 or (last == .r_brace and depth == 0 and !self.unbalanced and self.newline_before()); // 以块结尾的一句
             if (ended) {
+                self.silenced = false;
+                return;
+            }
+            if (depth == 0 and !commas and self.at_new_stmt()) {
                 self.silenced = false;
                 return;
             }
@@ -1325,7 +1365,7 @@ pub const Parser = struct {
     // 里面有分号、赋值的，以调用、块结尾的（多半只是漏了分号）不算
     fn value_block_end(self: *const Parser) ?usize {
         if (self.cur() != .l_brace) return null;
-        switch (self.t[self.pos + 1].kind) {
+        switch (self.kind_at(self.pos + 1)) {
             .r_brace, .kw_return, .kw_break, .kw_continue, .kw_const, .kw_var, .kw_defer, .kw_errdefer, .kw_if,
             .kw_while, .kw_for, .kw_switch => return null,
             else => {},
@@ -1358,7 +1398,7 @@ pub const Parser = struct {
         self.remark(
             whole,
             "a block has no value here (its last line isn't its result): write the value without the braces, 'if (cond) a else b'",
-            self.written(whole, self.src[self.t[self.pos + 1].begin..self.t[end - 1].end])
+            self.written(whole, self.text_of(self.pos + 1, end))
         );
         _ = self.advance();
         const value = self.expr(0);
@@ -1797,7 +1837,7 @@ pub const Parser = struct {
         while (i < self.t.len) : (i += 1) {
             const k = self.t[i].kind;
             if (depth == 0) {
-                if (k == .pipe) return i + 1 >= self.t.len or self.t[i + 1].kind != .fat_arrow;
+                if (k == .pipe) return i + 1 >= self.t.len or self.kind_at(i + 1) != .fat_arrow;
                 if (k == .semicolon or k == .eof or k == .fat_arrow) break;
             }
             depth += bracket_delta(k);
@@ -2126,7 +2166,7 @@ pub const Parser = struct {
                         _ = self.advance();
                         continue;
                     } else {
-                        name = self.expect_ident(&ns);
+                        name = self.name_after_dot(&ns);
                     }
                     e = self.make(from.to(ns), .{ .field = .{ .base = e, .name, .name_span = ns } });
                 },
@@ -2176,7 +2216,7 @@ pub const Parser = struct {
                 .question_dot => {
                     _ = self.advance();
                     var ns = self.cur_span();
-                    const name = self.expect_ident(&ns);
+                    const name = self.name_after_dot(&ns);
                     e = self.make(from.to(ns), .{ .field = .{ .base = e, .name, .name_span = ns, .opt = true } });
                 },
                 .l_bracket => {
@@ -2581,7 +2621,7 @@ pub const Parser = struct {
         if (self.cur() == .l_paren) {
             if (items_for(self)) |it| { // for (x in xs)、for (const x of xs)、for (auto x : xs)
                 const whole = self.cur_span().to(self.span_of(it.close));
-                const items = self.src[self.t[it.sep + 1].begin..self.t[it.close - 1].end];
+                const items = self.text_of(it.sep + 1, it.close);
                 self.remark(
                     whole, "a loop over items is written 'for item in items { … }' (no parentheses)",
                     self.written(whole, fmt.alloc_print(self.a, $"{self.text(it.name)} in {items}"))
@@ -2982,7 +3022,7 @@ pub const Parser = struct {
             .dot => {
                 _ = self.advance();
                 var ns: Span = .{};
-                const name = self.expect_ident(&ns);
+                const name = self.name_after_dot(&ns);
                 if (name.len != 0) self.members.push(self.a, ns);
                 // .walking{ .speed = 2 }、.hit{ 3 }：带负载的变体整个写在 .{ … } 里
                 if (flags & no_init == 0

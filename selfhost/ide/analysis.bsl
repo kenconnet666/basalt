@@ -20,6 +20,7 @@ import std.lsp.{Encoding, Text};
 import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
 import basalt.front.glimpse;
+import .completion.{Dotted};
 import .importing.{Outlines};
 import basalt.front.types;
 import basalt.front.checker.{World, Span, Diag, check_world};
@@ -49,9 +50,10 @@ pub const Session = struct {
     // 只给会话比它的分析活得长的用（LSP 服务端）：分析放掉时还借的条目，会话先没了就是用放掉的内存
     parses: ?*load.SharedParses = null,
     outlines: Outlines, // 没读进来的文件里有哪些 pub 的名字（补全给还没 import 的）
+    dotted: Dotted, // 哪些成员别的文件也用（补全排先后）
 
     pub fn init(a: mem.Allocator) Session {
-        return .{ .a, .outlines = .{ .a } };
+        return .{ .a, .outlines = .{ .a }, .dotted = .{ .a } };
     }
 
     // 之后的分析共用解析结果（几份分析不再各解析一遍 std）
@@ -78,6 +80,7 @@ pub const Session = struct {
         while (ti.next()) |e| mem.free(self.a, e.key);
         self.touched.deinit(self.a);
         self.outlines.deinit();
+        self.dotted.deinit();
     }
 
     // path 的文字换成 text（null 是回到磁盘上的）
@@ -780,6 +783,29 @@ test "没人实例化的泛型：跟类型参数无关的错也报，改了体�
     try #expect(an.w.diags.items.len == 1 and an.w.diags.items[0].code == "S001" and an.w.errors == 1);
     try #expect(an.edit(path, text, null));
     try #expect(an.w.diags.items.len == 0 and an.w.errors == 0);
+}
+
+test "增量检查：坏掉的那一句记的是新文字里的位置——从语法坏着改成别的错，照新的判断是不是连带的" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-broken-moves-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const body: Fn([]const u8) []const u8 = |x| => fmt.alloc_print(
+        a, $"fn first() u32 {{ return 1; }}\npub fn main() void {{\n    {x}\n}}\n"
+    );
+    const broken = body("const late = = 1; // 一句很长很长的注释，坏掉的这一句比改好以后的整个文件还靠后");
+    try io.write_file(io.blocking(), path, broken);
+    var s = Session.init(ga);
+    defer s.deinit();
+    s.set_file(path, broken);
+    const an = s.analyze(path);
+    defer an.release();
+    try #expect(an.prog.units.items[an.unit_of(a, path).!].module.broken.len == 1);
+    try #expect(an.edit(path, body("_ = late;"), null)); // 以前拿旧位置切新文字：越界，语言服务退出
+    try #expect(an.w.errors == 1 and an.w.diags.items[0].code == "S001");
 }
 
 // 一份索引里根包的引用、声明写成一行行、排好：位置、指到哪、种类、别名

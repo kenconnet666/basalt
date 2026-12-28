@@ -977,8 +977,9 @@ pub const Program = struct {
 
     /// 标准库里有没有叫这个的模块（std.core.math）；报错时猜人想写哪个用
     pub fn std_has(self: *Program, name: []const u8) bool {
+        const rest = name.strip_prefix("std.") ?? return false; // 只写了 std 的（正打着 std.）不是模块
         if (self.std_root.len == 0) return false;
-        const at = io.path.join(self.al(), self.std_root, name["std.".len..].replace(self.al(), ".", "/"));
+        const at = io.path.join(self.al(), self.std_root, rest.replace(self.al(), ".", "/"));
         const d = self.list_dir(io.path.parent(at));
         const last = io.path.file_name(at);
         return d.dirs.items.contains(last) or d.files.items.contains(fmt.alloc_print(self.al(), $"{last}.bsl"));

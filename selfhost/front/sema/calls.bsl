@@ -1617,6 +1617,11 @@ fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
         rep(b, "S028", at, $"'{inst.display}' needs its own result while making it (a type function can't use itself)");
         return error_expr(b, at);
     }
+    const w = b.x.c.w; // fn F(T: type) type { return struct { x: F(F(T)) }; }：同 type_instance，套得太深就停
+    const deep = #max(if (inst.env) |env| env_depth(env) else 1, w.instancing + 1);
+    if (keeps_growing(b.x.c, inst.decl.name, deep, 0, b.at(at), max_made_depth)) return error_expr(b, at);
+    w.instancing += 1;
+    defer w.instancing -= 1;
     inst.making = true;
     inst.comptime_only = true;
     const tt = b.tt();

@@ -10,3 +10,13 @@ pub fn main() void {
     const c: Tuples(u8) = .{ .next = null };
     _ = a.next == null and b.next == null and c.next == null;
 }
+
+// 类型函数造自己也一样（以前一直造到编译器的栈用完，2026-12-28）
+fn Made(T: type) type {
+    return struct { next: ?*Made(Made(T)) }; // #error(S028): the arguments of 'Made' keep growing
+}
+
+fn use_made() void {
+    const d: Made(u8) = .{ .next = null };
+    _ = d;
+}

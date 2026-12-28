@@ -688,9 +688,15 @@ pub const World = struct {
         self.diags.items[i].fixes.push(self.a, .{ .title, .edits = mem.dupe(self.a, Edit, edits) });
     }
 
-    // first 以后报的每一条都加这条附注
+    // first 以后报的每一条都加这条附注：在哪个实例里、那个实例是哪里造的。一层套一层的只留里头几层
     pub fn note_since(self: *World, first: usize, span: Span, message: []const u8) void {
-        for *d in self.diags.items[first..] { d.notes.push(self.a, .{ .span, .message }); }
+        const most = 5;
+        for *d in self.diags.items[first..] {
+            const n = d.notes.items.len;
+            if (n < most) d.notes.push(self.a, .{ .span, .message })
+            else if (n == most)
+                d.notes.push(self.a, .{ .span, .message = "… made by more instances, one inside the other" });
+        }
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
