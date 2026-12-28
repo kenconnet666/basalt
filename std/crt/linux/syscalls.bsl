@@ -4,6 +4,9 @@
 pub const Sys = enum(usize) {
     getcwd = 17,
     eventfd2 = 19,
+    epoll_create1 = 20,
+    epoll_ctl = 21,
+    epoll_pwait = 22,
     dup3 = 24,
     fcntl = 25,
     inotify_init1 = 26,
@@ -57,6 +60,7 @@ pub const Sys = enum(usize) {
     sendto = 206,
     recvfrom = 207,
     setsockopt = 208,
+    getsockopt = 209,
     munmap = 215,
     clone = 220,
     execve = 221,

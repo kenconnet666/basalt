@@ -40,6 +40,10 @@ export fn getsockname(fd: i32, addr: *anyopaque, len: *u32) i32 {
     return int(call(.getsockname, s(fd), #int_from_ptr(addr), #int_from_ptr(len)));
 }
 
+export fn getsockopt(fd: i32, level: i32, name: i32, val: *anyopaque, len: *u32) i32 {
+    return int(call6(.getsockopt, s(fd), s(level), s(name), #int_from_ptr(val), #int_from_ptr(len), 0));
+}
+
 export fn setsockopt(fd: i32, level: i32, name: i32, val: *const anyopaque, len: u32) i32 {
     return int(call6(.setsockopt, s(fd), s(level), s(name), #int_from_ptr(val), len, 0));
 }

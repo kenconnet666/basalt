@@ -455,16 +455,19 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 
 第七批做了的（`std/io/fs/index.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）。事件版的后端按目标挑实现（2026-12-14 拆的）：
 核心（调度、计时器、futex 的等待表、常驻线程、别的线程叫醒）在 `evented.bsl`，系统给的异步 IO 在 `evented_os.windows.bsl`（IOCP）/
-`evented_os.posix.bsl`（Linux 的 io_uring；别的 POSIX 系统和起不来时交给常驻线程），经一组 `ev_` 开头的包内函数接上
-（开始一个操作返回 `Start`：交给系统了 / 马上有结果 / 就地做 / 交给常驻线程；做完的经 `ev_next` 交回），以后 macOS 的 kqueue 加成 `.macos` 一份：
+`evented_os.posix.bsl`（Linux 的 io_uring；别的 POSIX 系统和起不来时等就绪，`readiness.posix.bsl`），经一组 `ev_` 开头的包内函数接上
+（开始一个操作返回 `Start`：交给系统了 / 马上有结果 / 就地做 / 交给常驻线程；做完的经 `ev_next` 交回）：
 
 - 接口加了并发的两个原语（自己定的，照 Zig 0.17 的 `std.Io`）：`spawn(start, ctx)` 起一个并发单元（阻塞版一个线程、事件版一个协程）、`futex_wait` / `futex_wake`（阻塞版睡线程、事件版让出协程）；
   `io.Group`（`spawn(f, args)` / `wait()`）搭在它们上面，同一段代码两边都跑；以后的 `io.Mutex` / `Semaphore` / `Queue` 也搭在 futex 上。
 - `io.Evented`：`init(a, .{ .stack_size })`、`run(f, args)`（f 在一个协程里跑到返回）、`io()`；一个线程上的就绪队列 + 计时器堆 + futex 的等待表，
   协程等的时候 `co.park()`（不看取消：IO 在飞时不能提前回来）。`sleep` 是计时器；文件读写 Windows 用 IOCP（overlapped 打开、顺序读写的位置记在循环里）、
   Linux 用 io_uring（直接系统调用、不靠 liburing；要 5.11 以后的 `IORING_ENTER_EXT_ARG`）。
-  io_uring 起不来（老内核、禁了 io_uring 的容器、qemu-user）时照样能用、不挂住（2026-12-13 改的，用户要“兼容处理不挂住”）：要等的操作都交给常驻线程阻塞地做（在循环的线程上直接做会卡住循环——inotify、管道、套接字的读可能一直等），做完写 eventfd 叫醒，循环在 eventfd 上 `poll` 到计时器到点；不退回 epoll（对普通文件总是就绪，帮不上）。自动的，不用配置；本地和 GitHub 的机器都有 io_uring，`evented.bsl` 的测试块把环换成“没有”跑一遍
-（用户要的是“没有 io_uring 自动降级能用”，不加公共的开关）。
+  io_uring 起不来（老内核、禁了 io_uring 的容器——Docker 默认就禁、qemu-user）和没有它的系统（macOS、安卓的应用里）走**就绪后端**
+  （`std/io/event/readiness.posix.bsl`，2026-12-28 自己定的）：套接字、管道、终端、inotify、子进程先不等地试一次，要等的登记到 epoll / kqueue、
+  可读可写了再做，等着的不占线程，取消、限时、关掉句柄马上有结果；普通文件的读写、`stat` 这些和 `run_blocking` 交给常驻线程。以前这些全交给常驻线程
+  阻塞地等：最多四个一起等，等着的撤不掉（macOS 上 `http.serve` 停不下来，五个连接就全卡住）。`BASALT_NO_URING=1` 让 Linux 上也走这条，测的时候用。
+  自动的，不加公共的开关（用户 2026-12-13 要“没有 io_uring 自动降级能用”“兼容处理不挂住”）。
 - 网络的 TCP（`std/io/net/index.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
   `TcpStream.connect / read / write / write_all / close`；接口加了 `tcp_listen` / `tcp_accept` / `tcp_connect` / `sock_recv` / `sock_send` / `close_socket`。
   事件版 Windows 用 AcceptEx / ConnectEx（经 `WSAIoctl` 拿函数地址）/ WSARecv / WSASend 接 IOCP，Linux 用 io_uring 的 ACCEPT / CONNECT / RECV / SEND。

@@ -71,6 +71,10 @@ pub const Sys = enum(usize) {
     rt_sigreturn = 173,
     mmap2 = 192,
     set_thread_area = 243,
+    epoll_ctl = 255,
+    epoll_pwait = 319,
+    epoll_create1 = 329,
+    getsockopt = 365,
     statx = 383,
     clock_nanosleep_time64 = 407,
 };

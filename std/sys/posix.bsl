@@ -331,7 +331,36 @@ extern fn pipe2(fds: *[2]i32, flags: i32) i32;
 extern fn pipe(fds: *[2]i32) i32;
 extern fn fcntl(fd: i32, cmd: i32, ...) i32;
 
+/// 不等 / 等：O_NONBLOCK。事件循环没有 io_uring 时用（监听的、连着的）；读不出现在的标志时什么也不做
+pub fn set_nonblock(fd: i32, on: bool) void {
+    if (darwin or linux) {
+        const bit: i32 = if (darwin) 0x4 else if (mips) 0x80 else 0x800;
+        const now = fcntl(fd, 3); // F_GETFL
+        if (now < 0 or (now & bit != 0) == on) return;
+        _ = fcntl(fd, 4, if (on) now | bit else now & ~bit); // F_SETFL
+    }
+}
+
+/// 能挪位置的：普通文件。管道、套接字、终端、inotify 不能
+pub fn seekable(fd: i32) bool {
+    return lseek(fd, 0, 1) >= 0;
+}
+
 // ---------------------------------------------------------------- 套接字
+
+/// 收发不等（没有就 EAGAIN）；套接字上攒着的错（connect 完了是 0 还是哪个 errno）
+pub const msg_dontwait: i32 = if (darwin) 0x80 else 0x40;
+
+pub fn socket_error(fd: i32) i32 {
+    if (darwin or linux) {
+        var e: i32 = 0;
+        var len: u32 = 4;
+        return if (getsockopt(fd, sol_socket, if (darwin or mips) 0x1007 else 4, &e, &len) == 0) e else errno(); // SO_ERROR
+    }
+    return 0;
+}
+
+extern fn getsockopt(fd: i32, level: i32, name: i32, value: *i32, len: *u32) i32;
 
 // 套接字的类型（MIPS 上两个反过来）、SOL_SOCKET 和 SO_REUSEADDR（macOS、MIPS 的是 BSD 的数；Windows 的 SOCK_* 同 Linux 的）
 pub const sock_stream: i32 = if (mips) 2 else 1;

@@ -68,6 +68,10 @@ pub const Sys = enum(usize) {
     getrandom = 384,
     llseek = 140,
     mmap2 = 192,
+    epoll_ctl = 251,
+    getsockopt = 295,
+    epoll_pwait = 346,
+    epoll_create1 = 357,
     statx = 397,
     clock_nanosleep_time64 = 407,
 };

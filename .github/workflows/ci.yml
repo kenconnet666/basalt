@@ -66,6 +66,15 @@ jobs:
       # README、入门教程里的程序编出来跑、核对打出来的字
       - name: 文档里的例子
         run: python3 tools/check/snippets.py build/linux-debug/basalt
+      # Docker 默认禁了 io_uring，安卓的应用里也没有：事件循环走 epoll 的那条（std/io/event/readiness.posix.bsl）
+      - name: 不用 io_uring 再跑一遍网络和事件循环
+        shell: bash
+        run: |
+          for p in std/io std/http std/jsonrpc std/lsp std/tls; do ./build/linux-debug/basalt test $p | grep -v '^ok '; done
+          ./build/linux-debug/basalt test-cases run/evented run/net run/cancel run/process | grep -v '^ok '
+        env:
+          BASALT_NO_URING: "1"
+          BASALT_HOME: ${{ github.workspace }}
 
   # 编译器编一次（同 linux-x64 的构建，不跑测试），打成制品给交叉的、裸机的、安卓、macOS 种子的 job 用
   linux-build:

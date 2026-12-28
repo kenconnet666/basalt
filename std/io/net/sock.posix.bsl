@@ -47,10 +47,23 @@ pub fn sock_connect(s: Socket, sa: *const anyopaque, len: i32) i32 {
     return posix_connect(s.handle as i32, sa, len as u32);
 }
 
-// 连进来的套接字（带 CLOEXEC）；出错是负的
+// 连进来的套接字（带 CLOEXEC）；出错是负的。事件循环用过的监听套接字设成了不等的：没有人连时在这里等
 pub fn sock_accept(s: Socket) i64 {
-    return posix.accept_cloexec(s.handle as i32) as i64;
+    const fd = s.handle as i32;
+    while (true) {
+        const got = posix.accept_cloexec(fd);
+        if (got >= 0) {
+            if (posix.darwin) posix.set_nonblock(got, false); // BSD 上接来的跟着监听的那个
+            return got as i64;
+        }
+        if (posix.errno() != posix.eagain) return -1;
+        var p = PollFd{ .fd, .events = 1, .revents = 0 }; // POLLIN
+        _ = poll(&p, 1, -1);
+    }
 }
+
+const PollFd = struct { fd: i32, events: i16, revents: i16 };
+extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long
 
 pub fn sock_recv(s: Socket, buf: [*]u8, n: usize) isize {
     return posix_recv(s.handle as i32, buf, n, 0);

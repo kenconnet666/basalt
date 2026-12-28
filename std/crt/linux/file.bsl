@@ -191,6 +191,19 @@ pub export fn poll(fds: *anyopaque, n: usize, timeout: i32) i32 {
     return int(call6(.ppoll, #int_from_ptr(fds), n, if (timeout < 0) 0 else #int_from_ptr(&ts), 0, 8, 0));
 }
 
+export fn epoll_create1(flags: i32) i32 {
+    return int(call(.epoll_create1, s(flags), 0, 0));
+}
+
+export fn epoll_ctl(ep: i32, op: i32, fd: i32, ev: *anyopaque) i32 {
+    return int(call6(.epoll_ctl, s(ep), s(op), s(fd), #int_from_ptr(ev), 0, 0));
+}
+
+// 新的架构上没有 epoll_wait，都用 epoll_pwait（不换信号的掩码）
+export fn epoll_wait(ep: i32, evs: *anyopaque, most: i32, ms: i32) i32 {
+    return int(call6(.epoll_pwait, s(ep), #int_from_ptr(evs), s(most), s(ms), 0, 0));
+}
+
 export fn eventfd(initval: u32, flags: i32) i32 {
     return int(call(.eventfd2, initval, s(flags), 0));
 }
