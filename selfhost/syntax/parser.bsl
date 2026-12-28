@@ -1261,6 +1261,18 @@ pub const Parser = struct {
 
     // ------------------------------------------------------------ 语句
 
+    // { var g = self.lock.lock(); defer g.deinit(); … }：括一块是为了早点放锁，说只锁一段怎么写。不是这种的是 null
+    fn locked_part(self: *const Parser) ?[]const u8 {
+        const rest = self.src[self.cur_span().begin as usize ..];
+        const first = rest[0 .. rest.index_of(";") ?? return null];
+        const from = first.index_of("= ") ?? return null;
+        const lock = first[from + 2 ..].strip_suffix(".lock()") ?? return null;
+        return fmt.alloc_print(
+            self.a,
+            $"standalone blocks are not supported; to hold a lock for a few statements only: '{lock}.with_lock(|| => {{ … }})'"
+        );
+    }
+
     // 一次跳过整个旧写法，避免内部的 break 再次报错。
     fn reject_block(self: *Parser, start: usize, message: []const u8) *Node {
         self.error_at(self.cur_span(), message);
@@ -3064,7 +3076,8 @@ pub const Parser = struct {
                 }
                 return self.reject_block(
                     start,
-                    "standalone blocks are not supported; move the statements into the enclosing body or a function"
+                    self.locked_part()
+                        ?? "standalone blocks are not supported; move the statements into the enclosing body or a function"
                 );
             },
             .kw_return => {

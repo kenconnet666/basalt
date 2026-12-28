@@ -7,7 +7,11 @@ import std.io;
 import std.heap;
 import std.crypto;
 import std.core.mem;
-import std.core.collections.{HashMap};
+import std.core.testing;
+import std.core.time;
+import std.thread.sync;
+import std.core.collections.{HashMap, List, RawList};
+import std.core.seq;
 
 pub fn main() !void {
     const a = heap.gpa();
@@ -21,4 +25,36 @@ pub fn main() !void {
     const n = try "12".parse_int(u32); // #error(S012): write 'fmt.parse_int(u32, "12")'
     const f = try io.File.open(io.blocking(), "x", .{});
     try f.fsync(io.blocking()); // #error(S012): File has no method 'fsync'; did you mean 'sync'?
+}
+
+const Queue = struct {
+    lock: sync.Mutex = .{},
+    n: u32 = 0,
+
+    fn add(self: *Queue) void {
+        { // #error(P001): to hold a lock for a few statements only: 'self.lock.with_lock(|| => { … })'
+            var g = self.lock.lock();
+            defer g.deinit();
+            self.n += 1;
+        }
+    }
+};
+
+pub fn check() !void { // 差不多相等；整数没有小数点后面的
+    const t0 = time.Instant.now();
+    try testing.expect_near(0.1 + 0.2, 0.3, 0.001); // #error(S012): 'try #expect(math.approx_eq(a, b, 0.001))'
+    io.println($"{t0.elapsed().ms():.1}"); // #error(S002): this is u64, a whole number: leave the '.N' out, or make it a float ('x as f64')
+}
+
+const Lines = struct { all: List([]const u8), raw: RawList([]const u8) };
+
+fn join(a: mem.Allocator, src: []const u8, last: bool) Lines { // 往后面接文字、按文字找、两种列表互换
+    var out = List(u8).init(a);
+    out.append(if (last) "." else ", "); // #error(S012): a piece of text goes on the end with 'append_slice(s)'
+    if (src.find("**")) |at| out.print($"{at}"); // #error(S012): plain text is looked for with 'index_of(…)': its position, or null
+    const found = seq.of(src.split("\n")).collect(a);
+    return .{
+        .all = found, // #error(S002): a RawList doesn't keep its allocator: 'x.with_allocator(a)' gives the List
+        .raw = List([]const u8).init(a) // #error(S002): a RawList doesn't keep an allocator: 'x.to_raw()' gives it the same memory
+    };
 }

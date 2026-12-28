@@ -83,6 +83,7 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     if (its_items(b, e, to) != null)
         b.x.c.fix("write '.items'", .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end }, ".items");
     first_item_fix(b, e, to);
+    list_fix(b, e, to);
     if (random_of(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new)
     else number_fix(b, e, to);
     if (e.ty.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) {
@@ -186,6 +187,27 @@ fn first_item(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
         else return null;
     if (elem != p.elem) return null;
     return fmt.alloc_print(b.al(), $"{if (e.ty.data == .slice) ".ptr" else ""} as {tname(b, one)}");
+}
+
+// List(T) 和 RawList(T) 给错了的那个：从 from 换到 to 调哪个方法；不是这一对的是 null
+fn list_pair(b: *Body, from: *Type, to: *Type) ?[]const u8 {
+    if (from.data != .struct_ or to.data != .struct_) return null;
+    const x = tname(b, from);
+    const y = tname(b, to);
+    if (x.starts_with("RawList(") and x[3..] == y) return "with_allocator";
+    return if (y.starts_with("RawList(") and y[3..] == x) "to_raw" else null;
+}
+
+fn list_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    const more = list_pair(b, e.ty, to) ?? return;
+    const a = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
+    if (more == "with_allocator" and a == null) return;
+    const call = fmt.alloc_print(b.al(), $".{more}({if (more == "to_raw") "" else a.!})");
+    b.x.c.fix(
+        fmt.alloc_print(b.al(), $"write '{call}'"),
+        .{ .unit = e.span.unit, .begin = e.span.end, .end = e.span.end },
+        call
+    );
 }
 
 fn first_item_fix(b: *Body, e: *hir.Expr, to: *Type) void {
@@ -437,6 +459,9 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             b.al(), $" (one character is written with single quotes: {quoted}; double quotes are a string)"
         );
     }
+    if (list_pair(b, from, to)) |more| return if (more == "to_raw")
+        " (a RawList doesn't keep an allocator: 'x.to_raw()' gives it the same memory)"
+        else " (a RawList doesn't keep its allocator: 'x.with_allocator(a)' gives the List)";
     // s.find("b")：这些方法要的是编译好的正则
     if (e.data == .str and to.data == .pointer and tname(b, to.data.pointer.elem).ends_with("Regex"))
         return " (this takes a compiled pattern, 'regex.compile(a, \"…\")' from std.core.text.regex; plain text is looked for with 's.index_of(\"…\")' (its position, or null) or 's.contains(\"…\")')";

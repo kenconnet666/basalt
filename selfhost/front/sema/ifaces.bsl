@@ -821,7 +821,8 @@ fn spec_fits(b: *Body, t: *Type, ps: FmtSpec, at: ast.Span) bool {
             and !t.is_fixed()
             and t.data != .untyped_float
             and !types.is_string(t)) {
-        const empty = if (t.data == .optional) ": it may be null, take the value out first ('x ?? 0')" else "";
+        const empty = if (t.data == .optional) ": it may be null, take the value out first ('x ?? 0')"
+            else if (t.is_int()) ", a whole number: leave the '.N' out, or make it a float ('x as f64')" else "";
         rep(b, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}{empty}");
         return false;
     }

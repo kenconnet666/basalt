@@ -230,6 +230,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             var found: ?*hir.Function = if (nd0 != null) method_of(b.x.c.w, t, f.name) else null;
             if (found == null) found = default_for(b, t, f.name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
             if (found == null and (nd0 == null or flags_enum(base.ty))) { // 内建的类型（切片、数组、字符串）：std 给它挂的方法，接收者当第一个实参
+                if (plain_search(b, t, &f, c.args)) return call_failed(b, n, c);
                 if (call_builtin_method(b, n, c, base, f.base.span, f.name)) |result| return result;
             }
             const func = found;

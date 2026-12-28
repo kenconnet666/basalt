@@ -20,6 +20,6 @@ fn maps(a: mem.Allocator) void {
 }
 
 fn text(s: []const u8) void {
-    const at = s.find("b"); // #error(S002): expected *Regex, found []const u8 (this takes a compiled pattern, 'regex.compile(a, "…")' from std.core.text.regex; plain text is looked for with 's.index_of("…")' (its position, or null) or 's.contains("…")')
+    const at = s.find("b"); // #error(S012): 'find' takes a compiled pattern ('regex.compile(a, "…")' from std.core.text.regex); plain text is looked for with 'index_of(…)': its position, or null
     _ = at;
 }

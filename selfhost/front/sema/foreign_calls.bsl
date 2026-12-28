@@ -93,6 +93,8 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             b, "S012", f.name_span,
             $"{tname(b, base.ty)} has no method '{f.name}': a piece of text goes on the end with 'append_slice(s)', values with 'print($\"…\")', one byte with 'push(c)'"
         );
+        const own = if (c.args[0].data == .istring) "print" else "append_slice";
+        b.x.c.fix(fmt.alloc_print(b.al(), $"change to '{own}'"), b.at(f.name_span), own);
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
         if (like.len != 0 or !on_items(b, t, f, c.args, false))
@@ -108,9 +110,22 @@ fn is_piece(b: *Body, n: *const ast.Node) bool {
         .string_lit, .istring => true,
         .binary => |x| is_piece(b, x.lhs) or is_piece(b, x.rhs),
         .slice => |x| is_piece(b, x.base),
+        .if_expr => |x| is_piece(b, x.then) or (if (x.otherwise) |o| is_piece(b, o) else false),
         .ident, .field => if (path_type(b, n)) |t| types.is_string(t) else false,
         else => false
     };
+}
+
+// s.find("x")、s.has_match(word)：字符串的这几个方法收编好的正则，给的是一段文字——按文字找的叫别的名字。报了是 true
+pub fn plain_search(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) bool {
+    if (!types.is_string(t) or args.len != 1 or !is_piece(b, args[0])) return false;
+    const own = switch (f.name) { "find" => "index_of", "has_match" => "contains", else => return false };
+    rep(
+        b, "S012", f.name_span,
+        $"'{f.name}' takes a compiled pattern ('regex.compile(a, \"…\")' from std.core.text.regex); plain text is looked for with '{own}(…)'{if (own == "index_of") ": its position, or null" else ""}"
+    );
+    b.x.c.fix(fmt.alloc_print(b.al(), $"change to '{own}'"), b.at(f.name_span), own);
+    return true;
 }
 
 // 点前面的是个没有参数的函数（testing.allocator.free(x)、self.name.len()）：要的是它的结果，先调它

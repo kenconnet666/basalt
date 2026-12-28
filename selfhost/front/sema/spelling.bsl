@@ -749,6 +749,14 @@ const module_ways = [_]ModuleWay{
         .how = "write the comparison itself, 'try #expect(a == b)' (it shows both sides when it fails; 'a.eql(b)' for slices)"
     },
     .{
+        .module = "testing",
+        .names = &.{
+            "expect_near", "expect_approx_eq_abs", "expect_approx_eq_rel", "expect_close", "assert_almost_equal",
+            "assert_approx_eq", "assert_close", "expect_float_eq", "approx_eq", "is_close", "near"
+        },
+        .how = "numbers that are only nearly equal: 'try #expect(math.approx_eq(a, b, 0.001))' (import std.core.math)"
+    },
+    .{
         .module = "mem", .names = &.{ "span", "from_cstr", "len_z", "slice_to" },
         .how = "a C string becomes a slice with 'c.span(p)' (import std.core.c)"
     },

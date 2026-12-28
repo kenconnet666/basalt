@@ -51,6 +51,16 @@ pub const List(T: type) = struct {
         return self;
     }
 
+    /// 换成不记分配器的（交出去的那份还是同一段内存；之后这个是空的）
+    @releases
+    @also_called("to_unmanaged", "move_to_unmanaged", "raw")
+    pub fn to_raw(self: *Self) RawList(T) {
+        const out = RawList(T){ .items = self.items, .cap = self.cap };
+        self.items = &.{};
+        self.cap = 0;
+        return out;
+    }
+
     // 放掉分配的（之后又是空的，分配器还记着）
     pub fn deinit(self: *Self) void {
         mem.free(self.a, self.items.ptr[0..self.cap]);
@@ -241,6 +251,13 @@ pub const RawList(T: type) = struct {
         var self: Self = .{};
         self.ensure_capacity(a, n);
         return self;
+    }
+
+    /// 换成记着分配器的（同一段内存，a 是当初分配它的那个）：seq.items(xs).filter(…).collect(a).with_allocator(a)
+    @releases
+    @also_called("to_managed", "managed")
+    pub fn with_allocator(self: Self, a: mem.Allocator) List(T) {
+        return .{ .items = self.items, .cap = self.cap, .a };
     }
 
     // 放掉分配的（之后又是空的）
@@ -532,6 +549,19 @@ test "RawList 和 List 一样：插入、拿掉、拷一份、交出" {
     const owned = ys.to_owned_slice(a);
     defer mem.free(a, owned);
     try #expect(owned.len == 19 and owned[0] == 19 and ys.items.len == 0);
+}
+
+test "两种列表互换：同一段内存，不拷；交出去的那个空了" {
+    const a = testing.allocator();
+    var raw = RawList(u32).from(a, &.{ 1, 2, 3 });
+    const at = raw.items.ptr;
+    var xs = raw.with_allocator(a);
+    defer xs.deinit(); // 交出去以后是空的：没事
+    xs.push(4);
+    var back = xs.to_raw();
+    defer back.deinit(a);
+    try #expect(back.items.len == 4 and xs.items.len == 0 and xs.cap == 0);
+    try #expect(raw.cap < 4 or back.items.ptr == at);
 }
 
 test "resize：变长的那截填给的值，变短截掉" {
