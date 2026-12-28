@@ -747,12 +747,12 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   `json.Value` 的数组、对象是只读的切片（`[]const Value`、`[]const Member`；2026-12-24 自己定的，原来是可改的）：常量写出来的值
   （`json.Value{ .object = &.{ … } }`）放只读数据，能当全局、能带出函数——可改的 `&.{ … }` 在栈上，带出去就悬空（界面库的对照页踩过）。没有代码就地改它们。
   带缩进的：`json.indent(w, text, n)` 把一段 JSON 排成每层 n 个空格（只挪字符串外面的空白、空的 `[]` `{}` 不拆开，做法同 Go 的 json.Indent；
-  自己写了 `json_write` 的类型也照样排；一串数排在一行：坐标、颜色一眼看得全），`json.pretty(a, v, n)` 写出来再排、给一段新分配的文字（给人看的配置、复制出来的值）。
+  自己写了 `json_write` 的类型也照样排；一串数排在一行：坐标、颜色一眼看得全），`json.pretty(a, v, n)` 写出来再排、给一段新分配的文字（给人看的配置、复制出来的值）；紧凑的一段是 `json.to_text(a, v)`。
   向量是数组（`F3` ⇄ `[1, 2, 3]`，个数不对报错），位标志（`packed struct` 里全是 `bool`）是成员名的数组（`["ctrl", "shift"]`，名字不认得报错）。
   `.omit_default = true` 跳过和字段默认值一样的（2026-12-26 自己定的：场景文件里一个零件二十来个字段、多半是默认的，全写出来没法看）；
   读的时候缺的字段本来就用默认值，写了再读回来一样。测试在 `std/core/fmt/json.bsl`。
   - 边界：缺字段：有默认值用默认值，`?T` 给 `null`，否则报错并指出路径（`users[3].name`）；多出来的字段默认忽略，`.unknown = .error` 报错；
-    重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
+    重复的键取最后一个；超过 2^53 的整数按 `i64` / `u64` 精确读，装不下报错；十进制（`d64`）写成数或者文字（`"12.50"`）都收（2026-12-28 自己定的：钱在 JSON 里常写成文字）；嵌套深度默认最多 512 层（防栈溢出）；NaN / 无穷不是合法 JSON，生成时报错。
 - **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 或者带偏移：`now_utc` / `now_local`、`in_offset`、`to_unix`；本地时区的偏移按系统设置、含夏令时）、RFC 3339 的格式化和 `DateTime.parse`。都能直接比先后、当键（自己定的）：`DateTime` 比的是时刻、不看偏移怎么写（数据库里比也这样），`Date` / `Duration` / `Instant` 照字段。按名字的时区第十三批做了：`io.time_zone(a, "America/New_York")` 给 `Zone`（`offset_at(t)`、`at(t)` 给带偏移的墙上时间、`resolve(墙上时间)` 把夏令时开始跳过的（`.skipped`，按跳过以前的偏移往后挪）、结束时重复的（`.ambiguous`，早的和晚的）报出来）；`time.posix_tz("EST5EDT,M3.2.0,M11.1.0")` 解析 POSIX 的 TZ 规则。数据（自己定的：两个平台同一个样子——转换的时刻和每段的偏移）：Linux 读 tzdata（`TZDIR` 或 `/usr/share/zoneinfo` 的 TZif 第 2 版起的 64 位那段，最后一次转换以后照尾部的 POSIX 规则）；Windows 没有 tzdata 文件、注册表里是 Windows 自己的名字，改成运行时载进系统带的 ICU（`icu.dll`，Windows 10 1903 起；`std.sys.Library`），问出 1900～2200 年的转换，之后按最后一段。用例 `run/timezones`。
   - POSIX 时钟保留系统 C 库的 vDSO 快速路径，本地偏移直接读 `localtime_r` 的 `tm_gmtoff`。32 位 Linux 用 time64，`std.core.c.Timespec` 的纳秒字段按 C long 宽度布局。`std.thread` 和阻塞 IO 共用 `std.sys.posix.sleep_ns`，遇到 `EINTR` 接着睡剩余时间。
   - 直接打印：`$"{t.elapsed()}"` 是 `14.6ms`、`1.25s`、`2m05s`（2026-12-26 自己定的，同 Go）。

@@ -64,6 +64,7 @@ pub const Head = struct {
     encoding: Encoding = .identity,
 
     // 第一个叫 name 的头字段的值（名字不分大小写）
+    @also_called("header", "get_header", "header_value", "find")
     pub fn get(self: *const Head, name: []const u8) ?[]const u8 {
         for h in self.headers[0..self.nheaders] {
             if (text.ascii.eql_ignore_case(h.name, name)) return h.value;

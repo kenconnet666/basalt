@@ -290,6 +290,17 @@ pub fn bare_source_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
     return made;
 }
 
+/// var q = db.from(User); if (…) q = q.where(…);：接着要往上加条件的，变量一开始就是整行的查询——不然它是数据源的类型，
+/// where 出来的查询赋不回去（2026-12-28 自己定的，只管 var；const 的还是数据源）。不是这样的给 null
+pub fn growing_query(b: *Body, value: *ast.Node) ?*ast.Node {
+    if (value.data != .call
+            or value.data.call.callee.data != .field
+            or value.data.call.callee.data.field.name != "from")
+        return null;
+    if (!is_sql_root(b, value) or is_query_value(b, value)) return null;
+    return rewrite(b, value.span, settled(b, value), &.{}, &.{});
+}
+
 // 从外往里收集子句方法的调用（links 按写的先后：里面的在前），给链的根
 fn collect(b: *Body, n: *ast.Node, links: *RawList(Link), mods: *RawList(Link)) *ast.Node {
     var cur = n;

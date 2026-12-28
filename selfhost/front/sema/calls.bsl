@@ -868,7 +868,14 @@ fn choices(b: *Body, p: *const ast.Param, unit: u32) []const u8 {
 
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
 // first：前面不用写的（self）有几个
-fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: []*ast.Node) []const u8 {
+fn param_names(
+    b: *Body,
+    ps: []const ast.Param,
+    unit: u32,
+    first: usize,
+    args: []*ast.Node,
+    at_call: *ast.Node
+) []const u8 {
     if (ps.len <= first) return "";
     const al = b.al();
     var names: []const u8 = "";
@@ -878,12 +885,19 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first: usize, args: [
         const one = if (p.value) |v| fmt.alloc_print(al, $"{p.name} = {text(v.span)}") else p.name; // 有默认值的连着写：能不给
         names = if (names.len == 0) one else fmt.alloc_print(al, $"{names}, {one}");
     }
-    const what = lacking(b, ps, unit, first, args);
+    const what = lacking(b, ps, unit, first, args, at_call);
     return fmt.alloc_print(al, $": its parameters are ({names}){if (what.len == 0) "" else "; "}{what}");
 }
 
 // 少的多半是哪个、写什么；说不准的是空的
-fn lacking(b: *Body, ps0: []const ast.Param, unit: u32, first: usize, args0: []*ast.Node) []const u8 {
+fn lacking(
+    b: *Body,
+    ps0: []const ast.Param,
+    unit: u32,
+    first: usize,
+    args0: []*ast.Node,
+    at_call: *ast.Node
+) []const u8 {
     const al = b.al();
     // json.parse(Note, text)：头一个是类型、已经写对了，少的在它后面
     const typed = is_type_kw(ps0[first].ty) and ps0.len > first + 1 and args0.len != 0 and names_type(b, args0[0]);
@@ -894,7 +908,7 @@ fn lacking(b: *Body, ps0: []const ast.Param, unit: u32, first: usize, args0: []*
     for p in ps { if (p.value == null) needed += 1; }
     const kind = param_kind(&ps[0]);
     const next_kind = if (ps.len > 1) param_kind(&ps[1]) else "";
-    const seen = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
+    const seen = if (mem_allocator(b.x.c.w)) |at| allocator_for(b, at_call, at) else null;
     const any_alloc = seen ?? "mem.c_allocator()";
 
     // thread.spawn(f, .{ … })：分配器和选项两个都没写
@@ -1071,7 +1085,7 @@ fn call_fn(
             else how_many(b, func.decl.params, first);
         rep(
             b, "S010", n.span,
-            $"'{types.brief(b.al(), func.display)}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args)}{if (moved) |x| fmt.alloc_print(b.al(), $": it goes in a step of its own, '{x}'") else if (args.len > want) longer_one(b, func, first, args.len) else ""}"
+            $"'{types.brief(b.al(), func.display)}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args, n)}{if (moved) |x| fmt.alloc_print(b.al(), $": it goes in a step of its own, '{x}'") else if (args.len > want) longer_one(b, func, first, args.len) else ""}"
         );
         if (moved) |x| fix(b, "give it a step of its own", n.span, x);
         doc_note(b, func.decl, func.unit);
@@ -1365,7 +1379,7 @@ fn generic_call(
         if (p.value != null) continue;
         const other = if (f.name == "join") taking(b, &w.mods[unit], owner, f.name, c.args.len + first) else null; // 一串文字接起来：join_text
         const names = if (other) |x| fmt.alloc_print(b.al(), $"; the one that puts texts together is '{x}'")
-            else param_names(b, f.params, unit, first, c.args);
+            else param_names(b, f.params, unit, first, c.args, n);
         const lead = leading_type(b, f.params[first..], c.args);
         const lacks = missing_type(b, f.params[first..], c.args); // 它要试查实参，得在报之前（改法挂在刚报的那条上）
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{names}");
@@ -2834,7 +2848,7 @@ pub fn paste_call(
             fmt.alloc_print(b.al(), $"; with nothing to say it's '{f.name}(\"\")'") else ""; // io.println()
         rep(
             b, "S010", n.span,
-            $"'{types.brief(b.al(), func.display)}' takes {how_many(b, f.params, self_n)}, got {total - self_n}{param_names(b, func.decl.params, func.unit, self_n, c.args)}{empty}"
+            $"'{types.brief(b.al(), func.display)}' takes {how_many(b, f.params, self_n)}, got {total - self_n}{param_names(b, func.decl.params, func.unit, self_n, c.args, n)}{empty}"
         );
         doc_note(b, func.decl, func.unit);
         if (empty.len != 0) fix(b, "print an empty line", .{ .begin = n.span.end - 1, .end = n.span.end - 1 }, "\"\"");
@@ -2873,11 +2887,13 @@ pub fn paste_call(
                     continue;
                 }
             }
-            const outer_arg = b.interp_arg;
-            b.interp_arg = if (a.data == .if_expr or a.data == .switch_expr) a else null;
-            const v0 = check(b, a, null);
-            b.interp_arg = outer_arg;
-            var v = v0;
+            if (text_inside(a)) { // io.println(if (n == 1) $"{n} file" else "none")：走到哪支写哪支，当成只有一个洞的
+                const one = mem.alloc(b.al(), ast.IStringPart, 1);
+                one[0] = .{ .expr = a, .span = a.span };
+                pf.interps.push(b.al(), .{ .name = p.name, .parts = one });
+                continue;
+            }
+            var v = check(b, a, null);
             if (v.ty.data == .pointer and !v.ty.data.pointer.many and v.ty.data.pointer.elem.data == .array)
                 v = coerce(b, v, tt.slice(v.ty.data.pointer.elem.data.array.elem, true)); // &buf
             if (is_err(v.ty)) return error_expr(b, n.span);

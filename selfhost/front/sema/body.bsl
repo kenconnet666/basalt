@@ -142,7 +142,7 @@ pub const Body = struct {
     const_inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 初值是常量的 const 局部变量：编译期求值也能读
     computing: bool = false, // 在 comptime 后面的式子里：全局的初值里 &.{ f(x) } 也能算
     in_hole: bool = false, // 正在查插值字符串里的一个洞：两支都是数的 if 不用再写类型，打出来都一样
-    interp_arg: ?*ast.Node = null, // 正在查的、交给 fmt.Interp 参数的 if / switch：它的分支是插值字符串时报错换个说法
+    text_sink: ?TextSink = null, // 正在写洞里的 if / switch：走到的那支往哪写（ifaces.bsl 的 write_text）
     masks: RawList(Mask) = .{}, // #where 的块里：现在的掩码（套着的和外层与起来了）
     ct_error_mark: ?World.Mark = null, // 报了 #compile_error：这以后这个函数里连带的错不报
     owned: RawList(*hir.Local) = .{}, // 有 deinit 的局部变量（S106 看它放了没有）
@@ -1274,6 +1274,10 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         }
     }
     switch (n.data) {
+        .builtin_call => |bc| if (bc.name == branch_mark) return text_branch(b, bc.args[0]),
+        else => {},
+    }
+    switch (n.data) {
         .var_decl => |v| return local_var(b, n, v),
         .assign => |a| return assign(b, n, a),
         .block => |blk| return st(b, n.span, .{ .block = block(b, n, blk.stmts) }),
@@ -1952,7 +1956,8 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     defer b.naming = "";
     var init: ?*hir.Expr = null;
     var later: ?*const hir.LaterWarning = null;
-    if (v.value) |value| {
+    if (v.value) |written| {
+        const value = if (!v.is_const and t == null) growing_query(b, written) ?? written else written;
         if (value.data == .undefined_lit) {
             if (t == null) rep(b, "S006", value.span, $"'undefined' needs a type: write 'var x: T = undefined;'");
         } else if (v.is_const and t == null and is_type_decl_node(value)) {

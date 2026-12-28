@@ -53,20 +53,6 @@ fn each_way(b: *Body, f: ast.For) ?[]const u8 {
     return null;
 }
 
-// n 是 of（if / switch，可以套着）的一个分支
-fn is_branch(of: ?*ast.Node, n: *ast.Node) bool {
-    const x = of ?? return false;
-    if (x == n) return true;
-    switch (x.data) {
-        .if_expr => |f| return is_branch(f.then, n) or is_branch(f.otherwise, n),
-        .switch_expr => |s| {
-            for p in s.prongs { if (is_branch(p.body, n)) return true; }
-            return false;
-        },
-        else => return false,
-    }
-}
-
 pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const e = check_node(b, n, expected);
     const c = b.x.c;
@@ -203,11 +189,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
             const v = ct_istring(
                 b, parts,
-                // 已经写在收插值字符串的调用里了，只是套在 if / switch 的分支里：说怎么挪
-                if (is_branch(
-                    b.interp_arg, n
-                )) "an interpolated string has to be the argument itself, not a branch of 'if' / 'switch' (put the condition around the call: 'if (c) f($\"…\") else f($\"…\")', or into a hole: '{if (c) \"a\" else \"b\"}'); used as a value it"
-                else "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')"
+                "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')"
             ) ?? {
                 offer_alloc_print(b, n);
                 return error_expr(b, n.span);
@@ -1475,7 +1457,6 @@ fn joined_text(b: *Body, both: bool) []const u8 {
 
 // 洞里有运行时的值的 $"…" 当值用：手边有分配器就挂上“在它里面造一段”的改法（造出来的谁还，看是不是区的，编辑的人定：只当猜测）
 fn offer_alloc_print(b: *Body, n: *ast.Node) void {
-    if (is_branch(b.interp_arg, n)) return;
     const a = visible_allocator(b, mem_allocator(b.x.c.w) ?? return) ?? return;
     const at = b.at(n.span);
     b.x.c.guess(

@@ -14,7 +14,7 @@ pub fn main() !void {
     if (strings.HasPrefix("abc", "a")) return; // #error(S001): write '"abc".starts_with("a")'
     const home = os.Getenv("HOME"); // #error(S001): write 'try process.env_var(a, "HOME")' (import std.io.process)
     const p = os.path.join("a", "b"); // #error(S001): write 'io.path.join(a, "a", "b")' (import std.io)
-    const text = JSON.stringify(n); // #error(S001): write 'try json.pretty(a, n)' (import std.core.json)
+    const text = JSON.stringify(n); // #error(S001): write 'try json.to_text(a, n)' (import std.core.json)
     const most = math.MaxInt64; // #error(S012): module 'math' has no 'MaxInt64': it's 'num.max_of(i64)' (import std.core.num)
     const big = -math.MaxFloat32; // #error(S012): it's 'num.max_of(f32)' (import std.core.num)
     time.Sleep(5); // #error(S001): write 'thread.sleep(.from_ms(100))' (import std.thread)

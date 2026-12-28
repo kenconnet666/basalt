@@ -1184,27 +1184,114 @@ pub fn write_interp(site: *const Site) *hir.Expr {
     if (arg.value) |v| {
         chain_bytes(b, &c, v);
     } else if (arg.parts) |parts| {
-        for part in parts {
-            const hole = part.expr;
-            if (hole == null) {
-                if (part.text.len != 0)
-                    chain_bytes(b, &c, mk(b, b.tt().slice(b.tt().u8_t(), true), part.span, .{ .str = part.text }));
-                continue;
-            }
-            const home = arg.at ?? pf.!.caller;
-            if (char_in_hole(home, hole, part.spec)) continue;
-            const ps = if (part.spec.len != 0) (parse_spec(home, &part) ?? continue) else FmtSpec{};
-            // 洞在写插值字符串的那一处算（每次展开算一次）
-            const outer = home.in_hole;
-            home.in_hole = true;
-            const v = check(home, hole, null);
-            home.in_hole = outer;
-            chain_hole(b, home, &c, v, ps, part.span);
-        }
+        write_parts(b, arg.at ?? pf.!.caller, &c, parts); // 洞在写插值字符串的那一处算（每次展开算一次）
     } else {
         return mk(b, c.eu, n.span, .undef);
     }
     return close_chain(b, &c, n.span);
+}
+
+// 一段段写：文字照写，洞算出来再写
+fn write_parts(b: *Body, home: *Body, c: *WriteChain, parts: []const ast.IStringPart) void {
+    for *part in parts {
+        const hole = part.expr ?? {
+            if (part.text.len != 0)
+                chain_bytes(b, c, mk(b, b.tt().slice(b.tt().u8_t(), true), part.span, .{ .str = part.text }));
+            continue;
+        };
+        if (char_in_hole(home, hole, part.spec)) continue;
+        if (text_inside(hole)) {
+            if (part.spec.len == 0) write_text(b, home, c, hole)
+            else rep(
+                home, "S019", hole.span,
+                $"the format ':{part.spec}' has nothing to apply to: a branch here is an interpolated string; put the format on the holes inside it"
+            );
+            continue;
+        }
+        const ps = if (part.spec.len != 0) (parse_spec(home, part) ?? continue) else FmtSpec{};
+        write_value(b, home, c, hole, ps, part.span);
+    }
+}
+
+fn write_value(b: *Body, home: *Body, c: *WriteChain, hole: *ast.Node, ps: FmtSpec, at: ast.Span) void {
+    const outer = home.in_hole;
+    home.in_hole = true;
+    const v = check(home, hole, null);
+    home.in_hole = outer;
+    chain_hole(b, home, c, v, ps, at);
+}
+
+// 洞里（和 fmt.Interp 的实参）直接写着插值字符串：$"…"，或者 if / switch 的哪一支、?? 的右边是它（2026-12-28 自己定的）。
+// 走到哪支就写哪支，不用先拼成一段文字
+pub fn text_inside(n: *const ast.Node) bool {
+    switch (n.data) {
+        .istring => return true,
+        .if_expr => |i| return i.otherwise != null and (text_inside(i.then) or text_inside(i.otherwise)),
+        .switch_expr => |s| {
+            for p in s.prongs { if (p.body) |x| if (text_inside(x)) return true; }
+            return false;
+        },
+        .binary => |x| return x.op == .question2 and text_inside(x.rhs),
+        else => return false,
+    }
+}
+
+// 正在写的分支往哪写：条件、捕获、收窄照语句的 if / switch 查，两支换成 branch_mark 的调用，语句查到它时回到这里（text_branch）
+pub const TextSink = struct { b: *Body, c: *WriteChain };
+pub const branch_mark = "text branch"; // 源码里写不出来的内建名
+
+fn write_text(b: *Body, home: *Body, c: *WriteChain, n: *ast.Node) void {
+    const al = b.al();
+    const mark = |x: *ast.Node| => {
+        const call = mem.create(al, ast.Node);
+        call.* = .{
+            .span = x.span,
+            .data = .{ .builtin_call = .{ .name = branch_mark, .args = mem.dupe(al, *ast.Node, &.{x}) } }
+        };
+        return call;
+    };
+    var whole = ast.Node{ .span = n.span, .data = n.data };
+    switch (n.data) {
+        .istring => |parts| return write_parts(b, home, c, parts),
+        .if_expr => |i| {
+            whole.data.if_expr.then = mark(i.then);
+            whole.data.if_expr.otherwise = mark(i.otherwise.!);
+        },
+        .switch_expr => |s| {
+            const prongs = mem.dupe(al, ast.Prong, s.prongs);
+            for *p in prongs { if (p.body) |x| if (x.data != .block) p.body = mark(x); }
+            whole.data.switch_expr.prongs = prongs;
+        },
+        .binary => |x| { // name ?? $"#{id}"：有就写它
+            var none = n.span;
+            none.end = none.begin;
+            const cap = mem.create(al, ast.Capture);
+            cap.* = .{ .name = "__text", .span = none };
+            const used = mem.create(al, ast.Node);
+            used.* = .{ .span = none, .data = .{ .ident = "__text" } };
+            whole.data = .{ .if_expr = .{
+                .cond = x.lhs, .then = mark(used), .otherwise = mark(x.rhs), .capture = cap, .else_capture = null
+            } };
+        },
+        else => return write_value(b, home, c, n, .{}, n.span),
+    }
+    const node = mem.create(al, ast.Node);
+    node.* = whole;
+    const outer = home.text_sink;
+    home.text_sink = TextSink{ .b, .c };
+    defer home.text_sink = outer;
+    if (stmt(home, node)) |s| c.body.stmts.push(al, s);
+}
+
+// 查到一支了：它要写的都放进自己的块
+pub fn text_branch(home: *Body, x: *ast.Node) *hir.Stmt {
+    const to = home.text_sink.!;
+    const outer = to.c.body;
+    const blk = new_block(home, x.span);
+    to.c.body = blk;
+    write_text(to.b, home, to.c, x);
+    to.c.body = outer;
+    return st(home, x.span, .{ .block = blk });
 }
 
 // #parts(s) / #hole(s, i) 的 s：这个 fn 的 fmt.Interp 参数。不在贴入里（fn 自己的体按普通函数查的那一遍）是 null

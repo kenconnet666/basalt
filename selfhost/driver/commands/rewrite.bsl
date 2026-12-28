@@ -2089,7 +2089,7 @@ test "basalt fix：照 Zig 写的一整个程序——const Self、a.create / a.
         \\pub fn main() !void {
         \\    const a = mem.c_allocator();
         \\    var c = Cache(u32){ .a };
-        \\    defer c.map.deinit(a);
+        \\    defer c.map.deinit(c.a);
         \\    try c.put(1, 10);
         \\    try c.show(io.stdout());
         \\    var q = PriorityQueue(u32).init(|x, y| => x.* < y.*);
@@ -2317,7 +2317,7 @@ test "basalt fix：插值里的 if 两支都是单个的字、json.stringify、m
         \\    const x = Item{ .id = 3, .done = true };
         \\    io.println($"[{if (x.done) "x" else " "}] {#max(x.id, 7)} {if (x.done) "\"" else "'":>3}");
         \\    if (x.id not in .{ 1, 2 } and x.id not in .{4}) io.println("odd");
-        \\    const text = try json.pretty(a, x);
+        \\    const text = try json.to_text(a, x);
         \\    defer mem.free(a, text);
         \\    io.println(text);
         \\}

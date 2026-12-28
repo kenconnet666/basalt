@@ -72,6 +72,9 @@ fn release_owner(owner: *Owner, what: []const u8) void {
 // debug 档：这个线程现在拿着几把锁（读锁也算）、进事件循环以前就拿着几把
 threadlocal var held: i32 = 0;
 threadlocal var held_outside: i32 = 0;
+// debug 档：在事件循环里面（跑着的是协程）；等线程的锁、条件等得太久说过一次了
+threadlocal var in_loop: bool = false;
+var told_loop_waits: bool = false;
 
 @inline(.always)
 fn note_read(n: i32) void {
@@ -83,11 +86,15 @@ pub fn enter_loop() i32 {
     if (builtin.mode != .debug) return 0;
     const outer = held_outside;
     held_outside = held;
+    in_loop = true;
     return outer;
 }
 
 pub fn leave_loop(outer: i32) void {
-    if (builtin.mode == .debug) held_outside = outer;
+    if (builtin.mode == .debug) {
+        held_outside = outer;
+        in_loop = false; // 循环里再开一个循环的不多见：少说一句，不会说错
+    }
 }
 
 /// 协程要等了（等 IO、让出）：还拿着线程锁的 panic。这个线程上的下一个协程再要这把锁，就是整个循环停住等自己——
@@ -105,6 +112,14 @@ pub fn check_free_to_wait() void {
 // 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false（阻塞版的 Io 也用）
 // 按系统：wait_address.windows.bsl（WaitOnAddress）、wait_address.posix.bsl（Linux 的 futex、macOS 的 __ulock）
 pub fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
+    // 协程里等线程的条件、信号量、事件：整个循环跟着停。先等 1 秒，没等到说一声（只说一次，只有 debug 档）再接着等
+    if (builtin.mode == .debug) if (in_loop and timeout_ns == null and !told_loop_waits) {
+        if (os_wait_address(addr, expect, 1_000_000_000)) return true;
+        told_loop_waits = true;
+        sys.warn(
+            "a coroutine has waited 1 s on a lock, a condition or an event of std.thread.sync: every other coroutine of this thread stands still meanwhile (forever, when one of them is to wake it); io.Mutex, io.Condition, io.Semaphore, io.Event let them run"
+        );
+    };
     return os_wait_address(addr, expect, timeout_ns);
 }
 

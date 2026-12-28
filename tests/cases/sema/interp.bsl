@@ -25,7 +25,8 @@ fn uses() void {
     m += 1;
     io.print(if (m == 1) "one" else "many"); // 分支是字符串：行
     io.print(if (m == 1) $"one {n}" else "many"); // 洞是常量：就是一个字符串，行
-    io.print(if (m == 1) $"one {m}" else "many"); // #error(S019): an interpolated string has to be the argument itself, not a branch of 'if' / 'switch'
+    io.print(if (m == 1) $"one {m}" else "many"); // 分支是插值字符串：走到哪支写哪支
+    io.print($"{if (m == 1) $"one {m}" else "many":>8}"); // #error(S019): put the format on the holes inside it
     const s: []const u8 = $"m = {m}"; // #error(S019): an interpolated string used as a value
     _ = s;
     _ = #write(n, $"x"); // #error(S002): #write writes into an interface value or a pointer

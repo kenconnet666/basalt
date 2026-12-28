@@ -212,6 +212,14 @@ fn read_option(
             return used;
         }
     }
+    if (long) for f in #fields(T) { // --file=x：按位置给的，不写名字
+        if (comptime is_named(T, f.name, f.type)) continue;
+        if (!same_name(name, f.name)) continue;
+        trouble.text = fmt.alloc_print(
+            a, $"<{dashed(a, f.name)}> is given by its place, without '--{name}': write '{given ?? "…"}' on its own"
+        );
+        return error.unknown_option;
+    }
     var near = Nearest.to(name);
     for f in #fields(T) { if (comptime is_named(T, f.name, f.type)) near.offer(dashed(a, f.name)); }
     trouble.text = fmt.alloc_print(
@@ -500,6 +508,8 @@ test "命令行：写错了说清楚" {
     var t = Trouble{ .program = "demo" };
     try #expect_error(error.unknown_option, read(Demo, a, &.{ "--prot", "80" }, &t));
     try #expect(t.text == "unknown option '--prot' (did you mean '--port'?)");
+    try #expect_error(error.unknown_option, read(Demo, a, &.{"--file=notes.txt"}, &t));
+    try #expect(t.text == "<file> is given by its place, without '--file': write 'notes.txt' on its own");
     try #expect_error(error.bad_value, read(Demo, a, &.{ "--port", "99999", "f" }, &t));
     try #expect(t.text == "--port takes a whole number from 0 to 65535, not '99999'");
     try #expect_error(error.missing_argument, read(Demo, a, &.{"--quiet"}, &t));

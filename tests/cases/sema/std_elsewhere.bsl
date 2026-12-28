@@ -7,7 +7,7 @@ import std.thread;
 
 pub fn main() void {
     const a = mem.c_allocator();
-    const s = json.stringify(a, 1); // #error(S012): a value is written with 'json.pretty(a, value)'
+    const s = json.stringify(a, 1); // #error(S012): a value turns into text with 'json.to_text(a, value)'
     const p = json.loads("1"); // #error(S001): unknown function 'json.loads': write 'try json.parse(T, a, "1")'
     time.sleep(1); // #error(S001): unknown function 'time.sleep': write 'thread.sleep(.from_secs(1))' (import std.thread)
     const t = time.time(); // #error(S001): unknown function 'time.time': write 'time.Instant.now()'

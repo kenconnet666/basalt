@@ -899,7 +899,7 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "time", .names = &.{ "time", "now", "clock", "perf_counter", "monotonic", "timestamp" },
-        .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date"
+        .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date, 'time.DateTime.now_utc().to_unix()' the seconds since 1970"
     },
     .{
         .module = "time",
@@ -958,8 +958,8 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "json", .names = &.{ "stringify", "dumps", "encode", "serialize", "marshal", "to_string" },
-        .how = "a value is written with 'json.pretty(a, value)' (to text, indented) or 'json.write(writer, value)' (on one line)",
-        .to = "pretty"
+        .how = "a value turns into text with 'json.to_text(a, value)' ('json.pretty' indents it, 'json.write(writer, value)' writes it out)",
+        .to = "to_text"
     },
     .{
         .module = "http", .names = &.{ "get", "post", "put", "request", "fetch", "download" },
@@ -1408,7 +1408,7 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
         "map", "dict" => "a map is a 'HashMap(K, V)' of std.core.collections: 'var m: HashMap([]const u8, u32) = .{}; m.put(a, k, v); if (m.get(k)) |v| …'",
         "strings" => "text has these as methods: 's.split(\",\")', 's.contains(x)', 's.trim()', 's.replace(a, old, new)'",
         "errors" => "an error is just its name, made where it's returned: 'return error.not_found;'",
-        "JSON" => "JSON is read with 'json.parse(T, a, text)' and written with 'json.pretty(a, x)' (import std.core.json)",
+        "JSON" => "JSON is read with 'json.parse(T, a, text)' and written with 'json.to_text(a, x)' (import std.core.json)",
         "sort" => "a slice sorts itself: 'xs.sort()', 'xs.sort_by(|x, y| => x.age < y.age)'",
         "os", "sys" => "arguments, the environment and leaving the program are in std.io.process (process.args(a), process.env_var(a, \"HOME\"), process.exit(1)), files in std.io",
         "Object" => "the fields of a type are '#fields(T)'; a map is looped over with 'for e in m { … e.key … e.value … }'",

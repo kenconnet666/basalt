@@ -244,7 +244,7 @@ const calls = [_]Call{
     .{ .name = "math.clamp", .args = 3, .write = "num.clamp($0, $1, $2)" },
     .{ .name = "fmt.parseUnsigned", .args = 3, .write = "fmt.parse_int($0, $1, $2)" },
     .{ .name = "json.stringify", .args = 3, .write = "json.write($2, $0)" }, // 值、选项、写到哪
-    .{ .name = "json.stringifyAlloc", .args = 3, .write = "json.pretty($0, $1)" },
+    .{ .name = "json.stringifyAlloc", .args = 3, .write = "json.to_text($0, $1)" },
     .{ .name = "json.parseFromSlice", .args = 4, .write = "json.parse($0, $1, $2)" },
     .{ .name = "json.parseFromSliceLeaky", .args = 4, .write = "json.parse($0, $1, $2)" },
     .{ .name = "meta.stringToEnum", .args = 2, .write = "fmt.parse_enum($0, $1)" },

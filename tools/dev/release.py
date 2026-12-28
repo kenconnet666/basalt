@@ -174,6 +174,7 @@ CHEAP = {
 }
 
 # 组：名字 → （哪些文件改了要跑（开头，空的是总要跑）, 怎么跑）。大的排在前面：几组一起跑时先开始
+STD_REST = ["std/" + x for x in ("jsonrpc", "lsp", "mcp", "thread", "compress", "crypto", "tls", "heap", "sys", "hooks")]
 FRONT, BACK, STD = ["selfhost/front", "selfhost/syntax"], ["selfhost/llvm", "selfhost/abi", "std/diag/runtime"], ["std/"]
 GROUPS = {
     "codegen": (FRONT + BACK + STD, python("tests/codegen/check.py", FAST.as_posix())),
@@ -190,6 +191,8 @@ GROUPS = {
     "test-io": (["std/io", "std/core"], basalt("test", "std/io")),
     "test-http": (["std/http", "std/io"], basalt("test", "std/http")),
     "test-diag": (["std/diag", "selfhost/llvm"], basalt("test", "std/diag")),
+    # 标准库剩下的几个小包：r559 改了 JSON 的报错，jsonrpc 的测试在 CI 上红了三版才看到
+    "test-std": (STD, basalt("test", *STD_REST)),
     "test-llvm": (BACK, basalt("test", "selfhost/llvm")),
     # basalt fix 靠检查器给的改法：前端、标准库动了它也会跟着变（r505 改了一条报错，这里红了四版才发现）
     "test-driver": (FRONT + STD + ["selfhost/driver", "selfhost/link", "selfhost/pkg", "selfhost/llvm"], basalt("test", "selfhost/driver")),

@@ -1030,7 +1030,6 @@ fn int_beside_float(b: *Body, x: *hir.Expr, y: *hir.Expr, op_span: ast.Span) boo
     return true;
 }
 
-// 二元运算两边落到同一个类型上（字面量跟着另一边；同符号的窄的加宽）
 // p 是指向数组的指针（不是多个的），数组的元素和切片 s 的一样
 fn array_ptr_of(p: *Type, s: *Type) bool {
     if (p.data != .pointer or p.data.pointer.many) return false;
@@ -1038,6 +1037,18 @@ fn array_ptr_of(p: *Type, s: *Type) bool {
     return e.data == .array and e.data.array.elem == s.data.slice.elem;
 }
 
+// 有符号的 wide 装得下无符号的 t 的每个值（i64 和 u32）
+fn holds_all(wide: *Type, t: *Type) bool {
+    return wide.data.int.is_signed and !t.data.int.is_signed and wide.data.int.bits > t.data.int.bits;
+}
+
+fn widen_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (e.span.unit != b.x.c.unit) return;
+    const new = fmt.alloc_print(b.al(), $"{zig.operand(b.al(), b.x.c.span_text(e.span))} as {tname(b, to)}");
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}' (nothing is lost)"), e.span, new);
+}
+
+// 二元运算两边落到同一个类型上（字面量跟着另一边；同符号的窄的加宽）
 pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     const ta = x.*.ty;
     const tb = y.*.ty;
@@ -1088,10 +1099,15 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     }
     if (ta.is_int() and tb.is_int()) {
         if (ta.data.int.is_signed != tb.data.int.is_signed) {
+            const wide = if (holds_all(ta, tb)) ta else if (holds_all(tb, ta)) tb else null;
+            const other = if (wide == ta) tb else ta;
+            const how = if (wide) |t| fmt.alloc_print(b.al(), $" ({tname(b, t)} holds every {tname(b, other)})")
+                else "";
             rep(
                 b, "S008", op_span,
-                $"signed and unsigned integers don't mix ({tname(b, ta)} and {tname(b, tb)}); convert one side with 'as'"
+                $"signed and unsigned integers don't mix ({tname(b, ta)} and {tname(b, tb)}); convert one side with 'as'{how}"
             );
+            if (wide) |t| widen_fix(b, if (t == ta) y.* else x.*, t);
             return false;
         }
         if (ta.data.int.bits >= tb.data.int.bits) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);

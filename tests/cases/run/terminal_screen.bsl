@@ -1,5 +1,5 @@
 // std.io.terminal：在伪终端里起自己，按键、粘贴、换大小都收得到，画面只写变了的；panic 时先还原终端再说话
-// #not: wasm32（没有子进程）
+// #not: wasm32, runner（没有子进程；模拟器里起不了自己）
 // #output: size 60x12
 // #output: up ctrl+c alt+x 中 enter escape
 // #output: pasted [ab-cd]

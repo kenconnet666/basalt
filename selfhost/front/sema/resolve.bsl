@@ -371,6 +371,11 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         return m.fix(fmt.alloc_print(a, $"write '{name}'"), whole, name);
     }
 
+    if (!mod.contains("{")) if (std_package(m, name)) |own| { // import std.core.heap、std.core.mem.heap：它在 std 底下
+        say(fmt.alloc_print(a, $"it's 'import {own}'"));
+        if (whole_path) m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
+        return;
+    }
     const like = spelling.of_export(m, name, false);
     if (mod.ends_with("ascii") and like.len == 0) if (spelling.ascii_name(name)) |own| { // ascii.isWhitespace
         say(fmt.alloc_print(a, $"it's '{own}' here"));
@@ -406,12 +411,6 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         if (spelling.in_submodule(m, name)) |x| { // thread.Mutex 在 std.thread.sync 里
             say(x.how);
             return spelling.move_fix(m, at, name, x.path);
-        }
-        if (std_package(m, name)) |own| { // import std.core.heap：它在 std 底下
-            say(fmt.alloc_print(a, $"it's 'import {own}'"));
-            if (whole_path)
-                m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
-            return;
         }
         // 导出的名字里没有像的，文件夹里有名字差不多的文件 / 子文件夹（lst 对 list.bsl）：说它，连同它为什么够不着
         if (near_file(m, name)) |x| {
@@ -1468,7 +1467,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         .optional_type => |inner| {
             const e = resolve_type(x, inner);
             if (is_error(e)) return e;
-            if (e.data == .void_ or e.data == .noreturn) {
+            if (e.data == .noreturn) { // ?void 行（同 Zig）：只有“有没有”，HashMap(K, void).remove 这种泛型里会出现
                 report(x, "S002", n.span, $"'?{x.name(e)}' isn't a type: an optional needs a value type");
                 return x.error_t();
             }

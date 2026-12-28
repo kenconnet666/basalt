@@ -312,8 +312,12 @@ pub const Parser = struct {
     @cold
     fn mismatch(self: *Parser, want: []const u8) anyerror {
         const c = self.peek();
+        const rest = self.s[#min(self.i, self.s.len)..];
         const got = switch (c) {
-            '{' => "an object", '[' => "an array", '"' => "a string", 't', 'f' => "true or false", 'n' => "null",
+            '{' => "an object", '[' => "an array", '"' => "a string",
+            't', 'f', 'n' => if (rest.starts_with("null")) "null" // tru、nope 是写坏了
+                else if (rest.starts_with("true") or rest.starts_with("false")) "true or false"
+                else "",
             '-', in ['0'..'9'] => "a number", else => ""
         };
         if (self.diag) |d| { d.want = want; d.got = got; }
@@ -426,6 +430,12 @@ pub const Parser = struct {
     const ScanV = #Vector(scan, u8);
 
     // 一个字符串（去掉引号、转义展开），从 a 分配
+    // 对象里的键。不带引号的就是写坏了，不管后面那个字像什么（{not json} 不是“这里不该是 null”）
+    fn key(self: *Parser) ![]u8 {
+        if (self.peek() != '"') return self.fail(if (self.i >= self.s.len) error.unexpected_end else error.syntax);
+        return self.string();
+    }
+
     fn string(self: *Parser) ![]u8 {
         if (self.peek() != '"') return self.mismatch("a string");
         self.i += 1;
@@ -512,7 +522,7 @@ pub const Parser = struct {
             if (!self.eat(close)) {
                 while (true) {
                     if (c == '{') {
-                        const k = try self.string();
+                        const k = try self.key();
                         mem.free(self.a, k);
                         try self.expect(':');
                     }
@@ -551,7 +561,7 @@ fn any(p: *Parser) !Value {
         errdefer members.deinit();
         if (!p.eat('}')) {
             while (true) {
-                const key = try p.string();
+                const key = try p.key();
                 try p.expect(':');
                 members.push(.{ .key, .value = try any(p) });
                 if (try p.next('}')) continue;
@@ -628,7 +638,7 @@ fn read_map(T: type, p: *Parser) !T {
     try p.enter();
     if (!p.eat('}')) {
         while (true) {
-            const key = try p.string();
+            const key = try p.key();
             try p.expect(':');
             const at = p.push_key(key);
             const v = try value(V, p);
@@ -743,7 +753,8 @@ fn value(T: type, p: *Parser) !T {
         const tok = try p.number();
         return fmt.parse_float(T, tok) catch return p.fail(error.invalid_number);
     } else if (comptime decimal.is_decimal(T)) { // 十进制：数的文本原样转（0.10 就是 0.10，不经过二进制浮点）
-        const tok = try p.number();
+        // 写成文字的也收（"12.50"）：钱在 JSON 里常这么写，免得对面按二进制浮点读走样
+        const tok = if (p.peek() == '"') try p.string() else try p.number();
         return decimal.parse(T, tok) ?? return p.fail(error.invalid_number);
     } else if (#type_kind(T) == .optional) {
         if (p.word("null")) return null;
@@ -821,7 +832,7 @@ fn value(T: type, p: *Parser) !T {
         try p.enter();
         if (!p.eat('}')) {
             while (true) {
-                const key = try p.string();
+                const key = try p.key();
                 defer mem.free(p.a, key); // 每读一个键放一个（continue、break 都放）
                 try p.expect(':');
                 var hit = skip_tag.len > 0 and key == skip_tag;
@@ -887,7 +898,7 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
     defer { if (name) |nm| mem.free(p.a, nm); }
     if (!p.eat('}')) {
         while (true) {
-            const k = try p.string();
+            const k = try p.key();
             defer mem.free(p.a, k);
             try p.expect(':');
             if (name == null and k == key) {
@@ -966,7 +977,10 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
         }
     } else if (#type_kind(T) == .bool) {
         return w.write(if (v) "true" else "false");
-    } else if (#type_kind(T) == .int or #type_kind(T) == .float or (comptime decimal.is_decimal(T))) {
+    } else if (#type_kind(T) == .float) {
+        if (!(v - v == 0)) return error.invalid_number; // NaN、无穷：JSON 里没有这样的数，写出去别人读不了
+        return w.print($"{v}");
+    } else if (#type_kind(T) == .int or (comptime decimal.is_decimal(T))) {
         return w.print($"{v}");
     } else if (#type_kind(T) == .optional) {
         if (v != null) return write_with(w, v, opts);
@@ -1244,16 +1258,25 @@ fn new_line(w: io.Writer, spaces: u32) !void {
     }
 }
 
-// 把 v 写成带缩进的 JSON（每层 n 个空格，不写是 2），一段新分配的文字：给人看的配置、复制出来的值
-pub fn pretty(a: mem.Allocator, v: $T, n: u32 = 2, opts: Options = .{}) ![]u8 {
-    var flat: collections.RawList(u8) = .{};
-    defer flat.deinit(a);
-    var fw = io.ListWriter{ .list = &flat, .a };
-    write_with(fw.writer(), v, opts) catch return error.out_of_memory;
+// 把 v 写成 JSON，一段新分配的文字（紧凑的）。写不出来的（NaN、无穷不是合法的 JSON）是错误
+@also_called("stringify", "to_string", "dumps", "marshal", "serialize", "encode")
+pub fn to_text(a: mem.Allocator, v: $T, opts: Options = .{}) ![]u8 {
     var out: collections.RawList(u8) = .{};
     errdefer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a };
-    indent(ow.writer(), flat.items, n) catch return error.out_of_memory;
+    var w = io.ListWriter{ .list = &out, .a };
+    try write_with(w.writer(), v, opts);
+    return out.to_owned_slice(a);
+}
+
+// 同 to_text，带缩进（每层 n 个空格，不写是 2）：给人看的配置、复制出来的值
+@also_called("to_string_pretty", "marshal_indent")
+pub fn pretty(a: mem.Allocator, v: $T, n: u32 = 2, opts: Options = .{}) ![]u8 {
+    const flat = try to_text(a, v, opts);
+    defer mem.free(a, flat);
+    var out: collections.RawList(u8) = .{};
+    errdefer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    try indent(w.writer(), flat, n);
     return out.to_owned_slice(a);
 }
 
@@ -1373,7 +1396,7 @@ pub const Reader = struct {
         } else {
             while (true) {
                 p.ws();
-                const k = p.string() catch |e| {
+                const k = p.key() catch |e| {
                     self.fail(e);
                     return null;
                 };
@@ -1637,7 +1660,15 @@ test "json.parse：十进制按数的文本原样读（不经过二进制浮点�
     const Price = struct { amount: d64, total: ?d128 };
     const p = try parse(Price, arena.allocator(), "{\"amount\": 0.10, \"total\": 12345678901234567.89}", .{});
     try #expect(p.amount == 0.1 and p.total.! == 12345678901234567.89);
+    const s = try parse(Price, arena.allocator(), "{\"amount\": \"-12.50\", \"total\": null}"); // 写成文字的也收
+    try #expect(s.amount == -12.5 and s.total == null);
     if (parse(Price, arena.allocator(), "{\"amount\": \"x\"}", .{})) |_| try #expect(false) else |_| {}
+    const back = try to_text(arena.allocator(), .{ .amount = s.amount, .on = true });
+    try #expect(back == "{\"amount\":-12.50,\"on\":true}");
+    try #expect_error(
+        error.invalid_number,
+        to_text(arena.allocator(), .{ .x = #bit_cast(f64, 0x7ff8_0000_0000_0000 as u64) })
+    );
 }
 
 test "json.read：按形状读，结果类型由 lambda 推" {

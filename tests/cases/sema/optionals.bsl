@@ -12,7 +12,7 @@ fn f(p: ?Point, n: i32, maybe: ?u8) void {
     if (maybe < maybe) {} // #error(S002): can't compare ?u8 with '<'
     if (maybe) |*m| m.* = 1; // #error(S009): can't assign through a constant
     const b: ?u8 = 300; // #error(S007): doesn't fit in u8
-    const c: ?void = null; // #error(S002): an optional needs a value type
+    const c: ?noreturn = null; // #error(S002): an optional needs a value type
     _ = a;
     _ = b;
     _ = c;

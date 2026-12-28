@@ -51,7 +51,7 @@ const calls = [_]Call{
     },
     .{
         .names = &.{ "JSON.stringify", "json.dumps", "json.Marshal" },
-        .ours = "try json.pretty($a, $0)",
+        .ours = "try json.to_text($a, $0)",
         .from = "std.core.json"
     },
     // 文件、路径、进程
