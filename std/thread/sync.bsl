@@ -53,7 +53,10 @@ fn check_not_mine(owner: *const Owner, what: []const u8) void {
 
 @inline(.always)
 fn set_owner(owner: *Owner) void {
-    if (builtin.mode == .debug) #atomic_store(owner, me(), .relaxed);
+    if (builtin.mode == .debug) {
+        #atomic_store(owner, me(), .relaxed);
+        held += 1;
+    }
 }
 
 // 要放锁了：不是自己拿着的就 panic；是的话清掉
@@ -62,6 +65,38 @@ fn release_owner(owner: *Owner, what: []const u8) void {
     if (builtin.mode == .debug) {
         if (#atomic_load(owner, .relaxed) != me()) #panic(what);
         #atomic_store(owner, 0, .relaxed);
+        held -= 1;
+    }
+}
+
+// debug 档：这个线程现在拿着几把锁（读锁也算）、进事件循环以前就拿着几把
+threadlocal var held: i32 = 0;
+threadlocal var held_outside: i32 = 0;
+
+@inline(.always)
+fn note_read(n: i32) void {
+    if (builtin.mode == .debug) held += n;
+}
+
+/// 事件循环开始跑（evented、sim 的 run）；离开时把返回的交给 leave_loop
+pub fn enter_loop() i32 {
+    if (builtin.mode != .debug) return 0;
+    const outer = held_outside;
+    held_outside = held;
+    return outer;
+}
+
+pub fn leave_loop(outer: i32) void {
+    if (builtin.mode == .debug) held_outside = outer;
+}
+
+/// 协程要等了（等 IO、让出）：还拿着线程锁的 panic。这个线程上的下一个协程再要这把锁，就是整个循环停住等自己——
+/// 只有几个请求撞在一起时才停，平时看不出来，所以第一次就说
+pub fn check_free_to_wait() void {
+    if (builtin.mode == .debug) {
+        if (held > held_outside) #panic(
+            "this coroutine waits (for IO, or to let others run) while it holds a lock of std.thread.sync: the next coroutine on this thread that wants the lock would stop them all; let go of it first, or use io.Mutex / io.RwLock ('lock.write(req.fs)', 'lock.write(io.current())')"
+        );
     }
 }
 
@@ -707,11 +742,13 @@ pub const RwLockOf(prefer_writers: bool) = struct {
             _ = futex_wait(&self.writers_waiting, waiting, null);
             _ = #atomic_rmw(&self.readers_parked, .sub, 1, .seq_cst);
         }
+        note_read(1);
         lockhooks.post_lock(self, lockhooks.read);
     }
 
     // 放读锁（一般经 ReadGuard 的 deinit）
     pub fn unlock_read(self: *Self) void {
+        note_read(-1);
         lockhooks.pre_unlock(self, lockhooks.read);
         const left = #atomic_rmw(&self.state, .sub, 1, .release) - 1;
         if (left == 0) futex_wake(&self.state, true); // 最后一个读者走了：叫醒等着的写者
@@ -727,6 +764,7 @@ pub const RwLockOf(prefer_writers: bool) = struct {
             lockhooks.post_lock(self, lockhooks.read | lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
+        note_read(1);
         lockhooks.post_lock(self, lockhooks.read | lockhooks.try_lock);
         return ReadGuard{ .l = self };
     }

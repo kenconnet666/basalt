@@ -182,6 +182,8 @@ pub const Evented = struct {
         const outer = current_loop;
         current_loop = self;
         defer current_loop = outer;
+        const locks = sync.enter_loop();
+        defer sync.leave_loop(locks);
         _ = ev_arm(&self.os); // 别的线程叫醒循环用的先备好（Linux 的 eventfd 挂进环里：这时 self 的地址不再变）
         self.push_ready(.{ .fiber = main.fiber.! });
         self.loop(main.fiber.!);

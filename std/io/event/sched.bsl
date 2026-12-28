@@ -65,6 +65,7 @@ pub fn woken(W: type, e: *W) Ready {
 // 不在协程里（fib 是 null）给 false：由循环阻塞地做
 pub fn park(W: type, e: *W, fib: ?*co.Fiber, start: Fn(*W) bool) bool {
     const f = fib ?? return false;
+    sync.check_free_to_wait();
     const op = e.op;
     if (f.canceled and cancelable(op.req)) {
         op.res = canceled_res(op.req);

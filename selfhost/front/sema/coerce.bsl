@@ -276,6 +276,15 @@ fn list_pair(b: *Body, from: *Type, to: *Type) ?[]const u8 {
 }
 
 // !T 给了要 !?T 的（return self.next()）：前面写 try 就行——错误照样交出去，值自己包上
+// 里面那个值取出来就能给 to：一样的、加个 const 的（[]u8 → []const u8、*T → *const T）、整数变宽的
+fn inside_fits(from: *Type, to: *Type) bool {
+    if (from == to) return true;
+    if (from.data is .slice x and to.data is .slice y) return x.elem == y.elem and (y.is_const or !x.is_const);
+    if (from.data is .pointer x and to.data is .pointer y)
+        return x.elem == y.elem and x.many == y.many and (y.is_const or !x.is_const);
+    return from.is_int() and to.is_int() and int_widens(from, to);
+}
+
 fn goes_on(from: *const Type, to: *const Type) bool {
     if (from.data != .error_union or to.data != .error_union) return false;
     const x = from.data.error_union.payload;
@@ -608,11 +617,11 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         return " (bool, enums and integers don't convert on their own: write 'as')";
     switch (from.data) {
         .optional => |inner| {
-            if (inner == to)
+            if (inside_fits(inner, to))
                 return " (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')";
         },
         .error_union => |eu| {
-            if (eu.payload == to) return " (it may be an error: handle it with 'try', 'catch' or '.!')";
+            if (inside_fits(eu.payload, to)) return " (it may be an error: handle it with 'try', 'catch' or '.!')";
         },
         .pointer => |p| {
             if (!p.many and p.elem == to) return " (it's a pointer: read what it points at with '.*')";

@@ -31,7 +31,7 @@ import .server.{Options, Request, Server};
 import .head.{method_name};
 
 pub const ServeOptions = struct {
-    host: []const u8 = "127.0.0.1",
+    host: []const u8 = "localhost", // 只有这台机器连得上（127.0.0.1 和 ::1 都听）；别的机器也要连的写 "0.0.0.0"
     port: u16 = 8080, // 0 是系统挑一个空着的：on_listen 说是几号
     limits: Options = .{},
     on_listen: ?Fn(u16) void = null,
@@ -50,8 +50,29 @@ pub fn serve(opts: ServeOptions, handle: Fn(*Request) !void) !void {
 fn listen(fs: io.Io, a: mem.Allocator, opts: ServeOptions, handle: Fn(*Request) !void) !void {
     const l = try io.TcpListener.listen(fs, try address_of(fs, a, opts.host, opts.port));
     defer l.close(fs);
-    if (opts.on_listen) |f| f(try l.port());
+    const port = try l.port();
+    // localhost 在 Windows 上先试 ::1，那边没人听时要等两秒才换 127.0.0.1：两边都听。没有 IPv6 的、那边被占着的就算了
+    var both = io.Group.init(fs, a);
+    defer {
+        both.cancel();
+        both.wait();
+    }
+    if (opts.host == "localhost") {
+        var six = io.Address.parse("::1").!;
+        six.port = port;
+        if (io.TcpListener.listen(fs, six)) |x| {
+            both.spawn(serve_beside, .{ fs, a, x, opts, handle }) catch x.close(fs);
+        } else |_| {}
+    }
+    if (opts.on_listen) |f| f(port);
     return serve_on(fs, a, l, opts, handle);
+}
+
+fn serve_beside(
+    fs: io.Io, a: mem.Allocator, l: io.TcpListener, opts: ServeOptions, handle: Fn(*Request) !void
+) void {
+    defer l.close(fs);
+    serve_on(fs, a, l, opts, handle) catch {};
 }
 
 // 听哪个地址：IP 直接用；名字（localhost）查，有 IPv4 的先用它——localhost 常常先给 ::1，连 127.0.0.1 的就连不上
@@ -208,6 +229,10 @@ test fn whole(fs: io.Io, a: mem.Allocator, host: []const u8) !void {
     const got = try c.get(fmt.alloc_print(a, $"http://127.0.0.1:{port}/"), 100);
     defer mem.free(a, got);
     try #expect(got == "hello");
+    if (host != "localhost") return;
+    const six = c.get(fmt.alloc_print(a, $"http://[::1]:{port}/"), 100) catch return; // 机器上关了 IPv6 的不算
+    defer mem.free(a, six);
+    try #expect(six == "hello");
 }
 
 test "serve：照默认的地址听得起来；host 写名字也行" {

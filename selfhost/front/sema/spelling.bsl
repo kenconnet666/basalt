@@ -261,7 +261,7 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
     }
     if (t.data == .pointer and !t.data.pointer.many and !on_type) t = t.data.pointer.elem;
     offer_fields(&n, t, on_type);
-    if (!on_type) offer_builtin_methods(&n, c, t);
+    if (!on_type) if (offer_builtin_methods(&n, c, t)) |own| return own;
     const nd = t.named() ?? return n.pick();
     if (known_as(nd, name, on_type)) |d| return d.name;
     var it = nd.methods.iter();
@@ -799,6 +799,17 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "core", .names = &.{ "strings", "string", "strconv" },
         .how = "text has these as methods ('s.split(\",\")', 's.trim()', 's.replace(a, old, new)'); Unicode is in 'std.core.text', numbers are read with 'std.core.fmt'"
+    },
+    .{
+        .module = "sync",
+        .names = &.{ "Atomic", "AtomicU64", "AtomicU32", "AtomicBool", "AtomicUsize", "AtomicI64", "AtomicInt" },
+        .how = "a number several threads change is an 'atomic.Atomic(u64)' of 'std.core.atomic' ('n.fetch_add(1, .relaxed)', 'n.load(.acquire)')",
+        .path = "std.core.atomic.Atomic"
+    },
+    .{
+        .module = "process", .names = &.{ "parse_args", "parse_cli", "argparse", "flags", "getopt", "args_parser" },
+        .how = "the command line is read into a struct by 'std.io.process.cli': 'const args = cli.parse(Args);' (its fields are the options)",
+        .path = "std.io.process.cli.parse"
     },
     .{
         .module = "testing",
@@ -2554,10 +2565,10 @@ fn offer_fields(n: *Nearest, t: *Type, on_type: bool) void {
     }
 }
 
-// 数、切片、字符串上的方法在 std 里（同 code_index.probe_builtin_methods 的来处）
-fn offer_builtin_methods(n: *Nearest, c: *Checker, t: *Type) void {
+// 数、切片、字符串上的方法在 std 里（同 code_index.probe_builtin_methods 的来处）。登记过别处这么叫的（@also_called）直接给它
+fn offer_builtin_methods(n: *Nearest, c: *Checker, t: *Type) ?[]const u8 {
     const num = t.data == .int or t.data == .float or t.data == .decimal;
-    const elem = switch (t.data) { .slice => |s| s.elem, .array => |x| x.elem, else => if (num) t else return };
+    const elem = switch (t.data) { .slice => |s| s.elem, .array => |x| x.elem, else => if (num) t else return null };
     const bytes = !num and elem.data == .int and elem.data.int.bits == 8 and !elem.data.int.is_signed;
     const names = [_][]const u8{ "std.core.math.num", "std.core.text.str", "std.core.collections.slice" };
     for name, k in names, [0..) {
@@ -2570,9 +2581,12 @@ fn offer_builtin_methods(n: *Nearest, c: *Checker, t: *Type) void {
             const d = (s.decl ?? continue).data.fn_decl;
             if (d.params.len == 0) continue;
             const p = d.params[0].ty ?? continue;
-            if (num == (p.data != .slice_type)) offer_plain(n, e.key);
+            if (num != (p.data != .slice_type)) continue;
+            if (called(d.attrs, n.name)) return e.key;
+            offer_plain(n, e.key);
         }
     }
+    return null;
 }
 
 fn offer_table(

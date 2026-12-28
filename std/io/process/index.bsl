@@ -28,6 +28,8 @@ Windows 是 ConPTY（CreatePseudoConsole，Windows 10 1809 起），POSIX 是 /d
 环境变量跟着父进程，Command.env 里给的那几个改了再给它（父进程自己的不动）；wait 先关掉 stdin 的管道（不然读标准输入的子进程一直等）。
 *//
 
+pub import .cli; // 命令行参数读成一个结构体
+
 import builtin;
 import std.core.mem;
 import std.core.fmt;

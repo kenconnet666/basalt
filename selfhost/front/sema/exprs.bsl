@@ -2016,6 +2016,16 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             and (t.data.pointer.elem.is_int() or t.data.pointer.elem.is_float());
         const how = if (!eq_ne) (if (types.is_string(t)) ": strings are put in order with 'a.compare(b) < 0' (byte by byte)"
             else if (pointed) ": these are pointers; compare what they point at, 'a.* < b.*'"
+            else if (t.data == .error_union and t.data.error_union.payload.is_numeric())
+                fmt.alloc_print(
+                    b.al(),
+                    $": it may be an error, take the value out first, '(try {b.x.c.span_text((if (x.ty == t) x else y).span)})'"
+                )
+            else if (t.data == .optional and t.data.optional.is_numeric())
+                fmt.alloc_print(
+                    b.al(),
+                    $": it may be null, say what to use then, '({b.x.c.span_text((if (x.ty == t) x else y).span)} ?? 0)'"
+                )
             else if (t.data == .enum_) fmt.alloc_print(
                 b.al(),
                 $": an enum's members have no order of their own; compare their numbers, '{b.x.c.span_text(x.span)} as i32 {cmp_operator_text(c)} {b.x.c.span_text(y.span)} as i32'"

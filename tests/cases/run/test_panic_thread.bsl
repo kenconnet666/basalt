@@ -24,7 +24,7 @@ fn busy(s: *Shared) void {
 test "起了线程就停" {
     var s = Shared{};
     var t = try thread.spawn(testing.allocator(), .{}, busy, .{&s});
-    if (#atomic_load(&s.spins, .relaxed) != 1) #panic("线程还没停");
+    if (#atomic_load(&s.spins, .relaxed) != 0xffff_ffff) #panic("线程还没停");
     t.join();
 }
 

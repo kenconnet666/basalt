@@ -23,6 +23,7 @@ import .sched;
 import std.core.time;
 import std.core.co;
 import std.core.collections.{List, HashMap, PriorityQueue, RawList};
+import std.thread.sync;
 import ..fs.{DirEntry, File, Io, LockKind, Op, OpSys, OpenOptions, Stat, no_offset};
 import ..net.{Address, Socket};
 import ..process.{Child, Command};
@@ -153,6 +154,8 @@ pub const SimIo = struct {
         const outer = running;
         running = self;
         defer running = outer;
+        const locks = sync.enter_loop();
+        defer sync.leave_loop(locks);
         const clock = time.virtual_clock;
         time.virtual_clock = &self.now_ns;
         defer time.virtual_clock = clock;

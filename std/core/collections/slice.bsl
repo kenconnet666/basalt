@@ -123,6 +123,23 @@ pub fn reverse(xs: []$T) void {
     }
 }
 
+/// 从最后一个往前给，不分配：for x in xs.reversed() { … }，要下标写 for x, i in xs.reversed(), [0..)。原地倒过来是 reverse
+@also_called("rev", "backwards", "reverse_iter", "reverse_iterator", "to_reversed", "rbegin", "last_to_first")
+pub fn reversed(xs: []const $T) Reversed(T) {
+    return .{ .left = xs };
+}
+
+pub const Reversed(T: type) = struct {
+    left: []const T,
+
+    pub fn next(self: *Self) ?T {
+        if (self.left.len == 0) return null;
+        const x = self.left[self.left.len - 1];
+        self.left = self.left[0 .. self.left.len - 1];
+        return x;
+    }
+};
+
 pub fn fill(xs: []$T, v: T) void {
     for *x in xs { x.* = v; }
 }
@@ -361,11 +378,11 @@ test "找、数、比" {
 
 test "原地改：反过来、填、排好" {
     var xs = [_]i32{ 5, -2, 9, 0, 3 };
-    const reversed = [_]i32{ 3, 0, 9, -2, 5 };
+    const downward = [_]i32{ 3, 0, 9, -2, 5 };
     const ascending = [_]i32{ -2, 0, 3, 5, 9 };
     const descending = [_]i32{ 9, 5, 3, 0, -2 };
     reverse(&xs);
-    try #expect(eql(&xs, &reversed));
+    try #expect(eql(&xs, &downward));
     sort(&xs);
     try #expect(eql(&xs, &ascending) and is_sorted(&xs));
     try #expect(binary_search(&xs, 5).! == 3 and binary_search(&xs, 4) == null);

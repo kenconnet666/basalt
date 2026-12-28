@@ -377,6 +377,14 @@ const std_elsewhere = [_]StdElsewhere{
         .to = "std.crypto"
     },
     .{
+        .names = &.{
+            "argparse", "flag", "flags", "getopt", "clap", "cli", "commander", "yargs", "optparse", "click", "docopt",
+            "cobra", "picocli"
+        },
+        .how = "the command line is read into a struct by 'std.io.process.cli': its fields are the options, 'const args = cli.parse(Args);'",
+        .to = "std.io.process.cli"
+    },
+    .{
         .names = &.{ "signal", "signals" },
         .how = "Ctrl+C and being asked to stop are 'process.catch_stop()' of 'std.io.process': an event to wait for",
         .to = "std.io.process"
