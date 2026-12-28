@@ -977,6 +977,8 @@ static float geo_area(geo_Shape s) {
 - 带标签的 `switch`（用户 2026-12-11 同意，同 Zig 0.14）：`sw: switch (state) { .a => { …; continue :sw .b; }, … }`——分支里 `continue :sw 值` 拿这个值再分派一次，分支走完就出去；状态机、词法、解释器的分派这样写。等价的 C：被 switch 的值放进一个变量，整个包在 `for (;;) { switch (v) { … } break; }` 里，`continue :sw x` 是 `v = x; continue;`（常量的 `continue` 经 LLVM 的跳转穿透直接接到那个分支）。不带标签的 `break` / `continue` 不认它（照旧是外面的循环）；`break :sw` 跳出；捕获只按值（分派的是自己的那份，S002）。
 - 联合分支捕获多个变体的值时，编译器按每种载荷类型分别检查分支体。`.circle, .square => |shape| shape.area()` 可以调用两种形状各自的 `area`。`else => |*d| d.reader()` 处理其余变体。没有载荷的项要单独处理，同一处重复的诊断只报一次。
 - 被分的值编译期就知道（`switch (builtin.os)`、`switch (#type_kind(T))`、常量、联合的常量）时只查走到的那个分支，等价的 C 就是那个分支的体（第 16 节，用户 2026-12-14 要的）。
+  被分的也能是类型（2026-12-28 自己定的，同 Zig；用例 `run/switch_type`）：`switch (T) { i32, u32 => …, []const u8 => …, else => … }`、`switch (#TypeOf(x)) { Position => …, else => #compile_error(…) }`，
+  同一串 `if (T == i32) … else if …`；每一项是个类型，没有捕获和守卫，没有对上的又没写 `else` 报 S021。当值、当类型函数的结果都行。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
 - `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不能改（`const` 的、参数、算出来的值）时 `r` 是 `*const T`，只看不拷（用户 2026-12-11 定；`if (opt) |*v|`、`if (可能出错的值) |*v| … else |e| …` 同样）。
 - 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig），期望 `!Color` 时同样落到 `Color` 再包（`return if (warm) .red else .green;`，第十三批补的）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
@@ -1814,6 +1816,9 @@ for n in items {
     io.println($"{twice(n)}");
 }
 ```
+
+体也可以是一句赋值，不用花括号（2026-12-28 自己定的，同 `switch` 的一支；用例 `run/lambda_assign`）：`|s, _| => s.page = .list`、`|x| => sum += x`——没有结果，
+只能给返回 `void` 的函数类型；要一个 `bool` 的地方（`filter(|x| => x.id = 3)`）报错，说比较写 `==`。
 
 函数外面也能写 lambda（全局的初值、常量表里的一项、字段的默认值、编译期的参数）：没有局部变量可抓，就是个普通的函数，给 `Fn` 和 `*fn` 都行
 （2026-12-27 自己定的，以前报 S005；用例 `run/lambda_global`）：

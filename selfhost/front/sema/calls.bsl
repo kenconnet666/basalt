@@ -853,6 +853,15 @@ fn leading_type(b: *Body, ps: []const ast.Param, args: []*ast.Node) ?*Type {
     return if (takes and want.is_numeric() and !want.is_untyped()) want else null;
 }
 
+// total.load()、n.fetch_add(1)：少的是内存序。照 C++ 不写时的意思补 .seq_cst（最稳的那个）
+fn memory_order_fix(b: *Body, n: *const ast.Node, ps: []const ast.Param, unit: u32, got: usize) void {
+    if (got + 1 != ps.len) return;
+    const names = spelling.members_of(b.x.c.w, unit, ps[got].ty ?? return) ?? return;
+    if (!names.contains(".seq_cst")) return;
+    const at = ast.Span{ .begin = n.span.end - 1, .end = n.span.end - 1 };
+    fix(b, "write '.seq_cst' (the strictest order)", at, if (got == 0) ".seq_cst" else ", .seq_cst");
+}
+
 // 少写的那个参数是枚举（total.load() 少了内存序）：列出有哪几个可写
 fn choices(b: *Body, p: *const ast.Param, unit: u32) []const u8 {
     const names = spelling.members_of(b.x.c.w, unit, p.ty ?? return "") ?? return "";
@@ -1053,6 +1062,7 @@ fn call_fn(
         );
         doc_note(b, func.decl, func.unit);
         offer_allocator(b, n, func, args, first, want);
+        memory_order_fix(b, n, func.decl.params[#min(first, func.decl.params.len)..], func.unit, args.len);
         reduce_to_fold(b, n, func, args);
         skip_args(b, args, params[first..]);
         return error_expr(b, n.span);
@@ -1347,6 +1357,7 @@ fn generic_call(
         doc_note(b, f, unit);
         if (lacks) |x| if (x.known)
             fix(b, fmt.alloc_print(b.al(), $"write the type '{x.text}'"), x.at, fmt.alloc_print(b.al(), $", {x.text}"));
+        memory_order_fix(b, n, f.params[first..], unit, c.args.len);
         if (lead) |x| {
             const at = c.args[0].span.begin;
             const ty = tname(b, x);
@@ -1691,6 +1702,7 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type) ?*Type {
     const body = lam.body ?? return null;
     if (lam.params.len != ps.len) return null;
     const w = b.x.c.w;
+    if (body.data == .assign) return b.tt().void_t; // |x| => a.n = x：没有结果
     const mark = w.mark();
     const fns = w.functions.items.len;
     if (body.data == .block) { // 语句块：照返回 void 的查一遍，碰到的 return 记下类型；没有带值的 return 就是 void
@@ -2327,7 +2339,20 @@ fn lambda_with(
     if (body_node.data == .block) {
         push_stmts(&inner, blk, body_node.data.block.stmts);
     } else if (want.ret.data == .void_) {
-        if (stmt(&inner, body_node)) |x| blk.stmts.push(b.al(), x); // |x| io.print(…)：当语句
+        if (stmt(&inner, body_node)) |x| blk.stmts.push(b.al(), x); // |x| io.print(…)、|x| => a.n = x：当语句
+    } else if (body_node.data is .assign x) { // 要一个值、写了赋值：filter(|x| => x.id = 3) 想的是比较
+        const equal = x.op == .eq and want.ret.data == .bool_;
+        rep(
+            &inner, "S002", body_node.span,
+            $"this lambda is to give {tname(b, want.ret)}, and an assignment gives nothing{if (equal) ": to compare write '=='" else ""}"
+        );
+        if (equal) {
+            const at = b.at(.{ .begin = x.lhs.span.end, .end = x.rhs.span.begin });
+            b.x.c.fix("write '=='", at, " == ");
+        }
+        skip_expr(&inner, x.lhs);
+        skip_expr(&inner, x.rhs);
+        return error_expr(b, n.span);
     } else {
         blk.stmts.push(b.al(), make_return(&inner, body_node.span, expr(&inner, body_node, want.ret)));
     }
@@ -2797,6 +2822,7 @@ pub fn paste_call(
             $"'{types.brief(b.al(), func.display)}' takes {how_many(b, f.params, self_n)}, got {total - self_n}{param_names(b, func.decl.params, func.unit, self_n, c.args)}{empty}"
         );
         doc_note(b, func.decl, func.unit);
+        memory_order_fix(b, n, func.decl.params[#min(self_n, func.decl.params.len)..], func.unit, c.args.len);
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);
     }

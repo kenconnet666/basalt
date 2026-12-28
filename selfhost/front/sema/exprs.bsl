@@ -2586,7 +2586,7 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
     // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）；
     // 夹在算式里的也算（((if (c) x else y * 2) * 255 + 0.5) as u8）
     const numeric = to.is_numeric() or to.data == .vector;
-    const hinted = value.data == .anon_init or value.data == .enum_lit or value.data == .null_lit; // .{ .int = 5 } as Value、null as ?T
+    const hinted = value.data in .{ .anon_init, .enum_lit, .null_lit, .undefined_lit }; // .{ .int = 5 } as Value、null as ?T、undefined as *T
     if (hinted and !is_err(to)) return coerce(b, check(b, value, to), to);
     const e = check(b, value, if (numeric and !typed_branches(value)) to else null);
     const from = e.ty;

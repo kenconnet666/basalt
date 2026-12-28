@@ -15,6 +15,7 @@ https 的经 std.tls（TLS 1.3，系统的根证书）。Client 给了 pool 就�
 
 import std.io;
 import std.core.mem;
+import std.core.json;
 import std.core.text;
 import std.thread.sync;
 import std.core.collections.{List, RawList};
@@ -449,6 +450,14 @@ pub const Response = struct {
             if (list.items.len > limit) return error.body_too_large;
         }
         return list.to_owned_slice(a);
+    }
+
+    /// 正文当 JSON 读成 T（字从 a 分配）
+    @also_called("body_json", "get_json", "decode_json")
+    pub fn read_json(self: *Response, T: type, a: mem.Allocator, limit: usize) !T {
+        const body = try self.read_all(a, limit);
+        defer mem.free(a, body);
+        return json.parse(T, a, body);
     }
 
     // 用完了：能复用的放回池里（对面说了 keep-alive、正文读完了或者剩得不多），别的关掉

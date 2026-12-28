@@ -574,6 +574,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
     b.push_scope();
     defer b.pop_scope();
     var subj = check(b, sw.operand, null);
+    if (subj.ty.data == .meta) return type_switch(b, n, sw, subj, result, value);
     if (subj.ty.data == .untyped_int) subj = coerce(b, subj, tt.int_t(64, true, false));
     var s = switchable(b, sw, subj);
     const ut = s.ut;
@@ -728,6 +729,49 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
     }
     outer.stmts.push(b.al(), dispatch);
     return st(b, n.span, .{ .block = outer });
+}
+
+// switch (T) { i32 => …, []const u8, String => …, else => … }：按类型分，编译期就挑好走哪支（同一串 if (T == i32) … else if …），
+// 别的不查也不生成。每一项是个类型；没有对上的、又没写 else 报错
+fn type_switch(
+    b: *Body, n: *ast.Node, sw: ast.Switch, subj: *hir.Expr, result: ?*hir.Local, value: Landing
+) ?*hir.Stmt {
+    const k = ct_known(subj);
+    const of: ?*Type = if (k.data == .type_value) k.data.type_value else null;
+    var landing = value;
+    const prongs = mem.alloc(b.al(), Expanded, sw.prongs.len);
+    var cps = RawList(CtProng){};
+    defer cps.deinit(b.al());
+    var seen = RawList(*Type){};
+    defer seen.deinit(b.al());
+    var found = false;
+    for *pr, i in sw.prongs, [0..) {
+        prongs[i] = .{ .prong = pr.* };
+        for c in pr.captures {
+            rep(b, "S002", c.span, $"a switch on a type has nothing to capture: the prong knows the type already");
+        }
+        if (pr.guard) |g| rep(b, "S002", g.span, $"a switch on a type is settled when compiling: no guards");
+        var hit = false;
+        for it in pr.items {
+            const t = resolve_type(b.ctx(), it);
+            if (is_err(t)) { found = true; continue; } // 报过了
+            if (seen.items.contains(t))
+                rep(b, "S003", it.span, $"{tname(b, t)} is already handled by an earlier prong");
+            seen.push(b.al(), t);
+            hit = hit or t == of;
+        }
+        found = found or hit or pr.is_else;
+        cps.push(b.al(), .{ .pi = i, .hit, .variants = &.{} });
+    }
+    const facts = Subject{ .subj, .sty = subj.ty, .ut = null, .usable = false, .tup = false };
+    const then = if (of == null) null else ct_prong(b, prongs, cps.items, facts, result, &landing);
+    if (of) |t| { if (!found) rep(b, "S021", n.span, $"no prong for {tname(b, t)}: add it, or an 'else'"); }
+    if (result) |r| landing.settle(b, r);
+    return st(b, n.span, .{ .if_ = .{
+        .cond = mk(b, b.tt().bool_t, n.span, .{ .bool_ = true }),
+        .then = then ?? st(b, n.span, .unreachable_),
+        .otherwise = null
+    } });
 }
 
 // 编译期的 switch 走到的分支：第一个对上的，都没对上是 else。只查它的体（不算运行时的分支：同编译期的 if，里面能改 comptime var），

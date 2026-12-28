@@ -285,8 +285,28 @@ fn called(attrs: []const ast.Attr, name: []const u8) bool {
     return false;
 }
 
+// 标准库的类型上同 @instead 的（写在这里：标准库要让上一版编译器也编得过）
+const std_instead = [_]struct { module: []const u8, of: []const u8, names: []const []const u8, how: []const u8 }{
+    .{
+        .module = "std.http", .of = "Request", .names = &.{ "params", "param", "path_params", "vars" },
+        .how = "if (req.matches(.get, \"/todos/:id\")) |p| … p[\"id\"]"
+    },
+    .{
+        .module = "std.http", .of = "Response", .names = &.{ "send", "write", "end", "set_status", "send_status" },
+        .how = "req.respond_text(200, s)"
+    },
+    .{ // Express 的 res.json(v) 是回，fetch 的 res.json() 是读
+        .module = "std.http", .of = "Response", .names = &.{"json"},
+        .how = "req.respond_json(200, v)' (answering) or 'res.read_json(T, a, limit)' (reading what came back"
+    },
+};
+
 // 类型（造它的类型函数）上的 @instead("where", "set", "db.from(T).where(…)")：没有 name、整个是另一种写法的，说怎么写
-fn instead_of(nd: *const types.Named, name: []const u8) ?[]const u8 {
+fn instead_of(units: []const load.Unit, nd: *const types.Named, name: []const u8) ?[]const u8 {
+    if (nd.unit < units.len) for x in std_instead {
+        if (x.of != nd.display or !units[nd.unit].prefix.starts_with(x.module)) continue;
+        for w in x.names { if (same_loosely(w, name)) return x.how; }
+    };
     const made = if (nd.maker) |f| f.attrs else &.{};
     for attrs in [_][]const ast.Attr{ nd.attrs, made } {
         for a in attrs {
@@ -430,8 +450,11 @@ fn lacks(
 ) void {
     const t = if (t0.data == .pointer and !t0.data.pointer.many) t0.data.pointer.elem else t0;
     const nd = t.named();
-    if (nd) |x| if (instead_of(x, name)) |how|
-        return b.x.c.err(code, b.at(span), fmt.alloc_print(b.al(), $"{message}: here it's written '{how}'"));
+    if (nd) |x| if (instead_of(b.x.c.w.prog.units.items, x, name)) |how|
+        return b.x.c.err(
+            code, b.at(span),
+            fmt.alloc_print(b.al(), $"{message}: here it's written '{how}{if (how.contains("' (")) ")" else "'"}")
+        );
     const d = if (nd) |x| known_as(x, name, on_type) else null;
     if (d == null and !on_type and query_sql.is_sql_source(b, t)) { // 查询的子句是编译器认的，类型里没有声明
         if (query_chain.clause_for(name)) |x| {
@@ -765,7 +788,8 @@ const same_meaning = [_][]const []const u8{
 // to 不空：只差名字，直接换成它
 // path 不空：是另一个标准库模块里的这个名字（mem.Arena），连模块名一起换掉、没 import 的补上
 pub const ModuleWay = struct {
-    module: []const u8, names: []const []const u8, how: []const u8, to: []const u8 = "", path: []const u8 = ""
+    module: []const u8, names: []const []const u8, how: []const u8, to: []const u8 = "", path: []const u8 = "",
+    called: bool = false, // to 只在它后面跟着括号时换（time.ms(5)；5 * time.ms 不是）
 };
 const module_ways = [_]ModuleWay{
     .{
@@ -829,16 +853,29 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "time",
         .names = &.{
-            "ms", "millis", "milliseconds", "millisecond", "from_ms", "from_millis", "secs", "seconds", "second",
-            "from_secs",
-            "from_seconds", "ns", "nanos", "nanoseconds", "us", "micros", "microseconds", "minutes", "minute", "hours"
+            "ms", "millis", "milliseconds", "millisecond", "from_ms", "from_millis"
         },
+        .how = "a length of time is made with 'time.Duration.from_ms(10)' ('from_secs', 'from_ns' too)",
+        .to = "Duration.from_ms", .called = true
+    },
+    .{
+        .module = "time", .names = &.{ "secs", "seconds", "second", "from_secs", "from_seconds" },
+        .how = "a length of time is made with 'time.Duration.from_secs(10)' ('from_ms', 'from_ns' too)",
+        .to = "Duration.from_secs", .called = true
+    },
+    .{
+        .module = "time",
+        .names = &.{ "ns", "nanos", "nanoseconds", "us", "micros", "microseconds", "minutes", "minute", "hours" },
         .how = "a length of time is made with 'time.Duration.from_ms(10)' ('from_secs', 'from_ns' too)"
     },
     .{
         .module = "thread",
         .names = &.{ "spawn_many", "pool", "thread_pool", "scope", "scoped", "parallel", "parallel_for", "run_all" },
         .how = "several threads working together are a pool: 'const pool = try tasks.Pool.init(a, .{});' (import std.thread.tasks), then 'tasks.parallel_for(pool, n, .{}, |r| => { for i in [r.start..r.end) { … } })' for pieces of a loop, 'tasks.group(pool, |g| => …)' for different jobs"
+    },
+    .{
+        .module = "io", .names = &.{ "printf", "print_format", "fprintf" },
+        .how = "printing is 'io.println(…)'; values go in an interpolated string, '$\"{x}\"'"
     },
     .{
         .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
@@ -1852,7 +1889,7 @@ const written_otherwise = [_]Otherwise{
         .how = "write 'fmt.parse_int(i32, s, 10)' (import std.core.fmt)"
     },
     .{
-        .on = .text, .names = &.{ "to_float", "parse_float", "to_double", "to_f64" },
+        .on = .text, .names = &.{ "to_float", "parse_float", "to_double", "to_f64", "to_f32" },
         .how = "write 'fmt.parse_float(f64, s)' (import std.core.fmt)"
     },
     .{

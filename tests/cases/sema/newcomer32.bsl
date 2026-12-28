@@ -5,6 +5,9 @@ import std.core.collections.{List};
 import std.io;
 import std.io.process;
 import std.thread;
+import std.http;
+import std.core.time;
+import std.core.atomic.{Atomic};
 
 const Shape = interface {
     fn area(self: *const Self) f64;
@@ -56,4 +59,24 @@ fn bytes(a: mem.Allocator, x: testing.Allocator) void { // #error(S012): the typ
     var out = List(u8).init(a);
     out.write_int(u16, 1, .little); // #error(S012): did you mean 'append_int'?
     _ = x;
+}
+
+fn picks(xs: []const Circle) void {
+    const same: Fn(Circle) bool = |x| => x.r = 3; // #error(S002): this lambda is to give bool, and an assignment gives nothing: to compare write '=='
+    for x in xs { _ = same(x); }
+}
+
+fn served(req: *http.Request, res: *http.Response) !void {
+    const id = req.params.get("id"); // #error(S012): here it's written 'if (req.matches(.get, "/todos/:id")) |p| … p["id"]'
+    try res.json(3); // #error(S012): here it's written 'req.respond_json(200, v)' (answering) or 'res.read_json(T, a, limit)' (reading what came back)
+    try res.send("ok"); // #error(S012): here it's written 'req.respond_text(200, s)'
+    _ = id;
+}
+
+fn counted(n: *Atomic(usize), line: []const u8) !f32 {
+    thread.sleep(time.ms(5)); // #error(S012): a length of time is made with 'time.Duration.from_ms(10)'
+    _ = n.fetch_add(1); // #error(S010): 'order' is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst
+    const at = line.find('='); // #error(S002): one character is looked for with 's.index_of_byte(c)'
+    _ = at;
+    return line.to_f32(); // #error(S012): write '(try fmt.parse_float(f32, line))' (import std.core.fmt)
 }

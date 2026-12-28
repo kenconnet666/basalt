@@ -101,6 +101,56 @@ pub const Server = struct {
 /// 正文的 JSON 读不成：哪种错、在哪（路径、行列）
 pub const WrongJson = struct { err: anyerror, at: json.Diagnostic };
 
+/// 路径里对上的几段（Request.matches 给）：p["id"]。原样的字，%20 这种没有解
+pub const Params = struct {
+    names: [8][]const u8 = .{ "", "", "", "", "", "", "", "" },
+    values: [8][]const u8 = .{ "", "", "", "", "", "", "", "" },
+    n: usize = 0,
+
+    @also_called("param", "path_param")
+    pub fn get(self: *const Params, name: []const u8) ?[]const u8 {
+        for x, i in self.names[0..self.n], [0..) { if (x == name) return self.values[i]; }
+        return null;
+    }
+
+    /// 模式里没写这个名字的停下
+    pub fn operator[](self: *const Params, name: []const u8) []const u8 {
+        return self.get(name) ?? #panic("http: the route's pattern has no such name");
+    }
+
+    fn push(self: *Params, name: []const u8, value: []const u8) void {
+        if (self.n == self.names.len) #panic("http: a route's pattern has at most 8 names");
+        self.names[self.n] = name;
+        self.values[self.n] = value;
+        self.n += 1;
+    }
+};
+
+// 一条路径对不对得上模式：/todos/:id 的 :id 是一段（不能空），最后的 *rest 是剩下的全部；末尾多一个 / 不算不一样
+fn path_matches(path: []const u8, pattern: []const u8) ?Params {
+    var out = Params{};
+    var want = pattern.trim_chars("/").split("/");
+    var rest = path.trim_chars("/");
+    while (want.next()) |w| {
+        if (w.starts_with("*")) { out.push(w[1..], rest); return out; }
+        const end = rest.index_of_byte('/') ?? rest.len;
+        const seg = rest[0..end];
+        rest = rest[#min(end + 1, rest.len)..];
+        if (!w.starts_with(":")) { if (w != seg) return null; continue; }
+        if (seg.len == 0) return null;
+        out.push(w[1..], seg);
+    }
+    return if (rest.len == 0) out else null;
+}
+
+test "路径对模式：一段、剩下的全部、末尾的 /、多一段少一段" {
+    try #expect(path_matches("/todos/42", "/todos/:id").!["id"] == "42");
+    try #expect(path_matches("/todos/", "/todos").!.n == 0 and path_matches("/", "/") != null);
+    try #expect(path_matches("/todos", "/todos/:id") == null and path_matches("/todos/42/x", "/todos/:id") == null);
+    const p = path_matches("/files/a/b.txt", "/:kind/*path").!;
+    try #expect(p["kind"] == "files" and p["path"] == "a/b.txt" and p.get("id") == null);
+}
+
 pub const Request = struct {
     srv: *Server,
     head: *const Head,
@@ -129,6 +179,13 @@ pub const Request = struct {
     pub fn path(self: *const Request) []const u8 {
         const t = self.head.target;
         return if (t.index_of_byte('?')) |i| t[0..i] else t;
+    }
+
+    /// 是不是这个方法、路径对不对得上（/todos/:id，最后一段 *rest 是剩下的全部）：对上了给那几段
+    ///     if (req.matches(.delete, "/todos/:id")) |p| return self.remove(req, p["id"]);
+    @also_called("route", "match", "is")
+    pub fn matches(self: *const Request, of: Method, pattern: []const u8) ?Params {
+        return if (self.method() == of) path_matches(self.path(), pattern) else null;
     }
 
     /// 查询里叫 name 的那一项，%xx 和 + 解好（从 a 分配）；没有是 null

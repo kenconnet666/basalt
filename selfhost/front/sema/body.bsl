@@ -1022,7 +1022,8 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
         const h = stmt(b, s) ?? continue;
         broken = b.x.c.w.errors != errors;
         blk.stmts.push(b.al(), h);
-        if (k + 1 < stmts.len and !diverges(h) and diverges_here(h)) {
+        // 编译期展开的循环（for f in #fields(T) { if (…) return …; }）某一轮走掉了：也是只在这个实例上
+        if (k + 1 < stmts.len and (!diverges(h) or s.data == .for_loop) and diverges_here(h)) {
             skip_stmts(b, stmts[k + 1 ..]);
             note_release_hints(b, stmts[0 .. k + 1]);
             return;

@@ -91,6 +91,7 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
         );
     }
     first_item_fix(b, e, to);
+    find_byte_fix(b, e, to);
     list_fix(b, e, to);
     mask_fix(b, e, to);
     if (goes_on(e.ty, to))
@@ -119,6 +120,19 @@ fn random_of(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
         "below" => fmt.alloc_print(b.al(), $"{text[0..cut]}.range({tname(b, to)}, 0, {args})"),
         else => null
     };
+}
+
+// s.find('=')：find 收编好的正则，一个字节在哪是 index_of_byte
+fn find_byte_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (e.ty.data != .untyped_int or to.data != .pointer or !tname(b, to.data.pointer.elem).ends_with("Regex")) return;
+    const text = b.x.c.w.prog.units.items[e.span.unit].text[0 .. e.span.begin as usize];
+    if (!text.ends_with(".find(")) return;
+    const at = e.span.begin - "find(".len as u32;
+    b.x.c.fix(
+        "change to 'index_of_byte'",
+        .{ .unit = e.span.unit, .begin = at, .end = at + "find".len as u32 },
+        "index_of_byte"
+    );
 }
 
 // 要一个结构体、给的正好是它唯一必填的字段（process.run(io, a, &.{ "git" }) 的 Command{ .argv }）：写成 .{ .argv = … }

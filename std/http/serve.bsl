@@ -7,6 +7,14 @@
         else => req.respond_text(404, "not found"),
     });
 
+路径里带着东西的用 req.matches：
+
+    try http.serve(.{}, |req| => {
+        if (req.matches(.get, "/todos")) |_| return req.respond_json(200, todos.items);
+        if (req.matches(.delete, "/todos/:id")) |p| return remove(req, p["id"]);
+        return req.respond_text(404, "not found");
+    });
+
 自己定的：
 - 默认只听本机（127.0.0.1）；给别的机器用写 .host = "0.0.0.0"。
 - 都在叫 serve 的这个线程上跑：handle 里等 IO 的用 req.fs（让出给别的连接）；算得久的交给任务池，不然别的连接跟着等。

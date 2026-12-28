@@ -176,6 +176,7 @@ test "hypot 不溢出，lerp 两头正好" {
 
 // 一种精度的全部（T 是 f32 或 f64）
 pub const Math(T: type) = struct {
+    pub const Vec2 = #Vector(2, T);
     pub const Vec3 = #Vector(3, T);
     pub const Vec4 = #Vector(4, T);
     pub const Mat3 = #Matrix(3, 3, T);
@@ -522,6 +523,7 @@ pub const F64 = Math(f64);
 const F32 = Math(f32);
 
 // 模块里的名字：f32 的那份（函数的别名，调它就是调 Math(f32) 里的那个）
+pub const Vec2 = F32.Vec2;
 pub const Vec3 = F32.Vec3;
 pub const Vec4 = F32.Vec4;
 pub const Mat3 = F32.Mat3;

@@ -305,6 +305,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         if (way.to.len == 0) return;
         // 换成的是个调用（mem.page_allocator → c_allocator()），本来就带着括号的不再添一对
         const next = m.span_text(.{ .unit = at.unit, .begin = at.end, .end = at.end + 1 });
+        if (way.called and next != "(") return;
         return change(if (next == "(") way.to.strip_suffix("()") ?? way.to else way.to);
     }
     const whole_path = at.end - at.begin == (mod.len + 1 + name.len) as u32; // import 里的一整条

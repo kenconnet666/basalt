@@ -213,6 +213,17 @@ pub fn called_later(b: *Body, t: *const Type, f: ast.FieldExpr) bool {
 
 // s.parse(f32)、s.parse_int(u16)：这里写 fmt.parse_float(f32, s)、fmt.parse_int(u16, s)；不是这种写法的是 null
 fn parsed_as(b: *Body, t: *const Type, f: *const ast.FieldExpr, c: ast.Call) ?[]const u8 {
+    if (c.args.len == 0 and types.is_string(t)) { // s.to_f32()、s.to_int()：会失败，前面要 try
+        const word = f.name.strip_prefix("to_") ?? f.name.strip_prefix("as_")
+            ?? f.name.strip_prefix("parse_") ?? return null;
+        const of = switch (word) {
+            "int", "integer" => "i32", "float", "double" => "f64",
+            "i32", "i64", "u8", "u16", "u32", "u64", "usize", "f32", "f64" => word,
+            else => return null
+        };
+        const how = if (of[0] == 'f') "parse_float" else "parse_int";
+        return fmt.alloc_print(b.al(), $"(try fmt.{how}({of}, {n_text(b, f.base.span)}))");
+    }
     if (!(f.name in .{ "parse", "parse_int", "parse_float", "to_int", "to_float" })
             or c.args.len != 1
             or t.data != .slice
@@ -579,7 +590,11 @@ fn put_value(b: *Body, out: *List(u8), value: *const ast.Node, before: []const u
 // skip：前面有几个实参不是要写的（fprintf 的流）
 const Print = struct { names: []const []const u8, ours: []const u8, format: bool = false, skip: usize = 0 };
 const prints = [_]Print{
-    .{ .names = &.{ "printf", "fmt.Printf", "System.out.printf", "std.printf" }, .ours = "io.print", .format = true },
+    .{
+        .names = &.{ "printf", "fmt.Printf", "System.out.printf", "std.printf", "io.printf" },
+        .ours = "io.print",
+        .format = true
+    },
     .{ .names = &.{ "fprintf", "fmt.Fprintf" }, .ours = "io.print", .format = true, .skip = 1 },
     .{
         .names = &.{

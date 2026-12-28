@@ -213,6 +213,7 @@ pub const Parser = struct {
     diags: *Diags,
     pos: usize = 0,
     field_value: bool = false, // 正在读字面量里一个字段的值
+    lambda_body: bool = false, // 正在读 lambda 的一句体：可能是赋值（.f = |s| => s.n = 1）
     unbalanced: bool = false, // 括号配不上，也补不好
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
     in_type: bool = false, // 正在解析一个类型：后面的 ? 留给 foreign_suffix 说（T? 是别的语言的可空类型，不是 f()?）
@@ -1950,8 +1951,22 @@ pub const Parser = struct {
                 .{ .title = "add '=>' after lambda parameters", .begin = at, .end = at, .text }
             );
         }
-        const body = if (self.cur() == .l_brace) self.block() else self.expr(0);
+        const body = if (self.cur() == .l_brace) self.block() else self.lambda_line();
         return self.make(self.since(start), .{ .lambda = .{ .params = lparams, .body } });
+    }
+
+    // lambda 不带花括号的体：一个值，或者一句赋值（|s, _| => s.page = .list，同 switch 的一支）
+    fn lambda_line(self: *Parser) *Node {
+        const start = self.pos;
+        const outer = self.lambda_body;
+        self.lambda_body = true;
+        const lhs = self.expr(0);
+        self.lambda_body = outer;
+        if (!is_assign_op(self.cur())) return lhs;
+        const op = self.cur();
+        _ = self.advance();
+        const rhs = self.expr(0);
+        return self.make(self.since(start), .{ .assign = .{ .op, .lhs, .rhs } });
     }
 
     // |a, b: i32, .{ .x, .y }| / ||：lambda 和模糊测试块的参数
@@ -2169,9 +2184,12 @@ pub const Parser = struct {
                 spread = true;
             }
             const outer = self.field_value;
+            const in_lambda = self.lambda_body;
             self.field_value = name.len != 0;
+            self.lambda_body = false;
             out.push(.{ .name, .name_span, .value = self.expr(0), .spread });
             self.field_value = outer;
+            self.lambda_body = in_lambda;
             if (!self.another(self.value_ahead())) break;
         }
         _ = self.expect(.r_brace);
@@ -2198,7 +2216,8 @@ pub const Parser = struct {
                 },
                 .dot => {
                     // .x = f(a) 后面漏了逗号，接着 .y = b：不是取 f(a) 的 y
-                    if (self.field_value and self.peek(1) == .identifier and self.peek(2) == .eq) return e;
+                    if (self.field_value and self.peek(1) == .identifier and self.peek(2) == .eq
+                        and !(self.lambda_body and self.glued(self.pos - 1))) return e;
                     // 上一个分支后面漏了逗号，下一行的 .y => 不是取它的 y
                     if (self.newline_before() and self.peek(1) == .identifier and self.peek(2) == .fat_arrow) return e;
                     // p.?、p.?.n（Zig）：报一条、带改法，照 p.! 接着解析（.?. 是 . 和 ?. 两个记号，后一个当成 .）
