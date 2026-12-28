@@ -316,12 +316,20 @@ def open_neighbors():
 
 def ci():
     code, out = run(["gh", "run", "list", "--workflow", "ci.yml", "--branch", "master", "--limit", "6",
-                     "--json", "conclusion,status,headSha,url"])
+                     "--json", "conclusion,status,headSha,url,databaseId"])
     if code:
         return say("CI: can't ask GitHub")
     done = [r for r in json.loads(out) if r["status"] == "completed" and r["conclusion"] != "cancelled"]
-    if done:
-        say(f"CI on master, the last finished one: {done[0]['conclusion']} {done[0]['headSha'][:8]} {done[0]['url']}")
+    if not done:
+        return
+    last, which = done[0], ""
+    if last["conclusion"] != "success":  # 说清是哪几项：macOS 常常只是没排到机器（cancelled）
+        code, out = run(["gh", "run", "view", last["databaseId"], "--json", "jobs"])
+        if not code:
+            bad = [f"{j['name']} {j['conclusion']}" for j in json.loads(out)["jobs"]
+                   if j["conclusion"] not in ("success", "skipped")]
+            which = f" ({', '.join(bad)})"
+    say(f"CI on master, the last finished one: {last['conclusion']}{which} {last['headSha'][:8]} {last['url']}")
 
 
 def step_aside():

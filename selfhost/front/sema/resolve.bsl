@@ -292,6 +292,11 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
     if (unexported_module(m, name)) |how| return say(how);
     if (spelling.method_of_export(m, name, true)) |how| return say(how); // fs.mkdir：Io 的 make_dir
     if (spelling.limit_elsewhere(name, .module)) |how| return say(how); // math.maxInt(u8)
+    if (spelling.go_limit(a, name)) |own| {
+        say(fmt.alloc_print(a, $"it's '{own}' (import std.core.num)"));
+        const whole = spelling.with_module(m, at, name) ?? return;
+        return m.fix(fmt.alloc_print(a, $"write '{own}'"), whole, own);
+    }
 
     const like = spelling.of_export(m, name, false);
     if (mod.ends_with("ascii") and like.len == 0) if (spelling.ascii_name(name)) |own| { // ascii.isWhitespace

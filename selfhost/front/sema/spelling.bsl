@@ -981,6 +981,19 @@ const functions_elsewhere = [_]Elsewhere{
         .how = "the length is the field 'len': write 'x.len'",
         .rewrite = .len
     },
+    .{
+        .names = &.{"make"},
+        .how = "a list that grows is 'List(T).init(a)' (import std.core.collections.{List}), a slice of a known length 'mem.alloc(a, T, n)', a map 'HashMap(K, V)'"
+    },
+    .{ .names = &.{"append"}, .how = "a List grows with 'xs.push(x)', by several with 'xs.append_slice(ys)'" },
+    .{
+        .names = &.{ "delete", "del" },
+        .how = "'m.remove(key)' takes an entry out of a map, 'xs.remove(i)' an item out of a List; memory is given back with 'mem.destroy(a, p)'"
+    },
+    .{
+        .names = &.{ "new", "alloc" },
+        .how = "one value on the heap is 'mem.new(a, T{ … })' or 'mem.create(a, T)' (import std.core.mem)"
+    },
     .{ .names = &.{"int"}, .how = "convert with 'as': 'x as i32'", .rewrite = .cast, .to = "i32" },
     .{ .names = &.{"long"}, .how = "convert with 'as': 'x as i64'", .rewrite = .cast, .to = "i64" },
     .{ .names = &.{ "float", "double" }, .how = "convert with 'as': 'x as f64'", .rewrite = .cast, .to = "f64" },
@@ -1120,7 +1133,18 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
     }
     if (name == "Math")
         return "math is the builtins ('#sqrt(x)', '#min(a, b)', '#abs(x)', …) and the module std.core.math";
-    if (name == "Integer" or name == "Double" or name == "Float" or name == "Number") return parsing_int;
+    if (name in .{ "Integer", "Double", "Float", "Number", "strconv" }) return parsing_int;
+    const how = switch (name) {
+        "map", "dict" => "a map is a 'HashMap(K, V)' of std.core.collections: 'var m: HashMap([]const u8, u32) = .{}; m.put(a, k, v); if (m.get(k)) |v| …'",
+        "strings" => "text has these as methods: 's.split(\",\")', 's.contains(x)', 's.trim()', 's.replace(a, old, new)'",
+        "errors" => "an error is just its name, made where it's returned: 'return error.not_found;'",
+        "JSON" => "JSON is read with 'json.parse(T, a, text)' and written with 'json.pretty(a, x)' (import std.core.json)",
+        "sort" => "a slice sorts itself: 'xs.sort()', 'xs.sort_by(|x, y| => x.age < y.age)'",
+        "os", "sys" => "arguments, the environment and leaving the program are in std.io.process (process.args(a), process.env_var(a, \"HOME\"), process.exit(1)), files in std.io",
+        "Object" => "the fields of a type are '#fields(T)'; a map is looped over with 'for e in m { … e.key … e.value … }'",
+        else => ""
+    };
+    if (how.len != 0) return how;
     return limit_elsewhere(name, .name);
 }
 
@@ -1688,6 +1712,20 @@ pub fn limit_elsewhere(name: []const u8, where: LimitAt) ?[]const u8 {
         if (same_loosely(word, name)) return limits_how;
     }
     return if (where == .type and (same_loosely("max", name) or same_loosely("min", name))) limits_how else null;
+}
+
+/// math.MaxInt64、math.MinInt32、math.MaxFloat64（Go）是这里的 num.max_of(i64)……；不是这种名字的是 null
+pub fn go_limit(a: mem.Allocator, name: []const u8) ?[]const u8 {
+    const rest = name.strip_prefix("Max") ?? name.strip_prefix("Min") ?? return null;
+    const kind = if (rest.starts_with("Int")) "i"
+        else if (rest.starts_with("Uint")) "u"
+        else if (rest.starts_with("Float")) "f"
+        else return null;
+    const bits = rest[(if (kind == "i") "Int".len else if (kind == "u") "Uint".len else "Float".len)..];
+    if (bits not in .{ "", "8", "16", "32", "64" }) return null;
+    return fmt.alloc_print(
+        a, $"num.{if (name.starts_with("Max")) "max" else "min"}_of({kind}{if (bits.len == 0) "64" else bits})"
+    );
 }
 
 /// 映射（HashMap、ArrayHashMap）上别的语言里是方法、这里是另一种写法的

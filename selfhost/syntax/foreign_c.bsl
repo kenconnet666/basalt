@@ -607,7 +607,7 @@ pub fn go_error(p: *Parser, start: usize) ?*Node {
         var end = from + 1; // 值到行尾
         while (p.t[end].kind != .eof and !p.t[end].newline_before) end += 1;
         const last = go_returns(p, end, err) ?? return null;
-        const value = between(p, from, end - 1);
+        const value = between(p, from, if (p.t[end - 1].kind == .semicolon) end - 2 else end - 1);
         const name = p.text(at);
         const text = if (name == "_") fmt.alloc_print(p.a, $"_ = try {value};")
             else fmt.alloc_print(p.a, $"const {name} = try {value};");
@@ -632,6 +632,27 @@ fn go_check(p: *const Parser, i: usize, err: []const u8) ?usize {
     if (p.t[last].kind == .semicolon) last -= 1;
     if (p.t[i + 4].kind != .kw_return or p.text(last) != err) return null;
     return close;
+}
+
+/// defer func() { … }()（Go，现在在 func 上）：defer { … }，照它的意思接着解析
+pub fn deferred_func(p: *Parser) ?*Node {
+    const at = p.pos;
+    if (!(p.is_ident("func") or p.is_ident("function")) or p.t[at + 1].kind != .l_paren or p.t[at + 2].kind != .r_paren
+        or p.t[at + 3].kind != .l_brace) return null;
+    const close = closes_at(p, at + 3);
+    if (p.t[close + 1].kind != .l_paren or p.t[close + 2].kind != .r_paren) return null;
+    const last = if (p.t[close + 3].kind == .semicolon) close + 3 else close + 2;
+    const whole = p.cur_span().to(p.span_of(last));
+    p.remark(
+        whole, "what runs on the way out goes right into the braces: 'defer { … }'",
+        p.written(whole, between(p, at + 3, close))
+    );
+    p.pos = at + 3;
+    const body = p.block();
+    p.pos = last + 1;
+    p.mend();
+    p.silenced = false;
+    return body;
 }
 
 /// Go 的返回：return x, nil → return x;、return "", errors.New("no such user") → return error.no_such_user;（现在在 return 上）
@@ -702,6 +723,7 @@ test "C、Go 的写法：在每个字符的地方截断（正在打字）都解�
     const texts = [_][]const u8{
         "int *p = &x, n[3] = {1, 2};\ntypedef struct { char a[4]; const char *b; } T;\nint f(int a, char *b) { do { a--; } while (a > 0); return (double)a / sizeof(q) / sizeof(q[0]); }\n",
         "func f(p *P, xs []int) (string, error) {\n for i := 0; i < 3; i++ { }\n for i, x := range xs { }\n for n < 5 { }\n v, err := g(1)\n if err != nil { return 0, err }\n if err := h(); err != nil { return err }\n while (n--) { }\n return x, errors.New(\"no such\")\n}\n",
+        "fn f() void {\n defer func() { g() }();\n defer func() { }()\n}\n",
         "#include <a.h>\n#define N 3\nfn f() void {\n unsigned a = 1, b;\n const char *s = NULL;\n x = []int{1, 2};\n return a, nil;\n}\n"
     };
     for text in texts {

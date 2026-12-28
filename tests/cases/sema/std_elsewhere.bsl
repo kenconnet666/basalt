@@ -8,9 +8,9 @@ import std.thread;
 pub fn main() void {
     const a = mem.c_allocator();
     const s = json.stringify(a, 1); // #error(S012): a value is written with 'json.pretty(a, value)'
-    const p = json.loads("1"); // #error(S012): module 'json' has no 'loads'; did you mean 'parse'?
-    time.sleep(1); // #error(S012): sleeping belongs to threads: 'thread.sleep(time.Duration.from_ms(5))' (import std.thread)
-    const t = time.time(); // #error(S012): 'time.Instant.now()' measures how long something takes
+    const p = json.loads("1"); // #error(S001): unknown function 'json.loads': write 'try json.parse(T, a, "1")'
+    time.sleep(1); // #error(S001): unknown function 'time.sleep': write 'thread.sleep(.from_ms(100))' (import std.thread)
+    const t = time.time(); // #error(S001): unknown function 'time.time': write 'time.Instant.now()'
     const line = io.input("name"); // #error(S012): lines come from a reader
     const w = thread.start(1); // #error(S012): module 'thread' has no 'start'; did you mean 'spawn'?
     mem.memcpy(1, 2); // #error(S012): module 'mem' has no 'memcpy'; did you mean 'copy'?

@@ -1287,7 +1287,7 @@ pub const Parser = struct {
         return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
     }
 
-    fn block(self: *Parser) *Node {
+    pub fn block(self: *Parser) *Node {
         const start = self.pos;
         const opened = self.expect(.l_brace); // 漏了的：后面的不当里面的读，跳过整句
         var stmts = List(*Node).init(self.a);
@@ -1379,7 +1379,7 @@ pub const Parser = struct {
             .kw_defer, .kw_errdefer => {
                 const on_error = self.cur() == .kw_errdefer;
                 _ = self.advance();
-                const body = self.branch();
+                const body = deferred_func(self) ?? self.branch();
                 if (!ends_with_block(body)) _ = self.expect(.semicolon);
                 return self.make(self.since(start), .{ .defer_stmt = .{ .body, .on_error } });
             },

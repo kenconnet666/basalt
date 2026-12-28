@@ -165,7 +165,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         .field => |f| {
             if (module_named(b.ctx(), f.base)) |m| { // geo.area(…)
                 const s = module_member(b.x, m, f.base, f.name, f.name_span, true) ?? {
-                    if (!from_zig.zig_call(b, n, c) and !print_elsewhere(b, n, c))
+                    if (!from_zig.zig_call(b, n, c) and !print_elsewhere(b, n, c) and !library_call(b, n, c))
                         _ = module_member(b.x, m, f.base, f.name, f.name_span, false);
                     return call_failed(b, n, c);
                 };
@@ -187,7 +187,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             const path = n_text(b, c.callee.span); // std.mem.eql(u8, a, b)、fs.cwd().openFile(p, .{})
             if ((path.starts_with("std.") or path.starts_with("fs.cwd()")) and from_zig.zig_call(b, n, c))
                 return call_failed(b, n, c);
-            if (nowhere(b, c.callee) and print_elsewhere(b, n, c)) return call_failed(b, n, c); // console.log(x)
+            if (nowhere(b, c.callee) and (print_elsewhere(b, n, c) or library_call(b, n, c))) // console.log(x)、strconv.Atoi(s)
+                return call_failed(b, n, c);
             if (as_type_name(b.ctx(), f.base)) |t| return static_call(b, n, t, f, c);
             const base = field_base(b, c.callee, f);
             if (is_err(base.ty)) {
