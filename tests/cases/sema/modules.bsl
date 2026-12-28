@@ -11,7 +11,7 @@ fn f() lib.Point {
     _ = lib.secret(); // #error(S017): 'secret' is not pub in module 'lib'
     _ = lib.missing; // #error(S012): module 'lib' has no 'missing'
     _ = lib; // #error(S002): 'lib' is a module, not a value
-    _ = lib.Point(1); // #error(S011): 'Point' is a type
+    _ = lib.Point(1); // #error(S011): 'lib.Point' is a type
     _ = lib.limit + lib.twice(2);
     const q: lib.limit = 1; // #error(S018): 'limit' is not a type
     _ = q;

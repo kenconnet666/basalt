@@ -135,22 +135,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 return call_value(b, n, check(b, c.callee, null), c.args); // 全局的 *fn / Fn（分派表这类）：调它的值
             }
             if (s.kind == .type) {
-                // Size(1, 2)（别的语言里的构造）：个数和字段对得上的说出配上字段名的样子，带改法
-                const t = as_type_name(b.ctx(), c.callee);
-                const inner = if (t) |x| (if (x.data == .vector) in_order(b, c.args) else by_field_name(b, x, c.args))
-                    else null;
-                if (t != null and t.data == .enum_ and c.args.len == 1) { // Color(1)：数变成枚举写 as
-                    const arg = b.x.c.span_text(b.at(c.args[0].span));
-                    const new = fmt.alloc_print(b.al(), $"{arg} as {name}");
-                    rep(b, "S011", c.callee.span, $"'{name}' is an enum: a number becomes one with 'as' ('{new}')");
-                    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
-                } else if (inner) |named| {
-                    const new = fmt.alloc_print(b.al(), $"{name}{{ {named} }}");
-                    rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{new}'");
-                    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
-                } else {
-                    rep(b, "S011", c.callee.span, $"'{name}' is a type; initialize it with '{name}{{ … }}'");
-                }
+                type_called(b, n, c, name);
                 return call_failed(b, n, c);
             }
             if (s.kind == .alias) return call_failed(b, n, c); // 指不到的 import：在 import 那里报过了
@@ -171,10 +156,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     return call_failed(b, n, c);
                 };
                 if (s.kind == .type) {
-                    rep(
-                        b, "S011", c.callee.span,
-                        $"'{f.name}' is a type; initialize it with '{n_text(b, f.base.span)}.{f.name}{{ … }}'"
-                    );
+                    type_called(b, n, c, fmt.alloc_print(b.al(), $"{n_text(b, f.base.span)}.{f.name}"));
                     return call_failed(b, n, c);
                 }
                 if (s.kind != .fn_) {
@@ -802,6 +784,21 @@ fn names_type(b: *Body, n: *ast.Node) bool {
         .ident, .field, .call => as_type_name(b.ctx(), n) != null,
         else => false,
     };
+}
+
+// Size(1, 2)、math.Vec3(1, 2, 3)（别的语言里的构造）：个数和字段对得上的说出配上字段名的样子，带改法。shown 是这个类型怎么写的
+fn type_called(b: *Body, n: *ast.Node, c: ast.Call, shown: []const u8) void {
+    const t = as_type_name(b.ctx(), c.callee);
+    const inner = if (t) |x| (if (x.data == .vector) in_order(b, c.args) else by_field_name(b, x, c.args)) else null;
+    if (t != null and t.data == .enum_ and c.args.len == 1) { // Color(1)：数变成枚举写 as
+        const new = fmt.alloc_print(b.al(), $"{n_text(b, c.args[0].span)} as {shown}");
+        rep(b, "S011", c.callee.span, $"'{shown}' is an enum: a number becomes one with 'as' ('{new}')");
+        fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+    } else if (inner) |named| {
+        const new = fmt.alloc_print(b.al(), $"{shown}{{ {named} }}");
+        rep(b, "S011", c.callee.span, $"'{shown}' is a type; initialize it with '{new}'");
+        fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+    } else rep(b, "S011", c.callee.span, $"'{shown}' is a type; initialize it with '{shown}{{ … }}'");
 }
 
 // 实参照写的次序排开：Vec2(x, y) → Vec2{ x, y }
@@ -2824,6 +2821,7 @@ pub fn paste_call(
         doc_note(b, func.decl, func.unit);
         if (empty.len != 0) fix(b, "print an empty line", .{ .begin = n.span.end - 1, .end = n.span.end - 1 }, "\"\"");
         memory_order_fix(b, n, func.decl.params[#min(self_n, func.decl.params.len)..], func.unit, c.args.len);
+        _ = offer_io(b, n, func, c.args, self_n, f.params.len - self_n);
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);
     }

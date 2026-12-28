@@ -2688,3 +2688,69 @@ test "basalt fix：登记过的叫法个数对得上就换、只数数的变量�
         "return #reduce_add(v);"
     } { if (!got.contains(want)) { io.println($"missing: {want}\n{got}"); try #expect(false); } }
 }
+
+test "basalt fix：照 C++、Rust 写的一个类型和用它的地方——构造、析构、运算符、模板、match 分 Ok / Err" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.io;
+        \\
+        \\const Shape = union(enum) { circle: struct { r: f32 }, rect: struct { w: f32, h: f32 }, unit };
+        \\
+        \\class Counter {
+        \\    int start, count;
+        \\    Counter(int s, int c) : start(s), count(c) {}
+        \\    void add(int n) { self.count += n; }
+        \\    int size() const { return self.count - self.start; }
+        \\    Counter operator+(const Counter& o) const { return .{ .start = self.start, .count = self.count + o.count }; }
+        \\};
+        \\
+        \\template <typename T>
+        \\class Pair {
+        \\    T a;
+        \\    T b;
+        \\};
+        \\
+        \\template <typename T>
+        \\T larger(T a, T b) {
+        \\    return a > b ? a : b;
+        \\}
+        \\
+        \\fn area(s: Shape) f32 {
+        \\    match s {
+        \\        Shape::Circle { r } => 3 * r * r,
+        \\        Shape::Rect { w: wide, h } => wide * h,
+        \\        Shape::Unit => 1,
+        \\    }
+        \\}
+        \\
+        \\fn half(n: i32) !i32 {
+        \\    if (n % 2 != 0) return error.odd;
+        \\    return n / 2;
+        \\}
+        \\
+        \\int main() {
+        \\    Counter a(1, 5), b(0, 2);
+        \\    a.add(3);
+        \\    auto c = a + b;
+        \\    Pair<int> p = .{ .a = 1, .b = 2 };
+        \\    match half(p.b) {
+        \\        Ok(n) => io.println($"{n} {larger(p.a, p.b)} {c.size()}"),
+        \\        Err(e) => io.println($"{e}"),
+        \\    }
+        \\    io.println($"{area(.{ .circle = .{ .r = 2 } })}");
+        \\    return 0;
+        \\}
+        \\
+    ;
+    const got = try run_fix(a, arena.allocator(), before, true);
+    try #expect(got.contains("    pub fn init(s: i32, c: i32) Self { return .{ .start = s, .count = c }; }"));
+    try #expect(got.contains("fn size(self: *const Self) i32 {")
+        and got.contains("pub fn operator+(self: Self, o: Counter) Counter {"));
+    try #expect(got.contains("const Pair(T: type) = struct {") and got.contains("fn larger(a: $T, b: T) T {"));
+    try #expect(got.contains(".circle => |.{ .r }| 3 * r * r,")
+        and got.contains(".rect => |.{ .w = wide, .h }| wide * h,"));
+    try #expect(got.contains("    var a = Counter.init(1, 5); var b = Counter.init(0, 2);\n"));
+    try #expect(got.contains("if (half(p.b)) |n| io.println("));
+}

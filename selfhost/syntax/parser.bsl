@@ -1565,6 +1565,8 @@ pub const Parser = struct {
             _ = self.advance();
         }
         if (go_make(self)) |x| return self.binary_rest(x, start, min_prec, flags); // make(map[string]int)
+        if (self.is_ident("new") and self.peek(1) == .identifier) // new Point(1, 2)
+            if (made_new(self, start)) |x| return self.binary_rest(x, start, min_prec, flags);
         // comptime a == b：管到比较为止（and / or 另一边不管）；在更紧的运算符右边时照那边的优先级停
         if (self.cur() == .kw_comptime) {
             _ = self.advance();
@@ -3109,6 +3111,7 @@ pub const Parser = struct {
                 while (self.accept(.comma) and self.cur() != .r_paren) all.push(.{ .value = self.expr(0) });
                 _ = self.expect(.r_paren);
                 const whole = self.since(start);
+                if (self.cur() == .fat_arrow) return self.make(whole, .error_node); // (a, b) => a + b：参数，不是元组
                 const inside = self.cut(whole.begin + 1, whole.end - 1).trim();
                 self.remark(
                     whole, "a tuple is written '.{ a, b }' here (parentheses only group)",
@@ -3377,8 +3380,7 @@ pub const Parser = struct {
         _ = self.advance(); // struct / enum / union
         var tag: ?*Node = null;
         var tag_enum = false;
-        if (packed and self.cur() != .l_paren)
-            self.error_at(self.cur_span(), "a packed struct names its backing integer: 'packed struct(u8)'");
+        if (packed and self.cur() != .l_paren) packed_width(self, start);
         if (self.cur() == .l_paren) {
             if (kind == .struct_ and !packed) {
                 // struct(T) { … }（想写带类型参数的结构体）：括号里是大写开头的名字、带冒号 / 逗号的不是位宽
@@ -3427,6 +3429,7 @@ pub const Parser = struct {
             foreign_modifiers(self, true);
             const is_pub = self.accept(.kw_pub);
             foreign_modifiers(self, true);
+            if (kind == .struct_ and class_member(self, still)) continue; // int size() const { … }、Matrix(int r) : rows(r) {}
             if (kind == .struct_ and script_member(self, still)) continue; // add(x: number): boolean { … }、count = 1;
             if (kind == .struct_ and !self.silenced and c_field(self)) continue; // char name[16];
             if (self.peek(1) == .identifier and self.peek(2) == .l_paren

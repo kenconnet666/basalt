@@ -619,7 +619,19 @@ fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSou
                     b, "S002", op.span,
                     $"an iterator ({tname(b, e.ty)}) goes alone or with one count: 'for x, i in it, [0..)'"
                 )
-            else rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}");
+            else if (e.ty.data == .meta) { // for d in Dir：枚举的成员
+                const what = b.x.c.span_text(b.at(op.span));
+                const k = ct_known(e);
+                const members = k.data == .type_value and k.data.type_value.data == .enum_;
+                const new = fmt.alloc_print(b.al(), $"enum_values({what})");
+                if (members) {
+                    rep(
+                        b, "S002", op.span,
+                        $"'{what}' is a type, not a list of values: its members, in order, are '{new}'"
+                    );
+                    fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), op.span, new);
+                } else rep(b, "S002", op.span, $"'{what}' is a type, not a list of values");
+            } else rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}");
         }
         return null;
     }

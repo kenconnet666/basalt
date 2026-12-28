@@ -18,7 +18,7 @@ import .parser;
 // ---------------------------------------------------------------- 类型
 
 // 一个类型（从某个记号起）在这里怎么写，next 是后面那个记号。made：空的怎么来（容器、文本；别的是空）
-const OoType = struct {
+pub const OoType = struct {
     text: []const u8, next: usize, made: []const u8 = "",
     grows: []const u8 = "", // 列表：元素的类型
     generic: bool = false,
@@ -26,7 +26,7 @@ const OoType = struct {
 };
 
 // std::vector<int>、Map<String, List<Integer>>、java.util.List<T>、int、String?。认不得的名字照原样，尖括号换成圆括号
-fn oo_type(p: *const Parser, from: usize, depth: u32 = 0) ?OoType {
+pub fn oo_type(p: *const Parser, from: usize, depth: u32 = 0) ?OoType {
     if (depth > 8 or p.kind_at(from) != .identifier) return null;
     var i = from;
     while (true) { // std::chrono::x、java.util.List：最后一段是名字
@@ -117,7 +117,7 @@ fn called(a: mem.Allocator, name: []const u8, args: []const []const u8) []const 
     return out.to_owned_slice();
 }
 
-fn plain_type(name: []const u8) []const u8 {
+pub fn plain_type(name: []const u8) []const u8 {
     return switch (name) {
         "int", "Integer", "Int", "Int32", "int32_t" => "i32", "long", "Long", "Int64", "int64_t" => "i64",
         "unsigned", "uint", "UInt", "uint32_t" => "u32", "size_t", "usize" => "usize",
@@ -173,7 +173,7 @@ pub fn oo_stmt(p: *Parser, start: usize) ?*Node {
     if (p.cur() == .identifier) {
         if (stream_out(p, start) ?? guard_let(p, start) ?? keyword_block(p, start)) |x| return x;
     }
-    return typed_decl(p, start);
+    return typed_decl(p, start) ?? made_in_place(p, start);
 }
 
 // 尖括号的类型（或者 std:: 起头的）、一个名字、然后是 = ; ( {：是声明
@@ -197,8 +197,32 @@ fn typed_decl(p: *Parser, start: usize) ?*Node {
     const after = p.kind_at(i + 1);
     if (after not in .{ .eq, .semicolon, .l_paren, .l_brace }) return null;
     const end = next_semicolon(p, i + 1) ?? return null;
-    const name = p.text(i);
     const word = if (p.cur() == .kw_const or sealed) "const" else "var";
+    var out = List(u8).init(p.a);
+    defer out.deinit();
+    var known = true;
+    var at = i;
+    while (at < end) { // Matrix<double> a(2, 2), b(2, 2);
+        const stop = next_comma(p, at, end);
+        const one = if (p.kind_at(at) == .identifier) typed_name(p, &t, word, at, stop) else "";
+        known = known and one.len != 0;
+        out.print($"{if (out.items.len == 0) "" else " "}{one}");
+        at = stop + 1;
+    }
+    return replaced(
+        p, start, end,
+        fmt.alloc_print(
+            p.a,
+            $"a declaration puts the name first, and a type takes its arguments in parentheses: '{word} {p.text(i)}: {t.text} = …'"
+        ),
+        if (known) out.to_owned_slice() else ""
+    );
+}
+
+// 一条声明里的一个名字（第 i 个记号）连它的初值，到第 end 个记号前面：写成这里的一条；译不了的是空的
+fn typed_name(p: *Parser, t: *const OoType, word: []const u8, i: usize, end: usize) []const u8 {
+    const name = p.text(i);
+    const after = if (i + 1 == end) Tok.semicolon else p.kind_at(i + 1);
     // 里面给了东西的：{1, 2, 3}、= {1, 2, 3}；new X<>()、X() 是空的
     const from = i + 1 + (after == .eq) as usize;
     const given = p.text_of(from, end);
@@ -206,22 +230,18 @@ fn typed_decl(p: *Parser, start: usize) ?*Node {
     const inner = if (listed) given[1 .. given.len - 1].trim() else "";
     const empty = given.len == 0 or (listed and inner.len == 0) or given in .{ "()", "std::nullopt", "nullptr", "null" }
         or given.starts_with("new ") or given.starts_with("std::make_unique") or given.starts_with("std::make_shared");
+    if (after == .l_paren and !empty) { // v(10)：十个空的，没有一句话的写法；自己的类型调它的 init
+        if (t.grows.len != 0) return "";
+        if (t.generic and t.made.len == 0) return fmt.alloc_print(p.a, $"{word} {name} = {t.text}.init{given};");
+    }
     const value = if (t.grows.len != 0 and listed and inner.len != 0)
         fmt.alloc_print(p.a, $"List({t.grows}).from(a, &.{{ {inner} }})")
-        else if (empty) blank(&t)
+        else if (empty) blank(t)
         else if (after == .l_paren) p.text_of(from + 1, end - 1)
         else given;
     const whole = t.grows.len != 0 and value.starts_with("List("); // 类型在右边写着了
-    const text = if (whole) fmt.alloc_print(p.a, $"{word} {name} = {value};")
+    return if (whole) fmt.alloc_print(p.a, $"{word} {name} = {value};")
         else fmt.alloc_print(p.a, $"{word} {name}: {t.text} = {value};");
-    return replaced(
-        p, start, end,
-        fmt.alloc_print(
-            p.a,
-            $"a declaration puts the name first, and a type takes its arguments in parentheses: '{word} {name}: {t.text} = …'"
-        ),
-        text
-    );
 }
 
 // int[] xs = new int[10];、String[] names = {"a", "b"};（Java、C#）
@@ -387,19 +407,7 @@ fn keyword_block(p: *Parser, start: usize) ?*Node {
 pub fn oo_decl(p: *Parser) bool {
     if (p.cur() != .identifier) return false;
     const word = p.cur_text();
-    if (word == "template" and p.peek(1) == .lt) { // 去掉这一段，后面的类型、函数照常分析
-        const close = angle_end(p, p.pos + 1);
-        if (close == 0) return false;
-        const whole = p.cur_span().to(p.span_of(close));
-        p.error_at(
-            whole,
-            "type parameters are ordinary parameters: 'fn first(T: type, xs: []const T) T', 'const Box(T: type) = struct { v: T };'"
-        );
-        p.go(close + 1);
-        p.mend();
-        p.silenced = false;
-        return true;
-    }
+    if (word == "template" and p.peek(1) == .lt) return template_decl(p);
     if (word == "extension" and p.peek(1) == .identifier) {
         p.error_at(
             p.cur_span(),
@@ -463,7 +471,7 @@ fn record_field(p: *const Parser, from: usize, to: usize) ?[]const u8 {
 }
 
 // < 在 open：配它的 > 是第几个记号；没有是 0
-fn angle_end(p: *const Parser, open: usize) usize {
+pub fn angle_end(p: *const Parser, open: usize) usize {
     var depth: i32 = 0;
     for i in [open..#min(open + 60, p.t.len)) {
         switch (p.kind_at(i)) {

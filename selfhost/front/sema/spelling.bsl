@@ -144,6 +144,10 @@ const types_elsewhere = [_]TypeElsewhere{
         .how = "a pointer is written '*T'; what it points to is allocated and freed by hand ('mem.create(a, T)', 'mem.destroy(a, p)')"
     },
     .{
+        .names = &.{ "Order", "Ordering", "strong_ordering", "Comparator" },
+        .how = "nothing gives back which of three it is: a comparison is 'fn less(a: *const T, b: *const T) bool', true when 'a' goes first"
+    },
+    .{
         .names = &.{ "Thread", "JoinHandle", "pthread_t", "jthread" },
         .how = "a thread is started with 'thread.spawn(a, .{}, f, .{ args })' (import std.thread); what comes back is a 'thread.Thread(R)', R being what f returns"
     },
@@ -902,6 +906,10 @@ const module_ways = [_]ModuleWay{
         .how = "a C string becomes a slice with 'c.span(p)' (import std.core.c)"
     },
     .{
+        .module = "math", .names = &.{ "order", "compare", "cmp" },
+        .how = "two values are compared with '<' and '=='; what sorts or keeps an order takes a function 'less(a, b)', true when 'a' goes first"
+    },
+    .{
         .module = "json", .names = &.{ "stringify", "dumps", "encode", "serialize", "marshal", "to_string" },
         .how = "a value is written with 'json.pretty(a, value)' (to text, indented) or 'json.write(writer, value)' (on one line)",
         .to = "pretty"
@@ -1124,6 +1132,12 @@ const functions_elsewhere = [_]Elsewhere{
     },
     .{ .names = &.{"sizeof"}, .how = "the size of a type is '#size_of(T)'", .rewrite = .builtin, .to = "size_of" },
     .{
+        .names = &.{"clamp"},
+        .how = "numbers and vectors have it as a method: 'x.clamp(lo, hi)'",
+        .rewrite = .method,
+        .to = "clamp"
+    },
+    .{
         .names = &.{"alignof"},
         .how = "the alignment of a type is '#align_of(T)'",
         .rewrite = .builtin,
@@ -1222,7 +1236,7 @@ const printers = [_][]const u8{ "console", "System", "Console", "cout", "stdout"
 pub fn std_path(c: *Checker, at: Span) ?StdPath {
     if (at.unit >= c.w.prog.units.items.len) return null;
     const text = c.w.prog.units.items[at.unit].text[at.begin..];
-    if (!text.starts_with("std.")) return null;
+    if (!text.starts_with("std.")) return whole_path(c, at, text);
     if (from_zig.general_allocator(c, at)) |whole| return whole;
     if (from_zig.name_at(c.al(), text)) |z| {
         const n = z[0].len;
@@ -1260,7 +1274,31 @@ pub fn std_path(c: *Checker, at: Span) ?StdPath {
             .how = "a module is used by the name it's imported under: after 'import std.io;' it's 'io.println(…)'",
             .at = whole
         };
-    // 改成短的写法就行：该补的那条 import 是下一遍的事（“不认识的名字”带着它的改法）
+    return shorter(c, whole, module, last);
+}
+
+// 别的包的整条路径（engine.render.save_png(…)）：最长的那个对得上的模块
+fn whole_path(c: *Checker, at: Span, text: []const u8) ?StdPath {
+    var module: []const u8 = "";
+    for *u in c.w.prog.units.items {
+        const p = u.prefix;
+        if (p.len > module.len
+                and p.contains(".")
+                and text.len > p.len + 1
+                and text[p.len] == '.'
+                and text.starts_with(p))
+            module = p;
+    }
+    if (module.len == 0) return null;
+    const from = module.len + 1;
+    var end = from;
+    while (end < text.len and (ascii.is_alnum(text[end]) or text[end] == '_')) end += 1;
+    if (end == from) return null;
+    return shorter(c, .{ .unit = at.unit, .begin = at.begin, .end = at.begin + end as u32 }, module, text[from..end]);
+}
+
+// 整条路径 module.last 该怎么写：import 以后只写短的。该补的那条 import 是下一遍的事（“不认识的名字”带着它的改法）
+fn shorter(c: *Checker, whole: Span, module: []const u8, last: []const u8) StdPath {
     if (ascii.is_upper(last[0]))
         return .{
             .how = fmt.alloc_print(
@@ -1378,8 +1416,8 @@ fn test_check(b: *Body, call: ast.Span, at: Span, args: []*ast.Node, name: []con
     return true;
 }
 
-// text[from] 前面是个左括号：配它的右括号在哪；字符串里的不算
-fn closed_at(text: []const u8, from: usize) ?usize {
+/// text[from] 前面是个左括号：配它的右括号在哪；字符串里的不算
+pub fn closed_at(text: []const u8, from: usize) ?usize {
     var depth: usize = 1;
     var quoted = false;
     var i = from;
@@ -1441,11 +1479,13 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
                 if (args.len == 1) new = fmt.alloc_print(c.al(), $"!({text[first.begin..first.end]})");
             },
             .method => {
-                if (args.len == 1) { // sum(&xs)：方法自己取地址
+                if (args.len != 0 and args[0].data not in .{ .int_lit, .float_lit }) { // sum(&xs)：方法自己取地址
                     const amp = text[first.begin] == '&';
                     const recv = if (amp) text[first.begin + 1 .. first.end]
                         else zig.operand(c.al(), text[first.begin..first.end]);
-                    new = fmt.alloc_print(c.al(), $"{recv}.{e.to}()");
+                    const rest = if (args.len == 1) ""
+                        else text[b.at(args[1].span).begin..b.at(args[args.len - 1].span).end];
+                    new = fmt.alloc_print(c.al(), $"{recv}.{e.to}({rest})");
                 }
             },
             .range => {
@@ -2421,6 +2461,11 @@ pub fn with_params(c: *Checker, name: []const u8, decl: ?*const ast.Node) []cons
 
 /// 泛型的类型没写参数（List(thread.Thread)）：要写哪几个；别的文件里的带上它的说明（R 是线程函数的返回值）
 pub fn needs_params(c: *Checker, at: Span, name: []const u8, s: *const Symbol) void {
+    if (s.decl) |d| if (s.owner == c.unit and at.unit == c.unit and d.span.begin <= at.begin and at.end <= d.span.end) {
+        c.err("S026", at, fmt.alloc_print(c.al(), $"'{name}' is generic; inside its own braces this type is 'Self'"));
+        c.fix("write 'Self'", at, "Self");
+        return;
+    };
     c.err(
         "S026", at,
         fmt.alloc_print(c.al(), $"'{name}' is generic: give its parameters, '{with_params(c, name, s.decl)}'")

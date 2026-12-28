@@ -712,15 +712,7 @@ fn format_spec(b: *Body, s: []const u8, spec: *[]const u8) usize {
 // 个数差一个、差的是分配器（m.put("a", 1) 少了头一个；PriorityQueue(T).init(a, less) 多了头一个）：带上改法。
 // 少的从看得见的里挑：Allocator 类型的局部变量，或者 self 里这样的字段
 pub fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize, want: usize) void {
-    // io.read_file(a, path)：少的是最前面那个 Io
-    if (args.len + 1 == want and args.len != 0 and first < func.decl.params.len) if (func.decl.params[first].ty) |t| {
-        const word = switch (t.data) { .ident => |x| x, .field => |f| f.name, else => "" };
-        if (word == "Io")
-            return fix(
-                b, "pass 'io.blocking()' first", .{ .begin = args[0].span.begin, .end = args[0].span.begin },
-                "io.blocking(), "
-            );
-    };
+    if (offer_io(b, n, func, args, first, want)) return;
     const alloc = mem_allocator(b.x.c.w) ?? return;
     const params = func.ty.!.data.function.params;
     if (n.data != .call or n.data.call.args.len != args.len) return;
@@ -749,6 +741,21 @@ pub fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast
     for p in params[first..] { if (p == alloc) return; }
     const end = if (args.len > 1) args[1].span.begin else args[0].span.end;
     fix(b, "drop the allocator (it isn't taken here)", .{ .begin = args[0].span.begin, .end }, "");
+}
+
+/// io.read_file(a, path)、f.close()：少的是最前面那个 Io——这里有现成的（变量、self 的字段）就用它，没有的是 io.blocking()
+pub fn offer_io(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize, want: usize) bool {
+    if (args.len + 1 != want or first >= func.decl.params.len or n.data != .call) return false;
+    const t = func.decl.params[first].ty ?? return false;
+    if ((switch (t.data) { .ident => |x| x, .field => |f| f.name, else => "" }) != "Io") return false;
+    const sig = func.ty ?? return false;
+    const name = (if (first < sig.data.function.params.len) visible_allocator(b, sig.data.function.params[first])
+        else null)
+        ?? "io.blocking()";
+    const title = fmt.alloc_print(b.al(), $"pass '{name}' first");
+    const at = if (args.len == 0) n.span.end - 1 else args[0].span.begin;
+    fix(b, title, .{ .begin = at, .end = at }, if (args.len == 0) name else fmt.alloc_print(b.al(), $"{name}, "));
+    return true;
 }
 
 // 调用 n 少了分配器：看得见的；没有的话看装着接收者的那个结构体里有没有（bank.accounts.put(k, v) 的 bank.a）

@@ -8,6 +8,7 @@ import std.core.fmt;
 import std.core.text.ascii;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
+import basalt.syntax.lexer;
 import .hir;
 import .types;
 import .spelling;
@@ -185,7 +186,7 @@ fn prong_body(
     const body = new_block(b, body_span);
     open_capture(b);
     const bound_from = body.stmts.items.len;
-    for *c in pr.captures {
+    for *c in if (pr.captures.len > 1) one_capture(b, pr, s, variants) else pr.captures {
         if (s.tup and pr.items.len != 1) {
             rep(b, "S002", c.span, $"a capture on a tuple's switch goes with a prong of one pattern");
             bind_capture(b, c, error_expr(b, c.span), body);
@@ -210,6 +211,28 @@ fn prong_body(
     }
     close_capture(b, inner);
     return .{ .body, .inner, .guard };
+}
+
+// .rect => |w, h|：分支只有一个值能捕获（变体装的那个），写了几个的说一声；名字正好是它的几个字段，就照拆开的写法接着查、带改法
+fn one_capture(b: *Body, pr: *ast.Prong, s: Subject, variants: []u32) []ast.Capture {
+    var fields = List(ast.PatField).init(b.al());
+    var shown: []const u8 = "";
+    if (s.ut) |u| if (variants.len == 1) {
+        const t = u.variants.items[variants[0]].payload;
+        if (t.data == .struct_) for c in pr.captures {
+            if (c.by_ref or c.destructure or t.data.struct_.field_index(c.name) == null) continue;
+            shown = fmt.alloc_print(b.al(), $"{shown}{if (shown.len == 0) "" else ", "}.{c.name}");
+            fields.push(.{ .name = c.name, .span = c.span });
+        }
+    };
+    const whole = pr.captures[0].span.to(pr.captures[pr.captures.len - 1].span);
+    const apart = fields.items.len == pr.captures.len;
+    const how = if (apart) fmt.alloc_print(b.al(), $"; its fields are taken apart with '|.{{ {shown} }}|'") else "";
+    rep(b, "S002", whole, $"a prong has one value to capture, the one the variant holds{how}");
+    if (!apart) return pr.captures[0..1];
+    const new = fmt.alloc_print(b.al(), $".{{ {shown} }}");
+    fix(b, fmt.alloc_print(b.al(), $"write '|{new}|'"), whole, new);
+    return mem.dupe(b.al(), ast.Capture, &.{.{ .span = whole, .destructure = true, .fields = fields.items }});
 }
 
 // 处理过的闭区间是不是盖住了这个整数类型的全部值
@@ -397,6 +420,12 @@ const Lowering = struct {
             fix(b, "add '.'", it.span, fmt.alloc_print(b.al(), $".{bare}"));
             return i;
         };
+        if (it.data is .field own) if (variant_like(ut, own.name)) |i| { // Shape.Circle => …
+            const name = ut.variants.items[i].name;
+            rep(b, "S002", it.span, $"a union's prong names a variant: '.{name}'");
+            fix(b, fmt.alloc_print(b.al(), $"write '.{name}'"), it.span, fmt.alloc_print(b.al(), $".{name}"));
+            return i;
+        };
         if (it.data != .enum_lit) {
             rep(b, "S002", it.span, $"a union's prong names a variant: '.name'");
             return null;
@@ -520,6 +549,95 @@ fn pointed(t: *Type) bool {
     return t.data == .union_ or t.data == .enum_ or t.is_int() or t.data == .bool_;
 }
 
+// match f() { Ok(v) => …, Err(e) => … }、{ Some(v) => …, None => … }（Rust）：可能出错的、可空的值用 if 拆开。
+// 两个分支认得出来的整个换成 if（stmt：switch 当语句）；报了是 true，分支不再查
+fn if_instead(b: *Body, n: *ast.Node, sw: ast.Switch, subj: *hir.Expr, stmt: bool) bool {
+    const maybe = subj.ty.data == .optional;
+    if ((!maybe and subj.ty.data != .error_union) or sw.prongs.len != 2) return false;
+    var there: ?Held = null;
+    var missing: ?Held = null;
+    for *pr in sw.prongs {
+        const held = held_by(pr) ?? return false;
+        if (held.there) there = held else missing = held;
+    }
+    const yes = there ?? return false;
+    const no = missing ?? return false;
+    const e = if (maybe) "" else fmt.alloc_print(b.al(), $"|{if (no.name.len == 0) "_" else no.name}| ");
+    const what = if (maybe) "an optional is taken apart with 'if (x) |v| … else …'"
+        else "a value that may be an error is taken apart with 'if (x) |v| … else |e| …'";
+    rep(b, "S002", sw.operand.span, $"can't switch on {tname(b, subj.ty)}: {what}");
+    const first = n_text(b, yes.body.span);
+    const last = n_text(b, no.body.span);
+    const alone = stmt and first.starts_with("if"); // if 套着 if：后面的 else 会跟了里头的
+    const ends = stmt and !last.ends_with("}");
+    fix(
+        b, "write it with 'if'", n.span,
+        fmt.alloc_print(
+            b.al(),
+            $"if ({n_text(b, sw.operand.span)}) |{yes.name}| {if (alone) "{ " else ""}{first}{if (alone) "; }" else ""} else {e}{last}{if (ends) ";" else ""}"
+        )
+    );
+    return true;
+}
+
+// other => …（Rust）：最后一支是个哪儿都没有的名字——接剩下的全部，这里是 else。改法里体里用到的名字换成被 switch 的值
+fn catch_all(b: *Body, sw: ast.Switch) ast.Switch {
+    if (sw.prongs.len < 2) return sw;
+    const pr = &sw.prongs[^1];
+    if (pr.is_else or pr.items.len != 1 or pr.items[0].data != .ident or pr.captures.len != 0) return sw;
+    const name = pr.items[0].data.ident;
+    if (name == "_" or any_local(b, name) != null or lookup(b.x.c, name, b.at(pr.items[0].span)) != null
+            or b.tt().builtin(name) != null)
+        return sw;
+    const body = pr.body ?? return sw;
+    const operand = n_text(b, sw.operand.span);
+    rep(
+        b, "S001", pr.items[0].span,
+        $"unknown name '{name}': the prong for everything else is 'else => …' (the value is still '{operand}')"
+    );
+    var text = n_text(b, body.span);
+    var i: usize = 0;
+    while (lexer.find_word(text, name, i)) |k| {
+        text = fmt.alloc_print(b.al(), $"{text[0..k]}{operand}{text[k + name.len ..]}");
+        i = k + operand.len;
+    }
+    const whole = pr.items[0].span.to(body.span);
+    fix(b, "write 'else'", whole, fmt.alloc_print(b.al(), $"else => {text}"));
+    const prongs = mem.dupe(b.al(), ast.Prong, sw.prongs);
+    const blank = mem.create(b.al(), ast.Node);
+    blank.* = .{ .span = body.span, .data = .error_node };
+    prongs[^1] = .{ .is_else = true, .body = blank, .span = pr.span };
+    return .{ .operand = sw.operand, .prongs, .label = sw.label };
+}
+
+// 照 Rust 写的一个分支：Ok(v)、Some(v)、.some => |v|（there），Err(e)、None、null、_、else；别的是 null
+const Held = struct { there: bool, name: []const u8, body: *ast.Node };
+
+fn held_by(pr: *const ast.Prong) ?Held {
+    const body = pr.body ?? return null;
+    if (pr.guard != null or pr.captures.len > 1) return null;
+    var name = if (pr.captures.len == 1) pr.captures[0].name else "";
+    if (pr.is_else) return .{ .there = false, .name, .body };
+    if (pr.items.len != 1) return null;
+    var item = pr.items[0];
+    if (item.data is .call c) {
+        if (c.args.len != 1 or c.args[0].data != .ident) return null;
+        name = c.args[0].data.ident;
+        item = c.callee;
+    }
+    const word = switch (item.data) {
+        .ident, .enum_lit => |x| x,
+        .field => |f| f.name,
+        .null_lit => "null",
+        else => return null
+    };
+    if (word in .{ "Ok", "ok", "Some", "some", "Just" })
+        return .{ .there = true, .name = if (name.len == 0) "_" else name, .body };
+    if (word in .{ "Err", "err", "None", "none", "Nothing", "nil", "null", "_" })
+        return .{ .there = false, .name, .body };
+    return null;
+}
+
 // 被 switch 的值能不能分；不能的报了，类型换成 error
 fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
     const sty = subj.ty;
@@ -565,7 +683,8 @@ fn switchable(b: *Body, sw: ast.Switch, subj: *hir.Expr) Subject {
 
 // switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result，类型怎么定看 value）。
 // 有守卫、按字符串或者元组分支时按顺序展开成一串 if（每个分支的匹配条件 + 守卫，命中的跑完跳出），不然是 LLVM 的 switch
-pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, value: Landing) ?*hir.Stmt {
+pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local, value: Landing) ?*hir.Stmt {
+    var sw = sw0;
     const tt = b.tt();
     const w = b.x.c.w;
     b.runtime_depth += 1;
@@ -576,6 +695,8 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local,
     var subj = check(b, sw.operand, null);
     if (subj.ty.data == .meta) return type_switch(b, n, sw, subj, result, value);
     if (subj.ty.data == .untyped_int) subj = coerce(b, subj, tt.int_t(64, true, false));
+    if (if_instead(b, n, sw, subj, result == null)) return null;
+    sw = catch_all(b, sw);
     var s = switchable(b, sw, subj);
     const ut = s.ut;
     var guarded_any = false;
@@ -814,10 +935,64 @@ fn ct_prong(
 // 有捕获的联合分支按各自的载荷类型检查。显式分支沿用源码节点，else 只补尚未覆盖的变体。
 const Expanded = struct { prong: ast.Prong, group: i32 = -1, variant: ?usize = null };
 
+// 变体 name 是第几个；大小写不一样的也算（别的语言里写 Circle，这里是 circle）
+fn variant_like(u: *types.UnionInfo, name: []const u8) ?usize {
+    if (u.variant_index(name)) |i| return i;
+    for *v, i in u.variants.items, [0..) { if (ascii.eql_ignore_case(v.name, name)) return i; }
+    return null;
+}
+
+// Shape.Circle { r } => …、Rect { w, h: tall } => …（Rust 的写法）：说这里怎么写、带改法，给照这样改好的分支接着查
+fn held_in_braces(b: *Body, pr: ast.Prong, u: *types.UnionInfo) ast.Prong {
+    const item = pr.items[0];
+    const lit = item.data.typed_init;
+    const said = switch (lit.ty.data) { .ident, .enum_lit => |n| n, .field => |f| f.name, else => return pr };
+    const name = u.variants.items[variant_like(u, said) ?? return pr].name;
+    var fields = List(ast.PatField).init(b.al());
+    var shown: []const u8 = "";
+    for *x in lit.items {
+        const held = if (x.value.data is .ident n) n else return pr;
+        const field = if (x.name.len != 0) x.name else held;
+        const renamed = held != field;
+        const sub = if (renamed) mem.create(b.al(), ast.Capture) else null;
+        if (sub) |s| s.* = .{ .name = held, .span = x.value.span, .quiet = true };
+        fields.push(.{ .name = field, .span = x.value.span, .sub });
+        shown = fmt.alloc_print(
+            b.al(),
+            $"{shown}{if (shown.len == 0) "" else ", "}.{field}{if (renamed) " = " else ""}{if (renamed) held else ""}"
+        );
+    }
+    if (fields.items.len == 0) return pr;
+    const new = fmt.alloc_print(b.al(), $".{name} => |.{{ {shown} }}|");
+    rep(
+        b, "S002", item.span,
+        $"a union's prong names a variant, and what it holds is taken apart after the '=>': '{new} …'"
+    );
+    if (pr.body) |body| b.x.c.fix(
+        fmt.alloc_print(b.al(), $"write '{new}'"),
+        .{ .unit = b.x.c.unit, .begin = b.at(item.span).begin, .end = b.at(body.span).begin },
+        fmt.alloc_print(b.al(), $"{new} ")
+    );
+    return named_variant(
+        b, pr, name, .{ .span = item.span, .destructure = true, .fields = fields.items, .quiet = true }
+    );
+}
+
+// 分支 pr 改成 .name => |held| 的样子
+fn named_variant(b: *Body, pr: ast.Prong, name: []const u8, held: ast.Capture) ast.Prong {
+    const lit = mem.create(b.al(), ast.Node);
+    lit.* = .{ .span = pr.items[0].span, .data = .{ .enum_lit = name } };
+    var out = pr;
+    out.items = mem.dupe(b.al(), *ast.Node, &.{lit});
+    out.captures = mem.dupe(b.al(), ast.Capture, &.{held});
+    return out;
+}
+
 // circle(r) => …（Rust、Swift 里取变体装的值的写法）：说这里怎么写、带改法，给照这样改好的分支接着查，不再说没有 r 这个名字
 fn held_in_parens(b: *Body, pr: ast.Prong, u: *types.UnionInfo) ast.Prong {
     if (pr.items.len != 1 or pr.captures.len != 0) return pr;
     const item = pr.items[0];
+    if (item.data == .typed_init) return held_in_braces(b, pr, u);
     const c = if (item.data is .call x) x else return pr;
     const name = switch (c.callee.data) { .ident, .enum_lit => |n| n, .field => |f| f.name, else => return pr };
     if (u.variant_index(name) == null) return pr;

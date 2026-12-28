@@ -100,6 +100,17 @@ pub fn typed_init(b: *Body, n: *ast.Node, ti: ast.TypedInit) *hir.Expr {
     return init_value(b, n, t, ti.items);
 }
 
+// Vec3{ .x = 1, .y = 2, .z = 3 }：名字照 x y z w（或者 r g b a）排的，写成按位置的样子；不是的给 null
+fn by_position(b: *Body, n: *ast.Node, items: []ast.InitItem) ?[]const u8 {
+    const whole = n_text(b, n.span);
+    var out = whole[0 .. (whole.index_of("{") ?? return null) + 1];
+    for it, i in items, [0..) {
+        if (i >= 4 or it.name.len != 1 or (it.name[0] != "xyzw"[i] and it.name[0] != "rgba"[i])) return null;
+        out = fmt.alloc_print(b.al(), $"{out}{if (i == 0) " " else ", "}{n_text(b, it.value.span)}");
+    }
+    return fmt.alloc_print(b.al(), $"{out} }}");
+}
+
 pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir.Expr {
     code_index.probe_init(b.x.c, t, items0); // LSP 的补全：字面量里的字段名
     const tt = b.tt();
@@ -109,7 +120,7 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             if (items.len == 1 and items[0].name.len == 0) { // .{ .px } 就是 .{ .px = px }；没有载荷的照旧直接写 .名字
                 const full = shorthand(b, items);
                 const at = ut.variant_index(full[0].name);
-                if (full[0].name.len != 0 and at != null and ut.variants.items[at].payload.data != .void_) items = full;
+                if (full[0].name.len != 0 and at != null) items = full;
             }
             // Shape{ .circle = 2 }：一个变体和它的载荷
             if (items.len != 1 or items[0].name.len == 0) {
@@ -174,7 +185,9 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             const elems = mem.alloc(b.al(), *hir.Expr, items.len);
             for it, i in items, [0..) {
                 if (it.name.len != 0 or it.spread) {
-                    rep(b, "S002", it.name_span, $"a vector is initialized by position: '.{{ 1, 2, 3 }}'");
+                    const new = if (items.len == v.len) by_position(b, n, items) else null;
+                    rep(b, "S002", it.name_span, $"a vector is initialized by position: '{new ?? ".{ 1, 2, 3 }"}'");
+                    if (new) |text| fix(b, fmt.alloc_print(b.al(), $"write '{text}'"), n.span, text);
                     return error_expr(b, n.span);
                 }
                 elems[i] = expr(b, it.value, v.elem);

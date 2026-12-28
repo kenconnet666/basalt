@@ -655,10 +655,22 @@ fn first_end(p: *const Parser, close: usize) usize {
 // email?: string（TS）的 ?：说可以空的写在类型上，跳过它，给 true
 pub fn optional_mark(p: *Parser, what: []const u8) bool {
     if (p.cur() != .question or p.peek(1) != .colon) return false;
+    // 类型到哪为止：后面没写默认值的一起补上 = null
+    var end = p.pos + 2;
+    var depth: i32 = 0;
+    while (p.kind_at(end) != .eof) : (end += 1) {
+        const k = p.kind_at(end);
+        depth += bracket_delta(k);
+        if (depth < 0 or depth == 0 and (k in .{ .comma, .semicolon, .eq } or p.t[end].newline_before)) break;
+    }
+    const ty = p.cut(p.t[p.pos + 2].begin, p.t[end - 1].end);
+    const none = if (p.kind_at(end) == .eq) "" else " = null";
     p.remark(
         p.cur_span().to(p.span_of(p.pos + 1)),
         fmt.alloc_print(p.a, $"{what} that may be missing has an optional type: 'NAME: ?TYPE = null'"),
-        .{ .title = "write ': ?'", .begin = p.cur_span().begin, .end = p.t[p.pos + 2].begin, .text = ": ?" }
+        p.written(
+            .{ .begin = p.cur_span().begin, .end = p.t[end - 1].end }, fmt.alloc_print(p.a, $": ?{ty}{none}")
+        )
     );
     _ = p.advance();
     return true;
@@ -1112,7 +1124,7 @@ pub fn foreign_reference(p: *Parser) *Node {
     var fix: ?Fix = null;
     if (p.kind_at(i) == .identifier) {
         const after = p.kind_at(i + 1);
-        if (after == .comma or after == .r_paren or after == .eq or after == .semicolon or after == .l_brace) {
+        if (after in .{ .comma, .r_paren, .eq, .semicolon, .l_brace, .gt, .shr }) {
             const name = p.text(i);
             const text = if (name == "str") fmt.alloc_print(p.a, $"[]{c}u8")
                 else fmt.alloc_print(p.a, $"*{c}{name}");
@@ -1182,6 +1194,47 @@ fn several_at_once(p: *Parser) ?Fix {
         p.a, $".{{ {p.cut(p.t[from].begin, p.t[eq - 1].end)} }} = .{{ {p.cut(p.t[eq + 1].begin, p.t[i - 1].end)} }}"
     );
     return p.written(.{ .begin = p.t[from].begin, .end = p.t[i - 1].end }, text);
+}
+
+/// packed struct { r: u8, g: u8, b: u8 }：没写装在多宽的整数里。都是整字节的说普通的 struct 就挨着放（packed 的 u24 占四个字节，
+/// 存进文件就错了）；宽度算得出来的写出来，都带改法。start 是 struct 这个词，前一个记号是 packed
+pub fn packed_width(p: *Parser, start: usize) void {
+    const open = p.pos;
+    const plain = "a packed struct names its backing integer: 'packed struct(u8)'";
+    var bits: usize = 0;
+    var whole = true; // 都是整字节、一样宽的
+    var one: usize = 0;
+    var i = open + 1;
+    while (p.kind_at(open) == .l_brace and p.kind_at(i) != .r_brace) {
+        const n = if (p.kind_at(i) == .identifier and p.kind_at(i + 1) == .colon and p.kind_at(i + 2) == .identifier)
+            bits_of(p.text(i + 2)) else 0;
+        if (n == 0) { bits = 0; break; }
+        bits += n;
+        whole = whole and n % 8 == 0 and (one == 0 or one == n);
+        one = n;
+        i += 3;
+        while (p.kind_at(i) not in .{ .comma, .r_brace, .eof }) i += 1; // = 默认值
+        if (p.kind_at(i) == .comma) i += 1;
+    }
+    if (bits == 0 or bits > 128) return p.error_at(p.cur_span(), plain);
+    const word = p.span_of(start - 1); // packed
+    if (whole) return p.remark(
+        p.cur_span(),
+        "a plain 'struct' already puts whole bytes next to each other; 'packed struct(u8)' is for fields of a few bits inside one integer",
+        .{ .title = "make it a plain struct", .begin = word.begin, .end = p.span_of(start).begin, .text = "" }
+    );
+    const wide = fmt.alloc_print(p.a, $"(u{bits})");
+    p.remark(
+        p.cur_span(), fmt.alloc_print(p.a, $"a packed struct names its backing integer: 'packed struct{wide}'"),
+        p.written(.{ .begin = p.t[start].end, .end = p.t[start].end }, wide)
+    );
+}
+
+// u3、i16、bool 占几位；别的是 0
+fn bits_of(name: []const u8) usize {
+    if (name == "bool") return 1;
+    if (name.len < 2 or name[0] not in .{ 'u', 'i' }) return 0;
+    return fmt.parse_int(usize, name[1..], 10) catch 0;
 }
 
 // 别的语言里人人都写的约束（Rust 的 trait、Java 和 C# 的接口）：这里不用写，用到时才查
@@ -1279,6 +1332,7 @@ pub fn angle_close(p: *const Parser) usize {
             .gt => depth -= 1,
             .shr => depth -= 2,
             .identifier, .comma, .dot, .star, .question, .l_bracket, .r_bracket, .kw_const => {},
+            .amp => { if (p.kind_at(i - 1) not in .{ .lt, .comma, .l_bracket }) return 0; }, // Vec<&str>
             else => return 0,
         }
         const shared = depth == -1 and p.kind_at(i) == .shr; // Map<K, List<V>>：最后两个 > 连成一个记号，里头的用一半
@@ -1822,8 +1876,9 @@ pub fn closes_at(p: *const Parser, i: usize) usize {
     return k;
 }
 
-// Rust 的 f(x)?（现在在 ? 上）：这条语句往后、这一层里没有配它的 ':'，就不是 ?: 的中间
+// Rust 的 f(x)?（现在在 ? 上）：紧跟着就收尾的（w: a.parse()?, h: …），或者这条语句往后、这一层里没有配它的 ':'，就不是 ?: 的中间
 pub fn passes_up(p: *const Parser) bool {
+    if (p.peek(1) in .{ .comma, .r_paren, .r_bracket, .r_brace, .semicolon }) return true;
     var depth: i32 = 0;
     var i = p.pos + 1;
     while (i < p.t.len) {
@@ -1880,7 +1935,7 @@ pub fn named_argument(p: *Parser) void {
     while (p.pos <= upto) _ = p.advance();
 }
 
-// 现在在 [ 上：是别的语言的数组字面量（这一层里有逗号，[N]T 里没有）时，配它的 ] 的下标
+// 现在在 [ 上：是别的语言的数组字面量（这一层里有逗号，[N]T 里没有；["dev"] 后面就收尾了，不是类型）时，配它的 ] 的下标
 pub fn list_in_brackets(p: *const Parser) ?usize {
     var depth: i32 = 0;
     var commas = false;
@@ -1889,7 +1944,10 @@ pub fn list_in_brackets(p: *const Parser) ?usize {
         const k = p.kind_at(i);
         if (k == .semicolon) return null;
         depth += bracket_delta(k);
-        if (depth == 0) return if (commas) i else null;
+        if (depth == 0) {
+            const closes = p.kind_at(i + 1) in .{ .comma, .r_paren, .r_bracket, .r_brace, .semicolon };
+            return if (commas or (closes and i > p.pos + 1)) i else null;
+        }
         if (depth == 1 and k == .comma) commas = true;
         i += 1;
     }

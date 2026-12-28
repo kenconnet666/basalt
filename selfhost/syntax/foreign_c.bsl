@@ -232,10 +232,10 @@ pub fn c_decl(p: *Parser, start: usize) ?*Node {
     return replaced(p, start, end, name_first, text);
 }
 
-// 从现在到第 end 个记号整个换成 text：报一条，跳过去
+// 从现在到第 end 个记号整个换成 text（空的只说、没有改法）：报一条，跳过去
 pub fn replaced(p: *Parser, start: usize, end: usize, said: []const u8, text: []const u8) *Node {
     const whole = p.cur_span().to(p.span_of(end));
-    p.error_with(whole, said, p.written(whole, text));
+    p.error_with(whole, said, if (text.len == 0) null else p.written(whole, text));
     p.go(end + 1);
     p.mend();
     p.silenced = false;

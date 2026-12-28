@@ -880,6 +880,15 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     if (!func.naked and ret.data != .void_ and !is_err(ret) and !void_err and reaches and !b.tail_said) { // 裸函数由汇编返回
         if (ret.data == .noreturn) {
             rep(b, "S014", end, $"a noreturn function must not reach its end");
+        } else if (tail_choice(func)) |last| { // 最后是个每支都给值的 switch、if（Rust 的 match）
+            rep(
+                b, "S014", .{ .begin = last.begin, .end = last.begin + #min(last.end - last.begin, 6) },
+                $"'{func.decl.name}' returns {tname(b, ret)}: the result is given with 'return' (a value on the last line isn't returned on its own)"
+            );
+            const text = n_text(b, last);
+            const closed = b.x.c.w.prog.units.items[b.at(last).unit].text[b.at(last).end..].trim_start()
+                .starts_with(";");
+            fix(b, "write 'return'", last, fmt.alloc_print(b.al(), $"return {text}{if (closed) "" else ";"}"));
         } else {
             rep(
                 b, "S014", end,
@@ -1732,6 +1741,30 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     return st(b, span, .{ .return_ = .{ .value = v } });
 }
 
+// 函数体最后一句是 switch 或者带 else 的 if、每一支都只是一个值（不是块、赋值、跳走）：它在哪；不是的给 null
+fn tail_choice(func: *hir.Function) ?ast.Span {
+    const body = func.decl.body ?? return null;
+    const sig = func.ty ?? return null;
+    if (sig.data.function.ret.data in .{ .void_, .noreturn }) return null;
+    if (body.data != .block or body.data.block.stmts.len == 0) return null;
+    const last = body.data.block.stmts[^1];
+    const plain: Fn(?*ast.Node) bool = |x| => x != null
+        and x.data not in .{ .block, .assign, .return_expr, .switch_expr, .if_expr };
+    switch (last.data) {
+        .switch_expr => |s| { for pr in s.prongs { if (!plain(pr.body)) return null; } },
+        .if_expr => |i| { if (!plain(i.then) or !plain(i.otherwise)) return null; },
+        else => return null
+    }
+    return last.span;
+}
+
+// 这个没用到的值是最后那句 switch 的一支：到末尾时一起说（要写 return），不一支支报
+fn in_tail_choice(b: *Body, span: ast.Span) bool {
+    const func = b.func ?? return false;
+    const last = tail_choice(func) ?? return false;
+    return last.begin <= span.begin and span.end <= last.end;
+}
+
 // 函数体最后一句是个没用到的值、类型和返回类型对得上（别的语言里最后一个值就是返回值）：说要写 return，带改法
 fn tail_value(b: *Body, e: *hir.Expr, span: ast.Span) bool {
     const func = b.func ?? return false;
@@ -1800,7 +1833,7 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
         .error_union => ignored_error(b, span, "the error of this call is ignored"),
         .void_, .noreturn, .error_ => {},
         else => {
-            if (tail_value(b, e, span)) {
+            if (tail_value(b, e, span) or in_tail_choice(b, span)) {
             } else if (e.data == .call) {
                 const callee = e.data.call.callee;
                 if (resource_type(e.ty)) {

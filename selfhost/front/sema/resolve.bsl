@@ -1294,7 +1294,11 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 }
             }
             if (spelling.std_path(x.c, x.c.at(n.span))) |path| {
-                report(x, "S001", call.callee.span, $"unknown name 'std': {path.how}");
+                const first = x.c.span_text(x.c.at(n.span));
+                report(
+                    x, "S001", call.callee.span,
+                    $"unknown name '{first[0 .. first.index_of(".") ?? first.len]}': {path.how}"
+                );
                 path.offer(x.c);
                 return x.error_t();
             }
@@ -1440,6 +1444,13 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         .error_union_type => |p| return error_union_of(x, resolve_type(x, p), p.span),
         .unary => |u| { // !T 当值（类型实参 co.Task(!T)）解析成逻辑非：在类型位置是可能出错的 T
             if (u.op == .bang) return error_union_of(x, resolve_type(x, u.operand), u.operand.span);
+            const refers = if (u.op == .amp and u.operand.data is .ident w) (if (w == "str") "[]const u8"
+                else fmt.alloc_print(x.al(), $"*const {w}")) else ""; // List(&str)：Rust 的引用
+            if (refers.len != 0) {
+                report(x, "S018", n.span, $"there are no references here: this type is written '{refers}'");
+                x.c.fix(fmt.alloc_print(x.al(), $"write '{refers}'"), x.c.at(n.span), refers);
+                return x.error_t();
+            }
             report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
@@ -1462,6 +1473,25 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             return x.error_t();
         },
     }
+}
+
+// Shape.circle{ .r = 2 }（Rust、Swift 里造变体的写法，现在在类型 Shape.circle 上）：带改法 Shape{ .circle = .{ .r = 2 } }
+fn variant_literal(x: Ctx, n: *ast.Node, f: ast.FieldExpr, payload: *Type) void {
+    const c = x.c;
+    const at = c.at(n.span);
+    const text = c.w.prog.units.items[at.unit].text;
+    var open = at.end as usize;
+    while (open < text.len and text[open] == ' ') open += 1;
+    if (payload.data != .struct_ or open >= text.len or text[open] != '{') return;
+    const close = spelling.closed_at(text, open + 1) ?? return;
+    const new = fmt.alloc_print(
+        x.al(), $"{c.span_text(c.at(f.base.span))}{{ .{f.name} = .{text[open .. close + 1]} }}"
+    );
+    c.fix(
+        "name the variant inside the braces",
+        .{ .unit = at.unit, .begin = at.begin, .end = (close + 1) as u32 },
+        new
+    );
 }
 
 // geo.Vec2：别的模块 pub 的类型；Pool(u8).Item：类型里的类型；builtin.Src
@@ -1515,6 +1545,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
                 x, "S018", n.span,
                 $"'{name}' is a variant of {x.name(bt)}, not a type: a value of it is written '{x.name(bt)}{{ .{name} = … }}' (or '.{{ .{name} = … }}' where the type is known)"
             );
+            variant_literal(x, n, f, bt.data.union_.variants.items[bt.data.union_.variant_index(name).!].payload);
         } else if (!is_error(bt)) report(x, "S018", n.span, $"'{x.name(bt)}' has no type named '{name}'");
         code_index.index_guessed_type(x.c, x.c.at(f.name_span), bt, name);
         return x.error_t();
@@ -1582,6 +1613,14 @@ const Alternatives = struct {
 fn choice_type(x: Ctx, n: *ast.Node) *Type {
     var parts = Alternatives{};
     defer parts.values.deinit(x.al());
+    const op = n.data.binary;
+    if (op.rhs.data == .undefined_lit) { // User | undefined（TypeScript）
+        const t = resolve_type(x, op.lhs);
+        const new = fmt.alloc_print(x.al(), $"?{x.c.span_text(x.c.at(op.lhs.span))}");
+        report(x, "S018", n.span, $"a value that may be missing has the type '{new}' ('null' when there is none)");
+        x.c.fix(fmt.alloc_print(x.al(), $"write '{new}'"), x.c.at(n.span), new);
+        return if (is_error(t)) t else x.tt().optional(t);
+    }
     if (!parts.collect(x, n)) return x.error_t();
     // 只有一种值加 null 的就是 ?T，不另造一个类型
     return if (parts.nullable and parts.values.items.len == 1) x.tt().optional(parts.values.items[0])
@@ -1876,17 +1915,25 @@ fn takes_types(a: mem.Allocator, v: *const ast.VarDecl) []const u8 {
     );
 }
 
-// PriorityQueue(Job, less).init(a)（Zig、C++ 把比较写在类型里）：比较是给 init 的，PriorityQueue(Job).init(less)
+// PriorityQueue(Job, less).init(a)、PriorityQueue(Job, void, less).init(a, {})（C++、Zig 把比较写在类型里）：
+// 比较是给 init 的，PriorityQueue(Job).init(less)；字段的类型只去掉多的
 fn order_to_init(x: Ctx, args: []*ast.Node) void {
     const c = x.c;
     const text = c.w.prog.units.items[c.unit].text;
     const first = args[0].span;
-    const less = text[args[1].span.begin as usize .. args[1].span.end as usize];
-    const rest = text[args[1].span.end as usize ..];
-    const tail = rest.strip_prefix(").init(") ?? return;
+    const order = args[args.len - 1].span;
+    const less = text[order.begin as usize .. order.end as usize];
+    const rest = text[order.end as usize ..];
+    const tail = rest.strip_prefix(").init(") ?? {
+        c.fix(
+            "leave the comparison to init: 'PriorityQueue(T).init(less)'",
+            .{ .unit = c.unit, .begin = first.end, .end = order.end }, ""
+        );
+        return;
+    };
     const close = tail.index_of(")") ?? return;
     if (tail[0..close].contains("(") or less.contains("\n")) return;
-    const end = args[1].span.end + (").init(".len + close + 1) as u32;
+    const end = order.end + (").init(".len + close + 1) as u32;
     const new = fmt.alloc_print(c.al(), $").init({less})");
     c.fix(
         fmt.alloc_print(c.al(), $"give the comparison to init: '{new[1..]}'"),
@@ -1899,7 +1946,7 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     const v = s.decl.!.data.var_decl;
     if (args.len > v.params.len) {
         report(x, "S010", at, $"{takes_types(x.al(), v)}, got {args.len}");
-        if (v.name == "PriorityQueue" and args.len == 2) order_to_init(x, args);
+        if (v.name == "PriorityQueue" and args.len in [2..3]) order_to_init(x, args);
         const unit = x.c.w.mods[s.owner].unit;
         if (reflect.doc_at(x, unit, v.name_span.begin)) |says|
             x.c.note(x.c.at_unit(unit, v.name_span), fmt.alloc_print(x.al(), $"'{v.name}': {says.headline()}"));

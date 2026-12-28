@@ -536,6 +536,11 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     }
     if (fn_of_type(b, name, true)) |f| return fn_value_of(b, f, name, n.span, expected);
     if (b.tt().builtin(name)) |t| return type_value(b, t, n.span); // i32 当值
+    if (spelling.std_path(b.x.c, b.at(n.span))) |path| {
+        rep(b, "S001", n.span, $"unknown name '{name}': {path.how}");
+        path.offer(b.x.c);
+        return error_expr(b, n.span);
+    }
     if (spelling.missing_import(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
     if (expected) |want| { // const c: Color = red;：这里要的是个枚举、它有这个成员——差的是前面的点
         const et = if (want.data == .optional) want.data.optional else want;
@@ -565,11 +570,6 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         }
     }
     if (through_receiver(b, n, name)) return error_expr(b, n.span);
-    if (spelling.std_path(b.x.c, b.at(n.span))) |path| {
-        rep(b, "S001", n.span, $"unknown name '{name}': {path.how}");
-        path.offer(b.x.c);
-        return error_expr(b, n.span);
-    }
     if (spelling.name_elsewhere(name)) |how| {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
         return error_expr(b, n.span);
@@ -652,6 +652,15 @@ pub fn type_member_value(
                 fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), span, own);
             return error_expr(b, span);
         }
+    }
+    if (t.data == .vector and name in .{ "zero", "ZERO", "Zero", "one", "ONE", "One" }) { // Vec3.zero
+        const whole = n_text(b, span);
+        const own_type = whole[0 .. whole.last_index_of(".") ?? whole.len];
+        const own = if (name[0] in .{ 'z', 'Z' }) fmt.alloc_print(b.al(), $"#zero({own_type})")
+            else fmt.alloc_print(b.al(), $"#splat({own_type}, 1)");
+        rep(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}': it's written '{own}'");
+        fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), span, own);
+        return error_expr(b, span);
     }
     spelling.no_member(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}'", t, name, true);
     if (is_placeholder_type(t)) index_guessed_member(b, name_span, t, name, .field); // Ops.dialect、Q.Row 当值：类型参数的成员
@@ -3470,6 +3479,12 @@ pub fn usize_index(b: *Body, n: *ast.Node) *hir.Expr {
             fix(b, "convert it with 'as usize'", .{ .begin = n.span.end, .end = n.span.end }, " as usize")
         else if (n.data == .binary)
             b.x.c.guess("convert it with 'as usize'", b.at(n.span), fmt.alloc_print(b.al(), $"({text}) as usize"));
+        return error_expr(b, n.span);
+    }
+    if (e.ty.data == .enum_ and !e.ty.data.enum_.flags) { // exits[Dir.north]：拿枚举当下标
+        const text = b.x.c.span_text(b.at(n.span));
+        rep(b, "S002", n.span, $"an index is a number: a member's is '{text} as usize'");
+        fix(b, "write 'as usize'", .{ .begin = n.span.end, .end = n.span.end }, " as usize");
         return error_expr(b, n.span);
     }
     return coerce(b, e, b.tt().usize_t());

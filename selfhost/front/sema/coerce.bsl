@@ -124,6 +124,13 @@ fn random_of(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
 
 // s.find('=')：find 收编好的正则，一个字节在哪是 index_of_byte
 fn find_byte_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (e.ty == b.tt().u8_t() and types.is_string(to)) { // row.index_of(c)，c 是一个字节
+        const before = b.x.c.w.prog.units.items[e.span.unit].text[0 .. e.span.begin as usize];
+        const end = e.span.begin - 1;
+        if (before.ends_with(".index_of("))
+            b.x.c.fix("change to 'index_of_byte'", .{ .unit = e.span.unit, .begin = end, .end }, "_byte");
+        return;
+    }
     if (e.ty.data != .untyped_int or to.data != .pointer or !tname(b, to.data.pointer.elem).ends_with("Regex")) return;
     const text = b.x.c.w.prog.units.items[e.span.unit].text[0 .. e.span.begin as usize];
     if (!text.ends_with(".find(")) return;
@@ -312,7 +319,12 @@ fn address_fix(b: *Body, e: *hir.Expr, to: *Type) void {
         else return)
         else if (to.data is .pointer p) (if (!p.many and p.elem == e.ty) !p.is_const else return)
         else return;
-    if (!is_place(e) or b.x.c.span_text(e.span).len == 0) return;
+    const shown = b.x.c.span_text(e.span);
+    if (to.data == .slice and !writes and (shown.starts_with("[_]") or shown.starts_with(".{"))) { // seq.items([_]i32{ 1, 2 })
+        const at = Span{ .unit = e.span.unit, .begin = e.span.begin, .end = e.span.begin };
+        return b.x.c.fix("write '&' in front", at, "&");
+    }
+    if (!is_place(e) or shown.len == 0) return;
     const p = addr_of(b, e, .{ .begin = e.span.begin, .end = e.span.end });
     if (p.ty.data != .pointer or (writes and p.ty.data.pointer.is_const)) return;
     const at = Span{ .unit = e.span.unit, .begin = e.span.begin, .end = e.span.begin };

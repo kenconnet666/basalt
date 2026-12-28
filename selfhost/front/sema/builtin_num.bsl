@@ -1,5 +1,6 @@
 // 整数、浮点、目标的 CPU 的内建（syntax.md 第 11 节；总表在 builtins.bsl）
 
+import std.core.fmt;
 import std.core.mem;
 import basalt.syntax.ast;
 import .hir;
@@ -17,6 +18,16 @@ pub fn on_arith(site: *const Site) *hir.Expr {
     const floats = name == "min" or name == "max";
     if (floats and args.len != 2) { // #max(x, y, z) 是 #max(#max(x, y), z)
         if (args.len < 2) {
+            const t = if (args.len == 1) as_type_name(b.ctx(), args[0]) else null;
+            if (t != null and (t.is_int() or t.is_float())) { // #max(u32)：这个类型装得下的最大的数
+                const new = fmt.alloc_print(b.al(), $"num.{name}_of({tname(b, t)})");
+                rep(
+                    b, "S010", s,
+                    $"'#{name}' picks among values; the {if (name == "max") "largest" else "smallest"} {tname(b, t)} is '{new}' (import std.core.math.num)"
+                );
+                fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), s, new);
+                return error_expr(b, s);
+            }
             rep(b, "S010", s, $"'#{name}' takes two values or more, got {args.len}");
             return error_expr(b, s);
         }

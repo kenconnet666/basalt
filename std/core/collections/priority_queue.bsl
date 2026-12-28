@@ -56,6 +56,7 @@ pub const PriorityQueue(T: type) = struct {
 
     // 拿出最前面的；空的是 null
     @discardable
+    @also_called("remove_or_null", "remove_min", "remove_max", "dequeue", "poll", "delete_min", "extract_min")
     pub fn pop(self: *Self) ?T {
         const n = self.items.len;
         if (n == 0) return null;
