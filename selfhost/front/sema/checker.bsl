@@ -148,8 +148,18 @@ pub const Said = struct {
     diag: *const Diag,
     more: RawList(Span) = .{},
 
-    /// 附在后面的那句：the same on lines 161, 168 and 9 more（lines 是 more 各在第几行，按先后）
-    pub fn also(a: mem.Allocator, lines: []const usize) []const u8 {
+    /// 附在后面的那句：the same on lines 161, 168 and 9 more。each 是 more 各在第几行：查的先后不是行的先后，一行上还会有好几处，
+    /// 排好、去掉重的再说
+    pub fn also(a: mem.Allocator, each: []const usize) []const u8 {
+        const sorted = mem.dupe(a, usize, each);
+        sorted.sort();
+        var n: usize = 0;
+        for l in sorted {
+            if (n > 0 and sorted[n - 1] == l) continue;
+            sorted[n] = l;
+            n += 1;
+        }
+        const lines = sorted[0..n];
         const shown = lines[0..#min(lines.len, 8)];
         @allow(.deinit) // 在区里
         var out: RawList(u8) = .{};

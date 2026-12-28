@@ -764,6 +764,24 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first0: usize, args0:
     return fmt.alloc_print(b.al(), $": its parameters are ({names}){where}");
 }
 
+// 实参多给了：同一个模块里有没有名字接着往下写、正好收这么多个的（s.index_of(x, from) → index_of_from）。没有是空的
+fn longer_one(b: *Body, func: *const hir.Function, first: usize, got: usize) []const u8 {
+    if (func.unit as usize >= b.x.c.w.mods.len) return "";
+    const m = &b.x.c.w.mods[func.unit];
+    for tail in [_][]const u8{ "_from", "_at", "_after", "_with", "_in", "_n" } {
+        const name = fmt.alloc_print(b.al(), $"{func.decl.name}{tail}");
+        const s = exports(m, name) ?? continue;
+        const d = s.decl ?? continue;
+        if (s.kind != .fn_ or d.data != .fn_decl) continue;
+        const ps = d.data.fn_decl.params;
+        if (ps.len != got + first) continue;
+        var names: []const u8 = "";
+        for p in ps[first..] { names = if (names.len == 0) p.name else fmt.alloc_print(b.al(), $"{names}, {p.name}"); }
+        return fmt.alloc_print(b.al(), $"; '{name}' takes ({names})");
+    }
+    return "";
+}
+
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
 fn call_fn(
     b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize
@@ -791,7 +809,7 @@ fn call_fn(
             else how_many(b, func.decl.params, first);
         rep(
             b, "S010", n.span,
-            $"'{types.brief(b.al(), func.display)}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args)}"
+            $"'{types.brief(b.al(), func.display)}' takes {range}, got {args.len}{param_names(b, func.decl.params, func.unit, first, args)}{if (args.len > want) longer_one(b, func, first, args.len) else ""}"
         );
         doc_note(b, func.decl, func.unit);
         offer_allocator(b, n, func, args, first, want);

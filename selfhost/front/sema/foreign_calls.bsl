@@ -83,6 +83,15 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             $"{tname(b, base.ty)} has no method '{f.name}': {spelling.not_method(b.x.c, n, &f, &it)}"
         );
         spelling.offer_function(b.x.c, n, &f, &it, c.args.len);
+    } else if (c.args.len == 1 and tname(b, t) == "List(u8)" and is_piece(c.args[0])
+            and f.name in .{
+                "append", "add", "push_str", "write", "write_str", "concat", "write_string", "AppendString"
+            }) {
+        // 往一段文本后面接一截：照名字猜成 push 的话，push 只收一个字节
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method '{f.name}': a piece of text goes on the end with 'append_slice(s)', values with 'print($\"…\")', one byte with 'push(c)'"
+        );
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
         if (like.len != 0 or !on_items(b, t, f, c.args, false))
@@ -90,6 +99,15 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
                 b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", t, f.name, false
             );
     }
+}
+
+// 写出来的一段文本：字面量、插值，或者拿加号接起来的
+fn is_piece(n: *const ast.Node) bool {
+    return switch (n.data) {
+        .string_lit, .istring => true,
+        .binary => |x| is_piece(x.lhs) or is_piece(x.rhs),
+        else => false
+    };
 }
 
 // 点前面的是个没有参数的函数（testing.allocator.free(x)、self.name.len()）：要的是它的结果，先调它

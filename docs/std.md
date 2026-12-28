@@ -231,6 +231,7 @@ for (;;) {
 | `Barrier` | 可重复用的屏障：N 个线程都到了再一起走，每一轮返回轮次号 |
 | `Latch` | 一次性的倒数：数到 0 放行，之后一直放行 |
 | `WaitGroup` | 等一组事做完（`add` / `done` / `wait`，同 Go） |
+| `Channel(T)`（在 `std.thread`：`thread.Channel`） | 线程之间交东西的有界队列（同 Go 的 chan）：`send` 满了等，`recv` 空了等、关了而且取完了是 `null`，`close` 以后放不进去是 `error.closed`；不等的 `try_send` / `try_recv`，限时的 `recv_timeout`。不许睡的地方用下面无锁的 |
 | `Once`、`Lazy(T)` | 只做一次的初始化、第一次用时才算的值；初始化里 panic 了，别的在等的线程也 panic（不留半初始化的值） |
 
 #### 2.2.4 带数据的锁

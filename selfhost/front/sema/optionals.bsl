@@ -222,11 +222,19 @@ pub fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir
                 fix(b, "drop the 'try' (this can't fail)", .{ .begin = n.span.begin, .end = value.span.begin }, "");
                 return v;
             }
-            if (!is_err(v.ty))
+            if (!is_err(v.ty)) {
                 rep(
                     b, "S002", n.span,
-                    $"'try' passes the error to the caller, but '{f.display}' can't return one; handle it with 'catch'"
+                    $"'try' passes the error to the caller, but '{f.display}' can't return one: handle it with 'catch', or write its result as '!{tname(b, ret)}'"
                 );
+                // 写了结果类型的：在它前面加个叹号。调它的地方跟着要处理错误，所以只当猜测
+                if (f.decl.ret) |r| if (f.unit == b.x.c.unit)
+                    b.x.c.guess(
+                        "let it return the error",
+                        .{ .unit = f.unit, .begin = r.span.begin, .end = r.span.begin },
+                        "!"
+                    );
+            }
             return error_expr(b, n.span);
         }
     }

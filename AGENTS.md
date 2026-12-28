@@ -38,7 +38,7 @@ clang / LLVM 在进程里跑（验证过，做法和数字在 [docs/daemon.md](d
   C 头文件导入（`compiler/cimport.c`）、守护进程、LSP、MCP、标准库、测试用例都能拷过来按新语法改；它的 `docs/` 是旧路线的完整设计
   （README 总览、types、concurrency、ui-syntax、styles、props、orm、validation、stdlib、lessons），`docs/compiler.md` 是工程约定和量过的数字，`spec/` 是旧的条款；
 - C++ 版的引擎和编辑器：`C:\code\basalt-cpp`（标签 `cpp-final`，工作树在 `C:\code\basalt-cpp-worktrees`）——新语言要支撑的就是它；
-- Zig 版 zig-world：`C:\code\zig-world`；再往前是 Rust 的 world_engine、C# 的 WorldEngine、TS 的 stride-ts；
+- Zig 版 zig-world：`C:\code\zig-world`；再往前是 Rust 的 world_engine（2026-12-27 用户清磁盘时删了）、C# 的 WorldEngine、TS 的 stride-ts；
 - 用户自己的 TS 项目（写法和习惯的参考）：`C:\Users\lionheart\IdeaProjects\vue-tsx-pro`（组件库、TSX 符文）、`C:\Users\lionheart\IdeaProjects\easy-query-ts`（ORM）。
 
 项目约定（用户另有指示时以新指示为准）：

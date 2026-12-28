@@ -143,6 +143,14 @@ const types_elsewhere = [_]TypeElsewhere{
         .how = "a pointer is written '*T'; what it points to is allocated and freed by hand ('mem.create(a, T)', 'mem.destroy(a, p)')"
     },
     .{
+        .names = &.{ "Thread", "JoinHandle", "pthread_t", "jthread" },
+        .how = "a thread is started with 'thread.spawn(a, .{}, f, .{ args })' (import std.thread); what comes back is a 'thread.Thread(R)', R being what f returns"
+    },
+    .{
+        .names = &.{ "chan", "mpsc", "Sender", "Receiver", "SyncSender", "BlockingQueue", "ArrayBlockingQueue" },
+        .how = "threads hand values to each other through a 'thread.Channel(T)' (import std.thread): 'send', 'recv' (null when it's closed and empty), 'close'"
+    },
+    .{
         .names = &.{ "Result", "Expected" },
         .how = "a result that may be an error is written '!T' (the function returns the error: 'return error.name;')"
     },
@@ -793,6 +801,8 @@ const std_names = [_][2][]const u8{
     .{ "Set", "std.core.collections" }, .{ "Deque", "std.core.collections" },
     .{ "PriorityQueue", "std.core.collections" }, .{ "BitSet", "std.core.collections" },
     .{ "SmallList", "std.core.collections" }, .{ "ArrayHashMap", "std.core.collections" },
+    .{ "Channel", "std.thread" }, .{ "Mutex", "std.thread.sync" }, .{ "RwLock", "std.thread.sync" },
+    .{ "Condition", "std.thread.sync" }, .{ "Semaphore", "std.thread.sync" }, .{ "WaitGroup", "std.thread.sync" },
     .{ "c_int", "std.core.c" }, .{ "c_uint", "std.core.c" }, .{ "c_long", "std.core.c" }, .{ "c_ulong", "std.core.c" },
     .{ "c_char", "std.core.c" }, .{ "c_short", "std.core.c" }, .{ "c_ushort", "std.core.c" },
     .{ "c_longlong", "std.core.c" }, .{ "c_ulonglong", "std.core.c" },
