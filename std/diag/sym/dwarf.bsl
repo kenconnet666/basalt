@@ -187,6 +187,7 @@ const tag_inlined_subroutine: u64 = 0x1d;
 const tag_subprogram: u64 = 0x2e;
 
 const at_name: u64 = 0x03;
+const at_decl_line: u64 = 0x3b;
 const at_location: u64 = 0x02;
 const at_frame_base: u64 = 0x40;
 const at_byte_size: u64 = 0x0b;
@@ -264,6 +265,7 @@ const Die = struct {
     children: bool = false,
     name: []const u8 = "",
     linkage: []const u8 = "",
+    decl_line: u32 = 0,
     low_pc: u64 = 0,
     has_low: bool = false,
     high_pc: u64 = 0,
@@ -456,6 +458,7 @@ pub const Dwarf = struct {
             if (cur.bad) return d;
             switch (at.name) {
                 at_name => d.name = v.str,
+                at_decl_line => d.decl_line = v.num as u32,
                 at_linkage_name, at_mips_linkage_name => d.linkage = v.str,
                 at_low_pc => {
                     d.low_pc = addr_value(u, self.s, v);
@@ -523,6 +526,15 @@ pub const Dwarf = struct {
         const od = self.read_die(ou, &c);
         _ = u;
         return self.name_of(ou, od, depth + 1);
+    }
+
+    // 声明在第几行：内联的那份自己没写，跟着原型找
+    fn declared(self: *const Dwarf, d: Die, depth: u32) u32 {
+        if (d.decl_line != 0 or depth >= 4) return d.decl_line;
+        const o = d.origin ?? return 0;
+        const ou = self.unit_of(o) ?? return 0;
+        var c = Cursor{ .order = self.s.order, .b = self.s.info, .at = o };
+        return self.declared(self.read_die(ou, &c), depth + 1);
     }
 
     fn lookup_unit(self: *const Dwarf, out: mem.Allocator, u: *const Unit, addr: u64, frames: *RawList(Frame)) !bool {
@@ -604,6 +616,7 @@ pub const Dwarf = struct {
                 .line = loc_line,
                 .site = if (m.die.tag == tag_inlined_subroutine) m.die.off else 0,
                 .inlined = m.die.tag == tag_inlined_subroutine,
+                .declared = if (m.die.tag == tag_inlined_subroutine) self.declared(m.die, 0) else 0,
             });
             if (m.die.tag == tag_inlined_subroutine) {
                 loc_file = if (lh != null) (lh.path(out, u, m.die.call_file)) else "";

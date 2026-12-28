@@ -347,7 +347,7 @@ pub const Pdb = struct {
             frames.push(out, .{
                 .func = mem.dupe(out, u8, name),
                 .file = try self.source_name(out, tables.sums, pos.file),
-                .line = pos.line, .inlined = true, .site,
+                .line = pos.line, .inlined = true, .site, .declared = initial.line
             });
             stop = close;
         }
@@ -1338,6 +1338,11 @@ fn simple_type(ti: u32) Pdb.TypeInfo {
         0x22, 0x75 => .{ .name = "u32", .size = 4, .kind = .unsigned },
         0x13, 0x76 => .{ .name = "i64", .size = 8, .kind = .signed },
         0x23, 0x77 => .{ .name = "u64", .size = 8, .kind = .unsigned },
+        0x14, 0x78 => .{ .name = "i128", .size = 16, .kind = .signed },
+        0x24, 0x79 => .{ .name = "u128", .size = 16, .kind = .unsigned },
+        0x46 => .{ .name = "f16", .size = 2, .kind = .float },
+        0x42 => .{ .name = "f80", .size = 10, .kind = .float },
+        0x43 => .{ .name = "f128", .size = 16, .kind = .float },
         0x40 => .{ .name = "f32", .size = 4, .kind = .float },
         0x41 => .{ .name = "f64", .size = 8, .kind = .float },
         0x30 => .{ .name = "bool", .size = 1, .kind = .boolean },

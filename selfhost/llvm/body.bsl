@@ -100,6 +100,14 @@ const Body = struct {
         const e = self.e;
         const from = e.live.items.len;
         if (!keep) e.nested += 1;
+        if (blk.inlined != null and e.dbg != null and !e.opts.optimized) {
+            // 贴进来的函数前面留一条记在调用那一行、算在调用者里的指令：断点、步过先落在这儿。没有它，那一行的头一条就在函数里面了，
+            // LLDB 显示的是被调的那层、看不到自己的变量
+            debug.at(e, blk.call_site);
+            const next = e.new_block("call");
+            e.br(next);
+            e.at_end(next);
+        }
         const saved = debug.enter_block(e, blk, blk == e.cur.!.body.!);
         self.push_scope();
         const items = blk.stmts.items;
@@ -226,8 +234,8 @@ const Body = struct {
                 }
                 self.block(blk, false);
             },
-            .if_ => |x| self.if_stmt(x),
-            .while_ => |w| self.while_stmt(w),
+            .if_ => |x| self.if_stmt(s.span, x),
+            .while_ => |w| self.while_stmt(s.span, w),
             .break_ => |x| self.jump(x.target, true),
             .continue_ => |w| self.jump(w, false),
             .return_ => |r| self.return_stmt(r),
@@ -248,7 +256,7 @@ const Body = struct {
         }
     }
 
-    fn if_stmt(self: *Body, x: hir.If) void {
+    fn if_stmt(self: *Body, span: Span, x: hir.If) void {
         const e = self.e;
         // 编译期折叠的 switch 在 HIR 里只留选中的体，包在 if (true) 里：只生成那一支（别的平台的分支不生成、不成链接的依赖）
         if (x.cond.data == .bool_) {
@@ -271,17 +279,35 @@ const Body = struct {
             self.go(end);
         }
         e.at_end(end);
-        debug.artificial(e);
+        debug.merged(e, debug.closing(span));
     }
 
-    fn while_stmt(self: *Body, w: *hir.While) void {
+    // 只跑一次、能从中间跳到后面的一段（贴进来的函数的体，return 是跳出）：接着写，不另起块、不多跳——
+    // 函数中间的跳转记在调用那一行上的话，单步到那里会以为已经从函数里出来了
+    fn once(self: *Body, span: Span, w: *hir.While) void {
+        const e = self.e;
+        const end = e.new_block("block.end");
+        self.loops.push(e.a, .{ .w, .brk = end, .cont = end, .depth = self.scopes.items.len });
+        if (w.body) |b| {
+            coverage.count_at(e, b, b.span);
+            self.scoped(b);
+        }
+        self.go(end);
+        self.loops.pop();
+        e.at_end(end);
+        debug.merged(e, span);
+    }
+
+    // span：整个循环（回到开头的跳转记在它的头那一行）
+    fn while_stmt(self: *Body, span: Span, w: *hir.While) void {
+        if (w.once) return self.once(span, w);
         const e = self.e;
         // @float_mode 写在循环上：只管这个循环里的浮点运算（出来以后照函数的）
         const outer_fast = e.fast;
         defer e.fast = outer_fast;
         if (w.float_mode != 0) e.fast = w.float_mode == 1;
         const md = loop_md(e, w);
-        const head = e.new_block(if (w.once) "block" else "while.cond");
+        const head = e.new_block("while.cond");
         const body = e.new_block("while.body");
         const cont = if (w.cont != null) e.new_block("while.cont") else head;
         const end = e.new_block("while.end");
@@ -291,14 +317,15 @@ const Body = struct {
             _ = self.cond_br(self.value(cx).a.!, body, end, cx);
         } else e.br(body);
         e.at_end(body);
-        self.loops.push(e.a, .{ .w, .brk = end, .cont = if (w.once) end else cont, .depth = self.scopes.items.len });
+        self.loops.push(e.a, .{ .w, .brk = end, .cont, .depth = self.scopes.items.len });
         if (w.body) |b| {
             coverage.count_at(e, b, b.span);
             self.scoped(b);
         }
         if (self.open()) {
-            const back = e.api.build_br(e.b, if (w.once) end else cont);
-            if (md != null and w.cont == null and !w.once) set_loop(e, back, md); // 回到开头的那条边
+            debug.at(e, span); // 体的最后是个 if、switch 时，它们合流以后没有行号，Windows 上会算成某一支里的
+            const back = e.api.build_br(e.b, cont);
+            if (md != null and w.cont == null) set_loop(e, back, md); // 回到开头的那条边
         } else self.go(end);
         if (w.cont) |cs| {
             e.at_end(cont);
@@ -311,7 +338,7 @@ const Body = struct {
         }
         self.loops.pop();
         e.at_end(end);
-        debug.artificial(e);
+        debug.merged(e, debug.closing(span));
     }
 
     fn jump(self: *Body, target: *hir.While, is_break: bool) void {
@@ -449,7 +476,7 @@ const Body = struct {
             self.go(end);
         } else missing_case(e, span);
         e.at_end(end);
-        debug.artificial(e);
+        debug.merged(e, debug.closing(span));
     }
 
     // ------------------------------------------------------------ 表达式

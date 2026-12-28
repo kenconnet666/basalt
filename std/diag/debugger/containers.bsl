@@ -1,12 +1,14 @@
 //*
-std 的容器在调试器里照装着的东西显示（format_value 在最外面一层问这里）。
+std 的容器、时间在调试器里照装着的东西、给人看的样子显示（format_value 问这里）。
 按类型的全名认（同 runtime/basalt_lldb.py 给 LLDB 的格式化器）：List / RawList 显示成里面装着的（items 那个切片的样子），
-Deque 从头到尾按顺序列，HashMap 显示成 len=3 { 键: 值, … }，Set 显示成 len=3 { 键, … }（头 4 个）。只在最外面一层（一个变量、p 出来的值）这样显示：
-展开、取字段（p m.count）看到的还是它自己的字段。认不出、读不到是 null（照普通结构体显示）
+Deque 从头到尾按顺序列，HashMap 显示成 len=3 { 键: 值, … }，Set 显示成 len=3 { 键, … }（头 4 个）；Atomic 是里面的值，
+Duration、DateTime、Date 是打印出来的样子。指针指着的、结构体的字段里的也这样；展开、取字段（p m.count）看到的还是它自己的字段。
+认不出、读不到是 null（照普通结构体显示）
 *//
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.time;
 import std.core.collections.{List};
 import ..sym.frame.{TypeInfo, Field};
 
@@ -15,9 +17,21 @@ fn field_named(fs: []const Field, name: []const u8) ?Field {
     return null;
 }
 
-pub fn container_text(
-    d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field, b: []const u8
+pub fn std_text(
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field, b: []const u8, depth: u32
 ) ?[]const u8 {
+    if (!ti.name.starts_with("std.core.")) return null;
+    if (ti.name.starts_with("std.core.atomic.Atomic(")) {
+        const raw = field_named(fs, "raw") ?? return null;
+        const rt = os_type_info(symbols, out, raw.type_index) catch return null;
+        return format_value(d, symbols, out, rt, raw.type_index, part(b, raw, rt), depth);
+    }
+    if (ti.name.starts_with("std.core.time.")) return switch (ti.name["std.core.time.".len..]) {
+        "Duration" => printed(time.Duration, out, b),
+        "DateTime" => printed(time.DateTime, out, b),
+        "Date" => printed(time.Date, out, b),
+        else => null
+    };
     if (!ti.name.starts_with(home)) return null;
     const name = ti.name[home.len..];
     if (name.starts_with("list.List(") or name.starts_with("list.RawList(")) {
@@ -26,7 +40,9 @@ pub fn container_text(
         const bytes = part(b, items, it);
         if (bytes.len != 16) return null;
         if (le_u64(bytes[8..16]) == 0) return "len=0";
-        return format_slice(d, symbols, out, it, os_fields(symbols, out, items.type_index) catch return null, bytes, 0);
+        return format_slice(
+            d, symbols, out, it, os_fields(symbols, out, items.type_index) catch return null, bytes, depth
+        );
     }
     if (name.starts_with("deque.Deque(")) return deque_text(d, symbols, out, fs, b);
     if (name.starts_with("hash_map.HashMap(")) return map_text(d, symbols, out, fs, b, false);
@@ -36,6 +52,14 @@ pub fn container_text(
         return map_text(d, symbols, out, os_fields(symbols, out, m.type_index) catch return null, part(b, m, mt), true);
     }
     return null;
+}
+
+// 字节就是这个类型的一个值（调试器和程序是同一份标准库、同一种架构时排法一样；大小对不上的不认）：照它自己的 format 写
+fn printed(T: type, out: mem.Allocator, b: []const u8) ?[]const u8 {
+    if (b.len != #size_of(T)) return null;
+    var v: T = undefined;
+    mem.copy((&v as *anyopaque as [*]u8)[0..b.len], b);
+    return fmt.alloc_print(out, $"{v}");
 }
 
 // Deque：从头到尾按顺序（不是缓冲区里的样子）。容量是 2 的幂，下标按位与回绕（deque.bsl）

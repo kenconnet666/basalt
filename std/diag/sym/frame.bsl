@@ -9,6 +9,7 @@ pub const Frame = struct {
     line: u32 = 0, // 0 = 没有行号
     site: usize = 0, // 内联调用在调试记录中的偏移。0 表示包含它的实体函数。
     inlined: bool = false, // 这一层是内联进去的函数（它的位置在 file:line，它的调用者在下一帧）
+    declared: u32 = 0 // 内联的：这个函数声明在第几行（还在那一行的是在放参数）；0 是不知道
 };
 
 // 编译器造的转接函数（给 C 的入口、*fn 的转接，selfhost/llvm/cabi.bsl 的 c_thunk）没有对应的源码：和它转接的函数在一起时去掉这一层，

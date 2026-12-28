@@ -114,19 +114,52 @@ def inline_source(basalt):
     check('内联初始化完成才显示接收变量', after, r'inline_stack\.bsl:20.*local result: u32 = 19.*exited with code 0')
 
 
+def doors(basalt):
+    """停在内联函数的门口：算在调用那一行，条件里的名字按那一层认；步过、步入、步出各走各的。"""
+    exe = build(basalt, 'tests/debug/doors.bsl')
+
+    def walk(*commands):
+        out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                      input='\n'.join(commands) + '\nq\n', encoding='utf-8', errors='replace', timeout=60)
+        return out, [(m[1].split('.')[-1], int(m[2])) for m in re.finditer(r'(\S+) \S*doors\.bsl:(\d+)$', out, re.M)]
+
+    # 21 行是分支的头，落在 22 行；那里的头一条指令已经在 twice 里面
+    out, at = walk('b doors.bsl:21 if sum == 1', 'c', 'n', 'n', 'n')
+    check('断点落在内联调用的门口，说的是调用那一行', out, r'breakpoint 1 at 0x\w+ doors\.bsl:22 \(doors\.main\)')
+    check('停在调用那一行，条件按那一层认；步过跨过内联的调用', repr(at[:3]), r"\[\('main', 22\), \('main', 23\), \('main', ")
+    out, at = walk('b doors.bsl:22', 'c', 'i', 'locals', 'f', 'n')
+    check('步入进门，参数已经放好；步出回到调用那一行', repr(at), r"\[\('main', 22\), \('twice', 8\), \('main', 22\), \('main', 23\)\]")
+    check('进门以后形参读得对', out, r'param n: u32 = 2\b')
+    out, at = walk('b doors.show', 'c', 'bt', 'f')
+    check('函数断点停在函数自己的那一行，不是它头一句里内联的', out, r'breakpoint 1, doors\.show \S*doors\.bsl:14\s.*#0 doors\.show')
+    out, at = walk('b doors.bsl:28', 'c', 'n')
+    check('步过贴进来的打印', repr(at), r"\[\('main', 28\), \('main', 29\)\]")
+
+
+def lines(basalt):
+    """逐行步过：走到哪一行就是哪一行，没执行过的那一支不出现。合流处 Windows 停在 }，Linux 不停。"""
+    exe = build(basalt, 'tests/debug/lines.bsl')
+    out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                  input='b lines.bsl:5\nc\n' + 'n\n' * 26 + 'q\n', encoding='utf-8', errors='replace', timeout=60)
+    seen = [int(x) for x in re.findall(r'lines\.bsl:(\d+)$', out, re.M)]
+    ends = (11, 20, 25)  # }
+    check('逐行步过不显示没执行过的行', repr([x for x in seen if x not in ends]),
+          re.escape('5, 6, 7, 9, 6, 7, 8, 6, 7, 9, 6, 13, 14, 15, 13, 14, 17, 13, 22, 23, 27'))
+
+
 def release_source(basalt):
     """release 档：断点落在源码行上，内联进去的每层都展开，没有值了的变量说明白。"""
     out = subprocess.check_output([basalt, 'debug', '--batch', '--release', '--out-dir=' + OUT, 'tests/debug/release.bsl'], cwd=ROOT, text=True,
-                                  input='b show\nc\nlocals\nbt\nframe 1\nlocals\nframe 2\nlocals\nq\n',  # show 在第 1 或第 2 层（看 println 里内联了几层）
+                                  input='b show\nc\nlocals\nbt\nq\n',  # 停在 show 自己那一层：println 内联进来的几层还没进去
                                   encoding='utf-8', errors='replace', timeout=90)
     check('release 档的断点、内联层', out,
-          r'#\d+ release\.show [^\n]*release\.bsl:6\b[^\n]*\n#\d+ release\.twice [^\n]*release\.bsl:13 \[inlined\]\s+'
+          r'#0 release\.show [^\n]*release\.bsl:6\b[^\n]*\n#1 release\.twice [^\n]*release\.bsl:13 \[inlined\]\s+'
           r'#\d+ release\.main [^\n]*release\.bsl:19\b')
     check('release 档里还在的变量读得出，没有值的写明白', out, r'n: i32 = 4.*head: u8 = <optimized out>')
     assert '[thunk]' not in out, out
-    # 寄存器里的参数能改（写回寄存器、再读是新的）；没有值了的说明白改不了。show 在第 1 或第 2 层，两层都试
+    # 寄存器里的参数能改（写回寄存器、再读是新的）；没有值了的说明白改不了
     out = subprocess.run([basalt, 'debug', '--release', '--out-dir=' + OUT, 'tests/debug/release.bsl'], cwd=ROOT, text=True,
-                         input='b show\nc\nframe 1\nset n = 40\nset head = 1\nlocals\nframe 2\nset n = 40\nset head = 1\nlocals\nq\n',
+                         input='b show\nc\nset n = 40\nset head = 1\nlocals\nq\n',
                          encoding='utf-8', errors='replace', timeout=90, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
     check('release 档里改寄存器里的变量', out, r"n: i32 = 40  \(in a register.*n: i32 = 40")
     check('release 档里没有值了的变量改不了', out, r"error: can't change it here")
@@ -264,13 +297,23 @@ def native(basalt, hello, clang, probe):
         out = session(['--batch', '--exe', values], 'b values.bsl:92\nc\np scaled(2)\np scaled(k)\nc\n')
         check('调用局部的闭包：捕获的变量照样用得上', out,
               r'breakpoint 1, values\.boosted .*scaled\(2\): f32 = 8.*scaled\(k\): f32 = 16.*exited with code 0')
-    # containers.bsl：std 的容器照装着的东西显示（最外面一层）；取字段照旧是它自己的字段
+    # containers.bsl：std 的容器照装着的东西显示；取字段照旧是它自己的字段
     containers = build(basalt, 'tests/debug/containers.bsl')
     out = session(['--batch', '--exe', containers], 'b containers.bsl:25\nc\nlocals\np m.count\np xs.items[1]\nc\n')
     check('std 的容器：List 是装着的那些、List(u8) 是字符串、HashMap 是键: 值、Deque 从头到尾、Set 是键', out,
           r'xs: \S*List\(i32\) = len=2 \[4, 5\].*text: \S*List\(u8\) = "hey" len=3'
           r'.*m: \S*HashMap\(u32, i32\) = len=2 \{ (7: 70, 9: 90|9: 90, 7: 70) \}.*q: \S*Deque\(u16\) = len=2 \[2, 1\]'
           r'.*s: \S*Set\(u32\) = len=1 \{ 3 \}.*m\.count: \S+ = 2.*xs\.items\[1\]: i32 = 5.*exited with code 0')
+    # shown.bsl：指针指着的、结构体里嵌着的容器，时间、原子量、128 位的数；程序里没有的函数说清楚
+    shown = build(basalt, 'tests/debug/shown.bsl')
+    out = session(['--batch', '--exe', shown], 'b shown.bsl:21\nc\nlocals\np shelf.next\nc\n')
+    check('嵌着的容器、时间、原子量、128 位的数', out,
+          r'shelf: \S+ = 0x\w+ -> \{ name = "top" len=3, rows = len=2 \[3, 4\], by = len=1 \{ 7: "seven" len=5 \}, next = 0x\w+ \}'
+          r'.*by: \S.* = 0x\w+ -> len=1 \{ 7: "seven" len=5 \}.*wait: \S+ = 1\.5s\b.*when: \S+ = 2027-01-15T08:00:00Z'
+          r'.*hits: \S+ = 5\b.*big: u128 = 1267650600228229401496703205376\b.*low: i128 = -6\b'
+          r'.*shelf\.next: \S+ = 0x\w+ -> \{ name = "last".*exited with code 0')
+    out = session(['--exe', shown], 'b shown.bsl:21\nc\np by.get(7)\nq\n')
+    check('程序里没有的函数说清楚', out, r'error: no such function or variable \(only the functions the program itself uses are in it\)')
     # until：跑到那里的临时断点，停下就撤（breaks 里没有它）；那里本来有断点的留着；up / down 换一帧
     out = session(['--batch', '--exe', values],
                   'until values.bsl:84\nbreaks\nup\ndown\nb values.bsl:92\nuntil values.bsl:92\nbreaks\nc\n')
@@ -894,6 +937,8 @@ def main():
             sys.exit('native debugger missing from basalt env')
         before = failed
         inline_source(basalt)
+        doors(basalt)
+        lines(basalt)
         release_source(basalt)
         coroutine_debug(basalt, tool)
         if x64:

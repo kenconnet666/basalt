@@ -11,6 +11,7 @@ Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.text.ascii;
 import std.core.collections.{List, RawList, HashMap};
 import ..sym.frame.{Frame, name_match, offset_address};
 import ..sym.pe;
@@ -62,6 +63,10 @@ pub const Point = struct {
     condition: []const u8 = "",
     ignore: u32 = 0,
     hits: u32 = 0,
+    // 下在哪：一行上的是文件和行号，函数上的是写的函数名（站在内联函数门口时，靠它知道该算停在哪一层）
+    file: []const u8 = "",
+    line: u32 = 0,
+    func: []const u8 = ""
 };
 
 /// 断点 id 落在 addr 上；secondary：同一个断点的其他落点（主落点是下它时给的那一处）
@@ -179,6 +184,8 @@ pub const Debugger = struct {
     passed: RawList(u32) = .{}, // 刚停下的这个地址上，条件成立、该停（或者该打日志）的那几个断点，编号从小到大
     watches: RawList(Watch) = .{},
     next_id: u32 = 1,
+    door_pc: u64 = 0, // 停在内联函数的门口：hidden 层还没进去（见 outside）
+    hidden: usize = 0,
     at_bp: ?u64 = null, // 现在停在这个断点的地址上（继续前要先越过它）
     past_trap: u64 = 0, // 停在程序自己的断点指令（#breakpoint()）后面时的指令地址，见 StackFrame.past
     pending_exception: bool = false, // 继续时处理上次的异常。Windows / Linux 交回程序，Apple ARM64 越过调试停点
@@ -211,7 +218,9 @@ pub const Debugger = struct {
         }
         self.libraries.deinit(self.a);
         for b in self.points.items {
-            if (b.condition.len != 0) mem.free(self.a, b.condition);
+            mem.free(self.a, b.condition);
+            mem.free(self.a, b.file);
+            mem.free(self.a, b.func);
         }
         self.points.deinit(self.a);
         self.places.deinit(self.a);
@@ -325,6 +334,75 @@ pub const Debugger = struct {
         return if (frames.items.len == 0) null else frames.items[0];
     }
 
+    // ---- 站在内联函数的门口
+    // out.print($"…") 贴进来以后，调用那一行的头一条指令就是 print 里面的头一条：停在这儿时人还没进去（参数也还没放好），
+    // 算停在调用的那一行；步过把它整个跨过去，步入才进门（LLDB 同样）。hidden 是藏起来的几层，只在 door_pc 这个地址上算数。
+
+    // pc 上最里面的几层藏着不显示
+    fn outside(self: *const Debugger, pc_now: u64, levels: usize) usize {
+        return if (self.hidden != 0
+            and pc_now == self.door_pc
+            and self.tid == self.event_tid) #min(self.hidden, levels -| 1)
+            else 0;
+    }
+
+    // chain（最里层在前）里有几层是刚到门口的：前一个字节还不在那次内联里
+    fn doors(self: *Debugger, t: mem.Allocator, pc_now: u64, chain: []const Frame) usize {
+        if (chain.len < 2 or !chain[0].inlined) return 0;
+        @allow(.deinit) // 在区里
+        var before: RawList(Frame) = .{};
+        self.frames_of(t, pc_now - 1, &before);
+        for f, i in chain, [0..) {
+            if (!f.inlined) return i;
+            for b in before.items { if (same_level(&b, &f)) return i; }
+        }
+        return chain.len - 1;
+    }
+
+    // 断点 p 停在 pc：藏几层。门口的几层里，第一个在那个文件、不早于那一行的（或者就叫那个名字的）是要停的那层
+    fn hide_for(self: *Debugger, t: mem.Allocator, pc_now: u64, p: *const Point) usize {
+        if (p.file.len == 0 and p.func.len == 0) return 0;
+        @allow(.deinit) // 在区里
+        var chain: RawList(Frame) = .{};
+        self.frames_of(t, pc_now, &chain);
+        const most = self.doors(t, pc_now, chain.items);
+        for f, i in chain.items[0..#min(most + 1, chain.items.len)], [0..) {
+            if (if (p.func.len != 0) name_match(f.func, p.func) != .none
+                    else f.line >= p.line and same_file(f.file, p.file))
+                return i;
+        }
+        return 0;
+    }
+
+    // 走到了一个地方：正好在内联调用的门口的，算在调用它的那一行
+    fn arrived(self: *Debugger, ev: Event) !Event {
+        if (ev != .stepped) return ev;
+        var scratch = mem.Arena.init(self.a);
+        defer scratch.deinit();
+        const at = try self.pc();
+        @allow(.deinit) // 在区里
+        var chain: RawList(Frame) = .{};
+        self.frames_of(scratch.allocator(), at, &chain);
+        self.stand_at_door(at, self.doors(scratch.allocator(), at, chain.items));
+        return ev;
+    }
+
+    fn stand_at_door(self: *Debugger, pc_now: u64, hidden: usize) void {
+        self.door_pc = pc_now;
+        self.hidden = hidden;
+    }
+
+    /// 断点落在哪（函数、文件、行）：在内联函数的门口的，是调用它的那一行
+    pub fn break_location(self: *Debugger, out: mem.Allocator, id: u32) ?Frame {
+        const addr = self.break_addr(id) ?? return null;
+        var chain: RawList(Frame) = .{};
+        defer chain.deinit(out);
+        self.frames_of(out, addr, &chain);
+        if (chain.items.len == 0) return null;
+        for *p in self.points.items { if (p.id == id) return chain.items[self.hide_for(out, addr, p)]; }
+        return chain.items[0];
+    }
+
     // 显示、切帧和分页都在展开内联链后计数。符号文本与结果一起放在调用者的临时 arena。
     pub fn source_stack(self: *Debugger, out: mem.Allocator, max: usize) ![]SourceFrame {
         if (max == 0) return &.{};
@@ -342,7 +420,8 @@ pub const Debugger = struct {
         for state, i in physical, [0..) {
             self.locations(out, state.source_pc(i), &chain);
             if (chain.items.len == 0) result.push(.{ .state, .physical = i });
-            for loc in chain.items {
+            const skip = if (i == 0 and !state.past) self.outside(state.pc, chain.items.len) else 0;
+            for loc in chain.items[skip..] {
                 result.push(.{ .state, .physical = i, .loc });
                 if (result.items.len == max) break;
             }
@@ -375,6 +454,7 @@ pub const Debugger = struct {
                 try self.attach(main, addr, true);
             } else {
                 id = try self.add_break(addr);
+                self.points.items[^1].func = mem.dupe(self.a, u8, name);
             }
         }
         return id ?? return error.not_found;
@@ -538,6 +618,9 @@ pub const Debugger = struct {
         defer all.deinit(arena.allocator());
         const addr = try self.find_line(arena.allocator(), file, line, &all);
         const id = try self.add_break(addr);
+        const point = &self.points.items[^1];
+        point.file = mem.dupe(self.a, u8, file);
+        point.line = line;
         errdefer self.clear_break(id);
         for other in all.items {
             if (other == addr) continue;
@@ -642,7 +725,9 @@ pub const Debugger = struct {
         }
         for b, k in self.points.items, [0..) {
             if (b.id != id) continue;
-            if (b.condition.len != 0) mem.free(self.a, b.condition);
+            mem.free(self.a, b.condition);
+            mem.free(self.a, b.file);
+            mem.free(self.a, b.func);
             self.points.swap_remove(k);
             break;
         }
@@ -690,8 +775,16 @@ pub const Debugger = struct {
             for p in self.places.items { if (p.addr == addr) here.push(self.a, p.id); }
         }
         if (here.items.len == 0) return site; // 没有断点认领的指令：停下，让人看
+        var scratch = mem.Arena.init(self.a);
+        defer scratch.deinit();
+        var hidden: usize = 0;
         for id in here.items {
+            // 条件里的名字按它要停的那层认
+            var own: usize = 0;
+            for *p in self.points.items { if (p.id == id) own = self.hide_for(scratch.allocator(), at.!, p); }
+            self.stand_at_door(at.!, own);
             if (!self.should_stop(id)) continue;
+            if (self.passed.items.len == 0 or id < self.passed.items[0]) hidden = own;
             var k = self.passed.items.len;
             self.passed.push(self.a, id);
             while (k > 0 and self.passed.items[k - 1] > id) : (k -= 1) {
@@ -699,6 +792,7 @@ pub const Debugger = struct {
                 self.passed.items[k - 1] = id;
             }
         }
+        self.stand_at_door(at.!, hidden);
         return if (self.passed.items.len != 0) self.passed.items[0] else null;
     }
 
@@ -721,6 +815,7 @@ pub const Debugger = struct {
     pub fn advance(self: *Debugger, single: bool) !Event {
         if (single and self.tid != self.event_tid) return error.bad_state;
         self.tid = self.event_tid;
+        self.hidden = 0;
         const ev = try os_resume(self, single);
         if (!single and (builtin.os == .linux or builtin.os == .macos)) self.eh_loaded = false;
         self.event_tid = self.tid;
@@ -753,37 +848,35 @@ pub const Debugger = struct {
         }
     }
 
-    pub fn step_out(self: *Debugger, out: mem.Allocator) !Event {
+    /// 走完现在这个函数（内联进来的也算），停在调用它的地方
+    pub fn step_out(self: *Debugger) !Event {
         if (self.tid != self.event_tid) return error.bad_state;
-        const frames = try self.backtrace(out, 2);
-        defer mem.free(out, frames);
+        if (try self.leave_inlined()) |ev| return ev;
+        const frames = try self.backtrace(self.a, 2);
+        defer mem.free(self.a, frames);
         if (frames.len < 2 or frames[1] == 0) return error.not_found;
-        return self.run_to(frames[1]);
+        return self.arrived(try self.run_to(frames[1]));
     }
 
-    pub fn step_line(self: *Debugger, out: mem.Allocator) !Event {
-        return self.source_step(out, false, "");
+    pub fn step_line(self: *Debugger) !Event {
+        return self.source_step(false, "");
     }
 
     /// 这一行里有几个调用时挑着步入：只进叫 name 的那个（draw(size(), color()) 里直接进 draw），别的跑完；
     /// 这一行走完了也没碰到就停在下一行
-    pub fn step_into(self: *Debugger, out: mem.Allocator, name: []const u8) !Event {
-        return self.source_step(out, false, name);
+    pub fn step_into(self: *Debugger, name: []const u8) !Event {
+        return self.source_step(false, name);
     }
 
-    pub fn next_line(self: *Debugger, out: mem.Allocator) !Event {
-        return self.source_step(out, true, "");
+    pub fn next_line(self: *Debugger) !Event {
+        return self.source_step(true, "");
     }
 
     // x86_64 的近调用把返回地址压栈。单步后从栈顶核对返回地址，直接、间接调用都不需要自己解码指令长度。
     fn call_return(self: *Debugger, pc_before: u64, sp_before: u64, pc_after: u64) ?u64 {
         if (builtin.arch == "aarch64") {
             // BL / BLR 把下一条指令的地址放进 x30，不在栈上压返回地址。
-            var instruction: [4]u8 = undefined;
-            if (!os_mem_read(self, pc_before, &instruction)) return null;
-            const word = mem.read(u32, &instruction, .little);
-            if ((word & 0xfc000000) == 0x94000000 or (word & 0xfffffc1f) == 0xd63f0000) return pc_before +% 4;
-            return null;
+            return if (self.is_call(pc_before)) pc_before +% 4 else null;
         }
         const sp = self.reg(.rsp) catch return null;
         if (sp +% 8 != sp_before) return null;
@@ -794,38 +887,140 @@ pub const Debugger = struct {
         return ret;
     }
 
+    // 走一条指令；是调用的话：步入（enters）进到叫 only 的函数的序言之后就停（done），别的跑到它返回
+    const Stride = union(enum) { done: Event, within };
+
+    fn stride(self: *Debugger, t: mem.Allocator, enters: bool, only: []const u8) !Stride {
+        const before = try self.pc();
+        const sp = try self.reg(.rsp);
+        const ev = try self.step();
+        if (ev != .stepped) return .{ .done = ev };
+        const pc_after = try self.pc();
+        const ret = self.call_return(before, sp, pc_after) ?? return .within;
+        if (enters) if (self.locate(t, pc_after)) |entry| {
+            const wanted = only.len == 0 or name_match(entry.func, only) != .none;
+            if (entry.file.len != 0 and wanted) {
+                const body = (try os_body_addr(self.symbols(pc_after), pc_after)) ?? return .{ .done = ev };
+                const loc = self.locate(t, body) ?? return .{ .done = ev };
+                if (body <= pc_after or loc.func != entry.func) return .{ .done = ev };
+                return .{ .done = try self.arrived(try self.run_to(body)) };
+            }
+        };
+        const back = try self.run_to(ret);
+        return if (back != .stepped) .{ .done = back } else .within;
+    }
+
     // only：只进叫它的函数（空的是碰到的头一个）
-    fn source_step(self: *Debugger, out: mem.Allocator, over: bool, only: []const u8) !Event {
-        const start = self.locate(out, try self.pc());
+    fn source_step(self: *Debugger, over: bool, only: []const u8) !Event {
+        var kept = mem.Arena.init(self.a);
+        defer kept.deinit();
         var scratch = mem.Arena.init(mem.c_allocator());
         defer scratch.deinit();
         const t = scratch.allocator();
+        const from = try self.pc();
+        @allow(.deinit) // 在区里
+        var first: RawList(Frame) = .{};
+        self.frames_of(kept.allocator(), from, &first);
+        const skip = self.outside(from, first.items.len);
+        // 从外往里数，起点在第几层、那一层在哪一行
+        const depth = first.items.len - skip;
+        const start = if (depth != 0) &first.items[skip] else null;
+        if (!over) { // 正站在门口：进门，不走指令
+            for k in [0..skip) {
+                const f = &first.items[skip - 1 - k];
+                if (only.len == 0 or name_match(f.func, only) != .none) return self.go_in(t, from, f, skip - 1 - k);
+            }
+        }
         for _ in [0..1000000) {
             scratch.reset();
-            const before = try self.pc();
-            const sp = try self.reg(.rsp);
+            switch (try self.stride(t, !over, only)) { .done => |ev| return ev, .within => {} }
+            const at = try self.pc();
+            @allow(.deinit) // 在区里
+            var chain: RawList(Frame) = .{};
+            self.frames_of(t, at, &chain);
+            if (chain.items.len == 0) continue;
+            // 外面几层和起点一样：在那个函数里，或者它内联进来的函数里
+            var shared: usize = 0;
+            while (shared < depth and shared < chain.items.len
+                and same_level(&chain.items[^(shared + 1)], &first.items[^(shared + 1)])) shared += 1;
+            const deeper = if (shared == 0) 0 else chain.items.len - shared;
+            const here = &chain.items[deeper];
+            const doors = if (deeper == 0) 0 else self.doors(t, at, chain.items);
+            const moved = start == null or shared < depth or here.line != start.line or here.file != start.file;
+            if (here.line != 0 and moved and doors >= deeper) {
+                self.stand_at_door(at, deeper);
+                return .stepped;
+            }
+            if (over or deeper == 0 or doors < deeper) continue;
+            const f = &chain.items[deeper - 1]; // 这一行里内联进来的一个调用
+            if (only.len == 0 or name_match(f.func, only) != .none) return self.go_in(t, at, f, deeper - 1);
+        }
+        return error.bad_state;
+    }
+
+    // 从门口进到内联函数 f 里：走过它放参数的那几条（还在声明那一行的），这时参数才读得对；碰到调用、走出去了就停。
+    // LLVM 自己内联的没有那几条，门口就是体里的头一句。
+    // hidden：它里面还有几层也在门口
+    fn go_in(self: *Debugger, t: mem.Allocator, from: u64, f: *const Frame, hidden: usize) !Event {
+        var at = from;
+        if (hidden == 0 and f.line == f.declared) for _ in [0..64) {
+            if (self.is_call(at)) break;
             const ev = try self.step();
             if (ev != .stepped) return ev;
-            const pc_after = try self.pc();
-            if (self.call_return(before, sp, pc_after)) |ret| {
-                // 步过和无符号的调用跑到返回地址；步入停在序言之后，参数已经可读。
-                if (!over) {
-                    if (self.locate(t, pc_after)) |entry| {
-                        const wanted = only.len == 0 or name_match(entry.func, only) != .none;
-                        if (entry.file.len != 0 and wanted) {
-                            const body = (try os_body_addr(self.symbols(pc_after), pc_after)) ?? return ev;
-                            const loc = self.locate(t, body) ?? return ev;
-                            if (body <= pc_after or loc.func != entry.func) return ev;
-                            return self.run_to(body);
-                        }
-                    }
-                }
-                const back = try self.run_to(ret);
-                if (back != .stepped) return back;
+            at = try self.pc();
+            @allow(.deinit) // 在区里
+            var chain: RawList(Frame) = .{};
+            self.frames_of(t, at, &chain);
+            var line: ?u32 = null;
+            for x in chain.items { if (same_level(&x, f)) line = x.line; }
+            const l = line ?? break; // 出了这个函数：整个就一行
+            if (l == 0 or l == f.line) continue;
+            const inner = self.doors(t, at, chain.items); // 头一句又是一个内联的调用：停在它门口
+            for k in [0..chain.items.len) {
+                if (same_level(&chain.items[k], f)) self.stand_at_door(at, #min(inner, k));
             }
-            const now = self.locate(t, try self.pc()) ?? continue;
-            if (now.line == 0) continue;
-            if (start == null or now.line != start.line or now.func != start.func or now.file != start.file) return ev;
+            return .stepped;
+        };
+        self.stand_at_door(at, hidden);
+        return .stepped;
+    }
+
+    // at 那条指令是不是调用
+    fn is_call(self: *Debugger, at: u64) bool {
+        var b: [4]u8 = undefined;
+        if (!os_mem_read(self, at, &b)) return false;
+        if (builtin.arch == "aarch64") {
+            const word = mem.read(u32, &b, .little);
+            return (word & 0xfc000000) == 0x94000000 or (word & 0xfffffc1f) == 0xd63f0000;
+        }
+        const op = if (b[0] & 0xf0 == 0x40) b[1..] else b[0..]; // REX 前缀
+        return op[0] == 0xe8 or (op[0] == 0xff and (op[1] >> 3 & 7) == 2);
+    }
+
+    // 停在内联进来的函数里：步出是走到它外头。不在里面的是 null
+    fn leave_inlined(self: *Debugger) !?Event {
+        var kept = mem.Arena.init(self.a);
+        defer kept.deinit();
+        var scratch = mem.Arena.init(mem.c_allocator());
+        defer scratch.deinit();
+        const t = scratch.allocator();
+        const from = try self.pc();
+        @allow(.deinit) // 在区里
+        var first: RawList(Frame) = .{};
+        self.frames_of(kept.allocator(), from, &first);
+        if (first.items.len == 0) return null;
+        const inner = &first.items[self.outside(from, first.items.len)];
+        if (!inner.inlined) return null;
+        for _ in [0..1000000) {
+            scratch.reset();
+            switch (try self.stride(t, false, "")) { .done => |ev| return ev, .within => {} }
+            const at = try self.pc();
+            @allow(.deinit) // 在区里
+            var chain: RawList(Frame) = .{};
+            self.frames_of(t, at, &chain);
+            var inside = chain.items.len == 0;
+            for f in chain.items { inside = inside or same_level(&f, inner); }
+            if (!inside) return try self.arrived(.stepped);
         }
         return error.bad_state;
     }
@@ -858,7 +1053,7 @@ pub const Debugger = struct {
     // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、结构体按字段展开）
     pub fn locals(self: *Debugger, out: mem.Allocator) ![]LocalValue {
         const frame = try os_frame(self);
-        const site = if (self.locate(out, frame.pc)) |loc| loc.site else 0;
+        const site = if (self.visible(out, frame.pc)) |loc| loc.site else 0;
         return os_locals(self, self.symbols(frame.pc), out, frame.pc, &frame, site);
     }
 
@@ -994,9 +1189,33 @@ pub const Debugger = struct {
 
     // 现在停在哪（函数、文件、行）
     pub fn location(self: *Debugger, out: mem.Allocator) ?Frame {
-        return self.locate(out, self.pc() catch return null);
+        return self.visible(out, self.pc() catch return null);
+    }
+
+    // 同 locate，门口还没进去的几层不算
+    fn visible(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
+        var frames: RawList(Frame) = .{};
+        defer frames.deinit(out);
+        self.locations(out, addr, &frames);
+        return if (frames.items.len == 0) null else frames.items[self.outside(addr, frames.items.len)];
     }
 };
+
+fn same_level(x: *const Frame, y: *const Frame) bool {
+    return x.site == y.site and x.func == y.func;
+}
+
+// 调试信息里的全路径 full 是不是人写的那个文件：一段段从后面对得上，斜杠、大小写（Windows）不分
+fn same_file(full: []const u8, file: []const u8) bool {
+    if (file.len > full.len) return false;
+    const at = full.len - file.len;
+    for c, i in file, [0..) {
+        const x = if (full[at + i] == '\\') '/' else ascii.to_lower(full[at + i]);
+        const y = if (c == '\\') '/' else ascii.to_lower(c);
+        if (x != y) return false;
+    }
+    return at == 0 or full[at - 1] in .{ '/', '\\' };
+}
 
 /// Debugger.jump 没成时给人看的话
 pub fn jump_problem(e: anyerror) []const u8 {
@@ -1304,12 +1523,12 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     try #expect(d.locate(a, bt[0]).!.func.contains("debuggee_marker"));
     try #expect(d.locate(a, bt[1] - 1).!.func.contains("debugger.test"));
     // 单步到行变了，再变一次：行号往下走
-    _ = try d.step_line(a);
+    _ = try d.step_line();
     const l1 = d.location(a).!.line;
     try #expect(l1 != l0);
     // 不同优化档的行表可能合并或拆分初始化。跨过调用，直到 y 的值在当前帧可读。
     for _ in [0..10) {
-        _ = try d.next_line(a);
+        _ = try d.next_line();
         const at = d.location(a) ?? return error.no_symbols;
         try #expect(at.func.contains("debuggee_marker"));
         var ready = false;
@@ -1466,7 +1685,7 @@ test "调试器：观察点（Windows、Linux）" {
     const ev = try d.resume();
     try #expect(ev == .breakpoint);
     // 先越过初始化，acc 进入词法作用域后才查地址。
-    _ = try d.next_line(a);
+    _ = try d.next_line();
     var addr: u64 = 0;
     for v in (try d.locals(a)) {
         if (v.name == "acc") addr = v.address;

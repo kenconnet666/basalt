@@ -91,6 +91,26 @@ def debugger():
     return run([sys.executable, "-X", "utf8", "tests/debug/debug.py", FAST, lldb])
 
 
+NEXT = "next-compiler"  # 旁边的仓库里只有新编译器才编得过的提交放这个分支（改了它用着的接口）：预检拿它验，装好了自动合进去
+
+
+def tip(place):
+    """旁边那个仓库拿哪一版来验：有 next-compiler、比检出的新，就是它"""
+    code, _ = run(["git", "merge-base", "--is-ancestor", "HEAD", NEXT], cwd=place)
+    return NEXT if code == 0 else "HEAD"
+
+
+def land_next():
+    """新编译器装好了：旁边仓库等着它的那几个提交现在合进去"""
+    for name in NEIGHBORS:
+        place = ROOT.parent / name
+        if place.is_dir() and tip(place) == NEXT:
+            code, out = run(["git", "merge", "--ff-only", NEXT], cwd=place)
+            if code == 0:
+                run(["git", "branch", "-d", NEXT], cwd=place)
+            say(f"{name}: {NEXT} {'merged' if code == 0 else 'NOT merged: ' + out.strip()[-200:]}")
+
+
 def snapshot(name):
     """旁边一个仓库提交好的那一版，拷到 basalt-out/neighbors/<名字>：发版的时候那边可以接着改。它按相对路径依赖 ../basalt，
     那里是一个指着这个工作树的联接——连同新的标准库、编译器的源码一起验，不是装着的上一版"""
@@ -101,7 +121,7 @@ def snapshot(name):
     if not (at / "basalt").exists():
         subprocess.run(["cmd", "/c", "mklink", "/J", str(at / "basalt"), str(ROOT)], check=True, capture_output=True)
     shutil.rmtree(at / name, ignore_errors=True)
-    packed = subprocess.run(["git", "archive", "HEAD"], cwd=place, check=True, capture_output=True).stdout
+    packed = subprocess.run(["git", "archive", tip(place)], cwd=place, check=True, capture_output=True).stdout
     with tarfile.open(fileobj=io.BytesIO(packed)) as tar:
         tar.extractall(at / name, filter="data")
     return at / name
@@ -360,6 +380,7 @@ def main():
     if a.dry:
         return
     release(a.version, a.message)
+    land_next()
     open_neighbors()
     ci()
 

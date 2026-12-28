@@ -70,3 +70,6 @@ fn vectors(p: F3, q: F3, t: f32) f32 { // 向量照别的语言写的方法、�
     _ = #max(t); // #error(S010): '#max' takes two values or more, got 1
     return p.distance(q); // #error(S012): write 'math.length(p - q)' (import std.core.math)
 }
+
+fn next(n: u32) !u32 { return if (n > 3) error.done else n + 1; }
+fn maybe(n: u32) !?u32 { return next(n); } // #error(S002): put 'try' in front: the error goes on by itself, and the value fits

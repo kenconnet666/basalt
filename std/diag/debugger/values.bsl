@@ -457,8 +457,10 @@ pub fn format_value(
     if (b.len == 0 and ti.size != 0) return "<unreadable>";
     const empty = "?";
     switch (ti.kind) {
-        .signed => return fmt.alloc_print(out, $"{signed_bits(b)}"),
-        .unsigned => return fmt.alloc_print(out, $"{le_u64(b)}"),
+        .signed => return if (b.len == 16) fmt.alloc_print(out, $"{mem.read(i128, b.ptr, .little)}")
+            else fmt.alloc_print(out, $"{signed_bits(b)}"),
+        .unsigned => return if (b.len == 16) fmt.alloc_print(out, $"{mem.read(u128, b.ptr, .little)}")
+            else fmt.alloc_print(out, $"{le_u64(b)}"),
         .enumeration => {
             const v = le_u64(b);
             const name = os_enum_name(symbols, type_index, v) ?? return fmt.alloc_print(out, $"{v}");
@@ -467,6 +469,8 @@ pub fn format_value(
         },
         .boolean => return if (le_u64(b) != 0) "true" else "false",
         .float => {
+            if (b.len == 2) return fmt.alloc_print(out, $"{#bit_cast(f16, #trunc(u16, le_u64(b)))}");
+            if (b.len == 16) return fmt.alloc_print(out, $"{#bit_cast(f128, mem.read(u128, b.ptr, .little))}");
             if (b.len == 4) return fmt.alloc_print(out, $"{#bit_cast(f32, #trunc(u32, le_u64(b)))}");
             if (b.len == 8) return fmt.alloc_print(out, $"{#bit_cast(f64, le_u64(b))}");
             return empty;
@@ -539,10 +543,10 @@ pub fn format_value(
                 } else |_| {}
             },
         }
-        if (depth == 0) { // std 的容器：最外面这一层照装着的东西显示
-            if (container_text(d, symbols, out, ti, fs, b)) |shown| return shown;
+        if (depth < 3) { // std 的容器、时间：照装着的东西、给人看的样子显示；展开了才是它自己的字段
+            if (std_text(d, symbols, out, ti, fs, b, depth)) |shown| return shown;
         }
-        if (depth < 3 and fs.len != 0) return format_fields(d, symbols, out, fs, b, depth);
+        if (fs.len != 0) return if (depth < 3) format_fields(d, symbols, out, fs, b, depth) else "{ … }"; // 套得太深
     }
     var hex = List(u8).init(out);
     defer hex.deinit();
@@ -596,7 +600,7 @@ pub fn format_slice(
         const s = os_read(d, out, p, want) catch "";
         if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"{in_quotes(out, s)}{more} len={n}");
     }
-    if (depth <= 1 and n != 0 and p != 0) {
+    if (depth <= 2 and n != 0 and p != 0) {
         if (scalar_items(d, symbols, out, fs, p, n, depth)) |items| return fmt.alloc_print(out, $"len={n} {items}");
     }
     if (depth == 0 and n != 0 and p != 0) { // 最外面这一层的（一个变量、p 出来的值）：别的元素也列头几个

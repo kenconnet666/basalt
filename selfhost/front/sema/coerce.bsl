@@ -85,6 +85,8 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     first_item_fix(b, e, to);
     list_fix(b, e, to);
     mask_fix(b, e, to);
+    if (goes_on(e.ty, to))
+        b.x.c.fix("write 'try' in front", .{ .unit = e.span.unit, .begin = e.span.begin, .end = e.span.begin }, "try ");
     if (random_of(b, e, to)) |new| b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), e.span, new)
     else number_fix(b, e, to);
     if (e.ty.is_numeric() and to.data == .vector and to.data.vector.rows == 0 and text_of(b, e).len != 0) {
@@ -197,6 +199,14 @@ fn list_pair(b: *Body, from: *Type, to: *Type) ?[]const u8 {
     const y = tname(b, to);
     if (x.starts_with("RawList(") and x[3..] == y) return "with_allocator";
     return if (y.starts_with("RawList(") and y[3..] == x) "to_raw" else null;
+}
+
+// !T 给了要 !?T 的（return self.next()）：前面写 try 就行——错误照样交出去，值自己包上
+fn goes_on(from: *const Type, to: *const Type) bool {
+    if (from.data != .error_union or to.data != .error_union) return false;
+    const x = from.data.error_union.payload;
+    const y = to.data.error_union.payload;
+    return y.data == .optional and y.data.optional == x or x.is_int() and y.is_int() and int_widens(x, y);
 }
 
 // if (v == w)：向量一格一格地比，套上 #reduce_and；!= 是 #reduce_or
@@ -470,6 +480,7 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             b.al(), $" (one character is written with single quotes: {quoted}; double quotes are a string)"
         );
     }
+    if (goes_on(from, to)) return " (put 'try' in front: the error goes on by itself, and the value fits)";
     if (list_pair(b, from, to)) |more| return if (more == "to_raw")
         " (a RawList doesn't keep an allocator: 'x.to_raw()' gives it the same memory)"
         else " (a RawList doesn't keep its allocator: 'x.with_allocator(a)' gives the List)";

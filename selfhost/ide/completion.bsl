@@ -1122,6 +1122,10 @@ test "LSP 的补全：还没 import 的名字也给，选了补上那条 import�
     try #expect(at(none, "help", "help") == "help()"
         and at(none, "helpe", "helper") == "helper | import .helper; @ 1:0");
     try #expect(at(none, "W", "Wheel") == "incomplete");
+    // 没依赖 std.io 的程序：它的 index.bsl 里有 pub import std.core.io.{ListWriter}，那个包没装进来、没有编号（2026-12-28 在这里越界，语言服务整个退出）
+    const small = "import std.core.mem;\n\n";
+    try #expect(at(small, "ListW", "ListWriter").starts_with("ListWriter | import std."));
+    try #expect(at(small, "TcpLis", "TcpListener") == "TcpListener | import std.io.{TcpListener}; @ 1:0");
 }
 
 test fn try_write(fs: io.Io, path: []const u8, text: []const u8) void {

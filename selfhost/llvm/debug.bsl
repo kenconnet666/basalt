@@ -166,6 +166,18 @@ pub fn artificial(e: *Emitter) void {
     e.api.set_current_debug_location2(e.b, e.api.di_builder_create_debug_location(e.ctx, 0, 0, sc, d.inlined_at));
 }
 
+// 一个语句的几条路在这里合流：后面多半是一条跳转。DWARF 记第 0 行，单步不停；CodeView 没有第 0 行，不记的话算成紧挨着的
+// 前一段代码的行——多半是没走的那一支里的，单步就显示一行没执行过的。所以 Windows 上记 site：if、循环是它们结尾的那一行（closing），
+// 贴进来的调用是调用那一行
+pub fn merged(e: *Emitter, site: Span) void {
+    if (e.opts.platform.is_windows()) at(e, site) else artificial(e);
+}
+
+/// 一个语句的最后一个字（多半是 }）
+pub fn closing(s: Span) Span {
+    return if (s.end <= s.begin) s else .{ .unit = s.unit, .begin = s.end - 1, .end = s.end };
+}
+
 // 序言、栈槽这些不带位置（同 clang；daemon.md 第 2.2 节踩过）
 pub fn no_location(e: *Emitter) void {
     if (e.dbg != null) e.api.set_current_debug_location2(e.b, null);

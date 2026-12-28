@@ -147,7 +147,7 @@ fn package_names(a: mem.Allocator, prog: *load.Program, unit: u32, path: [][]con
     }
 }
 
-// 从 file（包 pkg 里的）里的 import dots path 落到哪
+// 从 file（包 pkg 里的；没装进来的包是 no_unit）里的 import dots path 落到哪
 pub fn find(a: mem.Allocator, prog: *load.Program, pkg: u32, file: []const u8, dots: u32, path: [][]const u8) ?Place {
     if (dots != 0) {
         var dir = io.path.parent(io.path.absolute(a, file) catch return null);
@@ -155,11 +155,13 @@ pub fn find(a: mem.Allocator, prog: *load.Program, pkg: u32, file: []const u8, d
         return walk(a, prog, dir, path);
     }
     if (path.len == 0) return null;
-    const pk = &prog.packages.items[pkg];
-    const own = if (pk.implicit) 0 else load.Program.name_prefix(path, pk.name);
-    const dep = load.Program.longest_dep(pk, path);
-    if (dep.long > own) return exports(a, prog, dep.index, prog.packages.items[dep.index].dir, path[dep.long..]);
-    if (own > 0) return walk(a, prog, pk.dir, path[own..]);
+    if (pkg != load.no_unit) { // 没装进来的（这个包没依赖的 std.io 的 index.bsl 里写的 import std.core.io）：没有编号，只认 std 的全名
+        const pk = &prog.packages.items[pkg];
+        const own = if (pk.implicit) 0 else load.Program.name_prefix(path, pk.name);
+        const dep = load.Program.longest_dep(pk, path);
+        if (dep.long > own) return exports(a, prog, dep.index, prog.packages.items[dep.index].dir, path[dep.long..]);
+        if (own > 0) return walk(a, prog, pk.dir, path[own..]);
+    }
     if (path[0] != "std" or path.len < 2 or prog.std_root.len == 0) return null;
     return exports(a, prog, load.no_unit, io.path.join(a, prog.std_root, path[1]), path[2..]);
 }

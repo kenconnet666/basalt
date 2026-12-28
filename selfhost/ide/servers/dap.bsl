@@ -372,7 +372,7 @@ const Session = struct {
             const log: []u8 = if (bp.log_message) |m| mem.dupe(self.a, u8, m) else &.{};
             self.bindings.push(self.a, .{ .file = key, .id, .log });
             result[j] = .{ .id, .verified = true };
-            if (d.locate(t, d.break_addr(id).!)) |loc| {
+            if (d.break_location(t, id)) |loc| {
                 if (loc.line > 0) result[j].line = loc.line;
             }
         }
@@ -963,11 +963,11 @@ const Session = struct {
             ctrl.running = true;
             ctrl.gate.unlock();
             const result = (if (going or again) d.resume()
-                else if (cmd == "stepOut") d.step_out(t)
+                else if (cmd == "stepOut") d.step_out()
                 else if (args.granularity == "instruction") (if (cmd == "next") d.next_instruction() else d.step())
-                else if (cmd == "next") d.next_line(t)
-                else if (into.len != 0) d.step_into(t, into)
-                else d.step_line(t));
+                else if (cmd == "next") d.next_line()
+                else if (into.len != 0) d.step_into(into)
+                else d.step_line());
             ctrl.gate.lock_raw();
             ctrl.running = false;
             if (ctrl.closing) return;

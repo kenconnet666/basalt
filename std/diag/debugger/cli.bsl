@@ -135,7 +135,7 @@ pub const Cli = struct {
                 const says = if (self.log_of(b.id)) |m| fmt.alloc_print(t, $", log {m}") else "";
                 self.putf(fmt.alloc_print(
                     t,
-                    $"breakpoint {b.id} at 0x{addr:x}{self.place(t, addr)}, hits {b.hits}, ignore {b.ignore}{when}{says}"
+                    $"breakpoint {b.id} at 0x{addr:x}{self.place(t, b.id)}, hits {b.hits}, ignore {b.ignore}{when}{says}"
                 ));
             }
             for w in self.d.watches.items {
@@ -183,11 +183,11 @@ pub const Cli = struct {
         } else if (cmd == "step" or cmd == "s") {
             self.report(t, self.d.step());
         } else if (cmd == "next" or cmd == "n") {
-            self.report(t, self.d.next_line(t));
+            self.report(t, self.d.next_line());
         } else if (cmd == "into" or cmd == "i") {
-            self.report(t, if (arg.len == 0) self.d.step_line(t) else self.d.step_into(t, arg));
+            self.report(t, if (arg.len == 0) self.d.step_line() else self.d.step_into(arg));
         } else if (cmd == "finish" or cmd == "f") {
-            self.report(t, self.d.step_out(t));
+            self.report(t, self.d.step_out());
         } else if (cmd == "bt" or cmd == "where") {
             self.cmd_bt(t);
         } else if (cmd == "list") {
@@ -272,7 +272,7 @@ pub const Cli = struct {
         const more = if (places > 1) fmt.alloc_print(t, $" ({places} places)") else "";
         // 落在哪一行写出来：给的那一行没有代码时断点下在后面最近的有代码的一行
         const addr = self.d.break_addr(n).!;
-        self.putf(fmt.alloc_print(t, $"breakpoint {n} at 0x{addr:x}{more}{self.place(t, addr)}"));
+        self.putf(fmt.alloc_print(t, $"breakpoint {n} at 0x{addr:x}{more}{self.place(t, n)}"));
     }
 
     // 跑到那里：下一个临时的断点、继续，停下以后（停在哪都算）拿掉。那里本来有别的断点也不相干：
@@ -366,9 +366,9 @@ pub const Cli = struct {
         }
     }
 
-    // 一个地址在源码的哪：" file.bsl:12 (函数)"；查不到是空的
-    fn place(self: *Cli, t: mem.Allocator, addr: u64) []const u8 {
-        const f = self.d.locate(t, addr) ?? return "";
+    // 断点落在源码的哪：" file.bsl:12 (函数)"；查不到是空的
+    fn place(self: *Cli, t: mem.Allocator, id: u32) []const u8 {
+        const f = self.d.break_location(t, id) ?? return "";
         if (f.line == 0) return if (f.func.len != 0) fmt.alloc_print(t, $" ({f.func})") else "";
         var name = f.file;
         for ch, i in f.file, [0..) { if (ch == '/' or ch == '\\') name = f.file[i + 1 ..]; }

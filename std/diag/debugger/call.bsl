@@ -582,7 +582,8 @@ fn joined(out: mem.Allocator, ti: TypeInfo, ps: [2]Part, got: Returned) []u8 {
 
 /// 调不了的时候给人看的话
 pub fn call_problem(e: anyerror) []const u8 {
-    if (e == error.not_found) return "no such function or variable";
+    if (e == error.not_found)
+        return "no such function or variable (only the functions the program itself uses are in it)";
     if (e == error.ambiguous)
         return "more than one function has this name: write the full name (module.Type.method), or the instance of a generic one: twice(i32)(4)";
     if (e == error.no_symbols) return "this function has no debug info: its parameters aren't known";
@@ -749,7 +750,7 @@ test "调试器：停着的时候调用程序里的函数，参数、返回值�
     const at = try d.break_function("callee_bump");
     try #expect((try d.resume()) == .breakpoint);
     d.clear_break(at);
-    _ = try d.step_out(a);
+    _ = try d.step_out();
     try #expect(d.location(a).!.func.contains("callee_stop"));
     const vars = try d.locals(a);
     const before = try d.backtrace(a, 8);
