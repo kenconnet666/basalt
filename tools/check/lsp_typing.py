@@ -22,7 +22,9 @@ HALF = """std. std.core. std.core.mem. # #fields( #field( #type_name #expect( @ 
 if if( if(true) else while( while(true) for for. for.x.in for.x.in[0.. switch switch( switch(x){ switch(x){.a=> return break continue comptime comptime{ inline
 fn fn( fn.f( pub pub.const const const.x const.x: const.x= var var.x:.*u8= struct struct{ enum enum(u8){ union union(enum){ interface{ error error. error{ type opaque
 import import.std import.std. import.std.core.{ import.. test test.\"a\"{ extern extern.fn asm Fn( Fn(u32) *const *anyopaque distinct where noalias Self Self. self self.
-undefined null true @like( @tag(. @flags operator== .*. .? .! .[ .( [0..].len .items.items[0]. .get(1). (). (.) {.} [.] <T> a.b.c.d. a?.b?. a[b[c[ f(f(f( comptime.x""".split()
+undefined null true @like( @tag(. @flags operator== .*. .? .! .[ .( [0..].len .items.items[0]. .get(1). (). (.) {.} [.] <T> a.b.c.d. a?.b?. a[b[c[ f(f(f( comptime.x
+impl impl.X{ use.std::x mod.x; package.x using.X; type.X='a'|'b' type.X= #[derive(X)] #[ enum{a(u8)} enum{a{b:u8} add(x:u32):bool{ add(x){ n=1; {it*2} .map{it} .map{x->x}
+.a|v|=> .a.|v|=>.v &x.in for.&x.in await.x `${x}` `${ 'ab' ' 0u8 [0;4] [0u8; private public: constructor( class.X{ interface.X{ int.x=1; List<u8>.x= new.X() x.y:z?""".split()
 
 
 def spots(text, n, rng):

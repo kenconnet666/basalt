@@ -2524,10 +2524,11 @@ const foreign = [_][3][]const u8{
     .{ "go", #embed_file("foreign/go.txt"), #embed_file("foreign/go.fixed.txt") },
     .{ "bank", #embed_file("foreign/bank.txt"), #embed_file("foreign/bank.fixed.txt") },
     .{ "regex", #embed_file("foreign/regex.txt"), #embed_file("foreign/regex.fixed.txt") },
-    .{ "lru", #embed_file("foreign/lru.txt"), #embed_file("foreign/lru.fixed.txt") }
+    .{ "lru", #embed_file("foreign/lru.txt"), #embed_file("foreign/lru.fixed.txt") },
+    .{ "stats", #embed_file("foreign/stats.txt"), #embed_file("foreign/stats.fixed.txt") }
 };
 
-test "basalt fix：照 Zig、Rust、C、Go 写的十五个程序，一次调用改到能编" {
+test "basalt fix：照 Zig、Rust、C、Go 写的十六个程序，一次调用改到能编" {
     const a = testing.allocator();
     for x in foreign {
         var arena = mem.Arena.init(a);

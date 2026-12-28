@@ -839,6 +839,8 @@ pub const Program = struct {
     fn sister_package(self: *Program, pk: *const Package, imp: *const ast.Import) ?[]const u8 {
         const a = self.al();
         if (imp.path.len < 2) return null;
+        var family_of: []const u8 = ""; // 有同一家的（ui.dom、ui.style），只是没有这一个
+        var has: []const u8 = "";
         for d in pk.deps.items {
             const dot = d.name.last_index_of(".") ?? continue;
             const family = d.name[0..dot];
@@ -847,13 +849,22 @@ pub const Program = struct {
             const want = imp.path[n];
             const dir = self.packages.items[d.index].dir;
             const there = io.path.join(a, io.path.parent(dir), want);
-            if (!is_file(io.path.join(a, there, "package.jsonc"))) continue;
+            if (!is_file(io.path.join(a, there, "package.jsonc"))) {
+                if (family_of.len != 0 and family_of != family) continue;
+                family_of = family;
+                has = fmt.alloc_print(a, $"{has}{if (has.len == 0) "" else ", "}'{d.name}'");
+                continue;
+            }
             const path = io.path.relative(a, pk.dir, there);
             return fmt.alloc_print(
                 a,
                 $"'{family}.{want}' isn't in \"deps\" of package.jsonc (it has '{d.name}'): add \"{family}.{want}\": {{ \"path\": \"{path}\" }}"
             );
         }
+        if (has.len != 0) return fmt.alloc_print(
+            a,
+            $"there's no package '{family_of}.{imp.path[name_prefix(imp.path, family_of)]}': \"deps\" of package.jsonc has {has}"
+        );
         return null;
     }
 

@@ -602,12 +602,12 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   数写 `0`、`bool` 写 `false`、可空的写 `null`、文本写 `""`、结构体写 `.{}`（它缺的下一遍再补），别的先写 `#panic("todo")`。
   照 Zig、Rust、C、Go 写的整个程序多半一次改对（2026-12-26，自己定的）：`std.mem.eql(u8, a, b)` → `a == b`、`@intCast(x)` → `x as T`、
   `const Allocator = std.mem.Allocator;` → `import`、`for (xs, 0..) |x, i|`、格式串加元组、`match`、`println!` 这些各有改法；
-  标准库的名字和函数在 `front/sema/from_zig.bsl`，内建在 `syntax/zig.bsl`，十五个程序改之前、改之后的样子在 `driver/commands/foreign/`。
+  标准库的名字和函数在 `front/sema/from_zig.bsl`，内建在 `syntax/zig.bsl`，十六个程序改之前、改之后的样子在 `driver/commands/foreign/`。
   C 的声明、函数头、`typedef`、`#define`、`(double)x`、`do … while`，Go 的 `for`、`(T, error)`、`if err != nil` 在 `syntax/foreign_c.bsl`；
   C++、Java、C#、Swift、Kotlin 的（2026-12-28）——`std::vector<int> v = {1, 2};`、`Map<String, Integer> m = new HashMap<>();`、`int[] xs = new int[10];`、
   `std::cout << …`、`record Point(int x)`、`guard let`、`when`——在 `syntax/foreign_oo.bsl`，整句换成这里的写法；
   TypeScript、Rust 的（同一天）——class 里不写 `fn` 的方法、`type Mode = 'a' | 'b'`、反引号的模板串、直接写在文件里的语句（挪进 `main`）、`use std::…`、
-  `#[derive]`、带数据的 `enum`、`impl` 块（搬进类型里）——在 `syntax/foreign_script.bsl`；
+  `#[derive]`、带数据的 `enum`、`impl` 块（搬进类型里），Go 的 `import ( … )`、`type … struct`、`func (r Rect) …`——在 `syntax/foreign_script.bsl`；
   `printf`、`fmt.Println`、`console.log` 这一族在 `front/sema/foreign_calls.bsl`，都换成一个插值串。整数变窄（`as i32`）只当猜的。
   代码里的制表符一个文件只说一次，改法一次换完，`basalt fmt` 直接认。
   一条诊断上有几条改法时它们是几种里挑一种，`basalt fix --guesses` 只套排在前面的那条（以前都套、撞在同一处）。

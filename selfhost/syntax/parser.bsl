@@ -1433,7 +1433,7 @@ pub const Parser = struct {
         self.stmt_from = start;
         defer self.stmt_from = outer;
         if (foreign_stmt(self, start)) |x| return x;
-        if (oo_stmt(self, start) ?? c_decl(self, start) ?? go_error(self, start)) |x| return x; // std::vector<int> v;、int *p = &x;、x, err := f()
+        if (oo_stmt(self, start) ?? go_stmt(self) ?? c_decl(self, start) ?? go_error(self, start)) |x| return x; // std::vector<int> v;、int *p = &x;、x, err := f()
         if (self.cur() == .kw_return) if (go_return(self, start)) |x| return x; // return x, nil
         switch (self.cur()) {
             .kw_const, .kw_var => return self.var_decl(start, false, &.{}, false),
@@ -1562,6 +1562,7 @@ pub const Parser = struct {
             });
             _ = self.advance();
         }
+        if (go_make(self)) |x| return self.binary_rest(x, start, min_prec, flags); // make(map[string]int)
         // comptime a == b：管到比较为止（and / or 另一边不管）；在更紧的运算符右边时照那边的优先级停
         if (self.cur() == .kw_comptime) {
             _ = self.advance();
@@ -1615,6 +1616,14 @@ pub const Parser = struct {
                 continue;
             }
             if (k == .pipe and self.capture_ahead() != null) return lhs; // .px |v| => …：不是按位或
+            // n++ 后面换了行（Go 不写分号）：是自增，不是和下一行接起来
+            if (k == .plus_plus and self.glued(self.pos - 1) and self.t[self.pos + 1].newline_before) {
+                self.error_with(
+                    self.cur_span(), "there's no 'i++' here: write 'i += 1'", self.written(self.cur_span(), " += 1;")
+                );
+                _ = self.advance();
+                return lhs;
+            }
             const symbolic = k == .u_in or k == .u_notin;
             if (min_prec <= prec_cmp and (symbolic or self.at_membership())) {
                 const op_start = self.pos;
@@ -3588,6 +3597,16 @@ pub const Parser = struct {
 
     fn switch_expr(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // switch
+        if (self.cur() == .l_brace) { // Go 的 switch { case x > 5: … }
+            self.error_at(
+                self.cur_span(),
+                "a switch takes a value to look at; a row of conditions is 'if (a) { … } else if (b) { … } else { … }'"
+            );
+            self.go(closes_at(self, self.pos) + 1);
+            self.mend();
+            self.silenced = false;
+            return self.make(self.since(start), .{ .block = .{ .stmts = &.{} } });
+        }
         const operand = self.condition();
         const opened = self.expect(.l_brace);
         var prongs = List(Prong).init(self.a);

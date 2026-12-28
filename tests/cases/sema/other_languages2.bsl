@@ -1,6 +1,6 @@
 // 别的语言的写法（第二批）：参数、字面量、修饰词、===、try 块、导入……
 import std.io;
-import "std/mem"; // #error(P001): 'import' takes a module path, not a file name in quotes: 'import std.io;'
+import "std/mem"; // #error(P001): a module is named by its path, without quotes: 'import std.io;'
 using std.core; // #error(P001): a module is brought in with 'import': 'import std.io;' (names from it: 'import std.io.{println};')
 
 const P = struct { x: i32 = 0, y: i32 = 0 };

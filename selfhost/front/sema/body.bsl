@@ -2306,16 +2306,39 @@ pub fn root_of(lhs: *hir.Expr) *hir.Expr {
     return root;
 }
 
+// 刚报的那条带上改法（猜的：也可能是要改调用方的）：参数改叫 n_in，体的开头 var n = n_in;
+fn copy_param(b: *Body, l: *const hir.Local) void {
+    const func = b.func ?? return;
+    const body = func.decl.body ?? return;
+    if (l.span.begin >= body.span.begin or l.span.unit != b.x.c.unit) return; // lambda 的
+    const at = b.at(body.span);
+    const text = b.x.c.w.prog.units.items[at.unit].text;
+    if (text[at.begin] != '{') return;
+    const line = if (text[0..at.begin].last_index_of("\n")) |i| i + 1 else 0;
+    var indent: usize = 0;
+    while (text[line + indent] == ' ') indent += 1;
+    const pad = "                                "[0..#min(indent + 4, 32)];
+    b.x.c.guess_all(fmt.alloc_print(b.al(), $"copy it: 'var {l.name} = {l.name}_in;'"), &.{
+        .{ .span = l.span, .text = fmt.alloc_print(b.al(), $"{l.name}_in") },
+        .{
+            .span = .{ .unit = at.unit, .begin = at.begin + 1, .end = at.begin + 1 },
+            .text = fmt.alloc_print(b.al(), $"\n{pad}var {l.name} = {l.name}_in;")
+        }
+    });
+}
+
 fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
     const root = root_of(lhs);
     if (root.data == .local and !root.data.local.is_mut and !root.data.local.hidden) {
         const l = root.data.local;
         const c = b.x.c;
-        if (l.is_param)
-            return rep(
+        if (l.is_param) {
+            rep(
                 b, "S009", span,
                 $"'{l.name}' is a parameter and can't be changed: copy it into a 'var', or take a '*T' to change the caller's value"
             );
+            return copy_param(b, l);
+        }
         if (loop_item(c, l.span)) // for x in xs { x = 1; }：x 是那一项的拷贝
             return rep(
                 b, "S009", span,

@@ -1,9 +1,9 @@
 // 别的语言的错误处理和可空：Ok / Err / Some、unwrap / unwrap_or / is_some / is_ok、if (可空的值)、x or 默认值、if let、反引号模板串、缺返回类型
 // import 的别的写法、package / namespace：整条跳过，只说一句
 import std.io;
-import fs from "std"; // #error(P001): a module is named by its path, after 'import': 'import std.io;' (names from it: 'import std.io.{println};')
-import { read } from "std/fs"; // #error(P001): a module is named by its path, after 'import'
-import * as fs2 from "std/fs"; // #error(P001): a module is named by its path, after 'import'
+import fs from "std"; // #error(P001): a module is named by its path, without quotes: 'import std.io;'
+import { read } from "std/fs"; // #error(P001): a module is named by its path, without quotes: 'import std.io;'
+import * as fs2 from "std/fs"; // #error(P001): a module is named by its path, without quotes: 'import std.io;'
 use std::fs; // #error(P001): a module is brought in with 'import': 'import std.io;' (names from it: 'import std.io.{println};')
 package main // #error(P001): there's no 'package' line here: a file is a module by where it sits (the file util.bsl in the folder app is 'import app.util;')
 

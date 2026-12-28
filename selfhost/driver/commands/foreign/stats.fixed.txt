@@ -1,0 +1,34 @@
+// 照 Go 写的：package、一组 import、type … struct、带接收者的方法、自增
+
+import std.core.collections.{HashMap};
+import std.io;
+
+const Rect = struct {
+    W: f64, H: f64, // 宽、高
+
+    fn Area(r: *const Rect) f64 { return r.W * r.H; }
+};
+
+const Stats = struct {
+    total: f64,
+    seen: HashMap([]const u8, i32),
+
+    fn Add(s: *Stats, _name: []const u8, r: Rect) !void {
+        if (r.Area() < 0) {
+            return error.bad_area;
+        }
+        s.total += r.Area();
+        return;
+    }
+};
+
+fn grow(n: i32) i32 {
+    var k = n;
+    k += 1;
+    return k;
+}
+
+fn main() void {
+    const r = Rect{.W = 2, .H = 3};
+    io.println($"{r.Area()} {grow(2)}");
+}

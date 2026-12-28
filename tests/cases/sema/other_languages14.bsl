@@ -52,7 +52,7 @@ fn waits() void {
 }
 
 fn runs() void {
-    go later(); // #error(P001): a call runs to its end here: to run it alongside, start a thread, 'thread.spawn(a, .{}, f, .{ args })' (import std.thread)
+    go later(); // #error(P001): a call runs to its end here: to run it alongside, start a thread, 'const t = try thread.spawn(a, .{}, f, .{ args });'
 }
 
 // 上面教的写法

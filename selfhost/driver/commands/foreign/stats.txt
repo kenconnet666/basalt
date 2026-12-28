@@ -1,0 +1,37 @@
+// 照 Go 写的：package、一组 import、type … struct、带接收者的方法、自增
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+type Rect struct {
+	W, H float64 // 宽、高
+}
+
+func (r Rect) Area() float64 { return r.W * r.H }
+
+type Stats struct {
+	total float64
+	seen  map[string]int
+}
+
+func (s *Stats) Add(name string, r Rect) error {
+	if r.Area() < 0 {
+		return fmt.Errorf("bad area %f", r.Area())
+	}
+	s.total += r.Area()
+	return nil
+}
+
+func grow(n int) int {
+	k := n
+	k++
+	return k
+}
+
+func main() {
+	r := Rect{W: 2, H: 3}
+	fmt.Println(r.Area(), grow(2))
+}

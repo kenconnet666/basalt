@@ -2919,6 +2919,8 @@ fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
     }
     const t = attr_type(x, a);
     if (t == null) {
+        const name = ast.Span{ .begin = a.span.begin + 1, .end = a.span.begin + 1 + a.name.len as u32 };
+        if (!a.name.contains(".") and spelling.missing_import(x.c, x.c.at(name), a.name, "attribute")) return null;
         report(
             x, "S025", a.span, $"unknown attribute '@{a.name}' (a library-defined attribute is a struct type in scope)"
         );

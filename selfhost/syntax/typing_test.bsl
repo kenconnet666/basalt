@@ -22,6 +22,8 @@ test const pieces =
     \\template <typename std::vector<int> std::cout << std::endl List<String> Map<K, V>> record P( data extension guard let when ( synchronized (
     \\public: virtual func fun final mutating instanceof :: 0..< $0 \\( val auto new
     \\void { fn f() void { const x = if (a) else for i in [0.. switch (x) { .a => struct { a: u32, enum { a, b } import std.core.{ pub fn f(
+    \\impl use mod package type map[ make( make(map[k]v) func go go.f( interface #[ #[derive(X)] constructor( 'ab' 'a' `${x}` `${
+    \\"./geo" from import"fmt" import( {it*2} ->x $0 0u8 1u8; [0u8;4] n=1; ++ i++ this. await &x |v|=> _in private static get set class T{
 ;
 
 // 字节挑词；最高的一位：后面是换行还是空格，次高的：不隔开
