@@ -376,7 +376,7 @@ pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
 }
 
 // 结构体的字段都有默认值（T{} 就能写）
-fn all_defaults(t: *const Type) bool {
+pub fn all_defaults(t: *const Type) bool {
     if (t.data != .struct_) return false;
     for f in t.data.struct_.fields.items { if (f.default == null and f.late == 0) return false; }
     return true;
@@ -670,6 +670,15 @@ fn param_kind(p: *const ast.Param) []const u8 {
     return switch (t.data) { .ident => |n| n, .field => |f| f.name, else => "" };
 }
 
+// 这个实参写的是不是分配器：就是看得见的那个、testing.allocator() 这样要一个的，或者类型是它的局部变量
+fn gives_allocator(b: *Body, x: *ast.Node, seen: ?[]const u8) bool {
+    const text = n_text(b, x.span);
+    if (text == (seen ?? "") or text.ends_with("allocator()") or text.ends_with("gpa()")) return true;
+    if (x.data != .ident) return false;
+    const l = b.find_local(text) ?? return false;
+    return tname(b, l.ty).ends_with("Allocator");
+}
+
 // 这个实参写的是不是怎么等（io.blocking()、self.io、一个类型是 Io 的变量）
 fn gives_io(b: *Body, x: *ast.Node) bool {
     const text = n_text(b, x.span);
@@ -722,8 +731,11 @@ fn param_names(b: *Body, ps: []const ast.Param, unit: u32, first0: usize, args0:
     const io_first = param_kind(&ps[first]) == "Io";
     const after_io = io_first and first + 1 < ps.len and param_kind(&ps[first + 1]) == "Allocator";
     const has_io = io_first and got > 0 and gives_io(b, args[0]);
-    const lacks_alloc = got + 1 == needed and (param_kind(&ps[first]) == "Allocator" or after_io and has_io);
     const seen = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
+    // 分配器已经给了、少的是后面的（path.join(a, .{ x, y }) 把两段写成了一列）：别再说先给一个分配器
+    const given = got > (if (has_io) 1 else 0) and gives_allocator(b, args[if (has_io) 1 else 0], seen);
+    const lacks_alloc = got + 1 == needed and !given
+        and (param_kind(&ps[first]) == "Allocator" or after_io and has_io);
     // thread.spawn(f, .{ … })：分配器和选项两个都没写
     const no_opts = param_kind(&ps[first]) == "Allocator" and first + 1 < ps.len and got != 0
         and param_kind(&ps[first + 1]).ends_with("Options") and args[0].data != .anon_init
@@ -779,6 +791,8 @@ fn longer_one(b: *Body, func: *const hir.Function, first: usize, got: usize) []c
         for p in ps[first..] { names = if (names.len == 0) p.name else fmt.alloc_print(b.al(), $"{names}, {p.name}"); }
         return fmt.alloc_print(b.al(), $"; '{name}' takes ({names})");
     }
+    if (func.decl.name == "find" and got == 2 and exports(m, "index_of_from") != null) // s.find("x", from)：别的语言找一段文本的写法
+        return "; plain text is looked for with 'index_of_from(needle, from)'";
     return "";
 }
 

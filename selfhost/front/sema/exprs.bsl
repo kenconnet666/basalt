@@ -184,7 +184,15 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             braces_without_dollar(b, n, s);
             return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = s });
         },
-        .istring => |parts| { // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
+        .istring => |parts| {
+            if (expected) |x| if (x.data == .int and x.data.int.bits == 8 and !x.data.int.is_signed) { // out.push($"…")
+                rep(
+                    b, "S002", n.span,
+                    $"expected {tname(b, x)}, found a piece of text (on the end of a List(u8) it goes with 'print($\"…\")', one byte with 'push(c)')"
+                );
+                return error_expr(b, n.span);
+            };
+            // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
             const v = ct_istring(
                 b, parts,
                 // 已经写在收插值字符串的调用里了，只是套在 if / switch 的分支里：说怎么挪
@@ -743,6 +751,15 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
             rep(
                 b, "S012", n.span,
                 $"'{name}' is a variant of {tname(b, t)}, not a function: with its value it's written '.{{ .{name} = … }}'"
+            );
+            return null;
+        }
+        if (f == null and name in .{ "init", "new", "create" } and all_defaults(t)) { // HashMap(K, V) = .init(a)
+            const d = method_of(b.x.c.w, t, "deinit"); // deinit(a)：自己不记着分配器，要用时才给
+            const memory = d != null and d.decl.params.len > 1;
+            rep(
+                b, "S012", n.span,
+                $"{tname(b, t)} has no '{name}': it starts empty, '= .{{}};'{if (memory) ", and the calls that need memory take the allocator (put(a, …), deinit(a))" else ""}"
             );
             return null;
         }
@@ -3786,6 +3803,8 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     const bits = if (to.data == .int and !to.data.int.is_signed) to.data.int.bits else 0;
     const char_like = bits == 8 or bits == 21 or bits == 32;
     if (e.data == .str and char_like) {
+        if (bits == 8 and e.data.str.len > 1) // out.push("abc")
+            return " (that's a piece of text, a u8 is one byte: on the end of a List(u8) text goes with 'append_slice(s)')";
         const quoted = char_as_text(b, e, to) ?? "'a'";
         return fmt.alloc_print(
             b.al(), $" (one character is written with single quotes: {quoted}; double quotes are a string)"
@@ -3794,6 +3813,9 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     // s.find("b")：这些方法要的是编译好的正则
     if (e.data == .str and to.data == .pointer and tname(b, to.data.pointer.elem).ends_with("Regex"))
         return " (this takes a compiled pattern, 'regex.compile(a, \"…\")' from std.core.text.regex; plain text is looked for with 's.index_of(\"…\")' (its position, or null) or 's.contains(\"…\")')";
+    if (from.data == .untyped_int and text.starts_with("'") and to.data == .pointer
+            and tname(b, to.data.pointer.elem).ends_with("Regex"))
+        return " (this takes a compiled pattern; one character is looked for with 's.index_of_byte(c)': its position, or null)";
     const from_number = from.is_int() or from.data == .untyped_int;
     const to_number = to.is_int() or to.data == .untyped_int;
     if (to.data == .bool_ and from.data == .untyped_int) return " (a bool is 'true' or 'false')";

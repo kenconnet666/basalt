@@ -222,6 +222,16 @@ fn unexported_module(m: *Checker, name: []const u8) ?[]const u8 {
             $"the names in {what} belong to '{me.prefix}' itself: 'import {me.prefix};', then '{name_of(me.prefix)}.…'"
         );
     }
+    // index.bsl 写了 pub import .list.{List, RawList}：文件本身看不见，名字都在文件夹身上
+    for e in me.imports.items {
+        if (!e.decl.is_pub or e.decl.items.len == 0 or e.target.unit == no_unit) continue;
+        if (m.w.prog.units.items[e.target.unit].path != path) continue;
+        var names: []const u8 = "";
+        for x in e.decl.items { names = if (names.len == 0) x.name else fmt.alloc_print(a, $"{names}, {x.name}"); }
+        return fmt.alloc_print(
+            a, $"what {what} has for others is given out by the folder: 'import {me.prefix}.{{{names}}};'"
+        );
+    }
     if (via.len != 0)
         return fmt.alloc_print(
             a, $"{what} is there, but other packages only see what index.bsl exports; import '{via}'"

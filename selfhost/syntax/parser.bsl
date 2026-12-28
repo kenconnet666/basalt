@@ -3156,7 +3156,10 @@ pub const Parser = struct {
                 _ = self.expect(.semicolon);
                 assoc.push(f);
             } else {
-                _ = self.error_expected("a method, 'use' or 'const' in the interface");
+                _ = self.error_expected(
+                    if (self.cur() == .identifier and self.peek(1) == .l_paren) "'fn' in front of the method's name"
+                        else "a method, 'use' or 'const' in the interface"
+                );
             }
             if (self.silenced) self.recover_item(s);
             if (self.pos == s) _ = self.advance();

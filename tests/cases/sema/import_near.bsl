@@ -4,6 +4,6 @@ import std.cor.mem; // #error(S004): unknown standard package 'std.cor': not a p
 import std.fs; // #error(S004): unknown standard package 'std.fs': 'fs' is a module of the package std.io, import 'std.io.fs'
 import std.nothing_like_it; // #error(S004): unknown standard package 'std.nothing_like_it': not a package of the toolchain's std
 import std.core.collection.list; // #error(S004): 'std.core' doesn't export a module 'collection' (other packages only see what its index.bsl exports); did you mean 'collections'?
-import std.core.collections.lst; // #error(S012): module 'std.core.collections' has no 'lst'; did you mean 'list'? the file 'list.bsl' is there, but its index.bsl doesn't export it
+import std.core.collections.lst; // #error(S012): module 'std.core.collections' has no 'lst'; did you mean 'list'? what the file 'list.bsl' has for others is given out by the folder
 
 pub fn main() void {}

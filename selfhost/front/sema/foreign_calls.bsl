@@ -10,6 +10,7 @@ import basalt.syntax.ast;
 import basalt.syntax.zig;
 import .hir;
 import .spelling;
+import .types;
 // ---------------------------------------------------------------- 方法
 
 // base（类型 t，指针的是指着的那个）上没有方法 f：别的语言里的叫法、差的一层、拼错了……说清，能换的带改法
@@ -83,7 +84,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             $"{tname(b, base.ty)} has no method '{f.name}': {spelling.not_method(b.x.c, n, &f, &it)}"
         );
         spelling.offer_function(b.x.c, n, &f, &it, c.args.len);
-    } else if (c.args.len == 1 and tname(b, t) == "List(u8)" and is_piece(c.args[0])
+    } else if (c.args.len == 1 and tname(b, t) == "List(u8)" and is_piece(b, c.args[0])
             and f.name in .{
                 "append", "add", "push_str", "write", "write_str", "concat", "write_string", "AppendString"
             }) {
@@ -101,11 +102,13 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     }
 }
 
-// 写出来的一段文本：字面量、插值，或者拿加号接起来的
-fn is_piece(n: *const ast.Node) bool {
+// 写出来的一段文本：字面量、插值，或者拿加号接起来的；一个字符串变量、它的一截
+fn is_piece(b: *Body, n: *const ast.Node) bool {
     return switch (n.data) {
         .string_lit, .istring => true,
-        .binary => |x| is_piece(x.lhs) or is_piece(x.rhs),
+        .binary => |x| is_piece(b, x.lhs) or is_piece(b, x.rhs),
+        .slice => |x| is_piece(b, x.base),
+        .ident, .field => if (path_type(b, n)) |t| types.is_string(t) else false,
         else => false
     };
 }
@@ -184,6 +187,18 @@ pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: []const *ast.Node, c
         return true;
     }
     if (chains and !chain) return false;
+    if (args.len == 0 and types.is_string(items) and f.name in .{
+        "toString", "to_string", "str", "string", "as_str", "as_slice", "asSlice", "c_str", "ToString"
+    }) { // 一段段接起来的文本：要的就是 .items
+        const base = n_text(b, f.base.span);
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, t)} has no method '{f.name}': the text is '{base}.items' (gone when {base} is freed); '{base}.to_owned_slice()' hands it to the caller"
+        );
+        const call = b.at(f.name_span);
+        b.x.c.guess("write '.items'", .{ .unit = call.unit, .begin = call.begin, .end = call.end + 2 }, "items");
+        return true;
+    }
     var name = if (chain) "" else f.name;
     if (!chain and builtin_method(b, items, name) == null) name = spelling.of_member(b.x.c, items, f.name, false);
     if (name == "sort" and args.len != 0) name = "sort_by"; // all.sort(|x, y| => x.n > y.n)

@@ -392,6 +392,11 @@ const Lowering = struct {
 
     fn variant(self: *Lowering, ut: *types.UnionInfo, it: *ast.Node) ?usize {
         const b = self.b;
+        if (it.data is .ident bare) if (ut.variant_index(bare)) |i| { // circle => …：少了点，照有的接着查
+            rep(b, "S002", it.span, $"a union's prong names a variant: '.{bare}'");
+            fix(b, "add '.'", it.span, fmt.alloc_print(b.al(), $".{bare}"));
+            return i;
+        };
         if (it.data != .enum_lit) {
             rep(b, "S002", it.span, $"a union's prong names a variant: '.name'");
             return null;
@@ -765,11 +770,36 @@ fn ct_prong(
 // 有捕获的联合分支按各自的载荷类型检查。显式分支沿用源码节点，else 只补尚未覆盖的变体。
 const Expanded = struct { prong: ast.Prong, group: i32 = -1, variant: ?usize = null };
 
+// circle(r) => …（Rust、Swift 里取变体装的值的写法）：说这里怎么写、带改法，给照这样改好的分支接着查，不再说没有 r 这个名字
+fn held_in_parens(b: *Body, pr: ast.Prong, u: *types.UnionInfo) ast.Prong {
+    if (pr.items.len != 1 or pr.captures.len != 0) return pr;
+    const item = pr.items[0];
+    const c = if (item.data is .call x) x else return pr;
+    const name = switch (c.callee.data) { .ident, .enum_lit => |n| n, .field => |f| f.name, else => return pr };
+    if (u.variant_index(name) == null) return pr;
+    const held = if (c.args.len == 1 and c.args[0].data is .ident n) n else "v";
+    rep(
+        b, "S002", item.span,
+        $"a union's prong names a variant, and a name for what it holds comes after the '=>': '.{name} => |{held}| …'"
+    );
+    if (pr.body) |body| b.x.c.fix(
+        fmt.alloc_print(b.al(), $"write '.{name} => |{held}|'"),
+        .{ .unit = b.x.c.unit, .begin = b.at(item.span).begin, .end = b.at(body.span).begin },
+        fmt.alloc_print(b.al(), $".{name} => |{held}| ")
+    );
+    const lit = mem.create(b.al(), ast.Node);
+    lit.* = .{ .span = item.span, .data = .{ .enum_lit = name } };
+    var out = pr;
+    out.items = mem.dupe(b.al(), *ast.Node, &.{lit});
+    out.captures = mem.dupe(b.al(), ast.Capture, &.{.{ .name = held, .span = item.span, .quiet = true }});
+    return out;
+}
+
 fn expand_prongs(b: *Body, sw: ast.Switch, ut: ?*types.UnionInfo) []Expanded {
     var out = List(Expanded).init(b.al());
     for pr, gi in sw.prongs, [0..) {
         if (ut == null or pr.captures.len == 0 or pr.items.len == 1) {
-            out.push(.{ .prong = pr });
+            out.push(.{ .prong = if (ut) |u| held_in_parens(b, pr, u) else pr });
             continue;
         }
         if (!pr.is_else) {

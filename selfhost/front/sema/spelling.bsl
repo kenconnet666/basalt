@@ -291,6 +291,19 @@ pub fn no_member(
     lacks(b, code, span, fmt.alloc_print(b.al(), message), t0, name, on_type);
 }
 
+// 一个结构体的字段：'left', 'right'；没有、多于八个的是空的
+fn field_names(b: *Body, t: *const Type) []const u8 {
+    if (t.data != .struct_) return "";
+    const fields = t.data.struct_.fields.items;
+    if (fields.len > 8) return "";
+    var out: []const u8 = "";
+    for f in fields {
+        out = if (out.len == 0) fmt.alloc_print(b.al(), $"'{f.name}'")
+            else fmt.alloc_print(b.al(), $"{out}, '{f.name}'");
+    }
+    return out;
+}
+
 fn lacks(
     b: *Body, code: []const u8, span: ast.Span, message: []const u8, t0: *Type, name: []const u8, on_type: bool
 ) void {
@@ -305,7 +318,14 @@ fn lacks(
             return;
         }
     }
-    report(b.x.c, code, b.at(span), message, name, of_member(b.x.c, t0, name, on_type));
+    const like = of_member(b.x.c, t0, name, on_type);
+    // 没有名字像的：字段少的（自己写的小结构体）把有的列出来
+    const own = if (like.len == 0 and d == null and !on_type and message.contains(" has no field ")) field_names(b, t)
+        else "";
+    report(
+        b.x.c, code, b.at(span), if (own.len == 0) message else fmt.alloc_print(b.al(), $"{message}: it has {own}"),
+        name, like
+    );
     if (d) |x| declared_note(b, x, nd.!.unit);
 }
 
