@@ -440,8 +440,11 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
     const a = check_optional(b, bin.lhs);
     if (a.ty.data != .optional) {
         if (!is_err(a.ty)) {
-            const hint = if (a.ty.data == .error_union) ": handle the error first with 'catch'" else "";
+            const failing = a.ty.data == .error_union;
+            const hint = if (failing) ": handle the error first with 'catch'" else ": it always has a value";
             rep(b, "S002", bin.op_span, $"'??' needs an optional on the left, found {tname(b, a.ty)}{hint}");
+            // 空了用右边那个是不是真的不要了（空的文字、0 另外判断）由写的人看：猜的
+            if (!failing) b.x.c.guess("remove '?? …'", b.at(.{ .begin = bin.lhs.span.end, .end = n.span.end }), "");
         }
         shadow_expr(b, bin.rhs);
         return error_expr(b, n.span);

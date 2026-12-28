@@ -30,7 +30,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
-import ..debugger.{Debugger, Event, LocalValue, SourceFrame, StackFrame, assign_problem, call_problem, is_call};
+import ..debugger.{Debugger, Event, LocalValue, SourceFrame, StackFrame, assign_problem, is_call};
 import ..debugger.machine;
 import ..debugger.machine.{Disassembler, Instruction};
 
@@ -490,10 +490,7 @@ pub const Cli = struct {
         };
         if (name.len != 0) {
             const v = self.d.typed(t, vars, name) catch |e| {
-                self.putf(
-                    if (is_call(t, name)) fmt.alloc_print(t, $"error: {call_problem(e)}")
-                    else "error: unknown value or invalid expression"
-                );
+                self.putf(fmt.alloc_print(t, $"error: {self.d.problem(t, name, e)}"));
                 return;
             };
             const named = if (is_call(t, name)) null else v.local; // 调用的结果不是哪个变量

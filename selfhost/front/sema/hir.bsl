@@ -221,6 +221,7 @@ pub const Local = struct {
     arena: bool = false, // 是区的分配器（regions.bsl）；有 deinit 的：拿区的 / 别的分配器要过内存（S106）
     fed_arena: bool = false,
     fed_other: bool = false,
+    fed_field: ?ast.Span = null, // 拿的是某个结构体字段里的分配器（List(T).init(self.a)）：那个字段写在哪（S106 说可以标 @arena）
     // const x = comptime …：明写了编译期算的常量。&x 取的是一份常量的地址（不在这个函数的栈上），能带出函数
     comptime_init: bool = false,
     points_to: ?*const Local = null, // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走

@@ -9,6 +9,7 @@ import std.core.text.ascii;
 import basalt.syntax.ast;
 import .body.{Body, rep, fix};
 import .exprs.{n_text};
+import .resolve.{module_named};
 import .calls.{mem_allocator};
 import .foreign_calls.{visible_allocator};
 
@@ -134,9 +135,17 @@ pub fn library_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         if (!way.names.contains(path)) continue;
         const at = b.at(n.span);
         const tried = b.x.c.span_text(.{ .unit = at.unit, .begin = at.begin -| 4, .end = at.begin }) == "try ";
-        const ours = if (tried) way.ours.strip_prefix("try ") ?? way.ours else way.ours;
+        var ours = if (tried) way.ours.strip_prefix("try ") ?? way.ours else way.ours;
+        var needs = way.from;
+        // path.dirname(p)，path 就是 import std.io.path 来的：用手上这个名字
+        if (c.callee.data is .field f) if (module_named(b.ctx(), f.base)) |m| if (ours.starts_with("io.path.")) {
+            if (m.unit < b.x.c.w.mods.len and b.x.c.w.mods[m.unit].src().prefix == "std.io.path") {
+                ours = fmt.alloc_print(b.al(), $"{n_text(b, f.base.span)}{ours[7..]}");
+                needs = "";
+            }
+        };
         const text = if (way.from == "std.thread") slept(b, path, c.args) else filled(b, ours, c.args);
-        const from = if (way.from.len == 0) "" else fmt.alloc_print(b.al(), $" (import {way.from})");
+        const from = if (needs.len == 0) "" else fmt.alloc_print(b.al(), $" (import {needs})");
         rep(b, "S001", c.callee.span, $"unknown function '{path}': write '{text ?? plain(b, ours)}'{from}");
         // 写死了例子的（睡多久、按什么排、解成什么类型）只说，不替人改
         const whole = text != null

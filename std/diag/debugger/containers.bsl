@@ -162,7 +162,10 @@ fn find_key(d: *Debugger, out: mem.Allocator, m: ValueRef, want: []const u8) !?C
 
 /// m[键]：HashMap 里这个键对着的值；没有这个键是 error.not_found
 pub fn map_value(d: *Debugger, out: mem.Allocator, m: LocalValue, want: []const u8) !LocalValue {
-    const cell = (try find_key(d, out, m.ref, want)) ?? return error.not_found;
+    const cell = (try find_key(d, out, m.ref, want)) ?? {
+        d.why = fmt.alloc_print(out, $"no key {want} in it");
+        return error.not_found;
+    };
     const value = cell.value ?? return error.not_found;
     const vt = try os_type_info(m.ref.symbols, out, value.type_index);
     return read_value(

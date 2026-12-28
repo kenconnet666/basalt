@@ -2909,10 +2909,11 @@ pub const Parser = struct {
         if (python) _ = self.advance();
         if (self.silenced or self.cur() in .{ .eof, .semicolon, .r_brace, .r_paren, .fat_arrow, .colon }) return null;
         const before = self.diags.list.items.len;
-        const one = self.stmt() ?? return null;
+        const in_prong = self.comma_first(); // "a" => for x in xs f(x),：逗号是分支的
+        const one = if (in_prong) self.assign_expr() else self.stmt() ?? return null;
         if (self.silenced or self.diags.list.items.len != before) return null; // 这句自己有错：先说那个
         const at = self.since(from);
-        const text = self.cut(at.begin, at.end);
+        const text = fmt.alloc_print(self.a, $"{self.cut(at.begin, at.end)}{if (in_prong) ";" else ""}");
         self.remark(
             .{ .begin = at.begin, .end = self.t[from].end }, "the body of a 'for' is in braces: 'for x in xs { … }'",
             .{ .title = "put braces around it", .begin = at.begin, .end = at.end,
@@ -2921,6 +2922,25 @@ pub const Parser = struct {
         );
         const stmts = mem.dupe(self.a, *Node, &.{one});
         return self.make(at, .{ .block = .{ .stmts } });
+    }
+
+    // 从这里到这句话结束，先碰到的是括号外面的逗号，不是分号
+    fn comma_first(self: *const Parser) bool {
+        var depth: usize = 0;
+        for x in self.t[self.pos..] {
+            switch (x.kind) {
+                .l_paren, .l_bracket, .l_brace, .dot_brace => depth += 1,
+                .r_paren, .r_bracket, .r_brace => {
+                    if (depth == 0) return false;
+                    depth -= 1;
+                },
+                .comma => if (depth == 0) return true,
+                .semicolon, .fat_arrow => if (depth == 0) return false,
+                .eof => return false,
+                else => {},
+            }
+        }
+        return false;
     }
 
     // for 的头解析完以后：循环体

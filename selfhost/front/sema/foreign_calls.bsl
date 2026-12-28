@@ -58,7 +58,18 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         const at = b.at(f.name_span);
-        if (how.starts_with("chains start")
+        const name = spelling.seq_method(f.name) ?? f.name;
+        const listed = name in .{ "map", "filter", "flat_map" }
+            and c.args.len == 2
+            and c.args[1].data == .lambda
+            and gives_allocator(b, c.args[0], null);
+        if (how.starts_with("chains start") and listed) { // xs.map(a, f)：要的是新的一串，分配器给 collect
+            const new = fmt.alloc_print(
+                b.al(),
+                $"seq.items({n_text(b, f.base.span)}).{name}({n_text(b, c.args[1].span)}).collect({n_text(b, c.args[0].span)})"
+            );
+            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+        } else if (how.starts_with("chains start")
                 or how.starts_with("it's in std.core.seq") and c.args.len == 1 and c.args[0].data == .lambda)
             chain_from(b, &f, "seq.items(");
         if (how.starts_with("it's a function of std.core.seq") and c.args.len == 1) { // xs.chunks(3) → seq.chunks(xs, 3)
@@ -709,32 +720,12 @@ fn format_spec(b: *Body, s: []const u8, spec: *[]const u8) usize {
 
 // ---------------------------------------------------------------- 分配器
 
-// 个数差一个、差的是分配器（m.put("a", 1) 少了头一个；PriorityQueue(T).init(a, less) 多了头一个）：带上改法。
-// 少的从看得见的里挑：Allocator 类型的局部变量，或者 self 里这样的字段
+// 差在分配器上（m.put("a", 1) 少了头一个；PriorityQueue(T).init(a, less) 多了头一个）：带上改法
 pub fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize, want: usize) void {
-    if (offer_io(b, n, func, args, first, want)) return;
+    if (offer_lead(b, n, func, args, first)) return;
     const alloc = mem_allocator(b.x.c.w) ?? return;
     const params = func.ty.!.data.function.params;
     if (n.data != .call or n.data.call.args.len != args.len) return;
-    if (args.len == 0) { // q.deinit()：括号里填上
-        if (want != 1 or params[first] != alloc) return;
-        const name = allocator_for(b, n, alloc) ?? return;
-        return fix(
-            b,
-            fmt.alloc_print(b.al(), $"pass '{name}'"),
-            .{ .begin = n.span.end - 1, .end = n.span.end - 1 },
-            name
-        );
-    }
-    if (args.len + 1 == want and params[first] == alloc) {
-        // m.get_or_put(a, k)：分配器给了，少的是后面的；类型报过错的（mem 没 import）也不猜
-        if (args[0].data is .ident own) if (any_local(b, own)) |l| { if (l.ty == alloc or is_err(l.ty)) return; }
-        const name = allocator_for(b, n, alloc) ?? return;
-        return fix(
-            b, fmt.alloc_print(b.al(), $"pass '{name}' first"),
-            .{ .begin = args[0].span.begin, .end = args[0].span.begin }, fmt.alloc_print(b.al(), $"{name}, ")
-        );
-    }
     if (args.len != want + 1 or args[0].data != .ident) return;
     const l = any_local(b, args[0].data.ident) ?? return;
     if (l.ty != alloc) return;
@@ -756,35 +747,20 @@ pub fn get_or(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, wa
     fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
 }
 
-// 参数的类型最后那个词：mem.Allocator 是 Allocator
-fn kind_word(ty: ?*ast.Node) []const u8 {
-    const t = ty ?? return "";
-    return switch (t.data) { .ident => |x| x, .field => |f| f.name, else => "" };
-}
-
-/// io.read_file(a, path)、f.close()：少的是最前面那个 Io——这里有现成的（变量、self 的字段）就用它，没有的是 io.blocking()
-pub fn offer_io(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize, want: usize) bool {
+/// 少的是最前面的 Io、分配器（calls.bsl 的 lead_missing）：补上
+pub fn offer_lead(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize) bool {
     const ps = func.decl.params;
-    const both = args.len + 2 == want
-        and args.len != 0
-        and first + 1 < ps.len
-        and kind_word(ps[first + 1].ty) == "Allocator";
-    if (args.len + 1 != want and !both or first >= ps.len or n.data != .call or kind_word(ps[first].ty) != "Io")
-        return false;
-    const sig = func.ty ?? return false;
-    if (both) { // io.read_file(path)：等法和分配器都没写，手边有分配器的一起补
-        const a = allocator_for(b, n, mem_allocator(b.x.c.w) ?? return false) ?? return false;
-        const new = fmt.alloc_print(b.al(), $"io.blocking(), {a}, ");
-        const at = args[0].span.begin;
-        fix(b, fmt.alloc_print(b.al(), $"pass 'io.blocking(), {a}' first"), .{ .begin = at, .end = at }, new);
-        return true;
-    }
-    const name = (if (first < sig.data.function.params.len) visible_allocator(b, sig.data.function.params[first])
-        else null)
-        ?? "io.blocking()";
-    const title = fmt.alloc_print(b.al(), $"pass '{name}' first");
-    const at = if (args.len == 0) n.span.end - 1 else args[0].span.begin;
-    fix(b, title, .{ .begin = at, .end = at }, if (args.len == 0) name else fmt.alloc_print(b.al(), $"{name}, "));
+    if (first >= ps.len or n.data != .call or n.data.call.args.len != args.len) return false;
+    const x = lead_missing(b, n, ps[first..], args) ?? return false;
+    const last = x.at >= args.len; // 后面没有了：写在 ) 前面
+    const at = if (last) n.span.end - 1 else args[x.at].span.begin;
+    const text = if (!last) fmt.alloc_print(b.al(), $"{x.text}, ")
+        else if (args.len == 0) x.text
+        else fmt.alloc_print(b.al(), $", {x.text}");
+    fix(
+        b, fmt.alloc_print(b.al(), $"pass '{x.text}'{if (last) "" else if (x.at == 0) " first" else " after it"}"),
+        .{ .begin = at, .end = at }, text
+    );
     return true;
 }
 

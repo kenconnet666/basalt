@@ -845,7 +845,8 @@ pub fn trim(s: []const u8) []const u8 {
 // v.name：先在这一层自己的字段里找（s.len、maybe.has、shape.tag），没有就往里走一层再找（p.name、maybe.x、shape.w）；
 // v.* v.? v.! 就是往里走一层
 fn member(d: *Debugger, out: mem.Allocator, parent: LocalValue, name: []const u8) !LocalValue {
-    if (name == "*" or name == "?" or name == "!") return inner(d, out, name, parent.ref) ?? return error.not_found;
+    if (name == "*" or name == "?" or name == "!")
+        return inner(d, out, name, parent.ref) ?? return missing(d, out, parent, name);
     var cur = parent;
     for _ in [0..8) {
         if (cur.ref.element == 0) {
@@ -856,10 +857,52 @@ fn member(d: *Debugger, out: mem.Allocator, parent: LocalValue, name: []const u8
         if (cur.ref.element != 0 and cur.ref.count <= 4 and name.len == 1) {
             if ("xyzw".index_of(name)) |lane| if (lane < cur.ref.count as usize) return at_index(d, out, cur, lane);
         }
-        const next = inner(d, out, cur.name, cur.ref) ?? return error.not_found;
+        const next = inner(d, out, cur.name, cur.ref) ?? break;
         // 联合里的值叫变体的名字：shape.rect.w 和 shape.w 都行（别的几层往里走时名字不变）
         if (next.name == name and next.name != cur.name) return next;
         cur = next;
+    }
+    return missing(d, out, parent, name);
+}
+
+// v.name 走不下去：为什么（空的、出错了、联合现在装的是别的一种、没有这个名字而有哪些）记进 d.why
+fn missing(d: *Debugger, out: mem.Allocator, parent: LocalValue, name: []const u8) anyerror {
+    var cur = parent;
+    for _ in [0..8) {
+        if (cur.text.starts_with("error.")) break;
+        const symbols = cur.ref.symbols;
+        const ti = os_type_info(symbols, out, cur.ref.type_index) catch break;
+        const fs = if (ti.kind == .aggregate
+            and cur.ref.element == 0) os_fields(symbols, out, cur.ref.type_index) catch &.{}
+            else &.{};
+        if (shape_of(symbols, out, ti, fs) == .tagged and fs.len == 2) {
+            const kinds = os_fields(symbols, out, fs[1].type_index) catch &.{};
+            for k in kinds {
+                if (k.name != name) continue;
+                const now = cur.text[0 .. cur.text.index_of(" ") ?? cur.text.len];
+                d.why = fmt.alloc_print(out, $"it holds {now} now, not .{name}");
+                return error.not_found;
+            }
+        }
+        cur = inner(d, out, cur.name, cur.ref) ?? break;
+    }
+    if (cur.text == "null" or cur.text == "0x0" or cur.text.starts_with("error.")) {
+        d.why = fmt.alloc_print(out, $"can't take '.{name}': it's {if (cur.text[0] == 'e') cur.text else "null"}");
+    } else if (name == "*" or name == "?" or name == "!") {
+        d.why = fmt.alloc_print(out, $"can't take '.{name}': {cur.type_name} is no pointer, optional or error union");
+    } else {
+        @allow(.deinit) // 在区里
+        var has: RawList(u8) = .{};
+        const own = if (cur.ref.element == 0) fields_of(d, out, cur.ref) catch &.{} else &.{};
+        for f, i in own, [0..) {
+            if (i == 8) {
+                has.append_slice(out, ", …");
+                break;
+            }
+            has.append_slice(out, if (i == 0) "; it has " else ", ");
+            has.append_slice(out, f.name);
+        }
+        d.why = fmt.alloc_print(out, $"{cur.type_name} has no field '{name}'{has.items}");
     }
     return error.not_found;
 }
@@ -869,12 +912,17 @@ fn member(d: *Debugger, out: mem.Allocator, parent: LocalValue, name: []const u8
 fn at_key(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, parent: LocalValue, key: []const u8) !LocalValue {
     if (is_map(parent.ref.symbols, out, parent.ref.type_index))
         return map_value(d, out, parent, try key_shown(d, out, vars, key));
-    const e = try evaluate_text(d, out, vars, key);
+    return at_index(d, out, parent, try index_at(d, out, vars, key));
+}
+
+/// 写在下标里的算式（i、n - 1、xs.len() - 1）算出来的那个数
+pub fn index_at(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, text: []const u8) !usize {
+    const e = try evaluate_text(d, out, vars, text);
     var n: ?i64 = fmt.parse_int(i64, e.text, 10) catch null;
     if (e.local) |l| n = l.number ?? n;
-    const index = n ?? return error.bad_state;
-    if (index < 0) return error.not_found;
-    return at_index(d, out, parent, index as usize);
+    if (n) |index| if (index >= 0) return index as usize;
+    d.why = fmt.alloc_print(out, $"'{text}' is {e.text}: not an index");
+    return error.not_found;
 }
 
 /// 写出来的键拿去和哈希表里的键比的样子：字面量（"src"、42、-1、.red）就是它自己，别的算出来、用显示的样子
@@ -890,11 +938,14 @@ fn at_index(d: *Debugger, out: mem.Allocator, parent: LocalValue, index: usize) 
     if (is_list(parent.ref.symbols, out, parent.ref.type_index)) cur = try member(d, out, parent, "items");
     for _ in [0..8) {
         if (cur.ref.count != 0) {
-            if (index >= cur.ref.count) return error.not_found;
+            if (index >= cur.ref.count) {
+                d.why = fmt.alloc_print(out, $"[{index}] is past the end: it has {cur.ref.count}");
+                return error.not_found;
+            }
             return (try indexed(d, out, cur.ref)).read(d, out, cur.ref.symbols, index);
         }
         const ti = try os_type_info(cur.ref.symbols, out, cur.ref.type_index);
-        const next = inner(d, out, cur.name, cur.ref) ?? return error.not_found;
+        const next = inner(d, out, cur.name, cur.ref) ?? break;
         if (ti.kind == .pointer and next.ref.count == 0) {
             const one = Indexed{
                 .address = next.address, .element = next.ref.type_index,
@@ -904,6 +955,8 @@ fn at_index(d: *Debugger, out: mem.Allocator, parent: LocalValue, index: usize) 
         }
         cur = next;
     }
+    d.why = if (cur.text == "null") fmt.alloc_print(out, $"can't take [{index}]: it's null")
+        else fmt.alloc_print(out, $"{cur.type_name} has no elements");
     return error.not_found;
 }
 
@@ -933,7 +986,10 @@ pub fn value_at(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, expr
                     }
                 }
                 if (current == null) { // 不是局部的：全局变量（名字本身可以带点：app.counter.x）
-                    const g = d.global(out, trim(expression)) ?? return error.not_found;
+                    const g = d.global(out, trim(expression)) ?? {
+                        d.why = fmt.alloc_print(out, $"no variable '{name}' here");
+                        return error.not_found;
+                    };
                     current = g.value;
                     path.rest = trim(g.rest);
                 }

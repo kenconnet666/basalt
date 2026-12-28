@@ -756,21 +756,79 @@ fn param_kind(p: *const ast.Param) []const u8 {
 }
 
 // 这个实参写的是不是分配器：就是看得见的那个、testing.allocator() 这样要一个的，或者类型是它的局部变量
-fn gives_allocator(b: *Body, x: *ast.Node, seen: ?[]const u8) bool {
+pub fn gives_allocator(b: *Body, x: *ast.Node, seen: ?[]const u8) bool {
     const text = n_text(b, x.span);
     if (text == (seen ?? "") or text.ends_with("allocator()") or text.ends_with("gpa()")) return true;
-    if (x.data != .ident) return false;
-    const l = b.find_local(text) ?? return false;
-    return is_err(l.ty) or tname(b, l.ty).ends_with("Allocator"); // 类型报过错的（mem 没 import）不猜它不是
+    const t = path_type(b, x) ?? return false;
+    return is_err(t) or tname(b, t).ends_with("Allocator"); // 类型报过错的（mem 没 import）不猜它不是
 }
 
 // 这个实参写的是不是怎么等（io.blocking()、self.io、一个类型是 Io 的变量）
 fn gives_io(b: *Body, x: *ast.Node) bool {
     const text = n_text(b, x.span);
     if (text.ends_with("blocking()") or text.ends_with(".io")) return true;
-    if (x.data != .ident) return false;
-    const l = b.find_local(text) ?? return false;
-    return tname(b, l.ty).ends_with("Io");
+    const t = path_type(b, x) ?? return false;
+    return tname(b, t).ends_with("Io");
+}
+
+/// 最前面的“怎么等”（Io）、“内存从哪来”（分配器）没写，补上以后个数就对的：补什么、补在第几个实参前面
+pub const Lead = struct {
+    text: []const u8, // io.blocking()、a，两个都少的是 io.blocking(), a
+    at: usize,
+    why: []const u8,
+    plain: bool, // 占着那个位置的实参一看就是别的东西（字面量、分配器、知道类型的变量）：个数碰巧对得上时也是少了
+};
+
+/// ps 是 self 之后的参数
+pub fn lead_missing(b: *Body, n: *ast.Node, ps: []const ast.Param, args: []*ast.Node) ?Lead {
+    if (ps.len == 0) return null;
+    const wants_io = param_kind(&ps[0]) == "Io";
+    const second: usize = if (wants_io) 1 else 0;
+    const wants_alloc = ps.len > second and param_kind(&ps[second]) == "Allocator";
+    if (!wants_io and !wants_alloc) return null;
+    const name = if (mem_allocator(b.x.c.w)) |t| allocator_for(b, n, t) else null;
+    const no_io = wants_io and (args.len == 0 or !gives_io(b, args[0]));
+    const at: usize = if (wants_io and !no_io) 1 else 0;
+    const no_alloc = wants_alloc and (args.len <= at or !gives_allocator(b, args[at], name));
+    if (!no_io and !no_alloc) return null;
+    if (no_alloc and name == null) return null; // 手边没有分配器：补不出来
+    var needed: usize = 0;
+    for p in ps { if (p.value == null) needed += 1; }
+    const got = args.len + no_io as usize + no_alloc as usize;
+    if (got < needed or got > ps.len) return null;
+    const io_name = if (no_io) visible_io(b) else "";
+    const text = if (no_io and no_alloc) fmt.alloc_print(b.al(), $"{io_name}, {name.!}")
+        else if (no_io) io_name
+        else name.!;
+    const what = if (no_io and no_alloc)
+        fmt.alloc_print(b.al(), $"'{ps[0].name}' says how it waits and '{ps[1].name}' is where its memory comes from")
+        else if (no_io) fmt.alloc_print(b.al(), $"'{ps[0].name}' says how it waits")
+        else fmt.alloc_print(b.al(), $"'{ps[second].name}' is where its memory comes from");
+    return .{
+        .text, .at, .plain = args.len > at and plainly_other(b, args[at], name),
+        .why = fmt.alloc_print(b.al(), $"{what}: pass '{text}' {if (at == 0) "first" else "after it"}")
+    };
+}
+
+// 看得见的 Io（变量、self 的字段）；没有的是 io.blocking()
+fn visible_io(b: *Body) []const u8 {
+    var p: ?*Body = b;
+    while (p) |o| {
+        for l in o.names.items { if (!l.local.hidden and tname(b, l.local.ty).ends_with(".Io")) return l.local.name; }
+        p = o.parent;
+    }
+    return "io.blocking()";
+}
+
+// 占着 Io、分配器的位置的这个实参一看就是别的东西
+fn plainly_other(b: *Body, x: *ast.Node, alloc: ?[]const u8) bool {
+    if (gives_allocator(b, x, alloc)) return true; // 该写 Io 的地方写了分配器
+    switch (x.data) {
+        .int_lit, .float_lit, .char_lit, .string_lit, .istring, .anon_init, .typed_init, .lambda => return true,
+        else => {},
+    }
+    const t = path_type(b, x) ?? return false;
+    return t.is_numeric() or t.data in .{ .slice, .bool_, .array, .enum_ };
 }
 
 // 别的模块里的函数用错了（个数不对）：它在哪、说明的头一句。没写说明的不挂
@@ -1078,7 +1136,17 @@ fn call_fn(
     var need = want;
     while (need > 0 and need + first - 1 < func.decl.params.len and func.decl.params[need + first - 1].value != null)
         need -= 1;
-    if ((args.len > want and !func.variadic) or args.len < need) {
+    const bad_count = (args.len > want and !func.variadic) or args.len < need;
+    if (!bad_count and first < func.decl.params.len) if (lead_missing(b, n, func.decl.params[first..], args)) |x| {
+        if (x.plain) { // Watcher.init(a, "dir", .{ … })：尾巴上有默认值，个数碰巧对得上
+            rep(b, "S010", n.span, $"'{types.brief(b.al(), func.display)}': {x.why}");
+            doc_note(b, func.decl, func.unit);
+            _ = offer_lead(b, n, func, args, first);
+            skip_args(b, args, &.{});
+            return error_expr(b, n.span);
+        }
+    };
+    if (bad_count) {
         if (several_paths(b, n, func, args)) return error_expr(b, n.span);
         const moved = if (self_arg) |x| step_before(b, n, x.ty, args) else null;
         const range = if (func.variadic) fmt.alloc_print(b.al(), $"{want} or more argument{if (want == 1) "" else "s"}")
@@ -2853,7 +2921,7 @@ pub fn paste_call(
         doc_note(b, func.decl, func.unit);
         if (empty.len != 0) fix(b, "print an empty line", .{ .begin = n.span.end - 1, .end = n.span.end - 1 }, "\"\"");
         memory_order_fix(b, n, func.decl.params[#min(self_n, func.decl.params.len)..], func.unit, c.args.len);
-        _ = offer_io(b, n, func, c.args, self_n, f.params.len - self_n);
+        _ = offer_lead(b, n, func, c.args, self_n);
         get_or(b, n, func, c.args, f.params.len - self_n);
         skip_args(b, c.args, if (sig.params.len == f.params.len) sig.params[self_n..] else &.{}); // 有编译期的参数时对不上位置
         return error_expr(b, n.span);

@@ -383,8 +383,9 @@ DWARF 记第 0 行，CodeView 没有第 0 行，记成那个语句的 `}`（`sel
 算式里枚举、指针当整数用（`cond 1 color == 2`、`cond 1 next != null`），可空的数直接用（`cond 1 maybe == 9`）。条件不是 0 / false 就算成立。
 `==`、`!=` 的右边还可以是文字、枚举成员、错误的名字、`null`，按名字和内容比：`cond 1 field.name == "mail"`、`cond 1 node.color != .blue`、
 `cond 1 result == error.too_big`、`cond 1 shape == .rect`（联合只比变体）、`cond 1 maybe == null`；文字整段读出来比，不受显示长度的限制。
-数组、切片支持非负十进制下标，可与字段及整数运算组合，例如 `p packet.samples[1]`、`cond 1 packet.samples[0] + packet.serial == 2`。下标越界、负数、动态表达式和缺失类型信息会报错。数组预览最多 8 个元素，编辑器按 `indexedVariables` 请求分页，单次最多 4096 个元素。
-切出一段：`p xs[1..3]`、`p xs[2..]`、`p xs[..4]`，元素一个个列出来（一次最多 64 个）。元素是结构体、联合的切片，变量本身也列头几个
+数组、切片的下标是数或者算式，可与字段及整数运算组合，例如 `p packet.samples[1]`、`p stack[top - 1]`、`cond 1 packet.samples[0] + packet.serial == 2`。
+算不出来时说是哪一步（2026-12-28 起）：`no variable 'nosuch' here`、`main.Obj has no field 'x'; it has next, marked, is`、`it holds .class now, not .closure`、`[7] is past the end: it has 3`。数组预览最多 8 个元素，编辑器按 `indexedVariables` 请求分页，单次最多 4096 个元素。
+切出一段：`p xs[1..3]`、`p xs[2..]`、`p stack[0..top - 1]`（两头可以是算式），元素一个个列出来（一次最多 64 个）。元素是结构体、联合的切片，变量本身也列头几个
 （最多 4 个、两百来个字为止：`fields: []const Field = len=3 [{ name = "width" len=5, … }, …]`）。
 std 的容器照装着的东西显示（`std/diag/debugger/containers.bsl`；最外面一层；同给 LLDB 的格式化器 `runtime/basalt_lldb.py`）：`List` / `RawList` 是装着的那些（`List(u8)` 是字符串），
 `Deque` 从头到尾按顺序，`HashMap` 是 `len=3 { 键: 值, … }`，`Set` 是 `len=1 { 键 }`；取字段（`p m.count`、`p xs.items[1]`）、在编辑器里展开看到的还是它自己的字段。
@@ -418,6 +419,7 @@ VS Code 的调试控制台里打 `node.` 就列字段）：局部变量和形参
 
 调用程序里的函数（`std/diag/debugger/call.bsl`，做法自己定的；Windows、Linux 的 x86_64）：整句是一次调用时，命令行的 `p` 和编辑器的调试控制台
 会真的去调——`p add(1, n * 2)`、`p greet("bob")`、`p list.len()`（方法：值当第一个参数，也能写 `List.len(list)`）、`p make(3)`（返回结构体）、
+`p make(3).x`、`p self.peek(0).name.len`、`p a.first().next()`（结果接着往下走，2026-12-28 起：先算出来放在它的栈上，后一次调用从它下面开始）、`p len(tail("hello", 3))`（实参里再调一次）、
 局部的闭包、字段里的回调（`Fn` 值：`p scaled(2)`，它带着的上下文当第一个参数传，捕获的变量照样用得上）、`p twice(i32)(4)`（泛型函数要写是哪个实例）、动态库里的 C 函数（`p bridge_add(5)`）。参数能写：算式、变量和它的字段、`&变量`、`.枚举成员`、
 `true` / `false` / `null`、小数、`"文字"`（放到它的栈上，调完就没了）；要结构体、数组的地方给变量（传它的地址），要指针的地方给结构体也行。
 做法是存下停着的线程的全部寄存器，照编译器的调用约定摆好参数（成对的拆两个、结构体传地址、返回结构体的多一个指着空地的参数），返回地址

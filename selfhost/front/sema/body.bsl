@@ -925,6 +925,16 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
                 $"'{l.name}' has a 'deinit' but is never released: call '{l.name}.deinit(…)' on every exit, or hand it over{if (handed) fmt.alloc_print(b.al(), $" ('{l.name}.to_owned_slice()' hands over what's in it)") else ""}"
             )
         );
+        if (!told) if (l.fed_field) |field| { // 分配器在结构体的字段里
+            const at = b.at(field);
+            told = true;
+            b.x.c.note(
+                at,
+                "when what's in this field is always an arena's allocator, say so, '@arena' in front of it: what's made from it goes all at once, with nothing to call"
+            );
+            if (!b.x.c.span_text(at).starts_with("@"))
+                b.x.c.guess("mark the field '@arena'", .{ ..at, .end = at.begin }, "@arena ");
+        };
         if (!told) for p in func.params {
             if (p.ty.data != .interface_ or p.ty.data.interface_.display != "Allocator") continue;
             told = true;

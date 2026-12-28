@@ -107,7 +107,16 @@ fn feed(b: *Body, l: *hir.Local, xs: []const *hir.Expr) void {
     const want = mem_allocator(w) ?? return;
     for x in xs {
         if (x.ty != want) continue;
-        if (from_arena(b, x)) l.fed_arena = true else l.fed_other = true;
+        if (from_arena(b, x)) {
+            l.fed_arena = true;
+            continue;
+        }
+        l.fed_other = true;
+        if (x.data is .field f) {
+            const owner = if (f.base.ty.data is .pointer p) p.elem else f.base.ty;
+            if (owner.data == .struct_ and owner.data.struct_.named.unit == l.span.unit) // 写在这个文件里的才说得上改它
+                l.fed_field = owner.data.struct_.fields.items[f.index as usize].span;
+        }
     }
 }
 

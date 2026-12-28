@@ -59,7 +59,9 @@ pub const Num = union(enum) {
 };
 
 fn name_char(ch: u8) bool {
-    return ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch >= 128;
+    // $：先算出来的调用结果的名字（call.bsl 的 unchain）
+    return ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch == '$'
+        or ch >= 128;
 }
 
 // 算式：+ - * / %、<< >> & ^ | ~（只对整数）、括号、比较、is / is not、! and or、as 数的类型、?? 和 catch（左边是空的 / 是个错误时用右边）。
@@ -105,8 +107,20 @@ pub const Expression = struct {
         return self.rest[0..i];
     }
 
+    // 开头是一次调用、还接着往下走的（m.get(k).x）：先算出来，换成一个局部变量的名字
+    fn unchained(self: *Expression, compared: bool) !void {
+        const vars = self.vars ?? {
+            self.rest = skip_calls(self.a, self.rest);
+            return;
+        };
+        const c = try unchain(self.d, self.a, vars, self.rest, self.calls, compared);
+        self.vars = c.vars;
+        self.rest = c.text;
+    }
+
     fn atom(self: *Expression, depth: u32) !Num {
         if (depth >= 48) return error.bad_state;
+        try self.unchained(false);
         if (self.take("(")) {
             const n = try self.either(depth + 1);
             if (!self.take(")")) return error.bad_state;
@@ -190,7 +204,10 @@ pub const Expression = struct {
                 if (e != error.not_found and e != error.ambiguous) return e;
             }
         }
-        const v = got ?? known_call(self.d, self.a, vars, text) ?? return error.not_found;
+        const v = got ?? known_call(self.d, self.a, vars, text) ?? {
+            self.d.why = no_call(self.a, text, self.calls);
+            return error.not_found;
+        };
         if (v.local) |l| {
             if (float_of(self.d, l)) |x| return .{ .float = x };
             if (l.number) |n| return if (l.type_name == "bool") Num{ .bool_ = n != 0 } else Num{ .int = n };
@@ -321,6 +338,7 @@ pub const Expression = struct {
     }
 
     fn compared(self: *Expression, depth: u32) !Num {
+        try self.unchained(true);
         if (try self.named()) |yes| return .{ .bool_ = yes };
         const x = try self.bits(depth, 2);
         const op = if (self.take("==")) CondOp.eq
@@ -381,7 +399,11 @@ pub const Expression = struct {
     // 整条算式：后面不能剩东西
     pub fn all(self: *Expression) !Num {
         const x = try self.either(0);
-        if (trim(self.rest).len != 0) return error.bad_state;
+        const left = trim(self.rest);
+        if (left.len != 0) {
+            self.d.why = fmt.alloc_print(self.a, $"can't read '{left}'");
+            return error.bad_state;
+        }
         return x;
     }
 };
@@ -542,11 +564,14 @@ pub fn evaluate_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue,
 pub fn evaluate(
     d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8, calls: bool
 ) !Evaluation {
-    if (value_at(d, out, vars, input)) |v| {
+    d.why = "";
+    const c = try unchain(d, out, vars, input, calls);
+    if (value_at(d, out, c.vars, c.text)) |v| {
         return .{ .text = v.text, .type_name = v.type_name, .local = v };
     } else |_| {}
-    if (try part_of(d, out, vars, trim(input))) |shown| return shown;
-    var expr = Expression{ .d, .a = out, .vars, .rest = input, .calls };
+    if (try part_of(d, out, c.vars, c.text)) |shown| return shown;
+    d.why = ""; // 上面只是试试：哪里不行由算式说
+    var expr = Expression{ .d, .a = out, .vars = c.vars, .rest = c.text, .calls };
     return switch (try expr.all()) {
         .int => |n| .{ .text = fmt.alloc_print(out, $"{n}"), .type_name = "i64" },
         .float => |x| .{ .text = fmt.alloc_print(out, $"{x}"), .type_name = "f64" },
@@ -558,14 +583,29 @@ pub fn evaluate(
     };
 }
 
-// xs[a..b]、xs[a..]、xs[..b]：数组、切片里的一段，元素一个个列出来（一次最多 64 个）；不是这种写法是 null
+// 最外面一层的 token 在哪（括号、方括号、引号里的不算）；没有是 null
+fn outside(text: []const u8, token: []const u8) ?usize {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if (text[i..].starts_with(token)) return i;
+        if (text[i] == '(' or text[i] == '[') i = closing(text, i) ?? return null;
+    }
+    return null;
+}
+
+// xs[a..b]、xs[a..]、xs[..b]（两头可以是算式）：数组、切片里的一段，元素一个个列出来（一次最多 64 个）；不是这种写法是 null
 fn part_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Evaluation {
     if (!input.ends_with("]")) return null;
-    var open: ?usize = null;
-    for ch, i in input, [0..) { if (ch == '[') open = i; }
-    const at = open ?? return null;
+    var at: usize = 0; // 和最后那个 ] 配对的
+    while (at < input.len) : (at += 1) {
+        if (input[at] != '[' and input[at] != '(') continue;
+        const close = closing(input, at) ?? return null;
+        if (close == input.len - 1) break;
+        at = close;
+    }
+    if (at >= input.len or input[at] != '[') return null;
     const inside = input[at + 1 .. input.len - 1];
-    const dots = inside.index_of("..") ?? return null;
+    const dots = outside(inside, "..") ?? return null;
     var whole = try value_at(d, out, vars, input[0..at]);
     for _ in [0..8) { // 指针、可空里面的数组、切片
         if (whole.ref.count != 0) break;
@@ -574,9 +614,12 @@ fn part_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []
     const total = whole.ref.count as usize;
     const from_text = trim(inside[0..dots]);
     const to_text = trim(inside[dots + 2 ..]);
-    const from = if (from_text.len == 0) 0 else fmt.parse_int(usize, from_text, 10) catch return error.bad_state;
-    const to = if (to_text.len == 0) total else fmt.parse_int(usize, to_text, 10) catch return error.bad_state;
-    if (from > to or to > total) return error.not_found;
+    const from = if (from_text.len == 0) 0 else try index_at(d, out, vars, from_text);
+    const to = if (to_text.len == 0) total else try index_at(d, out, vars, to_text);
+    if (from > to or to > total) {
+        d.why = fmt.alloc_print(out, $"[{from}..{to}] is outside: it has {total}");
+        return error.not_found;
+    }
     const shown = #min(to - from, 64);
     var text = List(u8).init(out);
     text.push('[');

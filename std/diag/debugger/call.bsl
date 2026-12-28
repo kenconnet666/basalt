@@ -1,7 +1,7 @@
 //*
 在被调试程序里调一个函数：
 
-    p add(1, 2)          p scale(2.5, x)        p greet("bob")       p make(3).x 不行，先 p make(3)
+    p add(1, 2)          p scale(2.5, x)        p greet("bob")       p make(3).x
     p list.len()         p point.sum()          p first(&xs, .red)   p find(names, "k")
 
 做法：存下停着的线程的全部寄存器，照调用约定摆好参数，在它的栈上往下留一块（字符串、放返回值的地方、栈上的参数），
@@ -12,6 +12,8 @@
 参数和返回值怎么传照编译器自己的约定（selfhost/llvm/emit.bsl 的 abi_cat、lower_fn）：标量直接传；成对的（切片、
 标量的 ?T / !T、Fn）拆成两个；结构体、数组、联合传地址，返回它们写进调用方给的地方（多出来的第一个参数）。
 调试信息里函数的类型写的是语言里的类型（debug.bsl 的 signature），这里按同样的规则分；
+调用的结果接着往下走（make(3).x、self.peek(0).name.len、a.first().next()）：先算前面那次调用，结果放在它的栈上、
+当一个叫 $1 的局部变量，式子换成 $1.x（unchain）；后一次调用从放着的东西下面开始，不会盖掉。
 认不准的（接口值、128 位整数、f16 / f80 / f128）不调，报错。只在 x86_64 的 Windows、Linux 上做了。
 *//
 
@@ -131,7 +133,7 @@ fn run(d: *Debugger, out: mem.Allocator, entry: u64, plan: *const Plan) !Returne
     const int_regs: []const CallReg = if (sysv) &.{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 } else &.{ .rcx, .rdx, .r8, .r9 };
 
     // SysV：rsp 底下 128 字节当前的函数还在用（red zone），让开
-    var top = get(live, os_state_at(.rsp)) - (if (sysv) 128 as u64 else 0);
+    var top = if (d.kept != 0) d.kept else get(live, os_state_at(.rsp)) - (if (sysv) 128 as u64 else 0);
     top = (top - plan.scratch.items.len as u64) & ~(15 as u64);
     const scratch = top;
     @allow(.deinit) // 在区里
@@ -196,6 +198,7 @@ fn run(d: *Debugger, out: mem.Allocator, entry: u64, plan: *const Plan) !Returne
         for *b in d.bps.items { if (b.addr == p and !b.inserted) os_insert(d, b) catch {}; }
     }
     if (!back) return if (ours and ev == .exception) error.call_failed else error.interrupted;
+    d.kept = scratch; // 写在这里的返回值，同一个式子里后面还要用
     return .{
         .ints = .{ get(after, os_state_at(.rax)), get(after, os_state_at(.rdx)) },
         .floats = .{ get(after, xmm(0)), get(after, xmm(1)) },
@@ -370,9 +373,8 @@ fn written(out: mem.Allocator, input: []const u8) ?Written {
     if (callee.len == 0 or callee[0] >= '0' and callee[0] <= '9') return null;
     for c in callee {
         // 名字里能有的：字母数字、下划线、点、下标，泛型实例的括号、逗号、空格、类型里的 * ? 不放进来的是运算符
-        const word = c >= '0' and c <= '9' or c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c >= 128 or c == '_';
         const mark = c == '.' or c == '[' or c == ']' or c == '(' or c == ')' or c == ',' or c == ' ';
-        if (!word and !mark) return null;
+        if (!word_char(c) and !mark) return null;
     }
     @allow(.deinit) // 在区里
     var args: RawList([]const u8) = .{};
@@ -472,6 +474,122 @@ pub fn shown_len(text: []const u8) ?u64 {
     return fmt.parse_int(u64, t[from..end], 10) catch null;
 }
 
+// 开头是一次调用、后面还接着 .x、[i]、.y(…)：这次调用写到哪为止（text[0..n]）；不是这样是 null。from：从哪往后找
+// （mod.Box(i32).init(4)：Box(i32) 是类型，不是调用，要再往后看）；compared：后面是 ==、!=、is 的也算（拿结果比名字、比文字）
+fn leading_call(text: []const u8, from: usize, compared: bool) ?usize {
+    var i = if (from == 0 and text.starts_with("#")) 1 else from;
+    if (from == 0 and (i >= text.len or !word_char(text[i]) or text[i] >= '0' and text[i] <= '9')) return null;
+    while (i < text.len) {
+        const c = text[i];
+        if (c == '[') {
+            i = (closing(text, i) ?? return null) + 1;
+            continue;
+        }
+        if (c == '(') {
+            i = (closing(text, i) ?? return null) + 1;
+            if (i < text.len and text[i] == '(') continue; // 泛型的实例：twice(i32)(4)
+            if (i >= text.len) return null;
+            if (text[i] == '[' or (text[i] == '.' and i + 1 < text.len and text[i + 1] != '.')) return i;
+            const next = trim(text[i..]);
+            return if (compared and (next.starts_with("==") or next.starts_with("!=") or next.starts_with("is "))) i
+                else null;
+        }
+        const after_dot = i != 0 and text[i - 1] == '.' and (c == '!' or c == '*');
+        if (!word_char(c) and c != '.' and !after_dot) return null;
+        i += 1;
+    }
+    return null;
+}
+
+fn word_char(c: u8) bool {
+    return c >= '0' and c <= '9' or c >= 'a' and c <= 'z' or c >= 'A' and c <= 'Z' or c == '_' or c == '$' or c >= 128;
+}
+
+/// 没有这个函数、或者这里不去调它（自动算的地方：监视、悬停、断点的条件）
+pub fn no_call(out: mem.Allocator, head: []const u8, calls: bool) []const u8 {
+    if (!calls)
+        return fmt.alloc_print(out, $"'{head}' is a call: watches and conditions don't run the program's functions");
+    return fmt.alloc_print(
+        out,
+        $"no function '{head[0 .. head.index_of("(") ?? head.len]}' (only the ones the program itself uses are in it)"
+    );
+}
+
+pub const Chain = struct { vars: []const LocalValue, text: []const u8 };
+
+/// 开头的调用（后面还接着往下走的）一次次先算出来，换成一个叫 $n 的局部变量。calls 是 false：只算调试器自己答得上来的
+/// （m.get(k).x），被调试程序的函数不调。compared：后面跟着比较的也换（f(x) == .red）
+pub fn unchain(
+    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, text: []const u8, calls: bool, compared: bool = false
+) !Chain {
+    var c = Chain{ .vars, .text = trim(text) };
+    var from: usize = 0;
+    while (leading_call(c.text, from, compared)) |cut| {
+        const head = c.text[0..cut];
+        const got = result(d, out, c.vars, head, calls) catch |e| {
+            if (e != error.not_found and e != error.ambiguous) return e;
+            from = cut; // 可能是名字里带括号的（类型的实例）：再往后看；都不是就由后面的人报
+            d.why = no_call(out, head, calls);
+            continue;
+        };
+        const local = got.local ?? {
+            if (c.text[cut] not in .{ '.', '[' }) return c; // 比较的左边：没有别的可取，照算式算
+            d.why = fmt.alloc_print(out, $"'{head}' gives {got.type_name}: there is nothing further in it");
+            return error.unsupported;
+        };
+        // 表.get(键) 自己答的：给的已经是里面的值，写着的 .! 不用再剥一层
+        var rest = c.text[cut..];
+        const open = got.type_name.starts_with("?") and !local.type_name.starts_with("?");
+        if (open and (rest.starts_with(".!") or rest.starts_with(".?"))) rest = rest[2..];
+        c = bind(out, c.vars, local, rest);
+        from = 0;
+    }
+    return c;
+}
+
+// 算出来的值当一个叫 $n 的局部变量，式子写成 $n 接着 rest
+fn bind(out: mem.Allocator, vars: []const LocalValue, value: LocalValue, rest: []const u8) Chain {
+    const more = mem.alloc(out, LocalValue, vars.len + 1);
+    mem.copy(more, vars);
+    const name = fmt.alloc_print(out, $"${more.len}");
+    more[vars.len] = .{ ..value, .name };
+    return .{ .vars = more, .text = fmt.alloc_print(out, $"{name}{rest}") };
+}
+
+// 实参里的调用（f(g(x))、f(g(x).y)）先算好
+fn settled(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, args: [][]const u8) ![]const LocalValue {
+    var c = Chain{ .vars, .text = "" };
+    for *arg in args {
+        c = try unchain(d, out, c.vars, arg.*, true);
+        if (is_call(out, c.text)) {
+            if (call_kept(d, out, c.vars, c.text)) |found| {
+                if (found) |v| c = bind(out, c.vars, v.local ?? return error.unsupported, "");
+            } else |e| if (e != error.not_found and e != error.ambiguous) return e; // 调试器自己答得上来的（xs.len()）后面照算式算
+        }
+        arg.* = c.text;
+    }
+    return c.vars;
+}
+
+/// 只查写法的时候（下断点、还没停下）：开头那次调用当一个不知道是什么的名字
+pub fn skip_calls(out: mem.Allocator, text: []const u8) []const u8 {
+    var rest = trim(text);
+    while (leading_call(rest, 0, true)) |cut| rest = fmt.alloc_print(out, $"$0{rest[cut..]}");
+    return rest;
+}
+
+// 一次调用的结果，放在有地址的地方（要接着取成员、当接收者）
+fn result(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, text: []const u8, calls: bool) !Evaluation {
+    if (calls) {
+        if (call_kept(d, out, vars, text)) |found| {
+            if (found) |v| return v;
+        } else |e| {
+            if (e != error.not_found and e != error.ambiguous) return e;
+        }
+    }
+    return known_call(d, out, vars, text) ?? return error.not_found;
+}
+
 /// input 是不是一次调用的写法（不算、不找函数）：下断点条件、悬停这些自动算的地方拿它挡掉
 pub fn is_call(out: mem.Allocator, input: []const u8) bool {
     return written(out, input) != null;
@@ -515,8 +633,17 @@ fn target(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, callee: []
 
 /// 算 input 这次调用；不是调用的写法给 null
 pub fn call_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Evaluation {
+    return invoke(d, out, vars, input, false);
+}
+
+// 同 call_text，结果一定有地址：寄存器里返回的也写到它的栈上
+fn call_kept(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Evaluation {
+    return invoke(d, out, vars, input, true);
+}
+
+fn invoke(d: *Debugger, out: mem.Allocator, given: []const LocalValue, input: []const u8, keep: bool) !?Evaluation {
     const w = written(out, input) ?? return null;
-    const f = try target(d, out, vars, w.callee);
+    const f = try target(d, out, given, w.callee);
     const symbols = d.symbols(f.entry);
     const sig = (try os_signature(symbols, out, f.name, f.entry)) ?? return error.no_symbols;
     if (sig.altered) return error.altered;
@@ -524,6 +651,7 @@ pub fn call_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, inp
     const ctx_listed = f.ctx != null and sig.params.len == w.args.len + 1;
     const lead: usize = if (f.self_arg != null or ctx_listed) 1 else 0; // 签名里写出来的参数前面还有一个：接收者、闭包的上下文
     if (w.args.len + lead != sig.params.len) return error.wrong_count;
+    const vars = try settled(d, out, given, w.args); // 函数对得上了才去算实参：算它们会真的跑程序
 
     @allow(.deinit) // 在区里
     var plan = Plan{};
@@ -548,28 +676,30 @@ pub fn call_text(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, inp
 
     const ti = rt ?? return .{ .text = "void", .type_name = "void" };
     const index = sig.ret.!;
-    const v: LocalValue = switch (ret) {
-        .none, .unknown => return .{ .text = "void", .type_name = "void" },
-        .scalar => |p| in_register(d, symbols, out, ti, index, if (p.float) got.floats[0] else got.ints[0]),
-        .pair => |ps| loose_value(d, symbols, out, "", false, ti, index, joined(out, ti, ps, got)),
-        .address => read_value(d, symbols, out, "", false, got.scratch + into, ti, index),
-    };
+    if (ret == .none or ret == .unknown) return .{ .text = "void", .type_name = "void" };
+    var at = got.scratch + into; // 返回值在内存里的哪
+    const bytes = joined(out, ti, ret, got);
+    if (ret != .address and keep) { // 放到它的栈上，再从那里读：有了地址，成员、元素、接收者都好取
+        d.kept = (d.kept - bytes.len as u64) & ~(15 as u64);
+        try os_poke(d, d.kept, bytes);
+        at = d.kept;
+    }
+    // 数、指针照寄存器里的读；?*T、!void、packed struct、成对的在调试信息里是结构体：照拼回去的字节读
+    const v = if (ret == .address or keep) read_value(d, symbols, out, "", false, at, ti, index)
+        else if (ti.kind == .aggregate) loose_value(d, symbols, out, "", false, ti, index, bytes)
+        else register_value(d, symbols, out, "", false, ti, index, le(bytes));
     return .{ .text = v.text, .type_name = v.type_name, .local = v };
 }
 
-// 一个寄存器里返回的
-fn in_register(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, index: u32, bits: u64) LocalValue {
-    if (ti.kind != .aggregate) return register_value(d, symbols, out, "", false, ti, index, bits);
-    // ?*T、!void、packed struct：调试信息里是结构体，值就是寄存器里那几个字节
-    var raw: [8]u8 = undefined;
-    mem.write(u64, &raw, bits, .little);
-    return loose_value(d, symbols, out, "", false, ti, index, mem.dupe(out, u8, raw[0..ti.size]));
-}
-
-// 成对返回的：整数的依次在 rax、rdx，浮点的在 xmm0；照类型在内存里的样子拼回去
-fn joined(out: mem.Allocator, ti: TypeInfo, ps: [2]Part, got: Returned) []u8 {
+// 寄存器里返回的：整数的依次在 rax、rdx，浮点的在 xmm0；照类型在内存里的样子拼回去
+fn joined(out: mem.Allocator, ti: TypeInfo, ret: Pass, got: Returned) []u8 {
     const b = mem.alloc(out, u8, ti.size as usize);
     mem.set(b, 0);
+    const ps: []const Part = switch (ret) {
+        .scalar => |p| mem.dupe(out, Part, &.{p}),
+        .pair => |*two| two,
+        else => &.{},
+    };
     var ints: usize = 0;
     var floats: usize = 0;
     for p in ps {
@@ -781,6 +911,46 @@ test "调试器：停着的时候调用程序里的函数，参数、返回值�
     try #expect(made.text.contains("8") and made.text.contains("9") and made.text.contains("100"));
     const moved = (try call_text(&d, a, vars, "pt.moved(10)")).!; // 结构体传地址、返回结构体
     try #expect(moved.text.contains("13") and moved.text.contains("4") and moved.text.contains("100"));
+
+    // 调用的结果接着往下走：结构体的成员、方法，切片的元素，可空里的值；和名字比
+    const shown: Fn([]const u8, []const u8) !void = |text, want| => {
+        const v = d.typed(a, vars, text) catch |e| {
+            io.println($"{text}: {d.problem(a, text, e)}, want {want}");
+            return e;
+        };
+        if (v.text != want) {
+            io.println($"{text}: got {v.text} ({v.type_name}), want {want}");
+            return error.wrong_value;
+        }
+    };
+    try shown("callee_point(8, 9).x", "8");
+    try shown("callee_point(8, 9).sum()", "117");
+    try shown("pt.moved(10).moved(1).sum()", "118");
+    try shown("callee_point(8, 9).moved(1).x + callee_point(1, 2).y * 10", "29");
+    try shown("callee_tail(\"hello\", 3)[1]", "108");
+    try shown("callee_len(callee_tail(\"hello\", 3)) - 1", "2");
+    try shown("callee_find(xs, 7).!", "2");
+    try shown("callee_next(.green, true, null) == .blue", "true");
+    try shown("callee_check(-1) is error.out_of_range", "true");
+    try shown("xs[n - 20 .. xs.len - 1]", "[5, 6]");
+    // 不行的：说得出是哪一步
+    const refused: Fn([]const u8, []const u8, bool) !void = |text, want, calls| => {
+        if (if (calls) d.typed(a, vars, text) else d.expression(a, vars, text)) |v| {
+            io.println($"{text}: got {v.text}");
+            return error.wrong_value;
+        } else |e| if (!d.problem(a, text, e).contains(want)) {
+            io.println($"{text}: {d.problem(a, text, e)}, want {want}");
+            return error.wrong_value;
+        };
+    };
+    try refused("pt.nope", "has no field 'nope'; it has x, y, z", true);
+    try refused("n + nosuch", "no variable 'nosuch' here", true);
+    try refused("xs[7]", "[7] is past the end: it has 3", true);
+    try refused("xs[1..9]", "[1..9] is outside: it has 3", true);
+    try refused("callee_point(8, 9).w", "has no field 'w'", true);
+    try refused("callee_find(xs, 9).!", "it's null", true);
+    try refused("no_such_function(1).x", "no function 'no_such_function'", true);
+    try refused("callee_point(8, 9).x", "is a call", false);
 
     // 不是调用的写法：不管
     try #expect((try call_text(&d, a, vars, "n * (2 + 1)")) == null);

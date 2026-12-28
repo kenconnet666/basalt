@@ -29,15 +29,15 @@ pub const Duration = struct {
     }
     pub fn from_minutes(n: u64) Duration { return from_secs(n *| 60); }
     pub fn from_hours(n: u64) Duration { return from_secs(n *| 3600); }
-    @also_called("microseconds", "micros", "as_micros")
+    @also_called("microseconds", "micros", "as_micros", "as_us", "to_us")
     pub fn us(self: Duration) u64 {
         return self.ns / 1000;
     }
-    @also_called("milliseconds", "millis", "as_millis", "to_ms", "total_milliseconds")
+    @also_called("milliseconds", "millis", "as_millis", "to_ms", "as_ms", "total_milliseconds")
     pub fn ms(self: Duration) u64 {
         return self.ns / 1000000;
     }
-    @also_called("seconds", "as_secs", "as_seconds", "as_secs_f64", "total_seconds", "to_seconds")
+    @also_called("seconds", "as_secs", "as_seconds", "as_secs_f64", "total_seconds", "to_seconds", "to_secs")
     pub fn secs(self: Duration) f64 {
         return (self.ns as f64) / 1000000000.0;
     }

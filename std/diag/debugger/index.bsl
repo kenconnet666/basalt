@@ -190,6 +190,8 @@ pub const Debugger = struct {
     past_trap: u64 = 0, // 停在程序自己的断点指令（#breakpoint()）后面时的指令地址，见 StackFrame.past
     pending_exception: bool = false, // 继续时处理上次的异常。Windows / Linux 交回程序，Apple ARM64 越过调试停点
     stepping_over: ?u64 = null, // 单步越过断点，越过后重新插回
+    why: []const u8 = "", // 上一次求值走到哪一步不行（"main.Obj has no field 'x'…"）：在求值用的那个区里，当场就用
+    kept: u64 = 0, // 式子里先算出来的调用结果放在它栈上的哪以下（call.bsl 的 keep）；0 是还没有
     done: bool = false,
     // 采样时（profile.bsl）：栈的一份拷贝、代码和异常表的页，展开栈先在这些里面找
     view: []const u8 = &.{},
@@ -1128,7 +1130,7 @@ pub const Debugger = struct {
         return value_at(self, out, vars, expression);
     }
 
-    /// 日志断点的那句话（到了不停、打一句接着跑的断点；调试适配器和界面库的 IDE 都用）：{式子} 换成它现在的值——照 evaluate 算，
+    /// 日志断点的那句话（到了不停、打一句接着跑的断点；调试适配器和界面库的 IDE 都用）：{式子} 换成它现在的值——照 expression 算，
     /// 局部变量、字段、算式都行，算不出来的原样留着——末尾加换行。字从 out 分配
     pub fn log_text(self: *Debugger, out: mem.Allocator, message: []const u8) []const u8 {
         const vars: []const LocalValue = self.locals(out) catch &.{};
@@ -1138,7 +1140,7 @@ pub const Debugger = struct {
         while (i < message.len) {
             const close = if (message[i] == '{') message[i..].index_of("}") else null;
             if (close) |n| {
-                if (self.evaluate(out, vars, message[i + 1 .. i + n])) |v| {
+                if (self.expression(out, vars, message[i + 1 .. i + n])) |v| {
                     text.append_slice(out, v.text);
                 } else |_| {
                     text.append_slice(out, message[i .. i + n + 1]);
@@ -1156,17 +1158,27 @@ pub const Debugger = struct {
     /// 人自己敲的式子（命令行的 p、编辑器调试控制台）：多认一种——调用被调试程序里的函数（call.bsl）。
     /// 自动算的地方（条件断点、监视、悬停）用 expression，不会去调函数
     pub fn typed(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
-        if (call.call_text(self, out, vars, input)) |found| {
+        self.kept = 0;
+        self.why = "";
+        const c = try call.unchain(self, out, vars, input, true); // p self.peek(0).name、p make(3).x、p a.first().next()
+        if (call.call_text(self, out, c.vars, c.text)) |found| {
             if (found) |v| return v;
         } else |e| {
             // 程序里没有这个函数：容器的 .len() 这些调试器自己答（call.bsl 的 known_call）
             if (e == error.not_found or e == error.ambiguous) {
-                if (call.known_call(self, out, vars, input)) |v| return v;
+                if (call.known_call(self, out, c.vars, c.text)) |v| return v;
             }
+            self.why = ""; // 找函数时试过当变量看：那几句不是给人看的
             return e;
         }
-        if (call.known_call(self, out, vars, input)) |v| return v; // #tag_name(…)：# 开头的不算函数调用的写法
-        return evaluate(self, out, vars, input, true); // 式子里夹着调用：p total(xs) + 1、p xs[xs.len() - 1]
+        if (call.known_call(self, out, c.vars, c.text)) |v| return v; // #tag_name(…)：# 开头的不算函数调用的写法
+        return evaluate(self, out, c.vars, c.text, true); // 式子里夹着调用：p total(xs) + 1、p xs[xs.len() - 1]
+    }
+
+    /// typed / expression 没成：给人看的一句
+    pub fn problem(self: *const Debugger, out: mem.Allocator, input: []const u8, e: anyerror) []const u8 {
+        if (self.why.len != 0) return self.why;
+        return if (call.is_call(out, input)) call.call_problem(e) else "unknown value or invalid expression";
     }
 
     pub fn expression(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {

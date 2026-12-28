@@ -12,6 +12,7 @@ import std.core.mem;
 import std.heap;
 import std.core.fmt;
 import std.io;
+import std.io.path as paths;
 import std.io.process;
 import std.thread.sync;
 import std.core.collections.{List, RawList, Set};
@@ -407,9 +408,12 @@ pub const Builder = struct {
     }
 
     // 这一条要不要打：这次运行里打过同一条就不打
-    fn news(self: *Builder, path: []const u8, at: u32, code: []const u8, message: []const u8) bool {
+    fn news(self: *Builder, file: []const u8, at: u32, code: []const u8, message: []const u8) bool {
         const heard = self.opts.heard ?? return true;
-        return heard.first(self.a, path, at, code, message);
+        // 同一个文件，直接给的那次是相对的写法，从同一个文件夹带进来的那次是全路径
+        const full = paths.absolute(self.a, file) catch return true;
+        defer mem.free(self.a, full);
+        return heard.first(self.a, full, at, code, message);
     }
 
     fn print_load(self: *Builder) void {

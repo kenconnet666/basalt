@@ -513,11 +513,7 @@ const Session = struct {
             const typed = (args.context ?? "") == "repl";
             const v = (if (typed) d.typed(t, locals, args.expression) else d.expression(t, locals, args.expression))
             catch |e| {
-                w.fail(
-                    req,
-                    if (typed and debugger.is_call(t, args.expression)) debugger.call_problem(e)
-                    else "unknown value or invalid expression"
-                );
+                w.fail(req, d.problem(t, args.expression, e));
                 d.tid = previous;
                 return;
             };
