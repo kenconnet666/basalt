@@ -13,6 +13,7 @@ import std.heap;
 import std.core.fmt;
 import std.io;
 import std.io.process;
+import std.thread.sync;
 import std.core.collections.{List, RawList, Set};
 import basalt.wgsl as wgsl;
 import basalt.cinterop.reader as c_reader_mod;
@@ -965,6 +966,7 @@ fn link_patch(
 
 // --cpu= 的档：空的是目标的默认档；native 问 LLVM 这台机器的 CPU 名字和特性（只对宿主）；记下来，几个构建同时跑也只问一次
 var native_cpu: ?platform.Cpu = null;
+var native_lock: sync.Mutex = .{};
 
 pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
     if (opts.cpu.len == 0) return platform.default_cpu(opts.target);
@@ -977,6 +979,8 @@ pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
         io.eprintln($"error: --cpu=native is this machine's CPU; the target is {opts.target.name()}");
         return null;
     }
+    var held = native_lock.lock();
+    defer held.deinit();
     if (native_cpu) |n| return n;
     var l = emit.Llvm.open(a) catch |err| {
         io.eprintln($"error: can't load LLVM to ask for this machine's CPU: {emit.failure_text(a, err)}");

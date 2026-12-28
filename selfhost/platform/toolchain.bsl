@@ -11,6 +11,7 @@ import std.heap;
 import std.core.fmt;
 import std.io;
 import std.io.process;
+import std.thread.sync;
 import .target as platform;
 
 pub const llvm_windows = if (builtin.arch == "aarch64") "basalt-llvm-23.1.7-2-aarch64" else "basalt-llvm-23.1.7-2"; // tools/toolchain/toolchain.ps1 装的自己的包（llvm-mingw 的脚本编的）
@@ -109,8 +110,9 @@ pub fn lldb(a: mem.Allocator, dir: []const u8, dap: bool) ?[]const u8 {
 }
 
 // macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。
-// 编 C 的地方都要带上（构建、链接、测试的 JIT 编运行时）；问一次记下（几个构建同时跑：问两次也一样）
+// 编 C 的地方都要带上（构建、链接、测试的 JIT 编运行时）；问一次记下（几个构建同时跑，拿着锁问）
 var sdk_path: ?[]const u8 = null;
+var sdk_lock: sync.Mutex = .{};
 
 // musl 的目标（…-linux-musl，静态链接）：C 库的头文件、库的目录，clang 自己的头文件（只用 musl 的，不混进 glibc 的 /usr/include），
 // 编译器内建的函数和展开器（musl 不带 libgcc：我们的 LLVM 的 compiler-rt、libunwind，官方包只有 x86_64 的；别的架构用 sysroot 里 gcc 的 libgcc.a、libgcc_eh.a）。
@@ -167,6 +169,8 @@ pub fn musl(g: mem.Allocator, t: platform.Target, clang: []const u8) ?Musl {
 
 pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
     if (t.os != .macos) return null;
+    var held = sdk_lock.lock();
+    defer held.deinit();
     if (sdk_path) |p| return p;
     const g = heap.gpa();
     if (process.env_var(g, "SDKROOT") catch null) |v| {

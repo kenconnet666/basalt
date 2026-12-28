@@ -28,6 +28,8 @@ import std.core.c;
 import basalt.front.load;
 import basalt.front.update;
 import std.core.testing;
+import std.thread;
+import std.thread.sync;
 
 pub var enabled: bool = false; // 常驻进程、热重载会话设上：别的进程编一次就退出，留着没用
 
@@ -85,7 +87,10 @@ const Kept = struct {
     }
 };
 
+// 正编着的不在里面（take 拿走，编完 put 放回来）：几个线程各编各的，同一份不会两个人用着。动它要拿着锁——没锁的时候两个构建
+// 同时放回去，同一份会被放掉两次，堆就坏了（测试是并行跑的：偶发的退出码 116 查了几天，2026-12-28 抓到）
 var kept: RawList(*Kept) = .{};
+var kept_lock: sync.Mutex = .{};
 
 // 上一次各步用了多久（dump live 报）：跟上磁盘、定输出、生成、链接
 var laps: [4]u64 = #zero([4]u64);
@@ -173,6 +178,8 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
 }
 
 fn take(key: []const u8) ?*Kept {
+    var held = kept_lock.lock();
+    defer held.deinit();
     for x, i in kept.items, [0..) {
         if (x.key == key) return kept.swap_remove(i);
     }
@@ -181,13 +188,20 @@ fn take(key: []const u8) ?*Kept {
 
 fn put(x: *Kept) void {
     x.used = time.Instant.now().ns;
+    if (keep(x)) |old| old.destroy(); // 几百 MB，放掉要一会儿：不拿着锁
+}
+
+// 放进去；多出来的那份（最久没用的）拿出来给调的人放掉
+fn keep(x: *Kept) ?*Kept {
+    var held = kept_lock.lock();
+    defer held.deinit();
     kept.push(mem.c_allocator(), x);
-    if (kept.items.len <= max_kept) return;
+    if (kept.items.len <= max_kept) return null;
     var oldest: usize = 0;
     for y, i in kept.items, [0..) {
         if (y.used < kept.items[oldest].used) oldest = i;
     }
-    kept.swap_remove(oldest).destroy();
+    return kept.swap_remove(oldest);
 }
 
 // 同样的构建：在哪跑的、编什么、影响找 std、包和工具链的环境变量，和除了下面这些以外的每个选项（新加的选项自动算进去）。
@@ -411,6 +425,7 @@ pub fn check(a: mem.Allocator, input: []const u8, file: []const u8, limit: usize
     return if (failed == 0 and missed == 0 and differ == 0) 0 else 1;
 }
 
+@tag(.serial) // 打开全局的 enabled、数全局的 made_again、看 kept 的最后一份：别的测试同时在编就混进来了
 test "留着的构建：改函数体只重新生成用到的模块，程序和从头编的一样；改声明、有错再改好都接得上" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
@@ -487,4 +502,38 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
     }
     try #expect(missed == 0);
     while (kept.pop()) |x| x.destroy();
+}
+
+@tag(.serial) // 借用全局的那张表
+test "留着的构建：几个线程一起拿、一起放，一份只在一个人手里，多出来的只放掉一次" {
+    const gpa = mem.c_allocator();
+    const go: *fn (usize) void = |seed| => {
+        for i in [0..400) {
+            var name: [16]u8 = undefined;
+            const key = fmt.buf_print(&name, $"race-{(seed * 7 + i) % 4}") catch return;
+            const x = take(key) ?? made(key);
+            x.edits += 1; // 别人也拿着的话，这里和下面会乱
+            put(x);
+        }
+    };
+    var ts: [4]thread.Thread(void) = undefined;
+    for *t, i in &ts, [0..) { t.* = try thread.spawn(gpa, .{}, go, .{i}); }
+    for *t in &ts { t.join(); }
+    try #expect(kept.items.len <= max_kept);
+    while (kept.pop()) |x| x.destroy();
+}
+
+test fn made(key: []const u8) *Kept {
+    const gpa = mem.c_allocator();
+    const x = mem.create(gpa, Kept);
+    x.* = .{ .key = mem.dupe(gpa, u8, key), .b = .{
+        .a = gpa,
+        .input = "",
+        .opts = .{},
+        .arena = mem.Arena.init(gpa),
+        .p = load.Program.init(gpa),
+        .reader = undefined,
+        .live = true
+    } };
+    return x;
 }
