@@ -92,11 +92,22 @@ pub const Diagnostic = struct {
     offset: usize = 0,
     line: u32 = 0,
     column: u32 = 0,
+    want: []const u8 = "", // 那里要的是什么、写的是什么："an array"、"a string"；说不出的是空的
+    got: []const u8 = "",
+    one_of: []const []const u8 = &.{}, // 枚举：要的是这几个名字里的一个
     buf: [200]u8 = undefined,
     len: usize = 0,
 
     pub fn path(self: *const Diagnostic) []const u8 {
         return self.buf[0..self.len];
+    }
+
+    /// 直接打：$"{e} {d}" 是 "wrong_type at $.a.run (line 1, column 17): expected an array, found a string"
+    pub fn format(self: *const Diagnostic, w: io.Writer) !void {
+        try w.print($"at {self.path()} (line {self.line}, column {self.column})");
+        if (self.want.len != 0) try w.print($": expected {self.want}");
+        for x, i in self.one_of, [0..) { try w.print($"{if (i == 0) ": expected one of " else ", "}{x}"); }
+        if (self.got.len != 0) try w.print($", found {self.got}");
     }
 
     fn append(self: *Diagnostic, s: []const u8) void {
@@ -297,6 +308,25 @@ pub const Parser = struct {
         return e;
     }
 
+    // 要的是 want（"an array"），后面写的是另一种值：wrong_type；那里根本不是一个值（{"a": ]）：syntax
+    @cold
+    fn mismatch(self: *Parser, want: []const u8) anyerror {
+        const c = self.peek();
+        const got = switch (c) {
+            '{' => "an object", '[' => "an array", '"' => "a string", 't', 'f' => "true or false", 'n' => "null",
+            '-', in ['0'..'9'] => "a number", else => ""
+        };
+        if (self.diag) |d| { d.want = want; d.got = got; }
+        return self.fail(if (self.i >= self.s.len) error.unexpected_end
+            else if (got.len == 0) error.syntax
+            else error.wrong_type);
+    }
+
+    // 一个数组、对象的开头
+    fn open(self: *Parser, c: u8, want: []const u8) !void {
+        if (!self.eat(c)) return self.mismatch(want);
+    }
+
     fn ws(self: *Parser) void {
         while (self.i < self.s.len) {
             const c = self.s[self.i];
@@ -374,7 +404,8 @@ pub const Parser = struct {
         } else if (ascii.is_digit(self.s[self.i])) {
             while (self.i < self.s.len and ascii.is_digit(self.s[self.i])) self.i += 1;
         } else {
-            return self.fail(error.wrong_type);
+            if (self.i > start) return self.fail(error.invalid_number); // 一个 - 后面不是数字
+            return self.mismatch("a number");
         }
         if (self.i < self.s.len and self.s[self.i] == '.') {
             self.i += 1;
@@ -396,7 +427,7 @@ pub const Parser = struct {
 
     // 一个字符串（去掉引号、转义展开），从 a 分配
     fn string(self: *Parser) ![]u8 {
-        if (self.peek() != '"') return self.fail(if (self.i >= self.s.len) error.unexpected_end else error.wrong_type);
+        if (self.peek() != '"') return self.mismatch("a string");
         self.i += 1;
         var out: collections.RawList(u8) = .{};
         errdefer out.deinit(self.a);
@@ -593,7 +624,7 @@ fn read_map(T: type, p: *Parser) !T {
     if (comptime !is_text(KeyOf(T)))
         #compile_error($"json: the keys of an object are strings, those of {#type_name(T)} are {#type_name(KeyOf(T))}");
     var out: T = .{};
-    try p.expect('{');
+    try p.open('{', "an object");
     try p.enter();
     if (!p.eat('}')) {
         while (true) {
@@ -659,6 +690,18 @@ fn before(a: $K, b: K) bool {
     return if (comptime is_text(K)) a.compare(b) < 0 else a < b;
 }
 
+// 枚举的成员名
+fn member_names(T: type) []const []const u8 {
+    const all = comptime names_in(T);
+    return &all;
+}
+
+fn names_in(T: type) [#fields(T).len][]const u8 {
+    var out: [#fields(T).len][]const u8 = undefined;
+    for f, i in #fields(T), [0..) { out[i] = f.name; }
+    return out;
+}
+
 // 读进一个 List / RawList：元素从 p.a 要内存
 fn read_list(T: type, p: *Parser) !T {
     const xs = try value(ItemsOf(T), p);
@@ -691,7 +734,7 @@ fn value(T: type, p: *Parser) !T {
     } else if (#type_kind(T) == .bool) {
         if (p.word("true")) return true;
         if (p.word("false")) return false;
-        return p.fail(error.wrong_type);
+        return p.mismatch("true or false");
     } else if (#type_kind(T) == .int) {
         const tok = try p.number();
         return fmt.parse_int(T, tok, 10) catch |e| return p.fail(if (e == error.overflow) error.overflow
@@ -711,7 +754,7 @@ fn value(T: type, p: *Parser) !T {
         return ptr;
     } else if (#type_kind(T) == .slice) {
         if (#elem(T) == u8) return try p.string();
-        try p.expect('[');
+        try p.open('[', "an array");
         try p.enter();
         var list = collections.List(#elem(T)).init(p.a);
         errdefer list.deinit();
@@ -728,7 +771,7 @@ fn value(T: type, p: *Parser) !T {
         return list.to_owned_slice();
     } else if (#type_kind(T) == .array) {
         var out: T = undefined;
-        try p.expect('[');
+        try p.open('[', "an array");
         try p.enter();
         for *x, i in &out, [0..) {
             if (i > 0) (try p.expect(','));
@@ -760,6 +803,7 @@ fn value(T: type, p: *Parser) !T {
         for m in #fields(T) {
             if (s == m.name) return m.value as T;
         }
+        if (p.diag) |d| { d.one_of = member_names(T); d.got = "another name"; }
         return p.fail(error.wrong_type);
     } else if (comptime is_list(T)) {
         return read_list(T, p);
@@ -773,7 +817,7 @@ fn value(T: type, p: *Parser) !T {
         for *x in &seen { x.* = false; }
         const skip_tag = p.skip_key; // 只管这一层（载荷里套着的对象有同名的键照常读）
         p.skip_key = "";
-        try p.expect('{');
+        try p.open('{', "an object");
         try p.enter();
         if (!p.eat('}')) {
             while (true) {
@@ -838,7 +882,7 @@ fn union_untagged(T: type, p: *Parser) !T {
 // 带标签的联合：先在对象里找标签的键（字符串，变体的名字），再退回来按那个变体读（载荷的结构体跳过标签的键）
 fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
     const m = p.mark();
-    try p.expect('{');
+    try p.open('{', "an object");
     var name: ?[]u8 = null;
     defer { if (name) |nm| mem.free(p.a, nm); }
     if (!p.eat('}')) {
@@ -1680,6 +1724,29 @@ test "向量是数组、位标志是成员名的数组：写得出、读得回�
     try #expect(e.at.z == 1 and e.style == Style{});
     try #expect_error(error.syntax, parse_diag(Marked, a, "{\"at\": [0, 0]}", .{}, &d));
     try #expect_error(error.wrong_type, parse(Marked, a, "{\"at\": [0, 0, 1], \"style\": [\"bald\"]}"));
+}
+
+test const Job = struct { run: []const []const u8 = &.{}, kind: enum { fast, slow } = .fast, n: u8 = 0 };
+
+test "出错时说要的是什么、写的是什么；类型不对和语法不对分得开" {
+    const a = testing.allocator();
+    const rows = [_].{ []const u8, anyerror, []const u8 }{
+        .{ "{\"run\": \"cc\"}", error.wrong_type, "at $.run (line 1, column 9): expected an array, found a string" },
+        .{ "{\"run\": [ }", error.syntax, "at $.run[0] (line 1, column 11): expected a string" },
+        .{ "{\"n\": \"3\"}", error.wrong_type, "at $.n (line 1, column 7): expected a number, found a string" },
+        .{ "[]", error.wrong_type, "at $ (line 1, column 1): expected an object, found an array" },
+        .{
+            "{\"kind\": \"quick\"}", error.wrong_type,
+            "at $.kind (line 1, column 17): expected one of fast, slow, found another name"
+        },
+    };
+    for r in rows {
+        var d = Diagnostic{};
+        if (parse_diag(Job, a, r.0, .{}, &d)) |_| return error.no_error else |e| try #expect(e == r.1);
+        const said = fmt.alloc_print(a, $"{&d}");
+        defer mem.free(a, said);
+        try #expect(said == r.2);
+    }
 }
 
 test const Spot = struct {

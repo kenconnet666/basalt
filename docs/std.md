@@ -493,6 +493,9 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
   `io.stdin()` 直接读取文件描述符。`io.stdout()` 和 `io.stderr()` 与 C 共用 stdio 缓冲，写标准错误前先刷新标准输出。`io.redirect_output` 原子地发布进程回调和上下文，线程内的测试捕获优先于进程回调。回调可以更换自身，调用者应保证旧上下文存活到已进入的回调结束。热重载应答写入文件，不经过输出回调。
   `io.process.env_var(a, "NAME")` 读环境变量并返回副本，空值给空切片，名称无效或变量不存在给 `null`。`set_env(name, null)` 删除变量，空名称、含等号的名称和内嵌零字节返回 `invalid_argument`。`environ(a)` 给独立快照。改动环境和读环境不要并发执行。
+  终端（`std.io.terminal`，2026-12-28 自己定的）：`terminal.size()`；`$"{terminal.paint("failed", .{ .fg = .red, .bold = true })}"` 是带颜色的字（不是终端、`NO_COLOR` 时就是原来的字，宽度照常）；
+  整屏的程序 `var t = try terminal.open(.{}); defer t.deinit();`——`t.page` 是格子（`print(列, 行, 样子, $"…")`、`put`、`fill`），`t.show()` 只写变了的，`t.next(等多久)` 给一个键 / 一段粘贴 / 鼠标 / 换了大小，
+  键按名字认 `k.is("ctrl+c")`（名字写错是编译错误）。panic、崩溃时先还原终端再打报告。Windows 用虚拟终端输入，别处用 termios，解析同一份。用例 `run/terminal_screen`（在伪终端里起自己）。
   命令行读成一个结构体（`std.io.process.cli`，2026-12-28 自己定的）：`const args = cli.parse(Args);`——字段就是选项（`out_dir` 是 `--out-dir`），类型管怎么读，
   有默认值、是 `?T` 的可以不写，没有默认值的按位置给，最后一个是切片的收下剩的；子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
   单字母写 `@cli.Short(.{ .key = 'p' })`；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。

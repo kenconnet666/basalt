@@ -2775,7 +2775,9 @@ fn comptime_assign(b: *Body, n: *ast.Node, a: ast.Assign, cv: CtVar) ?*hir.Stmt 
     const old = b.ct_values.remove(l).!;
     const depth = b.ct_vars.remove(l).!;
     const errs = w.errors;
+    b.ct_block_depth += 1; // 右边也是编译期跑的：s = s ++ f.name、s = $"{s}, {f.name}"
     const s = assign(b, n, a);
+    b.ct_block_depth -= 1;
     b.ct_vars.put(b.al(), l, depth);
     var now: ?*hir.Expr = null;
     if (w.errors == errs and !is_err(old.ty)) {

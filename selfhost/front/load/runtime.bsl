@@ -285,7 +285,7 @@ const std_elsewhere = [_]StdElsewhere{
     },
     .{
         .names = &.{
-            "file", "files", "dir", "stdio", "stdin", "stdout", "console", "term", "terminal", "print", "bufio",
+            "file", "files", "dir", "stdio", "stdin", "stdout", "console", "print", "bufio",
             "iostream"
         },
         .how = "the console and files are in 'std.io': io.println($\"…\"), io.read_file(io.blocking(), a, path)",
@@ -383,6 +383,15 @@ const std_elsewhere = [_]StdElsewhere{
         },
         .how = "the command line is read into a struct by 'std.io.process.cli': its fields are the options, 'const args = cli.parse(Args);'",
         .to = "std.io.process.cli"
+    },
+    .{
+        .names = &.{
+            "term", "terminal", "tty", "curses", "ncurses", "crossterm", "termion", "readline", "tui", "ansi",
+            "colorama",
+            "chalk", "termcolor", "colors"
+        },
+        .how = "colors, keys one by one and full screens are in 'std.io.terminal': terminal.paint(\"ok\", .{ .fg = .green }), terminal.open(.{})",
+        .to = "std.io.terminal"
     },
     .{
         .names = &.{ "signal", "signals" },

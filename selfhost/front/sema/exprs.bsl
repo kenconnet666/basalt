@@ -199,6 +199,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 );
                 return error_expr(b, n.span);
             };
+            if (b.ct_block_depth != 0 or in_type_fn(b)) return ct_text(b, n, parts); // 编译期跑的代码里：洞要跑到才知道
             // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
             const v = ct_istring(
                 b, parts,
@@ -1385,6 +1386,35 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     );
     joined_fix(b, types.is_string(x.ty) and types.is_string(y.ty));
     return error_expr(b, n.span);
+}
+
+// 编译期跑的代码里（comptime { … }、改 comptime var、类型函数）的插值字符串：查的时候就知道的洞直接是文字，别的跑到才知道，一段段拼
+fn ct_text(b: *Body, n: *ast.Node, parts: []ast.IStringPart) *hir.Expr {
+    const text = b.tt().slice(b.tt().u8_t(), true);
+    var all: ?*hir.Expr = null;
+    for *part in parts {
+        var one = mk(b, text, n.span, .{ .str = part.text });
+        if (part.expr) |hole| {
+            if (char_in_hole(b, hole, part.spec)) return error_expr(b, n.span);
+            const e = ct_value(b, check(b, hole, null));
+            if (is_err(e.ty)) return error_expr(b, n.span);
+            const ps = parse_spec(b, part) ?? return error_expr(b, n.span);
+            var known = List(u8).init(b.al());
+            if (hole_text(b, e, ps, part.span, &known)) one.data = .{ .str = known.to_owned_slice() }
+            else if (part.spec.len == 0 and types.is_string(e.ty)) one = e
+            else if (part.spec.len == 0 and (e.ty.is_int() or e.ty.data == .bool_))
+                one = intrinsic(b, text, hole.span, .str_of, &.{e})
+            else {
+                rep(
+                    b, "S019", hole.span,
+                    $"in code that runs while compiling, a hole holds text, a whole number or a bool (written plainly, with no ':…' after it), found {tname(b, e.ty)}"
+                );
+                return error_expr(b, n.span);
+            }
+        }
+        all = if (all) |x| intrinsic(b, text, n.span, .str_concat, &.{ x, one }) else one;
+    }
+    return all ?? mk(b, text, n.span, .{ .str = "" });
 }
 
 // n 是不是正在查的那条 a ++ b ++ c 里的一环（左边一层层套着的）

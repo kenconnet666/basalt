@@ -1874,14 +1874,7 @@ const written_otherwise = [_]Otherwise{
         },
         .how = "without minding upper and lower case it's 'ascii.eql_ignore_case(a, b)' (import std.core.text.ascii)"
     },
-    .{
-        .on = .seq, .names = &.{ "any", "some", "exists", "contains_where" },
-        .how = "it's in std.core.seq: 'seq.items(xs).any(|x| => …)' ('xs.contains(x)' when it's one value you look for)"
-    },
-    .{
-        .on = .seq, .names = &.{ "all", "every", "none" },
-        .how = "it's in std.core.seq: 'seq.items(xs).all(|x| => …)'"
-    },
+    .{ .on = .seq, .names = &.{ "none", "none_of" }, .how = "it's '!xs.any(|x| => …)' here" },
     .{
         .on = .seq, .names = &.{ "find", "first_where", "detect" },
         .how = "it's in std.core.seq: 'seq.items(xs).find(|x| => …)' gives the first one that fits, null when none does ('xs.index_where(|x| => …)' says which one it is)"

@@ -2159,6 +2159,8 @@ static void geo_print_fields(geo_Point p) {
   - `comptime var x: T = …;`（`comptime const` 同理）：不进 IR，读到的地方直接是它当时的值（常量）；类型、`#fields` 的项这些只在编译期有的值也能放。
     改它（`x = …`、`x += …`、`x.f = …`、`x[i] = …`）在检查时就算：只能在编译期跑的代码里改——`for` 的体、条件编译期就知道的 `if`、`comptime { … }`；
     声明它的地方以外套了运行时的循环、分支、`switch`、`catch` / `??`、lambda 时改它是错（S028：跑几次、走不走运行时才知道）。
+  - 拼字符串（2026-12-28）：改 `comptime var` 的右边、`comptime { … }` 和类型函数里，`s = s ++ f.name`、`s = $"{s}, {f.name}"` 都行；洞里是文字、整数、bool，
+    不写格式。用例 `run/comptime_text`。
   - 函数里的 `comptime { … }`：块里的循环、分支也在编译期跑；看得见的 `comptime var` 在块里是普通的变量，跑完把新值记回去；读运行时的局部变量是错（S028）；
     `return`、跳到块外面的 `break` / `continue` 不行。不生成代码。
   - 顶层的 `comptime { … }`：模块的函数体都查完以后在编译期跑一次（断言布局、查编译期算的表用，`if (#size_of(T) != 16) #compile_error("…")`）。

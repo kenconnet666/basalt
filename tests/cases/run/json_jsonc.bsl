@@ -2,7 +2,7 @@
 // 不开 jsonc 时同一段在注释那里报错（带行列；要的是键），没关上的块注释报 unexpected_end（列按字节）
 // #output: name demo, items 1 2 3, pos -4 5, inner true, note a /* b */ c
 // #output: value: 3 members, items has 2
-// #output: plain json: wrong_type at $ (2:5)
+// #output: plain json: syntax at $ (2:5)
 // #output: unclosed comment: unexpected_end at $ (1:26)
 import std.io;
 import std.core.json;

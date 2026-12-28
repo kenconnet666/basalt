@@ -1,5 +1,6 @@
 // 一个留言板服务：原子计数、命令行、倒着遍历、方法名大写
 import std.core.collections.{List};
+import std.core.mem;
 import std.io;
 import std.io.process;
 import std.thread.sync;
@@ -25,3 +26,14 @@ fn forgot(most: ?i32) !void {
     if (count() > 3) shown("many"); // #error(S002): it may be an error, take the value out first, '(try count())'
     if (n > 3 or most > 5) shown("more"); // #error(S002): it may be null, say what to use then, '(most ?? 0)'
 }
+
+fn picks(a: mem.Allocator, xs: []const i32) bool {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const own = arena.list(i32);
+    fill(&own); // #error(S002): a list made by 'arena.list(T)' goes with its arena
+    if (xs.none(|x| => x > 3)) return false; // #error(S012): it's '!xs.any(|x| => …)' here
+    return xs.any(|x| => x > 3) and xs.all(|x| => x < 9) and xs.count_where(|x| => x == 5) == 1;
+}
+
+fn fill(xs: *const List(i32)) void { _ = xs; }

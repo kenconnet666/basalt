@@ -132,7 +132,7 @@ fn told_client(req: *Request, e: anyerror) bool {
     const w = if (e == error.bad_request) req.wrong ?? return false else return false;
     var buf: [320]u8 = undefined;
     const why = fmt.buf_print(
-        &buf, $"bad JSON: {w.err} at {w.at.path()} (line {w.at.line}, column {w.at.column})\n"
+        &buf, $"bad JSON: {w.err} {&w.at}\n"
     ) catch "bad JSON\n";
     req.respond_text(400, why) catch return true;
     return true;

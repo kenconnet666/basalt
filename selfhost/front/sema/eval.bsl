@@ -430,6 +430,16 @@ const Interp = struct {
         return self.int((w.attr_sets.items.len - 1) as i512);
     }
 
+    // 编译期跑的代码里 $"…{n}…" 的一个洞：整数、bool 的文字
+    fn str_of(self: *Interp, v: Val, t: *Type) Val {
+        if (!v.is_int()) return .undef;
+        const n = v.num();
+        const text = if (t.data == .bool_) (if (n != 0) "true" else "false") else fmt.alloc_print(self.a, $"{n}");
+        const xs = self.cells(text.len);
+        for c, i in text, [0..) { xs[i] = self.int(c as i512); }
+        return .{ .slice = .{ .at = xs.ptr, .len = text.len, .room = text.len } };
+    }
+
     // 编译期跑的代码里的 a ++ b（两个字节的切片）：新的一串
     fn str_concat(self: *Interp, x: Val, y: Val) Val {
         if (x != .slice or y != .slice) return .undef;
@@ -1481,6 +1491,7 @@ const Interp = struct {
             if (self.stop()) return .undef;
         }
         if (x.op == .str_concat) return self.str_concat(vs[0], vs[1]);
+        if (x.op == .str_of) return self.str_of(vs[0], x.args[0].ty);
         if (x.op == .attr_set) return self.attr_set(vs[0], x.args[0].ty, vs[1], s);
         const t0: ?*Type = if (x.args.len == 0) null else x.args[0].ty;
         if (self.vector_intrinsic(x, vs, rt, s)) |v| return v;

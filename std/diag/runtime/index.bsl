@@ -77,10 +77,25 @@ export fn bs_stop_in_debugger() void {
     if (bs_debugger_present()) #breakpoint();
 }
 
-// 头部在抓栈前输出，即使展开或符号化中途失败也保留原始位置。
-export fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) void {
+// 整屏的终端程序登记的：打报告以前先把终端还原（std.io.terminal），不然话写在马上要扔掉的那张画面上。只叫一次
+var before_report: ?*fn () void = null;
+
+export fn bs_before_report(f: ?*fn () void) void {
+    before_report = f;
+}
+
+fn announce() void {
     #atomic_store(&failing, true, .relaxed);
     streams.flush_stdout();
+    const f = before_report ?? return;
+    before_report = null;
+    f();
+    streams.flush_stdout();
+}
+
+// 头部在抓栈前输出，即使展开或符号化中途失败也保留原始位置。
+export fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) void {
+    announce();
     var out: Buffer = .{};
     out.text("panic: ");
     out.string(msg);
@@ -93,8 +108,7 @@ export fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) vo
 }
 
 export fn bs_crash_header(what: [*:0]const u8, running: ?[*:0]const u8) void {
-    #atomic_store(&failing, true, .relaxed);
-    streams.flush_stdout();
+    announce();
     var out: Buffer = .{};
     out.text("crash: ");
     out.string(what);

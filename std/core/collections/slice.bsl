@@ -123,6 +123,28 @@ pub fn reverse(xs: []$T) void {
     }
 }
 
+/// 有没有一个 f 说是；空的是 false。要找的就是一个值时用 contains
+@also_called("some", "exists", "any_of", "contains_where")
+pub fn any(xs: []const $T, f: Fn(T) bool) bool {
+    for x in xs { if (f(x)) return true; }
+    return false;
+}
+
+/// 是不是个个 f 都说是；空的是 true
+@also_called("every", "all_of", "for_all")
+pub fn all(xs: []const $T, f: Fn(T) bool) bool {
+    for x in xs { if (!f(x)) return false; }
+    return true;
+}
+
+/// f 说是的有几个；数一个值有几个是 count
+@also_called("count_if", "count_by", "how_many")
+pub fn count_where(xs: []const $T, f: Fn(T) bool) usize {
+    var n: usize = 0;
+    for x in xs { n += f(x) as usize; }
+    return n;
+}
+
 /// 从最后一个往前给，不分配：for x in xs.reversed() { … }，要下标写 for x, i in xs.reversed(), [0..)。原地倒过来是 reverse
 @also_called("rev", "backwards", "reverse_iter", "reverse_iterator", "to_reversed", "rbegin", "last_to_first")
 pub fn reversed(xs: []const $T) Reversed(T) {

@@ -268,14 +268,19 @@ fn first_item(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
 
 // List(T) 和 RawList(T) 给错了的那个：从 from 换到 to 调哪个方法；不是这一对的是 null
 fn list_pair(b: *Body, from: *Type, to: *Type) ?[]const u8 {
-    if (from.data != .struct_ or to.data != .struct_) return null;
-    const x = tname(b, from);
-    const y = tname(b, to);
+    // *List(T) 给了 *ArenaList(T) 的也说；另外两种要调方法，隔着指针不成
+    const behind = from.data == .pointer and to.data == .pointer;
+    const own = if (behind) from.data.pointer.elem else from;
+    const other = if (behind) to.data.pointer.elem else to;
+    if (own.data != .struct_ or other.data != .struct_) return null;
+    const x = tname(b, own);
+    const y = tname(b, other);
+    if (x.starts_with("ArenaList(") and x[5..] == y) return "in_arena"; // arena.list(T) 给了要 List(T) 的
+    if (behind) return null;
     if (x.starts_with("RawList(") and x[3..] == y) return "with_allocator";
     return if (y.starts_with("RawList(") and y[3..] == x) "to_raw" else null;
 }
 
-// !T 给了要 !?T 的（return self.next()）：前面写 try 就行——错误照样交出去，值自己包上
 // 里面那个值取出来就能给 to：一样的、加个 const 的（[]u8 → []const u8、*T → *const T）、整数变宽的
 fn inside_fits(from: *Type, to: *Type) bool {
     if (from == to) return true;
@@ -285,6 +290,7 @@ fn inside_fits(from: *Type, to: *Type) bool {
     return from.is_int() and to.is_int() and int_widens(from, to);
 }
 
+// !T 给了要 !?T 的（return self.next()）：前面写 try 就行——错误照样交出去，值自己包上
 fn goes_on(from: *const Type, to: *const Type) bool {
     if (from.data != .error_union or to.data != .error_union) return false;
     const x = from.data.error_union.payload;
@@ -578,7 +584,9 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         );
     }
     if (goes_on(from, to)) return " (put 'try' in front: the error goes on by itself, and the value fits)";
-    if (list_pair(b, from, to)) |more| return if (more == "to_raw")
+    if (list_pair(b, from, to)) |more| return if (more == "in_arena")
+        " (a list made by 'arena.list(T)' goes with its arena: take '*ArenaList(T)' here, or make the list with 'List(T).init(arena.allocator())')"
+        else if (more == "to_raw")
         " (a RawList doesn't keep an allocator: 'x.to_raw()' gives it the same memory)"
         else " (a RawList doesn't keep its allocator: 'x.with_allocator(a)' gives the List)";
     // s.find("b")：这些方法要的是编译好的正则

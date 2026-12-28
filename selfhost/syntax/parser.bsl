@@ -183,6 +183,14 @@ fn right_assoc(k: Tok) bool {
 }
 
 // 以块结尾的写法后面不要 ;
+// 只是算出一个值、单独成句什么也没做的（漏了分号的调用不算）
+fn just_a_value(e: *const Node) bool {
+    return e.data in .{
+        .ident, .int_lit, .float_lit, .string_lit, .istring, .char_lit, .bool_lit, .null_lit, .binary, .field, .index,
+        .enum_lit, .error_lit, .anon_init
+    };
+}
+
 fn ends_with_block(n: *const Node) bool {
     return switch (n.data) {
         .block, .while_loop, .for_loop, .switch_expr => true,
@@ -216,6 +224,7 @@ pub const Parser = struct {
     lambda_body: bool = false, // 正在读 lambda 的一句体：可能是赋值（.f = |s| => s.n = 1）
     unbalanced: bool = false, // 括号配不上，也补不好
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
+    blocks: u32 = 0, // 现在套在几层花括号里（函数体是 1）
     in_type: bool = false, // 正在解析一个类型：后面的 ? 留给 foreign_suffix 说（T? 是别的语言的可空类型，不是 f()?）
     in_interface: bool = false, // 在 interface { … } 里
     in_bars: bool = false, // 在 lambda 的 |参数| 里
@@ -1360,6 +1369,8 @@ pub const Parser = struct {
     pub fn block(self: *Parser) *Node {
         const start = self.pos;
         const opened = self.expect(.l_brace); // 漏了的：后面的不当里面的读，跳过整句
+        self.blocks += 1;
+        defer self.blocks -= 1;
         var stmts = List(*Node).init(self.a);
         while (opened and self.cur() != .r_brace and self.cur() != .eof) {
             const before = self.pos;
@@ -1539,6 +1550,14 @@ pub const Parser = struct {
         }
         if (foreign_decl(self, start)) |d| return d;
         const e = self.assign_expr();
+        if (self.cur() == .r_brace and self.blocks > 1 and just_a_value(e)) { // catch |e| { log(e); 0 }（Rust、Kotlin）：最后一行当结果
+            self.error_with(
+                e.span,
+                "a block has no value of its own (its last line isn't its result): in a function or a lambda write 'return', anywhere else set a 'var' before the block and assign it here",
+                null
+            );
+            return e;
+        }
         if (!ends_with_block(e)) _ = self.expect(.semicolon);
         return e;
     }

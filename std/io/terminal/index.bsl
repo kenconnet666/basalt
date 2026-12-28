@@ -1,0 +1,275 @@
+//*
+终端（2026-12-28 自己定的）：有多大、带颜色的字、一个键一个键地读、整屏的画面。
+
+    io.println($"{terminal.paint("failed", .{ .fg = .red, .bold = true })} 3 tests");   // 不是终端、NO_COLOR 时就是原来的字
+
+整屏的程序（游戏、监视器、选单）：open 以后键一按就来、不回显，画在另一张画面上，deinit 还原（panic、崩溃时也还原，话看得见）。
+
+    var t = try terminal.open(.{});                       // 接的不是终端是 error.not_a_terminal
+    defer t.deinit();
+    while (true) {
+        t.page.clear();
+        t.page.print(2, 1, .{ .bold = true }, $"score {n}");   // 第 2 列、第 1 行（从 0 起）
+        try t.show();                                     // 只写变了的格子
+        const e = try t.next(.from_ms(100)) ?? continue;  // null 是到时间了没动静；不写时间一直等
+        if (e is .key k) if (k.is("q") or k.is("ctrl+c")) break;
+    }
+
+键的名字（Key.is）：字就是它自己，"ctrl+c" "alt+x" "shift+tab" "up" "page_down" "enter" "escape" "space" "f5"。终端只发转义序列，
+ctrl+i 和 tab、ctrl+m 和 enter 分不开。窗口大小变了 page 跟着变，另外给一个 .resize。
+解析照 crossterm 的表（MIT）；系统的部分在 terminal_os.windows.bsl、terminal_os.posix.bsl。
+*//
+import std.core.fmt;
+import std.core.io;
+import std.core.mem;
+import std.core.time;
+import std.core.collections.{List};
+import std.heap;
+import ..index as out;
+
+pub import .page.{Page, Cell};
+pub import .keys.{Event, Key, Code, Mouse, decode};
+
+pub const Size = struct { columns: u16, rows: u16 };
+
+/// 终端现在多少列、多少行；标准输出接的不是终端是 null
+pub fn size() ?Size {
+    return os_size();
+}
+
+// ---------------------------------------------------------------- 颜色
+
+/// 前八种照用户的终端配色，bright_ 是亮的；index 是 256 色的号，rgb 是真彩色
+@derive(.eq)
+pub const Color = union(enum) {
+    black, red, green, yellow, blue, magenta, cyan, white,
+    gray, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_white,
+    index: u8,
+    rgb: [3]u8,
+};
+
+@derive(.eq)
+pub const Style = struct {
+    fg: ?Color = null,
+    bg: ?Color = null,
+    bold: bool = false,
+    dim: bool = false,
+    italic: bool = false,
+    underline: bool = false,
+    reverse: bool = false,
+
+    /// 换成这个样子的转义序列（先还原再设）；什么都没设的就是还原
+    pub fn format(self: Style, w: io.Writer) !void {
+        try w.write("\x1b[0");
+        for on, k in [_]bool{ self.bold, self.dim, self.italic, self.underline, self.reverse }, [0..) {
+            if (on) try w.print($";{[_]u8{ 1, 2, 3, 4, 7 }[k]}");
+        }
+        if (self.fg) |c| try color(w, c, 30);
+        if (self.bg) |c| try color(w, c, 40);
+        try w.write("m");
+    }
+};
+
+fn color(w: io.Writer, c: Color, base: u32) !void {
+    switch (c) {
+        .index => |i| try w.print($";{base + 8};5;{i}"),
+        .rgb => |x| try w.print($";{base + 8};2;{x[0]};{x[1]};{x[2]}"),
+        else => {
+            const n = #tag(c) as u32;
+            try w.print($";{if (n < 8) base + n else base + 60 + n - 8}");
+        },
+    }
+}
+
+/// 带颜色的一段字，放进插值里：$"{terminal.paint(name, .{ .fg = .cyan })}"；宽度、对齐照常写。标准输出不是终端、NO_COLOR 时不加颜色
+pub fn paint(text: []const u8, style: Style) Painted {
+    return .{ .text, .style };
+}
+
+pub const Painted = struct {
+    text: []const u8,
+    style: Style,
+
+    pub fn format(self: Painted, w: io.Writer, spec: fmt.Spec) !void {
+        const on = colored();
+        if (on) try self.style.format(w);
+        try fmt.write_str(w, self.text, spec);
+        if (on) try w.write("\x1b[0m");
+    }
+};
+
+/// 加不加颜色：null 是看标准输出（io.use_colors）；--color=always 这样的选项直接设它
+pub var colors: ?bool = null;
+
+fn colored() bool {
+    if (colors) |x| return x;
+    const on = out.use_colors(.stdout);
+    colors = on;
+    return on;
+}
+
+// ---------------------------------------------------------------- 整屏
+
+pub const Options = struct {
+    screen: bool = true, // 换到另一张画面、藏起光标；false 只要原样读键
+    mouse: bool = false, // 鼠标的按下、松开、滚轮、按着拖
+    paste: bool = true // 粘贴的一整段当一个 .paste 给，不当一个个键
+};
+
+pub fn open(o: Options = .{}) !Terminal {
+    const before = try os_enter(o.mouse);
+    var t = Terminal{
+        .before,
+        .o,
+        .pasted = List(u8).init(heap.gpa()),
+        .page = Page.init(heap.gpa(), size() ?? Size{ .columns = 80, .rows = 24 })
+    };
+    left_as = before;
+    left_with = o;
+    bs_before_report(put_back);
+    t.say(if (o.screen) "\x1b[?1049h\x1b[2J\x1b[?25l" else "");
+    if (o.mouse) t.say("\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+    if (o.paste) t.say("\x1b[?2004h");
+    return t;
+}
+
+// panic、崩溃时还原用的（那时手里没有 Terminal）
+var left_as: Before = undefined;
+var left_with: Options = .{};
+
+fn put_back() void {
+    restore(&left_as, left_with);
+}
+
+fn restore(before: *const Before, o: Options) void {
+    const w = out.stdout();
+    if (o.paste) w.write("\x1b[?2004l") catch {};
+    if (o.mouse) w.write("\x1b[?1006l\x1b[?1002l\x1b[?1000l") catch {};
+    if (o.screen) w.write("\x1b[0m\x1b[?25h\x1b[?1049l") catch {};
+    w.flush() catch {};
+    os_leave(before);
+}
+
+extern fn bs_before_report(f: ?*fn () void) void;
+
+pub const Terminal = struct {
+    before: Before,
+    o: Options,
+    page: Page,
+    left: [256]u8 = undefined, // 读进来还没解的
+    held: usize = 0,
+    pasted: List(u8),
+    pasting: bool = false,
+
+    pub fn deinit(self: *Terminal) void {
+        bs_before_report(null);
+        restore(&self.before, self.o);
+        self.page.deinit();
+        self.pasted.deinit();
+    }
+
+    fn say(self: *Terminal, s: []const u8) void {
+        _ = self;
+        out.stdout().write(s) catch {};
+        out.stdout().flush() catch {};
+    }
+
+    /// page 上变了的格子写到终端
+    pub fn show(self: *Terminal) !void {
+        const w = out.stdout();
+        try self.page.show(w);
+        try w.flush();
+    }
+
+    /// 等下一件事：到时间了是 null，不写时间一直等。标准输入关了是 error.end_of_stream。
+    /// .paste 的文字到下一次 next 为止有效
+    pub fn next(self: *Terminal, wait: ?time.Duration = null) !?Event {
+        const start = time.Instant.now();
+        if (!self.pasting) self.pasted.clear();
+        while (true) {
+            if (self.resized()) |s| return Event{ .resize = s };
+            if (self.held > 0) {
+                const only_escape = self.held == 1 and self.left[0] == 0x1b;
+                // 光一个 ESC：是按了 Esc，还是方向键的序列刚到了头一个字节——再等一会儿
+                if (only_escape) _ = try self.fill(25);
+                if (self.take()) |e| return e;
+                if (self.held > 0 and !only_escape and try self.fill(25) == 0) self.drop(1); // 半截的、不认得的
+                continue;
+            }
+            var ms: ?u32 = null;
+            if (wait) |d| {
+                const gone = start.elapsed();
+                if (gone.ns >= d.ns) return null;
+                ms = ((d.ns - gone.ns) / 1_000_000 + 1) as u32;
+            }
+            _ = try self.fill(ms);
+        }
+    }
+
+    // 多读一些进来，等 ms 毫秒；返回读到几个字节
+    fn fill(self: *Terminal, ms: ?u32) !usize {
+        const n = try os_read(self.left[self.held..], ms);
+        self.held += n;
+        return n;
+    }
+
+    fn drop(self: *Terminal, n: usize) void {
+        mem.copy_forwards(self.left[0 .. self.held - n], self.left[n..self.held]);
+        self.held -= n;
+    }
+
+    fn resized(self: *Terminal) ?Size {
+        const s = size() ?? return null;
+        if (s.columns == self.page.columns and s.rows == self.page.rows) return null;
+        self.page.resize(s);
+        self.say("\x1b[2J");
+        return s;
+    }
+
+    // 解出一件事；粘贴的收在 pasted 里，收完才给
+    fn take(self: *Terminal) ?Event {
+        while (self.held > 0) {
+            if (self.pasting) {
+                const got = self.left[0..self.held];
+                const end = got.index_of("\x1b[201~");
+                // 收尾的记号可能只到了一半：最后几个字节先留着
+                const n = end ?? (if (got.last_index_of("\x1b")) |i| (if (self.held - i < 6) i else self.held)
+                    else self.held);
+                self.pasted.append_slice(got[0..n]);
+                self.drop(if (end == null) n else n + 6);
+                if (end == null) return null;
+                self.pasting = false;
+                return Event{ .paste = self.pasted.items };
+            }
+            switch (decode(self.left[0..self.held])) {
+                .more => return null,
+                .skip => |n| self.drop(n),
+                .event => |x| { self.drop(x.used); return x.event; },
+                .paste => |n| { self.drop(n); self.pasting = true; self.pasted.clear(); },
+            }
+        }
+        return null;
+    }
+};
+
+test "带颜色的字：转义序列、关掉颜色、宽度" {
+    const a = testing.allocator();
+    const was = colors;
+    defer colors = was;
+    colors = true;
+    const x = fmt.alloc_print(a, $"[{paint("ab", .{ .fg = .red, .bold = true }):>4}]");
+    defer mem.free(a, x);
+    try #expect(x == "[\x1b[0;1;31m  ab\x1b[0m]");
+    const y = fmt.alloc_print(
+        a,
+        $"{paint("x", .{ .fg = .bright_blue, .bg = .{ .rgb = .{ 1, 2, 3 } } })}{paint("y", .{ .fg = .{ .index = 200 } })}"
+    );
+    defer mem.free(a, y);
+    try #expect(y == "\x1b[0;94;48;2;1;2;3mx\x1b[0m\x1b[0;38;5;200my\x1b[0m");
+    colors = false;
+    const z = fmt.alloc_print(a, $"[{paint("ab", .{ .fg = .red }):<4}]");
+    defer mem.free(a, z);
+    try #expect(z == "[ab  ]");
+}
+
+import std.core.testing;

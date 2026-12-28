@@ -365,6 +365,7 @@ pub const MakeType = struct {
 // 要生成特别的 IR 的内建
 pub const Intr = enum {
     attr_set, // #attr_set(.{ 属性的值, … })：编译期跑的代码里造一组库定义的属性，给编号（#StructField 的 .attrs、#Struct 的第二个参数用）
+    str_of, // 编译期跑的代码里 $"{n}" 的一个洞：整数、bool 换成文字
     str_concat, // 编译期跑的代码里（comptime { … }、类型函数）的 a ++ b：两边是解释器里的字符串（检查时还不是常量，比如属性里的值），解释器拼
     checked_add, checked_sub, checked_mul,
     mul_fix, div_fix, mul_fix_sat, // #Fixed 的 * / *|（llvm.smul.fix / sdiv.fix / smul.fix.sat，无符号的 u…）：实参是 raw、raw、小数的位数（常量）
