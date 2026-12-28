@@ -169,6 +169,8 @@ fn apply_fixes(al: mem.Allocator, got: *Fixes, check: bool, done: *RawList(Fixed
                 const last = keep.items[^1];
                 if (last.begin == e.begin and last.end == e.end and last.text == e.text) continue; // 同样的
                 if (e.begin < last.end) continue; // 和前一处重叠
+                // 挨着前一处的末尾插的（外面整句换成 m.put(…)，里头的 len 后面补 ()）：换掉的那段里已经没有它了，下一遍再说
+                if (e.begin == e.end and e.begin == last.end and last.begin != last.end) continue;
             }
             keep.push(if (e.text.len == 0) whole_line(f.text, e) else e);
         }
@@ -2530,4 +2532,21 @@ test "basalt fix：照 Zig、Rust、C、Go 写的十二个程序，一次调用�
         if (got != x[2].replace(al, "\r\n", "\n")) io.eprintln($"foreign/{x[0]}.txt:\n{got}");
         try #expect(got == x[2].replace(al, "\r\n", "\n"));
     }
+}
+
+test "basalt fix：两条改法挨着的（外面整句换成 put、里头 len 后面补括号）不套在一起" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.core.collections.{HashMap, List};
+        \\import std.core.mem;
+        \\
+        \\pub fn count(a: mem.Allocator, needs: *List(u32), left: *HashMap(u32, usize)) void {
+        \\    left[1] = needs.len;
+        \\}
+        \\
+    ;
+    const got = try run_fix(a, arena.allocator(), before, true);
+    try #expect(got.contains("    left.put(a, 1, needs.len());\n"));
 }

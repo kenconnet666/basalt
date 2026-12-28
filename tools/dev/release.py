@@ -111,12 +111,12 @@ def land_next():
             say(f"{name}: {NEXT} {'merged' if code == 0 else 'NOT merged: ' + out.strip()[-200:]}")
 
 
-def snapshot(name):
+def snapshot(name, where="neighbors"):
     """旁边一个仓库提交好的那一版，拷到 basalt-out/neighbors/<名字>：发版的时候那边可以接着改。它按相对路径依赖 ../basalt，
     那里是一个指着这个工作树的联接——连同新的标准库、编译器的源码一起验，不是装着的上一版"""
     import io
     import tarfile
-    place, at = ROOT.parent / name, ROOT / "basalt-out" / "neighbors"
+    place, at = ROOT.parent / name, ROOT / "basalt-out" / where
     at.mkdir(parents=True, exist_ok=True)
     if not (at / "basalt").exists():
         subprocess.run(["cmd", "/c", "mklink", "/J", str(at / "basalt"), str(ROOT)], check=True, capture_output=True)
@@ -149,6 +149,13 @@ def neighbors():
     return (1 if out else 0), out
 
 
+def neighbors_run():
+    """界面库的测试用新编译器编出来跑：光查一遍看不出生成的代码坏了（r539：向量的溢出检查出了不合法的 IR，装好以后才发现）"""
+    if not (ROOT.parent / "basalt-ui").is_dir():
+        return 0, ""
+    return run([FAST, "test", "dom", "kit", "view", "paint", "layout"], home=ROOT, cwd=snapshot("basalt-ui", "neighbors-run"))
+
+
 def wasi():
     if not WASI.is_dir():
         return 0, "skipped: no wasi sysroot here"
@@ -175,6 +182,7 @@ GROUPS = {
     "cases-run": ([], basalt("test-cases", "run")),
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
     "neighbors": (FRONT + STD, neighbors),
+    "neighbors-run": (FRONT + BACK + STD, neighbors_run),
     "test-front": ([], basalt("test", "selfhost/front")),
     "test-ide": (FRONT + ["selfhost/ide", "std/lsp", "docs/syntax.md"], basalt("test", "selfhost/ide")),
     "test-core": (STD + BACK, basalt("test", "std/core")),

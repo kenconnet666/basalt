@@ -315,6 +315,7 @@ fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *ll
 fn too_big(
     e: *Emitter, how: u8, a: *llvm.Value, c: *llvm.Value, from: *Type, to: *Type, plain: []const u8, s: Span
 ) void {
+    if (e.api.get_type_kind(e.api.type_of(a)) == .vector) return e.panic(plain, s); // 向量：哪一格不知道（给的类型可能是一格的）
     const f = types.int_repr(from) ?? return e.panic(plain, s);
     const t = types.int_repr(to) ?? return e.panic(plain, s);
     const fi = f.data.int;

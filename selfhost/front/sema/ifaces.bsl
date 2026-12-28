@@ -294,6 +294,14 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     const it = it_t.data.interface_;
     const i = it.method_index(f.name);
     if (i == null) {
+        if (it.display == "Allocator" and f.name in .{ "print", "printf", "sprintf", "format", "alloc_print" }) {
+            const own = b.x.c.span_text(b.at(f.base.span));
+            rep(
+                b, "S012", f.name_span,
+                $"an Allocator only gives memory: text made in it is 'fmt.alloc_print({own}, $\"…{{x}}…\")' (import std.core.fmt)"
+            );
+            return error_expr(b, n.span);
+        }
         if (spelling.function_not_method(b.x.c, b.at(f.name_span), it_t, f.name)) |x| {
             rep(
                 b, "S012", f.name_span,

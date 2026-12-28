@@ -23,6 +23,8 @@ pub fn main() void {
     var l: List(u32) = .empty; // #error(S012): List(u32) has no 'empty': an empty one is '.init(a)'
     var h: HashMap(u32, u32) = .empty; // #error(S012): HashMap(u32, u32) has no 'empty': an empty one is '.{}'
     _ = .{ &l, &h };
+    const text = a.print("{}", 3); // #error(S012): an Allocator only gives memory: text made in it is 'fmt.alloc_print(a, $"…{x}…")' (import std.core.fmt)
+    _ = text;
     hours[0] = 1;
     days[0] = 1;
 }
