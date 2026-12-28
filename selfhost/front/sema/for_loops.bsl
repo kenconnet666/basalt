@@ -5,7 +5,7 @@ for 的检查和降级（syntax.md 第 11 节）：区间、切片 / 数组、�
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{RawList};
+import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
@@ -57,6 +57,8 @@ fn is_map(b: *Body, t: *Type) bool {
 
 // for v in m.values()、for k in m.keys()、for k, v in m.items()（别的语言的写法）：说这里怎么写、带改法，给照这样改好的一个 for，
 // 里面的接着查；不是是 null
+//
+// for k, v in m 见 pair_of_map
 fn over_map(b: *Body, f: *ast.For) ?*ast.For {
     if (f.operands.len != 1 or f.captures.len == 0) return null;
     const op = f.operands[0];
@@ -76,7 +78,7 @@ fn over_map(b: *Body, f: *ast.For) ?*ast.For {
     const m = b.x.c.span_text(b.at(view.base.span));
     rep(
         b, "S012", view.name_span,
-        $"a map is looped over as it is, each item holds both: 'for e in {m} {{ … e.key … e.value … }}'"
+        $"a map is looped over as it is: 'for k, v in {m} {{ … }}', or 'for e in {m} {{ … e.key … e.value … }}'"
     );
     const names: []const []const u8 = if (part.len != 0) &.{part} else &.{ "key", "value" };
     const first = f.captures[0].span;
@@ -85,7 +87,7 @@ fn over_map(b: *Body, f: *ast.For) ?*ast.For {
     const out = mem.create(b.al(), ast.For);
     out.* = f.*;
     out.operands = mem.dupe(b.al(), *ast.Node, &.{view.base});
-    if (both and f.captures.len == 1) {
+    if (both) {
         b.x.c.w.fix(fmt.alloc_print(b.al(), $"loop over '{m}'"), &.{rest});
         return out;
     }
@@ -106,19 +108,32 @@ fn over_map(b: *Body, f: *ast.For) ?*ast.For {
     return out;
 }
 
-// for k, v in m / for i, x in xs：一个序列、两个捕获时接在后面的半句。
-// m 是哈希表：一项里键和值都有；别的：下标从第二个序列来
+/// for k, v in m：一张表的一项里键和值都有，两个捕获就是它们俩（同 for .{ .key = k, .value = v } in m；自己定的 2026-12-28：
+/// 人人都这么写，原来报错、再说怎么拐弯写）。*v 是指着表里那个值的指针，_ 是不要那一半
+fn pair_of_map(b: *Body, f: *ast.For) *ast.For {
+    if (f.captures.len != 2 or f.operands.len != 1) return f;
+    for c in f.captures { if (c.destructure) return f; }
+    const t = path_type(b, f.operands[0]) ?? glimpse_type(b, f.operands[0]) ?? return f;
+    if (is_err(t) or !is_map(b, if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t)) return f;
+    var fields = List(ast.PatField).init(b.al());
+    for *c, i in f.captures, [0..) {
+        if (c.name == "_") continue;
+        fields.push(.{ .name = if (i == 0) "key" else "value", .span = c.span, .sub = c });
+    }
+    const out = mem.create(b.al(), ast.For);
+    out.* = f.*;
+    const whole = f.captures[0].span.to(f.captures[1].span);
+    out.captures = mem.dupe(
+        b.al(), ast.Capture,
+        &.{if (fields.items.len == 0) f.captures[0]
+            else .{ .span = whole, .destructure = true, .fields = fields.items }}
+    );
+    return out;
+}
+
+// for i, x in xs：一个序列、两个捕获时接在后面的半句：下标从第二个序列来
 fn two_for_one(b: *Body, f: *ast.For) []const u8 {
     if (f.captures.len != 2 or f.operands.len != 1) return "";
-    if (path_type(b, f.operands[0])) |t| {
-        if (is_map(b, t)) {
-            const m = b.x.c.span_text(b.at(f.operands[0].span));
-            return fmt.alloc_print(
-                b.al(),
-                $": a map gives one item holding both: 'for {item_taken(b, f)} in {m}', or 'for e in {m} {{ … e.key … e.value … }}'"
-            );
-        }
-    }
     if (pairs(b, f.operands[0]))
         return fmt.alloc_print(
             b.al(),
@@ -143,22 +158,6 @@ fn pairs(b: *Body, n: *const ast.Node) bool {
     };
 }
 
-// for k, v in m 换成拆开一项：'.{ .key = k, .value = *v }'；写了 _ 的那半边不用列
-fn item_taken(b: *Body, f: *const ast.For) []const u8 {
-    const k = &f.captures[0];
-    const v = &f.captures[1];
-    if (k.name == "_") return fmt.alloc_print(b.al(), $".{{ {item_part(b, "value", v)} }}");
-    if (v.name == "_") return fmt.alloc_print(b.al(), $".{{ {item_part(b, "key", k)} }}");
-    return fmt.alloc_print(b.al(), $".{{ {item_part(b, "key", k)}, {item_part(b, "value", v)} }}");
-}
-
-// 其中的一格：.key、.key = k、.value = *v
-fn item_part(b: *Body, field: []const u8, c: *const ast.Capture) []const u8 {
-    if (c.by_ref) return fmt.alloc_print(b.al(), $".{field} = *{c.name}");
-    return if (c.name == field) fmt.alloc_print(b.al(), $".{field}")
-        else fmt.alloc_print(b.al(), $".{field} = {c.name}");
-}
-
 // 捕获和序列的个数对不上：报出来。一个序列、两个捕获（不是哈希表）的带一条猜的改法：补上数下标的那个序列——
 // 第一个捕获叫 i、idx、index 这类名字的（别的语言里下标在前）补在前面、是确定的，别的补在后面
 fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
@@ -176,14 +175,6 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
         b, "S010", n.span,
         $"for has {f.operands.len} sequence{if (f.operands.len == 1) "" else "s"} but {f.captures.len} captures{hint}"
     );
-    if (hint.starts_with(": a map")) { // for k, v in m：拆开一项就是
-        const k = &f.captures[0];
-        const v = &f.captures[1];
-        b.x.c.fix(
-            "take the item apart", b.at(.{ .begin = k.span.begin, .end = v.span.end }),
-            item_taken(b, f)
-        );
-    }
     if (hint.starts_with(": an item")) {
         const both = f.captures[0].span.to(f.captures[1].span);
         b.x.c.fix(
@@ -442,7 +433,7 @@ fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
 // 只有一个区间时下标就是区间的类型：for k in [lo..hi) → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
 pub fn for_loop(b: *Body, n: *ast.Node, written: *ast.For) ?*hir.Stmt {
     b.forget_assigned(n);
-    const f = over_map(b, written) ?? written;
+    const f = pair_of_map(b, over_map(b, written) ?? written);
     if (f.comptime_source) return specialized_for(b, n, f);
     for src in f.operands {
         if (known_when_compiling(b, src)) return specialized_for(b, n, f);

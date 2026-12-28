@@ -10,7 +10,7 @@ fn find(m: *const HashMap(u32, u32), k: u32) !u32 {
 
 fn first_big(m: HashMap(u32, u32)) u32 {
     if (m.count() == 0) return 0; // #error(S011): 'count' is a field (usize), not a method: read it without the '()'
-    for k, v in m { if (v > 9) return k; } // #error(S010): 'for .{ .key = k, .value = v } in m'
+    for k, v in m { if (v > 9) return k; }
     return std.math.max_int(u32); // #error(S001): 'num.max_of(T)'
 }
 

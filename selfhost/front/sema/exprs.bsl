@@ -1010,7 +1010,7 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
         return false;
     }
     if (types.is_string(t) and (op == .mul or op == .rem)) { // "ab" * 3、"%d items" % n：别的语言里重复、格式化文本的写法
-        const how = if (op == .mul) "to repeat text write 's.repeat(a, n)' (it allocates); to print a line of dashes give a width and what fills it: $\"{\"\":-<40}\""
+        const how = if (op == .mul) "to repeat text write 's.repeat(a, n)' (it allocates); printing it n times needs no memory, $\"{fmt.repeated(s, n)}\", and a line of dashes is $\"{\"\":-<40}\""
             else "values go into text inside a $\"…\" string: $\"{n} items\"";
         rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}: {how}");
         if (op == .mul)
@@ -1034,6 +1034,7 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
     const unwrap = switch (t.data) { // 里面是数：差的是先把它取出来
         .optional => " (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')",
         .error_union => " (it may be an error: handle it with 'try', 'catch' or '.!')",
+        .array, .slice => ": an array is worked on element by element, 'for *x, y in &a, b { x.* += y; }' (numbers that add as one are a '#Vector(4, f32)')",
         else => "",
     };
     const flags = if (t.data == .enum_ and name in .{ "|", "&", "^", "~" })
@@ -1811,7 +1812,7 @@ fn not_a_union(b: *Body, n: *ast.Node, t: *Type, item: *ast.Node) void {
     if (t.data == .error_union) {
         rep(
             b, "S002", n.span,
-            $"a {tname(b, t)} holds a value or an error: take it apart with 'if (x) |v| {{ … }} else |err| {{ … }}' (then 'err == error.name')"
+            $"a {tname(b, t)} holds a value or an error: take it apart with 'if (x) |v| {{ … }} else |err| {{ … }}' (one error is asked with 'x is error.name')"
         );
         return;
     }
@@ -1868,6 +1869,7 @@ fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hi
         const tag = mk_at(b, value.ty.data.union_.tag.!, value.span, .{ .tag_of = value });
         return mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op, .lhs = tag, .rhs = v } });
     }
+    if (value.ty.data == .error_union and item.data == .error_lit) return holds_error(b, n, value, item, op);
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
         if (is_err(value.ty)) return error_expr(b, n.span);
         if (value.ty.data == .union_) rep(b, "S002", n.span, $"write the variant as .name: {tname(b, value.ty)}")
@@ -1880,6 +1882,23 @@ fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hi
     const tag = mk_at(b, tag_t, value.span, .{ .tag_of = value });
     const v = mk(b, tag_t, item.span, .{ .int = i as i512 });
     return mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op, .lhs = tag, .rhs = v } });
+}
+
+// parse(s) is error.no_time：出了错、而且就是这个错误（自己定的 2026-12-28；别的错误、没出错都是 false）。只算一次
+fn holds_error(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hir.CmpOp) *hir.Expr {
+    const pre = new_block(b, n.span);
+    const r = hoist(b, value, pre, "__result");
+    const code = mk_at(b, b.tt().any_error(), value.span, .{ .err_code = r });
+    const want = expr(b, item, b.tt().any_error());
+    if (is_err(want.ty)) return error_expr(b, n.span);
+    const same = mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op = .eq, .lhs = code, .rhs = want } });
+    const yes = mk(b, b.tt().bool_t, n.span, .{ .logical = .{
+        .is_and = true,
+        .lhs = failure_test(b, r),
+        .rhs = same
+    } });
+    const out = if (op == .eq) yes else mk(b, b.tt().bool_t, n.span, .{ .unary = .{ .op = .not, .operand = yes } });
+    return if (pre.stmts.items.len == 0) out else with_pre(b, pre, out, n.span);
 }
 
 fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {

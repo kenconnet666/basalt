@@ -2081,7 +2081,7 @@ test "basalt fix：照 Zig 写的一整个程序——const Self、a.create / a.
         \\        }
         \\
         \\        fn show(self: *Self, w: $T) !void {
-        \\            for .{ .key = k, .value = v } in self.map { try w.print($"{k}={v}\\n"); }
+        \\            for k, v in self.map { try w.print($"{k}={v}\\n"); }
         \\        }
         \\    };
         \\}
@@ -2459,7 +2459,7 @@ test "basalt fix：照 Zig、Rust、Python 的习惯写的一个程序，一次�
         \\    counts.put(a, "end", 5);
         \\    var all = List(Entry).init(a);
         \\    defer all.deinit();
-        \\    for .{ .key = k, .value = v } in counts { all.push(.{ .word = k, .n = v }); }
+        \\    for k, v in counts { all.push(.{ .word = k, .n = v }); }
         \\    var total: usize = 0;
         \\    for .{ .value = n } in counts { total += n; }
         \\    all.items.sort_by(|x, y| => x.n > y.n);

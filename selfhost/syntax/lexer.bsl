@@ -998,6 +998,19 @@ const Lexer = struct {
                 const start = self.pos;
                 var bol = start;
                 while (bol > 0 and self.s[bol - 1] != '\n') bol -= 1;
+                if (run_on_block(self.s, start)) |end| { // //* 说明 … *//：开头、收尾那一行带着字
+                    const text = self.s[start + 3 .. end - 3].trim();
+                    self.error_fix(
+                        "L011", start, start + 3,
+                        "a block comment opens with '//*' and closes with '*//', each alone on its line",
+                        .{
+                            .title = "put them on their own lines", .begin = start, .end,
+                            .text = fmt.alloc_print(self.a, $"//*\n{text}\n*//")
+                        }
+                    );
+                    self.pos = end;
+                    continue;
+                }
                 if (block_mark(self.s, bol) == .open) {
                     const end = block_comment_end(self.s, bol);
                     if (end == null)
@@ -1365,6 +1378,19 @@ pub fn block_mark(text: []const u8, line_begin: u32) BlockMark {
     while (e > b and (text[e - 1] == ' ' or text[e - 1] == '\t' or text[e - 1] == '\r')) e -= 1;
     const t = text[b..e];
     return if (t == "//*") .open else if (t == "*//") .close else .none;
+}
+
+// at 是 //*、后面跟着字，下一行又不是注释，再往后有 *//：是想写一段块注释、没让两头各占一行。给 *// 后面的位置；不是的给 null
+fn run_on_block(s: []const u8, at: u32) ?u32 {
+    if (!s[at..].starts_with("//* ")) return null;
+    const first = s.line_end(at);
+    if (first >= s.len or s[at..first].contains("*//")) return null; // 一行里就收了的是普通的行注释
+    const next = s[first + 1 .. s.line_end(first + 1)].trim();
+    if (next.len == 0 or next.starts_with("//")) return null;
+    const rest = s[first..];
+    const end = rest.index_of("*//") ?? return null;
+    if (rest.index_of("//*")) |open| { if (open < end) return null; }
+    return (first + end + 3) as u32;
 }
 
 // 开头那一行从 open_line 起：配对的 *// 那一行里 *// 后面的位置；没关上是 null

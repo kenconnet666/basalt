@@ -15,8 +15,8 @@ fn step() !i32 { return 1; }
 fn count(xs: []const []const u8) usize { return xs.len; }
 
 fn tables(m: *HashMap(u32, List(u8))) void {
-    for _, *list in m { list.deinit(); } // #error(S010): a map gives one item holding both: 'for .{ .value = *list } in m'
-    for id, _ in m { io.println($"{id}"); } // #error(S010): 'for .{ .key = id } in m'
+    for _, *list in m { list.deinit(); }
+    for id, _ in m { io.println($"{id}"); }
 }
 
 fn text(t: Token) ![]const u8 {

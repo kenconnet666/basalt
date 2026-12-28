@@ -15,7 +15,7 @@ pub fn main() void {
     io.println("worker " ++ id ++ " done"); // #error(S002): '++' joins strings and arrays known when compiling, found []const u8 and u32: values go inside the text, '$"worker {id} done"' (to keep the result, 'fmt.alloc_print(a, $"…")')
     io.println("n = " + id + " of " + name); // #error(S002): '+' needs numbers, found []const u8: values go inside the text, '$"n = {id} of {name}"'
     io.println(id + " items"); // #error(S002): '+' needs numbers, found []const u8: values go inside the text, '$"{id} items"'
-    io.println("-" * 24); // #error(S002): '*' needs numbers, found []const u8: to repeat text write 's.repeat(a, n)' (it allocates); to print a line of dashes give a width and what fills it: $"{"":-<40}"
+    io.println("-" * 24); // #error(S002): '*' needs numbers, found []const u8: to repeat text write 's.repeat(a, n)' (it allocates); printing it n times needs no memory, $"{fmt.repeated(s, n)}", and a line of dashes is $"{"":-<40}"
     io.println(name[1..-1]); // #error(S007): an index can't be negative: counting from the end is '^1'
     const .{ key, value } = name.split_once("=") ?? return; // #error(S002): '.{ a, b }' destructures a tuple or an array, found Pair: name the fields, '.{ .head = key, .tail = value }'
     if (name.is_empty() or key.len == 0 or value.len == 0) return; // #error(S012): []const u8 has no method 'is_empty': write 'xs.len == 0'

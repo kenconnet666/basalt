@@ -73,7 +73,8 @@ fn is_on_values(x: ?u32, h: Hue, p: i32) !void {
     if (h is .red) return; // #error(S002): 'is' needs a union, found Hue (compare with '==')
     const r = parsed(0);
     if (r is error) return; // #error(S002): a !u32 holds a value or an error: take it apart
-    if (r is error.zero) return; // #error(S002): a !u32 holds a value or an error: take it apart with 'if (x) |v| { … } else |err| { … }' (then 'err == error.name')
+    if (r is error.zero) return;
+    if (r is error.zero2) return;
     if (r) |_| {} else |err| {
         if (err is error.zero) return; // #error(S002): 'is' needs a union, found anyerror (compare with '==')
     }

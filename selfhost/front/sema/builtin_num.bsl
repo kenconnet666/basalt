@@ -75,7 +75,9 @@ pub fn on_arith(site: *const Site) *hir.Expr {
     const et = if (floats) types.scalar_of(a.ty) else a.ty; // #checked_* 给 ?T，只接标量
     if (!et.is_int() and !(floats and et.is_float())) {
         const what = if (floats) "numbers" else "integers";
-        rep(b, "S002", s, $"'#{name}' takes {what}, found {tname(b, a.ty)}");
+        const more = if (a.ty.data == .optional) " (it may be null: give a default with '??', '(x ?? 0)')"
+            else if (a.ty.data == .error_union) " (it may be an error: put 'try' in front, or 'catch' a value)" else "";
+        rep(b, "S002", s, $"'#{name}' takes {what}, found {tname(b, a.ty)}{more}");
         return error_expr(b, s);
     }
     if (floats) return intrinsic(b, a.ty, s, if (name == "min") .min else .max, &.{ a, c });

@@ -22,7 +22,7 @@ pub fn main() !void {
     try files(heap.gpa(), ".");
     const f: Compare = by_size;
     _ = f;
-    io.println("=" * 20); // #error(S002): to print a line of dashes give a width and what fills it
+    io.println("=" * 20); // #error(S002): printing it n times needs no memory
 }
 
 const Kind = enum { player, goblin };

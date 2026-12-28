@@ -725,6 +725,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   `inf` / `infinity` / `nan` 不分大小写（同 Rust；PostgreSQL 写出来是 `Infinity` / `NaN`）。
   超过 19 位有效数字且截断区间两端落在不同候选时，用同一套 32 位格子的整数运算精确展开相邻值的中点，与原文逐位比较。栈空间有固定上界，输入再长也不用复制。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；整数解析溢出返回 `error.overflow`，浮点溢出为带符号的无穷，下溢按就近取偶舍入到次正规数或带符号的零。
+  打印时现写、不要内存的几样（`fmt/shown.bsl`，2026-12-28）：`{fmt.bytes(n)}` 是 `3.2 MiB`（1024 进一），`{fmt.grouped(n)}` 是 `1,234,567`，`{fmt.repeated("#", n)}` 写 n 遍；宽度、对齐照常。
 - **回收站**（`io.fs.trash_path(a, path)`，2026-12-24 自己定的；界面库的 IDE 删文件要的）：移进系统的回收站、之后能找回来。Windows 走 shell32 的
   `SHFileOperationW`（用到时才载 shell32，经 `sys.Library`：链进来的话每个程序启动都要载它）；Linux 照 freedesktop 的回收站规范
   （`$XDG_DATA_HOME/Trash/files`，`info` 里先记从哪来、几时删的，同名的加序号）；macOS 挪进 `~/.Trash`。path 要绝对路径；

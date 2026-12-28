@@ -23,7 +23,7 @@ fn first_of(line: []const u8) ?[]const u8 {
 fn totals(a: mem.Allocator) void {
     var m = HashMap(u32, f64).init(a); // #error(S012): HashMap(u32, f64) has no function 'init': every field has a default, so start from 'HashMap(u32, f64){}' (or '.{}' where the type is known)
     m[3] += 1.5; // #error(S002): can't index HashMap(u32, f64): look a key up with '.get(key)', change one in place with '.get_or_put(a, key, 0).* += …' (it starts at 0 when there's none) (it has no 'operator[]')
-    for k, v in m { io.println($"{k} {v}"); } // #error(S010): for has 1 sequence but 2 captures: a map gives one item holding both: 'for .{ .key = k, .value = v } in m', or 'for e in m { … e.key … e.value … }'
+    for k, v in m { io.println($"{k} {v}"); }
 }
 
 fn visits(a: mem.Allocator) usize {

@@ -13,3 +13,9 @@ fn report(counts: *const HashMap([]const u8, i32), line: []const u8) void {
     if (!line) io.println("empty"); // #error(S002): whether it has anything in it is 'xs.len != 0'
     io.println($"{grade(n)}"); // #error(S002): it may be an error, so put 'try' in front
 }
+
+//* 两头各占一行的才是块注释；一行里收了的这种是普通注释 *//
+fn sums(a: *[3]i32, b: [3]i32, most: ?i32) i32 {
+    a.* += b; // #error(S002): an array is worked on element by element, 'for *x, y in &a, b { x.* += y; }'
+    return #max(most, 1); // #error(S002): it may be null: give a default with '??'
+}
