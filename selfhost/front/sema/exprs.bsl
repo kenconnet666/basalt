@@ -937,6 +937,17 @@ fn cmp_op(k: Tok) ?hir.CmpOp {
 
 const op_names = [_][]const u8{ "+", "-", "*", "/", "%", "+%", "-%", "*%", "&", "|", "^", "<<", ">>" };
 
+// "=" * 20（Python 打一条横线）→ $"{"":=<20}"：一个字符、次数写死的才写得出来
+fn rule_line(b: *Body, span: ast.Span) ?[]const u8 {
+    const text = b.x.c.span_text(b.at(span));
+    const star = text.index_of("*") ?? return null;
+    const left = text[0..star].trim();
+    const times = text[star + 1 ..].trim();
+    if (left.len != 3 or left[0] != '"' or left[2] != '"' or times.len == 0 or left[1] in "{}\\") return null;
+    for c in times { if (!ascii.is_digit(c)) return null; }
+    return fmt.alloc_print(b.al(), $"$\"{{\"\":{left[1..2]}<{times}}}\"");
+}
+
 pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
     if (is_err(t)) return false;
     const is_int = t.is_int() or t.data == .untyped_int;
@@ -958,6 +969,8 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
         const how = if (op == .mul) "to repeat text write 's.repeat(a, n)' (it allocates); to print a line of dashes give a width and what fills it: $\"{\"\":-<40}\""
             else "values go into text inside a $\"…\" string: $\"{n} items\"";
         rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}: {how}");
+        if (op == .mul)
+            if (rule_line(b, span)) |new| b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(span), new);
         return false;
     }
     if (is_float and op == .rem) {

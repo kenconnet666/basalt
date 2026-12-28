@@ -1230,6 +1230,7 @@ pub const Parser = struct {
         f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .attrs = at };
         var variadic = false;
         f.params = self.params(&variadic);
+        self.no_callconv();
         if (variadic and is_extern) {
             f.is_variadic = true; // 变参只用来调 C（printf）
         } else if (variadic) {
@@ -1845,6 +1846,18 @@ pub const Parser = struct {
     }
 
     // Fn(A, B) R / fn (A, B) R
+    // fn cmp(…) callconv(.C) c_int（Zig 的）：这里 extern、export、*fn 本来就照 C 的约定调，说一句、跳过去
+    fn no_callconv(self: *Parser) void {
+        if (!self.is_ident("callconv") or self.peek(1) != .l_paren) return;
+        const from = self.pos;
+        self.go(closes_at(self, self.pos + 1) + 1);
+        self.remark(
+            self.since(from),
+            "leave the calling convention out: what C calls or is called from C ('extern fn', 'export fn', a '*fn') already follows C's",
+            .{ .title = "remove 'callconv(…)'", .begin = self.t[from].begin, .end = self.cur_span().begin, .text = "" }
+        );
+    }
+
     fn fn_type(self: *Parser, closure: bool) *Node {
         const start = self.pos;
         const bars = self.in_bars;
@@ -1859,6 +1872,7 @@ pub const Parser = struct {
         _ = self.expect(.r_paren);
         self.in_bars = bars;
         const ptypes = ps.to_owned_slice();
+        self.no_callconv();
         if (self.cur() == .minus and self.peek(1) == .gt and self.glued(self.pos)) { // Fn(i32) -> i32
             const arrow = self.pos;
             _ = self.advance();
@@ -2824,10 +2838,23 @@ pub const Parser = struct {
         return self.for_body(start, label, caps.to_owned_slice(), operands.to_owned_slice(), comptime_source);
     }
 
+    // "total {f("x")}"：没写 $，里头的引号把文本截断了，后面贴着一串不相干的
+    fn unmarked_text(self: *Parser, start: usize, raw: []const u8) void {
+        const open = raw.last_index_of("{") ?? return;
+        if (raw[open..].contains("}") or self.cur() != .identifier or !self.glued(self.pos - 1)) return;
+        const at = self.t[start].begin;
+        self.error_with(
+            self.span_of(start), "text with values in it starts with a '$': '$\"{name(\"x\")}\"'",
+            .{ .title = "put a '$' in front", .begin = at, .end = at, .text = "$" }
+        );
+    }
+
     // for x in xs f(x);（C、Zig 里一句的循环体不用花括号）：照一句的块接着解析，改法是加上花括号。后面不像一句话的是 null
     fn bare_body(self: *Parser) ?*Node {
-        if (self.silenced or self.cur() in .{ .eof, .semicolon, .r_brace, .r_paren, .fat_arrow, .colon }) return null;
         const from = self.pos;
+        const python = self.cur() == .colon and !self.t[#min(from + 1, self.t.len - 1)].newline_before; // for x in xs: f(x)
+        if (python) _ = self.advance();
+        if (self.silenced or self.cur() in .{ .eof, .semicolon, .r_brace, .r_paren, .fat_arrow, .colon }) return null;
         const before = self.diags.list.items.len;
         const one = self.stmt() ?? return null;
         if (self.silenced or self.diags.list.items.len != before) return null; // 这句自己有错：先说那个
@@ -2836,7 +2863,8 @@ pub const Parser = struct {
         self.remark(
             .{ .begin = at.begin, .end = self.t[from].end }, "the body of a 'for' is in braces: 'for x in xs { … }'",
             .{ .title = "put braces around it", .begin = at.begin, .end = at.end,
-                .text = fmt.alloc_print(self.a, $"{{ {text} }}") }
+                .text = if (python) fmt.alloc_print(self.a, $" {{ {text[1..].trim()} }}")
+                    else fmt.alloc_print(self.a, $"{{ {text} }}") }
         );
         const stmts = mem.dupe(self.a, *Node, &.{one});
         return self.make(at, .{ .block = .{ .stmts } });
@@ -3012,6 +3040,7 @@ pub const Parser = struct {
             .string_lit => {
                 _ = self.advance();
                 const raw = self.text(start);
+                self.unmarked_text(start, raw);
                 return self.make(s, .{ .string_lit = unescape(self.a, raw[1..^1], false) });
             },
             .ml_string_line => {

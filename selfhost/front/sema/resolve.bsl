@@ -278,6 +278,15 @@ fn near_file(m: *Checker, name: []const u8) ?[]const u8 {
     return near.found();
 }
 
+// 要的是某个类型上的方法：说在哪，写得出来的带改法——名字一样的是确定的，换了名字的（open_dir → read_dir）是猜的
+fn elsewhere(m: *Checker, at: Span, lead: []const u8, x: *const spelling.Placed) void {
+    m.err("S012", at, fmt.alloc_print(m.al(), $"{lead}: {x.how}"));
+    if (x.write.len == 0) return;
+    const whole = spelling.with_path(&m.w.mods[at.unit], at) ?? return;
+    const title = fmt.alloc_print(m.al(), $"write '{x.write}'");
+    if (x.same) m.fix(title, whole, x.write) else m.guess(title, whole, x.write);
+}
+
 // 别的模块要 m 的 name，没有：说它在哪、这里叫什么，拿得准的给改法。
 // 从最准的说起：专门登记过的、文件夹里真有的，再到内建和别处同名的，最后才是长得像的
 fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
@@ -304,7 +313,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         if (x.path.len != 0 and whole_path) m.fix(fmt.alloc_print(a, $"import '{x.path}'"), at, x.path);
         return;
     }
-    if (spelling.method_of_export(m, name, true)) |how| return say(how); // fs.mkdir：Io 的 make_dir
+    if (spelling.method_of_export(m, name, true)) |x| return elsewhere(m, at, lead, &x); // fs.mkdir：Io 的 make_dir
     if (spelling.limit_elsewhere(name, .module)) |how| return say(how); // math.maxInt(u8)
     if (spelling.go_limit(a, name)) |own| {
         say(fmt.alloc_print(a, $"it's '{own}' (import std.core.num)"));
@@ -318,12 +327,13 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         return change(own);
     };
     // math.max(a, b)、math.sqrt(x)、math.Sqrt(x)：别的语言里在库里、这里是内建；一模一样的（math.atan2）比模块里长得像的（atanh）准
-    if (builtin_loosely(name)) |x| if (like.len == 0 or ascii.is_upper(name[0]) or x.name == name) {
-        say(fmt.alloc_print(a, $"it's the builtin '#{x.name}(…)'"));
-        const whole = spelling.with_module(m, at, name) ?? return;
-        const write = fmt.alloc_print(a, $"#{x.name}");
-        return m.fix(fmt.alloc_print(a, $"write '{write}'"), whole, write);
-    };
+    if (builtin_loosely(name)) |x|
+        if (like.len == 0 or ascii.is_upper(name[0]) or x.name == name and spelling.exported_as(m, name) == null) {
+            say(fmt.alloc_print(a, $"it's the builtin '#{x.name}(…)'"));
+            const whole = spelling.with_module(m, at, name) ?? return;
+            const write = fmt.alloc_print(a, $"#{x.name}");
+            return m.fix(fmt.alloc_print(a, $"write '{write}'"), whole, write);
+        };
     if (beside(m, name)) |other| {
         const path = m.w.mods[other].src().prefix;
         const c = &m.w.mods[at.unit]; // 写它的那个文件
@@ -336,7 +346,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         };
         return say(fmt.alloc_print(a, $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'"));
     }
-    if (spelling.method_of_export(m, name, false)) |how| return say(how); // time.parse：DateTime.parse
+    if (spelling.method_of_export(m, name, false)) |x| return elsewhere(m, at, lead, &x); // time.parse：DateTime.parse
     if (like.len == 0) {
         if (prefix.starts_with("std")) if (spelling.type_from_std(name)) |other| { // import std.core.collections.{HashSet}
             say(other.how);

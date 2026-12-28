@@ -59,6 +59,14 @@ pub fn type_suffix(after: []const u8) ?[]const u8 {
     return null;
 }
 
+// 100ms、2s：这个单位的时长是哪个函数造的；不是是 null
+fn duration(tail: []const u8) ?[]const u8 {
+    return switch (tail) {
+        "ns" => "from_ns", "ms" => "from_ms", "s", "sec", "secs" => "from_secs",
+        else => null
+    };
+}
+
 const number_suffixes = [_][]const u8{ "f", "F", "l", "L", "u", "U", "ul", "UL", "ll", "LL", "d", "D" };
 
 // ${ok ? 'yes' : 'no'}：冒号在 $"…" 里是格式，照这里的写法写成 if
@@ -681,6 +689,13 @@ const Lexer = struct {
                 );
                 self.emit(if (ty[0] == 'f' or is_float) .float_lit else .int_lit, start, bad); // 数是对的，后面照常分析
                 return;
+            } else if (duration(tail)) |own| { // 100ms、2s、5min（C++、Kotlin 的时长）
+                const text = fmt.alloc_print(self.a, $".{own}({s[start..bad]})");
+                self.error_fix(
+                    "L003", start, self.pos,
+                    "a number has no unit after it: a length of time is made with '.from_ms(100)', '.from_secs(2)' (a 'time.Duration')",
+                    .{ .title = fmt.alloc_print(self.a, $"write '{text}'"), .begin = start, .end = self.pos, .text }
+                );
             } else {
                 self.error_text(
                     "L003", bad, self.pos,

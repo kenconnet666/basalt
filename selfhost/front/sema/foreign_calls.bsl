@@ -101,6 +101,15 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         );
         const own = if (c.args[0].data == .istring) "print" else "append_slice";
         b.x.c.fix(fmt.alloc_print(b.al(), $"change to '{own}'"), b.at(f.name_span), own);
+    } else if (t.data == .enum_ and c.args.len == 0 and f.name in .{
+        "to_string", "toString", "to_str", "as_str", "name", "to_text", "label", "ToString"
+    }) { // kind.to_string()
+        const new = fmt.alloc_print(b.al(), $"#tag_name({n_text(b, f.base.span)})");
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method '{f.name}': its name is '{new}'; inside a $\"…\" string the member itself prints its name"
+        );
+        fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
     } else if (from_zig.random_call(b, n, t, f, c.args)) {
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
@@ -220,6 +229,43 @@ pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: []const *ast.Node, c
         );
         return true;
     }
+    if (args.len == 1 and args[0].data is .lambda l and f.name in .{
+        "remove_if", "removeIf", "erase_if", "delete_if", "remove_where", "removeAll", "remove_all", "reject"
+    }) if (l.body) |body| { // 留下的正好反过来
+        const text = n_text(b, args[0].span);
+        const cut = (body.span.begin - args[0].span.begin) as usize;
+        const test = text[cut..];
+        const bare = test.strip_prefix("!") ?? "";
+        const keep = if (bare.len == 0
+            or bare.contains(" and ")
+            or bare.contains(" or ")) fmt.alloc_print(b.al(), $"!({test})")
+            else bare;
+        const new = fmt.alloc_print(b.al(), $"retain({text[0..cut]}{keep})");
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, t)} has no method '{f.name}': 'retain' keeps the ones that fit, so the test turns round: '{new}'"
+        );
+        if (body.data != .block and !new.contains("\n"))
+            fix(
+                b,
+                fmt.alloc_print(b.al(), $"write '{new}'"),
+                .{ .begin = f.name_span.begin, .end = args[0].span.end + 1 },
+                new
+            );
+        return true;
+    };
+    if (args.len == 1
+            and f.name in .{ "extend", "extend_from_slice", "add_all", "addAll", "push_all", "append_all", "AddRange" }
+            and method_of(b.x.c.w, t, "append_slice") != null) {
+        const text = n_text(b, args[0].span);
+        const new = fmt.alloc_print(b.al(), $"append_slice({if (args[0].data == .anon_init) "&" else ""}{text})");
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, t)} has no method '{f.name}': several go on the end with '{if (new.len < 60) new else "append_slice(xs)"}'"
+        );
+        fix(b, "write 'append_slice'", .{ .begin = f.name_span.begin, .end = args[0].span.end }, new[0 .. new.len - 1]);
+        return true;
+    }
     if (chains and !chain) return false;
     if (args.len == 0 and types.is_string(items) and f.name in .{
         "toString", "to_string", "str", "string", "as_str", "as_slice", "asSlice", "c_str", "ToString"
@@ -252,6 +298,18 @@ pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: []const *ast.Node, c
         b, "S012", f.name_span,
         $"{tname(b, t)} has no method '{f.name}': its elements are in '.items' (a slice 'xs'), where {h}"
     );
+    if (args.len == 0) for .{ start, at } in [_].{ []const u8, []const u8 }{ // list.first() → list.items[0]
+        .{ "the first one is", "[0]" }, .{ "the last one is", "[^1]" }
+    } {
+        const new = fmt.alloc_print(b.al(), $"items{at}");
+        if (h.starts_with(start))
+            fix(
+                b,
+                fmt.alloc_print(b.al(), $"write '.{new}'"),
+                .{ .begin = f.name_span.begin, .end = f.name_span.end + 2 },
+                new
+            );
+    };
     return true;
 }
 

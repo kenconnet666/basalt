@@ -237,7 +237,12 @@ pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Ex
     } else if (name == "operator<" or name == "operator>" or name == "operator<=" or name == "operator>=") {
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.order)' or write 'operator<'");
     } else {
-        rep(b, "S012", at, $"{display} has no '{name}'");
+        // 自己的类型照什么样子写；别的包里的写不进去
+        const how = if (other) |o| (if (is_err(o.ty) or t.named().!.unit != b.x.c.unit) "" else fmt.alloc_print(
+            b.al(),
+            $": write it inside, 'fn {name}(a: {display}, b: {if (o.ty.data == .untyped_int) "i32" else if (o.ty.data == .untyped_float) "f32" else tname(b, o.ty)}) {display} {{ … }}'"
+        )) else "";
+        rep(b, "S012", at, $"{display} has no '{name}'{how}");
     }
     return error_expr(b, at);
 }

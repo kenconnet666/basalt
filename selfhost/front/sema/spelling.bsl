@@ -516,7 +516,7 @@ pub fn of_export(m: *Checker, name: []const u8, types_only: bool) []const u8 {
 }
 
 // 模块导出的里面登记了“别处叫 name”的那一个（@also_called）
-fn exported_as(m: *Checker, name: []const u8) ?[]const u8 {
+pub fn exported_as(m: *Checker, name: []const u8) ?[]const u8 {
     var from: RawList(u32) = .{};
     defer from.deinit(m.w.a);
     resolve.exporting(m.w, m.unit, &from);
@@ -528,10 +528,13 @@ fn exported_as(m: *Checker, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 名字在别处：怎么说，整个路径换成什么（空的是写不出来），same 是名字没变
+pub const Placed = struct { how: []const u8, write: []const u8 = "", same: bool = false };
+
 /// 模块 m 没有 name，它导出的某个类型有这个方法（fs.mkdir 对 Io 的 make_dir，按登记的叫法认；time.parse 对 DateTime.parse）：
 /// 说在谁身上、怎么调；没有是 null。只看声明的写法，不解析。sure：只要有把握的——登记过这个叫法的、那个类型的值现成拿得到的；
 /// 碰巧同名的（math.sqrt 对 Complex.sqrt）让内建先说
-pub fn method_of_export(m: *Checker, name: []const u8, sure: bool) ?[]const u8 {
+pub fn method_of_export(m: *Checker, name: []const u8, sure: bool) ?Placed {
     if (name in .{ "init", "deinit", "format", "hash" } or exported_as(m, name) != null)
         return null; // 哪个类型都有的说不出是谁；有登记着这个叫法的函数：说那个
     var from: RawList(u32) = .{};
@@ -539,20 +542,42 @@ pub fn method_of_export(m: *Checker, name: []const u8, sure: bool) ?[]const u8 {
     resolve.exporting(m.w, m.unit, &from);
     const prefix = m.src().prefix;
     const mod = if (prefix.last_index_of(".")) |k| prefix[k + 1 ..] else prefix;
-    for on_type in [_]bool{ false, true } { for i in from.items { // 对着一个值调的在前
-        for *s in m.w.mods[i].symbols.items { // 照声明的先后，不走名字表：几个都合适时每次给同一个
-            if (!s.is_pub) continue;
-            const decl = declared(m.w, s).decl ?? continue;
-            const d = method_named(decl, name, on_type) ?? continue;
-            const maker = if (on_type) null else made_by(m.w, from.items, s.name);
-            if (sure and maker == null and d.name == name) continue;
-            if (on_type) return fmt.alloc_print(m.al(), $"it's a function of {s.name}: '{mod}.{s.name}.{d.name}(…)'");
-            return if (maker) |f|
-                fmt.alloc_print(m.al(), $"it's a method of {s.name}: '{mod}.{f}().{d.name}(…)'")
-                else fmt.alloc_print(m.al(), $"it's a method of {s.name}, called on one: 'x.{d.name}(…)'");
+    // 随手拿得到的东西上的方法（io.blocking().stat(…)）最前，对着一个值调的其次，类型上的函数最后
+    for pass in [0..3) {
+        for i in from.items {
+            for *s in m.w.mods[i].symbols.items { // 照声明的先后，不走名字表：几个都合适时每次给同一个
+                if (!s.is_pub) continue;
+                const decl = declared(m.w, s).decl ?? continue;
+                const d = method_named(decl, name, pass == 2) ?? continue;
+                const maker = if (pass == 2) null else made_by(m.w, from.items, s.name);
+                if ((pass == 0) != (maker != null) or sure and maker == null and d.name == name) continue;
+                if (pass == 2) return .{
+                    .how = fmt.alloc_print(m.al(), $"it's a function of {s.name}: '{mod}.{s.name}.{d.name}(…)'")
+                };
+                // std.io.fs 的 blocking：写出来是 io.blocking()，那是大家用的名字
+                const own = if (prefix == "std.io.fs") "io" else mod;
+                const f = maker ?? return .{
+                    .how = fmt.alloc_print(m.al(), $"it's a method of {s.name}, called on one: 'x.{d.name}(…)'")
+                };
+                const write = fmt.alloc_print(m.al(), $"{own}.{f}().{d.name}");
+                return .{
+                    .how = fmt.alloc_print(m.al(), $"it's a method of {s.name}: '{write}({params_of(m.al(), d)})'"),
+                    .write, .same = d.name == name
+                };
+            }
         }
-    } }
+    }
     return null;
+}
+
+// 一个方法除了 self 都要什么：a, path
+fn params_of(a: mem.Allocator, d: *const ast.FnDecl) []const u8 {
+    var out: []const u8 = "";
+    for p, k in d.params, [0..) {
+        if (k == 0 and p.name == "self") continue;
+        out = fmt.alloc_print(a, $"{out}{if (out.len == 0) "" else ", "}{p.name}");
+    }
+    return out;
 }
 
 // 这几个模块里不带参数、直接给一个 ty 的函数（blocking() Io）；没有是 null
@@ -932,6 +957,15 @@ pub fn with_module(c: *Checker, at: Span, name: []const u8) ?Span {
     var i = dot - 1;
     while (i > 0 and (ascii.is_alnum(text[i - 1]) or text[i - 1] == '_')) i -= 1;
     if (i == dot - 1 or (i > 0 and text[i - 1] in .{ '.', ')', ']' })) return null;
+    return .{ .unit = at.unit, .begin = i as u32, .end = at.end };
+}
+
+/// 同 with_module，前面几段都算上：io.fs.stat 的整个
+pub fn with_path(c: *Checker, at: Span) ?Span {
+    const text = c.w.prog.units.items[at.unit].text;
+    var i = at.begin as usize;
+    while (i > 0 and (ascii.is_alnum(text[i - 1]) or text[i - 1] in .{ '_', '.' })) i -= 1;
+    if (i > 0 and text[i - 1] in .{ ')', ']', '"' }) return null;
     return .{ .unit = at.unit, .begin = i as u32, .end = at.end };
 }
 

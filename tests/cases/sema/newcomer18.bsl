@@ -11,8 +11,8 @@ fn page(req: *http.Request) !void {
 }
 
 pub fn main() !void {
-    try fs.mkdir("a"); // #error(S012): module 'fs' has no 'mkdir': it's a method of Io: 'fs.blocking().make_dir(…)'
-    try fs.write("a", "b"); // #error(S012): module 'fs' has no 'write': it's a method of File, called on one: 'x.write_all(…)'
+    try fs.mkdir("a"); // #error(S012): module 'fs' has no 'mkdir': it's a method of Io: 'io.blocking().make_dir(path)'
+    try fs.write("a", "b"); // #error(S012): module 'fs' has no 'write'; did you mean 'write_file'?
     try io.blocking().unlink("a"); // #error(S012): Io has no method 'unlink'; did you mean 'delete'?
     try fs.copy(io.blocking(), "a", "b"); // #error(S012): module 'fs' has no 'copy'; did you mean 'copy_file'?
     fs.append("a", "b"); // #error(S012): writing at the end is a way of opening

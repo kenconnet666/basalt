@@ -394,6 +394,19 @@ fn needed_fields(b: *Body, t: *const Type) []const u8 {
     return if (many > 3) "" else out;
 }
 
+// Date.new(y, m, 1) → Date{ .year = y, .month = m, .day = 1 }：实参和没有默认值的字段一样多的
+fn fields_in_order(b: *Body, t: *const Type, f: ast.FieldExpr, c: ast.Call) ?[]const u8 {
+    var out: []const u8 = "";
+    var i: usize = 0;
+    for x in t.data.struct_.fields.items {
+        if (x.default != null or x.late != 0) continue;
+        if (i == c.args.len) return null;
+        out = fmt.alloc_print(b.al(), $"{out}{if (i == 0) "" else ", "}.{x.name} = {n_text(b, c.args[i].span)}");
+        i += 1;
+    }
+    return if (i == c.args.len) fmt.alloc_print(b.al(), $"{n_text(b, f.base.span)}{{ {out} }}") else null;
+}
+
 // 结构体的字段都有默认值（T{} 就能写）
 pub fn all_defaults(t: *const Type) bool {
     if (t.data != .struct_) return false;
@@ -502,6 +515,8 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 b, "S012", f.name_span,
                 $"{tname(b, t)} has no function '{f.name}': it's made of its fields, '{tname(b, t)}{{ {needed_fields(b, t)} }}'"
             );
+            if (fields_in_order(b, t, f, c)) |new| // 按先后对上的：是猜的
+                b.x.c.guess(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
         } else {
             spelling.no_member(
                 b, "S012", f.name_span, $"{tname(b, t)} has no function \'{f.name}'", t, f.name, true
@@ -941,6 +956,35 @@ fn value_wanted(b: *Body, n: *ast.Node, name: []const u8, c: ast.Call) bool {
     return true;
 }
 
+// path.join(a, &.{ x, y })（Zig）、path.join(a, x, y, z)（Go、Python、Node）：join 接两段，好几段的是 join_all。说了是 true
+fn several_paths(b: *Body, n: *ast.Node, func: *const hir.Function, args: []*ast.Node) bool {
+    if (func.decl.name != "join" or args.len < 2 or func.unit as usize >= b.x.c.w.mods.len) return false;
+    if (b.x.c.w.mods[func.unit].src().prefix != "std.io.path" or n.data != .call) return false;
+    const f = if (n.data.call.callee.data is .field x) x else return false;
+    const al = b.al();
+    const list = if (args.len == 2) args[1] else null;
+    const inner = if (list) |x| (if (x.data is .unary u) u.operand else x) else null;
+    const items: []const ast.InitItem = if (inner) |x| (switch (x.data) {
+        .anon_init => |xs| xs, .typed_init => |t| t.items, else => return false
+    }) else &.{};
+    var parts: []const u8 = "";
+    var many: usize = 0;
+    const add: Fn(*const ast.Node) void = |x| => {
+        parts = fmt.alloc_print(al, $"{parts}{if (many == 0) "" else ", "}{n_text(b, x.span)}");
+        many += 1;
+    };
+    for it in items { add(it.value); }
+    if (list == null) for x in args[1..] { add(x); };
+    const at = n_text(b, f.base.span);
+    const own = n_text(b, args[0].span);
+    const new = if (many == 2) fmt.alloc_print(al, $"{at}.join({own}, {parts})")
+        else fmt.alloc_print(al, $"{at}.join_all({own}, &.{{ {parts} }})");
+    rep(b, "S010", n.span, $"'join' puts two parts together, 'join_all' a list of them: '{new}'");
+    fix(b, fmt.alloc_print(al, $"write '{new}'"), n.span, new);
+    for x in args { skip_expr(b, x); }
+    return true;
+}
+
 // 第 k 个参数收到的实参 a。整个的类型不对时附一句是哪个参数：光说“要 u32、给了 bool”，几个参数的数不清是哪个
 fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usize) *hir.Expr {
     const w = b.x.c.w;
@@ -980,6 +1024,7 @@ fn call_fn(
     while (need > 0 and need + first - 1 < func.decl.params.len and func.decl.params[need + first - 1].value != null)
         need -= 1;
     if ((args.len > want and !func.variadic) or args.len < need) {
+        if (several_paths(b, n, func, args)) return error_expr(b, n.span);
         const range = if (func.variadic) fmt.alloc_print(b.al(), $"{want} or more argument{if (want == 1) "" else "s"}")
             else how_many(b, func.decl.params, first);
         rep(

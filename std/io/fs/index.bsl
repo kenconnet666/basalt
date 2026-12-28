@@ -568,7 +568,7 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
 }
 
 // 写整个文件（没有就建、有就清空）
-@also_called("write_text", "write_bytes")
+@also_called("write", "write_text", "write_bytes", "save")
 pub fn write_file(io: Io, path: []const u8, data: []const u8) !void {
     return write_whole(io, path, data, .{});
 }

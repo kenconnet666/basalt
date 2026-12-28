@@ -402,7 +402,8 @@ fn cast_to(b: *Body, whole: ast.Span, bc: ast.BuiltinCall, want: ?*Type, shown: 
         rep(b, "S001", whole, $"'{word}' is written 'x as T' here");
         return error_expr(b, whole);
     }
-    const x = bc.args[0];
+    var x = bc.args[0];
+    while (x.data is .builtin_call wrap and wrap.name == "@alignCast" and wrap.args.len == 1) x = wrap.args[0]; // @ptrCast(@alignCast(p))：对齐不用另说
     const as_type = bc.name not in .{ "@truncate", "@bitCast", "@ptrFromInt" };
     const template = switch (bc.name) {
         "@truncate" => "#trunc($0, $1)", "@bitCast" => "#bit_cast($0, $1)", "@ptrFromInt" => "#ptr_from_int($0, $1)",

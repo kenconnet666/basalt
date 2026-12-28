@@ -77,6 +77,18 @@ pub fn join(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
     return fmt.alloc_print(a, $"{x}/{y}");
 }
 
+// 好几段依次接起来：join_all(a, &.{ home, ".config", app })；中间有绝对路径的，从它重新算起
+@also_called("join_many", "join_paths", "combine")
+pub fn join_all(a: mem.Allocator, parts: []const []const u8) []u8 {
+    var out = mem.alloc(a, u8, 0);
+    for p in parts {
+        const longer = join(a, out, p);
+        mem.free(a, out);
+        out = longer;
+    }
+    return out;
+}
+
 // 和 file 在同一个文件夹里的 name（file 没有文件夹时就是 name）
 pub fn sibling(a: mem.Allocator, file: []const u8, name: []const u8) []u8 {
     return join(a, parent(file), name);
@@ -246,6 +258,19 @@ test "io.path.relative：往上几层再往下，一样的开头只在整段上�
         const r = relative(a, q[0], q[1]);
         defer mem.free(a, r);
         try #expect(r == q[2]);
+    }
+}
+
+test "io.path.join_all：几段接起来，绝对的那段重新算起；一段也没有是空的" {
+    const a = testing.allocator();
+    for .{ parts, want } in [_].{ []const []const u8, []const u8 }{
+        .{ &.{ "home", ".config", "app" }, "home/.config/app" },
+        .{ &.{ "x/", "y", "/etc", "hosts" }, "/etc/hosts" },
+        .{ &.{}, "" }
+    } {
+        const s = join_all(a, parts);
+        defer mem.free(a, s);
+        try #expect(s == want);
     }
 }
 
