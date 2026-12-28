@@ -1792,7 +1792,9 @@ pub fn from_zig(p: *Parser, start: usize) ?*Node {
         p.a,
         $"'{word}({if (word == "@This") "" else "…"})' is written {if (how.said.len != 0) how.said else fmt.alloc_print(p.a, $"'{how.ours}(…)'")} here"
     );
-    if (how.ours.len != 0) p.remark(at, said, p.written(at, how.ours));
+    const bare = how.ours == "Self" and p.peek(1) == .l_paren and p.peek(2) == .r_paren; // @This() 连括号一起换
+    if (how.ours.len != 0)
+        p.remark(at, said, p.written(if (bare) at.to(p.span_of(p.pos + 2)) else at, how.ours));
     _ = p.advance();
     const quiet = p.silenced;
     if (how.write.len != 0) p.silenced = true; // 整个换掉的：里面还套着的下一遍再改

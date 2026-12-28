@@ -27,6 +27,8 @@ pub const Duration = struct {
     pub fn from_secs(n: u64) Duration {
         return .{ .ns = n *| 1000000000 };
     }
+    pub fn from_minutes(n: u64) Duration { return from_secs(n *| 60); }
+    pub fn from_hours(n: u64) Duration { return from_secs(n *| 3600); }
     @also_called("microseconds", "micros", "as_micros")
     pub fn us(self: Duration) u64 {
         return self.ns / 1000;
@@ -52,6 +54,7 @@ pub const Duration = struct {
         return .{ .ns = self.ns +| o.ns };
     }
     pub fn operator+(a: Duration, b: Duration) Duration { return a.add(b); }
+    pub fn operator*(a: Duration, n: u64) Duration { return .{ .ns = a.ns *| n }; }
     /// 不会是负的：小的减大的是 0
     pub fn operator-(a: Duration, b: Duration) Duration { return .{ .ns = a.ns -| b.ns }; }
 

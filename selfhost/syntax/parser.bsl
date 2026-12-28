@@ -1127,7 +1127,10 @@ pub const Parser = struct {
                 if (!self.another(self.param_ahead())) break;
                 continue;
             }
-            if (self.cur() == .identifier and self.peek(1) in .{ .star, .l_bracket }) { // p *Point、xs []int（Go）
+            if (go_chan(self)) |t| { // jobs <-chan int（Go）
+                p.name = self.expect_ident(&p.span);
+                p.ty = t;
+            } else if (self.cur() == .identifier and self.peek(1) in .{ .star, .l_bracket }) { // p *Point、xs []int（Go）
                 const at = self.cur_span();
                 self.remark(
                     at, "a parameter is written 'NAME: TYPE'", self.written(.{ .begin = at.end, .end = at.end }, ":")
@@ -1381,6 +1384,7 @@ pub const Parser = struct {
 
     // 语句的体（if / while / for 的分支）：块，或者一条赋值 / 表达式
     pub fn branch(self: *Parser) *Node {
+        if (self.cur() == .kw_return) if (go_return(self, self.pos)) |x| return x; // if (c) return 0, ErrEmpty
         return if (self.cur() == .l_brace) self.block() else self.assign_expr();
     }
 
@@ -3104,6 +3108,9 @@ pub const Parser = struct {
                 const e = self.expr(0);
                 if (self.cur() != .comma) {
                     _ = self.expect(.r_paren);
+                    // (a / b).toFixed(1)：后面还接着的，从左括号算起——不然整个式子的原文少半个括号
+                    if (self.cur() in .{ .dot, .l_bracket, .question_dot } and !self.newline_before())
+                        e.span = self.since(start);
                     return e;
                 }
                 var all = List(InitItem).init(self.a); // (1, 2)

@@ -743,12 +743,29 @@ pub fn offer_allocator(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast
     fix(b, "drop the allocator (it isn't taken here)", .{ .begin = args[0].span.begin, .end }, "");
 }
 
+// 参数的类型最后那个词：mem.Allocator 是 Allocator
+fn kind_word(ty: ?*ast.Node) []const u8 {
+    const t = ty ?? return "";
+    return switch (t.data) { .ident => |x| x, .field => |f| f.name, else => "" };
+}
+
 /// io.read_file(a, path)、f.close()：少的是最前面那个 Io——这里有现成的（变量、self 的字段）就用它，没有的是 io.blocking()
 pub fn offer_io(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize, want: usize) bool {
-    if (args.len + 1 != want or first >= func.decl.params.len or n.data != .call) return false;
-    const t = func.decl.params[first].ty ?? return false;
-    if ((switch (t.data) { .ident => |x| x, .field => |f| f.name, else => "" }) != "Io") return false;
+    const ps = func.decl.params;
+    const both = args.len + 2 == want
+        and args.len != 0
+        and first + 1 < ps.len
+        and kind_word(ps[first + 1].ty) == "Allocator";
+    if (args.len + 1 != want and !both or first >= ps.len or n.data != .call or kind_word(ps[first].ty) != "Io")
+        return false;
     const sig = func.ty ?? return false;
+    if (both) { // io.read_file(path)：等法和分配器都没写，手边有分配器的一起补
+        const a = allocator_for(b, n, mem_allocator(b.x.c.w) ?? return false) ?? return false;
+        const new = fmt.alloc_print(b.al(), $"io.blocking(), {a}, ");
+        const at = args[0].span.begin;
+        fix(b, fmt.alloc_print(b.al(), $"pass 'io.blocking(), {a}' first"), .{ .begin = at, .end = at }, new);
+        return true;
+    }
     const name = (if (first < sig.data.function.params.len) visible_allocator(b, sig.data.function.params[first])
         else null)
         ?? "io.blocking()";

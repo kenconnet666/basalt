@@ -90,6 +90,7 @@ fn bare_field(p: *Parser) bool {
 pub fn script_decl(p: *Parser, decls: *List(*Node)) bool {
     if (p.silenced) return false;
     if (p.cur() == .kw_import) return foreign_import(p);
+    if (go_error_var(p)) return true; // var ErrEmpty = errors.New("empty")
     if (p.cur() == .identifier
             and (text_choice(p) or go_type(p) or brought_in(p) or impl_block(p, decls) or go_method(p, decls)))
         return true;

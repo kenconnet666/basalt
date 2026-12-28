@@ -1,6 +1,8 @@
 // 照 Rust、Zig 写的：match 分 Ok / Err、Some / None，分支里拆变体，向量的零，三个参数的优先队列
 
 import std.core.math;
+import std.core.time;
+import std.io;
 import std.core.collections.{PriorityQueue};
 
 const Shape = union(enum) { circle: struct { r: f32 }, rect: struct { w: f32, h: f32 }, unit };
@@ -85,4 +87,25 @@ fn built(r: f32) Shape {
     const w = math.Vec3{ .x = 1, .y = 2, .z = r }; // #error(S002): a vector is initialized by position: 'math.Vec3{ 1, 2, r }'
     _ = v + w;
     return Shape.circle{ .r = r }; // #error(S018): 'circle' is a variant of Shape, not a type
+}
+
+const Session = struct {
+    minutes: i32,
+
+    pub fn format(self: *const Session, w: io.Writer) !void {
+        try w.print($"{self.minutes} min");
+    }
+
+    pub fn same(self: Session) @This() { // #error(P001): '@This()' is written 'Self' here
+        return self;
+    }
+};
+
+fn report(sessions: []const Session, wait: time.Duration) void {
+    const total = 0;
+    for s in sessions {
+        total += s.minutes; // #error(S009): 'total' is declared 'const': declare it with 'var' to change it
+        io.println(s); // #error(S002): found Session: put the value in one
+    }
+    _ = time.Duration.from_minutes(2) + wait * 2;
 }

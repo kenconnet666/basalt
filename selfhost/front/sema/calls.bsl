@@ -2868,7 +2868,8 @@ pub fn paste_call(
             }
             if (!types.is_string(v.ty)) {
                 // io.println(n)：数、bool、枚举放进 $"…" 就是文本，带改法
-                const plain = v.ty.is_numeric() or v.ty.data == .bool_ or v.ty.data == .enum_;
+                const writes = v.ty.named() != null and method_of(b.x.c.w, v.ty, "format") != null; // 自己说得出怎么写成文字的
+                const plain = v.ty.is_numeric() or v.ty.data == .bool_ or v.ty.data == .enum_ or writes;
                 if (plain) {
                     rep(
                         b, "S002", a.span,
@@ -2885,11 +2886,10 @@ pub fn paste_call(
                         $"this takes a string or an interpolated string, found {tname(b, v.ty)}: it may be an error, so put 'try' in front (hands the error on) or handle it with 'catch'"
                     );
                     const at = b.at(a.span);
-                    b.x.c.guess(
-                        "write 'try' in front",
-                        .{ .unit = at.unit, .begin = at.begin, .end = at.begin },
-                        "try "
-                    );
+                    const ret = if (b.func) |own| (if (own.ty) |x| x.data.function.ret else null) else null;
+                    const put: Span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin };
+                    if (ret != null and ret.data == .error_union) b.x.c.fix("write 'try' in front", put, "try ") // 错误有处可交
+                    else b.x.c.guess("write 'try' in front", put, "try ");
                 } else if (v.ty.data == .array and types.is_string(tt.slice(v.ty.data.array.elem, true))) { // [40]u8
                     rep(
                         b, "S002", a.span,
@@ -2902,8 +2902,13 @@ pub fn paste_call(
                         $"this takes a string or an interpolated string, found {tname(b, v.ty)}: its text is '{n_text(b, a.span)}.items'"
                     );
                     fix(b, "write '.items'", .{ .begin = a.span.end, .end = a.span.end }, ".items");
-                } else {
-                    rep(b, "S002", a.span, $"this takes a string or an interpolated string, found {tname(b, v.ty)}");
+                } else if (!is_err(v.ty)) {
+                    rep(
+                        b, "S002", a.span,
+                        $"this takes a string or an interpolated string, found {tname(b, v.ty)}: what is in it is shown with ':?', '$\"{{{n_text(b, a.span)}:?}}\"'"
+                    );
+                    const at = b.at(a.span);
+                    b.x.c.guess("show what is in it", at, fmt.alloc_print(b.al(), $"$\"{{{n_text(b, a.span)}:?}}\""));
                 }
                 return error_expr(b, n.span);
             }

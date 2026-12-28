@@ -678,10 +678,86 @@ pub fn go_return(p: *Parser, start: usize) ?*Node {
         );
     if (tail >= end) return null; // return a,：还没写完
     const made = between(p, tail, end - 1);
+    if (end == tail + 1 and p.kind_at(tail) == .identifier) if (go_error_name(p, p.text(tail))) |name| // return 0, ErrEmpty
+        return replaced(p, start, last, said, fmt.alloc_print(p.a, $"return error.{name};"));
     const words = made.strip_prefix("errors.New(\"") ?? made.strip_prefix("fmt.Errorf(\"") ?? return null;
     const name = error_name(p, words[0 .. words.index_of("\"") ?? return null]);
     if (name.len == 0) return null;
     return replaced(p, start, last, said, fmt.alloc_print(p.a, $"return error.{name};"));
+}
+
+/// 参数 jobs <-chan int、out chan<- T、c chan T（Go，现在在名字上）：说通道在这里怎么写、带改法，跳到名字还没读、类型读完的地方，
+/// 给参数的类型（算坏的：用到它的地方不连带报）；不是通道的是 null
+pub fn go_chan(p: *Parser) ?*Node {
+    if (p.cur() != .identifier) return null;
+    var i = p.pos + 1;
+    const arrow: Fn(usize) bool = |k| => p.kind_at(k) == .lt and p.kind_at(k + 1) == .minus and p.glued(k);
+    if (arrow(i)) i += 2;
+    if (p.kind_at(i) != .identifier or p.text(i) != "chan") return null;
+    i += 1;
+    if (arrow(i)) i += 2;
+    if (p.kind_at(i) != .identifier or p.kind_at(i + 1) not in .{ .comma, .r_paren }) return null;
+    const whole = p.cur_span().to(p.span_of(i));
+    const text = fmt.alloc_print(p.a, $"{p.cur_text()}: *thread.Channel({plain_type(p.text(i))})");
+    p.remark(
+        whole,
+        "threads hand values to each other through a 'thread.Channel(T)': 'send', 'recv' (null when it's closed and empty), 'close'",
+        p.written(whole, text)
+    );
+    const bad = p.make(whole, .error_node);
+    // 名字还在 pos 上：把它挪到类型那个记号的位置，调用方照常读名字
+    p.t[i].begin = p.t[p.pos].begin;
+    p.t[i].end = p.t[p.pos].end;
+    p.go(i);
+    return bad;
+}
+
+// ErrNotFound（Go 里说好的错误的名字）→ not_found；不是这样起名的是 null
+fn go_error_name(p: *const Parser, name: []const u8) ?[]const u8 {
+    const rest = name.strip_prefix("Err") ?? return null;
+    if (rest.len == 0 or !ascii.is_upper(rest[0])) return null;
+    var out = List(u8).init(p.a);
+    for ch, i in rest, [0..) {
+        if (ascii.is_upper(ch) and i > 0 and !ascii.is_upper(rest[i - 1])) out.push('_');
+        out.push(ascii.to_lower(ch));
+    }
+    return out.to_owned_slice();
+}
+
+/// 顶层的 var ErrEmpty = errors.New("empty")（Go，现在在 var 上）：错误不用声明，整行不要；用到它的 ErrEmpty 换成 error.empty
+pub fn go_error_var(p: *Parser) bool {
+    if (p.cur() not in .{ .kw_var, .kw_const }
+            or p.peek(1) != .identifier
+            or p.peek(2) != .eq
+            or p.text(p.pos + 3) != "errors")
+        return false;
+    const own = p.text(p.pos + 1);
+    const name = go_error_name(p, own) ?? return false;
+    const open = p.pos + 6; // errors . New (
+    if (p.kind_at(open) != .l_paren) return false;
+    const close = closes_at(p, open);
+    const end = if (p.kind_at(close + 1) == .semicolon) close + 1 else close;
+    var after = p.span_of(end).end;
+    if (after as usize < p.src.len and p.src[after] == '\n') after += 1;
+    p.error_with(
+        p.cur_span().to(p.span_of(end)),
+        fmt.alloc_print(p.a, $"an error is just its name, made where it's returned: 'return error.{name};'"),
+        .{ .title = "remove it", .begin = p.cur_span().begin, .end = after, .text = "" }
+    );
+    p.mend();
+    p.silenced = false; // 用到它的地方各报各的
+    for i in [0 .. p.t.len - 1) { // err == ErrEmpty
+        if (p.kind_at(i) == .identifier
+                and p.text(i) == own
+                and i != p.pos + 1
+                and (i == 0 or p.kind_at(i - 1) not in .{ .dot, .comma }))
+            p.remark(
+                p.span_of(i), fmt.alloc_print(p.a, $"this error is written 'error.{name}'"),
+                p.written(p.span_of(i), fmt.alloc_print(p.a, $"error.{name}"))
+            );
+    }
+    p.go(end + 1);
+    return true;
 }
 
 // 错误的话写成错误的名字：no such user → no_such_user；太长、带占位的是空

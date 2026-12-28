@@ -60,7 +60,8 @@ fn made_from(b: *Body, t: *Type) []const u8 {
         if (e.key.starts_with("from_") and !ast.receives(e.value.decl, nd.display)) names.push(b.al(), e.key);
     }
     if (names.items.len == 0) return "";
-    names.items.sort();
+    // 名字短的（from_ms、from_secs）多半是常用的，一样长的照字母
+    names.items.sort_by(|x, y| => if (x.*.len != y.*.len) x.*.len < y.*.len else x.*.compare(y.*) < 0);
     var out: []const u8 = "";
     for n in names.items[0..#min(3, names.items.len)] {
         out = fmt.alloc_print(b.al(), $"{out}{if (out.len == 0) "" else ", "}'.{n}(…)'");

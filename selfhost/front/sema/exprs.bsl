@@ -304,9 +304,12 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                     b, "S002", n.span,
                     $"'*{name}' is a pointer type here: what '{name}' points at is '{name}.*' (its fields are reached directly, '{name}.x')"
                 );
-                b.x.c.fix(
-                    fmt.alloc_print(b.al(), $"write '{name}.*'"), b.at(n.span), fmt.alloc_print(b.al(), $"{name}.*")
-                );
+                // (*p).x：括号里的后面还接着字段，直接 p.x
+                const whole = b.at(n.span);
+                const reached = n_text(b, n.span).starts_with("(")
+                    and b.x.c.w.prog.units.items[whole.unit].text[whole.end..].starts_with(".");
+                const new = if (reached) name else fmt.alloc_print(b.al(), $"{name}.*");
+                b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), whole, new);
                 return error_expr(b, n.span);
             }
             return type_value(b, resolve_type(b.ctx(), n), n.span);
@@ -1656,7 +1659,11 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
     if (bin.lhs.data == .anon_init) return literal_first(b, n, bin, op, opname, expected);
-    var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
+    // (if (on) 1.1 else 0.5) * k：左边两支都是字面量，先看右边是什么类型、照它落地（单写一个 1.1 * k 本来就行）
+    const ahead = if (branches_literal(bin.lhs)) check(b, bin.rhs, hint) else null;
+    const beside = if (ahead) |y| (if (y.ty.data is .vector v) v.elem
+        else if (y.ty.is_int() or y.ty.is_float()) y.ty else hint) else operand_hint(bin.lhs, hint);
+    var x = check(b, bin.lhs, beside);
     if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
     if (x.ty.data == .vector)
         return vector_binary(b, op, x, check(b, bin.rhs, beside_vector(b, bin.rhs, x.ty)), n.span, bin.op_span); // 向量 / 矩阵：另一边是标量时广播
@@ -1680,7 +1687,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         skip_expr(b, bin.rhs); // 左边错了也不查右边：右边用到的变量照样算用过（不连带报“没用过”）
         return error_expr(b, n.span);
     }
-    var y = check(b, bin.rhs, if (x.ty.is_untyped()) operand_hint(bin.rhs, hint) else x.ty);
+    var y = ahead ?? check(b, bin.rhs, if (x.ty.is_untyped()) operand_hint(bin.rhs, hint) else x.ty);
     if (y.ty.data == .vector) return vector_binary(b, op, x, y, n.span, bin.op_span); // 2.0 * v
     if (op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span); // 2 * v
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_binary(b, op, x, y, n.span, bin.op_span); // 十进制：调 std.core.decimal
@@ -1894,7 +1901,8 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     }
     // .名字 跟着另一边的类型：在左边时先查右边（算的先后照旧是先左后右）
     const swapped = (bin.lhs.data == .enum_lit and bin.rhs.data != .enum_lit)
-        or (bin.lhs.data == .error_lit and bin.rhs.data != .error_lit);
+        or (bin.lhs.data == .error_lit and bin.rhs.data != .error_lit)
+        or (branches_literal(bin.lhs) and !branches_literal(bin.rhs) and !literal_tree(bin.rhs)); // (if (on) 1 else 2) < n
     const first = if (swapped) bin.rhs else bin.lhs;
     const second = if (swapped) bin.lhs else bin.rhs;
     var x = check(b, first, null);

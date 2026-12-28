@@ -2114,7 +2114,13 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             // const k = 5; k = 6;：没落地的常量读出来就是那个数，不是变量——照“给 const 赋值”说
             var said = false;
             if (a.lhs.data == .ident) {
-                if (b.find_local(a.lhs.data.ident)) |l| said = declared_const(b, l, a.lhs.span);
+                if (b.find_local(a.lhs.data.ident)) |l| {
+                    // const total = 0; … total += x：照 x 的类型声明成变量
+                    const by = if (l.ty.is_untyped()) check(b, a.rhs, null).ty else null;
+                    const known = if (by) |t| (if (t.is_int() or t.is_float()) t else null) else null;
+                    said = declared_const(b, l, a.lhs.span, known);
+                    if (said and by != null) return null;
+                }
             }
             // m.get_or_put(a, k, 0) += 1：调用给的是指着那个值的指针，要改的是它指着的
             const to = if (lhs.ty.data is .pointer p and !p.many and !p.is_const) lhs.data == .call
@@ -2389,7 +2395,7 @@ fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
                 $"'{l.name}' is the loop's item (a copy) and can't be changed: to change the elements loop over pointers, 'for *{l.name} in …', and write '{l.name}.* = …'"
             );
         if (copied_out(b, l, span, "this can't be changed:")) return;
-        if (declared_const(b, l, span)) return;
+        if (declared_const(b, l, span, null)) return;
     }
     if (root.data == .global and !root.data.global.is_mut) { // 模块里的 const：同上，名字说出来
         const g = root.data.global;
@@ -2430,8 +2436,9 @@ pub fn var_fix(b: *Body, l: *const hir.Local) void {
     b.x.c.fix(fmt.alloc_print(b.al(), $"declare '{l.name}' with 'var'"), keyword, "var");
 }
 
-// 给 const 的局部变量赋值：报出来、带上把 const 换成 var 的改法。不是这种声明的返回 false（别的说法由调用的地方报）
-fn declared_const(b: *Body, l: *hir.Local, span: ast.Span) bool {
+// 给 const 的局部变量赋值：报出来、带上把 const 换成 var 的改法。不是这种声明的返回 false（别的说法由调用的地方报）。
+// by：赋的是什么类型的数，没定类型的常量照它声明；不知道是 null
+fn declared_const(b: *Body, l: *hir.Local, span: ast.Span, by: ?*Type) bool {
     if (l.is_mut or l.is_param or l.hidden) return false;
     const keyword = const_keyword(b.x.c, l.span, l.name) ?? return false;
     rep(b, "S009", span, $"'{l.name}' is declared 'const': declare it with 'var' to change it");
@@ -2440,9 +2447,12 @@ fn declared_const(b: *Body, l: *hir.Local, span: ast.Span) bool {
         b.x.c.fix(title, keyword, "var");
     } else if (b.ct_values.get(l)) |v| {
         // const k = 5;：变量得有类型——同 S006 的猜法，整数写 i32、小数写 f64
-        const ty = if (v.data == .rat) ": f64" else ": i32";
+        const ty = if (by) |t| fmt.alloc_print(b.al(), $": {tname(b, t)}")
+            else if (v.data == .rat) ": f64"
+            else ": i32";
         const after = Span{ .unit = l.span.unit, .begin = l.span.end, .end = l.span.end };
-        b.x.c.guess_all(title, &.{ .{ .span = keyword, .text = "var" }, .{ .span = after, .text = ty } });
+        const edits = [2]Edit{ .{ .span = keyword, .text = "var" }, .{ .span = after, .text = ty } };
+        if (by != null) b.x.c.w.fix(title, &edits) else b.x.c.guess_all(title, &edits);
     }
     return true;
 }

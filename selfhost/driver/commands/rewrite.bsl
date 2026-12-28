@@ -1347,7 +1347,7 @@ test "basalt fix：p->x、(*p).x、f()?、orelse——一次调用改完；体�
         \\
         \\fn run(p: *P, xs: []const i32) !usize {
         \\    p.x = 2;
-        \\    (p.*).x = 4;
+        \\    p.x = 4;
         \\    const at = try find(xs, 2);
         \\    const at2 = try find(xs, p.x) + 1;
         \\    const f = first(xs) ?? 0;
