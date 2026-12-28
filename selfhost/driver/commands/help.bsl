@@ -116,9 +116,10 @@ pub const commands =
     \\  env                                         the toolchain's paths (JSON)
     \\  clean [--out-dir=dir]                       remove the output folder
     \\  fmt [--check] [path…]                       format .bsl files (only whitespace; --check lists them)
-    \\  fix [--check] [--only=S102,…] [--guesses] [path…]
+    \\  fix [--check] [--only=S102,…] [--guesses] [--names] [path…]
     \\                                              apply the fixes the diagnostics carry (--check lists them; --only: just these
-    \\                                              codes; --guesses: also the guessed ones, a misspelt name → the nearest one)
+    \\                                              codes; --guesses: also the guessed ones, a misspelt name → the nearest one;
+    \\                                              --names: camelCase names to snake_case, with every use in the package)
     \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
     \\  init [folder] [--lib] [--name=name]         start a package: package.jsonc, main.bsl (index.bsl) with a test, .gitignore
     \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"

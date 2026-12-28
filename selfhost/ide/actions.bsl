@@ -15,6 +15,7 @@ import .analysis.{Analysis, diagnostic};
 import .importing;
 import .importing.{Outlines};
 import .move.{NewFile, move_action};
+import .naming;
 import .refactor.{line_indent, refactorings};
 import .signature.{drop_param_action};
 import std.lsp.protocol;
@@ -188,6 +189,11 @@ pub fn changes(
                 .edits = edits.to_owned_slice()
             });
         }
+        if (naming.renaming(an, a, d)) |x| if (x is .ok r) out.push(a, .{
+            .title = fmt.alloc_print(a, $"Rename to '{r.want}' everywhere in the package"), .kind = "quickfix",
+            .diag = d,
+            .edits = r.edits
+        });
         for f in import_fixes(an, a, d, found) {
             out.push(a, .{ .title = f.title, .kind = "quickfix", .diag = d, .edits = f.edits });
         }

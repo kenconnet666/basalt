@@ -323,18 +323,6 @@ fn step_part(p: *const Parser) bool {
     return false;
 }
 
-// 'hello'：单引号里不止一个字，词法报过了（L004）；里面没有要转义的就给它挂上换成双引号的改法
-pub fn quote_fix(p: *Parser) void {
-    const tok = p.t[p.pos];
-    const word = p.cur_text();
-    if (word.len < 4 or word[0] != '\'' or word[word.len - 1] != '\'') return;
-    for ch in word[1 .. word.len - 1] { if (ch == '"' or ch == '\\' or ch == '\'') return; }
-    for *d in p.diags.list.items {
-        if (d.begin != tok.begin or d.end != tok.end or d.fix != null) continue;
-        d.fix = p.written(p.cur_span(), fmt.alloc_print(p.a, $"\"{word[1 .. word.len - 1]}\""));
-    }
-}
-
 // if (x = 1)、while (x = next())：等着 ) 时碰上 =，而且这层括号是 if / while 的条件
 pub fn assign_in_condition(p: *const Parser, what: []const u8) bool {
     if (what != "')'" or p.cur() != .eq) return false;

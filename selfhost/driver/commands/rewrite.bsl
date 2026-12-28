@@ -9,6 +9,7 @@
     --only 只改这几种编号的（批量改写法时用：别的警告的改法——比如没用到的变量加 _——不跟着改）
     （std、下载的包、C 头文件生成的不动）；同一处改法只改一次，和前一处重叠的不改（再跑一遍接着改）。--check：列出要改的、有就退出码 1。
     --guesses：猜的改法（拼错的名字换成最像的那个）也套用；平时这种只在编辑器里给人挑。
+    --names：改完再把不合命名约定的名字（S107）连用到的地方一起改（ide/naming.bsl，main.bsl 接着调）。
 *//
 
 import std.core.mem;
@@ -24,7 +25,7 @@ import ..workspace;
 import basalt.front.checker.{World};
 
 // fmt / fix 不写路径、或者路径是带 basalt.workspace.jsonc 的文件夹时，换成它的每个成员（同 check）
-fn expand_workspace(al: mem.Allocator, paths: *RawList([]const u8)) void {
+pub fn expand_workspace(al: mem.Allocator, paths: *RawList([]const u8)) void {
     if (paths.items.len > 1) return;
     const dir: []const u8 = if (paths.items.len == 0) "." else paths.items[0];
     if (paths.items.len == 0) paths.push(al, dir);
@@ -2520,10 +2521,13 @@ const foreign = [_][3][]const u8{
     .{ "tok", #embed_file("foreign/tok.txt"), #embed_file("foreign/tok.fixed.txt") },
     .{ "list", #embed_file("foreign/list.txt"), #embed_file("foreign/list.fixed.txt") },
     .{ "c", #embed_file("foreign/c.txt"), #embed_file("foreign/c.fixed.txt") },
-    .{ "go", #embed_file("foreign/go.txt"), #embed_file("foreign/go.fixed.txt") }
+    .{ "go", #embed_file("foreign/go.txt"), #embed_file("foreign/go.fixed.txt") },
+    .{ "bank", #embed_file("foreign/bank.txt"), #embed_file("foreign/bank.fixed.txt") },
+    .{ "regex", #embed_file("foreign/regex.txt"), #embed_file("foreign/regex.fixed.txt") },
+    .{ "lru", #embed_file("foreign/lru.txt"), #embed_file("foreign/lru.fixed.txt") }
 };
 
-test "basalt fix：照 Zig、Rust、C、Go 写的十二个程序，一次调用改到能编" {
+test "basalt fix：照 Zig、Rust、C、Go 写的十五个程序，一次调用改到能编" {
     const a = testing.allocator();
     for x in foreign {
         var arena = mem.Arena.init(a);
@@ -2575,4 +2579,32 @@ test "basalt fix：照 Java 写的几句声明，换成这里的写法以后能�
     const got = try run_fix(a, arena.allocator(), before, false);
     try #expect(got.contains("    var xs = List(i32).init(a);\n") and got.contains("    const k: i32 = 3;\n"));
     try #expect(got.contains("ys = [_]i32{ 1, 2 };\n") and got.contains("s: []const u8 = \"x\";\n"));
+}
+
+test "basalt fix：箭头前面的名字、写在括号外面的 lambda、const 的变量给要写的指针" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const before =
+        \\import std.core.collections.{List};
+        \\import std.core.seq;
+        \\
+        \\const Size = union(enum) { px: f32, em: f32, none };
+        \\const Counter = struct { n: i32 = 0 };
+        \\fn add(c: *Counter) void { c.n += 1; }
+        \\
+        \\pub fn tall(m: Size) f32 {
+        \\    return switch (m) { .px |v| => v, .em |v| => v * 14, else => 0 };
+        \\}
+        \\
+        \\pub fn any_big(xs: *List(i32)) bool {
+        \\    const c = Counter{};
+        \\    add(&c);
+        \\    return seq.items(xs.items).any { it > c.n };
+        \\}
+        \\
+    ;
+    const got = try run_fix(a, arena.allocator(), before, false);
+    try #expect(got.contains(".px => |v| v, .em => |v| v * 14, else => 0"));
+    try #expect(got.contains("    var c = Counter{};\n") and got.contains(".any(|it| => it > c.n);\n"));
 }

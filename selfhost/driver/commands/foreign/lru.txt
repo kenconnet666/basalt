@@ -1,0 +1,116 @@
+import std.io;
+import std.core.mem;
+import std.core.collections.{HashMap};
+import std.core.testing;
+
+pub fn LruCache(comptime K: type, comptime V: type) type {
+    return struct {
+        const Self = @This();
+        const Entry = struct {
+            key: K,
+            value: V,
+            prev: ?*Entry = null,
+            next: ?*Entry = null,
+        };
+
+        a: mem.Allocator,
+        capacity: usize,
+        map: HashMap(K, *Entry),
+        head: ?*Entry = null,
+        tail: ?*Entry = null,
+        hits: u64 = 0,
+        misses: u64 = 0,
+
+        pub fn init(a: mem.Allocator, capacity: usize) Self {
+            return Self{ .a = a, .capacity = capacity, .map = .{} };
+        }
+
+        pub fn deinit(self: *Self) void {
+            var it = self.head;
+            while (it) |e| {
+                it = e.next;
+                self.a.destroy(e);
+            }
+            self.map.deinit(self.a);
+        }
+
+        pub fn get(self: *Self, key: K) ?V {
+            const e = self.map.get(key) orelse {
+                self.misses += 1;
+                return null;
+            };
+            self.hits += 1;
+            self.unlink(e);
+            self.pushFront(e);
+            return e.value;
+        }
+
+        pub fn put(self: *Self, key: K, value: V) void {
+            if (self.map.get(key)) |e| {
+                e.value = value;
+                self.unlink(e);
+                self.pushFront(e);
+                return;
+            }
+            if (self.map.count() >= self.capacity) {
+                const last = self.tail.?;
+                self.unlink(last);
+                _ = self.map.remove(last.key);
+                self.a.destroy(last);
+            }
+            const e = mem.create(self.a, Entry);
+            e.* = Entry{ .key = key, .value = value };
+            self.map.put(self.a, key, e);
+            self.pushFront(e);
+        }
+
+        fn unlink(self: *Self, e: *Entry) void {
+            if (e.prev) |p| p.next = e.next else self.head = e.next;
+            if (e.next) |n| n.prev = e.prev else self.tail = e.prev;
+            e.prev = null;
+            e.next = null;
+        }
+
+        fn pushFront(self: *Self, e: *Entry) void {
+            e.next = self.head;
+            if (self.head) |h| h.prev = e;
+            self.head = e;
+            if (self.tail == null) self.tail = e;
+        }
+
+        pub fn ratio(self: *const Self) f64 {
+            const total = self.hits + self.misses;
+            if (total == 0) return 0;
+            return self.hits / total;
+        }
+    };
+}
+
+pub fn main() void {
+    const a = mem.c_allocator();
+    var cache = LruCache([]const u8, i32).init(a, 2);
+    defer cache.deinit();
+    cache.put("one", 1);
+    cache.put("two", 2);
+    _ = cache.get("one");
+    cache.put("three", 3);
+    for k in [_][]const u8{ "one", "two", "three" } {
+        if (cache.get(k)) |v| {
+            io.println($"{k} = {v}");
+        } else {
+            io.println($"{k} is gone");
+        }
+    }
+    io.println($"hit ratio {cache.ratio():.2}");
+}
+
+test "evicts the oldest" {
+    var c = LruCache(u32, u32).init(testing.allocator(), 2);
+    defer c.deinit();
+    c.put(1, 10);
+    c.put(2, 20);
+    c.put(1, 11);
+    c.put(3, 30);
+    try testing.expectEqual(c.get(2), null);
+    try testing.expectEqual(@as(?u32, 11), c.get(1));
+}

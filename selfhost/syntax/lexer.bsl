@@ -47,7 +47,10 @@ pub const Token = struct {
 // 一条诊断（词法、语法报的都是错误）：编号（L001、P001……）、字节范围、说法，可能带一个改法
 // 别的语言里数字后面的类型后缀（1.5f、10L、10UL）
 // u32、_u64、f32 这样的后缀是哪个类型；不是是 null
-fn type_suffix(tail: []const u8) ?[]const u8 {
+pub fn type_suffix(after: []const u8) ?[]const u8 {
+    var n: usize = 0;
+    while (n < after.len and is_ident_char(after[n])) n += 1;
+    const tail = after[0..n];
     const t = tail.strip_prefix("_") ?? tail;
     const known = [_][]const u8{
         "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "f32", "f64"
@@ -57,6 +60,47 @@ fn type_suffix(tail: []const u8) ?[]const u8 {
 }
 
 const number_suffixes = [_][]const u8{ "f", "F", "l", "L", "u", "U", "ul", "UL", "ll", "LL", "d", "D" };
+
+// ${ok ? 'yes' : 'no'}：冒号在 $"…" 里是格式，照这里的写法写成 if
+fn chosen(a: mem.Allocator, code: []const u8) []const u8 {
+    const cond = code.split_once(" ? ") ?? return code;
+    const sides = cond.tail.split_once(" : ") ?? return code;
+    return fmt.alloc_print(a, $"if ({cond.head}) {sides.head} else {sides.tail}");
+}
+
+// JS 模板串（反引号里面的）写成 $"…"：${x} 是 {x}，字面的花括号写两个，双引号要转义
+fn template(a: mem.Allocator, inner: []const u8) []const u8 {
+    var out = List(u8).init(a);
+    out.append_slice("$\"");
+    var depth: usize = 0; // 在几层 ${ … } 里
+    var from: usize = 0; // 里面的代码从哪起
+    var i: usize = 0;
+    while (i < inner.len) : (i += 1) {
+        const c = inner[i];
+        if (depth != 0) { // 里面是代码
+            if (c == '{') depth += 1 else if (c == '}') depth -= 1;
+            if (depth != 0) continue;
+            out.append_slice(chosen(a, inner[from..i]));
+            out.push('}');
+        } else if (c == '$' and i + 1 < inner.len and inner[i + 1] == '{') {
+            depth = 1;
+            out.push('{');
+            i += 1;
+            from = i + 1;
+        } else if (c == '\\' and i + 1 < inner.len) {
+            if (inner[i + 1] not in .{ '`', '$' }) out.push(c);
+            out.push(inner[i + 1]);
+            i += 1;
+        } else switch (c) {
+            '{' => out.append_slice("{{"),
+            '}' => out.append_slice("}}"),
+            '"' => out.append_slice("\\\""),
+            else => out.push(c)
+        }
+    }
+    out.push('"');
+    return out.to_owned_slice();
+}
 
 pub const Diag = struct {
     code: []const u8,
@@ -480,7 +524,7 @@ const Lexer = struct {
 
     fn push_mode(self: *Lexer, m: Mode) void {
         if (self.modes.items.len >= 64) {
-            self.error_text("L010", self.pos, self.pos + 1, "interpolated strings nested too deeply");
+            self.error_text("L010", self.pos -| 2, self.pos, "interpolated strings nested too deeply");
             return;
         }
         self.modes.push(self.a, .{ .mode = m });
@@ -635,6 +679,8 @@ const Lexer = struct {
                         .text = fmt.alloc_print(self.a, $" as {ty}")
                     }
                 );
+                self.emit(if (ty[0] == 'f' or is_float) .float_lit else .int_lit, start, bad); // 数是对的，后面照常分析
+                return;
             } else {
                 self.error_text(
                     "L003", bad, self.pos,
@@ -674,11 +720,16 @@ const Lexer = struct {
             return;
         }
         self.pos += 1;
-        if (count != 1) {
-            self.error_text(
-                "L004", start, self.pos, "a character literal holds exactly one code point; use \"...\" for strings"
+        if (count != 1) { // 'hello'：当文字，后面照常分析
+            const inner = self.s[start + 1 .. self.pos - 1];
+            const text = inner.replace(self.diags.a, "\\'", "'").replace(self.diags.a, "\"", "\\\"");
+            self.error_fix(
+                "L004", start, self.pos, "a character literal holds exactly one code point; use \"...\" for strings", .{
+                    .title = "write it with double quotes", .begin = start, .end = self.pos,
+                    .text = fmt.alloc_print(self.diags.a, $"\"{text}\"")
+                }
             );
-            self.emit(.invalid, start, self.pos);
+            self.emit(if (ok and !inner.contains("\"")) .string_lit else .invalid, start, self.pos);
             return;
         }
         self.emit(if (ok) .char_lit else .invalid, start, self.pos);
@@ -815,6 +866,25 @@ const Lexer = struct {
     fn prefixed(self: *Lexer, kind: Tok, prefix: u8) void {
         const start = self.pos;
         self.pos += 1;
+        if (prefix == '#' and self.peek(0) == '[') { // #[derive(Debug)]（Rust）：不要
+            const line = self.s[self.pos..self.s.line_end(self.pos)];
+            var depth: i32 = 0;
+            var n: u32 = 0; // 到配上的 ] 为止
+            for ch in line {
+                n += 1;
+                if (ch == '[') depth += 1 else if (ch == ']') depth -= 1;
+                if (depth == 0) break;
+            }
+            if (depth == 0) {
+                self.pos += n;
+                self.error_fix(
+                    "L002", start, self.pos,
+                    "there's no '#[…]' here: values print, compare and copy without being told to; what there is goes in front as '@name'",
+                    .{ .title = "remove it", .begin = start, .end = self.pos, .text = "" }
+                );
+                return;
+            }
+        }
         if (!ascii.is_ident_start(self.peek(0))) {
             const p = [_]u8{prefix};
             self.error_at(
@@ -1184,19 +1254,10 @@ const Lexer = struct {
             // `x ${s}`（JS 的模板串）：这里是 $"x {s}"；反引号只用来给名字加引号
             const inner = self.s[start + 1 .. self.pos - 1];
             if (inner.index_of("${") != null) {
-                var fix: ?Fix = null;
-                var plain = true;
-                for ch in inner { plain = plain and ch != '"' and ch != '\\'; }
-                if (plain) {
-                    var text: []const u8 = "$\"";
-                    var from: usize = 0;
-                    while (inner[from..].index_of("${")) |k| {
-                        text = fmt.alloc_print(self.diags.a, $"{text}{inner[from .. from + k]}{{");
-                        from += k + 2;
-                    }
-                    text = fmt.alloc_print(self.diags.a, $"{text}{inner[from..]}\"");
-                    fix = .{ .title = "write it as $\"…\"", .begin = start, .end = self.pos, .text };
-                }
+                const fix = Fix{
+                    .title = "write it as $\"…\"", .begin = start, .end = self.pos,
+                    .text = template(self.diags.a, inner)
+                };
                 self.error_fix(
                     "L002", start, self.pos,
                     "text with values in it is written with '$' and double quotes: '$\"x = {x}\"' (backticks only quote a name)",

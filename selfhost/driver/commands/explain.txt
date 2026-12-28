@@ -439,6 +439,7 @@ A line starting with another @word is plain text, unless it looks like a misspel
 Warning: the name doesn't follow the naming convention (syntax.md section 1.1): types are PascalCase
 (abbreviations as one word: HttpServer), everything else snake_case. A type alias is a type (const Bytes = []const u8;).
 Names of C functions and type aliases starting with c_ (c_int, c_long) are exempt.
+'basalt fix --names' renames them all, with every use in the package; in the editor it's the quick fix on the name.
 
 @@ B001
 package.jsonc is invalid: it must be a JSON(C) object with a "name"; "deps" entries are

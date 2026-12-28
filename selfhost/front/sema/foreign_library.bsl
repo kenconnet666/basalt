@@ -135,18 +135,46 @@ pub fn library_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         const at = b.at(n.span);
         const tried = b.x.c.span_text(.{ .unit = at.unit, .begin = at.begin -| 4, .end = at.begin }) == "try ";
         const ours = if (tried) way.ours.strip_prefix("try ") ?? way.ours else way.ours;
-        const text = filled(b, ours, c.args);
+        const text = if (way.from == "std.thread") slept(b, path, c.args) else filled(b, ours, c.args);
         const from = if (way.from.len == 0) "" else fmt.alloc_print(b.al(), $" (import {way.from})");
         rep(b, "S001", c.callee.span, $"unknown function '{path}': write '{text ?? plain(b, ours)}'{from}");
         // 写死了例子的（睡多久、按什么排、解成什么类型）只说，不替人改
         const whole = text != null
-            and !way.ours.contains("100")
             and !way.ours.contains("x.name")
             and !way.ours.contains("(T,");
         if (whole) fix(b, fmt.alloc_print(b.al(), $"write '{text.!}'"), n.span, text.!);
         return true;
     }
     return false;
+}
+
+// 睡多久：Go 的 time.Sleep(3 * time.Millisecond)、Java 的 Thread.sleep(100)（毫秒）、Python 的 time.sleep(0.5)（秒）。
+// 数是写出来的才换得准，算出来的是 null
+fn slept(b: *Body, path: []const u8, args: []const *ast.Node) ?[]const u8 {
+    if (args.len != 1) return null;
+    const text = n_text(b, args[0].span);
+    if (path == "Thread.sleep" or path == "time.sleep") {
+        if (fmt.parse_int(u64, text, 10) catch null) |n|
+            return fmt.alloc_print(
+                b.al(), $"thread.sleep(.{if (path == "Thread.sleep") "from_ms" else "from_secs"}({n}))"
+            );
+        const secs = (fmt.parse_float(f64, text) catch null) ?? return null;
+        return if (path == "time.sleep") fmt.alloc_print(b.al(), $"thread.sleep(.from_ms({(secs * 1000) as u64}))")
+            else null;
+    }
+    const cut = text.split_once(" * ");
+    var count = if (cut) |x| x.head else "1";
+    var unit = if (cut) |x| x.tail else text;
+    if (count.starts_with("time.")) { const old = count; count = unit; unit = old; } // time.Second * 2
+    const n = (fmt.parse_int(u64, count, 10) catch null) ?? return null;
+    return switch (unit) {
+        "time.Millisecond" => fmt.alloc_print(b.al(), $"thread.sleep(.from_ms({n}))"),
+        "time.Second" => fmt.alloc_print(b.al(), $"thread.sleep(.from_secs({n}))"),
+        "time.Minute" => fmt.alloc_print(b.al(), $"thread.sleep(.from_secs({n * 60}))"),
+        "time.Microsecond" => fmt.alloc_print(b.al(), $"thread.sleep(.from_ns({n * 1000}))"),
+        "time.Nanosecond" => fmt.alloc_print(b.al(), $"thread.sleep(.from_ns({n}))"),
+        else => null
+    };
 }
 
 // 实参填进去；不够的是 null

@@ -5,6 +5,7 @@ pub import .completion;
 pub import .dump;
 pub import .servers.dap;
 pub import .lang_docs;
+pub import .naming;
 pub import .servers.lsp;
 pub import .servers.mcp;
 pub import .servers.mcp_debug;

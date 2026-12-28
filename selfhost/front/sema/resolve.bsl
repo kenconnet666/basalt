@@ -19,6 +19,7 @@ import std.core.text.{Nearest, ascii};
 import basalt.syntax.ast;
 import .hir;
 import .types;
+import .from_zig;
 import .spelling;
 import .reflect;
 import ..load;
@@ -190,11 +191,15 @@ fn makes_type(decl: ?*const ast.Node) bool {
 // m 是文件夹的 index.bsl、要的 name 它没导出，可是文件夹里正有这个文件 / 子文件夹（别的包只看得见 index.bsl 导出的）：说它在、
 // 没导出；包最上面的 index.bsl 把它转出了的话，说从哪 import（std.core.collections.slice → std.core.slice）。
 // name 是 index：文件夹的 index.bsl 就是文件夹自己
-fn unexported_module(m: *Checker, name: []const u8) ?[]const u8 {
+fn unexported_module(m: *Checker, name: []const u8) ?Unexported {
     const a = m.al();
     const me = m.src();
     if (!me.is_index) return null;
-    if (name == "index") return fmt.alloc_print(a, $"a folder's index.bsl is the folder itself, import '{me.prefix}'");
+    if (name == "index")
+        return .{
+            .how = fmt.alloc_print(a, $"a folder's index.bsl is the folder itself, import '{me.prefix}'"),
+            .path = me.prefix
+        };
     const dir = io.path.parent(me.path);
     const here = m.w.prog.list_dir(dir);
     const file = fmt.alloc_print(a, $"{name}.bsl");
@@ -223,10 +228,10 @@ fn unexported_module(m: *Checker, name: []const u8) ?[]const u8 {
     for e in me.imports.items {
         if (!e.decl.is_pub or !e.decl.glob or e.target.unit == no_unit) continue;
         if (m.w.prog.units.items[e.target.unit].path != path) continue;
-        return fmt.alloc_print(
+        return .{ .how = fmt.alloc_print(
             a,
             $"the names in {what} belong to '{me.prefix}' itself: 'import {me.prefix};', then '{name_of(me.prefix)}.…'"
-        );
+        ), .path = me.prefix };
     }
     // index.bsl 写了 pub import .list.{List, RawList}：文件本身看不见，名字都在文件夹身上
     for e in me.imports.items {
@@ -234,18 +239,21 @@ fn unexported_module(m: *Checker, name: []const u8) ?[]const u8 {
         if (m.w.prog.units.items[e.target.unit].path != path) continue;
         var names: []const u8 = "";
         for x in e.decl.items { names = if (names.len == 0) x.name else fmt.alloc_print(a, $"{names}, {x.name}"); }
-        return fmt.alloc_print(
+        return .{ .how = fmt.alloc_print(
             a, $"what {what} has for others is given out by the folder: 'import {me.prefix}.{{{names}}};'"
-        );
+        ) };
     }
     if (via.len != 0)
-        return fmt.alloc_print(
+        return .{ .how = fmt.alloc_print(
             a, $"{what} is there, but other packages only see what index.bsl exports; import '{via}'"
-        );
-    return fmt.alloc_print(
+        ), .path = via };
+    return .{ .how = fmt.alloc_print(
         a, $"{what} is there, but its index.bsl doesn't export it (other packages only see what index.bsl exports)"
-    );
+    ) };
 }
+
+// 文件在、可是够不着：怎么说；path：该 import 哪个（空的是没有）
+const Unexported = struct { how: []const u8, path: []const u8 = "" };
 
 // m 在标准库里，name 是 std 底下另一个包（std.core 没有 heap，有 std.heap）
 fn std_package(m: *Checker, name: []const u8) ?[]const u8 {
@@ -281,6 +289,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
     const change = |to: []const u8| => m.fix(fmt.alloc_print(a, $"change to '{to}'"), word, to);
 
     if (m.src().is_c) if (load.c_missing(a, m.src().text, name)) |how| return say(how); // 没翻的、在别的头文件里的
+    if (from_zig.outer_call(m, at, name)) |x| { say(x.how); return x.offer(m); } // io.getStdOut().writer()、heap.GeneralPurposeAllocator(.{}){}
     if (spelling.module_way(prefix, name)) |way| {
         say(way.how);
         if (way.path.len != 0) spelling.move_fix(m, at, name, way.path);
@@ -289,7 +298,12 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         const next = m.span_text(.{ .unit = at.unit, .begin = at.end, .end = at.end + 1 });
         return change(if (next == "(") way.to.strip_suffix("()") ?? way.to else way.to);
     }
-    if (unexported_module(m, name)) |how| return say(how);
+    const whole_path = at.end - at.begin == (mod.len + 1 + name.len) as u32; // import 里的一整条
+    if (unexported_module(m, name)) |x| {
+        say(x.how);
+        if (x.path.len != 0 and whole_path) m.fix(fmt.alloc_print(a, $"import '{x.path}'"), at, x.path);
+        return;
+    }
     if (spelling.method_of_export(m, name, true)) |how| return say(how); // fs.mkdir：Io 的 make_dir
     if (spelling.limit_elsewhere(name, .module)) |how| return say(how); // math.maxInt(u8)
     if (spelling.go_limit(a, name)) |own| {
@@ -310,7 +324,18 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         const write = fmt.alloc_print(a, $"#{x.name}");
         return m.fix(fmt.alloc_print(a, $"write '{write}'"), whole, write);
     };
-    if (beside(m, name)) |how| return say(how);
+    if (beside(m, name)) |other| {
+        const path = m.w.mods[other].src().prefix;
+        const c = &m.w.mods[at.unit]; // 写它的那个文件
+        // 自己也在这个文件夹里：pub 的名字不用 import、不带模块名
+        if (other == at.unit or c.src().siblings.items.contains(other)) if (spelling.with_module(c, at, name)) |whole| {
+            say(fmt.alloc_print(
+                a, $"it's in '{path}', and the files of one folder see each other's pub names: just '{name}'"
+            ));
+            return m.fix(fmt.alloc_print(a, $"write '{name}'"), whole, name);
+        };
+        return say(fmt.alloc_print(a, $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'"));
+    }
     if (spelling.method_of_export(m, name, false)) |how| return say(how); // time.parse：DateTime.parse
     if (like.len == 0) {
         if (prefix.starts_with("std")) if (spelling.type_from_std(name)) |other| { // import std.core.collections.{HashSet}
@@ -318,32 +343,34 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             if (other.own.len != 0 and hide_symbol(m, other.own) != null) change(other.own);
             return;
         };
-        if (spelling.in_submodule(m, name)) |how| return say(how); // thread.Mutex 在 std.thread.sync 里
+        if (spelling.in_submodule(m, name)) |x| { // thread.Mutex 在 std.thread.sync 里
+            say(x.how);
+            return spelling.move_fix(m, at, name, x.path);
+        }
         if (std_package(m, name)) |own| { // import std.core.heap：它在 std 底下
             say(fmt.alloc_print(a, $"it's 'import {own}'"));
-            if (at.end - at.begin == (mod.len + 1 + name.len) as u32)
+            if (whole_path)
                 m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
             return;
         }
         // 导出的名字里没有像的，文件夹里有名字差不多的文件 / 子文件夹（lst 对 list.bsl）：说它，连同它为什么够不着
         if (near_file(m, name)) |x| {
-            const how = unexported_module(m, x) ?? "";
+            const how = if (unexported_module(m, x)) |u| u.how else "";
             return m.err("S012", at, fmt.alloc_print(a, $"{lead}; did you mean '{x}'? {how}").trim_end());
         }
     }
     spelling.report(m, "S012", at, lead, name, like);
 }
 
-// 同一个文件夹的另一个文件里 pub 着的（import .exprs.{coerce}，它在 coerce.bsl 里）：说在哪个文件、怎么 import；没有是 null
-fn beside(m: *Checker, name: []const u8) ?[]const u8 {
+// 同一个文件夹的另一个文件里 pub 着的（import .exprs.{coerce}，它在 coerce.bsl 里）：是哪个文件；没有是 null
+fn beside(m: *Checker, name: []const u8) ?u32 {
     if (m.src().is_index) return null; // 文件夹自己的：没转出的由 unexported_module、in_submodule 说
     for i in m.src().siblings.items {
         if (i == no_unit) continue;
         const other = &m.w.mods[i];
         const s = exports(other, name) ?? continue;
         if (s.kind == .alias or s.kind == .module or s.kind == .builtin_module) continue;
-        const path = other.src().prefix;
-        return fmt.alloc_print(m.al(), $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'");
+        return i;
     }
     return null;
 }
@@ -369,6 +396,8 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
             );
             m.note(s.span, "declared here");
             if (way) |x| if (x.path.len != 0) spelling.move_fix(m, at, name, x.path);
+            if (way == null and at.unit < m.w.prog.units.items.len
+                and m.w.prog.units.items[at.unit].package == m.src().package) spelling.pub_fix(m, s);
         }
         return null;
     }
@@ -3006,10 +3035,8 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             if (user_attr(x, a, "a union variant")) |uv| vudas.push(uv);
         }
         var pt = x.tt().void_t;
-        if (f.ty) |ft| {
-            // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
-            pt = if (ft.data == .container_type) own_type(x, t, f, ft) else resolve_type(x, ft);
-        }
+        // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型，同字段的：只有字段的照结构算，两个变体的一样就是同一个类型
+        if (f.ty) |ft| pt = type_of_field(x, t, f, ft);
         if (contains_by_value(pt, t)) {
             report(
                 x, "S015", f.span, $"'{nd.display}' contains itself by value through variant '{f.name}'; use a pointer"

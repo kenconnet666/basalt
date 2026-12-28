@@ -75,6 +75,8 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     if (in_variant.len != 0) hint = fmt.alloc_print(b.al(), $" (say which one it is: {in_variant})");
     b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}{hint}"));
     if (hint.len == 0) spelling.type_note(b, to);
+    if (e.ty.data == .pointer and to.data == .pointer and !to.data.pointer.is_const)
+        if (const_behind(b, e)) |l| var_fix(b, l);
     member_fix(b, e, to);
     null_check_fix(b, e, to);
     interface_fix(b, e, to);
@@ -110,6 +112,24 @@ fn random_of(b: *Body, e: *const hir.Expr, to: *const Type) ?[]const u8 {
         "below" => fmt.alloc_print(b.al(), $"{text[0..cut]}.range({tname(b, to)}, 0, {args})"),
         else => null
     };
+}
+
+// 要切片、给了一个个出的（s.split("\\n")）：它的 next 给的正好是那种元素
+fn one_by_one(b: *Body, from: *Type, to: *Type) ?[]const u8 {
+    if (to.data != .slice) return null;
+    const next = method_of(b.x.c.w, from, "next") ?? return null;
+    if (next.ty == null) return null;
+    const gives = next.ty.data.function.ret;
+    if (gives.data != .optional or gives.data.optional != to.data.slice.elem) return null;
+    return " (it gives its pieces one at a time: return it as it is and loop over it, 'for x in it { … }', or gather them, 'seq.of(it).collect(a).items', import std.core.seq)";
+}
+
+// 要能写的指针、给了 &c 或者 &c.x，c 是写了 const 的局部变量：是哪个
+fn const_behind(b: *Body, e: *hir.Expr) ?*hir.Local {
+    var at = if (e.data is .addr_of x) x else return null;
+    while (at.data is .field f) at = f.base;
+    const l = if (at.data is .local x) x else return null;
+    return if (l.is_mut or l.is_param or l.hidden or const_keyword(b.x.c, l.span, l.name) == null) null else l;
 }
 
 // 要切片、给了 List（有 items 字段、正好是那种切片）：怎么写
@@ -400,6 +420,7 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     const from = e.ty;
     if (by_pointer(b, from, to)) |how| return how;
     if (its_items(b, e, to)) |how| return how;
+    if (one_by_one(b, from, to)) |how| return how;
     if (member_as_text(e, to)) |name|
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
     if (random_of(b, e, to)) |new|
@@ -532,8 +553,14 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             if (p.is_const and !p.many and p.elem.data is .array arr and to.data is .slice s and s.elem == arr.elem)
                 return " (the array is const, and a '[]T' can write to its items: take a '[]const T' where they're only read, or declare the array with 'var')";
             if (to.data == .pointer and to.data.pointer.elem == p.elem and to.data.pointer.many == p.many
-                    and p.is_const and !to.data.pointer.is_const)
+                    and p.is_const and !to.data.pointer.is_const) {
+                if (const_behind(b, e)) |l|
+                    return fmt.alloc_print(
+                        b.al(),
+                        $" ('{l.name}' is declared 'const', so it can only be read through its address: declare it with 'var')"
+                    );
                 return " (it points at read-only data: a '*const' pointer can't become a writable one)";
+            }
         },
         .slice => |s| {
             if (to.data == .pointer and to.data.pointer.many and to.data.pointer.elem == s.elem)

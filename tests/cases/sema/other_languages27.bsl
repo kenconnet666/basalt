@@ -12,7 +12,7 @@ export const most = 4; // #error(P001): what other files may use is marked 'pub'
 class Shelf { // #error(P001): a type is declared as a value: 'const Shelf = struct { … };'
     users: List<User>, // #error(P001): type arguments go in parentheses: 'List(i32)'
     last: Option<User>, // #error(P001): a value that may be missing has the type '?T'
-    find(id: i64) { return null; } // #error(P001): a method starts with 'fn' and takes the value it's called on first: 'fn find(self: *Self, …) RETURN_TYPE { … }'
+    find(id: i64) { return null; } // #error(P001): a method starts with 'fn' and takes the value it's called on first: 'fn find(self: *Self, id: i64) void { … }'
 }
 
 enum Role { // #error(P001): a type is declared as a value: 'const Role = enum { … };'

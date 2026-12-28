@@ -9,8 +9,9 @@ import std.core.collections.{List};
 import std.core.fmt;
 import std.core.mem;
 import std.core.testing;
+import std.core.text.ascii;
 import std.io;
-import .ast.{Node};
+import .ast.{Node, Span};
 import .lexer;
 import .parser;
 
@@ -127,6 +128,43 @@ fn plain_type(name: []const u8) []const u8 {
 }
 
 // ---------------------------------------------------------------- 语句
+
+/// 停在 { 上、前面是 .名字：xs.map { it * 2 }、xs.filter { x -> x > 2 }（Kotlin、Groovy）、xs.map { $0 * 2 }、xs.map { x in x * 2 }（Swift）
+/// 是写在括号外面的 lambda：说一句、带改法，换成 (|it| => it * 2) 的记号接着解析。不是这种的是 false
+pub fn trailing_closure(p: *Parser) bool {
+    const open = p.pos;
+    const close = closes_at(p, open);
+    if (p.kind_at(close) != .r_brace or close == open + 1) return false;
+    if (p.kind_at(open + 1) == .dot or !ascii.is_lower(p.text(open - 1)[0])) return false; // ast.Span{ .begin = it.begin }：给类型的字段
+    var from = open + 1; // 体从哪起
+    var names: []const u8 = "";
+    var i = from;
+    while (p.kind_at(i) == .identifier and p.kind_at(i + 1) == .comma) i += 2;
+    const arrow = p.kind_at(i + 1) == .minus and p.kind_at(i + 2) == .gt; // ->
+    if (p.kind_at(i) == .identifier and (arrow or (p.text(i + 1) == "in" and i + 2 < close))) {
+        names = p.text_of(from, i + 1);
+        from = i + if (arrow) 3 else 2 as usize;
+    } else for k in [from..close) {
+        if (p.kind_at(k) == .identifier and p.text(k) == "it" and p.kind_at(k - 1) != .dot) { names = "it"; break; }
+    }
+    if (names.len == 0 or from >= close) return false;
+    var depth: i32 = 0;
+    for k in [from..close) {
+        depth += parser.bracket_delta(p.kind_at(k));
+        if (p.kind_at(k) == .semicolon or (depth == 0 and p.kind_at(k) == .comma)) return false; // 几句的体：结果写在哪不一样，不替它改
+    }
+    const at = p.cur_span().to(p.span_of(close));
+    const whole = Span{ .begin = p.span_of(open - 1).end, .end = at.end }; // 名字和 { 之间的空格不要了
+    const text = fmt.alloc_print(p.a, $"(|{names}| => {p.text_of(from, close)})");
+    p.error_with(
+        at, fmt.alloc_print(p.a, $"a lambda goes inside the parentheses, with its names in bars: '{text}'"),
+        p.written(whole, text)
+    );
+    p.go(close + 1);
+    p.mend();
+    p.silenced = false;
+    return true;
+}
 
 /// 语句开头：std::vector<int> v = {1, 2, 3};、Map<String, Integer> m = new HashMap<>();、std::string s = "hi";、std::cout << x;、
 /// guard let x = f() else { return }、synchronized (x) { … }、when (x) { 1 -> … }

@@ -233,6 +233,7 @@ pub const Parser = struct {
         while (self.cur() != .eof) {
             if (self.diags.enough("P001", self.cur_span().begin)) break;
             const before = self.pos;
+            if (script_decl(self, &decls)) continue; // use std::fmt;、直接写在文件里的语句
             if (self.top_decl()) |n| decls.push(n);
             if (self.pos == before) _ = self.advance(); // 保底前进
         }
@@ -427,7 +428,6 @@ pub const Parser = struct {
         if (self.cur() == .invalid) { // 词法已经报过这个记号：不再报一句 expected，只把这条语句记成坏的
             self.silenced = true;
             self.mark_broken();
-            quote_fix(self);
             return null;
         }
         const da = self.diags.a;
@@ -1043,7 +1043,8 @@ pub const Parser = struct {
     fn repeated(self: *Parser, whole: Span, elem: *Node, count: *Node) *Node {
         const text: Fn(*const Node) []const u8 = |n| => self.cut(n.span.begin, n.span.end);
         const kind: []const u8 = switch (elem.data) {
-            .bool_lit => "bool", .float_lit => "f64", .string_lit => "[]const u8", .char_lit => "u8", else => "i32",
+            .bool_lit => "bool", .string_lit => "[]const u8", .char_lit => "u8",
+            else => lexer.type_suffix(self.src[elem.span.end..]) ?? (if (elem.data == .float_lit) "f64" else "i32") // [0u8; 256]
         };
         const inner = self.repeat;
         const nested = elem.data == .builtin_call and inner.at == elem.span.begin;
@@ -1065,7 +1066,8 @@ pub const Parser = struct {
         }
         self.repeat = r;
         self.repeat.diag = self.diags.list.items.len;
-        const bare = self.bare_at == whole.begin and elem.data != .anon_init;
+        const bare = elem.data != .anon_init
+            and (self.bare_at == whole.begin or lexer.type_suffix(self.src[elem.span.end..]) != null);
         self.remark(
             whole,
             "an array with every element the same is '#splat(x)', or '#splat([8]T, x)' where nothing else says its type",
@@ -1553,6 +1555,13 @@ pub const Parser = struct {
 
     fn binary(self: *Parser, min_prec: i32, flags: u32) *Node {
         const start = self.pos;
+        if (self.is_ident("await") and self.peek(1) == .identifier and !self.t[self.pos + 1].newline_before) {
+            const word = self.cur_span();
+            self.remark(word, "there's no 'await' here: a call already waits for its result", .{
+                .title = "remove 'await'", .begin = word.begin, .end = self.t[self.pos + 1].begin, .text = ""
+            });
+            _ = self.advance();
+        }
         // comptime a == b：管到比较为止（and / or 另一边不管）；在更紧的运算符右边时照那边的优先级停
         if (self.cur() == .kw_comptime) {
             _ = self.advance();
@@ -1605,6 +1614,7 @@ pub const Parser = struct {
                 reject_chained_comparison(self);
                 continue;
             }
+            if (k == .pipe and self.capture_ahead() != null) return lhs; // .px |v| => …：不是按位或
             const symbolic = k == .u_in or k == .u_notin;
             if (min_prec <= prec_cmp and (symbolic or self.at_membership())) {
                 const op_start = self.pos;
@@ -2299,6 +2309,7 @@ pub const Parser = struct {
                 .l_brace => {
                     // T{ … }：只接在名字、Self、成员路径、数组类型、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
                     if (self.newline_before()) return e;
+                    if (e.data is .field) if (trailing_closure(self)) continue; // xs.map { it * 2 }
                     if (flags & no_init != 0 and !(flags & array_init != 0 and e.data == .array_type)) return e;
                     const is_call = e.data == .call;
                     if (!(e.data == .ident or e.data == .self_type or e.data == .field or e.data == .array_type)
@@ -2637,6 +2648,14 @@ pub const Parser = struct {
         var caps = List(Capture).init(self.a);
         var operands = List(*Node).init(self.a);
         var comptime_source = false;
+        if (self.cur() == .amp and self.peek(1) == .identifier) { // for &x in xs（Rust）
+            self.remark(self.cur_span(),
+                "the loop's name holds the item itself: 'for x in xs' ('*x' is a pointer to it)",
+                .{
+                    .title = "remove '&'", .begin = self.cur_span().begin, .end = self.cur_span().end, .text = ""
+                });
+            _ = self.advance();
+        }
         if (self.cur() == .l_paren) {
             if (items_for(self)) |it| { // for (x in xs)、for (const x of xs)、for (auto x : xs)
                 const whole = self.cur_span().to(self.span_of(it.close));
@@ -3089,7 +3108,7 @@ pub const Parser = struct {
                 return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = bargs } });
             },
             .kw_struct => return self.container_type(.struct_, false),
-            .kw_enum => return self.container_type(.enum_, false),
+            .kw_enum => return data_enum(self) ?? self.container_type(.enum_, false),
             .kw_union => return self.container_type(.union_, false),
             .kw_interface => return self.interface_type(),
             .kw_opaque => return self.unsupported(
@@ -3130,10 +3149,12 @@ pub const Parser = struct {
                             "there's no map literal here: a struct value is '.{ .name = value }'; keys known only at run time go in a HashMap ('m.put(a, key, value)')"
                         );
                     // {1, 2, 3}、{ .x = 1 }（C 的初始化）、{ x: 1 }（JS）：报一条、带改法，照 .{ … } 接着解析（x: 1 在里面另说）
+                    const empty = self.peek(1) == .r_brace;
                     const fields = self.peek(1) == .dot or (self.peek(1) == .identifier and self.peek(2) == .colon);
                     self.remark(
                         self.cur_span(),
-                        if (fields) "a struct value in braces is written with a dot in front: '.{ .x = 1 }'"
+                        if (empty) "nothing in braces is written with a dot in front: '.{}'"
+                            else if (fields) "a struct value in braces is written with a dot in front: '.{ .x = 1 }'"
                             else "a list of values in braces is written with a dot in front: '.{ 1, 2, 3 }'",
                         self.written(self.cur_span(), ".{")
                     );
@@ -3199,7 +3220,6 @@ pub const Parser = struct {
         }
         if (self.cur() == .invalid) { // 词法报过的一个记号（写坏的数、没收尾的字）：当一个值，后面的照常解析
             self.mark_broken();
-            quote_fix(self);
             _ = self.advance();
             return self.make(s, .error_node);
         }
@@ -3338,9 +3358,11 @@ pub const Parser = struct {
                 _ = self.advance();
             }
             if (access_section(self)) continue; // public:（C++）
+            const still = self.is_ident("static");
             foreign_modifiers(self, true);
             const is_pub = self.accept(.kw_pub);
             foreign_modifiers(self, true);
+            if (kind == .struct_ and script_member(self, still)) continue; // add(x: number): boolean { … }、count = 1;
             if (kind == .struct_ and !self.silenced and c_field(self)) continue; // char name[16];
             if (self.peek(1) == .identifier and self.peek(2) == .l_paren
                     and self.cur() == .identifier and self.cur_text() in .{ "func", "fun", "function", "def" }) {
@@ -3508,6 +3530,36 @@ pub const Parser = struct {
         };
     }
 
+    pub fn is_word(self: *const Parser, i: usize, word: []const u8) bool {
+        return self.kind_at(i) == .identifier and self.text(i) == word;
+    }
+
+    // 停在 | 上：后面是不是 |v| =>、|*v, i| =>（捕获写到箭头前面去了）；是就给 => 在第几个记号
+    fn capture_ahead(self: *const Parser) ?usize {
+        var i = self.pos + 1;
+        while (true) : (i += 1) {
+            if (self.kind_at(i) == .star) i += 1;
+            if (self.kind_at(i) != .identifier) return null;
+            i += 1;
+            if (self.kind_at(i) != .comma) break;
+        }
+        return if (self.kind_at(i) == .pipe and self.kind_at(i + 1) == .fat_arrow) i + 1 else null;
+    }
+
+    // 停在 | 上：把 |v, i| 收进 pr
+    fn captures(self: *Parser, pr: *Prong) void {
+        _ = self.advance();
+        var caps = List(Capture).init(self.a);
+        while (self.cur() != .pipe and self.cur() != .eof) {
+            var c = Capture{};
+            self.capture_item(&c);
+            caps.push(c);
+            if (!self.accept(.comma)) break;
+        }
+        _ = self.expect(.pipe);
+        pr.captures = caps.to_owned_slice();
+    }
+
     // Rust 的 .circle if big =>：条件写在箭头后面，.circle => where (big)
     fn guard_before_arrow(self: *Parser, pr: *Prong) void {
         const at = self.cur_span();
@@ -3582,6 +3634,15 @@ pub const Parser = struct {
                 pr.items = items.to_owned_slice();
                 self.payload_pattern(&pr);
             }
+            if (self.cur() == .pipe) if (self.capture_ahead()) |arrow| { // .px |v| => v
+                const names = self.text_of(self.pos, arrow);
+                const at = self.cur_span().to(self.span_of(arrow));
+                self.remark(
+                    at, fmt.alloc_print(self.a, $"a prong's names go after the arrow: '=> {names} …'"),
+                    self.written(at, fmt.alloc_print(self.a, $"=> {names}"))
+                );
+                self.captures(&pr);
+            };
             if (pr.items.len == 1 and self.cur() == .identifier and self.peek(1) == .fat_arrow) {
                 const cap = mem.alloc(self.a, Capture, 1);
                 cap[0] = .{};
@@ -3592,17 +3653,7 @@ pub const Parser = struct {
                 self.recover_item(self.pos);
                 continue;
             }
-            if (pr.captures.len == 0 and self.starts_capture() and self.accept(.pipe)) {
-                var caps = List(Capture).init(self.a);
-                while (self.cur() != .pipe and self.cur() != .eof) {
-                    var c = Capture{};
-                    self.capture_item(&c);
-                    caps.push(c);
-                    if (!self.accept(.comma)) break;
-                }
-                _ = self.expect(.pipe);
-                pr.captures = caps.to_owned_slice();
-            }
+            if (pr.captures.len == 0 and self.starts_capture() and self.cur() == .pipe) self.captures(&pr);
             if (self.is_ident("where") and self.peek(1) == .l_paren) { // 守卫
                 self.keyword();
                 _ = self.expect(.l_paren);

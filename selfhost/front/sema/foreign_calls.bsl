@@ -8,6 +8,7 @@ import std.core.collections.{List};
 import std.core.text.ascii;
 import basalt.syntax.ast;
 import basalt.syntax.zig;
+import .from_zig;
 import .hir;
 import .spelling;
 import .types;
@@ -65,7 +66,8 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             const new = fmt.alloc_print(b.al(), $"#{f.name}({b.x.c.span_text(b.at(f.base.span))}{rest})");
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         }
-        if (how.starts_with("loop over it as it is") and c.args.len == 0) drop_iter(b, n, &f);
+        if ((how.starts_with("loop over it as it is") or how.starts_with("text is its bytes")) and c.args.len == 0)
+            drop_iter(b, n, &f);
         if (how.starts_with("the length") and c.args.len == 0) // xs.length() → xs.len
             b.x.c.fix(
                 "write '.len'",
@@ -99,6 +101,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         );
         const own = if (c.args[0].data == .istring) "print" else "append_slice";
         b.x.c.fix(fmt.alloc_print(b.al(), $"change to '{own}'"), b.at(f.name_span), own);
+    } else if (from_zig.random_call(b, n, t, f, c.args)) {
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
         if (like.len != 0 or !on_items(b, t, f, c.args, false))

@@ -1,0 +1,214 @@
+import std.io;
+import std.core.mem;
+import std.core.collections.{List};
+import std.core.testing;
+
+const Node = union(enum) {
+    char: u8,
+    any,
+    class: struct { items: []const Range, negated: bool },
+    star: *Node,
+    plus: *Node,
+    maybe: *Node,
+    cat: []const *Node,
+    alt: []const *Node,
+    group: struct { index: usize, inner: *Node },
+    start,
+    end,
+};
+
+const Range = struct { lo: u8, hi: u8 };
+
+const Parser = struct {
+    a: mem.Allocator,
+    src: []const u8,
+    pos: usize = 0,
+    groups: usize = 0,
+
+    fn peek(self: *Parser) ?u8 {
+        if (self.pos >= self.src.len) return null;
+        return self.src[self.pos];
+    }
+
+    fn make(self: *Parser, n: Node) *Node {
+        const p = mem.create(self.a, Node);
+        p.* = n;
+        return p;
+    }
+
+    fn alternation(self: *Parser) !*Node {
+        var parts = List(*Node).init(self.a);
+        parts.push(try self.sequence());
+        while (self.peek() == '|') {
+            self.pos += 1;
+            parts.push(try self.sequence());
+        }
+        if (parts.len() == 1) return parts.items[0];
+        return self.make(.{ .alt = parts.items });
+    }
+
+    fn sequence(self: *Parser) !*Node {
+        var parts = List(*Node).init(self.a);
+        while (self.peek()) |c| {
+            if (c == '|' or c == ')') break;
+            var atom = try self.atom();
+            while (self.peek()) |op| {
+                atom = switch (op) {
+                    '*' => self.make(.{ .star = atom }),
+                    '+' => self.make(.{ .plus = atom }),
+                    '?' => self.make(.{ .maybe = atom }),
+                    else => break,
+                };
+                self.pos += 1;
+            }
+            parts.push(atom);
+        }
+        return self.make(.{ .cat = parts.items });
+    }
+
+    fn atom(self: *Parser) !*Node {
+        const c = self.peek() ?? return error.unbalanced;
+        self.pos += 1;
+        switch (c) {
+            '.' => return self.make(.any),
+            '^' => return self.make(.start),
+            '$' => return self.make(.end),
+            '*', '+', '?' => return error.nothing_to_repeat,
+            '(' => {
+                self.groups += 1;
+                const index = self.groups;
+                const inner = try self.alternation();
+                if (self.peek() != ')') return error.unbalanced;
+                self.pos += 1;
+                return self.make(.{ .group = .{ .index = index, .inner = inner } });
+            },
+            '[' => return self.class(),
+            '\\' => {
+                const e = self.peek() ?? return error.trailing;
+                self.pos += 1;
+                return self.make(.{ .char = e });
+            },
+            else => return self.make(.{ .char = c }),
+        }
+    }
+
+    fn class(self: *Parser) !*Node {
+        var items = List(Range).init(self.a);
+        var negated = false;
+        if (self.peek() == '^') {
+            negated = true;
+            self.pos += 1;
+        }
+        while (self.peek()) |c| {
+            self.pos += 1;
+            if (c == ']') return self.make(.{ .class = .{ .items = items.items, .negated = negated } });
+            var hi = c;
+            if (self.peek() == '-' and self.pos + 1 < self.src.len and self.src[self.pos + 1] != ']') {
+                hi = self.src[self.pos + 1];
+                self.pos += 2;
+            }
+            items.push(.{ .lo = c, .hi = hi });
+        }
+        return error.bad_class;
+    }
+};
+
+const Match = struct {
+    groups: [10]?[2]usize = #splat([10]?[2]usize, null),
+};
+
+const Matcher = struct {
+    text: []const u8,
+    m: Match = .{},
+
+    fn run(self: *Matcher, n: *const Node, at: usize, next: Fn(usize) bool) bool {
+        switch (n.*) {
+            .char => |c| return at < self.text.len and self.text[at] == c and next(at + 1),
+            .any => return at < self.text.len and next(at + 1),
+            .class => |k| {
+                if (at >= self.text.len) return false;
+                const c = self.text[at];
+                var in = false;
+                for r in k.items { if (c >= r.lo and c <= r.hi) in = true; }
+                return in != k.negated and next(at + 1);
+            },
+            .star => |inner| {
+                if (self.run(inner, at, |i| => i > at and self.run(n, i, next))) return true;
+                return next(at);
+            },
+            .plus => |inner| return self.run(inner, at, |i| => next(i) or (i > at and self.run(n, i, next))),
+            .maybe => |inner| return self.run(inner, at, next) or next(at),
+            .cat => |parts| return self.all(parts, at, next),
+            .alt => |parts| {
+                for p in parts { if (self.run(p, at, next)) return true; }
+                return false;
+            },
+            .group => |g| {
+                const old = self.m.groups[g.index];
+                if (self.run(g.inner, at, |i| => {
+                    self.m.groups[g.index] = .{ at, i };
+                    return next(i);
+                })) return true;
+                self.m.groups[g.index] = old;
+                return false;
+            },
+            .start => return at == 0 and next(at),
+            .end => return at == self.text.len and next(at),
+        }
+    }
+
+    fn all(self: *Matcher, parts: []const *Node, at: usize, next: Fn(usize) bool) bool {
+        if (parts.len == 0) return next(at);
+        return self.run(parts[0], at, |i| => self.all(parts[1..], i, next));
+    }
+};
+
+pub const Regex = struct {
+    arena: mem.Arena,
+    root: *Node,
+
+    pub fn compile(a: mem.Allocator, src: []const u8) !Regex {
+        var arena = mem.Arena.init(a);
+        errdefer arena.deinit();
+        var p = Parser{ .a = arena.allocator(), .src = src };
+        const root = try p.alternation();
+        if (p.pos != src.len) return error.unbalanced;
+        return .{ .arena = arena, .root = root };
+    }
+
+    pub fn deinit(self: *Regex) void { self.arena.deinit(); }
+
+    pub fn find(self: *const Regex, text: []const u8) ?Match {
+        for start in [0..text.len + 1) {
+            var m = Matcher{ .text = text };
+            var end: usize = 0;
+            if (m.run(self.root, start, |i| => { end = i; return true; })) {
+                m.m.groups[0] = .{ start, end };
+                return m.m;
+            }
+        }
+        return null;
+    }
+};
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    var re = try Regex.compile(a, "([a-z]+)@([a-z]+)\\.(com|org)");
+    defer re.deinit();
+    const text = "mail bob@example.com or alice@site.org now";
+    if (re.find(text)) |m| {
+        for i, g in [0..), m.groups {
+            if (g) |r| io.println($"{i}: {text[r[0]..r[1]]}");
+        }
+    }
+    const bad = Regex.compile(a, "(ab");
+    if (bad) |_| {} else |e| io.println($"error: {e}");
+}
+
+test "matching" {
+    var re = try Regex.compile(testing.allocator(), "^a(b|c)*d$");
+    defer re.deinit();
+    try #expect(re.find("abcbd") != null);
+    try #expect(re.find("abxd") == null);
+    try #expect(re.find("ad").!.groups[1] == null);
+}

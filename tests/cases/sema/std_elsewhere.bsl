@@ -9,7 +9,7 @@ pub fn main() void {
     const a = mem.c_allocator();
     const s = json.stringify(a, 1); // #error(S012): a value is written with 'json.pretty(a, value)'
     const p = json.loads("1"); // #error(S001): unknown function 'json.loads': write 'try json.parse(T, a, "1")'
-    time.sleep(1); // #error(S001): unknown function 'time.sleep': write 'thread.sleep(.from_ms(100))' (import std.thread)
+    time.sleep(1); // #error(S001): unknown function 'time.sleep': write 'thread.sleep(.from_secs(1))' (import std.thread)
     const t = time.time(); // #error(S001): unknown function 'time.time': write 'time.Instant.now()'
     const line = io.input("name"); // #error(S012): lines come from a reader
     const w = thread.start(1); // #error(S012): module 'thread' has no 'start'; did you mean 'spawn'?

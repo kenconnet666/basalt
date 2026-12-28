@@ -48,7 +48,7 @@ fn jumps() void {
 }
 
 fn waits() void {
-    const x = await later(); // #error(P001): there's no 'await' here: a call already waits for its result
+    _ = await later(); // #error(P001): there's no 'await' here: a call already waits for its result
 }
 
 fn runs() void {

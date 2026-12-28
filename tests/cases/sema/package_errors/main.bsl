@@ -15,5 +15,6 @@ auto import std.io; // #error(S023): 'auto import' goes in a folder's index.bsl
 pub fn main() void {
     _ = dup; // #error(S003): 'dup' is ambiguous
     _ = shown + inner.deep();
+    _ = only_lib(); // #error(S001): unknown function 'only_lib': 'lib.bsl' has one, for itself only; mark it 'pub' there to use it here
     _ = inner.nope(); // #error(S012): module 'inner' has no 'nope'
 }

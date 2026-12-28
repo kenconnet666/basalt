@@ -8,12 +8,13 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.json;
 import std.core.collections.{List, RawList, Set};
+import std.io;
 import std.lsp;
 import std.lsp.{Encoding};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.front.checker.{Span};
-import basalt.front.code_index.{Ref, SymbolKind};
+import basalt.front.code_index.{SymbolKind};
 import .move.{NewFile};
 import .analysis.{Analysis};
 import std.lsp.protocol;
@@ -45,6 +46,30 @@ fn top_level_pub(an: *const Analysis, decl: Span) bool {
     return false;
 }
 
+// 没有包的文件：旁边有没有哪个文件 import 了它、又没在这份分析里（改不到）。文件太多时当有
+fn imported_nearby(an: *const Analysis, a: mem.Allocator, unit: u32) bool {
+    const path = an.path_of(unit);
+    const dir = io.path.parent(path);
+    const own = io.path.file_name(path);
+    const files = io.blocking().read_dir(a, dir) catch return true;
+    var n: usize = 0;
+    for f in files {
+        if (!f.name.ends_with(".bsl") or f.name == own) continue;
+        n += 1;
+        if (n > 64) return true;
+        const full = io.path.join(a, dir, f.name);
+        if (an.unit_of(a, full) != null) continue;
+        const text = io.read_file(io.blocking(), a, full) catch continue;
+        const line = fmt.alloc_print(a, $"import .{own[0 .. own.len - ".bsl".len]}");
+        var rest = text;
+        while (rest.index_of(line)) |i| {
+            rest = rest[i + line.len ..];
+            if (rest.len != 0 and rest[0] in .{ ';', '.', ' ' }) return true;
+        }
+    }
+    return false;
+}
+
 // decl 是不是接口里的方法
 fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
     var nodes: RawList(*ast.Node) = .{};
@@ -62,14 +87,14 @@ fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
 // 光标处的名字改得全时给出它的声明和种类，改不全的给出为什么
 fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Renamable {
     const decl = decl_at(an, unit, offset) ?? return .{ .why = "no name here to rename" };
-    var ref: ?*const Ref = null;
+    var found: ?SymbolKind = null;
     for *r in an.index.refs.items {
-        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin) {
-            ref = r;
-            break;
-        }
+        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin) { found = r.kind; break; }
     }
-    const r = ref ?? return .{ .why = "no name here to rename" };
+    if (found == null) for *d in an.index.decls.items { // 没有地方用到它：看声明那一条
+        if (d.name.unit == decl.unit and d.name.begin == decl.begin) { found = d.kind; break; }
+    };
+    const kind = found ?? return .{ .why = "no name here to rename" };
     const u = an.prog.units.items[decl.unit];
     if (u.is_c) return .{ .why = "the declaration isn't in a basalt file of this program" };
     const pkg = an.prog.packages.items[u.package];
@@ -77,19 +102,19 @@ fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Rena
         const where = if (an.prog.is_std(u.package)) "the standard library" else "a downloaded package";
         return .{ .why = fmt.alloc_print(a, $"'{an.span_text(decl)}' is declared in {where}") };
     }
-    switch (r.kind) {
-        .local, .param, .type_param, .label => return .{ .ok = .{ .decl, .kind = r.kind } },
+    switch (kind) {
+        .local, .param, .type_param, .label => return .{ .ok = .{ .decl, .kind } },
         .module => return .{ .why = "a module's name is its file's name; rename the file" },
         .operator => return .{ .why = "an operator's name is its symbol" },
         else => {
-            if (r.kind == .method and interface_method(an, a, decl))
+            if (kind == .method and interface_method(an, a, decl))
                 return .{ .why = "renaming an interface's method would leave the types that implement it behind" };
-            if (pkg.implicit and top_level_pub(an, decl)) { // 散文件：分析只读了入口 import 到的，别的散文件可能 import 着它
+            if (pkg.implicit and top_level_pub(an, decl) and imported_nearby(an, a, decl.unit)) { // 散文件：分析只读了入口 import 到的
                 return .{
-                    .why = "this file isn't in a package, so files that import its pub declarations aren't known (add a package.jsonc)"
+                    .why = "this file isn't in a package, and a file next to it that imports it wouldn't be changed (add a package.jsonc)"
                 };
             }
-            return .{ .ok = .{ .decl, .kind = r.kind } };
+            return .{ .ok = .{ .decl, .kind } };
         },
     }
 }

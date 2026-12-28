@@ -286,6 +286,13 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
     c.warn("S107", span, fmt.alloc_print(c.al(), $"{what} '{name}' should be {style}: '{want}'"));
 }
 
+/// S107 的那句话里说该叫什么（check_name 写的，末尾引号里的）
+pub fn name_wanted(message: []const u8) ?[]const u8 {
+    if (!message.ends_with("'")) return null;
+    const rest = message[0..^1];
+    return rest[(rest.last_index_of("'") ?? return null) + 1 ..];
+}
+
 // 一眼看得出合约定（看不出的再照 conventional_name 改一遍比）：全小写、下划线不连着也不在末尾；或者大写开头、没有下划线、大写不连着
 fn clearly_conventional(name: []const u8, pascal: bool) bool {
     var i: usize = 0;

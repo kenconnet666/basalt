@@ -1,0 +1,95 @@
+// 多线程的银行转账
+import std.core.atomic;
+import std.core.collections.{RawList};
+import std.io;
+import std.core.mem;
+import std.thread;
+import std.core.random;
+import std.core.time;
+import std.thread.sync;
+
+const Account = struct {
+    id: u32,
+    balance: i64,
+    lock: sync.Mutex = .{},
+    history: RawList(Entry) = .{},
+};
+
+const Entry = struct {
+    kind: enum { deposit, withdraw, transfer_in, transfer_out },
+    amount: i64,
+    at: time.Instant,
+};
+
+const Bank = struct {
+    a: mem.Allocator,
+    accounts: []Account,
+    transfers: atomic.Atomic(u64) = comptime .init(0),
+    failed: atomic.Atomic(u64) = comptime .init(0),
+
+    fn init(a: mem.Allocator, n: usize, start: i64) Bank {
+        const accounts = mem.alloc(a, Account, n);
+        for *acc, i in accounts, [0..) {
+            acc.* = .{ .id = i as u32, .balance = start };
+        }
+        return .{ .a = a, .accounts = accounts };
+    }
+
+    fn deinit(self: *Bank) void {
+        for *acc in self.accounts { acc.history.deinit(self.a); }
+        mem.free(self.a, self.accounts);
+    }
+
+    fn transfer(self: *Bank, from: usize, to: usize, amount: i64) !void {
+        if (from == to) return error.SameAccount;
+        const first = &self.accounts[#min(from, to)];
+        const second = &self.accounts[#max(from, to)];
+        first.lock.lock_raw();
+        defer first.lock.unlock();
+        second.lock.lock_raw();
+        defer second.lock.unlock();
+        const src = &self.accounts[from];
+        const dst = &self.accounts[to];
+        if (src.balance < amount) return error.InsufficientFunds;
+        src.balance -= amount;
+        dst.balance += amount;
+        const now = time.Instant.now();
+        src.history.push(self.a, .{ .kind = .transfer_out, .amount = amount, .at = now });
+        dst.history.push(self.a, .{ .kind = .transfer_in, .amount = amount, .at = now });
+        _ = self.transfers.fetch_add(1, .relaxed);
+    }
+
+    fn total(self: *const Bank) i64 {
+        var sum: i64 = 0;
+        for acc in self.accounts { sum += acc.balance; }
+        return sum;
+    }
+};
+
+fn worker(bank: *Bank, seed: u64, rounds: usize) void {
+    var prng = random.Random.init(seed);
+    const rand = &prng;
+    for _ in [0..rounds) {
+        const from = rand.range(usize, 0, bank.accounts.len);
+        const to = rand.range(usize, 0, bank.accounts.len);
+        bank.transfer(from, to, rand.range(i64, 1, 100 + 1)) catch {
+            _ = bank.failed.fetch_add(1, .relaxed);
+        };
+    }
+}
+
+pub fn main() !void {
+    const a = mem.c_allocator();
+    var bank = Bank.init(a, 10, 1000);
+    defer bank.deinit();
+    var threads: [4]thread.Thread(void) = undefined;
+    for *t, i in &threads, [0..) {
+        t.* = try thread.spawn(a, .{}, worker, .{ &bank, i, 10_000 });
+    }
+    for *t in threads { t.join(); }
+    const stdout = io.stdout();
+    try stdout.print($"total {bank.total()} after {bank.transfers.load(.relaxed)} transfers ({bank.failed.load(.relaxed)} failed)\n");
+    for acc in bank.accounts {
+        try stdout.print($"#{acc.id:0>3}: {acc.balance:>6}  {acc.history.items.len} entries\n");
+    }
+}

@@ -2350,7 +2350,7 @@ fn shows_type(b: *Body, value: *ast.Node, t: *Type) bool {
 }
 
 // 名字前面写的 const 在哪：声明就是 “const 名字” 这个样子的才有（解构、捕获出来的没有）
-fn const_keyword(c: *Checker, name_at: Span, name: []const u8) ?Span {
+pub fn const_keyword(c: *Checker, name_at: Span, name: []const u8) ?Span {
     if (name_at.begin < 6 or c.span_text(name_at) != name) return null;
     const keyword = Span{ .unit = name_at.unit, .begin = name_at.begin - 6, .end = name_at.begin - 1 };
     return if (c.span_text(keyword) == "const") keyword else null;

@@ -130,8 +130,12 @@ fn item_import(a: mem.Allocator, module: []const u8, item: []const u8, name: []c
 pub fn general_allocator(c: *Checker, at: Span) ?spelling.StdPath {
     const text = c.w.prog.units.items[at.unit].text;
     const from = at.begin as usize;
-    if (!text[from..].starts_with("std.heap.GeneralPurposeAllocator(")
-        and !text[from..].starts_with("std.heap.DebugAllocator(")) return null;
+    const open = text[from..].index_of("(") ?? return null;
+    if (text[from .. from + open] not in .{
+        "std.heap.GeneralPurposeAllocator", "std.heap.DebugAllocator", "heap.GeneralPurposeAllocator",
+        "heap.DebugAllocator",
+        "mem.GeneralPurposeAllocator", "mem.DebugAllocator"
+    }) return null;
     const line = (text[0..from].last_index_of("\n") ?? return null) + 1;
     const decl = text[line..from].trim().split_once("=") ?? return null; // var gpa
     const name = decl.head.trim().strip_prefix("var ") ?? return null;
@@ -163,6 +167,24 @@ pub fn general_allocator(c: *Checker, at: Span) ?spelling.StdPath {
     return .{
         .how = "the general allocator needs no setting up: it's 'mem.c_allocator()' ('import std.core.mem;'); leaks are found by tests, with 'testing.allocator()'",
         .at, .write = "use 'mem.c_allocator()'", .edits = edits.to_owned_slice()
+    };
+}
+
+/// 模块里没有的 name，要连后面跟着的一起换：io.getStdOut().writer()、io.getStdErr()、mem.GeneralPurposeAllocator(.{}){}
+pub fn outer_call(m: *Checker, at: Span, name: []const u8) ?spelling.StdPath {
+    const c = &m.w.mods[at.unit];
+    const whole = spelling.with_module(c, at, name) ?? return null;
+    if (general_allocator(c, whole)) |x| return x;
+    const own = if (same_loosely(name, "get_std_out")) "io.stdout()"
+        else if (same_loosely(name, "get_std_err")) "io.stderr()"
+        else if (same_loosely(name, "get_std_in")) "io.stdin()"
+        else return null;
+    const text = m.w.prog.units.items[at.unit].text;
+    var end = at.end as usize;
+    for part in [_][]const u8{ "()", ".writer()", ".reader()" } { if (text[end..].starts_with(part)) end += part.len; }
+    return .{
+        .how = fmt.alloc_print(m.al(), $"it's '{own}' here, and it's written to and read from as it is"),
+        .at = .{ .unit = at.unit, .begin = whole.begin, .end = end as u32 }, .write = own
     };
 }
 
@@ -268,7 +290,10 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
     for *x in &calls {
         if (!same_loosely(x.name, name)) continue;
         const bytes = c.args.len != 0 and n_text(b, c.args[0].span) == "u8";
-        const write = if (bytes or x.other.len == 0) x.write else x.other;
+        var write = if (bytes or x.other.len == 0) x.write else x.other;
+        // expectEqual(要的, 得到的)：换过来写成“得到的 == 要的”；本来就反着写的（后面才是字面量）照原来的先后
+        if (write == "#expect($o1 == $o0)" and c.args.len == 2 and plain_value(c.args[1]) and !plain_value(c.args[0]))
+            write = "#expect($o0 == $o1)";
         var texts: [4][]const u8 = undefined;
         for a, i in c.args, [0..) { if (i < texts.len) texts[i] = n_text(b, a.span); }
         const al = b.al();
@@ -309,6 +334,37 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         return true;
     }
     return false;
+}
+
+// 随机数生成器上的叫法：prng.random()、rand.uintLessThan(T, n)、rand.intRangeAtMost(T, lo, hi)
+const on_random = [_]Call{
+    .{ .name = "random", .args = 0, .write = "&$r0" }, // const rand = prng.random();：指着它就行
+    .{ .name = "uintLessThan", .args = 2, .write = "$r0.range($1, 0, $2)" },
+    .{ .name = "uintAtMost", .args = 2, .write = "$r0.range($1, 0, $o2 + 1)" },
+    .{ .name = "intRangeLessThan", .args = 3, .write = "$r0.range($1, $2, $3)" },
+    .{ .name = "intRangeAtMost", .args = 3, .write = "$r0.range($1, $2, $o3 + 1)" },
+    .{ .name = "boolean", .args = 0, .write = "$r0.chance(0.5)" }
+};
+
+/// 生成器 t 上没有方法 f、Zig 的有：说这里怎么写、带改法。报了是 true
+pub fn random_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, args: []const *ast.Node) bool {
+    const nd = t.named() ?? return false;
+    if (nd.display != "Random" or b.x.c.w.prog.units.items[nd.unit].prefix != "std.core.math.random") return false;
+    for *x in &on_random {
+        if (!same_loosely(x.name, f.name) or args.len != x.args) continue;
+        var texts: [4][]const u8 = undefined;
+        texts[0] = n_text(b, f.base.span);
+        for a, i in args, [0..) { texts[i + 1] = n_text(b, a.span); }
+        const new = zig.fill(b.al(), x.write, texts[0 .. args.len + 1]);
+        rep(b, "S012", f.name_span, $"{tname(b, t)} has no method '{f.name}': it's written '{new}' here");
+        b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
+        return true;
+    }
+    return false;
+}
+
+fn plain_value(n: *const ast.Node) bool {
+    return n.data in .{ .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .enum_lit, .null_lit };
 }
 
 // 排序的比较是 Zig 现成的升序、降序

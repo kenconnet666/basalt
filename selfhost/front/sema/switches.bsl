@@ -132,7 +132,7 @@ pub const Landing = struct {
     // 一支的值：给出赋值的那一句（走不到末尾的直接是它自己）
     fn take(self: *Landing, b: *Body, res: *hir.Local, node: *ast.Node) *hir.Stmt {
         const span = node.span;
-        const give = st(b, span, .{ .assign = .{ .lhs = local_ref(b, res, span), .rhs = undefined } });
+        const give = st(b, span, .{ .assign = .{ .lhs = local_ref(b, res, span), .rhs = error_expr(b, span) } });
         if (!self.free) {
             const v = expr(b, node, res.ty);
             give.data.assign.rhs = v;

@@ -16,6 +16,7 @@ import basalt.ide.lsp as lsp_server;
 import basalt.ide.dump as ide_dump;
 import basalt.ide.dap;
 import basalt.ide.mcp as mcp_server;
+import basalt.ide.naming;
 import basalt.syntax.lexer;
 import basalt.syntax.ast;
 import basalt.syntax.parser;
@@ -70,6 +71,24 @@ fn use_own_checkout(a: mem.Allocator, rest: []const []const u8) void {
     const root = load.checkout_of(a, at) ?? return;
     defer mem.free(a, root);
     process.set_env("BASALT_HOME", root) catch {};
+}
+
+// basalt fix；--names 时诊断的改法套完，再把名字改成合约定的（要查引用，在 ide/naming.bsl 里）
+fn fix(a: mem.Allocator, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var rest: RawList([]const u8) = .{};
+    var paths: RawList([]const u8) = .{};
+    for x in args {
+        if (x == "--names") continue;
+        rest.push(al, x);
+        if (!x.starts_with("--")) paths.push(al, x);
+    }
+    const code = rewrite.fix_cmd(a, rest.items);
+    if (rest.items.len == args.len or code == 2) return code;
+    rewrite.expand_workspace(al, &paths);
+    return #max(code, naming.names_cmd(a, paths.items, args.contains("--check")));
 }
 
 // 跑一条命令（argv[0] 是程序名），给退出码（资源都在这里收尾）：命令行里直接跑、常驻进程收到的请求（driver/daemon/server.bsl）都走这里
@@ -128,7 +147,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what == "env" and argv.len == 2) return env_cmd(a);
     if (what == "clean") return clean_cmd(a, argv[2..]);
     if (what == "fmt") return rewrite.fmt_cmd(a, argv[2..]);
-    if (what == "fix") return rewrite.fix_cmd(a, argv[2..]);
+    if (what == "fix") return fix(a, argv[2..]);
     if (what == "doc") return docgen.doc_cmd(a, argv[2..]);
     if (what == "init") return init_package.init_cmd(a, argv[2..]);
     if (what == "add") return packages.add_cmd(a, argv[2..]);

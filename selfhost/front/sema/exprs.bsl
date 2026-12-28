@@ -609,6 +609,15 @@ pub fn module_member_value(
     return error_expr(b, span);
 }
 
+// history: List(Entry) = .empty, 这种：同一行前面类型里的 List 在哪
+fn plain_list(b: *Body, at: Span) ?Span {
+    const text = b.x.c.w.prog.units.items[at.unit].text[0..at.begin];
+    const line = if (text.last_index_of("\n")) |i| i + 1 else 0;
+    const k = text[line..].index_of(": List(") ?? return null;
+    const begin = (line + k + 2) as u32;
+    return .{ .unit = at.unit, .begin, .end = begin + 4 };
+}
+
 // 类型上取成员当值（T.名字、#field(T, 名字)）：Color.green、Shape.none；Pool(u8).made：类型里的常量、变量；S.Out：类型里的类型；
 // Vec2.add：类型上的函数（self 是第一个参数）
 pub fn type_member_value(
@@ -717,8 +726,15 @@ fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
     if (name == "empty" or name == "init" or name == "default" or name == "new") { // Zig 的 .empty：空的怎么写照这个类型说
         const made = if (all_defaults(t)) ".{}" else if (method_of(b.x.c.w, t, "init") != null) ".init(a)" else "";
         if (made.len != 0) {
-            rep(b, "S012", n.span, $"{tname(b, t)} has no '{name}': an empty one is '{made}'");
+            const plain = if (made == ".{}") null else plain_list(b, b.at(n.span)); // 字段的默认值里没有分配器可给
+            rep(
+                b, "S012", n.span,
+                $"{tname(b, t)} has no '{name}': an empty one is '{made}'{if (plain != null) "; a 'RawList(T) = .{}' keeps no allocator, each call is given one ('xs.push(a, x)')" else ""}"
+            );
             if (made == ".{}") b.x.c.fix("write '.{}'", b.at(n.span), made);
+            if (plain) |at| b.x.c.guess_all("make it a RawList", &.{
+                .{ .span = at, .text = "RawList" }, .{ .span = b.at(n.span), .text = ".{}" }
+            });
             return error_expr(b, n.span);
         }
     }

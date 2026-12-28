@@ -516,15 +516,34 @@ pub const Cli = struct {
         return self.d.locals_at(t, selected.state, selected.physical, selected.site());
     }
 
+    // 一个线程一行：选中的带 *，编号、名字、停在哪
     fn cmd_threads(self: *Cli, t: mem.Allocator) void {
-        const ids = self.d.threads(t);
         const cur = self.d.current_thread();
-        for id in ids {
-            const mark = if (id == cur) "*" else " ";
+        defer self.d.select_thread(cur) catch {};
+        for id in self.d.threads(t) {
             const name = self.d.thread_info(t, id).name;
-            self.putf(if (name.len == 0) fmt.alloc_print(t, $"{mark} {id}")
-                else fmt.alloc_print(t, $"{mark} {id} {name}"));
+            const at = if (self.d.select_thread(id)) |_| self.whereabouts(t) else |_| "";
+            self.putf(fmt.alloc_print(
+                t,
+                $"{if (id == cur) "*" else " "} {id}{if (name.len != 0) " " else ""}{name}{if (at.len != 0) "  " else ""}{at}"
+            ));
         }
+    }
+
+    // 选中的线程停在哪：最里面一层自己的代码（标准库、系统里的不算），真的停在更里面时带上那一层（等锁、等别的线程）
+    fn whereabouts(self: *Cli, t: mem.Allocator) []const u8 {
+        const frames = self.d.source_stack(t, 64) catch return "";
+        if (frames.len == 0) return "";
+        const top = if (frames[0].loc) |fr| fr.func else "";
+        for own in [_]bool{ true, false } { // 一层自己的也没有：有行号的里面最里面那层
+            for f in frames {
+                const fr = f.loc ?? continue;
+                if (fr.file.len == 0 or fr.line == 0 or (own and fr.func.starts_with("std."))) continue;
+                const deeper = if (fr.func == top) "" else fmt.alloc_print(t, $"  (in {top})");
+                return fmt.alloc_print(t, $"{fr.func} {fr.file}:{fr.line}{deeper}");
+            }
+        }
+        return top;
     }
 
     // 选中的那一层（bt 里的第几层）
@@ -758,7 +777,8 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     const bt = (cli.execute("bt")).text;
     try #expect(contains(bt, "#0 "));
     try #expect(contains(bt, "debuggee_two"));
-    try #expect(contains((cli.execute("threads")).text, "* "));
+    const threads = (cli.execute("threads")).text; // 停在哪一行也说
+    try #expect(contains(threads, "* ") and contains(threads, "debuggee_two") and contains(threads, ".bsl:"));
     try #expect(contains((cli.execute("reg rip")).text, "rip    = 0x")
         and contains((cli.execute("reg rip")).text, "debuggee_two"));
     try #expect(contains((cli.execute("reg")).text, "rsp    = 0x")

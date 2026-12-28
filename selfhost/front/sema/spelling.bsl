@@ -448,6 +448,18 @@ pub fn of_field(t: *Type, name: []const u8) []const u8 {
 /// 枚举没有这个成员、联合没有这个变体：有像的给 did you mean，没有的、一共不多就全列出来；多的只列开头一个词一样的
 /// （写了 ._text_subtle：有 ._text、._text_muted……），多半是记错了叫什么
 pub fn no_variant(b: *Body, span: ast.Span, t: *Type, name: []const u8) void {
+    if (name == "monotonic" and t.data == .enum_ and t.data.enum_.member_index("relaxed") != null) { // Zig、LLVM 的内存次序
+        rep(
+            b, "S012", span,
+            $"{types.brief(b.al(), t.named().!.display)} has no member 'monotonic': it's '.relaxed' here"
+        );
+        const at = b.at(span);
+        return b.x.c.fix(
+            "write 'relaxed'",
+            .{ .unit = at.unit, .begin = at.end - name.len as u32, .end = at.end },
+            "relaxed"
+        );
+    }
     var names: RawList([]const u8) = .{};
     defer names.deinit(b.al());
     if (t.data == .enum_) { for m in t.data.enum_.members.items { names.push(b.al(), m.name); } }
@@ -847,7 +859,7 @@ const module_ways = [_]ModuleWay{
 };
 
 /// 模块 m 里没有、它下面的一个模块里有：在哪个里（thread.Mutex 在 std.thread.sync）；没有是 null
-pub fn in_submodule(m: *Checker, name: []const u8) ?[]const u8 {
+pub fn in_submodule(m: *Checker, name: []const u8) ?struct { how: []const u8, path: []const u8 } {
     const units = m.w.prog.units.items;
     const top = m.src().prefix;
     for *x, i in m.w.mods, [0..) {
@@ -857,7 +869,10 @@ pub fn in_submodule(m: *Checker, name: []const u8) ?[]const u8 {
         const s = resolve.exports(x, name) ?? continue;
         if (!s.is_pub or s.kind == .alias or s.kind == .module or s.kind == .builtin_module) continue;
         const last = path[(path.last_index_of(".").! + 1) ..];
-        return fmt.alloc_print(m.al(), $"it's in '{path}': 'import {path};', then '{last}.{name}'");
+        return .{
+            .how = fmt.alloc_print(m.al(), $"it's in '{path}': 'import {path};', then '{last}.{name}'"),
+            .path = fmt.alloc_print(m.al(), $"{path}.{name}")
+        };
     }
     return null;
 }
@@ -1311,10 +1326,55 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     return true;
 }
 
+/// 上一条报的带上改法：声明 s 的那一行前面加 pub。改的是别的文件，算猜的
+pub fn pub_fix(c: *Checker, s: *const Symbol) void {
+    if (s.decl == null or s.owner >= c.w.prog.units.items.len or s.is_import) return;
+    const text = c.w.prog.units.items[s.owner].text;
+    if (s.span.begin == 0 or s.span.begin >= text.len) return;
+    const line = if (text[0..s.span.begin].last_index_of("\n")) |i| i as u32 + 1 else 0;
+    if (text[line] == '@' or ascii.is_space(text[line])) return; // 标注写在同一行的、写在里面的：不替它找地方
+    c.guess(fmt.alloc_print(c.al(), $"mark '{s.name}' pub"), .{ .unit = s.owner, .begin = line, .end = line }, "pub ");
+}
+
+// 同一个文件夹（同一个包）的另一个文件里有，只是没写 pub
+fn hidden_nearby(c: *Checker, at: Span, name: []const u8, what: []const u8) bool {
+    for i in c.src().siblings.items {
+        if (i == checker.no_unit) continue;
+        const m = &c.w.mods[i];
+        const s = &m.symbols.items[m.syms.get(name) ?? continue];
+        if (s.is_pub or s.is_import or s.decl == null) continue;
+        c.err("S001", at, fmt.alloc_print(
+            c.al(),
+            $"unknown {what} '{name}': '{io.path.file_name(m.src().path)}' has one, for itself only; mark it 'pub' there to use it here"
+        ));
+        pub_fix(c, s);
+        return true;
+    }
+    return false;
+}
+
+// 名字就是同一个包、同一个文件夹里的一个文件（from_zig.general_allocator(…)，from_zig.bsl 就在旁边）：少一条 import
+fn module_nearby(c: *Checker, at: Span, name: []const u8, what: []const u8) bool {
+    const u = c.src();
+    if (what == "type" or u.is_c or c.w.prog.packages.items[u.package].implicit) return false; // 散文件的由 loose_file 说
+    const here = c.w.prog.list_dir(io.path.parent(u.path));
+    const file = fmt.alloc_print(c.al(), $"{name}.bsl");
+    if (!here.files.items.contains(file) or io.path.file_name(u.path) == file) return false;
+    const line = fmt.alloc_print(c.al(), $"import .{name};");
+    c.err(
+        "S001", at,
+        fmt.alloc_print(c.al(), $"unknown {what} '{name}': '{file}' is the file next to this one, add '{line}'")
+    );
+    const put = import_line(c.al(), u.text, line);
+    c.fix(fmt.alloc_print(c.al(), $"add '{line}'"), .{ .unit = at.unit, .begin = put.begin, .end = put.end }, put.text);
+    return true;
+}
+
 /// 不认识的名字 name 就在手边的另一个文件里：整个 import 了的模块导出它（import .geo; … alpha()，要写 geo.alpha()），
 /// 或者没有 package.jsonc 的几个文件里旁边那个有。专门登记过的说法（missing_import、function_elsewhere）都没有了再问它
 pub fn another_file(c: *Checker, at: Span, name: []const u8, what: []const u8) bool {
     if (at.unit != c.unit) return false;
+    if (hidden_nearby(c, at, name, what) or module_nearby(c, at, name, what)) return true;
     for e in c.src().imports.items {
         const imp = e.decl;
         if (imp.items.len != 0 or imp.glob or imp.path.len == 0 or e.target.member.len != 0
@@ -1581,6 +1641,10 @@ const written_otherwise = [_]Otherwise{
         .how = "text is UTF-8 bytes: 'for c in text.chars(s)' goes by code points, 'for g in text.graphemes(s)' by what reads as one character (import std.core.text)"
     },
     .{
+        .on = .text, .names = &.{ "bytes", "as_bytes", "get_bytes", "to_bytes", "encode", "utf8" },
+        .how = "text is its bytes already: use it as it is ('for b in s { … }', 's[i]', 's.len')"
+    },
+    .{
         .on = .text, .names = &.{"concat"},
         .how = "text is put together inside a $\"…\" string: $\"{a}{b}\""
     },
@@ -1661,6 +1725,15 @@ const builtins_elsewhere = [_]Otherwise{
     .{
         .on = .any, .names = &.{ "assert", "static_assert", "debug_assert" },
         .how = "write 'if (!cond) #panic(\"…\")' ('#expect(cond)' in a test; at compile time 'comptime { if (!cond) #compile_error(\"…\"); }')"
+    },
+    .{
+        .on = .any, .names = &.{ "clamp", "constrain", "limit" },
+        .how = "numbers have it as a method: 'x.clamp(lo, hi)' (a bare literal needs a type first: '(5 as i32).clamp(1, 3)')"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "swap", "exchange" },
+        .how = "two variables trade places with '.{ a, b } = .{ b, a };'"
     },
     .{ .on = .any, .names = &.{"unreachable"}, .how = "'unreachable' is a keyword: write it without '#'" },
     .{
