@@ -8,6 +8,7 @@ import basalt.syntax.ast;
 import .code_index.{probing};
 import .hir;
 import .query_probe;
+import .spelling;
 
 // 子查询的条件（节点号）和排序（OrderTerm 字面量）
 const SubClauses = struct { wheres: []const u32 = &.{}, orders: []ast.InitItem = &.{} };
@@ -159,6 +160,20 @@ pub const Cx = struct {
         if (self.uses_var(n) or n.data == .enum_lit or n.data == .null_lit) return false;
         const t = check(self.b, n, null).ty;
         return t.data == .int or t.data == .untyped_int;
+    }
+
+    // 翻不成 SQL 的调用，接在报错后面的一句：库里有同一件事的函数，或者这个类型上根本没有这个方法、这里叫别的名字
+    fn other_way(self: *Cx, c: ast.Call) []const u8 {
+        const name = called_name(c);
+        if (spelling.sql_function(self.b.x.c, name)) |way| return way;
+        if (c.callee.data != .field) return "";
+        const t = self.chain_type(c.callee.data.field.base) ?? return "";
+        const plain = if (t.data == .optional) t.data.optional else t;
+        if (spelling.written_here(plain, name)) |how|
+            return fmt.alloc_print(self.al(), $"; {tname(self.b, plain)} has no method '{name}': {how}");
+        const like = spelling.of_member(self.b.x.c, plain, name, false);
+        if (like.len == 0 or like == name) return ""; // 有这个方法，只是翻不成 SQL
+        return fmt.alloc_print(self.al(), $"; {tname(self.b, plain)} has no method '{name}', did you mean '{like}'?");
     }
 
     pub fn bad(self: *Cx, at: ast.Span, what: []const u8) void {
@@ -1006,7 +1021,10 @@ pub const Cx = struct {
             },
             else => {},
         }
-        if (!self.failed) rep(self.b, "S002", n.span, $"this can't be translated to SQL: {n_text(self.b, n.span)}");
+        if (!self.failed) {
+            const way = if (n.data == .call) self.other_way(n.data.call) else "";
+            rep(self.b, "S002", n.span, $"this can't be translated to SQL: {n_text(self.b, n.span)}{way}");
+        }
         self.failed = true;
         return 0;
     }
@@ -1731,4 +1749,9 @@ pub fn schema_item(a: mem.Allocator, g: *Type, owner: []const u8, name: []const 
         }
     }
     return null;
+}
+
+// 调用写的是哪个名字：x.format(…)、dates.format(…) 是 format，over(…) 是 over；别的是空的
+fn called_name(c: ast.Call) []const u8 {
+    return switch (c.callee.data) { .field => |f| f.name, .ident => |x| x, else => "" };
 }

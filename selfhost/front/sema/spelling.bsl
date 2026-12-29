@@ -321,6 +321,46 @@ pub fn registered_name(m: *Checker, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 查询里写了翻不成 SQL 的调用：库里有同一件事的函数（标着 SqlFn / SqlCall 的那些模块里同名的、登记过也这么叫的）时，
+/// 接在报错后面的一句（o.made.format("yyyy-MM") 是 dates.format(…)）；没有是 null
+pub fn sql_function(c: *Checker, name: []const u8) ?[]const u8 {
+    if (name.len == 0) return null;
+    for *m in c.w.mods {
+        const decls = m.src().module.decls;
+        if (!decls.any(|d| => d.data == .fn_decl and translated(d.data.fn_decl.attrs))) continue;
+        for d in decls {
+            if (d.data != .fn_decl) continue;
+            const f = d.data.fn_decl;
+            if (!f.is_pub or !(f.name == name or called(f.attrs, name))) continue;
+            if (m.unit == c.unit) return fmt.alloc_print(c.al(), $"; in a query it's '{f.name}(…)'");
+            const prefix = m.src().prefix;
+            const last = if (prefix.last_index_of(".")) |k| prefix[k + 1 ..] else prefix;
+            return fmt.alloc_print(
+                c.al(), $"; in a query it's '{last}.{f.name}(…)' (import {shown_as(c, m, last) ?? prefix})"
+            );
+        }
+    }
+    return null;
+}
+
+fn translated(attrs: []const ast.Attr) bool {
+    return attrs.any(|x| => x.name in .{ "SqlFn", "SqlCall" });
+}
+
+// 模块 m 从它的包的 index.bsl 转出来叫什么：query.funcs.dates 对外是 query.dates
+fn shown_as(c: *Checker, m: *const Checker, last: []const u8) ?[]const u8 {
+    const units = c.w.prog.units.items;
+    const me = m.src().prefix;
+    for *x, i in c.w.mods, [0..) {
+        if (i >= units.len or !units[i].is_index or !me.starts_with(units[i].prefix) or units[i].prefix == me) continue;
+        for *e in x.symbols.items {
+            if (e.is_pub and e.kind == .module and e.name == last)
+                return fmt.alloc_print(c.al(), $"{units[i].prefix}.{last}");
+        }
+    }
+    return null;
+}
+
 fn called(attrs: []const ast.Attr, name: []const u8) bool {
     for x in other_names(attrs) { if (x.data == .string_lit and same_loosely(x.data.string_lit, name)) return true; }
     return false;

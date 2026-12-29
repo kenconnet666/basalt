@@ -139,6 +139,14 @@ pub fn group_mode_of(cx: *Cx, callee: *ast.Node) ?[]const u8 {
     return attr_text(fn_attr(d, "SqlGroup") ?? return null, "mode");
 }
 
+// 库里翻成 SQL 的函数，而且不是列上的方法：dates.format(…)、win.sum(…)，参数全写在括号里
+pub fn is_free_sql_fn(cx: *Cx, callee: *ast.Node) bool {
+    var recv: ?*ast.Node = null;
+    var func: ?*hir.Function = null;
+    const d = sql_fn_decl(cx, callee, &recv, &func) ?? return false;
+    return recv == null and (fn_attr(d, "SqlFn") != null or fn_attr(d, "SqlCall") != null);
+}
+
 pub fn is_sql_fn(cx: *Cx, callee: *ast.Node) bool {
     var recv: ?*ast.Node = null;
     var func: ?*hir.Function = null;

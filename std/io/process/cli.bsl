@@ -73,15 +73,31 @@ pub fn parse(T: type) T {
     };
 }
 
-/// 读出来了、自己又查出哪里不对（两个选项不能一起写、少了一个目录）：照 parse 写错时的样子说一句，退出（2）
-@also_called("error", "bail", "usage_error", "die")
+/// 命令写得不对，自己查出来的（两个选项不能一起写、少了一个目录）：照 parse 写错时的样子说一句，退出（2）。
+/// 命令没写错、事没办成的（文件打不开、没有这个客户）用 die
+@also_called("usage_error")
 pub fn fail(said: fmt.Interp) noreturn {
-    @allow(.deinit) const words = process.args(mem.c_allocator()) catch process.exit(2); // 马上就退出了
-    const program = path.stem(words.list[0]);
-    io.eprint($"{program}: ");
+    const program = said_by();
     io.eprint(said);
     io.eprintln($" (see '{program} --help')");
     process.exit(2);
+}
+
+/// 事没办成：说一句 "程序名: 为什么"，退出（1）
+@also_called("bail", "error", "quit", "abort", "exit_with", "give_up")
+pub fn die(said: fmt.Interp) noreturn {
+    _ = said_by();
+    io.eprint(said);
+    io.eprintln("");
+    process.exit(1);
+}
+
+// 先把 "程序名: " 打出来，给程序名
+fn said_by() []const u8 {
+    @allow(.deinit) const words = process.args(mem.c_allocator()) catch process.exit(2); // 马上就退出了
+    const program = path.stem(words.list[0]);
+    io.eprint($"{program}: ");
+    return program;
 }
 
 /// words 读成 T（测试、自己的命令行里用）。要的内存从 a 分配，文字指着 words 里的；出错时 trouble.text 是哪里不对，

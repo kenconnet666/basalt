@@ -51,6 +51,12 @@ fn by_const(s: []const u8) []const u8 {
     return s;
 }
 
+@SqlFn(.{ .any = "crc($1)" })
+@also_called("digest")
+pub fn checksum(s: []const u8) []const u8 {
+    return s;
+}
+
 fn uses() void {
     const nth: i64 = 1;
     const people = Src(Person){};
@@ -86,6 +92,11 @@ fn uses() void {
     const n2 = tasks.where(|t| => t.rank == .low).select(|t| => t); // #error(S002): this enum has its own to_db: write the member with its type
     _ = n1;
     _ = n2;
+    // 翻不成 SQL 的调用：库里有同一件事的函数就说它；这个类型上没有的方法说这里叫什么
+    const w1 = people.where(|p| => p.name.digest() == "x").select(|p| => p); // #error(S002): p.name.digest(); in a query it's 'checksum(…)'
+    const w2 = people.where(|p| => p.name.substring(1, 2) == "x").select(|p| => p); // #error(S002): []const u8 has no method 'substring': a part of it is written 'xs[from..to]'
+    _ = w1;
+    _ = w2;
     _ = g;
     _ = a;
     _ = b;

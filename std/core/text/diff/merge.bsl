@@ -56,9 +56,9 @@ pub const Merge = struct {
             .pieces = .init(a)
         };
         errdefer self.deinit();
-        const left = try lines(a, base, ours, .histogram);
+        const left = try lines_resting(a, base, ours, .histogram, .low);
         defer mem.free(a, left);
-        const right = try lines(a, base, theirs, .histogram);
+        const right = try lines_resting(a, base, theirs, .histogram, .low);
         defer mem.free(a, right);
         try self.join(left, right);
         self.close_up();
@@ -149,7 +149,7 @@ pub const Merge = struct {
 
     // 两边写得一样的行从冲突里拿出来，剩下的才是要人挑的；原来的样子记在第一处
     fn split(self: *Merge, base: Lines, ours: Lines, theirs: Lines) !void {
-        const hunks = try lines(self.a, self.ours.lines(ours), self.theirs.lines(theirs), .histogram);
+        const hunks = try lines_resting(self.a, self.ours.lines(ours), self.theirs.lines(theirs), .histogram, .low);
         defer mem.free(self.a, hunks);
         var b = base;
         const none_left = Lines{ .from = base.to, .to = base.to };
@@ -238,6 +238,15 @@ test "三方合并：改到一处" {
     try check("a\nb\nc\n", "a\nX\nc\n", "a\nY\nc\n", "a\n<<<<<<< ours\nX\n=======\nY\n>>>>>>> theirs\nc\n", 1);
     try check("a\n", "a\nX", "a\nY", "a\n<<<<<<< ours\nX\n=======\nY\n>>>>>>> theirs\n", 1);
     try check("a\nb\nc\n", "a\nB\nc\n", "a\nb\nx\nc\n", "a\n<<<<<<< ours\nB\n=======\nb\nx\n>>>>>>> theirs\nc\n", 1); // 挨着
+}
+
+test "三方合并：一边删了一项、一边紧跟着加了一项：滑得开的不算冲突（和 git merge-file 对过）" {
+    try check( // 新加的和后面那一项头两行一样，往下滑得比删掉的远
+        "[\n{\n a\n},\n{\n k\n b\n},\n]\n",
+        "[\n{\n a\n},\n{\n k\n n\n},\n{\n k\n b\n},\n]\n",
+        "[\n{\n k\n b\n},\n]\n",
+        "[\n{\n k\n n\n},\n{\n k\n b\n},\n]\n", 0
+    );
 }
 
 test "三方合并：自己定了一处再要文字；带上原来的样子" {

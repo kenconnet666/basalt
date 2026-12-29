@@ -15,6 +15,7 @@
 
 pub import .patch.{Patch, Bad};
 pub import .merge.{Merge};
+pub import .slide.{Resting};
 
 import std.core.mem;
 import std.core.collections.{List, HashMap, RawList};
@@ -448,6 +449,13 @@ fn starts_line(s: []const u8, at: usize, p: usize) bool {
 
 // 按行比（每行含它的 '\n'），段是行号；结果用完 mem.free
 pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm: Algorithm) ![]Hunk {
+    return lines_resting(a, before, after, algorithm, .nice);
+}
+
+/// 同 lines，能滑的改动停在哪自己说（三方合并要最靠下的）
+pub fn lines_resting(
+    a: mem.Allocator, before: []const u8, after: []const u8, algorithm: Algorithm, resting: Resting
+) ![]Hunk {
     const t = trim_lines(before, after);
     const x = before[t.prefix .. before.len - t.suffix];
     const y = after[t.prefix .. after.len - t.suffix];
@@ -473,7 +481,7 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     var new_rows = line_starts(a, after);
     defer new_rows.deinit(a);
     return settle(
-        a, hunks, .{ .text = before, .starts = old_rows.items }, .{ .text = after, .starts = new_rows.items }
+        a, hunks, .{ .text = before, .starts = old_rows.items }, .{ .text = after, .starts = new_rows.items }, resting
     );
 }
 

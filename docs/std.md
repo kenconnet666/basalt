@@ -534,7 +534,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   整屏的程序 `var t = try terminal.open(.{}); defer t.deinit();`——`t.page` 是格子（`print(列, 行, 样子, $"…")`、`put`、`fill`），`t.show()` 只写变了的，`t.next(等多久)` 给一个键 / 一段粘贴 / 鼠标 / 换了大小，
   键按名字认 `k.is("ctrl+c")`（名字写错是编译错误）。panic、崩溃时先还原终端再打报告。Windows 用虚拟终端输入，别处用 termios，解析同一份。用例 `run/terminal_screen`（在伪终端里起自己）。
   命令行读成一个结构体（`std.io.process.cli`，2026-12-28 自己定的）：`const args = cli.parse(Args);`——字段就是选项（`out_dir` 是 `--out-dir`），类型管怎么读，
-  有默认值、是 `?T` 的可以不写，没有默认值的按位置给（能不写的标 `@cli.Place`：`[file]`），最后一个是切片的收下剩的；子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
+  有默认值、是 `?T` 的可以不写，没有默认值的按位置给（能不写的标 `@cli.Place`：`[file]`），最后一个是切片的收下剩的；命令没写错、事没办成的用 `cli.die($"…")`（退出码 1，不提 --help；`cli.fail` 是命令写得不对的，退出码 2；2026-12-29），子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
   单字母写 `@cli.Short('p')`，名字就一个字母的字段本来就是（`n: u32 = 200` 是 `-n 200`）；替别人跑程序的工具最后写 `@cli.Rest args: []const []const u8 = &.{}`，轮到它以后的词带不带 `-` 都原样归它；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
   命令行参数：`var args = try io.process.args(a);`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
@@ -822,7 +822,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   每段打在哪、打没打上在 `places` 里。`unified` 写的 `git apply` 认（末尾没有换行的写 `\ No newline at end of file`，一行都没有的那边行号照 GNU），
   git 写的我们打得上：同一批改动两个方向都验过。只管文字，改名、权限、二进制的补丁不管。
 - **三方合并** `diff.Merge.init(a, base, ours, theirs)`：`conflicts()`、`text(a, 标记上的名字)`；`pieces` 是每一段从哪边来，想自己定就改它的 `kind`。规矩同 `git merge-file`
-  （挨着的算一处、冲突里一样的行拿出来、隔得近的并成一处）；同一批改动撤到现在的文件上，930 处里 924 处和它逐字节一样，没有一处是“都说没冲突、结果却不同”的，剩下 6 处差在冲突并不并。
+  （挨着的算一处、冲突里一样的行拿出来、隔得近的并成一处）；拿仓库最近的提交一个个从现在的文件里撤掉，954 处和它逐字节全一样。
+  合并用的差异停在最靠下的位置（`Resting.low`，给人看的是 `.nice`）：一边删了一项、一边紧跟着加了一项，按好看的位置正好挨着、会报冲突，都往下滑几行就错开了。
 - 2026-12-29 修的错：去公共的尾巴时只看旧文字那边是不是行首（旧的 `foo`、新的 `barfoo` 被当成加了一行 `bar`），真实的改动里 2% 左右的行号因此不对。现在有随机的文字拼回去对。
 
 ## 6. std.core 以外的官方包（`std.` 开头，按需引用）

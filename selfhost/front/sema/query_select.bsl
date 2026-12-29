@@ -422,6 +422,22 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
         },
         .call => |c| {
             if (scalar_query(c)) |qn| return scalar_stand_in(cx, qn) ?? v;
+            if (is_free_sql_fn(cx, c.callee)) { // dates.format(a, l.order.made, "yyyy-MM")：参数里也能点到关系上去
+                const args = mem.dupe(cx.al(), *ast.Node, c.args);
+                var changed = false;
+                for *x in args {
+                    const was = x.*;
+                    x.* = select_stand_in(cx, was);
+                    changed = changed or x.* != was;
+                }
+                if (!changed) return v;
+                var nc = c;
+                nc.args = args;
+                const p = mem.create(cx.al(), ast.Node);
+                p.* = v.*;
+                p.data = .{ .call = nc };
+                return p;
+            }
             // 参数是 $U 的用户函数（计算属性：体里用到关系）：先内联再换（按实体实例化时实体上没有关系的字段）
             if (c.callee.data == .ident and generic_fn(cx, c.callee) and cx.inline_depth < 16) {
                 if (inline_call(cx, c)) |body| {

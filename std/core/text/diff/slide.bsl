@@ -39,8 +39,12 @@ pub const Rows = struct {
     }
 };
 
+/// 能上下滑的一段停在哪：nice 是断得最自然的地方（给人看的）；low 是最靠下（三方合并用的：挨着的两处改动多半能错开，
+/// 一边删了一项、另一边紧跟着加了一项，两段都往下滑几行就不挨着了，不必报冲突。git merge 也是这样）
+pub const Resting = enum { nice, low };
+
 /// hunks 是整个文件的（行号），挪好的新一份从 a 分配
-pub fn settle(a: mem.Allocator, hunks: []const Hunk, old: Rows, new: Rows) []Hunk {
+pub fn settle(a: mem.Allocator, hunks: []const Hunk, old: Rows, new: Rows, resting: Resting) []Hunk {
     const removed = mem.alloc(a, u8, old.count());
     defer mem.free(a, removed);
     const added = mem.alloc(a, u8, new.count());
@@ -51,9 +55,9 @@ pub fn settle(a: mem.Allocator, hunks: []const Hunk, old: Rows, new: Rows) []Hun
         mem.set(removed[h.old_start..h.old_end], 1);
         mem.set(added[h.new_start..h.new_end], 1);
     }
-    var one = Slider{ .rows = &new, .here = added, .there = removed };
+    var one = Slider{ .rows = &new, .here = added, .there = removed, .resting };
     one.run();
-    var other = Slider{ .rows = &old, .here = removed, .there = added };
+    var other = Slider{ .rows = &old, .here = removed, .there = added, .resting };
     other.run();
     return to_hunks(a, removed, added);
 }
@@ -70,6 +74,7 @@ const Slider = struct {
     rows: *const Rows,
     here: []u8,
     there: []u8,
+    resting: Resting,
     at: Span = .{},
     across: Span = .{},
 
@@ -89,7 +94,7 @@ const Slider = struct {
             if (self.at.to == top) continue;
             if (paired) {
                 while (self.across.len() == 0 and self.up()) {}
-            } else {
+            } else if (self.resting == .nice) {
                 const best = self.best_end(top);
                 while (self.at.to > best and self.up()) {}
             }
