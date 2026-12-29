@@ -33,6 +33,7 @@ pub const StructField = struct {
     deprecated: ?[]const u8 = null, // @deprecated("…")：用到时警告 S105
     align: u32 = 0, // @align(n)：至少按 n 对齐（0 是按类型自己的）
     arena: bool = false, // @arena：里面的分配器是区的（regions.bsl）
+    also: []const *ast.Node = &.{}, // @also_called("…")：别处管它叫什么（文字的节点），写错字段名时认
     fed: ?Span = null, // 有个地方往里放了区的分配器（Store{ .a = arena.allocator() }）：几个线程一起拿它要内存时说（S121）
     default: ?*hir.Expr = null, // 默认值（编译期常量）；要用时经 resolve.default_of 读
     late: u32 = 0, // 默认值还在排队：是 World.late_defaults 的第几个（从 1 起）

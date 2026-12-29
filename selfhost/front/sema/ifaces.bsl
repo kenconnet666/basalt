@@ -1153,6 +1153,16 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         }
         return;
     }
+    if (f == null
+            and t.data == .pointer
+            and t.data.pointer.many
+            and t.data.pointer.elem == b.tt().int_t(8, false, false)) { // C 的字符串
+        rep(
+            hb, "S002", at,
+            $"can't format {tname(b, t)} in a string: it's C's text, which has no length; 'c.span(p)' finds the end (import std.core.c)"
+        );
+        return;
+    }
     if (f == null and t.data == .pointer and !t.data.pointer.many) { // 指着数的：打它指着的
         rep(
             hb, "S002", at,

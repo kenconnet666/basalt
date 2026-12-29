@@ -2809,6 +2809,9 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
                 sf.align = attr_align(x, a);
             } else if (a.name == "arena") {
                 sf.arena = arena_goes_on(x, a.span, sf.ty);
+            } else if (a.name == "also_called") {
+                also_called(x, a);
+                sf.also = a.args;
             } else if (a.name != "delegate") { // @delegate 在类型解析完时生成（derive.bsl）
                 if (user_attr(x, a, "a field")) |v| udas.push(v);
             }

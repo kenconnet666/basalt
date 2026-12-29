@@ -285,6 +285,7 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
         if (t.data == .error_union) t = t.data.error_union.payload;
     }
     if (t.data == .pointer and !t.data.pointer.many and !on_type) t = t.data.pointer.elem;
+    if (!on_type) if (field_known_as(t, name)) |own| return own;
     offer_fields(&n, t, on_type);
     if (!on_type) if (offer_builtin_methods(&n, c, t)) |own| return own;
     const nd = t.named() ?? return n.pick();
@@ -307,6 +308,15 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
 pub fn other_names(attrs: []const ast.Attr) []const *ast.Node {
     for a in attrs { if (a.name == "also_called") return a.args; }
     return &.{};
+}
+
+// 结构体 t 有个字段登记过也叫 name（on_activate 上的 @also_called("on_row_click")）：它的名字
+fn field_known_as(t: *Type, name: []const u8) ?[]const u8 {
+    if (t.data != .struct_) return null;
+    for *f in t.data.struct_.fields.items {
+        for x in f.also { if (x.data == .string_lit and same_loosely(x.data.string_lit, name)) return f.name; }
+    }
+    return null;
 }
 
 // 模块 m 里有个 pub 声明登记过也叫 name（@also_called）：它的名字
@@ -611,6 +621,7 @@ pub fn of_interface(it: *const InterfaceInfo, name: []const u8) []const u8 {
 
 /// 结构体字面量、解构里的 .name：只有字段（联合是变体，枚举是成员）
 pub fn of_field(t: *Type, name: []const u8) []const u8 {
+    if (field_known_as(t, name)) |own| return own;
     var n = near(name);
     offer_fields(&n, t, false);
     if (t.data == .enum_) {
