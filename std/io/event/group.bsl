@@ -3,12 +3,10 @@
 阻塞版是一个函数一个线程、事件版是一个函数一个有栈协程，同一段代码两边都能跑。
 
     var g = io.Group.init(fs, a);
-    g.spawn(load, .{ fs, "a.txt", &out[0] }) catch |err| return err;
-    g.spawn(load, .{ fs, "b.txt", &out[1] }) catch |err| {
-        g.wait();
-        return err;
-    };
-    g.wait();
+    defer g.deinit(); // 中途出错、提前返回：取消还在跑的、等它们退出（它们用着这里的局部变量，不等不行）
+    try g.spawn(load, .{ fs, "a.txt", &out[0] });
+    try g.spawn(load, .{ fs, "b.txt", &out[1] });
+    g.wait(); // 都做完
 
 取消（事件版）：组里还在跑的协程正在等的、以后要等的操作返回 error.canceled（逐层显式清理并返回），已经做完的照常返回；
 wait 照样等它们退出。阻塞版的线程打不断：cancel 只是记下，函数照常跑完（with_timeout 等到函数做完、超过了照样报 timed_out）。
@@ -87,7 +85,16 @@ pub const Group = struct {
         }
     }
 
+    /// 取消还在跑的，等它们都退出。起完就写 defer g.deinit()：只 cancel 不等的话，它们还用着的局部变量先没了。
+    /// 已经 wait 过的再调什么也不做
+    @also_called("close", "stop", "cancel_and_wait", "shutdown", "join_all")
+    pub fn deinit(self: *Group) void {
+        self.cancel();
+        self.wait();
+    }
+
     // 等起过的都做完（不管取消没有）
+    @releases
     pub fn wait(self: *Group) void {
         while (true) {
             const n = #atomic_load(&self.pending, .acquire);

@@ -699,10 +699,10 @@ pub const SimIo = struct {
         sched.cancel(SimOp, unit, |e| => self.cancel_wait(e));
     }
 
-    // 在睡的作废计时器、马上叫醒，等套接字的不等了（等 futex 的不响应取消）
+    // 在睡的作废计时器、马上叫醒，等套接字、等队列的不等了（等锁的不响应取消）
     fn cancel_wait(self: *SimIo, e: *SimOp) void {
         if (e.sock != 0) return self.net.give_up(e, error.canceled);
-        if (!e.timer) return;
+        if (!e.timer) { if (sched.give_up(SimOp, &self.waiters, e)) self.wake(e); return; }
         self.dead_timers.put(self.a, e.seq, true);
         e.op.res = .canceled;
         self.wake(e);

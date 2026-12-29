@@ -8,7 +8,7 @@ WebSocket（RFC 6455）：握手以后的帧（文字 / 二进制的消息、分
     // 用完后调用 ws.deinit()，提前返回也要释放。
     try ws.send_text("hello");
     while (try ws.receive()) |msg| {
-        // 用完后调用 msg.deinit(a)，提前返回也要释放。
+        // 用完后调用 msg.deinit()，提前返回也要释放。
         …
     }
 *//
@@ -34,10 +34,12 @@ pub const Kind = enum { text, binary };
 
 pub const Message = struct {
     kind: Kind,
-    data: []u8, // 从 WebSocket 的分配器分配
+    data: []u8,
+    a: mem.Allocator, // data 从它分配（WebSocket 的）
 
-    pub fn deinit(self: *const Message, a: mem.Allocator) void {
-        mem.free(a, self.data);
+    @arena // 只放内存
+    pub fn deinit(self: *const Message) void {
+        mem.free(self.a, self.data);
     }
 };
 
@@ -71,7 +73,8 @@ pub const WebSocket = struct {
         if (self.on_deinit) |d| d.f(d.ctx);
     }
 
-    /// 发一条文字。more：后面马上还有，先攒着，和后面的一次写出去（队列里积了好几条时；最后一条不写 more）
+    /// 发一条文字。more：后面马上还有，先攒着，和后面的一次写出去（队列里积了好几条时）；最后一条不写 more，或者末了 flush——
+    /// 去 receive 以前也会替你写出去，不会两头都等着
     pub fn send_text(self: *WebSocket, data: []const u8, more: bool = false) !void {
         return self.send_frame(1, data, more);
     }
@@ -134,6 +137,16 @@ pub const WebSocket = struct {
         self.w.flush() catch return error.write_failed;
     }
 
+    /// 把 more 攒着的写出去
+    pub fn flush(self: *WebSocket) !void {
+        var turn = if (self.fs) |fs| self.sending.lock(fs) else null;
+        defer if (turn) |*g| g.deinit();
+        if (self.pending.items.len == 0) return;
+        defer self.pending.clear();
+        self.w.write(self.pending.items) catch return error.write_failed;
+        self.w.flush() catch return error.write_failed;
+    }
+
     fn read_full(self: *WebSocket, out: []u8) !void {
         var got: usize = 0;
         while (got < out.len) {
@@ -143,9 +156,10 @@ pub const WebSocket = struct {
         }
     }
 
-    // 下一个消息（分片的拼起来）；对面关了是 null（已经回了关闭）。消息的字节从 self.a 分配，用完 deinit
+    // 下一个消息（分片的拼起来）；对面关了是 null（已经回了关闭）。用完 deinit
     pub fn receive(self: *WebSocket) !?Message {
         if (self.got_close) return null;
+        if (self.pending.items.len != 0) self.flush() catch {}; // 攒着没写出去的：对面在等它，这边再等对面就都不动了。写不出去的下面读时会知道
         var data: RawList(u8) = .{};
         defer data.deinit(self.a); // 成功时 to_owned_slice 拿走了
         var kind: ?Kind = null;
@@ -215,7 +229,7 @@ pub const WebSocket = struct {
             if (fin) break;
         }
         if (kind.! == .text and text.first_invalid(data.items) != null) return error.bad_utf8;
-        return .{ .kind = kind.!, .data = data.to_owned_slice(self.a) };
+        return .{ .kind = kind.!, .data = data.to_owned_slice(self.a), .a = self.a };
     }
 };
 
@@ -254,10 +268,10 @@ test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长�
     var ws = WebSocket{ .a, .r = src.reader(), .w = w.writer(), .client = false };
     defer ws.deinit();
     const m1 = (try ws.receive()).!;
-    defer m1.deinit(a);
+    defer m1.deinit();
     try #expect(m1.kind == .text and m1.data == "Hello");
     const m2 = (try ws.receive()).!;
-    defer m2.deinit(a);
+    defer m2.deinit();
     try #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299));
     try #expect((try ws.receive()) == null and ws.close_code.! == 1000);
     // 回的：pong "p"、关闭 1000（服务器发的不加掩码）
@@ -285,7 +299,7 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     var server = WebSocket{ .a, .r = src2.reader(), .w = w2.writer(), .client = false };
     defer server.deinit();
     const m = (try server.receive()).!;
-    defer m.deinit(a);
+    defer m.deinit();
     try #expect(m.data == big.items);
     // 没加掩码的客户端帧、保留位、太长的控制帧、文字不是 UTF-8
     const bads = [_][]const u8{
@@ -340,7 +354,7 @@ test "more：后面还有的先攒着，一起写出去；读回来一条条的�
     defer server.deinit();
     for want in [_][]const u8{ "one", "two", "three", long } {
         const m = (try server.receive()).!;
-        defer m.deinit(a);
+        defer m.deinit();
         try #expect(m.data == want);
     }
 }

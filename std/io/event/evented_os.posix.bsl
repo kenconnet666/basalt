@@ -646,10 +646,7 @@ fn echo(fs: Io, s: TcpStream) void {
 
 fn echo_all(fs: Io, a: mem.Allocator, l: TcpListener) void {
     var g = Group.init(fs, a);
-    defer {
-        g.cancel();
-        g.wait();
-    }
+    defer g.deinit();
     while (true) {
         const s = l.accept(fs) catch return;
         g.spawn(echo, .{ fs, s }) catch s.close(fs);
@@ -673,10 +670,7 @@ fn crowd(fs: Io, a: mem.Allocator) !void {
     const l = try TcpListener.listen(fs, Address.parse("127.0.0.1:0").!);
     defer l.close(fs);
     var g = Group.init(fs, a);
-    defer {
-        g.cancel();
-        g.wait();
-    }
+    defer g.deinit();
     try g.spawn(echo_all, .{ fs, a, l });
     var to = Address.parse("127.0.0.1").!;
     to.port = try l.port();

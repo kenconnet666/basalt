@@ -286,7 +286,7 @@ pub const Evented = struct {
     //*
     取消一个协程：置上标记；在睡的作废它的计时器、马上叫醒，在等系统的撤掉那个操作（Windows CancelIoEx、
     Linux IORING_OP_ASYNC_CANCEL），完成时它拿到 error.canceled；没在等的，下一个要等的操作直接返回 error.canceled。
-    等 futex（Group.wait）、等另一个线程、等子进程的不算
+    等队列（Queue.get / put）的也醒，get 给 null、put 给 error.canceled；等锁、Group.wait、另一个线程、子进程的不算
     *//
     pub fn cancel(self: *Evented, unit: *anyopaque) void {
         sched.cancel(EvOp, unit, |e| => self.cancel_wait(e));
@@ -300,7 +300,7 @@ pub const Evented = struct {
             self.wake(e);
         } else if (e.kind == .os) {
             ev_cancel(&self.os, e);
-        }
+        } else if (e.kind == .futex and sched.give_up(EvOp, &self.waiters, e)) self.complete(e);
     }
 
     // 在循环的线程上直接叫；在别的线程上（run_blocking 的函数、别的线程里的 Queue.put……）记进 remote_wakes、请循环的线程去叫

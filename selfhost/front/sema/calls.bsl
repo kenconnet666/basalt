@@ -205,7 +205,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 const nd = nd0;
                 const gf = nd.generic_fns.get(f.name).!;
                 if (nd.unit != b.x.c.unit and !gf.is_pub) {
-                    not_pub(b, c.callee.span, fmt.alloc_print(b.al(), $"{nd.display}.{f.name}"), nd.unit, gf.name_span);
+                    not_pub(
+                        b, c.callee.span, fmt.alloc_print(b.al(), $"{nd.display}.{f.name}"), nd.unit, gf.name_span, nd,
+                        f.name_span
+                    );
                     return call_failed(b, n, c);
                 }
                 const no_self = gf.params.len == 0
@@ -579,8 +582,15 @@ fn note_first_call(b: *Body, func: *hir.Function, at: ast.Span) void {
     if (func.made_in == null) func.made_in = b.func;
 }
 
-// S017：不是 pub 的，附注指到声明
-fn not_pub(b: *Body, at: ast.Span, display: []const u8, unit: u32, decl: ast.Span) void {
+// S017：不是 pub 的，附注指到声明。of 上有个 pub 的方法登记过也叫这个（Queue 内部的 take，公开的是 get）：说那个
+fn not_pub(
+    b: *Body, at: ast.Span, display: []const u8, unit: u32, decl: ast.Span, of: ?*const types.Named, written: ast.Span
+) void {
+    if (of) |nd| if (spelling.method_called(nd, n_text(b, written))) |own| {
+        rep(b, "S017", at, $"'{display}' is not pub, it's for inside its type: what you call from here is '{own}'");
+        fix(b, fmt.alloc_print(b.al(), $"change to '{own}'"), written, own);
+        return;
+    };
     rep(b, "S017", at, $"'{display}' is not pub");
     b.x.c.note(.{ .unit, .begin = decl.begin, .end = decl.end }, "declared here");
     const units = b.x.c.w.prog.units.items;
@@ -679,7 +689,8 @@ fn text_items(b: *Body, t: *Type) bool {
 // 直接调一个函数：fn 带回调、表达式 lambda 时贴进来，别的照普通的调
 pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call) *hir.Expr {
     if (func.owner != null and func.unit != b.x.c.unit and !func.decl.is_pub) { // 别的模块里类型的方法：要是 pub 的
-        not_pub(b, c.callee.span, func.display, func.unit, func.decl.name_span);
+        const name = if (c.callee.data is .field x) x.name_span else c.callee.span;
+        not_pub(b, c.callee.span, func.display, func.unit, func.decl.name_span, func.owner.named(), name);
         return error_expr(b, n.span);
     }
     deprecated_use(b.x.c, deprecated_in(func.decl.attrs), func.decl.name, b.at(c.callee.span));

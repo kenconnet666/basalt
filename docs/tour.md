@@ -460,6 +460,27 @@ curl -X POST -d '{"txt":1}' http://127.0.0.1:8080/notes           # bad JSON: mi
 路径里带着编号的：`if (req.matches(.delete, "/notes/:id")) |p| { const id = p.int("id", u32) ?? return req.respond_text(400, "…"); … }`，
 查询用 `req.query("q")`、`req.query_int("page", u32) ?? 1`。
 
+测它：`http.with_server` 真的开一个（端口系统挑）、当客户端问它，跑完就停：
+
+```zig test
+import std.core.testing;
+import std.http;
+
+fn hello(req: *http.Request) !void {
+    const p = req.matches(.get, "/hello/:name") ?? return req.respond_text(404, "not found");
+    try req.respond_text(200, req.text($"hello {p["name"]}"));
+}
+
+test "问一声好，中文名字也行" {
+    try http.with_server(testing.allocator(), hello, |s| => {
+        try #expect(try s.get("/hello/ann") == "hello ann" and try s.get("/hello/%E5%B0%8F%E6%98%8E") == "hello 小明");
+        const r = try s.fetch("/nope");
+        defer r.deinit();
+        try #expect(r.head.status == 404);
+    });
+}
+```
+
 存进数据库用 [basalt-query](https://github.com/kenconnet666/basalt-query)（SQLite、PostgreSQL、MySQL）。
 
 ### 编到网页里

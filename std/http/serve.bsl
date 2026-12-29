@@ -64,10 +64,7 @@ fn listen(fs: io.Io, a: mem.Allocator, opts: ServeOptions, handle: Fn(*Request) 
     const port = try l.port();
     // localhost 在 Windows 上先试 ::1，那边没人听时要等两秒才换 127.0.0.1：两边都听。没有 IPv6 的、那边被占着的就算了
     var both = io.Group.init(fs, a);
-    defer {
-        both.cancel();
-        both.wait();
-    }
+    defer both.deinit();
     if (opts.host == "localhost") {
         var six = io.Address.parse("::1").!;
         six.port = port;
@@ -104,10 +101,7 @@ pub fn serve_on(
     fs: io.Io, a: mem.Allocator, listener: io.TcpListener, opts: ServeOptions, handle: Fn(*Request) !void
 ) !void {
     var conns = io.Group.init(fs, a);
-    defer {
-        conns.cancel();
-        conns.wait();
-    }
+    defer conns.deinit();
     while (true) {
         const s = try listener.accept(fs);
         conns.spawn(serve_conn, .{ fs, a, s, opts, handle }) catch s.close(fs); // 起不了（内存不够）：这一个不接，别的照常
@@ -206,10 +200,7 @@ test fn exercise(fs: io.Io, a: mem.Allocator) !void {
     var oops: u32 = 0;
     var g = io.Group.init(fs, a);
     try g.spawn(serving, .{ fs, a, l, &oops });
-    defer {
-        g.cancel();
-        g.wait();
-    }
+    defer g.deinit();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -244,10 +235,7 @@ test "serve：一个连接一个协程；路径、查询、JSON 进出；处理�
 test fn whole(fs: io.Io, a: mem.Allocator, host: []const u8) !void {
     var port: u16 = 0;
     var g = io.Group.init(fs, a);
-    defer {
-        g.cancel();
-        g.wait();
-    }
+    defer g.deinit();
     try g.spawn(|f: io.Io, al: mem.Allocator, opts: ServeOptions| => { listen(f, al, opts, answer) catch {}; }, .{
         fs, a, ServeOptions{ .host, .port = 0, .on_listen = |p| => { port = p; } }
     });
@@ -286,10 +274,7 @@ test fn browse(fs: io.Io, a: mem.Allocator) !void {
     const l = try io.TcpListener.listen(fs, io.Address.parse("127.0.0.1:0").!);
     defer l.close(fs);
     var g = io.Group.init(fs, a);
-    defer {
-        g.cancel();
-        g.wait();
-    }
+    defer g.deinit();
     try g.spawn(|f: io.Io, al: mem.Allocator, x: io.TcpListener| => { serve_on(f, al, x, .{}, files) catch {}; }, .{
         fs, a, l
     });
@@ -354,10 +339,7 @@ test fn quiet_ones(fs: io.Io, a: mem.Allocator) !void {
     defer l.close(fs);
     var g = io.Group.init(fs, a);
     try g.spawn(serving_briefly, .{ fs, a, l });
-    defer {
-        g.cancel();
-        g.wait();
-    }
+    defer g.deinit();
     const to = io.Address.localhost(try l.port());
     var buf: [512]u8 = undefined;
     const silent = try io.TcpStream.connect(fs, to);

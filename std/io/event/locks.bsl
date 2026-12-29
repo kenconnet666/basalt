@@ -261,14 +261,14 @@ pub const Queue(T: type) = struct {
         mem.free(a, self.items);
     }
 
-    // 放进去：满了等有空位；关了是 error.closed
+    // 放进去：满了等有空位；关了是 error.closed，等的时候所在的协程被取消了是 error.canceled
     @also_called("push", "send", "enqueue", "add", "offer")
     pub fn put(self: *Self, io: Io, x: T) !void {
         var g = self.m.lock(io);
         while (self.len == self.items.len and !self.closed) {
             const seq = #atomic_load(&self.not_full, .acquire);
             g.deinit();
-            io.futex_wait(&self.not_full, seq);
+            try io.futex_wait_or_cancel(&self.not_full, seq);
             g = self.m.lock(io);
         }
         if (self.closed) {
@@ -298,14 +298,14 @@ pub const Queue(T: type) = struct {
         return true;
     }
 
-    // 取一个：空了等；关了而且取完了是 null
+    // 取一个：空了等；关了而且取完了是 null，等的时候所在的协程被取消了也是 null（while (q.get(fs)) |x| 两样都自己停）
     @also_called("pop", "recv", "receive", "take", "dequeue", "next", "poll")
     pub fn get(self: *Self, io: Io) ?T {
         var g = self.m.lock(io);
         while (self.len == 0 and !self.closed) {
             const seq = #atomic_load(&self.not_empty, .acquire);
             g.deinit();
-            io.futex_wait(&self.not_empty, seq);
+            io.futex_wait_or_cancel(&self.not_empty, seq) catch return null;
             g = self.m.lock(io);
         }
         if (self.len == 0) {

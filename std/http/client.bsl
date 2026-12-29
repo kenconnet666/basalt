@@ -140,7 +140,7 @@ pub const Client = struct {
     }
 
     // 连上一个 WebSocket（ws:// 或者 wss://）：HTTP 的升级握手（RFC 6455 第 4.1 节），对面回 101 且 Sec-WebSocket-Accept 对得上
-    pub fn websocket(self: *const Client, url_text: []const u8, opts: FetchOptions) !WebSocket {
+    pub fn websocket(self: *const Client, url_text: []const u8, opts: FetchOptions = .{}) !WebSocket {
         var url = try parse_url(url_text);
         if (text.ascii.eql_ignore_case(url.scheme, "ws")) url.scheme = "http"
         else if (text.ascii.eql_ignore_case(url.scheme, "wss")) url.scheme = "https"
@@ -176,7 +176,7 @@ pub const Client = struct {
 
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
     @also_called("download", "get_text")
-    pub fn get(self: *const Client, url: []const u8, limit: usize) ![]u8 {
+    pub fn get(self: *const Client, url: []const u8, limit: usize = 16 << 20) ![]u8 {
         const resp = try self.fetch(url, .{});
         defer resp.deinit();
         return resp.read_all(self.a, limit);
@@ -566,7 +566,7 @@ fn route(a: mem.Allocator, req: *Request) !void {
         var ws = try req.websocket(null);
         defer ws.deinit();
         while (try ws.receive()) |m| {
-            defer m.deinit(a);
+            defer m.deinit();
             if (m.kind == .text) try ws.send_text(m.data) else try ws.send_binary(m.data);
         }
         return;
@@ -649,7 +649,7 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
     defer ws.deinit();
     try ws.send_text("hello websocket");
     const m1 = (try ws.receive()).!;
-    defer m1.deinit(a);
+    defer m1.deinit();
     try #expect(m1.kind == .text and m1.data == "hello websocket");
     var big = List(u8).init(a);
     defer big.deinit();
@@ -657,7 +657,7 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
     try ws.ping("are you there");
     try ws.send_binary(big.items);
     const m2 = (try ws.receive()).!; // 对面的 pong 跳过了
-    defer m2.deinit(a);
+    defer m2.deinit();
     try #expect(m2.kind == .binary and m2.data == big.items);
     try ws.close(1000, "bye");
     try #expect((try ws.receive()) == null and ws.close_code.! == 1000);

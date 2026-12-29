@@ -429,6 +429,12 @@ pub const Io = interface {
         _ = self.perform(.{ .futex_wait = .{ .addr, .expect } });
     }
 
+    // 同 futex_wait，所在的协程被取消时不等了、返回 error.canceled（阻塞版的线程打不断：一直等到叫醒）
+    pub fn futex_wait_or_cancel(self: *Self, addr: *const u32, expect: u32) !void {
+        if (self.perform(.{ .futex_wait = .{ .addr, .expect, .cancelable = true } }).is_canceled())
+            return error.canceled;
+    }
+
     pub fn tcp_accept(self: *Self, l: Socket) !Socket {
         return self.perform(.{ .accept = l }).sock;
     }
@@ -532,7 +538,7 @@ pub const Req = union(enum) {
     call: CallReq, // 交给另一个线程跑 start(ctx)
 };
 
-pub const FutexReq = struct { addr: *const u32, expect: u32 };
+pub const FutexReq = struct { addr: *const u32, expect: u32, cancelable: bool = false };
 pub const ReadReq = struct { f: File, buf: []u8, offset: u64 };
 pub const WriteReq = struct { f: File, data: []const u8, offset: u64 };
 pub const RecvReq = struct { s: Socket, buf: []u8, within: ?time.Duration = null }; // within：最多等多久
@@ -607,17 +613,18 @@ pub fn do_blocking(req: Req) Res {
     }
 }
 
-// 这个操作响应取消吗：等 futex、call、等子进程的不响应（事件版、模拟的调度共用，sched.bsl）
+// 这个操作响应取消吗：等 futex（没说能取消的）、call、等子进程的不响应（事件版、模拟的调度共用，sched.bsl）
 pub fn cancelable(req: Req) bool {
     return switch (req) {
-        .futex_wait, .call, .process_wait => false,
+        .futex_wait => |w| w.cancelable,
+        .call, .process_wait => false,
         else => true,
     };
 }
 
-// 所在的单元被取消了时这个操作给的结果（futex_wait、call、process_wait 不响应取消，不会走到这）
+// 所在的单元被取消了时这个操作给的结果（call、process_wait 不响应取消，不会走到这）
 pub fn canceled_res(req: Req) Res {
-    return if (req is .sleep) .canceled else failed_res(req, error.canceled);
+    return if (req in .{ .sleep, .futex_wait }) .canceled else failed_res(req, error.canceled);
 }
 
 // 这个操作出了 why 的错

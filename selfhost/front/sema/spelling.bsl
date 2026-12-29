@@ -371,6 +371,15 @@ fn shown_as(c: *Checker, m: *const Checker, last: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 类型上登记过也叫 name 的 pub 方法（@also_called）：它在这里的名字
+pub fn method_called(nd: *const types.Named, name: []const u8) ?[]const u8 {
+    var it = nd.methods.iter();
+    while (it.next()) |e| { if (e.value.decl.is_pub and called(e.value.decl.attrs, name)) return e.key; }
+    var gi = nd.generic_fns.iter();
+    while (gi.next()) |e| { if (e.value.is_pub and called(e.value.attrs, name)) return e.key; }
+    return null;
+}
+
 fn called(attrs: []const ast.Attr, name: []const u8) bool {
     for x in other_names(attrs) { if (x.data == .string_lit and same_loosely(x.data.string_lit, name)) return true; }
     return false;

@@ -2013,15 +2013,18 @@ pub const Parser = struct {
         return true;
     }
 
-    // |x| !void => …、|x| -> i32 { … }：别的语言里 lambda 能写返回类型。说一句、跳过去
-    fn result_written(self: *Parser) void {
+    // |x| !void => …、|x| -> i32 { … }、|x| i32 { … }，或者箭头后面的（|| => !void { … }，after_arrow）：
+    // 别的语言里 lambda 能写返回类型。说一句、跳过去
+    fn result_written(self: *Parser, after_arrow: bool) void {
         if (self.cur() in .{ .fat_arrow, .l_brace, .eof }) return;
         const rust = self.cur() == .minus and self.peek(1) == .gt;
+        if (after_arrow and self.cur() != .bang) return; // => T{ … } 是给一个 T 的值
         var i = self.pos;
         var depth: i32 = 0;
         while (i < self.t.len and i < self.pos + 24) : (i += 1) {
             const k = self.t[i].kind;
-            if (depth == 0 and (k == .fat_arrow or (rust and k == .l_brace))) break;
+            const body = k == .l_brace and i > self.pos and self.kind_at(i + 1) not in .{ .dot, .r_brace }; // T{ .x = 1 }、T{} 是值
+            if (depth == 0 and (k == .fat_arrow or k == .l_brace and (rust or body))) break;
             if (k in .{ .semicolon, .eof, .l_brace }) return;
             depth += bracket_delta(k);
             if (depth < 0 or (depth == 0 and k == .comma)) return;
@@ -2032,11 +2035,11 @@ pub const Parser = struct {
             whole, "a lambda's result type isn't written: it comes from its body, or from what takes the lambda",
             self.written(
                 .{ .begin = whole.begin, .end = self.t[i].begin },
-                if (rust and self.t[i].kind == .l_brace) "=> " else ""
+                if (!after_arrow and self.t[i].kind == .l_brace) "=> " else ""
             )
         );
         self.pos = i;
-        if (rust and self.t[i].kind == .l_brace) { // 接着是体：当写了箭头
+        if (!after_arrow and self.t[i].kind == .l_brace) { // 接着是体：当写了箭头
             self.pos = i - 1;
             self.t[self.pos].kind = .fat_arrow;
         }
@@ -2046,8 +2049,8 @@ pub const Parser = struct {
     fn lambda(self: *Parser) *Node {
         const start = self.pos;
         const lparams = self.lambda_params();
-        self.result_written();
-        if (!self.accept(.fat_arrow)) {
+        self.result_written(false);
+        if (self.accept(.fat_arrow)) (self.result_written(true)) else {
             // 在参数末尾补上箭头，继续分析原函数体，供编辑器和 basalt fix 批量迁移。
             const at = self.t[self.pos - 1].end;
             const text = if (at == self.cur_span().begin) " => " else " =>";
