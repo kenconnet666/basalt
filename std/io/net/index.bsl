@@ -24,7 +24,7 @@ import std.core.time;
 import std.sys;
 import std.core.collections.{RawList};
 import ..fs.{Io};
-import ..fs.{delete_path, run_blocking};
+import ..fs.{run_blocking};
 import std.core.io.{Reader, Writer};
 
 // IPv4 / IPv6 地址 + 端口（不查 DNS）
@@ -199,6 +199,7 @@ fn parse_ip6(s: []const u8, out: *[16]u8) bool {
 在另一个线程上查（getaddrinfo 是阻塞的）；查不到是 error.address_not_available
 *//
 pub fn lookup(io: Io, a: mem.Allocator, host: []const u8, port: u16) ![]Address {
+    if (simulated) |n| return n.look_up(a, host, port);
     const theirs = mem.c_allocator(); // 查的那个线程不碰 a：循环上别的协程也许正用着同一个区
     const got = try run_blocking(io, lookup_sync, .{ theirs, host, port });
     defer mem.free(theirs, got);
@@ -247,6 +248,22 @@ pub fn sockaddr_address(b: *const [28]u8) ?Address {
 }
 
 pub const Socket = struct { handle: i64 };
+
+// 不经 Io 的那几样（绑的端口、两头的地址、只关写的一头、查名字）在模拟的网络里怎么做：io.SimIo 跑的时候指着它的（set_simulated）
+pub const Simulated = interface {
+    fn address_of(self: *Self, s: Socket, remote: bool) !Address;
+    fn finish_writing(self: *Self, s: Socket) void;
+    fn look_up(self: *Self, a: mem.Allocator, host: []const u8, port: u16) ![]Address;
+};
+
+threadlocal var simulated: ?Simulated = null;
+
+// 换上，返回原来的
+pub fn set_simulated(s: ?Simulated) ?Simulated {
+    const was = simulated;
+    simulated = s;
+    return was;
+}
 
 pub const TcpListener = struct {
     sock: Socket,
@@ -297,7 +314,7 @@ pub const LocalListener = struct {
     // 关掉、删掉套接字文件
     pub fn close(self: LocalListener, io: Io) void {
         io.close_socket(self.sock);
-        delete_path(self.path[0..self.path_len]) catch {};
+        io.delete(self.path[0..self.path_len]) catch {};
     }
 };
 
@@ -410,6 +427,12 @@ pub const UdpSocket = struct {
         return io.udp_recv_from(self.sock, buf);
     }
 
+    /// 同 recv_from，最多等 d：到了还没有来的报 timed_out
+    @also_called("recv_timeout", "set_read_timeout")
+    pub fn recv_from_within(self: UdpSocket, io: Io, buf: []u8, d: time.Duration) !Datagram {
+        return io.udp_recv_from_within(self.sock, buf, d);
+    }
+
     // 实际绑的端口
     pub fn port(self: UdpSocket) !u16 {
         return local_port(self.sock);
@@ -475,7 +498,19 @@ pub const TcpStream = struct {
     /// 这头写完了（对面读到的是结束），还能接着读：等对面收尾、慢慢关用
     @also_called("shutdown", "shutdown_write", "close_write")
     pub fn finish_writing(self: TcpStream) void {
-        sock_finish_writing(self.sock);
+        if (simulated) |n| n.finish_writing(self.sock) else sock_finish_writing(self.sock);
+    }
+
+    /// 对面是谁：记日志、按来的地方限速用
+    @also_called("peer_addr", "peer_address", "remote_addr", "remote_address", "getpeername")
+    pub fn remote(self: TcpStream) !Address {
+        return end_of(self.sock, true);
+    }
+
+    /// 自己这头的地址
+    @also_called("local_addr", "local_address", "getsockname")
+    pub fn local(self: TcpStream) !Address {
+        return end_of(self.sock, false);
     }
 
     pub fn close(self: TcpStream, io: Io) void {
@@ -695,10 +730,19 @@ pub fn recv_sync(s: Socket, buf: []u8) !usize {
 
 // 等到有东西收（或者对方关了、出错了：收的时候就知道），最多 d
 pub fn recv_within_sync(s: Socket, buf: []u8, d: time.Duration) !usize {
+    try readable_within(s, d);
+    return recv_sync(s, buf);
+}
+
+pub fn recv_from_within_sync(s: Socket, buf: []u8, d: time.Duration) !Datagram {
+    try readable_within(s, d);
+    return recv_from_sync(s, buf);
+}
+
+fn readable_within(s: Socket, d: time.Duration) !void {
     const ready = sys.wait_readable(s.handle, whole_ms(d));
     if (ready < 0) return last_error();
     if (ready == 0) return error.timed_out;
-    return recv_sync(s, buf);
 }
 
 // poll 的毫秒：往上取整（不到一毫秒的也等一下）
@@ -736,11 +780,17 @@ pub fn close_sock(s: Socket) void {
     sock_close(s);
 }
 
-// 套接字绑的本地端口（getsockname）
+// 套接字绑的本地端口
 pub fn local_port(s: Socket) !u16 {
+    return (try end_of(s, false)).port;
+}
+
+// 套接字一头的地址（getsockname、getpeername）
+fn end_of(s: Socket, remote: bool) !Address {
+    if (simulated) |n| return n.address_of(s, remote);
     var b = #zero([28]u8);
-    if (sock_getsockname(s, &b) != 0) return last_error();
-    return mem.read(u16, b[2..].ptr, .big);
+    if ((if (remote) sock_getpeername(s, &b) else sock_getsockname(s, &b)) != 0) return last_error();
+    return sockaddr_address(&b) ?? return error.address_not_available;
 }
 
 // 系统的错误号 → anyerror（Windows 是 WSA 的错误号，Linux 是 errno）
@@ -765,6 +815,7 @@ test fn limited(io: Io) !void {
     defer s.close(io);
     const peer = try l.accept(io);
     defer peer.close(io);
+    try #expect(try peer.remote() == try s.local() and try s.remote() == to);
     var buf: [8]u8 = undefined;
     try #expect(try s.write_within(io, "hi", .from_secs(5)) == 2 and try peer.read(io, &buf) == 2);
     // 对面一直不收：攒满了以后到时间报 timed_out
@@ -786,6 +837,12 @@ test fn limited(io: Io) !void {
     try #expect_error(error.read_failed, conn.read(&buf));
     try #expect(conn.failure == error.timed_out);
     l.close(io);
+    // 数据报的
+    const u = try UdpSocket.bind(io, Address.localhost(0));
+    defer u.close(io);
+    try #expect_error(error.timed_out, u.recv_from_within(io, &buf, .from_ms(20)));
+    _ = try u.send_to(io, "yo", Address.localhost(try u.port()));
+    try #expect((try u.recv_from_within(io, &buf, .from_secs(10))).len == 2 and buf[0] == 'y');
     // 没人听的：马上说不通，不等到时间。刚关掉的端口可能被同时跑着的别的测试拿去，换几个试
     var refused = false;
     for _ in [0 as u32 .. 8) {

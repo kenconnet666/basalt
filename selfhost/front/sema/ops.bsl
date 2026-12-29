@@ -194,22 +194,37 @@ fn instance_of(
     return fn_instance(b, &b.x.c.w.mods[unit], f, owner, fixed, checked, lams, at);
 }
 
-// 只有一份 n 个参数的重载时它第 i 个参数的类型（.{ … }、.名字 这种要类型的实参按它查）
-fn only_param(t: *Type, name: []const u8, n: usize, i: usize) ?*Type {
+// n 个参数的重载里，第 i 个参数收得了 arg（.{ … }、.名字、.make(…)、null）的类型；收得了的不止一种时是 null
+fn only_param(b: *Body, arg: *const ast.Node, t: *Type, name: []const u8, n: usize, i: usize) ?*Type {
     const fs = t.named().!.ops.get_ptr(name) ?? return null;
     var r: ?*Type = null;
     for f in fs.items {
         const sig = f.ty ?? continue;
         if (sig.data.function.params.len != n) continue;
+        const p = sig.data.function.params[i];
+        if (p == r or !may_land(b, arg, p)) continue;
         if (r != null) return null;
-        r = sig.data.function.params[i];
+        r = p;
     }
     return r;
 }
 
+fn may_land(b: *Body, arg: *const ast.Node, t: *Type) bool {
+    return switch (arg.data) {
+        .null_lit => t.data == .optional,
+        .call => |c| method_of(b.x.c.w, t, c.callee.data.enum_lit) != null,
+        else => !t.is_numeric() and t.data != .bool_,
+    };
+}
+
+// 要有类型才查得了的写法：.{ … }、.name、.make(…)（now + .from_ms(5)）、null
+pub fn needs_type(n: *const ast.Node) bool {
+    return n.data in .{ .anon_init, .enum_lit, .null_lit }
+        or (n.data == .call and n.data.call.callee.data == .enum_lit);
+}
+
 fn op_operand(b: *Body, n: *ast.Node, t: *Type, name: []const u8, nargs: usize, i: usize) *hir.Expr {
-    const needs_type = n.data == .anon_init or n.data == .enum_lit or n.data == .null_lit;
-    const want = if (needs_type) only_param(t, name, nargs, i) else null;
+    const want = if (needs_type(n)) only_param(b, n, t, name, nargs, i) else null;
     return if (want != null) expr(b, n, want) else check(b, n, null);
 }
 

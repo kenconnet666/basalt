@@ -23,7 +23,7 @@ fn trimmed(v: Cell) Cell {
 }
 
 pub fn main() void {
-    wait(.ms(5)); // #error(S012): what makes one is '.from_ns(…)', '.from_ms(…)'
+    wait(.ms(5)); // #error(S012): what makes one is '.from_ns(…)', '.from_us(…)', '.from_ms(…)'
     const s: Size = .{ .percent = 100 }; // #error(S012): Size has no variant 'percent' (it has px, rem, pct)
     _ = s;
     _ = shown(null, undefined);

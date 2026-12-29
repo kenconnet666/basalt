@@ -68,6 +68,7 @@ pub const Sys = enum(usize) {
     getsockopt = 365,
     setsockopt = 366,
     getsockname = 367,
+    getpeername = 368,
     sendto = 369,
     recvfrom = 371,
     shutdown = 373,

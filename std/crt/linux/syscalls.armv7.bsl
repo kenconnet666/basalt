@@ -48,6 +48,7 @@ pub const Sys = enum(usize) {
     connect = 283,
     listen = 284,
     getsockname = 286,
+    getpeername = 287,
     socketpair = 288,
     sendto = 290,
     recvfrom = 292,

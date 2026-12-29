@@ -383,7 +383,7 @@ pub const Pool = struct {
 };
 
 fn until(d: ?time.Duration) ?time.Instant {
-    return .{ .ns = time.Instant.now().ns +| (d ?? return null).ns };
+    return time.Instant.now() + (d ?? return null);
 }
 
 fn release_response(p: *anyopaque) void {

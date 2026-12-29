@@ -111,6 +111,11 @@ pub fn sock_getsockname(s: Socket, b: *[28]u8) i32 {
     return posix_getsockname(s.handle as i32, b, &len);
 }
 
+pub fn sock_getpeername(s: Socket, b: *[28]u8) i32 {
+    var len: u32 = 28;
+    return posix_getpeername(s.handle as i32, b, &len);
+}
+
 pub fn sock_error() i32 {
     return posix.errno();
 }
@@ -195,6 +200,7 @@ const BsdAddrInfo = struct {
 ) i32;
 @link_name("shutdown") extern fn posix_shutdown(s: i32, how: i32) i32;
 @link_name("getsockname") extern fn posix_getsockname(fd: i32, addr: *[28]u8, len: *u32) i32;
+@link_name("getpeername") extern fn posix_getpeername(fd: i32, addr: *[28]u8, len: *u32) i32;
 @link_name("sendto") extern fn posix_sendto(
     fd: i32, buf: [*]const u8, len: usize, flags: i32, to: *const [28]u8, tolen: u32
 ) isize;

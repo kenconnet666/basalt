@@ -130,11 +130,11 @@ pub fn futex_wake(addr: *const u32, all: bool) void {
 
 // 截止时间（单调时钟）还剩多少纳秒；过了是 0
 fn remaining(deadline: time.Instant) u64 {
-    return deadline.since(time.Instant.now()).ns;
+    return deadline.left().ns;
 }
 
 fn deadline_after(d: time.Duration) time.Instant {
-    return .{ .ns = time.Instant.now().ns +| d.ns };
+    return time.Instant.now() + d;
 }
 
 // ---------------------------------------------------------------- Mutex

@@ -84,6 +84,11 @@ pub fn profile_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     }
     const stop = process.catch_stop(); // Ctrl+C：停下来报，不是跟着死
     if (o.run.len == 0) return look(al, &o, o.pid, stop);
+    if (!o.run[0].contains("/") and !o.run[0].contains("\\") and io.is_file(io.blocking(), o.run[0])) { // 当前文件夹里的：不写 ./ 也认
+        const argv = mem.dupe(al, []const u8, o.run);
+        argv[0] = fmt.alloc_print(al, $"./{o.run[0]}");
+        o.run = argv;
+    }
     var child = process.spawn(io.blocking(), .{ .argv = o.run }) catch |e| {
         log.err($"can't run {o.run[0]}: {#error_name(e)}");
         return 1;

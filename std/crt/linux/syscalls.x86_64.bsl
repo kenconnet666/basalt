@@ -25,6 +25,7 @@ pub const Sys = enum(usize) {
     bind = 49,
     listen = 50,
     getsockname = 51,
+    getpeername = 52,
     socketpair = 53,
     setsockopt = 54,
     getsockopt = 55,

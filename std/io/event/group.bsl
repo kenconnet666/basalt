@@ -268,35 +268,51 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) usize {
 
 // ---------------------------------------------------------------- 限时
 
-const TimeoutState = struct { done: bool, timed_out: bool };
-
-// 跑 f(args…)，超过 d 还没做完就取消它（它等的操作返回 error.canceled）并返回 error.timed_out；做完了马上返回（计时器取消掉）
-pub fn with_timeout(io: Io, a: mem.Allocator, d: time.Duration, f: $F, @like(F) args: $A = .{}) !void {
-    if (#return_type(F) != void) #compile_error("io.with_timeout: the function must return void");
-    var st = TimeoutState{ .done = false, .timed_out = false };
-    var g = Group.init(io, a);
-    try g.spawn(Finish(F, A).run, .{ f, args, &g, &st });
-    g.spawn(timer_then_cancel, .{ io, d, &g, &st }) catch |e| {
-        g.wait();
+/// 跑 f(args…)，给它的结果；超过 d 还没做完就取消它（它等的操作返回 error.canceled）、等它退出，返回 error.timed_out。
+///     const text = try io.with_timeout(fs, a, .from_secs(5), load, .{ fs, a, url });
+pub fn with_timeout(
+    io: Io, a: mem.Allocator, d: time.Duration, f: $F, @like(F) args: $A = .{}
+) !Value(#return_type(F)) {
+    const R = #return_type(F);
+    var x = Timed(F, A){ .f, .args, .g = Group.init(io, a), .result = undefined };
+    try x.g.spawn(Timed(F, A).run, .{&x});
+    x.g.spawn(Timed(F, A).limit, .{ &x, io, d }) catch |e| {
+        x.g.wait();
         return e;
     };
-    g.wait();
-    if (st.timed_out) return error.timed_out;
+    x.g.wait();
+    if (comptime #type_kind(R) == .error_union) {
+        return x.result catch |e| return if (x.timed_out) error.timed_out else e; // 刚好做成了的照给：里面也许有要放的
+    } else {
+        if (x.timed_out) return error.timed_out;
+        if (R != void) return x.result;
+    }
 }
 
-// 跑完 f 就取消组（计时器不用再等；自己正在跑，取消自己只是记下）。包在泛型结构体里：实例上的 run 是普通函数，能当值交给 spawn
-const Finish(F: type, A: type) = struct {
-    fn run(f: F, args: A, g: *Group, st: *TimeoutState) void {
-        #call(f, args);
-        st.done = true;
-        g.cancel();
+// !T 是 T，别的照旧
+fn Value(R: type) type {
+    return if (#type_kind(R) == .error_union) #elem(R) else R;
+}
+
+const Timed(F: type, A: type) = struct {
+    f: F,
+    args: A,
+    g: Group,
+    result: #return_type(F),
+    done: bool = false,
+    timed_out: bool = false,
+
+    // 做完了就取消组：计时器不用再等（自己正在跑，取消自己只是记下）
+    fn run(self: *Self) void {
+        if (#return_type(F) == void) #call(self.f, self.args) else self.result = #call(self.f, self.args);
+        self.done = true;
+        self.g.cancel();
+    }
+
+    fn limit(self: *Self, io: Io, d: time.Duration) void {
+        io.sleep(d) catch return; // 被取消：函数先做完了
+        if (self.done) return;
+        self.timed_out = true;
+        self.g.cancel();
     }
 };
-
-fn timer_then_cancel(io: Io, d: time.Duration, g: *Group, st: *TimeoutState) void {
-    io.sleep(d) catch return; // 被取消：函数先做完了
-    if (!st.done) {
-        st.timed_out = true;
-        g.cancel();
-    }
-}

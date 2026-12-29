@@ -2,7 +2,7 @@
 输入输出（docs/std.md 第 3.3 节；std.io 包，std.md 第 0.3 节）：标准输出 / 错误 / 输入，print；转出 std.core.io 的 Writer / Reader 接口。
 Io 接口、阻塞版和文件在 fs/（文件监视 fs/watch.bsl、文件缓存 fs/file_cache.bsl），网络在 net/，子进程在 process/（io.process.run / spawn），
 时区的来源在 tz/；事件循环那一组在 event/：事件版（evented.bsl：IOCP / io_uring + 有栈协程）、调度（sched.bsl）、确定性模拟（sim.bsl：虚拟时钟、
-注入故障）、任务组（group.bsl）、协程用的锁和队列（locks.bsl）。Windows 的几个系统接口的声明在 win32.windows.bsl（各子文件夹的 Windows 实现引用）。
+注入故障；simnet.bsl：模拟的网络和机器）、任务组（group.bsl）、协程用的锁和队列（locks.bsl）。Windows 的几个系统接口的声明在 win32.windows.bsl（各子文件夹的 Windows 实现引用）。
 系统的密码学安全的随机数是 io.random_bytes（std.crypto 的 random_bytes 就是它）。
 *//
 
@@ -21,6 +21,7 @@ pub import .fs.{
 pub import .fs.{Op, Req, Res, no_offset};
 pub import .event.evented.{Evented, current};
 pub import .event.sim.{SimIo, Fault, FaultOp};
+pub import .event.simnet.{SimHost};
 pub import .net.{
     Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, lookup, Stream, stream
 };

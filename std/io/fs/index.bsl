@@ -27,7 +27,8 @@ import ..process;
 import ..process.{Child, Command};
 import ..net.{Address, Datagram, Socket};
 import ..net.{
-    close_sock, local_accept_sync, local_connect_sync, local_listen_sync, recv_from_sync, recv_sync, recv_within_sync,
+    close_sock, local_accept_sync, local_connect_sync, local_listen_sync, recv_from_sync, recv_from_within_sync,
+    recv_sync, recv_within_sync,
     send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, connect_within_sync, send_within_sync, tcp_listen_sync,
     udp_bind_sync
 };
@@ -435,6 +436,11 @@ pub const Io = interface {
         return self.perform(.{ .recv_from = .{ .s, .buf } }).dgram;
     }
 
+    // 同 udp_recv_from，最多等 d：timed_out
+    pub fn udp_recv_from_within(self: *Self, s: Socket, buf: []u8, d: time.Duration) !Datagram {
+        return self.perform(.{ .recv_from = .{ .s, .buf, .within = d } }).dgram;
+    }
+
     // 读一批原始的文件变化（0 是系统的缓冲满了）
     pub fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) !usize {
         return self.perform(.{ .watch_read = .{ .h, .buf, .recursive } }).n;
@@ -487,7 +493,7 @@ pub const Req = union(enum) {
 pub const FutexReq = struct { addr: *const u32, expect: u32 };
 pub const ReadReq = struct { f: File, buf: []u8, offset: u64 };
 pub const WriteReq = struct { f: File, data: []const u8, offset: u64 };
-pub const RecvReq = struct { s: Socket, buf: []u8, within: ?time.Duration = null }; // within：最多等多久（TCP 的收）
+pub const RecvReq = struct { s: Socket, buf: []u8, within: ?time.Duration = null }; // within：最多等多久
 pub const SendReq = struct { s: Socket, data: []const u8, within: ?time.Duration = null };
 pub const ConnectReq = struct { to: Address, within: ?time.Duration = null };
 pub const SendToReq = struct { s: Socket, data: []const u8, to: Address };
@@ -508,6 +514,17 @@ pub const Res = union(enum) {
             .canceled => true,
             else => false,
         };
+    }
+
+    // 出了什么错
+    pub fn failure(self: Res) ?anyerror {
+        switch (self) {
+            .n, .sent => |x| { if (x) |_| {} else |e| return e; },
+            .sock => |x| { if (x) |_| {} else |e| return e; },
+            .dgram => |x| { if (x) |_| {} else |e| return e; },
+            else => {},
+        }
+        return null;
     }
 };
 
@@ -536,7 +553,9 @@ pub fn do_blocking(req: Req) Res {
         .local_accept => |l| return .{ .sock = local_accept_sync(l) },
         .local_connect => |p| return .{ .sock = local_connect_sync(p) },
         .send_to => |s| return .{ .sent = send_to_sync(s.s, s.data, s.to) },
-        .recv_from => |r| return .{ .dgram = recv_from_sync(r.s, r.buf) },
+        .recv_from => |r| return .{
+            .dgram = if (r.within) |d| recv_from_within_sync(r.s, r.buf, d) else recv_from_sync(r.s, r.buf)
+        },
         .watch_read => |w| return .{ .n = watch_read_sync(w.h, w.buf, w.recursive) },
         .process_wait => |c| return .{ .exit = wait_blocking(c) },
         .call => |c| {
@@ -556,12 +575,16 @@ pub fn cancelable(req: Req) bool {
 
 // 所在的单元被取消了时这个操作给的结果（futex_wait、call、process_wait 不响应取消，不会走到这）
 pub fn canceled_res(req: Req) Res {
+    return if (req is .sleep) .canceled else failed_res(req, error.canceled);
+}
+
+// 这个操作出了 why 的错
+pub fn failed_res(req: Req, why: anyerror) Res {
     return switch (req) {
-        .sleep => .canceled,
-        .read, .write, .watch_read => .{ .n = error.canceled },
-        .recv, .send, .send_to => .{ .sent = error.canceled },
-        .accept, .connect, .local_accept, .local_connect => .{ .sock = error.canceled },
-        .recv_from => .{ .dgram = error.canceled },
+        .read, .write, .watch_read => .{ .n = why },
+        .recv, .send, .send_to => .{ .sent = why },
+        .accept, .connect, .local_accept, .local_connect => .{ .sock = why },
+        .recv_from => .{ .dgram = why },
         else => .done,
     };
 }

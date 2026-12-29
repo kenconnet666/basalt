@@ -1,6 +1,6 @@
 // 运算符重载（syntax.md 第 6 节）：+ * 一元 -、按右边的类型选哪一份、== 推出 !=、< 推出 > <= >=、operator[] 返回指针当左值、+=、返回别的类型（表达式 DSL）、
 // 左边是标量、operator+= 原地改、多个下标、operator[..]、operator~、枚举的 operator<
-// #output: add: 5 7 9
+// #output: add: 5 7 9 | 2 3 4 | true
 // #output: scale: 2 4 6 | 4 10 18
 // #output: neg: -1 -2 -3
 // #output: eq: true false true
@@ -18,6 +18,10 @@ const Vec3 = struct {
     x: f32,
     y: f32,
     z: f32,
+
+    pub fn all(v: f32) Vec3 {
+        return .{ .x = v, .y = v, .z = v };
+    }
 
     pub fn operator+(a: Vec3, b: Vec3) Vec3 {
         return .{ .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z };
@@ -132,7 +136,9 @@ pub fn main() void {
     const b: Vec3 = .{ .x = 4, .y = 5, .z = 6 };
     io.print("add: ");
     show(a + b);
-    io.println("");
+    io.print(" | ");
+    show(a + .all(1)); // 右边以点开头的：照运算符的参数类型认
+    io.println($" | {a * .all(0) == .all(0)}");
     io.print("scale: ");
     show(a * 2);
     io.print(" | ");

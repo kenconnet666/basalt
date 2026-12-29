@@ -73,7 +73,7 @@ pub const Server = struct {
         if (self.closed) return null;
         if (self.conn) |c| {
             c.stall = null;
-            c.deadline = if (self.opts.idle) |d| .{ .ns = time.Instant.now().ns +| d.ns } else null;
+            c.deadline = if (self.opts.idle) |d| time.Instant.now() + d else null;
         }
         defer {
             if (self.conn) |c| {
@@ -223,6 +223,14 @@ pub const Request = struct {
     /// 方法：.get、.post……（别的方法是 .other，原样的在 head.method_text）
     pub fn method(self: *const Request) Method {
         return self.head.method;
+    }
+
+    /// 从哪来的：记日志、限速用。经反向代理来的是代理的地址，真的在 X-Forwarded-For 里（谁都能写，信得过那个代理才看）；
+    /// 不是 http.serve 开的连接是 null
+    @also_called("remote_addr", "client_ip", "peer", "ip", "remote_address")
+    pub fn remote(self: *const Request) ?io.Address {
+        const c = self.srv.conn ?? return null;
+        return c.s.remote() catch null;
     }
 
     /// 叫 name 的头字段（不分大小写）；没有是 null

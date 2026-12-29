@@ -21,6 +21,10 @@ pub const Duration = struct {
     pub fn from_ns(n: u64) Duration {
         return .{ .ns = n };
     }
+    @also_called("microseconds", "from_micros")
+    pub fn from_us(n: u64) Duration {
+        return .{ .ns = n *| 1000 };
+    }
     @also_called("milliseconds", "from_millis")
     pub fn from_ms(n: u64) Duration {
         return .{ .ns = n *| 1000000 };
@@ -132,6 +136,8 @@ pub threadlocal var virtual_clock: ?*const u64 = null;
 
 // 单调时钟的一个时刻（只拿来和别的时刻比）
 @derive(.eq, .order, .hash)
+/// 单调时钟上的一刻：量用了多久（elapsed）、定个截止时间（Instant.now() + d，left 是还剩多久，is_past 是过了没有）
+@derive(.eq, .order)
 pub const Instant = struct {
     ns: u64,
 
@@ -139,6 +145,26 @@ pub const Instant = struct {
         if (virtual_clock) |c| return .{ .ns = c.* };
         return .{ .ns = monotonic_ns() };
     }
+
+    @also_called("plus", "after", "checked_add")
+    pub fn add(self: Instant, d: Duration) Instant {
+        return .{ .ns = self.ns +| d.ns };
+    }
+    pub fn operator+(a: Instant, d: Duration) Instant { return a.add(d); }
+    /// 早的减晚的是 0，同 since
+    pub fn operator-(a: Instant, b: Instant) Duration { return a.since(b); }
+
+    /// 离这一刻还有多久；过了是 0
+    @also_called("remaining", "time_left", "until", "remaining_time")
+    pub fn left(self: Instant) Duration {
+        return self.since(Instant.now());
+    }
+
+    @also_called("passed", "expired", "has_passed", "is_expired")
+    pub fn is_past(self: Instant) bool {
+        return Instant.now() >= self;
+    }
+
     // 从 earlier 到 self 过了多久（earlier 更晚时是 0）
     @also_called("duration_since")
     pub fn since(self: Instant, earlier: Instant) Duration {
@@ -1072,6 +1098,17 @@ test "模拟时间只影响 Instant，运行器仍能读取系统时钟" {
     virtual_clock = &fake;
     try #expect(Instant.now().ns == fake);
     try #expect(monotonic_ns() != fake);
+}
+
+test "截止时间：加上一段、还剩多久、过了没有" {
+    const saved = virtual_clock;
+    defer virtual_clock = saved;
+    var now: u64 = 1_000;
+    virtual_clock = &now;
+    const end = Instant.now() + Duration.from_ns(500);
+    try #expect(end.left().ns == 500 and !end.is_past() and end > Instant.now());
+    now = 1_500;
+    try #expect(end.left().ns == 0 and end.is_past() and (end - Instant{ .ns = 1_100 }).ns == 400);
 }
 
 test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不对的是 null" {

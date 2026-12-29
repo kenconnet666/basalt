@@ -57,6 +57,7 @@ pub const Sys = enum(usize) {
     listen = 201,
     connect = 203,
     getsockname = 204,
+    getpeername = 205,
     sendto = 206,
     recvfrom = 207,
     setsockopt = 208,

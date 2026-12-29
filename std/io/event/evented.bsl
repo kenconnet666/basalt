@@ -28,7 +28,7 @@ import std.thread.sync;
 import std.thread;
 import std.core.collections.{List, Deque, HashMap, PriorityQueue, RawList};
 import .sched;
-import ..fs.{File, Io, Op, OpSys, OpenOptions};
+import ..fs.{File, Io, Op, OpSys, OpenOptions, failed_res};
 import ..net.{Address, Socket};
 import ..process.{Child, Command};
 import ..fs.{blocking, close_file, do_blocking};
@@ -437,7 +437,7 @@ pub const Evented = struct {
                 self.in_flight += 1;
                 e.kind = .os;
                 const within: ?time.Duration = switch (op.req) {
-                    .recv => |r| r.within,
+                    .recv, .recv_from => |r| r.within,
                     .send => |x| x.within,
                     .connect => |x| x.within,
                     else => null,
@@ -488,7 +488,8 @@ pub const Evented = struct {
     fn finish(self: *Evented, e: *EvOp) void {
         const op = e.op;
         const b = &self.os;
-        const c = self.unit_canceled(e);
+        const unit = self.unit_canceled(e);
+        const c = unit or e.expired; // 取消了、到时间撤掉的
         switch (op.req) {
             .sleep, .futex_wait, .call => {},
             .read => |r| op.res = .{ .n = ev_finish_rw(b, e, r.f, r.offset, false, c) },
@@ -496,28 +497,15 @@ pub const Evented = struct {
             .watch_read => op.res = .{ .n = ev_finish_watch(b, e, c) },
             .accept => |l| op.res = .{ .sock = ev_finish_accept(b, e, l, false, c) },
             .local_accept => |l| op.res = .{ .sock = ev_finish_accept(b, e, l, true, c) },
-            .connect => {
-                op.res = .{ .sock = ev_finish_connect(b, e, true, c or e.expired) };
-                if (e.expired and !c) if (op.res is .sock r) {
-                    if (r) |_| {} else |err| { if (err == error.canceled) op.res = .{ .sock = error.timed_out }; }
-                };
-            },
+            .connect => op.res = .{ .sock = ev_finish_connect(b, e, true, c) },
             .local_connect => op.res = .{ .sock = ev_finish_connect(b, e, false, c) },
-            .recv => |r| self.finish_sock(e, r.s, c),
-            .send => |x| self.finish_sock(e, x.s, c),
+            .recv => |r| op.res = .{ .sent = ev_finish_sock(b, e, r.s, c) },
+            .send => |x| op.res = .{ .sent = ev_finish_sock(b, e, x.s, c) },
             .send_to => |x| op.res = .{ .sent = ev_finish_sock(b, e, x.s, c) },
             .recv_from => |r| op.res = .{ .dgram = ev_finish_recv_from(b, e, r.s, c) },
             .process_wait => |x| op.res = .{ .exit = ev_finish_process_wait(b, e, x) },
         }
-    }
-
-    // 收、发做完了；是到时间撤掉的报 timed_out
-    fn finish_sock(self: *Evented, e: *EvOp, s: Socket, canceled: bool) void {
-        const got = ev_finish_sock(&self.os, e, s, canceled or e.expired);
-        e.op.res = .{ .sent = got };
-        if (got) |_| {} else |err| {
-            if (err == error.canceled and e.expired and !canceled) e.op.res = .{ .sent = error.timed_out };
-        }
+        if (e.expired and !unit and op.res.failure() == error.canceled) op.res = failed_res(op.req, error.timed_out);
     }
 
     // ---------------------------------------------------------------- 交给常驻线程

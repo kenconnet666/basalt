@@ -121,6 +121,12 @@ pub fn sock_getsockname(s: Socket, b: *[28]u8) i32 {
     return -1;
 }
 
+pub fn sock_getpeername(s: Socket, b: *[28]u8) i32 {
+    _ = s;
+    _ = b;
+    return -1;
+}
+
 pub fn sock_error() i32 {
     return -1;
 }

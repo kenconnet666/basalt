@@ -426,20 +426,42 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 |---|---|---|
 | `io.Evented` | 自己写的事件循环（Windows IOCP、Linux io_uring）+ 有栈协程：每个 `spawn` 一个协程，等 IO 时让出给事件循环 | 服务器、大量连接、编辑器的后台 IO |
 | `io.Blocking` | `spawn` 用池子里的线程，读写直接阻塞 | 命令行工具、测试（结果确定） |
-| `io.SimIo` | 确定性模拟：一个线程上跑协程和任务，时间是虚拟的（都在等时直接跳到最早的计时器），就绪的先后可以按种子打乱，能注入故障 | 测看时间的、依赖先后的、出错路径的逻辑（快、每次一样，能进 CI） |
+| `io.SimIo` | 确定性模拟：一个线程上跑协程，时间是虚拟的（都在等时直接跳到最早的计时器），就绪的先后可以按种子打乱，文件和网络在内存里，几台机器能断线、停电，能注入故障 | 测看时间的、依赖先后的、出错路径的逻辑，几台机器的协议（快、每次一样，能进 CI） |
 
 `io.SimIo`（第十五批，`std/io/event/sim.bsl`，用例 `run/sim_io`；做法自己定的，思路同 FoundationDB 的模拟、TigerBeetle 的 VOPR、Tokio 的 turmoil）：
-`init(a, .{ .seed, .stack_size, .start_ns })`、`run(f, args)`、`io()`、`now()`、`inject(.{ .op = .write, .path = "log", .after = 2, .times = 1, .err = error.no_space })`。
+`init(a, .{ .seed, .stack_size, .start_ns, .latency, .jitter, .loss })`、`run(f, args)`、`io()`、`now()`、`inject(.{ .op = .write, .path = "log", .after = 2, .times = 1, .err = error.no_space })`。
 `sleep` 挂虚拟的计时器，所有的都在等时时钟跳到最早到期的那个（睡一小时也是一下）；`run` 里 `time.Instant.now()` 读虚拟的时钟（`time.virtual_clock`），
 所以看时间的代码不用改就能在模拟里跑。`.seed` 是 0 时就绪的先来先跑，不是 0 时按种子随机挑（换几个种子跑，找依赖先后的错；同一个种子每次一样）。
 注入的故障按加的先后匹配文件的 open / read / write（`.any` 是哪种都算，`path` 是路径里的一段），前 `after` 次照常、之后 `times` 次（0 是一直）返回给的错误。
 **文件在内存里**（用户 2026-12-12 定，直接改公共接口）：`open` / 读写 / `stat` / `delete` / `touch` / `rename` / `make_dir` / `read_dir` / 文件锁都经 `Io` 落到模拟的一棵树上、不碰磁盘；
 `put_file(path, data)` 先放好要读的（缺的上层目录一起建）、`file_data(path)` 看写了什么；路径里 `/` 和 `\` 一样、`.` 和 `..` 规范化，相对路径从根算；`read_dir` 按名字排；
 删掉还开着的文件照样能读写，关最后一个句柄时才放（同 Linux）；文件锁的 exclusive / shared 同真的，`lock` 等的时候在节点上让出（别的单元放掉时叫醒）。
-注入的故障能挑 `.open` / `.read` / `.write` / `.stat` / `.delete` / `.rename` / `.make_dir` / `.read_dir` / `.lock` / `.sync` / `.any`。
+注入的故障能挑 `.open` / `.read` / `.write` / `.stat` / `.delete` / `.rename` / `.make_dir` / `.read_dir` / `.lock` / `.sync`，套接字的 `.connect` / `.accept` / `.recv` / `.send`
+（`path` 看对面的地址和机器名，如 `"10.0.0.1:80 db"`），`.any` 是哪种都算。
 **断电**：`sim.power_loss()` 把每个文件退回上次 `File.sync` 时的内容、句柄全作废，再打开就是重启后的样子（用例 `run/power_loss`；目录的改动算马上落盘的，2026-12-27 自己定的）。
 `run_blocking` 交来的就地跑，子进程照阻塞版（管道是真的句柄、照阻塞版读写）。
-计划写的是 `testing.SimIo`，放进 io 是因为它是 `Io` 的一种实现、和别的两种在一起（`testing` 只 import mem）。**还没做**：网络（连接、收发返回 `net_failed`）、文件监视。
+计划写的是 `testing.SimIo`，放进 io 是因为它是 `Io` 的一种实现、和别的两种在一起（`testing` 只 import mem）。**还没做**：文件监视。
+
+**网络和几台机器**（2026-12-29，自己定的，`std/io/event/simnet.bsl`，用例 `run/sim_net`、`run/sim_raft`；思路同 Tokio 的 turmoil）：TCP、UDP、本地套接字都在内存里，
+一段话在路上走 `.latency`（默认 1 毫秒）加 0～`.jitter` 的随机，数据报按 `.loss` 丢、会晚发先到；`http` 的客户端和服务端不用改就能跑在上面。
+`sim.host("db")` 是一台机器（`*io.SimHost`）：地址从 10.0.0.1 起、有自己的磁盘和 localhost，名字能当主机名（`io.lookup`、`http://db/`）；**拿谁的 `io()` 就是在谁上跑**，
+不用另外标记协程属于谁。`h.address(80)`、`h.put_file` / `h.file_data`（在整棵树里是 `/hosts/db/…`）。能折腾的：
+
+| 写法 | 发生什么 |
+|---|---|
+| `sim.cut(x, y)`、`sim.heal(x, y)`；`h.unplug()`、`h.plug()` | 线断了、接上。连接的话接上以后才到（最多晚一秒，照重发的样子），十五分钟到不了算断了；连的一直试，二十秒算了；数据报丢掉 |
+| `h.crash()` | 停电：它在等的、以后要做的都是 `error.canceled`，文件退回上次 `sync` 时的样子；连着它的**不知道**，没有限时的读会一直等，发了的等它重新开机才知道 `connection_reset` |
+| `h.kill()` | 进程没了、机器还在：写了的都在，系统替它关连接，对面马上读到结束 |
+| `h.restart()` | 重新开起来，返回新的 `*SimHost`（名字、地址、磁盘照旧）；旧的那个一直停着，没收完尾的协程碰不到新的 |
+
+照真的样子做、专门让人撞上的：种子不是 0 时收发会切开（一次收不全）；64 KiB 没被收走就发不动；没读完就关，对面是 `connection_reset`；只听 localhost 的别的机器连不上；
+都在等、又没有计时器时是死锁，panic 说谁在等谁（`db accepts on 0.0.0.0:80; web reads from 10.0.0.1:80 (db)`）。
+不经 `Io` 的那几样（`port()`、`remote()`、`finish_writing()`、`lookup`）经 `net.Simulated` 问模拟的网络。
+
+    var sim = io.SimIo.init(a, .{ .seed, .jitter = .from_ms(15), .loss = 0.05 });
+    defer sim.deinit();
+    const db = sim.host("db");
+    try g.spawn(serve, .{db.io()});
 
 接口跟着改了（2026-12-12）：`stat` / `delete` / `touch` / `rename` / `make_dir` / `read_dir` 从接口上直接调系统的普通函数改成**接口的方法**（默认实现照旧：阻塞版就地做、
 事件版交给常驻线程，`io.SimIo` 换掉），加了 `lock_file(f, kind, wait)` / `unlock_file(f)`；`File.try_lock` / `unlock` 跟着收 `io`（`f.try_lock(io, .shared)`、`f.unlock(io)`）。
@@ -548,7 +570,8 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   用户 2026-12-10 定的“IO 操作也能 await、任务等的时候只占帧”（`_op` 的写法、`await_all` / `await_any` / `await_timeout`、无栈的任务单元）2026-12-17 随无栈协程去掉：
   同时等几个用 `io.Group` / `io.future` 逐个 `wait`，先到的用 `io.select`，限时用 `io.with_timeout`，每个并发单元在事件版里是一个有栈协程。
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
-- 还没做：组播和广播、双栈监听、shutdown、给子进程发信号；Windows 的计时器是毫秒级的。
+- 还没做：组播和广播、双栈监听、给子进程发信号；Windows 的计时器是毫秒级的。
+- 2026-12-29 加的：`TcpStream.remote()` / `local()`（两头的地址；`http.Request.remote()` 是请求从哪来的）、`UdpSocket.recv_from_within`（限时收一个数据报）。
 
 能做的：
 
@@ -575,7 +598,7 @@ fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
 监听器由外层管理，连接只归这一次。被取消时正在等的读写返回 `error.canceled`，`defer` 照常关连接。
 
 - **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，每层负责自己的资源。
-- **超时**：`io.with_timeout(fs, a, duration, f, args)`：超过时取消 `f`（它等的操作返回 `error.canceled`）、等它退出，返回 `error.timed_out`；先做完时取消计时器马上返回。阻塞版打不断线程，等函数做完、超过了照样报 `timed_out`。
+- **超时**：`io.with_timeout(fs, a, duration, f, args)`：给 `f` 的结果（`f` 可以返回值、返回错误，2026-12-29 放开的）；超过时取消 `f`（它等的操作返回 `error.canceled`）、等它退出，返回 `error.timed_out`（刚好做成了的照给，里面也许有要放的）；先做完时取消计时器马上返回。阻塞版打不断线程，等函数做完、超过了照样报 `timed_out`。
 - **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节），`w.write_byte('\n')` 只写一个字节。`Writer.flush()`
   把缓冲着的一路推到底（默认什么都不做；`BufferedWriter` 写给里面的再让里面的 flush；标准输出经 C 的 stdio，接到管道、文件时
   整块缓冲，flush 调 `fflush`）：交互的协议每条消息写完要 flush（`jsonrpc.framing.write` 自己做了），不然对面一直等。

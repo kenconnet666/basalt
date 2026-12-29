@@ -47,7 +47,7 @@ pub fn main() void {
     const fs = [_]f32{ 1, 2, 3, 4 };
     const v: #Vector(4, f32) = fs[0..4].*; // #error(S002): (a vector is read from a slice with '#load(#Vector(4, f32), xs[i..])')
     _ = v;
-    thread.sleep(10); // #error(S002): expected Duration, found integer literal (make one with '.from_ms(…)', '.from_ns(…)', '.from_secs(…)')
+    thread.sleep(10); // #error(S002): expected Duration, found integer literal (make one with '.from_ms(…)', '.from_ns(…)', '.from_us(…)', '.from_secs(…)')
     var out = process.run(io.blocking(), a, &.{ "git", "--version" }) catch return; // #error(S002): expected Command, found '&.{ … }': a struct's fields are given by name, '.{ .argv = … }'
     defer out.deinit(a);
     const hit = re.find("x") ?? return;

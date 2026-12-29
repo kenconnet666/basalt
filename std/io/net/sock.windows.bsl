@@ -99,6 +99,11 @@ pub fn sock_getsockname(s: Socket, b: *[28]u8) i32 {
     return win_getsockname(s.handle as u64, b, &len);
 }
 
+pub fn sock_getpeername(s: Socket, b: *[28]u8) i32 {
+    var len: i32 = 28;
+    return win_getpeername(s.handle as u64, b, &len);
+}
+
 pub fn sock_error() i32 {
     return WSAGetLastError();
 }
@@ -190,6 +195,7 @@ extern fn closesocket(s: u64) i32;
 @link_name("ioctlsocket") extern fn win_ioctlsocket(s: u64, cmd: i32, arg: *u32) i32;
 @link_name("shutdown") extern fn win_shutdown(s: u64, how: i32) i32;
 @link_name("getsockname") extern fn win_getsockname(s: u64, addr: *[28]u8, len: *i32) i32;
+@link_name("getpeername") extern fn win_getpeername(s: u64, addr: *[28]u8, len: *i32) i32;
 @link_name("sendto") extern fn win_sendto(
     s: u64, buf: [*]const u8, len: i32, flags: i32, to: *const [28]u8, tolen: i32
 ) i32;

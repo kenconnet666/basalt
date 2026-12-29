@@ -63,7 +63,7 @@ fn made_from(b: *Body, t: *Type) []const u8 {
     // 名字短的（from_ms、from_secs）多半是常用的，一样长的照字母
     names.items.sort_by(|x, y| => if (x.*.len != y.*.len) x.*.len < y.*.len else x.*.compare(y.*) < 0);
     var out: []const u8 = "";
-    for n in names.items[0..#min(3, names.items.len)] {
+    for n in names.items[0..#min(4, names.items.len)] {
         out = fmt.alloc_print(b.al(), $"{out}{if (out.len == 0) "" else ", "}'.{n}(…)'");
     }
     return fmt.alloc_print(b.al(), $" (make one with {out})");
@@ -718,7 +718,8 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
                 return if (to.data.pointer.zero_end) " (C wants a 0 after the text: 'c.dupe_z(a, text)' copies it with one, import std.core.c)"
                     else " (a slice's pointer is its '.ptr')";
             if (to.data == .slice and to.data.slice.elem == s.elem and s.is_const and !to.data.slice.is_const)
-                return " (it's read-only: a '[]const' slice can't become a writable one)";
+                return if (b.x.c.span_text(e.span) == "\"\"") " (a text is read-only: an empty slice that can be written is '&.{}')"
+                    else " (it's read-only: a '[]const' slice can't become a writable one)";
         },
         .array => |arr| {
             if (to.data == .slice and to.data.slice.elem == arr.elem) return " (take a slice of the array: '&x')";

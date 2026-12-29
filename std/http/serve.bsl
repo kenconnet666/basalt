@@ -142,7 +142,7 @@ fn serve_conn(
 fn linger(conn: *io.Stream(io.TcpStream)) void {
     if (conn.failure != null) return; // 断了、到时间了、取消了
     conn.s.finish_writing();
-    conn.deadline = .{ .ns = time.Instant.now().ns + 1_000_000_000 };
+    conn.deadline = time.Instant.now() + time.Duration.from_secs(1);
     var buf: [4096]u8 = undefined;
     for _ in [0 as u32 .. 256) { if ((conn.read(&buf) catch 0) == 0) return; }
 }

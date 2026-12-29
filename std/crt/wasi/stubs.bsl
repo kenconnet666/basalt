@@ -159,6 +159,11 @@ export fn getsockname(fd: i32, addr: *anyopaque, len: *u32) i32 {
     return fail();
 }
 
+export fn getpeername(fd: i32, addr: *anyopaque, len: *u32) i32 {
+    _ = .{ fd, addr, len };
+    return fail();
+}
+
 export fn sendto(fd: i32, buf: [*]const u8, len: usize, flags: i32, to: ?*const anyopaque, tolen: u32) isize {
     _ = .{ fd, buf, len, flags, to, tolen };
     return fail();
