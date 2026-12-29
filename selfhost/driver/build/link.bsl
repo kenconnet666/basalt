@@ -15,6 +15,7 @@ import std.io.process;
 import std.thread;
 import std.thread.sync;
 import std.core.collections.{List, RawList};
+import basalt.front.load;
 import basalt.platform.target as platform;
 import basalt.llvm.emit;
 import basalt.platform.toolchain;
@@ -410,14 +411,14 @@ pub fn mingw_libs(al: mem.Allocator, tc: toolchain.Toolchain, args: []const []co
         fmt.alloc_print(al, $"{lib}/crtend.o")
     };
     for x in crt {
-        if (!io.exists(io.blocking(), x)) return null;
+        if (!load.exists(x)) return null;
     }
     // compiler-rt 的内建函数：<工具链>/lib/clang/<版本>/lib/windows/
     var builtins: ?[]const u8 = null;
     const clang_dir = fmt.alloc_print(al, $"{root}/lib/clang");
-    for v in (io.blocking().read_dir(al, clang_dir) catch &.{}) {
+    for v in load.read_dir(al, clang_dir) {
         const path = fmt.alloc_print(al, $"{clang_dir}/{v.name}/lib/windows/libclang_rt.builtins-x86_64.a");
-        if (io.exists(io.blocking(), path)) builtins = path;
+        if (load.exists(path)) builtins = path;
     }
     var dirs = List([]const u8).init(al);
     defer dirs.deinit();
@@ -470,7 +471,7 @@ fn mingw_lib(al: mem.Allocator, dirs: []const []const u8, name: []const u8, stat
 fn find_in(al: mem.Allocator, dirs: []const []const u8, file: []const u8) ?[]const u8 {
     for d in dirs {
         const path = fmt.alloc_print(al, $"{d}/{file}");
-        if (io.exists(io.blocking(), path)) return path;
+        if (load.exists(path)) return path;
     }
     return null;
 }

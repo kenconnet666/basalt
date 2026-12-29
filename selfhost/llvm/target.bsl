@@ -119,6 +119,7 @@ pub fn short_indices(api: *const llvm.Api, @arena a: mem.Allocator, m: *llvm.Mod
 pub const Passes = struct {
     release: bool,
     thin_lto: bool = false,
+    merge: bool = false, // 合并机器码一样的函数
     sanitize: u8 = 0, // 1 address、2 thread（同 builtin.sanitize）
     instrument: ?*fn (*llvm.Module) void = null, // 消毒器之前的插桩（basalt fuzz：libFuzzer 要的 SanitizerCoverage，中间层的）
 };
@@ -132,12 +133,12 @@ pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
     const san = if (p.sanitize == 1) "asan," else if (p.sanitize == 2) "tsan-module,function(tsan)," else "";
     var buf: [96]u8 = undefined;
     if (p.instrument) |f| {
-        try run_pipeline(api, m, tm, base, p.release);
+        try run_pipeline(api, m, tm, base, p.merge);
         f(m);
         return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{san}globaldce") catch return error.passes_failed, false);
     }
     return run_pipeline(
-        api, m, tm, fmt.buf_print(&buf, $"{base},{san}globaldce") catch return error.passes_failed, p.release
+        api, m, tm, fmt.buf_print(&buf, $"{base},{san}globaldce") catch return error.passes_failed, p.merge
     );
 }
 

@@ -2,6 +2,7 @@
 读文件和解析的结果：常驻进程的文件缓存、几个 Program 共用的语法树。
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.testing;
 import std.core.text.ascii;
@@ -25,13 +26,30 @@ pub fn contains_fold(list: []const []const u8, s: []const u8) bool {
 // ---------------------------------------------------------------- 程序
 
 // 常驻进程（driver/daemon/server.bsl）设上：没变的文件不再开（Windows 上开文件要等杀毒软件扫；没改的小程序读包的 65 ms 大半卡在这里）。
-// 只在常驻进程处理请求的那个线程上用（同时一个请求）；给出去的内容归缓存，请求做完由它 sweep
+// 给出去的内容归缓存，请求做完由它 sweep
 pub var file_cache: ?*io.FileCache = null;
 
 pub fn read_source(a: mem.Allocator, path: []const u8) ![]const u8 {
     if (file_cache) |fc| return fc.read(io.blocking(), path);
     if (frozen) |z| { if (z.under(path)) return z.read(path); }
     return io.read_file(io.blocking(), a, path);
+}
+
+/// 大小、修改时间；没有是 null。常驻进程里监视着的包没有变化通知就不再问（在 Windows 上问一个 0.3 ms，界面库的程序六百多个
+/// 文件、C 的几百个头文件，没改动的构建一大半时间在这里，2026-12-28 剖析的）
+pub fn stat(path: []const u8) ?io.Stat {
+    if (file_cache) |fc| return fc.stat(io.blocking(), path) catch null;
+    return io.blocking().stat(path) catch null;
+}
+
+/// 有这个文件（夹）
+pub fn exists(path: []const u8) bool { return stat(path) != null; }
+
+/// 监视 dir（连子目录）：之后没改的构建不再一个个 stat 这里的文件。不在常驻进程里什么也不做。
+/// 只在 Windows 上：别的系统问一个文件一两微秒，每次现问就好，也就不用担心通知还没到（macOS 攒一小段时间才报）
+pub fn watch(dir: []const u8) void {
+    if (builtin.os != .windows) return;
+    if (file_cache) |fc| fc.watch(io.blocking(), dir);
 }
 
 // 是文件 / 是文件夹 / 文件夹里的条目：常驻进程里经 file_cache（监视着的包里没有变化通知就不再问文件系统）

@@ -2815,6 +2815,11 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
         if (!float_resize_ok(b, from, to, b.at(span))) return error_expr(b, span);
         return mk(b, to, span, .{ .cast = .{ .kind = .float_resize, .value = e } });
     }
+    if (from.data == .bool_ and to.data == .bool_) // distinct bool 和 bool 之间
+        return mk(b, to, span, if (e.data is .bool_ v) .{ .bool_ = v } else .{ .cast = .{
+            .kind = .reinterpret,
+            .value = e
+        } });
     if (from.data == .bool_ and to.is_int())
         return mk(b, to, span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
     if (from.data == .pointer and to.data == .pointer) {

@@ -14,16 +14,22 @@ fn expect_type(b: *Body) *Type {
     return tt.error_union(tt.void_t);
 }
 
-// #expect 正查的那个比较：按内容比的（可空、结构体、元组、数组、重载的 ==）在比较展开以前把两边存进隐藏变量、记下来，
+// #expect 的条件里 and 串着的一段：它要先算的语句（pre）、没过时要写出来的值。一段在前面几段都成立以后才算
+const Clause = struct { node: *ast.Node, pre: *hir.Block, parts: RawList(Part) = .{} };
+
+// #expect 正查的条件：按内容比的（可空、结构体、元组、数组、重载的 ==）在比较展开以前把两边存进隐藏变量、记到那一段里，
 // 失败时打出来。认位置：里面套着的比较（lambda 里的、实参里的）不算
-pub const Watch = struct { at: ast.Span, pre: *hir.Block, parts: *RawList(Part) };
+pub const Watch = struct { clauses: []Clause };
 
 /// 查 at 处的比较时，按内容比的一边 e：#expect 盯着的就存起来，给存着的那个
 pub fn watched(b: *Body, at: ast.Span, e: *hir.Expr, side: []const u8) *hir.Expr {
     const w = b.watch ?? return e;
-    if (w.at.begin != at.begin or w.at.end != at.end or is_err(e.ty) or e.ty.is_untyped() or e.ty.data == .noreturn)
-        return e;
-    return noted(b, side, hoist_parts(b, e, w.pre, w.parts), w.pre, w.parts);
+    if (is_err(e.ty) or e.ty.is_untyped() or e.ty.data == .noreturn) return e;
+    for *k in w.clauses {
+        if (k.node.span.begin == at.begin and k.node.span.end == at.end)
+            return noted(b, side, hoist_parts(b, e, k.pre, &k.parts), k.pre, &k.parts);
+    }
+    return e;
 }
 
 // e 存进隐藏变量，失败时写成 “text = 值”
@@ -33,70 +39,135 @@ fn noted(b: *Body, text: []const u8, e: *hir.Expr, pre: *hir.Block, parts: *RawL
     return local;
 }
 
-// #expect(cond)：cond 是一个比较时两边各算一次、存进隐藏变量，失败时打出两边的值
+// #expect(cond)：cond 是一个比较时两边各算一次、存进隐藏变量，失败时打出两边的值。a and b and c 一段段算，没过的写是哪一段、那一段里的值
 pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     const s = n.span;
     const rt = expect_type(b);
-    const pre = new_block(b, s);
     // power assert：条件里能打出来的子表达式按算的先后存进隐藏变量，失败时一个个打出值（运行器的 expect_note；只在测试构建里有）
-    var parts: RawList(Part) = .{};
-    defer parts.deinit(b.al());
     const notes = std_decl(b.x.c.w, "std.diag.runner", "expect_note") != null;
-    var watch = Watch{ .at = arg.span, .pre, .parts = &parts };
+    var clauses: RawList(Clause) = .{};
+    defer {
+        for *k in clauses.items { k.parts.deinit(b.al()); }
+        clauses.deinit(b.al());
+    }
+    clauses_of(b, arg, &clauses);
+    var watch = Watch{ .clauses = clauses.items };
     const outer = b.watch;
     b.watch = if (notes) &watch else null;
-    var c = expr(b, arg, b.tt().bool_t);
+    const c = expr(b, arg, b.tt().bool_t);
     b.watch = outer;
     if (is_err(c.ty)) return error_expr(b, s);
+    var conds: RawList(*hir.Expr) = .{};
+    defer conds.deinit(b.al());
+    if (notes and clauses.items.len > 1 and split(b, arg, c, &conds))
+        return each_clause(b, s, rt, arg, clauses.items, conds.items);
+    // 一段：两边不一样时标题里就写左右
+    const k = &clauses.items[0];
+    if (clauses.items.len > 1) k.* = .{ .node = arg, .pre = new_block(b, s) }; // 编译期就知道的
+    const pre = k.pre;
     const x = mem.create(b.al(), hir.Expect);
     x.* = .{ .ok = c, .text = n_text(b, arg.span) };
-    if (parts.items.len != 0) {
-        // 按内容比的：两边已经存好了（watched）
-    } else if (notes and c.data == .compare and by_name(b, &c.data.compare, pre, &parts)) {
-        // 两边存好了
+    if (k.parts.items.len != 0 or (notes and c.data == .compare and by_name(b, &c.data.compare, pre, &k.parts))) {
+        // 按内容比的（watched）、比标签的：两边已经存好了
     } else if (c.data == .compare and types.expect_kind(c.data.compare.lhs.ty) != .plain) {
         const cmp = &c.data.compare;
         x.kind = types.expect_kind(cmp.lhs.ty);
         // 左边整个算完（存进隐藏变量）再碰右边：右边可能看左边改过的状态（reader.read(37) == text[37..reader.end()]）
-        if (notes) cmp.lhs = hoist_parts(b, cmp.lhs, pre, &parts);
+        if (notes) cmp.lhs = hoist_parts(b, cmp.lhs, pre, &k.parts);
         cmp.lhs = hoist_side(b, cmp.lhs, pre);
-        if (notes) cmp.rhs = hoist_parts(b, cmp.rhs, pre, &parts);
+        if (notes) cmp.rhs = hoist_parts(b, cmp.rhs, pre, &k.parts);
         cmp.rhs = hoist_side(b, cmp.rhs, pre);
         x.lhs = cmp.lhs;
         x.rhs = cmp.rhs;
         x.op = cmp.op;
     } else if (notes) {
-        c = hoist_parts(b, c, pre, &parts);
+        x.ok = hoist_parts(b, c, pre, &k.parts);
     }
-    x.ok = c;
-    if (parts.items.len > 0) { // const r = 断言（没过的打出标题）; if (!ok) { expect_note("price * qty", t1); … } r
-        const ok = hoist_side(b, c, pre);
-        x.ok = ok;
-        const notes_blk = new_block(b, s);
-        for pt in parts.items {
-            const text = mk(b, b.tt().slice(b.tt().u8_t(), true), s, .{ .str = pt.text });
-            notes_blk.stmts.push(
-                b.al(),
-                st(b, s, .{ .expr = call_std(
-                    b,
-                    "std.diag.runner",
-                    "expect_note",
-                    &.{},
-                    &.{ text, pt.value },
-                    b.at(s)
-                ) })
-            );
+    if (k.parts.items.len == 0) return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
+    // const r = 断言（没过的打出标题）; if (!ok) { expect_note("price * qty", t1); … } r
+    x.ok = hoist_side(b, x.ok, pre);
+    const r = hoist_side(b, mk(b, rt, s, .{ .expect = x }), pre);
+    const told = new_block(b, s);
+    for pt in k.parts.items { note(b, s, told, pt); }
+    unless(b, s, pre, x.ok, told, null);
+    return stmt_expr(b, rt, s, pre, r);
+}
+
+// and 串着的每一段，从左往右
+fn clauses_of(b: *Body, n: *ast.Node, out: *RawList(Clause)) void {
+    if (n.data is .binary x) {
+        if (x.op == .kw_and) {
+            clauses_of(b, x.lhs, out);
+            clauses_of(b, x.rhs, out);
+            return;
         }
-        // 没有位置：测试以外的 #expect，没过的那一边也不算没走过的分支（覆盖率按条件的位置记）
-        const failed = mk_at(b, b.tt().bool_t, Span{}, .{ .unary = .{ .op = .not, .operand = ok } });
-        const r = hoist_side(b, mk(b, rt, s, .{ .expect = x }), pre);
-        pre.stmts.push(
-            b.al(),
-            st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } })
-        );
-        return stmt_expr(b, rt, s, pre, r);
     }
-    return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
+    out.push(b.al(), .{ .node = n, .pre = new_block(b, n.span) });
+}
+
+// 查好的条件照同样的样子拆开，和 clauses_of 一段对一段。编译期就定了结果的（右边没查）对不上：false
+fn split(b: *Body, n: *ast.Node, e: *hir.Expr, out: *RawList(*hir.Expr)) bool {
+    if (n.data is .binary x) {
+        if (x.op == .kw_and) {
+            if (e.data is .logical l) {
+                return l.is_and and split(b, x.lhs, l.lhs, out) and split(b, x.rhs, l.rhs, out);
+            }
+            return false;
+        }
+    }
+    out.push(b.al(), e);
+    return true;
+}
+
+// { 第一段要先算的; const ok = 第一段; if (!ok) { r = 断言; 写第一段里的值 } else { 第二段…… } } r
+fn each_clause(
+    b: *Body, s: ast.Span, rt: *Type, arg: *ast.Node, clauses: []Clause, conds: []const *hir.Expr
+) *hir.Expr {
+    const result = hidden_local(b, "__expect", rt, s);
+    var rest: ?*hir.Block = null; // 从最后一段往前接
+    var i = clauses.len;
+    while (i > 0) {
+        i -= 1;
+        const k = &clauses[i];
+        const at = k.node.span;
+        var c = conds[i];
+        if (k.parts.items.len == 0 and !(c.data == .compare and by_name(b, &c.data.compare, k.pre, &k.parts)))
+            c = hoist_parts(b, c, k.pre, &k.parts);
+        const ok = hoist_side(b, c, k.pre);
+        const x = mem.create(b.al(), hir.Expect);
+        x.* = .{ .ok, .text = n_text(b, arg.span) };
+        const judge = st(b, s, .{ .assign = .{
+            .lhs = local_ref(b, result, s),
+            .rhs = mk(b, rt, s, .{ .expect = x })
+        } });
+        const told = new_block(b, s);
+        if (rest == null) k.pre.stmts.push(b.al(), judge) else told.stmts.push(b.al(), judge);
+        note(b, s, told, .{ .text = n_text(b, at), .value = ok });
+        for pt in k.parts.items { note(b, s, told, pt); }
+        unless(b, s, k.pre, ok, told, rest);
+        rest = k.pre;
+    }
+    const all = new_block(b, s);
+    all.stmts.push(b.al(), var_stmt(b, s, result, null));
+    all.stmts.push(b.al(), st(b, s, .{ .block = rest.! }));
+    return stmt_expr(b, rt, s, all, local_ref(b, result, s));
+}
+
+// expect_note("text", value)
+fn note(b: *Body, s: ast.Span, to: *hir.Block, pt: Part) void {
+    const text = mk(b, b.tt().slice(b.tt().u8_t(), true), s, .{ .str = pt.text });
+    const call = call_std(b, "std.diag.runner", "expect_note", &.{}, &.{ text, pt.value }, b.at(s));
+    to.stmts.push(b.al(), st(b, s, .{ .expr = call }));
+}
+
+// if (!ok) then else otherwise。没有位置：没过的那一边不算没走过的分支（覆盖率按条件的位置记）
+fn unless(b: *Body, s: ast.Span, to: *hir.Block, ok: *hir.Expr, then: *hir.Block, otherwise: ?*hir.Block) void {
+    const failed = mk_at(b, b.tt().bool_t, Span{}, .{ .unary = .{ .op = .not, .operand = ok } });
+    to.stmts.push(b.al(), st(b, s, .{ .if_ = .{
+        .cond = failed,
+        .then = st(b, s, .{ .block = then }),
+        .otherwise = if (otherwise) |x| st(b, s, .{ .block = x }) else null
+    } }));
 }
 
 const Part = struct { text: []const u8, value: *hir.Expr };

@@ -119,9 +119,48 @@
             "error",
             "off"
           ]
+        },
+        "loop_capture": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "shared_arena": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
+        },
+        "big_local": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
         }
       },
       "additionalProperties": false
+    },
+    "optimize": {
+      "type": "object",
+      "description": "根包用：开发档里哪些包也按 O2 编（检查照留）。\"*\" 是根包以外的全部，\"std\" 是标准库（默认就是 O2）",
+      "additionalProperties": {
+        "enum": [
+          "O2",
+          "O0"
+        ]
+      },
+      "examples": [
+        {
+          "phys": "O2"
+        },
+        {
+          "*": "O2"
+        }
+      ]
     },
     "c": {
       "type": "object",
@@ -219,6 +258,13 @@
             },
             "additionalProperties": false
           }
+        },
+        "optimize": {
+          "enum": [
+            "O2",
+            "O0"
+          ],
+          "description": "开发档里这个包的 C / C++ 按哪一档编：包着一个大库的写 \"O2\"（发布档一律 O2）"
         }
       },
       "additionalProperties": false
@@ -347,7 +393,37 @@
         },
         "additionalProperties": false
       }
+    },
+    "$schema": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "description": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "license": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "author": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "authors": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "homepage": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "repository": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "keywords": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "readme": {
+      "description": "给人看的、别的工具用的，编译器不读"
+    },
+    "private": {
+      "description": "给人看的、别的工具用的，编译器不读"
     }
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

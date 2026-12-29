@@ -36,23 +36,28 @@ pub fn watch_take(w: *Watcher) !?ChangeKind {
     var kind: ChangeKind = .modified;
     if (mask & 0x100 != 0) { // IN_CREATE
         kind = .created;
-        if (is_dir and w.recursive) {
-            const rel = mem.dupe(w.a, u8, w.path.items);
-            add_dir(w, rel) catch {}; // 新目录：补上监视（来不及的、没权限的不管）
-            mem.free(w.a, rel);
-        }
+        if (is_dir) new_dir(w);
     } else if (mask & 0x200 != 0) {
         kind = .deleted; // IN_DELETE
     } else if (mask & 0x40 != 0) {
         kind = .renamed_from; // IN_MOVED_FROM
     } else if (mask & 0x80 != 0) {
         kind = .renamed_to; // IN_MOVED_TO
+        if (is_dir) new_dir(w); // 挪进来的要补上；本来就看着的改了名，监视号照旧，换成新的路径
     } else if (mask & 0x400 != 0) {
         kind = .deleted; // IN_DELETE_SELF：监视的目录自己没了
     } else if (mask & 0x2 == 0) {
         return null; // 只认 IN_MODIFY 当修改
     }
     return kind;
+}
+
+// 刚报的 w.path 是个多出来的目录：补上监视（来不及的、没权限的不管）
+fn new_dir(w: *Watcher) void {
+    if (!w.recursive) return;
+    const rel = mem.dupe(w.a, u8, w.path.items);
+    defer mem.free(w.a, rel);
+    add_dir(w, rel) catch {};
 }
 
 // Linux：给 root/rel 加监视（递归时连它下面的目录）
@@ -65,10 +70,8 @@ fn add_dir(w: *Watcher, rel: []const u8) !void {
         full.append_slice(rel);
     }
     const wd = try watch_add_path(w.handle, full.items);
-    if (w.dirs.get(wd) == null) {
-        const copy = mem.dupe(w.a, u8, rel);
-        w.dirs.put(w.a, wd, copy);
-    }
+    if (w.dirs.get(wd)) |old| mem.free(w.a, old); // 看着的目录改了名：监视号没变
+    w.dirs.put(w.a, wd, mem.dupe(w.a, u8, rel));
     if (!w.recursive) return;
     const entries = try read_dir_path(w.a, full.items);
     defer free_dir(w.a, entries);

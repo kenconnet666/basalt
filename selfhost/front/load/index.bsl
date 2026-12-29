@@ -214,6 +214,7 @@ pub const Program = struct {
     overrides: ?json.Value = null,
     overrides_dir: []const u8 = "",
     overrides_file: []const u8 = "",
+    optimize: ?struct { v: json.Value, shown: []const u8, text: []const u8 } = null, // 根包的 "optimize"（packages.optimizes）
     // 根包是某个工作区的成员时，工作区写的 overrides（成员共用；根包自己写了同名的，用根包的）
     ws_overrides: ?json.Value = null,
     ws_overrides_dir: []const u8 = "",
@@ -316,7 +317,9 @@ pub const Program = struct {
                 entry = all[0];
             }
         }
-        return self.run(entry);
+        if (!self.run(entry)) return false;
+        check_optimize(self);
+        return true;
     }
 
     fn error_count(self: *const Program) usize {

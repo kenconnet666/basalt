@@ -62,7 +62,7 @@ const Kept = struct {
         for x in w.embedded.items {
             if (x.failed) return self.stamps.lost("it couldn't be used the last time: ", x.path);
             const now: ?[]const u8 = if (x.gpu.len != 0) self.b.gpu_module(x.path, x.gpu, tmp.allocator(), false)
-                else io.read_file(io.blocking(), tmp.allocator(), x.path) catch null;
+                else load.read_source(tmp.allocator(), x.path) catch null;
             if (now == null or now != x.data) return self.stamps.lost("changed: ", x.path);
         }
         const wide = w.wide_div_needed;
@@ -83,6 +83,7 @@ const Kept = struct {
         if (load.needs_more(&self.b.p, unit as usize, own, &fresh)) return false;
         if (!update.edit(&self.b.w, unit, own, &fresh)) return false;
         self.b.p.replace_parse_diags(unit, &diags);
+        self.b.texts.changed(unit);
         return true;
     }
 };

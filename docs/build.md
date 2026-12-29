@@ -121,11 +121,12 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   "overrides": {                                    // 依赖的依赖里所有 json 都用这一个
     "json": { "url": "https://github.com/someone/json/releases/download/v1.3.0/json.tar.gz", "hash": "…" }
   },
-  "optimize": { "engine": "O0" },                   // 可选：按包改编译档（默认见第 4.2 节），比如要单步进 engine
+  "optimize": { "engine": "O2" },                   // 可选：开发档里这几个包也按 O2 编（第 4.2 节）；"*" 是全部依赖，"std" 是标准库
   "c": {                                            // C / C++ 的部分，见 syntax.md 第 17.1 节
     "sources": ["vendor/sqlite3.c"],
     "modules": { "sqlite": { "headers": ["sqlite3.h"], "strip_prefix": ["sqlite3_", "SQLITE_"] } },
     "libs": ["z"], "lib_dirs": ["vendor/lib"],      // 链接的库（-l）和找它们的目录（-L，相对包的目录；第十三批加的 lib_dirs）
+    "optimize": "O2",                               // 开发档里自己的 C 也按 O2 编（包着一个大库、没人单步进去的）
     "libc": true,                                   // 直接用系统的 C 库（调它的函数、f80 / f128 的数学函数）：链它，不走 std.crt
     "dlopen": true                                  // 运行时载动态库（std.sys.Library）：Linux 的动态加载器在 C 库里，那里链 C 库；Windows 不受影响
   }
@@ -488,7 +489,14 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 - 机器码都由 LLVM 出（用户 2026-12-19 定，去掉了 BIR 和自己的后端；toolchain.md 第 3 节）。x86_64 的 Windows、Linux 上不链 C 库的程序默认由自己的链接器链（ELF、PE 和 PDB），
   碰到不认的、别的目标、ThinLTO、热重载、插桩的照旧 lld。构建脚本编的编译器本体是 LLVM 的 release 档（`-Pgo` 再按 PGO 编）。
 
-- 编译参数按包给（每个 `.c` 用它所在包的档），根包 `package.jsonc` 的 `"optimize"` 能改开发档里某个包（`{ "engine": "O0", "game": "O2" }`，只认 `"O0"` / `"O2"`，名字要是这次构建里的包）；泛型实例跟着使用方的档。
+- **开发档里也优化的包**（2026-12-28，自己定的）：运行时检查和调试信息照旧，只是机器码按 O2 出，单步进去时有的变量看不到。
+  - 标准库默认就是：开发档的程序里 JSON 读写快 4～5 倍、Blake3 快 10 倍、压缩快 7 倍、哈希表快 4 倍，头一次编多 0.2 秒，可执行文件还小一半（750 → 320 KB）。
+    同 Rust 发的标准库。正在改的那个 std 的包不算（它是根包）。
+  - 根包 `package.jsonc` 的 `"optimize"` 点名：`{ "phys": "O2", "*": "O2", "std": "O0" }`，名字最具体的算；名字要是这次构建里的包、档只认 `"O0"` / `"O2"`，不然报 B001。
+  - 包自己的 `"c": { "optimize": "O2" }` 只管它的 C / C++：包着 Jolt、SQLite 这种大库的，作者最清楚没人会单步进去。根包点了名的听根包的。
+  - 泛型实例跟着使用方的模块。`run --hot` 里 `.bsl` 照旧 O0：函数是一个个换的，内联进别处的换不掉。
+- **`package.jsonc` 里写了没人读的键是错**（B001，2026-12-28 自己定的）：`"dependencies"` 写了等于没写，报的却是后面找不到包。给相近的、别处的叫法（`dependencies` → `deps`）；
+  给人看的几个（`description`、`license`、`repository`……）不报，下载来的包不查（可能是给更新的编译器写的）。编译器认的键和 `schemas/package.schema.json` 有测试比着。
 - LLVM 的 release 档的 ThinLTO：编和链都加 `-flto=thin`，链接时的后端按文件并行，结果缓存在 `basalt-out/cache/lto`（`--thinlto-cache-dir`，再链接时没变的不重编）。
   没人引用的函数、常量不进产物（`--gc-sections`，2026-12-26）：LTO 自己删不干净——C 的数学函数、`memcpy` 这些名字后端随时可能生成调用，它不敢删，
   运行时的模块（`std.crt`）又不进 LTO。所以运行时模块里每个函数、每份常量单独一段（不合并的 COMDAT，`target.split_sections`），包里的 C 按

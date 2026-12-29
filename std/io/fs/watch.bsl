@@ -165,6 +165,15 @@ test "连子目录一起看：新建、改名、删，路径相对监视的目�
     try wait_for(&w, fs, .renamed_to, "sub/b.txt");
     try fs.delete(to);
     try wait_for(&w, fs, .deleted, "sub/b.txt");
+    // 目录改了名：里面的照新名字报（Linux 按监视号认，以前还报旧的路径）
+    const moved = fmt.alloc_print(a, $"{dir}/moved");
+    defer mem.free(a, moved);
+    try fs.rename(sub, moved);
+    try wait_for(&w, fs, .renamed_to, "moved");
+    const later = fmt.alloc_print(a, $"{moved}/c.txt");
+    defer mem.free(a, later);
+    try write_file(fs, later, "x");
+    try wait_for(&w, fs, .created, "moved/c.txt");
 }
 
 // 等到这一条（中间别的变化——modified、renamed_from、目录自己的——各系统不一样，跳过）

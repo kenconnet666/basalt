@@ -181,7 +181,10 @@ pub fn c_side(
     }
     for h in headers.items {
         if (h[1].len == 0) continue;
-        io.write_file(io.blocking(), fmt.alloc_print(al, $"{inc}/{h[0]}"), h[1]) catch {
+        const path = fmt.alloc_print(al, $"{inc}/{h[0]}");
+        // 没变就不写：写了时间就变，引它的每个 C 文件都要把头文件重读一遍才知道没变
+        if ((io.read_file(io.blocking(), al, path) catch "") == h[1]) continue;
+        io.write_file(io.blocking(), path, h[1]) catch {
             io.eprintln($"error: can't write {inc}/{h[0]}");
             headers.deinit();
             return false;
@@ -190,7 +193,7 @@ pub fn c_side(
     var base: RawList([]const u8) = .{};
     defer headers.deinit();
     defer base.deinit(al);
-    base.append_slice(al, &.{ "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-fms-extensions" });
+    base.append_slice(al, &.{ "-std=gnu23", "-g", "-fms-extensions" });
     if (opts.release) base.append_slice(al, &.{ "-ffunction-sections", "-fdata-sections" }); // 链接时丢掉没人引用的
     target_args(al, tc, opts.target, resolve_cpu(heap.gpa(), opts) ?? platform.default_cpu(opts.target), &base);
     if (san_flag(opts.sanitize)) |f| base.push(al, f); // 消毒时包里的 C 也插桩
@@ -202,12 +205,13 @@ pub fn c_side(
     var cxx = false;
     var jobs: RawList(CJob) = .{}; // 各个包的源文件凑成一批
     defer jobs.deinit(al);
-    for pk in p.packages.items {
+    for pk, n in p.packages.items, [0..) {
         if (pk.c.sources.len == 0 and pk.c.libs.len == 0 and pk.c_modules.items.len == 0) continue;
         io.blocking().make_path(c_dir) catch {};
         // 包里的源文件照下面的参数编（和读头文件的 -I / -D 一样）；C++ 的源文件换成 gnu++23
         var flags = List([]const u8).init(al);
         flags.append_slice(base.items);
+        flags.push(if (opts.release or load.optimizes_c(p, n as u32)) "-O2" else "-O0");
         flags.push(fmt.alloc_print(al, $"-I{inc}")); // 生成的 export 头文件
         for x in pk.c.include { flags.push(fmt.alloc_print(al, $"-I{x}")); }
         for x in pk.c.defines { flags.push(fmt.alloc_print(al, $"-D{x}")); }

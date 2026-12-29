@@ -17,14 +17,14 @@ pub fn write_debug(w: io.Writer, v: *const $T) !void {
     if (kind == .void) {
         try w.write("{}");
     } else if (kind == .bool) {
-        try w.write(if (v.*) "true" else "false");
+        try w.write(if (v.* as bool) "true" else "false");
     } else if (kind == .int) {
-        if (#bits(T) > 64) {
-            if (#is_signed(T)) try write_int_wide(w, v.*, .{}) else try write_uint_wide(w, v.*, .{});
+        if (#bits(T) > 64) { // as：distinct 的不自己转
+            if (#is_signed(T)) try write_int_wide(w, v.* as i512, .{}) else try write_uint_wide(w, v.* as u512, .{});
         } else if (#is_signed(T)) {
-            try write_int(w, v.*, .{});
+            try write_int(w, v.* as i64, .{});
         } else {
-            try write_uint(w, v.*, .{});
+            try write_uint(w, v.* as u64, .{});
         }
     } else if (kind == .float or kind == .decimal or kind == .fixed) {
         try w.print($"{v.*}");
@@ -66,14 +66,15 @@ pub fn write_numbers(w: io.Writer, v: $T, spec: Spec) !void {
     for x, i in v, [0..) {
         if (i > 0) try w.write(", ");
         const E = #TypeOf(x);
-        if (E == f32) try write_f32(w, x, spec)
-        else if (E == f64) try write_f64(w, x, spec)
-        else if (E == bool) try write_bool(w, x, spec)
-        else if (#type_kind(E) == .float) try write_float(w, x, spec)
+        const kind = #type_kind(E); // distinct 的照底下的类型写
+        if (kind == .bool) try write_bool(w, x as bool, spec)
+        else if (kind == .float and #bits(E) == 32) try write_f32(w, x as f32, spec)
+        else if (kind == .float and #bits(E) == 64) try write_f64(w, x as f64, spec)
+        else if (kind == .float) try write_float(w, x, spec)
         else if (#bits(E) > 64) {
-            if (#is_signed(E)) try write_int_wide(w, x, spec) else try write_uint_wide(w, x, spec);
-        } else if (#is_signed(E)) try write_int(w, x, spec)
-        else try write_uint(w, x, spec);
+            if (#is_signed(E)) try write_int_wide(w, x as i512, spec) else try write_uint_wide(w, x as u512, spec);
+        } else if (#is_signed(E)) try write_int(w, x as i64, spec)
+        else try write_uint(w, x as u64, spec);
     }
     try w.write("]");
 }

@@ -529,7 +529,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   不像 kqueue 要给每个文件开一个句柄；一小段时间里对同一个文件做的几件事它合在一起报，这里照文件还在不在分成 created / modified / deleted / renamed。
 - 文件系统的缓存（`std/io/fs/file_cache.bsl`，2026-12-13 给常驻的编译器加的）：`io.FileCache` 的 `read` / `stat` / `is_file` / `is_dir` / `read_dir`
   结果记下来（读文件按大小和修改时间认，不存在也记），`watch(dir)` 以后 dir 下面没有变化通知就不再碰文件系统（每个目录一个线程等 `io.Watcher`，
-  有变化就把这个目录的代数加一）；给出去的内容归缓存，变了以后换下来的旧内容留到 `sweep`。通知是异步的（存盘以后马上读可能还是旧的）。
+  记下变了哪些路径，只有它们和它们所在的文件夹重新问）；几个线程能一起用；给出去的内容归缓存，变了以后换下来的旧内容留到 `sweep`。通知是异步的（存盘以后马上读可能还是旧的）。
   `watch` 在目录里建一个临时文件再删掉、等监视报上来才用这个目录（同 watchman 的 cookie；等不到、写不了就照常 stat）。
 - Future 和 select（`std/io/event/group.bsl`，用例 `run/futures`）：`io.future(io, a, f, args)` 并发地跑、`fut.wait()` 拿返回值（含错误）并放掉它、`fut.cancel()`；
   `io.select(io, a, &[_]io.Selectable{ … })` 给先做完的那个的下标。叫醒 select 的计数放在堆上、带引用计数（做完的一方从 Future 上 xchg 到它就持有一份），

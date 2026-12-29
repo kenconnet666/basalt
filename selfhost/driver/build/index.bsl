@@ -224,6 +224,8 @@ pub const Builder = struct {
     plain: bool = false,
     fp_path: []const u8 = "",
     fp: []const u8 = "",
+    texts: Hashes = .{}, // 每个模块的文字
+    embedded: Hashes = .{},
     reused: bool = false,
     inputs: ?pe_link.Inputs = null, // 链接器读进来的目标文件：常驻时留着，下次只读变了的
     llvm_lib: ?emit.Llvm = null, // 载了就留到最后：链接时用它的薄层在进程内跑 lld
@@ -589,6 +591,7 @@ pub const Builder = struct {
         }
         if (opts.compile_only or opts.dump_ir or opts.objects_to.len != 0 or opts.target.is_gpu()) return true;
         self.tc = link_toolchain(al, opts) ?? return false;
+        if (self.tc.root.len != 0) load.watch(self.tc.root); // 链接时找库、C 的源文件读过的系统头文件都在里面
         return true;
     }
 
@@ -611,7 +614,9 @@ pub const Builder = struct {
         // 同一热会话的选项固定。启动版和补丁共用输入指纹，磁盘上的目标缓存仍按构建档隔离。
         const salt: []const u8 = if (opts.hot and opts.on_module != null) c.span(opts.target.triple())
             else self.cache.salt;
-        self.fp = program_fingerprint(al, &self.p, &self.w, salt, self.cpu.name, opts.fuzz ?? "");
+        self.fp = program_fingerprint(
+            al, &self.p, &self.w, salt, self.cpu.name, opts.fuzz ?? "", &self.texts, &self.embedded
+        );
         if (opts.on_module) |hook| {
             if (hook.before_emit) |inspect| {
                 const reusable = !opts.emit_llvm

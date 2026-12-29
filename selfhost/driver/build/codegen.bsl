@@ -19,6 +19,7 @@ import basalt.llvm.target;
 import basalt.platform.toolchain;
 import std.thread;
 import basalt.front.hir;
+import basalt.front.load;
 
 // 一条优化备注：位置是调试信息里的 .bsl，行列从 1 数（列按码点）
 pub const Remark = struct {
@@ -199,11 +200,7 @@ fn in_parallel(work: *Work, count: usize, loop: *fn (*Work) void) void {
 fn work_loop(work: *Work) void {
     const own = if (work.tr.ext) |x| x.time_trace_begin(500, "basalt") == 1 else false; // 新起的线程各记各的，结束时交给主线程的
     const api = &work.l.!.api;
-    const tm = target.machine(api, work.opts.target, work.cpu.name.ptr, work.opts.release) catch {
-        #atomic_store(&work.failed, true, .release);
-        if (own) work.tr.ext.!.time_trace_thread_end();
-        return;
-    };
+    var machines: [2]?*llvm.TargetMachine = .{ null, null }; // 选指令按 O0 的、按 O2 的：用到才建
     while (true) {
         if (work.opts.cancel) |stop| {
             if (#atomic_load(stop, .acquire)) #atomic_store(&work.failed, true, .release);
@@ -215,7 +212,11 @@ fn work_loop(work: *Work) void {
         const al = arena.allocator();
         const obj = fmt.alloc_print(al, $"{work.obj_dir}/{work.w.prog.units.items[k].prefix}.o");
         work.tr.begin(al, "module", work.w.prog.units.items[k].prefix);
-        if (compile_module(work, al, tm, k, obj)) |got| {
+        const fast = optimizes(work, k);
+        const tm = &machines[if (fast) 1 else 0];
+        if (tm.* == null) tm.* = target.machine(api, work.opts.target, work.cpu.name.ptr, fast) catch null;
+        const made = if (tm.*) |x| compile_module(work, al, x, k, obj, fast) else null;
+        if (made) |got| {
             work.results[k] = mem.dupe(work.a, u8, got);
         } else {
             #atomic_store(&work.failed, true, .release);
@@ -223,14 +224,22 @@ fn work_loop(work: *Work) void {
         work.tr.end();
         arena.deinit();
     }
-    api.dispose_target_machine(tm);
+    for x in machines { if (x) |tm| api.dispose_target_machine(tm); }
     if (own) work.tr.ext.!.time_trace_thread_end();
+}
+
+// 按 O2 编：发布档；开发档里的标准库和点了名的包（load.optimizes）。
+// run --hot 的照旧 O0：函数一个个换，内联进别处的换不掉
+fn optimizes(work: *const Work, unit: u32) bool {
+    const p = work.w.prog;
+    return work.opts.release
+        or (!work.opts.hot and !work.opts.target.is_gpu() and load.optimizes(p, p.units.items[unit].package));
 }
 
 // 一个模块：生成、校验，缓存里有就用缓存的目标文件，没有再优化、出目标文件、放进缓存（各自的 LLVMContext）；给出要链的目标文件。
 // obj：--emit-llvm 时 IR 写在它旁边（这时不用缓存：要的是优化完的 IR）
 fn compile_module(
-    work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine, unit: u32, obj: []const u8
+    work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine, unit: u32, obj: []const u8, fast: bool
 ) ?[]const u8 {
     const a = work.a;
     const api = &work.l.!.api;
@@ -249,7 +258,7 @@ fn compile_module(
     const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
     var e = emit.Emitter.init(api, a, w, m, td, .{
         .checks = (!opts.release or opts.checks) and !gpu,
-        .optimized = opts.release,
+        .optimized = fast,
         .err_trace = !gpu,
         .debug_info = !gpu,
         .sanitize = opts.sanitize,
@@ -282,7 +291,10 @@ fn compile_module(
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
     const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj
-        else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o");
+        else fmt.alloc_print(
+            al,
+            $"{work.cache.dir}/{cache_key(al, api, m, if (fast == opts.release) work.cache.salt else fmt.alloc_print(al, $"{work.cache.salt}O2"))}.o"
+        );
     if (!opts.emit_llvm and !fresh) {
         if (seen_ok(cached)) return cached;
         if (cache_entry_ok(cached)) {
@@ -328,7 +340,8 @@ fn compile_module(
     // 不进 ThinLTO 的模块（load.Unit.native）出本机的目标文件
     const thin = work.thin and !w.prog.units.items[unit].native;
     const optimized = target.optimize(api, m, tm, .{
-        .release = opts.release,
+        .release = fast,
+        .merge = opts.release,
         .thin_lto = thin,
         .sanitize = opts.sanitize,
         .instrument
@@ -449,7 +462,13 @@ pub fn gpu_link(
         return false;
     };
     if (!amd) target.short_indices(api, al, m);
-    target.optimize(api, m, tm, .{ .release = true, .thin_lto = false, .sanitize = 0, .instrument = null }) catch {
+    target.optimize(api, m, tm, .{
+        .release = true,
+        .merge = true,
+        .thin_lto = false,
+        .sanitize = 0,
+        .instrument = null
+    }) catch {
         io.eprintln($"error: the optimizer failed on the GPU module");
         return false;
     };
@@ -524,7 +543,7 @@ pub fn vector_check(work: *const Work, al: mem.Allocator) bool {
     for s in w.vectorize_required.items {
         if (done_units.items.contains(s.unit)) continue;
         done_units.push(s.unit);
-        if (compile_module(&vw, al, tm, s.unit, "") == null) return false;
+        if (compile_module(&vw, al, tm, s.unit, "", true) == null) return false;
     }
     var bad = false;
     for s in w.vectorize_required.items {

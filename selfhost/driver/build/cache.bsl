@@ -189,9 +189,34 @@ test "同一份目标文件只有一个线程在编，别的等它编完" {
     try #expect(made == 1 and most == 1);
 }
 
+/// 每一份内容的哈希，按第几个记。一直留着的构建（live.bsl）带到下一次：没改的模块不再算——界面库的程序十来 MB 的源码和字体，
+/// 没改动的构建原来每次都算一遍。改了哪个用 changed 说
+pub const Hashes = struct {
+    list: RawList(?[32]u8) = .{},
+
+    fn get(self: *Hashes, al: mem.Allocator, i: usize, data: []const u8) []const u8 {
+        while (self.list.items.len <= i) self.list.push(al, null);
+        const x = &self.list.items[i];
+        if (x.* == null) {
+            var h = hash.Blake3.init();
+            h.update(data);
+            var d: [32]u8 = undefined;
+            h.final(&d);
+            x.* = d;
+        }
+        return &x.*.!;
+    }
+
+    pub fn changed(self: *Hashes, i: usize) void {
+        if (i < self.list.items.len) self.list.items[i] = null;
+    }
+};
+
 // 整个程序的指纹：缓存的盐（档、目标、编译器）、CPU 档、模糊测试块，每个模块的路径和文字，#embed_file 读进来的文件，每个包的 package.jsonc（大小、修改时间）
 pub fn program_fingerprint(
-    al: mem.Allocator, p: *const load.Program, w: *const World, salt: []const u8, cpu: []const u8, fuzz_part: []const u8
+    al: mem.Allocator, p: *const load.Program, w: *const World, salt: []const u8, cpu: []const u8,
+    fuzz_part: []const u8,
+    texts: *Hashes, embedded: *Hashes
 ) []const u8 {
     var h = hash.Blake3.init();
     for x in ([_][]const u8{ salt, cpu, fuzz_part }) {
@@ -199,22 +224,23 @@ pub fn program_fingerprint(
         h.update("\x00");
     }
     h.update(if (p.entry_only) "one file\x00" else "package\x00"); // 测试表不一样：只要入口文件的，还是整个包的
-    for u in p.units.items {
+    for u, i in p.units.items, [0..) {
         h.update(u.key);
         h.update("\x00");
-        h.update(u.text);
+        h.update(texts.get(al, i, u.text));
+    }
+    for x, i in w.embedded.items, [0..) {
+        h.update(x.path);
         h.update("\x00");
+        h.update(embedded.get(al, i, x.data));
     }
-    for x in w.embedded.items { // 内嵌的二进制数据可以包含零字节，按长度区分相邻输入。
-        h.update(fmt.alloc_print(al, $"{x.path.len}:{x.path}{x.data.len}:"));
-        h.update(x.data);
-    }
-    var blk = io.blocking();
     for pk in p.packages.items {
         if (pk.implicit) continue;
-        if (blk.stat(io.path.join(al, pk.dir, "package.jsonc"))) |st|
-            h.update(fmt.alloc_print(al, $"{st.size}:{st.modified_ns}"))
-        else |_| h.update("?");
+        const st = load.stat(io.path.join(al, pk.dir, "package.jsonc")) ?? {
+            h.update("?");
+            continue;
+        };
+        h.update(fmt.alloc_print(al, $"{st.size}:{st.modified_ns}"));
     }
     var d: [16]u8 = undefined;
     h.final(&d);
@@ -457,7 +483,7 @@ pub const SeenFiles = struct {
     fn stat(self: *SeenFiles, path: []const u8) ?io.Stat {
         var st: ?io.Stat = null;
         if (self.asked(path, &st)) return st;
-        st = io.blocking().stat(path) catch null;
+        st = load.stat(path);
         var g = self.lock.lock();
         defer g.deinit();
         const a = self.arena.allocator();

@@ -27,8 +27,10 @@ const Stamp = struct {
 
     // 空的路径是当前文件夹（入口写成 main.bsl 时它所在的文件夹就是 ""）：直接查 "" 查不到，2026-12-24 以前这个文件夹
     // 一直是“没有”，里面多了少了源文件看不出来
-    fn of(path: []const u8) Stamp {
-        const st = io.blocking().stat(if (path.len == 0) "." else path) catch return .{};
+    // sure：知道刚改过，不经缓存（变化的通知可能还没到）
+    fn of(path: []const u8, sure: bool = false) Stamp {
+        const at: []const u8 = if (path.len == 0) "." else path;
+        const st = (if (sure) io.blocking().stat(at) catch null else stat(at)) ?? return .{};
         return .{ .size = if (st.is_dir) 0 else st.size, .modified = st.modified_ns };
     }
 };
@@ -86,6 +88,7 @@ pub const Stamps = struct {
         if (prog.packages.items[0].c_modules.items.len != 0) return self.lost("this package has C header modules", "");
         // 只看 only 里的：要它们都是模块的文件（里面有包的配置、嵌进来的文件这些别的，就照常全查）。
         // 查一个文件在 Windows 上要几十微秒，几百个模块加文件夹全查一遍是几十毫秒
+        const sure = self.only != null;
         var hinted = self.only;
         if (hinted) |paths| {
             var found: usize = 0;
@@ -100,7 +103,7 @@ pub const Stamps = struct {
         }
         if (hinted == null) {
             for *d in self.places {
-                const now = Stamp.of(d.path);
+                const now = Stamp.of(d.path, sure);
                 if (now == d.stamp) continue;
                 const names = d.names ?? return self.lost("changed: ", d.path);
                 if ((names_in(tmp, d.path) ?? return self.lost("can't list ", d.path)) != names)
@@ -113,7 +116,7 @@ pub const Stamps = struct {
             if (hinted) |paths| {
                 if (!paths.contains(prog.units.items[i].path) and !paths.contains(prog.disk.items[i])) continue;
             }
-            const now = Stamp.of(prog.disk.items[i]);
+            const now = Stamp.of(prog.disk.items[i], sure);
             // 刚读完又改的，修改时间可能分不出来：读一遍比
             if (now == s.* and now.modified < self.read_at - 2_000_000_000) continue;
             const text = io.read_file(io.blocking(), tmp, prog.disk.items[i])

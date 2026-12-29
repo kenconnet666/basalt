@@ -4,11 +4,12 @@
 
 import std.core.mem;
 import std.core.text.ascii;
-import std.core.text.{glob};
+import std.core.text.{Nearest, glob};
 import std.core.fmt;
 import std.io;
 import std.io.process;
 import std.core.json;
+import std.core.testing;
 import basalt.platform.toolchain;
 import basalt.platform.target as platform;
 import std.core.collections.{List, RawList};
@@ -34,6 +35,7 @@ pub const CConfig = struct {
     libs: [][]const u8 = &.{},
     lib_dirs: [][]const u8 = &.{},
     defines: [][]const u8 = &.{},
+    fast: bool = false, // "optimize": "O2"：开发档也按 O2 编（optimizes_c）
 };
 
 // 外部包的下载（链接 + 哈希）：上层给（basalt.pkg 的 packages.fetcher，经 std.http、std.compress）：装模块这一层不碰网络；
@@ -242,8 +244,7 @@ pub fn load_package(self: *Program, dir0: []const u8, root: bool, from: Span) u3
         }
         return i as u32;
     }
-    // 常驻进程监视包的目录（连子目录）：之后没改的构建不再一个个 stat 这里的文件
-    if (file_cache) |fc| fc.watch(io.blocking(), dir);
+    watch(dir);
     const config = io.path.join(a, dir, "package.jsonc");
     if (!is_file(config)) {
         self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {io.path.display(a, dir)}"));
@@ -341,7 +342,11 @@ fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
             );
         }
     }
-    if (j.get("c")) |c| c_config(self, id, shown, c);
+    if (!pk.external) known_keys(self, shown, text, "package.jsonc", j, &package_keys);
+    if (j.get("c")) |c| {
+        if (!pk.external) known_keys(self, shown, text, "\"c\"", c, &c_keys);
+        c_config(self, id, shown, text, c);
+    }
     if (j.get("warnings")) |wv| warnings_config(self, id, shown, wv);
     if (j.get("basalt")) |need| { // 要的最低工具链版本：旧编译器编新包时一句话说清楚，别报一堆名字没定义
         if (!(need == .string) or need.string.len == 0) {
@@ -381,18 +386,132 @@ fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
         }
         workspace_overrides(self, self.packages.items[id].dir);
     }
+    if (root and j.get("optimize") != null) self.optimize = .{ .v = j.get("optimize").!, .shown, .text }; // 包都读完了再认名字
     const deps = j.get("deps") ?? return;
     if (!(deps == .object)) {
         self.err("B001", shown, 0, 0, "\"deps\" must be an object");
         return;
     }
     for m in deps.object {
+        if (!self.packages.items[id].external)
+            known_keys(self, shown, text, fmt.alloc_print(a, $"dependency '{m.key}'"), m.value, &dep_keys);
         const ov: ?json.Value = if (self.overrides) |o| o.get(m.key) else null; // 根包选定的那个
         const wv: ?json.Value = if (self.ws_overrides) |o| o.get(m.key) else null; // 没有时工作区选定的那个
         const d = if (ov != null) dep(self, id, m.key, ov, self.overrides_dir, self.overrides_file)
             else if (wv != null) dep(self, id, m.key, wv, self.ws_overrides_dir, self.ws_overrides_file)
             else dep(self, id, m.key, m.value, self.packages.items[id].dir, shown);
         if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d });
+    }
+}
+
+// package.jsonc 认的键（schemas/package.schema.json 是同一份，有测试比着）
+const package_keys = [_][]const u8{
+    "name", "version", "prefix", "basalt", "deps", "warnings", "optimize", "c", "target", "memory", "interrupts",
+    "overrides"
+};
+const c_keys = [_][]const u8{
+    "sources", "optimize", "include", "defines", "libs", "lib_dirs", "hooks", "libc", "dlopen", "modules"
+};
+const module_keys = [_][]const u8{ "headers", "strip_prefix", "defines", "link" };
+const dep_keys = [_][]const u8{ "path", "url", "hash", "dir" };
+
+// 给人看的、别的工具用的：不报
+const about_keys = [_][]const u8{
+    "$schema", "description", "license", "author", "authors", "homepage", "repository", "keywords", "readme", "private"
+};
+
+// 别处的叫法
+const other_keys = [_][2][]const u8{
+    .{ "dependencies", "deps" },
+    .{ "devDependencies", "deps" },
+    .{ "dev-dependencies", "deps" },
+    .{ "require", "deps" },
+    .{ "resolutions", "overrides" }, .{ "patch", "overrides" }, .{ "lints", "warnings" }, .{ "engines", "basalt" },
+    .{ "headers", "modules" },
+    .{ "libraries", "libs" },
+    .{ "link", "libs" },
+    .{ "macros", "defines" },
+    .{ "git", "url" }
+};
+
+// 写了没人读的键：错的，不能一声不吭（"dependencies" 写了等于没写，报的却是后面找不到包；2026-12-28）
+fn known_keys(
+    self: *Program, shown: []const u8, text: []const u8, place: []const u8, v: json.Value, keys: []const []const u8
+) void {
+    if (!(v == .object)) return; // 形状不对另外报
+    const a = self.al();
+    for m in v.object {
+        if (keys.contains(m.key) or (place == "package.jsonc" and about_keys.contains(m.key))) continue;
+        var near = Nearest.to(m.key);
+        for k in keys { near.offer(k); }
+        var like = near.found() ?? "";
+        for x in other_keys { if (x[0] == m.key and keys.contains(x[1])) like = x[1]; }
+        const list = keys.join(a, ", ");
+        const at = key_at(a, text, m.key);
+        self.err(
+            "B001", shown, at.begin, at.end,
+            fmt.alloc_print(
+                a,
+                $"{place} has no \"{m.key}\"{if (like.len != 0) fmt.alloc_print(a, $": did you mean \"{like}\"?") else ""} (it has {list})"
+            )
+        );
+    }
+}
+
+// 键在文字里的位置（只为报错指得准：同名的有几个时是头一个）
+fn key_at(a: mem.Allocator, text: []const u8, key: []const u8) Span {
+    const quoted = fmt.alloc_print(a, $"\"{key}\"");
+    const at = text.index_of(quoted) ?? return .{};
+    return .{ .begin = at as u32, .end = (at + quoted.len) as u32 };
+}
+
+// 开发档里包 id 也按 O2 编吗（检查、调试信息照旧）。标准库默认是（JSON、哈希、压缩快 4～10 倍，编译时间差不多，可执行文件还小一半；
+// 正在改的那个 std 的包不算），别的由根包的 "optimize" 点名
+pub fn optimizes(self: *const Program, id: u32) bool { return named_o2(self, id) ?? (id != 0 and self.is_std(id)); }
+
+// 包里的 C / C++：根包没点名时听包自己的 "c": { "optimize": "O2" }——包着一个大库的（Jolt、SQLite），没人单步进库里，O0 却慢十几倍
+pub fn optimizes_c(self: *const Program, id: u32) bool {
+    return named_o2(self, id) ?? (self.packages.items[id].c.fast or optimizes(self, id));
+}
+
+// 根包的 "optimize": { "phys": "O2", "*": "O2" }："std" 是标准库的全部，"*" 是根包以外的全部；几条都管得着时名字最具体的算
+fn named_o2(self: *const Program, id: u32) ?bool {
+    const x = self.optimize ?? return null;
+    if (x.v.get(self.packages.items[id].name)) |v| return is_o2(v);
+    if (self.is_std(id)) { if (x.v.get("std")) |v| return is_o2(v); }
+    if (id != 0) { if (x.v.get("*")) |v| return is_o2(v); }
+    return null;
+}
+
+fn is_o2(v: json.Value) bool { return v == .string and v.string == "O2"; }
+
+// 模块都装完了才知道有哪些包：名字、档写错的在这里报
+pub fn check_optimize(self: *Program) void {
+    const x = self.optimize ?? return;
+    const a = self.al();
+    if (!(x.v == .object)) {
+        self.err(
+            "B001", x.shown, 0, 0,
+            "\"optimize\" is { \"package\": \"O2\" }: the packages a debug build optimizes anyway (\"*\" is every dependency)"
+        );
+        return;
+    }
+    for m in x.v.object {
+        const at = key_at(a, x.text, m.key);
+        if (!is_o2(m.value) and !(m.value == .string and m.value.string == "O0"))
+            self.err("B001", x.shown, at.begin, at.end, "a package's \"optimize\" is \"O2\" or \"O0\"");
+        if (m.key == "*" or m.key == "std" or m.key.starts_with("std.")) continue; // std 的包用到才装
+        var known = false;
+        var near = Nearest.to(m.key);
+        for p in self.packages.items {
+            known = known or p.name == m.key;
+            near.offer(p.name);
+        }
+        if (known) continue;
+        const like = if (near.found()) |n| fmt.alloc_print(a, $": did you mean \"{n}\"?") else "";
+        self.err(
+            "B001", x.shown, at.begin, at.end, fmt.alloc_print(a, $"this build has no package named \"{m.key}\"{like}")
+        );
     }
 }
 
@@ -500,7 +619,7 @@ fn memory_config(self: *Program, shown: []const u8, m: json.Value) void {
 }
 
 // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "lib_dirs": […], "hooks": true, "libc": true, "dlopen": true, "modules": { … } }
-fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
+fn c_config(self: *Program, id: u32, shown: []const u8, text: []const u8, c: json.Value) void {
     const a = self.al();
     if (!(c == .object)) {
         self.err("B001", shown, 0, 0, "\"c\" must be an object");
@@ -513,6 +632,14 @@ fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
     cc.libs = c_strings(self, shown, c, "libs", "");
     cc.lib_dirs = c_strings(self, shown, c, "lib_dirs", dir);
     cc.defines = c_defines(self, shown, c);
+    if (c.get("optimize")) |o| {
+        cc.fast = is_o2(o);
+        if (!cc.fast and !(o == .string and o.string == "O0"))
+            self.err(
+                "B001", shown, 0, 0,
+                "\"c\" has \"optimize\" as \"O2\" or \"O0\" (what a debug build does with this package's C and C++)"
+            );
+    }
     if (c.get("hooks")) |h| {
         if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"hooks\" must be true or false")
         else self.packages.items[id].hooks = h.boolean;
@@ -535,6 +662,8 @@ fn c_config(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
             self.err("B001", shown, 0, 0, "a C module is \"name\": { \"headers\": […] } with a name usable in code");
             continue;
         }
+        if (!self.packages.items[id].external)
+            known_keys(self, shown, text, fmt.alloc_print(a, $"C module '{m.key}'"), m.value, &module_keys);
         self.packages.items[id].c_modules.push(a, .{
             .name = m.key,
             .headers = c_strings(self, shown, m.value, "headers", ""),
@@ -741,4 +870,76 @@ test "裸机的内存：数和带单位的字符串" {
     try #expect(mem_number(.{ .string = "0x2000_0000" }).! == 0x2000_0000);
     try #expect(mem_number(.{ .string = "64K" }).! == 65536 and mem_number(.{ .string = "1M" }).! == 1048576);
     try #expect(mem_number(.{ .integer = 4096 }).! == 4096 and mem_number(.{ .string = "x" }) == null);
+}
+
+test "package.jsonc 的 schema（两个插件各带一份）和编译器认的键是同一套" {
+    const fs = io.blocking();
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const repo = io.path.parent(io.path.parent(std_dir(a)));
+    const mine = io.path.join(a, repo, "schemas/package.schema.json");
+    if (!io.is_file(fs, mine)) return; // 装好的工具链里没有
+    const text = try io.read_file(fs, a, mine);
+    try #expect(text == try io.read_file(fs, a, io.path.join(a, repo, "editors/vscode/schemas/package.schema.json")));
+    const j = try json.parse(json.Value, a, text, .{});
+    const root = j.get("properties").!;
+    for k in package_keys { try #expect(root.get(k) != null); }
+    for k in about_keys { try #expect(root.get(k) != null); }
+    try #expect(root.object.len == package_keys.len + about_keys.len);
+    const c = root.get("c").!.get("properties").!;
+    for k in c_keys { try #expect(c.get(k) != null); }
+    try #expect(c.object.len == c_keys.len);
+    const dep_shape = root.get("deps").!.get("additionalProperties").!.get("properties").!;
+    for k in dep_keys { try #expect(dep_shape.get(k) != null); }
+    const kinds = root.get("warnings").!.get("properties").!;
+    for k in warning_kind_names { try #expect(kinds.get(k) != null); }
+    try #expect(kinds.object.len == warning_kind_names.len);
+}
+
+test "package.jsonc：没人读的键是错、给相近的和别处的叫法；optimize 点名，标准库默认 O2" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir = try io.TempDir.create(testing.allocator(), "basalt-package-keys");
+    defer dir.deinit();
+    const fs = io.blocking();
+    for name in ([_][]const u8{ "app", "phys" }) { try fs.make_path(dir.file(a, name)); }
+    try io.write_file(fs, dir.file(a, "phys/package.jsonc"), "{ \"name\": \"phys\", \"c\": { \"optimize\": \"O2\" } }");
+    try io.write_file(fs, dir.file(a, "phys/index.bsl"), "pub const n: u32 = 1;\n");
+    const main = dir.file(a, "app/main.bsl");
+    try io.write_file(fs, main, "import phys;\n\npub fn main() void {\n    _ = phys.n;\n}\n");
+    const Told = struct { config: []const u8, says: []const []const u8 = &.{}, fast: [2]bool = .{ false, true } };
+    for t in ([_]Told{ // fast：app、phys 的 C
+        .{ .config = "\"license\": \"MIT\"" },
+        .{
+            .config = "\"dependencies\": {}",
+            .says = &.{"package.jsonc has no \"dependencies\": did you mean \"deps\"?"}
+        },
+        .{ .config = "\"c\": { \"sourcs\": [] }", .says = &.{"\"c\" has no \"sourcs\": did you mean \"sources\"?"} },
+        .{ .config = "\"optimize\": { \"phys\": \"O0\" }", .fast = .{ false, false } },
+        .{ .config = "\"optimize\": { \"app\": \"O2\", \"*\": \"O0\", \"phys\": \"O2\" }", .fast = .{ true, true } },
+        .{
+            .config = "\"optimize\": { \"physx\": \"O2\", \"phys\": \"O3\" }",
+            .says = &.{
+                "this build has no package named \"physx\": did you mean \"phys\"?", "\"optimize\" is \"O2\" or \"O0\""
+            }
+        },
+    }) {
+        const text = fmt.alloc_print(
+            a, $"{{ \"name\": \"app\", \"deps\": {{ \"phys\": {{ \"path\": \"../phys\" }} }}, {t.config} }}"
+        );
+        try io.write_file(fs, dir.file(a, "app/package.jsonc"), text);
+        var p = Program.init(testing.allocator());
+        defer p.deinit();
+        _ = p.load(main);
+        try #expect(p.diags.items.len == t.says.len);
+        for d, i in p.diags.items, [0..) {
+            try #expect(d.code == "B001" and d.message.contains(t.says[i]) and text[d.begin] == '"');
+        }
+        if (t.says.len != 0) continue;
+        try #expect(optimizes(&p, 0) == t.fast[0] and optimizes_c(&p, 1) == t.fast[1]);
+        const whole = t.config.contains("*");
+        try #expect(optimizes(&p, p.std_package as u32) == !whole); // "*" 也管标准库
+    }
 }

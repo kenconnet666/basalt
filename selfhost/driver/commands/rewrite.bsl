@@ -180,9 +180,6 @@ const Job = struct {
 
 // 工作区几十个包一起查：各是各的程序，互不相干
 fn check_all(a: mem.Allocator, jobs: []Job) void {
-    const files = load.file_cache; // 常驻进程的那份只能在一个线程上用
-    load.file_cache = if (jobs.len > 1) null else files;
-    defer load.file_cache = files;
     var next: usize = 0;
     const loop: Fn() void = || => {
         while (true) {
