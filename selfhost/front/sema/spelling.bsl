@@ -408,6 +408,11 @@ const std_instead = [_]struct { module: []const u8, of: []const u8, names: []con
         .how = "mem.dupe(arena.allocator(), T, xs)"
     },
     .{
+        .module = "std.io.process", .of = "Child",
+        .names = &.{ "wait_timeout", "wait_with_timeout", "wait_for", "communicate", "wait_with_output" },
+        .how = "process.run_with(io, a, cmd, .{ .timeout = .from_secs(5) })' (runs it to the end, 'timed_out' says it was cut short; 'child.try_wait()' looks without waiting"
+    },
+    .{
         .module = "std.core.mem", .of = "Arena", .names = &.{ "alloc_print", "print", "format", "sprintf" },
         .how = "fmt.alloc_print(arena.allocator(), $\"…\")"
     },
@@ -589,7 +594,12 @@ fn lacks(
             const inner = field_inside(t, name);
             if (inner.len != 0) more = fmt.alloc_print(b.al(), $": it's in '{inner}', '.{inner}.{name}'")
             else if (own.len != 0) more = fmt.alloc_print(b.al(), $": it has {own}");
-        } else if (nd) |x| more = on_neighbor(b, x, name);
+        } else if (nd) |x| {
+            more = on_neighbor(b, x, name);
+            // const config = try json.parse(Config, a, text); defer config.deinit();（Zig 的 Parsed）
+            if (more.len == 0 and name == "deinit" and t.data == .struct_)
+                more = ": it doesn't say how to release it; what json.parse and the like put in it goes with the allocator they were given, all at once with an arena's";
+        }
     }
     report(
         b.x.c, code, b.at(span), if (more.len == 0) message else fmt.alloc_print(b.al(), $"{message}{more}"), name, like

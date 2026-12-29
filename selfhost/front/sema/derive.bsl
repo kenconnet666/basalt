@@ -427,10 +427,8 @@ fn derive_format(b: *Body, t: *Type) void {
     if (nd.methods.contains("format")) return; // 手写了的用手写的
     const w = b.x.c.w;
     const ws = std_decl(w, "std.core.io", "Writer");
-    const ss = std_decl(w, "std.core.fmt", "Spec");
     const wi = if (ws != null and ws.kind == .type) ws.ty else null;
-    const spec = if (ss != null and ss.kind == .type) ss.ty else null;
-    if (wi == null or spec == null or wi.data != .interface_) {
+    if (wi == null or wi.data != .interface_) {
         rep(b, "S004", nd.span, $"@derive(.format) needs std.core.fmt: import std.io (or std.core.fmt)");
         return;
     }
@@ -439,7 +437,7 @@ fn derive_format(b: *Body, t: *Type) void {
         b,
         t,
         "format",
-        &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi }, .{ .name = "spec", .ty = spec } },
+        &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi } }, // 不看格式，所以不收 spec：给了宽度由库补空
         tt.error_union(tt.void_t)
     );
     nd.methods.put(b.al(), "format", .{ .decl = f.decl, .func = f }); // 先登记：字段里有自己类型的指针时也找得到

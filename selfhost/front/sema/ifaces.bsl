@@ -1199,6 +1199,19 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         );
         return;
     }
+    if (!takes_spec) { // 它不看格式：宽度、对齐由库补，别的它做不到（以前悄悄不理）
+        if (ps.precision >= 0 or ps.digits != null or ps.radix != 0 or ps.plus or ps.zero) {
+            rep(
+                hb, "S002", at,
+                $"{tname(b, t)} writes itself, and its 'format' doesn't take the spec: only a width, a fill and an alignment work, '{{x:<8}}'; for the rest its third parameter is 'spec: fmt.Spec'"
+            );
+            return;
+        }
+        if (ps.width != 0 or ps.wide != null) {
+            const fs = std_decl(b.x.c.w, "std.core.fmt", "write_padded");
+            if (fs != null) return generic_step(b, hb, c, fs, &.{ chain_writer(b, c), v, spec }, at);
+        }
+    }
     const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at, "format") ?? return;
     var args = List(*hir.Expr).init(b.al());
     args.push(self_arg);

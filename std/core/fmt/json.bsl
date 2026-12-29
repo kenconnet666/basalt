@@ -22,7 +22,7 @@ List、RawList 就是数组（读进来的元素从给的分配器要内存）�
 类型写了 pub fn json_tag() []const u8 { return "type"; } 时标签放在对象里面（同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
 自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) !T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) !void
 时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
-类型写了 pub const json_text = true; 的在 JSON 里是一个字符串：写用它的 format，读用它的 parse（time.Date、time.DateTime 是这样："2026-12-31"）。
+类型写了 pub const json_text = true; 的在 JSON 里是一个字符串：写用它的 format（给人看的那种会丢东西的，另写一个 write_exact），读用它的 parse（time.Date、time.DateTime 是这样："2026-12-31"）。
 json.schema(T, a) 是这种写法的 JSON Schema：给别的程序、给模型看该怎么写（MCP 的工具、配置文件的补全），说明就是字段的文档注释。
 出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。jsonc = true 时认 // 和 /* */ 注释、数组和对象最后多一个逗号
 （package.jsonc、VS Code 的设置这种；C++ 引擎的 core/data/jsonc 移植过来的就是这一块，按类型读、出错的路径和行列本来就有）。读字符串时普通的字节一次看一个向量寄存器（#lanes(u8) 个，至少 16；#Vector + #bitmask 找引号、反斜杠、
@@ -83,12 +83,30 @@ pub const Case = enum { exact, camel };
 pub const Enums = enum { names, numbers };
 pub const Unions = enum { tagged, untagged };
 
-// 解析整段文字成 T（后面只能有空白）
+// 解析整段文字成 T（后面只能有空白）。没读成时错误附着在哪、要什么、写的是什么，main 带着它退出就打得出来
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options = .{}) !T {
+    errdefer explain(T, a, text, opts);
     var p = Parser{ .s = text, .a, .opts };
     const v = try value(T, &p);
     if (p.peek() != 0) return p.fail(error.syntax);
     return v;
+}
+
+extern fn bs_error_about(text: [*]const u8, n: usize) void;
+
+// 没读成：再读一遍，这回记着路径。读得成的不为它付代价
+@cold
+fn explain(T: type, a: mem.Allocator, text: []const u8, opts: Options) void {
+    var scratch = mem.Arena.init(a);
+    defer scratch.deinit();
+    var d: Diagnostic = .{};
+    if (parse_diag(T, scratch.allocator(), text, opts, &d)) |_| return else |_| {}
+    var buf: [200]u8 = undefined;
+    const said = fmt.buf_print(
+        &buf,
+        $"line {d.line}, column {d.column}, {d.path()}{if (d.want.len != 0) ": expected " else ""}{d.want}{if (d.got.len != 0) ", found " else ""}{d.got}"
+    ) catch buf[0..];
+    bs_error_about(said.ptr, said.len);
 }
 
 // 出错的地方（parse_diag 填）：字节偏移、行和列（从 1 数，列按字节）、路径（$.text_document.uri、$.items[2]；键照 JSON 里的写法，
@@ -740,9 +758,15 @@ fn value(T: type, p: *Parser) !T {
     if (comptime #has_method(T, "json_parse")) {
         return T.json_parse(p);
     } else if (comptime #has_decl(T, "json_text")) {
+        p.ws();
+        const start = p.i;
         const s = try p.string();
         defer mem.free(p.a, s);
-        return T.parse(s) catch return p.fail(error.invalid_string);
+        return T.parse(s) catch {
+            p.i = start; // 说的是这段文字，不是它后面
+            if (p.diag) |d| { d.want = comptime $"{#type_name(T)} as text"; d.got = "a string that isn't one"; }
+            return p.fail(error.invalid_string);
+        };
     } else if (T == Value) {
         return try any(p);
     } else if (T == Raw) {
@@ -991,7 +1015,8 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     } else if (comptime #has_decl(T, "json_text")) {
         try w.write("\"");
         var inner = Escaping{ .w };
-        try (&inner as io.Writer).print($"{v}");
+        if (comptime #has_method(T, "write_exact")) try v.write_exact(&inner as io.Writer)
+        else try (&inner as io.Writer).print($"{v}");
         return w.write("\"");
     } else if (T == Raw) {
         return w.write(v.text);

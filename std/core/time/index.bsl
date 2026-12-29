@@ -110,6 +110,18 @@ pub const Duration = struct {
         return .{ .ns = sum };
     }
 
+    pub const json_text = true; // JSON 里是一段文字："300ms"、"2h"
+
+    /// 一点不丢的写法（JSON、配置文件里），parse 读得回：整到哪个单位就用哪个——"2h"、"90s"、"1500ms"
+    pub fn write_exact(self: Duration, w: io.Writer) !void {
+        const n = self.ns;
+        if (n == 0) return w.write("0s");
+        for unit, name in [_]u64{ 3_600_000_000_000, 60_000_000_000, 1_000_000_000, 1_000_000, 1000 },
+        [_][]const u8{ "h", "m", "s", "ms", "us" }
+        { if (n % unit == 0) return w.print($"{n / unit}{name}"); }
+        return w.print($"{n}ns");
+    }
+
     /// 给人看的：挑合适的单位、最多三位小数（同 Go、Rust 的 Debug）："1.25s"、"14.6ms"、"320us"、"45ns"，一分钟以上 "2m05s"、"1h02m05s"
     pub fn format(self: Duration, w: io.Writer) !void {
         const n = self.ns;
@@ -1040,6 +1052,7 @@ fn unix_now() i64 {
 }
 
 import std.core.testing;
+import std.core.fmt.json;
 
 test "时长直接打印：挑合适的单位，小数最多三位、末尾的 0 不写" {
     const a = testing.allocator();
@@ -1074,6 +1087,24 @@ test "时长从文字读：几段接着写、小数、打出来的读得回；�
     for s in .{ "", "5", "-1s", "1.s", "s", "3 fortnights", "1s2", ".5s" } {
         try #expect_error(error.syntax, Duration.parse(s));
     }
+}
+
+test "时长在 JSON 里是文字：写的一点不丢，读得回；写错了的说清在哪、要什么" {
+    const a = testing.allocator();
+    const Job = struct { every: Duration, wait: ?Duration = null };
+    const all = [_]Duration{
+        .from_ms(300), .from_ms(1500), .from_secs(90), .from_secs(7200), .{ .ns = 1_234_567 }, .{ .ns = 0 }
+    };
+    for d in all {
+        const text = try json.to_text(a, Job{ .every = d });
+        defer mem.free(a, text);
+        try #expect((try json.parse(Job, a, text)).every == d);
+    }
+    const text = try json.to_text(a, Job{ .every = .from_ms(1500), .wait = .from_secs(7200) });
+    defer mem.free(a, text);
+    try #expect(text == "{\"every\":\"1500ms\",\"wait\":\"2h\"}");
+    try #expect_error(error.wrong_type, json.parse(Job, a, "{\"every\": 3}"));
+    try #expect_error(error.invalid_string, json.parse(Job, a, "{\"every\": \"3 parsecs\"}"));
 }
 
 test "时间能比先后：时刻不看偏移，日期、时长照字段" {

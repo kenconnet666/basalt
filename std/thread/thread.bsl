@@ -163,6 +163,12 @@ pub fn sleep(d: time.Duration) void {
     os_sleep_ns(d.ns);
 }
 
+/// 睡到 t 那一刻；已经过了就不睡。隔一会儿做一次的循环用它，做事花的时间不会一圈圈攒着往后拖：
+///     next = next + every; thread.sleep_until(next);
+pub fn sleep_until(t: time.Instant) void {
+    sleep(t.left());
+}
+
 // 让出 CPU（让别的就绪线程先跑）
 pub fn yield_now() void {
     sys.yield_cpu();

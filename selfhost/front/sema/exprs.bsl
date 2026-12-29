@@ -2693,6 +2693,13 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
 fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Expr {
     const tt = b.tt();
     const p = ptr_t.data.pointer;
+    if (p.elem.data == .slice and !p.many) { // got.value ?? &.{}，左边是 ?*const []T：&.{ … } 是切片，不是指着切片的指针
+        rep(
+            b, "S002", at,
+            $"'&.{{ … }}' is a slice, and here it takes a pointer to one ({tname(b, ptr_t)}): read the slice the pointer points at, 'if (p) |x| x.* else &.{{}}'"
+        );
+        return error_expr(b, at);
+    }
     const v = init_value(b, lit, p.elem, lit.data.anon_init);
     if (is_err(v.ty)) return v;
     if (b.func == null) {

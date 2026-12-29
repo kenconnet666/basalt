@@ -570,7 +570,7 @@ io.print($"{p}\n");                  // 用 .format：Point{ .x = 1, .y = 2 }
 bool geo_Point_eq(geo_Point a, geo_Point b) { return a.x == b.x && a.y == b.y; }
 uint64_t geo_Point_hash(geo_Point p) { return bs_hash_mix(bs_hash_i32(p.x), bs_hash_i32(p.y)); }
 bool geo_Point_lt(geo_Point a, geo_Point b) { return a.x != b.x ? a.x < b.x : a.y < b.y; }   /* .order：按字段顺序比 */
-bs_err geo_Point_format(geo_Point self, std_io_Writer w, std_fmt_Spec spec) {   /* 同插值字符串的展开（第 15 节）；w 是接口值（第 12.1 节） */
+bs_err geo_Point_format(geo_Point self, std_io_Writer w) {   /* 同插值字符串的展开（第 15 节）；w 是接口值（第 12.1 节） */
     bs_err t1 = w.vt->write(w.ctx, BS_STR("Point{ .x = "));
     if (!t1) t1 = std_fmt_write_int(w, self.x, (std_fmt_Spec){ 0 });
     if (!t1) t1 = w.vt->write(w.ctx, BS_STR(", .y = "));
@@ -2119,6 +2119,8 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 - 向量直接写（`{p}` 是 `[0.5, -2, 1]`），写了格式的数组、切片也行（`{xs:.2}`）：格式管里面每一个数（2026-12-27 自己定的；用例 `run/format_vectors`）。没写格式的数组、切片照旧要写 `:?`；`u8` 的切片是文字。
 - `{v:?}`（2026-12-22 自己定的，同 Rust 的 `{:?}`）：什么值都能写，照字面量的样子——`P{ .x = 3, .name = "ab" }`、`U{ .circle = 2 }`、`.red`、`[1, 2]`、`null`、`error.odd`，套着的照样展开；字符串带引号和转义。
   写了 `format` 的照它自己的；`List`、`Deque`、`Set` 写里面的元素，`HashMap` 写 `{"a": 1}`；指针只写地址。`?` 不能和别的格式一起写。实现是普通的库代码 `std.core.fmt.debug`（按类型展开一份），用例 `run/debug_print`。
+- 自己写了 `format(self, w: io.Writer) !void` 的类型（派生的也是）：宽度、补什么字、对齐由库来补（`{p:>8}`；`format` 先跑一遍只量占几列），精度、进制这些写了报错；
+  要自己看格式的写第三个参数 `spec: fmt.Spec`，那就全归它（2026-12-29 自己定的，以前两个参数的写了宽度悄悄不理；用例 `run/format_own_width`）。
 - 格式在编译期拆成 `fmt.Spec`：`[[填充]对齐][+][0][宽度][.精度][x X b o c]`（自己定的，同 Rust / Python 的写法）：`{n:>8}`、`{n:08}`、`{n:x}`、`{avg:.2}`、`{s:.3}`（字符串最多写几个字节，不把一个字切成两半）。
   填充是任意一个字（2026-12-28 自己定的，原来只许 ASCII）：`{"":─<{w}}` 画一条横线、`{"":█<{n}}` 是一根条；占两列的字填到放不下为止，剩的一列空着。
   文字的宽度照终端里占的列数算（汉字、全角的两列，叠在前一个字上的不占；`text.width`）：中文的表格照样对得齐（2026-12-27 自己定的；Rust、Python 按码点数，中文列是歪的；用例 `run/format_width`）。

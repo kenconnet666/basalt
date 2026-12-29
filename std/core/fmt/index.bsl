@@ -347,6 +347,28 @@ fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bo
     return fill(w, fill_char, gap - before);
 }
 
+// 自己写了 format、不收 spec 的值给了宽度（{sheet.get(c):<14}）：先写一遍只数占几列，再按对齐补空（默认靠左，同文字）。
+// format 因此会跑两遍，不用给它分配
+pub fn write_padded(w: io.Writer, v: $T, spec: Spec) !void {
+    var taken = Taken{};
+    try v.format(&taken as io.Writer);
+    const gap = spec.width as usize -| taken.columns;
+    const fill_char: u32 = if (spec.fill == 0) ' ' else spec.fill;
+    const before: usize = if (spec.align == '>') gap else if (spec.align == '^') gap / 2 else 0;
+    try fill(w, fill_char, before);
+    try v.format(w);
+    return fill(w, fill_char, gap - before);
+}
+
+// 只数写进来的一共占几列
+const Taken = struct {
+    columns: usize = 0,
+
+    pub fn write(self: *Taken, s: []const u8) !void {
+        self.columns += columns(s);
+    }
+};
+
 // 在终端里占几列：汉字、全角的两列，叠在前一个字上的不占（照字节数补，中文的表格就对不齐）。全是 ASCII 的不查表
 fn columns(s: []const u8) usize {
     for c in s { if (c >= 0x80) return text.width(s); }
