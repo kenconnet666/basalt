@@ -573,6 +573,9 @@ pub fn length(a: #Vector($N, $T)) T {
     return #sqrt(#reduce_add(a * a));
 }
 
+/// 两点离多远
+pub fn distance(a: #Vector($N, $T), b: #Vector(N, T)) T { return length(a - b); }
+
 /// 单位长度的同方向向量；零向量原样给回
 pub fn normalize(a: #Vector($N, $T)) #Vector(N, T) {
     const n = length(a);

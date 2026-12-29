@@ -853,10 +853,16 @@ pub const builtins = [_]Doc{
         .text = "`#is_constant(x)` —— 优化以后 `x` 是不是常量（是就走快路径；两条路结果要一样） —— `llvm.is.constant`"
     },
     .{
+        .name = "is_packed",
+        .line = 2164,
+        .column = 68,
+        .text = "`#bits(T)` 是整数 / 浮点 / 枚举 / `packed struct` 的位宽，`#is_signed(T)`、`#is_packed(T)`（是不是 `packed struct`：整个当整数读写，字段没有地址，2026-12-28）；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。"
+    },
+    .{
         .name = "is_signed",
         .line = 2164,
-        .column = 33,
-        .text = "`#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。"
+        .column = 52,
+        .text = "`#bits(T)` 是整数 / 浮点 / 枚举 / `packed struct` 的位宽，`#is_signed(T)`、`#is_packed(T)`（是不是 `packed struct`：整个当整数读写，字段没有地址，2026-12-28）；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。"
     },
     .{
         .name = "is_tagged",

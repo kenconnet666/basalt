@@ -1541,6 +1541,11 @@ pub fn int_repr(t: *Type) ?*Type {
     };
 }
 
+/// packed struct 底下的整数；别的类型是 null
+pub fn packed_int(t: *const Type) ?*Type {
+    return if (t.data is .struct_ s) s.backing else null;
+}
+
 // 向量 / 矩阵的分量类型，别的就是它自己
 pub fn scalar_of(t: *Type) *Type {
     return switch (t.data) {

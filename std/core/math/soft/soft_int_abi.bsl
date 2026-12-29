@@ -51,13 +51,21 @@ fn pow2(s: u32) f64 {
     return #bit_cast(f64, ((1023 + s) as u64) << 52);
 }
 
+// 64 位的这一步单独一个、不内联：优化器看得出高 64 位是 0，会并回“i128 转浮点”——正是在写的这几个，自己调自己
+//（i128 是合法类型的 s390x 上就是，2026-12-28）
+@inline(.never)
+fn u64_to(F: type, x: u64) F { return x as F; }
+
+@inline(.never)
+fn to_u64(a: f64) u64 { return a as u64; }
+
 fn u128_to(F: type, x: u128) F {
     const hi = #trunc(u64, x >> 64);
-    if (hi == 0) return #trunc(u64, x) as F;
+    if (hi == 0) return u64_to(F, #trunc(u64, x));
     const s = 64 - #clz(hi); // 1…64
     const lost = x << ((128 - s) as u7);
     const v = #trunc(u64, x >> (s as u7)) | (if (lost != 0) 1 as u64 else 0);
-    return (v as F) * (pow2(s) as F);
+    return u64_to(F, v) * (pow2(s) as F);
 }
 
 fn i128_to(F: type, x: i128) F {
@@ -69,7 +77,7 @@ fn i128_to(F: type, x: i128) F {
 // a 的整数部分（向 0 截断），超过 2^128 的饱和到最大，负数和 NaN 给 0
 fn to_u128(a: f64) u128 {
     if (!(a >= 1.0)) return 0;
-    if (a < 18446744073709551616.0) return (a as u64) as u128;
+    if (a < 18446744073709551616.0) return to_u64(a) as u128;
     const bits = #bit_cast(u64, a);
     const e = ((bits >> 52) & 0x7ff) as u32; // a = m * 2^(e - 1075)，m 是 53 位
     if (e >= 1075 + 76) return ~(0 as u128); // 不小于 2^128（含无穷）

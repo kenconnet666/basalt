@@ -52,6 +52,7 @@ pub const builtins = [_]Builtin{
     .{ .name = "offset_of", .run = on_offset_of, .args = 2 },
     .{ .name = "bits", .run = on_bits, .args = 1 },
     .{ .name = "is_signed", .run = on_is_signed, .args = 1 },
+    .{ .name = "is_packed", .run = on_is_packed, .args = 1 },
     .{ .name = "is_anon", .run = on_is_anon, .args = 1 },
     .{ .name = "is_tagged", .run = on_is_tagged, .args = 1 },
     .{ .name = "elem", .run = on_elem, .args = 1 },
@@ -873,12 +874,13 @@ pub fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
             return error_expr(b, s);
         },
         .struct_ => |si| {
-            if (si.backing != null) {
-                rep(
-                    b, "S002", s,
-                    $"#zero({tname(b, t)}): all zero bits isn't a valid value of this type (pointers, slices, unions and functions)"
-                );
-                return error_expr(b, s);
+            if (si.backing) |under| { // packed struct：底下那个整数是 0（枚举的字段得有值是 0 的成员）
+                for f in si.fields.items {
+                    const z = zero_value(b, f.ty, s);
+                    if (is_err(z.ty)) return z;
+                }
+                const w = b.tt().int_t(under.data.int.bits, false, false);
+                return mk(b, t, s, .{ .cast = .{ .kind = .reinterpret, .value = mk(b, w, s, .{ .int = 0 }) } });
             }
             const fs = mem.alloc(b.al(), *hir.Expr, si.fields.items.len);
             for f, i in si.fields.items, [0..) {

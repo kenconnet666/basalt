@@ -2161,7 +2161,7 @@ static void geo_print_fields(geo_Point p) {
   `#has_decl(T, 名字)`（2026-12-20，ORM 要按实体写没写 `relations` 分开处理）：类型里有没有这个常量 / 类型声明（`pub const 名字 = …`），不是具名类型就是 `false`；写成 `if (!#has_decl(T, "x")) return …;` 的形式时后面的代码按它剪枝（同 `#type_kind`）。
   类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
   `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`、`.decimal`、`.fixed`、`.vector`、`.matrix`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 向量 / 矩阵 / 可选的元素、错误联合的值的类型，
-  `#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。
+  `#bits(T)` 是整数 / 浮点 / 枚举 / `packed struct` 的位宽，`#is_signed(T)`、`#is_packed(T)`（是不是 `packed struct`：整个当整数读写，字段没有地址，2026-12-28）；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。
   `#is_anon(T)`（2026-12-21，自己定的：ORM 解码查询的结果行时，select 里套着的对象 `.stats = .{ … }` 是没写类型的结构体、按列拆开读，具名的结构体是 JSON 列）：`T` 是编译器造的结构体（没写类型的结构体字面量、元组）时是 `true`。
   `#is_tagged(T)`（2026-12-22，自己定的）：`T` 是带标签的联合（能用 `#tag_name`）时是 `true`，C 头文件里来的联合、别的类型是 `false`。
   反过来按位宽造整数类型写 `#Int(.unsigned, n)` / `#Int(.signed, n)`（自己定的，同 Zig 的 `@Int`；泛型里要两倍宽的中间值时 `#Int(.unsigned, 2 * #bits(T))`，十进制的实现要它）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。

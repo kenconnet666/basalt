@@ -417,8 +417,10 @@ pub fn on_bits(site: *const Site) *hir.Expr {
         bits = t.data.fixed.int.data.int.bits;
     } else if (t.data == .bool_) {
         bits = 1;
+    } else if (types.packed_int(t)) |it| {
+        bits = it.data.int.bits;
     } else {
-        rep(b, "S002", s, $"#bits takes an integer, float, bool or enum, found {tname(b, t)}");
+        rep(b, "S002", s, $"#bits takes an integer, float, bool, enum or packed struct, found {tname(b, t)}");
         return error_expr(b, s);
     }
     return mk(b, tt.untyped_int_t, s, .{ .int = bits });
@@ -438,6 +440,12 @@ pub fn on_is_tagged(site: *const Site) *hir.Expr {
     const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
     const yes = t.data == .union_ and t.data.union_.tag != null;
     return mk(site.b, site.b.tt().bool_t, site.n.span, .{ .bool_ = yes });
+}
+
+// #is_packed(T)：packed struct（整个是一个整数，字段没有地址）；别的类型都是 false
+pub fn on_is_packed(site: *const Site) *hir.Expr {
+    const t = type_arg(site) ?? return error_expr(site.b, site.n.span);
+    return mk(site.b, site.b.tt().bool_t, site.n.span, .{ .bool_ = types.packed_int(t) != null });
 }
 
 pub fn on_is_signed(site: *const Site) *hir.Expr {

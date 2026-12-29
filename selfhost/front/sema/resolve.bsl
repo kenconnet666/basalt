@@ -1964,6 +1964,7 @@ fn const_int(x: Ctx, n: *ast.Node, depth: u32) ?i128 {
             if (types.int_repr(t)) |it| return it.data.int.bits as i128;
             if (t.is_float()) return t.data.float.bits() as i128;
             if (t.is_decimal()) return t.data.decimal.bits() as i128;
+            if (types.packed_int(t)) |it| return it.data.int.bits as i128;
             return if (t.data == .bool_) 1 else null;
         },
         else => return null,
