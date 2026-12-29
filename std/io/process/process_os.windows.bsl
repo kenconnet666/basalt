@@ -549,7 +549,6 @@ extern fn AssignProcessToJobObject(job: ?*anyopaque, process: ?*anyopaque) i32;
 extern fn ResumeThread(thread: ?*anyopaque) u32;
 extern fn TerminateJobObject(job: ?*anyopaque, code: u32) i32;
 extern fn WaitForSingleObject(h: ?*anyopaque, ms: u32) u32;
-extern fn GetExitCodeProcess(h: ?*anyopaque, code: *u32) i32;
 extern fn GetStdHandle(which: u32) ?*anyopaque;
 extern fn GetCurrentProcess() ?*anyopaque;
 extern fn TerminateProcess(h: ?*anyopaque, code: u32) i32;

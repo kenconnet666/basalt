@@ -9,12 +9,12 @@ fn helper(x: u32, unused: u32, _ctx: u32) u32 { // #error(S103): 'unused' is nev
     _ = x; // #error(S104): never reached
 }
 
-fn caller() void {
+pub fn caller() void {
     helper(1, 2, 3); // #error(S101): the return value
 }
 
 // 编译期就知道不走的那支（别的平台）不查，但里面用到的参数算用过
-fn per_os(on_windows: u32, elsewhere: u32) u32 {
+pub fn per_os(on_windows: u32, elsewhere: u32) u32 {
     if (builtin.os == .windows) {
         return on_windows;
     } else {
@@ -23,16 +23,16 @@ fn per_os(on_windows: u32, elsewhere: u32) u32 {
 }
 
 // 表达式形式的 if 一样：只查走得到的那支（另一支的类型、引用的符号都不管），里面用到的参数算用过
-fn per_os_expr(on_windows: u32, elsewhere: i64) u64 {
+pub fn per_os_expr(on_windows: u32, elsewhere: i64) u64 {
     return if (builtin.os == .windows) on_windows as u64 else elsewhere as u64;
 }
 
 // 左边编译期就定了结果的 and / or（两个平台上都是 false and …）：右边不查，里面用到的参数算用过
-fn never_both(n: u32) bool {
+pub fn never_both(n: u32) bool {
     return (builtin.os == .windows and builtin.os == .linux) and n > 3;
 }
 
-fn loops() u32 {
+pub fn loops() u32 {
     var i: u32 = 0;
     while (true) {
         i += 1;
@@ -41,12 +41,12 @@ fn loops() u32 {
     return i;
 }
 
-fn forever() u32 {
+pub fn forever() u32 {
     while (true) {}
 }
 
 // 只经 ?? break 出循环：后面的 return 走得到（不报 S104）
-fn first_none(xs: []const ?u32) u32 {
+pub fn first_none(xs: []const ?u32) u32 {
     var i: usize = 0;
     var sum: u32 = 0;
     while (true) : (i += 1) {
@@ -60,7 +60,7 @@ fn first_none(xs: []const ?u32) u32 {
 
 // ?? break 套在别的表达式里（i + (… ?? break)、调用的实参）：也是出口，后面的 return 走得到（以前当成死循环：
 // 报 S104，后面的代码也不生成，跑起来停不下来）
-fn after_nested_break(xs: []const ?u32) u32 {
+pub fn after_nested_break(xs: []const ?u32) u32 {
     var i: usize = 0;
     var sum: u32 = 0;
     while (true) {
@@ -91,7 +91,7 @@ fn keep(b: Buffer) u32 {
     return b.len;
 }
 
-fn buffers() Buffer {
+pub fn buffers() Buffer {
     var leaked = Buffer.init(); // #error(S106): 'leaked' has a 'deinit' but is never released
     leaked.push();
     var freed = Buffer.init();
@@ -107,17 +107,17 @@ fn buffers() Buffer {
 }
 
 // 命名约定（syntax.md 第 1.1 节，S107）
-const bad_type = struct { x: u32 }; // #error(S107): type 'bad_type' should be PascalCase: 'BadType'
-const HTTPServer = struct { // #error(S107): type 'HTTPServer' should be PascalCase: 'HttpServer'
+pub const bad_type = struct { x: u32 }; // #error(S107): type 'bad_type' should be PascalCase: 'BadType'
+pub const HTTPServer = struct { // #error(S107): type 'HTTPServer' should be PascalCase: 'HttpServer'
     maxDepth: u32, // #error(S107): field 'maxDepth' should be snake_case: 'max_depth'
 };
-const Mode = enum { fastMode, slow }; // #error(S107): enum member 'fastMode' should be snake_case: 'fast_mode'
+pub const Mode = enum { fastMode, slow }; // #error(S107): enum member 'fastMode' should be snake_case: 'fast_mode'
 
-fn parseJson( // #error(S107): function 'parseJson' should be snake_case: 'parse_json'
+pub fn parseJson( // #error(S107): function 'parseJson' should be snake_case: 'parse_json'
     inputText: u32, // #error(S107): parameter 'inputText' should be snake_case: 'input_text'
 ) u32 {
     const totalCount: u32 = inputText; // #error(S107): variable 'totalCount' should be snake_case: 'total_count'
     return totalCount;
 }
 
-extern fn GetTickCount() u32; // C 的名字照原样
+pub extern fn GetTickCount() u32; // C 的名字照原样

@@ -78,7 +78,8 @@ fn about_copy(b: *Body, l: *hir.Local, e: *hir.Expr) []const u8 {
 // 两段写得一模一样、只取值不做事（没有调用）、里头有名字
 fn same_code(b: *Body, x: *ast.Node, y: *ast.Node) bool {
     if (#tag_name(x.data) != #tag_name(y.data)) return false; // 语法报过错、照猜的接着查的：位置一样，不是一样的东西
-    if (b.x.c.span_text(b.at(x.span)) != b.x.c.span_text(b.at(y.span))) return false;
+    const text = b.x.c.span_text(b.at(x.span));
+    if (text.len == 0 or text != b.x.c.span_text(b.at(y.span))) return false; // 查询翻出来的节点没有自己的位置
     var named = false;
     var acts = false;
     ast.visit(b.al(), x, |n| => {

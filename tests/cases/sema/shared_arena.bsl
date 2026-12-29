@@ -25,7 +25,7 @@ fn save(s: *Store, pool: *tasks.Pool, names: []const []const u8, out: [][]const 
     for x, i in names, [0..) { out[i] = mem.dupe(s.a, u8, x); } // 自己这个线程用：没事
 }
 
-fn fill(pool: *tasks.Pool, names: []const []const u8, out: [][]const u8) void {
+pub fn fill(pool: *tasks.Pool, names: []const []const u8, out: [][]const u8) void {
     var arena = mem.Arena.init(heap.gpa());
     defer arena.deinit();
     var s = Store{ .a = arena.allocator() };
@@ -34,7 +34,7 @@ fn fill(pool: *tasks.Pool, names: []const []const u8, out: [][]const u8) void {
 
 const Own = struct { a: mem.Allocator };
 
-fn fine(s: *Own, pool: *tasks.Pool, names: []const []const u8, out: [][]const u8) void { // 里面放的是通用的分配器
+pub fn fine(s: *Own, pool: *tasks.Pool, names: []const []const u8, out: [][]const u8) void { // 里面放的是通用的分配器
     s.* = Own{ .a = heap.gpa() };
     tasks.parallel_for(pool, names.len, .{}, |range| => {
         for i in [range.start..range.end) { out[i] = mem.dupe(s.a, u8, names[i]); }

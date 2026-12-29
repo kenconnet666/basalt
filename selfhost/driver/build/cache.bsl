@@ -131,13 +131,21 @@ fn object_ok(path: []const u8) bool {
     const fs = io.blocking();
     const f = fs.open(path, .{ .read = true }) catch return false;
     var head: [16]u8 = undefined;
-    const n = f.read(fs, &head) catch 0;
+    const n = f.read(fs, &head) catch { f.close(fs); return false; }; // 读不了不等于是坏的：不删
     f.close(fs);
     for b in head[0..n] {
         if (b != 0) return true;
     }
     fs.delete(path) catch {};
     return false;
+}
+
+/// 放进缓存。名字由内容定，已经有好的一份就用它、不换：几个进程同时编出同一份时，换掉的那一刻别的进程正好在链接，
+/// 会说找不到这个文件（2026-12-29 发版预检碰到；--emit-llvm 的构建不查缓存，每次都来换）
+pub fn keep_in_cache(al: mem.Allocator, path: []const u8, bytes: []const u8) bool {
+    if (object_ok(path)) return true;
+    io.write_atomic(io.blocking(), al, path, bytes) catch return io.exists(io.blocking(), path); // 换不上，可是已经有了：别的构建刚放好
+    return true;
 }
 
 // 正在编的目标文件（这个进程里）：几个构建同时要同一份时一个编、别的等它编完用它的。用例语料几十个一起编，标准库的模块都一样，

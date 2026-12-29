@@ -469,17 +469,17 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     errsets.check_error_switches_from(w, switches);
     if (w.opts.index) |ix| ix.settle_tentative();
     w.settle_diags();
-    // 旧的和新的合起来；没用到的 import 按新的语法树重新算
+    // 旧的和新的合起来；没用到的 import、私有声明按新的语法树重新算
     var kept: usize = 0;
     for d in before.items {
-        if (d.code == "S102" and d.span.unit == c.unit) continue;
+        if ((d.code == "S102" or d.code == "S126") and d.span.unit == c.unit) continue;
         before.items[kept] = d;
         kept += 1;
     }
     before.items = before.items[0..kept];
     before.append_slice(w.a, w.diags.items);
     w.diags = before;
-    if (!c.external()) lints.warn_imports(c);
+    if (!c.external()) { lints.warn_imports(c); lints.warn_private(c); }
     w.last = null;
     w.errors = 0;
     for d in w.diags.items {

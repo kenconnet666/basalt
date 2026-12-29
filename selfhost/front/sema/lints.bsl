@@ -1,9 +1,9 @@
 //*
-写法上的警告：模块查完以后的——没用到的 import（S102）、文档注释的标签（S108）、删掉的写法（S115），
+写法上的警告：模块查完以后的——没用到的 import（S102）、没人用的私有声明（S126）、文档注释的标签（S108）、删掉的写法（S115），
 只看写法、不等类型。检查声明的使用时另报 @deprecated（S105）。
 *//
 
-import std.core.collections.{List, HashMap, Set};
+import std.core.collections.{List, HashMap, RawList, Set};
 import std.core.text.{LineIndex};
 import std.core.fmt;
 import basalt.syntax.ast;
@@ -14,6 +14,7 @@ pub fn finish_module(c: *Checker) void {
     // 打印 hi 的小程序里 std 的几十个模块每次白算几毫秒）；删掉的写法报的是错误（S115），照查
     if (!c.external()) {
         warn_imports(c);
+        warn_private(c);
         warn_docs(c);
     }
     removed_forms(c);
@@ -86,6 +87,66 @@ pub fn warn_imports(c: *Checker) void {
 
 // 删掉没用到的 import 的改法：一条 import 里只有它、或者都没用到时删整条；后面还有用到的名字时删这个名字到下一个名字的开头；
 // 结尾一串都没用到时由这串的第一个删一整段（从前面最后一个用到的名字的结尾起），各个改法才不重叠
+// 一个名字：头一个提到它的声明、是不是不止一个声明提到
+const Mention = struct { first: *ast.Node, more: bool = false };
+
+// 没写 pub 的函数、常量、变量只有这个文件看得见：一处都没用到就是没用的（S126）。照写法数名字（模板、没调过的函数没查过体），
+// 自己的体里提到自己（递归）不算；汇编里按名字调的（写在字符串里）算用了；导出的、放进指定段的是给别处找的。有错时不报（同上）
+pub fn warn_private(c: *Checker) void {
+    for d in c.w.diags.items {
+        if (d.severity == .error_ and d.span.unit == c.unit) return;
+    }
+    var by: HashMap([]const u8, Mention) = .{};
+    var texts: RawList([]const u8) = .{};
+    for d in c.src().module.decls {
+        if (d.data == .import_decl) continue;
+        const mention = |name: []const u8| => {
+            const x = by.get_or_put(c.al(), name, .{ .first = d });
+            if (x.first != d) x.more = true;
+        };
+        const attrs = |xs: []const ast.Attr| => {
+            for x in xs { mention(x.name[0 .. x.name.index_of_byte('.') ?? x.name.len]); }
+        };
+        ast.visit(c.al(), d, |n| => {
+            switch (n.data) {
+                .ident, .enum_lit => |x| mention(x), // .{ .x } 是 .x = x 的简写
+                .string_lit => |x| texts.push(c.al(), x),
+                .fn_decl => |f| attrs(f.attrs),
+                .var_decl => |v| attrs(v.attrs),
+                .container_type => |t| { for f in t.fields { attrs(f.attrs); } },
+                else => {},
+            }
+        });
+    }
+    for d in c.src().module.decls {
+        const .{ name, at, kept } = switch (d.data) {
+            .fn_decl => |f| .{ f.name, f.name_span, f.is_pub or f.is_export or found_elsewhere(f.attrs) },
+            .var_decl => |v| .{ v.name, v.name_span, v.is_pub or v.pattern != null or found_elsewhere(v.attrs) },
+            else => continue,
+        };
+        if (kept or name.len == 0 or name[0] == '_' or name == "main" or is_operator_name(name)) continue; // 运算符按符号用
+        if (by.get(name)) |x| if (x.more or x.first != d) continue;
+        var spoken = false;
+        for t in texts.items { spoken = spoken or t.contains(name); }
+        if (spoken) continue;
+        c.warn(
+            "S126", c.at(at),
+            fmt.alloc_print(
+                c.al(),
+                $"nothing uses '{name}', and only this file can see it: delete it, or write 'pub' if other files should"
+            )
+        );
+    }
+}
+
+// 别处按名字、按段找得到的：导出、中断、着色器的入口、放进指定的段
+fn found_elsewhere(attrs: []const ast.Attr) bool {
+    for a in attrs {
+        if (a.name in .{ "export", "interrupt", "section", "kernel", "vertex", "fragment" }) return true;
+    }
+    return false;
+}
+
 fn remove_import(c: *Checker, node: *ast.Node, item: Span, unused: usize) void {
     const imp = node.data.import_decl;
     if (imp.items.len <= 1 or unused == imp.items.len) {

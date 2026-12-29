@@ -11,8 +11,6 @@
 import std.io;
 import std.core.co;
 
-var log_buf: [256]u8 = undefined;
-
 fn script(name: []const u8, n: u32) !u32 {
     var i: u32 = 0;
     while (i < n) : (i += 1) {

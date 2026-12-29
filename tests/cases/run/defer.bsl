@@ -9,8 +9,6 @@
 // #output: comptime: 111
 import std.io;
 
-var log_count: u32 = 0;
-
 fn block_order() void {
     defer io.println(" a");
     defer io.print(" b");

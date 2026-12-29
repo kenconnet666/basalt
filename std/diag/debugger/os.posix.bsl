@@ -30,7 +30,6 @@ extern fn setpgid(pid: i32, pgid: i32) i32;
 extern fn ptrace(req: i32, ...) i64;
 extern fn personality(p: u64) i32;
 extern fn close(fd: i32) i32;
-extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 
 const pt_traceme: i32 = 0;
 const pt_peek: i32 = 1;

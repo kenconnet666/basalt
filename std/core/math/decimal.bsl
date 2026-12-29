@@ -23,10 +23,6 @@ pub const max_scale: u32 = 127;
 
 // ---------------------------------------------------------------- 拆开、拼起来
 
-fn coef_bits(U: type) u32 {
-    return #bits(U) - 8;
-}
-
 // 系数最大是多少
 pub fn max_coef(U: type) U {
     return ((1 as U) << (#bits(U) - 8)) - 1;

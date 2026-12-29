@@ -561,10 +561,6 @@ const Demo = struct {
     more: []const i32,
 };
 
-fn words_of(comptime text: []const u8) []const []const u8 {
-    return comptime text.split_all(" ");
-}
-
 test "命令行：选项的几种写法、按位置的、剩下的" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();

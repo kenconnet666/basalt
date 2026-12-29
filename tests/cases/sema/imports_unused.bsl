@@ -10,6 +10,6 @@ pub fn main() void {
 }
 
 @Mark
-fn unused_generic(x: $T) T {
+pub fn unused_generic(x: $T) T {
     return x;
 }

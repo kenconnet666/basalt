@@ -11,4 +11,4 @@ pub fn add(a: u32, b: u32) u32 {
     return a + b;
 }
 
-fn hidden() void {}
+@allow(.unused) fn hidden() void {} // 没写 pub：反射看不见

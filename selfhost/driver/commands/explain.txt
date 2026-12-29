@@ -405,6 +405,11 @@ To count down, write 'while (i > 0) { i -= 1; … }' or 'for i in seq.range_down
 (x != x asks if x is NaN), and so is a comparison in generic code, where another type may make it mean something.
 Silence it with @allow(.style).
 
+@@ S126
+Warning: a function, constant or variable without 'pub' that nothing in its file uses. Other files can't see it, so it's
+dead: delete it, or write 'pub' if it's meant for others. Exported functions, interrupt handlers, shader entry points and
+things in a section of their own don't count. Name it '_name' or write @allow(.unused) to keep it.
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

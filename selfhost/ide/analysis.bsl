@@ -524,8 +524,18 @@ pub fn diagnostic(an: *const Analysis, a: mem.Allocator, d: *const Diag, enc: En
         .code = if (d.code.len == 0) null else .{ .string = d.code },
         .source = "basalt",
         .message = .{ .string = d.message },
+        .tags = tags_of(d.code),
         .related_information = if (related.items.len == 0) null else related.to_owned_slice(),
     };
+}
+
+const faded = [_]protocol.DiagnosticTag{ .unnecessary };
+const struck = [_]protocol.DiagnosticTag{ .deprecated };
+
+// 编辑器照它画：没用的灰掉、废弃的划一道
+fn tags_of(code: []const u8) ?[]const protocol.DiagnosticTag {
+    if (code in .{ "S102", "S103", "S104", "S126" }) return faded[0..];
+    return if (code == "S105") struck[0..] else null;
 }
 
 fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {

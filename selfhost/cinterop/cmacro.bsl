@@ -75,8 +75,6 @@ pub fn read(@arena a: mem.Allocator, text: []const u8, at: usize, name: []const 
     return .{ .name, .params = params.items, .body = b, .statement };
 }
 
-const max_params = 8;
-
 // 哪几个参数换成 int：一位一个。少的在前；参数多的只试没有、一个、全部
 fn masks(@arena a: mem.Allocator, n: usize) []const u32 {
     var out = List(u32).init(a);
