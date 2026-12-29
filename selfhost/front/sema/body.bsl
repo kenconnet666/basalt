@@ -2234,7 +2234,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                 b, "S112", v.name_span,
                 $"'{v.name}' is a copy of a {tname(b, ty)} that still belongs to {from}: don't release it here (it would be released twice); look at it through a pointer ('&…'), or clone it to own a copy"
             );
-        } else {
+        } else if (!from_param(init)) { // const x = r ?? return;（r 是形参）：换个名字看，归谁由形参说了算
             b.owned.push(b.al(), l); // S106 要看它释放了没有
             if (init) |e| regions.note_init(b, l, e);
         }
@@ -2852,6 +2852,35 @@ fn copied_from(e0: ?*hir.Expr) ?[]const u8 {
             else => return null,
         }
     }
+    return null;
+}
+
+// 值是形参（或者从可空的形参里取出来的）
+fn from_param(e0: ?*hir.Expr) bool {
+    var e = e0 ?? return false;
+    var pre: ?*hir.Block = null; // r ?? return 展开成的那几句：r 先存进一个隐藏变量
+    while (true) {
+        switch (e.data) {
+            .cast => |c| e = c.value,
+            .opt_value => |o| e = o.opt,
+            .if_expr => |x| e = x.then, // 有值就是左边的，没有值就走了（或者换成别的）
+            .stmt_expr => |x| {
+                pre = x.body;
+                e = x.value ?? return false;
+            },
+            .local => |l| {
+                if (l.is_param) return true;
+                e = kept_in(pre ?? return false, l) ?? return false;
+                pre = null;
+            },
+            else => return false,
+        }
+    }
+}
+
+// blk 里声明的 l 的初值
+fn kept_in(blk: *hir.Block, l: *hir.Local) ?*hir.Expr {
+    for s in blk.stmts.items { if (s.data is .var_ v and v.local == l) return v.init; }
     return null;
 }
 
@@ -3987,9 +4016,7 @@ pub fn trial_body(c: *Checker, func: *const hir.Function, decl: *ast.FnDecl, tes
     f.params = mem.alloc(c.al(), *hir.Local, func.params.len);
     for *to, p in f.params, func.params {
         to.* = mem.create(c.al(), hir.Local);
-        to.*.* = .{
-            .name = p.name, .ty = p.ty, .span = p.span, .is_param = true, .param_index = p.param_index, .align = p.align
-        };
+        to.*.* = p.as_param();
     }
     const at = if (test_block) |t| c.at((if (t.table) |tb| tb.span else t.body.!.span)) else c.at(decl.body.!.span);
     const switches = w.error_switches.items.len;

@@ -176,6 +176,7 @@ pub fn on_gpu_module(site: *const Site) *hir.Expr {
     }
     const path = io.path.sibling(b.al(), b.x.c.src().path, pe.data.str); // 相对源文件；绝对路径照用
     if (!io.exists(io.blocking(), path)) {
+        b.x.c.w.embedded.push(b.x.c.w.a, .{ .path, .gpu = gpu_target, .failed = true });
         rep(b, "S004", args[0].span, $"cannot read '{path}'");
         return error_expr(b, s);
     }
@@ -184,11 +185,12 @@ pub fn on_gpu_module(site: *const Site) *hir.Expr {
     const spv = hook.f(hook.ctx, path, gpu_target, b.x.c.w.a);
     if (spv == null) {
         const w = b.x.c.w;
+        w.embedded.push(w.a, .{ .path, .gpu = gpu_target, .failed = true });
         if (!w.gpu_failed)
             rep(b, "S004", args[0].span, $"the GPU module '{pe.data.str}' doesn't build (its errors are above)");
         w.gpu_failed = true;
         return error_expr(b, s);
     }
-    b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, spv }); // 计算核改了，宿主跟着重新生成（同 #embed_file）
+    b.x.c.w.embedded.push(b.x.c.w.a, .{ .path, .data = spv, .gpu = gpu_target }); // 计算核改了，宿主跟着重新生成（同 #embed_file）
     return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = spv });
 }

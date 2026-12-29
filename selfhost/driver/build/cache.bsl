@@ -206,8 +206,8 @@ pub fn program_fingerprint(
         h.update("\x00");
     }
     for x in w.embedded.items { // 内嵌的二进制数据可以包含零字节，按长度区分相邻输入。
-        h.update(fmt.alloc_print(al, $"{x.len}:"));
-        h.update(x);
+        h.update(fmt.alloc_print(al, $"{x.path.len}:{x.path}{x.data.len}:"));
+        h.update(x.data);
     }
     var blk = io.blocking();
     for pk in p.packages.items {

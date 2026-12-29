@@ -452,16 +452,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         f.has_errors = false;
         f.pruned = false;
         w.reached.remove(f);
-        for p in f.params {
-            p.* = .{
-                .name = p.name,
-                .ty = p.ty,
-                .span = p.span,
-                .is_param = true,
-                .param_index = p.param_index,
-                .align = p.align
-            };
-        }
+        for p in f.params { p.* = p.as_param(); }
         if (f.test_decl) |t| f.decl.body = t.body;
         const mark = w.mark();
         w.guessing = f.guessed; // 占位实例：同头一次查它时，算不出的类型实参拿“不知道”顶上

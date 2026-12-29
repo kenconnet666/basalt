@@ -139,46 +139,85 @@ fn import_name(al: mem.Allocator, u: *const load.Unit) []const u8 {
 // 下面一项一行——pub import 转出的、函数的签名、类型（字段 / 成员 / 变体和 pub 的方法、常量缩进在下面）、常量和全局变量，
 // 有文档的接上第一句。比 basalt doc 的 Markdown 紧：一屏看得完一个模块
 pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
-    const text = u.text;
-    const lines = LineIndex.init(al, text);
+    const lines = LineIndex.init(al, u.text);
     var out: RawList(u8) = .{};
     const m = one_line(al, doc.module_doc(al, &lines));
     const way = import_name(al, u);
     const how = if (way.len == 0) "" else fmt.alloc_print(al, $" — import {way}");
     out.append_slice(al, fmt.alloc_print(al, $"module {u.prefix}{how} ({u.path}){dash(al, m)}\n"));
+    for d in u.module.decls { decl_outline(al, &out, u, &lines, d); }
+    return out.to_owned_slice(al);
+}
+
+/// 只要模块里叫 name 的那一项（pub import 转出来的跟到声明它的模块里）：第一行是它在哪，下面同 module_outline；没有的是 null
+pub fn named_outline(al: mem.Allocator, p: *const load.Program, unit: u32, name: []const u8) ?[]const u8 {
+    const u = &p.units.items[unit];
     for d in u.module.decls {
-        switch (d.data) {
-            .import_decl => |im| {
-                if (im.is_pub)
-                    out.append_slice(al, fmt.alloc_print(al, $"{collapsed(al, text[d.span.begin..d.span.end])}\n"));
-            },
-            .fn_decl => |fd| {
-                if (!fd.is_pub or fd.is_test) continue;
-                out.append_slice(
-                    al,
-                    fmt.alloc_print(
-                        al,
-                        $"{doc.fn_signature(al, text, fd, null)}{dash(al, one_line(al, doc.doc_before(al, &lines, d.span.begin)))}\n"
-                    )
-                );
-                // 类型函数：它 return 的那个结构体的字段和 pub 的方法
-                if (fd.body) |body| { if (returned_type(al, body)) |made| type_members(al, &out, text, &lines, made); }
-            },
-            .var_decl => |v| {
-                if (!v.is_pub or v.is_test or v.name.len == 0) continue;
-                out.append_slice(
-                    al,
-                    fmt.alloc_print(
-                        al,
-                        $"{var_head(al, text, v)} ({kind_of(v)}){dash(al, one_line(al, doc.doc_before(al, &lines, d.span.begin)))}\n"
-                    )
-                );
-                if (v.value) |value| type_members(al, &out, text, &lines, value);
-            },
-            else => {},
+        const own = switch (d.data) {
+            .fn_decl => |f| f.is_pub and !f.is_test and f.name == name,
+            .var_decl => |v| v.is_pub and !v.is_test and v.name == name,
+            else => false,
+        };
+        if (!own) continue;
+        const lines = LineIndex.init(al, u.text);
+        var out: RawList(u8) = .{};
+        out.append_slice(al, fmt.alloc_print(al, $"{u.path}:{lines.line_of(d.span.begin)}\n"));
+        decl_outline(al, &out, u, &lines, d);
+        return out.to_owned_slice(al);
+    }
+    for e in u.imports.items {
+        if (!e.decl.is_pub or e.target.unit == load.no_unit) continue;
+        const im = e.decl;
+        if (im.glob) {
+            if (named_outline(al, p, e.target.unit, name)) |found| return found;
+        } else if (im.items.len != 0) {
+            for it in im.items {
+                if ((if (it.alias.len != 0) it.alias else it.name) == name)
+                    return named_outline(al, p, e.target.unit, it.name);
+            }
+        } else if ((if (im.alias.len > 0) im.alias else if (im.path.len == 0) "" else im.path[^1]) == name) {
+            if (e.target.member.len != 0) return named_outline(al, p, e.target.unit, e.target.member);
+            return module_outline(al, &p.units.items[e.target.unit]);
         }
     }
-    return out.to_owned_slice(al);
+    return null;
+}
+
+// 一个声明在轮廓里的那几行；不是 pub 的什么也不写
+fn decl_outline(
+    al: mem.Allocator, out: *RawList(u8), u: *const load.Unit, lines: *const LineIndex, d: *const ast.Node
+) void {
+    const text = u.text;
+    switch (d.data) {
+        .import_decl => |im| {
+            if (im.is_pub)
+                out.append_slice(al, fmt.alloc_print(al, $"{collapsed(al, text[d.span.begin..d.span.end])}\n"));
+        },
+        .fn_decl => |fd| {
+            if (!fd.is_pub or fd.is_test) return;
+            out.append_slice(
+                al,
+                fmt.alloc_print(
+                    al,
+                    $"{doc.fn_signature(al, text, fd, null)}{dash(al, one_line(al, doc.doc_before(al, lines, d.span.begin)))}\n"
+                )
+            );
+            // 类型函数：它 return 的那个结构体的字段和 pub 的方法
+            if (fd.body) |body| { if (returned_type(al, body)) |made| type_members(al, out, text, lines, made); }
+        },
+        .var_decl => |v| {
+            if (!v.is_pub or v.is_test or v.name.len == 0) return;
+            out.append_slice(
+                al,
+                fmt.alloc_print(
+                    al,
+                    $"{var_head(al, text, v)} ({kind_of(v)}){dash(al, one_line(al, doc.doc_before(al, lines, d.span.begin)))}\n"
+                )
+            );
+            if (v.value) |value| type_members(al, out, text, lines, value);
+        },
+        else => {},
+    }
 }
 
 // 类型的字段、pub 的方法和常量（接口的方法都算）：缩进一层；不是类型的什么也不写

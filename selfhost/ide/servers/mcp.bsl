@@ -21,7 +21,7 @@ import std.core.json;
 import std.core.fmt;
 import std.core.time;
 import std.core.text.{LineIndex, Edits};
-import std.core.collections.{List, RawList, Set};
+import std.core.collections.{HashMap, List, RawList, Set};
 import std.mcp;
 import std.thread.sync;
 import basalt.front.checker.{Said, Span};
@@ -545,75 +545,63 @@ pub const Tools = struct {
         o.deinit();
     }
 
-    // 一个模块对外的接口（同 gopls 的 go_package_api）：std 的模块名（std.io、std.core.collections.list）或者 .bsl 文件 / 文件夹的路径；
-    // 一项一行：pub import 转出的、函数的签名、类型和它的字段 / pub 的方法，带文档的第一句（selfhost/driver/commands/docgen.bsl 的 module_outline）
+    // 一个模块对外的接口（同 gopls 的 go_package_api）：import 时写的名字（std.io、当前目录的包依赖里的 ui.kit），或者 .bsl 文件 /
+    // 文件夹的路径；一项一行：pub import 转出的、函数的签名、类型和它的字段 / pub 的方法，带文档的第一句（docgen 的 module_outline）。
+    // 给 name 时只要那一个（转出来的跟到声明它的模块里）
     fn api(self: *Tools, a: mem.Allocator, args: ApiArgs, out: *Lines) void {
-        // std.core.random 这种名字没有对应的文件：它是 std/core/index.bsl 里 pub import 转出来的（文件在 math/ 里），
-        // import 认它，这里也认——读上一级的 index，找绑定成这个名字的那条 pub import 指向的模块
-        var via: []const u8 = "";
-        var path = self.module_path(a, args.module);
-        if (path == null and args.module.starts_with("std.")) {
-            if (args.module.last_index_of(".")) |dot| {
-                path = self.module_path(a, args.module[0..dot]);
-                via = args.module[dot + 1 ..];
-            }
-        }
-        if (path == null) {
-            out.fail($"error: can't find module '{args.module}' (give a std module name like std.io or std.core.collections.list, or the path of a .bsl file or a folder)");
-            return;
-        }
         var p = load.Program.init(a);
         defer p.deinit();
         p.fetcher = packages.fetcher();
-        if (!p.load(path) or p.units.items.len == 0) {
-            out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}") else ""}");
-            return;
-        }
-        var unit: u32 = 0;
-        if (via.len != 0) {
-            unit = load.no_unit;
-            for *e in p.units.items[0].imports.items {
-                const imp = e.decl;
-                const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
-                if (imp.is_pub and !imp.glob and imp.items.len == 0 and bound == via and e.target.member.len == 0)
-                    unit = e.target.unit;
-            }
-            if (unit == load.no_unit) {
-                out.fail($"error: can't find module '{args.module}': {self.shown(a, path)} has no 'pub import' named '{via}' (the 'api' of '{args.module[0 .. args.module.len - via.len - 1]}' lists what it offers)");
+        const .{ unit, member } = self.api_unit(a, &p, args.module, out) ?? return;
+        const want = args.name ?? member; // import std.io.fs.File：最后一段是模块里的一个声明
+        const text = if (want.len == 0) docgen.module_outline(a, &p.units.items[unit])
+            else docgen.named_outline(a, &p, unit, want) ?? {
+                out.fail($"error: '{args.module}' has no pub name '{want}' (without a name, 'api' lists what it offers)");
                 return;
-            }
-            out.add($"{args.module} is {p.units.items[unit].prefix} (a 'pub import' in {self.shown(a, path)}); write 'import {args.module};'");
-        }
-        var rest = docgen.module_outline(a, &p.units.items[unit]).trim_end();
-        while (rest.len > 0) {
-            const cut_at = rest.index_of_byte('\n') ?? rest.len;
-            out.add($"{rest[0..cut_at]}");
-            rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
-        }
+            };
+        for line in text.trim_end().split("\n") { out.add($"{line}"); }
     }
 
-    // 模块名 / 路径 → 文件：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 在 std 的根下找 a/b.bsl，没有再找 a/b/index.bsl
-    fn module_path(self: *const Tools, a: mem.Allocator, m: []const u8) ?[]const u8 {
-        const blk = io.blocking();
+    // 要看的模块装进 p，给它的编号；找不到的报进 out
+    fn api_unit(
+        self: *Tools, a: mem.Allocator, p: *load.Program, module: []const u8, out: *Lines
+    ) ?.{ u32, []const u8 } {
+        if (self.module_file(a, module)) |path| {
+            if (p.load(path) and p.units.items.len != 0) return .{ 0, "" };
+            out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}") else ""}");
+            return null;
+        }
+        // 名字：照当前目录里写着 import 它的一个文件来找——依赖、std 转出来的（std.core.random）都照语言的规矩认
+        const path = fmt.alloc_print(a, $"{self.cwd}/__api__.bsl");
+        var typed: HashMap([]const u8, []u8) = .{};
+        defer typed.deinit(a);
+        typed.put(a, io.path.absolute(a, path).!, mem.dupe(a, u8, fmt.alloc_print(a, $"import {module};\n")));
+        p.overlay = &typed;
+        p.entry_only = true;
+        const ok = p.load(path) and p.units.items.len != 0 and p.units.items[0].imports.items.len != 0;
+        p.overlay = null;
+        if (ok) {
+            const e = p.units.items[0].imports.items[0];
+            if (e.target.unit != load.no_unit) return .{ e.target.unit, e.target.member };
+        }
+        out.fail($"error: can't find module '{module}': give the name an import here would use (std.io, a dependency in {self.shown(a, self.cwd)}'s package.jsonc), or the path of a .bsl file or a folder with index.bsl");
+        return null;
+    }
+
+    // 直接对得上文件的：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 是 std 底下的 a/b.bsl、a/b/index.bsl
+    // （import 只认文件夹转出来的，这里单看一个文件也行：std.core.collections.list）。别的是 null
+    fn module_file(self: *const Tools, a: mem.Allocator, m: []const u8) ?[]const u8 {
         if (m.ends_with(".bsl")) return self.absolute(a, m);
+        var dir: []const u8 = self.absolute(a, m);
         if (m == "std" or m.starts_with("std.")) {
             const root = io.path.parent(load.std_dir(a)); // std.core 的上一级
             if (root.len == 0) return null;
-            const sub = mem.dupe(a, u8, m[#min(m.len, 4)..]); // std.io.fs → io/fs
-            for *ch in sub {
-                if (ch.* == '.') ch.* = '/';
-            }
-            const rel = fmt.alloc_print(a, $"{root}/{sub}");
-            const file = fmt.alloc_print(a, $"{rel}.bsl");
-            if (blk.stat(file)) |_| return file else |_| {}
-            const index = fmt.alloc_print(a, $"{rel}/index.bsl");
-            if (blk.stat(index)) |_| return index else |_| {}
-            return null;
+            dir = fmt.alloc_print(a, $"{root}/{m[#min(m.len, 4)..].replace(a, ".", "/")}"); // std.io.fs → io/fs
+            const file = fmt.alloc_print(a, $"{dir}.bsl");
+            if (io.exists(io.blocking(), file)) return file;
         }
-        const dir = self.absolute(a, m);
         const index = fmt.alloc_print(a, $"{dir}/index.bsl");
-        if (blk.stat(index)) |_| return index else |_| {}
-        return null;
+        return if (io.exists(io.blocking(), index)) index else null;
     }
 
     // 第 line～end_line 行（从 1 数，最多 100 行）：每行原样，下面是这行上推出来的类型和每个名字的说法（同一个只一次）
@@ -1132,6 +1120,7 @@ const ContextArgs = struct {
 
 const ApiArgs = struct {
     module: []const u8,
+    name: ?[]const u8 = null,
 };
 
 // search 的一项：名字对上的程度（0 一样、1 开头、2 含着、3 按字的先后），同一档里近的先（0 同一个包、1 别的包、2 标准库），
@@ -1256,9 +1245,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"all":{"description":"Also list names from other packages and std (default: only this package)","type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
         } },
     .{ .name = "api",
-        .description = "The public API of a module: re-exports (pub import), function signatures, types with their fields and pub methods, constants, each with the first sentence of its doc comment. Takes a std module name (std.io, std.core.collections.list) or the path of a .bsl file or a package folder.",
+        .description = "The public API of a module: re-exports (pub import), function signatures, types with their fields and pub methods, constants, each with the first sentence of its doc comment. Takes the name an import would use (std.io, or a dependency of the package in the server's working directory) or the path of a .bsl file or a package folder; with 'name' only that declaration, followed through re-exports.",
         .input_schema = .{ .text =
-            \\{"properties":{"module":{"description":"A std module name like std.io or std.core.text.str, or a path to a .bsl file or a folder with index.bsl","type":"string"}},"required":["module"],"type":"object"}
+            \\{"properties":{"module":{"description":"A module name as in an import (std.io, std.core.text.str, a dependency like ui.kit), or a path to a .bsl file or a folder with index.bsl","type":"string"},"name":{"description":"Only this declaration (a type, function or constant the module offers)","type":"string"}},"required":["module"],"type":"object"}
         } },
     .{ .name = "check",
         .description = "Check a basalt file and what it imports: one line per diagnostic, file:line:col: error[CODE]: message (notes and machine fixes under it).",
@@ -1535,7 +1524,8 @@ const cli_usage =
     \\  basalt complete FILE:LINE:COL             what can be written at that position
     \\  basalt search FILE QUERY                  declarations whose name matches QUERY (FILE and what it imports)
     \\  basalt context FILE [--all]               names FILE uses from other modules of its package, and how they're visible
-    \\  basalt api MODULE                         the public API of a module (std.io, std.core.text.str, a .bsl file or a folder)
+    \\  basalt api MODULE [NAME]                  the public API of a module (std.io, a dependency like ui.kit, a .bsl file or a
+    \\                                            folder), or of one name in it
     \\
 ++ files_usage;
 
@@ -1637,7 +1627,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
             if (p.column != null) pos.insert(1, "");
         }
     }
-    if (pos.items.len != want) {
+    if (pos.items.len != want and !(cmd == "api" and pos.items.len == 2)) {
         io.eprint(cli_usage);
         return 2;
     }
@@ -1648,7 +1638,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     } else if (cmd == "context") {
         tools.context(al, .{ .file = pos.items[0], .all }, &out);
     } else if (cmd == "api") {
-        tools.api(al, .{ .module = pos.items[0] }, &out);
+        tools.api(al, .{ .module = pos.items[0], .name = if (pos.items.len > 1) pos.items[1] else null }, &out);
     } else {
         const p = parse_place(pos.items[0]);
         if (p == null) {
@@ -2093,6 +2083,13 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
     var missing = Lines{ .a = al };
     tools.api(al, .{ .module = "std.nope" }, &missing);
     try #expect(missing.failed);
+    // 只看一个：转出来的跟到声明它的文件里；import 得到的名字（文件夹转出来的模块、模块里的一个声明）都认
+    var one = Lines{ .a = al, .unlimited = true };
+    tools.api(al, .{ .module = "std.core.collections", .name = "List" }, &one);
+    try #expect(one.text().contains("/std/core/collections/list.bsl:") and one.text().contains("pub fn push("));
+    var random = Lines{ .a = al, .unlimited = true };
+    tools.api(al, .{ .module = "std.core.random.Random" }, &random);
+    try #expect(!random.failed and random.text().contains("pub fn init(seed: u64) Random"));
 }
 
 // 新开一个会话、经协议跑一次 rename（不是 dry_run），给回写出去的所有消息

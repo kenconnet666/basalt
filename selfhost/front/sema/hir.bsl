@@ -240,6 +240,14 @@ pub const Local = struct {
     // 先记在 t 上，函数查完再定
     let_go: bool = false, // detach 过
     later: ?*const LaterWarning = null,
+
+    /// 形参刚造出来的样子（声明上写的都在）：重查函数体以前回到它，查体时记的不带过去
+    pub fn as_param(self: *const Local) Local {
+        return .{
+            .name = self.name, .ty = self.ty, .span = self.span, .is_param = true, .param_index = self.param_index,
+            .align = self.align, .arena = self.arena
+        };
+    }
 };
 
 pub const LaterWarning = struct { code: []const u8, at: ast.Span, text: []const u8 };

@@ -62,6 +62,7 @@ pub const Stamps = struct {
     read_at: i64 = 0,
     /// 调用方知道只有这几个文件可能变了（一直监视着的：热重载的会话）：follow 只看它们。null 是不知道、全查
     only: ?[]const []const u8 = null,
+    why: []const u8 = "", // follow 给了 false：因为什么（BASALT_LIVE=why 打出来）
 
     pub fn take(a: mem.Allocator, prog: *const Program, read_at: i64) Stamps {
         const units = mem.alloc(a, Stamp, prog.units.items.len);
@@ -82,7 +83,7 @@ pub const Stamps = struct {
 
     // 文字变了的模块一个个交给 edit（第几个模块、新的文字，从 tmp 分配）；它给 false 就停。给 false 是跟不上了
     pub fn follow(self: *Stamps, tmp: mem.Allocator, prog: *const Program, edit: Fn(u32, []const u8) bool) bool {
-        if (prog.packages.items[0].c_modules.items.len != 0) return false;
+        if (prog.packages.items[0].c_modules.items.len != 0) return self.lost("this package has C header modules", "");
         // 只看 only 里的：要它们都是模块的文件（里面有包的配置、嵌进来的文件这些别的，就照常全查）。
         // 查一个文件在 Windows 上要几十微秒，几百个模块加文件夹全查一遍是几十毫秒
         var hinted = self.only;
@@ -101,8 +102,9 @@ pub const Stamps = struct {
             for *d in self.places {
                 const now = Stamp.of(d.path);
                 if (now == d.stamp) continue;
-                const names = d.names ?? return false;
-                if ((names_in(tmp, d.path) ?? return false) != names) return false;
+                const names = d.names ?? return self.lost("changed: ", d.path);
+                if ((names_in(tmp, d.path) ?? return self.lost("can't list ", d.path)) != names)
+                    return self.lost("files came or went in ", d.path);
                 d.stamp = now;
             }
         }
@@ -114,11 +116,18 @@ pub const Stamps = struct {
             const now = Stamp.of(prog.disk.items[i]);
             // 刚读完又改的，修改时间可能分不出来：读一遍比
             if (now == s.* and now.modified < self.read_at - 2_000_000_000) continue;
-            const text = io.read_file(io.blocking(), tmp, prog.disk.items[i]) catch return false;
-            if (text != prog.units.items[i].text and !edit(i as u32, text)) return false;
+            const text = io.read_file(io.blocking(), tmp, prog.disk.items[i])
+                catch return self.lost("can't read ", prog.disk.items[i]);
+            if (text != prog.units.items[i].text and !edit(i as u32, text))
+                return self.lost("more than function bodies changed in ", prog.disk.items[i]);
             s.* = now;
         }
         return true;
+    }
+
+    pub fn lost(self: *Stamps, what: []const u8, path: []const u8) bool {
+        self.why = if (path.len == 0) what else fmt.alloc_print(mem.c_allocator(), $"{what}{path}");
+        return false;
     }
 
     /// 读过的每个模块的文件、列过的文件夹、包的配置各写一行（line_same 比）。有一个是刚改的（too_recent）就给它的路径：这次不该留记录

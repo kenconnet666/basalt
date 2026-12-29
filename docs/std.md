@@ -125,7 +125,7 @@
 var t = try thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths }); // 函数没有参数时最后这个不写
 t.deinit(); // 等线程做完。要返回值则改用 t.join()，不等则改用 t.detach()。
 
-thread.sleep(.ms(5));                // .ms(5)：Duration.ms(5)（syntax.md 第 5.4 节的"声明字面量"）
+thread.sleep(.from_ms(5));           // .from_ms(5)：Duration.from_ms(5)（syntax.md 第 5.4 节的"声明字面量"）
 const n = thread.cpu_count();
 ```
 
@@ -604,7 +604,7 @@ fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
 | | 子进程的输出塞满管道、两边互相等 | `p.output()` 同时读标准输出和标准错误 |
 | | 结束整棵进程树 | Windows 用 Job Object、Linux 用进程组 |
 | | 僵尸进程、句柄继承 | `wait` 回收；句柄默认不继承，要传的显式列出 |
-| 时间 | `sleep(.ms(1))` 在 Windows 上睡 15 ms | 用高精度的可等待计时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`） |
+| 时间 | `sleep(.from_ms(1))` 在 Windows 上睡 15 ms | 用高精度的可等待计时器（`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`） |
 | | 改了系统时间 | 超时、计时器都按单调时钟，不受影响 |
 | 取消 | 操作正在进行 | 尽量撤掉（`CancelIoEx` / `uv_cancel`）；撤不掉、已经做完的，照常返回结果（不硬说"被取消"） |
 | `select` | 几个同时就绪 | 轮换起点挑，不会总挑第一个；没被选中的操作撤掉；`Queue` 关了时 `get` 给 `null` |
@@ -820,7 +820,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 | `threadlocal var` | 第 3 节 |
 | `#Atomic(T)` 和 `#atomic_*` | 第 19 节 |
 | SIMD 的内建 | 第 6.2 节 |
-| 声明字面量 `.ms(16)` | 第 5.4 节 |
+| 声明字面量 `.from_ms(16)` | 第 5.4 节 |
 | 回调后的参数可有默认值 | 第 4 节 |
 | 错误返回追踪（各档都记） | 第 10.2 节 |
 | 编译器认的属性、位域 `@bits` | 第 4.1 节 |

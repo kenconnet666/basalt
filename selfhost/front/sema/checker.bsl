@@ -556,6 +556,10 @@ pub const Checker = struct {
 // 类型里的一个 comptime { … }，和它在那个类型里是第几个（符号名用）
 pub const TypeBlock = struct { ty: *Type, node: *ast.Node, index: usize };
 
+/// 嵌进程序的一份：#embed_file 读的文件；#gpu_module 的计算核（gpu 是给哪个目标编的，data 是编出来的，path 是它的源文件）
+/// failed：读不了、编不过，报了错——以后文件有了、改好了，留着的构建要从头来（live.bsl）
+pub const Embedded = struct { path: []const u8, data: []const u8 = "", gpu: []const u8 = "", failed: bool = false };
+
 // 整个程序：都从 a 分配（调用方给 Arena，检查完一起放）
 pub const World = struct {
     a: mem.Allocator,
@@ -600,7 +604,7 @@ pub const World = struct {
     ct_stats: CtStats = .{}, // --comptime-profile（opts.ct_profile）：编译期求值花在哪（eval.bsl）
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
     vectorize_required: RawList(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build/）
-    embedded: RawList([]const u8) = .{}, // #embed_file 读进来的：路径、内容、路径、内容……（整个程序没变的那条快路要连它们一起比，driver/build/）
+    embedded: RawList(Embedded) = .{}, // 嵌进程序的文件（整个程序没变的那条快路要连它们一起比，driver/build/）
     gpu_failed: bool = false, // 有一个 #gpu_module 编不过了：同一个文件夹里的几个多半是同一处错，只说一次
     hot_moves: HashMap([]const u8, bool) = .{}, // #hot_moves(T) 标过的类型：布局变了程序自己搬，热重载照样装补丁
     resolving_types: u32 = 0, // 正在解析几层类型

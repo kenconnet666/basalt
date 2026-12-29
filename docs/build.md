@@ -538,6 +538,9 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
   打过诊断的不记（警告每次都该看到）；有文件是刚改的（修改时间离开始读的时刻不到 50 毫秒，时间只到秒的文件系统是 2 秒；开始读的时刻只精确到秒、
   往前取整）这次不记——所以在源码的文件夹里第一次建输出目录的那次、改完马上编的那次常常不留记录，再编一次才留。常驻进程里查好的程序本来就留着
   （`live.bsl`），不走这条。没盖住的和链接的戳一样：`-l` 链进来的系统库换了内容；网络盘的时钟和本机差得多时“刚改的”判不准。`BASALT_FRESH=0` 关掉。
+- **留着的构建认得 `#gpu_module` 的计算核**（2026-12-28）：以前拿编出来的 SPIR-V 和源文件的文字比，永远“变了”，用界面库、引擎的程序在常驻进程里每次都从头来——
+  一个数据库浏览器（界面库 + SQLite，约 600 个模块）改一行再编 7.6 秒（没优化的编译器），改成问它自己那次构建的记录以后 2.1 秒。没读到的 `#embed_file`、没编过的计算核也记着，
+  后来有了、改好了会从头来（以前会一直报上次的错）。链接器手里已经有的目标文件不再一个个问在不在（按内容起名，不会变）。`BASALT_LIVE=why` 说出为什么没接着上一次的。
 - `--profile` 带的 Tracy 客户端（C++）：编出来的目标文件放在**全局的缓存**（`%LOCALAPPDATA%\basalt\cache\<平台>tracy` 这类，`BASALT_CACHE` 可以改），所有项目共用。
 - 包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
 - 读 C 头文件的结果（翻好的 basalt 源码、`static inline` 的包装；第十二批做了）：同上按 clang 实际读到的头文件缓存（`cinterop/clang.cpp` 的 `cache_lookup` / `cache_store`，
@@ -683,7 +686,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `xs: [i32]`（`[]i32`）、`p with { .x = 2 }`、`for (i, x) in xs.enumerate()`（下标是并排的第二个序列）、`unsafe { … }`（里面的照常解析，带改法）、
   函数里的 `static var`（说一句、`var` 照常解析，带改法）、`x: auto`（不写类型）。
   语句和库函数（用例 `sema/other_languages18.bsl`）：Rust 的宏 `println!(…)` / `vec![…]` / `assert!(…)`（没有宏，按名字说这里怎么写；原来说“错误集删了”）、
-  `assert x;`、`del x;`（原来说“声明把名字写在前面”）、`sleep` / `rand` / `strcmp`（`thread.sleep(.ms(5))`、`random.Random.init(io.random_seed())`、`==` 和 `mem.less`）、
+  `assert x;`、`del x;`（原来说“声明把名字写在前面”）、`sleep` / `rand` / `strcmp`（`thread.sleep(.from_ms(5))`、`random.Random.init(io.random_seed())`、`==` 和 `mem.less`）、
   切片 / 指针当条件（`xs.len != 0`、`?*T` 和 `!= null`）、`x in xs`（List：写 `xs.items`，带改法）。
   内建和 main（用例 `sema/other_languages19.bsl`）：不认识的 `#名字` 先看是不是只差大小写、下划线或者拼写相近的内建（`#sizeof`、`#bitCast`、`#embed`、`#sqr`），
   再看是不是别的语言里的内建（Zig 的 `@intCast` / `@enumFromInt` / `@truncate` / `@typeInfo` / `@addWithOverflow`、C 的 `assert` / `memcpy` / `__LINE__`、预处理的 `#define` 这些），说这里怎么写；

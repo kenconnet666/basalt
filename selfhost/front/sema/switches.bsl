@@ -193,7 +193,7 @@ fn prong_body(
             continue;
         }
         const payload = if (s.tup) tuple_capture(b, c, s.sty, s.subj, tuple_variants)
-            else capture_payload(b, c, s.ut, s.usable, variants, s.subj);
+            else capture_payload(b, c, s.ut, s.usable, variants, s.subj, from_else(pr));
         bind_capture(b, c, payload, body);
     }
     // 给捕获赋值的那几条语句的位置记在 switch 那一行上（不是分支这一行）：断点下在 `.list => |items| …` 这一行时落在赋值以后，
@@ -1215,9 +1215,15 @@ fn ends_flow(n: *const ast.Node) bool {
     };
 }
 
+// 是 else 按变体展开出来的（expand_prongs 给的那一项没有自己的位置，记的是整个分支）
+fn from_else(pr: *const ast.Prong) bool {
+    return pr.is_else
+        or pr.items.len == 1 and pr.items[0].span.begin == pr.span.begin and pr.items[0].span.end == pr.span.end;
+}
+
 // 一个分支的捕获拿到的东西：变体的载荷（几个变体的要是同一个类型）；不对时报错、给出过错的值
 fn capture_payload(
-    b: *Body, c: *ast.Capture, ut: ?*types.UnionInfo, usable: bool, variants: []u32, subj: *hir.Expr
+    b: *Body, c: *ast.Capture, ut: ?*types.UnionInfo, usable: bool, variants: []u32, subj: *hir.Expr, is_else: bool
 ) *hir.Expr {
     const u = ut;
     if (u == null) {
@@ -1239,7 +1245,12 @@ fn capture_payload(
         }
     }
     if (pt.data == .void_) {
-        rep(b, "S002", c.span, $"'.{u.variants.items[variants[0]].name}' carries no value");
+        const how = if (!is_else) ""
+            else fmt.alloc_print(
+                b.al(),
+                $": 'else => |{c.name}|' takes what each of the other variants holds; for the whole value, name it before the switch ('const x = …; switch (x) {{ … else => x }}')"
+            );
+        rep(b, "S002", c.span, $"'.{u.variants.items[variants[0]].name}' carries no value{how}");
         return error_expr(b, c.span);
     }
     const v = mk(b, pt, c.span, .{ .payload = .{ .base = subj, .variant = variants[0], .checked = false } });

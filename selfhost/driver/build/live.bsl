@@ -59,11 +59,11 @@ const Kept = struct {
         var tmp = mem.Arena.init(self.b.a);
         defer tmp.deinit();
         const w = &self.b.w;
-        const seen = w.embedded.items; // 路径、内容一对一对的
-        var i: usize = 0;
-        while (i + 1 < seen.len) : (i += 2) {
-            const now = io.read_file(io.blocking(), tmp.allocator(), seen[i]) catch return false;
-            if (now != seen[i + 1]) return false;
+        for x in w.embedded.items {
+            if (x.failed) return self.stamps.lost("it couldn't be used the last time: ", x.path);
+            const now: ?[]const u8 = if (x.gpu.len != 0) self.b.gpu_module(x.path, x.gpu, tmp.allocator(), false)
+                else io.read_file(io.blocking(), tmp.allocator(), x.path) catch null;
+            if (now == null or now != x.data) return self.stamps.lost("changed: ", x.path);
         }
         const wide = w.wide_div_needed;
         self.stamps.only = only;
@@ -129,6 +129,8 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
     if (k) |x| {
         x.b.opts = owned(x.b.al(), opts);
         if (!x.follow()) {
+            const told = process.env_var(x.b.al(), "BASALT_LIVE") catch null;
+            if (told != null and told == "why") io.eprintln($"live: from the start again: {x.stamps.why}");
             x.destroy();
             k = null;
         }
@@ -501,6 +503,64 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
         try #expect(links_same(a, main_file, .{ .out_dir = io.path.join(a, dir, "out"), .quiet = true }, r.exe));
     }
     try #expect(missed == 0);
+    while (kept.pop()) |x| x.destroy();
+}
+
+@tag(.serial) // 同上
+test "留着的构建：嵌进来的文件和计算核没变就接着用，变了、后来才有的都看得出" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fs = io.blocking();
+    const was = enabled;
+    enabled = true;
+    defer enabled = was;
+    const dir = fmt.alloc_print(a, $"basalt-out/live-embed-{time.Instant.now().ns}");
+    try fs.make_path(io.path.join(a, dir, "kernels"));
+    defer fs.delete_tree(a, dir) catch {};
+    const kernel = "import std.gpu;\n\n@kernel(64)\npub fn scale(out: gpu.RwBuffer(u32)) void {\n    const i = gpu.global_id().x;\n    out[i] = out[i] * 2;\n}\n";
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
+        .{ "kernels/package.jsonc", "{ \"name\": \"kernels\", \"target\": \"spirv-vulkan\" }\n" },
+        .{ "kernels/scale.bsl", kernel }, .{ "note.txt", "one" },
+        .{
+            "main.bsl",
+            "import std.io;\n\nconst note = #embed_file(\"note.txt\");\nconst scale = #gpu_module(\"kernels/scale.bsl\");\n\npub fn main() void {\n    io.println($\"{note} {scale.len != 0} 1\");\n}\n"
+        },
+    };
+    for f in files { try io.write_file(fs, io.path.join(a, dir, f[0]), f[1]); }
+    // file 写成 text（null 是删掉）以后再编：打什么（空的是编不过）、是不是接着上一次的
+    const Step = struct { file: []const u8, text: ?[]const u8, want: []const u8, on: bool };
+    const main_text = files[4][1];
+    const steps = [_]Step{
+        .{ .file = "main.bsl", .text = main_text, .want = "one true 1\n", .on = false },
+        .{ .file = "main.bsl", .text = main_text.replace(a, " 1\\\"", " 2\\\""), .want = "one true 1\n", .on = true },
+        .{ .file = "main.bsl", .text = main_text.replace(a, "} 1", "} 2"), .want = "one true 2\n", .on = true },
+        .{ .file = "kernels/scale.bsl", .text = kernel.replace(a, "* 2", "* 3"), .want = "one true 2\n", .on = false },
+        .{ .file = "main.bsl", .text = main_text.replace(a, "} 1", "} 3"), .want = "one true 3\n", .on = true },
+        .{ .file = "note.txt", .text = "two", .want = "two true 3\n", .on = false },
+        .{ .file = "note.txt", .text = null, .want = "", .on = false },
+        .{ .file = "note.txt", .text = "back", .want = "back true 3\n", .on = false },
+        .{ .file = "kernels/scale.bsl", .text = "pub fn main() void { nope(); }\n", .want = "", .on = false },
+        .{ .file = "kernels/scale.bsl", .text = kernel, .want = "back true 3\n", .on = false },
+    };
+    for s in steps {
+        const path = io.path.join(a, dir, s.file);
+        if (s.text) |t| try io.write_file(fs, path, t) else try fs.delete(path);
+        for x in kept.items { x.edits = 100; } // 做个记号：从头来的是 0
+        const r = build(
+            testing.allocator(),
+            io.path.join(a, dir, "main.bsl"),
+            .{ .out_dir = io.path.join(a, dir, "out"), .quiet = true }
+        );
+        defer free_result(testing.allocator(), r);
+        try #expect(r.ok == (s.want.len != 0));
+        if (!r.ok) continue;
+        try #expect((kept.items[^1].edits >= 100) == s.on);
+        var got = try process.run(fs, a, .{ .argv = &.{r.exe} });
+        defer got.deinit(a);
+        try #expect(got.stdout == s.want);
+    }
     while (kept.pop()) |x| x.destroy();
 }
 

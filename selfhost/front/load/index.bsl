@@ -287,7 +287,8 @@ pub const Program = struct {
         const a = self.al();
         // 测试构建（tests）可以给包的文件夹：根包的文件都读进来，入口取 index.bsl，没有就是第一个文件
         const folder = self.tests and is_dir(input);
-        if (!folder and !is_file(input)) {
+        const typed = self.overlay != null and self.overlay.contains(self.key_of(input)); // 编辑器里新建、还没存盘的
+        if (!folder and !typed and !is_file(input)) {
             self.failure = fmt.alloc_print(a, $"can't read {input}: no such file");
             return false;
         }

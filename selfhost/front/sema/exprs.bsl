@@ -14,7 +14,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.math;
 import std.core.text.ascii;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, duration, tok_text};
 import .hir;
@@ -801,10 +801,48 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
             );
             return null;
         }
-        rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub function '{name}' returning {tname(b, t)}");
+        no_maker(b, n, t, name);
         return null;
     }
     return f;
+}
+
+// .ms(5) 没有这个函数：列出造得出这个类型的几个（.from_ms(…)），名字像的说“是不是它”
+fn no_maker(b: *Body, n: *ast.Node, t: *Type, name: []const u8) void {
+    const at = ast.Span{ .begin = n.span.begin, .end = n.span.begin + name.len as u32 + 1 }; // .ms
+    var said: []const u8 = "";
+    var like: []const u8 = "";
+    var shown: usize = 0;
+    for name_of in methods_in_order(b, t) {
+        const f = method_of(b.x.c.w, t, name_of) ?? continue;
+        const own = f.decl.params.len != 0 and f.decl.params[0].name == "self";
+        if (own or f.ty == null or !yields(f.ty.data.function.ret, t) or !(f.unit == b.x.c.unit or f.decl.is_pub))
+            continue;
+        if (name_of.starts_with("operator")) continue;
+        if (like.len == 0 and (name_of.ends_with(name) or name_of.starts_with(name))) like = name_of;
+        shown += 1;
+        if (shown > 6) continue;
+        said = fmt.alloc_print(
+            b.al(), $"{said}{if (said.len == 0) "" else ", "}'.{name_of}({if (f.decl.params.len == 0) "" else "…"})'"
+        );
+    }
+    const has = if (shown == 0) ""
+        else fmt.alloc_print(b.al(), $"; what makes one is {said}{if (shown > 6) " …" else ""}");
+    spelling.rep_like(
+        b, "S012", at, $"'{tname(b, t)}' has no pub function '{name}' returning {tname(b, t)}{has}", name, like
+    );
+}
+
+// 类型的方法（还没造的也算），按写的先后
+fn methods_in_order(b: *Body, t: *Type) []const []const u8 {
+    const At = struct { name: []const u8, begin: u32 };
+    var all: RawList(At) = .{};
+    defer all.deinit(b.al());
+    for m in t.named().!.methods { all.push(b.al(), .{ .name = m.key, .begin = m.value.decl.name_span.begin }); }
+    all.items.sort_by(|x, y| => x.begin < y.begin);
+    const out = mem.alloc(b.al(), []const u8, all.items.len);
+    for *to, x in out, all.items { to.* = x.name; }
+    return out;
 }
 
 // 返回（或者就是）这个类型：T、?T、!T
@@ -2275,7 +2313,13 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
 pub fn peer_type(b: *Body, x: *Type, y: *Type) ?*Type {
     if (x == y) return x;
     if (x.distinct_name != null or y.distinct_name != null) return null;
-    if (x.data is .optional t) return if (y.data != .optional and peer_type(b, t, y) == t) x else null;
+    if (x.data is .optional t) {
+        if (y.data is .optional u) { // ?[]u8 和 ?[]const u8：里面的只差 const，样子一样
+            if (t.data != .slice and t.data != .pointer) return null;
+            return b.tt().optional(peer_type(b, t, u) ?? return null);
+        }
+        return if (peer_type(b, t, y) == t) x else null;
+    }
     if (y.data is .optional t) return if (peer_type(b, x, t) == t) y else null;
     switch (x.data) {
         .slice => |p| {

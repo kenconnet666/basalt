@@ -623,7 +623,7 @@ typedef struct app_load_mesh_Args { bs_Allocator a; bs_slice_const_u8 path; } ap
 期望的类型已知时，`.名字` 找那个类型的常量，`.名字(…)` 调那个类型的函数（同 Zig 的 decl literal）：
 
 ```zig
-thread.sleep(.ms(16));                     // 期望 Duration：Duration.ms(16)
+thread.sleep(.from_ms(16));                // 期望 Duration：Duration.from_ms(16)
 const c: Color = .rgb(255, 128, 0);        // Color.rgb(255, 128, 0)
 var opts: ButtonOpts = .compact;           // ButtonOpts.compact（一个 pub const）
 ```

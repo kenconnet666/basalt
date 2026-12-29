@@ -97,27 +97,7 @@ pub const Options = struct {
 // 没改的不重新生成），读回 .spv 的字节交给检查器（它当常量嵌进程序、记进指纹）。档跟着宿主（debug / release）。
 // basalt check：只按 spirv-vulkan 查一遍（查过是空的字节）
 fn gpu_module_hook(ctx: *anyopaque, path: []const u8, target_name: []const u8, a: mem.Allocator) ?[]const u8 {
-    const self = ctx as *Builder;
-    const opts = self.opts;
-    const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
-    const sub = Options{
-        .release = opts.release,
-        .target = platform.parse(target_name) ?? return null,
-        .check_only = opts.check_only,
-        .deny_warnings = opts.deny_warnings,
-        .out_dir = opts.out_dir,
-        .cache_dir = cache,
-        .quiet = opts.quiet,
-        .json_diags = opts.json_diags,
-        .heard = opts.heard ?? &self.heard
-    };
-    // 计算核自己的“整个构建没变”的记录：宿主的记录指着它；它留不了的，宿主也不留
-    if (fresh.place(self.al(), path, &sub)) |record| self.subs.push(self.al(), record) else self.unsure = true;
-    const r = build(self.a, path, sub);
-    defer free_result(self.a, r);
-    if (!r.ok) return null;
-    if (opts.check_only) return "";
-    return io.read_file(io.blocking(), a, r.exe) catch null;
+    return (ctx as *Builder).gpu_module(path, target_name, a, true);
 }
 
 pub const CheckedHook = struct {
@@ -254,6 +234,35 @@ pub const Builder = struct {
     subs: RawList([]const u8) = .{}, // #gpu_module 的计算核各自的记录（比的时候连它们一起比）
     unsure: bool = false, // 有计算核的构建留不了记录：宿主也不留
     heard: Heard = .{}, // 各个 GPU 模块打过的
+
+    // #gpu_module 的计算核编出来的字节。first：检查器头一次要；不是的是留着的构建来问变没变（live.bsl）
+    pub fn gpu_module(
+        self: *Builder, path: []const u8, target_name: []const u8, a: mem.Allocator, first: bool
+    ) ?[]const u8 {
+        const opts = self.opts;
+        const cache = if (opts.cache_dir.len != 0) opts.cache_dir
+            else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
+        const sub = Options{
+            .release = opts.release,
+            .target = platform.parse(target_name) ?? return null,
+            .check_only = opts.check_only,
+            .deny_warnings = opts.deny_warnings,
+            .out_dir = opts.out_dir,
+            .cache_dir = cache,
+            .quiet = opts.quiet or !first,
+            .json_diags = opts.json_diags,
+            .heard = opts.heard ?? &self.heard
+        };
+        // 计算核自己的“整个构建没变”的记录：宿主的记录指着它；它留不了的，宿主也不留
+        if (first) {
+            if (fresh.place(self.al(), path, &sub)) |record| self.subs.push(self.al(), record) else self.unsure = true;
+        }
+        const r = build(self.a, path, sub);
+        defer free_result(self.a, r);
+        if (!r.ok) return null;
+        if (opts.check_only) return "";
+        return io.read_file(io.blocking(), a, r.exe) catch null;
+    }
 
     @arena
     pub fn al(self: *Builder) mem.Allocator {
@@ -803,6 +812,7 @@ pub const Builder = struct {
         var linked = same_link(al, exe, stamp);
         if (!linked and (self.reused or self.live)) {
             for o in self.objs.items {
+                if (how.own() and self.inputs != null and self.inputs.holds(o)) continue; // 链接器手里有
                 if (io.exists(io.blocking(), o)) continue;
                 io.blocking().delete(self.fp_path) catch {}; // 不再用上次的清单
                 return .stale;
@@ -824,7 +834,7 @@ pub const Builder = struct {
             // Linux：静态链接，入口是 std/crt/start/start.linux.bsl 的 _start，C 库的那几样是 std/crt/linux/ 给的
             if (self.p.nocrt and !opts.target.is_windows())
                 link_args.append_slice(al, &.{ "-static", "-nostdlib", "-no-pie", "-Wl,--eh-frame-hdr" }); // 栈回溯按 .eh_frame_hdr 找 .eh_frame（-static 时 clang 不加）
-            if (self.live and self.inputs == null) self.inputs = .{ .a = self.a };
+            if (self.live and self.inputs == null) self.inputs = .{ .a = self.a, .settled = self.cache.dir };
             if (how.own()) make_way(al, exe); // 正被跑着的（Windows 上写不进去）先改名让开；交给 lld 的在 link 里
             var scratch = mem.Arena.init(self.a); // 自己的链接器一次要几十到上百 MB：不从 al 分（常驻时它一直不放）
             defer scratch.deinit();
@@ -937,10 +947,7 @@ fn hot_info(a: mem.Allocator, r: *Result, p: *const load.Program, w: *const Worl
             cs.push(mem.dupe(a, u8, path));
         }
     }
-    // embedded 交替存放路径和内容，资源变动也需要唤醒热重载。
-    for x, i in w.embedded.items, [0..) {
-        if (i % 2 == 0) watched.push(mem.dupe(a, u8, x));
-    }
+    for x in w.embedded.items { watched.push(mem.dupe(a, u8, x.path)); } // 资源变动也要唤醒热重载
     r.watched = watched.to_owned_slice();
     r.c_sources = cs.to_owned_slice();
 }

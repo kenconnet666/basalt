@@ -439,10 +439,11 @@ fn on_embed_file(site: *const Site) *hir.Expr {
     const rel = pe.data.str;
     const path = io.path.sibling(b.al(), b.x.c.src().path, rel); // 相对源文件；绝对路径照用
     const text = io.read_file(io.blocking(), b.al(), path) catch |e| {
+        b.x.c.w.embedded.push(b.x.c.w.a, .{ .path, .failed = true });
         rep(b, "S004", args[0].span, $"cannot read '{path}': {#error_name(e)}");
         return error_expr(b, s);
     };
-    b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, text });
+    b.x.c.w.embedded.push(b.x.c.w.a, .{ .path, .data = text });
     return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = text });
 }
 

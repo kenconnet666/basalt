@@ -587,16 +587,20 @@ pub fn no_variant(b: *Body, span: ast.Span, t: *Type, name: []const u8) void {
     if (t.data == .enum_) { for m in t.data.enum_.members.items { names.push(b.al(), m.name); } }
     else { for v in t.data.union_.variants.items { names.push(b.al(), v.name); } }
     const like = of_field(t, name);
-    const all = like.len == 0 and names.items.len <= 8;
+    if (like.len == 0 and names.items.len > 8 and t.data == .union_) { // 太多列不下：先列带值的那几个（.px、.pct……），多半是要它们
+        names.clear();
+        for v in t.data.union_.variants.items { if (v.payload.data != .void_) names.push(b.al(), v.name); }
+    }
+    const all = like.len == 0 and names.items.len <= 12;
     const word = first_word(name);
     var listed: []const u8 = "";
     var n: usize = 0;
     for x in names.items {
         if (!all and first_word(x) != word) continue;
         n += 1;
-        if (n <= 8) listed = if (n == 1) x else fmt.alloc_print(b.al(), $"{listed}, {x}");
+        if (n <= 12) listed = if (n == 1) x else fmt.alloc_print(b.al(), $"{listed}, {x}");
     }
-    if (n > 8) listed = fmt.alloc_print(b.al(), $"{listed}, …");
+    if (n > 12) listed = fmt.alloc_print(b.al(), $"{listed}, …");
     // 有像的时候，同一个词开头的不止它一个才列
     listed = if (n > 1 or n == 1 and like.len == 0) fmt.alloc_print(b.al(), $" (it has {listed})") else "";
     const what = if (t.data == .enum_) "member" else "variant";
@@ -1015,7 +1019,7 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "random", .names = &.{ "init", "new", "rand", "random", "seed", "Rng", "default_prng", "thread_rng" },
-        .how = "'random.Random.init(seed)' makes one; then 'rng.int(u32)', 'rng.range(i32, 0, 10)', 'rng.float()', 'rng.shuffle(xs)'"
+        .how = "'random.Random.init(seed)' makes one (a different seed every run is 'io.random_seed()', import std.io); then 'rng.int(u32)', 'rng.range(i32, 0, 10)', 'rng.float()', 'rng.shuffle(xs)'"
     },
     .{
         .module = "text", .names = &.{ "Builder", "StringBuilder", "StringBuffer", "Buffer", "String", "StringWriter" },
@@ -1289,7 +1293,7 @@ const functions_elsewhere = [_]Elsewhere{
     .{ .names = &.{"exit"}, .how = "leave the program with 'process.exit(code)' (import std.io.process)" },
     .{
         .names = &.{ "sleep", "usleep", "Sleep", "delay" },
-        .how = "a thread waits with 'thread.sleep(.ms(5))' (import std.thread; the argument is a time.Duration)"
+        .how = "a thread waits with 'thread.sleep(.from_ms(5))' (import std.thread; the argument is a time.Duration)"
     },
     .{
         .names = &.{ "rand", "random", "srand", "randint" },

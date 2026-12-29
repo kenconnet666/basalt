@@ -119,6 +119,7 @@ fn parse(args: []const []const u8) ?Options {
         else if (x == "--self") o.view = .own
         else if (x == "--lines") o.view = .lines
         else if (x == "--tree") o.view = .tree
+        else if (x == "--release") {} // 编的本来就是 --release
         else o.pid = fmt.parse_int(u32, x, 10) catch return wrong(x);
     }
     return if (o.pid == 0 and o.run.len == 0 and o.source.len == 0) null else o;

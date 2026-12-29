@@ -235,6 +235,7 @@ pub const Inputs = struct {
     files: HashMap([]const u8, *Input) = .{},
     round: u32 = 0,
     types: ?*Types = null, // 上一次合并好的类型
+    settled: []const u8 = "", // 这个文件夹底下的按内容起名（目标文件的缓存）：读过就不会变，不再问文件系统（一个 0.2 ms，几百个）
 
     const Input = struct { arena: mem.Arena, size: u64, modified_ns: i64, hash: u64, obj: Obj, round: u32 };
 
@@ -257,6 +258,11 @@ pub const Inputs = struct {
         self.types = null;
     }
 
+    /// path 读过、而且不会变：不用再看盘上那个在不在
+    pub fn holds(self: *const Inputs, path: []const u8) bool {
+        return self.settled.len != 0 and path.starts_with(self.settled) and self.files.contains(path);
+    }
+
     // 放掉这一次没用到的
     fn sweep(self: *Inputs) void {
         var old: RawList([]const u8) = .{};
@@ -274,6 +280,11 @@ pub const Inputs = struct {
 
     // 读不了、认不了的给 null（why 从 al 分配；空的是读不了）
     fn get(self: *Inputs, al: mem.Allocator, path: []const u8, why: *[]const u8) ?*Input {
+        if (self.holds(path)) {
+            const x = self.files.get(path).!;
+            x.round = self.round;
+            return x;
+        }
         const st = io.blocking().stat(path) catch io.Stat{ .size = 0, .is_dir = false, .modified_ns = 0 }; // 读的时候再说为什么
         if (self.files.get(path)) |x| {
             if (x.size == st.size and x.modified_ns == st.modified_ns) {
