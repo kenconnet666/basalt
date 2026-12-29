@@ -40,30 +40,12 @@ pub fn var_stmt(b: *Body, span: ast.Span, l: *hir.Local, init: ?*hir.Expr) *hir.
 
 // 要的是可空值本身：这个名字即使判过空也不缩小
 pub fn check_optional(b: *Body, n: *ast.Node) *hir.Expr {
-    if (n.data != .ident and n.data != .field) return check(b, n, null); // 名字，或者一条字段路径（x.f：field 只管最外面那一段）
+    if (n.data != .ident and n.data != .field and n.data != .deref) return check(b, n, null); // 名字，或者一条字段路径（x.f、p.*：只管最外面那一段）
     const outer = b.keep_optional;
     b.keep_optional = true;
     const r = check(b, n, null);
     b.keep_optional = outer;
     return r;
-}
-
-// 路径上有没有取联合的变体（t.data.struct_.backing）：这样的路径 2026-12-25 才缩小，种子还不认——
-// 上面多余的 .! 先不报（selfhost、std 里的去不得），等种子换成认得的那一版再报、再清
-fn through_variant(e: *const hir.Expr) bool {
-    return switch (e.data) {
-        .payload => true,
-        .field => |f| through_variant(f.base),
-        .deref => |p| through_variant(p),
-        .opt_value => |o| through_variant(o.opt),
-        else => false,
-    };
-}
-
-// 缩小是因为判过空的才说 .! 多余；刚存了值的（x = v; x.!）2026-12-26 才缩小，种子还不认，等下一版种子再报
-fn was_checked(e: ?*hir.Expr) bool {
-    const x = e ?? return false;
-    return x.data == .opt_value and !x.data.opt_value.stored;
 }
 
 // x.!：!T 取值，出错就停（所有档都查，先打错误返回追踪）；?T 取值，没有值就停
@@ -73,14 +55,12 @@ pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const a = check_optional(b, base);
     if (a.ty.data == .optional and kept) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } });
     if (a.ty.data == .optional) {
-        if (a.data == .local and was_checked(b.narrowed(a.data.local, base.span))) { // 判过空了：.! 多余
+        if (a.data == .local and b.narrowed(a.data.local, base.span) != null and !b.only_newer) { // 判过空了：.! 多余
             warn(b, "S116", n.span, $"'{a.data.local.name}' was already checked for null here, so '.!' isn't needed");
             fix(b, "drop the '.!'", .{ .begin = base.span.end, .end = n.span.end }, "");
-        } else if (base.data == .field and !through_variant(a) and was_checked(b.narrowed_path(a, base.span))) {
-            // 只认以取字段结尾的路径：缩小就加在取字段的出口上（exprs.field），p.* 结尾的不缩小、p.*.! 不算多余——
-            // 两边不一致的话 fix 会把 p.*.! 改成编不过的 p.*（清 selfhost 时 resolve.bsl、ast.bsl 三处被改坏过）
-            // 判过空的字段路径（Body.narrowed_path）：.! 也多余，同局部变量的。头一版（r407）只是提示：那时的种子不认这个收窄，
-            // selfhost、std 里的 .! 去不得；种子换成 seed-2026-12-25 以后升成警告
+        } else if (base.data == .field and b.narrowed_path(a, base.span) != null and !b.only_newer) {
+            // p.* 结尾的（p.*.!）2026-12-28 才缩小，种子还不认：先不说多余，换了种子和 only_newer 一起放开
+            // 判过空的字段路径（Body.narrowed_path，经过联合的变体、刚存了值的也算）：.! 也多余，同局部变量的
             const path = b.x.c.span_text(b.at(base.span));
             warn(b, "S116", n.span, $"'{path}' was already checked for null here, so '.!' isn't needed");
             fix(b, "drop the '.!'", .{ .begin = base.span.end, .end = n.span.end }, "");

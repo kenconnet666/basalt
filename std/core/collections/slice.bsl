@@ -45,15 +45,10 @@ pub fn index_where(xs: []const $T, fits: Fn(T) bool) ?usize {
 }
 
 // 按向量比时一次几个：数按目标的向量宽度，别的类型（结构体、指针……）、太窄的是 1（一个个比）
-// （写成 if / else 的链：种子还不认编译期的 if 提前 return 以后不查后面的写法，换种子以后可以改，plan.md）
 fn simd_width(T: type) usize {
-    if (#type_kind(T) != .int and #type_kind(T) != .float) {
-        return 1;
-    } else if (#bits(T) != 8 and #bits(T) != 16 and #bits(T) != 32 and #bits(T) != 64) {
-        return 1; // i128、f80、u24 这些没有对应的向量元素
-    } else {
-        return if (#lanes(T) >= 4) #lanes(T) else 1;
-    }
+    if (#type_kind(T) != .int and #type_kind(T) != .float) return 1;
+    if (#bits(T) != 8 and #bits(T) != 16 and #bits(T) != 32 and #bits(T) != 64) return 1; // i128、f80、u24 这些没有对应的向量元素
+    return if (#lanes(T) >= 4) #lanes(T) else 1;
 }
 
 // 两个元素一不一样：向量是每个分量都一样（它的 == 给的是掩码），别的就是 ==

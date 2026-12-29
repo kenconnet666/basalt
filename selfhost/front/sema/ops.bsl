@@ -305,11 +305,13 @@ pub fn overloaded_binary(
 // a op b 的重载：先在左边的类型里找；左边是基本类型（或者左边的类型没有收这两个的）时到右边的类型里找（2 * v，不自动交换两边）。
 // y 为空时按左边的重载查右边
 pub fn op_binary(
-    b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span
+    b: *Body, name: []const u8, x0: *hir.Expr, rhs: ?*ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span
 ) *hir.Expr {
-    const lt = op_type(x.ty, &.{name});
-    const y = y0 ?? (if (lt != null) op_operand(b, rhs.!, lt, name, 2, 1) else check(b, rhs.!, null));
-    if (is_err(y.ty)) return error_expr(b, span);
+    const lt = op_type(x0.ty, &.{name});
+    const given = y0 ?? (if (lt != null) op_operand(b, rhs.!, lt, name, 2, 1) else check(b, rhs.!, null));
+    if (is_err(given.ty)) return error_expr(b, span);
+    const x = watched(b, span, x0, "left");
+    const y = watched(b, span, given, "right");
     if (overloaded_binary(b, name, x, y, span, op_span)) |result| return result;
     if (flags_enum(x.ty) and x.ty == y.ty) {
         const op: ?hir.BinOp = if (name == "operator∪") .bor
@@ -374,6 +376,8 @@ pub fn op_compare(
     var x = x0;
     var y = y0 ?? op_operand(b, rhs, t, base, 2, 1);
     if (is_err(y.ty)) return error_expr(b, span);
+    x = watched(b, span, x, "left");
+    y = watched(b, span, y, "right");
     const swap = k == .gt or k == .lt_eq;
     const negate = ne or k == .lt_eq or k == .gt_eq;
     const pre = new_block(b, span);
@@ -708,8 +712,8 @@ pub fn struct_eq(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span
     const y0 = expr(b, rhs, t);
     if (is_err(y0.ty)) return error_expr(b, span);
     const pre = new_block(b, span);
-    const x = hoist(b, x0, pre, "__eq");
-    const y = hoist(b, y0, pre, "__eq");
+    const x = hoist(b, watched(b, span, x0, "left"), pre, "__eq");
+    const y = hoist(b, watched(b, span, y0, "right"), pre, "__eq");
     const si = t.data.struct_;
     var bad: ?usize = null;
     const found_r = fields_eq(b, t, x, y, span, &bad);
@@ -795,8 +799,8 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
 // 数组的 == / !=（自己定的，2026-12-26：和元组、字符串一样按内容比；右边已经转成一样的类型了）
 pub fn array_eq(b: *Body, k: Tok, x0: *hir.Expr, y0: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
     const pre = new_block(b, span);
-    const x = steady(b, x0, pre, "__eq");
-    const y = steady(b, y0, pre, "__eq");
+    const x = steady(b, watched(b, span, x0, "left"), pre, "__eq");
+    const y = steady(b, watched(b, span, y0, "right"), pre, "__eq");
     var r = value_eq(b, x, y, span) ?? {
         rep(
             b, "S002", op_span,

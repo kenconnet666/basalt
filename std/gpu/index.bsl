@@ -32,8 +32,6 @@ pub fn RwBuffer(T: type) type {
 // 纹理和采样器（图形着色器，模块变量，和 uniform 同一套写法）：
 //   @group(0) @binding(1) var tex: gpu.Texture2D(f32) = undefined;
 //   @group(0) @binding(2) var samp: gpu.Sampler() = undefined;     … gpu.sample(tex, samp, uv)
-// 种子（编 selfhost 的上一版编译器）还不认 #GpuTexture / #GpuSampler：这里不在加载模块时求值它们（Texture2D 是函数、Sampler 也是函数、
-// sample 的参数写成泛型），换新种子以后可以直接写
 pub fn Texture2D(T: type) type {
     return #GpuTexture(T);
 }

@@ -56,7 +56,7 @@ pub fn gpu_sample_builtin(site: *const Site) *hir.Expr {
         );
         return error_expr(b, s);
     }
-    if (!tex.ty.data.gpu_tex.elem.!.is_float()) {
+    if (!tex.ty.data.gpu_tex.elem.is_float()) {
         rep(
             b, "S002", args[0].span,
             $"an integer texture can't be sampled (no filtering): read it with gpu.load(tex, coord, lod)"
@@ -98,7 +98,7 @@ pub fn gpu_load_builtin(site: *const Site) *hir.Expr {
     }
     const coord = expr(b, args[1], tex_coord_type(b, tt.int_t(32, true, false), tex.ty.data.gpu_tex.dim));
     const lod = expr(b, args[2], tt.int_t(32, true, false));
-    return intrinsic(b, tt.vector(tex.ty.data.gpu_tex.elem.!, 4, 0), s, .gpu_load, &.{ tex, coord, lod }); // 像素是纹理的分量类型（f32、i32、u32）的四元组
+    return intrinsic(b, tt.vector(tex.ty.data.gpu_tex.elem, 4, 0), s, .gpu_load, &.{ tex, coord, lod }); // 像素是纹理的分量类型（f32、i32、u32）的四元组
 }
 
 // 图形着色器的内建（std.gpu 包着它们）：#gpu_vertex_index() / #gpu_instance_index() 是 u32（@vertex 里），#gpu_frag_coord() 是 #Vector(4, f32)

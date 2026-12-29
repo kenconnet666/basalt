@@ -583,13 +583,13 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     const bytes = os_read_file(a, exe) ?? return error.launch_failed;
     d.files.push(a, bytes);
     d.image = pe.parse(a, bytes) catch return error.launch_failed;
-    if (!d.image.!.has_pdb) return error.no_symbols;
-    const pdb_bytes = os_read_file(a, d.image.!.pdb_path) ?? return error.no_symbols;
+    if (!d.image.has_pdb) return error.no_symbols;
+    const pdb_bytes = os_read_file(a, d.image.pdb_path) ?? return error.no_symbols;
     d.files.push(a, pdb_bytes);
     d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
     // 同名的旧 PDB 会给出另一次构建的地址，绝不能据此改写断点。
-    if (d.pdb.!.age != d.image.!.age) return error.no_symbols;
-    for i in [0..16) { if (d.pdb.!.guid[i] != d.image.!.guid[i]) return error.no_symbols; }
+    if (d.pdb.age != d.image.!.age) return error.no_symbols;
+    for i in [0..16) { if (d.pdb.guid[i] != d.image.!.guid[i]) return error.no_symbols; }
 }
 
 pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) bool {

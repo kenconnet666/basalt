@@ -126,14 +126,14 @@ pub const environment = bs_environ;
 
 export fn bs_environ() Environment {
     if (builtin.os == .macos) return _NSGetEnviron().*;
-    if (builtin.os == .linux or builtin.os == .android or builtin.arch == "wasm32") return environ; // wasi-libc：用到 environ 就在启动时填好
+    if (builtin.os == .linux or builtin.os == .android or builtin.os == .wasi) return environ; // wasi-libc：用到 environ 就在启动时填好
     return null;
 }
 
 // Linux 和 Android 用 getrandom，Darwin、WASI 的 getentropy 单次至多 256 字节。
 // 保留系统错误给上层：标准库随机源遇到 EINTR 会重试，进程哈希允许退回时间和地址。
 pub fn random_read(p: [*]u8, n: usize) isize {
-    if (builtin.os == .macos or builtin.arch == "wasm32") {
+    if (builtin.os == .macos or builtin.os == .wasi) {
         const k = #min(n, 256);
         return if (getentropy(p, k) == 0) k as isize else -1;
     } else if (builtin.os == .linux or builtin.os == .android) {

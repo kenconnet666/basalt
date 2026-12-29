@@ -146,7 +146,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         },
         .slice => |se| return slice_expr(b, n, se),
         .deref => |base| {
+            const keep = b.keep_optional; // 要的是 p.* 这个可空值本身（同取字段的）：只管最外面这一段
+            b.keep_optional = false;
             const ptr = check(b, base, null);
+            b.keep_optional = keep;
             if (is_err(ptr.ty)) return error_expr(b, n.span);
             if (expected == null or expected.data != .vector)
                 if (fixed_slice(ptr)) |len| return array_from(b, ptr, len, n.span);
@@ -170,7 +173,8 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 }
                 return error_expr(b, n.span);
             }
-            return mk(b, ptr.ty.data.pointer.elem, n.span, .{ .deref = ptr });
+            const got = mk(b, ptr.ty.data.pointer.elem, n.span, .{ .deref = ptr });
+            return if (keep) got else b.narrowed_path(got, n.span) ?? got; // 判过 p.* != null：是里面的值
         },
         .char_lit => |ch| return mk(b, tt.untyped_int_t, n.span, .{ .int = ch as i512 }),
         .string_lit => |s| {
@@ -893,8 +897,8 @@ fn optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.
     if (!payload_equal(b, payload, span) or (plain.ty != payload and !plain.ty.is_untyped())) return null;
     const tt = b.tt();
     const pre = new_block(b, span);
-    const lhs = hoist(b, if (xo) x else coerce(b, x, payload), pre, "__left");
-    const rhs = hoist(b, if (xo) coerce(b, y, payload) else y, pre, "__right");
+    const lhs = hoist(b, watched(b, span, if (xo) x else coerce(b, x, payload), "left"), pre, "__left");
+    const rhs = hoist(b, watched(b, span, if (xo) coerce(b, y, payload) else y, "right"), pre, "__right");
     const opt = if (xo) lhs else rhs;
     const has = mk(b, tt.bool_t, span, .{ .opt_has = opt });
     const value = mk(b, payload, span, .{ .opt_value = .{ .opt, .checked = false } });
@@ -914,8 +918,8 @@ fn both_optional_equal(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span:
     if (!payload_equal(b, payload, span)) return null;
     const t = b.tt().bool_t;
     const pre = new_block(b, span);
-    const lhs = hoist(b, x, pre, "__left");
-    const rhs = hoist(b, y, pre, "__right");
+    const lhs = hoist(b, watched(b, span, x, "left"), pre, "__left");
+    const rhs = hoist(b, watched(b, span, y, "right"), pre, "__right");
     const has = mk(b, t, span, .{ .opt_has = lhs });
     const alike = mk(b, t, span, .{ .compare = .{
         .op = .eq,
@@ -1930,7 +1934,7 @@ fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hi
             and item.data == .enum_lit) {
         var at: u32 = 0;
         const v = tagged_variant(b, value.ty, item, &at) ?? return error_expr(b, n.span);
-        const tag = mk_at(b, value.ty.data.union_.tag.!, value.span, .{ .tag_of = value });
+        const tag = mk_at(b, value.ty.data.union_.tag, value.span, .{ .tag_of = value });
         return mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op, .lhs = tag, .rhs = v } });
     }
     if (value.ty.data == .error_union and item.data == .error_lit) return holds_error(b, n, value, item, op);

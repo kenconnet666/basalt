@@ -129,9 +129,12 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     defer done.deinit(al);
     var failed = false;
     var round: usize = 0;
+    var got: Fixes = undefined;
     while (round < 16) : (round += 1) {
-        var got = Fixes{ .al, .only = only.items, .guesses, .roots = roots.items };
-        for p in paths.items {
+        const last = got;
+        got = .{ .al, .only = only.items, .guesses, .roots = roots.items };
+        for p, root in paths.items, roots.items {
+            if (round != 0 and !last.touched(root)) continue; // 上一遍这里没改过：不必再查（工作区有几十个包）
             _ = build.build(a, p, .{
                 .check_only = true,
                 .quiet = true,
@@ -240,6 +243,12 @@ const Fixes = struct {
         return false;
     }
 
+    // 改过 root 底下的文件吗
+    fn touched(self: *const Fixes, root: []const u8) bool {
+        for f in self.files.items { if (io.path.inside(f.path, root)) return true; }
+        return false;
+    }
+
     fn wants(self: *const Fixes, code: []const u8) bool {
         return self.only.len == 0 or self.only.contains(code);
     }
@@ -250,8 +259,7 @@ const Fixes = struct {
             if (f.path == full) return f;
         }
         self.files.push(self.al, .{ .path = mem.dupe(self.al, u8, full), .text = mem.dupe(self.al, u8, text) });
-        const files = self.files.items; // 先放进局部变量：种子只认局部变量上的 [^1] 是能取地址的位置
-        return &files[^1];
+        return &self.files.items[^1];
     }
 
     fn add(

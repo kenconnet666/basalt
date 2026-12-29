@@ -20,6 +20,6 @@ pub fn main() void {
     const t = Table{ .cells = .{ .{ 7, .{ 1, "a" } }, .{ 8, .{ 2, "b" } } } };
     var maybe: ?Row = null;
     maybe = t.cells[0].1;
-    io.println($"{(t.cells[0].1).0} {second(maybe.!)} {p.0} {p.1} {maybe != null} {t.cells[1].0}");
+    io.println($"{(t.cells[0].1).0} {second(maybe)} {p.0} {p.1} {maybe != null} {t.cells[1].0}");
     io.println($"{#fields(#TypeOf(kinds)).len} {#type_name(kinds.0)} {#type_name(kinds.1)}");
 }

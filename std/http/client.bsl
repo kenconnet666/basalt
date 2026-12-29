@@ -245,7 +245,7 @@ pub const Client = struct {
                 .alpn = &.{"http/1.1"},
                 .diagnostics = opts.tls_diagnostics
             }) catch return error.tls_failed;
-            resp.input.r = resp.tls.!.reader();
+            resp.input.r = resp.tls.reader();
         }
         return resp;
     }

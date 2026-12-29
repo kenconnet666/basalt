@@ -258,9 +258,7 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
         } else if (op == 43 and count == 5 and wide.contains(w[1])) { // OpConstant 类型 结果 低 高
             if (w[4] == 0 and w[3] < 0x8000_0000) small.put(al, w[2], w[3]);
         } else if (op == 43 and count == 4) {
-            if (uint) |u| { // 可空的和不可空的直接比，种子还不认
-                if (w[1] == u and !have.contains(w[3])) have.put(al, w[3], w[2]);
-            }
+            if (w[1] == uint and !have.contains(w[3])) have.put(al, w[3], w[2]);
         }
         at += count;
     }
@@ -286,7 +284,7 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
             if (uint == null) {
                 uint = bound;
                 bound += 1;
-                added.append_slice(&.{ (4 << 16) | 21, uint.!, 32, 0 });
+                added.append_slice(&.{ (4 << 16) | 21, uint, 32, 0 });
             }
             words[at + 1] = uint.!;
             changed = true;
@@ -303,7 +301,7 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
                 if (uint == null) { // 模块里没有 32 位无符号的类型：补一个
                     uint = bound;
                     bound += 1;
-                    added.append_slice(&.{ (4 << 16) | 21, uint.!, 32, 0 });
+                    added.append_slice(&.{ (4 << 16) | 21, uint, 32, 0 });
                 }
                 if (!have.contains(value)) {
                     added.append_slice(&.{ (4 << 16) | 43, uint.!, bound, value });

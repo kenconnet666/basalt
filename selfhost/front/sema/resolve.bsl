@@ -820,7 +820,7 @@ pub fn local_type(
             if (x.env) |e| nd.depth = env_depth(e);
             if (made == null and x.c.src().text[val.span.begin..val.span.end].contains(display)) { // const Row = struct { fn sum(self: *const Row) … }：里面能写自己
                 nd.env = own_env(x.al(), x.env);
-                nd.env.!.put(x.al(), display, .{ .ty = t });
+                nd.env.put(x.al(), display, .{ .ty = t });
             }
             nd.outer = outer;
             if (made) |f| { if (f.type_made == null) f.type_made = t; }
@@ -2958,7 +2958,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
         }
         for bits in ([_]u16{ 8, 16, 32, 64 }) {
             tag = x.tt().int_t(bits, lo < 0, false);
-            if (types.fits(lo, tag.!) and types.fits(hi, tag.!)) break;
+            if (types.fits(lo, tag) and types.fits(hi, tag)) break;
         }
     }
     et.tag = tag;

@@ -67,16 +67,35 @@ pub const Scoped = struct {
     local: *hir.Local,
 };
 
+// 一条纯的字段路径（path_steps 认的）上各个字段、变体的名字，从根往外
+fn step_names(a: mem.Allocator, e: *hir.Expr, out: *RawList([]const u8)) void {
+    switch (e.data) {
+        .field => |f| {
+            step_names(a, f.base, out);
+            if (f.base.ty.data is .struct_ s) out.push(a, s.fields.items[f.index].name);
+        },
+        .payload => |p| {
+            step_names(a, p.base, out);
+            if (p.base.ty.data is .union_ u) out.push(a, u.variants.items[p.variant].name);
+        },
+        .deref => |p| step_names(a, p, out),
+        .opt_value => |o| step_names(a, o.opt, out),
+        else => {},
+    }
+}
+
 // 只有不可变局部量的标签在分支内保持不变。多个提前退出可逐一排除分支。
 // path：判的是这个局部变量底下的一条字段路径（b.inner、self.report.errors；用户 2026-12-25 定）时，从变量往外依次是哪几步
 // （字段的下标、deref_step、value_step）；空的是变量自己
-const ChoiceFact = struct {
+pub const ChoiceFact = struct {
     local: *hir.Local,
     variant: u32,
     matches: bool,
     dead: bool = false, // 之后又赋了可能为空的值
     path: []const u32 = &.{},
-    stored: bool = false // 不是判过，是刚存了非空的值（assume_stored）
+    names: []const []const u8 = &.{}, // 路径上各个字段的名字（赋值的左边和它比，forget_assigned）
+    // 种子（2026-12-27b）还不认的：几支合到一起才知道的（keep_common）、给旁边的字段赋过值还留着的
+    newer: bool = false
 };
 
 const deref_step: u32 = 0xFFFF_FFFF; // 路径上的一步：经指针
@@ -131,6 +150,9 @@ pub const Body = struct {
     names: RawList(Scoped) = .{}, // 作用域里的名字：往外找就是从后往前
     marks: RawList(ScopeMark) = .{},
     facts: RawList(ChoiceFact) = .{},
+    // 上一次 present 认的都是 newer 的：selfhost、std 里的 .! 去不得，先不说它多余（换了种子就去掉）
+    only_newer: bool = false,
+    left: RawList(ChoiceFact) = .{}, // 刚离开的那个作用域走到末尾时知道的（if 的几支走完以后合并用，keep_common）
     binding: bool = false, // 正在查循环里一个局部变量的初值（var t = try thread.spawn(…)）：S119 先记在 later 里
     later: ?*const hir.LaterWarning = null,
     own_braces: bool = false, // 正在查的字符串里 {…} 是它自己的语法（#asm 的模板）：不报 S118
@@ -167,6 +189,7 @@ pub const Body = struct {
     borrows: RawList(Borrow) = .{}, // 外层的变量里存着里层块的局部变量 / 临时值的地址：那个块结束时记到变量上（Local.stale）
     quiet_stale: bool = false, // 正在查赋值的目标、取字段的左边：读到悬空的变量先不报（由它们自己判）
     wants: ?*Type = null, // 正在查的这个调用，外面要什么类型（少写了类型参数时照它补）
+    watch: ?*Watch = null, // #expect 正查的比较（expect.watched）
     keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
     addr_of_unwrap: bool = false, // 正查的 x.! 是 & 的操作数（&x.!）：那里的 .! 不算多余（unwrap_error 不报 S116）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
@@ -229,6 +252,15 @@ pub const Body = struct {
 
     pub fn pop_scope(self: *Body) void {
         const mark = self.marks.pop().!;
+        self.left.clear();
+        if (self.live_defers == mark.defers) { // 有 defer 的不算：它在离开时跑，可能又设成空的
+            for f in self.facts.items[mark.facts..] {
+                if (f.dead) continue;
+                var kept = f;
+                kept.newer = true;
+                self.left.push(self.al(), kept);
+            }
+        }
         self.names.items = self.names.items[0..mark.names];
         self.facts.items = self.facts.items[0..mark.facts];
         self.live_defers = mark.defers; // 块里的 defer 出了块就做完了
@@ -270,13 +302,7 @@ pub const Body = struct {
             if (has and l == null) { // x.f != null：记在这条字段路径上（narrowed_path）
                 var steps: RawList(u32) = .{};
                 if (path_steps(self.al(), o, &steps)) |root| {
-                    if (steps.items.len != 0)
-                        self.facts.push(self.al(), .{
-                            .local = root,
-                            .variant = 1,
-                            .matches = true,
-                            .path = steps.items
-                        });
+                    if (steps.items.len != 0) self.path_present(root, o, steps.items);
                 }
             }
             return;
@@ -312,6 +338,45 @@ pub const Body = struct {
         return false;
     }
 
+    // 一支走完的时候知道哪些不是空的：条件给的（从 saved 起）和这一支里新知道的（left）
+    pub fn known_after(self: *Body, saved: usize) []const ChoiceFact {
+        var all: RawList(ChoiceFact) = .{};
+        for f in self.facts.items[saved..] { if (!f.dead) all.push(self.al(), f); }
+        all.append_slice(self.al(), self.left.items);
+        return all.items;
+    }
+
+    // if 走完以后：走得下来的那一支（两支都走得下来的，两边都成立的）知道的接着算数——
+    // if (p == null) { p = make(); } 以后 p 不是空的。yes 是 then 走到末尾时知道的，现在站在 otherwise 的末尾
+    fn join_if(self: *Body, saved: usize, then: *hir.Stmt, yes: []const ChoiceFact, otherwise: ?*hir.Stmt) void {
+        if (otherwise == null) self.left.clear();
+        if (diverges(then)) self.facts.append_slice(self.al(), self.left.items)
+        else if (otherwise != null and diverges(otherwise)) self.keep_common(saved, &.{yes})
+        else self.keep_common(saved, &.{ yes, self.known_after(saved) });
+    }
+
+    // 几支合到一起：saved 以后只留每一支都知道的
+    pub fn keep_common(self: *Body, saved: usize, sides: []const []const ChoiceFact) void {
+        self.facts.items = self.facts.items[0..saved];
+        if (sides.len == 0) return; // 哪一支也走不下来
+        for f in sides[0] {
+            var everywhere = true;
+            for side in sides[1..] { everywhere = everywhere and says_same(side, f); }
+            if (!everywhere) continue;
+            var kept = f;
+            kept.newer = true;
+            self.facts.push(self.al(), kept);
+        }
+    }
+
+    fn says_same(side: []const ChoiceFact, f: ChoiceFact) bool {
+        for x in side {
+            if (x.local == f.local and x.variant == f.variant and x.matches == f.matches and x.path.eql(f.path))
+                return true;
+        }
+        return false;
+    }
+
     // var 能不能在判过空以后当载荷：函数里没有对它取地址，闭包里也没给它赋可能为空的值
     fn narrowable(self: *Body, l: *hir.Local) bool {
         if (!l.is_mut) return true;
@@ -337,15 +402,16 @@ pub const Body = struct {
         var names: RawList([]const u8) = .{};
         defer names.deinit(self.al());
         assigned_names(self.al(), n, &names);
-        var roots: RawList([]const u8) = .{}; // 赋值的左边里出现的名字（b.count = …、b.* = … 的 b）：它底下判过的字段路径不再算数
-        defer roots.deinit(self.al());
+        var places: RawList(Place) = .{}; // 赋值写到的地方：经过它的字段路径不再算数，旁边的字段照旧
+        defer places.deinit(self.al());
         var paths = false;
         for f in self.facts.items { paths = paths or f.path.len != 0; }
-        if (paths) assigned_roots(self.al(), n, &roots);
+        if (paths) assigned_places(self.al(), n, &places);
         for *f in self.facts.items {
             if (f.path.len != 0) {
-                for name in roots.items {
-                    if (name == f.local.name) f.dead = true;
+                for p in places.items {
+                    if (p.root != f.local.name) continue;
+                    if (p.reaches(f.names)) f.dead = true else f.newer = true;
                 }
                 continue;
             }
@@ -367,14 +433,16 @@ pub const Body = struct {
         return fr.captured.items[read.data.field.index];
     }
 
-    // 知道 l 底下这条路径不是空的：是判过的，还是刚存了非空的值（两样都有的算判过）
-    fn present(self: *const Body, l: *const hir.Local, path: []const u32) ?ChoiceFact {
-        var got: ?ChoiceFact = null;
+    // 知道 l 底下这条路径不是空的：判过，或者刚存了非空的值
+    fn present(self: *Body, l: *const hir.Local, path: []const u32) bool {
+        self.only_newer = true;
+        var found = false;
         for f in self.facts.items {
             if (f.local != l or f.dead or !f.matches or !f.path.eql(path)) continue;
-            if (got == null or got.stored) got = f;
+            found = true;
+            self.only_newer = self.only_newer and f.newer;
         }
-        return got;
+        return found;
     }
 
     /// 往 lhs（局部变量、字段路径）里存了非空的值：以后当非空用，到下次可能存空的为止（同 TypeScript）
@@ -383,18 +451,27 @@ pub const Body = struct {
         var steps: RawList(u32) = .{};
         const l = path_steps(self.al(), lhs, &steps) ?? return;
         if (!self.narrowable(l)) return;
-        self.facts.push(self.al(), .{ .local = l, .variant = 1, .matches = true, .path = steps.items, .stored = true });
+        self.path_present(l, lhs, steps.items);
+    }
+
+    // e（根是 l、一路是 steps）不是空的
+    fn path_present(self: *Body, l: *hir.Local, e: *hir.Expr, steps: []const u32) void {
+        var names: RawList([]const u8) = .{};
+        step_names(self.al(), e, &names);
+        self.facts.push(
+            self.al(), .{ .local = l, .variant = 1, .matches = true, .path = steps, .names = names.items }
+        );
     }
 
     pub fn narrowed(self: *Body, l: *hir.Local, span: ast.Span) ?*hir.Expr {
         if (self.facts.items.len == 0) return null;
         if (l.ty.data == .optional) { // 判过不是 null 的 ?T：当它的载荷
             if (self.keep_optional) return null;
-            const known = self.present(l, &.{}) ?? return null;
+            if (!self.present(l, &.{})) return null;
             // defer 的体到离开时才跑：那时它可能又被设成空的了，取的时候查一下
             const late = self.defer_depth > 0 and l.is_mut;
             return mk(self, l.ty.data.optional, span, .{ .opt_value = .{
-                .opt = local_ref(self, l, span), .checked = late, .narrowed = late, .stored = known.stored
+                .opt = local_ref(self, l, span), .checked = late, .narrowed = late
             } });
         }
         if (l.ty.data != .union_ or !l.ty.data.union_.choice) return null;
@@ -434,12 +511,11 @@ pub const Body = struct {
         defer steps.deinit(self.al());
         const root = path_steps(self.al(), e, &steps) ?? return null;
         if (steps.items.len == 0) return null;
-        const known = self.present(root, steps.items) ?? return null;
+        if (!self.present(root, steps.items)) return null;
         return mk(self, e.ty.data.optional, span, .{ .opt_value = .{
             .opt = e,
             .checked = root.is_mut or steps.items.contains(deref_step),
-            .narrowed = true,
-            .stored = known.stored
+            .narrowed = true
         } });
     }
 
@@ -1290,7 +1366,11 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
     switch (n.data) {
         .var_decl => |v| return local_var(b, n, v),
         .assign => |a| return assign(b, n, a),
-        .block => |blk| return st(b, n.span, .{ .block = block(b, n, blk.stmts) }),
+        .block => |blk| {
+            const inside = block(b, n, blk.stmts);
+            b.facts.append_slice(b.al(), b.left.items); // 走完它才到后面：里面知道的接着算数
+            return st(b, n.span, .{ .block = inside });
+        },
         .defer_stmt => |d| return defer_stmt(b, n, d),
         .if_expr => |i| {
             if (i.capture != null or i.else_capture != null) return if_capture(b, n, i);
@@ -1308,6 +1388,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 if (other != null) skip_node(b, other); // 不查的那支（别的平台的代码）里用到的不算没用过
                 const taken: ?*ast.Node = if (yes) i.then else i.otherwise;
                 const s = if (taken != null) branch(b, taken) else null;
+                if (taken != null) b.facts.append_slice(b.al(), b.left.items);
                 const always = mk(b, b.tt().bool_t, n.span, .{ .bool_ = true });
                 return st(b, n.span, .{ .if_ = .{
                     .cond = always,
@@ -1322,14 +1403,12 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             const outside = b.names.items.len;
             b.names.append_slice(b.al(), bound);
             const then = branch(b, i.then);
+            const yes = b.known_after(saved);
             b.names.items = b.names.items[0..outside];
             b.facts.items = b.facts.items[0..saved];
             b.assume_choice(cond, false);
             const otherwise: ?*hir.Stmt = if (i.otherwise) |o| branch(b, o) else null;
-            if (!diverges(then)) {
-                b.facts.items = b.facts.items[0..saved];
-                if (otherwise != null and diverges(otherwise)) b.assume_choice(cond, true);
-            }
+            b.join_if(saved, then, yes, otherwise);
             const s = st(b, n.span, .{ .if_ = .{
                 .cond = hinted(b, cond, then_hint, else_hint, i.cond.span),
                 .then,
@@ -1394,7 +1473,9 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         .switch_expr => |sw| {
             const k = enter_label(b, n, sw.label);
             defer b.labels.items = b.labels.items[0..k];
-            return switch_lower(b, n, sw, null, .{});
+            const s = switch_lower(b, n, sw, null, .{});
+            b.facts.append_slice(b.al(), b.left.items); // 每一支都知道的（switch_lower 合好了留在它自己的作用域里）
+            return s;
         },
         .comptime_expr => |value| {
             if (value.data == .block) {
@@ -1511,7 +1592,14 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         s.body = st(b, w.body.span, .{ .block = blk });
     }
     b.pop_scope();
+    const only_when_false = !b.loops.items[^1].used_break;
     b.loops.pop();
+    if (only_when_false) { // while (p == null) { p = next(); } 以后 p 不是空的
+        const from = b.facts.items.len;
+        b.left.clear();
+        b.assume_choice(cond, false);
+        b.keep_common(from, &.{b.known_after(from)});
+    }
     return st(b, n.span, .{ .while_ = s });
 }
 
@@ -2203,9 +2291,52 @@ fn assigned_names(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) voi
     });
 }
 
-// n 里各个赋值（= 和复合的都算）的左边里出现的名字：b.count = …、b.* = …、xs[i].f = … 的 b、xs、i（多算的只是少缩小一点）
-fn assigned_roots(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
-    ast.visit(a, n, |x| => { if (x.data is .assign s) idents_in(a, s.lhs, out); });
+// 赋值写到的一处：p.next.val = … 是 p 和 next、val；b.* = … 只有 b
+const Place = struct {
+    root: []const u8,
+    names: []const []const u8 = &.{},
+
+    // 写它会不会换掉 path 这条路径上的哪一段：它的名字依次都在 path 里（p.next 换掉 p.next、p.next.b；p.val 和 p.next.val 换不掉 p.next）
+    fn reaches(self: Place, path: []const []const u8) bool {
+        var at: usize = 0;
+        for name in path { if (at < self.names.len and self.names[at] == name) at += 1; }
+        return at == self.names.len;
+    }
+};
+
+// n 里各个赋值（= 和复合的都算）写到哪
+fn assigned_places(@arena a: mem.Allocator, n: *ast.Node, out: *RawList(Place)) void {
+    ast.visit(a, n, |x| => { if (x.data is .assign s) place_of(a, s.lhs, out); });
+}
+
+fn place_of(@arena a: mem.Allocator, lhs: *ast.Node, out: *RawList(Place)) void {
+    var names: RawList([]const u8) = .{};
+    var at = lhs;
+    while (true) {
+        switch (at.data) {
+            .ident => |root| {
+                names.items.reverse();
+                out.push(a, .{ .root, .names = names.items });
+                return;
+            },
+            .field => |f| {
+                names.push(a, f.name);
+                at = f.base;
+            },
+            .deref, .unwrap_error => |p| at = p,
+            .index, .slice, .call => return, // xs[i].f = …、get(p).f = …：判过的路径里没有下标和调用，写不到（别名的取的时候会查）
+            .anon_init => |items| { // .{ a.x, b } = …
+                for it in items { place_of(a, it.value, out); }
+                return;
+            },
+            else => { // 别的写法分不清写到哪：出现的名字底下的都算
+                var roots: RawList([]const u8) = .{};
+                idents_in(a, at, &roots);
+                for root in roots.items { out.push(a, .{ .root }); }
+                return;
+            },
+        }
+    }
 }
 
 fn idents_in(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
@@ -3363,10 +3494,31 @@ fn destructure_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     return st(b, n.span, .{ .block = out });
 }
 
+// .{ x, y } = .{ … } 的右边该是什么：左边几个的类型排成的元组；有 _、类型没认出来的不管（右边自己定）
+fn wanted_tuple(b: *Body, pat: []const ast.InitItem, rhs: *ast.Node, spots: []const ?*hir.Expr) ?*Type {
+    if (rhs.data != .anon_init or rhs.data.anon_init.len != pat.len) return null;
+    var wants: RawList(*Type) = .{};
+    defer wants.deinit(b.al());
+    for it, spot, given in pat, spots, rhs.data.anon_init {
+        const s = spot ?? return null;
+        if (is_err(s.ty) or it.name.len != 0 or given.name.len != 0 or given.spread) return null;
+        wants.push(b.al(), s.ty);
+    }
+    return b.tt().tuple(wants.items);
+}
+
 // .{ a, b } = .{ b, a }; / .{ .lo, .hi } = bounds(xs);：右边先整个算出来放进隐藏变量，再逐个赋给已有的变量（syntax.md 第 3 节）
 fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     const pat = a.lhs.data.anon_init;
-    var rhs = check(b, a.rhs, null);
+    // 左边的先查：右边是 .{ … } 时照它们的类型查（.{ p, n } = .{ null, 3 }）
+    var spots: RawList(?*hir.Expr) = .{};
+    defer spots.deinit(b.al());
+    for it in pat {
+        const skip = it.value.data == .enum_lit or (it.value.data == .ident and it.value.data.ident == "_");
+        spots.push(b.al(), if (skip) null else check_optional(b, it.value));
+    }
+    var rhs = check(b, a.rhs, wanted_tuple(b, pat, a.rhs, spots.items));
+    b.forget_assigned(n);
     if (is_err(rhs.ty)) return null;
     rhs = pointed(b, rhs);
     const t = rhs.ty;
@@ -3418,8 +3570,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
                 continue;
             }
         }
-        if (target.data == .ident and target.data.ident == "_") continue;
-        const lhs = check(b, target, null);
+        const lhs = spots.items[k] ?? continue;
         if (is_err(lhs.ty)) continue;
         if (!is_place(lhs) or !is_mutable(lhs)) {
             rep(
@@ -3457,12 +3608,15 @@ fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
     const has = cond_capture(b, i.cond, i.capture, i.else_capture, outer, &payload, &err);
     const then_hint = branch_hint(b, i.then);
     const else_hint = branch_hint(b, i.otherwise);
+    const saved = b.facts.items.len;
     const then = if (i.capture) |cap| st(b, i.then.span, .{ .block = capture_body(b, i.then, cap, payload) })
         else branch(b, i.then);
+    const yes = b.known_after(saved);
     var otherwise: ?*hir.Stmt = null;
     if (i.otherwise) |o| {
         otherwise = if (i.else_capture) |ec| st(b, o.span, .{ .block = capture_body(b, o, ec, err) }) else branch(b, o);
     }
+    b.join_if(saved, then, yes, otherwise);
     const cond = if (has != null) hinted(b, has, then_hint, else_hint, i.cond.span)
         else mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond, .then, .otherwise } }));

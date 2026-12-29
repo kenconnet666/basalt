@@ -776,7 +776,7 @@ fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64)
     if (data.len != 0) {
         if (img.section_addr(".eh_frame") catch null) |addr| {
             m.section = .{ .data, .addr, .bias };
-            m.fdes = sorted_fdes(a, m.section.!);
+            m.fdes = sorted_fdes(a, m.section);
             m.section.!.fdes = m.fdes;
         }
     }

@@ -588,7 +588,7 @@ pub fn masked_memory(site: *const Site) *hir.Expr {
         vt = vec_type(b, name, args[0], 0) ?? return error_expr(b, s);
     } else {
         val = vec_arg(b, name, args[if (scattered) 2 else 1], 0) ?? return error_expr(b, s);
-        vt = val.!.ty;
+        vt = val.ty;
     }
     const elem = vt.data.vector.elem;
     if (elem.data == .bool_ or (elem.is_int() and elem.data.int.bits % 8 != 0)) {
@@ -600,11 +600,11 @@ pub fn masked_memory(site: *const Site) *hir.Expr {
     if (scattered) {
         const at: usize = if (load) 2 else 1;
         idx = vec_arg(b, name, args[at], 0) ?? return error_expr(b, s);
-        const iv = idx.!.ty.data.vector;
+        const iv = idx.ty.data.vector;
         if (!iv.elem.is_int() or iv.len != vt.data.vector.len) {
             rep(
                 b, "S002", args[at].span,
-                $"the indices of '#{name}' are a #Vector({vt.data.vector.len}, integer), found {tname(b, idx.!.ty)}"
+                $"the indices of '#{name}' are a #Vector({vt.data.vector.len}, integer), found {tname(b, idx.ty)}"
             );
             return error_expr(b, s);
         }

@@ -216,7 +216,7 @@ fn same(x: *const [depth]usize, y: *const [depth]usize) bool {
 }
 
 test "大块内存的记录：过了门槛的都记下、记在同一处，表变大以后也找得到；放掉的不再有" {
-    if (builtin.arch == "wasm32" or builtin.os == .none) return; // 抓不到栈
+    if (builtin.os == .wasi or builtin.os == .none) return; // 抓不到栈
     const before = state.from;
     defer record_from(before);
     record_from(0);

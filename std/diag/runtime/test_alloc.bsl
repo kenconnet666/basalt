@@ -35,6 +35,10 @@ const Lock = struct {
     }
 };
 
+// 调试版填的记号：刚要来的（还没写过就读，读到的不是碰巧的 0）；还回去的（同 std.heap：还拿着它的读出来明显不对，不是时好时坏）
+const fresh_byte: u8 = 0xAA;
+const freed_byte: u8 = 0xDD;
+
 const Block = struct {
     ptr: [*]u8,
     size: usize,
@@ -69,32 +73,86 @@ const Block = struct {
     }
 };
 
+// 没还的块。items 挨着放（报泄漏时照分配的先后数），slots 按地址找：开放寻址，一格是下标加一（0 是空的），格数是 items 的两倍
 const Ledger = struct {
     items: ?[*]Block = null,
+    slots: ?[*]u32 = null,
     count: usize = 0,
     capacity: usize = 0,
     bytes: usize = 0,
 
+    // p 的那一格该从哪找起
+    fn home(self: *const Ledger, p: [*]u8) usize {
+        const key = (#int_from_ptr(p) as u64 >> 4) *% 0x9E37_79B9_7F4A_7C15;
+        return (key >> 32) as usize & (self.capacity * 2 - 1);
+    }
+
+    // p 在哪一格；没有的话是给它的空格
+    fn slot_of(self: *const Ledger, p: [*]u8) usize {
+        var at = self.home(p);
+        while (self.slots.![at] != 0 and self.items.![self.slots.![at] - 1].ptr != p) {
+            at = (at + 1) & (self.capacity * 2 - 1);
+        }
+        return at;
+    }
+
+    fn find(self: *const Ledger, p: [*]u8) ?usize {
+        if (self.count == 0) return null;
+        const i = self.slots.![self.slot_of(p)];
+        return if (i == 0) null else i - 1;
+    }
+
+    fn grow(self: *Ledger) bool {
+        const cap = if (self.capacity == 0) 64 else #checked_mul(self.capacity, 2) ?? return false;
+        const len = #checked_mul(cap, #size_of(Block)) ?? return false;
+        const raw: ?[*]u8 = if (self.items) |p| p as [*]u8 else null;
+        self.items = (streams.resize(raw, self.count * #size_of(Block), len) ?? return false) as [*]Block;
+        const slots = (streams.resize(null, 0, cap * 2 * #size_of(u32)) ?? return false) as [*]u32;
+        for i in [0 .. cap * 2) { slots[i] = 0; }
+        if (self.slots) |old| streams.release(old as [*]u8);
+        self.slots = slots;
+        self.capacity = cap;
+        for i in [0..self.count) { slots[self.slot_of(self.items.![i].ptr)] = i as u32 + 1; }
+        return true;
+    }
+
     fn add(self: *Ledger, b: *const Block) bool {
         const total = #checked_add(self.bytes, b.size) ?? return false;
-        if (self.count == self.capacity) {
-            const cap = if (self.capacity == 0) 64 else #checked_mul(self.capacity, 2) ?? return false;
-            const len = #checked_mul(cap, #size_of(Block)) ?? return false;
-            const raw: ?[*]u8 = if (self.items) |p| p as [*]u8 else null;
-            const grown = streams.resize(raw, self.count * #size_of(Block), len) ?? return false;
-            self.items = grown as [*]Block;
-            self.capacity = cap;
-        }
+        if (self.count == self.capacity and !self.grow()) return false;
         self.items.![self.count] = b.*;
+        self.slots.![self.slot_of(b.ptr)] = self.count as u32 + 1;
         self.count += 1;
         self.bytes = total;
         return true;
     }
 
+    // 去掉第 i 个：它的格子由后面排着的补上（不留“删过”的记号），最后一个块挪到它的位置
+    fn remove(self: *Ledger, i: usize) void {
+        const slots = self.slots.!;
+        const items = self.items.!;
+        const mask = self.capacity * 2 - 1;
+        self.bytes -= items[i].size;
+        var hole = self.slot_of(items[i].ptr);
+        var at = hole;
+        while (true) {
+            at = (at + 1) & mask;
+            if (slots[at] == 0) break;
+            const from = self.home(items[slots[at] - 1].ptr);
+            if ((at -% from) & mask < (at -% hole) & mask) continue; // 它的起点在空格后面：挪过去就找不到了
+            slots[hole] = slots[at];
+            hole = at;
+        }
+        slots[hole] = 0;
+        self.count -= 1;
+        if (i == self.count) return;
+        slots[self.slot_of(items[self.count].ptr)] = i as u32 + 1;
+        items[i] = items[self.count];
+    }
+
     // 表已经从状态上摘下，符号化、输出回调和释放都在锁外
     fn finish(self: *const Ledger) bool {
         const items = self.items ?? return false;
-        defer streams.release(items as [*]u8);
+        defer self.release();
         const report = self.count != 0;
         var out = Buffer{ .stdout = true };
         if (report) {
@@ -120,6 +178,12 @@ const Ledger = struct {
         }
         return report;
     }
+
+    // 只放掉记录的表
+    fn release(self: *const Ledger) void {
+        if (self.items) |x| streams.release(x as [*]u8);
+        if (self.slots) |x| streams.release(x as [*]u8);
+    }
 };
 
 const State = struct {
@@ -137,7 +201,7 @@ const State = struct {
         self.abandoned = panicked;
         self.lock.leave();
         if (!panicked) return records.finish();
-        if (records.items) |x| streams.release(x as [*]u8); // 只放掉记录的表
+        records.release();
         return false;
     }
 };
@@ -207,7 +271,10 @@ export fn bs_test_alloc(state: *anyopaque, size: usize, align: usize) ?[*]u8 {
     const abandoned = d.abandoned;
     const recorded = !d.closed and d.ledger.add(&b);
     d.lock.leave();
-    if (recorded or abandoned) return p;
+    if (recorded or abandoned) {
+        if (builtin.mode == .debug) p[0..size].fill(fresh_byte);
+        return p;
+    }
     bs_sys_free(p, size, align);
     return null;
 }
@@ -230,15 +297,16 @@ export fn bs_test_resize(state: *anyopaque, p: [*]u8, old: usize, new: usize, al
     return false;
 }
 
+fn give_back(p: [*]u8, size: usize, align: usize) void {
+    if (builtin.mode == .debug) p[0..size].fill(freed_byte);
+    bs_sys_free(p, size, align);
+}
+
 export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) void {
     const d = state as *State;
     d.lock.enter();
-    const records = &d.ledger;
-    var i = records.count;
-    while (i != 0) {
-        i -= 1;
-        const b = &records.items.![i];
-        if (b.ptr != p) continue;
+    if (d.ledger.find(p)) |i| {
+        const b = &d.ledger.items.![i];
         if (b.size != size or b.alignment != align) {
             const actual = b.size;
             const alignment = b.alignment;
@@ -258,15 +326,12 @@ export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) v
             }
             bs_panic(msg.end_z(), "?", 0);
         }
-        records.bytes -= size;
-        records.count -= 1;
-        if (i != records.count) b.* = records.items.![records.count];
+        d.ledger.remove(i);
         d.lock.leave();
-        bs_sys_free(p, size, align);
-        return;
+        return give_back(p, size, align);
     }
     const abandoned = d.abandoned;
     d.lock.leave();
-    if (abandoned) return bs_sys_free(p, size, align); // 测试 panic 以前要的、以后要的，记录都没有了
+    if (abandoned) return give_back(p, size, align); // 测试 panic 以前要的、以后要的，记录都没有了
     bs_panic("freeing memory this allocator doesn't own (freed twice, or allocated by another allocator)", "?", 0);
 }

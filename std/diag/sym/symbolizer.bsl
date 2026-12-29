@@ -229,7 +229,7 @@ pub const Symbolizer = struct {
         }
         if (self.shared) |*cached| cached.deinit(self.a);
         self.shared = .{ .mapping = mapped, .bytes, .loaded };
-        return self.shared.!.loaded.lookup(out, at, frames);
+        return self.shared.loaded.lookup(out, at, frames);
     }
 
     fn load(self: *Symbolizer) !void {

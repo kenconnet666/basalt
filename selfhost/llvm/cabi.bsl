@@ -415,7 +415,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
             _ = api.build_ret(e.b, vals.items[0]);
         }
     }
-    api.instruction_erase_from_parent(e.alloca_point.!);
+    api.instruction_erase_from_parent(e.alloca_point);
     e.alloca_point = outer_point;
     e.nested = outer_nested;
     debug.end_function(e);

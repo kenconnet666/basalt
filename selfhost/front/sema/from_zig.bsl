@@ -431,7 +431,7 @@ fn cast_to(b: *Body, whole: ast.Span, bc: ast.BuiltinCall, want: ?*Type, shown: 
     var value: ?*hir.Expr = null;
     if (t == null and bc.name == "@intFromEnum") { // 没说要什么类型的：枚举自己的
         value = check(b, x, null);
-        if (value.!.ty.data is .enum_ e) t = e.tag;
+        if (value.ty.data is .enum_ e) t = e.tag;
     }
     if (t != null and is_err(t)) t = null; // 那边的类型报过错了
     if (t == null) {

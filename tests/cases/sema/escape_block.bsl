@@ -38,7 +38,7 @@ fn block_field(n: u32) Holder {
         var x: u32 = k;
         x += 1;
         h.p = &x;
-        h.n += h.p.!.*; // 还在块里：好的
+        h.n += h.p.*; // 还在块里：好的
     }
     if (h.n == 0) return .{};
     return h; // #error(S031): 'h' still points into 'x'

@@ -958,7 +958,7 @@ pub const TypeTable = struct {
     pub fn decl_kind_t(self: *TypeTable) *Type {
         if (self.decl_kind) |t| return t;
         self.decl_kind = self.builtin_enum("#DeclKind", &.{ "function", "constant", "variable", "type" });
-        return self.decl_kind.!;
+        return self.decl_kind;
     }
 
     // #parts(s) 的一段：字面的文字（.hole 是 false），或者一个洞（.text 是它的源码、.spec 是冒号后面的格式）
@@ -1017,19 +1017,19 @@ pub const TypeTable = struct {
         self.os = self.builtin_enum("builtin.Os", &.{
             "windows", "linux", "macos", "android", "wasi", "vulkan", "amdhsa", "webgpu", "none"
         }); // 次序同 selfhost/platform/target.bsl 的 Os
-        return self.os.!;
+        return self.os;
     }
 
     pub fn mode_t(self: *TypeTable) *Type {
         if (self.mode) |t| return t;
         self.mode = self.builtin_enum("builtin.Mode", &.{ "debug", "release" });
-        return self.mode.!;
+        return self.mode;
     }
 
     pub fn sanitize_t(self: *TypeTable) *Type {
         if (self.sanitize) |t| return t;
         self.sanitize = self.builtin_enum("builtin.Sanitize", &.{ "none", "address", "thread" });
-        return self.sanitize.!;
+        return self.sanitize;
     }
 
     // #type_kind(T) 的结果：和关键字同名的后面加 _
@@ -1040,21 +1040,21 @@ pub const TypeTable = struct {
             "optional", "error_set", "error_union", "function", "interface_", "closure", "type",
             "decimal", "fixed", "vector", "matrix"
         });
-        return self.type_kind.!;
+        return self.type_kind;
     }
 
     // 不知道是什么的一块内存（C 的 void * 指着的）：没有字段的结构体
     pub fn anyopaque(self: *TypeTable) *Type {
         if (self.anyopaque_t) |t| return t;
         self.anyopaque_t = self.builtin_struct("anyopaque", &.{});
-        return self.anyopaque_t.!;
+        return self.anyopaque_t;
     }
 
     // fn 的回调参数里只在那里出现的 $X：每次贴的时候按实参定，实例里先绑这个占位的类型
     pub fn per_paste(self: *TypeTable) *Type {
         if (self.per_paste_t) |t| return t;
         self.per_paste_t = self.builtin_struct("(inferred at each callback call)", &.{});
-        return self.per_paste_t.!;
+        return self.per_paste_t;
     }
 
     // 错误集和其他类型一样，null 是没有载荷的独立标签。

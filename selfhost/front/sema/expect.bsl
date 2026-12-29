@@ -14,20 +14,47 @@ fn expect_type(b: *Body) *Type {
     return tt.error_union(tt.void_t);
 }
 
+// #expect 正查的那个比较：按内容比的（可空、结构体、元组、数组、重载的 ==）在比较展开以前把两边存进隐藏变量、记下来，
+// 失败时打出来。认位置：里面套着的比较（lambda 里的、实参里的）不算
+pub const Watch = struct { at: ast.Span, pre: *hir.Block, parts: *RawList(Part) };
+
+/// 查 at 处的比较时，按内容比的一边 e：#expect 盯着的就存起来，给存着的那个
+pub fn watched(b: *Body, at: ast.Span, e: *hir.Expr, side: []const u8) *hir.Expr {
+    const w = b.watch ?? return e;
+    if (w.at.begin != at.begin or w.at.end != at.end or is_err(e.ty) or e.ty.is_untyped() or e.ty.data == .noreturn)
+        return e;
+    return noted(b, side, hoist_parts(b, e, w.pre, w.parts), w.pre, w.parts);
+}
+
+// e 存进隐藏变量，失败时写成 “text = 值”
+fn noted(b: *Body, text: []const u8, e: *hir.Expr, pre: *hir.Block, parts: *RawList(Part)) *hir.Expr {
+    const local = hoist_side(b, e, pre);
+    parts.push(b.al(), .{ .text, .value = local });
+    return local;
+}
+
 // #expect(cond)：cond 是一个比较时两边各算一次、存进隐藏变量，失败时打出两边的值
 pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     const s = n.span;
     const rt = expect_type(b);
-    var c = expr(b, arg, b.tt().bool_t);
-    if (is_err(c.ty)) return error_expr(b, s);
     const pre = new_block(b, s);
-    const x = mem.create(b.al(), hir.Expect);
-    x.* = .{ .ok = c, .text = n_text(b, arg.span) };
     // power assert：条件里能打出来的子表达式按算的先后存进隐藏变量，失败时一个个打出值（运行器的 expect_note；只在测试构建里有）
     var parts: RawList(Part) = .{};
     defer parts.deinit(b.al());
     const notes = std_decl(b.x.c.w, "std.diag.runner", "expect_note") != null;
-    if (c.data == .compare and types.expect_kind(c.data.compare.lhs.ty) != .plain) {
+    var watch = Watch{ .at = arg.span, .pre, .parts = &parts };
+    const outer = b.watch;
+    b.watch = if (notes) &watch else null;
+    var c = expr(b, arg, b.tt().bool_t);
+    b.watch = outer;
+    if (is_err(c.ty)) return error_expr(b, s);
+    const x = mem.create(b.al(), hir.Expect);
+    x.* = .{ .ok = c, .text = n_text(b, arg.span) };
+    if (parts.items.len != 0) {
+        // 按内容比的：两边已经存好了（watched）
+    } else if (notes and c.data == .compare and by_name(b, &c.data.compare, pre, &parts)) {
+        // 两边存好了
+    } else if (c.data == .compare and types.expect_kind(c.data.compare.lhs.ty) != .plain) {
         const cmp = &c.data.compare;
         x.kind = types.expect_kind(cmp.lhs.ty);
         // 左边整个算完（存进隐藏变量）再碰右边：右边可能看左边改过的状态（reader.read(37) == text[37..reader.end()]）
@@ -42,7 +69,7 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
         c = hoist_parts(b, c, pre, &parts);
     }
     x.ok = c;
-    if (parts.items.len > 0) { // if (!ok) { expect_note("price * qty", t1); … }
+    if (parts.items.len > 0) { // const r = 断言（没过的打出标题）; if (!ok) { expect_note("price * qty", t1); … } r
         const ok = hoist_side(b, c, pre);
         x.ok = ok;
         const notes_blk = new_block(b, s);
@@ -62,18 +89,47 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
         }
         // 没有位置：测试以外的 #expect，没过的那一边也不算没走过的分支（覆盖率按条件的位置记）
         const failed = mk_at(b, b.tt().bool_t, Span{}, .{ .unary = .{ .op = .not, .operand = ok } });
+        const r = hoist_side(b, mk(b, rt, s, .{ .expect = x }), pre);
         pre.stmts.push(
             b.al(),
             st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } })
         );
+        return stmt_expr(b, rt, s, pre, r);
     }
     return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = x }));
 }
 
 const Part = struct { text: []const u8, value: *hir.Expr };
 
-// 能在 #expect 的说明里打出来的值（插值认得的标量）
+// 比的是标签、有没有值、枚举：打出来的该是那个值（.red、null），不是编号和 true / false
+fn by_name(b: *Body, cmp: *hir.Compare, pre: *hir.Block, parts: *RawList(Part)) bool {
+    switch (cmp.lhs.data) {
+        .opt_has => |*o| { // x == null
+            o.* = noted(b, n_text(b, n_span(b, o.*)), hoist_parts(b, o.*, pre, parts), pre, parts);
+            return true;
+        },
+        .tag_of => |*u| { // s == .none、s is .rect
+            if (is_constant(cmp.rhs)) {
+                u.* = noted(b, n_text(b, n_span(b, u.*)), hoist_parts(b, u.*, pre, parts), pre, parts);
+                return true;
+            }
+        },
+        else => {},
+    }
+    if (cmp.lhs.ty.data != .enum_) return false;
+    cmp.lhs = noted(b, "left", hoist_parts(b, cmp.lhs, pre, parts), pre, parts);
+    cmp.rhs = noted(b, "right", hoist_parts(b, cmp.rhs, pre, parts), pre, parts);
+    return true;
+}
+
+// 在 #expect 的说明里打出来有用的值：标量、文字，和它们的切片、数组、可空的（xs.eql(ys) 的两边）
 fn printable(t: *Type) bool {
+    switch (t.data) {
+        .slice => |s| return printable(s.elem),
+        .array => |x| return printable(x.elem),
+        .optional => |x| return printable(x),
+        else => {},
+    }
     return t.is_int()
         or t.is_float()
         or t.is_decimal()

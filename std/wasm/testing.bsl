@@ -6,6 +6,7 @@ panic 直接结束整个进程（wasm 没有切栈），所以 basalt test 一�
 同时给 #expect 系的失败说明（bs_expect*，格式同 std.diag.testing.expect 的）。
 *//
 
+import builtin;
 import std.core.c;
 import .host;
 
@@ -238,11 +239,14 @@ export fn bs_test_alloc_ended(state: *anyopaque) bool {
 
 export fn bs_test_alloc(state: *anyopaque, size: usize, align: usize) ?[*]u8 {
     _ = state;
-    return bs_sys_alloc(size, align);
+    const p = bs_sys_alloc(size, align) ?? return null;
+    if (builtin.mode == .debug) p[0..size].fill(0xAA); // 记号同宿主上的（std.diag.runtime.test_alloc）
+    return p;
 }
 
 export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) void {
     _ = state;
+    if (builtin.mode == .debug) p[0..size].fill(0xDD);
     bs_sys_free(p, size, align);
 }
 

@@ -12,7 +12,7 @@ export fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32 {
     if (max == 0 or skip > 0xfffffffd) return 0;
     if (builtin.os == .windows) {
         return RtlCaptureStackBackTrace(skip + 2, max, pcs, null) as u32;
-    } else if (builtin.arch == "wasm32") { // builtin.os 的 .wasi：种子还不认，按架构
+    } else if (builtin.os == .wasi) {
         return 0;
     } else {
         var trace = Capture{ .pcs, .max, .skip = skip + 2 };
@@ -108,7 +108,7 @@ extern fn bs_symbolize_frames(pc: *const anyopaque, out: *FrameInfo, max: u32) u
 
 // 一个地址的函数、文件、行（内联的展开成几帧）；没有符号化的目标（wasm）是 "?"
 fn symbolize(pc: *const anyopaque, out: [*]FrameInfo, max: u32) u32 {
-    if (builtin.arch == "wasm32") {
+    if (builtin.os == .wasi) {
         out[0].func[0] = '?';
         out[0].func[1] = 0;
         out[0].file[0] = 0;

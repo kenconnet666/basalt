@@ -30,7 +30,8 @@ import std.core.co.{Stack};
 import std.core.context;
 import std.core.text.{first_invalid};
 
-// #expect 失败时打的子表达式的值（power assert，syntax.md 第 11 节）：检查器在失败的那一支里按算的先后调它（泛型：按值的类型展开）
+// #expect 失败时打的值（power assert，syntax.md 第 11 节）：比较的两边、里面的子表达式。检查器在失败的那一支里、标题打完以后
+// 按算的先后调它（泛型：按值的类型展开）
 pub fn expect_note(text: []const u8, v: $T) void {
     if (T == []const u8 or T == []u8) {
         if (text_like(v)) {
@@ -42,9 +43,13 @@ pub fn expect_note(text: []const u8, v: $T) void {
         for b in v[0..#min(v.len, 16)] { io.print($" {b:02x}"); }
         io.println(if (v.len > 16) " …" else "");
     } else if (#type_kind(T) == .slice) {
-        if (v.len <= 64) io.println($"  {text} = {v}") else io.println($"  {text} = {v.len} items: {v[0..16]} …");
+        if (v.len <= 64) io.println($"  {text} = {v:?}") else io.println($"  {text} = {v.len} items: {v[0..16]:?} …");
+    } else if (#type_kind(T) == .array) {
+        expect_note(text, v[0..]);
+    } else if (#type_kind(T) == .optional) {
+        if (v) |x| expect_note(text, x) else io.println($"  {text} = null");
     } else {
-        io.println($"  {text} = {v}");
+        io.println($"  {text} = {v:?}");
     }
 }
 

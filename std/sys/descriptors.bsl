@@ -8,8 +8,8 @@ pub const bionic = builtin.os == .android;
 // Linux 的内核（含安卓）：系统调用、布局照 Linux
 pub const linux = builtin.os == .linux or bionic;
 // WASI（wasm32-wasi）：wasi-libc 照 POSIX 的 C 接口（open、fstatat、opendir、nanosleep……），常量是它自己的一套（errno、open 的标志、
-// AT_FDCWD、目录项的布局）。按架构名认：种子还不认 .wasi
-pub const wasi = builtin.arch == "wasm32";
+// AT_FDCWD、目录项的布局）
+pub const wasi = builtin.os == .wasi;
 
 // ---------------------------------------------------------------- errno
 

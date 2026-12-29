@@ -386,7 +386,7 @@ pub const Program = struct {
             if (v == null) {
                 d.variants.push(a, .{ .logical });
                 v = &d.variants.items[^1];
-                if (d.files.items.contains(logical)) v.!.files.push(a, logical);
+                if (d.files.items.contains(logical)) v.files.push(a, logical);
             }
             v.!.files.push(a, name);
         }

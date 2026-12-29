@@ -650,7 +650,7 @@ pub const Builder = struct {
             io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
             return null;
         };
-        const api = &self.llvm_lib.!.api;
+        const api = &self.llvm_lib.api;
         const probe = target.machine(api, self.opts.target, self.cpu.name.ptr, self.opts.release) catch {
             io.eprintln($"error: no {self.opts.target.name()} target (CPU '{self.cpu.name}') in LLVM");
             return null;

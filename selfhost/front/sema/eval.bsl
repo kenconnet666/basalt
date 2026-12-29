@@ -929,9 +929,9 @@ const Interp = struct {
         if (self.stop()) return .undef;
         var items: []Val = &.{};
         if (list == .slice and list.slice.at != null) {
-            items = list.slice.at.![0 .. list.slice.len as usize];
-        } else if (list == .ptr and list.ptr.at != null and list.ptr.at.![0] == .agg) {
-            items = list.ptr.at.![0].agg;
+            items = list.slice.at[0 .. list.slice.len as usize];
+        } else if (list == .ptr and list.ptr.at != null and list.ptr.at[0] == .agg) {
+            items = list.ptr.at[0].agg;
         } else if (list != .slice) {
             _ = self.need(false, list, span);
             return .undef;
@@ -1090,8 +1090,8 @@ const Interp = struct {
                 before = v.ptr.before;
                 len = v.ptr.room;
                 room = len;
-            } else if (v == .ptr and v.ptr.at != null and v.ptr.at.![0] == .agg) { // *[N]T
-                const arr = v.ptr.at.![0].agg;
+            } else if (v == .ptr and v.ptr.at != null and v.ptr.at[0] == .agg) { // *[N]T
+                const arr = v.ptr.at[0].agg;
                 base = arr.ptr;
                 len = arr.len;
                 room = len;
@@ -1345,7 +1345,7 @@ const Interp = struct {
         switch (l) {
             .ty => |x| return .{ .bool_ = (r == .ty and r.ty == x) == eq }, // f.type == i32
             .err => |x| {
-                const same = r == .err and (if (x) |a| r.err != null and r.err.! == a else r.err == null);
+                const same = r == .err and (if (x) |a| r.err != null and r.err == a else r.err == null);
                 return .{ .bool_ = same == eq };
             },
             .ptr => |x| return .{ .bool_ = (r == .ptr and r.ptr.at == x.at) == eq },
@@ -2132,7 +2132,7 @@ const Interp = struct {
         for c in sw.cases {
             var hit = false;
             if (v == .err) {
-                for n in c.errors { hit = hit or (v.err != null and v.err.! == n); }
+                for n in c.errors { hit = hit or (v.err != null and v.err == n); }
             } else {
                 for k in c.values { hit = hit or k == x; }
                 for r in c.ranges { hit = hit or (r.lo <= x and x <= r.hi); }

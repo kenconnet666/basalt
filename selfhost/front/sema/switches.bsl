@@ -717,6 +717,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
     // 整个包在一个循环里；continue :sw y 把 y 写进去再分派一次，分支走完跳出循环
     var dispatch_loop: ?*hir.While = null;
     if (sw.label.len != 0) {
+        b.forget_assigned(n); // 同循环：跳回来时可能已经赋过
         for pr in sw.prongs {
             for c in pr.captures {
                 if (c.by_ref)
@@ -731,7 +732,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
         outer.stmts.push(b.al(), var_stmt(b, sw.operand.span, cur, subj));
         subj = local_ref(b, cur, sw.operand.span);
         dispatch_loop = new_while(b);
-        b.loops.push(b.al(), .{ .label = sw.label, .w = dispatch_loop.!, .dispatch = cur });
+        b.loops.push(b.al(), .{ .label = sw.label, .w = dispatch_loop, .dispatch = cur });
     }
     // 只算一次：不是位置的先存进隐藏变量（联合的捕获要从它取载荷）；编译期的 switch 不分派，只有联合要
     if (s.usable and !is_place(subj) and (ct == null or ut != null)) {
@@ -759,6 +760,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
     var otherwise_hint: hir.Hint = .none;
     var has_else = false;
     var landing = value;
+    var sides: RawList([]const ChoiceFact) = .{}; // 走得到 switch 后面的那几支，走到末尾时各知道什么
     const prongs = expand_prongs(b, sw, ut);
     var group_mark: usize = 0;
     for *xp, pi in prongs, [0..) {
@@ -782,6 +784,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
         const body_span = if (pr.body) |x| x.span else pr.span;
         const hint = branch_hint(b, pr.body); // 分支体第一句的 #branch_hint：整数的 switch 生成时出权重，按一串 if 比的换算到条件上
         const pb = prong_body(b, pr, s, m.variants.items, m.tuple_variants.items, result, &landing);
+        if (!diverges(st(b, body_span, .{ .block = pb.inner }))) sides.push(b.al(), b.known_after(b.facts.items.len));
         if (chain) {
             // 分支自己返回了的不补 break：补了就看不出每条路都返回（S014）
             if (!terminates(st(b, body_span, .{ .block = pb.inner })))
@@ -820,6 +823,9 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
         }
     }
     const ct_then: ?*hir.Stmt = if (ct != null) ct_prong(b, prongs, ct_prongs.items, s, result, &landing) else null;
+    if (ct != null) sides.push(b.al(), b.known_after(b.facts.items.len));
+    if (dispatch_loop != null and b.loops.items[^1].used_break) sides.clear(); // break :sw 从半路出来的
+    b.keep_common(b.facts.items.len, sides.items);
     if (result) |r| {
         landing.settle(b, r);
     }

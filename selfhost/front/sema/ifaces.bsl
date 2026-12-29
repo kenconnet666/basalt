@@ -808,7 +808,7 @@ pub fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
     if (wi == null or wi.data != .interface_) {
         rep(b, "S004", c.at, $"formatting holes needs std.core.io.Writer (import std.io)");
         c.writer = error_expr(b, c.at);
-        return c.writer.!;
+        return c.writer;
     }
     if (c.iface) |it| {
         if (it == wi) {
@@ -817,13 +817,13 @@ pub fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
         }
         rep(b, "S002", c.w_span, $"the holes are written through io.Writer, and this is {tname(b, it)}");
         c.writer = error_expr(b, c.at);
-        return c.writer.!;
+        return c.writer;
     }
     const v = make_iface(b, c.w, wi, c.at, n_text(b, c.w_span));
     const tmp = hidden_local(b, "__writer", v.ty, c.at);
     c.pre.stmts.push(b.al(), var_stmt(b, c.at, tmp, v));
     c.writer = local_ref(b, tmp, c.at);
-    return c.writer.!;
+    return c.writer;
 }
 
 // 一个洞：值先存进隐藏变量（按写的先后算），按类型调 std.core.fmt 的 write_*（枚举、错误写名字），写了 format 的调它

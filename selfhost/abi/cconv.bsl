@@ -873,7 +873,7 @@ fn win64(e: *const Cx, t: *Type, is_ret: bool) Arg {
             return .{ .kind = .direct, .coerce = c_vector(.{ .int = 64 }, 2) };
         }
     }
-    if (t.data == .struct_ and t.data.struct_.backing != null and t.data.struct_.backing.!.data.int.bits == 128) {
+    if (t.data == .struct_ and t.data.struct_.backing != null and t.data.struct_.backing.data.int.bits == 128) {
         return if (is_ret) .{ .kind = .direct, .coerce = c_vector(.{ .int = 64 }, 2) }
             else .{ .kind = .indirect, .align = 16 };
     }
