@@ -774,6 +774,14 @@ pub fn on_offset_of(site: *const Site) *hir.Expr {
     const t = resolve_type(b.ctx(), args[0]);
     const nm = ct_string(b, args[1], "the field name") ?? return error_expr(b, s);
     if (is_err(t)) return error_expr(b, s);
+    named_ready(b.x.c.w, t); // 写在它前面的常量、默认值里：字段可能还没解析
+    if (t.named()) |nd| if (nd.partial) {
+        rep(
+            b, "S015", args[0].span,
+            $"the fields of '{nd.display}' are still being worked out here: it is used, directly or not, by one of its own fields"
+        );
+        return error_expr(b, s);
+    };
     const i = if (t.data == .struct_ and t.data.struct_.backing == null) t.data.struct_.field_index(nm) else null;
     const k = i;
     if (k == null) {

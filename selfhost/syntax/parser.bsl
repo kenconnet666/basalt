@@ -2519,6 +2519,14 @@ pub const Parser = struct {
             _ = self.advance();
         }
         const then = self.if_branch();
+        if (self.cur() == .semicolon and self.peek(1) == .kw_else and self.peek(2) != .fat_arrow) { // C 的 if (c) f(); else g();
+            const at = self.cur_span();
+            self.remark(
+                at, "no ';' goes before 'else' here: 'if (cond) a else b;'",
+                .{ .title = "remove the ';'", .begin = at.begin, .end = at.end, .text = "" }
+            );
+            _ = self.advance();
+        }
         var otherwise: ?*Node = null;
         var else_cap: ?*Capture = null;
         if (self.accept(.kw_else)) {

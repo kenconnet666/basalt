@@ -28,6 +28,7 @@ pub import .complete.{Completion, Word, WordKind};
 pub import .machine;
 pub import .profile;
 pub import .memory.{HeapPoint, HeapShot, HeapSite, HeapTrace, HeapView, HeapWatch, describe_heap, heap_sites};
+pub import .fibers.{FiberStacks, fiber_stacks};
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
 import .values;
 pub import .call.{CallReg, call_problem, is_call};
@@ -414,6 +415,11 @@ pub const Debugger = struct {
     }
 
     /// 一串栈帧配上函数、文件、行；内联进来的也各算一层
+    /// 进程里 addr 起的一段读进 buf；读不全是 false
+    pub fn read_into(self: *Debugger, addr: u64, buf: []u8) bool {
+        return os_mem_read(self, addr, buf);
+    }
+
     pub fn describe(self: *Debugger, out: mem.Allocator, physical: []const StackFrame, max: usize) ![]SourceFrame {
         var chain: RawList(Frame) = .{};
         defer chain.deinit(out);

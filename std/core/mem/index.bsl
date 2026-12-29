@@ -11,6 +11,7 @@ import .system as system_memory;
 pub import .arena.{Arena};
 pub import .fixed_buffer.{FixedBuffer};
 pub import .pool.{Pool};
+pub import .shared.{Shared};
 pub import .leb128;
 pub import .wasm_heap;
 pub import .owners;
@@ -109,6 +110,7 @@ pub fn destroy(a: Allocator, p: *const $T) void {
 }
 
 // 拷一份到分配器里
+@also_called("clone", "copy_of", "duplicate", "memdup")
 pub fn dupe(a: Allocator, T: type, s: []const T) []T {
     return try_dupe(a, T, s) catch out_of_memory();
 }

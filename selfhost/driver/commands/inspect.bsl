@@ -1,7 +1,7 @@
 //*
 从外面看一个正在跑的进程，不停它、不当它的调试器——卡死了、内存一直涨时先看它在干什么（时间花在哪看 profile.bsl）：
 
-    basalt stacks 1234                              // 现在每个线程的调用栈；一样的合在一起，忙的在前
+    basalt stacks 1234                              // 现在每个线程、每个停着的协程的调用栈；一样的合在一起，忙的在前
     basalt stacks 1234 --locals                     // 每一层的形参和局部变量也打出来；发布版里优化掉的写 <optimized out>
     basalt print 1234 counter app.config.port       // 全局变量现在的值；加 --frame=3 看那一层的局部变量（--thread=号 换线程）
     basalt heap 1234                                // 大块内存是哪里要的，占得多的在前（占到 256 MB 以后要的才有）
@@ -63,6 +63,7 @@ pub fn inspect_cmd(a: mem.Allocator, what: []const u8, args: []const []const u8)
         else if (what == "heap") heap(&d, arena.allocator(), &o)
         else if (o.locals) with_locals(&d, arena.allocator(), &o)
         else once(&d, arena.allocator(), &o);
+    if (what == "stacks" and !o.locals) coroutines(&d, arena.allocator(), &o) catch {};
     done catch |e| {
         log.err($"reading {target(arena.allocator(), &o)} failed: {#error_name(e)}");
         return 1;
@@ -138,6 +139,15 @@ fn once(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
         const cpu = if (d.dump != null) "" else fmt.alloc_print(a, $", {t.info.cpu:.2} s cpu"); // 转储里没记
         io.println($"thread {t.info.tid}{name}{cpu}{more}");
         print_frames(a, t.frames);
+    }
+}
+
+// 停着的协程：停在一样的地方的一起
+fn coroutines(d: *Debugger, a: mem.Allocator, o: *const Options) !void {
+    for *s in try debugger.fiber_stacks(d, a, o.depth) {
+        const many = if (s.count == 1) "1 coroutine" else fmt.alloc_print(a, $"{s.count} coroutines");
+        io.println($"{many} {if (s.started) "waiting" else "not started yet"}");
+        print_frames(a, s.frames);
     }
 }
 

@@ -156,7 +156,13 @@ const types_elsewhere = [_]TypeElsewhere{
         .args = 1
     },
     .{
-        .names = &.{ "Box", "Rc", "Arc", "unique_ptr", "shared_ptr" },
+        .names = &.{ "Rc", "Arc", "shared_ptr", "SharedPtr" },
+        .how = "a value several places hold on to, freed by the last one, is 'mem.Shared(T)' (import std.core.mem): 'mem.Shared(T).init(a, x)', one more with 'p.share()', each ends with 'p.deinit()'",
+        .to = "mem.Shared({0})",
+        .args = 1
+    },
+    .{
+        .names = &.{ "Box", "unique_ptr" },
         .how = "a pointer is written '*T'; what it points to is allocated and freed by hand ('mem.create(a, T)', 'mem.destroy(a, p)')"
     },
     .{
@@ -2236,6 +2242,15 @@ const on_maps = [_]Otherwise{
 
 /// 标准库的类型（按名字认：映射、集合、Writer）上没有方法 name：这里怎么写
 pub fn written_on_std(type_name: []const u8, name: []const u8) ?[]const u8 {
+    if (type_name.starts_with("List(") or type_name.starts_with("RawList(")) {
+        for word in [_][]const u8{ "remove_item", "remove_value", "remove_element", "delete", "erase", "discard" } {
+            if (same_loosely(word, name))
+                return "by its place it's 'xs.remove(i)'; by what it is, 'xs.retain(|x| => x != gone)' keeps the others";
+        }
+        return null;
+    }
+    if (type_name == "Io" and name == "spawn")
+        return ": it's what a group is made of; start one with 'var g = io.Group.init(fs, a); defer g.wait(); try g.spawn(f, .{ … });'";
     if (type_name == "Writer") {
         for word in [_][]const u8{ "buffered", "buffer", "to_buffered", "buffered_writer" } {
             if (same_loosely(word, name))

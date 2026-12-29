@@ -119,10 +119,12 @@ fn on_events(
         if (!full.starts_with(s.root) or full.len <= s.root.len + 1 or full[s.root.len] != '/') continue;
         const rel = full[s.root.len + 1 ..];
         if (!s.recursive and rel.index_of_byte('/') != null) continue;
-        // 同一个文件挨着的几次改动合在一起报（新建又写的，两个标志都有）：照现在还在不在分
+        // 同一个文件挨着的几次改动合在一起报（新建又写的、改名过来又删掉的，几个标志都有）：照现在还在不在分。
+        // 不在了的先看有没有“删了”（ItemRemoved）：只看改名的话，改名来的文件被删永远报不出来（2026-12-28 的 CI 上等了十分钟）
         const there = access(paths[i], 0) == 0;
-        if (f & 0x800 != 0) record(s, if (there) .renamed_to else .renamed_from, rel) // ItemRenamed
-        else if (!there) record(s, .deleted, rel)
+        const renamed = f & 0x800 != 0; // ItemRenamed
+        if (!there) record(s, if (renamed and f & 0x200 == 0) .renamed_from else .deleted, rel)
+        else if (renamed) record(s, .renamed_to, rel)
         else {
             if (f & 0x100 != 0) record(s, .created, rel); // ItemCreated
             if (f & 0x1000 != 0) record(s, .modified, rel); // ItemModified（只改了权限、扩展属性的不报）

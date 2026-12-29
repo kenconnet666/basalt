@@ -73,7 +73,7 @@ const Contents = union(enum) {
     }
 };
 
-const opts = json.Options{ .case = .camel, .enums = .numbers, .omit_null = true };
+const opts = json.Options{ .case = .camel, .enums = .numbers, .unions = .untagged, .omit_null = true };
 
 pub fn main() void {
     run() catch |e| io.print($"error {#error_name(e)}\n");
@@ -103,11 +103,11 @@ fn run() !void {
     io.print($"{out.items}\n");
 
     out.clear();
-    try json.write(w.writer(), Contents{ .text = "plain" });
+    try json.write_with(w.writer(), Contents{ .text = "plain" }, opts);
     try w.writer().write(" ");
-    try json.write(w.writer(), Contents{ .markup = .{ .kind = "markdown", .value = "**x**" } });
+    try json.write_with(w.writer(), Contents{ .markup = .{ .kind = "markdown", .value = "**x**" } }, opts);
     try w.writer().write(" ");
-    try json.write(w.writer(), Contents.none);
+    try json.write_with(w.writer(), Contents.none, opts);
     io.print($"{out.items}\n");
     for text in ([_][]const u8{ "\"plain\"", "{\"kind\":\"markdown\",\"value\":\"**x**\"}", "null" }) {
         switch (try json.parse(Contents, a, text, .{})) {

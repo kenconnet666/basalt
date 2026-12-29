@@ -63,13 +63,16 @@ const Eyes = struct {
     }
 };
 
-// 画出来的字里有没有 want。转义序列不算：机器忙的时候伪终端把一段字分成两截画，中间夹着挪光标
+// 画出来的字里有没有 want。转义序列、空格、换行不算：机器忙的时候伪终端把一段字分成两截画，中间挪了光标、补了一片空格
 fn shows(seen: []const u8, want: []const u8) bool {
     var plain = List(u8).init(mem.c_allocator());
     defer plain.deinit();
     var i: usize = 0;
     while (i < seen.len) : (i += 1) {
-        if (seen[i] != 0x1b) { plain.push(seen[i]); continue; }
+        if (seen[i] != 0x1b) {
+            if (seen[i] > ' ') plain.push(seen[i]);
+            continue;
+        }
         if (i + 1 >= seen.len) break;
         const title = seen[i + 1] == ']'; // ESC ] … BEL
         i += 2;

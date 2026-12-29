@@ -1,6 +1,7 @@
 //*
 WebSocket（RFC 6455）：握手以后的帧（文字 / 二进制的消息、分片、ping / pong、关闭）。客户端发的帧要加掩码、服务器发的不加；
 收到 ping 自动回 pong，收到关闭回一个关闭；文字的消息查 UTF-8；消息比 max_message 大就报错（不无限地攒）。
+发的几个协程（线程）能一起来，一帧帧排着写（2026-12-28；以前自动回的 pong 会插进正在发的那一帧中间）；收只能一个。
 握手：客户端 Client.websocket(url, …)（ws:// / wss://），服务器 Request.websocket(…)（从 http.Server 的请求升级）。
 
     var ws = try client.websocket("wss://example.com/chat", .{});
@@ -61,17 +62,22 @@ pub const WebSocket = struct {
     sent_close: bool = false,
     got_close: bool = false,
     on_deinit: ?OnDeinit = null, // 客户端：放掉底下的连接
+    fs: ?io.Io = null, // 连接跑在哪个 Io 上（Client.websocket、http.serve 给）：几个协程一起发时在它上面等
+    pending: RawList(u8) = .{}, // 拼好、还没写出去的帧
+    sending: io.Mutex = .{}, // 一帧写完才写下一帧：收的那个协程回 pong 的时候，发的那个可能正写到一半
 
     pub fn deinit(self: *WebSocket) void {
+        self.pending.deinit(self.a);
         if (self.on_deinit) |d| d.f(d.ctx);
     }
 
-    pub fn send_text(self: *WebSocket, data: []const u8) !void {
-        return self.send_frame(1, data);
+    /// 发一条文字。more：后面马上还有，先攒着，和后面的一次写出去（队列里积了好几条时；最后一条不写 more）
+    pub fn send_text(self: *WebSocket, data: []const u8, more: bool = false) !void {
+        return self.send_frame(1, data, more);
     }
 
-    pub fn send_binary(self: *WebSocket, data: []const u8) !void {
-        return self.send_frame(2, data);
+    pub fn send_binary(self: *WebSocket, data: []const u8, more: bool = false) !void {
+        return self.send_frame(2, data, more);
     }
 
     pub fn ping(self: *WebSocket, data: []const u8) !void {
@@ -88,45 +94,42 @@ pub const WebSocket = struct {
         const n = #min(reason.len, 123);
         mem.copy(body[2 .. 2 + n], reason[0..n]);
         try self.send_frame(8, body[0 .. 2 + n]);
-        self.sent_close = true;
     }
 
-    fn send_frame(self: *WebSocket, opcode: u8, data: []const u8) !void {
+    fn send_frame(self: *WebSocket, opcode: u8, data: []const u8, more: bool = false) !void {
+        var turn = if (self.fs) |fs| self.sending.lock(fs) else null;
+        defer if (turn) |*g| g.deinit();
         if (self.sent_close) return error.closed;
-        var head: [14]u8 = undefined;
-        head[0] = 0x80 | opcode;
+        if (opcode == 8) self.sent_close = true;
+        const out = &self.pending;
         const mask_bit: u8 = if (self.client) 0x80 else 0;
-        var n: usize = 2;
+        out.push(self.a, 0x80 | opcode);
         if (data.len < 126) {
-            head[1] = mask_bit | #trunc(u8, data.len);
+            out.push(self.a, mask_bit | #trunc(u8, data.len));
         } else if (data.len <= 0xffff) {
-            head[1] = mask_bit | 126;
-            head[2] = #trunc(u8, data.len >> 8);
-            head[3] = #trunc(u8, data.len);
-            n = 4;
+            out.push(self.a, mask_bit | 126);
+            out.append_int(self.a, u16, data.len as u16, .big);
         } else {
-            head[1] = mask_bit | 127;
-            for i in [0..8) { head[2 + i] = #trunc(u8, (data.len as u64) >> ((56 - 8 * i) as u6)); }
-            n = 10;
+            out.push(self.a, mask_bit | 127);
+            out.append_int(self.a, u64, data.len, .big);
         }
         var mask: [4]u8 = undefined;
         if (self.client) {
             crypto.random_bytes(&mask);
-            mem.copy(head[n .. n + 4], &mask);
-            n += 4;
+            out.append_slice(self.a, &mask);
         }
-        self.w.write(head[0..n]) catch return error.write_failed;
-        if (!self.client) {
-            self.w.write(data) catch return error.write_failed;
-        } else {
-            var chunk: [4096]u8 = undefined;
-            var i: usize = 0;
-            while (i < data.len) {
-                const m = #min(chunk.len, data.len - i);
-                for k in [0..m) { chunk[k] = data[i + k] ^ mask[(i + k) & 3]; }
-                self.w.write(chunk[0..m]) catch return error.write_failed;
-                i += m;
-            }
+        // 头和正文拼在一起写：短消息只写一次（一次系统调用、一个包）；长的一段段写，拼的地方不会越长越大
+        var i: usize = 0;
+        while (true) {
+            const n = #min((64 << 10) -| out.items.len, data.len - i);
+            const at = out.items.len;
+            out.append_slice(self.a, data[i .. i + n]);
+            if (self.client) { for *c, k in out.items[at..], [i..) { c.* ^= mask[k & 3]; } }
+            i += n;
+            if (i == data.len and more) return;
+            defer out.clear();
+            self.w.write(out.items) catch return error.write_failed;
+            if (i == data.len) break;
         }
         self.w.flush() catch return error.write_failed;
     }
@@ -296,4 +299,48 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     }
     var key_out: [28]u8 = undefined;
     try #expect(accept_key(&key_out, "dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="); // RFC 6455 第 1.3 节的例子
+}
+
+// 数写了几次的 Writer：几条攒在一起时只写一次
+test const Counted = struct {
+    to: io.ListWriter,
+    writes: u32 = 0,
+
+    pub fn write(self: *Counted, bytes: []const u8) !void {
+        self.writes += 1;
+        return self.to.write(bytes);
+    }
+
+    pub fn flush(self: *Counted) !void { _ = self; }
+};
+
+test "more：后面还有的先攒着，一起写出去；读回来一条条的，长的照样分段写" {
+    const a = testing.allocator();
+    var out: RawList(u8) = .{};
+    defer out.deinit(a);
+    var w = Counted{ .to = .{ .list = &out, .a } };
+    var none = io.BytesReader.init("");
+    var ws = WebSocket{ .a, .r = none.reader(), .w = &w as io.Writer, .client = true };
+    defer ws.deinit();
+    try ws.send_text("one", true);
+    try ws.send_text("two", true);
+    try #expect(w.writes == 0 and out.items.len == 0);
+    try ws.send_text("three");
+    try #expect(w.writes == 1);
+    const long = mem.alloc(a, u8, 200_000);
+    defer mem.free(a, long);
+    long.fill('x');
+    try ws.send_text(long);
+    try #expect(w.writes in [4..5]);
+    var src = io.BytesReader.init(out.items);
+    var back: RawList(u8) = .{};
+    defer back.deinit(a);
+    var bw = io.ListWriter{ .list = &back, .a };
+    var server = WebSocket{ .a, .r = src.reader(), .w = bw.writer(), .client = false };
+    defer server.deinit();
+    for want in [_][]const u8{ "one", "two", "three", long } {
+        const m = (try server.receive()).!;
+        defer m.deinit(a);
+        try #expect(m.data == want);
+    }
 }

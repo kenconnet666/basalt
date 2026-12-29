@@ -22,7 +22,7 @@ import std.jsonrpc;
 import .protocol;
 
 // MCP 的 JSON 读写选项：camelCase 的键（inputSchema、isError……）、null 的可选字段不写
-pub const json_options = json.Options{ .case = .camel, .omit_null = true };
+pub const json_options = json.Options{ .case = .camel, .unions = .untagged, .omit_null = true };
 
 // 一次工具调用
 pub const Call = struct {

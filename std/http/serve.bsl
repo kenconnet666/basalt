@@ -119,8 +119,8 @@ fn serve_conn(
     var conn = io.stream(sock, fs);
     var srv = Server.init(a, conn.reader(), conn.writer(), opts.limits);
     defer srv.deinit();
+    srv.fs = fs;
     while (srv.next() catch null) |req| {
-        req.fs = fs;
         handle(req) catch |e| {
             var text: [200]u8 = undefined;
             const why = text[0..bs_error_said(&text, text.len)]; // 哪个文件、数据库的说明：别的错误出来以前先抄下

@@ -39,6 +39,7 @@ pub const Server = struct {
     in: Input,
     out: io.Writer,
     opts: Options,
+    fs: ?io.Io = null, // 连接跑在哪个 Io 上（http.serve 给；自己管连接的也给上）：Request.fs、WebSocket 的发送用
     head: Head = .{},
     req: Request = undefined,
     active: bool = false, // req 是一个还没收尾的请求
@@ -90,6 +91,7 @@ pub const Server = struct {
             .head = &self.head,
             .body = BodyReader.init(&self.in, framing, self.head.content_length ?? 0),
             .keep_alive = self.head.keep_alive,
+            .fs = self.fs ?? undefined
         };
         self.active = true;
         return &self.req;
@@ -432,8 +434,8 @@ pub const Request = struct {
 
     // 升级成 WebSocket（RFC 6455 第 4.2 节）：查握手、回 101（protocol 是选中的子协议）；之后这个连接归 WebSocket，next 给 null。
     // 不是合法的握手：回 400（版本不对回 426 带上 13）、报 bad_header
-    @also_called("upgrade", "accept_websocket")
-    pub fn websocket(self: *Request, protocol: ?[]const u8) !WebSocket {
+    @also_called("upgrade", "accept_websocket", "upgrade_websocket", "websocket_upgrade")
+    pub fn websocket(self: *Request, protocol: ?[]const u8 = null) !WebSocket {
         if (!self.is_websocket() or self.responded) {
             try self.respond(400, &.{}, "");
             return error.bad_header;
@@ -463,7 +465,7 @@ pub const Request = struct {
         self.responded = true;
         self.keep_alive = false;
         self.body = BodyReader.init(&self.srv.in, .until_close, 0);
-        return .{ .a = self.srv.a, .r = self.body.reader(), .w, .client = false };
+        return .{ .a = self.srv.a, .r = self.body.reader(), .w, .client = false, .fs = self.srv.fs };
     }
 
     // 收尾（next 里调）：没回的回 500，流着的写完，正文没读完的读掉

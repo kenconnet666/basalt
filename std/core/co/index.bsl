@@ -48,6 +48,39 @@ pub const Options = struct {
 
 const State = enum(u8) { created, running, suspended, done, never_started };
 
+/// 活着的协程的花名册：从外面看每个停在哪用（basalt stacks，std/diag/debugger/fibers.bsl）。别的进程按这个样子读：
+/// 字段只在后面加；Fiber 里各样在第几个字节写在这里，工具不用和程序是同一版
+pub const Roster = struct {
+    magic: u64 = 0x6261_7361_6c74_636f, // "basaltco"
+    first: ?*Fiber = null,
+    next_at: u32 = 0,
+    sp_at: u32 = 0,
+    state_at: u32 = 0,
+    stack_at: u32 = 0,
+    created: u8 = State.created as u8,
+    suspended: u8 = State.suspended as u8,
+    lock: u8 = 0
+};
+var roster: Roster = .{
+    .next_at = #offset_of(Fiber, "next") as u32, .sp_at = #offset_of(Fiber, "sp") as u32,
+    .state_at = #offset_of(Fiber, "state") as u32, .stack_at = #offset_of(Fiber, "stack") as u32
+};
+
+fn enlist(f: *Fiber) void {
+    while (#atomic_rmw(&roster.lock, .xchg, 1, .acquire) != 0) #spin_hint();
+    f.next = roster.first;
+    if (roster.first) |x| x.prev = f;
+    roster.first = f;
+    #atomic_store(&roster.lock, 0, .release);
+}
+
+fn delist(f: *Fiber) void {
+    while (#atomic_rmw(&roster.lock, .xchg, 1, .acquire) != 0) #spin_hint();
+    if (f.prev) |x| x.next = f.next else roster.first = f.next;
+    if (f.next) |x| x.prev = f.prev;
+    #atomic_store(&roster.lock, 0, .release);
+}
+
 // 不分返回类型的有栈协程（在交接的那一块的最前面）：Coroutine(R) 包着它；调度器（事件版 Io）直接管一群它
 pub const Fiber = struct {
     sp: ?*anyopaque, // 它挂起时的栈顶
@@ -59,6 +92,8 @@ pub const Fiber = struct {
     canceled: bool,
     sched: ?*anyopaque, // 调度器私用（事件版 Io：停下来等的时候指向“在等什么”的记录，取消时照它撤）
     yielder: ?*anyopaque = null, // 生成器：体里的 Yielder（交出的值放在那），体开始跑时填
+    next: ?*Fiber = null, // 花名册（roster）里前后的
+    prev: ?*Fiber = null,
     owner: usize, // 创建它的线程（那个线程的 thread_mark 的地址）：协程绑在这个线程上
     // --sanitize=address：它自己的假栈（ASan 的 detect_stack_use_after_return）、resume 它的那边的栈（切回去时告诉 ASan）
     asan_fake: ?*anyopaque = null,
@@ -94,6 +129,7 @@ pub const Fiber = struct {
         if (self.state == .running) #panic("co: destroyed a running coroutine");
         self.cancel();
         if (!self.is_done()) #panic("co: a coroutine was canceled but kept going (an error.canceled was swallowed?)");
+        delist(self);
         if (context_limit(self.sp)) |limit| self.stack.limit = limit; // Windows：用到哪提交到哪（缓存再拿出来时照它）
         bs_stack_free(&self.stack);
     }
@@ -274,6 +310,7 @@ pub fn spawn(opts: Options, f: $F, @like(F) args: $A = .{}) !Coroutine(#return_t
     b.f = f;
     b.args = args;
     b.fiber.sp = context_make(&b.fiber.stack, #ptr_from_int([*]u8, at), Block(F, A, #return_type(F)).entry, b);
+    enlist(&b.fiber);
     return .{ .fiber = &b.fiber, .out = &b.result };
 }
 

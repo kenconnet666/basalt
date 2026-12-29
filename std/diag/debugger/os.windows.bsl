@@ -848,8 +848,15 @@ pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![
     var out = List(StackFrame).init(a);
     while (out.items.len < max) {
         // 调用以后还在的：rbx、rsp、rbp、rsi、rdi、r12 … r15
-        const known: u16 = if (out.items.len == 0) 0xffff else 0xf0f8;
-        out.push(.{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5], .regs = regs.r, .known });
+        const known: u16 = if (out.items.len == 0) top.known else 0xf0f8;
+        out.push(.{
+            .pc = regs.rip,
+            .rsp = regs.r[4],
+            .rbp = regs.r[5],
+            .regs = regs.r,
+            .known,
+            .past = out.items.len == 0 and top.past
+        });
         if (out.items.len == max) break;
         if (!unwind.step(d.mods.items, m, &regs)) break;
     }

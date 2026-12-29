@@ -21,7 +21,7 @@ fn sums(a: mem.Allocator, m: *const HashMap(u32, u32)) void {
 }
 
 fn dice(r: *Rng) void {
-    _ = r.range(1, 30); // #error(S010): 'range' takes 3 arguments, got 2: its parameters are (T, lo, hi); 'T' is a type, write it first: '(u32, …)'
+    _ = r.range(1, 30); // #error(S010): 'range' takes 3 arguments, got 2: its parameters are (T, lo, hi); 'T' is a type, write it first: '(u32, 1, 30)'
 }
 
 fn count_words(a: mem.Allocator, words: []const []const u8) void {

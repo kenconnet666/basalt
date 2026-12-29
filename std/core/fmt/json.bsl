@@ -16,9 +16,10 @@ json.Raw 原样留下一个值的文字（先解析外层、知道类型以后�
 List、RawList 就是数组（读进来的元素从给的分配器要内存），嵌在结构体里也一样。键是字符串的 HashMap 是对象（键事先不知道的那种：
 "limits": { "cpu": 4 }），写的时候照键排好（表自己的次序每次运行都不一样，写出来要一样）；Set 是数组，也排好。
 
-联合（第十三批改的）：默认不带标签——写的时候只写载荷（没有载荷的变体写 null），读的时候按声明的先后挨个试、第一个读得成的就是
-（同 serde 的 untagged；对象当载荷的变体字段要能区分开，不然前面的先接住）。类型写了 pub fn json_tag() []const u8 { return "type"; } 时带标签
-（同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
+联合：有名字的 union(enum) 带着是哪一种（2026-12-28 改的，同 serde、Zig 的默认）——{"say": {"text": "hi"}}，没有载荷的变体就是 "typing"。
+没有名字的 A | B 不带：写的时候只写载荷（没有载荷的写 null），读的时候按先后挨个试、第一个读得成的就是（同 serde 的 untagged；对象当载荷的
+字段要能区分开，不然前面的先接住）。照别人的协议、有名字也不带的（LSP）：Options.unions = .untagged。
+类型写了 pub fn json_tag() []const u8 { return "type"; } 时标签放在对象里面（同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
 自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) !T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) !void
 时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
 类型写了 pub const json_text = true; 的在 JSON 里是一个字符串：写用它的 format，读用它的 parse（time.Date、time.DateTime 是这样："2026-12-31"）。
@@ -69,6 +70,7 @@ pub const Options = struct {
     ignore_unknown: bool = true, // 多出来的字段：false 时报 unknown_field
     max_depth: u32 = 512,
     case: Case = .exact,   // 字段名和键：.camel 时 text_document ↔ "textDocument"
+    unions: Unions = .tagged, // 有名字的联合带不带是哪一种：{"say": …} 还是只有里面的
     enums: Enums = .names, // 枚举：.numbers 时写成值（读时数和名字都认）
     omit_null: bool = false, // 写：跳过是 null 的可选字段
     omit_default: bool = false, // 写：跳过和默认值一样的字段（人要改的配置、场景：只看得见写了的）
@@ -77,6 +79,7 @@ pub const Options = struct {
 
 pub const Case = enum { exact, camel };
 pub const Enums = enum { names, numbers };
+pub const Unions = enum { tagged, untagged };
 
 // 解析整段文字成 T（后面只能有空白）
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options = .{}) !T {
@@ -212,6 +215,10 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
         map.deinit(a);
     } else if (#type_kind(T) == .struct_) {
         for f in #fields(T) { free(f.type, a, #field(v, f.name)); }
+    } else if (#type_kind(T) == .union_) {
+        for f in #fields(T) {
+            if (comptime f.type != void) if (#tag_name(v) == f.name) free(f.type, a, #field(v, f.name));
+        }
     }
 }
 
@@ -870,10 +877,43 @@ fn value(T: type, p: *Parser) !T {
         return out;
     } else if (#type_kind(T) == .union_) {
         if (comptime #has_method(T, "json_tag")) return union_tagged(T, p, comptime T.json_tag());
+        if (comptime !is_unnamed(T)) if (p.opts.unions == .tagged) return union_labeled(T, p);
         return union_untagged(T, p);
     } else {
         #compile_error($"json.parse can't read {#type_name(T)}");
     }
+}
+
+// 没有名字的联合（A | B）：它的类型名就是各项用 " | " 连起来
+fn is_unnamed(T: type) bool {
+    const first = #fields(T)[0].name;
+    const name = #type_name(T);
+    return name.starts_with(first) and name[first.len..].starts_with(" | ");
+}
+
+// 有名字的联合：{"变体名": 载荷}；没有载荷的是 "变体名"（写成 {"变体名": null} 的也认）
+fn union_labeled(T: type, p: *Parser) !T {
+    const text = p.peek() == '"';
+    if (!text) try p.open('{', "an object with one key, which kind it is");
+    const name = if (text) try p.string() else try p.key();
+    defer mem.free(p.a, name);
+    if (!text) try p.expect(':');
+    for f in #fields(T) {
+        if (!key_eq(name, f.name, p.opts.case)) continue;
+        if (comptime f.type == void) {
+            if (!text) { try p.skip(); try p.expect('}'); }
+            return #union_init(T, f.name);
+        } else {
+            if (text) break; // 光有名字，里面的东西没写
+            const n = p.push_field(f.name);
+            const v = try value(f.type, p);
+            p.pop(n);
+            try p.expect('}');
+            return #union_init(T, f.name, v);
+        }
+    }
+    if (p.diag) |d| { d.one_of = member_names(T); d.got = "another name"; }
+    return p.fail(error.wrong_type);
 }
 
 // 不带标签的联合：按声明的先后挨个试，第一个读得成的（没有载荷的变体认 null）
@@ -1043,6 +1083,17 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
                 }
             }
         }
+        if (comptime !is_unnamed(T) and !#has_method(T, "json_tag")) if (opts.unions == .tagged) {
+            for f in #fields(T) {
+                if (#tag_name(v) != f.name) continue;
+                if (comptime f.type == void) return write_key(w, f.name, opts);
+                try w.write("{");
+                try write_key(w, f.name, opts);
+                try w.write(":");
+                try write_with(w, #field(v, f.name), opts);
+                return w.write("}");
+            }
+        }
         // 只写载荷（没有载荷的变体写 null）：读回来要类型自己的 json_parse 认是哪个变体
         for f in #fields(T) {
             if (#tag_name(v) == f.name) {
@@ -1092,8 +1143,7 @@ fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !vo
         if (emit) {
             if (!first) (try w.write(","));
             first = false;
-            if (opts.case == .camel) (try write_camel_key(w, json_key(f.name)))
-            else try write_string(w, json_key(f.name));
+            try write_key(w, f.name, opts);
             try w.write(":");
             try write_with(w, #field(v, f.name), opts);
         }
@@ -1311,6 +1361,10 @@ fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
         }
     }
     return j == key.len;
+}
+
+fn write_key(w: io.Writer, name: []const u8, opts: Options) !void {
+    return if (opts.case == .camel) write_camel_key(w, json_key(name)) else write_string(w, json_key(name));
 }
 
 // 写 camelCase 的键（带引号）：text_document → "textDocument"、开头的 _ 照原样（_meta → "_meta"）；攒在栈上的缓冲区里一起写（名字很长时满了先写出去）。

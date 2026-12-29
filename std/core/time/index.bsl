@@ -37,7 +37,9 @@ pub const Duration = struct {
     pub fn ms(self: Duration) u64 {
         return self.ns / 1000000;
     }
-    @also_called("seconds", "as_secs", "as_seconds", "as_secs_f64", "total_seconds", "to_seconds", "to_secs")
+    @also_called(
+        "seconds", "as_secs", "as_seconds", "as_secs_f64", "secs_f64", "total_seconds", "to_seconds", "to_secs"
+    )
     pub fn secs(self: Duration) f64 {
         return (self.ns as f64) / 1000000000.0;
     }

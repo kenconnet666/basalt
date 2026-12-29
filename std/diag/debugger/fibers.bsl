@@ -1,0 +1,178 @@
+//*
+停着的协程各自停在哪（basalt stacks；2026-12-28 自己定的）：写服务的程序里一千个连接是一千个协程，线程只有一个——
+线程的栈上只看得见事件循环在等，卡在哪得看协程的。
+
+程序自己记着一张花名册（std.core.co 的 roster：活着的协程串成一条链，还写明 Fiber 里各字段在第几个字节，所以工具和程序不是同一版也读得对）。
+把每个线程停一下，抄出每个协程栈顶的几 KB 就放开，展开、查符号在放开以后；停在一样的地方的合成一组。
+切换时寄存器压在协程自己的栈上，格子的先后见 std/core/co/context.*.bsl。现在认 x86_64 的 Windows 和 Linux。
+*//
+
+import builtin;
+import std.core.co;
+import std.core.collections.{List, RawList};
+import std.core.mem;
+import .index.{Debugger, SourceFrame, StackFrame};
+import .os.{os_hold, os_list_threads, os_release, os_unwind};
+
+/// 停在同一个地方的几个协程
+pub const FiberStacks = struct {
+    count: usize,
+    started: bool, // 还没跑过的（刚 spawn）只有个入口
+    frames: []SourceFrame
+};
+
+/// 所有停着的协程，多的在前。程序没用协程、不是这个系统认得的，是空的。结果放在 out 里（给区）
+pub fn fiber_stacks(d: *Debugger, @arena out: mem.Allocator, max: usize) ![]FiberStacks {
+    const copies = try copy_all(d, out);
+    var all = List(FiberStacks).init(out);
+    var seen = List([]const u64).init(out);
+    const was = .{ d.view, d.view_base, d.cache_code };
+    defer { d.view = was.0; d.view_base = was.1; d.cache_code = was.2; }
+    d.cache_code = true;
+    for *c in copies {
+        d.view = c.bytes;
+        d.view_base = c.sp;
+        const raw = os_unwind(d, out, top_of(c), max) catch continue;
+        const pcs = mem.alloc(out, u64, raw.len);
+        for *to, f in pcs, raw { to.* = f.pc; }
+        const same = seen.items.index_where(|x| => x.eql(pcs));
+        if (same) |i| { all.items[i].count += 1; continue; }
+        seen.push(pcs);
+        all.push(.{ .count = 1, .started = c.started, .frames = try d.describe(out, raw, max) });
+    }
+    all.items.sort_by(|a, b| => a.count > b.count);
+    return all.items;
+}
+
+// 一个协程停下时的栈顶
+const Copy = struct { sp: u64, started: bool, bytes: []u8 };
+
+const most_fibers = 100_000;
+const top_bytes = 12 << 10; // 抄栈顶的多少：展开、看最里面几层够了，外面的读得到就接着读
+
+fn copy_all(d: *Debugger, @arena out: mem.Allocator) ![]Copy {
+    var all = List(Copy).init(out);
+    const g = d.find_global("std.core.co.roster") ?? return all.items;
+    if (saved.len == 0) return all.items;
+    try os_list_threads(d);
+    var held = RawList(u32){};
+    defer held.deinit(d.a);
+    const tid = d.tid;
+    defer {
+        for t in held.items { d.tid = t; os_release(d); }
+        d.tid = tid;
+    }
+    for t in d.tids.items {
+        d.tid = t;
+        if (os_hold(d)) held.push(d.a, t);
+    }
+    const roster = read(d, g.at.address, co.Roster) ?? return all.items;
+    if (roster.magic != co.Roster{}.magic) return all.items;
+    var at = if (roster.first) |f| #int_from_ptr(f) as u64 else 0;
+    while (at != 0 and all.items.len < most_fibers) {
+        const state = read(d, at + roster.state_at, u8) ?? break;
+        const sp = read(d, at + roster.sp_at, u64) ?? break;
+        const next = read(d, at + roster.next_at, u64) ?? break;
+        if (state == roster.suspended or state == roster.created) {
+            var bytes = mem.alloc(out, u8, top_bytes);
+            const lo = read(d, at + roster.stack_at, u64) ?? 0; // Stack 的头两样：从哪起、多大
+            const size = read(d, at + roster.stack_at + 8, u64) ?? 0;
+            if (lo + size > sp) bytes = bytes[0 .. #min(top_bytes, lo + size - sp) as usize];
+            if (d.read_into(sp, bytes)) all.push(.{ .sp, .started = state != roster.created, .bytes });
+        }
+        at = next;
+    }
+    return all.items;
+}
+
+fn read(d: *Debugger, at: u64, T: type) ?T {
+    var v: T = undefined;
+    return if (d.read_into(at, (&v as [*]u8)[0..#size_of(T)])) v else null;
+}
+
+// 切换时压在栈上的寄存器：第几格放着哪个（StackFrame.regs 的下标），最后一格是返回地址
+const Saved = struct { slot: usize, reg: usize };
+const saved: []const Saved = if (builtin.arch != "x86_64") &.{}
+    else if (builtin.os == .windows) &.{ // CONTEXT 的先后：rbx 3、rbp 5、rsi 6、rdi 7
+        .{ .slot = 26, .reg = 15 }, .{ .slot = 27, .reg = 14 }, .{ .slot = 28, .reg = 13 }, .{ .slot = 29, .reg = 12 },
+        .{ .slot = 30, .reg = 6 }, .{ .slot = 31, .reg = 7 }, .{ .slot = 32, .reg = 3 }, .{ .slot = 33, .reg = 5 }
+    }
+    else if (builtin.os == .linux) &.{ // DWARF 的编号：rbx 3、rbp 6
+        .{ .slot = 1, .reg = 15 }, .{ .slot = 2, .reg = 14 }, .{ .slot = 3, .reg = 13 }, .{ .slot = 4, .reg = 12 },
+        .{ .slot = 5, .reg = 3 }, .{ .slot = 6, .reg = 6 }
+    }
+    else &.{};
+const return_slot: usize = if (builtin.os == .windows) 34 else 7;
+
+fn top_of(c: *const Copy) StackFrame {
+    const word = |slot: usize| => if ((slot + 1) * 8 <= c.bytes.len) mem.int_at(u64, c.bytes, slot * 8, .little) else 0;
+    var f = StackFrame{ .pc = word(return_slot), .rsp = c.sp + (return_slot as u64 + 1) * 8, .rbp = 0, .past = true };
+    for s in saved {
+        f.regs[s.reg] = word(s.slot);
+        f.known |= (1 as u16) << (s.reg as u4);
+    }
+    const sp_reg: usize = if (builtin.os == .windows) 4 else 7;
+    const bp_reg: usize = if (builtin.os == .windows) 5 else 6;
+    f.regs[sp_reg] = f.rsp;
+    f.known |= (1 as u16) << (sp_reg as u4);
+    f.rbp = f.regs[bp_reg];
+    return f;
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import std.core.time;
+import std.io;
+import std.thread;
+import .index.{observe};
+
+test const parked_name = "parked marker fixture";
+
+@inline(.never)
+test fn waits_here(n: u32) void {
+    co.yield_now() catch return;
+    _ = #black_box(n);
+}
+
+test "停着协程的目标 parked marker fixture" {
+    var args = try io.process.args(testing.allocator());
+    defer args.deinit(testing.allocator());
+    for x in args.list {
+        if (x != parked_name) continue; // 只有下面那个测试单独起它时才等
+        var some: [3]co.Coroutine(void) = undefined;
+        for *c, i in &some, [0..) {
+            c.* = try co.spawn(.{}, waits_here, .{i as u32});
+            c.resume();
+        }
+        defer { for *c in &some { c.deinit(); } }
+        var fresh = try co.spawn(.{}, waits_here, .{9 as u32});
+        defer fresh.deinit();
+        var b: [1]u8 = undefined;
+        while ((io.stdin().read(&b) catch 0) != 0) {}
+    }
+}
+
+test "从外面看停着的协程各停在哪：一样的合在一起，还没跑的另外说（Windows、Linux）" {
+    if (saved.len == 0) return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var child = try io.process.spawn(io.blocking(), .{
+        .argv = &.{ (try io.process.exe_path(a)).!, parked_name }, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore
+    });
+    defer _ = child.wait(io.blocking()); // 关掉它的标准输入，它就走到头
+    for _ in [0..200) { // 等它起来
+        thread.sleep(time.Duration.from_ms(50));
+        var d = observe(testing.allocator(), child.id()) catch continue;
+        defer d.deinit();
+        const all = try fiber_stacks(&d, a, 64);
+        if (all.len < 2) continue;
+        try #expect(all.len == 2 and all[0].count == 3 and all[0].started and all[1].count == 1 and !all[1].started);
+        var here = false;
+        for *f in all[0].frames { if (f.loc) |*l| if (l.func.contains("waits_here")) here = true; }
+        try #expect(here);
+        return;
+    }
+    return error.never_seen;
+}

@@ -390,7 +390,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         );
         rep(
             b, "S010", n.span,
-            $"'{it.display}.{f.name}' takes {how_many(b, m.decl.params, 1)}, got {args.len}{if (other) |x| x.how else ""}"
+            $"'{it.display}.{f.name}' takes {how_many(b, m.decl.params, 1)}, got {args.len}{if (other) |x| x.how else spelling.written_on_std(it.display, f.name) ?? ""}"
         );
         if (other) |*x| spelling.offer_function(b.x.c, n, &f, x, args.len);
         return error_expr(b, n.span);

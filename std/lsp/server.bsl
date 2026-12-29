@@ -24,7 +24,7 @@ import .protocol;
 import .documents.{Documents, Encoding};
 
 // LSP 的 JSON 读写选项：字段 text_document 对键 "textDocument"、整数枚举写成值、null 的可选字段不写
-pub const json_options = json.Options{ .case = .camel, .enums = .numbers, .omit_null = true };
+pub const json_options = json.Options{ .case = .camel, .enums = .numbers, .unions = .untagged, .omit_null = true };
 
 // 用的人实现的部分
 pub const Handler = interface {

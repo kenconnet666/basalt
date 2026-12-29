@@ -820,7 +820,7 @@ pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![
         others[6] = regs.rbp;
         others[7] = regs.rsp;
         // 调用以后还在的：rbx、rbp、rsp、r12 … r15
-        const known: u16 = if (first) 0xffff else 0xf0c8;
+        const known: u16 = if (first) top.known else 0xf0c8;
         out.push(.{
             .pc = regs.rip,
             .rsp = regs.rsp,
@@ -831,10 +831,11 @@ pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![
         });
         if (out.items.len == max) break;
         var ok = false;
-        const probe = if (first) regs.rip else regs.rip - 1;
+        const inside = first and top.known == 0xffff; // 停在这条指令上；协程的栈顶是切走时的返回地址，同外层的
+        const probe = if (inside) regs.rip else regs.rip - 1;
         for em in d.eh_mods.items {
             if (probe >= em.lo and probe < em.hi) {
-                if (em.section) |section| ok = eh_frame.step(section, m, &regs, !first);
+                if (em.section) |section| ok = eh_frame.step(section, m, &regs, !inside);
                 break;
             }
         }

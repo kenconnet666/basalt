@@ -1914,6 +1914,13 @@ fn tail_value(b: *Body, e: *hir.Expr, span: ast.Span) bool {
     return true;
 }
 
+// 有自己解锁的那种写法时带上：lock_raw()
+fn by_hand(b: *Body, callee: *const hir.Function) []const u8 {
+    const raw = fmt.alloc_print(b.al(), $"{callee.decl.name}_raw");
+    if (method_of(b.x.c.w, callee.owner ?? return "", raw) == null) return "";
+    return fmt.alloc_print(b.al(), $" (unlocking it yourself goes with '{raw}()')");
+}
+
 // m.lock(); … m.unlock();（别的语言的写法）：不要守卫、自己解锁的是 lock_raw
 fn by_hand_fix(b: *Body, callee: *const hir.Function, span: ast.Span) void {
     const name = callee.decl.name;
@@ -1964,7 +1971,7 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
                 if (resource_type(e.ty)) {
                     warn(
                         b, "S113", span,
-                        $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and call 'deinit' when done{kept_as(b, span)}"
+                        $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and call 'deinit' when done{kept_as(b, span)}{by_hand(b, callee)}"
                     );
                     by_hand_fix(b, callee, span);
                 } else if (!callee.discardable) {

@@ -163,6 +163,7 @@ pub const Client = struct {
             .r = resp.body.reader(),
             .w,
             .client = true,
+            .fs = self.io,
             .on_deinit = .{ .ctx = resp, .f = release_response }
         };
     }

@@ -943,7 +943,7 @@ fn missing_type(b: *Body, ps: []const ast.Param, args: []*ast.Node) ?MissingType
     return if (ty.is_untyped()) unknown else .{ .at, .text = tname(b, ty), .known = true };
 }
 
-// rng.range(0, n)：头一个参数是类型、没写。照别的实参的类型（n），都是字面量的照这个调用要的类型；看不出来是 null
+// rng.range(0, n)、json.free(a, config)：头一个参数是类型、没写。照别的实参的类型（n、config），都是字面量的照这个调用要的类型；看不出来是 null
 fn leading_type(b: *Body, ps: []const ast.Param, args: []*ast.Node) ?*Type {
     if (ps.len < 2 or args.len == 0 or !is_type_kw(ps[0].ty) or names_type(b, args[0])) return null;
     var needed: usize = 0;
@@ -955,7 +955,7 @@ fn leading_type(b: *Body, ps: []const ast.Param, args: []*ast.Node) ?*Type {
         if (i >= args.len or ty.data != .ident or ty.data.ident != ps[0].name) continue;
         takes = true;
         const seen = glimpse_type(b, args[i]) ?? continue;
-        if (seen.is_numeric() and !seen.is_untyped()) return seen;
+        if (!seen.is_untyped() and !is_err(seen)) return seen;
     }
     const want = b.wants ?? return null;
     return if (takes and want.is_numeric() and !want.is_untyped()) want else null;
@@ -1061,10 +1061,11 @@ fn lacking(
         al,
         $"'{ps[1].name}' is the type of an element, write it after the allocator: '({n_text(b, args[0].span)}, {x.text}, …)'"
     );
-    if (is_type_kw(ps[0].ty) and got + 1 == needed) // rng.range(1, 30)
-        return fmt.alloc_print(
-            al, $"'{ps[0].name}' is a type, write it first: '(u32{if (needed == 1) "" else ", …"})'"
-        );
+    if (is_type_kw(ps[0].ty) and got + 1 == needed) { // rng.range(1, 30)
+        const t = if (leading_type(b, ps, args)) |x| tname(b, x) else "u32";
+        const rest = if (needed == 1) "" else fmt.alloc_print(al, $", {in_order(b, args) ?? "…"}");
+        return fmt.alloc_print(al, $"'{ps[0].name}' is a type, write it first: '({t}{rest})'");
+    }
     return if (got < needed) choices(b, &ps[got], unit) else "";
 }
 

@@ -34,11 +34,12 @@ pub fn os_leave(b: *const Before) void {
 
 threadlocal var high: u16 = 0; // 代理对的前一半先到了
 
-// 读到的字（UTF-8）放进 buf，等 ms 毫秒（null 一直等）；到时间、窗口变了是 0
+// 读到的字（UTF-8）放进 buf，等 ms 毫秒（null 一直等）；到时间、窗口变了是 0。一次最多等四分之一秒，同 Linux 的那份：
+// 伪终端里“窗口变了”的通知可能比新的大小先到，那时查到的还是旧的，一直等下去就再也不知道变过
 pub fn os_read(buf: []u8, ms: ?u32) !usize {
     const h = GetStdHandle(0xfffffff6) ?? return error.end_of_stream;
     if (buf.len < 4) return 0;
-    if (WaitForSingleObject(h, ms ?? 0xffff_ffff) != 0) return 0;
+    if (WaitForSingleObject(h, #min(ms ?? 250, 250)) != 0) return 0;
     var got: [32]Record = undefined;
     var n: u32 = 0;
     // 一个记录最多出三个字节（代理对两个记录四个）
