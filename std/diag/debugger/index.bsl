@@ -28,6 +28,7 @@ pub import .complete.{Completion, Word, WordKind};
 pub import .machine;
 pub import .profile;
 pub import .memory.{HeapPoint, HeapShot, HeapSite, HeapTrace, HeapView, HeapWatch, describe_heap, heap_sites};
+import .fibers;
 pub import .fibers.{FiberStacks, fiber_stacks};
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
 import .values;
@@ -202,6 +203,7 @@ pub const Debugger = struct {
     code_pages: HashMap(u64, []u8) = .{},
     dump: ?*minidump.Opened = null, // 看的是一份转储（open_dump）
     observing: bool = false, // 只是从外面看（observe），不是它的调试器
+    fiber: ?u64 = null, // 选中的是一个停着的协程（select_coroutine）：stack、locals 看它的；tid 还是停住的那个线程，读内存用
     interrupt_pending: u32 = 0, // 控制线程只写这个原子量，事件线程识别到主动暂停再清掉
     module_bases: RawList(u64) = .{}, // 进程里的模块（主映像、DLL）：展开栈要它们的异常表
     mods: RawList(unwind.Module) = .{}, // module_bases 里读过异常表的
@@ -538,10 +540,16 @@ pub const Debugger = struct {
         for t in self.tids.items {
             if (t == tid) {
                 self.tid = tid;
+                self.fiber = null;
                 return;
             }
         }
         return error.not_found;
+    }
+
+    /// 看停着的协程 at（fiber_stacks 给的）：之后 stack、source_stack、locals 都是它的，到 select_thread 或者再跑起来为止
+    pub fn select_coroutine(self: *Debugger, at: u64) void {
+        self.fiber = at;
     }
 
     // 前 n 次命中不停
@@ -757,6 +765,7 @@ pub const Debugger = struct {
 
     // 运行到下一个断点、异常或者退出
     pub fn resume(self: *Debugger) !Event {
+        self.fiber = null; // 走的总是停住的那个线程
         while (true) {
             const ev = try self.advance(false);
             switch (ev) {
@@ -832,11 +841,13 @@ pub const Debugger = struct {
 
     // 执行一条指令
     pub fn step(self: *Debugger) !Event {
+        self.fiber = null; // 走的总是停住的那个线程
         return self.advance(true);
     }
 
     /// 执行一条指令，是调用的话跑到它返回（反汇编视图里的“步过”）
     pub fn next_instruction(self: *Debugger) !Event {
+        self.fiber = null; // 走的总是停住的那个线程
         const before = try self.pc();
         const sp = try self.reg(.rsp);
         const ev = try self.step();
@@ -858,6 +869,7 @@ pub const Debugger = struct {
 
     /// 走完现在这个函数（内联进来的也算），停在调用它的地方
     pub fn step_out(self: *Debugger) !Event {
+        self.fiber = null; // 走的总是停住的那个线程
         if (self.tid != self.event_tid) return error.bad_state;
         if (try self.leave_inlined()) |ev| return ev;
         const frames = try self.backtrace(self.a, 2);
@@ -867,16 +879,19 @@ pub const Debugger = struct {
     }
 
     pub fn step_line(self: *Debugger) !Event {
+        self.fiber = null; // 走的总是停住的那个线程
         return self.source_step(false, "");
     }
 
     /// 这一行里有几个调用时挑着步入：只进叫 name 的那个（draw(size(), color()) 里直接进 draw），别的跑完；
     /// 这一行走完了也没碰到就停在下一行
     pub fn step_into(self: *Debugger, name: []const u8) !Event {
+        self.fiber = null; // 走的总是停住的那个线程
         return self.source_step(false, name);
     }
 
     pub fn next_line(self: *Debugger) !Event {
+        self.fiber = null; // 走的总是停住的那个线程
         return self.source_step(true, "");
     }
 
@@ -1055,12 +1070,12 @@ pub const Debugger = struct {
     }
 
     pub fn stack(self: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
-        return os_stack(self, a, max);
+        return if (self.fiber) |at| fibers.frames_of(self, a, at, max) else os_stack(self, a, max);
     }
 
     // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、结构体按字段展开）
     pub fn locals(self: *Debugger, out: mem.Allocator) ![]LocalValue {
-        const frame = try os_frame(self);
+        const frame = if (self.fiber != null) (try self.stack(out, 1))[0] else try os_frame(self);
         const site = if (self.visible(out, frame.pc)) |loc| loc.site else 0;
         return os_locals(self, self.symbols(frame.pc), out, frame.pc, &frame, site);
     }

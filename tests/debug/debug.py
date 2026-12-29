@@ -89,6 +89,13 @@ def coroutine_debug(basalt, tool):
     check('协程里的调用栈和交错恢复后的局部变量', out,
           r'#0 coroutine\.pairs [^\n]*:8.*std\.core\.co\.GenBody.*bs_ctx_start.*sum 306.*exited with code 0')
     dap(basalt, exe, coroutine=True)
+    # 停在 main 里看停着的协程：停在一样的地方的合成一条；切过去看它的变量；再走还是原来那个线程
+    cmds = ['b coroutine.bsl:19', 'c', 'n', 'coroutines', 'coroutine 1', 'locals', 'p current - seed', 'threads', 'n', 'locals', 'coroutines', 'c', 'c']
+    out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                  input='\n'.join(cmds) + '\n', encoding='utf-8', errors='replace', timeout=60)
+    check('停着的协程：列得出、切过去看得到变量、不影响接着走', out,
+          r' 1  2 coroutines coroutine\.pairs [^\n]*:8 .*#3 coroutine\.pairs [^\n]*:8.*param seed: u32 = (100|41)\b.*value current - seed: i64 = 1\b'
+          r'.*coroutine\.main [^\n]*:18.*local sum: u32.*exited with code 0')
     if not old_lldb:
         trace = lldb(tool, exe, 'coroutine', ['b coroutine.bsl:10', 'run', 'frame variable seed current',
                                              'continue', 'frame variable seed current', 'continue'])
@@ -795,6 +802,11 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
                 for name, value in {'seed': seed, 'current': current}.items():
                     assert [v['value'] for v in values if v['name'] == name] == [str(value)], values
                     assert request('evaluate', frameId=frames[0]['id'], expression=name)['result'] == str(value)
+                if (line, seed) == (8, 100): # 另一个停在一样的地方：线程列表里有它，点开看得到它自己的变量
+                    other = [x for x in request('threads')['threads'] if x['name'].startswith('coroutine: ')] # 主线程的名字就是程序名 coroutine
+                    assert [x['name'] for x in other] == ['coroutine: coroutine.pairs'], other
+                    parked = [f for f in request('stackTrace', threadId=other[0]['id'])['stackFrames'] if f['name'] == 'coroutine.pairs'][0]
+                    assert request('evaluate', frameId=parked['id'], expression='seed')['result'] == '41'
                 request('continue', threadId=tid)
             assert event('exited')['exitCode'] == 0
             event('terminated')

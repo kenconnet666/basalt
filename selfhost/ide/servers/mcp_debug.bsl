@@ -277,7 +277,11 @@ pub const Debug = struct {
         const running = self.exited == null and self.d != null;
         if (running) {
             const cli = &self.cli.!;
-            if (v.threads) self.section(t, cli, "threads");
+            if (v.threads) {
+                self.section(t, cli, "threads");
+                if (!debug_command.execute(cli, "coroutines").text.starts_with("no coroutines"))
+                    self.section(t, cli, "coroutines"); // 用着协程的程序：每个停在哪
+            }
             if (v.frames) self.section(t, cli, "bt");
             if (v.source) self.section(t, cli, "list");
             if (v.locals) self.section(t, cli, "locals");

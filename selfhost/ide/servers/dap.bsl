@@ -257,6 +257,18 @@ const Binding = struct { file: []const u8, id: u32, log: []u8 = &.{} };
 // 寄存器那一栏的号是栈帧的加上它：在栈帧的号和展开的值的号中间
 const registers_of: u32 = 0x20000000;
 
+const first_fiber: u32 = 0x6000_0000; // 协程在线程列表里的编号从这里起：系统的线程号到不了这么大
+const most_fibers = 200;
+
+// 最里面一层自己的代码是哪个函数：标准库里等着的那几层不算
+fn own_code(frames: []const debugger.SourceFrame) []const u8 {
+    for *f in frames {
+        const l = f.loc ?? continue;
+        if (l.func.len != 0 and l.line != 0 and !l.func.starts_with("std.")) return l.func;
+    }
+    return "in the standard library";
+}
+
 const Session = struct {
     a: mem.Allocator,
     wire: Wire = .{},
@@ -275,6 +287,7 @@ const Session = struct {
     value_base: u32 = 0x40000000, // 结构体的子字段和栈帧使用不同的编号区间
     values: RawList(debugger.ValueRef) = .{},
     saved_frames: RawList(SavedFrame) = .{},
+    fibers: RawList(u64) = .{}, // threads 里列出去的协程（线程的编号从 first_fiber 往后排）
     places: RawList(u64) = .{}, // gotoTargets 给出去的几处（目标的 id 是第几个加一）；继续跑了就作废
     raised: ?debugger.Exception = null, // 这一次是停在异常上的（exceptionInfo 问的就是它）
 
@@ -290,6 +303,7 @@ const Session = struct {
         self.drop_calls();
         self.calls.deinit(self.a);
         self.saved_frames.deinit(self.a);
+        self.fibers.deinit(self.a);
         self.values.deinit(self.a);
         self.places.deinit(self.a);
     }
@@ -434,7 +448,12 @@ const Session = struct {
     fn stack_trace(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
         const saved = d.tid;
-        d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); d.tid = saved;
+        defer d.fiber = null;
+        const fiber = args.thread_id -% first_fiber;
+        if (args.thread_id >= first_fiber and fiber < self.fibers.items.len) {
+            d.tid = d.event_tid; // 读内存照停住的那个线程
+            d.select_coroutine(self.fibers.items[fiber]);
+        } else d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); d.tid = saved;
             return; };
         const pcs = d.source_stack(t, 128) catch { w.fail(req, "cannot read this thread"); d.tid = saved;
             return; };
@@ -1039,7 +1058,7 @@ const Session = struct {
         return null;
     }
 
-    fn dispatch(self: *Session, t: mem.Allocator, req: Request) void {
+    fn dispatch(self: *Session, @arena t: mem.Allocator, req: Request) void {
         const w = &self.wire;
         const cmd = req.command;
         if (cmd == "initialize") {
@@ -1075,12 +1094,21 @@ const Session = struct {
         if (cmd == "setExceptionBreakpoints") { w.reply(req, .{}); return; }
         if (cmd == "setInstructionBreakpoints") { self.install_code(t, d, req, args); return; }
         if (cmd == "threads") {
-            const threads = mem.alloc(t, Thread, d.tids.items.len);
-            for id, i in d.tids.items, [0..) {
+            var threads = RawList(Thread){}; // 从 t 来，这一条请求完了一起收
+            for id in d.tids.items {
                 const name = d.thread_info(t, id).name; // thread.spawn 起的名字；没起名的给号
-                threads[i] = .{ .id, .name = if (name.len != 0) name else fmt.alloc_print(t, $"Thread {id}") };
+                threads.push(t, .{ .id, .name = if (name.len != 0) name else fmt.alloc_print(t, $"Thread {id}") });
             }
-            w.reply(req, .{ .threads });
+            // 停着的协程也列在后面：停在同一个地方的一条，点开看它的栈和变量
+            self.fibers.clear();
+            for *s, i in debugger.fiber_stacks(d, t, 64) catch &.{}, [0..) {
+                if (i == most_fibers) break;
+                self.fibers.push(self.a, s.at);
+                const many = if (s.count == 1) "coroutine" else fmt.alloc_print(t, $"{s.count} coroutines");
+                const at = if (s.started) own_code(s.frames) else "not started yet";
+                threads.push(t, .{ .id = first_fiber + i as u32, .name = fmt.alloc_print(t, $"{many}: {at}") });
+            }
+            w.reply(req, .{ .threads = threads.items });
             return;
         }
         if (cmd == "configurationDone") {

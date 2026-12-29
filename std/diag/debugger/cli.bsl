@@ -18,7 +18,7 @@
   set NAME = VALUE             改变量、字段、元素的值（n + 1、true、.blue、null）
   continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
   into NAME                    这一行里有几个调用时只进叫 NAME 的那个（draw(size(), color()) 里直接进 draw）
-  bt（where）  locals（l）  threads  thread TID
+  bt（where）  locals（l）  threads  thread TID  coroutines  coroutine N
   reg [名字]                   选中的那一层的寄存器（外层的只有调用前后不变的那几个）
   x WHERE [N]                  看内存：WHERE 是 0x 地址、寄存器（rsp + 16）、变量（切片看它的元素，指针看它指着的）；N 个字节
   disas [FUNC | 0x地址] [N]    反汇编：不写是现在这个函数，=> 是停着的那条；break *0x地址 在一条指令上下断点
@@ -30,7 +30,9 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
-import ..debugger.{Debugger, Event, LocalValue, SourceFrame, StackFrame, assign_problem, is_call};
+import ..debugger.{
+    Debugger, Event, LocalValue, SourceFrame, StackFrame, assign_problem, fiber_stacks, is_call
+};
 import ..debugger.machine;
 import ..debugger.machine.{Disassembler, Instruction};
 
@@ -126,7 +128,7 @@ pub const Cli = struct {
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE [if NAME >= N] (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
             self.putf("continue (c)   until FUNC|FILE:LINE (u)   jump [FILE:]LINE (run from there next)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
-            self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   reg NAME   complete EXPR");
+            self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   coroutines   coroutine N   reg NAME   complete EXPR");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
         } else if (cmd == "breaks") {
             for b in self.d.points.items {
@@ -217,6 +219,25 @@ pub const Cli = struct {
                 self.frame = 0;
                 self.putf("ok");
             } else |_| self.putf("error: no such thread");
+        } else if (cmd == "coroutines") {
+            self.cmd_coroutines(t);
+        } else if (cmd == "coroutine") {
+            const all = fiber_stacks(self.d, t, 64) catch &.{};
+            const n = fmt.parse_int(usize, arg, 10) catch 0;
+            if (n == 0 or n > all.len) self.putf("error: no such coroutine (list them with 'coroutines')")
+            else {
+                self.d.select_coroutine(all[n - 1].at);
+                // 直接站到自己的代码那一层：里面几层是标准库在等
+                self.frame = 0;
+                const frames = self.d.source_stack(t, 64) catch &.{};
+                for f, i in frames, [0..) {
+                    const l = f.loc ?? continue;
+                    if (l.line == 0 or l.func.starts_with("std.")) continue;
+                    self.frame = i;
+                    break;
+                }
+                if (frames.len != 0) self.show_frame(t, self.frame, frames[self.frame]);
+            }
         } else if (cmd == "x") {
             self.cmd_memory(t, arg);
         } else if (cmd == "disas") {
@@ -527,9 +548,24 @@ pub const Cli = struct {
         }
     }
 
+    // 停着的协程：停在同一个地方的一行，最里面一层自己的代码写出来
+    fn cmd_coroutines(self: *Cli, t: mem.Allocator) void {
+        const all = fiber_stacks(self.d, t, 64) catch &.{};
+        if (all.len == 0) return self.putf("no coroutines are waiting");
+        for *s, i in all, [1..) {
+            const at = if (!s.started) "not started yet" else self.innermost(t, s.frames);
+            const many = if (s.count == 1) "" else fmt.alloc_print(t, $"{s.count} coroutines ");
+            self.putf(fmt.alloc_print(t, $"{if (self.d.fiber == s.at) "*" else " "} {i}  {many}{at}"));
+        }
+    }
+
     // 选中的线程停在哪：最里面一层自己的代码（标准库、系统里的不算），真的停在更里面时带上那一层（等锁、等别的线程）
     fn whereabouts(self: *Cli, t: mem.Allocator) []const u8 {
-        const frames = self.d.source_stack(t, 64) catch return "";
+        return self.innermost(t, self.d.source_stack(t, 64) catch return "");
+    }
+
+    fn innermost(self: *Cli, t: mem.Allocator, frames: []const SourceFrame) []const u8 {
+        _ = self;
         if (frames.len == 0) return "";
         const top = if (frames[0].loc) |fr| fr.func else "";
         for own in [_]bool{ true, false } { // 一层自己的也没有：有行号的里面最里面那层

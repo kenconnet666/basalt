@@ -301,7 +301,7 @@ bench "解析一万个数" {
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
 | `basalt mcp` | 给 AI 代理的 MCP：检查、按行看类型、按名字和行找声明 / 引用、改名、编译 / 运行 / 测试、调试（daemon.md 第 1.3 节；仓库根的 `.mcp.json` 登记成项目级的） |
 | `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64、macOS ARM64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |
-| `basalt stacks <进程号 \| x.dmp> [--locals]` | 从外面抓一个正在跑的进程每个线程的调用栈，不停它；`--locals` 连每一层的变量 |
+| `basalt stacks <进程号 \| x.dmp> [--locals]` | 从外面抓一个正在跑的进程每个线程、每个停着的协程的调用栈，不停它；`--locals` 连每一层的变量 |
 | `basalt profile app.bsl`、`basalt profile <进程号>`、`basalt profile --run 程序 参数…` | 时间花在哪：每毫秒采一次样，按函数（`--self` 按自己花的）、按行（`--lines`）、调用树（`--tree`）看；`--cpuprofile=文件` VS Code 直接打开（火焰图、点得到源码），`--folded=文件` 给别的火焰图工具；`--under=函数`、`--not=函数` 只看（不看）经过它的；`--memory[=文件]` 顺带看内存占得最多的那一刻是谁要的；Ctrl+C 停下来报 |
 | `basalt size <产物 \| x.bsl> [--functions \| --generics] [--top=N] [--json=文件]` | 产物里谁占多大（同 bloaty、cargo-bloat）：各节，再按模块、按函数，或者泛型的各个实例合起来；别的系统的产物也能看 |
 | `basalt print <进程号 \| x.dmp> 式子… [--frame=N]` | 正在跑的进程里全局变量现在的值；给 `--frame` 看那一层的局部变量 |
@@ -346,7 +346,7 @@ const picked = try db.from(User)
 
 运行 `basalt debug tests/debug/hello.bsl`，依次输入 `b add`、`cond 1 b >= 2`、`c`、`p b`、`bt`、`delete 1`、`c`。
 会在第五行停下，形参 b 为 2，调用者在第十二行。断点也可以写成 `b hello.bsl:12`。用 `help` 列命令，`breaks` 看断点和命中数，
-`list` 看当前行及前后源码，`bt` 看调用栈，`frame 1` 切到调用者（`frame 0` 回到当前帧），`locals` 看选中帧的局部变量，`p 对象.字段` 看字段值，`watch 对象.字段` 观察写入，`threads` 和 `thread 线程号` 切换查看，`s` 单步一条指令，`i` 步入、`n` 步过、`f` 跳出当前函数。
+`list` 看当前行及前后源码，`bt` 看调用栈，`frame 1` 切到调用者（`frame 0` 回到当前帧），`locals` 看选中帧的局部变量，`p 对象.字段` 看字段值，`watch 对象.字段` 观察写入，`threads` 和 `thread 线程号` 切换查看，`s` 单步一条指令，`i` 步入、`n` 步过、`f` 跳出当前函数。`coroutines` 列出停着的协程（停在同一个地方的一条，写着几个），`coroutine N` 切过去、直接站到自己代码的那一层，`bt`、`locals`、`p` 看的就是它（2026-12-28；编辑器的线程列表里也有）。
 `q` 或输入结束会关闭调试会话并收掉未结束的程序。程序自己退出时打印退出码，命令返回该码（大于 255 时返回 1）。
 
 **内联的调用**（2026-12-28，做法同 LLDB）：调用那一行的头一条指令已经在被内联的函数里面时，算停在调用的那一行——条件、`locals` 都按那一层认；
@@ -442,6 +442,8 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 程序卡死、内存一直涨时，不用重开、不用调试器附加上去（`selfhost/driver/commands/inspect.bsl`，做法自己定的）：
 
 - `basalt stacks 1234`：逐个线程停一小会儿读它的栈，查符号在放开以后；栈一样的线程合在一起，处理器用得多的在前。
+  停着的协程接在后面（2026-12-28）：写服务的程序一千个连接是一千个协程，线程上只看得见事件循环在等。协程串在 `std.core.co` 的花名册里（起一个多 10 ns），
+  抄出每个的栈顶几 KB 再慢慢展开。现在认 x86_64 的 Windows 和 Linux。
   没有符号的系统库给出导出的函数名（`ntdll.dll!NtDelayExecution`）。Windows 和 Linux 都行（Linux 要能 ptrace 它）；macOS 还没做。
 - `basalt profile 1234 --seconds=10`：采样看时间花在哪，和 VTune 的用户态采样一个原理（`std/diag/debugger/profile.bsl`）：每毫秒看一遍，
   只停刚才真用过处理器的线程，停的时候只取寄存器、把栈拷走，放开以后再展开，全采完了才查符号。给 `.bsl` 时按发布版编了再跑，`--run` 起一个编好的程序，都从头采到尾；

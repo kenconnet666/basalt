@@ -17,6 +17,7 @@ import .os.{os_hold, os_list_threads, os_release, os_unwind};
 /// 停在同一个地方的几个协程
 pub const FiberStacks = struct {
     count: usize,
+    at: u64, // 其中一个（Debugger.select_coroutine 切过去看它的变量）
     started: bool, // 还没跑过的（刚 spawn）只有个入口
     frames: []SourceFrame
 };
@@ -38,14 +39,14 @@ pub fn fiber_stacks(d: *Debugger, @arena out: mem.Allocator, max: usize) ![]Fibe
         const same = seen.items.index_where(|x| => x.eql(pcs));
         if (same) |i| { all.items[i].count += 1; continue; }
         seen.push(pcs);
-        all.push(.{ .count = 1, .started = c.started, .frames = try d.describe(out, raw, max) });
+        all.push(.{ .count = 1, .at = c.at, .started = c.started, .frames = try d.describe(out, raw, max) });
     }
     all.items.sort_by(|a, b| => a.count > b.count);
     return all.items;
 }
 
 // 一个协程停下时的栈顶
-const Copy = struct { sp: u64, started: bool, bytes: []u8 };
+const Copy = struct { at: u64, sp: u64, started: bool, bytes: []u8 };
 
 const most_fibers = 100_000;
 const top_bytes = 12 << 10; // 抄栈顶的多少：展开、看最里面几层够了，外面的读得到就接着读
@@ -54,7 +55,6 @@ fn copy_all(d: *Debugger, @arena out: mem.Allocator) ![]Copy {
     var all = List(Copy).init(out);
     const g = d.find_global("std.core.co.roster") ?? return all.items;
     if (saved.len == 0) return all.items;
-    try os_list_threads(d);
     var held = RawList(u32){};
     defer held.deinit(d.a);
     const tid = d.tid;
@@ -62,27 +62,42 @@ fn copy_all(d: *Debugger, @arena out: mem.Allocator) ![]Copy {
         for t in held.items { d.tid = t; os_release(d); }
         d.tid = tid;
     }
-    for t in d.tids.items {
-        d.tid = t;
-        if (os_hold(d)) held.push(d.a, t);
+    if (d.observing) { // 从外面看的先停住；自己在调试的、停下时线程都已经停着（重新列会换掉调试用的线程句柄）
+        try os_list_threads(d);
+        for t in d.tids.items {
+            d.tid = t;
+            if (os_hold(d)) held.push(d.a, t);
+        }
     }
     const roster = read(d, g.at.address, co.Roster) ?? return all.items;
     if (roster.magic != co.Roster{}.magic) return all.items;
     var at = if (roster.first) |f| #int_from_ptr(f) as u64 else 0;
     while (at != 0 and all.items.len < most_fibers) {
-        const state = read(d, at + roster.state_at, u8) ?? break;
-        const sp = read(d, at + roster.sp_at, u64) ?? break;
         const next = read(d, at + roster.next_at, u64) ?? break;
-        if (state == roster.suspended or state == roster.created) {
-            var bytes = mem.alloc(out, u8, top_bytes);
-            const lo = read(d, at + roster.stack_at, u64) ?? 0; // Stack 的头两样：从哪起、多大
-            const size = read(d, at + roster.stack_at + 8, u64) ?? 0;
-            if (lo + size > sp) bytes = bytes[0 .. #min(top_bytes, lo + size - sp) as usize];
-            if (d.read_into(sp, bytes)) all.push(.{ .sp, .started = state != roster.created, .bytes });
-        }
+        if (copy_one(d, out, &roster, at)) |x| all.push(x);
         at = next;
     }
     return all.items;
+}
+
+// at 那个协程的栈顶；正在跑的、跑完了的是 null
+fn copy_one(d: *Debugger, @arena out: mem.Allocator, roster: *const co.Roster, at: u64) ?Copy {
+    const state = read(d, at + roster.state_at, u8) ?? return null;
+    if (state != roster.suspended and state != roster.created) return null;
+    const sp = read(d, at + roster.sp_at, u64) ?? return null;
+    const lo = read(d, at + roster.stack_at, u64) ?? return null; // Stack 的头两样：从哪起、多大
+    const size = read(d, at + roster.stack_at + 8, u64) ?? return null;
+    if (sp < lo or sp >= lo + size) return null;
+    const bytes = mem.alloc(out, u8, #min(top_bytes, lo + size - sp) as usize);
+    return if (d.read_into(sp, bytes)) .{ .at, .sp, .started = state != roster.created, .bytes } else null;
+}
+
+/// 停着的协程 at 的栈（程序停着的时候）
+pub fn frames_of(d: *Debugger, @arena out: mem.Allocator, at: u64, max: usize) ![]StackFrame {
+    const g = d.find_global("std.core.co.roster") ?? return error.not_found;
+    const roster = read(d, g.at.address, co.Roster) ?? return error.not_found;
+    const c = copy_one(d, out, &roster, at) ?? return error.not_found;
+    return os_unwind(d, out, top_of(&c), max);
 }
 
 fn read(d: *Debugger, at: u64, T: type) ?T {
