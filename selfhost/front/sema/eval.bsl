@@ -296,6 +296,7 @@ const Interp = struct {
     frames: RawList(Frame) = .{},
     stack: StackUse = .{},
     globals: HashMap(*hir.Global, *Val) = .{},
+    homes: HashMap(*const Val, *hir.Global) = .{}, // 反过来：格子是哪个全局常量的（home_of）
     origins: HashMap([*]Val, Span) = .{}, // LSP：名字的底子 → 它是哪个字段的（拷贝不换底子）
 
     // ------------------------------------------------------------ 出错、步数
@@ -550,6 +551,7 @@ const Interp = struct {
                 if (self.stop()) return null;
                 const c = self.cell(v);
                 self.globals.put(self.a, g, c);
+                self.homes.put(self.a, c, g);
                 return c;
             },
             .field => |f| {
@@ -2159,6 +2161,34 @@ const Interp = struct {
         return e;
     }
 
+    // 格子 at 是哪个全局常量的（整个，或者它直接的一个字段、一个元素）：结果里的指针就指着原来那个，不另抄一份——
+    // 两处拿到的地址是同一个，抹掉类型的（*const anyopaque，函数表）也还是它
+    fn home_of(self: *Interp, at: *const Val, s: Span) ?*hir.Expr {
+        if (self.homes.get(at)) |g| {
+            const t = g.ty ?? return null;
+            return if (t.is_untyped()) null else self.mk(t, s, .{ .global = g });
+        }
+        const here = #int_from_ptr(at);
+        for g, c in self.globals {
+            if (c.* != .agg or c.agg.len == 0) continue;
+            const from = #int_from_ptr(c.agg.ptr);
+            if (here < from or here >= from + c.agg.len * #size_of(Val)) continue;
+            const i = (here - from) / #size_of(Val);
+            const t = g.ty ?? return null;
+            const whole = self.mk(t, s, .{ .global = g });
+            switch (t.data) {
+                .struct_ => |st| if (st.backing == null)
+                    return self.mk(st.fields.items[i].ty, s, .{ .field = .{ .base = whole, .index = i as u32 } }),
+                .array => |x| return self.mk(x.elem, s, .{ .index = .{
+                    .base = whole, .index = self.mk(self.w.types.usize_t(), s, .{ .int = i as i512 }), .checked = false
+                } }),
+                else => {},
+            }
+            return null;
+        }
+        return null;
+    }
+
     fn to_hir(self: *Interp, v: Val, t: *Type, s: Span) ?*hir.Expr {
         if (t.data == .error_) return self.mk(t, s, .undef);
         if (t.data == .closure and v == .agg) {
@@ -2210,6 +2240,19 @@ const Interp = struct {
                 if (r.at != null and pt.data == .pointer and !pt.data.pointer.many and pt.data.pointer.is_const) {
                     const tt = self.w.types;
                     const elem = pt.data.pointer.elem;
+                    const erased = elem == tt.anyopaque();
+                    if (self.home_of(&r.at[0], s)) |x| if (x.ty == elem or erased) {
+                        var p = self.mk(tt.pointer(x.ty, true, false, false), s, .{ .addr_of = x });
+                        if (erased) p = self.mk(pt, s, .{ .cast = .{ .kind = .ptr_cast, .value = p } });
+                        return if (t.data == .optional) self.mk(t, s, .{ .opt_wrap = p }) else p;
+                    };
+                    if (erased) { // 不知道原来是什么类型，抄不了
+                        self.fail(
+                            s,
+                            "the result holds the address of a value made at compile time, as a '*const anyopaque': give the value a 'const' of its own and take the address of that"
+                        );
+                        return null;
+                    }
                     const arr = self.array_of(r.at[0..1], elem, tt.array(elem, 1), s) ?? return null;
                     const cs = self.mk(tt.slice(elem, true), s, .{ .const_slice = arr });
                     const sp = self.mk(tt.pointer(elem, true, true, false), s, .{ .cast = .{

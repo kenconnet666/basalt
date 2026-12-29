@@ -15,6 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 
 LINE = re.compile(r'^(.*?):(\d+):(\d+)-(\d+):(\d+) (\w+) (.*) -> (.*?):(\d+):(\d+)$')
+DECL = re.compile(r'^decl (.*?):(\d+):(\d+) (\w+)$')
 
 
 def packages(folder):
@@ -25,10 +26,7 @@ def packages(folder):
 
 def index_of(exe, folder):
     out = subprocess.run([exe, 'dump', 'index', str(folder)], stdin=subprocess.DEVNULL, capture_output=True).stdout
-    for line in out.decode('utf-8', 'replace').splitlines():
-        m = LINE.match(line)
-        if m:
-            yield m
+    return out.decode('utf-8', 'replace').splitlines()
 
 
 def writes_only(text, begin, end):
@@ -70,7 +68,15 @@ def main():
 
     reads, writes, names, locals_at, shorthand = defaultdict(int), defaultdict(int), {}, set(), []
     for folder in [p for x in (root, *o.uses) for p in packages(x)]:
-        for m in index_of(o.exe, folder):
+        for row in index_of(o.exe, folder):
+            m = LINE.match(row)
+            if not m:
+                d = DECL.match(row)
+                if d and d.group(4) == 'field' and Path(d.group(1)).is_relative_to(root):  # 提都没提到过的
+                    file, line, col = d.group(1), int(d.group(2)), int(d.group(3))
+                    at = offset(file, line, col)
+                    names.setdefault((file, line, col), re.match(r'\w+', text_of(file)[at:]).group(0))
+                continue
             path, l0, c0, l1, c1, kind, what, dfile, dl, dc = m.groups()
             if kind == 'local':
                 locals_at.add((dfile, dl, dc))

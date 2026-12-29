@@ -1533,13 +1533,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         open_capture(b);
         if (w.capture) |cap| bind_capture(b, cap, payload, inner);
         b.names.append_slice(b.al(), bound);
-        for x in bound { x.local.step_capture = true; }
-        if (w.cont) |c| {
-            for decl in inner.stmts.items {
-                if (decl.data == .var_ and !decl.data.var_.local.hidden) decl.data.var_.local.step_capture = true;
-            }
-            s.cont = stmt(b, c);
-        }
+        if (w.cont) |c| s.cont = stmt(b, c);
         if (w.body.data == .block) {
             push_stmts(b, inner, w.body.data.block.stmts);
         } else if (stmt(b, w.body)) |x| {
@@ -2362,7 +2356,6 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             if (t.l.stale != null and hit) report_stale(b, t.l, a.lhs.span);
         }
     }
-    if (lhs.data == .local) lhs.data.local.reassigned = true;
     if (b.bit_fields.get(lhs)) |bf| return bit_assign(b, n, a, bf); // f.level = 3、m.alt = true
     if (!is_err(lhs.ty)) {
         if (!is_place(lhs)) {
@@ -3739,7 +3732,7 @@ fn constant_like(e: *const hir.Expr, addresses: bool) bool {
         },
         .union_init => |u| u.payload == null or constant_like(u.payload, addresses),
         .opt_wrap, .const_slice => |x| constant_like(x, addresses),
-        .addr_of => |x| addresses and hir.static_place(x),
+        .addr_of => |x| hir.static_place(x) and (addresses or of_constant(x)),
         // 读一个放着地址的常量全局（const ops = [_]Op{ op, … }）：把它的初值再放一份
         .global => |g| addresses and !g.is_mut and g.init != null and constant_like(g.init, true),
         .intrinsic => |it| addresses
@@ -3751,11 +3744,22 @@ fn constant_like(e: *const hir.Expr, addresses: bool) bool {
             .slice_ptr, .slice_to_const => c.value.data == .str
                 or c.value.data == .const_slice and constant_like(c.value, addresses), // "…" 当 [*:0]const u8：字面量的地址链接时就定了；常量数组的地址（编译期算出的 *const T）同理
             .ptr_cast => c.value.data == .cast and c.value.data.cast.kind == .slice_ptr and is_constant(c.value)
+                or c.value.data == .addr_of and constant_like(c.value, addresses)
                 or addresses
                 and (c.value.data == .addr_of or c.value.data == .intrinsic or c.value.data == .cast)
                 and constant_like(c.value, true),
             else => false,
         },
+        else => false,
+    };
+}
+
+// 全局常量的（字段、元素的）：地址指着的东西编译期就知道、也不会变，在函数里照样当常量用
+fn of_constant(place: *const hir.Expr) bool {
+    return switch (place.data) {
+        .global => |g| !g.is_mut and g.init != null and !g.checking,
+        .field => |f| of_constant(f.base),
+        .index => |x| of_constant(x.base),
         else => false,
     };
 }

@@ -126,16 +126,7 @@ fn walk_block(k: *const Walk, b: *hir.Block) void {
 fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
     note_foreign(k, s.span);
     switch (s.data) {
-        .var_ => |v| {
-            if (v.local.align != 0 or (v.init == null and !v.local.hidden)) v.local.needs_storage = true;
-        },
-        .assign => |a| {
-            if (a.lhs.data != .local) mark_storage(a.lhs);
-        },
-        .compound_assign => |a| {
-            wide_binary(k.w, a.op, a.lhs.ty, a.rhs.ty);
-            if (a.lhs.data != .local) mark_storage(a.lhs);
-        },
+        .compound_assign => |a| wide_binary(k.w, a.op, a.lhs.ty, a.rhs.ty),
         else => {},
     }
     hir.each_part(s, |e| => walk_expr(k, e), |x| => walk_stmt(k, x));
@@ -179,9 +170,6 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
         .intrinsic => |it| {
             if (it.op == .div_fix) k.w.wide_div_needed = true;
         },
-        .addr_of => |p| mark_storage(p),
-        .index => |ix| if (ix.base.ty.data == .array) mark_storage(ix.base),
-        .slice => |sl| if (sl.base.ty.data == .array) mark_storage(sl.base),
         .call => |c| use_fn(k, c.callee),
         .make_closure => |m| use_fn(k, m.func),
         .fn_ref => |f| use_fn(k, f),
@@ -264,11 +252,6 @@ fn borrowed_by(a: *hir.Expr) ?*const hir.Local {
         .call => return escaping_local(a),
         else => return null,
     }
-}
-
-// 先看完整个函数。即使只在某个分支或清理体里取地址，其余路径也必须访问同一份局部存储。
-fn mark_storage(p: *hir.Expr) void {
-    if (place_local(p)) |l| l.needs_storage = true;
 }
 
 // 位置的根是这个函数的局部变量（经字段、数组的元素、向量的分量；经指针、切片的就不是了）：给出那个变量

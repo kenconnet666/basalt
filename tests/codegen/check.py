@@ -14,7 +14,7 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-CACHE = Path()  # 各检查共用的编译缓存（按内容记，几个进程同时用没关系）；main 里定
+CACHE = Path(tempfile.gettempdir()) / "basalt-codegen-cache"  # 各检查共用的编译缓存（按内容记，几个进程同时用没关系）；main 里换成这一次自己的
 SOURCE = Path(__file__).with_name("integers.bsl").resolve()
 EXPECTED = """normal 42 42
 wrap -2147483648
@@ -675,6 +675,31 @@ def check_initializers(compiler, root, release):
     print(f"codegen {mode}: uninitialized fields and nested arrays agree")
 
 
+def check_independent(compiler, root, release):
+    source = SOURCE.with_name("independent.bsl")
+    mode = "release" if release else "debug"
+    out = root / "direct"
+    exe = root / (f"independent-{mode}" + (".exe" if os.name == "nt" else ""))
+    run(compiler, "build", source, *(["--release"] if release else []), "--emit-llvm", f"--out-dir={out}",
+        f"--cache-dir={CACHE}", "-o", exe)
+    if not release:  # release 档的循环可能整个展开了，只看结果
+        ir = (out / "obj" / mode / "independent.ll").read_text(encoding="utf-8")
+
+        def groups(name):
+            body = re.search(rf"^define [^\n]*@independent\.{name}\(.*?^\}}", ir, re.M | re.S)[0]
+            return set(re.findall(r"!llvm\.access\.group (![0-9]+)", body))
+
+        nodes = dict(re.findall(r"^(![0-9]+) = (.*)$", ir, re.M))
+        empty = {k for k, v in nodes.items() if v == "distinct !{}"}
+        require(len(groups("one")) == 1 and groups("one") <= empty and not groups("plain"), mode)
+        both = [nodes[g] for g in groups("nested") if g not in empty]  # 里面那层的：两个组一起
+        require(len(both) == 1 and len(set(re.findall(r"![0-9]+", both[0])) & empty) == 2, both)
+        used = {g for v in nodes.values() if v.startswith('!{!"llvm.loop.parallel_accesses"') for g in re.findall(r"![0-9]+", v)}
+        require(groups("one") <= used and len(used) == 3, used)
+    require(run(exe) == "independent ok\n", mode)
+    print(f"codegen {mode}: independent loops carry their access groups")
+
+
 def check_slots(compiler, root, release):
     source = SOURCE.with_name("slots.bsl")
     text = source.read_text(encoding="utf-8")
@@ -900,7 +925,7 @@ def every(compiler):
     yield "target-ir", lambda at: check_target_ir(compiler, at)
     both = [check_incremental, check_wide_division, check_error_trace, check_expansion, check_assertions, check_calls, check,
             check_aggregates, check_flow, check_dispatch, check_arithmetic, check_floating, check_dynamic, check_numeric,
-            check_hashing, check_atomics, check_pointers, check_storage, check_static_slices, check_initializers, check_slots,
+            check_hashing, check_atomics, check_pointers, check_storage, check_static_slices, check_initializers, check_independent, check_slots,
             check_payloads, check_memory]
     for f in both:
         for release in (True, False):

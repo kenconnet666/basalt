@@ -208,8 +208,6 @@ pub const Local = struct {
     span: Span,
     is_mut: bool = false, // var
     is_param: bool = false,
-    step_capture: bool = false, // while 的捕获也在该循环的步进表达式中可见
-    needs_storage: bool = false, // 在可达性遍历中记录取址和局部字段写入，生成时它放栈槽、取它的地址位置
     query_nullable: bool = false, // left join 的范围变量（?T）：查询里 o.x 照 o?.x 走（取字段遇到 null 整个是 null）
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     pasted_param: bool = false, // 贴进调用处的函数（收 fmt.Interp、带回调的）的参数：LSP 按参数登记（同它的声明的颜色）
@@ -221,7 +219,6 @@ pub const Local = struct {
     copy_of: ?*Expr = null, // 初值是从哪里复制来的结构体 / 数组（var w = q;）
     released: bool = false,
     copied: bool = false,
-    reassigned: bool = false,
     arena: bool = false, // 是区的分配器（regions.bsl）；有 deinit 的：拿区的 / 别的分配器要过内存（S106）
     fed_arena: bool = false,
     fed_other: bool = false,

@@ -380,7 +380,6 @@ const Mode = enum(u8) {
 const ModeEntry = struct {
     mode: Mode,
     depth: u32 = 0,
-    hole_owner: Mode = .code, // 洞属于哪种字符串（单行 / 多行）
     in_spec: bool = false, // 洞里已经过了 ':'，在格式里（格式里还能有洞：{s:<{w}}）
 };
 
@@ -870,7 +869,6 @@ const Lexer = struct {
                 self.emit(.hole_begin, self.pos, self.pos + 1);
                 self.pos += 1;
                 self.push_mode(.hole);
-                self.top().hole_owner = if (multiline) .istring_ml else .istring;
                 return;
             }
             const n = utf8_len(self.s[self.pos..]);

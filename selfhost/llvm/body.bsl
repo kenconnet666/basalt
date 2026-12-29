@@ -305,7 +305,8 @@ const Body = struct {
         const outer_fast = e.fast;
         defer e.fast = outer_fast;
         if (w.float_mode != 0) e.fast = w.float_mode == 1;
-        const md = loop_md(e, w);
+        const group = if (w.independent) access_group(e) else null;
+        const md = loop_md(e, w, group);
         const head = e.new_block("while.cond");
         const body = e.new_block("while.body");
         const cont = if (w.cont != null) e.new_block("while.cont") else head;
@@ -335,6 +336,7 @@ const Body = struct {
                 if (md) |m| set_loop(e, back, m);
             } else self.go(head);
         }
+        if (group) |g| mark_accesses(e, g, head, end);
         self.loops.pop();
         e.at_end(end);
         debug.merged(e, debug.closing(span));
@@ -1215,10 +1217,10 @@ fn set_loop(e: *Emitter, br: *llvm.Value, md: *llvm.Metadata) void {
 }
 
 // 循环属性的 llvm.loop 元数据（同 clang 的 #pragma clang loop）；没写属性是空。第 0 个操作数指回自己（先放一个临时的，造好再换）
-fn loop_md(e: *Emitter, w: *hir.While) ?*llvm.Metadata {
+fn loop_md(e: *Emitter, w: *hir.While, group: ?*llvm.Metadata) ?*llvm.Metadata {
     if (w.unroll == 0 and w.vectorize < 0) return null;
     const api = e.api;
-    var nodes: [5]?*llvm.Metadata = undefined;
+    var nodes: [6]?*llvm.Metadata = undefined;
     var n: usize = 1;
     if (w.unroll == -1) {
         nodes[n] = md_pair(e, "llvm.loop.unroll.full", null);
@@ -1242,11 +1244,62 @@ fn loop_md(e: *Emitter, w: *hir.While) ?*llvm.Metadata {
             n += 1;
         }
     }
+    if (group != null) {
+        const name = "llvm.loop.parallel_accesses";
+        var pair = [_]?*llvm.Metadata{ api.md_string_in_context2(e.ctx, name.ptr, name.len), group };
+        nodes[n] = api.md_node_in_context2(e.ctx, &pair, 2);
+        n += 1;
+    }
     const tmp = api.temporary_md_node(e.ctx, null, 0);
     nodes[0] = tmp;
     const md = api.md_node_in_context2(e.ctx, &nodes, n);
     api.metadata_replace_all_uses_with(tmp, md);
     return md;
+}
+
+// @vectorize(.independent) 的访问组：一个没有操作数、谁也不等于谁的节点（distinct !{}）。C 接口造不出这样的，
+// 读一小段位码（access_group.bc 就是 !g = !{!0}、!0 = distinct !{}，llvm-as 汇编的），每读一次是一个新的
+fn access_group(e: *Emitter) ?*llvm.Metadata {
+    const api = e.api;
+    const bits = #embed_file("access_group.bc");
+    const buf = api.create_memory_buffer_with_memory_range_copy(bits.ptr, bits.len, "access group");
+    defer api.dispose_memory_buffer(buf);
+    var m: ?*llvm.Module = null;
+    if (api.parse_bitcode_in_context2(e.ctx, buf, &m) != 0 or m == null) return null;
+    defer api.dispose_module(m);
+    if (api.get_named_metadata_num_operands(m, "g") != 1) return null;
+    var node: ?*llvm.Value = null;
+    api.get_named_metadata_operands(m, "g", &node);
+    return api.value_as_metadata(node);
+}
+
+// 循环里（head 起新加的块，end 是外面的）读写内存的指令标上访问组；里面那层循环标过的，两个都记着
+fn mark_accesses(e: *Emitter, group: *llvm.Metadata, head: *llvm.BasicBlock, end: *llvm.BasicBlock) void {
+    const api = e.api;
+    const name = "llvm.access.group";
+    const kind = api.get_md_kind_id_in_context(e.ctx, name.ptr, name.len as u32);
+    var bb: ?*llvm.BasicBlock = head;
+    while (bb) |b| : (bb = api.get_next_basic_block(b)) {
+        if (b == end) continue;
+        var at = api.get_first_instruction(b);
+        while (at) |x| : (at = api.get_next_instruction(x)) {
+            if (api.get_instruction_opcode(x) not in .{ .load, .store, .call, .invoke }) continue;
+            var md = group;
+            if (api.get_metadata(x, kind)) |old| {
+                const n = api.get_md_node_num_operands(old) as usize;
+                const all = mem.alloc(e.names.allocator(), ?*llvm.Metadata, #max(n, 1) + 1);
+                if (n == 0) all[0] = api.value_as_metadata(old)
+                else {
+                    const olds = mem.alloc(e.names.allocator(), ?*llvm.Value, n);
+                    api.get_md_node_operands(old, olds.ptr as *?*llvm.Value);
+                    for o, *to in olds, all[0..n] { to.* = api.value_as_metadata(o); }
+                }
+                all[^1] = group;
+                md = api.md_node_in_context2(e.ctx, all.ptr, all.len);
+            }
+            api.set_metadata(x, kind, api.metadata_as_value(e.ctx, md));
+        }
+    }
 }
 
 // !{!"名字"} 或 !{!"名字", 值}
