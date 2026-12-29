@@ -453,6 +453,9 @@ pub fn format_value(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32
 ) []const u8 {
     if (b.len == 0 and ti.size != 0) return "<unreadable>";
+    // 还没轮到赋值的变量：debug 档填着 0xAA。一个大数、一个读不到的地址不如直说；数也可能真是它，一起写着
+    if (b.len >= 4 and untouched(b)) return if (ti.kind in .{ .signed, .unsigned } and b.len <= 8)
+        fmt.alloc_print(out, $"undefined (0x{le_u64(b):x})") else "undefined";
     const empty = "?";
     switch (ti.kind) {
         .signed => return if (b.len == 16) fmt.alloc_print(out, $"{mem.read(i128, b.ptr, .little)}")
@@ -485,6 +488,14 @@ pub fn format_value(
     if (depth <= 3) {
         if (array_info(symbols, out, ti)) |array| {
             const width = array.element.size as usize;
+            // [20]u8 这样的：哈希、编号照十六进制（三十二个以内写全），装着字的缓冲照文字（到头一个 0 为止）
+            // 不到八个的多半真是几个数（颜色、版本号），照旧写十进制
+            if (width == 1 and array.element.kind == .unsigned and array.count >= 8 and b.len != 0) {
+                const text = b[0 .. b.index_of_byte(0) ?? b.len];
+                return if (text.len >= 2 and reads_as_text(text) and b[text.len..].index_where(|x| => x != 0) == null)
+                    fmt.alloc_print(out, $"{text[0..#min(text.len, 64)]:?}{if (text.len > 64) "..." else ""}")
+                    else hex_bytes(out, b, array.count);
+            }
             const count = #min(#min(array.count as usize, 8), b.len / width);
             var text = List(u8).init(out);
             text.push('[');
@@ -631,11 +642,17 @@ fn reads_as_text(s: []const u8) bool {
     return good * 4 >= s.len * 3;
 }
 
-// 字节照十六进制列头十六个：[00 61 73 6d ...]
+// 整段都是 debug 档填的 0xAA（undefined）
+fn untouched(b: []const u8) bool {
+    for x in b { if (x != 0xaa) return false; }
+    return true;
+}
+
+// 字节照十六进制列出来：三十二个以内的写全（哈希、编号要看得见整个），再长的列头十六个：[00 61 73 6d ...]
 fn hex_bytes(out: mem.Allocator, s: []const u8, n: u64) []const u8 {
     var text = List(u8).init(out);
     text.push('[');
-    const shown = #min(s.len, 16);
+    const shown = if (n <= 32) s.len else #min(s.len, 16);
     for b, i in s[0..shown], [0..) { text.print($"{if (i != 0) " " else ""}{b:02x}"); }
     text.append_slice(if (shown as u64 < n) " ...]" else "]");
     return text.to_owned_slice();

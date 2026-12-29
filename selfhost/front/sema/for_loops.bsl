@@ -632,6 +632,17 @@ fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSou
                     );
                     fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), op.span, new);
                 } else rep(b, "S002", op.span, $"'{what}' is a type, not a list of values");
+            } else if (e.ty.data == .struct_ and e.ty.data.struct_.shape == .tuple) { // const commands = .{ .{ "add", f }, … }
+                rep(
+                    b, "S002", op.span,
+                    $"a tuple's elements can each be of their own type, so the loop is written out when compiling: 'for x in comptime {n_text(b, op.span)}' (a constant one); of one type, make it an array, '[_]T{{ … }}'"
+                );
+                const at = b.at(op.span);
+                b.x.c.guess(
+                    "write 'comptime' in front",
+                    .{ .unit = at.unit, .begin = at.begin, .end = at.begin },
+                    "comptime "
+                );
             } else rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}");
         }
         return null;

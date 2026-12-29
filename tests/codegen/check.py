@@ -666,9 +666,11 @@ def check_initializers(compiler, root, release):
         ir = (out / "obj" / mode / "initializers.ll").read_text(encoding="utf-8")
         build = re.search(r"^define [^\n]*@initializers\.create\(.*?^\}", ir, re.M | re.S)
         require(build and "sret(" in build[0], build)
-        for token in ("alloca [4096 x i8]", "llvm.memcpy", "llvm.memset"):
+        for token in ("alloca [4096 x i8]", "llvm.memcpy"):
             require(token not in build[0], build[0])
-        require("poison" not in build[0], build[0])  # undefined 的字段不写（以前 BIR 给标量写 poison，一样是未定义）
+        # 小的字段 debug 档填 0xAA，四 KiB 的缓冲不抹
+        require(re.findall(r"llvm\.memset[^\n]*, i8 -86, i\d+ (\d+),", build[0]) == ["16", "2"], build[0])
+        require("poison" not in build[0], build[0])  # 以前 BIR 给标量写 poison，一样是未定义
     require(run(exe) == "initializers ok\n", mode)
     print(f"codegen {mode}: uninitialized fields and nested arrays agree")
 

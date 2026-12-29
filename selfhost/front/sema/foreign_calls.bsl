@@ -28,6 +28,12 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     if (text_inside(b, t, f)) { // out.ends_with("-")，out 是 String：文本的方法写在 .str() 上
     } else if (called_later(b, base.ty, f)) { // testing.allocator.free(x)：少了调它的括号
     } else if (unwrap_elsewhere(b, n, base, f, c)) { // unwrap()、unwrap_or(x)、is_some()……：这里是运算符
+    } else if (base.ty.data == .void_ and f.base.data == .call and f.base.data.call.callee.data == .field) { // xs.sort().join(", ")
+        const before = f.base.data.call.callee.data.field;
+        rep(
+            b, "S012", f.name_span,
+            $"'{before.name}' gives nothing back (it changes '{n_text(b, before.base.span)}' itself), so nothing goes on after it: '{before.name}' on a line of its own, then '{n_text(b, before.base.span)}.{f.name}(…)'"
+        );
     } else if (base.ty.data == .optional) { // 可空的值、可能出错的值上调方法：差的是先取出里面的值（同取字段时的说法）
         rep(
             b, "S002", f.name_span,

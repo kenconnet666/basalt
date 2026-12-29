@@ -35,8 +35,13 @@ pub fn std_text(
     }
     if (ti.name.starts_with("std.core.time.")) return switch (ti.name["std.core.time.".len..]) {
         "Duration" => printed(time.Duration, out, b),
-        "DateTime" => printed(time.DateTime, out, b),
-        "Date" => printed(time.Date, out, b),
+        // 没填好的（栈上剩下的字节）照字段写：排成 0000-92-45T164:46 只会让人去查时间的错
+        "DateTime" => if (within(b, "month", fs, 1, 12)
+                and within(b, "day", fs, 1, 31)
+                and within(b, "hour", fs, 0, 23))
+            printed(time.DateTime, out, b) else null,
+        "Date" => if (within(b, "month", fs, 1, 12) and within(b, "day", fs, 1, 31)) printed(time.Date, out, b)
+            else null,
         else => null
     };
     if (!ti.name.starts_with(home)) return null;
@@ -59,6 +64,13 @@ pub fn std_text(
         return map_text(d, symbols, out, os_fields(symbols, out, m.type_index) catch return null, part(b, m, mt), true);
     }
     return null;
+}
+
+// 字段 name（一个字节）在 lo 和 hi 之间；没有这个字段的不管
+fn within(b: []const u8, name: []const u8, fs: []const Field, lo: u8, hi: u8) bool {
+    const f = field_named(fs, name) ?? return true;
+    const at = f.offset as usize;
+    return at < b.len and b[at] >= lo and b[at] <= hi;
 }
 
 // 字节就是这个类型的一个值（调试器和程序是同一份标准库、同一种架构时排法一样；大小对不上的不认）：照它自己的 format 写

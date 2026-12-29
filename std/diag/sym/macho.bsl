@@ -50,6 +50,15 @@ pub const MachO = struct {
     // 包着 addr（链接时的地址）的函数名：nlist_64 里定义在 __TEXT 段的节里、不晚于 addr 的最后一个符号（Mach-O 的符号不带大小，
     // 到所在节的末尾为止）；去掉 C 名字前面的下划线。没有调试信息的函数（运行时里汇编写的跳板）靠它显示名字
     pub fn function_at(self: *const MachO, addr: u64) ?[]const u8 {
+        return self.symbol_at(addr, false);
+    }
+
+    // 同上，找的是数据：全局变量、接口的表（vtable）。调试器给指针标名字
+    pub fn object_at(self: *const MachO, addr: u64) ?[]const u8 {
+        return self.symbol_at(addr, true);
+    }
+
+    fn symbol_at(self: *const MachO, addr: u64, object: bool) ?[]const u8 {
         const table = self.symoff as usize;
         const strings = self.stroff as usize;
         if (self.nsyms == 0
@@ -65,7 +74,9 @@ pub const MachO = struct {
             const sect = self.data[at + 5] as usize;
             if (sect == 0 or sect > self.sections.len) continue;
             const s = &self.sections[sect - 1];
-            if (mem.cstr_at(&s.segment, 0) != "__TEXT") continue;
+            // 常量的表在 __DATA_CONST（要重定位的）或者 __TEXT,__const；代码是 __TEXT 里别的节（__text、__stubs）
+            const data = mem.cstr_at(&s.segment, 0) != "__TEXT" or mem.cstr_at(&s.name, 0) == "__const";
+            if (data != object) continue;
             const value = read_int(u64, self.data, at + 8) catch return null;
             if (addr < value or addr - s.addr >= s.size or value < s.addr or (best != null and value <= start))
                 continue;
@@ -247,14 +258,20 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     put(&f, a, u32, 0x2);
     put(&f, a, u32, 24);
     put(&f, a, u32, body_at + 4);
-    put(&f, a, u32, 3);
-    put(&f, a, u32, body_at + 4 + 48);
-    put(&f, a, u32, 20);
+    put(&f, a, u32, 4);
+    put(&f, a, u32, body_at + 4 + 64);
+    put(&f, a, u32, 27);
     for c in "ABCD" { f.push(a, c); }
     put_sym(&f, a, 1, 0x0f, 0x100000400);
     put_sym(&f, a, 8, 0x0f, 0x100000408);
     put_sym(&f, a, 15, 0x24, 0x10000040c);
-    for c in "\x00_start\x00_tramp\x00stab\x00\x00" { f.push(a, c); }
+    // 第二个节里的一张表（真的在 __DATA_CONST 里，这里拿 __DWARF 那节充数）：数据，不是函数
+    put(&f, a, u32, 20);
+    f.push(a, 0x0e);
+    f.push(a, 2);
+    put(&f, a, u16, 0);
+    put(&f, a, u64, 0x100010000);
+    for c in "\x00_start\x00_tramp\x00stab\x00_table\x00" { f.push(a, c); }
     var m = try parse(a, f.items);
     defer m.deinit(a);
     try #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000);
@@ -271,6 +288,8 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     try #expect((m.function_at(0x100000403) ?? "") == "start");
     try #expect((m.function_at(0x10000040e) ?? "") == "tramp"); // stab 不算
     try #expect(m.function_at(0x1000003ff) == null and m.function_at(0x100000410) == null); // 节外
+    try #expect((m.object_at(0x100010003) ?? "") == "table" and m.function_at(0x100010003) == null);
+    try #expect(m.object_at(0x100000403) == null);
     // 不是 Mach-O
     if (parse(a, "not a mach-o file, just text........")) |_| {
         try #expect(false);

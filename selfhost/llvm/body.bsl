@@ -508,7 +508,11 @@ const Body = struct {
                 for f, i in fields, [0..) {
                     // 编译期才有的字段（type、anyval：#fields / #params 的项）运行时没有内容：不写（只占位置）
                     if (decl[i].ty.data == .anyval or decl[i].ty.data == .meta) continue;
-                    if (f.data == .undef) continue; // 整块未初始化的字段：不写
+                    if (f.data == .undef) { // .x = undefined：同整个变量，debug 档填 0xAA；缓冲不填（写 undefined 就是不想一次次抹）
+                        if (e.opts.checks and e.size_of(decl[i].ty) != 0 and e.size_of(decl[i].ty) <= 256)
+                            e.fill(e.field_addr(x.ty, dst, i), 0xAA, decl[i].ty);
+                        continue;
+                    }
                     self.into(f, e.field_addr(x.ty, dst, i));
                 }
             },

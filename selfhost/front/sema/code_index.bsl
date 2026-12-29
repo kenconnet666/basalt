@@ -567,6 +567,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     const name: ?ast.Span = switch (callee.data) {
         .ident => callee.span,
         .field => |f| f.name_span,
+        .enum_lit => |word| if (e.data == .global) name_span_at_end(b, callee.span, word) else null, // .zero 落在类型的常量上
         else => null,
     };
     const at = b.at(name ?? return);

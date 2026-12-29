@@ -319,7 +319,7 @@ float h = size.h;
   `for _, *v in m` 的 `v` 指着表里那个值。只对表这样：别的一个序列配两个捕获照旧报错（多半想要下标，写 `for x, i in xs, [0..)`）。
 - 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for .{ k, v } in pairs`、lambda 的 `|.{ .x, .y }| => x + y`（要拆开的参数先进临时变量，体前面拆）。
 - 解构也能赋给已有的变量（自己提的，用户 2026-12-09 同意）：`.{ a, b } = .{ b, a };`（交换）、`.{ .lo, .hi } = bounds(xs);`——右边是 `.{ … }` 时照左边的类型认（`.{ p, n } = .{ null, 3 };`，2026-12-28），先整个算出来放进临时变量，再逐个赋。
-- `undefined` 的变量：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值。把没初始化的值传进函数是非法行为
+- `undefined` 的变量、字面量里写着 `.x = undefined` 的字段（256 字节以内的，再大的多半是缓冲；2026-12-29）：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值，调试器里显示 `undefined`。把没初始化的值传进函数是非法行为
   （自己定的，同 C；IR 里参数都标 `noundef`，[llvm.md](llvm.md) 第 7 节）。IR 要点：块里的局部变量发 `llvm.lifetime.start` / `end`，栈槽能复用。
 - 线程局部变量：`threadlocal var depth: u32 = 0;` → `thread_local uint32_t app_depth = 0;`（只能在顶层；热重载时原地保留，按函数打补丁不换模块，第 20 节）。
   IR 要点：每次访问都经 `llvm.threadlocal.address`（协程可能在别的线程恢复，不能把地址缓存过让出点）。

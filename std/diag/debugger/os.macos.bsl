@@ -385,7 +385,7 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList
     }
     // 没有 DWARF 的函数（运行时里汇编写的协程跳板 bs_ctx_start 等）退回 dSYM 的符号表：只有名字，没有行号
     if (d.macho_image) |*img| {
-        const name = img.function_at(relative) ?? return false;
+        const name = img.function_at(relative) ?? img.object_at(relative) ?? return false;
         frames.push(out, .{ .func = mem.dupe(out, u8, name) });
         return true;
     }

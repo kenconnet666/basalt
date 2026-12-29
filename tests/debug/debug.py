@@ -325,6 +325,13 @@ def native(basalt, hello, clang, probe):
           r'.*other: long_names\.Shop\(\.\{…\}, u8\) = \{ items = \[07\] len=1, sold = 5 \}'
           r'.*long_names\.Shop\(\.\{…\}, Good\)\.sell .*long_names\.bsl:16'
           r'.*#1 long_names\.check_out .*long_names\.bsl:34.*n: u32 = 3.*exited with code 0')
+    # unset.bsl：没赋值的是 undefined，不是一串大数；哈希看得见整个；日期没填好时照字段写
+    unset = build(basalt, 'tests/debug/unset.bsl')
+    out = session(['--batch', '--exe', unset], 'b unset.bsl:14\nc\nlocals\nb unset.bsl:17\nc\np count\np c.when\nc\n')
+    check('还没赋值的、字节数组、没填好的日期', out,
+          r'c: \S+ = \{ id = \{ bytes = \[5c 67 72 7d 88 93 9e a9 b4 bf ca d5 e0 eb f6 01 0c 17 22 2d\] \}, '
+          r'name = "alpha", when = undefined, tag = \[1, 2, 3\] \}.*later: \[\]const u8 = undefined'
+          r'.*count: u64 = undefined \(0xaaaaaaaaaaaaaaaa\).*count: u64 = 3\b.*c\.when: \S+ = 2027-01-15T08:00:00Z.*exited with code 0')
     # shown.bsl：指针指着的、结构体里嵌着的容器，时间、原子量、128 位的数；程序里没有的函数说清楚
     shown = build(basalt, 'tests/debug/shown.bsl')
     out = session(['--batch', '--exe', shown], 'b shown.bsl:25\nc\nlocals\np shelf.next\nc\n')
