@@ -401,6 +401,19 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         };
         return say(fmt.alloc_print(a, $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'"));
     }
+    if (m.w.prog.sole_exporter(at.unit, m.src().package, name)) |other| { // ui.view.{Harness}：依赖的别的包里有，正好一处
+        say(fmt.alloc_print(a, $"it's in '{other}': 'import {other}.{{{name}}};'"));
+        if (whole_path)
+            return m.fix(fmt.alloc_print(a, $"import it from '{other}'"), at, fmt.alloc_print(a, $"{other}.{name}"));
+        const own = in_braces(m, at) ?? return; // 花括号里的一项：挪成单独一条
+        const text = m.w.prog.units.items[at.unit].text;
+        const line = text[0 .. at.begin as usize].last_index_of("import ") ?? return;
+        const add = fmt.alloc_print(a, $"import {other}.{{{name}}};\n");
+        return m.w.fix(fmt.alloc_print(a, $"import it from '{other}'"), &.{
+            .{ .span = own, .text = "" },
+            .{ .span = .{ .unit = at.unit, .begin = line as u32, .end = line as u32 }, .text = add }
+        });
+    }
     if (spelling.method_of_export(m, name, false)) |x| return elsewhere(m, at, lead, &x); // time.parse：DateTime.parse
     if (like.len == 0) {
         if (prefix.starts_with("std")) if (spelling.type_from_std(name)) |other| { // import std.core.collections.{HashSet}
@@ -2946,7 +2959,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
             tag = x.tt().int_t(if (n <= 8) 8 else if (n <= 16) 16 else if (n <= 32) 32 else 64, false, false);
         }
         et.tag = tag;
-        for *m in et.members.items { m.value = wrap(m.value, tag.!); }
+        for *m in et.members.items { m.value = wrap(m.value, tag); }
         return;
     }
     if (tag == null) {
@@ -3659,7 +3672,7 @@ fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
     }
     const n = t.named() ?? return;
     if (n.unit < c.w.prog.units.items.len and !c.w.prog.is_std(c.w.prog.units.items[n.unit].package)) {
-        if (best.* == null or n.unit < best.*.!) best.* = n.unit;
+        if (best.* == null or n.unit < best.*) best.* = n.unit;
     }
     if (n.env) |e| { // 泛型类型的实例：再看它的实参
         for *kv in e.items { if (kv.value == .ty) home_of_type(c, kv.value.ty, best, depth + 1); }

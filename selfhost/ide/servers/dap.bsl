@@ -472,7 +472,7 @@ const Session = struct {
                     f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
                     f.line = loc.line;
                     f.column = 1;
-                    if (i < blame) f.source.!.presentation_hint = "deemphasize";
+                    if (i < blame) f.source.presentation_hint = "deemphasize";
                 }
             }
             if (i < blame) f.presentation_hint = "subtle";

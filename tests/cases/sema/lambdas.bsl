@@ -33,7 +33,9 @@ fn uses() void {
     _ = apply(|x, y| => x + y, 1); // #error(S010): this lambda takes 2 parameters, but here it must take 1
     _ = apply(|x: u8| => x, 1); // #error(S002): this parameter is i32 here, not u8
     const p: *fn (i32) i32 = undefined;
-    _ = apply(p, 1); // #error(S002): expected Fn(i32) i32, found *fn (i32) i32
+    _ = apply(p, 1); // 函数指针能当 Fn 用（run/fn_from_pointer）
+    const q: *fn (u8) i32 = undefined;
+    _ = apply(q, 1); // #error(S002): expected Fn(i32) i32, found *fn (u8) i32
     _ = twice(|g| => g(k)); // 抓外层的 k：行
     _ = twice(|g| => apply(|v| => v + k, g(1))); // lambda 里的 lambda 抓最外层的 k：行
     _ = loose;

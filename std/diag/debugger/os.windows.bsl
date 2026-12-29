@@ -588,8 +588,8 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     d.files.push(a, pdb_bytes);
     d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
     // 同名的旧 PDB 会给出另一次构建的地址，绝不能据此改写断点。
-    if (d.pdb.age != d.image.!.age) return error.no_symbols;
-    for i in [0..16) { if (d.pdb.guid[i] != d.image.!.guid[i]) return error.no_symbols; }
+    if (d.pdb.age != d.image.age) return error.no_symbols;
+    for i in [0..16) { if (d.pdb.guid[i] != d.image.guid[i]) return error.no_symbols; }
 }
 
 pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList(Frame)) bool {

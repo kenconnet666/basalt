@@ -664,7 +664,7 @@ const Eval = struct {
                 else 32;
             to = .{ .kind = .int, .int = .{ .bits, .signed = signed ?? true } };
         }
-        return .{ .to = to.!, .end = i + 1 };
+        return .{ .to = to, .end = i + 1 };
     }
 };
 

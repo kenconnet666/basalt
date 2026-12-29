@@ -415,7 +415,7 @@ const Linker = struct {
             }
             var parent: u32 = 0;
             for prefix in ([_][]const u8{ ".pdata$", ".xdata$", ".eh_frame$" }) {
-                if (sec.name.starts_with(prefix)) parent = by_leader.!.get(sec.name[prefix.len..]) ?? 0;
+                if (sec.name.starts_with(prefix)) parent = by_leader.get(sec.name[prefix.len..]) ?? 0;
             }
             if (parent == 0) sec.discarded = true else sec.assoc = parent;
         }

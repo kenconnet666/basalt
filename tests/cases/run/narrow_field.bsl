@@ -75,9 +75,9 @@ fn kept(b: *Box) i32 {
     return 0;
 }
 
-// 路径的最后一步是解引用的（p.*）也收窄（narrow_joined.bsl）；写 p.*.! 照样行
+// 路径的最后一步是解引用的（p.*）也收窄（narrow_joined.bsl）
 fn lowest(best: *?i32, n: i32) void {
-    if (best.* == null or n < best.*.!) best.* = n;
+    if (best.* == null or n < best.*) best.* = n;
 }
 
 pub fn main() void {

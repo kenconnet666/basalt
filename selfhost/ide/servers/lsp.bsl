@@ -1920,7 +1920,7 @@ test "selfhost 的语言服务器：磁盘上变了，同一个包里开着的�
     var it = server.analyses.iter();
     while (it.next()) |e| {
         if (one == null) one = e.value.an;
-        try #expect(e.value.an == one.!);
+        try #expect(e.value.an == one);
     }
     for k in server.kept.items { try #expect(k == one.!); } // 留着的那份也是它
     // 闲着的都放掉；再问其中一个，重查一份

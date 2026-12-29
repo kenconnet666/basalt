@@ -221,8 +221,8 @@ fn read_option(
             }
             if (comptime is_many(f.type)) {
                 const old = if (seen[at]) #field(out, f.name) else &.{}; // 写了的取代默认的那些
-                #field(out, f.name) = with_one(a, old, try value(#elem(f.type), a, given.!, shown, trouble));
-            } else #field(out, f.name) = try value(f.type, a, given.!, shown, trouble);
+                #field(out, f.name) = with_one(a, old, try value(#elem(f.type), a, given, shown, trouble));
+            } else #field(out, f.name) = try value(f.type, a, given, shown, trouble);
             seen[at] = true;
             return used;
         }

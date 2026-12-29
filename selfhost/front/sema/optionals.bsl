@@ -55,11 +55,10 @@ pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const a = check_optional(b, base);
     if (a.ty.data == .optional and kept) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } });
     if (a.ty.data == .optional) {
-        if (a.data == .local and b.narrowed(a.data.local, base.span) != null and !b.only_newer) { // 判过空了：.! 多余
+        if (a.data == .local and b.narrowed(a.data.local, base.span) != null) { // 判过空了：.! 多余
             warn(b, "S116", n.span, $"'{a.data.local.name}' was already checked for null here, so '.!' isn't needed");
             fix(b, "drop the '.!'", .{ .begin = base.span.end, .end = n.span.end }, "");
-        } else if (base.data == .field and b.narrowed_path(a, base.span) != null and !b.only_newer) {
-            // p.* 结尾的（p.*.!）2026-12-28 才缩小，种子还不认：先不说多余，换了种子和 only_newer 一起放开
+        } else if ((base.data == .field or base.data == .deref) and b.narrowed_path(a, base.span) != null) {
             // 判过空的字段路径（Body.narrowed_path，经过联合的变体、刚存了值的也算）：.! 也多余，同局部变量的
             const path = b.x.c.span_text(b.at(base.span));
             warn(b, "S116", n.span, $"'{path}' was already checked for null here, so '.!' isn't needed");

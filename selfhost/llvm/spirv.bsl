@@ -286,7 +286,7 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
                 bound += 1;
                 added.append_slice(&.{ (4 << 16) | 21, uint, 32, 0 });
             }
-            words[at + 1] = uint.!;
+            words[at + 1] = uint;
             changed = true;
         }
         if (index_from(op, pick and picks.contains(words[at + 2]))) |from| {
@@ -304,7 +304,7 @@ pub fn narrow_indices(a: mem.Allocator, bytes: []const u8) []u8 {
                     added.append_slice(&.{ (4 << 16) | 21, uint, 32, 0 });
                 }
                 if (!have.contains(value)) {
-                    added.append_slice(&.{ (4 << 16) | 43, uint.!, bound, value });
+                    added.append_slice(&.{ (4 << 16) | 43, uint, bound, value });
                     have.put(al, value, bound);
                     bound += 1;
                 }

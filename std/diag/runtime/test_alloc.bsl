@@ -112,7 +112,7 @@ const Ledger = struct {
         if (self.slots) |old| streams.release(old as [*]u8);
         self.slots = slots;
         self.capacity = cap;
-        for i in [0..self.count) { slots[self.slot_of(self.items.![i].ptr)] = i as u32 + 1; }
+        for i in [0..self.count) { slots[self.slot_of(self.items[i].ptr)] = i as u32 + 1; }
         return true;
     }
 

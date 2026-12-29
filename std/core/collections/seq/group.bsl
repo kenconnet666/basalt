@@ -198,7 +198,7 @@ pub const CrossJoin(I: type, U: type) = struct {
             self.j = 0;
         }
         defer self.j += 1;
-        return .{ .a = self.cur.!, .b = self.list.items[self.j] };
+        return .{ .a = self.cur, .b = self.list.items[self.j] };
     }
 
     pub fn deinit(self: *Self) void {

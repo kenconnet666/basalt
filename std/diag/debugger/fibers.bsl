@@ -54,7 +54,7 @@ const top_bytes = 12 << 10; // 抄栈顶的多少：展开、看最里面几层�
 fn copy_all(d: *Debugger, @arena out: mem.Allocator) ![]Copy {
     var all = List(Copy).init(out);
     const g = d.find_global("std.core.co.roster") ?? return all.items;
-    if (saved.len == 0) return all.items;
+    if (layout == null) return all.items;
     var held = RawList(u32){};
     defer held.deinit(d.a);
     const tid = d.tid;
@@ -105,32 +105,40 @@ fn read(d: *Debugger, at: u64, T: type) ?T {
     return if (d.read_into(at, (&v as [*]u8)[0..#size_of(T)])) v else null;
 }
 
-// 切换时压在栈上的寄存器：第几格放着哪个（StackFrame.regs 的下标），最后一格是返回地址
+// 切换时压在栈上的（std/core/co/context*.bsl）：第几格是返回地址、第几格是帧指针，一共几格；别的寄存器放在哪格
+// （reg 是 StackFrame.regs 的下标）
 const Saved = struct { slot: usize, reg: usize };
-const saved: []const Saved = if (builtin.arch != "x86_64") &.{}
-    else if (builtin.os == .windows) &.{ // CONTEXT 的先后：rbx 3、rbp 5、rsi 6、rdi 7
+const Layout = struct { back: usize, frame: usize, size: usize, regs: []const Saved = &.{} };
+const layout: ?Layout = if (builtin.arch == "x86_64" and builtin.os == .windows) .{
+    .back = 34, .frame = 33, .size = 35,
+    .regs = &.{ // CONTEXT 的先后：rbx 3、rbp 5、rsi 6、rdi 7
         .{ .slot = 26, .reg = 15 }, .{ .slot = 27, .reg = 14 }, .{ .slot = 28, .reg = 13 }, .{ .slot = 29, .reg = 12 },
         .{ .slot = 30, .reg = 6 }, .{ .slot = 31, .reg = 7 }, .{ .slot = 32, .reg = 3 }, .{ .slot = 33, .reg = 5 }
     }
-    else if (builtin.os == .linux) &.{ // DWARF 的编号：rbx 3、rbp 6
-        .{ .slot = 1, .reg = 15 }, .{ .slot = 2, .reg = 14 }, .{ .slot = 3, .reg = 13 }, .{ .slot = 4, .reg = 12 },
-        .{ .slot = 5, .reg = 3 }, .{ .slot = 6, .reg = 6 }
+}
+    else if (builtin.arch == "x86_64" and builtin.os == .linux) .{
+        .back = 7, .frame = 6, .size = 8,
+        .regs = &.{ // DWARF 的编号：rbx 3、rbp 6
+            .{ .slot = 1, .reg = 15 }, .{ .slot = 2, .reg = 14 }, .{ .slot = 3, .reg = 13 }, .{ .slot = 4, .reg = 12 },
+            .{ .slot = 5, .reg = 3 }, .{ .slot = 6, .reg = 6 }
+        }
     }
-    else &.{};
-const return_slot: usize = if (builtin.os == .windows) 34 else 7;
+    else if (builtin.arch == "aarch64" and builtin.os == .macos) .{ .back = 11, .frame = 10, .size = 22 } // x30、x29；照帧指针走
+    else null;
 
 fn top_of(c: *const Copy) StackFrame {
+    const l = layout.!;
     const word = |slot: usize| => if ((slot + 1) * 8 <= c.bytes.len) mem.int_at(u64, c.bytes, slot * 8, .little) else 0;
-    var f = StackFrame{ .pc = word(return_slot), .rsp = c.sp + (return_slot as u64 + 1) * 8, .rbp = 0, .past = true };
-    for s in saved {
+    var f = StackFrame{ .pc = word(l.back), .rsp = c.sp + l.size as u64 * 8, .rbp = word(l.frame), .past = true };
+    for s in l.regs {
         f.regs[s.reg] = word(s.slot);
         f.known |= (1 as u16) << (s.reg as u4);
     }
-    const sp_reg: usize = if (builtin.os == .windows) 4 else 7;
-    const bp_reg: usize = if (builtin.os == .windows) 5 else 6;
-    f.regs[sp_reg] = f.rsp;
-    f.known |= (1 as u16) << (sp_reg as u4);
-    f.rbp = f.regs[bp_reg];
+    if (l.regs.len != 0) { // 栈指针也知道
+        const sp_reg: usize = if (builtin.os == .windows) 4 else 7;
+        f.regs[sp_reg] = f.rsp;
+        f.known |= (1 as u16) << (sp_reg as u4);
+    }
     return f;
 }
 
@@ -169,7 +177,7 @@ test "停着协程的目标 parked marker fixture" {
 }
 
 test "从外面看停着的协程各停在哪：一样的合在一起，还没跑的另外说（Windows、Linux）" {
-    if (saved.len == 0) return;
+    if (layout == null or builtin.os == .macos) return; // macOS 上还不能从外面看
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();

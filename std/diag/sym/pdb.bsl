@@ -380,7 +380,7 @@ pub const Pdb = struct {
     fn in_publics(self: *Pdb, out: mem.Allocator, isect: u16, off: u32, f: *Frame) !void {
         if (self.sym_stream == 0xffff) return;
         if (self.syms == null) self.syms = try self.msf.stream(self.a, self.sym_stream);
-        const s = self.syms.!;
+        const s = self.syms;
         var at: usize = 0;
         var best_off: u32 = 0;
         var best: []const u8 = "";
@@ -632,7 +632,7 @@ pub const Pdb = struct {
         const s = try self.cached_stream(4);
         if (self.ipi_index == null) self.ipi_index = try record_index(self.a, s);
         const begin = try read_int(u32, s, 8);
-        const idx = self.ipi_index.!;
+        const idx = self.ipi_index;
         if (id < begin or id - begin >= idx.len) return "";
         const at = idx[id - begin] as usize;
         const kind = try read_int(u16, s, at + 2);
@@ -933,7 +933,7 @@ pub const Pdb = struct {
         const s = try self.cached_stream(4);
         if (self.ipi_index == null) self.ipi_index = try record_index(self.a, s);
         const begin = try read_int(u32, s, 8);
-        const idx = self.ipi_index.!;
+        const idx = self.ipi_index;
         if (id < begin or id - begin >= idx.len) return null;
         const at = idx[id - begin] as usize;
         const kind = try read_int(u16, s, at + 2);
@@ -1002,7 +1002,7 @@ pub const Pdb = struct {
     pub fn find_global(self: *Pdb, name: []const u8) !?DataSpot {
         if (self.sym_stream == 0xffff) return null;
         if (self.syms == null) self.syms = try self.msf.stream(self.a, self.sym_stream);
-        const s = self.syms.!;
+        const s = self.syms;
         var best: ?DataSpot = null;
         var at: usize = 0;
         while (at + 4 <= s.len) {

@@ -2804,10 +2804,8 @@ pub fn fn_value_of(b: *Body, f: *hir.Function, name: []const u8, span: ast.Span,
 fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
     const c = b.x.c;
     if (c.thunks.get(f)) |t| return t;
-    const tt = b.tt();
-    const sig = f.ty.!.data.function;
-    const fn_ = mem.create(b.al(), hir.Function);
-    fn_.* = .{
+    const t = mem.create(b.al(), hir.Function);
+    t.* = .{
         .decl = f.decl,
         .display = f.display,
         .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn"),
@@ -2816,51 +2814,94 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
         .udas = f.udas,
         .thunk_of = f
     }; // 属性跟着（#attr(f, T)）；跟着原函数生成
+    const at = f.decl.name_span;
+    forwards(b, t, f.ty.!, .{ .unit = f.unit, .begin = at.begin, .end = at.end }, |_, args| => .{
+        .call = .{ .callee = f, .args }
+    });
+    c.thunks.put(b.al(), f, t);
+    return t;
+}
+
+/// 函数指针（*fn (…) R 的变量）交给 Fn：上下文就是那个指针，生成的转接函数经它调（一种签名一份）。不分配、也不指着谁的栈
+pub fn closure_of_pointer(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
+    if (e.data is .fn_ref f)
+        return mk_at(b, to, e.span, .{ .make_closure = .{ .func = thunk_for(b, f), .ctx = null } });
+    const c = b.x.c;
+    const sig = to.data.closure;
+    const known = c.pointer_thunks.get(sig);
+    const t = known ?? mem.create(b.al(), hir.Function);
+    if (known == null) {
+        const decl = mem.create(b.al(), ast.FnDecl);
+        decl.* = .{ .name = "through_pointer", .name_span = .{ .begin = e.span.begin, .end = e.span.end } };
+        t.* = .{
+            .decl = decl,
+            .display = "a function pointer",
+            .symbol = fmt.alloc_print(b.al(), $"{c.src().prefix}.$pointer{c.pointer_thunks.len()}.fn"),
+            .unit = c.unit
+        };
+        const lowered = sig;
+        forwards(b, t, sig, e.span, |ctx, args| => {
+            const cv = mem.create(b.al(), hir.CallValue);
+            const callee = mk_at(b, e.ty, e.span, .{ .cast = .{ .kind = .ptr_cast, .value = ctx } });
+            cv.* = .{ .callee, .lowered, .closure = false, .args };
+            return .{ .call_value = cv };
+        });
+        c.pointer_thunks.put(b.al(), sig, t);
+    }
+    const ctx = mk_at(
+        b, b.tt().pointer(b.tt().u8_t(), true, false, false), e.span, .{ .cast = .{ .kind = .ptr_cast, .value = e } }
+    );
+    return mk_at(b, to, e.span, .{ .make_closure = .{ .func = t, .ctx } });
+}
+
+// fn_ 的参数是 (ctx, sig 的那几个)，体只有一句：把 body 给的（收 ctx 和那几个参数）返回出去
+fn forwards(
+    b: *Body, fn_: *hir.Function, sig: *Type, at: Span, body: Fn(*hir.Expr, []*hir.Expr) hir.ExprData
+) void {
+    const tt = b.tt();
+    const ret = sig.data.function.ret;
     var params = List(*hir.Local).init(b.al());
     var ps = List(*Type).init(b.al());
     defer ps.deinit();
-    const span = f.decl.name_span;
     const ctx = mem.create(b.al(), hir.Local);
     ctx.* = .{
         .name = "__ctx",
         .ty = tt.pointer(tt.u8_t(), true, false, false),
-        .span = .{ .unit = f.unit, .begin = span.begin, .end = span.end },
+        .span = at,
         .is_param = true,
         .hidden = true
     };
     params.push(ctx);
     ps.push(ctx.ty);
     var args = List(*hir.Expr).init(b.al());
-    for pt, i in sig.params, [0..) {
+    for pt, i in sig.data.function.params, [0..) {
         const l = mem.create(b.al(), hir.Local);
         l.* = .{
             .name = fmt.alloc_print(b.al(), $"a{i}"),
             .ty = pt,
-            .span = ctx.span,
+            .span = at,
             .is_param = true,
             .hidden = true,
             .param_index = ps.items.len as u32
         };
         params.push(l);
         ps.push(pt);
-        args.push(mk_at(b, pt, ctx.span, .{ .local = l }));
+        args.push(mk_at(b, pt, at, .{ .local = l }));
     }
-    fn_.ty = tt.function(ps.items, sig.ret);
+    fn_.ty = tt.function(ps.items, ret);
     fn_.nullable_context = true;
     fn_.params = params.to_owned_slice();
-    const call_e = mk_at(b, sig.ret, ctx.span, .{ .call = .{ .callee = f, .args = args.to_owned_slice() } });
+    const call_e = mk_at(b, ret, at, body(mk_at(b, ctx.ty, at, .{ .local = ctx }), args.to_owned_slice()));
     const blk = mem.create(b.al(), hir.Block);
-    blk.* = .{ .span = ctx.span };
+    blk.* = .{ .span = at };
     const s = mem.create(b.al(), hir.Stmt);
     s.* = .{
-        .span = ctx.span,
-        .data = if (sig.ret.data == .void_) .{ .expr = call_e } else .{ .return_ = .{ .value = call_e } }
+        .span = at,
+        .data = if (ret.data == .void_) .{ .expr = call_e } else .{ .return_ = .{ .value = call_e } }
     };
     blk.stmts.push(b.al(), s);
     fn_.body = blk;
-    c.w.functions.push(c.w.a, fn_);
-    c.thunks.put(b.al(), f, fn_);
-    return fn_;
+    b.x.c.w.functions.push(b.x.c.w.a, fn_);
 }
 
 // 调一个值：Fn（上下文排在实参前面）或者 *fn（C 的函数指针）

@@ -93,9 +93,7 @@ pub const ChoiceFact = struct {
     matches: bool,
     dead: bool = false, // 之后又赋了可能为空的值
     path: []const u32 = &.{},
-    names: []const []const u8 = &.{}, // 路径上各个字段的名字（赋值的左边和它比，forget_assigned）
-    // 种子（2026-12-27b）还不认的：几支合到一起才知道的（keep_common）、给旁边的字段赋过值还留着的
-    newer: bool = false
+    names: []const []const u8 = &.{} // 路径上各个字段的名字（赋值的左边和它比，forget_assigned）
 };
 
 const deref_step: u32 = 0xFFFF_FFFF; // 路径上的一步：经指针
@@ -150,8 +148,6 @@ pub const Body = struct {
     names: RawList(Scoped) = .{}, // 作用域里的名字：往外找就是从后往前
     marks: RawList(ScopeMark) = .{},
     facts: RawList(ChoiceFact) = .{},
-    // 上一次 present 认的都是 newer 的：selfhost、std 里的 .! 去不得，先不说它多余（换了种子就去掉）
-    only_newer: bool = false,
     left: RawList(ChoiceFact) = .{}, // 刚离开的那个作用域走到末尾时知道的（if 的几支走完以后合并用，keep_common）
     binding: bool = false, // 正在查循环里一个局部变量的初值（var t = try thread.spawn(…)）：S119 先记在 later 里
     later: ?*const hir.LaterWarning = null,
@@ -255,10 +251,7 @@ pub const Body = struct {
         self.left.clear();
         if (self.live_defers == mark.defers) { // 有 defer 的不算：它在离开时跑，可能又设成空的
             for f in self.facts.items[mark.facts..] {
-                if (f.dead) continue;
-                var kept = f;
-                kept.newer = true;
-                self.left.push(self.al(), kept);
+                if (!f.dead) self.left.push(self.al(), f);
             }
         }
         self.names.items = self.names.items[0..mark.names];
@@ -362,10 +355,7 @@ pub const Body = struct {
         for f in sides[0] {
             var everywhere = true;
             for side in sides[1..] { everywhere = everywhere and says_same(side, f); }
-            if (!everywhere) continue;
-            var kept = f;
-            kept.newer = true;
-            self.facts.push(self.al(), kept);
+            if (everywhere) self.facts.push(self.al(), f);
         }
     }
 
@@ -409,10 +399,7 @@ pub const Body = struct {
         if (paths) assigned_places(self.al(), n, &places);
         for *f in self.facts.items {
             if (f.path.len != 0) {
-                for p in places.items {
-                    if (p.root != f.local.name) continue;
-                    if (p.reaches(f.names)) f.dead = true else f.newer = true;
-                }
+                for p in places.items { f.dead = f.dead or p.root == f.local.name and p.reaches(f.names); }
                 continue;
             }
             if (f.local.ty.data != .optional) continue;
@@ -434,15 +421,9 @@ pub const Body = struct {
     }
 
     // 知道 l 底下这条路径不是空的：判过，或者刚存了非空的值
-    fn present(self: *Body, l: *const hir.Local, path: []const u32) bool {
-        self.only_newer = true;
-        var found = false;
-        for f in self.facts.items {
-            if (f.local != l or f.dead or !f.matches or !f.path.eql(path)) continue;
-            found = true;
-            self.only_newer = self.only_newer and f.newer;
-        }
-        return found;
+    fn present(self: *const Body, l: *const hir.Local, path: []const u32) bool {
+        for f in self.facts.items { if (f.local == l and !f.dead and f.matches and f.path.eql(path)) return true; }
+        return false;
     }
 
     /// 往 lhs（局部变量、字段路径）里存了非空的值：以后当非空用，到下次可能存空的为止（同 TypeScript）
@@ -3771,7 +3752,7 @@ pub fn with_consts(b: *Body, n: *ast.Node) Ctx {
         if (!text.contains(s.name)) continue; // 源码里没提到的不抄
         const v = plain_value(const_init(b, s.local) ?? continue) ?? continue;
         if (env == null) env = own_env(b.al(), x.env);
-        env.!.put(b.al(), s.name, v);
+        env.put(b.al(), s.name, v);
         s.local.used = true;
     }
     if (env != null) x.env = env;

@@ -456,8 +456,8 @@ fn replace_with(T: type, old: *T, new: *const T) void {
             old.* = new.*;
             return;
         }
-        var x = old.*.!;
-        const y = new.*.!;
+        var x = old.*;
+        const y = new.*;
         replace_with(#elem(T), &x, &y);
         old.* = x;
     } else if (#type_kind(T) == .struct_) {

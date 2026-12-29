@@ -1192,7 +1192,7 @@ static size_t geo_use(bs_slice_const_i32 xs) {
   这些路径上多余的 `.!` 报 S116（警告，同局部变量的；`basalt fix --only=S116` 能去掉）。`&b.inner.!`、`&x.!` 不算多余：那是取里面那个值的地址。
   头一版只是提示级：那时的种子不认这个缩小，selfhost、std 里的 `.!` 去不得；种子换成 seed-2026-12-25 以后升成警告，仓库里约 110 处、界面库 105 处、ORM 2 处一次清掉。
   路径可以经过联合的变体（`n.data.leaf.next != null` 以后 `n.data.leaf.next` 是里面的值；2026-12-25，变体对不对由取它的那次检查管）。最后一步是解引用的也算（`slot.* != null` 以后的 `slot.*`，2026-12-28）。
-  合并来的（上面 `if` 走完以后那条）、给旁边的字段赋过值还留着的、`slot.*.!`，多余的先不报 S116：种子还不认，selfhost、std 里的去不得；等下一版种子再报、再清。
+  合并来的（上面 `if` 走完以后那条）、给旁边的字段赋过值还留着的、`slot.*.!`，多余的 `.!` 一样报 S116（换成 seed-2026-12-28 以后放开的，编译器、标准库、界面库里的一次清掉）。
   替写的那次检查没过时说的是 “a value that was checked for null is null now (it was changed after the check)”（代码里没有 `.!`，不说 unwrapped；2026-12-25，`hir.OptValue.narrowed`）。
   取地址不算读：`&x` 是变量自己的地址，判过不空也按声明的类型（`*?T`；给 C 传 `&handle` 就这么写），要里面那个值的地址写 `&x.!`（`?*T` 里面的指针和它自己在同一个位置上，2026-12-24）。
 - **`x is T name`**：`?T` 上判断有值并起名字，`T` 只能是它的载荷类型。
@@ -1952,7 +1952,7 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 
 - 上下文的参数和指向它的局部变量是临时变量（`t1`、`t2`，自己定的：叫 `ctx` 会和用户的参数撞名）；上下文结构体只写在用到它的 `.c` 里（带守卫）；改不了的外层变量（`const`、参数）抓成 `const` 的指针。
 - 没有捕获的 lambda：上下文是 `nullptr`；交给 `*fn` 参数（比如 C 的 `qsort`）时直接生成签名对得上的 `static` 函数，用到外层的变量是编译错误。
-- 普通函数交给 `Fn` 参数：在用到的文件里生成一个转接函数 `__attribute__((nodebug)) static … geo_foo_fn(void *ctx, …)`，里面调 `geo_foo(…)`；`*fn` 的值不能直接当 `Fn`（没有地方放它）。
+- 普通函数交给 `Fn` 参数：在用到的文件里生成一个转接函数 `__attribute__((nodebug)) static … geo_foo_fn(void *ctx, …)`，里面调 `geo_foo(…)`；`*fn` 的变量也能直接给要 `Fn` 的地方：上下文就是那个指针，转接函数经它调（一种签名一份），不分配、不指着谁的栈，返回、存起来都行（2026-12-28 自己定的，取代“没有地方放它”；用例 `run/fn_from_pointer`）。反过来不行：`*fn` 装不下上下文。
   函数当值时没有期望的类型（`f: $F` 的实参、`const g = add;`）就是 `Fn(…) R`（第六批，自己定的：空的上下文、basalt 的约定，什么类型都能传）；
   别的模块的函数（`geo.dot`）、类型上的方法（`Vec2.add`、`Box(u64).run`，self 是第一个参数）也能当值，规矩一样；泛型函数不能（要先定下实例）。
 - 调 `Fn`：`f(x)` → `f.call(f.ctx, x)`（`f` 不简单时先存临时变量）；字段里的 `Fn` 照样调（`self.on_tick(n)`）。

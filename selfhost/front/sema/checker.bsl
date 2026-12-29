@@ -422,6 +422,7 @@ pub const Checker = struct {
     made_types: RawList(*types.Type) = .{}, // 上面这些按造的先后（哈希表的先后每次不一样：键里有地址）
     fn_instances: HashMap([]const u8, *hir.Function) = .{}, // 这个模块的泛型函数造过的实例：键是声明、所属的类型和绑定
     lambda_count: u32 = 0, // 这个模块的 lambda 编号（函数名.l序号）
+    pointer_thunks: HashMap(*Type, *hir.Function) = .{}, // 函数指针交给 Fn 时的转接函数：一种签名一份
     thunks: HashMap(*hir.Function, *hir.Function) = .{}, // 具名函数交给 Fn 时的转接函数（每个模块一份）
     defaults: HashMap([]const u8, *hir.Function) = .{}, // 接口的默认实现按具体的类型展开的（键是方法的声明和类型）
     ambiguous: Set([]const u8) = .{}, // 报过歧义的名字（S003 只报一次）

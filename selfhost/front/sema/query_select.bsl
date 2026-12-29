@@ -689,7 +689,7 @@ pub fn open_views(cx: *Cx, v: *ast.Node) *ast.Node {
         const opened = open_views(cx, given.value);
         if (opened == given.value) continue;
         if (out == null) out = mem.dupe(cx.al(), ast.InitItem, v.data.anon_init);
-        out.![i].value = opened;
+        out[i].value = opened;
     }
     const items = out ?? return v;
     const n = mem.create(cx.al(), ast.Node);

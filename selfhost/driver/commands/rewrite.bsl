@@ -15,7 +15,9 @@
 import std.core.mem;
 import std.core.text.{Edits};
 import std.core.fmt;
+import std.heap;
 import std.io;
+import std.thread;
 import std.core.collections.{List, RawList, Set};
 import basalt.syntax.format;
 import basalt.front.load;
@@ -133,14 +135,16 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     while (round < 16) : (round += 1) {
         const last = got;
         got = .{ .al, .only = only.items, .guesses, .roots = roots.items };
+        var jobs: RawList(Job) = .{};
+        defer jobs.deinit(al);
         for p, root in paths.items, roots.items {
             if (round != 0 and !last.touched(root)) continue; // 上一遍这里没改过：不必再查（工作区有几十个包）
-            _ = build.build(a, p, .{
-                .check_only = true,
-                .quiet = true,
-                .target,
-                .on_checked = .{ .ctx = &got, .f = collect_fixes }
-            });
+            jobs.push(al, .{ .path = p, .target, .arena = mem.Arena.init(heap.gpa()), .got = got });
+        }
+        check_all(a, jobs.items);
+        for *j in jobs.items { // 按给的先后并到一起：和一个个查的一样
+            got.take(&j.got);
+            j.arena.deinit();
         }
         if (apply_fixes(al, &got, check, &done, &failed) == 0 or check) break;
     }
@@ -154,6 +158,46 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
     }
     return if (failed or (check and applied != 0)) 1 else 0;
+}
+
+// 查一个入口、收它的改法（几个一起，各用各的内存）
+const Job = struct {
+    path: []const u8,
+    target: platform.Target,
+    arena: mem.Arena,
+    got: Fixes,
+
+    fn go(self: *Job) void {
+        self.got.al = self.arena.allocator();
+        _ = build.build(heap.gpa(), self.path, .{
+            .check_only = true,
+            .quiet = true,
+            .target = self.target,
+            .on_checked = .{ .ctx = &self.got, .f = collect_fixes }
+        });
+    }
+};
+
+// 工作区几十个包一起查：各是各的程序，互不相干
+fn check_all(a: mem.Allocator, jobs: []Job) void {
+    const files = load.file_cache; // 常驻进程的那份只能在一个线程上用
+    load.file_cache = if (jobs.len > 1) null else files;
+    defer load.file_cache = files;
+    var next: usize = 0;
+    const loop: Fn() void = || => {
+        while (true) {
+            const i = #atomic_rmw(&next, .add, 1, .relaxed);
+            if (i >= jobs.len) return;
+            jobs[i].go();
+        }
+    };
+    var helpers: RawList(thread.Thread(void)) = .{};
+    defer helpers.deinit(a);
+    for _ in [1..#min(jobs.len, thread.cpu_count())) {
+        helpers.push(a, thread.spawn(a, .{ .name = "fix" }, loop) catch break);
+    }
+    loop();
+    for *t in helpers.items { t.join(); }
 }
 
 const Fixed = struct { shown: []const u8, count: usize };
@@ -251,6 +295,20 @@ const Fixes = struct {
 
     fn wants(self: *const Fixes, code: []const u8) bool {
         return self.only.len == 0 or self.only.contains(code);
+    }
+
+    // 别处收的并进来（拷一份）
+    fn take(self: *Fixes, other: *const Fixes) void {
+        for f in other.files.items {
+            const own = self.file(f.path, f.text);
+            for e in f.edits.items {
+                own.edits.push(self.al, .{
+                    ..e,
+                    .text = mem.dupe(self.al, u8, e.text),
+                    .title = mem.dupe(self.al, u8, e.title)
+                });
+            }
+        }
     }
 
     fn file(self: *Fixes, path: []const u8, text: []const u8) *FileFixes {

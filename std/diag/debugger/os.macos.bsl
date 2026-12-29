@@ -298,8 +298,12 @@ pub fn os_resume(d: *Debugger, single: bool) !Event {
 
 // arm64 帧记录是上一帧的 x29 和返回地址。只在对齐、地址递增时继续，避开损坏的帧链。
 pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) ![]StackFrame {
-    const regs = try os_regs(d);
-    var cur = StackFrame{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5], .known = 0xffff };
+    return os_unwind(d, a, try os_frame(d), max);
+}
+
+/// 从 top 起一层层往外（停着的协程也走这里）
+pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![]StackFrame {
+    var cur = top;
     var stack = List(StackFrame).init(a);
     defer stack.deinit();
     while (stack.items.len < max) {
@@ -572,11 +576,6 @@ pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
 pub fn os_function_range(d: *Debugger, addr: u64) ?[2]u64 {
     _ = .{ d, addr };
     return null;
-}
-
-pub fn os_unwind(d: *Debugger, a: mem.Allocator, top: StackFrame, max: usize) ![]StackFrame {
-    _ = top;
-    return os_stack(d, a, max);
 }
 
 pub const os_busy_min: u64 = 1;

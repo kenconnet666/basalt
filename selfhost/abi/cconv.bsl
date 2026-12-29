@@ -678,7 +678,7 @@ fn sse_at(e: *const Cx, src: *Type, at: u64) Part {
         if (is_fp16(t0) and rest > 4) t1 = fp_at(e, .{ .ty = src }, at + 4); // f16 后面跟着对齐到 4 的 f32
         if (t1 == null) return .{ .scalar = .{ .float = t0 } };
     }
-    const f1 = t1.!;
+    const f1 = t1;
     if (t0 == .f32 and f1 == .f32) return .{ .vector = .{ .elem = .{ .float = .f32 }, .len = 2 } };
     if (is_fp16(t0) and is_fp16(f1)) {
         const t2 = if (rest > 4) fp_at(e, .{ .ty = src }, at + 4) else null;

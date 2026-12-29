@@ -828,6 +828,9 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         );
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
+    // 函数指针的变量给要 Fn 的地方：上下文就是那个指针
+    if (to.data == .closure and from.data is .pointer q)
+        if (!q.many and q.elem == to.data.closure) return closure_of_pointer(b, e, to);
     if (to.is_decimal()) { // 十进制：字面量精确落地、窄的十进制、装得下的整数（sema/decimals.bsl）
         if (to_decimal(b, e, to)) |r| return r;
     }

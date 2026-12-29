@@ -410,7 +410,7 @@ const Doc = struct {
 
     fn outline_of(self: *Doc, a: mem.Allocator) []Outlined {
         if (self.entries == null) self.entries = file_outline(a, self.text ?? "");
-        return self.entries.!;
+        return self.entries;
     }
 };
 

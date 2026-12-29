@@ -2358,7 +2358,7 @@ pub const Emitter = struct {
             }
         }
         coverage.end(self);
-        self.api.instruction_erase_from_parent(self.alloca_point.!);
+        self.api.instruction_erase_from_parent(self.alloca_point);
         self.alloca_point = null;
         debug.end_function(self);
         self.locals.clear();

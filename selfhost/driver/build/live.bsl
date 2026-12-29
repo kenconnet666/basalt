@@ -161,7 +161,7 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
         k = x;
     }
     mem.free(gpa, key);
-    const x = k.!;
+    const x = k;
     lap(0);
     if (!x.b.report()) { // 有错的也留着：改好了接着用
         put(x);
