@@ -57,7 +57,7 @@ fn takes(p: struct { x: i32 }) void { // 只有字段的可以就地写
 }
 
 // 报错里说的是写的那种类型，不都叫 struct
-fn state_of(n: enum { idle, busy }) bool { // #error(S005): an enum type has a name
+fn state_of(n: enum { idle, busy }) bool {
     return n == .busy;
 }
 

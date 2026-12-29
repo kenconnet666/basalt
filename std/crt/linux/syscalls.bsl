@@ -61,6 +61,7 @@ pub const Sys = enum(usize) {
     recvfrom = 207,
     setsockopt = 208,
     getsockopt = 209,
+    shutdown = 210,
     munmap = 215,
     clone = 220,
     execve = 221,

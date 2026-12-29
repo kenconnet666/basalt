@@ -19,30 +19,28 @@ import std.core.text.ascii;
 import std.core.text.regex;
 import std.core.collections.slice;
 
-// 去掉两头的 ASCII 空白
-pub fn trim(s: []const u8) []const u8 {
-    return trim_end(trim_start(s));
+/// 去掉两头的空白；给了 chars 是去掉两头属于 chars 的字节："/a/b/".trim("/") 是 "a/b"
+@also_called("trim_chars", "trim_matches")
+pub fn trim(s: []const u8, chars: ?[]const u8 = null) []const u8 {
+    return trim_end(trim_start(s, chars), chars);
 }
 
-pub fn trim_start(s: []const u8) []const u8 {
+/// 同 trim，只去开头的
+pub fn trim_start(s: []const u8, chars: ?[]const u8 = null) []const u8 {
     var i: usize = 0;
-    while (i < s.len and ascii.is_space(s[i])) i += 1;
+    while (i < s.len and trims(s[i], chars)) i += 1;
     return s[i..];
 }
 
-pub fn trim_end(s: []const u8) []const u8 {
+/// 同 trim，只去末尾的："\r\n"、最后的 "/" 这些
+pub fn trim_end(s: []const u8, chars: ?[]const u8 = null) []const u8 {
     var n = s.len;
-    while (n > 0 and ascii.is_space(s[n - 1])) n -= 1;
+    while (n > 0 and trims(s[n - 1], chars)) n -= 1;
     return s[0..n];
 }
 
-// 去掉两头属于 chars 的字节
-pub fn trim_chars(s: []const u8, chars: []const u8) []const u8 {
-    var lo: usize = 0;
-    var hi = s.len;
-    while (lo < hi and index_of_byte(chars, s[lo]) != null) lo += 1;
-    while (hi > lo and index_of_byte(chars, s[hi - 1]) != null) hi -= 1;
-    return s[lo..hi];
+fn trims(c: u8, chars: ?[]const u8) bool {
+    return if (chars) |x| index_of_byte(x, c) != null else ascii.is_space(c);
 }
 
 pub fn starts_with(s: []const u8, prefix: []const u8) bool {
@@ -424,7 +422,7 @@ test "去空白、前后缀" {
     try #expect(trim("  a b \r\n") == "a b");
     try #expect(trim_start("\t x ") == "x ");
     try #expect(trim_end(" x \n") == " x");
-    try #expect(trim_chars("--x--", "-") == "x");
+    try #expect(trim("--x--", "-") == "x" and trim_start("--x--", "-") == "x--" and trim_end("a/b//", "/") == "a/b");
     try #expect(starts_with("hello", "he") and !starts_with("he", "hello"));
     try #expect(ends_with("hello", "lo"));
     try #expect(strip_prefix("v1.2", "v").! == "1.2" and strip_prefix("1.2", "v") == null);
@@ -440,7 +438,7 @@ test "找：一个字节、一段、从后面找、数" {
     try #expect(count("a,b,,c", ",") == 3 and count("aaaa", "aa") == 2);
     try #expect(index_of("GET / HTTP/1.1\r\n\r\nbody", "\r\n\r\n").! == 14 and index_of("aaab", "ab").! == 2);
     try #expect(index_of("abc", "").! == 0 and index_of("abc", "abcd") == null and index_of("abc", "x") == null);
-    try #expect(trim_chars("  x y \t", " \t") == "x y" and trim_chars(" \t ", " \t") == "");
+    try #expect(trim("  x y \t", " \t") == "x y" and trim(" \t ", " \t") == "");
     try #expect(starts_with("Content-Length", "Content") and !starts_with("Con", "Content"));
     try #expect(ends_with("a.tar.gz", ".gz") and !ends_with("gz", ".gz"));
 }

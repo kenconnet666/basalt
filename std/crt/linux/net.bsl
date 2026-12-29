@@ -48,6 +48,10 @@ export fn setsockopt(fd: i32, level: i32, name: i32, val: *const anyopaque, len:
     return int(call6(.setsockopt, s(fd), s(level), s(name), #int_from_ptr(val), len, 0));
 }
 
+export fn shutdown(fd: i32, how: i32) i32 {
+    return int(call(.shutdown, s(fd), s(how), 0));
+}
+
 export fn sendto(fd: i32, buf: [*]const u8, len: usize, flags: i32, to: ?*const anyopaque, tolen: u32) isize {
     return call6(.sendto, s(fd), #int_from_ptr(buf), len, s(flags), p(to), tolen);
 }

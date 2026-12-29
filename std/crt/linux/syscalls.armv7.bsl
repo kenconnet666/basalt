@@ -51,6 +51,7 @@ pub const Sys = enum(usize) {
     socketpair = 288,
     sendto = 290,
     recvfrom = 292,
+    shutdown = 293,
     setsockopt = 294,
     inotify_add_watch = 317,
     openat = 322,

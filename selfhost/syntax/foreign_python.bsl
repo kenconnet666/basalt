@@ -288,7 +288,7 @@ const Py = struct {
             const eq = assign_at(one);
             const head = one[0 .. eq ?? one.len].trim();
             const colon = head.index_of(":");
-            const own = head[0 .. colon ?? head.len].trim().trim_chars("*");
+            const own = head[0 .. colon ?? head.len].trim().trim("*");
             const value = if (eq) |k| one[k + 1 ..].trim() else "";
             const ty = if (colon) |k| self.type_of(head[k + 1 ..].trim())
                 else if (value.len != 0) self.guess(value, &scope, 0) else self.used_as(own, &scope);
@@ -558,7 +558,7 @@ const Py = struct {
     // for 后面的：x in xs、i in range(n)、i, x in enumerate(xs)、a, b in zip(xs, ys)、k, v in d.items()
     fn loop(self: *Py, text: []const u8, scope: *Scope) []const u8 {
         const k = top_index(text, " in ") ?? return fmt.alloc_print(self.a, $"for {self.expr(text)} {{");
-        const names = split_top(self.a, text[0..k].trim_chars("() "), ",");
+        const names = split_top(self.a, text[0..k].trim("() "), ",");
         for n in names { scope.known.push(n); }
         const over = text[k + 4 ..].trim();
         const called = over.index_of("(");
@@ -697,7 +697,7 @@ const Py = struct {
 
     // int、str、list[int]、dict[str, int]、Optional[X]、X | None
     fn type_of(self: *Py, text: []const u8) []const u8 {
-        const t = text.trim_chars("\"' ");
+        const t = text.trim("\"' ");
         if (t.strip_suffix("| None")) |x| return fmt.alloc_print(self.a, $"?{self.type_of(x)}");
         if (t.index_of("[")) |k| {
             const args = split_top(self.a, t[k + 1 .. t.len - 1], ",");

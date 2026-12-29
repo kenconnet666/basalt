@@ -556,7 +556,7 @@ const Outliner = struct {
         protocol.DocumentSymbol {
             const end = if (f.body) |b| b.span.begin else n.span.end;
             return self.one(
-                f.name, kind, n.span, f.name_span, self.line(f.name_span.end, end).trim_end().trim_chars(";")
+                f.name, kind, n.span, f.name_span, self.line(f.name_span.end, end).trim_end().trim(";")
             );
         }
 

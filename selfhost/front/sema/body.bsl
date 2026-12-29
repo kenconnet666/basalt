@@ -154,6 +154,7 @@ pub const Body = struct {
     own_braces: bool = false, // 正在查的字符串里 {…} 是它自己的语法（#asm 的模板）：不报 S118
     tail_said: bool = false, // 函数体最后一句是个值、已经说过“要写 return”：不再报走到末尾没有 return
     locals: RawList(*hir.Local) = .{}, // 声明过的局部变量（S103）
+    placed: HashMap(*ast.Node, *Type) = .{}, // 就地写的、每处自己的类型（resolve 的 named_in_place）；记在最外面那层
     loops: RawList(Loop) = .{},
     labels: RawList(LabelDecl) = .{}, // LSP：外面那些带标签的循环、switch 的标签写在哪（break :x 跳到它）
     ct_values: HashMap(*hir.Local, *hir.Expr) = .{}, // 没定类型的局部常量（const n = 4;）：用到的地方直接是它的值
@@ -1256,7 +1257,7 @@ pub fn report_stale(b: *Body, l: *hir.Local, at: ast.Span) void {
 
 // 编译期就知道走不到、不查的代码（编译期的 if 没走的那支、走到的那支走不下去以后的语句、编译期的 switch 没走到的分支）：
 // 里面用到的名字记成用过，给 LSP 试着查一遍（着色、跳转）
-fn skip_node(b: *Body, n: *ast.Node) void {
+pub fn skip_node(b: *Body, n: *ast.Node) void {
     mark_used_in(b, n);
     shadow_check(b, n);
 }
@@ -2759,8 +2760,16 @@ fn diverges_in(s: *const hir.Stmt, here: bool) bool {
             }
             return w.otherwise == null or diverges_in(w.otherwise, here);
         },
+        // const t = 编译期是空的 ?? continue：查的时候只剩右边（optionals 的 coalesce）
+        .var_ => |v| return here and v.init != null and gone_in(v.init),
+        .expr => |e| return terminates(s) or (here and gone_in(e)),
         else => return terminates(s),
     }
+}
+
+fn gone_in(e: *const hir.Expr) bool {
+    if (e.data is .stmt_expr x) { for s in x.body.stmts.items { if (diverges_in(s, true)) return true; } }
+    return false;
 }
 
 // 函数一定走不到末尾：return、unreachable、调 noreturn、两边都走不到末尾的 if、一直转又不 break 的 while
@@ -2782,6 +2791,11 @@ pub fn terminates(s: *const hir.Stmt) bool {
             return w.cond == null and !has_break(w.body.!, w);
         },
         .expr => |e| return e.ty.data == .noreturn,
+        .var_ => |v| { // const x = 编译期是空的 ?? return
+            if (v.init == null or v.init.data != .stmt_expr) return false;
+            for x in v.init.data.stmt_expr.body.stmts.items { if (terminates(x)) return true; }
+            return false;
+        },
         .switch_ => |w| { // 没有 else 时穷尽过（检查过）：每个分支都走不到末尾就走不到
             for c in w.cases {
                 if (!terminates(c.body.!)) return false;

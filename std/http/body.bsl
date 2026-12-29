@@ -40,7 +40,7 @@ pub const Input = struct {
             if (!(try self.fill())) {
                 if (self.end == self.start) return null;
                 // 请求之间多余的空行不算半个头
-                if (have.trim_chars("\r\n").len == 0) return null;
+                if (have.trim("\r\n").len == 0) return null;
                 return error.truncated;
             }
         }
@@ -176,7 +176,7 @@ pub const BodyReader = struct {
     fn chunk_header(self: *BodyReader) !void {
         const line = try self.in.read_line(4096);
         const semi = line.index_of_byte(';') ?? line.len;
-        const digits = line[0..semi].trim_chars(" \t");
+        const digits = line[0..semi].trim(" \t");
         if (digits.len == 0 or digits.len > 15) return error.bad_chunk;
         var n: u64 = 0;
         for c in digits {

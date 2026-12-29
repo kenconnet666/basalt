@@ -47,7 +47,7 @@ pub const Ignore = struct {
             if (up.len == 0 or up.len >= top.len) return self; // 不在仓库里：只看它里面的 .gitignore
             top = up;
         }
-        const below = mem.dupe(al, u8, full[top.len..].trim_chars("/\\"));
+        const below = mem.dupe(al, u8, full[top.len..].trim("/\\"));
         for *ch in below { if (ch.* == '\\') ch.* = '/'; }
         self.inside = below;
         self.load("", path.join(al, top, ".git/info/exclude"));

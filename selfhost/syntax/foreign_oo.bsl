@@ -331,7 +331,7 @@ fn guard_let(p: *Parser, start: usize) ?*Node {
     while (p.kind_at(i) not in .{ .eof, .semicolon, .kw_else, .l_brace }) i += 1;
     if (p.kind_at(i) != .kw_else or p.kind_at(i + 1) != .l_brace) return null;
     const close = closes_at(p, i + 1);
-    const leave = p.text_of(i + 2, close).trim_chars("; \n");
+    const leave = p.text_of(i + 2, close).trim("; \n");
     const has_name = p.text(p.pos + 1) in .{ "let", "var" }
         and p.kind_at(p.pos + 2) == .identifier
         and p.kind_at(p.pos + 3) == .eq;
@@ -367,7 +367,7 @@ fn named_is_not(p: *Parser, start: usize) ?*Node {
     var end = close + 1;
     if (braces) end = closes_at(p, end) else while (p.kind_at(end) not in .{ .semicolon, .eof }) end += 1;
     if (p.kind_at(end + 1) == .kw_else) return null;
-    const leave = p.text_of(if (braces) close + 2 else close + 1, end).trim_chars("; \n");
+    const leave = p.text_of(if (braces) close + 2 else close + 1, end).trim("; \n");
     var words = leave.split(" ");
     if (leave.contains(";") or (words.next() ?? "") not in .{ "return", "break", "continue" }) return null;
     const name = p.text(at);

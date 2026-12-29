@@ -212,7 +212,7 @@ const calls = [_]Call{
     },
     .{ .name = "mem.containsAtLeast", .args = 4, .write = "($r1.count($3) >= $2)" },
     .{ .name = "mem.count", .args = 3, .write = "$r1.count($2)" },
-    .{ .name = "mem.trim", .args = 3, .write = "$r1.trim_chars($2)" },
+    .{ .name = "mem.trim", .args = 3, .write = "$r1.trim($2)" },
     .{ .name = "mem.splitScalar", .args = 3, .write = "$r1.split($s2)" },
     .{ .name = "mem.splitSequence", .args = 3, .write = "$r1.split($2)" },
     .{ .name = "mem.split", .args = 3, .write = "$r1.split($2)" },

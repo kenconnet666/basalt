@@ -157,8 +157,8 @@ pub const Params = struct {
 // 一条路径对不对得上模式：/todos/:id 的 :id 是一段（不能空），最后的 *rest 是剩下的全部；末尾多一个 / 不算不一样
 fn path_matches(path: []const u8, pattern: []const u8) ?Params {
     var out = Params{};
-    var want = pattern.trim_chars("/").split("/");
-    var rest = path.trim_chars("/");
+    var want = pattern.trim("/").split("/");
+    var rest = path.trim("/");
     while (want.next()) |w| {
         if (w.starts_with("*")) { out.push(w[1..], rest); return out; }
         const end = rest.index_of_byte('/') ?? rest.len;

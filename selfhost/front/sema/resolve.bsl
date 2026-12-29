@@ -3770,16 +3770,9 @@ fn result_type(x: Ctx, func: *hir.Function, r: *ast.Node) *Type {
 }
 
 // 就地写的 struct { q: u32, far: f32 }（List(struct { … })、Fn(F3) struct { … }、字段、参数）：只有字段的照结构算，字段名和类型一样
-// 就是同一个类型（自己定的，2026-12-26；没写类型的 .{ .q = … } 也是这种）。带缺省值、方法的要有名字：每处都是新的类型就对不上了
+// 就是同一个类型（自己定的，2026-12-26；没写类型的 .{ .q = … } 也是这种）。带缺省值、方法的，枚举、联合：写的那一处自己的类型（named_in_place）
 fn struct_in_place(x: Ctx, n: *ast.Node, c: *ast.Container) *Type {
-    const word = container_word(c.kind);
-    if (c.kind != .struct_) {
-        report(
-            x, "S005", n.span,
-            $"{if (c.kind == .enum_) "an" else "a"} {word} type has a name: 'const Name = {word} {{ … }};' (written in place it goes on a field: 'state: {word} {{ … }}')"
-        );
-        return x.error_t();
-    }
+    if (!only_fields(c)) return named_in_place(x, n, c);
     const names = mem.alloc(x.al(), []const u8, c.fields.len);
     const tys = mem.alloc(x.al(), *Type, c.fields.len);
     for *f, i in c.fields, [0..) {
@@ -3792,16 +3785,51 @@ fn struct_in_place(x: Ctx, n: *ast.Node, c: *ast.Container) *Type {
             return x.error_t();
         }
     }
-    if (only_fields(c)) {
-        const t = x.tt().anon_struct(names, tys);
-        if (x.c.w.opts.index != null) index_in_place(x, t, c.fields);
+    const t = x.tt().anon_struct(names, tys);
+    if (x.c.w.opts.index != null) index_in_place(x, t, c.fields);
+    return t;
+}
+
+// 写的那一处自己的类型（2026-12-28 自己定的，同 Zig）：c.state(struct { on: bool = false })、List(enum { a, b })。
+// 函数体里的按写的地方记着：lambda 的体试查一遍再真查，两遍要是同一个
+fn named_in_place(x: Ctx, n: *ast.Node, c: *ast.Container) *Type {
+    const first = if (c.fields.len != 0) c.fields[0].name else "";
+    const more = if (c.fields.len > 1) ", …" else "";
+    const display = fmt.alloc_print(x.al(), $"{container_word(c.kind)} {{ {first}{more} }}");
+    // 增量重查的：名字和上一版的分开（同函数体里声明的类型）
+    const again = if (x.c.w.edits == 0) "" else fmt.alloc_print(x.al(), $"'{x.c.w.edits}");
+    if (x.scope) |b| {
+        var root = b;
+        while (root.parent) |p| { root = p; }
+        if (root.placed.get(n)) |t| return t;
+        const home = if (root.func) |f| f.symbol else prefixed(x.c, "in_place");
+        const symbol = fmt.alloc_print(x.al(), $"{home}.in_place{root.placed.len()}{again}");
+        const t = local_type(with_consts(b, n), n, display, symbol, .{}, b.x.owner, null, &.{});
+        root.placed.put(b.al(), n, t);
         return t;
     }
-    report(
-        x, "S005", n.span,
-        $"a struct written here has plain fields only ('NAME: TYPE'); with default values, methods or attributes it needs a name (or goes on a field): 'const Name = struct {{ … }};'"
-    );
-    return x.error_t();
+    const t = new_named(x.c, n, display, .{});
+    const nd = t.named().!;
+    nd.name = prefixed(x.c, fmt.alloc_print(x.al(), $"in_place{n.span.begin}{again}"));
+    nd.env = x.env;
+    nd.outer = x.owner;
+    resolve_named(x.c, t);
+    return t;
+}
+
+// 参数的类型：就地写的（除了只有字段的结构体）是这个参数自己的，叫 函数.参数
+fn type_of_param(x: Ctx, func: *hir.Function, p: *const ast.Param, n: ?*ast.Node) *Type {
+    const ty = n ?? return resolve_type(x, n);
+    if (ty.data is .optional_type inner and inner.data == .container_type)
+        return x.tt().optional(type_of_param(x, func, p, inner));
+    if (ty.data is .container_type c and !only_fields(c)) {
+        const own = new_named(x.c, ty, fmt.alloc_print(x.al(), $"{func.display}.{p.name}"), p.span);
+        own.named().!.env = x.env;
+        own.named().!.outer = func.owner;
+        resolve_named(x.c, own);
+        return own;
+    }
+    return resolve_type(x, ty);
 }
 
 // LSP：就地写的字段在这里着色；用它的地方跳过来——写在函数体里的只有这个函数里的跳（note_shape），签名、字段里的记在类型上
@@ -3858,7 +3886,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             continue;
         }
         var t = x.error_t();
-        t = resolve_type(x, p.ty);
+        t = type_of_param(x, func, &p, p.ty);
         // #src() 这类是空的：在调用处补；args: $A = .{} 的 $A 可能是实参定的（和默认值不是一个类型），默认值在没给的那次调用里才查
         const loose = if (p.ty) |pt| pt.data == .infer_type else false;
         // 泛型类型的方法拿 lambda 当默认值（PriorityQueue.init 的 a < b）：不是每个 T 都写得出来，哪次调用没给才查（calls.call_default）

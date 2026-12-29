@@ -21,6 +21,7 @@ pub const Sys = enum(usize) {
     connect = 42,
     sendto = 44,
     recvfrom = 45,
+    shutdown = 48,
     bind = 49,
     listen = 50,
     getsockname = 51,

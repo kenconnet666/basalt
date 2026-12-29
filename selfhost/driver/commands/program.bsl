@@ -29,7 +29,7 @@ const Request = struct {
     more: RawList([]const u8) = .{}, // test / check 能给几个文件、文件夹：第二个起在这里，一个个来
     pass: RawList([]const u8) = .{}, // 交给跑起来的程序的：-- 后面的，和测试、基准的运行器自己认的选项
     debug: debugger.Options = .{},
-    runner: RawList([]const u8) = .{}, // --runner=：wasm 的测试在哪个命令里跑
+    runner: RawList([]const u8) = .{}, // --runner=：测试程序在哪个命令里跑（wasm 的宿主；别的系统的：模拟器、ssh 的包装）
     fuzz_time: ?[]const u8 = null, // --time=秒
     minimize: bool = false, // 只精简语料（libFuzzer 的 -merge），不跑新的
 
@@ -103,6 +103,8 @@ const Request = struct {
             "-j" => "write --jobs=n",
             "--fix" => "'basalt fix' applies the fixes the diagnostics carry (--check only lists them)",
             "-target" => "write --target=x86_64-linux",
+            "--no-run", "--test-no-run", "--compile-only" => if (self.verb == .test)
+                "to build the tests without running them: basalt build --tests file.bsl" else "",
             "-v", "--verbose" => "write --time-trace to see where the time goes, --comptime-profile for the compile-time code",
             else => "",
         };
@@ -369,13 +371,23 @@ fn program(q: *const Request, r: build.Result) u8 {
     const al = arena.allocator();
     var argv: RawList([]const u8) = .{};
     defer argv.deinit(al);
+    argv.append_slice(al, q.runner.items);
     argv.push(al, r.exe);
     argv.append_slice(al, q.pass.items);
     if (q.verb == .bench) argv.push(al, fmt.alloc_print(al, $"--bench-dir={q.opts.out_dir}/bench")); // 基线放在输出目录里（std.core.diag.bench）
     if (q.verb == .test) argv.push(al, fmt.alloc_print(al, $"--times-file={r.exe}.times")); // 上次各测试的用时：慢的先派（std.diag.testing.runner）；跟着测试程序，各包一份
     if (q.opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
     const code = protocol.run_program(q.a, argv.items, q.verb == .run and !q.opts.coverage) ?? {
-        log.err($"can't run {r.exe}");
+        const t = q.opts.target;
+        if (q.runner.items.len != 0) {
+            log.err($"can't run {q.runner.items[0]} (from --runner)");
+        } else if (t.eql(platform.host)) {
+            log.err($"can't run {r.exe}");
+        } else {
+            const how = if (q.verb == .test) "; 'basalt build --tests' only builds it, --runner=\"command args\" runs it in an emulator"
+                else "";
+            log.err($"built {r.exe}, but this machine ({platform.host.name()}) can't run a program for {t.name()}{how}");
+        }
         return 1;
     };
     if (q.opts.coverage) io.eprint(build.coverage_report(al, r));

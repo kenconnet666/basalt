@@ -77,7 +77,7 @@ pub const Head = struct {
         var it = self.get(name) ?? return false;
         while (it.len > 0) {
             const comma = it.index_of_byte(',');
-            const one = (if (comma != null) it[0..comma] else it).trim_chars(" \t");
+            const one = (if (comma != null) it[0..comma] else it).trim(" \t");
             if (text.ascii.eql_ignore_case(one, token)) return true;
             it = if (comma != null) it[comma + 1 ..] else "";
         }
@@ -190,7 +190,7 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) !void
         const colon = line.index_of_byte(':') ?? return error.bad_header;
         const name = line[0..colon];
         if (!is_token(name)) return error.bad_header; // 名字后面不能有空白
-        const value = line[colon + 1 ..].trim_chars(" \t");
+        const value = line[colon + 1 ..].trim(" \t");
         for c in value {
             if (c == '\r' or c == 0 or c == '\n') return error.bad_header;
         }
@@ -202,7 +202,7 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) !void
             var it = value;
             while (true) {
                 const comma = it.index_of_byte(',');
-                const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
+                const one = (if (comma) |c| it[0..c] else it).trim(" \t");
                 const n = parse_length(one) ?? return error.bad_content_length;
                 if (head.content_length) |old| {
                     if (old != n) return error.bad_content_length;
@@ -213,13 +213,13 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) !void
         } else if (text.ascii.eql_ignore_case(name, "transfer-encoding")) {
             te_seen = true;
             // 最后一个编码是 chunked 才按分块读
-            const last = (if (last_comma(value)) |c| value[c + 1 ..] else value).trim_chars(" \t");
+            const last = (if (last_comma(value)) |c| value[c + 1 ..] else value).trim(" \t");
             head.chunked = text.ascii.eql_ignore_case(last, "chunked");
         } else if (text.ascii.eql_ignore_case(name, "connection")) {
             var it = value;
             while (it.len > 0) {
                 const comma = it.index_of_byte(',');
-                const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
+                const one = (if (comma) |c| it[0..c] else it).trim(" \t");
                 if (text.ascii.eql_ignore_case(one, "close")) connection_close = true;
                 if (text.ascii.eql_ignore_case(one, "keep-alive")) connection_keep = true;
                 it = if (comma) |c| it[c + 1 ..] else "";

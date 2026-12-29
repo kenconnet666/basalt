@@ -584,7 +584,7 @@ pub const Tools = struct {
     fn api_unit(
         self: *Tools, a: mem.Allocator, p: *load.Program, module: []const u8, out: *Lines
     ) ?.{ u32, []const u8 } {
-        if (self.module_file(a, module)) |path| {
+        if (self.module_file(a, p, module)) |path| {
             if (p.load(path) and p.units.items.len != 0) return .{ 0, "" };
             out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}") else ""}");
             return null;
@@ -640,7 +640,7 @@ pub const Tools = struct {
 
     // 直接对得上文件的：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 是 std 底下的 a/b.bsl、a/b/index.bsl
     // （import 只认文件夹转出来的，这里单看一个文件也行：std.core.collections.list）。别的是 null
-    fn module_file(self: *const Tools, a: mem.Allocator, m: []const u8) ?[]const u8 {
+    fn module_file(self: *const Tools, a: mem.Allocator, p: *load.Program, m: []const u8) ?[]const u8 {
         if (m.ends_with(".bsl")) return self.absolute(a, m);
         var dir: []const u8 = self.absolute(a, m);
         if (m == "std" or m.starts_with("std.")) {
@@ -648,7 +648,10 @@ pub const Tools = struct {
             if (root.len == 0) return null;
             dir = fmt.alloc_print(a, $"{root}/{m[#min(m.len, 4)..].replace(a, ".", "/")}"); // std.io.fs → io/fs
             const file = fmt.alloc_print(a, $"{dir}.bsl");
-            if (io.exists(io.blocking(), file)) return file;
+            // 大小写也要对：std.mcp.Server 是 mcp 里的一个声明，Windows 上开得了 Server.bsl（server.bsl）
+            const here = p.list_dir(io.path.parent(file));
+            if (here.files.items.contains(io.path.file_name(file))) return file;
+            if (!here.dirs.items.contains(io.path.file_name(dir)) and m != "std") return null;
         }
         const index = fmt.alloc_print(a, $"{dir}/index.bsl");
         return if (io.exists(io.blocking(), index)) index else null;
@@ -2187,6 +2190,10 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
     var random = Lines{ .a = al, .unlimited = true };
     tools.api(al, .{ .module = "std.core.random.Random" }, &random);
     try #expect(!random.failed and random.text().contains("pub fn init(seed: u64) Random"));
+    var server = Lines{ .a = al, .unlimited = true }; // 有 server.bsl：不分大小写的文件系统上也不当成那个文件
+    tools.api(al, .{ .module = "std.mcp.Server" }, &server);
+    try #expect(server.text().contains("pub const Server (struct)")
+        and !server.text().contains("pub const Call (struct)"));
 }
 
 // 新开一个会话、经协议跑一次 rename（不是 dry_run），给回写出去的所有消息

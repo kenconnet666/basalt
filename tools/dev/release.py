@@ -156,6 +156,30 @@ def neighbors_run():
     return run([FAST, "test", "dom", "kit", "view", "paint", "layout"], home=ROOT, cwd=snapshot("basalt-ui", "neighbors-run"))
 
 
+LINKED = ["std/io", "std/http", "std/sys", "std/thread", "std/diag", "std/jsonrpc"]  # 直接碰系统调用的
+
+
+def linux():
+    """给 Linux 编出标准库的测试程序，有 WSL 就在里面跑（两种事件循环各一遍）。静态链的是自己写的 libc（std/crt），
+    缺一个函数 check 查不出、CI 上整个包链不上（r582 的 shutdown）"""
+    out = ""
+    wsl = shutil.which("wsl")
+    here = ["wsl", "-d", "Debian", "--cd", "/mnt/" + ROOT.as_posix().replace(":", "", 1)[0].lower() + ROOT.as_posix()[2:], "--exec"]
+    if not wsl or run([*here, "true"])[0]:
+        here = None
+    for p in LINKED:
+        code, text = run([FAST, "build", "--tests", p, "--target=x86_64-linux", "--out-dir=basalt-out/link-linux"])
+        out += text
+        for how in ([[], ["env", "BASALT_NO_URING=1"]] if here and p in ("std/io", "std/http") else [[]] if here else []):
+            if code == 0:
+                program = f"./basalt-out/link-linux/bin/x86_64-linux-debug/{p.replace('/', '.')}_test"
+                code, text = run([*here, *how, "timeout", "120", program])
+                out += text
+        if code:
+            return code, out
+    return 0, out
+
+
 def wasi():
     if not WASI.is_dir():
         return 0, "skipped: no wasi sysroot here"
@@ -200,6 +224,7 @@ GROUPS = {
     "hot": (["selfhost/driver", "selfhost/link", "selfhost/llvm", "std/diag/runtime", "tools/check/hot.py"], python("tools/check/hot.py", FAST.as_posix())),
     # 只在别的系统上才编到的代码，本机平时查不出
     "check-linux": ([], basalt("check", "--deny-warnings", "--target=x86_64-linux")),
+    "linux": (STD + ["selfhost/link"], linux),
     "check-macos": ([], basalt("check", "--deny-warnings", "--target=aarch64-macos")),
     "check-32bit": (STD, basalt("check", "--deny-warnings", "--target=i686-linux")),
 }

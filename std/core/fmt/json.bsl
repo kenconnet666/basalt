@@ -23,6 +23,7 @@ List、RawList 就是数组（读进来的元素从给的分配器要内存）�
 自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) !T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) !void
 时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
 类型写了 pub const json_text = true; 的在 JSON 里是一个字符串：写用它的 format，读用它的 parse（time.Date、time.DateTime 是这样："2026-12-31"）。
+json.schema(T, a) 是这种写法的 JSON Schema：给别的程序、给模型看该怎么写（MCP 的工具、配置文件的补全），说明就是字段的文档注释。
 出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。jsonc = true 时认 // 和 /* */ 注释、数组和对象最后多一个逗号
 （package.jsonc、VS Code 的设置这种；C++ 引擎的 core/data/jsonc 移植过来的就是这一块，按类型读、出错的路径和行列本来就有）。读字符串时普通的字节一次看一个向量寄存器（#lanes(u8) 个，至少 16；#Vector + #bitmask 找引号、反斜杠、
 控制字符）、整段拷（13 MB 都是字符串的数组 43 ms → 13 ms）。
@@ -34,6 +35,7 @@ import std.core.io;
 import std.core.fmt;
 import std.core.collections;
 import std.core.math.decimal;
+import std.core.math.num;
 
 // 动态的 JSON 值。整数：没有小数点和指数、装得下 i64 的数；别的数是浮点。对象的成员照原来的顺序（重复的键都留着）
 pub const Value = union(enum) {
@@ -707,7 +709,7 @@ fn before(a: $K, b: K) bool {
     return if (comptime is_text(K)) a.compare(b) < 0 else a < b;
 }
 
-// 枚举的成员名
+// 枚举的成员名、结构体的键
 fn member_names(T: type) []const []const u8 {
     const all = comptime names_in(T);
     return &all;
@@ -715,7 +717,7 @@ fn member_names(T: type) []const []const u8 {
 
 fn names_in(T: type) [#fields(T).len][]const u8 {
     var out: [#fields(T).len][]const u8 = undefined;
-    for f, i in #fields(T), [0..) { out[i] = f.name; }
+    for f, i in #fields(T), [0..) { out[i] = if (#type_kind(T) == .struct_) json_key(f.name) else f.name; }
     return out;
 }
 
@@ -854,7 +856,11 @@ fn value(T: type, p: *Parser) !T {
                     }
                 }
                 if (!hit) {
-                    if (!p.opts.ignore_unknown) return p.fail(error.unknown_field);
+                    if (!p.opts.ignore_unknown) {
+                        _ = p.push_key(key);
+                        if (p.diag) |d| { if (p.opts.case == .exact) d.one_of = member_names(T); }
+                        return p.fail(error.unknown_field);
+                    }
                     try p.skip();
                 }
                 if (try p.next('}')) continue;
@@ -1110,7 +1116,6 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     }
 }
 
-// 结构体的字段（不带花括号）；first 是 false 时前面已经写过东西了、先写逗号
 // 写出来的 JSON 的指纹：两个值写出来一样不一样，不用真存下来比（切片、联合套多深都行）
 const Fingerprint = struct {
     sum: u64 = 0xcbf2_9ce4_8422_2325,
@@ -1126,6 +1131,7 @@ fn fingerprint(v: $T, opts: Options) !u64 {
     return f.sum;
 }
 
+// 结构体的字段（不带花括号）；first 是 false 时前面已经写过东西了、先写逗号
 @allow(.deinit) // usual 是字段的默认值，编译期的常量，没有要放的
 fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
     var first = first_in;
@@ -1416,6 +1422,242 @@ fn utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) void {
     return;
 }
 
+// ---------------------------------------------------------------- JSON Schema
+
+/// 描述 T 在 JSON 里长什么样的 JSON Schema（2020-12）：
+///     struct { /// 查哪张表 \n table: []const u8, limit: u8 = 50 } →
+///     {"type":"object","properties":{"table":{"type":"string","description":"查哪张表"},"limit":{"type":"integer",…,"default":50}},"required":["table"]}
+/// 字段的文档注释是 description；没有默认值、又不是 ?T 的进 required；枚举的名字列出来，成员的文档注释接在说明后面；递归的类型用 $ref 指回去。
+/// 自己管读写的类型（json_parse）写 pub const json_schema = "{…}" 说自己长什么样，不写的是 {}（什么都行）
+@also_called("json_schema", "schema_for", "to_json_schema")
+pub fn schema(T: type, a: mem.Allocator, opts: Options = .{}) ![]u8 {
+    var out: collections.RawList(u8) = .{};
+    errdefer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    try write_schema(T, w.writer(), opts);
+    return out.to_owned_slice(a);
+}
+
+/// 同 schema，写到 w
+pub fn write_schema(T: type, w: io.Writer, opts: Options = .{}) !void {
+    try w.write("{");
+    _ = try describe(T, w, opts, null);
+    return w.write("}");
+}
+
+// 描述到哪了：一层一个，递归的类型沿着它找回自己第一次出现的地方（JSON Pointer）
+const Layer = struct {
+    up: ?*const Layer,
+    of: []const u8, // 哪个类型
+    step: []const u8 = "", // 从外面那层走进来的一步："/items"
+    key: []const u8 = "", // "/properties/" 后面的键
+
+    fn write(self: *const Layer, w: io.Writer, opts: Options) !void {
+        if (self.up) |u| try u.write(w, opts);
+        try w.write(self.step);
+        if (self.key.len == 0) return;
+        var quoted: [130]u8 = undefined;
+        var fixed = io.FixedWriter{ .buf = &quoted };
+        write_key(fixed.writer(), self.key, opts) catch return;
+        const text = fixed.written();
+        return w.write(text[1..^1]);
+    }
+};
+
+// 花括号里的那几项；一项都没有（什么都行）是 false
+fn describe(
+    T: type, w: io.Writer, opts: Options, up: ?*const Layer, step: []const u8 = "", key: []const u8 = ""
+) !bool {
+    if (comptime #type_kind(T) == .optional or #type_kind(T) == .pointer)
+        return describe(#elem(T), w, opts, up, step, key); // 能不写的看 required
+    if (comptime #has_decl(T, "json_schema")) {
+        const text = comptime T.json_schema.trim();
+        try w.write(text[1..^1]);
+        return text.len > 2;
+    }
+    if (comptime #has_decl(T, "json_text")) return says(w, "string");
+    if (comptime #has_method(T, "json_parse") or T == Raw or T == Value) return false;
+    const here = Layer{ .up, .of = #type_name(T), .step, .key };
+    const kind = comptime #type_kind(T);
+    if (comptime kind == .bool) return says(w, "boolean");
+    if (comptime kind == .int) {
+        try w.write("\"type\":\"integer\"");
+        if (comptime !#is_signed(T)) try w.write(",\"minimum\":0") else if (comptime #bits(T) <= 16)
+            try w.print($",\"minimum\":{num.min_of(T)}");
+        if (comptime #bits(T) <= 16) try w.print($",\"maximum\":{num.max_of(T)}");
+        return true;
+    }
+    if (comptime kind == .float or decimal.is_decimal(T)) return says(w, "number");
+    if (comptime kind == .enum_ and #has_method(T, "has_all")) {
+        try w.write("\"type\":\"array\",\"items\":{");
+        try write_names(T, w, opts);
+        try w.write("}");
+        return true;
+    }
+    if (comptime kind == .enum_) { try write_names(T, w, opts); return true; }
+    if (comptime kind == .slice or kind == .array or kind == .vector) {
+        if (comptime #elem(T) == u8 and kind != .vector) return says(w, "string");
+        try listed_as(#elem(T), w, opts, &here);
+        if (comptime kind != .slice) {
+            const n = comptime length_of(T);
+            try w.print($",\"minItems\":{n},\"maxItems\":{n}");
+        }
+        return true;
+    }
+    if (comptime is_list(T)) { try listed_as(#elem(ItemsOf(T)), w, opts, &here); return true; }
+    if (comptime is_set(T)) { try listed_as(KeyOf(#fields(T)[0].type), w, opts, &here); return true; }
+    if (comptime is_map(T)) {
+        try w.write("\"type\":\"object\",\"additionalProperties\":{");
+        _ = try describe(PartOf(T, "value"), w, opts, &here, "/additionalProperties");
+        try w.write("}");
+        return true;
+    }
+    var out = up;
+    while (out) |x| : (out = x.up) {
+        if (x.of != here.of) continue;
+        try w.write("\"$ref\":\"#");
+        try x.write(w, opts);
+        try w.write("\"");
+        return true;
+    }
+    if (comptime kind == .struct_) { try object(T, w, opts, &here, ""); return true; }
+    if (comptime kind != .union_) #compile_error($"json: no JSON Schema for {#type_name(T)}");
+    // 联合：几种写法里的一种
+    try w.write("\"oneOf\":[");
+    var nth: usize = 0;
+    for f in #fields(T) {
+        if (nth > 0) try w.write(",");
+        try w.write("{");
+        var at: [24]u8 = undefined;
+        const inner = Layer{ .up = &here, .of = "", .step = fmt.buf_print(&at, $"/oneOf/{nth}") catch "" };
+        nth += 1;
+        if (comptime #has_method(T, "json_tag")) {
+            if (comptime f.type == void) try object(struct {}, w, opts, &inner, f.name, T.json_tag())
+            else try object(f.type, w, opts, &inner, f.name, T.json_tag());
+        } else if (comptime is_unnamed(T)) {
+            if (comptime f.type == void) _ = try says(w, "null") else _ = try describe(f.type, w, opts, &inner);
+        } else if (opts.unions == .untagged) {
+            if (comptime f.type == void) _ = try says(w, "null") else _ = try describe(f.type, w, opts, &inner);
+        } else if (comptime f.type == void) {
+            try w.write("\"const\":");
+            try write_key(w, f.name, opts);
+        } else {
+            try w.write("\"type\":\"object\",\"properties\":{");
+            try write_key(w, f.name, opts);
+            try w.write(":{");
+            _ = try describe(f.type, w, opts, &inner, "/properties/", f.name);
+            try w.write("}},\"required\":[");
+            try write_key(w, f.name, opts);
+            try w.write("]");
+        }
+        _ = try remark(void, w, f.doc, true);
+        try w.write("}");
+    }
+    try w.write("]");
+    return true;
+}
+
+fn says(w: io.Writer, kind: []const u8) !bool {
+    try w.print($"\"type\":\"{kind}\"");
+    return true;
+}
+
+fn listed_as(E: type, w: io.Writer, opts: Options, up: *const Layer) !void {
+    try w.write("\"type\":\"array\",\"items\":{");
+    _ = try describe(E, w, opts, up, "/items");
+    return w.write("}");
+}
+
+fn write_names(T: type, w: io.Writer, opts: Options) !void {
+    const numbers = opts.enums == .numbers and !#has_method(T, "has_all");
+    try w.write(if (numbers) "\"enum\":[" else "\"type\":\"string\",\"enum\":[");
+    var n: usize = 0;
+    for m in #fields(T) {
+        if (n > 0) try w.write(",");
+        n += 1;
+        if (numbers) try w.print($"{m.value}") else try write_string(w, m.name);
+    }
+    return w.write("]");
+}
+
+@allow(.deinit)
+fn length_of(T: type) usize {
+    const x: T = undefined;
+    return x.len;
+}
+
+// 结构体；tag 不空的是带标签的联合的一个变体，标签也是一个字段
+@allow(.deinit) // usual 是字段的默认值，编译期的常量，没有要放的
+fn object(T: type, w: io.Writer, opts: Options, at: *const Layer, name: []const u8, tag: []const u8 = "") !void {
+    try w.write("\"type\":\"object\",\"properties\":{");
+    var n: usize = 0;
+    if (tag.len != 0) {
+        try write_string(w, tag);
+        try w.write(":{\"const\":");
+        try write_string(w, name);
+        try w.write("}");
+        n = 1;
+    }
+    for f in #fields(T) {
+        if (n > 0) try w.write(",");
+        n += 1;
+        try write_key(w, f.name, opts);
+        try w.write(":{");
+        const typed = try describe(f.type, w, opts, at, "/properties/", f.name);
+        const told = try remark(f.type, w, f.doc, typed);
+        if (comptime #has_default(T, f.name) and #type_kind(f.type) != .optional) {
+            try w.write(if (typed or told) ",\"default\":" else "\"default\":");
+            const usual: f.type = f.default;
+            try write_with(w, usual, opts);
+        }
+        try w.write("}");
+    }
+    try w.write("}");
+    var need: usize = 0;
+    if (tag.len != 0) {
+        try w.write(",\"required\":[");
+        try write_string(w, tag);
+        need = 1;
+    }
+    for f in #fields(T) {
+        if (comptime #has_default(T, f.name) or #type_kind(f.type) == .optional) continue;
+        try w.write(if (need == 0) ",\"required\":[" else ",");
+        try write_key(w, f.name, opts);
+        need += 1;
+    }
+    if (need != 0) try w.write("]");
+    if (!opts.ignore_unknown) try w.write(",\"additionalProperties\":false");
+}
+
+// 说明：文档注释；类型是枚举的，把有说明的成员接在后面："how to sort (asc: small first; desc: large first)"
+fn remark(T: type, w: io.Writer, doc: []const u8, comma: bool) !bool {
+    const E = if (#type_kind(T) == .optional) #elem(T) else T;
+    const told = comptime has_docs(E);
+    if (doc.len == 0 and !told) return false;
+    try w.write(if (comma) ",\"description\":\"" else "\"description\":\"");
+    try escape(w, doc.trim());
+    if (comptime told) {
+        var n: usize = 0;
+        for m in #fields(E) {
+            if (m.doc.len == 0) continue;
+            try w.write(if (n != 0) "; " else if (doc.len != 0) " (" else "(");
+            try w.write(m.name);
+            try w.write(": ");
+            try escape(w, m.doc.trim());
+            n += 1;
+        }
+        try w.write(")");
+    }
+    try w.write("\"");
+    return true;
+}
+
+fn has_docs(E: type) bool {
+    if (#type_kind(E) != .enum_) return false;
+    for m in #fields(E) { if (m.doc.len != 0) return true; }
+    return false;
+}
+
 // ---------------------------------------------------------------- 按形状读（query.md 第 6.1 节第 2 点，用户 2026-12-20 定）
 
 // 共享的失败记录：读器的方法读不出来（缺字段、类型不对）时返回零值、把第一个错误记在这里，read 最后一起报——lambda 里不用处处写 try
@@ -1643,6 +1885,53 @@ import std.core.testing;
 
 // 十进制（d64 … d512；#type_kind 没有单独的一类）
 import std.core.time;
+
+const Sort = enum {
+    /// small first
+    asc,
+    /// large first
+    desc
+};
+const Branch = struct { name: []const u8, kids: []const Branch = &.{} };
+const Figure = union(enum) { circle: struct { r: f32 }, dot };
+const Asked = struct {
+    /// which "table"
+    table: []const u8,
+    /// how to sort
+    order: Sort = .asc,
+    limit: u8 = 50,
+    tree: ?*const Branch,
+    shape: Figure,
+    pos: [3]f32,
+    env: collections.HashMap([]const u8, i64),
+};
+
+test "schema：结构体的 JSON Schema——文档注释、默认值、必须的、枚举的说明；递归的指回去；严格的不许多" {
+    const a = testing.allocator();
+    const text = try schema(Asked, a);
+    defer mem.free(a, text);
+    const has: Fn([]const u8) bool = |x| => text.contains(x);
+    try #expect(has("\"table\":{\"type\":\"string\",\"description\":\"which \\\"table\\\"\"}"));
+    try #expect(has("\"enum\":[\"asc\",\"desc\"],\"description\":\"how to sort (asc: small first; desc: large first)\",\"default\":\"asc\"}"));
+    try #expect(has("\"limit\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":255,\"default\":50}"));
+    try #expect(has("\"kids\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/properties/tree\"},\"default\":[]}"));
+    try #expect(has("\"oneOf\":[{\"type\":\"object\",\"properties\":{\"circle\":{") and has("{\"const\":\"dot\"}]"));
+    try #expect(has("\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3}"));
+    try #expect(has("\"additionalProperties\":{\"type\":\"integer\"}}"));
+    try #expect(text.ends_with(",\"required\":[\"table\",\"shape\",\"pos\",\"env\"]}"));
+    var back = mem.Arena.init(a);
+    defer back.deinit();
+    _ = try parse(Value, back.allocator(), text); // 写出来的是合法的 JSON
+    const strict = try schema(Branch, a, .{ .ignore_unknown = false });
+    defer mem.free(a, strict);
+    try #expect(strict.contains("\"items\":{\"$ref\":\"#\"}") and strict.ends_with("\"additionalProperties\":false}"));
+    var d = Diagnostic{};
+    try #expect_error(
+        error.unknown_field,
+        parse_diag(Branch, back.allocator(), "{\"nme\":1}", .{ .ignore_unknown = false }, &d)
+    );
+    try #expect(d.path() == "$.nme" and d.one_of.len == 2);
+}
 
 test const Tag = struct {
     pub const json_text = true;

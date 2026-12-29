@@ -1025,6 +1025,12 @@ pub const Parser = struct {
         d.is_threadlocal = is_threadlocal;
         d.attrs = at;
         if (self.accept(.colon)) d.ty = self.declared_type();
+        if (zig_align(self, start)) |x| {
+            var both = List(Attr).init(self.a);
+            both.append_slice(at);
+            both.push(x);
+            d.attrs = both.to_owned_slice();
+        }
         if (self.accept(.eq)) {
             if (top and self.cur_text() == "@import") return zig_import(self, start, name);
             if (self.cur_text() in .{ "@derive", "@layout", "@flags" }) { // const F = @flags enum(u8) { … }：挪到前面，照挪过的接着查
@@ -3614,6 +3620,7 @@ pub const Parser = struct {
                 var fat = List(Attr).init(self.a);
                 fat.append_slice(at);
                 if (self.cur() == .annotation) fat.append_slice(self.attrs()); // 字段的属性写在类型后面
+                if (zig_align(self, s)) |x| fat.push(x);
                 f.attrs = fat.to_owned_slice();
                 if (self.accept(.eq)) f.value = self.expr(0);
                 fields.push(f);

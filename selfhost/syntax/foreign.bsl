@@ -723,6 +723,22 @@ pub fn clause_end(p: *const Parser, from: usize) usize {
     return from;
 }
 
+// room: [64]u8 align(16) = …（Zig）：对齐是写在前面的属性。start 是这个字段、声明的第一个记号
+pub fn zig_align(p: *Parser, start: usize) ?ast.Attr {
+    if (!p.is_ident("align") or p.peek(1) != .l_paren) return null;
+    const word = p.cur_span();
+    _ = p.advance();
+    _ = p.advance();
+    const args = mem.alloc(p.a, *Node, 1);
+    args[0] = p.expr(0);
+    const end = p.cur_span();
+    _ = p.expect(.r_paren);
+    const all = p.span_of(start).to(end);
+    const text = fmt.alloc_print(p.a, $"@{p.cut(word.begin, end.end)} {p.cut(all.begin, word.begin).trim()}");
+    p.remark(word.to(end), fmt.alloc_print(p.a, $"the alignment goes in front: '{text}'"), p.written(all, text));
+    return .{ .name = "align", .span = word, .args };
+}
+
 // const std = @import("std");、const util = @import("util.zig");、const Point = @import("geo.zig").Point;（Zig）：
 // std 这一行去掉（用到的模块各自 import），别的换成 import
 pub fn zig_import(p: *Parser, start: usize, name: []const u8) ?*Node {
@@ -732,7 +748,7 @@ pub fn zig_import(p: *Parser, start: usize, name: []const u8) ?*Node {
         _ = p.advance();
     _ = p.accept(.semicolon);
     const whole = p.since(start);
-    const path = if (from < p.pos and p.kind_at(from) == .string_lit) p.text(from).trim_chars("\"") else "";
+    const path = if (from < p.pos and p.kind_at(from) == .string_lit) p.text(from).trim("\"") else "";
     const rest = p.cut(p.t[#min(from + 2, p.pos)].begin, whole.end).trim_end().strip_suffix(";") ?? ""; // .Point
     const file = path.strip_suffix(".zig") ?? "";
     var new = "";

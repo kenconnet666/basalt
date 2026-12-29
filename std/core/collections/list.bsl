@@ -13,6 +13,7 @@ items 是装着的那些（直接下标、for），cap 是分配了多少。分�
 *//
 
 import std.core.fmt;
+import std.core.io;
 import std.core.mem;
 
 // print 写到哪：接在字节列表的末尾
@@ -129,6 +130,16 @@ pub const List(T: type) = struct {
     pub fn append_slice(self: *Self, xs: []const T) void {
         self.ensure_capacity(self.items.len + xs.len);
         put_all(T, &self.items, xs);
+    }
+
+    /// 当 io.Writer 交给别的函数写（只有 List(u8) 有）：写进来的接在最后
+    pub fn writer(self: *Self) io.Writer {
+        return self as io.Writer;
+    }
+
+    /// io.Writer 要的；自己接一段用 append_slice、print
+    pub fn write(self: *Self, bytes: []const u8) !void {
+        try self.try_append_slice(bytes);
     }
 
     /// 接一段带值的文字：out.print($"{name} = {n}\n");（只有 List(u8) 有）

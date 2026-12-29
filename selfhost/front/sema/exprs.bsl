@@ -137,6 +137,17 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .int_lit => |text| return int_lit(b, n, text),
         .float_lit => |text| return float_lit(b, n, text, expected),
         .comptime_expr => |value| { // comptime e：检查时就算，结果是常量
+            // comptime f(x) ?? continue：离开的那边不是编译期跑的，同 (comptime f(x)) ?? continue
+            if (value.data is .binary bin) if (bin.op == .question2 and leaves(bin.rhs)) {
+                const inner = mem.create(b.al(), ast.Node);
+                inner.* = .{
+                    .span = .{ .begin = n.span.begin, .end = bin.lhs.span.end },
+                    .data = .{ .comptime_expr = bin.lhs }
+                };
+                var outer = bin;
+                outer.lhs = inner;
+                return coalesce_expr(b, n, outer);
+            };
             const outer = b.computing;
             b.computing = true;
             const e = check(b, value, expected);

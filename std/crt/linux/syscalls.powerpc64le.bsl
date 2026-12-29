@@ -65,6 +65,7 @@ pub const Sys = enum(usize) {
     socketpair = 333,
     sendto = 335,
     recvfrom = 337,
+    shutdown = 338,
     setsockopt = 339,
     getsockopt = 340,
     accept4 = 344,

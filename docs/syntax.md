@@ -356,7 +356,7 @@ uint32_t basalt_version(void) { return 1; }
   拿不准就不写。
 - 多个返回值用结构体：`fn bounds(xs: []const f32) struct { lo: f32, hi: f32 }` → 返回一个生成的结构体 `geo_bounds_Result`，配第 3 节的解构用。外面包着 `?`、`!` 也能就地写：`fn find(…) ?struct { at: usize, exact: bool }`（2026-12-22）。
 - 只有字段的结构体在哪都能就地写，不用先起名字（2026-12-26，自己定的）：`List(struct { a: i32, b: i32 })`、`Fn(f32) struct { q: u32, far: f32 }`、字段、联合的变体和参数的类型。字段名和类型一样就是同一个类型
-  （没写类型的 `.{ .a = 1 as i32, … }` 也是它）。带缺省值、方法、属性的，枚举、联合写在字段上（外面可以包着 `?`）：`state: enum { idle, busy } = .idle`、`pos: struct { x: f32 = 0 } = .{}`，是那个字段（变体）自己的类型（叫 `Save.pos`）；变体以前一律是自己的类型，2026-12-28 改成和字段一样——`.insert => |x| .{ .remove = x }` 这种两个变体装一样东西的才写得成；写在别处的要先起名字（每写一处都是新的类型，对不上）。函数返回类型里就地写的照旧是那个函数自己的类型，可以带方法。
+  （没写类型的 `.{ .a = 1 as i32, … }` 也是它）。带缺省值、方法、属性的，枚举、联合是写的那一处自己的类型：写在字段上（外面可以包着 `?`）——`state: enum { idle, busy } = .idle`、`pos: struct { x: f32 = 0 } = .{}`——叫 `Save.pos`；参数上（2026-12-28 自己定的）——`fn find(q: struct { text: []const u8, limit: u32 = 20 }, mode: enum { exact, fuzzy } = .exact)`——叫 `find.q`，调用处照样写 `.{ .text = "a" }`、`.fuzzy`；别的地方（`c.state(struct { on: bool = false })`、`List(struct { x: T, n: u32 = 1 })`）也行。变体以前一律是自己的类型，2026-12-28 改成和字段一样——`.insert => |x| .{ .remove = x }` 这种两个变体装一样东西的才写得成；两处写得一样也是两个类型，要在两处用同一个的先起名字（用例 `run/type_in_place`）。函数返回类型里就地写的照旧是那个函数自己的类型，可以带方法。
 - 具名函数和方法写成 `fn square(x: u32) u32 { return x * x; }`。`void` 函数直接执行语句。旧的 `fn … => …;` 报 P001，`basalt fix` 可以展开函数体。lambda 和 `switch` 分支保留 `=>`。
 
 参数默认值：**在调用处补上**，函数本身还是全部参数：
@@ -1115,7 +1115,7 @@ static void geo_demo(void) {
   和指向数组的指针当成整个数组的切片（`xs.sort()` 原地排 `[5]i32`）；写着的 `.{ a, b }` 里是同一种类型的也照数组找（`.{ xs, ys }.concat(a)`，2026-12-28）。同名时 `str` 的优先（`s.contains("ab")` 找一段，找一个字节写
   `s.index_of_byte('a')`：字符字面量是没定类型的整数，不靠它分）。它们由 `std.core` 的 index.bsl 转出：程序 import 了任何一个 `std.core` 的模块就在（一个都没有时报 S012 并提示 import `std.core.str`，同插值字符串要 `std.core.fmt`；
   自己定的：不为它们每个程序都多读一串模块——读 `text/str.bsl` 连带各层的 index.bsl，会把 Unicode 的表、容器都读进来）。
-  `str`：`trim` / `trim_start` / `trim_end` / `trim_chars`、`starts_with` / `ends_with` / `strip_prefix` / `strip_suffix`、`index_of` /
+  `str`：`trim` / `trim_start` / `trim_end`（不写去掉什么是空白，`s.trim_end("/")` 去掉末尾的 `/`）、`starts_with` / `ends_with` / `strip_prefix` / `strip_suffix`、`index_of` /
   `index_of_byte` / `last_index_of` / `contains` / `count`、`split`（迭代器）/ `lines` / `split_once`、要分配的 `to_lower_ascii` / `to_upper_ascii` /
   `replace` / `repeat`（收分配器），正则 `s.matches(&re)` / `s.has_match(&re)` / `s.find(&re)`（`std.core.regex` 编好的）；`slice`：`contains` / `index_of` / `last_index_of` / `count` / `eql`、`reverse` / `fill` /
   `swap`、`min` / `max` / `sum`、`sort`（原地、不稳定、不分配：快排 + 太深时换堆排序，最坏 n log n）/ `sort_by(less)`（`less` 能用外面的变量） / `sort_stable(a, less)`（归并，要缓冲）、

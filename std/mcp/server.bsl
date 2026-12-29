@@ -29,16 +29,17 @@ pub const Call = struct {
     req: *jsonrpc.Request,
     name: []const u8,
     arguments: ?json.Raw,
+    answered: bool = false, // 回过了
 
     // 实参按 T 读（键照工具的 JSON Schema 原样；没给实参当 {}）；不对时回工具错误（说是哪个字段）、给 null
-    pub fn args(self: *Call, T: type) ?T {
+    pub fn args(self: *Call, T: type, opts: json.Options = .{}) ?T {
         var d = json.Diagnostic{};
         const text = if (self.arguments) |r| r.text else "{}";
-        if (json.parse_diag(T, self.arena(), text, .{}, &d)) |v| {
+        if (json.parse_diag(T, self.arena(), text, opts, &d)) |v| {
             return v;
         } else |e| {
             const why = fmt.alloc_print(
-                self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} at {d.path()}"
+                self.arena(), $"invalid arguments for '{self.name}': {#error_name(e)} {d}"
             );
             self.fail(why);
             return null;
@@ -46,11 +47,13 @@ pub const Call = struct {
     }
 
     // 这次调用的 arena（回复写完一起放）
+    @arena
     pub fn arena(self: *const Call) mem.Allocator {
         return self.req.arena.allocator();
     }
 
     pub fn reply(self: *Call, r: protocol.CallToolResult) void {
+        self.answered = true;
         self.req.reply(r) catch {};
     }
 
@@ -384,7 +387,8 @@ test "旧版：initialize 握手（回客户端要的版本），之后不带 _m
     try #expect(got[7].!.result.!.get("messages").!.array[0].get("role").!.string == "user");
     try #expect(got[8].!.result.! == .object);
     try #expect(got[9].!.result.!.get("isError").!.boolean
-        and protocol.result_text(got[9].!.result.!) == "invalid arguments for 'echo': wrong_type at $.text");
+        and protocol.result_text(got[9].!.result.!)
+        == "invalid arguments for 'echo': wrong_type at $.text (line 1, column 9): expected a string, found a number");
 }
 
 test "新版：server/discover；请求在 _meta 里带版本，不认的回 -32022 带上认的；没握手也没带版本的回 -32602" {

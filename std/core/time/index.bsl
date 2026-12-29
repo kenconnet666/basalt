@@ -153,6 +153,7 @@ pub const Instant = struct {
 // UTC 或者带偏移的日历时间；插值里写成 RFC 3339（2000-02-29T12:30:00Z、2000-02-29T20:30:00+08:00）
 pub const DateTime = struct {
     pub const json_text = true; // JSON 里是字符串："2026-12-26T09:30:00+08:00"
+    pub const json_schema = "{\"type\":\"string\",\"format\":\"date-time\"}";
 
     year: i32,
     month: u8,
@@ -507,6 +508,7 @@ fn push_two(out: *List(u8), n: u32) void {
 @derive(.eq, .order, .hash)
 pub const Date = struct {
     pub const json_text = true; // JSON 里是字符串："2026-12-31"
+    pub const json_schema = "{\"type\":\"string\",\"format\":\"date\"}";
     /// 排在所有写得出来的日子前面、后面的两天（四位的年份）：没有日期的排最前、最后，写 x.date ?? time.Date.min
     pub const min = Date{ .year = 1, .month = 1, .day = 1 };
     pub const max = Date{ .year = 9999, .month = 12, .day = 31 };

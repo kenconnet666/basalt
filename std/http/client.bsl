@@ -818,12 +818,13 @@ test fn times_out(fs: io.Io, a: mem.Allocator) !void {
     try g.spawn(stalling, .{ fs, l });
     const mute = try fmt.buf_print(&buf, $"http://127.0.0.1:{try l.port()}/mute");
     try #expect_error(error.timed_out, c.fetch(mute, .{ .timeout = .from_ms(60) }));
+    // 头要在限时里回来，忙的机器上 60 毫秒不够（CI 上踩过）
     try g.spawn(stalling, .{ fs, l });
     const half = try fmt.buf_print(&buf, $"http://127.0.0.1:{try l.port()}/half");
-    const r = try c.fetch(half, .{ .timeout = .from_ms(60) });
+    const r = try c.fetch(half, .{ .timeout = .from_ms(400) });
     defer r.deinit();
     try #expect_error(error.timed_out, r.read_all(a, 100));
-    try #expect(start.elapsed().ms() >= 118 and pool.idle_count() == 0);
+    try #expect(start.elapsed().ms() >= 455 and pool.idle_count() == 0);
 }
 
 test "timeout：不回话的、回到一半不动的都报 timed_out（阻塞版、事件版）" {

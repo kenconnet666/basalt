@@ -378,7 +378,7 @@ pub fn c_directive(p: *const Parser, word: []const u8, end: usize) ?[]const u8 {
     if (word == "#pragma") return if (rest == "once") "" else null;
     if (word == "#include" or word == "#import") {
         if (rest.starts_with("<")) return ""; // 用到的标准库各自 import
-        const file = rest.trim_chars("\"").strip_suffix(".h") ?? return null;
+        const file = rest.trim("\"").strip_suffix(".h") ?? return null;
         return if (rest.starts_with("\"")
             and !file.contains(".")) fmt.alloc_print(p.a, $"import .{file.replace(p.a, "/", ".")};")
             else null;
@@ -841,7 +841,7 @@ pub fn go_error_var(p: *Parser) bool {
 // 错误的话写成错误的名字：no such user → no_such_user；太长、带占位的是空
 fn error_name(p: *const Parser, said: []const u8) []const u8 {
     // bad area %f、read %s: %w：占位的和它后面的不要
-    const words = said[0 .. said.index_of("%") ?? said.len].trim_chars(" :,=");
+    const words = said[0 .. said.index_of("%") ?? said.len].trim(" :,=");
     if (words.len == 0 or words.len > 40) return "";
     const out = mem.dupe(p.a, u8, words);
     for *ch in out {

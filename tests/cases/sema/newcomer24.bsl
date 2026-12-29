@@ -70,7 +70,7 @@ fn listed(a: memory.Allocator) void {
     xs.items.sort_by(|e| => e.count); // #error(S010): '|x, y| => x.count < y.count'
     var some = xs.items;
     some += Entry{ .word = "y" }; // #error(S002): a list that grows is 'List(T)'
-    _ = "  x.".trim_matches("."); // #error(S012): 'trim_chars'
+    _ = "  x.".trim_matches("."); // #error(S012): 'trim'
 }
 
 fn block() void {

@@ -37,7 +37,7 @@ const calls = [_]Call{
     .{ .names = &.{"strings.TrimPrefix"}, .ours = "$0.strip_prefix($1) ?? $0" },
     .{ .names = &.{"strings.TrimSuffix"}, .ours = "$0.strip_suffix($1) ?? $0" },
     .{ .names = &.{"strings.TrimSpace"}, .ours = "$0.trim()" },
-    .{ .names = &.{"strings.Trim"}, .ours = "$0.trim_chars($1)" },
+    .{ .names = &.{"strings.Trim"}, .ours = "$0.trim($1)" },
     .{ .names = &.{"strings.Index"}, .ours = "$0.index_of($1)" },
     .{ .names = &.{"strings.LastIndex"}, .ours = "$0.last_index_of($1)" },
     .{ .names = &.{"strings.Count"}, .ours = "$0.count($1)" },

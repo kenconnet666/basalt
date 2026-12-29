@@ -441,6 +441,24 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
         return error_expr(b, n.span);
     }
     const ot = a.ty;
+    // 编译期就知道左边有没有、右边离开的（const t = comptime #attr(…) ?? continue;）：有就是那个常量；没有就只剩右边，
+    // 后面的语句在这个实例上不查（push_stmts）
+    if (leaves(bin.rhs) and is_constant(a)) {
+        const at = b.at(n.span);
+        const known = ct_eval(b, mk(b, tt.bool_t, n.span, .{ .opt_has = a }), at, true);
+        if (known) |k| if (k.data is .bool_ has) {
+            const inner = ot.data.optional;
+            if (!has) {
+                const pre = new_block(b, n.span);
+                pre.stmts.push(b.al(), st(b, n.span, .{ .expr = check(b, bin.rhs, inner) }));
+                return stmt_expr(b, inner, n.span, pre, mk(b, inner, n.span, .undef));
+            }
+            if (ct_eval(b, mk(b, inner, n.span, .{ .opt_value = .{ .opt = a, .checked = false } }), at, true)) |v| {
+                skip_node(b, bin.rhs);
+                return v;
+            }
+        };
+    }
     if (pointed) |p| if (leaves(bin.rhs) and is_place(a) and ot.data.optional.data != .function) {
         p.* = true;
         const pre = new_block(b, n.span);
@@ -519,7 +537,7 @@ fn gives_null(n: *const ast.Node) bool {
 }
 
 // 右边一定离开的写法：return、break、continue、unreachable（块里最后一句也算）
-fn leaves(n: *const ast.Node) bool {
+pub fn leaves(n: *const ast.Node) bool {
     return switch (n.data) {
         .return_expr, .break_expr, .continue_expr, .unreachable_lit => true,
         .block => |blk| blk.stmts.len != 0 and leaves(blk.stmts[^1]),
