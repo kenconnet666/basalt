@@ -374,6 +374,11 @@ pub const Dwarf = struct {
 
     // ranges（版本 5 的 rnglists 或版本 ≤4 的 ranges）里有没有 addr；base 是单元的 low_pc
     fn in_ranges(self: *const Dwarf, u: *const Unit, form: u64, val: u64, base0: u64, addr: u64) bool {
+        return self.each_range(u, form, val, base0, |b, e| => addr >= b and addr < e);
+    }
+
+    // DW_AT_ranges 的一段段 [从, 到)：f 给 true 就停，返回停了没有
+    fn each_range(self: *const Dwarf, u: *const Unit, form: u64, val: u64, base0: u64, f: Fn(u64, u64) bool) bool {
         const s = self.s;
         var base = base0;
         const asz = u.addr_size as usize;
@@ -388,7 +393,7 @@ pub const Dwarf = struct {
                     base = e;
                     continue;
                 }
-                if (addr >= base + b and addr < base + e) return true;
+                if (f(base + b, base + e)) return true;
             }
             return false;
         }
@@ -409,28 +414,28 @@ pub const Dwarf = struct {
                 2 => { // startx_endx
                     const b = addrx(u, s, c.uleb());
                     const e = addrx(u, s, c.uleb());
-                    if (addr >= b and addr < e) return true;
+                    if (f(b, e)) return true;
                 },
                 3 => { // startx_length
                     const b = addrx(u, s, c.uleb());
                     const l = c.uleb();
-                    if (addr >= b and addr < b + l) return true;
+                    if (f(b, b + l)) return true;
                 },
                 4 => { // offset_pair
                     const b = c.uleb();
                     const e = c.uleb();
-                    if (addr >= base + b and addr < base + e) return true;
+                    if (f(base + b, base + e)) return true;
                 },
                 5 => base = c.uint(asz), // base_address
                 6 => { // start_end
                     const b = c.uint(asz);
                     const e = c.uint(asz);
-                    if (addr >= b and addr < e) return true;
+                    if (f(b, e)) return true;
                 },
                 7 => { // start_length
                     const b = c.uint(asz);
                     const l = c.uleb();
-                    if (addr >= b and addr < b + l) return true;
+                    if (f(b, b + l)) return true;
                 },
                 else => return false,
             }
@@ -1227,19 +1232,34 @@ pub const Dwarf = struct {
 
     // 反向：函数名 → 入口地址（映像里的，没加载偏移）。怎么算对得上见 frame.name_match；有一字不差的只要它，
     // 不然对得上的都要（泛型函数的各个实例、几个模块里同名的函数）
-    pub fn functions_named(self: *const Dwarf, a: mem.Allocator, name: []const u8, all: *RawList(u64)) !void {
+    // 给了 inlined 时它被内联进去的各处放在那里（每处最前面的一条指令）：优化过的代码里常常没有单独的一份，有的话也不一定从那里走
+    pub fn functions_named(
+        self: *const Dwarf, a: mem.Allocator, name: []const u8, all: *RawList(u64), inlined: ?*RawList(u64) = null
+    ) !void {
         var best = frame.NameMatch.none;
         for *u in self.units {
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
             while (cur.at < u.end and !cur.bad) {
                 const d = self.read_die(u, &cur);
                 if (cur.bad) return error.bad_dwarf;
-                if (d.tag != tag_subprogram or !d.has_low) continue;
+                const whole = d.tag == tag_subprogram and d.has_low;
+                if (!whole and (inlined == null or d.tag != tag_inlined_subroutine)) continue;
                 const how = frame.name_match(self.name_of(u, d, 0), name);
+                if (how == .none) continue;
+                var low: ?u64 = if (d.has_low and !d.has_ranges) d.low_pc else null;
+                if (d.has_ranges)
+                    _ = self.each_range(u, d.ranges_form, d.ranges_val, u.low_pc, |b, e| => {
+                        if (b < e) low = #min(low ?? b, b);
+                        return false;
+                    });
+                const at = if (whole) d.low_pc else low ?? continue;
                 const k = how.keep(&best);
                 if (k == .no) continue;
-                if (k == .instead) all.clear();
-                all.push(a, d.low_pc);
+                if (k == .instead) {
+                    all.clear();
+                    if (inlined) |x| x.clear();
+                }
+                if (whole) all.push(a, at) else inlined.!.push(a, at);
             }
         }
     }

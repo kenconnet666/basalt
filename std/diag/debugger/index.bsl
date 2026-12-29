@@ -261,14 +261,17 @@ pub const Debugger = struct {
     }
 
     // 对得上这个名字的函数的入口（sym/frame.bsl 的 name_match）：一字不差的只要它，
-    // 不然泛型函数的各个实例、几个模块里同名的函数都算。先找主程序，没有再找各个库
-    pub fn find_functions(self: *Debugger, a: mem.Allocator, name: []const u8, all: *RawList(u64)) !void {
-        try os_find_functions(&self.primary, name, a, all);
-        if (all.items.len != 0) return;
+    // 不然泛型函数的各个实例、几个模块里同名的函数都算。先找主程序，没有再找各个库。
+    // inlined 收它被内联进去的各处（下断点用；调用它、看它从哪到哪的只要入口）
+    pub fn find_functions(
+        self: *Debugger, a: mem.Allocator, name: []const u8, all: *RawList(u64), inlined: ?*RawList(u64) = null
+    ) !void {
+        try os_find_functions(&self.primary, name, a, all, inlined);
+        if (all.items.len != 0 or (inlined != null and inlined.items.len != 0)) return;
         os_refresh(self);
         for lib in self.libraries.items {
-            os_find_functions(lib, name, a, all) catch {};
-            if (all.items.len != 0) return;
+            os_find_functions(lib, name, a, all, inlined) catch {};
+            if (all.items.len != 0 or (inlined != null and inlined.items.len != 0)) return;
         }
         return error.not_found;
     }
@@ -453,13 +456,17 @@ pub const Debugger = struct {
     fn break_functions(self: *Debugger, name: []const u8, body: bool) !u32 {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
+        const a = arena.allocator();
         var all: RawList(u64) = .{};
-        defer all.deinit(arena.allocator());
-        try self.find_functions(arena.allocator(), name, &all);
+        var inlined: RawList(u64) = .{};
+        defer inlined.deinit(a);
+        try self.find_functions(a, name, &all, &inlined);
+        const own = all.items.len;
+        all.append_slice(a, inlined.items);
         var id: ?u32 = null;
         errdefer if (id) |made| self.clear_break(made);
-        for entry in all.items {
-            const addr = if (body) (try os_body_addr(self.symbols(entry), entry)) ?? entry else entry;
+        for entry, i in all.items, [0..) { // 内联进去的没有开场白可跳
+            const addr = if (body and i < own) (try os_body_addr(self.symbols(entry), entry)) ?? entry else entry;
             if (id) |main| {
                 try self.attach(main, addr, true);
             } else {

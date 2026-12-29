@@ -364,6 +364,8 @@ DWARF 记第 0 行，CodeView 没有第 0 行，记成那个语句的 `}`（`sel
 
 `b 函数名` 认全名、末尾的几段（`b main`、`b Form.render`），泛型函数不用写实参：一个断点落在它的每个实例上（`breakpoint 1 at 0x… (2 places)`），
 几个模块里同名的函数也都落；有一字不差的名字时只落那一个，自己的代码和标准库里都有这个名字时只落自己的（`b check` 不停在 `std.crt.linux.sys.check` 里）。
+被内联掉的函数一样能断（2026-12-29）：贴在几处就落几处，停在它里面，`bt` 里标着 `[inlined]`——标准库在 debug 档也是优化过编的，release 档更多。
+`b main` 是自己写的那个，不是编译器造的 C 入口。gdb、lldb、WinDbg 的习惯叫法也认（`run`、`info locals`、`tbreak`、`x/16 p`……），`b 10` 是停着的这个文件的第 10 行。
 
 命令行 `p`、断点条件和编辑器监视（`std/diag/debugger/expr.bsl`）支持字段路径、整数和小数、括号、`+ - * / %`、比较、`!` `and` `or`、`as`（`f32` / `f64`、各种宽度的整数、`bool`）、
 `??` 和 `catch`（左边是空的 / 是个错误时用右边），例如 `p (name.len + 2) * 3`、`p w * 0.5 + 1`、`p (ratio * 100) as i32`、`p maybe ?? 0`、

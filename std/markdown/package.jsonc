@@ -1,0 +1,7 @@
+// std.markdown（docs/std.md 第 6 节）：Markdown → 语法树 → HTML；CommonMark 0.31 加 GitHub 的那几样
+{
+  "name": "std.markdown",
+  "deps": {
+    "std.io": { "path": "../io" },
+  },
+}

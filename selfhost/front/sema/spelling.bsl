@@ -1996,8 +1996,13 @@ const written_otherwise = [_]Otherwise{
         .how = "numbers are compared with '<' and '=='; a sort by two things is written 'if (x.a != y.a) x.a < y.a else x.b < y.b'"
     },
     .{
-        .on = .seq, .names = &.{ "copy_from", "copy_from_slice", "clone_from_slice", "copy_within", "copy_to", "blit" },
+        .on = .seq,
+        .names = &.{ "copy_from", "copy_from_slice", "clone_from_slice", "copy_within", "copy_to", "blit" },
         .how = "a copy into memory that's there is 'mem.copy(dst, src)' (import std.core.mem); one that's as long as its type says is 'dst[0..8].* = src[0..8].*'"
+    },
+    .{
+        .on = .seq, .names = &.{"copy"},
+        .how = "a new one with the same items is 'xs.dupe(a)'; into memory that's there it's 'mem.copy(dst, src)' (import std.core.mem)"
     },
     .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
     .{

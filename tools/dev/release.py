@@ -6,14 +6,14 @@
     python -X utf8 tools/dev/release.py --groups                            看这次的改动会挑中哪几组
 
 - 便宜的几步（种子、排版、文档、文档里的例子、检查）先同时跑，有一步不过就停；
-- 再按改动的文件挑组，同时跑；没过的当场重跑一次（机器满载时偶尔超时），两次都不过就把别的也停掉，不白等；
+- 再按改动的文件挑组，同时跑；没过的那几条当场重跑一次（机器满载时偶尔超时），两次都不过就把别的也停掉，不白等；
 - 全量不在本机跑：推上去以后 GitHub 的 CI 跑（用户 2026-12-25 定：“并行并且全量交给github”）。只在本机的几个仓库 CI 够不到，
   装好以后用语言服务把它们打开一遍；
 - 结尾打出 master 上最近一次 CI 的结果：红了的下一版先修。
 
 跑着的时候别改 selfhost / std / tests / docs：提交的是整个工作树（git add -A）。
 """
-import argparse, json, os, shutil, subprocess, sys, threading, time
+import argparse, json, os, re, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -84,7 +84,24 @@ def seed():
 
 
 def basalt(*args):
-    return lambda: run([FAST, *args])
+    work = lambda: run([FAST, *args])
+    work.args = args
+    return work
+
+
+def failed_only(work, out):
+    """没过的只重跑那几条：用例按名字、单元测试按所在的文件。认不出来的（崩了、编不过）、多了的整组再来"""
+    args = getattr(work, "args", ("",))
+    lines = [x for x in out.splitlines() if x.startswith("FAIL")]
+    if args[0] == "test-cases":
+        found = [re.fullmatch(r"FAIL (\S+\.bsl)", x) for x in lines]
+    elif args[0] == "test":
+        found = [re.fullmatch(r"FAIL .*\((.+\.bsl):\d+\)", x) for x in lines]
+    else:
+        found = []
+    if not 0 < len(found) <= 8 or None in found:
+        return work
+    return basalt(args[0], *dict.fromkeys(m[1] for m in found), *(x for x in args if x.startswith("--")))
 
 
 def python(*args):
@@ -204,7 +221,7 @@ CHEAP = {
 }
 
 # 组：名字 → （哪些文件改了要跑（开头，空的是总要跑）, 怎么跑）。大的排在前面：几组一起跑时先开始
-STD_REST = ["std/" + x for x in ("jsonrpc", "lsp", "mcp", "thread", "compress", "crypto", "tls", "heap", "sys", "hooks")]
+STD_REST = ["std/" + x for x in ("jsonrpc", "lsp", "markdown", "mcp", "thread", "compress", "crypto", "tls", "heap", "sys", "hooks")]
 FRONT, BACK, STD = ["selfhost/front", "selfhost/syntax"], ["selfhost/llvm", "selfhost/abi", "std/diag/runtime"], ["std/"]
 GROUPS = {
     "codegen": (FRONT + BACK + STD, python("tests/codegen/check.py", FAST.as_posix())),
@@ -266,14 +283,14 @@ def together(works):
 
 
 def twice(name):
-    """跑一组；没过就当场再跑一次，还不过就把别的都停掉"""
+    """跑一组；没过就当场再跑一次没过的那几条，还不过就把别的都停掉"""
     work = GROUPS[name][1]
     code, out = work()
     if code == 0 or stopped.is_set():
         return code, out
     (OUT / f"{name}.first.txt").write_text(out, encoding="utf-8")
     say(f"again {name}")
-    code, out = work()
+    code, out = failed_only(work, out)()
     if code == 0:
         say(f"FLAKY {name} (the first output is in basalt-out/release/{name}.first.txt)")
     elif not stopped.is_set():

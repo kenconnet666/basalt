@@ -69,6 +69,21 @@ pub const ListWriter = struct {
     }
 };
 
+/// 写进来的都不要，只数有多少：量一样东西写出来多大、跑一遍不看结果用
+///     var sink = io.Sink{}; try doc.to_html(sink.writer(), .{}); … sink.written
+@also_called("discard", "Discard", "DevNull", "NullWriter", "CountingWriter")
+pub const Sink = struct {
+    written: u64 = 0,
+
+    pub fn write(self: *Sink, bytes: []const u8) !void {
+        self.written += bytes.len;
+    }
+
+    pub fn writer(self: *Sink) Writer {
+        return self as Writer;
+    }
+};
+
 // 按字节拼二进制（目标文件、调试信息、链接器的输出）：整数小端（int 另给端序），LEB128，补零到对齐，按下标回填。
 // 写进 list（同 RawList.push：要不到内存时 panic）；不拥有内存（同 ListWriter）：用 arena 的不用管，要释放的调用方对 list 做
 // （'defer w.list.deinit(w.a)'、'w.list.to_owned_slice(w.a)'）。位置是 u32（目标文件里的偏移都是 32 位的）

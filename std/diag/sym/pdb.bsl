@@ -892,8 +892,11 @@ pub const Pdb = struct {
     }
 
     // 反向：函数名 → 地址（调试器下断点用）。怎么算对得上见 frame.name_match；有一字不差的只要它，
-    // 不然对得上的都要（泛型函数的各个实例、几个模块里同名的函数）
-    pub fn functions_named(self: *const Pdb, a: mem.Allocator, name: []const u8, all: *RawList(Spot)) !void {
+    // 不然对得上的都要（泛型函数的各个实例、几个模块里同名的函数）。给了 inlined 时它被内联进去的各处放在那里（每处最前面的
+    // 一条指令）：优化过的代码里常常没有单独的一份，有的话也不一定从那里走
+    pub fn functions_named(
+        self: *Pdb, a: mem.Allocator, name: []const u8, all: *RawList(Spot), inlined: ?*RawList(Spot) = null
+    ) !void {
         var best = frame.NameMatch.none;
         for m in self.modules {
             var it = try self.procs_of(m);
@@ -903,6 +906,30 @@ pub const Pdb = struct {
                 if (k == .no) continue;
                 if (k == .instead) all.clear();
                 all.push(a, .{ .isect = f.seg, .off = f.off });
+            }
+        }
+        const more = inlined ?? return;
+        for m in self.modules {
+            if (m.stream == 0xffff or m.c13_bytes == 0) continue;
+            const ms = try self.cached_stream(m.stream);
+            const tables = try Tables.read(ms, m);
+            if (tables.inlinees.len == 0 or m.sym_bytes as usize > ms.len) continue;
+            var it = Sites{ .syms = ms[0 .. m.sym_bytes as usize] };
+            while (try it.next()) |s| {
+                const how = frame.name_match(self.inline_name(s.inlinee) catch continue, name);
+                if (how == .none) continue;
+                const initial = (try tables.initial(s.inlinee)) ?? continue;
+                var low: ?u32 = null;
+                var ranges = codeview.Ranges.init(s.notes, initial);
+                while (ranges.next()) |row| { if (row.low < s.size) low = #min(low ?? row.low, row.low); }
+                const off = s.code +% (low ?? continue);
+                const k = how.keep(&best);
+                if (k == .no) continue;
+                if (k == .instead) {
+                    all.clear();
+                    more.clear();
+                }
+                more.push(a, .{ .isect = s.seg, .off });
             }
         }
     }
@@ -1061,39 +1088,59 @@ pub const Pdb = struct {
             file = (file + 6 + tables.sums[file + 4] + 3) & ~(3 as usize);
         }
         if (file + 6 > tables.sums.len) return;
-        var at: usize = 4;
-        var proc_end: usize = 0;
-        var code: u32 = 0;
-        var size: u32 = 0;
-        var seg: u16 = 0;
-        while (at + 4 <= syms.len) {
-            const len = (try read_int(u16, syms, at)) as usize;
-            const kind = try read_int(u16, syms, at + 2);
-            if (len < 2 or len + 2 > syms.len - at) break;
-            const d = syms[at + 4 .. at + 2 + len];
-            at += 2 + len;
-            if (is_proc(kind)) {
-                if (d.len < 35) return error.bad_pdb;
-                proc_end = (try read_int(u32, d, 4)) as usize;
-                code = try read_int(u32, d, 28);
-                size = try read_int(u32, d, 12);
-                seg = try read_int(u16, d, 32);
-            } else if ((kind == 0x114d or kind == 0x115d) and at <= proc_end) {
-                const header: usize = if (kind == 0x114d) 12 else 16;
-                if (d.len < header) continue;
-                const initial = (try tables.initial(try read_int(u32, d, 8))) ?? continue;
-                var ranges = codeview.Ranges.init(d[header..], initial);
-                var site_line: u32 = 0xffffffff;
-                while (ranges.next()) |row| {
-                    if (row.low >= size or row.pos.line < line or row.pos.line > best.line or row.pos.line >= site_line)
-                        continue;
-                    if (!self.file_matches(tables.sums, row.pos.file, suffix)) continue;
-                    best.offer(seg, #checked_add(code, row.low) ?? continue, row.pos.line);
-                    site_line = row.pos.line;
-                }
+        var it = Sites{ .syms };
+        while (try it.next()) |s| {
+            const initial = (try tables.initial(s.inlinee)) ?? continue;
+            var ranges = codeview.Ranges.init(s.notes, initial);
+            var site_line: u32 = 0xffffffff;
+            while (ranges.next()) |row| {
+                if (row.low >= s.size or row.pos.line < line or row.pos.line > best.line or row.pos.line >= site_line)
+                    continue;
+                if (!self.file_matches(tables.sums, row.pos.file, suffix)) continue;
+                best.offer(s.seg, #checked_add(s.code, row.low) ?? continue, row.pos.line);
+                site_line = row.pos.line;
             }
         }
     }
+
+    // 一个模块的符号里的内联点，一个个来：谁被内联、行号怎么走（notes）、在哪个函数里
+    const Site = struct { inlinee: u32, notes: []const u8, seg: u16, code: u32, size: u32 };
+    const Sites = struct {
+        syms: []const u8,
+        at: usize = 4,
+        proc_end: usize = 0,
+        seg: u16 = 0,
+        code: u32 = 0,
+        size: u32 = 0,
+
+        fn next(self: *Sites) !?Site {
+            while (self.at + 4 <= self.syms.len) {
+                const len = (try read_int(u16, self.syms, self.at)) as usize;
+                const kind = try read_int(u16, self.syms, self.at + 2);
+                if (len < 2 or len + 2 > self.syms.len - self.at) return null;
+                const d = self.syms[self.at + 4 .. self.at + 2 + len];
+                self.at += 2 + len;
+                if (is_proc(kind)) {
+                    if (d.len < 35) return error.bad_pdb;
+                    self.proc_end = (try read_int(u32, d, 4)) as usize;
+                    self.code = try read_int(u32, d, 28);
+                    self.size = try read_int(u32, d, 12);
+                    self.seg = try read_int(u16, d, 32);
+                } else if (kind in .{ 0x114d, 0x115d } and self.at <= self.proc_end) { // S_INLINESITE / S_INLINESITE2
+                    const header: usize = if (kind == 0x114d) 12 else 16;
+                    if (d.len < header) continue;
+                    return Site{
+                        .inlinee = try read_int(u32, d, 8),
+                        .notes = d[header..],
+                        .seg = self.seg,
+                        .code = self.code,
+                        .size = self.size
+                    };
+                }
+            }
+            return null;
+        }
+    };
 
     pub fn find_line(self: *const Pdb, file_suffix: []const u8, line: u32) !?Spot {
         return self.line_spots(file_suffix, line, self.a, null);

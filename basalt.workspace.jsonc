@@ -12,6 +12,7 @@
     "std/hooks",
     "std/jsonrpc",
     "std/lsp",
+    "std/markdown",
     "std/mcp",
     "std/compress",
     "std/http",

@@ -120,7 +120,7 @@ pub fn name_match(symbol: []const u8, wanted: []const u8) NameMatch {
 }
 
 fn plain_match(symbol: []const u8, wanted: []const u8) NameMatch {
-    if (symbol == wanted) return .exact;
+    if (symbol == wanted) return if (symbol == "main") .library else .exact; // 光一个 main 是编译器造的 C 入口：有自己写的 app.main 就停在那里
     if (wanted.len == 0 or symbol.len == 0 or symbol[0] == '[') return .none; // [thunk] …：编译器造的转接函数没有源码
     if (is_tail(symbol, wanted)) return .tail;
     var buf: [512]u8 = undefined; // 去掉实参以后再比；更长的名字（实参截短过的）不认
@@ -152,6 +152,7 @@ test "补全函数名：最后一段的开头；泛型实例、标准库的不�
 
 test "函数名：全名、末尾几段、泛型实例不写实参" {
     try #expect(name_match("app.main", "app.main") == .exact and name_match("app.main", "main") == .tail);
+    try #expect(name_match("main", "main") == .library);
     try #expect(name_match("app.domain", "main") == .none and name_match("[thunk] app.main", "main") == .none);
     try #expect(name_match("form.why(i32)", "why") == .tail and name_match("form.why(i32)", "form.why") == .tail);
     try #expect(name_match("std.list.List(app.Item(u8)).push", "List.push") == .library);

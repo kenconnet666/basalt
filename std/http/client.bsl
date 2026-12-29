@@ -805,38 +805,46 @@ test fn stalling(fs: io.Io, l: io.TcpListener) void {
     while ((s.read(fs, &buf) catch 0) != 0) {}
 }
 
-test fn times_out(fs: io.Io, a: mem.Allocator) !void {
+test fn mute(fs: io.Io, a: mem.Allocator) !void {
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     defer l.close(fs);
     var g = io.Group.init(fs, a);
     defer g.wait();
     // 忙的机器上连接都没连上就到时了，那一个还等在 accept 上：去连一下放它走（不然 g.wait 等到天亮，CI 上踩过）
-    defer {
-        for _ in [0..2) {
-            if (io.TcpStream.connect(fs, io.Address.localhost(l.port() catch 0))) |s| s.close(fs) else |_| {}
-        }
-    }
+    defer { if (io.TcpStream.connect(fs, io.Address.localhost(l.port() catch 0))) |s| s.close(fs) else |_| {} }
+    const c = Client{ .io = fs, .a };
+    var buf: [64]u8 = undefined;
+    try g.spawn(stalling, .{ fs, l });
+    const url = try fmt.buf_print(&buf, $"http://127.0.0.1:{try l.port()}/mute");
+    try #expect_error(error.timed_out, c.fetch(url, .{ .timeout = .from_ms(60) }));
+}
+
+// 时间要对的在模拟的网络里测：机器再慢也一毫秒不差（在真的网上，头要在限时里回来，CI 上 60、400 毫秒都不够过）
+test fn half_way(fs: io.Io, a: mem.Allocator) !void {
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(80));
+    defer l.close(fs);
+    var g = io.Group.init(fs, a);
+    defer g.wait();
+    try g.spawn(stalling, .{ fs, l });
     var pool = Pool.init(a);
     defer pool.deinit();
     const c = Client{ .io = fs, .a, .pool = &pool };
-    var buf: [64]u8 = undefined;
     const start = time.Instant.now();
-    try g.spawn(stalling, .{ fs, l });
-    const mute = try fmt.buf_print(&buf, $"http://127.0.0.1:{try l.port()}/mute");
-    try #expect_error(error.timed_out, c.fetch(mute, .{ .timeout = .from_ms(60) }));
-    // 头要在限时里回来，忙的机器上 60 毫秒不够（CI 上踩过）
-    try g.spawn(stalling, .{ fs, l });
-    const half = try fmt.buf_print(&buf, $"http://127.0.0.1:{try l.port()}/half");
-    const r = try c.fetch(half, .{ .timeout = .from_ms(400) });
+    const r = try c.fetch("http://localhost/half", .{ .timeout = .from_ms(400) });
     defer r.deinit();
+    try #expect(r.head.status == 200 and start.elapsed().ms() < 10);
     try #expect_error(error.timed_out, r.read_all(a, 100));
-    try #expect(start.elapsed().ms() >= 455 and pool.idle_count() == 0);
+    try #expect(start.elapsed().ms() == 400 and pool.idle_count() == 0);
 }
 
-test "timeout：不回话的、回到一半不动的都报 timed_out（阻塞版、事件版）" {
+test "timeout：不回话的、回到一半不动的都报 timed_out（阻塞版、事件版、模拟的网）" {
     const a = testing.allocator();
-    try times_out(io.blocking(), a);
+    try mute(io.blocking(), a);
     var ev = try io.Evented.init(a, .{});
     defer ev.deinit();
-    try ev.run(times_out, .{ ev.io(), a });
+    try ev.run(mute, .{ ev.io(), a });
+    var sim = io.SimIo.init(a, .{});
+    defer sim.deinit();
+    try sim.run(mute, .{ sim.io(), a });
+    try sim.run(half_way, .{ sim.io(), a });
 }

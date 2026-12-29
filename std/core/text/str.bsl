@@ -100,6 +100,13 @@ pub fn index_of_byte(s: []const u8, c: u8) ?usize {
     return slice.index_of(s, c);
 }
 
+/// set 里随便哪一个字节最早在哪：line.index_of_any(" \t")；没有是 null
+@also_called("find_any", "index_any", "find_first_of", "strpbrk", "index_of_first")
+pub fn index_of_any(s: []const u8, set: []const u8) ?usize {
+    for c, i in s, [0..) { if (set.index_of_byte(c) != null) return i; }
+    return null;
+}
+
 // from 那一行的结尾：from 起第一个换行符的位置，没有是 s.len（按向量找；扫注释、按行切用）
 pub fn line_end(s: []const u8, from: usize) usize {
     return from + (index_of_byte(s[from..], '\n') ?? s.len - from);

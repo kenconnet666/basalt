@@ -139,6 +139,11 @@ def doors(basalt):
     check('进门以后形参读得对', out, r'param n: u32 = 2\b')
     out, at = walk('b doors.show', 'c', 'bt', 'f')
     check('函数断点停在函数自己的那一行，不是它头一句里内联的', out, r'breakpoint 1, doors\.show \S*doors\.bsl:14\s.*#0 doors\.show')
+    # 内联掉的函数按名字下：贴在几处就停几处，停在它里面；main 是自己写的那个，不是编译器造的 C 入口
+    out, at = walk('b twice', 'b main', 'c', 'bt 2', 'c', 'bt 2', 'c', 'bt 2')
+    check('按名字断在内联掉的函数上', out, r'breakpoint 1 at 0x\w+ \(2 places\) doors\.bsl:8 \(doors\.twice\)\s+breakpoint 2 at 0x\w+ doors\.bsl:\d+ \(doors\.main\)'
+          r'.*breakpoint 2, doors\.main.*breakpoint 1, doors\.twice \S*doors\.bsl:8\s.*#0 doors\.twice [^\n]*\[inlined\]\s+#1 doors\.main'
+          r'.*#0 doors\.twice [^\n]*\[inlined\]\s+#1 doors\.show')
     out, at = walk('b doors.bsl:28', 'c', 'n')
     check('步过贴进来的打印', repr(at), r"\[\('main', 28\), \('main', 29\)\]")
 

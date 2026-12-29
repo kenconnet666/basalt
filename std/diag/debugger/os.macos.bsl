@@ -393,11 +393,13 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList
 }
 
 // 对得上这个名字的函数的入口（frame.name_match），都加进 all
-pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *RawList(u64)) !void {
+pub fn os_find_functions(
+    d: *Symbols, name: []const u8, a: mem.Allocator, all: *RawList(u64), inlined: ?*RawList(u64) = null
+) !void {
     if (d.dwarf == null) return error.no_symbols;
-    const first = all.items.len;
-    d.dwarf.functions_named(a, name, all) catch return error.no_symbols;
-    for *addr in all.items[first..] { addr.* += d.base; }
+    d.dwarf.functions_named(a, name, all, inlined) catch return error.no_symbols;
+    for *addr in all.items { addr.* += d.base; }
+    if (inlined) |x| { for *addr in x.items { addr.* += d.base; } }
 }
 
 // 全局变量：地址（进程里的）和类型号

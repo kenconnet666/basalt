@@ -608,14 +608,17 @@ fn addr_of(d: *Symbols, isect: u16, off: u32) ?u64 {
 }
 
 // 对得上这个名字的函数的入口（frame.name_match），都加进 all
-pub fn os_find_functions(d: *Symbols, name: []const u8, a: mem.Allocator, all: *RawList(u64)) !void {
+pub fn os_find_functions(
+    d: *Symbols, name: []const u8, a: mem.Allocator, all: *RawList(u64), inlined: ?*RawList(u64) = null
+) !void {
     if (d.pdb == null) return error.no_symbols;
     var spots: RawList(Spot) = .{};
     defer spots.deinit(a);
-    d.pdb.functions_named(a, name, &spots) catch return error.no_symbols;
-    for spot in spots.items {
-        if (addr_of(d, spot.isect, spot.off)) |addr| all.push(a, addr);
-    }
+    var sites: RawList(Spot) = .{};
+    defer sites.deinit(a);
+    d.pdb.functions_named(a, name, &spots, if (inlined != null) &sites else null) catch return error.no_symbols;
+    for spot in spots.items { if (addr_of(d, spot.isect, spot.off)) |addr| all.push(a, addr); }
+    for spot in sites.items { if (addr_of(d, spot.isect, spot.off)) |addr| inlined.!.push(a, addr); }
 }
 
 // 最后一段是 typed 开头的函数的名字

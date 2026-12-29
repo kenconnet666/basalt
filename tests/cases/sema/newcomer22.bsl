@@ -30,6 +30,6 @@ pub fn main() void {
     _ = &arena;
     var xs = List(u32).init(a);
     defer xs.deinit();
-    const copy = xs.items.copy(a); // #error(S012): []u32 has no method 'copy'; did you mean 'dupe'?
+    const copy = xs.items.copy(a); // #error(S012): []u32 has no method 'copy': a new one with the same items is 'xs.dupe(a)'
     _ = copy;
 }
