@@ -308,20 +308,22 @@ pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: []const *ast.Node, c
     const how = spelling.written_here(items, f.name);
     var chain = false;
     if (how) |h| chain = h.starts_with("chains") and builtin_method(b, items, f.name) == null;
-    // 带着条件的 count(|x| => …)、any、all：接在一串后面的
+    // 带着条件的 count(|x| => …)、any、all：切片上的那几个
     if (args.len == 1 and args[0].data == .lambda and f.name in .{
         "count", "count_if", "any", "some", "all", "every", "none"
     }) {
         const own = switch (f.name) {
-            "count", "count_if" => "filter(…).count()",
-            "any", "some" => "any(…)",
-            "none" => "none(…)",
-            else => "all(…)"
+            "count", "count_if" => "count_where",
+            "any", "some", "none" => "any",
+            else => "all"
         };
-        rep(
-            b, "S012", f.name_span,
-            $"{tname(b, t)} has no method '{f.name}': write 'seq.items({n_text(b, f.base.span)}.items).{own}' (import std.core.seq)"
-        );
+        const xs = fmt.alloc_print(b.al(), $"{if (f.name == "none") "!" else ""}{n_text(b, f.base.span)}.items.{own}");
+        rep(b, "S012", f.name_span, $"{tname(b, t)} has no method '{f.name}': write '{xs}(…)'");
+        if (f.name != "none")
+            fix(
+                b, fmt.alloc_print(b.al(), $"write '.items.{own}'"), f.name_span,
+                fmt.alloc_print(b.al(), $"items.{own}")
+            );
         return true;
     }
     if (args.len == 1 and args[0].data is .lambda l and f.name in .{

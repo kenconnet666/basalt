@@ -16,6 +16,7 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
 import builtin;
 import std.core.mem;
 import std.core.fmt;
+import std.core.io.Buffered;
 import std.heap;
 import std.core.time;
 import std.thread.sync;
@@ -77,6 +78,13 @@ pub const File = struct {
     /// 交给收 io.Writer 的函数写 &out as io.Writer
     pub fn writer(self: File, io: Io, buf: []u8 = &.{}) FileWriter {
         return .{ .file = self, .io, .buf };
+    }
+
+    /// 按行、按字节、读满多少地读：var in = f.reader(io, &buf); while (try in.read_line(&line)) |l| { … }
+    /// 交给收 io.Reader 的函数写 in.reader()
+    @also_called("buffered", "buffered_reader", "lines", "read_line", "read_lines")
+    pub fn reader(self: File, io: Io, buf: []u8) FileReader {
+        return .init(.{ .file = self, .io }, buf);
     }
 
     pub fn read(self: File, io: Io, buf: []u8) !usize {
@@ -184,6 +192,18 @@ pub const File = struct {
 
     pub fn close(self: File, io: Io) void {
         io.close(self);
+    }
+};
+
+/// 从文件里读、带缓冲（File.reader 给的）
+pub const FileReader = Buffered(FileSource);
+
+const FileSource = struct {
+    file: File,
+    io: Io,
+
+    pub fn read(self: *FileSource, buf: []u8) !usize {
+        return self.file.read(self.io, buf);
     }
 };
 

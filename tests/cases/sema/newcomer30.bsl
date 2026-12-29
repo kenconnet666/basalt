@@ -57,7 +57,7 @@ const User = struct { id: u32, name: []const u8 };
 
 fn finding(us: []const User) void {
     io.println($"{us.index_of(|u| => u.id == 5) ?? 0}"); // #error(S002): 'index_of' looks for one value; the ones that fit a test: 'us.index_where(|u| => u.id == 5)'
-    if (us.contains(|u| => u.id == 5)) io.println("in"); // #error(S002): 'seq.items(us).any(|u| => u.id == 5)'
+    if (us.contains(|u| => u.id == 5)) io.println("in"); // #error(S002): 'us.any(|u| => u.id == 5)'
     io.println($"{us.position(|u| => u.id == 5) ?? 0}"); // #error(S012): did you mean 'index_where'?
     io.println($"{us.index_where(|u| => u.id == 5) ?? 0}");
 }

@@ -24,7 +24,7 @@ pub fn main() !void {
     line[0..3] = .{ 1, 2, 3 }; // #error(S009): part of an array is copied over: 'mem.copy(line[0..3], &.{ 1, 2, 3 })'
     var rows = List(Row).init(a);
     defer rows.deinit();
-    const n = rows.count(|r| => r.n > 1); // #error(S012): write 'seq.items(rows.items).filter(…).count()' (import std.core.seq)
+    const n = rows.count(|r| => r.n > 1); // #error(S012): write 'rows.items.count_where(…)'
     const f = try fs.create("x.bin"); // #error(S012): a file is opened by an Io: 'io.blocking().open(path, .{})' to read, 'io.blocking().create(path)' to write a new one
     var re = try Regex.compile(a, "a+"); // #error(S012): it's a function of its module, 'regex.compile(…)'
     _ = .{ n, f, &re };

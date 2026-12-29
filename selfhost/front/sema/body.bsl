@@ -2517,13 +2517,18 @@ fn not_a_place(e: *hir.Expr) []const u8 {
         root = switch (root.data) {
             .field => |f| f.base,
             .index => |ix| ix.base,
+            .opt_value => |o| o.opt, // xs.last().!.n += 1
+            .err_value => |v| v,
             else => break,
         };
     }
     if (e.data == .call and e.data.call.callee.decl.name == "operator[]")
         return "can't assign to this: its 'operator[]' gives a value; one that gives a pointer ('fn operator[](self: *Self, …) *T') can be assigned through (keep the one with 'self: *const Self' for reading)";
-    if (root != e and root.data == .call)
+    if (root != e and root.data == .call) {
+        if (root.data.call.callee.decl.name == "last")
+            return "can't assign into the value 'last()' returned (it's a copy, the change would be lost): the element itself is 'xs.items[^1]' ('xs[^1]' of a slice)";
         return "can't assign into the value a call returned (it's a temporary, the change would be lost): store it in a 'var' first";
+    }
     return "can't assign to this: only variables, fields and elements can be assigned";
 }
 

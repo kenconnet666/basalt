@@ -1116,8 +1116,8 @@ fn value_wanted(b: *Body, n: *ast.Node, name: []const u8, c: ast.Call) bool {
     const al = b.al();
     const new = switch (name) {
         "index_of" => fmt.alloc_print(al, $"{xs}.index_where({test})"),
-        "contains" => fmt.alloc_print(al, $"seq.items({xs}).any({test})"),
-        else => fmt.alloc_print(al, $"seq.items({xs}).filter({test}).count()"),
+        "contains" => fmt.alloc_print(al, $"{xs}.any({test})"),
+        else => fmt.alloc_print(al, $"{xs}.count_where({test})"),
     };
     rep(b, "S002", args[0].span, $"'{name}' looks for one value; the ones that fit a test: '{new}'");
     if (!new.contains("\n")) fix(b, fmt.alloc_print(al, $"write '{new}'"), n.span, new);

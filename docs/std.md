@@ -102,7 +102,7 @@
 | `std.core.seq` | 内存里的数据处理（2026-12-21 去掉查询写法以后唯一的写法）：`seq.items(xs).filter(…).map(…).collect(a)`；不分配的一节、要分配的一节（order_by / then_by、group_by、unique、join / left_join，分配器写在调用处）、出口（to_list / to_set / to_map / partition / join_text / avg / min_by / single ……；syntax.md 第 14.1 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Java Stream、Kotlin Sequence、Rust 的 `Iterator`、C# 的方法语法） | — |
 | `std.core.fsm` | 有限状态机（含层次的）：`fsm.Machine(State, Event, &.{ .{ .closed, .open, .opened }, … }, &.{ .{ 子, 父 } })`，转移表编译期查好、`fire` 查一次表（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 Boost.SML、QP 的状态层次） | — |
 | `std.core.ecs` | 实体组件系统：`ecs.World(.{ Position, Velocity })`，每种组件一个稀疏集合、实体是下标加代数，`for .{ p, v } in (w.query(.{ *Position, Velocity }))` 编译期展开（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 EnTT 的稀疏集合、Bevy 的查询写法） | — |
-| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、图形表情（`text.pictographic`）、文字的四字母代码（`text.script_code`：`Latn`，字体和语言标签用）、按字素 / 词切、换行的位置、一般类别和文字；`text.combining_class`（规范合并类）、`text.compose(a, b)` / `text.decompose_once(cp)`（合成、拆一步，整形一步一步试要它；拆到底是 `normalize`）、`text.mirrored(cp)`（从右往左排时的镜像字）；`std.core.base64`、`std.core.hex`（`encode(buf, bytes)`、`decode(buf, text)`；只打印的写 `{bytes:x}`）；`text.glob("src/**/*.bsl", path)`（文件名的通配：`*`、`**/`、`?`、`[…]`、`\` 转义）；`text.Edits`（一批改动按原文的位置记下、一次应用、位置换算，照 magic-string，第十五批）；`text.diff`（按行 / 按记号的差异：histogram（默认，同 git）和 Myers，`unified` 写成 `diff -u` 的段——测试运行器的快照不一样时打它；2026-12-14 从引擎挪来）；切片的 `s.contains_word(w)`（完整的词，前后不连着名字里的字）；`text.LineIndex` / `line_starts`（行表：偏移和行、列互换，行列从 1 数、列按码点；不带 deinit 的看的东西，`std.lsp.Text` 也用它；2026-12-13 从编译器里抽出来的）；`text.ascii`（单个字节的分类和大小写：`is_digit` / `is_hex` / `is_alpha` / `is_alnum` / `is_ident` / `is_space` / `to_upper` / `to_lower` / `hex_value`，和 `eql_ignore_case`；照 Zig 的 `std.ascii`，2026-12-13 把编译器和 std 里十几处自己写的收拢来）；按字节的字符串操作在 `std.core.str`（写方法 `s.trim()`；2026-12-21 加了 `compare` / `dupe` / `pad_start` / `pad_end`）；拥有的字符串 `text.String`（带分配器、能长：`from` / `append` / `print($"…")` / `push_char` / `str()` / `to_owned()` / `deinit`，对照 Rust 的 String；2026-12-21，用户同意的建议） | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
+| `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、图形表情（`text.pictographic`）、文字的四字母代码（`text.script_code`：`Latn`，字体和语言标签用）、按字素 / 词切、换行的位置、一般类别和文字；`text.combining_class`（规范合并类）、`text.compose(a, b)` / `text.decompose_once(cp)`（合成、拆一步，整形一步一步试要它；拆到底是 `normalize`）、`text.mirrored(cp)`（从右往左排时的镜像字）；`std.core.base64`、`std.core.hex`（`encode(buf, bytes)`、`decode(buf, text)`；只打印的写 `{bytes:x}`）；`text.glob("src/**/*.bsl", path)`（文件名的通配：`*`、`**/`、`?`、`[…]`、`\` 转义）；`text.Edits`（一批改动按原文的位置记下、一次应用、位置换算，照 magic-string，第十五批）；`text.diff`（按行 / 按记号的差异：histogram（默认，同 git）和 Myers，`unified` 写成 `diff -u` 的段——测试运行器的快照不一样时打它；2026-12-14 从引擎挪来；补丁 `Patch`、三方合并 `Merge` 2026-12-29，第 5 节）；切片的 `s.contains_word(w)`（完整的词，前后不连着名字里的字）；`text.LineIndex` / `line_starts`（行表：偏移和行、列互换，行列从 1 数、列按码点；不带 deinit 的看的东西，`std.lsp.Text` 也用它；2026-12-13 从编译器里抽出来的）；`text.ascii`（单个字节的分类和大小写：`is_digit` / `is_hex` / `is_alpha` / `is_alnum` / `is_ident` / `is_space` / `to_upper` / `to_lower` / `hex_value`，和 `eql_ignore_case`；照 Zig 的 `std.ascii`，2026-12-13 把编译器和 std 里十几处自己写的收拢来）；按字节的字符串操作在 `std.core.str`（写方法 `s.trim()`；2026-12-21 加了 `compare` / `dupe` / `pad_start` / `pad_end`）；拥有的字符串 `text.String`（带分配器、能长：`from` / `append` / `print($"…")` / `push_char` / `str()` / `to_owned()` / `deinit`，对照 Rust 的 String；2026-12-21，用户同意的建议） | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
 | `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析；`scan("{year: u16}-{month: u8}", s)` 照着样子读一行（2026-12-28 自己定的，C 的 `sscanf`：样子编译期拆开，不写名字的给元组、写了的给结构体，对不上是 `null`） | 自己写（浮点的最短写法照 Ryu；定点小数与浮点解析共用精确整数运算） | — |
 | `std.core.hash` | rapidhash（默认）、CRC32（一次 8 个字节查 8 张表，表在编译期算好）、Adler-32（zlib 流的校验）、XXH64（zstd 帧的校验；一次算完或者接着算）、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（`rapid.bsl` 实现 V3，`#hash` 与显式种子共用，可在编译期计算） | — |
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、`(?m)`、`(?s)`、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`find` 给的匹配直接取第几组 `m[1]`，分得清“没参与”的写 `m.get(1)`；`compile_static` 编译期编好、写法错是编译错误；人写的编不过时 `problem(写法)` 说第几个字节、是什么，`escape(a, 字)` 照原样找；2026-12-28） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
@@ -474,6 +474,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 
 `File` 上按位置的和落盘的（2026-12-27 加的，自己定的）：`read_all(io, a)`、`read_at(io, buf, off)`（可能少读）、`read_exact_at`（读满，不够是 `end_of_stream`） / `write_at(io, data, off)`（不动顺序读写的位置；Windows 的系统接口会挪它，做完放回去，同 Go）、
 `len(io)`、`set_len(io, n)`、`sync(io)`（Linux 的 fsync、macOS 的 F_FULLFSYNC、Windows 的 FlushFileBuffers，经 `run_blocking`）。接口上对应 `file_len` / `set_file_len` / `sync_file`，自己写的 Io 能换掉。
+一段段地读：`var in = f.reader(io, &buf)`（`read_line`、`read_until`、`read_byte`、`read_exact`，和 `f.writer` 成对，2026-12-29）；别的来源用 `io.BufferedReader.init(io.stdin(), &buf)`，两个是同一份 `io.Buffered(Inner)`。
 `read_file` / `read_all` 先问长度、一次要够、直接读进去（以前 64 KB 一段段地接、最后再缩一次）；没有长度的（管道、`/proc`）照旧一段段接（2026-12-29）。
 
 整个文件映射进来只读：`io.MappedFile.open(fs, path)` / `f.map(io)`，`.bytes` 是一段 `[]const u8`，`deinit` 放掉（2026-12-29 加的，自己定的；`std/io/fs/index.bsl`，用例 `run/map_file`）。
@@ -506,7 +507,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   事件版到点撤掉那次收，两版一样能停。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `.env = &.{ .{ .name = "NAME", .value = "值" } }` 在父进程的环境上改这几个再给它（`null` 是去掉；父进程自己的不动，2026-12-25），
-  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
+  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
   Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
 - **被要求停下**（2026-12-25，自己定的，`run/stop`）：Ctrl+C、关终端窗口、`kill`、注销关机，系统平时直接结束进程。要先收尾的叫一次
@@ -809,6 +810,19 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   锁的大小和 C 头文件里的布局开不开 `--profile` 都一样，`BitLock` 这种把锁放在别人的字里的也报得了；代价是表满了的不报、放掉的锁的地址上的新锁算同一把（同 TSan）。
   有栈协程切进切出报 Tracy 的纤程（`prof.fiber_enter` / `fiber_leave`，客户端开 `TRACY_FIBERS`）：协程里的区段跨过让出也不和 resume 它的那边混在一起。
   还没做：锁报给 Tracy（`TracyCLock*`）、协程和任务的区段、`std.diag.log` 接 Tracy 的消息。用例 `run/profile`（不开）、`run/profile_on`（`// #profile`）。
+
+### 5.1 差异、补丁、合并 `std.core.text.diff`（2026-12-29 补齐，自己定的）
+
+`diff/` 四个文件：`index.bsl`（histogram、Myers、按行的 `lines` / `edits` / `unified`）、`slide.bsl`（把一段挪到好看的位置）、`patch.bsl`、`merge.bsl`。
+
+- **一段落在哪**：加一段、删一段常常能上下滑，照 git 的规矩挑（对面同一处有改动的先对齐，不然按缩进和空行打分）：加一个函数就是那个函数，不是从上一个 `}` 算起。
+  拿仓库最近 60 个提交的 930 处改动比过，段和 `git diff --histogram` 一行不差。`tokens`（没有文字的记号）不滑。
+- **补丁** `diff.Patch.parse(a, text, &bad)`：几个文件的都行，`p.apply(a, f, before, .{ .reverse, .fuzz })` 打上去或者撤掉；行号不对就在附近找、上下文不对就少看一两行（同 GNU patch），
+  每段打在哪、打没打上在 `places` 里。`unified` 写的 `git apply` 认（末尾没有换行的写 `\ No newline at end of file`，一行都没有的那边行号照 GNU），
+  git 写的我们打得上：同一批改动两个方向都验过。只管文字，改名、权限、二进制的补丁不管。
+- **三方合并** `diff.Merge.init(a, base, ours, theirs)`：`conflicts()`、`text(a, 标记上的名字)`；`pieces` 是每一段从哪边来，想自己定就改它的 `kind`。规矩同 `git merge-file`
+  （挨着的算一处、冲突里一样的行拿出来、隔得近的并成一处）；同一批改动撤到现在的文件上，930 处里 924 处和它逐字节一样，没有一处是“都说没冲突、结果却不同”的，剩下 6 处差在冲突并不并。
+- 2026-12-29 修的错：去公共的尾巴时只看旧文字那边是不是行首（旧的 `foo`、新的 `barfoo` 被当成加了一行 `bar`），真实的改动里 2% 左右的行号因此不对。现在有随机的文字拼回去对。
 
 ## 6. std.core 以外的官方包（`std.` 开头，按需引用）
 

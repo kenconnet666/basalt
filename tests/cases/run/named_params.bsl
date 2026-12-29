@@ -1,7 +1,7 @@
 // 函数类型里参数带名字（只给人看）；comptime 参数收没写类型的 lambda，结果类型从体推；#round_even、#copy_sign；mem.move、mem.set_int_at
 // #output: 2 2 8 true
 // #output: false 4 0.5
-// #output: 2 4 -0 1 -3 2
+// #output: 2 4 -0 1 -3 -2
 // #output: [0, 2, 2, -2] [-0.5, -1.5, -2.5, 2.5] 4
 // #output: [1, 2, 1, 2, 3, 4] [1, 2, 3, 4, 1, 2]
 import std.io;
@@ -30,7 +30,7 @@ pub fn main() void {
     const doubled = h.call(h.ctx, 4);
     io.println($"{each("a\nb\nc", |n, t| => n < 2 or t.len == 0)} {each("a\nb", same)} {doubled} {h.last(doubled, true)}");
     io.println($"{apply(u32, 3, |a| => a == 0)} {first(3 as u32, |a| => a + 1)} {apply(i32, 1, |a| => a as f64 / 2)}");
-    io.println($"{#round_even(2.5)} {#round_even(3.5)} {#round_even(-0.5)} {#round_even(1.2 as f32)} {#copy_sign(3.0, -0.0)} {#round_even(1.5 as f128)}");
+    io.println($"{#round_even(2.5)} {#round_even(3.5)} {#round_even(-0.5)} {#round_even(1.2 as f32)} {#copy_sign(3.0, -0.0)} {#copy_sign(2 as f128, -1) as f64}");
     const v = #Vector(4, f32){ 0.5, 1.5, 2.5, -2.5 };
     io.println($"{#round_even(v)} {#copy_sign(v, -v)} {comptime #round_even(4.5)}");
     var xs = [_]u8{ 1, 2, 3, 4, 5, 6 };

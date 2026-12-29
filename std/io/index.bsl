@@ -13,7 +13,7 @@ import std.heap;
 import std.sys;
 
 pub import std.core.io.{
-    Writer, Reader, copy, BufferedWriter, BufferedReader, BytesReader, BytesWriter, FixedWriter, ListWriter,
+    Writer, Reader, copy, Buffered, BufferedWriter, BufferedReader, BytesReader, BytesWriter, FixedWriter, ListWriter,
     Sink
 };
 pub import .fs.{
@@ -22,7 +22,7 @@ pub import .fs.{
     write_atomic,
     write_executable, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking
 };
-pub import .fs.{Op, Req, Res, no_offset};
+pub import .fs.{Op, Req, Res, no_offset, FileReader, FileWriter};
 pub import .event.evented.{Evented, current};
 pub import .event.sim.{SimIo, Fault, FaultOp};
 pub import .event.simnet.{SimHost};

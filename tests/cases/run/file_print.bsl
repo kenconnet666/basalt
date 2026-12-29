@@ -1,7 +1,9 @@
-// 往文件里写带插值的文字：File.print（一句一出去）、File.writer（自己给缓冲，写完 flush）、当 io.Writer 交出去
+// 往文件里写带插值的文字：File.print（一句一出去）、File.writer（自己给缓冲，写完 flush）、当 io.Writer 交出去；
+// 一段段读：File.reader 按行、按字节、读满
 // #output: 1 one
 // #output: line 0 1 4 9 16 25 36 49
 // #output: done 32
+// #output: [1 one] l [ine 0 1 4 9 ] [16 25 36 49] [done 32] end
 // #not: wasm32
 import std.io;
 import std.core.mem;
@@ -28,4 +30,15 @@ pub fn main() !void {
     const text = try io.read_file(fs, a, path);
     defer mem.free(a, text);
     io.print($"{text}");
+    const g = try fs.open(path, .{});
+    defer fs.close(g);
+    var small: [8]u8 = undefined; // 比一行短也行
+    var in = g.reader(fs, &small);
+    var line: [64]u8 = undefined;
+    io.print($"[{(try in.read_line(&line)).!}] {(try in.read_byte()).!:c} ");
+    var twelve: [12]u8 = undefined;
+    try in.read_exact(&twelve);
+    io.print($"[{twelve[0..]}]");
+    while (try in.read_line(&line)) |l| { io.print($" [{l}]"); }
+    io.println(" end");
 }

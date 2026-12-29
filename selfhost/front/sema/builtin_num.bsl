@@ -394,6 +394,7 @@ fn float_fits(site: *const Site, at: ast.Span, ft: *Type) bool {
         rep(b, "S002", at, $"'#{name}' takes a float, found {tname(b, ft)} (convert with 'as f64')");
         return false;
     }
+    if (site.op == .copy_sign) return true; // 只动符号位，哪里都是几条整数指令
     // f128 的这些都是调 sqrtf128 / sinl 这类（LLVM 不自己展开）：不链 C 库时 std/crt/libm/quad.bsl 给（platform.Target.crt_quad_math），
     // 链 C 库时要 C 库有（has_quad_math：glibc、bionic）。不链 C 库时 f80 的在 std/crt/libm/x87*.bsl（fmal 也是）
     const t = b.x.c.w.opts.target;
@@ -403,7 +404,7 @@ fn float_fits(site: *const Site, at: ast.Span, ft: *Type) bool {
             const instead = if (t.is_x86()) "f80 or f64" else "f64";
             rep(
                 b, "S002", at,
-                $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}"
+                $"'#{name}' on f128 calls the C library's {if (site.op == .round_even) "trunc" else name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}"
             );
             return false;
         }

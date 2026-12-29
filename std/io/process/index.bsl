@@ -157,6 +157,8 @@ pub fn run(io: Io, a: mem.Allocator, cmd: Command) !Output {
 pub const RunOptions = struct {
     // 到时间还没结束：连它起的进程一起结束（Output.timed_out）；null 是一直等
     timeout: ?time.Duration = null,
+    /// 从标准输入交给它的（同 Python 的 input=）：边写边读它的输出，多长都不会互相卡住。cmd.stdin 不用管
+    input: ?[]const u8 = null,
 };
 
 // 同 run，多几个选项。限时是一个看门的任务：不收掉子进程地等它结束（经 run_blocking，事件版不占事件循环），
@@ -165,6 +167,7 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
     var c = cmd;
     c.stdout = .pipe;
     c.stderr = .pipe;
+    if (opts.input != null) c.stdin = .pipe;
     var child = try spawn(io, c);
     var watch = Watch.open(&child); // Linux 趁还没人收掉它先开 pidfd
     defer watch.deinit();
@@ -177,6 +180,7 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
     var err_failed = false;
     var g = Group.init(io, a);
     if (opts.timeout) |d| g.spawn(watchdog, .{ io, &child, &watch, d, &timed_out }) catch {}; // 起不了就不限时
+    if (opts.input) |text| g.spawn(feed, .{ io, &child, text }) catch feed(io, &child, text);
     var out_buf: RawList(u8) = .{};
     defer out_buf.deinit(scratch);
     var out_failed = false;
@@ -202,6 +206,14 @@ fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out:
         return;
     timed_out.* = true;
     child.kill(io);
+}
+
+// 写完就关掉它的标准输入；它没读完就走了的（head -1）照常
+fn feed(io: Io, child: *Child, text: []const u8) void {
+    const f = child.stdin ?? return;
+    f.write_all(io, text) catch {};
+    io.close(f);
+    child.stdin = null;
 }
 
 // 不收掉子进程、限时等它结束：按系统的 ExitWatch（Windows 等进程句柄，Linux 等 pidfd 可读，开不了 pidfd 的旧内核不限时）

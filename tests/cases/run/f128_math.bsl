@@ -1,7 +1,7 @@
 // #only: x86_64-windows, x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, armv7-linux, i686-linux
 // #output: trig true true true true true true true true
 // #output: exp_log true true true true true true true
-// #output: rounding -2 -1 -1 3 -3 1.4142135623730951
+// #output: rounding -2 -1 -1 3 -3 2 1.4142135623730951
 // #output: pow 1024 true -8 true
 // f128 的数学函数：不链 C 库时是 std/crt/libm/quad.bsl（按目标导出 sinf128 或 sinl，LLVM 调的就是它们），和 f64 的值对照；
 // 取整、整数的幂是精确的（精度本身由 quad.bsl 的测试和 mpmath 对照）；f80 的 fmal 在用例 f80_math
@@ -31,7 +31,7 @@ pub fn main() void {
     _ = &a;
     _ = &b;
     _ = &two;
-    io.println($"rounding {#floor(a) as f64} {#ceil(a) as f64} {#trunc(b) as f64} {#round(x) as f64} {#round(-x) as f64} {#sqrt(two) as f64}");
+    io.println($"rounding {#floor(a) as f64} {#ceil(a) as f64} {#trunc(b) as f64} {#round(x) as f64} {#round(-x) as f64} {#round_even(x) as f64} {#sqrt(two) as f64}");
     var eight: f128 = -8;
     _ = &eight;
     const nan = #pow(eight, 0.5);

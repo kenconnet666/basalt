@@ -4,17 +4,23 @@
 - Myers：O((N+M)·D)、线性空间（中间蛇分治，Myers 1986），结果最短；改动太多时按代价上限退成近似（同 git 的 xdl_split）。
 - histogram：git 的 histogram diff，先用出现次数少的行作锚点递归，代码的差异更符合直觉也快；
   某行重复太多（> 63 次）找不到锚点时那一段退回 Myers。默认用它。
-都先去掉公共的头尾，在“删了哪些、加了哪些”的标记数组上工作，最后并成段。
+都先去掉公共的头尾，在“删了哪些、加了哪些”的标记数组上工作，最后并成段；按行比的再把每段挪到好看的位置（slide.bsl，同 git 的缩进启发式）。
 
     const hunks = try diff.lines(a, before, after, .histogram);   // 段是行号
     // 用完后调用 mem.free(a, hunks)，提前返回也要释放。
     const text = try diff.unified(a, before, after, 3);            // 同 diff -u 的段（不带文件头）
+    var p = try diff.Patch.parse(a, text); defer p.deinit();       // 补丁读进来、打上去：patch.bsl
+    var m = try diff.Merge.init(a, base, ours, theirs);            // 三方合并：merge.bsl
 *//
+
+pub import .patch.{Patch, Bad};
+pub import .merge.{Merge};
 
 import std.core.mem;
 import std.core.collections.{List, HashMap, RawList};
 import std.core.fmt;
 import std.core.testing;
+import std.core.math.random.{Random};
 
 // 改动的一段：旧的 [old_start, old_end) 换成新的 [new_start, new_end)（记号下标）
 @derive(.eq)
@@ -320,7 +326,7 @@ const Histogram = struct {
 
 // ---------------------------------------------------------------- 并成段
 
-fn to_hunks(a: mem.Allocator, removed: []const u8, added: []const u8) []Hunk {
+pub fn to_hunks(a: mem.Allocator, removed: []const u8, added: []const u8) []Hunk {
     var out = List(Hunk).init(a);
     var i: usize = 0;
     var j: usize = 0;
@@ -370,7 +376,7 @@ pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorit
 // ---------------------------------------------------------------- 按行
 
 // 按行切（每行含 '\n'；最后一行可能没有），行的起点（多一个末尾）
-fn line_starts(a: mem.Allocator, s: []const u8) RawList(usize) {
+pub fn line_starts(a: mem.Allocator, s: []const u8) RawList(usize) {
     var out: RawList(usize) = .{};
     out.push(a, 0);
     for c, i in s, [0..) { if (c == '\n') (out.push(a, i + 1)); }
@@ -424,14 +430,20 @@ fn trim_lines(a: []const u8, b: []const u8) LineTrim {
     }
     var s: usize = 0;
     while (s < n - p and a[a.len - 1 - s] == b[b.len - 1 - s]) s += 1;
-    var q = a.len - s; // 公共尾巴在 a 里的起点：进到下一行的开头
-    if (q > p and a[q - 1] != '\n') {
+    // 公共尾巴在 a 里的起点。两边都要是一行的开头（旧的 foo、新的 barfoo：在新的里是半行），不是就进到下一行的开头
+    var q = a.len - s;
+    if (!starts_line(a, q, p) or !starts_line(b, b.len - s, p)) {
         q = a.line_end(q);
         if (q < a.len) q += 1;
     }
     var nl: u32 = 0;
     for c in a[0..p] { if (c == '\n') nl += 1; }
     return .{ .prefix = p, .suffix = a.len - q, .prefix_lines = nl };
+}
+
+// p 是公共头的末尾：已经退到行首了
+fn starts_line(s: []const u8, at: usize, p: usize) bool {
+    return at == p or s[at - 1] == '\n';
 }
 
 // 按行比（每行含它的 '\n'），段是行号；结果用完 mem.free
@@ -447,13 +459,22 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     defer ids.a.deinit(a);
     defer ids.b.deinit(a);
     const hunks = tokens(a, ids.a.items, ids.b.items, algorithm);
+    if (hunks.len == 0) return hunks;
+    defer mem.free(a, hunks);
     for *h in hunks {
         h.old_start += t.prefix_lines;
         h.old_end += t.prefix_lines;
         h.new_start += t.prefix_lines;
         h.new_end += t.prefix_lines;
     }
-    return hunks;
+    // 滑的时候会滑进公共的头尾里，要整个文件的行
+    var old_rows = line_starts(a, before);
+    defer old_rows.deinit(a);
+    var new_rows = line_starts(a, after);
+    defer new_rows.deinit(a);
+    return settle(
+        a, hunks, .{ .text = before, .starts = old_rows.items }, .{ .text = after, .starts = new_rows.items }
+    );
 }
 
 // 按行比，结果换成字节偏移的编辑（旧文字 → 新文字，按旧坐标排好、不重叠）；结果用完 mem.free
@@ -478,7 +499,7 @@ pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
 
 // 按行比，写成统一格式（同 diff -u / git diff 的段，不带文件头）：每段先是 "@@ -旧的起始行,行数 +新的起始行,行数 @@"，
 // 改动前后各带 context 行没改的（行首是空格），删的行首是 -、加的是 +；隔得近（中间没改的不超过 2·context 行）的并成一段。
-// 一样时是空的；没有换行结尾的最后一行补上换行。结果从 a 分配
+// 一样时是空的；没有换行结尾的最后一行后面写上 "\ No newline at end of file"（同 GNU：git apply、patch、text.patch 都认）。结果从 a 分配
 pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context: usize) ![]u8 {
     var out: RawList(u8) = .{};
     errdefer out.deinit(a);
@@ -516,7 +537,10 @@ pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context:
 }
 
 fn fmt_range(a: mem.Allocator, old_lo: usize, old_hi: usize, new_lo: usize, new_hi: usize) []u8 {
-    return fmt.alloc_print(a, $"@@ -{old_lo + 1},{old_hi - old_lo} +{new_lo + 1},{new_hi - new_lo} @@\n");
+    // 一行都没有的那边写它前面那一行（空文件是 0），同 GNU、git：补丁工具照它找地方
+    const old_at = if (old_hi > old_lo) old_lo + 1 else old_lo;
+    const new_at = if (new_hi > new_lo) new_lo + 1 else new_lo;
+    return fmt.alloc_print(a, $"@@ -{old_at},{old_hi - old_lo} +{new_at},{new_hi - new_lo} @@\n");
 }
 
 // s 的第 from..to 行（starts 是 line_starts 给的），每行前面加 mark
@@ -527,7 +551,7 @@ fn put_lines(
         const l = s[starts[k]..starts[k + 1]];
         out.push(a, mark);
         out.append_slice(a, l);
-        if (l.len == 0 or l[^1] != '\n') (out.push(a, '\n'));
+        if (l.len == 0 or l[^1] != '\n') out.append_slice(a, "\n\\ No newline at end of file\n");
     }
 }
 
@@ -537,11 +561,42 @@ test "统一格式：隔得近的并成一段，前后带上下文" {
     const after = "a\nB\nc\nd\ne\nf\ng\nH\nz";
     const d = try unified(a, before, after, 1);
     defer mem.free(a, d);
-    try #expect(d == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -7,2 +7,3 @@\n g\n-h\n+H\n+z\n");
+    try #expect(d == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -7,2 +7,3 @@\n g\n-h\n+H\n+z\n\\ No newline at end of file\n");
     const same = try unified(a, before, before, 3);
     defer mem.free(a, same);
     try #expect(same.len == 0);
     const one = try unified(a, before, after, 3); // 中间没改的 4 行不超过 2·3：并成一段
     defer mem.free(a, one);
     try #expect(one.starts_with("@@ -1,8 +1,9 @@\n a\n-b\n+B\n"));
+}
+
+test "随机的文字：没改的行两边一样多、内容一样，按编辑能拼回新的" {
+    const a = testing.allocator();
+    var rng = Random.init(7);
+    const words = [_][]const u8{ "a", "b", "ab", "\n", "\n", "}\n", "" };
+    for round in [0..4000) {
+        var old: List(u8) = .init(a);
+        defer old.deinit();
+        var new: List(u8) = .init(a);
+        defer new.deinit();
+        for _ in [0..rng.index(24)) {
+            const w = rng.pick(words[0..]).!;
+            const kind = rng.index(6); // 多半两边都有，少数只在一边
+            if (kind != 0) old.append_slice(w);
+            if (kind != 1) new.append_slice(w);
+        }
+        const how: Algorithm = if (round % 2 == 0) .histogram else .myers;
+        const es = try edits(a, old.items, new.items, how);
+        defer mem.free(a, es);
+        var back: List(u8) = .init(a);
+        defer back.deinit();
+        var at: usize = 0;
+        for e in es {
+            back.append_slice(old.items[at..e.old_start]);
+            back.append_slice(new.items[e.new_start..e.new_end]);
+            at = e.old_end;
+        }
+        back.append_slice(old.items[at..]);
+        try #expect(back.items == new.items);
+    }
 }
