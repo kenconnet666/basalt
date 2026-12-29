@@ -42,5 +42,6 @@ pub fn main() void {
     var .{ *x, y } = xy;
     x.* += 1;
     y += 100; // 拷贝
+    _ = y;
     io.println($"{xy[0]} {xy[1]}");
 }

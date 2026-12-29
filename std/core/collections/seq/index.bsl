@@ -66,6 +66,11 @@ pub fn range(lo: usize, hi: usize) Seq(Range) {
     return .{ .inner = .{ .i = lo, .end = hi } };
 }
 
+// [lo, hi) 的整数，从大的往小的给（倒着数，不分配）：for i in seq.range_down(0, n) { … }
+pub fn range_down(lo: usize, hi: usize) Seq(RangeDown) {
+    return .{ .inner = .{ .lo, .i = hi } };
+}
+
 // chain 的另一段：元素类型要是 T（在签名里查，不对就报这一条，不连带出 Chain 里的错）
 fn SameItem(T: type, J: type) type {
     if (Item(J) != T) #compile_error($"seq.chain: both sides give the same type, found {T} and {Item(J)}");
@@ -993,6 +998,17 @@ pub const SliceIter(T: type) = struct {
     }
 };
 
+pub const RangeDown = struct {
+    lo: usize,
+    i: usize, // 下一个给的是它的前一个
+
+    pub fn next(self: *RangeDown) ?usize {
+        if (self.i <= self.lo) return null;
+        self.i -= 1;
+        return self.i;
+    }
+};
+
 pub const Range = struct {
     i: usize,
     end: usize,
@@ -1279,6 +1295,9 @@ test "不分配的一节：filter_map / flat_map / step_by / scan / dedup / insp
     try #expect(items(nested[0..]).flat_map(|s| => s).sum() == 10);
     try #expect(range(0, 10).step_by(3).sum() == 18); // 0 3 6 9
     try #expect(range(1, 6).product() == 120 and range(0, 0).product() == 1);
+    var down: usize = 0;
+    for i in range_down(1, 4) { down = down * 10 + i; }
+    try #expect(down == 321 and range_down(3, 3).none(|_| => true) and range_down(0, 5).step_by(2).sum() == 6); // 4 2 0
     try #expect(items(xs[0..3]).scan(0 as i32, |acc, x| => acc + x).last().! == 5);
     var seen: i32 = 0;
     _ = items(xs[0..3]).inspect(|x| => {

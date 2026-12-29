@@ -13,10 +13,13 @@ import std.core.time;
 import basalt.syntax.ast;
 import basalt.front.checker.{Span};
 import basalt.front.code_index;
+import basalt.front.load;
 import basalt.front.types;
 import .analysis.{Session, Analysis};
 
-// path 当入口分析一遍，打出 path 那个模块的索引（查 LSP 的问题用）：装没装上、诊断数；每个引用一行
+fn slashes(al: mem.Allocator, path: []const u8) []const u8 { return path.replace(al, "\\", "/"); }
+
+// path 当入口分析一遍，打出 path 那个模块（是文件夹就是里头的所有模块）的索引（查 LSP 的问题用）：装没装上、诊断数；每个引用一行
 // 「行:列-行:列 种类 说明 -> 文件:行:列」、每个声明一行「decl 行:列 种类」、行内提示「hint 行:列 文字」（行列从 1 数，列按 UTF-8 字节）
 pub fn dump_index(a: mem.Allocator, path: []const u8, entry_only: bool) u8 {
     var s = Session.init(a);
@@ -42,36 +45,50 @@ pub fn dump_index(a: mem.Allocator, path: []const u8, entry_only: bool) u8 {
     ));
     for d in an.prog.diags.items { line(fmt.alloc_print(al, $"! {d.file}: {d.code} {d.message}")); }
     const unit = an.unit_of(al, path);
-    if (unit == null) {
+    const whole = unit == null and load.is_dir(path); // 给的是文件夹：里头的模块都打，每行前面带文件，位置都写全路径
+    if (unit == null and !whole) {
         line(fmt.alloc_print(al, $"{path} isn't a module of the analysis"));
         return 1;
     }
+    const root = if (whole) slashes(al, io.path.absolute(al, path) catch path).trim_end("/") else "";
+    const shown = mem.alloc(al, bool, an.unit_count());
+    for *on, i in shown, [0..) {
+        const left = if (whole) slashes(al, an.path_of(i as u32)).strip_prefix(root) else null;
+        on.* = if (unit) |u| i == u else left != null and left.starts_with("/");
+    }
+    const file: Fn(u32) []const u8 = |u| => if (whole) an.path_of(u) else io.path.file_name(an.path_of(u));
     const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-"
         else fmt.alloc_print(
             al,
-            $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}"
+            $"{file(sp.unit)}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}"
         );
     for *r in an.index.refs.items {
-        if (r.use.unit != unit) continue;
-        const b = an.position(unit, r.use.begin, .utf8);
-        const e = an.position(unit, r.use.end, .utf8);
+        const u = r.use.unit;
+        if (!an.known(r.use) or !shown[u]) continue;
+        const b = an.position(u, r.use.begin, .utf8);
+        const e = an.position(u, r.use.end, .utf8);
+        const at = if (whole) fmt.alloc_print(al, $"{file(u)}:") else "";
         line(fmt.alloc_print(
             al,
-            $"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {code_index.detail_text(al, r)} -> {where(r.decl)}"
+            $"{at}{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {code_index.detail_text(al, r)} -> {where(r.decl)}"
         ));
     }
     for d in an.index.decls.items {
-        if (d.name.unit == unit) line(fmt.alloc_print(al, $"decl {where(d.name)} {#tag_name(d.kind)}"));
+        if (an.known(d.name) and shown[d.name.unit])
+            line(fmt.alloc_print(al, $"decl {where(d.name)} {#tag_name(d.kind)}"));
     }
     for h in an.index.hints.items {
-        if (h.at.unit == unit) line(fmt.alloc_print(al, $"hint {where(h.at)} : {types.type_name(al, h.ty)}"));
+        if (an.known(h.at) and shown[h.at.unit])
+            line(fmt.alloc_print(al, $"hint {where(h.at)} : {types.type_name(al, h.ty)}"));
     }
     // 接口的实现（转到实现）：接口 / 接口的方法在这个模块里的
     for i in an.index.impls.items {
-        if (i.iface.unit == unit) line(fmt.alloc_print(al, $"impl {where(i.iface)} <- {where(i.ty)}"));
+        if (an.known(i.iface) and shown[i.iface.unit])
+            line(fmt.alloc_print(al, $"impl {where(i.iface)} <- {where(i.ty)}"));
     }
     for i in an.index.impl_methods.items {
-        if (i.want.unit == unit) line(fmt.alloc_print(al, $"impl-method {where(i.want)} <- {where(i.have)}"));
+        if (an.known(i.want) and shown[i.want.unit])
+            line(fmt.alloc_print(al, $"impl-method {where(i.want)} <- {where(i.have)}"));
     }
     return 0;
 }

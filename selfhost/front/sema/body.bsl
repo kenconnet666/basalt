@@ -1035,6 +1035,7 @@ fn big_local(b: *Body, l: *hir.Local) void {
 
 fn unused(b: *Body, l: *hir.Local, what: []const u8) void {
     if (l.used or l.hidden or l.name.len == 0 or l.name[0] == '_' or is_err(l.ty)) return;
+    if (l.written) return warn_only_written(b, l);
     if (l.is_param and l.name == "self") return; // 接口要的方法不一定看得着自己：名字改不了，不提醒
     b.x.c.warn(
         "S103", l.span,
@@ -2205,6 +2206,9 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     }
     const l = early ?? declare_var(b, v, ty);
     l.later = later;
+    if (!v.is_const and ty.data in .{ .struct_, .array }) if (init) |e| {
+        if (is_place(e)) l.copy_of = e;
+    };
     // LSP 的行内提示：推出来的类型。初值上一眼看得出类型的不提（Size{ … }、x as T、List(i32).init(a)、文本和 bool 的字面量）
     if (v.ty == null and !(v.value != null and shows_type(b, v.value, ty)))
         code_index.index_hint(b.x.c, b.at(v.name_span), ty);
@@ -2348,7 +2352,8 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     // 整个赋值要的是变量本身（判过空也不缩小）；复合赋值改的是载荷
     const quiet = b.quiet_stale;
     if (a.op == .eq) b.quiet_stale = true; // 往悬空的变量里存新的值不算读它（复合赋值是先读的：照常报）
-    const lhs = if (a.op == .eq) check_optional(b, a.lhs) else check(b, a.lhs, null);
+    const lhs = check_target(b, a.lhs, a.op == .eq);
+    if (a.op == .eq) warn_set_to_itself(b, a);
     b.quiet_stale = quiet;
     // 写的地方是经悬空的指针、切片到的（p.* = 1、ids[0] = 1）：同读它
     if (!quiet) {
@@ -3545,7 +3550,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     defer spots.deinit(b.al());
     for it in pat {
         const skip = it.value.data == .enum_lit or (it.value.data == .ident and it.value.data.ident == "_");
-        spots.push(b.al(), if (skip) null else check_optional(b, it.value));
+        spots.push(b.al(), if (skip) null else check_target(b, it.value, true));
     }
     var rhs = check(b, a.rhs, wanted_tuple(b, pat, a.rhs, spots.items));
     b.forget_assigned(n);
@@ -3587,7 +3592,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
                     rep(b, "S001", target.span, $"unknown variable '{name}' to assign field '{name}' to");
                     continue;
                 }
-                l.used = true;
+                l.written = true;
                 if (!l.is_mut) rep(b, "S009", target.span, $"can't assign to '{name}': declare it with 'var'");
                 const fv = part_of(b, local_ref(b, tmp, a.rhs.span), i, target.span);
                 blk.stmts.push(

@@ -217,6 +217,8 @@ pub const Local = struct {
     index_name: []const u8 = "", // 隐藏的局部变量代表用户写的某个名字时（left join 键里的 o）：LSP 按这个名字登记用处，声明处是 span
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
     used: bool = false,
+    written: bool = false, // 赋过值（整个或者一部分）；只赋过值、没用过也是没用到（no_effect.bsl）
+    copy_of: ?*Expr = null, // 初值是从哪里复制来的结构体 / 数组（var w = q;）
     released: bool = false,
     copied: bool = false,
     reassigned: bool = false,

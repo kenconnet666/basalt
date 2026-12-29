@@ -14,6 +14,7 @@ fn use(a: mem.Allocator) void {
     page.used = 0;
     on_purpose[0] = 0;
     fine[0] = 0;
+    _ = xs[1] + page.used + on_purpose[1] + fine[1];
     const ys = mem.alloc(a, u64, 100_000_000);
     defer mem.free(a, ys);
 }

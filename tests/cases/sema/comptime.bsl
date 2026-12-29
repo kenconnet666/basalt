@@ -8,7 +8,7 @@ fn div(a: u32, b: u32) u32 {
 }
 
 fn forever() u32 {
-    var i: u32 = 0;
+    var i: u32 = 0; // #error(S103): 'i' is written, but nothing reads it
     while (true) i +%= 1;
 }
 

@@ -2743,7 +2743,11 @@ pub const Parser = struct {
 
     // for 的数据源：区间只能写明两端的括号（[lo..hi]、[lo..hi)、[lo..)），用户 2026-12-17 定；不带括号的 lo..hi 只是切片的下标
     fn loop_range(self: *Parser, flags: u32) *Node {
-        if (self.interval_ahead()) return self.interval(false);
+        if (self.interval_ahead()) {
+            const range = self.interval(false);
+            if (self.cur() == .dot) self.range_method(range);
+            return range;
+        }
         const from = self.pos;
         const lo = self.expr(flags);
         if (self.cur() != .dot2 and self.cur() != .dot2_eq) return lo;
@@ -2766,6 +2770,37 @@ pub const Parser = struct {
             )
         );
         return self.make(whole, .{ .range = .{ .lo, .hi, .open_left = false, .inclusive } });
+    }
+
+    // for i in [0..n).reversed()、.step_by(2)（Rust 的写法）：区间不是值，没有方法；说序列那边怎么写，后面的方法跳过去接着解析
+    fn range_method(self: *Parser, range: *Node) void {
+        const r = range.data.range;
+        const first = self.pos;
+        const name = self.t[first + 1];
+        const word = self.cut(name.begin, name.end);
+        const down = word in .{ "reversed", "rev", "reverse", "backwards", "down" };
+        while (self.accept(.dot)) {
+            if (self.cur() == .identifier) _ = self.advance();
+            if (self.cur() == .l_paren) _ = self.args();
+        }
+        const lo = if (r.lo) |x| self.cut(x.span.begin, x.span.end) else "0";
+        const hi = if (r.hi) |x| self.cut(x.span.begin, x.span.end) else "hi";
+        const end = if (r.inclusive) fmt.alloc_print(self.a, $"{hi} + 1") else hi;
+        const rest = self.cut(self.t[first].begin, self.t[self.pos - 1].end);
+        const new = if (down) fmt.alloc_print(self.a, $"seq.range_down({lo}, {end})")
+            else fmt.alloc_print(self.a, $"seq.range({lo}, {end}){rest}");
+        const whole = Span{ .begin = range.span.begin, .end = self.t[self.pos - 1].end };
+        const exact = r.hi != null and !r.open_left;
+        self.remark(
+            whole,
+            if (down) fmt.alloc_print(
+                self.a, $"a range isn't a value and has no methods; to count down, '{new}' ('import std.core.seq')"
+            )
+            else fmt.alloc_print(
+                self.a, $"a range isn't a value and has no methods; the sequence is '{new}' ('import std.core.seq')"
+            ),
+            if (exact) self.written(whole, new) else null
+        );
     }
 
     // switch 的分支项包括常量、.名字、区间和元组模式。区间写在 in 后面（in [1..5] =>，同成员测试；用户 2026-12-17 定）

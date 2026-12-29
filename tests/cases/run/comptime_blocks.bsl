@@ -21,6 +21,7 @@ fn tag(comptime n: usize) []const u8 {
         s[0] = 'a';
         s[1] = 'b';
         s[2] = '0' + (n as u8);
+        if (s[1] != 'b') #compile_error("never");
     }
     return if (n == 3) "ab3" else "?";
 }

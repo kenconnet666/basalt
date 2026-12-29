@@ -21,6 +21,7 @@ fn filled() void {
     seen[3] = true;
     grid[1][2] = 7;
     _ = line;
+    _ = .{ seen, grid };
 }
 
 fn pairs() void {

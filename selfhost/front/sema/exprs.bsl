@@ -1612,6 +1612,7 @@ fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr 
     // 右边只在左边为真（and）/ 假（or）时才算：按这个收窄
     const saved = b.facts.items.len;
     b.assume_choice(x, is_and);
+    warn_same_sides(b, bin, x.ty);
     const y = if (is_err(x.ty) and !is_and) expr(b, bin.rhs, null) else condition_part(b, bin.rhs, pre);
     b.facts.items = b.facts.items[0..saved];
     if (is_err(x.ty) and !is_and) return error_expr(b, n.span); // m.get(w) or 0：说过该写 ??，整个不再当 bool 报一遍
@@ -1796,6 +1797,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const beside = if (ahead) |y| (if (y.ty.data is .vector v) v.elem
         else if (y.ty.is_int() or y.ty.is_float()) y.ty else hint) else operand_hint(bin.lhs, hint);
     var x = check(b, bin.lhs, beside);
+    if (op in .{ .sub, .div, .rem, .band, .bor, .bxor }) warn_same_sides(b, bin, x.ty);
     if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
     if (x.ty.data == .vector)
         return vector_binary(b, op, x, check(b, bin.rhs, beside_vector(b, bin.rhs, x.ty)), n.span, bin.op_span); // 向量 / 矩阵：另一边是标量时广播
@@ -2057,6 +2059,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const first = if (swapped) bin.rhs else bin.lhs;
     const second = if (swapped) bin.lhs else bin.rhs;
     var x = check(b, first, null);
+    warn_same_sides(b, bin, x.ty);
     if (x.ty.data == .union_ and second.data == .enum_lit and eq_ne) { // s == .none：比标签
         const ut = x.ty.data.union_;
         const name = second.data.enum_lit;
@@ -2128,6 +2131,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);
     if (!unify(b, &x, &y, bin.op_span)) return false_;
     const t = x.ty;
+    warn_always(b, bin, c, x, y);
     if (eq_ne and t.data == .meta) { // f.type == i32：类型在编译期比
         if (x.data == .type_value and y.data == .type_value)
             return mk(b, tt.bool_t, n.span, .{ .bool_ = (x.data.type_value == y.data.type_value) == (c == .eq) });
