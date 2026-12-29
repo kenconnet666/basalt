@@ -168,7 +168,12 @@ fn pairs(b: *Body, n: *const ast.Node) bool {
 // 第一个捕获叫 i、idx、index 这类名字的（别的语言里下标在前）补在前面、是确定的，别的补在后面
 fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
     if (f.operands.len == 1) { // 序列的类型在别处报过错：是不是表都不知道，不跟着说
-        if (path_type(b, f.operands[0])) |t| { if (is_err(t)) return; }
+        if (path_type(b, f.operands[0])) |t| {
+            if (is_err(t)) return;
+        } else if (f.operands[0].data == .call and !checks_clean(b, f.operands[0])) { // by.sorted() 没有这个方法：先说它
+            _ = expr(b, f.operands[0], null);
+            return;
+        }
     }
     const hint = two_for_one(b, f);
     // 知道是一串（一项也不是两个值）的：另一个只会是下标。模块里的常量要试查才知道类型，得在报之前（试查完“刚报的那条”就没了）

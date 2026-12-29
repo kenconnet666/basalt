@@ -87,7 +87,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         } else if (how.starts_with("chains start")
                 or how.starts_with("it's in std.core.seq") and c.args.len == 1 and c.args[0].data == .lambda)
-            chain_from(b, &f, "seq.items(");
+            chain_from(b, &f, "seq.items(", ")");
         if (how.starts_with("it's a function of std.core.seq") and c.args.len == 1) { // xs.chunks(3) → seq.chunks(xs, 3)
             const own = if (f.name in .{ "chunks", "chunked" }) "chunks" else "windows";
             const new = fmt.alloc_print(b.al(), $"seq.{own}({n_text(b, f.base.span)}, {n_text(b, c.args[0].span)})");
@@ -120,13 +120,13 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             b, "S012", f.name_span,
             $"{tname(b, base.ty)} has no method '{f.name}': it's '{own}' of a chain, 'seq.items({n_text(b, f.base.span)}).{own}(…)' (import std.core.seq)"
         );
-        chain_from(b, &f, "seq.items(");
+        chain_from(b, &f, "seq.items(", ")");
     } else if (spelling.on_iterator(t, f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         if (how.starts_with("an iterator doesn't know") and c.args.len == 0) { // s.split(" ").len()
             const new = fmt.alloc_print(b.al(), $"seq.of({n_text(b, f.base.span)}).count()");
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
-        } else chain_from(b, &f, "seq.of(");
+        } else chain_from(b, &f, "seq.of(", ")");
     } else if (spelling.written_on_std(tname(b, t), f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         entry_to_get_or_put(b, n, &f, c);
@@ -451,6 +451,8 @@ pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: []const *ast.Node, c
         b, "S012", f.name_span,
         $"{tname(b, t)} has no method '{f.name}': its elements are in '.items' (a slice 'xs'), where {h}"
     );
+    if (chain or h.starts_with("it's in std.core.seq") and args.len == 1 and args[0].data == .lambda)
+        chain_from(b, &f, "seq.items(", ".items)"); // rows.filter(…) → seq.items(rows.items).filter(…)
     if (args.len == 0) for .{ start, at } in [_].{ []const u8, []const u8 }{ // list.first() → list.items[0]
         .{ "the first one is", "[0]" }, .{ "the last one is", "[^1]" }
     } {
@@ -525,21 +527,21 @@ pub fn unwrap_elsewhere(b: *Body, n: *ast.Node, base: *hir.Expr, f: ast.FieldExp
 }
 
 // xs.map(…)、it.collect(a)：链从 seq.items(xs)、seq.of(it) 起（start 是哪个）；一串上没有这个方法的不改
-pub fn chain_from(b: *Body, f: *const ast.FieldExpr, start: []const u8) void {
+pub fn chain_from(b: *Body, f: *const ast.FieldExpr, start: []const u8, end: []const u8) void {
     const name = spelling.seq_method(f.name) ?? return;
     const at = b.at(f.base.span);
     const c = b.x.c;
     if (name != f.name) {
         c.w.fix(fmt.alloc_print(b.al(), $"write '{start}…).{name}'"), &.{
             .{ .span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, .text = start },
-            .{ .span = .{ .unit = at.unit, .begin = at.end, .end = at.end }, .text = ")" },
+            .{ .span = .{ .unit = at.unit, .begin = at.end, .end = at.end }, .text = end },
             .{ .span = b.at(f.name_span), .text = name }
         });
         return;
     }
     c.w.fix(fmt.alloc_print(b.al(), $"write '{start}…).{name}'"), &.{
         .{ .span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, .text = start },
-        .{ .span = .{ .unit = at.unit, .begin = at.end, .end = at.end }, .text = ")" }
+        .{ .span = .{ .unit = at.unit, .begin = at.end, .end = at.end }, .text = end }
     });
 }
 

@@ -454,7 +454,8 @@ pub fn items_field(t: *const Type) bool {
 }
 
 /// 元素放在哪个字段里：items（List 这样的）、list（process.Args）……一看就是装元素的名字、是切片；不是装元素的给 null
-pub fn elements_field(t: *const Type) ?[]const u8 {
+pub fn elements_field(t0: *const Type) ?[]const u8 {
+    const t = if (t0.data == .pointer and !t0.data.pointer.many) t0.data.pointer.elem else t0; // 指着列表的：取字段照样这么写
     if (t.data != .struct_) return null;
     for name in ([_][]const u8{ "items", "list", "entries", "elements", "values", "rows" }) {
         const i = t.data.struct_.field_index(name) ?? continue;

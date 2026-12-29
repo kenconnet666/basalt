@@ -7,13 +7,14 @@
 
 - 便宜的几步（种子、排版、文档、文档里的例子、检查）先同时跑，有一步不过就停；
 - 再按改动的文件挑组，同时跑；没过的那几条当场重跑一次（机器满载时偶尔超时），两次都不过就把别的也停掉，不白等；
+  上一趟没过、这次只改了用例或文档的，已经过了的组不重跑（编译器、标准库动了就全部重来）；
 - 全量不在本机跑：推上去以后 GitHub 的 CI 跑（用户 2026-12-25 定：“并行并且全量交给github”）。只在本机的几个仓库 CI 够不到，
   装好以后用语言服务把它们打开一遍；
 - 结尾打出 master 上最近一次 CI 的结果：红了的下一版先修。
 
 跑着的时候别改 selfhost / std / tests / docs：提交的是整个工作树（git add -A）。
 """
-import argparse, json, os, re, shutil, subprocess, sys, threading, time
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -26,6 +27,8 @@ AT_ONCE = 6  # 同时跑几组：每组自己也开线程，再多只会互相�
 WASI = Path("C:/code/refs/wasi")  # CI 的 wasm 作业用的那两份（sysroot、wasmtime）；没有就跳过那一组
 NEIGHBORS = ["basalt-ui", "basalt-query", "basalt-sql-drive"]
 
+
+passed_now = set()  # 这一趟里过了的组
 
 def env(home=ROOT, **more):
     e = dict(os.environ, BASALT_DAEMON="0", BASALT_HOME=home.as_posix(), PYTHONUTF8="1")
@@ -302,6 +305,47 @@ def pick(files):
     return [n for n, (starts, _) in GROUPS.items() if not starts or any(f.startswith(tuple(starts)) for f in files)]
 
 
+# 上一次预检没过、这次改的只是这些：过了的组不重跑，只跑看得见它的那几组。别的（编译器、标准库）动了就全部重来
+SEEN_BY = {
+    "tests/codegen/": ["codegen"],
+    "tests/debug/": ["debug", "debug-linux"],
+    "tests/cases/": ["cases-run", "cases-sema", "cases-wasi"],
+    "docs/syntax.md": ["test-ide"],
+    "docs/": [],
+    "tools/check/hot.py": ["hot"],
+    "tools/check/lsp_open.py": ["open"],
+    "tools/check/": [],
+}
+PASSED = OUT / "passed.json"
+
+
+def state():
+    """现在这棵树：从哪个提交起、改过的文件各是什么内容"""
+    files = {}
+    for f in changed():
+        at = ROOT / f
+        files[f] = hashlib.sha1(at.read_bytes()).hexdigest() if at.exists() else ""
+    return {"base": git("rev-parse", "origin/master"), "files": files}
+
+
+def remembered(now):
+    """上一次没过的那趟里已经过了、这次改的又碰不着的组"""
+    try:
+        old = json.loads(PASSED.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if old["base"] != now["base"]:
+        return set()
+    touched = {f for f in old["files"].keys() | now["files"].keys() if old["files"].get(f) != now["files"].get(f)}
+    again = set()
+    for f in touched:
+        seen = next((groups for start, groups in SEEN_BY.items() if f.startswith(start)), None)
+        if seen is None:
+            return set()
+        again.update(seen)
+    return set(old["passed"]) - again
+
+
 def step(name, work):
     t = time.time()
     code, out = work()
@@ -309,6 +353,8 @@ def step(name, work):
         return name, 0  # 别的先定了不过：这一步没跑完，不算它的
     (OUT / f"{name}.txt").write_text(out, encoding="utf-8")
     lines = [x for x in out.splitlines() if x.strip() and not x.startswith(("ok ", "slow "))]
+    if code == 0 and name in GROUPS:
+        passed_now.add(name)
     say(f"{'ok  ' if code == 0 else 'FAIL'} {name:<17} {time.time() - t:4.0f} s  {lines[-1][:120] if lines else ''}")
     return name, code
 
@@ -378,13 +424,20 @@ def precheck(said=""):
         for n in bad:
             show(n)
         sys.exit(f"PRECHECK FAILED: {', '.join(bad)}")
-    groups = pick(changed())
+    now = state()
+    kept = remembered(now)
+    passed_now.update(kept)
+    groups = [n for n in pick(changed()) if n not in kept]
+    if kept:
+        say(f"passed before, nothing they see has changed: {' '.join(sorted(kept))}")
     say(f"groups: {' '.join(groups)}")
     still = together({n: lambda n=n: twice(n) for n in groups})
     if still:
+        PASSED.write_text(json.dumps({**now, "passed": sorted(passed_now - set(still))}), encoding="utf-8")
         for n in still:
             show(n)
         sys.exit(f"PRECHECK FAILED: {', '.join(still)}")
+    PASSED.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- 编、推送、装

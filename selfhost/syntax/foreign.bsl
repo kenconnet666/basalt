@@ -1993,6 +1993,48 @@ pub fn list_in_brackets(p: *const Parser) ?usize {
     return null;
 }
 
+/// [r.who for r in rows if r.paid > 5]（Python 的推导式）、sum(r.paid for r in rows) 的实参：说一条链怎么写，整段跳过。
+/// open 是前面的括号（现在在它后面第一个记号上），不是这种的是 null
+pub fn comprehension(p: *Parser, open: usize) ?*Node {
+    var depth: i32 = 1;
+    var from: usize = 0; // for 在哪
+    var inside: usize = 0; // in
+    var only: usize = 0; // 最后面的 if
+    var i = open + 1;
+    while (true) : (i += 1) {
+        const k = p.kind_at(i);
+        if (k == .eof or k == .semicolon) return null;
+        depth += bracket_delta(k);
+        if (depth == 0) break;
+        if (depth != 1) continue;
+        if (k == .comma and inside == 0 and from == 0) return null; // 几个元素、几个实参
+        if (k == .kw_for and from == 0) from = i;
+        if (from != 0 and inside == 0 and k == .identifier and p.text(i) == "in") inside = i;
+        if (inside != 0 and k == .kw_if) only = i;
+    }
+    if (inside == 0 or from == open + 1) return null;
+    const part: Fn(usize, usize) []const u8 = |x, y| => p.cut(p.t[x].begin, p.t[y - 1].end).trim();
+    const elem = part(open + 1, from);
+    const names = part(from + 1, inside);
+    const source = part(inside + 1, if (only != 0) only else i);
+    const kept = if (only != 0) fmt.alloc_print(p.a, $".filter(|{names}| => {part(only + 1, i)})") else "";
+    const mapped = if (elem == names) "" else fmt.alloc_print(p.a, $".map(|{names}| => {elem})");
+    const list = p.kind_at(open) == .l_bracket;
+    const chain = fmt.alloc_print(p.a, $"seq.items({source}){kept}{mapped}{if (list) ".collect(a)" else ""}");
+    const whole = if (list) p.span_of(open).to(p.span_of(i)) else p.span_of(open + 1).to(p.span_of(i - 1));
+    p.remark(
+        whole,
+        fmt.alloc_print(
+            p.a,
+            $"there are no comprehensions; a chain reads left to right: '{chain}' (import std.core.seq{if (list) "; 'a' is an allocator" else ""})"
+        ),
+        p.written(whole, chain)
+    );
+    p.mark_broken(); // 照空的接着解析，类型落不上：这条语句里连带的不报
+    p.pos = if (list) i + 1 else i;
+    return p.make(whole, .{ .anon_init = &.{} });
+}
+
 /// 一串字面量是哪一种：都是数、都是文字的给那一种（整数和小数混着算小数），别的是 null
 pub fn same_kind(before: ?Tok, k: Tok) ?Tok {
     if (k not in .{ Tok.int_lit, Tok.float_lit, Tok.string_lit }) return null;

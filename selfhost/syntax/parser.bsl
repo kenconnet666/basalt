@@ -277,7 +277,7 @@ pub const Parser = struct {
     }
 
     // 这条语句解析不下去了（silenced 刚立起来）：从它的开头到这里记成坏的；跳到接得上的地方以后 mend 把结尾挪过去
-    fn mark_broken(self: *Parser) void {
+    pub fn mark_broken(self: *Parser) void {
         const from = #min(self.stmt_from, self.pos);
         self.broken.push(self.a, .{ .begin = self.t[from].begin, .end = self.cur_span().end });
     }
@@ -1883,6 +1883,7 @@ pub const Parser = struct {
                     if (amp) return none;
                     return self.make(whole, .{ .unary = .{ .op = .amp, .operand = none } });
                 }
+                if (comprehension(self, self.pos)) |n| return n;
                 if (list_in_brackets(self)) |close| { // [1, 2, 3]（别的语言的数组）：报一条、带改法，照 .{ 1, 2, 3 } 接着解析
                     const whole = self.cur_span().to(self.span_of(close));
                     const inner = self.cut(self.cur_span().end, self.t[close].begin);
@@ -2261,7 +2262,7 @@ pub const Parser = struct {
         _ = self.expect(.l_paren);
         while (self.cur() != .r_paren and self.cur() != .eof) {
             named_argument(self);
-            out.push(self.expr(0));
+            out.push((if (out.items.len == 0) comprehension(self, self.pos - 1) else null) ?? self.expr(0)); // sum(r.paid for r in rows)
             if (!self.another(self.value_ahead())) break;
         }
         _ = self.expect(.r_paren);

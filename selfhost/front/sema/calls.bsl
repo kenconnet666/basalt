@@ -2269,6 +2269,11 @@ pub fn fn_instance(
                         b, "S002", .{ .begin = x.span.begin, .end = x.span.end },
                         $"'{f.name}' takes {wanted} for '{who}', found {tname(b, x.ty)}{hint}"
                     );
+                    if (hint.starts_with("; pass its '.")) {
+                        const end = b.at(.{ .begin = x.span.end, .end = x.span.end });
+                        const more = fmt.alloc_print(a, $".{elements_field(x.ty).!}");
+                        b.x.c.fix(fmt.alloc_print(a, $"pass its '{more}'"), end, more);
+                    }
                     if (gives_back.len != 0 and n_text(b, at).starts_with("mem.free(")) b.x.c.fix(
                         fmt.alloc_print(a, $"write '{gives_back}'"), b.at(at), gives_back
                     );
@@ -2717,6 +2722,7 @@ pub fn fn_box(site: *const Site) *hir.Expr {
             return error_expr(b, s);
         }
         l.used = true;
+        code_index.index_captured(b, k.span, l);
         keep.push(l);
         vals.push(place_in(b, l, k.span)); // 在这里算（lambda 里的 #fn_box 从外一层的上下文拿）
     }
