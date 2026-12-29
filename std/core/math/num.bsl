@@ -16,6 +16,7 @@ pub fn clamp(x: $T, lo: T, hi: T) T {
     return #min(#max(x, lo), hi);
 }
 
+@also_called("unsigned_abs", "fabs", "absolute")
 pub fn abs(x: $T) T {
     per_lane(T);
     return #abs(x);
@@ -44,11 +45,19 @@ pub fn min_of(T: type) T {
     return if (comptime #is_signed(T)) -max_of(T) - 1 else 0;
 }
 
-/// 换成另一种整数，装不下的停在它的两头：`(300 as i32).saturate(u8)` 是 255，`(-5 as i32).saturate(u8)` 是 0。
-/// `x as T` 装不下是非法行为、`#trunc` 是回绕；浮点 `as` 整数本来就是饱和的，这是整数之间的
+/// 换成整数，装不下的停在它的两头：`(300 as i32).saturate(u8)` 是 255，`(-5 as i32).saturate(u8)` 是 0。
+/// 小数也收：去掉小数部分，太大太小的停在两头，NaN 是 0（`(1e10 as f64).saturate(i32)`）。
+/// 和 `x as T` 差在：那是说“一定装得下”，调试档装不下就停；`#trunc(T, x)` 是回绕
+@also_called("saturating_cast", "saturate_cast", "lossy_cast", "clamp_cast", "sat_cast")
 pub fn saturate(x: $S, T: type) T {
-    integer(S);
     integer(T);
+    if (comptime #type_kind(S) == .float) {
+        if (x != x) return 0;
+        if (x >= past(S, T)) return max_of(T);
+        if (x <= min_of(T) as S) return min_of(T);
+        return x as T;
+    }
+    integer(S);
     const bits = comptime #max(#bits(S), #bits(T)); // 两边都装得下的宽度里比
     if (comptime #is_signed(S)) {
         if (x < 0) {
@@ -64,14 +73,25 @@ pub fn saturate(x: $S, T: type) T {
     return if ((x as W) > (max_of(T) as W)) max_of(T) else x as T;
 }
 
-/// 整数 x 放得进 T 就是它，放不下是 null：外面来的数（文件里的长度、脚本给的编号）收窄以前先问。放不下就是程序错了的写 `x as T`（调试档停下），
-/// 要封顶的写 saturate
+// T 装得下的最大的数再加一，写成浮点 S：总是 2 的幂，精确。max_of(T) 写成浮点常常往上舍一格，拿它比会放过一个装不下的
+fn past(S: type, T: type) S {
+    const n = comptime #bits(T) - (if (#is_signed(T)) 1 else 0);
+    return ((1 as #Int(.unsigned, n + 1)) << n) as S;
+}
+
+/// x 放得进 T 就是它，放不下是 null：外面来的数（文件里的长度、脚本给的编号）收窄以前先问。放不下就是程序错了的写 `x as T`（调试档停下），
+/// 要封顶的写 saturate。小数得正好是整数才算放得进（2.5、NaN、太大的都是 null）；要去掉小数部分的先 `#trunc(x)`
 /// T 是枚举时：有哪个成员是这个值就给它，没有是 null（读文件、收网络包里的种类；`x as Kind` 对来路不明的数不查）
 @also_called(
     "try_from", "try_into", "try_cast", "cast", "in_range", "int_cast", "narrow", "as_checked", "int_to_enum",
     "enum_from_int", "to_enum", "from_int"
 )
 pub fn checked_cast(x: $S, T: type) ?T {
+    if (comptime #type_kind(S) == .float) {
+        integer(T);
+        if (x != #trunc(x) or x >= past(S, T) or x < min_of(T) as S) return null; // NaN 和自己不等，在第一条里
+        return x as T;
+    }
     integer(S);
     if (#type_kind(T) == .enum_) {
         for m in #fields(T) { if (x as i128 == m.value as i128) return m.value as T; }
@@ -83,6 +103,7 @@ pub fn checked_cast(x: $S, T: type) ?T {
 }
 
 // -1、0、1（无符号的只有 0、1；浮点的 NaN 给 NaN 本身）
+@also_called("signum", "sgn")
 pub fn sign(x: $T) T {
     numeric(T);
     if (#type_kind(T) == .float) {
@@ -203,30 +224,52 @@ pub fn checked_mul(x: $T, y: T) ?T {
     return #checked_mul(x, y);
 }
 
+@also_called("rotl", "rol", "rotate_l")
 pub fn rotate_left(x: $T, n: u32) T {
     return #rotl(x, n);
 }
 
+@also_called("rotr", "ror")
 pub fn rotate_right(x: $T, n: u32) T {
     return #rotr(x, n);
 }
 
+@also_called("popcount", "pop_count", "popcnt", "bit_count", "count_bits", "hamming_weight")
 pub fn count_ones(x: $T) u32 {
     return #pop_count(x);
 }
 
+@also_called("clz", "nlz", "lzcnt", "countl_zero", "number_of_leading_zeros")
 pub fn leading_zeros(x: $T) u32 {
     return #clz(x);
 }
 
+@also_called("ctz", "ntz", "tzcnt", "countr_zero", "number_of_trailing_zeros")
 pub fn trailing_zeros(x: $T) u32 {
     return #ctz(x);
 }
 
+/// 正好是 2 的几次方（0 不是）。只收无符号的
+@also_called("is_pow2", "is_pow_of_two", "is_power_of_2", "has_single_bit", "ispow2")
+pub fn is_power_of_two(x: $T) bool {
+    unsigned(T);
+    return x != 0 and x & (x - 1) == 0;
+}
+
+/// 不小于 x 的最小的 2 的幂：5 是 8，8 是 8，0 是 1。大到 T 放不下是程序错了（调试档停下）
+@also_called("ceil_power_of_two", "ceil_pow2", "bit_ceil", "round_up_to_power_of_two", "next_pow2")
+pub fn next_power_of_two(x: $T) T {
+    unsigned(T);
+    if (x <= 1) return 1;
+    return 1 as T << (#bits(T) - #clz(x - 1)) as u32;
+}
+
+@also_called("bit_reverse", "bitreverse")
 pub fn reverse_bits(x: $T) T {
     return #bit_reverse(x);
 }
 
+@also_called("byte_swap", "bswap", "byteswap", "reverse_bytes")
 pub fn swap_bytes(x: $T) T {
     return #byte_swap(x);
 }
@@ -319,6 +362,33 @@ test "数的方法：clamp / abs / min / max / sign / lerp / is_nan / is_finite"
     const zero: f64 = 0.0;
     const n = zero / zero;
     try #expect(n.is_nan() and !n.is_finite() and f.is_finite());
+}
+
+test "2 的幂：是不是、往上取到哪" {
+    try #expect(is_power_of_two(1 as u32) and is_power_of_two(64 as usize) and !is_power_of_two(0 as u8));
+    try #expect(!is_power_of_two(6 as u32) and (128 as u8).is_power_of_two());
+    try #expect((0 as u32).next_power_of_two() == 1 and (5 as u32).next_power_of_two() == 8);
+    try #expect((8 as u64).next_power_of_two() == 8 and (100 as u8).next_power_of_two() == 128);
+}
+
+test "小数换整数：saturate 停在两头、NaN 是 0；checked_cast 只收正好是整数、装得下的" {
+    try #expect((1e10 as f64).saturate(i32) == max_of(i32) and (-1e10 as f64).saturate(i32) == min_of(i32));
+    try #expect((2.9 as f32).saturate(u8) == 2 and (-0.5 as f32).saturate(u8) == 0 and (-3.0 as f64).saturate(u8) == 0);
+    try #expect(((0.0 as f64) / 0.0).saturate(i64) == 0 and ((1.0 as f32) / 0.0).saturate(u64) == max_of(u64));
+    try #expect((2147483647.0 as f64).saturate(i32) == max_of(i32)
+        and (2147483648.0 as f32).saturate(i32) == max_of(i32));
+    try #expect((9223372036854775808.0 as f64).saturate(i64) == max_of(i64)
+        and (60000.0 as f16).saturate(i32) == 60000);
+    try #expect((255.0 as f64).saturate(u8) == 255
+        and (255.9 as f64).saturate(u8) == 255
+        and (256.0 as f64).saturate(u8) == 255);
+    try #expect(checked_cast(3.0 as f64, i32).! == 3 and checked_cast(-128.0 as f32, i8).! == -128);
+    try #expect(checked_cast(2.5 as f64, i32) == null and checked_cast((0.0 as f64) / 0.0, i32) == null);
+    try #expect(checked_cast(128.0 as f32, i8) == null and checked_cast(-1.0 as f64, u32) == null);
+    try #expect(checked_cast(9223372036854775808.0 as f64, i64) == null
+        and checked_cast((1.0 as f64) / 0.0, u128) == null);
+    try #expect(checked_cast(#trunc(-7.9 as f64), i32).! == -7
+        and checked_cast(18446744073709549568.0 as f64, u64) != null);
 }
 
 test "checked_cast：放得下给数、放不下是 null，正负、宽窄、64 位的两头" {

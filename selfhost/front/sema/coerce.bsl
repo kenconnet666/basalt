@@ -91,6 +91,8 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
         );
     }
     member_fix(b, e, to);
+    if (gives_up(b, e, to))
+        b.x.c.fix("return the error", .{ .unit = e.span.unit, .begin = e.span.begin, .end = e.span.begin }, "return ");
     null_check_fix(b, e, to);
     interface_fix(b, e, to);
     address_fix(b, e, to);
@@ -549,6 +551,13 @@ pub fn signature_of(t: *const Type) ?types.FnInfo {
 }
 
 // 类型对不上时常见的几种：差一步就对了的，说出那一步（“expected i32, found ?i32”后面接的半句）
+// 要一个值、给了一个错误，而这个函数能返回错误：多半是想带着它返回
+fn gives_up(b: *Body, e: *const hir.Expr, to: *const Type) bool {
+    if (e.ty.data != .error_set or to.data == .error_union or b.x.c.span_text(e.span).len == 0) return false;
+    const t = b.func?.ty ?? return false;
+    return t.data == .function and t.data.function.ret.data in .{ .error_union, .error_set };
+}
+
 fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (as_function(b, e, to)) |new| return fmt.alloc_print(b.al(), $": it wants a function, '{new}'");
     const from = e.ty;
@@ -590,9 +599,11 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             $" (a slice whose length is known is copied into an array with '.*': 'xs[0..{to.data.array.len}].*')"
         );
     const text = b.x.c.span_text(e.span);
-    // vars.get(n) ?? error.unknown：算到一半要放弃，是 return
-    if (from.data == .error_set and text.starts_with("error.") and to.data != .error_union)
-        return fmt.alloc_print(b.al(), $" (to give up with that error from here, write 'return {text}')");
+    // vars.get(n) ?? error.unknown、?? self.fail(…)：算到一半要放弃，是 return
+    if (gives_up(b, e, to))
+        return fmt.alloc_print(
+            b.al(), $" (to give up with that error from here, write 'return {if (text.len <= 40) text else "…"}')"
+        );
     // 要接口的值、给了满足它的东西：转成接口值要显式写 as，而且是从指针转（接口值指着那个东西，不存一份）；不满足的说差在哪
     if (to.data == .interface_) {
         const it = to.data.interface_;

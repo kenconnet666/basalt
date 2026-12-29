@@ -431,6 +431,11 @@ pub fn foreign_modifiers(p: *Parser, in_type: bool) void {
     while (p.cur() == .identifier) {
         const next = p.peek(1);
         const word = p.cur_text();
+        if (word == "inline" and next in .{ .kw_fn, .kw_export, .kw_pub, .kw_extern }) {
+            no_inline(p, p.pos);
+            _ = p.advance();
+            continue;
+        }
         if (next not in .{ .kw_fn, .kw_const, .kw_var, .kw_pub, .identifier }
                 and !(next == .tilde and word == "virtual"))
             return;
@@ -446,12 +451,17 @@ pub fn foreign_modifiers(p: *Parser, in_type: bool) void {
             );
             return;
         }
-        const changes = in_type and word in .{ "final", "readonly", "mutating", "override", "protected" };
+        const changes = if (in_type) word in .{ "final", "readonly", "mutating", "override", "protected" }
+            else word in .{ "final", "constexpr", "consteval" } and next in .{ .kw_const, .kw_fn };
         if (word != "private" and word != "static" and word != "internal" and word != "async" and !changes) return;
         const why = if (word == "async")
             "a function just runs and its caller waits (to run things side by side, start threads: std.thread)"
             else if (word == "mutating") "a method that changes the value takes a pointer to it, 'self: *Self'"
             else if (word == "override") "a method an interface asks for is just written, with the same name and types"
+            else if (word == "constexpr" or word == "consteval")
+            "any function can be called at compile time ('comptime f()', the value of a global 'const')"
+            else if (!in_type
+                and word == "final") "a 'const' never changes, and there's no subclass to override a function"
             else if (word == "final" or word == "readonly")
             "a field changes when the whole value can (a 'const' written in a type belongs to the type)"
             else if (in_type and word == "static")
@@ -469,6 +479,15 @@ pub fn foreign_modifiers(p: *Parser, in_type: bool) void {
         );
         _ = p.advance();
     }
+}
+
+// 第 at 个记号是 inline：不用写
+fn no_inline(p: *Parser, at: usize) void {
+    p.remark(
+        p.span_of(at),
+        "'inline fn' isn't part of basalt: declare 'fn' (LLVM inlines small functions; '@inline(.always)' forces it)",
+        .{ .title = "remove it", .begin = p.span_of(at).begin, .end = p.span_of(at + 1).begin, .text = "" }
+    );
 }
 
 // C 的预处理（#define、#include、#ifdef……）：说这里怎么写，跳过这一行（它不以 ; 结尾，照语句恢复会吃掉下一条声明）
@@ -567,6 +586,12 @@ fn lists_fields(p: *const Parser, i0: usize) bool {
 // 换成 pub 接着解析；export fn（导出给 C）照旧不管
 pub fn foreign_export(p: *Parser) void {
     if (p.cur() != .kw_export) return;
+    if (p.is_ident_at(1, "inline") and p.peek(2) == .kw_fn) { // export inline fn：照 export fn 接着解析
+        no_inline(p, p.pos + 1);
+        _ = p.advance();
+        p.t[p.pos].kind = .kw_export;
+        return;
+    }
     const default = p.is_ident_at(1, "default");
     const n: usize = if (default) 2 else 1;
     const word = p.text(p.pos + n);

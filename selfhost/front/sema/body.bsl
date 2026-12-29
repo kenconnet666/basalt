@@ -153,6 +153,8 @@ pub const Body = struct {
     binding: bool = false, // 正在查循环里一个局部变量的初值（var t = try thread.spawn(…)）：S119 先记在 later 里
     later: ?*const hir.LaterWarning = null,
     own_braces: bool = false, // 正在查的字符串里 {…} 是它自己的语法（#asm 的模板）：不报 S118
+    tuple_depth: u32 = 0, // 正在查没有类型的 .{ … }，几层
+    tuple_said: bool = false, // 最外面那个里已经说过一次“数要写类型”：十几个数是同一回事，不一个个报
     tail_said: bool = false, // 函数体最后一句是个值、已经说过“要写 return”：不再报走到末尾没有 return
     locals: RawList(*hir.Local) = .{}, // 声明过的局部变量（S103）
     placed: HashMap(*ast.Node, *Type) = .{}, // 就地写的、每处自己的类型（resolve 的 named_in_place）；记在最外面那层

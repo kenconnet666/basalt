@@ -105,7 +105,11 @@ pub fn operand(a: mem.Allocator, s: []const u8) []const u8 {
             continue;
         }
         if (ch == ')' or ch == ']' or ch == '}') depth -= 1;
-        if (depth == 0 and !ascii.is_ident(ch) and ch not in .{ '.', '#', '@', '(', ')', '[', ']', '{', '}' })
+        const suffix = i > 0 and s[i - 1] == '.' and (ch == '!' or ch == '*') // x.!、p.*、x?.y：还是一整个
+            or ch == '?' and i + 1 < s.len and s[i + 1] == '.';
+        if (depth == 0 and !suffix and !ascii.is_ident(ch) and ch not in .{
+            '.', '#', '@', '(', ')', '[', ']', '{', '}'
+        })
             return fmt.alloc_print(a, $"({s})");
         if (ch == '(' or ch == '[' or ch == '{') depth += 1;
     }
@@ -116,6 +120,10 @@ test "模板：接收者、运算数、字符写成字符串" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
+    try #expect(operand(a, "p.!.what") == "p.!.what" and operand(a, "q.*") == "q.*" and operand(a, "a?.b") == "a?.b");
+    try #expect(operand(a, "a + b") == "(a + b)"
+        and operand(a, "!x") == "(!x)"
+        and operand(a, "a.b * c") == "(a.b * c)");
     try #expect(fill(a, "$r0.fill($1)", &.{ "&xs", "0" }) == "xs.fill(0)");
     try #expect(fill(a, "($o0 / $o1)", &.{ "a + b", "f(x, 2)" }) == "((a + b) / f(x, 2))");
     try #expect(fill(a, "$r1.split($s2)", &.{ "u8", "line", "','" }) == "line.split(\",\")");

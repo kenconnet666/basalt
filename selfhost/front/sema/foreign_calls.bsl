@@ -53,6 +53,12 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         const from = if (own.starts_with("math.")) " (import std.core.math)" else "";
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}'{from}");
         fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
+    } else if (number_math(b, t, &f, c.args)) |own| { // x.powi(2) → #pow(x, 2)
+        const from = if (own.starts_with("math.")) " (import std.core.math)"
+            else if (own.starts_with("mem.")) " (import std.core.mem)"
+            else "";
+        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}'{from}");
+        fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
     } else if (on_literal(b, t, &f, c.args)) |own| { // 10.min(x) → #min(10, x)
         rep(b, "S012", f.name_span, $"a literal has no type yet, so no methods either: write '{own}'");
         fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
@@ -227,6 +233,13 @@ fn byte_test(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *a
 }
 
 // 向量上照别的语言写的方法，整个换成什么
+fn number_math(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
+    if (t.data != .int and t.data != .float or t.is_untyped() or args.len > 2) return null;
+    var texts: [2][]const u8 = .{ "", "" };
+    for x, i in args, [0..) { texts[i] = n_text(b, x.span); }
+    return spelling.on_number(b.al(), t, tname(b, t), f.name, n_text(b, f.base.span), texts[0..args.len]);
+}
+
 fn vector_math(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
     if (t.data != .vector or args.len > 2) return null;
     var texts: [2][]const u8 = .{ "", "" };

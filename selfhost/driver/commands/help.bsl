@@ -103,7 +103,7 @@ pub const commands =
     \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
     \\  test [file.bsl | folder]… [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks of a file, or of the whole package (wasm targets: one process per test; --runner="cmd args" runs them there, e.g. in an emulator for another target)
     \\  bench <file.bsl> [--time=s] [--save=name] [--baseline=name] [-- name-part…]   run the bench blocks (built with -O2), compare with a baseline
-    \\  debug <file.bsl> [--batch] [-- args…]       build and debug (type help for commands, --batch reads a script from stdin)
+    \\  debug <file.bsl> [--batch] [args…]          build and debug (type help for commands, --batch reads a script from stdin)
     \\  debug --exe <program> [-- args…]            debug an existing executable with symbols (--lldb to use LLDB)
     \\  stacks <pid> [--locals]                     the call stacks (and variables) of a running process
     \\  profile <pid> | --run <program> [args…]     where its time goes: by function, --self, --lines, --tree, --folded=file

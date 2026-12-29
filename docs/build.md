@@ -858,6 +858,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 - **露出去的只有程序自己的**：标准库、运行时的 `bs_…` 藏在里面，一个进程里装两个 basalt 写的库各用各的，不串。
 - **在别人的进程里**：装进来时只备好自己要的（哈希的种子），不装崩溃处理、不动控制台。`panic` 照旧打出原因、结束整个进程。库给出去的内存由库来放（再导出一个 `…_free`）。
 - 动态库链 C 运行时（和装它的程序共用一份系统的）；链静态库的程序另要几个系统库，编完会说（Windows：`-lsynchronization -lws2_32 -lcrypt32 -lntdll`）。静态库里是真的目标文件，不走 ThinLTO。
+- wasm 没有这一套：一个模块本来就把 `export fn` 都露出去，`--shared` 就是照平常编；`--static` 报错（那边整个模块一次链完，C 的部分登记在 `"sources"` 里）。
 - 交叉编译照旧加 `--target=`。实现：`selfhost/driver/build/c_header.bsl`（头文件、测试），`llvm/emit.bsl` 的 `library_start`、`expose`。
 
 ## 5. 工具链

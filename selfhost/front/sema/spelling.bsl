@@ -1202,7 +1202,7 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "mem",
-        .names = &.{"memset"},
+        .names = &.{ "memset", "fill" },
         .how = "bytes are filled with 'mem.set(bytes, value)', any slice with 'xs.fill(value)'"
     },
     .{
@@ -1631,8 +1631,8 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
 }
 
 // 测试框架里的断言（assert_eq(a, b)、ASSERT_TRUE(x)、Jest 的 expect(a).toBe(b)）：测试里是 try #expect(…)，
-// 别处是 if (…) #panic(…)。报了是 true
-fn test_check(b: *Body, call: ast.Span, at: Span, args: []*ast.Node, name: []const u8) bool {
+// 别处是 if (…) #panic(…)。写成内建的（#expect_eq）也认。报了是 true
+pub fn test_check(b: *Body, call: ast.Span, at: Span, args: []*ast.Node, name: []const u8) bool {
     const c = b.x.c;
     const Kind = enum { equal, differ, yes, no };
     const kind: Kind = switch (name) {
@@ -1681,11 +1681,12 @@ fn test_check(b: *Body, call: ast.Span, at: Span, args: []*ast.Node, name: []con
             $"if ({if (flipped.len != 0) flipped else "a != b"}) #panic(\"expected {if (shown.contains("\"")) "something else" else shown}\")"
         );
     const how = if (tests) "a test checks with" else "there's no assert; write";
+    const sort = if (text[at.begin as usize] == '#') "builtin '#" else "function '";
     c.err(
         "S001", at,
         fmt.alloc_print(
             c.al(),
-            $"unknown function '{name}': {how} '{new}'{if (tests) " (it shows both sides when it fails)" else ""}"
+            $"unknown {sort}{name}': {how} '{new}'{if (tests) " (it shows both sides when it fails)" else ""}"
         )
     );
     if (good.len == 0) return true;
@@ -2566,6 +2567,53 @@ pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
         }
     }
     return null;
+}
+
+/// 数上的方法（Rust、Java 的叫法）这里是内建、运算符、std.core.math 里的函数：整句怎么写。v、args 是照写的原文，ty 是它的类型。
+/// 不是这种的、实参个数对不上的是 null
+pub fn on_number(
+    a: mem.Allocator, t: *const Type, ty: []const u8, name: []const u8, v: []const u8, args: []const []const u8
+) ?[]const u8 {
+    const real = t.data == .float;
+    if (args.len == 0) return switch (name) {
+        "ln", "log_e", "loge" => fmt.alloc_print(a, $"#log({v})"),
+        "exp2", "log2", "log10", "atan", "asin", "acos" => fmt.alloc_print(a, $"#{name}({v})"),
+        "fract", "frac" => if (real) fmt.alloc_print(a, $"{v} - #trunc({v})") else null,
+        "recip", "reciprocal" => fmt.alloc_print(a, $"1 / {v}"),
+        "to_radians", "to_rad", "radians" => fmt.alloc_print(a, $"math.radians({v})"),
+        "to_degrees", "to_deg", "degrees" => fmt.alloc_print(a, $"math.degrees({v})"),
+        "to_bits", "bit_pattern" => if (real) fmt.alloc_print(a, $"#bit_cast(u{t.data.float.size() * 8}, {v})")
+            else null,
+        "bit_width", "bit_length", "num_bits" => if (real) null
+            else fmt.alloc_print(a, $"#bits({ty}) - {v}.leading_zeros()"),
+        "ilog2" => if (real) null else fmt.alloc_print(a, $"#bits({ty}) - 1 - {v}.leading_zeros()"),
+        "isqrt" => if (real) null else fmt.alloc_print(a, $"#sqrt({v} as f64) as {ty}"),
+        "to_le_bytes", "to_ne_bytes", "to_bytes" => if (real) null
+            else fmt.alloc_print(a, $"mem.bytes_of({ty}, {v}, .little)"),
+        "to_be_bytes" => if (real) null else fmt.alloc_print(a, $"mem.bytes_of({ty}, {v}, .big)"),
+        else => null
+    };
+    if (args.len == 2)
+        return if (name == "mul_add" or name == "fma") fmt.alloc_print(a, $"#fma({v}, {args[0]}, {args[1]})") else null;
+    if (args.len != 1) return null;
+    const n = args[0];
+    return switch (name) {
+        "powi", "powf" => fmt.alloc_print(a, $"#pow({v}, {n})"),
+        "atan2" => fmt.alloc_print(a, $"#atan2({v}, {n})"),
+        "copysign", "copy_sign" => fmt.alloc_print(a, $"#copy_sign({v}, {n})"),
+        "hypot" => fmt.alloc_print(a, $"math.hypot({v}, {n})"),
+        "abs_diff" => fmt.alloc_print(a, $"#max({v}, {n}) - #min({v}, {n})"),
+        "wrapping_add", "add_wrap" => fmt.alloc_print(a, $"{v} +% {n}"),
+        "wrapping_sub", "sub_wrap" => fmt.alloc_print(a, $"{v} -% {n}"),
+        "wrapping_mul", "mul_wrap" => fmt.alloc_print(a, $"{v} *% {n}"),
+        "saturating_add", "add_sat" => fmt.alloc_print(a, $"{v} +| {n}"),
+        "saturating_sub", "sub_sat" => fmt.alloc_print(a, $"{v} -| {n}"),
+        "saturating_mul", "mul_sat" => fmt.alloc_print(a, $"{v} *| {n}"),
+        "overflowing_add", "add_exact" => fmt.alloc_print(a, $"#checked_add({v}, {n})"),
+        "overflowing_sub", "subtract_exact" => fmt.alloc_print(a, $"#checked_sub({v}, {n})"),
+        "overflowing_mul", "multiply_exact" => fmt.alloc_print(a, $"#checked_mul({v}, {n})"),
+        else => null
+    };
 }
 
 /// 向量上的方法（v.length()、v.dot(w)）这里怎么写：v、args 是照写的原文。不是这种的、实参个数对不上的是 null

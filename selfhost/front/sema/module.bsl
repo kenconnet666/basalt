@@ -288,7 +288,8 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
     // 撞上关键字、基本类型名、这个模块里的名字（import std.io 以后一个 Io 叫 io_）的后面加 _（error_、type_）
     if (name.len > 1 and name[^1] == '_') {
         const base = name[0..^1];
-        if (lexer.keyword_kind(base) != .identifier or c.w.types.builtin(base) != null or c.syms.contains(base))
+        if (lexer.keyword_kind(base) != .identifier or c.w.types.builtin(base) != null or base == "Fn"
+                or c.syms.contains(base))
             return false;
     }
     if (clearly_conventional(name, want_pascal)) return false; // 泛型的每个实例都来一遍，几乎都对：不分配

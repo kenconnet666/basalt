@@ -308,6 +308,7 @@ fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *h
         for *known in builtins { near.offer(known.name); }
         const like = near.pick();
         if (atomic_alias(b, n, bc)) { // #atomic_add(&n, 1, .release)（Zig、C 的 atomic_fetch_add）
+        } else if (spelling.test_check(b, n.span, b.at(n.span), bc.args, bc.name)) { // #expect_eq(a, b)
         } else if (like.len != 0 and near.distance == 0) {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
             offer_name(b, n, bc, fmt.alloc_print(b.al(), $"#{like}"));

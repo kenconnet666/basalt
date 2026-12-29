@@ -162,7 +162,7 @@ pub const Pre = struct {
     }
 
     fn find_quoted(self: *Pre, name: []const u8, from: []const u8) ?[]const u8 {
-        const here = fmt.alloc_print(self.al(), $"{io.path.parent(from)}/{name}");
+        const here = io.path.sibling(self.al(), from, name);
         if (io.exists(io.blocking(), here)) return here;
         for d in self.include_dirs.items() {
             const p = fmt.alloc_print(self.al(), $"{d}/{name}");

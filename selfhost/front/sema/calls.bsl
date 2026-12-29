@@ -1781,11 +1781,27 @@ fn generic_call(
 fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
     if (broken(e)) return null;
     return comptime_value(b, e, at) ?? {
+        if (first_captured(e)) |name| {
+            rep(
+                b, "S019", at,
+                $"this lambda uses '{name}', which is only known when the program runs; a 'comptime' parameter takes one that uses just its own parameters and constants (without 'comptime' on the parameter, any lambda goes)"
+            );
+            return null;
+        }
         rep(
             b, "S019", at,
             $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them"
         );
         return null;
+    };
+}
+
+// e 是抓了外层局部变量的 lambda：抓的第一个叫什么；不是就是 null
+fn first_captured(e: *const hir.Expr) ?[]const u8 {
+    return switch (e.data) {
+        .stmt_expr => |x| first_captured(x.value ?? return null),
+        .make_closure => |x| if (x.func.captured.len != 0) x.func.captured[0].name else null,
+        else => null
     };
 }
 
@@ -2472,7 +2488,8 @@ fn lambda_with(
     }
     var expected = found_expected;
     if (is_err(expected)) return lambda_untyped(b, n, lam);
-    if (expected.data == .optional) expected = expected.data.optional; // ?Fn(…)：按 Fn 查、调用方再包上
+    if (expected.data == .error_union) expected = expected.data.error_union.payload; // !Fn(…)、?Fn(…)、!?Fn(…)：按 Fn 查、调用方再包上
+    if (expected.data == .optional) expected = expected.data.optional;
     const tt = b.tt();
     var sig: ?*Type = null;
     if (expected.data == .closure) sig = expected.data.closure;

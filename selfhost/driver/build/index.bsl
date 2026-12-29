@@ -513,7 +513,7 @@ pub const Builder = struct {
         const fs = io.blocking();
         const text = io.read_file(fs, al, io.path.join(al, self.p.std_root, "wasm/page.js")) catch return;
         const name = io.path.file_name(exe);
-        const js = fmt.alloc_print(al, $"{io.path.parent(exe)}/{io.path.stem(exe)}.js");
+        const js = io.path.sibling(al, exe, fmt.alloc_print(al, $"{io.path.stem(exe)}.js"));
         io.write_file(fs, js, text.replace(al, "NAME.wasm", name)) catch {};
     }
 
@@ -916,7 +916,7 @@ pub const Builder = struct {
     fn write_header(self: *Builder, lib: []const u8) bool {
         const al = self.al();
         const stem = library_stem(lib);
-        const path = fmt.alloc_print(al, $"{io.path.parent(lib)}/{stem}.h");
+        const path = io.path.sibling(al, lib, fmt.alloc_print(al, $"{stem}.h")); // -o x.dll 没写文件夹：就在当前文件夹
         const text = c_header.c_header(al, &self.w, stem, io.path.file_name(self.input));
         if (io.read_file(io.blocking(), al, path)) |old| { if (old == text) return true; } else |_| {} // 没变的不动它的时间：用它的 C 不用重编
         io.write_file(io.blocking(), path, text) catch {
@@ -1046,7 +1046,7 @@ pub fn library_stem(path: []const u8) []const u8 {
 fn library_flags(al: mem.Allocator, t: platform.Target, path: []const u8, args: *RawList([]const u8)) void {
     args.push(al, "-shared");
     if (t.is_windows()) {
-        const lib = fmt.alloc_print(al, $"{io.path.parent(path)}/{library_stem(path)}.lib");
+        const lib = io.path.sibling(al, path, fmt.alloc_print(al, $"{library_stem(path)}.lib"));
         args.push(al, fmt.alloc_print(al, $"-Wl,--out-implib={lib}"));
     } else if (t.os == .macos) {
         args.push(al, fmt.alloc_print(al, $"-Wl,-install_name,@rpath/{io.path.file_name(path)}"));

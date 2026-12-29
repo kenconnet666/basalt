@@ -53,7 +53,7 @@ const Request = struct {
                 self.opts.output = rest[i];
             } else if (!x.starts_with("-")) {
                 if (self.input) |first| {
-                    if (self.verb == .run) { // basalt run x.bsl 甲 乙：文件后面头一个不是选项的起，都是程序的参数（同 go run）
+                    if (self.verb == .run or self.verb == .debug) { // basalt run x.bsl 甲 乙：文件后面头一个不是选项的起，都是程序的参数（同 go run）
                         self.pass.append_slice(self.a, rest[i..]);
                         break;
                     }
@@ -75,6 +75,12 @@ const Request = struct {
         if (self.opts.library == .none and out.len != 0) {
             if (out.ends_with(self.opts.target.dll_suffix())) self.opts.library = .shared
             else if (out.ends_with(".a") or out.ends_with(".lib")) self.opts.library = .archive;
+        }
+        // wasm 的一个模块本来就把 export fn 都露出去，装它的是页面、宿主程序：没有“动态库”这一说，照平常的编
+        if (self.opts.library == .shared and self.opts.target.is_wasm()) self.opts.library = .none;
+        if (self.opts.library == .archive and self.opts.target.is_wasm()) {
+            log.err("a wasm module is linked whole here, there's no static library for it: list the C files in package.jsonc ('\"c\": { \"sources\": [\"part.c\"] }'), or build a module and load that");
+            return false;
         }
         return true;
     }

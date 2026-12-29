@@ -541,6 +541,11 @@ pub fn anon_like(
     if (like == null and place.len == 0 and members_without_type(b, n, items0)) return error_expr(b, n.span);
     const items = if (place.len != 0) items0 else shorthand(b, items0);
     const named = items.len == 0 or items[0].name.len != 0;
+    b.tuple_depth += 1;
+    defer {
+        b.tuple_depth -= 1;
+        if (b.tuple_depth == 0) b.tuple_said = false;
+    }
     var tys = List(*Type).init(b.al());
     var names: RawList([]const u8) = .{};
     var written: RawList(ast.Span) = .{};
@@ -586,6 +591,13 @@ pub fn anon_like(
         if (named) index_field_here(
             b, it.name_span, it.name, v.ty, value.data == .ident and value.span.begin == it.name_span.begin
         );
+        if (v.ty.is_untyped() and !named) {
+            if (b.tuple_said) {
+                bad = true;
+                continue;
+            }
+            b.tuple_said = true;
+        }
         if (v.ty.is_untyped() or v.ty.data == .void_ or v.ty.data == .noreturn) {
             const what = if (named) "give the field a type" else "give the tuple element a type";
             if (v.ty.is_untyped()) {

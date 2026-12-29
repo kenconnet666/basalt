@@ -769,14 +769,18 @@ pub const Parser = struct {
         const is_pub = self.accept(.kw_pub);
         foreign_modifiers(self, false); // pub static const …
         if (preprocessor(self) or oo_decl(self)) return null; // #define、template <typename T>、record Point(int x)
-        if (self.peek(1) == .identifier and self.peek(2) == .eq and self.cur_text() in .{
-            "auto", "let", "val", "final"
+        const mut = self.is_ident("let") and self.is_ident_at(1, "mut") and self.peek(2) == .identifier;
+        if (mut or self.peek(1) == .identifier and self.peek(2) == .eq and self.cur_text() in .{
+            "auto", "let", "val", "final", "global"
         }) {
+            const changes = mut or self.is_ident("global");
+            const words = if (mut) self.cur_span().to(self.span_of(self.pos + 1)) else self.cur_span();
             self.remark(
-                self.cur_span(), "a name is declared with 'const NAME = …' ('var' when it changes)",
-                self.written(self.cur_span(), "const")
+                words, "a name is declared with 'const NAME = …' ('var' when it changes)",
+                self.written(words, if (changes) "var" else "const")
             );
-            self.t[self.pos].kind = .kw_const;
+            if (mut) _ = self.advance();
+            self.t[self.pos].kind = if (changes) .kw_var else .kw_const;
         }
         if (named_type(self, start, is_pub, at)) |d| return d;
         if (c_typedef(self) or c_function(self) or c_decl(self, start) != null) return null; // int add(int a, int b) {
@@ -799,13 +803,6 @@ pub const Parser = struct {
                 );
                 self.t[self.pos].kind = .kw_fn;
             }
-        }
-        if (self.is_ident("inline") and self.peek(1) == .kw_fn) {
-            self.error_at(
-                self.cur_span(),
-                "'inline fn' isn't part of basalt: declare 'fn' (LLVM inlines small functions; '@inline(.always)' forces it)"
-            );
-            _ = self.advance();
         }
         switch (self.cur()) {
             .kw_import => n = self.import_decl(start, is_pub, false),
@@ -3615,6 +3612,7 @@ pub const Parser = struct {
     fn types_only(self: *const Parser) bool {
         if (self.cur() not in .{ .identifier, .l_bracket, .star, .question, .bang, .dot_brace }) return false;
         var depth: i32 = 0;
+        if (self.cur() == .identifier and self.peek(1) in .{ .kw_fn, .kw_pub, .kw_const, .kw_var }) return false; // static fn …
         for x in self.t[self.pos..] {
             if (depth == 0) switch (x.kind) {
                 .r_brace => return true,
@@ -3690,6 +3688,22 @@ pub const Parser = struct {
                     self.written(self.cur_span(), "fn")
                 );
                 self.t[self.pos].kind = .kw_fn;
+            }
+            // enum { a, b, _ }（Zig 的“别的值也算”）：没有这种
+            if (kind == .enum_ and self.is_ident("_") and self.peek(1) in .{ .comma, .r_brace }) {
+                self.remark(
+                    self.cur_span(),
+                    "an enum lists all of its members, there's no '_' for the rest: a number that may be none of them goes through 'num.checked_cast(n, Kind)' (std.core.num), null when it is",
+                    .{
+                        .title = "remove it",
+                        .begin = self.cur_span().begin,
+                        .end = self.span_of(self.pos + 1).begin,
+                        .text = ""
+                    }
+                );
+                _ = self.advance();
+                _ = self.accept(.comma);
+                continue;
             }
             // error: []const u8、enum { defer, other }：成员的位置上，后面跟着冒号（枚举、联合还有逗号、等号）的关键字是名字
             const after = self.peek(1);
