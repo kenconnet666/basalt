@@ -477,6 +477,24 @@ fn shorthand(b: *Body, items: []ast.InitItem) []ast.InitItem {
     return out;
 }
 
+// const xs = &.{ .cut, .copy };：没有类型，里面的 .名字 一个也不是看得见的变量——想写的是枚举的成员，不是字段的简写
+fn members_without_type(b: *Body, n: *ast.Node, items: []const ast.InitItem) bool {
+    if (items.len == 0) return false;
+    for it in items {
+        if (it.name.len != 0 or it.spread or it.value.data != .enum_lit) return false;
+        const name = it.value.data.enum_lit;
+        if (name.len == 0 or probing(b.x.c, name)) return false; // LSP 的补全照旧
+        if (b.outer_local(name) != null or bound(b.x, name) != null or member_here(b.x, name) != null
+            or lookup(b.x.c, name, b.at(it.value.span)) != null) return false;
+    }
+    const first = items[0].value.data.enum_lit;
+    rep(
+        b, "S006", n.span,
+        $"nothing here says which enum '.{first}' is a member of: write the type, 'const xs: []const E = &.{{ .{first}, … }}' (without one '.{{ .{first} }}' means a field '{first}' set to a variable of that name)"
+    );
+    return true;
+}
+
 // 不是位置（调了函数这些）的值先存进 pre 里的隐藏变量：只算一次
 pub fn hoist(b: *Body, e: *hir.Expr, pre: *hir.Block, name: []const u8) *hir.Expr {
     if (e.data == .local or e.data == .global or is_constant(e)) return e;
@@ -520,6 +538,7 @@ pub fn anon_like(
 ) *hir.Expr {
     if (like) |t| code_index.probe_init(b.x.c, t, items0); // LSP 的补全：照着的那个类型的字段名（ORM 的 .value(.{ … })、.set(.{ … })）
     // .{ .n, .id }：没有期望的类型时，单独的 .名字 不会是枚举字面量（它没有类型）；每个位置的类型都知道的照枚举字面量
+    if (like == null and place.len == 0 and members_without_type(b, n, items0)) return error_expr(b, n.span);
     const items = if (place.len != 0) items0 else shorthand(b, items0);
     const named = items.len == 0 or items[0].name.len != 0;
     var tys = List(*Type).init(b.al());

@@ -126,36 +126,9 @@ pub fn abi_of(t: platform.Target) Target {
 
 // ---------------------------------------------------------------- C 里有没有
 
-// t 能不能按值到 C（参数、返回值）；field：结构体的字段（数组也行）
+// t 能不能按值到 C（参数、返回值）；field：结构体的字段（数组也行）。为什么不能由前端说（S030）
 pub fn c_ok(t: *Type, field: bool) bool {
-    return switch (t.data) {
-        .void_, .noreturn => !field,
-        .bool_, .pointer, .error_set, .slice, .interface_, .closure => true,
-        .int, .enum_ => int_ok(types.int_repr(t).!.data.int.bits),
-        .float => true,
-        .array => |a| field and c_ok(a.elem, true),
-        .vector => |v| v.rows == 0 and v.elem.data != .bool_ and c_ok(v.elem, true),
-        .optional => |o| o.data == .pointer or c_ok(o, true),
-        .error_union => |u| u.payload.data == .void_ or c_ok(u.payload, true),
-        .struct_ => |s| {
-            if (s.backing) |bt| return int_ok(bt.data.int.bits);
-            for f in s.fields.items {
-                if (f.ty.data != .void_ and !c_ok(f.ty, true)) return false;
-            }
-            return true;
-        },
-        .union_ => |u| {
-            for v in u.variants.items {
-                if (v.payload.data != .void_ and !c_ok(v.payload, true)) return false;
-            }
-            return true;
-        },
-        else => false,
-    };
-}
-
-fn int_ok(bits: u32) bool {
-    return bits == 8 or bits == 16 or bits == 32 or bits == 64 or bits == 128;
+    return types.not_in_c(t, field) == null;
 }
 
 // 签名到得了 C 吗

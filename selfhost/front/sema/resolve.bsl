@@ -3945,6 +3945,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     }
     func.ty = x.tt().function(params.items, ret);
     fn_attrs(x, func, f);
+    if ((func.is_extern or func.is_export) and !func.naked) check_c_signature(x, func, f);
     if (f.is_extern) {
         if (f.body) |b| {
             if (b.data != .unsupported) report(x, "S002", b.span, $"an extern function has no body");
@@ -3963,6 +3964,44 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         }
     }
     params.deinit();
+}
+
+// extern fn、export fn：签名里有 C 认不得的类型，指着它说为什么（S030）
+fn check_c_signature(x: Ctx, func: *hir.Function, f: *const ast.FnDecl) void {
+    const ft = func.ty.!.data.function;
+    if (f.params.len != ft.params.len) return; // 有编译期参数的：别处报过
+    for t, p in ft.params, f.params {
+        const bad = if (t.data == .void_) types.NotInC{ .ty = t, .why = .nothing }
+            else types.not_in_c(t, false) ?? continue;
+        if (t.data == .error_) continue;
+        const at = if (p.ty) |n| n.span else p.span;
+        report(
+            x, "S030", at, $"'{f.name}' is called the C way, and C can't take '{p.name}': {why_not_in_c(x, t, &bad)}"
+        );
+    }
+    if (ft.ret.data == .error_) return;
+    if (types.not_in_c(ft.ret, false)) |bad| {
+        const at = if (f.ret) |n| n.span else f.name_span;
+        report(
+            x, "S030", at,
+            $"'{f.name}' is called the C way, and C can't get its result: {why_not_in_c(x, ft.ret, &bad)}"
+        );
+    }
+}
+
+fn why_not_in_c(x: Ctx, whole: *Type, bad: *const types.NotInC) []const u8 {
+    const a = x.al();
+    const t = types.type_name(a, bad.ty);
+    const inside = if (bad.ty == whole) "" else fmt.alloc_print(a, $" (inside {types.type_name(a, whole)})");
+    const why = switch (bad.why) {
+        .odd_int => "C's integers have 8, 16, 32, 64 or 128 bits; take the next size up and cut it with '#trunc'",
+        .array => fmt.alloc_print(a, $"C passes an array by pointer; take '*const {t}' and pass '&xs'"),
+        .matrix => "a matrix goes by pointer (its elements lie column by column)",
+        .bool_vector => "C has no vector of bools; use a vector of u8",
+        .nothing => "there's nothing in it to pass",
+        .basalt_only => "it only exists in basalt",
+    };
+    return fmt.alloc_print(a, $"{t}{inside}: {why}");
 }
 
 // @target(.{ "avx512f", "avx2" })：每组特性一个版本、再加一个默认的（这个模块的目标），各自查体——#lanes 按各自的宽度、

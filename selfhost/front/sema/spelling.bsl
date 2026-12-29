@@ -2319,6 +2319,10 @@ const builtins_elsewhere = [_]Otherwise{
     },
     .{ .on = .any, .names = &.{"this"}, .how = "the type being declared is 'Self'" },
     .{
+        .on = .any, .names = &.{ "dbg", "debug", "inspect", "dump" },
+        .how = "to look at a value print it, 'io.println($\"{x:?}\")' (import std.io): ':?' shows any type; in a test '#expect(…)' shows both sides when it fails"
+    },
+    .{
         .on = .any, .names = &.{ "values", "enum_values", "members", "enum_fields", "variants", "tags" },
         .how = "every member of an enum, in order, is 'enum_values(E)' (import std.core.collections.{enum_values}): 'for k in enum_values(E) { … }'"
     },

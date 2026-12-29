@@ -1958,7 +1958,7 @@ pub const Emitter = struct {
         self.set_md(inst, "unpredictable", self.api.md_node_in_context2(self.ctx, null, 0));
     }
 
-    fn set_md(self: *Emitter, inst: *llvm.Value, kind: []const u8, md: *llvm.Metadata) void {
+    pub fn set_md(self: *Emitter, inst: *llvm.Value, kind: []const u8, md: *llvm.Metadata) void {
         self.api.set_metadata(
             inst, self.api.get_md_kind_id_in_context(self.ctx, kind.ptr, kind.len as u32),
             self.api.metadata_as_value(self.ctx, md)

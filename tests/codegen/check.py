@@ -116,6 +116,9 @@ def check_dynamic(compiler, root, release):
             require(decl and "nonnull" not in decl[1] and "dereferenceable" not in decl[1], name)
         captured = re.search(r"^define [^\n]*@dynamic\.captured\.l\d+\(([^,]+),", ir, re.M)
         require(captured and "nonnull" in captured[1], "captured context lost its pointer attributes")
+        # 读函数表的槽标着不变（llvm.md 第 6 节）；自举移植时丢过
+        slots = re.findall(r"= load ptr, ptr [^\n]*!invariant\.load (![0-9]+)", ir)
+        require(slots and all(re.search(rf"^{re.escape(x)} = !{{}}$", ir, re.M) for x in slots), slots)
         lines = source.read_text(encoding="utf-8").splitlines()
         pointer = next(i for i, line in enumerate(lines, 1) if "return if (first) up as" in line)
         capture = next(i for i, line in enumerate(lines, 1) if line.strip() == "return total;")

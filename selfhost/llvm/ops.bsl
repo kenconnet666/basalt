@@ -226,6 +226,7 @@ pub fn iface_method(e: *Emitter, table: *llvm.Value, index: u32) *llvm.Value {
     const slot = gep1(e, e.ptr_t(), table, e.usize_const(index));
     const fp = e.api.build_load2(e.b, e.ptr_t(), slot, "");
     e.api.set_alignment(fp, e.api.abi_alignment_of_type(e.dl, e.ptr_t()));
+    e.set_md(fp, "invariant.load", e.api.md_node_in_context2(e.ctx, null, 0)); // 函数表建好不改：循环里经接口调，读槽能提到外面（llvm.md 第 6 节）
     return fp;
 }
 

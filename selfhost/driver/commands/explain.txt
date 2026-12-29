@@ -166,10 +166,6 @@ Not a type: a type was expected here (or a compile-time value was used as a type
 A compile-time constant is needed here (switch prongs, enum values, global initial values, default values,
 comptime arguments, array lengths).
 
-@@ S020
-Legacy diagnostic. Write the exit explicitly, e.g. 'open(path) catch |err| return err'.
-For an ordinary union, match each result with 'if ... is ...' or 'switch'.
-
 @@ S021
 The switch isn't exhaustive: handle every enum member / union variant / error, or add 'else'.
 Switches on integers and strings always need 'else'.
@@ -233,10 +229,14 @@ cut off). Libraries use it to check strings they parse at compile time (SQL, for
 into the string literal you passed.
 
 @@ S030
-This can't be passed to or from C (syntax.md section 17): a function called the C way (extern fn, export fn,
-*fn) has a parameter or result type C has no equivalent for, such as an interface value, a Fn closure or a
-type only known at compile time. Slices, optionals, error unions and tagged unions are passed as C structs
-with the same layout.
+This can't be passed to or from C (syntax.md section 17): an extern fn or export fn has a parameter or result
+type C has no equivalent for. Slices, optionals, error unions, tagged unions, interface values and Fn closures are
+passed as C structs with the same layout; these aren't:
+
+    extern fn f(x: #Int(.unsigned, 24)) void;   ->  take a u32, cut it with '#trunc(#Int(.unsigned, 24), x)'
+    export fn g(xs: [4]f32) void { … }          ->  take '*const [4]f32' (C passes an array by pointer)
+    extern fn h(m: Mat4) void;                  ->  take '*const Mat4' (its elements lie column by column)
+    extern fn k(mask: #Vector(8, bool)) void;   ->  a vector of u8
 
 @@ C001
 Reading C headers failed (syntax.md section 17.2): clang reported errors for the headers of a C module in

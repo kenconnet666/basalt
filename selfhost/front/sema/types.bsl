@@ -1543,6 +1543,41 @@ pub fn int_repr(t: *Type) ?*Type {
     };
 }
 
+/// 按值到不了 C 的：里面的哪个类型、为什么
+pub const NotInC = struct { ty: *Type, why: enum { odd_int, array, matrix, bool_vector, nothing, basalt_only } };
+
+/// t 按值到不了 C 的话说为什么（S030；调用约定照它分类，abi/cconv.bsl）。切片、可空、错误联合、带标签的联合当同样布局的
+/// C 结构体传，都行；field：是结构体的字段（数组也行）
+pub fn not_in_c(t: *Type, field: bool) ?NotInC {
+    switch (t.data) {
+        .void_, .noreturn => return if (field) .{ .ty = t, .why = .nothing } else null,
+        .bool_, .pointer, .error_set, .slice, .interface_, .closure, .float => return null,
+        .int, .enum_ => return odd_int(t, int_repr(t).!.data.int.bits),
+        .array => |a| return if (field) not_in_c(a.elem, true) else .{ .ty = t, .why = .array },
+        .vector => |v| {
+            if (v.rows != 0) return .{ .ty = t, .why = .matrix };
+            if (v.elem.data == .bool_) return .{ .ty = t, .why = .bool_vector };
+            return not_in_c(v.elem, true);
+        },
+        .optional => |o| return if (o.data == .pointer) null else not_in_c(o, true),
+        .error_union => |u| return if (u.payload.data == .void_) null else not_in_c(u.payload, true),
+        .struct_ => |s| {
+            if (s.backing) |b| return odd_int(t, b.data.int.bits);
+            for f in s.fields.items { if (f.ty.data != .void_) if (not_in_c(f.ty, true)) |x| return x; }
+            return null;
+        },
+        .union_ => |u| {
+            for v in u.variants.items { if (v.payload.data != .void_) if (not_in_c(v.payload, true)) |x| return x; }
+            return null;
+        },
+        else => return .{ .ty = t, .why = .basalt_only },
+    }
+}
+
+fn odd_int(t: *Type, bits: u32) ?NotInC {
+    return if (bits in .{ 8, 16, 32, 64, 128 }) null else .{ .ty = t, .why = .odd_int };
+}
+
 /// packed struct 底下的整数；别的类型是 null
 pub fn packed_int(t: *const Type) ?*Type {
     return if (t.data is .struct_ s) s.backing else null;

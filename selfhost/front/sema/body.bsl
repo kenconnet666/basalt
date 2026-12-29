@@ -525,7 +525,7 @@ pub const Body = struct {
     }
 
     // 同 find_local，这一层没有就往外面的函数找
-    fn outer_local(self: *const Body, name: []const u8) ?*hir.Local {
+    pub fn outer_local(self: *const Body, name: []const u8) ?*hir.Local {
         var at: ?*const Body = self;
         while (at) |x| : (at = x.parent) {
             if (x.find_local(name)) |l| return l;
