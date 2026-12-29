@@ -6,6 +6,7 @@
     "std.gpu": { "path": "../../std/gpu" },
     "std.heap": { "path": "../../std/heap" },
     "std.io": { "path": "../../std/io" },
+    "std.markdown": { "path": "../../std/markdown" },
     "std.thread": { "path": "../../std/thread" },
     "basalt.cinterop": { "path": "../cinterop" },
     "basalt.front": { "path": "../front" },

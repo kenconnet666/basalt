@@ -99,7 +99,12 @@ const Relocate = struct {
 
     fn home(self: *const Relocate) []const u8 { return io.path.join(self.a, self.to, self.new); }
 
-    fn folder_of(self: *const Relocate, unit: u32) []const u8 { return io.path.parent(self.an.path_of(unit)); }
+    // 一个单元在哪个文件夹：读进来的路径照人写的（可能有 //、..），比以前先规整成和 to、root 一样的
+    fn folder(self: *const Relocate, path: []const u8) []const u8 {
+        return io.path.parent(io.path.absolute(self.a, path) catch path);
+    }
+
+    fn folder_of(self: *const Relocate, unit: u32) []const u8 { return self.folder(self.an.path_of(unit)); }
 
     // 编出来的程序里，同一个包的、不是 C 头文件的
     fn ours(self: *const Relocate, unit: u32) bool {
@@ -114,7 +119,7 @@ const Relocate = struct {
             const mine = declared(d) ?? continue;
             if (!mine.is_pub) continue;
             for *u in self.an.prog.units.items {
-                if (u.is_c or io.path.parent(u.path) != self.to) continue;
+                if (u.is_c or self.folder(u.path) != self.to) continue;
                 for e in u.module.decls {
                     const x = declared(e) ?? continue;
                     if (!x.is_pub or x.name != mine.name) continue;
@@ -201,7 +206,7 @@ const Relocate = struct {
                 const i = if (d.data is .import_decl x) x else continue;
                 const at = self.segment(k, d) ?? continue; // 路径里指着它的那一段
                 const p = path_text(text, i);
-                const now = self.written(io.path.parent(u.path), self.home(), i.dots == 0);
+                const now = self.written(self.folder(u.path), self.home(), i.dots == 0);
                 if (self.why.len != 0) return;
                 const names_it = at.end == p.1 and i.items.len == 0 and !i.glob and i.alias.len == 0;
                 if (names_it and self.old != self.new) {
@@ -227,7 +232,7 @@ const Relocate = struct {
         const me = io.path.join(self.a, self.from, fmt.alloc_print(self.a, $"{self.old}.bsl"));
         for *u, k in self.an.prog.units.items, [0 as u32 ..) {
             if (!self.ours(k) or !u.text.contains("#embed_file") and !u.text.contains("#gpu_module")) continue;
-            const dir = io.path.parent(u.path);
+            const dir = self.folder(u.path);
             var all: RawList(*ast.Node) = .{};
             for d in u.module.decls { ast.walk(self.a, d, &all); }
             for n in all.items {
@@ -285,7 +290,7 @@ const Relocate = struct {
         var out: HashMap([]const u8, u32) = .{};
         for *u, k in self.an.prog.units.items, [0 as u32 ..) {
             if (if (only) |x| k != x else k == self.unit) continue;
-            if (u.is_c or io.path.parent(u.path) != self.from) continue;
+            if (u.is_c or self.folder(u.path) != self.from) continue;
             for d in u.module.decls {
                 const i = if (d.data is .import_decl x) x else continue;
                 if (!i.is_pub or i.glob or i.path.len == 0) continue;
@@ -302,7 +307,7 @@ const Relocate = struct {
         while (io.path.inside(dir, self.root)) : (dir = io.path.parent(dir)) {
             if (io.path.inside(self.to, dir)) return null; // 这一层起两边都有
             for *u in self.an.prog.units.items {
-                if (!u.is_index or io.path.parent(u.path) != dir) continue;
+                if (!u.is_index or self.folder(u.path) != dir) continue;
                 for d in u.module.decls {
                     const i = if (d.data is .import_decl x) x else continue;
                     if (!i.is_auto or i.path.len == 0) continue;

@@ -164,11 +164,12 @@ pub fn os_set_cwd(path: []const u8) !void {
     if (chdir(z.ptr) != 0) return error.not_found;
 }
 
-// TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
+// TMPDIR（末尾的 / 去掉：macOS 的带着，接上名字就成了 //），没有时是 /tmp（安卓是 /data/local/tmp）
 pub fn os_temp_dir(a: mem.Allocator) ![]u8 {
     if (try os_env_var(a, "TMPDIR")) |d| {
-        if (d.len != 0) return d;
-        mem.free(a, d);
+        defer mem.free(a, d);
+        const bare = d.trim_end("/");
+        if (d.len != 0) return mem.dupe(a, u8, if (bare.len == 0) "/" else bare);
     }
     return mem.dupe(a, u8, if (posix.bionic) "/data/local/tmp" else "/tmp");
 }

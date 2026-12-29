@@ -1,15 +1,21 @@
 // 语法树写成 HTML：换行的地方照 CommonMark 官方例子的写法（段落、标题各占一行）
-import .index.{Align, Node, Note};
+import .index.{Align, Code, Node, Note, Slugs};
 import std.core.io;
+import std.core.mem;
 import std.core.text.ascii;
 
 pub const HtmlOptions = struct {
     unsafe: bool = false, // 原样的 HTML、javascript: 这样的网址也出。别人写的不要开
+    heading_ids: bool = false, // 标题上写 id（见 Slugs）：能链到 #标题
+    code: ?Fn(io.Writer, Code) !bool = null, // 自己写代码块里面的字（上色）；返回 false 是照平常的写
+    join_wide: bool = false, // 源里换行的两边都是中文：直接接上（浏览器会显示成一个空格）
     soft_break: []const u8 = "\n", // 源里换行的地方出什么：<br /> 是换到哪里就断在哪里
 };
 
 pub fn write(w: io.Writer, root: *const Node, o: HtmlOptions) !void {
-    var out = Out{ .w, .o };
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    var out = Out{ .w, .o, .a = arena.allocator(), .slugs = Slugs.init(arena.allocator()) };
     try out.inside(root);
     if (root.last) |n| if (n.what == .note) try out.put("</ol>\n</section>\n");
 }
@@ -17,6 +23,8 @@ pub fn write(w: io.Writer, root: *const Node, o: HtmlOptions) !void {
 const Out = struct {
     w: io.Writer,
     o: HtmlOptions,
+    a: mem.Allocator, // 写这一趟用的
+    slugs: Slugs,
     fresh: bool = true, // 在一行的开头
 
     fn put(self: *Out, s: []const u8) !void {
@@ -59,8 +67,13 @@ const Out = struct {
             },
             .heading => |level| {
                 try self.line();
-                try self.w.print($"<h{level}>");
-                self.fresh = false;
+                try self.w.print($"<h{level}");
+                if (self.o.heading_ids) {
+                    try self.put(" id=\"");
+                    try self.escaped(self.slugs.take(n.plain(self.a)));
+                    try self.put("\"");
+                }
+                try self.put(">");
                 try self.inside(n);
                 try self.w.print($"</h{level}>");
                 try self.line();
@@ -96,7 +109,8 @@ const Out = struct {
                     try self.put("\"");
                 }
                 try self.put(">");
-                try self.escaped(c.text);
+                const done = if (self.o.code) |f| try f(self.w, c) else false;
+                if (!done) try self.escaped(c.text);
                 try self.put("</code></pre>\n");
             },
             .html => |s| {
@@ -139,7 +153,7 @@ const Out = struct {
                 self.fresh = false;
             },
             .text => |s| try self.escaped(s),
-            .soft_break => try self.put(self.o.soft_break),
+            .soft_break => if (!self.o.join_wide or !n.joins_wide()) try self.put(self.o.soft_break),
             .hard_break => try self.put("<br />\n"),
             .emph => try self.around(n, "<em>", "</em>"),
             .strong => try self.around(n, "<strong>", "</strong>"),

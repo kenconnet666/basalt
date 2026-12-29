@@ -1,11 +1,10 @@
 //*
-basalt doc [路径] [--out=目录]（syntax.md 第 1.2 节）：把入口所在的包里各模块 pub 的声明和它们的文档注释生成 Markdown。
+basalt doc [路径] [--out=目录] [--html]（syntax.md 第 1.2 节）：把入口所在的包里各模块 pub 的声明和它们的文档注释生成 Markdown。
 一个模块一个文件（文件名是模块的名字：app.geo.md），再加一个 index.md 列出各模块和它的概要（模块说明的第一段）。默认写到 basalt-out/doc；
-标准库的是 basalt doc std/core。
+标准库的是 basalt doc std/core。--html 写成网站（docsite.bsl）：能搜、代码上了色，双击 index.html 就能看。
 
 写了什么：模块的说明；pub 的函数（源码里的签名 + 文档）；pub 的类型（文档、字段 / 成员 / 变体和它们的文档、pub 的方法和常量）；
-pub 的常量、全局变量；类型构造器；接口的方法。不等检查通过（语法树有了就能出，有错的地方照样列）。出 Markdown 不出 HTML：
-编辑器、代码托管、文档站都能直接看，要 HTML 时交给现成的 Markdown 工具。
+pub 的常量、全局变量；类型构造器；接口的方法。不等检查通过（语法树有了就能出，有错的地方照样列）。
 *//
 
 import std.core.mem;
@@ -16,12 +15,14 @@ import std.core.collections.{List, RawList};
 import basalt.front.load;
 import basalt.syntax.ast;
 import basalt.syntax.doc;
+import .docsite;
 
 pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var input: []const u8 = ".";
     var out_dir: []const u8 = "basalt-out/doc";
+    var html = false;
     for x in args {
-        if (x.starts_with("--out=")) out_dir = x[6..] else input = x;
+        if (x.starts_with("--out=")) out_dir = x[6..] else if (x == "--html") html = true else input = x;
     }
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -40,20 +41,33 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     const root_name = if (p.packages.items.len != 0) p.packages.items[0].name else input;
     index.append_slice(al, fmt.alloc_print(al, $"# {root_name}\n\n"));
     var n: usize = 0;
+    var pages = List(docsite.Page).init(al);
     var blk = io.blocking();
     for u in p.units.items {
         if (u.package != 0 or u.is_c) continue; // 只写根包（依赖、std 各有各的）
         const md = fmt.alloc_print(al, $"{module_markdown(al, &u)}\n");
+        const lines = LineIndex.init(al, u.text);
+        const summary = if (doc.module_doc(al, &lines)) |x| x.headline() else "";
+        n += 1;
+        if (html) {
+            pages.push(.{ .name = u.prefix, .text = md, .summary });
+            continue;
+        }
         const file = fmt.alloc_print(al, $"{out_dir}/{u.prefix}.md");
         io.write_atomic(blk, al, file, md) catch {
             io.eprintln($"error: can't write {file}");
             return 1;
         };
-        const lines = LineIndex.init(al, u.text);
-        const m = doc.module_doc(al, &lines);
-        const summary = if (m != null and m.summary.len != 0) fmt.alloc_print(al, $" — {one_line(al, m)}") else "";
-        index.append_slice(al, fmt.alloc_print(al, $"- [{u.prefix}]({u.prefix}.md){summary}\n"));
-        n += 1;
+        const said = if (summary.len != 0) fmt.alloc_print(al, $" — {summary}") else "";
+        index.append_slice(al, fmt.alloc_print(al, $"- [{u.prefix}]({u.prefix}.md){said}\n"));
+    }
+    if (html) {
+        docsite.write_site(al, out_dir, root_name, pages.items) catch |e| {
+            io.eprintln($"error: can't write to {out_dir}: {#error_name(e)}");
+            return 1;
+        };
+        io.eprintln($"wrote {n} module{if (n == 1) "" else "s"} to {out_dir}/index.html");
+        return 0;
     }
     const idx = fmt.alloc_print(al, $"{out_dir}/index.md");
     io.write_atomic(blk, al, idx, index.items) catch {
@@ -400,7 +414,8 @@ fn whole(al: mem.Allocator, d: ?doc.DocComment) []const u8 {
 
 fn one_line(al: mem.Allocator, d: ?doc.DocComment) []const u8 {
     const x = d ?? return "";
-    const s = if (x.body.len == 0) mem.dupe(al, u8, x.summary) else fmt.alloc_print(al, $"{x.summary} {x.body}");
+    const text = if (x.body.index_of("```")) |i| x.body[0..i].trim() else x.body; // 例子放不进一行
+    const s = if (text.len == 0) mem.dupe(al, u8, x.summary) else fmt.alloc_print(al, $"{x.summary} {text}");
     for *ch in s {
         if (ch.* == '\n') ch.* = ' ';
     }
@@ -459,4 +474,13 @@ test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
     try #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null);
     try #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null);
     try #expect(t.index_of("hidden") == null);
+    // --html：每个模块一页、首页、搜索用的名字
+    const site = fmt.alloc_print(al, $"{dir}/site");
+    try #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={site}"), "--html" }) == 0);
+    const read = |name: []const u8| => io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{site}/{name}"));
+    const page = try read("geo.html");
+    try #expect(page.contains("<h2 id=\"struct-vec2\">struct Vec2</h2>")
+        and page.contains("<span class=k>fn</span> <span class=f>dist2</span>"));
+    try #expect((try read("index.html")).contains("<a href=\"geo.html\">geo</a></dt><dd>平面几何"));
+    try #expect((try read("names.js")).contains("{\"n\":\"Vec2.len2\",\"k\":\"\",\"p\":\"geo\",\"h\":\"vec2len2\"}"));
 }

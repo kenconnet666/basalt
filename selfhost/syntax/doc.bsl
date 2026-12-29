@@ -2,6 +2,7 @@
 文档注释：
 贴在声明上面的一段注释（一串整行的 //，或者 //* … *// 的块；中间可以隔着属性行，隔了空行就不是）就是它的文档，
 文件第一行代码之前最后一段没贴着声明的是模块的说明；正文是 Markdown，第一段是概要，
+缩进四格以上、不在列表里的是例子（前面不用空一行）：变成一块 ```basalt 的代码，悬停、文档里照代码显示；
 行首的 @param / @return / @error / @example / @see 是块标签（像拼错了的也当标签，检查器报 S108）。
 字符串都从给的分配器分配（用 Arena）。
 *//
@@ -226,6 +227,9 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     var texts = List(RawList(u8)).init(a); // 每个标签的说明，最后再定（同上，只放外层）
     defer texts.deinit();
     var fence = false; // ``` 围起来的代码块里
+    var sample = false; // 缩进的例子里
+    var gaps: usize = 0; // 例子里攒着的空行：后面还有例子才算
+    var listing = false; // 列表里：缩进是哪一层，留着
     for l in lines {
         const t = l.text;
         const trimmed = t.trim();
@@ -263,15 +267,43 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
             put(a, cur, if (tags.items[^1].tag == "example") t else trimmed);
             continue;
         }
+        const deep = t.len - ltrim_spaces(t).len >= 4;
+        if (sample) {
+            const p = &paragraphs.items[^1];
+            if (trimmed.len == 0) {
+                gaps += 1;
+                continue;
+            }
+            if (deep) {
+                for _ in [0 .. gaps + 1) { put(a, p, "\n"); }
+                put(a, p, t[4..]);
+                gaps = 0;
+                continue;
+            }
+            put(a, p, "\n```");
+            sample = false;
+            paragraphs.push(.{});
+        }
         if (trimmed.len == 0 and !fence) {
             if (paragraphs.items[^1].items.len > 0) paragraphs.push(.{});
             continue;
         }
-        const ps = paragraphs.items;
-        const p = &ps[^1];
+        const starts = paragraphs.items[^1].items.len == 0;
+        if (!fence and !trimmed.starts_with("```") and is_bullet(trimmed)) listing = true
+        else if (starts and t.len == trimmed.len) listing = false;
+        if (deep and !fence and !listing) {
+            if (!starts) paragraphs.push(.{});
+            put(a, &paragraphs.items[^1], "```basalt\n");
+            put(a, &paragraphs.items[^1], t[4..]);
+            sample = true;
+            gaps = 0;
+            continue;
+        }
+        const p = &paragraphs.items[^1];
         if (p.items.len > 0) put(a, p, "\n");
-        put(a, p, if (fence) t else trimmed);
+        put(a, p, if (fence or listing) t else trimmed);
     }
+    if (sample) put(a, &paragraphs.items[^1], "\n```");
     for *t, i in tags.items, [0..) {
         t.text = trim_trailing_blank_lines(texts.items[i].items);
         if (t.tag == "example") t.text = dedent(a, t.text);
@@ -287,6 +319,14 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     }
     d.body = body.to_owned_slice(a);
     return d;
+}
+
+// - x、* x、1. x
+fn is_bullet(s: []const u8) bool {
+    if (s.starts_with("- ") or s.starts_with("* ")) return true;
+    var n: usize = 0;
+    while (n < s.len and ascii.is_digit(s[n])) n += 1;
+    return n > 0 and s[n..].starts_with(". ");
 }
 
 // 整行是一个 // 注释（不是块注释开头的 //* 那一行；/// 也算）时给出 // 后面的文字（去掉一个空格）
@@ -529,4 +569,17 @@ test "文档注释：行首的 @词 只有认识的和像拼错了的算标签�
         and suggest_doc_tag("param").len == 0);
     const m = module_doc(a, &f) ?? unreachable;
     try #expect(m.summary == "版权\n模块说明");
+}
+
+test "文档注释：缩进的例子是代码，前面有没有空行都行；中间的空行留着；列表里的缩进是哪一层" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "//*\n连上去：\n    var c = open();\n\n        c.go();\n\n用完关掉。\n\n- 一\n  - 里面\n      接着\n- 二\n\n    x\n*//\nfn f() void {}\n// 平常的。\n//     g(1);\nfn g() void {}\n";
+    const f = LineIndex.init(a, text);
+    const d = doc_before(a, &f, find(text, "fn f")) ?? unreachable;
+    try #expect(d.summary == "连上去：");
+    try #expect(d.body == "```basalt\nvar c = open();\n\n    c.go();\n```\n\n用完关掉。\n\n- 一\n  - 里面\n      接着\n- 二\n\n    x");
+    const g = doc_before(a, &f, find(text, "fn g")) ?? unreachable;
+    try #expect(g.summary == "平常的。" and g.body == "```basalt\ng(1);\n```");
 }

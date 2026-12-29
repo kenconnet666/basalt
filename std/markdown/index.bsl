@@ -19,9 +19,11 @@ block.bsl 一行一行搭块，inline.bsl 在每一段里找强调、链接，ht
 import .block.{Blocks};
 import .html;
 import std.core.collections;
+import std.core.fmt;
 import std.core.io;
 import std.core.mem;
 import std.core.random.{Random};
+import std.core.text;
 
 pub import .html.{HtmlOptions, is_dangerous};
 
@@ -126,6 +128,13 @@ pub const Node = struct {
         self.next = null;
     }
 
+    /// 一个 soft_break 的两边都是中文（日文、全角标点）：显示时直接接上，不夹空格（同 CSS Text 的 segment break）
+    pub fn joins_wide(self: *const Node) bool {
+        const before = edge((self.prev ?? return false), true) ?? return false;
+        const after = edge((self.next ?? return false), false) ?? return false;
+        return text.char_width(before) == 2 and text.char_width(after) == 2;
+    }
+
     /// 里面的字连起来（标题当锚点、图的说明、搜索用），从 a 分配
     pub fn plain(self: *const Node, a: mem.Allocator) []u8 {
         var out = collections.List(u8).init(a);
@@ -145,6 +154,52 @@ pub const Node = struct {
     }
 };
 
+// n 里最后（最前）的一个字；没有字是 null
+fn edge(n: *const Node, last: bool) ?u32 {
+    switch (n.what) {
+        .text, .code_span => |s| {
+            if (s.len == 0) return null;
+            var i = if (last) s.len - 1 else 0 as usize;
+            while (i > 0 and s[i] & 0xc0 == 0x80) i -= 1;
+            return text.decode(s[i..]).cp;
+        },
+        else => return edge((if (last) n.last else n.first) ?? return null, last),
+    }
+}
+
+/// 标题的锚点：小写，空白换成 -，标点去掉；重了的后面加 -1、-2（同 GitHub）。一篇一个，标题照先后问
+pub const Slugs = struct {
+    @arena a: mem.Allocator,
+    used: collections.List([]const u8),
+
+    pub fn init(a: mem.Allocator) Slugs {
+        return .{ .a, .used = .init(a) };
+    }
+
+    pub fn take(self: *Slugs, title: []const u8) []const u8 {
+        var s = collections.List(u8).init(self.a);
+        const low = text.to_lower(self.a, title) catch title;
+        var at = text.chars(low);
+        while (at.next()) |cp| {
+            var one: [4]u8 = undefined;
+            if (cp == ' ' or cp == '\n') s.push('-')
+            else if (cp in .{ '-', '_' } or (cp > ' ' and text.category(cp) as u8 <= (text.Category.no as u8)))
+                s.append_slice(one[0..text.encode(cp, &one)]);
+        }
+        var n: u32 = 0;
+        var id = s.items as []const u8;
+        while (self.used.items.any(|x| => x == id)) {
+            n += 1;
+            id = fmt.alloc_print(self.a, $"{s.items}-{n}");
+        }
+        self.used.push(id);
+        return id;
+    }
+};
+
+/// 一个标题：做目录用
+pub const Heading = struct { level: u8, title: []const u8, id: []const u8, line: u32 };
+
 pub const Document = struct {
     arena: mem.Arena,
     root: *Node,
@@ -153,16 +208,35 @@ pub const Document = struct {
         self.arena.deinit();
     }
 
+    /// 里面的标题，照先后；活得和这份文档一样久。id 和 to_html 的 .heading_ids 写的一样
+    pub fn headings(self: *Document) []const Heading {
+        const a = self.arena.allocator();
+        var out = collections.List(Heading).init(a);
+        var slugs = Slugs.init(a);
+        find_headings(a, self.root, &slugs, &out);
+        return out.to_owned_slice();
+    }
+
     /// 写成 HTML。原样的 HTML、javascript: 的网址默认不出；自己写的、信得过的给 .{ .unsafe = true }
     pub fn to_html(self: *const Document, w: io.Writer, o: HtmlOptions) !void {
         return html.write(w, self.root, o);
     }
 };
 
-pub fn parse(a: mem.Allocator, text: []const u8, o: Options = .{}) Document {
+fn find_headings(@arena a: mem.Allocator, n: *const Node, slugs: *Slugs, out: *collections.List(Heading)) void {
+    var x = n.first;
+    while (x) |y| : (x = y.next) {
+        if (y.what is .heading level) {
+            const title = y.plain(a);
+            out.push(.{ .level, .title, .id = slugs.take(title), .line = y.line });
+        } else if (y.what in .{ .quote, .list, .item, .note }) find_headings(a, y, slugs, out);
+    }
+}
+
+pub fn parse(a: mem.Allocator, source: []const u8, o: Options = .{}) Document {
     var d = Document{ .arena = mem.Arena.init(a), .root = undefined };
     var b = Blocks.init(d.arena.allocator(), o);
-    d.root = b.read(text);
+    d.root = b.read(source);
     return d;
 }
 
@@ -231,6 +305,37 @@ test "表格、待办、脚注" {
         and note.prev == list.next);
 }
 
+test "中文之间的换行：.join_wide 时直接接上，中英之间照旧" {
+    const a = testing.allocator();
+    var doc = parse(a, "甲\n乙**丙**\n丁\nend\n戊");
+    defer doc.deinit();
+    var out = collections.List(u8).init(a);
+    defer out.deinit();
+    try doc.to_html(out.writer(), .{ .join_wide = true });
+    try #expect(out.items == "<p>甲乙<strong>丙</strong>丁\nend\n戊</p>\n");
+}
+
+test "标题的锚点：网页里的和目录里的一样；代码块能自己写" {
+    const a = testing.allocator();
+    var doc = parse(a, "# A B!\n\n> ## A b\n\n### 用 `x.y()`\n\n```x\nab\n```\n");
+    defer doc.deinit();
+    const all = doc.headings();
+    try #expect(all.len == 3
+        and all[0].id == "a-b"
+        and all[1].id == "a-b-1"
+        and all[2].id == "用-xy"
+        and all[2].line == 5);
+    var out = collections.List(u8).init(a);
+    defer out.deinit();
+    try doc.to_html(out.writer(), .{ .heading_ids = true, .code = |w, c| => {
+        try w.print($"<i>{c.text.len}</i>");
+        return true;
+    } });
+    try #expect(out.items.contains("<h1 id=\"a-b\">A B!</h1>") and out.items.contains("<h2 id=\"a-b-1\">"));
+    try #expect(out.items.contains("<h3 id=\"用-xy\">")
+        and out.items.contains("<pre><code class=\"language-x\"><i>3</i></code></pre>"));
+}
+
 test "哪几行、纯文字；信不过的不出" {
     const a = testing.allocator();
     var doc = parse(a, "# T `c`\n\npara\ntwo\n\n- x\n\n  y\n");
@@ -250,12 +355,12 @@ test "乱七八糟的：不崩、不越界；套得很深也很快" {
     const a = testing.allocator();
     var r = Random.init(9);
     const bits = "*_~`[](){}<>!#-+=|\\ \n\t&;:1a.\"'\r^é中";
-    var text = collections.List(u8).init(a);
-    defer text.deinit();
+    var mess = collections.List(u8).init(a);
+    defer mess.deinit();
     for _ in [0 as u32 .. 400) {
-        text.clear();
-        for _ in [0 as u32 .. 300) { text.push(bits[r.below(bits.len as u32) as usize]); }
-        var doc = parse(a, text.items);
+        mess.clear();
+        for _ in [0 as u32 .. 300) { mess.push(bits[r.below(bits.len as u32) as usize]); }
+        var doc = parse(a, mess.items);
         defer doc.deinit();
         var sink = io.Sink{};
         try doc.to_html(sink.writer(), .{ .unsafe = true });
