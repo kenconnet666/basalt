@@ -661,10 +661,15 @@ pub const Cli = struct {
         _ = self;
         if (frames.len == 0) return "";
         const top = if (frames[0].loc) |fr| fr.func else "";
-        for own in [_]bool{ true, false } { // 一层自己的也没有：有行号的里面最里面那层
+        // 自己的代码；一层也没有时标准库里做事的那层（http 在等连接的 serve_on）；再没有就是最里面有行号的
+        for pass in [0 as u32 .. 3) {
             for f in frames {
                 const fr = f.loc ?? continue;
-                if (fr.file.len == 0 or fr.line == 0 or (own and fr.func.starts_with("std."))) continue;
+                if (fr.file.len == 0 or fr.line == 0) continue;
+                const plumbing = fr.func.starts_with("bs_")
+                    or fr.func.starts_with("std.io.")
+                    or fr.func.starts_with("std.core.");
+                if (pass == 0 and (plumbing or fr.func.starts_with("std.")) or pass == 1 and plumbing) continue;
                 const deeper = if (fr.func == top) "" else fmt.alloc_print(t, $"  (in {top})");
                 return fmt.alloc_print(t, $"{fr.func} {fr.file}:{fr.line}{deeper}");
             }

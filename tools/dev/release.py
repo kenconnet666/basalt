@@ -179,6 +179,21 @@ def neighbors_run():
     return run([FAST, "test", "dom", "kit", "view", "paint", "layout"], home=ROOT, cwd=snapshot("basalt-ui", "neighbors-run"))
 
 
+def opened():
+    """语言服务拿新编译器把 ORM 的文件打开一遍：装好以后的那遍（open_neighbors）用的是不带越界检查的，
+    r598 着色时越界的读在那边碰巧没事，带检查的一打开就停（r601 前才发现）"""
+    out = ""
+    for name in ("basalt-query", "basalt-sql-drive"):
+        if not (ROOT.parent / name).is_dir():
+            continue
+        code, text = run([sys.executable, "-X", "utf8", "tools/check/lsp_open.py", snapshot(name, "neighbors-open").as_posix(),
+                          "--exe", FAST.as_posix()], home=ROOT)
+        out += text[-4000:]
+        if code:
+            return code, out
+    return 0, out
+
+
 LINKED = ["std/io", "std/http", "std/sys", "std/thread", "std/diag", "std/jsonrpc"]  # 直接碰系统调用的
 
 
@@ -231,6 +246,7 @@ GROUPS = {
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
     "neighbors": (FRONT + STD, neighbors),
     "neighbors-run": (FRONT + BACK + STD, neighbors_run),
+    "open": (FRONT + ["selfhost/ide", "std/lsp", "tools/check/lsp_open.py"], opened),
     "test-front": ([], basalt("test", "selfhost/front")),
     "test-ide": (FRONT + ["selfhost/ide", "std/lsp", "docs/syntax.md"], basalt("test", "selfhost/ide")),
     "test-core": (STD + BACK, basalt("test", "std/core")),

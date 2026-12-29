@@ -1171,6 +1171,11 @@ const module_ways = [_]ModuleWay{
         .names = &.{"memset"},
         .how = "bytes are filled with 'mem.set(bytes, value)', any slice with 'xs.fill(value)'"
     },
+    .{
+        .module = "mem",
+        .names = &.{ "dupe_z", "dupeZ", "to_cstring", "c_string", "strdup" },
+        .how = "a copy with a 0 at the end, for C: 'c.dupe_z(a, s)' (import std.core.c), released with 'c.free_z(a, p)'"
+    },
 };
 
 /// 模块 m 里没有、它下面的一个模块里有：在哪个里（thread.Mutex 在 std.thread.sync）；没有是 null。from 是在哪个模块里问的：

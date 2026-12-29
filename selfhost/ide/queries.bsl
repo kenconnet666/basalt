@@ -942,8 +942,9 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
                 .seq = toks.items.len as u32
             });
         // 当函数用的 lambda（.default(|| => .open)）的“声明”是它整个：里面的名字各有各的颜色，不拿一种颜色盖住
-        const lambda = r.kind == .function and an.span_text(r.decl).starts_with("|");
-        if (r.decl.unit == unit and r.decl.end > r.decl.begin and !lambda)
+        if (r.decl.unit == unit
+                and r.decl.end > r.decl.begin
+                and !(r.kind == .function and an.span_text(r.decl).starts_with("|")))
             toks.push(.{
                 .begin = r.decl.begin,
                 .end = r.decl.end,
@@ -1929,6 +1930,69 @@ test "LSP 的着色：SQL 查询里不当代码查的地方——条件里列上
     try #expect(token_kind_at(data, line + 2, "    _ = later(|| => .".len as u32) != null);
     // contains 跳到标准库里字符串的那个函数
     try #expect(to_json(al, definition(f.an, al, u, f.pos(u, "contains(\"x\")"), .utf16)).index_of("str.bsl") != null);
+}
+
+// 2026-12-29：r598 起着色时去取“声明的文字”，没有声明的（unit 是空值）越界，带检查的语言服务一打开 ORM 的源文件就停
+test "LSP 的着色：没有声明的（查询里的 any、没有位置的）——有颜色，取它的文字是空的" {
+    const source =
+        \\const Post = struct { id: i64, title: []const u8, author: i64 };
+        \\const User = struct {
+        \\    id: i64,
+        \\    name: []const u8,
+        \\    pub const relations = comptime .{ .posts = has_many(Post) };
+        \\};
+        \\fn has_many(T: type) i64 {
+        \\    _ = T;
+        \\    return 1;
+        \\}
+        \\const Kind = enum { var_, field, int, bin, str, contains, agg, group_key, native, text, eq, and_, gt, exists };
+        \\const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", func: Kind = .agg, op: Kind = .agg };
+        \\const Order = struct { node: u32, desc: bool = false };
+        \\const Tree = struct {
+        \\    nodes: []const Node, joins: []const u32, wheres: []const u32, orders: []const Order, select: []const u32,
+        \\    group: []const u32 = &.{}, having: []const u32 = &.{}
+        \\};
+        \\fn Rows(R: type) type {
+        \\    return struct {
+        \\        pub const Entity = R;
+        \\        pub const Row = R;
+        \\        pub fn param(self: *const Rows(R), v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn run_query(self: *const Rows(R), tree: Tree, params: []const i64, f: Fn(R) $R2) Rows(R2) {
+        \\            _ = .{ self, tree, params };
+        \\            _ = f;
+        \\            return .{};
+        \\        }
+        \\        pub fn take(self: Rows(R), n: u64) Rows(R) { _ = n; return self; }
+        \\    };
+        \\}
+        \\fn Src(E: type) type {
+        \\    return struct {
+        \\        pub const Entity = E;
+        \\        pub fn param(self: *const Src(E), v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn run_query(self: *const Src(E), tree: Tree, params: []const i64, f: Fn(E) $R) Rows(R) {
+        \\            _ = .{ self, tree, params };
+        \\            _ = f;
+        \\            return .{};
+        \\        }
+        \\    };
+        \\}
+        \\pub fn main() void {
+        \\    const users = Src(User){};
+        \\    const a = users.where(|u| => u.posts.any(|p| => p.id > 1) and u.name.contains("x")).select(|u| => u.id);
+        \\    _ = a;
+        \\}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "query_builtins", files[0..], "app.bsl");
+    defer f.deinit();
+    const al = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, al, u, .utf16).data;
+    const text = "    const a = users.where(|u| => u.posts.any(";
+    const line = source[0..source.index_of("const a = users").!].count("\n") as u32;
+    try #expect(token_kind_at(data, line, text.index_of("any(").! as u32) != null);
+    try #expect(f.an.span_text(.{ .unit = 0xffff_ffff, .begin = 0, .end = 4 }) == "");
 }
 
 test "LSP：没人用的泛型里，方法返回自己这个类型函数的更大的实例（Bound(Paged(Q))）：分析有尽头，方法体里照样认得" {

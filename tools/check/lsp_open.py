@@ -11,6 +11,7 @@ CLion 里显示“已终止”。改了检查器、语言服务以后拿别的�
 import argparse
 import json
 import os
+import pathlib
 import subprocess
 import sys
 import threading
@@ -114,6 +115,9 @@ def main():
     if not files:
         out = subprocess.run(["git", "ls-files", "*.bsl"], cwd=root, capture_output=True, text=True, encoding="utf8").stdout
         files = [f for f in out.split("\n") if f and "basalt-out/" not in f and os.path.exists(os.path.join(root, f))]
+        if not files:  # 不是版本库（发版预检拿的一份快照）：文件夹里的全部
+            inside = [p.relative_to(root) for p in sorted(pathlib.Path(root).rglob("*.bsl"))]
+            files = [p.as_posix() for p in inside if "basalt-out" not in p.parts]
     bad, noted = [], 0
     for i in range(0, len(files), a.batch):
         batch = files[i:i + a.batch]

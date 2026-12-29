@@ -94,10 +94,17 @@ pub fn other_names(clause: []const u8) []const []const u8 {
 pub fn clause_for(name: []const u8) ?struct { how: []const u8, fix: []const u8 } {
     for x in relation_loaders {
         if (same_loosely(x, name)) return .{
-            .how = "related rows come along in the projection, 'select(|u| => .{ .name = u.name, .posts = u.posts })'",
+            .how = "part of the 'select', related rows come along: 'select(|u| => .{ .name = u.name, .posts = u.posts })'",
             .fix = ""
         };
     }
+    if (name in .{
+        "where_if", "when", "filter_if", "and_where_if", "where_some", "filter_some", "where_when", "apply_if"
+    })
+        return .{
+            .how = "an 'if' around the 'where', one step at a time: 'var q = db.from(T); if (word) |w| q = q.where(|x| => …);'",
+            .fix = ""
+        };
     var n = Nearest.to(name);
     for e in elsewhere {
         for x in e.names { if (same_loosely(x, name)) return .{ .how = clause_doc(e.clause), .fix = e.clause }; }

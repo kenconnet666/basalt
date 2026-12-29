@@ -52,6 +52,7 @@ fn from_other_orms() void { // 从别的 ORM 过来的写法：说这里叫什�
     const people = Rows(Person){};
     _ = people.filter(|p| => p.id > 1); // #error(S012): Rows(Person) has no method 'filter'; here it's where(|x| => condition): keep the rows that match
     _ = people.orderBy(|p| => p.id); // #error(S012): Rows(Person) has no method 'orderBy'; here it's order_by(|x| => key)
-    _ = people.include(|p| => p.id); // #error(S012): has no method 'include'; here it's related rows come along in the projection, 'select(
+    _ = people.include(|p| => p.id); // #error(S012): has no method 'include'; here it's part of the 'select', related rows come along: 'select(
+    _ = people.where_if(true, |p| => p.id > 1); // #error(S012): here it's an 'if' around the 'where', one step at a time
     _ = people.where(.{ .id = 3, .name = "ada" }); // #error(S002): 'where' takes a condition on the row: 'where(|x| => x.id == 3 and x.name == "ada")'
 }

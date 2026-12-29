@@ -15,4 +15,5 @@ pub fn main() void {
     var q = io.Queue(u32).init(a, 4);
     defer q.deinit(a);
     _ = q.take(io.blocking()); // #error(S017): what you call from here is 'get'
+    _ = mem.dupe_z(a, "x"); // #error(S012): for C: 'c.dupe_z(a, s)' (import std.core.c)
 }

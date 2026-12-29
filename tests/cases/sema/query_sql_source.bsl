@@ -81,6 +81,8 @@ fn uses() void {
     const k5 = people.where(|p| => p.id == 1 and md5(nth) == "x").select(|p| => p); // #error(S002): expected []const u8, found i64
     _ = k5;
     // select 里套着的对象按列拆开；嵌套投影要写在 select 的最外层
+    const i0 = people.select(|p| => .{ .kids = p.kids.select(|k| => k.id).to_list() }); // #error(S002): leave out '.to_list()': the related rows come along
+    _ = i0;
     const i = people.select(|p| => .{ .o = .{ .kids = p.kids.select(|k| => k.id)} }); // #error(S002): a nested projection goes at the top level of select
     _ = i;
     // 标量子查询的 at(i)：i 是整数字面量（主查询的计划在编译期定）

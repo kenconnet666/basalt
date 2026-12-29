@@ -380,6 +380,18 @@ fn pointer_text(d: *Debugger, out: mem.Allocator, p: u64) []const u8 {
     return fmt.alloc_print(out, $"{hex} (fn {name})");
 }
 
+// 接口的值（Allocator、io.Io、自己的 interface）：里面是哪种类型、它在哪——“Arena at 0x2826f58”，不是 { ctx = …, vtable = … }。
+// 是哪种类型从表的名字认：Allocator.for(std.core.mem.arena.Arena)；认不出（还没赋值的变量）是 null，照普通结构体显示
+fn interface_text(d: *Debugger, out: mem.Allocator, fs: []const Field, b: []const u8) ?[]const u8 {
+    if (fs.len != 2 or fs[0].name != "ctx" or fs[1].name != "vtable" or b.len < 16) return null;
+    const table = pointer_text(d, out, le_u64(b[8..16]));
+    const at = table.index_of(".for(") ?? return null;
+    const whole = table[at + 5 .. closing(table, at + 4) ?? return null];
+    const base = whole[0 .. whole.index_of("(") ?? whole.len];
+    const from = if (base.last_index_of(".")) |i| i + 1 else 0;
+    return fmt.alloc_print(out, $"{whole[from..]} at 0x{le_u64(b[0..8]):x}");
+}
+
 /// p 那里到 0 为止的字节（最多 most 个；没读到 0 的 whole 是 false）；读不了是 null
 pub const CText = struct { text: []const u8, whole: bool };
 
@@ -491,7 +503,7 @@ pub fn format_value(
         const fs = os_fields(symbols, out, type_index) catch &.{};
         const shape = shape_of(symbols, out, ti, fs);
         switch (shape) {
-            .plain => {},
+            .plain => if (interface_text(d, out, fs, b)) |shown| return shown,
             .tagged => {
                 if (active(symbols, out, fs, b)) |now| {
                     const m = now.member ?? return fmt.alloc_print(out, $".{now.name}");

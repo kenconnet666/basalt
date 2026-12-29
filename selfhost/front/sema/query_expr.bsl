@@ -167,6 +167,10 @@ pub const Cx = struct {
         const name = called_name(c);
         if (spelling.sql_function(self.b.x.c, name)) |way| return way;
         if (c.callee.data != .field) return "";
+        if (name in .{ "to_list", "to_slice", "to_array", "collect", "all" } and c.args.len == 0) // u.posts.select(…).to_list()
+            return fmt.alloc_print(
+                self.al(), $"; leave out '.{name}()': the related rows come along as they are, in '.items'"
+            );
         const t = self.chain_type(c.callee.data.field.base) ?? return "";
         const plain = if (t.data == .optional) t.data.optional else t;
         if (spelling.written_here(plain, name)) |how|
@@ -1571,7 +1575,7 @@ pub const Cx = struct {
         }
         const s = builtin_method(self.b, t, f.name) ?? return;
         const d = s.decl ?? return;
-        if (d.data == .fn_decl) index_generic_use(c, self.b.at(f.name_span), d.data.fn_decl, s.owner, true);
+        if (d.data == .fn_decl) index_generic_use(c, self.b.at(f.name_span), d.data.fn_decl, s.owner, false); // 种类同平常代码里调它：std 的函数
     }
 
     // 列的方法：文字、数、日期的（内存里是 std 的方法，同一句两边一样）

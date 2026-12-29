@@ -381,8 +381,8 @@ const Runner = struct {
         j.report.free();
     }
 
-    // 看门狗（2026-12-13 加的：macOS 上 http 的测试卡死，CI 白等了一个多小时、看不出是哪个）：跑了 60 秒还没完的在标准错误打它的名字
-    // （一个打一次）；给了超时的，超过的打名字、整个进程失败退出（同 go test -timeout；卡住的测试停不下来，只能整个退）。
+    // 看门狗（2026-12-13 加的：macOS 上 http 的测试卡死，CI 白等了一个多小时、看不出是哪个）：跑了 20 秒还没完的在标准错误打它的名字
+    // 和抓栈的命令（一个打一次；卡住的看一眼栈多半就明白了）；给了超时的，超过的打名字、整个进程失败退出（同 go test -timeout；卡住的测试停不下来，只能整个退）。
     // 退出用 exit_now：卡住的常常是别的线程拿着堆锁不放，exit 的收尾也会等它（2026-12-17 std.diag 测试卡住时看门狗打了名字却退不掉）
     fn watch(self: *Runner) void {
         while (!#atomic_load(&self.stop, .acquire)) {
@@ -396,9 +396,9 @@ const Runner = struct {
                 const s = #atomic_load(&j.started, .acquire);
                 if (s == 0 or j.done or now < s) continue;
                 const secs = (now - s) / 1000000000;
-                if (secs >= 60 and !j.noted) {
+                if (secs >= 20 and !j.noted) {
                     j.noted = true;
-                    io.eprintln($"note: test '{j.name}' has been running for {secs} s");
+                    io.eprintln($"note: test '{j.name}' has been running for {secs} s; where it is now: basalt stacks {process.id()}");
                 }
                 if (self.timeout_s != 0 and secs >= self.timeout_s) {
                     io.eprintln($"error: test '{j.name}' is still running after {secs} s (--timeout / BASALT_TEST_TIMEOUT): stopping");

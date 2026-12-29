@@ -383,7 +383,7 @@ def native(basalt, hello, clang, probe):
           r'.*node\.weight \* 2: f64 = 3.*node\.weight \+ maybe: f64 = 10\.5.*: f64 = 4\.5.*: i64 = 4.*!flags\.a: bool = true'
           r'.*none \?\? 7: i64 = 7.*bad catch -1: i64 = -1.*good catch -1: i64 = 8.*nums\[0\.\.2\]: \[\]const i32 = \[4, 5\]'
           r'.*nums\[1\.\.\]: \[\]const i32 = \[5\].*: bool = true.*grid\[0\.\.1\]: \[2\]\[3\]u8 = \[\[1, 2, 3\]\]'
-          r'.*a: \S*Allocator = \{ ctx = 0x[0-9a-f]+(?! \(fn ).*vtable = 0x[0-9a-f]+(?! \(fn ).*exited with code 0')
+          r'.*a: \S*Allocator = \w+ at 0x[0-9a-f]+\s.*exited with code 0')  # 接口值：里面是哪种类型、在哪
     # 位运算和移位（优先级照语言的：比比较紧）、is / is not、路径里的 .!、拿能改的切片调收只读切片的函数
     out = session(['--batch', '--exe', values],
                   'b values.bsl:37\nc\np maybe & 12\np 1 << flags.n\np maybe >> 1 | 16 ^ 3\np ~maybe\np maybe & 1 != 0\n'

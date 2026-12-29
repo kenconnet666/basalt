@@ -444,7 +444,9 @@ pub const Analysis = struct {
         return .{ .uri = try lsp.path_to_uri(a, self.path_of(s.unit)), .range = self.range(s, enc) };
     }
 
+    // 没有位置的（内建的、编译器造的声明）是空的
     pub fn span_text(self: *const Analysis, s: Span) []const u8 {
+        if (!self.known(s)) return "";
         const t = self.prog.units.items[s.unit].text;
         return t[#min(s.begin as usize, t.len)..#min(s.end as usize, t.len)];
     }
