@@ -1,7 +1,8 @@
 # 发布的种子（GitHub Releases 的标签）和各平台的包的 SHA-256：build.ps1 / build.sh 没有种子时按它下载、核对（tools/toolchain/seed.ps1 / seed.sh）
 # 换种子：gh workflow run seed.yml -f tag=seed-年-月-日（GitHub 的机器编、测、打包、发 Release，再开改这个文件的 PR；docs/compiler.md 第 3 节）
 # 每个平台通用基线（x86-64）的一行一定要有；带 -v4 的（x86-64-v4，AVX-512）有就写：下载时有 AVX-512 的机器挑它，没有这一行就用通用的
-tag seed-2026-12-27b
-windows-x86_64 c57e1fe06b41a2e3a8b74344be5c15826e96d9c50c28c1188ee37bdbec111ff6
-linux-x86_64 f610d6e4904773d9ce928fc2cba526f4f8586a6bcef6edd05d1371be91a711b5
-linux-x86_64-v4 34551bc977971f15d47988f6809b38d2fb7fe2665804029b060f85254d4df301
+tag seed-2026-12-28
+windows-x86_64 34a584fef1cb9ebcdbc23581090bcd9c067f636d7fd284b293efa6d764b4b06a
+linux-x86_64 265b3b897a1fc8671fcce192692d5741676356bdc8afd5c2ffece4e32b5ead4e
+linux-x86_64-v4 4f593553d21791cea0a5712c2460e6d16fa1d36cb6499602c49c17022ecc7fc6
+windows-x86_64-v4 567e742e68647aace43e5ed209485281c294986921120f10dc7d9d7a410eaa1c
