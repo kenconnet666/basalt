@@ -64,6 +64,7 @@ fn uses() void {
     const a = people.where(|p| => p.agee > 3).select(|p| => p); // #error(S012): Person has no field 'agee'
     const b = people.where(|p| => helper(p.id) > 3).select(|p| => p); // #error(S002): this can't be translated to SQL: helper(p.id)
     const e = people.join(plain, |p, q| => p.id == q).select(|p, q| => p); // #error(S002): a join on a SQL source takes another SQL source
+    const e2 = people.join(Person, |p, q| => p.id == q.id).select(|p, q| => p); // #error(S002): a table goes through the session, 'join(db.from(Person), …)'
     // ?? / if / % / 字符串和数的方法翻得了（basalt-query 的真库测试）；带捕获的 if 翻不了
     const g = people.where(|p| => (if (p.age) |v| v > 3 else false)).select(|p| => p); // #error(S002): this can't be translated to SQL
     // 嵌套投影是另一条查询：条件里不能读外层的行

@@ -11,6 +11,7 @@ SQL 数据源上的查询（docs/query.md 第 8 节，用户 2026-12-20 定的�
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
+import std.core.text.ascii;
 import basalt.syntax.ast;
 import .hir;
 import .code_index;
@@ -80,8 +81,11 @@ const Plan = struct {
         const src = c.expr.!;
         const t = if (is_source_expr(src)) check(cx.b, src, null).ty else null;
         if (t == null or !is_sql_source(cx.b, t)) {
+            const text = n_text(cx.b, src.span);
             return self.bad(
-                src.span, $"a join on a SQL source takes another SQL source (a name or a field: 'join(db.orders, …)')"
+                src.span, if (text.len != 0 and ascii.is_upper(text[0]))
+                    $"a join takes another source: a table goes through the session, 'join(db.from({text}), …)'"
+                    else "a join on a SQL source takes another SQL source (a name or a field: 'join(db.orders, …)')"
             );
         }
         if (c.kind == .right_join) { // 前面的变量都可能没配上

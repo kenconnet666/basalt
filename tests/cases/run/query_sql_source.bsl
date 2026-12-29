@@ -1,6 +1,6 @@
 // 查询在“SQL 数据源”上（类型带 Entity 和 run_query）：不展开成循环，where / order_by / select 翻成节点树字面量、外面的变量按参数交给 run_query；
 // 结果类型从 select 推（这里是匿名结构体）。数据源在这里是个桩：只数节点、记参数，真正的翻译在 basalt-query
-// #output: nodes=15 params=2 wheres=1 orders=1 select=2 | 21 ada | nodes=6 exists=1 | float params=0 lits=2.5 -3.5
+// #output: nodes=15 params=2 wheres=1 orders=1 select=2 | 21 ada | asc asc desc | nodes=6 exists=1 | float params=0 lits=2.5 -3.5
 // #output: native md5($1) used=1 | native $1 || $3 used=101 | native replace($1, $3, $4) used=1011 params=1
 // #output: native md5($1) used=1 params=1
 // #output: wheres=1 params=1
@@ -79,6 +79,10 @@ pub fn main() void {
     const word: []const u8 = "ada";
     const q = people.where(|p| => p.age >= min_age and p.id < limit).order_by_desc(|p| => p.name).select(|p| => .{ .name = p.name, .age = p.age });
     io.print($"nodes={q.tree.nodes.len} params={q.params.len} wheres={q.tree.wheres.len} orders={q.tree.orders.len} select={q.tree.select.len} | {q.params[0]} ada | ");
+    // 排序一次写几个键（同 group_by 的写法），后面照样接 then_by
+    const q1 = people.order_by(|p| => .{ p.name, p.age }).then_by_desc(|p| => p.id).select(|p| => p);
+    for o in q1.tree.orders { io.print(if (o.desc) "desc " else "asc "); }
+    io.print("| ");
     // u.posts.any(|t| => t.id == 1)：一对多的相关子查询，lambda 的参数是内层的范围变量
     const q2 = people.where(|p| => p.posts.any(|t| => t.id == 1)).select(|p| => p);
     var exists: usize = 0;

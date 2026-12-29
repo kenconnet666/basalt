@@ -5,7 +5,7 @@ SQL 数据源上的子句方法拼成一个查询（ast.Query），照旧交给 
     db.from(User).where(|u| => u.age > n).order_by(|u| => u.name).select(|u| => .{ .id = u.id }).to_list()
     ⇒ 一个查询（源 db.from(User)、where、orderby 两步、select）的值上调 .to_list()
 
-子句方法：where（group_by 以后是 HAVING）、order_by / order_by_desc（开始排序）、then_by / then_by_desc（再加一个键）、
+子句方法：where（group_by 以后是 HAVING）、order_by / order_by_desc（开始排序）、then_by / then_by_desc（再加一个键；一次写几个键：order_by(|x| => .{ x.a, x.b })，同 group_by 的写法）、
 join / left_join / right_join(另一个源, |u, p| => u.x == p.y)、cross_join(另一个源)（每一对；条件写在后面的 where，下一个 lambda 多一个参数）、group_by(|u| => 键)（后面的 lambda 的参数是分组 g）、select。
 select 后面再接子句是派生表（在投影的结果上再查：(….select(…)).where(…)）。
 lambda 的参数就是范围变量：里面是真的实体类型、原生的运算符；同一条查询里名字要一样（自己定的：翻译按名字认范围变量，
@@ -44,8 +44,10 @@ pub fn is_clause_method(name: []const u8) bool {
 pub fn clause_doc(name: []const u8) []const u8 {
     if (name == "where")
         return "where(|x| => condition): keep the rows that match (WHERE; after group_by it filters the groups, HAVING)";
-    if (name == "order_by") return "order_by(|x| => key): sort by a key, ascending (then_by adds more keys)";
-    if (name == "order_by_desc") return "order_by_desc(|x| => key): sort by a key, descending (then_by adds more keys)";
+    if (name == "order_by")
+        return "order_by(|x| => key): sort by a key, ascending (several at once: .{ x.a, x.b }; then_by adds more)";
+    if (name == "order_by_desc")
+        return "order_by_desc(|x| => key): sort by a key, descending (several at once: .{ x.a, x.b }; then_by adds more)";
     if (name == "then_by") return "then_by(|x| => key): the next key of the 'order_by' before it, ascending";
     if (name == "then_by_desc") return "then_by_desc(|x| => key): the next key of the 'order_by' before it, descending";
     if (name == "select")
@@ -430,6 +432,15 @@ fn is_unnamed(name: []const u8) bool {
     return name.starts_with("_#");
 }
 
+// 排序的键：一个式子；.{ x.a, x.b }（.{ .a = x.a } 也行）是几个，依次比
+fn add_keys(b: *Body, keys: *RawList(ast.OrderKey), body: *ast.Node, desc: bool) void {
+    const items = if (body.data is .anon_init x) x else {
+        keys.push(b.al(), .{ .expr = body, .desc });
+        return;
+    };
+    for i in items { keys.push(b.al(), .{ .expr = i.value, .desc }); }
+}
+
 // 把链改写成查询（at 是整条链的位置；出过错的给 error_node）；outer 是外层查询的范围变量（嵌套的链：u.posts.where(…) 的根是外层的变量上的关系，不查类型）
 fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: []const []const u8) *ast.Node {
     var clauses = RawList(ast.QueryClause){};
@@ -574,14 +585,14 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         } else if (l.name == "order_by" or l.name == "order_by_desc") {
             order_at = clauses.items.len;
             clauses.push(b.al(), .{ .kind = .orderby, .span = l.span });
-            keys.push(b.al(), .{ .expr = body, .desc = l.name == "order_by_desc" });
+            add_keys(b, &keys, body, l.name == "order_by_desc");
         } else if (l.name == "then_by" or l.name == "then_by_desc") {
             if (order_at == null) {
                 rep(b, "S002", l.name_span, $"'{l.name}' adds a key to an 'order_by' right before it");
                 failed = true;
                 break;
             }
-            keys.push(b.al(), .{ .expr = body, .desc = l.name == "then_by_desc" });
+            add_keys(b, &keys, body, l.name == "then_by_desc");
         } else if (is_join) {
             const p = lam.params[lam.params.len - 1].pattern;
             // 一个相等的分成两边的键（两边一个可空、一个不可空也行）；别的条件整个进 ON，规矩同 where
