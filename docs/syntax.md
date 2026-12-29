@@ -392,6 +392,8 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 
 下面这几个是编译器认的；别的名字是库定义的属性（第 4.2 节）。写在声明前（字段的写在类型后）：
 
+内建的属性在一个声明上只写一次（P001，2026-12-29 自己定的：两个 `@also_called` 只有一个算数，另一个悄悄丢了）；`@derive`、`@allow`、`@tag`、`@instead` 和库自己的能分开写几个。
+
 | 属性 | 用在 | 等价的 C / IR |
 |---|---|---|
 | `@inline(.always)` / `@inline(.never)` | 函数 | 只影响代码生成。前者请求优化器在可行时内联，后者阻止内联。默认由优化器选择。两者都不改变 `return` 所属函数 |
@@ -726,7 +728,7 @@ acc += v;
 - **多个下标**：`operator[]` 可以收几个参数，`g[x, y]`（图像、网格、矩阵）；返回指针时能赋值、取地址，同一个下标。
   可写的（`*Self` → `*T`）和只读的（`*const Self` → `T`）能写在一起：改得了的用前一种，`const` 的、经 `*const` 拿着的用后一种（2026-12-28 自己定的，同 C++）。
 - **切片**：`operator[..]` 让容器也能写 `xs[lo..hi]`、`xs[lo..]`（缺的那一边传 `0` / 长度，长度取容器的 `len()`）。
-- **成员判断 `in` / `not in`**（用户 2026-12-15 同意）：`x in xs` 调 `xs.contains(x)`。有地址的数组、指向数组的指针和切片沿用普通方法查找，字节切片优先用字符串的 `contains` 查子串；左边是一个 `u8` 时查有没有这个字节（`c in "abc"`，2026-12-27 自己定的）。先保存左操作数的值，再算容器，各一次。区间 `x in [lo..hi)` 先取一次 `x`，再算下界，满足下界才算上界；`[lo..hi)` 不含上界，`[lo..hi]` 含上界。`x not in xs` 等价于 `!(x in xs)`，区间同理。右边直接列出几个值 `x in .{ a, b, c }` 等于 `x == a or x == b or x == c`（自己定的，移植时到处要写）：`x` 只算一次，列出的按 `x` 的类型查（枚举写 `.red`），`x` 是没有自己的 `==` 的联合时比标签，类型也能列（`T in .{ u8, u16 }`，编译期就知道），对上了后面的就不算。两个词同左操作数的结尾写在一行，按上下文识别，`not` 和 `in` 仍能用作名字。两种成员判断和比较同一级，不能连写。
+- **成员判断 `in` / `not in`**（用户 2026-12-15 同意）：`x in xs` 调 `xs.contains(x)`。有地址的数组、指向数组的指针和切片沿用普通方法查找，字节切片优先用字符串的 `contains` 查子串；左边是一个 `u8` 时查有没有这个字节（`c in "abc"`，2026-12-27 自己定的）。先保存左操作数的值，再算容器，各一次。区间 `x in [lo..hi)` 先取一次 `x`，再算下界，满足下界才算上界；`[lo..hi)` 不含上界，`[lo..hi]` 含上界。`x not in xs` 等价于 `!(x in xs)`，区间同理。右边直接列出几个值 `x in .{ a, b, c }` 等于 `x == a or x == b or x == c`（自己定的，移植时到处要写）：`x` 只算一次，列出的按 `x` 的类型查（枚举写 `.red`），`x` 是没有自己的 `==` 的联合时比标签，类型也能列（`T in .{ u8, u16 }`，编译期就知道），一段数写区间（`c in .{ '_', in ['a'..'z'], in ['0'..'9'] }`，和 `switch` 的分支同样写法，2026-12-29 自己定的），对上了后面的就不算。两个词同左操作数的结尾写在一行，按上下文识别，`not` 和 `in` 仍能用作名字。两种成员判断和比较同一级，不能连写。
 - 不加的：`operator()`（看不出调了什么，用方法）、`operator.`（同理）、三路比较 `<=>`（`==` + `<` 和 `@derive(.order)` 够用）、赋值 `=` 重载、隐式转换运算符。
 
 ### 6.1 表达式式的 DSL
@@ -1121,7 +1123,7 @@ static void geo_demo(void) {
   自己定的：不为它们每个程序都多读一串模块——读 `text/str.bsl` 连带各层的 index.bsl，会把 Unicode 的表、容器都读进来）。
   `str`：`trim` / `trim_start` / `trim_end`（不写去掉什么是空白，`s.trim_end("/")` 去掉末尾的 `/`）、`starts_with` / `ends_with` / `strip_prefix` / `strip_suffix`、`index_of` /
   `index_of_byte` / `last_index_of` / `contains` / `count`、`split`（迭代器）/ `lines` / `split_once`、要分配的 `to_lower_ascii` / `to_upper_ascii` /
-  `replace` / `repeat`（收分配器），正则 `s.matches(&re)` / `s.has_match(&re)` / `s.find(&re)`（`std.core.regex` 编好的）；`slice`：`contains` / `index_of` / `last_index_of` / `count` / `eql`、`reverse` / `fill` /
+  `replace` / `repeat`（收分配器），正则 `s.matches(&re)` / `s.has_match(&re)` / `s.find(&re)`（`std.core.regex` 编好的）；`slice`：`contains` / `index_of` / `last_index_of` / `count` / `eql`、按条件的 `find`（第一个 `f` 说是的，没有是 `null`）/ `index_where` / `any` / `all` / `count_where`、`reverse` / `fill` /
   `swap`、`min` / `max` / `sum`、`sort`（原地、不稳定、不分配：快排 + 太深时换堆排序，最坏 n log n）/ `sort_by(less)`（`less` 能用外面的变量） / `sort_stable(a, less)`（归并，要缓冲）、
   `is_sorted` / `binary_search` / `lower_bound` / `upper_bound` / `partition_point`（按条件二分：`log.partition_point(|x| => x.time < from)`；2026-12-29），几段字符串的 `parts.join(a, sep)`（以前的 `str.join(a, sep, parts)` 分配器在前、当不了方法，挪过来了）。
   **数的方法**（2026-12-13 方法写法盘点时加的，自己定的）：整数、浮点、十进制的值（定了类型的；字面量先写 `as`）找 `std.core.math.num`：`x.clamp(lo, hi)`、`x.abs()`、`x.min(y)` / `x.max(y)`、`x.sign()`，浮点和十进制的 `x.round_to(2)`（留两位小数，一半的远离 0；负的往左数），浮点的 `a.lerp(b, t)`、`x.is_nan()`、`x.is_finite()`，无符号整数的 `x.next_multiple_of(m)`（往上取到倍数，同 Rust）。整数方法 `div_ceil` / `div_floor` / `div_trunc` 指定取整方向，`div_exact` 只在有可表示的精确商时返回值，否则为 `null`，`is_multiple_of` 检查整除。位掩码与 `@flags` 用 `has_any` / `has_all`，空掩码分别是 `false` / `true`。另有 `checked_add` / `checked_sub` / `checked_mul`、`rotate_left` / `rotate_right`、`count_ones` / `leading_zeros` / `trailing_zeros`、`reverse_bits` / `swap_bytes`、无符号的 `is_power_of_two` / `next_power_of_two`。来路不明的数收窄：`x.checked_cast(T)` 放不下是 `null`，`x.saturate(T)` 停在两头；两个都收浮点（前者只收正好是整数的，后者去掉小数部分、NaN 是 0），调试档不停。别的包里按模块写时是 `import std.core.num;`（std.core 导出的名字，不是文件夹里的 `std.core.math.num`）。可选、错误联合不加方法：`?.` / `orelse` / `.!` / `catch` 就是它们的写法。

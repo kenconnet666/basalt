@@ -225,6 +225,13 @@ const Repeat = struct {
     at: ?u32 = null, ty: []const u8 = "", value: []const u8 = "", node: ?*Node = null, diag: usize = 0
 };
 
+// 只认一个的属性：写第二个的话有一个悄悄不算（一个方法上两个 @also_called，后面那个的名字全丢了）。
+// @derive、@allow、@tag、@instead、库自己的（ORM 的 @Index）可以分开写几个
+const only_once = [_][]const u8{
+    "also_called", "inline", "align", "deprecated", "layout", "export", "section", "float_mode", "wasm_import",
+    "discardable", "vectorize", "unroll", "flags", "target", "group", "binding"
+};
+
 pub const Parser = struct {
     a: mem.Allocator, // 树的（Arena）
     src: []const u8,
@@ -232,6 +239,7 @@ pub const Parser = struct {
     diags: *Diags,
     pos: usize = 0,
     field_value: bool = false, // 正在读字面量里一个字段的值
+    listing: bool = false, // 下一个 .{ … } 是 in 右边列出的：里面能写区间（in [5..9]）
     lambda_body: bool = false, // 正在读 lambda 的一句体：可能是赋值（.f = |s| => s.n = 1）
     unbalanced: bool = false, // 括号配不上，也补不好
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
@@ -726,6 +734,13 @@ pub const Parser = struct {
                 if (x.data != .enum_lit) continue;
                 if (at.name == "derive" and x.data.enum_lit == "hash") self.needs.hash = true;
             }
+            if (at.name in only_once and out.items.any(|x| => x.name == at.name))
+                self.error_at(
+                    at.span,
+                    fmt.alloc_print(
+                        self.a, $"'@{at.name}' is written twice here and only one counts: put it all in one"
+                    )
+                );
             out.push(at);
         }
         return out.to_owned_slice();
@@ -1737,6 +1752,7 @@ pub const Parser = struct {
                     self.keyword();
                 }
                 const op_span = self.since(op_start);
+                self.listing = self.cur() == .dot_brace; // x in .{ 1, in [5..9] }：列出的里面能有区间
                 const set = if (self.interval_ahead()) self.interval(false) else self.binary(prec_cmp + 1, flags);
                 self.check_interval_end();
                 if (set.data != .range) self.needs.contains = true;
@@ -2267,6 +2283,8 @@ pub const Parser = struct {
 
     // { .a = 1, .b = 2 } 或者 { 1, 2, 3 }；{ 已经吃掉
     fn init_items(self: *Parser) []InitItem {
+        const listing = self.listing;
+        self.listing = false;
         var out = List(InitItem).init(self.a);
         while (self.cur() != .r_brace and self.cur() != .eof) {
             var name: []const u8 = "";
@@ -2301,7 +2319,9 @@ pub const Parser = struct {
             const in_lambda = self.lambda_body;
             self.field_value = name.len != 0;
             self.lambda_body = false;
-            out.push(.{ .name, .name_span, .value = self.expr(0), .spread });
+            const value = if (listing and name.len == 0 and !spread and self.cur() != .dot_brace)
+                self.prong_item("this list") else self.expr(0);
+            out.push(.{ .name, .name_span, .value, .spread });
             self.field_value = outer;
             self.lambda_body = in_lambda;
             if (!self.another(self.value_ahead())) break;
@@ -2802,16 +2822,20 @@ pub const Parser = struct {
         );
     }
 
-    // switch 的分支项包括常量、.名字、区间和元组模式。区间写在 in 后面（in [1..5] =>，同成员测试；用户 2026-12-17 定）
-    pub fn prong_item(self: *Parser) *Node {
+    // switch 的分支项包括常量、.名字、区间和元组模式。区间写在 in 后面（in [1..5] =>，同成员测试；用户 2026-12-17 定）。
+    // x in .{ 1, in [5..9] } 列出的也是这样写。place：在哪（报错里说）
+    pub fn prong_item(self: *Parser, place: []const u8) *Node {
         if (self.is_ident("in") or self.cur() == .u_in) {
             if (self.cur() == .u_in) _ = self.advance() else self.keyword();
             if (self.interval_ahead()) return self.interval(true);
             self.error_at(
-                self.cur_span(), "'in' in a switch prong takes an interval: 'in [lo..hi]', 'in [lo..hi)', 'in (..hi)'"
+                self.cur_span(),
+                fmt.alloc_print(self.a, $"'in' in {place} takes an interval: 'in [lo..hi]', 'in [lo..hi)', 'in (..hi)'")
             );
         } else if (self.interval_ahead()) {
-            self.error_at(self.cur_span(), "write 'in' before an interval in a switch prong: 'in [lo..hi] =>'");
+            self.error_at(
+                self.cur_span(), fmt.alloc_print(self.a, $"write 'in' before an interval in {place}: 'in [lo..hi]'")
+            );
             return self.interval(true);
         }
         const is = self.pos;
@@ -2819,7 +2843,7 @@ pub const Parser = struct {
             _ = self.advance();
             var elems = List(InitItem).init(self.a);
             while (self.cur() != .r_brace and self.cur() != .eof) {
-                elems.push(.{ .value = self.prong_item() });
+                elems.push(.{ .value = self.prong_item(place) });
                 if (!self.accept(.comma)) break;
             }
             _ = self.expect(.r_brace);
@@ -2839,7 +2863,10 @@ pub const Parser = struct {
         const close = if (closed) "]" else ")";
         const text = fmt.alloc_print(self.a, $"in [{lo_text}..{self.cut(hi.span.begin, hi.span.end)}{close}");
         self.remark(
-            at, if (!closed) "a range in a switch prong is 'in [lo..hi)', or 'in [lo..hi]' to take hi too"
+            at,
+            if (!closed) fmt.alloc_print(
+                self.a, $"a range in {place} is 'in [lo..hi)', or 'in [lo..hi]' to take hi too"
+            )
                 else "write a closed interval as 'in [lo..hi]'",
             .{
                 .title = fmt.alloc_print(self.a, $"write '{text}'"),
@@ -3971,7 +3998,7 @@ pub const Parser = struct {
             } else {
                 var items = List(*Node).init(self.a);
                 while (true) {
-                    items.push(self.prong_item());
+                    items.push(self.prong_item("a switch prong"));
                     if (self.cur() != .comma or self.peek(1) == .fat_arrow) break;
                     _ = self.advance();
                 }

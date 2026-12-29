@@ -188,7 +188,7 @@ fn volatile_length(rows: [*]volatile Row, calls: *usize) usize {
     return rows[next(calls)].len;
 }
 
-@layout(.packed)
+
 @layout(.packed)
 const Packet = struct { header: u8, data: [2]u32 };
 

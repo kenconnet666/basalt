@@ -379,7 +379,7 @@ fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *Raw
             return true;
         },
         .struct_init => |xs| {
-            if (t.data == .struct_ and t.data.struct_.shape == .tuple and is_constant(e)) {
+            if (is_row(t) and is_constant(e)) {
                 out.append_slice(b.al(), xs);
                 return true;
             }
@@ -400,7 +400,7 @@ fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *Raw
         }
         return true;
     }
-    if (t.data == .struct_ and t.data.struct_.shape == .tuple) {
+    if (is_row(t)) {
         const base = hoist(b, e, pre, "__seq");
         for fd, i in t.data.struct_.fields.items, [0..) {
             out.push(b.al(), mk(b, fd.ty, at, .{ .field = .{ .base, .index = i as u32 } }));
@@ -525,6 +525,13 @@ pub fn for_loop(b: *Body, n: *ast.Node, written: *ast.For) ?*hir.Stmt {
     return st(b, n.span, .{ .block = outer });
 }
 
+// 元组；没有类型的 .{} 是一个都没有的元组（args: $A 给了 .{}）
+fn is_row(t: *const Type) bool {
+    if (t.data != .struct_) return false;
+    const x = t.data.struct_;
+    return x.shape == .tuple or x.shape == .anon and x.fields.items.len == 0;
+}
+
 // 编译期就知道有哪些项的（反射的列表、.{ … }、元组）：每一项各展开一份体
 fn known_when_compiling(b: *Body, src: *ast.Node) bool {
     switch (src.data) {
@@ -532,7 +539,7 @@ fn known_when_compiling(b: *Body, src: *ast.Node) bool {
         .builtin_call => |c| return c.name == "fields" or c.name == "decls" or c.name == "parts" or c.name == "params",
         .ident => |name| {
             const l = b.find_local(name) ?? return false;
-            return types.comptime_only(l.ty) or (l.ty.data == .struct_ and l.ty.data.struct_.shape == .tuple);
+            return types.comptime_only(l.ty) or is_row(l.ty);
         },
         else => return false,
     }

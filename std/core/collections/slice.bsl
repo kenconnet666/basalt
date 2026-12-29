@@ -133,6 +133,13 @@ pub fn all(xs: []const $T, f: Fn(T) bool) bool {
     return true;
 }
 
+/// 第一个 f 说是的，没有是 null。要指着它（改它、不拷）：`&xs[xs.index_where(f) ?? …]`；接着变换、过滤的是 std.core.seq
+@also_called("first_where", "detect", "find_first", "find_if", "find_by")
+pub fn find(xs: []const $T, f: Fn(T) bool) ?T {
+    for x in xs { if (f(x)) return x; }
+    return null;
+}
+
 /// f 说是的有几个；数一个值有几个是 count
 @also_called("count_if", "count_by", "how_many")
 pub fn count_where(xs: []const $T, f: Fn(T) bool) usize {

@@ -766,7 +766,8 @@ pub const SimIo = struct {
         const e = sim_op(op);
         e.* = .{ .op, .fiber = null, .host };
         if (sched.park(SimOp, e, self.me(), |x| => self.start(x))) return;
-        op.res = do_blocking(op.req);
+        // 不在 run 里：文件在内存里，马上有结果；别的要等，没有谁来叫醒
+        if (op.req in .{ .read, .write }) _ = self.start(e) else op.res = do_blocking(op.req);
     }
 
     fn wake(self: *SimIo, e: *SimOp) void {

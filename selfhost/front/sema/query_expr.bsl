@@ -1177,18 +1177,22 @@ pub const Cx = struct {
     }
 
     // x in [lo..hi)：区间翻成比较；x in .{ a, b }：逐个比相等；x in ids（运行时的切片）：IN (…)，切片当一个参数、渲染时展开；x in 子查询
+    // v 在不在这个区间里
+    fn within(self: *Cx, v: u32, r: ast.Range) u32 {
+        var parts: ?u32 = null;
+        if (r.lo) |lo| parts = self.bin_ids(if (r.open_left) "gt" else "ge", v, self.ser(lo));
+        if (r.hi) |hi| {
+            const c2 = self.bin_ids(if (r.inclusive) "le" else "lt", v, self.ser(hi));
+            parts = if (parts) |p1| self.bin_ids("and_", p1, c2) else c2;
+        }
+        return parts ?? self.push_node("boolean", &.{self.item("n", self.int(1))});
+    }
+
     pub fn in_expr(self: *Cx, x: ast.InExpr) u32 {
         const v = self.ser(x.value);
         var cond: u32 = 0;
         if (x.set.data == .range) {
-            const r = x.set.data.range;
-            var parts: ?u32 = null;
-            if (r.lo) |lo| parts = self.bin_ids(if (r.open_left) "gt" else "ge", v, self.ser(lo));
-            if (r.hi) |hi| {
-                const c2 = self.bin_ids(if (r.inclusive) "le" else "lt", v, self.ser(hi));
-                parts = if (parts) |p1| self.bin_ids("and_", p1, c2) else c2;
-            }
-            cond = parts ?? self.push_node("boolean", &.{self.item("n", self.int(1))});
+            cond = self.within(v, x.set.data.range);
         } else if (x.set.data is .anon_init items) { // x in .{ a, b, c }：同普通代码，x = a OR x = b OR x = c（列出的按 x 的类型落地，枚举写 .名字）
             var any: ?u32 = null;
             for it in items {
@@ -1196,7 +1200,8 @@ pub const Cx = struct {
                     self.bad(it.value.span, "'in .{ … }' takes a list of values");
                     return 0;
                 }
-                const one = self.bin("eq", x.value, it.value);
+                const one = if (it.value.data is .switch_range r) self.within(v, r)
+                    else self.bin("eq", x.value, it.value);
                 any = if (any) |old| self.bin_ids("or_", old, one) else one;
             }
             cond = any ?? self.push_node("boolean", &.{self.item("n", self.int(0))});

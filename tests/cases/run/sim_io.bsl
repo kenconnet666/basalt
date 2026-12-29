@@ -1,7 +1,7 @@
 // 确定性模拟的 Io（std.md 第 3.3 节，io.SimIo）：虚拟时钟（睡一小时也是一下，run 里 Instant.now() 读虚拟的）、
 // select 先到的那个每次一样、取消正在睡的、按种子打乱的先后同一个种子每次一样、注入故障、内存里的文件系统（不碰磁盘）
 // #test
-// #output: 6 passed, 0 failed
+// #output: 7 passed, 0 failed
 import std.io;
 import std.core.mem;
 import std.core.testing;
@@ -171,5 +171,16 @@ test "文件锁：等的协程在拿着的放掉时醒（虚拟的 5 ms）" {
     defer sim.deinit();
     sim.put_file("lock.txt", "x");
     try #expect((try sim.run(locks, .{ sim.io(), a })) == 5_000_000);
+}
+
+test "不在 run 里也能读写内存里的文件：先摆好、跑完再看" {
+    const a = testing.allocator();
+    var sim = io.SimIo.init(a, .{});
+    defer sim.deinit();
+    sim.put_file("in.txt", "hello");
+    const got = try io.read_file(sim.io(), a, "in.txt");
+    defer mem.free(a, got);
+    try io.write_file(sim.io(), "out.txt", got);
+    try #expect(got == "hello" and sim.file_data("out.txt").! == "hello");
 }
 // #not: wasm32（wasm 不能切栈（有栈协程）；放在最后：上面的行号不变）

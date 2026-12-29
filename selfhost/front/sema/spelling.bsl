@@ -585,7 +585,7 @@ fn lacks(
             return;
         }
     }
-    const like = of_member(b.x.c, t0, name, on_type);
+    const like = if (d) |x| x.name else of_member(b.x.c, t0, name, on_type); // 登记过叫这个的，比只是拼写像的准
     // 没有名字像的：字段少的（自己写的小结构体）把有的列出来；方法在旁边那个类型上的，说在谁那里
     var more: []const u8 = "";
     if (like.len == 0 and d == null and !on_type) {
@@ -1170,6 +1170,11 @@ const module_ways = [_]ModuleWay{
         .module = "cli",
         .names = &.{ "positional", "Positional", "arg", "Arg", "argument", "Argument", "option", "Option" },
         .how = "a field with a default is an option ('--port 80'), one without is given by its place; '@cli.Place' says so for one that may be left out: '@cli.Place file: ?[]const u8 = null'"
+    },
+    .{
+        .module = "text",
+        .names = &.{ "is_valid", "is_utf8", "is_valid_utf8", "validate", "validate_utf8", "valid", "check_utf8" },
+        .how = "whether it's valid UTF-8 is 'text.first_invalid(s) == null' (it gives the place of the first bad byte)"
     },
     .{
         .module = "text", .names = &.{ "join", "concat" },
@@ -2183,10 +2188,6 @@ const written_otherwise = [_]Otherwise{
     },
     .{ .on = .seq, .names = &.{ "none", "none_of" }, .how = "it's '!xs.any(|x| => …)' here" },
     .{
-        .on = .seq, .names = &.{ "find", "first_where", "detect" },
-        .how = "it's in std.core.seq: 'seq.items(xs).find(|x| => …)' gives the first one that fits, null when none does ('xs.index_where(|x| => …)' says which one it is)"
-    },
-    .{
         .on = .seq, .names = &.{ "max_by", "min_by", "max_by_key", "min_by_key", "max_element", "min_element" },
         .how = "it's in std.core.seq: 'seq.items(xs).max_by(|x| => key)' (and min_by), null when there are none"
     },
@@ -2338,6 +2339,10 @@ const builtins_elsewhere = [_]Otherwise{
     .{
         .on = .any, .names = &.{ "all", "any", "every", "some" },
         .how = "whether a mask (a vector of bools, 'v < w') is true in every place is '#reduce_and(m)', in any of them '#reduce_or(m)'"
+    },
+    .{
+        .on = .any, .names = &.{ "field_type", "FieldType", "type_of_field" },
+        .how = "it's 'types.FieldType(T, \"name\")' (import std.core.types)"
     },
     .{ .on = .any, .names = &.{"truncate"}, .how = "cutting the high bits off is '#trunc(T, x)'" },
     .{

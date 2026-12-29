@@ -531,7 +531,9 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
         return mk(b, ot.data.optional, n.span, .undef);
     }
     const hint = branch_hint(b, bin.rhs); // ?? 的块第一句的 #branch_hint：没有值那边
-    var y = check(b, bin.rhs, if (gives_null(bin.rhs)) ot else ot.data.optional);
+    // x ?? null 还是可空的；x 是 ??T 时去掉外面一层，null 是里面那层的
+    const still = gives_null(bin.rhs) and ot.data.optional.data != .optional;
+    var y = check(b, bin.rhs, if (still) ot else ot.data.optional);
     const has = hinted(
         b,
         mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, bin.lhs.span) }),

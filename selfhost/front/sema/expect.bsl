@@ -2,7 +2,9 @@
 
 import std.core.mem;
 import std.core.collections.{RawList};
+import std.core.seq;
 import basalt.syntax.ast;
+import basalt.syntax.lexer.{Tok};
 import .checker.{Span};
 import .hir;
 import .types;
@@ -50,7 +52,9 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
         for *k in clauses.items { k.parts.deinit(b.al()); }
         clauses.deinit(b.al());
     }
-    clauses_of(b, arg, &clauses);
+    // a or b or c 也一段段算：没过就是每一段都不成立，都写出来
+    const any = notes and arg.data == .binary and arg.data.binary.op == .kw_or;
+    clauses_of(b, arg, if (any) .kw_or else .kw_and, &clauses);
     var watch = Watch{ .clauses = clauses.items };
     const outer = b.watch;
     b.watch = if (notes) &watch else null;
@@ -59,8 +63,9 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     if (is_err(c.ty)) return error_expr(b, s);
     var conds: RawList(*hir.Expr) = .{};
     defer conds.deinit(b.al());
-    if (notes and clauses.items.len > 1 and split(b, arg, c, &conds))
-        return each_clause(b, s, rt, arg, clauses.items, conds.items);
+    if (notes and clauses.items.len > 1 and split(b, arg, if (any) .kw_or else .kw_and, c, &conds))
+        return if (any) any_clause(b, s, rt, arg, clauses.items, conds.items)
+            else each_clause(b, s, rt, arg, clauses.items, conds.items);
     // 一段：两边不一样时标题里就写左右
     const k = &clauses.items[0];
     if (clauses.items.len > 1) k.* = .{ .node = arg, .pre = new_block(b, s) }; // 编译期就知道的
@@ -93,12 +98,12 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     return stmt_expr(b, rt, s, pre, r);
 }
 
-// and 串着的每一段，从左往右
-fn clauses_of(b: *Body, n: *ast.Node, out: *RawList(Clause)) void {
+// op（and、or）串着的每一段，从左往右
+fn clauses_of(b: *Body, n: *ast.Node, op: Tok, out: *RawList(Clause)) void {
     if (n.data is .binary x) {
-        if (x.op == .kw_and) {
-            clauses_of(b, x.lhs, out);
-            clauses_of(b, x.rhs, out);
+        if (x.op == op) {
+            clauses_of(b, x.lhs, op, out);
+            clauses_of(b, x.rhs, op, out);
             return;
         }
     }
@@ -106,11 +111,12 @@ fn clauses_of(b: *Body, n: *ast.Node, out: *RawList(Clause)) void {
 }
 
 // 查好的条件照同样的样子拆开，和 clauses_of 一段对一段。编译期就定了结果的（右边没查）对不上：false
-fn split(b: *Body, n: *ast.Node, e: *hir.Expr, out: *RawList(*hir.Expr)) bool {
+fn split(b: *Body, n: *ast.Node, op: Tok, e: *hir.Expr, out: *RawList(*hir.Expr)) bool {
     if (n.data is .binary x) {
-        if (x.op == .kw_and) {
+        if (x.op == op) {
             if (e.data is .logical l) {
-                return l.is_and and split(b, x.lhs, l.lhs, out) and split(b, x.rhs, l.rhs, out);
+                return l.is_and == (op == .kw_and)
+                    and split(b, x.lhs, op, l.lhs, out) and split(b, x.rhs, op, l.rhs, out);
             }
             return false;
         }
@@ -153,6 +159,52 @@ fn each_clause(
     return stmt_expr(b, rt, s, all, local_ref(b, result, s));
 }
 
+// { 第一段要先算的; const ok = 第一段; if (!ok) { 第二段…… 最后一段：r = 断言; if (!ok) { 写每一段里的值 } } else r = 断言（过了） } r
+fn any_clause(
+    b: *Body, s: ast.Span, rt: *Type, arg: *ast.Node, clauses: []Clause, conds: []const *hir.Expr
+) *hir.Expr {
+    const result = hidden_local(b, "__expect", rt, s);
+    const oks = mem.alloc(b.al(), *hir.Expr, clauses.len);
+    for *k, c0, i in clauses, conds, [0..) {
+        var c = c0;
+        if (k.parts.items.len == 0 and !(c.data == .compare and by_name(b, &c.data.compare, k.pre, &k.parts)))
+            c = hoist_parts(b, c, k.pre, &k.parts);
+        oks[i] = hoist_side(b, c, k.pre);
+    }
+    const judge: Fn(*hir.Expr) *hir.Stmt = |ok| => {
+        const x = mem.create(b.al(), hir.Expect);
+        x.* = .{ .ok, .text = n_text(b, arg.span) };
+        return st(b, s, .{ .assign = .{ .lhs = local_ref(b, result, s), .rhs = mk(b, rt, s, .{ .expect = x }) } });
+    };
+    var rest: ?*hir.Block = null; // 从最后一段往前接
+    var i = clauses.len;
+    while (i > 0) {
+        i -= 1;
+        const k = &clauses[i];
+        if (rest) |x| {
+            const passed = new_block(b, s);
+            passed.stmts.push(b.al(), judge(oks[i]));
+            unless(b, s, k.pre, oks[i], x, passed);
+        } else {
+            k.pre.stmts.push(b.al(), judge(oks[i]));
+            const told = new_block(b, s);
+            for *each, n in clauses, [0..) {
+                for pt in each.parts.items { // 前面几段写过的不再写
+                    const said = pt.pure
+                        and seq.items(clauses[0..n]).any(|c| => seq.items(c.parts.items).any(|p| => p.text == pt.text));
+                    if (!said) note(b, s, told, pt);
+                }
+            }
+            unless(b, s, k.pre, oks[i], told, null);
+        }
+        rest = k.pre;
+    }
+    const all = new_block(b, s);
+    all.stmts.push(b.al(), var_stmt(b, s, result, null));
+    all.stmts.push(b.al(), st(b, s, .{ .block = rest.! }));
+    return stmt_expr(b, rt, s, all, local_ref(b, result, s));
+}
+
 // expect_note("text", value)
 fn note(b: *Body, s: ast.Span, to: *hir.Block, pt: Part) void {
     const text = mk(b, b.tt().slice(b.tt().u8_t(), true), s, .{ .str = pt.text });
@@ -170,7 +222,7 @@ fn unless(b: *Body, s: ast.Span, to: *hir.Block, ok: *hir.Expr, then: *hir.Block
     } }));
 }
 
-const Part = struct { text: []const u8, value: *hir.Expr };
+const Part = struct { text: []const u8, value: *hir.Expr, pure: bool = false }; // pure：再算一遍也一样
 
 // 比的是标签、有没有值、枚举：打出来的该是那个值（.red、null），不是编号和 true / false
 fn by_name(b: *Body, cmp: *hir.Compare, pre: *hir.Block, parts: *RawList(Part)) bool {
@@ -249,8 +301,11 @@ fn hoist_part(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *RawList(Part)) *h
     if (!printable(inner.ty) or is_constant(inner) or parts.items.len >= 16) return inner;
     const at = n_span(b, inner);
     const text = n_text(b, at);
+    // 同一个东西写过了（sum(x, x)；传进去时转了类型的）：没有副作用的不再写一遍
+    const same = pure(inner);
+    if (same and seq.items(parts.items).any(|p| => p.text == text)) return inner;
     const local = hoist_side(b, inner, pre);
-    parts.push(b.al(), .{ .text, .value = local });
+    parts.push(b.al(), .{ .text, .value = local, .pure = same });
     return local;
 }
 

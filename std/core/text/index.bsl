@@ -92,7 +92,17 @@ pub fn decode(s: []const u8) Decoded {
     return .{ .cp, .len = n, .ok = true };
 }
 
-// 第一个不合法的字节在哪（都合法是 null）
+/// 开头最多 most 个字节，不把一个字切成两半：往定长的地方放（日志的一格、数据库里限长的一列、界面的缓冲）用它，直接写 `s[0..n]` 会留下半个字。
+/// 按看得见的字、按宽度截的是 graphemes、width
+@also_called("floor_char_boundary", "floor_char", "truncate", "truncate_utf8", "utf8_prefix", "limit_bytes", "cut")
+pub fn clip(s: []const u8, most: usize) []const u8 {
+    if (s.len <= most) return s;
+    var n = most;
+    while (n > 0 and s[n] & 0xc0 == 0x80) n -= 1; // 落在一个字的中间：退到它开头
+    return s[0..n];
+}
+
+// 第一个不合法的字节在哪；都合法是 null（问“是不是合法的 UTF-8”就是 `text.first_invalid(s) == null`）
 pub fn first_invalid(s: []const u8) ?usize {
     var i: usize = 0;
     while (i < s.len) {
@@ -132,6 +142,12 @@ pub fn from_utf16(a: mem.Allocator, w: []const u16) []u8 {
 }
 
 import std.core.testing;
+
+test "clip：最多几个字节，不留半个字" {
+    try #expect(clip("abc", 5) == "abc" and clip("abc", 2) == "ab" and clip("", 0) == "");
+    try #expect(clip("a起风了", 4) == "a起" and clip("a起风了", 5) == "a起" and clip("a起风了", 6) == "a起");
+    try #expect(clip("起", 2) == "" and clip("😀x", 4) == "😀" and clip("😀x", 3) == "");
+}
 
 test "from_utf16：基本平面、代理对、落单的代理" {
     const a = testing.allocator();

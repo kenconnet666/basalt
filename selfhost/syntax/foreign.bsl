@@ -1543,7 +1543,7 @@ pub fn c_prong(p: *Parser, ps: usize) Prong {
             _ = p.advance();
             const from = p.pos;
             while (true) {
-                items.push(p.prong_item());
+                items.push(p.prong_item("a switch prong"));
                 if (!p.accept(.comma)) break;
             }
             if (p.pos > from) {

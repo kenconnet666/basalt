@@ -276,7 +276,10 @@ pub fn params_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
         .fn_ref => |x| x,
         .make_closure => |m| m.func,
         else => {
-            if (!is_err(e.ty)) rep(b, "S002", at, $"#params takes a function, found {tname(b, e.ty)}");
+            if (b.x.c.w.guessing) return error_expr(b, s); // 没人用的泛型：F 是猜的
+            const got = if (e.data is .type_value t) fmt.alloc_print(b.al(), $"the type {tname(b, t)}")
+                else tname(b, e.ty);
+            if (!is_err(e.ty)) rep(b, "S002", at, $"#params takes a function, found {got}");
             return error_expr(b, s);
         },
     };

@@ -166,7 +166,10 @@ pub const List(T: type) = struct {
     }
 
     /// 放 n 个一样的到最后
-    @also_called("append_n", "append_times", "extend_with", "insert_n")
+    @also_called(
+        "append_n", "append_many", "append_times", "append_repeated", "push_many", "extend_with", "extend_n",
+        "insert_n", "add_n"
+    )
     pub fn push_n(self: *Self, x: T, n: usize) void {
         self.resize(self.items.len + n, x);
     }
@@ -369,7 +372,10 @@ pub const RawList(T: type) = struct {
     }
 
     /// 放 n 个一样的到最后
-    @also_called("append_n", "append_times", "extend_with", "insert_n")
+    @also_called(
+        "append_n", "append_many", "append_times", "append_repeated", "push_many", "extend_with", "extend_n",
+        "insert_n", "add_n"
+    )
     pub fn push_n(self: *Self, a: mem.Allocator, x: T, n: usize) void {
         self.resize(a, self.items.len + n, x);
     }

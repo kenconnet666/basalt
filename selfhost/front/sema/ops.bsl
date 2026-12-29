@@ -971,6 +971,23 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     return if (pre.stmts.items.len == 0) result else stmt_expr(b, result.ty, n.span, pre, result);
 }
 
+// 列出的一项是区间：x 已经算好了，两头照它的类型查。报过错的是 null
+fn within(b: *Body, x: *hir.Expr, r: ast.Range, at: ast.Span) ?*hir.Expr {
+    if (!x.ty.is_numeric()) {
+        rep(b, "S002", at, $"'in' with a range needs numbers, found {tname(b, x.ty)}");
+        return null;
+    }
+    const lo = if (r.lo) |bound| coerce(b, check(b, bound, x.ty), x.ty) else null;
+    const hi = if (r.hi) |bound| coerce(b, check(b, bound, x.ty), x.ty) else null;
+    if (lo) |e| if (is_err(e.ty)) return null;
+    if (hi) |e| if (is_err(e.ty)) return null;
+    const ge = if (lo) |e| number_compare(b, if (r.open_left) .lt else .le, e, x, at) else null;
+    const lt = if (hi) |e| number_compare(b, if (r.inclusive) .le else .lt, x, e, at) else null;
+    const above = ge ?? return lt;
+    const below = lt ?? return above;
+    return mk(b, b.tt().bool_t, at, .{ .logical = .{ .is_and = true, .lhs = above, .rhs = below } });
+}
+
 // x in .{ a, b, c }：x == a or x == b or x == c（x 只算一次）；列出的按 x 的类型查（.名字 是它的成员），x 是联合时比的是标签
 fn listed(b: *Body, n: *ast.Node, ie: ast.InExpr, items: []ast.InitItem) *hir.Expr {
     const tt = b.tt();
@@ -987,6 +1004,14 @@ fn listed(b: *Body, n: *ast.Node, ie: ast.InExpr, items: []ast.InitItem) *hir.Ex
         if (it.name.len != 0 or it.spread) {
             rep(b, "S002", it.value.span, $"'in .{{ … }}' takes a list of values");
             return error_expr(b, n.span);
+        }
+        if (it.value.data is .switch_range r) { // x in .{ 1, in [5..9] }
+            const inside = within(b, x, r, it.value.span) ?? return error_expr(b, n.span);
+            if (any == null) b.runtime_depth += 1;
+            any = if (any) |prev| mk(b, tt.bool_t, n.span, .{
+                .logical = .{ .is_and = false, .lhs = prev, .rhs = inside }
+            }) else inside;
+            continue;
         }
         const y = expr(b, it.value, x.ty);
         if (is_err(y.ty)) return error_expr(b, n.span);
