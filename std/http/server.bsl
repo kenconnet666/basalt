@@ -3,7 +3,7 @@
 接受连接、并发（一个连接一个任务 / 协程 / 线程）由调用方定；这里只管一个连接。
 
     var conn = io.stream(sock, fs);
-    var srv = try http.Server.init(a, conn.reader(), conn.writer(), .{});
+    var srv = http.Server.init(a, conn.reader(), conn.writer(), .{});
     // 用完后调用 srv.deinit()，提前返回也要释放。
     while (try srv.next()) |req| {
         if (req.head.target == "/") try req.respond(200, &.{.{ .name = "Content-Type", .value = "text/plain" }}, "hello")
@@ -32,6 +32,9 @@ import .websocket.{WebSocket, accept_key};
 pub const Options = struct {
     max_head: usize = 16 * 1024, // 请求头最大多少（也是读的缓冲）
     drain_limit: u64 = 64 * 1024, // 处理完的请求正文没读完时最多替它读掉多少，再多就关连接
+    // 下面两样要 Server.conn 才管用（http.serve 给了）；null 是不限。升级成 WebSocket 以后都不管
+    idle: ?time.Duration = comptime time.Duration.from_secs(75), // 等下一个请求的头：一个连上了不说话、一个字节一个字节送头的，不能一直占着
+    stall: ?time.Duration = comptime time.Duration.from_secs(60), // 读正文、写响应时，对面多久一点不动就算断了
 };
 
 pub const Server = struct {
@@ -39,6 +42,7 @@ pub const Server = struct {
     in: Input,
     out: io.Writer,
     opts: Options,
+    conn: ?*io.Stream(io.TcpStream) = null, // 这个连接的流：给了才限时（Options.idle、stall）
     fs: ?io.Io = null, // 连接跑在哪个 Io 上（http.serve 给；自己管连接的也给上）：Request.fs、WebSocket 的发送用
     head: Head = .{},
     req: Request = undefined,
@@ -67,6 +71,16 @@ pub const Server = struct {
         }
         self.own.reset();
         if (self.closed) return null;
+        if (self.conn) |c| {
+            c.stall = null;
+            c.deadline = if (self.opts.idle) |d| .{ .ns = time.Instant.now().ns +| d.ns } else null;
+        }
+        defer {
+            if (self.conn) |c| {
+                c.stall = self.opts.stall;
+                c.deadline = null;
+            }
+        }
         const text_opt = self.in.read_head() catch |e| {
             self.closed = true;
             if (e == error.head_too_large) (self.reject(431));
@@ -104,6 +118,8 @@ pub const Server = struct {
         self.out.flush() catch return;
     }
 };
+
+extern fn bs_error_about(text: [*]const u8, n: usize) void;
 
 /// 正文的 JSON 读不成：哪种错、在哪（路径、行列）
 pub const WrongJson = struct { err: anyerror, at: json.Diagnostic };
@@ -259,8 +275,13 @@ pub const Request = struct {
         };
     }
 
+    /// 拼一段文字，放在这个请求的内存里：req.respond_text(200, req.text($"hello {name}"))
+    pub fn text(self: *Request, s: fmt.Interp) []const u8 {
+        return fmt.alloc_print(self.arena, s);
+    }
+
     /// 回一段文字、一页 HTML、一个 JSON
-    @also_called("text", "send_text", "write_text")
+    @also_called("send_text", "write_text")
     pub fn respond_text(self: *Request, status: u16, s: []const u8) !void {
         return self.respond(status, &.{.{ .name = "Content-Type", .value = "text/plain; charset=utf-8" }}, s);
     }
@@ -397,7 +418,6 @@ pub const Request = struct {
     // 写状态行和头
     fn start(self: *Request, status: u16, headers: []const Header, framing: Framing, len: usize) !void {
         if (self.responded) return error.write_failed;
-        self.responded = true;
         // 带了 Expect: 100-continue、我们没读正文就回了：对面可能还要发正文，分不清，关连接
         if (self.head.expect_continue and !self.continue_sent and !self.body.done) self.keep_alive = false;
         const s = &self.srv.scratch;
@@ -412,8 +432,10 @@ pub const Request = struct {
             try check_header(h);
             if (text.ascii.eql_ignore_case(h.name, "content-length")
                     or text.ascii.eql_ignore_case(h.name, "transfer-encoding")
-                    or text.ascii.eql_ignore_case(h.name, "connection"))
+                    or text.ascii.eql_ignore_case(h.name, "connection")) {
+                bs_error_about(h.name.ptr, h.name.len);
                 return error.bad_header;
+            }
             lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory;
         }
         switch (framing) {
@@ -423,6 +445,7 @@ pub const Request = struct {
         }
         if (!self.keep_alive) lw.write("Connection: close\r\n") catch return error.out_of_memory;
         lw.write("\r\n") catch return error.out_of_memory;
+        self.responded = true; // 头有错的一个字都没发：还能换一个响应
         self.srv.out.write(s.items) catch return error.write_failed;
     }
 
@@ -464,6 +487,7 @@ pub const Request = struct {
         w.flush() catch return error.write_failed;
         self.responded = true;
         self.keep_alive = false;
+        if (self.srv.conn) |c| c.stall = null; // 一条消息等多久都行
         self.body = BodyReader.init(&self.srv.in, .until_close, 0);
         return .{ .a = self.srv.a, .r = self.body.reader(), .w, .client = false, .fs = self.srv.fs };
     }

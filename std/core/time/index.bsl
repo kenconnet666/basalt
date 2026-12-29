@@ -16,6 +16,8 @@ import std.core.collections.{List};
 pub const Duration = struct {
     ns: u64,
 
+    pub const zero = Duration{ .ns = 0 };
+
     pub fn from_ns(n: u64) Duration {
         return .{ .ns = n };
     }
@@ -27,6 +29,9 @@ pub const Duration = struct {
     pub fn from_secs(n: u64) Duration {
         return .{ .ns = n *| 1000000000 };
     }
+    /// 带小数的秒（命令行、配置里写的 0.5）；负的、NaN 是 0
+    @also_called("from_seconds_f64", "from_secs_f")
+    pub fn from_secs_f64(x: f64) Duration { return .{ .ns = if (x > 0) (x * 1000000000.0) as u64 else 0 }; }
     pub fn from_minutes(n: u64) Duration { return from_secs(n *| 60); }
     pub fn from_hours(n: u64) Duration { return from_secs(n *| 3600); }
     @also_called("microseconds", "micros", "as_micros", "as_us", "to_us")
@@ -59,6 +64,47 @@ pub const Duration = struct {
     pub fn operator*(a: Duration, n: u64) Duration { return .{ .ns = a.ns *| n }; }
     /// 不会是负的：小的减大的是 0
     pub fn operator-(a: Duration, b: Duration) Duration { return .{ .ns = a.ns -| b.ns }; }
+
+    /// 从文字读（命令行、配置里写的）：数带着单位，几段接着写也行——"200ms"、"1.5s"、"2m05s"、"1h30m"、"2d"。
+    /// 单位是 ns、us（µs）、ms、s、m、h、d；format 写的都读得回。没写单位的（多少什么？）、负的是 error.syntax
+    @also_called("from_text", "from_string", "parse_duration")
+    pub fn parse(text: []const u8) !Duration {
+        var rest = text.trim();
+        if (rest.len == 0) return error.syntax;
+        var sum: u64 = 0;
+        while (rest.len != 0) {
+            var n: usize = 0;
+            while (n < rest.len and rest[n] >= '0' and rest[n] <= '9') n += 1;
+            if (n == 0) return error.syntax;
+            const whole = fmt.parse_int(u64, rest[0..n], 10) catch return error.syntax;
+            var part: u64 = 0; // 小数点后面，按十亿分之几算（再细的不要了）
+            if (n < rest.len and rest[n] == '.') {
+                n += 1;
+                const from = n;
+                var weight: u64 = 100_000_000;
+                while (n < rest.len and rest[n] >= '0' and rest[n] <= '9') : (n += 1) {
+                    part += (rest[n] - '0') as u64 * weight;
+                    weight /= 10;
+                }
+                if (n == from) return error.syntax;
+            }
+            var end = n;
+            while (end < rest.len and rest[end] != ' ' and !(rest[end] >= '0' and rest[end] <= '9')) end += 1;
+            const unit: u64 = switch (rest[n..end]) {
+                "ns" => 1,
+                "us", "µs", "μs" => 1000,
+                "ms" => 1_000_000,
+                "s", "sec" => 1_000_000_000,
+                "m", "min" => 60_000_000_000,
+                "h" => 3_600_000_000_000,
+                "d" => 86_400_000_000_000,
+                else => return error.syntax,
+            };
+            sum = sum +| whole *| unit +| (part as u128 * unit / 1_000_000_000) as u64;
+            rest = rest[end..].trim_start();
+        }
+        return .{ .ns = sum };
+    }
 
     /// 给人看的：挑合适的单位、最多三位小数（同 Go、Rust 的 Debug）："1.25s"、"14.6ms"、"320us"、"45ns"，一分钟以上 "2m05s"、"1h02m05s"
     pub fn format(self: Duration, w: io.Writer) !void {
@@ -983,6 +1029,22 @@ test "时长直接打印：挑合适的单位，小数最多三位、末尾的 0
         const got = fmt.alloc_print(a, $"{Duration.from_ns(x.ns)}");
         defer mem.free(a, got);
         try #expect(got == x.want);
+    }
+}
+
+test "时长从文字读：几段接着写、小数、打出来的读得回；没单位的、写错的不要" {
+    const ns: Fn([]const u8) !u64 = |s| => (try Duration.parse(s)).ns;
+    try #expect(try ns("200ms") == 200_000_000
+        and try ns("1.5s") == 1_500_000_000
+        and try ns(" 1h30m ") == 5400_000_000_000);
+    try #expect(try ns("2m05s") == 125_000_000_000 and try ns("1m 5s") == 65_000_000_000 and try ns("0.25us") == 250);
+    try #expect(try ns("3µs") == 3000 and try ns("2d") == 172_800_000_000_000 and try ns("0s") == 0);
+    var buf: [40]u8 = undefined;
+    for n in [_]u64{ 45, 320_000, 14_600_000, 1_250_000_000, 125_000_000_000, 3_725_000_000_000 } {
+        try #expect(try ns(try fmt.buf_print(&buf, $"{Duration.from_ns(n)}")) == n);
+    }
+    for s in .{ "", "5", "-1s", "1.s", "s", "3 fortnights", "1s2", ".5s" } {
+        try #expect_error(error.syntax, Duration.parse(s));
     }
 }
 

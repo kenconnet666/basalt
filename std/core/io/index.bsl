@@ -68,3 +68,16 @@ pub const Reader = interface {
         }
     }
 };
+
+/// 从 r 读到完、一段段写进 w（不整个放进内存），返回一共几个字节：_ = try io.copy(resp.reader(), file.writer());
+@also_called("pipe", "pump", "copy_all", "transfer", "stream_to")
+pub fn copy(r: Reader, w: Writer) !u64 {
+    var buf: [16384]u8 = undefined;
+    var all: u64 = 0;
+    while (true) {
+        const n = try r.read(&buf);
+        if (n == 0) return all;
+        try w.write(buf[0..n]);
+        all += n;
+    }
+}

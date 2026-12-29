@@ -244,6 +244,10 @@ fn unexported_module(m: *Checker, name: []const u8) ?Unexported {
             a, $"what {what} has for others is given out by the folder: 'import {me.prefix}.{{{names}}};'"
         ) };
     }
+    // 文件夹自己没有 index.bsl、也没转出，它里面的文件写了 pub import .event.group.{Group, …}：名字在上面这一层
+    if (!is_file) if (given_out(m, me, io.path.join(a, dir, name))) |names| return .{ .how = fmt.alloc_print(
+        a, $"what {what} has for others is given out by '{me.prefix}': 'import {me.prefix}.{{{names}}};'"
+    ) };
     if (via.len != 0)
         return .{ .how = fmt.alloc_print(
             a, $"{what} is there, but other packages only see what index.bsl exports; import '{via}'"
@@ -251,6 +255,22 @@ fn unexported_module(m: *Checker, name: []const u8) ?Unexported {
     return .{ .how = fmt.alloc_print(
         a, $"{what} is there, but its index.bsl doesn't export it (other packages only see what index.bsl exports)"
     ) };
+}
+
+// me（index.bsl）从 folder 底下的文件里转出的名字，逗号隔开（多了只列前十个）；一个都没有是 null
+fn given_out(m: *Checker, me: *const load.Unit, folder: []const u8) ?[]const u8 {
+    const a = m.al();
+    var names: RawList([]const u8) = .{};
+    for e in me.imports.items {
+        if (!e.decl.is_pub or e.decl.items.len == 0 or e.target.unit == no_unit) continue;
+        const path = m.w.prog.units.items[e.target.unit].path;
+        if (path.len <= folder.len or !path.starts_with(folder) or path[folder.len] != '/') continue;
+        for x in e.decl.items { names.push(a, x.name); }
+    }
+    if (names.items.len == 0) return null;
+    const most = 10;
+    const all = names.items[0..#min(names.items.len, most)].join(a, ", ");
+    return if (names.items.len > most) fmt.alloc_print(a, $"{all}, …") else all;
 }
 
 // 文件在、可是够不着：怎么说；path：该 import 哪个（空的是没有）
@@ -2759,7 +2779,7 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             report(x, "S003", f.span, $"field '{f.name}' is declared twice");
             continue;
         }
-        check_name(x.c, f.name, x.c.at(f.span), "field", false);
+        check_field_name(x.c, f.name, x.c.at(f.span));
         var sf = types.StructField{ .name = f.name, .ty = type_of_field(x, t, f, f.ty), .span = f.span };
         if (contains_by_value(sf.ty, t)) {
             report(
@@ -3689,8 +3709,8 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
 
 fn check_function_name(c: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     if (f.is_extern or f.is_export or is_operator_name(f.name)) return;
-    const type_fn = is_type_kw(f.ret); // 类型函数（返回 type）和类型一样用 PascalCase
-    if (type_fn and takes_self(f)) return check_name(c, f.name, c.at(f.name_span), "method", false); // 构建链的最后一步（.fields(.{ … })）：读着是方法
+    // 类型函数（返回 type）和类型一样用 PascalCase；收 self 的是构建链的最后一步（.fields(.{ … })），读着是方法
+    const type_fn = is_type_kw(f.ret) and !takes_self(f);
     const what = if (type_fn) "type function" else if (owner != null) "method" else "function";
     check_name(c, f.name, c.at(f.name_span), what, type_fn);
 }

@@ -12,7 +12,7 @@ import std.core.mem;
 import std.heap;
 import std.sys;
 
-pub import std.core.io.{Writer, Reader, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter};
+pub import std.core.io.{Writer, Reader, copy, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter};
 pub import .fs.{
     Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, copy_file, read_file, write_file,
     write_atomic,

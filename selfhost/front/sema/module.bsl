@@ -268,23 +268,35 @@ pub fn is_tuple_alias(c: *Checker, v: *const ast.VarDecl) bool {
     return items.len != 0;
 }
 
-// 命名约定（S107）
-pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, want_pascal: bool) void {
-    if (name.len == 0 or name == "_") return;
-    if (c.w.prog.units.items[c.unit].is_c) return; // C 头文件翻出来的：名字照 C 的
+// 字段名（S107）：导入了 json 的，说一声怎么和里面的驼峰名字对上——不用为它放过警告
+pub fn check_field_name(c: *Checker, name: []const u8, span: Span) void {
+    if (!check_name(c, name, span, "field", false)) return;
+    if (name[0] == '_' or name.contains("_") or !c.syms.contains("json")) return;
+    c.note(
+        span, "to match JSON's camelCase keys, keep snake_case here and pass '.{ .case = .camel }' to json's functions"
+    );
+}
+
+// 命名约定（S107）；报了是 true
+@discardable
+pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, want_pascal: bool) bool {
+    if (name.len == 0 or name == "_") return false;
+    if (c.w.prog.units.items[c.unit].is_c) return false; // C 头文件翻出来的：名字照 C 的
     for b in name {
-        if (b >= 0x80) return;
+        if (b >= 0x80) return false;
     }
     // 撞上关键字、基本类型名、这个模块里的名字（import std.io 以后一个 Io 叫 io_）的后面加 _（error_、type_）
     if (name.len > 1 and name[^1] == '_') {
         const base = name[0..^1];
-        if (lexer.keyword_kind(base) != .identifier or c.w.types.builtin(base) != null or c.syms.contains(base)) return;
+        if (lexer.keyword_kind(base) != .identifier or c.w.types.builtin(base) != null or c.syms.contains(base))
+            return false;
     }
-    if (clearly_conventional(name, want_pascal)) return; // 泛型的每个实例都来一遍，几乎都对：不分配
+    if (clearly_conventional(name, want_pascal)) return false; // 泛型的每个实例都来一遍，几乎都对：不分配
     const want = conventional_name(c.al(), name, want_pascal);
-    if (want == name) return;
+    if (want == name) return false;
     const style = if (want_pascal) "PascalCase" else "snake_case";
     c.warn("S107", span, fmt.alloc_print(c.al(), $"{what} '{name}' should be {style}: '{want}'"));
+    return true;
 }
 
 /// S107 的那句话里说该叫什么（check_name 写的，末尾引号里的）

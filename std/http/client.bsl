@@ -16,6 +16,7 @@ https 的经 std.tls（TLS 1.3，系统的根证书）。Client 给了 pool 就�
 import std.io;
 import std.core.mem;
 import std.core.json;
+import std.core.time;
 import std.core.text;
 import std.thread.sync;
 import std.core.collections.{List, RawList};
@@ -90,6 +91,9 @@ pub const FetchOptions = struct {
     body: ?[]const u8 = null,
     decompress: bool = true, // 发 Accept-Encoding: gzip, deflate, zstd，回来的自动解开
     max_redirects: u8 = 5,
+    // 从开始连到正文读完一共最多多久（跟着重定向走的也算在里面）：到了是 error.timed_out。不给就一直等——对面收了请求不回话时会卡住，
+    // 对外的服务都该给。查域名那一步照系统的（它自己几秒到十几秒）
+    timeout: ?time.Duration = null,
     max_head: usize = 16 * 1024,
     tls_diagnostics: ?*tls.Diagnostics = null, // HTTPS 握手失败（tls_failed）时具体的原因
     roots: ?*const tls.x509.Roots = null, // HTTPS 信任的根证书（不给是系统的；自己的 CA、测试用）
@@ -103,15 +107,16 @@ pub const Client = struct {
 
     // 发一个请求，返回响应（头读完了，正文还在连接上）；用完 deinit
     @also_called("request", "post", "put", "patch", "delete", "head", "do", "execute")
-    pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions) !*Response {
+    pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions = .{}) !*Response {
         var url = try parse_url(url_text);
         var method = opts.method;
         var send_body = opts.body;
         var redirects: u8 = 0;
+        const end = until(opts.timeout);
         // 重定向的目标拼在这里（Location 可能是相对的）
         var location: [2048]u8 = undefined;
         while (true) {
-            const resp = try self.send(url, method, send_body, opts);
+            const resp = try self.send(url, method, send_body, opts, end);
             const status = resp.head.status;
             const redirect = status == 301 or status == 302 or status == 303 or status == 307 or status == 308;
             const loc = resp.head.get("location");
@@ -147,8 +152,9 @@ pub const Client = struct {
         var o = opts;
         o.websocket_key = key;
         o.decompress = false;
-        const resp = try self.send(url, .get, null, o);
+        const resp = try self.send(url, .get, null, o, until(o.timeout)); // 限的是握手：之后一条消息等多久都行
         errdefer resp.deinit();
+        resp.conn.deadline = null;
         var acc: [28]u8 = undefined;
         const want = accept_key(&acc, key);
         const ok = resp.head.status == 101 and resp.head.has_token("upgrade", "websocket") and
@@ -176,7 +182,9 @@ pub const Client = struct {
         return resp.read_all(self.a, limit);
     }
 
-    fn send(self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions) !*Response {
+    fn send(
+        self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions, end: ?time.Instant
+    ) !*Response {
         const https = text.ascii.eql_ignore_case(url.scheme, "https");
         if (!https and !text.ascii.eql_ignore_case(url.scheme, "http")) return error.unsupported_scheme;
         for h in opts.headers { (try check_header(h)); }
@@ -185,33 +193,42 @@ pub const Client = struct {
         if (self.pool) |pool| {
             if (!upgrade) {
                 if (pool.take(https, url.host, url.port)) |resp| {
+                    resp.conn.deadline = end;
                     if (self.exchange(resp, url, https, method, body, opts)) |_| return resp else |e| {
+                        const why = resp.reason(e);
                         const stale = resp.stale;
                         resp.pool = null;
                         resp.deinit();
-                        if (!stale) return e;
+                        if (!stale or why == error.timed_out) return why;
                     }
                 }
             }
         }
-        const resp = try self.connect(url, https, opts);
+        const resp = try self.connect(url, https, opts, end);
         errdefer {
             resp.pool = null; // 没成：正文还没准备好，不能放回池里
             resp.deinit();
         }
         if (!upgrade) resp.pool = self.pool;
-        try self.exchange(resp, url, https, method, body, opts);
+        self.exchange(resp, url, https, method, body, opts) catch |e| return resp.reason(e);
         return resp;
     }
 
     // 新连一个（https 的握 TLS）
-    fn connect(self: *const Client, url: Url, https: bool, opts: FetchOptions) !*Response {
+    fn connect(self: *const Client, url: Url, https: bool, opts: FetchOptions, end: ?time.Instant) !*Response {
         if (url.host.len > 255) return error.bad_url;
         const addrs = io.lookup(self.io, self.a, url.host, url.port) catch return error.connect_failed;
         defer mem.free(self.a, addrs);
         var sock: ?io.TcpStream = null;
         for addr in addrs {
-            sock = io.TcpStream.connect(self.io, addr) catch continue;
+            if (end) |t| {
+                const now = time.Instant.now();
+                if (now >= t) return error.timed_out;
+                sock = io.TcpStream.connect_within(self.io, addr, t.since(now)) catch |e| {
+                    if (e == error.timed_out) return e;
+                    continue;
+                };
+            } else sock = io.TcpStream.connect(self.io, addr) catch continue;
             break;
         }
         const s = sock ?? return error.connect_failed;
@@ -226,6 +243,7 @@ pub const Client = struct {
             .port = url.port
         };
         resp.input = .{ .r = resp.conn.reader(), .buf };
+        resp.conn.deadline = end;
         errdefer resp.deinit();
         mem.copy(resp.host_buf[0..url.host.len], url.host);
         resp.host_len = url.host.len;
@@ -244,7 +262,7 @@ pub const Client = struct {
                 .roots,
                 .alpn = &.{"http/1.1"},
                 .diagnostics = opts.tls_diagnostics
-            }) catch return error.tls_failed;
+            }) catch return resp.reason(error.tls_failed);
             resp.input.r = resp.tls.reader();
         }
         return resp;
@@ -358,10 +376,15 @@ pub const Pool = struct {
         var g = self.mu.lock();
         defer g.deinit();
         if (self.idle.items.len >= self.max_idle) return false;
+        r.conn.deadline = null; // 限时是那一个请求的
         self.idle.push(self.a, r);
         return true;
     }
 };
+
+fn until(d: ?time.Duration) ?time.Instant {
+    return .{ .ns = time.Instant.now().ns +| (d ?? return null).ns };
+}
 
 fn release_response(p: *anyopaque) void {
     (p as *Response).deinit();
@@ -427,7 +450,12 @@ pub const Response = struct {
     host_buf: [256]u8 = undefined,
     host_len: usize = 0,
 
-    // 正文（gzip / deflate / zstd 的已经解开）
+    // 读写不成是因为到时间了：报 timed_out
+    fn reason(self: *const Response, e: anyerror) anyerror {
+        return if (self.conn.failure == error.timed_out) error.timed_out else e;
+    }
+
+    // 正文（gzip / deflate / zstd 的已经解开）。读的时候到了 timeout 也是 read_failed（conn.failure 是 timed_out）；read_all 直接报 timed_out
     pub fn reader(self: *Response) io.Reader {
         if (self.decomp) |*d| return d.reader();
         return self.body.reader();
@@ -436,14 +464,14 @@ pub const Response = struct {
     // 正文整个读进来（超过 limit 是 body_too_large）
     @also_called("text", "body", "content", "read_body")
     pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) ![]u8 {
-        if (self.decomp == null) return self.body.read_all(a, limit);
+        if (self.decomp == null) return self.body.read_all(a, limit) catch |e| return self.reason(e);
         const d = self.decomp.reader();
         var list: RawList(u8) = .{};
         errdefer list.deinit(a);
         while (true) {
             list.ensure_capacity(a, list.items.len + 16384);
             const n = d.read(list.items.ptr[list.items.len..list.cap]) catch |e| {
-                if (self.body.failure) |f| return f; // 连接上的错（断了、分块写错了）
+                if (self.body.failure) |f| return self.reason(f); // 连接上的错（断了、到时间了、分块写错了）
                 return if (e == error.out_of_memory) error.out_of_memory else error.bad_encoding;
             };
             if (n == 0) break;
@@ -764,4 +792,44 @@ test "http 客户端：URL 的各种写法" {
     try #expect((try resolve(&buf, try parse_url("http://h:8/a/b/c?q"), "d")) == "http://h:8/a/b/d");
     try #expect((try resolve(&buf, try parse_url("http://h/a/b"), "/x")) == "http://h:80/x");
     try #expect((try resolve(&buf, try parse_url("http://h/"), "http://o/y")) == "http://o/y");
+}
+
+// 收了请求以后：/mute 一个字不回，/half 回了头和一半正文就不动了；等到那头关了为止
+test fn stalling(fs: io.Io, l: io.TcpListener) void {
+    const s = l.accept(fs) catch return;
+    defer s.close(fs);
+    var buf: [2048]u8 = undefined;
+    const n = s.read(fs, &buf) catch return;
+    if (buf[0..n].starts_with("GET /half "))
+        s.write_all(fs, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhello") catch {};
+    while ((s.read(fs, &buf) catch 0) != 0) {}
+}
+
+test fn times_out(fs: io.Io, a: mem.Allocator) !void {
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    defer l.close(fs);
+    var g = io.Group.init(fs, a);
+    defer g.wait();
+    var pool = Pool.init(a);
+    defer pool.deinit();
+    const c = Client{ .io = fs, .a, .pool = &pool };
+    var buf: [64]u8 = undefined;
+    const start = time.Instant.now();
+    try g.spawn(stalling, .{ fs, l });
+    const mute = try fmt.buf_print(&buf, $"http://127.0.0.1:{try l.port()}/mute");
+    try #expect_error(error.timed_out, c.fetch(mute, .{ .timeout = .from_ms(60) }));
+    try g.spawn(stalling, .{ fs, l });
+    const half = try fmt.buf_print(&buf, $"http://127.0.0.1:{try l.port()}/half");
+    const r = try c.fetch(half, .{ .timeout = .from_ms(60) });
+    defer r.deinit();
+    try #expect_error(error.timed_out, r.read_all(a, 100));
+    try #expect(start.elapsed().ms() >= 118 and pool.idle_count() == 0);
+}
+
+test "timeout：不回话的、回到一半不动的都报 timed_out（阻塞版、事件版）" {
+    const a = testing.allocator();
+    try times_out(io.blocking(), a);
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
+    try ev.run(times_out, .{ ev.io(), a });
 }

@@ -28,7 +28,8 @@ import ..process.{Child, Command};
 import ..net.{Address, Datagram, Socket};
 import ..net.{
     close_sock, local_accept_sync, local_connect_sync, local_listen_sync, recv_from_sync, recv_sync, recv_within_sync,
-    send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, tcp_listen_sync, udp_bind_sync
+    send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, connect_within_sync, send_within_sync, tcp_listen_sync,
+    udp_bind_sync
 };
 import ..process.{kill_child, spawn_child, wait_blocking};
 
@@ -381,7 +382,12 @@ pub const Io = interface {
     }
 
     pub fn tcp_connect(self: *Self, addr: Address) !Socket {
-        return self.perform(.{ .connect = addr }).sock;
+        return self.perform(.{ .connect = .{ .to = addr } }).sock;
+    }
+
+    // 同 tcp_connect，最多等 d（系统自己等二十秒到两分钟）：到了还没连上的报 timed_out
+    pub fn tcp_connect_within(self: *Self, addr: Address, d: time.Duration) !Socket {
+        return self.perform(.{ .connect = .{ .to = addr, .within = d } }).sock;
     }
 
     // 收进 buf，返回收了几个（0 是对方关了）
@@ -397,6 +403,11 @@ pub const Io = interface {
     // 发一些，返回发了几个
     pub fn sock_send(self: *Self, s: Socket, data: []const u8) !usize {
         return self.perform(.{ .send = .{ .s, .data } }).sent;
+    }
+
+    // 同 sock_send，最多等 d（对面一直不收，这边攒满了就发不动）：timed_out 以后发出去多少不知道，连接只能关掉
+    pub fn sock_send_within(self: *Self, s: Socket, data: []const u8, d: time.Duration) !usize {
+        return self.perform(.{ .send = .{ .s, .data, .within = d } }).sent;
     }
 
     pub fn local_accept(self: *Self, l: Socket) !Socket {
@@ -452,7 +463,7 @@ pub const Req = union(enum) {
     read: ReadReq, // 偏移是 no_offset 时顺序读
     write: WriteReq,
     accept: Socket, // TCP
-    connect: Address,
+    connect: ConnectReq,
     recv: RecvReq,
     send: SendReq,
     local_accept: Socket,
@@ -468,7 +479,8 @@ pub const FutexReq = struct { addr: *const u32, expect: u32 };
 pub const ReadReq = struct { f: File, buf: []u8, offset: u64 };
 pub const WriteReq = struct { f: File, data: []const u8, offset: u64 };
 pub const RecvReq = struct { s: Socket, buf: []u8, within: ?time.Duration = null }; // within：最多等多久（TCP 的收）
-pub const SendReq = struct { s: Socket, data: []const u8 };
+pub const SendReq = struct { s: Socket, data: []const u8, within: ?time.Duration = null };
+pub const ConnectReq = struct { to: Address, within: ?time.Duration = null };
 pub const SendToReq = struct { s: Socket, data: []const u8, to: Address };
 pub const WatchReq = struct { h: i64, buf: []u8, recursive: bool };
 pub const CallReq = struct { start: *fn (?*anyopaque) void, ctx: ?*anyopaque };
@@ -509,9 +521,9 @@ pub fn do_blocking(req: Req) Res {
         .write => |w| return .{ .n = if (w.offset == no_offset) write_sync(w.f, w.data)
             else write_at_sync(w.f, w.data, w.offset) },
         .accept => |l| return .{ .sock = tcp_accept_sync(l) },
-        .connect => |a| return .{ .sock = tcp_connect_sync(a) },
+        .connect => |c| return .{ .sock = if (c.within) |d| connect_within_sync(c.to, d) else tcp_connect_sync(c.to) },
         .recv => |r| return .{ .sent = if (r.within) |d| recv_within_sync(r.s, r.buf, d) else recv_sync(r.s, r.buf) },
-        .send => |s| return .{ .sent = send_sync(s.s, s.data) },
+        .send => |s| return .{ .sent = if (s.within) |d| send_within_sync(s.s, s.data, d) else send_sync(s.s, s.data) },
         .local_accept => |l| return .{ .sock = local_accept_sync(l) },
         .local_connect => |p| return .{ .sock = local_connect_sync(p) },
         .send_to => |s| return .{ .sent = send_to_sync(s.s, s.data, s.to) },

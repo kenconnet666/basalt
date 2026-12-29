@@ -40,6 +40,11 @@ pub fn wait_readable(fd: i64, timeout_ms: i32) i32 {
     return os_poll_one(fd, os_poll_in, timeout_ms);
 }
 
+// 等一个套接字 / fd 可写（不等的 connect 有结果了也算，成没成看它攒着的错），同 poll_one
+pub fn wait_writable(fd: i64, timeout_ms: i32) i32 {
+    return os_poll_one(fd, os_poll_out, timeout_ms);
+}
+
 const Stderr = struct {
     pub fn write(self: *Stderr, bytes: []const u8) !void {
         _ = self;

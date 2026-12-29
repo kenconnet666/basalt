@@ -436,9 +436,13 @@ pub const Evented = struct {
             .pending => {
                 self.in_flight += 1;
                 e.kind = .os;
-                if (op.req is .recv r) {
-                    if (r.within) |d| self.limit(e, d);
-                }
+                const within: ?time.Duration = switch (op.req) {
+                    .recv => |r| r.within,
+                    .send => |x| x.within,
+                    .connect => |x| x.within,
+                    else => null,
+                };
+                if (within) |d| self.limit(e, d);
                 return true;
             },
             .uncancelable => {
@@ -470,7 +474,7 @@ pub const Evented = struct {
             .watch_read => |w| ev_start_watch(b, e, w),
             .accept => |l| ev_start_accept(b, e, l, false),
             .local_accept => |l| ev_start_accept(b, e, l, true),
-            .connect => |a| ev_start_connect(b, e, a),
+            .connect => |x| ev_start_connect(b, e, x.to),
             .local_connect => |p| ev_start_local_connect(b, e, p),
             .recv => |r| ev_start_sock(b, e, r.s, #int_from_ptr(r.buf.ptr), r.buf.len, false),
             .send => |x| ev_start_sock(b, e, x.s, #int_from_ptr(x.data.ptr), x.data.len, true),
@@ -492,19 +496,27 @@ pub const Evented = struct {
             .watch_read => op.res = .{ .n = ev_finish_watch(b, e, c) },
             .accept => |l| op.res = .{ .sock = ev_finish_accept(b, e, l, false, c) },
             .local_accept => |l| op.res = .{ .sock = ev_finish_accept(b, e, l, true, c) },
-            .connect => op.res = .{ .sock = ev_finish_connect(b, e, true, c) },
-            .local_connect => op.res = .{ .sock = ev_finish_connect(b, e, false, c) },
-            .recv => |r| {
-                const got = ev_finish_sock(b, e, r.s, c or e.expired);
-                op.res = .{ .sent = got };
-                if (got) |_| {} else |err| {
-                    if (err == error.canceled and e.expired and !c) op.res = .{ .sent = error.timed_out };
-                }
+            .connect => {
+                op.res = .{ .sock = ev_finish_connect(b, e, true, c or e.expired) };
+                if (e.expired and !c) if (op.res is .sock r) {
+                    if (r) |_| {} else |err| { if (err == error.canceled) op.res = .{ .sock = error.timed_out }; }
+                };
             },
-            .send => |x| op.res = .{ .sent = ev_finish_sock(b, e, x.s, c) },
+            .local_connect => op.res = .{ .sock = ev_finish_connect(b, e, false, c) },
+            .recv => |r| self.finish_sock(e, r.s, c),
+            .send => |x| self.finish_sock(e, x.s, c),
             .send_to => |x| op.res = .{ .sent = ev_finish_sock(b, e, x.s, c) },
             .recv_from => |r| op.res = .{ .dgram = ev_finish_recv_from(b, e, r.s, c) },
             .process_wait => |x| op.res = .{ .exit = ev_finish_process_wait(b, e, x) },
+        }
+    }
+
+    // 收、发做完了；是到时间撤掉的报 timed_out
+    fn finish_sock(self: *Evented, e: *EvOp, s: Socket, canceled: bool) void {
+        const got = ev_finish_sock(&self.os, e, s, canceled or e.expired);
+        e.op.res = .{ .sent = got };
+        if (got) |_| {} else |err| {
+            if (err == error.canceled and e.expired and !canceled) e.op.res = .{ .sent = error.timed_out };
         }
     }
 

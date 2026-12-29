@@ -47,6 +47,25 @@ pub fn sock_connect(s: Socket, sa: *const anyopaque, len: i32) i32 {
     return posix_connect(s.handle as i32, sa, len as u32);
 }
 
+// 收、发、连不等着（没有就 sock_would_block）；限时地连、发用，用完换回来
+pub fn sock_set_nonblock(s: Socket, on: bool) void {
+    posix.set_nonblock(s.handle as i32, on);
+}
+
+pub fn sock_finish_writing(s: Socket) void {
+    _ = posix_shutdown(s.handle as i32, 1); // SHUT_WR
+}
+
+// 不等的那次没有马上做完：EAGAIN，connect 是 EINPROGRESS（被信号打断的也一样：接着在连）
+pub fn sock_would_block() bool {
+    return posix.errno() in .{ posix.eagain, posix.einprogress, 4 };
+}
+
+// 攒着的错（connect 有了结果时：0 是连上了）
+pub fn sock_held_error(s: Socket) i32 {
+    return posix.socket_error(s.handle as i32);
+}
+
 // 连进来的套接字（带 CLOEXEC）；出错是负的。事件循环用过的监听套接字设成了不等的：没有人连时在这里等
 pub fn sock_accept(s: Socket) i64 {
     const fd = s.handle as i32;
@@ -174,6 +193,7 @@ const BsdAddrInfo = struct {
 @link_name("setsockopt") extern fn posix_setsockopt(
     fd: i32, level: i32, name: i32, val: *const anyopaque, len: u32
 ) i32;
+@link_name("shutdown") extern fn posix_shutdown(s: i32, how: i32) i32;
 @link_name("getsockname") extern fn posix_getsockname(fd: i32, addr: *[28]u8, len: *u32) i32;
 @link_name("sendto") extern fn posix_sendto(
     fd: i32, buf: [*]const u8, len: usize, flags: i32, to: *const [28]u8, tolen: u32

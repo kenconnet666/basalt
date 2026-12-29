@@ -25,6 +25,7 @@
     }
 
 自己定的：
+- 连上了不说话的 75 秒断开，读写停住的 60 秒（.limits = .{ .idle = …, .stall = … }，null 是不限）。
 - 默认只听本机（127.0.0.1）；给别的机器用写 .host = "0.0.0.0"。
 - 都在叫 serve 的这个线程上跑：handle 里等 IO 的用 req.fs（让出给别的连接）；算得久的交给任务池，不然别的连接跟着等。
 - 请求的 JSON 写错、正文太大（read_json 抛出来的）：回 400（正文说是哪个字段、哪一行）、413，不算服务出错。
@@ -36,6 +37,7 @@
 import std.io;
 import std.core.mem;
 import std.core.fmt;
+import std.core.time;
 import .server.{Options, Request, Server};
 import .head.{method_name};
 
@@ -117,9 +119,11 @@ fn serve_conn(
 ) void {
     defer sock.close(fs);
     var conn = io.stream(sock, fs);
+    defer linger(&conn); // 在 srv.deinit 之后
     var srv = Server.init(a, conn.reader(), conn.writer(), opts.limits);
     defer srv.deinit();
     srv.fs = fs;
+    srv.conn = &conn;
     while (srv.next() catch null) |req| {
         handle(req) catch |e| {
             var text: [200]u8 = undefined;
@@ -131,6 +135,16 @@ fn serve_conn(
             if (!req.responded) req.respond_text(500, "internal server error\n") catch return;
         };
     }
+}
+
+// 慢慢关：不读完对面发来的就关，系统会给对面发 RST，它连已经到了的响应都读不出来（传大文件时回的 413、502 变成“连接被重置”）。
+// 先说这头写完了，再把来的读掉：最多一秒、一兆——平常对面早就没话了，读到的是结束，马上就完
+fn linger(conn: *io.Stream(io.TcpStream)) void {
+    if (conn.failure != null) return; // 断了、到时间了、取消了
+    conn.s.finish_writing();
+    conn.deadline = .{ .ns = time.Instant.now().ns + 1_000_000_000 };
+    var buf: [4096]u8 = undefined;
+    for _ in [0 as u32 .. 256) { if ((conn.read(&buf) catch 0) == 0) return; }
 }
 
 extern fn bs_error_said(out: [*]u8, room: usize) usize; // std.diag 的 error_said（http 在它下面，不依赖它）
@@ -333,4 +347,38 @@ test "静态文件和 SSE：类型、ETag、Range、文件夹、跑不到外面�
     var ev = try io.Evented.init(testing.allocator(), .{});
     defer ev.deinit();
     try ev.run(browse, .{ ev.io(), a });
+}
+
+test fn quiet_ones(fs: io.Io, a: mem.Allocator) !void {
+    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    defer l.close(fs);
+    var g = io.Group.init(fs, a);
+    try g.spawn(serving_briefly, .{ fs, a, l });
+    defer {
+        g.cancel();
+        g.wait();
+    }
+    const to = io.Address.localhost(try l.port());
+    var buf: [512]u8 = undefined;
+    const silent = try io.TcpStream.connect(fs, to);
+    defer silent.close(fs);
+    const half = try io.TcpStream.connect(fs, to);
+    defer half.close(fs);
+    try half.write_all(fs, "GET / HTTP/1.1\r\nHo");
+    const body = try io.TcpStream.connect(fs, to); // 头到齐了，正文只来一半
+    defer body.close(fs);
+    try body.write_all(fs, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 20\r\n\r\n{\"id\"");
+    for s in .{ silent, half, body } { try #expect(try s.read_within(fs, &buf, .from_secs(10)) == 0); }
+}
+
+test fn serving_briefly(fs: io.Io, a: mem.Allocator, l: io.TcpListener) void {
+    const limits = Options{ .idle = .from_ms(80), .stall = .from_ms(40) };
+    serve_on(fs, a, l, .{ .limits, .on_error = |_, _| => {} }, answer) catch {};
+}
+
+test "serve：连上了不说话的、头只送一半的、正文停住的，到时间就断开" {
+    const a = testing.allocator();
+    var ev = try io.Evented.init(a, .{});
+    defer ev.deinit();
+    try ev.run(quiet_ones, .{ ev.io(), a });
 }

@@ -1,7 +1,8 @@
 //*
 常驻的编译器（basalt-core daemon --socket=路径 [--idle=秒]；client.bsl 连不上时自己起它）：一次处理一个请求——
 换到客户端的当前目录、换成客户端的环境变量、输出改道给客户端（io.redirect_output）、跑和命令行里一样的命令（main.bsl 的 run_command），
-编好的程序请客户端跑（protocol.run_program）。当前目录、环境变量、输出改道都是整个进程的：同时来的请求排队。
+编好的程序请客户端跑（protocol.run_program）。当前目录、环境变量、输出改道都是整个进程的：同时来的请求排队，
+排了 patience 还没轮到就回一句忙，客户端自己在本地跑（自己定的 2026-12-28：一个引擎的测试在编着，别的终端里 check 一个小文件不该陪着等）。
 LLVM 载一次留着（之后每个构建的 emit.Llvm.open 只加引用计数）。闲了 idle 秒（默认 600）没有请求就删掉套接字文件、退出；
 崩了的话客户端自己接着在本地跑这条命令（client.bsl）。
 *//
@@ -11,8 +12,10 @@ import std.core.fmt;
 import std.io;
 import std.io.process;
 import std.thread;
+import std.thread.sync;
 import std.core.time;
-import std.core.collections.{List};
+import std.core.testing;
+import std.core.collections.{List, RawList};
 import .protocol;
 import basalt.llvm.emit;
 import basalt.front.load;
@@ -25,8 +28,57 @@ const State = struct {
     path: []const u8,
     idle_ns: u64,
     last_ns: u64, // 上一个请求结束的时刻（单调时钟）
+    lock: sync.Mutex = .{}, // 下面这些
     busy: bool = false,
+    waiting: RawList(Visitor) = .{}, // 接进来、还没轮到的，先来的在前
+    count: u64 = 0, // 接过几个
+    came: sync.Semaphore = .{}, // 来一个加一（被打发走的也算过：醒来发现没有就接着等）
+
+    // 轮到的那个，从这时起算忙；都被打发走了是 null
+    fn next(self: *State) ?io.LocalStream {
+        var g = self.lock.lock();
+        defer g.deinit();
+        if (self.waiting.items.len == 0) return null;
+        self.busy = true;
+        return self.waiting.remove(0).s;
+    }
+
+    // 排到队尾；前面有人、正忙着的话给它的号
+    fn join(self: *State, a: mem.Allocator, s: io.LocalStream) ?u64 {
+        var g = self.lock.lock();
+        defer g.deinit();
+        const behind = self.busy or self.waiting.items.len != 0;
+        self.count += 1;
+        self.waiting.push(a, .{ .s, .id = self.count });
+        return if (behind) self.count else null;
+    }
+
+    // 不等了：还在队里就拿出来
+    fn leave(self: *State, id: u64) ?io.LocalStream {
+        var g = self.lock.lock();
+        defer g.deinit();
+        for *x, i in self.waiting.items, [0..) { if (x.id == id) return self.waiting.remove(i).s; }
+        return null;
+    }
+
+    fn done(self: *State) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        self.busy = false;
+        self.last_ns = time.Instant.now().ns;
+    }
+
+    // 闲够了没有
+    fn stale(self: *State) bool {
+        var g = self.lock.lock();
+        defer g.deinit();
+        return !self.busy and self.waiting.items.len == 0 and time.Instant.now().ns - self.last_ns >= self.idle_ns;
+    }
 };
+
+const Visitor = struct { s: io.LocalStream, id: u64 }; // id：关了的句柄会再发给别人，认号不认句柄
+
+const patience = comptime time.Duration.from_ms(1000);
 
 pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) u8 {
     var blk = io.blocking();
@@ -55,23 +107,45 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
     var st = State{ .path, .idle_ns = idle_s as u64 * 1_000_000_000, .last_ns = time.Instant.now().ns };
     var dog = thread.spawn(a, .{ .name = "daemon idle" }, watch, .{&st}) catch null;
     if (dog) |*d| d.detach();
+    var door = thread.spawn(a, .{ .name = "daemon door" }, greet, .{ a, listener, &st }) catch |err| {
+        io.eprintln($"basalt daemon: can't start a thread ({err})");
+        return 1;
+    };
+    door.detach();
     while (true) {
-        const s = listener.accept(blk) catch continue;
-        #atomic_store(&st.busy, true, .release);
+        st.came.acquire();
+        const s = st.next() ?? continue;
         handle(a, s, command);
         files.sweep(); // 这次请求里换下来的旧内容没人引用了
         s.close(blk);
-        #atomic_store(&st.last_ns, time.Instant.now().ns, .release);
-        #atomic_store(&st.busy, false, .release);
+        st.done();
     }
+}
+
+// 接进来的放进队里；正忙着的，给它一个等不及就打发走的线程（平常没有）
+fn greet(a: mem.Allocator, listener: io.LocalListener, st: *State) void {
+    while (true) {
+        const s = listener.accept(io.blocking()) catch continue;
+        const behind = st.join(a, s);
+        st.came.release(1);
+        var t = thread.spawn(a, .{ .name = "daemon queue" }, send_away, .{ st, behind ?? continue }) catch continue;
+        t.detach();
+    }
+}
+
+// 过一会儿还在队里：说一声忙。请求的内容没有读过，那头可以放心在本地跑
+fn send_away(st: *State, id: u64) void {
+    thread.sleep(patience);
+    const s = st.leave(id) ?? return; // 轮到了
+    _ = protocol.send(s, protocol.busy, "");
+    s.close(io.blocking());
 }
 
 // 闲够了：先删套接字文件（新来的客户端连不上、自己再起一个），再退出
 fn watch(st: *State) void {
     while (true) {
         thread.sleep(time.Duration.from_ms(1000));
-        if (#atomic_load(&st.busy, .acquire)) continue;
-        if (time.Instant.now().ns - #atomic_load(&st.last_ns, .acquire) < st.idle_ns) continue;
+        if (!st.stale()) continue;
         io.blocking().delete(st.path) catch {};
         process.exit(0);
     }
@@ -144,4 +218,20 @@ fn use_env(al: mem.Allocator, vars: []const []const u8) void {
         process.set_env(x[0..eq], x[eq + 1 ..]) catch {};
     }
     mine.deinit(al);
+}
+
+test "排队：前面没人的不设等候，有人的给一个号；轮到了就叫不走，没轮到的叫得走，忙完才算闲" {
+    const a = testing.allocator();
+    var st = State{ .path = "", .idle_ns = 0, .last_ns = 0 };
+    defer st.waiting.deinit(a);
+    const who: Fn(i32) io.LocalStream = |h| => .{ .sock = .{ .handle = h } };
+    try #expect(st.stale() and st.join(a, who(7)) == null and !st.stale());
+    const second = st.join(a, who(8)).!;
+    try #expect(st.next().!.sock.handle == 7);
+    const third = st.join(a, who(7)).!; // 句柄会重用：认号
+    try #expect(st.leave(second).!.sock.handle == 8 and st.leave(second) == null);
+    try #expect(st.next().!.sock.handle == 7 and st.leave(third) == null);
+    try #expect(st.next() == null and !st.stale());
+    st.done();
+    try #expect(st.stale());
 }

@@ -1435,11 +1435,16 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
             if (x.len.data == .infer_type) bind_count(b, x.len.data.infer_type, t.data.array.len as i128, env, vars);
             infer(b, x.elem, t.data.array.elem, env, vars);
         },
-        .error_union_type => |e| if (t.data == .error_union) infer(b, e, t.data.error_union.payload, env, vars),
+        // !$T 对上不会失败的（f: Fn() !$T 给了 || => 3）：值自己就是 T
+        .error_union_type => |e| infer(b, e, if (t.data == .error_union) t.data.error_union.payload else t, env, vars),
         .optional_type => |e| infer(b, e, if (t.data == .optional) t.data.optional else t, env, vars),
-        .fn_type => |ft| { // Fn(A) $R 对上 Fn(i32) u8：参数、结果按位置
-            if (t.data != .closure) return;
-            const sig = t.data.closure.data.function;
+        .fn_type => |ft| { // Fn(A) $R 对上 Fn(i32) u8：参数、结果按位置；*fn 的变量也是（经 .ptr_type 到这里的是函数类型，当 Fn 用的还带着指针）
+            const f = if (t.data is .pointer x) x.elem else t;
+            const sig = switch (f.data) {
+                .closure => |x| x.data.function,
+                .function => |x| x,
+                else => return,
+            };
             for p, i in ft.params, [0..) {
                 if (i < sig.params.len) infer(b, p, sig.params[i], env, vars);
             }
@@ -2022,8 +2027,9 @@ pub fn fn_instance(
     for p, i in f.params, [0..) {
         const ln = lams[i] ?? continue;
         const pt = p.ty ?? continue;
-        if (pt.data != .fn_type or !pt.data.fn_type.closure or pt.data.fn_type.ret == null) continue;
-        const ft = pt.data.fn_type;
+        const fp = if (pt.data is .ptr_type x) x.elem else pt; // f: *fn (S) $R 同 Fn(S) $R
+        if (fp.data != .fn_type or fp.data.fn_type.ret == null) continue;
+        const ft = fp.data.fn_type;
         var rv: RawList([]const u8) = .{};
         infer_vars(ft.ret, &rv, a);
         var known = true;

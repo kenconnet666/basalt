@@ -447,7 +447,8 @@ fn option_row(
 fn shown_default(F: type, a: mem.Allocator, v: F) []const u8 {
     if (comptime F == []const u8) return v
     else if (comptime #type_kind(F) == .enum_) return dashed(a, #tag_name(v))
-    else if (comptime #type_kind(F) == .int or #type_kind(F) == .float) return fmt.alloc_print(a, $"{v}")
+    else if (comptime #type_kind(F) == .int or #type_kind(F) == .float
+        or #has_method(F, "parse") and #has_method(F, "format")) return fmt.alloc_print(a, $"{v}") // 时长、日期这种
     else return "";
 }
 

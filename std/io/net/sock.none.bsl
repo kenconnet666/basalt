@@ -52,6 +52,24 @@ pub fn sock_connect(s: Socket, sa: *const anyopaque, len: i32) i32 {
     return -1;
 }
 
+pub fn sock_set_nonblock(s: Socket, on: bool) void {
+    _ = s;
+    _ = on;
+}
+
+pub fn sock_finish_writing(s: Socket) void {
+    _ = s;
+}
+
+pub fn sock_would_block() bool {
+    return false;
+}
+
+pub fn sock_held_error(s: Socket) i32 {
+    _ = s;
+    return 0;
+}
+
 pub fn sock_accept(s: Socket) i64 {
     _ = s;
     return -1;

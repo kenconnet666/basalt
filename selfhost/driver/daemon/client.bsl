@@ -2,7 +2,7 @@
 basalt 命令（小客户端；docs/daemon.md 第 1.3 节）：build / run / test / check / bench / fmt / fix / doc / explain / env / clean
 交给常驻的编译器（旁边的 basalt-core，没在跑就起一个），把参数、当前目录、环境变量发过去，输出原样打出来；编好的程序在这边跑。
 别的命令（debug、fuzz、run --hot、test-cases……）、BASALT_DAEMON=0、CI 环境（CI 这个环境变量有值、没写 BASALT_DAEMON=1）：
-直接起 basalt-core 跑。连不上、常驻进程半路没了：在这边起 basalt-core 把这条命令跑一遍。mcp、lsp 是一直连着的：夹在中间转（relay.bsl）。
+直接起 basalt-core 跑。连不上、常驻进程半路没了、它正忙着别的（等一秒，server.bsl）：在这边起 basalt-core 把这条命令跑一遍。mcp、lsp 是一直连着的：夹在中间转（relay.bsl）。
 只用 std 的几样、不碰编译器的模块：exe 越小起得越快（Windows 上约 22 ms/MB，2026-12-13 量的）。
 *//
 
@@ -43,9 +43,10 @@ fn run() u8 {
     var ran: ?u8 = null;
     const plain = colors.settle(a, args.list); // 常驻进程看不到这边的终端：要不要颜色在这里定，跟着环境变量过去
     defer mem.free(a, plain);
-    if (remote(a, s, plain, &ran)) |code| return code;
+    var busy = false;
+    if (remote(a, s, plain, &ran, &busy)) |code| return code;
     if (ran) |code| return code; // 程序已经跑过了：不再跑一遍
-    io.eprintln("basalt: the resident compiler went away; running the command here");
+    if (!busy) io.eprintln("basalt: the resident compiler went away; running the command here");
     return local(a, core, args.list);
 }
 
@@ -121,8 +122,8 @@ fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream
     return null;
 }
 
-// 发请求、接回输出和退出码；连接半路断了是 null（程序跑过的话退出码在 ran 里）
-fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?u8) ?u8 {
+// 发请求、接回输出和退出码；连接半路断了、它正忙（busy，请求没有动过）是 null（程序跑过的话退出码在 ran 里）
+fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?u8, busy: *bool) ?u8 {
     const dir = process.cwd(a) catch return null;
     defer mem.free(a, dir);
     var vars = process.environ(a) catch return null;
@@ -143,6 +144,8 @@ fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?
                 defer mem.free(a, f.data);
                 return fmt.parse_int(u8, f.data, 10) catch 1;
             },
+            protocol.busy => { mem.free(a, f.data); busy.* = true; return null; },
+            protocol.exec => { mem.free(a, f.data); return run_here(a, &reader); },
             protocol.run => {
                 const code = run_here(a, &reader);
                 ran.* = code;

@@ -81,6 +81,10 @@ const Request = struct {
         return known ?? {
             const hint = self.other_tools(key);
             const near = if (hint.len == 0) help.near_option(key, help.commands) else "";
+            if (hint.len == 0 and near.len == 0 and self.verb == .run and self.input != null) { // 多半是给程序的
+                log.err($"unknown option {x}; to give it to the program, put '--' first: basalt run {self.input} -- {x}");
+                return false;
+            }
             log.err($"unknown option {x}{if (hint.len != 0) "; " else if (near.len != 0) "; did you mean " else ""}{hint}{near}");
             return false;
         };
@@ -363,7 +367,7 @@ fn program(q: *const Request, r: build.Result) u8 {
     if (q.verb == .bench) argv.push(al, fmt.alloc_print(al, $"--bench-dir={q.opts.out_dir}/bench")); // 基线放在输出目录里（std.core.diag.bench）
     if (q.verb == .test) argv.push(al, fmt.alloc_print(al, $"--times-file={r.exe}.times")); // 上次各测试的用时：慢的先派（std.diag.testing.runner）；跟着测试程序，各包一份
     if (q.opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
-    const code = protocol.run_program(q.a, argv.items) ?? {
+    const code = protocol.run_program(q.a, argv.items, q.verb == .run and !q.opts.coverage) ?? {
         log.err($"can't run {r.exe}");
         return 1;
     };

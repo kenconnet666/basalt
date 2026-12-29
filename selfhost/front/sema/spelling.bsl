@@ -843,6 +843,15 @@ pub const ModuleWay = struct {
 };
 const module_ways = [_]ModuleWay{
     .{
+        .module = "json",
+        .names = &.{
+            "from_str", "from_text", "from_string", "from_slice", "from_json", "parse_str", "parse_text",
+            "parse_from_slice",
+            "unmarshal", "decode", "deserialize"
+        },
+        .how = "text is read into a type by 'json.parse(T, a, text)'", .to = "parse"
+    },
+    .{
         .module = "core", .names = &.{ "strings", "string", "strconv" },
         .how = "text has these as methods ('s.split(\",\")', 's.trim()', 's.replace(a, old, new)'); Unicode is in 'std.core.text', numbers are read with 'std.core.fmt'"
     },

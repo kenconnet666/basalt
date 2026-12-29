@@ -554,12 +554,28 @@ pub const Tools = struct {
         p.fetcher = packages.fetcher();
         const .{ unit, member } = self.api_unit(a, &p, args.module, out) ?? return;
         const want = args.name ?? member; // import std.io.fs.File：最后一段是模块里的一个声明
-        const text = if (want.len == 0) docgen.module_outline(a, &p.units.items[unit])
-            else docgen.named_outline(a, &p, unit, want) ?? {
-                out.fail($"error: '{args.module}' has no pub name '{want}' (without a name, 'api' lists what it offers)");
-                return;
+        if (want.len == 0) {
+            for line in docgen.module_outline(a, &p.units.items[unit]).trim_end().split("\n") { out.add($"{line}"); }
+            return;
+        }
+        // 几个名字（逗号隔开）：一个个来；同一个文件的那段说明只写一遍
+        var told: RawList([]const u8) = .{};
+        defer told.deinit(a);
+        var first = true;
+        for each in want.split(",") {
+            const one = each.trim();
+            if (one.len == 0) continue;
+            var text = docgen.named_outline(a, &p, unit, one) ?? {
+                out.fail($"error: '{args.module}' has no pub name '{one}' (without a name, 'api' lists what it offers)");
+                continue;
             };
-        for line in text.trim_end().split("\n") { out.add($"{line}"); }
+            if (text.index_of("\nabout ")) |i| {
+                if (told.items.any(|x| => x == text[i..])) text = text[0..i] else told.push(a, text[i..]);
+            }
+            if (!first) out.add($"");
+            first = false;
+            for line in text.trim_end().split("\n") { out.add($"{line}"); }
+        }
     }
 
     // 要看的模块装进 p，给它的编号；找不到的报进 out
@@ -1277,9 +1293,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"all":{"description":"Also list names from other packages and std (default: only this package)","type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
         } },
     .{ .name = "api",
-        .description = "The public API of a module: re-exports (pub import), function signatures, types with their fields and pub methods, constants, each with the first sentence of its doc comment. Takes the name an import would use (std.io, or a dependency of the package in the server's working directory) or the path of a .bsl file or a package folder; with 'name' only that declaration, followed through re-exports.",
+        .description = "The public API of a module: re-exports (pub import), function signatures, types with their fields and pub methods, constants, each with the first sentence of its doc comment. Takes the name an import would use (std.io, or a dependency of the package in the server's working directory) or the path of a .bsl file or a package folder; with 'name' only that declaration (or several: 'Client, FetchOptions'), followed through re-exports.",
         .input_schema = .{ .text =
-            \\{"properties":{"module":{"description":"A module name as in an import (std.io, std.core.text.str, a dependency like ui.kit), or a path to a .bsl file or a folder with index.bsl","type":"string"},"name":{"description":"Only this declaration (a type, function or constant the module offers)","type":"string"}},"required":["module"],"type":"object"}
+            \\{"properties":{"module":{"description":"A module name as in an import (std.io, std.core.text.str, a dependency like ui.kit), or a path to a .bsl file or a folder with index.bsl","type":"string"},"name":{"description":"Only this declaration (a type, function or constant the module offers); several with commas","type":"string"}},"required":["module"],"type":"object"}
         } },
     .{ .name = "check",
         .description = "Check a basalt file and what it imports: one line per diagnostic, file:line:col: error[CODE]: message (notes and machine fixes under it).",
@@ -1556,7 +1572,7 @@ const cli_usage =
     \\  basalt complete FILE:LINE:COL             what can be written at that position
     \\  basalt search FILE QUERY                  declarations whose name matches QUERY (FILE and what it imports)
     \\  basalt context FILE [--all]               names FILE uses from other modules of its package, and how they're visible
-    \\  basalt api MODULE [NAME]                  the public API of a module (std.io, a dependency like ui.kit, a .bsl file or a
+    \\  basalt api MODULE [NAME …]                the public API of a module (std.io, a dependency like ui.kit, a .bsl file or a
     \\                                            folder), or of one name in it
     \\
 ++ files_usage;
@@ -1659,7 +1675,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
             if (p.column != null) pos.insert(1, "");
         }
     }
-    if (pos.items.len != want and !(cmd == "api" and pos.items.len == 2)) {
+    if (pos.items.len != want and !(cmd == "api" and pos.items.len >= 2)) {
         io.eprint(cli_usage);
         return 2;
     }
@@ -1670,7 +1686,8 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     } else if (cmd == "context") {
         tools.context(al, .{ .file = pos.items[0], .all }, &out);
     } else if (cmd == "api") {
-        tools.api(al, .{ .module = pos.items[0], .name = if (pos.items.len > 1) pos.items[1] else null }, &out);
+        const names = if (pos.items.len > 1) pos.items[1..].join(al, ",") else null;
+        tools.api(al, .{ .module = pos.items[0], .name = names }, &out);
     } else {
         const p = parse_place(pos.items[0]);
         if (p == null) {

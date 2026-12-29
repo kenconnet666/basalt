@@ -14,7 +14,7 @@
 DNS：io.lookup(io, a, "example.com", 443) 在另一个线程上调 getaddrinfo（io.run_blocking，事件版不卡循环）。
 UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo / WSARecvFrom，Linux 是 io_uring 的 SENDMSG / RECVMSG）。
 本地的流套接字：io.LocalListener / LocalStream（两个平台都是 AF_UNIX，按路径）。
-还没做：IPv4 / IPv6 双栈监听、shutdown、组播和广播。
+还没做：IPv4 / IPv6 双栈监听、组播和广播。
 *//
 
 import std.core.fmt;
@@ -316,8 +316,17 @@ pub const LocalStream = struct {
         return io.sock_recv(self.sock, buf);
     }
 
+    // 同 read，最多等 d：timed_out
+    pub fn read_within(self: LocalStream, io: Io, buf: []u8, d: time.Duration) !usize {
+        return io.sock_recv_within(self.sock, buf, d);
+    }
+
     pub fn write(self: LocalStream, io: Io, data: []const u8) !usize {
         return io.sock_send(self.sock, data);
+    }
+
+    pub fn write_within(self: LocalStream, io: Io, data: []const u8, d: time.Duration) !usize {
+        return io.sock_send_within(self.sock, data, d);
     }
 
     pub fn write_all(self: LocalStream, io: Io, data: []const u8) !void {
@@ -352,6 +361,7 @@ pub fn new_local_socket() !Socket {
 pub fn local_listen_sync(path: []const u8) !Socket {
     var u = try unix_sockaddr(path);
     const s = try new_local_socket();
+    errdefer close_sock(s);
     if (sock_bind(s, &u.bytes, u.len) != 0) { return last_error(); };
     if (sock_listen(s, 128) != 0) { return last_error(); };
     return s;
@@ -368,6 +378,7 @@ pub fn local_accept_sync(l: Socket) !Socket {
 pub fn local_connect_sync(path: []const u8) !Socket {
     var u = try unix_sockaddr(path);
     const s = try new_local_socket();
+    errdefer close_sock(s);
     while (true) {
         if (sock_connect(s, &u.bytes, u.len) == 0) { return s; };
         if (!sock_interrupted()) { return last_error(); }; // EINTR（只有 POSIX 会）：再来
@@ -423,6 +434,16 @@ pub const TcpStream = struct {
         return .{ .sock = try io.tcp_connect(addr) };
     }
 
+    /// 同 connect，最多等 d：到了还没连上的报 timed_out（不给的话照系统的，二十秒到两分钟）
+    @also_called("connect_timeout")
+    pub fn connect_within(io: Io, addr: Address, d: time.Duration) !TcpStream {
+        errdefer {
+            var buf: [80]u8 = undefined;
+            if (fmt.buf_print(&buf, $"{addr}")) |s| bs_error_about(s.ptr, s.len) else |_| {}
+        }
+        return .{ .sock = try io.tcp_connect_within(addr, d) };
+    }
+
     // 收进 buf，返回收了几个；0 是对方关了
     pub fn read(self: TcpStream, io: Io, buf: []u8) !usize {
         return io.sock_recv(self.sock, buf);
@@ -438,9 +459,20 @@ pub const TcpStream = struct {
         return io.sock_send(self.sock, data);
     }
 
+    // 同 write，最多等 d（对面一直不收）：报了 timed_out 的连接只能关掉
+    pub fn write_within(self: TcpStream, io: Io, data: []const u8, d: time.Duration) !usize {
+        return io.sock_send_within(self.sock, data, d);
+    }
+
     pub fn write_all(self: TcpStream, io: Io, data: []const u8) !void {
         var done: usize = 0;
         while (done < data.len) done += (try io.sock_send(self.sock, data[done..]));
+    }
+
+    /// 这头写完了（对面读到的是结束），还能接着读：等对面收尾、慢慢关用
+    @also_called("shutdown", "shutdown_write", "close_write")
+    pub fn finish_writing(self: TcpStream) void {
+        sock_finish_writing(self.sock);
     }
 
     pub fn close(self: TcpStream, io: Io) void {
@@ -454,24 +486,58 @@ read(io, buf) / write_all(io, data) 的都行。网络的错误变成 read_faile
 
     var conn = io.stream(s, fs);
     var srv = http.Server.init(a, conn.reader(), conn.writer());
+
+限时两种，都不给就一直等：deadline 是到哪一刻为止（整个一来一回最多多久），stall 是一次读、写最多等多久（对面不动了）。
+到了时间 failure 是 timed_out。S 没有 read_within / write_within 的不管它们。
 *//
 pub const Stream(S: type) = struct {
     s: S,
     io: Io,
     failure: ?anyerror = null,
+    deadline: ?time.Instant = null,
+    stall: ?time.Duration = null,
 
     pub fn read(self: *Self, buf: []u8) !usize {
-        return self.s.read(self.io, buf) catch |e| {
+        return self.take(buf) catch |e| {
             self.failure = e;
             return error.read_failed;
         };
     }
 
     pub fn write(self: *Self, data: []const u8) !void {
-        self.s.write_all(self.io, data) catch |e| {
+        self.give(data) catch |e| {
             self.failure = e;
             return error.write_failed;
         };
+    }
+
+    fn take(self: *Self, buf: []u8) !usize {
+        if (comptime #has_method(S, "read_within")) {
+            if (try self.room()) |d| return self.s.read_within(self.io, buf, d);
+        }
+        return self.s.read(self.io, buf);
+    }
+
+    fn give(self: *Self, data: []const u8) !void {
+        if (comptime #has_method(S, "write_within")) {
+            var rest = data;
+            while (rest.len != 0) {
+                const d = (try self.room()) ?? return self.s.write_all(self.io, rest);
+                rest = rest[(try self.s.write_within(self.io, rest, d))..];
+            }
+            return;
+        }
+        return self.s.write_all(self.io, data);
+    }
+
+    // 这一次最多等多久；没有限的是 null，已经到时间了是 timed_out
+    fn room(self: *const Self) !?time.Duration {
+        const end = self.deadline ?? return self.stall;
+        const now = time.Instant.now();
+        if (now.ns >= end.ns) return error.timed_out;
+        const left = time.Duration{ .ns = end.ns - now.ns };
+        const most = self.stall ?? return left;
+        return if (most < left) most else left;
     }
 
     pub fn reader(self: *Self) Reader {
@@ -585,8 +651,28 @@ pub fn tcp_accept_sync(l: Socket) !Socket {
     }
 }
 
+// 限时的：先不等地连，等到能写（或者出错）再看成没成
+pub fn connect_within_sync(addr: Address, d: time.Duration) !Socket {
+    const s = try new_socket(addr.v6);
+    errdefer close_sock(s);
+    var sa = to_sockaddr(addr);
+    sock_set_nonblock(s, true);
+    if (sock_connect(s, &sa.bytes, sa.len) != 0) {
+        if (!sock_would_block()) return last_error();
+        const ready = sys.wait_writable(s.handle, whole_ms(d));
+        if (ready < 0) return last_error();
+        if (ready == 0) return error.timed_out;
+        const e = sock_held_error(s);
+        if (e != 0) return net_error_code(e);
+    }
+    sock_set_nonblock(s, false);
+    set_nodelay(s);
+    return s;
+}
+
 pub fn tcp_connect_sync(addr: Address) !Socket {
     const s = try new_socket(addr.v6);
+    errdefer close_sock(s);
     var sa = to_sockaddr(addr);
     while (sock_connect(s, &sa.bytes, sa.len) != 0) {
         if (!sock_interrupted()) { return last_error(); };
@@ -606,10 +692,32 @@ pub fn recv_sync(s: Socket, buf: []u8) !usize {
 
 // 等到有东西收（或者对方关了、出错了：收的时候就知道），最多 d
 pub fn recv_within_sync(s: Socket, buf: []u8, d: time.Duration) !usize {
-    const ready = sys.wait_readable(s.handle, #min((d.ns +| 999999) / 1000000, 0x7FFFFFFF) as i32);
+    const ready = sys.wait_readable(s.handle, whole_ms(d));
     if (ready < 0) return last_error();
     if (ready == 0) return error.timed_out;
     return recv_sync(s, buf);
+}
+
+// poll 的毫秒：往上取整（不到一毫秒的也等一下）
+fn whole_ms(d: time.Duration) i32 {
+    return #min((d.ns +| 999999) / 1000000, 0x7FFFFFFF) as i32;
+}
+
+// 限时的：等着的 send 要全放进系统的缓冲才回来，所以换成不等的，能写多少写多少
+pub fn send_within_sync(s: Socket, data: []const u8, d: time.Duration) !usize {
+    const start = time.Instant.now();
+    sock_set_nonblock(s, true);
+    defer sock_set_nonblock(s, false);
+    while (true) {
+        const r = sock_send(s, data.ptr, #min(data.len, 0x40000000));
+        if (r >= 0) return r as usize;
+        if (!sock_would_block()) return last_error();
+        const spent = start.elapsed();
+        if (spent >= d) return error.timed_out;
+        const ready = sys.wait_writable(s.handle, whole_ms(d - spent));
+        if (ready < 0) return last_error();
+        if (ready == 0) return error.timed_out;
+    }
 }
 
 pub fn send_sync(s: Socket, data: []const u8) !usize {
@@ -639,4 +747,49 @@ pub fn net_error_code(e: i32) anyerror {
 
 fn last_error() anyerror {
     return sock_error_code(sock_error());
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+import ..fs.{blocking};
+import ..event.evented.{Evented};
+
+test fn limited(io: Io) !void {
+    const l = try TcpListener.listen(io, Address.localhost(0));
+    const to = Address.localhost(try l.port());
+    const s = try TcpStream.connect_within(io, to, .from_secs(5));
+    defer s.close(io);
+    const peer = try l.accept(io);
+    defer peer.close(io);
+    var buf: [8]u8 = undefined;
+    try #expect(try s.write_within(io, "hi", .from_secs(5)) == 2 and try peer.read(io, &buf) == 2);
+    // 对面一直不收：攒满了以后到时间报 timed_out
+    const chunk = #splat([65536]u8, 7);
+    var sent: usize = 0;
+    var why: ?anyerror = null;
+    while (why == null and sent < 1 << 30) {
+        if (s.write_within(io, &chunk, .from_ms(40))) |n| { sent += n; } else |e| { why = e; }
+    }
+    try #expect(why == error.timed_out and sent > 0);
+    // 流的两种限时
+    var conn = stream(peer, io);
+    conn.stall = .from_ms(20);
+    var big: [65536]u8 = undefined;
+    while (conn.failure == null) { _ = conn.read(&big) catch 0; }
+    try #expect(conn.failure == error.timed_out);
+    conn = stream(peer, io);
+    conn.deadline = .{ .ns = 1 };
+    try #expect_error(error.read_failed, conn.read(&buf));
+    try #expect(conn.failure == error.timed_out);
+    // 没人听的：马上说不通，不等到时间
+    l.close(io);
+    try #expect_error(error.connection_refused, TcpStream.connect_within(io, to, .from_secs(10)));
+}
+
+test "限时的连、发、流：到时间报 timed_out（阻塞版、事件版）" {
+    try limited(blocking());
+    var ev = try Evented.init(testing.allocator(), .{});
+    defer ev.deinit();
+    try ev.run(limited, .{ev.io()});
 }

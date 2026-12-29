@@ -42,6 +42,28 @@ pub fn sock_connect(s: Socket, sa: *const anyopaque, len: i32) i32 {
     return win_connect(s.handle as u64, sa, len);
 }
 
+// 收、发、连不等着（没有就 sock_would_block）；限时地连、发用，用完换回来
+pub fn sock_set_nonblock(s: Socket, on: bool) void {
+    var v: u32 = if (on) 1 else 0;
+    _ = win_ioctlsocket(s.handle as u64, #bit_cast(i32, 0x8004667E as u32), &v); // FIONBIO
+}
+
+pub fn sock_finish_writing(s: Socket) void {
+    _ = win_shutdown(s.handle as u64, 1); // SD_SEND
+}
+
+// 不等的那次没有马上做完：WSAEWOULDBLOCK
+pub fn sock_would_block() bool {
+    return WSAGetLastError() == 10035;
+}
+
+// 攒着的错（connect 有了结果时：0 是连上了）
+pub fn sock_held_error(s: Socket) i32 {
+    var e: i32 = 0;
+    var len: i32 = 4;
+    return if (win_getsockopt(s.handle as u64, 0xFFFF, 0x1007, &e, &len) == 0) e else WSAGetLastError(); // SO_ERROR
+}
+
 // 连进来的套接字；出错是 -1
 pub fn sock_accept(s: Socket) i64 {
     const r = win_accept(s.handle as u64, null, null);
@@ -164,6 +186,9 @@ extern fn closesocket(s: u64) i32;
 @link_name("recv") extern fn win_recv(s: u64, buf: [*]u8, len: i32, flags: i32) i32;
 @link_name("send") extern fn win_send(s: u64, buf: [*]const u8, len: i32, flags: i32) i32;
 @link_name("setsockopt") extern fn win_setsockopt(s: u64, level: i32, name: i32, val: *const anyopaque, len: i32) i32;
+@link_name("getsockopt") extern fn win_getsockopt(s: u64, level: i32, name: i32, val: *i32, len: *i32) i32;
+@link_name("ioctlsocket") extern fn win_ioctlsocket(s: u64, cmd: i32, arg: *u32) i32;
+@link_name("shutdown") extern fn win_shutdown(s: u64, how: i32) i32;
 @link_name("getsockname") extern fn win_getsockname(s: u64, addr: *[28]u8, len: *i32) i32;
 @link_name("sendto") extern fn win_sendto(
     s: u64, buf: [*]const u8, len: i32, flags: i32, to: *const [28]u8, tolen: i32

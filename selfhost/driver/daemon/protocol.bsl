@@ -5,7 +5,9 @@
 
 帧是 1 字节的种类 + 4 字节小端的长度 + 内容：
   客户端 → 常驻进程：cwd 当前目录、env 一个环境变量（名字=值，一个一帧）、arg 一个参数（命令和它后面的，一个一帧）、go 开始
-  常驻进程 → 客户端：stdout / stderr 输出、run 请客户端跑程序（后面跟 arg、env、go；客户端跑完回一帧 exit）、exit 退出码（完了）
+  常驻进程 → 客户端：stdout / stderr 输出、run 请客户端跑程序（后面跟 arg、env、go；客户端跑完回一帧 exit）、
+    exec 同 run，可是交出去就完了：客户端拿程序的退出码当自己的，常驻进程接着做别的（basalt run 一个开着不关的程序，不占着它）、
+    busy 正忙着别的、等了一会儿还轮不到，这个请求没有动过：客户端自己在本地跑、exit 退出码（完了）
 *//
 
 import std.core.mem;
@@ -16,7 +18,7 @@ import std.core.hash;
 import std.thread.sync;
 import builtin;
 
-pub const version = "1"; // 协议改了就加一：套接字的名字里带着它，两头不会对错版本
+pub const version = "2"; // 协议改了就加一：套接字的名字里带着它，两头不会对错版本
 
 pub const cwd: u8 = 'C';
 pub const env: u8 = 'V';
@@ -25,6 +27,8 @@ pub const go: u8 = 'G';
 pub const stdout: u8 = '1';
 pub const stderr: u8 = '2';
 pub const run: u8 = 'R';
+pub const exec: u8 = 'E';
+pub const busy: u8 = 'B';
 pub const exit: u8 = 'X';
 
 // 常驻进程的套接字：按编译器本体（basalt-core）的路径、大小、修改时间和协议的版本起名——编译器重编了就连另一个常驻进程（旧的闲了自己退）。
@@ -99,9 +103,10 @@ pub const Reader = struct {
 };
 
 // 跑一个程序（run / test / bench 编好的），标准流跟着终端，等它结束、给退出码：常驻时请命令行那头跑（终端、标准输入、Ctrl+C 都在那边），
-// 带上这时的环境变量（编译器给它补的 PATH）；在命令行里直接跑时自己起
-pub fn run_program(a: mem.Allocator, argv: []const []const u8) ?u8 {
-    if (remote) |r| return r.run(a, argv);
+// 带上这时的环境变量（编译器给它补的 PATH）；在命令行里直接跑时自己起。
+// last：跑完没有别的事了——常驻时整个交给那头，不等它（给的 0 没人看）
+pub fn run_program(a: mem.Allocator, argv: []const []const u8, last: bool) ?u8 {
+    if (remote) |r| return if (last) r.hand_over(a, argv) else r.run(a, argv);
     return #trunc(u8, process.run_foreground(io.blocking(), .{ .argv }) catch return null);
 }
 
@@ -124,21 +129,33 @@ pub const Remote = struct {
     fn run(self: *Remote, a: mem.Allocator, argv: []const []const u8) ?u8 {
         var vars = process.environ(a) catch return null;
         defer vars.deinit(a);
-        if (!self.ask_run(argv, vars.list)) return null;
+        if (!self.ask_run(run, argv, vars.list)) return null;
         const f = self.reader.next(a) ?? return null; // 读回复不拿锁：客户端跑程序时别的线程还要打输出
         defer mem.free(a, f.data);
         if (f.kind != exit) return null;
         return fmt.parse_int(u8, f.data, 10) catch null;
     }
 
+    fn hand_over(self: *Remote, a: mem.Allocator, argv: []const []const u8) ?u8 {
+        var vars = process.environ(a) catch return null;
+        defer vars.deinit(a);
+        if (!self.ask_run(exec, argv, vars.list)) return null;
+        self.gone = true; // 往后这条连接是那头的了
+        return 0;
+    }
+
     // 请客户端跑程序（命令行、环境变量、开始）：拿着锁一口气发完，发不出去就当客户端走了
-    fn ask_run(self: *Remote, argv: []const []const u8, vars: []const []const u8) bool {
+    fn ask_run(self: *Remote, kind: u8, argv: []const []const u8, vars: []const []const u8) bool {
         var g = self.lock.lock();
         defer g.deinit();
         if (self.gone) return false;
-        var ok = send(self.s, run, "");
+        var ok = send(self.s, kind, "");
         for x in argv { ok = ok and send(self.s, arg, x); }
-        for x in vars { ok = ok and send(self.s, env, x); }
+        for x in vars {
+            // server.bsl 给请求里再起的 basalt 设的 0；交出去的不在请求里了，照那头自己的
+            if (kind == exec and x.starts_with("BASALT_DAEMON=")) continue;
+            ok = ok and send(self.s, env, x);
+        }
         ok = ok and send(self.s, go, "");
         if (!ok) self.gone = true;
         return ok;

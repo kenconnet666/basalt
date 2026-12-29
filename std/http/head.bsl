@@ -54,7 +54,7 @@ pub const Head = struct {
     status: u16 = 0,
     reason: []const u8 = "",
     version: Version = .http11,
-    headers: [max_headers]Header = undefined,
+    slots: [max_headers]Header = undefined, // 前 nheaders 个有东西：外面用 headers()
     nheaders: usize = 0,
     // 从头字段算出来的
     content_length: ?u64 = null,
@@ -66,7 +66,7 @@ pub const Head = struct {
     // 第一个叫 name 的头字段的值（名字不分大小写）
     @also_called("header", "get_header", "header_value", "find")
     pub fn get(self: *const Head, name: []const u8) ?[]const u8 {
-        for h in self.headers[0..self.nheaders] {
+        for h in self.headers() {
             if (text.ascii.eql_ignore_case(h.name, name)) return h.value;
         }
         return null;
@@ -84,8 +84,10 @@ pub const Head = struct {
         return false;
     }
 
-    pub fn all(self: *const Head) []const Header {
-        return self.headers[0..self.nheaders];
+    /// 全部的头字段，照来的先后：for h in req.head.headers() { … }
+    @also_called("all", "header_list", "fields")
+    pub fn headers(self: *const Head) []const Header {
+        return self.slots[0..self.nheaders];
     }
 };
 
@@ -193,7 +195,7 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) !void
             if (c == '\r' or c == 0 or c == '\n') return error.bad_header;
         }
         if (head.nheaders == max_headers) return error.too_many_headers;
-        head.headers[head.nheaders] = .{ .name, .value };
+        head.slots[head.nheaders] = .{ .name, .value };
         head.nheaders += 1;
         if (text.ascii.eql_ignore_case(name, "content-length")) {
             // 可以是逗号分开的几个一样的值，几个头也要一样
@@ -292,8 +294,11 @@ pub fn status_has_body(status: u16) bool {
     return status >= 200 and status != 204 and status != 304;
 }
 
+extern fn bs_error_about(text: [*]const u8, n: usize) void;
+
 // 头字段写出去之前查一下：名字是 token、值里没有 CR / LF / NUL（不然对面会当成另一个头，是注入）
 pub fn check_header(h: Header) !void {
+    errdefer bs_error_about(h.name.ptr, h.name.len); // 说是哪个头
     if (!is_token(h.name)) return error.bad_header;
     for c in h.value {
         if (c == '\r' or c == '\n' or c == 0) return error.bad_header;
