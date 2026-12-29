@@ -448,10 +448,12 @@ pub fn gpu_link(
         io.eprintln($"error: no {opts.target.name()} target in LLVM (the toolchain's libLLVM was built without it)");
         return false;
     };
+    if (!amd) target.short_indices(api, al, m);
     target.optimize(api, m, tm, .{ .release = true, .thin_lto = false, .sanitize = 0, .instrument = null }) catch {
         io.eprintln($"error: the optimizer failed on the GPU module");
         return false;
     };
+    if (!amd) target.prepare(api, m, tm);
     if (!amd) target.structure(api, m, tm) catch {
         io.eprintln($"error: structuring the GPU module's control flow failed");
         return false;

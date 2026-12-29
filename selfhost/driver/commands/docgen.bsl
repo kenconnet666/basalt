@@ -162,7 +162,13 @@ pub fn named_outline(al: mem.Allocator, p: *const load.Program, unit: u32, name:
         const lines = LineIndex.init(al, u.text);
         var out: RawList(u8) = .{};
         out.append_slice(al, fmt.alloc_print(al, $"{u.path}:{lines.line_of(d.span.begin)}\n"));
+        const said = whole(al, doc.doc_before(al, &lines, d.span.begin));
+        if (said.contains("\n") or said.len > 160) out.append_slice(al, fmt.alloc_print(al, $"{said}\n")); // 一行放得下的跟在签名后面
         decl_outline(al, &out, u, &lines, d);
+        // 怎么用多半写在文件开头（“game 是上面那样的一个结构体”）
+        const about = whole(al, doc.module_doc(al, &lines));
+        if (about.len != 0)
+            out.append_slice(al, fmt.alloc_print(al, $"\nabout {io.path.file_name(u.path)}:\n{about}\n"));
         return out.to_owned_slice(al);
     }
     for e in u.imports.items {
@@ -202,8 +208,11 @@ fn decl_outline(
                     $"{doc.fn_signature(al, text, fd, null)}{dash(al, one_line(al, doc.doc_before(al, lines, d.span.begin)))}\n"
                 )
             );
-            // 类型函数：它 return 的那个结构体的字段和 pub 的方法
-            if (fd.body) |body| { if (returned_type(al, body)) |made| type_members(al, out, text, lines, made); }
+            // 类型函数：它 return 的那个结构体的字段和 pub 的方法（别的函数体里的局部类型不算）
+            const makes = fd.ret != null and fd.ret.data is .ident r and r == "type";
+            if (makes) if (fd.body) |body| {
+                if (returned_type(al, body)) |made| type_members(al, out, text, lines, made);
+            }
         },
         .var_decl => |v| {
             if (!v.is_pub or v.is_test or v.name.len == 0) return;
@@ -383,6 +392,12 @@ fn append_doc(al: mem.Allocator, out: *RawList(u8), d: ?doc.DocComment) void {
 }
 
 // 一行的说明：文档的概要和正文压成一行（字段、成员的列表里用）
+// 整段，原来怎么分行就怎么分行
+fn whole(al: mem.Allocator, d: ?doc.DocComment) []const u8 {
+    const x = d ?? return "";
+    return if (x.body.len == 0) x.summary else fmt.alloc_print(al, $"{x.summary}\n\n{x.body}");
+}
+
 fn one_line(al: mem.Allocator, d: ?doc.DocComment) []const u8 {
     const x = d ?? return "";
     const s = if (x.body.len == 0) mem.dupe(al, u8, x.summary) else fmt.alloc_print(al, $"{x.summary} {x.body}");

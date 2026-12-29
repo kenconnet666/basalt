@@ -103,6 +103,17 @@ pub fn prepare(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine) v
     api.dispose_target_data(td);
 }
 
+/// SPIR-V：优化的时候说“下标是 32 位的”（指针照旧 64 位）。照实说的话，取数组成员的下标、连带着的循环变量都会被加宽成 64 位，
+/// 模块就声明了 Int64——Vulkan 要设备开 shaderInt64 才收，手机的显卡常常没有。出代码以前用 prepare 换回来
+pub fn short_indices(api: *const llvm.Api, @arena a: mem.Allocator, m: *llvm.Module) void {
+    var s = List(u8).init(a);
+    s.append_slice(c.span(api.get_data_layout_str(m) ?? return));
+    for space in [0 as u32 .. 14) { // 每种存储类别一个地址空间
+        s.append_slice(fmt.alloc_print(a, $"-p{if (space == 0) "" else fmt.alloc_print(a, $"{space}")}:64:64:64:32"));
+    }
+    api.set_data_layout(m, c.dupe_z(a, s.items).ptr);
+}
+
 // 优化管线：debug 档 O0（AlwaysInliner、协程），release 档 O2（thin_lto 时只跑 ThinLTO 的前一半，内联和后半的优化在链接时跨模块做）；
 // 最后再去一次没人用的内部函数和全局变量（只在另一个平台的分支里用的辅助函数引用着那个平台的符号，留着就链接不上）
 pub const Passes = struct {

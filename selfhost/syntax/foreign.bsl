@@ -69,6 +69,8 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         return "a conditional value puts the condition first: 'if (cond) a else b'";
     if (k == .lt and p.pos > 0 and p.kind_at(p.pos - 1) == .dot2 and p.glued(p.pos - 1)) // 0..<10（Swift、Kotlin）
         return "a range that leaves its end out closes with ')': 'for i in [0..10)'";
+    if (k == .colon and what == "']'" and p.peek(1) == .int_lit) // xs[0..n :0]（Zig）
+        return "a slice that ends in 0 is made by the call that copies it, 'c.dupe_z(a, xs[0..n])' (import std.core.c), or said with 'as' when the 0 is there: 'xs[0..n] as [:0]const u8'";
     if (k == .colon and what == "']'") // [String: Int]（Swift）
         return "a map's type is 'HashMap([]const u8, i32)' (import std.core.collections.{HashMap})";
     if (k == .identifier and what == "';'" and p.cur_text() == "instanceof")

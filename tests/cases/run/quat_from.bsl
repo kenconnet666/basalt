@@ -27,6 +27,7 @@ pub fn main() void {
             const back = math.quat_from_axes(x, y, z);
             const p = V{ 0.3, -1.2, 2 };
             ok = ok and same(math.quat_rotate(back, p), math.quat_rotate(q, p));
+            ok = ok and same(math.quat_to_mat3(q) * p, math.quat_rotate(q, p));
         }
     }
     io.println($"axes {if (ok) "ok" else "bad"}");

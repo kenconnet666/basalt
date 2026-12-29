@@ -2569,6 +2569,9 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 // &(xs ++ ys)：编译时拼好的数组，和 &.{ … } 一样指着一份只读的
                 if (u.operand.data is .binary bin and bin.op == .plus_plus and is_constant(e))
                     return static_addr(b, e, n.span);
+                // &#splat([4]u8, 1)、&#zero(T)：编译期就知道的，一样指着一份只读的
+                if (u.operand.data == .builtin_call and !e.ty.is_untyped() and is_constant(e))
+                    return static_addr(b, e, n.span);
                 if (b.func != null and computed(u.operand) and !e.ty.is_untyped() and !types.comptime_only(e.ty))
                     return temporary_addr(b, e, true, u.operand.span, n.span); // &f(x)：放进临时值，只读
                 const fn_like = e.ty.data == .function
@@ -2702,7 +2705,7 @@ pub fn temporary_addr(b: *Body, v: *hir.Expr, read_only: bool, span: ast.Span, a
 // 算出来的值（调用、try、??、两支的 if……）能取临时的地址；字面量、切片不行：多半是写错了（xs[a..b] 本来就是切片，不用 &）
 fn computed(n: *const ast.Node) bool {
     return switch (n.data) {
-        .call, .try_expr, .catch_expr, .if_expr, .switch_expr, .as_expr, .unwrap_error => true,
+        .call, .builtin_call, .try_expr, .catch_expr, .if_expr, .switch_expr, .as_expr, .unwrap_error => true,
         .field => |f| computed(f.base),
         .binary => |x| x.op == .question2 or computed(x.lhs) or computed(x.rhs),
         else => false,

@@ -7,7 +7,8 @@ LLVM 23 的 SPIR-V 后端把模块里所有的全局变量列进每个入口的�
 至多用一个 push constant 的块（VUID-StandaloneSpirv-OpVariable-06673）：一个模块里几个计算核各有各的块时，每个入口都“有几个”。
 这里照 spirv-opt 的 --remove-unused-interface-variables：每个入口的接口只留它的调用树里用到的全局变量（自己写的，没带 spirv-opt）。
 
-二、取成员的下标（narrow_indices）。优化完的 IR 里下标是 i64（指针是 64 位的），后端照搬成 64 位的常量，模块于是声明 Int64 的能力
+二、取成员的下标（narrow_indices）。下标和循环变量在优化时就按 32 位算（target.short_indices），剩下的是 LLVM 总写成 i64 的那些
+（结构体第几个成员、向量第几个分量），后端照搬成 64 位的常量，模块于是声明 Int64 的能力
 ——Vulkan 要设备开 shaderInt64 才收（校验层报 VUID-VkShaderModuleCreateInfo-pCode-08740；手机的显卡常常没有）。
 OpAccessChain / OpInBoundsAccessChain 的下标是 64 位的整数常量时换成一样值的 32 位常量（没有就补一个），换下来没人用的由下一遍收掉。
 下标不是常量、是从窄的整数扩成 64 位的（OpUConvert / OpSConvert：函数里一个数组按算出来的下标取），直接用扩之前的那个值；

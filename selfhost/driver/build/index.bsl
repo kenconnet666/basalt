@@ -1169,6 +1169,41 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
     }
 }
 
+test "SPIR-V：变量下标取函数里的数组、usize 的循环都按 32 位算，不要设备开 64 位整数" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir = try io.TempDir.create(testing.allocator(), "basalt-spirv-index");
+    defer dir.deinit();
+    const file = dir.file(a, "k.bsl");
+    try io.write_file(
+        io.blocking(), file,
+        \\import std.gpu;
+        \\const table = [_]f32{ 1.0, 2.0, 4.0, 8.0, 16.0 };
+        \\@kernel(64)
+        \\pub fn most(out: gpu.RwBuffer(f32), n: u32) void {
+        \\    var share = [_]f32{ 0.0, 0.0, 0.0, 0.0 };
+        \\    const id = gpu.global_id().x;
+        \\    for k in [0..4) { share[k] = out[id + k as u32]; }
+        \\    var best: u32 = 0;
+        \\    for k in [1 as u32 .. 4) { if (share[k] > share[best]) best = k; }
+        \\    out[id] = share[best] * table[n % 5];
+        \\}
+        \\
+    );
+    const r = build(testing.allocator(), file, .{
+        .target = platform.parse("spirv-vulkan").!, .out_dir = dir.file(a, "out"), .quiet = true
+    });
+    defer free_result(testing.allocator(), r);
+    try #expect(r.ok);
+    const bytes = try io.read_file(io.blocking(), a, r.exe);
+    var at: usize = 20; // 头是五个字；OpCapability（17）排在最前面
+    while (mem.int_at(u32, bytes, at, .little) == (2 << 16) | 17) : (at += 8) {
+        try #expect(mem.int_at(u32, bytes, at + 4, .little) != 11); // Int64
+    }
+    try #expect(at > 20);
+}
+
 test "几个 GPU 模块用到同一个文件：里面的同一条错只打头一次，换个地方、换句话照打" {
     const a = testing.allocator();
     var h = Heard{};

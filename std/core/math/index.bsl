@@ -481,12 +481,12 @@ pub const Math(T: type) = struct {
     }
 
     // 单位四元数 → 旋转矩阵
-    pub fn quat_to_mat4(q: Quat) Mat4 {
+    pub fn quat_to_mat3(q: Quat) Mat3 {
         const x = q.x;
         const y = q.y;
         const z = q.z;
         const w = q.w;
-        var m = #identity(Mat4);
+        var m = #identity(Mat3);
         m[0, 0] = 1 - 2 * (y * y + z * z);
         m[0, 1] = 2 * (x * y - w * z);
         m[0, 2] = 2 * (x * z + w * y);
@@ -496,6 +496,14 @@ pub const Math(T: type) = struct {
         m[2, 0] = 2 * (x * z - w * y);
         m[2, 1] = 2 * (y * z + w * x);
         m[2, 2] = 1 - 2 * (x * x + y * y);
+        return m;
+    }
+
+    // 同上，四乘四的（没有平移）
+    pub fn quat_to_mat4(q: Quat) Mat4 {
+        const r = quat_to_mat3(q);
+        var m = #identity(Mat4);
+        for i in [0..3) { for k in [0..3) { m[i, k] = r[i, k]; } }
         return m;
     }
 
@@ -550,6 +558,7 @@ pub const quat_mul = F32.quat_mul;
 pub const quat_conjugate = F32.quat_conjugate;
 pub const quat_normalize = F32.quat_normalize;
 pub const quat_rotate = F32.quat_rotate;
+pub const quat_to_mat3 = F32.quat_to_mat3;
 pub const quat_to_mat4 = F32.quat_to_mat4;
 pub const quat_slerp = F32.quat_slerp;
 pub const quat_between = F32.quat_between;
