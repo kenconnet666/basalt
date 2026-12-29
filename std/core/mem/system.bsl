@@ -11,14 +11,14 @@ const hosted = builtin.os == .windows
     or builtin.os == .linux
     or builtin.os == .macos
     or builtin.os == .android
-    or builtin.arch == "wasm32"; // wasm32：wasi-libc 的 malloc（按架构名：种子还不认 .wasi）
-const bare_wasm = builtin.arch == "wasm64"; // wasm32 是 wasi（hosted）：C 库的 malloc 在 std/crt/wasi，也走 wasm_heap.bsl
+    or builtin.os == .wasi; // C 库的 malloc 在 std/crt/wasi，也走 wasm_heap.bsl
+const bare_wasm = builtin.os == .none and (builtin.arch == "wasm32" or builtin.arch == "wasm64"); // 网页里的
 const malloc_align = 2 * #size_of(usize);
 // Windows 不经 C 库：进程堆（toolchain.md 第 3 节的 ④）。消毒器的构建照旧 malloc：ASan 只拦 malloc 这一族
 const heap = builtin.os == .windows and builtin.sanitize == .none;
 
 // 大块的记一笔（owners.bsl：内存是谁要的）
-const tracked = hosted and builtin.arch != "wasm32";
+const tracked = hosted and builtin.os != .wasi;
 
 export fn bs_sys_alloc(size: usize, align: usize) ?[*]u8 {
     const p = os_alloc(size, align) ?? return null;
@@ -56,7 +56,7 @@ pub fn os_alloc(size: usize, align: usize) ?[*]u8 {
             return ptr;
         }
     }
-    if (bare_wasm) { // 裸的 wasm64：线性内存上自己的堆（wasm_heap.bsl）
+    if (bare_wasm) { // 线性内存上自己的堆（wasm_heap.bsl）
         const max = ~(0 as usize) >> 1;
         if (size > max or align > max or align == 0 or (align & (align - 1)) != 0) return null;
         return wasm_heap.heap_aligned(align, size);

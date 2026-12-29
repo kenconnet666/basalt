@@ -123,3 +123,38 @@ export fn bs_error_said(out: [*]u8, room: usize) usize {
 export fn bs_trace_hold() u64 { return 0; }
 
 export fn bs_trace_release(was: u64) void { _ = was; }
+
+// 哈希的种子：宿主上是每个进程随机的（std.sys.startup）；网页里一次载入一份、没有别人塞键，固定的就行，遍历的先后每次一样
+@export("bs_hash_seed")
+var hash_seed: u64 = 0x2d358dccaa6c78a5;
+
+// ---------------------------------------------------------------- std.io 的标准输出、标准错误
+
+const Sink = *fn (?*anyopaque, i32, [*]const u8, usize) void;
+var sink: ?Sink = null;
+var sink_ctx: ?*anyopaque = null;
+
+fn put(fd: i32, ptr: [*]const u8, len: usize) void {
+    if (sink) |f| f(sink_ctx, fd, ptr, len)
+    else if (fd == 2) host.eprint(ptr[0..len])
+    else host.print(ptr[0..len]);
+}
+
+export fn bs_write_stdout(ptr: [*]const u8, len: usize) void { put(1, ptr, len); }
+
+export fn bs_write_stderr(ptr: [*]const u8, len: usize) void { put(2, ptr, len); }
+
+export fn bs_flush_stdout() void {}
+
+// 一行攒成一次写：这里只有一个线程，不会有别人插进来
+export fn bs_line_begin() void {}
+
+export fn bs_line_end() void {}
+
+export fn bs_set_output_sink(to: ?Sink, ctx: ?*anyopaque) void {
+    sink = to;
+    sink_ctx = ctx;
+}
+
+// panic 之前先叫一声（还原终端用的）：没有终端
+export fn bs_before_report(f: ?*fn () void) void { _ = f; }

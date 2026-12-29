@@ -255,18 +255,6 @@ export fn bs_test_resize(state: *anyopaque, p: [*]u8, old: usize, new: usize, al
     return false; // 原地改不了大小：调用方退回分配、拷贝、释放
 }
 
-// 哈希的种子：宿主上是每个进程随机的（std.sys.startup），测试里固定、遍历顺序每次一样
-@export("bs_hash_seed")
-var hash_seed: u64 = 0x2d358dccaa6c78a5;
-
-// 时钟：裸的 wasm 宿主没给（以后可以加一个导入）；计时的地方读到 0
-export fn clock_gettime(clock: i32, ts: *[2]i64) i32 {
-    _ = clock;
-    ts[0] = 0;
-    ts[1] = 0;
-    return 0;
-}
-
 // ---------------------------------------------------------------- 运行器
 
 fn selected(name: []const u8, filters: []const []const u8, exact: bool) bool {

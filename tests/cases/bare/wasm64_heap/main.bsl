@@ -1,5 +1,5 @@
 // 裸的 wasm64 的堆（memory.grow 的分配器）：小块、大块、放掉再用、对齐分配、增长、realloc 式的拷贝；在 Node 里跑（tools/ci/wasm_run.mjs）
-// #targets: wasm64-none
+// #targets: wasm64-none, wasm32-none
 // #release
 // #output: small ok
 // #output: reuse ok

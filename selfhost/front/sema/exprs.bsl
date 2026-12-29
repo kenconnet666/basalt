@@ -178,6 +178,10 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             return mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = s });
         },
         .istring => |parts| {
+            if (expected) |x| if (is_err(x)) { // 参数的类型没认出来（fmt 没 import，报过了）：不跟着说它不是常量
+                skip_expr(b, n);
+                return error_expr(b, n.span);
+            };
             if (expected) |x| if (x.data == .int and x.data.int.bits == 8 and !x.data.int.is_signed) { // out.push($"…")
                 rep(
                     b, "S002", n.span,

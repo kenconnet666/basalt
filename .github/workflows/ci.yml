@@ -267,9 +267,9 @@ jobs:
       - name: 裸的 wasm64 上跑 std.core 的单元测试（basalt test：一个测试一个进程、Node 里跑）
         shell: bash
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test std/core --target=wasm64-none | tail -3
-      - name: 裸的 wasm64 的用例（经 tools/ci/wasm_run.mjs 在 Node 里跑）
+      - name: 裸的 wasm（网页里的 wasm32-none、memory64 的 wasm64-none）的用例（经 tools/ci/wasm_run.mjs 在 Node 里跑）
         shell: bash
-        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases bare/wasm64 | grep -v '^ok '
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases bare/wasm | grep -v '^ok '
 
   # Cortex-M 的裸机（syntax.md 第 19.3 节）：tests/cases/bare/ 在 qemu-system-arm 的几块板子上跑（M0、M3、M4F、M33）
   bare:

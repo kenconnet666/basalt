@@ -403,6 +403,7 @@ var gpa_state: Gpa = .{};
 
 // 通用分配器（线程安全、每个线程自己的堆）
 pub fn gpa() Allocator {
+    if (comptime builtin.os == .none) return c_allocator(); // 没有系统的（网页、单片机）：一个线程，没有虚拟内存可保留
     return &gpa_state as Allocator;
 }
 

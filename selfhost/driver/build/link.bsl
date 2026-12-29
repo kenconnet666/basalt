@@ -5,6 +5,7 @@
 import builtin;
 import std.core.c;
 import std.core.mem;
+import std.core.mem.leb128;
 import std.core.text.ascii;
 import std.core.fmt;
 import std.core.time;
@@ -491,11 +492,11 @@ fn glibc_libs(al: mem.Allocator) ?[]const []const u8 {
 
 // wasm：lld 的 wasm 那一套（工具链的 ld.lld 加 -flavor wasm，同 wasm-ld），栈 1 MiB（同 Rust 的 wasm 目标）。
 // wasm32-wasi 不链 C 库（nocrt）时入口是 std/crt/start/start.wasi.bsl 的 _start，WASI 的导入由 @wasm_import 标明，不要 sysroot；
-// 链 C 库时链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）。wasm64 是裸的：入口是 std.wasm 的 _start，
-// 宿主给的导入（std/wasm/host.bsl 的 host_imports）列在 obj_dir 的文件里、只许它们没定义（别的没定义的照旧报错）
+// 链 C 库时链 wasi-libc（wasi-sdk 的 sysroot：crt1-command.o、libc.a）。wasm32-none（网页）、wasm64-none 是裸的：有 main 的入口是
+// std.wasm 的 _start，没有的只有导出的函数；标准库要宿主给的导入列在 obj_dir 的文件里、只许它们没定义（别的没定义的照旧报错）
 pub fn link_wasm(
     al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, exe: []const u8,
-    obj_dir: []const u8, nocrt: bool
+    obj_dir: []const u8, nocrt: bool, has_main: bool
 ) bool {
     if (tc.clang.len == 0) {
         io.eprintln($"error: linking for {t.name()} needs {no_clang}");
@@ -523,13 +524,63 @@ pub fn link_wasm(
             io.eprintln($"error: can't write {imports}");
             return false;
         };
-        argv.append_slice(&.{ "-mwasm64", "--entry=_start", fmt.alloc_print(al, $"--allow-undefined-file={imports}") });
+        if (t.arch == .wasm64) argv.push("-mwasm64");
+        argv.append_slice(&.{
+            if (has_main) "--entry=_start" else "--no-entry", fmt.alloc_print(al, $"--allow-undefined-file={imports}")
+        });
     }
     return run_tool(al, argv.items, "linking (wasm-ld)");
 }
 
-// 裸的 wasm 从宿主导入的函数（std/wasm/host.bsl；tools/ci/wasm_run.mjs 给）：一行一个
-const wasm_host_imports = "basalt_write\nbasalt_exit\nbasalt_args\nsin\ncos\ntan\nasin\nacos\natan\nsinh\ncosh\ntanh\nexp\nexpm1\nlog\nlog2\nlog10\nlog1p\ncbrt\nexp2\natan2\npow\nhypot\nfmod\nsinf\ncosf\ntanf\nasinf\nacosf\natanf\nsinhf\ncoshf\ntanhf\nexpf\nexpm1f\nlogf\nlog2f\nlog10f\nlog1pf\ncbrtf\nexp2f\natan2f\npowf\nhypotf\nfmodf\n";
+// 前面写上多长（LEB128）的一段：wasm 里的名字、一个段都是这样
+fn with_length(out: *List(u8), bytes: []const u8) void {
+    var room: leb128.Buffer = undefined;
+    out.append_slice(room[0..leb128.encode_unsigned(&room, bytes.len)]);
+    out.append_slice(bytes);
+}
+
+/// 发布档的网页模块：DWARF 的那几段拆到旁边的 名字.debug.wasm，模块里留一句它在哪（Chrome 的开发者工具照 external_debug_info 去找），
+/// 网页不用下载它们；函数名那一段留着（调用栈里看得懂）。做不了就算了，原样能用
+pub fn split_debug(@arena al: mem.Allocator, exe: []const u8) void {
+    const fs = io.blocking();
+    const whole = io.read_file(fs, al, exe) catch return;
+    if (whole.len < 8 or !whole.starts_with("\0asm")) return;
+    var small = List(u8).init(al);
+    small.append_slice(whole[0..8]);
+    var at: usize = 8;
+    var cut: usize = 0;
+    while (at < whole.len) {
+        const from = at;
+        const kind = whole[at];
+        at += 1;
+        const size = leb128.decode_unsigned(whole, &at) ?? return;
+        const body = at;
+        if (size > whole.len - at) return;
+        at += size as usize;
+        if (kind == 0) { // 自定义段：名字在最前面
+            var name_at = body;
+            const n = leb128.decode_unsigned(whole, &name_at) ?? return;
+            if (n <= at - name_at and whole[name_at..][0 .. n as usize].starts_with(".debug_")) {
+                cut += at - from;
+                continue;
+            }
+        }
+        small.append_slice(whole[from..at]);
+    }
+    if (cut == 0) return;
+    const beside = fmt.alloc_print(al, $"{exe.strip_suffix(".wasm") ?? exe}.debug.wasm");
+    const file = io.path.file_name(beside);
+    var section = List(u8).init(al);
+    for text in [_][]const u8{ "external_debug_info", file } { with_length(&section, text); }
+    small.push(0);
+    with_length(&small, section.items);
+    io.write_file(fs, beside, whole) catch return;
+    io.write_file(fs, exe, small.items) catch {};
+}
+
+// 裸的 wasm 里标准库从宿主导入的函数（std/wasm/host.bsl、std/sys/sys_os.none.bsl；std/wasm/page.js、tools/ci/wasm_run.mjs 给）：一行一个。
+// 程序自己写的 extern fn 带着导入的模块和名字（llvm/emit.bsl 的 for_page），不用列
+const wasm_host_imports = "basalt_write\nbasalt_exit\nbasalt_args\nbasalt_clock\nbasalt_offset\nbasalt_random\n";
 
 // wasi-sdk 的 sysroot：BASALT_WASI_SYSROOT，不然工具链目录里的 wasi-sysroot
 fn wasi_sysroot(al: mem.Allocator) ?[]const u8 {

@@ -1,0 +1,4 @@
+// 网页里的模块（wasm32-none、wasm64-none）：导入、导出、std.io 的打印、钟、堆、字符串当键的表
+{
+  "name": "bare_wasm_page",
+}

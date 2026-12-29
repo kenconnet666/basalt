@@ -476,10 +476,25 @@ pub const Builder = struct {
                 return false;
             }
         } else if (!p.tests and w.main == null and opts.objects_to.len == 0) { // --objects 的入口可以由最终链接方提供
-            io.eprintln($"error: {self.input} has no 'pub fn main() void'");
+            const page = opts.target.is_bare() and opts.target.is_wasm(); // 网页里的模块：有 export fn 给网页调就行，不用 main
+            var given = false;
+            for f in w.functions.items { given = given or f.is_export and !p.is_std(p.units.items[f.unit].package); }
+            if (page and given) return true;
+            const more = if (page) ", and no 'export fn' for the page to call" else "";
+            io.eprintln($"error: {self.input} has no 'pub fn main() void'{more}");
             return false;
         }
         return true;
+    }
+
+    // 网页里的模块：旁边放一份载它的 .js（std/wasm/page.js，里面的文件名换好；用法在它开头）。写不了就算了：自己也能载
+    fn page_loader(self: *Builder, exe: []const u8) void {
+        const al = self.al();
+        const fs = io.blocking();
+        const text = io.read_file(fs, al, io.path.join(al, self.p.std_root, "wasm/page.js")) catch return;
+        const name = io.path.file_name(exe);
+        const js = fmt.alloc_print(al, $"{io.path.parent(exe)}/{io.path.stem(exe)}.js");
+        io.write_file(fs, js, text.replace(al, "NAME.wasm", name)) catch {};
     }
 
     // 定输出：模糊测试的块、热重载的入口、目标文件的目录和缓存、插桩（覆盖率、PGO）、优化备注；要链接的构建在另一个线程上编运行时
@@ -819,7 +834,8 @@ pub const Builder = struct {
                 .linked => true,
                 .failed => false,
                 .fallback => if (how == .wasm) link_wasm(
-                    al, self.tc, opts.target, self.objs.items, exe, self.obj_dir, self.p.nocrt
+                    al, self.tc, opts.target, self.objs.items, exe, self.obj_dir, self.p.nocrt,
+                    self.w.main != null or self.p.tests
                 )
                     else link(
                         al, self.tc, opts.target, self.objs.items, link_args.items, exe, self.cache_root, self.ext(),
@@ -830,6 +846,10 @@ pub const Builder = struct {
             if (linked) remember_link(al, exe, stamp);
         }
         if (!linked) return .failed;
+        if (opts.target.is_wasm() and opts.target.is_bare() and !self.p.tests) {
+            if (opts.release) split_debug(al, exe);
+            self.page_loader(exe);
+        }
         if (opts.target.is_windows() and opts.sanitize == 1) {
             // Windows 的 ASan 是动态库（它又用 llvm-mingw 的 libc++ / libunwind）：拷到 exe 旁边（只装了我们的工具链也能跑）
             for dll in ([_][]const u8{ "libclang_rt.asan_dynamic-x86_64.dll", "libc++.dll", "libunwind.dll" }) {

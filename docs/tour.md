@@ -455,6 +455,44 @@ curl -X POST -d '{"txt":1}' http://127.0.0.1:8080/notes           # bad JSON: mi
 
 存进数据库用 [basalt-query](https://github.com/kenconnet666/basalt-query)（SQLite、PostgreSQL、MySQL）。
 
+### 编到网页里
+
+`--target=wasm32-none` 编出 `.wasm` 和旁边一份载它的 `.js`。`export fn` 是页面能调的，`extern fn` 是页面给的；有 `main` 的载入时先跑一遍，
+`io.println`、panic 进控制台，`heap.gpa()`、容器、JSON、时间照常用（文件、线程、套接字没有，调了报 `unsupported`）：
+
+```zig check
+import std.core.mem;
+import std.heap;
+
+extern fn now_ms() f64;
+
+var pixels: []u32 = &.{};
+
+export fn setup(w: u32, h: u32) [*]u32 {
+    pixels = mem.alloc(heap.gpa(), u32, (w * h) as usize);
+    return pixels.ptr;
+}
+
+export fn draw() void {
+    const t = now_ms() / 1000;
+    for *p, i in pixels, [0..) { p.* = 0xff00_0000 | ((#sin(i as f64 * 0.001 + t) + 1) * 127) as u32; }
+}
+```
+
+```js
+import { load } from "./main.js";
+const wave = await load({ now_ms: () => performance.now() });
+const at = wave.setup(640, 480);
+const frame = () => {
+  wave.draw();
+  canvas.putImageData(new ImageData(wave.view(Uint8ClampedArray, at, 640 * 480 * 4), 640, 480), 0, 0);
+  requestAnimationFrame(frame);
+};
+frame();
+```
+
+`--release` 编出来的不带调试信息（在旁边的 `.debug.wasm`，Chrome 的开发者工具自己会去找），上面这个二十几 KB。
+
 ## 13. 一个项目
 
 ```powershell

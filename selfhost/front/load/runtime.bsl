@@ -35,7 +35,7 @@ pub fn fixed_modules(self: *Program) bool {
             if (!need_runtime(self, self.bare_runtime, f, "runtime of this bare-metal target")) return false;
         }
         if (self.bare_runtime == "cortex_m" and !aeabi_runtime(self)) return false; // ARM 的 RTABI 那些：除法、64 位的乘和移位、软浮点
-        if (self.target.is_wasm() and !wide_int_runtime(self)) return false; // Cortex-M 的 soft_aeabi 自己给 64 位的；wasm 的 128 位走 std 的
+        if (self.target.is_wasm() and (!wide_int_runtime(self) or !libm(self))) return false; // Cortex-M 的 soft_aeabi 自己给 64 位的；wasm 的 128 位走 std 的
     }
     if (self.test_runner) { // 裸的 wasm 的测试运行器：单线程、没有 io（std/wasm/testing.bsl）
         if (self.bare_runtime == "wasm") {
@@ -125,7 +125,10 @@ pub fn used_modules(self: *Program, i: usize) bool {
         // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出
         .{
             .demand = .hash,
-            .when = has_std and !self.target.is_gpu() and !self.target.is_bare() and needs.hash,
+            .when = has_std
+                and !self.target.is_gpu()
+                and (!self.target.is_bare() or self.target.is_wasm())
+                and needs.hash,
             .file = "hash/rapid.bsl",
             .what = "byte hash"
         },
@@ -508,9 +511,7 @@ pub fn load_crt(self: *Program) bool {
     if (self.target.os == .linux and !nocrt_folder(self, "linux")) return false;
     if (self.target.os == .wasi and !nocrt_folder(self, "wasi")) return false;
     if (self.target.arch == .armv7 and !aeabi_runtime(self)) return false; // ARMv7-A 没有整数除法、VFP 没有 64 位整数和浮点互转：libgcc 的那些
-    for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
-        if (!native_leaf(self, "crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
-    }
+    if (!libm(self)) return false;
     // f128 的 sinf128 / sinl 这些（和 f80 的 fmal 用的 bs_fma80）：名字不和系统的撞的目标上（platform.Target.crt_quad_math）。
     // 用到才生成（同 wide_div）：空程序不拖进 f128 的数学函数
     if (self.target.crt_quad_math()) {
@@ -529,6 +530,14 @@ pub fn load_crt(self: *Program) bool {
         for f in ([_][]const u8{ "x87_core.bsl", "x87.bsl" }) {
             if (!native_leaf(self, "crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
         }
+    }
+    return true;
+}
+
+// 自己写的数学函数（sin、exp、pow……）：不链 C 库的、裸的 wasm（网页不用再给）
+fn libm(self: *Program) bool {
+    for f in ([_][]const u8{ "trig.bsl", "exp_log.bsl", "inverse.bsl", "pow.bsl", "rounding.bsl" }) {
+        if (!native_leaf(self, "crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
     }
     return true;
 }

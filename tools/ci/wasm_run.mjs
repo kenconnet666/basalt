@@ -1,4 +1,4 @@
-// 裸的 wasm（wasm64-none，std.wasm）的宿主：在 Node 里载 .wasm、给模块 env 的两个导入（basalt_write、basalt_exit，std/wasm/host.bsl）、
+// 裸的 wasm（wasm64-none，std.wasm）的宿主：在 Node 里载 .wasm、给模块 env 的导入（basalt_write、basalt_exit、钟、随机数，std/wasm/host.bsl）、
 // 调 _start。test-cases 跑 wasm64-none 的用例时经它跑（selfhost/driver/commands/cases.bsl 的 bare_runner），同 tools/ci/android_run.sh。
 // 用法：node tools/ci/wasm_run.mjs 程序.wasm
 import { readFileSync, writeSync } from 'node:fs';
@@ -15,6 +15,9 @@ class Exit {
 }
 
 let memory = null;
+let instance = null;
+const text = (ptr, len) => Buffer.from(memory.buffer, Number(ptr), Number(len)).toString();
+const say = (s) => writeSync(1, `${s}\n`);
 const env = {
   // 指针、长度在 wasm64 上是 i64（BigInt），wasm32 上是 i32（Number）
   basalt_write(fd, ptr, len) {
@@ -22,14 +25,13 @@ const env = {
     let done = 0;
     while (done < bytes.length) done += writeSync(fd === 2 ? 2 : 1, bytes, done, bytes.length - done);
   },
-  // libm（裸的 wasm 没有 C 库：LLVM 把 sin / exp 这些降成对它们的调用，宿主用 JS 的 Math 给；f 结尾的是单精度，结果舍入到 float）
-  ...Object.fromEntries(
-    [['sin', Math.sin], ['cos', Math.cos], ['tan', Math.tan], ['asin', Math.asin], ['acos', Math.acos], ['atan', Math.atan],
-     ['sinh', Math.sinh], ['cosh', Math.cosh], ['tanh', Math.tanh], ['exp', Math.exp], ['expm1', Math.expm1], ['log', Math.log],
-     ['log2', Math.log2], ['log10', Math.log10], ['log1p', Math.log1p], ['cbrt', Math.cbrt], ['exp2', (x) => 2 ** x],
-     ['atan2', Math.atan2], ['pow', Math.pow], ['hypot', Math.hypot], ['fmod', (x, y) => x % y]]
-      .flatMap(([name, fn]) => [[name, fn], [name + 'f', (...a) => Math.fround(fn(...a))]]),
-  ),
+  // 用例 bare/wasm_page 要页面给的
+  page_double: (x) => x * 2,
+  log: (ptr, len) => say(`page says: ${text(ptr, len)}`),
+  page_calls_back: () => say(`the page asked for 3: ${instance.exports.page_square(3)}`),
+  basalt_clock: (wall) => (wall ? Date.now() : performance.now()),
+  basalt_offset: (seconds) => -60 * new Date(seconds * 1000).getTimezoneOffset(),
+  basalt_random(ptr, len) { crypto.getRandomValues(new Uint8Array(memory.buffer, Number(ptr), Number(len))); },
   basalt_exit(code) {
     throw new Exit(code);
   },
@@ -42,7 +44,7 @@ const env = {
   },
 };
 
-const { instance } = await WebAssembly.instantiate(readFileSync(path), { env });
+({ instance } = await WebAssembly.instantiate(readFileSync(path), { env }));
 memory = instance.exports.memory;
 let code = 0;
 try {

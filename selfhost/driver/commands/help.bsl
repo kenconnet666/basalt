@@ -137,7 +137,7 @@ pub const commands =
     \\options: --release [--checks: keep the debug build's bounds and overflow checks] --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
     \\         --pgo-gen (count branches and calls; the program writes <out-dir>/pgo/*.profraw when it exits)
     \\         --pgo-use=file.profdata|file.profraw|dir (lay out hot and cold code from those counts; a dir's .profraw are merged)
-    \\         --target=t (x86_64-linux, aarch64-linux, riscv64-linux, x86_64-linux-musl, x86_64-windows, aarch64-macos …, or a triple; default: this machine)
+    \\         --target=t (x86_64-linux, aarch64-linux, riscv64-linux, x86_64-linux-musl, x86_64-windows, aarch64-macos, wasm32-none for a web page …, or a triple; default: this machine)
     \\         --objects=dir (build: copy unlinked object files to dir; main is optional)
     \\         --preload=lib:symbol (link lib first so the loader loads it before the rest, e.g. an allocator like mimalloc)
     \\         --cpu=x86-64|x86-64-v2|x86-64-v3|x86-64-v4|apple-m1|neoverse-n1|<an LLVM CPU>|native (default: x86-64-v3 / armv8-a)

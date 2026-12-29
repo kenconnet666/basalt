@@ -2959,8 +2959,13 @@ fn tick() void { … }
 - 分几步做：① `*volatile`、`#asm`（做了）；② 目标、链接脚本、`std.cortex_m`、qemu 上的用例（做了）；
   ③ `@naked`、编译器要的内建（做了，`bare/builtins` 在三档上跑）、外设中断（IRQ）的那段向量表（做了，`"interrupts"`）；④ GitHub 的 CI 装 qemu 跑 bare/；
   之后 rv32imac、AVR、MSP430。
-- 裸的 WebAssembly（`wasm64-none`，memory64；自己定的 2026-12-18）走同一条路：`bare_runtime` 是 `std.wasm`（入口 `_start`、panic 和错误的报告、
-  `memcpy` 这几个），没有链接脚本（线性内存由 wasm-ld 排），输出、退出经宿主的导入（`wasm.print`、`wasm.exit`；用例经 `tools/ci/wasm_run.mjs` 在 Node 里跑）。
+- 裸的 WebAssembly：`wasm32-none`（网页里跑的，2026-12-28；`wasm32-unknown-unknown`、`wasm32-freestanding` 也认）和 `wasm64-none`（memory64，2026-12-18；
+  都是自己定的）走同一条路：`bare_runtime` 是 `std.wasm`（入口 `_start`、panic 和错误的报告、标准输出、`memcpy` 这几个），没有链接脚本（线性内存由 wasm-ld 排）。
+  - 程序自己的 `extern fn` 是从模块 `env` 导入的（别的模块、别的名字写 `@wasm_import`），`export fn` 是导出的；它们在目标文件里另有前缀，和标准库里同名的
+    （网页给的 `log`、对数 `log`）不撞。没有 `main` 也行，只要有 `export fn`。
+  - 标准库要宿主给的只有几个（输出、退出、参数、钟、时区、随机数：`std/wasm/page.js`，Node 里 `tools/ci/wasm_run.mjs`）；数学函数用自己写的（`std/crt/libm`）。
+    文件、进程、套接字、线程在这类目标上各有一份 `*.none.bsl`，都报 `unsupported`，所以 `import std.io` 照常。
+  - 产物旁边放一份 `.js`（`std/wasm/page.js`，名字换好）；`--release` 把 DWARF 拆到 `名字.debug.wasm`，模块里留 `external_debug_info`。用例 `bare/wasm_page`。
 
 ## 20. 热重载：按函数打补丁
 

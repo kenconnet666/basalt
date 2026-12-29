@@ -72,7 +72,8 @@ pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: boo
     // wasmtime 报 expected i32, found v128；同一份 IR 按 release 选就对）
     const debug_level: llvm.CodeGenOptLevel = if (t.is_wasm()) .less else .none;
     api.target_machine_options_set_code_gen_opt_level(o, if (release) .default else debug_level);
-    api.target_machine_options_set_reloc_mode(o, .pic);
+    // wasm 的程序不搬家：位置无关的每次读全局、取函数的地址都要绕 __memory_base（2026-12-28 以前就是，白慢白大）
+    api.target_machine_options_set_reloc_mode(o, if (t.is_wasm()) .static else .pic);
     return api.create_target_machine_with_options(lt, norm, o);
 }
 

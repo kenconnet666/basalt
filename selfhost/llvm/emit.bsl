@@ -403,8 +403,11 @@ pub const Emitter = struct {
             }
             if (f.stage != 0) self.shader_entry(f);
             if (f.is_export and !f.naked) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）
-                if (cabi.lower(self, f.ty.!, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false)
-                else self.todo("the signature of an export fn can't be written in C");
+                if (cabi.lower(self, f.ty.!, false)) |l| {
+                    const out = cabi.c_thunk(self, f, l, self.c_symbol(f), false);
+                    // 网页里的模块：程序自己的 export fn 是 wasm 的导出（运行时那些 bs_panic 只在里面用）
+                    if (self.for_page(f)) self.str_attr(out, "wasm-export-name", f.symbol);
+                } else self.todo("the signature of an export fn can't be written in C");
             }
         }
     }
@@ -2237,21 +2240,38 @@ pub const Emitter = struct {
             or self.opts.all_external;
     }
 
+    // 裸的 wasm（wasm32-none）上程序自己写的 extern / export：和网页之间的导入、导出（标准库的不算）
+    fn for_page(self: *const Emitter, f: *const hir.Function) bool {
+        const t = self.opts.platform;
+        return t.is_wasm() and t.is_bare() and !self.w.prog.is_std(self.w.prog.units.items[f.unit].package);
+    }
+
+    // C 的名字。网页里的模块：和网页之间的换个前缀，不和里面的撞（网页给的 log、标准库自己写的对数 log）；
+    // 导入、导出叫的还是原来的名字（wasm-import-name、wasm-export-name）
+    fn c_symbol(self: *Emitter, f: *const hir.Function) []const u8 {
+        if (f.wasm_module.len != 0 or !self.for_page(f)) return f.symbol;
+        return fmt.alloc_print(self.names.allocator(), $"page.{f.symbol}");
+    }
+
     pub fn declare(self: *Emitter, f: *hir.Function) *FnInfo {
         if (self.fns.get_ptr(f)) |info| return info;
         const ft = f.ty.!.data.function;
         if (f.is_extern) { // C 的函数：照 C 的约定声明
             if (cabi.lower(self, f.ty.!, f.variadic)) |l| {
                 // 几个模块各声明了同一个 C 函数（std 里的 CloseHandle 这些）：放进同一个 LLVM 模块时用同一个声明，不然后来的被改名
-                if (self.api.get_named_function(self.m, self.z(f.symbol))) |cf| {
+                const symbol = self.c_symbol(f);
+                if (self.api.get_named_function(self.m, self.z(symbol))) |cf| {
                     self.fns.put(self.a, f, .{ .func = cf, .ty = l.fty, .sret = l.sret, .first = l.first, .c = l });
                     return self.fns.get_ptr(f).!;
                 }
-                const cf = self.api.add_function(self.m, self.z(f.symbol), l.fty);
+                const cf = self.api.add_function(self.m, self.z(symbol), l.fty);
                 self.common_attrs(cf);
                 cabi.apply_attrs(self, l, ft, cf, false);
                 if (ft.ret.data == .noreturn) self.fn_attr(cf, "noreturn");
-                if (f.wasm_module.len != 0) { // @wasm_import：wasm-ld 把它当作这个模块的这个导入（不是 env 里同名的）
+                if (f.wasm_module.len == 0 and self.for_page(f)) { // 网页里的模块：程序自己的 extern fn 由网页给（env）
+                    self.str_attr(cf, "wasm-import-module", "env");
+                    self.str_attr(cf, "wasm-import-name", f.symbol);
+                } else if (f.wasm_module.len != 0) { // @wasm_import：wasm-ld 把它当作这个模块的这个导入（不是 env 里同名的）
                     self.str_attr(cf, "wasm-import-module", f.wasm_module);
                     self.str_attr(cf, "wasm-import-name", f.wasm_name);
                 }

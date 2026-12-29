@@ -70,7 +70,8 @@ pub const Target = struct {
             .thumbv7m => "thumbv7m-none-eabi", // Cortex-M3：没有浮点
             .thumbv7em => "thumbv7em-none-eabihf", // Cortex-M4F、M7F：硬浮点的调用约定
             .thumbv8m => "thumbv8m.main-none-eabihf", // Cortex-M33、M55
-            .wasm64 => "wasm64-unknown-unknown", // memory64 的 WebAssembly（同 Rust 的 wasm64-unknown-unknown）：宿主给的导入当系统
+            .wasm32 => "wasm32-unknown-unknown", // 网页里的 WebAssembly（同 Rust 的）：没有系统，要的都由网页给
+            .wasm64 => "wasm64-unknown-unknown", // 同上，memory64（指针 64 位）
             else => "unknown-none-elf", // 没有这样的组合：parse 不认，走不到这里
         };
         if (self.libc == .musl) return switch (self.arch) {
@@ -252,7 +253,7 @@ pub const Target = struct {
     pub fn bare_runtime(self: Target) []const u8 {
         return switch (self.arch) {
             .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "cortex_m",
-            .wasm64 => "wasm", // 入口、panic 的报告经宿主给的导入（std.wasm）
+            .wasm32, .wasm64 => if (self.os == .none) "wasm" else "", // 入口、panic 的报告经宿主给的导入（std.wasm）
             else => "",
         };
     }
@@ -398,7 +399,7 @@ pub const Target = struct {
             .vulkan => ".spv",
             .amdhsa => ".hsaco", // HSA 的代码对象（ELF）
             .webgpu => ".wgsl", // WGSL 是文本（WebGPU 的着色器语言）
-            .none => if (self.arch == .wasm64) ".wasm" else ".elf", // 交给 qemu、烧录工具、调试器的 ELF（objcopy 成 .bin / .hex 另做）
+            .none => if (self.is_wasm()) ".wasm" else ".elf", // 交给 qemu、烧录工具、调试器的 ELF（objcopy 成 .bin / .hex 另做）
             .linux, .macos, .android => "",
         };
     }
@@ -442,6 +443,7 @@ pub const Target = struct {
             .thumbv7m => "thumbv7m-none",
             .thumbv7em => "thumbv7em-none",
             .thumbv8m => "thumbv8m.main-none",
+            .wasm32 => "wasm32-none",
             .wasm64 => "wasm64-none",
             else => "unknown-none",
         };
@@ -800,7 +802,7 @@ pub const host = Target{
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
 // --target= 认的短名字（报错、用法说明里列；也认完整的三元组，见 parse）。别的 Linux 架构加 -musl 同样认
-pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, wasm32-wasi, spirv-vulkan, wgsl-webgpu, amdgcn-amdhsa, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android, thumbv6m-none, thumbv7m-none, thumbv7em-none, thumbv8m.main-none, wasm64-none";
+pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, wasm32-wasi, spirv-vulkan, wgsl-webgpu, amdgcn-amdhsa, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android, thumbv6m-none, thumbv7m-none, thumbv7em-none, thumbv8m.main-none, wasm32-none, wasm64-none";
 
 pub fn parse(s: []const u8) ?Target {
     if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
@@ -811,6 +813,9 @@ pub fn parse(s: []const u8) ?Target {
     }
     if (s == "wasm32-wasi" or s.starts_with("wasm32-wasip1") or s == "wasm32-unknown-wasi")
         return .{ .arch = .wasm32, .os = .wasi }; // WebAssembly + WASI
+    // 网页里跑的：Rust、Zig、TinyGo 的叫法都认
+    if (s in .{ "wasm32", "wasm", "wasm32-unknown-unknown", "wasm32-freestanding", "wasm32-web", "browser" })
+        return .{ .arch = .wasm32, .os = .none };
     if (s == "wasm64-unknown-unknown") return .{ .arch = .wasm64, .os = .none }; // 同 Rust 的写法
     if (s == "spirv-vulkan" or s.starts_with("spirv-unknown-vulkan")) return .{ .arch = .spirv, .os = .vulkan };
     if (s == "wgsl-webgpu" or s == "wgsl") return .{ .arch = .spirv, .os = .webgpu }; // WebGPU 的 WGSL（文本，自己从 HIR 出；arch 借 spirv 的“GPU 的逻辑寻址”那一支，不经 LLVM）
@@ -821,6 +826,7 @@ pub fn parse(s: []const u8) ?Target {
             else if (a == "thumbv7m") .thumbv7m
             else if (a == "thumbv7em") .thumbv7em
             else if (a == "thumbv8m.main") .thumbv8m
+            else if (a == "wasm32") .wasm32
             else if (a == "wasm64") .wasm64
             else return null;
         return .{ .arch, .os = .none };
@@ -865,6 +871,14 @@ test "平台：--target 的写法" {
     try #expect(parse("wasm32-wasi").!.name() == "wasm32-wasi"
         and parse("wasm32-wasip1").!.os == .wasi
         and span_z(parse("wasm32-wasi").!.triple()) == "wasm32-wasip1");
+    for name in ([_][]const u8{ "wasm32-none", "wasm32-unknown-unknown", "wasm32-freestanding", "wasm" }) {
+        const page = parse(name).!;
+        try #expect(page.is_bare()
+            and page.name() == "wasm32-none"
+            and page.bare_runtime() == "wasm"
+            and page.layout().ptr == 4);
+        try #expect(span_z(page.triple()) == "wasm32-unknown-unknown" and page.exe_suffix() == ".wasm");
+    }
     try #expect(parse("wasm64-none").!.is_bare()
         and parse("wasm64-unknown-unknown").!.name() == "wasm64-none"
         and parse("wasm64-none").!.bare_runtime() == "wasm"
