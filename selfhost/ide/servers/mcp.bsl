@@ -202,6 +202,8 @@ pub const Tools = struct {
             if (parse_args(TypesArgs, a, name, raw, out)) |x| self.types(a, x, out);
         } else if (name == "rename") {
             if (parse_args(RenameArgs, a, name, raw, out)) |x| self.rename(a, x, out);
+        } else if (name == "move") {
+            if (parse_args(MoveArgs, a, name, raw, out)) |x| self.move(a, x, out);
         } else if (name == "actions") {
             if (parse_args(ActionArgs, a, name, raw, out)) |x| self.actions(a, x, out);
         } else if (name == "complete") {
@@ -722,6 +724,39 @@ pub const Tools = struct {
         o.deinit();
     }
 
+    // 文件挪到别的文件夹（或者只换个名字）：包里别处的 import、它自己的跟着改，写好了再挪
+    fn move(self: *Tools, a: mem.Allocator, args: MoveArgs, out: *Lines) void {
+        var o = self.open(a, out, args.from) ?? return;
+        defer o.deinit();
+        const an = o.an;
+        var to = self.absolute(a, args.to);
+        if (!args.to.ends_with(".bsl")) to = io.path.join(a, to, io.path.file_name(o.path)); // 给的是文件夹
+        const edits = switch (queries.relocate_edits(an, a, o.unit, to)) {
+            .why => |why| return out.fail($"error: can't move {self.shown(a, o.path)}: {why}"),
+            .edits => |x| x,
+        };
+        var files: usize = 0;
+        for u in [0..an.unit_count()) {
+            var here = false;
+            for e in edits {
+                if (e.at.unit != u) continue;
+                here = true;
+                const said = if (e.at.begin == e.at.end) fmt.alloc_print(a, $"+ {e.text.trim()}")
+                    else fmt.alloc_print(a, $"{an.span_text(e.at)} -> {e.text}");
+                out.add($"{self.where(a, an, e.at)}: {said}");
+            }
+            if (here) files += 1;
+        }
+        if (args.dry_run)
+            return out.add($"would move {self.shown(a, o.path)} to {self.shown(a, to)}, with {edits.len} edit(s) in {files} file(s)");
+        self.apply_edits(a, an, edits, out);
+        if (out.failed) return;
+        self.fs.make_path(io.path.parent(to)) catch {};
+        self.fs.rename(o.path, to)
+            catch |e| return out.fail($"error: the imports are changed, but the file can't be moved to {self.shown(a, to)}: {e}");
+        out.add($"moved {self.shown(a, o.path)} to {self.shown(a, to)}, with {edits.len} edit(s) in {files} file(s)");
+    }
+
     // 快速修复和重构（同编辑器的灯泡）：一段上能做的，编号、种类、标题，下面一行一处改动；apply 给编号时套上、写回文件。
     // 段是 line[:column] 到 end_line[:end_column]（不写列：整行）；抽成常量要正好选中一个表达式
     fn actions(self: *Tools, a: mem.Allocator, args: ActionArgs, out: *Lines) void {
@@ -1228,6 +1263,8 @@ const RenameArgs = struct {
     here: ?bool = null, // 只改声明所在的包，不去工作区里别的包改
 };
 
+const MoveArgs = struct { from: []const u8, to: []const u8, dry_run: bool = false };
+
 const PlaceArgs = struct {
     file: []const u8,
     line: i64,
@@ -1326,6 +1363,11 @@ const tool_list = [_]mcp.protocol.Tool{
         .description = "Rename a local, parameter, function, method, global, type, field, enum member or union variant (the name on a given line) together with every use in its package and in the workspace's other packages that use it, and write the files; dry_run lists the places only. Refused: names in std or a downloaded package, interface methods, modules, and pub names in a file outside any package.",
         .input_schema = .{ .text =
             \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"here":{"description":"Only the declaration's own package: don't rename in the workspace's other packages","type":"boolean"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"},"new_name":{"type":"string"}},"required":["file","line","new_name"],"type":"object"}
+        } },
+    .{ .name = "move",
+        .description = "Move a .bsl file to another folder of its package (or give it another name): imports of it everywhere in the package, its own relative imports and #embed_file paths change with it, and names that were visible only because the files shared a folder get an import. Writes the files; dry_run lists the edits only.",
+        .input_schema = .{ .text =
+            \\{"properties":{"dry_run":{"type":"boolean"},"from":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"to":{"description":"The folder to move it into, or its new path ending in .bsl","type":"string"}},"required":["from","to"],"type":"object"}
         } },
     .{ .name = "actions",
         .description = "Quick fixes and refactorings on a line or a range (like an editor's light bulb): numbered, with each edit they make (file:line:col: insert / replace / delete). Give apply (a number from the list) to make that one's edits and write the files. Extract-into-a-constant needs the range to be exactly one expression (give column and end_column).",
@@ -1550,7 +1592,8 @@ fn short(a: mem.Allocator, s: []const u8) []const u8 {
 // basalt 的这几个命令由 cli 做（main.bsl 按它分派；客户端交给常驻进程）
 pub fn is_command(what: []const u8) bool {
     for c in ([_][]const u8{
-        "def", "refs", "types", "symbols", "rename", "actions", "complete", "search", "context", "api", "read", "grep",
+        "def", "refs", "types", "symbols", "rename", "mv", "actions", "complete", "search", "context", "api", "read",
+        "grep",
         "edit"
     }) {
         if (c == what) return true;
@@ -1568,6 +1611,8 @@ const cli_usage =
     \\  basalt symbols FILE                       the file's declarations, members indented
     \\  basalt rename FILE:LINE[:COL] [NAME] NEW [--dry-run] [--here]   rename it and every use, in its package and in the
     \\                                            workspace's packages that use it (--here: only its own package), writing the files
+    \\  basalt mv FILE.bsl FOLDER|NEW.bsl [--dry-run]   move a file inside its package: imports of it, its own and names the
+    \\                                            two folders' files saw without an import change with it
     \\  basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]   quick fixes and refactorings there; --apply=N makes the edits of number N
     \\  basalt complete FILE:LINE:COL             what can be written at that position
     \\  basalt search FILE QUERY                  declarations whose name matches QUERY (FILE and what it imports)
@@ -1668,7 +1713,8 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
             pos.push(x);
         }
     }
-    const want: usize = if (cmd == "def" or cmd == "refs" or cmd == "search") 2 else if (cmd == "rename") 3 else 1;
+    const want: usize = if (cmd == "def" or cmd == "refs" or cmd == "search" or cmd == "mv") 2
+        else if (cmd == "rename") 3 else 1;
     // def / refs / rename：位置带着列的可以不写名字（就是那一列上写的那个）
     if ((cmd == "def" or cmd == "refs" or cmd == "rename") and pos.items.len + 1 == want and pos.items.len != 0) {
         if (parse_place(pos.items[0])) |p| {
@@ -1683,6 +1729,8 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         symbols_tool(&tools, al, pos.items[0], &out);
     } else if (cmd == "search") {
         tools.search(al, .{ .file = pos.items[0], .query = pos.items[1] }, &out);
+    } else if (cmd == "mv") {
+        tools.move(al, .{ .from = pos.items[0], .to = pos.items[1], .dry_run }, &out);
     } else if (cmd == "context") {
         tools.context(al, .{ .file = pos.items[0], .all }, &out);
     } else if (cmd == "api") {

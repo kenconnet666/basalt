@@ -183,6 +183,11 @@
   （`merge_references`），给代理的 `references` 没有开着的文档，照**工作区**找：声明所在的包往上找到 `basalt.workspace.jsonc`，成员里依赖它的
   （照 `package.jsonc` 的 `deps` 一层层走；`std.core` 人人都用）、文件里提到这个名字的各查一份分析，同一个声明的用处并进来，结果末尾说查了哪几个包；
   一次至多再查 6 个包（多的列出来没查），`here` / `--here` 只看自己的包。给了列的可以不写名字（`basalt refs 文件:行:列`，`def`、`rename` 一样：那一列上写的那个）。
+  **挪文件**（`basalt mv 文件 文件夹|新名字.bsl [--dry-run]`，MCP 的 `move`，LSP 的 `workspace/willRenameFiles`——VS Code 里拖文件就问；2026-12-28 自己定的，
+  `selfhost/ide/relocate.bsl`）：同一个包里挪，挪走的文件相对的 import、`#embed_file` / `#gpu_module` 的路径重写，以前靠同一个文件夹（或者那边 `index.bsl` 的自动导入、
+  旁边的文件转手的 `pub import`）直接看得见的名字补上 import；用着它的邻居补 import，写着 import 它的换路径。近的写 `.x`、`..x`，再远从包名写起。
+  文件名也换了的，用到的模块名跟着换，`pub import` 的加 `as 原名`（外面照旧）。那边已经有同名的文件或 `pub` 声明、`index.bsl`、按目标分的文件、别的包：不做，说为什么。
+  拿界面库随机挪压过（`basalt-out/mv_stress.py` 的做法：挪一个、查整个包）。没做：整个文件夹挪地方；CLion 里拖文件（平台不问语言服务，插件要自己接 `moveFileHandler`）。
   `rename` 同样带上工作区里用到它的包（改名要改全：不设上限；各包的改动都算好了再一起写文件），两边共用 `Tools.dependents`（一个个给出用到它的包和那份分析）。
   泛型实例里不登记到具体声明上的两样（登记了找引用会多列、改名会改坏模板）：`$T`、`T: type` 写在算式里（`if (T == Box)`）是参数的用处，不算 `Box` 的引用；
   `#field(v, f.name)` 的名字是算出来的，不算哪个字段的用处（写成字符串的 `#field(v, "x")` 登记引号里面那一段，改名不动引号）。

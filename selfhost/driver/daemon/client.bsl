@@ -74,7 +74,7 @@ fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
         or what == "refs"
         or what == "types"
         or what == "symbols"
-        or what == "rename"
+        or what == "rename" or what == "mv"
         or what == "actions"
         or what == "complete"
         or what == "search" or what == "context" or what == "api" or what == "read" or what == "grep" or what == "edit";

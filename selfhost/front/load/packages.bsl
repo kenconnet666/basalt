@@ -441,7 +441,7 @@ fn known_keys(
     if (!(v == .object)) return; // 形状不对另外报
     const a = self.al();
     for m in v.object {
-        if (keys.contains(m.key) or (place == "package.jsonc" and about_keys.contains(m.key))) continue;
+        if (keys.contains(m.key) or (place.ends_with(".jsonc") and about_keys.contains(m.key))) continue;
         var near = Nearest.to(m.key);
         for k in keys { near.offer(k); }
         var like = near.found() ?? "";
@@ -531,6 +531,7 @@ fn workspace_overrides(self: *Program, root_dir: []const u8) void {
         if (m == .string and same_dir(self, io.path.join(a, dir, m.string), root_dir)) member = true;
     }
     if (!member) return;
+    known_keys(self, io.path.display(a, file), text, "basalt.workspace.jsonc", j, &.{ "members", "overrides" });
     const ov = j.get("overrides") ?? return;
     if (!(ov == .object)) {
         self.err("B001", io.path.display(a, file), 0, 0, "\"overrides\" must be an object");

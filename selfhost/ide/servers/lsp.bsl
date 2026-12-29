@@ -365,21 +365,18 @@ pub const Server = struct {
             format_document(srv, req, p.text_document.uri, .{ p.range.start.line as usize, last as usize });
             return;
         }
-        if (m == "workspace/willRenameFiles") { // 文件要改名了：别处 import 它的地方跟着改（只管还在原来的文件夹里的）
+        if (m == "workspace/willRenameFiles") { // 文件要改名、要挪到别的文件夹了：别处 import 它的地方、它自己的 import 跟着改
             const p = req.params_or_fail(lsp.protocol.RenameFilesParams) ?? return;
             for f in p.files {
                 const from = lsp.uri_to_path(a, f.old_uri);
                 const to = lsp.uri_to_path(a, f.new_uri);
                 if (!from.ends_with(".bsl") or !to.ends_with(".bsl")) continue;
-                if (io.path.parent(from) != io.path.parent(to)) continue;
                 self.revive(srv, a, f.old_uri, from);
                 self.wait_all_whole(srv, a); // 要改名的文件多半没开着：等开着的文档都有整个包的分析，再找包含它的那份
                 const e = self.reading(self.acquire(from) ?? self.acquire_including(a, from)) ?? continue;
                 defer self.release(e);
                 const unit = e.an.unit_of(a, from) ?? continue;
-                const old = io.path.file_name(from);
-                const new = io.path.file_name(to);
-                switch (queries.file_rename_edits(e.an, a, unit, old[0 .. old.len - 4], new[0 .. new.len - 4])) {
+                switch (queries.relocate_edits(e.an, a, unit, to)) {
                     .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
                     .edits => |edits| req.reply(queries.workspace_edit(e.an, a, edits, enc)) catch {},
                 }

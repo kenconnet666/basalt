@@ -229,6 +229,24 @@ pub fn default_for(b: *Body, t: *Type, name: []const u8) ?*hir.Function {
     return null;
 }
 
+// func 是类型自己的方法时，管着这里的接口（where 约束、正在查的默认实现是谁的、Shape.f(&x) 写的那个）里同名的那条声明
+pub fn ifaces_method(b: *Body, func: *hir.Function) ?*const types.InterfaceMethod {
+    const t = func.owner ?? return null;
+    if (b.through) |it| { if (it.method_index(func.decl.name)) |i| return &it.methods.items[i]; }
+    if (b.x.self_t == t) if (b.x.iface) |it| { if (it.method_index(func.decl.name)) |i| return &it.methods.items[i]; }
+    for bd in b.x.bounds {
+        if (bd.ty != t) continue;
+        if (bd.iface.method_index(func.decl.name)) |i| return &bd.iface.methods.items[i];
+    }
+    return null;
+}
+
+// 接口的方法 m 第 i 个参数（self 是第 0 个）的默认值，在调用处补（同 calls.call_default）；报过错是 null
+pub fn method_default(b: *Body, m: *const types.InterfaceMethod, i: usize, t: *Type, at: ast.Span) ?*hir.Expr {
+    const dv = m.decl.params[i].value ?? return null;
+    return if (is_src_call(dv)) src_value(b, at) else param_default(Ctx{ .c = &b.x.c.w.mods[m.owner_unit] }, t, dv);
+}
+
 fn default_in(b: *Body, it: *types.InterfaceInfo, t: *Type, name: []const u8) ?*hir.Function {
     const i = it.method_index(name) ?? return null;
     if (it.methods.items[i].decl.body == null) return null;
@@ -272,6 +290,9 @@ pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: as
     if (sig.data.function.params.len == 0) return error_expr(b, n.span);
     var rest = c;
     rest.args = c.args[1..];
+    const was = b.through;
+    b.through = it;
+    defer b.through = was;
     return call_direct(b, n, func, coerce(b, self, sig.data.function.params[0]), rest);
 }
 
@@ -408,11 +429,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     var out = List(*hir.Expr).init(b.al());
     for a, k in args, [0..) { out.push(expr(b, a, ps[k + 1])); }
     for k in [args.len + 1 .. ps.len) { // 没给的照默认值，在调用处补（同 calls.call_default）
-        const dv = m.decl.params[k].value.!;
-        out.push(
-            if (is_src_call(dv)) src_value(b, n.span)
-                else param_default(Ctx{ .c = &b.x.c.w.mods[m.owner_unit] }, ps[k], dv) ?? return error_expr(b, n.span)
-        );
+        out.push(method_default(b, &it.methods.items[i], k, ps[k], n.span) ?? return error_expr(b, n.span));
     }
     const ic = mem.create(b.al(), hir.IfaceCall);
     ic.* = .{ .iface = v, .slot = i as u32, .sig, .args = out.to_owned_slice() };

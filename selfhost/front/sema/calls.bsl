@@ -1191,9 +1191,13 @@ fn call_fn(
         return error_expr(b, n.span);
     }
     const want = params.len - first;
+    // 类型自己那份没写默认值、接口里写了：在接口管着的地方（where T: Shape 里、默认实现里、Shape.area(&x)）照接口的
+    const lent = if (first == 1 and args.len < want) ifaces_method(b, func) else null;
+    b.through = null; // 只管这一个调用，不管实参里的
+    const given: Fn(usize) bool = |i| => i < func.decl.params.len and func.decl.params[i].value != null
+        or (if (lent) |m| i < m.decl.params.len and m.decl.params[i].value != null else false);
     var need = want;
-    while (need > 0 and need + first - 1 < func.decl.params.len and func.decl.params[need + first - 1].value != null)
-        need -= 1;
+    while (need > 0 and given(need + first - 1)) need -= 1;
     const bad_count = (args.len > want and !func.variadic) or args.len < need;
     if (!bad_count and first < func.decl.params.len) if (lead_missing(b, n, func.decl.params[first..], args)) |x| {
         if (x.plain) { // Watcher.init(a, "dir", .{ … })：尾巴上有默认值，个数碰巧对得上
@@ -1244,7 +1248,9 @@ fn call_fn(
         out.push(argument(b, a, params[first + i], func, first + i));
     }
     for i in [first + args.len .. params.len) {
-        const d = call_default(b, func, i, i, n.span);
+        const own = i < func.decl.params.len and func.decl.params[i].value != null;
+        const d = if (own or lent == null) call_default(b, func, i, i, n.span)
+            else method_default(b, lent, i, params[i], n.span);
         if (d == null) return error_expr(b, n.span); // 默认值报过错
         out.push(d);
     }

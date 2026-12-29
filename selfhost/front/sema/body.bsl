@@ -202,6 +202,7 @@ pub const Body = struct {
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
     shapes: RawList(Shape) = .{}, // LSP：这个函数里写的没写类型的结构体字面量（记在最外层的 Body 上；取它的字段时跳到字面量里那个名字）
     paste: ?*Paste = null, // 插值或泛型回调的调用处展开帧
+    through: ?*types.InterfaceInfo = null, // 正在查的这个调用写成 Shape.f(&x)：没给的参数照接口写的默认值
     frame: ?*Frame = null, // lambda 的体：它的上下文
     naming: []const u8 = "", // 正在查 const 名字 = |…| => … 的初值（没写类型）：里面用到这个名字时说该写类型
 
