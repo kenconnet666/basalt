@@ -381,7 +381,7 @@ pub const DateTime = struct {
 /// 日期写成文字的格式（to_text）：yyyy、MM、dd、HH、mm、ss 是年、月、日、时（0–23）、分、秒，都补零；别的字原样写，
 /// 只是 ASCII 字母要放在单引号里（yyyy-MM-dd'T'HH:mm:ss；'' 是一个单引号）——写错的字母是错误，不会悄悄原样出来。
 /// 给人看的还有（写法同 Java、.NET 的）：yy 两位的年，M、d、H、m、s 不补零，hh、h 是 12 小时的时、a 是上午下午，
-/// MMM、MMMM 是月份的短名、全名（Mar、March），EEE、EEEE 是星期的短名、全名（Wed、Wednesday）
+/// MMM、MMMM 是月份的短名、全名（Mar、March），EEE、EEEE 是星期的短名、全名（Wed、Wednesday；照 C#、moment 写 ddd、dddd 也认）
 pub const DatePart = union(enum) {
     year, month, day, hour, minute, second, text: []const u8, // 这几样别处也认（SQL 的日期函数、一格格填的日期框）
     short_year, bare_month, bare_day, bare_hour, bare_minute, bare_second, half_hour, bare_half_hour, half, month_short,
@@ -459,8 +459,8 @@ pub const DatePattern = struct {
                 "MMM" => .month_short,
                 "MMMM" => .month_name,
                 "d" => .bare_day,
-                "EEE" => .weekday_short,
-                "EEEE" => .weekday_name,
+                "EEE", "ddd" => .weekday_short,
+                "EEEE", "dddd" => .weekday_name,
                 "H" => .bare_hour,
                 "hh" => .half_hour,
                 "h" => .bare_half_hour,
@@ -615,6 +615,12 @@ pub const Date = struct {
 
     pub fn format(self: Date, w: io.Writer) !void {
         try w.print($"{self.year:04}-{self.month:02}-{self.day:02}");
+    }
+
+    /// 那一天的几点：d.at() 是零点，d.at(9, 30) 是上午九点半；offset 是比 UTC 早几秒（本地的写 time.local_offset(…)）
+    @also_called("at_time", "at_midnight", "at_start_of_day", "and_hms", "combine", "to_date_time")
+    pub fn at(self: Date, hour: u8 = 0, minute: u8 = 0, second: u8 = 0, offset: i32 = 0) DateTime {
+        return .{ .year = self.year, .month = self.month, .day = self.day, .hour, .minute, .second, .offset };
     }
 
     /// 按格式写成文字："yyyy/MM/dd"、"yyyy-MM"；格式里有时分秒是错误。格式见 DatePart
@@ -1191,7 +1197,9 @@ test "日期按格式写成文字：不补零的、12 小时的、月份和星�
         .{ .pattern = "EEE MMM dd h:mm a", .names = &english, .want = "Wed Mar 04 3:06 PM" },
         .{ .pattern = "yyyy年M月d日 EEEE ahh:mm", .names = &chinese, .want = "2026年3月4日 星期三 下午03:06" },
         .{ .pattern = "M/d/yy H:m:s", .names = &chinese, .want = "3/4/26 15:6:7" },
-        .{ .pattern = "MMMM EEE", .names = &chinese, .want = "三月 周三" }
+        .{ .pattern = "MMMM EEE", .names = &chinese, .want = "三月 周三" },
+        .{ .pattern = "ddd, dd MMM yyyy", .names = &english, .want = "Wed, 04 Mar 2026" },
+        .{ .pattern = "dddd", .names = &chinese, .want = "星期三" }
     };
     for x in cases {
         const s = try t.to_text(a, x.pattern, x.names);
@@ -1220,4 +1228,11 @@ test "日期的加减：月底取月底、跨年；差；星期；一年里第�
     try #expect(d.add_months(-15).year == 2022 and d.add_months(-15).month == 12);
     try #expect(d.days_until(Date{ .year = 2024, .month = 4, .day = 2 }) == 2);
     try #expect(d.day_of_year() == 91);
+}
+
+test "一天里的几点：没写是零点；给了偏移是那个时区的" {
+    const d = Date{ .year = 2026, .month = 12, .day = 29 };
+    try #expect(d.at() == try DateTime.parse("2026-12-29T00:00:00Z"));
+    try #expect(d.at(9, 30) == try DateTime.parse("2026-12-29T09:30:00Z"));
+    try #expect(d.at(8, 0, 0, 8 * 3600) == d.at() and d.at(23, 59, 59).date() == d);
 }

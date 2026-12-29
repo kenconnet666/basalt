@@ -204,6 +204,7 @@ pub const Document = struct {
     arena: mem.Arena,
     root: *Node,
 
+    @arena // 只放内存
     pub fn deinit(self: *Document) void {
         self.arena.deinit();
     }

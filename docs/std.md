@@ -764,6 +764,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   `text.line_breaks(s)`（能换行的地方和必须换行的，UAX #14 的默认规则，不分配：往前的上下文记在状态里、往后最多看两个单位；`line_breaks_with(s, .{ .cj_loose = true, .keep_hangul = true })` 按语言定制：小假名前面能断（CSS 的 line-break: loose）、韩文只在空格断（word-break: keep-all））、`text.width(s)`（终端显示宽度）、大小写（完整的映射、词尾的 Σ；
   土耳其语 / 阿塞拜疆语的 `to_lower_turkic` / `to_upper_turkic`，立陶宛语的没做）、规范化（`.nfc` / `.nfd` / `.nfkc` / `.nfkd`；兼容分解的表只留和规范分解不一样的 3849 条）。
   - 边界：不合法的 UTF-8：遍历时给 U+FFFD 并标出位置，要严格的用 `text.validate` 拿错误；开头的 BOM 读文件时去掉；大小写转换不看系统的区域设置（结果和机器无关）。
+- **`std.core.text.html`**（2026-12-29，自己定的）：放进网页的字。`$"<b>{html.text(name)}</b>"` 边写边转义（`& < > " '`），不另外分配；`html.escape(a, s)` 给一份。
+  模板用多行字符串写：有洞的行 `$\\`、没有洞的 `\\`（花括号不用写两遍，syntax.md 第 15 节）。写进 `<script>` 的用 `json.stringify`，网址用 `url.encode`。
 - **`std.core.fmt`**：插值字符串的实现；整数自己写、浮点的最短写法自己写（照 Ryu 的算法：最短、往返不丢，按 JavaScript 的规矩排：第一位在 10^-7 和 10^21 之间写小数，别的写 `1e-7`、`1.5e+21`），
   定点的 `{v:.N}` 按精确的二进制值就近舍入，一样近取偶数，`2.675` 按 `.2` 是 `2.67`。精度上限 300，符号单独写，保留负零；
   `f16` / `bf16` / `f80` / `f128` 走泛型的 `write_float`（`fmt/float_wide.bsl`）：最短的写法是 Ryu 的通用版（128 位，Zig 的移植），改了一处 generic_128.c 的错

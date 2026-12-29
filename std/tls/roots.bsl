@@ -24,6 +24,7 @@ pub const RootStore = struct {
         return .{ .a };
     }
 
+    @arena // 只放内存
     pub fn deinit(self: *RootStore) void {
         for b in self.blobs.items { mem.free(self.a, b); }
         self.blobs.deinit(self.a);

@@ -140,6 +140,7 @@ pub const Compressor = struct {
         };
     }
 
+    @arena // 只放内存
     pub fn deinit(self: *Compressor) void {
         mem.free(self.a, self.win);
         mem.free(self.a, self.head);

@@ -98,6 +98,7 @@ pub fn Toolbox(S: type) type {
             return .{ .of, .fs, .list, .arena, .a };
         }
 
+        @arena // 只放内存
         pub fn deinit(self: *Self) void {
             self.arena.deinit();
             mem.destroy(self.a, self.arena);

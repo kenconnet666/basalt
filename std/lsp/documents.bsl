@@ -174,6 +174,7 @@ pub const Documents = struct {
         return .{ .fs, .a };
     }
 
+    @arena // 只放内存
     pub fn deinit(self: *Documents) void {
         var it = self.map.iter();
         while (it.next()) |e| e.value.deinit(self.a);

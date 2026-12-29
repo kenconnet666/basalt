@@ -60,6 +60,7 @@ pub const Ignore = struct {
         return self;
     }
 
+    @arena // 只放内存
     pub fn deinit(self: *Ignore) void {
         self.arena.deinit();
         mem.destroy(self.a, self.arena);

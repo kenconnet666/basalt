@@ -412,6 +412,7 @@ pub const Decompressor = struct {
         return .{ .a, .src, .xxh = hash.Xxh64.init(0) };
     }
 
+    @arena // 只放内存
     pub fn deinit(self: *Decompressor) void {
         self.block.deinit(self.a);
         self.win.deinit(self.a);

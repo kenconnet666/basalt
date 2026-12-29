@@ -258,8 +258,9 @@ fn read_option(
     if (long) for f in #fields(T) { // --file=x：按位置给的，不写名字
         if (comptime is_named(T, f)) continue;
         if (!same_name(name, f.name)) continue;
+        const next = if (i + 1 < words.len and !words[i + 1].starts_with("-")) words[i + 1] else "…"; // --file x：值多半是下一个
         trouble.text = fmt.alloc_print(
-            a, $"<{dashed(a, f.name)}> is given by its place, without '--{name}': write '{given ?? "…"}' on its own"
+            a, $"<{dashed(a, f.name)}> is given by its place, without '--{name}': write '{given ?? next}' on its own"
         );
         return error.unknown_option;
     }
@@ -608,6 +609,8 @@ test "命令行：写错了说清楚" {
     try #expect_error(error.unknown_option, read(Demo, a, &.{ "--prot", "80" }, &t));
     try #expect(t.text == "unknown option '--prot' (did you mean '--port'?)");
     try #expect_error(error.unknown_option, read(Demo, a, &.{"--file=notes.txt"}, &t));
+    try #expect(t.text == "<file> is given by its place, without '--file': write 'notes.txt' on its own");
+    try #expect_error(error.unknown_option, read(Demo, a, &.{ "--file", "notes.txt" }, &t));
     try #expect(t.text == "<file> is given by its place, without '--file': write 'notes.txt' on its own");
     try #expect_error(error.bad_value, read(Demo, a, &.{ "--port", "99999", "f" }, &t));
     try #expect(t.text == "--port takes a whole number from 0 to 65535, not '99999'");

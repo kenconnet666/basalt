@@ -57,6 +57,17 @@ fn put_utf8(a: mem.Allocator, out: *RawList(u8), cp: u32) void {
 }
 
 // 字符串字面量、插值字符串的文字：解转义（词法查过转义是对的）；istring 时 {{ }} 变成一个
+// $\\ 行里的字：不认转义，只有 {{、}} 是字面的花括号
+fn braces_only(a: mem.Allocator, raw: []const u8) []u8 {
+    var out: RawList(u8) = .{};
+    var i: usize = 0;
+    while (i < raw.len) : (i += 1) {
+        out.push(a, raw[i]);
+        if ((raw[i] == '{' or raw[i] == '}') and i + 1 < raw.len and raw[i + 1] == raw[i]) i += 1;
+    }
+    return out.to_owned_slice(a);
+}
+
 fn unescape(a: mem.Allocator, raw: []const u8, istring: bool) []u8 {
     var out: RawList(u8) = .{};
     var i: usize = 0;
@@ -384,6 +395,22 @@ pub const Parser = struct {
     // 上一个记号后面漏了一个 ';' ','：报一句（带改法），当它有、接着解析——后面的照常查，不把下一句也当坏的
     fn missing(self: *Parser, mark: []const u8) void {
         const at = if (self.pos > 0) self.t[self.pos - 1].end else 0;
+        const text_line = self.after_text_line();
+        if (text_line == .unterminated) return; // $"… 没收尾：词法报过了，补在行尾只会补进字里
+        if (text_line == .lines) { // \\ 的行：到行尾都是字，标点另起一行
+            var from = at as usize;
+            while (from > 0 and self.src[from - 1] != '\n') from -= 1;
+            const line = self.src[from..at];
+            const pad = line[0 .. (line.len - line.trim_start().len) -| 4];
+            return self.remark(
+                Span{ .begin = at - 1, .end = at },
+                fmt.alloc_print(self.a, $"expected '{mark}' on a line of its own after the text"),
+                .{
+                    .title = fmt.alloc_print(self.a, $"add the missing '{mark}'"), .begin = at, .end = at,
+                    .text = fmt.alloc_print(self.a, $"\n{pad}{mark}")
+                }
+            );
+        }
         // 漏在一行的末尾：指着那一行的最后一个字，不指下一行的开头
         const line_end = at > 0 and (self.newline_before() or self.cur() == .eof);
         const msg = if (line_end) fmt.alloc_print(self.a, $"expected '{mark}' at the end of this line")
@@ -395,6 +422,22 @@ pub const Parser = struct {
                 .guess = mark == "," and !self.newline_before() and self.cur() != .dot // f(a b)：漏的也可能是别的
             }
         );
+    }
+
+    // 上一个记号是不是到行尾都算字的：\\、$\\ 的一行，还是没收尾的 $"…
+    fn after_text_line(self: *const Parser) enum { no, lines, unterminated } {
+        if (self.pos == 0) return .no;
+        var i = self.pos - 1;
+        if (self.t[i].kind == .ml_string_line) return .lines;
+        if (self.t[i].kind != .istring_end or self.t[i].end != self.t[i].begin) return .no;
+        var depth: usize = 0;
+        while (i > 0) : (i -= 1) {
+            if (self.t[i].kind == .istring_end) depth += 1;
+            if (self.t[i].kind != .istring_begin) continue;
+            depth -= 1;
+            if (depth == 0) break;
+        }
+        return if (self.text(i) == "$\\\\") .lines else .unterminated;
     }
 
     // 列表的一项读完：有逗号就吃掉、接着下一项。漏了逗号、可后面明明是下一项的（next）：报一句，当它有
@@ -3062,11 +3105,49 @@ pub const Parser = struct {
 
     fn istring(self: *Parser) *Node {
         const start = self.pos;
-        _ = self.advance(); // $"
         var parts = List(IStringPart).init(self.a);
+        self.istring_parts(&parts, false);
+        return self.make(self.since(start), .{ .istring = parts.to_owned_slice() });
+    }
+
+    // 多行字符串：\\ 的行原样、$\\ 的行带洞，能混着写（写模板时没有洞的行照抄，花括号不用写两遍）；有 $\\ 的整个是插值字符串
+    fn multiline(self: *Parser) *Node {
+        const start = self.pos;
+        var parts = List(IStringPart).init(self.a);
+        var value = List(u8).init(self.a); // 一直是 \\ 的行时的整个值
+        var holes = false;
+        while (true) {
+            const line = self.cur_span();
+            if (self.cur() == .ml_string_line) {
+                const end: []const u8 = if (self.pos != start) "\n" else "";
+                const text = self.cur_text()[2..];
+                value.append_slice(end);
+                value.append_slice(text);
+                if (end.len + text.len != 0)
+                    parts.push(.{ .span = line, .text = fmt.alloc_print(self.a, $"{end}{text}") });
+                _ = self.advance();
+            } else if (self.cur() == .istring_begin and self.cur_text() == "$\\\\") {
+                holes = true;
+                if (self.pos != start) parts.push(.{ .span = line, .text = "\n" });
+                self.istring_parts(&parts, true);
+            } else break;
+        }
+        return self.make(
+            self.since(start),
+            if (holes) .{ .istring = parts.to_owned_slice() } else .{ .string_lit = value.to_owned_slice() }
+        );
+    }
+
+    // 一段插值字符串（$"…"，或者 $\\ 的一行）：开头的记号到 istring_end
+    fn istring_parts(self: *Parser, parts: *List(IStringPart), raw: bool) void {
+        _ = self.advance(); // $"、$\\
         while (self.cur() != .istring_end and self.cur() != .eof) {
             if (self.cur() == .istring_text) {
-                parts.push(.{ .span = self.cur_span(), .text = unescape(self.a, self.cur_text(), true) });
+                const text = self.cur_text();
+                parts.push(.{
+                    .span = self.cur_span(),
+                    .text = if (raw) braces_only(self.a, text) else unescape(self.a, text, true)
+                });
                 _ = self.advance();
             } else if (self.accept(.hole_begin)) {
                 const s = self.pos;
@@ -3081,7 +3162,6 @@ pub const Parser = struct {
             }
         }
         _ = self.accept(.istring_end);
-        return self.make(self.since(start), .{ .istring = parts.to_owned_slice() });
     }
 
     pub fn primary(self: *Parser, flags: u32) *Node {
@@ -3192,18 +3272,8 @@ pub const Parser = struct {
                 self.unmarked_text(start, raw);
                 return self.make(s, .{ .string_lit = unescape(self.a, raw[1..^1], false) });
             },
-            .ml_string_line => {
-                var value = List(u8).init(self.a);
-                var first = true;
-                while (self.cur() == .ml_string_line) {
-                    if (!first) value.push('\n');
-                    value.append_slice(self.cur_text()[2..]);
-                    first = false;
-                    _ = self.advance();
-                }
-                return self.make(self.since(start), .{ .string_lit = value.to_owned_slice() });
-            },
-            .istring_begin => return self.istring(),
+            .ml_string_line => return self.multiline(),
+            .istring_begin => return if (self.cur_text() == "$\\\\") self.multiline() else self.istring(),
             .kw_true, .kw_false => {
                 _ = self.advance();
                 return self.make(s, .{ .bool_lit = self.text(start) == "true" });

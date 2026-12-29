@@ -78,9 +78,10 @@ fn chosen(a: mem.Allocator, code: []const u8) []const u8 {
 }
 
 // JS 模板串（反引号里面的）写成 $"…"：${x} 是 {x}，字面的花括号写两个，双引号要转义
-fn template(a: mem.Allocator, inner: []const u8) []const u8 {
+// raw：给 $\\ 的一行用（不带引号，字里的引号不用转义）
+fn template(a: mem.Allocator, inner: []const u8, raw: bool = false) []const u8 {
     var out = List(u8).init(a);
-    out.append_slice("$\"");
+    if (!raw) out.append_slice("$\"");
     var depth: usize = 0; // 在几层 ${ … } 里
     var from: usize = 0; // 里面的代码从哪起
     var i: usize = 0;
@@ -103,11 +104,11 @@ fn template(a: mem.Allocator, inner: []const u8) []const u8 {
         } else switch (c) {
             '{' => out.append_slice("{{"),
             '}' => out.append_slice("}}"),
-            '"' => out.append_slice("\\\""),
+            '"' => out.append_slice(if (raw) "\"" else "\\\""),
             else => out.push(c)
         }
     }
-    out.push('"');
+    if (!raw) out.push('"');
     return out.to_owned_slice();
 }
 
@@ -753,7 +754,7 @@ const Lexer = struct {
 
     fn string_lit(self: *Lexer) void {
         const start = self.pos;
-        if (self.s[start..].starts_with("\"\"\"")) return self.text_block();
+        if (self.s[start..].starts_with("\"\"\"")) return self.text_block(.plain);
         self.pos += 1;
         var ok = true;
         while (self.pos < self.len() and self.s[self.pos] != '"' and self.s[self.pos] != '\n') {
@@ -765,7 +766,8 @@ const Lexer = struct {
         }
         if (self.peek(0) != '"') {
             self.error_text(
-                "L004", start, self.pos, "unterminated string literal (strings cannot span lines; use \\\\ lines)"
+                "L004", start, self.pos,
+                "unterminated string literal (it can't span lines: text over several lines has '\\\\' in front of each one, no quotes)"
             );
             self.emit(.invalid, start, self.pos);
             return;
@@ -774,18 +776,22 @@ const Lexer = struct {
         self.emit(if (ok) .string_lit else .invalid, start, self.pos);
     }
 
-    // 三个引号的多行文本（Python、Swift、Kotlin、Java）：这里一行一个 \\。改法照那几种语言去掉公共的缩进；
+    const Block = enum { plain, holes, js }; // """（Python、Swift、Kotlin、Java）、$"""（C#，里面的 {x} 是洞）、`…`（JS，洞是 ${x}）
+
+    // 别处的多行文本：这里一行一个 \\，有洞的行是 $\\。改法照那几种语言去掉公共的缩进（JS 的不去）；
     // 里面有反斜杠的是猜的（\\ 后面的照原样，不认转义）
-    fn text_block(self: *Lexer) void {
+    fn text_block(self: *Lexer, kind: Block) void {
         const start = self.pos;
-        const rest = self.s[start + 3 ..];
-        const inside = if (rest.index_of("\"\"\"")) |n| rest[0..n] else rest;
-        self.pos = #min(start as usize + 6 + inside.len, self.s.len) as u32;
+        const open: usize = switch (kind) { .plain => 3, .holes => 4, .js => 1 };
+        const close: []const u8 = if (kind == .js) "`" else "\"\"\"";
+        const rest = self.s[start + open ..];
+        const inside = if (rest.index_of(close)) |n| rest[0..n] else rest;
+        self.pos = #min(start as usize + open + close.len + inside.len, self.s.len) as u32;
         const line = if (self.s[0..start].last_index_of("\n")) |i| i + 1 else 0;
         var pad: usize = 0;
         while (line + pad < start and self.s[line + pad] == ' ') pad += 1;
-        const body = inside.strip_prefix("\r\n") ?? inside.strip_prefix("\n") ?? inside;
-        var common: usize = 1000;
+        const body = if (kind == .js) inside else inside.strip_prefix("\r\n") ?? inside.strip_prefix("\n") ?? inside;
+        var common: usize = if (kind == .js) 0 else 1000;
         var lines = body.lines();
         while (lines.next()) |x| if (x.trim().len != 0) {
             common = #min(common, x.len - x.trim_start().len);
@@ -801,15 +807,18 @@ const Lexer = struct {
             for i in [0 .. blank + 1) {
                 out.push('\n');
                 for _ in [0 .. pad + 4) { out.push(' '); }
-                out.append_slice("\\\\");
-                if (i == blank) out.append_slice(x[common..].trim_end());
+                const text = if (i == blank) x[common..].trim_end() else "";
+                const holes = kind != .plain and text.contains(if (kind == .js) "${" else "{");
+                out.append_slice(if (holes) "$\\\\" else "\\\\");
+                out.append_slice(if (holes and kind == .js) template(self.a, text, true) else text);
             }
             blank = 0;
         }
         out.push('\n');
         for _ in [0..pad) { out.push(' '); }
         self.error_fix(
-            "L004", start, start + 3, "text over several lines is written with '\\\\' in front of each one (no quotes)",
+            "L004", start, start + open as u32,
+            "text over several lines is written with '\\\\' in front of each one (no quotes), '$\\\\' on a line with a {value} in it",
             .{
                 .title = "write each line with '\\\\'", .begin = start, .end = self.pos, .text = out.to_owned_slice(),
                 .guess = inside.index_of("\\") != null
@@ -825,7 +834,10 @@ const Lexer = struct {
             const c = self.peek(0);
             if (self.pos >= self.len() or c == '\n' or (c == '\r' and self.peek(1) == '\n')) {
                 if (self.pos > start) (self.emit(.istring_text, start, self.pos));
-                if (!multiline) (self.error_text("L004", start, self.pos, "unterminated interpolated string"));
+                if (!multiline) (self.error_text(
+                    "L004", start, self.pos,
+                    "unterminated interpolated string (it can't span lines: text over several lines has '$\\\\' in front of each one, no quotes)"
+                ));
                 self.emit(.istring_end, self.pos, self.pos);
                 self.pop_mode();
                 return;
@@ -1250,6 +1262,7 @@ const Lexer = struct {
         if (c == '@') { self.prefixed(.annotation, '@'); return; }
         if (c == '#') { self.prefixed(.builtin, '#'); return; }
         if (c == '$') {
+            if (self.s[start + 1 ..].starts_with("\"\"\"")) return self.text_block(.holes);
             if (self.peek(1) == '"') {
                 self.emit(.istring_begin, start, start + 2);
                 self.pos += 2;
@@ -1274,6 +1287,10 @@ const Lexer = struct {
         if (c == '`') {
             self.pos += 1;
             while (self.pos < self.len() and self.s[self.pos] != '`' and self.s[self.pos] != '\n') self.pos += 1;
+            if (self.peek(0) == '\n' and self.s[self.pos..].index_of("`") != null) { // 占几行的 `…`：JS 的模板串
+                self.pos = start;
+                return self.text_block(.js);
+            }
             if (self.peek(0) != '`' or self.pos == start + 1) {
                 self.error_text("L002", start, self.pos, "unterminated or empty `quoted` identifier");
                 self.emit(.invalid, start, self.pos);

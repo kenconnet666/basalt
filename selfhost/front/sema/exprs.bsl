@@ -3123,13 +3123,17 @@ fn braces_without_dollar(b: *Body, n: *ast.Node, s: []const u8) void {
                 else if (!calls and sym.kind == .global) "constant"
                 else continue;
         }
+        const at = b.at(n.span);
+        const text = b.x.c.span_text(at);
+        const lines = text.starts_with("\\\\"); // 一行一个 \\ 的：$ 加在写着它的那一行前面
+        const line = if (lines) text[0 .. text.index_of(s[from - 1 .. close]) ?? 0].last_index_of("\\\\") ?? 0 else 0;
+        const put = at.begin + line as u32;
         warn(
             b, "S118", n.span,
-            $"this text has '{{{s[from..close]}}}' in it, and '{name}' is a {what} here: without a '$' in front it's printed as written (the value goes in with $\"…\")"
+            $"this text has '{{{s[from..close]}}}' in it, and '{name}' is a {what} here: without a '$' in front it's printed as written (the value goes in with {if (lines) "'$\\\\' on that line" else "$\"…\""})"
         );
-        const at = b.at(n.span);
-        if (b.x.c.span_text(at).starts_with("\""))
-            b.x.c.fix("put a '$' in front", .{ .unit = at.unit, .begin = at.begin, .end = at.begin }, "$");
+        if (lines or text.starts_with("\""))
+            b.x.c.fix("put a '$' in front", .{ .unit = at.unit, .begin = put, .end = put }, "$");
         return;
     }
 }

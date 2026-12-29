@@ -705,7 +705,7 @@ pub const Builder = struct {
             else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
         const spv = if (opts.output.len != 0) opts.output
             else fmt.alloc_print(
-                al, $"{out_dir}/bin/{self.kind}/{self.p.units.items[0].prefix}{self.suffix}{opts.target.exe_suffix()}"
+                al, $"{out_dir}/bin/{self.kind}/{self.program_name()}{self.suffix}{opts.target.exe_suffix()}"
             ); // .spv、.hsaco
         if (self.llvm_lib == null) { // 目标文件是上次的（没载 LLVM）
             self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
@@ -717,6 +717,15 @@ pub const Builder = struct {
         return .{ .ok = true, .exe = mem.dupe(a, u8, spv) };
     }
 
+    // 编出来的程序叫什么：入口模块的全名（包里的是 包名.路径，散文件是文件名）；包的根上的 main.bsl 就叫包名——
+    // 用法里写着的是它（stockroom <file>，不是 stockroom.main <file>；cargo、go、zig 也这么叫。2026-12-29，自己定的）
+    fn program_name(self: *const Builder) []const u8 {
+        const u = &self.p.units.items[0];
+        const pk = &self.p.packages.items[u.package];
+        const root = pk.prefix.len != 0 and u.prefix.strip_prefix(pk.prefix) == ".main";
+        return if (root and !pk.implicit and self.suffix.len == 0) pk.name else u.prefix;
+    }
+
     const Linked = enum { linked, failed, stale }; // stale：上次的目标文件被缓存清理删掉了，要从头再来
 
     // 包里的 C / C++、链接；Windows 的 ASan 的 DLL 拷到程序旁边（运行时都在 std 里，没有要编的 C）
@@ -724,7 +733,7 @@ pub const Builder = struct {
         const al = self.al();
         const opts = self.opts;
         self.tr.begin(al, "C sources", "");
-        const name = self.p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名）
+        const name = self.program_name();
         // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
         const out = if (is_absolute(opts.out_dir)) opts.out_dir
             else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");

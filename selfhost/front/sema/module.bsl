@@ -583,6 +583,27 @@ pub fn known_attr(name: []const u8) bool {
     return false;
 }
 
+// @doc("the port")、@help、@description：别处把说明写成属性、装饰器，这里是上面的 /// 注释。是这种的报一句（带改法）
+pub fn said_as_doc(c: *Checker, a: ast.Attr) bool {
+    if (a.name not in .{ "doc", "help", "description", "about", "desc", "comment", "summary", "Description", "docs" })
+        return false;
+    if (a.args.len != 1 or a.args[0].data != .string_lit) return false;
+    c.err(
+        "S025", c.at(a.span),
+        fmt.alloc_print(
+            c.al(), $"unknown attribute '@{a.name}': what a declaration is for goes in a '///' comment above it"
+        )
+    );
+    const text = a.args[0].data.string_lit;
+    const after = c.span_text(c.at(.{ .begin = a.args[0].span.end, .end = a.args[0].span.end + 1 })); // a.span 只到名字
+    if (!text.contains("\n") and after == ")") c.fix(
+        "write it as a '///' comment",
+        c.at(.{ .begin = a.span.begin, .end = a.args[0].span.end + 1 }),
+        fmt.alloc_print(c.al(), $"/// {text}")
+    );
+    return true;
+}
+
 // 各处自己认的属性以外的：@allow 哪里都能写（这里只查实参）；剩下的是用错了地方的、不认识的：S025
 pub fn other_attr(c: *Checker, a: ast.Attr, site: []const u8) void {
     if (a.name == "allow") {
@@ -593,7 +614,7 @@ pub fn other_attr(c: *Checker, a: ast.Attr, site: []const u8) void {
     if (known_attr(name)) {
         c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{name}' doesn't apply to {site}"));
     } else {
-        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"unknown attribute '@{name}'"));
+        if (!said_as_doc(c, a)) c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"unknown attribute '@{name}'"));
     }
 }
 

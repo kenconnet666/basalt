@@ -608,6 +608,44 @@ test "basalt fix：判过空的字段路径上多余的 .! 去掉（S116）；�
     try #expect(after.contains("const p = &b.count.!;") and after.contains("const q = &x.!;"));
 }
 
+test "basalt fix：别处的多行文字改成一行一个 \\\\、有洞的行 $\\\\；这种行后面缺的标点补在下一行；没收尾的 $\"… 不往字里补分号" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const after = try run_fix(
+        a,
+        al,
+        \\import std.io;
+        \\pub fn main() void {
+        \\    const name = "x";
+        \\    const page = $"""
+        \\      <b>{name}</b>
+        \\        in
+        \\      """;
+        \\    const js = `hello ${name}
+        \\  {there}`;
+        \\    const raw =
+        \\        \\one
+        \\        \\two
+        \\    io.println($"{page}{js}{raw}");
+        \\}
+        \\
+        ,
+        true
+    );
+    try #expect(after.contains("        $\\\\<b>{name}</b>\n        \\\\  in\n    ;"));
+    try #expect(after.contains("        $\\\\hello {name}\n        \\\\  {there}\n    ;"));
+    try #expect(after.contains("        \\\\two\n    ;\n    io."));
+    const open = "import std.io;\npub fn main() void {\n    const n = 1;\n    io.println($\"a {n}\n}\n";
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl");
+    try io.write_file(io.blocking(), file, open);
+    _ = fix_cmd(a, &.{file});
+    try #expect((try io.read_file(io.blocking(), al, file)) == open);
+    try io.blocking().delete_tree(al, dir);
+}
+
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。
 // clean：改完的文件查一遍没有错
 fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) ![]const u8 {

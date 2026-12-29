@@ -131,7 +131,8 @@ extern fn bs_error_about(text: [*]const u8, n: usize) void;
 /// 正文的 JSON 读不成：哪种错、在哪（路径、行列）
 pub const WrongJson = struct { err: anyerror, at: json.Diagnostic };
 
-/// 路径里对上的几段（Request.matches 给）：p["id"]。原样的字，%20 这种没有解
+/// 路径里对上的几段（Request.matches 给）：p["id"]。%20、%E9%9A%8F 这种解好了（同 query）；解出来的能有 / 和 ..，
+/// 拼成文件的路径以前自己查（静态文件用 respond_dir，它查）
 pub const Params = struct {
     names: [8][]const u8 = .{ "", "", "", "", "", "", "", "" },
     values: [8][]const u8 = .{ "", "", "", "", "", "", "", "" },
@@ -161,29 +162,42 @@ pub const Params = struct {
     }
 };
 
-// 一条路径对不对得上模式：/todos/:id 的 :id 是一段（不能空），最后的 *rest 是剩下的全部；末尾多一个 / 不算不一样
-fn path_matches(path: []const u8, pattern: []const u8) ?Params {
+// 路径里的 %XX 解开（没有的不分配；% 后面不对的照原样）
+fn path_decode(a: mem.Allocator, s: []const u8) []const u8 {
+    return if (s.index_of_byte('%') == null) s else text.url.decode(a, s) catch s;
+}
+
+// 一条路径对不对得上模式：/todos/:id 的 :id 是一段（不能空），最后的 *rest 是剩下的全部；末尾多一个 / 不算不一样。
+// 先按 / 分段再解 %XX：段里的 %2F 是字，不是分隔
+fn path_matches(a: mem.Allocator, path: []const u8, pattern: []const u8) ?Params {
     var out = Params{};
     var want = pattern.trim("/").split("/");
     var rest = path.trim("/");
     while (want.next()) |w| {
-        if (w.starts_with("*")) { out.push(w[1..], rest); return out; }
+        if (w.starts_with("*")) { out.push(w[1..], path_decode(a, rest)); return out; }
         const end = rest.index_of_byte('/') ?? rest.len;
         const seg = rest[0..end];
         rest = rest[#min(end + 1, rest.len)..];
-        if (!w.starts_with(":")) { if (w != seg) return null; continue; }
+        if (!w.starts_with(":")) { if (w != seg and w != path_decode(a, seg)) return null; continue; }
         if (seg.len == 0) return null;
-        out.push(w[1..], seg);
+        out.push(w[1..], path_decode(a, seg));
     }
     return if (rest.len == 0) out else null;
 }
 
-test "路径对模式：一段、剩下的全部、末尾的 /、多一段少一段" {
-    try #expect(path_matches("/todos/42", "/todos/:id").!["id"] == "42");
-    try #expect(path_matches("/todos/", "/todos").!.n == 0 and path_matches("/", "/") != null);
-    try #expect(path_matches("/todos", "/todos/:id") == null and path_matches("/todos/42/x", "/todos/:id") == null);
-    const p = path_matches("/files/a/b.txt", "/:kind/*path").!;
+test "路径对模式：一段、剩下的全部、末尾的 /、多一段少一段；%XX 解好，段里的 %2F 是字" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    try #expect(path_matches(a, "/todos/42", "/todos/:id").!["id"] == "42");
+    try #expect(path_matches(a, "/todos/", "/todos").!.n == 0 and path_matches(a, "/", "/") != null);
+    try #expect(path_matches(a, "/todos", "/todos/:id") == null
+        and path_matches(a, "/todos/42/x", "/todos/:id") == null);
+    const p = path_matches(a, "/files/a/b.txt", "/:kind/*path").!;
     try #expect(p["kind"] == "files" and p["path"] == "a/b.txt" and p.get("id") == null);
+    const t = path_matches(a, "/%E6%A0%87%E7%AD%BE/a%2Fb/c%20d", "/标签/:one/*rest").!;
+    try #expect(t["one"] == "a/b" and t["rest"] == "c d");
+    try #expect(path_matches(a, "/x/100%", "/x/:n").!["n"] == "100%"); // 写坏的照原样
 }
 
 /// SSE 的写的那头（Request.respond_events）
@@ -218,7 +232,8 @@ pub const Request = struct {
     srv: *Server,
     @arena arena: mem.Allocator, // 这个请求用的内存：处理完一起收回，不用还。要留到以后的（放进列表、缓存）从别处分配
     head: *const Head,
-    fs: io.Io = undefined, // 这个连接跑在哪个 Io 上（http.serve 给）
+    /// 这个连接跑在哪个 Io 上（http.serve 给）：处理函数里要等的都用它——req.fs.sleep(.from_secs(1))、读写文件、连别的服务
+    fs: io.Io = undefined,
     body: BodyReader,
     keep_alive: bool,
     responded: bool = false,
@@ -246,18 +261,24 @@ pub const Request = struct {
         return self.head.get(name);
     }
 
-    /// 路径（问号前面的），原样：%20 这种没有解
+    /// 路径（问号前面的），原样：%20 这种没有解（有中文、空格的用 decoded_path，或者 matches 给的那几段）
     @also_called("url", "uri")
     pub fn path(self: *const Request) []const u8 {
         const t = self.head.target;
         return if (t.index_of_byte('?')) |i| t[0..i] else t;
     }
 
+    /// 路径，%XX 解好了：/tags/%E9%9A%8F%E7%AC%94 是 /tags/随笔。拼成文件的路径以前自己查 ..（静态文件用 respond_dir）
+    @also_called("pathname", "path_decoded", "unescaped_path")
+    pub fn decoded_path(self: *const Request) []const u8 {
+        return path_decode(self.arena, self.path());
+    }
+
     /// 是不是这个方法、路径对不对得上（/todos/:id，最后一段 *rest 是剩下的全部）：对上了给那几段
     ///     if (req.matches(.delete, "/todos/:id")) |p| return self.remove(req, p["id"]);
     @also_called("route", "match", "is")
     pub fn matches(self: *const Request, of: Method, pattern: []const u8) ?Params {
-        return if (self.method() == of) path_matches(self.path(), pattern) else null;
+        return if (self.method() == of) path_matches(self.arena, self.path(), pattern) else null;
     }
 
     /// 查询里叫 name 的那一项，%xx 和 + 解好（% 后面不对的照原样）；没有是 null。这个请求处理完就没了
@@ -422,6 +443,12 @@ pub const Request = struct {
     }
 
     /// 一直开着的回应，服务器往浏览器推（SSE，那边是 new EventSource(url)）：推一条 events.send("…")，对面走了 send 出错
+    ///
+    ///     const events = try req.respond_events();
+    ///     while (true) {
+    ///         try events.send(req.text($"{queue_length()}"));
+    ///         try req.fs.sleep(.from_secs(1)); // 只停这一个连接，别的照跑
+    ///     }
     @also_called("event_stream", "sse", "events", "server_sent_events")
     pub fn respond_events(self: *Request) !EventWriter {
         const w = try self.respond_stream(200, &.{

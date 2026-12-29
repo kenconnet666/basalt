@@ -120,6 +120,17 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             $"{tname(b, base.ty)} has no method 'words': the pieces between spaces are 's.split_whitespace()'; words as Unicode sees them, 'text.words(s)'"
         );
         fix(b, "write 'split_whitespace'", f.name_span, "split_whitespace");
+    } else if (types.is_string(t) and case_change(f.name) != null) { // title.lower()：只换英文字母的，还是哪种文字都换的
+        const way = case_change(f.name).!;
+        const s = n_text(b, f.base.span);
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method '{f.name}': '{s}.{way}_ascii(a)' changes A–Z, 'try text.{way}(a, {s})' every script (import std.core.text)"
+        );
+        if (c.args.len <= 1)
+            fix(
+                b, fmt.alloc_print(b.al(), $"write '{way}_ascii'"), f.name_span, fmt.alloc_print(b.al(), $"{way}_ascii")
+            );
     } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |x| {
         var it = x;
         it.by_ref = x.by_ref and base.ty.data != .pointer; // 手里已经是指针的不用再取地址
@@ -158,6 +169,18 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             spelling.sure_when_fits(b, t, f.name, c.args.len);
         }
     }
+}
+
+// 换大小写的方法在别处的叫法 → std.core.text 里那个函数的名字
+fn case_change(name: []const u8) ?[]const u8 {
+    return switch (name) {
+        "to_lower", "lower", "to_lowercase", "toLowerCase", "ToLower", "toLower", "downcase", "lowercase",
+        "lowercased" =>
+            "to_lower",
+        "to_upper", "upper", "to_uppercase", "toUpperCase", "ToUpper", "toUpper", "upcase", "uppercase", "uppercased" =>
+            "to_upper",
+        else => null
+    };
 }
 
 // 这个调用自己是一句（不看它的结果）

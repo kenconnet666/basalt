@@ -213,6 +213,7 @@ pub const Decompressor = struct {
         return .{ .a, .src, .container, .in_buf, .win, .tables };
     }
 
+    @arena // 只放内存
     pub fn deinit(self: *Decompressor) void {
         mem.free(self.a, self.in_buf);
         mem.free(self.a, self.win);

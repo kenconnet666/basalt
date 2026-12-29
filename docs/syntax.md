@@ -1124,7 +1124,7 @@ static void geo_demo(void) {
   `is_sorted` / `binary_search` / `lower_bound` / `upper_bound` / `partition_point`（按条件二分：`log.partition_point(|x| => x.time < from)`；2026-12-29），几段字符串的 `parts.join(a, sep)`（以前的 `str.join(a, sep, parts)` 分配器在前、当不了方法，挪过来了）。
   **数的方法**（2026-12-13 方法写法盘点时加的，自己定的）：整数、浮点、十进制的值（定了类型的；字面量先写 `as`）找 `std.core.math.num`：`x.clamp(lo, hi)`、`x.abs()`、`x.min(y)` / `x.max(y)`、`x.sign()`，浮点和十进制的 `x.round_to(2)`（留两位小数，一半的远离 0；负的往左数），浮点的 `a.lerp(b, t)`、`x.is_nan()`、`x.is_finite()`，无符号整数的 `x.next_multiple_of(m)`（往上取到倍数，同 Rust）。整数方法 `div_ceil` / `div_floor` / `div_trunc` 指定取整方向，`div_exact` 只在有可表示的精确商时返回值，否则为 `null`，`is_multiple_of` 检查整除。位掩码与 `@flags` 用 `has_any` / `has_all`，空掩码分别是 `false` / `true`。另有 `checked_add` / `checked_sub` / `checked_mul`、`rotate_left` / `rotate_right`、`count_ones` / `leading_zeros` / `trailing_zeros`、`reverse_bits` / `swap_bytes`。别的包里按模块写时是 `import std.core.num;`（std.core 导出的名字，不是文件夹里的 `std.core.math.num`）。可选、错误联合不加方法：`?.` / `orelse` / `.!` / `catch` 就是它们的写法。
 - 原样字符串 `r"C:\dir\n.txt"`：不认转义，等价的 C 里把反斜杠写成转义：`BS_STR("C:\\dir\\n.txt")`。
-- 多行字符串（Zig 的写法）：每行 `\\` 开头、不认转义，行之间是 `\n`，最后一行后面没有：
+- 多行字符串（Zig 的写法）：每行 `\\` 开头、不认转义，行之间是 `\n`，最后一行后面没有（要带洞的，那一行写 `$\\`，第 15 节）：
 
 ```zig
 const usage =
@@ -2091,6 +2091,15 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 
 `io.print("abc")` 是一句 `(void)std_io_Stdout_write(&std_io_stdout_state, BS_STR("abc"));`。
 
+- **多行的**（2026-12-29 补上的，自己定的）：有洞的行写 `$\\`，没有洞的行写 `\\`，能混着写——写 HTML、SQL、代码的模板时没有洞的行照抄，花括号不用写两遍。
+  两种行都不认转义；`$\\` 的行里字面的花括号还是 `{{`、`}}`。有一行是 `$\\`，整个就是插值字符串：
+
+  ```zig
+  try w.print(
+      \\<style>body { margin: 0 }</style>
+      $\\<title>{html.text(title)}</title>
+  );
+  ```
 - `$"…"` 的类型是 `std.core.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。
   它把自己的 `fmt.Interp` 参数原样交给别的收 `fmt.Interp` 的 `fn` 也行（`fn note(s: fmt.Interp) void { io.print("[note] "); io.println(s); }`；
   洞照旧在最初的调用处算，每展开一次算一次；用例 `run/interp`）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）

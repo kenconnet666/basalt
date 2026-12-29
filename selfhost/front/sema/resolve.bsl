@@ -3109,9 +3109,11 @@ fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
     if (t == null) {
         const name = ast.Span{ .begin = a.span.begin + 1, .end = a.span.begin + 1 + a.name.len as u32 };
         if (!a.name.contains(".") and spelling.missing_import(x.c, x.c.at(name), a.name, "attribute")) return null;
-        report(
-            x, "S025", a.span, $"unknown attribute '@{a.name}' (a library-defined attribute is a struct type in scope)"
-        );
+        if (!said_as_doc(x.c, a))
+            report(
+                x, "S025", a.span,
+                $"unknown attribute '@{a.name}' (a library-defined attribute is a struct type in scope)"
+            );
         return null;
     }
     if (is_error(t)) return null;
@@ -3223,6 +3225,9 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             x.c.at(nd.span),
             "basalt's unions carry their tag: write 'union(enum) { … }' (or 'union(Tag)' with your own enum); C's untagged unions come in through C headers"
         );
+        const at = x.c.at(nd.span);
+        const word = Span{ .unit = at.unit, .begin = at.begin, .end = at.begin + 5 };
+        if (x.c.span_text(word) == "union") x.c.fix("write 'union(enum)'", word, "union(enum)");
     }
     var vars: RawList(types.UnionVariant) = .{};
     for f in decl.fields {
