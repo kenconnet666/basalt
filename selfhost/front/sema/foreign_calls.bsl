@@ -101,6 +101,14 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
                 .{ .unit = at.unit, .begin = at.begin, .end = b.at(n.span).end },
                 "len"
             );
+    } else if (t.data == .slice and !types.is_string(t) and spelling.seq_method(f.name) != null
+            and spelling.builtin_known_as(b.x.c, t, f.name) == null) { // xs.distinct()、xs.drop(2)；切片自己有这么叫的（position）用它的
+        const own = spelling.seq_method(f.name).!;
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method '{f.name}': it's '{own}' of a chain, 'seq.items({n_text(b, f.base.span)}).{own}(…)' (import std.core.seq)"
+        );
+        chain_from(b, &f, "seq.items(");
     } else if (spelling.on_iterator(t, f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         if (how.starts_with("an iterator doesn't know") and c.args.len == 0) { // s.split(" ").len()

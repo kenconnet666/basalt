@@ -299,7 +299,7 @@ pub fn ev_finish_connect(b: *Backend, e: *EvOp, tcp: bool, canceled: bool) !Sock
         close_sock(s);
         return if (canceled_or(e, canceled)) error.canceled else net_error_code(-e.os.res);
     }
-    if (tcp and !ring_on(b)) posix.set_nonblock(s.handle as i32, false); // 循环外面用它的照常等
+    if (tcp and !ring_on(b) and !posix.darwin) posix.set_nonblock(s.handle as i32, false); // 循环外面用它的照常等；macOS 见 readiness
     if (tcp) set_nodelay(s);
     return s;
 }

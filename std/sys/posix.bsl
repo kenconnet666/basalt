@@ -341,6 +341,15 @@ pub fn set_nonblock(fd: i32, on: bool) void {
     }
 }
 
+/// 设成了不等的没有（同上，只有 macOS、Linux 看得出来）
+pub fn is_nonblock(fd: i32) bool {
+    if (darwin or linux) {
+        const now = fcntl(fd, 3);
+        return now >= 0 and now & (if (darwin) 0x4 else if (mips) 0x80 else 0x800) != 0;
+    }
+    return false;
+}
+
 /// 能挪位置的：普通文件。管道、套接字、终端、inotify 不能
 pub fn seekable(fd: i32) bool {
     return lseek(fd, 0, 1) >= 0;
@@ -348,7 +357,8 @@ pub fn seekable(fd: i32) bool {
 
 // ---------------------------------------------------------------- 套接字
 
-/// 收发不等（没有就 EAGAIN）；套接字上攒着的错（connect 完了是 0 还是哪个 errno）
+/// 收发不等（没有就 EAGAIN）。macOS 上只有收认它：发的照等（XNU 的 sosendcheck 只看套接字自己是不是不等的），
+/// 要不等地发得先 set_nonblock；套接字上攒着的错（connect 完了是 0 还是哪个 errno）
 pub const msg_dontwait: i32 = if (darwin) 0x80 else 0x40;
 
 pub fn socket_error(fd: i32) i32 {

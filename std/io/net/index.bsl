@@ -643,7 +643,7 @@ pub fn send_to_sync(s: Socket, data: []const u8, to: Address) !usize {
     while (true) {
         const r = sock_sendto(s, data.ptr, n, &sa.bytes, sa.len);
         if (r >= 0) return r as usize;
-        if (!sock_interrupted()) return last_error();
+        if (!again(s, true)) return last_error();
     }
 }
 
@@ -653,7 +653,7 @@ pub fn recv_from_sync(s: Socket, buf: []u8) !Datagram {
     while (true) {
         const r = sock_recvfrom(s, buf.ptr, n, &sa); // 缓冲小了时是缓冲的长度（多出来的丢掉）
         if (r >= 0) return Datagram{ .len = r as usize, .from = sockaddr_address(&sa) ?? Address.ip4(0, 0, 0, 0, 0) };
-        if (!sock_interrupted()) return last_error();
+        if (!again(s, false)) return last_error();
     }
 }
 
@@ -719,12 +719,20 @@ pub fn tcp_connect_sync(addr: Address) !Socket {
     return s;
 }
 
+// 收发没成，要不要再来一次：被信号打断了；或者套接字是不等的（macOS 上事件循环发过东西的，readiness.posix.bsl），等到能做了再来
+fn again(s: Socket, out: bool) bool {
+    if (sock_interrupted()) return true;
+    if (!sock_not_ready(s)) return false;
+    _ = if (out) sys.wait_writable(s.handle, -1) else sys.wait_readable(s.handle, -1); // 等不成的：再做一次，拿到真的错
+    return true;
+}
+
 pub fn recv_sync(s: Socket, buf: []u8) !usize {
     const n = #min(buf.len, 0x40000000);
     while (true) {
         const r = sock_recv(s, buf.ptr, n);
         if (r >= 0) return r as usize;
-        if (!sock_interrupted()) return last_error();
+        if (!again(s, false)) return last_error();
     }
 }
 
@@ -772,7 +780,7 @@ pub fn send_sync(s: Socket, data: []const u8) !usize {
     while (true) {
         const r = sock_send(s, data.ptr, n);
         if (r >= 0) return r as usize;
-        if (!sock_interrupted()) return last_error();
+        if (!again(s, true)) return last_error();
     }
 }
 
@@ -805,6 +813,7 @@ fn last_error() anyerror {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+import std.thread;
 import ..fs.{blocking};
 import ..event.evented.{Evented};
 
@@ -861,4 +870,42 @@ test "限时的连、发、流：到时间报 timed_out（阻塞版、事件版�
     var ev = try Evented.init(testing.allocator(), .{});
     defer ev.deinit();
     try ev.run(limited, .{ev.io()});
+}
+
+fn send_late(s: Socket) void {
+    thread.sleep(.from_ms(20));
+    _ = send_sync(s, "late") catch 0;
+}
+
+fn drain(s: Socket, want: usize) void {
+    thread.sleep(.from_ms(20));
+    var buf: [65536]u8 = undefined;
+    var got: usize = 0;
+    while (got < want) {
+        const n = recv_sync(s, &buf) catch return;
+        if (n == 0) return;
+        got += n;
+    }
+}
+
+test "设成了不等的套接字，阻塞版照样等：收的等到有，发的等到放得下" {
+    const l = try tcp_listen_sync(Address.localhost(0));
+    defer close_sock(l);
+    const s = try tcp_connect_sync(Address.localhost(try local_port(l)));
+    defer close_sock(s);
+    const peer = try tcp_accept_sync(l);
+    defer close_sock(peer);
+    sock_set_nonblock(s, true);
+    sock_set_nonblock(peer, true);
+    var t = try thread.spawn(testing.allocator(), .{}, send_late, .{s});
+    var buf: [8]u8 = undefined;
+    const n = try recv_sync(peer, &buf);
+    t.join();
+    try #expect(buf[0..n] == "late");
+    const all: usize = 32 << 20; // 比两头的缓冲都大
+    t = try thread.spawn(testing.allocator(), .{}, drain, .{ peer, all });
+    const chunk = #splat([65536]u8, 7);
+    var sent: usize = 0;
+    while (sent < all) sent += try send_sync(s, chunk[0..#min(all - sent, chunk.len)]);
+    t.join();
 }

@@ -205,6 +205,9 @@ pub const Readiness = struct {
 // 现在就做：字节数、新的句柄、0；出错是 -errno，还得等的是 -EAGAIN
 fn attempt(e: *EvOp) i32 {
     const fd = e.os.fd;
+    // macOS 上发的不认 MSG_DONTWAIT：对面收得慢、这边攒满了就把整个循环等住（2026-12-29，限时的发在 CI 上卡到 600 秒）。
+    // 套接字设成不等的、不再换回来：阻塞版碰到不等的自己会等（net 的 again）
+    if (posix.darwin and e.op.req in .{ .send, .send_to }) posix.set_nonblock(fd, true);
     while (true) {
         const n: isize = switch (e.op.req) {
             .accept, .local_accept => accept_now(fd),
@@ -227,9 +230,7 @@ fn attempt(e: *EvOp) i32 {
 const ewouldblock = posix.eagain;
 
 fn accept_now(fd: i32) isize {
-    const s = posix.accept_cloexec(fd);
-    if (s >= 0 and posix.darwin) posix.set_nonblock(s, false); // BSD 上接来的跟着监听的那个，不等
-    return s as isize;
+    return posix.accept_cloexec(fd) as isize; // BSD 上接来的跟着监听的那个，也是不等的：正好（见 attempt）
 }
 
 fn recv_from_now(e: *EvOp, r: RecvReq) isize {

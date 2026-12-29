@@ -193,10 +193,10 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const sty = signature(e, f.ty.!, f.unit);
     const span = fn_span(e, f);
     const ln = e.line(span);
+    // 换了叫法的不另记符号名（linkage name）：DWARF 的读者都先用它，调用栈里又是几百个字的那个
     const name = short_name(e, f.symbol, f.display);
-    const linkage = if (name.len == f.symbol.len) "" else f.symbol; // 换了叫法的另记符号名
     const sp = api.di_builder_create_function(
-        d.di, df, name.ptr, name.len, linkage.ptr, linkage.len, df, ln, sty, if (external) 0 else 1, 1, ln,
+        d.di, df, name.ptr, name.len, "", 0, df, ln, sty, if (external) 0 else 1, 1, ln,
         flag_prototyped,
         if (e.opts.optimized) 1 else 0
     );
@@ -537,7 +537,18 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         },
         .decimal => md = decimal_md(e, t),
         .fixed => |fx| md = fixed_md(e, t, name, fx.int),
-        .pointer => |p| md = ptr_md(e, pointee_md(e, p.elem), name),
+        .pointer => |p| {
+            // 指着换了叫法的类型：指针也照那个叫（*store.Db）。CodeView 不看这个名字，DWARF 的读者直接拿它显示
+            var own = name as []const u8;
+            if (p.elem.named()) |nd| {
+                const shown = shown_name(e, nd);
+                if (shown != nd.name) own = fmt.alloc_print(
+                    e.names.allocator(),
+                    $"{if (p.zero_end) "[*:0]" else if (p.many) "[*]" else "*"}{if (p.is_const) "const " else ""}{shown}"
+                );
+            }
+            md = ptr_md(e, pointee_md(e, p.elem), own);
+        },
         .error_set => {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字
             var els = List(?*Md).init(e.a);

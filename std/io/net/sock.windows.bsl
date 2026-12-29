@@ -57,6 +57,12 @@ pub fn sock_would_block() bool {
     return WSAGetLastError() == 10035;
 }
 
+// 收发没成是因为套接字设成了不等的
+pub fn sock_not_ready(s: Socket) bool {
+    _ = s;
+    return sock_would_block();
+}
+
 // 攒着的错（connect 有了结果时：0 是连上了）
 pub fn sock_held_error(s: Socket) i32 {
     var e: i32 = 0;

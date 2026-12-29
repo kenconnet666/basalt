@@ -2159,12 +2159,21 @@ const written_otherwise = [_]Otherwise{
         .on = .seq, .names = &.{ "at", "get", "nth", "char_at", "char_code_at", "element_at" },
         .how = "the i-th one is 'xs[i]'"
     },
+    .{ .on = .seq, .names = &.{ "tail", "rest", "all_but_first" }, .how = "everything after the first is 'xs[1..]'" },
+    .{ .on = .seq, .names = &.{ "drop_last", "but_last", "all_but_last" }, .how = "all but the last is 'xs[0..^1]'" },
+    .{
+        .on = .seq, .names = &.{ "shuffle", "shuffled" },
+        .how = "it's the random numbers' job: 'var rng = random.Random.init(seed); rng.shuffle(xs)' (import std.core.random)"
+    },
     .{
         .on = .seq, .names = &.{ "slice", "substring", "substr", "sub_slice", "subarray", "sublist" },
         .how = "a part of it is written 'xs[from..to]' ('xs[from..]' runs to the end, 'xs[0..to]' starts at the front)"
     },
     .{
-        .on = .seq, .names = &.{ "push", "append", "add", "push_back", "insert", "pop", "remove" },
+        .on = .seq,
+        .names = &.{
+            "push", "append", "add", "push_back", "insert", "pop", "remove", "prepend", "push_front", "retain", "dedup"
+        },
         .how = "a slice has a fixed length: to add or remove items keep them in a List (std.core.collections)"
     },
     .{
@@ -2405,6 +2414,10 @@ const on_maps = [_]Otherwise{
         .how = "a map is looped over with 'for e in m { … e.key … e.value … }'"
     },
     .{
+        .on = .any, .names = &.{ "map", "filter", "reduce", "fold", "min_by", "max_by", "any", "all", "sum", "find" },
+        .how = "chains go over its entries: 'seq.of(m.iter()).filter(|e| => e.value > 1)' (import std.core.seq)"
+    },
+    .{
         .on = .any, .names = &.{ "to_list", "to_vec", "to_array", "collect", "sorted", "sort", "sort_by" },
         .how = "'m.to_slice(a)' copies the entries into a slice, to sort or hand over: 'xs.sort_by(|x, y| => x.value > y.value)'"
     },
@@ -2421,10 +2434,18 @@ pub fn written_on_std(type_name: []const u8, name: []const u8) ?[]const u8 {
             if (same_loosely(word, name))
                 return "by its place it's 'xs.remove(i)'; by what it is, 'xs.retain(|x| => x != gone)' keeps the others";
         }
+        for word in [_][]const u8{ "pop_front", "shift", "remove_first", "dequeue", "poll" } {
+            if (same_loosely(word, name))
+                return "from the front it's 'xs.remove(0)', which moves the rest along; what's taken from the front all the time goes in a Deque (std.core.collections)";
+        }
+        for word in [_][]const u8{ "push_front", "unshift", "prepend", "add_first" } {
+            if (same_loosely(word, name))
+                return "at the front it's 'xs.insert(0, x)', which moves the rest along; a Deque (std.core.collections) does it in place";
+        }
         return null;
     }
     if (type_name == "Io" and name == "spawn")
-        return ": it's what a group is made of; start one with 'var g = io.Group.init(fs, a); defer g.wait(); try g.spawn(f, .{ … });'";
+        return ": it's what a group is made of; start one with 'var g = io.Group.init(fs, a); defer g.deinit(); try g.spawn(f, .{ … }); g.wait();'";
     if (type_name == "Writer") {
         for word in [_][]const u8{ "buffered", "buffer", "to_buffered", "buffered_writer" } {
             if (same_loosely(word, name))
@@ -2541,21 +2562,40 @@ pub fn ascii_name(name: []const u8) ?[]const u8 {
     return null;
 }
 
+// 别处的叫法 → std.core.seq 里的方法（同它们的 @also_called；切片上写了这些时那个模块多半没引进来，看不到它的属性）
+const seq_elsewhere = [_][2][]const u8{
+    .{ "where", "filter" }, .{ "select", "map" }, .{ "select_many", "flat_map" }, .{ "distinct", "unique" },
+    .{ "uniq", "unique" }, .{ "distinct_by", "unique_by" }, .{ "uniq_by", "unique_by" }, .{ "aggregate", "fold" },
+    .{ "accumulate", "fold" }, .{ "fold_left", "fold" }, .{ "inject", "fold" }, .{ "to_dictionary", "to_map" },
+    .{ "to_dict", "to_map" }, .{ "to_hash_map", "to_map" }, .{ "associate_by", "to_map" }, .{ "key_by", "to_map" },
+    .{ "index_by", "to_map" }, .{ "average", "avg" }, .{ "mean", "avg" }, .{ "limit", "take" }, .{ "drop", "skip" },
+    .{ "offset", "skip" }, .{ "drop_while", "skip_while" }, .{ "with_index", "enumerate" }, .{ "indexed", "enumerate" },
+    .{ "zip_with_index", "enumerate" }, .{ "tap", "inspect" }, .{ "on_each", "inspect" }, .{ "tally", "count_by" },
+    .{ "frequencies", "count_by" },
+    .{ "order_by_descending", "order_by_desc" },
+    .{ "sorted_by_descending", "order_by_desc" },
+    .{ "cartesian_product", "cross_join" }, .{ "intersection", "intersect" }, .{ "difference", "except" },
+    .{ "multiply", "product" }
+};
+
 /// name 是 std.core.seq 的一串上的哪个方法（collect、to_vec 都是 to_list 的说法之一）；没有是 null
 pub fn seq_method(name: []const u8) ?[]const u8 {
     for w in [_][]const u8{
         "filter", "map", "take", "skip", "take_while", "skip_while", "enumerate", "zip", "chain", "filter_map",
         "flat_map",
         "step_by", "inspect", "scan", "group_by", "unique", "order_by", "to_list", "to_set", "collect", "count", "fold",
-        "reduce", "sum", "any", "all", "none", "find", "nth", "contains", "position", "min_by", "max_by", "partition"
+        "reduce", "sum", "any", "all", "none", "find", "nth", "contains", "position", "min_by", "max_by", "partition",
+        "order_by_desc", "unique_by", "to_map", "associate", "count_by", "fold_by", "avg", "product", "cross_join",
+        "intersect", "except", "for_each"
     } { if (same_loosely(w, name)) return w; }
+    for m in seq_elsewhere { if (same_loosely(m[0], name)) return m[1]; }
     return if (name in .{ "to_vec", "to_array", "toArray" }) "collect" else null;
 }
 
 /// t 是迭代器（有 next()），name 是接在一串值后面的那些（collect、map、filter……）：说怎么接
 pub fn on_iterator(t: *Type, name: []const u8) ?[]const u8 {
     const nd = t.named() ?? return null;
-    if (!nd.methods.contains("next")) return null;
+    if (!nd.methods.contains("next") or nd.display.starts_with("Seq(")) return null; // Seq 自己有这些，别处的叫法登记在它的方法上
     const words = [_][]const u8{
         "collect", "to_list", "to_array", "to_vec", "map", "filter", "reduce", "fold", "count", "sum", "enumerate",
         "zip",
@@ -2864,6 +2904,12 @@ fn offer_fields(n: *Nearest, t: *Type, on_type: bool) void {
         .array => if (!on_type) n.offer("len"),
         else => {},
     }
+}
+
+/// 数、切片、字符串自己的方法里登记过 name 这个叫法的（切片的 position 是 index_where）
+pub fn builtin_known_as(c: *Checker, t: *Type, name: []const u8) ?[]const u8 {
+    var n = near(name);
+    return offer_builtin_methods(&n, c, t);
 }
 
 // 数、切片、字符串上的方法在 std 里（同 code_index.probe_builtin_methods 的来处）。登记过别处这么叫的（@also_called）直接给它

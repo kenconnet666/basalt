@@ -612,8 +612,9 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *RawList
     }
     // 没有 DWARF 的函数（运行时里汇编写的协程跳板 bs_ctx_start 等）退回 ELF 符号表：只有名字，没有行号
     const img = d.elf_image ?? return false;
-    if (!img.contains_code(relative)) return false;
-    const name = img.function_at(relative) ?? return false;
+    // 不在代码里的：全局变量、接口的表（同 PDB 的公共符号）
+    const name = (if (img.contains_code(relative)) img.function_at(relative)
+        else if (img.loads(relative, false)) img.object_at(relative) else null) ?? return false;
     frames.push(out, .{ .func = mem.dupe(out, u8, name) });
     return true;
 }

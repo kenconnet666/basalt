@@ -56,11 +56,16 @@ pub const Elf = struct {
 
     // 跳过其他映像、非代码段和段间空洞，避免每个动态库地址都扫一遍主程序的符号表。
     pub fn contains_code(self: *const Elf, addr: u64) bool {
+        return self.loads(addr, true);
+    }
+
+    // addr 在载入的哪一段里（code：只看能执行的段）
+    pub fn loads(self: *const Elf, addr: u64, code: bool) bool {
         for i in [0..self.phnum) {
             const at = self.phoff + i * self.phentsize;
             if ((self.read_int(u32, at) catch return false) != 1) continue;
             const flags = self.read_int(u32, at + (if (self.is64) 4 else 24)) catch return false;
-            if (flags & 1 == 0) continue;
+            if (code and flags & 1 == 0) continue;
             const start = self.word(at + (if (self.is64) 16 else 8)) catch return false;
             const len = self.word(at + (if (self.is64) 40 else 20)) catch return false;
             if (addr >= start and addr - start < len) return true;
@@ -71,19 +76,28 @@ pub const Elf = struct {
     // 先查完整符号表，再查动态符号表。addr 是扣除加载偏移后的虚拟地址，
     // 返回值借用映像文件。用 sh_link 找各自的字符串表，不依赖节名。
     pub fn function_at(self: *const Elf, addr: u64) ?[]const u8 {
+        return self.symbol_at(addr, false);
+    }
+
+    // 哪个全局变量、表（接口的 vtable）占着 addr：调试器给指针标名字
+    pub fn object_at(self: *const Elf, addr: u64) ?[]const u8 {
+        return self.symbol_at(addr, true);
+    }
+
+    fn symbol_at(self: *const Elf, addr: u64, object: bool) ?[]const u8 {
         const kind = self.read_int(u16, 16) catch return null;
         if (kind != 2 and kind != 3) return null; // ET_EXEC / ET_DYN
         for wanted in ([_]u32{ 2, 11 }) {
             for i in [0..self.shnum) {
                 const at = self.shoff + i * self.shentsize;
                 if ((self.read_int(u32, at + 4) catch continue) != wanted) continue;
-                if (self.table_function(at, addr) catch continue) |name| return name;
+                if (self.table_symbol(at, addr, object) catch continue) |name| return name;
             }
         }
         return null;
     }
 
-    fn table_function(self: *const Elf, at: usize, addr: u64) !?[]const u8 {
+    fn table_symbol(self: *const Elf, at: usize, addr: u64, object: bool) !?[]const u8 {
         const table = try self.header_fields(at);
         const stride: usize = if (self.is64) 24 else 16;
         const entsize = try self.word(at + (if (self.is64) 56 else 36));
@@ -100,7 +114,7 @@ pub const Elf = struct {
         while (offset < data.len) : (offset += stride) {
             const entry = table.offset + offset;
             const ty = data[offset + (if (self.is64) 4 else 12)] & 15;
-            if (ty != 2 and ty != 10) continue; // STT_FUNC / STT_GNU_IFUNC
+            if (if (object) ty != 1 else ty != 2 and ty != 10) continue; // STT_OBJECT；STT_FUNC / STT_GNU_IFUNC
             const index = try self.read_int(u16, entry + (if (self.is64) 6 else 14));
             if (index == 0 or index >= self.shnum) continue;
             var value = try self.word(entry + (if (self.is64) 8 else 4));
@@ -110,7 +124,7 @@ pub const Elf = struct {
             if (addr != value and addr - value >= size) continue;
             const section_at = self.shoff + index * self.shentsize;
             const section = try self.header_fields(section_at);
-            if (section.flags & 6 != 6) continue; // SHF_ALLOC | SHF_EXECINSTR
+            if (if (object) section.flags & 2 == 0 else section.flags & 6 != 6) continue; // SHF_ALLOC | SHF_EXECINSTR
             const base = try self.word(section_at + (if (self.is64) 16 else 12));
             if (value < base or addr - base >= section.size or size > section.size - (value - base)) continue;
             const name_off = try self.read_int(u32, entry);

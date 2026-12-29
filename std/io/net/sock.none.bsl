@@ -131,6 +131,11 @@ pub fn sock_error() i32 {
     return -1;
 }
 
+pub fn sock_not_ready(s: Socket) bool {
+    _ = s;
+    return false;
+}
+
 pub fn sock_interrupted() bool {
     return false;
 }

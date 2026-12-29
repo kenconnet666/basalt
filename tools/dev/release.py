@@ -218,6 +218,27 @@ def linux():
     return 0, out
 
 
+def debug_linux():
+    """调试信息、调试器的测试在 WSL 里也跑一遍（DWARF、ELF、ptrace 那一半 Windows 上走不到）；没有 WSL、没有那份检出就跳过"""
+    wsl = shutil.which("wsl")
+    if not wsl or run(["wsl", "-d", "Debian", "--exec", "bash", "-c", "test -d ~/basalt-ci/.git"])[0]:
+        return 0, "skipped: no WSL checkout here"
+    # 用 run、不用 git()：别的组先定了不过时这里也得安静地停，不能把“没推”说成是 git 的事
+    index = ROOT / "basalt-out" / "ci.index"
+    code, own = run(["git", "rev-parse", "--path-format=absolute", "--git-path", "index"])
+    if code:
+        return code, own
+    shutil.copy(own.strip(), index)
+    e = {**os.environ, "GIT_INDEX_FILE": index.as_posix()}
+    subprocess.run(["git", "add", "-A"], cwd=ROOT, env=e, check=True, capture_output=True)
+    tree = subprocess.run(["git", "write-tree"], cwd=ROOT, env=e, check=True, capture_output=True, text=True).stdout.strip()
+    code, commit = run(["git", "commit-tree", tree, "-p", "HEAD", "-m", "快照：发版预检"])
+    if code or run(["git", "update-ref", "refs/ci/snapshot", commit.strip()])[0]:
+        return 1, commit
+    here = "/mnt/" + ROOT.as_posix().replace(":", "", 1)[0].lower() + ROOT.as_posix()[2:]
+    return run(["wsl", "-d", "Debian", "--exec", "bash", f"{here}/tools/dev/debug_linux.sh"])
+
+
 def wasi():
     if not WASI.is_dir():
         return 0, "skipped: no wasi sysroot here"
@@ -241,6 +262,7 @@ FRONT, BACK, STD = ["selfhost/front", "selfhost/syntax"], ["selfhost/llvm", "sel
 GROUPS = {
     "codegen": (FRONT + BACK + STD, python("tests/codegen/check.py", FAST.as_posix())),
     "debug": (BACK + ["selfhost/link", "std/diag", "tests/debug"], debugger),
+    "debug-linux": (["selfhost/llvm/debug.bsl", "std/diag", "tests/debug", "tools/dev/debug_linux.sh"], debug_linux),
     "cases-wasi": (STD + BACK, wasi),
     "cases-run": ([], basalt("test-cases", "run")),
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
@@ -445,12 +467,13 @@ def ci():
     if not done:
         return
     last, which = done[0], ""
-    if last["conclusion"] != "success":  # 说清是哪几项：macOS 常常只是没排到机器（cancelled）
-        code, out = run(["gh", "run", "view", last["databaseId"], "--json", "jobs"])
-        if not code:
-            bad = [f"{j['name']} {j['conclusion']}" for j in json.loads(out)["jobs"]
-                   if j["conclusion"] not in ("success", "skipped")]
-            which = f" ({', '.join(bad)})"
+    # 每次都看各项：macOS、交叉的几个标着 continue-on-error，它们红了整个流程照样是 success
+    # （macOS 上发送堵死事件循环，红了一整天没人看见，2026-12-29）；cancelled 常常只是没排到机器
+    code, out = run(["gh", "run", "view", last["databaseId"], "--json", "jobs"])
+    if not code:
+        bad = [f"{j['name']} {j['conclusion']}" for j in json.loads(out)["jobs"]
+               if j["conclusion"] not in ("success", "skipped")]
+        which = f" ({', '.join(bad)})" if bad else ""
     say(f"CI on master, the last finished one: {last['conclusion']}{which} {last['headSha'][:8]} {last['url']}")
 
 

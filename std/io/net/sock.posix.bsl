@@ -61,6 +61,11 @@ pub fn sock_would_block() bool {
     return posix.errno() in .{ posix.eagain, posix.einprogress, 4 };
 }
 
+// 收发没成是因为套接字设成了不等的（在等着的套接字上设了 SO_RCVTIMEO 的到时间也是 EAGAIN，那是真的到时间了）
+pub fn sock_not_ready(s: Socket) bool {
+    return posix.errno() == posix.eagain and posix.is_nonblock(s.handle as i32);
+}
+
 // 攒着的错（connect 有了结果时：0 是连上了）
 pub fn sock_held_error(s: Socket) i32 {
     return posix.socket_error(s.handle as i32);

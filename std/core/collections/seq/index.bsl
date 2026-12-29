@@ -107,24 +107,28 @@ pub const Seq(I: type) = struct {
 
     // 只留 f 说是的
     @releases
+    @also_called("where", "filtered", "keep", "retain", "select_if", "grep")
     pub fn filter(self: Self, f: Fn(T) bool) Seq(Filter(I)) {
         return .{ .inner = .{ .src = self.inner, .f = f } };
     }
 
     // 每个换成 f(x)；R 从 lambda 推出来
     @releases
+    @also_called("select", "mapped", "transform", "project", "convert_all")
     pub fn map(self: Self, f: Fn(T) $R) Seq(Map(I, R)) {
         return .{ .inner = .{ .src = self.inner, .f = f } };
     }
 
     // 最多前 n 个（拿够了就不再往前要）
     @releases
+    @also_called("limit", "first_n", "take_n")
     pub fn take(self: Self, n: usize) Seq(Take(I)) {
         return .{ .inner = .{ .src = self.inner, .left = n } };
     }
 
     // 跳过前 n 个
     @releases
+    @also_called("drop", "offset", "skip_n", "advance")
     pub fn skip(self: Self, n: usize) Seq(Skip(I)) {
         return .{ .inner = .{ .src = self.inner, .left = n } };
     }
@@ -137,12 +141,14 @@ pub const Seq(I: type) = struct {
 
     // 开头 f 说是的都跳过，之后的全给
     @releases
+    @also_called("drop_while")
     pub fn skip_while(self: Self, f: Fn(T) bool) Seq(SkipWhile(I)) {
         return .{ .inner = .{ .src = self.inner, .f = f } };
     }
 
     // 带上序号：.{ .index, .value }
     @releases
+    @also_called("with_index", "indexed", "zip_with_index", "each_with_index")
     pub fn enumerate(self: Self) Seq(Enumerate(I)) {
         return .{ .inner = .{ .src = self.inner } };
     }
@@ -155,42 +161,49 @@ pub const Seq(I: type) = struct {
 
     // 先给完自己的，再给 other 的（元素类型要一样）
     @releases
+    @also_called("concat", "append", "followed_by", "extend", "plus")
     pub fn chain(self: Self, other: $J) Seq(Chain(I, SameItem(T, J))) {
         return .{ .inner = .{ .a = self.inner, .b = other } };
     }
 
     // 每个换成 f(x)，是 null 的丢掉（Rust 的 filter_map、Kotlin 的 mapNotNull）
     @releases
+    @also_called("map_not_null", "compact_map", "choose", "map_some")
     pub fn filter_map(self: Self, f: Fn(T) ?$R) Seq(FilterMap(I, R)) {
         return .{ .inner = .{ .src = self.inner, .f = f } };
     }
 
     // 每个换成 f(x) 给的一串（切片或者迭代器），接起来（Java 的 flatMap、C# 的 SelectMany）
     @releases
+    @also_called("select_many", "flatten", "flat", "mapcat", "map_many")
     pub fn flat_map(self: Self, f: Fn(T) $J) Seq(FlatMap(I, J)) {
         return .{ .inner = .{ .src = self.inner, .f = f } };
     }
 
     // 每隔 n 个取一个（第一个总取；Rust 的 step_by）
     @releases
+    @also_called("stride", "every_nth", "take_every")
     pub fn step_by(self: Self, n: usize) Seq(StepBy(I)) {
         return .{ .inner = .{ .src = self.inner, .n = if (n == 0) 1 else n } };
     }
 
     // 经过时看一眼（调试、记日志；Java 的 peek、Rust 的 inspect）
     @releases
+    @also_called("tap", "on_each", "peek")
     pub fn inspect(self: Self, f: Fn(T) void) Seq(Inspect(I)) {
         return .{ .inner = .{ .src = self.inner, .f = f } };
     }
 
     // 一路折、每一步的结果都给出来（Rust 的 scan、Kotlin 的 runningFold 不含初值）
     @releases
+    @also_called("running_fold", "running_reduce", "prefix_fold")
     pub fn scan(self: Self, init: $A, f: Fn(A, T) A) Seq(Scan(I, A)) {
         return .{ .inner = .{ .src = self.inner, .acc = init, .f = f } };
     }
 
     // 连着一样的只留第一个（用 ==；Rust 的 dedup）
     @releases
+    @also_called("distinct_until_changed", "unique_adjacent", "dedupe", "remove_repeats")
     pub fn dedup(self: Self) Seq(Dedup(I)) {
         return .{ .inner = .{ .src = self.inner } };
     }
@@ -199,17 +212,25 @@ pub const Seq(I: type) = struct {
 
     // 按 f 的键排（稳定；收进 a 的 List，第一次取的时候排）
     @releases
+    @also_called(
+        "sort", "sorted", "sort_by", "sorted_by", "sort_by_key", "sorted_by_key", "order", "order_by_ascending",
+        "sort_with", "sorted_with"
+    )
     pub fn order_by(self: Self, a: mem.Allocator, f: Fn(T) $K) Seq(Sorted(T, By(T, K, NoKey(T)))) {
         return .{ .inner = .{ .a = a, .items = self.collect(a), .keys = .{ .prev = .{}, .f = f, .desc = false } } };
     }
 
     @releases
+    @also_called(
+        "order_by_descending", "sort_desc", "sorted_desc", "sort_by_desc", "sorted_by_descending", "sort_descending"
+    )
     pub fn order_by_desc(self: Self, a: mem.Allocator, f: Fn(T) $K) Seq(Sorted(T, By(T, K, NoKey(T)))) {
         return .{ .inner = .{ .a = a, .items = self.collect(a), .keys = .{ .prev = .{}, .f = f, .desc = true } } };
     }
 
     // 前面的键一样时再按 f 比（紧跟在 order_by / then_by 后面）
     @releases
+    @also_called("then_sort_by", "then_by_key", "then_order_by")
     pub fn then_by(self: Self, f: Fn(T) $K) Seq(Sorted(T, By(T, K, KeysOf(I)))) {
         return .{ .inner = .{
             .a = self.inner.a,
@@ -219,6 +240,7 @@ pub const Seq(I: type) = struct {
     }
 
     @releases
+    @also_called("then_by_descending", "then_order_by_descending")
     pub fn then_by_desc(self: Self, f: Fn(T) $K) Seq(Sorted(T, By(T, K, KeysOf(I)))) {
         return .{ .inner = .{
             .a = self.inner.a,
@@ -229,6 +251,7 @@ pub const Seq(I: type) = struct {
 
     // 按键分组（键按第一次出现的先后）：给 Group（.key、.items、count / sum(|x| => …) / min / max / avg ……）
     @releases
+    @also_called("grouped", "grouping_by", "to_lookup", "into_groups", "group")
     pub fn group_by(self: Self, a: mem.Allocator, f: Fn(T) $K) Seq(Groups(K, T)) {
         var g = Grouping(K, T){};
         var s = self;
@@ -239,17 +262,20 @@ pub const Seq(I: type) = struct {
 
     // 去重：留第一次出现的（distinct 是关键字：叫 unique，同 Rust 的 itertools）
     @releases
+    @also_called("distinct", "uniq", "deduplicate")
     pub fn unique(self: Self, a: mem.Allocator) Seq(Distinct(I, T)) {
         return .{ .inner = .{ .a = a, .src = self.inner } };
     }
 
     @releases
+    @also_called("distinct_by", "uniq_by")
     pub fn unique_by(self: Self, a: mem.Allocator, f: Fn(T) $K) Seq(Distinct(I, K)) {
         return .{ .inner = .{ .a = a, .src = self.inner, .key = f } };
     }
 
     // 哈希连接：other 按 kr 的键收进表，自己按 kl 的键去配，配上的给 .{ .a = 自己的, .b = 另一边的 }
     @releases
+    @also_called("inner_join", "equi_join")
     pub fn join(
         self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K
     ) Seq(Join(I, Item(J), K, false)) {
@@ -258,6 +284,7 @@ pub const Seq(I: type) = struct {
 
     // 同 join，没配上的也给一次（.b 是 null）
     @releases
+    @also_called("left_outer_join")
     pub fn left_join(
         self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K
     ) Seq(Join(I, Item(J), K, true)) {
@@ -266,6 +293,7 @@ pub const Seq(I: type) = struct {
 
     // 同 left_join，方向反过来：另一边的每个都给，自己没配上的 .a 是 null（先走自己配上的，剩下的照另一边的先后放在最后）
     @releases
+    @also_called("right_outer_join")
     pub fn right_join(
         self: Self, a: mem.Allocator, other: $J, kl: Fn(T) $K, kr: Fn(Item(J)) K
     ) Seq(RightJoin(I, Item(J), K)) {
@@ -282,6 +310,7 @@ pub const Seq(I: type) = struct {
 
     // 每一对（另一边先收进 a）
     @releases
+    @also_called("cartesian_product", "cartesian", "combinations_with")
     pub fn cross_join(self: Self, a: mem.Allocator, other: $J) Seq(CrossJoin(I, Item(J))) {
         var list: RawList(Item(J)) = .{};
         for u in other { list.push(a, u); }
@@ -290,30 +319,35 @@ pub const Seq(I: type) = struct {
 
     // 两边合起来去重（自己的在前）
     @releases
+    @also_called("union")
     pub fn union_distinct(self: Self, a: mem.Allocator, other: $J) Seq(Distinct(Chain(I, IterOf(J)), T)) {
         return .{ .inner = .{ .a = a, .src = .{ .a = self.inner, .b = iter_of(other) } } };
     }
 
     // 两边都有的（去重）
     @releases
+    @also_called("intersection")
     pub fn intersect(self: Self, a: mem.Allocator, other: $J) Seq(Within(I, true)) {
         return .{ .inner = .{ .a = a, .src = self.inner, .other = set_of(a, T, other) } };
     }
 
     // 只有自己有的（去重）
     @releases
+    @also_called("difference", "minus", "subtract")
     pub fn except(self: Self, a: mem.Allocator, other: $J) Seq(Within(I, false)) {
         return .{ .inner = .{ .a = a, .src = self.inner, .other = set_of(a, T, other) } };
     }
 
     // 每 n 个一批（最后一批可能不满）；一批借到取下一批为止
     @releases
+    @also_called("chunk", "chunked", "chunks", "batch", "batched", "in_groups_of", "each_slice")
     pub fn batches(self: Self, a: mem.Allocator, n: usize) Seq(Batches(I)) {
         return .{ .inner = .{ .a = a, .src = self.inner, .n = #max(n, 1) } };
     }
 
     // 倒过来（收进 a；切片上不分配的是 rev）
     @releases
+    @also_called("reverse", "rev")
     pub fn reversed(self: Self, a: mem.Allocator) Seq(Reversed(T)) {
         const list = self.collect(a);
         return .{ .inner = .{ .a = a, .i = list.items.len, .list = list } };
@@ -329,6 +363,7 @@ pub const Seq(I: type) = struct {
 
     // 收进集合（重复的留一个）
     @releases
+    @also_called("to_hash_set", "into_set")
     pub fn to_set(self: Self, a: mem.Allocator) Set(T) {
         var s = self;
         defer s.deinit();
@@ -339,6 +374,7 @@ pub const Seq(I: type) = struct {
 
     // 按 f 的键收成表（同一个键后来的盖掉先来的；Kotlin 的 associateBy、C# 的 ToDictionary）
     @releases
+    @also_called("to_dictionary", "to_dict", "to_hash_map", "associate_by", "key_by", "index_by", "to_map_by")
     pub fn to_map(self: Self, a: mem.Allocator, f: Fn(T) $K) HashMap(K, T) {
         var s = self;
         defer s.deinit();
@@ -349,6 +385,7 @@ pub const Seq(I: type) = struct {
 
     // 键、值各由一个函数给（同一个键后来的盖掉先来的；Kotlin 的 associate、C# 的 ToDictionary(键, 值)）
     @releases
+    @also_called("associate_with", "to_map_with")
     pub fn associate(self: Self, a: mem.Allocator, key: Fn(T) $K, value: Fn(T) $V) HashMap(K, V) {
         var s = self;
         defer s.deinit();
@@ -359,6 +396,7 @@ pub const Seq(I: type) = struct {
 
     // 按键各折各的，不留成员：组多、只要汇总时比 group_by 省内存（C# 的 AggregateBy、Java 的 groupingBy(键, reducing)）
     @releases
+    @also_called("aggregate_by", "group_fold")
     pub fn fold_by(self: Self, a: mem.Allocator, key: Fn(T) $K, init: $A, f: Fn(A, T) A) HashMap(K, A) {
         var s = self;
         defer s.deinit();
@@ -372,6 +410,7 @@ pub const Seq(I: type) = struct {
 
     // 每个键出现几次（C# 的 CountBy、Kotlin 的 eachCount）
     @releases
+    @also_called("frequencies", "tally", "counts", "value_counts", "histogram")
     pub fn count_by(self: Self, a: mem.Allocator, key: Fn(T) $K) HashMap(K, usize) {
         return self.fold_by(a, key, 0 as usize, |n, _| => n + 1);
     }
@@ -384,6 +423,7 @@ pub const Seq(I: type) = struct {
 
     // 和另一边一样长、逐个相等（C# 的 SequenceEqual、Rust 的 eq）
     @releases
+    @also_called("sequence_equal")
     pub fn equals(self: Self, other: $J) bool {
         var s = self;
         defer s.deinit();
@@ -412,6 +452,7 @@ pub const Seq(I: type) = struct {
 
     // 按 f 分成两堆：是的、不是的（Kotlin 的 partition）
     @releases
+    @also_called("partition_by", "span_by")
     pub fn partition(self: Self, a: mem.Allocator, f: Fn(T) bool) Partition(T) {
         var s = self;
         defer s.deinit();
@@ -424,6 +465,7 @@ pub const Seq(I: type) = struct {
 
     // 文本接起来，中间夹 sep（元素是 []const u8；Java 的 joining、Kotlin 的 joinToString）
     @releases
+    @also_called("join_to_string", "concat_text", "joined", "string_join")
     pub fn join_text(self: Self, a: mem.Allocator, sep: []const u8) []u8 {
         var s = self;
         defer s.deinit();
@@ -439,6 +481,7 @@ pub const Seq(I: type) = struct {
 
     // 平均数（空的是 null；元素是数）
     @releases
+    @also_called("average", "mean")
     pub fn avg(self: Self) ?f64 {
         var s = self;
         defer s.deinit();
@@ -454,6 +497,7 @@ pub const Seq(I: type) = struct {
 
     // 拿第一个当初值一路折（空的是 null；Rust 的 reduce）
     @releases
+    @also_called("reduce_left", "fold_first")
     pub fn reduce(self: Self, f: Fn(T, T) T) ?T {
         var s = self;
         defer s.deinit();
@@ -508,12 +552,14 @@ pub const Seq(I: type) = struct {
 
     // 有没有等于 x 的（用 ==）
     @releases
+    @also_called("includes", "has")
     pub fn contains(self: Self, x: T) bool {
         return self.any(|y| => y == x);
     }
 
     // 第一个 f 说是的在第几个（从 0 数）
     @releases
+    @also_called("index_of", "find_index", "index_where")
     pub fn position(self: Self, f: Fn(T) bool) ?usize {
         var s = self;
         defer s.deinit();
@@ -532,6 +578,7 @@ pub const Seq(I: type) = struct {
 
     // 第 n 个（从 0 数）
     @releases
+    @also_called("element_at", "at", "get")
     pub fn nth(self: Self, n: usize) ?T {
         var s = self;
         defer s.deinit();
@@ -545,6 +592,7 @@ pub const Seq(I: type) = struct {
 
     // 正好一个：没有报 no_items，多于一个报 many_items（C# 的 Single）
     @releases
+    @also_called("sole", "only", "exactly_one")
     pub fn single(self: Self) !T {
         var s = self;
         defer s.deinit();
@@ -555,6 +603,7 @@ pub const Seq(I: type) = struct {
 
     // 每个交给 f（Java 的 forEach）
     @releases
+    @also_called("for_each_item", "do_each")
     pub fn for_each(self: Self, f: Fn(T) void) void {
         var s = self;
         defer s.deinit();
@@ -568,6 +617,7 @@ pub const Seq(I: type) = struct {
 
     // 收进新的 List（调用方 deinit 它）
     @releases
+    @also_called("to_vec", "to_array", "to_slice", "collect_vec", "to_owned", "into_list")
     pub fn collect(self: Self, a: mem.Allocator) RawList(T) {
         var s = self;
         var out: RawList(T) = .{};
@@ -578,6 +628,7 @@ pub const Seq(I: type) = struct {
 
     // 有几个
     @releases
+    @also_called("length", "size")
     pub fn count(self: Self) usize {
         var s = self;
         defer s.deinit();
@@ -591,6 +642,7 @@ pub const Seq(I: type) = struct {
 
     // 从 init 开始，acc = f(acc, x) 一路折下来
     @releases
+    @also_called("aggregate", "fold_left", "accumulate", "inject")
     pub fn fold(self: Self, init: $A, f: Fn(A, T) A) A {
         var s = self;
         defer s.deinit();
@@ -602,8 +654,16 @@ pub const Seq(I: type) = struct {
         return acc;
     }
 
+    // 乘起来（T 要能 *；空的是 1）
+    @releases
+    @also_called("multiply", "prod")
+    pub fn product(self: Self) T {
+        return self.fold(1 as T, |acc, x| => acc * x);
+    }
+
     // 加起来（T 要能 +；空的是 0）
     @releases
+    @also_called("total", "sum_of", "sum_by")
     pub fn sum(self: Self) T {
         var s = self;
         defer s.deinit();
@@ -617,6 +677,7 @@ pub const Seq(I: type) = struct {
 
     // 有一个 f 说是就是 true（找到就停）
     @releases
+    @also_called("some", "exists", "any_match")
     pub fn any(self: Self, f: Fn(T) bool) bool {
         var s = self;
         defer s.deinit();
@@ -625,6 +686,7 @@ pub const Seq(I: type) = struct {
 
     // 全都 f 说是才是 true（空的是 true；碰到不是的就停）
     @releases
+    @also_called("every", "all_match")
     pub fn all(self: Self, f: Fn(T) bool) bool {
         var s = self;
         defer s.deinit();
@@ -633,6 +695,7 @@ pub const Seq(I: type) = struct {
 
     // 第一个 f 说是的
     @releases
+    @also_called("find_first", "first_where", "detect", "first_match")
     pub fn find(self: Self, f: Fn(T) bool) ?T {
         var s = self;
         defer s.deinit();
@@ -647,6 +710,7 @@ pub const Seq(I: type) = struct {
 
     // 第一个
     @releases
+    @also_called("first_or_default", "first_or_null", "head", "front")
     pub fn first(self: Self) ?T {
         var s = self;
         defer s.deinit();
@@ -655,6 +719,7 @@ pub const Seq(I: type) = struct {
 
     // 最后一个
     @releases
+    @also_called("last_or_default", "last_or_null", "back")
     pub fn last(self: Self) ?T {
         var s = self;
         defer s.deinit();
@@ -668,6 +733,7 @@ pub const Seq(I: type) = struct {
 
     // 最小的（用 <；一样小的给第一个）
     @releases
+    @also_called("minimum", "smallest")
     pub fn min(self: Self) ?T {
         var s = self;
         defer s.deinit();
@@ -681,6 +747,7 @@ pub const Seq(I: type) = struct {
 
     // 最大的（用 <；一样大的给第一个）
     @releases
+    @also_called("maximum", "largest")
     pub fn max(self: Self) ?T {
         var s = self;
         defer s.deinit();
@@ -1211,6 +1278,7 @@ test "不分配的一节：filter_map / flat_map / step_by / scan / dedup / insp
     const nested = [_][]const i32{ xs[0..2], xs[5..7] };
     try #expect(items(nested[0..]).flat_map(|s| => s).sum() == 10);
     try #expect(range(0, 10).step_by(3).sum() == 18); // 0 3 6 9
+    try #expect(range(1, 6).product() == 120 and range(0, 0).product() == 1);
     try #expect(items(xs[0..3]).scan(0 as i32, |acc, x| => acc + x).last().! == 5);
     var seen: i32 = 0;
     _ = items(xs[0..3]).inspect(|x| => {

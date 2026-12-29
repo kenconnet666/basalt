@@ -203,6 +203,22 @@ pub const HashMap(K: type, V: type) = struct {
         return out;
     }
 
+    /// 拷一份，从 a 分配。键、值按值拷：键是字符串时两份指着同样的字
+    @also_called("copy", "duplicate", "dupe")
+    pub fn clone(self: *const Self, a: mem.Allocator) Self {
+        return .{
+            .ctrl = mem.dupe(a, u64, self.ctrl), .slots = mem.dupe(a, Entry(K, V), self.slots), .count = self.count,
+            .growth_left = self.growth_left
+        };
+    }
+
+    /// other 里的都放进来；键一样的换成 other 的值
+    @also_called("merge", "update", "extend", "add_all", "insert_all")
+    pub fn put_all(self: *Self, a: mem.Allocator, other: *const Self) void {
+        var it = other.iter();
+        while (it.next()) |e| self.put(a, e.key, e.value);
+    }
+
     // 遍历（顺序不定）：while (it.next()) |e| …；遍历时增删会 panic
     pub fn iter(self: *const Self) MapIter(K, V) {
         return .{ .map = self, .version = self.version };
@@ -369,6 +385,18 @@ pub const Set(K: type) = struct {
         return out;
     }
 
+    /// 拷一份，从 a 分配（按值拷：字符串的两份指着同样的字）
+    @also_called("copy", "duplicate", "dupe")
+    pub fn clone(self: *const Self, a: mem.Allocator) Self {
+        return .{ .map = self.map.clone(a) };
+    }
+
+    /// other 里的都放进来（并集）
+    @also_called("merge", "update", "extend", "add_all", "insert_all", "union", "union_with")
+    pub fn put_all(self: *Self, a: mem.Allocator, other: *const Self) void {
+        self.map.put_all(a, &other.map);
+    }
+
     pub fn iter(self: *const Self) SetIter(K) {
         return .{ .inner = self.map.iter() };
     }
@@ -421,4 +449,29 @@ test "retain：只留说要的，拿掉的再放得回来；集合一样" {
     for i in [0 as u32 .. 40) { s.put(a, i); }
     s.retain(|x| => x >= 30);
     try #expect(s.len() == 10 and s.contains(30) and !s.contains(29));
+}
+
+test "clone、put_all：映射、集合都是；拷出来的各是各的，空的也行" {
+    const a = testing.allocator();
+    var m: HashMap(u32, u32) = .{};
+    defer m.deinit(a);
+    var none = m.clone(a);
+    defer none.deinit(a);
+    for i in [0 as u32 .. 100) { m.put(a, i, i * 2); }
+    _ = m.remove(7);
+    var c = m.clone(a);
+    defer c.deinit(a);
+    c.put(a, 7, 1);
+    c.put(a, 3, 0);
+    try #expect(m.get(7) == null and m.get(3) == 6 and c.len() == 100 and none.is_empty());
+    m.put_all(a, &c);
+    try #expect(m.len() == 100 and m.get(7) == 1 and m.get(3) == 0 and m.get(50) == 100);
+    var s: Set(u32) = .{};
+    defer s.deinit(a);
+    _ = s.put(a, 1);
+    var t = s.clone(a);
+    defer t.deinit(a);
+    _ = t.put(a, 2);
+    s.put_all(a, &t);
+    try #expect(s.len() == 2 and s.contains(2));
 }

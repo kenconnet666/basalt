@@ -219,6 +219,7 @@ pub const List(T: type) = struct {
 
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
     @discardable
+    @also_called("remove_at", "delete_at", "erase_at")
     pub fn remove(self: *Self, i: usize) T {
         return remove_at(T, &self.items, i);
     }
@@ -421,6 +422,7 @@ pub const RawList(T: type) = struct {
 
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
     @discardable
+    @also_called("remove_at", "delete_at", "erase_at")
     pub fn remove(self: *Self, i: usize) T {
         return remove_at(T, &self.items, i);
     }

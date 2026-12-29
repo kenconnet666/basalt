@@ -19,6 +19,18 @@ pub const ArrayHashMap(K: type, V: type) = struct {
         self.index.deinit(a);
     }
 
+    /// 拷一份，从 a 分配（按值拷，次序照旧）
+    @also_called("copy", "duplicate", "dupe")
+    pub fn clone(self: *const Self, a: mem.Allocator) Self {
+        return .{ .entries = self.entries.clone(a), .index = self.index.clone(a) };
+    }
+
+    /// other 里的都放进来：没有的接在最后，键一样的换成 other 的值、位置不动
+    @also_called("merge", "update", "extend", "add_all", "insert_all")
+    pub fn put_all(self: *Self, a: mem.Allocator, other: *const Self) void {
+        for e in other.items() { self.put(a, e.key, e.value); }
+    }
+
     pub fn len(self: *const Self) usize {
         return self.entries.items.len;
     }
@@ -131,4 +143,19 @@ test "直接 for、items()：都按放进去的顺序，值能就地改" {
     for e, i in m, [0..) { names[i] = e.key[0]; }
     for .{ .key, .value } in m.items() { try #expect(m.get(key) == value); }
     try #expect(sum == 12 and names[0..] == "cab");
+}
+
+test "clone、put_all：各是各的一份，次序照旧；键一样的换值不挪位置" {
+    const a = testing.allocator();
+    var m: ArrayHashMap([]const u8, u32) = .{};
+    defer m.deinit(a);
+    m.put(a, "b", 1);
+    m.put(a, "a", 2);
+    var c = m.clone(a);
+    defer c.deinit(a);
+    c.put(a, "b", 9);
+    c.put(a, "c", 3);
+    try #expect(m.len() == 2 and m.get("b") == 1);
+    m.put_all(a, &c);
+    try #expect(m.len() == 3 and m.items()[0].key == "b" and m.items()[0].value == 9 and m.items()[2].key == "c");
 }
