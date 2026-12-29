@@ -10,7 +10,7 @@ import std.core.fmt;
 import std.io;
 import std.io.process;
 import std.thread.sync;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, Set};
 import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
 import basalt.platform.target as platform;
@@ -240,10 +240,12 @@ pub fn c_side(
     }
     if (cxx) link_args.append_slice(al, cxx_link_args(opts.target));
     // C 头文件模块的 static inline / 字段读写的包装：写成 .c 再编
+    var used = used_wrappers(al, w);
+    defer used.deinit(al);
     for wr in p.c_wraps.items {
         io.blocking().make_path(c_dir) catch {};
         const src = fmt.alloc_print(al, $"{c_dir}/cwrap-{wr.name}.c");
-        io.write_file(io.blocking(), src, wr.text) catch {
+        io.write_file(io.blocking(), src, only_used(al, wr.text, &used)) catch {
             io.eprintln($"error: can't write {src}");
             return false;
         };
@@ -257,6 +259,29 @@ pub fn c_side(
         objs.push(al, c_object(al, c_cache, argv.items, src, what) ?? return false);
     }
     return true;
+}
+
+// 程序用到的 C 包装：static inline 函数、函数式的宏（__bs_w_…），按值传的结构体（__bs_v_…），字段的读写（__bs_get_…、__bs_set_…）
+fn used_wrappers(al: mem.Allocator, w: *const World) Set([]const u8) {
+    var used: Set([]const u8) = .{};
+    for f in w.functions.items { if (f.is_extern and f.used and f.symbol.starts_with("__bs_")) used.put(al, f.symbol); }
+    return used;
+}
+
+// 包装的 C 源码里只留用到的：没用到的也编的话，只拿头文件里几个常量、不链那个库的程序会因为它们链不上
+fn only_used(al: mem.Allocator, text: []const u8, used: *const Set([]const u8)) []const u8 {
+    var out = List(u8).init(al);
+    defer out.deinit();
+    for line in text.lines() {
+        // __attribute__((weak)) 类型 __bs_…(参数) { … }：头一个就是它自己的名字
+        if (line.starts_with("__attribute__((weak))")) if (line.index_of("__bs_")) |at| {
+            const name = line[at..];
+            if (!used.contains(name[0 .. name.index_of("(") ?? name.len])) continue;
+        };
+        out.append_slice(line);
+        out.push('\n');
+    }
+    return out.to_owned_slice();
 }
 
 pub fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool {

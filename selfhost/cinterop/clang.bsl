@@ -11,6 +11,7 @@ import std.core.c;
 import std.sys;
 import std.core.mem;
 import std.core.fmt;
+import std.core.collections.{RawList};
 
 pub const version = "23.1.7"; // 和工具链里的 LLVM 一样（tools/toolchain/toolchain.ps1）
 
@@ -56,6 +57,8 @@ pub const CursorKind = struct {
     pub const parm_decl: i32 = 10;
     pub const typedef_decl: i32 = 20;
     pub const linkage_spec: i32 = 23;
+    pub const member_ref_expr: i32 = 102;
+    pub const call_expr: i32 = 103;
     pub const string_literal: i32 = 109;
     pub const macro_definition: i32 = 501;
 };
@@ -130,6 +133,7 @@ pub const Api = struct {
     get_diagnostic_severity: *fn (?*anyopaque) i32,
     format_diagnostic: *fn (?*anyopaque, u32) String,
     dispose_diagnostic: *fn (?*anyopaque) void,
+    get_diagnostic_location: *fn (?*anyopaque) SourceLocation,
     get_translation_unit_cursor: *fn (?*TranslationUnit) Cursor,
     visit_children: *fn (Cursor, CursorVisitor, ?*anyopaque) u32,
     get_cursor_spelling: *fn (Cursor) String,
@@ -206,6 +210,9 @@ pub const Api = struct {
             .get_diagnostic_severity = try lib.require(*fn (?*anyopaque) i32, "clang_getDiagnosticSeverity"),
             .format_diagnostic = try lib.require(*fn (?*anyopaque, u32) String, "clang_formatDiagnostic"),
             .dispose_diagnostic = try lib.require(*fn (?*anyopaque) void, "clang_disposeDiagnostic"),
+            .get_diagnostic_location = try lib.require(
+                *fn (?*anyopaque) SourceLocation, "clang_getDiagnosticLocation"
+            ),
             .get_translation_unit_cursor = try lib.require(
                 *fn (?*TranslationUnit) Cursor, "clang_getTranslationUnitCursor"
             ),
@@ -284,6 +291,24 @@ pub const Api = struct {
         return outcome;
     }
 };
+
+pub const Kids = struct {
+    a: mem.Allocator,
+    list: RawList(Cursor) = .{},
+};
+
+fn on_child(cur: Cursor, _: Cursor, data: ?*anyopaque) i32 {
+    const k = data.! as *Kids;
+    k.list.push(k.a, cur);
+    return child_continue;
+}
+
+/// 直接的孩子
+pub fn children(a: mem.Allocator, api: *const Api, parent: Cursor) []Cursor {
+    var k = Kids{ .a };
+    _ = api.visit_children(parent, on_child, &k as ?*anyopaque);
+    return k.list.items;
+}
 
 // 载进来的 libclang
 pub const Clang = struct {

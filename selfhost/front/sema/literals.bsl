@@ -380,6 +380,10 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             out.push(error_expr(b, n.span));
             continue;
         }
+        if (b.x.c.w.prog.units.items[nd.unit].is_c) { // C 的结构体：没写的是 0，同 C 的 { .x = 1 }（2026-12-29 自己定的）
+            out.push(zero_value(b, si.fields.items[i].ty, n.span));
+            continue;
+        }
         if (!had_spread and !unknown) missing.push(i as u32);
         out.push(error_expr(b, n.span));
     }

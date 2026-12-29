@@ -30,6 +30,7 @@ fn note_foreign(k: *const Walk, s: Span) void {
 }
 
 fn use_fn(k: *const Walk, f: *hir.Function) void {
+    f.used = true;
     if (k.from) |u| {
         if (hir.emit_unit(f) != u) f.used_outside = true;
     }
@@ -88,6 +89,34 @@ pub fn reach_globals(w: *World) void {
             walk_expr(&walk, e);
         }
     }
+}
+
+// 要重查的那些函数里的 lambda：重查时各造新的，这一版的从要生成的函数里拿掉（不然每改一次多出一套，上一版有错的那套
+// 生成出来是坏的），给出拿掉了哪些。别的函数还指着的留着：编译期拿它当参数造出来的实例（全局变量的初值指不到它：
+// 编译期跑过的函数变了是整个重查，touched）
+pub fn old_lambdas(w: *World, funcs: []const *hir.Function) Set(*hir.Function) {
+    var gone: Set(*hir.Function) = .{};
+    for f in w.functions.items {
+        var up = f.lambda_of;
+        while (up) |x| : (up = x.lambda_of) { if (funcs.contains(x)) { gone.put(w.a, f); break; } }
+    }
+    if (gone.len() == 0) return gone;
+    var more = true;
+    while (more) { // 留下来的又用着别的
+        more = false;
+        for f in w.functions.items {
+            if (gone.contains(f) or funcs.contains(f)) continue;
+            for u in f.uses.items { more = gone.remove(u) or more; }
+        }
+    }
+    var kept: usize = 0;
+    for f in w.functions.items {
+        if (gone.contains(f)) { _ = w.reached.remove(f); continue; }
+        w.functions.items[kept] = f;
+        kept += 1;
+    }
+    w.functions.items = w.functions.items[0..kept];
+    return gone;
 }
 
 fn walk_block(k: *const Walk, b: *hir.Block) void {

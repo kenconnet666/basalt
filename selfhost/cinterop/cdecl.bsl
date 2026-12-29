@@ -848,6 +848,7 @@ const Tr = struct {
     own: cpp.ModuleFiles,
     outside: ArenaList(cimport.Outside), // 在模块没写的头文件里的名字
     anon: u32 = 0,
+    macros: bool = false, // 跳过了函数式的宏
 
     fn emit(self: *Tr, text: []const u8) void {
         self.out.append_slice(text);
@@ -1246,7 +1247,7 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
     for f, i in pre.files.items(), [0..) {
         if (i != 0) read.push(f);
     }
-    return .{ .source = tr.out.items(), .wrappers = "", .headers_read = read.items() };
+    return .{ .source = tr.out.items(), .wrappers = "", .headers_read = read.items(), .macros = tr.macros };
 }
 
 fn item_file(p: *Parser, pos: usize) u32 {
@@ -1258,6 +1259,7 @@ fn first_pass_macro(tr: *Tr, m: cpp.Macro, consts: *ArenaList([]const u8)) void 
     if (!tr.in_module(m.file)) return tr.note_outside(m.file, name);
     if (name.starts_with("__")) return;
     if (m.params != null) {
+        tr.macros = true;
         tr.skip(name, "a function-like macro");
         return;
     }
@@ -1292,7 +1294,8 @@ test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字�
             .triple,
             .headers = &headers,
             .flags = &flags,
-            .strip_prefix = k.strip
+            .strip_prefix = k.strip,
+            .macros = false
         });
         try #expect(want.failure == null);
         if (k.header == "decls.h") // 同一个文件夹里带进来的算这个模块的，别的文件夹里的不算

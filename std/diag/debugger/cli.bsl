@@ -25,16 +25,90 @@
   input TEXT                   往程序的标准输入写一行（TEXT 加换行；它停着也行，接着跑时读到）      eof   关掉它的标准输入
                                （launch_captured 起的才接着：编辑器、MCP 里；终端里直接调试时程序自己读终端）
   quit（q）
+gdb、lldb、WinDbg 的习惯叫法也认（familiar）：run、backtrace、info locals、info breakpoints、tbreak、x/16 p、thread backtrace……
 *//
 
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
+import std.core.text.{Nearest};
 import ..debugger.{
     Debugger, Event, LocalValue, SourceFrame, StackFrame, assign_problem, fiber_stacks, is_call
 };
 import ..debugger.machine;
 import ..debugger.machine.{Disassembler, Instruction};
+
+const commands = [_][]const u8{
+    "break", "cond", "ignore", "log", "delete", "breaks", "continue", "until", "jump", "step", "into", "next", "finish",
+    "quit", "bt", "frame", "up", "down", "list", "locals", "print", "set", "watch", "threads", "thread", "coroutines",
+    "coroutine", "reg", "x", "disas", "input", "eof", "help"
+};
+
+// 别的调试器里的叫法 → 这里的；前面几个字对上的换掉，后面的照抄。长的在前
+const others = [_][2][]const u8{
+    .{ "thread backtrace all", "bt" }, .{ "thread backtrace", "bt" }, .{ "backtrace", "bt" },
+    .{ "thread list", "threads" }, .{ "thread select", "thread" }, .{ "thread step-in", "into" },
+    .{ "thread step-over", "next" }, .{ "thread step-out", "finish" }, .{ "thread step-inst", "step" },
+    .{ "process launch", "continue" }, .{ "process continue", "continue" }, .{ "process kill", "quit" },
+    .{ "info locals", "locals" }, .{ "info args", "locals" }, .{ "info breakpoints", "breaks" },
+    .{ "info break", "breaks" }, .{ "info b", "breaks" }, .{ "info watchpoints", "breaks" },
+    .{ "info threads", "threads" }, .{ "info registers", "reg" }, .{ "info frame", "bt" }, .{ "info line", "list" },
+    .{ "frame variable", "locals" }, .{ "frame select", "frame" }, .{ "breakpoint list", "breaks" },
+    .{ "breakpoint delete", "delete" }, .{ "breakpoint set", "break" }, .{ "watchpoint set variable", "watch" },
+    .{ "register read", "reg" }, .{ "memory read", "x" }, .{ "run", "continue" }, .{ "r", "continue" },
+    .{ "start", "continue" }, .{ "cont", "continue" }, .{ "g", "continue" }, .{ "tbreak", "until" },
+    .{ "advance", "until" }, .{ "stepi", "step" }, .{ "si", "step" }, .{ "nexti", "step" }, .{ "ni", "step" },
+    .{ "step-in", "into" }, .{ "step-over", "next" }, .{ "step-out", "finish" }, .{ "fin", "finish" },
+    .{ "disassemble", "disas" }, .{ "args", "locals" }, .{ "vars", "locals" }, .{ "dv", "locals" }, .{ "k", "bt" },
+    .{ "call", "print" }, .{ "expression", "print" }, .{ "expr", "print" }, .{ "po", "print" }, .{ "inspect", "print" },
+    .{ "ptype", "print" }, .{ "whatis", "print" }, .{ "display", "print" }, .{ "kill", "quit" }, .{ "exit", "quit" },
+    .{ "bl", "breaks" }, .{ "bp", "break" }, .{ "bc", "delete" }, .{ "assign", "set" }
+};
+
+// gdb、lldb、WinDbg 手熟的写法换成这里的
+fn familiar(t: mem.Allocator, line: []const u8) []const u8 {
+    const said = line.trim();
+    for x in others {
+        const after = said.strip_prefix(x[0]) ?? continue;
+        if (after.len != 0 and after[0] != ' ') continue;
+        var args = after.trim();
+        if (x[0] == "breakpoint set") { // -n main、-f a.bsl -l 12
+            if (args.strip_prefix("-n ")) |name| args = name.trim();
+            if (args.split_once(" -l ")) |two|
+                args = fmt.alloc_print(t, $"{(two.head.strip_prefix("-f ") ?? two.head).trim()}:{two.tail.trim()}");
+        }
+        return fmt.alloc_print(t, $"{x[1]} {args}").trim();
+    }
+    // p/x n：格式不分，照常打；x/16xb p：看 16 个字节，w 是 4 个一份、g 是 8 个
+    if (said.starts_with("p/") or said.starts_with("print/")) {
+        const args = if (said.index_of(" ")) |i| said[i + 1 ..] else "";
+        return fmt.alloc_print(t, $"print {args}");
+    }
+    if (said.strip_prefix("x/")) |how| {
+        const two = how.split_once(" ") ?? return line;
+        var n: usize = 0;
+        var unit: usize = 1;
+        for c in two.head {
+            if (c >= '0' and c <= '9') n = n * 10 + (c - '0');
+            if (c == 'h') unit = 2 else if (c == 'w') unit = 4 else if (c == 'g') unit = 8;
+        }
+        return fmt.alloc_print(t, $"x {two.tail.trim()} {#max(n, 1) * unit}");
+    }
+    return line;
+}
+
+test "别的调试器的写法换成这里的；本来就是这里的不动" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const t = arena.allocator();
+    const pairs = [_][2][]const u8{
+        .{ "run", "continue" }, .{ "info locals", "locals" }, .{ "backtrace", "bt" }, .{ "tbreak main", "until main" },
+        .{ "breakpoint set -f a.bsl -l 12", "break a.bsl:12" }, .{ "breakpoint set -n main", "break main" },
+        .{ "p/x n + 1", "print n + 1" }, .{ "x/4w p", "x p 16" }, .{ "call add(1, 2)", "print add(1, 2)" },
+        .{ "print running", "print running" }, .{ "break run", "break run" }, .{ "reg rax", "reg rax" }, .{ "s", "s" }
+    };
+    for x in pairs { try #expect(familiar(t, x[0]) == x[1]); }
+}
 
 pub const Result = struct { text: []const u8, quit: bool = false };
 
@@ -115,14 +189,15 @@ pub const Cli = struct {
     }
 
     // 执行一条命令；出错的命令把原因写进文本、不返回错误（命令行里敲错一条不该结束会话）
-    pub fn execute(self: *Cli, line: []const u8) Result {
+    pub fn execute(self: *Cli, written: []const u8) Result {
         self.out.clear();
-        var pos: usize = 0;
-        const cmd = next_word(line, &pos);
-        const arg = rest(line, pos);
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const t = arena.allocator();
+        const line = familiar(t, written);
+        var pos: usize = 0;
+        const cmd = next_word(line, &pos);
+        const arg = rest(line, pos);
         if (cmd.len == 0) return .{ .text = "" };
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
@@ -130,6 +205,7 @@ pub const Cli = struct {
             self.putf("continue (c)   until FUNC|FILE:LINE (u)   jump [FILE:]LINE (run from there next)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   coroutines   coroutine N   reg NAME   complete EXPR");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
+            self.putf("x WHERE [N] (memory)   disas [FUNC] [N]   gdb and lldb names work too: run, backtrace, info locals, info breakpoints, tbreak, x/16 p, …");
         } else if (cmd == "breaks") {
             for b in self.d.points.items {
                 const addr = self.d.break_addr(b.id) ?? continue;
@@ -258,9 +334,10 @@ pub const Cli = struct {
                 self.putf("closed the program's standard input");
             }
         } else {
-            self.put("error: unknown command '");
-            self.put(cmd);
-            self.putf("' (try help)");
+            var near = Nearest.to(cmd);
+            for c in commands { near.offer(c); }
+            const like = if (near.found()) |x| fmt.alloc_print(t, $"; did you mean '{x}'?") else " (try help)";
+            self.putf(fmt.alloc_print(t, $"error: unknown command '{cmd}'{like}"));
         }
         return .{ .text = self.out.items };
     }
@@ -369,7 +446,17 @@ pub const Cli = struct {
                 return null;
             };
             id = self.d.break_line(arg[0..ci], line);
-        } else id = self.d.break_function_body(arg);
+        } else if (fmt.parse_int(u32, arg, 10)) |line| { // b 10：停着的这个文件的第 10 行
+            const now = self.d.location(t);
+            if (now == null or now.file.len == 0) {
+                self.putf(fmt.alloc_print(
+                    t,
+                    $"error: line {line} of which file? The program isn't stopped in one yet: write {word} FILE:{line}"
+                ));
+                return null;
+            }
+            id = self.d.break_line(now.file, line);
+        } else |_| id = self.d.break_function_body(arg);
         if (id) |n| {
             return n;
         } else |_| {

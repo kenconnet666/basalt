@@ -50,6 +50,9 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     } else if (on_literal(b, t, &f, c.args)) |own| { // 10.min(x) → #min(10, x)
         rep(b, "S012", f.name_span, $"a literal has no type yet, so no methods either: write '{own}'");
         fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
+    } else if (operator_for(b, t, &f, c.args)) |own| { // t.add(d) → t + d；t.with(.{ .second = 0 }) → DateTime{ ..t, .second = 0 }
+        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}'");
+        fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
     } else if (byte_test(b, t, &f, c.args)) |own| { // ch.is_alphanumeric() → ascii.is_alnum(ch)
         rep(
             b, "S012", f.name_span,
@@ -823,6 +826,32 @@ pub fn visible_allocator(b: *Body, alloc: *Type) ?[]const u8 {
         p = o.parent;
     }
     return null;
+}
+
+// 别的语言里是方法、这里是运算符的（类型自己定了那个运算符）；改几个字段拷一份的
+fn operator_for(b: *Body, t: *Type, f: *const ast.FieldExpr, args: []*ast.Node) ?[]const u8 {
+    if (args.len != 1) return null;
+    const left = n_text(b, f.base.span);
+    const right = n_text(b, args[0].span);
+    if (t.data == .struct_ and args[0].data == .anon_init
+            and f.name in .{ "with", "copy_with", "copyWith", "replace", "update", "copy" }) {
+        const inner = right.strip_prefix(".{") ?? return null;
+        const fields = (inner.strip_suffix("}") ?? return null).trim();
+        return fmt.alloc_print(b.al(), $"{tname(b, t)}{{ ..{left}, {fields} }}");
+    }
+    const op = switch (f.name) {
+        "add", "plus" => "+",
+        "sub", "minus", "subtract" => "-",
+        "mul", "times", "multiply" => "*",
+        "div", "divide" => "/",
+        "equals", "eq", "is_equal", "isEqual", "equal", "isSame" => "==",
+        "before", "is_before", "isBefore", "lt", "less_than", "is_less_than" => "<",
+        "after", "is_after", "isAfter", "gt", "greater_than", "is_greater_than" => ">",
+        else => return null,
+    };
+    const defined = fmt.alloc_print(b.al(), $"operator{if (op == ">") "<" else op}");
+    if (!(t.named() ?? return null).ops.contains(defined)) return null;
+    return fmt.alloc_print(b.al(), $"{left} {op} {right}");
 }
 
 pub fn method_of_any(b: *Body, t: *Type, name: []const u8) bool {

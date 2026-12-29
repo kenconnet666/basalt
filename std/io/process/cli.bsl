@@ -24,10 +24,11 @@
 
     const Args = struct { file: []const u8, command: union(enum) { get: struct { key: []const u8 }, stat } };
 
-值的类型：整数（0x、0b 也行）、浮点、bool、文本、枚举（写成员的名字）、?T、切片；别的类型自己给 pub fn parse(text: []const u8) !Self。
+值的类型：整数（0x、0b 也行）、浮点、bool、文本（要交给 C 的写 [:0]const u8）、枚举（写成员的名字）、?T、切片；别的类型自己给 pub fn parse(text: []const u8) !Self。
 名字里的 _ 在命令行上写 -（两种都认）。单独的 -- 以后都是按位置的；-5、-0.5 这样的数当值，不当选项。
 *//
 
+import std.core.c;
 import std.core.collections.{List};
 import std.core.fmt;
 import std.core.num;
@@ -247,6 +248,7 @@ fn read_option(
 fn value(V: type, a: mem.Allocator, text: []const u8, name: []const u8, trouble: *Trouble) !V {
     if (comptime #type_kind(V) == .optional) return try value(#elem(V), a, text, name, trouble)
     else if (comptime V == []const u8) return text
+    else if (comptime V == [:0]const u8) return c.dupe_z(a, text) // 要交给 C 的
     else if (comptime #has_method(V, "parse")) {
         return V.parse(text) catch |e| {
             trouble.text = fmt.alloc_print(a, $"{shown_name(a, name)}: '{text}' isn't a {kind_of(V, a)} ({e})");
@@ -290,7 +292,7 @@ fn can_miss(T: type, comptime f: #StructField) bool {
 }
 
 fn is_many(F: type) bool {
-    return #type_kind(F) == .slice and F != []const u8;
+    return #type_kind(F) == .slice and F != []const u8 and F != [:0]const u8;
 }
 
 fn is_option(w: []const u8) bool {
@@ -306,7 +308,7 @@ fn same_name(word: []const u8, field: []const u8) bool {
 
 fn dashed(a: mem.Allocator, name: []const u8) []const u8 {
     const out = mem.dupe(a, u8, name);
-    for *c in out { if (c.* == '_') c.* = '-'; }
+    for *ch in out { if (ch.* == '_') ch.* = '-'; }
     return out;
 }
 
@@ -326,7 +328,7 @@ fn names_of(T: type, a: mem.Allocator) []const u8 {
 
 // 用法里占位的字
 fn kind_of(V: type, a: mem.Allocator) []const u8 {
-    if (comptime V == []const u8) return "text"
+    if (comptime V == []const u8 or V == [:0]const u8) return "text"
     else if (comptime #type_kind(V) == .optional or #type_kind(V) == .slice) return kind_of(#elem(V), a)
     else if (comptime #type_kind(V) == .int or #type_kind(V) == .float) return "number"
     else if (comptime #type_kind(V) == .enum_) {
@@ -454,7 +456,7 @@ fn shown_default(F: type, a: mem.Allocator, v: F) []const u8 {
 
 fn one_line(a: mem.Allocator, doc: []const u8) []const u8 {
     const out = mem.dupe(a, u8, doc.trim());
-    for *c in out { if (c.* == '\n') c.* = ' '; }
+    for *ch in out { if (ch.* == '\n') ch.* = ' '; }
     return out;
 }
 

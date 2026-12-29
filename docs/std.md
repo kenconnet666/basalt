@@ -114,7 +114,7 @@
 | `std.core.types` | 从一个类型造另一个：`Partial` / `Required` / `Pick` / `Omit` / `Merge` / `KeyOf` / `FieldType` / `ArgsOf`（syntax.md 第 16.2 节） | 自己写 | — |
 | `std.core.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
 | `std.core.testing` | 测试分配器（查漏、查放两次；`#expect` 的打印、快照在 `std.diag.runner`，给测试用的临时文件夹是 `io.TempDir`：每次一个新的、`deinit` 删掉） | 自己写 | — |
-| `std.core.c` | C 的基本类型（`c_int`……）、C 字符串互转 | — | — |
+| `std.core.c` | C 的基本类型（`c_int`……）、C 字符串互转、`c.slice(指针, 个数)` 当切片、`c.free`（放 C 库用 malloc 要来、归你的内存） | — | — |
 | `std.sys` | POSIX 的绑定（`sys.posix`）、运行时载进来的动态库（`sys.Library`：`open` / `symbol(*fn (…) R, "名字")` / `deinit`，用例 `run/dynlib`）、让出 CPU（`sys.yield_cpu`）、比日志低的包报警告（`sys.warn`） | 系统（`LoadLibraryW` / `dlopen`） | — |
 
 ## 2. 线程、锁、原子

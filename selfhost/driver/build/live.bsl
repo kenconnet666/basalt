@@ -486,6 +486,15 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
             .want = "bag 21 15\n",
             .at_most = 1
         },
+        // lambda 写错了再改对：带错的那一份不能留着生成；改几次也只有一份
+        .{
+            .file = "main.bsl",
+            .old = "    area.say(",
+            .new = "    const seven = 7;\n    const big: Fn(i32) i32 = |x| => if (x > 3 and x.nope > 1) x else seven;\n    if (big(9) != 9) return;\n    area.say(",
+            .want = ""
+        },
+        .{ .file = "main.bsl", .old = "x.nope > 1", .new = "x < 20", .want = "bag 21 15\n", .at_most = 1 },
+        .{ .file = "main.bsl", .old = "x < 20", .new = "x < 30", .want = "bag 21 15\n", .at_most = 1 },
     };
     for s in steps {
         const path = io.path.join(a, dir, s.file);
@@ -504,6 +513,9 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
         try #expect(links_same(a, main_file, .{ .out_dir = io.path.join(a, dir, "out"), .quiet = true }, r.exe));
     }
     try #expect(missed == 0);
+    var lambdas: usize = 0;
+    for f in kept.items[^1].b.w.functions.items { if (f.lambda_of != null and f.unit == 0) lambdas += 1; }
+    try #expect(lambdas == 1);
     while (kept.pop()) |x| x.destroy();
 }
 

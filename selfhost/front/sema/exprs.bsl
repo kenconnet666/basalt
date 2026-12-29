@@ -148,6 +148,17 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                 outer.lhs = inner;
                 return coalesce_expr(b, n, outer);
             };
+            // comptime f(x) catch |e| …：先算出 f(x)，是错误还是值这时就定了，另一边不查（e 是那个错误，能放进 #compile_error 的话里）
+            if (value.data is .catch_expr c) {
+                const inner = mem.create(b.al(), ast.Node);
+                inner.* = .{
+                    .span = .{ .begin = n.span.begin, .end = c.lhs.span.end },
+                    .data = .{ .comptime_expr = c.lhs }
+                };
+                var outer = c;
+                outer.lhs = inner;
+                return catch_expr(b, n, outer, expected);
+            }
             const outer = b.computing;
             b.computing = true;
             const e = check(b, value, expected);
@@ -303,7 +314,9 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .query => |q| return query_value(b, n, q),
         .ptr_type => |pt| {
             // (*p).x、*p = 1（C 的写法）：p 是个变量，这里的 *p 是“指向 p 的指针”这个类型
-            if (pt.elem.data == .ident and !pt.many and b.find_local(pt.elem.data.ident) != null) {
+            //（const T = #elem(P); P == *const T：T 是局部的类型，照类型写）
+            const at = if (pt.elem.data == .ident and !pt.many) b.find_local(pt.elem.data.ident) else null;
+            if (at != null and at.ty.data != .meta) {
                 const name = pt.elem.data.ident;
                 rep(
                     b, "S002", n.span,
@@ -3540,6 +3553,16 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     if (t.data == .pointer or t.data == .gpu_buffer) checked = false; // GPU 上不做运行时检查（syntax.md 第 19.2 节）
     const elem = elem_t;
     if (elem == null) {
+        if (t.data is .pointer one) {
+            const text = n_text(b, ix.base.span);
+            const how = fmt.alloc_print(b.al(), $"({text} as [*]{tname(b, one.elem)})");
+            rep(
+                b, "S002", n.span,
+                $"{tname(b, t)} points at one value; when it's the first of several (a C array), say so: '{how}[i]', or take 'c.slice({text}, count)' (import std.core.c)"
+            );
+            b.x.c.guess("it points at several", b.at(ix.base.span), how);
+            return error_expr(b, n.span);
+        }
         rep(b, "S002", n.span, $"can't index {tname(b, t)} (only arrays, slices and [*]T)");
         return error_expr(b, n.span);
     }
@@ -3613,7 +3636,10 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
         .slice => result = t,
         .pointer => |pt| {
             if (!pt.many) {
-                rep(b, "S002", n.span, $"can't slice {tname(b, t)} (only arrays, slices and [*]T)");
+                rep(
+                    b, "S002", n.span,
+                    $"{tname(b, t)} points at one value; when it's the first of several (a C array), write 'c.slice({n_text(b, se.base.span)}, count)' (import std.core.c)"
+                );
                 return error_expr(b, n.span);
             }
             if (hi == null) {

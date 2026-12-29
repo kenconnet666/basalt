@@ -2292,7 +2292,8 @@ fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
             return if (key or str.len <= 24) fmt.alloc_print(a, $"\"{str}\"")
                 else fmt.alloc_print(a, $"\"{str[0..21]}…\"");
         },
-        .int => |iv| fmt.alloc_print(a, $"{iv.v}"),
+        .int => |iv| if (if (key) null else named_member(iv.ty, iv.v)) |m| fmt.alloc_print(a, $".{m}")
+            else fmt.alloc_print(a, $"{iv.v}"),
         .bool_ => |v| if (v) "true" else "false",
         .expr => if (key) (const_key(a, b.expr) ?? "?") else short_const(a, b.expr),
     };

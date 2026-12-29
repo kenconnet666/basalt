@@ -65,7 +65,10 @@ const no_libclang = "reading C headers needs libclang from the toolchain (tools/
 fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult {
     const r = ctx as *Reader;
     // 常用声明子集自己读（cdecl.bsl：不要工具链、不载 libclang）；认不了的、BASALT_CIMPORT=libclang 时照旧 libclang
-    if (own(a, r, req)) |hit| return hit;
+    // 有函数式的宏的，类型要 clang 才推得出（cmacro.bsl）：有工具链就让给它，没有就先跳过那些宏
+    var macros = false;
+    const plain = own(a, r, req, &macros);
+    if (plain != null and !(macros and r.ready(a))) return plain;
     if (!r.ready(a)) return .{ .unavailable = true, .failure = r.failure ?? no_libclang };
     var flags = List([]const u8).init(a);
     flags.append_slice(r.flags);
@@ -76,7 +79,7 @@ fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult
             r.read.append_slice(a, hit.deps);
             return .{ .source = hit.source, .wrappers = hit.wrappers, .flags = flags.to_owned_slice() };
         };
-    const lib_api = r.api(a) ?? return .{ .unavailable = true, .failure = r.failure ?? no_libclang };
+    const lib_api = r.api(a) ?? return plain ?? .{ .unavailable = true, .failure = r.failure ?? no_libclang };
     const ci = cimport.import_module(a, lib_api, .{
         .clang_exe = r.clang_exe,
         .triple = r.triple,
@@ -89,7 +92,7 @@ fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult
     return .{ .source = ci.source, .wrappers = ci.wrappers, .flags = flags.to_owned_slice(), .failure = ci.failure };
 }
 
-fn own(a: mem.Allocator, r: *Reader, req: load.CRequest) ?load.CResult {
+fn own(a: mem.Allocator, r: *Reader, req: load.CRequest, macros: *bool) ?load.CResult {
     if (process.env_var(a, "BASALT_CIMPORT") catch null) |v| {
         if (v == "libclang") return null;
     }
@@ -107,13 +110,14 @@ fn own(a: mem.Allocator, r: *Reader, req: load.CRequest) ?load.CResult {
         flags.deinit();
         return null;
     };
+    macros.* = ci.macros;
     for h in ci.headers_read { r.read.push(a, mem.dupe(a, u8, h)); }
     return .{ .source = mem.dupe(a, u8, ci.source), .wrappers = "", .flags = flags.to_owned_slice() };
 }
 
 // ------------------------------------------------------------ 缓存
 
-const magic = "basalt cimport 3\n";
+const magic = "basalt cimport 4\n";
 
 // 条目的文件名：请求、目标、工具链、编译器的 Blake3（前 16 字节）
 fn entry_path(a: mem.Allocator, r: *const Reader, req: load.CRequest, flags: []const []const u8) []const u8 {

@@ -1,6 +1,7 @@
 // 2026-12-28 / 29 写书架程序、MCP 服务器时撞到的
 import std.core.collections.{List};
 import std.core.mem;
+import std.core.time.{DateTime, Duration};
 import std.io;
 
 const Room = struct {
@@ -18,4 +19,15 @@ pub fn main() !void {
     var words = List([]const u8).init(mem.c_allocator());
     defer words.deinit();
     io.println(out.items);
+
+    const t = DateTime.now_utc();
+    _ = t.add(Duration.from_ms(5)); // #error(S012): write 't + Duration.from_ms(5)'
+    _ = t.is_before(t); // #error(S012): write 't < t'
+    _ = t.with(.{ .second = 0 }); // #error(S012): write 'DateTime{ ..t, .second = 0 }'
+    show(.loud); // 编译期的枚举实参在报错里写名字
+}
+
+const Tone = enum { quiet, loud };
+fn show(comptime t: Tone) void {
+    if (comptime t == .loud) #compile_error($"no {t}, please"); // #error(S029): no loud, please
 }

@@ -289,14 +289,23 @@ pub const Io = interface {
     // 目录里的条目（不含 . 和 ..）；名字从 a 分配，用完 free_dir
     @also_called("listdir", "list_dir", "scandir", "readdir", "open_dir", "iterate_dir", "entries")
     fn read_dir(self: *Self, a: mem.Allocator, path: []const u8) ![]DirEntry {
-        return run_blocking(self as Io, read_dir_path, .{ a, path });
+        // 交给的那个线程不碰 a：这边等的时候，循环上别的协程也许正从同一个区里要内存（区没有锁）
+        const theirs = mem.c_allocator();
+        const got = try run_blocking(self as Io, read_dir_path, .{ theirs, path });
+        defer free_dir(theirs, got);
+        const mine = mem.alloc(a, DirEntry, got.len);
+        for *x, e in mine, got { x.* = .{ .name = mem.dupe(a, u8, e.name), .is_dir = e.is_dir }; }
+        return mine;
     }
 
     // 路径实际指到哪：符号链接、Windows 的联接走到头，. 和 .. 去掉，分隔符是 /；从 a 分配。路径不在是 error.not_found。
     // 判断两个路径是不是同一个文件、同一个文件夹用（io.path.absolute 只按文字规整）
     @also_called("canonicalize", "resolve")
     fn real_path(self: *Self, a: mem.Allocator, path: []const u8) ![]u8 {
-        return run_blocking(self as Io, real_path_of, .{ a, path });
+        const theirs = mem.c_allocator(); // 同 read_dir
+        const got = try run_blocking(self as Io, real_path_of, .{ theirs, path });
+        defer mem.free(theirs, got);
+        return mem.dupe(a, u8, got);
     }
 
     // 文件的建议锁（File.lock / try_lock 经它）：wait 时等到拿到（经 run_blocking，事件版不占循环），不等时拿不到给 false
@@ -560,7 +569,7 @@ pub fn canceled_res(req: Req) Res {
 // ---------------------------------------------------------------- 在 Io 上的辅助
 
 // 在另一个线程上跑 f(args…) 拿它的返回值：事件版让出协程等它（调 SQLite 这类阻塞的 C 库、DNS 不卡事件循环），阻塞版就地跑。
-// 参数拷进去；等的时候不响应取消（另一个线程上的函数打不断）
+// 参数拷进去；等的时候不响应取消（另一个线程上的函数打不断）。f 在另一个线程上：别把几个协程共用的区（mem.Arena，没有锁）交给它
 pub fn run_blocking(io: Io, f: $F, @like(F) args: $A = .{}) #return_type(F) {
     var job = Blocked(F, A){ .f, .args, .result = undefined };
     io.call_blocking(Blocked(F, A).entry, &job);

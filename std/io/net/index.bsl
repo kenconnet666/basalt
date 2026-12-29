@@ -199,7 +199,10 @@ fn parse_ip6(s: []const u8, out: *[16]u8) bool {
 在另一个线程上查（getaddrinfo 是阻塞的）；查不到是 error.address_not_available
 *//
 pub fn lookup(io: Io, a: mem.Allocator, host: []const u8, port: u16) ![]Address {
-    return run_blocking(io, lookup_sync, .{ a, host, port });
+    const theirs = mem.c_allocator(); // 查的那个线程不碰 a：循环上别的协程也许正用着同一个区
+    const got = try run_blocking(io, lookup_sync, .{ theirs, host, port });
+    defer mem.free(theirs, got);
+    return mem.dupe(a, Address, got);
 }
 
 // 同 lookup，在调用的线程上查
@@ -782,9 +785,18 @@ test fn limited(io: Io) !void {
     conn.deadline = .{ .ns = 1 };
     try #expect_error(error.read_failed, conn.read(&buf));
     try #expect(conn.failure == error.timed_out);
-    // 没人听的：马上说不通，不等到时间
     l.close(io);
-    try #expect_error(error.connection_refused, TcpStream.connect_within(io, to, .from_secs(10)));
+    // 没人听的：马上说不通，不等到时间。刚关掉的端口可能被同时跑着的别的测试拿去，换几个试
+    var refused = false;
+    for _ in [0 as u32 .. 8) {
+        const gone = try TcpListener.listen(io, Address.localhost(0));
+        const nobody = Address.localhost(try gone.port());
+        gone.close(io);
+        if (TcpStream.connect_within(io, nobody, .from_secs(10))) |x| x.close(io)
+        else |e| refused = e == error.connection_refused;
+        if (refused) break;
+    }
+    try #expect(refused);
 }
 
 test "限时的连、发、流：到时间报 timed_out（阻塞版、事件版）" {

@@ -196,11 +196,12 @@ pub const Terminal = struct {
                 if (self.held > 0 and !only_escape and try self.fill(25) == 0) self.drop(1); // 半截的、不认得的
                 continue;
             }
-            var ms: ?u32 = null;
+            // 大小变了的通知到了、系统那边的大小还没换过来时（Windows 的伪终端忙的时候），那一眼看到的还是旧的：等的时候隔一会儿再看
+            var ms: u32 = 200;
             if (wait) |d| {
                 const gone = start.elapsed();
                 if (gone.ns >= d.ns) return null;
-                ms = ((d.ns - gone.ns) / 1_000_000 + 1) as u32;
+                ms = #min(ms, ((d.ns - gone.ns) / 1_000_000 + 1) as u32);
             }
             _ = try self.fill(ms);
         }

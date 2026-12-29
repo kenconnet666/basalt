@@ -923,9 +923,17 @@ pub fn char_in_hole(b: *Body, hole: *ast.Node, spec: []const u8) bool {
 }
 
 /// 编译期就知道的洞照格式写成字，接在 out 后面（同运行时的 std.core.fmt）。不是编译期知道的给 false；格式不合适的报了、也给 true
+/// 枚举 t 里值是 v 的成员叫什么；不是枚举、没有的是 null
+pub fn named_member(t: *const Type, v: i512) ?[]const u8 {
+    if (t.data != .enum_) return null;
+    for m in t.data.enum_.members.items { if (m.value as i512 == v) return m.name; }
+    return null;
+}
+
 pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u8)) bool {
-    if (e.data not in .{ .str, .int, .bool_, .type_value } or ps.wide != null or ps.digits != null) return false;
-    if (e.data != .type_value and !spec_fits(b, e.ty, ps, at)) return true;
+    if (e.data not in .{ .str, .int, .bool_, .type_value, .error_const } or ps.wide != null or ps.digits != null)
+        return false;
+    if (e.data not in .{ .type_value, .error_const } and !spec_fits(b, e.ty, ps, at)) return true;
     const spec = fmt.Spec{
         .width = ps.width, .precision = if (ps.precision < 0) 0 else ps.precision as u32,
         .has_precision = ps.precision >= 0, .fill = ps.fill, .align = ps.align,
@@ -939,9 +947,13 @@ pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u
     defer buf.deinit(b.al());
     var lw = io.ListWriter{ .list = &buf, .a = b.al() };
     const w = lw.writer();
-    switch (e.data) {
+    const member = if (e.data == .int) named_member(e.ty, e.data.int) else null; // 枚举写成员的名字，同运行时
+    if (member != null and ps.radix == 0) {
+        fmt.write_str(w, member, spec) catch {};
+    } else switch (e.data) {
         .str => |x| fmt.write_str(w, x, spec) catch {},
         .bool_ => |x| fmt.write_bool(w, x, spec) catch {},
+        .error_const => |x| fmt.write_str(w, fmt.alloc_print(b.al(), $"error.{x}"), spec) catch {},
         .type_value => |t| fmt.write_str(w, tname(b, t), spec) catch {},
         .int => |x| {
             if (ps.radix != 'c') fmt.write_int_wide(w, x, spec) catch {}

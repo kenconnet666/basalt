@@ -784,7 +784,7 @@ pub const Program = struct {
             .package = pkg,
             .module = parsed,
             .text = ci.source,
-            .lazy = pkg != 0,
+            .lazy = true, // 根包里的也按需：字段的读写、按值转交的包装，用到了才查、才生成（没用到的不能让程序链不上）
             .is_c = true
         });
         self.disk.push(a, "");

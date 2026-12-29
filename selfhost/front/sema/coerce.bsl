@@ -715,7 +715,8 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         },
         .slice => |s| {
             if (to.data == .pointer and to.data.pointer.many and to.data.pointer.elem == s.elem)
-                return " (a slice's pointer is its '.ptr')";
+                return if (to.data.pointer.zero_end) " (C wants a 0 after the text: 'c.dupe_z(a, text)' copies it with one, import std.core.c)"
+                    else " (a slice's pointer is its '.ptr')";
             if (to.data == .slice and to.data.slice.elem == s.elem and s.is_const and !to.data.slice.is_const)
                 return " (it's read-only: a '[]const' slice can't become a writable one)";
         },
@@ -791,6 +792,15 @@ fn wraps(to: *Type, from: *Type) bool {
         };
         if (t == from) return true;
     }
+}
+
+// *T → *anyopaque：不管指着什么（同 C 的 void *），访问的限定照旧
+fn forgets(b: *Body, from: *Type, to: *Type) bool {
+    if (from.data != .pointer or to.data != .pointer) return false;
+    const fp = from.data.pointer;
+    const tp = to.data.pointer;
+    return !tp.many and !fp.many and tp.elem == b.tt().anyopaque() and (tp.is_const or !fp.is_const)
+        and (tp.is_volatile or !fp.is_volatile) and fp.elem.data != .function;
 }
 
 pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
@@ -908,6 +918,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             if (from == elem) return mk_at(b, to, e.span, .{ .opt_wrap = e }); // ?T → ??T（容器里放可选的值：RawList(?T).pop）
             if (from.data == .optional) { // ?*T → ?*const T、?[]u8 → ?[]const u8（表示一样）
                 if (types.can_requalify(from.data.optional, elem)) return cast_to(b, e, to, .slice_to_const);
+                if (forgets(b, from.data.optional, elem)) return cast_to(b, e, to, .ptr_cast); // ?*T → ?*anyopaque：c.free(l.items)
                 return mismatch(b, e, to);
             }
             const inner = coerce(b, e, elem); // T → ?T：先落到 T 上再包
@@ -915,6 +926,18 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             return mk_at(b, to, e.span, .{ .opt_wrap = inner });
         },
         else => {},
+    }
+    // const script = "…"; lua.dostring(l, script)：编译期就知道的文字后面有结尾的 0，同直接写在这里的（2026-12-29 自己定的）
+    const wants_zero = (to.data is .pointer zp and zp.zero_end and zp.elem == b.tt().u8_t() and zp.is_const)
+        or (to.data is .slice zs and zs.zero_end and zs.elem == b.tt().u8_t() and zs.is_const);
+    if (from.data is .slice fs and fs.zero_end and to.data is .pointer zp) // [:0]const u8 当 C 的字符串交：结尾的 0 类型上写着
+        if (zp.many
+            and zp.zero_end
+            and zp.elem == fs.elem
+            and (zp.is_const or !fs.is_const)) return cast_to(b, e, to, .slice_ptr);
+    if (wants_zero and e.data != .str and from.data == .slice and from.data.slice.elem == b.tt().u8_t()) {
+        const k = ct_value(b, e);
+        if (k.data == .str) return coerce(b, k, to);
     }
     if (e.data == .str
             and to.data == .pointer
@@ -971,13 +994,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
                             and (tp.is_volatile or !fp.is_volatile))
                         return cast_to(b, e, to, .ptr_cast);
                     if (types.can_requalify(from, to)) return cast_to(b, e, to, .slice_to_const);
-                    if (!tp.many
-                            and !fp.many
-                            and tp.elem == b.tt().anyopaque()
-                            and (tp.is_const or !fp.is_const)
-                            and (tp.is_volatile or !fp.is_volatile)
-                            and fp.elem.data != .function)
-                        return cast_to(b, e, to, .ptr_cast);
+                    if (forgets(b, from, to)) return cast_to(b, e, to, .ptr_cast);
                 },
                 .slice => |ts| {
                     if (!fp.many

@@ -2158,6 +2158,9 @@ static void geo_print_fields(geo_Point p) {
   （用户 2026-12-14 要的，同 Zig）：`if (#type_kind(T) != .int) return 1;` 后面直接写只对整数成立的代码，和写成 `if` / `else` 链一样；
   别的实例、平台上它们走得到，所以不报走不到（S104），里面用到的参数、import 算用过。只有这种 `if` / `switch` 和 `return` 的标了 `@inline(.always)` 的小函数
   （`if (#type_kind(T) == .int) return true; return false;`）实例是常量时，调用处在检查时就是那个常量（第 6.2 节的 `simd.has` 一样）。
+- `comptime f(x) ?? continue`、`comptime f(x) catch |e| …`（2026-12-29 自己定的）：先在编译期算出 `f(x)`，有没有值、是不是错误这时就定了，只查走得到的那边：有值就是那个常量；
+  没有的话右边离开、后面的语句不再查（同上面的 `if`），`catch` 的 `e` 是哪个错误编译期就知道——`return comptime parse(text) catch |e| #compile_error($"cron: '{text}': {e}");` 写错了编译不过、说得清哪里错。
+  体就是一句 `return comptime …` 的函数，调用处直接是那个常量（同 `@inline(.always)` 的），能写在全局的初值里：`const jobs = [_]Job{ .{ .when = cron.every("30 3 * * *") } };`。用例 `run/comptime_skip`、`run/comptime_catch`。
 - 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`；给函数的类型——泛型里从 `$F` 来的——只有 `.type`，配 `#Struct` 造出参数的元组、再 `#call(f, args)`，2026-12-28）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#parts(s)` / `#hole(s, i)`（插值字符串的段和洞，第 15 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。
   `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
   `#has_decl(T, 名字)`（2026-12-20，ORM 要按实体写没写 `relations` 分开处理）：类型里有没有这个常量 / 类型声明（`pub const 名字 = …`），不是具名类型就是 `false`；写成 `if (!#has_decl(T, "x")) return …;` 的形式时后面的代码按它剪枝（同 `#type_kind`）。
@@ -2384,7 +2387,8 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 | `T[N]` | `[N]T` |
 | `struct` / `union` / `enum` | 同名；自然布局的结构体照字段翻；`_Alignas`、`#pragma pack`、位域、`union` 的字段经 C 包装读写（`x()` / `set_x(v)`，偏移和位布局由 clang 算） |
 | 常量宏 `#define N 4` | 编译期常量 |
-| 函数式宏 | 不翻（见下）；在包里写几行 C 包成函数 |
+| 函数式宏 `#define lua_pop(L, n) …` | 像函数一样调：`lua.pop(l, 1)`，参数的类型由 clang 推（见下） |
+| 匿名成员 `struct { int kind; union { int a; float b; }; }` | 同 C 在外面取：`x.a()`、`x.set_a(3)`；`union { … } data` 叫 `thing_data`，`x.data.a()` |
 | `static inline` 函数、变参函数（`printf`） | 直接调（`static inline` 由 clang 生成定义；变参按 C 的调用约定传，都验证过） |
 
 对不上的（不保证；读头文件时跳过，`basalt dump c-import` 列出跳过了哪些、为什么）：`va_list` 参数、`long double`、`_Complex`、
@@ -2401,15 +2405,20 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 - 结构体的布局和按顺序排的自然布局一样时照字段翻；不一样的（`#pragma pack`、`alignas`、位域）和 C 的 `union` 翻成大小、对齐都对的一块（按值传、当指针用都对），
   字段经 C 包装读写：每个字段一对 `__bs_get_结构体_字段` / `__bs_set_…`（和 `static inline` 的包装一起编），结构体上是 `x()` / `set_x(v)` 方法（第五批做了）。
   自己定的：不给 basalt 加显式偏移的结构体——偏移、位域的布局交给 clang 算最不会错（位域在不同的 ABI 里排法不一样），多一次调用可以接受；
-  数组字段、翻不了类型的字段、匿名的嵌套结构体没有方法（生成的注释里列着）。包装都是 `weak`：两个包读同一个头文件时链接只留一份。
+  数组、结构体字段的方法给指着它的指针（`e.key().code`、`d.i()[1]`，2026-12-29），翻不了类型的没有方法（生成的注释里列着）。包装都是 `weak`：两个包读同一个头文件时链接只留一份。
   这样的结构体（和含着它的）按值进出 C 函数时不直接调：SysV 按字段分类（packed 里没对齐的字段让整个走栈、只有浮点的走 SSE），
   一块字节的分类不一样——生成一个按指针收的 C 包装（`__bs_v_名字`，clang 照真的声明按值转交），basalt 这边的签名照旧是按值的。
 - 枚举类型是整数类型的别名，枚举常量是同名的编译期常量（C 里它们就是整数，常拿来按位或）。
 - 对象式的宏让 clang 求值（另跑一趟，每个宏一个 `static const __auto_type __bs_m_X = (X);`），整数、浮点、字符串的成了常量，类型照 C 的。
-  函数式的宏不翻（自己定的，取代上面表里原来的“只翻简单的”）：宏没有类型、展开是记号序列，翻成 basalt 要自己解析 C 的表达式、猜参数的类型，
-  常猜错（Zig 的 translate-c 也只认一部分）；在包里写几行 C 包成有类型的函数最可靠。它们列在跳过的里。
+- **函数式的宏翻成函数**（2026-12-29 自己定的，取代“不翻、在包里写 C 包一层”：Lua 的 `lua_pop` / `lua_tostring`、zlib 的 `deflateInit`、Vulkan 的 `VK_MAKE_API_VERSION` 都是宏，
+  不翻就等于这些库用不了）。类型不猜，让 clang 说（`selfhost/cinterop/cmacro.bsl`）：当 C++ 再读一遍头文件，每个宏拿“能转成任何类型”的实参调一次，它被转成了什么、那个参数就是什么类型；
+  参加算术、比较的转不了，当 `int`；拿来取字段的（`(B)->n`）看哪个结构体有这些字段，只有一个的就是它。返回类型是 `__typeof__(宏(…))`。之后和 `static inline` 一样走 C 包装，体里就是那个宏；
+  没用到的包装不编进程序。体只是另一个函数的名字的（`#define lua_strlen lua_rawlen`）是它的别名。翻不了的列在跳过的里：参数拿去拼名字、变成字符串（`#`、`##`）、是类型名（`sizeof(t)`）、要求写字面量的，变参的。
+  拿 `int` 当类型的宏（`MAX(a, b)`）只收 `int`。例子和取舍的用例：`run/package_c_macros`。
 - `static const` 的一个数、一段字符串（代替宏的写法：Vulkan 的 64 位标志）值变不了，也成了常量；别的 `static` 变量每个 C 文件各有一份，不翻。
-- 用到没翻过来的名字时报错说为什么、怎么办：函数式的宏叫你包一层 C 函数；声明在模块没写的头文件里（只是被带进来）的，说是哪个头文件、加进 `"headers"`。
+- **手感照 C**（2026-12-29 自己定的，拿 Lua、cgltf 写真程序撞出来的）：C 的结构体字面量里没写的字段是 0（同 C 的 `{ .x = 1 }`，`cgltf.options{}`）；`[:0]const u8` 和编译期就知道的文字直接当 `const char *` 交；
+  `?*T` 能当 `?*anyopaque`（`void *`）；“指针 + 个数”用 `c.slice(d.meshes, d.meshes_count)` 当切片（空指针是空的）；`c.span(p)` 也收 `char *`；C 库用 `malloc` 要来、归你的用 `c.free`。
+- 用到没翻过来的名字时报错说为什么、怎么办：翻不了的宏叫你包一层 C 函数；声明在模块没写的头文件里（只是被带进来）的，说是哪个头文件、加进 `"headers"`。
 - 去掉前缀以后撞名的，先声明的用短的、后来的用全名：Lua 的 `lua_error` 是 `c.error_`，`luaL_error` 照旧叫 `c.luaL_error`（2026-12-28 自己定的，以前后来的那个没了）。
 - C 的标签和普通的名字撞上时（`struct stat` 和 `stat()`）标签叫 `struct_stat`；和 basalt 的关键字、基本类型名撞的后面加 `_`。
 - 翻不了的写在生成的源码末尾（名字 + 原因）；`basalt dump c-import 入口.bsl` 打出程序 import 到的 C 模块翻成的源码和 C 包装。

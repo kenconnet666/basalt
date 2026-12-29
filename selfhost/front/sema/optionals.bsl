@@ -250,6 +250,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const dropped = b.dropping == n; // _ = f() catch |e| { … }：值反正不要，块不用给
     b.dropping = null;
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
+    if (c.lhs.data == .comptime_expr) if (known_catch(b, n, c, a)) |r| return r;
     const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
     const parts = catch_parts(b, local_ref(b, tmp, c.lhs.span));
     if (parts == null) {
@@ -374,6 +375,40 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
         .otherwise = val
     } });
     return stmt_expr(b, res_t, n.span, pre, res);
+}
+
+// comptime a catch |e| b：a 是编译期算好的——成功就是那个常量；失败只剩 b，e 是哪个错误编译期就知道。算不出来的是 null
+fn known_catch(b: *Body, n: *ast.Node, c: ast.Catch, a: *hir.Expr) ?*hir.Expr {
+    if (a.data is .err_wrap_ok x) {
+        const v = x ?? return null; // !void：没有值可给，照常
+        if (!is_constant(v)) return null;
+        if (c.capture) |cap| { // 不走的那边：里面的名字照样算用过、能着色
+            var caps = [_]ast.Capture{cap.*};
+            const cap_types = [_]?*Type{b.tt().any_error()};
+            shadow(b, c.rhs, false, caps[0..], cap_types[0..]);
+        } else skip_node(b, c.rhs);
+        return v;
+    }
+    const e = (if (a.data is .err_wrap_err x) x else null) ?? return null;
+    if (!is_constant(e)) return null;
+    b.push_scope();
+    defer b.pop_scope();
+    const pre = new_block(b, n.span);
+    if (c.capture) |cap| {
+        const code = coerce(b, e, b.tt().any_error());
+        bind_capture(b, cap, code, pre);
+        if (!cap.destructure and cap.name != "_" and is_constant(code)) {
+            if (b.find_local(cap.name)) |l| b.const_inits.put(b.al(), l, code);
+        }
+    }
+    const payload = a.ty.data.error_union.payload;
+    const v = check(b, c.rhs, payload);
+    if (v.ty.data == .noreturn or leaves(c.rhs)) {
+        pre.stmts.push(b.al(), st(b, n.span, .{ .expr = v }));
+        return stmt_expr(b, payload, n.span, pre, mk(b, payload, n.span, .undef));
+    }
+    const r = coerce(b, v, payload);
+    return if (is_constant(r)) r else stmt_expr(b, payload, n.span, pre, r);
 }
 
 // self.fail(error.bad_digit)：给只会失败的函数一个写明的错误——这个错误就是从这里开始的，来路从这一行记起

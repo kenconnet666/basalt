@@ -448,6 +448,16 @@ fn known_keys(
         for x in other_keys { if (x[0] == m.key and keys.contains(x[1])) like = x[1]; }
         const list = keys.join(a, ", ");
         const at = key_at(a, text, m.key);
+        if (m.key in .{ "exclude", "excludes", "ignore" } and keys.contains("sources")) {
+            self.err(
+                "B001", shown, at.begin, at.end,
+                fmt.alloc_print(
+                    a,
+                    $"what \"sources\" leaves out goes into it with a '!': \"sources\": [\"src/*.c\", \"!src/main.c\"]"
+                )
+            );
+            continue;
+        }
         self.err(
             "B001", shown, at.begin, at.end,
             fmt.alloc_print(
@@ -917,6 +927,7 @@ test "package.jsonc：没人读的键是错、给相近的和别处的叫法；o
             .config = "\"dependencies\": {}",
             .says = &.{"package.jsonc has no \"dependencies\": did you mean \"deps\"?"}
         },
+        .{ .config = "\"c\": { \"exclude\": [\"a.c\"] }", .says = &.{"goes into it with a '!'"} },
         .{ .config = "\"c\": { \"sourcs\": [] }", .says = &.{"\"c\" has no \"sourcs\": did you mean \"sources\"?"} },
         .{ .config = "\"optimize\": { \"phys\": \"O0\" }", .fast = .{ false, false } },
         .{ .config = "\"optimize\": { \"app\": \"O2\", \"*\": \"O0\", \"phys\": \"O2\" }", .fast = .{ true, true } },

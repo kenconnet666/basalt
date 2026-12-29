@@ -138,6 +138,7 @@ pub const Function = struct {
     checking: bool = false, // 正在查函数体（编译期调到自己时不再查一遍）
     thunk_of: ?*Function = null, // 具名函数交给 Fn 的转接函数（calls.thunk_for）：转给谁
     body_pending: bool = false, // 依赖包里声明的：体等用到了才查（reach.bsl）
+    used: bool = false, // 查过的代码里用到了（reach 走到过）
     used_outside: bool = false, // 别的模块用到了（调、取地址、函数表）：生成时外部链接（reach.bsl 走 HIR 时记）
     placeholder: bool = false, // LSP 给没人用的泛型造的占位实例（code_index.placeholder_fn）：类型参数是猜的
     guessed: bool = false, // 体是在 LSP 造占位实例的那几轮里查的（World.guessing）：报的错不算
@@ -161,6 +162,7 @@ pub const Function = struct {
     allocator_alloc: bool = false, // Allocator.alloc 成功时能保证大小和对齐，分配失败必须可观察。
     site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
     made_in: ?*Function = null, // 造它（第一次调它）的那个函数：它也是实例时报错的附注一层层往外指，直到用的人自己的代码
+    lambda_of: ?*Function = null, // lambda：写在哪个函数里（那个函数重查时它跟着重造，update.bsl）
 };
 
 // where T: Shape：实例里 T 绑的类型和约束它的接口

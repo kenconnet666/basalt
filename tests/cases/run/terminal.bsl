@@ -40,9 +40,16 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     try keys.write_all(fs, if (builtin.os == .windows) "mode con\r" else "stty size\r");
     try #expect(try read_until(fs, screen, &seen, if (builtin.os == .windows) "91" else "27 91"));
     c.resize(.{ .cols = 73, .rows = 19 });
-    seen.items = seen.items[0..0];
-    try keys.write_all(fs, if (builtin.os == .windows) "mode con\r" else "stty size\r");
-    try #expect(try read_until(fs, screen, &seen, if (builtin.os == .windows) "73" else "19 73"));
+    // 换大小和按键走两条管道（Windows 的伪终端），机器忙的时候按键会抢在前面：看到的还是旧的就再问一遍
+    var tries: u32 = 0;
+    while (true) : (tries += 1) {
+        seen.items = seen.items[0..0];
+        try keys.write_all(fs, if (builtin.os == .windows) "mode con& echo as^ked\r" else "stty size; echo as''ked\r");
+        try #expect(try read_until(fs, screen, &seen, "asked"));
+        if (seen.items.contains(if (builtin.os == .windows) "73" else "19 73")) break;
+        try #expect(tries < 100);
+        try fs.sleep(.from_ms(50));
+    }
     try #expect(c.try_wait() == null);
     // 它也是子进程的控制终端：开得了 /dev/tty，Ctrl+C 打断前台的程序、回到提示符。每一句都等提示符出来再打（不然提示符插在中间）
     if (builtin.os != .windows) {

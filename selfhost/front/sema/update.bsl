@@ -440,9 +440,11 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     w.last = null;
     w.errors = 0;
     w.escapes_reported = false;
+    var gone = reach.old_lambdas(w, funcs);
+    defer gone.deinit(w.a);
     var switches: usize = 0; // 对任意错误的 switch：变了的函数的去掉，重查时重新登记，只核对新的
     for s in w.error_switches.items {
-        if (funcs.contains(s.func)) continue;
+        if (funcs.contains(s.func) or gone.contains(s.func)) continue;
         w.error_switches.items[switches] = s;
         switches += 1;
     }

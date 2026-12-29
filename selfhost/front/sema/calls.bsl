@@ -996,7 +996,24 @@ fn param_names(
         names = if (names.len == 0) one else fmt.alloc_print(al, $"{names}, {one}");
     }
     const what = lacking(b, ps, unit, first, args, at_call);
-    return fmt.alloc_print(al, $": its parameters are ({names}){if (what.len == 0) "" else "; "}{what}");
+    return fmt.alloc_print(
+        al, $": its parameters are ({names}){if (what.len == 0) "" else "; "}{what}{c_twin(b, unit, at_call)}"
+    );
+}
+
+// 去掉前缀以后撞名的 C 函数（lua_newstate 叫 newstate，luaL_newstate 就叫全名）：个数不对多半想的是另一个
+fn c_twin(b: *Body, unit: u32, at_call: *const ast.Node) []const u8 {
+    const w = b.x.c.w;
+    if (at_call.data != .call or at_call.data.call.callee.data != .field) return "";
+    if (!w.prog.units.items[unit].is_c) return "";
+    const name = at_call.data.call.callee.data.field.name;
+    for *s in w.mods[unit].symbols.items {
+        if (s.name.len > name.len + 1 and s.name.ends_with(name) and s.name[s.name.len - name.len - 1] == '_')
+            return fmt.alloc_print(
+                b.al(), $" ('{s.name}' is another function: both would be '{name}' without their prefixes)"
+            );
+    }
+    return "";
 }
 
 // 少的多半是哪个、写什么；说不准的是空的
@@ -1789,12 +1806,26 @@ pub fn plain_value(e: *hir.Expr) ?hir.Value {
     };
 }
 
+// 体就是一句 return comptime …（cron.every("*/5 * * * *") 这种编译期解析的）：同标了 @inline(.always) 的，调用处就是那个常量
+fn gives_comptime(fb: *const ast.Node) bool {
+    if (fb.data != .block or fb.data.block.stmts.len != 1) return false;
+    const s = fb.data.block.stmts[0];
+    const v = (if (s.data is .return_expr r) r else null) ?? return false;
+    return switch (v.data) {
+        .comptime_expr => true,
+        .catch_expr => |c| c.lhs.data == .comptime_expr,
+        .binary => |x| x.op == .question2 and x.lhs.data == .comptime_expr,
+        else => false,
+    };
+}
+
 // 没有运行时实参的 fn 实例、体走下去就是 return 一个常量（simd.has("sse2") 在 --cpu 的档里）：调用处直接是这个常量，
 // #is_constant、编译期就知道条件的 if / switch（包括提前 return 的写法）都认（不然要等 LLVM 内联完才折掉）。
 // 实例的体这时查（只查这种小的：几句以内）
 fn constant_inline(b: *Body, inst: *hir.Function) ?*hir.Expr {
-    if (!inst.inline_always or inst.decl.body == null) return null;
+    if (inst.decl.body == null) return null;
     const fb = inst.decl.body;
+    if (!inst.inline_always and !gives_comptime(fb)) return null;
     b.x.c.w.borrow(inst.decl);
     if (fb.data != .block or fb.data.block.stmts.len > 4) return null;
     if (!ensure_body(b.x.c.w, inst)) return null;
@@ -2451,7 +2482,8 @@ fn lambda_with(
         .display = decl.name,
         .symbol = fmt.alloc_print(b.al(), $"{outer_symbol}.l{id}"),
         .unit = c.unit,
-        .home = if (outer_fn) |f| f.home else null
+        .home = if (outer_fn) |f| f.home else null,
+        .lambda_of = outer_fn
     }; // 跟着所在的函数生成
     var frame = Frame{ .ctx = null, .ctx_type = null };
     var params = List(*hir.Local).init(b.al());
@@ -2545,6 +2577,7 @@ fn lambda_with(
     func.captured = mem.dupe(b.al(), *hir.Local, frame.captured.items); // 调试信息：抓到的变量按原名看（生成时 debug.captured_vars）
     func.captured_by_value = frame.boxed;
     func.nullable_context = !c_ptr and frame.captured.items.len == 0;
+    func.has_errors = c.w.errors > errors;
     c.w.functions.push(c.w.a, func);
     if (c_ptr) return mk(b, expected, n.span, .{ .fn_ref = func });
     if (box_ctx != null) {

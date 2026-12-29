@@ -2,6 +2,7 @@
 
     python -X utf8 tools/dev/release.py r441 basalt-out/r441.msg            提交说明写在文件里
     python -X utf8 tools/dev/release.py r441 basalt-out/r441.msg --dry      只预检，不提交、不推送
+    python -X utf8 tools/dev/release.py r441 basalt-out/r441.msg --resume   预检过了、提交了，后面断在网络这类上：从编发布版接着走
     python -X utf8 tools/dev/release.py --groups                            看这次的改动会挑中哪几组
 
 - 便宜的几步（种子、排版、文档、文档里的例子、检查）先同时跑，有一步不过就停；
@@ -57,6 +58,11 @@ def stop_all():
 
 def git(*args, cwd=ROOT):
     code, out = run(["git", *args], cwd=cwd)
+    for wait in (5, 20, 60):  # 要联网的几步：网络断一下的等一会儿再试
+        if code == 0 or not any(x in out for x in ("Could not resolve host", "Connection", "timed out", "unable to access")):
+            break
+        time.sleep(wait)
+        code, out = run(["git", *args], cwd=cwd)
     if code:
         sys.exit(f"NOT PUSHED: git {' '.join(args)}\n{out}")
     return out.strip()
@@ -341,10 +347,11 @@ def swap(src, dst):
     shutil.copy2(src, dst)
 
 
-def release(version, message):
-    say("commit")
-    git("add", "-A")
-    git("commit", "-q", "-F", message)
+def release(version, message, committed=False):
+    if not committed:
+        say("commit")
+        git("add", "-A")
+        git("commit", "-q", "-F", message)
     git("fetch", "-q", "origin")
     git("merge", "-q", "--no-edit", "origin/master")  # 别处推的先合进来
     exe = BIN / f"basalt-{version}.exe"
@@ -423,6 +430,7 @@ def main():
     a.add_argument("version", nargs="?")
     a.add_argument("message", nargs="?")
     a.add_argument("--dry", action="store_true")
+    a.add_argument("--resume", action="store_true")
     a.add_argument("--groups", action="store_true")
     a = a.parse_args()
     if a.groups:
@@ -431,11 +439,18 @@ def main():
         sys.exit("give the version and a file with the commit message")
     OUT.mkdir(parents=True, exist_ok=True)
     git("fetch", "-q", "origin")
-    precheck(Path(a.message).read_text(encoding="utf-8") if a.message else "")
-    say("precheck passed")
+    said = Path(a.message).read_text(encoding="utf-8") if a.message else ""
+    if a.resume:  # 只认刚才预检过的那个提交：最新的提交就是这份说明，编译器和标准库之后没再动过
+        files = [x.split(maxsplit=1)[1] for x in git("status", "--porcelain").splitlines()]
+        dirty = [x for x in files if not x.startswith("tools/dev/")]
+        if git("log", "-1", "--format=%s") != said.splitlines()[0] or dirty:
+            sys.exit(f"can't resume: the last commit isn't {a.message}, or files changed since: {', '.join(dirty[:5])}")
+    else:
+        precheck(said)
+        say("precheck passed")
     if a.dry:
         return
-    release(a.version, a.message)
+    release(a.version, a.message, a.resume)
     land_next()
     open_neighbors()
     ci()

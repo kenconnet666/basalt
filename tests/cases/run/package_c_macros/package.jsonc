@@ -1,0 +1,1 @@
+{ "name": "macros", "c": { "sources": ["shapes.c"], "include": ["."], "modules": { "sh": { "headers": ["shapes.h"], "strip_prefix": ["sh_", "SH_"] } } } }

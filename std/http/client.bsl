@@ -810,6 +810,12 @@ test fn times_out(fs: io.Io, a: mem.Allocator) !void {
     defer l.close(fs);
     var g = io.Group.init(fs, a);
     defer g.wait();
+    // 忙的机器上连接都没连上就到时了，那一个还等在 accept 上：去连一下放它走（不然 g.wait 等到天亮，CI 上踩过）
+    defer {
+        for _ in [0..2) {
+            if (io.TcpStream.connect(fs, io.Address.localhost(l.port() catch 0))) |s| s.close(fs) else |_| {}
+        }
+    }
     var pool = Pool.init(a);
     defer pool.deinit();
     const c = Client{ .io = fs, .a, .pool = &pool };

@@ -4,5 +4,6 @@ pub import .cdecl;
 pub import .cheader;
 pub import .cimport;
 pub import .clang;
+pub import .cmacro;
 pub import .cpp;
 pub import .reader;

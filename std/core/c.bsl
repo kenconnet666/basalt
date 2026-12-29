@@ -26,11 +26,35 @@ fn CLong(signed: bool) type {
     }
 }
 
-// C 的字符串 → 切片（长度不含结尾的 0，不拷贝；结果还能当 [:0]const u8 交回给 C）
-pub fn span(p: [*:0]const u8) [:0]const u8 {
+/// C 的字符串 → 切片（长度不含结尾的 0，不拷贝；结果还能当 [:0]const u8 交回给 C）。char *（[*]u8）也收：后面一定要有 0
+@also_called("from_ptr", "to_slice", "to_str")
+pub fn span(p: [*]const u8) [:0]const u8 {
     var n: usize = 0;
     while (p[n] != 0) n += 1;
     return p[0..n] as [:0]const u8;
+}
+
+/// C 的“指针 + 个数”→ 切片：for m in c.slice(d.meshes, d.meshes_count) { … }；空指针是空的
+pub fn slice(p: $P, n: usize) SliceOf(P) {
+    if (comptime #type_kind(P) == .optional) return if (p) |x| (x as ManyOf(P))[0..n] else &.{};
+    return (p as ManyOf(P))[0..n];
+}
+
+fn ManyOf(P: type) type {
+    return if (reads_only(P)) [*]const Pointed(P) else [*]Pointed(P);
+}
+
+fn SliceOf(P: type) type {
+    return if (reads_only(P)) []const Pointed(P) else []Pointed(P);
+}
+
+fn reads_only(P: type) bool {
+    const T = Pointed(P);
+    return P == ?*const T or P == *const T or P == ?[*]const T or P == [*]const T;
+}
+
+fn Pointed(P: type) type {
+    return if (#type_kind(P) == .optional) #elem(#elem(P)) else #elem(P);
 }
 
 // 切片 → 新分配的、后面跟着 0 的一份（.ptr 是 [*:0]u8，交给 C）；用完 free_z
@@ -44,6 +68,21 @@ pub fn dupe_z(a: mem.Allocator, s: []const u8) [:0]u8 {
 // 放掉 dupe_z 给的（连结尾的 0）
 pub fn free_z(a: mem.Allocator, s: [:0]const u8) void {
     mem.free(a, s.ptr[0 .. s.len + 1]);
+}
+
+/// 放掉 C 库用 malloc 要来、说好归你的内存（strdup、realloc 过的结构体里那块）；basalt 的分配器给的照旧 mem.free
+pub extern fn free(p: ?*anyopaque) void;
+
+test "slice：指针加个数当切片；只读的还是只读，空指针是空的" {
+    var xs = [_]i32{ 1, 2, 3 };
+    const p: ?*i32 = &xs[0];
+    const some = slice(p, 3);
+    some[1] = 5;
+    try #expect(xs[1] == 5 and some.len == 3 and #TypeOf(some) == []i32);
+    const q: ?*const i32 = &xs[0];
+    try #expect(#TypeOf(slice(q, 2)) == []const i32 and slice(q, 2)[1] == 5);
+    const none: ?*i32 = null;
+    try #expect(slice(none, 7).len == 0);
 }
 
 test "C 的 long 按数据模型：Windows、32 位的目标 4 字节，别的 64 位 Unix 8 字节" {
