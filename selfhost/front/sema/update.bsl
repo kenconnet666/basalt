@@ -48,13 +48,7 @@ const Moves = struct {
 
     // 体外的、没变的体里的平移；变了的体里的给 null。两段紧挨着时那个位置算谁的：一段文字的末尾（ending）跟前一段，开头跟后一段
     fn at(self: *const Moves, off: u32, ending: bool) ?u32 {
-        var lo: usize = 0; // 最后一个开头在 off 以前的（二分）
-        var hi = self.pieces.len;
-        while (lo < hi) {
-            const mid = (lo + hi) / 2;
-            const begin = self.pieces[mid].was.begin;
-            if (begin < off or (begin == off and !ending)) lo = mid + 1 else hi = mid;
-        }
+        const lo = self.pieces.partition_point(|x| => x.was.begin < off or (x.was.begin == off and !ending)); // 前一段的开头在 off 以前
         if (lo == 0) return off;
         const p = &self.pieces[lo - 1];
         if (off >= p.was.end) return off - p.was.end + p.now.end;

@@ -330,12 +330,7 @@ fn rules_at(s: Section, pc: u64) ?Rules {
         return entry_at(s, (fde - start) as usize, pc_rel).rules;
     }
     if (s.fdes.len != 0) {
-        var lo: usize = 0;
-        var hi = s.fdes.len;
-        while (lo < hi) { // 最后一个起点 <= pc 的
-            const mid = (lo + hi) / 2;
-            if (s.fdes[mid].begin <= pc_rel) lo = mid + 1 else hi = mid;
-        }
+        const lo = s.fdes.partition_point(|x| => x.begin <= pc_rel); // 前一个是最后一个起点 <= pc 的
         return if (lo == 0) null else entry_at(s, s.fdes[lo - 1].at as usize, pc_rel).rules;
     }
     var at: usize = 0;
@@ -362,12 +357,7 @@ pub fn fde_at(s: Section, at: usize) struct { next: usize, begin: ?u64 } {
 /// pc（运行时的地址）所在的函数从哪到哪：按排好的 fdes 找；没有是 null
 pub fn function_at(s: Section, pc: u64) ?[2]u64 {
     const at = pc -% s.bias;
-    var lo: usize = 0;
-    var hi = s.fdes.len;
-    while (lo < hi) { // 最后一个从 at 或者它前面开始的
-        const mid = (lo + hi) / 2;
-        if (s.fdes[mid].begin <= at) lo = mid + 1 else hi = mid;
-    }
+    const lo = s.fdes.partition_point(|x| => x.begin <= at); // 前一个是最后一个从 at 或者它前面开始的
     if (lo == 0) return null;
     const e = entry_at(s, s.fdes[lo - 1].at as usize, ~(0 as u64));
     const begin = e.begin ?? return null;

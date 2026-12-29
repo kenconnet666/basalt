@@ -87,14 +87,22 @@ pub const Sink = struct {
 };
 
 // 按字节拼二进制（目标文件、调试信息、链接器的输出）：整数小端（int 另给端序），LEB128，补零到对齐，按下标回填。
-// 写进 list（同 RawList.push：要不到内存时 panic）；不拥有内存（同 ListWriter）：用 arena 的不用管，要释放的调用方对 list 做
-// （'defer w.list.deinit(w.a)'、'w.list.to_owned_slice(w.a)'）。位置是 u32（目标文件里的偏移都是 32 位的）
+// 写进 list（同 RawList.push：要不到内存时 panic）；用完 deinit，或者 to_owned_slice 把写好的交出去。位置是 u32（目标文件里的偏移都是 32 位的）
 pub const BytesWriter = struct {
     list: RawList(u8) = .{},
     a: mem.Allocator,
 
     pub fn init(a: mem.Allocator) BytesWriter {
         return .{ .a };
+    }
+
+    pub fn deinit(self: *BytesWriter) void {
+        self.list.deinit(self.a);
+    }
+
+    /// 写好的交给调用的人（他用同一个分配器放）；这里变空
+    pub fn to_owned_slice(self: *BytesWriter) []u8 {
+        return self.list.to_owned_slice(self.a);
     }
 
     // 清空，留着内存再用
@@ -185,7 +193,7 @@ pub const BytesWriter = struct {
 
 test "BytesWriter：整数、LEB128、补齐、回填" {
     var w = BytesWriter.init(testing.allocator());
-    defer w.list.deinit(w.a);
+    defer w.deinit();
     w.byte(1);
     w.word(0x0302);
     w.dword(0x07060504);

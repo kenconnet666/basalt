@@ -1,6 +1,6 @@
 // 断电的模拟（io.SimIo.power_loss）：一个追加写日志的键值库，每条带校验；落过盘（File.sync）的断电后还在，没落的、写了半条的丢掉
 // #test
-// #output: 4 passed, 0 failed
+// #output: 5 passed, 0 failed
 // #not: wasm32（模拟的 Io 要切栈，wasm 没有）
 import std.io;
 import std.core.mem;
@@ -147,4 +147,40 @@ test "落盘会失败：故障能注入" {
     var sim = io.SimIo.init(a, .{});
     defer sim.deinit();
     try sim.run(full_disk, .{ &sim, a });
+}
+
+// 十六个扇区写成 'a' 落盘，再全改成 'b'（多写四个）、不落盘；断电以后每个扇区是哪个字
+fn torn(sim: *io.SimIo, out: *[20]u8) !void {
+    const fs = sim.io();
+    const f = try fs.open("raw", .{ .read = true, .write = true, .create = true });
+    try f.write_at(fs, &#splat([512 * 16]u8, 'a'), 0);
+    try f.sync(fs);
+    try f.write_at(fs, &#splat([512 * 20]u8, 'b'), 0);
+    sim.power_loss();
+    const now = sim.file_data("raw").!;
+    try #expect(now.len == 512 * 16 or now.len == 512 * 20);
+    out.fill('-');
+    for i in [0..now.len / 512) {
+        const one = now[i * 512..(i + 1) * 512];
+        try #expect(one.all(|c| => c == one[0])); // 一个扇区要么整个是新的，要么整个是旧的
+        out[i] = if (one[0] == 0) '0' else one[0];
+    }
+}
+
+test "种子不是 0 的照真的盘：没落盘的扇区有的写上了有的没有，长度也是；同一个种子每次一样；种子是 0 时全没了" {
+    const a = testing.allocator();
+    var mixed: u32 = 0;
+    for seed in [0 as u64..40) {
+        var seen: [2][20]u8 = undefined;
+        for *s in &seen {
+            var sim = io.SimIo.init(a, .{ .seed });
+            defer sim.deinit();
+            try sim.run(torn, .{ &sim, s });
+        }
+        try #expect(seen[0][0..].eql(seen[1][0..]));
+        const first = seen[0][0..16];
+        if (seed == 0) try #expect(first.all(|c| => c == 'a') and seen[0][16] == '-');
+        if (first.contains("a") and first.contains("b")) mixed += 1;
+    }
+    try #expect(mixed >= 38);
 }

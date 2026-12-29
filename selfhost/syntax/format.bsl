@@ -627,13 +627,7 @@ const Formatter = struct {
 
     // 第一个 begin >= offset 的记号
     fn lower_bound(self: *const Formatter, offset: u32) usize {
-        var lo: usize = 0;
-        var hi = self.t.len;
-        while (lo < hi) {
-            const mid = lo + (hi - lo) / 2;
-            if (self.t[mid].begin < offset) lo = mid + 1 else hi = mid;
-        }
-        return lo;
+        return self.t.partition_point(|x| => x.begin < offset);
     }
 
     // 位置正好是记号开头的那个记号；不是的话 npos

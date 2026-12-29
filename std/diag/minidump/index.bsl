@@ -340,12 +340,7 @@ pub const Opened = struct {
     }
 
     fn read_some(self: *Opened, addr: u64, buf: []u8) usize {
-        var lo: usize = 0;
-        var hi = self.ranges.len;
-        while (lo < hi) { // 最后一段从 addr 或者更前面开始的
-            const mid = (lo + hi) / 2;
-            if (self.ranges[mid].base <= addr) lo = mid + 1 else hi = mid;
-        }
+        const lo = self.ranges.partition_point(|x| => x.base <= addr); // 它前面那段从 addr 或者更前面开始
         if (lo != 0) {
             const x = &self.ranges[lo - 1];
             if (addr - x.base < x.size) {

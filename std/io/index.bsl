@@ -13,7 +13,8 @@ import std.heap;
 import std.sys;
 
 pub import std.core.io.{
-    Writer, Reader, copy, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter, Sink
+    Writer, Reader, copy, BufferedWriter, BufferedReader, BytesReader, BytesWriter, FixedWriter, ListWriter,
+    Sink
 };
 pub import .fs.{
     Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, copy_file, read_file, write_file,

@@ -8,6 +8,7 @@
     xs.sort_by(by_age);                          // fn by_age(x: *const Person, y: *const Person) bool
     try people.sort_stable(a, by_age);           // 稳定的要一块缓冲（归并），写分配器
     const i = sorted.binary_search(x) ?? …;  // 排好的里找；有几个相等的给其中一个
+    list.insert(sorted.lower_bound(x), x);   // 第一个不小于 x 的在哪；按字段找用 partition_point(|e| => e.time < from)
 *//
 
 import std.core.mem;
@@ -226,7 +227,7 @@ pub fn is_sorted(xs: []const $T) bool {
     return true;
 }
 
-// 排好的（按自然的先后，见 before）里找 x 的下标；有几个相等的给其中一个，没有给 null
+// 排好的（按自然的先后，见 before）里找 x 的下标；有几个相等的给其中一个，没有给 null（该插在哪用 lower_bound）
 pub fn binary_search(xs: []const $T, x: T) ?usize {
     var lo: usize = 0;
     var hi = xs.len;
@@ -235,6 +236,31 @@ pub fn binary_search(xs: []const $T, x: T) ?usize {
         if (before(xs[mid], x)) lo = mid + 1 else if (before(x, xs[mid])) hi = mid else return mid;
     }
     return null;
+}
+
+/// 前面一段都合适（fits 给 true）、后面都不合适的一串里，第一个不合适的在哪（也就是合适的有几个）：二分着找。
+/// 排好的记录按某个字段找：`log.partition_point(|x| => x.time < from)` 是第一条不早于 from 的
+@also_called("search", "sort_search", "bisect_by", "binary_search_by")
+pub fn partition_point(xs: []const $T, fits: Fn(T) bool) usize {
+    var lo: usize = 0;
+    var hi = xs.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (fits(xs[mid])) lo = mid + 1 else hi = mid;
+    }
+    return lo;
+}
+
+/// 排好的（按自然的先后）里第一个不小于 x 的在哪，都小就是 xs.len：x 插在这里还是排好的
+@also_called("bisect_left", "insertion_point", "insert_index", "ceiling_index")
+pub fn lower_bound(xs: []const $T, x: T) usize {
+    return partition_point(xs, |y| => before(y, x));
+}
+
+/// 排好的里第一个比 x 大的在哪：xs[xs.lower_bound(x) .. xs.upper_bound(x)] 是所有等于 x 的
+@also_called("bisect_right", "bisect")
+pub fn upper_bound(xs: []const $T, x: T) usize {
+    return partition_point(xs, |y| => !before(x, y));
 }
 
 // 原地排好（按 <；不稳定、不分配）
@@ -498,4 +524,39 @@ test "排序：大的、全一样的、已经排好的、倒着的（走到快�
     reverse(xs);
     heap(u64, Natural(u64), xs, .{});
     try #expect(is_sorted(xs));
+}
+
+test "二分：第一个不小于的、第一个大于的，空的、都小的、都大的；按条件的" {
+    const xs = [_]i32{ 1, 3, 3, 3, 7, 9 };
+    for c in [_][3]usize{
+        .{ 0, 0, 0 },
+        .{ 1, 0, 1 },
+        .{ 2, 1, 1 },
+        .{ 3, 1, 4 },
+        .{ 8, 5, 5 },
+        .{ 9, 5, 6 },
+        .{ 10, 6, 6 }
+    } {
+        try #expect(lower_bound(&xs, c[0] as i32) == c[1] and upper_bound(&xs, c[0] as i32) == c[2]);
+    }
+    try #expect(lower_bound(xs[0..0], 5) == 0 and upper_bound(xs[0..0], 5) == 0);
+    const names = [_][]const u8{ "apple", "fig", "pear" };
+    try #expect(lower_bound(&names, "banana") == 1
+        and lower_bound(&names, "fig") == 1
+        and upper_bound(&names, "zoo") == 3);
+    const log = [_]struct { at: u32, what: []const u8 }{
+        .{ .at = 10, .what = "a" },
+        .{ .at = 20, .what = "b" },
+        .{ .at = 30, .what = "c" }
+    };
+    const from: u32 = 15;
+    try #expect(log[partition_point(&log, |x| => x.at < from)].what == "b");
+    for n in [0 as usize .. 40) { // 和从头数的比
+        var ys: [40]u32 = undefined;
+        for *y, i in ys[0..n], [0 as u32 ..) { y.* = i / 3 * 2; }
+        for x in [0 as u32 .. 30) {
+            try #expect(lower_bound(ys[0..n], x) == count_where(ys[0..n], |y| => y < x));
+            try #expect(upper_bound(ys[0..n], x) == count_where(ys[0..n], |y| => y <= x));
+        }
+    }
 }

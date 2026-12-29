@@ -163,7 +163,7 @@ pub fn encode(a: mem.Allocator, u: *const Unit) !Sections {
 pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fixup)) !Sections {
     // 缩写表：1 编译单元（有子项）、2 函数
     var abbrev = BytesWriter.init(a);
-    errdefer abbrev.list.deinit(a);
+    errdefer abbrev.deinit();
     abbrev.uleb(1);
     abbrev.uleb(tag_compile_unit);
     abbrev.byte(1); // DW_CHILDREN_yes
@@ -310,7 +310,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     if (u.funcs.len == 0) lo = 0;
 
     var info = BytesWriter.init(a);
-    errdefer info.list.deinit(a);
+    errdefer info.deinit();
     info.put(u32, 0); // 单元长度（最后回填）
     info.put(u16, 5); // 版本
     info.byte(1); // DW_UT_compile
@@ -333,7 +333,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     defer type_at.deinit();
     for _ in [0..u.types.len) { type_at.push(0); }
     var tb = BytesWriter.init(a);
-    defer tb.list.deinit(a);
+    defer tb.deinit();
     var pass: u32 = 0;
     while (pass < 2) : (pass += 1) {
         tb.clear();
@@ -343,7 +343,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
         }
     }
     var lists = BytesWriter.init(a);
-    errdefer lists.list.deinit(a);
+    errdefer lists.deinit();
     info.add(tb.data());
     // 全局变量：DW_OP_addr 符号；线程局部的 DW_OP_const8u DTPOFF、DW_OP_form_tls_address
     for g in u.globals {
@@ -437,7 +437,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
             if (v.type_index >= type_at.items.len) return error.invalid_type;
             info.put(u32, type_at.items[v.type_index]);
             var loc = BytesWriter.init(a); // DW_OP_fbreg 偏移（或 DW_OP_bregN 偏移）
-            defer loc.list.deinit(a);
+            defer loc.deinit();
             loc.byte(if (v.reg) |r| 0x70 + r else 0x91);
             loc.sleb(v.frame_offset);
             if (v.indirect) |offset| {
@@ -484,14 +484,14 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*RawList(Fi
     patch32(info.data(), 0, (info.data().len - 4) as u32);
 
     var line = BytesWriter.init(a);
-    errdefer line.list.deinit(a);
+    errdefer line.deinit();
     line_program(&line, a, u, fixups);
     if (lists.data().len != 0) patch32(lists.data(), 0, (lists.data().len - 4) as u32);
     return .{
-        .abbrev = abbrev.list.to_owned_slice(a),
-        .info = info.list.to_owned_slice(a),
-        .line = line.list.to_owned_slice(a),
-        .loclists = lists.list.to_owned_slice(a)
+        .abbrev = abbrev.to_owned_slice(),
+        .info = info.to_owned_slice(),
+        .line = line.to_owned_slice(),
+        .loclists = lists.to_owned_slice()
     };
 }
 
@@ -647,7 +647,7 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
     const bodies = all[0..if (s.loclists.len == 0) 4 else 5];
     const name_at = [_]u32{ 1, 15, 27, 39, 49 };
     var out = BytesWriter.init(a);
-    errdefer out.list.deinit(a);
+    errdefer out.deinit();
     // ELF 头（64 字节）
     for x in ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) { (out.byte(x)); }
     out.put(u64, 0);
@@ -687,7 +687,7 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) ![]u8 {
         out.put(u64, 1);
         out.put(u64, 0);
     }
-    return out.list.to_owned_slice(a);
+    return out.to_owned_slice();
 }
 
 // ---------------------------------------------------------------- 测试

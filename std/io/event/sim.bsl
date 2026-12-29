@@ -57,6 +57,8 @@ fn sim_op(op: *Op) *SimOp {
     return &op.sys as *SimOp;
 }
 
+const sector = 512; // 盘一次写一个扇区：断电时一个扇区要么是新的、要么是旧的
+
 // 注入的故障匹配哪种操作（后四种是套接字的）
 pub const FaultOp = enum {
     open, read, write, stat, delete, rename, make_dir, read_dir, lock, sync, connect, accept, recv, send, any
@@ -591,8 +593,9 @@ pub const SimIo = struct {
         h.node.synced.append_slice(self.a, h.node.data.items);
     }
 
-    /// 断电：每个文件退回上次 File.sync 时的内容（没落过盘的是空的），开着的句柄全作废。之后照重新启动的程序那样再打开，
-    /// 看它恢复得对不对。文件的建、删、改名算是马上落盘的（真的系统上还要落目录，这里不模拟）
+    /// 断电：File.sync 过的都在，开着的句柄全作废。之后照重新启动的程序那样再打开，看它恢复得对不对。
+    /// 没落盘的写：种子是 0 时全没了；别的种子照真的盘——每个 512 字节的扇区各自随机写上了或者没写上（写到一半、后写的在而
+    /// 先写的不在都有），长度也是。文件的建、删、改名算是马上落盘的（真的系统上还要落目录，这里不模拟）
     /// 一台机器停电用它的 crash（host）
     pub fn power_loss(self: *SimIo) void {
         self.close_under("");
@@ -609,15 +612,37 @@ pub const SimIo = struct {
         for h in open_ones.items { self.close(.{ .handle = h }); }
     }
 
-    // root 底下的文件退回上次落盘时的样子
+    // root 底下的文件变成断电以后盘上的样子
     fn unsynced(self: *SimIo, root: []const u8) void {
+        var changed_ones = List([]const u8).init(self.a);
+        defer changed_ones.deinit();
         var it = self.nodes.iter();
         while (it.next()) |e| {
-            const n = e.value;
-            if (n.is_dir or !is_under(e.key, root)) continue;
-            n.data.clear();
-            n.data.append_slice(self.a, n.synced.items);
+            if (!e.value.is_dir and is_under(e.key, root) and !e.value.data.items.eql(e.value.synced.items))
+                changed_ones.push(e.key);
         }
+        changed_ones.items.sort(); // 哈希表里的先后不定：照名字来，同一个种子每次一样
+        for name in changed_ones.items {
+            const n = self.nodes.get(name).!;
+            const old = &n.synced;
+            const new = n.data.items;
+            if (self.seed != 0) {
+                const long = if (new.len != old.items.len and self.toss()) new.len else old.items.len;
+                old.resize(self.a, long, 0); // 变长了、里面的没写上：读出来是 0
+                var at: usize = 0;
+                while (at < #min(long, new.len)) : (at += sector) {
+                    const end = #min(at + sector, #min(long, new.len));
+                    if (!new[at..end].eql(old.items[at..end]) and self.toss())
+                        mem.copy(old.items[at..end], new[at..end]);
+                }
+            }
+            n.data.clear();
+            n.data.append_slice(self.a, old.items);
+        }
+    }
+
+    fn toss(self: *SimIo) bool {
+        return scramble(&self.rng) & 1 == 0;
     }
 
     // 文件锁：同一个文件上 exclusive 只有一个、shared 能有几个；wait 时在节点的字上等（futex，别的单元解锁时叫醒）

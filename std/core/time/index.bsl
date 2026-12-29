@@ -668,13 +668,7 @@ pub const Zone = struct {
             if (self.rule) |r| return r.offset_at(t);
             return self.offsets[n];
         }
-        var lo: usize = 0; // 结束时是 <= t 的转换的个数
-        var hi: usize = n;
-        while (lo < hi) {
-            const mid = (lo + hi) / 2;
-            if (self.times[mid] <= t) lo = mid + 1 else hi = mid;
-        }
-        return self.offsets[lo];
+        return self.offsets[self.times.upper_bound(t)]; // <= t 的转换有几个
     }
 
     // 时刻 t 在这个时区的墙上时间（带着那时的偏移）

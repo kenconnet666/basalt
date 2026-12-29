@@ -438,7 +438,7 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 删掉还开着的文件照样能读写，关最后一个句柄时才放（同 Linux）；文件锁的 exclusive / shared 同真的，`lock` 等的时候在节点上让出（别的单元放掉时叫醒）。
 注入的故障能挑 `.open` / `.read` / `.write` / `.stat` / `.delete` / `.rename` / `.make_dir` / `.read_dir` / `.lock` / `.sync`，套接字的 `.connect` / `.accept` / `.recv` / `.send`
 （`path` 看对面的地址和机器名，如 `"10.0.0.1:80 db"`），`.any` 是哪种都算。
-**断电**：`sim.power_loss()` 把每个文件退回上次 `File.sync` 时的内容、句柄全作废，再打开就是重启后的样子（用例 `run/power_loss`；目录的改动算马上落盘的，2026-12-27 自己定的）。
+**断电**：`sim.power_loss()` 以后 `File.sync` 过的都在、句柄全作废；没落盘的写，种子是 0 时全没了，给了种子就照真的盘——每个 512 字节的扇区、文件的长度各自随机写上了或者没写上（2026-12-29，写数据库的试了才知道全退回太客气：少一次 `sync`、先后写反了、不看校验都测不出来），再打开就是重启后的样子（用例 `run/power_loss`；目录的改动算马上落盘的，2026-12-27 自己定的）。
 `run_blocking` 交来的就地跑，子进程照阻塞版（管道是真的句柄、照阻塞版读写）。
 计划写的是 `testing.SimIo`，放进 io 是因为它是 `Io` 的一种实现、和别的两种在一起（`testing` 只 import mem）。**还没做**：文件监视。
 

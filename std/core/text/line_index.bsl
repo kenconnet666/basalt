@@ -42,13 +42,7 @@ pub const LineIndex = struct {
 
     // 偏移在第几行（从 1 数）
     pub fn line_of(self: LineIndex, offset: u32) u32 {
-        var lo: usize = 0;
-        var hi = self.starts.len;
-        while (lo < hi) { // 第一个开头 > offset 的行
-            const mid = lo + (hi - lo) / 2;
-            if (self.starts[mid] <= offset) lo = mid + 1 else hi = mid;
-        }
-        return lo as u32;
+        return self.starts.upper_bound(offset) as u32; // 第一个开头 > offset 的行
     }
 
     // 偏移在第几列（从 1 数，按码点）

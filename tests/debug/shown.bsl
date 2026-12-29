@@ -17,8 +17,12 @@ fn look(shelf: *Shelf, by: *HashMap(u32, []const u8)) usize {
     low -= 1;
     @allow(.deinit) // 空的：没有要放的
     const seen: Set(u8) = .{};
-    _ = #black_box(.{ &wait, &when, &hits, &big, &low, &seen });
-    return shelf.rows.items.len + by.len(); // 停在这儿：21 行
+    const raw = [_]u8{ 0, 0x61, 0x73, 0x6d, 1, 0, 0, 0 };
+    const bytes: []const u8 = &raw; // 不是文字的一片
+    const packet: []const u8 = "GET /\x07 HTTP";
+    const count = &shelf.rows.items[1]; // 指着一个数
+    _ = #black_box(.{ &wait, &when, &hits, &big, &low, &seen, &bytes, &packet, &count });
+    return shelf.rows.items.len + by.len(); // 停在这儿：25 行
 }
 
 pub fn main() void {

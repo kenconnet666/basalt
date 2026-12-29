@@ -417,14 +417,18 @@ fn c_string(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, p
     return fmt.alloc_print(out, $"{shown:?}{if (more) "..." else ""}");
 }
 
-// 最外面一层的指针（一个变量、p 出来的值）指着结构体、联合时，地址后面带上它现在的内容：0x5ffe30 -> { name = "head" len=4, … }。
+// 最外面一层的指针（一个变量、p 出来的值）指着结构体、联合、一个数时，地址后面带上它现在的内容：0x5ffe30 -> { name = "head" len=4, … }。
 // 只带一层（里面的指针还是只有地址：不顺着链表走下去），写到两百来个字就停。2026-12-24 以前只有地址，要看内容得再 p 一次 node.*
 fn with_pointee(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, p: u64, text: []const u8
 ) []const u8 {
     if (p < 0x10000 or ti.target == 0 or text.contains(" ")) return text; // 空的、带着函数名 / 全局变量名的：不加
     const tt = os_type_info(symbols, out, ti.target) catch return text;
-    if (tt.kind != .aggregate or tt.size == 0 or tt.size > 4096) return text;
+    const number = is_scalar(tt.kind)
+        and tt.kind != .pointer
+        and tt.size <= 8
+        and !(tt.size == 1 and tt.kind in .{ .unsigned, .signed }); // 一个字节的多半是一段字、一片内存的开头
+    if (!number and tt.kind != .aggregate or tt.size == 0 or tt.size > 4096) return text;
     const bytes = os_read(d, out, p, tt.size as usize) catch return text;
     const inside = format_value(d, symbols, out, tt, ti.target, bytes, 1);
     if (inside.len == 0 or inside == "?" or inside == "<unreadable>") return text;
@@ -584,6 +588,7 @@ pub fn format_slice(
             while (s.len != 0 and s[^1] & 0xc0 == 0x80) s = s[0 .. s.len - 1];
             if (s.len != 0 and s[^1] >= 0xc0) s = s[0 .. s.len - 1];
         }
+        if (s.len != 0 and !reads_as_text(s)) return fmt.alloc_print(out, $"{hex_bytes(out, s, n)} len={n}");
         if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"{s:?}{more} len={n}");
     }
     if (depth <= 2 and n != 0 and p != 0) {
@@ -593,6 +598,32 @@ pub fn format_slice(
         if (other_items(d, symbols, out, fs, p, n)) |items| return fmt.alloc_print(out, $"len={n} {items}");
     }
     return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}");
+}
+
+// 大半是看得懂的字吗（一片内存、一个图片文件不是；带着几个控制字符的协议文本是）
+fn reads_as_text(s: []const u8) bool {
+    var good: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const n: usize = if (s[i] < 0x80) 1 else if (s[i] < 0xe0) 2 else if (s[i] < 0xf0) 3 else 4;
+        const c = s[i];
+        const known = c >= 0x20 and c < 0x7f or c == '\n' or c == '\r' or c == '\t' or c == 0x1b;
+        if (known or n > 1 and i + n <= s.len and first_invalid(s[i .. i + n]) == null) {
+            good += n;
+            i += n;
+        } else i += 1;
+    }
+    return good * 4 >= s.len * 3;
+}
+
+// 字节照十六进制列头十六个：[00 61 73 6d ...]
+fn hex_bytes(out: mem.Allocator, s: []const u8, n: u64) []const u8 {
+    var text = List(u8).init(out);
+    text.push('[');
+    const shown = #min(s.len, 16);
+    for b, i in s[0..shown], [0..) { text.print($"{if (i != 0) " " else ""}{b:02x}"); }
+    text.append_slice(if (shown as u64 < n) " ...]" else "]");
+    return text.to_owned_slice();
 }
 
 // 元素是结构体、联合、切片……的切片：头几个照各自的样子写出来（最多 4 个，写到两百来个字就停）；读不到是 null

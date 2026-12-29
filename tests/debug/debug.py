@@ -318,13 +318,14 @@ def native(basalt, hello, clang, probe):
           r'.*s: \S*Set\(u32\) = len=1 \{ 3 \}.*m\.count: \S+ = 2.*xs\.items\[1\]: i32 = 5.*exited with code 0')
     # shown.bsl：指针指着的、结构体里嵌着的容器，时间、原子量、128 位的数；程序里没有的函数说清楚
     shown = build(basalt, 'tests/debug/shown.bsl')
-    out = session(['--batch', '--exe', shown], 'b shown.bsl:21\nc\nlocals\np shelf.next\nc\n')
+    out = session(['--batch', '--exe', shown], 'b shown.bsl:25\nc\nlocals\np shelf.next\nc\n')
     check('嵌着的容器、时间、原子量、128 位的数', out,
           r'shelf: \S+ = 0x\w+ -> \{ name = "top" len=3, rows = len=2 \[3, 4\], by = len=1 \{ 7: "seven" len=5 \}, next = 0x\w+ \}'
           r'.*by: \S.* = 0x\w+ -> len=1 \{ 7: "seven" len=5 \}.*wait: \S+ = 1\.5s\b.*when: \S+ = 2027-01-15T08:00:00Z'
           r'.*hits: \S+ = 5\b.*big: u128 = 1267650600228229401496703205376\b.*low: i128 = -6\b'
+          r'.*bytes: \S+ \S+ = \[00 61 73 6d 01 00 00 00\] len=8.*packet: [^=]*= "GET /\\x07 HTTP" len=11.*count: \*u32 = 0x\w+ -> 4\b'
           r'.*shelf\.next: \S+ = 0x\w+ -> \{ name = "last".*exited with code 0')
-    out = session(['--exe', shown], 'b shown.bsl:21\nc\np by.get(7)\nq\n')
+    out = session(['--exe', shown], 'b shown.bsl:25\nc\np by.get(7)\nq\n')
     check('程序里没有的函数说清楚', out, r'error: no such function or variable \(only the functions the program itself uses are in it\)')
     # until：跑到那里的临时断点，停下就撤（breaks 里没有它）；那里本来有断点的留着；up / down 换一帧
     out = session(['--batch', '--exe', values],

@@ -2590,7 +2590,8 @@ pub const Parser = struct {
         const body = self.branch();
         if (self.cur() == .kw_else) {
             return self.unsupported(
-                start, "'while … else' isn't part of basalt: use a function and return the result after the loop"
+                start,
+                "'while … else' isn't part of basalt: use a function and return the result after the loop (an 'else' meant for the 'if' in front needs the loop in braces: 'if (c) { while … } else …')"
             );
         }
         const w = mem.create(self.a, While);
@@ -3027,7 +3028,8 @@ pub const Parser = struct {
         };
         if (self.cur() == .kw_else) {
             return self.unsupported(
-                start, "'for … else' isn't part of basalt: use a function and return the result after the loop"
+                start,
+                "'for … else' isn't part of basalt: use a function and return the result after the loop (an 'else' meant for the 'if' in front needs the loop in braces: 'if (c) { for … } else …')"
             );
         }
         const f = mem.create(self.a, For);

@@ -216,7 +216,8 @@ fn cluster(sim: *io.SimIo, a: mem.Allocator) !void {
     db.crash();
     try #expect_error(error.timed_out, s.read_within(fs, &buf, .from_secs(60)));
     const again = db.restart();
-    try #expect(again.file_data("count").! == "2");
+    const left = again.file_data("count").![0] - '0'; // 没落盘的那次：种子是 0 时没了，别的种子可能写上了
+    try #expect(left == 2 or (sim.seed != 0 and left == 3));
     try g.spawn(counter, .{ again.io(), a });
     try s.write_all(fs, "+");
     try #expect_error(error.connection_reset, s.read(fs, &buf));
@@ -224,11 +225,11 @@ fn cluster(sim: *io.SimIo, a: mem.Allocator) !void {
     const t = try io.TcpStream.connect(fs, to[0]);
     defer t.close(fs);
     try t.write_all(fs, "-");
-    try #expect(try t.read(fs, &buf) == 1 and buf[0] == 3);
+    try #expect(try t.read(fs, &buf) == 1 and buf[0] == left + 1);
     // 进程死了：系统关了它的连接，马上知道；写了的都在
     again.kill();
     try #expect(try t.read(fs, &buf) == 0);
-    try #expect(again.file_data("count").! == "3");
+    try #expect(again.file_data("count").![0] == '0' + left + 1);
     try #expect_error(error.connection_refused, io.TcpStream.connect(fs, to[0]));
     try #expect_error(error.canceled, again.io().stat("count"));
 }

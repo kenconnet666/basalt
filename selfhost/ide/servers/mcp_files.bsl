@@ -903,12 +903,7 @@ fn inside(a: mem.Allocator, ix: *const LineIndex, entries: []const Outlined, off
 
 // off 在代码里、注释里还是字符串里：记号之间的是注释（空白对不上要找的字）
 fn part_at(toks: []const lexer.Token, off: u32) Part {
-    var lo: usize = 0;
-    var hi: usize = toks.len;
-    while (lo < hi) {
-        const mid = (lo + hi) / 2;
-        if (toks[mid].begin <= off) lo = mid + 1 else hi = mid;
-    }
+    const lo = toks.partition_point(|x| => x.begin <= off);
     if (lo == 0) return .comments;
     const tok = toks[lo - 1];
     if (off >= tok.end) return .comments;
