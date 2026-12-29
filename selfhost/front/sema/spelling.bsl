@@ -2146,6 +2146,11 @@ const written_otherwise = [_]Otherwise{
         .how = "math on a number is a builtin, written with '#': '#floor(x)', '#abs(x)', '#pow(x, 2)'"
     },
     .{
+        .on = .number,
+        .names = &.{ "encode_utf8", "utf8_encode", "to_utf8", "encode_utf_8", "to_char", "as_char", "len_utf8" },
+        .how = "a code point becomes bytes with 'const n = text.encode(c, &buf);', 'buf' being a [4]u8 and 'buf[0..n]' the text (import std.core.text)"
+    },
+    .{
         .on = .number, .names = &.{ "mod", "fmod", "rem", "modulo", "remainder", "rem_euclid" },
         .how = "the remainder of integers is written 'a % b', of floats 'a.wrap(b)' (in [0, b))"
     },
@@ -2310,6 +2315,20 @@ const builtins_elsewhere = [_]Otherwise{
             "static_cast", "reinterpret_cast"
         },
         .how = "a conversion is written 'x as T' (a value that doesn't fit stops a debug build; '#trunc(T, x)' cuts the high bits, '#bit_cast(T, x)' keeps the bits)"
+    },
+    .{
+        .on = .any,
+        .names = &.{
+            "enum_from_name", "string_to_enum", "str_to_enum", "enum_from_string", "enum_from_str", "parse_enum",
+            "tag_from_name",
+            "enum_parse"
+        },
+        .how = "the member with this name is 'fmt.parse_enum(E, s)', null when there's none (import std.core.fmt)"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "field_names", "fieldnames", "enum_names", "tag_names", "member_names", "enum_fields" },
+        .how = "go through '#fields(T)' when compiling, each has a '.name': 'for f in #fields(T) { … f.name … }'"
     },
     .{
         .on = .any, .names = &.{ "enum_from_int", "int_to_enum", "to_enum" },
@@ -2646,7 +2665,7 @@ pub fn seq_method(name: []const u8) ?[]const u8 {
         "step_by", "inspect", "scan", "group_by", "unique", "order_by", "to_list", "to_set", "collect", "count", "fold",
         "reduce", "sum", "any", "all", "none", "find", "nth", "contains", "position", "min_by", "max_by", "partition",
         "order_by_desc", "unique_by", "to_map", "associate", "count_by", "fold_by", "avg", "product", "cross_join",
-        "intersect", "except", "for_each"
+        "intersect", "except", "for_each", "peekable", "intersperse"
     } { if (same_loosely(w, name)) return w; }
     for m in seq_elsewhere { if (same_loosely(m[0], name)) return m[1]; }
     return if (name in .{ "to_vec", "to_array", "toArray" }) "collect" else null;

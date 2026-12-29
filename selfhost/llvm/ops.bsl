@@ -330,7 +330,8 @@ fn too_big(
         | (fi.is_signed as u32) << 8
         | (ti.is_signed as u32) << 9
         | (ti.is_size as u32) << 10
-        | ti.bits << 16;
+        | ti.bits << 16
+        | fi.bits << 24;
     const rt = e.runtime("bs_panic_too_big", e.void_t(), &.{ wide, wide, e.int_t(32), e.ptr_t(), e.int_t(32) }, true);
     _ = e.call_rt(rt, &.{
         e.api.build_int_cast2(e.b, a, wide, sign, ""), e.api.build_int_cast2(e.b, c, wide, sign, ""), e.i32_const(kind),

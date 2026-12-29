@@ -170,10 +170,17 @@ export fn bs_panic_too_big(a: u64, b: u64, kind: u32, file: [*:0]const u8, line:
         msg.byte(' ');
         one(b);
     }
+    const into: Fn() void = || => {
+        msg.byte(if (kind & 0x200 != 0) 'i' else 'u');
+        if (kind & 0x400 != 0) msg.text("size") else msg.number(kind >> 16 & 0xff);
+    };
     msg.text(" doesn't fit in ");
-    msg.byte(if (kind & 0x200 != 0) 'i' else 'u');
-    if (kind & 0x400 != 0) msg.text("size") else msg.number(kind >> 16);
-    if (how == 'c') msg.text(" ('#trunc(T, x)' cuts the high bits)");
+    into();
+    if (how == 'c' and kind >> 24 == (kind >> 16 & 0xff)) { // 一样宽，差的是符号
+        msg.text(" ('#bit_cast(");
+        into();
+        msg.text(", x)' keeps the bits)");
+    } else if (how == 'c') msg.text(" ('#trunc(T, x)' cuts the high bits)");
     bs_panic(msg.end_z(), file, line);
 }
 

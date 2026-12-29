@@ -748,6 +748,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 - **`std.core.collections`**：全是 basalt 写的泛型（C 库的泛型容器要么是宏要么是 `void *`，都不如自己展开）；`HashMap` 用 Swiss table + rapidhash：控制字节 8 个一组放进 `u64`、一次比完一组（SWAR，第六批有了 SIMD 换成 16 个一组），按组探查，最多装到 7/8；
   `m.get_or_put(a, k, v)`（2026-12-26）：有就给值的地址、没有先放进 v，只找一遍——计数 `m.get_or_put(a, w, 0).* += 1`，一个键一串 `m.get_or_put(a, k, .{}).push(a, x)`。
   `xs.retain(|x| => …)`（2026-12-26，同 Rust）：列表里只留说要的，先后不变，一遍走完（`m.retain(|k, v| => …)` 一样）。元素、值有 `deinit` 的给的是指针，不要的在里面放掉（2026-12-29，同 `get` 不给拷）。
+  浮点的 `x.wrap(by)` 落在 `[0, by)`；`x.wrap_signed(by)` 落在一半的两边：两个角度差多少、往哪边转近（2026-12-29）。
   `Deque` 能用下标：`q[i]` 是从前往后第 i 个，能赋值（2026-12-29）。
   `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希的进程种子由 `std.sys.startup` 生成。Windows 混合计数器、系统时间、进程与线程编号和地址，Linux 使用 `getrandom`，macOS 使用 `getentropy`，Android 使用 `arc4random_buf`。测试和模糊测试固定种子。这里的进程种子只供哈希使用；需要密码学随机数用 `io.random_bytes`。

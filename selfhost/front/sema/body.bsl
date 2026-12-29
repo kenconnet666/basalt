@@ -934,6 +934,28 @@ fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
     }
 }
 
+// deinit 什么也不做的（包着切片的迭代器：里头那个没有要放的）：放不放一样，不催
+fn idle_release(w: *World, ty: *Type) bool {
+    const f = method_of(w, ty, "deinit") ?? return false;
+    return does_nothing(w, f, 4);
+}
+
+fn does_nothing(w: *World, f: *hir.Function, depth: u32) bool {
+    if (depth == 0 or !ensure_body(w, f)) return false;
+    return f.body.!.stmts.items.all(|x| => idles(w, x, depth));
+}
+
+// 这条语句什么也不做：空的块、条件编译期就是假的 if、调的函数也什么都不做
+fn idles(w: *World, s: *const hir.Stmt, depth: u32) bool {
+    return switch (s.data) {
+        .expr => |e| if (e.data is .call c) does_nothing(w, c.callee, depth - 1) else is_constant(e),
+        .block => |b| b.stmts.items.all(|x| => idles(w, x, depth)),
+        .if_ => |i| if (i.cond.data is .bool_ on) (if (on) idles(w, i.then, depth)
+            else if (i.otherwise) |o| idles(w, o, depth) else true) else false,
+        else => false
+    };
+}
+
 // 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；没用到的局部变量
 pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u32) void {
     const blk = func.body.!;
@@ -976,7 +998,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     warn_release_hints(b);
     var told = false; // 分配器是参数收来的：它要是个区的，怎么写就不用还（一个函数说一次）
     for l in b.owned.items {
-        if (!l.used or l.released or regions.in_region(b, l)) continue;
+        if (!l.used or l.released or regions.in_region(b, l) or idle_release(b.x.c.w, l.ty)) continue;
         const handed = method_of(b.x.c.w, l.ty, "to_owned_slice") != null; // 列表：里面的东西交得出去
         b.x.c.warn(
             "S106", l.span,
@@ -3273,6 +3295,15 @@ fn variant_test(cond: *const ast.Node) ?ast.Binary {
     return if (t.op == .eq_eq and t.rhs.data == .enum_lit) t else null;
 }
 
+// f.default，f 是 #fields(T) 的一项：给 f 的写法；不是这种是 null
+fn field_default_of(b: *Body, cond: *const ast.Node) ?[]const u8 {
+    const n = if (cond.data is .comptime_expr x) x else cond;
+    const f = if (n.data is .field x) x else return null;
+    if (f.name != "default" or f.base.data is not .ident) return null;
+    const l = b.find_local(f.base.data.ident) ?? return null;
+    return if (types.comptime_only(l.ty)) b.x.c.span_text(b.at(f.base.span)) else null;
+}
+
 fn capture_subject(
     b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, payload: *?*hir.Expr
 ) ?*hir.Expr {
@@ -3286,6 +3317,11 @@ fn capture_subject(
             const name = if (c.name.len != 0) c.name else "x";
             const new = fmt.alloc_print(b.al(), $"{lhs} is .{test.rhs.data.enum_lit} {name}");
             rep(b, "S002", cond.span, $"what a variant holds is taken with 'is': 'if ({new}) …'");
+        } else if (field_default_of(b, cond)) |base| { // if (f.default) |d|：没写默认值的 .default 不是 null
+            rep(
+                b, "S002", cond.span,
+                $"'{base}.default' is the value itself, not an optional: ask first, 'if (comptime #has_default(T, {base}.name)) … {base}.default …'"
+            );
         } else rep(b, "S002", cond.span, $"a capture '|x|' needs an optional here, found {tname(b, o.ty)}");
         return null;
     }

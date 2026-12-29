@@ -2,7 +2,9 @@
 序列（内存里的数据处理；用户 2026-12-21 定去掉 from … select 以后它是唯一的写法，照 Java Stream、Kotlin Sequence、Rust Iterator、
 C# 的方法语法补齐）：把迭代器（next() 给 ?T 的）包成 Seq，链上接一节节，最后接 for，或者用出口跑完。
 - 不分配的一节：filter / map / filter_map / flat_map / take / skip / take_while / skip_while / step_by / enumerate / zip / chain /
-  inspect / scan / dedup；源头：items(切片)、range、of(迭代器)、rev(切片)、chunks(切片, n)、windows(切片, n)；
+  inspect / scan / dedup / intersperse；源头：items(切片)、range、of(迭代器)、rev(切片)、chunks(切片, n)、windows(切片, n)、
+  cycle(切片)（一圈圈没有头）、repeat(值, n)；
+- 自己一个个取、要先看一眼下一个的（词法、解析）：peekable()，给的是带 peek / next / next_if 的迭代器；
 - 要分配的一节（分配器写在调用处）：order_by / order_by_desc / then_by / then_by_desc（sort.bsl）、group_by、unique / unique_by、
   join / left_join / right_join / group_join / cross_join（group.bsl）、union_distinct / intersect / except / batches（sets.bsl）、reversed；
 - 出口：collect / to_list / to_set / to_map / associate / fold_by / count_by / partition / join_text（分配）、is_empty / equals / min_max / count / sum / avg / fold / reduce / min / max / min_by / max_by /
@@ -204,6 +206,20 @@ pub const Seq(I: type) = struct {
     @also_called("running_fold", "running_reduce", "prefix_fold")
     pub fn scan(self: Self, init: $A, f: Fn(A, T) A) Seq(Scan(I, A)) {
         return .{ .inner = .{ .src = self.inner, .acc = init, .f = f } };
+    }
+
+    // 每两个中间插一个 x（分隔符、逗号记号）
+    @releases
+    @also_called("separated_by", "interpose", "interleave_with", "intercalate")
+    pub fn intersperse(self: Self, x: T) Seq(Intersperse(I)) {
+        return .{ .inner = .{ .src = self.inner, .x = x } };
+    }
+
+    /// 能先看一眼下一个是什么再决定取不取：var t = seq.items(tokens).peekable(); if (t.next_if(|k| => k == .minus)) |_| …
+    @releases
+    @also_called("lookahead", "look_ahead", "buffered")
+    pub fn peekable(self: Self) Peek(I) {
+        return .{ .src = self.inner };
     }
 
     // 连着一样的只留第一个（用 ==；Rust 的 dedup）
@@ -782,6 +798,96 @@ pub fn windows(xs: []const $T, n: usize) Seq(Windows(T)) {
     return .{ .inner = .{ .xs = xs, .n = if (n == 0) 1 else n } };
 }
 
+// 切片一圈圈地给，没有头：配 take、zip 用（轮着发颜色、轮着派活）。空切片什么也不给
+pub fn cycle(xs: []const $T) Seq(Cycle(T)) {
+    return .{ .inner = .{ .xs = xs } };
+}
+
+// 同一个值给 n 次
+pub fn repeat(x: $T, n: usize) Seq(Repeat(T)) {
+    return .{ .inner = .{ .x = x, .left = n } };
+}
+
+pub const Cycle(T: type) = struct {
+    xs: []const T,
+    i: usize = 0,
+
+    pub fn next(self: *Self) ?T {
+        if (self.xs.len == 0) return null;
+        defer self.i = if (self.i + 1 == self.xs.len) 0 else self.i + 1;
+        return self.xs[self.i];
+    }
+};
+
+pub const Repeat(T: type) = struct {
+    x: T,
+    left: usize,
+
+    pub fn next(self: *Self) ?T {
+        if (self.left == 0) return null;
+        self.left -= 1;
+        return self.x;
+    }
+};
+
+pub const Intersperse(I: type) = struct {
+    src: I,
+    x: Item(I),
+    ahead: ?Item(I) = null, // 已经取出来、等着给的
+    begun: bool = false,
+
+    pub fn next(self: *Self) ?Item(I) {
+        if (self.ahead) |v| {
+            self.ahead = null;
+            return v;
+        }
+        const v = self.src.next() ?? return null;
+        if (!self.begun) {
+            self.begun = true;
+            return v;
+        }
+        self.ahead = v;
+        return self.x;
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
+// 看得见下一个的迭代器（next() 给 ?T，照样能接 for、seq.of）
+pub const Peek(I: type) = struct {
+    src: I,
+    ahead: ?Item(I) = null, // 看过了、还没取的
+    looked: bool = false,
+
+    /// 下一个是什么，不取走；没有了是 null
+    pub fn peek(self: *Self) ?Item(I) {
+        if (!self.looked) {
+            self.ahead = self.src.next();
+            self.looked = true;
+        }
+        return self.ahead;
+    }
+
+    pub fn next(self: *Self) ?Item(I) {
+        if (!self.looked) return self.src.next();
+        self.looked = false;
+        return self.ahead;
+    }
+
+    /// 下一个合 f 的意才取走，不合的留着、给 null
+    @also_called("next_when", "accept", "take_if", "consume_if")
+    pub fn next_if(self: *Self, f: Fn(Item(I)) bool) ?Item(I) {
+        const x = self.peek() ?? return null;
+        return if (f(x)) self.next() else null;
+    }
+
+    pub fn deinit(self: *Self) void {
+        drop(&self.src);
+    }
+};
+
 pub const RevIter(T: type) = struct {
     xs: []const T,
     i: usize,
@@ -1340,4 +1446,35 @@ test "出口：to_set / to_map / partition / join_text / avg / reduce / min_by /
         total += x;
     });
     try #expect(total == 19);
+}
+
+test "cycle、repeat、intersperse" {
+    const a = testing.allocator();
+    const xs = [_]i32{ 1, 2, 3 };
+    var round = cycle(&xs).take(7).collect(a);
+    defer round.deinit(a);
+    try #expect(round.items.eql(&.{ 1, 2, 3, 1, 2, 3, 1 }));
+    try #expect(cycle(xs[0..0]).take(3).count() == 0 and repeat(5 as u8, 4).sum() == 20 and repeat("x", 0).is_empty());
+    var mixed = items(&xs).intersperse(0).collect(a);
+    defer mixed.deinit(a);
+    try #expect(mixed.items.eql(&.{ 1, 0, 2, 0, 3 }));
+    try #expect(items(xs[0..1]).intersperse(9).count() == 1 and items(xs[0..0]).intersperse(9).count() == 0);
+}
+
+test "peekable：看了不取，next_if 合意才取；null 元素也分得清" {
+    var t = items("12+3").peekable();
+    var n: u32 = 0;
+    while (t.next_if(|c| => c >= '0' and c <= '9')) |c| { n = n * 10 + (c - '0'); }
+    try #expect(n == 12
+        and t.peek() == '+'
+        and t.peek() == '+'
+        and t.next() == '+'
+        and t.next() == '3'
+        and t.peek() == null);
+    try #expect(t.next() == null and t.next_if(|_| => true) == null);
+    var left: u32 = 0;
+    var u = range(0, 5).peekable();
+    _ = u.peek();
+    for x in u { left += x as u32; }
+    try #expect(left == 10);
 }

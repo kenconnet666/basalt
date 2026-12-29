@@ -8,7 +8,7 @@
 // #output: panic: integer overflow: -(-128) doesn't fit in i8
 // #output: panic: integer cast: 300 doesn't fit in u8 ('#trunc(T, x)' cuts the high bits)
 // #output: panic: integer cast: -1 doesn't fit in u32
-// #output: panic: integer cast: 18446744073709551615 doesn't fit in i64
+// #output: panic: integer cast: 18446744073709551615 doesn't fit in i64 ('#bit_cast(i64, x)' keeps the bits)
 // #output: panic: integer overflow
 // #output: panic: integer cast doesn't fit
 // #output: panic: integer overflow

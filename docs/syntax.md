@@ -2027,7 +2027,8 @@ const names = seq.items(users).map(|u| => u.name).join_text(a, ", ");
 
 - 源头：`items(切片)`、`range(lo, hi)`、`of(迭代器)`（带 `next()` 的：容器的 `iter()`、生成器）、`rev(切片)`、`chunks(切片, n)`、`windows(切片, n)`。
 - 不分配的一节：`filter` / `map` / `filter_map` / `flat_map` / `take` / `skip` / `take_while` / `skip_while` / `step_by` / `enumerate` / `zip` /
-  `chain` / `inspect` / `scan` / `dedup`。
+  `chain` / `inspect` / `scan` / `dedup` / `intersperse(x)`（每两个中间插一个，2026-12-29）；源头另有 `seq.cycle(切片)`（一圈圈没有头，配 `take`、`zip`）、`seq.repeat(值, n)`。
+- 自己一个个取、要先看一眼的（词法、解析）：`var t = seq.items(xs).peekable()`，`t.peek()` 看下一个不取，`t.next()`、`t.next_if(|x| => …)` 合意才取（2026-12-29）。
 - 要分配的一节，分配器写在调用处（不藏分配）：`order_by` / `order_by_desc` 后面接 `then_by` / `then_by_desc`（稳定排序，键是文本的按字节比、
   可空的 null 在前）；`group_by`（键按第一次出现的先后，组是 `Group`：`.key`、`.items`、`count` / `sum(|x| => …)` / `min` / `max` / `avg`）；
   `unique` / `unique_by`（`distinct` 是关键字）；`join` / `left_join` / `right_join`（哈希连接，给 `.{ .a, .b }`，left 的 `.b`、right 的 `.a` 可空）、

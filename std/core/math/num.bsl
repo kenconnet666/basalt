@@ -119,6 +119,12 @@ pub fn wrap(x: $T, by: T) T {
     return if (r >= by) 0 else r; // 很小的负数加上 by 会舍入成 by 本身
 }
 
+/// 同 wrap，落在 [-by/2, by/2) 里：两个角度差多少、往哪边转近——(want - now).wrap_signed(360)
+@also_called("angle_diff", "wrap_angle", "delta_angle", "wrap_centered", "shortest_angle")
+pub fn wrap_signed(x: $T, by: T) T {
+    return wrap(x + by / 2, by) - by / 2;
+}
+
 pub fn is_nan(x: $T) bool {
     float(T);
     return x != x;

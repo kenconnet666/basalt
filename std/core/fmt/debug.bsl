@@ -123,7 +123,8 @@ fn write_struct(w: io.Writer, v: *const $T) !void {
     if (comptime #has_method(T, "iter")) {
         if (#params(T.iter).len == 1) return write_each(w, v);
     }
-    try w.write(if (#is_anon(T)) "." else #type_name(T));
+    const name = #type_name(T);
+    try w.write(if (#is_anon(T) or name.starts_with("struct {")) "." else name); // 就地写的、没起名字的也是 .{ … }
     try w.write("{");
     for f, i in #fields(T), [0..) {
         try w.write(if (i == 0) " " else ", ");
