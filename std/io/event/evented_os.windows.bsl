@@ -9,12 +9,11 @@ import std.core.mem;
 import std.core.collections.{HashMap};
 import ..fs.{File, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset, watch_filter};
 import ..net.{Address, Datagram, SockAddr, Socket};
-import ..process.{Child, Command};
+import ..process.{Child};
 import ..fs.{close_file, open_file, watch_open_path};
 import ..net.{
     bind_sock, close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr
 };
-import ..process.{kill_child, spawn_child, wait_blocking};
 import ..win32.{finish_windows};
 
 pub const Backend = struct {
@@ -161,9 +160,11 @@ pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
     return h;
 }
 
-// 父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
-pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
-    var c = try spawn_child(cmd, true);
+// 起一个进程慢到不该占着循环的线程
+pub const ev_slow_spawn = true;
+
+// 刚起好的子进程：父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
+pub fn ev_adopt_child(b: *Backend, c: *Child) !void {
     const ends = [3]?File{ c.stdin, c.stdout, c.stderr };
     for end in ends {
         const f = end ?? continue;
@@ -177,12 +178,9 @@ pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
                     close_file(y);
                 }
             }
-            kill_child(&c);
-            _ = wait_blocking(&c);
             return error.system_resources;
         }
     }
-    return c;
 }
 
 // 常驻线程做完的（结果已经在 op.res 里）：本地套接字连上的、accept 到的接到完成端口上

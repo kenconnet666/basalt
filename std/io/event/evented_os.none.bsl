@@ -2,7 +2,7 @@
 import std.core.mem;
 import ..fs.{File, OpenOptions, RecvReq, SendToReq, WatchReq};
 import ..net.{Address, Datagram, Socket};
-import ..process.{Child, Command};
+import ..process.{Child};
 
 pub const Backend = struct {};
 
@@ -88,10 +88,11 @@ pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
     unreachable;
 }
 
-pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
+pub const ev_slow_spawn = false;
+
+pub fn ev_adopt_child(b: *Backend, c: *Child) !void {
     _ = b;
-    _ = cmd;
-    unreachable;
+    _ = c;
 }
 
 pub fn ev_after_pool(b: *Backend, e: *EvOp) void {

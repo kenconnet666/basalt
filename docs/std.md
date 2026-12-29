@@ -566,7 +566,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
 - 本地的流套接字（用例 `run/net`）：`io.LocalListener.listen(io, path)` / `accept`、`io.LocalStream.connect(io, path)`，读写同 TCP；两个平台都是 AF_UNIX
   （自己定的：Windows 10 1803 起有，不用命名管道，两边一套接口、事件版跟 TCP 走同样的收发）；Windows 上 accept 用 AcceptEx、connect 交给常驻线程（ConnectEx 不支持 AF_UNIX），
   `close` 时删掉套接字文件。
-- 事件版的元数据操作（stat / 删除 / 改名 / 建目录 / 读目录）和 `run_blocking` 交给几个常驻线程（第一次用时起、忙不过来时再加，最多 4 个）；
+- 事件版的元数据操作（stat / 删除 / 改名 / 建目录 / 读目录）和 `run_blocking` 交给几个常驻线程（第一次用时起、忙不过来时再加，照核数最多 4 到 32 个，`Options.blocking_threads` 能定；2026-12-29 以前写死 4 个）；
+  Windows 上起进程也交给它们（2026-12-29）：起一个要几毫秒到几十毫秒，以前占着循环的线程，32 个协程起 200 个 `cmd` 要 4.6 秒，现在 0.96 秒，和线程版一样；
   别的线程的 `futex_wake` 请循环的线程去叫（Windows 投完成包、Linux 写 eventfd），会这样叫的要在 `Evented.init` 里设 `.wake_from_threads`
   （不然“所有协程都在等”当成死锁）。
 - 阻塞版的取消不做了（2026-12-10 自己定的）：阻塞版给命令行工具和测试用（结果确定），要打断正在等的线程得在每个系统调用上配 CancelSynchronousIo / 信号，

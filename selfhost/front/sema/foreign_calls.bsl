@@ -114,6 +114,12 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             fix(b, "change to 'put'", f.name_span, "put");
         if (f.name == "iterator" and method_of_any(b, t, "iter"))
             b.x.c.fix("change to 'iter'", b.at(f.name_span), "iter");
+    } else if (f.name == "words" and types.is_string(t)) { // text.words 按 Unicode 分词、空白标点也各是一段，多半不是要的
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method 'words': the pieces between spaces are 's.split_whitespace()'; words as Unicode sees them, 'text.words(s)'"
+        );
+        fix(b, "write 'split_whitespace'", f.name_span, "split_whitespace");
     } else if (spelling.function_not_method(b.x.c, b.at(f.name_span), t, f.name)) |x| {
         var it = x;
         it.by_ref = x.by_ref and base.ty.data != .pointer; // 手里已经是指针的不用再取地址

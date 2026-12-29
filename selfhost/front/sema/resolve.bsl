@@ -425,6 +425,13 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         };
         return say(fmt.alloc_print(a, $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'"));
     }
+    // 标准库里：底下的模块里一字不差的，比别的包里同名的、长得像的准（thread.Mutex 是 sync 的，不是 io 的）；
+    // 外面一层转出了的说外面那个（io.fs.Watcher 是 io.Watcher）
+    if (prefix.starts_with("std")) if (spelling.in_submodule(m, name, at.unit)) |inner| {
+        const x = spelling.in_outer(m, name) ?? inner;
+        say(x.how);
+        return spelling.move_fix(m, at, name, x.path);
+    };
     if (m.w.prog.sole_exporter(at.unit, m.src().package, name)) |other| { // ui.view.{Harness}：依赖的别的包里有，正好一处
         say(fmt.alloc_print(a, $"it's in '{other}': 'import {other}.{{{name}}};'"));
         if (whole_path)

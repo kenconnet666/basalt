@@ -305,6 +305,7 @@ pub const SplitWhitespace = struct {
 };
 
 /// 按空白切成一个个词（只认 ASCII 的空白；按 Unicode 的规则分词是 text.words）
+@also_called("words", "fields", "split_words", "split_ascii_whitespace", "tokens")
 pub fn split_whitespace(s: []const u8) SplitWhitespace {
     return .{ .rest = s };
 }

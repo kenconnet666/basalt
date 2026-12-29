@@ -167,9 +167,11 @@ pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
     return watch_open_path(path);
 }
 
-pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
+pub const ev_slow_spawn = false;
+
+pub fn ev_adopt_child(b: *Backend, c: *Child) !void {
     _ = b;
-    return spawn_child(cmd, false);
+    _ = c;
 }
 
 pub fn ev_after_pool(b: *Backend, e: *EvOp) void {
@@ -591,12 +593,12 @@ import ..net.{
     Address, Datagram, SockAddr, Socket, TcpListener, TcpStream, UdpSocket, UnixAddr
 };
 import ..net.sock.{sock_connect};
-import ..process.{Child, Command};
+import ..process.{Child};
 import ..fs.{blocking, errno, open_file, read_file, run_blocking, sleep_thread, watch_open_path, write_file};
 import ..net.{
     close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr, unix_sockaddr
 };
-import ..process.{run as run_process, spawn_child, wait_blocking};
+import ..process.{run as run_process, wait_blocking};
 
 fn add_one(x: u32) u32 {
     return x + 1;

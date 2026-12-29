@@ -854,6 +854,12 @@ pub const ModuleWay = struct {
 };
 const module_ways = [_]ModuleWay{
     .{
+        .module = "hash",
+        .names = &.{ "Hasher", "Hash", "DefaultHasher", "Wyhash", "XxHash", "XxHash64", "XxHash3", "Fnv1a", "new" },
+        .how = "several pieces into one hash is 'var h = hash.Xxh64.init(0); h.update(bytes); h.final()'; one piece is 'hash.rapidhash(bytes, 0)'",
+        .to = "Xxh64"
+    },
+    .{
         .module = "json",
         .names = &.{
             "from_str", "from_text", "from_string", "from_slice", "from_json", "parse_str", "parse_text",
@@ -1109,7 +1115,7 @@ const module_ways = [_]ModuleWay{
 
 /// 模块 m 里没有、它下面的一个模块里有：在哪个里（thread.Mutex 在 std.thread.sync）；没有是 null。from 是在哪个模块里问的：
 /// 别的包只看得见 m 转出的那几个（kit 的 shared/color.bsl 转出来叫 kit.color），照转出的名字说，没转出的不提
-pub fn in_submodule(m: *Checker, name: []const u8, from: u32) ?struct { how: []const u8, path: []const u8 } {
+pub fn in_submodule(m: *Checker, name: []const u8, from: u32) ?Whereabouts {
     const units = m.w.prog.units.items;
     const top = m.src().prefix;
     for *x, i in m.w.mods, [0..) {
@@ -1128,6 +1134,29 @@ pub fn in_submodule(m: *Checker, name: []const u8, from: u32) ?struct { how: []c
             .how = fmt.alloc_print(m.al(), $"it's in '{shown}': 'import {shown};', then '{last}.{name}'"),
             .path = fmt.alloc_print(m.al(), $"{shown}.{name}")
         };
+    }
+    return null;
+}
+
+/// 一个名字其实在哪：怎么说、全名（std.thread.sync.Mutex）
+pub const Whereabouts = struct { how: []const u8, path: []const u8 };
+
+/// 模块 m 里没有、它外面的一层对外有：io.fs.Watcher 是 io.Watcher
+pub fn in_outer(m: *Checker, name: []const u8) ?Whereabouts {
+    const units = m.w.prog.units.items;
+    var top = m.src().prefix;
+    while (top.last_index_of(".")) |k| {
+        top = top[0..k];
+        for *x, i in m.w.mods, [0..) {
+            if (i >= units.len or !units[i].is_index or units[i].prefix != top) continue;
+            const s = resolve.exports(x, name) ?? continue;
+            if (s.kind == .module or s.kind == .builtin_module) continue;
+            const last = if (top.last_index_of(".")) |j| top[j + 1 ..] else top;
+            return .{
+                .how = fmt.alloc_print(m.al(), $"it's '{last}.{name}' (import {top})"),
+                .path = fmt.alloc_print(m.al(), $"{top}.{name}")
+            };
+        }
     }
     return null;
 }

@@ -329,33 +329,47 @@ pub const Program = struct {
     // ------------------------------------------------------------ 读模块
 
     /// 模块 unit 的包依赖的那些包里（除了 not），正好一个的 index.bsl 对外有 name：import 它时叫什么。
-    /// 没 import 过的包没装进来，读它的 index.bsl 看（只在报错时来这里）
+    /// 没 import 过的包没装进来，读它的 index.bsl 看（只在报错时来这里）。not 是 std 的包：std 的别的包也看（sys.cpu_count 在 std.thread）
     pub fn sole_exporter(self: *Program, unit: u32, not: u32, name: []const u8) ?[]const u8 {
         const a = self.al();
         var found: ?[]const u8 = null;
         for d in self.packages.items[self.units.items[unit].package].deps.items {
-            if (d.index == not) continue;
-            const text = io.read_file(io.blocking(), a, io.path.join(a, self.packages.items[d.index].dir, "index.bsl"))
-                catch continue;
-            if (!text.contains(name)) continue;
-            var diags = Diags{ .a };
-            const m = parser.parse(a, text, &diags);
-            var has = false;
-            for x in m.decls {
-                switch (x.data) {
-                    .fn_decl => |f| has = has or f.is_pub and f.name == name,
-                    .var_decl => |v| has = has or v.is_pub and v.name == name,
-                    .import_decl => |im| if (im.is_pub) for it in im.items {
-                        has = has or (if (it.alias.len != 0) it.alias else it.name) == name;
-                    },
-                    else => {},
-                }
-            }
-            if (!has) continue;
+            if (d.index == not or !self.gives_out(io.path.join(a, self.packages.items[d.index].dir, "index.bsl"), name))
+                continue;
             if (found != null) return null;
             found = d.name;
         }
+        const mistaken = self.packages.items[not].dir;
+        if (found != null or !self.in_std(mistaken)) return found;
+        for d in self.list_dir(self.std_root).dirs.items {
+            const dir = io.path.join(a, self.std_root, d);
+            if (dir == mistaken or !self.gives_out(io.path.join(a, dir, "index.bsl"), name)) continue;
+            if (found != null) return null;
+            found = fmt.alloc_print(a, $"std.{d}");
+        }
         return found;
+    }
+
+    // 文件 path 里 pub 着 name（声明的、转出的；pub import .x.* 的跟着去看）
+    fn gives_out(self: *Program, path: []const u8, name: []const u8) bool {
+        const a = self.al();
+        const text = io.read_file(io.blocking(), a, path) catch return false;
+        var diags = Diags{ .a };
+        const m = parser.parse(a, text, &diags);
+        for x in m.decls {
+            const has = switch (x.data) {
+                .fn_decl => |f| f.is_pub and f.name == name,
+                .var_decl => |v| v.is_pub and v.name == name,
+                .import_decl => |im| im.is_pub
+                    and (im.items.any(|it| => (if (it.alias.len != 0) it.alias else it.name) == name)
+                        or im.glob and im.dots == 1 and im.path.len == 1 and self.gives_out(
+                            io.path.join(a, io.path.parent(path), fmt.alloc_print(a, $"{im.path[0]}.bsl")), name
+                        )),
+                else => false,
+            };
+            if (has) return true;
+        }
+        return false;
     }
 
     /// 文件 unit 在拿来用的包里（下载的、std、工作区外面的），不是写程序的人正在写的

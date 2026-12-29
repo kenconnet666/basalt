@@ -31,9 +31,9 @@ import .sched;
 import ..fs.{File, Io, Op, OpSys, OpenOptions, failed_res};
 import ..net.{Address, Socket};
 import ..process.{Child, Command};
-import ..fs.{blocking, close_file, do_blocking};
+import ..fs.{blocking, close_file, do_blocking, run_blocking};
 import ..net.{close_sock, local_listen_sync, tcp_listen_sync, udp_bind_sync};
-import ..process.{kill_child};
+import ..process.{kill_child, spawn_child, wait_blocking};
 
 // 计时器、等 futex 的、就绪队列的一项：和模拟共用的调度骨架（sched.bsl）
 const Timer = sched.Timer(EvOp);
@@ -115,6 +115,7 @@ pub const Evented = struct {
     remote: RawList(*EvOp),
     remote_wakes: RawList(RemoteWake),
     // 常驻线程：从 pool_jobs 里取活（第一次用时起，忙不过来时再加，最多 pool_max 个）
+    pool_max: usize,
     pool_lock: sync.Mutex,
     pool_jobs: Deque(*EvOp),
     pool_sem: sync.Semaphore,
@@ -126,6 +127,8 @@ pub const Evented = struct {
         stack_size: usize = 256 * 1024, // spawn 起的协程的栈
         // 别的线程（不是 run_blocking 交出去的）会 futex_wake 这个循环里等着的时设上：所有的都在等时不当成死锁，等别的线程来叫
         wake_from_threads: bool = false,
+        // 常驻线程最多几个（run_blocking、起进程、没有异步接口的那些在上面做；用到才起）；0 照核数，4 到 32 个
+        blocking_threads: u32 = 0,
     };
 
     pub fn init(a: mem.Allocator, opts: Options) !Evented {
@@ -148,6 +151,8 @@ pub const Evented = struct {
             .pool_jobs = .{},
             .pool_sem = .{},
             .pool_threads = .{},
+            .pool_max = if (opts.blocking_threads != 0) opts.blocking_threads as usize
+                else thread.cpu_count().clamp(4, 32),
             .pool_busy = 0,
             .pool_stop = false,
         };
@@ -346,9 +351,18 @@ pub const Evented = struct {
         return ev_watch_open(&self.os, path);
     }
 
-    // Windows：父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
+    // Windows 上交给常驻线程起：起一个要几毫秒到几十毫秒（杀毒软件还要看一眼 exe），在这个线程上起的话别的协程都停着，
+    // 几十个一起起也只能一个一个来（2026-12-29 量的：32 个协程起 200 个 cmd，4.6 秒 → 0.96 秒）。别的系统零点几毫秒，就地起。
+    // Windows 上父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
     pub fn process_spawn(self: *Evented, cmd: *const Command) !Child {
-        return ev_process_spawn(&self.os, cmd);
+        var c = if (ev_slow_spawn) try run_blocking(self.io(), spawn_child, .{ cmd, true })
+            else try spawn_child(cmd, true);
+        ev_adopt_child(&self.os, &c) catch |e| {
+            kill_child(&c);
+            _ = wait_blocking(&c);
+            return e;
+        };
+        return c;
     }
 
     pub fn process_kill(self: *Evented, c: *Child) void {
@@ -524,7 +538,7 @@ pub const Evented = struct {
         var queued = false;
         var g = self.pool_lock.lock();
         const n = self.pool_threads.items.len;
-        if (n < pool_max and self.pool_busy + self.pool_jobs.len() >= n) { // 都忙着：再起一个
+        if (n < self.pool_max and self.pool_busy + self.pool_jobs.len() >= n) { // 都忙着：再起一个
             if (thread.spawn(heap.gpa(), .{}, pool_worker, .{self})) |t| {
                 self.pool_threads.push(self.a, t);
             } else |_| {}
@@ -572,8 +586,6 @@ pub const Evented = struct {
         finished.deinit();
     }
 };
-
-const pool_max: usize = 4;
 
 // 别的线程请循环的线程叫的 futex
 const RemoteWake = struct { addr: *const u32, all: bool };

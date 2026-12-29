@@ -142,7 +142,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
         try fs.sleep(.from_ms(20));
         waited = napping.try_wait();
     }
-    try #expect(waited.! == 0);
+    try #expect(waited == 0);
 
     // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
     var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
