@@ -357,6 +357,8 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
                 $"{it.display} has no method '{f.name}': {spelling.not_method(b.x.c, n, &f, &x)}"
             );
             spelling.offer_function(b.x.c, n, &f, &x, args.len);
+        } else if (spelling.written_on_std(it.display, f.name)) |how| {
+            rep(b, "S012", f.name_span, $"{it.display} has no method '{f.name}': {how}");
         } else spelling.rep_like(
             b, "S012", f.name_span, $"{it.display} has no method '{f.name}'", f.name, spelling.of_interface(it, f.name)
         );

@@ -14,6 +14,7 @@ import std.core.text;
 
 pub import .print.{buf_print, alloc_print};
 pub import .parse.{parse_int, parse_float, parse_exponent, parse_enum};
+pub import .scan.{scan, Scanned};
 pub import .debug.{write_debug, write_numbers};
 pub import .shown.{bytes, grouped, repeated};
 import .ryu;

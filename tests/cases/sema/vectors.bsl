@@ -75,7 +75,8 @@ fn masked(xs: []f32, bs: []bool, us: []u3) void {
 fn runtime_only() void {
     comptime {
         const xs = [_]f32{ 1, 2, 3, 4 };
-        _ = #load(F4, xs[0..]); // #error(S028): reading and writing memory as vectors only happens at run time
+        _ = #load(F4, xs[0..]);
+        _ = #load(F4, xs[1..]); // #error(S028): a vector of 4 is read or written here, and only 3 are left
     }
 }
 

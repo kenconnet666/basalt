@@ -104,7 +104,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             const new = fmt.alloc_print(b.al(), $"seq.of({n_text(b, f.base.span)}).count()");
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         } else chain_from(b, &f, "seq.of(");
-    } else if (spelling.written_on_map(tname(b, t), f.name)) |how| {
+    } else if (spelling.written_on_std(tname(b, t), f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         entry_to_get_or_put(b, n, &f, c);
         if (how.starts_with("'s.put(a, x)' puts it in") and stands_alone(b, n)) // seen.add(3); 不看结果：换个名字就行

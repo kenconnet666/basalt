@@ -890,19 +890,29 @@ const Interp = struct {
             },
             .fn_ref => |f| return .{ .func = f },
             .call_value => |c| {
-                if (c.closure) {
-                    self.fail(e.span, "it calls a closure (an 'Fn' value that captures variables)");
-                    return .undef;
-                }
                 const callee = self.eval(c.callee);
-                if (self.stop() or !self.need(callee == .func, callee, e.span)) return .undef;
+                if (self.stop()) return .undef;
+                if (c.closure) { // 第一个实参是上下文：抓到的变量都是指着外层那几格的指针（没抓东西的不看它）
+                    const pair = callee == .agg and callee.agg.len == 2 and callee.agg[0] == .func;
+                    if (!self.need(pair or callee == .func, callee, e.span)) return .undef;
+                    const vals = self.cells(1 + c.args.len);
+                    vals[0] = if (pair) callee.agg[1] else .{ .ptr = .{} };
+                    for x, i in c.args, [0..) {
+                        vals[1 + i] = self.owned(x);
+                        if (self.stop()) return .undef;
+                    }
+                    return self.call_vals(if (pair) callee.agg[0].func else callee.func, vals, e.span);
+                }
+                if (!self.need(callee == .func, callee, e.span)) return .undef;
                 return self.call_fn(callee.func, c.args, e.span);
             },
             .make_closure => |mc| {
-                // 不带上下文的（函数名当 Fn：query.many(Post, .{ .where = big_post })）就是一个函数值：能放、能传，调它照旧不行
-                if (mc.ctx == null) return .{ .func = mc.func };
-                self.fail(e.span, "it makes a closure (an 'Fn' value that captures variables)");
-                return .undef;
+                // 不带上下文的（函数名当 Fn：query.many(Post, .{ .where = big_post })）就是一个函数值；带的是两格：函数、上下文
+                const at = mc.ctx ?? return .{ .func = mc.func };
+                const pair = self.cells(2);
+                pair[0] = .{ .func = mc.func };
+                pair[1] = self.eval(at);
+                return .{ .agg = pair };
             },
             .hash => {
                 self.fail(e.span, "'#hash' depends on the hash seed of the running program");
@@ -1507,7 +1517,8 @@ const Interp = struct {
         return self.scalar_intrinsic(x.op, vs, t0, rt, s);
     }
 
-    // 向量、矩阵专有的内建：#splat、#shuffle、#select、#reduce_*、#transpose、矩阵乘、#bitmask；读写内存的（#load……）只在运行时
+    // 向量、矩阵专有的内建：#splat、#shuffle、#select、#reduce_*、#transpose、矩阵乘、#bitmask、整个向量的 #load / #store；
+    // 按掩码、按下标读写内存的只在运行时
     fn vector_intrinsic(self: *Interp, x: hir.Intrinsic, v: []Val, rt: *Type, s: Span) ?Val {
         switch (x.op) {
             .splat => return self.lanes(rt.data.vector.len, |_| => self.copy(v[0])),
@@ -1584,12 +1595,40 @@ const Interp = struct {
                 }
                 return acc;
             },
-            .vec_load, .vec_store, .masked_load, .masked_store, .gather, .scatter => {
+            .vec_load, .vec_store => {
+                const load = x.op == .vec_load;
+                if (x.args.len > if (load) 2 else 3) {
+                    self.fail(s, "reading and writing a matrix with a stride only happens at run time");
+                    return Val.undef;
+                }
+                const n = (if (load) rt else x.args[1].ty).data.vector.len;
+                return self.lanes_at(v[0], n, s, |at| => {
+                    if (load) return self.lanes(n, |i| => self.copy(at[i as usize]));
+                    for i in [0 .. n as usize) { at[i] = self.copy(lane(v[1], i)); }
+                    return Val.void_;
+                });
+            },
+            .masked_load, .masked_store, .gather, .scatter => {
                 self.fail(s, "reading and writing memory as vectors only happens at run time");
                 return Val.undef;
             },
             else => return null,
         }
+    }
+
+    // 按向量读写的那几格：p（切片或者 [*]T）起 n 个元素，够的话交给 f
+    fn lanes_at(self: *Interp, p: Val, n: u64, s: Span, f: Fn([*]Val) Val) Val {
+        const r = if (p == .slice) p.slice else if (p == .ptr) p.ptr else Ref{};
+        const at = r.at ?? {
+            _ = self.need(false, p, s);
+            return .undef;
+        };
+        const room = if (p == .slice) r.len else r.room;
+        if (room != no_room and room < n) {
+            self.fail(s, fmt.alloc_print(self.a, $"a vector of {n} is read or written here, and only {room} are left"));
+            return .undef;
+        }
+        return f(at);
     }
 
     // 标量的内建：t0 是第一个实参的类型，rt 是结果的类型（向量逐个分量算时是分量的类型）
@@ -2115,6 +2154,10 @@ const Interp = struct {
 
     fn to_hir(self: *Interp, v: Val, t: *Type, s: Span) ?*hir.Expr {
         if (t.data == .error_) return self.mk(t, s, .undef);
+        if (t.data == .closure and v == .agg) {
+            self.fail(s, "the result is a closure (an 'Fn' value) that uses variables of the compile-time run");
+            return null;
+        }
         switch (v) {
             .undef, .void_ => return self.mk(t, s, .undef),
             .int => |i| return self.mk(t, s, .{ .int = fit(i, t) }),

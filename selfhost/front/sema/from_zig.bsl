@@ -225,7 +225,7 @@ const calls = [_]Call{
         .how = "pieces between spaces are 's.split_whitespace()', between something else 's.split(sep)' (this one gives the empty pieces too)"
     },
     .{ .name = "mem.join", .args = 3, .write = "$r2.join($0, $1)" },
-    .{ .name = "mem.concat", .args = 3, .write = "$r2.join($0, \"\")" },
+    .{ .name = "mem.concat", .args = 3, .write = "$r2.concat($0)" },
     .{ .name = "mem.copyForwards", .args = 3, .write = "mem.copy_forwards($1, $2)" },
     .{ .name = "mem.copyBackwards", .args = 3, .write = "mem.copy_backwards($1, $2)" },
     .{ .name = "mem.zeroes", .args = 1, .write = "#zero($0)" },

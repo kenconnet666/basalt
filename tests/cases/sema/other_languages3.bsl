@@ -22,7 +22,7 @@ fn on_builtin(s: []const u8, ys: []i32, n: i32) void {
     _ = s.toInt(); // #error(S012): write 'fmt.parse_int(i32, s, 10)' (import std.core.fmt)
     _ = s.parseFloat(); // #error(S012): write 'fmt.parse_float(f64, s)' (import std.core.fmt)
     _ = n.length(); // #error(S012): i32 has no method 'length'
-    _ = ys.concat(ys); // #error(S012): []i32 has no method 'concat'
+    _ = ys.concat(ys); // #error(S012): both, one after the other, in a new one is '.{ xs, ys }.concat(a)'
 }
 
 fn other_names(s: []const u8, ys: []i32) void {

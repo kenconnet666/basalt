@@ -269,6 +269,20 @@ pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) []u8 {
     return out;
 }
 
+// 几段切片接成一段新的，从 a 分配：.{ xs, ys }.concat(a)
+@also_called("flatten", "flat", "chain")
+pub fn concat(parts: []const []const $T, a: mem.Allocator) []T {
+    var n: usize = 0;
+    for p in parts { n += p.len; }
+    const out = mem.alloc(a, T, n);
+    var at: usize = 0;
+    for p in parts {
+        mem.copy(out[at .. at + p.len], p);
+        at += p.len;
+    }
+    return out;
+}
+
 // 稳定地排好（相等的保持原来的先后）：归并，要一块和 xs 一样大的缓冲，从 a 分配
 pub fn sort_stable(xs: []$T, a: mem.Allocator, less: Fn(*const T, *const T) bool) void {
     return merge.sort_by(a, xs, less);

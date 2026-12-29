@@ -174,6 +174,17 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             if (nowhere(b, c.callee) and (print_elsewhere(b, n, c) or library_call(b, n, c))) // console.log(x)、strconv.Atoi(s)
                 return call_failed(b, n, c);
             if (as_type_name(b.ctx(), f.base)) |t| return static_call(b, n, t, f, c);
+            if (f.base.data == .istring and c.args.len == 1 and f.name in .{
+                "alloc", "dupe", "to_owned", "to_string"
+            }) {
+                // $"…{x}…".alloc(a)：在 a 里拼一段字
+                const new = fmt.alloc_print(
+                    b.al(), $"fmt.alloc_print({n_text(b, c.args[0].span)}, {n_text(b, f.base.span)})"
+                );
+                rep(b, "S012", f.name_span, $"text put together in an allocator is '{new}' (import std.core.fmt)");
+                fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+                return mk(b, b.tt().slice(b.tt().u8_t(), false), n.span, .undef); // 照拼好的接着查
+            }
             const base = field_base(b, c.callee, f);
             if (is_err(base.ty)) {
                 code_index.index_guessed_member(b, f.name_span, base.ty, f.name, .method);
@@ -214,9 +225,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             }
             var found: ?*hir.Function = if (nd0 != null) method_of(b.x.c.w, t, f.name) else null;
             if (found == null) found = default_for(b, t, f.name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
-            if (found == null and (nd0 == null or flags_enum(base.ty))) { // 内建的类型（切片、数组、字符串）：std 给它挂的方法，接收者当第一个实参
+            const seq = as_array(b, f.base, base);
+            if (found == null and (nd0 == null or flags_enum(base.ty) or seq != base)) { // 内建的类型（切片、数组、字符串）：std 给它挂的方法，接收者当第一个实参
                 if (plain_search(b, t, &f, c.args)) return call_failed(b, n, c);
-                if (call_builtin_method(b, n, c, base, f.base.span, f.name)) |result| return result;
+                if (call_builtin_method(b, n, c, seq, f.base.span, f.name)) |result| return result;
             }
             const func = found;
             if (func == null) {
@@ -322,6 +334,22 @@ pub fn call_builtin_method(
     return call_direct(b, n, sf, self, c);
 }
 
+// .{ xs, ys }.concat(a)、.{ "a", s }.join(a, "")：写着的一串同类型的值，找方法时当数组看（元组自己没有方法）
+fn as_array(b: *Body, written: *const ast.Node, base: *hir.Expr) *hir.Expr {
+    if (written.data != .anon_init or base.data != .struct_init or base.ty.data != .struct_) return base;
+    const items = base.data.struct_init;
+    if (base.ty.data.struct_.shape != .tuple or items.len == 0) return base;
+    // 一段段的：&a、&b 指着的数组不一样长也行，都当切片
+    const part = |t: *Type| => if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .array)
+        b.tt().slice(t.data.pointer.elem.data.array.elem, true) else t;
+    var elem = part(items[0].ty);
+    for x in items[1..] { elem = peer_type(b, elem, part(x.ty)) ?? return base; }
+    if (elem.is_untyped() or is_err(elem)) return base;
+    const out = mem.alloc(b.al(), *hir.Expr, items.len);
+    for *to, x in out, items { to.* = coerce(b, x, elem); }
+    return mk(b, b.tt().array(elem, items.len as u64), written.span, .{ .array_init = out });
+}
+
 // 内建类型的方法的接收者：切片原样；指向数组的指针、能取地址的数组变成整个数组的切片；别的不是
 pub fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
     const tt = b.tt();
@@ -359,9 +387,17 @@ pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
     for mod in mods {
         if (!bytes and mod == "std.core.text.str") continue;
         const s = std_decl(b.x.c.w, mod, name) ?? continue;
-        if (s.kind == .fn_ and s.is_pub) return s;
+        if (s.kind == .fn_ and s.is_pub and (e.data == .slice or !takes_slices(s))) return s;
     }
     return null;
+}
+
+// 接的是一串切片的（parts.concat(a)）：xs.concat(ys) 不是它，照没有这个方法说
+fn takes_slices(s: *const Symbol) bool {
+    const f = (s.decl ?? return false).data.fn_decl;
+    if (!s.generic or f.params.len == 0) return false;
+    const t = f.params[0].ty ?? return false;
+    return t.data == .slice_type and t.data.slice_type.elem.data == .slice_type;
 }
 
 // 造一个 t 要写的字段：'.io = …, .a = …'。没有默认值的多于三个的给空的——那样的多半不是给人直接写的
@@ -1815,15 +1851,18 @@ fn lambda_types(b: *Body, n: *ast.Node) ?[]const *Type {
 fn own_lambda_type(b: *Body, n: *ast.Node, lam: ast.Lambda) ?*Type {
     if (lam.body == null) return null;
     const ps = lambda_types(b, n) ?? return null;
-    const ret = lambda_body_type(b, n, ps) ?? return null;
+    var never = false;
+    var ret = lambda_body_type(b, n, ps, &never) ?? return null;
     if (is_err(ret)) return ret;
+    // const fail = |what| => { …; return error.x; }：调了就回不来，x ?? try fail("…") 才接得上
+    if (never) ret = b.tt().error_union(b.tt().noreturn_t);
     return b.tt().closure(b.tt().function(ps, ret));
 }
 
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：顺带造的 lambda 不留（造出来的泛型实例留着：实例的缓存记着它）。
 // 查得出类型的、语句块的，报的错不留（后面照真的函数类型再查，会再报）；表达式查不出类型是因为体里有错的：错留着，给错误类型——
 // 不然只剩一句“推不出类型”，真正的错看不见
-fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type) ?*Type {
+fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type, never: ?*bool = null) ?*Type {
     const lam = n.data.lambda;
     const body = lam.body ?? return null;
     if (lam.params.len != ps.len) return null;
@@ -1838,7 +1877,12 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type) ?*Type {
         _ = lambda_with(b, n, lam, b.tt().closure(b.tt().function(ps, b.tt().void_t)), null, null);
         b.trial = null;
         b.x.c.lambda_count = count;
+        if (got.first == null and got.null_ and w.errors != mark.errors) { // return null 和一个有错的 return：说那个错
+            drop_functions(b, fns);
+            return b.tt().error_t;
+        }
         drop_trial(b, mark, fns);
+        if (never) |p| p.* = got.first == null and got.fails and got.ends;
         var t = got.first ?? if (got.null_) return null else b.tt().void_t;
         if (got.null_ and t.data != .optional and t.data != .void_) t = b.tt().optional(t);
         return if (got.fails and t.data != .error_union) b.tt().error_union(t) else t;
@@ -2464,6 +2508,7 @@ fn lambda_with(
     for pp in patterns.items { destructure(&inner, pp.cap, local_ref(&inner, pp.local, pp.cap.span), blk, false); }
     if (body_node.data == .block) {
         push_stmts(&inner, blk, body_node.data.block.stmts);
+        if (inner.returns) |r| r.ends = terminates(st(b, n.span, .{ .block = blk }));
     } else if (want.ret.data == .void_) {
         if (stmt(&inner, body_node)) |x| blk.stmts.push(b.al(), x); // |x| io.print(…)、|x| => a.n = x：当语句
     } else if (body_node.data is .assign x) { // 要一个值、写了赋值：filter(|x| => x.id = 3) 想的是比较

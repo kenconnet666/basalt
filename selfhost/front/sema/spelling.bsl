@@ -1020,6 +1020,16 @@ const module_ways = [_]ModuleWay{
         .how = "Unicode is in this module itself: 'text.chars(s)', 'text.width(s)' (columns on a terminal), 'text.graphemes(s)', 'text.words(s)', 'text.category(cp)'"
     },
     .{
+        .module = "cli",
+        .names = &.{ "about", "help", "description", "doc", "help_text", "command", "Command", "Parser" },
+        .how = "what '--help' says is the '///' comment in front of the field, and 'pub const about = \"…\";' in the struct itself; the struct is all there is: 'const args = cli.parse(Args);'"
+    },
+    .{
+        .module = "cli",
+        .names = &.{ "positional", "Positional", "arg", "Arg", "argument", "Argument", "option", "Option" },
+        .how = "a field with a default is an option ('--port 80'), one without is given by its place; '@cli.Place' says so for one that may be left out: '@cli.Place file: ?[]const u8 = null'"
+    },
+    .{
         .module = "text", .names = &.{ "join", "concat" },
         .how = "joining is a method of the list of texts: 'parts.join(a, \", \")'"
     },
@@ -2000,8 +2010,16 @@ const written_otherwise = [_]Otherwise{
         .how = "text is its bytes already: use it as it is ('for b in s { … }', 's[i]', 's.len')"
     },
     .{
+        .on = .text, .names = &.{ "scan", "sscanf", "scanf", "unformat", "parse_format" },
+        .how = "it's 'fmt.scan(\"{i32}, {i32}\", s)' (import std.core.fmt): null when it doesn't fit, else a tuple; with names, '{x: i32}', a struct"
+    },
+    .{
         .on = .text, .names = &.{"concat"},
         .how = "text is put together inside a $\"…\" string: $\"{a}{b}\""
+    },
+    .{
+        .on = .seq, .names = &.{ "concat", "extend", "plus", "concatenate" },
+        .how = "both, one after the other, in a new one is '.{ xs, ys }.concat(a)'"
     },
     .{
         .on = .text, .names = &.{ "to_int", "parse_int", "to_integer", "to_i32", "to_i64", "parse" },
@@ -2216,8 +2234,15 @@ const on_maps = [_]Otherwise{
     },
 };
 
-/// 类型名是 type_name 的映射上没有方法 name：这里怎么写
-pub fn written_on_map(type_name: []const u8, name: []const u8) ?[]const u8 {
+/// 标准库的类型（按名字认：映射、集合、Writer）上没有方法 name：这里怎么写
+pub fn written_on_std(type_name: []const u8, name: []const u8) ?[]const u8 {
+    if (type_name == "Writer") {
+        for word in [_][]const u8{ "buffered", "buffer", "to_buffered", "buffered_writer" } {
+            if (same_loosely(word, name))
+                return "give it a buffer of your own: 'var buf: [4096]u8 = undefined; var out = io.BufferedWriter.init(w, &buf);', and 'try out.flush()' at the end";
+        }
+        return null;
+    }
     if (type_name.starts_with("Set(") or type_name.starts_with("ArraySet(")) {
         // 返回的意思和 Rust、Java、C# 的反着（那边“是新的”才是 true），光说“叫 put”会写出反着的程序
         for word in [_][]const u8{ "add", "insert", "append", "push" } {

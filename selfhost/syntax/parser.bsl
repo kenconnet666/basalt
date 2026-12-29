@@ -2224,8 +2224,14 @@ pub const Parser = struct {
                 );
                 name = self.expect_ident(&name_span);
                 _ = self.advance(); // : 或 =
-            } else if (self.cur() == .dot2) { // ..x：没写的字段照 x 的
+            } else if (self.cur() == .dot2 or self.cur() == .dot3) { // ..x：没写的字段照 x 的
                 name_span = self.cur_span();
+                if (self.cur() == .dot3)
+                    self.remark(
+                        name_span,
+                        "the fields that aren't written come from another value with two dots: '.{ ..x, .a = 1 }'",
+                        self.written(name_span, "..")
+                    );
                 _ = self.advance();
                 spread = true;
             }

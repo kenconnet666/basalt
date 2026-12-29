@@ -1112,7 +1112,7 @@ static void geo_demo(void) {
 - **内建类型上的方法**（第十五批，用户 2026-12-11 定）：`s.trim()`、`line.split(",")`、`xs.contains(x)`、`xs.sort()` 就是调 std 里的函数，
   接收者当第一个实参——`std.core.str` 的 `trim(s)`、`std.core.slice` 的 `contains(xs, x)`；等价的 C 是一次普通的调用。方法只来自 std 固定的
   两个模块（用户不能往里加）：字节的切片（`[]u8`、`[]const u8`、字符串字面量）先找 `str` 再找 `slice`，别的切片找 `slice`；数组（变量这样的位置）
-  和指向数组的指针当成整个数组的切片（`xs.sort()` 原地排 `[5]i32`）。同名时 `str` 的优先（`s.contains("ab")` 找一段，找一个字节写
+  和指向数组的指针当成整个数组的切片（`xs.sort()` 原地排 `[5]i32`）；写着的 `.{ a, b }` 里是同一种类型的也照数组找（`.{ xs, ys }.concat(a)`，2026-12-28）。同名时 `str` 的优先（`s.contains("ab")` 找一段，找一个字节写
   `s.index_of_byte('a')`：字符字面量是没定类型的整数，不靠它分）。它们由 `std.core` 的 index.bsl 转出：程序 import 了任何一个 `std.core` 的模块就在（一个都没有时报 S012 并提示 import `std.core.str`，同插值字符串要 `std.core.fmt`；
   自己定的：不为它们每个程序都多读一串模块——读 `text/str.bsl` 连带各层的 index.bsl，会把 Unicode 的表、容器都读进来）。
   `str`：`trim` / `trim_start` / `trim_end` / `trim_chars`、`starts_with` / `ends_with` / `strip_prefix` / `strip_suffix`、`index_of` /
@@ -1829,6 +1829,9 @@ for n in items {
 体也可以是一句赋值，不用花括号（2026-12-28 自己定的，同 `switch` 的一支；用例 `run/lambda_assign`）：`|s, _| => s.page = .list`、`|x| => sum += x`——没有结果，
 只能给返回 `void` 的函数类型；要一个 `bool` 的地方（`filter(|x| => x.id = 3)`）报错，说比较写 `==`。
 
+没写函数类型的语句块 lambda，每条路都返回错误时结果是 `!noreturn`（2026-12-28 自己定的；用例 `run/listed_literal`）：
+`const fail = |what: []const u8| => { …; return error.bad; };` 以后 `x ?? try fail("…")`、`return fail("…")` 都接得上。
+
 函数外面也能写 lambda（全局的初值、常量表里的一项、字段的默认值、编译期的参数）：没有局部变量可抓，就是个普通的函数，给 `Fn` 和 `*fn` 都行
 （2026-12-27 自己定的，以前报 S005；用例 `run/lambda_global`）：
 
@@ -2228,7 +2231,8 @@ static const std_regex_Regex app_re = { .states = { app_re_states, 9 } };
 - `comptime` 参数收字符串：每个不同的字符串一个实例，名字带序号（`_s1`），按检查的先后编号（同源码顺序；产物稳定、缓存命中）。整数、bool 的 `comptime` 实参也可以是常量算出来的。
 - 解析的函数是普通的函数，在编译期跑（第 16 节）；结果里的切片做成常量数组再切（C 里是复合字面量）。`const plan = comptime …` 这种初值是常量的 `const` 局部变量编译期也能读：`plan.params` 能交给 `for`、`if (plan.bad_at != none)` 编译期就知道，只查走得到的那支。
 - 写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029；`comptime { }` 块里和只在编译期跑的函数里——返回 `type`、签名里有 `#StructField` 这些的——`#compile_error` 是编译期跑到才报，
-- 编译期求值能通过函数指针调用具名函数（`*const fn`，结构体字段里的也行；2026-12-20）；闭包（捕获变量的 `Fn`）和接口值的调用不行，那类报 S028。
+- 编译期求值能通过函数指针调用具名函数（`*const fn`，结构体字段里的也行；2026-12-20），也能造、能调带捕获的 `Fn`（2026-12-28；带捕获的不能当结果留到运行时），
+  整个向量的 `#load` / `#store` 照样能算——`s.index_of(…)`、`s.trim()` 这些走向量的方法在编译期解析的函数里直接用。按掩码、按下标读写内存的只在运行时，报 S028。
   条件要调函数才知道的 `if (a.starts_with(b)) #compile_error(…)` 也能写），`_at` 指到调用处那个字面量的第几个字节（中间有转义时会偏）；消息是字符串，或者洞都是编译期就知道的插值字符串。报了以后这个函数后面连带的错不再报（同 Zig 的 `@compileError`）。（自己定的：解析的函数先查过一遍、在编译期是解释着跑，里面写 `#compile_error` 不管走不走得到都会报，所以写错的地方由解析的函数当值返回，调它的泛型函数用编译期就知道的 `if` 报。）
 - 只产生值和展开的调用，不造类型。
 
