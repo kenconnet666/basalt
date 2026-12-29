@@ -383,7 +383,9 @@ pub const Io = interface {
     }
 
     // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
-    @also_called("makedirs", "mkdir_all", "create_dir_all")
+    @also_called(
+        "makedirs", "mkdir_all", "create_dir_all", "make_dirs", "make_dir_path", "mkdir_p", "ensure_dir", "create_dirs"
+    )
     pub fn make_path(self: *Self, path: []const u8) !void {
         for i in [0 .. path.len + 1) {
             if (i == 0 or !(i == path.len or path[i] == '/' or path[i] == '\\')) continue;

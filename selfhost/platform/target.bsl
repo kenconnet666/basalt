@@ -405,6 +405,12 @@ pub const Target = struct {
         };
     }
 
+    /// 动态库、静态库的文件叫什么：shapes → shapes.dll、libshapes.so；libshapes.a
+    pub fn library_name(self: Target, a: mem.Allocator, stem: []const u8, shared: bool) []const u8 {
+        if (!shared) return fmt.alloc_print(a, $"lib{stem}.a");
+        return fmt.alloc_print(a, $"{if (self.is_windows()) "" else "lib"}{stem}{self.dll_suffix()}");
+    }
+
     pub fn dll_suffix(self: Target) []const u8 {
         return switch (self.os) {
             .windows => ".dll",

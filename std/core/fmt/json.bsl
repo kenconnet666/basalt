@@ -159,7 +159,7 @@ pub const Diagnostic = struct {
 
 // 同 parse，出错时把位置和路径写进 d（报给用的人：LSP / MCP 的参数不对时说是哪个字段）
 pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d: *Diagnostic) !T {
-    d.len = 0;
+    d.* = .{}; // 上一次的话不留着；给的是没填过的（undefined）也行
     d.append("$");
     var p = Parser{ .s = text, .a, .opts, .diag = d };
     const v = value(T, &p) catch |e| {

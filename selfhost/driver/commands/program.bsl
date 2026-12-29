@@ -70,6 +70,12 @@ const Request = struct {
             }
         }
         if (self.verb == .fuzz and self.pass.items.len != 0) self.opts.fuzz = self.pass.items[0]; // -- 后面是模糊测试块名字的一段
+        // -o shapes.dll、-o libshapes.so：名字就说了要什么
+        const out = self.opts.output;
+        if (self.opts.library == .none and out.len != 0) {
+            if (out.ends_with(self.opts.target.dll_suffix())) self.opts.library = .shared
+            else if (out.ends_with(".a") or out.ends_with(".lib")) self.opts.library = .archive;
+        }
         return true;
     }
 
@@ -126,6 +132,8 @@ const Request = struct {
             "--pgo-gen" => o.pgo_gen = true,
             "--coverage" => where (v != .fuzz) o.coverage = true,
             "--hot" => where (v == .run) o.hot = true,
+            "--shared" => where (v == .build) o.library = .shared, // 编成动态库，旁边放头文件
+            "--static" => where (v == .build) o.library = .archive,
             "--remarks" => where (v == .build) o.remarks = true,
             "--test", "--tests" => where (v == .build) o.tests = true,
             "--minimize" => where (v == .fuzz) self.minimize = true,
@@ -298,6 +306,10 @@ fn built(a: mem.Allocator, opts: build.Options, r: build.Result) u8 {
     }
     if (opts.pgo_gen)
         io.eprintln($"note: run it on typical work; it writes its counts into {opts.out_dir}/pgo, then build with --pgo-use={opts.out_dir}/pgo");
+    if (opts.library == .archive) {
+        const more = build.system_libs(opts.target);
+        if (more.len != 0) io.eprintln($"note: a program that links it also needs {more.join(a, " ")}");
+    }
     io.println(r.exe);
     return 0;
 }

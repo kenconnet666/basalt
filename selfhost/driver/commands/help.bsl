@@ -147,6 +147,7 @@ pub const commands =
     \\         --time-trace (each phase and pass's time in <out-dir>/time-trace.json, for Perfetto / chrome://tracing)
     \\         --comptime-profile (where compile-time evaluation goes: steps per function and per evaluated place)
     \\         -o output --remarks (build; with --release: what the optimizer did and didn't do)
+    \\         --shared, --static (build: a library for C out of the 'export fn's, with its header beside it; -o x.dll / libx.so means --shared)
     \\
 ;
 

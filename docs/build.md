@@ -80,25 +80,23 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   `builtin.os`（`.windows` / `.linux` / `.macos` / `.android`）、`builtin.arch`（字符串：`"x86_64"`、`"aarch64"`、`"riscv64"`、`"loongarch64"`、`"powerpc64le"`、`"s390x"`）、
   `builtin.libc`（目标 C 库名，`"glibc"`、`"musl"`、`"ucrt"`、`"libSystem"`、`"bionic"`，裸机和 GPU 为 `"none"`）、`builtin.endian`（`"little"` / `"big"`；按字节读写整数用 `mem.le` / `mem.be` 换成本机的）、`builtin.mode`（`.debug` / `.release`）、`builtin.is_test`、`builtin.sanitize`、`builtin.profile`、`builtin.hot`（`basalt run --hot` 编的）、`builtin.counters`（编进了 LLVM 的计数：`--coverage`、`--pgo-gen`）。
 
-### 1.1 落到 C 上
+### 1.1 符号和目标文件
 
-| basalt | C |
+（2026-12-09 起直接出 LLVM IR，不经 C；以前这里写的是生成 C 那版的规矩。）
+
+| basalt | 目标文件里 |
 |---|---|
-| 不写 `pub` | `static`，只在本模块的 `.c` 里 |
-| `pub`（包内可见） | 外部链接，声明在本模块的 `.h` 里 |
-| 包的根 `index.bsl` 导出的 | 进包的公开头文件 `include/<包名>.h`，C / C++ 直接 include |
-| `import engine.render;` | `#include "engine_render.h"` |
-| `render.Mesh`、`render.draw(…)` | `engine_render_Mesh`、`engine_render_draw(…)` |
+| 不写 `pub`、别的模块没用到的 | 本地符号（`internal`），优化器能内联、删掉 |
+| 别的模块用到的 | `包名.模块.名字`（`engine.render.Mesh.draw`），外部链接、藏在产物里（`hidden`） |
+| `export fn`、`@export("名字")` | 就是写的那个名字，走 C 的调用约定；编成库时露出去，头文件见 4.7 |
 
-- **生成的文件平铺**在 `basalt-out/c/` 里，文件名就是名字前缀（`engine_render.h` / `.c`；自己定的：和 C 里的名字一一对应、不用建目录、名字前缀不撞文件就不撞）。
-- **名字前缀**：包名 + 模块的路径，用 `_` 连起来（`std/core/mem.bsl` 的 `copy` → `std_mem_copy`）；包的根模块只用包名。`package.jsonc` 里能设短前缀：`"prefix": "eng"` → `eng_render_Mesh`。
-- **头文件只放声明**（类型、函数签名、`extern` 的全局变量），不放函数体：只改函数体时头文件不变，依赖它的模块不用重编。插值函数、泛型实例在使用方展开，改了它们使用方要重编。
-- 包内模块互相 import 时，生成的头文件靠前置声明（`typedef struct X X;`）解环；按值包含的结构体按依赖顺序排（按值互相包含本来就不可能）。
+- **名字前缀**：包名 + 模块的路径（`std/core/mem` 的 `copy` 是 `std.core.mem.copy`）；包的根模块只用包名。`package.jsonc` 里能设短前缀：`"prefix": "eng"`。
+- 一个模块一个目标文件。泛型的实例归到类型参数所在的模块，只生成用到的。
 - 生成时一个函数、一个全局变量一个段（LLVM 的 `FunctionSections` / `DataSections`，同 clang 的 `-ffunction-sections -fdata-sections`），链接加 `--gc-sections` 删掉没用到的：
   依赖包（std 也是）里的 `export fn` 只在它的模块有人要（import 到的、装模块时点名读的：测试 / 基准的运行器、钩子）时才当根生成，同文件夹的兄弟顺带读进来的不算（自己定的，2026-12-12：不然 `std.core.diag` 的运行器会编进每个程序）。
   import 了整个 std 也只链用到的（`import std.core.io` 的 hello world，Windows：debug 档 335 KB → 22.5 KB，release 档 44.5 KB → 22 KB；2026-12-11 量）。热重载编的不删（补丁以后可能用到任何一个）；插桩的（覆盖率、消毒器、模糊测试）也不删：覆盖率的映射这些段没有别处引用，会被当成没用到的删掉。
   按需检查（用户 2026-12-11 定）：根包的函数都查、都生成；依赖包（std 和别的包）里声明的只定签名，从根包走得到的才查体、才生成
-  （`sema/check/reach.cpp`：每查完一个要生成的体就走一遍它引用的函数；泛型本来就只生成用到的实例）。没用到的依赖包函数里的错不报——
+  （`front/sema/reach.bsl`：每查完一个要生成的体就走一遍它引用的函数；泛型本来就只生成用到的实例）。没用到的依赖包函数里的错不报——
   std 自己的完整性由 std 当根包时的检查和用例保证。每个模块一个目标文件、按内容缓存（每个项目一份）：同一个 hello world 再编一次 1.2 s → 0.97 s，
   剩下的大头是链接（约 0.4 s，含 PDB）和读、解析（约 0.3 s）。
 - C 头文件当模块：`package.jsonc` 的 `"c"` 的 `"modules"` 起名，`import sqlite;` 照样写（syntax.md 第 17 节）。
@@ -842,6 +840,25 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 - 编译器自己：`build.ps1 -Pgo` / `build.sh --pgo` 插计数编一个、在训练负载上跑（查 selfhost、sema 的用例、release 编一遍 selfhost）、按数据编正式的 basalt-core。
   2026-12-13 量过（Windows，五次的中位数）：`check selfhost` 871 → 813 ms、sema 的用例 794 → 757 ms（时间里有起进程、载 LLVM 这些不变的部分）；
   多花一分多钟，所以只在打发布的包、换种子以前用，日常的构建不用（自己定的）。
+
+### 4.7 编成库给 C 用（`--shared` / `--static`，2026-12-29，自己定的）
+
+`basalt build shapes.bsl --shared`（或者 `-o shapes.dll` / `-o libshapes.so`，看名字就知道要什么）把入口文件和它用到的里面的 `export fn`、`@export("名字")` 的变量编成一个动态库；
+`--static` 收成静态库 `libshapes.a`。不要 `main`；一个 `export` 也没有的报错。旁边放：
+
+| 文件 | 是什么 |
+|---|---|
+| `shapes.h` | 给 C / C++ 的头文件：函数、变量和它们用到的类型，文档注释跟过来。没变的不重写（用它的 C 不用重编） |
+| `shapes.lib` | Windows 的导入库，MSVC 和 mingw 都认 |
+| `shapes.pdb` | 调试信息（Linux 的在 `.so` 里，macOS 的在 `.dSYM`） |
+
+- **头文件里的类型**：结构体照字段写全；里面有 C 说不出来的（列表、分配器、带标签的联合）只前置声明，C 那边拿着指针当句柄。枚举写成它的整数类型加一串常量
+  （`typedef int32_t Kind; enum { Kind_circle = 0, … }`：C 的 `enum` 多大由编译器定，对不上）；`[]const u8` 是 `bs_slice_uint8_t`（`ptr`、`len`），`[*:0]const u8` 是 `const char *`。
+  签名里有说不出来的（`?i32`）那个函数不写进头文件，留一句注释说为什么，照样露出来。错误不过边界（用户 2026-12-16 定）：`export fn` 返回 `!T` 报 S030。
+- **露出去的只有程序自己的**：标准库、运行时的 `bs_…` 藏在里面，一个进程里装两个 basalt 写的库各用各的，不串。
+- **在别人的进程里**：装进来时只备好自己要的（哈希的种子），不装崩溃处理、不动控制台。`panic` 照旧打出原因、结束整个进程。库给出去的内存由库来放（再导出一个 `…_free`）。
+- 动态库链 C 运行时（和装它的程序共用一份系统的）；链静态库的程序另要几个系统库，编完会说（Windows：`-lsynchronization -lws2_32 -lcrypt32 -lntdll`）。静态库里是真的目标文件，不走 ThinLTO。
+- 交叉编译照旧加 `--target=`。实现：`selfhost/driver/build/c_header.bsl`（头文件、测试），`llvm/emit.bsl` 的 `library_start`、`expose`。
 
 ## 5. 工具链
 

@@ -12,6 +12,7 @@ extern fn deep(b: Bad) void; // #error(S030): u24 (inside
 extern fn gives() [2]f32; // #error(S030): 'gives' is called the C way, and C can't get its result
 
 export fn wide(x: u128, v: #Vector(4, f32)) u32 { return #trunc(u32, x) + v[0] as u32; }
+export fn risky(x: i32) !void { if (x < 0) return error.negative; } // #error(S030): 'risky' is exported for C, which has no errors
 export fn cut(x: #Int(.unsigned, 12)) u32 { return x; } // #error(S030): 'cut' is called the C way
 
 fn plain(x: #Int(.unsigned, 12), xs: [4]u32) u32 { return x + xs[0]; } // 自己的函数随便

@@ -265,6 +265,7 @@ fn compile_module(
         .fuzz_target = work.fuzz_target,
         .coverage = work.cov.units,
         .hot = opts.hot,
+        .library = opts.library,
         .benches = opts.benches,
         .platform = opts.target,
         .cpu = work.cpu

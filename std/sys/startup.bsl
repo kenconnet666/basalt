@@ -29,6 +29,11 @@ export fn bs_rt_init(argc: i32, argv: ?Argv) void {
     }
 }
 
+// 编成库的（basalt build --shared / --static）：装进来的时候跑，在别人的进程里——只备好自己要的，不装崩溃处理、不动控制台
+export fn bs_rt_library() void {
+    if (hosted) hash_seed = process_seed();
+}
+
 export fn bs_rt_args(argc: *i32) ?Argv {
     argc.* = count;
     return arguments;

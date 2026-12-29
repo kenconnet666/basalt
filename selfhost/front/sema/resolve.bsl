@@ -4000,6 +4000,12 @@ fn check_c_signature(x: Ctx, func: *hir.Function, f: *const ast.FnDecl) void {
         );
     }
     if (ft.ret.data == .error_) return;
+    if (func.is_export and ft.ret.data in .{ .error_union, .error_set }) { // 用户 2026-12-16 定：错误不过边界
+        return report(
+            x, "S030", if (f.ret) |n| n.span else f.name_span,
+            $"'{f.name}' is exported for C, which has no errors (and their numbers change from build to build): catch it in here and return a code of your own, or write the result through a pointer"
+        );
+    }
     if (types.not_in_c(ft.ret, false)) |bad| {
         const at = if (f.ret) |n| n.span else f.name_span;
         report(

@@ -35,7 +35,7 @@ import std.core.text.{first_invalid};
 pub fn expect_note(text: []const u8, v: $T) void {
     if (T == []const u8 or T == []u8) {
         if (text_like(v)) {
-            io.println($"  {text} = \"{v}\"");
+            io.println($"  {text} = {v:?}"); // 转义过的：反斜杠加 n 和真的换行看得出差别
             return;
         }
         // 不是文本的字节（图、压缩过的数据），或者太长：只打开头几个和一共多少

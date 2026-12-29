@@ -96,7 +96,7 @@
 | | 常驻进程：构建、测试、热重载、打包、lint 和格式化、LSP | ⏸ | LSP 里的诊断、格式化、快速修复、优化备注都在它里面；命令行也连常驻进程了（下面“构建提速”）；增量检查（daemon.md 第 1.4 节）、增量编译（build.md 第 4.3 节）、增量链接 2026-12-21、22 做了，只动函数体时走得通，动声明的整个重来 |
 | C / C++ 互通 | C 的调用约定 | ✅ | basalt 自己算（`abi/cconv.bsl`，自主工具链的 ②）；export 的函数是按 C 约定的转接函数（体叫 `名字.impl`），`*fn` 一律按 C 的约定；变参；C 里没有的类型报 S030 |
 | | 读 C 头文件、`strip_prefix`、回调、包里的 C / C++ 源文件 | ✅ | syntax.md 第 17.2 节、build.md 第 4.3 节：函数式的宏翻成函数、匿名联合的字段能取（2026-12-29）；`import 模块名;` 时 libclang 读头文件翻成模块（`basalt dump c-import` 看），结果按内容缓存；不做函数式的宏和预编译头（自己定的） |
-| | 导出给 C：`export` / `@export`、生成 C 头文件 | ✅ | `basalt build` 生成 `basalt-out/include/包名.h` |
+| | 导出给 C：`export` / `@export`、编成动态库 / 静态库、C 头文件 | ✅ | 2026-12-29 做（自举以后头文件那一半丢了，以前这里还写着有）：`build --shared` / `--static`，旁边放头文件（build.md 第 4.7 节）。Windows、Linux 拿 C 程序链过、跑过，macOS 靠 GitHub 的 CI。没做：C 头文件里来的类型在导出的头文件里 `#include` 原来那份、pkg-config / CMake 的配置文件 |
 | | 钩子：`basalt_std.h`（C）、`basalt_std.hpp`（C++ 适配器） | ✅ | std.md 第 9 节：`"c": { "hooks": true }` 编进 `std.hooks`（分配、锁、线程、任务池、日志、IO、错误追踪、`BS_ZONE`）；锁顺序检查走 TSan 的锁注解；C++ 只经 C 接口和钩子（用户 2026-12-09 定） |
 | | 第三方库：自己写还是直接调（用户 2026-12-10 定） | ✅ | build.md 第 5.1 节：中小的、std 底下重要的自己写（minicoro、enkiTS、libuv、yyjson、PCRE2、utf8proc、mimalloc、CRC32 / BLAKE3、Ryu、fast_float 都有了 basalt 版），大的直接调 C、经它们的钩子接上（Tracy、VMA、HarfBuzz、SQLite……）。用户 2026-12-18 又定**一律不 fork**（只认 MSVC 的只用 C / COM 接口，缺钩子的在调用这边补或自己写；工具链的 libLLVM / lld 照官方源码编，去掉了 12-14 的三个提速补丁） |
 | 标准库 | `io`、`fmt`、`mem`、`collections`、`hash`、`testing` | ✅ | std.md 第 1 节；`testing` 的测试分配器报泄漏的位置 |

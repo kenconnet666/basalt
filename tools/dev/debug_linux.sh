@@ -9,3 +9,5 @@ bash build.sh debug > /tmp/basalt-debug-linux.txt 2>&1 || { tail -30 /tmp/basalt
 export BASALT_DAEMON=0
 lldb=$(ls -d ~/.local/share/basalt/toolchain/*/bin/lldb | tail -1)
 timeout 900 python3 -X utf8 tests/debug/debug.py "$PWD/build/linux-debug/basalt" "$lldb" < /dev/null
+# 编成动态库、静态库给 C 用（-shared、soname、.a 这些和 Windows 走的不是一条路）
+timeout 600 "$PWD/build/linux-debug/basalt" test selfhost/driver/build/c_header.bsl < /dev/null

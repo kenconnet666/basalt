@@ -36,7 +36,9 @@ pub import .tools.{add_toolchain_to_path, c_reader};
 pub import .instrument.{coverage_report};
 pub import .codegen.{Remark};
 pub import .live;
+pub import .c_header.{system_libs};
 import .fresh;
+import .c_header;
 // ---------------------------------------------------------------- 测试
 import std.core.testing;
 import basalt.pkg.packages;
@@ -87,6 +89,7 @@ pub const Options = struct {
     // --preload=<库>:<符号>：这个库放在链接输入的最前面（Windows 是导入表的第一个 DLL、Linux 是第一个 DT_NEEDED：进程一起来先载它），
     // 符号记成一定要有的（没人引用时链接器不链它）。编译器自己用它接 mimalloc（build.ps1），程序换整个进程的分配器也能用
     preload: []const u8 = "",
+    library: emit.Library = .none, // --shared / --static（-o 写的是动态库的名字时也是）：编成给 C 用的库，旁边放一份头文件（c_header.bsl）
     time_trace: bool = false, // --time-trace（同 clang 的 -ftime-trace）：各阶段和优化的每个 pass 的时间写成 <out_dir>/time-trace.json（Perfetto / chrome://tracing 看）
     dump_ir: bool = false, // basalt dump llvm：每个模块按这一档优化完（不做 ThinLTO）把 IR 打到标准输出，不出目标文件、不链接
     o2_again: bool = false, // release 档：每个模块优化完在拷贝上再过一遍 O2，还能再省 10% 以上的函数报出来、构建失败（llvm.md 第 7 节；不用缓存、不做 ThinLTO）
@@ -362,7 +365,8 @@ pub const Builder = struct {
         // 消毒器、覆盖率、PGO、--profile、热重载照旧链 C 运行时；包里有 C / C++ 的、写了 "libc" / "dlopen" 的，load 读完包以后再关掉
         // 哪些目标：platform.Target.own_crt
         p.nocrt = p.hosted_runtime and opts.target.own_crt() and opts.sanitize == 0 and !opts.coverage and
-            !opts.pgo_gen and !opts.profile and !opts.hot and opts.objects_to.len == 0 and opts.patch.len == 0;
+            !opts.pgo_gen and !opts.profile and !opts.hot and opts.objects_to.len == 0 and opts.patch.len == 0
+            and opts.library == .none; // 库：和装它的程序共用一份 C 运行时
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
         p.soft_f16 = (opts.target.soft_f16() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的半精度转换
         p.soft_f128 = (opts.target.soft_f128() or p.nocrt) and !opts.check_only; // 不链 C 运行时也没有 compiler-rt 的 f128 运算
@@ -489,9 +493,14 @@ pub const Builder = struct {
         } else if (!p.tests and w.main == null and opts.objects_to.len == 0) { // --objects 的入口可以由最终链接方提供
             const page = opts.target.is_bare() and opts.target.is_wasm(); // 网页里的模块：有 export fn 给网页调就行，不用 main
             var given = false;
-            for f in w.functions.items { given = given or f.is_export and !p.is_std(p.units.items[f.unit].package); }
-            if (page and given) return true;
-            const more = if (page) ", and no 'export fn' for the page to call" else "";
+            for f in w.functions.items { given = given or f.is_export and c_header.own(w, f.unit); }
+            if ((page or opts.library != .none) and given) return true;
+            if (opts.library != .none) {
+                io.eprintln($"error: {self.input} has nothing for C to call: a library needs an 'export fn'");
+                return false;
+            }
+            const more = if (page) ", and no 'export fn' for the page to call"
+                else if (given) "; to build a library out of its 'export fn's, add --shared or --static" else "";
             io.eprintln($"error: {self.input} has no 'pub fn main() void'{more}");
             return false;
         }
@@ -534,6 +543,7 @@ pub const Builder = struct {
         // LLVM 的 release 档交给 lld 做 ThinLTO：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
         // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
         self.thin = opts.release
+            and opts.library != .archive // 静态库里要的是真的目标文件：别人的链接器读不了我们的位码
             and !opts.target.is_wasm()
             and opts.sanitize == 0
             and !opts.coverage
@@ -543,6 +553,7 @@ pub const Builder = struct {
             and !opts.dump_ir
             and !opts.target.is_gpu();
         // 插桩的（消毒器、覆盖率）和不插桩的分开放
+        const library_kind = switch (opts.library) { .none => "", .shared => "_shared", .archive => "_static" };
         const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
         // 交叉编译的（目标不是宿主）目录名前面加目标的短名字：aarch64-linux-debug
         // 选了 --cpu 的再加上档的名字：x86-64-v4-release
@@ -550,7 +561,7 @@ pub const Builder = struct {
         self.plat = if (opts.cpu.len == 0) plat_t else fmt.alloc_print(al, $"{plat_t}{self.cpu.name}-");
         self.kind = fmt.alloc_print(
             al,
-            $"{self.plat}{if (opts.release) "release" else "debug"}{if (opts.release and opts.checks) "_checks" else ""}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.pgo_gen) "_pgo" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}"
+            $"{self.plat}{if (opts.release) "release" else "debug"}{if (opts.release and opts.checks) "_checks" else ""}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.pgo_gen) "_pgo" else ""}{if (opts.profile) "_prof" else ""}{library_kind}{hot_kind}"
         );
         self.suffix = if (opts.benches) "_bench" else if (opts.tests) "_test" else if (self.fuzzing) "_fuzz" else "";
         // --coverage：插计数的是用户自己的包里的模块（不是 std、下载的包、C 头文件翻成的）；计数写进 <out>/coverage/<名字>.profraw
@@ -767,10 +778,18 @@ pub const Builder = struct {
         if (self.fuzzing) fuzz.link_args(al, self.tc, &link_args); // ……和 libFuzzer（它带 main）
         if (opts.coverage) link_args.push(al, "-fprofile-instr-generate"); // ……和覆盖率的 profile 运行时
         if (opts.pgo_gen) link_args.push(al, "-fprofile-generate"); // PGO 的计数也是 profile 运行时写
+        const file = if (opts.library != .none) opts.target.library_name(
+            al, fmt.alloc_print(al, $"{name}{opts.name_tag}"), opts.library == .shared
+        )
+            else fmt.alloc_print(al, $"{name}{self.suffix}{opts.name_tag}{opts.target.exe_suffix()}");
         const exe_path = if (opts.output.len != 0) opts.output
-            else fmt.alloc_print(
-                al, $"{out}/bin/{self.kind}/{name}{self.suffix}{opts.name_tag}{opts.target.exe_suffix()}"
-            );
+            else fmt.alloc_print(al, $"{out}/bin/{self.kind}/{file}");
+        if (opts.library != .none) {
+            io.blocking().make_path(io.path.parent(exe_path)) catch {};
+            if (!self.write_header(exe_path)) return .failed;
+            if (opts.library == .archive) return self.archive(exe_path);
+            library_flags(al, opts.target, exe_path, &link_args);
+        }
         if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
             if (opts.target.is_windows()) {
                 link_args.append_slice(al, &.{
@@ -893,6 +912,41 @@ pub const Builder = struct {
         return .linked;
     }
 
+    // 库旁边的头文件：shapes.dll、libshapes.a 旁边是 shapes.h
+    fn write_header(self: *Builder, lib: []const u8) bool {
+        const al = self.al();
+        const stem = library_stem(lib);
+        const path = fmt.alloc_print(al, $"{io.path.parent(lib)}/{stem}.h");
+        const text = c_header.c_header(al, &self.w, stem, io.path.file_name(self.input));
+        if (io.read_file(io.blocking(), al, path)) |old| { if (old == text) return true; } else |_| {} // 没变的不动它的时间：用它的 C 不用重编
+        io.write_file(io.blocking(), path, text) catch {
+            io.eprintln($"error: can't write {path}");
+            return false;
+        };
+        return true;
+    }
+
+    // 静态库：目标文件收成一个归档（工具链的 llvm-ar）
+    fn archive(self: *Builder, path: []const u8) Linked {
+        const al = self.al();
+        io.blocking().delete(path) catch {}; // ar 是往里加：旧的成员不能留着
+        var argv = List([]const u8).init(al);
+        defer argv.deinit();
+        const list = fmt.alloc_print(al, $"{self.obj_dir}/archive.rsp"); // 几百个目标文件的路径，命令行放不下
+        var names = List(u8).init(al);
+        defer names.deinit();
+        for o in self.objs.items { names.append_slice(fmt.alloc_print(al, $"\"{o.replace(al, "\\", "/")}\"\n")); }
+        io.write_file(io.blocking(), list, names.items) catch return .failed;
+        const kind = if (self.opts.target.os == .macos) "darwin" else "gnu";
+        argv.append_slice(&.{
+            io.path.sibling(al, self.tc.clang, fmt.alloc_print(al, $"llvm-ar{io.path.exe_suffix}")),
+            fmt.alloc_print(al, $"--format={kind}"), "rcs", path, fmt.alloc_print(al, $"@{list}")
+        });
+        if (!run_tool(al, argv.items, "making the library")) return .failed;
+        self.exe = path;
+        return .linked;
+    }
+
     // 链好的程序和要交回去的（模糊测试的块、热重载、覆盖率），从 a 分配
     fn result(self: *Builder, a: mem.Allocator) Result {
         var r = Result{
@@ -979,6 +1033,26 @@ fn sorted_error_names(a: mem.Allocator, w: *const World) []const u8 {
         out.push('\n');
     }
     return out.to_owned_slice();
+}
+
+/// 库叫什么：C:/x/shapes.dll、libshapes.a、libshapes.so 都是 shapes
+pub fn library_stem(path: []const u8) []const u8 {
+    const stem = io.path.stem(path);
+    return if (path.ends_with(".dll")) stem else stem.strip_prefix("lib") ?? stem;
+}
+
+// 链成动态库：Windows 另出一份导入库（shapes.lib，MSVC 和 mingw 都认）；macOS 装的时候按 @rpath 找；
+// Linux 自己定义的绑定到自己、缺了什么链的时候就报
+fn library_flags(al: mem.Allocator, t: platform.Target, path: []const u8, args: *RawList([]const u8)) void {
+    args.push(al, "-shared");
+    if (t.is_windows()) {
+        const lib = fmt.alloc_print(al, $"{io.path.parent(path)}/{library_stem(path)}.lib");
+        args.push(al, fmt.alloc_print(al, $"-Wl,--out-implib={lib}"));
+    } else if (t.os == .macos) {
+        args.push(al, fmt.alloc_print(al, $"-Wl,-install_name,@rpath/{io.path.file_name(path)}"));
+    } else args.append_slice(al, &.{
+        "-Wl,-Bsymbolic", "-Wl,-z,defs", fmt.alloc_print(al, $"-Wl,-soname,{io.path.file_name(path)}")
+    });
 }
 
 // 热重载的补丁：这次改了的函数（钩子留下来的模块）链成 DLL / .so；没有改了的函数时不出补丁（exe 是空的）

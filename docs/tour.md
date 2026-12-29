@@ -377,7 +377,29 @@ pub fn main() void { io.println($"{strlen("hello")}"); }
 5
 ```
 
-反过来，`export fn` 的函数 C 能直接调。
+反过来，`export fn` 的函数 C 能直接调。`basalt build shapes.bsl --shared` 编成动态库（`--static` 是静态库），旁边放一份 `shapes.h`：
+
+```zig check
+import std.core.mem;
+import std.core.collections.{List};
+
+pub const Point = struct { x: f64, y: f64 };
+pub const Path = struct { points: List(Point) }; // C 那边只拿着指针：typedef struct Path Path;
+
+/// 新的一条
+export fn path_new() ?*Path {
+    const p = mem.create(mem.c_allocator(), Path);
+    p.* = .{ .points = .init(mem.c_allocator()) };
+    return p;
+}
+
+export fn path_add(p: *Path, at: *const Point) void { p.points.push(at.*); }
+
+export fn path_free(p: *Path) void {
+    p.points.deinit();
+    mem.destroy(mem.c_allocator(), p);
+}
+```
 
 ## 11. 编译期
 

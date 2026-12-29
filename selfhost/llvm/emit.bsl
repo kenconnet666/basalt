@@ -211,6 +211,9 @@ pub const FnInfo = struct {
 
 // break / continue 跳到哪：按 HIR 的 While 找；depth 是进循环时的作用域层数（跳出时跑它里面登记的 清理操作）
 
+/// 编成库：动态的、静态的
+pub const Library = enum { none, shared, archive };
+
 pub const Options = struct {
     checks: bool = true, // 运行时的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）：debug 档，release 档写 --checks
     optimized: bool = false, // release 档：调试信息里标明优化过（调试器就知道变量可能没有值、行会跳）
@@ -220,6 +223,7 @@ pub const Options = struct {
     cpu: ?platform.Cpu = null, // --cpu= 的档：函数的 target-cpu（空的是目标的默认档）
     debug_info: bool = false, // 调试信息（debug.bsl）
     benches: bool = false, // 测试构建里跑的是 bench 块（basalt bench）：入口调 bs_bench_main
+    library: Library = .none, // 编成动态库、静态库：没有 main，装进来时跑 bs_rt_library；只露出程序自己的 export
     sanitize: u8 = 0, // --sanitize：1 address、2 thread，函数标上 sanitize_*（消毒器的 pass 只插标了的）
     fuzz_target: ?*hir.Function = null, // basalt fuzz：入口是 libFuzzer 要的两个函数，调这个模糊测试块（没有 main）
     coverage: []const bool = &.{}, // --coverage：哪些模块插计数（按模块的下标；用户自己的包里的，coverage.bsl）
@@ -370,10 +374,49 @@ pub const Emitter = struct {
             self.fuzz_main(t);
         } else if (self.w.opts.tests) {
             self.test_main();
+        } else if (self.opts.library != .none) {
+            self.library_start();
         } else if (self.w.main) |m| {
             self.main_wrapper(m);
         }
         if (self.opts.debug_info and !self.w.prog.object_library) self.debug_tables();
+    }
+
+    // 库的开头：登记成构造函数（llvm.global_ctors），别人装这个库、起带它的程序时先跑
+    fn library_start(self: *Emitter) void {
+        const api = self.api;
+        const p = self.ptr_t();
+        const fty = api.function_type(self.void_t(), null, 0, 0);
+        const f = api.add_function(self.m, "bs.library_start", fty);
+        api.set_linkage(f, .internal);
+        self.common_attrs(f);
+        self.func = f;
+        self.at_end(self.new_block("entry"));
+        debug.wrapper(self, f, "library start");
+        const init = self.runtime("bs_rt_library", self.void_t(), &.{}, false);
+        _ = self.call_rt(init, &.{});
+        _ = api.build_ret_void(self.b);
+        debug.end_function(self);
+        self.func = null;
+        const i32_t = self.int_t(32);
+        var fields = [_]?*llvm.Type{ i32_t, p, p };
+        const row_t = api.struct_type_in_context(self.ctx, &fields, 3, 0);
+        var row = [_]?*llvm.Value{ self.i32_const(65535), f, self.null_ptr() };
+        var rows = [_]?*llvm.Value{api.const_struct_in_context(self.ctx, &row, 3, 0)};
+        const table = api.const_array2(row_t, &rows, 1);
+        const g = api.add_global(self.m, api.type_of(table), "llvm.global_ctors");
+        api.set_initializer(g, table);
+        api.set_linkage(g, .appending);
+    }
+
+    // 编成库时：程序自己的 export 露出去，标准库、运行时那些 bs_…… 藏起来（一个进程里装两个 basalt 写的库，各用各的）
+    fn expose(self: *Emitter, v: *llvm.Value, unit: u32) void {
+        if (self.opts.library == .none) return;
+        const u = &self.w.prog.units.items[unit];
+        const ours = !u.runtime and !self.w.prog.is_std(u.package);
+        if (self.opts.platform.os == .windows) {
+            if (ours and self.opts.library == .shared) self.api.set_dll_storage_class(v, .dll_export);
+        } else if (!ours) self.api.set_visibility(v, .hidden);
     }
 
     fn emit_defs(self: *Emitter, unit: u32) void {
@@ -406,6 +449,7 @@ pub const Emitter = struct {
             if (f.is_export and !f.naked) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）
                 if (cabi.lower(self, f.ty.!, false)) |l| {
                     const out = cabi.c_thunk(self, f, l, self.c_symbol(f), false);
+                    self.expose(out, f.unit);
                     // 网页里的模块：程序自己的 export fn 是 wasm 的导出（运行时那些 bs_panic 只在里面用）
                     if (self.for_page(f)) self.str_attr(out, "wasm-export-name", f.symbol);
                 } else self.todo("the signature of an export fn can't be written in C");
@@ -1483,6 +1527,7 @@ pub const Emitter = struct {
         }
         if (!g.is_export and !g.used_outside and !self.opts.all_external and !self.opts.hot)
             self.api.set_linkage(gv, .internal);
+        if (g.is_export) self.expose(gv, g.unit);
         if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
         // Windows LLJIT 用模拟 TLS，CodeView 的全局变量记录仍会引用原来的 TLS 符号。
         // 只排除这条路径上运行时内部的 TLS 记录，用户源码、AOT 的调试信息照旧。
