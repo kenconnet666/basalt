@@ -40,7 +40,10 @@ pub const Options = struct {
 pub const Server = struct {
     a: mem.Allocator,
     in: Input,
-    out: io.Writer,
+    // 写给对面的先攒着，一段响应说完（respond、BodyWriter.flush / finish）一起发：头和正文分两次发就是两个包（TCP_NODELAY 开着），
+    // 系统调用也贵——Windows 上发一次六十微秒（2026-12-29 拿压测量的）
+    held: *io.BufferedWriter,
+    out: io.Writer, // 就是 held
     opts: Options,
     conn: ?*io.Stream(io.TcpStream) = null, // 这个连接的流：给了才限时（Options.idle、stall）
     fs: ?io.Io = null, // 连接跑在哪个 Io 上（http.serve 给；自己管连接的也给上）：Request.fs、WebSocket 的发送用
@@ -53,11 +56,15 @@ pub const Server = struct {
 
     pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) Server {
         const buf = mem.alloc(a, u8, opts.max_head);
-        return .{ .a, .in = .{ .r, .buf }, .out = w, .opts, .own = mem.Arena.init(a) };
+        const held = mem.create(a, io.BufferedWriter);
+        held.* = .init(w, mem.alloc(a, u8, 8 * 1024));
+        return .{ .a, .in = .{ .r, .buf }, .held, .out = held.writer(), .opts, .own = mem.Arena.init(a) };
     }
 
     pub fn deinit(self: *Server) void {
         mem.free(self.a, self.in.buf);
+        mem.free(self.a, self.held.buf);
+        mem.destroy(self.a, self.held);
         self.scratch.deinit(self.a);
         self.own.deinit();
     }
@@ -342,7 +349,8 @@ pub const Request = struct {
         self.srv.out.flush() catch return error.write_failed;
     }
 
-    // 回响应头，正文边写边发：HTTP/1.1 分块、1.0 写完关连接；写完调 finish（不调的话 next 替它调）
+    // 回响应头，正文边写边发：HTTP/1.1 分块、1.0 写完关连接；写完调 finish（不调的话 next 替它调）。
+    // 小块的先攒着，要对面马上看到就 flush（进度、一行行的日志）
     @also_called("send_stream", "start_stream")
     pub fn respond_stream(self: *Request, status: u16, headers: []const Header) !*BodyWriter {
         const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none
@@ -594,6 +602,26 @@ test "http 服务器：连着发的请求、按长度和分块的正文、没读
     defer mem.free(a, got);
     const want = "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\n\r\nGET /a HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /b helloHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /c abcdeHTTP/1.1 204 No Content\r\nDate: -\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 8\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nTransfer-Encoding: chunked\r\n\r\n6\r\npart1,\r\n5\r\npart2\r\n0\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 10\r\nConnection: close\r\n\r\nGET /last ";
     try #expect(got == want);
+}
+
+test "http 服务器：一个响应只写一次——头和正文、流着回的几小块都攒在一起；flush 了的马上走" {
+    const a = testing.allocator();
+    var src = io.BytesReader.init("GET /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\n\r\nGET /c HTTP/1.1\r\n\r\n");
+    var sink = io.Sink{};
+    var srv = Server.init(a, src.reader(), sink.writer(), .{});
+    defer srv.deinit();
+    try (try srv.next()).!.respond_text(200, "hello");
+    try #expect(sink.writes == 1);
+    const bw = try (try srv.next()).!.respond_stream(200, &.{});
+    for _ in [0 as u32 .. 5) { try bw.write("part"); }
+    try bw.finish();
+    try #expect(sink.writes == 2);
+    const slow = try (try srv.next()).!.respond_stream(200, &.{});
+    try slow.write("1");
+    try slow.flush();
+    try #expect(sink.writes == 3);
+    try slow.write("2");
+    try #expect(try srv.next() == null and sink.writes == 4); // 收尾时一起走
 }
 
 test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完就关；100-continue" {

@@ -268,46 +268,44 @@ pub const Client = struct {
         return resp;
     }
 
+    fn send_request(
+        w: *io.BufferedWriter, url: Url, https: bool, method: Method, body: ?[]const u8, opts: FetchOptions, keep: bool
+    ) !void {
+        const host = if (url.ipv6) .{ "[", "]" } else .{ "", "" };
+        try w.print($"{if (method == .other) "GET" else method_name(method)} {url.target} HTTP/1.1\r\nHost: {host.0}{url.host}{host.1}");
+        if (url.port != (if (https) 443 else 80)) try w.print($":{url.port}");
+        try w.write("\r\n");
+        if (opts.websocket_key.len > 0) {
+            try w.print($"Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {opts.websocket_key}\r\n");
+        } else {
+            if (!keep) try w.write("Connection: close\r\n"); // 有池时连接留着（HTTP/1.1 默认就是）
+            if (opts.decompress and !has(opts.headers, "accept-encoding"))
+                try w.write("Accept-Encoding: gzip, deflate, zstd\r\n");
+        }
+        if (body) |b| try w.print($"Content-Length: {b.len}\r\n");
+        for h in opts.headers { try w.print($"{h.name}: {h.value}\r\n"); }
+        try w.write("\r\n");
+        if (body) |b| try w.write(b);
+        try w.flush();
+    }
+
     // 在一个连接上发请求、读响应头、按分帧准备好正文。连接是从池里拿的、对面已经关了时 resp.stale 是真
     fn exchange(
         self: *const Client, resp: *Response, url: Url, https: bool, method: Method, body: ?[]const u8,
         opts: FetchOptions
     ) !void {
-        resp.stale = false;
         resp.head = .{};
-        // 请求头一次写出去
-        var head_buf: [4096]u8 = undefined;
-        var hw = io.FixedWriter.init(&head_buf);
-        const w = hw.writer();
-        const mname = if (method == .other) "GET" else method_name(method);
-        const ipv6_open = if (url.ipv6) "[" else "";
-        const ipv6_close = if (url.ipv6) "]" else "";
-        w.print($"{mname} {url.target} HTTP/1.1\r\nHost: {ipv6_open}{url.host}{ipv6_close}") catch return error.bad_url;
-        if (url.port != (if (https) 443 else 80)) w.print($":{url.port}") catch return error.bad_url;
-        const upgrade = opts.websocket_key.len > 0;
-        if (upgrade) {
-            w.print($"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {opts.websocket_key}\r\n")
-                catch return error.bad_url;
-        } else {
-            // 有池时连接留着（HTTP/1.1 默认就是），没有时说关
-            w.write(if (resp.pool != null) "\r\n" else "\r\nConnection: close\r\n") catch return error.bad_url;
-            if (opts.decompress and !has(opts.headers, "accept-encoding"))
-                w.write("Accept-Encoding: gzip, deflate, zstd\r\n") catch return error.bad_url;
-        }
-        if (body != null) w.print($"Content-Length: {body.len}\r\n") catch return error.bad_url;
-        const cw = if (resp.tls) |*t| t.writer() else resp.conn.writer();
         resp.stale = true; // 写失败、一个字节都没回之前算对面关了
-        cw.write(hw.written()) catch return error.write_failed;
-        for h in opts.headers { cw.print($"{h.name}: {h.value}\r\n") catch return error.write_failed; }
-        cw.write("\r\n") catch return error.write_failed;
-        if (body != null) cw.write(body) catch return error.write_failed;
-        cw.flush() catch return error.write_failed;
+        // 攒成一次发：头、正文分开发就是几个包
+        var buf: [8 * 1024]u8 = undefined;
+        var held = io.BufferedWriter.init(if (resp.tls) |*t| t.writer() else resp.conn.writer(), &buf);
+        send_request(&held, url, https, method, body, opts, resp.pool != null) catch return error.write_failed;
         // 响应头（1xx 的跳过）
         while (true) {
             const head_text = (try resp.input.read_head()) ?? return error.truncated;
             resp.stale = false;
             try parse_response(head_text, &resp.head);
-            if (resp.head.status >= 200 or (upgrade and resp.head.status == 101)) break;
+            if (resp.head.status >= 200 or (opts.websocket_key.len > 0 and resp.head.status == 101)) break;
         }
         const st = resp.head.status;
         const framing: Framing = if (method == .head or st == 204 or st == 304) .none

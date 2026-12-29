@@ -25,7 +25,7 @@
     const Args = struct { file: []const u8, command: union(enum) { get: struct { key: []const u8 }, stat } };
 
 值的类型：整数（0x、0b 也行）、浮点、bool、文本（要交给 C 的写 [:0]const u8）、枚举（写成员的名字）、?T、切片；别的类型自己给 pub fn parse(text: []const u8) !Self。
-名字里的 _ 在命令行上写 -（两种都认）。单独的 -- 以后都是按位置的；-5、-0.5 这样的数当值，不当选项。
+一个字母的字段就是短选项：n: u32 = 200 是 -n 200。名字里的 _ 在命令行上写 -（两种都认）。单独的 -- 以后都是按位置的；-5、-0.5 这样的数当值，不当选项。
 *//
 
 import std.core.c;
@@ -196,7 +196,7 @@ fn read_option(
         else w[2..];
     for f, at in #fields(T), [0..) {
         if (comptime !is_named(T, f)) continue;
-        const key: u8 = comptime if (#attr(f, Short)) |s| s.key else 0;
+        const key = comptime key_of(f);
         const off = long and name.starts_with("no-") and same_name(name[3..], f.name) and comptime f.type == bool;
         if (!off and !(if (long) same_name(name, f.name) else key != 0 and name[0] == key)) continue;
         const shown = if (long) w[0 .. eq ?? w.len] else w[0..2];
@@ -236,11 +236,18 @@ fn read_option(
         );
         return error.unknown_option;
     }
-    var near = Nearest.to(name);
-    for f in #fields(T) { if (comptime is_named(T, f)) near.offer(dashed(a, f.name)); }
+    const whole = if (long) name else w[1 .. eq ?? w.len]; // -timeout 5（Go 的写法）：按整个词找
+    var near = Nearest.to(whole);
+    var known: []const u8 = ""; // 名字写对了，只是少一个 -（写两个 - 的写对了到不了这里）
+    for f in #fields(T) {
+        if (comptime !is_named(T, f) or f.name.len < 2) continue;
+        if (same_name(whole, f.name)) known = f.name;
+        near.offer(dashed(a, f.name));
+    }
+    if (known.len == 0 and (long or whole.len > 1)) known = near.pick();
     trouble.text = fmt.alloc_print(
         a,
-        $"unknown option '{if (long) w[0 .. eq ?? w.len] else w[0..2]}'{did_you_mean(a, if (long) near.pick() else "", "--")}"
+        $"unknown option '{if (long or known.len != 0) w[0 .. eq ?? w.len] else w[0..2]}'{did_you_mean(a, known, "--")}"
     );
     return error.unknown_option;
 }
@@ -281,6 +288,11 @@ fn member(E: type, text: []const u8) ?E {
 }
 
 // ---------------------------------------------------------------- 名字
+
+// 短写法是哪个字母：写了 @Short 的，或者名字就一个字母；没有是 0
+fn key_of(comptime f: #StructField) u8 {
+    return if (#attr(f, Short)) |s| s.key else if (f.name.len == 1) f.name[0] else 0;
+}
 
 // 不带默认值、又不是 ?T 的按位置给，写了 @Place 的也是；别的是选项
 fn is_named(T: type, comptime f: #StructField) bool {
@@ -379,7 +391,7 @@ pub fn usage(T: type, a: mem.Allocator, program: []const u8) []const u8 {
         for f in #fields(T) {
             if (comptime is_named(T, f))
                 options.push(option_row(
-                    T, f.name, f.type, a, f.doc, comptime if (#attr(f, Short)) |s| s.key else 0,
+                    T, f.name, f.type, a, f.doc, comptime key_of(f),
                     comptime if (#has_default(T, f.name)) (f.default as ?f.type) else null
                 ))
             else places.push(.{
@@ -430,13 +442,15 @@ fn option_row(
     T: type, comptime name: []const u8, F: type, a: mem.Allocator, doc: []const u8, key: u8, usual: ?F
 ) Row {
     var left = List(u8).init(a);
-    if (key != 0) left.print($"-{key:c}, ") else left.print($"    ");
+    const short = comptime name.len == 1 and !(F == bool); // -n 不再写一遍 --n；开关还要写 --no-x
+    if (key != 0) left.print($"-{key:c}{if (short) " " else ", "}") else left.print($"    ");
     var right = List(u8).init(a);
     right.print($"{one_line(a, doc)}");
     if (comptime F == bool) {
         left.print($"--{if (usual ?? false) "no-" else ""}{dashed(a, name)}");
     } else {
-        left.print($"--{dashed(a, name)} <{kind_of(F, a)}>{if (comptime is_many(F)) " …" else ""}");
+        if (!short) left.print($"--{dashed(a, name)} ");
+        left.print($"<{kind_of(F, a)}>{if (comptime is_many(F)) " …" else ""}");
         if (comptime is_many(F) or #type_kind(F) == .optional) {}
         else if (usual) |v| {
             const said = shown_default(F, a, v);
@@ -595,4 +609,20 @@ test "命令行：子命令" {
     try #expect_error(error.missing_argument, read(Tool, a, &.{"a.db"}, &t));
     try #expect_error(error.help, read(Tool, a, &.{"--help"}, &t));
     try #expect(t.text.contains("  get <key>") and t.text.contains("print one value"));
+}
+
+test "cli：一个字母的字段就是短选项；单横杠写整个名字的，说该写哪个" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Load = struct { url: []const u8, n: u32 = 200, timeout: u32 = 10, k: bool = false };
+    var t = Trouble{};
+    const x = try read(Load, a, &.{ "u", "-n", "5", "-k", "--n=6", "-n7" }, &t);
+    try #expect(x.n == 7 and x.k and x.url == "u");
+    try #expect_error(error.unknown_option, read(Load, a, &.{ "-timeout", "5", "u" }, &t));
+    try #expect(t.text == "unknown option '-timeout' (did you mean '--timeout'?)");
+    const said = usage(Load, a, "load");
+    try #expect(said.contains("  -n <number>")
+        and !said.contains("--n ")
+        and said.contains("      --timeout <number>"));
 }

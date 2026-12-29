@@ -99,10 +99,12 @@ export fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) vo
     var out: Buffer = .{};
     out.text("panic: ");
     out.string(msg);
-    out.text("\n    at ");
-    out.string(file);
-    out.byte(':');
-    out.signed_number(line);
+    if (line != 0) { // 运行时自己报的（分配器认出放了两回）没有位置：看下面的栈
+        out.text("\n    at ");
+        out.string(file);
+        out.byte(':');
+        out.signed_number(line);
+    }
     out.byte('\n');
     out.flush();
 }

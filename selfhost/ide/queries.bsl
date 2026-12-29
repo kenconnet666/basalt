@@ -315,8 +315,32 @@ pub fn lang_location(an: *const Analysis, a: mem.Allocator, d: lang_docs.Doc) ?p
     return .{ .uri = lsp.path_to_uri(a, path).!, .range = .{ .start = pos, .end = pos } };
 }
 
-// 用到 decl 的地方（去重），include_decl 时声明在最前
+// 用到 decl 的地方（去重），include_decl 时声明在最前。import .shapes.{Box as Crate} 以后写着 Crate 的地方也是 Box 的用处
 pub fn uses_of(an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: bool) []Span {
+    var names: Set(u64) = .{}; // 声明自己、它在各个文件里另起的名字（另起的名字再转出去又起一个的也算）
+    defer names.deinit(a);
+    names.put(a, span_key(decl));
+    var more = true;
+    while (more) {
+        more = false;
+        for *r in an.index.refs.items {
+            if (r.renames and names.contains(span_key(r.decl)) and !names.put(a, span_key(r.use))) more = true;
+        }
+    }
+    return collect_uses(an, a, decl, include_decl, &names, true);
+}
+
+// 同 uses_of，只要写着它自己名字的地方（改名用）：as 后面另起的名字、用那个名字的地方不算
+pub fn uses_by_name(an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: bool) []Span {
+    var names: Set(u64) = .{};
+    defer names.deinit(a);
+    names.put(a, span_key(decl));
+    return collect_uses(an, a, decl, include_decl, &names, false);
+}
+
+fn collect_uses(
+    an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: bool, names: *const Set(u64), renamed: bool
+) []Span {
     var out = List(Span).init(a);
     var seen: Set(u64) = .{};
     defer seen.deinit(a);
@@ -324,8 +348,9 @@ pub fn uses_of(an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: 
         out.push(decl);
         seen.put(a, span_key(decl));
     }
-    for r in an.index.refs.items {
-        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin and !seen.put(a, span_key(r.use))) out.push(r.use); // put 给的是原来有没有
+    for *r in an.index.refs.items {
+        if (r.renames and !renamed) continue;
+        if (names.contains(span_key(r.decl)) and !seen.put(a, span_key(r.use))) out.push(r.use); // put 给的是原来有没有
     }
     return out.to_owned_slice();
 }

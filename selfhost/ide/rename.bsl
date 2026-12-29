@@ -29,8 +29,10 @@ pub const Renamed = union(enum) {
 
 const Renamable = union(enum) {
     why: []const u8,
-    ok: struct { decl: Span, kind: SymbolKind },
+    ok: Found,
 };
+
+const Found = struct { decl: Span, kind: SymbolKind };
 
 // decl 所在的顶层声明是不是 pub（字段、成员、方法看它们所在的类型）
 fn top_level_pub(an: *const Analysis, decl: Span) bool {
@@ -84,8 +86,41 @@ fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
     return false;
 }
 
+// 光标在 import 里 as 后面另起的名字上（或者用它的地方是模块的：import .lib as l 的 l.twice）：只这个文件里的名字，改得了
+fn own_name_at(an: *const Analysis, unit: u32, offset: u32) ?Found {
+    const at = ref_at(an, unit, offset);
+    if (at) |r| { if (r.renames and covers(r.use, unit, offset)) return .{ .decl = r.use, .kind = r.kind }; }
+    for d in an.prog.units.items[unit].module.decls {
+        if (d.data != .import_decl) continue;
+        const i = d.data.import_decl;
+        if (i.alias.len == 0 or i.is_pub) continue; // 转出去的：别的文件也用这个名字，改不全
+        const name = Span{ .unit, .begin = i.alias_span.begin, .end = i.alias_span.end };
+        if (covers(name, unit, offset)) return .{ .decl = name, .kind = .module };
+        if (at) |r| {
+            if (r.kind == .module and an.span_text(r.use) == i.alias) return .{ .decl = name, .kind = .module };
+        }
+    }
+    return null;
+}
+
+// 模块在这个文件里另起的名字：用它的地方都指着那个文件，按写的字认
+fn module_name_edits(an: *const Analysis, a: mem.Allocator, name: Span, new_name: []const u8) []RenameEdit {
+    var out = List(RenameEdit).init(a);
+    out.push(.{ .at = name, .text = new_name });
+    var seen: Set(u32) = .{};
+    defer seen.deinit(a);
+    seen.put(a, name.begin);
+    const old = an.span_text(name);
+    for *r in an.index.refs.items {
+        if (r.kind != .module or r.use.unit != name.unit or an.span_text(r.use) != old) continue;
+        if (!seen.put(a, r.use.begin)) out.push(.{ .at = r.use, .text = new_name });
+    }
+    return out.to_owned_slice();
+}
+
 // 光标处的名字改得全时给出它的声明和种类，改不全的给出为什么
 fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Renamable {
+    if (own_name_at(an, unit, offset)) |f| return .{ .ok = f };
     const decl = decl_at(an, unit, offset) ?? return .{ .why = "no name here to rename" };
     var found: ?SymbolKind = null;
     for *r in an.index.refs.items {
@@ -104,7 +139,9 @@ fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Rena
     }
     switch (kind) {
         .local, .param, .type_param, .label => return .{ .ok = .{ .decl, .kind } },
-        .module => return .{ .why = "a module's name is its file's name; rename the file" },
+        .module => return .{
+            .why = "a module's name is its file's name; rename the file (or give it another name here: 'import … as name')"
+        },
         .operator => return .{ .why = "an operator's name is its symbol" },
         else => {
             if (kind == .method and interface_method(an, a, decl))
@@ -143,6 +180,7 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
         .ok => |o| o,
     };
     if (!plain_name(a, new_name)) return .{ .why = fmt.alloc_print(a, $"'{new_name}' isn't a name") };
+    if (found.kind == .module) return .{ .edits = module_name_edits(an, a, found.decl, new_name) };
     const old = an.span_text(found.decl);
     var shorthand: Set(u64) = .{}; // 解构、结构体字面量的简写 .x：字段名和同名的局部变量是同一个记号
     defer shorthand.deinit(a);
@@ -150,7 +188,7 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
         if (r.shorthand) _ = shorthand.put(a, span_key(r.use));
     }
     var out = List(RenameEdit).init(a);
-    for s in uses_of(an, a, found.decl, true) {
+    for s in uses_by_name(an, a, found.decl, true) {
         var text: []const u8 = new_name;
         if (shorthand.contains(span_key(s)))
             text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}")
@@ -233,6 +271,7 @@ pub fn rename_elsewhere(
         .why => return &.{},
         .ok => |o| o,
     };
+    if (found.kind == .module) return &.{};
     const decl = found.decl;
     const ou = other.unit_of(a, an.path_of(decl.unit)) ?? return &.{};
     if (other.prog.units.items[ou].text != an.prog.units.items[decl.unit].text) return &.{};
@@ -243,7 +282,7 @@ pub fn rename_elsewhere(
     }
     const old = an.span_text(decl);
     var out = List(RenameEdit).init(a);
-    for s in uses_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
+    for s in uses_by_name(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
         var text: []const u8 = new_name;
         if (shorthand.contains(span_key(s)))
             text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}")
@@ -408,4 +447,33 @@ test "LSP 的查询：文件改名——别的文件里 import 它的那一段�
     try #expect(f.file_edits(f.unit("other.bsl"), "other", "more") == "main.bsl:4:more, main.bsl:7:more");
     try #expect(f.file_edits(lib, "lib", "my-lib").starts_with("error: 'my-lib' can't be a module's name"));
     try #expect(f.file_edits(f.unit("main.bsl"), "main", "app") == ""); // 没人 import 它
+}
+
+test "LSP 的查询：import 里 as 另起的名字——查原来的连着它一起给；改原来的不动它，改它只改这个文件里写着它的；模块另起的名字也能改" {
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
+        .{ "shapes.bsl", "pub const Box = struct { w: u32 = 1 };\npub fn area(b: Box) u32 {\n    return b.w;\n}\n" },
+        .{ "other.bsl", "import .shapes;\n\npub fn f() u32 {\n    return shapes.area(.{});\n}\n" },
+        .{
+            "main.bsl",
+            "import .shapes.{Box as Crate, area as size};\nimport .other as o;\nconst Pair = struct { a: Crate, b: Crate };\npub fn main() void {\n    const p = Pair{ .a = Crate{ .w = 2 }, .b = .{} };\n    _ = size(p.a) + size(p.b) + o.f();\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "rename-as", files[0..], "main.bsl");
+    defer f.deinit();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const m = f.unit("main.bsl");
+    const s = f.unit("shapes.bsl");
+    const a = f.arena.allocator();
+    try #expect(references(f.an, a, s, f.pos(s, "Box = struct"), true, .utf16).len == 7); // 声明、参数、Box、Crate、用 Crate 的三处
+    try #expect(references(f.an, a, m, f.pos(m, "Crate, b"), true, .utf16).len == 4);
+    try #expect(f.edits(s, f.pos(s, "Box = struct"), "Case")
+        == "main.bsl:1:Case, shapes.bsl:1:Case, shapes.bsl:2:Case");
+    const crates = "main.bsl:1:Bin, main.bsl:3:Bin, main.bsl:3:Bin, main.bsl:5:Bin";
+    try #expect(f.edits(m, f.pos(m, "Crate, area"), "Bin") == crates
+        and f.edits(m, f.pos(m, "Crate{"), "Bin") == crates);
+    try #expect(f.edits(m, f.pos(m, "size(p.b)"), "volume")
+        == "main.bsl:1:volume, main.bsl:6:volume, main.bsl:6:volume");
+    try #expect(f.edits(m, f.pos(m, "o.f()"), "more") == "main.bsl:2:more, main.bsl:6:more"
+        and f.edits(m, f.pos(m, "o;"), "more") == "main.bsl:2:more, main.bsl:6:more");
 }

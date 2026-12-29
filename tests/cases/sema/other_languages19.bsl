@@ -2,7 +2,7 @@
 import std.io;
 
 fn f(n: i64, s: []const u8) void {
-    io.println($"{#enum_from_int(u8, n)}"); // #error(S001): unknown builtin '#enum_from_int': a conversion is written 'x as T'
+    io.println($"{#enum_from_int(u8, n)}"); // #error(S001): unknown builtin '#enum_from_int': 'n as Kind' when it's known
     io.println($"{#intCast(n)}"); // #error(S001): unknown builtin '#intCast': a conversion is written 'x as T'
     io.println($"{#sizeof(i32)}"); // #error(S001): unknown builtin '#sizeof'; did you mean '#size_of'?
     io.println($"{#bitCast(u64, n)}"); // #error(S001): unknown builtin '#bitCast'; did you mean '#bit_cast'?

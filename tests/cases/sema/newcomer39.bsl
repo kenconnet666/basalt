@@ -16,7 +16,7 @@ const Vm = struct {
 
 fn name(l: Level) []const u8 { return #enum_name(l); } // #error(S001): the name of an enum member is '#tag_name(x)'
 
-fn level(x: u8) Level { return #enum_from_int(Level, x); } // #error(S001): a conversion is written 'x as T'
+fn level(x: u8) Level { return #enum_from_int(Level, x); } // #error(S001): 'num.checked_cast(n, Kind)' gives null when no member has that value
 
 fn hit(line: []const u8, word: []const u8) bool {
     return line.contains_ignore_case(word) or line.icontains(word); // #error(S012): 'contains_ignore_case'

@@ -66,9 +66,17 @@ pub fn saturate(x: $S, T: type) T {
 
 /// 整数 x 放得进 T 就是它，放不下是 null：外面来的数（文件里的长度、脚本给的编号）收窄以前先问。放不下就是程序错了的写 `x as T`（调试档停下），
 /// 要封顶的写 saturate
-@also_called("try_from", "try_into", "try_cast", "cast", "in_range", "int_cast", "narrow", "as_checked")
+/// T 是枚举时：有哪个成员是这个值就给它，没有是 null（读文件、收网络包里的种类；`x as Kind` 对来路不明的数不查）
+@also_called(
+    "try_from", "try_into", "try_cast", "cast", "in_range", "int_cast", "narrow", "as_checked", "int_to_enum",
+    "enum_from_int", "to_enum", "from_int"
+)
 pub fn checked_cast(x: $S, T: type) ?T {
     integer(S);
+    if (#type_kind(T) == .enum_) {
+        for m in #fields(T) { if (x as i128 == m.value as i128) return m.value as T; }
+        return null;
+    }
     integer(T);
     const W = #Int(.signed, comptime #max(#bits(S), #bits(T)) + 1); // 两边都装得下
     return if (x as W < min_of(T) as W or x as W > max_of(T) as W) null else x as T;
@@ -312,4 +320,8 @@ test "checked_cast：放得下给数、放不下是 null，正负、宽窄、64 
     try #expect(checked_cast(-1 as i32, u32) == null and checked_cast(-128 as i32, i8).! == -128);
     try #expect(checked_cast(max_of(u64), i64) == null and checked_cast(max_of(i64), u64).! == max_of(i64) as u64);
     try #expect(checked_cast(7 as u8, i64).! == 7 and checked_cast(min_of(i64), i32) == null);
+    const Section = enum(u8) { types = 1, code = 10, far = 200 };
+    try #expect(checked_cast(10 as u64, Section) == Section.code and checked_cast(200 as i32, Section) == Section.far);
+    try #expect(checked_cast(2 as u8, Section) == null and checked_cast(-1 as i32, Section) == null);
+    try #expect(checked_cast(266 as u32, Section) == null); // 低 8 位正好是 10 的不算
 }

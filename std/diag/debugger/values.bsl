@@ -414,25 +414,7 @@ fn c_string(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, p
     }
     if (first_invalid(shown) != null) return null;
     for ch in shown { if (ch < 0x20 and ch != '\n' and ch != '\t' and ch != '\r' or ch == 0x7f) return null; }
-    return fmt.alloc_print(out, $"{in_quotes(out, shown)}{if (more) "..." else ""}");
-}
-
-// 加上引号；换行、制表符、引号、反斜杠写成转义（一个变量占一行）
-fn in_quotes(out: mem.Allocator, s: []const u8) []const u8 {
-    var txt = List(u8).init(out);
-    txt.push('"');
-    for ch in s {
-        switch (ch) {
-            '\n' => txt.append_slice("\\n"),
-            '\t' => txt.append_slice("\\t"),
-            '\r' => txt.append_slice("\\r"),
-            '"' => txt.append_slice("\\\""),
-            '\\' => txt.append_slice("\\\\"),
-            else => txt.push(ch),
-        }
-    }
-    txt.push('"');
-    return txt.to_owned_slice();
+    return fmt.alloc_print(out, $"{shown:?}{if (more) "..." else ""}");
 }
 
 // 最外面一层的指针（一个变量、p 出来的值）指着结构体、联合时，地址后面带上它现在的内容：0x5ffe30 -> { name = "head" len=4, … }。
@@ -597,8 +579,12 @@ pub fn format_slice(
     if (one and (ti.name.ends_with("]u8") or ti.name.ends_with("]const u8"))) {
         const want = #min(n, 64) as usize;
         const more = if (n > 64) "..." else "";
-        const s = os_read(d, out, p, want) catch "";
-        if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"{in_quotes(out, s)}{more} len={n}");
+        var s = (os_read(d, out, p, want) catch "") as []const u8;
+        if (n > 64) { // 截断的地方别留半个字
+            while (s.len != 0 and s[^1] & 0xc0 == 0x80) s = s[0 .. s.len - 1];
+            if (s.len != 0 and s[^1] >= 0xc0) s = s[0 .. s.len - 1];
+        }
+        if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"{s:?}{more} len={n}");
     }
     if (depth <= 2 and n != 0 and p != 0) {
         if (scalar_items(d, symbols, out, fs, p, n, depth)) |items| return fmt.alloc_print(out, $"len={n} {items}");

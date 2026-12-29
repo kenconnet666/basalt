@@ -74,9 +74,11 @@ pub const ListWriter = struct {
 @also_called("discard", "Discard", "DevNull", "NullWriter", "CountingWriter")
 pub const Sink = struct {
     written: u64 = 0,
+    writes: u64 = 0, // 写了几次：底下是套接字时，几次就是几个包
 
     pub fn write(self: *Sink, bytes: []const u8) !void {
         self.written += bytes.len;
+        self.writes += 1;
     }
 
     pub fn writer(self: *Sink) Writer {

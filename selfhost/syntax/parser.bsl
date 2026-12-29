@@ -3392,7 +3392,7 @@ pub const Parser = struct {
                 if (self.can_start_expr()) {
                     self.error_at(
                         self.cur_span(),
-                        "'break' cannot carry a value; assign before leaving the loop or use 'return' in a function"
+                        "'break' cannot carry a value: assign to a variable declared above, then break. A '{ … }' branch of a switch, an if or a catch gives no value either: make it one expression, or a function that returns it"
                     );
                     _ = self.expr(flags);
                 }

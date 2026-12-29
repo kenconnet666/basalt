@@ -72,6 +72,7 @@ pub const Ref = struct {
     kind: SymbolKind = .local,
     is_mut: bool = false, // var 的局部 / 全局变量（着色时别的是 readonly）
     shorthand: bool = false, // 解构的简写 .x：既是字段名又是绑定的同名局部变量（改名时拆成 .x = 名字）
+    renames: bool = false, // import 里 as 后面的名字：指着原来的声明，自己又是那些用它的地方的声明（改名不动它，找引用顺着它走）
     made: ?*const Type = null, // 类型函数的调用（Combobox(City)）造出来的类型：悬停时把它的成员列出来
     of_type: Span = .{}, // 值（变量、参数、字段）的类型是结构体 / 枚举 / 联合时它的声明（剥掉指针、可选）：悬停时展开它的成员
 };
@@ -285,6 +286,13 @@ pub const CodeIndex = struct {
             } else self.known_refs.put(self.heap, k, self.refs.items.len as u32);
         }
         self.refs.push(self.heap, r);
+    }
+
+    // 刚登记的那条是 import 里 as 后面的名字
+    fn mark_renames(self: *CodeIndex, use: Span) void {
+        if (self.dropped) return;
+        const list = self.pending() ?? &self.refs;
+        if (list.items.len != 0 and list.items[^1].use.begin == use.begin) list.items[^1].renames = true;
     }
 
     // 类型函数的调用算出来了：记在调的那个名字的引用上（泛型的体查很多遍，头一次的算数）
@@ -891,6 +899,7 @@ fn import_alias(c: *Checker, s: *Symbol) void {
             };
             if (c.span_text(last) == s.member) point(c, last, s.member, t, s.member);
             point(c, c.at(imp.alias_span), imp.alias, t, fmt.alloc_print(c.al(), $"{imp.alias} = {s.member}"));
+            c.w.opts.index.!.mark_renames(c.at(imp.alias_span));
             return;
         }
     }
@@ -903,6 +912,7 @@ fn import_alias(c: *Checker, s: *Symbol) void {
         const it = module.import_item(d.data.import_decl, s.span) ?? return;
         if (it.alias.len == 0) return;
         point(c, c.at(it.alias_span), it.alias, t, fmt.alloc_print(c.al(), $"{it.alias} = {s.member}"));
+        c.w.opts.index.!.mark_renames(c.at(it.alias_span));
     }
 }
 

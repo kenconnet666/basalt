@@ -2133,12 +2133,16 @@ const builtins_elsewhere = [_]Otherwise{
     .{
         .on = .any,
         .names = &.{
-            "as", "cast", "int_cast", "float_cast", "enum_from_int", "int_from_enum", "int_to_enum", "enum_to_int",
-            "float_from_int", "int_from_float", "int_to_float", "float_to_int", "int_from_bool", "bool_to_int",
+            "as", "cast", "int_cast", "float_cast", "int_from_enum", "enum_to_int", "float_from_int", "int_from_float",
+            "int_to_float", "float_to_int", "int_from_bool", "bool_to_int",
             "ptr_cast",
             "static_cast", "reinterpret_cast"
         },
         .how = "a conversion is written 'x as T' (a value that doesn't fit stops a debug build; '#trunc(T, x)' cuts the high bits, '#bit_cast(T, x)' keeps the bits)"
+    },
+    .{
+        .on = .any, .names = &.{ "enum_from_int", "int_to_enum", "to_enum" },
+        .how = "'n as Kind' when it's known to be one of them (a debug build stops if it isn't); 'num.checked_cast(n, Kind)' gives null when no member has that value (import std.core.num)"
     },
     .{
         .on = .any, .names = &.{ "all", "any", "every", "some" },
