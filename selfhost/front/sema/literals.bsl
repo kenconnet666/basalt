@@ -518,6 +518,7 @@ fn anon_literal(b: *Body, n: *ast.Node, items: []ast.InitItem) *hir.Expr {
 pub fn anon_like(
     b: *Body, n: *ast.Node, items0: []ast.InitItem, like: ?*Type, place: []*Type = &.{}
 ) *hir.Expr {
+    if (like) |t| code_index.probe_init(b.x.c, t, items0); // LSP 的补全：照着的那个类型的字段名（ORM 的 .value(.{ … })、.set(.{ … })）
     // .{ .n, .id }：没有期望的类型时，单独的 .名字 不会是枚举字面量（它没有类型）；每个位置的类型都知道的照枚举字面量
     const items = if (place.len != 0) items0 else shorthand(b, items0);
     const named = items.len == 0 or items[0].name.len != 0;

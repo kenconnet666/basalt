@@ -773,7 +773,7 @@ pub fn index_local_type(b: *Body, use: ast.Span, l: *hir.Local, t: *Type) void {
 pub fn index_local_at(b: *Body, use: ast.Span, decl: ast.Span, name: []const u8, t: ?*Type) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
-    ix.ref(b.at(use), b.at(decl), if (t == null) said(name) else .{ .name, .ty = t }, .local, false, false);
+    ix.ref(b.at(use), b.at(decl), if (t == null) said(name) else .{ .name, .ty = t }, .param, false, false);
     ix.typed(c, t);
 }
 
@@ -1478,7 +1478,8 @@ pub fn probing(c: *const Checker, name: []const u8) bool {
 }
 
 fn probe_add(
-    c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u8, at: Span, attrs: []const ast.Attr = &.{}
+    c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u8, at: Span,
+    known_as: []const *ast.Node = &.{} // 别处的叫法（@also_called 的那几段文字）
 ) void {
     const p = c.w.opts.probe.!;
     // 探针自己、运算符方法（写不出 x.operator+）、编译器造的（名字里有 . 或 $）不列
@@ -1493,7 +1494,7 @@ fn probe_add(
     }
     @allow(.deinit) // 从 p.a 分配，同名字、说明一起放
     var also: RawList([]const u8) = .{};
-    for x in spelling.other_names(attrs) {
+    for x in known_as {
         if (x.data == .string_lit) also.push(p.a, mem.dupe(p.a, u8, x.data.string_lit));
     }
     p.items.push(p.a, .{
@@ -1531,13 +1532,13 @@ fn probe_symbol(c: *Checker, name: []const u8, s0: *Symbol) void {
     switch (s.kind) {
         .type => probe_add(
             c, name, if (s.ty) |t| kind_of_type(t) else .type, if (s.ty) |t| tname(c, t) else "", s.span,
-            spelling.declared_attrs(s.decl)
+            spelling.other_names(spelling.declared_attrs(s.decl))
         ),
         .ctor => probe_add(c, name, .type, fmt.alloc_print(c.al(), $"{name}(…)"), s.span),
         .fn_ => probe_add(
             c, name, if (makes_type(s)) .type else .function, // Act(T)：类型函数，写在类型的位置上
             if (s.func) |f| (if (f.ty) |t| tname(c, t) else "") else if (s.generic) "generic" else "", s.span,
-            spelling.declared_attrs(s.decl)
+            spelling.other_names(spelling.declared_attrs(s.decl))
         ),
         .global => probe_add(
             c, name, if (s.global) |g| (if (g.is_mut) .variable else .constant) else .constant,
@@ -1708,7 +1709,9 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null
         },
         .struct_ => |st| {
             if (!on_type) {
-                for f in st.fields.items { probe_add(c, f.name, .field, tname(c, f.ty), c.at_unit(unit, f.span)); }
+                for f in st.fields.items {
+                    probe_add(c, f.name, .field, tname(c, f.ty), c.at_unit(unit, f.span), f.also);
+                }
             }
         },
         .interface_ => |it| {
@@ -1733,13 +1736,15 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null
         if (on_type or ast.receives(f.decl, nd.display))
             probe_add(
                 c, e.key, .method, if (f.func) |g| (if (g.ty) |ft| tname(c, ft) else "") else "",
-                c.at_unit(nd.unit, f.decl.name_span), f.decl.attrs
+                c.at_unit(nd.unit, f.decl.name_span), spelling.other_names(f.decl.attrs)
             );
     }
     var gi = nd.generic_fns.iter();
     while (gi.next()) |e| {
         if (on_type or ast.receives(e.value, nd.display))
-            probe_add(c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span), e.value.attrs);
+            probe_add(
+                c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span), spelling.other_names(e.value.attrs)
+            );
     }
     if (on_type) {
         for *m in nd.members.items {
@@ -1818,7 +1823,7 @@ pub fn probe_init(c: *Checker, t0: *Type, items: []const ast.InitItem) void {
             for f in st.fields.items {
                 var written = false;
                 for it in items { written = written or init_name(it) == f.name; }
-                if (!written) probe_add(c, f.name, .field, tname(c, f.ty), c.at_unit(unit, f.span));
+                if (!written) probe_add(c, f.name, .field, tname(c, f.ty), c.at_unit(unit, f.span), f.also);
             }
         },
         .union_ => |ut| {

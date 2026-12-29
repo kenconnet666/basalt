@@ -579,8 +579,9 @@ pub fn format_slice(
 ) []const u8 {
     const p = le_u64(b[0..8]);
     const n = le_u64(b[8..16]);
-    const one = !ti.name[1..].contains("["); // [][]u8 是一串切片，不是字符串
-    if (one and (ti.name.ends_with("]u8") or ti.name.ends_with("]const u8"))) {
+    const bytes = ti.name.ends_with("]u8") or ti.name.ends_with("]const u8");
+    const inside = ti.name[1..].count("["); // [][]u8 是一串切片，不是字符串
+    if (bytes and inside == 0) {
         const want = #min(n, 64) as usize;
         const more = if (n > 64) "..." else "";
         var s = (os_read(d, out, p, want) catch "") as []const u8;
@@ -591,10 +592,12 @@ pub fn format_slice(
         if (s.len != 0 and !reads_as_text(s)) return fmt.alloc_print(out, $"{hex_bytes(out, s, n)} len={n}");
         if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"{s:?}{more} len={n}");
     }
-    if (depth <= 2 and n != 0 and p != 0) {
+    if (n == 0) return "len=0";
+    if (depth <= 2 and p != 0) {
         if (scalar_items(d, symbols, out, fs, p, n, depth)) |items| return fmt.alloc_print(out, $"len={n} {items}");
     }
-    if (depth == 0 and n != 0 and p != 0) { // 最外面这一层的（一个变量、p 出来的值）：别的元素也列头几个
+    // 最外面这一层的（一个变量、p 出来的值）：别的元素也列头几个；字段里的一串字符串也列
+    if (p != 0 and (depth == 0 or depth == 1 and bytes and inside == 1)) {
         if (other_items(d, symbols, out, fs, p, n)) |items| return fmt.alloc_print(out, $"len={n} {items}");
     }
     return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}");

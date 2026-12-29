@@ -941,7 +941,9 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
                 .mods,
                 .seq = toks.items.len as u32
             });
-        if (r.decl.unit == unit and r.decl.end > r.decl.begin)
+        // 当函数用的 lambda（.default(|| => .open)）的“声明”是它整个：里面的名字各有各的颜色，不拿一种颜色盖住
+        const lambda = r.kind == .function and an.span_text(r.decl).starts_with("|");
+        if (r.decl.unit == unit and r.decl.end > r.decl.begin and !lambda)
             toks.push(.{
                 .begin = r.decl.begin,
                 .end = r.decl.end,
@@ -1861,12 +1863,14 @@ test "SQL 查询翻出来的调用里报的错，附注一路指到写查询的�
     try #expect(found);
 }
 
-test "LSP 的着色：SQL 查询里不当代码查的地方——条件里列上的方法（指到标准库的函数）、链最外面的修饰" {
+test "LSP 的着色：SQL 查询里不当代码查的地方——条件里列上的方法（指到标准库的函数）、链最外面的修饰、列和枚举成员比" {
     const source =
         \\import std.core.str;
-        \\const Post = struct { id: i64, title: []const u8, star: i64 };
-        \\const Kind = enum { var_, field, int, bin, str, contains, agg, group_key, native };
-        \\const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", func: Kind = .agg };
+        \\const Level = enum { low, high };
+        \\const Post = struct { id: i64, title: []const u8, star: i64, level: Level };
+        \\fn later(comptime f: *const fn () Level) Level { return f(); }
+        \\const Kind = enum { var_, field, int, bin, str, contains, agg, group_key, native, text, eq, and_ };
+        \\const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", func: Kind = .agg, op: Kind = .eq };
         \\const Order = struct { node: u32, desc: bool = false };
         \\const Tree = struct {
         \\    nodes: []const Node, joins: []const u32, wheres: []const u32, orders: []const Order, select: []const u32,
@@ -1897,8 +1901,9 @@ test "LSP 的着色：SQL 查询里不当代码查的地方——条件里列上
         \\}
         \\pub fn main() void {
         \\    const posts = Src(Post){};
-        \\    const a = posts.where(|p| => p.title.contains("x")).select(|p| => p.id).take(3);
+        \\    const a = posts.where(|p| => p.title.contains("x") and p.level == .high).select(|p| => p.id).take(3);
         \\    _ = a;
+        \\    _ = later(|| => .low);
         \\    _ = str.contains("abc", "b"); // 字符串的方法在 std.core.str：程序里得有人 import 过它
         \\}
     ;
@@ -1909,11 +1914,19 @@ test "LSP 的着色：SQL 查询里不当代码查的地方——条件里列上
     const u = f.unit("app.bsl");
     try #expect(f.an.loaded and f.an.w.errors == 0);
     const data = semantic_tokens(f.an, al, u, .utf16).data;
-    const line: u32 = 34; // const a = posts.where(…)…（0 起）
-    const text = "    const a = posts.where(|p| => p.title.contains(\"x\")).select(|p| => p.id).take(3);";
+    const line: u32 = 36; // const a = posts.where(…)…（0 起）
+    const text = "    const a = posts.where(|p| => p.title.contains(\"x\") and p.level == .high).select(|p| => p.id).take(3);";
     // 条件里列上的方法（where 的 lambda 不当代码查）、链最外面的修饰：都有颜色
     try #expect(token_kind_at(data, line, text.index_of("contains").! as u32) != null);
     try #expect(token_kind_at(data, line, text.index_of("take").! as u32) != null);
+    // lambda 的参数：用的地方和声明的地方同一种颜色
+    const param = token_kind_at(data, line, text.index_of("p| => p.title").! as u32);
+    try #expect(param != null and param == token_kind_at(data, line, text.index_of("p.title").! as u32));
+    // p.level == .high：跳到枚举的成员（第 1 行）；当函数用的 lambda（|| => .low）不整段一个颜色，里面的 .low 有自己的
+    try #expect(token_kind_at(data, line, text.index_of("high").! as u32) != null);
+    try #expect(to_json(al, definition(f.an, al, u, f.pos(u, "high).select"), .utf16)).index_of("\"line\":1").! > 0);
+    try #expect(token_kind_at(data, line + 2, "    _ = later(".len as u32) == null);
+    try #expect(token_kind_at(data, line + 2, "    _ = later(|| => .".len as u32) != null);
     // contains 跳到标准库里字符串的那个函数
     try #expect(to_json(al, definition(f.an, al, u, f.pos(u, "contains(\"x\")"), .utf16)).index_of("str.bsl") != null);
 }

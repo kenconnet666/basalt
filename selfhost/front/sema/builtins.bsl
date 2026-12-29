@@ -868,6 +868,7 @@ pub fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
         .float => return mk(b, t, s, .{ .float = 0 }),
         .bool_ => return mk(b, t, s, .{ .bool_ = false }),
         .optional => return mk(b, t, s, .opt_none),
+        .decimal => return coerce(b, mk(b, b.tt().untyped_int_t, s, .{ .int = 0 }), t), // 写成 0 的那个，不是全零的位（那个的指数最小）
         .enum_ => |et| {
             for m in et.members.items {
                 if (m.value == 0) return mk(b, t, s, .{ .int = 0 });

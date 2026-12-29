@@ -385,9 +385,9 @@ fn build_failure(a: mem.Allocator, e: anyerror, log: []const u8) []const u8 {
 fn step_command(action: []const u8) ?[]const u8 {
     if (action == "continue") return "continue";
     if (action == "next") return "next";
-    if (action == "into" or action == "step_in") return "into";
+    if (action == "into" or action == "step_in") return "step";
     if (action == "finish" or action == "step_out") return "finish";
-    if (action == "step") return "step";
+    if (action == "step") return "stepi"; // 说明里写着：一条指令
     return null;
 }
 

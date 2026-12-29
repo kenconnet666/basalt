@@ -5,7 +5,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
-import .code_index.{probing};
+import .code_index.{probing, probe_type};
 import .hir;
 import .query_probe;
 import .spelling;
@@ -883,11 +883,13 @@ pub const Cx = struct {
         if (n.data != .enum_lit) return self.ser(n);
         const name = n.data.enum_lit;
         const t = self.chain_type(other) ?? return self.ser(n);
+        if (probing(self.b.x.c, name)) probe_type(self.b.x.c, t, true); // 补全：打到一半的 .名字
         if (t.data != .enum_) return self.ser(n);
         const i = t.data.enum_.member_index(name) ?? {
             self.fail(n.span, $"{tname(self.b, t)} has no member \'{name}'");
             return 0;
         };
+        if (name_span_at_end(self.b, n.span, name)) |at| member_use(self.b, at, t, name, false); // LSP：跳到枚举的那个成员
         const w = self.b.x.c.w;
         if (type_member(w, t, "DbType") == null) return self.ser(n);
         if (method_of(w, t, "to_db") != null) {

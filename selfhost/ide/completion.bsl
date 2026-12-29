@@ -889,7 +889,7 @@ test "LSP 的补全：打别处的叫法（@also_called）也找得到，填进�
     var tmp = try io.TempDir.create(testing.allocator(), "basalt-completion-also");
     defer tmp.deinit();
     const path = tmp.file(a, "app.bsl");
-    const text = "const Q = struct {\n    @also_called(\"limit\", \"top\")\n    pub fn take(self: Q, n: u32) Q {\n        _ = n;\n        return self;\n    }\n};\nfn use(q: Q) void {\n    q.lim;\n    q.ta;\n}\n";
+    const text = "const Q = struct {\n    @also_called(\"rows\")\n    items: u32 = 0,\n    @also_called(\"limit\", \"top\")\n    pub fn take(self: Q, n: u32) Q {\n        _ = n;\n        return self;\n    }\n};\nfn use(q: Q) void {\n    q.lim;\n    q.ta;\n    q.ro;\n    const w = Q{ .row };\n}\n";
     try io.write_file(io.blocking(), path, text);
     var s = Session.init(testing.allocator());
     defer s.deinit();
@@ -898,6 +898,30 @@ test "LSP 的补全：打别处的叫法（@also_called）也找得到，填进�
     try #expect(by[0].filter_text.! == "limit" and by[0].label_details.!.detail.! == " (limit)");
     const own = complete(&s, a, path, text, text.index_of("q.ta").! as u32 + 4).items;
     try #expect(own.len == 1 and own[0].label == "take" and own[0].filter_text == null);
+    // 字段也一样：取它的值、写字面量时
+    for spot in [_][]const u8{ "q.ro", "Q{ .row" } {
+        const f = complete(&s, a, path, text, (text.index_of(spot).! + spot.len) as u32).items;
+        try #expect(f.len == 1 and f[0].label == "items" and f[0].filter_text.! == "rows");
+    }
+}
+
+test "LSP 的补全：交给 @like(T) 的字面量给 T 的字段（写过的不给）、枚举的成员" {
+    const whole =
+        \\const Kind = enum { red, blue };
+        \\const Row = struct { id: i64 = 0, made: u32 = 0, kind: Kind = .red };
+        \\fn put(@like(Row) row: $R) usize { _ = row; return #size_of(R); }
+        \\pub fn main() void {
+        \\    const day: u32 = 3;
+        \\    _ = put(.{ .id = 1, .made = day, .kind = .blue });
+        \\}
+    ;
+    var h = try Half.init("basalt-completion-like", whole);
+    defer h.deinit();
+    const line = "put(.{ .id = 1, .made = day, .kind = .blue });";
+    try #expect(h.at(line, "put(.{ .", " });") == " id made kind " or h.at(line, "put(.{ .i", " });") == " id ");
+    try #expect(h.at(line, "put(.{ .id = 1, .ma", " });") == " made ");
+    try #expect(h.at(line, "put(.{ .id = 1, .i", " });").index_of(" id ") == null);
+    try #expect(h.at(line, "put(.{ .kind = .b", " });") == " blue ");
 }
 
 test "LSP 的补全：函数带着参数的片段，接收者和有默认值的不写；后面有括号的只换名字；一句开头有骨架" {

@@ -20,6 +20,13 @@ fn field_named(fs: []const Field, name: []const u8) ?Field {
 pub fn std_text(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field, b: []const u8, depth: u32
 ) ?[]const u8 {
+    switch (ti.name) { // 十进制记成按 64 位一段的结构体（selfhost/llvm/debug.bsl 的 decimal_md）
+        "d64" => return printed(d64, out, b),
+        "d128" => return printed(d128, out, b),
+        "d256" => return printed(d256, out, b),
+        "d512" => return printed(d512, out, b),
+        else => {}
+    }
     if (!ti.name.starts_with("std.core.")) return null;
     if (ti.name.starts_with("std.core.atomic.Atomic(")) {
         const raw = field_named(fs, "raw") ?? return null;

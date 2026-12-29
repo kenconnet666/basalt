@@ -16,8 +16,8 @@
   print EXPR（p）              变量、字段、元素、切出一段（xs[1..3]）、算式（+ - * / %、比较、! and or、as f64、?? 和 catch；整数和小数）；
                                整句是调用时去调程序里的函数：p add(1, n)、p list.len()、局部的闭包 p scaled(2)（call.bsl）
   set NAME = VALUE             改变量、字段、元素的值（n + 1、true、.blue、null）
-  continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
-  into NAME                    这一行里有几个调用时只进叫 NAME 的那个（draw(size(), color()) 里直接进 draw）
+  continue（c）  step（s）步入  next（n）步过  finish（f）跳出  stepi（si）单条指令
+  step NAME                    这一行里有几个调用时只进叫 NAME 的那个（draw(size(), color()) 里直接进 draw）
   bt（where）  locals（l）  threads  thread TID  coroutines  coroutine N
   reg [名字]                   选中的那一层的寄存器（外层的只有调用前后不变的那几个）
   x WHERE [N]                  看内存：WHERE 是 0x 地址、寄存器（rsp + 16）、变量（切片看它的元素，指针看它指着的）；N 个字节
@@ -39,7 +39,8 @@ import ..debugger.machine;
 import ..debugger.machine.{Disassembler, Instruction};
 
 const commands = [_][]const u8{
-    "break", "cond", "ignore", "log", "delete", "breaks", "continue", "until", "jump", "step", "into", "next", "finish",
+    "break", "cond", "ignore", "log", "delete", "breaks", "continue", "until", "jump", "step", "stepi", "next",
+    "finish",
     "quit", "bt", "frame", "up", "down", "list", "locals", "print", "set", "watch", "threads", "thread", "coroutines",
     "coroutine", "reg", "x", "disas", "input", "eof", "help"
 };
@@ -47,8 +48,8 @@ const commands = [_][]const u8{
 // 别的调试器里的叫法 → 这里的；前面几个字对上的换掉，后面的照抄。长的在前
 const others = [_][2][]const u8{
     .{ "thread backtrace all", "bt" }, .{ "thread backtrace", "bt" }, .{ "backtrace", "bt" },
-    .{ "thread list", "threads" }, .{ "thread select", "thread" }, .{ "thread step-in", "into" },
-    .{ "thread step-over", "next" }, .{ "thread step-out", "finish" }, .{ "thread step-inst", "step" },
+    .{ "thread list", "threads" }, .{ "thread select", "thread" }, .{ "thread step-in", "step" },
+    .{ "thread step-over", "next" }, .{ "thread step-out", "finish" }, .{ "thread step-inst", "stepi" },
     .{ "process launch", "continue" }, .{ "process continue", "continue" }, .{ "process kill", "quit" },
     .{ "info locals", "locals" }, .{ "info args", "locals" }, .{ "info breakpoints", "breaks" },
     .{ "info break", "breaks" }, .{ "info b", "breaks" }, .{ "info watchpoints", "breaks" },
@@ -57,8 +58,13 @@ const others = [_][2][]const u8{
     .{ "breakpoint delete", "delete" }, .{ "breakpoint set", "break" }, .{ "watchpoint set variable", "watch" },
     .{ "register read", "reg" }, .{ "memory read", "x" }, .{ "run", "continue" }, .{ "r", "continue" },
     .{ "start", "continue" }, .{ "cont", "continue" }, .{ "g", "continue" }, .{ "tbreak", "until" },
-    .{ "advance", "until" }, .{ "stepi", "step" }, .{ "si", "step" }, .{ "nexti", "step" }, .{ "ni", "step" },
-    .{ "step-in", "into" }, .{ "step-over", "next" }, .{ "step-out", "finish" }, .{ "fin", "finish" },
+    .{ "advance", "until" },
+    .{ "si", "stepi" },
+    .{ "nexti", "stepi" },
+    .{ "ni", "stepi" },
+    .{ "into", "step" },
+    .{ "i", "step" },
+    .{ "step-in", "step" }, .{ "step-over", "next" }, .{ "step-out", "finish" }, .{ "fin", "finish" },
     .{ "disassemble", "disas" }, .{ "args", "locals" }, .{ "vars", "locals" }, .{ "dv", "locals" }, .{ "k", "bt" },
     .{ "call", "print" }, .{ "expression", "print" }, .{ "expr", "print" }, .{ "po", "print" }, .{ "inspect", "print" },
     .{ "ptype", "print" }, .{ "whatis", "print" }, .{ "display", "print" }, .{ "kill", "quit" }, .{ "exit", "quit" },
@@ -105,7 +111,8 @@ test "别的调试器的写法换成这里的；本来就是这里的不动" {
         .{ "run", "continue" }, .{ "info locals", "locals" }, .{ "backtrace", "bt" }, .{ "tbreak main", "until main" },
         .{ "breakpoint set -f a.bsl -l 12", "break a.bsl:12" }, .{ "breakpoint set -n main", "break main" },
         .{ "p/x n + 1", "print n + 1" }, .{ "x/4w p", "x p 16" }, .{ "call add(1, 2)", "print add(1, 2)" },
-        .{ "print running", "print running" }, .{ "break run", "break run" }, .{ "reg rax", "reg rax" }, .{ "s", "s" }
+        .{ "print running", "print running" }, .{ "break run", "break run" }, .{ "reg rax", "reg rax" }, .{ "s", "s" },
+        .{ "into draw", "step draw" }, .{ "si", "stepi" }
     };
     for x in pairs { try #expect(familiar(t, x[0]) == x[1]); }
 }
@@ -202,7 +209,7 @@ pub const Cli = struct {
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE [if NAME >= N] (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
-            self.putf("continue (c)   until FUNC|FILE:LINE (u)   jump [FILE:]LINE (run from there next)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
+            self.putf("continue (c)   until FUNC|FILE:LINE (u)   jump [FILE:]LINE (run from there next)   step (s, into calls; step NAME: that call)   next (n)   finish (f)   stepi (one instruction)   quit (q)");
             self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   coroutines   coroutine N   reg NAME   complete EXPR");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
             self.putf("x WHERE [N] (memory)   disas [FUNC] [N]   gdb and lldb names work too: run, backtrace, info locals, info breakpoints, tbreak, x/16 p, …");
@@ -252,17 +259,16 @@ pub const Cli = struct {
             or cmd == "s"
             or cmd == "next"
             or cmd == "n"
-            or cmd == "i"
-            or cmd == "into"
+            or cmd == "stepi"
             or cmd == "f"
             or cmd == "finish")
                 and self.d.tid != self.d.event_tid) {
             self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})"));
-        } else if (cmd == "step" or cmd == "s") {
+        } else if (cmd == "stepi") {
             self.report(t, self.d.step());
         } else if (cmd == "next" or cmd == "n") {
             self.report(t, self.d.next_line());
-        } else if (cmd == "into" or cmd == "i") {
+        } else if (cmd == "step" or cmd == "s") {
             self.report(t, if (arg.len == 0) self.d.step_line() else self.d.step_into(arg));
         } else if (cmd == "finish" or cmd == "f") {
             self.report(t, self.d.step_out());

@@ -707,25 +707,25 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span, at: ast.Span) *hir.Expr 
 }
 
 // .名字：期望的类型是枚举时是它的成员、联合时是不带载荷的变体；不是成员时是声明字面量（类型里这个类型的常量，syntax.md 第 5.4 节）
+// LSP：说不出是哪个枚举的 .名字，暂定登记成枚举成员（着色、悬停写着名字）；后来落到了类型上的、真查过的登记优先
+fn bare_name(b: *Body, n: *ast.Node, name: []const u8, why: []const u8) void {
+    if (b.x.c.w.opts.index == null) return;
+    const at = name_span_at_end(b, n.span, name) ?? return;
+    const was = set_tentative(b.x.c, true);
+    index_builtin(b.x.c, b.at(at), fmt.alloc_print(b.al(), $".{name} ({why})"), .enum_member, .{});
+    _ = set_tentative(b.x.c, was);
+}
+
 pub fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (probing(b.x.c, name)) probe_type(b.x.c, expected, true); // .探针：期望的类型的成员、变体、常量
     const t = expected;
     // 没有期望的类型（泛型的参数、$T 的匿名结构体的字段）：枚举字面量，只在编译期有（同 Zig；ORM 的 query.one(Company, .{ .from = .company_id })）
-    if (t == null or t.data == .enum_literal) return mk(b, b.tt().enum_literal_t, n.span, .{ .str = name });
-    if (t.data == .error_) { // 期望的类型出错了（另一边查不出来：#type_kind(f.type) == .optional）：不再报，照样暂定登记
-        if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支里试查的 .walk = .above 这类：暂定登记成枚举成员（着色），真查过的登记优先
-            if (name_span_at_end(b, n.span, name)) |at| {
-                const was_t = set_tentative(b.x.c, true);
-                index_builtin(
-                    b.x.c,
-                    b.at(at),
-                    fmt.alloc_print(b.al(), $".{name} (its type isn't known here)"),
-                    .enum_member,
-                    .{}
-                );
-                _ = set_tentative(b.x.c, was_t);
-            }
-        }
+    if (t == null or t.data == .enum_literal) {
+        bare_name(b, n, name, "a name, for compile time only: whoever takes it says what it stands for");
+        return mk(b, b.tt().enum_literal_t, n.span, .{ .str = name });
+    }
+    if (t.data == .error_) { // 期望的类型出错了（另一边查不出来：#type_kind(f.type) == .optional）：不再报，照样登记
+        bare_name(b, n, name, "its type isn't known here");
         return error_expr(b, n.span);
     }
     switch (t.data) {

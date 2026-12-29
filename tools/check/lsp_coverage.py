@@ -554,7 +554,8 @@ def measure(lsp, f, file_tokens, tok_lock, show):
                 if w in hv:
                     h['hovername'] += 1
                 else:
-                    miss['hovername'].append(at)
+                    said = ' '.join(x for x in hv.splitlines() if x.strip() and not x.startswith('```'))
+                    miss['hovername'].append((ln, c, '%s(%s)' % (w, said[:110])))  # 悬停写的是什么也打出来
             if k in sel_of:
                 n['select'] += 1
                 if sel_of[k] and selection_ok(sel_of[k], ln, c):

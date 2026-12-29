@@ -67,6 +67,7 @@ pub const max_int_bits = 1 << 23;
 pub const Named = struct {
     name: []const u8 = "", // 符号里的名字：geo.Vec2
     display: []const u8 = "", // 报错里的名字：Vec2
+    known_as: []const u8 = "", // 没有声明的、用户自己的包起了别名的实例：带着模块的那个别名（store.Product），名字太长时调试器里叫它
     alias: []const u8 = "", // 泛型的实例在定义它的模块里起的名字（导出给 C 时叫它）
     alias_init: ?*ast.Node = null, // 类型函数的实例第一次起别名时别名的右边（const App = query.Schema(…) 的调用）：LSP 按它找写在实参里的项
     alias_unit: u32 = 0, // alias_init 在哪个模块

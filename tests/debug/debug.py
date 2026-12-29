@@ -316,6 +316,15 @@ def native(basalt, hello, clang, probe):
           r'xs: \S*List\(i32\) = len=2 \[4, 5\].*text: \S*List\(u8\) = "hey" len=3'
           r'.*m: \S*HashMap\(u32, i32\) = len=2 \{ (7: 70, 9: 90|9: 90, 7: 70) \}.*q: \S*Deque\(u16\) = len=2 \[2, 1\]'
           r'.*s: \S*Set\(u32\) = len=1 \{ 3 \}.*m\.count: \S+ = 2.*xs\.items\[1\]: i32 = 5.*exited with code 0')
+    # long_names.bsl：名字太长的泛型实例叫短的，十进制是它的值，字段里的一串字符串列出来；step 走进调用
+    long_names = build(basalt, 'tests/debug/long_names.bsl')
+    out = session(['--batch', '--exe', long_names], 'b long_names.bsl:34\nc\nlocals\ns\nbt\nf\nn\np n\nc\n')
+    check('很长的实例：起过别名的叫别名，没起的、函数的照报错里的短写法；十进制、一串字符串照值显示；s 走进去', out,
+          r'param shop: \*long_names\.Corner = .*param order: long_names\.Order = \{ who = "ann" len=3, '
+          r'wants = len=2 \["P-001=1" len=7, "P-002=3" len=7\], total = -12\.5 \}'
+          r'.*other: long_names\.Shop\(\.\{…\}, u8\) = \{ items = \[07\] len=1, sold = 5 \}'
+          r'.*long_names\.Shop\(\.\{…\}, Good\)\.sell .*long_names\.bsl:16'
+          r'.*#1 long_names\.check_out .*long_names\.bsl:34.*n: u32 = 3.*exited with code 0')
     # shown.bsl：指针指着的、结构体里嵌着的容器，时间、原子量、128 位的数；程序里没有的函数说清楚
     shown = build(basalt, 'tests/debug/shown.bsl')
     out = session(['--batch', '--exe', shown], 'b shown.bsl:25\nc\nlocals\np shelf.next\nc\n')

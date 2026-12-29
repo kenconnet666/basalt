@@ -400,7 +400,8 @@ std 的容器照装着的东西显示（`std/diag/debugger/containers.bsl`；最
 优化过的构建里变量在寄存器里挪来挪去，挪过去以后的值不一定对得上。`complete 式子` 列出打了一半的式子能接成什么（`std/diag/debugger/complete.bsl`，DAP 的 completions：
 VS Code 的调试控制台里打 `node.` 就列字段）：局部变量和形参、点后面的字段（穿过指针和可空）、联合现在装着的那一种、容器的 `len()`、哈希表的 `get(` `contains(`、程序自己的函数（标准库和 C 的不给）。
 看机器那一层（2026-12-25，自己定的；`std/diag/debugger/machine.bsl`，写法照 lldb、gdb、Delve 里各自短的那种）：
-- `into 名字`：一行里有几个调用时只进叫这个名字的，别的跑过去（`draw(size(4), tint(7), name)` 停着，`into draw`）；一直没进去就停在下一行。编辑器里是 DAP 的 stepInTargets：
+- `step`（`s`）走进调用，`next`（`n`）走过去，`stepi`（`si`）是一条指令（2026-12-29 照 gdb、lldb 的叫法改的；原来 `step` 是一条指令，步入叫 `into`，这个写法还认）。
+  `step 名字`：一行里有几个调用时只进叫这个名字的，别的跑过去（`draw(size(4), tint(7), name)` 停着，`step draw`）；一直没进去就停在下一行。编辑器里是 DAP 的 stepInTargets：
   名单从停着的那一句的语法树里收，套着的块和 lambda 的体不算。
 - `reg` 列出这一帧的寄存器（外层的帧由展开表还原，只有调用前后不变的那几个可信），`reg rip` 只看一个；指着函数里面的带上 `<函数 + 0x偏移>`。编辑器里在“变量”下面单独一栏。
 - `x 哪里 [字节数]` 看内存：变量（切片是它的元素、指针是指着的、别的是它自己）、寄存器、`0x地址`，都能 `+` / `-` 一个数（`x rsp + 8 16`）；读到不能读的地方为止，下着断点的字节给原来的。编辑器里是 readMemory / writeMemory。

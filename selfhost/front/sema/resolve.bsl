@@ -919,7 +919,10 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, i
         nd.alias_unit = c.unit;
     }
     // 用户自己的包里给很长的实例起的别名也用上：Adapter(…).SessionOf(App)，不是把 Schema 的几十个实参都抄一遍
-    const long_own = nd.display.len > 48 and c.src().package == 0;
+    const own = c.src().package == 0;
+    const long_own = own and nd.display.len > 48;
+    if (nd.known_as.len == 0 and nd.name.index_of_byte('(') != null and (nd.decl == null or own))
+        nd.known_as = prefixed(c, name);
     if ((nd.decl == null or long_own) and nd.display.index_of_byte('(') != null) {
         nd.display = mem.dupe(c.w.a, u8, name);
         if (nd.decl == null) if (init) |n| place_made_fields(c, t, name_span, n);

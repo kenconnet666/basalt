@@ -193,8 +193,11 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const sty = signature(e, f.ty.!, f.unit);
     const span = fn_span(e, f);
     const ln = e.line(span);
+    const name = short_name(e, f.symbol, f.display);
+    const linkage = if (name.len == f.symbol.len) "" else f.symbol; // 换了叫法的另记符号名
     const sp = api.di_builder_create_function(
-        d.di, df, f.symbol.ptr, f.symbol.len, "", 0, df, ln, sty, if (external) 0 else 1, 1, ln, flag_prototyped,
+        d.di, df, name.ptr, name.len, linkage.ptr, linkage.len, df, ln, sty, if (external) 0 else 1, 1, ln,
+        flag_prototyped,
         if (e.opts.optimized) 1 else 0
     );
     api.set_subprogram(e.func.!, sp);
@@ -368,7 +371,7 @@ fn inline_subprogram(e: *Emitter, f: *hir.Function) *Md {
     const df = file(e, f.unit);
     const sty = e.api.di_builder_create_subroutine_type(d.di, df, null, 0, 0);
     const ln = e.line(fn_span(e, f));
-    const name = if (f.symbol.len != 0) f.symbol else f.display; // 带着模块，同别的函数：调用栈、剖析里看得出是哪的
+    const name = if (f.symbol.len != 0) short_name(e, f.symbol, f.display) else f.display; // 带着模块，同别的函数：调用栈、剖析里看得出是哪的
     const sp = e.api.di_builder_create_function(
         d.di, df, name.ptr, name.len, "", 0, df, ln, sty, 1, 1, ln, flag_prototyped,
         if (e.opts.optimized) 1 else 0
@@ -450,12 +453,37 @@ fn member(e: *Emitter, scope: *Md, name: []const u8, bits: u64, align: u64, off:
     );
 }
 
+// 函数、结构体、联合在调试器（调用栈、剖析、值的类型）里叫什么：符号里的名字。那个名字太长时（泛型的实参整段抄在里面，
+// 几百个字）照报错里的说法，前面带上模块：std.core.collections.list.List(Product)、query.run.adapter.SessionOf(App).from(Product)
+fn short_name(e: *Emitter, full: []const u8, display: []const u8) []const u8 {
+    if (full.len <= max_plain_name or display.len == 0) return full;
+    const a = e.names.allocator();
+    const short = types.brief(a, display);
+    const head = display[0 .. display.index_of_byte('(') ?? display.len];
+    const base = full[0 .. full.index_of_byte('(') ?? return full];
+    return if (base.ends_with(head)) fmt.alloc_print(a, $"{base[0 .. base.len - head.len]}{short}") else short;
+}
+
+// 类型：起过别名的叫别名（store.Product）；标准库的开头不能变——调试器按它认 List、HashMap、Date 这些
+fn shown_name(e: *Emitter, nd: *const types.Named) []const u8 {
+    if (nd.name.len <= max_plain_name) return nd.name;
+    if (nd.name.starts_with("std.")) {
+        const short = short_name(e, nd.name, nd.display);
+        return if (short.starts_with("std.")) short else nd.name;
+    }
+    return if (nd.known_as.len != 0) nd.known_as else short_name(e, nd.name, nd.display);
+}
+
+const max_plain_name = 80; // 不超过这么长的名字原样写
+
 fn struct_md(e: *Emitter, name: []const u8, unit: u32, line: u32, t: *Type, els: []?*Md) *Md {
     const f = file(e, unit);
     // 切片、可空、错误联合的名字只写到里面那个类型的短名字（[]Problem）：两个模块各有一个 Problem 时名字一样、内容不同。
     // CodeView 的前向声明靠名字找完整的定义，同名的认不出是哪个（调试器里读成 0 字节）：给一个不会撞的唯一名字
     var id: []const u8 = "";
-    if (name.len != 0 and (name[0] == '[' or name[0] == '?' or name[0] == '!'))
+    const nd = t.named();
+    if ((name.len != 0 and (name[0] == '[' or name[0] == '?' or name[0] == '!'))
+            or (nd != null and nd.name != name)) // 换了叫法的：两个不一样的类型可能叫得一样
         id = types.type_key(e.names.allocator(), t);
     return e.api.di_builder_create_struct_type(
         e.dbg.!.di, f, name.ptr, name.len, f, line, e.size_of(t) * 8, e.align_of(t) * 8, 0, null, els.ptr,
@@ -650,10 +678,10 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
             ));
         }
         _ = bt;
-        return struct_md(e, st.named.name, span.unit, ln, t, els.items);
+        return struct_md(e, shown_name(e, &st.named), span.unit, ln, t, els.items);
     }
     // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
-    const name = st.named.name;
+    const name = shown_name(e, &st.named);
     const fwd = api.di_builder_create_replaceable_composite_type(
         d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0
     );
@@ -680,7 +708,7 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     const span = named_span(ut.named);
     const f = file(e, span.unit);
     const ln = e.line(span);
-    const name = ut.named.name;
+    const name = shown_name(e, &ut.named);
     const fwd = api.di_builder_create_replaceable_composite_type(
         d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0
     );
