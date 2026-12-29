@@ -256,6 +256,13 @@ fn one(a: mem.Allocator, q: *Request, v: Verb, file: []const u8, rest: []const [
             return workspace.run(a, #tag_name(v), file, ms, rest, q.opts);
         }
     }
+    if (v in .{ .run, .debug } and io.is_dir(io.blocking(), file)) { // basalt run .（同 go run .）：文件夹里的 main.bsl
+        const inside = io.path.join(a, file, "main.bsl");
+        defer mem.free(a, inside);
+        if (io.is_file(io.blocking(), inside)) return one(a, q, v, inside, rest);
+        log.err($"{#tag_name(v)}: which file? {file} is a folder with no main.bsl in it");
+        return 2;
+    }
     if (q.debug.existing or (v == .debug and debugger.is_program(file)))
         return debugger.run(a, file, q.pass.items, q.debug);
     if (v != .check and v != .build) {

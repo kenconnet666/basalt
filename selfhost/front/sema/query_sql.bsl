@@ -179,9 +179,9 @@ const Plan = struct {
             .ident => |nm| {
                 if (nm != self.q.clauses[0].name) flat_select(cx, sel, &self.select); // select u：全部的列（空）；连进来的那个（select(|t, b| => b)）展开成它的每一列
             },
-            .anon_init => |its| {
+            .anon_init, .typed_init => {
                 var items = RawList(ast.InitItem){};
-                for given in its {
+                for given in row_items(sel) ?? &.{} {
                     const it = whole_list(cx, given);
                     var changed = it;
                     if (nested_query(it.value) != null) {
@@ -192,9 +192,7 @@ const Plan = struct {
                     }
                     items.push(al, changed);
                 }
-                const n = mem.create(al, ast.Node); // 位置同原来的
-                n.* = .{ .span = sel.span, .data = .{ .anon_init = items.to_owned_slice(al) } };
-                self.body = n;
+                self.body = row_with(cx, sel, items.to_owned_slice(al));
             },
             else => {
                 flat_select(cx, sel, &self.select); // 一个值；视图（post_card(p)）、整个实体展开成各列

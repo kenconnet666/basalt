@@ -10,7 +10,7 @@ pub const short =
     \\usage: basalt <command> [options]
     \\
     \\  init [folder]          start a package: package.jsonc, main.bsl with a test, .gitignore
-    \\  run [file.bsl]         build and run (--release: optimized; --hot: patch functions while it runs)
+    \\  run [file | folder]    build and run (--release: optimized; --hot: patch functions while it runs)
     \\  build [file.bsl]       build; prints the program's path (-o output)
     \\  test [file | folder]   run the test blocks
     \\  check [path…]          check without building

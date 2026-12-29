@@ -309,6 +309,18 @@ pub fn other_names(attrs: []const ast.Attr) []const *ast.Node {
     return &.{};
 }
 
+// 模块 m 里有个 pub 声明登记过也叫 name（@also_called）：它的名字
+pub fn registered_name(m: *Checker, name: []const u8) ?[]const u8 {
+    for d in m.src().module.decls {
+        switch (d.data) {
+            .fn_decl => |f| if (f.is_pub and called(f.attrs, name)) return f.name,
+            .var_decl => |v| if (v.is_pub and called(v.attrs, name)) return v.name,
+            else => {},
+        }
+    }
+    return null;
+}
+
 fn called(attrs: []const ast.Attr, name: []const u8) bool {
     for x in other_names(attrs) { if (x.data == .string_lit and same_loosely(x.data.string_lit, name)) return true; }
     return false;

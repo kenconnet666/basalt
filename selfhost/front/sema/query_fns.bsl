@@ -1,6 +1,7 @@
 // SQL 查询里调的函数：带 @SqlFn、@SqlCall、@SqlGroup、@SqlWindow 的库函数（basalt-query 的 model/attrs.bsl），一句 return 的用户函数（体贴进来）
 
 import std.core.mem;
+import std.core.fmt;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import .hir;
@@ -427,7 +428,8 @@ pub fn subst(cx: *Cx, home: *Checker, n: *ast.Node, params: []const ast.Param, a
             .value = subst(cx, home, x.value, params, args) ?? return null,
             .ty = x.ty
         } }), // 类型照抄
-        .anon_init => |its| { // 视图的体 .{ .title = p.title, … }：每一项换掉参数
+        .anon_init, .typed_init => { // 视图的体 .{ .title = p.title, … }：每一项换掉参数
+            const its = row_items(n) ?? return null;
             const out = mem.alloc(cx.al(), ast.InitItem, its.len);
             for x, i in its, [0..) {
                 if (x.spread) return null;
@@ -437,7 +439,9 @@ pub fn subst(cx: *Cx, home: *Checker, n: *ast.Node, params: []const ast.Param, a
                     .value = subst(cx, home, x.value, params, args) ?? return null
                 };
             }
-            return cx.mk(.{ .anon_init = out });
+            const row = row_with(cx, n, out);
+            if (row.data == .typed_init) row.data.typed_init.ty = carry_type(cx, home, row.data.typed_init.ty);
+            return row;
         },
         else => return null,
     }
@@ -461,6 +465,23 @@ fn keep_callee(cx: *Cx, callee: *ast.Node, s: *Symbol) *ast.Node {
     const n = cx.mk(callee.data);
     cx.homes.push(cx.al(), .{ .node = n, .sym = s });
     return n;
+}
+
+// 视图里写的类型（ShelfCount{ … }）在它自己的模块里查好、带到用它的地方：名字换成写不出来的一个，resolve_type 认得
+fn carry_type(cx: *Cx, home: *Checker, n: *ast.Node) *ast.Node {
+    const w = cx.b.x.c.w;
+    const t = resolve_type(.{ .c = home }, n);
+    var k: usize = 0;
+    while (k < w.carried_types.items.len and w.carried_types.items[k] != t) k += 1;
+    if (k == w.carried_types.items.len) w.carried_types.push(w.a, t);
+    return cx.mk(.{ .ident = fmt.alloc_print(cx.al(), $"{carried}{k}") });
+}
+
+const carried = "_#t";
+
+pub fn carried_type(w: *World, name: []const u8) ?*Type {
+    const k = fmt.parse_int(usize, name.strip_prefix(carried) ?? return null, 10) catch return null;
+    return if (k < w.carried_types.items.len) w.carried_types.items[k] else null;
 }
 
 fn same_here(cx: *Cx, callee: *ast.Node, s: *Symbol) bool {

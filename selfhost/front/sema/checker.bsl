@@ -621,6 +621,7 @@ pub const World = struct {
     // 泛型的类型实参（实例按名字分）、指针指着的只要类型对象：解析它们时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段
     //（const Env = HashMap(K, Value) 写在前面、Value 经 *Expr 指回 ?*Env 时不再误报 S015）
     pending_named: RawList(*Type) = .{},
+    carried_types: RawList(*Type) = .{}, // 查询的视图里写的类型：贴到别的模块里时名字换成 _#t<第几个>（query_fns.bsl 的 carry_type）
     unknown_t: ?*Type = null, // 占位实例里算不出来的类型实参（code_index.bsl 的 unknown_type）
     guessing: bool = false, // 在给没人用的泛型造占位实例的那几轮里（这时造的函数报的错，guesses.bsl 挑过的才留）
     guess_names: Set([]const u8) = .{}, // 造过的占位类型显示成什么（T、K、?）：报错里提到它们的不算数
@@ -783,6 +784,8 @@ pub const World = struct {
         defer seen.deinit(self.a);
         var told: Set(u64) = .{};
         defer told.deinit(self.a);
+        var checked: RawList(Span) = .{};
+        defer checked.deinit(self.a);
         for d in self.diags.items {
             var x = d;
             if (d.severity == .warning or d.severity == .hint) {
@@ -801,8 +804,13 @@ pub const World = struct {
             const blamed = d.severity == .error_ and self.blame_user(&x);
             if (blamed) { // 库已经用一句话说清了哪里用错（#compile_error）：同一处连带的不再念
                 const at = x.span.unit as u64 << 32 | x.span.begin as u64;
-                if (x.code == "S029") told.put(self.a, at) else if (told.contains(at)) continue;
+                if (x.code == "S029") {
+                    told.put(self.a, at);
+                    checked.push(self.a, x.span);
+                } else if (told.contains(at)) continue;
             }
+            // 实参里面库说过哪里不对了：整个实参因此算不成编译期的值，不再跟一条
+            if (d.code == "S019" and checked.items.any(|s| => within(s, x.span))) continue;
             if (d.notes.items.len != 0 or d.severity == .error_) {
                 // 错误只看位置和编号：各个实例的说法里带着自己的类型名（'Sliding(i32, 1).thumb' 和 '…(f32, 1).thumb'）。
                 // 指回用的人那一处的（blame_user）照说法分：同一行上可能不止一件事
@@ -826,6 +834,8 @@ pub const World = struct {
         }
         self.diags = kept;
     }
+
+    fn within(x: Span, all: Span) bool { return x.unit == all.unit and x.begin >= all.begin and x.end <= all.end; }
 
     // 别的包（std、库）的泛型实例里报的错，是用的人给的类型不合适（键没有 hash、交给它的没有 next()）：报在用的人写的那一处
     // （附注里第一个不在库里的“在这里实例化 / 调用”），库里的那句改成附注。返回挪没挪

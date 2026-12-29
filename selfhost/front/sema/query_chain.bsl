@@ -604,6 +604,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         } else if (l.name == "select") {
             sel = body;
             sel_span = l.span;
+            if (!settle_rows(b, body, names.items)) failed = true;
         }
     }
     if (order_at) |oi| clauses.items[oi].keys = keys.to_owned_slice(b.al());
@@ -675,7 +676,7 @@ fn rooted_in(n: *ast.Node, scope: []const []const u8) bool {
 }
 
 // 子树里用到了范围变量（这样的根不能单独查类型）
-fn mentions(b: *Body, n: *ast.Node, scope: []const []const u8) bool {
+pub fn mentions(b: *Body, n: *ast.Node, scope: []const []const u8) bool {
     if (n.data == .ident) {
         for s in scope {
             if (s == n.data.ident) return true;

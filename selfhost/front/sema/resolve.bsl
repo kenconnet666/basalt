@@ -382,6 +382,10 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         return m.fix(fmt.alloc_print(a, $"write '{own}'"), whole, own);
     }
 
+    if (m.w.types.builtin(name) != null) if (spelling.registered_name(m, name)) |own| { // ORM 的 col.bool()：这里叫 boolean
+        say(fmt.alloc_print(a, $"it's '{own}' here"));
+        return change(own);
+    };
     if (m.w.types.builtin(name) != null) { // import std.core.math.{d64}、math.f32
         say(fmt.alloc_print(
             a, $"'{name}' is a type of the language, there everywhere: write '{name}', with nothing to import"
@@ -1309,6 +1313,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 }
             }
             if (x.tt().builtin(name)) |t| return t;
+            if (carried_type(x.c.w, name)) |t| return t;
             if (x.scope) |sb| {
                 if (sb.local_type(name, n.span)) |t| return t; // 函数体里的 const W = #Int(.unsigned, 64);
                 if (sb.guessed_type(name, n.span)) return x.error_t(); // LSP 的占位实例里推不出的那种

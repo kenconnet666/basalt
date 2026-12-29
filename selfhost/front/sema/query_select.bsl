@@ -6,6 +6,63 @@ import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok};
 
+// 一行写成的字面量：.{ … }，或者标了 Row 的结构体 ShelfCount{ … }（settle_rows 收拾过：每一项照字段的先后）；不是给 null
+pub fn row_items(v: *const ast.Node) ?[]ast.InitItem {
+    return switch (v.data) {
+        .anon_init => |its| its,
+        .typed_init => |x| x.items,
+        else => null,
+    };
+}
+
+// 同一种字面量（位置、类型照 v），每一项换成 items
+pub fn row_with(cx: *Cx, v: *const ast.Node, items: []ast.InitItem) *ast.Node {
+    const n = mem.create(cx.al(), ast.Node);
+    n.* = .{
+        .span = v.span,
+        .data = if (v.data is .typed_init x) .{ .typed_init = .{ .ty = x.ty, .items } } else .{ .anon_init = items }
+    };
+    return n;
+}
+
+// 选成自己的结构体（select(|g| => ShelfCount{ .shelf = g.key, .n = g.count() })）：类型要标 basalt-query 的 Row——行里挨着的几列按它的
+// 字段一个个读；没标的结构体在行里是一列 JSON，两样分不开。每一项排成字段声明的先后（解码按它），少写、写错的字段照普通的字面量报。
+// 每一项的值里（往里一层层）也一样。body 是拷过的，就地改；不用范围变量的（一个算好的值）不管。报了错是 false
+pub fn settle_rows(b: *Body, body: *ast.Node, scope: []const []const u8) bool {
+    if (body.data == .anon_init) {
+        for *it in body.data.anon_init { if (!settle_rows(b, it.value, scope)) return false; }
+        return true;
+    }
+    if (body.data != .typed_init or !mentions(b, body, scope)) return true;
+    const t = resolve_type(b.ctx(), body.data.typed_init.ty);
+    if (t.data != .struct_) return !is_err(t); // 数组这些：下面照旧
+    if (!has_mark(t, "Row")) {
+        rep(
+            b, "S002", body.data.typed_init.ty.span,
+            $"to select into '{tname(b, t)}', mark it '@Row' (import query.{{Row}}): its fields are then read as the row's columns; '.{{ … }}' without a type needs no mark"
+        );
+        return false;
+    }
+    const its = body.data.typed_init.items;
+    for *it in its { if (!settle_rows(b, it.value, scope)) return false; }
+    var at: usize = 0;
+    for f in t.data.struct_.fields.items { // 就地换到字段的先后
+        var k = at;
+        while (k < its.len and its[k].name != f.name) k += 1;
+        if (k == its.len) { // 有默认值的也要写：读的时候一个字段一列
+            rep(
+                b, "S002", body.span, $"'{f.name}' isn't selected: every field of '{tname(b, t)}' is read from the row"
+            );
+            return false;
+        }
+        const x = its[k];
+        while (k > at) : (k -= 1) { its[k] = its[k - 1]; }
+        its[at] = x;
+        at += 1;
+    }
+    return true;
+}
+
 // select 里以 left join 的变量 v 为根的字段访问：v.x 当 v?.x 走（v 在 lambda 里是 ?实体；查询里取可空变量的字段遇到 null 整个是 null）
 pub fn mark_opt(n: *ast.Node, v: []const u8) void {
     switch (n.data) {
@@ -28,11 +85,7 @@ pub fn mark_opt(n: *ast.Node, v: []const u8) void {
                 mark_opt(a, v);
             }
         },
-        .anon_init => |items| {
-            for it in items {
-                mark_opt(it.value, v);
-            }
-        },
+        .anon_init, .typed_init => { for it in row_items(n) ?? &.{} { mark_opt(it.value, v); } },
         else => {},
     }
 }
@@ -185,17 +238,24 @@ pub fn entity_of(cx: *Cx, v: *ast.Node) ?*Type {
     }
 }
 
-// 源是另一条查询时，它的结果行里选出来的整个实体（.bank = b 以后的 x.bank）：字段的类型带着叫 Table 的属性。JSON 列里的结构体没有
+// 源是另一条查询时，它的结果行里占着几列的一项：选出来的整个实体（.bank = b 以后的 x.bank）、套着的一行（.by = .{ … }、.by = Who{ … }）。
+// JSON 列里的结构体不是
 fn whole_field(row: *Type, name: []const u8) ?*Type {
     if (row.data != .struct_) return null;
     const i = row.data.struct_.field_index(name) ?? return null;
     const ft = row.data.struct_.fields.items[i].ty;
     const t = if (ft.data == .optional) ft.data.optional else ft;
     if (t.data != .struct_) return null;
-    for u in t.named().!.udas {
-        if (u.ty.data == .struct_ and u.ty.data.struct_.named.display == "Table") return t;
+    if (t.data.struct_.shape != .declared) return t;
+    return if (has_mark(t, "Table") or has_mark(t, "Row")) t else null;
+}
+
+// 类型上写着 basalt-query 的一个属性（@Table、@query.Row）
+fn has_mark(t: *Type, name: []const u8) bool {
+    for u in (t.named() ?? return false).udas {
+        if (u.ty.data == .struct_ and u.ty.data.struct_.named.display == name) return true;
     }
-    return null;
+    return false;
 }
 
 // 查询里能用的数学内建 → ORM 的函数名（Func 的成员）；#trunc(T, x) 两个参数的是整数截断，不认
@@ -289,17 +349,14 @@ fn some_bool(cx: *Cx) *ast.Node {
 // count 是 i64、any 是 bool，聚合是 源.rel("posts").max_of(|p| => p.title)（?R；avg 是 ?f64）；聚合只认 select 的那个实体的关系
 pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
     switch (v.data) {
-        .anon_init => |its| {
-            const out = mem.alloc(cx.al(), ast.InitItem, its.len);
-            for x, i in its, [0..) {
-                out[i] = x;
-                if (nested_query(x.value) == null) out[i].value = select_stand_in(cx, x.value);
+        .anon_init, .typed_init => {
+            const out = mem.dupe(cx.al(), ast.InitItem, row_items(v) ?? &.{});
+            for *x in out {
+                const was = x.value;
+                if (nested_query(was) == null) x.value = select_stand_in(cx, was);
+                if (x.value != was and x.value.span.end == x.value.span.begin) x.value.span = was.span; // 类型对不上时指着这一项
             }
-            var nv = v.*;
-            nv.data = .{ .anon_init = out };
-            const p = mem.create(cx.al(), ast.Node);
-            p.* = nv;
-            return p;
+            return row_with(cx, v, out);
         },
         .field => return nav_stand_in(cx, v) ?? through_empty(cx, v),
         .istring => return cx.str(""), // 文字模板：SQL 里拼出来的是文本（内存里的 $"…" 是插值、不是 []const u8）
@@ -604,11 +661,11 @@ pub fn flat_select(cx: *Cx, v: *ast.Node, ids: *RawList(u32)) void {
             }
         }
     }
-    if (v.data != .anon_init) {
+    const its = (if (v.data == .typed_init and !cx.uses_var(v)) null else row_items(v)) ?? { // 不用范围变量的 T{ … } 是一个算好的值
         ids.push(cx.al(), cx.ser(v));
         return;
-    }
-    for x in v.data.anon_init {
+    };
+    for x in its {
         if (nested_query(x.value) != null) {
             rep(
                 cx.b, "S002", x.value.span,
@@ -677,24 +734,25 @@ pub fn expand_view(cx: *Cx, v: *ast.Node) *ast.Node {
     scope.append_slice(cx.al(), cx.vars.items);
     for e in cx.extra.items { scope.push(cx.al(), e.name); }
     nest_chains(cx.b, out, scope.items);
+    if (!settle_rows(cx.b, out, scope.items)) {
+        cx.failed = true;
+        return cx.mk(.error_node);
+    }
     return open_views(cx, out);
 }
 
 // select 的值里的视图都展开：它自己是视图，或者是 .{ … }、里面某一项（一层层往里）是视图
 pub fn open_views(cx: *Cx, v: *ast.Node) *ast.Node {
     if (v.data == .call) return expand_view(cx, v);
-    if (v.data != .anon_init) return v;
+    const its = row_items(v) ?? return v;
     var out: ?[]ast.InitItem = null; // 有展开的才拷一份
-    for given, i in v.data.anon_init, [0..) {
+    for given, i in its, [0..) {
         const opened = open_views(cx, given.value);
         if (opened == given.value) continue;
-        if (out == null) out = mem.dupe(cx.al(), ast.InitItem, v.data.anon_init);
+        if (out == null) out = mem.dupe(cx.al(), ast.InitItem, its);
         out[i].value = opened;
     }
-    const items = out ?? return v;
-    const n = mem.create(cx.al(), ast.Node);
-    n.* = .{ .span = v.span, .data = .{ .anon_init = items } };
-    return n;
+    return row_with(cx, v, out ?? return v);
 }
 
 // select 里直接写一对多的关系（.posts = u.posts）：就是 u.posts.select(|p| => p)，子行整个读出来（对照 easy-query 的 include）
@@ -822,9 +880,9 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
     var ids = RawList(u32){};
     var body = nsel; // lambda 里的体：再一层的嵌套投影、关系上的聚合换成替身
     switch (nsel.data) {
-        .anon_init => |its| {
+        .anon_init, .typed_init => {
             var new_items = RawList(ast.InitItem){};
-            for given in its {
+            for given in row_items(nsel) ?? &.{} {
                 const x = whole_list(cx, given);
                 var changed = x;
                 if (nested_query(x.value) != null) { // 两层：子行里再有一对多的列表
@@ -835,10 +893,7 @@ pub fn nested_item(cx: *Cx, it: ast.InitItem, terms: *RawList(ast.InitItem), cou
                 }
                 new_items.push(cx.al(), changed);
             }
-            const nb = mem.create(cx.al(), ast.Node);
-            nb.* = nsel.*;
-            nb.data = .{ .anon_init = new_items.to_owned_slice(cx.al()) };
-            body = nb;
+            body = row_with(cx, nsel, new_items.to_owned_slice(cx.al()));
         },
         else => {
             flat_select(cx, nsel, &ids); // select p：整个实体展开成列

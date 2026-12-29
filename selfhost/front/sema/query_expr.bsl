@@ -511,6 +511,10 @@ pub const Cx = struct {
             },
             .as_expr => |x| return self.uses_var(x.value),
             .unwrap_error => |x| return self.uses_var(x),
+            .typed_init => |x| {
+                for it in x.items { if (self.uses_var(it.value)) return true; }
+                return false;
+            },
             .builtin_call => |x| { // #sqrt(m.x) 这些：参数用到范围变量就整个翻成 SQL
                 for a in x.args {
                     if (self.uses_var(a)) return true;

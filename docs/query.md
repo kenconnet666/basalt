@@ -61,6 +61,9 @@ db.from(Post).select(|p| => .{ .id = p.id, .card = post_card(p) })    // 当其�
 范围变量的号（同一天改的）：表和 `any` / `count` 的 lambda 参数从 0 起，嵌套投影的内层变量从 `nested_var_base`（1 << 16）起，
 关系上固定的条件的变量从 `filter_var_base`（1 << 17）起——以前后两段是 4～7 和 32 起，表连到第五张就和嵌套投影撞上；
 “一个 select 最多四个嵌套投影”也随之去掉。连几张表编译器不设限，数据源自己有上限的由它在编译期报。
+- **选成有名字的结构体**（2026-12-28 自己定的）：`select(|g| => ShelfCount{ .shelf = g.key, … })`，类型上有叫 `Row` 的属性（basalt-query 的 `@query.Row`）才认——没标的结构体在行里是一列 JSON。
+  `query_select.bsl` 的 `settle_rows` 在收 select 的时候把每一项排成字段声明的先后（ORM 按它一列列解码），少写的报错；后面照没写类型的 `.{ … }` 走（`row_items` / `row_with`）。
+  视图里写的类型在视图自己的模块里查好，贴过去时名字换成写不出来的 `_#t0`（`carry_type`，`resolve_type` 认得）。
 
 ## 4. 查询值是借用的（2026-12-24，用户定）
 
