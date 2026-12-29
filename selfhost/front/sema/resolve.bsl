@@ -421,7 +421,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             if (other.own.len != 0 and hide_symbol(m, other.own) != null) change(other.own);
             return;
         };
-        if (spelling.in_submodule(m, name)) |x| { // thread.Mutex 在 std.thread.sync 里
+        if (spelling.in_submodule(m, name, at.unit)) |x| { // thread.Mutex 在 std.thread.sync 里
             say(x.how);
             return spelling.move_fix(m, at, name, x.path);
         }

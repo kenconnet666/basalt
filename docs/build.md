@@ -51,6 +51,7 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   全转出到根上会把短名字占掉（以后 `os`、`fs` 也有 `Handle` 时 `import std.core.*` 就歧义了）；配套的类型留在 `std.core.collections` 里。
 - 没用到的 import 是警告（S102；`pub import` 转出的（包括 `pub import .x.*`）、`auto import` 不报，它们是给别的文件用的；文件里有错时不报）。
 - 自己定的实现细节：`auto import` 写在别的文件里、写成 `pub auto import` 都是错误 S023；`..` 只往上一层（更远的用包名开头从包根找：`import app.util.text;`）；
+  包名自己就是包的 `index.bsl`（`import app;`、`import app.{Config};`、`import app.Config;`，2026-12-28），和别的包看见的一样——子文件夹里要用包对外的那几个类型时不用写 `app.index`；
   包里读进来的模块要解析它同文件夹的全部文件和往上各层的 `index.bsl`，现在读进来的都检查（按用到的查跟常驻进程的增量检查）。
 - 包内的模块可以互相 import；包之间单向依赖，有环报错。
 - std 也照这个规矩：别的包（你的程序）只看得见各个 std 包的 `index.bsl` 导出的，`import std.core.time` 的 `time` 就是 `std/core/index.bsl` 里 `pub import .math.time;` 转出的。

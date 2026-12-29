@@ -1,4 +1,5 @@
 // 两边是 ?[]u8 和 ?[]const u8（指针一样）：里面的只差 const，合成要求宽的那种
+// #output: 3 7 3 lit
 // #output: ab lit 3 true V{ .text = "yz" }
 import std.io;
 const V = union(enum) { none, int: i32, text: []const u8 };
@@ -17,5 +18,13 @@ pub fn main() void {
     const b = if (!k) own(true, &buf) else borrow(true);
     const c = if (k) m(true, &n) else cm(true, &n);
     const d = if (k) m(false, &n) else cm(true, &n);
+    // ?? 连着写，两边只差 const（2026-12-28）
+    const seven: i32 = 7;
+    const e: ?*const i32 = null;
+    const f = e ?? m(true, &n) ?? return;
+    const g = e ?? m(false, &n) ?? &seven;
+    const h = m(true, &n) ?? &seven;
+    const i = own(false, &buf) ?? borrow(true) ?? "none";
+    io.println($"{f.*} {g.*} {h.*} {i}");
     io.println($"{a ?? "-"} {b ?? "-"} {if (c) |x| x.* else 0} {d == null} {pass(.{ .text = "xyz" }):?}");
 }

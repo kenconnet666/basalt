@@ -571,21 +571,53 @@ pub const Tools = struct {
             out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}") else ""}");
             return null;
         }
-        // 名字：照当前目录里写着 import 它的一个文件来找——依赖、std 转出来的（std.core.random）都照语言的规矩认
-        const path = fmt.alloc_print(a, $"{self.cwd}/__api__.bsl");
+        if (self.imported(a, p, module, self.cwd)) |x| return x;
+        if (self.member_named(a, module)) |dir| { if (self.imported(a, p, module, dir)) |x| return x; } // 工作区里那个名字的成员自己看自己的
+        out.fail($"error: can't find module '{module}': give the name an import here would use (std.io, a dependency in {self.shown(a, self.cwd)}'s package.jsonc), or the path of a .bsl file or a folder with index.bsl");
+        return null;
+    }
+
+    // 名字：照 dir 里写着 import 它的一个文件来找——依赖、std 转出来的（std.core.random）都照语言的规矩认
+    fn imported(
+        self: *Tools, a: mem.Allocator, p: *load.Program, module: []const u8, dir: []const u8
+    ) ?.{ u32, []const u8 } {
+        const path = fmt.alloc_print(a, $"{dir}/__api__.bsl");
         var typed: HashMap([]const u8, []u8) = .{};
         defer typed.deinit(a);
         typed.put(a, io.path.absolute(a, path).!, mem.dupe(a, u8, fmt.alloc_print(a, $"import {module};\n")));
+        if (p.units.items.len != 0 or p.packages.items.len != 0) { // 上一回没找着的
+            const fetcher = p.fetcher;
+            p.deinit();
+            p.* = load.Program.init(a);
+            p.fetcher = fetcher;
+        }
         p.overlay = &typed;
         p.entry_only = true;
         const ok = p.load(path) and p.units.items.len != 0 and p.units.items[0].imports.items.len != 0;
         p.overlay = null;
-        if (ok) {
-            const e = p.units.items[0].imports.items[0];
-            if (e.target.unit != load.no_unit) return .{ e.target.unit, e.target.member };
+        if (!ok) return null;
+        const e = p.units.items[0].imports.items[0];
+        return if (e.target.unit != load.no_unit) .{ e.target.unit, e.target.member } else null;
+    }
+
+    // 工作区里包名对得上 module 开头的那个成员（几个都对得上取最长的）在哪
+    fn member_named(self: *const Tools, a: mem.Allocator, module: []const u8) ?[]const u8 {
+        const root = load.workspace_dir_of(a, self.cwd);
+        if (root.len == 0) return null;
+        var best: ?[]const u8 = null;
+        var long: usize = 0;
+        for m in (workspace.members(a, root) ?? return null) {
+            const dir = io.path.join(a, root, m);
+            const text = io.read_file(io.blocking(), a, io.path.join(a, dir, "package.jsonc")) catch continue;
+            const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch continue;
+            const v = (if (j == .object) j.get("name") else null) ?? continue;
+            const name = if (v is .string s) s else continue;
+            if (name.len <= long or !module.starts_with(name)) continue;
+            if (module.len != name.len and module[name.len] != '.') continue;
+            best = dir;
+            long = name.len;
         }
-        out.fail($"error: can't find module '{module}': give the name an import here would use (std.io, a dependency in {self.shown(a, self.cwd)}'s package.jsonc), or the path of a .bsl file or a folder with index.bsl");
-        return null;
+        return best;
     }
 
     // 直接对得上文件的：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 是 std 底下的 a/b.bsl、a/b/index.bsl

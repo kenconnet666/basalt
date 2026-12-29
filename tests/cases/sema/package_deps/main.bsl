@@ -7,6 +7,7 @@ import lib.deeper.{thing}; // #error(S004): doesn't export a module 'deeper'
 import nope.x; // #error(S004): unknown package 'nope'
 import fam.one.{one};
 import lib.{Only}; // #error(S012): module 'lib' has no 'Only': it's in 'fam.one': 'import fam.one.{Only};'
+import lib.{Tint}; // #error(S012): it's in 'lib.colors': 'import lib.colors;', then 'colors.Tint'
 import fam.two.{two}; // #error(S004): add "fam.two": { "path": "../_deps/fam/two" }
 import fam.three.{three}; // #error(S004): there's no package 'fam.three': "deps" of package.jsonc has 'fam.one'
 

@@ -10,6 +10,7 @@ import std.core.seq;
 import std.core.collections.{List};
 import basalt.syntax.ast;
 import .hir;
+import .types;
 
 // 编译器自己加的局部变量（存一次的值）：不进作用域、不进调试信息
 pub fn hidden_local(b: *Body, name: []const u8, ty: *Type, span: ast.Span) *hir.Local {
@@ -102,8 +103,9 @@ fn is_fn_box(n: *const ast.Node) bool {
     return n.data == .builtin_call and n.data.builtin_call.name == "fn_box";
 }
 
-// x ?? y / x catch y 的结果类型：一般是 x 的值的类型；x 是 []T、y 是 []const T 时是 []const T
+// x ?? y / x catch y 的结果类型：一般是 x 的值的类型；x 是 []T、y 是 []const T 时是 []const T，指针一样
 fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
+    if (payload.data == .pointer and types.can_requalify(payload, rhs.ty)) return rhs.ty;
     if (payload.data != .slice or rhs.ty.data != .slice) return payload;
     const ps = payload.data.slice;
     const rs = rhs.ty.data.slice;
@@ -483,11 +485,12 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
         bin.op_span
     );
     var res: *hir.Expr = undefined;
-    if (y.ty == ot) {
-        res = mk(b, ot, n.span, .{ .if_expr = .{
+    // 右边也可能没有：结果还是可空的（接着 ??）。两边里面的只差 const 时取 const 的
+    if (if (y.ty.data == .optional) peer_type(b, ot, y.ty) else null) |both| {
+        res = mk(b, both, n.span, .{ .if_expr = .{
             .cond = has,
-            .then = local_ref(b, tmp, bin.lhs.span),
-            .otherwise = y
+            .then = coerce(b, local_ref(b, tmp, bin.lhs.span), both),
+            .otherwise = coerce(b, y, both)
         } });
     } else {
         const res_t = peer_slice(b, ot.data.optional, y);

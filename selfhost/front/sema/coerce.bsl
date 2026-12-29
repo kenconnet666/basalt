@@ -82,6 +82,14 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     };
     if (e.ty.data == .pointer and to.data == .pointer and !to.data.pointer.is_const)
         if (const_behind(b, e)) |l| var_fix(b, l);
+    if (untyped_tuple(b, e, to)) |l| {
+        const more = fmt.alloc_print(b.al(), $": {tname(b, to)}");
+        b.x.c.fix(
+            fmt.alloc_print(b.al(), $"declare it as '{l.name}{more}'"),
+            .{ .unit = l.span.unit, .begin = l.span.end, .end = l.span.end },
+            more
+        );
+    }
     member_fix(b, e, to);
     null_check_fix(b, e, to);
     interface_fix(b, e, to);
@@ -179,6 +187,16 @@ fn one_by_one(b: *Body, from: *Type, to: *Type) ?[]const u8 {
     const gives = next.ty.data.function.ret;
     if (gives.data != .optional or gives.data.optional != to.data.slice.elem) return null;
     return " (it gives its pieces one at a time: return it as it is and loop over it, 'for x in it { … }', or gather them, 'seq.of(it).collect(a).items', import std.core.seq)";
+}
+
+// const at = .{ x, y, z }; 没写类型是个元组，后来当向量、数组、结构体用：是哪个名字
+fn untyped_tuple(b: *Body, e: *hir.Expr, to: *Type) ?*hir.Local {
+    if (e.ty.data is .struct_ s) { if (s.shape != .tuple) return null; } else return null;
+    if (to.data != .vector and to.data != .array and (to.data != .struct_ or to.data.struct_.shape == .tuple))
+        return null;
+    const l = if (e.data is .local x) x else return null;
+    const text = b.x.c.w.prog.units.items[l.span.unit].text;
+    return if (l.hidden or l.is_param or !text[l.span.end..].trim_start().starts_with("=")) null else l;
 }
 
 // 要能写的指针、给了 &c 或者 &c.x，c 是写了 const 的局部变量：是哪个
@@ -545,6 +563,11 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             else fmt.alloc_print(b.al(), $" (its field '{field}' is one: '{whole}')");
     }
     if (one_by_one(b, from, to)) |how| return how;
+    if (untyped_tuple(b, e, to)) |l|
+        return fmt.alloc_print(
+            b.al(),
+            $" (without a type '.{{ … }}' makes a tuple: say what it is where it's made, '{l.name}: {tname(b, to)}')"
+        );
     if (member_as_text(e, to)) |name|
         return fmt.alloc_print(b.al(), $" (a member is written with a dot: '.{name}')");
     if (random_of(b, e, to)) |new|

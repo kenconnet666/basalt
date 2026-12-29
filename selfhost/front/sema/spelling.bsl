@@ -798,7 +798,7 @@ const same_meaning = [_][]const []const u8{
     &.{ "file_name", "basename", "base_name" },
     &.{ "extension", "ext", "extname" },
     &.{ "println", "puts", "writeln", "print_line" },
-    &.{ "deinit", "free", "destroy", "dispose", "drop", "unlock", "release", "close" }, // 锁的 Guard 也是 deinit
+    &.{ "deinit", "free", "destroy", "dispose", "drop", "unlock", "release", "close", "finalize", "done" }, // 锁的 Guard 也是 deinit
     &.{ "init", "new", "create" },
     &.{ "put", "set", "insert" },
     &.{
@@ -1075,8 +1075,9 @@ const module_ways = [_]ModuleWay{
     },
 };
 
-/// 模块 m 里没有、它下面的一个模块里有：在哪个里（thread.Mutex 在 std.thread.sync）；没有是 null
-pub fn in_submodule(m: *Checker, name: []const u8) ?struct { how: []const u8, path: []const u8 } {
+/// 模块 m 里没有、它下面的一个模块里有：在哪个里（thread.Mutex 在 std.thread.sync）；没有是 null。from 是在哪个模块里问的：
+/// 别的包只看得见 m 转出的那几个（kit 的 shared/color.bsl 转出来叫 kit.color），照转出的名字说，没转出的不提
+pub fn in_submodule(m: *Checker, name: []const u8, from: u32) ?struct { how: []const u8, path: []const u8 } {
     const units = m.w.prog.units.items;
     const top = m.src().prefix;
     for *x, i in m.w.mods, [0..) {
@@ -1085,10 +1086,15 @@ pub fn in_submodule(m: *Checker, name: []const u8) ?struct { how: []const u8, pa
         if (path.len <= top.len + 1 or !path.starts_with(top) or path[top.len] != '.') continue;
         const s = resolve.exports(x, name) ?? continue;
         if (!s.is_pub or s.kind == .alias or s.kind == .module or s.kind == .builtin_module) continue;
-        const last = path[(path.last_index_of(".").! + 1) ..];
+        var shown = path;
+        for *e in m.symbols.items {
+            if (e.is_pub and e.kind == .module and e.unit == i) shown = fmt.alloc_print(m.al(), $"{top}.{e.name}");
+        }
+        if (shown == path and units[i].package != units[from].package and !m.w.prog.is_std(units[i].package)) continue;
+        const last = shown[(shown.last_index_of(".").! + 1) ..];
         return .{
-            .how = fmt.alloc_print(m.al(), $"it's in '{path}': 'import {path};', then '{last}.{name}'"),
-            .path = fmt.alloc_print(m.al(), $"{path}.{name}")
+            .how = fmt.alloc_print(m.al(), $"it's in '{shown}': 'import {shown};', then '{last}.{name}'"),
+            .path = fmt.alloc_print(m.al(), $"{shown}.{name}")
         };
     }
     return null;
@@ -1599,6 +1605,24 @@ pub fn function_elsewhere(b: *Body, call: ast.Span, callee: ast.Span, args: []*a
     return false;
 }
 
+// 同文件夹的别的文件里整个 import 了一个叫 name 的模块：照它的写法（自己包里的 types，不是标准库里碰巧同名的那个）
+fn beside_import(c: *Checker, name: []const u8) ?[]const u8 {
+    const units = c.w.prog.units.items;
+    for s in c.src().siblings.items {
+        if (s == checker.no_unit or s == c.unit) continue;
+        for e in units[s].imports.items {
+            const imp = e.decl;
+            if (imp.items.len != 0 or imp.glob or imp.path.len == 0 or e.target.unit == checker.no_unit) continue;
+            if ((if (imp.alias.len != 0) imp.alias else imp.path[^1]) != name) continue;
+            const from = units[s].text[imp.path_span.begin..imp.path_span.end];
+            return fmt.alloc_print(
+                c.al(), $"import {from}{if (imp.alias.len != 0) fmt.alloc_print(c.al(), $" as {name}") else ""};"
+            );
+        }
+    }
+    return null;
+}
+
 /// 不认识的名字 name（at 处）是标准库里要 import 才有的——模块（io.println(…) 的 io，后面跟着点才算）、容器（List），
 /// 或者这个文件已经点名 import 的某个模块也导出它（import ui.dom.{Cx, Node}; 里漏了 button）：
 /// 说 import 哪个，带补上那条 import（并进花括号）的改法。报了是 true。what：name / function / type（报错里的叫法）
@@ -1651,8 +1675,15 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
         }
     }
     var line: []const u8 = "";
+    const dotted = at.end as usize < text.len and text[at.end as usize] == '.';
+    if (dotted) if (beside_import(c, name)) |own| {
+        line = own;
+        c.err(
+            "S001", at, fmt.alloc_print(c.al(), $"unknown {what} '{name}': the files next to this one write '{line}'")
+        );
+    };
     for m in std_modules {
-        if (m[0] != name or at.end as usize >= text.len or text[at.end as usize] != '.') continue;
+        if (line.len != 0 or m[0] != name or !dotted) continue;
         if (name.len == 1 and !in_c_module(text[at.end as usize + 1 ..])) continue; // c.a：多半是少了变量 c，不是要这个模块
         line = fmt.alloc_print(c.al(), $"import {m[1]};");
         c.err(
@@ -1943,6 +1974,10 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .number, .names = &.{ "compare", "cmp", "compare_to", "order", "partial_cmp", "total_cmp", "less_than" },
         .how = "numbers are compared with '<' and '=='; a sort by two things is written 'if (x.a != y.a) x.a < y.a else x.b < y.b'"
+    },
+    .{
+        .on = .seq, .names = &.{ "copy_from", "copy_from_slice", "clone_from_slice", "copy_within", "copy_to", "blit" },
+        .how = "a copy into memory that's there is 'mem.copy(dst, src)' (import std.core.mem); one that's as long as its type says is 'dst[0..8].* = src[0..8].*'"
     },
     .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
     .{

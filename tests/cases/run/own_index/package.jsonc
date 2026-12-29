@@ -1,0 +1,2 @@
+// import 自己的包名就是自己的 index.bsl，和别的包看见的一样（2026-12-28；以前要写 own.index）
+{ "name": "own" }

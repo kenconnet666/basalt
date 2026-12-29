@@ -920,7 +920,9 @@ pub const Program = struct {
                 return t;
             }
             if (own > 0) { // 自己的包名：从包的根目录按文件走
-                if (imp.path.len <= own) {
+                if (imp.path.len <= own) { // import app.{X}：自己的 index.bsl，和别的包看见的一样
+                    const index = io.path.join(a, pk.dir, "index.bsl");
+                    if (is_file(index)) return .{ .unit = self.module(index, span, pkg, false) };
                     self.err_at(
                         "S004", span,
                         fmt.alloc_print(a, $"import a module of the package, e.g. 'import {pk.name}.util;'")
@@ -1116,7 +1118,7 @@ pub const Program = struct {
             const has_file = exact_file or (windows and contains_fold(here.files.items, name)); // 不分大小写的文件系统
             const has_dir = exact_dir or (windows and contains_fold(here.dirs.items, part));
             const index = io.path.join(a, dir, "index.bsl");
-            if (last and i > 0 and !exact_file and !exact_dir and here.files.items.contains("index.bsl")) { // import .collections.List
+            if (last and i + skip > 0 and !exact_file and !exact_dir and here.files.items.contains("index.bsl")) { // import .collections.List、import app.Config
                 out.* = .{ .unit = self.module(index, span, pkg, false), .member = part };
                 return out.unit != no_unit;
             }
