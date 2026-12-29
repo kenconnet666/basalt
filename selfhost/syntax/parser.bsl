@@ -1714,6 +1714,8 @@ pub const Parser = struct {
                     name.* = .{ .name = self.text(self.pos), .span = self.cur_span() };
                     _ = self.advance();
                     lhs = self.make(self.since(start), .{ .is_bind = .{ .is = lhs, .name } });
+                } else if (barred_name(self)) |name| {
+                    lhs = self.make(self.since(start), .{ .is_bind = .{ .is = lhs, .name } });
                 }
                 reject_chained_comparison(self);
                 continue;
@@ -3482,7 +3484,9 @@ pub const Parser = struct {
                 return self.reject_block(
                     start,
                     self.locked_part()
-                        ?? "standalone blocks are not supported; move the statements into the enclosing body or a function"
+                        ?? if (self.pos > 0 and self.kind_at(self.pos - 1) == .kw_comptime)
+                        "a block gives no value: put the work in a function, and call it when compiling, 'const table = comptime make();'"
+                        else "standalone blocks are not supported; move the statements into the enclosing body or a function"
                 );
             },
             .kw_return => {

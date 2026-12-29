@@ -595,13 +595,10 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
     const pre = new_block(b, n.span);
     if (se.hi == null and base.data != .local and base.data != .global) {
         // a 要用两次（a.len() 和 operator[..]）：先存起来，位置存地址、值存值
-        const at = n_span(b, base);
         if (is_place(base)) {
-            const addr = addr_of(b, base, at);
-            const l = hidden_local(b, "__base", addr.ty, at);
-            pre.stmts.push(b.al(), var_stmt(b, at, l, addr));
-            base = mk_at(b, t, base.span, .{ .deref = local_ref(b, l, at) });
+            base = steady(b, base, pre, "__base");
         } else {
+            const at = n_span(b, base);
             const l = hidden_local(b, "__base", base.ty, at);
             l.is_mut = true;
             pre.stmts.push(b.al(), var_stmt(b, at, l, base));
@@ -827,14 +824,33 @@ pub fn array_eq(b: *Body, k: Tok, x0: *hir.Expr, y0: *hir.Expr, span: ast.Span, 
     return with_pre(b, pre, r, span);
 }
 
-/// 要用好几次的一个大值：有地址的记住地址（不拷贝），没有的放进临时变量
+/// 要用好几次的一个位置、值：只算一次。变量、它的字段这样怎么算都是同一处的原样给回去；别的有地址的（f().*、xs[next()]）
+/// 记住地址，不拷贝；没有地址的放进临时变量。一个 hir.Expr 摆进两处就是算两遍，摆以前经它
 pub fn steady(b: *Body, e: *hir.Expr, pre: *hir.Block, name: []const u8) *hir.Expr {
-    if (e.data == .local or !is_place(e)) return hoist(b, e, pre, name);
+    if (stays(e)) return e;
+    if (!is_place(e)) return hoist(b, e, pre, name);
     const at = n_span(b, e);
     const addr = addr_of(b, e, at);
     const l = hidden_local(b, name, addr.ty, at);
     pre.stmts.push(b.al(), var_stmt(b, at, l, addr));
     return mk_at(b, e.ty, e.span, .{ .deref = local_ref(b, l, at) });
+}
+
+// 再算一次还是这一处：没有调函数，经过的指针、下标都是不会变的
+fn stays(e: *hir.Expr) bool {
+    return switch (e.data) {
+        .local, .global => true,
+        .field => |f| if (f.base.ty.data == .pointer) unchanging(f.base) else stays(f.base),
+        .deref => |p| unchanging(p),
+        .payload => |p| !p.checked and stays(p.base),
+        .opt_value => |o| !o.checked and stays(o.opt),
+        .err_value => |eu| stays(eu),
+        else => false,
+    };
+}
+
+fn unchanging(p: *hir.Expr) bool {
+    return p.data == .local and !p.data.local.is_mut;
 }
 
 /// 数组的位置当只读的切片用

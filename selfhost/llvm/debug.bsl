@@ -454,9 +454,9 @@ fn member(e: *Emitter, scope: *Md, name: []const u8, bits: u64, align: u64, off:
 }
 
 // 函数、结构体、联合在调试器（调用栈、剖析、值的类型）里叫什么：符号里的名字。那个名字太长时（泛型的实参整段抄在里面，
-// 几百个字）照报错里的说法，前面带上模块：std.core.collections.list.List(Product)、query.run.adapter.SessionOf(App).from(Product)
+// 几百个字；里面有整个的常量，slide([]const usize([4]usize{usize:1,…}))）照报错里的说法，前面带上模块：std.core.collections.list.List(Product)、query.run.adapter.SessionOf(App).from(Product)
 fn short_name(e: *Emitter, full: []const u8, display: []const u8) []const u8 {
-    if (full.len <= max_plain_name or display.len == 0) return full;
+    if (is_plain(full) or display.len == 0) return full;
     const a = e.names.allocator();
     const short = types.brief(a, display);
     const head = display[0 .. display.index_of_byte('(') ?? display.len];
@@ -466,7 +466,7 @@ fn short_name(e: *Emitter, full: []const u8, display: []const u8) []const u8 {
 
 // 类型：起过别名的叫别名（store.Product）；标准库的开头不能变——调试器按它认 List、HashMap、Date 这些
 fn shown_name(e: *Emitter, nd: *const types.Named) []const u8 {
-    if (nd.name.len <= max_plain_name) return nd.name;
+    if (is_plain(nd.name)) return nd.name;
     if (nd.name.starts_with("std.")) {
         const short = short_name(e, nd.name, nd.display);
         return if (short.starts_with("std.")) short else nd.name;
@@ -475,6 +475,10 @@ fn shown_name(e: *Emitter, nd: *const types.Named) []const u8 {
 }
 
 const max_plain_name = 80; // 不超过这么长的名字原样写
+
+fn is_plain(name: []const u8) bool {
+    return name.len <= max_plain_name and !name.contains("{");
+}
 
 fn struct_md(e: *Emitter, name: []const u8, unit: u32, line: u32, t: *Type, els: []?*Md) *Md {
     const f = file(e, unit);

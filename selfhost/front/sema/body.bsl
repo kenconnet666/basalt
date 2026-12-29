@@ -3198,18 +3198,13 @@ pub fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, p
             rep(b, "S002", c.span, $"'.{bin.rhs.data.enum_lit}' carries no value to bind");
             return null;
         }
-        const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
-        pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value));
-        const inner = || => mk(b, ty, bin.lhs.span, .{ .opt_value = .{
-            .opt = local_ref(b, tmp, bin.lhs.span), .checked = false
-        } });
-        payload.* = mk(b, u.variants.items[at].payload, c.span, .{ .payload = .{
-            .base = inner(), .variant = at, .checked = false
-        } });
-        const tag = mk(b, u.tag.!, bin.lhs.span, .{ .tag_of = inner() });
+        const whole = capture_from(b, value, c, pre, bin.lhs.span);
+        const inner = mk(b, ty, bin.lhs.span, .{ .opt_value = .{ .opt = whole, .checked = false } });
+        payload.* = held(b, u, at, inner, c);
+        const tag = mk(b, u.tag.!, bin.lhs.span, .{ .tag_of = inner });
         return mk(b, b.tt().bool_t, cond.span, .{ .logical = .{
             .is_and = true,
-            .lhs = has_value(b, local_ref(b, tmp, bin.lhs.span), cond.span),
+            .lhs = has_value(b, whole, cond.span),
             .rhs = mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } })
         } });
     }
@@ -3230,19 +3225,13 @@ pub fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, p
         var at: u32 = 0;
         const which = tagged_variant(b, value.ty, bin.rhs, &at) ?? return null;
         const u = value.ty.data.union_;
-        const payload_t = u.variants.items[at].payload;
-        if (payload_t.data == .void_) {
+        if (u.variants.items[at].payload.data == .void_) {
             rep(b, "S002", c.span, $"'.{bin.rhs.data.enum_lit}' carries no value to bind");
             return null;
         }
-        const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
-        pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value));
-        payload.* = mk(b, payload_t, c.span, .{ .payload = .{
-            .base = local_ref(b, tmp, bin.lhs.span),
-            .variant = at,
-            .checked = false
-        } });
-        const tag = mk(b, u.tag.!, bin.lhs.span, .{ .tag_of = local_ref(b, tmp, bin.lhs.span) });
+        const whole = capture_from(b, value, c, pre, bin.lhs.span);
+        payload.* = held(b, u, at, whole, c);
+        const tag = mk(b, u.tag.!, bin.lhs.span, .{ .tag_of = whole });
         return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
     }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
@@ -3252,17 +3241,30 @@ pub fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, p
     }
     const u = value.ty.data.union_;
     const i = choice_index(b, u, bin.rhs) ?? return null;
-    const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
-    pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value));
-    payload.* = mk(b, u.variants.items[i].payload, c.span, .{ .payload = .{
-        .base = local_ref(b, tmp, bin.lhs.span),
-        .variant = i as u32,
-        .checked = false
-    } });
+    const whole = capture_from(b, value, c, pre, bin.lhs.span);
+    payload.* = held(b, u, i as u32, whole, c);
     const tag_t = u.tag.!;
-    const tag = mk(b, tag_t, bin.lhs.span, .{ .tag_of = local_ref(b, tmp, bin.lhs.span) });
+    const tag = mk(b, tag_t, bin.lhs.span, .{ .tag_of = whole });
     const which = mk(b, tag_t, bin.rhs.span, .{ .int = i as i512 });
     return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
+}
+
+// 捕获从哪里拿：|x| 先拷一份，|*x| 就在原来的位置上（算出来的放进临时变量，指着它的指针只读）
+fn capture_from(b: *Body, value: *hir.Expr, c: *const ast.Capture, pre: *hir.Block, span: ast.Span) *hir.Expr {
+    if (c.by_ref) return steady(b, value, pre, "__is");
+    const tmp = hidden_local(b, "__is", value.ty, span);
+    pre.stmts.push(b.al(), var_stmt(b, span, tmp, value));
+    return local_ref(b, tmp, span);
+}
+
+// 联合 whole 的第 at 支带着的：|x| 是值，|*x| 是它的地址
+fn held(b: *Body, u: *types.UnionInfo, at: u32, whole: *hir.Expr, c: *const ast.Capture) *hir.Expr {
+    const v = mk(b, u.variants.items[at].payload, c.span, .{ .payload = .{
+        .base = whole,
+        .variant = at,
+        .checked = false
+    } });
+    return if (c.by_ref) addr_of(b, v, c.span) else v;
 }
 
 // x == .name
@@ -3294,11 +3296,7 @@ fn capture_subject(
             if (b.x.c.text_before(b.at(c.span), "*")) |star| b.x.c.fix("drop the '*'", star, "");
             return null;
         }
-        if (!is_place(o)) {
-            const tmp = hidden_local(b, "__optional", o.ty, cond.span);
-            pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
-            o = local_ref(b, tmp, cond.span);
-        }
+        o = steady(b, o, pre, "__optional");
         const v = mk(b, elem, c.span, .{ .opt_value = .{ .opt = o, .checked = false } });
         payload.* = addr_of(b, v, c.span);
         return mk(b, tt.bool_t, cond.span, .{ .opt_has = o });
@@ -3324,9 +3322,10 @@ pub fn cond_capture(
         if (else_c == null)
             rep(b, "S002", cond.span, $"an 'if' on an error union needs 'else |e|' (or handle it with 'catch')");
         // |*x| 指着原来的那份（放在变量里的）；算出来的先放进临时的，指针只读（同可选的 |*v|）
-        const by_ref = c != null and c.by_ref;
-        var r = o;
-        if (!by_ref or !is_place(o)) {
+        var r: *hir.Expr = undefined;
+        if (c != null and c.by_ref) {
+            r = steady(b, o, pre, "__res");
+        } else {
             const tmp = hidden_local(b, "__res", o.ty, cond.span);
             pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
             r = local_ref(b, tmp, cond.span);
@@ -3474,11 +3473,7 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
         declare_failed(b, c);
         return;
     }
-    if (!is_place(base)) {
-        const tmp = hidden_local(b, "__pat", t, c.span);
-        into.stmts.push(b.al(), var_stmt(b, c.span, tmp, base));
-        base = local_ref(b, tmp, c.span);
-    }
+    base = steady(b, base, into, "__pat"); // 每个字段各用一次
     for f, k in c.fields, [0..) {
         var i = k;
         if (!c.positional) {

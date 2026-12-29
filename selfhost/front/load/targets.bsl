@@ -2,7 +2,6 @@
 按目标挑的变体（build.md 第 1 节）：文件名 名字.标签.bsl 的标签认不认、对目标多贴切、照标签挑目标。
 *//
 
-import builtin;
 import std.core.mem;
 import std.io;
 import basalt.platform.target as platform;
@@ -122,21 +121,4 @@ fn arch_named(s: []const u8) ?platform.Arch {
 pub fn logical_stem(stem: []const u8) []const u8 {
     const tag = stem_tag(stem) ?? return stem;
     return stem[0 .. stem.len - tag.len - 1];
-}
-
-// // #only: 写的不是这个平台
-pub fn other_platform(a: mem.Allocator, path: []const u8) bool {
-    const which = header_marker(a, path, "// #only:") ?? return false;
-    return !which.trim().starts_with(if (builtin.os == .windows) "windows" else "linux");
-}
-
-// 用例开头的注释里以 marker 开头的那一行剩下的部分
-fn header_marker(a: mem.Allocator, path: []const u8, marker: []const u8) ?[]const u8 {
-    const text = io.read_file(io.blocking(), a, path) catch return null;
-    var it = text.lines();
-    while (it.next()) |line| {
-        if (!line.starts_with("//")) return null;
-        if (line.starts_with(marker)) return line[marker.len..];
-    }
-    return null;
 }

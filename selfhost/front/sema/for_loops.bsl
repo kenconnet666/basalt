@@ -647,12 +647,7 @@ fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSou
         }
         return null;
     }
-    if (!is_place(e)) {
-        const tmp = hidden_local(b, "__seq", e.ty, op.span);
-        outer.stmts.push(b.al(), var_stmt(b, op.span, tmp, e));
-        e = local_ref(b, tmp, op.span);
-    }
-    return .{ .seq = e };
+    return .{ .seq = steady(b, e, outer, "__seq") }; // 每一格都要用它：f().items 只调一次 f
 }
 
 // 只有一个封顶的区间：计数的就是区间的值
@@ -799,7 +794,7 @@ fn iter_for(
     var recv = src; // 调 next 的接收者
     if (src.ty.data != .pointer) {
         if (is_place(src) and is_mutable(src)) {
-            recv = addr_of(b, src, s); // 变量里的：经地址
+            recv = addr_of(b, steady(b, src, outer, "__it"), s); // 变量里的：经地址
         } else {
             const it = hidden_local(b, "__it", src.ty, s);
             it.is_mut = true;
@@ -814,7 +809,7 @@ fn iter_for(
                 }
             }
         }
-    }
+    } else recv = hoist(b, src, outer, "__it"); // f() 给的指针：f 只调一次
     const nx = method_call(b, recv, "next", &.{}, s);
     if (nx == null) {
         shadow_loop(b, f.body, f.captures);

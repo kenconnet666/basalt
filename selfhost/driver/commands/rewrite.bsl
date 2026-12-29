@@ -568,6 +568,39 @@ test "basalt fix：只改给的路径底下的文件——依赖的包（deps �
     try #expect(!(try io.read_file(fs, al, lib_file)).contains("import std.io;"));
 }
 
+test "basalt fix --guesses：没人用的私有声明整段删掉（S126），连着它的说明；别的说明、分节的横线留着" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const fs = io.blocking();
+    const dir = try fix_test_dir(al, time.Instant.now().ns);
+    defer fs.delete_tree(al, dir) catch {};
+    const file = fmt.alloc_print(al, $"{dir}/main.bsl");
+    const text =
+        \\// 文件的说明
+        \\
+        \\// ---- 数 ----
+        \\const gone: u32 = 1; // 行尾的
+        \\const kept: u32 = 2;
+        \\
+        \\// 说明一
+        \\// 说明二
+        \\fn dead(
+        \\    a: u32
+        \\) u32 {
+        \\    return a;
+        \\}
+        \\
+        \\pub fn main() void { _ = kept; }
+        \\
+    ;
+    try io.write_file(fs, file, text);
+    try #expect(fix_cmd(a, &.{ "--guesses", "--only=S126", file }) == 0);
+    const want = "// 文件的说明\n\n// ---- 数 ----\nconst kept: u32 = 2;\n\npub fn main() void { _ = kept; }\n";
+    try #expect((try io.read_file(fs, al, file)) == want);
+}
+
 test "basalt fix：判过空的字段路径上多余的 .! 去掉（S116）；没判过的、判的是别的字段的、& 后面的不动" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);

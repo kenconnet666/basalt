@@ -69,7 +69,7 @@ pub const ArenaList(T: type) = struct {
         return self.inner.swap_remove(i);
     }
 
-    pub fn retain(self: *Self, keep: Fn(T) bool) void {
+    pub fn retain(self: *Self, keep: Fn(Looked(T)) bool) void {
         self.inner.retain(keep);
     }
 

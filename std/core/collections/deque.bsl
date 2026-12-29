@@ -1,5 +1,5 @@
 //*
-双端队列（docs/std.md 第 1、5 节）：环形缓冲，两头 O(1) 放、拿，get(i) 按从前往后的下标。
+双端队列（docs/std.md 第 1、5 节）：环形缓冲，两头 O(1) 放、拿，q[i] 按从前往后的下标。
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
     var q: Deque(u32) = .{};
@@ -41,6 +41,15 @@ pub const Deque(T: type) = struct {
     pub fn get_ptr(self: *const Self, i: usize) *T {
         _ = self.buf[0..self.count][i];
         return &self.buf[(self.head + i) & (self.buf.len - 1)];
+    }
+
+    // q[i]：从前往后第 i 个（i < 长度，debug 档查）；q 能改时 q[i] = x、&q[i] 也行
+    pub fn operator[](self: *Self, i: usize) *T {
+        return self.get_ptr(i);
+    }
+
+    pub fn operator[](self: *const Self, i: usize) *const T {
+        return self.get_ptr(i);
     }
 
     pub fn front(self: *const Self) ?T {
@@ -115,3 +124,22 @@ pub const DequeIter(T: type) = struct {
         return x;
     }
 };
+
+import std.core.testing;
+
+test "下标：从前往后数，绕过了末尾的照样；能赋值、能取地址，只读的只能看" {
+    const a = testing.allocator();
+    var q: Deque(i32) = .{};
+    defer q.deinit(a);
+    for i in [0 as i32 .. 6) { q.push_back(a, i); }
+    for _ in [0 as u32 .. 3) { _ = q.pop_front(); }
+    for i in [6 as i32 .. 9) { q.push_back(a, i); } // 3 4 5 6 7 8，后几个绕到了开头
+    q[0] = 30;
+    q[5] += 1;
+    const p = &q[1];
+    p.* = 40;
+    const seen: *const Deque(i32) = &q;
+    var all: [6]i32 = undefined;
+    for *x, i in all, [0..) { x.* = seen[i]; }
+    try #expect(all == [_]i32{ 30, 40, 5, 6, 7, 9 });
+}

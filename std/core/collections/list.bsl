@@ -230,8 +230,8 @@ pub const List(T: type) = struct {
         return swap_remove_at(T, &self.items, i);
     }
 
-    // 只留 keep 说要的，先后不变（一遍走完；边走边 remove 是平方的）
-    pub fn retain(self: *Self, keep: Fn(T) bool) void {
+    // 只留 keep 说要的，先后不变（一遍走完；边走边 remove 是平方的）。有 deinit 的给的是指针，不要的在 keep 里放掉
+    pub fn retain(self: *Self, keep: Fn(Looked(T)) bool) void {
         retain_in(T, &self.items, keep);
     }
 
@@ -433,8 +433,8 @@ pub const RawList(T: type) = struct {
         return swap_remove_at(T, &self.items, i);
     }
 
-    // 只留 keep 说要的，先后不变（一遍走完；边走边 remove 是平方的）
-    pub fn retain(self: *Self, keep: Fn(T) bool) void {
+    // 只留 keep 说要的，先后不变（一遍走完；边走边 remove 是平方的）。有 deinit 的给的是指针，不要的在 keep 里放掉
+    pub fn retain(self: *Self, keep: Fn(Looked(T)) bool) void {
         retain_in(T, &self.items, keep);
     }
 
@@ -528,14 +528,23 @@ fn remove_at(T: type, items: *[]T, i: usize) T {
     return x;
 }
 
-fn retain_in(T: type, items: *[]T, keep: Fn(T) bool) void {
+fn retain_in(T: type, items: *[]T, keep: Fn(Looked(T)) bool) void {
     var n: usize = 0;
-    for x in items.* {
-        if (!keep(x)) continue;
-        items.*[n] = x;
+    for *x in items.* {
+        if (!keep(look(x))) continue;
+        items.*[n] = x.*;
         n += 1;
     }
     items.* = items.*[0..n];
+}
+
+/// 容器把自己的一项交给回调看：有 deinit 的给指针（拷一份的话分不清归谁放，同 HashMap.get 不给拷），别的给值
+pub fn Looked(T: type) type {
+    return if (comptime #has_method(T, "deinit")) *T else T;
+}
+
+pub fn look(x: *$T) Looked(T) {
+    return if (comptime #has_method(T, "deinit")) x else x.*;
 }
 
 fn swap_remove_at(T: type, items: *[]T, i: usize) T {

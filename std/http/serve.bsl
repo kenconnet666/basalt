@@ -30,14 +30,13 @@
 - 都在叫 serve 的这个线程上跑：handle 里等 IO 的用 req.fs（让出给别的连接）；算得久的交给任务池，不然别的连接跟着等。
 - 请求的 JSON 写错、正文太大（read_json 抛出来的）：回 400（正文说是哪个字段、哪一行）、413，不算服务出错。
 - handle 返回别的错误：还没回的回 500，往标准错误记一行（.on_error 换成自己的）；连接断了这种不记。
-- 一直跑到出错。要停的自己起事件循环，在一个 Group 里跑 serve_on，取消那个 Group。
+- 一直跑到出错。要停的在一个 Group 里跑它，取消那个 Group（已经在事件循环里时用那个循环，同 io.serve）。
 要自己管连接的用 Server（server.bsl）。
 *//
 
 import std.io;
 import std.core.mem;
 import std.core.fmt;
-import std.core.time;
 import .server.{Options, Request, Server};
 import .head.{method_name};
 
@@ -52,72 +51,25 @@ pub const ServeOptions = struct {
 /// 听着，一直跑到出错（地址被占着：error.address_in_use）
 @also_called("listen", "listen_and_serve", "create_server", "start_server", "run", "start")
 pub fn serve(opts: ServeOptions, handle: Fn(*Request) !void) !void {
-    const a = mem.c_allocator();
-    var ev = try io.Evented.init(a, .{});
-    defer ev.deinit();
-    return ev.run(listen, .{ ev.io(), a, opts, handle });
-}
-
-fn listen(fs: io.Io, a: mem.Allocator, opts: ServeOptions, handle: Fn(*Request) !void) !void {
-    const l = try io.TcpListener.listen(fs, try address_of(fs, a, opts.host, opts.port));
-    defer l.close(fs);
-    const port = try l.port();
-    // localhost 在 Windows 上先试 ::1，那边没人听时要等两秒才换 127.0.0.1：两边都听。没有 IPv6 的、那边被占着的就算了
-    var both = io.Group.init(fs, a);
-    defer both.deinit();
-    if (opts.host == "localhost") {
-        var six = io.Address.parse("::1").!;
-        six.port = port;
-        if (io.TcpListener.listen(fs, six)) |x| {
-            both.spawn(serve_beside, .{ fs, a, x, opts, handle }) catch x.close(fs);
-        } else |_| {}
-    }
-    if (opts.on_listen) |f| f(port);
-    return serve_on(fs, a, l, opts, handle);
-}
-
-fn serve_beside(
-    fs: io.Io, a: mem.Allocator, l: io.TcpListener, opts: ServeOptions, handle: Fn(*Request) !void
-) void {
-    defer l.close(fs);
-    serve_on(fs, a, l, opts, handle) catch {};
-}
-
-// 听哪个地址：IP 直接用；名字（localhost）查，有 IPv4 的先用它——localhost 常常先给 ::1，连 127.0.0.1 的就连不上
-fn address_of(fs: io.Io, a: mem.Allocator, host: []const u8, port: u16) !io.Address {
-    if (io.Address.parse(host)) |ip| {
-        var addr = ip;
-        addr.port = port;
-        return addr;
-    }
-    const all = try io.lookup(fs, a, host, port);
-    defer mem.free(a, all);
-    for x in all { if (!x.v6) return x; }
-    return if (all.len != 0) all[0] else error.address_not_available;
+    return io.serve(
+        .{ .host = opts.host, .port = opts.port, .on_listen = opts.on_listen },
+        |conn| => talk(conn, mem.c_allocator(), &opts, handle)
+    );
 }
 
 /// 在现成的 Io 上、现成的监听上服务，到取消或者出错；返回以前等开着的连接都退出
 pub fn serve_on(
     fs: io.Io, a: mem.Allocator, listener: io.TcpListener, opts: ServeOptions, handle: Fn(*Request) !void
 ) !void {
-    var conns = io.Group.init(fs, a);
-    defer conns.deinit();
-    while (true) {
-        const s = try listener.accept(fs);
-        conns.spawn(serve_conn, .{ fs, a, s, opts, handle }) catch s.close(fs); // 起不了（内存不够）：这一个不接，别的照常
-    }
+    return io.serve_on(fs, a, listener, .{}, |conn| => talk(conn, a, &opts, handle));
 }
 
-fn serve_conn(
-    fs: io.Io, a: mem.Allocator, sock: io.TcpStream, opts: ServeOptions, handle: Fn(*Request) !void
-) void {
-    defer sock.close(fs);
-    var conn = io.stream(sock, fs);
-    defer linger(&conn); // 在 srv.deinit 之后
+// 一个连接上一个个请求地说，到对面走了为止（慢慢关、接连接、起协程是 io.serve_on 的事）
+fn talk(conn: *io.Connection, a: mem.Allocator, opts: *const ServeOptions, handle: Fn(*Request) !void) void {
     var srv = Server.init(a, conn.reader(), conn.writer(), opts.limits);
     defer srv.deinit();
-    srv.fs = fs;
-    srv.conn = &conn;
+    srv.fs = conn.io;
+    srv.conn = conn;
     while (srv.next() catch null) |req| {
         handle(req) catch |e| {
             var text: [200]u8 = undefined;
@@ -129,16 +81,6 @@ fn serve_conn(
             if (!req.responded) req.respond_text(500, "internal server error\n") catch return;
         };
     }
-}
-
-// 慢慢关：不读完对面发来的就关，系统会给对面发 RST，它连已经到了的响应都读不出来（传大文件时回的 413、502 变成“连接被重置”）。
-// 先说这头写完了，再把来的读掉：最多一秒、一兆——平常对面早就没话了，读到的是结束，马上就完
-fn linger(conn: *io.Stream(io.TcpStream)) void {
-    if (conn.failure != null) return; // 断了、到时间了、取消了
-    conn.s.finish_writing();
-    conn.deadline = time.Instant.now() + time.Duration.from_secs(1);
-    var buf: [4096]u8 = undefined;
-    for _ in [0 as u32 .. 256) { if ((conn.read(&buf) catch 0) == 0) return; }
 }
 
 extern fn bs_error_said(out: [*]u8, room: usize) usize; // std.diag 的 error_said（http 在它下面，不依赖它）
@@ -231,13 +173,13 @@ test "serve：一个连接一个协程；路径、查询、JSON 进出；处理�
     try ev.run(exercise, .{ ev.io(), a });
 }
 
-// 和 serve 走同一条路（它自己停不了：一直听到出错）
+// 在现成的循环里跑 serve，收组的时候停
 test fn whole(fs: io.Io, a: mem.Allocator, host: []const u8) !void {
     var port: u16 = 0;
     var g = io.Group.init(fs, a);
     defer g.deinit();
-    try g.spawn(|f: io.Io, al: mem.Allocator, opts: ServeOptions| => { listen(f, al, opts, answer) catch {}; }, .{
-        fs, a, ServeOptions{ .host, .port = 0, .on_listen = |p| => { port = p; } }
+    try g.spawn(|opts: ServeOptions| => { serve(opts, answer) catch {}; }, .{
+        ServeOptions{ .host, .port = 0, .on_listen = |p| => { port = p; } }
     });
     while (port == 0) try fs.sleep(.from_ms(1));
     const c = Client{ .io = fs, .a };

@@ -734,12 +734,10 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
         dispatch_loop = new_while(b);
         b.loops.push(b.al(), .{ .label = sw.label, .w = dispatch_loop, .dispatch = cur });
     }
-    // 只算一次：不是位置的先存进隐藏变量（联合的捕获要从它取载荷）；编译期的 switch 不分派，只有联合要
-    if (s.usable and !is_place(subj) and (ct == null or ut != null)) {
-        const tmp = hidden_local(b, "__subject", s.sty, sw.operand.span);
-        outer.stmts.push(b.al(), var_stmt(b, sw.operand.span, tmp, subj));
-        subj = local_ref(b, tmp, sw.operand.span);
-    }
+    // 只算一次（联合的捕获要从它取载荷，有守卫的、按字符串和元组分的逐项比）；编译期的 switch 不分派，只有联合要
+    const chain = guarded_any or types.is_string(s.sty) or s.tup;
+    if (s.usable and (ct == null or ut != null) and (ut != null or chain or !is_place(subj)))
+        subj = steady(b, subj, outer, "__subject");
     s.subj = subj;
     const key_t = if (ut) |u| u.tag.! else s.sty;
     var lo = Lowering{
@@ -749,7 +747,6 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
         .is_str = types.is_string(s.sty),
         .key = if (ut != null) mk_at(b, key_t, subj.span, .{ .tag_of = subj }) else subj,
     };
-    const chain = guarded_any or lo.is_str or s.tup;
     const once = new_while(b); // 展开时：命中的分支跑完 break 出这个块
     once.once = true;
     const chain_body = new_block(b, n.span);

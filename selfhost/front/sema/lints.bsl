@@ -136,7 +136,27 @@ pub fn warn_private(c: *Checker) void {
                 $"nothing uses '{name}', and only this file can see it: delete it, or write 'pub' if other files should"
             )
         );
+        c.guess("delete it", with_comments(c, c.at(d.span)), "");
     }
+}
+
+// 一个声明占的整行，连着行尾的、上面紧挨着的说明（// 开头的几行；分节的横线、文件头的 //* 不算）和后面的一个空行
+fn with_comments(c: *const Checker, d: Span) Span {
+    const t = c.src().text;
+    var end = d.end as usize;
+    const rest = t[end .. end + (t[end..].index_of("\n") ?? t.len - end)];
+    if (rest.trim().starts_with("//")) end += rest.len;
+    const s = c.whole_lines(.{ .unit = d.unit, .begin = d.begin, .end = end as u32 });
+    var from = s.begin as usize;
+    while (from > 0) {
+        const start = if (t[0 .. from - 1].last_index_of("\n")) |i| i + 1 else 0;
+        const line = t[start..from].trim();
+        if (!line.starts_with("//") or line.starts_with("// ---") or line.starts_with("//*")) break;
+        from = start;
+    }
+    var to = s.end as usize;
+    if (to < t.len and t[to] == '\n' and (from == 0 or t[0..from].ends_with("\n\n"))) to += 1;
+    return .{ .unit = s.unit, .begin = from as u32, .end = to as u32 };
 }
 
 // 别处按名字、按段找得到的：导出、中断、着色器的入口、放进指定的段

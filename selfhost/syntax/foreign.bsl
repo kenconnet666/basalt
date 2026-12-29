@@ -2028,6 +2028,26 @@ pub fn braces_as_value(p: *const Parser) bool {
     return false;
 }
 
+/// if (x is .text |s|)：竖线的捕获写进条件的括号里头了。说怎么写，照取了名字接着解析；不是这种是 null
+pub fn barred_name(p: *Parser) ?*Capture {
+    if (p.cur() != .pipe or p.newline_before()) return null;
+    const star = p.peek(1) == .star;
+    const at = p.pos + (if (star) 2 else 1) as usize;
+    if (p.kind_at(at) != .identifier or p.kind_at(at + 1) != .pipe) return null;
+    const bars = p.cur_span().to(p.span_of(at + 1));
+    const named = p.text(at);
+    if (star) p.error_at(bars, fmt.alloc_print(
+        p.a, $"the bars go after the condition: 'if (x is .variant) |*{named}| …'"
+    )) else p.error_with(bars, fmt.alloc_print(
+        p.a,
+        $"the name after 'is' has no bars: 'if (x is .variant {named}) …'; with bars it goes after the condition: 'if (x is .variant) |{named}| …'"
+    ), p.written(bars, named));
+    const name = mem.create(p.a, Capture);
+    name.* = .{ .name = named, .span = p.span_of(at) };
+    while (p.pos < at + 2) { _ = p.advance(); }
+    return name;
+}
+
 pub fn reject_chained_comparison(p: *Parser) void {
     // List<i32>.init(…)、Box<T>{ … }：读成了 List < i32 > …，现在在 > 上
     if (!p.silenced

@@ -497,6 +497,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   可读可写了再做，等着的不占线程，取消、限时、关掉句柄马上有结果；普通文件的读写、`stat` 这些和 `run_blocking` 交给常驻线程。以前这些全交给常驻线程
   阻塞地等：最多四个一起等，等着的撤不掉（macOS 上 `http.serve` 停不下来，五个连接就全卡住）。`BASALT_NO_URING=1` 让 Linux 上也走这条，测的时候用。
   自动的，不加公共的开关（用户 2026-12-13 要“没有 io_uring 自动降级能用”“兼容处理不挂住”）。
+- **一行起**（`std/io/event/serve.bsl`，2026-12-29 自己定的）：`io.run(|fs| => …)` 起一个事件循环、跑完收掉、返回它的返回值；`io.serve(.{ .port = 7000 }, |conn| => …)` 开一个 TCP 服务，每个连进来的在自己的协程里跑一份，
+  `conn` 是 `*io.Connection`（`read` / `write` / `reader()` / `writer()`、`conn.io`），返回以后慢慢关。已经在一个循环里时就用那个：旁边还要干别的、要停的，在 `Group` 里跑它，取消那个组。`http.serve` 搭在它上面。
 - 网络的 TCP（`std/io/net/index.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
   `TcpStream.connect / read / write / write_all / close`；接口加了 `tcp_listen` / `tcp_accept` / `tcp_connect` / `sock_recv` / `sock_send` / `close_socket`。
   事件版 Windows 用 AcceptEx / ConnectEx（经 `WSAIoctl` 拿函数地址）/ WSARecv / WSASend 接 IOCP，Linux 用 io_uring 的 ACCEPT / CONNECT / RECV / SEND。
@@ -745,7 +747,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
     `resize` 原地扩不了就返回 `false`，由调用方决定要不要拷（`mem.realloc` 就是先试 `resize`、不行再分配拷贝）。
 - **`std.core.collections`**：全是 basalt 写的泛型（C 库的泛型容器要么是宏要么是 `void *`，都不如自己展开）；`HashMap` 用 Swiss table + rapidhash：控制字节 8 个一组放进 `u64`、一次比完一组（SWAR，第六批有了 SIMD 换成 16 个一组），按组探查，最多装到 7/8；
   `m.get_or_put(a, k, v)`（2026-12-26）：有就给值的地址、没有先放进 v，只找一遍——计数 `m.get_or_put(a, w, 0).* += 1`，一个键一串 `m.get_or_put(a, k, .{}).push(a, x)`。
-  `xs.retain(|x| => …)`（2026-12-26，同 Rust）：列表里只留说要的，先后不变，一遍走完。
+  `xs.retain(|x| => …)`（2026-12-26，同 Rust）：列表里只留说要的，先后不变，一遍走完（`m.retain(|k, v| => …)` 一样）。元素、值有 `deinit` 的给的是指针，不要的在里面放掉（2026-12-29，同 `get` 不给拷）。
+  `Deque` 能用下标：`q[i]` 是从前往后第 i 个，能赋值（2026-12-29）。
   `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希的进程种子由 `std.sys.startup` 生成。Windows 混合计数器、系统时间、进程与线程编号和地址，Linux 使用 `getrandom`，macOS 使用 `getentropy`，Android 使用 `arc4random_buf`。测试和模糊测试固定种子。这里的进程种子只供哈希使用；需要密码学随机数用 `io.random_bytes`。
 - **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `Fn(*const T, *const T) bool`。`sort_by_key(a, items, |x| => 键)`：键每个只算一次、排的是键和下标、最后整个搬一回（2026-12-26 自己定的，同 Rust 的 `sort_by_cached_key`：引擎按远近排几万条光，`sort_by` 每比一次重算两边的距离，占一帧处理器的四分之一）。

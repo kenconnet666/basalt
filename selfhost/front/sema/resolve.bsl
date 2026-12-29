@@ -437,6 +437,11 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         say(x.how);
         return spelling.move_fix(m, at, name, x.path);
     };
+    // mem.List：说有名的那个（collections 的），不说别的包里碰巧同名的（std.markdown）
+    if (prefix.starts_with("std")) if (spelling.in_std(m, name)) |x| {
+        say(x.how);
+        return spelling.move_fix(m, at, name, x.path);
+    };
     if (m.w.prog.sole_exporter(at.unit, m.src().package, name)) |other| { // ui.view.{Harness}：依赖的别的包里有，正好一处
         say(fmt.alloc_print(a, $"it's in '{other}': 'import {other}.{{{name}}};'"));
         if (whole_path)
@@ -531,13 +536,13 @@ pub fn exports(m: *Checker, name: []const u8) ?*Symbol {
     return if (s.is_pub) s else null;
 }
 
-/// m 导出的函数 name（转出的跟着走到真正的声明）；没有、不是函数、是泛型的模板给 null。只是看看，不报错
 /// m 导出的 name 是不是函数（泛型的也算）；不报错
 pub fn exports_fn(m: *Checker, name: []const u8, at: Span) bool {
     const s = export_symbol(m, name, at, true, "") ?? return false;
     return s.kind == .fn_;
 }
 
+/// m 导出的函数 name（转出的跟着走到真正的声明）；没有、不是函数、是泛型的模板给 null。只是看看，不报错
 pub fn exported_fn(m: *Checker, name: []const u8, at: Span) ?*hir.Function {
     const s = export_symbol(m, name, at, true, "") ?? return null;
     if (s.kind != .fn_ or s.generic) return null;
@@ -2316,12 +2321,27 @@ fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
     return if (!key and s.len > 24) fmt.alloc_print(a, $"{s[0..21]}…") else s;
 }
 
-// 实例名里复合的编译期实参写短（报错、悬停里看的）：数组、元组、结构体是 .{…}，切片是 &.{…}，别的照类型名
+// 实例名里复合的编译期实参（报错、悬停、调用栈里看的）：装得下的原样写，&.{ 1, 3, 5 }；长的、里面还有别的写成 .{…}、&.{…}；别的照类型名
 fn short_const(a: mem.Allocator, e: *const hir.Expr) []const u8 {
     return switch (e.data) {
-        .struct_init, .array_init => ".{…}",
-        .const_slice => "&.{…}",
+        .struct_init, .array_init => |xs| {
+            var all = List([]const u8).init(a);
+            defer all.deinit();
+            for x in xs { all.push(plain_const(a, x) ?? return ".{…}"); }
+            const text = fmt.alloc_print(a, $".{{ {all.items.join(a, ", ")} }}");
+            return if (xs.len != 0 and text.len <= 23) text else ".{…}"; // 前面还可能有个 &
+        },
+        .const_slice => |x| fmt.alloc_print(a, $"&{short_const(a, x)}"),
         else => fmt.alloc_print(a, $"{types.type_name(a, e.ty)}{{…}}"),
+    };
+}
+
+fn plain_const(a: mem.Allocator, e: *const hir.Expr) ?[]const u8 {
+    return switch (e.data) {
+        .int => |v| if (named_member(e.ty, v)) |m| fmt.alloc_print(a, $".{m}") else fmt.alloc_print(a, $"{v}"),
+        .bool_ => |v| if (v) "true" else "false",
+        .str => |s| fmt.alloc_print(a, $"\"{s}\""),
+        else => null,
     };
 }
 

@@ -139,12 +139,13 @@ pub const HashMap(K: type, V: type) = struct {
         return self.take_out(i);
     }
 
-    /// 只留 keep 说要的，一遍走完：m.retain(|k, v| => v.used)。键、值是表自己的一份时，在 keep 里放掉不要的那份再给 false
+    /// 只留 keep 说要的，一遍走完：m.retain(|k, v| => v.used)。键、值是表自己的一份时，在 keep 里放掉不要的那份再给 false；
+    /// 值有 deinit 的给的是指针（不给拷，同 get）：m.retain(|_, v| => { if (v.alive()) return true; v.deinit(a); return false; })
     @also_called("filter_in_place", "keep_if")
-    pub fn retain(self: *Self, keep: Fn(K, V) bool) void {
+    pub fn retain(self: *Self, keep: Fn(K, Looked(V)) bool) void {
         self.version +%= 1;
-        for i in [0..self.slots.len) {
-            if (self.ctrl_at(i) & 0x80 == 0 and !keep(self.slots[i].key, self.slots[i].value)) _ = self.take_out(i);
+        for *s, i in self.slots, [0..) {
+            if (self.ctrl_at(i) & 0x80 == 0 and !keep(s.key, look(&s.value))) _ = self.take_out(i);
         }
     }
 
@@ -431,6 +432,27 @@ test "get_or_put：有就给、没有先放进去，都是同一个地址；长�
     defer { for e in lists { e.value.deinit(a); } lists.deinit(a); }
     for w in ([_][]const u8{ "ada", "bob", "ann" }) { lists.get_or_put(a, w[0..1], .{}).push(a, w[1]); }
     try #expect(lists.get_ptr("a").!.items == "dn" and lists.len() == 2);
+}
+
+test const Owned = struct {
+    text: []u8,
+    pub fn deinit(self: *Owned) void { mem.free(testing.allocator(), self.text); }
+};
+
+test "retain：值有 deinit 的给指针，不要的当场放掉" {
+    const a = testing.allocator();
+    var m: HashMap(u32, Owned) = .{};
+    defer {
+        for _, *v in m { v.deinit(); }
+        m.deinit(a);
+    }
+    for i in [0 as u32 .. 40) { m.put(a, i, .{ .text = mem.dupe(a, u8, "abc") }); }
+    m.retain(|k, v| => {
+        if (k % 4 == 0) return true;
+        v.deinit();
+        return false;
+    });
+    try #expect(m.len() == 10 and m.get_ptr(8).!.text == "abc" and !m.contains(9));
 }
 
 test "retain：只留说要的，拿掉的再放得回来；集合一样" {

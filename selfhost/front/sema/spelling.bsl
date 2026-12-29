@@ -1237,6 +1237,18 @@ pub fn in_submodule(m: *Checker, name: []const u8, from: u32) ?Whereabouts {
     return null;
 }
 
+/// 标准库里有名的那些（std_names）：mem.List 是 std.core.collections 的，没 import 过也认得；没有是 null
+pub fn in_std(m: *Checker, name: []const u8) ?Whereabouts {
+    for x in std_names {
+        if (x[0] != name) continue;
+        return .{
+            .how = fmt.alloc_print(m.al(), $"it's in '{x[1]}': 'import {x[1]}.{{{name}}};'"),
+            .path = fmt.alloc_print(m.al(), $"{x[1]}.{name}")
+        };
+    }
+    return null;
+}
+
 /// 一个名字其实在哪：怎么说、全名（std.thread.sync.Mutex）
 pub const Whereabouts = struct { how: []const u8, path: []const u8 };
 

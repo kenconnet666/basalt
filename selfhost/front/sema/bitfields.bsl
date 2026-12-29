@@ -93,7 +93,7 @@ pub fn bit_read(b: *Body, base: *hir.Expr, ft: *Type, off: u32, is_flag: bool, s
     return r;
 }
 
-// 给一个字段 / 一位赋值：旧的位清掉、新的放进去，整个写回去（位置不简单时先取地址存起来）
+// 给一个字段 / 一位赋值：旧的位清掉、新的放进去，整个写回去（位置只算一次）
 pub fn bit_assign(b: *Body, n: *ast.Node, a: ast.Assign, bf: BitField) ?*hir.Stmt {
     const base = bf.base;
     const what = if (bf.is_flag) "a flag" else "a field of a packed struct";
@@ -114,13 +114,7 @@ pub fn bit_assign(b: *Body, n: *ast.Node, a: ast.Assign, bf: BitField) ?*hir.Stm
     }
     const s = n.span;
     const blk = new_block(b, s);
-    var place = base;
-    if (base.data != .local and base.data != .global) {
-        const addr = addr_of(b, base, n_span(b, base));
-        const l = hidden_local(b, "__bits", addr.ty, n_span(b, base));
-        blk.stmts.push(b.al(), var_stmt(b, n_span(b, base), l, addr));
-        place = mk_at(b, base.ty, base.span, .{ .deref = local_ref(b, l, n_span(b, base)) });
-    }
+    const place = steady(b, base, blk, "__bits");
     const w = bits_type(b, base.ty);
     var v: *hir.Expr = undefined;
     if (a.op == .eq) {
