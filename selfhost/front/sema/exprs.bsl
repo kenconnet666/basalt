@@ -184,6 +184,8 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
                         b.al(),
                         $", which may be null: write '{text_of(b, ptr)}.!.*' when you know it isn't, or 'if ({text_of(b, ptr)}) |p| …'"
                     )
+                    else if (ptr.ty.data == .slice)
+                    ", whose length isn't in the type: 's[0..4].*' and 's[p .. p + 4].*' copy a piece of a known length into an array"
                     else "";
                 rep(b, "S002", n.span, $"'.*' needs a single-item pointer, found {tname(b, ptr.ty)}{load}");
                 if (load.contains("#load(")) { // xs[i..][0..8].* → #load(#Vector(8, f32), xs[i..])
@@ -3604,9 +3606,30 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
 fn fixed_slice(e: *hir.Expr) ?u64 {
     if (e.data is .str text) return text.len; // "BM".*
     if (e.ty.data != .slice or e.data != .slice) return null;
-    const lo = hir.const_int(e.data.slice.lo) ?? return null;
-    const hi = hir.const_int(e.data.slice.hi ?? return null) ?? return null;
+    const last = e.data.slice.hi ?? return null;
+    const lo = hir.const_int(e.data.slice.lo) ?? {
+        // xs[p .. p + 20]：从哪开始运行时才知道，多长写着
+        const sum = if (last.data is .binary x) x else return null;
+        if (sum.op != .add or !same_place(sum.lhs, e.data.slice.lo)) return null;
+        const n = hir.const_int(sum.rhs) ?? return null;
+        return if (n < 0) null else n as u64;
+    };
+    const hi = hir.const_int(last) ?? return null;
     return if (hi < lo) null else (hi - lo) as u64;
+}
+
+// 两个式子是同一个变量、它的同一个字段（读两次是一样的）
+fn same_place(x: *const hir.Expr, y: *const hir.Expr) bool {
+    switch (x.data) {
+        .local => |l| { if (y.data is .local m) return l == m; },
+        .field => |f| { if (y.data is .field g) return f.index == g.index and same_place(f.base, g.base); },
+        .deref => |p| { if (y.data is .deref q) return same_place(p, q); },
+        .cast => |c| {
+            if (y.data is .cast d) return c.kind == d.kind and x.ty == y.ty and same_place(c.value, d.value);
+        },
+        else => {},
+    }
+    return false;
 }
 
 // xs[0..4].*：拷出来当数组（2026-12-26 自己定的，同 Zig）；切的时候照常查界
@@ -3648,8 +3671,13 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
     switch (t.data) {
         .array => |a| {
             if (!is_place(base)) {
-                rep(b, "S016", se.base.span, $"can't slice an array value; store it in a variable first");
-                return error_expr(b, n.span);
+                if (b.func == null or !computed(se.base)) {
+                    rep(b, "S016", se.base.span, $"can't slice an array value; store it in a variable first");
+                    return error_expr(b, n.span);
+                }
+                const tmp = hidden_local(b, "__whole", t, se.base.span); // f()[0..]：同 &f()，放进临时值、只读
+                pre.stmts.push(b.al(), var_stmt(b, se.base.span, tmp, base));
+                base = local_ref(b, tmp, se.base.span);
             }
             if (hir.is_volatile(base)) return volatile_slice(b, n);
             result = tt.slice(a.elem, !is_mutable(base));

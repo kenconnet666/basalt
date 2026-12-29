@@ -1,4 +1,4 @@
-// 读写内存（docs/std.md 第 3.3 节）：BytesReader 从一段字节里读；FixedWriter 写进调用方给的缓冲（放不下是 error.no_space）；
+// 读写内存（docs/std.md 第 3.3 节）：BytesReader 从一段字节里读（整数、LEB128、一截、到某个字节为止，也当 Reader 用）；FixedWriter 写进调用方给的缓冲（放不下是 error.no_space）；
 // ListWriter 写进 RawList(u8)（要分配，要不到是 error.out_of_memory）。fmt.buf_print / fmt.alloc_print 靠后两个。
 // BytesWriter 按字节拼二进制（目标文件、调试信息）：小端整数、LEB128、补齐、回填。
 
@@ -8,6 +8,11 @@ import std.core.mem.leb128;
 import std.core.collections.list.{RawList};
 import std.core.testing;
 
+/// 从一段字节里一样一样地读，和 BytesWriter 对称：r.int(u32, .big)、r.take(n)、r.uleb()、r.cstr()……
+/// 不够读是 error.end_of_stream，那一样一个字节也不读走。take、rest、cstr 给的是原来那段里的一截，不拷
+@also_called(
+    "ByteReader", "Cursor", "BufferReader", "ByteBuffer", "BinaryReader", "DataView", "fixed_reader", "FixedReader"
+)
 pub const BytesReader = struct {
     bytes: []const u8,
     pos: usize = 0,
@@ -26,6 +31,106 @@ pub const BytesReader = struct {
     // 当 Reader 用
     pub fn reader(self: *BytesReader) Reader {
         return self as Reader;
+    }
+
+    /// 还剩几个没读
+    @also_called("remaining", "available", "bytes_left", "readable_bytes")
+    pub fn left(self: *const BytesReader) usize {
+        return self.bytes.len - self.pos;
+    }
+
+    /// 读完了
+    @also_called("eof", "is_eof", "at_eof", "is_empty", "done", "is_at_end")
+    pub fn at_end(self: *const BytesReader) bool {
+        return self.pos == self.bytes.len;
+    }
+
+    /// 剩下的整段，读到头
+    @also_called("remaining_slice", "take_rest", "read_rest")
+    pub fn rest(self: *BytesReader) []const u8 {
+        defer self.pos = self.bytes.len;
+        return self.bytes[self.pos..];
+    }
+
+    /// 接下来的 n 个字节（指着原来那段，不拷）；不够是 error.end_of_stream，一个也不读走
+    @also_called("read_bytes", "read_slice", "read_n", "get_bytes", "read_string", "read_span")
+    pub fn take(self: *BytesReader, n: usize) ![]const u8 {
+        if (n > self.left()) return error.end_of_stream;
+        defer self.pos += n;
+        return self.bytes[self.pos .. self.pos + n];
+    }
+
+    /// 往前走 n 个
+    @also_called("advance", "discard", "skip_bytes")
+    pub fn skip(self: *BytesReader, n: usize) !void {
+        _ = try self.take(n);
+    }
+
+    @also_called("read_byte", "read_u8", "get_u8", "take_byte")
+    pub fn byte(self: *BytesReader) !u8 {
+        return (try self.take(1))[0];
+    }
+
+    /// 看一眼下一个，不读走；读完了是 null
+    @also_called("peek_byte")
+    pub fn peek(self: *const BytesReader) ?u8 {
+        return if (self.at_end()) null else self.bytes[self.pos];
+    }
+
+    /// 一个整数、浮点数：r.int(u32, .big)、r.int(u24, .little)、r.int(f32, .little)
+    @also_called(
+        "read_int", "take_int", "get_int", "read_u16", "read_u32", "read_u64", "read_i16", "read_i32", "read_i64",
+        "read_f32",
+        "read_f64", "get_u16", "get_u32", "get_u64", "read_uint16", "read_uint32", "read_uint64"
+    )
+    pub fn int(self: *BytesReader, T: type, comptime order: mem.Endian) !T {
+        return mem.read(T, (try self.take(#bits(T) / 8)).ptr, order);
+    }
+
+    /// N 个字节，拷成一个数组：r.array(20)
+    @also_called("read_array", "take_array", "read_bytes_fixed")
+    pub fn array(self: *BytesReader, comptime N: usize) ![N]u8 {
+        return (try self.take(N))[0..N].*;
+    }
+
+    /// 无符号的 LEB128（protobuf 的 varint、DWARF、WASM）
+    @also_called("read_varint", "varint", "read_uleb128", "read_leb128", "uvarint", "read_uvarint")
+    pub fn uleb(self: *BytesReader) !u64 {
+        const start = self.pos;
+        return leb128.decode_unsigned(self.bytes, &self.pos) ?? return self.bad_leb(start);
+    }
+
+    @also_called("read_sleb128", "read_ileb128")
+    pub fn sleb(self: *BytesReader) !i64 {
+        const start = self.pos;
+        return leb128.decode_signed(self.bytes, &self.pos) ?? return self.bad_leb(start);
+    }
+
+    // 数没读成：停在原处；读到头了还没完的是不够，别的是太大
+    fn bad_leb(self: *BytesReader, start: usize) anyerror {
+        defer self.pos = start;
+        return if (self.at_end()) error.end_of_stream else error.bad_number;
+    }
+
+    /// 到 end 为止的一段（不带它），读过它：r.until(' ')；后面没有它了是 error.end_of_stream
+    @also_called("read_until", "take_until", "read_to")
+    pub fn until(self: *BytesReader, end: u8) ![]const u8 {
+        const n = self.bytes[self.pos..].index_of_byte(end) ?? return error.end_of_stream;
+        defer self.pos += 1;
+        return self.take(n);
+    }
+
+    /// 带 0 结尾的串
+    @also_called("read_cstr", "read_cstring", "read_null_terminated")
+    pub fn cstr(self: *BytesReader) ![]const u8 {
+        return self.until(0);
+    }
+
+    /// 跳到 alignment 的倍数（从这段的开头数起）
+    @also_called("align", "align_to")
+    pub fn pad(self: *BytesReader, alignment: usize) !void {
+        const over = self.pos % alignment;
+        if (over != 0) try self.skip(alignment - over);
     }
 };
 
@@ -203,4 +308,20 @@ test "BytesWriter：整数、LEB128、补齐、回填" {
     w.set(u16, 1, 0xbbaa);
     const want = [_]u8{ 1, 0xaa, 0xbb, 4, 5, 6, 7, 0, 0xe5, 0x8e, 0x26, 0xc0, 0xbb, 0x78 };
     try #expect(w.data() == want[0..]);
+}
+
+test "BytesReader：和 BytesWriter 写的对得上；不够的不读走" {
+    var r = BytesReader.init("\x01\x02\x03\x04\x00\x00\x00\x00abc\x00\x80\x01\x7f\x01\x02\x03rest");
+    try #expect(try r.byte() == 1 and r.peek() == 2);
+    try #expect(try r.int(u16, .little) == 0x0302);
+    try r.pad(8);
+    try #expect(try r.cstr() == "abc");
+    try #expect(try r.uleb() == 128 and try r.sleb() == -1);
+    try #expect(try r.int(u24, .big) == 0x010203);
+    try #expect_error(error.end_of_stream, r.take(5));
+    try #expect_error(error.end_of_stream, r.until(' '));
+    try #expect(r.left() == 4 and (try r.array(2)) == "re"[0..2].*);
+    try #expect(r.rest() == "st" and r.at_end());
+    try #expect_error(error.end_of_stream, r.byte());
+    try #expect_error(error.end_of_stream, r.uleb());
 }

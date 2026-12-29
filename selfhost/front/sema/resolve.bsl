@@ -358,6 +358,12 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
     const change = |to: []const u8| => m.fix(fmt.alloc_print(a, $"change to '{to}'"), word, to);
 
     if (m.src().is_c) if (load.c_missing(a, m.src().text, name)) |how| return say(how); // 没翻的、在别的头文件里的
+    const whole_path = at.end - at.begin == (mod.len + 1 + name.len) as u32; // import 里的一整条
+    if (whole_path and prefix.starts_with("std.")) if (spelling.std_module_path(name)) |own| // import std.core.fmt.hex：在 std.core.hex
+        if (!own.starts_with(prefix) and unexported_module(m, name) == null) {
+            say(fmt.alloc_print(a, $"it's 'import {own}'"));
+            return m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
+        };
     if (from_zig.outer_call(m, at, name)) |x| { say(x.how); return x.offer(m); } // io.getStdOut().writer()、heap.GeneralPurposeAllocator(.{}){}
     if (spelling.module_way(prefix, name)) |way| {
         say(way.how);
@@ -368,7 +374,6 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         if (way.called and next != "(") return;
         return change(if (next == "(") way.to.strip_suffix("()") ?? way.to else way.to);
     }
-    const whole_path = at.end - at.begin == (mod.len + 1 + name.len) as u32; // import 里的一整条
     if (unexported_module(m, name)) |x| {
         say(x.how);
         if (x.path.len != 0 and whole_path) m.fix(fmt.alloc_print(a, $"import '{x.path}'"), at, x.path);

@@ -647,6 +647,14 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
                 );
             return null;
         }
+        for word in [_][]const u8{ "yy", "MM", "dd", "HH", "hh", "mm" } {
+            if (!s.contains(word)) continue;
+            rep(
+                b, "S002", at,
+                $"'{s}' is a date's pattern: 'd.to_text(a, \"{s}\")' writes a date or a time with one; '{{d}}' alone is ISO 8601"
+            );
+            return null;
+        }
         rep(
             b, "S002", at,
             $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"

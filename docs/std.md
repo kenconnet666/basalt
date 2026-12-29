@@ -753,7 +753,10 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 
 - **`std.crypto.Md5`**（2026-12-20，RFC 1321 向量）：只给 PostgreSQL 的 md5 认证这类协议用；签名、证书、存密码都不要用它。
 - **`std.crypto` 的 RSA 加密**（2026-12-20）：`rsa.encrypt_oaep(Sha1, &out, msg, &pk)` / `RsaPrivateKey.decrypt_oaep(Sha1, &out, ct)`（RFC 8017 的 RSAES-OAEP，空标签，MGF1 用同一个哈希；和 OpenSSL 互通：OpenSSL 解得开我们加的密）；`RsaPublicKey.from_spki_der` / `from_pem`（BEGIN PUBLIC KEY 和 BEGIN RSA PUBLIC KEY 两种）。MySQL 的 caching_sha2_password 在没有 TLS 时的完整认证用它。
-- **`std.core.bytes`**（`bytes/`；2026-12-20，用户定放这里）：`Uuid`（`uuid.bsl`：v4 / v7 吃调用方给的随机字节——std.core 不碰系统，`std.crypto.uuid_v4()` / `uuid_v7(unix_ms)` 用系统随机数帮填；`parse` 认带横线和不带的、`text` / 插值写带横线小写）、十六进制 `hex`（`encode` / `decode`）。字节序读写在 `std.core.mem`（`mem.read` / `mem.write` 带 `.big` / `.little`）。
+- **`std.core.bytes`**（`bytes.bsl`；2026-12-20，用户定放这里）：`Uuid`（v4 / v7 吃调用方给的随机字节——std.core 不碰系统，`std.crypto.uuid_v4()` / `uuid_v7(unix_ms)` 用系统随机数帮填；`parse` 认带横线和不带的、`text` / 插值写带横线小写）。十六进制是 `std.core.hex`（`text/hex.bsl`；2026-12-29 前这里另有一份，合掉了）；字节序读写在 `std.core.mem`（`mem.read` / `mem.write` 带 `.big` / `.little`）。
+- **`io.BytesReader`**（`io/bytes.bsl`；2026-12-29 补全，自己定的）：和 `BytesWriter` 对称的二进制读法——`int(T, .big)` / `byte` / `take(n)` / `array(n)` / `uleb` / `sleb` / `cstr` / `until(c)` / `skip` / `pad` / `peek` / `rest` / `left` / `at_end`。
+  不够读是 `error.end_of_stream`，那一样不读走。以前只有 `read`，读二进制的得自己写游标。库里几份私有的留着：TLS、MySQL、PostgreSQL 的带着协议自己的读法和错误名，
+  DWARF、eh_frame 的坏了记一笔、接着读零（跑在崩溃处理里）。
 - **`std.core.random`**（`math/random.bsl`；2026-12-23，自己定的：std 里原来只有系统的随机字节，没有能给种子、能重放的）：`Random.init(seed)`，
   `next()` / `int(T)` / `below(n)` / `range(T, lo, hi)`（半开，同 `[lo..hi)`）/ `float()` / `float32()` / `chance(p)` / `normal()` / `bytes(buf)` /
   `shuffle(xs)` / `pick(xs)` / `split()`（分一串不重叠的给别的线程）。算法 xoshiro256++、种子经 splitmix64 铺开（同 Zig 的 DefaultPrng、Rust 的 SmallRng；

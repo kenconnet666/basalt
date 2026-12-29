@@ -438,7 +438,10 @@ def release(version, message, committed=False):
         sys.exit(f"NOT INSTALLED\n{p.stdout.decode('utf-8', 'replace')[-3000:]}")
     built = MAIN / "build" / "win-debug"
     for name in ("basalt-core.exe", "basalt.exe", "basalt-stage1.exe"):  # 编辑器在这个工作树里起的是这里的；fast.ps1 用第一级
-        swap(built / name, BIN / name)
+        try:
+            swap(built / name, BIN / name)
+        except PermissionError:  # 主检出已经装好；这里的正用着（fast.ps1 正拿第一级编东西）：不算没装成
+            say(f"{name} is in use in this worktree, not replaced here: copy it from {built} later")
     say("installed")
 
 

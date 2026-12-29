@@ -1,4 +1,7 @@
 //*
+字节相关的类型：Uuid。十六进制编解码在 std.core.hex，字节序读写在 std.core.mem（mem.read / mem.write、mem.int_at），
+一样一样地读写二进制是 std.core.io 的 BytesReader / BytesWriter。
+
 UUID（RFC 9562）：16 个字节，文本是 8-4-4-4-12 的小写十六进制（550e8400-e29b-41d4-a716-446655440000）。
 v4 是随机的；v7 前 48 位是毫秒的 Unix 时间、后面随机，按时间大致有序，做主键对 B 树索引友好。
 std.core 不碰系统，所以 v4 / v7 吃调用方给的随机字节（`std.crypto.uuid_v4()` / `uuid_v7(unix_ms)` 用系统的密码学安全随机数帮你填）。
@@ -9,7 +12,7 @@ parse 认带横线的 36 个字符、不带横线的 32 个字符（大小写都
 
 import std.core.io;
 import std.core.mem;
-import .hex;
+import .text.hex;
 
 @derive(.eq)
 pub const Uuid = struct {
@@ -103,8 +106,8 @@ pub const Uuid = struct {
         } else {
             return error.syntax;
         }
-        _ = try hex.decode(&u.bytes, digits[0..]);
-        return u;
+        const n = hex.decode(&u.bytes, digits[0..]) catch return error.syntax;
+        return if (n == 16) u else error.syntax; // hex 认的空白、横线不算位
     }
 
     /// 带横线的小写文本，写进 buf（36 字节）

@@ -337,8 +337,16 @@ pub fn split_any(s: []const u8, set: []const u8) SplitAny {
 pub const Pair = struct { head: []const u8, tail: []const u8 };
 
 // 在第一个分隔符处切成两段；没有分隔符给 null
+@also_called("partition", "cut", "splitn")
 pub fn split_once(s: []const u8, sep: []const u8) ?Pair {
     const at = index_of(s, sep) ?? return null;
+    return .{ .head = s[0..at], .tail = s[at + sep.len ..] };
+}
+
+// 同 split_once，在最后一个分隔符处切："a/b/c" → "a/b" 和 "c"
+@also_called("rsplit_once", "rpartition", "rsplit", "rsplitn", "split_once_last", "split_last_once", "cut_last")
+pub fn split_last(s: []const u8, sep: []const u8) ?Pair {
+    const at = last_index_of(s, sep) ?? return null;
     return .{ .head = s[0..at], .tail = s[at + sep.len ..] };
 }
 

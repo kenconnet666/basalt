@@ -360,18 +360,28 @@ pub fn span_key(s: Span) u64 {
     return (s.unit as u64) << 32 | s.begin as u64;
 }
 
+// 光标处的名字的用处。简写是两样东西，两样的都给：.{ .d } 的 d 是变量 d 的用处、也是这个字面量的字段 d；
+// const .{ .d } = x 的 d 是 x 的字段、也是新声明的变量（同 TypeScript 的简写）
+fn uses_at(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, include_decl: bool) []Span {
+    const decl = decl_at(an, unit, offset) ?? return &.{};
+    var out = List(Span).init(a);
+    out.append_slice(uses_of(an, a, decl, include_decl));
+    const here = (ref_at(an, unit, offset) ?? return out.to_owned_slice()).use;
+    for *r in an.index.refs.items { // 另一样：声明就写在这个名字上的
+        const d = r.decl;
+        if (d.unit != here.unit or d.begin != here.begin or d.end != here.end or d.begin == d.end) continue;
+        if (d.unit == decl.unit and d.begin == decl.begin) break;
+        for s in uses_of(an, a, d, false) { if (span_key(s) != span_key(here)) out.push(s); }
+        break;
+    }
+    return out.to_owned_slice();
+}
+
 pub fn references(
     an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, include_decl: bool, enc: Encoding
 ) []protocol.Location {
-    const decl = decl_at(an, unit, offset) ?? return &.{};
     var out = List(protocol.Location).init(a);
-    for s in uses_of(an, a, decl, include_decl) { out.push(an.location(a, s, enc).!); }
-    // .{ .d } 的 d 是两样东西：变量 d 的用处，也是这个字面量的字段 d 的声明——取这个字段的地方一起给（同 TypeScript 的简写属性）
-    for *r in an.index.refs.items {
-        if (r.kind != .field or !declares(r) or !covers(r.use, unit, offset) or r.decl.begin == decl.begin) continue;
-        for s in uses_of(an, a, r.decl, false) { if (s.begin != r.use.begin) out.push(an.location(a, s, enc).!); }
-        break;
-    }
+    for s in uses_at(an, a, unit, offset, include_decl) { out.push(an.location(a, s, enc).!); }
     return out.to_owned_slice();
 }
 
@@ -996,7 +1006,7 @@ pub fn highlights(
     const decl = decl_at(an, unit, offset) ?? return &.{};
     const text = an.text_of(unit).bytes;
     var out = List(protocol.DocumentHighlight).init(a);
-    for s in uses_of(an, a, decl, true) {
+    for s in uses_at(an, a, unit, offset, true) {
         if (s.unit != unit) continue;
         const write = (s.unit == decl.unit and s.begin == decl.begin) or assigned(text, s.end);
         out.push(.{ .range = an.range(s, enc), .kind = if (write) .write else .read });
@@ -2208,6 +2218,28 @@ test "LSP 的查询：类型提示——初值上看得出类型的不提（T{ �
         }
     }
     try #expect(types_n == 2 and params == 1);
+}
+
+test "LSP 的查询：解构的简写 const .{ .x } = p 是字段、也是新变量：找引用两样都给，颜色照变量" {
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
+        .{
+            "app.bsl",
+            "const P = struct { x: i32, y: i32 };\nfn at() P { return .{ .x = 1, .y = 2 }; }\npub fn main() void {\n    const .{ .x, .y = b } = at();\n    _ = x + b;\n    _ = x + at().x;\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "pattern_short", files[0..], "app.bsl");
+    defer f.deinit();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    // 在简写上：字段的声明、字面量、这里、at().x，加上变量的两处用处
+    try #expect(references(f.an, a, u, f.pos(u, "x, .y = b"), true, .utf16).len == 6);
+    try #expect(references(f.an, a, u, f.pos(u, "x + b"), true, .utf16).len == 3); // 在变量上：只有变量的
+    try #expect(highlights(f.an, a, u, f.pos(u, "x, .y = b"), .utf16).len == 6);
+    const toks = semantic_tokens(f.an, a, u, .utf16);
+    try #expect(token_kind_at(toks.data, 3, 14) == t_variable and token_kind_at(toks.data, 4, 8) == t_variable);
+    try #expect(token_kind_at(toks.data, 3, 18) == t_property);
 }
 
 test "LSP 的查询：没写类型的结构体的字段跳到同一个函数里字面量上的名字（前面最近的一处）；简写 .d 是变量 d，改名时拆开" {

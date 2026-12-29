@@ -1061,6 +1061,30 @@ const module_ways = [_]ModuleWay{
         .how = "it's a method of the slice: 'xs.max()', 'xs.index_of_max()', 'xs.sum()', 'xs.sort()', 'xs.reverse()' (null from the first two when there's nothing in it; of two values it's '#max(a, b)')"
     },
     .{
+        .module = "mem", .names = &.{ "order", "compare", "cmp", "memcmp", "less_than", "strcmp", "order_z" },
+        .how = "bytes and text are equal with 'a == b'; which one comes first is 'a.compare(b)': -1, 0 or 1"
+    },
+    .{
+        .module = "compress",
+        .names = &.{
+            "zlib", "gzip", "flate", "deflate", "inflate", "GzipReader", "GzipWriter", "gzip_compress", "gunzip"
+        },
+        .how = "one function for all of them, the container says which: 'compress.decompress(a, data, .gzip)' (or .zlib, .raw), 'compress.compress(a, data, .{ .container = .gzip })'; a piece at a time, 'Decompressor' and 'Compressor'"
+    },
+    .{
+        .module = "fmt", .names = &.{ "hex", "to_hex", "fmt_slice_hex_lower", "bytes_to_hex", "format_hex" },
+        .how = "bytes are written in hex with ':x': $\"{bytes:x}\"; into a buffer and back, 'hex.encode(&buf, bytes)' and 'hex.decode(&buf, text)' (import std.core.hex)"
+    },
+    .{
+        .module = "io", .names = &.{ "map_file", "mmap", "map", "memory_map", "mapped_file" },
+        .how = "'var f = try io.MappedFile.open(fs, path)' maps a whole file, 'f.bytes' is what's in it, 'defer f.deinit()'"
+    },
+    .{
+        .module = "io",
+        .names = &.{ "fixed_reader", "bytes_reader", "string_reader", "fixed_buffer_stream", "cursor", "byte_reader" },
+        .how = "'var r = io.BytesReader.init(bytes)' reads from a piece of memory: 'r.int(u32, .big)', 'r.take(n)', 'r.byte()'; 'r.reader()' where a Reader is asked for"
+    },
+    .{
         .module = "mem", .names = &.{ "span", "from_cstr", "len_z", "slice_to" },
         .how = "a C string becomes a slice with 'c.span(p)' (import std.core.c)"
     },
@@ -1272,6 +1296,12 @@ pub fn with_path(c: *Checker, at: Span) ?Span {
     while (i > 0 and (ascii.is_alnum(text[i - 1]) or text[i - 1] in .{ '_', '.' })) i -= 1;
     if (i > 0 and text[i - 1] in .{ ')', ']', '"' }) return null;
     return .{ .unit = at.unit, .begin = i as u32, .end = at.end };
+}
+
+/// 标准库里平常叫 name 的模块的路径
+pub fn std_module_path(name: []const u8) ?[]const u8 {
+    for x in std_modules { if (x[0] == name) return x[1]; }
+    return null;
 }
 
 // 没 import 就用了的标准库模块：平常叫的名字 → 路径（io.println 报 unknown name 'io' 时说 import 哪个、带改法）。
@@ -2207,8 +2237,12 @@ const written_otherwise = [_]Otherwise{
         .how = "both, one after the other, in a new one is '.{ xs, ys }.concat(a)'"
     },
     .{
-        .on = .text, .names = &.{ "to_int", "parse_int", "to_integer", "to_i32", "to_i64", "parse" },
+        .on = .text, .names = &.{ "to_int", "parse_int", "to_integer", "to_i32", "to_i64" },
         .how = "write 'fmt.parse_int(i32, s, 10)' (import std.core.fmt)"
+    },
+    .{
+        .on = .text, .names = &.{ "parse", "parse_as", "to_enum" },
+        .how = "what it becomes says which: 'fmt.parse_int(u32, s)', 'fmt.parse_float(f64, s)', 'fmt.parse_enum(Kind, s)' (import std.core.fmt); a date is 'time.Date.parse(s)'"
     },
     .{
         .on = .text, .names = &.{ "to_float", "parse_float", "to_double", "to_f64", "to_f32" },
