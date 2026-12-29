@@ -1026,6 +1026,14 @@ fn param_self(c: *Checker, span: Span, p: ast.Param) void {
     );
 }
 
+// 函数类型里参数的名字（Fn(line: u32) bool）：没有用它的地方，只着色、悬停
+pub fn index_type_params(c: *Checker, ft: ast.FnType) void {
+    if (c.w.opts.index == null or ft.names.len == 0) return;
+    for s, ty in ft.names, ft.params {
+        if (s.end > s.begin) param_self(c, c.at(s), .{ .name = c.span_text(c.at(s)), .ty });
+    }
+}
+
 fn type_param(p: ast.Param) bool {
     const t = p.ty ?? return false;
     return t.data == .ident and t.data.ident == "type";

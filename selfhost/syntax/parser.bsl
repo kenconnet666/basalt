@@ -1919,8 +1919,14 @@ pub const Parser = struct {
         _ = self.advance(); // Fn / fn
         self.in_bars = false; // 括号里的 | 照旧是“几种之一”
         var ps = List(*Node).init(self.a);
+        var names = List(Span).init(self.a);
         _ = self.expect(.l_paren);
         while (self.cur() != .r_paren and self.cur() != .eof) {
+            if (self.cur() == .identifier and self.peek(1) == .colon) { // Fn(line: u32) bool
+                while (names.items.len < ps.items.len) names.push(.{});
+                names.push(self.cur_span());
+                self.go(self.pos + 2);
+            } else if (names.items.len > 0) names.push(.{});
             ps.push(self.declared_type());
             if (!self.accept(.comma)) break;
         }
@@ -1939,7 +1945,12 @@ pub const Parser = struct {
             );
         }
         const ret = if (self.in_bars) self.type_expr() else self.declared_type(); // |f: *fn (A) R| 的 | 是参数写完了，不是 R | …
-        return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure } });
+        return self.make(self.since(start), .{ .fn_type = .{
+            .params = ptypes,
+            .ret,
+            .closure,
+            .names = names.to_owned_slice()
+        } });
     }
 
     // 分支开头既可捕获也可直接给一个回调。只看同一层的结束竖线，不吃掉任何记号。

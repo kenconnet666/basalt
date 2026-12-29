@@ -848,7 +848,8 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
         .subject = lo.key,
         .cases = cases.to_owned_slice(b.al()),
         .otherwise,
-        .otherwise_hint
+        .otherwise_hint,
+        .threaded = dispatch_loop != null and b.loops.items[^1].hops >= 4
     } });
     if (chain) { // 没有 else 时前面的分支盖住了全部的值（检查过）：走到最后是 bug
         chain_body.stmts.push(b.al(), otherwise ?? st(b, n.span, .unreachable_));
@@ -858,7 +859,8 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
     if (dispatch_loop) |dl| {
         const body = new_block(b, n.span);
         body.stmts.push(b.al(), dispatch);
-        body.stmts.push(b.al(), st(b, n.span, .{ .break_ = .{ .target = dl } })); // 分支走完：出去
+        // 分支走完：出去。每个分支都 continue、return 了的走不到这里，也别写上：写了就看不出后面到不了（S014）
+        if (!diverges(dispatch)) body.stmts.push(b.al(), st(b, n.span, .{ .break_ = .{ .target = dl } }));
         dl.body = st(b, n.span, .{ .block = body });
         dispatch = st(b, n.span, .{ .while_ = dl });
         b.loops.pop();

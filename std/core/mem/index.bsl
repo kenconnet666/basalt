@@ -196,6 +196,13 @@ pub fn try_int_at(T: type, b: []const u8, off: usize, comptime order: Endian) ?T
     return read(T, b[off..].ptr, order);
 }
 
+// int_at 的反面：把 v 写在 b 里从 off 起的 #bits(T) / 8 个字节（回头填长度、补偏移）；越界在 debug 档停下
+@inline(.always)
+@also_called("put_int", "write_int", "put_int_at", "write_int_at", "set_int")
+pub fn set_int_at(T: type, b: []u8, off: usize, v: T, comptime order: Endian) void {
+    write(T, b[off .. off + #bits(T) / 8].ptr, v, order);
+}
+
 // 文件头等输入决定字节序时，先按本机读一次，再按需交换。
 @inline(.always)
 pub fn read_ordered(T: type, p: [*]const u8, order: Endian) T {
@@ -291,6 +298,16 @@ pub fn copy_backwards(dest: []$T, src: []const T) void {
         i -= 1;
         dest[i] = src[i];
     }
+}
+
+/// 一串元素挪到另一串（dest 要放得下），怎么重叠都行（C 的 memmove）：哪头在前跑起来才知道的用它（脚本给的偏移、同一个数组里剪切粘贴）
+@also_called("memmove", "copy_within", "copy_overlapping", "move_items")
+pub fn move(dest: []$T, src: []const T) void {
+    _ = dest[0..src.len];
+    const ahead = #int_from_ptr(dest.ptr) -% #int_from_ptr(src.ptr); // dest 在后面多少个字节（在前面的绕成很大的数）
+    const n = src.len * #size_of(T);
+    if (ahead >= n and 0 -% ahead >= n) return copy_disjoint(dest, src);
+    if (ahead >= n) copy_forwards(dest, src) else copy_backwards(dest, src);
 }
 
 // 按字节比（字典序）：a 排在 b 前面（seq 的 order_by 比字符串用它）

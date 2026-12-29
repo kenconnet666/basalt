@@ -2243,6 +2243,24 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     var payload: ?*hir.Expr = null;
     var err: ?*hir.Expr = null;
     var bound: []Scoped = &.{};
+    if (known_optional(b, i)) |k| { // if (comptime x) |v| …：同上，只查走得到的那支
+        var caps = [_]ast.Capture{i.capture.!.*};
+        const cap_types = [_]?*Type{k.elem};
+        if (k.value == null) {
+            mark_used_in(b, i.then);
+            shadow(b, i.then, false, caps[0..], cap_types[0..]);
+            const v = check(b, other, expected);
+            return if (expected) |t| (if (soft) v else coerce(b, v, t)) else v;
+        }
+        mark_used_in(b, other);
+        shadow_typed(b, other, expected);
+        b.push_scope();
+        bind_known(b, i.capture.!, k.value, pre);
+        const x = check(b, i.then, expected);
+        b.pop_scope();
+        const v = if (expected) |t| (if (soft) x else coerce(b, x, t)) else x;
+        return if (is_err(v.ty) or v.ty.data == .noreturn or is_constant(v)) v else stmt_expr(b, v.ty, n.span, pre, v);
+    }
     if (i.capture != null or i.else_capture != null) {
         cond = cond_capture(b, i.cond, i.capture, i.else_capture, pre, &payload, &err)
             ?? mk(b, tt.bool_t, n.span, .{ .bool_ = false });

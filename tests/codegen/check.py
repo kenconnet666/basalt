@@ -372,6 +372,21 @@ def check_dispatch(compiler, root, release):
     print(f"codegen {mode}: {len(expected)} dispatch functions, signed ranges and 256 byte values agree")
 
 
+def check_threaded(compiler, root):
+    """带标签的 switch 当解释器：release 档每个 continue 自己跳（块地址的表 + indirectbr），跑出来和 debug 档一样"""
+    source = SOURCE.parents[1] / "cases/run/switch_dispatch.bsl"
+    out = root / "threaded"
+    exe = out / ("switch" + (".exe" if os.name == "nt" else ""))
+    run(compiler, "build", source, "--release", "--emit-llvm", f"--out-dir={out}", f"--cache-dir={CACHE}", "-o", exe)
+    wants = "".join(re.findall(r"^// #output: (.*\n)", source.read_text(encoding="utf-8"), re.M))
+    got = run(exe)
+    require(got == wants, got)
+    ir = (out / "obj/release/switch_dispatch.ll").read_text(encoding="utf-8")
+    here = platform.machine().lower() in ("amd64", "x86_64", "arm64", "aarch64", "riscv64", "loongarch64")
+    require(not here or "indirectbr" in ir, "no indirectbr in the interpreter's dispatch")
+    print("codegen release: a labeled switch jumps from every continue, results agree")
+
+
 def check_floating(compiler, root, release):
     source = SOURCE.with_name("floating.bsl")
     expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
@@ -879,6 +894,7 @@ pub fn value(x: usize) usize {{
 def every(compiler):
     """(名字, 要跑的)：慢的放前面，免得最后等它"""
     yield "debugger", lambda at: check_debugger(compiler, at)
+    yield "threaded", lambda at: check_threaded(compiler, at)
     yield "target-ir", lambda at: check_target_ir(compiler, at)
     both = [check_incremental, check_wide_division, check_error_trace, check_expansion, check_assertions, check_calls, check,
             check_aggregates, check_flow, check_dispatch, check_arithmetic, check_floating, check_dynamic, check_numeric,

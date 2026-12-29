@@ -579,7 +579,8 @@ fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []cons
     const name = fmt.alloc_print(a, $"{obj[0 .. ^2]}.ll");
     const ll = c.dupe_z(a, name);
     var err: ?[*:0]u8 = null;
-    if (api.print_module_to_file(m, ll.ptr, &err) != 0) io.eprintln($"warning: can't write {name}");
+    if (api.print_module_to_file(m, ll.ptr, &err) != 0) io.eprintln($"warning: can't write {name}")
+    else io.eprintln($"LLVM IR: {name}");
     if (err) |x| api.dispose_message(x);
     c.free_z(a, ll);
     mem.free(a, name);

@@ -66,7 +66,7 @@ pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: boo
     const o = api.create_target_machine_options();
     defer api.dispose_target_machine_options(o);
     api.target_machine_options_set_cpu(o, cpu);
-    api.target_machine_options_set_features(o, t.features()); // riscv64 的 RV64GC、loongarch64 的 LA64（CPU 本身不带全）
+    api.target_machine_options_set_features(o, t.features(c.span(cpu))); // riscv64 的 RV64GC、loongarch64 的 LA64（CPU 本身不带全）
     api.target_machine_options_set_abi(o, t.abi());
     // wasm 的 debug 档按 O1 选指令：O0 的快速选指令（FastISel）在带 SIMD 的函数里出不合法的 wasm（std.core.text.str.index_of：
     // wasmtime 报 expected i32, found v128；同一份 IR 按 release 选就对）

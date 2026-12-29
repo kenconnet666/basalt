@@ -1738,6 +1738,7 @@ fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
     defer ps.deinit();
     for p in ft.params { ps.push(pointee(x, p)); }
     const ret = if (ft.ret) |r| pointee(x, r) else x.tt().void_t;
+    code_index.index_type_params(x.c, ft);
     return x.tt().function(ps.items, ret);
 }
 

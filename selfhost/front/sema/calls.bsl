@@ -1639,6 +1639,15 @@ fn generic_call(
             if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
         }
         if (p.is_comptime) {
+            if (want == null and a.data == .lambda) { // comptime f: Fn(T) $R：T 前面推出来了，$R 从体来
+                while (known < i) : (known += 1) {
+                    if (checked[known]) |e| infer(b, f.params[known].ty, e.ty, tpl_env, vars.items);
+                }
+                if (!infer_result(b, tpl, p.ty, a, tpl_env, vars.items)) return call_failed(b, n, c);
+                const mark = w.mark();
+                const t = resolve_type(tpl, p.ty);
+                if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
+            }
             const v = coerce(b, check(b, a, want), want); // 写错类型的（要函数，给了 0）在这里就报，不带进实例
             fixed[i] = comptime_arg(b, ct_value(b, v), a.span) ?? return call_failed(b, n, c);
             tpl_env.put(b.al(), p.name, fixed[i].!);
@@ -1902,6 +1911,41 @@ fn own_lambda_type(b: *Body, n: *ast.Node, lam: ast.Lambda) ?*Type {
     return b.tt().closure(b.tt().function(ps, ret));
 }
 
+// 参数写着 Fn(T) $R（*fn (T) $R），实参是 lambda：T 都知道了就照它试查体，把 $R 推进 env；还不知道、没有要推的就不动。
+// 体里有错（报过了）给 false
+fn infer_result(
+    b: *Body, tpl: Ctx, param: ?*ast.Node, lam: *ast.Node, env: *Env, vars: []const []const u8
+) bool {
+    const pt = param ?? return true;
+    const fp = if (pt.data is .ptr_type x) x.elem else pt; // f: *fn (S) $R 同 Fn(S) $R
+    if (fp.data != .fn_type or fp.data.fn_type.ret == null) return true;
+    const ft = fp.data.fn_type;
+    const a = b.al();
+    const m = tpl.c;
+    var wanted: RawList([]const u8) = .{};
+    defer wanted.deinit(a);
+    infer_vars(ft.ret, &wanted, a);
+    var known = true;
+    for v in wanted.items { known = known and env.contains(v); }
+    if (known) return true;
+    const mark = m.w.mark();
+    var ps = List(*Type).init(a);
+    defer ps.deinit();
+    var ok = true;
+    for q in ft.params {
+        const t = resolve_type(tpl, q);
+        ok = ok and !is_err(t);
+        ps.push(t);
+    }
+    ok = ok and m.w.errors == mark.errors;
+    m.w.rewind(mark);
+    if (!ok) return true;
+    const rt = lambda_body_type(b, lam, ps.items) ?? return true;
+    if (is_err(rt)) return false;
+    infer(b, ft.ret, rt, env, vars);
+    return true;
+}
+
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：顺带造的 lambda 不留（造出来的泛型实例留着：实例的缓存记着它）。
 // 查得出类型的、语句块的，报的错不留（后面照真的函数类型再查，会再报）；表达式查不出类型是因为体里有错的：错留着，给错误类型——
 // 不然只剩一句“推不出类型”，真正的错看不见
@@ -2063,32 +2107,7 @@ pub fn fn_instance(
     // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
     for p, i in f.params, [0..) {
         const ln = lams[i] ?? continue;
-        const pt = p.ty ?? continue;
-        const fp = if (pt.data is .ptr_type x) x.elem else pt; // f: *fn (S) $R 同 Fn(S) $R
-        if (fp.data != .fn_type or fp.data.fn_type.ret == null) continue;
-        const ft = fp.data.fn_type;
-        var rv: RawList([]const u8) = .{};
-        infer_vars(ft.ret, &rv, a);
-        var known = true;
-        for v in rv.items { known = known and env.contains(v); }
-        if (known) { rv.deinit(a); continue; };
-        const mark = m.w.mark();
-        var ps = List(*Type).init(a);
-        var ok = true;
-        for q in ft.params {
-            const qt = resolve_type(tpl, q);
-            ok = ok and !is_err(qt);
-            ps.push(qt);
-        }
-        ok = ok and m.w.errors == mark.errors;
-        m.w.rewind(mark);
-        if (!ok) { ps.deinit(); rv.deinit(a); continue; };
-        const body_t = lambda_body_type(b, ln, ps.items);
-        ps.deinit();
-        rv.deinit(a);
-        const rt = body_t ?? continue;
-        if (is_err(rt)) return null; // 体里的错报过了
-        infer(b, ft.ret, rt, env, vars.items);
+        if (!infer_result(b, tpl, p.ty, ln, env, vars.items)) return null;
     }
     // where T: Shape：在调用处查满足没有；记在实例上（T 没有的方法用接口的默认实现）
     var unbound = false;

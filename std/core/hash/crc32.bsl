@@ -32,7 +32,7 @@ pub fn crc32_update(crc: u32, data: []const u8) u32 {
 
 // 有没有无进位乘法的指令、编译时要的特性叫什么（ARM 的 PMULL 算在 aes 里）。整个折叠都标上：里面的小函数才能内联进来
 const carry_less = if (builtin.arch == "x86_64") "pclmul" else "pmull";
-const folding = if (builtin.arch == "x86_64") "pclmul" else "aes";
+const folding = if (builtin.arch == "x86_64") "pclmul" else if (builtin.arch == "aarch64") "aes" else ""; // 别的走不到折叠：不标
 
 // 把前面的一段“挪”到后面几个字节的位置上再叠起来，余数不变：挪 n 位就是乘上 x^n 的余数（两半各乘一个）。
 // 四路各 16 个字节一起往后挪 64 个字节，最后并成一路，再约到 32 位（Intel 白皮书

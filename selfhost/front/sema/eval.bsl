@@ -1731,13 +1731,20 @@ const Interp = struct {
                 var pv = [_]Val{ v[0], .{ .float = (#trunc(i32, v[1].num())) as f64 } };
                 return .{ .float = float_fn(.pow, &pv, k) };
             },
-            .sqrt, .floor, .ceil, .trunc, .round, .fma, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2,
+            .sqrt, .floor, .ceil, .trunc, .round, .round_even, .copy_sign, .fma, .sin, .cos, .tan, .asin, .acos, .atan,
+            .exp, .exp2, .log, .log2,
             .log10, .atan2, .pow => {
                 for x in v {
                     if (x != .float) return .undef;
                 }
                 const k = kind_of(t0.!);
-                if (!k.fits_f64() and op != .floor and op != .ceil and op != .trunc and op != .round)
+                if (!k.fits_f64()
+                        and op != .floor
+                        and op != .ceil
+                        and op != .trunc
+                        and op != .round
+                        and op != .round_even
+                        and op != .copy_sign)
                     return self.wide_float(t0.!, s); // 只有取整是精确的
                 return .{ .float = float_fn(op, v, k) };
             },
@@ -2359,6 +2366,8 @@ fn float_fn(op: hir.Intr, v: []Val, k: types.FloatKind) f64 {
         .ceil => #ceil(x),
         .trunc => #trunc(x),
         .round => #round(x),
+        .round_even => half_even(x as f64) as f32,
+        .copy_sign => with_sign(x as f64, y as f64) as f32,
         .fma => #fma(x, y, v[2].float as f32),
         .sin => #sin(x),
         .cos => #cos(x),
@@ -2377,6 +2386,16 @@ fn float_fn(op: hir.Intr, v: []Val, k: types.FloatKind) f64 {
     return r as f64;
 }
 
+// 一半的取偶数
+fn half_even(x: f64) f64 {
+    return if (#abs(x - #trunc(x)) == 0.5) 2 * #round(x / 2) else #round(x);
+}
+
+fn with_sign(x: f64, s: f64) f64 {
+    const top: u64 = 1 << 63;
+    return #bit_cast(f64, (#bit_cast(u64, x) & ~top) | (#bit_cast(u64, s) & top));
+}
+
 fn float_fn64(op: hir.Intr, v: []Val, a: f64, b: f64) f64 {
     return switch (op) {
         .sqrt => #sqrt(a),
@@ -2384,6 +2403,8 @@ fn float_fn64(op: hir.Intr, v: []Val, a: f64, b: f64) f64 {
         .ceil => #ceil(a),
         .trunc => #trunc(a),
         .round => #round(a),
+        .round_even => half_even(a),
+        .copy_sign => with_sign(a, b),
         .fma => #fma(a, b, v[2].float),
         .sin => #sin(a),
         .cos => #cos(a),

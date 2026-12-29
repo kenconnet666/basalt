@@ -390,7 +390,7 @@ pub const Intr = enum {
     mul_fix, div_fix, mul_fix_sat, // #Fixed 的 * / *|（llvm.smul.fix / sdiv.fix / smul.fix.sat，无符号的 u…）：实参是 raw、raw、小数的位数（常量）
     ctz, clz, pop_count,
     min, max, abs,
-    sqrt, floor, ceil, trunc, round, fma,
+    sqrt, floor, ceil, trunc, round, round_even, copy_sign, fma,
     sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
     powi, // 浮点的 x ** n（n 是整数）：llvm.powi（指数是 i32）
     gpu_global_id, gpu_local_id, gpu_group_id, gpu_num_groups, gpu_barrier, // GPU 的线程号、屏障（syntax.md 第 19.2 节）
@@ -432,8 +432,8 @@ pub const Intr = enum {
 pub fn numeric_arity(op: Intr) usize {
     return switch (op) {
         .ctz, .clz, .pop_count, .bit_reverse, .byte_swap, .abs, .sqrt, .floor, .ceil, .trunc, .round,
-        .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .log10 => 1,
-        .min, .max, .rotl, .rotr, .atan2, .pow, .powi => 2,
+        .round_even, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .log10 => 1,
+        .min, .max, .rotl, .rotr, .atan2, .pow, .powi, .copy_sign => 2,
         .fma => 3,
         else => 0,
     };
@@ -715,7 +715,8 @@ pub const Switch = struct {
     subject: *Expr,
     cases: []SwitchCase,
     otherwise: ?*Stmt = null,
-    otherwise_hint: Hint = .none
+    otherwise_hint: Hint = .none,
+    threaded: bool = false, // 带标签的，里面好几处 continue :sw 运行时的值（解释器的分派）：release 档每处自己跳过去
 };
 
 pub const StmtData = union(enum) {

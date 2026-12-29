@@ -134,6 +134,8 @@ pub const builtins = [_]Builtin{
     .{ .name = "floor", .run = float_math, .args = 1, .op = .floor },
     .{ .name = "ceil", .run = float_math, .args = 1, .op = .ceil },
     .{ .name = "round", .run = float_math, .args = 1, .op = .round },
+    .{ .name = "round_even", .run = float_math, .args = 1, .op = .round_even },
+    .{ .name = "copy_sign", .run = float_math, .args = 2, .op = .copy_sign },
     .{ .name = "fma", .run = float_math, .args = 3, .op = .fma },
     .{ .name = "sin", .run = float_math, .args = 1, .op = .sin },
     .{ .name = "cos", .run = float_math, .args = 1, .op = .cos },

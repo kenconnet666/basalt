@@ -20,6 +20,7 @@ pub import std.core.fmt.float_wide.{Format, f16_format, bf16_format, f32_format,
 pub const RatBig = struct {
     num: IntBig, // 带符号
     den: IntBig, // 正的，和 num 互质
+    minus: bool = false, // 是 0，而且是 0 取负来的：变成浮点时是 -0.0（编译器拿它算 const z = -0.0;）。算、比较时和 0 一样
 
     // ------------------------------------------------------------ 造
 
@@ -176,7 +177,7 @@ pub const RatBig = struct {
     // ------------------------------------------------------------ 算
 
     pub fn negate(self: RatBig) RatBig {
-        return .{ .num = self.num.negate(), .den = self.den };
+        return .{ .num = self.num.negate(), .den = self.den, .minus = self.is_zero() and !self.minus };
     }
 
     pub fn abs(self: RatBig) RatBig {
@@ -239,7 +240,7 @@ pub const RatBig = struct {
         const p: i64 = if (f.explicit_leading_bit) mb as i64 else (mb as i64) + 1; // 有效位数
         const bias: i64 = (1 << ((f.exponent_bits - 1) as u6)) - 1;
         const emin = 1 - bias;
-        const sign_bit: u128 = if (self.num.neg) (1 as u128) << ((mb + f.exponent_bits) as u7) else 0;
+        const sign_bit: u128 = if (self.num.neg or self.minus) (1 as u128) << ((mb + f.exponent_bits) as u7) else 0;
         const exp_shift: u7 = mb as u7;
         const inf_bits = sign_bit | ((((1 as u128) << (f.exponent_bits as u7))
             - 1) << exp_shift) | (if (f.explicit_leading_bit) (1 as u128) << ((mb - 1) as u7)
@@ -405,6 +406,10 @@ test "RatBig：舍入成二进制浮点（就近、一样近取偶，次正规�
     try #expect(tenth.to_float_bits(f80_format) == 0x3ffb_cccc_cccc_cccc_cccd
         and tenth.to_float_bits(f128_format) == 0x3ffb_9999_9999_9999_9999_9999_9999_999a);
     try #expect(RatBig.parse(&arena, "65520").!.to_float_bits(f16_format) == 0x7c00); // 正好在 65504 和下一档中间：取偶进到无穷
+    const zero = RatBig.init(&arena, 0 as i32).!;
+    try #expect(#bit_cast(u64, (-zero).to_f64()) == 1 << 63
+        and #bit_cast(u64, (-(-zero)).to_f64()) == 0
+        and -zero == zero);
     try #expect(RatBig.parse(&arena, "0x1p-24").!.to_float_bits(f16_format) == 1
         and RatBig.parse(&arena, "0x1p-26").!.to_float_bits(f16_format) == 0);
     try #expect(RatBig.parse(&arena, "-1e400").!.to_f64() == -#bit_cast(f64, (0x7ff0_0000_0000_0000 as u64)));

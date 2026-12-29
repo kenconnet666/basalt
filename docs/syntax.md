@@ -824,7 +824,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#reduce_add` / `#reduce_mul` / `#reduce_min` / `#reduce_max` / `#reduce_and` / `#reduce_or` / `#reduce_xor` | `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool |
 | 整数的 `#min` / `#max` / `#abs`、`+\|` / `-\|` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组）；向量逐个分量，另一边是标量时广播。两边都是没定类型的常数时（`#max(16, #lanes(u8))`）编译期算出来、还是没定类型的常数，能当数组、向量的长度 |
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
-| `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
+| `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)`、`#round_even(v)`、`#copy_sign(v, s)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）/ `rint`（正中间的取偶数：2.5 是 2、3.5 是 4，IEEE 754 默认的那种，JS 以外的多数语言叫 round half to even；2026-12-29）/ `copysign`（v 的大小、s 的正负）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
 | `#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` | `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算 |
 | `#cpu_supports("avx512f")` | 这台机器有没有这个特性（第十三批，同 clang 的 `__builtin_cpu_supports`）：x86 读 compiler-rt / libgcc 启动时填的 `__cpu_model` / `__cpu_features2`（位按 `X86::getCpuSupportsMask`），aarch64 问运行时（`bs_cpu_has_arm`：Linux / 安卓读 `AT_HWCAP`，macOS 问 `sysctl`；2026-12-13 加的）；名字编译期按架构查（x86 是 `X86TargetParser.def` 里的特性和 `x86-64-v4` 这些级别，aarch64 是 LLVM 函数多版本的叫法：`neon`、`dotprod`、`sve2`、`i8mm`……）；`--cpu` 的档一定有的检查时就是 `true`（判断和另一支都消掉），配 `@target` 写的那份用 |
 | `#lanes(T)` | 正在查的函数的目标上一个向量寄存器装几个 `T`（编译期常量，第十五批）：默认的 x86-64-v3（AVX2）是 256 位，特性里有 `avx512f` 的是 512 位——`#lanes(f32)` 是 8 或 16；`T` 是 8 / 16 / 32 / 64 位的整数、浮点。配 `@target(.{ … })` 写一份体、每个版本按自己的宽度：`#splat(#Vector(#lanes(f32), f32), 0)` |
@@ -981,7 +981,7 @@ static float geo_area(geo_Shape s) {
   元组上 switch：分支写 `.{ p0, p1, … }`，每个位置是 `_`、`.名字`（枚举成员、联合的变体）、编译期的常量或者整数的区间 `in [a..b]`，按顺序展开成一串 `if`；
   捕获 `|.{ x, _ }|` 按位置拿，匹配了变体的位置是它的载荷、别的是那个元素（`|*x|` 不行）。自己定的：不查组合的穷尽（组合数会爆），要有 `else` 或者全是 `_` 的分支（S021）。
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
-- 带标签的 `switch`（用户 2026-12-11 同意，同 Zig 0.14）：`sw: switch (state) { .a => { …; continue :sw .b; }, … }`——分支里 `continue :sw 值` 拿这个值再分派一次，分支走完就出去；状态机、词法、解释器的分派这样写。等价的 C：被 switch 的值放进一个变量，整个包在 `for (;;) { switch (v) { … } break; }` 里，`continue :sw x` 是 `v = x; continue;`（常量的 `continue` 经 LLVM 的跳转穿透直接接到那个分支）。不带标签的 `break` / `continue` 不认它（照旧是外面的循环）；`break :sw` 跳出；捕获只按值（分派的是自己的那份，S002）。
+- 带标签的 `switch`（用户 2026-12-11 同意，同 Zig 0.14）：`sw: switch (state) { .a => { …; continue :sw .b; }, … }`——分支里 `continue :sw 值` 拿这个值再分派一次，分支走完就出去；状态机、词法、解释器的分派这样写。等价的 C：被 switch 的值放进一个变量，整个包在 `for (;;) { switch (v) { … } break; }` 里，`continue :sw x` 是 `v = x; continue;`（常量的 `continue` 经 LLVM 的跳转穿透直接接到那个分支；值跑起来才知道的有四处以上时，release 档照 C 的 computed goto：基本块的地址排成表、每个 `continue :sw` 自己间接跳，CPU 按“刚跑的是哪条”各猜各的下一条，2026-12-29——WebAssembly 解释器上量的快一成半。`pc`、栈顶这些放在局部变量里、别把地址交出去，不然每条指令都要读写内存）。不带标签的 `break` / `continue` 不认它（照旧是外面的循环）；`break :sw` 跳出；捕获只按值（分派的是自己的那份，S002）。
 - 联合分支捕获多个变体的值时，编译器按每种载荷类型分别检查分支体。`.circle, .square => |shape| shape.area()` 可以调用两种形状各自的 `area`。`else => |*d| d.reader()` 处理其余变体。没有载荷的项要单独处理，同一处重复的诊断只报一次。
 - 被分的值编译期就知道（`switch (builtin.os)`、`switch (#type_kind(T))`、常量、联合的常量）时只查走到的那个分支，等价的 C 就是那个分支的体（第 16 节，用户 2026-12-14 要的）。
   被分的也能是类型（2026-12-28 自己定的，同 Zig；用例 `run/switch_type`）：`switch (T) { i32, u32 => …, []const u8 => …, else => … }`、`switch (#TypeOf(x)) { Position => …, else => #compile_error(…) }`，
@@ -1819,6 +1819,8 @@ void ui_Button_set_tint(ui_Button *self, ui_Color c) { ui_Icon_set_tint(&self->i
 | `*fn (A, B) R` | `R (*)(A, B)`：纯 C 的函数指针 | 和 C 互通；没有捕获的 lambda、普通函数能直接给 |
 | `Fn(A, B) R` | `bs_fn_A_B_R { R (*call)(void *ctx, A, B); void *ctx; }`：函数 + 上下文 | basalt 里交出去的行为；`f(x)` → `f.call(f.ctx, x)` |
 
+参数可以带上名字，只给人看（`Fn(line: u32, text: []const u8) bool`、`*fn (ctx: ?*anyopaque) void`，同 C、Zig；2026-12-29），不算类型的一部分。
+
 `Fn(A) R` 在要值的地方也按类型读（`Fn` 后面跟 `(` 就是函数类型，不是调用）：`const Task = Fn() !void;`、`List(Fn() !void)`；返回 `!R` 的照样写。
 
 lambda 的参数后统一写 `=>`。表达式体直接给出结果，块体用 `return` 显式返回。参数类型从上下文推断，也可以写成 `|x: i32| => x + 1`。lambda 和其他实参一样放在调用的括号里。保存带捕获的闭包见第 13.3 节。
@@ -2160,7 +2162,7 @@ static void geo_print_fields(geo_Point p) {
   （用户 2026-12-14 要的，同 Zig）：`if (#type_kind(T) != .int) return 1;` 后面直接写只对整数成立的代码，和写成 `if` / `else` 链一样；
   别的实例、平台上它们走得到，所以不报走不到（S104），里面用到的参数、import 算用过。只有这种 `if` / `switch` 和 `return` 的标了 `@inline(.always)` 的小函数
   （`if (#type_kind(T) == .int) return true; return false;`）实例是常量时，调用处在检查时就是那个常量（第 6.2 节的 `simd.has` 一样）。
-- `comptime f(x) ?? continue`、`comptime f(x) catch |e| …`（2026-12-29 自己定的）：先在编译期算出 `f(x)`，有没有值、是不是错误这时就定了，只查走得到的那边：有值就是那个常量；
+- `comptime f(x) ?? continue`、`comptime f(x) catch |e| …`、`if (comptime f(x)) |v| … else …`（`v` 也是编译期的值，能当 `#field` 的名字）（2026-12-29 自己定的）：先在编译期算出 `f(x)`，有没有值、是不是错误这时就定了，只查走得到的那边：有值就是那个常量；
   没有的话右边离开、后面的语句不再查（同上面的 `if`），`catch` 的 `e` 是哪个错误编译期就知道——`return comptime parse(text) catch |e| #compile_error($"cron: '{text}': {e}");` 写错了编译不过、说得清哪里错。
   体就是一句 `return comptime …` 的函数，调用处直接是那个常量（同 `@inline(.always)` 的），能写在全局的初值里：`const jobs = [_]Job{ .{ .when = cron.every("30 3 * * *") } };`。用例 `run/comptime_skip`、`run/comptime_catch`。
 - 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`；给函数的类型——泛型里从 `$F` 来的——只有 `.type`，配 `#Struct` 造出参数的元组、再 `#call(f, args)`，2026-12-28）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#parts(s)` / `#hole(s, i)`（插值字符串的段和洞，第 15 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。

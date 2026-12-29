@@ -25,6 +25,7 @@
     const Args = struct { file: []const u8, command: union(enum) { get: struct { key: []const u8 }, stat } };
 
 值的类型：整数（0x、0b 也行）、浮点、bool、文本（要交给 C 的写 [:0]const u8）、枚举（写成员的名字）、?T、切片；别的类型自己给 pub fn parse(text: []const u8) !Self。
+替别人跑程序的工具（time、docker run 这样的）：最后一个写 @cli.Rest args: []const []const u8 = &.{}，轮到它以后的词原样都归它，带 - 的也是。
 一个字母的字段就是短选项：n: u32 = 200 是 -n 200。名字里的 _ 在命令行上写 -（两种都认）。单独的 -- 以后都是按位置的；-5、-0.5 这样的数当值，不当选项。
 *//
 
@@ -44,6 +45,10 @@ pub const Short = struct { key: u8 };
 
 /// 按位置给、又能不写的：@cli.Place file: ?[]const u8 = null 是 [file]
 pub const Place = struct {};
+
+/// 轮到它以后的词原样都归它，写着 -x、--y 的也是（那是要跑的程序的选项，不是自己的）：@cli.Rest args: []const []const u8 = &.{}。
+/// 前面没有按位置的时，自己的选项写在头一个词以前（time -v make -j8）
+pub const Rest = struct {};
 
 /// 哪里不对、是哪个（子）命令：read 出错时看它
 pub const Trouble = struct { text: []const u8 = "", program: []const u8 = "" };
@@ -128,6 +133,12 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
     var i: usize = 0;
     while (i < words.len) : (i += 1) {
         const w = words[i];
+        if (comptime rest_of(T)) |r| {
+            if (place == r.place and (place > 0 or !options or !(w == "--" or is_option(w)))) {
+                #field(out, r.name) = mem.dupe(a, []const u8, words[i..]);
+                break;
+            }
+        }
         if (options and w == "--") {
             options = false;
             continue;
@@ -294,9 +305,25 @@ fn key_of(comptime f: #StructField) u8 {
     return if (#attr(f, Short)) |s| s.key else if (f.name.len == 1) f.name[0] else 0;
 }
 
-// 不带默认值、又不是 ?T 的按位置给，写了 @Place 的也是；别的是选项
+const RestField = struct { name: []const u8, place: usize };
+
+// 写着 @cli.Rest 的那个：叫什么、是第几个按位置的
+fn rest_of(T: type) ?RestField {
+    var place: usize = 0;
+    for f in #fields(T) {
+        if (comptime #attr(f, Rest) != null) {
+            if (comptime f.type != []const []const u8 and f.type != [][]const u8)
+                #compile_error($"cli: '{f.name}' takes the words as they are: '@cli.Rest {f.name}: []const []const u8 = &.{{}}'");
+            return .{ .name = f.name, .place };
+        }
+        if (!is_named(T, f)) place += 1;
+    }
+    return null;
+}
+
+// 不带默认值、又不是 ?T 的按位置给，写了 @Place、@Rest 的也是；别的是选项
 fn is_named(T: type, comptime f: #StructField) bool {
-    return #attr(f, Place) == null and (can_miss(T, f) or f.type == bool);
+    return #attr(f, Place) == null and #attr(f, Rest) == null and (can_miss(T, f) or f.type == bool);
 }
 
 fn can_miss(T: type, comptime f: #StructField) bool {
@@ -625,4 +652,22 @@ test "cli：一个字母的字段就是短选项；单横杠写整个名字的�
     try #expect(said.contains("  -n <number>")
         and !said.contains("--n ")
         and said.contains("      --timeout <number>"));
+}
+
+test "cli：@cli.Rest 收下后面所有的词，带 - 的也是" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var t = Trouble{};
+    const Run = struct { file: []const u8, info: bool = false, @Rest args: []const []const u8 = &.{} };
+    const x = try read(Run, a, &.{ "--info", "a.wasm", "--info", "-n", "5", "--", "b" }, &t);
+    try #expect(x.info and x.file == "a.wasm" and x.args.len == 5 and x.args[0] == "--info" and x.args[3] == "--");
+    const y = try read(Run, a, &.{"a.wasm"}, &t);
+    try #expect(!y.info and y.args.len == 0);
+    const Timed = struct { v: bool = false, @Rest command: []const []const u8 };
+    const z = try read(Timed, a, &.{ "-v", "make", "-j8", "-v" }, &t);
+    try #expect(z.v and z.command.len == 3 and z.command[0] == "make" and z.command[2] == "-v");
+    const w = try read(Timed, a, &.{ "--", "-x" }, &t);
+    try #expect(!w.v and w.command.len == 1 and w.command[0] == "-x");
+    try #expect(usage(Run, a, "wasm").starts_with("usage: wasm [options] <file> [args…]\n"));
 }

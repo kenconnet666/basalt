@@ -1,4 +1,4 @@
-//! 取整和余数（floor、ceil、trunc、round、fmod，f64 和 f32）：都是按位做的，结果精确；还有 fmin / fmax。
+//! 取整和余数（floor、ceil、trunc、round、rint、fmod，f64 和 f32）：都是按位做的，结果精确；还有 fmin / fmax。
 //! 不能用 #floor 这些内建：没有 SSE4.1 的 x86（--cpu=x86-64）上 LLVM 把它们换成调这里的函数。fmod 照 musl 的 fmod.c（MIT）：
 //! 尾数对齐以后一位一位减。说明见 trig.bsl 开头。
 
@@ -16,6 +16,14 @@ export fn trunc(x: f64) f64 {
 
 export fn round(x: f64) f64 {
     return round64(x);
+}
+
+export fn rint(x: f64) f64 {
+    return round_even64(x);
+}
+
+export fn rintf(x: f32) f32 {
+    return round_even64(x as f64) as f32;
 }
 
 export fn floorf(x: f32) f32 {
@@ -106,6 +114,14 @@ pub fn round64(x: f64) f64 {
     const t = trunc64(x);
     if (#abs(x - t) >= 0.5) return if (x < 0.0) t - 1.0 else t + 1.0;
     return t;
+}
+
+// 正中间的取偶数（C 的 rint：没人改过舍入方式）
+pub fn round_even64(x: f64) f64 {
+    const t = trunc64(x);
+    const off = #abs(x - t);
+    if (off < 0.5 or (off == 0.5 and trunc64(t * 0.5) == t * 0.5)) return t;
+    return if (x < 0.0) t - 1.0 else t + 1.0;
 }
 
 pub fn fmod64(x: f64, y: f64) f64 {

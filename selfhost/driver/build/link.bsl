@@ -717,8 +717,8 @@ pub fn link(
             argv.append_slice(&.{ "-Wl,-z,execstack", "-no-pie", "-Wl,-mllvm,-relocation-model=pic" });
         // 目标机器另要特性的（riscv64 的 RV64GC、loongarch64 的 LA64）：clang 只给 LTO 传 mcpu，lld 里建的目标机器不带 D 扩展、
         // 报“Hard-float 'd' ABI can't be used”，这里把特性传过去（带逗号，用 -Xlinker 不用 -Wl）
-        if (c.span(t.features()).len != 0)
-            argv.append_slice(&.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}") });
+        if (c.span(t.features("")).len != 0)
+            argv.append_slice(&.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features(""))}") });
     }
     // 替身换回真的：占位的目标文件换成各个目标文件（run_lld 里），exe 的路径（含 PDB、导入库这些拼出来的）换回去。
     // Windows 的程序先链到旁边一个临时的文件夹里，链好了再换上去：带 ThinLTO 的要链一分钟，这期间旧的照样能起；没链成旧的还在。

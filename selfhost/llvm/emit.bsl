@@ -337,12 +337,13 @@ pub const Emitter = struct {
         const api = self.api;
         const key = "target-cpu";
         const fkey = "target-features";
-        const base: []const u8 = c.span(self.opts.platform.features());
+        const cpu = (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).name;
+        const base: []const u8 = c.span(self.opts.platform.features(cpu));
         var f = api.get_first_function(self.m);
         while (f) |func| : (f = api.get_next_function(func)) {
             if (api.is_declaration(func) != 0) continue;
             if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null)
-                self.str_attr(func, key, (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).name);
+                self.str_attr(func, key, cpu);
             if (base.len == 0) continue;
             if (api.get_string_attribute_at_index(func, attribute_function_index, fkey.ptr, fkey.len as u32)) |old| {
                 var n: u32 = 0;

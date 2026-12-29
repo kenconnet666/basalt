@@ -59,7 +59,14 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
         .floor => return unary(e, "llvm.floor", a0.!),
         .ceil => return unary(e, "llvm.ceil", a0.!),
         .trunc => return unary(e, "llvm.trunc", a0.!),
-        .round => return if (e.opts.platform.is_bare()) round_inline(e, a0.!) else unary(e, "llvm.round", a0.!),
+        .round => return if (e.opts.platform.is_bare()) round_inline(e, a0.!, false) else unary(e, "llvm.round", a0.!),
+        // rint：照 CPU 现在的舍入方式，没人改过，就是一半取偶（llvm.roundeven 没有指令时调的 roundeven 好些 C 库没有）
+        .round_even => {
+            const plain = t.data == .float and t.data.float in .{ .f16, .f32, .f64 };
+            return if (plain and !e.opts.platform.is_bare()) unary(e, "llvm.rint", a0.!)
+                else round_inline(e, a0.!, true);
+        },
+        .copy_sign => return .{ .a = e.call_intrinsic("llvm.copysign", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
         .sin => return unary(e, "llvm.sin", a0.!),
         .cos => return unary(e, "llvm.cos", a0.!),
         .tan => return unary(e, "llvm.tan", a0.!),
@@ -494,14 +501,20 @@ fn quad_min_max(e: *Emitter, mn: bool, a: *llvm.Value, b: *llvm.Value) *llvm.Val
     return api.build_select(e.b, api.build_f_cmp(e.b, .uno, b, b, ""), a, r, "");
 }
 
-fn round_inline(e: *Emitter, x: *llvm.Value) Val {
+fn round_inline(e: *Emitter, x: *llvm.Value, even: bool) Val {
     const api = e.api;
     const ft = api.type_of(x);
     const fs = if (api.get_type_kind(ft) == .vector) api.get_element_type(ft).! else ft;
     const t = e.call_intrinsic("llvm.trunc", &.{ft}, &.{x});
     const off = e.call_intrinsic("llvm.fabs", &.{ft}, &.{api.build_f_sub(e.b, x, t, "")});
     const step = e.call_intrinsic("llvm.copysign", &.{ft}, &.{ e.splat_like(ft, api.const_real(fs, 1.0)), x });
-    const far = api.build_f_cmp(e.b, .oge, off, e.splat_like(ft, api.const_real(fs, 0.5)), "");
+    const middle = e.splat_like(ft, api.const_real(fs, 0.5));
+    var far = api.build_f_cmp(e.b, if (even) .ogt else .oge, off, middle, "");
+    if (even) { // 正中间的：整数部分是奇数才进一
+        const half = api.build_f_mul(e.b, t, middle, "");
+        const odd = api.build_f_cmp(e.b, .one, half, e.call_intrinsic("llvm.trunc", &.{ft}, &.{half}), "");
+        far = api.build_or(e.b, far, api.build_and(e.b, api.build_f_cmp(e.b, .oeq, off, middle, ""), odd, ""), "");
+    }
     return .{ .a = api.build_select(e.b, far, api.build_f_add(e.b, t, step, ""), t, "") };
 }
 

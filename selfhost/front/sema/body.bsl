@@ -56,6 +56,7 @@ const Loop = struct {
     owns_iterator: bool = false, // 离开循环前必须先释放临时迭代器。
     iter: ?*hir.While = null, // 反射循环 的这一遍：continue 跳出它
     dispatch: ?*hir.Local = null, // 带标签的 switch：continue :sw 值 写进它、再分派一次
+    hops: u32 = 0, // 那个值跑起来才知道的有几处
     cont: ?*hir.While = null, // for x in (查询)：break 跳出整个（w），continue 到最里层的这一个循环
     used_break: bool = false,
     outside: u32 = 0xffff_ffff, // 循环外面是第几层 { }：声明在更里层的变量，break / continue 以后就到头了
@@ -1426,10 +1427,9 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                     return null;
                 }
                 const blk = new_block(b, n.span);
-                blk.stmts.push(
-                    b.al(),
-                    st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, cur, n.span), .rhs = expr(b, v, cur.ty) } })
-                );
+                const to = expr(b, v, cur.ty);
+                if (hir.const_int(to) == null) l.hops += 1;
+                blk.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, cur, n.span), .rhs = to } }));
                 blk.stmts.push(b.al(), st(b, n.span, .{ .continue_ = l.w }));
                 return st(b, n.span, .{ .block = blk });
             }
@@ -3622,8 +3622,65 @@ pub fn capture_body(b: *Body, body: *ast.Node, c: *ast.Capture, payload: ?*hir.E
     return blk;
 }
 
+// if (comptime x) |v| A else B：x 有没有编译期就知道（反射找到的那个字段、那个属性）
+pub const KnownOptional = struct { value: ?*hir.Expr, elem: *Type }; // value：有的话是它（常量）
+
+pub fn known_optional(b: *Body, i: ast.If) ?KnownOptional {
+    const cap = i.capture ?? return null;
+    if (i.else_capture != null or cap.by_ref or i.cond.data != .comptime_expr) return null;
+    const w = b.x.c.w;
+    const mark = w.mark();
+    const a = check(b, i.cond, null);
+    if (a.ty.data is .optional elem) {
+        const at = b.at(i.cond.span);
+        const has = if (is_constant(a)) ct_eval(b, mk(b, b.tt().bool_t, i.cond.span, .{ .opt_has = a }), at, true)
+            else null;
+        if (has) |k| if (k.data is .bool_ yes) {
+            if (!yes) return .{ .value = null, .elem };
+            const v = mk(b, elem, i.cond.span, .{ .opt_value = .{ .opt = a, .checked = false } });
+            if (ct_eval(b, v, at, true)) |x| return .{ .value = x, .elem };
+        };
+    }
+    w.rewind(mark);
+    return null;
+}
+
+/// 捕获一个编译期的值：名字也是编译期就知道的（#field(v, r.name)）
+pub fn bind_known(b: *Body, c: *ast.Capture, v: *hir.Expr, into: *hir.Block) void {
+    bind_capture(b, c, v, into);
+    if (c.destructure or c.name == "_") return;
+    if (b.find_local(c.name)) |l| b.const_inits.put(b.al(), l, v);
+}
+
+// 只查走得到的那支，包在 if (true) 里（同条件编译期就知道的 if）
+fn if_known(b: *Body, n: *ast.Node, i: ast.If, k: KnownOptional) *hir.Stmt {
+    var taken: ?*hir.Stmt = null;
+    if (k.value) |v| {
+        if (i.otherwise) |o| skip_node(b, o);
+        const blk = new_block(b, i.then.span);
+        open_capture(b);
+        bind_known(b, i.capture.!, v, blk);
+        if (i.then.data is .block x) push_stmts(b, blk, x.stmts)
+        else if (stmt(b, i.then)) |s| blk.stmts.push(b.al(), s);
+        close_capture(b, blk);
+        taken = st(b, i.then.span, .{ .block = blk });
+    } else {
+        var caps = [_]ast.Capture{i.capture.!.*};
+        const cap_types = [_]?*Type{k.elem};
+        mark_used_in(b, i.then); // 不走的那支：里面的名字照样算用过、能着色
+        shadow(b, i.then, true, caps[0..], cap_types[0..]);
+        if (i.otherwise) |o| taken = branch(b, o);
+    }
+    return st(b, n.span, .{ .if_ = .{
+        .cond = mk(b, b.tt().bool_t, n.span, .{ .bool_ = true }),
+        .then = taken ?? st(b, n.span, .{ .block = new_block(b, n.span) }),
+        .otherwise = null
+    } });
+}
+
 // if (x) |v| A else |e| B（语句）
 fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
+    if (known_optional(b, i)) |k| return if_known(b, n, i, k);
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     const tt = b.tt();

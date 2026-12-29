@@ -166,7 +166,12 @@ pub const Unary = struct { op: Tok, operand: *Node };
 pub const AsExpr = struct { value: *Node, ty: *Node };
 pub const InExpr = struct { value: *Node, set: *Node, op_span: Span, negated: bool };
 pub const Lambda = struct { params: []LambdaParam = &.{}, body: ?*Node = null };
-pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool };
+pub const FnType = struct {
+    params: []*Node,
+    ret: ?*Node,
+    closure: bool,
+    names: []Span = &.{}, // Fn(line: u32, text: []const u8) 里参数的名字（只给人看）：有一个写了就一个参数一项，没写的是空的
+};
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };
 pub const Block = struct { stmts: []*Node };
 pub const While = struct {

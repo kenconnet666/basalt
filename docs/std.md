@@ -528,7 +528,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   键按名字认 `k.is("ctrl+c")`（名字写错是编译错误）。panic、崩溃时先还原终端再打报告。Windows 用虚拟终端输入，别处用 termios，解析同一份。用例 `run/terminal_screen`（在伪终端里起自己）。
   命令行读成一个结构体（`std.io.process.cli`，2026-12-28 自己定的）：`const args = cli.parse(Args);`——字段就是选项（`out_dir` 是 `--out-dir`），类型管怎么读，
   有默认值、是 `?T` 的可以不写，没有默认值的按位置给（能不写的标 `@cli.Place`：`[file]`），最后一个是切片的收下剩的；子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
-  单字母写 `@cli.Short('p')`，名字就一个字母的字段本来就是（`n: u32 = 200` 是 `-n 200`）；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
+  单字母写 `@cli.Short('p')`，名字就一个字母的字段本来就是（`n: u32 = 200` 是 `-n 200`）；替别人跑程序的工具最后写 `@cli.Rest args: []const []const u8 = &.{}`，轮到它以后的词带不带 `-` 都原样归它；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
   命令行参数：`var args = try io.process.args(a);`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
@@ -728,7 +728,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   - `heap.gpa()` 在 8192 字节以内且对齐不超过 16 时用分档的小块，其他请求交给系统。原地调整大小不能跨分配方式，也不能跨页内的大小档；`mem.realloc` 在这些情况下申请新块并复制。开消毒器时全部走系统。
   - 从字段里拿走资源：`mem.replace(&self.queue, .{})` 换成新值、返回原来的（同 Rust 的 `mem::replace`；直接按值复制字段是 S112，
     `const x = self.queue; self.queue = .{};` 这样写会报）。
-  - 按元素拷：`mem.copy_forwards(dest, src)` / `copy_backwards`（泛型、能重叠：同一个数组里往前挪用前者、往后挪用后者，同 Zig 的 copyForwards / copyBackwards；第十一批移植 sum_tree 时加的）。
+  - 按元素拷：`mem.copy_forwards(dest, src)` / `copy_backwards`（泛型、能重叠：同一个数组里往前挪用前者、往后挪用后者，同 Zig 的 copyForwards / copyBackwards；第十一批移植 sum_tree 时加的）；哪头在前跑起来才知道的用 `mem.move(dest, src)`（C 的 memmove：不重叠时就是一次整段的拷贝，2026-12-29）。
+    二进制里按偏移读写整数是 `mem.int_at(T, bytes, off, .little)` / `mem.set_int_at(T, bytes, off, v, .little)`。
   - 两串不重叠时用 `mem.copy_disjoint(dest, src)`（2026-12-24；`dest` 是 `noalias`，调用方保证不重叠、不查）：编译器能当成一次整段的
     拷贝，不用照着方向一个个挪。`List` 往后接一段用的就是它（尾部的空位和来源不重叠）。
   - 边界：分配 0 字节不调分配器，给一个按对齐的、不能解引用的非空指针（不是 `null`）；对齐最多到页大小，更大的用 `mem.alloc_pages`；`Arena` 不加锁，同时只给一个线程用（debug 档查）；

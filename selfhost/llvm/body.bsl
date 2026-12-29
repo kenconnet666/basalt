@@ -459,7 +459,8 @@ const Body = struct {
         const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len);
         defer mem.free(e.a, targets);
         for *bb in targets { bb.* = e.new_block("switch.case"); }
-        switch_dispatch(e, key, sw.subject.ty, sw.cases, targets, dflt, sw.otherwise != null, sw.otherwise_hint);
+        if (!(sw.threaded and e.opts.optimized and jump_through_table(e, key, sw, targets, dflt)))
+            switch_dispatch(e, key, sw.subject.ty, sw.cases, targets, dflt, sw.otherwise != null, sw.otherwise_hint);
         for cs, i in sw.cases, [0..) {
             e.at_end(targets[i]);
             if (cs.body) |b| {
@@ -1288,6 +1289,51 @@ fn hint_weight(h: hir.Hint) u32 {
         .none, .unpredictable => 1,
         .unlikely, .cold => 0,
     };
+}
+
+// 解释器的分派：基本块的地址排成一张表，按值间接跳过去。和 switch 差在 LLVM 的后端：间接跳转（C 的 computed goto）
+// 它复制到每个 continue :sw 的地方，CPU 就按“刚跑的是哪条指令”各猜各的下一条；switch 换成的跳转表只有一处，全挤在那里猜。
+// 值太宽、分得太散、这个目标没有间接跳转的给 false：照 switch 来
+fn jump_through_table(
+    e: *Emitter, key: *llvm.Value, sw: hir.Switch, targets: []const *llvm.BasicBlock, dflt: *llvm.BasicBlock
+) bool {
+    const api = e.api;
+    if (e.opts.platform.arch not in .{ .x86_64, .aarch64, .riscv64, .loongarch64 }) return false;
+    const bits = api.get_int_type_width(api.type_of(key));
+    var n: usize = if (bits <= 8) (1 as usize) << bits else 0; // 一个字节以内：每个值一格，不用查越界
+    for cs in sw.cases {
+        if (cs.errors.len != 0 or cs.hint != .none) return false;
+        for r in cs.ranges { if (bits > 8 or r.hi -% r.lo > 255) return false; }
+        if (bits <= 8) continue;
+        for v in cs.values {
+            if (v < 0 or v >= 1024 or sw.otherwise != null) return false;
+            n = #max(n, v as usize + 1);
+        }
+    }
+    const f = api.get_basic_block_parent(dflt);
+    const slots = mem.alloc(e.a, ?*llvm.Value, n);
+    defer mem.free(e.a, slots);
+    slots.fill(api.block_address(f, dflt));
+    for cs, i in sw.cases, [0..) {
+        const at = api.block_address(f, targets[i]);
+        for v in cs.values { slots[(if (bits <= 8) v & 0xff else v) as usize] = at; }
+        for r in cs.ranges {
+            var v = r.lo;
+            while (v <= r.hi) : (v += 1) slots[(v & 0xff) as usize] = at;
+        }
+    }
+    const table = api.const_array2(e.ptr_t(), slots.ptr, n);
+    const g = api.add_global(e.m, api.type_of(table), "dispatch");
+    api.set_initializer(g, table);
+    api.set_linkage(g, .private);
+    api.set_global_constant(g, 1);
+    api.set_unnamed_address(g, .global);
+    var at = [_]?*llvm.Value{api.build_z_ext(e.b, key, e.int_t(64), "")};
+    const slot = api.build_in_bounds_gep2(e.b, e.ptr_t(), g, &at, 1, "");
+    const jump = api.build_indirect_br(e.b, api.build_load2(e.b, e.ptr_t(), slot, ""), targets.len as u32 + 1);
+    for t in targets { api.add_destination(jump, t); }
+    api.add_destination(jump, dflt);
+    return true;
 }
 
 // 调用方准备好目标块，这里只写分支，不生成分支体。小区间展开成常量，大区间仅在常量都没命中时比较上下界

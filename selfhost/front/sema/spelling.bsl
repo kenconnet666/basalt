@@ -920,6 +920,18 @@ const module_ways = [_]ModuleWay{
         .how = "the general-purpose allocator is 'heap.gpa()' (a debug build reports what was never freed)", .to = "gpa"
     },
     .{
+        .module = "random",
+        .names = &.{
+            "new", "create", "default", "default_prng", "rng", "thread_rng", "random", "rand", "int", "range", "float",
+            "next", "seed"
+        },
+        .how = "random numbers come from a generator you hold: 'var rng = random.Random.init(42);' (the same numbers every run) or '.init(io.random_seed())' (new ones), then 'rng.range(i32, 1, 7)', 'rng.float()'"
+    },
+    .{
+        .module = "random", .names = &.{ "fill", "bytes", "random_bytes", "secure", "urandom", "token" },
+        .how = "bytes nobody can guess (keys, tokens) come from the system: 'io.random_bytes(&buf);' (import std.io)"
+    },
+    .{
         .module = "time", .names = &.{ "sleep", "delay", "usleep", "nanosleep" },
         .how = "sleeping belongs to threads: 'thread.sleep(time.Duration.from_ms(5))' (import std.thread)"
     },
@@ -2165,7 +2177,7 @@ const builtins_elsewhere = [_]Otherwise{
     },
     .{
         .on = .any, .names = &.{ "memcpy", "memmove", "memset" },
-        .how = "write 'mem.copy(dst, src)' / 'xs.fill(v)' (import std.core.mem)"
+        .how = "write 'mem.copy(dst, src)' ('mem.move' when they may overlap) / 'xs.fill(v)' (import std.core.mem)"
     },
     .{
         .on = .any, .names = &.{ "add_with_overflow", "sub_with_overflow", "mul_with_overflow" },

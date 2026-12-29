@@ -361,7 +361,13 @@ def swap(src, dst):
             break
         except OSError:
             continue
-    shutil.copy2(src, dst)
+    for left in range(20, -1, -1):  # 刚编好的 exe 杀毒软件可能正在扫：等一会儿再拷
+        try:
+            return shutil.copy2(src, dst)
+        except PermissionError:
+            if left == 0:
+                raise
+            time.sleep(1)
 
 
 def release(version, message, committed=False):

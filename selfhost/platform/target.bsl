@@ -185,7 +185,8 @@ pub const Target = struct {
 
     // 建目标机器时另给的特性（函数上的 target-features 没写时用它）：riscv64 的 generic-rv64 本身不带扩展，
     // 照 Linux 的发行版要 RV64GC；带着 D 扩展 LLVM 默认的 ABI 就是 lp64d（和 clang -march=rv64gc 编的 C 对得上，lld 不链浮点 ABI 不一样的目标文件）
-    pub fn features(self: Target) [*:0]const u8 {
+    // wasm 按 CPU 档：mvp 是头一版的指令集（没有 SIMD：小的解释器、嵌入式的运行时、老浏览器）
+    pub fn features(self: Target, cpu: []const u8) [*:0]const u8 {
         return switch (self.arch) {
             .x86_64, .aarch64 => "",
             .riscv64 => "+64bit,+m,+a,+f,+d,+c,+zicsr,+zifencei",
@@ -195,7 +196,7 @@ pub const Target = struct {
             .mips64el => "", // mips64r2 本身带全（N64 是三元组定的）
             .i686 => "", // pentium4 本身带全
             .armv7 => "+v7,+vfp3,-d32,+thumb2,-neon", // Debian armhf 的基线：ARMv7-A、VFPv3-D16、Thumb-2，没有 NEON（同 Rust）
-            .wasm32, .wasm64 => "+simd128", // 128 位的 SIMD（wasmtime、Node 默认开；std 的向量照它）
+            .wasm32, .wasm64 => if (cpu == "mvp") "" else "+simd128", // 128 位的 SIMD（wasmtime、Node 默认开；std 的向量照它）
             .spirv, .amdgcn, .thumbv7m, .thumbv7em, .thumbv8m => "", // Cortex-M：核本身带全；GPU 的按 CPU（gfx 号）定
             .thumbv6m => "+strict-align", // ARMv6-M 不能非对齐地读写（同 Rust 的 thumbv6m）
         };
@@ -580,6 +581,7 @@ const mips64r2 = [_][]const u8{"mips64r2"};
 const wasm_generic = [_][]const u8{
     "bulk-memory", "sign-ext", "mutable-globals", "nontrapping-fptoint", "multivalue", "reference-types", "simd128"
 };
+const wasm_mvp = [_][]const u8{};
 // s390x：z13（z196、zEC12 的那些加上向量扩展）
 const z13 = [_][]const u8{
     "distinct-ops", "fp-extension", "high-word", "interlocked-access1", "load-store-on-cond", "population-count",
@@ -695,7 +697,18 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
                 .vector_bits = 128
             };
         },
-        .wasm32, .wasm64 => return .{ .name = "generic", .flag = "", .features = &wasm_generic, .vector_bits = 128 }, // simd128
+        .wasm32, .wasm64 => {
+            if (name == "mvp") return .{ .name = "mvp", .flag = "-mcpu=mvp", .features = &wasm_mvp, .vector_bits = 64 };
+            if (name == "generic")
+                return .{ .name = "generic", .flag = "", .features = &wasm_generic, .vector_bits = 128 };
+            return .{
+                .name = dupe_z(name),
+                .listed = false,
+                .flag = flag_of("-mcpu=", name),
+                .features = &wasm_generic,
+                .vector_bits = 128
+            };
+        },
         .spirv => return .{ .name = "", .flag = "", .features = &spirv_none, .vector_bits = 128 },
         .amdgcn => return .{
             .name = dupe_z(name),
