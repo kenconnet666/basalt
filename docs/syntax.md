@@ -1050,7 +1050,7 @@ fn example() u32 {
 |---|---|
 | `*T` / `*const T`（非空） | `T *` / `const T *` |
 | `?*T`（可以为空） | `T *`（`null` 是 `nullptr`） |
-| `*anyopaque` | `void *`：任何单个的指针不用写 `as` 就能给它（只能加 `const`），回去要写 `as`（第六批） |
+| `*anyopaque` | `void *`：任何指针（`*T`、`[*]T`，2026-12-29 起后一种也行：`c.fwrite(buf.ptr, 1, n, f)`）不用写 `as` 就能给它（只能加 `const`），回去要写 `as`（第六批） |
 | `[*]T`（多元素、没有长度） | `T *` |
 | `[]T` / `[]const T` | `bs_slice_T` / `bs_slice_const_T`：`struct { T *ptr; size_t len; }` |
 | `[N]T` | `bs_arr_N_T`：`struct { T items[N]; }`（按值：能整个赋值、返回） |

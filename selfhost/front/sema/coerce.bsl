@@ -795,12 +795,12 @@ fn wraps(to: *Type, from: *Type) bool {
     }
 }
 
-// *T → *anyopaque：不管指着什么（同 C 的 void *），访问的限定照旧
+// *T、[*]T → *anyopaque：不管指着什么、指着几个（同 C 的 void *，c.fwrite(buf.ptr, 1, n, f)），访问的限定照旧
 fn forgets(b: *Body, from: *Type, to: *Type) bool {
     if (from.data != .pointer or to.data != .pointer) return false;
     const fp = from.data.pointer;
     const tp = to.data.pointer;
-    return !tp.many and !fp.many and tp.elem == b.tt().anyopaque() and (tp.is_const or !fp.is_const)
+    return !tp.many and tp.elem == b.tt().anyopaque() and (tp.is_const or !fp.is_const)
         and (tp.is_volatile or !fp.is_volatile) and fp.elem.data != .function;
 }
 

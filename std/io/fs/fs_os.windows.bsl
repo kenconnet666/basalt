@@ -484,3 +484,22 @@ extern fn Sleep(ms: u32) void;
 extern fn ReadDirectoryChangesW(
     h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *Overlapped, routine: ?*anyopaque
 ) i32;
+
+// 只读地映射前 n 个字节；视图自己拿着文件，映射的句柄、文件都能马上关
+pub fn os_map_file(f: File, n: usize) ![*]const u8 {
+    const h = CreateFileMappingW(
+        #ptr_from_int(*anyopaque, f.handle as usize), null, 2, 0, 0, null
+    ) ?? return win_error(); // PAGE_READONLY
+    defer _ = CloseHandle(h);
+    return (MapViewOfFile(h, 4, 0, 0, n) ?? return win_error()) as [*]const u8; // FILE_MAP_READ
+}
+
+pub fn os_unmap_file(bytes: []const u8) void {
+    _ = UnmapViewOfFile(bytes.ptr as *const anyopaque);
+}
+
+extern fn CreateFileMappingW(
+    h: ?*anyopaque, sa: ?*anyopaque, protect: u32, high: u32, low: u32, name: ?[*]const u16
+) ?*anyopaque;
+extern fn MapViewOfFile(h: ?*anyopaque, access: u32, high: u32, low: u32, n: usize) ?*anyopaque;
+extern fn UnmapViewOfFile(p: *const anyopaque) i32;

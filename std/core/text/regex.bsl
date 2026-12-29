@@ -21,6 +21,7 @@ Regex 里放着跑的时候用的内存（DFA 的缓存会长，用 compile 给�
 *//
 
 import std.core.collections;
+import std.core.io;
 import std.core.mem;
 import std.core.text;
 
@@ -290,11 +291,18 @@ fn copy_slots(dst: []usize, src: []const usize) void {
     for x, i in src, [0..) { dst[i] = x; }
 }
 
-/// 写法哪里不对：第几个字节、是什么
-pub const Wrong = struct { at: usize, what: []const u8 };
+/// 写法哪里不对：第几个字节、是什么。直接印出来是 "missing closing ) (at 4)"
+pub const Wrong = struct {
+    at: usize,
+    what: []const u8,
+
+    pub fn format(self: Wrong, w: io.Writer) !void {
+        try w.print($"{self.what} (at {self.at})");
+    }
+};
 
 /// 人写的正则编不过（compile 给 error.syntax）时问它：哪里不对、是什么，好照样说给人听；写得对的是 null
-///     var re = regex.compile(a, text) catch { const w = regex.problem(text).!; cli.fail($"{text}: {w.what} (at {w.at})"); };
+///     var re = regex.compile(a, text) catch { cli.fail($"{text}: {regex.problem(text).!}"); };
 @also_called("explain", "diagnose", "validate", "error_message")
 pub fn problem(pattern: []const u8) ?Wrong {
     var b = Builder.init(mem.c_allocator());

@@ -138,3 +138,13 @@ pub fn os_real_path(a: mem.Allocator, path: []const u8) ![]u8 {
 pub fn os_unlock_file(f: File) void {
     _ = f;
 }
+
+pub fn os_map_file(f: File, n: usize) ![*]const u8 {
+    _ = f;
+    _ = n;
+    return error.unsupported;
+}
+
+pub fn os_unmap_file(bytes: []const u8) void {
+    _ = bytes;
+}

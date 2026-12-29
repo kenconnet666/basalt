@@ -474,6 +474,12 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 
 `File` 上按位置的和落盘的（2026-12-27 加的，自己定的）：`read_all(io, a)`、`read_at(io, buf, off)`（可能少读）、`read_exact_at`（读满，不够是 `end_of_stream`） / `write_at(io, data, off)`（不动顺序读写的位置；Windows 的系统接口会挪它，做完放回去，同 Go）、
 `len(io)`、`set_len(io, n)`、`sync(io)`（Linux 的 fsync、macOS 的 F_FULLFSYNC、Windows 的 FlushFileBuffers，经 `run_blocking`）。接口上对应 `file_len` / `set_file_len` / `sync_file`，自己写的 Io 能换掉。
+`read_file` / `read_all` 先问长度、一次要够、直接读进去（以前 64 KB 一段段地接、最后再缩一次）；没有长度的（管道、`/proc`）照旧一段段接（2026-12-29）。
+
+整个文件映射进来只读：`io.MappedFile.open(fs, path)` / `f.map(io)`，`.bytes` 是一段 `[]const u8`，`deinit` 放掉（2026-12-29 加的，自己定的；`std/io/fs/index.bsl`，用例 `run/map_file`）。
+POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappingW` + `MapViewOfFile`；映射好了 `File` 就能关。没有映射的（`io.SimIo`、网页里）读进来、写法一样，`mapped` 说是哪一种。
+只做只读的：可写的映射什么时候落盘、落了哪几页都说不准（数据库那边的教训），要写用 `write_at` + `sync`。大文件、只看其中几处的用它；小文件 `read_file` 更快（少几次系统调用）；
+碰到没读进来的页会等盘，占住的是整个线程，事件循环里要大片读的用 `read_file`。
 
 第七批做了的（`std/io/fs/index.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）。事件版的后端按目标挑实现（2026-12-14 拆的）：
 核心（调度、计时器、futex 的等待表、常驻线程、别的线程叫醒）在 `evented.bsl`，系统给的异步 IO 在 `evented_os.windows.bsl`（IOCP）/
@@ -767,6 +773,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   超过 19 位有效数字且截断区间两端落在不同候选时，用同一套 32 位格子的整数运算精确展开相邻值的中点，与原文逐位比较。栈空间有固定上界，输入再长也不用复制。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
   - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；整数解析溢出返回 `error.overflow`，浮点溢出为带符号的无穷，下溢按就近取偶舍入到次正规数或带符号的零。
   打印时现写、不要内存的几样（`fmt/shown.bsl`，2026-12-28）：`{fmt.bytes(n)}` 是 `3.2 MiB`（1024 进一），`{fmt.grouped(n)}` 是 `1,234,567`，`{fmt.repeated("#", n)}` 写 n 遍；宽度、对齐照常。
+  自己写“里面装着别的值”的类型（上了色的、带单位的）：`format` 收到的 `spec` 用 `fmt.write(w, self.value, spec)` 转给里面的那个，`{x:>8.2}` 照样管用（2026-12-29）；`terminal.paint` 就是这样写的，字、数、别的印得出来的都能上色。
 - **回收站**（`io.fs.trash_path(a, path)`，2026-12-24 自己定的；界面库的 IDE 删文件要的）：移进系统的回收站、之后能找回来。Windows 走 shell32 的
   `SHFileOperationW`（用到时才载 shell32，经 `sys.Library`：链进来的话每个程序启动都要载它）；Linux 照 freedesktop 的回收站规范
   （`$XDG_DATA_HOME/Trash/files`，`info` 里先记从哪来、几时删的，同名的加序号）；macOS 挪进 `~/.Trash`。path 要绝对路径；

@@ -94,12 +94,34 @@ pub const File = struct {
     pub fn read_all(self: File, io: Io, a: mem.Allocator) ![]u8 {
         var out = collections.List(u8).init(a);
         errdefer out.deinit();
+        const long = io.file_len(self) catch 0; // 管道、/proc 底下的没有长度：下面一段段接
+        if (long > 0 and long < 1 << 40) {
+            const whole = try mem.try_alloc(a, u8, long as usize);
+            var done: usize = 0;
+            while (done < whole.len) {
+                const n = io.read(self, whole[done..]) catch |e| { mem.free(a, whole); return e; };
+                if (n == 0) return mem.realloc(a, whole, done); // 已经读过一截的、正被截短的
+                done += n;
+            }
+            out.items = whole; // 正好这么长；还在变长的接着读
+            out.cap = whole.len;
+        }
         var buf: [65536]u8 = undefined;
         while (true) {
             const n = try io.read(self, &buf);
             if (n == 0) return out.to_owned_slice();
             out.append_slice(buf[0..n]);
         }
+    }
+
+    /// 整个文件映射进来只读（MappedFile）；映射好了这个 File 就能关
+    @also_called("mmap", "memory_map")
+    pub fn map(self: File, io: Io) !MappedFile {
+        const n = try io.file_len(self);
+        if (n == 0) return .{ .bytes = "" };
+        if (n > (1 << 62) or n as usize as u64 != n) return error.out_of_memory; // 32 位的地址放不下
+        if (os_map_file(self, n as usize)) |p| return .{ .bytes = p[0 .. n as usize], .mapped = true } else |_| {}
+        return .{ .bytes = try self.read_all(io, mem.c_allocator()) }; // 模拟的 Io、网页里：没有映射，读进来
     }
 
     /// 从 offset 起读进 buf，返回读了几个（到末尾了是 0）；不动顺序读写的位置，几个线程能同时读一个文件的各处
@@ -611,6 +633,30 @@ const Blocked(F: type, A: type) = struct {
         } else {
             self.result = #call(self.f, self.args);
         }
+    }
+};
+
+/// 一个文件整个映射进来只读，当一段内存用（mmap、MapViewOfFile）：不先拷一份，碰到哪一页系统才去读哪一页，比内存还大的也行。
+///     var f = try io.MappedFile.open(fs, "words.db");
+///     defer f.deinit();
+///     … f.bytes …
+/// 打开那会儿有多长就是多长。别人正把它截短的文件别这样读：POSIX 上碰到没了的那几页进程就完了（Windows 不让别人截）。
+/// 小文件用 read_file 更快；碰到没读进来的页会等盘，事件循环里的协程要大片地读也用 read_file
+@also_called("Mmap", "MemoryMappedFile", "MappedMemory")
+pub const MappedFile = struct {
+    bytes: []const u8,
+    mapped: bool = false, // 不是的话是读进来的（没有映射可用）
+
+    pub fn open(io: Io, path: []const u8) !MappedFile {
+        const f = try io.open(path, .{});
+        defer io.close(f);
+        return f.map(io);
+    }
+
+    pub fn deinit(self: *MappedFile) void {
+        if (self.mapped) os_unmap_file(self.bytes)
+        else if (self.bytes.len != 0) mem.free(mem.c_allocator(), #const_cast(self.bytes));
+        self.* = .{ .bytes = "" };
     }
 };
 

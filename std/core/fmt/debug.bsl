@@ -65,18 +65,32 @@ pub fn write_numbers(w: io.Writer, v: $T, spec: Spec) !void {
     try w.write("[");
     for x, i in v, [0..) {
         if (i > 0) try w.write(", ");
-        const E = #TypeOf(x);
-        const kind = #type_kind(E); // distinct 的照底下的类型写
-        if (kind == .bool) try write_bool(w, x as bool, spec)
-        else if (kind == .float and #bits(E) == 32) try write_f32(w, x as f32, spec)
-        else if (kind == .float and #bits(E) == 64) try write_f64(w, x as f64, spec)
-        else if (kind == .float) try write_float(w, x, spec)
-        else if (#bits(E) > 64) {
-            if (#is_signed(E)) try write_int_wide(w, x as i512, spec) else try write_uint_wide(w, x as u512, spec);
-        } else if (#is_signed(E)) try write_int(w, x as i64, spec)
-        else try write_uint(w, x as u64, spec);
+        try write(w, x, spec);
     }
     try w.write("]");
+}
+
+/// 一个值照 spec 写，同插值里的 {v:…}。给“里面装着别的值”的类型用（上了色的、补了单位的）：自己的 format 收到 spec，转给它
+///     pub fn format(self: Tagged(T), w: io.Writer, spec: fmt.Spec) !void { try w.write("#"); try fmt.write(w, self.value, spec); }
+@also_called("format_value", "write_value", "format_to", "write_formatted")
+pub fn write(w: io.Writer, v: $T, spec: Spec = .{}) !void {
+    const kind = comptime #type_kind(T); // distinct 的照底下的类型写
+    if (comptime T == []const u8 or T == []u8 or T == [:0]const u8) return write_str(w, v, spec);
+    if (kind == .bool) return write_bool(w, v as bool, spec);
+    if (kind == .float) {
+        if (#bits(T) == 32) return write_f32(w, v as f32, spec);
+        if (#bits(T) == 64) return write_f64(w, v as f64, spec);
+        return write_float(w, v, spec);
+    }
+    if (kind == .int) {
+        if (#is_signed(T))
+            return if (#bits(T) > 64) write_int_wide(w, v as i512, spec) else write_int(w, v as i64, spec);
+        return if (#bits(T) > 64) write_uint_wide(w, v as u512, spec) else write_uint(w, v as u64, spec);
+    }
+    if (comptime #has_method(T, "format")) {
+        if (comptime #params(T.format).len == 3) return v.format(w, spec);
+    } else if (kind == .enum_ and comptime !#has_method(T, "has_all")) return write_str(w, #tag_name(v), spec);
+    return w.print($"{v}"); // 别的照编译器认的来；印不了的它会说
 }
 
 fn lanes_of(v: #Vector($N, $E)) [N]E {
@@ -224,4 +238,30 @@ fn write_quoted(w: io.Writer, s: []const u8) !void {
     }
     try w.write(s[from..]);
     try w.write("\"");
+}
+
+const Tag = struct { n: u32, pub fn format(self: Tag, w: io.Writer) !void { try w.print($"#{self.n}"); } };
+const Hue = enum { red, green };
+
+fn Boxed(T: type) type {
+    return struct {
+        v: T,
+
+        pub fn format(self: Self, w: io.Writer, spec: Spec) !void {
+            try w.write("<");
+            try write(w, self.v, spec);
+            try w.write(">");
+        }
+    };
+}
+
+fn boxed(v: $T) Boxed(T) { return .{ .v }; }
+
+test "fmt.write：照格式写一个值——装着别的值的类型把 spec 转给里面的" {
+    var buf: [200]u8 = undefined;
+    const got = try buf_print(
+        &buf,
+        $"{boxed("ab"):>5} {boxed(7 as u8):03} {boxed(-3 as i64)} {boxed(2.5 as f64):.2} {boxed(true)} {boxed(Hue.green):^7} {boxed(Tag{ .n = 4 })} {boxed(boxed(255 as u32)):x}"
+    );
+    try #expect(got == "<   ab> <007> <-3> <2.50> <true> < green > <#4> <<ff>>");
 }

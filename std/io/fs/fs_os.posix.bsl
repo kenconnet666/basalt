@@ -246,3 +246,15 @@ extern fn rename(from: [*:0]const u8, to: [*:0]const u8) i32;
 extern fn mkdir(path: [*:0]const u8, mode: u32) i32;
 extern fn inotify_init1(flags: i32) i32;
 extern fn inotify_add_watch(fd: i32, path: [*:0]const u8, mask: u32) i32;
+
+// 只读地映射前 n 个字节；文件能马上关
+pub fn os_map_file(f: File, n: usize) ![*]const u8 {
+    if (f.handle < 0 or f.handle > 0x7fff_ffff) return error.unsupported; // 模拟的 Io 的句柄
+    const at = posix.mmap(null, n, 1, 2, f.handle as i32, 0); // PROT_READ、MAP_PRIVATE
+    if (at == 0 or at == ~(0 as usize)) return posix_error(errno());
+    return #ptr_from_int([*]const u8, at);
+}
+
+pub fn os_unmap_file(bytes: []const u8) void {
+    _ = posix.munmap(#int_from_ptr(bytes.ptr), bytes.len);
+}

@@ -17,7 +17,8 @@ pub import std.core.io.{
     Sink
 };
 pub import .fs.{
-    Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, copy_file, read_file, write_file,
+    Io, File, MappedFile, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, copy_file, read_file,
+    write_file,
     write_atomic,
     write_executable, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking
 };

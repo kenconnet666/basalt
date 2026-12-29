@@ -81,19 +81,21 @@ fn color(w: io.Writer, c: Color, base: u32) !void {
     }
 }
 
-/// 带颜色的一段字，放进插值里：$"{terminal.paint(name, .{ .fg = .cyan })}"；宽度、对齐照常写。标准输出不是终端、NO_COLOR 时不加颜色
-pub fn paint(text: []const u8, style: Style) Painted {
-    return .{ .text, .style };
+/// 带颜色的一段字、一个数、随便什么印得出来的，放进插值里：$"{terminal.paint(name, .{ .fg = .cyan })}"；宽度、对齐、精度照常写。
+/// 标准输出不是终端、NO_COLOR 时不加颜色
+@also_called("colored", "colorize", "color", "styled")
+pub fn paint(value: $T, style: Style) Painted(T) {
+    return .{ .value, .style };
 }
 
-pub const Painted = struct {
-    text: []const u8,
+pub const Painted(T: type) = struct {
+    value: T,
     style: Style,
 
-    pub fn format(self: Painted, w: io.Writer, spec: fmt.Spec) !void {
+    pub fn format(self: Self, w: io.Writer, spec: fmt.Spec) !void {
         const on = colored();
         if (on) try self.style.format(w);
-        try fmt.write_str(w, self.text, spec);
+        try fmt.write(w, self.value, spec);
         if (on) try w.write("\x1b[0m");
     }
 };
